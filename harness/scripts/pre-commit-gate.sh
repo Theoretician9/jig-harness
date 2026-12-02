@@ -35,6 +35,9 @@ set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
 konf_zagruzit
+# Паспорт машины, не окружение: ключи, что отключают гейты, читаются только отсюда.
+# Присваивание безусловное — значение окружения не переживёт его.
+PASSPORT_INSTALL_CONF=$(konf_dveri_puti "${BASH_SOURCE[0]}"; printf '%s' "$INSTALL_CONF")
 GATES_LOG="$LOG_DIR/${GATES_LOG_NAME:-gates.jsonl}"
 
 # ── Валидатор схемы dev-map.yaml ────────────────────────────────────────────
@@ -575,9 +578,20 @@ fail() {
 # гейт обязан выходить нулём и молчать, а краснящий зря — отключают
 # (улика 10.09.2026: четыре находки нового гейта оказались ложными).
 YELLOW_CODE=77
+# PRE_COMMIT_HERE_ONLY — имена гейтов, которые судит только машина-хозяин: его ставит паспорт
+# задания коробки runner (runner.yaml → здесь_pre_commit), у машины ключа нет. Такой гейт в
+# коробке судил бы её пустой crontab и диск, и красный pre-commit останавливал бы выбор.
+here_only_gates() {  # ключ — только из install.conf паспорта: `KEY=… git commit` не выключает гейты
+    sed -n "s/^[[:space:]]*PRE_COMMIT_HERE_ONLY=[\"']\{0,1\}\([^\"'#]*\).*/\1/p" \
+        "$PASSPORT_INSTALL_CONF" 2>/dev/null | tail -1
+}
 гейт() {  # имя, команда... — красный валит коммит, жёлтый только показывает
     local name="$1"; shift
     local out rc=0
+    case " $(here_only_gates) " in
+        *" $name "*) echo "[pre-commit] гейт $name судит машина-хозяин (PRE_COMMIT_HERE_ONLY), здесь не идёт"
+                     return 0 ;;
+    esac
     # Код берётся через `|| rc=$?`, а не отдельной строкой: под set -euo
     # присваивание out=$(…) с ненулевым кодом убивает хук ДО того, как
     # что-то напечатано, и жёлтый гейт останавливает коммит молча.
@@ -641,7 +655,30 @@ if [ "${1:-}" = "--selftest-yellow" ]; then
         || { echo "САМОТЕСТ ПРОВАЛЕН: строки стенда в боевом $LIVE_GATES_LOG"; exit 1; }
     [ "$(grep -cF "\"head\":\"$HEAD_SHA\"" "$GATES_LOG" 2>/dev/null || true)" = 3 ] \
         || { echo "САМОТЕСТ ПРОВАЛЕН: в журнале стенда $GATES_LOG нет трёх строк прогона"; exit 1; }
-    echo "САМОТЕСТ ПРОЙДЕН: 5 путей (жёлтый показан и пропущен, прямой вызов пережит, красный валит, журнал — стенда)"
+    # БОЛЬНОЙ СЛУЧАЙ: гейт из PRE_COMMIT_HERE_ONLY в коробке runner не идёт и не валит, а
+    # соседний красный по-прежнему валит — список не выключает гейты целиком.
+    PASSPORT_INSTALL_CONF="$T/install.conf"  # дверь стенда: паспорт стенда вместо паспорта машины
+    # БОЛЬНОЙ СЛУЧАЙ: дверь обхода. Ключ в окружении коммита — не паспорт: он не действует,
+    # гейт идёт и валит коммит.
+    : > "$PASSPORT_INSTALL_CONF"
+    RC_ENV=0
+    OUT_ENV=$( (export PRE_COMMIT_HERE_ONLY="проба-здесь"
+                 гейт "проба-здесь" bash -c 'echo "гейт зван"; exit 2'; подвести) 2>&1) || RC_ENV=$?
+    [ "$RC_ENV" = 1 ] && printf '%s\n' "$OUT_ENV" | grep -q "гейт зван" \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: PRE_COMMIT_HERE_ONLY из окружения выключил гейт (код $RC_ENV)"; exit 1; }
+    printf 'PRE_COMMIT_HERE_ONLY="проба-здесь проба-ещё"\n' > "$PASSPORT_INSTALL_CONF"
+    RC_HERE=0
+    OUT_HERE=$( (гейт "проба-здесь" bash -c 'echo "гейт зван"; exit 2'; подвести) 2>&1) || RC_HERE=$?
+    [ "$RC_HERE" = 0 ] && printf '%s\n' "$OUT_HERE" | grep -q "судит машина-хозяин" \
+        && ! printf '%s\n' "$OUT_HERE" | grep -q "гейт зван" \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: гейт из PRE_COMMIT_HERE_ONLY пошёл или свалил коммит (код $RC_HERE)"; exit 1; }
+    printf 'PRE_COMMIT_HERE_ONLY="проба-здесь"\n' > "$PASSPORT_INSTALL_CONF"
+    RC_NEAR=0
+    ( гейт "проба-рядом" bash -c 'exit 2' >/dev/null 2>&1
+      подвести >/dev/null 2>&1 ) || RC_NEAR=$?
+    [ "$RC_NEAR" = 1 ] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: красный гейт вне PRE_COMMIT_HERE_ONLY коммит не остановил (код $RC_NEAR)"; exit 1; }
+    echo "САМОТЕСТ ПРОЙДЕН: 7 путей (жёлтый показан и пропущен, прямой вызов пережит, красный валит, журнал — стенда, PRE_COMMIT_HERE_ONLY паспорта не гонит своё и не глушит чужое, из окружения не действует)"
     exit 0
 fi
 
@@ -961,7 +998,7 @@ fi
 # умрёт при следующем razlozhit-harnes.sh — молча. Улика 11.08.2026: четыре
 # починки приёмки синхронизированы агентом ПО ПАМЯТИ. Правило на внимании —
 # правило без носителя, поэтому здесь код.
-printf '%s\n' "$CHANGED" | python3 "$SCRIPT_DIR/compare-with-package.py" || fail "package_sync"
+гейт "package_sync" python3 "$SCRIPT_DIR/compare-with-package.py" <<< "$CHANGED"
 
 подвести
 journal pass ""

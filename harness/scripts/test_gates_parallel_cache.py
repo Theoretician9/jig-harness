@@ -163,7 +163,7 @@ class Stand:
         # настоящих ворот иначе взял бы их пул, кэш и признак вложенного прогона.
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("GATES_", "HARNESS_LOG_DIR", "GIT_"))
-               and k not in ("LOG_DIR", "ONLY_CHECKS")}
+               and k not in ("LOG_DIR", "ONLY_CHECKS", "EXCEPT_CHECKS")}
         env.update(LOG_DIR=str(self.log), GATES_TIMING_DIR=str(self.timing),
                    MARKS=str(self.marks), GATES_ROOT=str(self.dir),
                    GATES_MECHANISMS=str(self.dir / "mechanisms.yaml"),
@@ -519,6 +519,33 @@ def case_join_nested(st: Stand) -> None:
          f"запусков {st.runs('медленная')}; {tail(out2)}")
 
 
+def tree_key(st: Stand, *args: str, **extra: str) -> str:
+    """Ключ присоединения того же дерева при данной среде — прямым вызовом обёртки."""
+    proc = subprocess.run(["bash", "-c", '. "$1"; shift; _gates_tree_key "$@"', "key", LIB, *args],
+                          cwd=st.dir, env=st.env(**extra), capture_output=True, text=True,
+                          timeout=30)
+    return proc.stdout.strip()
+
+
+def case_join_except(st: Stand) -> None:
+    # Ночной снимок гонит «--кроме <живое> --всё», выкат — «--всё» того же дерева.
+    # --кроме срезается из доводов до ключа: не знай ключ о нём, выкат взял бы код
+    # прогона, в котором живые проверки не шли.
+    plain = tree_key(st, "--всё")
+    excepted = tree_key(st, "--всё", EXCEPT_CHECKS="живое")
+    case("(з) ключ присоединения: разный EXCEPT_CHECKS при том же дереве и доводах — разный ключ",
+         bool(plain) and bool(excepted) and plain != excepted,
+         f"без --кроме {plain[:12] or 'пусто'}, с --кроме {excepted[:12] or 'пусто'}")
+    first = st.popen(STAND_JOIN="1", EXCEPT_CHECKS="живое")
+    time.sleep(0.5)
+    second = st.popen(STAND_JOIN="1")
+    first.communicate(timeout=60)
+    out2, _ = second.communicate(timeout=60)
+    case("(з) прогон без --кроме не присоединяется к прогону с --кроме того же дерева",
+         st.runs("медленная") == 2 and "присоединяюсь" not in out2,
+         f"запусков {st.runs('медленная')}; {tail(out2)}")
+
+
 LEAK_CHECKS = "".join(f'проверка "долгая-{i}" bash chk/run.sh долгая-{i} 30\n' for i in range(1, 4))
 
 
@@ -560,6 +587,7 @@ def main() -> int:
         (JOIN_CHECKS, case_join_other_tree),
         (JOIN_CHECKS, case_join_tracked_edit),
         (JOIN_CHECKS, case_join_nested),
+        (JOIN_CHECKS, case_join_except),
         (LEAK_CHECKS, case_parent_killed),
     ]
     for checks, body in scenarios:

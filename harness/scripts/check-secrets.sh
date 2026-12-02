@@ -55,7 +55,7 @@ export LC_ALL=C.UTF-8
 DSN='[A-Za-z][A-Za-z0-9+.-]*://[^:/@[:space:]"'"'"']+:([^$/{<@[:space:]"'"'"'*;][^@/[:space:]"'"'"';]*)?([A-Za-z][^@/[:space:]"'"'"';]*[0-9]|[0-9][^@/[:space:]"'"'"';]*[A-Za-z])[^@/[:space:]"'"'"';]*(@|["'"'"'])'
 PATTERNS=(
     -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"'$/{<[:space:]][^"'"'"'[:space:]]{5,}'
-    -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*[^"'"'"'$/{<+([:space:]-][^()[:space:]]{3,}[0-9][^()[:space:]]*([[:space:]]|$)'
+    -e '(token|secret|passwd|password|api_?key)[A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*[^"'"'"'$/{<+(*[:space:]-][^][()"'"'"'[:space:]]{3,}[0-9][^][()"'"'"'[:space:]]*([[:space:]]|$)'
     -e '[0-9]{8,10}:AA[0-9A-Za-z_-]{33}'
     -e 'AKIA[0-9A-Z]{16}'
     -e 'AIza[0-9A-Za-z_-]{35}'
@@ -141,12 +141,12 @@ parse_sources() {  # $1 = файл конфига
 # «путь\0номер\0строка\n» уходит в файл $3. Код git больше 1 — это поломка, и
 # «чисто» тут было бы враньём (И-3 держится этим гейтом): возврат 4 = красный.
 # --literal-pathspecs: имя файла со скобками или «:(» — не шаблон пути.
-git_grep_values() {  # $1 репо, $2 файл значений, $3 файл вывода, $4.. область git grep
-    local repo="$1" valfile="$2" out="$3" rc=0; shift 3
+git_grep_values() {  # $1 репо, $2 файл значений, $3 файл вывода, $4 источник (для сообщения), $5.. область git grep
+    local repo="$1" valfile="$2" out="$3" source="$4" rc=0; shift 4
     git --literal-pathspecs -C "$repo" -c core.quotepath=false grep --cached -nzIF -f "$valfile" "$@" \
         > "$out" 2>/dev/null || rc=$?
     if [ "$rc" -gt 1 ]; then
-        echo "check-secrets: git grep упал (код $rc) — значения из источника НЕ проверены"
+        echo "check-secrets: git grep упал (код $rc) на значениях из $source — значения НЕ проверены"
         return 4
     fi
 }
@@ -158,38 +158,62 @@ git_grep_values() {  # $1 репо, $2 файл значений, $3 файл в
 # или не всё (нечитаемый файл, нет годных значений) — предупреждение; 4 — сбой git.
 # Каталога нет совсем — тихо 0: необязательный источник на этой машине не заведён.
 scan_dir_source() {  # $1 репо, $2 каталог, $3.. область git grep
-    local repo="$1" dir="$2" f path lno text unread=0 names
-    local raw="$TMPD/dir.raw" values="$TMPD/dir.values" hits="$TMPD/dir.hits"; shift 2
+    local repo="$1" dir="$2" f path lno text unread=0 binary=0 value origin part shown parts
+    local raw="$TMPD/dir.raw" pairs="$TMPD/dir.pairs" values="$TMPD/dir.values" hits="$TMPD/dir.hits"; shift 2
     [ -d "$dir" ] || return 0
     # Каждый файл читается ОТДЕЛЬНО: файл ключа без перевода строки при общем
-    # `cat` склеился бы со следующим, и ни один из двух не нашёлся бы.
+    # `cat` склеился бы со следующим, и ни один из двух не нашёлся бы. Строка
+    # несёт источник «файл, номер»: отказ называет, откуда пришло значение.
+    # Двоичный файл (связка GnuPG, база) не судится: `git grep -I` двоичное не
+    # читает, а NUL в списке значений ронял бы сам поиск. Имена не печатаются:
+    # имя файла в каталоге ключей бывает ключом (И-3), поэтому только счёт.
     # Значения читаются, но НЕ печатаются: напечатанный ключ и есть утечка.
     : > "$raw"
     while IFS= read -r -d '' f; do
         [ -f "$f" ] || continue
-        if [ -r "$f" ]; then awk '1' "$f" >> "$raw"; else unread=$((unread + 1)); fi
+        if [ ! -r "$f" ]; then unread=$((unread + 1))
+        elif ! tr -d '\000' < "$f" | cmp -s - "$f"; then binary=$((binary + 1))
+        else awk -v src="${f#"$dir"/}" '{ print src "\t" FNR "\t" $0 }' "$f" >> "$raw"; fi
     done < <(find "$dir" -maxdepth 3 \( -type f -o -type l \) -print0 2>/dev/null)
-    tr -d '\r' < "$raw" | awk '
-        function emit(s) { if (length(s) >= 16) print s }
+    awk -F'\t' '
+        function emit(s) { if (length(s) >= 16) print s "\t" origin }
         # Адрес почты и ссылка в JSON ключа (client_email, token_uri) — не секрет,
         # а в документах они встречаются законно: поле их вида не берётся.
         function field(s) { if (s !~ /@|^[A-Za-z][A-Za-z0-9+.-]*:\/\//) emit(s) }
-        { if ($0 !~ /[ \t]/) emit($0)
-          n = split($0, a, /[ \t,"\047{}]+/)
-          for (i = 1; i <= n; i++) { field(a[i]); p = index(a[i], "="); if (p) field(substr(a[i], p + 1)) } }
-    ' | sort -u > "$values"
+        { line = substr($0, length($1) + length($2) + 3); gsub(/\r/, "", line)
+          # Строка-пояснение «#» — проза, слова из неё не значения; но значение
+          # закомментированного «# KEY=…» — прежний ключ, он бывает ещё жив.
+          prose = line ~ /^[ \t]*#/
+          origin = $1 ":" $2
+          if (!prose && line !~ /[ \t]/) emit(line)
+          n = split(line, a, /[ \t,"\047{}]+/)
+          for (i = 1; i <= n; i++) { if (!prose) field(a[i]); p = index(a[i], "="); if (p) field(substr(a[i], p + 1)) } }
+    ' "$raw" > "$pairs"
+    cut -f1 "$pairs" | sort -u > "$values"
     [ "$unread" = 0 ] || echo "check-secrets: ПРЕДУПРЕЖДЕНИЕ: в $dir нечитаемых файлов ключей: $unread — значения из них не проверены"
+    [ "$binary" = 0 ] || echo "check-secrets: в $dir файлов: $binary — двоичный, не судится"
     if [ ! -s "$values" ]; then
         echo "check-secrets: ПРЕДУПРЕЖДЕНИЕ: в каталоге $dir нет значений от 16 знаков — проверять нечего"
         return 3
     fi
-    git_grep_values "$repo" "$values" "$hits" "$@" || return 4
-    # Печатаем ИМЕНА ФАЙЛОВ, а не строки: строка содержала бы сам ключ.
-    names=$(while IFS= read -r -d '' path && IFS= read -r -d '' lno && IFS= read -r text; do
-                printf '%s\n' "$path"
-            done < "$hits" | sort -u)
-    if [ -n "$names" ]; then
-        printf '%s\n' "$names" | sed 's|^|ЖИВОЙ КЛЮЧ В ФАЙЛЕ: |'
+    git_grep_values "$repo" "$values" "$hits" "$dir" "$@" || return 4
+    # Печатаем место в репозитории и источник «файл:строка», а не значение.
+    # Компонент пути с отрезком [A-Za-z0-9_-] от 16 знаков сам похож на ключ — скрывается
+    # целиком: у файла-пропуска бывает расширение («<ключ>.json»).
+    while IFS= read -r -d '' path && IFS= read -r -d '' lno && IFS= read -r text; do
+        while IFS=$'\t' read -r value origin; do
+            [[ "$text" == *"$value"* ]] || continue
+            shown=""
+            IFS=/ read -ra parts <<< "${origin%:*}"
+            for part in "${parts[@]}"; do
+                [[ "$part" =~ [A-Za-z0-9_-]{16,} ]] && part="[имя скрыто]"
+                shown="${shown:+$shown/}$part"
+            done
+            printf 'ЖИВОЙ КЛЮЧ В ФАЙЛЕ: %s:%s: значение из %s/%s:%s\n' "$path" "$lno" "$dir" "$shown" "${origin##*:}"
+        done < "$pairs"
+    done < "$hits" | sort -u > "$TMPD/dir.found"
+    if [ -s "$TMPD/dir.found" ]; then
+        cat "$TMPD/dir.found"
         echo "check-secrets: в коммите лежит значение из $dir — это И-3. Убери значение, оставь путь к файлу ключа"
         return 1
     fi
@@ -232,7 +256,7 @@ scan_env_source() {  # $1 репо, $2 файл, $3.. область git grep
         return 3
     fi
     cut -f2- "$pairs" | sort -u > "$valfile"
-    git_grep_values "$repo" "$valfile" "$hits" "$@" || return 4
+    git_grep_values "$repo" "$valfile" "$hits" "$envfile" "$@" || return 4
     # Сам источник, если он вдруг лежит в репо, не считается находкой.
     self=$(realpath -m "$envfile"); rel=""
     case "$self" in "$(realpath -m "$repo")"/*) rel="${self#"$(realpath -m "$repo")"/}" ;; esac
@@ -424,7 +448,7 @@ run_scan_inner() {  # $1 = каталог репо, $2 = режим all|staged, 
     # Источники значений — данные (secret-sources.yaml), не код: новый носитель
     # секрета добавляется строкой в конфиг. Само значение живёт только в
     # временных файлах 600 и в аргументах builtin printf; в вывод оно не идёт.
-    local sources_conf="${4:-}" warned=0 kind src_path required
+    local sources_conf="${4:-}" warned=0 broken=0 kind src_path required
     if [ -z "$sources_conf" ]; then
         local here; here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
         # В проекте конфиги лежат в harness/config рядом со scripts/, в пакете
@@ -462,17 +486,25 @@ run_scan_inner() {  # $1 = каталог репо, $2 = режим all|staged, 
                 warned=1
                 continue
             fi
+            rc=0
             case "$kind" in
-                env)     scan_env_source "$repo" "$src_path" "${SCOPE[@]}" || { rc=$?; [ "$rc" = 3 ] && warned=1 || fail=1; } ;;
-                каталог) scan_dir_source "$repo" "$src_path" "${SCOPE[@]}" || { rc=$?; [ "$rc" = 3 ] && warned=1 || fail=1; } ;;
+                env)     scan_env_source "$repo" "$src_path" "${SCOPE[@]}" || rc=$? ;;
+                каталог) scan_dir_source "$repo" "$src_path" "${SCOPE[@]}" || rc=$? ;;
                 *) echo "check-secrets: ПРЕДУПРЕЖДЕНИЕ: источник $src_path: неизвестный вид «$kind» — не проверен"; warned=1 ;;
             esac
+            # Исходы источника: 0 чисто, 3 проверено не всё (жёлтый), 4 сбой поиска
+            # (красный, но не «похоже на секрет»), прочее — найдено значение.
+            case "$rc" in 0) ;; 3) warned=1 ;; 4) broken=1 ;; *) fail=1 ;; esac
         done < <(parse_sources "$sources_conf")
         [ "$xtrace_was_on" = 1 ] && set -x
     fi
 
     if [ "$fail" = 1 ]; then
         echo "check-secrets: ПОХОЖЕ НА СЕКРЕТ В GIT — убери значение в \$SECRETS_DIR, в код клади путь/имя переменной (ложное срабатывание гасится маркером «$MARKER» в строке)"
+        return 1
+    fi
+    if [ "$broken" = 1 ]; then
+        echo "check-secrets: секреты НЕ проверены — сбой поиска (см. выше)"
         return 1
     fi
     if [ "$warned" = 1 ]; then
@@ -1003,6 +1035,9 @@ SHIM
             esac
             [ "$kod" = 1 ] || { echo "  сбой git ($vetka) дал код $kod, а не красный 1"; ok=1; }
             printf %s "$vyvod" | grep -qF 'git grep' || { echo "  сбой git ($vetka): нет слова о поиске в выводе"; ok=1; }
+            # Сбой поиска по значениям — не находка: «похоже на секрет» отправил бы искать то, чего нет.
+            [ "$vetka" != indeks ] && [ "${FAIL_MODE:-}" = values ] && printf %s "$vyvod" | grep -qF 'ПОХОЖЕ НА СЕКРЕТ' \
+                && { echo "  сбой git ($vetka) назван «похоже на секрет»"; ok=1; }
             rm -rf "$S"
         done
         return "$ok"

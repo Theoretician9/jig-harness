@@ -168,6 +168,8 @@ regex
 setsid
 timeout
 utc
+conftest     # файл pytest, письмо копии 29.11
+sfx          # звуковые эффекты, письмо копии sample-11 29.11
 allowlist
 allowlists
 denylist

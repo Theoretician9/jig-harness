@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""runner-job — то, что вход runner делает от root (одна строка sudoers, §7.4).
+
+`/etc/sudoers.d/runner`: `runner ALL=(root) NOPASSWD: /usr/local/sbin/runner-job`.
+Режимов ровно два, прочие доводы — код 2:
+
+  старт <id>   задание JSON на stdin (не больше JOB_MAX_BYTES): проверить,
+               записать jobs/<id>, взять место (ворота — любое из «всего»,
+               прочие — из «всего − только_ворота», не дольше ждать_места_с,
+               иначе код 3), запустить юнит и выйти сразу. Перед этим —
+               уборка прогонов старше суток (§3.2).
+  стоп <id>    systemctl stop runner-<id>.service, только если юнит в runner.slice.
+
+Место — файл slots/s<N> с id прогона; занято, пока жив jobs/<id> (снимает
+сборщик runner-collect). Данные — <корень>/conf/runner.yaml (кладёт установщик).
+
+Дверь стенда RUNNER_STAND_ROOT (корень вместо /srv/runner, тело — прямо
+процессом, без systemd-run) слушается только без SUDO_USER.
+
+Запуск: runner-job старт|стоп <id> · runner-job --selftest (без сервера).
+"""
+import fcntl
+import fnmatch
+import grp
+import importlib.machinery
+import importlib.util
+import json
+import math
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # иначе импорт входа оставит __pycache__ в /usr/local/bin
+
+
+def load_entry():
+    """Регулярка id и счёт мест — у входа; копия разошлась бы с ним молча.
+    В дереве вход лежит рядом, на сервере — в /usr/local/bin (root:root 755)."""
+    here = Path(__file__).resolve().parent / "runner-entry"
+    path = here if here.is_file() else Path("/usr/local/bin/runner-entry")
+    loader = importlib.machinery.SourceFileLoader("runner_entry", str(path))
+    spec = importlib.util.spec_from_loader("runner_entry", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ENTRY = load_entry()
+MODES = ("старт", "стоп")
+KINDS = ("ворота", "мутации", "пробы")
+STEPS = ("pre-commit", "выбор", "мутации", "пробы")
+SHAS = ("основа", "предмет", "база", "пакет")
+REQUIRED = ("id", "вид", *SHAS, "ступени", "потолки_с", "ждать_места_с", "среда", "паспорт", "семя")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+JOB_MAX_BYTES = 64 * 2**20  # семя — кэши ворот и мутаций, сейчас ~3,6 МБ
+STALE_SEC = 86400
+MAX_SEC = 86400  # потолок любого срока в задании: Infinity и 1e300 не должны дойти до systemd и ожидания
+LAUNCH_FAILED = 1
+NO_SLOT = 3
+BOX_DIRS = ("w", "log", "state", "tmp", "shm", "out")
+BOX_JOB_KEYS = ("id", "вид", *SHAS, "ступени", "потолки_с")  # среда, паспорт и семя коробке не нужны
+LIB = Path("/usr/local/lib/runner")
+
+
+def parse_args(argv: list[str]) -> tuple[str, str]:
+    """(режим, id) или ENTRY.Refused. Чистая."""
+    if len(argv) != 2 or argv[0] not in MODES:
+        raise ENTRY.Refused(f"ждали «{' | '.join(MODES)} <id>»")
+    if not ENTRY.valid_id(argv[1]):
+        raise ENTRY.Refused("id прогона не по регулярке")
+    return argv[0], argv[1]
+
+
+def env_allowed(name: str, rules: dict) -> bool:
+    return (name not in rules["запрет"]
+            and any(fnmatch.fnmatchcase(name, pattern) for pattern in rules["шаблоны"]))
+
+
+def is_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= value <= MAX_SEC)
+
+
+def validate_job(job, conf: dict) -> list[str]:
+    """Причины отказа задания; пусто — годно. Чистая."""
+    if not isinstance(job, dict):
+        return ["задание не объект JSON"]
+    errors = [f"нет поля {key}" for key in REQUIRED if key not in job]
+    if not (isinstance(job.get("id"), str) and ENTRY.valid_id(job["id"])):
+        errors.append("id не по регулярке")
+    if job.get("вид") not in KINDS:
+        errors.append(f"вид не из {KINDS}")
+    errors += [f"{key} не sha (40 hex)" for key in SHAS
+               if not (isinstance(job.get(key), str) and SHA_RE.fullmatch(job[key]))]
+    steps = job.get("ступени")
+    if not (isinstance(steps, list) and steps
+            and all(isinstance(step, dict) and step.get("имя") in STEPS for step in steps)):
+        errors.append(f"ступени — непустой список с именами из {STEPS}")
+    ceilings = job.get("потолки_с")
+    if not (isinstance(ceilings, dict) and all(is_number(v) for v in ceilings.values())):
+        errors.append("потолки_с — словарь чисел")
+    if not is_number(job.get("ждать_места_с")):
+        errors.append("ждать_места_с — не число")
+    env = job.get("среда")
+    if not isinstance(env, dict):
+        return errors + ["среда — не словарь"]
+    for name, value in env.items():
+        if not env_allowed(name, conf["среда"]):
+            errors.append(f"ключ среды вне списка: {name}")
+        elif not isinstance(value, str) or "\n" in value or "\0" in value:
+            errors.append(f"значение {name} не строка или с переводом строки")
+    for key in ("паспорт", "семя"):
+        if key in job and not isinstance(job[key], dict):
+            errors.append(f"{key} — не объект")
+    return errors
+
+
+def claim_slot(root: Path, run_id: str, kind: str, places: dict) -> int | None:
+    """Занять место под замком slots/lock; None — свободного нет.
+    Ворота берут сперва свои места (с конца), чтобы общие остались прочим."""
+    shared = places["всего"] - places["только_ворота"]
+    order = range(places["всего"], 0, -1) if kind == "ворота" else range(1, shared + 1)
+    with open(root / "slots" / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for slot in order:
+            if not ENTRY.slot_busy(root, slot):
+                (root / "slots" / f"s{slot}").write_text(f"{run_id}\n", encoding="utf-8")
+                return slot
+    return None
+
+
+def wait_slot(root: Path, run_id: str, kind: str, places: dict, wait_sec: float) -> int | None:
+    deadline = time.monotonic() + wait_sec
+    while True:
+        slot = claim_slot(root, run_id, kind, places)
+        if slot is not None or time.monotonic() >= deadline:
+            return slot
+        time.sleep(1)
+
+
+def stale_ids(names, now_ns: int) -> list[str]:
+    """Id старше суток по эпохе в самом id; прочие имена не трогаются. Чистая."""
+    return sorted(name for name in names
+                  if ENTRY.valid_id(name) and now_ns - int(name.rsplit("-", 1)[1]) > STALE_SEC * 10**9)
+
+
+def git(repo: Path, *args: str) -> list[str]:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return done.stdout.split()
+
+
+def unit_loaded(run_id: str) -> bool:
+    """Есть ли юнит прогона: без systemd (стенд) его нет."""
+    try:
+        shown = subprocess.run(["systemctl", "show", "-p", "LoadState", f"runner-{run_id}.service"],
+                               capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return False
+    return "LoadState=loaded" in shown.split()
+
+
+def sweep(root: Path, now_ns: int) -> None:
+    """Итоги, рабочие каталоги и refs/runs/<id>/* старше суток; живой jobs/<id> не трогаем.
+    Задание старше суток без юнита — осиротевшее (запуск упал или юнит ушёл): его снимаем,
+    иначе оно держит место навсегда."""
+    jobs = root / "jobs"
+    for run_id in stale_ids(os.listdir(jobs) if jobs.is_dir() else [], now_ns):
+        if not unit_loaded(run_id):
+            (jobs / run_id).unlink(missing_ok=True)
+    for kind in ("results", "run"):
+        where = root / kind
+        names = os.listdir(where) if where.is_dir() else []
+        for run_id in stale_ids(names, now_ns):
+            if not (root / "jobs" / run_id).exists():
+                shutil.rmtree(where / run_id, ignore_errors=True)
+    for name in ENTRY.REPOS:
+        repo = root / "repo" / f"{name}.git"
+        if not repo.is_dir():
+            continue
+        refs = git(repo, "for-each-ref", "--format=%(refname)", "refs/runs/")
+        ids = {ref.split("/")[2] for ref in refs}
+        for run_id in stale_ids(ids, now_ns):
+            for ref in refs:
+                if ref.split("/")[2] == run_id:
+                    git(repo, "update-ref", "-d", ref)
+        git(repo, "gc", "--auto", "--quiet")
+
+
+def box_job(job: dict) -> dict:
+    """Задание в том виде, что видит коробка. Чистая."""
+    return {key: job[key] for key in BOX_JOB_KEYS}
+
+
+def prepare_run_dir(root: Path, run_id: str, slot: int, job: dict, stand: bool) -> None:
+    """run/<id>: каталоги коробки под runner-sN; в etc-harness (root, читаема всем) — копия задания и
+    паспорт коробки: install.conf и harness.conf задания (§6.2), их коробка видит как /etc/harness.
+    jobs/<id> остаётся 700 root — по нему сборщик судит о прогоне, а не по тому, что лежит у коробки."""
+    owner = None if stand else (pwd.getpwnam(f"runner-s{slot}").pw_uid, grp.getgrnam("runner-box").gr_gid)
+    run = root / "run" / run_id
+    for where, mode, own in [(run.parent, 0o750, False), (run, 0o711, False),
+                             *[(run / name, 0o700, True) for name in BOX_DIRS],
+                             (run / "etc-harness", 0o755, False)]:
+        where.mkdir(exist_ok=True)
+        where.chmod(mode)
+        if own and owner:
+            os.chown(where, *owner)
+    copy = run / "etc-harness" / "задание.json"
+    copy.write_text(json.dumps(box_job(job), ensure_ascii=False), encoding="utf-8")
+    copy.chmod(0o644)
+    for name in ("install.conf", "harness.conf"):
+        passport = run / "etc-harness" / name
+        passport.write_text(job["паспорт"][name], encoding="utf-8")
+        passport.chmod(0o644)
+
+
+def unit_command(run_id: str, slot: int, job: dict) -> list[str]:
+    """systemd-run коробки (§7.5). RuntimeMaxSec — сумма потолков ступеней + 60 с."""
+    run = f"/srv/runner/run/{run_id}"
+    binds = " ".join(f"{run}/{src}:{dst}" for src, dst in (
+        ("w", "/w"), ("log", "/var/log/harness"), ("state", "/var/lib/harness"), ("tmp", "/tmp"),
+        ("tmp", "/var/tmp"), ("shm", "/dev/shm"), ("out", "/out")))
+    props = [
+        "ProtectSystem=strict", "ProtectHome=yes",
+        "TemporaryFileSystem=/srv /opt /var /mnt /media",
+        "InaccessiblePaths=-/etc/sample-27 -/etc/ssh -/etc/sudoers -/etc/sudoers.d -/run/docker.sock -/run/user",
+        f"BindPaths={binds}",
+        f"BindReadOnlyPaths={run}/etc-harness:/etc/harness /srv/runner/repo",
+        "PrivateNetwork=yes", "PrivateIPC=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
+        "ProtectProc=invisible",
+        f"ExecStartPre={LIB}/runner-prepare {run_id}",
+        f"ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt /usr/local/sbin/runner-collect {run_id}",
+        f"RuntimeMaxSec={int(sum(job['потолки_с'].values())) + 60}",
+    ]
+    return ["systemd-run", f"--unit=runner-{run_id}", "--collect", "--no-block",
+            f"--uid=runner-s{slot}", "--gid=runner-box", "--slice=runner.slice",
+            *(f"--property={prop}" for prop in props),
+            *(f"--setenv={name}={value}" for name, value in sorted(job["среда"].items())),
+            f"{LIB}/runner-run", run_id]
+
+
+# Стенд повторяет юнит: prepare (ExecStartPre), run (ExecStart), collect (ExecStopPost) со средой Ф-23.
+# trap: «стоп» шлёт TERM всей группе — цепочка доживает до collect, как ExecStopPost.
+STAND_CHAIN = ('trap : TERM; "$1" "$2" "$5" && "$1" "$3" "$5"; code=$?; result=success; '
+               '[ "$code" = 0 ] || result=exit-code; '
+               'SERVICE_RESULT=$result EXIT_CODE=exited EXIT_STATUS=$code "$1" "$4" "$5"')
+
+
+def stand_chain_command(code_dir: Path, run_id: str) -> list[str]:
+    return ["bash", "-c", STAND_CHAIN, "chain", sys.executable,
+            *(str(code_dir / name) for name in ("runner-prepare", "runner-run", "runner-collect")), run_id]
+
+
+def launch(run_id: str, slot: int, job: dict, root: Path, stand: bool) -> None:
+    if not stand:
+        subprocess.run(unit_command(run_id, slot, job), check=True)
+        return
+    env = {**job["среда"], "RUNNER_STAND_ROOT": str(root), "PATH": os.environ.get("PATH", "")}
+    proc = subprocess.Popen(stand_chain_command(Path(__file__).resolve().parent, run_id),
+                            env=env, start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # pid — вторым словом метки места: им стенд снимает тело в «стоп».
+    with open(root / "slots" / f"s{slot}", "a", encoding="utf-8") as marker:
+        marker.write(f"{proc.pid}\n")
+
+
+def load_conf(path: Path) -> dict:
+    import yaml
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def prepare_dirs(root: Path, stand: bool) -> None:
+    """jobs/ и slots/ — 750 root:runner (§7.3, §7.8): agent не видит ни идущих прогонов, ни заданий.
+    chmod явно: mkdir(mode=) не правит существующий каталог и зависит от umask."""
+    for name in ("jobs", "slots"):
+        path = root / name
+        path.mkdir(exist_ok=True)
+        path.chmod(0o750)
+        if not stand:
+            shutil.chown(path, "root", "runner")
+
+
+def start(root: Path, run_id: str, stand: bool) -> int:
+    data = sys.stdin.buffer.read(JOB_MAX_BYTES + 1)
+    if len(data) > JOB_MAX_BYTES:
+        return refuse(f"задание больше {JOB_MAX_BYTES} байт")
+    try:
+        job = json.loads(data)
+    except ValueError as why:
+        return refuse(f"задание не JSON: {why}")
+    conf = load_conf(root / "conf" / "runner.yaml")
+    errors = validate_job(job, conf)
+    if not errors and job["id"] != run_id:
+        errors = [f"id задания {job['id']} не равен id команды"]
+    if errors:
+        return refuse("; ".join(errors))
+    sweep(root, time.time_ns())
+    jobs = root / "jobs"
+    if (jobs / run_id).exists() or (root / "results" / run_id).exists():
+        return refuse(f"прогон {run_id} уже был")
+    prepare_dirs(root, stand)
+    temp = jobs / f".{run_id}.tmp"
+    temp.write_bytes(data)
+    temp.chmod(0o600)
+    temp.rename(jobs / run_id)
+    slot = wait_slot(root, run_id, job["вид"], conf["места"], job["ждать_места_с"])
+    if slot is None:
+        (jobs / run_id).unlink()
+        print(f"runner-job: нет места за {job['ждать_места_с']} с", file=sys.stderr)
+        return NO_SLOT
+    try:
+        prepare_run_dir(root, run_id, slot, job, stand)
+        launch(run_id, slot, job, root, stand)
+    except Exception as why:
+        # Без отката jobs/<id> и метка держали бы место, пока их не снимет сутки.
+        (jobs / run_id).unlink(missing_ok=True)
+        (root / "slots" / f"s{slot}").unlink(missing_ok=True)
+        print(f"runner-job: запуск не удался: {type(why).__name__}: {why}", file=sys.stderr)
+        return LAUNCH_FAILED
+    print(json.dumps({"id": run_id, "место": slot}, ensure_ascii=False))
+    return 0
+
+
+def stop(root: Path, run_id: str, stand: bool) -> int:
+    if stand:
+        for marker in (root / "slots").glob("s*"):
+            words = marker.read_text(encoding="utf-8").split()
+            if words[:1] == [run_id] and len(words) > 1:
+                os.killpg(int(words[1]), signal.SIGTERM)
+                return 0
+        return 1
+    unit = f"runner-{run_id}.service"
+    shown = subprocess.run(["systemctl", "show", "-p", "LoadState", "-p", "Slice", unit],
+                           capture_output=True, text=True).stdout
+    props = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    if props.get("LoadState") != "loaded" or props.get("Slice") != "runner.slice":
+        print(f"runner-job: юнита {unit} в runner.slice нет", file=sys.stderr)
+        return 1
+    return subprocess.run(["systemctl", "stop", unit]).returncode
+
+
+def refuse(why: str) -> int:
+    print(f"runner-job: отказ — {why}", file=sys.stderr)
+    return ENTRY.REFUSED
+
+
+def selftest() -> int:
+    import tempfile
+    failures = []
+    paths = 0
+
+    def check(name: str, expected, actual) -> None:
+        nonlocal paths
+        paths += 1
+        if expected == actual:
+            print(f"  ок    {name}")
+        else:
+            failures.append(name)
+            print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+    def args_outcome(argv):
+        try:
+            return parse_args(argv)
+        except ENTRY.Refused:
+            return "отказ"
+
+    check("старт x-1-1", ("старт", "x-1-1"), args_outcome(["старт", "x-1-1"]))
+    check("стоп x-1-1", ("стоп", "x-1-1"), args_outcome(["стоп", "x-1-1"]))
+    for name, argv in {
+        "третий режим": ["чинить", "x-1-1"],
+        "лишний довод": ["старт", "x-1-1", "ещё"],
+        "режим без id": ["старт"],
+        "пусто": [],
+        "id: хвост /../../etc": ["старт", "x-1-1/../../etc"],
+        "id: начало ../": ["стоп", "../x-1-1"],
+        "id: без <нс>": ["старт", "host-1"],
+    }.items():
+        check(f"отказ: {name}", "отказ", args_outcome(argv))
+
+    conf = load_conf(Path(__file__).resolve().parent.parent / "config" / "runner.yaml")
+    good = {
+        "id": "sample-19-4242-1763900000000000000", "вид": "ворота",
+        **{key: "0123456789abcdef0123456789abcdef01234567" for key in SHAS},
+        "ступени": [{"имя": "pre-commit"}, {"имя": "выбор", "имена": ["права секретов"]}],
+        "потолки_с": {"pre-commit": 900, "выбор": 1800}, "ждать_места_с": 120,
+        "среда": {"HARNESS_GATE_RANGE": "a..b", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                  "GATES_RUN_TIMEOUT_SEC": "3600", "MUTATION_DEADLINE_TS": "1"},
+        "паспорт": {"install.conf": "", "harness.conf": "", "sha": ""}, "семя": {},
+    }
+    check("годное задание проходит", [], validate_job(good, conf))
+    for name, change, word in [
+        ("ключ среды вне списка", {"среда": {**good["среда"], "SECRET_TOKEN": "x"}}, "SECRET_TOKEN"),
+        ("HARNESS_HOME в среде", {"среда": {"HARNESS_HOME": "/srv/home"}}, "HARNESS_HOME"),
+        ("HARNESS_GIT_HISTORY в среде", {"среда": {"HARNESS_GIT_HISTORY": "x"}}, "HARNESS_GIT_HISTORY"),
+        ("PATH в среде", {"среда": {"PATH": "/tmp"}}, "PATH"),
+        ("значение с переводом строки", {"среда": {"LANG": "C\nPATH=/tmp"}}, "LANG"),
+        ("вид вне трёх", {"вид": "сборка"}, "вид"),
+        ("sha не 40 hex", {"основа": "abc"}, "основа"),
+        ("ступень неизвестна", {"ступени": [{"имя": "bash"}]}, "ступен"),
+        ("id вне регулярки", {"id": "x-1-1/../../etc"}, "id"),
+        ("ждать_места_с не число", {"ждать_места_с": "120"}, "ждать_места_с"),
+    ]:
+        errors = validate_job({**good, **change}, conf)
+        check(f"отказ задания: {name}", True, any(word in e for e in errors))
+    without = {k: v for k, v in good.items() if k != "паспорт"}
+    check("отказ задания: нет поля паспорт", True, any("паспорт" in e for e in validate_job(without, conf)))
+    check("отказ задания: не объект", True, bool(validate_job([good], conf)))
+    # json.loads принимает Infinity и NaN: бесконечное ожидание места держит root и ssh,
+    # бесконечный потолок валит unit_command уже ПОСЛЕ взятия места.
+    for name, change, word in [
+        ("ждать_места_с Infinity", {"ждать_места_с": float("inf")}, "ждать_места_с"),
+        ("ждать_места_с NaN", {"ждать_места_с": float("nan")}, "ждать_места_с"),
+        ("ждать_места_с 1e300", {"ждать_места_с": 1e300}, "ждать_места_с"),
+        ("потолок Infinity", {"потолки_с": {"pre-commit": float("inf")}}, "потолки_с"),
+        ("потолок 1e300", {"потолки_с": {"pre-commit": 1e300}}, "потолки_с"),
+    ]:
+        errors = validate_job({**good, **change}, conf)
+        check(f"отказ задания: {name}", True, any(word in e for e in errors))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("jobs", "slots", "conf"):
+            (root / name).mkdir()
+        places = {"всего": 3, "только_ворота": 1}
+        (root / "conf" / "runner.yaml").write_text(f"места: {json.dumps(places)}\n", encoding="utf-8")
+
+        def take(run_id: str, kind: str):
+            (root / "jobs" / run_id).write_text("{}")
+            return claim_slot(root, run_id, kind, places)
+
+        check("места: свободны все", {"всего": 3, "под_ворота": 1}, ENTRY.free_slots(root))
+        check("мутации берут общее 1", 1, take("a-1-1", "мутации"))
+        check("пробы берут общее 2", 2, take("c-1-1", "пробы"))
+        check("мутациям место ворот не дано", None, take("d-1-1", "мутации"))
+        check("места: свободно одно, под ворота", {"всего": 1, "под_ворота": 1}, ENTRY.free_slots(root))
+        check("ворота берут своё 3", 3, take("b-1-1", "ворота"))
+        check("воротам мест нет", None, take("e-1-1", "ворота"))
+        check("места: заняты все", {"всего": 0, "под_ворота": 0}, ENTRY.free_slots(root))
+        (root / "jobs" / "a-1-1").unlink()
+        check("метка без задания — место свободно", 1, take("f-1-1", "мутации"))
+        for run_id in ("b-1-1", "c-1-1", "f-1-1"):
+            (root / "jobs" / run_id).unlink()
+        check("ворота при всех свободных берут сперва своё 3", 3, take("g-1-1", "ворота"))
+        check("счёт: свободны общие, место ворот занято", {"всего": 2, "под_ворота": 0}, ENTRY.free_slots(root))
+
+    def start_with(root: Path, data: bytes, run_id: str, launcher):
+        """start() на стенде: задание — свой stdin, запуск — подставной."""
+        import io
+        saved = sys.stdin, globals()["launch"]
+        sys.stdin = io.TextIOWrapper(io.BytesIO(data))
+        globals()["launch"] = launcher
+        try:
+            return start(root, run_id, True)
+        except Exception as why:
+            return f"исключение {type(why).__name__}"
+        finally:
+            sys.stdin, globals()["launch"] = saved
+
+    def holders(root: Path) -> list[str]:
+        return sorted(p.read_text(encoding="utf-8").split()[0] for p in (root / "slots").glob("s*")
+                      if p.read_text(encoding="utf-8").split())
+
+    def stand_root_dir(tmp: str) -> Path:
+        root = Path(tmp)
+        (root / "conf").mkdir()
+        shutil.copy2(Path(__file__).resolve().parent.parent / "config" / "runner.yaml",
+                     root / "conf" / "runner.yaml")
+        return root
+
+    def fresh_job(**change) -> tuple[str, dict]:
+        run_id = f"x-1-{time.time_ns()}"
+        return run_id, {**good, "id": run_id, **change}
+
+    launched = []
+
+    def record(run_id, slot, job, root, stand):
+        launched.append(run_id)
+
+    def broken(run_id, slot, job, root, stand):
+        raise OverflowError("подставной сбой запуска")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = stand_root_dir(tmp)
+        run_id, job = fresh_job()
+        start_with(root, json.dumps(job).encode(), run_id, broken)
+        check("запуск упал — jobs/<id> снят, метки места с id нет", (False, []),
+              ((root / "jobs" / run_id).exists(), [h for h in holders(root) if h == run_id]))
+        check("запуск упал — все места снова свободны",
+              load_conf(root / "conf" / "runner.yaml")["места"]["всего"],
+              ENTRY.free_slots(root)["всего"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = stand_root_dir(tmp)
+        # json.dumps пишет float("inf") словом Infinity — тем, что пришлёт клиент.
+        run_id, job = fresh_job(ждать_места_с=float("inf"), потолки_с={"pre-commit": float("inf")})
+        body = json.dumps(job)
+        launched.clear()
+        code = start_with(root, body.encode(), run_id, record)
+        check("Infinity в задании — отказ до места: код 2, не запущен, jobs/<id> нет, меток нет",
+              (ENTRY.REFUSED, [], False, []),
+              (code, launched, (root / "jobs" / run_id).exists(), holders(root)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = stand_root_dir(tmp)
+        # Каталоги прежней установки с прежними правами: exist_ok их не поправит.
+        (root / "jobs").mkdir(mode=0o711)
+        (root / "slots").mkdir(mode=0o755)
+        (root / "jobs").chmod(0o711)
+        (root / "slots").chmod(0o755)
+        run_id, job = fresh_job()
+        launched.clear()
+        code = start_with(root, json.dumps(job).encode(), run_id, record)
+        check("старт: jobs/ и slots/ — 750 (§7.8: закрыты для agent)", (0, "0o750", "0o750"),
+              (code, oct((root / "jobs").stat().st_mode & 0o777),
+               oct((root / "slots").stat().st_mode & 0o777)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "jobs").mkdir()
+        now_ns = time.time_ns()
+        old, young = f"h-1-{now_ns - 2 * STALE_SEC * 10**9}", f"h-1-{now_ns - 3600 * 10**9}"
+        for run_id in (old, young):
+            (root / "jobs" / run_id).write_text("{}")
+        sweep(root, now_ns)
+        check("уборка: jobs/<id> старше суток без юнита снят, молодой цел", (False, True),
+              ((root / "jobs" / old).exists(), (root / "jobs" / young).exists()))
+
+    day = STALE_SEC * 10**9
+    now = 1763900000 * 10**9
+    names = [f"h-1-{now - 2 * day}", f"h.x-2-{now - day // 24}", "lock", f"h-1-{now - 2 * day}/..", ".tmp"]
+    check("уборка: старше суток — только он", [f"h-1-{now - 2 * day}"], stale_ids(names, now))
+
+    command = unit_command("x-1-1", 2, good)
+    check("юнит: место — свой пользователь", True, "--uid=runner-s2" in command)
+    check("юнит: срез runner.slice", True, "--slice=runner.slice" in command)
+    check("юнит: RuntimeMaxSec = потолки + 60", True, "--property=RuntimeMaxSec=2760" in command)
+    check("юнит: среда задания — в --setenv", True, "--setenv=LANG=C.UTF-8" in command)
+    check("юнит: сеть закрыта", True, "--property=PrivateNetwork=yes" in command)
+    # «+» не выводит из mount-namespace юнита: под TemporaryFileSystem=/srv сборщик видел
+    # бы пустой /srv. Живьём это судит runner-probe-limit.sh --live, здесь — договор строки.
+    check("юнит: сборщик в mnt-ns хоста (nsenter)", True,
+          "--property=ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt /usr/local/sbin/runner-collect x-1-1"
+          in command)
+
+    boxed = box_job(good)
+    check("задание коробки: без среды, паспорта и семени", True,
+          not {"среда", "паспорт", "семя"} & boxed.keys() and boxed["ступени"] == good["ступени"])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        prepare_run_dir(root, "x-1-1", 1, good, True)
+        copy = root / "run" / "x-1-1" / "etc-harness" / "задание.json"
+        check("run/<id>: копия задания читаема слотом, 644", (boxed, 0o644),
+              (json.loads(copy.read_text(encoding="utf-8")) if copy.is_file() else None,
+               copy.stat().st_mode & 0o777 if copy.is_file() else None))
+        check("run/<id>: каталоги коробки есть, out 700", (True, 0o700),
+              (all((root / "run" / "x-1-1" / name).is_dir() for name in BOX_DIRS),
+               (root / "run" / "x-1-1" / "out").stat().st_mode & 0o777))
+        # 750, как ставит установщик: 711 открыл бы agent путь к run/<id>/etc-harness по id.
+        check("run/: закрыт для иных, 750", 0o750, (root / "run").stat().st_mode & 0o777)
+        # ловит: паспорт задания не лёг в etc-harness — коробка без install.conf/harness.conf читает
+        # умолчания (LOG_DIR=/etc/harness/log, нет HEAVY_SLOTS…): живьём 26.11 ворота писали журнал
+        # мимо итога, heavy-slot падал на /etc/harness/log/heavy-slots (спека §6.2: пишет runner-job).
+        texts = {"install.conf": 'PROJECT_DIR="/w/project"\n', "harness.conf": 'HEAVY_SLOTS=2\n'}
+        prepare_run_dir(root, "x-1-2", 1, {**good, "паспорт": {**texts, "sha": ""}}, True)
+        etc = root / "run" / "x-1-2" / "etc-harness"
+        check("run/<id>: паспорт коробки — install.conf и harness.conf из задания, 644",
+              {name: (text, 0o644) for name, text in texts.items()},
+              {name: ((etc / name).read_text(encoding="utf-8"), (etc / name).stat().st_mode & 0o777)
+               if (etc / name).is_file() else None for name in texts})
+    chain = stand_chain_command(Path("/code"), "x-1-1")
+    check("стенд: prepare, run, collect по порядку", ["runner-prepare", "runner-run", "runner-collect"],
+          [Path(word).name for word in chain if Path(word).name.startswith("runner-")])
+
+    print(f"SELFTEST runner-job: {'зелёный' if not failures else 'КРАСНЫЙ'} "
+          f"(путей {paths}, ПЛОХО {len(failures)})")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--selftest"]:
+        return selftest()
+    try:
+        mode, run_id = parse_args(argv)
+    except ENTRY.Refused as why:
+        return refuse(str(why))
+    stand = ENTRY.stand_root()
+    root = Path(stand or "/srv/runner")
+    return (start if mode == "старт" else stop)(root, run_id, stand is not None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

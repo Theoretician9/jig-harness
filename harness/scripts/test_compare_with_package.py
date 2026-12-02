@@ -17,11 +17,15 @@
       раскладки разошлись с пакетом → rc 0 и строка-причина, без «cp … в пакет»;
       хозяин с тем же расхождением → rc 1, как прежде.
   (ж) код стороны runner (harness/runner/*) — файл харнеса: без двойника в пакете → rc 1.
+  (з) .claude/settings.json проекта (пара пакетного project-settings.json, её везёт в
+      пакет очередь слияния): subagentPromptCacheTtl = "1h".
 Стенды (а)–(д) — хозяин: правило «правка только в проекте умрёт» — его.
-Дверь пробы: COMPARE_WITH_PACKAGE_GATE — путь копии гейта (мутации).
+Дверь пробы: COMPARE_WITH_PACKAGE_GATE — путь копии гейта (мутации);
+PROJECT_SETTINGS_FILE — путь копии настроек для случая (з).
 
 Прогон: python3 scripts/test_compare_with_package.py
 """
+import json
 import os
 import shutil
 import subprocess
@@ -33,6 +37,8 @@ from pathlib import Path
 GATE = Path(os.environ.get("COMPARE_WITH_PACKAGE_GATE")
             or Path(__file__).resolve().parent / "compare-with-package.py")
 JOURNAL = "docs/ИЗМЕНЕНИЯ-ПАКЕТА.md"
+SETTINGS = Path(os.environ.get("PROJECT_SETTINGS_FILE")
+                or Path(__file__).resolve().parent.parent / ".claude" / "settings.json")
 
 paths = 0
 failures = 0
@@ -220,6 +226,13 @@ def main() -> int:
         rc, out = run_gate(prj, conf, ["harness/runner/runner-entry"])
         check("(ж) harness/runner/runner-entry без двойника в пакете — отказ", rc == 1, out)
         check("(ж) …и назван путь двойника", "harness/runner/runner-entry" in out, out)
+
+        # (з) Помощники ждут фоновые прогоны дольше 5 минут: кэш промпта остывает,
+        # и ~70 тыс. контекста пишутся заново (замер 28.11: 110 раз/сутки, 38 $/сутки).
+        # Без ключа Claude Code берёт 5 минут; часовой кэш переживает ожидание.
+        ttl = json.loads(SETTINGS.read_text(encoding="utf-8")).get("subagentPromptCacheTtl")
+        check("(з) .claude/settings.json: subagentPromptCacheTtl = 1h", ttl == "1h",
+              f"{SETTINGS}: {ttl!r}")
 
         # Здоровый: двойник закоммичен и совпадает, пакет чист.
         prj, pkg, conf = stand(base, "ok")

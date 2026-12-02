@@ -14,6 +14,15 @@
              прогон локально» в stderr и событие runner.fallback в журнале runner).
 
     remote-run.py ворота --основа <sha> --предмет <sha> --база <sha> --ступени <json> --итог-в <каталог>
+    remote-run.py ворота --тень --основа <sha> --предмет <sha> --база <sha>
+        Тень (спека §3.1 п. 2): задание уходит на runner, итог НЕ ждётся. Со stdin — две строки JSON:
+        ступени задания (раньше: версии уходят, пока здешние ворота считают; пусто — отправлять нечего),
+        затем здешний вердикт; клиент кладёт пару в $STATE_DIR/runner/тень/<id>.json, пустой вердикт —
+        задание снято.
+    remote-run.py тень-сверить [--до <время>]
+        Судит законченные пары (§9.2): совпало — runner.shadow; разный итог имени — соло-задание на
+        runner и `gates.sh --только <имя>` здесь, затем runner.flake (соло совпали) или runner.diverge.
+        Незаконченная пара остаётся; повторный вызов судит дальше. 0 — всегда, кроме недоступного входа (10).
     remote-run.py пробы|мутации --дерево <каталог> --ступени <json> --итог-в <каталог>
     remote-run.py сироты
         Ступень — {"имя", "потолок_с", …}: потолок клиент переносит в задание.потолки_с.
@@ -29,6 +38,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import fnmatch
 import hashlib
 import importlib.machinery
@@ -162,7 +172,7 @@ def refuse_redirects(*repos: Path) -> None:
 def ask_ready(d: Door) -> dict:
     timeout = int(d.values.get("RUNNER_SSH_TIMEOUT_SEC") or 10)
     try:
-        done = subprocess.run(ssh_argv(d, "готов"), capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(ssh_argv(d, "готов"), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise Unavailable(f"ssh не ответил за {timeout} с") from None
     if done.returncode:
@@ -229,7 +239,7 @@ class Request(NamedTuple):
     subject: str       # "" — взять снимок дерева
     range_base: str
     stages: list
-    out_dir: Path
+    out_dir: Path | None  # None — итог не распаковывается (тень, соло-перегон)
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -287,7 +297,7 @@ def push_refs(d: Door, repo: Path, name: str, refs: dict[str, str]) -> None:
     argv = ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "push", "-q", url,
             *(f"{sha}:{ref}" for ref, sha in refs.items())]
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=PUSH_TIMEOUT_SEC)
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=PUSH_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
         raise Unavailable(f"отправка версии в {name}: не уложилась в {PUSH_TIMEOUT_SEC} с") from None
     if done.returncode:
@@ -317,6 +327,9 @@ def passport_texts() -> dict:
         kept = {k: v for k, v in values.items() if not any(fnmatch.fnmatchcase(k, p) for p in strike)}
         if name == "harness.conf":
             kept["REMOTE_RUNNER"] = ""
+        else:
+            # Только install.conf: pre-commit-gate.sh читает ключ из паспорта, не из окружения.
+            kept["PRE_COMMIT_HERE_ONLY"] = " ".join(conf["здесь_pre_commit"])
         kept = {k: boxed.get(k, v) for k, v in kept.items()}
         texts[name] = "".join(f'{k}="{v}"\n' for k, v in kept.items())
     present = {k for text in texts.values() for k in config.из_текста(text)}
@@ -353,13 +366,17 @@ def build_job(d: Door, req: Request, run_id: str, subject: str, package_sha: str
             "ступени": [{k: v for k, v in step.items() if k != "потолок_с"} for step in req.stages],
             "потолки_с": {step["имя"]: step["потолок_с"] for step in req.stages},
             "ждать_места_с": number(d.values, "RUNNER_WAIT_SEC", 120),
-            "среда": env, "паспорт": build_passport(env), "семя": {}}
+            "среда": env, "семя": {},
+            "паспорт": build_passport({k: v for k, v in env.items() if k not in runner_conf()["среда"]["предмета"]})}
 
 
 def ssh_call(d: Door, *command: str, data: str | None = None, timeout: float):
     """Ответ входа runner или None, если ssh не уложился в предел."""
     try:
-        return subprocess.run(ssh_argv(d, *command), input=data, capture_output=True, text=True, timeout=timeout)
+        # ssh читает stdin до EOF и съедает строки клиента тени; без данных — /dev/null.
+        # input= вместе со stdin= даёт ValueError, поэтому второе — только при data is None.
+        stdin = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+        return subprocess.run(ssh_argv(d, *command), **stdin, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
 
@@ -394,15 +411,19 @@ def cancel_orphans(d: Door) -> None:
             cancel(d, name)
 
 
+def run_state(d: Door, run_id: str) -> str | None:
+    """«идёт» / «готов» / «нет такого»; None — вход не ответил."""
+    done = ssh_call(d, f"состояние {run_id}", timeout=number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10))
+    return done.stdout.strip() if done is not None and done.returncode == 0 else None
+
+
 def wait_for_result(d: Door, run_id: str) -> None:
     """Ждать итог. Опрос, молчащий дольше RUNNER_LOST_SEC, — потеря связи: снять прогон; долгое «идёт» — нет."""
     poll = number(d.values, "RUNNER_POLL_SEC", 15)
     lost = number(d.values, "RUNNER_LOST_SEC", 300)
-    timeout = number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10)
     silent_since = None
     while True:
-        done = ssh_call(d, f"состояние {run_id}", timeout=timeout)
-        answer = done.stdout.strip() if done is not None and done.returncode == 0 else None
+        answer = run_state(d, run_id)
         if answer == "готов":
             return
         if answer == "нет такого":
@@ -423,7 +444,7 @@ def result_limit(d: Door) -> int:
 
 def fetch_result(d: Door, run_id: str) -> bytes:
     limit = result_limit(d)
-    proc = subprocess.Popen(ssh_argv(d, f"итог {run_id}"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(ssh_argv(d, f"итог {run_id}"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     watchdog = threading.Timer(RESULT_READ_TIMEOUT_SEC, proc.kill)
     watchdog.start()
     try:
@@ -500,10 +521,12 @@ def start_run(d: Door, job: dict) -> None:
         raise Unavailable(f"прогнать: код {done.returncode}: {last}")
 
 
-def run(d: Door, req: Request) -> int:
-    """Одна дорога на ворота, мутации и пробы: версия → задание → опрос → итог."""
+def submit_job(d: Door, req: Request, late_stages=None) -> tuple[dict, dict] | None:
+    """Версия → задание: всё до запуска на runner. Возврат — задание и ответ готовности входа.
+    late_stages — ступени, которых пока нет (тень): версии уходят раньше, ступени берутся перед
+    заданием; пустые — отправлять нечего, None."""
     tree = req.tree or d.project
-    ready(d)
+    answer = ready(d)
     package_sha = package_head(d)
     subject = req.subject
     if not subject:
@@ -511,17 +534,82 @@ def run(d: Door, req: Request) -> int:
         if not check_secrets("--range", f"HEAD..{subject}", str(tree), cwd=tree):
             raise Unavailable("снимок с секретом")
     refuse_redirects(tree)
-    job = build_job(d, req, new_run_id(), subject, package_sha)
-    run_id = job["id"]
+    run_id = new_run_id()
     shas = (("основа", req.base_commit), ("предмет", subject), ("база", req.range_base))
     push_refs(d, tree, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in shas})
     push_refs(d, d.package, "package", {f"refs/runs/{run_id}/пакет": package_sha})
+    if late_stages:
+        req = req._replace(stages=late_stages())
+        if not req.stages:
+            return None
+    job = build_job(d, req, run_id, subject, package_sha)
     start_run(d, job)
-    wait_for_result(d, run_id)
+    return job, answer
+
+
+def log_root(d: Door) -> Path:
+    root, values = passport()
+    return Path(values.get("LOG_DIR") or config._места(root)["LOG_DIR"])
+
+
+def keep_gate_timing(d: Door, folder: Path) -> None:
+    """gate.check runner — в журнал gates-timing каталога $LOG_DIR/runner/: читатели длительностей не
+    смешают скорости машин (§5.2). Запись — через events.emit; каталог журнала подменяется только
+    на время записи, состояние журналов остаётся общим."""
+    rows = folder / "gates-timing.jsonl"
+    if not rows.is_file():
+        return
+    saved = {k: os.environ.get(k) for k in ("HARNESS_LOG_DIR", "HARNESS_EVENTS_STATE")}
+    target = log_root(d) / "runner"
+    target.mkdir(parents=True, exist_ok=True)
+    os.environ.update(HARNESS_EVENTS_STATE=events.state_dir(), HARNESS_LOG_DIR=str(target))
     try:
-        summary = receive_result(d, job, req.out_dir)
+        for line in rows.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+                events.emit(SRC, row["event"], row["outcome"], journal="gates-timing", data=row.get("data"),
+                            at=row.get("ts"))
+            except (ValueError, KeyError, TypeError):
+                continue  # строка коробки без события — не журнал
     finally:
-        (pending_dir(d) / run_id).unlink(missing_ok=True)
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def check_gate_stages(req: Request, summary: dict) -> None:
+    """Итог «готов» без ступени или без её кода — не зелёный: клиент уйдёт на здешний путь."""
+    got = {step.get("имя"): step for step in summary.get("ступени", []) if isinstance(step, dict)}
+    for step in req.stages:
+        name = step["имя"]
+        code = got.get(name, {}).get("код")
+        if not isinstance(code, int):
+            raise Unavailable(f"итог runner неполный: нет ступени {name} с кодом")
+        if code:
+            return  # красная ступень останавливает коробку: следующие не шли, и это не дыра
+
+
+def run(d: Door, req: Request) -> int:
+    """Одна дорога на ворота, мутации и пробы: версия → задание → опрос → итог."""
+    job, _ = submit_job(d, req)
+    run_id = job["id"]
+    emit_runner("runner.start", "ok", {"id": run_id})
+    began, verdict = time.monotonic(), "error"
+    try:
+        wait_for_result(d, run_id)
+        try:
+            summary = receive_result(d, job, req.out_dir)
+        finally:
+            (pending_dir(d) / run_id).unlink(missing_ok=True)
+        if summary.get("исход") in ("готов", "предел"):
+            verdict = "ok"
+    finally:
+        emit_runner("runner.end", verdict, {"id": run_id, "секунд": round(time.monotonic() - began, 1),
+                                            "исход": summary.get("исход") if verdict == "ok" else "error"})
+    if req.kind == "ворота":
+        keep_gate_timing(d, req.out_dir)
     outcome = summary.get("исход")
     answer = {"машина": "runner", "исход": outcome, "ступени": summary.get("ступени", [])}
     if outcome == "предел":
@@ -529,6 +617,8 @@ def run(d: Door, req: Request) -> int:
         return LIMIT
     if outcome != "готов":
         raise Unavailable(f"итог runner битый: исход {outcome!r}")
+    if req.kind == "ворота":
+        check_gate_stages(req, summary)
     print(json.dumps(answer, ensure_ascii=False))
     return 0
 
@@ -545,30 +635,293 @@ def with_door(action) -> int:
         return fallback(str(why))
 
 
-def parse_request(kind: str, argv: list[str]) -> Request:
+def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
+    """Запрос и признак тени: тень отправляет задание и не берёт итог, потому --итог-в ей не нужен."""
     parser = argparse.ArgumentParser(prog=f"remote-run.py {kind}")
-    parser.add_argument("--ступени", required=True)
-    parser.add_argument("--итог-в", required=True)
+    parser.add_argument("--ступени")
     if kind == "ворота":
+        parser.add_argument("--тень", action="store_true")
+        parser.add_argument("--итог-в")
         for name in ("основа", "предмет", "база"):
             parser.add_argument(f"--{name}", required=True)
     else:
+        parser.add_argument("--итог-в", required=True)
         parser.add_argument("--дерево", required=True)
     args = vars(parser.parse_args(argv))
-    stages, out_dir = json.loads(args["ступени"]), Path(args["итог_в"])
+    shadow = bool(args.get("тень"))
+    if not shadow and not (args["итог_в"] and args["ступени"]):
+        parser.error("нужны --ступени и --итог-в (или --тень)")
+    stages = json.loads(args["ступени"]) if args["ступени"] else []
+    out_dir = Path(args["итог_в"]) if args["итог_в"] else None
     if kind == "ворота":
-        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir)
+        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir), shadow
     tree = Path(args["дерево"])
     head = git_out(tree, "rev-parse", "HEAD")
-    return Request(kind, tree, head, "", head, stages, out_dir)
+    return Request(kind, tree, head, "", head, stages, out_dir), shadow
 
 
 def cmd_run(kind: str, argv: list[str]) -> int:
-    req = parse_request(kind, argv)
-    return with_door(lambda d: run(d, req))
+    req, shadow = parse_request(kind, argv)
+    return with_door(lambda d: start_shadow(d, req) if shadow else run(d, req))
+
+
+def cmd_settle(argv: list[str]) -> int | None:
+    if argv and (len(argv) != 2 or argv[0] != "--до"):
+        return None
+    until = float(argv[1]) if argv else None
+    return with_door(lambda d: settle_pairs(d, until))
+
+
+# ---- тень: пары, сверка, правило флейка (спека §3.1 п. 2, §9.2) ----
+
+PAIR_MAX_AGE_SEC = 86400  # итоги и ссылки runner живут сутки (§3.2): позже итога не будет
+
+
+def shadow_dir(d: Door) -> Path:
+    return d.state_dir / "runner" / "тень"
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Атомарно: сверку и отправку ведут разные процессы."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    temp.rename(path)
+
+
+def start_shadow(d: Door, req: Request) -> int:
+    """Отправить задание тени и НЕ ждать итога. Со stdin приходят строка ступеней (отправка версий
+    начата раньше) и строка здешнего вердикта; пара ложится файлом. Пустой вердикт — пара не нужна,
+    задание снимается."""
+    def read_line() -> list | dict:
+        try:
+            return json.loads(sys.stdin.readline() or "null")
+        except ValueError:
+            return None
+
+    sent = submit_job(d, req, late_stages=lambda: read_line() or [])
+    if sent is None:
+        return 0
+    job, answer = sent
+    run_id = job["id"]
+    verdict = read_line()
+    if isinstance(verdict, dict) and verdict:
+        write_json(shadow_dir(d) / f"{run_id}.json",
+                   {"задание": job, "локально": verdict, "sha_входа": answer.get("sha_входа")})
+        (pending_dir(d) / run_id).unlink(missing_ok=True)
+    else:
+        cancel(d, run_id)
+    return 0
+
+
+def selection_names(job: dict) -> list:
+    return next((step.get("имена", []) for step in job["ступени"] if step["имя"] == "выбор"), [])
+
+
+def local_results(local: dict, scope: list, here: list) -> tuple[set, dict | None]:
+    """Красные pre-commit здешнего вердикта и {имя: красная?} выбора (None — выбор здесь не шёл).
+    Судится то, что гнал runner: гейты here (runner.yaml → здесь_pre_commit) коробка не гонит."""
+    reds = set(local.get("красные") or [])
+    if local.get("ступень") == "pre-commit":
+        return reds - set(here), None
+    return set(), {name: name in reds for name in local.get("выбор") or [] if name in scope}
+
+
+def runner_results(summary: dict, names: list) -> tuple[set, dict | None]:
+    """Красные pre-commit итога runner и {имя: красная?} выбора (None — выбор не шёл). names —
+    выбор задания: runner-run пишет ступень {имя, код, секунд}, своих имён выбора у неё нет."""
+    steps = {step["имя"]: step for step in summary.get("ступени", [])}
+    pre = steps.get("pre-commit")
+    if pre and pre.get("код"):
+        return set(pre.get("красные") or []), None
+    selection = steps.get("выбор") or {}
+    reds = set(selection.get("красные") or [])
+    return set(), {name: name in reds for name in names}
+
+
+def gate_output_parser():
+    """Разбор вывода ворот — у очереди слияния (red_names, read_log): вывод runner судится той же
+    грамматикой строк, что очередь читает у своих ворот; копия разошлась бы с ней молча."""
+    spec = importlib.util.spec_from_file_location("merge_queue_lib", HERE / "merge-queue.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fetch_summary(d: Door, job: dict) -> dict:
+    """Итог runner; красным ступеням — «красные» из вывод-<ступень>.log: в ступени.jsonl их нет."""
+    with tempfile.TemporaryDirectory(prefix="mq-runner-") as tmp:
+        summary = receive_result(d, job, Path(tmp))
+        parser = gate_output_parser()
+        for step in summary.get("ступени", []):
+            if step.get("код"):
+                step["красные"] = parser.red_names(parser.read_log(Path(tmp), step["имя"]))
+        return summary
+
+
+def solo_job_request(job: dict, name: str) -> Request:
+    ceiling = (job.get("потолки_с") or {}).get("выбор") or 3600
+    return Request("ворота", None, job["основа"], job["предмет"], job["база"],
+                   [{"имя": "выбор", "имена": [name], "потолок_с": ceiling}], None)
+
+
+def start_solo(d: Door, job: dict, name: str) -> str:
+    """Новое задание на тот же предмет с одной проверкой; задание переживает клиент."""
+    solo, _ = submit_job(d, solo_job_request(job, name))
+    (pending_dir(d) / solo["id"]).unlink(missing_ok=True)
+    return solo["id"]
+
+
+def local_solo(d: Door, job: dict, name: str) -> bool:
+    """Красна ли проверка здесь: `gates.sh --только <имя>` в дереве на предмет (HEAD — основа)."""
+    where = d.project / ".claude" / "worktrees" / f"shadow-{os.getpid()}-{time.time_ns()}"
+    git_out(d.project, "worktree", "add", "--detach", str(where), job["основа"])
+    try:
+        git_out(where, "read-tree", "--reset", "-u", job["предмет"])
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+               "LOG_DIR": str(log_root(d)), "HARNESS_GATE_RANGE": f"{job['база']}..{job['предмет']}"}
+        try:
+            done = subprocess.run(["bash", "scripts/gates.sh", "--только", name], cwd=where, env=env,
+                                  capture_output=True, timeout=number(d.values, "GATES_RUN_TIMEOUT_SEC", 5400))
+            return done.returncode != 0
+        except subprocess.TimeoutExpired:
+            return True
+    finally:
+        git_out(d.project, "worktree", "remove", "--force", str(where))
+
+
+def count_pair(d: Door, pair: dict) -> int:
+    """Пар с обнуления; правка кода стороны runner (sha_входа) или паспорта обнуляет счёт (§9.2).
+    Пара чужого ключа, отправленная раньше обнуления, — 0: её итог приходит позже новых (сверка
+    идёт по имени файла, а в нём pid), и она не свидетель ни нового ключа, ни повода его сбросить."""
+    path = d.state_dir / "runner" / "тень-счёт.json"
+    key = {"sha_входа": pair.get("sha_входа"), "паспорт_sha": pair["задание"]["паспорт"]["sha"]}
+    born = int(pair["задание"]["id"].rsplit("-", 1)[-1])  # new_run_id: хвост — time_ns отправки
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if state.get("ключ") != key:
+        if born < state.get("с", 0):
+            return 0
+        state = {"ключ": key, "пар": 0, "с": born}
+    state["пар"] += 1
+    write_json(path, state)
+    return state["пар"]
+
+
+def emit_runner(event: str, outcome: str, data: dict) -> None:
+    events.emit(SRC, event, outcome, journal="runner", data=data)
+
+
+def conclude(d: Door, path: Path, pair: dict, flakes: dict, diverged: dict) -> None:
+    """Суд над парой: события, счёт, пара снята. flakes/diverged — {имя: данные}."""
+    count = count_pair(d, pair)
+    run_id = pair["задание"]["id"]
+    for name, data in flakes.items():
+        emit_runner("runner.flake", "ok", {"имя": name, "id": run_id, "пар": count, **data})
+    for name, data in diverged.items():
+        emit_runner("runner.diverge", "error", {"имя": name, "id": run_id, "пар": count, **data})
+    if not flakes and not diverged:
+        emit_runner("runner.shadow", "ok", {"id": run_id, "пар": count})
+    path.unlink(missing_ok=True)
+
+
+def too_old(path: Path) -> bool:
+    return time.time() - path.stat().st_mtime > PAIR_MAX_AGE_SEC
+
+
+def candidates_of(pair: dict, summary: dict) -> tuple[list, list]:
+    """(имена с разным итогом, из них красные pre-commit). У pre-commit соло нет: его имена —
+    не проверки gates.sh, расхождение там сразу расхождение. Выбор сравним, только если он шёл
+    на обеих сторонах: за красным pre-commit его нет, и «не шёл» — не «зелёный»."""
+    scope = selection_names(pair["задание"])
+    pre_mine, mine = local_results(pair["локально"], scope, runner_conf()["здесь_pre_commit"])
+    pre_theirs, theirs = runner_results(summary, scope)
+    pre = sorted(pre_mine ^ pre_theirs)
+    if pre or mine is None or theirs is None:
+        return pre, pre
+    return sorted(n for n in mine.keys() | theirs.keys() if mine.get(n) != theirs.get(n)), []
+
+
+def open_pair(d: Door, path: Path, pair: dict, summary: dict) -> None:
+    """Первый заход: итог runner получен. Совпало — суд; разное в pre-commit — расхождение;
+    разное в выборе — соло-задания на runner, пара ждёт их."""
+    differ, pre = candidates_of(pair, summary)
+    if not differ:
+        conclude(d, path, pair, {}, {})
+    elif pre:
+        conclude(d, path, pair, {}, {n: {"ступень": "pre-commit"} for n in pre})
+    else:
+        pair["кандидаты"] = {name: start_solo(d, pair["задание"], name) for name in differ}
+        write_json(path, pair)
+
+
+def finish_pair(d: Door, path: Path, pair: dict) -> None:
+    """Второй заход: все соло-задания готовы — перегон здесь и сравнение."""
+    job, flakes, diverged = pair["задание"], {}, {}
+    for name, solo_id in pair["кандидаты"].items():
+        solo = {"id": solo_id, "основа": job["основа"], "предмет": job["предмет"]}
+        there = runner_results(fetch_summary(d, solo), [name])[1].get(name)
+        here = local_solo(d, job, name)
+        (flakes if there == here else diverged)[name] = {"локально": here, "runner": there}
+    conclude(d, path, pair, flakes, diverged)
+
+
+def settle_pair(d: Door, path: Path) -> None:
+    try:
+        pair = json.loads(path.read_text(encoding="utf-8"))
+        job, run_id = pair["задание"], pair["задание"]["id"]
+        if not isinstance(pair["локально"], dict):
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError):
+        path.unlink(missing_ok=True)  # битая пара — судить нечем
+        return
+    waiting = pair.get("кандидаты")
+    ids = list(waiting.values()) if waiting else [run_id]
+    states = [run_state(d, i) for i in ids]
+    if "нет такого" in states:
+        conclude(d, path, pair, {}, {"прогон": {"причина": "прогон исчез на runner"}})
+        return
+    if states != ["готов"] * len(ids):
+        if too_old(path):
+            conclude(d, path, pair, {}, {"прогон": {"причина": "итог runner не пришёл за сутки"}})
+        return
+    try:
+        if waiting:
+            finish_pair(d, path, pair)
+            return
+        summary = fetch_summary(d, job)
+    except Unavailable:
+        if too_old(path):
+            conclude(d, path, pair, {}, {"прогон": {"причина": "итог runner не получен за сутки"}})
+        return
+    if summary.get("исход") != "готов":
+        conclude(d, path, pair, {}, {"прогон": {"причина": f"исход runner: {summary.get('исход')}"}})
+        return
+    open_pair(d, path, pair, summary)
+
+
+def settle_pairs(d: Door, until: float | None = None) -> int:
+    """`тень-сверить`: судить законченные пары; незаконченные остаются. Один судья за раз.
+    until — только пары, лёгшие до этого времени: цикл очереди судит пары, что были до него,
+    а не ту, что кладёт сам."""
+    where = shadow_dir(d)
+    if not where.is_dir():
+        return 0
+    with (where / ".lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        for path in sorted(where.glob("*.json")):
+            if until is None or path.stat().st_mtime < until:
+                settle_pair(d, path)
+    return 0
 
 
 COMMANDS = {"готов": lambda argv: cmd_ready() if not argv else None,
+            "тень-сверить": lambda argv: cmd_settle(argv),
             "ворота": lambda argv: cmd_run("ворота", argv),
             "мутации": lambda argv: cmd_run("мутации", argv),
             "пробы": lambda argv: cmd_run("пробы", argv),

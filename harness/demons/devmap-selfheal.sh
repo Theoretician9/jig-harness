@@ -423,6 +423,17 @@ say "мимо карты: $UNLINKED коммит(ов) — запускаю по
 # Модель — дешёвая (DEMON_MODEL, harness.conf): сверка тем коммитов не стоит
 # opus-цены; переключатель модели агента (AGENT_START_CMD) на headless-вызовы
 # не действует, у демонов свой ключ.
+# Рабочая карта — прежняя версия из истории, а HEAD новее: смена закоммитила
+# карту блобом мимо дерева. Это не чужая правка: её add откатил бы HEAD (П5).
+STALE_MAP=""
+if [ -n "$FOREIGN_EDIT" ]; then
+    WORK_BLOB=$(git -C "$PROJECT_DIR" hash-object -- dev-map.yaml)
+    for c in $(git -C "$PROJECT_DIR" log -n 30 --format=%H -- dev-map.yaml); do
+        if [ "$(git -C "$PROJECT_DIR" rev-parse -q --verify "$c^:dev-map.yaml" || true)" = "$WORK_BLOB" ]; then
+            STALE_MAP="да"; FOREIGN_EDIT=""; break
+        fi
+    done
+fi
 STATUSES_BEFORE=$(mktemp)
 MAP_BEFORE=$(mktemp)
 trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE"' EXIT
@@ -579,7 +590,16 @@ if [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
     fi
     [ -z "$REVERTED" ] || say "статус сменила модель — возвращён к прежнему: $REVERTED; правка модели как была лежит в $REJECTED"
 fi
-if [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
+if [ -n "$STALE_MAP" ]; then
+    # Только правка модели — на HEAD; дерево подтягивается к HEAD.
+    if ! cmp -s "$MAP_BEFORE" "$DEVMAP" && ! commit_own_edit; then
+        say "коммит карты НЕ прошёл — рабочая карта старше HEAD, правка модели в дереве, водораздел на месте"
+        alive
+        exit 1
+    fi
+    git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"
+    say "рабочая карта была старше HEAD — правка модели легла на HEAD, дерево подтянуто к нему"
+elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
     # add — часть коммита: занятый чужим git index.lock даёт код 128, и под
     # set -e демон вышел бы без метки жизни и без строки в журнал.
     if git -C "$PROJECT_DIR" add -- "${COMMIT_PATHS[@]}" \

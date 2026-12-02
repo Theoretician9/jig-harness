@@ -35,6 +35,59 @@ done
 if grep -q '^Requires=' <<<"$boot"; then echo "FAIL: sentinel-boot: Requires= запрещён"; fail=1; fi
 check "$disp" '^Environment=PANEL_SECRETS_DIR=/var/lib/harness/panel-state$' "dispatcher: PANEL_SECRETS_DIR в шаблоне"
 
+# ── таймеры установщика: расписание по стене, а не «от прошлой активации» ──
+# Улика 25.11.2026: sentinel на OnUnitActiveSec=5min потерял цепочку (22:33 → 15:48
+# следующего дня) — монотонный таймер, служба которого не активировалась, больше не
+# взводится. OnCalendar считает от часов и не зависит от прошлого запуска.
+timers=$(awk '
+  /записать_файл \/etc\/systemd\/system\/[^ ]+\.timer/ {
+    name=$0; sub(/.*\/etc\/systemd\/system\//, "", name); sub(/ .*/, "", name); on=1; next }
+  on && /^EOF$/ {on=0; next}
+  on {print name "\t" $0}' "$src")
+tnames=$(cut -f1 <<<"$timers" | sort -u | grep .)
+[ -n "$tnames" ] || { echo "FAIL: ни одного таймера в установщике не найдено"; exit 1; }
+check "$tnames" '^harness-sentinel\.timer$' "таймеры: sentinel найден разбором установщика"
+while read -r t; do
+  body=$(awk -F'\t' -v t="$t" '$1==t {print $2}' <<<"$timers")
+  if grep -q '^OnUnitActiveSec=' <<<"$body"; then echo "FAIL: $t: OnUnitActiveSec теряет цепочку"; fail=1
+  else echo "ok:   $t: без OnUnitActiveSec"; fi
+  check "$body" '^OnCalendar=.' "$t: расписание OnCalendar"
+done <<<"$tnames"
+scal=$(awk -F'\t' '$1=="harness-sentinel.timer" {print $2}' <<<"$timers" | sed -n 's/^OnCalendar=//p')
+check "$scal" '^\*:0/5$' "sentinel: OnCalendar=*:0/5 (каждые 5 минут по стене)"
+# Новое расписание доезжает до поставленной машины только через --resume (дверь
+# root_part_command обновления): шаг, который пишет таймер, не пропускается по штампу.
+sstep=$(awk '/^[^ #][^ ]*\(\) \{/ {fn=$0} index($0, "записать_файл /etc/systemd/system/harness-sentinel.timer") {print fn; exit}' "$src")
+[ -n "$sstep" ] || { echo "FAIL: шаг, пишущий harness-sentinel.timer, не найден"; exit 1; }
+sname=${sstep%%()*}
+sbody=$(awk -v f="$sname" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src")
+[ -n "$sbody" ] || { echo "FAIL: тело $sname не извлечено"; exit 1; }
+if grep -q "уже_сделан $sname" <<<"$sbody"; then echo "FAIL: sentinel.timer пишет $sname, а он пропускается на --resume"; fail=1
+else echo "ok:   sentinel.timer пишет $sname без пропуска на --resume"; fi
+
+# ── needrestart: автообновление пакетов не перезапускает службы харнеса ──
+# Находка копии sample-34 (П22, 29.11.2026): unattended-upgrade + needrestart перезапустили
+# harness-agent.service — смена, помощники и фоновые прогоны погибли разом. Блок
+# записи исполняется bash (кавычки heredoc решают, доедет ли $nrconf), а итог — perl
+# так, как needrestart: eval каждого conf.d/*.conf, затем первый совпавший ключ override_rc.
+nrblock=$(awk 'index($0, "записать_файл /etc/needrestart/conf.d/") {on=1} on {print} on && /^EOF$/ {exit}' "$src")
+nrpath=$(head -1 <<<"$nrblock" | awk '{print $2}')
+nrconf=$(bash -uc 'записать_файл() { cat; }; eval "$1"' _ "$nrblock" 2>/dev/null)
+check "$nrpath" '^/etc/needrestart/conf\.d/[^/]+\.conf$' "needrestart: установщик пишет conf.d/*.conf"
+nrunits=$(grep -o '/etc/systemd/system/harness-[a-z-]*\.service' "$src" | sed 's|.*/||' | sort -u)
+[ -n "$nrunits" ] || { echo "FAIL: службы харнеса в установщике не найдены"; fail=1; }
+for u in $nrunits harness-panel.service nginx.service; do
+  want=0; [ "$u" = nginx.service ] && want=1
+  got=$(NR="$nrconf" perl -e 'our %nrconf = (override_rc => {}); eval $ENV{NR}; die $@ if $@;
+    my $r = 1; for my $re (keys %{$nrconf{override_rc}}) { next unless $ARGV[0] =~ /$re/; $r = $nrconf{override_rc}{$re}; last }
+    print $r ? 1 : 0' "$u" 2>&1)
+  check "$got" "^$want\$" "needrestart: $u — перезапуск $want"
+done
+nname=$(awk '/^[^ #][^ ]*\(\) \{/ {fn=$0} index($0, "записать_файл /etc/needrestart/conf.d/") {print fn; exit}' "$src"); nname=${nname%%()*}
+nbody=$(awk -v f="$nname" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src")
+if [ -z "$nbody" ] || grep -q "уже_сделан $nname" <<<"$nbody"; then echo "FAIL: конфиг needrestart пишет «$nname» — нет шага или он пропускается на --resume"; fail=1
+else echo "ok:   конфиг needrestart пишет $nname без пропуска на --resume"; fi
+
 # ── функции установщика достаются парсингом исходника (пустое извлечение — провал) ──
 extract() { awk -v f="$1" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src"; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

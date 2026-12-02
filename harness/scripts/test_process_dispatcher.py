@@ -475,12 +475,12 @@ def case_rotation():
         w = World("p8")
         w.env["PROCESS_LOAD_MAX_MB"] = "1"
         filler = (old + "\n") * int(size_mb * 1048576 / (len(old) + 1) + 1)
-        for journal in ("process-load", "process-runs"):
+        for journal in ("process-load", "process-runs", "trigger-runner"):
             (w.logs / f"{journal}.jsonl").write_text(filler, encoding="utf-8")
         base = [INIT, CRON_D, wrapper(1001, 1001), burner(1002, 1001, 1001)]
         w.sample(1000.0, base, {CRON: 5.0})
         rc, out, rows = w.sample(1060.0, base, {CRON: 5.5})
-        for journal in ("process-load", "process-runs"):
+        for journal in ("process-load", "process-runs", "trigger-runner"):
             live, archive = w.logs / f"{journal}.jsonl", w.logs / f"{journal}.jsonl.1"
             if not rotated:
                 report(bool(rows) and not archive.exists(), f"{name}: {journal} ниже PROCESS_LOAD_MAX_MB не ротирован",

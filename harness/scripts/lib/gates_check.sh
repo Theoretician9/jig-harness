@@ -147,6 +147,50 @@ gates_dev_skipped_line() {
         "${#GATES_DEV_SKIPPED[@]}" "${names%, }"
 }
 
+# Имена, исключённые доводом --кроме: судятся на машине, не здесь; строка итога называет их.
+GATES_EXCEPT_SKIPPED=()
+gates_except_skipped_line() {
+    [ "${#GATES_EXCEPT_SKIPPED[@]}" -gt 0 ] || return 0
+    local names
+    names=$(printf '%s, ' "${GATES_EXCEPT_SKIPPED[@]}")
+    printf '  не идут: судятся на машине (%d: %s)\n' "${#GATES_EXCEPT_SKIPPED[@]}" "${names%, }"
+}
+
+# Выборка (--только) называет имена, а не проверки: имя, которое ни разу не дошло до
+# `проверка` (тяжёлая без --всё, опечатка, чужое имя), иначе давало бы «зелёных 0, красных 0»
+# и код 0 — выбранное, но не прогнанное судилось бы зелёным.
+# Отмечается каждое имя, прошедшее фильтр выборки, в том числе пропущенное как разработки:
+# его пропуск уже назван строкой «не идут».
+declare -A GATES_SEEN=()
+GATES_UNRUN_N=0
+# Проверка, которую данные установки выключают ключом (HOST_INDEPENDENCE_CHECK у копий), не
+# идёт ПО ЗАМЫСЛУ: выборка, назвавшая её, не должна краснеть «не прогнано». Вызывается в ветке
+# выключенного ключа; молчит — копия с ключом 0 не получает ни строки о проверке.
+gates_skip_by_key() {  # имя
+    GATES_SEEN[$1]=1
+}
+# Печатает «выбрано, не прогнано: N (<имена>)» при N > 0 и кладёт N в GATES_UNRUN_N.
+# Зовётся на каждом выходе выборки; без выборки (пустой ONLY_CHECKS) молчит.
+gates_unrun_report() {
+    GATES_UNRUN_N=0
+    [ -n "${ONLY_CHECKS:-}" ] || return 0
+    local name unrun=() seen_here="|" _names
+    local IFS_SAVE=$IFS
+    IFS='|' read -r -a _names <<< "$ONLY_CHECKS"
+    IFS=$IFS_SAVE
+    for name in "${_names[@]}"; do
+        [ -n "$name" ] || continue
+        case "$seen_here" in *"|$name|"*) continue ;; esac
+        seen_here+="$name|"
+        [ -n "${GATES_SEEN[$name]+x}" ] || unrun+=("$name")
+    done
+    GATES_UNRUN_N=${#unrun[@]}
+    [ "$GATES_UNRUN_N" -gt 0 ] || return 0
+    local joined
+    joined=$(printf '%s, ' "${unrun[@]}")
+    printf '  выбрано, не прогнано: %d (%s)\n' "$GATES_UNRUN_N" "${joined%, }"
+}
+
 # ── ключ кэша ────────────────────────────────────────────────────────────────
 
 # Механизм проверки — тот, чей `файл` равен первому доводу команды. Нет такого
@@ -478,6 +522,8 @@ _gates_run_inline() {  # имя, группа, команда...
     local name="$1"; shift
     # Выборка (gates.sh --только): проверка вне списка не идёт и не считается.
     case "|${ONLY_CHECKS:-}|" in "||"|*"|$name|"*) ;; *) return ;; esac
+    GATES_SEEN[$name]=1
+    case "|${EXCEPT_CHECKS:-}|" in *"|$name|"*) GATES_EXCEPT_SKIPPED+=("$name"); return ;; esac
     _gates_init
     if [ -n "${GATES_DEV_ONLY[$name]+x}" ] && [ "${HARNESS_DEV_GATES:-0}" != 1 ]; then
         GATES_DEV_SKIPPED+=("$name")
@@ -518,6 +564,7 @@ _gates_tree_key() {  # доводы...
             | (cd "$GATES_ROOT" && xargs -0 -r sha256sum)
         printf '%s\0' "$@"
         printf '%s' "${ONLY_CHECKS:-}"
+        printf '\0%s' "${EXCEPT_CHECKS:-}"
     } 2>/dev/null | sha256sum | cut -d' ' -f1
 }
 

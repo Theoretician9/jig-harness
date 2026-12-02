@@ -138,6 +138,47 @@ with tempfile.TemporaryDirectory() as tmp:
                 "cd /tmp && rm -rf x", "python3 scripts/who-writes.py 2>&1; rm x"]:
         check(f"отказ: {cmd[:60]}", 2, code(bash(LEAD, cmd)))
 
+    # Находки копий 23–24.11 (sample-34) и живые отказы управляющего 30.11: ожидание с пределом,
+    # цепочка чистых чтений с «;» и «|» в кавычках, обратные кавычки в теле heredoc с
+    # кавычечным маркером. Судится исполняемая часть команды, а не текст в кавычках.
+    # Поломка, что оставила бы зелёной: пускать всё внутри bash -c или всё после timeout —
+    # ловят отказы ниже (запись внутри bash -c, rm после timeout, тело heredoc без кавычек).
+    print("управляющий: ожидание с пределом и данные в кавычках")
+    for cmd in ["timeout 590 bash -c 'until grep -lq X /tmp/a /tmp/b; do sleep 20; done; echo found'",
+                "timeout 5 bash -c 'until test -e /tmp/x; do sleep 1; done'",
+                "timeout -s KILL 5 tail -n 0 -F /tmp/x",
+                "git log --format='%h; %s|%an' -3 master; ls /var/log/harness/merge-queue/заявки; "
+                "ls заявка; git log -1 --format='%H %s'",
+                f"cat >> {J} <<'EOF'\nрешение: `git log` и $(date) — текст, не команда\nEOF",
+                f"cat >> {J} <<\"EOF\"\nстрока с `обратными` кавычками\nEOF",
+                f"echo \"a | b\" >> {J}", f"echo 'a; b && c' >> {J}",
+                "cmp /tmp/a /tmp/b", "git cat-file -t HEAD", "ls 2>/dev/null"]:
+        check(f"можно: {cmd.splitlines()[0][:60]}", 0, code(bash(LEAD, cmd)))
+    for cmd in ["cat > f", "timeout 5 bash -c 'echo x > f'", "timeout 5 rm x",
+                "timeout 5 bash -c 'until test -e /tmp/x; do rm y; done'",
+                "timeout 5 sh -c 'git push'", "bash -c 'ls $(rm x)'", "bash -c \"ls $(rm x)\"",
+                f"echo \"$(rm x)\" >> {J}", f"cat >> {J} <<EOF\n$(rm x)\nEOF",
+                f"cat >> {J} <<EOF\n`rm x`\nEOF",
+                "echo '<<EOF'\nrm x\nEOF", "echo '<' ; rm x", "echo x > ';'", "ls <(rm x)",
+                "git log --format='%h'; rm x", "bash --rcfile /tmp/e -c ls"]:
+        check(f"отказ: {cmd.splitlines()[0][:60]}", 2, code(bash(LEAD, cmd)))
+
+    # Ревью П2 (30.11): команда из списка чтения пишет своим флагом, журнал решений — только
+    # .tasks/<id>/журнал.md, маркер heredoc «\E» тоже в кавычках, «#» открывает комментарий.
+    # «ls <(rm ls)» без проверки «<(» прошёл бы: слово после «<» съедается как имя файла.
+    print("управляющий: запись флагом, путь журнала, комментарий")
+    for cmd in ["find . -name '*.md' -newer /tmp/a", "git branch --show-current", "git branch -a -v",
+                "sort -u /tmp/a", "git log --oneline -5 --grep=\"(П\"", "ls  # заметка", "ls # <<E",
+                f"cat >> {J} <<\\E\nстрока $(date)\nE","echo x >> .tasks/hr.x/журнал.md"]:
+        check(f"можно: {cmd.splitlines()[0][:60]}", 0, code(bash(LEAD, cmd)))
+    for cmd in ["find . -exec rm {} \\;", "find . -execdir rm {} +", "find . -delete", "find . -fprint /tmp/f",
+                "sort -o f x", "sort -uo f x", "rg --pre /tmp/e x", "git log --output=f", "git diff --output f",
+                "git branch -D x", "git branch newb", "git branch -f master HEAD~1",
+                "echo x >> /etc/журнал.md", "echo x >> ../журнал.md", "echo x >> .tasks/../журнал.md",
+                f"echo x > {LOGS}/../../../var/www/project/a.py",
+                "cat <<\\E\nx\nE\nrm y", "ls # <<E\nrm y", "ls <(rm ls)", f"echo >({LOGS}/e.sh)"]:
+        check(f"отказ: {cmd.splitlines()[0][:60]}", 2, code(bash(LEAD, cmd)))
+
     print("управляющий: Agent")
     check("harness-worker с моделью — можно", 0,
           code(call(LEAD, "Agent", subagent_type=WORK, model="sonnet", prompt="p")))

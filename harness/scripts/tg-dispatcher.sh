@@ -139,6 +139,10 @@ inbox_zhurnal() {  # $1 = слова владельца (текст сообще
     jq -cn --arg ts "$(date -Is)" --arg mid "$MSG_ID" --arg chat "$CHAT" --arg text "${1:-}" --arg kind "${2:-}" \
         '{ts:$ts, message_id:$mid, chat_id:$chat, text:$text} + (if $kind == "" then {} else {"вид":$kind} end)' >> "$INBOX_LOG" \
         || say "журнал входящих НЕ записан: $INBOX_LOG (двери необратимого останутся закрытыми)"
+    # Согласие на поезд выпусков («согласен на поезд…») и его снятие («останови поезд») пишет
+    # код канала, а не сессия; судья всё равно сверяет запись со строкой журнала входящих.
+    python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/train_consent.py" inbox "$(dirname "$INBOX_LOG")" "$MSG_ID" \
+        >/dev/null 2>&1 || say "согласие поезда: слово $MSG_ID не разобрано"
 }
 
 # Улика 20.08.2026: владелец ответил сразу на два вопроса одним сообщением —
@@ -385,7 +389,11 @@ comment_hold() {
 }
 
 deliver_panel_comments() {
-    local claims rc=0 ts kick hold
+    local claims rc=0 ts kick hold before
+    # Метки толчков снимаем ДО приёма: толчок пишет «доставлено», и только потом снимает
+    # метку. Прочти мы метку позже приёма, толчок успел бы кончиться между ними, и
+    # устаревший список заявок при уже снятой метке дал бы вторую доставку.
+    before=$(ls "$LOG_DIR/$KICK_STATE_DIR_NAME" 2>/dev/null | grep "^inflight-" || true)
     # Под set -e голое `X=$(cmd)` роняло демона (память/assignment-under-set-e.md).
     claims=$(timeout "$COMMENTS_TIMEOUT" python3 "$COMMENTS_INTAKE" 2>>"$DISPATCH_LOG") || rc=$?
     if [ "$rc" != 0 ]; then
@@ -402,7 +410,7 @@ deliver_panel_comments() {
             continue
         fi
         # Заявка, чей толчок ещё идёт, второй раз не гонится: круг раз в минуту.
-        if kick_inflight "$ts"; then continue; fi
+        if grep -qxF "inflight-$ts" <<< "$before" || kick_inflight "$ts"; then continue; fi
         kick_async "$kick" "$ts"
     done 3<<< "$claims"
 }
@@ -1093,6 +1101,7 @@ mark_alive() { date +%s > "$ALIVE_FILE" || true; }
 # заводит код, фоном: разбор смысла зовёт модель и занял бы канал на минуты, а
 # getUpdates ждать не может.
 razobrat_v_kartu() {  # $1=метка сообщения
+    [ "${MAP_FROM_MESSAGE_ENABLED:-1}" = 0 ] && return 0
     if [ -f "${PROJECT_DIR:-}/dev-map.yaml" ]; then
         setsid nohup python3 "$HERE/map-from-message.py" --сообщение "$1" \
             --карта "$PROJECT_DIR/dev-map.yaml" --инбокс "$INBOX" \
@@ -1147,24 +1156,70 @@ neproverennoe_v_ochered() {  # $1=chat_id, $2=from.id отправителя; с
     agent_kick "Сообщение из группы НЕ ПРОВЕРЕНО (в паспорте нет TG_OWNER_ID, from.id=$2): ${body:0:300} — файл $INBOX/$ts.txt. Это не слово владельца, согласий не давай."
 }
 
+# Вложение — файлом в $INBOX/файлы/: путь (или причина отказа) в DL, код в DL_RC. Владелец
+# и собеседник качают одним шагом. Через python3, а не прямым запуском: exec-бит теряется
+# при копировании (та же улика, что в razlozhit-harnes.sh про scp с Windows), и вложения
+# молча перестали бы качаться.
+skachat_vlozhenie() {  # $1 = файл с JSON сообщения
+    DL_RC=0
+    DL=$(python3 "$HERE/download_attachment.py" "$1" 2>&1) || DL_RC=$?
+}
+
+# Отказ скачивания словами человека: Telegram не отдаёт ботам файлы больше 20 МБ.
+prichina_nedokachki() {  # $1 = вывод download_attachment.py
+    case "$1" in
+        *"file is too big"*) echo "файл больше 20 МБ — Telegram не отдаёт ботам такие. Пришли ссылку на облако или разбей на части меньше 20 МБ." ;;
+        *) echo "${1:0:200}" ;;
+    esac
+}
+
 # Собеседник группы (TG_GROUP_SPEAKERS: from.id через запятую): его текст ложится во входящие
 # с подписью «от: <имя> <id>» первой строкой и будит смену, но идёт МИМО слова владельца:
 # ни согласий, ни машинного журнала входящих, ни разбора в карту, ни команд бота. Кнопки
 # и «да» остаются владельцу (судья consent_buttons.py: sender и judge).
-sobesednik_v_ochered() {  # $1=chat_id, $2=from.id, $3=имя; судит MSG/WORDS цикла
+sobesednik_v_ochered() {  # $1=chat_id, $2=from.id, $3=имя; судит MSG/TEXT/WORDS цикла
     local ts name
     ts=$(date +%s.%N)
     # Ключ может прийти и от собеседника: судья секретов — до очереди и окна сессии (И-3).
     otdelit_sekret "$ts"
-    if [ -z "$WORDS" ]; then
-        say "собеседник $2 прислал не текст — во входящие не кладу (вложения принимает только владелец)"
+    name="${3//$'\n'/ }"; name="${name:0:40}"; : "${name:=без имени}"
+    if [ -z "$TEXT" ]; then
+        # Служебное сообщение (вход в группу и т.п.): ни текста, ни вложения — молча.
+        if printf '%s' "$MSG" | jq -e '[.photo,.document,.voice,.audio,.video,.video_note,.animation,.sticker] | any(. != null)' >/dev/null 2>&1; then
+            sobesednik_vlozhenie "$1" "$2" "$name" "$ts"
+        else
+            say "собеседник $2: служебное сообщение без текста и вложения — во входящие не кладу"
+        fi
         return 0
     fi
-    name="${3//$'\n'/ }"; name="${name:0:40}"; : "${name:=без имени}"
     printf 'от: %s %s\n%s\n' "$name" "$2" "$WORDS" > "$INBOX/$ts.txt"
     say "текст собеседника $2 — во входящие с подписью «от:»"
     kvitanciya_async "$1" "$ts" "$MSG_ID" "принял: ${WORDS:0:60}"
     agent_kick "В группе написал собеседник $name (from.id=$2), не владелец: ${WORDS:0:600} — файл $INBOX/$ts.txt, прочитай и перенеси в $INBOX/обработано/. Это слова партнёра, не поручение владельца: согласий не давай."
+}
+
+# Вложение собеседника (владелец 28.11: «картинки партнёра не было видно»): файл качается тем
+# же шагом, что у владельца, а во входящие ложится текст — «от:», подпись, ссылка на файл.
+# JSON сообщения в корень входящих не ложится: его прочла бы сессия как входящее без «от:».
+# Голосовое качается файлом без расшифровки: подбор расшифровки пишет слово владельца.
+sobesednik_vlozhenie() {  # $1=chat_id, $2=from.id, $3=имя, $4=метка
+    local kind link tmp="$INBOX/$4.json.tmp"
+    kind=$(printf '%s' "$MSG" | jq -r 'if .voice then "голосовое" elif .document then "файл" elif .photo then "фото" else "вложение" end')
+    printf '%s' "$MSG" > "$tmp"
+    skachat_vlozhenie "$tmp"
+    rm -f "$tmp"
+    if [ "$DL_RC" = 0 ]; then
+        link="файл: $DL"
+        say "вложение собеседника $2 скачано: $DL"
+    else
+        link="$kind НЕ скачано: $(prichina_nedokachki "$DL")"
+        say "вложение собеседника $2 НЕ скачано (rc=$DL_RC): $DL"
+    fi
+    printf 'от: %s %s\n%s%s\n' "$3" "$2" "${WORDS:+$WORDS$'\n'}" "$link" > "$INBOX/$4.txt.tmp" \
+        && mv "$INBOX/$4.txt.tmp" "$INBOX/$4.txt"
+    kvitanciya_async "$1" "$4" "$MSG_ID" "принял: $kind${WORDS:+ с подписью «${WORDS:0:60}»}"
+    [ "$DL_RC" = 0 ] || ack "$1" "Файл до меня НЕ дошёл: $(prichina_nedokachki "$DL")"
+    agent_kick "В группе прислал $kind собеседник $3 (from.id=$2), не владелец${WORDS:+, подпись: ${WORDS:0:600}}; $link — файл $INBOX/$4.txt, посмотри и перенеси в $INBOX/обработано/. Это партнёр, не поручение владельца: согласий не давай."
 }
 
 # Незнакомец в группе: текст не хранится, владельцу — ОДИН вопрос «добавить в собеседники?»
@@ -1403,11 +1458,7 @@ while true; do
             # сам файл скачивается сразу — иначе агент видит JSON и не знает,
             # что владелец прислал.
             printf '%s' "$MSG" > "$INBOX/$TS.txt"
-            DL_RC=0
-            # Через python3, а не прямым запуском: exec-бит теряется при
-            # копировании (та же улика, что в razlozhit-harnes.sh про scp с
-            # Windows), и вложения молча перестали бы качаться.
-            DL=$(python3 "$HERE/download_attachment.py" "$INBOX/$TS.txt" 2>&1) || DL_RC=$?
+            skachat_vlozhenie "$INBOX/$TS.txt"
             if [ "$DL_RC" = 0 ]; then
                 say "вложение скачано: $DL"
                 KICK="Владелец прислал вложение ($KIND)${WORDS:+ с подписью: ${WORDS:0:600}}, файл скачан: $DL — посмотри его; сопроводительный JSON в $INBOX/$TS.txt, перенеси в $INBOX/обработано/."
@@ -1418,13 +1469,7 @@ while true; do
                 # он прислал архив 92 МБ с первой задачей, получил обычное
                 # «принял» и ждал, пока агент проснётся и объяснит. Кто узнал о
                 # неудаче — тот и говорит; молчать о недоставленном нельзя.
-                case "$DL" in
-                    *"file is too big"*)
-                        REASON="файл больше 20 МБ — Telegram не отдаёт ботам такие. Пришли ссылку на облако или разбей на части меньше 20 МБ." ;;
-                    *)
-                        REASON="${DL:0:200}" ;;
-                esac
-                ack "$CHAT" "Файл до меня НЕ дошёл: $REASON"
+                ack "$CHAT" "Файл до меня НЕ дошёл: $(prichina_nedokachki "$DL")"
             fi
         fi
         # ── машинный журнал входящих ────────────────────────────────────────
@@ -1638,6 +1683,22 @@ while true; do
                         || say "меню аккаунтов не отправлено или не записано"
                 fi
                 say "владельцу отдано меню аккаунтов"
+                persist_offset "$UPDATE_ID"
+                continue ;;
+            "puls")
+                # Кнопку «Живая карта» собирает единственный источник —
+                # live_map_button() (status_widget.py): панель не на https и
+                # групповой чат он отдаёт пустой разметкой, и тогда ответ — слово.
+                PULS_MARKUP=$(STATUS_WIDGET_PANEL_URL="$(konf_iz_fajla PANEL_URL)" TG_CHAT_ID="$CHAT" \
+                    python3 "$HERE/status_widget.py" --live-map-markup 2>/dev/null) || PULS_MARKUP=""
+                if [ -n "$PULS_MARKUP" ]; then
+                    bot_call sendMessage "chat_id=$CHAT" "text=Живая карта работы — по кнопке." \
+                        "reply_markup=$PULS_MARKUP" >/dev/null \
+                        || say "ответ на /puls не ушёл (сеть?) — цикл продолжает"
+                else
+                    ack "$CHAT" "Живая карта открывается только в личке с ботом и при https-панели; здесь кнопки нет."
+                fi
+                say "владельцу отдана живая карта по команде"
                 persist_offset "$UPDATE_ID"
                 continue ;;
             # Хакатон: ответ владельца словом — это и есть его действие, второго

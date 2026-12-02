@@ -18,8 +18,11 @@
 #   gates.sh --всё      # то же + самотесты демонов и скриптов (долго)
 #   gates.sh --selftest # проверка самих ворот на больном случае
 #   gates.sh --хакатон  # только быстрое подмножество из harness/config/gates-hackathon.yaml
+#   gates.sh --только '<имя>[|<имя>…]'  # выборка проверок по имени
+#   gates.sh --кроме '<имя>[|<имя>…]'   # не гнать названные (судятся на машине); с --только в любом порядке
 #
-# Код выхода = число красных проверок (0 = чисто).
+# Код выхода = число красных проверок (0 = чисто). У выборки (--только) к нему прибавляется
+# число выбранных имён, которые не прогнаны: невыполненное имя не зелёное.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 # Весь прогон — в общий пул тяжёлых прогонов: вне среза пробы помощников иначе идут
@@ -152,11 +155,21 @@ GATES_RECHECK=1
 # которому полный набор стоит полчаса. Аргумент, а не переменная среды:
 # унаследованная переменная тихо урезала бы ворота выката.
 ONLY_CHECKS=""
-if [ "${1:-}" = "--только" ]; then
-    ONLY_CHECKS="${2:?--только: нужен список имён проверок через |}"
-    shift 2
-    echo "--- выборка: $ONLY_CHECKS ---"
-fi
+# --кроме "<имена>" исключает имена из прогона (не гнать: судятся на машине); порядок с --только
+# свободен, поэтому разбор идёт два круга. Голый --кроме остаётся в $1 и падает в справку ниже.
+EXCEPT_CHECKS=""
+for _round in 1 2; do
+    if [ "${1:-}" = "--только" ]; then
+        ONLY_CHECKS="${2:?--только: нужен список имён проверок через |}"
+        shift 2
+        echo "--- выборка: $ONLY_CHECKS ---"
+    fi
+    if [ "${1:-}" = "--кроме" ] && [ -n "${2:-}" ]; then
+        EXCEPT_CHECKS="$2"
+        shift 2
+        echo "--- кроме: $EXCEPT_CHECKS ---"
+    fi
+done
 
 # Незнакомый довод — справка и отказ ДО запуска проверок: иначе «--help» или
 # опечатка («всё» без дефисов тоже) молча запускала бы полный прогон на полчаса.
@@ -164,7 +177,7 @@ case "${1:-}" in
     ""|--всё|--хакатон) ;;
     *)
         echo "gates.sh: неизвестный ключ «$1»" >&2
-        echo "ключи: --только '<имя>[|<имя>…]' (выборка проверок), --всё (полный прогон с самотестами), --хакатон (быстрый прогон), --selftest (самотест ворот)" >&2
+        echo "ключи: --только '<имя>[|<имя>…]' (выборка проверок), --кроме '<имя>[|<имя>…]' (не гнать: судятся на машине), --всё (полный прогон с самотестами), --хакатон (быстрый прогон), --selftest (самотест ворот)" >&2
         exit 2 ;;
 esac
 
@@ -202,10 +215,13 @@ for item in checks:
     gates_wait_all
     gates_recheck_reds
     gates_save_reds
+    gates_except_skipped_line
+    gates_unrun_report
+    HK_RC=$((RED + GATES_UNRUN_N)); [ "$HK_RC" -gt 255 ] && HK_RC=255
     echo "=== итог: зелёных $GREEN, красных $RED$(gates_flakes_tail) ==="
-    printf '{"ts":"%s","режим":"%s","зелёных":%s,"красных":%s,"флейков":%s,"sha":"%s","чисто":%s,"код":%s}\n' \
-        "$(date -Is)" "$REZHIM" "$GREEN" "$RED" "$FLAKES" "$GATES_SHA" "$(gates_clean_at_end)" "$RED" >> "$ITOG_LOG" 2>/dev/null || true
-    exit "$RED"
+    printf '{"ts":"%s","режим":"%s","зелёных":%s,"красных":%s,"флейков":%s,"sha":"%s","чисто":%s,"код":%s,"прогон":"%s"}\n' \
+        "$(date -Is)" "$REZHIM" "$GREEN" "$RED" "$FLAKES" "$GATES_SHA" "$(gates_clean_at_end)" "$HK_RC" "$GATES_RUN" >> "$ITOG_LOG" 2>/dev/null || true
+    exit "$HK_RC"
 fi
 # Производные документы на свежей установке не лежат: раскладчик их не кладёт,
 # собирает их только update.py. Без этого первые же ночные ворота краснеют на
@@ -224,6 +240,10 @@ done
 # читаемыми для всей машины с 10.09 по 27.09.2026 (замер ревизии харнеса).
 проверка "права секретов" python3 scripts/check-secrets-perms.py
 проверка "гигиена"        python3 scripts/check-context-hygiene.py --repo "$ROOT"
+# Ожидание владельца в STATE.md и свежей передаче без основания держит работу часами
+# (29.11: «не включать без владельца» без его слова). Проба — следом.
+проверка "ожидания-владельца" python3 scripts/check-owner-waits.py --repo "$ROOT"
+проверка "ожидания-владельца: проба" python3 scripts/test_check_owner_waits.py
 # Карта едет в контекст КАЖДОЙ сессии: подробности карточки нужны при разборе
 # задачи, а не всегда. Замер 12.09.2026 — 31 карточка держала 29 397 лишних
 # знаков, карта была на 92 % потолка.
@@ -239,6 +259,9 @@ done
 # модуля, а не в каждом стороже по копии.
 проверка "чтение настроек" python3 scripts/lib/config.py --selftest
 проверка "выбор проверок" python3 scripts/select-checks.py --selftest
+проверка "выбор поезда без живого" python3 scripts/test_select_checks_live.py
+проверка "повтор выбора очереди" python3 scripts/test_replay_queue_selection.py
+проверка "выбор: читает файл" python3 scripts/test_select_checks_reads.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
@@ -265,6 +288,7 @@ done
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
+проверка "поезд судит живое на машине" bash scripts/test_publish_live_on_machine.sh
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
@@ -273,6 +297,7 @@ done
 # Голый mktemp проб обязан попадать в каталог harness-run-, который уборка /tmp опознаёт.
 проверка "каталог проб ворот" python3 scripts/test_gates_run_temp_dir.py
 проверка "ворота: незнакомый ключ" python3 scripts/test_gates_unknown_flag.py
+проверка "ворота: выбрано, не прогнано" bash scripts/test_gates_unrun.sh
 проверка "границы задачи" python3 scripts/lib/cards.py --selftest
 # Четыре пробы, которые не звал НИКТО: их нашёл гейт «кто зовёт» 14.09.2026 —
 # ровно тот случай, ради которого он написан (проверка есть, вызова нет).
@@ -368,6 +393,10 @@ done
 # Ускорение мутаций не смеет превратить «нечем проверить» в «всё поймано».
 проверка "ускорение мутаций" python3 scripts/test_mutation_speed.py
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
+# Ворота очереди через второй сервер (тень, вердикт runner, падение на здешний): правка
+# merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
+# молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
+проверка "очередь через runner" python3 scripts/test_merge_queue_runner.py
 # Разбор команд входа runner и задания — единственная граница второго сервера:
 # правка разбора без самотеста в воротах прошла бы зелёной (спека runner §7.7).
 проверка "вход runner"    python3 harness/runner/runner-entry --selftest
@@ -376,7 +405,15 @@ done
 проверка "дерево runner"  python3 harness/runner/runner-prepare --selftest
 проверка "тело runner"    python3 harness/runner/runner-run --selftest
 проверка "сборщик runner" python3 harness/runner/runner-collect --selftest
+# Установщик runner не трогает чужое и повторно ничего не меняет (спека §7.7);
+# пробы изоляции коробки судят оба исхода каждого пункта (§7.8).
+проверка "установщик runner" bash scripts/test_runner_setup.sh
+проверка "изоляция runner"  bash harness/runner/runner-probe-isolation.sh --selftest
+# Проба «предел» идёт только живьём на сервере; в воротах — её синтаксис.
+проверка "предел runner" bash -n harness/runner/runner-probe-limit.sh
 проверка "дверь runner" python3 scripts/test_remote_run.py
+проверка "поезд выпусков" python3 scripts/test_release_train.py
+проверка "слово владельца сверено с Telegram" python3 scripts/test_owner_word_telegram.py
 проверка "трение коммита" python3 scripts/test_commit_friction.py
 проверка "сверка с пакетом: отложенное" python3 scripts/test_compare_package_deferred.py
 # Оболочка ночному агенту закрыта не списком инструментов, а режимом прав:
@@ -432,6 +469,7 @@ done
 проверка "пайплайн-гейт"  python3 scripts/check-pipeline.py
 проверка "пайплайн по трейлеру" python3 scripts/test_pipeline_trailer_card.py
 проверка "пайплайн: бумаги из дерева коммита" python3 scripts/test_check_pipeline_work_tree.py
+проверка "пайплайн: бумаги по ссылке карточки" python3 scripts/test_pipeline_artifacts_by_pointer.py
 # Дубль той же проверки ПО ИСТОРИИ задачи: pre-commit обходится одним
 # `--no-verify`, и у пайплайна, в отличие от секретов, дубля не было вовсе
 # (ревью спеки 23.09.2026). Здесь работа судится целиком по трейлерам
@@ -483,6 +521,7 @@ done
 проверка "выкат: сторож и выключатель" python3 scripts/test_deploy_guard_enabled.py
 проверка "шаги пайплайна: зависимости" python3 scripts/test_pipeline_step_dependencies.py
 проверка "шаги пайплайна: читатели" python3 scripts/test_step_readers.py
+проверка "шаги пайплайна: бумага по ссылке" python3 scripts/test_pipeline_artifacts_by_pointer.py
 проверка "выключатели: выкат и фоновые" python3 scripts/test_switches_deploy_background.py
 проверка "тесты-сначала: шаг выключен" python3 scripts/test_tests_first_step_off.py
 проверка "запись уровней шагов" python3 scripts/test_write_step_levels.py
@@ -517,18 +556,26 @@ done
 # Сверка двусторонняя — механизм без описания и описание без механизма красные.
 проверка "обновление"     python3 scripts/test_update.py
 проверка "обновление: пара файлов" python3 scripts/test_update_kept_file_pair.py
+проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py
+проверка "обновление: коммит укладки" python3 scripts/test_update_layout_commit.py
+проверка "обновление: основа по sha" python3 scripts/test_update_base_by_sha.py
+проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py
 проверка "обновление новой версией" python3 scripts/test_update_relaunch.py
 проверка "разбор обновлений сервера" python3 scripts/test_update_impact.py
 проверка "откат: harness.conf" python3 scripts/test_update_rollback_conf.py
+проверка "набор S из данных выпуска" python3 scripts/test_update_set_s_from_updater.py
 проверка "опись и своё копии" python3 scripts/test_layout_keeps_copy_own.py
 проверка "доустановка"    python3 scripts/test_install_new.py
+проверка "сторож обновлений целиком" python3 scripts/test_update_watch.py
 проверка "исход одним судьёй" python3 scripts/test_map_from_message_outcome.py
 проверка "«не работает» — работа" python3 scripts/test_map_from_message_not_work.py
 проверка "разбор сообщений" python3 scripts/test_map_from_message_intake.py
 # Тревоги сторожей: писатель карточек, его форма в приёмке, гейт писателей карты,
 # донос в sentinel и общий писатель lib/cards.py.
 проверка "писатель тревог"  python3 scripts/test_alert_task.py
+# Писатель стоп-линии: красная ночных ворот — своя карточка master-red: с виновником.
+проверка "стоп-линия"       python3 scripts/test_stop_line.py
 проверка "форма --is-green" python3 scripts/test_acceptance_is_green.py
 проверка "приёмка одной карточки" python3 scripts/test_acceptance_one_task.py
 проверка "приёмка: перенос в архив" python3 scripts/test_acceptance_watch_transfer.py
@@ -572,6 +619,10 @@ done
 проверка "зов модели"     python3 scripts/check-model-call.py
 проверка "сроки присмотра" python3 scripts/build-watch-periods.py --проверить
 проверка "сроки-самотест"  python3 scripts/test_build_watch_periods.py
+# Повод вместо часа: сроки таблицы `поводы:` против срока сторожа (потолок + предел + тик ≤ период × запас)
+# и проба исполнителя, без которой проверка выше осталась бы без пробы.
+проверка "поводы: инвариант сроков" python3 scripts/trigger-runner.py --проверить
+проверка "поводы: исполнитель" python3 scripts/test_trigger_runner.py
 # Вход по подписке имеет срок, и владелец о нём не знал (вопрос 11.09.2026).
 # Сторож предупреждает ЗАРАНЕЕ: решение, требующее «чтобы кто-то помнил», —
 # не решение. Значения токенов в вывод не попадают (проверено самотестом).
@@ -592,6 +643,7 @@ done
 проверка "переписка"       python3 scripts/check-channel-messages.py --selftest
 проверка "карта"          bash scripts/pre-commit-gate.sh --selftest-devmap
 проверка "схема карты"    python3 scripts/test_devmap_schema.py
+проверка "поля писателей"  python3 scripts/test_devmap_writer_fields.py
 проверка "потеря задач"   python3 scripts/check-map-keeps-tasks.py --selftest
 # Замки публикации: их самотест не звал никто, и он молча падал — проба
 # задавала настройки окружением, а скрипт перечитывал их из harness.conf.
@@ -618,6 +670,7 @@ done
 проверка "приоритет релиза" python3 scripts/test_release_priority.py
 проверка "чтение скила-проба" python3 scripts/test_security_skill_by_read.py
 проверка "коды двери отправки" bash scripts/test_tg_send_door_codes.sh
+проверка "маршрут двери канала" bash scripts/test_tg_send_route.sh
 проверка "эталон обновления" python3 scripts/test_update_etalon_text.py
 # Пробы боевых путей, которых не звал никто («население кода» 19.11.2026): строка аккаунта,
 # файл истории захода мутаций, судья служебных путей. Все на своих стендах, вместе секунды.
@@ -705,6 +758,7 @@ done
 проверка "настройки панели" python3 harness/panel/test_settings.py
 # Кнопки в меню бота: меню живёт на стороне Telegram, его может затереть.
 проверка "команды бота"   python3 scripts/test_bot_commands.py
+проверка "меню /puls"     bash scripts/test_puls_menu.sh
 проверка "расширения-сам" python3 scripts/check-extensions.py --selftest
 проверка "публикация"     bash scripts/publish.sh --selftest
 проверка "витрина-статусы" python3 scripts/vitrina_status.py --selftest
@@ -799,6 +853,7 @@ done
 проверка "скорость: судья" python3 scripts/test_speed_mode.py
 проверка "скорость: сторож" bash scripts/test_warden_speed.sh
 проверка "сеть серверов: суд и дверь" python3 scripts/test_evolution_net.py
+проверка "сеть серверов: опрос раз в минуту" python3 scripts/test_evolution_net_poll.py
 
 # Самотесты живут врозь от гейтов: они долгие, и на каждом коммите не нужны.
 # Список явный — искать «кто понимает --selftest» грепом значило бы решать
@@ -813,6 +868,7 @@ done
 # исполнителя ([[a-mechanism-that-needs-a-human-is-dead]], находка G-10 ревью).
 if [ "${1:-}" = "--всё" ]; then
     REZHIM="всё"
+    HEAVY_T0=$SECONDS
     echo "--- самотесты ---"
     for f in harness/demons/sentinel.sh harness/demons/session-warden.sh \
                 harness/demons/backup.sh \
@@ -847,6 +903,8 @@ if [ "${1:-}" = "--всё" ]; then
     # Второй круг гоняет только изменённое с метки — см. check-host-independence.py.
     if [ "${HOST_INDEPENDENCE_CHECK:-0}" = "1" ]; then
         проверка "хозяин машины"  python3 scripts/check-host-independence.py
+    else
+        gates_skip_by_key "хозяин машины"
     fi
     проверка "хозяин-самотест" python3 scripts/check-host-independence.py --selftest
     # Какой круг берёт прибор и что выключает ключ судит свой стенд, поэтому и у копий.
@@ -936,6 +994,10 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "ночной-предел"    bash scripts/test_nightly_gates_ceiling.sh
     # Правка ночного демона на ходу не роняет прогон; выход без итога назван, ~15 с.
     проверка "ночной-правка"    bash scripts/test_nightly_gates_live_edit.sh
+    # Ночной по снимку: живое отдельно, писатель стоп-линии, сводная red без карточки; стенд, ~10 с.
+    проверка "ночной: стоп-линия" bash scripts/test_nightly_gates_stop_line.sh
+    # Пробный LOG_DIR под боевым — отказ, в боевом пусто; равен боевому — как прежде; стенд, секунды.
+    проверка "ночной: LOG_DIR под боевым" bash scripts/test_nightly_gates_log_dir_under_live.sh
     # Мутации идут отдельным недельным запуском со своим пределом; проба на стенде, ~1 минута.
     проверка "ночные-мутации"  bash scripts/test_nightly_mutations.sh
     # Замок и очередь недельного прогона: флаг .want, ожидание, весть «не стартовал»; стенд, доли минуты.
@@ -970,6 +1032,8 @@ if [ "${1:-}" = "--всё" ]; then
     # Ротация с преемником, виджет статуса v2 и ведение карты: в реестре «в воротах»,
     # а строки здесь не было — «кто зовёт» краснел.
     проверка "преемник: сторож" bash scripts/test_rotation_successor_warden.sh
+    проверка "переход при лимите" bash scripts/test_limit_switch_e2e.sh
+    проверка "слепок смены" bash scripts/test_shift_snapshot.sh
     проверка "преемник: доводка" bash scripts/test_rotation_successor_finishing.sh
     проверка "преемник: стоп юнита" bash scripts/test_rotation_successor_unit_stop.sh
     проверка "преемник: guard_bash" python3 scripts/test_rotation_successor_guard_bash.py
@@ -977,6 +1041,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "преемник: скорость" python3 scripts/test_rotation_successor_speed.py
     проверка "преемник: обновление" python3 scripts/test_rotation_successor_update.py
     проверка "виджет статуса" python3 scripts/test_status_widget.py
+    проверка "статус картинкой по задачам" python3 scripts/test_status_picture.py
     проверка "ведение карты" python3 scripts/test_devmap_keeper.py
     проверка "принудительный выход отвечает на диалог" bash scripts/test_warden_forced_exit_confirm.sh
     проверка "сервер поднялся"  python3 scripts/test_boot_check.py
@@ -1010,6 +1075,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "карта: место задачи" python3 scripts/test_map_from_message_element.py
     проверка "потолок разбора сообщений" python3 scripts/test_owner_message_ceiling.py
     проверка "типовая копия-проба" python3 scripts/test_typical_copy.py
+    проверка "типовая копия: мера стенда" python3 scripts/test_typical_copy_timing.py
     проверка "свои записи при закрытом слое" python3 scripts/test_layout_carry_own_refusal.py
     проверка "шаг мутаций"      python3 scripts/test_mutations_step.py
     проверка "показ диспетчера" python3 scripts/test_process_dispatcher_v2.py
@@ -1017,6 +1083,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "суть спеки"       python3 scripts/test_spec_human_block.py
     проверка "актуальный RFC"   python3 scripts/test_standard_current.py
     проверка "фоновая обёртка"  bash scripts/test_run_background.sh
+    проверка "режимы харнеса"   python3 scripts/test_harness_modes.py
     проверка "порт после смены" bash scripts/test_shift_leftover_port.sh
     проверка "пинок сторожа"    bash scripts/test_warden_kick.sh
     проверка "начало сторожа"   bash scripts/test_warden_pane_flag.sh
@@ -1038,10 +1105,15 @@ if [ "${1:-}" = "--всё" ]; then
 fi
 
 gates_wait_all
+# Стена тяжёлой части: от входа в раздел --всё до конца ожидания пула (хвост лёгких из
+# пула входит). Очередь берёт строку в «тяжёлых_с».
+[ -n "${HEAVY_T0:-}" ] && echo "  секунды тяжёлой части: $((SECONDS - HEAVY_T0))"
 gates_recheck_reds
 YELLOW_TAIL=""
 [ "$YELLOW" -gt 0 ] && YELLOW_TAIL=", жёлтых $YELLOW (обкатка)"
 gates_dev_skipped_line
+gates_except_skipped_line
+gates_unrun_report
 gates_save_reds
 echo "=== итог: зелёных $GREEN, красных $RED$YELLOW_TAIL$(gates_flakes_tail) ==="
 # Суд карантина (scripts/gates-quarantine.py): красные известных поломок под
@@ -1051,6 +1123,8 @@ QUAR_OUT=$(python3 "$ROOT/scripts/gates-quarantine.py" \
     --карантин "$ROOT/harness/config/gates-quarantine.yaml" --карта "$ROOT/dev-map.yaml" \
     --журнал "${GATES_TIMING_DIR:-$LOG_DIR}/gates-timing.jsonl" --прогон "$GATES_RUN" --красных "$RED")
 QUAR_RC=$?
+# Код выборки: новые красные плюс не прогнанные имена (потолок 255, как у суда карантина).
+QUAR_RC=$((QUAR_RC + GATES_UNRUN_N)); [ "$QUAR_RC" -gt 255 ] && QUAR_RC=255
 [ -n "$QUAR_OUT" ] && printf '%s\n' "$QUAR_OUT"
 QUAR_NEW=$RED; QUAR_HELD=0
 QUAR_LINE=$(printf '%s\n' "$QUAR_OUT" | grep '^=== карантин' | tail -1)
@@ -1066,9 +1140,11 @@ fi
 # 28.09.2026 приёмка не смогла судить карточку, требующую «--всё», по следу
 # ворот именно поэтому ([[freshness-by-mtime-is-false]] того же класса —
 # след есть, а сказать по нему нечего).
+# «прогон» связывает итог с проверками того же прогона по id, а не по зазору
+# времени: хвост --всё после последней проверки бывает дольше 5 минут.
 # Выборка — свой режим: её «красных 0» не годится за итог полного прогона.
 [ -n "$ONLY_CHECKS" ] && REZHIM="выборка"
-printf '{"ts":"%s","режим":"%s","зелёных":%s,"красных":%s,"новых":%s,"в_карантине":%s,"флейков":%s,"sha":"%s","чисто":%s,"код":%s}\n' \
-    "$(date -Is)" "$REZHIM" "$GREEN" "$RED" "${QUAR_NEW:-$RED}" "${QUAR_HELD:-0}" "$FLAKES" "$GATES_SHA" "$(gates_clean_at_end)" "$QUAR_RC" \
+printf '{"ts":"%s","режим":"%s","зелёных":%s,"красных":%s,"новых":%s,"в_карантине":%s,"флейков":%s,"sha":"%s","чисто":%s,"код":%s,"прогон":"%s"}\n' \
+    "$(date -Is)" "$REZHIM" "$GREEN" "$RED" "${QUAR_NEW:-$RED}" "${QUAR_HELD:-0}" "$FLAKES" "$GATES_SHA" "$(gates_clean_at_end)" "$QUAR_RC" "$GATES_RUN" \
     >> "$ITOG_LOG" 2>/dev/null || true
 exit "$QUAR_RC"

@@ -54,6 +54,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import json
@@ -463,8 +464,27 @@ def _git_lines(корень: Path, *args: str) -> list[str] | None:
     return answer
 
 
+# Кэш живёт только внутри table_cache_scope (одна сборка доски); вне её — None,
+# и таблица читается заново на каждый вызов.
+_MUTATION_TABLES: dict[str, tuple] | None = None
+
+
+@contextlib.contextmanager
+def table_cache_scope():
+    global _MUTATION_TABLES
+    before, _MUTATION_TABLES = _MUTATION_TABLES, {}
+    try:
+        yield
+    finally:
+        _MUTATION_TABLES = before
+
+
 def mutation_table(корень: Path) -> tuple[set, dict, dict]:
-    """(механизмы с записями мутаций, файл-доказательство -> его механизмы,
+    """Внутри table_cache_scope — кэш по корню: за одну сборку дерево не
+    меняется, а следующая сборка открывает новую область и читает заново.
+    Тройку вызывающие только читают и не меняют — копии она не получает.
+
+    (механизмы с записями мутаций, файл-доказательство -> его механизмы,
     то же по записям без якоря).
 
     Поле «механизм» — файл или список: проба судит несколько файлов
@@ -473,9 +493,13 @@ def mutation_table(корень: Path) -> tuple[set, dict, dict]:
     механизм не задевает, поэтому шаг задачи тянут только записи без якоря,
     а свежесть бумаги судится по всем."""
     import yaml
+    конфиг = корень / "harness" / "config"
+    ключ = str(корень)
+    if _MUTATION_TABLES is not None and ключ in _MUTATION_TABLES:
+        return _MUTATION_TABLES[ключ]
 
     def load(name: str, key: str):
-        путь = корень / "harness" / "config" / name
+        путь = конфиг / name
         if not путь.is_file():
             return None
         return (yaml.safe_load(путь.read_text(encoding="utf-8")) or {}).get(key)
@@ -490,7 +514,10 @@ def mutation_table(корень: Path) -> tuple[set, dict, dict]:
             if "#" not in п:
                 whole.setdefault(proof_path(п), {}).update(мм)
     proofs, whole = ({п: tuple(мм) for п, мм in т.items()} for т in (proofs, whole))
-    return {e.get("файл") for e in invariants} | {м for мм in proofs.values() for м in мм}, proofs, whole
+    итог = {e.get("файл") for e in invariants} | {м for мм in proofs.values() for м in мм}, proofs, whole
+    if _MUTATION_TABLES is not None:
+        _MUTATION_TABLES[ключ] = итог
+    return итог
 
 
 def proof_path(ключ: str) -> str:

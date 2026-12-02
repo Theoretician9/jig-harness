@@ -88,6 +88,7 @@ run_hook() {
     local rc=0 out in="${PAYLOAD:-}"
     [ -n "$in" ] || in='{}'
     out=$(cd "$T" && printf '%s' "$in" | env -u HANDOVER_MAX_AGE_MIN -u DEVMAP_TRACE_FRESH_MIN \
+            -u STOP_REMINDER_REPEAT_MIN -u STOP_REMINDER_COUNT_STEP \
             HARNESS_ACTIVE_LINE=h HARNESS_DOOR_STAND_HOME="$T" \
             HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
             PROJECT_DIR="$T/repo" LOG_DIR="$T/log" \
@@ -453,6 +454,207 @@ verdict "$(find "$T" -name '*x.stamp' -o -name 'x' -o -name 'turn-end.*.*.stamp'
     "session_id «../../x» в имя метки не попадает" "найдено: $(find "$T" -name '*x.stamp' -o -name 'x' | tr '\n' ' ')"
 verdict "$([ "$(ls "$T/log" | grep -c '^turn-end\.')" = 1 ] && [ -s "$T/log/turn-end.stamp" ] && echo 1 || echo 0)" \
     "негодный session_id — только общая метка" "в log: $(ls "$T/log" | tr '\n' ' ')"
+
+# ══ Повтор без нового — молчание (Г-2, отдел оптимизации токенов) ════════════
+# Беда (замер 28.11.2026): хук возвращал «=== перед завершением ===» с теми же
+# пунктами ~73 раза в сутки; каждый ответ смены на него — полный шаг ~365 тыс.
+# контекста: 107 шагов, 9,1 $/сутки. Повтор уже сказанного сведений не несёт
+# ([[a-signal-that-does-not-discriminate]]).
+# Правило: хук МОЛЧИТ (код 0, ни строки), если набор пунктов по существу тот же,
+# что он уже сказал. Говорит снова, когда: появился пункт нового вида (ключ —
+# строка с числами, заменёнными на «#»); счётчик хвоста («N коммит(ов)», «без
+# коммита: N», «N задач(и) в wip») вырос от сказанного не меньше чем на
+# STOP_REMINDER_COUNT_STEP (harness.conf, умолчание 5); со дня сказанного прошло
+# STOP_REMINDER_REPEAT_MIN минут (умолчание 60). Протухшая передача говорит
+# ВСЕГДА. Метка сказанного — $LOG_DIR/stop-reminder.seen, время сказанного — её
+# mtime; хвостов нет вовсе — метка снимается. Молчание — конец хода: метка
+# turn-end.stamp для сторожа ставится.
+# Дверь для мутаций прежняя: STOP_REMINDER_UNDER_TEST.
+SEEN_NAME="stop-reminder.seen"
+HEADER="=== перед завершением ==="
+
+says() {  # $1 вывод → 1, если хук сказал и держит ход (код 2, заголовок)
+    [ "$(cat "$T/rc")" = 2 ] && printf '%s' "$1" | grep -qF "$HEADER" && echo 1 || echo 0
+}
+silent() {  # $1 вывод → 1, если хук молчит: код 0 и ни строки
+    [ "$(cat "$T/rc")" = 0 ] && [ -z "$1" ] && echo 1 || echo 0
+}
+seen_aged() {  # $1 — сколько секунд назад хук «сказал» (mtime метки)
+    touch -d "@$(( $(date +%s) - $1 ))" "$T/log/$SEEN_NAME" 2>/dev/null
+}
+
+# ── БОЛЬНОЙ Г-2: тот же набор второй раз — молчит ─────────────────────────
+new_stand "$KEY"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+verdict "$(says "$out")" "Г-2: первый показ хвоста — говорит (код 2)" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+rm -f "$T/log/turn-end.stamp"
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "БОЛЬНОЙ Г-2: тот же набор второй раз — молчит (код 0, ни строки)" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+verdict "$([ -s "$T/log/turn-end.stamp" ] && echo 1 || echo 0)" \
+    "Г-2: молчание — конец хода, метка turn-end.stamp для сторожа стоит" "метки $T/log/turn-end.stamp нет"
+
+# ── Г-2: метка сказанного — в своём каталоге стенда, не в дереве, не на машине ─
+REAL_SEEN="/var/log/harness/$SEEN_NAME"
+real_before=$(stat -c %Y "$REAL_SEEN" 2>/dev/null || echo нет)
+new_stand "$KEY"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+verdict "$([ -s "$T/log/$SEEN_NAME" ] && echo 1 || echo 0)" \
+    "Г-2: метка сказанного — \$LOG_DIR стенда/$SEEN_NAME" "в log: $(ls "$T/log" | tr '\n' ' ')"
+verdict "$([ "$(git -C "$T/repo" status --porcelain | wc -l)" = 1 ] && echo 1 || echo 0)" \
+    "Г-2: метка не в дереве проекта — в git status только правка смены" \
+    "git status: $(git -C "$T/repo" status --porcelain | tr '\n' ';')"
+verdict "$([ "$(stat -c %Y "$REAL_SEEN" 2>/dev/null || echo нет)" = "$real_before" ] && echo 1 || echo 0)" \
+    "Г-2: метка машины $REAL_SEEN не тронута стендом" "было $real_before, стало $(stat -c %Y "$REAL_SEEN" 2>/dev/null || echo нет)"
+
+# ── Г-2: новый пункт — говорит ────────────────────────────────────────────
+push_stand 0
+out=$(run_hook)
+verdict "$(says "$out")" "Г-2 новый пункт: первый показ (1 коммит) — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+out=$(run_hook)
+verdict "$(silent "$out")" "Г-2 новый пункт: тот же набор — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "$DIRTY_WORDS: 1" && echo 1 || echo 0)" \
+    "Г-2 новый пункт: появилась правка без коммита — говорит, пункт назван" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: счётчик коммитов вырос на 1 — молчит (умолчание шага 5) ───────────
+push_stand 0
+out=$(run_hook)
+git -C "$T/repo" commit -q --allow-empty -m 'ещё неотправленный'
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "Г-2 счётчик: 1 → 2 коммит(ов), шаг по умолчанию 5 — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: шаг счётчика — данные (STOP_REMINDER_COUNT_STEP=2) ────────────────
+push_stand 0
+printf 'STOP_REMINDER_COUNT_STEP=2\n' >> "$T/harness.conf"
+out=$(run_hook)
+git -C "$T/repo" commit -q --allow-empty -m 'н2'
+git -C "$T/repo" commit -q --allow-empty -m 'н3'
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF '3 коммит(ов)' && echo 1 || echo 0)" \
+    "Г-2 счётчик: шаг 2 из harness.conf, 1 → 3 — говорит «3 коммит(ов)»" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+git -C "$T/repo" commit -q --allow-empty -m 'н4'
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "Г-2 счётчик: точка отсчёта — сказанное (3), 3 → 4 при шаге 2 — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: прошло N минут — говорит; меньше N — молчит ─────────────────────
+new_stand "$KEY"
+printf 'STOP_REMINDER_REPEAT_MIN=5\n' >> "$T/harness.conf"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+seen_aged $(( 6 * 60 ))
+out=$(run_hook)
+verdict "$(says "$out")" \
+    "Г-2 срок: STOP_REMINDER_REPEAT_MIN=5, сказано 6 мин назад — говорит снова" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+seen_aged $(( 4 * 60 ))
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "Г-2 срок: STOP_REMINDER_REPEAT_MIN=5, сказано 4 мин назад — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+new_stand "$KEY"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+seen_aged $(( 59 * 60 ))
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "Г-2 срок: ключа нет (умолчание 60), сказано 59 мин назад — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+seen_aged $(( 61 * 60 ))
+out=$(run_hook)
+verdict "$(says "$out")" \
+    "Г-2 срок: ключа нет (умолчание 60), сказано 61 мин назад — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: хвост закрыт и вернулся — говорит (метка снята на чистом ходе) ────
+new_stand "$KEY"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+git -C "$T/repo" commit -q -am 'закрыл хвост'
+out=$(run_hook)
+verdict "$([ "$(cat "$T/rc")" = 0 ] && [ ! -e "$T/log/$SEEN_NAME" ] && echo 1 || echo 0)" \
+    "Г-2: хвостов нет — код 0, метка сказанного снята" "код $(cat "$T/rc"), в log: $(ls "$T/log" | tr '\n' ' ')"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+verdict "$(says "$out")" \
+    "Г-2: тот же хвост вернулся после чистого хода — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: «идёт: …, след N мин назад» — возраст следа не делает пункт новым ─
+queue_stand "$(card pr.idet wip)"
+journal_aged pr.idet 300
+touch_file "scripts/work.sh"
+out=$(run_hook)
+journal_aged pr.idet 600
+out=$(run_hook)
+verdict "$(silent "$out")" \
+    "Г-2: след «идёт» постарел 5 → 10 мин, остальное то же — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: новый блокер — говорит ───────────────────────────────────────────
+queue_stand "$(card pr.zhdet wip '    blocked: "ждёт ответа владельца"
+')"
+touch_file "scripts/work.sh"
+out=$(run_hook)
+out=$(run_hook)
+verdict "$(silent "$out")" "Г-2 блокер: тот же блокер и хвост второй раз — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+card pr.zhdet2 wip '    blocked: "ждёт ключа"
+' >> "$T/repo/dev-map.yaml"
+git -C "$T/repo" commit -q -m 'второй блокер' -- dev-map.yaml
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "ждёт: pr.zhdet2 — ждёт ключа" && echo 1 || echo 0)" \
+    "Г-2 блокер: новый блокер pr.zhdet2 — говорит и называет его" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Г-2: обязательный случай — протухшая передача говорит ВСЕГДА ──────────
+# Судья передачи стенда — заглушка scripts/handover-check.sh (код 1 = протухло).
+handover_stale_stand() {
+    new_stand "$KEY"
+    printf '#!/usr/bin/env bash\necho "передача протухла: стенд, 300 мин"\nexit 1\n' > "$T/repo/scripts/handover-check.sh"
+    chmod +x "$T/repo/scripts/handover-check.sh"
+    git -C "$T/repo" add -A
+    git -C "$T/repo" commit -q -m 'судья передачи стенда'
+}
+handover_stale_stand
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "передача протухла: стенд" && echo 1 || echo 0)" \
+    "Г-2 обязательный: протухшая передача — первый раз говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "передача протухла: стенд" && echo 1 || echo 0)" \
+    "БОЛЬНОЙ-сосед Г-2 обязательный: протухшая передача второй раз подряд — говорит снова" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+handover_stale_stand
+touch_file "scripts/work.sh"
+out=$(run_hook)
+out=$(run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "передача протухла: стенд" && echo 1 || echo 0)" \
+    "Г-2 обязательный: передача протухла и хвост тот же — второй раз говорит про передачу" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+
+# ── Отпечаток сказанного — по сессии ─────────────────────────────
+# Общая метка глушила новую сессию: смена после /clear тех хвостов не видела, а
+# хук молчал — «уже сказал» прежней. Две смены при ротации глушили бы друг друга.
+# Метка — stop-reminder.<sid>.seen; нет sid или он негодный — общая.
+queue_stand "$(card pr.ses wip '    blocked: "ждёт ответа владельца"
+')"
+touch_file "scripts/work.sh"
+out=$(PAYLOAD='{"session_id":"sesA"}' run_hook)
+verdict "$(says "$out")" "сессия: A первый показ — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+verdict "$([ -s "$T/log/stop-reminder.sesA.seen" ] && [ ! -e "$T/log/$SEEN_NAME" ] && echo 1 || echo 0)" \
+    "сессия: метка сказанного — stop-reminder.<sid>.seen, общей нет" "в log: $(ls "$T/log" | tr '\n' ' ')"
+out=$(PAYLOAD='{"session_id":"sesA"}' run_hook)
+verdict "$(silent "$out")" "сессия: A те же пометки второй раз — молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+out=$(PAYLOAD='{"session_id":"sesB"}' run_hook)
+verdict "$(says "$out")" "БОЛЬНОЙ сессия: новая сессия B, те же пометки — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+out=$(PAYLOAD='{"session_id":"sesA"}' run_hook)
+verdict "$(silent "$out")" "сессия: показ B метку A не тронул — A молчит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+card pr.ses2 wip '    blocked: "ждёт ключа"
+' >> "$T/repo/dev-map.yaml"
+git -C "$T/repo" commit -q -m 'второй блокер' -- dev-map.yaml
+out=$(PAYLOAD='{"session_id":"sesA"}' run_hook)
+verdict "$([ "$(says "$out")" = 1 ] && printf '%s' "$out" | grep -qF "pr.ses2" && echo 1 || echo 0)" \
+    "сессия: у A изменилась пометка — говорит" "код $(cat "$T/rc"), хук сказал: ${out:-ничего}"
+new_stand "$KEY"
+touch_file "scripts/work.sh"
+out=$(PAYLOAD='{"session_id":"../../x"}' run_hook)
+verdict "$([ -s "$T/log/$SEEN_NAME" ] && [ "$(ls "$T/log" | grep -c '^stop-reminder\.')" = 1 ] && echo 1 || echo 0)" \
+    "сессия: негодный session_id — общая метка сказанного" "в log: $(ls "$T/log" | tr '\n' ' ')"
 
 echo
 echo "всего путей: $total, неудач: $bad"

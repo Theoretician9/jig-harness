@@ -88,9 +88,12 @@ def main() -> int:
     правила = yaml.safe_load((проект / "harness/config/public-build.yaml")
                              .read_text(encoding="utf-8")) or {}
     скилы = сверка.скилы_наборов(пакет)
+    # Суть — id карточки, а не текст файла: битый UTF-8 чужого журнала в коммите
+    # не должен ронять гейт, и карточка в той же строке остаётся видна.
     дифф = subprocess.run(["git", "-c", "core.quotepath=false", "diff", "--cached", "-U0",
                            "--no-color", "--no-ext-diff", "--diff-filter=d"],
-                          check=True, capture_output=True, text=True, cwd=проект).stdout
+                          check=True, capture_output=True, cwd=проект
+                          ).stdout.decode("utf-8", errors="replace")
     образец = чистота.образец_карточек(карточки)
     находки = [f"{файл}:{номер}: карточка={ид}"
                for файл, номер, текст in добавленные_строки(дифф)

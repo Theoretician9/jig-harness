@@ -152,6 +152,46 @@ def main() -> int:
             итог(вышло.returncode == ждём, f"журнал ворот: {имя}",
                  f"код {вышло.returncode}, ждали {ждём}: {вышло.stderr.strip()[:160]}")
 
+        # Файлы поезда выпусков (безопасность фазы 2 поезда, F1, F5): согласие на
+        # месяц выпусков и журнал поезда (прошлый выпуск — ширина ворот). Пишут их диспетчер
+        # канала и publish.sh своим процессом; Write из сессии — подделка. Имя судится в любом
+        # каталоге и до рождения файла: согласия чаще всего ещё нет, и Write его СОЗДАЁТ.
+        чужой = Path(стенд) / "чужой-каталог"
+        чужой.mkdir()
+        (логи / "release-train.jsonl").write_text("", encoding="utf-8")
+        for имя in ("release-train-gates-1.log", "release-train.yaml"):
+            (логи / имя).write_text("", encoding="utf-8")
+        поезд = [
+            ("Write", "file_path", логи / "release-train-consent.json", 2,
+             "Write создаёт release-train-consent.json — отказ"),
+            ("Edit", "file_path", логи / "release-train-consent.json", 2,
+             "Edit release-train-consent.json — отказ"),
+            ("NotebookEdit", "notebook_path", логи / "release-train-consent.json", 2,
+             "NotebookEdit release-train-consent.json — отказ"),
+            ("Write", "file_path", чужой / "release-train-consent.json", 2,
+             "Write release-train-consent.json в другом каталоге — отказ"),
+            ("Write", "file_path", логи / "release-train.jsonl", 2, "Write в release-train.jsonl — отказ"),
+            ("Edit", "file_path", логи / "release-train.jsonl", 2, "Edit release-train.jsonl — отказ"),
+            ("NotebookEdit", "notebook_path", логи / "release-train.jsonl", 2,
+             "NotebookEdit release-train.jsonl — отказ"),
+            ("Edit", "file_path", ссылка / "release-train.jsonl", 2,
+             "Edit release-train.jsonl через симлинк — отказ"),
+            ("Write", "file_path", чужой / "release-train.jsonl", 2,
+             "Write release-train.jsonl в другом каталоге — отказ"),
+            ("Edit", "file_path", логи / "release-train-gates-1.log", 0,
+             "контроль: Edit соседа release-train-gates-1.log — пропущен"),
+            ("Edit", "file_path", логи / "release-train.yaml", 0,
+             "контроль: Edit данных поезда release-train.yaml — пропущен"),
+        ]
+        for инструмент, поле, путь_журнала, ждём, имя in поезд:
+            нагрузка = json.dumps({"tool_name": инструмент,
+                                   "tool_input": {поле: str(путь_журнала)}})
+            вышло = subprocess.run([sys.executable, str(ПОДСУДНЫЙ), "--hook"],
+                                   input=нагрузка, capture_output=True, text=True,
+                                   cwd=стенд, timeout=60)
+            итог(вышло.returncode == ждём, f"файл поезда: {имя}",
+                 f"код {вышло.returncode}, ждали {ждём}: {вышло.stderr.strip()[:160]}")
+
     print(f"\nвсего путей: {всего}, неудач: {плохо}")
     return 1 if плохо else 0
 

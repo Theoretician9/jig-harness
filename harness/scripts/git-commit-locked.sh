@@ -41,13 +41,15 @@ trap '[ -n "$tmp_msg" ] && rm -f "$tmp_msg"' EXIT
 # Файл сообщения: `-` — stdin в свой временный файл (до замка).
 take_file() { # $1 = значение -F
     [ -z "$msg_file" ] && [ "${#msg_texts[@]}" -eq 0 ] || refuse "второй источник сообщения" "нужен ровно один: -F или -m"
+    # И файл — в свою копию сразу: путь общий у параллельных помощников (msg.txt),
+    # сосед перезапишет его до чтения git; коммит идёт из копии, не из общего пути.
+    tmp_msg=$(mktemp -t harness-commit-msg.XXXXXX)
     if [ "$1" = "-" ]; then
-        tmp_msg=$(mktemp -t harness-commit-msg.XXXXXX)
         cat > "$tmp_msg"
-        msg_file=$tmp_msg
     else
-        msg_file=$1
+        cat -- "$1" > "$tmp_msg" || refuse "-F $1" "файл сообщения не читается"
     fi
+    msg_file=$tmp_msg
     args+=(-F "$msg_file")
 }
 
@@ -134,6 +136,17 @@ else
 fi
 [ -n "$msg_file" ] || [ "${#msg_texts[@]}" -gt 0 ] || refuse "нет -F и -m" "сообщение — только -F или -m"
 
+# Трейлер Dev-Map чужой задачи — признак чужого сообщения: отказ до коммита.
+# HARNESS_TASK задан не у всех помощников (задачу им даёт метка «Часть:» в приказе,
+# надёжного источника в среде у обёртки нет), поэтому без переменной проверки нет.
+if [ -n "${HARNESS_TASK:-}" ]; then
+    if [ -n "$msg_file" ]; then msg_all=$(cat "$msg_file"); else msg_all=$(printf '%s\n\n' "${msg_texts[@]}"); fi
+    trailer=$(printf '%s\n' "$msg_all" | sed -n 's/^Dev-Map:[[:space:]]*//p' | tail -n 1)
+    if [ -n "$trailer" ] && [ "$trailer" != "$HARNESS_TASK" ]; then
+        refuse "Dev-Map: $trailer не совпадает с HARNESS_TASK=$HARNESS_TASK" "сообщение чужой задачи; пиши файл через mktemp или -F -"
+    fi
+fi
+
 # Замок — на дерево (<git-dir>): COMMIT_EDITMSG, индекс и HEAD у каждого worktree свои,
 # и коммиты разных деревьев в свои ветки друг другу не мешают. Замок на все деревья
 # ставил 14 помощников в одну очередь за минутами pre-commit (19.11). У основного
@@ -180,6 +193,23 @@ git commit "${args[@]}" 9>&-
 rc=$?
 [ "$rc" -eq 0 ] || exit "$rc"
 
+# Коммит личным индексом (GIT_INDEX_FILE) не трогает общий индекс дерева: там
+# закоммиченные пути остаются старыми, git status врёт, и следующий коммит общим
+# индексом откатил бы их (находка sample-34, 29.11). Сводим к HEAD ровно пути своего
+# коммита, под тем же замком; чужие staged пути не трогаем.
+sync_shared_index() { # $1 = свой коммит
+    [ -n "${GIT_INDEX_FILE:-}" ] || return 0
+    local shared top committed_paths
+    shared=$(env -u GIT_INDEX_FILE git rev-parse --path-format=absolute --git-path index)
+    [ "$(realpath -m -- "$GIT_INDEX_FILE")" != "$(realpath -m -- "$shared")" ] || return 0
+    top=$(git rev-parse --show-toplevel)
+    # Пустой список путей (пустой коммит) у reset значил бы «весь индекс» — выход.
+    mapfile -d '' committed_paths < <(git -C "$top" diff-tree --root --no-commit-id --no-renames --name-only -r -z "$1")
+    [ "${#committed_paths[@]}" -gt 0 ] || return 0
+    GIT_LITERAL_PATHSPECS=1 env -u GIT_INDEX_FILE git -C "$top" reset -q HEAD -- "${committed_paths[@]}" \
+        || printf 'git-commit-locked: коммит есть, общий индекс не сведён к HEAD — git status может врать\n' >&2
+}
+
 # Кандидаты — всё, что легло после запомненного HEAD: мимо замка коммитят демон
 # памяти и голый коммит в общий индекс, и один HEAD мог бы оказаться чужим.
 if [ -n "$before" ]; then
@@ -190,7 +220,7 @@ fi
 
 for c in $candidates; do
     committed=$(git log -1 --format=%B "$c" | git stripspace --strip-comments)
-    [ "$committed" = "$submitted" ] && exit 0
+    [ "$committed" = "$submitted" ] && { sync_shared_index "$c"; exit 0; }
 done
 
 {

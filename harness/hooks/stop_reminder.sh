@@ -20,7 +20,7 @@ project_dir=""
 if [ -r "$conf_path" ]; then
   # Окружение старше конфига: общий загрузчик вместо голого source (улика
   # 12.09.2026 — проба с TMUX_SESSION в окружении сменила модель в РАБОЧЕЙ панели).
-  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DAEMON_OWNED_PATHS DEVMAP_TRACE_FRESH_MIN
+  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DAEMON_OWNED_PATHS DEVMAP_TRACE_FRESH_MIN STOP_REMINDER_REPEAT_MIN STOP_REMINDER_COUNT_STEP
   project_dir="${PROJECT_DIR:-}"
 fi
 
@@ -47,15 +47,9 @@ fi
 # только общая метка (имя файла не берётся из чужого ввода как есть).
 отметить_конец_хода() {
   [ -n "${LOG_DIR:-}" ] || return 0
-  local now sid
+  local now
   now=$(date +%s)
   printf '%s\n' "$now" > "$LOG_DIR/turn-end.stamp" 2>/dev/null || true
-  sid=$(printf '%s' "${payload:-}" | python3 -I -c 'import json,re,sys
-try:
-    s = json.load(sys.stdin).get("session_id", "")
-except Exception:
-    s = ""
-print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", s) else "")' 2>/dev/null || true)
   [ -z "$sid" ] || printf '%s\n' "$now" > "$LOG_DIR/turn-end.$sid.stamp" 2>/dev/null || true
 }
 
@@ -63,6 +57,12 @@ print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", s) else "
 # нашей блокировки. Блокировать снова = бесконечный цикл «стоп → напоминание»;
 # один показ хвостов за остановку достаточен.
 payload=$(cat 2>/dev/null || true)
+sid=$(printf '%s' "$payload" | python3 -I -c 'import json,re,sys
+try:
+    s = json.load(sys.stdin).get("session_id", "")
+except Exception:
+    s = ""
+print(s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", s) else "")' 2>/dev/null || true)
 if printf '%s' "$payload" | python3 -I -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("stop_hook_active") else 1)' 2>/dev/null; then
   отметить_конец_хода
   exit 0
@@ -93,6 +93,8 @@ if rotation_now; then
 fi
 
 msgs=()
+# 1 — пункт обязан прозвучать при каждом показе, судья повтора его не гасит.
+must_speak=0
 
 # СЛЕДУЮЩАЯ РАБОТА. Владелец 26.09.2026: «если у тебя блокер, но при этом есть
 # любая другая работа, она должна исполняться, вплоть до следующего блокера».
@@ -156,7 +158,7 @@ if [ -x "$hc" ]; then
   hc_out=$("$hc" 2>/dev/null)
   hc_rc=$?
   # rc=1 — протухло; 0 — свежо/не требуется; 2 — нет конфига (fail-open: молчим).
-  [ "$hc_rc" -eq 1 ] && [ -n "$hc_out" ] && msgs+=("$hc_out")
+  [ "$hc_rc" -eq 1 ] && [ -n "$hc_out" ] && { msgs+=("$hc_out"); must_speak=1; }
 fi
 
 # Незакрытая работа в dev-map.yaml: задачи в wip. Нет файла — молчим (не каждый
@@ -263,11 +265,76 @@ if [ -f "$project_dir/scripts/inbox-digest.py" ]; then
 fi
 
 # Заметки («идёт», «ждёт») информируют и ход не блокируют.
+# Метка сказанного: что хук говорил в прошлый раз и когда. Повтор того же набора
+# стоит смене полного шага (весь контекст заново), а нового в нём нет.
+# Метка сказанного — своя у каждой сессии: новая смена (после /clear, преемник
+# при ротации) тех хвостов не слышала, и чужое «уже сказано» её глушить не должно.
+seen=""
+[ -n "${LOG_DIR:-}" ] && seen="$LOG_DIR/stop-reminder${sid:+.$sid}.seen"
+
 if [ ${#msgs[@]} -eq 0 ] && [ -z "$svodka" ]; then
   for n in "${notes[@]}"; do echo "  · $n" >&2; done
+  rm -f "$seen"
   отметить_конец_хода
   exit 0
 fi
+
+# Судья повтора: говорить, только если набор пунктов новый, счёт вырос на шаг или
+# вышел срок. Числа отдельным словом (возраст следа, счёт коммитов) ключом не
+# служат — иначе каждый ход «новый». Любой сбой судьи — говорить, как раньше.
+verdict="говорить"
+if [ "$must_speak" -eq 0 ] && [ -n "$seen" ]; then
+  lines=()
+  for m in "${msgs[@]}"; do lines+=("счёт"$'\t'"$m"); done
+  for n in "${notes[@]}"; do lines+=("вид"$'\t'"$n"); done
+  while IFS= read -r s_line; do
+    [ -n "$s_line" ] && lines+=("вид"$'\t'"$s_line")
+  done <<<"$svodka"
+  verdict=$(python3 -I - "$seen" "${STOP_REMINDER_REPEAT_MIN:-60}" "${STOP_REMINDER_COUNT_STEP:-5}" "${lines[@]}" <<'PY' 2>/dev/null
+import os, re, sys, time
+seen_path, repeat_min, step = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+NUM = re.compile("(?<![^ ])[0-9]+")      # число отдельным словом; цифры внутри id не трогать
+def key(line): return NUM.sub("#", line)
+def first_num(text):
+    m = NUM.search(text)
+    return int(m.group()) if m else None
+def split(raw):
+    kind, _, text = raw.replace("\n", " ").partition("\t")
+    return kind, text
+cur = [split(a) + (key(split(a)[1]),) for a in sys.argv[4:]]
+def speak():
+    with open(seen_path, "w", encoding="utf-8") as f:
+        for kind, text, _ in cur:
+            f.write(kind + "\t" + text + "\n")
+    print("говорить")
+try:
+    stored = open(seen_path, encoding="utf-8").read().splitlines()
+    age_min = (time.time() - os.stat(seen_path).st_mtime) / 60
+except OSError:
+    speak()
+    sys.exit()
+old = {}
+for raw in stored:
+    kind, text = split(raw)
+    old[(kind, key(text))] = first_num(text)
+if age_min >= repeat_min:
+    speak()
+    sys.exit()
+for kind, text, k in cur:
+    key = (kind, k)
+    if key not in old:
+        speak()
+        sys.exit()
+    now_n, old_n = first_num(text), old.get(key)
+    if kind == "счёт" and now_n is not None and old_n is not None:
+        if now_n >= old_n + step:
+            speak()
+            sys.exit()
+print("молчать")
+PY
+  )
+fi
+if [ "$verdict" = молчать ]; then отметить_конец_хода; exit 0; fi
 
 # stderr + exit 2 (В-1): stdout Stop-хука модель не видит; код 2 блокирует
 # завершение, и stderr попадает модели — хвосты будут прочитаны, не потеряны.

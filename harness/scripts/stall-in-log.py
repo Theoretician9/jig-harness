@@ -27,6 +27,8 @@
     python3 scripts/stall-in-log.py <транскрипт>   # минуты с последнего ответа
     python3 scripts/stall-in-log.py --работа <транскрипт|sid> [--на <ISO UTC>]
     python3 scripts/stall-in-log.py --работа --shift [--на <ISO UTC>]
+    python3 scripts/stall-in-log.py --shift-path <каталог> [--skip <sid>]  # путь смены
+    python3 scripts/stall-in-log.py --entrypoint <транскрипт>              # вход прогона или «нет»
     python3 scripts/stall-in-log.py --selftest
 Код возврата: 0 — ответ найден (минуты на stdout), 1 — ответов нет или файл
 нечитаем. «Не прочитали» и «ответов нет» здесь одно: в обоих случаях сказать о
@@ -561,14 +563,15 @@ def _entrypoint(path) -> str | None:
     return None
 
 
-def shift_transcript(folder: Path) -> str | None:
+def shift_transcript(folder: Path, skip: str = "") -> str | None:
     """Свежайший верхний транскрипт СМЕНЫ: headless-прогоны (sdk-cli) пропускаются.
 
     Они пишут рядом и бывают свежее смены (16 из 40 последних), а помощники
-    живут в транскрипте смены.
+    живут в транскрипте смены. skip — sid смены, которую надо исключить:
+    дорабатывающая смена пишет рядом с преемником и бывает свежее его.
     """
     for path in sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if _entrypoint(path) == "cli":
+        if _entrypoint(path) == "cli" and path.stem != skip:
             return str(path)
     return None
 
@@ -881,6 +884,47 @@ def _selftest() -> int:
     проба("--shift пропускает headless-прогон и берёт свежайшую смену",
           os.path.basename(shift_transcript(Path(headless)) or ""), "смена.jsonl")
 
+    import subprocess
+
+    def cli(*доводы):
+        return subprocess.run([sys.executable, __file__, *доводы], capture_output=True, text=True)
+
+    # CLI идёт первым: без довода skip вызов ниже падает TypeError и прячет красноту CLI.
+    вышло = cli("--shift-path", headless)
+    проба("CLI --shift-path печатает путь смены",
+          (вышло.stdout.strip(), вышло.returncode), (os.path.join(headless, "смена.jsonl"), 0))
+    вышло = cli("--shift-path", headless, "--skip", "смена")
+    проба("CLI --shift-path без смены — код 1, stdout пуст", (вышло.stdout, вышло.returncode), ("", 1))
+    # Без довода старый разбор принял бы «--shift-path» за путь транскрипта и вернул 1:
+    # код 2 отличает «плохие доводы» от «смены нет».
+    проба("CLI --shift-path без каталога — код 2", cli("--shift-path").returncode, 2)
+    проба("CLI --shift-path --skip без sid — код 2", cli("--shift-path", headless, "--skip").returncode, 2)
+    вышло = cli("--entrypoint", os.path.join(headless, "прогон.jsonl"))
+    проба("CLI --entrypoint называет вход прогона", (вышло.stdout.strip(), вышло.returncode), ("sdk-cli", 0))
+    без_поля = os.path.join(с_каталогом, "без-входа.jsonl")
+    with open(без_поля, "w", encoding="utf-8") as фх:
+        фх.write(json.dumps({"type": "assistant", "timestamp": метка(1)}) + "\n")
+    вышло = cli("--entrypoint", без_поля)
+    проба("CLI --entrypoint без поля — «нет», код 0", (вышло.stdout.strip(), вышло.returncode), ("нет", 0))
+
+    # Дорабатывающая смена пишет рядом с преемником и бывает свежее его (спека 14.3 п. 5):
+    # сторож сессий исключает её sid. Фильтр живёт здесь, а не копией в session-warden.sh.
+    # Вторая cli-смена старше: реализация «skip задан → None» на одной смене прошла бы.
+    старая = os.path.join(headless, "старая.jsonl")
+    with open(старая, "w", encoding="utf-8") as фх:
+        фх.write(json.dumps({"type": "assistant", "entrypoint": "cli", "timestamp": метка(10)}) + "\n")
+    os.utime(старая, (сейчас - 10 * 60,) * 2)
+    try:
+        пропуск = os.path.basename(shift_transcript(Path(headless), skip="смена") or "")
+    except TypeError as ошибка:
+        пропуск = f"TypeError: {ошибка}"
+    проба("--skip исключает sid и берёт следующую смену", пропуск, "старая.jsonl")
+    вышло = cli("--shift-path", headless, "--skip", "смена")
+    проба("CLI --shift-path --skip берёт следующую смену",
+          (вышло.stdout.strip(), вышло.returncode), (старая, 0))
+    проба("--skip пустой — прежнее поведение, свежайшая смена",
+          os.path.basename(shift_transcript(Path(headless)) or ""), "смена.jsonl")
+
     if плохо:
         print(f"САМОТЕСТ ПРОВАЛЕН: путей {путей}, неудач {плохо}")
         return 1
@@ -888,9 +932,36 @@ def _selftest() -> int:
     return 0
 
 
+def _shift_path_cli(args) -> int:
+    """--shift-path <каталог> [--skip <sid>]: 0 — путь на stdout, 1 — смены нет, 2 — плохие доводы."""
+    skip = ""
+    if len(args) == 3 and args[1] == "--skip":
+        skip = args[2]
+    elif len(args) != 1:
+        print("нужно: --shift-path <каталог> [--skip <sid>]", file=sys.stderr)
+        return 2
+    path = shift_transcript(Path(args[0]), skip)
+    if path is None:
+        return 1
+    print(path)
+    return 0
+
+
+def _entrypoint_cli(args) -> int:
+    if len(args) != 1:
+        print("нужно: --entrypoint <транскрипт>", file=sys.stderr)
+        return 2
+    print(_entrypoint(args[0]) or "нет")
+    return 0
+
+
 def main(argv) -> int:
     if "--selftest" in argv:
         return _selftest()
+    if argv and argv[0] == "--shift-path":
+        return _shift_path_cli(argv[1:])
+    if argv and argv[0] == "--entrypoint":
+        return _entrypoint_cli(argv[1:])
     if argv and argv[0] == "--работа":
         return _work_cli(argv[1:])
     if not argv:

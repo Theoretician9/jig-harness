@@ -140,7 +140,7 @@ def прогон(правка_здесь: bool):
 
         ответ = модуль.поставить(
             разложить=разложить, перезапустить=lambda: True,
-            проверить=lambda: Counter(), сказать=lambda *_a, **_k: None,
+            проверить=lambda **_: Counter(), сказать=lambda *_a, **_k: None,
             спросить=lambda *_a, **_k: 1, сверить_корень=lambda: [])
         после = гит("rev-parse", "HEAD", где=пакет)
         return len(зовы), (зовы[0] if зовы else None), a, после, ответ

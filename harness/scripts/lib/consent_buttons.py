@@ -40,6 +40,7 @@ import events  # noqa: E402
 import owner_word  # noqa: E402
 import patterns  # noqa: E402
 import push_subject  # noqa: E402
+import train_consent  # noqa: E402
 
 BUTTONS = "consent-buttons.jsonl"
 REQUESTS = "consent-requests.jsonl"
@@ -286,7 +287,7 @@ def spec_text(request: dict, secrets_dir: str, ttl: int) -> str:
         # Владельцу показывается ТА редакция, к которой привязана кнопка.
         if door_subjects.spec_subject(task_id) != str(request["цель"]):
             raise ReadError(f"спека {task_id} правлена после запроса")
-        edited = dt.datetime.fromtimestamp(door_subjects.spec_file(task_id).stat().st_mtime)
+        edited = dt.datetime.fromtimestamp(door_subjects.spec_source(task_id)[1])
     except (push_subject.PushSubjectError, OSError) as err:
         raise ReadError(str(err)) from None
     title = str(request.get("почему") or "")[:WHY_LIMIT]
@@ -315,11 +316,19 @@ def speaker_text(request: dict, secrets_dir: str, ttl: int) -> str:
             f"Кнопка действует {ttl_phrase(ttl)}.")
 
 
+def train_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    days = train_consent.cap_days(None)
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    return (f"Разрешить ежедневный поезд выпусков на срок до {days} сут?\n{why}\n"
+            f"Снять согласие: «останови поезд». Кнопка действует {ttl_phrase(ttl)}.")
+
+
 # Текст по виду: ключи — ВИДЫ_СОГЛАСИЯ.
 TEXT = {"удаление": delete_text, "пуш": push_text, "выкат": deploy_text,
         "публикация": publish_text, "спека": spec_text, "снос-базы": drop_text,
         "перепись": rewrite_text, "слой-человека": layer_text, "ключ-сети": net_key_text,
-        "собеседник": speaker_text}
+        "собеседник": speaker_text,
+        "поезд": train_text}
 
 
 def message_text(request: dict, secrets_dir: str, ttl: int) -> str:

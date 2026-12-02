@@ -13,12 +13,16 @@
 #   реестра, поэтому судим только строку итога и имя.
 #
 # Случаи:
-#   1. живой реестр (копия system-jobs.yaml и mechanisms.yaml как есть) —
-#      «журналов из реестра нет: 0»;
+#   1. живой реестр (копия system-jobs.yaml и mechanisms.yaml как есть) и свой
+#      каталог журналов, где лежит каждый журнал реестра, — «журналов из реестра
+#      нет: 0». Каталог свой, а не боевой: прибор мутаций даёт пробе пустой
+#      LOG_DIR, и на боевом каталоге чистая копия краснела («нет: 37»);
+#      есть ли журналы на ЭТОЙ машине, судит сам check-registry.py в воротах;
 #   2. в копии system-jobs.yaml у первого задания журнал подменён на имя,
 #      которого нет, — N больше, чем в случае 1, и подменённое имя названо.
-#   3. свежая установка (штамп шага crontab полчаса назад): журнала ежемесячной
-#      ревизии нет, а её срок ещё не наступал — не претензия, а строка
+#   3. свежая установка (штамп шага crontab полчаса назад): журнала редкого
+#      демона (месячная ревизия или недельная проба восстановления — какой из
+#      них разбор расписаний назовёт ждущим) нет, а его срок ещё не наступал — не претензия, а строка
 #      «журналов ждут первого запуска: 1 (<имя>)»; журнала speed-mode (каждые
 #      2 мин) нет — претензия, его срок прошёл;
 #   4. установка 40 суток назад — тот же отсутствующий журнал уже претензия;
@@ -85,9 +89,16 @@ else
     ok "0. стенд: .claude без worktrees"
 fi
 
-# ── 1. живой реестр ─────────────────────────────────────────────────────────
+# ── 1. живой реестр, все журналы на месте ───────────────────────────────────
+# Полный список имён — из вывода на пустом каталоге журналов без штампа.
 make_root "$T/live"
-python3 "$T/live/scripts/check-registry.py" > "$T/live.out" 2>&1
+mkdir -p "$T/steps-none" "$T/logs-empty" "$T/logs-all"
+LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+    python3 "$T/live/scripts/check-registry.py" > "$T/empty.out" 2>&1
+sed -n 's/^.*журнал из реестра не найден на машине: \(.*\)$/\1/p' "$T/empty.out" > "$T/names"
+while IFS= read -r name; do : > "$T/logs-all/$name"; done < "$T/names"
+LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+    python3 "$T/live/scripts/check-registry.py" > "$T/live.out" 2>&1
 N_LIVE=$(count_missing "$T/live.out")
 if [ -z "$N_LIVE" ]; then
     bad "1. строки «журналов из реестра нет: N» нет в выводе"
@@ -103,7 +114,7 @@ make_root "$T/fake"
 JOBS="$T/fake/harness/config/system-jobs.yaml"
 REAL=$(python3 -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["задания"][0]["журнал"])' "$JOBS")
 FAKE="proba-net-takogo-zhurnala-$$.log"
-if [ -z "$REAL" ] || [ -e "/var/log/harness/$FAKE" ]; then
+if [ -z "$REAL" ] || [ -e "$T/logs-all/$FAKE" ]; then
     bad "2. условие не создано: журнал первого задания «$REAL», подмена «$FAKE»"
 else
     # Подмена по якорю — первая строка «журнал: <имя>», остальное не трогаем.
@@ -115,7 +126,8 @@ import sys
 assert якорь in текст, якорь
 open(путь, "w", encoding="utf-8").write(текст.replace(якорь, f"журнал: {стало}", 1))
 PY
-    python3 "$T/fake/scripts/check-registry.py" > "$T/fake.out" 2>&1
+    LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+        python3 "$T/fake/scripts/check-registry.py" > "$T/fake.out" 2>&1
     N_FAKE=$(count_missing "$T/fake.out")
     if [ -z "$N_FAKE" ]; then
         bad "2. строки «журналов из реестра нет: N» нет в выводе"
@@ -129,15 +141,33 @@ PY
 fi
 
 # ── 3–5. ждёт первого запуска ───────────────────────────────────────────────
-# Полный список имён — из вывода на пустом каталоге журналов без штампа.
-mkdir -p "$T/steps-none" "$T/logs-empty"
-LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
-    python3 "$T/live/scripts/check-registry.py" > "$T/empty.out" 2>&1
-sed -n 's/^.*журнал из реестра не найден на машине: \(.*\)$/\1/p' "$T/empty.out" > "$T/names"
-# Ежемесячная ревизия срабатывает 1-го в 09:00: в это полчаса берём еженедельную
-# пробу восстановления (понедельник 05:00) — окна не пересекаются.
-if [ "$(date +%d)" = "01" ] && [ "$(date +%H)" = "09" ]; then RARE="проба-восстановления.log"
-else RARE="project-revision.log"; fi
+# RARE — журнал, который при свежем штампе ещё ждёт первого запуска. Выбор —
+# разбором расписаний теми же функциями, что у судьи (check-registry.py,
+# ждут_первого_запуска): от часов стенда случай не зависит. Запас — час, чтобы
+# момент не наступил, пока идёт проба. Месячная ревизия и недельная проба
+# восстановления в один час не сходятся, одна из двух годится всегда.
+mkdir -p "$T/steps-fresh" "$T/steps-old"
+touch -d "30 minutes ago" "$T/steps-fresh/шаг_9.done"
+touch -d "40 days ago" "$T/steps-old/шаг_9.done"
+pick_rare() {  # $1 = корень копии, $2 = штамп; печатает журнал или ничего
+    python3 - "$1" "$2" project-revision.log проба-восстановления.log <<'PY'
+import os, sys, time, yaml
+корень, штамп, *кандидаты = sys.argv[1:]
+sys.path.insert(0, os.path.join(корень, "scripts", "lib"))
+import process_library, process_state
+задания = yaml.safe_load(open(os.path.join(корень, "harness/config/system-jobs.yaml"),
+                              encoding="utf-8"))["задания"]
+установлено, порог = os.stat(штамп).st_mtime, time.time() + 3600
+for журнал in кандидаты:
+    выражения = {з["имя"]: process_library.on_calendar(з["расписание"])
+                 for з in задания if з.get("журнал") == журнал}
+    моменты = process_state.next_calendar(выражения, установлено).values()
+    if выражения and all(м is not None and м > порог for м in моменты):
+        print(журнал)
+        break
+PY
+}
+RARE=$(pick_rare "$T/live" "$T/steps-fresh/шаг_9.done")
 FAST="speed-mode.log"
 
 # $1 — каталог штампов, $2 — файл вывода; журналы: все, кроме RARE и FAST.
@@ -151,13 +181,11 @@ run_fresh() {
 }
 claimed() { grep -qF "журнал из реестра не найден на машине: $1" "$2"; }
 
-if ! grep -qxF "$RARE" "$T/names" || ! grep -qxF "$FAST" "$T/names"; then
+if [ -z "$RARE" ]; then
+    bad "3. условие не создано: ни у одного кандидата первый запуск не позже чем через час после штампа"
+elif ! grep -qxF "$RARE" "$T/names" || ! grep -qxF "$FAST" "$T/names"; then
     bad "3. условие не создано: «$RARE» или «$FAST» не среди журналов реестра"
 else
-    mkdir -p "$T/steps-fresh" "$T/steps-old"
-    touch -d "30 minutes ago" "$T/steps-fresh/шаг_9.done"
-    touch -d "40 days ago" "$T/steps-old/шаг_9.done"
-
     run_fresh "$T/steps-fresh" "$T/fresh.out"
     if claimed "$RARE" "$T/fresh.out"; then
         bad "3. свежая установка: «$RARE» назван претензией, а его срок не наступал"

@@ -66,6 +66,14 @@ def _место_в_пакете():
     return модуль.место_в_пакете
 
 
+# Не судятся производные: скилы генерируются из UNIFIED, а UNIFIED — живой текст глав
+# (судить их тут значило бы красить то, что правится в другом месте); карточки
+# помощников раскладка собирает из личности установки (instance.yaml, путь проекта),
+# и имя продукта в них — данные копии (копия сети, 28.11.2026). Их общий слой 1
+# судит check-self-layer-neutral.py, шапки — launch-policy.yaml, который судится здесь.
+ПРОИЗВОДНЫЕ = ("harness/skills/", "UNIFIED/", ".claude/agents/")
+
+
 def файлы_харнеса(корень: Path | None = None) -> list[str]:
     """Пути репозитория, которые принадлежат харнесу (а не проекту)."""
     корень = корень or КОРЕНЬ
@@ -73,11 +81,8 @@ def файлы_харнеса(корень: Path | None = None) -> list[str]:
     вывод = subprocess.run(
         ["git", "-C", str(корень), "-c", "core.quotepath=false", "ls-files"],
         capture_output=True, text=True, check=True).stdout
-    # Скилы генерируются из UNIFIED, а UNIFIED — живой текст глав: судить их
-    # тут значило бы красить то, что правится в другом месте.
-    пропуск = ("harness/skills/", "UNIFIED/")
     return [п for п in вывод.splitlines()
-            if п and not п.startswith(пропуск) and место(п)]
+            if п and not п.startswith(ПРОИЗВОДНЫЕ) and место(п)]
 
 
 def находки(пути, имена, корень: Path | None = None) -> list[tuple[str, int, str]]:
@@ -188,7 +193,7 @@ def main() -> int:
         место = _место_в_пакете()
         пути = [п.strip() for п in sys.stdin.read().splitlines() if п.strip()]
         пути = [п for п in пути
-                if место(п) and not п.startswith(("harness/skills/", "UNIFIED/"))]
+                if место(п) and not п.startswith(ПРОИЗВОДНЫЕ)]
     else:
         пути = файлы_харнеса()
     итог = находки(пути, имена)

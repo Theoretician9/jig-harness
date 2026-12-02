@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""runner-collect — сборщик итога прогона (ExecStopPost=+, root; спека §3.2, §7.5).
+
+Коробка в results/ писать не может: итог пишет только сборщик, мимо песочницы.
+
+  читает     jobs/<id> (своё задание: основа, предмет, база, пакет, паспорт_sha)
+             и среду SERVICE_RESULT, EXIT_CODE, EXIT_STATUS (Ф-23)
+  копирует   из run/<id>/out только обычные файлы не больше предела —
+             ссылку, подложенную коробкой, не копирует
+  пишет      results/<id>/итог.json и копии во временный каталог, затем rename
+  снимает    jobs/<id> (место свободно), run/<id>
+
+исход: SERVICE_RESULT=timeout → «предел»; прочий неуспех без ступени.jsonl →
+«упал»; иначе «готов». Время — RFC 3339 со смещением.
+
+Запуск: runner-collect <id> · runner-collect --selftest (без сервера).
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+
+
+def load_entry():
+    """Регулярка id и дверь стенда — у входа; копия разошлась бы с ним молча.
+    В дереве вход лежит рядом, на сервере — в /usr/local/bin (root:root 755)."""
+    here = Path(__file__).resolve().parent / "runner-entry"
+    path = here if here.is_file() else Path("/usr/local/bin/runner-entry")
+    loader = importlib.machinery.SourceFileLoader("runner_entry", str(path))
+    spec = importlib.util.spec_from_loader("runner_entry", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ENTRY = load_entry()
+SHAS = ("основа", "предмет", "база", "пакет")
+STEP_KEYS = ("имя", "код", "секунд", "ждал_места_с", "красные", "выбор", "пропущена")
+RESULT_GROUP = "runner"  # results/<id> — root:runner 750 (спека §7.3)
+
+
+def outcome(service_result: str, exit_code: str, has_steps: bool) -> str:
+    """исход итога по SERVICE_RESULT, EXIT_CODE и наличию ступени.jsonl. Чистая.
+
+    Тело, снятое сигналом (EXIT_CODE=killed) без потолка, — остановка снаружи (стоп, needrestart
+    после apt): SERVICE_RESULT при этом success, а ступеней нет или часть — это «упал», не вердикт."""
+    if service_result == "timeout":
+        return "предел"
+    if exit_code == "killed":
+        return "упал"
+    return "готов" if has_steps or service_result == "success" else "упал"
+
+
+def copy_regular(src_dir: int, dest: Path, limit_bytes: int) -> None:
+    """Обычные файлы каталога src_dir (дескриптор) в dest, не больше предела.
+    Каждый шаг открывается O_NOFOLLOW от дескриптора родителя: коробка может подменить
+    имя ссылкой между проверкой и чтением, а сборщик — root."""
+    for name in os.listdir(src_dir):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_dir)
+        except OSError:
+            continue  # ссылка (ELOOP) или исчезнувшее имя — не наше
+        try:
+            mode = os.fstat(fd).st_mode
+            if stat.S_ISDIR(mode):
+                (dest / name).mkdir(mode=0o750)
+                copy_regular(fd, dest / name, limit_bytes)
+            elif stat.S_ISREG(mode):
+                copy_file(fd, dest / name, limit_bytes)
+        finally:
+            os.close(fd)
+
+
+def copy_file(fd: int, dest: Path, limit_bytes: int) -> None:
+    """Файл по дескриптору; читаем на байт больше предела — растущий файл не обойдёт его."""
+    with os.fdopen(os.dup(fd), "rb") as src:
+        data = src.read(limit_bytes + 1)
+    if len(data) <= limit_bytes:
+        dest.write_bytes(data)
+        dest.chmod(0o640)
+
+
+def copy_below(base: Path, parts: tuple[str, ...], dest: Path, limit_bytes: int) -> None:
+    """Обычный файл base/parts… в dest тем же шагом O_NOFOLLOW по каждому звену; нет файла или
+    ссылка по дороге — молча нет: коробка могла и не создать его (журнал без строк, бумага без задачи)."""
+    fd = os.open(base, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        for name in parts[:-1]:
+            below = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError:
+        os.close(fd)
+        return
+    os.close(fd)
+    try:
+        if stat.S_ISREG(os.fstat(leaf).st_mode):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            copy_file(leaf, dest, limit_bytes)
+    finally:
+        os.close(leaf)
+
+
+# Журналы коробки, что едут в итог сверх семени (§3.2): gate.check — сверка §9, кэши — семя
+# следующего прогона. Семя клиент пока не шлёт (пусто), поэтому файл целиком.
+BOX_JOURNALS = ("gates-timing.jsonl", "gates-cache.tsv", "mutations-cache.tsv", "мутации-механизмов.tsv")
+
+
+def copy_journals_and_papers(run: Path, job: dict, temp: Path, limit_bytes: int) -> None:
+    for name in BOX_JOURNALS:
+        copy_below(run, ("log", name), temp / name, limit_bytes)
+    for step in job["ступени"]:
+        for task_id in step.get("ids", []) if step.get("имя") == "мутации" else []:
+            copy_below(run, ("w", "project", ".tasks", task_id, "мутации.log"),
+                       temp / "бумаги" / task_id / "мутации.log", limit_bytes)
+
+
+def read_steps(out: Path) -> list[dict] | None:
+    """Строки ступени.jsonl коробки (только известные ключи); None — файла нет."""
+    path = out / "ступени.jsonl"
+    if not path.is_file():
+        return None
+    steps = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and isinstance(record.get("имя"), str):
+            steps.append({key: record[key] for key in STEP_KEYS if key in record})
+    return steps
+
+
+def rfc3339(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+
+
+def collect(root: Path, run_id: str, service: dict, limit_bytes: int, group: str | None = None) -> None:
+    """Итог прогона run_id под корнем root (results/<id>), service — среда Ф-23.
+    group — группа итога (None на стенде: чужую группу получить некому)."""
+    job_path, run, results = root / "jobs" / run_id, root / "run" / run_id, root / "results"
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    results.mkdir(mode=0o750, exist_ok=True)
+    temp = results / f".{run_id}.tmp"
+    shutil.rmtree(temp, ignore_errors=True)
+    temp.mkdir(mode=0o750)
+    out_fd = os.open(run / "out", os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        copy_regular(out_fd, temp, limit_bytes)
+    finally:
+        os.close(out_fd)
+    copy_journals_and_papers(run, job, temp, limit_bytes)
+    steps = read_steps(temp) or []
+    verdict = {
+        "id": run_id, "вид": job["вид"], **{key: job[key] for key in SHAS},
+        "паспорт_sha": job["паспорт"]["sha"],
+        "исход": outcome(service.get("SERVICE_RESULT", ""), service.get("EXIT_CODE", ""),
+                         read_steps(temp) is not None),
+        "ступени": steps,
+        "пропущен_pre_commit": not any(step.get("имя") == "pre-commit" for step in job["ступени"]),
+        "начат": rfc3339(run.stat().st_mtime), "кончен": rfc3339(time.time()),
+        "машина": socket.gethostname(),
+        "служба": {key: service.get(key, "") for key in ("SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS")},
+    }
+    (temp / "итог.json").write_text(json.dumps(verdict, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    (temp / "итог.json").chmod(0o640)
+    if group:
+        for path in (temp, *temp.rglob("*")):
+            shutil.chown(path, group=group)
+    temp.rename(results / run_id)
+    job_path.unlink()
+    shutil.rmtree(run)
+
+
+def selftest() -> int:
+    import tempfile
+    failures = []
+    paths = 0
+
+    def check(name: str, expected, actual) -> None:
+        nonlocal paths
+        paths += 1
+        if expected == actual:
+            print(f"  ок    {name}")
+        else:
+            failures.append(name)
+            print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+    def attempt(call):
+        try:
+            return call()
+        except Exception as why:  # заглушка или поломка — случай ПЛОХО, а не обрыв самотеста
+            return f"исключение: {why!r}"
+
+    for (result, exit_code, has_steps), expected in {
+        ("timeout", "killed", True): "предел",
+        ("timeout", "killed", False): "предел",
+        ("exit-code", "exited", False): "упал",
+        ("signal", "killed", False): "упал",
+        ("exit-code", "exited", True): "готов",
+        ("success", "exited", True): "готов",
+        # ловит: коробку остановили снаружи (systemctl stop, needrestart после apt — живьём 26.11:
+        # SERVICE_RESULT=success, EXIT_CODE=killed, ступеней нет или часть) — читалась бы «готов»
+        # с пустыми ступенями, и клиент отдал бы зелёный.
+        ("success", "killed", False): "упал",
+        ("success", "killed", True): "упал",
+    }.items():
+        # ловит: timeout → готов (клиент перегнал бы локально, потолок вдвое);
+        # ступени.jsonl не судится (упавшая коробка читалась бы вердиктом).
+        check(f"исход: {result}/{exit_code}, ступени {'есть' if has_steps else 'нет'}", expected,
+              attempt(lambda: outcome(result, exit_code, has_steps)))
+
+    own = {"основа": "1" * 40, "предмет": "2" * 40, "база": "3" * 40, "пакет": "4" * 40}
+    alien = "f" * 40
+    limit = 1024
+    rfc3339 = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?[+-]\d\d:\d\d")
+
+    def stand_run(root: Path, run_id: str, out_files: dict[str, bytes], links: dict[str, str],
+                  log_files: dict[str, bytes] | None = None, log_links: dict[str, str] | None = None,
+                  papers: dict[str, bytes] | None = None) -> None:
+        steps = [{"имя": "мутации", "ids": sorted(papers)}] if papers else [{"имя": "pre-commit"}]
+        job = {"id": run_id, "вид": "мутации" if papers else "ворота", **own, "паспорт": {"sha": "5" * 64},
+               "ступени": steps, "потолки_с": {steps[0]["имя"]: 900}}
+        (root / "jobs").mkdir(exist_ok=True)
+        (root / "jobs" / run_id).write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+        out = root / "run" / run_id / "out"
+        out.mkdir(parents=True)
+        for name, data in out_files.items():
+            (out / name).write_bytes(data)
+        for name, target in links.items():
+            (out / name).symlink_to(target)
+        log = root / "run" / run_id / "log"
+        log.mkdir()
+        for name, data in (log_files or {}).items():
+            (log / name).write_bytes(data)
+        for name, target in (log_links or {}).items():
+            (log / name).symlink_to(target)
+        for task_id, data in (papers or {}).items():
+            paper = root / "run" / run_id / "w" / "project" / ".tasks" / task_id / "мутации.log"
+            paper.parent.mkdir(parents=True)
+            paper.write_bytes(data)
+
+    def read_result(root: Path, run_id: str) -> dict:
+        path = root / "results" / run_id / "итог.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        foreign = root / "чужое"
+        foreign.write_text("секрет соседа\n", encoding="utf-8")
+        steps = (json.dumps({"имя": "pre-commit", "код": 1, "секунд": 2.5, "основа": alien}, ensure_ascii=False) + "\n").encode()
+        boxed_result = json.dumps({**own, "основа": alien, "исход": "готов"}, ensure_ascii=False).encode()
+        run_id = "stand-1-1"
+        stand_run(root, run_id,
+                  {"ступени.jsonl": steps, "вывод-pre-commit.log": b"pre-commit\n",
+                   "вывод-выбор.log": b"x" * (limit + 1), "итог.json": boxed_result},
+                  {"x": "/etc/shadow", "вывод-ссылка.log": str(foreign)})
+        service = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1"}
+        check("сбор без исключения", None, attempt(lambda: collect(root, run_id, service, limit)))
+        done = root / "results" / run_id
+        result = read_result(root, run_id)
+        # ловит: copytree/copy по ссылке — коробка читает root-файлы машины.
+        check("ссылка out/x -> /etc/shadow не скопирована", False, (done / "x").exists() or (done / "x").is_symlink())
+        check("ссылка на чужой файл не скопирована", False,
+              (done / "вывод-ссылка.log").exists() or (done / "вывод-ссылка.log").is_symlink())
+        # ловит: предел не судится — итог больше RUNNER_RESULT_MAX_MB, клиент отвергнет весь.
+        check("файл больше предела не скопирован", False, (done / "вывод-выбор.log").exists())
+        # ловит: не копирует ничего — случаи выше зелёные даром.
+        check("обычные файлы скопированы", (steps.decode(), "pre-commit\n"),
+              tuple((done / name).read_text(encoding="utf-8") if (done / name).is_file() else None
+                    for name in ("ступени.jsonl", "вывод-pre-commit.log")))
+        # ловит: основа из out/ (итог.json или ступени.jsonl коробки) — коробка подделывает свой sha.
+        check("основа…пакет из jobs/<id>, не из out/", own, {key: result.get(key) for key in own})
+        check("паспорт_sha из jobs/<id>", "5" * 64, result.get("паспорт_sha"))
+        check("код и секунд ступени из ступени.jsonl", [("pre-commit", 1, 2.5)],
+              [(s.get("имя"), s.get("код"), s.get("секунд")) for s in result.get("ступени", [])])
+        check("служба: среда Ф-23 как есть", service, result.get("служба"))
+        check("исход: красная ступень с exit-code — готов", "готов", result.get("исход"))
+        # ловит: datetime.utcnow().isoformat() / naive now() — без смещения клиент не сравнит время.
+        check("время начат/кончен — RFC 3339 со смещением", (True, True),
+              tuple(bool(rfc3339.fullmatch(str(result.get(key, "")))) for key in ("начат", "кончен")))
+        # ловит: итог пишется на месте, без rename — клиент читает половину.
+        check("временных каталогов в results/ нет", [run_id],
+              sorted(p.name for p in (root / "results").iterdir()) if (root / "results").is_dir() else [])
+        # ловит: задание не снято — место занято навсегда (slot_busy судит по jobs/<id>).
+        check("jobs/<id> снят, run/<id> снят", (False, False),
+              ((root / "jobs" / run_id).exists(), (root / "run" / run_id).exists()))
+
+        # ловит: сборщик берёт только out/ — журналы коробки (gate.check для сверки §9, кэши,
+        # таблица мутаций) и бумага мутаций задачи (§3.2) в итог не попадают; живьём 26.11 (сверка §9.1)
+        # итог «мутации» пришёл без бумаги, «пробы» с воротами — без gates-timing.jsonl.
+        run_id = "stand-4-4"
+        journals = {"gates-timing.jsonl": b'{"event": "gate.check"}\n', "gates-cache.tsv": b"k\tv\n",
+                    "mutations-cache.tsv": b"m\n", "мутации-механизмов.tsv": b"t\n"}
+        paper = b"\xd0\xba\xd0\xbe\xd0\xbc\xd0\xbc\xd0\xb8\xd1\x82 " + b"1" * 40 + b"\n"
+        stand_run(root, run_id, {"ступени.jsonl": steps}, {},
+                  log_files={**journals, "прочее.log": b"x\n"},
+                  log_links={"gates-timing-ссылка.jsonl": str(foreign)},
+                  papers={"hr.x": paper})
+        attempt(lambda: collect(root, run_id, service, limit))
+        done = root / "results" / run_id
+        check("журналы коробки в итоге: gates-timing, кэши, таблица мутаций; прочее — нет",
+              ({name: data.decode() for name, data in journals.items()}, False),
+              ({name: (done / name).read_text(encoding="utf-8") for name in journals if (done / name).is_file()},
+               (done / "прочее.log").exists()))
+        check("ссылка в log/ не скопирована", False,
+              (done / "gates-timing-ссылка.jsonl").exists() or (done / "gates-timing-ссылка.jsonl").is_symlink())
+        check("бумага мутаций задачи — бумаги/<ид>/мутации.log", paper.decode(),
+              (done / "бумаги" / "hr.x" / "мутации.log").read_text(encoding="utf-8")
+              if (done / "бумаги" / "hr.x" / "мутации.log").is_file() else None)
+
+        run_id = "stand-2-2"
+        stand_run(root, run_id, {"ступени.jsonl": steps}, {})
+        attempt(lambda: collect(root, run_id, {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed",
+                                               "EXIT_STATUS": "TERM"}, limit))
+        check("SERVICE_RESULT=timeout → исход предел", "предел", read_result(root, run_id).get("исход"))
+
+        run_id = "stand-3-3"
+        stand_run(root, run_id, {}, {})
+        attempt(lambda: collect(root, run_id, {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+                                               "EXIT_STATUS": "1"}, limit))
+        # ловит: итог не пишется без ступени.jsonl — клиент ждал бы до RUNNER_LOST_SEC.
+        check("без ступени.jsonl и exit-code → исход упал", "упал", read_result(root, run_id).get("исход"))
+
+    print(f"SELFTEST runner-collect: {'зелёный' if not failures else 'КРАСНЫЙ'} "
+          f"(путей {paths}, ПЛОХО {len(failures)})")
+    return 1 if failures else 0
+
+
+def result_limit_bytes(root: Path) -> int:
+    import yaml
+    conf = yaml.safe_load((root / "conf" / "runner.yaml").read_text(encoding="utf-8"))
+    return int(conf["RUNNER_RESULT_MAX_MB"]) * 2**20
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--selftest"]:
+        return selftest()
+    if len(argv) != 1 or not ENTRY.valid_id(argv[0]):
+        print("runner-collect: ждали «<id>» или --selftest", file=sys.stderr)
+        return 2
+    stand = ENTRY.stand_root()
+    root = Path(stand or "/srv/runner")
+    service = {key: os.environ.get(key, "") for key in ("SERVICE_RESULT", "EXIT_CODE", "EXIT_STATUS")}
+    collect(root, argv[0], service, result_limit_bytes(root), None if stand else RESULT_GROUP)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

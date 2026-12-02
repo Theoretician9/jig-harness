@@ -1099,6 +1099,10 @@ EOF
   # tee установщика), агенту закрыты: демон падает «Permission denied». Свой журнал
   # установки (install.log, 640) остаётся root-овым — в нём весь вывод установки.
   делай "[ ! -d '$LOG_DIR' ] || find '$LOG_DIR' -maxdepth 1 -name '*.log' ! -name install.log -user root -exec chown $AGENT_USER:$AGENT_USER {} +"
+  # Каталог аккаунтов смены живёт здесь, а не в шаге 1: копии до 11.11 ставились без
+  # него, шаг 1 при --resume пропускается по штампу, а STATE_DIR принадлежит root —
+  # агент сам каталог не заведёт, и профиль аккаунта не добавить.
+  делай "install -d -o $AGENT_USER -g $AGENT_USER -m 750 '$STATE_DIR/account'"
   проверка "$step" "sudoers корректен (visudo -cf)" \
     "visudo -cf /etc/sudoers.d/50-agent" \
     "visudo -cf /etc/sudoers.d/50-agent"
@@ -1121,16 +1125,14 @@ EOF
   # прогоне менял владельца bind-томов compose (postgres, www-data) и ронял базу.
   # Владелец назначается только самому каталогу и только когда мы его создали.
   делай "[ -d '$PROJECT_DIR' ] || { mkdir -p '$PROJECT_DIR' && chown $AGENT_USER:$AGENT_USER '$PROJECT_DIR'; }"
-  делай "mkdir -p '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' '$STATE_DIR/account' /var/backups/harness"
-  делай "chown -R $AGENT_USER:$AGENT_USER '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' '$STATE_DIR/account' /var/backups/harness"
+  делай "mkdir -p '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' /var/backups/harness"
+  делай "chown -R $AGENT_USER:$AGENT_USER '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' /var/backups/harness"
   # Подкаталог состояния сети эволюции: STATE_DIR принадлежит root, а agent пишет
   # только в свой подкаталог. Имя — ключ образца harness.conf (на шаге 1 живой
   # конфиг ещё не разложен, образец лежит в пакете).
   local evo_sub; evo_sub=$(sed -n 's/^EVOLUTION_STATE_SUBDIR="\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$SCRIPT_DIR/harness/config/harness.conf")
   [[ -n "$evo_sub" ]] || { echo "нет EVOLUTION_STATE_SUBDIR в образце harness.conf" >&2; return 1; }
   делай "install -d -o $AGENT_USER -g $AGENT_USER '$STATE_DIR/$evo_sub'"
-  # Каталог аккаунтов смены: ключи не здесь, но состояние читает группа панели.
-  делай "chmod 750 '$STATE_DIR/account'"
   проверка "$step" "пользователь агента отвечает" \
     "[ \"\$(sudo -u $AGENT_USER whoami)\" = '$AGENT_USER' ]" \
     "sudo -u $AGENT_USER whoami; id $AGENT_USER"
@@ -1201,7 +1203,7 @@ EOF
   # --only-binary=av: под Python 3.12 у новейшей av<15 (14.4.0) колеса нет, pip собирал её из
   # исходников и падал; с флагом берётся готовое колесо (14.2.0).
   # Модель small качается здесь, вне предела памяти: иначе её качает первая
-  # расшифровка под ulimit -v обработчика и падает (находка sample-33 10.11.2026).
+  # расшифровка под ulimit -v обработчика и падает (находка sample-34 10.11.2026).
   # Голосовые — не основа: отказ pip идёт в итог громко, без отметки шага (повтор
   # доставит venv), но установку не обрывает. Всё от имени агента: диспетчер и
   # расшифровка живут им, venv от root агенту не прочесть и не обновить.
@@ -1317,19 +1319,6 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=$PROJECT_DIR
 ExecStart=$PROJECT_DIR/scripts/run-background.sh sentinel -- $PROJECT_DIR/harness/demons/sentinel.sh
 EOF
-  записать_файл /etc/systemd/system/harness-sentinel.timer 644 root:root <<EOF
-[Unit]
-Description=Harness sentinel каждые 5 минут
-
-[Timer]
-OnBootSec=3min
-OnUnitActiveSec=5min
-AccuracySec=30s
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
   записать_файл /etc/systemd/system/harness-sentinel-boot.service 644 root:root <<EOF
 [Unit]
 Description=Harness sentinel: подъём агента и проверка всех систем после загрузки
@@ -1349,12 +1338,8 @@ TimeoutStartSec=900
 WantedBy=multi-user.target
 EOF
   проверить_юнит "$step" /etc/systemd/system/harness-sentinel.service
-  проверить_юнит "$step" /etc/systemd/system/harness-sentinel.timer
   проверить_юнит "$step" /etc/systemd/system/harness-sentinel-boot.service
-  делай "systemctl daemon-reload && systemctl enable --now harness-sentinel.timer && systemctl enable harness-sentinel-boot.service"
-  проверка "$step" "таймер сторожа систем взведён" \
-    "systemctl is-active harness-sentinel.timer | grep -q active" \
-    "systemctl status harness-sentinel.timer; systemctl list-timers harness-sentinel.timer"
+  делай "systemctl daemon-reload && systemctl enable harness-sentinel-boot.service"
   # Самотест сторожа — ПОСЛЕ раскладки: здесь его файла ещё нет, и на чистой
   # машине проверка валила установку (живой прогон 13.09.2026). Юниты можно
   # ставить заранее, а судить о коде — только когда код приехал.
@@ -1480,7 +1465,7 @@ EOF
     "ls -la /etc/harness /etc/harness/agent"
   [[ -z "$PRODUCT_PATH" ]] || делай "sed -i --follow-symlinks 's|^PRODUCT_PATH=\"\"\$|PRODUCT_PATH=\"$PRODUCT_PATH\"|' /etc/harness/harness.conf"
   # Заготовка STACK_* из compose продукта — закомментированная: первый выкат не
-  # начинается с пустой секции, а включает её тот, кто сверил (находка копии sample-33).
+  # начинается с пустой секции, а включает её тот, кто сверил (находка копии sample-34).
   [[ -z "$PRODUCT_PATH" ]] || делай "python3 -I '$pkg_dst/harness/scripts/stack-template.py' '$PRODUCT_PATH' --в /etc/harness/harness.conf || true"
   # Раскладчик идёт от agent, и в /etc/logrotate.d и /etc/sysctl.d ему не
   # писать: эти две строки владелец первой установки 13.10.2026 получил отдельным
@@ -1490,6 +1475,13 @@ EOF
   проверка "$step" "ротация логов харнеса принята logrotate" \
     "logrotate -d /etc/logrotate.d/harness >/dev/null 2>&1" \
     "logrotate -d /etc/logrotate.d/harness"
+  # unattended-upgrade зовёт needrestart, тот перезапускает службы с устаревшими
+  # библиотеками — и harness-agent.service посреди смены: смена, помощники и
+  # фоновые прогоны гибнут разом. Службы харнеса харнес
+  # перезапускает сам — ротацией с причиной needrestart. Кавычки heredoc держат $nrconf.
+  записать_файл /etc/needrestart/conf.d/harness.conf 644 root:root <<'EOF'
+$nrconf{override_rc}{qr(^harness-.*\.service$)} = 0;
+EOF
   # Порог гигиены сервера — SWAPPINESS_MAX в harness.conf; ставим ровно его.
   делай "echo \"vm.swappiness=\$(sed -n 's/^SWAPPINESS_MAX=\\\"\\?\\([0-9]*\\).*/\\1/p' /etc/harness/harness.conf)\" > /etc/sysctl.d/60-harness-swappiness.conf && sysctl -q -p /etc/sysctl.d/60-harness-swappiness.conf"
   проверка "$step" "vm.swappiness не выше порога гигиены" \
@@ -1767,7 +1759,7 @@ EOF
   local -a LIGHT_RUN=("nightly-gates=NIGHTLY_GATES_PROBE_ONLY=1" "nightly-mutations=NIGHTLY_MUTATIONS_PROBE_ONLY=1" "project-revision=REVIZIA_ENABLED=0")
   local d rc light pair
   # Демоны здесь идут до входа владельца, и их rc≠0 в рабочем журнале запусков
-  # сторож меток принял бы за падение (ложные карточки на копии sample-33 10.11.2026).
+  # сторож меток принял бы за падение (ложные карточки на копии sample-34 10.11.2026).
   local runs_dir="$LOG_DIR/install-demon-probe-runs"
   делай "install -d -o $AGENT_USER -g $AGENT_USER '$runs_dir'"
   журнал_агента "$LOG_DIR/install-demon-probe.log"
@@ -1836,6 +1828,20 @@ EOF
   for unit in "${unit_files[@]}"; do
     проверить_юнит "$step" "$unit"
   done
+  записать_файл /etc/systemd/system/harness-sentinel.timer 644 root:root <<EOF
+[Unit]
+Description=Harness sentinel каждые 5 минут
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  unit_files+=(/etc/systemd/system/harness-sentinel.timer)
+  проверить_юнит "$step" /etc/systemd/system/harness-sentinel.timer
   делай "systemctl daemon-reload"
   # Лежащие выключенными таймеры после перезагрузки не запускались ни разу: включает установщик.
   local checks_ids checks_id timer_units=()

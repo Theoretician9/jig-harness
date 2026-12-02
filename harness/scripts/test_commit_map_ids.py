@@ -14,7 +14,8 @@
   * файл вне сборки (.tasks/, dev-map.yaml) → код 0;
   * файл, который сборка подменяет заготовкой (заменить_шаблоном) → код 0;
   * id заготовки карты (hr.accept) — не карточка установки → код 0;
-  * .claude/agents/ едет в сборку (harness/agents/) → код 1.
+  * .claude/agents/ едет в сборку (harness/agents/) → код 1;
+  * файл с битым UTF-8 в индексе — гейт не падает, карточку находит.
 
 Стенд — свой mkdtemp: git-проект с картой и данными сборки, подставной пакет
 с заготовкой карты, паспорт стенда. Живые карта, пакет и /etc не читаются.
@@ -50,10 +51,10 @@ def git(проект: Path, *доводы: str) -> None:
                    check=True, capture_output=True, text=True)
 
 
-def писать(проект: Path, путь: str, текст: str) -> None:
+def писать(проект: Path, путь: str, текст: str | bytes) -> None:
     файл = проект / путь
     файл.parent.mkdir(parents=True, exist_ok=True)
-    файл.write_text(текст, encoding="utf-8")
+    файл.write_bytes(текст if isinstance(текст, bytes) else текст.encode("utf-8"))
 
 
 def стенд() -> tuple[Path, Path, Path, dict]:
@@ -137,6 +138,15 @@ def main() -> int:
                                 {".claude/agents/x.md": f"Часть: {КАРТОЧКА}#1\n"})
         случай(код == 1 and f".claude/agents/x.md:1: карточка={КАРТОЧКА}" in вывод,
                ".claude/agents/ едет в сборку — отказ", f"код {код}: {вывод}")
+
+        # Журнал мутаций с битым UTF-8 в коммите ронял гейт Traceback (29.11).
+        код, вывод = с_индексом(проект, пакет, среда, {
+            "scripts/mut.log": b"\xff\xfe\x80 " + f"{КАРТОЧКА}\n".encode(),
+            "scripts/code.py": f"# старая ссылка {КАРТОЧКА}\nLIMIT = 15\n# новая {КАРТОЧКА}\n"})
+        случай(код == 1 and "Traceback" not in вывод
+               and f"scripts/code.py:3: карточка={КАРТОЧКА}" in вывод
+               and f"scripts/mut.log:1: карточка={КАРТОЧКА}" in вывод,
+               "битый UTF-8 в коммите не роняет гейт и не прячет карточку", f"код {код}: {вывод}")
     finally:
         shutil.rmtree(корень, ignore_errors=True)
     print(f"КАРТОЧКИ В КОММИТЕ: путей {путей}, неудач {неудач}")

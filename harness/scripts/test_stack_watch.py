@@ -48,6 +48,9 @@ class Стенд2(Ф1.Стенд):
         (self.скрипты / "stack_freshness.py").symlink_to(Ф1.ИНСТРУМЕНТ)
         self.канал = self.корень / "канал.txt"
         self.inbox = self.log / "inbox.jsonl"
+        # Своя карта: каждый пункт сводки разбор заводит карточкой на рассмотрение.
+        (self.корень / "dev-map.yaml").write_text("lines:\n  - id: harness\n    tasks:\n      - id: hr.stand-task\n"
+                                                  "        status: plan\n", encoding="utf-8")
         self.заглушки()
         self.код("tg", 0)
         self.код("pause", 1)

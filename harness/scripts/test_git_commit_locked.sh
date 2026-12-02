@@ -324,5 +324,27 @@ echo f > "$STAND/m-w1/f.txt"; git -C "$STAND/m-w1" add f.txt
 case_check "M замок w1 занят: коммит в w1 ждёт, код 4" "4" "$?"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
+# N общий путь файла сообщения: сосед перезаписывает его после входа обёртки, до
+# чтения git (хук pre-commit) — коммит несёт СВОЁ сообщение (обёртка копирует файл сразу).
+repo_n="$STAND/n"; new_repo "$repo_n" "exit 0"
+shared="$STAND/n-shared-msg.txt"
+echo n1 > "$repo_n/n1.txt"; git -C "$repo_n" add n1.txt
+printf 'Тема первого\n\nDev-Map: hr.n1\n' > "$shared"
+cat > "$repo_n/.git/hooks/pre-commit" <<HOOK
+#!/bin/sh
+printf 'Тема соседа\n\nDev-Map: hr.n2\n' > "$shared"
+HOOK
+chmod +x "$repo_n/.git/hooks/pre-commit"
+(cd "$repo_n" && bash "$WRAPPER" -q -F "$shared" -- n1.txt) >"$STAND/n1.out" 2>&1
+case_check "N файл подменён соседом до чтения git: коммит с СВОИМ сообщением" "Тема первого|0" \
+    "$(git -C "$repo_n" log -1 --format=%s)|$(git -C "$repo_n" log --format=%s | grep -c 'Тема соседа')"
+rm -f "$repo_n/.git/hooks/pre-commit"
+echo n2 > "$repo_n/n2.txt"; git -C "$repo_n" add n2.txt
+printf 'Чужая тема\n\nDev-Map: hr.other\n' > "$shared"
+(cd "$repo_n" && HARNESS_TASK=hr.mine bash "$WRAPPER" -q -F "$shared" -- n2.txt) >"$STAND/n2.out" 2>&1
+rc_n2=$?
+case_check "N трейлер Dev-Map чужой задачи: отказ кодом 2 до коммита" "2|Тема первого" \
+    "$rc_n2|$(git -C "$repo_n" log -1 --format=%s)"
+
 printf '\nКОММИТ-ОБЁРТКА: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

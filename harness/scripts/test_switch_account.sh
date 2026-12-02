@@ -727,8 +727,10 @@ export LOG_DIR="$S/log-1v" HARNESS_PANEL_STATE="$S/panel" PANEL_STATE_DIR="$S/pa
 mkdir -p "$LOG_DIR" "$S/panel"
 cp "$HERE/limit_mark.py" "$HERE/pause.py" "$HERE/stall-in-log.py" "$HERE/limit-in-log.py" "$S/proj/scripts/"
 KEY_E="proba-klyuch-epsilon-$(rnd)"; KEY_X="proba-klyuch-iks-$(rnd)"; KEY_L="proba-klyuch-login-$(rnd)"
+# Ключи файла входа /login с организацией цели (beta) и третьего аккаунта (gamma): случаи 1в Л.
+KEY_LB="proba-klyuch-login-beta-$(rnd)"; KEY_LG="proba-klyuch-login-gamma-$(rnd)"
 ORG_X="0rg-xxxx-$(rnd)"   # вне LOGIN_EXPECTED_ORG
-ALL_KEYS+=("$KEY_E" "$KEY_X" "$KEY_L")
+ALL_KEYS+=("$KEY_E" "$KEY_X" "$KEY_L" "$KEY_LB" "$KEY_LG")
 printf '%s' "$KEY_E" > "$S/secrets/claude-oauth-eps"
 printf '%s' "$KEY_X" > "$S/secrets/claude-oauth-chuzhaya"
 chmod 600 "$S/secrets/claude-oauth-eps" "$S/secrets/claude-oauth-chuzhaya"
@@ -769,7 +771,8 @@ api_set() {  # $1 = {"A": {…}, …}; не названный ключ отве
     python3 -I "$S/bin/api_map.py" "$S/api-map.json" "$1" \
         A="$(sha "$KEY_A"):$ORG_A" B="$(sha "$KEY_B"):$ORG_B" G="$(sha "$KEY_G"):$ORG_C" \
         D="$(sha "$KEY_D"):$ORG_A" F="$(sha "$KEY_FOREIGN"):$ORG_A" E="$(sha "$KEY_E"):$ORG_B" \
-        X="$(sha "$KEY_X"):$ORG_X" L="$(sha "$KEY_L"):$ORG_A"
+        X="$(sha "$KEY_X"):$ORG_X" L="$(sha "$KEY_L"):$ORG_A" \
+        LB="$(sha "$KEY_LB"):$ORG_B" LG="$(sha "$KEY_LG"):$ORG_C"
 }
 api_rej() { printf '{"код":429,"статус":"rejected","окно":"%s","сброс":%s,"задержка":%s}' "${2:-five_hour}" "$1" "${3:-0}"; }
 api_alw() { printf '{"статус":"allowed","ут5":%s,"ут7":%s,"задержка":%s}' "$1" "$2" "${3:-0}"; }
@@ -1268,6 +1271,73 @@ case_check "М-г авто застрял → --ждёт 0, сторож раз�
     "0|1|gamma" "$MG_RC|$(warden_calls)|$(printf '%s' "$MG_OUT" | paste -sd'~')"
 reset_v
 
+echo "── 1в Л: «/login» на цель во время ожидания — переход завершён, а не «застрял» ──"
+# Улика 28.11.2026 05:01–06:10: выбран переход sample-34 → nikita-f3d, владелец сам
+# вошёл «/login» nikita.f3d в живой смене. Дверь ждала ротации, через 60 мин
+# сняла переход «застрял», вернула запуск=sample-34 (в лимите) и прислала ложную весть
+# «остаюсь на sample-34». Цель уже была достигнута: файл входа переписан после старта
+# смены ключом, чья организация — организация профиля цели.
+login_as() {  # $1 = ключ файла входа; $2 = new (новее процесса смены) | old (старше)
+    sleep 1.2
+    printf '{"claudeAiOauth": {"accessToken": "%s"}}' "$1" > "$CLAUDE_CREDENTIALS"
+    [ "$2" = old ] && touch -d '-1 hour' "$CLAUDE_CREDENTIALS"
+    return 0
+}
+stuck_said() { tg_has "$1" "не завершился"; }
+gave_up() { jv "$OUTCOMES" | grep -q 'застрял' && echo застрял || echo нет; }
+write_profiles_v; reset_v
+api_set "{\"A\":$(api_rej "$R1"),\"B\":$(api_alw 0.1 0.1),\"G\":$(api_alw 0.1 0.1),\"LB\":$(api_alw 0.1 0.1),\"LG\":$(api_alw 0.1 0.1)}"
+raise_on alpha; login_as "$KEY_LB" new
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta'), переключения=[])"
+: > "$WARDEN_CALLS"
+case_check "Л-1 /login на цель (beta) в живой смене alpha → --ждёт 3 (процесс уже на цели), сторож не зван" \
+    "3|0" "$(run_v l1 --ждёт)|$(warden_calls)"
+reset_v
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta',61), переключения=[])"
+before=$(tg_count)
+case_check "Л-2 /login на цель, срок 60 мин вышел → --ждёт 3, не снято, запуск=beta, без «застрял» и вести «не завершился»" \
+    "3|beta|beta|нет|нет" \
+    "$(run_v l2 --ждёт)|$(sw_field куда)|$(state_field запуск)|$(gave_up)|$(stuck_said "$before")"
+reset_v
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta'), переключения=[])"
+before=$(tg_count)
+case_check "Л-3 /login на цель → --итог 0, идёт=beta, запуск=beta, переключение снято, весть одна «Перешёл на аккаунт BETA»" \
+    "0|beta|beta|нет|1|да" \
+    "$(run_v l3 --итог)|$(state_field идёт)|$(state_field запуск)|$(sw_field куда)|$(( $(tg_count) - before ))|$(tg_has "$before" "Перешёл на аккаунт BETA")"
+L4="$(python3 "$DOOR_B" --сейчас 2>&1)"
+case_check "Л-4 --сейчас после /login на цель: тот же судья — «смена, её помощники и демоны — BETA», без «отстаёт»" \
+    "да|нет" \
+    "$(printf '%s' "$L4" | grep -qF 'смена, её помощники и демоны — BETA' && echo да || echo нет)|$(printf '%s' "$L4" | grep -qF 'отстаёт' && echo да || echo нет)"
+reset_v; raise_on alpha; login_as "$KEY_LG" new
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta'), переключения=[])"
+case_check "Л-5 /login на ТРЕТИЙ аккаунт (gamma), цель beta → --ждёт 0 и печатает beta (ротировать, как прежде)" \
+    "0|beta" "$(run_v l5 --ждёт)|$(tr -d '\n' < "$S/out/v-l5.log")"
+case_check "Л-5 /login на третий → --итог не 0, запуск=beta, переход не принят" \
+    "не0|beta|beta" \
+    "$(r=$(run_v l5i --итог); [ "$r" != 0 ] && echo не0 || echo 0)|$(state_field запуск)|$(sw_field куда)"
+reset_v
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta',61), переключения=[])"
+before=$(tg_count)
+case_check "Л-5 /login на третий, срок вышел → прежнее снятие: --ждёт 1, снято, запуск=alpha, «застрял», весть «не завершился»" \
+    "1|нет|alpha|застрял|да" \
+    "$(run_v l5s --ждёт)|$(sw_field куда)|$(state_field запуск)|$(gave_up)|$(stuck_said "$before")"
+# Файл входа с ключом цели, но СТАРШЕ процесса смены: «/login» в этой смене не
+# было, смена идёт на ключе окружения (alpha) — цель не достигнута.
+reset_v; raise_on alpha; login_as "$KEY_LB" old
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta'), переключения=[])"
+case_check "Л-6 файл входа на beta старше смены (входа /login в ней не было) → --ждёт 0, ротировать" \
+    "0|beta" "$(run_v l6 --ждёт)|$(tr -d '\n' < "$S/out/v-l6.log")"
+reset_v
+sv "dict(запуск='beta', идёт='alpha', переключение=руч('alpha','beta',61), переключения=[])"
+before=$(tg_count)
+case_check "Л-6 срок вышел, входа на цель нет → прежнее снятие: --ждёт 1, снято, запуск=alpha, «застрял», весть «не завершился»" \
+    "1|нет|alpha|застрял|да" \
+    "$(run_v l6s --ждёт)|$(sw_field куда)|$(state_field запуск)|$(gave_up)|$(stuck_said "$before")"
+# Файл входа стенда 1в — снова ключ /login старше любого процесса.
+login_as "$KEY_L" old
+tmux kill-session -t switch-proba 2>/dev/null || true
+reset_v
+
 echo "── 1в В-4: метка limit стоит — вести двери о выборе и переходе не придержаны ──"
 # Ревью кода В-4: эти вести шли без --несмотря-на-лимит, и подставная отправка
 # (как настоящая) придерживала их кодом 3 в придержано-лимитом.jsonl: владелец
@@ -1302,6 +1372,145 @@ api_set "{\"B\":$(api_rej "$R1")}"
 mark_on; before=$(tg_count); run_v v4h --хочу beta >/dev/null
 case_check "В-4 отказ выбора «сам в лимите до $HR1» при метке → в tg_out, не придержано" "1|да|пусто" \
     "$(not_held "$before" "сам в лимите до $HR1")"
+reset_v
+
+echo "── 1в У-1…У-2: --готовность — кандидат заранее, независимо от статуса текущего, без перехода (спека §7.2а) ──"
+# Зовёт limit-watch, когда процент окна ключа смены пересёк LIMIT_PREPARE_PCT: процент, окно
+# и сброс — из снимка строки состояния, доводами. Текущий не вызывается вовсе (его процент
+# уже известен), переход не начинается, метки и вести нет.
+READY='(lambda g: "|".join([str(g.get("кандидат")), str(isinstance(g.get("процент"), (int, float)) and round(g["процент"]) == 91), str(g.get("окно")), str(g.get("сброс")), str(isinstance(g.get("сброс"), int)), str(__import__("datetime").datetime.fromisoformat(str(g.get("когда"))).tzinfo is not None if g.get("когда") else False), str(len(d.get("переключения") or []))]))(d.get("готовность") or {})'
+write_profiles_v; reset_v
+sv "dict(запуск='alpha', идёт='alpha', переключения=[стр('авто', 'ок', мин=30)])"
+api_set "{\"A\":$(api_rej "$R1"),\"B\":$(api_wrn 0.99 0.2),\"G\":$(api_alw 0 0.55)}"
+ba=$(calls "$KEY_A"); before=$(tg_count)
+case_check "У-1 текущий alpha rejected, B allowed_warning 99 %, C allowed 55 % → 0, кандидат gamma; запуск alpha, перехода нет, alpha не вызван, сторож не зван, вестей 0, метки нет" \
+    "0|печатает-gamma|alpha|нет|0|0|0|нет-метки" \
+    "$(run_v u1 --готовность --процент 91 --окно 5ч --сброс "$R1")|$(grep -qx gamma "$S/out/v-u1.log" && echo печатает-gamma || echo "не-печатает ($(head -c 120 "$S/out/v-u1.log"))")|$(state_field запуск)|$(sw_field куда)|$(( $(calls "$KEY_A") - ba ))|$(warden_calls)|$(( $(tg_count) - before ))|$(mark_of)"
+case_check "У-1 state.json:готовность{кандидат gamma, процент 91 числом, окно 5ч, сброс числом, когда RFC 3339}; переключения не тронуты" \
+    "gamma|True|5ч|$R1|True|True|1" "$(jv "$READY")"
+reset_v
+sv "dict(запуск='alpha', идёт='alpha', переключения=[])"
+api_set "{\"A\":$(api_alw 0.91 0.3),\"B\":$(api_rej "$R2"),\"G\":$(api_rej "$R3")}"
+before=$(tg_count)
+case_check "У-2 все кандидаты rejected → 4, «свободного нет, ближайший сброс $(hhmm "$R2")», кандидат пуст; запуск alpha, метки нет, вестей 0, сторож не зван" \
+    "4|да|None|alpha|нет-метки|0|0" \
+    "$(run_v u2 --готовность --процент 91 --окно 5ч --сброс "$R1")|$(grep -qF "свободного нет, ближайший сброс $(hhmm "$R2")" "$S/out/v-u2.log" && echo да || echo "нет ($(head -c 120 "$S/out/v-u2.log"))")|$(jv '(d.get("готовность") or {}).get("кандидат", "поля-нет")')|$(state_field запуск)|$(mark_of)|$(( $(tg_count) - before ))|$(warden_calls)"
+reset_v
+
+echo "── 1в Д: основной аккаунт ACCOUNT_PRIMARY и возврат на него (--домой) ──"
+# Слово владельца 28.11: «Надо оставаться на nikita.f3d если что». Основной — ключ
+# ACCOUNT_PRIMARY в harness.conf (на стенде основной — gamma); пусто — поведение как
+# прежде. --домой зовёт limit-watch каждые 10 минут без отказа 429: основной свободен
+# по ЖИВОМУ вызову (allowed, не warning) — смена возвращается через ту же запись,
+# что --хочу (ротацию делает сторож, он ждёт тишины и передачи), только демоны не на
+# основном — переписан `запуск`. Иначе — код 1 и молча: ежеминутный вызов не смеет
+# засорять канал. Чей аккаунт у смены — судит ПРОЦЕСС (_аккаунт_смены), не `идёт`:
+# 29.11 живая запись держала идёт=sample-34 при смене на nikita.f3d.
+# Ловится: ключ читается мимо harness.conf; основной не предпочитается при выборе;
+# --домой ротирует на основной в лимите или шлёт весть об отказе; судит по `идёт` и
+# ротирует смену, уже стоящую на основном; ротирует ради одних демонов; без ключа
+# выбирает «основной» сам.
+unset ACCOUNT_PRIMARY
+primary_on() { sed -i '/^ACCOUNT_PRIMARY=/d' "$HARNESS_CONF"; printf 'ACCOUNT_PRIMARY="gamma"\n' >> "$HARNESS_CONF"; }
+primary_off() { sed -i '/^ACCOUNT_PRIMARY=/d' "$HARNESS_CONF"; }
+home_case() {  # $1 = процесс смены на профиле, $2 = выражение state.json (state_v.py)
+    write_profiles_v; reset_v; raise_on "$1"; sv "$2"
+}
+write_profiles_v; reset_v; raise_on alpha
+sv "dict(запуск='alpha', идёт='alpha', переключения=[])"
+api_set "{\"A\":$(api_rej "$R1"),\"B\":$(api_alw 0 0.55),\"G\":$(api_alw 0 0.80)}"
+primary_off
+D1C="$(run_v d1c --авто --от смена)|$(state_field запуск)|$(sw_field откуда)>$(sw_field куда)"
+case_check "Д-1 без ACCOUNT_PRIMARY: B allowed 55 %, gamma allowed 80 % → как прежде, цель beta" "0|beta|alpha>beta" "$D1C"
+reset_v; sv "dict(запуск='alpha', идёт='alpha', переключения=[])"
+primary_on
+case_check "Д-1 ACCOUNT_PRIMARY=gamma (harness.conf): B allowed 55 %, основной allowed 80 % → цель основной gamma, авто" \
+    "0|печатает-gamma|gamma|alpha>gamma|true" \
+    "$(run_v d1 --авто --от смена)|$(grep -qx gamma "$S/out/v-d1.log" && echo печатает-gamma || echo не-печатает)|$(state_field запуск)|$(sw_field откуда)>$(sw_field куда)|$(sw_field авто)"
+
+home_case beta "dict(запуск='beta', идёт='beta', переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+before=$(tg_count)
+D3="$(run_v d3 --домой)|$(state_field запуск)|$(sw_field откуда)>$(sw_field куда)|$(sw_field откат)|$(sw_field авто)|$(paste -sd'#' "$WARDEN_CALLS")|$(( $(tg_count) - before ))"
+case_check "Д-3 --домой: основной свободен, процесс смены на beta → 0, запись как у --хочу (beta>gamma, не откат, не авто), сторож зван раз, вестей 0" \
+    "0|gamma|beta>gamma|false|нет|--account-switch|gamma|0" "$D3"
+D3_LIVE="$([ "$D3" = "0|gamma|beta>gamma|false|нет|--account-switch|gamma|0" ] && echo жива || echo мертва)"
+case_check "Д-3 строка переключений «хочу» beta>gamma (как у --хочу)" "хочу|beta>gamma" \
+    "$(jv '(lambda r: r.get("что","")+"|"+r.get("откуда","")+">"+r.get("куда",""))((d.get("переключения") or [{}])[-1])')"
+
+for kind in rej wrn; do
+    home_case beta "dict(запуск='beta', идёт='beta', переключения=[])"
+    if [ "$kind" = rej ]; then api_set "{\"G\":$(api_rej "$R1")}"; else api_set "{\"G\":$(api_wrn 0.95 0.3)}"; fi
+    before=$(tg_count); bg=$(calls "$KEY_G")
+    case_check "Д-2 --домой, основной по живому вызову $kind → 1, переключения нет, запуск beta, сторож не зван, вестей 0, основной спрошен" \
+        "жива|1|нет|beta|0|0|спрошен" \
+        "$D3_LIVE|$(run_v "d2$kind" --домой)|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))|$([ "$(calls "$KEY_G")" -gt "$bg" ] && echo спрошен || echo не-спрошен)"
+done
+home_case beta "dict(запуск='beta', идёт='beta', лимиты=лим(gamma=$R1), переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+before=$(tg_count); bg=$(calls "$KEY_G")
+case_check "Д-2в --домой, известный сброс основного впереди → 1 без живого вызова, переключения нет, сторож не зван, вестей 0" \
+    "жива|1|0|нет|0|0" \
+    "$D3_LIVE|$(run_v d2v --домой)|$(( $(calls "$KEY_G") - bg ))|$(sw_field куда)|$(warden_calls)|$(( $(tg_count) - before ))"
+home_case beta "dict(запуск='alpha', идёт='beta', переключение=руч('beta','alpha'), переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+before=$(tg_count); bg=$(calls "$KEY_G")
+case_check "Д-2г --домой, переход уже идёт (beta>alpha) → 1 без живого вызова основного, переход не тронут, сторож не зван, вестей 0" \
+    "жива|1|0|alpha|alpha|0|0" \
+    "$D3_LIVE|$(run_v d2g --домой)|$(( $(calls "$KEY_G") - bg ))|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))"
+
+home_case gamma "dict(запуск='gamma', идёт='beta', переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+before=$(tg_count)
+case_check "Д-4 --домой: идёт=beta в state.json, но ПРОЦЕСС смены и демоны на основном → 1, ротации нет, сторож не зван, вестей 0" \
+    "жива|1|нет|gamma|0|0" \
+    "$D3_LIVE|$(run_v d4 --домой)|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))"
+
+home_case gamma "dict(запуск='beta', идёт='gamma', переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+before=$(tg_count)
+case_check "Д-5 --домой: демоны (запуск) на beta, смена на основном → 0, переписан только запуск=gamma, переключения нет, сторож не зван, вестей 0" \
+    "0|gamma|нет|0|0" \
+    "$(run_v d5 --домой)|$(state_field запуск)|$(sw_field куда)|$(warden_calls)|$(( $(tg_count) - before ))"
+
+# Живой вызов основного длится секунды; в это окно выбор владельца или --авто демона
+# пишет свой переход. Запись `запуск` без сверки с ним отправила бы демонов на
+# основной поверх чужого перехода.
+home_case gamma "dict(запуск='beta', идёт='gamma', переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1 3)}"
+bg=$(calls "$KEY_G")
+( for _ in $(seq 100); do [ "$(calls "$KEY_G")" -gt "$bg" ] && break; sleep 0.1; done
+  sv "dict(запуск='alpha', идёт='gamma', переключение=руч('gamma','alpha'), переключения=[])" ) &
+WRITER=$!
+D5R=$(run_v d5r --домой); wait "$WRITER"
+case_check "Д-5р --домой, только демоны: пока шёл живой вызов основного, записан переход gamma>alpha → 1, запуск alpha не переписан, переход не тронут" \
+    "1|alpha|alpha|0" "$D5R|$(state_field запуск)|$(sw_field куда)|$(warden_calls)"
+
+primary_off
+home_case beta "dict(запуск='beta', идёт='beta', переключения=[])"
+api_set "{\"G\":$(api_alw 0.1 0.1)}"
+was=$(state_sha); before=$(tg_count); bg=$(calls "$KEY_G")
+case_check "Д-6 --домой без ACCOUNT_PRIMARY → 1, state байт в байт, сторож не зван, вестей 0, живых вызовов 0" \
+    "жива|1|тот-же|0|0|0" \
+    "$D3_LIVE|$(run_v d6 --домой)|$(same_state "$was")|$(warden_calls)|$(( $(tg_count) - before ))|$(( $(calls "$KEY_G") - bg ))"
+
+# Умолчание ключа — только в загрузчике конфига: образец harness/config/harness.conf
+# объявляет ключ, код не держит своего значения (литерал основного в коде сделал бы
+# ключ мёртвым: [[default-above-loader-kills-setting]]).
+TEMPLATE_CONF=""
+for d in "$HERE/../harness/config" "$HERE/../config"; do
+    [ -f "$d/harness.conf" ] && { TEMPLATE_CONF="$d/harness.conf"; break; }
+done
+case_check "Д-8 образец harness.conf объявляет ключ ACCOUNT_PRIMARY" да \
+    "$([ -n "$TEMPLATE_CONF" ] && grep -qE '^ACCOUNT_PRIMARY=' "$TEMPLATE_CONF" && echo да || echo нет)"
+LW_SRC=""
+for d in "$HERE/../harness/demons" "$HERE/../demons"; do
+    [ -f "$d/limit-watch.sh" ] && { LW_SRC="$d/limit-watch.sh"; break; }
+done
+case_check "Д-8 дверь и limit-watch.sh знают ключ ACCOUNT_PRIMARY / --домой, имени основного в коде нет" "да|да|0" \
+    "$(grep -qF ACCOUNT_PRIMARY "$DOOR" && echo да || echo нет)|$(grep -qF -- '--домой' "$LW_SRC" && echo да || echo нет)|$(cat "$DOOR" "$LW_SRC" | grep -ciE 'nikita|f3d')"
+primary_off
+tmux kill-session -t switch-proba 2>/dev/null || true
 reset_v
 
 echo "── 1в А-18: ключа и имени файла ключа нет в журнале двери, account-switch.out, tg_out ──"

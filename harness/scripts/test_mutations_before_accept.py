@@ -8,9 +8,9 @@ debt is open, and the night run of the task's mechanisms closes it (holes 0)
 or raises a "weak probe" card (holes found).
 
 That debt mode is a knob: it holds only while `шаги_приёмки` lists the step.
-The live knob is empty (the step is judged before `test`, see
-scripts/test_mutations_step.py), so the debt cases run on a stand knob and a
-stand git with real `Dev-Map:` commits.
+The live knob lists it (owner's decision 30.11, see scripts/test_mutations_step.py
+case 16); the debt cases still run on a stand knob and a stand git with real
+`Dev-Map:` commits, so they hold whichever way the knob is set.
 
     python3 scripts/test_mutations_before_accept.py
 
@@ -155,8 +155,8 @@ def probe_pipeline(cp) -> None:
           (["спека", "мутации"], []),
           cp.до_test_и_до_принятия({}, ["спека", "мутации"]))
     live = cp._модуль_цены().конфиг()
-    check("живой пульт: мутации — шаг до test (шаги_приёмки пуст)",
-          ([], True),
+    check("живой пульт: мутации — долг приёмки (в шаги_приёмки и в списках уровней)",
+          (["мутации"], True),
           (list(live.get("шаги_приёмки") or []),
            all("мутации" in ((live.get("шаги") or {}).get(л) or [])
                for л in ("мелкая", "обычная", "крупная"))))

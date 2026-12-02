@@ -242,6 +242,14 @@ konf_selftest() {
     # Помощник подключается ДО ловушки RETURN: она срабатывает и на конце
     # source внутри функции и снесла бы стенд, едва его заведя.
     source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/selftest_cases.sh"
+    # Стенд сам задаёт своё окружение: загрузчик по замыслу верит окружению
+    # больше файла, а поезд выпуска экспортирует воротам PROJECT_DIR среза и
+    # HARNESS_STARTER (publish.sh, train_judge_slice) — унаследованные, они побеждали
+    # файлы стенда, и самотест краснел только в поезде (v0.16.0, 30.11.2026).
+    # unset безопасен: самотест зовётся лишь в своём процессе (`--selftest`).
+    unset HARNESS_STARTER STARTER_DIR AGENT_USER PROJECT_DIR HARNESS_HOME \
+          HARNESS_INSTALL_CONF INSTALL_CONF HARNESS_CONF HARNESS_DOOR_STAND_HOME \
+          LOG_DIR STATE_DIR HEARTBEAT_DIR PANEL_STATE_DIR SECRETS_DIR
     local T
     T=$(mktemp -d)
     trap 'rm -rf "$T"' RETURN

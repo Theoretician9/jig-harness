@@ -38,7 +38,9 @@ TINY_CPU_S = 0.05
 TINY_RSS_MB = 20
 TRANSCRIPT_AGE_S = 15 * 60
 TRANSCRIPT_TAIL = 256 * 1024
-RUN_FILES = ("process-load", "process-runs")
+# Журналы, которые ротирует сборщик по PROCESS_LOAD_MAX_MB: .jsonl logrotate не трогает,
+# а trigger-runner пишет решение каждой строки таблицы каждую минуту (~13 МБ в сутки).
+RUN_FILES = ("process-load", "process-runs", "trigger-runner")
 UNDETERMINED = "не определён"
 UNDETERMINED_RETRY_S = 600
 

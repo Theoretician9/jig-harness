@@ -259,7 +259,14 @@ def find_parts(task: str, chapter_ctx, plans: dict, root, claim_paths: list) -> 
     return {"части": [], "файл": None, "вид": None}
 
 
-def normalize_parts(raw: list, root) -> list:
+def normalize_parts(raw: list, root, source) -> list:
+    """Части в единый вид; source — файл плана, чтобы отказ назвал, где править."""
+    # bool — подкласс int: True прошёл бы как номер части 1
+    bad = [f"{source}: часть {n}, зависит_от {d!r} — не номер части"
+           for n, part in enumerate(raw, 1) for d in part.get("зависит_от") or []
+           if isinstance(d, bool) or not isinstance(d, int)]
+    if bad:
+        raise DataError("; ".join(bad))
     return [{"n": n, "вид": part.get("вид") or "код",
              "зависит_от": list(part.get("зависит_от") or []),
              "файлы": list(dict.fromkeys(real(f, root) for f in part.get("файлы") or []))}

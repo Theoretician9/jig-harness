@@ -9,6 +9,10 @@
 # дерево; поэтому второй случай — секрет внутри коммита: снимок обязан
 # покраснеть, иначе «зелёный» значил бы «ничего не судил».
 #
+# Ключ --ждать («выпуск без новых красных», фаза 1, Task 5): ночной обязан
+# дождаться итога снимка и знать код ворот — обёртка идёт на переднем плане,
+# вывод несёт «ВОРОТА-КОНЕЦ rc=N» к возврату, выход — кодом ворот, снимок убран.
+#
 # Двери для мутаций: GATES_SNAPSHOT_UNDER_TEST — обёртка, GATES_UNDER_TEST —
 # сами ворота (копия кладётся в стенд вместо боевой).
 set -uo pipefail
@@ -164,6 +168,34 @@ touch -d '4 days ago' "$K/outside"
 ln -s "$K/outside" "$SNAPS/link-c"
 OUT="$(bash "$T/live/scripts/gates-snapshot.sh" --убрать 2>&1)"; RC=$?
 case_check "цель симлинка цела ($OUT)" "$([ "$RC" = 0 ] && [ -f "$K/outside/sub/f" ]; echo $?)"
+
+# Каталог снимка из вывода --ждать: строка «снимок: <каталог>» или «снимок <sha> в <каталог>».
+snap_of() { sed -n -e 's/^снимок: //p' -e 's/^снимок [0-9a-f]\{40\} в //p' <<< "$1" | head -1; }
+# Старая обёртка уходит фоном: дождаться её прогона, чтобы он не жил дольше стенда.
+drain_background() {  # $1 = вывод обёртки
+    grep -q '^журнал: ' <<< "$1" && ! grep -q '^ВОРОТА-КОНЕЦ rc=' <<< "$1" && wait_end "$1" >/dev/null
+    return 0
+}
+
+echo "── 9. БОЛЬНОЙ фазы 1: --ждать — итог к возврату, код ворот"
+echo "чистый файл" > "$T/live/data.txt"
+git -C "$T/live" -c user.name=t -c user.email=t@t commit -qam clean
+OUT="$(timeout 300 bash "$T/live/scripts/gates-snapshot.sh" --ждать --только секреты 2>&1)"; RC=$?
+drain_background "$OUT"
+case_check "--ждать: вывод к возврату несёт «ВОРОТА-КОНЕЦ rc=0», код 0 (код $RC)" \
+    "$(grep -qx 'ВОРОТА-КОНЕЦ rc=0' <<< "$OUT" && [ "$RC" = 0 ]; echo $?)"
+case_check "--ждать: в выводе вердикт «ок · секреты»" "$(grep -q 'ок · секреты' <<< "$OUT"; echo $?)"
+SNAP9="$(snap_of "$OUT")"
+case_check "--ждать: снимок назван (${SNAP9:-нет}) в каталоге ключа, убран, в git worktree list его нет" \
+    "$(case "$SNAP9" in "$SNAPS/"?*) [ ! -e "$SNAP9" ] && ! git -C "$T/live" worktree list | grep -qF "$SNAP9"; echo $?;; *) echo 1;; esac)"
+
+echo "── 10. --ждать: секрет в коммите — код ≠ 0"
+echo "token = $FAKE" > "$T/live/data.txt"
+git -C "$T/live" -c user.name=t -c user.email=t@t commit -qam secret-again
+OUT="$(timeout 300 bash "$T/live/scripts/gates-snapshot.sh" --ждать --только секреты 2>&1)"; RC=$?
+drain_background "$OUT"
+case_check "--ждать с секретом: «ВОРОТА-КОНЕЦ rc=N», N ≠ 0, выход ≠ 0 (код $RC)" \
+    "$(grep -qE '^ВОРОТА-КОНЕЦ rc=[1-9][0-9]*$' <<< "$OUT" && [ "$RC" != 0 ]; echo $?)"
 
 echo "ИТОГ: путей $total, неудач $fails"
 [ "$fails" = 0 ]

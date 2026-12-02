@@ -152,16 +152,35 @@ while IFS= read -r -d '' entry; do
     OWNER_PATHS=$((OWNER_PATHS + 1))
 done < <(git -c core.quotepath=false status --porcelain -z -uall -- "$MEMORY_SUBDIR" 2>/dev/null || true)
 
+# Серия отказов гейта — о правке владельца. Правки больше нет, а память после
+# последнего отказа закоммитил кто-то другой — серия кончилась без коммита демона.
+# 29.11 смена в 17:24 довела ORDERS.md с архивом прополки, а демон, отложенный
+# замком очереди, до коммита не дошёл: «20 неудач» и карточка висели 11 часов.
+if [ "$OWNER_PATHS" = 0 ] && [ -f "$FAILS_FILE" ] && [ "$(git log -1 --format=%ct \
+    -- "$MEMORY_SUBDIR" 2>/dev/null || echo 0)" -gt "$(stat -c %Y "$FAILS_FILE")" ]; then
+    say "серия отказов гейта снята: правку памяти довёл в гит другой коммит"
+    zabyt_neudachi
+    python3 "$PROJECT_DIR/scripts/board.py" --снять память-не-коммитится >/dev/null 2>&1 \
+        || say "доска не сняла долг памяти"
+    python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve memory-commit:blocked </dev/null >/dev/null 2>&1 || true
+fi
+
 # Замок держим до конца git commit: «проверил и отпустил» оставил бы очереди окно
 # на время pre-commit (~70 с). Файл замка есть всегда — судит только flock.
 QUEUE_LOCK="$LOG_DIR/merge-queue.lock"
 exec 9>>"$QUEUE_LOCK"
-if ! flock -n 9; then
+# MERGE_QUEUE_LOCK_HELD — зовёт сама очередь под своим замком в начале пачки: пачки подряд
+# иначе держали бы коммит памяти без конца.
+if [ "${MERGE_QUEUE_LOCK_HELD:-}" != "$QUEUE_LOCK" ] && ! flock -n 9; then
+    # Потолок нужен и одним отметкам: очередь держит замок часами подряд, и без
+    # него они не уходили бы в git никогда. Их потолок — срок пачки: чаще раза в
+    # срок отметки master не сдвигают и под замком.
     WAIT_MIN="${MEMORY_OWNER_WAIT_MIN:-30}"
-    if [ "$OWNER_PATHS" -gt 0 ] && [ -n "$(find "$DEFERRED_FILE" -mmin +"$WAIT_MIN" 2>/dev/null)" ]; then
-        say "замок очереди слияния ($QUEUE_LOCK) занят дольше $WAIT_MIN мин — коммичу правку владельца мимо замка"
+    [ "$OWNER_PATHS" -gt 0 ] || WAIT_MIN="${MEMORY_SERVICE_COMMIT_MIN:-60}"
+    if [ -n "$(find "$DEFERRED_FILE" -mmin +"$WAIT_MIN" 2>/dev/null)" ]; then
+        say "замок очереди слияния ($QUEUE_LOCK) занят дольше $WAIT_MIN мин — коммичу память мимо замка"
     else
-        [ "$OWNER_PATHS" -gt 0 ] && [ ! -f "$DEFERRED_FILE" ] && : > "$DEFERRED_FILE"
+        [ -f "$DEFERRED_FILE" ] || : > "$DEFERRED_FILE"
         say "замок очереди слияния ($QUEUE_LOCK) занят — слияние или публикация; отложил коммит до следующего обхода"
         pulse
         exit 0

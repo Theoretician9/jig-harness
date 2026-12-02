@@ -11,6 +11,8 @@ $LOG_DIR/планы-запуска/<задача>.json (его пишет script
   1 lead выведен, а исполнителю даны файлы из двух и более групп;
   2 запущен lead там, где выведен исполнитель;
   3 метка с #n, а части n в плане запуска нет, либо глава метки не глава решения;
+    номер судится, только когда у плана есть файл частей: без него (пусто, части из заявок)
+    #n — нумерация пачек управляющего, а не номер части;
   4 нужен план, а его нет;
   5 исполнителей задачи уже запущено не меньше положенного.
 Мелкая задача (состояние решения «мелкая») — хук молчит: skipped. Решение старше
@@ -186,7 +188,8 @@ def violations(plan: dict, chapter: str | None, n: int | None, kind: str, prompt
         found.append(1)
     if kind == LEAD_TYPE and plan.get("роль") != LEAD_TYPE:
         found.append(2)
-    if (n is not None and n not in {p.get("n") for p in parts}) or chapter != plan.get("глава"):
+    known = {p.get("n") for p in parts} if plan.get("источник_частей") else None
+    if (n is not None and known is not None and n not in known) or chapter != plan.get("глава"):
         found.append(3)
     if plan.get("исход_плана") == "нужен_план" and not plan.get("план"):
         found.append(4)

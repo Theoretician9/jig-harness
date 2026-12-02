@@ -19,6 +19,8 @@
 #
 # Запуск:
 #   gates-snapshot.sh [аргументы gates.sh]   # например --всё или --только "секреты|гигиена"
+#   gates-snapshot.sh --ждать [аргументы]    # тот же снимок, прогон на переднем плане:
+#                                            # вывод в журнал и на экран, выход — код ворот
 # Печатает «снимок: <каталог>» и «журнал: <файл>»; последняя строка журнала —
 # «ВОРОТА-КОНЕЦ rc=N» (N — число красных). Снимок убирается по завершении,
 # брошенные (старше двух суток) — при следующем запуске.
@@ -46,6 +48,7 @@ print(len(d), "—", ", ".join(x["проверка"] for x in d))' "$snap/harnes
     bash "$snap/scripts/gates.sh" "$@" || rc=$?
     git -C "$live" worktree remove --force "$snap" || echo "снимок не убран: $snap"
     echo "ВОРОТА-КОНЕЦ rc=$rc"
+    SNAPSHOT_RC=$rc
 }
 
 # Самый свежий снимок остаётся всегда: по нему смотрят, что судили последние ворота.
@@ -70,7 +73,7 @@ prune_old() {  # $1 = живой корень, $2 = каталог снимко�
 if [ "${1:-}" = "--прогон" ]; then
     shift
     run_in_snapshot "$@"
-    exit 0
+    exit "$SNAPSHOT_RC"
 fi
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -91,6 +94,11 @@ if [ "${1:-}" = "--убрать" ]; then
     echo "снимки ворот: убрано $PRUNED_N, $((PRUNED_KB / 1024)) МБ; осталось $(find "$BASE" -mindepth 1 -maxdepth 1 -type d | wc -l) (самый свежий — всегда)"
     exit 0
 fi
+WAIT=0
+if [ "${1:-}" = "--ждать" ]; then
+    WAIT=1
+    shift
+fi
 mkdir -p "$BASE"
 chmod 700 "$BASE"
 prune_old "$ROOT" "$BASE"
@@ -100,7 +108,11 @@ LABEL="$(date +%Y%m%d-%H%M%S)-${SHA:0:8}"
 SNAP="$BASE/$LABEL"
 LOG="$LOG_DIR/gates-snapshot-$LABEL.log"
 git -C "$ROOT" worktree add -q --detach "$SNAP" "$SHA"
-setsid nohup bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@" \
-    > "$LOG" 2>&1 < /dev/null &
 echo "снимок: $SNAP"
 echo "журнал: $LOG"
+if [ "$WAIT" = 1 ]; then
+    bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@" 2>&1 | tee "$LOG"
+    exit "${PIPESTATUS[0]}"
+fi
+setsid nohup bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@" \
+    > "$LOG" 2>&1 < /dev/null &

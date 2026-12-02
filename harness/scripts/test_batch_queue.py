@@ -478,6 +478,7 @@ def heavy_runner_death(tmp: Path) -> None:
     check("А(г) третья смерть → итог «потеряна», команда не звана", (True, 0),
           (lost(s.result("з1")), len(s.runs())))
     check("А(г) «потеряна» — событие heavy.lost в журнале", True, "heavy.lost" in s.events())
+    s.serve()  # тревогу судит следующий тик: событие родилось в drain этого
     check("тревога: heavy.lost → alert-task позван с ключом heavy-runs:lost", True,
           any("--key" in c and "heavy-runs:lost" in c for c in s.alert_calls()))
     for path in s.logs.rglob("*.jsonl"):
@@ -597,6 +598,8 @@ def heavy_helper_tree(tmp: Path) -> None:
     check("А(и) событие heavy.requester-gone, заявки сняты из очереди", (True, None, None),
           ("heavy.requester-gone" in s.events(), s.pending("помощник"), s.pending("нет-дерева")))
     check("А(и) в дереве помощника новых файлов нет", before, tree_files(helper))
+    check("А(и) heavy.requester-gone — не потеря: тревога heavy-runs:lost не поднята", False,
+          any("--key" in c and "heavy-runs:lost" in c for c in s.alert_calls()))
     s.seed(s.request("под-замком", дерево=str(locked)))
     s.serve()
     check("А(и) дерево помощника под замком Claude Code — гонится в нём (cwd)", [str(locked)],
@@ -739,6 +742,21 @@ def heavy_history_step(tmp: Path) -> None:
           (True, True), ("mutations.history-unread" in s.events(), "код 1" in s.events()))
 
 
+def heavy_empty_command(tmp: Path) -> None:
+    """Поломка: заявка без команды проходит подачу, Popen([]) роняет IndexError — падает
+    весь --дослужить, соседние заявки и тревога не обслужены."""
+    s = Heavy(tmp / "пусто")
+    r = subprocess.run([sys.executable, str(s.queue), "--подать", "--без-ids", "--ждать", "1"],
+                       env=s.env(), capture_output=True, text=True, timeout=30)
+    check("пустая команда: --подать без -- → отказ 3 «нет команды после --», заявки нет",
+          (3, True, []), (r.returncode, "нет команды после --" in r.stderr, s.state()["заявки"]))
+    s.seed(s.request("пустая", команда=[]), s.request("сосед"))
+    rc, out, _ = s.serve()
+    check("пустая команда в очереди: --дослужить без трассировки, пустая — 127, сосед — 0",
+          (False, 127, 0), ("Traceback" in out, (s.result("пустая") or {}).get("код"),
+                            (s.result("сосед") or {}).get("код")))
+
+
 def heavy_switch_off(tmp: Path) -> None:
     """Решение управляющего по ревью-3 п.5 (исключения выключателю нет). Поломка: при
     BACKGROUND_PROCESSES≠on заявитель молча ждёт — человек не знает, что заявку дослужат после."""
@@ -749,14 +767,37 @@ def heavy_switch_off(tmp: Path) -> None:
           (True, 1), ("выключатель off — заявка ждёт в очереди" in out, len(s.by_label("прибор"))))
 
 
-HEAVY_PROBES = (("А 75", heavy_busy_returns), ("А смерть", heavy_runner_death),
+def heavy_alarm_busy_runner(tmp: Path) -> None:
+    """Тревога 22.11–28.11. Поломки: тревогу судит только тот, кто взял исполнитель.lock,
+    и только после drain — исполнитель, пущенный заявителем, гонит заходы 11 ч подряд,
+    строка cron выходит на занятом замке, и свежее событие очереди остаётся без тревоги;
+    исполнитель из сессии агента зовёт alert-task и получает «из сессии» (497 записей)."""
+    s = Heavy(tmp / "тревога")
+    stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    s.logs.joinpath("checks-slice.jsonl").write_text(json.dumps(
+        {"v": 1, "ts": stamp, "src": "scripts/lib/batch_queue.py", "event": "heavy.lost",
+         "outcome": "error", "data": {"знак": "1-1", "ids": ["hr.пример"]}},
+        ensure_ascii=False) + "\n", encoding="utf-8")
+    with runner_lock(s):
+        rc, _, took = s.serve(timeout=30)
+    check("тревога: исполнитель.lock занят → строка cron всё равно судит тревогу (--key heavy-runs:lost)",
+          (0, True, True), (rc, took < 5, any("--key" in c and "heavy-runs:lost" in c for c in s.alert_calls())))
+    before = len(s.alert_calls())
+    s.seed(s.request("з1"))
+    r = subprocess.run([sys.executable, str(s.queue), "--исполнитель"], env=s.env(),
+                       capture_output=True, text=True, timeout=60, start_new_session=True)
+    check("тревога: --исполнитель (пущен заявителем) заход гонит, alert-task не зовёт",
+          (0, 1, before), (r.returncode, len(s.runs()), len(s.alert_calls())))
+
+
+HEAVY_PROBES = (("А тревога при занятом исполнителе", heavy_alarm_busy_runner), ("А 75", heavy_busy_returns), ("А смерть", heavy_runner_death),
                 ("А итог по id", heavy_own_results), ("А недогнана с ходом", heavy_short_progress),
                 ("А возраст", heavy_age),
                 ("А заявитель ушёл", heavy_requester_gone), ("А дерево помощника", heavy_helper_tree),
                 ("А замок и срез", heavy_lock_and_slice), ("А среда", heavy_env),
                 ("А смерть заявителя", heavy_requester_killed), ("А дубль", heavy_duplicate),
                 ("А старая заявка", heavy_old_request), ("А история", heavy_history_step),
-                ("А выключатель", heavy_switch_off))
+                ("А выключатель", heavy_switch_off), ("А пустая команда", heavy_empty_command))
 
 
 def main() -> int:

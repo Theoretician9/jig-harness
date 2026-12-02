@@ -48,6 +48,11 @@ CLI (код возврата — в скобках):
   unit-agents             pid основных агентов самого юнита (MainPID или его потомок);
                           MainPID=0 — пусто
   two-agents              печатает pid основных агентов; (1) при двух и более
+  session-of-tmux <имя>   печатает sessionId живой сессии Claude в панели tmux-сессии
+                          <имя>: реестр $CLAUDE_SESSIONS_DIR/<pid>.json (умолчание
+                          /home/$AGENT_USER/.claude/sessions), pid — корень панели
+                          или его потомок; записи нет — пусто, код 0
+  --selftest              случаи на поддельном /proc (AGENT_PROC_ROOT)
 
 Импорт: main_agents(), main_pid(), tmux_servers(), ancestors(pid),
 claude_pids(), nest_status(). kill, systemctl и tmux зовутся только внешними
@@ -56,6 +61,7 @@ claude_pids(), nest_status(). kill, systemctl и tmux зовутся тольк�
 """
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import subprocess
@@ -243,6 +249,46 @@ def nest_status() -> str:
     return "absent"
 
 
+def _descendants_first(pid: int, procs: dict) -> list:
+    """pid и его потомки вширь: ближайшие к корню панели — первыми."""
+    order, queue = [], [pid]
+    while queue:
+        cur = queue.pop(0)
+        if cur in order:
+            continue
+        order.append(cur)
+        queue.extend(sorted(q for q, p in procs.items() if p["ppid"] == cur))
+    return order
+
+
+def sessions_dir() -> Path:
+    env = os.environ.get("CLAUDE_SESSIONS_DIR")
+    if env:
+        return Path(env)
+    user = os.environ.get("AGENT_USER") or pwd.getpwuid(os.getuid()).pw_name
+    return Path(f"/home/{user}/.claude/sessions")
+
+
+def session_of_tmux(name: str) -> str:
+    """sessionId живой сессии Claude в панели tmux-сессии name; нет записи — пусто.
+    Транскрипт по свежести выбирает не ту сессию, реестр Claude называет настоящую."""
+    try:
+        pane = subprocess.run(["tmux", "display-message", "-p", "-t", f"={name}:", "#{pane_pid}"],
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if not pane.isdigit():
+        return ""
+    for pid in _descendants_first(int(pane), snapshot()):
+        try:
+            sid = json.loads((sessions_dir() / f"{pid}.json").read_text(encoding="utf-8")).get("sessionId")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(sid, str) and sid:
+            return sid
+    return ""
+
+
 def _flag_main(args: list) -> bool:
     return "--main" in args
 
@@ -275,6 +321,11 @@ def cli(argv: list) -> int:
         return cmd_restore_nest()
     elif cmd == "unit-agents":
         print(" ".join(map(str, unit_agents())))
+    elif cmd == "session-of-tmux":
+        if not args:
+            print(__doc__, file=sys.stderr)
+            return 2
+        print(session_of_tmux(args[0]))
     elif cmd == "two-agents":
         agents = main_agents()
         print(" ".join(map(str, agents)))
@@ -285,5 +336,50 @@ def cli(argv: list) -> int:
     return 0
 
 
+def _selftest() -> int:
+    """session-of-tmux на поддельных /proc и реестре; tmux — заглушка через PATH."""
+    import tempfile
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from selftest_cases import Cases
+    cases = Cases()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for pid, ppid in ((100, 1), (101, 100), (102, 101), (200, 1)):
+            d = root / "proc" / str(pid)
+            d.mkdir(parents=True)
+            (d / "status").write_text(f"PPid:\t{ppid}\nUid:\t{os.getuid()}\t0\t0\t0\n")
+            (d / "comm").write_text("claude\n")
+        sess = root / "sessions"
+        sess.mkdir()
+        bin_ = root / "bin"
+        bin_.mkdir()
+        tmux = bin_ / "tmux"
+        tmux.write_text('#!/bin/sh\ncase "$*" in *"=панель:"*) echo 100;; *"=пустая:"*) echo 200;; esac\n')
+        tmux.chmod(0o755)
+        saved = {k: os.environ.get(k) for k in ("PATH", "AGENT_PROC_ROOT", "CLAUDE_SESSIONS_DIR")}
+        os.environ.update(PATH=f"{bin_}:{os.environ['PATH']}", AGENT_PROC_ROOT=str(root / "proc"),
+                          CLAUDE_SESSIONS_DIR=str(sess))
+        try:
+            cases.check("записи нет — пусто", "", session_of_tmux("панель"))
+            (sess / "102.json").write_text('{"pid":102,"sessionId":"глубокий"}')
+            cases.check("запись у потомка корня панели", "глубокий", session_of_tmux("панель"))
+            (sess / "100.json").write_text('{"pid":100,"sessionId":"корень"}')
+            cases.check("корень панели старше потомка", "корень", session_of_tmux("панель"))
+            (sess / "100.json").write_text("не json")
+            cases.check("битая запись пропущена, берётся следующая", "глубокий", session_of_tmux("панель"))
+            cases.check("чужое дерево не берётся", "", session_of_tmux("пустая"))
+            cases.check("сессии tmux нет — пусто", "", session_of_tmux("нет-такой"))
+            cases.check("CLI: код 0 при пустом ответе", 0, cli(["session-of-tmux", "пустая"]))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    print(f"{cases.paths} путей, ПЛОХО {cases.failures}")
+    return 0 if cases.ok else 1
+
+
 if __name__ == "__main__":
-    sys.exit(cli(sys.argv[1:]))
+    sys.exit(_selftest() if sys.argv[1:] == ["--selftest"] else cli(sys.argv[1:]))

@@ -40,6 +40,8 @@ cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$STAND/proekt/scripts/lib/"
 cat > "$STAND/proekt/scripts/tg_send.sh" <<'KANAL'
 #!/usr/bin/env bash
 for A in "$@"; do
+    # Весть об аккаунтах судит test_limit_switch_e2e.sh (Ф5); здесь — только весть о лимите.
+    case "$A" in "Автопереход при лимите выключен"*) exit 0 ;; esac
     [ "$A" = "--несмотря-на-лимит" ] && continue
     printf '%s\n' "$A" >> "$LOG_DIR/kanal.txt"
     break
@@ -50,9 +52,11 @@ chmod +x "$STAND/proekt/scripts/tg_send.sh"
 TRANSCRIPT="$STAND/transkripty/$TR_DIR_NAME/proba.jsonl"
 
 progon() {  # запускает сторожа на стенде
-    env LOG_DIR="$STAND/zhurnal" PROJECT_DIR="$STAND/proekt" \
-        HEARTBEAT_DIR="$STAND/zhurnal/heartbeat" \
-        CLAUDE_PROJECTS_DIR="$STAND/transkripty" \
+    # LW_LOG / LW_TR — свой журнал и свой каталог транскриптов для случая, которому
+    # нужна чистая память сторожа (строки «молчу:» считаются с нуля).
+    env LOG_DIR="${LW_LOG:-$STAND/zhurnal}" PROJECT_DIR="$STAND/proekt" \
+        HEARTBEAT_DIR="${LW_LOG:-$STAND/zhurnal}/heartbeat" \
+        CLAUDE_PROJECTS_DIR="${LW_TR:-$STAND/transkripty}" \
         HARNESS_INSTALL_CONF="$STAND/net-takogo.conf" HARNESS_CONF="$STAND/net-takogo.conf" \
         bash "$WATCHER" >/dev/null 2>&1
 }
@@ -64,6 +68,8 @@ skazano() { grep -c . "$STAND/zhurnal/kanal.txt" 2>/dev/null || echo 0; }
 # в пробе тот самый дефект, который она должна ловить: сторож считал работой
 # любую дописанную строку, включая отказ 429 и пинок сторожа. Проба, задающая
 # условие тем же неверным способом, что и код, не проверяет ничего.
+# Каждая запись несёт "entrypoint": "cli" — транскрипт СМЕНЫ: сторож судит смену, а
+# безголовые прогоны (sdk-cli), что лежат рядом, пропускает (спека §0.1).
 zhurnal() {  # $1 = секунд назад успешный ответ (или «нет»), $2 = секунд назад отказ
     python3 - "$TRANSCRIPT" "$1" "$2" <<'ZH'
 import datetime, json, sys, time
@@ -77,9 +83,9 @@ def метка(сек):
 
 строки = []
 if ответ != "нет":
-    строки.append(json.dumps({"type": "assistant", "timestamp": метка(ответ)}))
+    строки.append(json.dumps({"type": "assistant", "entrypoint": "cli", "timestamp": метка(ответ)}))
 if отказ != "нет":
-    строки.append(json.dumps({"type": "assistant", "error": "rate_limit",
+    строки.append(json.dumps({"type": "assistant", "entrypoint": "cli", "error": "rate_limit",
                               "isApiErrorMessage": True, "apiErrorStatus": 429,
                               "timestamp": метка(отказ)}))
 with open(путь, "w", encoding="utf-8") as файл:
@@ -222,6 +228,68 @@ case_check "демон пошёл через обёртку под своим id
 progon
 sleep 2
 case_check "следующий обход второго захода не даёт" "1" "$(zapuski)"
+
+molchu_strok() { cat "$1" 2>/dev/null | grep -c 'молчу:'; }   # 0, а не «0\n0», при пустом/нет файла
+sdk_progon() {  # $1 = каталог транскриптов проекта: свежий журнал безголового прогона без отказа
+    printf '{"type":"assistant","entrypoint":"sdk-cli","timestamp":"%s"}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$1/progon-sdk.jsonl"
+}
+
+echo "── С-2 (узкий): свежее смены лежит безголовый прогон — отказ смены виден ──"
+# Улика 25.11 sample-27 (спека §0.1, Г1): сторож брал свежайший .jsonl каталога —
+# журнал прогона sdk-cli без отказа — и молча выходил, пока смена стояла в лимите.
+rm -f "$STAND/zhurnal/лимит-подписки.состояние"
+BEFORE=$(skazano)
+zhurnal 1500 60
+touch -d '-60 sec' "$TRANSCRIPT"
+sdk_progon "$STAND/transkripty/$TR_DIR_NAME"
+progon
+case_check "С-2: при свежем sdk-cli о лимите СМЕНЫ сказано" "$((BEFORE + 1))" "$(skazano)"
+rm -f "$STAND/transkripty/$TR_DIR_NAME/progon-sdk.jsonl"
+
+echo "── С-8: молчание различимо, но не каждую минуту ──"
+# «Лога нет 17:11–21:00» не отличал «не шёл» от «шёл и не видел лимита» (спека §0.2).
+LW8="$STAND/zhurnal-c8"; mkdir -p "$LW8"
+zhurnal 240 нет
+for _ in 1 2 3; do LW_LOG="$LW8" progon; done
+case_check "С-8: 3 обхода без лимита — ровно 1 строка «молчу:»" "1" "$(molchu_strok "$LW8/limit-watch.log")"
+case_check "С-8: строка называет причину, транскрипт и entrypoint" "да" \
+    "$(grep -q 'молчу: отказа 429 в журнале смены нет (транскрипт proba, entrypoint cli)' "$LW8/limit-watch.log" && echo да || echo нет)"
+case_check "С-8: причина лежит в limit-watch.причина" "отказа 429 в журнале смены нет" "$(cat "$LW8/limit-watch.причина" 2>/dev/null)"
+zhurnal 30 60       # причина сменилась: отказ есть, смена пишет
+LW_LOG="$LW8" progon
+case_check "С-8: смена причины — вторая строка" "2" "$(molchu_strok "$LW8/limit-watch.log")"
+
+echo "── С-8: событие между молчащими обходами второй строки «молчу» не даёт ──"
+# Решение управляющего 26.11: say файл причины НЕ стирает, строка «молчу» — только при
+# смене причины. Иначе падающий судья работы (say «судья работы не ответил» каждый обход,
+# затем молчащий выход) давал бы строку «молчу» каждую минуту — та же лента, от которой
+# С-8 бережёт журнал. Судью роняет обёртка: --работа отказывает кодом 3, остальные
+# ключи (путь смены, вход, минуты главной) идут в настоящий модуль.
+LWJ="$STAND/zhurnal-sudya"; mkdir -p "$LWJ"
+mv "$STAND/proekt/scripts/stall-in-log.py" "$STAND/proekt/scripts/stall-in-log-real.py"
+cat > "$STAND/proekt/scripts/stall-in-log.py" <<'SUDYA'
+import os, sys
+if sys.argv[1:2] == ["--работа"]:
+    sys.exit(3)
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stall-in-log-real.py")
+os.execv(sys.executable, [sys.executable, real, *sys.argv[1:]])
+SUDYA
+zhurnal 240 нет
+for _ in 1 2 3; do LW_LOG="$LWJ" progon; done
+case_check "С-8: судья работы падал 3 обхода — событие записано каждый обход" "3" \
+    "$(grep -c 'судья работы не ответил' "$LWJ/limit-watch.log" 2>/dev/null || echo 0)"
+case_check "С-8: падающий судья 3 обхода — ровно 1 строка «молчу:»" "1" "$(molchu_strok "$LWJ/limit-watch.log")"
+case_check "С-8: после события причина на месте (mtime — «сторож шёл»)" "отказа 429 в журнале смены нет" \
+    "$(cat "$LWJ/limit-watch.причина" 2>/dev/null)"
+mv -f "$STAND/proekt/scripts/stall-in-log-real.py" "$STAND/proekt/scripts/stall-in-log.py"
+
+echo "── смены в каталоге нет: только безголовый прогон ──"
+LWN="$STAND/zhurnal-net"; TRN="$STAND/transkripty-net"; mkdir -p "$LWN" "$TRN/$TR_DIR_NAME"
+sdk_progon "$TRN/$TR_DIR_NAME"
+LW_LOG="$LWN" LW_TR="$TRN" progon
+case_check "смены нет — строка называет свежайший прогон и его entrypoint" "да" \
+    "$(grep -q 'молчу: смены в каталоге нет (транскрипт progon-sdk, entrypoint sdk-cli)' "$LWN/limit-watch.log" && echo да || echo нет)"
 
 printf '\nЛИМИТ-СТОРОЖ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

@@ -15,6 +15,9 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
 Коды: 0 заведена/повтор/зелёное/беклог/донос · 1 отказ (карта нечитаема) ·
 2 кривой вызов · 4 отложено (лок занят) · 5 потолок сторожа · 6 зов из сессии.
 
+Потолок сторожа: ALERT_TASKS_PER_WATCHER_<СТОРОЖ> (дефис — подчёркивание, заглавные),
+нет ключа — общий ALERT_TASKS_PER_WATCHER.
+
 Состояние тревоги живёт в журнале $LOG_DIR/тревоги-сторожей.jsonl, а не в
 карте: карта пишется один раз, при рождении карточки, повтор — строка журнала.
 """
@@ -273,7 +276,9 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
             log_event(paths, result.kind, key, found["id"], watcher=watcher)
             return False
         opened = open_keys_of(paths, map_text, watcher, key)
-        if len(opened) >= int(setting("ALERT_TASKS_PER_WATCHER", "3")):
+        ceiling = setting(f"ALERT_TASKS_PER_WATCHER_{watcher.upper().replace('-', '_')}",
+                          setting("ALERT_TASKS_PER_WATCHER", "3"))
+        if len(opened) >= int(ceiling):
             result.kind = "потолок"
             result.open_count = len(opened)
             refused = {r["ключ"] for r in cards.parse_journal(journal_lines(paths))

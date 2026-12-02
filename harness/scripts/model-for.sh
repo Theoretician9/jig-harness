@@ -18,6 +18,8 @@
 # вызывающий, а не эта таблица.
 #
 #   model-for.sh спека         → fable
+#   model-for.sh ревью_кода <карточка>  → в опыте sonnet (MODEL_SONNET_TRIAL=1) модель
+#                                по половине карточки, иначе таблица
 #   model-for.sh дежурный      → haiku
 #   model-for.sh что-то-новое  → отказ: код 1, stdout пуст, виды таблицы в stderr
 #   model-for.sh --таблица     показать таблицу целиком
@@ -34,7 +36,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # .git/hooks симлинком, и dirname дал бы .git/hooks, где библиотеки нет.
 # Поймано первым же коммитом после правки, 12.09.2026.
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
-konf_zagruzit PROJECT_DIR LOG_DIR DEMON_MODEL
+konf_zagruzit PROJECT_DIR LOG_DIR DEMON_MODEL MODEL_SONNET_TRIAL
 # Библиотека имён обязательна: без неё проверка имени молча исчезает и ЛЮБАЯ
 # модель из таблицы подменяется умолчанием — проба ревью кода 12.09.2026 дала
 # «haiku, rc=0» там, где ждали «fable», и жалобу никто не увидел (демоны зовут
@@ -71,7 +73,7 @@ PY
 для_вида() {  # вид работы → имя модели
     local kind="${1:-}" handle="${DEMON_MODEL:-}" model="" rc=0
     if [ -r "$MODELS_CONF" ]; then
-        model=$(MODELS_CONF="$MODELS_CONF" VID="$kind" python3 - <<'PY'
+        model=$(MODELS_CONF="$MODELS_CONF" VID="$kind" CARD="${2:-}" TRIAL="${MODEL_SONNET_TRIAL:-0}" HOOKS_DIR="$HERE/hooks" LOG_DIR="${LOG_DIR:-}" python3 - <<'PY'
 import os, sys, yaml
 try:
     d = yaml.safe_load(open(os.environ["MODELS_CONF"], encoding="utf-8")) or {}
@@ -85,6 +87,22 @@ if not взято:
     print(f"model-for: вид «{вид}» не из таблицы; допустимые виды: "
           + ", ".join(таблица), file=sys.stderr)
     raise SystemExit(3)
+if os.environ.get("TRIAL") == "1" and os.environ.get("CARD"):
+    опыт = d.get("опыт_sonnet") or {}
+    if вид in (опыт.get("виды") or []) and опыт.get("модель"):
+        import hashlib
+        карточка = os.environ["CARD"]
+        if int(hashlib.sha256(карточка.encode("utf-8")).hexdigest(), 16) % 2 == 0:
+            взято = опыт["модель"]
+            половина = "sonnet"
+        else:
+            половина = "opus"
+        # Назначение — строка журнала; пишет единственный писатель model-guard.jsonl
+        # (журнал() сторожа моделей): ворота писателей не терпят второго.
+        sys.path.insert(0, os.environ["HOOKS_DIR"])
+        import model_guard
+        model_guard.журнал({"исход": "опыт: назначено", "вид": вид, "карточка": карточка,
+                            "половина": половина, "модель": взято})
 print(взято)
 PY
 ) || rc=$?
@@ -136,7 +154,11 @@ selftest() {
   спека: fable
   код: opus
   дежурный: haiku
+  ревью_кода: opus
 умолчание: haiku
+опыт_sonnet:
+  виды: [ревью_кода]
+  модель: sonnet
 YAML
     случай "fable" "$(MODELS_CONF=$tmp/models.yaml LOG_DIR=$tmp DEMON_MODEL= для_вида спека)" \
         "спека идёт на fable — слово владельца"
@@ -169,13 +191,22 @@ YAML
     printf 'шаги:\n  обычная: [спека, код]\n' > "$tmp/пайплайн2.yaml"
     rc=0; MODELS_CONF="$tmp/models.yaml" PIPELINE_CONF="$tmp/пайплайн2.yaml" шаги_покрыты 2>/dev/null || rc=$?
     случай "0" "$rc" "все шаги покрыты — зелёный"
+    # Опыт sonnet: чётность sha256 id (hr.opyt-chet — чётная, hr.opyt-nechet — нет).
+    случай "sonnet" "$(MODELS_CONF=$tmp/models.yaml LOG_DIR=$tmp DEMON_MODEL= MODEL_SONNET_TRIAL=1 для_вида ревью_кода hr.opyt-chet)" \
+        "опыт вкл: ревью кода sonnet-половины → sonnet"
+    случай "opus" "$(MODELS_CONF=$tmp/models.yaml LOG_DIR=$tmp DEMON_MODEL= MODEL_SONNET_TRIAL=1 для_вида ревью_кода hr.opyt-nechet)" \
+        "опыт вкл: ревью кода opus-половины → таблица"
+    случай "opus" "$(MODELS_CONF=$tmp/models.yaml LOG_DIR=$tmp DEMON_MODEL= MODEL_SONNET_TRIAL=0 для_вида ревью_кода hr.opyt-chet)" \
+        "опыт выкл: всё как было"
+    случай "opus" "$(MODELS_CONF=$tmp/models.yaml LOG_DIR=$tmp DEMON_MODEL= MODEL_SONNET_TRIAL=1 для_вида ревью_кода)" \
+        "опыт вкл, карточки нет: прежний вызов"
     rm -rf "$tmp"
-    (( ok )) && { echo "SELFTEST: зелёный (11 путей, среди них пять больных случаев)"; return 0; }
+    (( ok )) && { echo "SELFTEST: зелёный (15 путей, среди них пять больных случаев)"; return 0; }
     echo "SELFTEST: КРАСНЫЙ"; return 1
 }
 
 case "${1-}" in
     --таблица)   таблица ;;
     --selftest)  selftest ;;
-    *)           для_вида "${1-}" || exit 1; echo ;;
+    *)           для_вида "${1-}" "${2-}" || exit 1; echo ;;
 esac

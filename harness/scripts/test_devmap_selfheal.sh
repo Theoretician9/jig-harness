@@ -569,6 +569,37 @@ verdict "$(printf '%s' "$out" | grep -q 'не читается' && echo 0 || ech
     "БОЛЬНОЙ 05.11: читаемая карта с датами не названа нечитаемой" \
     "вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 
+# ── П5, БОЛЬНОЙ СЛУЧАЙ 29.11.2026: рабочая карта СТАРШЕ HEAD ─────────────────
+# Смена закоммитила карту блобом (свой индекс, дерево не тронуто): HEAD несёт
+# hr.b wip→test, рабочий файл — прежняя версия из истории. `git add` всей
+# рабочей карты откатывал этот коммит. Устаревшая рабочая карта — не чужая
+# правка: правка модели ложится на HEAD, дерево подтягивается к нему.
+stale_stand() {
+    new_stand
+    local blob
+    blob=$(map_text test test 1 0 0 | git -C "$T/repo" hash-object -w --stdin --path=dev-map.yaml)
+    git -C "$T/repo" update-index --cacheinfo "100644,$blob,dev-map.yaml"
+    git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q -m 'смена: hr.b в test блобом
+
+Dev-Map: hr.b'
+    git -C "$T/repo" reset -q -- dev-map.yaml
+    git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 'работа после блоба'
+}
+stale_stand
+map_text test wip 1 1 0 > "$T/model-map.yaml"         # модель дописала hr.n к устаревшей карте
+out=$(run_daemon "$T")
+verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ П5: рабочая карта старше HEAD — hr.b в HEAD остался test, hr.n закоммичена, код 0" \
+    "hr.b=$(status_in_head "$T" hr.b), hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+verdict "$([ -z "$(git -C "$T/repo" status --porcelain -- dev-map.yaml)" ] && echo 1 || echo 0)" \
+    "П5: после прогона рабочая карта = HEAD, устаревшей не осталось" \
+    "дерево: $(git -C "$T/repo" status --porcelain -- dev-map.yaml)"
+stale_stand
+run_daemon "$T" >/dev/null                             # модель карту не тронула
+verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ -z "$(git -C "$T/repo" status --porcelain -- dev-map.yaml)" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ П5: модель карту не меняла — устаревшая рабочая карта не закоммичена поверх HEAD" \
+    "hr.b=$(status_in_head "$T" hr.b), дерево: $(git -C "$T/repo" status --porcelain -- dev-map.yaml), rc=$(cat "$T/rc")"
+
 # ── тревога-карточка: агент упал — заведена, прогон удался — снята ────────────
 # Писатель тревог подставной: пишет свои доводы строкой в файл стенда.
 stub_alert_task() {

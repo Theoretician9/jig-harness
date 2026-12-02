@@ -1,0 +1,81 @@
+# Режимы харнеса: лёгкий / средний / полный. ДАННЫЕ, а не код.
+#
+# Режим — значения ключей УЖЕ существующих носителей (harness.conf, models.yaml,
+# pipeline.yaml) плюс белый список фоновых заданий. Писатель один: scripts/harness-mode.py;
+# список читает один разбор — scripts/lib/harness_modes.py (его зовут run-background.sh,
+# install-new.py и сам писатель). Полный режим — значения образцов, записи у него нет.
+#
+# Ключ models.yaml / pipeline.yaml — путь «раздел.ключ» (или верхний ключ целиком).
+# Ключи, которые режим держит, обновление (install-new.py) не правит.
+
+# Живут в любом режиме. sentinel — подъём агента (таймер); claude-mem-fix — сведение
+# автопамяти; heavy-queue — дослуживает заявки heavy-slot самого агента: без неё его
+# тяжёлый прогон висит.
+обязательные_задания:
+  - session-warden
+  - sentinel
+  - limit-watch
+  - check-login-expiry
+  - backup
+  - restore-probe
+  - memory-commit
+  - claude-mem-fix
+  - update-watch
+  - evolution-net-reader
+  - evolution-collector
+  - heartbeat-watch
+  - process-dispatcher
+  - heavy-queue
+  - disk-cleanup
+  - disk-pressure
+  - server-hygiene
+  - tokens-collector
+
+режимы:
+  полный:
+    смысл: "разработка: всё включено, значения образцов"
+  средний:
+    статус: черновик
+  лёгкий:
+    смысл: "агент-помощник по делам на Pro: лимит бережём"
+    harness.conf:
+      SPEED_MODE: slow
+      HELPER_WORKTREE: "0"
+      DEMON_MODEL: haiku
+      REVIZIA_ENABLED: "0"
+      MODEL_CALLS_PER_DAY: "10"
+      CTX_WINDOW_TOKENS: "200000"
+      CTX_ROTATE_PCT: "60"
+      MAX_COMPACTS: "1"
+      ROTATE_NEEDS_OWNER: "0"
+      LIVE_MAP_ENABLED: "0"
+      DISPATCH_STALL_ENABLED: "0"
+      MAP_FROM_MESSAGE_ENABLED: "0"
+    # Смена — opus всегда (слово владельца 26.11): экономим архитектурой, а не слабой моделью.
+    models.yaml:
+      "модели.смена": opus
+      "модели.безопасность": sonnet
+      "модели.спека": sonnet
+      "модели.ревью_спеки": sonnet
+      "модели.разбор_обновлений": sonnet
+      "модели.исследование": sonnet
+      "модели.план": sonnet
+      "модели.код": sonnet
+      "модели.ревью_кода": sonnet
+      "модели.управляющий": sonnet
+      "модели.разбор_аварии": sonnet
+      "модели.контракт": sonnet
+      "модели.тесты": sonnet
+      "модели.мутации": sonnet
+      "модели.дежурный": haiku
+      "модели.поиск": haiku
+      "модели.замер_речи": haiku
+      "умолчание": haiku
+    pipeline.yaml:
+      "пороги.П1": 100
+      "пороги.П2": 200
+      "шаги.мелкая": []
+      "помощники.мелкая": {всего: 0, ревью: 0}
+      "помощники.без-задачи": {всего: 0, ревью: 0}
+    задания: [resource-report, speed-mode, panel-tunnel, memory-revision]
+    службы_проверок: []

@@ -49,9 +49,11 @@ import argparse
 import base64
 import datetime
 import difflib
+import fcntl
 import hashlib
 import json
 import os
+import random
 import re
 import resource
 import shlex
@@ -280,10 +282,14 @@ def fetch_problem(cfg: Settings) -> str | None:
     return None
 
 
-def fetch(cfg: Settings) -> None:
+def refuse_redirect(cfg: Settings) -> None:
     redirect = redirect_refusal(cfg)
     if redirect:
         raise Refusal(DOOR_REFUSED, f"отказ: {redirect}")
+
+
+def fetch(cfg: Settings) -> None:
+    refuse_redirect(cfg)
     problem = fetch_problem(cfg)
     if problem:
         raise Refusal(NO_NETWORK, problem)
@@ -1246,24 +1252,72 @@ def raise_alarm_once(cfg: Settings, state: dict) -> None:
             record["alarmed"] = True
 
 
+def poll_jitter() -> None:
+    """Случайный сон в начале тика: копии с одним кроном не бьют по хостингу в одну секунду."""
+    top = float(os.environ.get("EVOLUTION_POLL_JITTER_MAX_S", "12"))
+    if top > 0:
+        time.sleep(random.uniform(0, top))
+
+
+def take_tick_lock(cfg: Settings) -> tuple:
+    """(замок, занят). Замок тика без ожидания: при минутном кроне медленный тик иначе
+    копил бы процессы. Дескриптор с O_CLOEXEC (умолчание Python) в git-потомков не утекает.
+    Каталог состояния создаётся до замка: первый тик установки без него шёл бы без замка,
+    и следующий минутный тик наложился бы на его долгий первый fetch."""
+    ensure_state_dir(cfg)   # до замка: замку нужен свой каталог
+    handle = open(cfg.state.parent / "evolution-net.lock", "w")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None, True
+    return handle, False
+
+
 def read_tick(cfg: Settings) -> int:
     """Тик; занесённый на «Да» ключ даёт второй проход: якорь хозяина принимается и
     карточки на перечитанное заводятся сразу, а не следующим тиком."""
     require_ready(cfg, ("host", "copy"))
+    lock, busy = take_tick_lock(cfg)   # держится до выхода из функции
+    if busy:
+        return OK
+    poll_jitter()
     code, entered = read_pass(cfg)
     if code == OK and entered:
-        code, _ = read_pass(cfg)
+        code, _ = judge_pass(cfg, host_line(cfg), load_state(cfg))
     if code == OK:
         touch_mark()
     return code
 
 
+def remote_sha(cfg: Settings) -> str:
+    """Голова main на хостинге одним лёгким запросом; пусто — не узнали (тогда идёт полный fetch,
+    и он сам назовёт причину)."""
+    try:
+        done = git_run(cfg.clone, "ls-remote", cfg.url, "refs/heads/main",
+                       timeout=cfg.fetch_timeout, config=net_config(cfg))
+    except subprocess.TimeoutExpired:
+        return ""
+    fields = done.stdout.decode(errors="replace").split()
+    return fields[0] if done.returncode == 0 and fields else ""
+
+
 def read_pass(cfg: Settings) -> tuple[int, bool]:
-    ensure_state_dir(cfg)
     trust = host_line(cfg)
     state = load_state(cfg)
+    refuse_redirect(cfg)   # ls-remote читает тот же конфиг клона: подмена адреса ловится до него
+    # Без сдвига sha тяжёлый fetch не нужен; остальное (очередь, ответы владельца, толчки)
+    # живёт от состояния, а не от новых коммитов, и идёт своим чередом.
+    moved = not (state.get("last_seen") and remote_sha(cfg) == state["last_seen"])
+    return judge_pass(cfg, trust, state, moved)
+
+
+def judge_pass(cfg: Settings, trust: str, state: dict, moved: bool = False) -> tuple[int, bool]:
+    """Суд и хвост прохода; moved — на хостинге сдвиг, нужен fetch. Второй проход тика
+    зовёт её без fetch: первый только что получил всё."""
     anchor = "" if state.get("last_seen") else anchor_sha(cfg)
-    fetch(cfg)
+    if moved:
+        fetch(cfg)
     if anchor:
         state = start_from_anchor(cfg, anchor, trust)
     elif not is_ancestor(cfg.clone, state["last_seen"], "refs/remotes/origin/main"):

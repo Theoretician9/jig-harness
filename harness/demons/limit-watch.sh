@@ -37,6 +37,21 @@ WATCH_LOG="$LOG_DIR/limit-watch.log"
 
 say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$WATCH_LOG"; }
 
+# Молчащий выход пишет причину в файл КАЖДЫЙ обход (mtime — «сторож шёл»), а в журнал —
+# только при смене причины: «лога нет» не отличает «не шёл» от «шёл и не видел лимита»
+# от «читал чужой журнал», а строка каждую минуту — шум. say файл не стирает: падающий
+# судья пишет say каждый обход, и стирание множило бы строку «молчу» тем же шумом.
+REASON_FILE="$LOG_DIR/limit-watch.причина"
+molchu() {  # $1 = причина (постоянный текст без чисел), [$2 = транскрипт, о котором речь]
+    local prev entry="-"
+    prev=$(cat "$REASON_FILE" 2>/dev/null || true)
+    printf '%s\n' "$1" >"$REASON_FILE"
+    [ "$prev" = "$1" ] && return 0
+    [ -n "${2:-}" ] && entry=$(python3 "$PROJECT_DIR/scripts/stall-in-log.py" --entrypoint "$2" 2>/dev/null || echo нет)
+    printf '%s  молчу: %s (транскрипт %s, entrypoint %s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+        "$1" "$(basename "${2:--}" .jsonl)" "$entry" >>"$WATCH_LOG"
+}
+
 # Автопереход на другой аккаунт (account-switch.py): зовётся ТОЛЬКО когда
 # аккаунты заведены, иначе установки без них гоняли бы дверь каждую минуту.
 # Код — в AUTO_RC, пусто — дверь не звана; строка в журнал — всегда, когда звана.
@@ -49,13 +64,14 @@ auto_perehod() {
     out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --авто --от смена 2>&1) || AUTO_RC=$?
     say "авто: дверь автоперехода ответила кодом $AUTO_RC: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)"
     case "$AUTO_RC" in
-        1|4) zapomnit_verdikt "$AUTO_RC" ;;
+        1|2|4) zapomnit_verdikt "$AUTO_RC" ;;
     esac
 }
 
 # Вердикт двери: «<unix вердикта> <код> <сброс|0>». Дверь судит живым вызовом ключом, а обход
 # ходит раз в минуту: при том же старом 429 в транскрипте без памяти она звалась бы каждую минуту
-# часами. Помнят два вердикта — «текущий свободен» (1) и «все в лимите» (4, до часа сброса).
+# часами. Помнят три вердикта — «текущий свободен» (1), «все в лимите, час не назван» (2, на
+# LIMIT_POLL_MIN минут) и «все в лимите» (4, до часа сброса).
 VERDIKT_FILE="$LOG_DIR/лимит-подписки.авто"
 
 zapomnit_verdikt() {
@@ -73,9 +89,26 @@ verdikt_derzhit() {
         1) python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действует "$TRANSCRIPT" --после "$kogda" \
                >/dev/null 2>&1 && return 1
            return 0 ;;
+        # Код 2 — все в лимите, час не назван: опрос идёт раз в LIMIT_POLL_MIN минут, а не каждый
+        # обход (решение В-4, исключение из слова 16.11 — память/owner-orders-16-11-verbatim.md:30;
+        # опрос — живой вызов haiku, на каждый обход он был бы 240 вызовов в час).
+        2) [ $(( $(date +%s) - kogda )) -lt $(( ${LIMIT_POLL_MIN:-15} * 60 )) ] ;;
         4) [ "${sbros:-0}" -gt "$(date +%s)" ] ;;
         *) return 1 ;;
     esac
+}
+
+# 0 — профиль запуска стоит в недельном окне (seven_day), и его сброс позже $1 (метка —
+# пятичасовой сброс): будить на пятичасовой час смену, которой недельный лимит не даёт работать,
+# значило бы пинок в живой лимит. Читает state.json дверью accounts.py, не разбором JSON.
+weekly_window_holds() {
+    PYTHONPATH="$PROJECT_DIR/scripts/lib" python3 - "$1" <<'PY' 2>/dev/null
+import sys
+import accounts
+стат = accounts.состояние() or {}
+лим = (стат.get("лимиты") or {}).get(стат.get("запуск")) or {}
+sys.exit(0 if лим.get("окно") == "seven_day" and int(лим.get("сброс") or 0) > int(sys.argv[1]) else 1)
+PY
 }
 
 # Свой лок: ежеминутный обход не должен ни ждать десятиминутного, ни мешать
@@ -83,20 +116,45 @@ verdikt_derzhit() {
 # следующий.
 mkdir -p "$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR" "$HEARTBEAT_DIR"
 exec 9>>"$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR/limit-watch.lock"
-flock -n 9 || exit 0
+flock -n 9 || { molchu "лок занят прошлым обходом"; exit 0; }
 
-# Транскрипт текущей сессии ищется так же, как у session-warden: каталог
-# проекта в ~/.claude/projects, самый свежий .jsonl.
+# Копия с одним аккаунтом не имеет, куда перейти при лимите: владелец должен знать, что
+# автоперехода нет. Говорим один раз на число; метка — то число, о котором уже сказано,
+# и пишется только после доставки (отказ канала повторит весть на следующем обходе).
+accounts_note() {
+    # Каталога account нет у копий, поставленных до 11.11 (обновление шаг 1
+    # не повторяет и каталог не заводит): это 0 профилей — весть нужна именно им.
+    local profiles="${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json"
+    local mark="$LOG_DIR/limit-watch.аккаунтов" n=0
+    [ -f "$profiles" ] && n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("профили") or []))' "$profiles" 2>/dev/null || echo 0)
+    if [ "$n" -ge 2 ]; then rm -f "$mark"; return 0; fi
+    [ "$(cat "$mark" 2>/dev/null)" = "$n" ] && return 0
+    # Висящий канал (curl у tg_send ждёт до 30 с) не должен откладывать суд о лимите ниже.
+    if timeout 10 bash "$PROJECT_DIR/scripts/tg_send.sh" "Автопереход при лимите выключен: заведено аккаунтов — $n (нужно 2, чтобы при лимите работа шла на другом)" >/dev/null 2>&1; then
+        echo "$n" >"$mark"
+    else
+        say "о числе аккаунтов сказать не удалось"
+    fi
+}
+accounts_note
+
+# Транскрипт СМЕНЫ — тем же разрешателем, что у session-warden: каталог
+# проекта в ~/.claude/projects, свежайший .jsonl с entrypoint cli.
 PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}"
 PROJECT_TRANSCRIPTS=""
 for enc in "${PROJECT_DIR//\//-}" "$(printf '%s' "$PROJECT_DIR" | sed 's/[^a-zA-Z0-9]/-/g')"; do
     if [ -d "$PROJECTS_DIR/$enc" ]; then PROJECT_TRANSCRIPTS="$PROJECTS_DIR/$enc"; break; fi
 done
-[ -n "$PROJECT_TRANSCRIPTS" ] || { : >"$HEARTBEAT_DIR/limit-watch"; exit 0; }
+[ -n "$PROJECT_TRANSCRIPTS" ] || { molchu "каталога транскриптов проекта нет"; : >"$HEARTBEAT_DIR/limit-watch"; exit 0; }
 
-TRANSCRIPT=$(find "$PROJECT_TRANSCRIPTS" -mindepth 1 -maxdepth 1 -name '*.jsonl' -type f \
-             -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2- || true)
-[ -n "$TRANSCRIPT" ] || { : >"$HEARTBEAT_DIR/limit-watch"; exit 0; }
+TRANSCRIPT=$(python3 "$PROJECT_DIR/scripts/stall-in-log.py" --shift-path "$PROJECT_TRANSCRIPTS" 2>/dev/null) || TRANSCRIPT=""
+if [ -z "$TRANSCRIPT" ]; then
+    # Для строки — свежайший файл каталога: он и есть тот «чужой журнал», который сторож судил бы без разрешателя.
+    FRESHEST=$(find "$PROJECT_TRANSCRIPTS" -mindepth 1 -maxdepth 1 -name '*.jsonl' -type f \
+               -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2- || true)
+    molchu "смены в каталоге нет" "$FRESHEST"
+    : >"$HEARTBEAT_DIR/limit-watch"; exit 0
+fi
 
 # Факт берётся общим судьёй — тем же, что зовёт session-warden (limit_active):
 # «<1>\t<сброс>\t<подъём>\t<был отказ 429>» либо пусто, когда лимит не держится.
@@ -106,6 +164,7 @@ LIMIT_JUDGE=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действуе�
 # Пауза владельца гасит и этот прибор: он шлёт владельцу «работа встала» и
 # «работа возобновилась», а на паузе стоять — норма, а не беда.
 if python3 "$PROJECT_DIR/scripts/pause.py" --идёт-ли 2>/dev/null; then
+    molchu "пауза владельца" "$TRANSCRIPT"
     exit 0
 fi
 
@@ -248,42 +307,153 @@ if $MARK --стоит-ли; then
             say "сброс прошёл, но смена работает (последний ответ ${WORK_AGE_MIN} мин назад) — не бужу"
             printf '%s' "$SBROS_STOYASHCHEJ" > "$KICK_DONE"
         else
-            # Доспать до самой секунды обновления: обход приходит в начале
-            # минуты, а сброс может быть в её середине.
-            [ "$ZHDAT" -gt 0 ] && sleep "$ZHDAT"
-            printf '%s' "$SBROS_STOYASHCHEJ" > "$KICK_DONE"
-            # Сначала дверь: текущий аккаунт мог не освободиться, и пинок в
-            # живой лимит стоит полного шага агента. Код 1 (текущий свободен),
-            # 2 и сбой двери — прежний пинок; остальные коды будить не велят.
-            auto_perehod
-            case "$AUTO_RC" in
-                0|4|5|6)
-                    say "авто: пинка нет — переход или лимит ведёт дверь (код $AUTO_RC)"
-                    exit 0 ;;
-            esac
-            date +%s > "$LOG_DIR/лимит-подписки.пинок"   # общая метка кулдауна сторожей
-            # Пинок НЕ поручает говорить владельцу: о возобновлении скажет тот,
-            # кто снимет метку, а первое слово смены дверь всё равно придержит,
-            # пока метка стоит (ревью 17.10.2026).
-            if pane_kick_service "[сторож лимита] Лимит подписки обновился — продолжай текущий шаг с того места, где он оборвался: сверься с STATE.md и docs/handover/ и проверь \$LOG_DIR/inbox/."; then
-                say "пинок отдан: сброс $SBROS_STOYASHCHEJ, ждали ${ZHDAT}с, смена молчала ${WORK_AGE_MIN} мин"
+            if weekly_window_holds "$SBROS_STOYASHCHEJ"; then
+                say "окно seven_day держит дольше — на пятичасовой сброс не бужу"
+                printf '%s' "$SBROS_STOYASHCHEJ" > "$KICK_DONE"
             else
-                say "пора будить (сброс $SBROS_STOYASHCHEJ), но пинок не отдан: ${PANE_REFUSAL:-причина не названа}"
+                # Доспать до самой секунды обновления: обход приходит в начале
+                # минуты, а сброс может быть в её середине.
+                [ "$ZHDAT" -gt 0 ] && sleep "$ZHDAT"
+                printf '%s' "$SBROS_STOYASHCHEJ" > "$KICK_DONE"
+                # Сначала дверь: текущий аккаунт мог не освободиться, и пинок в
+                # живой лимит стоит полного шага агента. Код 1 (текущий свободен),
+                # 2 и сбой двери — прежний пинок; остальные коды будить не велят.
+                auto_perehod
+                case "$AUTO_RC" in
+                    0|4|5|6)
+                        say "авто: пинка нет — переход или лимит ведёт дверь (код $AUTO_RC)"
+                        exit 0 ;;
+                esac
+                date +%s > "$LOG_DIR/лимит-подписки.пинок"   # общая метка кулдауна сторожей
+                # Пинок НЕ поручает говорить владельцу: о возобновлении скажет тот,
+                # кто снимет метку, а первое слово смены дверь всё равно придержит,
+                # пока метка стоит (ревью 17.10.2026).
+                if pane_kick_service "[сторож лимита] Лимит подписки обновился — продолжай текущий шаг с того места, где он оборвался: сверься с STATE.md и docs/handover/ и проверь \$LOG_DIR/inbox/."; then
+                    say "пинок отдан: сброс $SBROS_STOYASHCHEJ, ждали ${ZHDAT}с, смена молчала ${WORK_AGE_MIN} мин"
+                else
+                    say "пора будить (сброс $SBROS_STOYASHCHEJ), но пинок не отдан: ${PANE_REFUSAL:-причина не названа}"
+                fi
             fi
         fi
     fi
 fi
 
+# ── упреждение по проценту окна (спека §7, решение В-1) ─────────────────────
+# Строка состояния пишет снимок лимитов ключа смены. Окно дошло до LIMIT_PREPARE_PCT —
+# смене один раз на сброс говорят обновить STATE.md и передачу, пока она может писать, а
+# дверь заранее выбирает кандидата (--готовность: ни запуска, ни перехода, ни вести).
+# Переход заранее (--авто) зовётся только при LIMIT_SWITCH_AHEAD_PCT ниже 101.
+# Снимок старше десяти минут или старше старта смены несёт проценты прежнего ключа.
+PREPARE_MARK="$LOG_DIR/лимит-подписки.упреждение"
+PREPARE_WHY="$LOG_DIR/limit-watch.упреждение-причина"
+
+# Печатает «<ts снимка>\t<старт смены>\t<процент>\t<окно>\t<resets_at>»; процент, окно и сброс
+# пусты, когда ни одно окно не дошло до порога. Нет снимка или он битый — вывода нет.
+prepare_snapshot() {  # $1 = файл снимка, $2 = транскрипт смены, $3 = порог
+    python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
+import datetime, json, sys
+снимок, транскрипт, порог = sys.argv[1], sys.argv[2], float(sys.argv[3])
+данные = json.load(open(снимок, encoding="utf-8"))
+окна = []
+for ключ, метка in (("five_hour", "5ч"), ("seven_day", "7д")):
+    ячейка = (данные.get("rate_limits") or {}).get(ключ) or {}
+    if ячейка.get("used_percentage") is not None and ячейка.get("resets_at"):
+        окна.append((float(ячейка["used_percentage"]), метка, int(ячейка["resets_at"])))
+старт = 0
+for строка in open(транскрипт, encoding="utf-8"):
+    try:
+        отметка = json.loads(строка).get("timestamp")
+    except ValueError:
+        continue
+    if отметка:
+        старт = int(datetime.datetime.fromisoformat(отметка.replace("Z", "+00:00")).timestamp())
+        break
+процент, метка, сброс = max(окна, default=(0.0, "", 0))
+if процент < порог:
+    процент, метка, сброс = "", "", ""
+else:
+    процент = f"{процент:g}"
+print(int(данные["ts"]), старт, процент, метка, сброс, sep="\t")
+PY
+}
+
+prepare_why() {  # $1 = причина или пусто (чисто): строка в журнал — при смене причины
+    local prev
+    prev=$(cat "$PREPARE_WHY" 2>/dev/null || true)
+    printf '%s\n' "$1" >"$PREPARE_WHY"
+    [ -n "$1" ] && [ "$prev" != "$1" ] && say "упреждение: $1"
+    return 0
+}
+
+# Текст толчка о переходе: $1 = код двери, $2 = её stdout. Кандидата без профилей и при отказе двери нет.
+prepare_text() {
+    local first
+    first=$(printf '%s' "$2" | head -1)
+    case "$1" in
+        0) printf 'переход подготовлен на %s' "$first" ;;
+        4) printf '%s' "$first" ;;
+        none) printf 'другого аккаунта нет — переход не подготовлен' ;;
+        *) printf 'переход не подготовлен (дверь: код %s)' "$1" ;;
+    esac
+}
+
+prepare_ahead() {
+    local profiles snap line SNAP_TS SHIFT_START PCT WINDOW RESET left out="" rc=none errf
+    snap="${HARNESS_PANEL_STATE:-$PANEL_STATE_DIR}/лимиты-подписки.json"
+    line=$(prepare_snapshot "$snap" "$TRANSCRIPT" "${LIMIT_PREPARE_PCT:-90}") || line=""
+    IFS=$'\t' read -r SNAP_TS SHIFT_START PCT WINDOW RESET <<<"$line" || true
+    if [ -z "$SNAP_TS" ] || [ $(( $(date +%s) - SNAP_TS )) -gt 600 ] || ! [ "$SNAP_TS" -ge "$SHIFT_START" ]; then
+        prepare_why "снимка лимитов нет или он старый"
+        return 0
+    fi
+    prepare_why ""
+    [ -n "$PCT" ] || return 0
+    [ "$(cat "$PREPARE_MARK" 2>/dev/null || true)" = "$RESET" ] && return 0
+    profiles="${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json"
+    if [ -f "$profiles" ]; then
+        # stdout двери — кандидат; stderr отдельно, только в журнал: предупреждение библиотеки не имя.
+        errf=$(mktemp)
+        rc=0
+        out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --готовность --процент "$PCT" --окно "$WINDOW" --сброс "$RESET" 2>"$errf") || rc=$?
+        case "$rc" in 0|4) ;; *) say "упреждение: дверь готовности ответила кодом $rc: $(printf '%s %s' "$out" "$(cat "$errf")" | tr '\n' ' ' | head -c 300)" ;; esac
+        rm -f "$errf"
+    fi
+    left=$(( RESET - $(date +%s) )); [ "$left" -gt 0 ] || left=0
+    left="$(( left / 3600 )) ч $(( left % 3600 / 60 )) мин"
+    # Метка — после отданного толчка: отказ панели повторится следующим обходом.
+    if pane_kick_service "[сторож лимита] окно аккаунта $PCT %, до сброса $left: обнови STATE.md и передачу сейчас, пока можешь писать; $(prepare_text "$rc" "$out")"; then
+        echo "$RESET" >"$PREPARE_MARK"
+        say "упреждение: окно $WINDOW $PCT %, сброс $RESET, смене сказано (дверь: код $rc)"
+    else
+        say "упреждение: окно $WINDOW $PCT %, толчок не отдан: ${PANE_REFUSAL:-причина не названа}"
+    fi
+    # Переход заранее выключен порогом 101: дверь --авто судит живым вызовом и без лимита отвечает кодом 1.
+    if awk -v p="$PCT" -v a="${LIMIT_SWITCH_AHEAD_PCT:-101}" 'BEGIN { exit !(p >= a) }'; then auto_perehod; fi
+}
+prepare_ahead || true
+
 # Лимит должен ДЕРЖАТЬСЯ и быть доказан отказом: прошедший лимит («был час
 # назад», а смена уже работает) поднял бы тревогу на ровном месте — сигнал без
 # различения здорового и больного состояния (память: signal-without-distinction).
-[ "$OTKAZ_BYL" -eq 1 ] || exit 0
+# Лимит основного аккаунта никто не замечает, когда он прошёл: дверь --авто
+# действует, только если ТЕКУЩИЙ в лимите. Возврат на основной — раз в 10 минут:
+# дверь делает живой вызов основного, а ответ ей нужен только при успехе.
+# Звана ли в обходе --авто, не важно: переход заранее зовёт её каждый обход, пока
+# панель отказывает толчку, и пропуск ради неё не вернул бы смену никогда.
+go_home() {
+    local mark="$LOG_DIR/limit-watch.домой" now
+    [ -f "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json" ] || return 0
+    now=$(date +%s)
+    [ $(( now - $(stat -c %Y "$mark" 2>/dev/null || echo 0) )) -ge 600 ] || return 0
+    echo "$now" >"$mark"
+    python3 "$PROJECT_DIR/scripts/account-switch.py" --домой >/dev/null 2>&1 || true
+}
 
-# И смена должна МОЛЧАТЬ: отказ субагента при живой работе смены — не остановка.
-[ "$WORK_AGE_MIN" -ge "$LIMIT_SAY_MIN" ] || exit 0
+[ "$OTKAZ_BYL" -eq 1 ] || { go_home; molchu "отказа 429 в журнале смены нет" "$TRANSCRIPT"; exit 0; }
 
-# Лимит доказан, а смена молчит: если есть другой аккаунт, переходим на него, и
-# весть о лимите не нужна. Сбой двери (2, иной код) весть не глушит.
+# Свежий отказ — повод перейти на другой аккаунт сразу: смена, что ещё «работает»
+# одним ответом в минуту, упрётся в тот же отказ, а порог молчания в 3 минуты —
+# это лишние минуты простоя. Вердикт двери гасит повтор.
 if verdikt_derzhit; then
     say "авто: вердикт двери ещё в силе ($(cat "$VERDIKT_FILE")) — дверь не зову, метки и вести нет"
     exit 0
@@ -293,6 +463,9 @@ case "$AUTO_RC" in
     0|5|1) say "авто: метки и вести о лимите нет (код $AUTO_RC)"; exit 0 ;;
     4|6)   say "авто: метку и весть сделала дверь (код $AUTO_RC)"; exit 0 ;;
 esac
+
+# Весть владельцу — только если смена МОЛЧИТ: отказ субагента при живой работе смены — не остановка.
+[ "$WORK_AGE_MIN" -ge "$LIMIT_SAY_MIN" ] || { molchu "отказ есть, смена работает" "$TRANSCRIPT"; exit 0; }
 # if, а не «[ ... ] && exit 0»: под set -e ложное условие в конце команды
 # роняет скрипт — и сообщение владельцу не ушло бы НИКОГДА, ровно в том
 # случае, ради которого этот сторож написан (память: падение-под-set-e-молчит).
@@ -310,6 +483,7 @@ SBROS_UNIX=$(printf '%s' "$LIMIT_JUDGE" | cut -f2)
 POSTAVLENO=0
 python3 "$PROJECT_DIR/scripts/limit_mark.py" --поставить limit ${SBROS_UNIX:+--сброс "$SBROS_UNIX"} || POSTAVLENO=$?
 if [ "$POSTAVLENO" -eq 1 ]; then
+    molchu "метка лимита уже стоит — о лимите сказано" "$TRANSCRIPT"
     exit 0        # метка уже стоит — о лимите сказано, повторять нечего
 fi
 if [ "$POSTAVLENO" -ne 0 ]; then

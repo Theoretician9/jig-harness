@@ -10,6 +10,22 @@
 #   Ф2 помощник идёт → ничего не подаётся, флаг цел и освежён;
 #   Ф3 помощник идёт дольше ROTATE_FINISHING_MAX_MIN → ОДНО письмо владельцу,
 #      без «/exit» и без убийства (слово 02.11).
+#   Ф4 sid во флаге — мёртвой смены (у неё ход «не закончен» навсегда), а в
+#      панели старой живёт другая сессия: её sid берётся из реестра Claude
+#      (CLAUDE_SESSIONS_DIR/<pid>.json), и по ЕЁ ходу и помощникам старой подаётся
+#      «/exit» (улика 26–28.11: agent-old-1795668326 висела двое суток);
+#   Ф4в то же, но mtime транскрипта настоящей сессии новее метки хода, а записей
+#      после неё нет: простаивающий Claude трогает файл раз в час, не дописывая;
+#      конец хода судится по последней записи, не по mtime → «/exit» подан;
+#   Ф4б то же, но у настоящей сессии помощник идёт → «/exit» не подан;
+#   Ф5 дорабатывающая закрыта в этом прогоне и записала в свой транскрипт при выходе
+#      (он стал свежайшим) — смена прогона всё равно преемник: ни замера, ни ротации
+#      по компактам закрытой (улика 26.11 09:30:19, «сессия bd410a4d… компактов 1»).
+#   Ф6 отставная ещё доводит помощника, sid во флаге — мёртвой, а её транскрипт
+#      свежайший (простаивающий Claude трогает mtime), преемник молчит дольше
+#      SILENCE_MAX_MIN: смена прогона — преемник из реестра, толчок тишины пишется
+#      под его sid, отставной толчков нет (улика 28.11 13:40: silence_kick под sid
+#      отставной 4697aede, карта показала её сменой до pulse_kick 13:50).
 #
 # Стенд: свой сервер tmux (сокет «проба-$$» в каталоге стенда), свои LOG_DIR,
 # panel-state, транскрипты; обе смены — подставные «claude». Сторож — живой файл
@@ -47,6 +63,7 @@ trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$STAND"' EXI
 T="$STAND/a"
 SESSION="proba"
 SUCCESSOR="succ-0002"
+DEAD="dead-0001"
 HELPER="a1511aa2c0ffee001"
 PANEL_STATE="$T/state/panel-state"
 FLAG="$PANEL_STATE/rotation-waits-helpers.json"
@@ -67,10 +84,15 @@ KANAL
 printf '#!/usr/bin/env bash\necho "передача стенда: написана"\nexit 0\n' > "$T/project/scripts/handover-check.sh"
 printf '#!/usr/bin/env bash\necho "задача стенда, шаг стенда"\n' > "$T/demon.sh"
 printf '#!/usr/bin/env bash\necho отвязан >> "%s"\n' "$T/detached.txt" > "$T/bin/setsid"
+# Выходя, старая пишет в свой транскрипт (так Claude ставит в очередь уведомление
+# фоновой задачи), если стенд это велит: тогда её файл — свежайший в каталоге.
 cat > "$T/old-agent.sh" <<OLD
 while IFS= read -r line; do
     printf '%s\n' "\$line" >> "$T/pane-old.txt"
-    [ "\$line" = /exit ] && exit 0
+    if [ "\$line" = /exit ]; then
+        [ -s "$T/write-on-exit" ] && printf '%s\n' '{"type":"queue-operation","operation":"enqueue"}' >> "\$(cat "$T/write-on-exit")"
+        exit 0
+    fi
 done
 OLD
 cp /bin/cat "$T/claude"
@@ -112,18 +134,24 @@ TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
 CONF
 
-# $1 = live (помощник старой идёт) | done (уведомил о конце); $2 = минут доработки
+# $1 = live (помощник старой идёт) | done (уведомил о конце); $2 = минут доработки;
+# $3 = sid во флаге (по умолчанию $SESSION); $4 = sid сессии, живущей в панели
+# старой (по умолчанию — тот же); $5 = помощник этой сессии (по умолчанию $1).
+# sid во флаге, не равный живущему в панели, — мёртвая смена: её ход «не закончен».
 stand() {
-    local kind="$1" finishing_min="$2" now
+    local kind="$1" finishing_min="$2" flag_sid="${3:-$SESSION}" now
+    local pane_sid="${4:-${3:-$SESSION}}" pane_kind="${5:-$1}"
     tmux kill-session -t "=$PANE" 2>/dev/null
     tmux kill-session -t "=$OLD_NAME" 2>/dev/null
-    rm -rf "$T/log" "$T/state" "$TR_DIR"
-    mkdir -p "$T/log/inbox/обработано" "$PANEL_STATE" "$TR_DIR"
+    rm -rf "$T/log" "$T/state" "$TR_DIR" "$T/sessions"
+    mkdir -p "$T/log/inbox/обработано" "$PANEL_STATE" "$TR_DIR" "$T/sessions"
+    : > "$T/write-on-exit"
     : > "$T/pane-old.txt"; : > "$T/pane-new.txt"; : > "$T/kanal.txt"; : > "$T/log/rotation.jsonl"
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "wip"}]}]}' > "$T/project/dev-map.yaml"
-    python3 - "$TR_DIR" "$SESSION" "$SUCCESSOR" "$HELPER" "$kind" <<'PY'
+    python3 - "$TR_DIR" "$SUCCESSOR" "$HELPER" "$flag_sid:$kind" "$pane_sid:$pane_kind" <<'PY'
 import datetime, json, os, sys, time
-folder, sid, succ, helper, kind = sys.argv[1:6]
+folder, succ, helper = sys.argv[1:4]
+shifts = dict(arg.split(":") for arg in sys.argv[4:])
 now = time.time()
 def ts(ago):
     return datetime.datetime.fromtimestamp(now - ago, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -131,43 +159,49 @@ def rec(kind_, ago, session, **extra):
     r = {"type": kind_, "timestamp": ts(ago), "sessionId": session, "entrypoint": "cli", "cwd": "/stand"}
     r.update(extra)
     return r
-old = [
-    rec("assistant", 2400, sid, message={"role": "assistant", "content": [
-        {"type": "tool_use", "id": "toolu_stand_" + helper, "name": "Agent",
-         "input": {"description": "проба-помощник", "prompt": "задание стенда", "run_in_background": True}}]}),
-    rec("user", 2400, sid, message={"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "toolu_stand_" + helper, "content": "Async agent launched successfully."}]},
-        toolUseResult={"status": "async_launched", "agentId": helper, "description": "проба-помощник"}),
-]
-if kind == "done":
-    old.append(rec("user", 300, sid, message={"role": "user", "content":
-        "<task-notification>\n<task-id>" + helper + "</task-id>\n<status>completed</status>\n</task-notification>"}))
-old.append(rec("assistant", 200, sid, message={"role": "assistant", "content": [{"type": "text", "text": "Довёл."}]}))
-path = os.path.join(folder, sid + ".jsonl")
-with open(path, "w", encoding="utf-8") as f:
-    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in old)
-os.utime(path, (now - 200, now - 200))
-sub = os.path.join(folder, sid, "subagents")
-os.makedirs(sub, exist_ok=True)
-hp = os.path.join(sub, "agent-" + helper + ".jsonl")
-with open(hp, "w", encoding="utf-8") as f:
-    f.write(json.dumps(rec("assistant", 60 if kind == "live" else 320, sid, agentId=helper, isSidechain=True,
-                           message={"role": "assistant", "content": [{"type": "text", "text": "Шаг сделан."}]}),
-                       ensure_ascii=False) + "\n")
-with open(hp[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
-    json.dump({"description": "проба-помощник"}, f, ensure_ascii=False)
+def write_shift(sid, kind):
+    old = [
+        rec("assistant", 2400, sid, message={"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_stand_" + helper, "name": "Agent",
+             "input": {"description": "проба-помощник", "prompt": "задание стенда", "run_in_background": True}}]}),
+        rec("user", 2400, sid, message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_stand_" + helper, "content": "Async agent launched successfully."}]},
+            toolUseResult={"status": "async_launched", "agentId": helper, "description": "проба-помощник"}),
+    ]
+    if kind == "done":
+        old.append(rec("user", 300, sid, message={"role": "user", "content":
+            "<task-notification>\n<task-id>" + helper + "</task-id>\n<status>completed</status>\n</task-notification>"}))
+    old.append(rec("assistant", 200, sid, message={"role": "assistant", "content": [{"type": "text", "text": "Довёл."}]}))
+    path = os.path.join(folder, sid + ".jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in old)
+    os.utime(path, (now - 200, now - 200))
+    sub = os.path.join(folder, sid, "subagents")
+    os.makedirs(sub, exist_ok=True)
+    hp = os.path.join(sub, "agent-" + helper + ".jsonl")
+    with open(hp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(rec("assistant", 60 if kind == "live" else 320, sid, agentId=helper, isSidechain=True,
+                               message={"role": "assistant", "content": [{"type": "text", "text": "Шаг сделан."}]}),
+                           ensure_ascii=False) + "\n")
+    with open(hp[:-len(".jsonl")] + ".meta.json", "w", encoding="utf-8") as f:
+        json.dump({"description": "проба-помощник"}, f, ensure_ascii=False)
+for sid, kind in shifts.items():
+    write_shift(sid, kind)
 # Преемник пишет свежее старой: «свежайший транскрипт» — его.
 with open(os.path.join(folder, succ + ".jsonl"), "w", encoding="utf-8") as f:
     f.write(json.dumps(rec("assistant", 20, succ, message={"role": "assistant", "content": [
         {"type": "text", "text": "Беру задачи."}]}), ensure_ascii=False) + "\n")
 PY
     now=$(date +%s)
-    # Хук Stop старой смены: ход закончен ПОСЛЕ её последней записи и после поручения.
-    printf '%s\n' "$((now - 190))" > "$T/log/turn-end.$SESSION.stamp"
+    local ordered=$((now - finishing_min * 60 - 900))
+    # Хук Stop сессии в панели старой: ход закончен ПОСЛЕ её последней записи и после
+    # поручения. Мёртвая смена флага кончила ход ДО поручения — и больше не кончит.
+    printf '%s\n' "$((now - 190))" > "$T/log/turn-end.$pane_sid.stamp"
+    [ "$flag_sid" = "$pane_sid" ] || printf '%s\n' "$((ordered - 60))" > "$T/log/turn-end.$flag_sid.stamp"
     printf '%s\n' "$((now - 10))" > "$T/log/turn-end.stamp"
     printf '{"сессия":"%s","этап":"дорабатывает","с":%s,"проверено":%s,"ждали_сек":0,"причина":"стенд П5","помощников":1,"принуждена":0,"сказано":null,"преемник":"%s","tmux":"%s","поручено":%s,"с_доработки":%s}\n' \
-        "$SESSION" "$((now - finishing_min * 60 - 900))" "$now" "$SUCCESSOR" "$OLD_NAME" \
-        "$((now - finishing_min * 60 - 900))" "$((now - finishing_min * 60))" > "$FLAG"
+        "$flag_sid" "$ordered" "$now" "$SUCCESSOR" "$OLD_NAME" \
+        "$ordered" "$((now - finishing_min * 60))" > "$FLAG"
     tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude >> $T/pane-new.txt")"
     tmux new-session -d -s "$OLD_NAME" -c "$T/project" "$(pane_cmd "exec -a claude bash $T/old-agent.sh")"
     # Панель старой переживает выход агента: закрыть сессию обязан сторож (kill-session).
@@ -179,6 +213,14 @@ PY
         || { echo "ПРОБА СЛОМАНА: П5 — подставные смены не встали в панели"; exit 2; }
     NEW_PID=$(tmux display-message -p -t "=$PANE:" '#{pane_pid}')
     OLD_PID=$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}')
+    # Реестр Claude (~/.claude/sessions/<pid>.json): какая сессия живёт в каком процессе.
+    registry "$NEW_PID" "$SUCCESSOR" "$PANE"
+    registry "$OLD_PID" "$pane_sid" "$OLD_NAME"
+}
+registry() {  # $1=pid $2=sid $3=tmux-сессия → запись в формате Claude Code 2.1
+    local pane_id; pane_id=$(tmux display-message -p -t "=$3:" '#{pane_id}')
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"interactive","entrypoint":"cli","tmux":"%s:@0.%s","status":"idle"}\n' \
+        "$1" "$2" "$T/project" "$3" "$pane_id" > "$T/sessions/$1.json"
 }
 RUN_N=0
 run() {
@@ -186,11 +228,11 @@ run() {
     env -u TMUX -u CLAUDE_CODE_SESSION_ID PATH="$T/bin:$PATH" \
         HARNESS_CONF="$T/harness.conf" HARNESS_INSTALL_CONF="$T/harness.conf" \
         HARNESS_ACTIVE_LINE=hr PANE_ENTER_DELAY=0.2 AGENT_WAKE_DELAY=0 \
-        HARNESS_PANEL_STATE="$PANEL_STATE" CLAUDE_PROJECTS_DIR="$T/projects" CLAUDE_DEMON_SH="$T/demon.sh" \
+        HARNESS_PANEL_STATE="$PANEL_STATE" CLAUDE_PROJECTS_DIR="$T/projects" CLAUDE_SESSIONS_DIR="$T/sessions" CLAUDE_DEMON_SH="$T/demon.sh" \
         timeout -k 5 300 bash "$WARDEN" > "$T/log/run.$RUN_N" 2>&1 < /dev/null
     RC=$?
     sleep 1
-    grep -q "сессия $SUCCESSOR\|сессия $SESSION" "$T/log/run.$RUN_N" \
+    grep -q "сессия $SUCCESSOR\|сессия $SESSION\|сессия $DEAD" "$T/log/run.$RUN_N" \
         || { echo "ПРОБА СЛОМАНА: П5 — прогон $RUN_N не дошёл до замера сессии (код $RC)"; tail -20 "$T/log/run.$RUN_N"; exit 2; }
 }
 flag_field() { jq -r --arg k "$1" '.[$k] // empty' "$FLAG" 2>/dev/null || echo "нет флага"; }
@@ -220,6 +262,78 @@ case_check "Ф3 «/exit» не подан" "0" "$(grep -cx '/exit' "$T/pane-old.
 case_check "Ф3 старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
 case_check "Ф3 владельцу одно письмо за два прогона о дорабатывающей смене" "1" "$(grep -c 'дорабатывает' "$T/kanal.txt")"
 case_check "Ф3 флаг цел: этап «дорабатывает»" "дорабатывает" "$(flag_field этап)"
+
+echo "Ф4. во флаге sid мёртвой смены, в панели старой — другая сессия: судить её"
+stand done 30 "$DEAD" "$SESSION"; run
+case_check "Ф4 старой смене подан «/exit» (ход и помощники — сессии из реестра)" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф4 tmux-сессия старой закрыта" "нет" "$(old_alive)"
+case_check "Ф4 преемник цел: тот же процесс" "$NEW_PID" "$(tmux display-message -p -t "=$PANE:" '#{pane_pid}' 2>/dev/null || echo нет)"
+case_check "Ф4 флаг снят" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+
+echo "Ф4в. то же, но простаивающий Claude тронул mtime транскрипта без новых записей"
+stand done 30 "$DEAD" "$SESSION"
+touch "$TR_DIR/$SESSION.jsonl"
+run
+case_check "Ф4в старой смене подан «/exit»: mtime без записей — не новый ход" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф4в tmux-сессия старой закрыта" "нет" "$(old_alive)"
+
+echo "Ф4б. то же, но у сессии в панели помощник идёт — ждать"
+stand done 30 "$DEAD" "$SESSION" live; run
+case_check "Ф4б «/exit» не подан: помощник настоящей сессии идёт" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф4б старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
+
+echo "Ф6. отставная с помощником, её транскрипт свежайший, преемник молчит — толкать преемника"
+stand live 30 "$DEAD" "$SESSION"
+python3 - "$TR_DIR/$SUCCESSOR.jsonl" <<'PY6'
+import datetime, json, os, sys, time
+ago = 2400
+ts = datetime.datetime.fromtimestamp(time.time() - ago, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "assistant", "timestamp": ts, "sessionId": "succ-0002", "entrypoint": "cli", "cwd": "/stand",
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": "Беру задачи."}]}},
+                       ensure_ascii=False) + "\n")
+os.utime(sys.argv[1], (time.time() - ago, time.time() - ago))
+PY6
+touch "$TR_DIR/$SESSION.jsonl"
+run
+case_check "Ф6 окно меряно у преемника из реестра" "1" "$(grep -c "сессия $SUCCESSOR:" "$T/log/run.$RUN_N")"
+case_check "Ф6 окно отставной не мерено" "0" "$(grep -c "сессия $SESSION:" "$T/log/run.$RUN_N")"
+case_check "Ф6 толчок тишины записан под sid преемника" "1" \
+    "$(grep '"event":"silence_kick"' "$T/log/rotation.jsonl" | grep -c "\"session\":\"$SUCCESSOR\"")"
+case_check "Ф6 толчков под sid отставной нет" "0" \
+    "$(grep -E '"event":"(silence|pulse|speed|inbox)_kick"' "$T/log/rotation.jsonl" | grep -c "\"session\":\"$SESSION\"")"
+case_check "Ф6 отставной «/exit» не подан: её помощник идёт" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+
+echo "Ф7. последний ход старой кончился отказом лимита — хук Stop не пришёл, ход всё равно закончен"
+stand done 30
+rm -f "$T/log/turn-end.$SESSION.stamp"
+# Текст — живой отказ дорабатывающей agent-old-1795991427 (30.11): метки хода у неё не было
+# 20 ч, а флаг «дорабатывает» держал каждую ротацию, и переход аккаунта в лимите тоже.
+python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" <<'PY7'
+import datetime, json, sys, time
+ts = datetime.datetime.fromtimestamp(time.time() - 150, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+base = {"timestamp": ts, "sessionId": sys.argv[2], "entrypoint": "cli", "cwd": "/stand"}
+with open(sys.argv[1], "a", encoding="utf-8") as f:
+    f.write(json.dumps({**base, "type": "assistant", "error": "rate_limit", "apiErrorStatus": 429, "isApiErrorMessage": True,
+                        "message": {"role": "assistant", "content": [
+                            {"type": "text", "text": "You've hit your weekly limit · resets Dec 5, 12am (Asia/Qostanay)"}]}},
+                       ensure_ascii=False) + "\n")
+    f.write(json.dumps({**base, "type": "system", "subtype": "turn_duration"}) + "\n")
+PY7
+run
+case_check "Ф7 старой в лимите подан «/exit»: отказ лимита — конец хода" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф7 флаг снят: ротации больше не ждут дорабатывающую" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+
+echo "Ф5. закрытая в этом прогоне старая писала при выходе — смена прогона всё равно преемник"
+stand done 30
+printf '%s\n' "$TR_DIR/$SESSION.jsonl" > "$T/write-on-exit"
+printf '{"ts":"%s","event":"pre_compact","session":"%s","transcript_bytes":1}\n' "$(date -u +%FT%TZ)" "$SESSION" >> "$T/log/rotation.jsonl"
+run
+case_check "Ф5 старая закрыта этим прогоном (finishing_done)" "да" \
+    "$(grep -q '"event":"finishing_done"' "$T/log/rotation.jsonl" && echo да || echo нет)"
+case_check "Ф5 окно и компакты меряны у преемника, не у закрытой" "0" "$(grep -c "сессия $SESSION:" "$T/log/run.$RUN_N")"
+case_check "Ф5 ротации по компактам закрытой нет: флаг не поставлен" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+case_check "Ф5 событий rotation_flag_set нет" "0" "$(grep -c '"event":"rotation_flag_set"' "$T/log/rotation.jsonl")"
 
 if [ "$CASES_FAILED" -eq 0 ]; then
     echo "ПРОБА ЗЕЛЁНАЯ: П5 доработка — путей $CASES_PATHS, старая гаснет сама, при потолке только письмо"

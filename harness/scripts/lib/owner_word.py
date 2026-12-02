@@ -27,6 +27,9 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,6 +52,9 @@ import patterns as формы                                   # noqa: E402
 # Собеседник группы — сутки: незнакомец пишет, а владелец отвечает, когда увидит; тот же срок
 # держит отметку «спросил» (<LOG_DIR>/speaker-ask-<id>.told) в диспетчере.
 СРОК_ВИДА_МИН["собеседник"] = 1440
+# Поезд — сутки жизни самой кнопки (не срок согласия; тот — до потолка release-train.yaml):
+# «Да» читает диспетчер канала, а владелец отвечает вечером.
+СРОК_ВИДА_МИН["поезд"] = 1440
 # Ключ harness.conf, который перекрывает срок вида: публикацию владелец велел держать сутки
 # (13.11), число — в конфиге; цифра в СРОК_ВИДА_МИН остаётся запасной, если ключа нет.
 КЛЮЧ_СРОКА_ВИДА = {"публикация": "CONSENT_BUTTON_TTL_PUBLISH_MIN"}
@@ -65,7 +71,7 @@ import patterns as формы                                   # noqa: E402
 # так писали кнопки до появления вида. Таблицы по виду в других файлах (текст,
 # разбор предмета, погашение) держат те же ключи.
 ВИДЫ_СОГЛАСИЯ = ("удаление", "пуш", "выкат", "публикация", "спека", "снос-базы", "перепись",
-                 "слой-человека", "ключ-сети", "собеседник")
+                 "слой-человека", "ключ-сети", "собеседник", "поезд")
 # Слой человека пишет scripts/self-set.py и сам гасит «Да» записью «да» в этот журнал.
 ЖУРНАЛ_СЛОЯ_ЧЕЛОВЕКА = "self-set.jsonl"
 # Журнал выкатов пишет deploy.sh перед сборкой: по нему гасится «Да» на выкат
@@ -151,6 +157,13 @@ class Носитель:
     окно_мин: int
     срок_кнопки_мин: int | None
     ручки: dict = dataclasses.field(default_factory=dict)
+    # Адрес Bot API для сверки слова с Telegram. None — сверять не с чем, слово не годно.
+    bot_api: str | None = None
+
+
+# Адрес Bot API судьи — константа: TG_API_BASE в окружении увёл бы сверку на сервер агента.
+LIVE_BOT_API = "https://api.telegram.org"
+TELEGRAM_TIMEOUT_S = 10
 
 
 # Полная карта uid: процесс в своём пользовательском пространстве имён мог бы подложить
@@ -184,7 +197,7 @@ def носитель() -> Носитель:
             f"где лежит журнал входящих владельца, неизвестно")
     return Носитель(папка=папка, uid=None, паспорт=паспорт, граница=Path("/"),
                     окно_мин=окно_свежести(), срок_кнопки_мин=_срок_машины(),
-                    ручки=_машинный_конфиг("harness.conf"))
+                    ручки=_машинный_конфиг("harness.conf"), bot_api=LIVE_BOT_API)
 
 
 def _взять(заданный: Носитель | None) -> Носитель:
@@ -294,6 +307,64 @@ def _слова_с(каталог: Path, порог: float) -> list[dict]:
                         "файл": f"{ЖУРНАЛ_ВХОДЯЩИХ}:message_id={запись['message_id']}"})
     найдено.sort(key=lambda з: з["когда"])
     return найдено
+
+
+def _bot_call(holder: Носитель, method: str, params: dict) -> dict:
+    """Ответ Bot API (result) или НетНосителя с причиной; токен в причину не попадает."""
+    if not holder.bot_api:
+        raise НетНосителя("адрес Bot API у носителя не задан — сверить слово с Telegram нечем")
+    try:
+        token = Path(str(holder.паспорт.get("TG_TOKEN_FILE") or "")).read_text(encoding="utf-8").strip()
+    except OSError as err:
+        raise НетНосителя(f"токен бота не прочитан (TG_TOKEN_FILE): {err.strerror}") from err
+    body = urllib.parse.urlencode(params).encode()
+    request = urllib.request.Request(f"{holder.bot_api}/bot{token}/{method}", data=body)
+    try:
+        with urllib.request.urlopen(request, timeout=TELEGRAM_TIMEOUT_S) as reply:
+            answer = json.loads(reply.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raise НетНосителя(f"Telegram ответил {err.code} на {method}") from err
+    except (urllib.error.URLError, OSError, ValueError) as err:
+        raise НетНосителя(f"Telegram недоступен ({method}): {type(err).__name__}") from err
+    if not isinstance(answer, dict) or answer.get("ok") is not True:
+        raise НетНосителя(f"Telegram не подтвердил {method}")
+    return answer.get("result") or {}
+
+
+def _owner_authored(origin: dict, holder: Носитель) -> bool:
+    """Автор пересланного — владелец. Скрытый автор годен только в личке: там людей двое, и
+    второй — бот, у которого скрытия нет."""
+    owner, chat = _id_владельца(holder), str(holder.паспорт.get("TG_CHAT_ID") or "").strip()
+    if origin.get("type") == "user":
+        return str((origin.get("sender_user") or {}).get("id")) == owner
+    return origin.get("type") == "hidden_user" and chat == owner and not chat.startswith("-")
+
+
+def telegram_confirms(word: dict, holder: Носитель) -> tuple[bool, str, float | None]:
+    """(подлинно ли слово, причина, момент «сказано» по Telegram).
+
+    Сверка — forwardMessage из чата владельца паспорта в служебный TG_VERIFY_CHAT_ID: только он
+    возвращает и текст, и автора (forward_origin). chat_id строки журнала не берётся — его
+    пишет тот же, кто мог подделать строку. Пересланное сразу снимается."""
+    verify = str(holder.паспорт.get("TG_VERIFY_CHAT_ID") or "").strip()
+    if not verify:
+        return False, "нет TG_VERIFY_CHAT_ID в паспорте — слово с Telegram не сверить", None
+    try:
+        message = _bot_call(holder, "forwardMessage", {
+            "chat_id": verify, "from_chat_id": str(holder.паспорт.get("TG_CHAT_ID") or ""),
+            "message_id": word["message_id"], "disable_notification": "true"})
+    except НетНосителя as err:
+        return False, f"слово не сверено с Telegram: {err}", None
+    try:
+        _bot_call(holder, "deleteMessage", {"chat_id": verify, "message_id": message.get("message_id")})
+    except НетНосителя:
+        pass  # след в служебном чате суда не меняет: слово уже сверено
+    origin = message.get("forward_origin") or {}
+    if str(message.get("text") or "").strip() != word["текст"].strip():
+        return False, "текст в Telegram не совпадает с журналом входящих", None
+    if not _owner_authored(origin, holder):
+        return False, "автор сообщения в Telegram — не владелец", None
+    return True, "слово сверено с Telegram", float(origin.get("date") or 0) or None
 
 
 def _срок_машины() -> int:
@@ -460,7 +531,8 @@ def _погашено_записью_слоя(каталог: Path, цель: st
              "выкат": _погашено_выкатом, "публикация": _погашено_предметом,
              "спека": _погашено_предметом, "снос-базы": _погашено_сносом,
              "перепись": _погашено_предметом, "слой-человека": _погашено_записью_слоя,
-             "ключ-сети": _погашено_предметом, "собеседник": _погашено_предметом}
+             "ключ-сети": _погашено_предметом, "собеседник": _погашено_предметом,
+             "поезд": _погашено_предметом}
 
 
 def _id_владельца(держатель: Носитель) -> str:
@@ -573,8 +645,15 @@ def _слова_переписи() -> str:
                   "перепись": re.compile(_слова_переписи()),
                   "снос-базы": re.compile(r"баз|дроп|drop"),
                   "ключ-сети": re.compile(r"ключ|подпис"),
+                  "поезд": re.compile(r"поезд"),
                   "удаление": ПРЕДМЕТ}
 ОТМЕНА_СЛОВОМ = re.compile(r"(?<!\w)отмен\w*")
+
+
+def _слово_снятия_поезда(текст: str) -> bool:
+    """Слово снятия согласия на поезд — то же, что читает train_consent (одна фраза на оба места)."""
+    import train_consent  # поздний импорт: train_consent сам импортирует owner_word
+    return bool(train_consent.WITHDRAW_WORD.search(текст))
 
 
 def _это_отзыв(текст: str, вид: str, цель: str) -> bool:
@@ -588,7 +667,8 @@ def _это_отзыв(текст: str, вид: str, цель: str) -> bool:
     текст = текст.lower()
     if формы.СТРОКА_САМОСТОЯТЕЛЬНОГО_ОТКАЗА.search(текст):
         return True
-    отказ = ОТКАЗ.search(текст) or (вид == "перепись" and ОТМЕНА_СЛОВОМ.search(текст))
+    отказ = (ОТКАЗ.search(текст) or (вид == "перепись" and ОТМЕНА_СЛОВОМ.search(текст))
+             or (вид == "поезд" and _слово_снятия_поезда(текст)))
     названо = ПРЕДМЕТ_ОТЗЫВА[вид].search(текст) or (вид == "удаление" and цель_названа(текст, цель))
     return bool(отказ and названо)
 

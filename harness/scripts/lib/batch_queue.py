@@ -58,7 +58,8 @@ HISTORY_TIMEOUT_SEC = 900
 HISTORY_UNREAD_RC = 2
 RESULT_KEEP_SEC = 7 * 86400
 ALERT_KEY = "heavy-runs:lost"
-ALERT_EVENTS = ("heavy.lost", "heavy.requester-gone", "mutations.history-unread")
+# heavy.requester-gone — не потеря: заявитель ушёл, его дерево убрано; событие пишется, тревоги нет.
+ALERT_EVENTS = ("heavy.lost", "mutations.history-unread")
 ALERT_WINDOW_SEC = 24 * 3600
 # Ждать в очереди, а не в двери: на «занято» дверь не держит заход часами.
 DOOR_LOCK_WAIT_MIN = "2"
@@ -313,7 +314,7 @@ def execute(command: list[str], ids: list[str], place: Path, echo=_to_stderr,
         proc = subprocess.Popen(command + ([",".join(ids)] if ids else []), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, errors="replace", bufsize=1, cwd=cwd, env=env)
-    except OSError as error:
+    except (OSError, IndexError) as error:  # IndexError — заявка старого формата без команды
         return 127, [f"очередь: исполнитель не запустился: {error}"]
     with open(place / RUN_LOG, "w", encoding="utf-8") as run_log:
         run_log.write(f"заход {','.join(ids)} с {time.strftime('%d.%m %H:%M:%S')}\n")
@@ -450,14 +451,15 @@ def _last_alert_event() -> float | None:
 
 def judge_alarm() -> None:
     """Тревога по событиям очереди: свежее событие — поднять, 24 ч без них — погасить.
-    Из сессии агента alert-task отказывает; тревогу ставит строка cron."""
+    Судит строка cron на каждом тике (serve_tick), а не исполнитель после drain: исполнитель
+    заявителя гонит заходы часами под замком, а из сессии агента alert-task ему отказывает."""
     last = _last_alert_event()
     script = str(Path(__file__).resolve().parent.parent / "alert-task.py")
     if last and time.time() - last < ALERT_WINDOW_SEC:
         args = ["--key", ALERT_KEY, "--watcher", "heavy-queue",
                 "--title", "Тяжёлые прогоны: заявка потеряна или не прочитана история",
-                "--text", "Очередь тяжёлых прогонов закрыла заявку без прогона (heavy.lost, "
-                          "heavy.requester-gone или mutations.history-unread за сутки): "
+                "--text", "Очередь тяжёлых прогонов закрыла заявку без прогона (heavy.lost "
+                          "или mutations.history-unread за сутки): "
                           "python3 scripts/events.py refusals; ход — $LOG_DIR/очередь-мутаций/заход.log."]
     else:
         args = ["--resolve", ALERT_KEY]
@@ -476,8 +478,14 @@ def serve_ready(place: Path, window: float, cap: int) -> int:
     with _locked(place, "исполнитель.lock", wait=False) as mine:
         if mine:
             drain(place, window, cap)
-            judge_alarm()
     return 0
+
+
+def serve_tick(place: Path, window: float, cap: int) -> int:
+    """Тик cron: судит тревогу и при свободном замке гонит готовые заявки."""
+    if not os.environ.get("HARNESS_IN_CHECKS_SLICE"):
+        judge_alarm()
+    return serve_ready(place, window, cap)
 
 
 def spawn_runner(place: Path, window: float, cap: int) -> subprocess.Popen:
@@ -578,8 +586,11 @@ def main(argv: list[str]) -> int:
     if "--исполнитель" in flags:
         return serve_ready(place, window, cap)
     if "--дослужить" in flags:
-        return events.run(SRC, lambda: serve_ready(place, window, cap), journal=JOURNAL, name="heavy-queue",
+        return events.run(SRC, lambda: serve_tick(place, window, cap), journal=JOURNAL, name="heavy-queue",
                           heartbeat="batch_queue")
+    if not command:
+        print("очередь: нет команды после -- — заявка не подана", file=sys.stderr)
+        return REFUSED_RC
     wait = float(opts.get("--ждать", float(conf["ждать_итога_мин"]) * 60))
     code, lines = request([] if "--без-ids" in flags else ids, command, place, window, cap, wait,
                           tree=opts.get("--дерево"))

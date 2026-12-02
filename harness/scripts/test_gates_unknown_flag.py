@@ -18,7 +18,14 @@ stand_sweep.sh и gates_check.sh: `проверка` только пишет и�
     все известные ключи, меток проверок нет;
   * каждый известный ключ — не отказ (на стенде прогон может упасть, но не справкой);
   * без ключа и с «--только x» — проверки идут (стенд живой: без этого случая молчание
-    подставной обёртки сошло бы за отказ ворот).
+    подставной обёртки сошло бы за отказ ворот);
+  * «--кроме» (исключение живых проверок из снимка, «выпуск без новых красных»
+    фаза 1, Task 4): без значения — код 2 и справка, меток нет; со значением — до и
+    после «--только» — не отказ; справка незнакомого ключа называет «--кроме»;
+  * подставная обёртка знает КАЖДУЮ функцию gates_check.sh, которую зовёт gates.sh вне
+    самотеста (разбором обоих файлов): новая функция итога выборки («выбрано, не прогнано»,
+    спека «выпуск без новых красных» §0.1) без заглушки дала бы на стенде «command not
+    found», и случаи кода выше судили бы падение стенда, а не ворота.
 
 Дверь для мутаций: GATES_SH — путь ворот (мутировать КОПИЮ).
 Код возврата: 0 — зелёная, 1 — красная.
@@ -36,6 +43,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GATES = Path(os.environ.get("GATES_SH") or HERE / "gates.sh")
 UNKNOWN = (("--help",), ("-h",), ("--vse",), ("всё",), ("--только", "x", "--help"))
+# Ключи со значением: известный ключ зовётся со значением «x», голый — отказ.
+VALUED = ("--только", "--кроме")
 REFUSAL = "неизвестный ключ"
 RUN_LIMIT_SEC = 300
 
@@ -49,6 +58,9 @@ gates_recheck_reds() { :; }
 gates_save_reds() { :; }
 gates_flakes_tail() { :; }
 gates_dev_skipped_line() { :; }
+gates_except_skipped_line() { :; }
+gates_unrun_report() { GATES_UNRUN_N=0; }
+gates_skip_by_key() { :; }
 """
 
 checked = failed = 0
@@ -66,6 +78,18 @@ def check(name: str, expected, actual) -> None:
 
 def known_flags(text: str) -> list[str]:
     return sorted(set(re.findall(r'"\$\{1:-\}" = "(-[^"]+)"', text)))
+
+
+FUNC_DEF = re.compile(r"^(\w+)\(\)\s*\{", re.M)
+SELFTEST_SECTION = re.compile(r'^if \[ "\$\{1:-\}" = "--selftest" \]; then\n.*?^fi\n', re.S | re.M)
+
+
+def called_check_functions(gates_text: str, check_lib_text: str) -> list[str]:
+    """Функции настоящего gates_check.sh, которые gates.sh зовёт вне раздела --selftest."""
+    body = SELFTEST_SECTION.sub("", gates_text)
+    body = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+    return [name for name in FUNC_DEF.findall(check_lib_text)
+            if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", body)]
 
 
 class Stand:
@@ -101,17 +125,40 @@ def main() -> int:
     known = known_flags(GATES.read_text(encoding="utf-8"))
     print(f"известные ключи разбором gates.sh: {' '.join(known) or 'НЕТ'}")
     check("разбор нашёл ключи и среди них --только", True, "--только" in known)
+    # Обёртка — рядом с судимыми воротами (копия дерева), иначе — своя: дверь GATES_SH
+    # бывает одиноким файлом.
+    check_lib = GATES.parent / "lib" / "gates_check.sh"
+    check_lib = check_lib if check_lib.is_file() else HERE / "lib" / "gates_check.sh"
+    called = called_check_functions(GATES.read_text(encoding="utf-8"),
+                                    check_lib.read_text(encoding="utf-8"))
+    check("разбор: gates.sh зовёт функции gates_check.sh (не пусто, есть «проверка»)",
+          True, "проверка" in called)
+    check("заглушка стенда знает каждую функцию обёртки, которую зовёт gates.sh",
+          [], [name for name in called if name not in FUNC_DEF.findall(CHECK_STUB)])
     with tempfile.TemporaryDirectory(prefix="proba-gates-flag-") as raw:
         stand = Stand(Path(raw))
         code, _, marks = stand.run()
         check("без ключа: проверки идут (стенд живой)", True, bool(marks))
-        code, _, marks = stand.run("--только", "x")
+        code, out, marks = stand.run("--только", "x")
         check("--только x: не отказ и проверки идут", (True, True), (code != 2, bool(marks)))
+        check("--только x: на стенде нет «command not found»", [],
+              [line for line in out.splitlines() if "command not found" in line][:3])
         # Известный ключ не отказ: на стенде прогон может упасть по-своему, но не справкой.
         for flag in known:
-            code, out, _ = stand.run(*((flag, "x") if flag == "--только" else (flag,)))
+            code, out, _ = stand.run(*((flag, "x") if flag in VALUED else (flag,)))
             check(f"{flag}: известный ключ — не отказ", (False, True),
                   (REFUSAL in out, code != 2))
+        check("разбор: --кроме — известный ключ ворот", True, "--кроме" in known)
+        code, out, marks = stand.run("--help")
+        check("справка незнакомого ключа называет --кроме", True,
+              "--кроме" in out.split(REFUSAL, 1)[-1])
+        code, out, marks = stand.run("--кроме")
+        check("--кроме без значения: код 2, ни одной проверки, справка называет --только",
+              (2, [], True), (code, marks[:3], "--только" in out))
+        for args in (("--кроме", "x", "--всё"), ("--только", "x", "--кроме", "y", "--всё")):
+            code, out, marks = stand.run(*args)
+            check(f"{' '.join(args)}: не отказ и проверки идут", (False, True),
+                  (REFUSAL in out or code == 2, bool(marks)))
         for args in UNKNOWN:
             name = " ".join(args)
             check(f"{name}: ключ не из известных", False, args[-1] in known)

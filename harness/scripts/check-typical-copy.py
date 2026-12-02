@@ -31,7 +31,7 @@
 откат. Обновлятор копии старше договора перезапуска (нескольких копий сети на 38c4ff1) передать не
 умеет и сам откатывает на любой новой красной: такой копии агент харнеса шлёт команду
 перехода, и стенд ставит ею (КОМАНДА_ПЕРЕХОДА нового выпуска), назвав это строкой. Наружу стенд не ходит: `sudo` стенда — заглушка с записью (перезапуск служб
-update.py звал бы НАШИ службы), канал владельца выключен (HARNESS_TG_SEND пуст).
+update.py звал бы НАШИ службы), канал владельца не отправляет: зов tg_send.sh стенда только пишет время и начало текста.
 
 Данные проекта — как у живой копии (копии сети 15.11.2026 откатила 0.13.0 на «секретах» и
 «указаниях», которых чистый стенд не видел): свой код продукта с паролем в адресе базы,
@@ -69,6 +69,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -86,19 +87,48 @@ SELF_CHECK_TIMEOUT = 5400
 UPDATE_TIMEOUT = 2 * SELF_CHECK_TIMEOUT + 4 * STEP_TIMEOUT
 UPDATE_LINE = "[обновление]"
 RELAYED_LINES = 30
+SENT_TEXT = "Харнес обновлён"  # начало сообщения update.py об успешной постановке
+WALL_LIMIT = 900  # цель обновления: стена постановки не дольше 15 минут
 VERSION_FIELD = "версия_харнеса"
 RELEASE_NUMBER = re.compile(r"\b(\d+\.\d+\.\d+)\b")
 HEX = re.compile(r"\b([0-9a-f]{7,40})\b")
 FOREIGN_TEXT_CAP = 120  # текст страницы копии — чужой: в вывод замка не длиннее строки
-# bash стенда: одиночный зов gates.sh (так зовёт update.py) идёт выборкой стенда, ход каждого
-# прогона — в ворота-N.log. Прочие зовы bash — как есть.
+# bash стенда. Зов gates.sh без доводов (так зовёт update.py полную проверку) идёт выборкой стенда:
+# полный набор харнеса на стенде шёл бы часами. Зов с доводами (`--только S`) — как есть: стенд
+# мерит обновлятор, а не подменяет его выбор. Каждый зов — в ворота-N.log и строкой в зовы.tsv
+# (номер, фаза, начало, конец, доводы). Фаза — «до», пока раскладки пакета не было, и «после».
+# Первая раскладка постановки (ровно один довод — путь; зов с --откат и раскладки самотестов
+# из чужих пакетов не в счёт) сперва зовёт крюк «между-воротами», затем идёт как есть.
+# Сообщение владельцу update.py шлёт зовом `bash <проект>/scripts/tg_send.sh <текст>`: стенд его не
+# отправляет, а записывает время и начало текста в сообщения.tsv (код 1: «не отправлено», как раньше
+# при пустом HARNESS_TG_SEND). Момент «Харнес обновлён» — граница «до сообщения» меры времени.
+# Зов gates.sh изнутри ворот — не зов постановки: gates.sh входит в пул тяжёлых прогонов,
+# зовя себя заново через `bash` из PATH, и сам гоняет `gates.sh --selftest`; без метки
+# TYPICAL_GATES_CALL у потомков каждый прогон считался бы дважды (замер 30.11: 6 зовов вместо 2).
+# Маска — только tg_send.sh самой копии: стенды проб (test_tg_send_door_codes.sh и др.) зовут
+# tg_send.sh СВОЕГО стенда, и под широкую маску `*scripts/tg_send.sh` они получали бы код 1.
 GATES_SHIM = """#!/bin/bash
-if [ "$#" = 1 ] && [[ "$1" == *scripts/gates.sh ]]; then
+if [ "$1" = "@PROJECT@/scripts/tg_send.sh" ]; then
+    printf '%s\\t%s\\n' "$(date +%s.%N)" "${2:0:80}" >> "@BASE@/сообщения.tsv"
+    exit 1
+fi
+if [[ "$1" == *scripts/gates.sh ]] && [ -z "${TYPICAL_GATES_CALL:-}" ]; then
+    export TYPICAL_GATES_CALL=1
     n=$(( $(ls "@BASE@"/ворота-*.log 2>/dev/null | wc -l) + 1 ))
-    /bin/bash "$1" --только "$(cat "@BASE@/выборка")" 2>&1 | tee "@BASE@/ворота-$n.log"
+    phase=до; [ -e "@BASE@/раскладка-была" ] && phase=после
+    started=$(date +%s.%N)
+    if [ "$#" = 1 ]; then
+        /bin/bash "$1" --только "$(cat "@BASE@/выборка")" 2>&1 | tee "@BASE@/ворота-$n.log"
+    else
+        /bin/bash "$@" 2>&1 | tee "@BASE@/ворота-$n.log"
+    fi
     rc=${PIPESTATUS[0]}
-    if [ "$n" = 1 ] && [ -x "@BASE@/между-воротами" ]; then "@BASE@/между-воротами"; fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$phase" "$started" "$(date +%s.%N)" "${*:2}" >> "@BASE@/зовы.tsv"
     exit "$rc"
+fi
+if [ "$#" = 1 ] && [ "$1" = "@PACKAGE@/harness/razlozhit-harnes.sh" ] && [ ! -e "@BASE@/раскладка-была" ]; then
+    [ -x "@BASE@/между-воротами" ] && "@BASE@/между-воротами"
+    touch "@BASE@/раскладка-была"
 fi
 exec /bin/bash "$@"
 """
@@ -157,6 +187,33 @@ def tool(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
+def promote_base(logs: Path) -> None:
+    """Строка итога режима «выборка» с id прогона → такая же ночная («всё»): основа update.py.
+    Нет такой строки — стенд не собрался (RuntimeError)."""
+    table = logs / "ворота-итог.jsonl"
+    rows = [json.loads(line) for line in table.read_text(encoding="utf-8").splitlines() if line.strip()] if table.is_file() else []
+    found = [row for row in rows if row.get("режим") == "выборка" and row.get("прогон")]
+    if not found:
+        raise RuntimeError("итог прогона основы не прочитан: нет строки режима «выборка» с прогоном")
+    # Журнал стенда, не боевой: переписывается целиком, а не дописывается в чужой поток событий.
+    table.write_text(table.read_text(encoding="utf-8")
+                     + json.dumps({**found[-1], "режим": "всё"}, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def timing_lines(wall: float, calls: list, base_mode: str, total: float | None = None) -> list:
+    """Итог меры времени: зовы gates.sh с секундами и стена до сообщения против цели «≤15 мин и без полных
+    зовов». `total` — стена всего, с хвостом после сообщения; нет сообщения — wall и есть вся стена."""
+    seconds = lambda value: int(value + 0.5)
+    lines = [f"типовая копия: зов gates.sh {call['n']} ({'хвост после сообщения' if call.get('хвост') else call['фаза'] + ' раскладки'}): "
+             f"{call['доводы'] or 'без доводов — полный'} — {seconds(call['сек'])} с" for call in calls]
+    full = sum(1 for call in calls if call["полный"])
+    met = seconds(wall) <= WALL_LIMIT and full == 0
+    span = f"стена {seconds(wall)} с" if total is None else f"стена до сообщения {seconds(wall)} с, всего {seconds(total)} с"
+    lines.append(f"типовая копия: мера (основа {base_mode}): {span}, зовов gates.sh {len(calls)}, "
+                 f"полных {full} — ≤15 мин и 0 полных зовов: {'да' if met else 'нет'}")
+    return lines
+
+
 class Stand:
     def __init__(self, base: Path, sample_conf: Path, name: str = "типовая-копия"):
         self.base, self.package, self.project = base, base / "пакет", base / "копия"
@@ -165,9 +222,10 @@ class Stand:
                        base / "корень"):
             folder.mkdir(parents=True)
         self.crontab.write_text("", encoding="utf-8")
+        self.wall, self.started, self.base_reds, self.own_after = None, None, None, None
         tool(base / "bin" / "crontab", '#!/bin/sh\n[ "$1" = -l ] && exec cat "$FAKE_CRON"\n'
                                        '[ "$1" = - ] && exec cat > "$FAKE_CRON"\nexit 1\n')
-        tool(base / "bin" / "bash", GATES_SHIM.replace("@BASE@", str(base)))
+        tool(base / "bin" / "bash", GATES_SHIM.replace("@BASE@", str(base)).replace("@PROJECT@", str(self.project)).replace("@PACKAGE@", str(self.package)))
         tool(base / "bin" / "sudo", SUDO_SHIM.replace("@BASE@", str(base)))
         (base / "install.conf").write_text(
             f'PROJECT_DIR="{self.project}"\nPROJECT_NAME="{name}"\nAGENT_USER="kopiya"\n'
@@ -182,7 +240,7 @@ class Stand:
                     "HARNESS_CONF": f"{base}/harness.conf", "HARNESS_DOOR_STAND_HOME": str(base),
                     "HARNESS_STARTER": str(self.package),
                     "HARNESS_PROCESS_LIBRARY_LOCAL": f"{base}/слой-процессов.json",
-                    "FAKE_CRON": str(self.crontab), "HARNESS_TG_SEND": ""}
+                    "FAKE_CRON": str(self.crontab), "HARNESS_TG_SEND": "стенд"}
         git(self.public, "init", "-q", "-b", "master")
         git(self.package, "init", "-q", "-b", "master")
         git(self.package, "remote", "add", "origin", str(self.public))
@@ -247,18 +305,85 @@ class Stand:
         """Умеет ли обновлятор копии передать постановку обновлятору нового выпуска."""
         return RELAUNCH_MARK in (self.project / "scripts" / "update.py").read_text(encoding="utf-8")
 
+    def start_watch(self) -> None:
+        """Постановка начинается: раскладка прежнего выпуска не в счёт, фаза зовов ворот — «до»."""
+        (self.base / "раскладка-была").unlink(missing_ok=True)
+
     def update(self, checks: list, bridge: str | None) -> subprocess.CompletedProcess:
         """Постановка, как у копии: update.py её установки из проекта, ворота — выборкой стенда.
-        Обновлятор копии без перезапуска — команда перехода нового выпуска (`bridge`)."""
+        Обновлятор копии без перезапуска — команда перехода нового выпуска (`bridge`).
+        Стена — секунды самой постановки (self.wall)."""
         (self.base / "выборка").write_text("|".join(checks), encoding="utf-8")
         command = ([sys.executable, str(self.project / "scripts" / "update.py"), "--поставить"]
                    if bridge is None else ["bash", "-c", bridge.format(проект=shlex.quote(str(self.project)))])
-        return run(command, self.env, cwd=self.project, timeout=UPDATE_TIMEOUT)
+        self.start_watch()
+        started, self.started = time.monotonic(), time.time()
+        try:
+            return run(command, self.env, cwd=self.project, timeout=UPDATE_TIMEOUT)
+        finally:
+            self.wall = time.monotonic() - started
 
-    def gate_runs(self) -> list:
-        """Выводы ворот постановки по порядку: до, после."""
+    def gate_calls(self) -> list:
+        """Зовы gates.sh постановки по порядку: номер, фаза, доводы, полный ли, секунды."""
+        table = self.base / "зовы.tsv"
+        rows = [line.split("\t", 4) for line in table.read_text(encoding="utf-8").splitlines()] if table.is_file() else []
+        sent = self.message_time()
+        return [{"n": int(row[0]), "фаза": row[1], "доводы": row[4] if len(row) > 4 else "",
+                 "полный": len(row) <= 4 or not row[4], "сек": float(row[3]) - float(row[2]),
+                 "хвост": sent is not None and float(row[2]) > sent}
+                for row in sorted((row for row in rows if len(row) >= 4), key=lambda row: int(row[0]))]
+
+    def message_time(self) -> float | None:
+        """Момент сообщения «Харнес обновлён» (эпоха, с): стенд записал зов tg_send.sh. None — сообщения не было."""
+        table = self.base / "сообщения.tsv"
+        rows = [line.split("\t", 1) for line in table.read_text(encoding="utf-8").splitlines()] if table.is_file() else []
+        sent = [float(row[0]) for row in rows if len(row) == 2 and row[1].startswith(SENT_TEXT)]
+        return sent[0] if sent else None
+
+    def wall_to_message(self) -> float | None:
+        """Секунды от старта постановки до сообщения «Харнес обновлён»: хвост Ф4 идёт после него."""
+        sent = self.message_time()
+        return None if sent is None or self.started is None else sent - self.started
+
+    def gate_runs(self) -> tuple:
+        """Выводы ворот постановки по порядку, разделённые фазой: (до раскладки, после)."""
+        phases = {call["n"]: call["фаза"] for call in self.gate_calls()}
         runs = sorted(self.base.glob("ворота-*.log"), key=lambda path: int(path.stem.split("-")[1]))
-        return [path.read_text(encoding="utf-8", errors="replace") for path in runs]
+        texts = [(phases.get(int(path.stem.split("-")[1])), path.read_text(encoding="utf-8", errors="replace"))
+                 for path in runs]
+        return [text for phase, text in texts if phase == "до"], [text for phase, text in texts if phase == "после"]
+
+    def before_after(self, parse) -> tuple:
+        """(красные до, красные после): до — последний прогон «до», нет его — основа; после — прогон
+        самого стенда (выборка с карантином хозяина, вне стены), иначе последний прогон «после»."""
+        before_runs, after_runs = self.gate_runs()
+        before = parse(before_runs[-1]) if before_runs else self.base_reds
+        after_text = self.own_after if self.own_after is not None else (after_runs[-1] if after_runs else None)
+        return before, parse(after_text) if after_text is not None else None
+
+    def run_selection(self, checks: list) -> str:
+        """Выборка стенда на проекте копии мимо подмены: это не зов постановки, и его
+        повторный вход в ворота через bash стенда — тоже (метка TYPICAL_GATES_CALL)."""
+        done = run(["/bin/bash", str(self.project / "scripts" / "gates.sh"), "--только", "|".join(checks)],
+                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, timeout=SELF_CHECK_TIMEOUT)
+        return done.stdout + done.stderr
+
+    def settle_orders(self) -> None:
+        """Гейт «указания» при первом же прогоне переносит маркеры из ORDERS.md в спутник и правит файлы
+        проекта: итог прогона «чисто: false», основа не годится, update.py гонит набор S поверх. У живой
+        копии перенос давно сделан ночными воротами, поэтому стенд делает его до основы и коммитит."""
+        run([sys.executable, str(self.project / "scripts" / "orders.py")], self.env, cwd=self.project)
+        if git(self.project, "status", "--porcelain"):
+            git(self.project, "add", "-A")
+            git(self.project, "commit", "-q", "--no-verify", "-m", "маркеры указаний перенесены в спутник")
+
+    def make_base(self, checks: list) -> str:
+        """Основа того же sha (состояние 1): прогон выборки пишет свой итог, стенд дописывает его
+        ночной копией. Вывод прогона — красные основы."""
+        self.settle_orders()
+        said = self.run_selection(checks)
+        promote_base(self.base / "журналы")
+        return said
 
     def own_code_gaps(self) -> list:
         """Что из своего кода копии пропало: коммит проекта, строка crontab, свои файлы."""
@@ -484,13 +609,15 @@ def main() -> int:
     ap.add_argument("--старое", required=True, type=Path)
     ap.add_argument("--новое", required=True, type=Path)
     ap.add_argument("--карантин", type=Path, default=default_quarantine())
+    ap.add_argument("--основа", choices=("есть", "нет"), default="нет",
+                    help="есть — перед постановкой подложить ночную основу того же sha; нет — журналы без итога полного режима")
     ap.add_argument("--копии", type=Path, default=None,
                     help="каталог страниц серверы/<копия>.md; умолчание — EVOLUTION_DIR/серверы")
     args = ap.parse_args()
     base = Path(tempfile.mkdtemp(prefix="proba-typical-copy-"))
     try:
         return judge(args.старое.resolve(), args.новое.resolve(), args.карантин,
-                     args.копии if args.копии is not None else default_servers(), base)
+                     args.копии if args.копии is not None else default_servers(), base, args.основа)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
@@ -505,7 +632,8 @@ def update_verdict(done: subprocess.CompletedProcess) -> tuple:
     return installed, reason, lines[-RELAYED_LINES:]
 
 
-def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path) -> int:
+def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
+          base_mode: str = "нет") -> int:
     try:
         checks, data_checks = checks_of(new, quarantine)
         print(f"типовая копия: проверок {len(checks)}: {' | '.join(checks)}")
@@ -513,27 +641,33 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         if stand is None:
             print("типовая копия: стенд не собрался — ни один старый выпуск не ставится")
             return 2
+        updater = new_updater(new)
         stand.own_process()
+        if base_mode == "есть":
+            stand.base_reds = updater.красные_из_вывода(stand.make_base(checks))
         stand.owner_says_during_update(*OWNER_LATE)
         stand.publish(new, "новый выпуск")
-        updater = new_updater(new)
         bridge = None if stand.relaunches() else getattr(updater, "КОМАНДА_ПЕРЕХОДА", None)
         if bridge is not None:
             print(BRIDGE_LINE)
         done = stand.update(checks, bridge)
-        runs, gaps = stand.gate_runs(), stand.own_code_gaps()
-        parse = updater.красные_из_вывода
+        installed, reason, update_lines = update_verdict(done)
+        if installed:  # выборка с карантином хозяина — вне стены: замок судит карантин, а не набор S обновлятора
+            stand.own_after = stand.run_selection(checks)
+        before, after = stand.before_after(updater.красные_из_вывода)
+        gaps = stand.own_code_gaps()
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as trouble:
         print(f"типовая копия: стенд не собрался — {trouble}")
         return 2
-    installed, reason, update_lines = update_verdict(done)
     print("\n".join(update_lines))
+    to_message = stand.wall_to_message()
+    print("\n".join(timing_lines(stand.wall if to_message is None else to_message, stand.gate_calls(), base_mode,
+                                 None if to_message is None else stand.wall)))
     if not installed and reason == "нового нет":
         print("типовая копия: стенд не собрался — update.py не увидел нового выпуска")
         return 2
-    before, after = (parse(runs[0]), parse(runs[-1])) if len(runs) >= 2 else (None, None)
     if installed and (before is None or after is None):
-        print("типовая копия: итог самопроверки не прочитан — " + (runs[-1] if runs else "ворот не было").strip()[-300:])
+        print("типовая копия: итог самопроверки не прочитан — " + (stand.own_after or "ворот не было").strip()[-300:])
         return 2
     if not installed:
         print(f"типовая копия: update.py --поставить не поставил: {reason}")

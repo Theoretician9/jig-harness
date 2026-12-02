@@ -24,7 +24,7 @@ import os
 import re
 import shlex
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -38,12 +38,26 @@ EVENT = "role.decision"
 FILE_TOOLS = ("Edit", "Write", "NotebookEdit")
 AGENT_TOOLS = ("Agent", "Task")
 HINT = "Запиши это через исполнителя: Agent с subagent_type harness-worker и явной model."
-# Обёртки фонового запуска и безвредные перенаправления: сами ничего не пишут.
-WRAPPERS = ("setsid", "nohup")
+# Обёртки и ключевые слова циклов: сами ничего не пишут, судится команда после них.
+# Значение — сколько слов-доводов обёртка берёт после своих флагов (timeout: предел времени).
+PREFIXES = {"setsid": 0, "nohup": 0, "timeout": 1, "until": 0, "while": 0, "do": 0, "done": 0,
+            "if": 0, "then": 0, "else": 0, "elif": 0, "fi": 0, "!": 0, "{": 0, "}": 0}
+# Флаги обёртки со своим доводом: «-s KILL» — довод, а не предел времени.
+FLAGS_WITH_ARG = {"timeout": ("-s", "--signal", "-k", "--kill-after")}
 NULL_SINKS = ("/dev/null", "&1", "&2")
 LOG_DIR_PREFIX = config.log_dir().rstrip("/") + "/"
-# Цель перенаправления кончается на разделителе команд: «2>&1; date» пишет в &1, а не в «&1;».
-REDIRECT = r"\d*>>?\s*(&?[^\s;|&]+)"
+# Знаки операторов оболочки; shlex режет по ним слова, поэтому «;» и «|» в кавычках остаются данными.
+OPERATOR_CHARS = "();<>|&\n"
+OPERATOR_PIECES = re.compile(r"&&|\|\||;;|<<<|<<-?|>>|>&|&>|>\||[();<>|&\n]")
+SHELL_C_FLAGS = re.compile(r"^-[eluvx]*c[eluvx]*$")
+SUBSTITUTION = ("`", "$(")
+# Команды из списка чтения, которые пишут или запускают чужое своим доводом: довод под шаблон — отказ.
+# У git branch пишет и голое имя: оно создаёт ветку.
+WRITING_ARGS = {"find": r"^-(exec|ok|delete|fprint|fls)", "sort": r"^(-[^-]*o|--output)", "rg": r"^--pre",
+                "git": r"^--output", "git branch": r"^[^-]|^-[a-zA-Z]*[dDmMcCfu]|^--(delete|move|copy|force|"
+                                                   r"set-upstream|unset-upstream|edit-description|track|create-reflog)"}
+# Маркер heredoc в кавычках или с «\» — тело без подстановок; сами кавычки в маркер не входят.
+UNQUOTE = str.maketrans("", "", "\\'\"")
 
 
 def roles_path() -> Path:
@@ -54,30 +68,113 @@ def record(outcome: str, session: str, data: dict) -> None:
     events.emit(SRC, EVENT, outcome, journal="роли-помощников", session=session or None, data=data)
 
 
-def strip_heredocs(command: str) -> str:
-    """Тело heredoc — текст, а не команды; без этого запись в журнал не проходит."""
-    out, end = [], None
+def scan_text(command: str) -> tuple:
+    """(текст без тел heredoc, причина отказа или пусто).
+
+    Подстановка команд ищется вне одинарных кавычек (`<(` и `>(` — вне любых); тело heredoc
+    с маркером без кавычек тоже подставляет, с кавычками — текст, и из команды выкидывается.
+    Кавычки считаются по строкам, но тело heredoc их не продолжает: апостроф в тексте решения
+    не должен открывать кавычку.
+    """
+    out, pending, state = [], [], None
     for line in command.split("\n"):
-        if end is not None:
-            if line.strip() == end:
-                end = None
+        if pending:
+            marker, quoted = pending[0]
+            if line.strip() == marker:
+                pending.pop(0)
+            elif not quoted and any(mark in line for mark in SUBSTITUTION):
+                return "", "подстановка команд скрывает запись"
             continue
         out.append(line)
-        m = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
-        if m:
-            end = m.group(1)
-    return "\n".join(out)
+        state, reason, found = scan_line(line, state)
+        if reason:
+            return "", reason
+        pending.extend(found)
+    return "\n".join(out), ""
 
 
-def redirect_targets(command: str) -> list:
-    targets = re.findall(REDIRECT, command)
-    return [t.strip("'\"") for t in targets]
+def scan_line(line: str, state) -> tuple:
+    """(кавычка на конце строки, причина отказа, [(маркер heredoc, в кавычках)])."""
+    found, i = [], 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and state != "'":
+            i += 2
+            continue
+        if state is None and c in "'\"":
+            state = c
+        elif c == state:
+            state = None
+        elif state != "'" and any(line.startswith(mark, i) for mark in SUBSTITUTION):
+            return state, "подстановка команд скрывает запись", found
+        elif state is None and line[i:i + 2] in ("<(", ">("):
+            return state, "подстановка процесса скрывает запись", found
+        elif state is None and c == "#" and line[i - 1:i] in ("", " ", "\t", ";", "|", "&", "(", ")"):
+            break
+        elif state is None and line.startswith("<<", i) and line[i + 2:i + 3] != "<" and line[i - 1:i] != "<":
+            m = re.match(r"<<-?\s*([^\s<>;|&()]+)", line[i:])
+            if m:
+                marker = m.group(1).translate(UNQUOTE)
+                found.append((marker, marker != m.group(1)))
+            i += 1
+        i += 1
+    return state, "", found
+
+
+def tokenize(text: str) -> list:
+    """Слова и операторы оболочки: слово из знаков оператора режет команды, остальное — слова."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATOR_CHARS)
+    lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+    return list(lex)
+
+
+def split_commands(text: str, role: dict) -> list:
+    """Простые команды (списки слов); перенаправления проверены по цели и из команд убраны.
+
+    Raises ValueError: не разбирается, или цель перенаправления — не слово.
+    Raises PermissionError: перенаправление пишет вне журнала решений.
+    """
+    commands, words, tokens = [], [], tokenize(text)
+    i = 0
+    while i < len(tokens):
+        tok, i = tokens[i], i + 1
+        if not tok or not set(tok) <= set(OPERATOR_CHARS):
+            words.append(tok)
+            continue
+        for piece in OPERATOR_PIECES.findall(tok):
+            if ">" in piece:
+                target = tokens[i] if i < len(tokens) else ""
+                if not target:
+                    raise ValueError("цель перенаправления")
+                i += 1
+                if not target_ok(("&" if piece.endswith("&") else "") + target, role):
+                    raise PermissionError(f"перенаправление в {target} — запись вне журнала решений")
+            elif "<" in piece:
+                if i < len(tokens) and not set(tokens[i]) <= set(OPERATOR_CHARS):
+                    i += 1
+            else:
+                commands.append(words)
+                words = []
+    return commands + [words]
 
 
 def target_ok(target: str, role: dict) -> bool:
+    """Сток, каталог журналов или журнал решений задачи .tasks/<id>/<имя>; «..» уводит из них."""
+    if ".." in target.split("/"):
+        return False
     if target in NULL_SINKS or target.startswith(LOG_DIR_PREFIX):
         return True
-    return any(target.endswith("/" + name) or target == name for name in role.get("пишет_только", []))
+    return any(PurePosixPath(target).match(f".tasks/*/{name}") for name in role.get("пишет_только", []))
+
+
+def writing_arg(words: list) -> str:
+    """Довод, которым команда из списка чтения пишет сама, или пусто."""
+    name, args = os.path.basename(words[0]), words[1:]
+    keys = [name]
+    if name == "git":
+        sub = git_subcommand(args)
+        keys, args = ["git", f"git {sub}"], args[args.index(sub) + 1:] if sub else []
+    return next((w for k in keys if k in WRITING_ARGS for w in args if re.match(WRITING_ARGS[k], w)), "")
 
 
 def git_subcommand(args: list) -> str:
@@ -127,16 +224,30 @@ def script_allowed(call: list, role: dict) -> bool:
     return False
 
 
+def strip_prefixes(words: list) -> list:
+    """Команда без обёрток: «timeout -s KILL 5 tail …» → «tail …», «do sleep 1» → «sleep 1»."""
+    while words and words[0] in PREFIXES:
+        name, rest = words[0], words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in FLAGS_WITH_ARG.get(name, ()) else rest[1:]
+        words = rest[PREFIXES[name]:]
+    return words
+
+
 def segment_verdict(words: list, role: dict) -> str:
     """Причина отказа для одной простой команды или пусто."""
-    while words and words[0] in WRAPPERS:
-        words = words[1:]
+    words = strip_prefixes(words)
     if not words:
         return ""
     name = os.path.basename(words[0])
+    bad = writing_arg(words)
+    if bad:
+        return f"{name} {bad[:40]}: довод пишет"
     if name == "git":
         sub = git_subcommand(words[1:])
         return "" if sub in role.get("git", []) else f"git {sub or '?'} пишет в дерево"
+    if name in ("bash", "sh") and len(words) > 1 and SHELL_C_FLAGS.match(words[1]):
+        return bash_verdict(words[2], role) if len(words) > 2 else f"{name} -c без команды"
     if name in ("python3", "bash", "sh"):
         script_at = next((i for i, w in enumerate(words) if i and not w.startswith("-")), 0)
         call = words[script_at:]
@@ -148,19 +259,16 @@ def segment_verdict(words: list, role: dict) -> str:
 
 
 def bash_verdict(command: str, role: dict) -> str:
-    if "`" in command or "$(" in command:
-        return "подстановка команд скрывает запись"
-    text = strip_heredocs(command)
-    for target in redirect_targets(text):
-        if not target_ok(target, role):
-            return f"перенаправление в {target} — запись вне журнала решений"
-    text = re.sub(REDIRECT, " ", text)
-    text = re.sub(r"<\s*\S+", " ", text)
-    for part in re.split(r"\|\||&&|[;|&\n]", text):
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            return "команда не разбирается"
+    text, reason = scan_text(command)
+    if reason:
+        return reason
+    try:
+        commands = split_commands(text, role)
+    except PermissionError as exc:
+        return str(exc)
+    except ValueError:
+        return "команда не разбирается"
+    for words in commands:
         reason = segment_verdict(words, role)
         if reason:
             return reason

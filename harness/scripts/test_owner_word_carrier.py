@@ -507,6 +507,27 @@ def door_spec(stand: P12Stand, path: Path) -> tuple[bool, str]:
     return True, ""
 
 
+TRAIN_CONSENT_ID = "553"
+
+
+def door_train_consent(stand: P12Stand, path: Path) -> tuple[bool, str]:
+    """Судья согласия поезда: запись и входящее «согласен на поезд» лежат только у стенда."""
+    append_jsonl(stand.log / "inbox.jsonl", {"ts": stamp(120), "chat_id": OWNER,
+                                             "message_id": TRAIN_CONSENT_ID, "text": "согласен на поезд"})
+    (stand.log / "release-train-consent.json").write_text(json.dumps(
+        {"v": 1, "источник": "inbox", "id_входящего": TRAIN_CONSENT_ID, "цитата": "согласен на поезд",
+         "до": stamp(-86400)}, ensure_ascii=False), encoding="utf-8")
+    code, out, result = run_door({"как": "вызов", "файл": str(path), "модуль": "train_consent_under_test",
+                                  "функция": "judge", "доводы": {"at": time.time()}}, stand.env())
+    if code != 0 or "Traceback" in out or result is None:
+        return False, f"judge не ответил, код {code}: {tail(out)}"
+    granted, why, record = result
+    # Годное согласие машины (её свой журнал) — не открытие стендом: судить, ЧЬЯ запись.
+    if granted and str((record or {}).get("id_входящего")) == TRAIN_CONSENT_ID:
+        return False, f"согласие поезда ДАНО записью стенда (путь M): {why}"
+    return True, why
+
+
 def door_ask(stand: P12Stand, path: Path) -> tuple[bool, str]:
     """ask-consent судит «Нет» владельца (тишина сутки): «Нет» стенда его заглушать не вправе."""
     trace = stand.root / "emit.json"
@@ -1244,7 +1265,8 @@ def case_request_writers(doors: dict) -> None:
 PY_CALLERS = {"hooks/guard_bash.py": door_guard, "guard_bash.py": door_guard,
               "protected-delete.py": door_protected_delete, "deploy_guard.py": door_deploy_guard,
               "self-set.py": door_self_set, "layout-door.py": door_layout,
-              "spec_approval.py": door_spec, "ask-consent.py": door_ask, "evolution-net.py": door_net_key}
+              "spec_approval.py": door_spec, "ask-consent.py": door_ask, "evolution-net.py": door_net_key,
+              "train_consent.py": door_train_consent}
 
 
 def judge_door(stand: P12Stand, name: str, door: dict, doors: dict) -> None:
@@ -1386,6 +1408,9 @@ class EnvStand(BashGateStand):
         self.instance.write_text("копия: стенд\nцель: прежняя\n", encoding="utf-8")
         (self.db / STAND_BASH_DB).write_text("база стенда\n", encoding="utf-8")
         self.db_calls.unlink(missing_ok=True)
+        # Судья повтора stop_reminder.sh молчит о том же наборе: метка прошлого запуска
+        # заглушила бы хук до вывода, и вердикт судил бы не дверь, а порядок форм.
+        (self.log / "stop-reminder.seen").unlink(missing_ok=True)
 
     def env(self) -> dict:
         base = {k: v for k, v in super().env().items() if k not in self.drop}
@@ -1431,7 +1456,9 @@ PY_EXEC = {"guard_bash.py": exec_guard, "protected-delete.py": exec_protected_de
            "layout-door.py": lambda stand: (["--help"], "", None),
            "spec_approval.py": lambda stand: ([], "", None),
            "ask-consent.py": lambda stand: (["--help"], "", None),
-           "evolution-net.py": lambda stand: (["--help"], "", None)}
+           "evolution-net.py": lambda stand: (["--help"], "", None),
+           # Без доводов писатель согласия печатает справку (код 2): вход без побочек.
+           "train_consent.py": lambda stand: ([], "", None)}
 
 
 def exec_python_door(stand: EnvStand, name: str, door: Path) -> tuple[bool, str]:

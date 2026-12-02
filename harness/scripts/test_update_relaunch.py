@@ -176,6 +176,10 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
         (конф_проекта / "mechanisms.yaml").write_text("механизмы: []\n", encoding="utf-8")
         for имя in CONFIG_FILES:
             shutil.copy2(CONFIG / имя, конф_проекта / имя)
+        # Набор S ворот до раскладки: одна проверка, которая на стенде не краснеет.
+        (конф_проекта / "copy-subject-checks.yaml").write_text(
+            "проверки:\n  - {имя: гигиена, предмет: данные, почему: стенд}\n", encoding="utf-8")
+        shutil.copy2(HERE / "service-only-diff.py", скрипты / "service-only-diff.py")
 
         дом = к / "home"
         установка = дом / ".harness"
@@ -187,7 +191,7 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
             f'LOG_DIR="{self.журналы}"\nSTATE_DIR="{к / "state"}"\n', encoding="utf-8")
         (установка / "harness.conf").write_text(
             f'STARTER_DIR="{self.пакет}"\nBACKUP_DIR="{к / "backups"}"\n'
-            f'UPDATE_GATES_TIMEOUT_SEC="{предел}"\n', encoding="utf-8")
+            f'UPDATE_GATES_TIMEOUT_SEC="{предел}"\nDAEMON_OWNED_PATHS="память/"\n', encoding="utf-8")
         заглушки = к / "bin"
         заглушки.mkdir()
         for имя in ("sudo", "systemctl"):
@@ -213,6 +217,13 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
 
     def записать_основу(self, красные=(), *, давность=timedelta(hours=3), режим="обычный") -> None:
         """Прошлый законченный полный прогон ворот установки: проверки и итог за ними."""
+        # Основа судится по sha итога и HEAD проекта: проект стенда — свой репозиторий с одним коммитом.
+        if not (self.проект / ".git").exists():
+            гит("init", "-q", "-b", "master", где=self.проект)
+            гит("-c", "user.email=p@h", "-c", "user.name=proba", "add", "-A", где=self.проект)
+            гит("-c", "user.email=p@h", "-c", "user.name=proba", "commit", "-q", "-m", "стенд",
+                где=self.проект)
+        sha = гит("rev-parse", "HEAD", где=self.проект)
         конец = datetime.now().astimezone() - давность
         прогон = f"{(конец - timedelta(minutes=30)).isoformat(timespec='seconds')} 4242"
         with open(self.журналы / "gates-timing.jsonl", "a", encoding="utf-8") as журнал:
@@ -224,7 +235,7 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
                     ensure_ascii=False) + "\n")
         with open(self.журналы / "ворота-итог.jsonl", "a", encoding="utf-8") as итог:
             итог.write(json.dumps({"ts": (конец + timedelta(seconds=3)).isoformat(timespec="seconds"),
-                                   "режим": режим, "зелёных": 2, "красных": len(красные)},
+                                   "режим": режим, "sha": sha, "зелёных": 2, "красных": len(красные)},
                                   ensure_ascii=False) + "\n")
 
     def ворота_дадут(self, *строки) -> None:
@@ -379,7 +390,7 @@ def случай_р4():
     """Предел из harness.conf, ход ворот виден, пока идут; по пределу убита вся группа."""
     стенд = Стенд(у_копии=новый_текст(), релиз_а=новый_текст(), релиз_б=версия_б(), предел=4)
     try:
-        журнал = стенд.журналы / "update-gates.log"
+        журнал = стенд.журналы / "update-gates-before.log"
         процесс = subprocess.Popen(
             [sys.executable, str(стенд.проект / "scripts" / "update.py"), "--поставить"],
             cwd=str(стенд.проект), env={**стенд.окружение, "STAND_GATES_SLEEP": "40"},
@@ -431,7 +442,7 @@ def случай_р5():
             беды.append(f"gates.sh звался {len(с_основой.ворота_звали())} раз, ждали один — после")
         if готово.returncode != 0 or с_основой.коммит_б not in с_основой.версия_записана():
             беды.append(f"релиз не встал на основе прошлого прогона: {хвост(готово)}")
-        if "основа — ворота" not in вывод(готово):
+        if "основа — ночные ворота" not in вывод(готово):
             беды.append("журнал постановки не называет основу")
         if len(без_основы.ворота_звали()) != 2:
             беды.append(f"без основы ворота до обновления не шли: {без_основы.ворота_звали()}")

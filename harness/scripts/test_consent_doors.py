@@ -307,8 +307,8 @@ class Stand:
             return []
         return [r.get("data") or {} for r in rows if r.get("src") != STAND_ASK]
 
-    def unsent(self, buttons: Path = BUTTONS) -> list[dict]:
-        rc, out = self.run(["python3", str(buttons), "unsent", str(self.log), str(self.secrets)])
+    def unsent(self, buttons: Path = BUTTONS, env: dict | None = None) -> list[dict]:
+        rc, out = self.run(["python3", str(buttons), "unsent", str(self.log), str(self.secrets)], env=env)
         rows = []
         for line in out.splitlines():
             try:
@@ -1138,6 +1138,144 @@ class SpecStand:
             return []
 
 
+class QueueSpecStand(SpecStand):
+    """Стенд 9а1: дерево — git-репо, в карте master карточки нет, спека — в ветках заявок очереди
+    слияния. Каталог очереди свой и лежит НЕ в LOG_DIR стенда: механизм обязан взять его из
+    HARNESS_MERGE_QUEUE_DIR, а не молча из LOG_DIR (и тем более не из боевой очереди)."""
+
+    def __init__(self, yard: Yard) -> None:
+        super().__init__(yard)
+        self.card_map = (self.tree / "dev-map.yaml").read_text(encoding="utf-8")
+        self.spec.unlink()
+        (self.tree / "dev-map.yaml").write_text(
+            "lines:\n- id: proba.other\n  title: Чужая задача\n  status: plan\n", encoding="utf-8")
+        self.queue = self.s.root / "merge-queue"
+        self.env["HARNESS_MERGE_QUEUE_DIR"] = str(self.queue)
+        git("init", "-q", "-b", "master", cwd=self.tree)
+        git("add", "dev-map.yaml", cwd=self.tree)
+        git("commit", "-q", "-m", "master без карточки", cwd=self.tree)
+
+    def branch(self, name: str, text: str | None) -> None:
+        """Коммит в ветку name (создаёт от master): карточка + спека с текстом text; None — пустой коммит."""
+        if name in git("branch", "--format=%(refname:short)", cwd=self.tree).split():
+            git("checkout", "-q", name, cwd=self.tree)
+        else:
+            git("checkout", "-q", "-b", name, "master", cwd=self.tree)
+        if text is None:
+            git("commit", "-q", "--allow-empty", "-m", "ветка без спеки", cwd=self.tree)
+        else:
+            (self.tree / "dev-map.yaml").write_text(self.card_map, encoding="utf-8")
+            # Уход на master снёс каталог спеки вместе с файлом: git пустых каталогов не держит.
+            self.spec.parent.mkdir(parents=True, exist_ok=True)
+            self.spec.write_text(text, encoding="utf-8")
+            git("add", "dev-map.yaml", str(self.spec.relative_to(self.tree)), cwd=self.tree)
+            git("commit", "-q", "-m", f"спека {name}", cwd=self.tree)
+        git("checkout", "-q", "master", cwd=self.tree)
+
+    def broken_map(self, name: str) -> None:
+        """Ветка, где dev-map.yaml обрезан посреди списка: чужой вход, который кнопка не контролирует."""
+        git("checkout", "-q", "-b", name, "master", cwd=self.tree)
+        (self.tree / "dev-map.yaml").write_text("a: [\n", encoding="utf-8")
+        git("commit", "-q", "-am", "битая карта", cwd=self.tree)
+        git("checkout", "-q", "master", cwd=self.tree)
+
+    def button_text(self, subject: str) -> str | None:
+        """Текст кнопки, которую unsent копии дерева отдал бы на отправку; None — не отдал."""
+        rows = self.s.unsent(self.tree / "scripts" / "lib" / BUTTONS.name, env=self.env)
+        return next((r.get("text") for r in rows if r.get("target") == f"спека:{subject}"), None)
+
+    def request(self, name: str, sub: str = "заявки") -> Path:
+        """Заявка в формате merge-queue.py; «дерево» — приманка с ДРУГИМ, незакоммиченным
+        текстом: очередь сливает ветку, а не рабочие файлы дерева."""
+        decoy = self.s.root / f"wt-{name}"
+        (decoy / ".tasks" / TASK).mkdir(parents=True, exist_ok=True)
+        (decoy / "dev-map.yaml").write_text(self.card_map, encoding="utf-8")
+        (decoy / ".tasks" / TASK / "spec.md").write_text("# Приманка дерева\n", encoding="utf-8")
+        path = self.queue / sub / f"{time.time_ns()}-{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"ветка": name, "дерево": str(decoy), "pid": 1, "подано": now_iso(),
+                                    "попыток": 0}, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def target(self) -> tuple[int | None, str | None, str]:
+        """rc ask-consent и цель НОВОГО запроса (None — запроса не легло). Журнал запросов
+        стенда пуст перед каждым спросом: открытый запрос на ту же цель дал бы повтор (код 3)
+        без новой строки, и равенство целей между шагами было бы не проверить."""
+        (self.s.log / "consent-requests.jsonl").write_text("", encoding="utf-8")
+        rc, out = self.ask("--вид", "спека", "--предмет", TASK, "--почему", "Проба спеки из очереди")
+        got = self.s.requests()
+        return rc, (got[-1].get("цель") if got else None), out
+
+
+def subject_of(text: str) -> str:
+    return f"{TASK} {hashlib.sha256(text.encode('utf-8')).hexdigest()}"
+
+
+def probe_spec_queue(yard: Yard) -> None:
+    """9а1: спека лежит только в ветке поданной заявки очереди слияния (владелец: «А куда
+    кнопки делись?»). Предмет — тот же «<id> <sha256>», что после слияния текста в master."""
+    text1, text2, text3 = ("# Спека из ветки\n\nРедакция 1.\n", "# Спека из ветки\n\nРедакция 2.\n",
+                           "# Спека другой заявки\n")
+    st = QueueSpecStand(yard)
+    st.branch("feat-empty", None)
+    st.request("feat-empty")
+    rc, got, out = st.target()
+    check(f"9а1д) ни в корне, ни в ветке заявки нет карточки → rc 2, запроса нет [{short(out)}]",
+          (2, None), (rc, got))
+    for path in st.queue.glob("*/*.json"):
+        path.unlink()
+
+    st.branch("feat-a", text1)
+    req = st.request("feat-a")
+    rc, got, out = st.target()
+    check(f"9а1а) спека только в ветке заявки → rc 0, цель «<id> <sha256 текста ветки>» [{short(out)}]",
+          (0, subject_of(text1)), (rc, got))
+    edited = dt.datetime.fromtimestamp(int(git("log", "-1", "--format=%ct", "feat-a", cwd=st.tree)))
+    text = st.button_text(subject_of(text1)) or ""
+    check(f"9а1а3) unsent отдаёт кнопку, «правлена» — время коммита ветки [{short(text)}]",
+          True, f"правлена {edited:%Y-%m-%d %H:%M}" in text)
+    st.broken_map("feat-bad")
+    bad = st.request("feat-bad")
+    rc, got, out = st.target()
+    check(f"9а1ж) рядом заявка с битым dev-map.yaml → rc 0, цель по годной [{short(out)}]",
+          (0, subject_of(text1)), (rc, got))
+    check("9а1ж) битая карта чужой заявки не роняет unsent", True, st.button_text(subject_of(text1)) is not None)
+    bad.unlink()
+    taken = st.queue / "взяты" / req.name
+    taken.parent.mkdir(parents=True, exist_ok=True)
+    req.rename(taken)
+    rc, got, out = st.target()
+    check(f"9а1а2) заявка во взяты/ → та же цель [{short(out)}]", (0, subject_of(text1)), (rc, got))
+
+    st.branch("feat-a", text2)
+    rc, got, out = st.target()
+    check(f"9а1в) правка текста в ветке → другая цель, sha нового текста [{short(out)}]",
+          (0, subject_of(text2), True), (rc, got, got != subject_of(text1)))
+
+    st.branch("feat-b", text2)
+    second = st.request("feat-b")
+    rc, got, out = st.target()
+    check(f"9а1г0) две заявки, текст одинаковый → rc 0, та же цель [{short(out)}]",
+          (0, subject_of(text2)), (rc, got))
+    second.unlink()
+    st.branch("feat-c", text3)
+    third = st.request("feat-c")
+    rc, got, out = st.target()
+    check(f"9а1г) две заявки, тексты разные → rc 2 (неоднозначно), запроса нет [{short(out)}]",
+          (2, None), (rc, got))
+    third.unlink()
+
+    taken.unlink()
+    git("merge", "-q", "--no-ff", "-m", "слияние feat-a", "feat-a", cwd=st.tree)
+    rc, got, out = st.target()
+    check(f"9а1б) тот же текст слит в master, очередь пуста → тот же предмет, что из ветки [{short(out)}]",
+          (0, subject_of(text2)), (rc, got))
+    st.request("feat-c")
+    rc, got, out = st.target()
+    check(f"9а1е) файл в корне master есть → очередь не смотрится, цель по корню [{short(out)}]",
+          (0, subject_of(text2)), (rc, got))
+
+
 def probe_spec(yard: Yard) -> None:
     print("— 9. одобрение спеки кнопкой (spec_approval)")
     st = SpecStand(yard)
@@ -1153,6 +1291,10 @@ def probe_spec(yard: Yard) -> None:
     st.spec.unlink()
     rc, out = st.ask("--вид", "спека", "--предмет", TASK, "--почему", "проба")
     check(f"9а0) нет файла спеки → rc 2 [{short(out)}]", 2, rc)
+    try:
+        probe_spec_queue(yard)
+    except Exception as err:          # стенд 9а1 упал — красная строка, а не срыв всех случаев 9
+        check("9а1) фикстура стенда очереди отработала", "без исключения", repr(err)[:300])
 
     st = SpecStand(yard)
     st.sent(ago_s=600)

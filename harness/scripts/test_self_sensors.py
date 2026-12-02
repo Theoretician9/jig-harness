@@ -643,10 +643,33 @@ def case_accepted_not_dated(tmp: Path) -> None:
           counts(data, "efficiency", "прошлое").get("закрыто"))
 
 
+def case_empty_past(tmp: Path) -> None:
+    print("── 17. прошлое окно 0 — нет базы, не «хуже» ──")
+    # Прошлое: 6 закрытий, ни токенов, ни сообщений (журнала ещё не было).
+    # Текущее: 6 закрытий, токены и сообщения есть. Рост от нуля процентом не
+    # меряется: «хуже» здесь — тревога о том, что прошлых данных нет.
+    tasks = "".join(task_block(f"hr.empty-past-{w}-{i}", "test", tested_at=iso_of(at + i * 60))
+                    for w, at in (("past", IN_PAST), ("now", IN_CURRENT)) for i in range(6))
+    st = Stand(tmp, tasks=tasks)
+    st.tokens(IN_CURRENT, 3_000_000, 0)
+    for i in range(3):
+        st.message(IN_CURRENT + i * 60, "предлагаю новый раздел")
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("прошлое эффективности и автономности 0 (знаменатель 6 ≥ 5)", [0, 0],
+          [sensor(data, k).get("прошлое") for k in ("efficiency", "autonomy")])
+    check("вердикт эффективности и автономности null — базы нет", [None, None],
+          [sensor(data, k).get("вердикт", "нет поля") for k in ("efficiency", "autonomy")])
+    rc, out = st.record()
+    check(f"--record код 0 ({out[-80:]})" if rc else "--record код 0", 0, rc)
+    check("alert-task --key по эффективности и автономности не звали", [],
+          [k for k in ("efficiency", "autonomy") if "--key" in st.verbs(f"self-sensors:{k}")])
+
+
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
          case_record_once, case_worse, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
-         case_whole_days, case_accepted_not_dated)
+         case_whole_days, case_accepted_not_dated, case_empty_past)
 
 
 # ── стенд не протёк ────────────────────────────────────────────────────────
@@ -671,7 +694,7 @@ def main() -> int:
     if not (SENSORS.is_file() and CONFIG_SOURCE.is_file()):
         missing = "нет scripts/self-sensors.py" if not SENSORS.is_file() else "нет self-sensors.yaml"
         print(f"self-sensors проба: случаев {cases.paths}, падений {cases.failures} — "
-              f"{missing}, случаи 1–16 не прогнаны")
+              f"{missing}, случаи 1–17 не прогнаны")
         return 1
     before = live_state()
     with tempfile.TemporaryDirectory(prefix="self-sensors-probe-") as tmp:

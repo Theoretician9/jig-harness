@@ -27,6 +27,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -146,14 +147,12 @@ def snapshot(period_s: int, age_s: float, **поля) -> dict:
         "сборка_мс": 42,
         "машина": {"load1": 1.5, "ядер": 8, "места": {"занято": 1, "всего": 4}},
         "токены": None,
-        "части": [{"id": "channel", "имя": "Канал", "механизмов": 3, "событий": 1,
-                   "исходы": {"ok": 1, "refused": 0, "error": 0}, "доля_ядра": 0.01,
-                   "последнее": None}],
-        "внешние": [{"id": "внешний:владелец", "имя": "Владелец"}],
-        "рёбра": [{"от": "внешний:владелец", "к": "channel", "что": "сообщения",
-                   "источник": True, "событий": 1, "последнее": None}],
+        "объекты": [{"id": "owner", "имя": "Владелец", "знак": "фигурка", "место": [1, 1],
+                     "состояние": "owner", "число": 1, "подпись": "писем и ответов за час",
+                     "строки": [], "плашка": None, "за_час": 1, "последнее": None, "внутри": {}}],
+        "связи": [{"id": "word", "имя": "Слово", "отрезки": [["owner", "shift"]],
+                   "за_час": 1, "последнее": None}],
         "события": [], "исполнители": [],
-        "без_места": {"событий": 0, "src": []},
         "источники": [{"имя": "tokens-2026-11", "возраст_с": None,
                        "беда": "файла журнала нет"}],
     }
@@ -398,9 +397,9 @@ with tempfile.TemporaryDirectory() as tmp:
            "сервер добавляет к снимку ровно одно поле — устарел",
            f"лишние {sorted(set(got) - set(sent) - {'устарел'})}, "
            f"пропавшие {sorted(set(sent) - set(got))}")
-    судить(got.get("v") == 1 and got.get("части") == sent["части"]
-           and got.get("рёбра") == sent["рёбра"],
-           "снимок отдан как есть: v, части, рёбра", f"вышло {str(got)[:160]}")
+    судить(got.get("v") == 1 and got.get("объекты") == sent["объекты"]
+           and got.get("связи") == sent["связи"],
+           "снимок отдан как есть: v, объекты, связи", f"вышло {str(got)[:160]}")
 
     # ── К-7(г): порог «устарел» = 3 × период_с САМОГО снимка ───────────────
     def stale(period_s: int, age_s: float):
@@ -415,12 +414,14 @@ with tempfile.TemporaryDirectory() as tmp:
                f"период_с {period_s}, возраст {age_s} с — устарел: {str(ждём).lower()}",
                f"вышло {вышло!r} (порог — 3 × период_с самого снимка, К-7(г))")
 
-    # ── §5.6 п. 6: реестра частей нет — беда как есть, частей не выдумано ───
-    write_snapshot(snapshot(60, 10, беда="нет architecture.yaml", части=[], рёбра=[]))
+    # ── срез 7: снимок без частей и рёбер — сервер их не дописывает ─────────
+    write_snapshot(snapshot(60, 10))
     code, _, body = get("/puls/snimok", with_pass)
     got = as_json(body) or {}
-    судить(code == 200 and got.get("беда") == "нет architecture.yaml" and got.get("части") == [],
-           "реестра нет — 200, беда передана, частей 0", f"вышло {code} {body[:120]!r}")
+    old = sorted(k for k in ("части", "рёбра", "внешние", "без_места", "беда") if k in got)
+    судить(code == 200 and not old and got.get("объекты") == snapshot(60, 10)["объекты"],
+           "снимок без частей — 200, ключей части/рёбра/внешние/без_места/беда сервер не дописал",
+           f"вышло {code}, старые ключи {old}, тело {body[:120]!r}")
 
     # ── К-8: снимка нет — 503 и «ещё не собрана» ────────────────────────────
     live_map.unlink()
@@ -432,5 +433,148 @@ with tempfile.TemporaryDirectory() as tmp:
            "снимка нет — ответ JSON (его читает скрипт)", f"{headers.get('content-type')!r}")
 
     service.shutdown()
+
+
+# ── Круг 5, срез 6: страница в настоящем браузере, ширина 390 и 1280 ────────
+# Подставной DOM пробы рисунка меряет текст оценкой 6,5 px на знак; вылезет ли
+# строка за блок и появится ли горизонтальная прокрутка, знает только движок
+# браузера. Страница — vid.live_map_page() с live_map.js из каталога службы и
+# подменённым fetch, отдающим образец снимка со строками живого вида (длинная
+# строка сторожей и отказа runner — та, что на телефоне обязана переноситься).
+CHROME_CANDIDATES = [os.environ.get("LIVE_MAP_CHROME") or "",
+                     *sorted(str(p) for p in Path.home().glob(
+                         ".cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"))]
+FIXTURE_CANDIDATES = [Path(__file__).resolve().parent.parent.parent / "scripts" / "fixtures" / "live-map" / "snapshot-v1.json",
+                      Path(__file__).resolve().parent.parent / "scripts" / "fixtures" / "live-map" / "snapshot-v1.json"]
+R5_PAGE_LINES = {
+    "owner": ["последнее письмо 4 мин назад", "последний ответ 6 мин назад"],
+    "shift": ["смена add93d7b с 05:12", "режим: medium, задач 3", "последний толчок 2 мин назад"],
+    "tasks": ["в работе 4 · ждут проверки 7 · план 12", "беклог 30"],
+    "helpers": ["Живая карта, круг 5 — пробы, sonnet ×2"],
+    "checks": ["за час 7 зелёных, 2 красных", "сторож отказал 3 раза"],
+    "merge": ["в очереди 5, держится 1", "последний отказ: пакет разошёлся, 10 мин назад"],
+    "release": ["выпуск v0.15.1 — 15 ч назад", "копии: sample-34 — письмо 26.11, sample-28 — 20.11"],
+    "machine": ["места 4/4", "сторожа: 36 живы, 1 молчит (sentinel)",
+                # Адрес длиннее строки подробностей на 390 (~53 знака): без резки по знакам он вылезает и там.
+                "runner: отказ — https://runner.example.invalid:8443/api/v1/jobs/submit/nightly-mutations-queue: 502"],
+    "fuel": ["сброс 02.12 18:00 · окно 7 дн", "аккаунт sample-34", "токенов 3,3 млн за час"],
+}
+# Скрипт меры: через 1,5 с после старта кладёт итог в заголовок страницы (его печатает --dump-dom).
+MEASURE_JS = """setTimeout(() => {
+  const d = document.documentElement;
+  const out = [];
+  // Телефон: строки Машины (длинный адрес runner) видны только в подробностях — нажать её и судить их тоже.
+  const machine = document.querySelector('g[data-object="machine"]');
+  if (machine) machine.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const blocks = [...document.querySelectorAll('g[data-object]')];
+  for (const g of blocks.concat([...document.querySelectorAll('g[data-detail]')])) {
+    const frame = g.querySelector('rect');
+    const r = frame && frame.getBoundingClientRect();
+    for (const t of g.querySelectorAll('text')) {
+      const b = t.getBoundingClientRect();
+      if (!r || b.left < r.left - 1 || b.right > r.right + 1 || b.top < r.top - 1 || b.bottom > r.bottom + 1)
+        out.push((g.getAttribute('data-object') || g.getAttribute('data-detail')) + ': ' + t.textContent.slice(0, 40));
+    }
+  }
+  // Крупное число — по вычисленному шрифту: правило #karta text{font:12px} перебивает атрибут font-size.
+  const small = blocks.filter((g) => ![...g.querySelectorAll('text')].some((t) => parseFloat(getComputedStyle(t).fontSize) >= 20))
+    .map((g) => g.getAttribute('data-object'));
+  // Срез 8: высота крупной фигуры объекта и вычисленный цвет живой связи — их знает только движок.
+  const figures = blocks.map((g) => {
+    const f = g.querySelector('svg[data-figure]');
+    return [g.getAttribute('data-object'), f ? Math.round(f.getBoundingClientRect().height) : 0];
+  });
+  const strokes = [...document.querySelectorAll('path[data-link][data-kind="live"]')]
+    .map((p) => [p.getAttribute('data-link'), getComputedStyle(p).stroke]);
+  document.title = 'MEASURE' + JSON.stringify({ scroll: d.scrollWidth, width: d.clientWidth, objects: blocks.length,
+    links: document.querySelectorAll('path[data-link]').length, outside: out, small, figures, strokes });
+}, 1500);"""
+
+
+# Цвет связи — данные таблицы live-map.yaml (спека-круг5 §1.3); страница его не выдумывает.
+R8_LINK_COLOURS = {"word": "#3b82f6", "order": "#7c5cff", "change": "#22c55e", "version": "#ff5a1f", "alarm": "#ef4444"}
+FIGURE_MIN_PX = 40
+
+
+def rgb(hex_colour: str) -> str:
+    return "rgb({}, {}, {})".format(*(int(hex_colour[i:i + 2], 16) for i in (1, 3, 5)))
+
+
+def page_snapshot(fixture: dict) -> dict:
+    snap = json.loads(json.dumps(fixture))
+    for link in snap.get("связи") or []:
+        link["цвет"] = R8_LINK_COLOURS.get(link.get("id"))
+        link["пунктир"] = link.get("id") == "alarm"
+    snap["снято"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    for obj in snap.get("объекты") or []:
+        obj["строки"] = R5_PAGE_LINES.get(obj["id"], [])
+    snap["объекты"] = [dict(o, число="13,8 из 8") if o["id"] == "machine" else o for o in snap.get("объекты") or []]
+    return snap
+
+
+def measure_page(chrome: str, page: Path, width: int) -> dict | None:
+    try:
+        proc = subprocess.run([chrome, "--no-sandbox", "--hide-scrollbars", "--virtual-time-budget=3000",
+                               f"--window-size={width},1600", "--dump-dom", page.as_uri()],
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"беда": str(error)}
+    found = re.search(r"<title>MEASURE(.*?)</title>", proc.stdout, re.S)
+    if not found:
+        return {"беда": f"код {proc.returncode}, заголовка меры нет: {proc.stderr[-200:]!r}"}
+    return json.loads(found.group(1).replace("&quot;", '"').replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">"))
+
+
+def case_r5_browser() -> None:
+    chrome = next((c for c in CHROME_CANDIDATES if c and os.access(c, os.X_OK)), None)
+    fixture_path = next((p for p in FIXTURE_CANDIDATES if p.is_file()), None)
+    if chrome is None:
+        print("пропущено · круг 5 в браузере: нет chrome-headless-shell (дверь LIVE_MAP_CHROME) — ширина 390/1280 не мерена")
+        return
+    судить(fixture_path is not None, "образец снимка для браузера найден", f"нет ни одного из {FIXTURE_CANDIDATES}")
+    if fixture_path is None:
+        return
+    import vid
+    snap = page_snapshot(json.loads(fixture_path.read_text(encoding="utf-8")))
+    script = (SERVER_DIR / "live_map.js").read_text(encoding="utf-8")
+    # «</» внутри строки данных (образец несёт <script>alert(1)</script>) закрыл бы встроенный скрипт.
+    body = json.dumps(snap, ensure_ascii=False).replace("</", "<\\/")
+    stub = ("<script>window.fetch=()=>Promise.resolve({status:200,ok:true,headers:{get:()=>'application/json'},"
+            "json:async()=>(" + body + ")});</script>")
+    html = vid.live_map_page().replace('<script src="/puls/app.js"></script>',
+                                       stub + "<script>" + script + "</script><script>" + MEASURE_JS + "</script>")
+    links = sum(len(link.get("отрезки") or []) for link in snap.get("связи") or [])
+    with tempfile.TemporaryDirectory(prefix="test-live-map-browser-") as tmp:
+        page = Path(tmp) / "puls.html"
+        page.write_text(html, encoding="utf-8")
+        measured = {width: measure_page(chrome, page, width) or {} for width in (390, 1280)}
+    for width, got in measured.items():
+        судить(not got.get("беда") and got.get("objects") == 9,
+               f"браузер, ширина {width}: девять блоков g[data-object]", f"вышло {str(got)[:200]}")
+        судить(got.get("links") == links, f"браузер, ширина {width}: {links} путей path[data-link] — по пути на отрезок связи",
+               f"путей {got.get('links')!r}")
+        судить(got.get("objects") == 9 and got.get("scroll", 1e9) <= got.get("width", 0),
+               f"браузер, ширина {width}: без горизонтальной прокрутки (scrollWidth ≤ clientWidth)",
+               f"scrollWidth {got.get('scroll')!r}, clientWidth {got.get('width')!r}, блоков {got.get('objects')!r}")
+        судить(got.get("objects") == 9 and got.get("outside") == [],
+               f"браузер, ширина {width}: ни один текст блока не вылезает за его рамку",
+               f"за рамкой: {(got.get('outside') or [])[:4]!r}, блоков {got.get('objects')!r}")
+        судить(got.get("objects") == 9 and got.get("small") == [],
+               f"браузер, ширина {width}: число каждого блока крупное — вычисленный шрифт ≥ 20 px",
+               f"блоки без крупного текста: {got.get('small')!r}")
+        wrong = [(name, stroke) for name, stroke in got.get("strokes") or []
+                 if stroke != rgb(R8_LINK_COLOURS.get(name, "#000000"))]
+        live = {x["id"] for x in snap.get("связи") or [] if x.get("за_час")}
+        судить(bool(got.get("strokes")) and not wrong and {k for k, _ in got.get("strokes") or []} == live,
+               f"браузер, ширина {width}: вычисленный цвет живой связи — свой цвет из данных ({len(live)} живых)",
+               f"не свой: {wrong[:4]!r}, живых путей {len(got.get('strokes') or [])}")
+    figures = (measured.get(1280) or {}).get("figures") or []
+    small = [(name, h) for name, h in figures if h < FIGURE_MIN_PX]
+    судить(len(figures) == 9 and not small,
+           f"браузер, ширина 1280: у каждого объекта фигура svg[data-figure] высотой ≥ {FIGURE_MIN_PX} px",
+           f"фигур {len(figures)}, мелкие или нет: {small[:5]!r}")
+
+
+case_r5_browser()
 
 итог_и_выход()

@@ -8,7 +8,10 @@
 код min(красных, 255). Суд упал сам — код 1: падение не должно сойти за зелёное.
 """
 import argparse
+import hashlib
 import json
+import os
+import subprocess
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -17,8 +20,14 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards  # noqa: E402
+import events  # noqa: E402
 
 MAX_DAYS = 7
+SRC = "scripts/gates-quarantine.py"
+# 48 ч, а не 24 чек-листа: чек-лист идёт в день выпуска и ловит поздно; сторож даёт смене
+# двое суток, чтобы продлить запись с причиной или починить гейт до поезда.
+WATCH_HOURS = 48
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def red_gates(journal: Path, run: str) -> tuple[set, set]:
@@ -118,8 +127,8 @@ def judge_gate(args) -> int:
     return 1
 
 
-def judge_deadlines(args) -> int:
-    """Чек-лист выпуска: запись негодна или её срок кончается в ближайшие --часов — находка.
+def deadline_findings(args) -> list:
+    """Находки по срокам: (гейт, карточка, почему) — запись негодна или её срок кончается в ближайшие args.hours.
 
     Запись годна до полуночи после дня «срок» (defect судит «срок < сегодня»). Ворота поезда идут
     десятки минут: запись, истёкшая в их середине, сжигает круг, поэтому смотрим вперёд, а не на сейчас."""
@@ -127,7 +136,7 @@ def judge_deadlines(args) -> int:
     entries = load_entries(Path(args.quarantine))
     devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
     card_ids, names = cards.task_ids(devmap), [e.get("гейт") for e in entries]
-    found, seen = 0, set()
+    found, seen = [], set()
     for e in entries:
         gate = e.get("гейт")
         if gate in seen:
@@ -140,26 +149,75 @@ def judge_deadlines(args) -> int:
             if left <= args.hours:
                 why = f"истекает {e['срок']} в 24:00, через {left:.0f} ч"
         if why:
-            found += 1
-            print(f"  ПЛОХО · карантин: {gate} — {why} (карточка {e.get('карточка')})")
-    print(f"=== сроки карантина: находок {found}, запас {args.hours:g} ч ===")
+            found.append((gate, e.get("карточка"), why))
+    return found
+
+
+def judge_deadlines(args) -> int:
+    """Чек-лист выпуска: запись негодна или её срок кончается в ближайшие --часов — находка."""
+    found = deadline_findings(args)
+    for gate, card, why in found:
+        print(f"  ПЛОХО · карантин: {gate} — {why} (карточка {card})")
+    print(f"=== сроки карантина: находок {len(found)}, запас {args.hours:g} ч ===")
     return 1 if found else 0
+
+
+def gate_label(gate: str) -> str:
+    """Стабильная латинская метка гейта: имя кириллическое, а ключ тревоги — [a-z0-9:._-]."""
+    return hashlib.sha1(str(gate).encode("utf-8")).hexdigest()[:10]
+
+
+def alert_command() -> list:
+    """Писатель задач: дверь HARNESS_ALERT_TASK — исполняемый файл, иначе боевой alert-task.py."""
+    door = os.environ.get("HARNESS_ALERT_TASK")
+    return [door] if door else [sys.executable, str(ROOT / "scripts" / "alert-task.py")]
+
+
+def watch(args) -> int:
+    """Сторож: по задаче смене на каждую запись, что истекает в запас или негодна.
+
+    Дубли держит alert-task.py: ключ у гейта стабильный, повтор того же ключа — не новая задача."""
+    if not Path(args.quarantine).is_file():
+        return 0
+    failed = 0
+    for gate, card, why in deadline_findings(args):
+        command = alert_command() + [
+            "--key", f"gates-quarantine:{gate_label(gate)}", "--watcher", "gates-quarantine",
+            "--title", f"Карантин ворот «{gate}»: срок записи — {why}",
+            "--text", f"Запись карантина гейта «{gate}» (карточка {card}): {why}. Срок кончится до "
+                      "поезда — продлить с причиной или починить гейт, пока выпуск не встал."]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            failed += done.returncode != 0
+        except (OSError, subprocess.SubprocessError):
+            failed += 1
+    return 1 if failed else 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--сроки", dest="deadlines", action="store_true")
     ap.add_argument("--сейчас", dest="now")
-    ap.add_argument("--часов", dest="hours", type=float, default=24)
+    ap.add_argument("--сторож", dest="watch", action="store_true")
+    ap.add_argument("--часов", dest="hours", type=float)
     ap.add_argument("--гейт", dest="gate")
     for flag, dest in (("--карантин", "quarantine"), ("--карта", "devmap"), ("--журнал", "journal"),
                        ("--прогон", "run"), ("--сегодня", "today")):
         ap.add_argument(flag, dest=dest)
     ap.add_argument("--красных", dest="red", type=int)
     args = ap.parse_args()
-    if args.gate is None and args.red is None and not args.deadlines:
-        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени) или --сроки")
+    if args.gate is None and args.red is None and not args.deadlines and not args.watch:
+        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени), --сроки или --сторож")
+    if args.hours is None:
+        args.hours = WATCH_HOURS if args.watch else 24
+    if args.watch:  # пути по умолчанию — боевые: расписание зовёт сторожа без доводов
+        args.quarantine = args.quarantine or str(ROOT / "harness/config/gates-quarantine.yaml")
+        args.devmap = args.devmap or os.environ.get("HARNESS_DEVMAP") or str(ROOT / "dev-map.yaml")
     try:
+        if args.watch:
+            # Под кроном: событие запуска и метка жизни ставит events.run, иначе смерть сторожа не видна.
+            return events.run(SRC, lambda: watch(args), journal="gates-quarantine-watch",
+                              name="gates-quarantine-watch", heartbeat="gates-quarantine-watch")
         if args.deadlines:
             return judge_deadlines(args)
         return judge_gate(args) if args.gate else judge(args)

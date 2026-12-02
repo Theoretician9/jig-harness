@@ -617,6 +617,27 @@ itog "да" "$(printf '%s\n' "$VYVOD" | grep -q 'образа живого вы�
      "I4 сказано «образа живого выката … нет»"
 itog "да" "$(has "$VYVOD" "откат на снимок")" "I4 сказано «откат на снимок»"
 
+echo "── I4б. два образа, первого образа живого выката нет — откат на снимок, а не на половину живого ──"
+# С одним образом пропажу ловит и сам docker tag (последний в цикле — пропавший). Дыра видна,
+# когда пропал первый образ, а второй на месте: ретег второго прошёл бы, стек встал бы наполовину.
+BUILD_TWO="docker build -t proba-api:\${IMAGE_TAG:-latest} . && docker build -t proba-web:\${IMAGE_TAG:-latest} . && echo sborka >> $STAND/poryadok"
+TWO_IMAGES='STACK_IMAGES="proba-api proba-web"'
+commit_product "i4b живой"
+conf "$BUILD_TWO" "$ZHIVO" "$TWO_IMAGES"
+run_deploy
+itog "0" "$RC" "I4б условие: живой выкат двух образов — код 0"
+Q12=$(head12)
+drop_id "$(id_of proba-api:latest)"
+set_id "proba-api:latest" "sha256:snimok-i4b"
+itog "" "$(id_of "proba-api:$Q12")" "I4б условие: образа api живого выката :$Q12 нет"
+itog "да" "$( [ -n "$(id_of "proba-web:$Q12")" ] && echo да || echo нет)" "I4б условие: образ web живого выката :$Q12 есть"
+commit_product "i4b провал"
+conf "$BUILD_TWO" "$MERTVO" "$TWO_IMAGES"
+run_deploy
+itog "1" "$RC" "I4б код 1"
+itog "sha256:snimok-i4b" "$(id_of proba-api:latest)" "I4б :latest api — снимок, а не проваленная сборка"
+itog "да" "$(has "$VYVOD" "откат на снимок")" "I4б сказано «откат на снимок»"
+
 echo "── M3а. reload прокси упал — итог «выкачено с оговоркой» (§5.3 п. 7) ──"
 commit_product "m3 proksi"
 conf "$BUILD_TAGGED" "$ZHIVO" 'STACK_PROXY_RELOAD_CMD="false"'

@@ -315,6 +315,15 @@ def _ручка(строка: dict, csrf: str) -> str:
                 f'<input type="hidden" name="значение" value="{html.escape(з)}">'
                 f'<button class="{выбрано}" {отключено}>{подпись}</button></form>')
         управление = "".join(кнопки)
+    elif строка["вид"] == "образец":
+        управление = (
+            f'<form method="post" action="/kljuch" class="кнопки">'
+            f'<input type="hidden" name="csrf" value="{html.escape(csrf)}">'
+            f'<input type="hidden" name="ключ" value="{html.escape(строка["ключ"])}">'
+            f'<input type="text" name="значение" value="{html.escape(сейчас)}" '
+            f'maxlength="200" autocomplete="off">'
+            f'<button class="выбрано">Сохранить</button></form>'
+            f'<div class="подсказка">пустое — выключено</div>')
     else:
         управление = (
             f'<form method="post" action="/kljuch" class="кнопки">'

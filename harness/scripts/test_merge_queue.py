@@ -105,6 +105,10 @@ if [ -n "${MQ_STUB_RED_LINES:-}" ]; then
   echo "=== ворота превысили общий предел 5400 с — пул погашен, итог красный ==="
   exit 1
 fi
+# MQ_STUB_RELEASE_PID=<pid>: после этого прогона ждёт выпуск — знак, как кладёт publish.sh.
+if [ -n "${MQ_STUB_RELEASE_PID:-}" ]; then
+  echo "$MQ_STUB_RELEASE_PID $(date +%s)" > "$LOG_DIR/merge-queue/выпуск-ждёт"
+fi
 if [ -f GATE_RED ]; then cat GATE_RED; echo "ворота: красный"; exit 1; fi
 exit 0
 """
@@ -114,8 +118,10 @@ exit 0
 STUB_GATES_SH = """#!/usr/bin/env bash
 [ -n "${HEAVY_SLOT_HELD:-}" ] || exec bash "$(dirname "$0")/heavy-slot.sh" -- bash "$0" "$@"
 only=""
-[ "${1:-}" = "--только" ] && only="${2:-}"
+[ "${1:-}" = "--только" ] && { only="${2:-}"; shift 2; }
 echo "только=$only" >> "$LOG_DIR/stub-gates-sh.log"
+# Ключи после выборки — отдельным журналом: stub-gates-sh.log сверяется построчно (В1).
+echo "ключи=$*" >> "$LOG_DIR/stub-gates-args.log"
 # Чьё дерево судят (первая строка node_lib.py) и каким красным соло не нужен (М4).
 echo "без_соло=${GATES_NO_RECHECK:-}|узел=$(head -1 scripts/node_lib.py)" >> "$LOG_DIR/stub-no-recheck.log"
 # Сон — фоном в той же группе, pid в журнал: В3 судит, что потолок убил группу, а не один bash.
@@ -123,18 +129,31 @@ if [ -n "${MQ_STUB_GATES_SLEEP:-}" ]; then
   sleep "$MQ_STUB_GATES_SLEEP" & echo $! > "$LOG_DIR/stub-gates-sleep.pid"; wait $!
 fi
 red=0
+unrun=""
 проверка() {
     local name="$1"; shift
     case "|$only|" in *"|$name|"*) ;; *) return 0 ;; esac
     echo "проверка=$name" >> "$LOG_DIR/stub-gates-sh.log"
     # Строка красной — как у боевого gates_check.sh (_gates_print_block): очередь берёт имена из неё.
     # MQ_STUB_SOLO=<имя>: красная печатается вариантом «красная и соло» (перепрогон один).
+    # MQ_STUB_UNRUN=<имя>: выбрано, но не исполнено — строка и код, как у боевого gates_unrun_report.
+    [ "$name" = "${MQ_STUB_UNRUN:-}" ] && { unrun="$name"; return 0; }
+    # MQ_STUB_UNRUN_ON_MASTER=<имя>: то же, но только в узнавании на master (там имя ему незнакомо).
+    [ -n "${GATES_NO_RECHECK:-}" ] && [ "$name" = "${MQ_STUB_UNRUN_ON_MASTER:-}" ] && { unrun="$name"; return 0; }
     local solo=""
     [ "$name" = "${MQ_STUB_SOLO:-}" ] && solo=" — красная и соло"
     "$@" || { rc=$?; printf '  ПЛОХО · %s (код %d)%s\\n' "$name" "$rc" "$solo"; red=1; }
 }
 проверка "проба-узла" python3 scripts/probe_node.py
 проверка "проба-вторая" python3 scripts/probe_other.py
+# Раздел тяжёлых — как у боевого (`if` и `fi` в нулевой колонке): select-checks числит
+# его проверки тяжёлыми, исполняются они только с --всё. Секунды раздела — строкой, как
+# у боевого (решение Ф-1 фазы 0: стена раздела --всё), очередь берёт их в «тяжёлых_с».
+if [ "${1:-}" = "--всё" ]; then
+проверка "тяжёлая-проба" python3 scripts/probe_heavy.py
+echo "  секунды тяжёлой части: 3"
+fi
+[ -z "$unrun" ] || { printf '  выбрано, не прогнано: 1 (%s)\\n' "$unrun"; red=1; }
 exit $red
 """
 # Проба узла зовёт node_lib импортом: правка node_lib.py задевает её ТОЛЬКО графом «кто
@@ -172,6 +191,7 @@ GRAPH_FILES = {
                               "sys.exit(node_lib.verdict())\n"),
     "scripts/node_lib.py": "def verdict():\n    return 0\n",
     "scripts/probe_other.py": "print('вторая')\n",
+    "scripts/probe_heavy.py": "print('тяжёлая')\n",
     "scripts/shared_node.sh": "# общий узел стенда\n",
     "harness/config/mechanisms.yaml": "механизмы: []\n",
     "harness/config/release-train.yaml": ("выбор: { потолок_мин: 15 }\n"
@@ -783,6 +803,37 @@ def case_q_new_sample_key(tmp: Path) -> None:
     check("q: следующее слияние ничего не дописывает", after, s.conf.read_text(encoding="utf-8"))
 
 
+def case_q3_sample_period_changed(tmp: Path) -> None:
+    # Поломка: слияние сменило в образце срок метки (restore-probe 44640 → 10140), а машинный
+    # конфиг остался при прежнем: дописываются лишь НОВЫЕ ключи / перетёрт срок владельца /
+    # срок без нового ключа рядом не доезжает (ранний выход «ключей нет»).
+    print("q3) срок метки, сменённый слиянием в образце, доезжает в машинный конфиг")
+    s = Stand(tmp / "q3")
+    sample = '# сроки меток\nHEARTBEAT_PERIODS="a:10 b:20 c:30"\n'
+    s.change(s.proj, SAMPLE, sample, "образец")
+    s.change(s.pkg, SAMPLE, sample, "образец")
+    s.conf.write_text(s.conf.read_text(encoding="utf-8")
+                      + '# сроки меток\nHEARTBEAT_PERIODS="a:10 b:99 c:30"\n', encoding="utf-8")
+    branch, wt = s.tree("q3")
+    merged = sample.replace("a:10 b:20", "a:15 b:25") + '# предел патча, байт\nNEW="5"\n'
+    s.change(wt, SAMPLE, merged)
+    code, _, _ = s.queue(branch, "--json")
+    after = s.conf.read_text(encoding="utf-8")
+    check("q3: код 0", 0, code)
+    check("q3a: срок a (у машины прежний образца) — новый 15", True, 'HEARTBEAT_PERIODS="a:15 ' in after)
+    # Строка сроков одна: дописанная вторая перетёрла бы срок владельца — оболочка берёт последнюю.
+    check("q3b: срок b владельца (99) не тронут, строка сроков одна",
+          ['HEARTBEAT_PERIODS="a:15 b:99 c:30"'],
+          [line for line in after.splitlines() if line.startswith("HEARTBEAT_PERIODS=")])
+    check("q3c: новый ключ NEW дописан", True, after.endswith('NEW="5"\n'))
+    b2, w2 = s.tree("q3-2")
+    # Дерево wt очередь после слияния убрала — образец второй ветки строится из текста.
+    s.change(w2, SAMPLE, merged.replace("a:15", "a:16"))
+    code, _, _ = s.queue(b2, "--json")
+    check("q3d: срок без нового ключа рядом тоже доезжает (a:16)", (0, True),
+          (code, 'HEARTBEAT_PERIODS="a:16 b:99 c:30"' in s.conf.read_text(encoding="utf-8")))
+
+
 def case_r_key_unwritable(tmp: Path) -> None:
     # Поломка: конфиг не записан, а очередь молчит «слито» — ключа на машине нет.
     print("r) машинный конфиг не пишется — отказ называет ключ")
@@ -865,6 +916,51 @@ def case_t_dirty_map(tmp: Path) -> None:
     check("т: карта основного чиста", "", git(s.proj, "status", "--porcelain", "--", "dev-map.yaml"))
     check("т: коммит ждал лок писателя карты", True, waited >= 2.5)
     check("т: карта закоммичена до ворот — ворота один раз", 1, len(s.gate_blocks()))
+
+
+ARCHIVE = "docs/dev-map-archive.yaml"
+ARCHIVE_TEXT = "lines:\n- id: l1\n  tasks:\n  - id: t0\n    status: done\n"
+KEEPS_TASKS_HOOK = ("#!/usr/bin/env bash\n"
+                    "git diff --cached --name-only | python3 scripts/check-map-keeps-tasks.py\n")
+
+
+def map_ids(text: str) -> set:
+    return set(re.findall(r"^\s+- id:\s*(\S+)\s*$", text, re.M))
+
+
+def case_t2_map_with_archive(tmp: Path) -> None:
+    # Поломка: очередь коммитит карту без архива — гейт «карта_теряет_задачи» отвергает
+    # коммит, карта и архив главного дерева грязные навсегда (28.11: 31 карточка ушла
+    # в архив, в каждом журнале очереди «карта не закоммичена (обёртка, код 1)»).
+    print("т2) приёмка перенесла карточку в архив — очередь коммитит карту вместе с архивом")
+    s = Stand(tmp / "т2")
+    gate = HERE / "check-map-keeps-tasks.py"
+    s.write(s.proj, "scripts/check-map-keeps-tasks.py", gate.read_text(encoding="utf-8"))
+    s.write(s.proj, ARCHIVE, ARCHIVE_TEXT)
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT)
+    git(s.proj, "add", "--", "scripts/check-map-keeps-tasks.py", ARCHIVE, "dev-map.yaml")
+    git(s.proj, "commit", "-qm", "карта, архив, гейт пропажи задач")
+    hook = s.proj / ".git/hooks/pre-commit"
+    hook.write_text(KEEPS_TASKS_HOOK, encoding="utf-8")
+    hook.chmod(0o755)
+    branch, wt = s.tree("t2")
+    s.change(wt, "a.txt", "a-t2\n")
+    # Перенос приёмкой (archive-map.py --перенести): t3 ушла из карты в архив, без коммита.
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("  - id: t3\n    status: plan\n", ""))
+    s.write(s.proj, ARCHIVE, ARCHIVE_TEXT + "  - id: t3\n    status: done\n")
+    code, _, out = s.queue(branch, "--json")
+    check("т2: код 0, правка ветки в master", (0, "a-t2\n"), (code, s.read("a.txt")))
+    check("т2: отказа коммита карты нет", [],
+          [line for line in out.splitlines() if "карта не закоммичена" in line])
+    check("т2: карта и архив основного чисты", "",
+          git(s.proj, "status", "--porcelain", "--", "dev-map.yaml", ARCHIVE))
+    want = f"Карта: записи писателей карты — коммит очереди слияния перед {branch}"
+    shas = git(s.proj, "log", "--format=%H", f"--grep=^{re.escape(want)}$", "master").split()
+    files = git(s.proj, "show", "--format=", "--name-only", shas[0]).split() if shas else []
+    check("т2: карта и архив одним коммитом", ["dev-map.yaml", ARCHIVE], sorted(files))
+    kept = (map_ids(git(s.proj, "show", "master:dev-map.yaml"))
+            | map_ids(git(s.proj, "show", f"master:{ARCHIVE}")))
+    check("т2: ни одна карточка не потеряна", {"t0", "t1", "t2", "t3"}, kept)
 
 
 def devmap_checks(s: Stand) -> list:
@@ -1132,6 +1228,42 @@ def case_sel_graph_red(tmp: Path) -> None:
     check("В1: временного дерева mq-* нет", [], s.mq_trees())
 
 
+def case_sel_heavy_all(tmp: Path) -> None:
+    """Фаза 0 §0.1: выбор с тяжёлой пробой — gates.sh с --всё, иначе проба не идёт."""
+    # Поломка: очередь зовёт `gates.sh --только` без --всё — тяжёлая выбрана, но раздел --всё
+    # не открыт, проба не идёт, код 0 и ветка влита (слияние 24.11 11:03, «двери согласия»);
+    # --всё всегда — лёгкий выбор платит пределом полного прогона; «тяжёлых_с» не пишется.
+    print("В0) тяжёлая в выборе — gates.sh получает --всё, лёгкий выбор — нет")
+    s = Stand(tmp / "В0")
+    train = s.read("harness/config/release-train.yaml")
+    s.change(s.proj, "harness/config/release-train.yaml",
+             train + "входы_проб:\n  scripts/probe_heavy.py: [scripts/probe_heavy.py]\n",
+             "стенд: тяжёлая проба во входах проб")
+    args_log = s.logs / "stub-gates-args.log"
+    read_args = lambda: args_log.read_text(encoding="utf-8").splitlines() if args_log.exists() else []  # noqa: E731
+
+    branch, wt = s.tree("h1")
+    s.change(wt, "scripts/probe_heavy.py", "print('тяжёлая')\n# правка ветки\n")
+    code, data, out = s.queue(branch, "--json")
+    check("В0: тяжёлая: код 0, ветка влита", (0, True),
+          (code, s.read("scripts/probe_heavy.py").endswith("# правка ветки\n")))
+    check("В0: тяжёлая: выбор [тяжёлая-проба] (стенд выбирает тяжёлую)", ["тяжёлая-проба"], data.get("выбор"))
+    check("В0: тяжёлая: gates.sh звался один раз и с --всё", ["ключи=--всё"], read_args())
+    check("В0: тяжёлая: проба исполнена", True, "проверка=тяжёлая-проба" in s.gates_sh_log())
+    check("В0: тяжёлая: --json и журнал несут тяжёлых_с из строки ворот", (3, 3),
+          (data.get("тяжёлых_с"), s.last_data().get("тяжёлых_с")))
+
+    args_log.unlink(missing_ok=True)
+    branch2, wt2 = s.tree("h2")
+    s.change(wt2, "scripts/probe_other.py", "print('вторая')\n# правка ветки\n")
+    code, data, out = s.queue(branch2, "--json")
+    check("В0: лёгкая: код 0", 0, code)
+    check("В0: лёгкая: выбор [проба-вторая]", ["проба-вторая"], data.get("выбор"))
+    check("В0: лёгкая: gates.sh звался один раз и без --всё", ["ключи="], read_args())
+    check("В0: лёгкая: поле тяжёлых_с есть и пусто (--json и журнал)", (True, None, None),
+          ("тяжёлых_с" in data, data.get("тяжёлых_с"), s.last_data().get("тяжёлых_с", "нет-поля")))
+
+
 def case_sel_doc_only(tmp: Path) -> None:
     """Фаза 4: правка документа — только pre-commit-gate, выбор пуст."""
     # Поломка: gates.sh зовётся и с пустым выбором (боевой gates.sh на `--только ""` падает,
@@ -1324,6 +1456,57 @@ def case_sel_green(tmp: Path) -> None:
     trees = [str(d.get("дерево") or "") for d in (data, row)]
     check("В4: дерево — дерево вершины (≥ 8 знаков префикса) в --json и журнале", True,
           all(len(v) >= 8 and tip_tree.startswith(v) for v in trees))
+
+
+READERS_STUB = """import os
+import runpy
+import sys
+if __name__ == "__main__":
+    with open(os.path.join(os.environ["LOG_DIR"], "stub-select.log"), "a", encoding="utf-8") as log:
+        log.write("вызван\\n")
+    print("проба-узла")
+    print("шум выбора: не для журнала", file=sys.stderr)
+    print("читатели: x — 9 проверок", file=sys.stderr)
+    sys.exit(0)
+# Как модуль (merge-queue грузит heavy_names) — настоящий выбор.
+globals().update(runpy.run_path({real!r}))
+"""
+
+
+def queue_with_stub_selection(tmp: Path, stub: str) -> Path:
+    """Копия механизма, у которой select-checks.py — подставной: дверь копии из докстринга
+    (соседи — ссылки на scripts/*), только выбор свой. Возврат — путь копии merge-queue.py."""
+    folder = tmp / "mq-stub-select"
+    folder.mkdir(parents=True)
+    for entry in HERE.iterdir():
+        if entry.name not in ("merge-queue.py", "select-checks.py"):
+            (folder / entry.name).symlink_to(entry)
+    shutil.copy2(QUEUE, folder / "merge-queue.py")
+    (folder / "select-checks.py").write_text(stub.format(real=str(HERE / "select-checks.py")),
+                                             encoding="utf-8")
+    return folder / "merge-queue.py"
+
+
+def case_sel_readers_visible(tmp: Path) -> None:
+    """Фаза 2 С3 (Р-6, Ф-5 «а»): отказ правила «читает файл» при коде 0 виден в выводе очереди."""
+    # Поломка: stderr выбора при коде 0 выброшен — «читатели:» в журнале очереди нет; say() в
+    # pick_checks есть, но текст зелёного прогона ворот (буфер run_prefix) до подачи не доходит;
+    # весь stderr в say() — шум выбора тоже в выводе.
+    print("В5р) отказ «читатели:» выбора виден в выводе очереди, шум — нет")
+    s = Stand(tmp / "В5-читатели")
+    queue = queue_with_stub_selection(tmp / "В5-читатели-копия", READERS_STUB)
+    branch, wt = s.tree("g5")
+    tip = s.change(wt, "scripts/node_lib.py", "def verdict():\n    return 0  # читатели\n")
+    proc = subprocess.run([sys.executable, str(queue), branch], capture_output=True, text=True,
+                          env=s.env(), cwd=s.base, timeout=600)
+    out = proc.stdout + proc.stderr
+    called = s.logs / "stub-select.log"
+    check("В5: код 0, влито, подставной выбор звался", (0, tip, ["вызван"]),
+          (proc.returncode, s.sha(), called.read_text(encoding="utf-8").splitlines()
+           if called.exists() else []))
+    check("В5: строка «читатели: x — 9 проверок» в выводе очереди", True,
+          "читатели: x — 9 проверок" in out.splitlines())
+    check("В5: шум stderr выбора в вывод не ушёл", False, "шум выбора" in out)
 
 
 def case_sel_shared_node(tmp: Path) -> None:
@@ -1892,37 +2075,41 @@ def case_p10_bisect_last(tmp: Path) -> None:
           (len(s.gate_blocks()), (s.proj / "GATE_RED").exists()))
 
 
-def case_p11_bisect_ceiling(tmp: Path) -> None:
-    """Потолок бисекции: виновного нет — все в одиночки, строка возврата без «код» и ожидания."""
-    # Поломка: потолок не читается — 3 блока в пачке; вернувшиеся несут чужие коммиты — вторая
-    # краснела бы; ожидание_с числом в строке возврата — лишний образец в медиане Ф4.
-    print("П11) потолок бисекции — все назад одиночками")
-    s = Stand(tmp / "П11")
-    set_conf(s, MERGE_QUEUE_BISECT_MAX="1")
-    trees = [s.tree(x) for x in ("p11a", "p11b", "p11c")]
-    s.change(trees[0][1], "GATE_RED", "красная\n")
-    s.change(trees[1][1], "a.txt", "a-p11\n")
-    s.change(trees[2][1], "b.txt", "b-p11\n")
-    res = submit_batch(s, "П11", [b for b, _ in trees])
-    check("П11: коды 3, 0, 0", [3, 0, 0], [res[b][0] for b, _ in trees])
-    check("П11: блоков всего 5 (2 в пачке + 3 одиночки)", 5, len(s.gate_blocks()))
-    back = [r for r in s.rows() if r.get("event") == "mq.возврат"]
-    check("П11: mq.возврат ×3 — по одной на ветку", sorted(b for b, _ in trees),
-          sorted((r.get("data") or {}).get("ветка") for r in back))
-    check("П11: строка возврата: одна true, ожидание_с null, без код/итог, outcome skipped",
-          [(True, None, False, "skipped")] * 3,
-          [((r.get("data") or {}).get("одна"), (r.get("data") or {}).get("ожидание_с", "нет"),
-            "код" in (r.get("data") or {}) or "итог" in (r.get("data") or {}), r.get("outcome"))
-           for r in back])
-    check("П11: строка возврата: попыток 1 (после возврата) и пачка", [(1, True)] * 3,
-          [((r.get("data") or {}).get("попыток"), bool((r.get("data") or {}).get("пачка"))) for r in back])
+def case_gates_judge_batch_base(tmp: Path) -> None:
+    """Ворота пачки судят её против base, от которого собрана цепочка, а не против master,
+    ушедшего вперёд за время ворот."""
+    # Поломка: временное дерево ворот стоит на текущем master — карточка, записанная в master
+    # во время ворот, выглядит «потерянной» пачкой (29.11 13:57 и 15:03: «карта_теряет_задачи»
+    # на hr.evo-sample-34-…, hr.fix-server-…, очередь не слила ничего 3 ч).
+    print("ббп) master получил карточку во время ворот пачки — префикс не краснеет пропажей")
+    s = Stand(tmp / "ббп")
+    s.write(s.proj, "scripts/check-map-keeps-tasks.py",
+            (HERE / "check-map-keeps-tasks.py").read_text(encoding="utf-8"))
+    s.write(s.proj, "scripts/pre-commit-gate.sh", STUB_GATE.replace(
+        'if [ -n "${MQ_STUB_SLEEP:-}" ]',
+        'git diff --cached --name-only | python3 scripts/check-map-keeps-tasks.py || exit 1\n'
+        'if [ -n "${MQ_STUB_SLEEP:-}" ]', 1))
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT)
+    git(s.proj, "add", "--", "scripts/check-map-keeps-tasks.py", "scripts/pre-commit-gate.sh",
+        "dev-map.yaml")
+    git(s.proj, "commit", "-qm", "карта и гейт пропажи задач")
+    trees = [s.tree(x) for x in ("bbpa", "bbpb")]
+    s.change(trees[0][1], "a.txt", "a-bbp\n")
+    s.change(trees[1][1], "GATE_RED", "красная\n")
+    res = submit_batch(s, "ббп", [b for b, _ in trees],
+                       MQ_STUB_MOVE_ONCE=f"{s.proj}:dev-map.yaml", MQ_STUB_MOVE_TEXT="  - id: t9")
+    check("ббп: коды 0 и 3", [0, 3], [res[b][0] for b, _ in trees])
+    check("ббп: пропажа t9 не названа", False,
+          any("ИСЧЕЗЛИ БЕССЛЕДНО" in r[2] for r in res.values()))
+    check("ббп: в master правка первой и карточка t9", ("a-bbp\n", True),
+          (s.read("a.txt"), "t9" in map_ids(git(s.proj, "show", "master:dev-map.yaml"))))
 
 
 def case_p12_tail_back(tmp: Path) -> None:
     """Хвост за виновной не осуждается: назад в очередь ровно своими коммитами (П12), числа
     прогонов — по строке на прогон (П14б), невлитые ветки не тронуты цепочкой (П15)."""
     # Поломка П12: хвост осуждён вместе с красной — ждём 0 у 3 и 4.
-    # Поломка П14б: одна строка с ворота_с на пачку — 1 ≠ 4, commit-friction завысил бы хук.
+    # Поломка П14б: одна строка с ворота_с на пачку — 1 ≠ 3, commit-friction завысил бы хук.
     # Поломка П15: цепочка в деревьях помощников — sha ветки 3/4 ≠ orig, в ней коммит ветки 2.
     print("П12/П14б/П15) пачка из четырёх, красная вторая")
     s = Stand(tmp / "П12")
@@ -1954,7 +2141,7 @@ def case_p12_tail_back(tmp: Path) -> None:
     check("П12: коды 0, 3, 0, 0", [0, 3, 0, 0], [res[b][0] for b, _ in trees])
     check("П12: возврат 3 и 4 — строки mq.возврат", [1, 1],
           [len(rows_of(s, trees[k][0], "mq.возврат")) for k in (2, 3)])
-    check("П12: блоков 5 (4 бисекция + 1 хвост)", 5, len(s.gate_blocks()))
+    check("П12: блоков 4 (бисекция 4 → 2 → 1 + 1 хвост)", 4, len(s.gate_blocks()))
     guilty = rows_of(s, trees[1][0])
     batch_id = ((guilty[-1].get("data") or {}).get("пачка") or {}).get("id") if guilty else None
     # Маскировщик журнала скрывал «<ns>-<pid>.json» при семизначном pid — все пачки сливались в одну.
@@ -1963,8 +2150,163 @@ def case_p12_tail_back(tmp: Path) -> None:
     numbered = [(r.get("data") or {}).get("ветка") for r in s.rows()
                 if ((r.get("data") or {}).get("пачка") or {}).get("id") == batch_id
                 and isinstance((r.get("data") or {}).get("ворота_с"), (int, float))]
-    check("П14б: строк первой пачки с числом в ворота_с — 4, по одной у веток 1–4",
-          sorted(b for b, _ in trees), sorted(numbered) if batch_id else ["нет пачки"])
+    check("П14б: строк первой пачки с числом в ворота_с — 3, у последних веток прогонов 4, 2, 1",
+          sorted(trees[k][0] for k in (0, 1, 3)), sorted(numbered) if batch_id else ["нет пачки"])
+
+
+def case_p36_red_first_bisect_halves(tmp: Path) -> None:
+    """Красная первая из четырёх: виновную ищет деление префикса пополам, а не снятие по одной
+    с хвоста. 28–29.11 краснела 35 из 87 веток с воротами: при «убрать последнюю» пачка из 4
+    дала бы 217 прогонов против 87 одиночками — поэтому пачку и держали в 1."""
+    # Поломка: «убрать последнюю» — префиксы 4, 3, 2, 1 красные + хвост 2–4 отдельно = 5 блоков.
+    print("П36) пачка из четырёх, красная первая — бисекция пополам")
+    s = Stand(tmp / "П36")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="4")
+    trees = [s.tree(x) for x in ("p36a", "p36b", "p36c", "p36d")]
+    s.change(trees[0][1], "GATE_RED", "красная\n")
+    for (_, wt), rel in zip(trees[1:], ("a.txt", "b.txt", "c.txt")):
+        s.change(wt, rel, f"{rel}-p36\n")
+    res = submit_batch(s, "П36", [b for b, _ in trees])
+    check("П36: коды 3, 0, 0, 0", [3, 0, 0, 0], [res[b][0] for b, _ in trees])
+    check("П36: блоков ворот не больше 5 (4 → 2 → 1 пополам + хвост), GATE_RED не в master",
+          (True, False), (len(s.gate_blocks()) <= 5, (s.proj / "GATE_RED").exists()))
+
+
+def lock_free(s: Stand) -> bool:
+    with open(s.logs / "merge-queue.lock", "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
+
+
+def case_release_yield(tmp: Path) -> None:
+    """Выпуск ждёт замок (30.11: поезд отказал «очередь занята дольше 1800 с» — пачка с красной
+    веткой делила себя 1–2 ч): очередь доводит текущий прогон ворот и уступает, не начиная
+    следующий; знак с мёртвым pid не держит очередь."""
+    # Поломка: знак не читается — деление идёт вторым прогоном, заявки взяты, замок занят.
+    print("Выпуск ждёт) очередь уступает замок после текущего прогона ворот")
+    s = Stand(tmp / "выпуск")
+    trees = [s.tree(x) for x in ("ry1", "ry2", "ry3")]
+    s.change(trees[0][1], "a.txt", "a-ry\n")
+    s.change(trees[1][1], "b.txt", "b-ry\n")
+    s.change(trees[2][1], "GATE_RED", "красная\n")
+    release = subprocess.Popen(["sleep", "300"])
+    procs = []
+    try:
+        with HeldLock(s, pulse=True) as held:
+            for branch, _ in trees:
+                procs.append(spawn(s, branch, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
+                want = len(procs)
+                wait_for(lambda: held.beat() or len(mq_names(s, "заявки")) >= want, QUEUED_WAIT)
+        yielded = wait_for(lambda: len(mq_names(s, "заявки")) == 3 and bool(s.gate_blocks())
+                           and lock_free(s), 120, tuple(procs))
+        check("Выпуск ждёт: один прогон ворот, три заявки вернулись, замок свободен",
+              (True, 1, [], True), (yielded, len(s.gate_blocks()), mq_names(s, "взяты"), lock_free(s)))
+    finally:
+        release.kill()
+        release.wait()
+    codes = [collect(p)[0] for p in procs]
+    check("Выпуск ждёт: знак с мёртвым pid — очередь довела пачку: 0, 0, 3", [0, 0, 3], codes)
+
+
+def case_p38_red_found_map_retry(tmp: Path) -> None:
+    """Виновная найдена, ff отказан сдвигом master картой: повтор судит только зелёный префикс,
+    и сдвиг картой проходит без ворот. 30.11 03:37–06:4x каждый отказ ff после деления запускал
+    полный круг по всей пачке (34–50 мин), три круга сгорели."""
+    # Поломка: на повторе last = None — вся пачка заново: 2 прогона деления + 2 повтора = 4.
+    print("П38) красная последняя из трёх, master сдвинут картой — повтор только зелёных")
+    s = Stand(tmp / "П38")
+    s.change(s.proj, "dev-map.yaml", MAP_TEXT, "карта")
+    trees = [s.tree(x) for x in ("p38a", "p38b", "p38c")]
+    s.change(trees[0][1], "a.txt", "a-p38\n")
+    s.change(trees[1][1], "b.txt", "b-p38\n")
+    s.change(trees[2][1], "GATE_RED", "красная\n")
+    res = submit_batch(s, "П38", [b for b, _ in trees], MQ_STUB_MOVE_ONCE=f"{s.proj}:dev-map.yaml")
+    check("П38: коды 0, 0, 3", [0, 0, 3], [res[b][0] for b, _ in trees])
+    check("П38: прогонов ворот 2 (деление 3 → 2, повтор картой без ворот)", 2, len(s.gate_blocks()))
+    check("П38: у зелёных повторов_без_ворот 1", [1, 1],
+          [res[trees[k][0]][1].get("повторов_без_ворот") for k in (0, 1)])
+    check("П38: в master правки зелёных, GATE_RED нет", ("a-p38\n", "b-p38\n", False),
+          (s.read("a.txt"), s.read("b.txt"), (s.proj / "GATE_RED").exists()))
+
+def case_p39_notes_shift_no_gates(tmp: Path) -> None:
+    """Сдвиг master записями писателей в память/ (отметки, ORDERS) — повтор без ворот, как
+    картой: ворота их не судят, а круг стоит 25–50 мин (владелец 30.11). Память, которую
+    правит и ветка, — уже не чужая запись: ворота повторяются."""
+    # Поломка: «только картой» без память/ — 2 прогона; без сверки с файлами ветки — 1 у второго.
+    print("П39) master сдвинут записью в память/ — ворота не повторяются")
+    s = Stand(tmp / "П39")
+    notes = "".join(f"строка {k}\n" for k in range(10))
+    s.change(s.proj, "память/x.md", notes, "память")
+    branch, wt = s.tree("p39a")
+    s.change(wt, "a.txt", "a-p39\n")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
+    check("П39: код 0, прогонов ворот 1, повторов_без_ворот 1", (0, 1, 1),
+          (code, len(s.gate_blocks()), data.get("повторов_без_ворот")))
+    s = Stand(tmp / "П39б")
+    s.change(s.proj, "память/x.md", notes, "память")
+    branch, wt = s.tree("p39b")
+    s.change(wt, "память/x.md", "ветка\n" + notes)
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
+    check("П39б: память ветки задета сдвигом — код 0, прогонов ворот 2, повторов_без_ворот 0",
+          (0, 2, 0), (code, len(s.gate_blocks()), data.get("повторов_без_ворот")))
+
+
+def batch_size_state(s: Stand) -> int | None:
+    path = s.logs / "merge-queue" / "размер-пачки.json"
+    return json.loads(path.read_text(encoding="utf-8")).get("размер") if path.exists() else None
+
+
+def put_batch_size(s: Stand, size: int) -> None:
+    (s.logs / "merge-queue").mkdir(parents=True, exist_ok=True)
+    (s.logs / "merge-queue" / "размер-пачки.json").write_text(json.dumps({"размер": size}),
+                                                             encoding="utf-8")
+
+
+def case_p37_adaptive_batch_size(tmp: Path) -> None:
+    """Размер пачки по обстановке (владелец 29.11): зелёная пачка — следующая на 2 больше,
+    красная — вдвое меньше; сверху — ждущие заявки и потолок MERGE_QUEUE_BATCH_MAX. Размер —
+    файл состояния очереди: следующий слиятель (другой процесс) берёт его, а не ключ."""
+    # Поломка: рост на 1 — 3 → 4 → 5, пачки 3 и 2 не сходятся; красная −1 вместо вдвое — 6;
+    # без потолка — 5 при потолке 4; размер не читается из файла — пачка из 5 одним блоком.
+    print("П37) размер пачки: +2 за зелёную, вдвое за красную, потолок, файл состояния")
+    s = Stand(tmp / "П37")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="12")
+    put_batch_size(s, 3)
+    trees = [s.tree(f"p37{x}") for x in "abcde"]
+    for (_, wt), name in zip(trees, "abcef"):
+        s.change(wt, f"{name}.txt", f"{name}-p37\n")
+    res = submit_batch(s, "П37", [b for b, _ in trees])
+    packs = []
+    for branch, _ in trees:
+        names = (res[branch][1].get("пачка") or {}).get("ветки") or []
+        if names not in packs:
+            packs.append(names)
+    check("П37: коды 0 ×5", [0] * 5, [res[b][0] for b, _ in trees])
+    check("П37: пачки 3 и 2 (размер 3, затем 5 при двух ждущих)", [3, 2], [len(p) for p in packs])
+    check("П37: после двух зелёных размер 3 → 5 → 7", 7, batch_size_state(s))
+    put_batch_size(s, 7)  # каждая ступень — от своего размера: поломка роста не прячет деление
+    branch, wt = s.tree("p37r")
+    s.change(wt, "GATE_RED", "красная\n")
+    code = submit_batch(s, "П37 красная", [branch])[branch][0]
+    check("П37: красная пачка — код 3, размер 7 → 3", (3, 3), (code, batch_size_state(s)))
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="4")
+    put_batch_size(s, 3)
+    branch, wt = s.tree("p37g")
+    s.change(wt, "g.txt", "g-p37\n")
+    code = submit_batch(s, "П37 потолок", [branch])[branch][0]
+    check("П37: зелёная при потолке 4 — размер 3 → 4, не 5", (0, 4), (code, batch_size_state(s)))
+    # Ключ снижен ниже записанного размера: пачку режет потолок, а не файл состояния.
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="2")
+    put_batch_size(s, 9)
+    low = [s.tree(f"p37l{x}") for x in "abc"]
+    for (_, wt), name in zip(low, "hij"):
+        s.change(wt, f"{name}.txt", f"{name}-p37\n")
+    res = submit_batch(s, "П37 снижен", [b for b, _ in low])
+    sizes = {len((res[b][1].get("пачка") or {}).get("ветки") or []) for b, _ in low}
+    check("П37: потолок 2 при размере 9 в файле — пачки не больше 2", 2, max(sizes))
 
 
 def case_p13_orphan_live_pid(tmp: Path) -> None:
@@ -2444,27 +2786,18 @@ def case_p35_map_retry_chain_changed(tmp: Path) -> None:
 
 
 def case_queue_keys_in_sample(tmp: Path) -> None:
-    """Новые ключи очереди — в образце harness.conf с комментарием (§4.5), и связь потолка с
-    пачкой записана над ключом (ревью-2, спорное 1): иначе она живёт только в спеке."""
-    # Поломка: ключей нет в образце — до машин не доходят (deliver_new_keys); потолок без
-    # пометки «не меньше BATCH_MAX−1» поднимут вместе с пачкой — включатся одиночки.
-    print("К) ключи MERGE_QUEUE_BATCH_MAX=4 и MERGE_QUEUE_BISECT_MAX=3 в образце")
+    """Ключ очереди — в образце harness.conf с комментарием (§4.5): MERGE_QUEUE_BATCH_MAX — потолок
+    размера пачки (сам размер — состояние очереди, П37). Ключа потолка поиска пополам нет: запас
+    выводится из длины цепочки, второе ручное число отстало бы от потолка пачки."""
+    # Поломка: ключа нет в образце — до машин не доходит (deliver_new_keys); BISECT_MAX остался —
+    # поднимут потолок пачки и забудут его, поиск пополам упрётся и включит одиночки.
+    print("К) ключ MERGE_QUEUE_BATCH_MAX=12 (потолок) в образце, MERGE_QUEUE_BISECT_MAX — нет")
     lines = (HERE.parent / SAMPLE).read_text(encoding="utf-8").splitlines()
-
-    def found(key: str, value: str) -> int:
-        return next((i for i, l in enumerate(lines) if re.fullmatch(rf'{key}="?{value}"?', l)), -1)
-
-    def comment_above(index: int) -> str:
-        start = index
-        while start > 0 and lines[start - 1].startswith("#"):
-            start -= 1
-        return "\n".join(lines[start:index])
-
-    batch, bisect = found("MERGE_QUEUE_BATCH_MAX", "4"), found("MERGE_QUEUE_BISECT_MAX", "3")
-    check("К: оба ключа в образце с умолчаниями 4 и 3", (True, True), (batch > 0, bisect > 0))
-    check("К: над ключами комментарий; над потолком — связь с BATCH_MAX", (True, True),
-          (batch > 0 and lines[batch - 1].startswith("#"),
-           bisect > 0 and lines[bisect - 1].startswith("#") and "BATCH_MAX" in comment_above(bisect)))
+    batch = next((i for i, l in enumerate(lines) if re.fullmatch(r'MERGE_QUEUE_BATCH_MAX="?12"?', l)), -1)
+    check("К: потолок 12 в образце, над ним комментарий о потолке", (True, True),
+          (batch > 0, batch > 0 and "потолок" in lines[batch - 1]))
+    check("К: ключа MERGE_QUEUE_BISECT_MAX в образце нет", False,
+          any(l.startswith("MERGE_QUEUE_BISECT_MAX=") for l in lines))
 
 
 def case_conflict_utf8_path(tmp: Path) -> None:
@@ -2506,12 +2839,12 @@ RED_ONCE_PROBE = ("import os\nimport pathlib\nimport sys\n\n"
 
 def regate_stand(tmp: Path, name: str, inputs: str | None = REGATE_INPUTS,
                  files: dict | None = None) -> Stand:
-    """Стенд узкого повтора: в master файлы сдвига (`память/x.md`, `scripts/shift_input.py`),
+    """Стенд узкого повтора: в master файлы сдвига (`заметки/x.md`, `scripts/shift_input.py`),
     карта, ключ `выбор_входы:` и свои файлы случая. Файлы под пакетом — и в пакет: иначе правка
     ветки читалась бы как «пакет удалил строки master» (код 7 раньше, чем судит выбор)."""
     s = Stand(tmp / f"узкий-{name}")   # своё имя: «П26», «П27», «П30» у прежних случаев
     rel = "harness/config/release-train.yaml"
-    own = {"память/x.md": "# заметки\n", "scripts/shift_input.py": "# вход сдвига\n",
+    own = {"заметки/x.md": "# заметки\n", "scripts/shift_input.py": "# вход сдвига\n",
            "dev-map.yaml": MAP_TEXT, **(files or {})}
     if inputs:
         own[rel] = s.read(rel) + inputs
@@ -2547,7 +2880,7 @@ def case_regate_outside(tmp: Path) -> None:
     s = regate_stand(tmp, "П26")
     branch, _ = branch_probe_node(s, "r26")
     code, data, _ = s.queue(branch, "--json", MQ_STUB_SLEEP="1",
-                            MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
+                            MQ_STUB_MOVE_ONCE=f"{s.proj}:заметки/x.md")
     check("П26: код 0, повторов 1", (0, 1), (code, data.get("повторов")))
     check("П26: выбор гонялся один раз (первый круг)", ["только=проба-узла"], selection_calls(s))
     check("П26: pre-commit — на обоих кругах", 2, len(s.gate_blocks()))
@@ -2571,6 +2904,22 @@ def case_regate_tip_rules(tmp: Path) -> None:
     check("П27: код 0", 0, code)
     check("П27: второй выбор — ровно проба-вторая", ["только=проба-узла", "только=проба-вторая"],
           selection_calls(s))
+
+
+def case_regate_heavy_secs(tmp: Path) -> None:
+    """Фаза 0 §0.1: узкий повтор выбрал тяжёлую — «тяжёлых_с» итога из узкого прогона (мера §8)."""
+    # Поломка: narrow_regate не копирует тяжёлых_с — у пачки, слитой после узкого повтора,
+    # поле остаётся от лёгкого первого круга (None), и мера §8 пуста ровно для пачек (м8b ревью).
+    print("П27т) узкий повтор с тяжёлой — тяжёлых_с итога из узкого прогона")
+    s = regate_stand(tmp, "П27т", inputs=REGATE_INPUTS
+                     + "входы_проб:\n  scripts/probe_heavy.py: [scripts/shift_input.py]\n")
+    branch, _ = branch_probe_node(s, "r27h")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:scripts/shift_input.py")
+    check("П27т: код 0, повторов 1", (0, 1), (code, data.get("повторов")))
+    check("П27т: узкий выбор — тяжёлая-проба", ["только=проба-узла", "только=тяжёлая-проба"],
+          selection_calls(s))
+    check("П27т: --json и журнал несут тяжёлых_с узкого прогона", (3, 3),
+          (data.get("тяжёлых_с"), s.last_data().get("тяжёлых_с")))
 
 
 def case_regate_chain_changed(tmp: Path) -> None:
@@ -2673,7 +3022,7 @@ def case_regate_rules_moved(tmp: Path) -> None:
     branch, wt = s.tree("r30")
     s.change(wt, "scripts/tool2.py", "второй, ветка\n")
     proc = spawn(s, branch, "--json", MQ_TEST_PAUSE="после_отказа_ff:15",
-                 MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
+                 MQ_STUB_MOVE_ONCE=f"{s.proj}:заметки/x.md")
     marked = wait_for(pause_mark(s, "после_отказа_ff").exists, MARK_WAIT, (proc,))
     if marked:
         gates = s.read("scripts/gates.sh").replace("exit $red\n", ZET_CHECK + "exit $red\n")
@@ -2684,7 +3033,7 @@ def case_regate_rules_moved(tmp: Path) -> None:
           (code, "проверка=проба-зет" in s.gates_sh_log()))
     bare = regate_stand(tmp, "П30б", inputs=None)
     branch, _ = branch_probe_node(bare, "r30b")
-    code, _, _ = bare.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{bare.proj}:память/x.md")
+    code, _, _ = bare.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{bare.proj}:заметки/x.md")
     check("П30б: без ключа выбор_входы — второй круг полный", (0, ["только=проба-узла"] * 2),
           (code, selection_calls(bare)))
 
@@ -2698,7 +3047,7 @@ def case_regate_rules_list_shrunk(tmp: Path) -> None:
     branch, wt = s.tree("r30c")
     s.change(wt, "scripts/tool2.py", "второй, ветка\n")
     proc = spawn(s, branch, "--json", MQ_TEST_PAUSE="после_отказа_ff:15",
-                 MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
+                 MQ_STUB_MOVE_ONCE=f"{s.proj}:заметки/x.md")
     marked = wait_for(pause_mark(s, "после_отказа_ff").exists, MARK_WAIT, (proc,))
     if marked:
         rel = "harness/config/release-train.yaml"
@@ -2759,9 +3108,61 @@ def no_recheck_log(s: Stand) -> list:
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
 
-def master_memory(s: Stand) -> dict:
+def master_memory(s: Stand, raw: bool = False) -> dict:
+    """Память итогов master; без raw — только {sha, красна}: срок «когда» судят свои случаи."""
     path = s.logs / "mq-master-red.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    memory = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return memory if raw else {n: {"sha": v["sha"], "красна": v["красна"]} for n, v in memory.items()}
+
+
+def case_master_unrun_not_remembered(tmp: Path) -> None:
+    """Имя, не прогнанное в узнавании на master (master его не знает), в память не идёт."""
+    # БОЛЬНОЙ СЛУЧАЙ 29.11.2026: «вывод помощников» из ветки на master не прогонялось, а память
+    # записала его «красна на master» — и прощала эту красную каждой следующей ветке.
+    # Поломка: learn_master пишет все имена узнавания, а не только прогнанные.
+    print("М4-1н) не прогнанное на master — не в памяти, не «красна на master»")
+    s = Stand(tmp / "м41н")
+    branch, wt = s.tree("n1")
+    s.change(wt, "scripts/node_lib.py", "# n1\ndef verdict():\n    return 1\n")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_UNRUN_ON_MASTER="проба-узла")
+    check("М4-1н: код 3, узнавание на master было", (3, 2), (code, len(no_recheck_log(s))))
+    check("М4-1н: память пуста, «красны_на_master» []", ({}, []),
+          (master_memory(s), data.get("красны_на_master")))
+
+
+def case_master_memory_expires(tmp: Path) -> None:
+    """Итог master в памяти живёт MERGE_QUEUE_MASTER_MEMORY_TTL_H часов с узнавания: перенос на
+    новый sha срок не продлевает, протухший итог не переносится — узнавание заново."""
+    # БОЛЬНОЙ СЛУЧАЙ 29.11.2026: «отправители» держалась «красной на master» с 28.11 12:50 —
+    # master_verdicts переносил итог на каждый новый sha без конца.
+    # Поломка: срок не судится; перенос ставит «когда» заново; ключ конфига не читается.
+    print("М4-1с) срок итога master: свежий переносится со своим «когда», протухший — узнаётся")
+    s = Stand(tmp / "м41с")
+    set_conf(s, MERGE_QUEUE_MASTER_MEMORY_TTL_H="2")
+    s.change(s.proj, "scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.change(s.pkg, "harness/scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    fresh = time.time() - 3600
+    s.logs.mkdir(parents=True, exist_ok=True)
+    memory = s.logs / "mq-master-red.json"
+    memory.write_text(json.dumps({"проба-узла": {"sha": s.sha(), "красна": True, "когда": fresh}},
+                                 ensure_ascii=False), encoding="utf-8")
+    branch1, wt1 = s.tree("e1")
+    s.change(wt1, "scripts/node_lib.py", "# e1\ndef verdict():\n    return 1\n")
+    s.queue(branch1, "--json")
+    check("М4-1с: свежий (1 ч из 2) — узнавания нет, «когда» прежнее",
+          (["без_соло=проба-узла|узел=# e1"], fresh),
+          (no_recheck_log(s), master_memory(s, raw=True).get("проба-узла", {}).get("когда")))
+
+    memory.write_text(json.dumps({"проба-узла": {"sha": s.sha(), "красна": True,
+                                                 "когда": time.time() - 3 * 3600}},
+                                 ensure_ascii=False), encoding="utf-8")
+    branch2, wt2 = s.tree("e2")
+    s.change(wt2, "scripts/node_lib.py", "# e2\ndef verdict():\n    return 1\n")
+    s.queue(branch2, "--json")
+    learned = master_memory(s, raw=True).get("проба-узла", {}).get("когда") or 0
+    check("М4-1с: протухший (3 ч из 2) — ветка с соло, узнавание заново, «когда» свежее",
+          (["без_соло=|узел=# e2", "без_соло=проба-узла|узел=def verdict():"], True),
+          (no_recheck_log(s)[1:], time.time() - learned < 600))
 
 
 def case_master_red(tmp: Path) -> None:
@@ -2956,9 +3357,12 @@ def case_lq1_built_and_plain_conflict(tmp: Path) -> None:
     print("lq1-б) конфликт в собранном и обычном — код 1")
     s, branch, tip = built_stand(tmp, "lq1б", plain_conflict=True)
     master = s.sha()
-    code, data, _ = s.queue(branch, "--json")
+    code, data, out = s.queue(branch, "--json")
     check("lq1-б: код 1", 1, code)
-    check("lq1-б: конфликт называет оба файла", ["c.txt", BUILT_DOC], sorted(data.get("конфликт") or []))
+    check("lq1-б: конфликт — только обычный файл", ["c.txt"], data.get("конфликт"))
+    check("lq1-б: собранный документ — в «пересоберёт», не в конфликте", [BUILT_DOC], data.get("пересоберёт"))
+    check("lq1-б: вывод объясняет, что документ соберёт очередь", True,
+          f"собранные документы {BUILT_DOC} — сторона любая, пересоберёт очередь (генератор: {BUILD_STUB})" in out)
     check("lq1-б: master и ветка на прежних sha", (master, tip), (s.sha(), s.sha(branch)))
     check("lq1-б: пересборки нет в отчёте", [], data.get("пересобрано") or [])
 
@@ -2982,6 +3386,92 @@ def case_lq1_bad_generator(tmp: Path) -> None:
         check(f"lq1-а2: {label} — код 1, конфликт [документ], пересборки нет", (1, [BUILT_DOC], []),
               (code, data.get("конфликт"), data.get("пересобрано") or []))
         check(f"lq1-а2: {label} — master и ветка на прежних sha", (master, tip), (s.sha(), s.sha(branch)))
+
+
+# ───────────── Д1/Д2: чистый rebase и смешанный конфликт ─────────────
+# Красные до кода: после чистого rebase документ не пересобирался; смешанный конфликт отдавал собранный помощнику.
+
+# Генератор с шапкой «всего: N»: две стороны, добавившие по строке, правят шапку одинаково —
+# rebase без конфликта, а верное число — сумма.
+BUILD_STUB_COUNT = BUILD_STUB_TEXT.replace(
+    'target = root', 'text = f"всего: {text.count(chr(10))}\\n" + text\ntarget = root', 1)
+# Генератор, у которого сборка падает, а --проверить честно видит расхождение.
+BUILD_STUB_BREAKS = BUILD_STUB_COUNT.replace("target.parent.mkdir(parents=True, exist_ok=True)", "sys.exit(1)", 1)
+BASE_ROWS = {"a": "a0", **{f"m{i}": f"m{i}" for i in range(1, 9)}}
+REBUILD_SUBJECT = "Очередь слияния: пересборка собранных документов после rebase"
+
+
+def count_doc(rows: dict) -> str:
+    return f"всего: {len(rows)}\n" + "".join(f"{k}: {v}\n" for k, v in sorted(rows.items()))
+
+
+def rebuild_stand(tmp: Path, name: str, generator: str, master_rows: dict, master_doc: dict) -> tuple:
+    """Ветка добавляет data/b.txt (документ у неё верный для неё одной), master — строки
+    master_rows (с документом master_doc). → (стенд, ветка, вершина ветки)."""
+    s = Stand(tmp / name)
+    data = {f"data/{k}.txt": f"{v}\n" for k, v in BASE_ROWS.items()}
+    commit_files(s.proj, {BUILD_STUB: generator, "harness/config/mechanisms.yaml": BUILT_MECHANISMS,
+                          **data, BUILT_DOC: count_doc(BASE_ROWS)}, "собранный документ стенда")
+    commit_files(s.pkg, {"harness/" + BUILD_STUB: generator}, "генератор стенда")
+    branch, wt = s.tree("rebuild")
+    tip = commit_files(wt, {"data/b.txt": "b\n", BUILT_DOC: count_doc({**BASE_ROWS, "b": "b"})}, "ветка: b")
+    commit_files(s.proj, {**{f"data/{k}.txt": f"{v}\n" for k, v in master_rows.items()},
+                          **master_doc}, "master: правка")
+    return s, branch, tip
+
+
+def master_added(rows: dict) -> tuple:
+    """(строки, файл документа) мастера: добавил строки rows, документ у него верный для него."""
+    full = {**BASE_ROWS, **rows}
+    return rows, {BUILT_DOC: count_doc(full)}
+
+
+def case_rebuild_after_clean_rebase(tmp: Path) -> None:
+    """Д1: rebase чистый, но документ разошёлся с данными двух сторон — очередь пересобирает
+    его коммитом поверх ветки, в master документ равен сборке."""
+    # Поломка: пересборки после чистого rebase нет (документ влит с шапкой «10», верно «11»);
+    # пересборка есть, но коммита нет (документ не в master); путь не в «пересобрано».
+    print("Д1) чистый rebase, документ разошёлся — пересборка коммитом очереди")
+    rows, doc = master_added({"y": "y"})
+    s, branch, tip = rebuild_stand(tmp, "д1", BUILD_STUB_COUNT, rows, doc)
+    code, data, _ = s.queue(branch, "--json")
+    full = {**BASE_ROWS, "b": "b", "y": "y"}
+    check("Д1: код 0", 0, code)
+    check("Д1: документ master равен сборке по данным обеих сторон", count_doc(full), s.read(BUILT_DOC))
+    proc = subprocess.run([sys.executable, str(s.proj / BUILD_STUB), "--проверить"],
+                          env=s.env(), cwd=s.proj, capture_output=True)
+    check("Д1: генератор --проверить на master = 0", 0, proc.returncode)
+    check("Д1: отчёт называет пересобранный документ", [BUILT_DOC], data.get("пересобрано"))
+    subjects = git(s.proj, "log", "--format=%s", "master").splitlines()
+    check("Д1: коммит пересборки в master один", 1, subjects.count(REBUILD_SUBJECT))
+    check("Д1: он поверх коммита ветки", "ветка: b", subjects[subjects.index(REBUILD_SUBJECT) + 1])
+
+
+def case_rebuild_generator_fails(tmp: Path) -> None:
+    """Д1б: генератор падает на пересборке — код 3, master и ветка помощника на прежних sha."""
+    # Поломка: сбой генератора глотается (документ с неверной шапкой влит); сбой даёт код 1 или
+    # исключение вместо 3; ветка помощника сдвинута.
+    print("Д1б) генератор падает на пересборке — код 3, ветка цела")
+    rows, doc = master_added({"y": "y"})
+    s, branch, tip = rebuild_stand(tmp, "д1б", BUILD_STUB_BREAKS, rows, doc)
+    master = s.sha()
+    code, data, out = s.queue(branch, "--json")
+    check("Д1б: код 3", 3, code)
+    check("Д1б: причина названа «пересборка: <генератор>»", True, f"пересборка: {BUILD_STUB}" in out)
+    check("Д1б: master и ветка на прежних sha", (master, tip), (s.sha(), s.sha(branch)))
+
+
+def case_rebuild_fresh_doc_untouched(tmp: Path) -> None:
+    """Д1в: документ свежий — коммита пересборки нет, «пересобрано» пусто."""
+    # Поломка: коммит пересборки делается всегда (пустой или повторный); путь попадает в отчёт
+    # без пересборки.
+    print("Д1в) документ свежий — лишнего коммита нет")
+    s, branch, tip = rebuild_stand(tmp, "д1в", BUILD_STUB_COUNT, {}, {"other.txt": "чужое\n"})
+    code, data, _ = s.queue(branch, "--json")
+    check("Д1в: код 0", 0, code)
+    check("Д1в: «пересобрано» пусто", [], data.get("пересобрано"))
+    check("Д1в: коммита пересборки нет", 0, git(s.proj, "log", "--format=%s", "master").splitlines().count(REBUILD_SUBJECT))
+    check("Д1в: документ — как у ветки", count_doc({**BASE_ROWS, "b": "b"}), s.read(BUILT_DOC))
 
 
 def master_change(s: Stand, rel: str, text: str, message: str) -> None:
@@ -3124,6 +3614,25 @@ def case_lq1_own_fault_not_held(tmp: Path) -> None:
           (data.get("держится") or None, held_names(s), len(rows_of(s, branch, "mq.держится"))))
 
 
+def case_lq1_unrun_not_held(tmp: Path) -> None:
+    """lq1-л (MINOR-2 ревью фазы 0): имя «выбрано, не прогнано» — не красная на master. Его не
+    гонят на master, заявка не держится: код 3, причина «не прогнано», имя — в «не_прогнано»."""
+    # Поломка: red_names кладёт не прогнанное в «красные», learn_master гонит его на master, там
+    # оно тоже не прогнано — «красна и на master», blameless → заявка держится до зелёного master,
+    # которого для этого имени не будет (держание до потолка и срока на каждой подаче).
+    print("lq1-л) выбрано, не прогнано — не держится, на master не гонится")
+    s = Stand(tmp / "lq1л")
+    branch, _ = branch_probe_node(s, "unrun")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_UNRUN="проба-узла")
+    check("lq1-л: код 3, причина «не прогнано», не_прогнано [проба-узла]",
+          (3, "не прогнано", ["проба-узла"]), (code, data.get("причина"), data.get("не_прогнано")))
+    check("lq1-л: на master не гонялось — выбор звался один раз", ["только=проба-узла"],
+          selection_calls(s))
+    check("lq1-л: красны_на_master пусто, не держится, строки mq.держится нет", ([], None, [], 0),
+          (data.get("красны_на_master") or [], data.get("держится") or None, held_names(s),
+           len(rows_of(s, branch, "mq.держится"))))
+
+
 def case_lq1_unrelated_shift_keeps_held(tmp: Path) -> None:
     """lq1-ж: master сдвинут мимо входов проба-узла, запомненный итог master по ней всё ещё
     красный — держимая не подаётся (горячий круг: тот же отказ на каждой подаче)."""
@@ -3185,18 +3694,47 @@ def case_lq1_tidy_merges_released(tmp: Path) -> None:
     check("lq1-к: ни в держатся/, ни в заявках", ([], []), (held_names(s), queued_names(s)))
 
 
-CASES = (case_a_fast_forward, case_b_master_moved, case_c_conflict, case_d_red_gate,
+STUB_MEMORY = """#!/usr/bin/env bash
+printf '%s\\n' "${MERGE_QUEUE_LOCK_HELD:-нет}" >> "$LOG_DIR/stub-memory.log"
+git add -- память && git commit -qm "Сохранил в git файлы памяти" -- память
+"""
+
+
+def case_memory_before_pack(tmp: Path) -> None:
+    # Поломка: очередь не зовёт демона памяти перед пачкой — под её замком он откладывает
+    # коммит, и пачки подряд держали бы память без конца (30.11 03:37–07:0x).
+    print("пм) память, отложенная замком, — коммитом очереди до пачки")
+    s = Stand(tmp / "пм")
+    s.change(s.proj, "harness/demons/memory-commit.sh", STUB_MEMORY, "демон памяти стенда")
+    branch, wt = s.tree("pm")
+    s.change(wt, "a.txt", "a1\n", "правка ветки")
+    s.write(s.proj, "память/ORDERS.md", "указание\n")
+    results = submit_batch(s, "пм", [branch])
+    check("пм: код 0", 0, results[branch][0])
+    log = s.logs / "stub-memory.log"
+    check("пм: демона памяти звали с замком очереди", [str(s.logs / "merge-queue.lock")],
+          log.read_text(encoding="utf-8").split() if log.exists() else [])
+    subjects = git(s.proj, "log", "--format=%s", "master").splitlines()[:2]
+    check("пм: память в master до слитой ветки", ["правка ветки", "Сохранил в git файлы памяти"],
+          subjects)
+    check("пм: память до пачки — ворота один раз", 1, len(s.gate_blocks()))
+
+
+CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case_c_conflict, case_d_red_gate,
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_q_new_sample_key, case_r_key_unwritable,
+         case_n_rollback, case_bad_call, case_q_new_sample_key, case_q3_sample_period_changed,
+         case_r_key_unwritable,
          case_r2_key_root_dir,
-         case_s_package_carried, case_t_dirty_map, case_map_moved_master,
+         case_s_package_carried, case_t_dirty_map, case_t2_map_with_archive,
+         case_map_moved_master,
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
          case_u_broken_map,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree,
          case_y_unified_carried,
-         case_sel_graph_red, case_sel_doc_only, case_sel_ceiling, case_sel_green,
+         case_sel_graph_red, case_sel_heavy_all, case_sel_doc_only, case_sel_ceiling, case_sel_green,
+         case_sel_readers_visible,
          case_sel_shared_node, case_sel_same_tree, case_sel_slot_wait,
          case_lock_wait_covers_ceiling, case_sel_slot_never, case_sel_ceiling_from_master,
          case_sel_record_ceiling, case_sel_record_red, case_sel_range_from_rebase,
@@ -3205,7 +3743,7 @@ CASES = (case_a_fast_forward, case_b_master_moved, case_c_conflict, case_d_red_g
          case_p1_code8_by_pulse, case_p2_precommit_names, case_p3_no_reasonless_code3,
          case_p4_single_as_today, case_p5_atomic_and_broken, case_p6_queued_while_locked,
          case_p7_release_race, case_p8_batch_one_gate, case_p9_conflict_master,
-         case_p9b_conflict_neighbour, case_p10_bisect_last, case_p11_bisect_ceiling,
+         case_p9b_conflict_neighbour, case_p10_bisect_last, case_gates_judge_batch_base,
          case_p12_tail_back, case_p13_orphan_live_pid, case_p14_gate_seconds_plain,
          case_p16_return_no_code8, case_p17_release_after_own, case_p18_killed_after_result,
          case_p19_killed_after_ff, case_p20_killed_submit, case_p21_package_mid_chain,
@@ -3216,18 +3754,28 @@ CASES = (case_a_fast_forward, case_b_master_moved, case_c_conflict, case_d_red_g
          case_p31_broken_yaml_keeps_package, case_p32_in_master_before_clean,
          case_p33_commits_after_claim, case_p34_conflict_first,
          case_p35_map_retry_chain_changed, case_queue_keys_in_sample,
+         # очередь пачками: деление красной пачки пополам — красные до кода
+         case_p36_red_first_bisect_halves,
+         case_release_yield,
+         case_p38_red_found_map_retry,
+         case_p39_notes_shift_no_gates,
+         # размер пачки по обстановке (владелец 29.11): красные до кода
+         case_p37_adaptive_batch_size,
          # читаемые пути и узкий повтор (спека пропускной способности очереди §0, §4.0)
          case_conflict_utf8_path, case_regate_outside, case_regate_tip_rules,
+         case_regate_heavy_secs,
          case_regate_chain_changed, case_regate_red_once, case_regate_map_only,
          case_regate_shift_red, case_regate_race, case_regate_rules_moved,
          case_regate_rules_list_shrunk, case_regate_no_selection,
          case_red_names,
          case_master_red, case_master_green_remembered, case_queue_own_files,
+         case_master_unrun_not_remembered, case_master_memory_expires,
          # отказ не по вине ветки (lq1): красные до кода
          case_lq1_built_conflict_rebuilt, case_lq1_built_and_plain_conflict,
          case_lq1_blameless_held, case_lq1_held_resubmitted, case_lq1_held_expired,
          case_lq1_own_fault_not_held, case_lq1_bad_generator,
-         case_lq1_unrelated_shift_keeps_held, case_lq1_helper_resubmits_held,
+         case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_fresh_doc_untouched,
+         case_lq1_unrelated_shift_keeps_held, case_lq1_helper_resubmits_held, case_lq1_unrun_not_held,
          case_lq1_fix_merged_releases_held, case_lq1_tidy_merges_released)
 
 

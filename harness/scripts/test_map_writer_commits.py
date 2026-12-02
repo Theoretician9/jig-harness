@@ -17,6 +17,7 @@ Last line: `map-writer-commits: случаев N, падений F`.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import io
 import os
@@ -191,13 +192,38 @@ def section_untracked(tmp: Path) -> None:
     check("молча: карта вне git — не отказ", "", err.getvalue())
 
 
+def section_queue_lock(tmp: Path) -> None:
+    print("── замок очереди слияния занят: запись есть, коммит отложен; свободен — коммит ──")
+    st = Stand(tmp, "queue-lock")
+    queue_lock = Path(os.environ["LOG_DIR"]) / "merge-queue.lock"
+    with open(queue_lock, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done, err = st.write("hr.during-pack")
+    check("БОЛЬНОЙ СЛУЧАЙ 30.11: пачка идёт — запись состоялась", True, done)
+    check("пачка идёт — коммита в master нет", 1, st.commits())
+    check("пачка идёт — карточка на диске, карта изменена", (True, True),
+          ("- id: hr.during-pack" in st.map.read_text(encoding="utf-8"), "dev-map.yaml" in st.dirty()))
+    check("отложенный коммит назван в stderr", True, "отложен" in err)
+    seen = tmp / "queue-lock-seen"
+    hook = st.repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f'#!/bin/sh\nif flock -n "{queue_lock}" true; then echo free; else echo held; fi'
+                    f' > "{seen}"\n', encoding="utf-8")
+    hook.chmod(0o755)
+    st.write("hr.after-pack")
+    check("замок свободен — коммит лёг", 2, st.commits())
+    check("во время коммита замок очереди держит писатель", "held",
+          seen.read_text().strip() if seen.exists() else "хук не звался")
+
+
 SECTIONS = (section_commits, section_merge_queue, section_foreign_edit, section_under_lock,
-            section_commit_refused, section_untracked)
+            section_commit_refused, section_untracked, section_queue_lock)
 
 
 def main() -> int:
     live_before = sha1(LIVE_MAP)
     with tempfile.TemporaryDirectory(prefix="map-writer-commits-") as tmp:
+        # Свой LOG_DIR: замок очереди стенда, не боевой — живая пачка не краснила бы пробу.
+        os.environ["LOG_DIR"] = tmp
         for section in SECTIONS:
             try:
                 section(Path(tmp))

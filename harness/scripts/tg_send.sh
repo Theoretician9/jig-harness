@@ -71,7 +71,7 @@ OUT_LOG="$LOG_DIR/tg_out.jsonl"
 # его собирались отправить. Уровень языка кладётся рядом с текстом — иначе
 # следующий замер не отличит «написано сложно при простом уровне» от
 # «написано сложно, когда простого ещё не просили».
-zapisat_ishodyashchee() {  # $1 = текст, $2 = способ доставки (widget|text)
+zapisat_ishodyashchee() {  # $1 = текст, $2 = способ доставки (widget|text|file)
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     LANG_LEVEL_NOW=$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")
     jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg uroven "$LANG_LEVEL_NOW" \
@@ -211,6 +211,33 @@ send_text() {  # кусок текста [, reply_markup]
     jq -cn --arg ts "$(date -Is)" --arg why "виджет не принят — статус ушёл текстом" \
         --arg api "$(printf '%.300s' "$why")" --argjson code "$rc" \
         '{ts:$ts, script:"tg_send", why:$why, api:$api, widget_code:$code}' >> "$FAIL_LOG" 2>/dev/null || true
+    return 1
+}
+
+# Статус картинкой по задачам: status_picture.py рисует PNG («сделано / делается / дальше»),
+# уходит файлом с подписью-итогом. Токен — через stdin (curl -K -), не в argv. Отказ не refuse:
+# следом идёт виджет, потом текст; причина ложится в журнал отказов.
+отправить_картинку() {  # JSON статуса в $STATUS_JSON; rc=0 — доставлено
+    local picture="$PROJECT_DIR/scripts/status_picture.py" png caption resp markup why rc=0
+    [ -r "$picture" ] && [ -r "$PROJECT_DIR/dev-map.yaml" ] || return 1
+    png=$(mktemp "${TMPDIR:-/tmp}/status-picture.XXXXXX.png") || return 1
+    caption=$(printf '%s' "$STATUS_JSON" | python3 "$picture" --карта "$PROJECT_DIR/dev-map.yaml" \
+        --git "$PROJECT_DIR" --статус-json - --png "$png" 2>"$png.err") || rc=$?
+    if [ "$rc" = 0 ]; then
+        markup=$(live_map_markup)
+        resp=$(printf 'url = "%s/sendPhoto"\n' "$API" | curl -sS --max-time 60 -K - -X POST \
+            -F "chat_id=$TG_CHAT_ID" -F "photo=@$png" -F "caption=$caption" \
+            ${markup:+-F "reply_markup=$markup"} 2>&1) || rc=$?
+        if [ "$rc" = 0 ] && ! printf '%s' "$resp" | jq -e '.ok == true' >/dev/null 2>&1; then rc=1; fi
+        why="$resp"
+    else
+        why=$(cat "$png.err" 2>/dev/null)
+    fi
+    rm -f "$png" "$png.err"
+    [ "$rc" = 0 ] && return 0
+    jq -cn --arg ts "$(date -Is)" --arg why "картинка не принята — статус пробует виджет" \
+        --arg api "$(printf '%.300s' "$why")" --argjson code "$rc" \
+        '{ts:$ts, script:"tg_send", why:$why, api:$api, picture_code:$code}' >> "$FAIL_LOG" 2>/dev/null || true
     return 1
 }
 
@@ -689,7 +716,8 @@ if [ "${1:-}" = "--file" ]; then
         -F "caption=$CAPTION" 2>&1) || refuse "curl не дошёл до API (файл)" "$(printf '%.300s' "$RESP")"
     verdict "$RESP" "файл $FILE"
     отметить_отчёт
-echo "tg_send: файл доставлен (message_id подтверждён)"
+    zapisat_ishodyashchee "${CAPTION_TAIL:-$CAPTION}" file
+    echo "tg_send: файл доставлен (message_id подтверждён)"
     if [ -n "$CAPTION_TAIL" ]; then
         отправить_текст_частями "$CAPTION_TAIL"
         echo "tg_send: подпись (${#CAPTION_TAIL} зн.) доставлена целиком, частей: $TOTAL_PARTS"
@@ -776,7 +804,9 @@ rm -f "$MARK_ERR"
 # Окружение главнее harness.conf (konf_zagruzit); ни там, ни там — виджет включён.
 STATUS_WIDGET="${STATUS_WIDGET:-1}"
 DELIVERY_METHOD=text
-if [ "$STATUS_DOOR" = 1 ] && [ -n "${STATUS_JSON:-}" ] && [ "$STATUS_WIDGET" != 0 ] && отправить_виджет; then
+if [ "$STATUS_DOOR" = 1 ] && [ -n "${STATUS_JSON:-}" ] && [ "${STATUS_PICTURE:-1}" != 0 ] && отправить_картинку; then
+    DELIVERY_METHOD=picture
+elif [ "$STATUS_DOOR" = 1 ] && [ -n "${STATUS_JSON:-}" ] && [ "$STATUS_WIDGET" != 0 ] && отправить_виджет; then
     DELIVERY_METHOD=widget
 else
     отправить_текст_частями "$TEXT"

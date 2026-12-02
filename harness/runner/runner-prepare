@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""runner-prepare — первый шаг коробки прогона (ExecStartPre, спека §4.1, §7.5).
+
+Временное дерево повторяет приём run_gates дословно (Ф-15): HEAD = основа,
+индекс и файлы = предмет.
+
+  git clone --shared --no-checkout <repo>/project.git /w/project
+  git -C /w/project checkout -q --detach <основа>
+  git -C /w/project read-tree --reset -u <предмет>
+
+Пакет — так же в /w/package с основа = предмет = пакет. --shared берёт объекты
+из репозитория (коробке он только на чтение) и пишет лишь в /w.
+
+Запуск: runner-prepare <id> · runner-prepare --selftest (без сервера).
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+
+def load_entry():
+    """Регулярка id и дверь стенда — у входа; копия разошлась бы с ним молча.
+    В дереве вход лежит рядом, на сервере — в /usr/local/bin (root:root 755)."""
+    here = Path(__file__).resolve().parent / "runner-entry"
+    path = here if here.is_file() else Path("/usr/local/bin/runner-entry")
+    loader = importlib.machinery.SourceFileLoader("runner_entry", str(path))
+    spec = importlib.util.spec_from_loader("runner_entry", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ENTRY = load_entry()
+
+
+def box_paths(run_id: str) -> dict[str, Path]:
+    """Пути коробки. Стенд (RUNNER_STAND_ROOT) кладёт их под run/<id>, как их видит юнит по BindPaths."""
+    stand = ENTRY.stand_root()
+    if stand is None:
+        return {"job": Path("/etc/harness/задание.json"), "w": Path("/w"), "out": Path("/out"),
+                "repo": Path("/srv/runner/repo")}
+    run = Path(stand) / "run" / run_id
+    return {"job": run / "etc-harness" / "задание.json", "w": run / "w", "out": run / "out",
+            "repo": Path(stand) / "repo"}
+
+
+def git_steps(repo: Path, dest: Path, base: str, subject: str) -> list[tuple[str, list[str]]]:
+    """Шаги git дерева dest: (имя шага, доводы git).
+
+    repo/*.git принадлежит runner:runner-box, а клонирует пользователь коробки runner-sN:
+    без safe.directory git отвергает репозиторий чужого владельца («dubious ownership»).
+    Репозиторий открывает не сам clone, а его upload-pack, и «git -c» ему не передаётся
+    (git 2.43): safe.directory идёт в команду upload-pack."""
+    upload_pack = shlex.join(["git", "-c", f"safe.directory={repo}", "upload-pack"])
+    return [("clone", ["clone", "-q", "--shared", "--no-checkout", "-u", upload_pack, str(repo), str(dest)]),
+            ("checkout", ["-C", str(dest), "checkout", "-q", "--detach", base]),
+            ("read-tree", ["-C", str(dest), "read-tree", "--reset", "-u", subject])]
+
+
+def run_git(name: str, args: list[str]) -> None:
+    done = subprocess.run(["git", *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"git {name}: {done.stderr.strip()}")
+
+
+def prepare(repo: Path, dest: Path, base: str, subject: str) -> None:
+    """Дерево dest из голого repo: HEAD = base, индекс и файлы = subject."""
+    for name, args in git_steps(repo, dest, base, subject):
+        run_git(name, args)
+
+
+def selftest() -> int:
+    import tempfile
+    failures = []
+    paths = 0
+
+    def check(name: str, expected, actual) -> None:
+        nonlocal paths
+        paths += 1
+        if expected == actual:
+            print(f"  ок    {name}")
+        else:
+            failures.append(name)
+            print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+    def git(repo: Path, *args: str) -> str:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else f"код {done.returncode}"
+
+    def attempt(call) -> str:
+        try:
+            call()
+            return "ок"
+        except Exception as why:  # заглушка или поломка — случай ПЛОХО, а не обрыв самотеста
+            return f"исключение: {why!r}"
+
+    # Чужие настройки git (хуки, шаблоны) не должны решать за стенд.
+    os.environ.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    with tempfile.TemporaryDirectory() as tmp:
+        stand = Path(tmp)
+        work, bare = stand / "work", stand / "repo" / "project.git"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        ident = ["-c", "user.name=стенд", "-c", "user.email=stand@localhost"]
+        (work / "a.txt").write_text("основа\n", encoding="utf-8")
+        (work / "b.txt").write_text("уйдёт\n", encoding="utf-8")
+        git(work, "add", "-A")
+        git(work, *ident, "commit", "-q", "-m", "основа")
+        base = git(work, "rev-parse", "HEAD")
+        (work / "a.txt").write_text("предмет\n", encoding="utf-8")
+        (work / "b.txt").unlink()
+        (work / "c.txt").write_text("новый\n", encoding="utf-8")
+        git(work, "add", "-A")
+        git(work, *ident, "commit", "-q", "-m", "предмет")
+        subject = git(work, "rev-parse", "HEAD")
+        subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+
+        dest = stand / "w" / "project"
+        check("подготовка проекта без исключения", "ок", attempt(lambda: prepare(bare, dest, base, subject)))
+        # ловит B-1: checkout предмета — HEAD = предмет, разница пуста.
+        check("HEAD = основа", base, git(dest, "rev-parse", "HEAD"))
+        # ловит: read-tree основы или без --reset — индекс не предмет.
+        check("diff --cached = предмет − основа", "a.txt b.txt c.txt",
+              " ".join(sorted(git(dest, "diff", "--cached", "--name-only").split())))
+        # ловит: read-tree без -u — индекс верный, файлы старые.
+        files = {name: (dest / name).read_text(encoding="utf-8") if (dest / name).is_file() else None
+                 for name in ("a.txt", "b.txt", "c.txt")}
+        check("файлы дерева = предмет", {"a.txt": "предмет\n", "b.txt": None, "c.txt": "новый\n"}, files)
+        # ловит: checkout на ветку — HEAD не отделён.
+        check("HEAD отделён", "код 1", git(dest, "symbolic-ref", "-q", "HEAD"))
+        # ловит: clone без --shared — коробка копирует объекты в /w.
+        check("клон --shared: объекты из репозитория", True,
+              (dest / ".git" / "objects" / "info" / "alternates").is_file())
+
+        # ловит: repo/*.git — runner:runner-box, а клонирует runner-sN: git отвергает чужого
+        # владельца («dubious ownership») без safe.directory. Знак git для тестов делает чужим
+        # любой репозиторий; на шаги в своём дереве (checkout, read-tree) он тоже действует,
+        # поэтому судится один клон. Живьём поймано 26.11 (сверка §9.1, первый прогон упал).
+        os.environ["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+        foreign = stand / "w" / "foreign"
+        check("клон из репозитория чужого владельца идёт", "ок",
+              attempt(lambda: run_git(*git_steps(bare, foreign, base, subject)[0])))
+        check("клон из чужого — тоже --shared", True,
+              (foreign / ".git" / "objects" / "info" / "alternates").is_file())
+        del os.environ["GIT_TEST_ASSUME_DIFFERENT_OWNER"]
+
+        package = stand / "w" / "package"
+        check("подготовка пакета без исключения", "ок", attempt(lambda: prepare(bare, package, subject, subject)))
+        check("пакет: HEAD = пакет", subject, git(package, "rev-parse", "HEAD"))
+        check("пакет: разница пуста", "", git(package, "diff", "--cached", "--name-only"))
+
+    print(f"SELFTEST runner-prepare: {'зелёный' if not failures else 'КРАСНЫЙ'} "
+          f"(путей {paths}, ПЛОХО {len(failures)})")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--selftest"]:
+        return selftest()
+    if len(argv) != 1 or not ENTRY.valid_id(argv[0]):
+        print("runner-prepare: ждали «<id>» или --selftest", file=sys.stderr)
+        return 2
+    box = box_paths(argv[0])
+    job = json.loads(box["job"].read_text(encoding="utf-8"))
+    try:
+        prepare(box["repo"] / "project.git", box["w"] / "project", job["основа"], job["предмет"])
+        prepare(box["repo"] / "package.git", box["w"] / "package", job["пакет"], job["пакет"])
+    except RuntimeError as why:
+        print(f"runner-prepare: {why}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

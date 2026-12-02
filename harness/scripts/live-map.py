@@ -8,21 +8,19 @@
 
 Откуда что берётся (своих журналов событий и замеров сборщик не заводит; журнал
 запусков live-map пишет events.run, и в ленту событий он не идёт):
-- части и их контракты — модуль architecture (имя файла реестра живёт только
-  там: второй судья был бы вторым источником правды);
 - события — журналы из journals.yaml через events.iter_journal_events;
-- место события — поле `элемент` паспорта механизма в mechanisms.yaml;
-- какое событие какое ребро — таблица harness/config/live-map.yaml;
-- исполнители — журнал вызовов-агентов, задача → элемент из dev-map.yaml;
-- доля ядра части — витрина процессов, процесс → механизм по process-library.yaml.
+- объект и связь события — таблица harness/config/live-map.yaml;
+- исполнители — журнал вызовов-агентов, название задачи — из dev-map.yaml.
 
 Режимы: без доводов — демон; `--один-снимок [--отчёт]` — один снимок и выход;
-`--selftest` — сверка таблицы рёбер с реестром и journals.yaml.
+`--selftest` — сверка таблицы объектов и связей с journals.yaml.
 """
+import ast
 import datetime as dt
 import fcntl
 import functools
 import json
+import math
 import os
 import re
 import sys
@@ -36,23 +34,36 @@ sys.path.insert(0, str(HERE / "lib"))
 import yaml  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
-import process_library  # noqa: E402
-try:
-    import architecture  # noqa: E402
-except ImportError:
-    architecture = None   # итерация архитектуры не влита — состояние 6 спеки
+import owner_word  # noqa: E402
+import accounts  # noqa: E402
+import agent_processes  # noqa: E402
 
 # Через CSafeLoader: mechanisms.yaml около 900 КБ, чистый Python разбирает его
 # секундами, а старт обязан уложиться в три.
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 CONF = HERE.parent / "harness" / "config"
+MAX_AGENT_LINES = 3
+NO_TASK = ("", "-")               # запуск без карточки: в журнале пусто или «-»
+MAX_TITLE = 34                   # название задачи в сводке исполнителей
 FIRST_READ_TAIL = 256 * 1024     # первый запуск читает только хвост журнала
+DAY_BACK_BYTES = 4 * 1024 * 1024  # хвост журнала, из которого берутся сутки при старте
 MAX_SNAPSHOT_BYTES = 65536
 MAX_EVENTS = 200
+MAX_SHIFT_STARTS = 20            # сессий с хранимым началом: старые вытесняются
+MAX_SHIFT_ROWS = 300             # строк rotation в состоянии: сессия держится сутки
 TOKEN_JOURNAL = re.compile(r"tokens-\d{4}-\d{2}")
 OWN_JOURNAL = "live-map"
 STATE_NAME = "live-map-state"
 HOUR = dt.timedelta(minutes=60)
+MINUTE = "%Y-%m-%dT%H:%M"      # ключ минутной корзины счётчиков за час
+EVOLUTION_NET_FILE = "evolution-net.json"
+# Тот же множитель, что DEFAULT_MULT в harness/demons/heartbeat-watch.sh: сторож молчит, когда метка старше двух периодов.
+HEARTBEAT_MULT = 2
+# Машина жёлтая выше этой доли ядер; Топливо — с этой доли лимита подписки (в процентах).
+MACHINE_BUSY = 0.7
+FUEL_WARN = 80
+LIMIT_WINDOWS = {"five_hour": "5 ч", "seven_day": "7 дн"}
+FINDING_PATH = re.compile(r"находки/(?P<copy>[^/]+)/(?P<date>\d{4}-\d{2}-\d{2})-")
 
 
 @functools.lru_cache(maxsize=1)
@@ -62,6 +73,11 @@ def conf_file():
 
 def conf_value(key, default=None):
     return os.environ.get(key) or conf_file().get(key) or default
+
+
+def day_seconds():
+    """Горизонт «за сутки»: единственное место, где он назван."""
+    return setting("LIVE_MAP_DAY_S", 86400)
 
 
 def setting(key, default):
@@ -78,8 +94,9 @@ def own_state_dir():
     """Состояние и замок — под LOG_DIR: STATE_DIR на живой машине принадлежит root,
     а LOG_DIR — agent (там же места пула heavy-slots), и копии не нужен шаг root.
     Уборка журналов чистит только файлы верхнего уровня; снесённый каталог стоит
-    лишь повторного чтения хвостов."""
-    path = Path(events.log_dir()) / STATE_NAME
+    лишь повторного чтения хвостов. LIVE_MAP_STATE_DIR — свой каталог для ручного
+    снимка и проб: курсор живого сборщика остаётся на месте."""
+    path = Path(os.environ.get("LIVE_MAP_STATE_DIR") or Path(events.log_dir()) / STATE_NAME)
     try:
         path.mkdir(mode=0o700, exist_ok=True)
     except OSError as err:
@@ -105,53 +122,81 @@ def age_s(text, now):
     return (now - parse_ts(text)).total_seconds()
 
 
-# --- реестр и таблица рёбер ---------------------------------------------------
-
-def load_registry():
-    """Реестр частей или None: нет модуля или файла — состояние 6 спеки."""
-    if architecture is None:
-        return None
-    try:
-        return architecture.load()
-    except architecture.RegistryError:
-        return None
+# --- таблица объектов и связей ---------------------------------------------------
 
 
 def load_table(path):
-    """Таблица live-map.yaml: рёбра и процессы, приписанные к части данными."""
+    """Таблица live-map.yaml: объекты, связи и журналы, которыми их считают."""
     return (yaml_load(path) or {}) if Path(path).exists() else {}
-
-
-def load_edges(path):
-    return list(load_table(path).get("рёбра") or [])
 
 
 def edges_path():
     return os.environ.get("LIVE_MAP_EDGES") or CONF / "live-map.yaml"
 
 
-def edge_claims(edges, registry, journals):
-    """Претензии таблицы к реестру: журнала нет или пары нет в контрактах."""
-    parts = {p["id"]: p for p in registry.get("части") or []}
-    claims = []
-    for row in edges:
-        if row.get("журнал") not in journals:
-            claims.append(f"журнала {row.get('журнал')} нет")
-            continue
-        src, dst = row.get("от"), row.get("к")
-        if str(src).startswith("внешний:"):
-            declared = any(i.get("от") == src for i in (parts.get(dst) or {}).get("входы") or [])
-        else:
-            declared = any(o.get("кому") in (dst, "*") for o in (parts.get(src) or {}).get("выходы") or [])
-        if not declared:
-            claims.append(f"пары {src} → {dst} нет")
+def row_matches(row, journal, event):
+    names = row.get("события") or []
+    return row.get("журнал") == journal and ("*" in names or event in names)
+
+
+def object_row(table, journal, event):
+    """Строка журналы_объектов события: первая подходящая, иначе None."""
+    return next((row for row in table.get("журналы_объектов") or [] if row_matches(row, journal, event)), None)
+
+
+def object_of(table, journal, event):
+    return (object_row(table, journal, event) or {}).get("объект")
+
+
+def count_key(table, journal, ev):
+    """Корзина счёта события: объект, а у строки «по_сессии» — объект своей сессии.
+    Толчок отставной сессии не должен менять число и «последнее» живой."""
+    row = object_row(table, journal, ev.event)
+    if row is None:
+        return None
+    return f"{row['объект']}#{ev.session}" if row.get("по_сессии") and ev.session else row["объект"]
+
+
+def link_of(table, journal, event):
+    """Связь события: первая по порядку таблицы, у которой есть подходящая строка."""
+    return next((link.get("id") for link in table.get("связи") or []
+                 if any(row_matches(row, journal, event) for row in link.get("журналы") or [])), None)
+
+
+def queue_dir_names():
+    """Каталоги очереди из QUEUE_DIRS в merge-queue.py: разбор файла, не импорт (дефис в имени)."""
+    tree = ast.parse((HERE / "merge-queue.py").read_text(encoding="utf-8"))
+    consts = {t.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+              and isinstance(node.value, ast.Constant) for t in node.targets if isinstance(t, ast.Name)}
+    dirs = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "QUEUE_DIRS" for t in node.targets))
+    return {consts[e.id] if isinstance(e, ast.Name) else e.value for e in dirs.elts}
+
+
+def queue_dir_claims(dirs):
+    named = [*(dirs.get("в_очереди") or []), *([dirs["держатся"]] if dirs.get("держатся") else [])]
+    return [f"каталога очереди {name} нет в QUEUE_DIRS merge-queue.py" for name in named
+            if name not in queue_dir_names()]
+
+
+def object_claims(doc, journals):
+    """Претензии таблицы объектов и связей: журналов нет, конца отрезка нет, счёт не тот,
+    цвет связи не #rrggbb или повторён — страница красит связь только цветом из таблицы."""
+    rows = list(doc.get("журналы_объектов") or [])
+    rows += [row for link in doc.get("связи") or [] for row in link.get("журналы") or []]
+    ids = {obj.get("id") for obj in doc.get("объекты") or []}
+    claims = [f"журнала {r.get('журнал')} нет" for r in rows if r.get("журнал") not in journals]
+    claims += [f"объекта {end} нет" for link in doc.get("связи") or [] for seg in link.get("отрезки") or [] for end in seg if end not in ids]
+    claims += queue_dir_claims(doc.get("каталоги_очереди") or {})
+    colours = [link.get("цвет") for link in doc.get("связи") or []]
+    claims += [f"связь {link.get('id')}: цвет {link.get('цвет')!r} не #rrggbb" for link in doc.get("связи") or []
+               if not re.fullmatch(r"#[0-9a-f]{6}", str(link.get("цвет")))]
+    claims += [f"цвет {c} у двух связей" for c in sorted(set(colours), key=str) if colours.count(c) > 1 and c]
+    want = doc.get("ждём") or {}
+    for key, items in (("объектов", doc.get("объекты") or []), ("связей", doc.get("связи") or [])):
+        if len(items) != want.get(key):
+            claims.append(f"{key} {len(items)}, ждали {want.get(key)}")
     return claims
-
-
-def edge_key(edges, journal, event):
-    # Первая подходящая строка: порядок таблицы — данные, его видно глазами.
-    return next(([row["от"], row["к"]] for row in edges if row.get("журнал") == journal
-                 and ("*" in row.get("события", []) or event in row.get("события", []))), None)
 
 
 # --- чтение журналов ----------------------------------------------------------
@@ -204,6 +249,28 @@ def read_new(journals, cursor):
         size += nbytes
         found.extend((name, ev) for ev in events.iter_journal_events(name, entry, lines))
     return found, size, count
+
+
+def read_day_back(journals, cursor):
+    """События из хвоста (DAY_BACK_BYTES) каждого читаемого журнала; курсор журнала
+    ставится на конец прочитанных целых строк."""
+    found = []
+    for name, entry in journals.items():
+        if not readable(entry) or TOKEN_JOURNAL.fullmatch(name) or name == OWN_JOURNAL:
+            continue
+        try:
+            path = events.journal_file(entry)
+            st = os.stat(path)
+            start = max(0, st.st_size - DAY_BACK_BYTES)
+            with open(path, "rb") as fh:
+                lines, cut, _ = read_complete(fh, start)
+        except OSError:
+            continue
+        if start > 0:
+            lines = lines[1:]      # хвост начался посреди строки
+        cursor[name] = (st.st_ino, start + cut)
+        found.extend((name, ev) for ev in events.iter_journal_events(name, entry, lines))
+    return found
 
 
 # --- токены и машина ----------------------------------------------------------
@@ -281,7 +348,7 @@ def busy_slots(total):
 
 
 def machine():
-    with open("/proc/loadavg") as fh:
+    with open(os.environ.get("LIVE_MAP_LOADAVG") or "/proc/loadavg") as fh:
         load1 = float(fh.read().split()[0])
     total = setting("HEAVY_SLOTS", 4)
     return {"load1": load1, "ядер": os.cpu_count(), "места": {"занято": busy_slots(total), "всего": total}}
@@ -289,14 +356,14 @@ def machine():
 
 # --- карта задач и механизмов -------------------------------------------------
 
-def devmap_elements():
-    """Задача → элемент реестра из dev-map.yaml (доска board.json полей не несёт)."""
+def devmap_tasks():
+    """Задача → её карточка из dev-map.yaml (доска board.json полей не несёт)."""
     out = {}
 
     def walk(node):
         if isinstance(node, dict):
-            if node.get("id") and node.get("элемент"):
-                out[node["id"]] = node["элемент"]
+            if node.get("id") and "status" in node:
+                out[node["id"]] = node
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -309,123 +376,625 @@ def devmap_elements():
     return out
 
 
-def part_of(element):
-    # Правило «элемент → часть» живёт в модуле architecture; без модуля частей нет.
-    return architecture.part_of(element) if element and architecture else None
+def phrases_path():
+    return os.environ.get("LIVE_MAP_PHRASES") or CONF / "live-map-phrases.yaml"
 
 
-def mechanism_parts():
-    """Файл механизма → id части его `элемент`."""
-    path = os.environ.get("HARNESS_USTROJSTVO") or str(CONF / "mechanisms.yaml")
-    out = {}
-    for row in (yaml_load(path) or {}).get("механизмы") or []:
-        if isinstance(row, dict) and row.get("файл"):
-            out[row["файл"]] = part_of(row.get("элемент"))
-    return out
+def load_phrases():
+    """Словарь живой карты: фразы событий и этапы помощников (данные, не код)."""
+    path = phrases_path()
+    return (yaml_load(path) or {}) if Path(path).exists() else {}
 
 
-def process_parts(mech, assigned):
-    """Процесс витрины → часть. Строка таблицы старше: у агентов (helpers,
-    claude-session…) файла-механизма нет, а нагрузка их — главная. Иначе — первый
-    файл записи process-library.json («механизмы», затем «файлы») с частью."""
-    out = dict(assigned)
-    for row in process_library.registry().get("процессы") or []:
-        if row.get("id") in out:
-            continue
-        files = (row.get("механизмы") or []) + (row.get("файлы") or [])
-        out[row.get("id")] = next((mech[f] for f in files if mech.get(f)), None)
-    return out
+def phrase_of(phrases, name, data=None):
+    """Фраза события; «{поле}» в ней подставляется из data события, без поля — пусто."""
+    text = phrases.get(name) or f"работа: {name}"
+    fields = data if isinstance(data, dict) else {}
+    return re.sub(r"\{(\w+)\}", lambda m: str(fields.get(m[1], "")), text).strip()
+
+
+def count_words(n, one, few, many):
+    """Число со словом: 1 помощник, 2 помощника, 5 помощников."""
+    if n % 10 == 1 and n % 100 != 11:
+        word = one
+    elif 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        word = few
+    else:
+        word = many
+    return f"{n} {word}"
+
+
+def stage_by_words(text, stages):
+    text = str(text or "").lower()
+    return next((row["этап"] for row in stages if any(w in text for w in row["слова"])), None)
+
+
+def stage_of(data, stages, by_type):
+    """Шаг работы помощника, от точного к грубому: флаг ревью, «Вид работы» приказа,
+    тип помощника, слова описания; ничего не названо — просто «работа»."""
+    if data.get("ревью"):
+        return "ревью"
+    return (stage_by_words(data.get("вид"), stages) or by_type.get(data.get("тип"))
+            or stage_by_words(data.get("описание"), stages) or "работа")
 
 
 # --- сборка снимка ------------------------------------------------------------
 
-def edge_list(registry, table):
-    """Рёбра реестра: каждый выход части плюс вход владельца в канал."""
-    edges = [{"от": p["id"], "к": o["кому"], "что": clip(o.get("что"))}
-             for p in registry["части"] for o in p.get("выходы") or []]
-    edges.append({"от": "внешний:владелец", "к": "channel", "что": "сообщения"})
-    have = {(r["от"], r["к"]) for r in table}
-    for edge in edges:
-        edge.update({"источник": (edge["от"], edge["к"]) in have, "событий": 0, "последнее": None})
-    return edges
 
-
-def part_list(registry, mech, shares):
-    # Нет витрины — доля неизвестна (null); витрина есть, процессов части нет — 0.
-    return [{"id": p["id"], "имя": p["имя"],
-             "механизмов": sum(1 for v in mech.values() if v == p["id"]),
-             "событий": 0, "исходы": {},
-             "доля_ядра": round(shares.get(p["id"], 0.0), 4) if shares is not None else None,
-             "последнее": None}
-            for p in registry["части"]]
-
-
-def external_list(registry):
+def place_events(window, phrases, objects):
+    """Окно событий для снимка по времени: каждому — свой объект и своя связь."""
     out = []
-    for part in registry["части"]:
-        names = [i.get("от") for i in part.get("входы") or []] + [o.get("кому") for o in part.get("выходы") or []]
-        for name in names:
-            if str(name).startswith("внешний:") and name not in [x["id"] for x in out]:
-                out.append({"id": name, "имя": name.split(":")[1].capitalize()})
+    for ev in sorted(window, key=lambda x: parse_ts(x["ts"])):
+        out.append({"ts": ev["ts"], "src": clip(ev["src"]), "событие": clip(ev["событие"]),
+                    "исход": clip(ev["исход"]),
+                    "объект": object_of(objects, ev["журнал"], ev["событие"]),
+                    "связь": link_of(objects, ev["журнал"], ev["событие"]),
+                    "фраза": ev.get("фраза") or clip(phrase_of(phrases, ev["событие"])),
+                    "задача": clip(ev.get("task"))})
     return out
 
 
-def place_events(window, mech, parts, edges, table):
-    """Раскладка окна событий по частям и рёбрам; чужие — в «без места».
-    Ребро ищется здесь, по окну: смена таблицы сразу видна и в старых событиях."""
-    by_id = {p["id"]: p for p in parts}
-    nowhere = {"событий": 0, "src": []}
+def hour_edge(now):
+    return (now - dt.timedelta(seconds=setting("LIVE_MAP_HOUR_S", 3600))).strftime(MINUTE)
+
+
+def hour_total(bucket) -> int:
+    return sum(bucket.values())
+
+
+# Объект без своей функции получает общее состояние; функция (item, collector, now) → item.
+OBJECT_BUILDERS = {}
+
+
+def object_state(total, errored):
+    if errored:
+        return "error"
+    return "active" if total > 0 else "quiet"
+
+
+def object_list(doc, collector, now):
+    edge = hour_edge(now)
     out = []
-    for ev in sorted(window, key=lambda x: parse_ts(x["ts"])):
-        pid = mech.get(ev["src"])
-        key = edge_key(table, ev["журнал"], ev["событие"])
-        idx = next((i for i, e in enumerate(edges) if key and [e["от"], e["к"]] == key), None)
-        src, outcome = clip(ev["src"]), clip(ev["исход"])
-        if pid in by_id:
-            part = by_id[pid]
-            part["событий"] += 1
-            part["исходы"][outcome] = part["исходы"].get(outcome, 0) + 1
-            part["последнее"] = {"ts": ev["ts"], "src": src, "событие": clip(ev["событие"])}
-        else:
-            nowhere["событий"] += 1
-            if src not in nowhere["src"]:
-                nowhere["src"].append(src)
-        if idx is not None:
-            edges[idx]["событий"] += 1
-            edges[idx]["последнее"] = ev["ts"]
-        out.append({"ts": ev["ts"], "часть": pid if pid in by_id else None, "src": src,
-                    "событие": clip(ev["событие"]), "исход": outcome, "ребро": idx})
-    return out, nowhere
+    for obj in doc.get("объекты") or []:
+        total = hour_total(collector.hour["объекты"].get(obj["id"]) or {})
+        seen = collector.recent["объекты"].get(obj["id"]) or {}
+        errored = (seen.get("ошибка") or "") >= edge
+        item = {"id": obj["id"], "имя": obj.get("имя"), "знак": obj.get("знак"), "место": obj.get("место"),
+                "состояние": object_state(total, errored), "число": total, "подпись": obj.get("подпись"),
+                "строки": [], "плашка": None, "за_час": total,
+                "последнее": {"ts": seen["ts"], "фраза": seen["фраза"]} if seen else None, "внутри": {}}
+        out.append(OBJECT_BUILDERS.get(obj["id"], lambda it, col, now: it)(item, collector, now))
+    return out
 
 
-def running_agents(launches, task_elements):
+def minutes_ago(ts, now):
+    return ago_words(age_s(ts, now))
+
+
+def owner_object(item, col, now):
+    """Владелец: вопросы без ответа и срока — плашка; когда писал и когда ответили."""
+    asks = len(pending_asks(col.day, now))
+    item["состояние"] = "waiting" if asks else "owner"
+    item["плашка"] = f"ждёт твоей кнопки: {asks}" if asks else None
+    day = col.day
+    if day["inbox"]:
+        item["строки"].append(f"последнее письмо {minutes_ago(day['inbox'], now)}")
+    if day["sent"]:
+        item["строки"].append(f"последний ответ {minutes_ago(day['sent'], now)}")
+    return item
+
+
+# События rotation, которые не толчки, но решают, идёт ли замена смены.
+REPLACE_MARKS = ("rotation_flag_set", "agent_restarted", "work_resumed")
+SILENCE_KICKS = ("pulse_kick", "silence_kick")
+
+
+def shift_lead(table):
+    """Ведущие события смены: строки rotation таблицы, приписанные объекту shift."""
+    return {name for row in table.get("журналы_объектов") or []
+            if row.get("объект") == "shift" and row.get("журнал") == "rotation" for name in row.get("события") or []}
+
+
+def shift_session(rows):
+    """Сессия Смены: живая сессия главной панели по реестру Claude (тот же судья, что у
+    warden); реестр молчит или её строк нет — сессия последнего ведущего события."""
+    panel = agent_processes.session_of_tmux(conf_value("TMUX_SESSION", "agent"))
+    if any(r["сессия"] == panel for r in rows):
+        return panel
+    return max(rows, key=lambda r: parse_ts(r["ts"]))["сессия"]
+
+
+def session_count(item, col, session):
+    """Число, «за_час» и «последнее» Смены: толчки её сессии вместе с толчками без сессии."""
+    key = f"{item['id']}#{session}"
+    total = item["за_час"] + hour_total(col.hour["объекты"].get(key) or {})
+    own, mine = item["последнее"], col.recent["объекты"].get(key)
+    last = max((x for x in (own, mine) if x), key=lambda x: parse_ts(x["ts"]), default=None)
+    item.update({"число": total, "за_час": total,
+                 "последнее": {"ts": last["ts"], "фраза": last["фраза"]} if last else None})
+
+
+def shift_object(item, col, now):
+    """Смена: сессия и её начало, режим, замена и молчание владельцу."""
+    lead = shift_lead(col.objects)
+    rows = [r for r in col.shift["rows"] if r["событие"] in lead]
+    if not rows:
+        return item
+    session = shift_session(rows)
+    session_count(item, col, session)
+    rows = [r for r in rows if r["сессия"] == session]
+    started = col.shift["starts"].get(session) or min((r["ts"] for r in rows), key=parse_ts)
+    marks = [r for r in col.shift["rows"] if r["событие"] in REPLACE_MARKS]
+    replacing = bool(marks) and max(marks, key=lambda r: parse_ts(r["ts"]))["событие"] == "rotation_flag_set"
+    kicks = [r["ts"] for r in rows if r["событие"] in SILENCE_KICKS]
+    sent = col.day["sent"]
+    silent = bool(kicks) and (not sent or (parse_ts(max(kicks, key=parse_ts)) - parse_ts(sent)).total_seconds()
+                              > setting("LIVE_MAP_SILENT_S", 1800))
+    mode = col.shift["mode"]
+    item["внутри"] = {"сессия": session, "с": started, "замена": replacing,
+                      "режим": mode and mode["режим"], "задач": mode and mode["задач"]}
+    begun = parse_ts(started).astimezone()
+    stamp = "%H:%M" if begun.date() == now.date() else "%d.%m %H:%M"
+    item["строки"].append(f"смена {session[:8]} с {begun.strftime(stamp)}")
+    if mode:
+        item["строки"].append(f"режим: {mode['режим']}, задач {mode['задач']}")
+    if item["последнее"]:
+        item["строки"].append(f"последний толчок {minutes_ago(item['последнее']['ts'], now)}")
+    item["состояние"] = "error" if silent else "waiting" if replacing else "active"
+    return item
+
+
+def status_moves(old, new):
+    """Переходы статуса карточек между двумя разрезами {id: статус}; первый разрез — не переход."""
+    return [(key, old.get(key), status) for key, status in new.items() if old and old.get(key) != status]
+
+
+def status_column(statuses, status):
+    return (statuses.get(status) or {}).get("колонка", "прочее")
+
+
+def tasks_object(item, col, now):
+    """Задачи: карточки по колонкам статуса; переходы считает сборщик (task.move)."""
+    names = col.objects.get("статусы_задач") or {}
+    counts = dict.fromkeys([v.get("колонка") for v in names.values()] + ["прочее"], 0)
+    for card in col.tasks.values():
+        counts[status_column(names, card.get("status"))] += 1
+    item["внутри"] = {"статусы": counts}
+    item["строки"] = [f"в работе {counts.get('wip', 0)} · ждут проверки {counts.get('test', 0)} · план {counts.get('plan', 0)}",
+                      f"беклог {counts.get('беклог', 0)}"]
+    return item
+
+
+OBJECT_BUILDERS.update({"owner": owner_object, "shift": shift_object, "tasks": tasks_object})
+
+
+def heartbeat_periods():
+    """HEARTBEAT_PERIODS: «имя:минуты» через пробел → [(имя, минуты)] в порядке записи."""
+    return [(name, int(minutes)) for name, minutes in
+            (pair.rsplit(":", 1) for pair in (conf_value("HEARTBEAT_PERIODS") or "").split())]
+
+
+def mark_age_s(path, now):
+    try:
+        return now.timestamp() - path.stat().st_mtime
+    except FileNotFoundError:
+        return math.inf
+
+
+def watch_marks(periods, hb_dir, now):
+    """Сторожа по меткам свежести: молчит тот, чья метка старше периода × HEARTBEAT_MULT."""
+    silent = [name for name, minutes in periods
+              if mark_age_s(Path(hb_dir) / name, now) > minutes * 60 * HEARTBEAT_MULT]
+    return {"живы": len(periods) - len(silent), "молчат": silent}
+
+
+def runner_state(col, now):
+    """Runner: выключен → идёт → последнее событие журнала runner (писатель прогонов — срез 5)."""
+    if not conf_value("REMOTE_RUNNER"):
+        return {"идёт": 0, "состояние": "выключен", "причина": None}
+    running = len(list((Path(config.конфиг()["STATE_DIR"]) / "runner" / "идут").glob("*")))
+    if running:
+        return {"идёт": running, "состояние": "идёт", "причина": None}
+    last = col.day["runner"]
+    if last:
+        return {"идёт": 0, "состояние": "отказ", "причина": last["причина"]}
+    return {"идёт": 0, "состояние": "нет данных", "причина": None}
+
+
+def runner_line(state):
+    if state["состояние"] == "выключен":
+        return "runner: выключен"
+    if state["состояние"] == "идёт":
+        return f"runner: идёт {state['идёт']}"
+    if state["состояние"] == "отказ":
+        return f"runner: отказ — {state['причина']}"
+    return "runner: включён, событий нет"
+
+
+def machine_object(item, col, now):
+    """Машина: нагрузка, места пула, сторожа по меткам, runner."""
+    load1, cores, seats = (machine()[k] for k in ("load1", "ядер", "места"))
+    watch = watch_marks(heartbeat_periods(), config.heartbeat_dir(), now)
+    runner = runner_state(col, now)
+    hot = load1 > cores
+    busy = load1 > MACHINE_BUSY * cores or seats["занято"] >= seats["всего"]
+    item["состояние"] = "error" if hot or watch["молчат"] else "waiting" if busy else "active"
+    item["число"] = f"{load1:.1f}".replace(".", ",") + f" из {cores}"
+    silent = (f"{count_words(len(watch['молчат']), 'молчит', 'молчат', 'молчат')} ({', '.join(watch['молчат'])})"
+              if watch["молчат"] else "молчащих нет")
+    item["строки"] = [f"места {seats['занято']}/{seats['всего']}",
+                      f"сторожа: {count_words(watch['живы'], 'жив', 'живы', 'живы')}, " + silent,
+                      runner_line(runner)]
+    item["внутри"] = {"нагрузка": round(load1, 2), "ядер": cores, "места": seats, "сторожа": watch, "runner": runner}
+    return item
+
+
+def limit_rates(panel_dir):
+    """Окна файла лимитов подписки с числовыми долей и сроком; файла нет или он битый — пусто."""
+    try:
+        rates = json.loads((Path(panel_dir) / "лимиты-подписки.json").read_text(encoding="utf-8"))["rate_limits"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
+    return {key: v for key, v in rates.items()
+            if isinstance(v, dict) and number(v.get("used_percentage")) and number(v.get("resets_at"))}
+
+
+def subscription_limits(panel_dir, now):
+    """Несброшенное окно лимита подписки с наибольшей долей: (доля, окно, сброс); данных нет — None."""
+    rates = limit_rates(panel_dir)
+    live = [(v["used_percentage"], key, v["resets_at"]) for key, v in rates.items() if key in LIMIT_WINDOWS and v["resets_at"] > now.timestamp()]
+    return max(live, default=None)
+
+
+def human_count(n):
+    """Токены словами: миллионы — «3,3 млн», тысячи — «12 тыс»."""
+    if n >= 1e6:
+        return f"{n / 1e6:.1f}".replace(".", ",") + " млн"
+    if n >= 1e3:
+        return f"{round(n / 1e3)} тыс"
+    return str(n)
+
+
+def account_label(name):
+    return str((accounts.профиль(name) or {}).get("подпись") or name)
+
+
+def account_rows(state, window, now):
+    """Все профили: подпись (имя файла ключа, орг и отпечаток наружу не идут — И-3), идёт ли,
+    в лимите ли и до когда. Долю знает только файл лимитов, и только у идущего аккаунта."""
+    limits = state.get("лимиты") or {}
+    rows = []
+    for profile in accounts.профили():
+        name = profile.get("имя")
+        hit = limits.get(name) or {}
+        reset = hit.get("сброс")
+        held = isinstance(reset, int) and reset > now.timestamp()
+        row = {"имя": account_label(name), "сейчас": name == state.get("идёт"), "в_лимите": held,
+               "сброс": dt.datetime.fromtimestamp(reset).astimezone().isoformat(timespec="seconds") if held else None,
+               "окно": LIMIT_WINDOWS.get(hit.get("окно")) if held else None, "доля": None}
+        if row["сейчас"] and window and not held:
+            share, key, end = window
+            row.update(доля=share, окно=LIMIT_WINDOWS[key],
+                       сброс=dt.datetime.fromtimestamp(end).astimezone().isoformat(timespec="seconds"))
+        rows.append(row)
+    return rows
+
+
+def planned_switch(state):
+    """Куда уйдёт смена: идущее переключение важнее заранее выбранного кандидата готовности."""
+    going = state.get("переключение") or {}
+    if going.get("куда"):
+        return {"куда": account_label(going["куда"]), "идёт": True, "когда": going.get("начало")}
+    ready = state.get("готовность") or {}
+    if ready.get("кандидат") and ready["кандидат"] != state.get("идёт"):
+        return {"куда": account_label(ready["кандидат"]), "идёт": False, "когда": ready.get("когда")}
+    return None
+
+
+def fuel_object(item, col, now):
+    """Топливо: доля лимита подписки, сброс окна, аккаунты, токены за час; придержано лимитом — красное."""
+    window = subscription_limits(config.конфиг()["PANEL_STATE_DIR"], now)
+    held = hour_outcomes(col, now, "придержано-лимитом", "tg.held")
+    item["состояние"] = "error" if held else "quiet" if window is None else "waiting" if window[0] >= FUEL_WARN else "fuel"
+    state = accounts.состояние() or {}
+    account = state.get("идёт")
+    item["внутри"] = {"доля": None, "окно": None, "сброс": None, "аккаунт": account,
+                      "аккаунты": account_rows(state, window, now), "переход": planned_switch(state)}
+    if window is None:
+        item["число"] = None
+        item["строки"] = ["лимит: нет свежих данных"]
+    else:
+        share, key, reset = window
+        begun = dt.datetime.fromtimestamp(reset).astimezone()
+        item["число"] = f"{round(share)} %"
+        item["строки"] = [f"сброс {begun.strftime('%d.%m %H:%M')} · окно {LIMIT_WINDOWS[key]}"]
+        item["внутри"].update({"доля": share, "окно": LIMIT_WINDOWS[key], "сброс": begun.isoformat(timespec="seconds")})
+    if account:
+        item["строки"].append(f"аккаунт {account}")
+    tokens = col.token_field
+    if tokens:
+        item["строки"].append(f"токенов {human_count(tokens['за_час'])} за час")
+    return item
+
+
+def link_list(doc, collector):
+    out = []
+    for link in doc.get("связи") or []:
+        seen = collector.recent["связи"].get(link["id"]) or {}
+        out.append({"id": link["id"], "имя": link.get("имя"), "отрезки": link.get("отрезки"),
+                    "цвет": link.get("цвет"), "знак": link.get("знак"), "пунктир": bool(link.get("пунктир")),
+                    "за_час": hour_total(collector.hour["связи"].get(link["id"]) or {}),
+                    "последнее": seen.get("ts")})
+    return out
+
+
+# --- строки объектов: слова для владельца ------------------------------------
+
+class Summary:
+    """Всё, из чего части строят сводку: сутки, часы снимка, журналы, исполнители."""
+    def __init__(self, day, now, journals, agents):
+        self.day, self.now, self.journals, self.agents = day, now, journals, agents
+
+    def has_journals(self, names):
+        return all(n in self.journals for n in names)
+
+
+def short_title(title, limit=MAX_TITLE):
+    """Название по слову, с «…»: длинное съедает блок и его соседей."""
+    if len(title) <= limit:
+        return title
+    cut = title[:limit - 1]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut) + "…"
+
+
+def agent_line(group):
+    """Одна строка на задачу, этап и модель: название, «×N» если таких помощников несколько."""
+    first = group[0]
+    times = f" ×{len(group)}" if len(group) > 1 else ""
+    title = short_title(first['название']) if first['название'] not in NO_TASK else "без задачи"
+    return clip(f"{title} — {first['этап']}, {first['модель']}{times}")
+
+
+# Число помощников — крупная цифра блока, поэтому строк счёта и хвоста «и ещё K» нет.
+def executors_summary(ctx):
+    groups = {}
+    for agent in ctx.agents:
+        groups.setdefault((agent["задача"], agent["этап"], agent["модель"]), []).append(agent)
+    return [agent_line(g) for g in list(groups.values())[:MAX_AGENT_LINES]]
+
+
+def ago_words(seconds):
+    minutes = max(0, int(seconds // 60))
+    if minutes < 1:
+        return "меньше минуты назад"
+    if minutes < 60:
+        return f"{minutes} мин назад"
+    return f"{minutes // 60} ч назад" if minutes < 2880 else f"{minutes // 1440} дн назад"
+
+
+def button_carrier():
+    """Срок кнопки берётся из конфига ЭТОЙ копии, не машины: сборщик не судит право."""
+    ttl = conf_value("CONSENT_BUTTON_TTL_MIN")
+    return owner_word.Носитель(папка=Path(events.log_dir()), uid=None, паспорт={}, граница=Path("/"),
+                               окно_мин=0, срок_кнопки_мин=int(ttl) if ttl else None, ручки=conf_file())
+
+
+def pending_asks(day, now):
+    """Вопросы владельцу без ответа и не старше срока кнопки своего вида."""
+    carrier = button_carrier()
+    return [a for nonce, a in day["asks"].items() if nonce not in day["closed"]
+            and age_s(a["ts"], now) <= 60 * owner_word.срок_кнопки_мин(a["вид"], carrier)]
+
+
+def train_line(ctx):
+    """Строка про выпуск — только из шагов поезда; None — выпуска за сутки нет."""
+    done = ctx.day["release"]
+    return f"выпуск {done['тег']} — {ago_words(age_s(done['ts'], ctx.now))}" if done else None
+
+
+def evolution_net():
+    """Состояние сети копий от читателя evolution-net.py; нет файла — None."""
+    subdir = conf_value("EVOLUTION_STATE_SUBDIR")
+    if not subdir:
+        return None
+    try:
+        return json.loads((Path(config.конфиг()["STATE_DIR"]) / subdir / EVOLUTION_NET_FILE).read_text())
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def letter_dates(net):
+    """Копия → дата свежей находки из путей принятых и заведённых в карточки."""
+    found = {}
+    for path in list(net.get("accepted") or {}) + list(net.get("carded") or {}):
+        hit = FINDING_PATH.search(path)
+        if hit:
+            found[hit["copy"]] = max(found.get(hit["copy"], ""), hit["date"])
+    return found
+
+
+def network_summary():
+    """Строка на копию сети; нет сети — строк нет: «нет данных» уже говорит строка поезда."""
+    net = evolution_net()
+    if net is None:
+        return []
+    copies = sorted({k.get("copy") for k in (net.get("keys") or {}).values() if k.get("copy")})
+    dates = letter_dates(net)
+    return [f"{name} — письмо {dates[name][8:10]}.{dates[name][5:7]}" if name in dates else f"{name} — писем не было"
+            for name in copies]
+
+
+def hour_outcomes(collector, now, journal, event="*", outcomes=None):
+    """События журнала за час по исходам: счёт отдельного вида, не всего объекта."""
+    edge, total = hour_edge(now), 0
+    for key, bucket in collector.outcomes.items():
+        name, ev, outcome = key.split("|")
+        if name == journal and event in ("*", ev) and (outcomes is None or outcome in outcomes):
+            total += sum(n for minute, n in bucket.items() if minute >= edge)
+    return total
+
+
+def helpers_object(item, collector, now):
+    agents = running_agents(collector.launches, collector.tasks, collector.stages, collector.stage_by_type)
+    alive = {agent["вызов"] for agent in agents}
+    ctx = Summary(collector.day, now, collector.journals, agents)
+    tree = []
+    for agent in agents:
+        node = {"вызов": agent["вызов"],
+                "родитель": agent["родитель"] if agent["родитель"] in alive else "shift",
+                "этап": agent["этап"], "модель": agent["модель"]}
+        if agent["родитель"] and agent["родитель"] not in alive:
+            node["пометка"] = "родитель закончил"
+        tree.append(node)
+    item.update({"число": len(agents), "за_час": hour_outcomes(collector, now, "вызовы-агентов", "agent.launch"),
+                 "строки": executors_summary(ctx),
+                 "внутри": {"дерево": tree}})
+    item["состояние"] = "active" if agents else "quiet"
+    return item
+
+
+def checks_object(item, collector, now):
+    green = hour_outcomes(collector, now, "gates", "gate.verdict", ("ok",))
+    red = hour_outcomes(collector, now, "gates", "gate.verdict", ("refused", "error"))
+    denied = hour_outcomes(collector, now, "guard", "guard.verdict", ("refused",))
+    item.update({"число": green + red, "за_час": green + red,
+                 "строки": [f"за час {green} зелёных, {red} красных"]})
+    if denied:
+        item["строки"].append(f"сторож отказал {count_words(denied, 'раз', 'раза', 'раз')}")
+    item["состояние"] = "error" if red else "waiting" if denied else "active" if green else "quiet"
+    return item
+
+
+def queue_counts(folders):
+    """Записи в каталогах очереди слияния: число файлов в каждом."""
+    root = Path(events.log_dir()) / "merge-queue"
+    return {name: len(list((root / name).glob("*.json"))) for name in folders}
+
+
+def merge_object(item, collector, now):
+    dirs = collector.objects.get("каталоги_очереди") or {}
+    queued_dirs, held_dir = dirs.get("в_очереди") or [], dirs.get("держатся")
+    counts = queue_counts([*queued_dirs, *([held_dir] if held_dir else [])])
+    queued = sum(counts[name] for name in queued_dirs)
+    held = counts.get(held_dir, 0)
+    merged = hour_outcomes(collector, now, "merge-queue", "mq.слито")
+    refusal = collector.day["merge_refusal"]
+    refused = refusal and parse_ts(refusal["ts"]).astimezone().strftime(MINUTE) >= hour_edge(now)
+    item.update({"число": merged, "за_час": merged, "внутри": {"очередь": queued, "держится": held},
+                 "строки": [f"в очереди {queued}, держится {held}"]})
+    if refused:
+        item["строки"].insert(0, f"последний отказ: {refusal['итог']}, {ago_words(age_s(refusal['ts'], now))}")
+    item["состояние"] = "error" if refused else "waiting" if queued or held else "active" if merged else "quiet"
+    return item
+
+
+def release_object(item, collector, now):
+    ctx = Summary(collector.day, now, collector.journals, [])
+    released = len(collector.day["releases"])
+    last_hour = sum(1 for ts in collector.day["releases"] if age_s(ts, now) <= HOUR.total_seconds())
+    line = train_line(ctx) or ("выпусков не было" if ctx.has_journals(RELEASE_JOURNALS) else "нет данных")
+    item.update({"число": released, "за_час": last_hour,
+                 "строки": [line] + network_summary()})
+    item["состояние"] = "release" if released else "quiet"
+    return item
+
+
+OBJECT_BUILDERS.update({"helpers": helpers_object, "checks": checks_object, "merge": merge_object,
+                        "release": release_object,
+                        "machine": machine_object, "fuel": fuel_object})
+
+
+# Журналы, без которых строка выпуска — «нет данных».
+RELEASE_JOURNALS = ("release-train",)
+
+
+# --- сутки: что видно за день, пока окно держит минуту ---------------------
+
+def note_ask(day, ev):
+    data = ev.data or {}
+    day["asks"][data.get("nonce")] = {"ts": ev.time.isoformat(), "вид": data.get("вид")}
+
+
+def note_closed(day, ev):
+    day["closed"][(ev.data or {}).get("nonce")] = ev.time.isoformat()
+
+
+def is_newer(old_ts, ev):
+    """Сутки подгружаются из журналов вразнобой: позднее событие не затирается ранним."""
+    return old_ts is None or parse_ts(old_ts) <= ev.time
+
+
+def note_sent(day, ev):
+    if is_newer(day["sent"], ev):
+        day["sent"] = ev.time.isoformat()
+
+
+def note_inbox(day, ev):
+    if is_newer(day["inbox"], ev):
+        day["inbox"] = ev.time.isoformat()
+
+
+def note_release(day, ev):
+    data = ev.data or {}
+    if data.get("состояние") != "выпущен":
+        return
+    day["releases"].append(ev.time.isoformat())
+    if is_newer((day["release"] or {}).get("ts"), ev):
+        day["release"] = {"ts": ev.time.isoformat(), "тег": clip(data.get("тег"))}
+
+
+def note_merge_refusal(day, ev):
+    """Отказ слияния: событие mq.<итог> с исходом error; итог — в data.итог, не в имени события."""
+    if ev.outcome in ("error", "refused") and is_newer((day["merge_refusal"] or {}).get("ts"), ev):
+        day["merge_refusal"] = {"ts": ev.time.isoformat(), "итог": clip((ev.data or {}).get("итог"))}
+
+
+def note_runner(day, ev):
+    """Отказ runner: в какой час и почему; прогонов здесь нет — их пишет срез 5."""
+    if is_newer((day["runner"] or {}).get("ts"), ev):
+        day["runner"] = {"ts": ev.time.isoformat(), "событие": ev.event, "причина": clip((ev.data or {}).get("причина"))}
+
+
+DAY_NOTES = {"consent.request": note_ask, "consent.yes": note_closed, "consent.no": note_closed,
+             "inbox.received": note_inbox, "tg.sent": note_sent, "train.step": note_release,
+             "runner.fallback": note_runner}
+
+
+# Заметки по журналу, когда имя события не называет вид (mq.<итог>).
+JOURNAL_NOTES = {"merge-queue": note_merge_refusal}
+
+
+def empty_day():
+    return {"asks": {}, "closed": {}, "sent": None, "inbox": None, "release": None, "releases": [],
+            "merge_refusal": None, "runner": None, "loaded": False}
+
+
+def expire_day(day, now):
+    horizon = day_seconds()
+    fresh = lambda ts: age_s(ts, now) <= horizon  # noqa: E731
+    day["asks"] = {k: v for k, v in day["asks"].items() if fresh(v["ts"])}
+    day["closed"] = {k: v for k, v in day["closed"].items() if fresh(v)}
+    day["sent"] = day["sent"] if day["sent"] and fresh(day["sent"]) else None
+    day["inbox"] = day["inbox"] if day["inbox"] and fresh(day["inbox"]) else None
+    day["releases"] = [ts for ts in day["releases"] if fresh(ts)]
+
+
+# Событие помощника → (откуда берём запись, куда кладём): работает ↔ отдыхает.
+AGENT_MOVES = {"agent.finish": ("launches", "idle"), "agent.resume": ("idle", "launches")}
+
+
+def running_agents(launches, tasks, stages, by_type):
     out = []
     for call, launch in launches.items():
         data = launch["data"] or {}
-        element = task_elements.get(launch["task"])
-        out.append({"вызов": clip(call), "тип": clip(data.get("тип")), "модель": clip(data.get("модель")),
-                    "задача": clip(launch["task"]), "часть": part_of(element),
+        card = tasks.get(launch["task"]) or {}
+        out.append({"вызов": clip(call), "название": clip(card.get("title") or launch["task"]),
+                    "этап": stage_of(data, stages, by_type), "тип": clip(data.get("тип")), "модель": clip(data.get("модель")),
+                    "задача": clip(launch["task"]),
                     "родитель": clip(data.get("родитель")), "управляющий": clip(data.get("управляющий")),
-                    "с": launch["ts"]})
+                    "с": launch.get("с") or launch["ts"]})
     return out
-
-
-def dispatcher_view(now, procs):
-    """Доли ядра частей и строка источника. Доля — `доля_ёмкости_проц` строки
-    окна «сейчас» (процент всей машины), сложенная по частям процессов."""
-    path = Path(events.log_dir()) / "process-dispatcher-view.json"
-    try:
-        shot = json.loads(path.read_text())
-        age = int(age_s(shot["снято"], now))
-        rows = shot["окна"]["сейчас"]["строки"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None, {"имя": "process-dispatcher-view", "возраст_с": None, "беда": "витрины нет"}
-    shares = {}
-    for row in rows:
-        owner = procs.get(row.get("id"))
-        if owner:
-            shares[owner] = shares.get(owner, 0.0) + float(row.get("доля_ёмкости_проц") or 0) / 100
-    return shares, {"имя": "process-dispatcher-view", "возраст_с": age, "беда": None}
 
 
 def fit_size(snapshot):
@@ -447,13 +1016,15 @@ def write_atomic(path, text, mode):
 
 class Collector:
     def __init__(self):
-        self.registry = load_registry()
         self.journals = events.load_registry().get("journals") or {}
-        self.mech = mechanism_parts()
         table = load_table(edges_path())
-        self.table = list(table.get("рёбра") or [])
-        self.procs = process_parts(self.mech, table.get("процессы_частей") or {})
-        self.tasks = devmap_elements()
+        self.objects = table
+        self.tasks = devmap_tasks()
+        phrases = load_phrases()
+        self.phrases = phrases.get("фразы") or {}
+        self.stages = phrases.get("этапы") or []
+        self.stage_by_type = phrases.get("этап_типа") or {}
+        self.token_field = None
         self.state_path = own_state_dir() / "live-map.state.json"
         self.load_state()
 
@@ -465,12 +1036,22 @@ class Collector:
         self.cursor = {k: tuple(v) for k, v in (state.get("cursor") or {}).items()}
         self.window = state.get("window") or []
         self.launches = state.get("launches") or {}
+        self.idle = state.get("idle") or {}
         self.token_state = state.get("tokens") or {}
+        self.day = {**empty_day(), **(state.get("day") or {})}
+        self.hour = {"объекты": {}, "связи": {}}
+        self.hour.update(state.get("hour") or {})
+        self.outcomes = state.get("outcomes") or {}
+        self.recent = {"объекты": {}, "связи": {}}
+        self.recent.update(state.get("recent") or {})
+        self.shift = {"rows": [], "mode": None, "starts": {}, **(state.get("shift") or {})}
+        self.statuses = state.get("statuses") or {}
 
     def save_state(self):
         # 0600: в состоянии сырые строки журналов, в том числе журналов 0600.
-        state = {"cursor": self.cursor, "window": self.window, "launches": self.launches,
-                 "tokens": self.token_state}
+        state = {"cursor": self.cursor, "window": self.window, "launches": self.launches, "idle": self.idle,
+                 "tokens": self.token_state, "day": self.day, "hour": self.hour, "outcomes": self.outcomes,
+                 "recent": self.recent, "shift": self.shift, "statuses": self.statuses}
         write_atomic(self.state_path, json.dumps(state, ensure_ascii=False), 0o600)
 
     def take(self, found):
@@ -479,14 +1060,108 @@ class Collector:
             if name == "вызовы-агентов":
                 self.track_agent(ev)
             self.window.append({"ts": ev.time.isoformat(), "src": ev.src, "событие": ev.event,
-                                "исход": ev.outcome, "журнал": name})
+                                "исход": ev.outcome, "журнал": name, "task": ev.task,
+                                "фраза": clip(phrase_of(self.phrases, ev.event, ev.data))})
+            self.note_day(ev)
+            JOURNAL_NOTES.get(name, lambda day, ev: None)(self.day, ev)
+            self.count_outcome(name, ev)
+            self.note_shift(name, ev)
+            self.count_hour("объекты", count_key(self.objects, name, ev), ev)
+            self.count_hour("связи", link_of(self.objects, name, ev.event), ev)
+
+    def note_shift(self, name, ev):
+        """Строки rotation, решающие смену, и последнее решение о режиме скорости."""
+        if name == "режим-скорости" and ev.event == "mode.decision":
+            data = ev.data or {}
+            if is_newer((self.shift["mode"] or {}).get("ts"), ev):
+                self.shift["mode"] = {"ts": ev.time.isoformat(), "режим": clip(data.get("выбранный")),
+                                      "задач": data.get("выбранный_задач")}
+        elif name == "rotation" and ev.session and ev.event in shift_lead(self.objects) | set(REPLACE_MARKS):
+            self.shift["rows"].append({"ts": ev.time.isoformat(), "событие": ev.event, "сессия": ev.session})
+            self.note_shift_start(ev)
+
+    def note_shift_start(self, ev):
+        """Начало смены — первое ts её сессии; хранится отдельно, окно суток и число строк его не режут."""
+        starts = self.shift["starts"]
+        first = starts.get(ev.session)
+        if first is None or ev.time < parse_ts(first):
+            starts[ev.session] = ev.time.isoformat()
+        for old in sorted(starts, key=lambda k: parse_ts(starts[k]))[:-MAX_SHIFT_STARTS]:
+            del starts[old]
+
+    def note_moves(self, now):
+        """Переходы статуса карточек с прошлого снимка — событиями task.move; состояние
+        {id: статус} хранится между запусками, иначе обмен двух карточек не виден."""
+        new = {key: card.get("status") for key, card in self.tasks.items()}
+        names = self.objects.get("статусы_задач") or {}
+        word = lambda status: (names.get(status) or {}).get("слово", status or "нет")  # noqa: E731
+        found = []
+        for key, was, status in status_moves(self.statuses, new):
+            data = {"карточка": clip(self.tasks[key].get("title") or key), "из": word(was), "в": word(status)}
+            found.append((OWN_JOURNAL, events.Event(now, OWN_JOURNAL, "scripts/live-map.py", "task.move", "ok",
+                                                    task=key, data=data)))
+        self.take(found)
+        self.statuses = new or self.statuses
+
+    def count_hour(self, kind, key, ev):
+        """Событие — в минутную корзину объекта или связи; последнее и ошибка — рядом."""
+        if key is None:
+            return
+        minute = ev.time.astimezone().strftime(MINUTE)
+        bucket = self.hour[kind].setdefault(key, {})
+        bucket[minute] = bucket.get(minute, 0) + 1
+        seen = self.recent[kind].setdefault(key, {})
+        if is_newer(seen.get("ts"), ev):
+            seen.update({"ts": ev.time.isoformat(), "фраза": clip(phrase_of(self.phrases, ev.event, ev.data))})
+        if ev.outcome == "error" and minute >= (seen.get("ошибка") or ""):
+            seen["ошибка"] = minute
+
+    def count_outcome(self, journal, ev):
+        """Счёт по журналу, событию и исходу — для чисел, которые не весь объект (прогоны ворот, слито)."""
+        if object_of(self.objects, journal, ev.event) is None:
+            return
+        minute = ev.time.astimezone().strftime(MINUTE)
+        bucket = self.outcomes.setdefault(f"{journal}|{ev.event}|{ev.outcome}", {})
+        bucket[minute] = bucket.get(minute, 0) + 1
+
+    def expire_hour(self, now):
+        edge = hour_edge(now)
+        for kind in [*self.hour.values(), self.outcomes]:
+            for key, bucket in list(kind.items()):
+                kind[key] = {minute: n for minute, n in bucket.items() if minute >= edge}
+        # Корзины ушедших сессий не копятся: пустая корзина сессии уходит вместе с «последним».
+        for key in [k for k, b in self.hour["объекты"].items() if "#" in k and not b]:
+            del self.hour["объекты"][key]
+            self.recent["объекты"].pop(key, None)
+
+    def note_day(self, ev):
+        """Факты суток для Владельца, Слияния и Выпуска."""
+        DAY_NOTES.get(ev.event, lambda day, ev: None)(self.day, ev)
+
+    def backfill_day(self, now):
+        """Сутки при старте без состояния: из хвостов журналов, не с нуля — иначе
+        Канал и Выпуск сутки твердили бы «нет данных». Курсор встаёт на конец
+        прочитанного, и следующее чтение не разбирает те же строки второй раз."""
+        horizon = dt.timedelta(seconds=day_seconds())
+        found = read_day_back(self.journals, self.cursor)
+        self.take(sorted((p for p in found if now - p[1].time <= horizon), key=lambda p: p[1].time))
+        self.day["loaded"] = True
 
     def track_agent(self, ev):
+        """Окончание переносит помощника из работающих в отдых, а agent.resume (SendMessage
+        продолжает помощника с вызовом первого запуска) возвращает с задачей и моделью
+        первого запуска: в самой строке resume их нет. «ts» — время последнего события
+        помощника, от него считается срок жизни; отдых тоже ограничен этим сроком."""
         call = (ev.data or {}).get("вызов")
+        stamp = ev.time.isoformat()
         if ev.event == "agent.launch":
-            self.launches[call] = {"ts": ev.time.isoformat(), "task": ev.task, "data": ev.data}
-        if ev.event == "agent.finish":
-            self.launches.pop(call, None)
+            self.launches[call] = {"ts": stamp, "с": stamp, "task": ev.task, "data": ev.data}
+            self.idle.pop(call, None)
+            return
+        source, target = AGENT_MOVES.get(ev.event, (None, None))
+        if source is not None and call in getattr(self, source):
+            moved = getattr(self, source).pop(call)
+            getattr(self, target)[call] = {**moved, "ts": stamp}
 
     def tokens(self, now, sources):
         """Токены за час: журнал месяца на своём курсоре, строки часа — в состоянии.
@@ -519,34 +1194,36 @@ class Collector:
         win = setting("LIVE_MAP_WINDOW_S", 60)
         ttl = setting("LIVE_MAP_AGENT_TTL_S", 7200)
         self.window = [e for e in self.window if age_s(e["ts"], now) <= win]
-        # Запуск без окончания старше TTL — потерянный агент, не вечный работяга.
+        # Помощник без событий старше TTL — потерянный агент, не вечный работяга.
         self.launches = {c: l for c, l in self.launches.items() if age_s(l["ts"], now) <= ttl}
+        self.idle = {c: l for c, l in self.idle.items() if age_s(l["ts"], now) <= ttl}
+        horizon = day_seconds()
+        self.shift["rows"] = [r for r in self.shift["rows"] if age_s(r["ts"], now) <= horizon][-MAX_SHIFT_ROWS:]
         return win
 
     def build(self, period, now, sources, token_field):
         win = self.expire(now)
+        self.expire_hour(now)
         snap = {"v": 1, "снято": now.isoformat(timespec="seconds"), "период_с": period, "окно_с": win,
                 "сборка_мс": 0, "машина": machine(), "токены": token_field}
-        shares, view_row = dispatcher_view(now, self.procs)
-        parts, edges, external = [], [], []
-        if self.registry:
-            parts = part_list(self.registry, self.mech, shares)
-            edges = edge_list(self.registry, self.table)
-            external = external_list(self.registry)
-        placed, nowhere = place_events(self.window, self.mech, parts, edges, self.table)
-        sources.append(view_row)
-        snap.update({"части": parts, "внешние": external, "рёбра": edges, "события": placed[-MAX_EVENTS:],
-                     "исполнители": running_agents(self.launches, self.tasks),
-                     "без_места": nowhere, "источники": sources})
-        if not self.registry:
-            snap["беда"] = "нет architecture.yaml"
+        placed = place_events(self.window, self.phrases, self.objects)
+        agents = running_agents(self.launches, self.tasks, self.stages, self.stage_by_type)
+        self.token_field = token_field
+        expire_day(self.day, now)
+        snap.update({"объекты": object_list(self.objects, self, now), "связи": link_list(self.objects, self),
+                     "события": placed[-MAX_EVENTS:],
+                     "исполнители": agents,
+                     "источники": sources})
         return snap
 
     def snap(self, period, report=False):
         started, cpu = time.perf_counter(), time.process_time()
         now = dt.datetime.now().astimezone()
+        if not self.day["loaded"]:
+            self.backfill_day(now)
         found, size, count = read_new(self.journals, self.cursor)
         self.take(found)
+        self.note_moves(now)
         sources = []
         token_field, token_bytes = self.tokens(now, sources)
         snapshot = self.build(period, now, sources, token_field)
@@ -601,22 +1278,11 @@ def daemon():
 
 
 def selftest():
-    registry = load_registry()
-    if not registry:
-        print("реестра нет")
-        return 2
     doc = load_table(edges_path())
-    table = list(doc.get("рёбра") or [])
-    claims = edge_claims(table, registry, events.load_registry().get("journals") or {})
-    # Опечатка в части процесса молча увела бы долю в часть, которой в снимке нет.
-    parts = {p["id"] for p in registry["части"]}
-    claims += [f"части {part} процесса {proc} нет в реестре"
-               for proc, part in (doc.get("процессы_частей") or {}).items() if part not in parts]
+    claims = object_claims(doc, events.load_registry().get("journals") or {})
     for claim in claims:
         print("претензия:", claim)
-    exits = [(p["id"], o["кому"]) for p in registry["части"] for o in p.get("выходы") or []]
-    have = {(r["от"], r["к"]) for r in table}
-    print(f"с источником: {sum(1 for e in exits if e in have)} из {len(exits)}")
+    print(f"объектов {len(doc.get('объекты') or [])}, связей {len(doc.get('связи') or [])}")
     return 1 if claims else 0
 
 

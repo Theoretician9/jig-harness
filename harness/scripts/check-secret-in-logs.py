@@ -41,6 +41,8 @@ import re
 import secrets
 import sys
 
+import yaml
+
 КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 from config import log_dir, из_файла, путь_harness_conf, путь_install_conf  # noqa: E402
@@ -53,7 +55,6 @@ import patterns as формы  # noqa: E402
 # не является настоящим паролем установки. Порог здесь ОДИН ИЗ ДВУХ: он судит
 # значения из .env продукта, а секреты харнеса судит форма (16 знаков, ниже).
 МИН_ДЛИНА = 8
-КЛЮЧИ = ("POSTGRES_PASSWORD", "TELEGRAM_TOKEN", "BOT_TOKEN", "SECRET_KEY")
 ЗАМЕНА = "<СКРЫТО>"
 ПАСПОРТ = pathlib.Path(путь_install_conf())
 КОНФИГ = pathlib.Path(путь_harness_conf())
@@ -63,29 +64,101 @@ import patterns as формы  # noqa: E402
     r"токен|token|ключ|key|пароль|pass|секрет|secret|креды|cred|oauth|подпис", re.I)
 
 
-def пароли(корень: pathlib.Path = КОРЕНЬ) -> set[str]:
-    """Значения секретных ключей из всех .env продукта.
+def _файлы_env(корень: pathlib.Path) -> list[pathlib.Path]:
+    return [файл for файл in корень.rglob(".env*")
+            if файл.is_file() and ".venv" not in файл.parts and "node_modules" not in файл.parts]
+
+
+def _env_file_службы(значение) -> list[str]:
+    """env_file службы compose: строка, список строк или список {path: …}."""
+    if isinstance(значение, (str, dict)):
+        значение = [значение]
+    пути = [запись.get("path") if isinstance(запись, dict) else запись
+            for запись in значение or []]
+    return [путь for путь in пути if isinstance(путь, str)]
+
+
+class _ЧтениеCompose(yaml.SafeLoader):
+    """safe_load с метками compose (!reset, !override): законный compose с ними
+    отвергался бы как битый, и гейт стоял бы красным на исправном продукте."""
+
+
+def _без_метки(загрузчик, _метка, узел):
+    if isinstance(узел, yaml.MappingNode):
+        return загрузчик.construct_mapping(узел, deep=True)
+    if isinstance(узел, yaml.SequenceNode):
+        return загрузчик.construct_sequence(узел, deep=True)
+    return загрузчик.construct_scalar(узел)
+
+
+_ЧтениеCompose.add_multi_constructor("!", _без_метки)
+
+
+def _env_file_compose(корень: pathlib.Path) -> tuple[list[pathlib.Path], list[str]]:
+    """(файлы, слепые): env_file всех служб compose-файлов под корнем.
+
+    Секреты продукта лежат и ВНЕ корня кода — их называет только compose.
+    Путь — от каталога compose-файла; названного файла нет — пропуск (так
+    compose и ведёт себя с `required: false`), compose не разобран — слепота.
+    """
+    файлы: list[pathlib.Path] = []
+    слепые: list[str] = []
+    образцы = ("docker-compose*.y*ml", "compose*.y*ml")
+    for compose in sorted({f for о in образцы for f in корень.rglob(о)}):
+        if ".venv" in compose.parts or "node_modules" in compose.parts:
+            continue
+        try:
+            данные = yaml.load(compose.read_text(encoding="utf-8"), Loader=_ЧтениеCompose)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as ошибка:
+            # Отказ, а не пропуск: env_file этого compose не прочитаны, и «чисто»
+            # было бы враньём (И-3). Строка говорит, чем лечить.
+            слепые.append(f"{compose}: {getattr(ошибка, 'strerror', None) or 'не разобран'}"
+                          " — его env_file не проверены; почини файл (docker compose config)")
+            continue
+        службы = данные.get("services") if isinstance(данные, dict) else None
+        for служба in (службы or {}).values():
+            for путь in _env_file_службы(служба.get("env_file") if isinstance(служба, dict) else None):
+                файлы.append((compose.parent / путь).resolve())
+    return [f for f in dict.fromkeys(файлы) if f.exists()], слепые
+
+
+def _значения_env(файл: pathlib.Path) -> set[str]:
+    """Секретные значения файла окружения. Читает вслух: OSError — наружу.
+
+    Значение секретно, если имя ключа говорит «секрет» и оно не короче порога,
+    или если секретна его ФОРМА (ключ без говорящего имени). Открытое значение
+    под открытым именем — не секрет: гейт, краснеющий на «LOG_LEVEL», отключают.
+    """
+    найдено: set[str] = set()
+    for строка in файл.read_text(encoding="utf-8", errors="ignore").splitlines():
+        строка = строка.strip()
+        if строка.startswith("#"):
+            continue
+        ключ, есть, значение = строка.removeprefix("export ").partition("=")
+        значение = значение.strip().strip('"').strip("'")
+        if есть and ((СЕКРЕТНОЕ_ИМЯ.search(ключ) and len(значение) >= МИН_ДЛИНА)
+                     or формы.это_секрет(значение)):
+            найдено.add(значение)
+    return найдено
+
+
+def окружение_продукта(корень: pathlib.Path = КОРЕНЬ) -> tuple[set[str], int, list[str]]:
+    """(значения секретов, число файлов окружения, непрочитанные источники).
 
     Каталоги — аргументами (по умолчанию боевые): без этого гейт нельзя
     проверить иначе как на живой системе, где он зелёный всегда. Мутационная
     проба 10.09.2026 показала это прямо: у механизма не было ни одного
     больного случая, и обезврежен он был бы молча.
     """
+    внешние, слепые = _env_file_compose(корень)
+    файлы = list(dict.fromkeys([*_файлы_env(корень), *внешние]))
     найдено: set[str] = set()
-    for файл in корень.rglob(".env*"):
-        if ".venv" in файл.parts or "node_modules" in файл.parts:
-            continue
+    for файл in файлы:
         try:
-            строки = файл.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except OSError:
-            continue
-        for строка in строки:
-            ключ, _, значение = строка.partition("=")
-            значение = значение.strip().strip('"').strip("'")
-            if ключ.strip() in КЛЮЧИ and len(значение) >= МИН_ДЛИНА:
-                найдено.add(значение)
-    return найдено
-
+            найдено |= _значения_env(файл)
+        except OSError as ошибка:
+            слепые.append(f"{файл}: {ошибка.strerror}")
+    return найдено, len(файлы), слепые
 
 
 # ── Секреты самого харнеса: каталог SECRETS_DIR и пути из паспорта ─────────
@@ -256,6 +329,17 @@ def _записать(файл: pathlib.Path, данные: bytes) -> None:
     файл.write_bytes(данные)
 
 
+def _несёт(образец: re.Pattern, файл: pathlib.Path, данные: bytes) -> bool:
+    """Секрет в содержимом ИЛИ в имени файла: копия каталога пропусков панели
+    несёт секрет именем, а не содержимым."""
+    return bool(образец.search(данные) or образец.search(str(файл).encode()))
+
+
+def _имя(образец: re.Pattern, файл: pathlib.Path) -> str:
+    """Путь для вывода: секрет в имени затирается — напечатанный ключ и есть утечка."""
+    return образец.sub(ЗАМЕНА.encode(), str(файл).encode()).decode(errors="replace")
+
+
 def файлы_логов(логи: pathlib.Path):
     """Файлы каталога логов БЕЗ символических ссылок.
 
@@ -285,15 +369,18 @@ def проверить(чинить: bool, корень: pathlib.Path = КОРЕ
     канал, слепые_канала = секреты_канала(логи)
     харнес |= канал
     слепые += слепые_канала
+    продукт, файлов_env, слепые_env = окружение_продукта(корень)
+    слепые += слепые_env
     if слепые:
         print(f"[секрет-в-логах] источники секретов не прочитаны: {len(слепые)}")
         for строка in слепые:
             print(f"  {строка}")
         return 1
-    искомые = пароли(корень) | харнес
+    искомые = продукт | харнес
     if not искомые:
         print("[секрет-в-логах] секретов не нашлось — проверять нечего "
-              f"(пороги: {МИН_ДЛИНА} знаков для .env продукта, 16 по форме)")
+              f"(файлов окружения: {файлов_env}; "
+              f"пороги: {МИН_ДЛИНА} знаков для .env продукта, 16 по форме)")
         return 0
     if not логи.is_dir():
         print(f"[секрет-в-логах] каталога {логи} нет — проверять нечего")
@@ -307,9 +394,7 @@ def проверить(чинить: bool, корень: pathlib.Path = КОРЕ
             данные = _прочитать(файл)
         except OSError:
             continue
-        # Имя файла — тоже место утечки: копия каталога пропусков панели несёт
-        # секрет именем, а не содержимым.
-        if not образец.search(данные) and not образец.search(str(файл).encode()):
+        if not _несёт(образец, файл, данные):
             continue
         грязные.append(файл)
         if not чинить:
@@ -317,7 +402,7 @@ def проверить(чинить: bool, корень: pathlib.Path = КОРЕ
         try:
             _записать(файл, образец.sub(ЗАМЕНА.encode(), данные))
         except OSError as ошибка:
-            не_переписано.append(f"{файл}: {ошибка.strerror}")
+            не_переписано.append(f"{_имя(образец, файл)}: {ошибка.strerror}")
 
     if не_переписано:
         print(f"[секрет-в-логах] затёрто в {len(грязные) - len(не_переписано)} "
@@ -325,16 +410,23 @@ def проверить(чинить: bool, корень: pathlib.Path = КОРЕ
         for строка in не_переписано:
             print(f"  {строка}")
         return 1
+    # Повторный проход тем же образцом: «затёрто» — только если значений нет.
+    осталось = [файл for файл in грязные if чинить and _несёт(образец, файл, _прочитать(файл))]
+    if осталось:
+        print(f"[секрет-в-логах] затёрто не всё: значения остались в {len(осталось)} файл(ах)")
+        for файл in осталось[:10]:
+            print(f"  {_имя(образец, файл)}")
+        return 1
     if not грязные:
         print(f"[секрет-в-логах] секретов в {логи} нет "
-              f"(проверено значений: {len(искомые)})")
+              f"(проверено значений: {len(искомые)} из {файлов_env} файлов окружения)")
         return 0
     if чинить:
         print(f"[секрет-в-логах] затёрто в {len(грязные)} файл(ах)")
         return 0
     print(f"[секрет-в-логах] СЕКРЕТ В ЛОГАХ: {len(грязные)} файл(ов)")
     for файл in грязные[:10]:
-        print(f"  {файл}")
+        print(f"  {_имя(образец, файл)}")
     if len(грязные) > 10:
         print(f"  … и ещё {len(грязные) - 10}")
     print("  Затереть: python3 scripts/check-secret-in-logs.py --чинить")

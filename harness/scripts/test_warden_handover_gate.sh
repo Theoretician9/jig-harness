@@ -136,5 +136,45 @@ case_check "передача написана ДО поручения — отк
 touch -d "@$((PORUCHENIE + 5))" "$PROEKT/docs/handover/SESSION-HANDOFF-2026-10-18.md"
 case_check "передача дописана ПОСЛЕ поручения — пропускает" "0;да" "$(sudit "$PORUCHENIE")"
 
+# ── повторное поручение той же ротации (находка sample-34 21.11) ──────────────────
+# Быстрый путь подал регламент, смена дописала передачу, но панель не замолчала
+# за срок — полный путь подал регламент ВТОРОЙ раз и судил передачу от второго:
+# честная передача двухминутной давности «не написана», ротация отменена.
+# Судятся живые тела rotate_clear и двери; дверь тяжёлого пути зовётся ровно тем
+# доводом, что стоит в rotate_full. Часы подставные: sleep двигает их, не ждёт.
+echo "── ПОВТОРНОЕ ПОРУЧЕНИЕ: быстрый путь не уложился, полный подал регламент снова ──"
+DVER_FN=$(sed -n '/^дверь_ротации() {/,/^}/p' "$WARDEN")
+ARG_FULL=$(grep -o 'дверь_ротации "[^"]*"' <<< "$TELO_FULL" | head -1 | sed 's/^дверь_ротации //')
+case_check "дверь и её довод в тяжёлом пути вынуты из файла сторожа" \
+    "да;да" "$([ -n "$DVER_FN" ] && echo -n да || echo -n нет);$([ -n "$ARG_FULL" ] && echo да || echo нет)"
+
+T0=1800000000
+# Часы — файл: «date» стоит в PATH стенда, а не функцией (её имя уже позвано выше).
+mkdir -p "$STAND/bin"
+printf '#!/bin/sh\n[ "$1" = +%%s ] && exec cat "%s/clock"\nexec /usr/bin/date "$@"\n' "$STAND" > "$STAND/bin/date"
+chmod +x "$STAND/bin/date"
+povtor() {  # $1 = передача относительно первого поручения (сек), $2 = был ли быстрый путь (1/0); печатает код двери
+    ( set +u
+      source "$FUNC"; eval "$TELO_CLEAR"; eval "$DVER_FN"
+      HANDOVER_AT=$((T0 + $1)); echo "$T0" > "$STAND/clock"; PATH="$STAND/bin:$PATH"
+      sleep() { echo $(( $(cat "$STAND/clock") + $1 )) > "$STAND/clock"; }
+      tmux() { return 0; }; окно_в_токенах() { echo 1; }; agent_prompt() { return 0; }
+      say() { :; }; jlog() { :; }; tg_send() { return 0; }; rotation_flag_put() { :; }
+      rotation_helpers_gate() { return 0; }; простой_панели() { echo 0; }; ход_завершён_после() { echo 0; }
+      миг_начала_сессии() { echo $((T0 - 7200)); }; отказов_подряд() { echo 0; }; лимит_сейчас() { echo 0; }
+      откат_без_передачи() { return 1; }; подавлен_кулдауном() { return 0; }
+      передача_после() { if [ "$HANDOVER_AT" -gt "$1" ]; then echo 1; else echo 0; fi; }
+      LOG_DIR="$STAND/log"; mkdir -p "$LOG_DIR"
+      ACCOUNT_ROTATION=0 ROTATE_WITHOUT_HANDOVER=0 TMUX_SESSION=agent SESSION_ID=proba REASON=proba TRANSCRIPT=/nonexistent
+      if [ "$2" = 1 ]; then rotate_clear >/dev/null 2>&1; fi
+      ordered_at=$(date +%s); sleep 180
+      rc=0; eval "дверь_ротации $ARG_FULL" >/dev/null 2>&1 || rc=$?
+      echo "$rc" )
+}
+case_check "БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт" "0" "$(povtor 60 1)"
+case_check "передача старше ВСЕХ поручений ротации — отказ (запрет не ослаблен)" "2" "$(povtor -60 1)"
+case_check "передача после второго поручения — ротация идёт" "0" "$(povtor 960 1)"
+case_check "тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение" "2" "$(povtor -60 0)"
+
 printf '\nДВЕРЬ РОТАЦИИ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

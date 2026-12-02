@@ -77,7 +77,6 @@ def stage_stubs() -> None:
     update._занят_выкат = lambda: False
     update.замок_раскладки = lambda: ""
     update._count_own_commits = lambda *_: 0
-    update.красные_прошлых_ворот = lambda *_: None    # основы нет — ворота «до» отвечает проверить()
 
     def copy_tripwire(_):
         traces.append("копия")
@@ -99,7 +98,7 @@ def install(passport: str) -> dict:
         traces.append("перезапуск")
         return True
     try:
-        result = update.поставить(разложить=lay, перезапустить=restart, проверить=lambda: Counter(),
+        result = update.поставить(разложить=lay, перезапустить=restart, проверить=lambda **_: Counter(),
                                   сказать=told.append, спросить=lambda *_a, **_k: 1,
                                   сверить_корень=lambda: [])
     except Reached:

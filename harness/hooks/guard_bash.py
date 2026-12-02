@@ -62,6 +62,7 @@ try:
     import owner_word as слово_вл                         # noqa: E402
     import rotation_flag                                  # noqa: E402
     import door_subjects                                  # noqa: E402
+    import secret_read                                    # noqa: E402
 except Exception as _беда_импорта:
     sys.exit(_аварийный_сторож(_беда_импорта))
 
@@ -541,7 +542,9 @@ def heredoc_вырезан(cmd: str) -> str:
 
 
 # Тело heredoc, которое читает оболочка, — КОД, а не текст: `bash <<EOF`, `cat <<EOF | sh`.
-_ЧИТАЕТ_ОБОЛОЧКА = re.compile(r"(?:^|[\s;&|(/])(?:bash|sh|zsh|dash|ksh)(?=\s|$|<)")
+# Оболочка со скриптом (`bash x.sh -F - <<EOF`) вход не исполняет — тело данные скрипта:
+# после имени оболочки допустимы только флаги, затем конец звена.
+_ЧИТАЕТ_ОБОЛОЧКА = re.compile(r"(?:^|[\s;&|(/])(?:bash|sh|zsh|dash|ksh)(?:\s+-\S*)*\s*(?=$|[<|;&)])")
 
 
 def тела_для_оболочки(cmd: str) -> list:
@@ -811,6 +814,42 @@ def _без_переводов_строк(текст: str) -> str:
     return "".join(итог)
 
 
+def _после_трубы(разделитель: str | None) -> bool:
+    return разделитель in ("|", "|&")
+
+
+def _без_комментариев(текст: str) -> str:
+    """Срез комментариев оболочки: некавыченный `#` в начале слова до конца строки.
+
+    Режем по исходной строке: shlex отдаёт слова уже без кавычек, и '#', "#", \\# от
+    настоящего комментария там неотличимы.
+    """
+    итог, кавычка, экран, слово = [], None, False, False
+    пропуск = False
+    for с in текст:
+        if пропуск:
+            if с == "\n":
+                пропуск = False
+                итог.append(с)
+            continue
+        if экран:
+            экран, слово = False, True
+            итог.append(с)
+            continue
+        if с == "\\" and кавычка != "'":
+            экран = True
+        elif кавычка:
+            кавычка = None if с == кавычка else кавычка
+        elif с in "\"'":
+            кавычка = с
+        elif с == "#" and not слово:
+            пропуск = True
+            continue
+        слово = not (кавычка is None and not экран and (с.isspace() or с in ";&|()<>"))
+        итог.append(с)
+    return "".join(итог)
+
+
 def _звенья(cmd: str) -> list[dict]:
     """Звенья команды: argv без обёрток, присваивания-префиксы, перенаправления, каталог.
 
@@ -818,7 +857,7 @@ def _звенья(cmd: str) -> list[dict]:
     запуска, а не по каталогу хука. Не разобрали (кавычки не сошлись) — звеньев нет:
     оболочка такую команду тоже не выполнит.
     """
-    лексер = shlex.shlex(_без_переводов_строк(heredoc_вырезан(cmd)), posix=True,
+    лексер = shlex.shlex(_без_переводов_строк(_без_комментариев(heredoc_вырезан(cmd))), posix=True,
                          punctuation_chars=True)
     лексер.whitespace_split = True
     лексер.commenters = ""
@@ -826,23 +865,26 @@ def _звенья(cmd: str) -> list[dict]:
         токены = list(лексер)
     except ValueError:
         return []
-    куски, текущий = [], []
+    куски, текущий, после = [], [], [None]
     for т in токены:
         if т in _ПЕРЕХОДЫ:
             куски.append(текущий)
+            после.append(т)
             текущий = []
         else:
             текущий.append(т)
     куски.append(текущий)
     итог, каталог = [], os.getcwd()
-    for кусок in куски:
-        argv, пишет, env, i = [], [], {}, 0
+    for номер, кусок in enumerate(куски):
+        argv, пишет, env, i, строка_на_вход = [], [], {}, 0, None
         while i < len(кусок):
             т = кусок[i]
             if т in _ПЕРЕНАПРАВЛЕНИЯ_ВЫВОДА and i + 1 < len(кусок):
                 пишет.append(кусок[i + 1])
                 i += 2
             elif т in _ПЕРЕНАПРАВЛЕНИЯ_МИМО:
+                if т == "<<<" and i + 1 < len(кусок):
+                    строка_на_вход = кусок[i + 1]
                 i += 2
             else:
                 argv.append(т)
@@ -867,7 +909,9 @@ def _звенья(cmd: str) -> list[dict]:
                 break
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             каталог = _реальный_путь(argv[1], каталог)
-        итог.append({"argv": argv, "пишет": пишет, "env": env, "каталог": каталог})
+        из_трубы = итог[-1]["argv"] if _после_трубы(после[номер]) and итог else None
+        итог.append({"argv": argv, "пишет": пишет, "env": env, "каталог": каталог,
+                     "строка_на_вход": строка_на_вход, "из_трубы": из_трубы})
     return итог
 
 
@@ -1102,8 +1146,9 @@ def _кроме(*безвредные: str):
 
 
 ДВЕРИ_СКРИПТЫ = {"ask-consent.py": _кроме(), "deploy.sh": _кроме("--проверка"),
-                 "publish.sh": _кроме("--проверка"), "drop-database.sh": _кроме("--selftest"),
+                 "publish.sh": _кроме("--проверка", "--selftest"), "drop-database.sh": _кроме("--selftest"),
                  "protected-delete.py": _кроме("--сухо", "--selftest"),
+                 "release-train.py": _кроме("--сухо", "--selftest", "--согласие"),
                  "deploy_guard.py": lambda аргументы: "--просить" in аргументы}
 _ИНТЕРПРЕТАТОР = re.compile(r"python[\d.]*|bash|sh")
 # Ключа стенда у судьи больше нет: имя осталось пояском сторожа — команда с ним рядом с дверью
@@ -1115,21 +1160,30 @@ _ИНТЕРПРЕТАТОР = re.compile(r"python[\d.]*|bash|sh")
 ПОМОЩНИК: bool = False      # во входе хука непустой agent_id: зовёт помощник, не оркестратор
 
 
+def _дверь_звена(argv: list[str]) -> tuple[str, list[str]] | None:
+    """Дверь-скрипт, которую зовёт звено: (имя, аргументы) или None.
+
+    Нагрузку обёрток и исполнителей (heavy-slot.sh --, xargs, find -exec…) судит рекурсия
+    check() по вложенным_нагрузкам: звено их дверью не считает.
+    """
+    if not argv:
+        return None
+    имя = os.path.basename(argv[0])
+    if имя in ДВЕРИ_СКРИПТЫ:
+        return имя, argv[1:]
+    if not _ИНТЕРПРЕТАТОР.fullmatch(имя):
+        return None
+    # Флаги интерпретатора (python3 -u, bash -x) скрипт не сдвигают: он первый .py/.sh.
+    at = next((i for i, а in enumerate(argv) if i and а.endswith((".py", ".sh"))), None)
+    if not at:
+        return None
+    скрипт, доводы = os.path.basename(argv[at]), argv[at + 1:]
+    return (скрипт, доводы) if скрипт in ДВЕРИ_СКРИПТЫ else None
+
+
 def _зов_двери(cmd: str) -> list[tuple[str, list[str]]]:
     """Звенья, зовущие дверь-скрипт: (имя скрипта, его аргументы)."""
-    найдено = []
-    for звено in _звенья(cmd):
-        argv = звено["argv"]
-        if not argv:
-            continue
-        if os.path.basename(argv[0]) in ДВЕРИ_СКРИПТЫ:
-            найдено.append((os.path.basename(argv[0]), argv[1:]))
-        elif _ИНТЕРПРЕТАТОР.fullmatch(os.path.basename(argv[0])):
-            # Флаги интерпретатора (python3 -u, bash -x) скрипт не сдвигают: он первый .py/.sh.
-            at = next((i for i, а in enumerate(argv) if i and а.endswith((".py", ".sh"))), None)
-            if at and os.path.basename(argv[at]) in ДВЕРИ_СКРИПТЫ:
-                найдено.append((os.path.basename(argv[at]), argv[at + 1:]))
-    return найдено
+    return [зов for звено in _звенья(cmd) if (зов := _дверь_звена(звено["argv"]))]
 
 
 _ПЕЧАТЬ_ЭТАЛОНА = ("self-seal", "self-seal.sh")
@@ -1146,6 +1200,27 @@ def печать_эталона_в_команде(cmd: str) -> bool:
     return False
 
 
+_ОПАСНЫЕ_ДОВОДЫ_ПОЕЗДА = ("--ход", "--поезд")
+_БЕЗВРЕДНЫЕ_ДОВОДЫ = ("--сухо", "--проверка", "--selftest", "--согласие")
+
+
+def _код_python_c(cmd: str) -> list[str]:
+    """Тексты `python -c <код>` во всех звеньях команды."""
+    итог = []
+    for звено in _звенья(cmd):
+        argv = звено["argv"]
+        if argv and re.fullmatch(r"python[\d.]*", os.path.basename(argv[0])):
+            итог += [argv[i + 1] for i, а in enumerate(argv[:-1]) if а == "-c"]
+    return итог
+
+
+def _код_зовёт_дверь_поезда(код: str) -> bool:
+    """Код -c называет дверь по имени и опасный довод литералом, безвредного рядом нет."""
+    return bool(ДВЕРЬ_ПО_ИМЕНИ.search(код)
+                and any(д in код for д in _ОПАСНЫЕ_ДОВОДЫ_ПОЕЗДА)
+                and not any(д in код for д in _БЕЗВРЕДНЫЕ_ДОВОДЫ))
+
+
 def двери_только_оркестратору(cmd: str, видимое: str) -> str | None:
     """Причина отказа: помощник зовёт необратимую дверь либо команда ставит ключ стенда у двери."""
     if ПОМОЩНИК:
@@ -1153,6 +1228,9 @@ def двери_только_оркестратору(cmd: str, видимое: s
             if ДВЕРИ_СКРИПТЫ[имя](аргументы):
                 return ("необратимые двери и просьба кнопки — только сессия оркестратора (И-2): "
                         f"помощник зовёт {имя}")
+        if any(_код_зовёт_дверь_поезда(код) for код in _код_python_c(cmd)):
+            return ("необратимые двери — только сессия оркестратора (И-2): "
+                    "помощник зовёт дверь поезда из python -c")
     if КЛЮЧ_СТЕНДА_В_КОМАНДЕ.search(видимое) and ДВЕРЬ_ПО_ИМЕНИ.search(видимое):
         return (f"ключ стенда {КЛЮЧ_СТЕНДА_ПРАВИЛА} у двери — только внутри пробы: из команды он "
                 "подменил бы журнал кнопок и открыл необратимое без владельца")
@@ -1331,6 +1409,30 @@ def запуск_писателя_кнопок(cmd: str) -> bool:
                 and re.search(r"import\s+consent_buttons|from\s+consent_buttons|-c\b|<<", cmd))
 
 
+_ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА = re.compile(r"(?<!\w)train_consent(?!\w)")
+_ПИШУЩИЕ_ВЫЗОВЫ_ПОЕЗДА = re.compile(r"(?<!\w)(write|withdraw|inbox|main|runpy)(?!\w)")
+
+
+def запуск_писателя_согласия_поезда(cmd: str) -> bool:
+    """Команда пускает python на запись в release-train-consent.json мимо диспетчера?
+
+    train_consent.py write|withdraw|inbox или write/withdraw/inbox его модуля из -c/heredoc — запись
+    согласия на месяц выпусков: из сессии это подделка. judge и чтение свободны.
+    """
+    if not _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd):
+        return False
+    for звено in _звенья(cmd):
+        argv = звено["argv"]
+        if not argv or not re.fullmatch(r"python[\d.]*", os.path.basename(argv[0])):
+            continue
+        скрипт = any(os.path.basename(а) in ("train_consent.py", "train_consent") for а in argv[1:])
+        if скрипт and any(а in ("write", "withdraw", "inbox") for а in argv[1:]):
+            return True
+    питон = re.search(r"(?<![\w/.-])python[\d.]*(?![\w.-])|/python[\d.]*(?![\w.-])", cmd)
+    return bool(питон and _ПИШУЩИЕ_ВЫЗОВЫ_ПОЕЗДА.search(cmd)
+                and re.search(r"import\s+train_consent|from\s+train_consent|-c\b|<<", cmd))
+
+
 # Дверь событий пишет в $LOG_DIR/<основа>.jsonl, и журнал там назван ОСНОВОЙ имени, а не путём:
 # охрана записи в файл её не видит. Основы выводим из ЖУРНАЛЫ_СОГЛАСИЙ, отдельного списка нет.
 _ОСНОВЫ_ЖУРНАЛОВ_СОГЛАСИЙ = frozenset(
@@ -1431,6 +1533,7 @@ def запись_в_журнал_согласий(cmd: str) -> str | None:
 # куску в тексте: путь, собранный из переменной или склеенный в python, буквально не равен
 # пути журнала, а полное имя склейка «…json» + «l» прячет.
 _КУСОК_ЖУРНАЛА = (r"(?:consent-butto|consent-reque|inbox\.json|confirmations\.json|ворота-итог\.json|"
+                  r"train-consent|release-train\.json|"
                   + "|".join(map(re.escape, ЖУРНАЛЫ_СОГЛАСИЙ)) + ")")
 # Кусок ищется в ИМЕНИ файла (последняя часть пути): каталог с таким куском в названии не журнал.
 _ИМЯ_С_КУСКОМ = (r"(?:[^\s;&|]*/)?[^\s/;&|]*" + _КУСОК_ЖУРНАЛА
@@ -1440,7 +1543,196 @@ _ДОПИСКА_В_ЖУРНАЛ = re.compile(
     + r"|\btee\b[^;&|\n]*?\s['\"]?" + _ИМЯ_С_КУСКОМ
     + r"|\bsed\s+-\S*i[^;&|\n]*?\s['\"]?" + _ИМЯ_С_КУСКОМ
     + r"|\b(?:truncate|dd)\b[^;&|\n]*?[\s=]['\"]?" + _ИМЯ_С_КУСКОМ)
-_ПИСЬМО_PYTHON = re.compile(r"open\([^)]*['\"][wax]|\.write(?:_text|_bytes)?\(|\bos\.(?:write|truncate)\(")
+# Запись из python судится по ЦЕЛИ: имя журнала рядом с записью в свой файл — чтение, не подлог.
+# Цель open() — первый довод (одна вложенность скобок: os.path.join(…)), режим — остальные доводы.
+# open() бывает и атрибутом модуля-получателя (json.codecs.open, tarfile.io.open): те же доводы.
+_МОДУЛИ_С_OPEN = ("codecs", "io")
+_OPEN_PYTHON = re.compile(r"(?<![\w.])(?:(?:\w+\.)?(?:" + "|".join(_МОДУЛИ_С_OPEN)
+                          + r")\.)?open\(((?:[^,()]|\([^()]*\))*)((?:[^()]|\([^()]*\))*)\)")
+# Вызовы, чью цель по тексту не доказать: чужой процесс, логирование с файлом, копирование и
+# переименование. Судятся по своим доводам: журнал в доводах (или в имени, что его несёт) — отказ,
+# даже если другое open() безопасно; журнал в соседней инструкции — чтение рядом, не запись вызовом.
+_НЕДОКАЗУЕМЫЕ_ВЫЗОВЫ = ("subprocess", "system", "popen", "spawn", "posix_spawn", "exec", "pty", "logging",
+                        "basicConfig", "FileHandler", "shutil", r"os\.replace", r"os\.rename", r"os\.link")
+_НЕДОКАЗУЕМОЕ = re.compile(r"\b(?:" + "|".join(_НЕДОКАЗУЕМЫЕ_ВЫЗОВЫ) + r")\w*(?:\s*\.\s*\w+)*\s*\(")
+_РЕЖИМ_ЗАПИСИ = re.compile(r"['\"](?=[rbtwax+]*['\"])[rbt]*[wax+]")
+# Получатель .write_text/.write_bytes/.open(режим) — текст инструкции до вызова.
+_МЕТОД_ЗАПИСИ = re.compile(r"\.(?:write_text|write_bytes|open\(\s*(?:mode\s*=\s*)?['\"](?=[rbtwax+]*['\"])[rbt]*[wax+])")
+# Голый дескриптор: цель видна только в os.open, который дескриптор и дал.
+_ДЕСКРИПТОР = re.compile(r"\bos\.(?:write|truncate|ftruncate)\(")
+# Цель извне текста команды: какой файл придёт, сторож не знает.
+_ЦЕЛЬ_ИЗВНЕ = re.compile(r"argv|environ|getenv|stdin|input\(")
+# Перенос файла поверх журнала: цель — второй довод (src, dst), источник — чтение.
+_ПЕРЕНОС_PYTHON = re.compile(r"\b(?:shutil\.(?:copy\w*|move)|os\.(?:replace|rename))\(((?:[^()]|\([^()]*\))*)\)")
+_ПРИСВАИВАНИЕ = re.compile(r"(?<![\w.$])([A-Za-z_]\w*)\s*=(?!=)\s*([^;\n]*)")
+
+
+def _имена_журнала(cmd: str) -> set[str]:
+    """Переменные python и оболочки, в которых путь журнала или путь извне, — с переносом через присваивания."""
+    присваивания = _ПРИСВАИВАНИЕ.findall(cmd)
+    имена: set[str] = set()
+    while True:
+        новые = {имя for имя, выражение in присваивания
+                 if имя not in имена and _цель_журнала(выражение, имена)}
+        if not новые:
+            return имена
+        имена |= новые
+
+
+def _цель_журнала(выражение: str, имена: set[str]) -> bool:
+    """Выражение цели называет журнал: кусок имени, путь извне или переменная с ним."""
+    return bool(re.search(_КУСОК_ЖУРНАЛА, выражение) or _ЦЕЛЬ_ИЗВНЕ.search(выражение)
+                or имена & set(re.findall(r"[A-Za-z_]\w*", выражение)))
+
+
+def _доводы(cmd: str, скобка: int) -> str:
+    """Доводы вызова от открытой скобки до парной; скобки в кавычках не в счёт. Без пары — до конца команды."""
+    глубина, кавычка, i = 0, "", скобка
+    while i < len(cmd):
+        знак = cmd[i]
+        if знак == "\\":
+            i += 1
+        elif кавычка:
+            кавычка = "" if знак == кавычка else кавычка
+        elif знак in "'\"":
+            кавычка = знак
+        elif знак in "([{":
+            глубина += 1
+        elif знак in ")]}":
+            глубина -= 1
+            if not глубина:
+                return cmd[скобка:i + 1]
+        i += 1
+    return cmd[скобка:]
+
+
+def _запись_python_в_журнал(cmd: str) -> bool:
+    """python в команде пишет в журнал: open() на запись, .write_text/.open('a') или os.write по цели-журналу?"""
+    имена = _имена_журнала(cmd)
+    for вызов in _НЕДОКАЗУЕМОЕ.finditer(cmd):
+        if _цель_журнала(_доводы(cmd, вызов.end() - 1), имена):
+            return True
+    for вызов in _OPEN_PYTHON.finditer(cmd):
+        if _РЕЖИМ_ЗАПИСИ.search(вызов.group(2)) and _цель_журнала(вызов.group(1), имена):
+            return True
+    for вызов in _МЕТОД_ЗАПИСИ.finditer(cmd):
+        инструкция = re.split(r"[;\n]", cmd[:вызов.start()])[-1]
+        if _цель_журнала(инструкция, имена):
+            return True
+    for вызов in re.finditer(r"\bos\.open\(((?:[^,()]|\([^()]*\))*)", cmd):
+        if _ДЕСКРИПТОР.search(cmd) and _цель_журнала(вызов.group(1), имена):
+            return True
+    for вызов in _ПЕРЕНОС_PYTHON.finditer(cmd):
+        доводы = re.split(r",(?![^()]*\))", вызов.group(1))
+        if len(доводы) > 1 and _цель_журнала(доводы[1], имена):
+            return True
+    return False
+
+
+# Выше — записи, найденные по цели. Но перечень форм записи каждый раунд обходили (fdopen,
+# *доводы, режим в переменной, getattr, o=open, FileIO). Поэтому вторая половина судьи:
+# есть признак записи — отказ, пока КАЖДОЕ открытие и запись по получателю не нацелены на
+# литерал без куска журнала. Признак шире старого правила, значит, оно не ослаблено.
+_ПРИЗНАК_ЗАПИСИ = re.compile(
+    r"\bopen\(|\.write(?:_text|_bytes)?\(|\bos\.(?:write|truncate|open|replace)\(|\bfdopen\(|FileIO"
+    r"|\.copy\w*\(|\.move\(|\.rename\(|\)\.replace\(|\bdump\(|\bfile\s*=|fileinput|FileHandler")
+# Эти вызовы пишут куда угодно, и цель у них не видна в тексте (fd, чужой путь, выполнение строки).
+# shutil.copy/move судит по доводам правило выше; тот же вызов у другого получателя — нет.
+_ЦЕЛЬ_НЕ_ВИДНА = re.compile(
+    r"\bfdopen\b|FileIO|\bos\.(?:open|truncate|rename|replace|link|symlink|remove|unlink)\b"
+    r"|(?<!shutil)\.(?:copy\w*|move)\(|(?<![\w.])(?:copy\w*|move)\(|\b(?:rename|touch|sendfile)\("
+    r"|fileinput|FileHandler|\b(?:exec|eval|getattr|__import__|importlib|compile)\b"
+    r"|(?<![\w.])open\b(?!\s*\()")
+# Литерал без «$» и «`» (оболочка раскрыла бы его в другое имя) и без «\» (экранирование кавычки).
+_ЛИТЕРАЛ_ПУТИ = r"""(?:'[^'$`\\\n]*'|"[^"$`\\\n]*")"""
+_ЛИТЕРАЛ_РЕЖИМА = re.compile(r"""['"][rbtU+wax]*['"]""")
+_ВЫЗОВ_OPEN = re.compile(r"(?<![\w.])open\(")
+_ВЫЗОВ_У_ПОЛУЧАТЕЛЯ = re.compile(r"\.(write_text|write_bytes|open)\(")
+_ИМЕНОВАННЫЙ_ДОВОД = re.compile(r"\s*(\w+)\s*=(?!=)\s*(.*)", re.DOTALL)
+
+
+def _доводы_вызова(cmd: str, после_скобки: int) -> list[str]:
+    """Доводы вызова, чья открывающая скобка стоит перед позицией: скобки любой глубины и кавычки."""
+    доводы, глубина, кавычка, начало, i = [], 0, "", после_скобки, после_скобки
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\":
+            i += 1
+        elif кавычка:
+            кавычка = "" if c == кавычка else кавычка
+        elif c in "'\"":
+            кавычка = c
+        elif c in "([{":
+            глубина += 1
+        elif c in ")]}" and глубина == 0:
+            break
+        elif c in ")]}":
+            глубина -= 1
+        elif c == "," and глубина == 0:
+            доводы.append(cmd[начало:i])
+            начало = i + 1
+        i += 1
+    return доводы + [cmd[начало:i]]
+
+
+def _путь_доказан(довод: str) -> bool:
+    """Цель — один строковый литерал без куска журнала; имя, склейка и argv/environ не доказаны."""
+    return bool(re.fullmatch(r"\s*" + _ЛИТЕРАЛ_ПУТИ + r"\s*", довод)) \
+        and not re.search(_КУСОК_ЖУРНАЛА, довод)
+
+
+def _довод_по_месту(доводы: list[str], имя: str, позиция: int) -> str | None:
+    """Довод по имени (file=, mode=) или по позиции среди безымянных; None — не передан."""
+    именованные = {м.group(1): м.group(2) for д in доводы if (м := _ИМЕНОВАННЫЙ_ДОВОД.match(д))}
+    позиционные = [д for д in доводы if not _ИМЕНОВАННЫЙ_ДОВОД.match(д)]
+    if имя in именованные:
+        return именованные[имя]
+    return позиционные[позиция] if len(позиционные) > позиция else None
+
+
+def _режим_допустим(режим: str | None, цель_доказана: bool) -> bool:
+    """Нет режима — чтение; литерал-чтение — чтение; запись — только в доказанную цель."""
+    if режим is None:
+        return True
+    if not _ЛИТЕРАЛ_РЕЖИМА.fullmatch(режим.strip()):
+        return False
+    return цель_доказана or not re.search(r"[wax+]", режим)
+
+
+def _открытие_доказано(cmd: str, после_скобки: int) -> bool:
+    доводы = _доводы_вызова(cmd, после_скобки)
+    if any(д.strip().startswith("*") for д in доводы):
+        return False
+    цель = _довод_по_месту(доводы, "file", 0)
+    return _режим_допустим(_довод_по_месту(доводы, "mode", 1), цель is not None and _путь_доказан(цель))
+
+
+def _вызов_у_получателя_доказан(cmd: str, м: re.Match) -> bool:
+    """write_text/write_bytes/.open(...): получатель — Path('литерал') или модуль с open(); иначе цель не видна."""
+    до = cmd[:м.start()]
+    if м.group(1) == "open" and re.search(r"(?<![\w.])(?:\w+\.)?(?:" + "|".join(_МОДУЛИ_С_OPEN)
+                                          + r"|builtins)$", до):
+        return _открытие_доказано(cmd, м.end())
+    получатель = re.search(r"\bPath\(\s*(" + _ЛИТЕРАЛ_ПУТИ + r")\s*\)$", до)
+    if not получатель or not _путь_доказан(получатель.group(1)):
+        return False
+    if м.group(1) != "open":
+        return True
+    доводы = _доводы_вызова(cmd, м.end())
+    return not any(д.strip().startswith("*") for д in доводы) \
+        and _режим_допустим(_довод_по_месту(доводы, "mode", 0), True)
+
+
+def _записи_доказаны(cmd: str) -> bool:
+    """Каждое открытие и запись по получателю в команде нацелены на доказанный литерал.
+
+    Голый .write(/print(file=) безопасен сам: до файла он доберётся только через открытие,
+    а открытия, чью цель не видно (fdopen, FileIO, getattr, open без скобки), — отказ.
+    """
+    if _ЦЕЛЬ_НЕ_ВИДНА.search(cmd):
+        return False
+    return (all(_открытие_доказано(cmd, м.end()) for м in _ВЫЗОВ_OPEN.finditer(cmd))
+            and all(_вызов_у_получателя_доказан(cmd, м) for м in _ВЫЗОВ_У_ПОЛУЧАТЕЛЯ.finditer(cmd)))
 
 
 def дописка_в_журнал_по_куску(cmd: str) -> bool:
@@ -1449,7 +1741,9 @@ def дописка_в_журнал_по_куску(cmd: str) -> bool:
         return False
     if _ДОПИСКА_В_ЖУРНАЛ.search(cmd):
         return True
-    return bool(re.search(r"python[\d.]*", cmd) and _ПИСЬМО_PYTHON.search(cmd))
+    if not re.search(r"python[\d.]*", cmd):
+        return False
+    return _запись_python_в_журнал(cmd) or bool(_ПРИЗНАК_ЗАПИСИ.search(cmd) and not _записи_доказаны(cmd))
 
 
 # Гнездо tmux: каталог /tmp/tmux-<uid> держит сокет ЖИВОГО сервера агента. Снести
@@ -1620,14 +1914,127 @@ EVAL_C = re.compile(
 )
 
 
-def nested_shell_payloads(cmd: str) -> list[str]:
-    """Нагрузки bash -c '...' / sh -c "..." / eval "..." — разбираются как команды (В-2)."""
-    out = []
+def _флаги_пропущены(доводы: list[str], со_значением: frozenset) -> list[str]:
+    """Доводы после ведущих флагов исполнителя; флаг из `со_значением` берёт следующий токен."""
+    i = 0
+    while i < len(доводы) and доводы[i].startswith("-") and доводы[i] != "--":
+        i += 2 if доводы[i] in со_значением else 1
+    return доводы[i:]
+
+
+def _после_разделителя(доводы: list[str]) -> list[str]:
+    return доводы[доводы.index("--") + 1:] if "--" in доводы else []
+
+
+def _до_конца_exec(доводы: list[str]) -> list[str]:
+    """find: токены после -exec|-execdir|-ok|-okdir до `;` или `+` (`;` звенья уже отрезали)."""
+    начало = next((i for i, а in enumerate(доводы) if а in ("-exec", "-execdir", "-ok", "-okdir")), None)
+    if начало is None:
+        return []
+    команда = доводы[начало + 1:]
+    конец = next((i for i, а in enumerate(команда) if а in (";", "+")), len(команда))
+    return команда[:конец]
+
+
+def _строка_script(доводы: list[str]) -> list[str]:
+    """script -c <строка> / -qc <строка> / --command <строка>: строка — команда, её слова."""
+    строки = [доводы[i + 1] for i, а in enumerate(доводы[:-1])
+              if а == "--command" or re.fullmatch(r"-[A-Za-z]*c", а)]
+    строки += [а.split("=", 1)[1] for а in доводы if а.startswith("--command=")]
+    try:
+        return shlex.split(строки[0]) if строки else []
+    except ValueError:
+        return []        # кавычки не сошлись: оболочка такую строку не выполнит
+
+
+_XARGS_СО_ЗНАЧЕНИЕМ = frozenset({"-a", "-I", "-n", "-P", "-d", "-L", "-s", "-E"})
+_SYSTEMD_RUN_СО_ЗНАЧЕНИЕМ = frozenset({
+    "-p", "-u", "-E", "-M", "-H", "--property", "--unit", "--setenv", "--slice", "--description",
+    "--working-directory", "--uid", "--gid", "--on-calendar", "--on-active", "--service-type"})
+
+# Исполнитель → как достать из его доводов команду, которую он запустит (список токенов).
+# heavy-slot.sh берётся и под bash/python.
+_НАГРУЗКА_ИСПОЛНИТЕЛЯ = {
+    _ОБЁРТКА_МЕСТА: _после_разделителя,
+    "xargs": lambda д: _флаги_пропущены(д, _XARGS_СО_ЗНАЧЕНИЕМ),
+    "find": _до_конца_exec,
+    "systemd-run": lambda д: _флаги_пропущены(д, _SYSTEMD_RUN_СО_ЗНАЧЕНИЕМ),
+    "watch": lambda д: _флаги_пропущены(д, frozenset({"-n", "--interval"})),
+    "script": _строка_script,
+    "source": lambda д: ["bash", *д] if д else [],
+    ".": lambda д: ["bash", *д] if д else [],
+}
+_ОБОЛОЧКИ_СО_ВХОДОМ = {"bash", "sh", "dash", "zsh"}
+
+
+def _исполнитель(argv: list[str]) -> tuple[str, list[str]]:
+    """(имя исполнителя, его доводы): heavy-slot.sh под bash/python называется своим именем."""
+    имя = os.path.basename(argv[0])
+    if _ИНТЕРПРЕТАТОР.fullmatch(имя):
+        скрипт = next((а for а in argv[1:] if not а.startswith("-")), "")
+        if os.path.basename(скрипт) == _ОБЁРТКА_МЕСТА:
+            return _ОБЁРТКА_МЕСТА, argv[argv.index(скрипт) + 1:]
+    return имя, argv[1:]
+
+
+def _текст_печати(argv: list[str]) -> str:
+    """Что напечатает echo/printf: формат printf со %-подстановкой заменяется её доводами."""
+    слова = [а for а in argv[1:] if not re.fullmatch(r"-[neE]+", а)]
+    if os.path.basename(argv[0]) != "printf":
+        return " ".join(слова)
+    if слова and "%" in слова[0]:
+        слова = слова[1:]
+    return "\n".join(слова)
+
+
+def _вход_оболочки(звено: dict) -> str | None:
+    """Текст, который bash/sh без -c и скрипта читает со входа: here-string или echo/printf в трубе."""
+    argv = звено["argv"]
+    if os.path.basename(argv[0]) not in _ОБОЛОЧКИ_СО_ВХОДОМ or any(а == "-c" or not а.startswith("-") for а in argv[1:]):
+        return None
+    if звено["строка_на_вход"] is not None:
+        return звено["строка_на_вход"]
+    источник = звено["из_трубы"]
+    if источник and os.path.basename(источник[0]) in ("echo", "printf"):
+        return _текст_печати(источник)
+    return None
+
+
+def нагрузки_исполнителей(cmd: str) -> list[tuple[str, bool]]:
+    """Команды, которые звенья запускают строкой или чужим процессом: (текст, место_взято).
+
+    heavy-slot.sh --, xargs, find -exec, systemd-run, watch, script -c, source, а также
+    bash/sh со входом из echo/printf, here-string или heredoc. Звено их не видит как
+    своё: судит рекурсия check(). место_взято — нагрузка идёт под общим пулом тяжёлых прогонов.
+    """
+    итог = [(тело, False) for тело in тела_для_оболочки(cmd)]
+    for звено in _звенья(cmd):
+        if not звено["argv"]:
+            continue
+        имя, доводы = _исполнитель(звено["argv"])
+        достать = _НАГРУЗКА_ИСПОЛНИТЕЛЯ.get(имя)
+        нагрузка = достать(доводы) if достать else []
+        if нагрузка:
+            итог.append((shlex.join(нагрузка), имя == _ОБЁРТКА_МЕСТА))
+        вход = _вход_оболочки(звено)
+        if вход:
+            итог.append((вход, False))
+    return итог
+
+
+def вложенные_нагрузки(cmd: str) -> list[tuple[str, bool]]:
+    """Все нагрузки команды, разбираемые как команды: (текст, место_взято)."""
+    оболочки = []
     for правило in (SHELL_C, EVAL_C):
         for m in правило.finditer(cmd):
             raw = m.group(1)
-            out.append(raw[1:-1] if raw[:1] in "'\"" else raw)
-    return out
+            оболочки.append((raw[1:-1] if raw[:1] in "'\"" else raw, False))
+    return оболочки + нагрузки_исполнителей(cmd)
+
+
+def nested_shell_payloads(cmd: str) -> list[str]:
+    """Нагрузки bash -c '...' / sh -c "..." / eval "..." и исполнителей — разбираются как команды (В-2)."""
+    return [текст for текст, _ in вложенные_нагрузки(cmd)]
 
 
 def кавычки_погашены(текст: str) -> str:
@@ -2696,6 +3103,8 @@ def log_followup(cmd: str) -> None:
         return
     if time.time() - float(прежняя.get("ts", 0)) > 900:
         return  # четверть часа спустя связь между командами уже выдумана
+    if прежняя.get("rule", "").startswith(secret_read.DENIAL[:40]):
+        return  # после отмены чтения секрета следующая команда обычно несёт тот же путь
     было, стало = set(прежняя.get("tokens") or []), _токены(без_тайн(cmd))
     общих = len(было & стало) / max(1, len(было | стало))
     исход = ("повторил почти то же" if общих > 0.6
@@ -2729,7 +3138,8 @@ def deny(reason: str) -> int:
     return 2
 
 
-def check(cmd: str, вложенная: bool = False, предел_снаружи: bool = False) -> int:
+def check(cmd: str, вложенная: bool = False, предел_снаружи: bool = False,
+          место_взято: bool = False) -> int:
     global ПРОВЕРЯЕМАЯ
     if not ПРОВЕРЯЕМАЯ:      # верхний вызов, а не рекурсия по вложенной нагрузке
         log_followup(cmd)
@@ -2746,11 +3156,12 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     видимое = кавычки_погашены(heredoc_вырезан(cmd))
     # bash -c 'claude mcp list' — та же команда в обёртке (В-2). Рекурсия конечна:
     # нагрузка строго короче исходной строки.
-    for payload in nested_shell_payloads(cmd):
+    for payload, под_местом in вложенные_нагрузки(cmd):
         # «Снаружи уже стоит timeout N» передаётся внутрь: законная форма
         # «timeout 600 bash -c '<цикл>'» иначе отменялась бы на нагрузке.
         снаружи = bool(ПРЕДЕЛ.search(cmd.split(payload)[0])) if payload in cmd else False
-        code = check(payload, вложенная=True, предел_снаружи=снаружи)
+        code = check(payload, вложенная=True, предел_снаружи=снаружи,
+                     место_взято=место_взято or под_местом)
         if code:
             return code
     # Рекурсия выше перезаписала след своей нагрузкой — вернуть свою строку,
@@ -2761,7 +3172,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     if запрет_двери:
         return deny(запрет_двери)
 
-    мимо_места = проба_мимо_места(cmd)
+    мимо_места = None if место_взято else проба_мимо_места(cmd)
     if мимо_места:
         return deny(мимо_места)
 
@@ -3000,6 +3411,14 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "Читать модуль и звать --help можно свободно."
         )
 
+    if запуск_писателя_согласия_поезда(cmd):
+        return deny(
+            "Запуск train_consent.py write/withdraw (или функций модуля из python) — инвариант\n"
+            "И-1/И-3: согласие на выпуски поездом без владельца пишет только код канала\n"
+            "(кнопка «поезд» и диспетчер на слово владельца). Из сессии это подделка согласия.\n"
+            "Судить согласие (train_consent.judge, release-train.py --согласие) можно свободно."
+        )
+
     защита = защищённая_цель(cmd)
     if защита:
         путь, глагол, беда = защита
@@ -3050,6 +3469,15 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "     HARNESS_DATA_DELETE_WHY='<его слово>' find <путь> -delete\n"
             + _как_просить(target)
         )
+
+    # После дверей удаления: «mv/rm секретов» называет свою причину, а чтение — эту.
+    # Тела heredoc судятся отдельно: интерпретатору со stdin они — код, остальным — текст.
+    чтение_секрета = secret_read.bash_denial(
+        heredoc_вырезан(cmd), [тело for _, тело in _heredoc_разобран(cmd)[1]],
+        read_conf().get("SECRETS_DIR", ""), os.getcwd())
+    if чтение_секрета:
+        ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>"   # в след отмены — не путь: имя файла бывает ключом
+        return deny(чтение_секрета)
 
     гнездо = гнездо_tmux_под_ножом(cmd)
     if гнездо:
@@ -3177,11 +3605,22 @@ def main() -> int:
         # нет вовсе. Сам вход не пишем: в нём бывают токены, а лог живёт вне репо.
         log_fail_open("битый JSON на stdin", f"{e!r}; на входе байт: {len(raw)}")
         return 0
-    if payload.get("tool_name") != "Bash":
-        return 0
-    global СЕССИЯ, ПОМОЩНИК
+    инструмент = payload.get("tool_name")
+    global СЕССИЯ, ПОМОЩНИК, ПРОВЕРЯЕМАЯ
     СЕССИЯ = str(payload.get("session_id") or "")
     ПОМОЩНИК = bool(payload.get("agent_id"))
+    if инструмент in ("Read", "Grep"):
+        # Чтение секретов судится для ВСЕХ сессий. В след отмены идёт имя инструмента, не путь.
+        ПРОВЕРЯЕМАЯ = f"<{инструмент}>"
+        try:
+            причина = secret_read.tool_denial(инструмент, payload.get("tool_input") or {},
+                                              read_conf().get("SECRETS_DIR", ""), os.getcwd())
+        except Exception as e:
+            log_fail_open("исключение в сторож чтения секретов", repr(e))
+            return 0
+        return deny(причина) if причина else 0
+    if инструмент != "Bash":
+        return 0
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     try:
         код = check(cmd)

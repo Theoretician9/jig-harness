@@ -43,6 +43,10 @@ SSH_FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 # находят ход, маска их стёрла бы.
 DIGEST_KEYS = frozenset({"sha256", "head", "commit", "ino_from", "sha", "checks_file_sha",
                          "срез_проекта", "срез_пакета", "прошлый_sha_проекта", "дерево"})
+# Номер прогона runner (<машина>-<pid>-<эпоха нс>) — имя пары тени и ключ её событий: форма секрета
+# принимает латинское имя машины с цифрами за случайный токен и стёрла бы номер.
+RUN_ID_KEYS = frozenset({"id"})
+RUN_ID = re.compile(r"[A-Za-z0-9-]+-[0-9]+-[0-9]{19}")
 # Предмет согласия (sha выката, пакета, спеки) — строка кода, а не речь: хэш в нём не секрет.
 SUBJECT_KEY = "цель"
 
@@ -220,13 +224,15 @@ def _record_lost(journal: str, src: str, reason: str, kind: str = "lost") -> Non
 def _scrub_string(key: str, value: str, key_dirs: list[str], mangled: list[str]) -> str:
     if key in DIGEST_KEYS and HASH_VALUE.fullmatch(value):
         return value
+    import patterns
+    if key in RUN_ID_KEYS and RUN_ID.fullmatch(value) and not patterns.секреты_в_речи(value.rsplit("-", 2)[0]):
+        return value
     for d in key_dirs:
         # Путь живёт в кавычках, в --file=, после «(» и «,»: целым словом он бывает не всегда.
         pattern = re.escape(d) + r"/[^\s\"',;)]*"
         value, hits = re.subn(pattern, "<путь-ключ>", value)
         if hits:
             mangled.append("path-key")
-    import patterns
     for secret in patterns.секреты_в_речи(value):
         # Диапазон двух git-хэшей — предмет согласия на пуш, а не секрет: без него
         # запись запроса кнопки теряет предмет и «Да» не сходится с воротами.

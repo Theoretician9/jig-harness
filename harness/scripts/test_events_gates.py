@@ -557,6 +557,20 @@ def case_g1_writers(tmp: Path) -> None:
     red_naming("G1·src-литерал harness_event без паспорта → красный", t.gate(),
                "scripts/ghost.sh", f"scripts/bashemitter.sh:{n}")
 
+    # Копия сети 28.11.2026: свой механизм копии пишет журнал, его паспорт — в слое
+    # установки (раскладка его не трогает), а не в mechanisms.yaml пакета.
+    t = Tree(tmp)
+    text = ("#!/bin/bash\nsource scripts/lib/events.sh\n"
+            "harness_event gates scripts/lib/own_deploy.sh deploy.x ok  # ЗДЕСЬ\n")
+    n = t.add("scripts/lib/own_deploy.sh", text)
+    layer = t.root / "agent" / "process-library.local.json"
+    red_naming("G1·свой механизм копии без паспорта нигде → красный, назван слой установки",
+               t.gate(HARNESS_PROCESS_LIBRARY_LOCAL=str(layer)),
+               f"scripts/lib/own_deploy.sh:{n}", "process-library.local.json")
+    write(layer, json.dumps({"процессы": [], "механизмы": [{"файл": "scripts/lib/own_deploy.sh"}]}))
+    green("G1·паспорт своего механизма в слое установки → зелёный",
+          t.gate(HARNESS_PROCESS_LIBRARY_LOCAL=str(layer)), r"литералов src 2, без паспорта 0")
+
     # Здоровые — после больных.
     t = Tree(tmp)
     green("G1·здоровое дерево → зелёный, числа стенда точно", t.gate(),

@@ -11,6 +11,12 @@
      или во `входы_проб:` этого файла в release-train.yaml (их кэш не читает);
   3. граф «кто зовёт» (check-who-calls.py): F — файл, который файл проверки зовёт сам или
      через звено (глубина ≤ 2: импорт, исполнитель, строка-путь; комментарий не вызов);
+  4. файл проверки или код, который она зовёт (граф правила 3), читает F: строковый литерал
+     кончается хвостом пути F. Правило для F вне населения графа (не код) — файлов данных, у
+     которых вызывающего нет. Путь сегментами `"harness" / "config" / "x.yaml"` — три литерала,
+     хвост последнего — голое имя: оно берёт F, только если такое имя в дереве (git) одно.
+     Читателей больше `читатели_потолок:` (release-train.yaml) — F не раскрывается, судит
+     полный прогон;
   Общий узел из `всегда_всё:` (release-train.yaml) судят только правила 1–3, как любой файл;
   граф через такой узел не раскрывается (он звено-посредник, а не вызов проверкой);
   и для проверок без файла (`bash -c '…'`): путь F упомянут в тексте команды.
@@ -19,7 +25,12 @@
 флагу `--всё` или названные во `входы_проб:`; тогда запускать `gates.sh --только "<имена>"
 --всё` (порядок важен).
 
-`--поезд` — выбор для ворот выпуска: без тяжёлых, кроме названных во `входы_проб:`.
+`--поезд` — выбор для ворот выпуска: без тяжёлых, кроме названных во `входы_проб:`; и без
+проверок из `harness/config/gates-live.yaml: живое:` — они судят машину (журналы, процессы,
+индекс), а не коммит, и в дереве среза краснели бы чужим голосом.
+
+`--живое` — те же правила поезда, но остаются ТОЛЬКО проверки из `живое:`: поезд гонит их
+отдельной выборкой в живом дереве проекта. Нет файла gates-live.yaml — список пуст.
 
 `--очередь` — выбор очереди слияния: проверки из `очередь_без_входов:` (release-train.yaml)
 правило 2 «входы механизма» не выбирает. Их входы — весь scripts/** (кэш прав: им нужна вся
@@ -27,15 +38,17 @@
 nightly-gates (`gates.sh --всё`).
 
     select-checks.py --диапазон A..B [--имена] [--поезд]
-    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--очередь]
+    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--очередь] [--живое]
     select-checks.py --selftest
 
-Код 0 — выбор готов (пустой выбор — пустая строка); 2 — разбора проверок нет, ключ
-`входы_проб:` не называет проверку или git не ответил: это провал, а не «ничего не задето».
+Код 0 — выбор готов (пустой выбор — пустая строка); при отказе правила 4 в stderr строка
+`читатели: F — N проверок, судит полный прогон` (stdout читают очередь, поезд и стоп-линия); 2 — разбора проверок нет, ключ
+`входы_проб:` или `живое:` не называет проверку, gates-live.yaml не читается или git не ответил: это провал, а не «ничего не задето».
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.util
 import os
 import re
@@ -43,6 +56,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +66,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GATES = "scripts/gates.sh"
 MECHANISMS = "harness/config/mechanisms.yaml"
 TRAIN = "harness/config/release-train.yaml"
+LIVE = "harness/config/gates-live.yaml"
 
 INTERPRETERS = {"python3", "python", "bash", "sh"}
 # Имя в кавычках без подстановки: `проверка "$NAME"` — динамическое имя, его в разборе нет.
@@ -107,6 +122,27 @@ def parse_checks(gates_text: str) -> list:
             if section in (None, "--всё"):
                 checks.append(Check(found.group(1), split_words(command), command, section == "--всё"))
     return checks
+
+
+# Проверки-циклы раздела `--всё`: `for f in a.py b.py; do проверка "$(basename "$f" .py)" …; done`.
+# Имя не в кавычках-литерале, parse_checks его не видит, но тяжёлой проверка от этого быть не
+# перестаёт — решение «нужен ли --всё» обязано знать и такие имена.
+HEAVY_LOOP = re.compile(r"^[ \t]*for (\w+) in ((?:[^;\n]|\\\n)+?);\s*do\s*\n(.*?)^[ \t]*done\b", re.S | re.M)
+
+
+def heavy_names(gates_text: str) -> set:
+    """Имена тяжёлых проверок: объявленные в разделе `--всё` и порождённые циклом по файлам
+    с `basename`. Единственный источник «что тяжёлое» для очереди слияния."""
+    names = {c.name for c in parse_checks(gates_text) if c.heavy}
+    section = re.search(r'^if \[ "\$\{1:-\}" = "--всё" \]; then\s*$(.*?)^fi\b', gates_text, re.S | re.M)
+    for var, files, body in HEAVY_LOOP.findall(section.group(1) if section else ""):
+        declared = re.search(rf'проверка\s+"\$\(basename "\${var}"(?: (\S+))?\)"', body)
+        if declared:
+            suffix = declared.group(1) or ""
+            for word in files.replace("\\\n", " ").split():
+                base = Path(word).name
+                names.add(base[:-len(suffix)] if suffix and base.endswith(suffix) else base)
+    return names
 
 
 def check_file(words: tuple) -> str | None:
@@ -177,6 +213,10 @@ def rule_mention(check: Check, f: str, inputs: dict) -> bool:
     return check_file(check.words) is None and f in check.text
 
 
+def rule_reads(check: Check, f: str, inputs: dict) -> bool:
+    return check.name in inputs["read_by"].get(f, ())
+
+
 RULES = (
     ("файл проверки", rule_file),
     ("самотест", rule_selftest),
@@ -184,6 +224,7 @@ RULES = (
     ("входы проб", rule_probe_inputs),
     ("упомянут в команде", rule_mention),
     ("кто зовёт", rule_called),
+    ("читает файл", rule_reads),
 )
 
 
@@ -229,15 +270,21 @@ def index_lines(text: str) -> dict:
     return index
 
 
+@functools.cache
+def who_module():
+    spec = importlib.util.spec_from_file_location("check_who_calls", Path(__file__).resolve().parent / "check-who-calls.py")
+    who = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(who)
+    return who
+
+
 def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset()) -> dict:
     """Файл проверки → файлы, которые он зовёт, глубина ≤ depth, обход в ширину.
 
     Звено «A зовёт B» — то же, что считает check-who-calls.py: в тексте A без комментариев
     есть форма вызова имени B. Множество посещённых режет цикл (B зовёт A обратно).
     """
-    spec = importlib.util.spec_from_file_location("check_who_calls", Path(__file__).resolve().parent / "check-who-calls.py")
-    who = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(who)
+    who = who_module()
     paths = who.файлы_населения(root)
     texts = {str(p.relative_to(root)): who.без_слов(p.read_text(encoding="utf-8", errors="replace"), p.suffix)
              for p in paths}
@@ -273,7 +320,108 @@ def call_graph(root: Path, starts: set, depth: int, hubs: set = frozenset()) -> 
     return graph
 
 
-def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False) -> list:
+# Без ключа в данных — восемь читателей: больше — файл общий, его судит полный прогон.
+DEFAULT_READERS_CEILING = 8
+STRING_LITERAL = re.compile(r'"([^"\n]*)"|\'([^\'\n]*)\'')
+NOT_SIMPLE = re.compile(r"[\s{}$*<>%]")
+
+
+def literal_tails(text: str) -> set:
+    """Хвост каждого строкового литерала: самый длинный суффикс из простых сегментов пути.
+
+    Обрыв на пустом сегменте, `.`, `..` и сегменте с `{ } $ * < > %` или пробелом: за ним
+    путь не буквальный. Путь сегментами `"harness" / "config" / "x.yaml"` даёт голое `x.yaml`.
+    """
+    tails = set()
+    for match in STRING_LITERAL.finditer(text):
+        literal = match.group(1) if match.group(1) is not None else match.group(2)
+        simple = []
+        for segment in reversed(literal.split("/")):
+            if segment in ("", ".", "..") or NOT_SIMPLE.search(segment):
+                break
+            simple.append(segment)
+        if simple:
+            tails.add("/".join(reversed(simple)))
+    return tails
+
+
+def tree_names(root: Path) -> Counter:
+    """Имя файла → сколько файлов с таким именем в дереве git; не репозиторий — пусто."""
+    done = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "ls-files", "-z"],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return Counter()
+    return Counter(Path(p).name for p in done.stdout.split("\0") if p)
+
+
+def readers(root: Path, checks: list, graph: dict, hubs: set, skip: set) -> dict:
+    """Хвост литерала → имена проверок, чей файл или прямо вызываемый им код его содержит."""
+    who = who_module()
+    tails_of = {}
+    found = {}
+    for check in checks:
+        own = check_file(check.words)
+        if own is None or check.name in skip:
+            continue
+        scanned = [rel for rel in (own, *sorted(graph.get(own, ()))) if rel not in hubs]
+        for rel in scanned:
+            path = root / rel
+            if rel not in tails_of:
+                tails_of[rel] = (literal_tails(who.без_слов(path.read_text(encoding="utf-8", errors="replace"), path.suffix))
+                                 if path.is_file() else set())
+            for tail in tails_of[rel]:
+                found.setdefault(tail, set()).add(check.name)
+    return found
+
+
+def tail_fits(tail: str, f: str, names: Counter) -> bool:
+    """Хвост литерала — хвост пути F; голое имя — только если такое имя в дереве одно."""
+    if f != tail and not f.endswith("/" + tail):
+        return False
+    return "/" in tail or names.get(tail, 0) <= 1
+
+
+def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set, skip: set, ceiling: int) -> dict:
+    """Файл F → имена проверок, которые его читают; F с читателями сверх потолка не раскрывается."""
+    population = {str(p.relative_to(root)) for p in who_module().файлы_населения(root)}
+    judged = [f for f in files if f not in population and f not in always_all]
+    if not judged:
+        return {}
+    by_tail = readers(root, checks, graph, always_all, skip)
+    names = tree_names(root)
+    result = {}
+    for f in judged:
+        found = set().union(*(who for tail, who in by_tail.items() if tail_fits(tail, f, names)))
+        if len(found) > ceiling:
+            print(f"читатели: {f} — {len(found)} проверок, судит полный прогон", file=sys.stderr)
+        elif found:
+            result[f] = found
+    return result
+
+
+def live_names(root: Path, known: set) -> set:
+    """Имена из `живое:` gates-live.yaml; нет файла — пусто. Имя вне gates.sh — LookupError:
+    переименованная проверка молча выпала бы и из вычитания, и из живой выборки."""
+    path = root / LIVE
+    if not path.is_file():
+        return set()
+    try:
+        data = load_yaml(path)
+    except yaml.YAMLError as err:
+        raise LookupError(f"{LIVE} не разобран: {err}")
+    items = data.get("живое") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise LookupError(f"{LIVE}: ключ «живое» — не список")
+    names = {i.get("проверка") for i in items if isinstance(i, dict)}
+    absent = sorted(n for n in names if n not in known)
+    if absent:
+        raise LookupError(f"живое в {LIVE}: нет проверки {', '.join(map(str, absent))} в {GATES}")
+    return names
+
+
+def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False,
+        live: bool = False) -> list:
+    train = train or live
     checks = parse_checks((root / GATES).read_text(encoding="utf-8"))
     if not checks:
         raise LookupError(f"в {GATES} не разобрано ни одной проверки")
@@ -292,7 +440,14 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
         raise LookupError(f"вне_выбора в {TRAIN}: нет проверки с файлом {', '.join(unknown)}")
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
-    return select(checks, files, always_all, inputs, heavy and not train)
+    skip = {c.name for c in checks if check_file(c.words) in inputs["outside"] or c.name in inputs["own_only"]}
+    ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
+    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling)
+    rows = select(checks, files, always_all, inputs, heavy and not train)
+    if not train:
+        return rows
+    living = live_names(root, {c.name for c in checks})
+    return [r for r in rows if (r[0].name in living) == live]
 
 
 def render(rows: list, names_only: bool) -> str:
@@ -309,12 +464,13 @@ def cli(argv: list) -> int:
     parser.add_argument("--всё", dest="heavy", action="store_true")
     parser.add_argument("--поезд", dest="train", action="store_true")
     parser.add_argument("--очередь", dest="queue", action="store_true")
+    parser.add_argument("--живое", dest="live", action="store_true")
     parser.add_argument("--корень", dest="root", default=str(ROOT))
     args = parser.parse_args(argv)
     root = Path(args.root)
     try:
         files = args.files if args.files is not None else changed_files(root, args.span)
-        rows = run(root, files, args.heavy, args.train, args.queue)
+        rows = run(root, files, args.heavy, args.train, args.queue, args.live)
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
         return 2
@@ -347,6 +503,18 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "тяжёлая проба двери" python3 scripts/test_door.py
 fi
 проверка "после тяжёлых" python3 scripts/after.py
+"""
+# Раздел --всё с циклом: имена из `basename "$f" .py` — динамические; ".py" снимается, чужое расширение нет.
+LOOP_GATES = """\
+проверка "обычная" python3 scripts/o.py
+if [ "${1:-}" = "--всё" ]; then
+    проверка "цикл-а" python3 scripts/a.py
+    for f in scripts/b-two.py \\
+             scripts/c.sh; do
+        проверка "$(basename "$f" .py)" python3 "$f" --selftest
+    done
+fi
+проверка "после" python3 scripts/p.py
 """
 STAND_MECHANISMS = """\
 механизмы:
@@ -409,6 +577,15 @@ DEPTH_FILES = {
                          '    subprocess.run(["bash", "scripts/f_leaf.sh"], check=True)\n'),
     "scripts/f_leaf.sh": "#!/usr/bin/env bash\necho f\n",
 }
+# Правило «читает файл»: путь файла данных строится сегментами — литерал без слеша, как у
+# «реестра стека»; граф «кто зовёт» файл данных не видит, ловит только правило 4.
+READS_FILES = {
+    GATES: 'проверка "реестр" python3 scripts/check-reg.py\n',
+    MECHANISMS: "механизмы: []\n",
+    "scripts/check-reg.py": ('from pathlib import Path\n\nROOT = Path(__file__).resolve().parent.parent\n'
+                             'REG = ROOT / "harness" / "config" / "reg.yaml"\n'),
+    "harness/config/reg.yaml": "x: 1\n",
+}
 DEPTH_TRAIN = "выбор: {{ потолок_мин: 30 }}\nвыбор_глубина_вызовов: {depth}\nвсегда_всё: []\n"
 # Переписи всего дерева (вход `scripts/**`) вне выбора: такой вход не различает ветки — любая
 # правка scripts/ брала «кто зовёт» и «обновление» (~30 мин на двоих при потолке 30). Список —
@@ -455,10 +632,13 @@ def git_in(root: Path, *args: str) -> None:
                    check=True, capture_output=True)
 
 
-def narrow_cases(depth1: Path, depth2: Path, census: Path, census_stale: Path) -> list:
+def narrow_cases(depth1: Path, depth2: Path, census: Path, census_stale: Path, reads: Path) -> list:
     """Выбор не раздут хабами и переписями всего дерева."""
     stale_out = cli_in(census_stale, "--файлы", "scripts/x.py")
     return [
+        ('БОЛЬНОЙ: литерал без слеша — путь из сегментов "harness" / "config" / "reg.yaml" — '
+         "правка harness/config/reg.yaml выбирает проверку",
+         names_for(reads, ["harness/config/reg.yaml"]) == ["реестр"]),
         ("БОЛЬНОЙ: глубина 1 из release-train.yaml — правка F (A зовёт H, H зовёт F) не выбирает A",
          names_for(depth1, ["scripts/f_leaf.sh"]) == []),
         ("глубина 1 из данных: правка H (A зовёт H) выбирает A",
@@ -559,6 +739,10 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
         ("закомментированная проверка не разобрана", n(["scripts/ghost.py"]) == []),
         ("проверки-подделки раздела --selftest не разобраны",
          "падающая" not in [c.name for c in parse_checks(STAND_GATES)]),
+        ("heavy_names: объявленная в разделе --всё — тяжёлая, обычная — нет",
+         "тяжёлая" in heavy_names(STAND_GATES) and "альфа" not in heavy_names(STAND_GATES)),
+        ("БОЛЬНОЙ: heavy_names видит имя, порождённое циклом по файлам (parse_checks его не видит)",
+         heavy_names(LOOP_GATES) == {"цикл-а", "b-two", "c.sh"}),
         ("тяжёлая без флага не берётся", n(["scripts/heavy.py"]) == []),
         ("тяжёлая с флагом берётся", n(["scripts/heavy.py"], heavy=True) == ["тяжёлая"]),
         ("проверка после раздела тяжёлых — обычная", n(["scripts/after.py"]) == ["после тяжёлых"]),
@@ -602,12 +786,14 @@ def selftest() -> int:
         cases = selftest_cases(root, empty, repo, stale, hub, own)
         depth1, depth2 = Path(tmp, "глубина-1"), Path(tmp, "глубина-2")
         census, census_stale = Path(tmp, "перепись"), Path(tmp, "перепись-устаревшая")
+        reads = Path(tmp, "читает-файл")
         for where, files in ((depth1, {**DEPTH_FILES, TRAIN: DEPTH_TRAIN.format(depth=1)}),
                              (depth2, {**DEPTH_FILES, TRAIN: DEPTH_TRAIN.format(depth=2)}),
                              (census, {**CENSUS_FILES, TRAIN: CENSUS_TRAIN}),
-                             (census_stale, {**CENSUS_FILES, TRAIN: CENSUS_STALE_TRAIN})):
+                             (census_stale, {**CENSUS_FILES, TRAIN: CENSUS_STALE_TRAIN}),
+                             (reads, {**READS_FILES, TRAIN: DEPTH_TRAIN.format(depth=1)})):
             make_files(where, files)
-        cases += narrow_cases(depth1, depth2, census, census_stale)
+        cases += narrow_cases(depth1, depth2, census, census_stale, reads)
     failed = [name for name, ok in cases if not ok]
     for name in failed:
         print(f"САМОТЕСТ ПРОВАЛЕН: {name}")

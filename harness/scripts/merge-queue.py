@@ -40,6 +40,7 @@ import time
 import traceback
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -61,6 +62,8 @@ def _load(name: str, path: Path):
 
 events = _load("events_lib", LIB_DIR / "events.py")
 cards = _load("cards_lib", LIB_DIR / "cards.py")
+# Что тяжёлое, знает один источник — разбор gates.sh в select-checks.py (второго списка нет).
+select_checks = _load("select_checks_lib", HERE / "select-checks.py")
 
 SRC = "scripts/merge-queue.py"
 RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызов", 3: "ворота", 4: "мешают-правки",
@@ -77,6 +80,8 @@ QUEUED_NOTE = "ждёт заявка очереди тяжёлых прогон�
 IDLE_NOTE = "ещё не простаивает"
 MQ_JOURNAL = "merge-queue"
 HELD = "держатся"
+# Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
+RELEASE_SIGN = "выпуск-ждёт"
 QUEUE_DIRS = ("заявки", "взяты", "итоги", "отменены", "битые", HELD)
 POLL_SECONDS = 0.5
 # Генератор собранного документа гоняется дважды на конфликтный файл; зависший держал бы слиятеля
@@ -101,11 +106,32 @@ COMMIT_WRAPPER = HERE / "git-commit-locked.sh"
 class Stop(Exception):
     """Прогон кончен с кодом; текст — что сказать человеку."""
 
-    def __init__(self, code: int, message: str = "", files: list | None = None):
+    def __init__(self, code: int, message: str = "", files: list | None = None,
+                 rebuilt: dict | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.files = files or []
+        self.rebuilt = rebuilt or {}  # {собранный документ: генератор} — конфликт, который снимет очередь
+
+
+class ReleaseWaits(Exception):
+    """Выпуск ждёт замок: пачка прекращена между прогонами ворот."""
+
+
+def release_waits(ctx: Context) -> bool:
+    try:
+        os.kill(int((ctx.queue_dir / RELEASE_SIGN).read_text().split()[0]), 0)
+    except (OSError, ValueError, IndexError):
+        return False
+    return True
+
+
+def yield_to_release(ctx: Context) -> None:
+    """Пачка с красной веткой делит себя часами, пачки идут подряд — выпуск ждал бы замок дольше
+    своего предела (30.11). Уступаем между прогонами: начатый прогон доводится."""
+    if release_waits(ctx):
+        raise ReleaseWaits()
 
 
 class Report:
@@ -117,7 +143,7 @@ class Report:
         self.fields = {"код": 0, "итог": RESULTS[0], "ветка": target, "sha_до": "", "sha_после": "",
                        "файлов": 0, "пакет_файлов": 0, "ожидание_с": 0.0, "ворота_с": None,
                        "повторов": 0, "повторов_без_ворот": 0, "повторов_без_выбора": 0,
-                       "повторы_с": 0.0, "выбор": [], "выбор_с": None, "дерево": "", "конфликт": [], "мешают": [], "оставлено": [], "красные": [],
+                       "повторы_с": 0.0, "выбор": [], "выбор_с": None, "тяжёлых_с": None, "дерево": "", "конфликт": [], "пересоберёт": [], "мешают": [], "оставлено": [], "красные": [],
                        "красны_на_master": [],
                        "ключи_машины": [], "пересобрано": []}
 
@@ -136,15 +162,21 @@ class Context:
         self.log_dir = Path(config.log_dir())
         values = config.конфиг(config.путь_harness_conf())
         self.retries = int(values.get("MERGE_QUEUE_RETRIES") or 3)
-        self.batch_max = int(values.get("MERGE_QUEUE_BATCH_MAX") or 4)
-        self.bisect_max = int(values.get("MERGE_QUEUE_BISECT_MAX") or 3)
+        self.batch_max = int(values.get("MERGE_QUEUE_BATCH_MAX") or 12)
         self.blameless_retries = int(values.get("MERGE_QUEUE_BLAMELESS_RETRIES") or 3)
         self.blameless_ttl = float(values.get("MERGE_QUEUE_BLAMELESS_TTL_H") or 24) * HOUR_SECONDS
+        self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
         self.wait_seconds = (float(values.get("MERGE_QUEUE_WAIT_MIN") or 30)
                              + 2 * selection_ceiling(self.project)) * 60
         self.idle_seconds = float(values.get("WORKTREE_IDLE_H") or 6) * HOUR_SECONDS
         self.mq_dir = self.project / ".claude" / "worktrees"
         self.queue_dir = self.log_dir / "merge-queue"
+        # Ключи runner здесь только для решения «звать ли клиент»: назвать другой адрес они не могут,
+        # дверь и адрес клиент берёт из паспорта машины сам (закрыта — молча код 10).
+        self.runner_address = values.get("REMOTE_RUNNER", "")
+        self.runner_kinds = values.get("RUNNER_KINDS", "").split()
+        self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
+        self.gates_timeout = int(values.get("GATES_RUN_TIMEOUT_SEC") or 5400)
 
 
 OUT = sys.stdout
@@ -342,7 +374,12 @@ def built_files(where: Path, onto: str) -> dict[str, str]:
     update.py. Реестр читается из onto, а не из дерева посреди rebase: там он сам может быть
     в конфликте."""
     raw = blob(where, onto, "harness/config/mechanisms.yaml")
-    records = (yaml.safe_load(raw) or {}).get("механизмы", []) if raw else []
+    try:
+        records = (yaml.safe_load(raw) or {}).get("механизмы", []) if raw else []
+    except yaml.YAMLError:
+        # Сломанный реестр в master не повод валить подачу исключением: собранных документов
+        # не узнать, а красный реестр скажут ворота.
+        return {}
     return {item["собирает"]: item["файл"] for item in records if item.get("собирает")}
 
 
@@ -402,7 +439,40 @@ def rebase_onto(where: Path, onto: str) -> list[str]:
     hunks = git(where, "diff").stdout.splitlines()[:HUNK_LINES]
     git(where, "rebase", "--abort")
     detail = "\n".join(hunks) if files else proc.stderr.strip()
-    raise Stop(1, "конфликт rebase, файлы:\n" + "\n".join(files) + "\n" + detail, files)
+    # Собранный документ рядом с чужим конфликтом — не забота помощника: документ строит очередь.
+    # Если конфликт ТОЛЬКО в собранных, то rebuild_built не смог их собрать (сбой генератора) —
+    # это уже поломка, которую увидит помощник, и «пересоберёт очередь» было бы неправдой.
+    generators = built_files(where, onto)
+    auto = {} if set(files) <= generators.keys() else {p: generators[p] for p in files if p in generators}
+    own = [path for path in files if path not in auto]
+    note = "".join(f"\nсобранные документы {path} — сторона любая, пересоберёт очередь (генератор: {generator})"
+                   for path, generator in auto.items())
+    raise Stop(1, "конфликт rebase, файлы:\n" + "\n".join(own) + note + "\n" + detail, own, auto)
+
+
+def rebuild_after_rebase(where: Path, onto: str) -> list[str]:
+    """Чистый rebase не гарантирует свежих собранных документов: обе стороны правили данные
+    в разных местах, документ слился без конфликта, но не равен сборке. Разошедшийся документ
+    пересобирается и уходит коммитом очереди поверх ветки (ветка помощника не тронута: дерево
+    цепочки временное). Возврат — пересобранные пути. Сбой генератора или документ, не
+    сошедшийся и после пересборки, — Stop(3): влить такое значило бы уронить ворота master."""
+    generators = built_files(where, onto)
+    stale = [g for g in dict.fromkeys(generators.values()) if not run_generator(where, g, "--проверить")]
+    for generator in stale:
+        if not (run_generator(where, generator) and run_generator(where, generator, "--проверить")):
+            git(where, "reset", "--hard", "HEAD")  # следующая ветка цепочки встаёт на чистое дерево
+            raise Stop(3, f"пересборка: {generator} не сошлась с реестром после rebase")
+    paths = [path for path, generator in generators.items() if generator in stale]
+    if not paths or git(where, "add", "--", *paths).returncode:
+        return []
+    changed = [p for p in git_out(where, "diff", "--cached", "--name-only", "-z").split("\0") if p]
+    if not changed:
+        return []
+    message = "Очередь слияния: пересборка собранных документов после rebase\n"
+    # commit-tree, а не commit: хуки pre-commit дерева цепочки не про коммит очереди.
+    commit = git_out(where, "commit-tree", git_out(where, "write-tree"), "-p", "HEAD", "-m", message)
+    git(where, "update-ref", "--no-deref", "HEAD", commit)
+    return changed
 
 
 def branch_trailers(project: Path, tip: str, base: str = "master") -> str:
@@ -446,6 +516,9 @@ def selection_ceiling(where: Path) -> float:
 RED_LINE = re.compile(r"^(?:  ПЛОХО · (.+?) \(код \d+\)(?: — красная и соло)?"
                       r"|\[pre-commit\] GATE FAIL: (.+?)[ \t]*"
                       r"|(=== ворота превысили общий предел.*))$", re.M)
+# «  выбрано, не прогнано: N (имя, имя)» — выбранное, но не исполненное: тоже красное для отказа.
+UNRUN_LINE = re.compile(r"^  выбрано, не прогнано: \d+ \((.+)\)$", re.M)
+HEAVY_SECS_LINE = re.compile(r"^ *секунды тяжёлой части: ([0-9]+(?:[.,][0-9]+)?)$", re.M)
 
 
 def red_names(output: str) -> list[str]:
@@ -454,7 +527,22 @@ def red_names(output: str) -> list[str]:
         name = match.group(1) or match.group(2) or "общий предел ворот"
         if name not in names:
             names.append(name)
+    for match in UNRUN_LINE.finditer(output):
+        for name in match.group(1).split(", "):
+            if name not in names:
+                names.append(name)
     return names
+
+
+def unrun_names(output: str) -> list[str]:
+    """Имена из «выбрано, не прогнано»: судятся кодом выхода, а не красной проверкой."""
+    return [name for match in UNRUN_LINE.finditer(output) for name in match.group(1).split(", ")]
+
+
+def heavy_seconds(output: str):
+    """Секунды тяжёлой части из строки ворот; нет строки (лёгкий выбор) — None."""
+    found = HEAVY_SECS_LINE.findall(output)
+    return float(found[-1].replace(",", ".")) if found else None
 
 
 def run_pre_commit(where: Path, env: dict, report: Report) -> None:
@@ -486,7 +574,14 @@ def pick_checks(where: Path, spans: list) -> list[str]:
                             capture_output=True, text=True, errors="replace")
     if picked.returncode:
         raise LookupError(picked.stderr.strip())
+    for line in reader_lines(picked.stderr):
+        say(line)
     return [n for n in picked.stdout.strip().split("|") if n]
+
+
+def reader_lines(text: str) -> list[str]:
+    """Строки «читатели:» — отказ правила «читает файл»; остальной stderr выбора — шум."""
+    return [line for line in text.splitlines() if line.startswith("читатели:")]
 
 
 def run_in_slot(where: Path, names: list, env: dict, project: Path,
@@ -497,8 +592,12 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
     ceiling = selection_ceiling(project) * 60
     with tempfile.TemporaryDirectory(prefix="mq-slot-") as tmp:
         marker, log = Path(tmp, "место"), Path(tmp, "вывод")
+        # Тяжёлая проба без --всё не идёт, а итог говорит «зелёных 0»: --всё — когда выбрана хоть одна.
+        heavy = select_checks.heavy_names((where / "scripts/gates.sh").read_text(encoding="utf-8"))
+        flag = "--всё" if heavy.intersection(names) else ""
         command = ["bash", "scripts/heavy-slot.sh", "--не-дольше", str(int(ceiling) or 1), "--место-очереди", "--",
-                   "bash", "-c", ': > "$0"; exec bash scripts/gates.sh --только "$1"', str(marker), "|".join(names)]
+                   "bash", "-c", ': > "$0"; exec bash scripts/gates.sh --только "$1" $2', str(marker),
+                   "|".join(names), flag]
         with log.open("w") as out:
             proc = subprocess.Popen(command, cwd=where, env=env, start_new_session=True,
                                     stdout=out, stderr=subprocess.STDOUT)
@@ -524,11 +623,12 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
 
 
 def run_selection(where: Path, spans: list, env: dict, report: Report, project: Path,
-                  heartbeat=lambda: None) -> None:
-    """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве.
+                  heartbeat=lambda: None, picked: list | None = None) -> None:
+    """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве (picked — уже названные
+    имена: выбор не считается второй раз).
     Пустой выбор gates.sh не зовёт: `--только ""` боевой gates.sh не принимает."""
     try:
-        names = pick_checks(where, spans)
+        names = pick_checks(where, spans) if picked is None else picked
     except LookupError as error:
         report.fields.update(причина="нет выбора", ступень="выбор")
         raise Stop(3, f"выбор проверок не получен: {error}")
@@ -537,12 +637,20 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
         return
     try:
         returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat)
+        report.fields["тяжёлых_с"] = heavy_seconds(output)
     except Stop:
         report.fields.update(причина="не дошли", красные=[], ступень="выбор")
         raise
     if returncode:
         say("\n".join(output.splitlines()[-40:]))
-        report.fields.update(причина="красные", красные=red_names(output), ступень="выбор")
+        unrun = unrun_names(output)
+        # Не прогнанное — не красная проверка: на master его не гонять (его там тоже не прогонят)
+        # и под «красны на master» не прощать.
+        reds = [n for n in red_names(output) if n not in unrun]
+        report.fields.update(причина="красные" if reds or not unrun else "не прогнано",
+                             красные=reds, ступень="выбор")
+        if unrun:
+            report.fields["не_прогнано"] = unrun
         raise Stop(3, "ворота красные")
 
 
@@ -556,19 +664,22 @@ def master_memory_file(ctx: Context) -> Path:
 
 def master_verdicts(ctx: Context, where: Path) -> dict:
     """Запомненные итоги, чьих файлов master с узнавания не трогал: выбор очереди по диапазону
-    узнавание..master их не называет. Якорь живых — нынешний master. where стоит на master."""
+    узнавание..master их не называет. Якорь живых — нынешний master. where стоит на base цепочки."""
     try:
         memory = json.loads(master_memory_file(ctx).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         memory = {}
     master = rev(ctx.project, "master")
+    # Перенос на новый sha срок не продлевает: «когда» — час узнавания, а не переноса.
+    memory = {name: v for name, v in memory.items()
+              if time.time() - v.get("когда", 0) <= ctx.master_memory_ttl}
     kept = {}
     for anchor in {v["sha"] for v in memory.values()}:
         try:
             touched = set(pick_checks(where, [f"{anchor}..{master}"]))
         except LookupError:  # файл пережил историю (коммит узнавания пропал) — итог не сверить
             continue
-        kept.update({name: {"sha": master, "красна": v["красна"]}
+        kept.update({name: {"sha": master, "красна": v["красна"], "когда": v["когда"]}
                      for name, v in memory.items() if v["sha"] == anchor and name not in touched})
     return kept
 
@@ -584,11 +695,303 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
         _, output, _ = run_in_slot(where, unknown, {**env, "GATES_NO_RECHECK": "|".join(unknown),
                                                     "HARNESS_GATE_RANGE": "master..master"}, ctx.project,
                                 lambda: beat(ctx))
-        master_reds = red_names(output)
-        known = {**known, **{n: {"sha": rev(ctx.project, "master"), "красна": n in master_reds}
-                             for n in unknown}}
+        master_reds, unrun = red_names(output), unrun_names(output)
+        # Не прогнанное на master (имя ему незнакомо) — итога нет: «красна на master» прощала бы
+        # его каждой ветке.
+        known = {**known, **{n: {"sha": rev(ctx.project, "master"), "красна": n in master_reds,
+                                 "когда": time.time()} for n in unknown if n not in unrun}}
     master_memory_file(ctx).write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
-    return [n for n in reds if known[n]["красна"]]
+    return [n for n in reds if n in known and known[n]["красна"]]
+
+
+# ───────────────────────────── ворота на втором сервере ─────────────────────────────
+# Клиент runner — scripts/remote-run.py: ssh и отправка версий живут там, здесь только вызов
+# клиента и разбор его итога (спека §8). Дверь закрыта (REMOTE_RUNNER пуст) — ничего из этого
+# не вызывается, поля «машина» нет.
+
+RUNNER_CLIENT = HERE / "remote-run.py"
+CLIENT_UNAVAILABLE = 10
+CLIENT_LIMIT = 11
+RUNNER_BEAT_SECONDS = 30
+# Тень отправляет задание параллельно здешним воротам; сверх них очередь ждёт отправку не дольше.
+SHADOW_SEND_WAIT_SECONDS = 120
+SHADOW_JUDGE_WAIT_SECONDS = 30
+
+
+class Plan(NamedTuple):
+    names: list   # проверки выбора целиком
+    here: list    # из них идущие здесь (runner.yaml → здесь)
+    stages: list  # ступени задания: что уходит на runner
+
+
+class ClientCall:
+    """Запущенный remote-run.py; вывод — во временных файлах, чтобы опрос не упирался в канал."""
+
+    def __init__(self, *args: str, stdin: bool = False, env: dict | None = None):
+        self.out, self.err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
+        self.proc = subprocess.Popen([sys.executable, str(RUNNER_CLIENT), *args], text=True,
+                                     stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                                     stdout=self.out, stderr=self.err, env=env)
+        self.finished = False
+
+    def result(self) -> tuple[int, str, str]:
+        texts = []
+        for fh in (self.out, self.err):
+            fh.seek(0)
+            texts.append(fh.read())
+            fh.close()
+        return self.proc.returncode, texts[0], texts[1]
+
+
+def runner_here_names() -> list:
+    """Проверки, что идут здесь, а не на runner (runner.yaml → здесь): судят живую машину."""
+    path = HERE.parent / "harness" / "config" / "runner.yaml"
+    try:
+        return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("здесь") or []
+    except OSError:
+        return []
+
+
+def remote_plan(ctx: Context, where: Path, spans: list, same: str) -> Plan | None:
+    """Что отправить на runner; None — отправлять нечего или выбор не получен (тогда всё идёт
+    нынешним путём, и он сам скажет про выбор на своём месте)."""
+    try:
+        names = pick_checks(where, spans)
+    except LookupError:
+        return None
+    here_names = runner_here_names()
+    here = [n for n in names if n in here_names]
+    there = [n for n in names if n not in here]
+    stages = [] if same else [{"имя": "pre-commit", "потолок_с": ctx.gates_timeout}]
+    if there:
+        stages.append({"имя": "выбор", "имена": there,
+                       "потолок_с": int(selection_ceiling(ctx.project) * 60) or 1})
+    return Plan(names, here, stages) if stages else None
+
+
+def gates_args(where: Path, base: str, tip: str) -> list:
+    """Доводы `remote-run.py ворота`: основа — HEAD временного дерева, предмет — вершина ветки."""
+    return ["ворота", "--основа", rev(where, "HEAD") or "", "--предмет", tip, "--база", base]
+
+
+def await_client(ctx: Context, call: ClientCall) -> tuple[int, str, str]:
+    """Ждать клиента, пока слиятель жив для подачи: пульс бьётся и во время опроса runner."""
+    while True:
+        beat(ctx)
+        try:
+            call.proc.wait(timeout=RUNNER_BEAT_SECONDS)
+            return call.result()
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def say_tail(text: str) -> None:
+    say("\n".join(text.splitlines()[-40:]))
+
+
+def say_unavailable(code: int, stderr: str) -> None:
+    """Уход на здешний прогон НЕ молча: строку причины печатает клиент, прочее вышедшее — мы."""
+    lines = [x for x in stderr.splitlines() if x.startswith("runner недоступен")]
+    if lines:
+        say(lines[-1])
+    elif code != CLIENT_UNAVAILABLE:  # код 10 без строки — дверь закрыта в паспорте, не сбой
+        say(f"runner недоступен: клиент вышел с кодом {code} — прогон локально")
+
+
+def read_log(folder: Path, step: str) -> str:
+    path = folder / f"вывод-{step}.log"
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def runner_pre_commit(report: Report, same: str, steps: dict, folder: Path) -> None:
+    if same:
+        report.fields["ворота_с"] = 0
+        report.fields["ворота"] = f"то же дерево {same[:8]}"
+        return
+    pre = steps.get("pre-commit") or {}
+    report.fields["ворота_с"] = round(pre.get("секунд", 0), 1)
+    if pre.get("код"):
+        text = read_log(folder, "pre-commit")
+        say_tail(text)
+        report.fields.update(причина="красные", ступень="pre-commit", красные=red_names(text))
+        raise Stop(3, "ворота красные")
+
+
+def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here: tuple) -> None:
+    """Выбор: красные runner и здешней части вместе; секунды — от взятия места, дольшая из частей."""
+    scratch, here_stop = here
+    report.fields["выбор"] = plan.names
+    sel = steps.get("выбор") or {}
+    seconds = [max(sel.get("секунд", 0) - sel.get("ждал_места_с", 0), 0)] if sel else []
+    seconds += [scratch.fields["выбор_с"]] if scratch.fields["выбор_с"] is not None else []
+    report.fields["выбор_с"] = round(max(seconds), 1) if seconds else None
+    reds = []
+    if sel.get("код"):
+        text = read_log(folder, "выбор")
+        say_tail(text)
+        reds = red_names(text)
+    if here_stop and scratch.fields.get("причина") == "не дошли" and not sel.get("код"):
+        report.fields.update(причина="не дошли", красные=[], ступень="выбор")
+        raise here_stop
+    if sel.get("код") or here_stop:
+        reds += scratch.fields["красные"] if here_stop else []
+        report.fields.update(причина="красные", красные=list(dict.fromkeys(reds)), ступень="выбор")
+        raise Stop(3, "ворота красные")
+
+
+def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan) -> tuple:
+    """Имена «здесь» гонятся локально, пока runner считает остальное. Возврат — (отчёт части, Stop|None)."""
+    scratch = Report("-")
+    if not plan.here:
+        return scratch, None
+    try:
+        run_selection(where, spans, env, scratch, ctx.project, lambda: beat(ctx), plan.here)
+    except Stop as stop:
+        return scratch, stop
+    return scratch, None
+
+
+def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, same: str, spans: list,
+                    report: Report, known: dict, plan: Plan) -> None:
+    """Вердикт — с runner (RUNNER_KINDS). Недоступен — здешний путь; предел (код 11) — «не дошли»
+    без здешнего перегона: он удвоил бы потолок."""
+    with tempfile.TemporaryDirectory(prefix="mq-runner-out-") as out:
+        call = ClientCall(*gates_args(where, base, tip), "--ступени",
+                          json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out, env=env)
+        here = run_here_part(ctx, where, env, spans, plan)
+        code, stdout, stderr = await_client(ctx, call)
+        try:
+            answer = json.loads(stdout) if code in (0, CLIENT_LIMIT) else None
+        except ValueError:
+            answer = None
+        if answer is None:
+            say_unavailable(code, stderr)
+            return judge_locally(ctx, where, env, same, spans, report, known, plan.names)
+        report.fields["машина"] = "runner"
+        if code == CLIENT_LIMIT:
+            report.fields.update(причина="не дошли", красные=[], ступень="выбор")
+            raise Stop(3, "ворота не дошли: потолок runner вышел")
+        steps = {step["имя"]: step for step in answer.get("ступени", [])}
+        runner_pre_commit(report, same, steps, Path(out))
+        try:
+            runner_selection(report, plan, steps, Path(out), here)
+        except Stop:
+            report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
+            raise
+
+
+def shadow_verdict(report: Report, code: int) -> dict:
+    """Здешний вердикт для пары тени; пусто — пара не нужна (код не 0 и не 3)."""
+    if code not in (0, 3):
+        return {}
+    return {"код": code, **{k: report.fields.get(k) for k in ("ступень", "красные", "выбор")}}
+
+
+def feed_shadow(call: ClientCall, *lines) -> None:
+    """Клиенту тени — строки stdin JSON: сначала ступени задания (пусто — отправлять нечего), затем
+    здешний вердикт. Ступени приходят раньше вердикта: отправка версий идёт, пока здешние ворота
+    ещё считают; после вердикта stdin закрывается."""
+    try:
+        for line in lines:
+            call.proc.stdin.write(json.dumps(line, ensure_ascii=False) + "\n")
+        call.proc.stdin.flush()
+    except BrokenPipeError:
+        pass
+
+
+def wait_shadow(call: ClientCall) -> None:
+    """Остаток отправки: ворота ждут её не дольше SHADOW_SEND_WAIT_SECONDS, итог runner — никогда."""
+    call.finished = True
+    try:
+        call.proc.stdin.close()
+    except BrokenPipeError:
+        pass
+    try:
+        call.proc.wait(timeout=SHADOW_SEND_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return
+    code, _, stderr = call.result()
+    if code == CLIENT_UNAVAILABLE:
+        say_unavailable(code, stderr)
+
+
+def start_shadow(ctx: Context, where: Path, base: str, tip: str, env: dict) -> ClientCall | None:
+    """Клиент тени стартует как можно раньше: отправка версий идёт, пока ворота считаются здесь.
+    env — среда здешних ворот: из неё задание берёт трейлеры и диапазон, иначе pre-commit
+    коробки судит другой предмет."""
+    if not (ctx.runner_address and "ворота" in ctx.runner_shadow and "ворота" not in ctx.runner_kinds):
+        return None
+    return ClientCall(*gates_args(where, base, tip), "--тень", stdin=True, env=env)
+
+
+def abandon_shadow(call: ClientCall) -> None:
+    """Ворота не дошли до тени (дерево не развёрнуто, сбой): пары не будет, клиент не должен висеть."""
+    if not call.finished:
+        feed_shadow(call, [], {})
+        wait_shadow(call)
+
+
+def judge_shadowed(ctx: Context, where: Path, env: dict, same: str, spans: list, report: Report,
+                   known: dict, call: ClientCall, plan: Plan | None) -> None:
+    """Тень: задание уходит на runner, здешние ворота идут как обычно и решают; runner не ждём."""
+    feed_shadow(call, plan.stages if plan else [])
+    verdict = {}
+    try:
+        try:
+            judge_locally(ctx, where, env, same, spans, report, known, plan and plan.names)
+        except Stop as stop:
+            verdict = shadow_verdict(report, stop.code)
+            raise
+        verdict = shadow_verdict(report, 0)
+    finally:
+        feed_shadow(call, verdict)
+        wait_shadow(call)
+
+
+def start_settling(ctx: Context) -> ClientCall | None:
+    """Начало цикла очереди: законченные пары тени судит клиент, параллельно воротам."""
+    return ClientCall("тень-сверить", "--до", str(time.time())) if ctx.runner_address else None
+
+
+def finish_settling(call: ClientCall | None) -> None:
+    """Конец цикла: недолго ждём судью, дольше — он доделает сам (пары ждут следующего цикла)."""
+    if call is None:
+        return
+    try:
+        call.proc.wait(timeout=SHADOW_JUDGE_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return
+    call.result()
+
+
+def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, report: Report,
+                  known: dict, picked: list | None = None) -> None:
+    """Нынешний путь: pre-commit (если дерево не судил хук), затем выбор здесь."""
+    if same:
+        report.fields["ворота_с"] = 0
+        report.fields["ворота"] = f"то же дерево {same[:8]}"
+    else:
+        run_pre_commit(where, env, report)
+    # Диапазон от master, на который сделан rebase: master идёт вперёд за время ворот, и чужие
+    # коммиты иначе попадали бы в выбор ветки.
+    try:
+        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked)
+    except Stop:
+        report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
+        raise
+
+
+def judge_in_tree(ctx: Context, where: Path, env: dict, base: str, tip: str, same: str, spans: list,
+                  report: Report, known: dict, shadow: ClientCall | None) -> None:
+    """Кто судит ворота: runner (RUNNER_KINDS), тень (shadow — клиент уже запущен) или только здесь."""
+    on_runner = bool(ctx.runner_address) and "ворота" in ctx.runner_kinds
+    plan = remote_plan(ctx, where, spans, same) if on_runner or shadow else None
+    if plan and on_runner:
+        judge_on_runner(ctx, where, env, base, tip, same, spans, report, known, plan)
+    elif shadow:
+        judge_shadowed(ctx, where, env, same, spans, report, known, shadow, plan)
+    else:
+        judge_locally(ctx, where, env, same, spans, report, known)
 
 
 def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | None = None) -> None:
@@ -598,10 +1001,19 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     beat(ctx)
     same = checked_tree(ctx, tip)
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""
+    if ctx.runner_address:
+        report.fields["машина"] = "локально"
     where = ctx.mq_dir / f"mq-{os.getpid()}-{int(time.time())}"
-    proc = git(ctx.project, "worktree", "add", "--detach", str(where), "master")
+    # Не текущий master: гейты pre-commit судят индекс против HEAD, и карточка, записанная
+    # в master за время ворот, иначе выглядит потерянной пачкой.
+    proc = git(ctx.project, "worktree", "add", "--detach", str(where), base)  # HEAD — base цепочки
     if proc.returncode:
         raise Stop(6, f"временное дерево не создано: {proc.stderr.strip()}")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    env["HARNESS_PIPELINE_DEV_MAP"] = branch_trailers(ctx.project, tip, base)
+    env["HARNESS_GATE_RANGE"] = f"{base}..{tip}"
+    shadow = start_shadow(ctx, where, base, tip, env)
     try:
         known = master_verdicts(ctx, where)
         checkout = git(where, "read-tree", "--reset", "-u", tip)
@@ -609,24 +1021,11 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
             report.fields.update(причина="не развёрнута", ступень="pre-commit")
             raise Stop(3, f"ворота не запущены: ветка не развёрнута во временном дереве: "
                           f"{checkout.stderr.strip()}")
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
-        env["HARNESS_PIPELINE_DEV_MAP"] = branch_trailers(ctx.project, tip, base)
-        env["HARNESS_GATE_RANGE"] = f"{base}..{tip}"
         env["GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
-        if same:
-            report.fields["ворота_с"] = 0
-            report.fields["ворота"] = f"то же дерево {same[:8]}"
-        else:
-            run_pre_commit(where, env, report)
-        # Диапазон от master, на который сделан rebase: master идёт вперёд за время ворот, и чужие
-        # коммиты иначе попадали бы в выбор ветки.
-        try:
-            run_selection(where, spans or [f"{base}..{tip}"], env, report, ctx.project, lambda: beat(ctx))
-        except Stop:
-            report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
-            raise
+        judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:
+        if shadow:
+            abandon_shadow(shadow)
         git(ctx.project, "worktree", "remove", "--force", str(where))
         beat(ctx)
 
@@ -759,7 +1158,7 @@ def fast_forward(ctx: Context, branch: str) -> bool:
             return True
         if "would be overwritten" in text:
             blocking = [line.strip() for line in text.splitlines() if line.startswith("\t")]
-            if blocking != [MAP]:
+            if not set(blocking) <= set(cards.MAP_FILES):
                 raise Stop(4, "правки основного дерева мешают слиянию:\n" + text.strip(), blocking)
             refusal = commit_dirty_map(ctx, branch)
             if refusal:
@@ -824,32 +1223,35 @@ def commit_dirty_map(ctx: Context, branch: str) -> str | None:
 
     Писатели карты (строитель проверок, map-from-message и др.) пишут её под локом и
     не всегда коммитят; грязная карта держала очередь кодом 4 (16.11 трижды за час)."""
-    if not git_out(ctx.project, "status", "--porcelain", "--", MAP):
+    dirty = cards.dirty_map_files(ctx.project)
+    if not dirty:
         return None
     try:
         with cards.map_lock(cards.lock_path(), MAP_LOCK_WAIT_SECONDS):
-            return commit_map_locked(ctx, branch)
+            return commit_map_locked(ctx, branch, dirty)
     except cards.LockBusy:
         return f"карта не закоммичена: лок карты занят дольше {MAP_LOCK_WAIT_SECONDS} с"
 
 
-def commit_map_locked(ctx: Context, branch: str) -> str | None:
+def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None:
     """Под локом карта на диске не меняется: проверенное и закоммиченное — одни байты.
-    Личный индекс от HEAD плюс одна карта: чужие staged-пути общего индекса не уходят."""
-    try:
-        yaml.safe_load((ctx.project / MAP).read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        return f"карта невалидна (yaml.safe_load), не коммичу: {error}"
+    Личный индекс от HEAD плюс файлы карты: чужие staged-пути общего индекса не уходят."""
+    for path in files:
+        try:
+            yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            return f"{path} невалидна (yaml.safe_load), не коммичу: {error}"
     base = rev(ctx.project, "HEAD")
-    blob_sha = git_out(ctx.project, "hash-object", "-w", "--", MAP)
+    blobs = {path: git_out(ctx.project, "hash-object", "-w", "--", path) for path in files}
     message = (f"Карта: записи писателей карты — коммит очереди слияния перед {branch}\n\n"
                f"Писатели карты записали её под локом и не закоммитили; грязная карта\n"
                f"основного дерева мешала слиянию, очередь коммитит её под тем же локом.\n")
     with tempfile.TemporaryDirectory(prefix="mq-map-") as tmp:
         env = {**git_env(), "GIT_INDEX_FILE": os.path.join(tmp, "index")}
         subprocess.run(["git", "read-tree", base], cwd=ctx.project, env=env, check=True)
-        subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{blob_sha},{MAP}"],
-                       cwd=ctx.project, env=env, check=True)
+        for path, blob_sha in blobs.items():
+            subprocess.run(["git", "update-index", "--add", "--cacheinfo",
+                            f"100644,{blob_sha},{path}"], cwd=ctx.project, env=env, check=True)
         done = subprocess.run(["bash", str(COMMIT_WRAPPER), "--base", base, "-F", "-"],
                               cwd=ctx.project, env=env, input=message, capture_output=True,
                               text=True)
@@ -857,7 +1259,8 @@ def commit_map_locked(ctx: Context, branch: str) -> str | None:
         tail = (done.stderr.strip().splitlines() or ["?"])[-1]
         return f"карта не закоммичена (обёртка, код {done.returncode}): {tail}"
     # Общий индекс держит прежний блоб карты: без сброса ff-слияние снова отказало бы.
-    git(ctx.project, "update-index", "--cacheinfo", f"100644,{blob_sha},{MAP}")
+    for path, blob_sha in blobs.items():
+        git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")
     say(f"карта закоммичена очередью: {rev(ctx.project, 'HEAD')}")
     return None
 
@@ -886,7 +1289,7 @@ def live_keys_carry(ctx: Context, compare, tip: str) -> list[tuple[Path, bytes]]
     Живые настройки (pipeline.yaml и др.) в пакет не переносятся: значения — выбор
     владельца. Но раскладка доносит копиям только ключи пакетной версии, и раздел,
     заведённый лишь у хозяина, копиям не приходит никогда, а код пакета его читает
-    (копия business на 0.15.0: нет «зависимости_шагов» и «читатели_шагов»). Поэтому
+    (копия sample-27 на 0.15.0: нет «зависимости_шагов» и «читатели_шагов»). Поэтому
     в пакет дописываются только недостающие верхние ключи, значения пакета целы."""
     live_settings = _load("live_settings", LIB_DIR / "live_settings.py")
     out = []
@@ -954,14 +1357,20 @@ def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str
     которое дописывает ключи образца у копий, здесь нет, и новый обязательный ключ
     валил читателя сети до ручной правки (EVOLUTION_MAX_PATCH_BYTES, 15.11.2026).
     Только ключи ЭТОГО слияния: давние пропуски машины живут на умолчаниях кода, и
-    дописать их значит сменить поведение без решения. None — готово, иначе отказ."""
+    дописать их значит сменить поведение без решения. Срок метки, который слияние
+    сменило в образце, идёт тем же законом, что у копий (install-new обновить_периоды):
+    меняется, только если на машине стоял прежний срок образца. None — готово, иначе отказ."""
     install_new = _load("install_new", HERE / "install-new.py")
-    old = install_new.ключи_образца((blob(ctx.project, before, SAMPLE_CONF) or b"").decode())
-    new = install_new.ключи_образца((blob(ctx.project, tip, SAMPLE_CONF) or b"").decode())
+    sample_before = (blob(ctx.project, before, SAMPLE_CONF) or b"").decode()
+    sample_tip = (blob(ctx.project, tip, SAMPLE_CONF) or b"").decode()
+    old = install_new.ключи_образца(sample_before)
+    new = install_new.ключи_образца(sample_tip)
     brought = "\n".join("\n".join(lines) for key, lines in new.items() if key not in old)
     target = Path(config.путь_harness_conf())
     text = target.read_text(encoding="utf-8")
     appended, keys, _ = install_new.дополнить_из_образца(text, brought)
+    appended, periods = install_new.обновить_периоды(appended, sample_before, sample_tip)
+    keys = keys + [f"HEARTBEAT_PERIODS {name}" for name in periods]
     if not keys:
         return None
     report.fields["ключи_машины"] = keys
@@ -1131,6 +1540,8 @@ class Entry:
         self.branch = request["ветка"]
         self.tree = {"path": Path(request["дерево"]), "branch": self.branch, "locked": False}
         self.report = Report(self.branch)
+        if ctx.runner_address:
+            self.report.fields["машина"] = "локально"
         self.out = io.StringIO()
         self.done = False
         claimed = time.time()
@@ -1147,7 +1558,7 @@ class Entry:
         self.tip = self.before = ""
         self.changes, self.carry, self.deleted = [], [], []
         self.report.fields.update(sha_до=base, sha_после=base, файлов=0, ворота_с=None, выбор=[],
-                                  выбор_с=None, дерево="", конфликт=[], мешают=[], пересобрано=[])
+                                  выбор_с=None, тяжёлых_с=None, дерево="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
         self.report.fields.pop("ворота", None)
         self.out.seek(0)
         self.out.truncate()
@@ -1180,11 +1591,31 @@ def claim(ctx: Context, name: str, request: dict) -> Entry | None:
     return Entry(ctx, name, request)
 
 
+def batch_size_file(ctx: Context) -> Path:
+    return ctx.queue_dir / "размер-пачки.json"
+
+
+def batch_size(ctx: Context) -> int:
+    """Без файла — потолок: первая красная пачка сама его срежет."""
+    try:
+        size = json.loads(batch_size_file(ctx).read_text(encoding="utf-8"))["размер"]
+    except FileNotFoundError:
+        size = ctx.batch_max
+    return min(size, ctx.batch_max)
+
+
+def next_batch_size(size: int, green: bool, ceiling: int) -> int:
+    """Размер по обстановке (владелец 29.11): зелёная пачка — следующая на 2 больше, красная —
+    вдвое меньше; ключ MERGE_QUEUE_BATCH_MAX — только потолок."""
+    return max(1, min(ceiling, size + 2 if green else size // 2))
+
+
 def claim_pack(ctx: Context) -> list[Entry]:
-    """До BATCH_MAX заявок по порядку имён; заявка «одна» идёт пачкой из одной."""
+    """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной."""
     taken: list[Entry] = []
+    limit = batch_size(ctx)
     for name in list_names(ctx.queue_dir / "заявки"):
-        if len(taken) == ctx.batch_max:
+        if len(taken) == limit:
             break
         request = read_request(ctx, "заявки", name)
         if request is None or (taken and request.get("одна")):
@@ -1215,12 +1646,11 @@ def finish(ctx: Context, entry: Entry, code: int, info: dict) -> None:
     (ctx.queue_dir / "взяты" / entry.name).unlink(missing_ok=True)
 
 
-def send_back(ctx: Context, entry: Entry, info: dict, single: bool) -> None:
+def send_back(ctx: Context, entry: Entry, info: dict) -> None:
     """Назад в очередь под прежним именем (встанет в голову): ветка не тронута, у неё свои
-    коммиты. single — виновного не нашли, дальше она идёт одна."""
+    коммиты."""
     request = {**entry.request, "попыток": int(entry.request.get("попыток") or 0) + 1,
-               "слиятель": None, "orig_sha": None,
-               "одна": bool(entry.request.get("одна")) or single}
+               "слиятель": None, "orig_sha": None, "одна": bool(entry.request.get("одна"))}
     write_json_atomic(ctx.queue_dir / "взяты" / entry.name, request)
     os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / "заявки" / entry.name)
     entry.done = True
@@ -1304,11 +1734,11 @@ class GateRun:
 
 
 class GateResult:
-    """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная,
-    если потолок не исчерпан), число прогонов."""
+    """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная),
+    число прогонов."""
 
-    def __init__(self, green: list, rest: list, ceiling: bool, runs: int):
-        self.green, self.rest, self.ceiling, self.runs = green, rest, ceiling, runs
+    def __init__(self, green: list, rest: list, runs: int):
+        self.green, self.rest, self.runs = green, rest, runs
 
 
 def is_ancestor(project: Path, sha: str, of: str) -> bool:
@@ -1353,7 +1783,7 @@ def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, w
     try:
         entry.report.fields["пересобрано"] = rebase_onto(where, top)
     except Stop as stop:
-        entry.report.fields.update(конфликт=stop.files,
+        entry.report.fields.update(конфликт=stop.files, пересоберёт=list(stop.rebuilt),
                                    конфликт_с=conflict_owner(chain, entry, top, base, where))
         raise
     tip = rev(where, "HEAD")
@@ -1361,6 +1791,9 @@ def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, w
         # Вклад ветки уже у соседей выше или в master (rebase выбросил ставшие пустыми коммиты).
         entry.fate = "empty" if top == base else "back"
         return top
+    rebuilt = rebuild_after_rebase(where, top)
+    entry.report.fields["пересобрано"] += [p for p in rebuilt if p not in entry.report.fields["пересобрано"]]
+    tip = rev(where, "HEAD")
     changes = branch_changes(ctx, top, tip)
     if check_map and any(path == MAP for _, path in changes):
         check_branch_map(where)
@@ -1413,34 +1846,47 @@ def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = 
             say(stop.message)
     run = GateRun(count, ok, scratch.fields, buffer.getvalue())
     last = chain[count - 1]
-    last.report.fields.update(ворота_с=run.fields.get("ворота_с"), выбор_с=run.fields.get("выбор_с"))
+    last.report.fields.update(ворота_с=run.fields.get("ворота_с"), выбор_с=run.fields.get("выбор_с"),
+                              тяжёлых_с=run.fields.get("тяжёлых_с"))
+    if "машина" in run.fields:
+        for entry in chain[:count]:
+            entry.report.fields["машина"] = run.fields["машина"]
     if "ворота" in run.fields:
         last.report.fields["ворота"] = run.fields["ворота"]
     for entry in chain[:count]:
         entry.report.fields["выбор"] = run.fields.get("выбор", [])
-    if not ok:
+    if ok:
+        # Текст зелёного прогона выбрасывается, а отказ «читатели:» должен остаться в журнале.
+        last.out.write("".join(line + "\n" for line in reader_lines(run.text)))
+    else:
         last.red_run = run
     return run
 
 
 def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
-    """Бисекция «убрать последнюю»: красный префикс 1..j — ворота на 1..j−1, пока не зелено,
-    пока не остался один или пока не исчерпан BISECT_MAX перепрогонов (виновного нет).
+    """Бисекция пополам: ищет наименьший красный префикс — его последняя ветка виновна, префикс
+    короче на одну зелёный. Снятие по одной с хвоста стоило до len(chain) прогонов на пачку, а
+    красной бывает каждая третья ветка — пачка выходила дороже одиночек. Деление пополам — log2.
+    Ведётся пара «зелёный префикс green_size < красный red_size»; середина берётся с округлением
+    вверх: красная последняя (частый случай — свежая ветка) находится за два прогона.
+    Перепрогонов не больше ⌈log2 len(chain)⌉ — потолка не нужно: пачку ограничивает её размер.
     shift — диапазон сдвига prev_tip..tip в выбор КАЖДОГО прогона: проверка, задетая только
     сдвигом, в выбор ветки не входит, и без него круг слил бы при известной красной."""
-    spare, count = ctx.bisect_max, 0
-    size = len(chain)
-    while size >= 1:
-        run = run_prefix(ctx, base, chain, size, shift)
+    if not chain:  # все ветки пачки выпали при сборке (конфликт) — судить нечего
+        return GateResult([], [], 0)
+    yield_to_release(ctx)
+    if run_prefix(ctx, base, chain, len(chain), shift).ok:
+        return GateResult(chain, [], 1)
+    count, green_size, red_size = 1, 0, len(chain)
+    while red_size - green_size > 1:
+        middle = (green_size + red_size + 1) // 2
         count += 1
-        if run.ok:
-            return GateResult(chain[:size], chain[size:], False, count)
-        if size == 1:
-            break
-        if spare == 0:
-            return GateResult([], chain, True, count)
-        spare, size = spare - 1, size - 1
-    return GateResult([], chain, False, count)
+        yield_to_release(ctx)
+        if run_prefix(ctx, base, chain, middle, shift).ok:
+            green_size = middle
+        else:
+            red_size = middle
+    return GateResult(chain[:green_size], chain[green_size:], count)
 
 
 def move_branch(entry: Entry, target: str) -> bool:
@@ -1532,7 +1978,7 @@ def reject_green(entry: Entry, stop: Stop) -> int:
 def blame(entry: Entry) -> int:
     """Виновная: поля и хвост ворот того прогона, где она последняя."""
     run = entry.red_run
-    keys = ("причина", "красные", "ступень", "красны_на_master")
+    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master")
     entry.report.fields.update({k: run.fields[k] for k in keys if k in run.fields})
     entry.out.write(run.text)
     return 3
@@ -1552,13 +1998,24 @@ def narrow_regate(ctx: Context, base: str, chain: list, pack: list, span: str) -
             ok = False
             say(stop.message)
     narrow = {k: scratch.fields[k] for k in ("выбор", "красные", "ступень") if k in scratch.fields}
-    chain[-1].report.fields.update(ворота_с=scratch.fields["ворота_с"], выбор_с=scratch.fields["выбор_с"])
+    chain[-1].report.fields.update(ворота_с=scratch.fields["ворота_с"], выбор_с=scratch.fields["выбор_с"],
+                                    тяжёлых_с=scratch.fields["тяжёлых_с"])
+    if "машина" in scratch.fields:
+        chain[-1].report.fields["машина"] = scratch.fields["машина"]
     for entry in pack:
         entry.report.fields["узкий"] = narrow
         entry.report.fields["повторов_без_выбора"] += int(ok and not narrow["выбор"])
-    if not ok:
-        chain[-1].out.write(buffer.getvalue())
+    text = buffer.getvalue()
+    chain[-1].out.write(text if not ok else "".join(line + "\n" for line in reader_lines(text)))
     return ok
+
+
+def writers_only(shift: list, chain: list) -> bool:
+    """Сдвиг master — только записи писателей (карта, память/): их ворота не судят, а повтор
+    стоит круга. Память ветки, задетая сдвигом, — уже не чужая запись: тогда ворота."""
+    own = {path for entry in chain for _, path in entry.changes}
+    notes = {path for path in shift if path not in cards.MAP_FILES}
+    return all(path.startswith("память/") for path in notes) and not notes & own
 
 
 def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple:
@@ -1580,24 +2037,25 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     for entry, chosen in zip(chain, last[2]):
         entry.report.fields["выбор"] = chosen
     shift = shift_paths(ctx.project, judged_tip, tip)
-    if shift == [MAP]:
+    if shift and writers_only(shift, chain):
         # Коммит карты прошёл свой pre-commit, карту ветки сверил build_chain; разность копится
         # от последнего судимого дерева.
         say("master сдвинут только картой: ворота не повторяю")
         for entry in pack:
             entry.report.fields["повторов_без_ворот"] += 1
-        return GateResult(chain, [], False, 0), judged_tip
+        return GateResult(chain, [], 0), judged_tip
     span = (f"{judged_tip}..{tip}",)
     if shift is None or rules_moved(ctx.project, (base, judged_tip), shift):
         say("сдвиг master задел правила выбора: полный круг")
     elif narrow_regate(ctx, base, chain, pack, span[0]):
-        return GateResult(chain, [], False, 1), tip
+        return GateResult(chain, [], 1), tip
     # Тот же base и та же итерация: повтор не тратится, красная узкого входит в каждый прогон.
     return gate_chain(ctx, base, chain, span), tip
 
 
 def run_pack(ctx: Context, pack: list, info: dict) -> None:
-    retries, last = 0, None
+    # judged — кого судит круг; held — виновные и хвосты прошлых кругов: их вердикт уже есть.
+    retries, last, judged, held = 0, None, pack, []
     while True:
         # Карта коммитится до цепочки, чтобы ворота шли один раз; невалидную или под долгим
         # локом оставляем — мешает ли она, решит слияние.
@@ -1605,13 +2063,13 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
         if refusal:
             say(refusal)
         base = rev(ctx.project, "master")
-        for entry in pack:
+        for entry in judged:
             entry.begin_attempt(base)
         # Карта ветки сверяется на любом повторе: «только картой» решается уже после цепочки, а её
         # дерево build_chain снимает.
-        chain = build_chain(ctx, pack, base, check_map=last is not None)
+        chain = build_chain(ctx, judged, base, check_map=last is not None)
         started = time.monotonic()
-        result, judged_tip = judge_round(ctx, base, chain, pack, last)
+        result, judged_tip = judge_round(ctx, base, chain, judged, last)
         spent = time.monotonic() - started
         if retries:
             for entry in pack:
@@ -1627,11 +2085,18 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                 pause(ctx, "после_отказа_ff")
                 if retries < ctx.retries:
                     retries += 1
-                    last = None if result.rest else ([e.name for e in chain], judged_tip,
-                                                     [e.report.fields["выбор"] for e in chain])
+                    # Виновная найдена: повтор судит только зелёный префикс — иначе сдвиг master
+                    # картой гнал всю пачку полным кругом (30.11: три круга по 34–50 мин).
+                    if result.rest:
+                        judged, held, judged_tip = result.green, result.rest + held, result.green[-1].tip
+                    last = ([e.name for e in result.green], judged_tip,
+                            [e.report.fields["выбор"] for e in result.green])
                     continue
                 stop = Stop(6, f"master уходит из-под слияния: предел повторов {ctx.retries}")
         break
+    result = GateResult(result.green, result.rest + held, result.runs)
+    write_json_atomic(batch_size_file(ctx),
+                      {"размер": next_batch_size(batch_size(ctx), not result.rest, ctx.batch_max)})
     for entry in pack:
         entry.report.fields["повторов"] = retries
     if result.green and stop is None:
@@ -1690,7 +2155,7 @@ def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
 
 def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: dict) -> None:
     """Все, кроме влитых: выпавшие — со своим кодом, виновная — 3, хвост — назад в очередь."""
-    guilty = None if result.ceiling or not result.rest else result.rest[0]
+    guilty = result.rest[0] if result.rest else None
     for entry in pack:
         if entry.done:
             continue
@@ -1701,7 +2166,7 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
         elif entry is guilty:
             finish(ctx, entry, settle_guilty(ctx, entry, base), info)
         else:
-            send_back(ctx, entry, info, single=result.ceiling and entry in result.rest)
+            send_back(ctx, entry, info)
 
 
 def run_pack_safely(ctx: Context, pack: list) -> None:
@@ -1710,11 +2175,17 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
     info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
     try:
         run_pack(ctx, pack, info)
+    except ReleaseWaits:
+        # Доказанные зелёные тоже назад: слияние и выпуск в одно время не идут.
+        say("выпуск ждёт замок: пачка прекращена, заявки вернулись в очередь")
+        for entry in pack:
+            if not entry.done:
+                send_back(ctx, entry, info)
     except Exception as exc:  # noqa: BLE001
         trace = "\n".join(traceback.format_exc().splitlines()[-12:])
         for entry in pack:
             if not entry.done:
-                send_back(ctx, entry, info, single=False)
+                send_back(ctx, entry, info)
         raise Stop(6, f"слиятель упал вне шагов ветки, заявки вернулись в очередь:\n{trace}") from exc
 
 
@@ -1789,9 +2260,20 @@ def release_due(ctx: Context, own: str) -> bool:
     return locate(ctx, own) != "заявки" or not list_names(ctx.queue_dir / "заявки")
 
 
+def commit_memory(ctx: Context) -> None:
+    """Память — до пачки: под замком очереди демон памяти коммит откладывает, и пачки подряд
+    держали бы его без конца. Карту коммитит run_pack сам (commit_dirty_map)."""
+    demon = ctx.project / "harness" / "demons" / "memory-commit.sh"
+    if demon.is_file():
+        done = subprocess.run(["bash", str(demon)], cwd=ctx.project, capture_output=True, text=True,
+                              env={**git_env(), "MERGE_QUEUE_LOCK_HELD": str(ctx.log_dir / "merge-queue.lock")})
+        say(f"память до пачки: код {done.returncode}")
+
+
 def serve(ctx: Context, own: str) -> None:
     """Слиятель: пачка за пачкой, пока не получит итог заявка, которую ждёт его вызывающий."""
     beat(ctx)
+    settling = start_settling(ctx)
     sweep_old_results(ctx)
     resolve_orphans(ctx)
     drop_expired(ctx)
@@ -1803,16 +2285,18 @@ def serve(ctx: Context, own: str) -> None:
             reject_own(ctx, own, stop)
             break
         pause(ctx, "перед_забором")
-        pack = claim_pack(ctx)
+        pack = [] if release_waits(ctx) else claim_pack(ctx)
         if not pack:
             break
         beat(ctx)
         pause(ctx, "после_забора")
+        commit_memory(ctx)
         run_pack_safely(ctx, pack)
         # Слияние могло починить master: держимые смотрятся сразу, не ждут следующей подачи.
         release_held(ctx)
         if release_due(ctx, own):
             break
+    finish_settling(settling)
     pause(ctx, "перед_отпуском")
 
 
@@ -1884,7 +2368,7 @@ def await_result(ctx: Context, name: str, requested: float) -> dict:
             raise QueueStop(6, "заявка пропала из очереди", {"причина": "заявка пропала"})
         if where == "отменены":
             raise stalled_refusal(ctx, requested, journal=False)
-        handle = try_lock(ctx)
+        handle = None if release_waits(ctx) else try_lock(ctx)
         if handle is not None:
             try:
                 serve(ctx, name)

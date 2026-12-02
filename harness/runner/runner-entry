@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""runner-entry — единственная команда ключа runner на втором сервере.
+
+Строка ключа `command="/usr/local/bin/runner-entry",restrict` (спека §7.2):
+что бы ни прислал клиент, sshd зовёт этот файл и кладёт присланное в
+SSH_ORIGINAL_COMMAND. Принимается ровно шесть команд (§3.2), прочее — код 2.
+Id прогона проверяется регуляркой ДО любого пути: из id строятся пути
+jobs/<id>, results/<id>.
+
+  готов                                   JSON готовности (§3.1 п. 3)
+  git-receive-pack '/srv/runner/repo/<project|package>.git'
+  прогнать <id>                           задание JSON на stdin → runner-job старт
+  состояние <id>                          идёт | готов | нет такого
+  итог <id>                               tar каталога results/<id>/ в stdout
+  отменить <id>                           runner-job стоп
+
+Ответ «готов» — {"свободно_гб", "версии": {"git", "python3", "bash"},
+"мест_свободно": {"всего", "под_ворота"}, "sha_входа"}; образ не смонтирован —
+{"ошибка": "образ не смонтирован"} и код 1.
+
+entry_sha(files) — хеш кода стороны runner; клиент (scripts/remote-run.py)
+грузит этот файл по пути и считает тот же хеш по harness/runner/* своего
+master (§7.7): не равны — «вход устарел».
+
+Запуск: runner-entry (из sshd) · runner-entry --selftest (без сервера).
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+# Хост, затем pid и эпоха в нс (§3.2). Части хоста разделены одиночными
+# точкой или дефисом: «..» в id не пройдёт, даже если путь его и стерпел бы.
+# Якоря обязательны: без конца строки «x-1-1/../../etc» прошёл бы префиксом.
+ID_RE = re.compile(r"^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*-[0-9]+-[0-9]+\Z")
+REPO_PREFIX = "/srv/runner/repo/"
+REPOS = ("project", "package")
+ID_COMMANDS = {"прогнать": "run", "состояние": "state", "итог": "result", "отменить": "cancel"}
+JOB = ["sudo", "-n", "/usr/local/sbin/runner-job"]
+REFUSED = 2
+
+
+class Refused(Exception):
+    """Команда не из шести или довод не прошёл проверку."""
+
+
+def valid_id(run_id: str) -> bool:
+    return bool(ID_RE.search(run_id))
+
+
+def parse(command: str) -> tuple[str, dict]:
+    """SSH_ORIGINAL_COMMAND → (действие, доводы). Чистая: ни пути, ни среды."""
+    try:
+        words = shlex.split(command)
+    except ValueError as why:
+        raise Refused(f"команда не разбирается: {why}")
+    if words == ["готов"]:
+        return "ready", {}
+    if len(words) != 2:
+        raise Refused("ждали команду и один довод")
+    verb, arg = words
+    if verb == "git-receive-pack":
+        name = arg.removeprefix(REPO_PREFIX).removesuffix(".git")
+        if arg != f"{REPO_PREFIX}{name}.git" or name not in REPOS:
+            raise Refused(f"репозиторий не из {REPOS}")
+        return "receive", {"repo": name}
+    if verb not in ID_COMMANDS:
+        raise Refused("команда не из шести")
+    if not valid_id(arg):
+        raise Refused("id прогона не по регулярке")
+    return ID_COMMANDS[verb], {"id": arg}
+
+
+def entry_sha(files: dict[str, bytes]) -> str:
+    """sha256 кода стороны runner: имя → содержимое, в порядке имён.
+    Длины в заголовке не дают склеить конец одного файла с именем другого."""
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        data = files[name]
+        digest.update(f"{len(name.encode())}:{name}:{len(data)}:".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def entry_sha_dir(directory: Path) -> str:
+    """entry_sha обычных файлов каталога (без подкаталогов)."""
+    return entry_sha({p.name: p.read_bytes() for p in Path(directory).iterdir()
+                      if p.is_file() and not p.is_symlink()})
+
+
+def stand_root() -> str | None:
+    """Дверь стенда: корень вместо /srv/runner. ssh её не передаст (restrict,
+    AcceptEnv не задан), а под sudo её нет — верим только без SUDO_USER."""
+    if os.environ.get("SUDO_USER"):
+        return None
+    return os.environ.get("RUNNER_STAND_ROOT") or None
+
+
+def code_dir(stand: bool) -> Path:
+    # Установщик кладёт весь harness/runner/ в /usr/local/lib/runner: ровно этот
+    # набор клиент хеширует у себя, поэтому хешируется он, а не bin/ и sbin/.
+    return Path(__file__).resolve().parent if stand else Path("/usr/local/lib/runner")
+
+
+def first_line(argv: list[str]) -> str:
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    return (done.stdout.splitlines() or [""])[0]
+
+
+def load_places(root: Path) -> dict:
+    import yaml
+    conf = yaml.safe_load((root / "conf" / "runner.yaml").read_text(encoding="utf-8"))
+    return conf["места"]
+
+
+def slot_busy(root: Path, slot: int) -> bool:
+    """Место занято, пока жив jobs/<id> из его метки: сборщик, умерший до
+    снятия метки, не держит место вечно."""
+    try:
+        words = (root / "slots" / f"s{slot}").read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return False
+    return bool(words) and valid_id(words[0]) and (root / "jobs" / words[0]).exists()
+
+
+def free_slots(root: Path) -> dict:
+    """Свободные места по меткам slots/s<N> (их пишет runner-job, снимает сборщик)."""
+    places = load_places(root)
+    free = [n for n in range(1, places["всего"] + 1) if not slot_busy(root, n)]
+    shared = places["всего"] - places["только_ворота"]
+    return {"всего": len(free), "под_ворота": len([n for n in free if n > shared])}
+
+
+def ready(root: Path, stand: bool) -> int:
+    if not stand and not os.path.ismount(root):
+        print(json.dumps({"ошибка": "образ не смонтирован"}, ensure_ascii=False))
+        return 1
+    answer = {
+        "свободно_гб": round(shutil.disk_usage(root).free / 2**30, 1),
+        "версии": {"git": first_line(["git", "--version"]),
+                   "python3": sys.version.split()[0],
+                   "bash": first_line(["bash", "--version"])},
+        "мест_свободно": free_slots(root),
+        "sha_входа": entry_sha_dir(code_dir(stand)),
+    }
+    print(json.dumps(answer, ensure_ascii=False))
+    return 0
+
+
+def state(root: Path, run_id: str) -> int:
+    # Итог проверяется первым: сборщик пишет results/<id> и только потом
+    # удаляет jobs/<id>, так между ними прогон не выглядит пропавшим.
+    if (root / "results" / run_id / "итог.json").is_file():
+        print("готов")
+    elif (root / "jobs" / run_id).exists():
+        print("идёт")
+    else:
+        print("нет такого")
+    return 0
+
+
+def result(root: Path, run_id: str) -> int:
+    where = root / "results" / run_id
+    if not (where / "итог.json").is_file():
+        print("нет такого", file=sys.stderr)
+        return 1
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+        for path in sorted(where.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                tar.add(path, arcname=str(path.relative_to(where)), recursive=False)
+    return 0
+
+
+def run(root: Path, action: str, args: dict, stand: bool) -> int:
+    if action == "ready":
+        return ready(root, stand)
+    if action == "state":
+        return state(root, args["id"])
+    if action == "result":
+        return result(root, args["id"])
+    if action == "receive":
+        os.execvp("git-receive-pack", ["git-receive-pack", str(root / "repo" / f"{args['repo']}.git")])
+    mode = "старт" if action == "run" else "стоп"
+    # stdin не читаем: задание уходит в runner-job тем же дескриптором.
+    os.execvp(JOB[0], [*JOB, mode, args["id"]])
+
+
+def selftest() -> int:
+    failures = []
+    paths = 0
+
+    def check(name: str, expected, actual) -> None:
+        nonlocal paths
+        paths += 1
+        if expected == actual:
+            print(f"  ок    {name}")
+        else:
+            failures.append(name)
+            print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+    def outcome(command: str):
+        try:
+            return parse(command)
+        except Refused:
+            return "отказ"
+
+    refused = {
+        "чужая: bash": "bash",
+        "чужая: scp -f /": "scp -f /",
+        "чужая: git-upload-pack": "git-upload-pack '/srv/runner/repo/project.git'",
+        "чужая: готов; id": "готов; id",
+        "чужая: пустая": "",
+        "лишний довод у готов": "готов сейчас",
+        "незакрытая кавычка": "git-receive-pack '/srv/runner/repo/project.git",
+        "репозиторий не project/package": "git-receive-pack '/srv/runner/repo/other.git'",
+        "репозиторий с ..": "git-receive-pack '/srv/runner/repo/../project.git'",
+        "репозиторий вне /srv/runner/repo": "git-receive-pack '/etc/project.git'",
+        "id: хвост /../../etc": "прогнать x-1-1/../../etc",
+        "id: начало ../": "итог ../x-1-1",
+        "id: / внутри": "состояние a/b-1-1",
+        "id: .. в имени хоста": "отменить a..b-1-1",
+        "id: без -<pid>-<нс>": "прогнать host",
+        "id: без <нс>": "прогнать host-1",
+        "id: два довода": "итог x-1-1 x-2-2",
+        "команда без id": "состояние",
+    }
+    for name, command in refused.items():
+        check(name, "отказ", outcome(command))
+    check("id: перевод строки в конце", False, valid_id("x-1-1\n"))
+    accepted = {
+        "готов": ("ready", {}),
+        "git-receive-pack '/srv/runner/repo/project.git'": ("receive", {"repo": "project"}),
+        "git-receive-pack '/srv/runner/repo/package.git'": ("receive", {"repo": "package"}),
+        "прогнать sample-19-4242-1763900000000000000": ("run", {"id": "sample-19-4242-1763900000000000000"}),
+        "состояние host.example-1-2": ("state", {"id": "host.example-1-2"}),
+        "итог x-1-1": ("result", {"id": "x-1-1"}),
+        "отменить x-1-1": ("cancel", {"id": "x-1-1"}),
+    }
+    for command, expected in accepted.items():
+        check(f"разобрано: {command}", expected, outcome(command))
+
+    base = {"runner-job": b"job", "runner-entry": b"entry"}
+    check("sha_входа: 64 hex", True, bool(re.fullmatch(r"[0-9a-f]{64}", entry_sha(base))))
+    check("sha_входа: порядок словаря не важен", entry_sha(base),
+          entry_sha(dict(reversed(list(base.items())))))
+    check("sha_входа: правка содержимого меняет хеш", False,
+          entry_sha(base) == entry_sha({**base, "runner-job": b"job2"}))
+    check("sha_входа: новый файл меняет хеш", False,
+          entry_sha(base) == entry_sha({**base, "runner-run": b""}))
+    check("sha_входа: склейка имени и содержимого различима", False,
+          entry_sha({"a": b"bc"}) == entry_sha({"ab": b"c"}))
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in base.items():
+            (Path(tmp) / name).write_bytes(data)
+        (Path(tmp) / "подкаталог").mkdir()
+        check("sha_входа с диска = sha_входа словаря", entry_sha(base), entry_sha_dir(Path(tmp)))
+
+    print(f"SELFTEST runner-entry: {'зелёный' if not failures else 'КРАСНЫЙ'} "
+          f"(путей {paths}, ПЛОХО {len(failures)})")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    try:
+        action, args = parse(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
+    except Refused as why:
+        print(f"runner-entry: отказ — {why}", file=sys.stderr)
+        return REFUSED
+    stand = stand_root()
+    return run(Path(stand or "/srv/runner"), action, args, stand is not None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -234,29 +234,50 @@ out=$(bash -c 'source "$1"; release_mark_take; [ "$HARNESS_RELEASE_PID" = "$$" ]
 case_check "(и) взявший метку: HARNESS_RELEASE_PID = его pid; своё снятие убирает метку" "pid снята" "$out"
 HEAVY_SLOTS=2 timeout 3 bash "$SLOT" -- true 2>"$T/rel.err"
 case_check "(и) метки нет — место выдаётся молча (код:stderr)" "0:" "$?:$(head -c 120 "$T/rel.err")"
-# Выпуск ставит метку до ворот и снимает её в общем обработчике выхода.
+# Выпуск ставит метку после замка очереди, но до ворот, и снимает её в общем обработчике
+# выхода. Метка раньше замка стояла бы с очередью взаимно: слиятель, держа замок, ждёт место
+# пула, а метка мест не даёт. У поезда ворота в train_board, у обычного хода — после заметок.
 verdict=$(python3 - "$PUBLISH" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 bad = []
-take = text.find("\nrelease_mark_take")
-gates = text.find("\nbuild_in_scratch --заметки")
-if take < 0 or gates < 0 or take > gates:
-    bad.append("метка не берётся до заметок и ворот")
-body = re.search(r"\ncleanup_on_exit\(\) \{\n(.*?)\n\}", text, re.S)
-if not body or "release_mark_drop" not in body.group(1):
+def body(name):
+    found = re.search(r"\n" + name + r"\(\) \{[^\n]*\n(.*?)\n\}", text, re.S)
+    return found.group(1) if found else ""
+if not re.search(r"^    release_mark_take\b", body("take_release_mark"), re.M):
+    bad.append("take_release_mark метку не берёт")
+train = body("train_board")
+order = [train.find(s) for s in ("\n    take_merge_queue_lock ", "\n    take_release_mark\n", "\n    train_gates ")]
+if min(order) < 0 or order != sorted(order):
+    bad.append("поезд: метка не между замком очереди и воротами")
+queue = text.find('\n    take_merge_queue_lock "${LOG_DIR')
+mark = re.search(r"\n[^\s#][^\n]*\btake_release_mark\n", text)
+notes = text.find("\nbuild_in_scratch --заметки")
+if queue < 0 or not mark or notes < 0 or not queue < mark.start() < notes:
+    bad.append("метка не берётся после замка очереди до заметок и ворот")
+cleanup = body("cleanup_on_exit")
+if "release_mark_drop" not in cleanup:
     bad.append("cleanup_on_exit метку не снимает")
 if not re.search(r'\n(source|\.) [^\n]*/lib/release_mark\.sh"\n', text):
     bad.append("библиотека метки не подключена")
 print("; ".join(bad) or "ок")
 PY
 )
-case_check "(и) publish.sh: метка до ворот, снятие в cleanup_on_exit" ок "$verdict"
+case_check "(и) publish.sh: метка после замка очереди до ворот, снятие в cleanup_on_exit" ок "$verdict"
 
 echo "(к) --место-очереди: своё место ворот очереди сверх HEAVY_SLOTS"
 # БОЛЬНОЙ СЛУЧАЙ 21.11.2026: ворота очереди слияния ждали место пула, держа общий замок
 # очереди, — за ними стояли все подачи (40 ожиданий за 6 суток, 5,0 ч, до 7020 с). Очередь
 # одна, поэтому место у неё одно, своё (mq.lock); второй её вызов ждёт, как все.
+# Место 1 ещё держит держатель (е): его 30 с истекают посреди (к) на медленном прогоне,
+# и освобождённое место берёт контрольная заявка, а не наш держатель. Поэтому держатель
+# (е) гасится, и наш берёт место 1 сам, с полным сроком.
+kill -KILL -- "-$HOLDER" 2>/dev/null
+wait "$HOLDER" 2>/dev/null
+for i in $(seq 1 40); do
+    flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break
+    sleep 0.1
+done
 hold_one 30
 HEAVY_SLOTS=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
 case_check "(к) контроль: все места заняты — обычная заявка ждёт (timeout 124)" 124 "$?"

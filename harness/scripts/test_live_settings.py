@@ -237,7 +237,7 @@ def load_queue():
 
 def case_queue_carries_host_keys(module, stand: Path) -> list:
     """(6) очередь слияния: пакетной pipeline.yaml недостаёт раздела вершины → он в переносе.
-    Копия business на 0.15.0: раздел жил только у хозяина, и её пробы краснели."""
+    Копия sample-27 на 0.15.0: раздел жил только у хозяина, и её пробы краснели."""
     from types import SimpleNamespace
     queue = load_queue()
     compare = queue._load("compare_with_package", ROOT / "scripts" / "compare-with-package.py")

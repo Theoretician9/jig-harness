@@ -16,6 +16,8 @@
 # Г. Обновление root-часть не ставит, а пробелы в ней называет владельцу одной
 #    командой. Дверей среза (мутации без потолка) и читателя держателей в его
 #    сверке не было — копия, обновлённая без установщика, жила без них молча.
+# Д. Копия до 11.11 жила без $STATE_DIR/account: шаг 1 его не довозил при
+#    --resume, обновление о нём молчало, профиль аккаунта не заводился.
 #
 # Условие проба создаёт сама: свой каталог, сухой прогон установщика (root не
 # нужен, ничего не исполняется), стенды обёртки и шага 13 с подставными
@@ -253,7 +255,8 @@ def gaps(drop):
         "# файл: /etc/sudoers.d/50-agent\n" + kept + "\n"
         "# файл: /etc/sudoers.d/harness-agent-readonly\nagent ALL=(root) NOPASSWD: /usr/bin/ss -ltnp\n"
         f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n", encoding="utf-8")
-    return m.root_part_gaps(etc=etc, enabled=lambda unit: True)
+    (stand / "state" / "account").mkdir(parents=True, exist_ok=True)
+    return m.root_part_gaps(etc=etc, enabled=lambda unit: True, state=stand / "state")
 print("всё", gaps(""))
 for door in ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders"):
     got = gaps(door)
@@ -267,6 +270,48 @@ for door in /usr/local/sbin/harness-run-in-checks /usr/local/lib/harness/tmp-swe
     && ok "Г: нет правила на $door — сверка называет его" \
     || bad "Г: нет правила на $door — обновление молчит: $(grep "^без $door" <<<"$gaps_out")"
 done
+
+# ── Д: каталог аккаунтов доезжает до копии старого образца ──
+# Копии до 11.11 (sample-34, sample-28) ставились без $STATE_DIR/account, а обновление шаг 1
+# по штампу пропускает: `account-switch.py --профиль-добавить` там отказывал.
+# STATE_DIR принадлежит root, агент сам каталог не заведёт — его доводит шаг 1б
+# (каждый прогон, и --resume тоже), а сверка обновления называет его отсутствие.
+state_dir=$(sed -n "s/^  + install -d -o [^ ]* -g [^ ]* '\(.*\)\/evolution-net'\$/\1/p" <<<"$fresh" | head -1)
+[ -n "$state_dir" ] && ok "Д условие: каталог состояния ($state_dir) разобран из сухого прогона" \
+  || bad "Д условие: каталог состояния не разобран из сухого прогона"
+acc_line="+ install -d -o $agent -g $agent -m 750 '$state_dir/account'"
+[ "$(grep -cxF -- "  $acc_line" <<<"$resumed")" = 1 ] \
+  && ok "Д1: --resume со штампом шага 1 заводит $state_dir/account (agent, 750)" \
+  || bad "Д1: --resume со штампами не заводит каталог аккаунтов: копия до 11.11 без профилей навсегда"
+[ "$(grep -c -- "/account'" <<<"$fresh")" = 1 ] && [ "$(grep -cxF -- "  $acc_line" <<<"$fresh")" = 1 ] \
+  && ok "Д1: свежая установка заводит каталог аккаунтов ровно одной строкой" \
+  || bad "Д1: свежая установка трогает каталог аккаунтов не одной строкой: $(grep -c -- "/account'" <<<"$fresh")"
+acc_out=$(AGENT_RULES="$agent_rules" python3 -I - "$upd" "$here/scripts" "$t/acc" <<'PY' 2>&1
+import importlib.util, os, sys
+from pathlib import Path
+upd, scripts, stand = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+sys.path.insert(0, scripts); sys.path.insert(0, scripts + "/lib")
+spec = importlib.util.spec_from_file_location("update_under_test", upd)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+units = ", ".join(f"/usr/bin/systemctl {a} {u}" for u in m.RESTARTED_UNITS for a in ("restart", "start", "stop", "status"))
+etc = stand / "etc"
+(etc / "harness").mkdir(parents=True); (etc / "logrotate.d").mkdir()
+(etc / "logrotate.d" / "harness").write_text("x\n", encoding="utf-8")
+(etc / "harness" / "sudo-rights.txt").write_text(
+    "# файл: /etc/sudoers.d/50-agent\n" + os.environ["AGENT_RULES"] + "\n"
+    "# файл: /etc/sudoers.d/harness-agent-readonly\nagent ALL=(root) NOPASSWD: /usr/bin/ss -ltnp\n"
+    f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n", encoding="utf-8")
+old, new = stand / "old-state", stand / "new-state"
+old.mkdir(); (new / "account").mkdir(parents=True)
+print("старая", m.root_part_gaps(etc=etc, enabled=lambda unit: True, state=old))
+print("новая", m.root_part_gaps(etc=etc, enabled=lambda unit: True, state=new))
+PY
+)
+grep -qxF "новая []" <<<"$acc_out" && ok "Д2: каталог аккаунтов на месте — сверка молчит" \
+  || bad "Д2: каталог аккаунтов на месте, а сверка: $(head -3 <<<"$acc_out" | tr '\n' ';')"
+grep -qx "старая \['нет [^']*/old-state/account'\]" <<<"$acc_out" \
+  && ok "Д2: копия старого образца без каталога аккаунтов — сверка называет его одним пробелом" \
+  || bad "Д2: нет каталога аккаунтов — обновление молчит: $(grep '^старая' <<<"$acc_out" | head -c 300)"
 
 echo "итого случаев $total, неудач $fail"
 [ "$fail" = 0 ]

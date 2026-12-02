@@ -112,6 +112,30 @@ seen = [k for k in EXPECTED if k in rows]
 check("check-switches: обе ручки описаны и сходятся с читателем и конфигом",
       len(seen) == len(EXPECTED) and not troubles, f"описаны {seen}, беды {troubles}")
 
+# main() гейта на своём дереве: ключ из образца ДЕРЕВА — новая ручка, не беда
+# (очередь допишет её в бой и пакет после ворот); ключа нет нигде — беда.
+tree = _YARD / "дерево"
+(tree / "harness" / "config").mkdir(parents=True)
+(tree / "harness/config/switches.yaml").write_text(yaml.safe_dump(
+    {"переключатели": [rows[k] for k in EXPECTED], "чёрный_список": []}, allow_unicode=True), encoding="utf-8")
+for _values, _default, reader in EXPECTED.values():
+    (tree / reader).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / reader, tree / reader)
+battle, package = _YARD / "бой.conf", _YARD / "пакет.conf"
+(tree / "harness/config/harness.conf").write_text('BACKGROUND_PROCESSES="on"\nDEPLOY_ENABLED="1"\n', encoding="utf-8")
+package.write_text("", encoding="utf-8")
+gate.КОРЕНЬ, gate.РЕЕСТР, gate.ОБРАЗЕЦ_ПАКЕТА = tree, tree / "harness/config/switches.yaml", package
+gate.КОНФИГИ = {"harness.conf": str(battle), "install.conf": str(INSTALL)}
+# Пакет пуст: образец судится деревом. Беда значения в бою деревом не прячется.
+for battle_conf, want, name in (
+        ('BACKGROUND_PROCESSES="on"\n', 0,
+         "check-switches main: DEPLOY_ENABLED есть в образце дерева, нет в бою и пакете — чисто"),
+        ('BACKGROUND_PROCESSES="on"\nDEPLOY_ENABLED="мусор"\n', 1,
+         "БОЛЬНОЙ СЛУЧАЙ: check-switches main: в бою DEPLOY_ENABLED не из перечня — беда, образец дерева её не прячет")):
+    battle.write_text(battle_conf, encoding="utf-8")
+    code = gate.main()
+    check(name, code == want, f"код {code}, ждали {want}")
+
 # Образец конфига пакета везёт новый ключ на новую машину (фоновые там уже есть).
 sample = SAMPLE_CONF.read_text(encoding="utf-8")
 for key, (_values, default, _reader) in EXPECTED.items():

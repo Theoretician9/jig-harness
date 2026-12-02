@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ключ TG_GROUP_SPEAKERS доезжает до установки пустым и ничего не ломает без себя.
 
-Больной случай копии business 23.11.2026: партнёр владельца написал в группу 25 сообщений,
+Больной случай копии sample-27 23.11.2026: партнёр владельца написал в группу 25 сообщений,
 диспетчер отбросил все как «чужой from.id», а вписать второго говорящего было некуда — в
 паспорте один TG_OWNER_ID. Договор доставки ключа (поведение судьи и диспетчера судит
 test_consent_buttons.py, случаи собеседник-судья и группа-собеседник):
@@ -102,7 +102,6 @@ def probe_update() -> None:
     update._занят_выкат = lambda: False
     update.замок_раскладки = lambda: ""
     update._count_own_commits = lambda *_: 0
-    update.красные_прошлых_ворот = lambda *_: None
     update._снять_копию = tripwire
 
     print("— В2. обновление: группа с владельцем, ключа нет / пустой / со списком — идёт дальше")
@@ -111,7 +110,7 @@ def probe_update() -> None:
         passport.write_text(text, encoding="utf-8")
         try:
             update.поставить(разложить=lambda **_: (True, []), перезапустить=lambda: True,
-                             проверить=lambda: Counter(), сказать=lambda *_: None,
+                             проверить=lambda **_: Counter(), сказать=lambda *_: None,
                              спросить=lambda *_a, **_k: 1, сверить_корень=lambda: [])
             reached = False
         except Reached:

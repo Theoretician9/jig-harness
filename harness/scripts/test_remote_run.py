@@ -69,6 +69,18 @@ with open(os.path.join(stand, "ssh-scenario.json"), encoding="utf-8") as fh:
 words = sys.argv[-1].split()
 verb = words[0] if words else ""
 answer = scenario.get("answers", {}).get(verb)
+# Флаг стенда ssh-reads-stdin: как настоящий ssh, вызов читает свой stdin, пока идёт (команды
+# входа, не git-* — у push stdin ssh держит сам git). Съеденное — в ssh-stdin-eaten.log.
+if os.path.exists(os.path.join(stand, "ssh-reads-stdin")) and verb != "прогнать" and not verb.startswith("git-"):
+    import select
+    eaten = b""
+    while select.select([0], [], [], 0.5)[0]:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        eaten += chunk
+    with open(os.path.join(stand, "ssh-stdin-eaten.log"), "ab") as fh:
+        fh.write(eaten)
 
 
 def entry_env():
@@ -122,7 +134,8 @@ sys.exit(answer.get("code", 0))
 # Подставное тело прогона (runner-run + runner-collect, T2): ждёт `sleep` из body.json стенда, итог
 # пишет по договору §3.2 атомарно (временный каталог и rename) и снимает jobs/<id>. Спит дольше суммы
 # потолков задания — останавливается на потолке с исходом «предел», как юнит с RuntimeMaxSec.
-# «итог» сценария переписывает поля итог.json, «big_mb» кладёт вывод ступени такого размера.
+# «итог» сценария переписывает поля итог.json, «big_mb» кладёт вывод ступени такого размера,
+# «как_runner» — ступени пишет run_steps настоящего runner-run (код и вывод ступени — из сценария).
 FAKE_BODY = r'''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
@@ -138,16 +151,31 @@ if scenario.get("sleep", 0) > limit:
     outcome = "предел"
 else:
     time.sleep(scenario.get("sleep", 0))
+temp = root / "results" / f".{run_id}.tmp"
+temp.mkdir(parents=True)
 steps = [] if outcome == "предел" else [
     {"имя": step["имя"], "код": 0, "секунд": 0.1, "ждал_места_с": 0, "красные": [], "выбор": []}
     for step in job["ступени"]]
+real = scenario.get("как_runner")
+if real and outcome == "готов":
+    # Ступени пишет настоящий run_steps runner-run: форма записи — его, не догадка стенда.
+    import importlib.machinery, importlib.util, tempfile
+    loader = importlib.machinery.SourceFileLoader("runner_run", real["путь"])
+    body = importlib.util.module_from_spec(importlib.util.spec_from_loader("runner_run", loader))
+    loader.exec_module(body)
+    project = Path(tempfile.mkdtemp(dir=root))
+    (project / "scripts").mkdir()
+    for script, name in (("pre-commit-gate.sh", "pre-commit"), ("gates.sh", "выбор")):
+        spec = real["ступени"].get(name, {})
+        (project / "scripts" / script).write_text(
+            f"cat <<'EOF'\n{spec.get('вывод', '')}EOF\nexit {spec.get('код', 0)}\n", encoding="utf-8")
+    body.run_steps(job, project, temp)
+    steps = [json.loads(line) for line in (temp / "ступени.jsonl").read_text(encoding="utf-8").splitlines()]
 total = {"id": run_id, "вид": job["вид"], **{key: job[key] for key in ("основа", "предмет", "база", "пакет")},
          "паспорт_sha": job["паспорт"].get("sha"), "исход": outcome, "ступени": steps,
          "пропущен_pre_commit": False, "начат": started, "кончен": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
          "машина": "стенд", "служба": {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}}
 total.update(scenario.get("итог", {}))
-temp = root / "results" / f".{run_id}.tmp"
-temp.mkdir(parents=True)
 (temp / "итог.json").write_text(json.dumps(total, ensure_ascii=False), encoding="utf-8")
 (temp / "ступени.jsonl").write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in steps),
                                     encoding="utf-8")
@@ -192,6 +220,9 @@ class Stand:
                         ignore=shutil.ignore_patterns("__pycache__"))
         # Снимок судит check-secrets.sh дерева клиента, паспорт и среду — данные его runner.yaml.
         shutil.copy2(SCRIPTS / "check-secrets.sh", self.tree / "scripts" / "check-secrets.sh")
+        # Красные вывода runner тень разбирает разбором очереди: она и её соседи — рядом с клиентом.
+        for name in ("merge-queue.py", "select-checks.py"):
+            shutil.copy2(SCRIPTS / name, self.tree / "scripts" / name)
         for name in ("runner.yaml", "secret-sources.yaml"):
             shutil.copy2(SCRIPTS.parent / "harness" / "config" / name, self.tree / "harness" / "config" / name)
         if entry:
@@ -379,12 +410,28 @@ def broken(stand: Stand, done: subprocess.CompletedProcess) -> tuple:
     return (line, bool(reason) and reason.startswith("итог runner битый"), code)
 
 
+def life(st: Stand) -> dict:
+    """События начала и конца прогона в журнале runner стенда: {имя: [строки]} и порядок имён."""
+    rows = st.events()
+    return {"start": [e for e in rows if e.get("event") == "runner.start"],
+            "end": [e for e in rows if e.get("event") == "runner.end"],
+            "order": [e.get("event") for e in rows]}
+
+
+def life_ids(lived: dict) -> tuple:
+    """(id начала, id конца) — по одному; лишняя или пропавшая строка видна как None."""
+    def one(rows: list) -> str | None:
+        return rows[0].get("data", {}).get("id") if len(rows) == 1 else None
+    return one(lived["start"]), one(lived["end"])
+
+
 def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
     try:
-        # (а) дверь закрыта пустым REMOTE_RUNNER: ни одного ssh, вывод пуст.
+        # (а) дверь закрыта пустым REMOTE_RUNNER: ни одного ssh, вывод пуст, событий 0 — и runner.start/
+        # runner.end тоже: дверь закрыта раньше run.
         root, st = with_stand(runner="")
         roots.append(root)
         done = st.run("готов")
@@ -577,6 +624,20 @@ def main() -> int:
               (st.shas["основа"], [], []),
               (json.loads(summary.read_text(encoding="utf-8")).get("основа") if summary.is_file() else None,
                running(st), [e for e in st.events() if e.get("event") == "runner.fallback"]))
+        # (к-жизнь) прогон виден на живой карте, объект «Машина», началом и концом.
+        # Зелёной оставит: start до submit_job (id ещё нет) — id сверяется с id «прогнать»;
+        # два конца (в finally и после него) — «ровно один»; конец без длительности — секунд.
+        lived = life(st)
+        end = lived["end"][0] if len(lived["end"]) == 1 else {}
+        seconds = end.get("data", {}).get("секунд")
+        check("(к-жизнь) успех: ровно один runner.start и один runner.end, id = id «прогнать»",
+              (1, 1, (rid, rid)), (len(lived["start"]), len(lived["end"]), life_ids(lived)))
+        check("(к-жизнь) успех: конец после начала, исход «готов», outcome ok, секунд — число ≥ 0",
+              (True, "готов", "ok", True),
+              ("runner.start" in lived["order"] and "runner.end" in lived["order"]
+               and lived["order"].index("runner.start") < lived["order"].index("runner.end"),
+               end.get("data", {}).get("исход"), end.get("outcome"),
+               isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds >= 0))
 
         # (л) снимок дерева (пробы): только отслеживаемое с незакоммиченной правкой, общий индекс цел.
         # Зелёной оставит: снимок `add -A` с .env в .gitignore стенда — здесь .gitignore нет, ловится;
@@ -644,6 +705,18 @@ def main() -> int:
         set_body(st, итог={"основа": "0" * 40})
         done, _ = gates(st)
         check("(п) основа итога ≠ отправленной — «итог runner битый»", (True, True, 10), broken(st, done))
+        # (п-жизнь) битый итог (Unavailable из run): конец прогона записан с ошибкой, падение — после него.
+        # Зелёной оставит: runner.end только на успехе — здесь его нет; конец после fallback — порядок.
+        lived = life(st)
+        rid = (verb_ids(st, "прогнать") or [""])[-1]
+        order = lived["order"]
+        check("(п-жизнь) битый итог: один runner.start и один runner.end с id «прогнать», outcome error",
+              (1, 1, (rid, rid), "error"),
+              (len(lived["start"]), len(lived["end"]), life_ids(lived),
+               lived["end"][0].get("outcome") if len(lived["end"]) == 1 else None))
+        check("(п-жизнь) битый итог: runner.fallback записан ПОСЛЕ runner.end",
+              True, "runner.end" in order and "runner.fallback" in order
+              and order.index("runner.end") < len(order) - 1 - order[::-1].index("runner.fallback"))
 
         # (р) итог больше RUNNER_RESULT_MAX_MB — битый.
         # Зелёной оставит: предел, читаемый из среды или с умолчанием 200 вместо паспорта стенда.
@@ -668,6 +741,16 @@ def main() -> int:
               (True, "связь потеряна на прогоне", 10, True, [], True),
               (line, reason, code, bool(ids) and verb_ids(st, "отменить") == ids, running(st),
                time.monotonic() - started < 25))
+        # (с-жизнь) Unavailable из опроса — конец прогона записан с ошибкой, падение — после него.
+        # Зелёной оставит: опрос вне try с runner.end — конца нет; конец после fallback — порядок.
+        lived = life(st)
+        order = lived["order"]
+        check("(с-жизнь) связь потеряна: один runner.end с id «прогнать», outcome error, fallback после него",
+              (1, (ids[-1] if ids else "", ids[-1] if ids else ""), "error", True),
+              (len(lived["end"]), life_ids(lived),
+               lived["end"][0].get("outcome") if len(lived["end"]) == 1 else None,
+               "runner.end" in order and "runner.fallback" in order
+               and order.index("runner.end") < len(order) - 1 - order[::-1].index("runner.fallback")))
 
         # (с2) прогон отвечает «идёт» дольше RUNNER_LOST_SEC — это не потеря связи: итог дождан.
         # Зелёной оставит: ничего из «снимает долгий прогон» — отмена видна в вызовах.
@@ -719,13 +802,21 @@ def main() -> int:
               (11, "не дошли", "предел", False, []),
               (done.returncode, answer.get("причина"), answer.get("исход"), "прогон локально" in done.stderr,
                [e for e in st.events() if e.get("event") == "runner.fallback"]))
+        # (у-жизнь) исход «предел» — конец прогона записан с этим исходом.
+        # Зелёной оставит: runner.end только на «готов» — здесь его нет; исход, взятый не из итога, — «предел».
+        lived = life(st)
+        rid = (verb_ids(st, "прогнать") or [""])[-1]
+        check("(у-жизнь) предел: один runner.start и один runner.end с id «прогнать», исход «предел»",
+              (1, 1, (rid, rid), "предел"),
+              (len(lived["start"]), len(lived["end"]), life_ids(lived),
+               lived["end"][0].get("data", {}).get("исход") if len(lived["end"]) == 1 else None))
 
         # (ф) паспорт и среда задания (§6.2).
         # Зелёной оставит: паспорт без вычёркивания — краснеет множеством ключей; среда целиком из
         # os.environ — краснеет списком лишних; значение с \n, которое runner-job отказал бы, —
         # проба читает задание, ПРИСЛАННОЕ клиентом, а не принятое runner-job.
         root, st = with_server(conf_extra='TG_TOKEN_FILE="/etc/harness/tg"\n'
-                                          'EVOLUTION_URL="http://evolution.example"\n'
+                                          'EVOLUTION_REMOTE_URL="http://evolution.example"\n'
                                           'PUBLIC_REMOTE="git@github.com:x/y.git"\nPLAIN_PROBE="как есть"\n')
         roots.append(root)
         st.env.update(HARNESS_PROBE_ENV="есть", STRANGE_PROBE_KEY="нет", MUTATION_PROBE_NL="a\nb")
@@ -738,19 +829,131 @@ def main() -> int:
         strike = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["паспорт"]["вычеркнуть"]
         kept = {key for key in ours if not any(fnmatch.fnmatchcase(key, pattern) for pattern in strike)}
         check("(ф) паспорт задания = паспорт стенда минус паспорт.вычеркнуть, REMOTE_RUNNER=\"\"",
-              (sorted(kept | {"REMOTE_RUNNER"}), "", "как есть"),
+              (sorted(kept | {"REMOTE_RUNNER", "PRE_COMMIT_HERE_ONLY"}), "", "как есть"),
               (sorted(set(got) - {"SECRETS_DIR", "AGENT_USER"}), got.get("REMOTE_RUNNER"), got.get("PLAIN_PROBE")))
         boxed = {"PROJECT_DIR": "/w/project", "STARTER_DIR": "/w/package", "LOG_DIR": "/var/log/harness",
                  "STATE_DIR": "/var/lib/harness"}
         check("(ф) пути паспорта — пути коробки; паспорт.sha — sha256",
               (boxed, True), ({key: got.get(key) for key in boxed},
                               bool(re.fullmatch(r"[0-9a-f]{64}", str(sent.get("sha", ""))))))
+        # Зелёной оставит: список не уехал в паспорт или уехал не тот — коробка гонит гейты,
+        # которые судят живую машину, и каждая пара тени расходится на pre-commit (замер 30.11).
+        here_pre = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["здесь_pre_commit"]
+        check("(ф) паспорт: PRE_COMMIT_HERE_ONLY — гейты pre-commit из runner.yaml→здесь_pre_commit",
+              (True, " ".join(here_pre)),
+              (bool(here_pre), config.из_текста(sent.get("install.conf", "")).get("PRE_COMMIT_HERE_ONLY")))
         env = job.get("среда", {})
         check("(ф) среда: белый ключ уехал; ключ вне списка, HARNESS_HOME, дверь стенда, значение с \\n — нет",
               ("есть", []),
               (env.get("HARNESS_PROBE_ENV"),
                [key for key in ("STRANGE_PROBE_KEY", "HARNESS_HOME", "HARNESS_DOOR_STAND_HOME",
                                 "MUTATION_PROBE_NL") if key in env]))
+
+        # (х) тень: очередь пишет обе строки stdin (ступени, вердикт) сразу после старта клиента, а
+        # дочерний ssh, как настоящий, читает stdin, пока идёт. Клиент обязан не отдавать детям свой
+        # stdin: иначе «готов» съедает строки, ступеней нет — код 0, ни пары, ни события.
+        # Зелёной оставит: подставной ssh, который stdin не читает, — (х) ждёт съеденного 0 байт, а
+        # (х-пауза) — контроль: те же строки после «готов» ложатся парой и при читающем ssh.
+        for label, paused in (("х", False), ("х-пауза", True)):
+            root, st = with_server()
+            roots.append(root)
+            (root / "ssh-reads-stdin").write_text("", encoding="utf-8")
+            verdict = {"код": 0, "ступень": "выбор", "красные": [], "выбор": ["стенд"]}
+            lines = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in (GATE_STEPS, verdict))
+            client = subprocess.Popen(
+                [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--тень",
+                 "--основа", st.shas["основа"], "--предмет", st.shas["предмет"], "--база", st.shas["база"]],
+                env=st.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + 30
+            while paused and time.monotonic() < deadline and client.poll() is None \
+                    and not any(c and c[-1].startswith("git-receive-pack") for c in st.calls()):
+                time.sleep(0.1)
+            client.communicate(lines, timeout=60)
+            where = st.state / "runner" / "тень"
+            pairs = sorted(where.glob("*.json")) if where.is_dir() else []
+            judged = []
+            deadline = time.monotonic() + 30
+            while pairs and not judged and time.monotonic() < deadline:
+                st.run("тень-сверить")
+                judged = [e.get("event") for e in st.events()
+                          if e.get("event") in ("runner.shadow", "runner.flake", "runner.diverge")]
+                time.sleep(0.5)
+            eaten = root / "ssh-stdin-eaten.log"
+            check(f"({label}) тень, строки stdin {'после «готов»' if paused else 'сразу'}: код 0, пара легла, "
+                  "суд записан, ssh stdin клиента не съел",
+                  (0, 1, ["runner.shadow"], 0),
+                  (client.returncode, len(pairs), judged, eaten.stat().st_size if eaten.exists() else 0))
+
+        # (ц) тень на ступенях в форме настоящего runner-run ({имя, код, секунд}, красные — только
+        # в вывод-выбор.log). Зелёной оставит: имена и красные из полей ступени, которых runner не
+        # пишет, — у runner пусто, каждая пара расходится; (ц-красная) — красная там только из журнала.
+        red_log = "  ПЛОХО · стенд (код 1)\n"
+        for label, there, local_reds, want in (
+                ("ц", {}, [], (["runner.shadow"], None)),
+                ("ц-обе", {"код": 1, "вывод": red_log}, ["стенд"], (["runner.shadow"], None)),
+                ("ц-красная", {"код": 1, "вывод": red_log}, [], ([], ["стенд"]))):
+            root, st = with_server()
+            roots.append(root)
+            set_body(st, как_runner={"путь": str(RUNNER_SRC / "runner-run"), "ступени": {"выбор": there}})
+            verdict = {"код": 1 if local_reds else 0, "ступень": "выбор", "красные": local_reds,
+                       "выбор": ["стенд"]}
+            lines = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in (GATE_STEPS, verdict))
+            client = subprocess.run(
+                [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--тень",
+                 "--основа", st.shas["основа"], "--предмет", st.shas["предмет"], "--база", st.shas["база"]],
+                env=st.env, input=lines, capture_output=True, text=True, timeout=60)
+            where = st.state / "runner" / "тень"
+            judged, solo = [], None
+            deadline = time.monotonic() + 30
+            while not judged and solo is None and time.monotonic() < deadline:
+                st.run("тень-сверить")
+                judged = [e.get("event") for e in st.events()
+                          if e.get("event") in ("runner.shadow", "runner.flake", "runner.diverge")]
+                pair = next(iter(sorted(where.glob("*.json"))), None) if where.is_dir() else None
+                solo = sorted(json.loads(pair.read_text(encoding="utf-8")).get("кандидаты") or []) or None \
+                    if pair else None
+                time.sleep(0.5)
+            check(f"({label}) тень, ступени как у runner-run: там {there.get('код', 0)}, здесь красные "
+                  f"{local_reds} — суд {want[0]}, соло на {want[1]}", (0,) + want, (client.returncode, judged, solo))
+
+        # (ч) тень на красном pre-commit. Гейт из runner.yaml→здесь_pre_commit судит живую машину,
+        # коробка его не гонит: здешняя красная по нему — не расхождение, и выбор, который здесь не
+        # шёл, не сравнивается (иначе каждое его имя «разное», и пара уходит в соло). Зелёной
+        # оставит: здешние красные pre-commit судятся целиком — (ч) даёт diverge; сравнение без
+        # pre-commit вовсе — (ч-сюда) и (ч-там) дают shadow.
+        here_pre = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["здесь_pre_commit"]
+        fail_line = "[pre-commit] GATE FAIL: {}\n"
+        for label, there, local_reds, want in (
+                ("ч", {}, [here_pre[0]], (["runner.shadow"], [])),
+                ("ч-сюда", {}, ["пайплайн"], (["runner.diverge"], ["пайплайн"])),
+                ("ч-там", {"код": 1, "вывод": fail_line.format(here_pre[0])}, [],
+                 (["runner.diverge"], [here_pre[0]]))):
+            root, st = with_server()
+            roots.append(root)
+            set_body(st, как_runner={"путь": str(RUNNER_SRC / "runner-run"), "ступени": {"pre-commit": there}})
+            verdict = ({"код": 3, "ступень": "pre-commit", "красные": local_reds, "выбор": None} if local_reds
+                       else {"код": 0, "ступень": None, "красные": [], "выбор": ["стенд"]})
+            lines = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in (GATE_STEPS, verdict))
+            client = subprocess.run(
+                [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--тень",
+                 "--основа", st.shas["основа"], "--предмет", st.shas["предмет"], "--база", st.shas["база"]],
+                env=st.env, input=lines, capture_output=True, text=True, timeout=60)
+            where = st.state / "runner" / "тень"
+            judged, names, solo = [], [], None
+            deadline = time.monotonic() + 30
+            while not judged and solo is None and time.monotonic() < deadline:
+                st.run("тень-сверить")
+                found = [e for e in st.events()
+                         if e.get("event") in ("runner.shadow", "runner.flake", "runner.diverge")]
+                judged = sorted({e["event"] for e in found})
+                names = sorted(e.get("data", {}).get("имя") for e in found if e.get("data", {}).get("имя"))
+                pair = next(iter(sorted(where.glob("*.json"))), None) if where.is_dir() else None
+                solo = sorted(json.loads(pair.read_text(encoding="utf-8")).get("кандидаты") or []) or None \
+                    if pair else None
+                time.sleep(0.5)
+            check(f"({label}) тень на pre-commit: там {there.get('код', 0)}, здесь красные {local_reds} — "
+                  f"суд {want[0]} по {want[1]}, соло нет", (0,) + want + (None,),
+                  (client.returncode, judged, names, solo))
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

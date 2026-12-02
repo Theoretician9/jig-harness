@@ -57,20 +57,38 @@ else
     [ "$value" = on ] || state=off
 fi
 
-# Запись с признаком «служба-проверок» гонит служба systemd: ключ её не гасит
-# (признак — данные библиотеки), process.start/end пишутся как у всех.
-python3 -I "$HERE/lib/process_library.py" checks-service "$id" && state=on
+# Режим харнеса (harness/config/modes.yaml): задание вне списка режима погашено, службы
+# проверок тоже — выключатель ниже их не гасит, а режим гасит. Питон зовём, только если в файле
+# конфига записан режим не «полный»: без режима цена обёртки та же, что до режимов.
+# --разрешён: 1 — погашено.
+mode_name="$(konf_iz_fajla HARNESS_MODE)"
+if [ -z "$mode_name" ] || [ "$mode_name" = "полный" ]; then
+    mode_why=""
+else
+mode_why="$(python3 -I "$HERE/lib/harness_modes.py" gated "$id")"
+fi
 
-if [ "$state" = off ] && ! python3 -I "$HERE/lib/process_library.py" exempt "$id"; then
+# Одно место пропуска для режима и выключателя: $1 — строка в вывод, $2 — поле записи.
+skip_run() {
     [ "$probe_only" -eq 0 ] || exit 1
-    if [ -n "$why" ]; then
-        echo "[$id] выключено выключателем (BACKGROUND_PROCESSES=$value, $why)"
-    else
-        echo "[$id] выключено выключателем (BACKGROUND_PROCESSES=$value)"
-    fi
-    value_json="${value//[^A-Za-z0-9._?-]/_}"
-    HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.skip skipped --json "{\"id\":\"$id_json\",\"значение\":\"$value_json\"}"
+    echo "$1"
+    HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.skip skipped --json "{\"id\":\"$id_json\",$2}"
     exit 0
+}
+
+if [ -n "$mode_why" ]; then
+    mode_json="${mode_why//[^[:alnum:]._ -]/_}"
+    skip_run "[$id] выключено: $mode_why" "\"режим\":\"$mode_json\""
+fi
+
+# При off запуск пускают исключение и запись с признаком «служба-проверок» (её гонит
+# служба systemd, признак — данные библиотеки). Вопрос — один вызов и только при off:
+# старт python с разбором библиотеки стоит ≈90 мс CPU, и при on он лишний.
+if [ "$state" = off ] && ! python3 -I "$HERE/lib/process_library.py" runs-when-off "$id"; then
+    msg="[$id] выключено выключателем (BACKGROUND_PROCESSES=$value)"
+    [ -z "$why" ] || msg="[$id] выключено выключателем (BACKGROUND_PROCESSES=$value, $why)"
+    value_json="${value//[^A-Za-z0-9._?-]/_}"
+    skip_run "$msg" "\"значение\":\"$value_json\""
 fi
 
 [ "$probe_only" -eq 0 ] || exit 0

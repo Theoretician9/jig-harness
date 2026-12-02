@@ -120,10 +120,16 @@ python3 "$T/api.py" "$PORT" & API_PID=$!
 sleep 1
 
 # ── подставной вход к модели: отдаёт данные по схеме повода ─────────────────
+# Ответ — по СВОЕМУ сообщению: разбор зовут оба сообщения, и одна задача на оба
+# отдаёт id тому разбору, что кончит первым, — второй отказывает, и карточка
+# несрочного выпадает случайно.
 cat > "$T/model.py" <<'PYEOF'
 import json
-print(json.dumps({"задачи": ["добавить экран памяти"], "указания": [],
-                  "вопросы": []}, ensure_ascii=False))
+import sys
+вопрос = open(sys.argv[sys.argv.index("--вопрос-файл") + 1], encoding="utf-8").read()
+своё = вопрос.rsplit("СООБЩЕНИЕ ВЛАДЕЛЬЦА:", 1)[-1]
+задачи = [] if "останови выкат" in своё else ["добавить экран памяти"]
+print(json.dumps({"задачи": задачи, "указания": [], "вопросы": []}, ensure_ascii=False))
 PYEOF
 
 # ── паспорт стенда: боевых каталогов проба не касается ─────────────────────
@@ -157,7 +163,15 @@ for _ in $(seq 1 60); do
     [ "$(find "$T/log/inbox" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l)" -ge 2 ] && break
     sleep 0.5
 done
-sleep 4          # пинок доезжает до панели, карточка успевает лечь в карту
+# Карточка и пинки ждутся тоже по признаку: разбор в карту идёт фоном и под
+# нагрузкой машины занимает десятки секунд.
+METKA=$(grep -rl 'экран памяти' "$T/log/inbox"/*.txt 2>/dev/null | head -1 | xargs -r basename | sed 's/\.txt$//')
+for _ in $(seq 1 120); do
+    [ -n "$METKA" ] && grep -q "inbox:$METKA" "$T/project/dev-map.yaml" \
+        && grep -q 'экран памяти' "$T/панель" 2>/dev/null \
+        && grep -q 'останови выкат' "$T/панель" 2>/dev/null && break
+    sleep 0.5
+done
 
 LEZHIT=$(find "$T/log/inbox" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l | tr -d ' ')
 case_check "оба сообщения легли в очередь канала файлами" "2" "$LEZHIT"
@@ -179,7 +193,6 @@ got=$(grep -c 'в панель: толчок' "$T/log/tg-dispatcher.log" 2>/dev/
 case_check "в журнале канала толчок назван для каждого из двух сообщений" "2" "${got:-0}"
 
 # 4. Карточку завёл КОД: ссылка на сообщение стоит в карте стенда.
-METKA=$(grep -rl 'экран памяти' "$T/log/inbox"/*.txt 2>/dev/null | head -1 | xargs -r basename | sed 's/\.txt$//')
 got=нет
 [ -n "$METKA" ] && grep -q "inbox:$METKA" "$T/project/dev-map.yaml" && got=да
 case_check "карточка из несрочного сообщения заведена КОДОМ (источник inbox:$METKA)" "да" "$got"

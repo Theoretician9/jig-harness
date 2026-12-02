@@ -19,7 +19,7 @@ owner_word.ЗАПРОС_КНОПКИ — обёрткой ask-consent с тем 
 
     python3 scripts/test_consent_buttons.py [--случай <имя>]...
 Случаи: запрос да чужой группа группа-текст группа-без-ключа собеседник-судья группа-собеседник
-собеседник-да собеседник-перезапуск собеседник-отказ-записи
+собеседник-вложение собеседник-да собеседник-перезапуск собеседник-отказ-записи
 собеседник-без-ключа собеседник-дверь собеседник-нет собеседник-команды повтор срок битый дверь носитель охрана; виды-1 … виды-11 —
 пробы 1-11 задачи hr.consent-buttons-for-every-yes (виды согласия «удаление» и «пуш»,
 .tasks/hr.consent-buttons-for-every-yes/spec.md §7).
@@ -100,9 +100,9 @@ ask = str(pathlib.Path(spec["lib"]).parent / "ask-consent.py")
 sys.argv = [ask, *sys.argv[1:]]
 runpy.run_path(ask, run_name="__main__")
 """
-KIND_CASES = tuple(f"виды-{n}" for n in range(1, 12))
+KIND_CASES = tuple(f"виды-{n}" for n in range(1, 13))
 CASE_NAMES = ("запрос", "да", "чужой", "группа", "группа-текст", "группа-без-ключа", "собеседник-судья",
-              "группа-собеседник", "собеседник-да", "собеседник-перезапуск", "собеседник-отказ-записи",
+              "группа-собеседник", "собеседник-вложение", "собеседник-да", "собеседник-перезапуск", "собеседник-отказ-записи",
               "собеседник-без-ключа", "собеседник-дверь", "собеседник-нет", "собеседник-команды", "повтор", "срок", "битый", "дверь", "носитель", "охрана",
               *KIND_CASES)
 
@@ -177,6 +177,7 @@ updates, calls, filtered = stand + "/updates.jsonl", stand + "/calls.jsonl", sta
 drop_flag, polls = stand + "/drop-next-id", stand + "/polls"
 lock = threading.Lock()
 state = {"next_id": 1000}
+FILE_BYTES = b"proba-file:"
 
 
 def kind(update):
@@ -231,6 +232,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/proba-stand":
             self.reply({"stamp": stamp})
             return
+        # Скачивание вложения, как у Telegram: getFile даёт file_path, байты — по /file/bot<токен>/<путь>.
+        if path.startswith("/file/"):
+            raw = FILE_BYTES + path.rsplit("/", 1)[-1].encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         method = path.rsplit("/", 1)[-1]
         data, raw = self.form()
         if method == "getUpdates":
@@ -261,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
                                            "chat": {"id": int(data.get("chat_id") or 0)},
                                            "text": data.get("text", "")}
                 body = {"ok": True, "result": result}
+            elif method == "getFile":
+                body = {"ok": True, "result": {"file_path": "photos/" + data.get("file_id", "") + ".jpg"}}
             else:
                 if method == "answerCallbackQuery":
                     try:
@@ -899,7 +910,7 @@ def group_message(from_id: int, text: str, chat_id: int = GROUP, name: str = "П
 
 
 def probe_speaker_judge(yard: Yard) -> None:
-    """Больной случай копии business 23.11: партнёр владельца написал в группу 25 сообщений, судья
+    """Больной случай копии sample-27 23.11: партнёр владельца написал в группу 25 сообщений, судья
     отправителя отбросил все («чужой from.id»), тексты не сохранились нигде. Договор: TG_GROUP_SPEAKERS
     паспорта — from.id через запятую, чьи ТЕКСТЫ в группе идут во входящие; нажатие кнопки и согласие —
     по-прежнему только TG_OWNER_ID; пустой список — как было."""
@@ -1004,8 +1015,9 @@ def probe_group_speaker(yard: Yard) -> None:
     time.sleep(2)   # квитанция уходит фоном: считать после неё
     check("з3) собеседнику ушла квитанция «принял», как владельцу", True,
           any(t.startswith("принял") for t in group_notices(st, "")))
+    # Пинок уходит фоном (kick_async) и под нагрузкой опаздывает дольше квитанции: ждать его, а не читать раз.
     check("з4) сессия разбужена и знает, что пишет не владелец (from.id в пинке)", True,
-          str(SPEAKER) in st.text("tmux-calls"))
+          wait_for(lambda: str(SPEAKER) in st.text("tmux-calls")))
     st.say_in("да", from_id=SPEAKER, name="Партнёр")
     check("з5) текст и «да» собеседника мимо носителей слова владельца: ни согласия, ни inbox.jsonl",
           before[:2], owner_word_counts(st)[:2])
@@ -1077,8 +1089,73 @@ def edit_texts(st: Stand, message_id) -> list:
             if message_id is not None and r["form"].get("message_id") == str(message_id)]
 
 
+def saved_files(st: Stand, body: str) -> list:
+    """Пути из строк файла входящих, которые указывают на скачанный во входящие/файлы/ файл стенда."""
+    home = st.log / "inbox" / "файлы"
+    found = []
+    for word in body.split():
+        path = Path(word)
+        if path.is_absolute() and path.parent == home and path.is_file() \
+                and path.read_bytes().startswith(b"proba-file:"):
+            found.append(path)
+    return found
+
+
+def probe_speaker_attachment(yard: Yard) -> None:
+    """Владелец 28.11: «картинки партнёра не было видно» — диспетчер выбрасывал вложение собеседника.
+    Фото собеседника скачивается тем же путём, что у владельца, и ложится во входящие файлом
+    «от: <имя> <id>» с подписью и ссылкой на сохранённый файл; незнакомцу — по-прежнему ничего."""
+    print("— 3з-в. вложение собеседника: фото во входящих с «от:», подписью и ссылкой на файл")
+    st = Stand(yard, "speaker-attachment", chat_id=GROUP, owner_id=OWNER, speakers=str(SPEAKER))
+    # Токен стенда с кириллицей не ляжет в путь URL скачивания (http.client шлёт строку запроса ASCII),
+    # а настоящий токен — ASCII. Диспетчер прочёл свой при старте; файл читает только скачивание.
+    (st.dir / "token").write_text("000:STAND", encoding="utf-8")
+    before = owner_word_counts(st)
+    caption = f"партнёр: макет обложки {secrets.token_hex(3)}"
+    st.say_in("", from_id=SPEAKER, name="Партнёр", caption=caption,
+              photo=[{"file_id": "mini-1", "file_size": 10}, {"file_id": "big-1", "file_size": 99}])
+    files = speaker_files(st, SPEAKER, "Партнёр")
+    body = files[-1].read_text(encoding="utf-8") if files else ""
+    check("зв1) фото собеседника с подписью — файл во входящих с первой строкой «от: Партнёр <id>»", 1, len(files))
+    check("зв2) в файле подпись к фото текстом", True, caption in body)
+    saved = saved_files(st, body)
+    check("зв3) в файле ссылка на сохранённый во входящие/файлы/ снимок, и это крупный размер", (1, True),
+          (len(saved), bool(saved) and saved[0].read_bytes().endswith(b"big-1.jpg")))
+    check("зв4) собеседнику ушла квитанция «принял»", True,
+          wait_for(lambda: any(t.startswith("принял") for t in group_notices(st, "фото"))))
+    check("зв5) сессия разбужена: пинок с from.id собеседника и путём файла", True,
+          wait_for(lambda: str(SPEAKER) in st.text("tmux-calls") and "файлы" in st.text("tmux-calls")))
+    st.say_in("", from_id=SPEAKER, name="Партнёр", photo=[{"file_id": "bare-2", "file_size": 10}])
+    files = speaker_files(st, SPEAKER, "Партнёр")
+    body = files[-1].read_text(encoding="utf-8") if len(files) == 2 else ""
+    check("зв6) фото без подписи — тоже лёг файлом «от:» со ссылкой на снимок", (2, 1),
+          (len(files), len(saved_files(st, body))))
+    check("зв7) подпись собеседника мимо носителей слова владельца: ни согласия, ни журнала входящих",
+          before[:2], owner_word_counts(st)[:2])
+    # Служебное сообщение собеседника (вход в группу) — ни текста, ни вложения: слова в нём нет,
+    # и «принял» на него было бы ложью. Граница пути вложения — молчать, а не класть пустое.
+    # Квитанция на фото без подписи идёт фоном (kvitanciya_async): счёт берётся после неё,
+    # иначе запоздавшая чужая квитанция ложится в окно зв9.
+    check("зв6б) на фото без подписи ушла своя квитанция «принял»", True,
+          wait_for(lambda: len(group_notices(st, "принял")) >= 2))
+    queued, receipts = len(queue_files(st)), len(group_notices(st, "принял"))
+    st.say_in("", from_id=SPEAKER, name="Партнёр",
+              new_chat_members=[{"id": SPEAKER, "is_bot": False, "first_name": "Партнёр"}])
+    time.sleep(2)
+    check("зв9) вход собеседника в группу без текста и вложения: во входящие не лёг, квитанции нет",
+          (queued, receipts), (len(queue_files(st)), len(group_notices(st, "принял"))))
+    queued = len(queue_files(st))
+    st.say_in("", from_id=STRANGER, name="Незнакомец", caption="мой снимок",
+              photo=[{"file_id": "alien-3", "file_size": 10}])
+    time.sleep(2)
+    check("зв8) незнакомец с фото: во входящие не лёг, снимок не скачан", (queued, False),
+          (len(queue_files(st)), any("alien-3" in p.name for p in (st.log / "inbox").rglob("*"))))
+    if not cases.ok:
+        st.show()
+
+
 def probe_speaker_yes(yard: Yard) -> None:
-    """Больной случай копии business 24.11: паспорт root:root 0644, агент без sudo — «Да» владельца
+    """Больной случай копии sample-27 24.11: паспорт root:root 0644, агент без sudo — «Да» владельца
     дописывало id в install.conf, запись падала, владелец получал тишину. Прежняя проба писала в
     свой writable паспорт и была зелёной. Договор: паспорт стенда 0444 (как root-паспорт для
     агента); «Да» ВЛАДЕЛЬЦА кладёт id в $PANEL_STATE_DIR/group-speakers (0640), паспорт байт в
@@ -1169,7 +1246,7 @@ def probe_speaker_refused(yard: Yard) -> None:
 
 def probe_speaker_no_key(yard: Yard) -> None:
     """Решение лида 24.11 (2): вопрос незнакомцу — по признаку группы (TG_OWNER_ID задан), а не по
-    наличию ключа TG_GROUP_SPEAKERS: обновление ключ в паспорт копии не вносит, и на business
+    наличию ключа TG_GROUP_SPEAKERS: обновление ключ в паспорт копии не вносит, и на sample-27
     вопрос не пришёл бы никогда."""
     print("— 3и4. паспорт без TG_GROUP_SPEAKERS, TG_OWNER_ID задан: незнакомцу — вопрос владельцу")
     st = Stand(yard, "speaker-no-key", chat_id=GROUP, owner_id=OWNER, speakers=None)
@@ -2033,9 +2110,9 @@ def probe_kind_tables(yard: Yard) -> None:
         found = {"виды": done.stderr.strip()[-160:], "таблицы": {}}
     kinds = found.get("виды")
     check("в10а) owner_word.ВИДЫ_СОГЛАСИЯ — десять видов (спека §5: + «снос-базы», «перепись»;"
-          " спека стандартов: + «слой-человека»; сеть: + «ключ-сети»; группа: + «собеседник»)",
+          " спека стандартов: + «слой-человека»; сеть: + «ключ-сети»; группа: + «собеседник»; поезд выпусков §5.2: + «поезд»)",
           ["удаление", "пуш", "выкат", "публикация", "спека", "снос-базы", "перепись",
-           "слой-человека", "ключ-сети", SPEAKER_KIND], kinds)
+           "слой-человека", "ключ-сети", SPEAKER_KIND, "поезд"], kinds)
     # Отзыв текстом — только у необратимых (спека §3). «спека» обратима (m3); «слой-человека»
     # тоже: его «Да» читает self-set.py через согласие_кнопкой, правка слоя откатывается.
     # «собеседник» тоже: «Да» исполняет сам диспетчер при нажатии, отзывать текстом нечего.
@@ -2080,6 +2157,97 @@ def probe_kind_caption(yard: Yard) -> None:
     check("в11б) здоровая подпись уходит: код 0, API вызван раз", (0, 1), (rc, calls))
 
 
+
+# Поезд выпусков (спека поезда выпусков, §5.2): согласие владельца на ежедневный выпуск
+# на срок. Вид судится как соседи — по тем же таблицам и тем же функциям, что их читают; потолок
+# срока — данные release-train.yaml, а не цифра пробы.
+TRAIN_CAP_FILE = ROOT / "harness" / "config" / "release-train.yaml"
+TRAIN_STOP_PHRASE = "останови поезд"      # слово снятия согласия (спека §5.2, план п. 6)
+TRAIN_PY = r"""
+import importlib.util, json, sys
+sys.path.insert(0, sys.argv[1])
+import consent_buttons, owner_word, train_consent
+spec = importlib.util.spec_from_file_location("ask_consent", sys.argv[2])
+ask = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ask)
+phrase = sys.argv[3]
+
+
+def safe(fn):
+    try:
+        return fn()
+    except Exception as err:
+        return f"ошибка: {type(err).__name__}: {err}"[:160]
+
+
+print(json.dumps({
+    "срок_вида": owner_word.СРОК_ВИДА_МИН.get("поезд"),
+    "срок_кнопки": safe(lambda: owner_word.срок_кнопки_мин("поезд")),
+    "потолок_кода": safe(lambda: train_consent.cap_days(sys.argv[4])),
+    "погашение": callable(owner_word.ПОГАШЕНИЕ.get("поезд")),
+    "разбор": callable(getattr(ask, "ПРЕДМЕТЫ", {}).get("поезд")),
+    "отзыв": safe(lambda: owner_word._это_отзыв(phrase, "поезд", "поезд")),
+    "не_отзыв": safe(lambda: owner_word._это_отзыв("поезд в 12:00 ушёл, ворота зелёные", "поезд", "поезд")),
+    "слово_снятия": bool(train_consent.WITHDRAW_WORD.search(phrase)),
+    "текст": safe(lambda: consent_buttons.TEXT["поезд"](
+        {"цель": "поезд", "почему": "проба"}, sys.argv[5], owner_word.срок_кнопки_мин("поезд"))),
+    "предел_текста": consent_buttons.TEXT_LIMIT,
+}, ensure_ascii=False))
+"""
+
+
+def train_cap_days() -> object:
+    """`согласие.потолок_сут` из данных поезда как есть (None — ключа нет)."""
+    import yaml
+    data = yaml.safe_load(TRAIN_CAP_FILE.read_text(encoding="utf-8")) or {}
+    return (data.get("согласие") or {}).get("потолок_сут")
+
+
+def probe_kind_train(yard: Yard) -> None:
+    print("— виды-12. вид «поезд»: таблицы, срок под потолком данных, отзыв, текст, ask-consent, признаки")
+    d = Door(yard, "v12")
+    cap = train_cap_days()
+    cap_ok = isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
+    check(f"в12а) release-train.yaml согласие.потолок_сут — целое > 0 (есть: {cap!r})", True, cap_ok)
+    done = subprocess.run(["python3", "-c", TRAIN_PY, str(LIB), str(ASK), TRAIN_STOP_PHRASE,
+                           str(ROOT), str(d.secrets)],
+                          capture_output=True, text=True, timeout=60)
+    try:
+        found = json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        found = {"сбой": done.stderr.strip()[-200:]}
+    check(f"в12б) таблицы читаются [{found.get('сбой', 'ок')}]", False, "сбой" in found)
+    term = found.get("срок_вида")
+    check(f"в12в) СРОК_ВИДА_МИН[«поезд»] — целое, 0 < срок ≤ потолок_сут·1440 (срок {term!r}, потолок {cap!r})",
+          True, cap_ok and isinstance(term, int) and 0 < term <= cap * 1440)
+    check("в12г) срок_кнопки_мин(«поезд») под потолком данных (ключ harness.conf не выводит за потолок)",
+          True, cap_ok and isinstance(found.get("срок_кнопки"), int)
+          and 0 < found["срок_кнопки"] <= cap * 1440)
+    check("в12д) train_consent.cap_days читает тот же ключ данных", cap, found.get("потолок_кода"))
+    check("в12е) ПОГАШЕНИЕ[«поезд»] — функция", True, found.get("погашение"))
+    check("в12ж) ask-consent.py ПРЕДМЕТЫ[«поезд»] — разбор предмета", True, found.get("разбор"))
+    check(f"в12з) «{TRAIN_STOP_PHRASE}» — отзыв «Да» вида «поезд» (ПРЕДМЕТ_ОТЗЫВА) и слово снятия"
+          " train_consent", (True, True), (found.get("отзыв"), found.get("слово_снятия")))
+    check("в12и) «поезд в 12:00 ушёл, ворота зелёные» — не отзыв", False, found.get("не_отзыв"))
+    text = found.get("текст")
+    check(f"в12к) TEXT[«поезд»]: строка ≤ TEXT_LIMIT, называет поезд и потолок «{cap} суток»"
+          f" [{str(text)[:120]!r}]", True,
+          isinstance(text, str) and not text.startswith("ошибка:") and cap_ok
+          and len(text) <= int(found.get("предел_текста") or 0)
+          and "поезд" in text.lower() and f"{cap} сут" in text)
+    rc, out, _nonce, _ = ask_raw(d.carrier, d.env, ["--вид", "поезд", "--предмет", "поезд",
+                                                    "--почему", "проба: поезд"], d.dir)
+    check(f"в12л) ask-consent.py --вид поезд: вид знаком, без падения [{out[-160:]}]", True,
+          rc is not None and "кнопки на него нет" not in out and "Traceback" not in out)
+    import yaml
+    signs = yaml.safe_load((ROOT / "harness" / "config" / "consent-ask-signs.yaml")
+                           .read_text(encoding="utf-8")) or {}
+    row = (signs.get("виды") or {}).get("поезд") or {}
+    caught = any(re.search(p, str(row.get("образец", "")), re.IGNORECASE) for p in row.get("признаки") or [])
+    check(f"в12м) consent-ask-signs.yaml: вид «поезд» есть, образец ловится своим признаком [{row!r}]"[:200],
+          True, bool(row) and row.get("отказ") in (True, False, "да", "нет") and caught)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--случай", dest="only", action="append", choices=CASE_NAMES)
@@ -2092,6 +2260,7 @@ def main() -> int:
                                    ("группа-без-ключа", False, probe_group_no_key),
                                    ("собеседник-судья", False, probe_speaker_judge),
                                    ("группа-собеседник", False, probe_group_speaker),
+                                   ("собеседник-вложение", False, probe_speaker_attachment),
                                    ("собеседник-да", False, probe_speaker_yes),
                                    ("собеседник-перезапуск", False, probe_speaker_restart),
                                    ("собеседник-отказ-записи", False, probe_speaker_refused),
@@ -2108,7 +2277,8 @@ def main() -> int:
                                    ("виды-5", True, probe_kind_yes), ("виды-6", True, probe_kind_mixed),
                                    ("виды-7", False, probe_kind_hang), ("виды-8", False, probe_kind_door),
                                    ("виды-9", False, probe_kind_ask_door), ("виды-10", False, probe_kind_tables),
-                                   ("виды-11", False, probe_kind_caption)):
+                                   ("виды-11", False, probe_kind_caption),
+                                   ("виды-12", False, probe_kind_train)):
         if name not in only:
             continue
         if needs_stand:

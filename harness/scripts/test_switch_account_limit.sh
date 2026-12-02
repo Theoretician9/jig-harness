@@ -150,7 +150,11 @@ chmod +x "$S/proj/scripts/account-switch.py"
 cat > "$S/proj/scripts/lib/pane.sh" <<PANE
 # shellcheck shell=bash
 # Подставная панель стенда: пинок — строка в журнал событий, tmux не трогается.
-pane_kick_service() { printf 'пинок\n' >> "$DOOR/events.log"; PANE_REFUSAL=""; TMUX_KICKED=1; return 0; }
+# Файл pane-refuse — панель отказывает, как при идущих помощниках.
+pane_kick_service() {
+    [ -e "$DOOR/pane-refuse" ] && { PANE_REFUSAL="помощники"; return 1; }
+    printf 'пинок\n' >> "$DOOR/events.log"; PANE_REFUSAL=""; TMUX_KICKED=1; return 0
+}
 PANE
 
 # Подставной канал — разбор доводов боевой двери: ключи «--…» текстом не являются.
@@ -303,8 +307,39 @@ for code in 2 9; do
 done
 L=$(fresh_log lw-noacc); door_reset "0" beta
 rc=$(lw_run "$L" без)
-case_check "А-7 без profiles.json: у живой двери не звана, прежний путь (метка limit, весть)" "жива|0|limit|1" \
-    "$(live "--авто --от смена")|$(door_calls)|$(mark_reason "$L")|$(vests "$L")"
+# Стенд без каталога account — копия до 11.11: кроме вести о лимите законно
+# приходит весть «заведено аккаунтов — 0» (её судит test_limit_switch_e2e.sh Ф5).
+case_check "А-7 без profiles.json: у живой двери не звана, прежний путь (метка limit), вестей 2: о лимите и «аккаунтов — 0»" "жива|0|limit|2|1|1" \
+    "$(live "--авто --от смена")|$(door_calls)|$(mark_reason "$L")|$(vests "$L")|$(count "$L/kanal.txt" 'Упёрся в лимит')|$(count "$L/kanal.txt" 'заведено аккаунтов — 0')"
+
+# Спека §3.1 п. 2: свежий отказ в транскрипте СМЕНЫ зовёт дверь в тот же обход —
+# живой вызов ключом смены и есть доказательство, ждать LIMIT_SAY_MIN молчания
+# незачем. Порог остаётся только перед меткой и вестью: при сбое двери (код 2)
+# смена, ответившая 30 с назад, ни метки, ни вести не получает.
+# Ловится: дверь ждёт три минуты молчания (выход до auto_perehod); порог снят и
+# с вести — ложная тревога владельцу на живой смене.
+# Стоит последним в А-7: транскрипт свой, а случаи выше судят общий.
+for code in 0 2; do
+    state_launch alpha
+    lw_transcript 30 20 "$(( $(date +%s) + 7200 ))"
+    L=$(fresh_log "lw-fresh-$code"); door_reset "$code" beta
+    rc=$(lw_run "$L")
+    case_check "А-7 §3.1 п. 2 код $code: ответ 30 с назад, отказ 20 с назад → дверь позвана сразу, метки нет, вестей 0" \
+        "1|нет|0" "$(door_calls '--авто --от смена')|$(mark_reason "$L")|$(vests "$L")"
+done
+
+echo "── С-2 (узкий): свежее транскрипта смены лежит sdk-cli без отказа ──"
+# Спека §0.1, Г1: сторож судил свежайший .jsonl — журнал безголового прогона —
+# и дверь не звал. Живость двери на этом стенде доказана случаем «А-7 код 0» выше.
+state_launch alpha
+lw_transcript 1500 60 "$(( $(date +%s) + 7200 ))"
+touch -d '-60 sec' "$TRANSCRIPT"
+printf '{"type":"assistant","entrypoint":"sdk-cli","timestamp":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$TR_DIR/progon-sdk.jsonl"
+L=$(fresh_log lw-sdk); door_reset "0" beta
+rc=$(lw_run "$L")
+case_check "С-2: дверь позвана «--авто --от смена» по транскрипту СМЕНЫ" 1 "$(door_calls '--авто --от смена')"
+rm -f "$TR_DIR/progon-sdk.jsonl"
 
 echo "── М-7: вердикт двери помнится до нового 429 (код 1) и до часа сброса (код 4) ──"
 # Ревью кода М-7: limit-watch ходит раз в минуту, и при том же старом 429 в
@@ -365,7 +400,8 @@ kick_case() {  # $1 = код двери → «звана|пинков|событ
     lw_run "$L" >/dev/null
     KICK_LOG="$L"; KICK_SBROS="$sbros"
 }
-events_seq() { awk '{print $1}' "$DOOR/events.log" | paste -sd'|' -; }
+# Судится порядок «--авто, затем пинок»; --домой после пинка — свой путь (Д-7), не повтор двери.
+events_seq() { awk '$2 != "--домой" {print $1}' "$DOOR/events.log" | paste -sd'|' -; }
 kick_case 0
 case_check "час сброса, код 0: дверь позвана, пинка нет, отметка пинка = сброс" "1|0|$KICK_SBROS" \
     "$(door_calls '--авто --от смена')|$(count "$DOOR/events.log" '^пинок')|$(cat "$KICK_LOG/лимит-подписки.пинок-сброса" 2>/dev/null)"
@@ -654,6 +690,57 @@ case_check "А-14 открытый tool_use и последний 429 → дер
 helper_tr "$S/h5.jsonl" вызов:toolu_1 итог:toolu_1 429
 case_check "А-14 tool_use закрыт tool_result, затем 429 → стоит (0)" 0 "$(lil_code --стоит-в-лимите "$S/h5.jsonl")"
 case_check "А-14 транскрипт не прочесть → 2" 2 "$(lil_code --стоит-в-лимите "$S/net-takogo.jsonl")"
+
+# ═══ Д-7: limit-watch.sh зовёт возврат на основной (--домой) ═══════════════
+# Слово владельца 28.11: «Надо оставаться на nikita.f3d если что». Снятие лимита
+# основного никто не замечает: --авто действует, только когда ТЕКУЩИЙ в лимите.
+# Ежеминутный сторож без свежего отказа 429 зовёт дверь `--домой`, но не чаще раза
+# в 10 минут: метка `$LOG_DIR/limit-watch.домой` (число секунд эпохи, судится и
+# по времени файла). Свежий отказ — дело --авто, --домой не зовётся.
+# Ловится: --домой не звана вовсе; звана каждую минуту (живой вызов основного раз
+# в минуту); метка вечная; звана при свежем 429 вдобавок к --авто; звана копией
+# без заведённых аккаунтов.
+echo "── Д-7: --домой без свежего 429, не чаще раза в 10 минут ──"
+state_launch beta
+lw_transcript 30 нет
+L=$(fresh_log lw-home); door_reset "1"
+lw_run "$L" >/dev/null; lw_run "$L" >/dev/null
+case_check "Д-7 нет отказа 429 (ветка «отказа нет»): два обхода подряд → «--домой» звана ровно раз, «--авто» не звана" \
+    "отказа 429 в журнале смены нет|1|0" \
+    "$(cat "$L/limit-watch.причина" 2>/dev/null)|$(door_calls '--домой')|$(door_calls '--авто')"
+printf '%s\n' "$(( $(date +%s) - 660 ))" > "$L/limit-watch.домой"
+touch -d '-11 min' "$L/limit-watch.домой"
+lw_run "$L" >/dev/null
+case_check "Д-7 метка старше 10 минут → «--домой» звана снова" 2 "$(door_calls '--домой')"
+lw_transcript 30 3600
+L=$(fresh_log lw-home-old); door_reset "1"
+lw_run "$L" >/dev/null
+case_check "Д-7 отказ 429 час назад без срока (лимит прошёл, ветка «отказа нет») → «--домой» звана" \
+    "отказа 429 в журнале смены нет|1" "$(cat "$L/limit-watch.причина" 2>/dev/null)|$(door_calls '--домой')"
+lw_transcript 1500 60 "$(( $(date +%s) + 7200 ))"
+L=$(fresh_log lw-home-429); door_reset "1"
+lw_run "$L" >/dev/null
+case_check "Д-7 свежий отказ 429 → у живого пути «--домой» не звана, «--авто» звана" "жива|0|1" \
+    "$(live '--домой')|$(door_calls '--домой')|$(door_calls '--авто --от смена')"
+lw_transcript 30 нет
+L=$(fresh_log lw-home-noacc); door_reset "1"
+lw_run "$L" без >/dev/null
+case_check "Д-7 аккаунты не заведены (нет profiles.json) → у живого пути «--домой» не звана" "жива|0" \
+    "$(live '--домой')|$(door_calls '--домой')"
+# Переход заранее (LIMIT_SWITCH_AHEAD_PCT ниже 101) зовёт --авто каждый обход, пока
+# панель отказывает толчку (метка упреждения не пишется): --домой, пропущенная ради
+# --авто, не звалась бы никогда.
+lw_transcript 30 нет
+L=$(fresh_log lw-home-ahead); door_reset "1"
+mkdir -p "$L/panel"; touch "$DOOR/pane-refuse"
+printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 95, "resets_at": %s}}}\n' \
+    "$(date +%s)" "$(( $(date +%s) + 7800 ))" > "$L/panel/лимиты-подписки.json"
+export LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT=90 HARNESS_PANEL_STATE="$L/panel"
+lw_run "$L" >/dev/null; lw_run "$L" >/dev/null
+unset LIMIT_PREPARE_PCT LIMIT_SWITCH_AHEAD_PCT HARNESS_PANEL_STATE; rm -f "$DOOR/pane-refuse"
+case_check "Д-7 переход заранее: «--авто» звана каждый обход (толчок отказан) → «--домой» за два обхода звана ровно раз" \
+    "2|1" "$(door_calls '--авто --от смена')|$(door_calls '--домой')"
+state_launch alpha
 
 # ═══ А-18: фиктивных ключей и имён их файлов нет в журналах сигналов ═══════
 echo "── А-18: ключей нет в limit-watch.log и claude-demon.log ──"

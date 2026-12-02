@@ -143,7 +143,7 @@ def gather(ctx: Ctx, task: str, roles: dict) -> dict:
     claims = lib.fresh(claim_rows, ctx.now, window, "file.claim")
     own = [r["data"]["путь"] for r in claims if r.get("task") == task and (r.get("data") or {}).get("путь")]
     found = lib.find_parts(task, located, plans, ctx.root, own)
-    parts = lib.normalize_parts(found["части"], ctx.root)
+    parts = lib.normalize_parts(found["части"], ctx.root, found["файл"] or found["вид"])
     structure = lib.analyse_parts(parts)
     level = (card.get("глубина") or {}).get("уровень") or "обычная"
     pipe_conf = pipeline.конфиг(ctx.pipe_path)

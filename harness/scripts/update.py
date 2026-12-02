@@ -42,7 +42,8 @@ import tarfile
 import tempfile
 import time
 import yaml
-from collections import Counter
+from collections import Counter, namedtuple
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -50,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф_модуль                              # noqa: E402
 import layout_journal                                     # noqa: E402
+import layout_manifest                                    # noqa: E402
 import layout_history                                     # noqa: E402
 import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
@@ -211,6 +213,69 @@ def _содержимое(коммит: str, путь: str, каталог: Path
 
 # Код харнеса в пакете: его файлы идут парами (ворота ↔ реестр механизмов), половину не кладут.
 ПУТИ_КОДА_ХАРНЕСА = ("harness/scripts/", "harness/config/", "harness/hooks/")
+# Файлы данных: перестановка и повтор строк в них не меняют смысл, в коде меняют.
+DATA_SUFFIXES = (".yaml", ".yml", ".json")
+
+
+def _load_data(path: str, text: str):
+    """Дерево файла данных; битый текст бросает исключение разбора."""
+    return json.loads(text) if path.endswith(".json") else yaml.safe_load(text)
+
+
+def _normalize_data(node):
+    """Дерево без порядка и повторов в списках; ключи словаря сравниваются как есть."""
+    if isinstance(node, dict):
+        return {ключ: _normalize_data(значение) for ключ, значение in node.items()}
+    if isinstance(node, list):
+        по_ключу = {}
+        for элемент in map(_normalize_data, node):
+            по_ключу.setdefault(
+                json.dumps(элемент, sort_keys=True, ensure_ascii=False, default=str), элемент)
+        return [по_ключу[ключ] for ключ in sorted(по_ключу)]
+    return node
+
+
+def litter_verdict(path: str, reference, disk) -> str:
+    """"litter" | "meaning" | "unparsed" | "not_data".
+
+    Мусор прогона — файл данных, равный эталону после нормализации списков (так прогон
+    мутаций оставил дубли в probe-mutations.yaml копии сети, 24.11.2026): смысл тот же,
+    держать им обновление незачем. Код и непонятное — не мусор."""
+    if not path.endswith(DATA_SUFFIXES):
+        return "not_data"
+    if reference is None or disk is None:
+        return "meaning"
+    try:
+        прежнее, нынешнее = _load_data(path, reference), _load_data(path, disk)
+    except Exception:
+        return "unparsed"
+    return "litter" if _normalize_data(прежнее) == _normalize_data(нынешнее) else "meaning"
+
+
+def _unparsed_reason(path: str, reference: str, disk: str) -> str:
+    """Первая строка исключения разбора — для текста отказа."""
+    for текст in (disk, reference):
+        try:
+            _load_data(path, текст)
+        except Exception as сбой_разбора:
+            return (str(сбой_разбора).splitlines() or [type(сбой_разбора).__name__])[0]
+    return "?"
+
+
+def _keep_litter_copies(каталог: Path, archive: Path, пути: list) -> str:
+    """Копии файлов-мусора в <архив>/мусор-прогона/<путь>, сверенные байтами; пусто — легли.
+
+    Файл выходит из «сберечь» только после этого: без копии прежний вид пропал бы (И-1)."""
+    for путь in пути:
+        откуда, куда = каталог / путь, archive / "мусор-прогона" / путь
+        try:
+            куда.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(откуда, куда)
+            if куда.read_bytes() != откуда.read_bytes():
+                return "байты разошлись"
+        except OSError as сбой:
+            return сбой.strerror or str(сбой)
+    return ""
 
 
 def разбор(эталон: str, новый: str) -> dict:
@@ -321,16 +386,41 @@ def _rights_gaps(rights: Path) -> list[str]:
     return [f"нет прав агента: {'; '.join(parts)}"] if parts else []
 
 
-def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]:
+def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled, state: Path | None = None) -> list[str]:
     """Чего из root-части установки нет — по пункту на пробел."""
     gaps = _rights_gaps(etc / "harness" / "sudo-rights.txt")
     if not (etc / "logrotate.d" / "harness").is_file():
         gaps.append(f"нет {etc / 'logrotate.d' / 'harness'}")
+    # Копии до 11.11 ставились без каталога аккаунтов, а STATE_DIR принадлежит root:
+    # агент его не заведёт, профиль аккаунта без него не добавить.
+    account = (state or Path(конф_модуль.конфиг()["STATE_DIR"])) / "account"
+    if not account.is_dir():
+        gaps.append(f"нет {account}")
     timers = [f"harness-{i}.timer" for i in process_library.checks_ids()] + ["harness-sentinel.timer"]
     off = [unit for unit in timers if not enabled(unit)]
     if off:
         gaps.append(f"не включены таймеры: {', '.join(off)}")
-    return gaps
+    return gaps + _schedule_gaps(etc)
+
+
+def _schedule_gaps(etc: Path) -> list[str]:
+    """Таймеры службы проверок, чьё OnCalendar разошлось с библиотекой процессов:
+    обновление юниты не пишет, новое расписание доезжает до машины только
+    root-частью установки. Таймера нет — это судит включённость, не здесь."""
+    processes = process_library.load().get("процессы") or {}
+    drifted = []
+    for pid in process_library.checks_ids():
+        unit = etc / "systemd" / "system" / f"harness-{pid}.timer"
+        try:
+            text = unit.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        found = re.search(r"^OnCalendar=(.*)$", text, re.M)
+        installed = found[1].strip() if found else "нет OnCalendar"
+        wanted = process_library.on_calendar(processes[pid]["расписание"])
+        if installed != wanted:
+            drifted.append(f"{unit.name} «{installed}» вместо «{wanted}»")
+    return [f"расписание таймеров разошлось с библиотекой процессов: {', '.join(drifted)}"] if drifted else []
 
 
 def root_part_command(каталог: Path) -> str:
@@ -441,6 +531,9 @@ def _имя_красной(строка: str) -> str:
     return re.split(r" \(код | — ", строка[len(КРАСНАЯ):], maxsplit=1)[0]
 
 
+НЕ_ПРОГНАНО = re.compile(r"^  выбрано, не прогнано: [1-9]", re.MULTILINE)
+
+
 def красные_из_вывода(текст: str) -> Counter | None:
     """Красные ворота из вывода gates.sh: имя → сколько строк; None — итог не
     прочитан.
@@ -449,6 +542,9 @@ def красные_из_вывода(текст: str) -> Counter | None:
     идёт глубже, и его строки красными не считаются. Счёт, а не множество: две
     разные проверки носят одно имя, и вторая красная того же имени — новая."""
     if "=== итог:" not in текст:
+        return None
+    # Имя выборки, которого в gates.sh нет, печатает обычный итог: это провал набора, не зелёное.
+    if НЕ_ПРОГНАНО.search(текст):
         return None
     красные = Красные(_имя_красной(строка) for строка in текст.splitlines()
                       if строка.startswith(КРАСНАЯ))
@@ -485,17 +581,39 @@ def причины_красных(текст: str) -> dict:
 СТРОК_В_СЛОВАХ, ЗНАКОВ_СТРОКИ = 2, 200
 
 
+def каталоги_данных(корень: Path = None) -> tuple:
+    """Где искать данные отката: в установке, затем рядом с самим обновлятором. Команда
+    перехода запускает НОВЫЙ update.py из извлечения выпуска над копией, которая старше
+    этих файлов, — без третьего каталога набор S у такой копии пуст навсегда."""
+    корень = корень or КОРЕНЬ
+    return (корень / "harness" / "config", корень / "config",
+            Path(__file__).resolve().parent.parent / "config")
+
+
 def главные_проверки(корень: Path = None) -> set | None:
     """Имена главных проверок из update-rollback.yaml установки; None — файла нет или
     в нём нет ни одного имени (копия старше): тогда откатывает любая новая красная,
     проверка не мягчает."""
-    корень = корень or КОРЕНЬ
-    for каталог in (корень / "harness" / "config", корень / "config"):
+    for каталог in каталоги_данных(корень):
         путь = каталог / ПРОВЕРКИ_ГЛАВНЫЕ
         if путь.is_file():
             записи = (yaml.safe_load(путь.read_text(encoding="utf-8")) or {}).get("главные") or []
             return {запись["имя"] for запись in записи} or None
     return None
+
+
+def check_set_s(корень: Path = None) -> frozenset:
+    """Набор S: главные проверки отката ∪ проверки предмета копии. Только они судят
+    обновление; пуст — копия старше обоих файлов данных."""
+    имена = set()
+    for файл, ключ in ((ПРОВЕРКИ_ГЛАВНЫЕ, "главные"), ("copy-subject-checks.yaml", "проверки")):
+        for каталог in каталоги_данных(корень):
+            путь = каталог / файл
+            if путь.is_file():
+                записи = (yaml.safe_load(путь.read_text(encoding="utf-8")) or {}).get(ключ) or []
+                имена |= {запись["имя"] for запись in записи}
+                break
+    return frozenset(имена)
 
 
 def слова_о_причинах(причины: dict) -> str:
@@ -625,7 +743,7 @@ def _в_карантин_копии(прочие: dict, коммит: str) -> tu
 НЕТ_РЕЖИМА_ОТПРАВКИ = 2
 
 
-def _послать_находку(текст: str, коммит: str, архив: Path) -> str:
+def _послать_находку(текст: str, коммит: str, архив: Path, суть: str = "reds") -> str:
     """Находка о новых красных в сеть эволюции → пусто при успехе, иначе слово об отказе.
 
     Текст ложится в архив прямого прогона до отправки: отказ двери не теряет находку.
@@ -633,12 +751,13 @@ def _послать_находку(текст: str, коммит: str, архи�
     двери — слово владельцу, обновлению и откату он не мешает."""
     дверь = os.environ.get("HARNESS_EVOLUTION_FINDING")
     команда = [дверь] if дверь else [sys.executable, str(КОРЕНЬ / "scripts" / "evolution-net.py")]
-    файл = архив / "находка.md"
+    # Находки о красных и о коммите укладки бывают в одном прогоне: у каждой свой файл.
+    файл = архив / ("находка.md" if суть == "reds" else f"находка-{суть}.md")
     try:
         архив.mkdir(parents=True, exist_ok=True)   # отказ до первой записи раскладчика оставляет архив без каталога
         файл.write_text(текст, encoding="utf-8")
         готово = subprocess.run(
-            [*команда, "--находка-копии", "--суть", f"update-{коммит[:7]}-reds", "--файл", str(файл)],
+            [*команда, "--находка-копии", "--суть", f"update-{коммит[:7]}-{суть}", "--файл", str(файл)],
             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as беда:
         return f"находка не отправлена: {беда}"
@@ -687,7 +806,7 @@ def журнал_ворот() -> Path:
     return журнал
 
 
-def _ворота_в_журнал(журнал: Path, предел: int) -> bool:
+def _ворота_в_журнал(журнал: Path, предел: int, только: frozenset = None) -> bool:
     """gates.sh своей группой, вывод в журнал по мере хода → дошли ли в срок.
 
     Вывод в файл, а не в память: копия сети 14.11.2026 ждала ворота
@@ -696,7 +815,8 @@ def _ворота_в_журнал(журнал: Path, предел: int) -> bool
     свой_журнал = журнал.parent / "update-gates-timing"
     свой_журнал.mkdir(exist_ok=True)
     with open(журнал, "w", encoding="utf-8") as вывод, subprocess.Popen(
-            ["bash", str(КОРЕНЬ / "scripts" / "gates.sh")], stdout=вывод, stderr=subprocess.STDOUT,
+            ["bash", str(КОРЕНЬ / "scripts" / "gates.sh"),
+             *(["--только", "|".join(sorted(только))] if только else [])], stdout=вывод, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, start_new_session=True,
             env={**os.environ, "GATES_TIMING_DIR": str(свой_журнал),
                  # Свой сторож gates.sh (GATES_RUN_TIMEOUT_SEC) иначе оборвал бы прогон раньше.
@@ -710,13 +830,21 @@ def _ворота_в_журнал(журнал: Path, предел: int) -> bool
             return False
 
 
-def прогнать_ворота() -> Counter | None:
+ЖУРНАЛЫ_ЭТАПОВ = {"до": "update-gates-before.log", "после": "update-gates.log",
+                  "хвост": "update-gates-tail.log"}
+
+
+def прогнать_ворота(только: frozenset = None, этап: str = None) -> Counter | None:
     """Самопроверка харнеса: счёт красных имён. Код возврата не судим: жёлтые
     проверки в него не входят. Оборванный пределом прогон — не прочитанный
-    итог, то есть None."""
-    журнал = журнал_ворот()
-    print(f"[обновление] ворота идут ({слова_о_пределе_ворот()}); ход — в {журнал}")
-    if not _ворота_в_журнал(журнал, предел_ворот()):
+    итог, то есть None. `только` — набор имён: ворота идут им, а не полным
+    прогоном. У каждого этапа постановки свой журнал хода, чтобы следующий
+    прогон не затирал предыдущий; без довода этапа выборка — «до», полный — «после»."""
+    этап = этап or ("до" if только else "после")
+    журнал = журнал_ворот().with_name(ЖУРНАЛЫ_ЭТАПОВ[этап])
+    набор = f"этап «{этап}», {len(только)} проверок; " if только else ""
+    print(f"[обновление] ворота идут ({набор}{слова_о_пределе_ворот()}); ход — в {журнал}")
+    if not _ворота_в_журнал(журнал, предел_ворот(), только):
         return None
     return красные_из_вывода(журнал.read_text(encoding="utf-8", errors="replace"))
 
@@ -793,16 +921,85 @@ def _последний_полный_прогон(сейчас=None) -> tuple | 
     return max(законченные, key=lambda прогон: прогон[1]) if законченные else None
 
 
-def красные_прошлых_ворот(сейчас=None) -> Красные | None:
-    """Красные последнего законченного полного прогона ворот; None — такого нет
-    (тогда ворота идут перед постановкой)."""
-    прошлый = _последний_полный_прогон(сейчас)
-    if прошлый is None:
-        return None
-    _, когда, красные = прошлый
-    основа = Красные(красные)
-    основа.причины, основа.когда = {}, когда
-    return основа
+@dataclass
+class BaseChoice:
+    """Основа «красных до»: reds None — основы нет, тогда reason — почему."""
+    reds: Counter | None = None
+    sha: str = ""
+    when: datetime | None = None
+    reason: str = ""
+    service: bool = False
+
+
+def _base_reason(итог: dict, прогоны: dict, project: Path, сейчас) -> str:
+    """Почему строка итога не годится в основу; пусто — годится."""
+    когда = _время(итог)
+    if сейчас - когда > СВЕЖЕСТЬ_ОСНОВЫ:
+        return "старше 7 суток"
+    sha = str(итог.get("sha") or "")
+    if not sha or _гит("merge-base", "--is-ancestor", sha, "HEAD", где=project).returncode != 0:
+        return "sha вне линии HEAD"
+    if _base_run(итог, прогоны, когда) is None:
+        return "прогон не найден"
+    return ""
+
+
+def _base_run(итог: dict, прогоны: dict, когда):
+    """Прогон строки итога: по id; у строки без id — по зазору времени (старый gates.sh)."""
+    if итог.get("прогон"):
+        return прогоны.get(итог["прогон"])
+    рядом = [п for п in прогоны.values() if timedelta(0) <= когда - п[1] <= ЗАЗОР_ИТОГА]
+    return max(рядом, key=lambda п: п[1]) if рядом else None
+
+
+def _service_only(project: Path, sha: str) -> bool:
+    """Разница от sha до рабочего дерева пуста или служебна — как gates_clean_at_end:
+    судья служебности без ключа DAEMON_OWNED_PATHS пустую разницу служебной не зовёт."""
+    if (_гит("rev-parse", "HEAD", где=project).stdout.strip() == sha
+            and not _гит("status", "--porcelain", где=project).stdout.strip()):
+        return True
+    done = subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / "service-only-diff.py"), sha,
+                           "--под", "память/"], cwd=str(project), capture_output=True, timeout=120)
+    return done.returncode == 0
+
+
+def choose_base(project: Path, сейчас=None) -> BaseChoice:
+    """Основа по sha итога ворот и HEAD проекта. Свежайшая строка обычно — ворота ПОСЛЕ
+    прошлой постановки: их проверок в журнале прогонов нет, поэтому отказ одной строки
+    не кончает поиск; причина отказа — у свежайшей."""
+    журналы = Path(конф_модуль.log_dir())
+    сейчас = сейчас or datetime.now().astimezone()
+    итоги = sorted((и for и in _строки_jsonl(журналы / "ворота-итог.jsonl")
+                    if и.get("режим", "обычный") in ПОЛНЫЕ_РЕЖИМЫ and _время(и)),
+                   key=_время, reverse=True)
+    if not итоги:
+        return BaseChoice(reason="нет итога")
+    прогоны = _прогоны_проверок(_строки_jsonl(журналы / "gates-timing.jsonl"))
+    первая = ""
+    for итог in итоги:
+        причина = _base_reason(итог, прогоны, project, сейчас)
+        if not причина:
+            sha = str(итог["sha"])
+            # Ворота шли по грязному дереву: их красные — не красные sha; правку могли
+            # с тех пор убрать, и пустая разница сейчас не делает основу верной.
+            return BaseChoice(reds=Красные(_base_run(итог, прогоны, _время(итог))[2]), sha=sha,
+                              when=_время(итог),
+                              service=итог.get("чисто") is not False and _service_only(project, sha))
+        первая = первая or причина
+    return BaseChoice(reason=первая)
+
+
+class _ВоротаЭтапов:
+    """Умолчание `проверить`: этап ставит постановка, от него зависит журнал хода."""
+    этап = "до"
+
+    def __call__(self, только=None):
+        return прогнать_ворота(только, self.этап)
+
+
+def _этап(проверить, имя: str) -> None:
+    if isinstance(проверить, _ВоротаЭтапов):
+        проверить.этап = имя
 
 
 @contextlib.contextmanager
@@ -826,7 +1023,7 @@ def _замок_постановки():
 
 def поставить(*, разложить=None, перезапустить=None, проверить=None,
               сказать=None, спросить=None, reset_own=False, host=None,
-              сверить_корень=None, despite_reds=False) -> dict:
+              сверить_корень=None, despite_reds=False, выбрать_хвост=None) -> dict:
     """Поставить обновление под замком постановки; занят — отказ словами.
 
     `despite_reds` — слово владельца: новые красные главных проверок не откатывают,
@@ -840,7 +1037,8 @@ def поставить(*, разложить=None, перезапустить=No
         return _поставить_под_замком(разложить=разложить, перезапустить=перезапустить,
                                      проверить=проверить, сказать=сказать, спросить=спросить,
                                      reset_own=reset_own, host=host,
-                                     сверить_корень=сверить_корень, despite_reds=despite_reds)
+                                     сверить_корень=сверить_корень, despite_reds=despite_reds,
+                                     выбрать_хвост=выбрать_хвост or select_tail)
 
 
 def _записать_постановку(архив: Path, прежний: str, коммит: str, красные: dict, по_слову: bool) -> None:
@@ -915,6 +1113,7 @@ def _откатить_под_замком(разложить, перезапус
     откат_разложен, _ = разложить(archive=откатный, rollback_of=архив)
     перезапустить()
     слова, исход = _rollback_report(архив, откатный, откат_разложен)
+    слова += _commit_rollback(коммит, прежний, откатный)
     сказать(f"Обновление {коммит[:7]} откачено: откат на {прежний[:7]}. Копия до отката: {копия}."
             f"{слова}{_слова_о_снятом_crontab(откатный)}{_слова_о_снятом_конфиге(откатный)}{_слова_о_снятых_юнитах(откатный)}")
     return {"откат удался": True, "откат": прежний, "откачено": коммит, "копия": str(копия),
@@ -963,7 +1162,7 @@ def _branch_exists(каталог: Path, name: str) -> bool:
 def _save_own_and_reset(каталог: Path, прежний: str, public: str,
                         host: str | None) -> tuple[str | None, int | None, str | None]:
     """Свои коммиты пакета → ветка-страховка, и только затем пакет встаёт на
-    публичный коммит. → (имя | None, число своих | None, причина отказа | None):
+    публичный коммит; своих нет — ничего не делает. → (имя | None, число своих | None, причина отказа | None):
     при отказе пакет остался на своём коммите (И-1).
 
     Число считается здесь, прямо перед веткой: коммит, лёгший за время ворот
@@ -973,6 +1172,8 @@ def _save_own_and_reset(каталог: Path, прежний: str, public: str,
     own_count = _count_own_commits(каталог, public)
     if own_count is None:
         return None, None, "не удалось сосчитать свои коммиты пакета — пакет не тронут"
+    if own_count == 0:
+        return None, 0, None
     base_name = (f"server-{host or socket.gethostname()}-local-"
                  f"{time.strftime('%Y%m%d-%H%M')}")
     name = base_name
@@ -1001,15 +1202,6 @@ def _save_own_and_reset(каталог: Path, прежний: str, public: str,
         return name, own_count, (f"пакет не встал на публичный коммит: "
                                  f"{(reset.stderr or reset.stdout).strip()}{restore_note}")
     return name, own_count, None
-
-
-def _reset_phrase() -> str | None:
-    """Слова владельца для команды сброса — из данных команд бота; None, если
-    команды в данных нет (отказ тогда идёт без подсказки, но идёт)."""
-    data = yaml.safe_load((КОРЕНЬ / "harness" / "config" / "bot-commands.yaml")
-                          .read_text(encoding="utf-8"))
-    command = next((к for к in data["команды"] if к["имя"] == "update_reset"), None)
-    return command["слова"][0] if command else None
 
 
 def _plural_ru(count: int, one: str, few: str, many: str) -> str:
@@ -1048,7 +1240,7 @@ def _группа_без_ключа_владельца() -> str:
 
 def _поставить_под_замком(*, разложить, перезапустить, проверить, сказать,
                           спросить=None, reset_own=False, host=None,
-                          сверить_корень=None, despite_reds=False) -> dict:
+                          сверить_корень=None, despite_reds=False, выбрать_хвост=None) -> dict:
     """Поставить обновление: ворота до → копия → пакет вперёд → раскладка → проверка.
 
     Не прошло — откат на прежний коммит, версия НЕ меняется, владельцу сказано
@@ -1057,7 +1249,7 @@ def _поставить_под_замком(*, разложить, переза�
     """
     разложить = разложить or _разложить_пакет
     перезапустить = перезапустить or _перезапустить_службы
-    проверить = проверить or прогнать_ворота
+    проверить = проверить or _ВоротаЭтапов()
     спросить = спросить or _спросить_владельца
     сверить_корень = сверить_корень or root_part_gaps
     начало = datetime.now().astimezone()
@@ -1084,28 +1276,38 @@ def _поставить_под_замком(*, разложить, переза�
     if беда_ключа:
         return отказ(беда_ключа)
 
-    own = _count_own_commits(каталог, ответ["коммит"])
-    if own is None:
+    if _count_own_commits(каталог, ответ["коммит"]) is None:
         return отказ("не удалось сосчитать свои коммиты пакета — пакет не тронут")
-    if own and not reset_own:
-        phrase = _reset_phrase()
-        hint = (f" Чтобы сберечь их в отдельной ветке и поставить обновление, "
-                f"напиши: «{phrase}»") if phrase else ""
-        return отказ(f"пакет разошёлся с публичной веткой: в нём {own} "
-                     f"{_commits_word(own)}, которых нет в публичной."
-                     f"{_own_commits_words(каталог, ответ['коммит'])}{hint}")
 
-    # Судим РАЗНИЦУ красных: среда живой установки (срок входа, nginx,
-    # журналы) даёт красные всегда, «красных 0» не бывает. Основа — последний
-    # полный прогон ворот этой установки; только когда его нет, ворота идут
-    # здесь, РАНЬШЕ копии: правка пакета, сделанная за их минуты, обязана в неё попасть.
-    красные_до = красные_прошлых_ворот()
-    if красные_до is not None:
-        print(f"[обновление] основа — ворота {красные_до.когда:%Y-%m-%d %H:%M}: красных "
-              f"{sum(красные_до.values())}; полного прогона до обновления нет")
+    # Судим РАЗНИЦУ красных: среда живой установки (срок входа, nginx, журналы) даёт
+    # красные всегда, «красных 0» не бывает. Основа — ночные ворота по sha: копия коммитит
+    # весь день, так что обычное состояние — HEAD ушёл за основу, и тогда до раскладки идёт
+    # только набор S (то, что судит откат), а не полный прогон.
+    набор_s = check_set_s()
+    _этап(проверить, "до")
+    выбор = choose_base(_layout_project()[0])
+    if выбор.reds is not None:
+        основа = (f"основа — ночные ворота {выбор.when:%Y-%m-%d %H:%M} на {выбор.sha[:7]}: "
+                  f"красных {sum(выбор.reds.values())}")
+        if выбор.service:
+            print(f"[обновление] {основа}; ворота до не гоняю")
+            красные_до = Красные(выбор.reds)
+        elif not набор_s:
+            return отказ("набор S пуст (нет update-rollback.yaml и copy-subject-checks.yaml) — "
+                         "ворота до обновления гонять нечем, пакет не тронут")
+        else:
+            print(f"[обновление] {основа}; дерево ушло дальше — поверх гоняю набор S "
+                  f"({len(набор_s)} проверок)")
+            исход = проверить(только=набор_s)
+            красные_до = None if исход is None else Красные(
+                Counter({и: n for и, n in выбор.reds.items() if и not in набор_s}) + исход)
+    elif not набор_s:
+        return отказ(f"основы нет ({выбор.reason}) и набор S пуст (нет update-rollback.yaml и "
+                     f"copy-subject-checks.yaml) — ворота до обновления гонять нечем, пакет не тронут")
     else:
-        print("[обновление] свежего полного прогона ворот нет — ворота до обновления")
-        красные_до = проверить()
+        print(f"[обновление] основы нет ({выбор.reason}) — гоняю набор S "
+              f"({len(набор_s)} проверок) до обновления")
+        красные_до = проверить(только=набор_s)
     if красные_до is None:
         return отказ(f"ворота до обновления не дали итога ({слова_о_пределе_ворот()}) — пакет не тронут")
     # Выкат мог начаться за время прогона, а первая проверка его не видела.
@@ -1121,8 +1323,17 @@ def _поставить_под_замком(*, разложить, переза�
     # Что здесь правили — знаем ДО слияния: после него отличить правку
     # владельца от пришедшей строки уже нечем.
     исходы = разбор(прежний, ответ["коммит"])
-    сберечь = исходы["не трогать"] + исходы["расхождения"]
-    свой_код = [п for п in исходы["расхождения"] if п.startswith(ПУТИ_КОДА_ХАРНЕСА)]
+    свои = [п for п in исходы["расхождения"] if п.startswith(ПУТИ_КОДА_ХАРНЕСА)]
+    с_диска = {}
+    приговоры = {}
+    for п in свои:
+        файл = каталог / п
+        с_диска[п] = файл.read_text(encoding="utf-8", errors="replace") if файл.is_file() else None
+        приговоры[п] = litter_verdict(п, _содержимое(прежний, п, каталог), с_диска[п])
+    мусор = [п for п, в in приговоры.items() if в == "litter"]
+    свой_код = [f"{п} (не разобран: {_unparsed_reason(п, _содержимое(прежний, п, каталог), с_диска[п])})"
+                if приговоры[п] == "unparsed" else п
+                for п in свои if приговоры[п] != "litter"]
     if свой_код:
         # Файл пары (ворота и реестр механизмов едут вместе) после слияния вернулся бы
         # прежним, а сосед по паре — новым: «кто зовёт» краснеет до раскладки.
@@ -1133,15 +1344,23 @@ def _поставить_под_замком(*, разложить, переза�
             f"файл в сторону или закоммитьте её в отдельную ветку пакета), верните файлы "
             f"в прежний вид и повторите обновление; правку потом перенесите на новую "
             f"версию. Пакет не тронут")
+    if мусор:
+        не_легло = _keep_litter_copies(каталог, forward_archive, мусор)
+        if не_легло:
+            return отказ(
+                f"копия мусора прогона не легла в {forward_archive / 'мусор-прогона'} "
+                f"({не_легло}): {', '.join(мусор)} — файл не затёрт. Пакет не тронут")
+    сберечь = исходы["не трогать"] + [п for п in исходы["расхождения"] if п not in мусор]
+    вернуть_при_отказе = сберечь + мусор
 
     branch_text, branch_info = "", {}
+    safety_branch, own, reset_failure = _save_own_and_reset(
+        каталог, прежний, ответ["коммит"], host)
+    if reset_failure:
+        _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
+        return отказ(f"{reset_failure}; пакет остался на своём коммите",
+                     **({"ветка-страховка": safety_branch} if safety_branch else {}))
     if own:
-        safety_branch, own, reset_failure = _save_own_and_reset(
-            каталог, прежний, ответ["коммит"], host)
-        if reset_failure:
-            _вернуть_из_копии(копия, каталог, сберечь)
-            return отказ(f"{reset_failure}; пакет остался на своём коммите",
-                         **({"ветка-страховка": safety_branch} if safety_branch else {}))
         branch_text = _branch_words(own, safety_branch)
         branch_info = {"ветка-страховка": safety_branch, "своих коммитов": own}
     # Слияние не смеет спотыкаться о правки владельца: дерево сбрасывается до
@@ -1152,13 +1371,20 @@ def _поставить_под_замком(*, разложить, переза�
     вперёд = _гит("merge", "--ff-only", ответ["коммит"], где=каталог)
     if вперёд.returncode != 0:
         причина = (вперёд.stderr or вперёд.stdout).strip().splitlines()
-        _вернуть_из_копии(копия, каталог, сберечь)
+        _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
         return отказ(f"пакет разошёлся с публичной веткой: "
                      f"{причина[0] if причина else '?'}.{_own_commits_words(каталог, ответ['коммит'])}")
     _вернуть_из_копии(копия, каталог, сберечь)
 
+    проект, опись = _layout_project()
+    укладка = {}
+
+    def закоммитить(archive):
+        укладка["итог"] = commit_layout(проект, опись, archive,
+                                        f"Укладка харнеса {прежний[:7]} → {ответ['коммит'][:7]}")
     раскладка_ок, упавшие, причина, новые, прочие = _разложить_и_проверить(
-        разложить, перезапустить, проверить, красные_до, forward_archive, despite_reds)
+        разложить, перезапустить, проверить, красные_до, forward_archive, despite_reds,
+        after_layout=закоммитить)
     # По слову владельца главные новые красные лежат среди «прочих»: судьба у них одна — карантин.
     главные = главные_проверки()
     по_слову = ({имя: строки for имя, строки in прочие.items() if главные is None or имя in главные}
@@ -1172,16 +1398,23 @@ def _поставить_под_замком(*, разложить, переза�
     карточки = {}
     if причина is None:
         orphans_text, orphans = _orphan_report((forward_archive, rollback_archive))
-        строка = f"красных {sum(новые.values())}, все были до обновления"
+        всего = sum(новые.values())
+        новых = sum((новые - красные_до).values())
+        строка = (f"красных {всего}, все были до обновления" if not новых else
+                  f"красных {всего}: прежних {всего - новых}, новых {новых}")
         # Беда записи версии не смеет съесть весть об уже поставленном обновлении.
         try:
             записать_версию(ответ["коммит"])
             версия_беда = ""
         except OSError as беда:
             версия_беда = f" Версию записать не удалось ({беда}): панель покажет прежнюю."
-        хвост = ("" if not исходы["расхождения"] else
+        не_тронуто = [п for п in исходы["расхождения"] if п not in мусор]
+        хвост = ("" if not не_тронуто else
                  f" Не тронуто (правлено здесь и в обновлении): "
-                 f"{', '.join(исходы['расхождения'][:5])}")
+                 f"{', '.join(не_тронуто[:5])}")
+        if мусор:
+            хвост += (f" Мусор прогона поставлен по обновлению (повторы и перестановки строк, "
+                      f"смысл тот же): {', '.join(мусор)}; прежний вид — {forward_archive / 'мусор-прогона'}.")
         хвост += _слова_об_упавших(упавшие) + branch_text + orphans_text
         хвост += _removed_words(forward_archive) + версия_беда
         if по_слову:
@@ -1194,9 +1427,11 @@ def _поставить_под_замком(*, разложить, переза�
                          + "; ".join(f"{имя} — {карт}" for имя, карт in карточки.items()) + "."
                          if карточки else "")
             о_прочих += f" Карантин не заведён: {'; '.join(беды)}." if беды else ""
-        хвост += о_прочих + о_находке
+        о_укладке = _layout_commit_words(укладка.get("итог"), ответ["коммит"], forward_archive)
+        хвост += о_прочих + о_находке + о_укладке
+        минут = math.ceil((datetime.now().astimezone() - начало).total_seconds() / 60)
         сказать(_with_release_note(
-            f"Харнес обновлён до {ответ['коммит'][:7]}. Проверки: {строка}.{хвост}", каталог))
+            f"Харнес обновлён до {ответ['коммит'][:7]} за {минут} мин. Проверки: {строка}.{хвост}", каталог))
         # Отдельным сообщением: потолок заметок выпуска не смеет срезать команду.
         пробелы = сверить_корень()
         довезти = root_part_command(каталог) if пробелы else None
@@ -1204,13 +1439,18 @@ def _поставить_под_замком(*, разложить, переза�
             сказать(f"Часть установки, которую ставит только root, не доехала: {'; '.join(пробелы)}. "
                     f"Обновление её не ставит — запустите одну команду: {довезти}")
         _ask_about_seed(_seed_paths_since(начало), спросить)
+        итог_хвоста = _хвост_после_s(
+            проверить, выбрать_хвост, forward_archive,
+            основа=Красные(выбор.reds) if выбор.reds is not None and выбор.service else None,
+            главные=главные, набор_s=check_set_s(), коммит=ответ["коммит"], прежний=прежний, сказать=сказать)
         return {"поставлено": True, "коммит": ответ["коммит"], "проверки": строка, "довезти": довезти,
                 "версия записана": not версия_беда,
-                "копия": str(копия), "расхождения": исходы["расхождения"],
+                "копия": str(копия), "расхождения": не_тронуто, "мусор прогона": мусор,
                 "упавшие сборщики": упавшие, "архив раскладки": str(forward_archive),
                 "оборванные": orphans, "прочие новые красные": {и: с for и, с in прочие.items() if и not in по_слову},
                 "несмотря на красные": bool(по_слову), "причины новых красных": по_слову,
-                "карантин копии": карточки, "находка": находка, **branch_info}
+                "карантин копии": карточки, "находка": находка, **branch_info,
+                "коммит укладки": _layout_commit_summary(укладка.get("итог")), "хвост": итог_хвоста}
 
     # Правка пакета за прогон «после» иначе стирается reset --hard без следа (И-1).
     копия_до_отката = _снять_копию(каталог)
@@ -1227,7 +1467,7 @@ def _поставить_под_замком(*, разложить, переза�
         if deleted.returncode == 0:
             branch_text, branch_info = "", {}
     # Раскладка читает пакет: правки владельца должны лежать в нём до неё.
-    _вернуть_из_копии(копия, каталог, сберечь)
+    _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
     if isinstance(раскладка_ок, LayoutNotStarted):
         # Проект не тронут: раскладывать прежнюю версию незачем, а перезапуск
         # диспетчера рвёт канал с владельцем (C4).
@@ -1236,10 +1476,12 @@ def _поставить_под_замком(*, разложить, переза�
             copy=копия, copy_before_rollback=копия_до_отката, archive=forward_archive)
     откат_разложен, _ = разложить(archive=rollback_archive, rollback_of=forward_archive)
     перезапустить()
+    откат_коммит_слова = _commit_rollback(ответ["коммит"], прежний, rollback_archive)
     clear_rotation_request()
     где_копия = (f"Копия до отката: {копия_до_отката}" if копия_до_отката
                  else "Второй копии нет — снять не удалось")
     rollback_words, rollback_outcome = _rollback_report(forward_archive, rollback_archive, откат_разложен)
+    rollback_words += откат_коммит_слова
     orphans_text, orphans = _orphan_report((forward_archive, rollback_archive))
     слова_о_crontab = (_слова_о_снятом_crontab(rollback_archive) + _слова_о_снятом_конфиге(rollback_archive)
                        + _слова_о_снятых_юнитах(rollback_archive))
@@ -1310,7 +1552,189 @@ def clear_rotation_request() -> None:
         pass
 
 
-def _разложить_и_проверить(разложить, перезапустить, проверить, красные_до, archive, despite_reds=False):
+LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
+# Замок обёртки ждёт до 300 с, остальное — хуки копии.
+LAYOUT_COMMIT_TIMEOUT_SEC = 900
+_GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
+
+
+def _layout_project() -> tuple:
+    """Проект копии и его опись — тот же паспорт, что читает раскладчик."""
+    project = Path(конф_модуль.конфиг().get("PROJECT_DIR") or КОРЕНЬ)
+    return project, project / layout_manifest.MANIFEST_NAME
+
+
+def _dirty_paths(project: Path, env: dict) -> tuple:
+    """(путь → код статуса, отказ git словами); все грязные разом: список описи — сотни путей.
+    Отказ git status — не «коммитить нечего»: dubious ownership и битый индекс иначе молчат.
+    Имя не в UTF-8 git отдаёт сырыми байтами: replace, с путём описи оно и так не совпадёт."""
+    done = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z",
+                           "--untracked-files=all", "--no-renames"], cwd=str(project), env=env,
+                          capture_output=True, text=True, errors="replace", timeout=120)
+    if done.returncode != 0:
+        return {}, f"git status: {done.stderr.strip()}"
+    return {entry[3:]: entry[:2] for entry in done.stdout.split("\0") if entry}, ""
+
+
+def _removed_earlier(archive: Path) -> dict:
+    """Путь → blob, который снял прошлый прогон этого проекта, если снятие — последнее действие
+    по пути (откат вернул — не снят). Ищется в каталоге архивов по форме имён двери: коммит
+    прогона с отказом хука оставил снятие ` D`, а журнал следующего прогона его не несёт."""
+    named = re.match(layout_journal.ARCHIVE_NAME % ".+", Path(archive).name)
+    if not named:
+        return {}
+    last = {}
+    for _, journal, _ in layout_journal._journals(str(Path(archive).parent), named.group(1)):
+        for action in (journal.actions if journal else []):
+            if action.done:
+                last[action.path] = action.was if action.kind == "снят" else None
+    return {path: blob for path, blob in last.items() if blob}
+
+
+def _head_blobs(project: Path, paths: list, env: dict) -> dict:
+    if not paths:
+        return {}
+    listed = subprocess.run(["git", "-c", "core.quotepath=false", "ls-tree", "-z", "HEAD", "--", *paths],
+                            cwd=str(project), env=env, capture_output=True, text=True,
+                            errors="replace", timeout=120)
+    entries = (entry.split("\t", 1) for entry in listed.stdout.split("\0") if "\t" in entry)
+    return {path: meta.split()[2] for meta, path in entries}
+
+
+def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env: dict) -> tuple:
+    """Что коммитить: тела описи с blob описи и снятые журналом; остальное описи — правлено копией."""
+    real = os.path.realpath(str(project))
+    chosen = {p for p, (blob, _) in parsed.body.items()
+              if p in dirty and layout_manifest.project_blob(str(project), real, p) == blob}
+    journal, _ = layout_journal.read_journal(archive)
+    for action in (journal.actions if journal else []):
+        if (action.kind == "снят" and action.done and action.path in dirty
+                and layout_manifest.project_blob(str(project), real, action.path) is None):
+            chosen.add(action.path)
+    # Снятое прошлым прогоном — только если в HEAD лежит ровно снятый blob: удаление своего
+    # файла копии под тем же путём — её правка, не укладка.
+    earlier = {p: blob for p, blob in _removed_earlier(archive).items()
+               if p in dirty and layout_manifest.project_blob(str(project), real, p) is None}
+    head = _head_blobs(project, sorted(earlier), env)
+    chosen |= {p for p, blob in earlier.items() if head.get(p) == blob}
+    edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
+    return sorted(chosen), edited
+
+
+def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
+    """Коммит только дверью копии; неотслеженные — через intent-to-add, чтобы отказ хука
+    не оставил их в общем индексе целиком (голый коммит живой смены их не увезёт)."""
+    new = [p for p in paths if dirty[p] == "??"]
+    if new:
+        subprocess.run(["git", "add", "-N", "--", *new], cwd=str(project), env=env,
+                       capture_output=True, text=True, errors="replace", timeout=120)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:
+        handle.write(message + "\n")
+    try:
+        # Своя группа: по пределу снимаются обёртка, git и хуки разом, иначе git дожидается
+        # хука, держит index.lock и кладёт коммит уже после слов «не удался».
+        proc = subprocess.Popen(["bash", str(project / "scripts" / "git-commit-locked.sh"),
+                                 "-F", handle.name, "--", *paths], cwd=str(project), env=env,
+                                # хук копии печатает что угодно, его байты — не повод для исключения
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=LAYOUT_COMMIT_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            _stop_group(proc)
+            return subprocess.CompletedProcess(proc.args, 124, "", f"предел {LAYOUT_COMMIT_TIMEOUT_SEC} с "
+                                               f"истёк — обёртка, git и хуки сняты, коммита нет")
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+    finally:
+        os.unlink(handle.name)
+
+
+def _stop_group(proc) -> None:
+    """TERM первым: git на нём снимает свой index.lock; KILL — тому, кто TERM не слышит."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+
+
+def commit_layout(project, manifest, archive, message) -> LayoutCommit:
+    """Коммит укладки: пути описи с blob описи и снятые журналом этого прогона.
+    Отказ — в failure, не исключением: исключение в _разложить_и_проверить = откат,
+    а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude."""
+    project = Path(project)
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_PLACE_KEYS}
+    try:
+        parsed = layout_manifest.parse_bytes(Path(manifest).read_bytes())
+    except OSError as trouble:
+        return LayoutCommit(False, [], [], f"опись не прочитана: {trouble}")
+    if isinstance(parsed, layout_manifest.ManifestBroken):
+        return LayoutCommit(False, [], [], f"опись не прочитана: {parsed.reason}")
+    try:
+        dirty, refused = _dirty_paths(project, env)
+        if refused:
+            return LayoutCommit(False, [], [], refused)
+        paths, edited = _layout_commit_paths(project, parsed, archive, dirty, env)
+        if not paths:
+            return LayoutCommit(True, [], edited, "")
+        done = _run_layout_commit(project, paths, dirty, message, env)
+    except (OSError, subprocess.SubprocessError) as trouble:
+        return LayoutCommit(False, [], [], f"коммит не запущен: {trouble}")
+    if done.returncode in (0, 3):   # 3 — коммит в истории, сообщение не то: историю не правим
+        return LayoutCommit(True, paths, edited, "" if done.returncode == 0 else done.stderr.strip())
+    tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-20:])
+    return LayoutCommit(False, paths, edited, f"код {done.returncode}: {tail}")
+
+
+def _first_line(text: str) -> str:
+    """Канал — итог и числа: хвост хука до 20 строк уходит в находку и итог, не в сообщение."""
+    return (text or "").strip().split("\n", 1)[0]
+
+
+def _edited_words(edited: list) -> str:
+    return f" Правлены здесь и не закоммичены: {_named(edited)}." if edited else ""
+
+
+def _layout_commit_words(commit, new_commit: str, archive: Path) -> str:
+    """Слова владельцу о коммите укладки; при отказе — ещё находка в сеть."""
+    if commit is None:
+        return ""
+    words = _edited_words(commit.edited)
+    if commit.ok:
+        return words
+    count = len(commit.paths)
+    words += (f" Коммит укладки не удался: {_first_line(commit.failure)}; незакоммичено {count} "
+              f"{_plural_ru(count, 'файл', 'файла', 'файлов')} — догонит следующая постановка.")
+    sent = _послать_находку(f"# Коммит укладки {new_commit[:7]} не удался\n\n{commit.failure}\n",
+                            new_commit, archive, суть="layout-commit")
+    return words + (f" {sent}." if sent else "")
+
+
+def _layout_commit_summary(commit) -> dict:
+    if commit is None:
+        return {"ок": False, "закоммичено": [], "незакоммичено": 0, "правлены копией": [],
+                "беда": "коммит укладки не запускался"}
+    return {"ок": commit.ok, "закоммичено": commit.paths if commit.ok else [],
+            "незакоммичено": 0 if commit.ok else len(commit.paths),
+            "правлены копией": commit.edited, "беда": commit.failure}
+
+
+def _commit_rollback(new_commit: str, previous: str, archive: Path) -> str:
+    """Откат — новым коммитом поверх укладки, историю не переписываем → слова владельцу."""
+    project, manifest = _layout_project()
+    commit = commit_layout(project, manifest, archive,
+                           f"Откат укладки {new_commit[:7]} → {previous[:7]}")
+    if not commit.ok:
+        print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
+    failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
+    return _edited_words(commit.edited) + failed
+
+
+def _разложить_и_проверить(разложить, перезапустить, проверить, красные_до, archive, despite_reds=False,
+                           after_layout=None):
     """Шаги после слияния → (раскладка_ок, упавшие, причина отката | None, новые, прочие).
 
     «Новые» при откате — имя новой красной харнеса → первые строки её вывода; при
@@ -1331,13 +1755,16 @@ def _разложить_и_проверить(разложить, перезап
             return раскладка_ок, упавшие, "раскладка пакета не удалась", None, {}
         перезапустить()
         cold_paths_check(archive)
-        красные_после = проверить()
+        if after_layout is not None:   # коммит укладки — до ворот: они судят дерево, каким оно ляжет в историю
+            after_layout(archive)
+        главные = главные_проверки()
+        _этап(проверить, "после")
+        красные_после = проверить(только=check_set_s()) if главные is not None else проверить()
     except Exception as беда:
         return раскладка_ок, упавшие, f"исключение после слияния: {type(беда).__name__}: {беда}", None, {}
     if красные_после is None:
         return раскладка_ок, упавшие, f"ворота после обновления не дали итога ({слова_о_пределе_ворот()})", None, {}
     причины = getattr(красные_после, "причины", {})
-    главные = главные_проверки()
     новые, прочие = {}, {}
     for имя in sorted(красные_после - красные_до):
         (новые if главные is None or имя in главные else прочие)[имя] = причины.get(имя, [])
@@ -1346,6 +1773,78 @@ def _разложить_и_проверить(разложить, перезап
     if новые:
         return раскладка_ок, упавшие, f"новые красные: {', '.join(новые)}", новые, прочие
     return раскладка_ок, упавшие, None, красные_после, прочие
+
+
+def release_files(archive) -> list:
+    """Файлы выпуска — пути проекта, которые выпуск перекрыл, положил или снял (журнал раскладки)."""
+    journal, reason = layout_journal.read_journal(archive)
+    if journal is None:
+        if reason:
+            raise LookupError(f"журнал раскладки не прочитан: {reason}")
+        return []
+    return list(dict.fromkeys(a.path for a in journal.actions if a.kind in layout_journal.NEW_VERSION_ACTIONS))
+
+
+def select_tail(files: list) -> list:
+    """Имена проверок gates.sh, задетых файлами выпуска (select-checks.py уже разложенного выпуска)."""
+    if not files:
+        return []
+    try:
+        готово = subprocess.run(
+            [sys.executable, str(КОРЕНЬ / "scripts" / "select-checks.py"), "--имена", "--файлы", *files],
+            capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as беда:
+        raise LookupError(str(беда).splitlines()[0] if str(беда) else type(беда).__name__)
+    if готово.returncode != 0:
+        строки = [с.strip() for с in готово.stderr.splitlines() if с.strip()]
+        raise LookupError(f"select-checks.py вернул {готово.returncode}: {строки[-1] if строки else 'вывода нет'}")
+    return [имя for имя in готово.stdout.strip().split("|") if имя]
+
+
+def _хвост_после_s(проверить, выбрать_хвост, архив: Path, *, основа, главные, набор_s, коммит: str,
+                   прежний: str, сказать) -> dict:
+    """Хвост: проверки, задетые выпуском, вне набора S → исход словом и подробности.
+
+    Идёт после «Харнес обновлён» под замком постановки и не откатывает. Основа того же
+    состояния (ночной прогон на HEAD) есть — новые красные хвоста уходят в карантин копии и
+    находку сети, владельцу одно сообщение: карантин гасит красную и ночному прогону.
+    Основы нет — только строка в журнал, судит ночной прогон."""
+    if главные is None:
+        return {"исход": "нет хвоста: файла главных проверок нет, S — весь прогон"}
+    try:
+        выбор = [имя for имя in выбрать_хвост(release_files(архив)) if имя not in набор_s]
+    except LookupError as беда:
+        print(f"[обновление] хвост: выбор по файлам выпуска не получен ({беда}) — судит ночной прогон")
+        return {"исход": "выбор не получен", "беда": str(беда)}
+    if not выбор:
+        print("[обновление] хвост: выпуск не задел проверок вне набора S")
+        return {"исход": "выбор пуст"}
+    _этап(проверить, "хвост")
+    красные = проверить(только=frozenset(выбор))
+    слово = f"хвост ({len(выбор)} проверок)"
+    if красные is None:
+        print(f"[обновление] {слово} не дал итога ({слова_о_пределе_ворот()}) — судит ночной прогон")
+        return {"исход": "нет итога", "имена": выбор}
+    if основа is None:
+        print(f"[обновление] {слово}: красных {sum(красные.values())}, основы того же состояния нет — "
+              f"судит ночной прогон")
+        return {"исход": "без основы", "имена": выбор, "красных": sum(красные.values())}
+    причины = getattr(красные, "причины", {})
+    новые = {имя: причины.get(имя, []) for имя in sorted(красные - основа)}
+    if not новые:
+        print(f"[обновление] {слово}: красных {sum(красные.values())}, все были до обновления")
+        return {"исход": "нет новых", "имена": выбор}
+    карточки, беды = _в_карантин_копии(новые, коммит)
+    находка = _послать_находку(_текст_находки(прежний, коммит, "хвост", новые), коммит, архив, суть="tail")
+    слова = f"Хвост проверок после обновления ({len(выбор)}): новые красные: {слова_о_причинах(новые)}."
+    if карточки:
+        слова += (f" В карантине копии на {СРОК_КАРАНТИНА_ДНЕЙ} дней: "
+                  + "; ".join(f"{имя} — {карт}" for имя, карт in карточки.items()) + ".")
+    if беды:
+        слова += f" Карантин не заведён: {'; '.join(беды)}."
+    слова += f" {находка}." if находка else " Находка о них отправлена в сеть."
+    сказать(слова)
+    return {"исход": "новые красные", "имена": выбор, "новые": новые, "карточки": карточки, "находка": находка}
 
 
 def _слова_об_упавших(упавшие: list) -> str:
@@ -1480,8 +1979,10 @@ def _layout_root() -> Path:
 def _layout_archives() -> tuple[Path, Path]:
     """Пути архивов прямой и откатной раскладки; только выбирает.
 
-    Каталоги создаёт дверь укладки: запись в архив — её граница §0, и update.py
-    мимо неё не пишет. Имя занято (два обновления в одну секунду одним процессом) —
+    Каталоги создаёт дверь укладки: запись в архив — её граница §0. Единственное
+    исключение — подкаталог мусор-прогона/, который update.py кладёт ДО двери (копии
+    файлов-мусора, пока пакет не тронут); дверь его не читает и не мешает ему:
+    plan_archive судит files/<rel>, open_archive создаёт с exist_ok. Имя занято (два обновления в одну секунду одним процессом) —
     время сдвигается вперёд: имя обязано держать форму, по которой журналы ищет
     читатель оборванных."""
     project = конф_модуль.конфиг().get("PROJECT_NAME", "")

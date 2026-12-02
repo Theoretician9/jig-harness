@@ -218,6 +218,8 @@ def live_snapshot():
 
 
 SRC = "scripts/hooks/guard_bash.py"
+# Номер прогона runner с латинским именем машины: форма секрета узнаёт его как случайный токен.
+RUN_ID_SAMPLE = "hostname-12345-1764120000123456789"
 
 # Образцы адаптеров (крит. 4, находка В9): по строке на каждый журнал реестра
 # со временем; где файл был, сняты с БОЕВЫХ файлов 27.10.2026 (последняя строка; оставлены поле
@@ -241,6 +243,7 @@ SAMPLES = [
     ("log", 'model-switch.jsonl', {"ts": "2026-10-18T19:35:37+05:00"}, '2026-10-18T14:35:37+00:00'),
     ("log", 'process-load.jsonl', {"v": 1, "ts": "2026-11-06T07:15:02+05:00", "src": "scripts/process-dispatcher.py", "event": "process.sample", "outcome": "ok", "task": "-", "task_from": "arg", "session": None, "data": {"окно_с": 60.1, "ядер": 4, "машина_cpu_с": 182.1, "группы": [{"id": "sample", "прогон": "1", "cpu_с": 1.0, "rss_мб": 10, "процессов": 1}], "остаток": {"cron.service": 0.1, "вне_корзин": 0.1}, "цена": {"cpu_мс": 60, "мс": 70}}}, '2026-11-06T02:15:02+00:00'),
     ("log", 'process-runs.jsonl', {"v": 1, "ts": "2026-11-05T13:20:06+05:00", "src": "scripts/run-background.sh", "event": "process.end", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"id": "sample", "pid": 1, "rc": 0, "с": 1.0, "cpu_с": 0.01}}, '2026-11-05T08:20:06+00:00'),
+    ("log", 'mode-changes.jsonl', {"v": 1, "ts": "2026-11-26T19:40:12+05:00", "src": "scripts/harness-mode.py", "event": "mode.change", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"время": "2026-11-26T19:40:12", "откуда": "полный", "куда": "лёгкий", "ключи": ["HARNESS_MODE"]}}, '2026-11-26T14:40:12+00:00'),
     ("log", 'rotation.jsonl', {"ts": "2026-10-27T13:20:05+05:00", "event": "silence_kick", "session": "s-sample"}, '2026-10-27T08:20:05+00:00'),
     ("log", 'skills.jsonl', {"ts": "2026-10-27T09:08:34Z", "skill": "pretask-contract", "task": "hr.harness-detailed-logging", "сессия": "s-sample"}, '2026-10-27T09:08:34+00:00'),
     ("log", 'stack-вопросы.jsonl', {"ts": "2026-10-26T15:45:03.842938+05:00"}, '2026-10-26T10:45:03+00:00'),
@@ -262,6 +265,8 @@ SAMPLES = [
     ("log", 'merge-queue.jsonl', {"v": 1, "ts": "2026-11-13T04:04:22+05:00", "src": "scripts/merge-queue.py", "event": "mq.слито", "outcome": "ok", "task": "hr.sample", "task_from": "arg", "session": None}, '2026-11-12T23:04:22+00:00'),
     ("log", 'runner.jsonl', {"v": 1, "ts": "2026-11-23T08:10:00+05:00", "src": "scripts/remote-run.py", "event": "runner.fallback", "outcome": "skipped", "task": "hr.sample", "task_from": "map", "session": None, "data": {"причина": "ssh код 255"}}, '2026-11-23T03:10:00+00:00'),
     ("log", 'release-train.jsonl', {"v": 1, "ts": "2026-11-17T14:12:27+05:00", "src": "scripts/publish.sh", "event": "train.step", "outcome": "refused", "task": "hr.sample", "task_from": "env", "session": None, "data": {"состояние": "красное ядро", "код": 1}}, '2026-11-17T09:12:27+00:00'),
+    # scripts/release-train.py --ход под events.run: свой журнал запусков крона.
+    ("log", 'release-train-run.jsonl', {"v": 1, "ts": "2026-11-29T16:00:04+05:00", "src": "scripts/release-train.py", "event": "run.end", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"имя": "release-train", "код": 0, "секунд": 3}}, '2026-11-29T11:00:04+00:00'),
     ("log", 'account-buttons.jsonl', {"v": 1, "ts": "2026-11-13T11:10:49+05:00", "src": "scripts/lib/account_buttons.py", "event": "account.menu", "outcome": "ok", "task": "hr.sample", "task_from": "arg", "session": None, "data": {"nonce": "RanfbmYrhajlIy6rvP8qEA", "message_id": 13015, "имена": ["acc-a", "login"]}}, '2026-11-13T06:10:49+00:00'),
     ("log", 'режим-скорости.jsonl', {"v": 1, "ts": "2026-11-05T13:20:06+05:00", "at": "2026-11-05T13:20:03+05:00", "src": "harness/demons/speed_mode.py", "event": "blocker.on", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {"блокер": "sample", "порог": 1}}, '2026-11-05T08:20:03+00:00'),
     ("log", 'тревоги-ждут.jsonl', {"ts": "2026-11-01T09:01:12.345678+05:00", "key": "sample:broken", "title": "образец", "line": "harness", "watcher": "sample"}, '2026-11-01T04:01:12+00:00'),
@@ -316,6 +321,8 @@ SAMPLES = [
     ("log", 'widget-buttons.jsonl', {"v": 1, "ts": "2026-11-22T18:40:12+05:00", "src": "scripts/lib/widget_buttons.py", "event": "widget.press", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {"action": "w:refresh", "verdict": "accepted", "why": ""}}, '2026-11-22T13:40:12+00:00'),
     # scripts/devmap-keeper.py → events.run (формат v1): начало прогона ведения карты.
     ("log", 'devmap-keeper.jsonl', {"v": 1, "ts": "2026-11-22T03:15:04+05:00", "src": "scripts/devmap-keeper.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "devmap-keeper"}}, '2026-11-21T22:15:04+00:00'),
+    # scripts/trigger-runner.py tick → events.emit (формат v1): решение исполнителя-тени по поводу.
+    ("log", 'trigger-runner.jsonl', {"v": 1, "ts": "2026-11-30T00:41:07+05:00", "src": "scripts/trigger-runner.py", "event": "trigger.decision", "outcome": "skipped", "task": "hr.sample", "task_from": "history", "session": None, "data": {"механизм": "sample", "повод": "срок 3600", "решение": "отложен", "владелец": "расписание"}}, '2026-11-29T19:41:07+00:00'),
 ]
 
 
@@ -532,10 +539,17 @@ def case_secrets(base: Path) -> None:
     body = base64.b64encode(hashlib.sha256(os.urandom(16)).digest(), altchars=b"xy").decode().rstrip("=")
     finger = "SHA256:" + body[:20] + "+/" + body[22:]
     keep_path = f"{st.secrets}/tg-token"
+    # Ключ id в ЛЮБОМ журнале: секрет формы номера прогона (<токен>-<цифры>-<19 цифр>) и номер
+    # с секретом вместо эпохи — оба судятся формой секрета, исключение id их не пропускает (И-3).
+    id_secret = gen_secret()
+    run_shaped = f"{id_secret}-4242-1764120000123456789"
+    tail_secret = f"hostname-12345-{id_secret}"  # не-секрет: значение из gen_secret() пробы
     rc, res, err = run_child(emit_body(src=SRC, event="probe.secret", outcome="ok", journal="sec",
                                        data={"note": f"ключ {secret} в речи", "sha256": sha, "other": sha,
                                              "head": f"x {secret}", "file": key_path, "copy": keep_path,
-                                             "цель": f"copy-a {finger}", "почему": f"copy-a {finger}"}),
+                                             "цель": f"copy-a {finger}", "почему": f"copy-a {finger}",
+                                             "id": RUN_ID_SAMPLE, "run": RUN_ID_SAMPLE,
+                                             "пара": {"id": run_shaped}, "хвост": {"id": tail_secret}}),
                              st.env())
     raw = "\n".join(st.lines("sec"))
     check("секрет: emit вернул True (событие пишется)", True, res)
@@ -550,8 +564,40 @@ def case_secrets(base: Path) -> None:
     check("отпечаток ssh-ключа в «цели» остался как есть", f"copy-a {finger}", d.get("цель"))
     check("тот же отпечаток в ключе вне «цели» — <СКРЫТО>", "copy-a <СКРЫТО>", d.get("почему"))
     check("путь под SECRETS_DIR остался (журнал удалений без пути бесполезен, И-1)", keep_path, d.get("copy"))
+    # краснеет, если маска стирает номер прогона runner: пара тени и её события перестают сходиться
+    check("номер прогона в ключе id остался как есть", RUN_ID_SAMPLE, d.get("id"))
+    check("тот же номер в ключе вне id — <СКРЫТО>", "<СКРЫТО>", d.get("run"))
+    # краснеет, если исключение id пропускает секрет перед двумя числами (ревью T7, MAJOR-1)
+    check("секрет формы номера прогона в ключе id — <СКРЫТО>, значения нет в файле", ("<СКРЫТО>", False),
+          ((d.get("пара") or {}).get("id"), id_secret in raw))
+    # краснеет, если форма номера прогона принимает любое значение (RUN_ID = .+; ревью T7, MAJOR-2)
+    check("номер с секретом вместо эпохи в ключе id — секрет скрыт", (True, False),
+          ("<СКРЫТО>" in str((d.get("хвост") or {}).get("id")), id_secret in str(d.get("хвост"))))
     check("каждая замена посчитана как mangled", True,
           sum(1 for x in st.lost() if x.get("kind") == "mangled") >= 1)
+
+
+def case_branch_names(base: Path) -> None:
+    # краснеет, если маска принимает имя ветки помощника за секрет: в merge-queue.jsonl
+    # 1093 из 1212 строк несли «ветка»: «<СКРЫТО>», подачи веток не сверить (21.11).
+    print("── БОЛЬНОЙ: имя ветки помощника — не секрет, секрет той же длины — секрет ──")
+    hexid = secrets.token_hex(9)[:17]
+    branch, short = f"worktree-agent-{hexid}", f"agent-{hexid}"
+    sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+    import patterns  # noqa: E402 — дверь формы секрета, общая с механизмом
+    secret = next(s for s in (gen_secret()[:len(branch)] for _ in range(100)) if patterns.секреты_в_речи(s))
+    st = Stand(base, "branch")
+    rc, res, err = run_child(emit_body(src=SRC, event="probe.branch", outcome="ok", journal="br",
+                                       data={"ветка": branch, "кратко": short,
+                                             "итог": f"слито {branch} в master", "ключ": secret}),
+                             st.env())
+    raw = "\n".join(st.lines("br"))
+    d = json.loads(st.lines("br")[0])["data"] if st.lines("br") else {}
+    check("имя ветки worktree-agent-<hex> осталось", branch, d.get("ветка"))
+    check("имя ветки agent-<hex> осталось", short, d.get("кратко"))
+    check("имя ветки внутри фразы осталось", f"слито {branch} в master", d.get("итог"))
+    check("секрет длины имени ветки — <СКРЫТО>, значения нет в файле", ("<СКРЫТО>", False),
+          (d.get("ключ"), secret in raw))
 
 
 def case_train_digests(base: Path) -> None:
@@ -996,7 +1042,7 @@ def main() -> int:
     os.chmod(base, 0o755)
     print(f"стенд: {base}; механизм: {LIB}; группа событий: {GROUP_NAME}")
     cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_unwritable, case_short_write, case_never_raises, case_bad_journal_name,
-             case_secrets, case_train_digests, case_sizes, case_writer_inode, case_format, case_modes, case_other_user,
+             case_secrets, case_branch_names, case_train_digests, case_sizes, case_writer_inode, case_format, case_modes, case_other_user,
              case_current_task, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
     try:
         for c in cases:

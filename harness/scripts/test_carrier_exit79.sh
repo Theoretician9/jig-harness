@@ -180,6 +180,24 @@ EXTRA_ENV=()
 run_daemon "$d" "$DEMONS/ton-watch.sh"
 judge "$d" ton-watch "ton-watch"
 
+# Сосед 79 — код паузы 78 той же обёртки: «не звали», не отказ. Демон, судящий
+# его «вернул 78» с выходом 1, даёт сторожу меток «ton-watch ПАДАЕТ» на паузе.
+echo "── ton-watch.sh: пауза владельца (код 78) ──"
+d=$(new_stand ton-watch-78)
+printf 'print("замер речи: 12 сообщений, медиана 40 знаков")\n' > "$d/proj/scripts/tone-measurement.py"
+mkdir -p "$d/log/inbox/обработано" "$d/proj/память"
+: > "$d/log/inbox/обработано/сообщение.txt"
+sed 's/^exit 79$/exit 78/' "$STUB" > "$STAND/claude-demon-78.sh"; chmod +x "$STAND/claude-demon-78.sh"
+EXTRA_ENV=(CLAUDE_DEMON_SH="$STAND/claude-demon-78.sh")
+run_daemon "$d" "$DEMONS/ton-watch.sh"
+case_check "ton-watch 78: обёртка звана" да "$(grep -qx ton-watch "$d/calls" && echo да || echo нет)"
+case_check "ton-watch 78: выход 0 — пауза не падение" 0 "$(cat "$d/run.rc")"
+case_check "ton-watch 78: метка присмотра поставлена" да "$([ -s "$d/hb/ton-watch" ] && echo да || echo нет)"
+case_check "ton-watch 78: прогон не засчитан — состояние не записано" нет \
+    "$([ -e "$d/log/ton-watch.json" ] && echo да || echo нет)"
+case_check "ton-watch 78: в журнале нет «вернул 78» и «ОТКАЗ»" "" \
+    "$(cat "$d/run.out" "$d/log/ton-watch.log" 2>/dev/null | grep -E 'вернул 78|ОТКАЗ' | head -2 | tr '\n' ' ')"
+
 echo "── devmap-selfheal.sh: стенд целиком ──"
 d=$(new_stand devmap-selfheal)
 cat > "$d/proj/dev-map.yaml" <<'MAP'

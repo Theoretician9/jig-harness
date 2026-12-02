@@ -296,8 +296,14 @@ for secret in "$KEY_A" "$KEY_B" "$FILE_A" "$FILE_B"; do
     grep -qF -- "$secret" "$S/api-calls.jsonl" && LEAK=$((LEAK + 1))
 done
 case_check "Б-1 ни ключа, ни имени файла ключа в вызовах Bot API" "да|0" "$([ -n "$MENU1" ] && echo да || echo нет)|$LEAK"
+# Запись меню идёт ПОСЛЕ ответа sendMessage (ей нужен message_id): API стенда видит меню
+# раньше журнала, и под нагрузкой мгновенная проверка ловила промежуток, а не дефект.
+menu_recorded() {
+    jq -e --arg n "$NONCE1" --argjson m "${MID1:-0}" 'select(.v == 1 and .event == "account.menu" and .data.nonce == $n and (.data.message_id|tostring) == ($m|tostring))' \
+        "$S/log/account-buttons.jsonl" >/dev/null 2>&1
+}
 case_check "Б-1 меню записано конвертом events.emit: account-buttons.jsonl знает nonce и message_id" да \
-    "$(yes_no jq -e --arg n "$NONCE1" --argjson m "${MID1:-0}" 'select(.v == 1 and .event == "account.menu" and .data.nonce == $n and (.data.message_id|tostring) == ($m|tostring))' "$S/log/account-buttons.jsonl")"
+    "$(yes_no wait_for "$WAIT_S" menu_recorded)"
 MID1="${MID1:-0}"
 
 echo "── Б-2: чужое нажатие не переключает ──"
@@ -539,9 +545,13 @@ for имя, записи in {"aaa": [ответ, лимит], "bbb": [ответ
         f.writelines(json.dumps(з, ensure_ascii=False) + "\n" for з in записи)
 PY
 HS_JUDGE=$(printf 'работа_мин\t2\nпомощников\t2\nзависших\t1\nпомощник\taaa\t1\t6\tпроба\nпомощник\tbbb\t1\t6\tпроба\nзависший\tccc\t30\t40\tпроба')
+# helpers_stood_in_limit — обёртка над helpers_of_kind_in_limit: судятся тела обеих.
 stood() {  # $1 = ACCOUNT_ROTATION → «число|код»
-    ( export SHIFT_TRANSCRIPT="$HS/shift.jsonl" JUDGE_OUT="$HS_JUDGE" ACCOUNT_ROTATION="$1" HARNESS_SCRIPTS="$HERE"
-      wfn helpers_stood_in_limit )
+    local out rc=0
+    out=$(export SHIFT_TRANSCRIPT="$HS/shift.jsonl" JUDGE_OUT="$HS_JUDGE" ACCOUNT_ROTATION="$1" HARNESS_SCRIPTS="$HERE"
+          timeout 10 bash -c 'eval "$1"; helpers_stood_in_limit' _ \
+              "$(wbody helpers_of_kind_in_limit; wbody helpers_stood_in_limit)" 2>/dev/null) || rc=$?
+    echo "$out|$rc"
 }
 HS_YES="$(stood 1)"
 case_check "А-14 helpers_stood_in_limit: aaa (429) стоит, bbb (tool_use) держит, ccc зависший не в счёт → ACCOUNT_STOPPED_HELPERS 1" \

@@ -271,9 +271,10 @@ def created_counts(world: World) -> dict:
 # ── итог ───────────────────────────────────────────────────────────────────
 
 def verdict(good_down: bool, now, past, threshold: float):
-    """Хуже/лучше в СВОЁМ направлении больше порога от прошлого. Прошлое 0 не
-    особый случай: любой рост от нуля — уже больше нуля."""
-    if now is None or past is None:
+    """Хуже/лучше в СВОЁМ направлении больше порога от прошлого. Прошлое 0 —
+    базы нет: доля от нуля не меряется, и любой рост от пустого окна (журнала
+    ещё не было) стал бы «хуже»."""
+    if now is None or not past:
         return None
     moved = (now - past) * (1 if good_down else -1)
     return "хуже" if moved > threshold * past else "лучше" if moved < -threshold * past else "в пороге"

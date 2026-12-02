@@ -31,7 +31,9 @@
 #      панель мимо двери нет, умолчание PANE_SEND_NOW в пакете — 1;
 #   6. model.sh --только-сессия против толчка о сообщении, поведением: «/model»,
 #      Enter и Enter подтверждения диалога идут подряд, толчок не встаёт между ними
-#      (диспетчер зовёт model.sh фоном и толкает то же сообщение следом).
+#      (диспетчер зовёт model.sh фоном и толкает то же сообщение следом);
+#   7. deliver_panel_comments двумя кругами вокруг конца толчка (барьер, не случай):
+#      заявка, чей толчок кончился посреди приёма, второй раз не гонится.
 #
 # Стенд: tmux — подделка первой в PATH (пишет каждый вызов с меткой времени и
 # состоянием лока pane.lock в момент нажатия; без PROBA_TMUX_LOG отказывает), TMUX
@@ -40,7 +42,7 @@
 # pause.py работает на каталоге стенда (HARNESS_PANEL_STATE). Вызовов модели нет
 # (карты dev-map.yaml на стенде диспетчера нет — map-from-message.py не зовётся).
 #
-#   bash scripts/test_pane_lock_instant.sh [--случай дверь|сторож|лимит|диспетчер|код|модель]
+#   bash scripts/test_pane_lock_instant.sh [--случай дверь|сторож|лимит|диспетчер|код|модель|заявка]
 # Код возврата: 0 — зелёная, 1 — красная. Последняя строка — итог с числом путей.
 # Механизмы берутся от места самой пробы (../ от scripts/): мутации идут «из-копии».
 #
@@ -69,7 +71,7 @@ done
 ONLY=""
 if [ "${1:-}" = "--случай" ]; then
     ONLY="${2:-}"
-    case "$ONLY" in дверь|сторож|лимит|диспетчер|код|модель) ;; *) echo "ПРОБА: неизвестный случай «$ONLY» (дверь|сторож|лимит|диспетчер|код|модель)"; exit 1 ;; esac
+    case "$ONLY" in дверь|сторож|лимит|диспетчер|код|модель|заявка) ;; *) echo "ПРОБА: неизвестный случай «$ONLY» (дверь|сторож|лимит|диспетчер|код|модель|заявка)"; exit 1 ;; esac
 elif [ -n "${1:-}" ]; then
     echo "ПРОБА: неизвестный ключ «$1»"; exit 1
 fi
@@ -592,7 +594,9 @@ if want лимит; then
 import datetime, json, sys, time
 def mark(sec):
     return datetime.datetime.fromtimestamp(time.time() - sec, datetime.UTC).isoformat()
-rows = [{"type": "assistant", "timestamp": mark(1500)},
+# entrypoint cli — транскрипт СМЕНЫ: limit-watch судит только его, без поля
+# молчит «смены в каталоге нет» и толчка подъёма не даёт.
+rows = [{"type": "assistant", "entrypoint": "cli", "timestamp": mark(1500)},
         {"apiErrorStatus": 429, "timestamp": mark(60), "resetsAt": int(time.time()) + 7200}]
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(json.dumps(r) for r in rows) + "\n")
 ZH
@@ -929,6 +933,80 @@ if want модель; then
     case_check "СТЕНД: толчок подан после «/model» (гонка создана) — $M_TRIES из $M_TRIES" "$M_TRIES" "$M_LATE"
     case_check "БОЛЬНОЙ MAJOR-2: толчок встал между «/model» и Enter подтверждения — 0 из $M_TRIES" "0" "$M_SPLIT"
     case_check "§4.0 п.1: «/model» Enter Enter подряд, толчок отдан один раз — $M_TRIES из $M_TRIES" "$M_TRIES" "$M_OK"
+fi
+
+# ═══ 7. ЗАЯВКА ПАНЕЛИ: второй круг не гонит заявку, чей толчок кончился посреди приёма ═══
+# Флейк (в) пути 4 («ждали 1, вышло 2»): круг диспетчера на стенде идёт раз в
+# секунду; deliver_panel_comments снимает список недоставленных у приёма, а метку
+# «толчок идёт» (kick_inflight) судит ПОСЛЕ его конца. Толчок первого круга, кончив
+# посреди приёма второго, пишет «доставлено» уже после снимка и снимает метку до
+# проверки — второй круг гонит заявку повторно. Окно здесь не ловится случаем, а
+# держится барьером: толчок первого круга ждёт файла go, который приём второго
+# кладёт ПОСЛЕ своего снимка, и приём отвечает, лишь когда метка снята. Судится
+# БОЕВАЯ deliver_panel_comments (определения диспетчера до его --selftest); края —
+# приём и очередь нажатий pane_lock_run. Какая поломка оставит случай зелёным? Снимок,
+# снятый после конца толчка, — поэтому стенд проверяет, что в момент снимка метка
+# была, а к ответу приёма — снята.
+if want заявка; then
+    PATHS_JUDGED=$((PATHS_JUDGED + 1))
+    echo "═══ путь 7: заявка панели — два круга вокруг конца толчка"
+    C="$T/claim"; mkdir -p "$C/scripts" "$C/log" "$C/panel"
+    : > "$C/marks"; : > "$C/kicks"; : > "$C/said"
+    # Определения рядом со ссылками на lib и pause.py: диспетчер ищет их от себя.
+    sed '/^if \[ "\${1:-}" = "--selftest" \]; then/,$d' "$DISPATCHER" > "$C/scripts/dispatcher-defs.sh"
+    ln -s "$KOREN/scripts/lib" "$C/scripts/lib"
+    ln -s "$PAUSE_PY" "$C/scripts/pause.py"
+    cat > "$C/intake.py" <<'PYEOF'
+import os, sys, time
+c = os.environ["CLAIM_DIR"]
+ts = "1761500000.7"
+mark = os.path.join(os.environ["LOG_DIR"], "kick-state", "inflight-" + ts)
+marks = os.path.join(c, "marks")
+if sys.argv[1:2] == ["--доставлено"]:
+    with open(marks, "a") as fh:
+        fh.write(sys.argv[2] + "\n")
+    sys.exit(0)
+rounds = os.path.join(c, "rounds")
+n = len(open(rounds).read().split()) + 1 if os.path.exists(rounds) else 1
+with open(rounds, "a") as fh:
+    fh.write(f"{n}\n")
+done = open(marks).read().split()              # снимок приёма
+if n == 2:
+    with open(os.path.join(c, "snap-inflight"), "w") as fh:
+        fh.write("да" if os.path.exists(mark) else "нет")
+    open(os.path.join(c, "go"), "w").close()   # толчок первого круга — дальше
+    end = time.time() + 20
+    while os.path.exists(mark) and time.time() < end:
+        time.sleep(0.02)
+    with open(os.path.join(c, "reply-inflight"), "w") as fh:
+        fh.write("да" if os.path.exists(mark) else "нет")
+if ts not in done:
+    print(f"{ts}\tКомментарий владельца из панели к hr.x: проба заявки")
+PYEOF
+    (
+        set -euo pipefail
+        source "$C/scripts/dispatcher-defs.sh"
+        declare -F deliver_panel_comments >/dev/null || { echo "нет deliver_panel_comments в определениях" >&2; exit 1; }
+        export CLAIM_DIR="$C" LOG_DIR="$C/log" HARNESS_PANEL_STATE="$C/panel"
+        COMMENTS_INTAKE="$C/intake.py"; COMMENTS_TIMEOUT=30; DISPATCH_LOG="$C/said"
+        PANE_TMUX_TIMEOUT=10
+        konf_iz_fajla() { return 1; }
+        # Край — очередь нажатий под боевой дверью: $1 — шаг нажатий, $2 — текст.
+        pane_lock_run() {
+            local end=$(( $(date +%s) + 20 ))
+            while [ ! -e "$C/go" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 0.02; done
+            echo "$2" >> "$C/kicks"
+        }
+        deliver_panel_comments >/dev/null
+        deliver_panel_comments >/dev/null
+        wait
+    ) 2>>"$C/stand.err"
+    case_check "СТЕНД (заявка): приём позван два раза" "2" "$(wc -l < "$C/rounds" 2>/dev/null || echo 0)"
+    case_check "СТЕНД (заявка): снимок второго круга снят, пока толчок первого шёл" "да" "$(cat "$C/snap-inflight" 2>/dev/null)"
+    case_check "СТЕНД (заявка): толчок первого кончился до ответа приёма второго" "нет" "$(cat "$C/reply-inflight" 2>/dev/null)"
+    case_check "СТЕНД (заявка): доставка отмечена" "да" "$(grep -q . "$C/marks" && echo да || echo нет)"
+    case_check "БОЛЬНОЙ (в) путь 4: заявка отдана в панель один раз за два круга" "1" "$(wc -l < "$C/kicks")"
+    [ -s "$C/stand.err" ] && sed 's/^/    stderr: /' "$C/stand.err" | head -5
 fi
 
 # Какая поломка оставит пробу зелёной, а сторож стенда — зовущим живую пробу личности

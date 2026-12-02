@@ -309,62 +309,104 @@ def snapshot_of(card: dict, judge, repo: Path, log_dir: Path) -> dict:
     }
 
 
-FORMAT_TOKEN = re.compile(r"%x09|%H|%h|%cs|%ad|%s")
-HISTORY_FIELDS = {"%H": 0, "%h": 1, "%cs": 2, "%ad": 3, "%s": 4}
+# %B отдаёт только строки Dev-Map тела: судится одна она, остальной текст
+# история отрезает (признаки_задачи по телу считает лишь трейлеры Dev-Map).
+FORMAT_TOKEN = re.compile(r"%x09|%x1f|%x1e|%H|%h|%cs|%ad|%s|%B")
+HISTORY_FIELDS = {"%H": 0, "%h": 1, "%cs": 2, "%ad": 3, "%s": 4, "%B": 5}
+LITERAL_TOKENS = {"%x09": "\t", "%x1f": "\x1f", "%x1e": "\x1e"}
 SAFE_PATTERN = re.compile(r"[\w.\- :^$\\]*")
 
 
-def history_of(real_run, root: str) -> list:
-    """Вся история одним проходом: [(хеш, короткий, дата, дата_автора, тема, сообщение)]."""
-    done = real_run(["git", "-C", root, "log", "--date=short", "--format=%H%x1f%h%x1f%cs%x1f%ad%x1f%s%x1f%B%x1e"],
+def history_of(real_run, root: str) -> list | None:
+    """Вся история одним проходом: [(хеш, короткий, дата, дата_автора, тема, Dev-Map-строки, файлы)]."""
+    done = real_run(["git", "-C", root, "-c", "core.quotepath=false", "log", "--name-only", "--date=short",
+                     "--format=%x1e%H%x1f%h%x1f%cs%x1f%ad%x1f%s%x1f%B%x1f"],
                     capture_output=True, text=True, errors="replace", timeout=120)
     if done.returncode != 0:
         return None
-    rows = (row.strip("\n").split("\x1f", 5) for row in done.stdout.split("\x1e"))
-    rows = [row for row in rows if len(row) == 6]
-    # Судится только строка Dev-Map: поиск по остальному тексту ни разу не нужен.
+    rows = (row.split("\x1f", 6) for row in done.stdout.split("\x1e"))
+    rows = [row for row in rows if len(row) == 7]
     for row in rows:
         row[5] = "\n".join(line for line in row[5].splitlines() if "Dev-Map: " in line)
+        row[6] = [name for name in row[6].splitlines() if name]
     return rows
+
+
+def git_options(rest: list):
+    """(корень, значения -c, остаток после «log») из общих опций в любом порядке; None — не наш вид."""
+    root, configs = None, []
+    while rest[:1] in (["-C"], ["-c"]) and len(rest) >= 2:
+        if rest[0] == "-C":
+            root = rest[1]
+        else:
+            configs.append(rest[1])
+        del rest[:2]
+    if root is None or rest[:1] != ["log"]:
+        return None
+    return root, configs, rest[1:]
 
 
 def answer_grep(args: list, history_for):
     """Ответ `git log --grep` из общей истории; None — запрос не наш, зови git."""
-    rest = list(args[1:])
-    while rest[:1] == ["-c"]:
-        del rest[:2]
-    if rest[:1] != ["-C"] or rest[2:3] != ["log"]:
+    parsed = git_options(list(args[1:]))
+    if parsed is None:
         return None
-    root, options = rest[1], rest[3:]
+    root, configs, options = parsed
+    if any(c != "core.quotepath=false" for c in configs):
+        return None
+    # Путь отвечаем файлами коммита из общего прохода: имя в дереве, без --follow.
+    # Упрощение истории git по пути у слияний здесь не повторяется — могут прийти
+    # коммиты задачи, скрытые за слиянием, равным одному родителю. Допустимо: все
+    # судьи спрашивают «коммиты задачи по файлу», а они в истории есть. Шаблоны пути — git.
+    paths = options[options.index("--") + 1:] if "--" in options else None
+    if paths is not None:
+        options = options[:options.index("--")]
+        if not paths or any(set(p) & set("*?[:") for p in paths):
+            return None
     pattern = limit = form = None
+    names = False
     for option in options:
         if option.startswith("--grep="):
             pattern = option[7:]
-        elif option == "--format=" or option.startswith("--format="):
+        elif option.startswith("--format="):
             form = option[9:]
         elif re.fullmatch(r"-n?\d+", option):
             limit = int(option.lstrip("-n"))
+        elif option == "--name-only":
+            names = True
+        elif option == "--reverse":
+            pass
         elif option not in ("--extended-regexp", "--date=short"):
             return None
     if pattern is None or form is None or "Dev-Map: " not in pattern or not SAFE_PATTERN.fullmatch(pattern):
         return None
     if "%" in FORMAT_TOKEN.sub("", form):
         return None
+    # Имена: при пустом формате git не ставит пустых строк между записями; без
+    # quotepath=false имена пришли бы в кавычках, и общая история была бы неверной.
+    if names and (form or not configs):
+        return None
     rows = history_for(root)
     if rows is None:
         return None
     matcher = re.compile(pattern, re.M)
-    found = [row for row in rows if row[5] and matcher.search(row[5])]
+    found = [row for row in rows if row[5] and matcher.search(row[5])
+             and (paths is None or any(name == p.rstrip("/") or name.startswith(p.rstrip("/") + "/")
+                                       for p in paths for name in row[6]))]
     if limit is not None:
         found = found[:limit]
+    if "--reverse" in options:
+        found.reverse()
+
     def render(row):
-        return FORMAT_TOKEN.sub(
-                      lambda m: "\t" if m.group() == "%x09" else row[HISTORY_FIELDS[m.group()]], form)
-    return "".join(render(row) + "\n" for row in found)
+        text = FORMAT_TOKEN.sub(
+            lambda m: LITERAL_TOKENS.get(m.group()) or row[HISTORY_FIELDS[m.group()]], form)
+        return (text + "\n" if form else "") + "".join(name + "\n" for name in row[6] if names)
+    return "".join(render(row) for row in found)
 
 
 @contextlib.contextmanager
-def run_caches():
+def run_caches(judge=None):
     """Общее считается один раз на сборку, а не на карточку.
 
     За сборку дерево не меняется, а судьи на каждой карточке заново звали одни и
@@ -403,15 +445,19 @@ def run_caches():
             texts[stream] = yaml.load(stream, Loader=loader)
         return copy.deepcopy(texts[stream])
 
+    # Таблицу мутаций судья читает через свой экземпляр acceptance: область кэша — у него.
+    scope = (judge._sibling("acceptance", "acceptance.py").table_cache_scope()
+             if judge is not None else contextlib.nullcontext())
     subprocess.run, yaml.safe_load = cached_run, cached_load
     try:
-        yield
+        with scope:
+            yield
     finally:
         subprocess.run, yaml.safe_load = real_run, real_load
 
 
 def build(map_path, judge, now: datetime) -> dict:
-    with run_caches():
+    with run_caches(judge):
         return build_uncached(map_path, judge, now)
 
 

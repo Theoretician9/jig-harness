@@ -42,7 +42,7 @@ from pathlib import Path
 ЗАМОК = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
 # Имя копии стоит и каталогом в пути установки — как project в дереве помощника.
 КОПИЯ_В_ПУТИ = "Соседка"
-КОРОТКАЯ = "sample-33"
+КОРОТКАЯ = "sample-34"
 ПУТЬ = f"/var/www/{КОПИЯ_В_ПУТИ}/.claude/worktrees/agent-x"
 
 

@@ -106,6 +106,8 @@ DOOR_REASON_MIN = 10
 REVIEW_MARK = re.compile(r"ревью|review", re.IGNORECASE)
 # Та же метка, что у launch_plan_guard.py: по ней план запуска знает задачу запуска.
 PART_LABEL = re.compile(r"Часть:\s*(?P<path>[^\s#]+)(?:#(?P<n>\d+))?")
+# Первое слово после «Вид работы:» приказа — этап помощника для живой карты.
+WORK_KIND = re.compile(r"Вид работы:[ \t]*(?P<kind>[^\s,.;:()]+)", re.IGNORECASE)
 UNBUILT_EVENT = "agent.unbuilt-type"
 UNKNOWN_CARD_EVENT = "agent.unknown-card"
 UNLABELED_EVENT = "agent.unlabeled"
@@ -486,7 +488,11 @@ def judge(payload: dict) -> tuple[int, str]:
     parent_call = tool_use_id_of(payload, caller) if caller else ""
     if parent_call:
         data["родитель"] = parent_call
-    label = PART_LABEL.search(str(tool_input.get("prompt") or ""))
+    prompt = str(tool_input.get("prompt") or "")
+    kind = WORK_KIND.search(prompt)
+    if kind:
+        data["вид"] = kind["kind"].lower()
+    label = PART_LABEL.search(prompt)
     if label:
         data["часть"] = f"Часть: {label['path']}" + (f"#{label['n']}" if label["n"] else "")
 

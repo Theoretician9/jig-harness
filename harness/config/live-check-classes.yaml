@@ -294,6 +294,8 @@
     класс: C1
   "scripts/check-own-text-probes.py":
     класс: C1
+  "scripts/check-owner-waits.py":
+    класс: C1
   "scripts/check-panel-boundary.py":
     класс: C1
   "scripts/check-panel-permissions.py":
@@ -432,6 +434,8 @@
     класс: C1
   "scripts/language-level.py":
     класс: C2
+  "scripts/lib/bot_api_stub.py":
+    класс: C2
   "scripts/lib/cards.py":
     класс: C2
   "scripts/lib/channel_queue.py":
@@ -505,6 +509,9 @@
   "scripts/publish.sh":
     класс: C3
     причина: "публикует сборку в общий гит — наружу и навсегда"
+  "scripts/release-train.py":
+    класс: C3
+    причина: "ведёт публикацию выпуска по расписанию и пишет владельцу о составе и исходе"
   "scripts/quiet-window.py":
     класс: C2
     почему: "отвечает, открыто ли окно тишины; код 1 — это ОТВЕТ, а не отказ"
@@ -967,6 +974,8 @@
     класс: D
   "scripts/test_hackathon_menu.sh":
     класс: D
+  "scripts/test_puls_menu.sh":
+    класс: D
   "harness/demons/checks-stream.sh":
     класс: A1
   "scripts/check-process-library.py":
@@ -1311,6 +1320,10 @@
     класс: C2
     почему: "считает попытки pre-commit на коммит, падения сверки и следы замков по журналам — прибор"
   "scripts/test_merge_queue.py":
+    класс: D
+  "scripts/test_release_train.py":
+    класс: D
+  "scripts/test_owner_word_telegram.py":
     класс: D
   "scripts/test_commit_friction.py":
     класс: D

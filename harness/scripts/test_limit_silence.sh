@@ -128,9 +128,10 @@ def метка(сек):
 
 строки = []
 if ответ != "нет":
-    строки.append(json.dumps({"type": "assistant", "timestamp": метка(ответ)}))
+    строки.append(json.dumps({"type": "assistant", "entrypoint": "cli", "timestamp": метка(ответ)}))
 if отказ != "нет":
-    строки.append(json.dumps({"apiErrorStatus": 429, "timestamp": метка(отказ),
+    # entrypoint cli — транскрипт СМЕНЫ: безголовые прогоны сторож лимита не судит.
+    строки.append(json.dumps({"apiErrorStatus": 429, "entrypoint": "cli", "timestamp": метка(отказ),
                               "resetsAt": int(time.time()) + 7200}))
 open(путь, "w", encoding="utf-8").write("\n".join(строки) + "\n")
 ZH

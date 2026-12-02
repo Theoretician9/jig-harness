@@ -14,6 +14,7 @@ import collections
 import html
 import json
 import os
+import pwd
 import re
 import socket
 import stat
@@ -75,10 +76,14 @@ DISPATCHER = find_up("scripts/process-dispatcher.py")
 STATE_MODULE = find_up("scripts/lib/process_state.py")
 DEMON_SCRIPT = find_up("scripts/claude-demon.sh")
 SOURCE_MECHANISMS = find_up("config/mechanisms.yaml") or find_up("harness/config/mechanisms.yaml")
-# От дома хозяина копии: сборка переписывает имя нашего пользователя, и вшитый путь
-# у любой копии указывал бы в чужой дом. Браузеры playwright ищет тоже под HOME.
+# От дома учётной записи (passwd), а не от $HOME: вшитый путь у любой копии указывал бы
+# в чужой дом, а $HOME подменяют (cron, env -i) — и проба судила бы окружение, не панель.
+# Браузеры playwright ищет под HOME, поэтому их каталог передаём ему явно.
+ACCOUNT_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 PLAYWRIGHT_PYTHON = (os.environ.get("PANEL_PLAYWRIGHT_PYTHON")
-                     or str(Path.home() / ".local/share/playwright-venv/bin/python"))
+                     or str(ACCOUNT_HOME / ".local/share/playwright-venv/bin/python"))
+PLAYWRIGHT_BROWSERS = (os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+                       or str(ACCOUNT_HOME / ".cache/ms-playwright"))
 # 20 видимых строк таблицы расходов (спека hr.zapuskov §4.2) — карточки на телефоне: прежние 3 500 недостижимы.
 # Наибольший замер стенда на живых данных — 6 306 px; порог 6 400 + 10 % запаса = 7 040, решение
 # управляющего по §5 п.8. Выше — снова лента, а не рост числа процессов.
@@ -977,7 +982,8 @@ with tempfile.TemporaryDirectory(prefix="proba-processy-") as tmp:
         script.write_text(BROWSER_SCRIPT, encoding="utf-8")
         args = json.dumps({"base": base, "cookie": server.ИМЯ_ПРОПУСКА, "token": token})
         try:
-            done = subprocess.run([PLAYWRIGHT_PYTHON, str(script), args], capture_output=True, text=True, timeout=240)
+            done = subprocess.run([PLAYWRIGHT_PYTHON, str(script), args], capture_output=True, text=True,
+                                  timeout=240, env=dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=PLAYWRIGHT_BROWSERS))
             measured = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else None
             why = "" if measured else f"браузер rc {done.returncode}: {done.stderr.strip()[-300:]}"
         except (subprocess.TimeoutExpired, ValueError, IndexError) as error:

@@ -137,7 +137,22 @@ def case_other_outcomes(tmp: Path) -> None:
           (row.get("outcome"), (row.get("data") or {}).get("часть")))
 
 
-CASES = (case_label, case_other_outcomes)
+def case_work_kind(tmp: Path) -> None:
+    """Живая карта показывает этап помощника; приказ называет его строкой «Вид работы:».
+    Договор: data.вид — первое слово после «Вид работы:» в prompt, строчными, без
+    знаков препинания вокруг; строки нет — ключа data.вид нет."""
+    print("строка «Вид работы:» в data.вид")
+    s = Stand(tmp / "вид", {"без-задачи": {"всего": 0, "ревью": 0}})
+    s.launch("Часть: P/c/A#3\nВид работы: тесты (метка lpuls8). Только красный случай.")
+    check("«Вид работы: тесты (метка …)» — data.вид «тесты»", "тесты", (s.last().get("data") or {}).get("вид"))
+    s.launch("Часть: P/c/A#4\nПравь.\nВид работы:  Мутации, по одной.")
+    check("в середине prompt, регистр и запятая — data.вид «мутации»", "мутации",
+          (s.last().get("data") or {}).get("вид"))
+    s.launch("Часть: P/c/A#5\nПравь.")
+    check("строки нет — ключа data.вид нет", False, "вид" in (s.last().get("data") or {}))
+
+
+CASES = (case_label, case_other_outcomes, case_work_kind)
 
 
 def main() -> int:

@@ -337,6 +337,27 @@ EOF2
     [ "$(grep -c '"side": true' "$S2/log/tokens-2026-06.jsonl")" = 2 ] \
         || { echo "САМОТЕСТ ПРОВАЛЕН: метка side стоит не на двух событиях помощников"; exit 1; }
 
+    # ── Выход по ПОСЛЕДНЕЙ строке ответа: СВОЯ площадка. Стриминг пишет ответ
+    # строками с РАСТУЩИМ output_tokens; первая строка частичная. Первая дала
+    # бы 5, сумма строк — 345, верно — 300. Два других ответа — свои события.
+    S3="$T/s3"
+    mkdir -p "$S3/hb" "$S3/log" "$S3/tr/-home-agent-proj"
+    printf 'AGENT_USER="no-such-user-selftest"\nHEARTBEAT_DIR="%s/hb"\nLOG_DIR="%s/log"\n' "$S3" "$S3" > "$S3/install.conf"
+    : > "$S3/harness.conf"
+    cat > "$S3/tr/-home-agent-proj/S3.jsonl" <<EOF3
+{"type":"assistant","timestamp":"${TODAY}T09:00:00.000Z","requestId":"req_A","sessionId":"S3","message":{"id":"msg_A","model":"claude-opus-9","usage":{"input_tokens":1,"output_tokens":5,"cache_read_input_tokens":100}}}
+{"type":"assistant","timestamp":"${TODAY}T09:00:01.000Z","requestId":"req_A","sessionId":"S3","message":{"id":"msg_A","model":"claude-opus-9","usage":{"input_tokens":1,"output_tokens":40,"cache_read_input_tokens":100}}}
+{"type":"assistant","timestamp":"${TODAY}T09:00:02.000Z","requestId":"req_A","sessionId":"S3","message":{"id":"msg_A","model":"claude-opus-9","usage":{"input_tokens":1,"output_tokens":300,"cache_read_input_tokens":100}}}
+{"type":"assistant","timestamp":"${TODAY}T09:01:00.000Z","requestId":"req_B","sessionId":"S3","message":{"id":"msg_B","model":"claude-opus-9","usage":{"input_tokens":1,"output_tokens":7}}}
+{"type":"assistant","timestamp":"${TODAY}T09:02:00.000Z","requestId":"req_C","sessionId":"S3","message":{"id":"msg_C","model":"claude-opus-9","usage":{"input_tokens":1,"output_tokens":11}}}
+EOF3
+    TZ=Etc/UTC TOKENS_TODAY="$TODAY" INSTALL_CONF="$S3/install.conf" HARNESS_CONF="$S3/harness.conf" \
+        TOKENS_TRANSCRIPTS_DIR="$S3/tr" bash "$0" >/dev/null \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: прогон площадки «последняя строка» упал"; exit 1; }
+    OUTS=$(python3 -c 'import json,sys; print(" ".join(str(json.loads(l)["out"]) for l in open(sys.argv[1])))' "$S3/log/tokens-$MONTH.jsonl")
+    [ "$OUTS" = "300 7 11" ] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: выход по ответам «$OUTS», ждали «300 7 11» (5 — первая строка, 345 — сумма строк)"; exit 1; }
+
     [ -f "$T/hb/tokens-collector" ] \
         || { echo "САМОТЕСТ ПРОВАЛЕН: метка heartbeat не поставлена"; exit 1; }
     echo "САМОТЕСТ ПРОЙДЕН: 7 событий (битая посчитана, 2 стриминговых дубля пропущены), ts из транскрипта,"
@@ -486,7 +507,14 @@ def вызовов_инструментов(msg):
     return sum(1 for c in content if isinstance(c, dict) and c.get("type") == "tool_use")
 
 now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+def usage_fields(usage):
+    return {"in": int(usage.get("input_tokens") or 0),
+            "out": int(usage.get("output_tokens") or 0),
+            "cache_w": int(usage.get("cache_creation_input_tokens") or 0),
+            "cache_r": int(usage.get("cache_read_input_tokens") or 0)}
+
 events, broken, dups = [], 0, 0
+event_of_key = {}  # ключ дедупа → событие этого прохода (П-3)
 finished_pairs = []  # пары дочитанных до конца файлов — уходят в общее окно
 
 # Работа помощников лежит НЕ рядом с сессией, а на уровень глубже:
@@ -531,11 +559,15 @@ for path in sorted(glob.glob(os.path.join(troot, "*", "*.jsonl"))
                 # Дедуп стриминга (П-3): один ответ = несколько строк с тем же
                 # message.id + requestId и тем же usage. Без message.id ключа
                 # нет — строка считается как есть.
+                # Usage растёт по строкам ответа (первая — частичная), поэтому
+                # событие прохода берёт usage ПОСЛЕДНЕЙ строки своего ключа.
                 mid = msg.get("id")
                 if mid:
                     key = f"{mid}|{obj.get('requestId') or ''}"
                     if key in seen:
                         dups += 1
+                        if key in event_of_key:
+                            event_of_key[key].update(usage_fields(usage))
                         continue
                     seen.add(key)
                     file_seen.append(key)
@@ -547,12 +579,11 @@ for path in sorted(glob.glob(os.path.join(troot, "*", "*.jsonl"))
                     "ts": ts,
                     "session": obj.get("sessionId") or session,
                     "model": model,
-                    "in": int(usage.get("input_tokens") or 0),
-                    "out": int(usage.get("output_tokens") or 0),
-                    "cache_w": int(usage.get("cache_creation_input_tokens") or 0),
-                    "cache_r": int(usage.get("cache_read_input_tokens") or 0),
+                    **usage_fields(usage),
                     "tools": вызовов_инструментов(msg),
                 }
+                if mid:
+                    event_of_key[key] = событие
                 # Метки ставятся ТОЛЬКО помощнику и головной сессии: событие
                 # основной сессии остаётся байт в байт прежним, а старые события
                 # без меток читаются как смена. agent — id помощника (из строки,

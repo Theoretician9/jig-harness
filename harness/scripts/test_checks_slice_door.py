@@ -381,6 +381,8 @@ def probe_inside(s: Stand) -> None:
         rc, out, recs = run(s.env(HARNESS_CHECKS_SLICE_CGROUP_FILE=str(sliced)))
         check(f"{who} в срезе по cgroup: обёртка не вызвана", 0, len(recs))
         check(f"{who} в срезе по cgroup: код ребёнка 2, рекурсии нет", 2, rc)
+        # Служба мутаций стоит в срезе без метки: заявка в очередь не дожидалась итога, прогон падал.
+        check(f"{who} в срезе по cgroup: в очередь тяжёлых не подан", False, "очередь: заявка" in out)
 
 
 def probe_door(s: Stand) -> None:

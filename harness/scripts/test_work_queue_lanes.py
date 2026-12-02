@@ -14,7 +14,10 @@
      проверок по всей карте — без аварий и обычных задач;
   3. проверка в статусе test (без провала) или done не выдаётся и ночью;
   4. нет раздела `полосы_тревог` (или он пуст) — не фильтруется ничего;
-  5. `порядок()` без `настройки` всё равно фильтрует: полосы читаются из файла.
+  5. `порядок()` без `настройки` всё равно фильтрует: полосы читаются из файла;
+  6. тревога с префиксом из `голова_тревог` (master-red:) — в ярусе начатой
+     работы: `следующая` берёт её при двух wip, wip не вытеснены; другой префикс,
+     нет ключа в данных или статус test — прежний ярус («выпуск без новых красных»).
 
 Стенд — во временном каталоге: копия work-queue.py с копией scripts/lib и своим
 harness/config/queue.yaml рядом (прибор ищет настройки возле себя), своя карта,
@@ -245,5 +248,58 @@ check(ids == {CHECK["id"], CHECK_FAILED["id"], CHECK_OTHER_LINE["id"]},
 check(wq.разобрать(STAND, направление="h")[0] == len(DAY_IDS),
       f"разобрать() без настроек: работа {len(DAY_IDS)}",
       f"разобрать() без настроек: {wq.разобрать(STAND, направление='h')}")
+
+# ── 6. голова тревог: master-red в ярусе начатой работы ───────────────────
+# «выпуск без новых красных», фаза 1, Task 2 (спека §3.2): красная master —
+# авария общей ветки, берётся на ближайшее свободное место; идущее не вытесняется.
+# Вызовы — без `настройки`: префиксы читаются из копии queue.yaml (данные).
+print("── голова тревог (master-red:) ──")
+RED = {"id": "т.красна", "status": "plan", "title": "красна в master", "summary": "с",
+       "источник": "тревога:master-red:abc"}
+RED_ALERTS = {RED["id"]: "master-red:abc"}
+WIP_A = {"id": "т.идёт-а", "status": "wip", "title": "работа а", "summary": "с"}
+WIP_B = {"id": "т.идёт-б", "status": "wip", "title": "работа б", "summary": "с"}
+HEAD_STAND = {"queue": [], "lines": [{"id": "h", "tasks": [WIP_A, WIP_B, RED]}]}
+WIP_IDS = {WIP_A["id"], WIP_B["id"]}
+
+heads = (wq.настройки().get("голова_тревог") or [])
+check("master-red:" in heads,
+      "стенд: голова_тревог копии queue.yaml называет master-red:",
+      f"стенд: голова_тревог копии queue.yaml {heads!r} — нет master-red:")
+
+nxt = wq.следующая(HEAD_STAND, тревоги=RED_ALERTS) or {}
+check(nxt.get("id") == RED["id"],
+      "БОЛЬНОЙ: master-red (plan) и две wip → следующая = master-red",
+      f"следующая при двух wip: {nxt.get('id')!r}, ждали {RED['id']}")
+
+order = wq.порядок(HEAD_STAND, тревоги=RED_ALERTS, без_потолка=True)
+tiers = {м["id"]: м["ярус"] for м in order}
+check(tiers == {RED["id"]: 0, WIP_A["id"]: 0, WIP_B["id"]: 0},
+      "обе wip остаются в порядке в ярусе 0 рядом с master-red — не вытеснены",
+      f"ярусы порядка {tiers}, ждали всем 0")
+
+CRASH_PLAN = dict(CRASH, id="т.авария-план")
+order = wq.порядок({"queue": [], "lines": [{"id": "h", "tasks": [WIP_A, WIP_B, CRASH_PLAN]}]},
+                   тревоги={CRASH_PLAN["id"]: "heartbeat-watch:dead:x"}, без_потолка=True)
+ids = [м["id"] for м in order]
+check(ids[-1:] == [CRASH_PLAN["id"]] and set(ids[:2]) == WIP_IDS,
+      "тревога с другим префиксом (heartbeat-watch:dead:x, plan) остаётся ниже wip",
+      f"порядок с чужой тревогой: {ids}")
+
+no_head = yaml.safe_load(LIVE_CONF_TEXT) or {}
+no_head.pop("голова_тревог", None)
+QUEUE_CONF.write_text(yaml.safe_dump(no_head, allow_unicode=True), encoding="utf-8")
+nxt = wq.следующая(HEAD_STAND, тревоги=RED_ALERTS) or {}
+QUEUE_CONF.write_text(LIVE_CONF_TEXT, encoding="utf-8")
+check(nxt.get("id") in WIP_IDS,
+      "нет голова_тревог в данных → master-red ниже wip (префикс — данные, а не код)",
+      f"без голова_тревог следующая {nxt.get('id')!r}, ждали wip")
+
+RED_TEST = dict(RED, status="test")
+nxt = wq.следующая({"queue": [], "lines": [{"id": "h", "tasks": [WIP_A, WIP_B, RED_TEST]}]},
+                   тревоги=RED_ALERTS) or {}
+check(nxt.get("id") in WIP_IDS,
+      "master-red в test без провала — не голова (сделанное не воскресает)",
+      f"master-red в test: следующая {nxt.get('id')!r}")
 
 finish()

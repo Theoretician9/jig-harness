@@ -14,6 +14,16 @@
 # а ночное «всё хорошо» в канале — шум (владелец 11.09: «не надо вываливать
 # кучу своих рассуждений»).
 #
+# Что судит. Прежний путь (NIGHTLY_GATES_SNAPSHOT=0) — `gates.sh --всё` по живому
+# дереву. Путь по снимку (=1) — `gates-snapshot.sh --ждать --кроме <живое> --всё`:
+# весь набор идёт по снимку коммита, а проверки, которым нужна живая машина
+# (harness/config/gates-live.yaml), отдельной выборкой `gates.sh --только <живое>`
+# по живому дереву, своим журналом. sha стоп-линии — из строки журнала снимка
+# «снимок <40 hex> в …»; чисто или нет, говорит строка журнала ворот-итог.jsonl
+# с этим sha, режимом «всё» и временем не раньше старта прогона. Писатель
+# scripts/stop-line.py получает и журнал живой выборки. Сводная тревога в этом
+# режиме идёт без своей карточки: красное несёт стоп-линия.
+#
 # Чем доказывается: `--selftest` — семь путей на подставном прогоне, среди них
 # три больных (красный доходит до владельца, зелёный не дёргает, оборванный
 # прогон не считается чистым).
@@ -43,7 +53,18 @@ konf_zagruzit
 
 NIGHTLY_GATES_MAX_MIN="${NIGHTLY_GATES_MAX_MIN:-1200}"
 PROJECT_DIR="${PROJECT_DIR:-}"
-GATES_CMD="${NIGHTLY_GATES_CMD:-bash $PROJECT_DIR/scripts/gates.sh --всё}"
+NIGHTLY_GATES_SNAPSHOT="${NIGHTLY_GATES_SNAPSHOT:-0}"
+LIVE_NAMES=""
+if [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ]; then
+    [ -f "$PROJECT_DIR/harness/config/gates-live.yaml" ] && LIVE_NAMES="$(python3 -c 'import sys, yaml
+print("|".join(x["проверка"] for x in yaml.safe_load(open(sys.argv[1]))["живое"]))' "$PROJECT_DIR/harness/config/gates-live.yaml")"
+    DEFAULT_CMD="bash $PROJECT_DIR/scripts/gates-snapshot.sh --ждать${LIVE_NAMES:+ --кроме \"$LIVE_NAMES\"} --всё"
+    RED_TASK=()
+else
+    DEFAULT_CMD="bash $PROJECT_DIR/scripts/gates.sh --всё"
+    RED_TASK=(--task nightly-gates:red)
+fi
+GATES_CMD="${NIGHTLY_GATES_CMD:-$DEFAULT_CMD}"
 
 say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
@@ -84,6 +105,26 @@ krasnyh_v() {  # $1 = строка итога; печатает число кр�
 # всё сюда, в одно место. «Не смог проверить» и «чисто» — разные ответы
 # ([[unreadable-source-turns-check-green]]).
 VERDICT=""
+
+snapshot_clean() {  # $1 = sha, $2 = эпоха старта; печатает true|false
+    python3 - "$LOG_DIR/ворота-итог.jsonl" "$1" "$2" <<'PYC'
+import datetime, json, sys
+clean = "false"
+try:
+    for line in open(sys.argv[1], encoding="utf-8"):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("режим") == "всё" and row.get("sha") == sys.argv[2] \
+           and datetime.datetime.fromisoformat(row["ts"]).timestamp() >= int(sys.argv[3]):
+            clean = "true" if row.get("чисто") is True else "false"
+except OSError:
+    pass
+print(clean)
+PYC
+}
+
 report_no_summary() {  # $1 = код выхода демона
     [ -n "$VERDICT" ] && return 0
     say "ОТКАЗ: прогон закончился без итога (код демона $1), журнал $ZHURNAL"
@@ -171,6 +212,16 @@ fi
 
 # ── боевой путь ─────────────────────────────────────────────────────────────
 : "${PROJECT_DIR:?пуст PROJECT_DIR}"
+# Пробный прогон с LOG_DIR из окружения не кладёт журналы ВНУТРЬ боевого: ворота,
+# что обходят LOG_DIR рекурсивно («журналы: диск» и соседи), судили бы чужие
+# .jsonl и краснели — так уже было с пробным прогоном. Боевой — то, что
+# назвали конфиги без окружения; равенство ему — обычный ночной.
+LIVE_LOG_DIR="$(unset LOG_DIR; konf_zagruzit; printf '%s' "$LOG_DIR")"
+case "$(readlink -m "$LOG_DIR")" in
+    "$(readlink -m "$LIVE_LOG_DIR")"/*)
+        echo "nightly-gates: LOG_DIR $LOG_DIR под боевым LOG_DIR $LIVE_LOG_DIR — ворота, что обходят журналы, судили бы пробный прогон; отказ" >&2
+        exit 2 ;;
+esac
 ZHURNAL="$LOG_DIR/nightly-gates-$(date +%Y%m%d).log"
 say "полный прогон ворот: $GATES_CMD"
 START_TS=$(date +%s)
@@ -200,6 +251,19 @@ say "$ITOG за $(( ($(date +%s) - START_TS) / 60 )) мин"
 # broken = «прогон оборван»: итог получен, значит оборван не был, при любом числе красных;
 # red — отдельная тревога, её снимает только прогон без красных.
 alert_task --resolve nightly-gates:broken
+LIVE_ZHURNAL="$LOG_DIR/nightly-gates-live-$(date +%Y%m%d).log"
+LIVE_ARGS=()
+LIVE_LOGS=()
+if [ -n "$LIVE_NAMES" ]; then
+    LIVE_LIMIT="${NIGHTLY_GATES_MAX_MIN}m"  # тот же предел; отдельное имя — чтобы строка предела основного прогона была в файле одна
+    timeout -k 60 "$LIVE_LIMIT" bash -c "cd '$PROJECT_DIR' && bash scripts/gates.sh --только \"$LIVE_NAMES\" --всё" > "$LIVE_ZHURNAL" 2>&1
+    LIVE_ARGS=(--живой-журнал "$LIVE_ZHURNAL")
+    LIVE_LOGS=("$LIVE_ZHURNAL")
+    if [ -z "$(itog_stroka "$LIVE_ZHURNAL")" ]; then
+        kanal "Живая выборка ночных ворот без итога. Журнал: $(basename "$LIVE_ZHURNAL")" --task nightly-gates:broken
+    fi
+fi
+[ "$NIGHTLY_GATES_SNAPSHOT" = 1 ] && alert_task --resolve nightly-gates:red
 KRASNYH="$(krasnyh_v "$ITOG")"
 SVODKA="$ITOG"
 KARANTIN_IMENA=""
@@ -223,13 +287,27 @@ elif [ "$RC" != 0 ] && [ "${KRASNYH:-0}" = 0 ]; then
     KRASNYH=1
     SVODKA="$ITOG, но код ворот $RC и нет строки суда карантина"
 fi
+if [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ]; then
+    SNAP_SHA="$(sed -n 's/^снимок \([0-9a-f]\{40\}\) в .*/\1/p' "$ZHURNAL" | head -1)"
+    if [ ! -f "$PROJECT_DIR/scripts/stop-line.py" ]; then
+        say "стоп-линия: писателя нет ($PROJECT_DIR/scripts/stop-line.py)"
+    elif [ -z "$SNAP_SHA" ]; then
+        say "стоп-линия: sha снимка нет — писатель не позван"
+    else
+        CLEAN="$(snapshot_clean "$SNAP_SHA" "$START_TS")"
+        say "$(python3 "$PROJECT_DIR/scripts/stop-line.py" --источник ночной --sha "$SNAP_SHA" --чисто "$CLEAN" --журнал "$ZHURNAL" "${LIVE_ARGS[@]}" 2>&1 | tail -1)"
+    fi
+fi
+LIVE_RED=0
+[ "${#LIVE_LOGS[@]}" -gt 0 ] && LIVE_RED="$(grep -cE '^  ПЛОХО ·' "${LIVE_LOGS[@]}")"
+KRASNYH=$(( ${KRASNYH:-0} + LIVE_RED ))
 if [ "${KRASNYH:-0}" -gt 0 ]; then
-    IMENA="$(grep -E '^  ПЛОХО ·' "$ZHURNAL" | sed 's/^  ПЛОХО · //; s/ (код.*//' \
+    IMENA="$(grep -hE '^  ПЛОХО ·' "$ZHURNAL" "${LIVE_LOGS[@]}" | sed 's/^  ПЛОХО · //; s/ (код.*//' \
         | awk -v skip="$KARANTIN_IMENA" 'BEGIN { n = split(skip, a, "\n"); for (i = 1; i <= n; i++) s[a[i]] = 1 } !($0 in s)' \
         | paste -sd', ' -)"
     kanal "Ночной прогон ворот: $SVODKA
 Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA
-Журнал: $(basename "$ZHURNAL")" --task nightly-gates:red
+Журнал: $(basename "$ZHURNAL")" "${RED_TASK[@]}"
 else
     say "красных нет — владельца не беспокою"
     alert_task --resolve nightly-gates:red

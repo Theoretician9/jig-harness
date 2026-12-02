@@ -364,12 +364,9 @@ def case_stale_cache(tmp: Path) -> None:
 def case_order(tmp: Path) -> None:
     print("порядок отказов 1–5 и глава метки (Н-7)")
     s = setup(tmp / "порядок", "красный")
-    s.card("E", level="крупная")
-    s.write()
-    s.run("E")
-    code, err, ctx = hook(s, agent("Часть: E#2\nПравь."))
+    code, err, ctx = hook(s, agent("Часть: N#9\nПравь."))
     data = last(s).get("data") or {}
-    check("порядок: частей нет и плана нет — отказ 3 (раньше 4), код 2", (2, 3),
+    check("порядок: части N#9 в pretask нет и плана нет — отказ 3 (раньше 4), код 2", (2, 3),
           (code, data.get("отказ")))
     check("порядок: в строке все сработавшие нарушения [3, 4]", [3, 4], data.get("нарушения"))
     l1 = files_of(s, "L")[0]
@@ -428,6 +425,29 @@ def case_tasks_plan(tmp: Path) -> None:
     code, err, ctx = hook(s, agent("Часть: N#1\nПравь."))
     check("план в .tasks: исполнитель — код 0, отказа нет", (0, None),
           (code, (last(s).get("data") or {}).get("отказ")))
+
+
+def case_batch_label(tmp: Path) -> None:
+    # Находки копий 15.11 (sample-11) и 21–23.11 (sample-34), живой случай 30.11: сторож
+    # скорости велит метку «Часть: <id>#1», управляющий нумерует пачки #2, #3, а частей из
+    # файла плана у задачи нет (пусто или одна часть из заявок) — нарушения 3 быть не должно.
+    # Поломка, что оставила бы зелёной: не судить #n вовсе — ловят «P/c/L#9» (refusal_inputs)
+    # и «N#9» (case_order): там части из файла плана и pretask.
+    print("метка #n без файла частей — нумерация пачек, не нарушение 3")
+    s = probe.Stand(tmp / "пачки", roles={"строгость": "красный"})
+    s.card("E", level="крупная")
+    s.card("Z", level="крупная")
+    s.claim("a1", "Z")
+    s.write()
+    for task, n in (("E", 1), ("E", 2), ("Z", 1), ("Z", 3)):
+        s.run(task)
+        code, err, ctx = hook(s, agent(f"Часть: {task}#{n}\nПравь."))
+        data = last(s).get("data") or {}
+        check(f"пачки: {task}#{n} — нарушения 3 нет, остаётся 4 (плана нет)", [4],
+              data.get("нарушения"))
+    saved = json.loads((s.logs / "планы-запуска" / "Z.json").read_text(encoding="utf-8"))
+    check("пачки: у Z одна часть из заявок, файла частей нет (контроль стенда)",
+          ([1], None), ([p.get("n") for p in saved.get("части") or []], saved.get("источник_частей")))
 
 
 # ─────────── HELPER_WORKTREE: исполнитель — в своём дереве (Т2) ───────────
@@ -530,7 +550,7 @@ def case_isolation_installed_wins(tmp: Path) -> None:
 
 CASES = (case_red, case_yellow, case_door, case_skip, case_self_derive, case_stale,
          case_trifle_silent, case_trifle_capacity_zero, case_stale_cache, case_order,
-         case_failure, case_tasks_plan, case_isolation_key_off, case_isolation_key_on,
+         case_failure, case_tasks_plan, case_batch_label, case_isolation_key_off, case_isolation_key_on,
          case_isolation_installed_wins)
 
 

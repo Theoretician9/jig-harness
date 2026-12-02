@@ -368,18 +368,7 @@ print(f"в {сброс:%H:%M}, через {сколько}")
 # Второй довод — sid, который не считается сменой: дорабатывающая (флаг «дорабатывает»)
 # пишет рядом с преемником, и её журнал бывает свежее (спека 14.3 п. 5).
 shift_transcript_in() {  # $1 = каталог транскриптов проекта, [$2 = исключаемый sid]
-    python3 - "$HARNESS_SCRIPTS/stall-in-log.py" "$1" "${2:-}" 2>/dev/null <<'PY' || true
-import importlib.util, pathlib, sys
-spec = importlib.util.spec_from_file_location("stall_in_log", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-folder, skip = pathlib.Path(sys.argv[2]), sys.argv[3]
-if not skip:
-    print(module.shift_transcript(folder) or "")
-else:
-    files = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-    print(next((str(p) for p in files if p.stem != skip and module._entrypoint(p) == "cli"), ""))
-PY
+    python3 "$HARNESS_SCRIPTS/stall-in-log.py" --shift-path "$1" ${2:+--skip "$2"} 2>/dev/null || true
 }
 
 judge_work() {
@@ -863,6 +852,23 @@ version_changed() {  # $1 = файл метки полного перезапу�
     return 1
 }
 
+# ── Передача при ротации: поручение модели, слепок или ничего — чистой функцией ──
+# Под лимитом аккаунта ход модели не начинается: поручение «перезапиши STATE.md…»
+# ушло бы в пустоту, а сторож ждал бы его до ROTATE_FINISH_TIMEOUT_SEC. Лимит
+# СТАРШЕ принуждения (как в ротация_разрешена): передачу снимает слепок.
+# --rotate-now: передачу агент уже написал — ни поручения, ни слепка.
+handover_on_rotation() {
+    # $1=смена аккаунта(1/0) $2=аккаунт в лимите(1/0) $3=принудительно(1/0)
+    local switch="${1:-0}" limited="${2:-0}" forced="${3:-0}"
+    if [ "$switch" = 1 ] && [ "$limited" = 1 ]; then
+        printf 'слепок\n'
+    elif [ "$forced" = 1 ]; then
+        printf 'нет\n'
+    else
+        printf 'модель\n'
+    fi
+}
+
 # ── Откат переключения аккаунта без передачи — чистой функцией ─────────────
 # Откат возвращает прежний аккаунт свежей смене, которая работу не начинала:
 # её контекст и есть прежняя передача, терять нечего. Порог ACCOUNT_ROLLBACK_FRESH_MIN
@@ -925,6 +931,33 @@ rotation_helpers_verdict() {
         return 0
     fi
     printf '%s\n' $(( running > stood ? running - stood : 0 ))
+}
+
+# Слепок состояния прошлой смены, снятый кодом: поручение модели не подаётся из-за
+# лимита аккаунта, и преемнику нужен след её работы. Зачин первого сообщения кладёт в
+# HANDOVER_STUB_NOTE вызывающего (local там же) — его первым сообщением шлёт подхватить_работу; слепок не
+# снялся — зачин говорит об этом словами, преемник поднимается всё равно.
+# $1 — что сторож делает вместо поручения.
+снять_слепок() {
+    local old_sid="${SHIFT_SESSION_ID:-$SESSION_ID}" snapshot_path snapshot_error errfile
+    errfile=$(mktemp)
+    if snapshot_path=$(timeout 30 python3 "${SHIFT_SNAPSHOT_UNDER_TEST:-$HARNESS_SCRIPTS/shift-snapshot.py}" --reason "$REASON" --sid "$old_sid" --role "${ROTATE_ROLE:-оркестратор}" --tmux "$TMUX_SESSION" --transcripts "$PROJECT_TRANSCRIPTS" 2>"$errfile"); then
+        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена упёрлась в лимит и передачу не написала. Слепок её состояния: $snapshot_path. Начни с него, затем STATE.md и inbox."
+        say "аккаунт в лимите: поручение старой смене не подаю, снят слепок $snapshot_path, $1"
+    else
+        snapshot_error=$(tail -n 1 "$errfile")
+        jlog "snapshot_failed" "$old_sid" "${snapshot_error:-слепок не снят без причины}"
+        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена упёрлась в лимит и передачу не написала, слепок не снят: $snapshot_error. Опирайся на STATE.md и последний handover."
+        say "аккаунт в лимите: поручение старой смене не подаю, слепок не снят ($snapshot_error), $1"
+    fi
+    rm -f "$errfile"
+}
+
+# Ключ смены в лимите по живому ответу ключа (не по транскрипту): ход после
+# поручения уже не придёт, ждать его — терять минуты перехода.
+shift_key_limited() {
+    [ "${ACCOUNT_ROTATION:-0}" = 1 ] || return 1
+    python3 "$HARNESS_SCRIPTS/account-switch.py" --в-лимите >/dev/null 2>&1
 }
 
 # Что делать с ответом `account-switch.py --ждёт`. 0 — выбор есть, ротировать;
@@ -2694,6 +2727,71 @@ PYEOF
     dver да  0 0 1 "аккаунт в лимите, переход на beta: передачу написать нечем" 1 "аккаунт в лимите, транскрипт лимита не знает — всё равно да"
     dver нет 0 1 1 "владелец велел" 0 "лимит держится, аккаунт не в лимите — принуждение лимит не пробивает"
     dver да  1 1 1 "аккаунт в лимите, переход на beta: передачу написать нечем" 1 "передача написана — старше ветки аккаунта"
+
+    # ── двери ротации: живой «--в-лимите» = 0 открывает её сразу (спека §4.2) ──
+    # Тело дверь_ротации стоит ниже самотеста — берётся из файла и судится в
+    # подоболочке с подставными соседями: передачи нет, лимит по транскрипту
+    # держится, ответ живой двери «--в-лимите» задаёт случай. Ожидание
+    # JUDGE_WORK_MIN ≥ LIMIT_SAY_MIN поверх живого вызова — те же три минуты
+    # пустого ожидания, которые переход и должен снять.
+    # Тело переименовано (door_under_test): вызов настоящего имени выше его
+    # определения — то, что ловит гейт «функция до определения». Живая дверь
+    # подставная: HARNESS_SCRIPTS стенда, account-switch.py отвечает кодом случая.
+    DVER_BODY=$(sed -n '/^дверь_ротации() {/,/^}/p' "$0" | sed '1s/^дверь_ротации() {/door_under_test() {/')
+    DVER_T=$(mktemp -d)
+    printf 'import os, sys\nopen(os.path.join(os.path.dirname(__file__), "asked"), "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(int(os.environ["DVER_VL"]))\n' \
+        > "$DVER_T/account-switch.py"
+    dver_live() { # $1=ждём код $2=ACCOUNT_ROTATION $3=JUDGE_WORK_MIN $4=ответ «--в-лимите» $5=имя случая
+        local rc=0 asked
+        : > "$DVER_T/asked"
+        ( eval "$DVER_BODY"
+          миг_начала_сессии() { echo "$NOW"; }
+          отказов_подряд() { echo 0; }
+          лимит_сейчас() { echo 1; }
+          передача_после() { echo 0; }
+          say() { :; }; jlog() { :; }; tg_send() { return 0; }
+          export DVER_VL="$4"
+          ACCOUNT_ROTATION="$2" JUDGE_WORK_MIN="$3" LIMIT_SAY_MIN=3 ACCOUNT_ROLLBACK=0 \
+              ACCOUNT_TARGET=beta LOG_DIR="$DVER_T" HARNESS_SCRIPTS="$DVER_T" SESSION_ID=proba \
+              ROTATE_WITHOUT_HANDOVER=0 ROTATE_WITHOUT_HANDOVER_WHY="" JUDGE_HELPERS=0
+          door_under_test 0 ) >/dev/null 2>&1 || rc=$?
+        asked=$(grep -c -- '--в-лимите' "$DVER_T/asked" 2>/dev/null || true)
+        if [ -n "$DVER_BODY" ] && [ "$rc" = "$1" ]; then
+            printf '  ок    %s (живая дверь спрошена %s раз)\n' "$5" "${asked:-0}"
+        else
+            printf '  ПЛОХО %s: ждали код %s, получили %s (тело найдено: %s, живая дверь спрошена %s раз)\n' \
+                "$5" "$1" "$rc" "$([ -n "$DVER_BODY" ] && echo да || echo нет)" "${asked:-0}"
+            ok_flag=0
+        fi
+    }
+    dver_live 0 1 0  0 "БОЛЬНОЙ СЛУЧАЙ §4.2: смена ответила только что, живой --в-лимите = 0 — дверь открыта без трёх минут молчания"
+    dver_live 0 1 10 0 "смена молчит 10 мин, живой --в-лимите = 0 — дверь открыта"
+    dver_live 2 1 0  1 "живой --в-лимите = 1 (ключ свободен), передачи нет — дверь закрыта"
+    dver_live 2 0 10 0 "не смена аккаунта — живой ответ не открывает дверь без передачи"
+    rm -rf "$DVER_T"
+
+    # ── передача при ротации: поручение модели или механический слепок (§4.2) ──
+    # Под лимитом аккаунта ход модели не начинается: поручение «перезапиши
+    # STATE.md…» уходит в пустоту, а сторож ждёт его до ROTATE_FINISH_TIMEOUT_SEC.
+    # Слово функции решает, собирать ли поручение: модель | слепок | нет.
+    # Доводы: смена аккаунта, аккаунт в лимите (живой --в-лимите = 0), принудительно.
+    handover() { # $1=ждём $2..$4 доводы $5=имя случая
+        local got rc=0
+        got=$(handover_on_rotation "$2" "$3" "$4" 2>/dev/null) || rc=$?
+        if [ "$got" = "$1" ] && [ "$rc" = 0 ]; then
+            printf '  ок    handover_on_rotation %s %s %s → %s: %s\n' "$2" "$3" "$4" "$1" "$5"
+        else
+            printf '  ПЛОХО handover_on_rotation %s %s %s: ждали «%s» (код 0), получили «%s» (код %s): %s\n' \
+                "$2" "$3" "$4" "$1" "$got" "$rc" "$5"
+            ok_flag=0
+        fi
+    }
+    handover слепок 1 1 0 "БОЛЬНОЙ СЛУЧАЙ: смена аккаунта, ключ в лимите — модель писать не может, поручения нет"
+    handover слепок 1 1 1 "лимит старше принуждения: ход модели под лимитом не начнётся"
+    handover модель 1 0 0 "выбор владельца кнопкой, ключ не в лимите — прежнее поручение"
+    handover модель 0 0 0 "обычная ротация по окну — поручение модели"
+    handover нет    0 0 1 "--rotate-now: передачу агент уже написал — ни поручения, ни слепка"
+    handover нет    1 0 1 "принуждение при смене аккаунта без лимита — передача уже написана"
     # Чистые решения сторожа по ответам двери и по помощникам.
     wait_choice() { # $1=ждём $2=код ответа --ждёт
         local got; got=$(выбор_по_ждёт "$2")
@@ -2870,7 +2968,7 @@ PYEOF
         printf '  ок    итоговая строка сходится с файлом: %s пути живого диалога\n' "$COUNTED_Z"
     fi
 
-    (( ok_flag )) && { echo "SELFTEST: зелёный (7 путей распознавания диалога выхода + 4 пути живого диалога (текст + кто в панели) + 2 пути висячего Escape в оболочке + 6 путей лестницы ответов + 3 пути подсвеченного пункта + 3 пути номера пункта выхода + 11 путей решения по панели + 3 пути доставки в панель + 14 путей антиповтора + 5 путей кулдауна пинка + 6 путей признака смены + 8 путей признака смены по tmux-сессии (преемник) + 11 путей выхода из ротации + 3 пути признака живой фоновой задачи + 4 пути метки конца хода + 2 пути доставки длинного текста владельцу целиком + 3 пути кулдауна разговора о блокировке + 4 пути замера окна + 9 путей выбора способа ротации + 4 пути эталона версии CLI + 11 путей двери ротации (передача дел, лимит и аккаунт в лимите) + 6 путей выбора по ответу «ждёт» + 5 путей помощников для ротации + 2 пути решения «слать ли весть о ротации» + 3 пути суточной сверки меню бота + 5 путей отката без передачи + 13 путей признака лимита подписки + 3 пути кнопки ревизии + 3 пути паузы владельца + 4 пути решения «будить ли смену» + 13 путей решения лимитной ветки + 12 путей времени сброса и пинка по нему + 17 путей «работы нет, смена у приглашения» + 4 пути текста вести о ждущей ротации, в каждой группе первым — больной случай)"; exit 0; }
+    (( ok_flag )) && { echo "SELFTEST: зелёный (7 путей распознавания диалога выхода + 4 пути живого диалога (текст + кто в панели) + 2 пути висячего Escape в оболочке + 6 путей лестницы ответов + 3 пути подсвеченного пункта + 3 пути номера пункта выхода + 11 путей решения по панели + 3 пути доставки в панель + 14 путей антиповтора + 5 путей кулдауна пинка + 6 путей признака смены + 8 путей признака смены по tmux-сессии (преемник) + 11 путей выхода из ротации + 3 пути признака живой фоновой задачи + 4 пути метки конца хода + 2 пути доставки длинного текста владельцу целиком + 3 пути кулдауна разговора о блокировке + 4 пути замера окна + 9 путей выбора способа ротации + 4 пути эталона версии CLI + 11 путей двери ротации (передача дел, лимит и аккаунт в лимите) + 4 пути двери ротации по живому «--в-лимите» + 6 путей передачи при ротации (модель, слепок, нет) +6 путей выбора по ответу «ждёт» + 5 путей помощников для ротации + 2 пути решения «слать ли весть о ротации» + 3 пути суточной сверки меню бота + 5 путей отката без передачи + 13 путей признака лимита подписки + 3 пути кнопки ревизии + 3 пути паузы владельца + 4 пути решения «будить ли смену» + 13 путей решения лимитной ветки + 12 путей времени сброса и пинка по нему + 17 путей «работы нет, смена у приглашения» + 4 пути текста вести о ждущей ротации, в каждой группе первым — больной случай)"; exit 0; }
     exit 1
 fi
 
@@ -3043,6 +3141,7 @@ rotate_now_gate() {  # 0 — отвязывать можно; 1 — смена �
 }
 FORCE_ROTATE=0
 ACCOUNT_ROTATION=0
+ROTATION_ACCOUNT_LIMITED=0
 # ── `--account-switch`: владелец выбрал аккаунт в боте (account-switch.py --хочу) ─
 # Только толчок: отвязаться и пройти плановый разбор. Без ворот на входе и без
 # принуждения — `--rotate-now` подал бы «/exit» без поручения передачи и оборвал бы
@@ -3054,6 +3153,11 @@ if [ "${1:-}" = "--account-switch" ] && [ "${WARDEN_DETACHED:-0}" != 1 ]; then
     echo "смена аккаунта: сторож запущен отдельным процессом, перейдёт в тишине."
     exit 0
 fi
+# Разбужен дверью (выбор владельца): плановый прогон может держать лок, и тогда
+# выйти молча значило бы отложить переход до следующего cron. Метка живёт и у
+# отвязанного процесса — доводом он получает тот же `--account-switch`.
+WOKEN_BY_DOOR=0
+if [ "${1:-}" = "--account-switch" ]; then WOKEN_BY_DOOR=1; fi
 if [ "${1:-}" = "--rotate-now" ]; then
     FORCE_ROTATE=1
     [ "${2:-}" != "--owner" ] || ROTATE_OWNER_OVERRIDE=1
@@ -3088,6 +3192,14 @@ if [ "$LATE_WATCH" = 1 ]; then
     exec 8>&-
 elif [ "$FORCE_ROTATE" = 1 ]; then
     flock -w "${ROTATE_LOCK_WAIT_SEC:-900}" 8 || LOCK_TAKEN=0
+elif [ "$WOKEN_BY_DOOR" = 1 ]; then
+    # Выбор владельца не уступает дорогу плановому прогону молча: ждёт лок. Держатель
+    # выходит из ожидания хода, как только ключ смены в лимите (shift_key_limited),
+    # поэтому 120 с хватает; не дождался — выбор заберёт плановый прогон.
+    if ! flock -n 8; then
+        say "разбужен дверью: лок занят плановым прогоном — жду лок до ${ACCOUNT_LOCK_WAIT_SEC:-120} с"
+        flock -w "${ACCOUNT_LOCK_WAIT_SEC:-120}" 8 || LOCK_TAKEN=0
+    fi
 elif ! flock -n 8; then
     # Уступить дорогу СВОЕМУ прогону — норма. Но 12.08.2026 лок держал чужой
     # процесс (tmux-сервер, унаследовавший дескриптор), и сторож молча выходил
@@ -3376,18 +3488,23 @@ agent_rotation_prompt() {  # текст
     return 1
 }
 
-# Сколько идущих помощников стоят в лимите: по строкам «помощник\t<id>» судьи.
-# Считается только при переходе аккаунта — иначе число не нужно, а транскрипты
-# помощников читать незачем.
-helpers_stood_in_limit() {
+# Сколько помощников вида $1 по судье («помощник» — идущие, «зависший») стоят в лимите:
+# стоящий ждёт сброса окна, а не завис.
+helpers_of_kind_in_limit() {  # $1 = вид строки судьи
     local id tr="${SHIFT_TRANSCRIPT:-${TRANSCRIPT:-}}" n=0
-    [ "${ACCOUNT_ROTATION:-0}" = 1 ] || { echo 0; return 0; }
     while IFS= read -r id; do
         [ -n "$id" ] || continue
         python3 "$HARNESS_SCRIPTS/limit-in-log.py" --стоит-в-лимите "${tr%.jsonl}/subagents/agent-$id.jsonl" \
             >/dev/null 2>&1 && n=$(( n + 1 ))
-    done < <(printf '%s\n' "${JUDGE_OUT:-}" | awk -F'\t' '$1 == "помощник" { print $2 }')
+    done < <(printf '%s\n' "${JUDGE_OUT:-}" | awk -F'\t' -v kind="$1" '$1 == kind { print $2 }')
     echo "$n"
+}
+
+# Сколько идущих помощников стоят в лимите. Считается только при переходе аккаунта —
+# иначе число не нужно, а транскрипты помощников читать незачем.
+helpers_stood_in_limit() {
+    [ "${ACCOUNT_ROTATION:-0}" = 1 ] || { echo 0; return 0; }
+    helpers_of_kind_in_limit помощник
 }
 
 # Ворота помощников: 0 — менять сессию можно, 1 — помощники держат. Слово —
@@ -3598,7 +3715,7 @@ shift_leftover_sweep() {
     jlog "shift_leftover_sweep" "?" "${out//$'\n'/; }"
 }
 
-if [ "${LOCK_TAKEN:-1}" = 0 ] && ротация_в_ходу; then
+if [ "${LOCK_TAKEN:-1}" = 0 ] && [ "$WOKEN_BY_DOOR" != 1 ] && ротация_в_ходу; then
     say "--rotate-now: смену уже ведёт другой прогон — просто выхожу, преемника поднимет он"
     jlog "rotate_already_running" "?" "лок держит идущая ротация — агент выходит, не мешая ей"
     # С преемником «/exit» не подаётся: идущий прогон сам поднимет новую сессию, а старая
@@ -3610,6 +3727,14 @@ if [ "${LOCK_TAKEN:-1}" = 0 ] && ротация_в_ходу; then
         exit 1
     }
     exit 0
+fi
+
+# Разбуженный дверью не дождался лока: переход довезёт плановый прогон, но
+# сказать об этом надо в журнал, а не выйти молча.
+if [ "${LOCK_TAKEN:-1}" = 0 ] && [ "$WOKEN_BY_DOOR" = 1 ]; then
+    say "--account-switch: лок занят дольше ${ACCOUNT_LOCK_WAIT_SEC:-120}с — перехода сейчас не делаю, выбор владельца заберёт плановый прогон"
+    jlog "account_switch_lock_busy" "?" "лок session-warden занят дольше ${ACCOUNT_LOCK_WAIT_SEC:-120}с — переход ждёт планового прогона"
+    exit 1
 fi
 
 # Лок держит НЕ ротация, а обычный прогон сторожа — смены не будет вовсе.
@@ -3679,6 +3804,9 @@ KICK_STAMP="${KICK_STAMP:-${LOG_DIR}/kick.stamp}"
         say "хука очереди нет на диске — отложенные запуски помощников не выпускаю"
     fi
     [ "$had_flag" = 0 ] && [ -z "$queue_note" ] || queue_note="$queue_note Разбери накопленное во входящих."
+    # Весть о переходе — отдельным первым сообщением, ДО пинка: слепок прошлой смены читают
+    # раньше STATE.md. Не дошла — пинок всё равно идёт, а слепок назван в журнале сторожа.
+    [ -z "${HANDOVER_STUB_NOTE:-}" ] || pane_command text "$HANDOVER_STUB_NOTE" || say "весть о слепке в панель не ушла"
     if pane_command text "Ты — новая сессия после перезапуска. Прочитай STATE.md, последний docs/handover/SESSION-HANDOFF-*.md и CLAUDE.md, назови владельцу в канал текущую задачу и следующий шаг — и ПРОДОЛЖАЙ ТЕКУЩИЙ ШАГ с того места, где он оборвался. Входящие ($LOG_DIR/inbox/) разбери на ближайшем рубеже шага, не бросая его на полпути: срочное свод поднимет сам.$queue_note"; then
         date +%s > "$KICK_STAMP"
         [ -z "$queue_numbers" ] || python3 "$HARNESS_SCRIPTS/hooks/rotation_queue_guard.py" --mark $queue_numbers 2>/dev/null \
@@ -3886,15 +4014,41 @@ panel_watch() {
 
 # Закончила ли ход ЭТА сессия после поручения. Общая метка turn-end.stamp при двух
 # живых сменах не скажет, чья она; хук Stop пишет и turn-end.<sid>.stamp. Ход
-# завершён, если метка не старше поручения и не старше последней записи её
-# транскрипта (допуск 10 с: хук Stop пишется чуть позже записи). Метки нет — 0.
+# завершён, если метка не старше поручения и не старше последней ЗАПИСИ её
+# транскрипта (допуск 10 с: хук Stop пишется чуть позже записи). Время файла не
+# годится: простаивающий Claude трогает его раз в час, не дописывая, и «ход не
+# закончен» оставался навсегда. Метки нет — 0.
+последняя_запись_транскрипта() {  # $1=транскрипт → epoch записи с timestamp, нет — 0
+    python3 - "$1" <<'PY' 2>/dev/null || echo 0
+import datetime, json, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - 4_000_000))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+except OSError:
+    print(0); sys.exit()
+for line in reversed(lines):
+    try:
+        ts = json.loads(line).get("timestamp")
+        print(int(datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()))
+        sys.exit()
+    except (ValueError, AttributeError, TypeError):
+        continue
+print(0)
+PY
+}
 ход_завершён_сессии() {  # $1=sid $2=поручено (epoch) $3=транскрипт → 1/0
     local stamp ordered="${2:-0}" mtime
     stamp=$(cat "$LOG_DIR/turn-end.$1.stamp" 2>/dev/null || echo 0)
     [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
     [[ "$ordered" =~ ^[0-9]+$ ]] || ordered=0
-    mtime=$(stat -c '%Y' "$3" 2>/dev/null || echo 0)
+    mtime=$(последняя_запись_транскрипта "$3")
     if [ "$stamp" -gt 0 ] && [ "$stamp" -ge "$ordered" ] && [ "$stamp" -ge $(( mtime - 10 )) ]; then
+        printf '1'
+    # Ход, оборванный отказом лимита, хук Stop не метит: без этого дорабатывающая в
+    # лимите «не кончила ход» до сброса окна и держит каждую ротацию, переход аккаунта тоже.
+    elif python3 "$HARNESS_SCRIPTS/limit-in-log.py" --стоит-в-лимите "$3" >/dev/null 2>&1; then
         printf '1'
     else
         printf '0'
@@ -4063,7 +4217,7 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
 # транскрипт, и это не должно подменить замер смены у вызывающего. Преемника ветка
 # не трогает никогда: все её команды tmux — с точным именем старой сессии.
 доработка_шаг_тело() {
-    local old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr
+    local live_sid old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr
     old_name=$(rotation_flag_read tmux); old_sid=$(rotation_flag_read сессия)
     ordered=$(rotation_flag_read поручено); since=$(rotation_flag_read с_доработки)
     role=$(rotation_flag_read роль); role_tmux=$(rotation_flag_read tmux_роли)
@@ -4076,6 +4230,15 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
         rotation_flag_clear "флаг дорабатывающей без полей"
         return 0
     fi
+    # Флаг мог взять sid мёртвой сессии (транскрипт выбран по свежести): судить надо
+    # ту, что живёт в панели старой, — её называет реестр Claude.
+    if жив_tmux "$old_name"; then
+        live_sid=$(agent_proc session-of-tmux "$old_name" 2>/dev/null || true)
+        if [ -n "$live_sid" ] && [ "$live_sid" != "$old_sid" ]; then
+            jlog "finishing_sid_fixed" "$live_sid" "sid дорабатывающей во флаге $old_sid — не из панели '$old_name'; судим $live_sid"
+            old_sid="$live_sid"; FLAG_FOR_SESSION="$old_sid"
+        fi
+    fi
     now=$(date +%s)
     [[ "$since" =~ ^[0-9]+$ ]] || since="$now"
     minutes=$(( (now - since) / 60 ))
@@ -4086,6 +4249,9 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
     [ -f "$tr" ] || helpers="?"
     killed=0
     [[ "$helpers" =~ ^[0-9]+$ ]] && killed=$(( helpers + JUDGE_HUNG ))
+    # «зависший» по судье, а на деле стоящий в лимите, ждёт сброса окна; без условия
+    # ACCOUNT_ROTATION — доработка идёт и в поздних прогонах cron.
+    [[ "$helpers" =~ ^[0-9]+$ ]] && helpers=$(( helpers + $(helpers_of_kind_in_limit зависший) ))
     if ! жив_tmux "$old_name"; then
         say "дорабатывающей сессии '$old_name' нет — снимаю флаг"
         событие_доработки finishing_gone "$old_sid" "$role" "$role_tmux" "$minutes" "$killed"
@@ -4234,7 +4400,7 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
 обновить_роль() {  # $1=tmux-сессия роли $2=роль $3=причина (контекст|компакт|обновление|needrestart|аккаунт|каталог|агент|владелец)
     local TMUX_SESSION="$1" ROLE_TMUX="$1" ROTATE_ROLE="$2" ROTATE_CAUSE="$3"
     local ROTATION_FLAG ROLE_IDLE_FROM PROMPT="" ordered_at waited=0 idle turn_done act
-    local old_sid old_pid old_name="" spawned_at rc=0 successor old_helpers=0
+    local old_sid old_pid old_name="" spawned_at rc=0 successor old_helpers=0 handover HANDOVER_STUB_NOTE=""
     ROTATION_FLAG=$(флаг_роли_путь "$TMUX_SESSION")
     ROLE_IDLE_FROM=$(date +%s)
     # С этой секунды роль не берёт новых задач (хук очереди кладёт запуски в очередь).
@@ -4247,11 +4413,13 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
         tg_send "Ротация нужна ($REASON), но tmux-сессии '$TMUX_SESSION' нет. Агент не запущен?" || say "и сигнал не ушёл"
         return 1
     fi
-    # Принудительный путь (--rotate-now) поручения не подаёт: агент передачу уже написал.
-    if [ "$FORCE_ROTATE" != 1 ]; then
+    # Дверь — до сборки поручения: «аккаунт в лимите» известен только ей.
+    дверь_ротации 0 || return $?
+    handover=$(handover_on_rotation "${ACCOUNT_ROTATION:-0}" "${ROTATION_ACCOUNT_LIMITED:-0}" "$FORCE_ROTATE")
+    [ "$handover" != слепок ] || снять_слепок "преемника поднимаю сразу"
+    if [ "$handover" = модель ]; then
         PROMPT="[сторож сессий, автоматическая ротация — это не сообщение владельца] Пора менять сессию: $REASON. Заверши работу по регламенту: перезапиши STATE.md (что верно сейчас), допиши docs/handover/SESSION-HANDOFF-$(date +%Y-%m-%d).md, закоммить и отчитайся владельцу в канал. Помощников не запускай — коммить и пиши передачу сам. Выходить не нужно и НЕ вызывай session-warden.sh --rotate-now: как только панель замолчит, подниму преемника — он возьмёт канал и задачи; ты молча доведёшь своих помощников и закроешься по моему «/exit»."
     fi
-    дверь_ротации 0 || return $?
     ordered_at=$(date +%s)
     if [ -n "$PROMPT" ]; then
         PANE_REFUSAL=""
@@ -4269,6 +4437,10 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
         while :; do
             sleep 30; waited=$((waited + 30))
             жив_tmux "$TMUX_SESSION" || break
+            if shift_key_limited; then
+                say "ключ смены в лимите (живой --в-лимите = 0) — хода не будет, ожидание прекращаю"
+                break
+            fi
             idle=$(простой_панели)
             turn_done=$(ход_завершён_после "$ordered_at")
             act=$(выход_из_ротации "ждём" "$idle" 0 "$waited" "${ROTATE_FINISH_TIMEOUT_SEC:-900}" "$turn_done" 0 0)
@@ -4385,10 +4557,19 @@ if [ -z "$TRANSCRIPT" ]; then
     [ "$WARDEN_RC" != 0 ] || touch "$HEARTBEAT_DIR/session-warden"
     exit "$WARDEN_RC"
 fi
+# Реестр Claude называет сессию агента точно; свежесть файла — только когда реестр
+# молчит или у его sid нет транскрипта.
+REGISTRY_SID=$(agent_proc session-of-tmux "$ROTATION_MAIN_SESSION" 2>/dev/null || true)
+if [ -n "$REGISTRY_SID" ] && [ -f "$PROJECT_TRANSCRIPTS/$REGISTRY_SID.jsonl" ]; then
+    TRANSCRIPT="$PROJECT_TRANSCRIPTS/$REGISTRY_SID.jsonl"
+else
+    REGISTRY_SID=""
+fi
 SESSION_ID=$(basename "$TRANSCRIPT" .jsonl)
 # Смена — не обязательно самый свежий файл: судья работы и принадлежность флага
 # ротации считаются по транскрипту СМЕНЫ; замер окна остаётся на свежайшем.
 SHIFT_TRANSCRIPT=$(shift_transcript_in "$PROJECT_TRANSCRIPTS" "$FINISHING_SID")
+[ -z "$REGISTRY_SID" ] || SHIFT_TRANSCRIPT="$TRANSCRIPT"
 SHIFT_SESSION_ID=$(basename "${SHIFT_TRANSCRIPT:-$TRANSCRIPT}" .jsonl)
 
 # ── 2. Оценить заполнение окна ──────────────────────────────────────────────
@@ -4744,9 +4925,12 @@ ${HANDOVER_NOTE:+$HANDOVER_NOTE
     fi
     # Лимит по транскрипту — не факт (бывает чужим, держит отказы после «/login»);
     # ротацию без передачи открывает только живая проверка ключа смены.
+    # Результат читает вызывающий (handover_on_rotation): живой ответ ключа, не транскрипт.
     local account_limited=0
-    if [ "${ACCOUNT_ROTATION:-0}" = 1 ] && [ "${JUDGE_WORK_MIN:-0}" -ge "${LIMIT_SAY_MIN:-3}" ] \
+    ROTATION_ACCOUNT_LIMITED=0
+    if [ "${ACCOUNT_ROTATION:-0}" = 1 ] \
        && python3 "$HARNESS_SCRIPTS/account-switch.py" --в-лимите >/dev/null 2>&1; then
+        ROTATION_ACCOUNT_LIMITED=1
         account_limited=1; forced=1
         forced_why="аккаунт в лимите, переход на ${ACCOUNT_TARGET:-другой аккаунт}: передачу написать нечем"
     fi
@@ -4801,6 +4985,9 @@ rotate_clear() {
     fi
     jlog "rotate_command" "$SESSION_ID" "режим clear: $REASON — поручение подано в tmux"
     ordered_at=$(date +%s)
+    # Первое поручение ротации: не уложится быстрый путь — тяжёлый подаст тот же
+    # регламент снова, а передача, написанная по этому, для его двери так же честна.
+    ROTATION_ORDERED_AT="$ordered_at"
 
     # Ждём того же, что и тяжёлый путь: ход закончен И панель молчит. Одного
     # молчания мало — ход мог возобновиться; одной метки мало — она осталась бы
@@ -4872,11 +5059,19 @@ rotate_full() {
         return 1
     fi
     say "шлю команду завершения в tmux '$TMUX_SESSION'"
+    # Обычный путь спрашивает ту же дверь ДО поручения по той же причине, что
+    # и быстрый: под лимитом ждать нечего. «Аккаунт в лимите» известен только ей;
+    # под лимитом поручение не собирается: тот же прямой «/exit», что и у принудительной ротации.
+    дверь_ротации 0 || return $?   # тяжёлый путь: до «/exit» и до поручения
+    local handover direct_exit=0 HANDOVER_STUB_NOTE=""
+    handover=$(handover_on_rotation "${ACCOUNT_ROTATION:-0}" "${ROTATION_ACCOUNT_LIMITED:-0}" "$FORCE_ROTATE")
+    [ "$handover" = модель ] || direct_exit=1
+    [ "$handover" != слепок ] || снять_слепок "сразу «/exit»"
     # Запросивший ротацию агент регламент уже отработал — ему нужен выход, а не
     # поручение закрываться: второе поручение он начал бы выполнять заново.
     # Имя файла передачи — строго docs/handover/SESSION-HANDOFF-<дата>.md (С-6):
     # по этой маске его ищут handover-check, stop_reminder и session_state.
-    if [ "$FORCE_ROTATE" = 1 ]; then PROMPT="/exit"
+    if [ "$direct_exit" = 1 ]; then PROMPT="/exit"
     # Поручение НЕ требует выхода: выйти агент не может (см. выход_из_ротации),
     # а попытка выйти «как принято в проекте» — через `--rotate-now` — ставит
     # второй сторож в очередь за локом ЭТОГО прогона и вешает обоих (улика
@@ -4889,14 +5084,10 @@ rotate_full() {
     # по началу сессии — «передача ЭТОЙ смены написана» (довод 0). Окно в
     # полчаса, стоявшее тут сперва, отказывало честному уходу: между передачей
     # и уходом лежат коммит и прогон ворот, 20–40 минут (ревью F1-gen-02).
-    #
-    # Обычный путь спрашивает ту же дверь ДО поручения по той же причине, что
-    # и быстрый: под лимитом ждать нечего.
-    дверь_ротации 0 || return $?   # тяжёлый путь: до «/exit» и до поручения
     # «/exit» — команда смены сессии: её дверь паузой не гасится (agent_prompt
     # — служебный толчок, его пауза держит и «/exit» не пропустила бы).
     local send_fn=agent_prompt
-    [ "$FORCE_ROTATE" = 1 ] && send_fn=agent_rotation_prompt
+    [ "$direct_exit" = 1 ] && send_fn=agent_rotation_prompt
     PANE_REFUSAL=""
     if ! "$send_fn" "$PROMPT"; then
         if [ -n "$PANE_REFUSAL" ]; then
@@ -4921,14 +5112,14 @@ rotate_full() {
     local tasks_live=0 task_waited=0 tasks_capped=0
     # Счёт попыток по диалогу: он и решает, чем отвечать (клавиши_подтверждения).
     local dialog_tries=0 dialog_rounds=0 dialog_capped=0 pane_text="" picked="" keys="" held=0 sent="" screen="" pick_num=""
-    local helpers_hold=0
+    local helpers_hold=0 key_limit_said=0
     # Момент поручения: ходы, законченные ДО него, к ротации отношения не имеют.
     local ordered_at; ordered_at=$(date +%s)
     # Принудительный путь «/exit» УЖЕ подал — цикл обязан это знать: иначе
     # ветка диалога спит, и на «Background work is running» первая клавиша
     # уходит лишь по сроку регламента, ~930 с (авария 13.11.2026, 01:38:
     # восемь минут без ответа, «1» нажал владелец).
-    [ "$FORCE_ROTATE" = 1 ] && { exit_sent=1; deadline=${ROTATE_EXIT_WAIT_SEC:-180}; }
+    [ "$direct_exit" = 1 ] && { exit_sent=1; deadline=${ROTATE_EXIT_WAIT_SEC:-180}; }
     while :; do
         sleep 30; waited=$((waited + 30))
         alive=1; tmux has-session -t "=$TMUX_SESSION" 2>/dev/null || alive=0
@@ -4936,6 +5127,10 @@ rotate_full() {
         verdict=$(смена_состоялась "$alive" "$pane" "$(свежий_id)" "$SESSION_ID")
         idle=$(простой_панели)
         turn_done=$(ход_завершён_после "$ordered_at")
+        if [ "$exit_sent" = 0 ] && [ "$key_limit_said" = 0 ] && shift_key_limited; then
+            say "ключ смены в лимите (живой --в-лимите = 0) — хода не будет, срок ожидания хода выбран"
+            key_limit_said=1; deadline=$waited
+        fi
         helpers_hold=0; rotation_helpers_gate || helpers_hold=1
         # Раньше признака задач: пока диалог не подтверждён, «/exit» не исполнится
         # НИКОГДА, и ожидание задачи было бы ожиданием того, чего никто не ждёт.
@@ -5049,7 +5244,9 @@ rotate_full() {
                 deadline=$(( waited + 60 )); continue ;;
             ждём) continue ;;
             выход|принудительно)
-                if [ "$act" = принудительно ]; then
+                if [ "$act" = принудительно ] && [ "$key_limit_said" = 1 ]; then
+                    say "ключ смены в лимите — хода не будет, ввожу «/exit»"
+                elif [ "$act" = принудительно ]; then
                     say "срок ${deadline}с вышел, а агент ещё в ходу (ход завершён: ${turn_done}, простой ${idle}с) — ввожу «/exit» всё равно"
                 else
                     say "агент закончил ход после поручения и панель молчит ${idle}с — регламент отработан, ввожу «/exit» за него"
@@ -5065,7 +5262,7 @@ rotate_full() {
                 # второй вопрос — с мигом, назначенным ПОСЛЕ выхода, — отказал
                 # бы всегда (F1-gen-01, первая половина).
                 if [ "$exit_sent" = 0 ] && [ "$FORCE_ROTATE" = 0 ]; then
-                    дверь_ротации "$ordered_at" || return $?
+                    дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}" || return $?
                     # Перезагрузка заменяет «/exit»: помощников, паузу, задачи и
                     # занятость машины спрашиваем заново, ворота выше стояли минуты назад.
                     local rb_paused=0 rb_tasks=0 rb_helpers=0 rb_busy=0 rb_busy_out="" rb_busy_rc=0

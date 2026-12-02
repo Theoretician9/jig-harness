@@ -11,6 +11,8 @@ CLI:
       строки crontab всех заданий реестра, по одной в строке (для USTANOVIT.sh)
   process_library.py checks-service <id>   rc 0 — запись идёт службой потока проверок
   process_library.py checks-ids            id таких записей, по одному в строке
+  process_library.py runs-when-off <id>    rc 0 — запуск идёт и при выключателе off
+      (исключение или запись службы проверок): один старт python на вопрос обёртки
   process_library.py checks-units <каталог> <проект> <журналы> <пользователь>
       пишет harness-checks.slice и пары harness-<id>.service/.timer; потолки —
       из $HARNESS_CONF (CHECKS_CPU_WEIGHT, CHECKS_CPU_QUOTA, CHECKS_MEMORY_HIGH, CHECKS_MEMORY_MAX)
@@ -36,7 +38,6 @@ HARNESS_PROCESS_LIBRARY_LOCAL — путь к слою установки, HARNE
 """
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -485,6 +486,8 @@ def wrap_crontab(text: str, project: str, job_list=None) -> tuple:
 
 
 def _cli_wrap(argv: list) -> int:
+    # subprocess — только здесь: вопрос обёртки (runs-when-off) идёт на каждый запуск при off.
+    import subprocess
     вход = выход = None
     i = 0
     while i < len(argv):
@@ -525,6 +528,8 @@ def main(argv: list) -> int:
         return 0
     if len(argv) == 2 and argv[0] == "checks-service":
         return 0 if argv[1] in checks_ids() else 1
+    if len(argv) == 2 and argv[0] == "runs-when-off":
+        return 0 if is_exempt(argv[1]) or argv[1] in checks_ids() else 1
     if argv == ["checks-ids"]:
         print("\n".join(checks_ids()))
         return 0
@@ -540,7 +545,7 @@ def main(argv: list) -> int:
         return _cli_carry_own(*argv[1:])
     print("process_library.py exempt <id> | cron-lines <реестр> <проект> <журналы> | checks-service <id> | "
           "checks-ids | checks-units <каталог> <проект> <журналы> <пользователь> | wrap-crontab [--вход Ф] [--выход Ф] | "
-          "carry-own <прежний> <пакет> <прежняя сборка|->",
+          "carry-own <прежний> <пакет> <прежняя сборка|-> | runs-when-off <id>",
           file=sys.stderr)
     return 2
 

@@ -735,6 +735,18 @@ def case_no_overlap(tmp: Path) -> None:
     check("цикл зависит_от — код 1", 1, code)
     check("цикл назван словом «цикл»", True, "цикл" in text)
 
+    # Живой случай 29.11: в зависит_от путь файла вместо номера части — падение TypeError
+    # вместо отказа, и задачу нельзя было запустить, не зная, какой файл чинить.
+    s = Stand(tmp / "зависит-строкой")
+    s.task_in_plan("T", [part(s.file("src/a.py")),
+                         part(s.file("src/b.py"), deps=["src/a.py"])])
+    s.write()
+    code, _, text = s.decide("T")
+    check("зависит_от строкой — код 1 (DataError), не падение", 1, code)
+    check("зависит_от строкой — отказ без Traceback", False, "Traceback" in text)
+    check("зависит_от строкой — названы файл плана, часть 2 и значение", True,
+          "P.md" in text and "часть 2" in text and "src/a.py" in text)
+
     s = Stand(tmp / "без-файлов")
     s.task_in_plan("T", [{"файлы": [], "вид": "код", "зависит_от": []}])
     s.write()

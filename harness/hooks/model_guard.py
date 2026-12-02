@@ -33,10 +33,13 @@
 from __future__ import annotations
 
 import datetime
+import difflib
 import fnmatch
+import hashlib
 import json
 import re
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -310,6 +313,111 @@ def путь_из_команды(cmd: str, карта: dict) -> str:
     return ""
 
 
+def раздел_опыта(d: dict) -> dict:
+    """Раздел «опыт_sonnet» таблицы; {} — не прочитан."""
+    р = d.get("опыт_sonnet")
+    return р if isinstance(р, dict) else {}
+
+
+def опыт_включён() -> bool:
+    """Выключатель MODEL_SONNET_TRIAL=1 в harness.conf; нет ключа — выкл."""
+    try:
+        return str(конф.конфиг(конф.путь_harness_conf()).get("MODEL_SONNET_TRIAL") or "") == "1"
+    except Exception:
+        return False
+
+
+def половина_карточки(карточка: str) -> str:
+    """«sonnet» или «opus»: чётность sha256 id — у карточки всегда одна модель."""
+    сумма = int(hashlib.sha256(карточка.encode("utf-8")).hexdigest(), 16)
+    return "sonnet" if сумма % 2 == 0 else "opus"
+
+
+def карточка_по_пути(путь: str) -> str:
+    """Первый сегмент после `.tasks/`; «» — путь не карточки."""
+    чистый = путь
+    for префикс in (str(КОРЕНЬ) + "/", "./"):
+        if чистый.startswith(префикс):
+            чистый = чистый[len(префикс):]
+    м = re.match(r"\.tasks/([^/]+)/", чистый)
+    return м.group(1) if м else ""
+
+
+def карточки_мутаций(cmd: str, опыт: dict) -> list[str]:
+    """Карточки запуска мутаций из команды; [] — это не запуск мутаций.
+    У шага нет файла-артефакта, поэтому шаг узнаётся по команде."""
+    признак = str(опыт.get("признак_мутаций") or "")
+    if not признак:
+        return []
+    try:
+        м = re.search(признак, cmd)
+    except re.error:
+        return []
+    if not м or not м.groups():
+        return []
+    return [к for к in м.group(1).split(",") if к]
+
+
+def половина_опыта(вид: str, карточки: list[str], опыт: dict) -> str:
+    """Половина опыта для этих карточек; «» — опыта нет (выкл, вид не из
+    «виды», карточки нет или они в разных половинах)."""
+    if not опыт or not карточки or вид not in (опыт.get("виды") or []):
+        return ""
+    if not опыт_включён():
+        return ""
+    половины = {половина_карточки(к) for к in карточки}
+    return половины.pop() if len(половины) == 1 else ""
+
+
+def deny_опыт(вид: str, карточка: str, нужна: str, сейчас: str, путь: str,
+              сама_смена: bool) -> int:
+    журнал({"исход": "отказ", "вид": вид, "нужна": нужна, "сейчас": сейчас, "файл": путь,
+            "карточка": карточка})
+    ход = (f"  bash scripts/model.sh --только-сессия {нужна}" if сама_смена else
+           f"  перезапусти помощника с моделью {нужна} (поле model у Agent)")
+    print(
+        f"Запись остановлена хуком: идёт опыт sonnet (владелец 28.11.2026): "
+        f"шаг «{вид}» карточки {карточка} делается моделью {нужна}, "
+        f"а сейчас в панели {сейчас}.\n\n"
+        "Назначение строгое в обе стороны: иначе трудные карточки уходят opus "
+        "по привычке, и сравнение моделей врёт отбором.\n\n"
+        "Законный ход — узнать модель прибором и запустить шаг ею:\n"
+        f"  bash scripts/model-for.sh {вид} {карточка}\n{ход}\n"
+        "Если нельзя (лимит на нужной модели), открой дверь:\n"
+        "  python3 scripts/model-guard-door.py --почему 'почему именно так'\n"
+        "Причина уходит в журнал, дверь закрывается сама через 15 минут.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def мелкая_правка(d: dict, вид: str, сейчас: str, payload: dict, карта: dict) -> bool:
+    """Вид из «мелкая_правка» её моделью: строки вида в дереве помощника (новый файл
+    целиком) + эта правка ≤ «предел_строк». Запись оболочкой не измерить — не мелкая."""
+    м, вход = d.get("мелкая_правка") or {}, payload.get("tool_input") or {}
+    if вид not in (м.get("виды") or []) or род(сейчас) != род(str(м.get("модель"))):
+        return False
+    файл = Path(str(payload.get("cwd") or КОРЕНЬ)) / str(вход.get("file_path") or "")
+    пары = ([(файл.read_text(encoding="utf-8") if файл.exists() else "", вход["content"])]
+            if "content" in вход else [(п.get("old_string", ""), п["new_string"])
+                                       for п in вход.get("edits") or [вход] if "new_string" in п])
+    git = ["git", "-C", str(файл.parent)]
+    верх = subprocess.run(git + ["rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if not пары or верх.returncode:
+        return False
+    git[2] = верх.stdout.strip()
+    итог = sum(max(и2 - и1, й2 - й1) for а, б in пары for т, и1, и2, й1, й2 in difflib
+               .SequenceMatcher(None, а.splitlines(), б.splitlines(), autojunk=False)
+               .get_opcodes() if т != "equal")
+    for доводы, строк in ((["diff", "HEAD", "--numstat"], lambda с: max(map(int, с.split("\t")[:2]))),
+                          (["ls-files", "-o", "--exclude-standard"],
+                           lambda с: len((Path(git[2]) / с).read_text(errors="replace").splitlines()))):
+        вывод = subprocess.run(git + доводы, capture_output=True, text=True).stdout.splitlines()
+        итог += sum(строк(с) for с in вывод if not с.startswith("-\t")
+                    and вид_по_пути(с.split("\t")[-1], карта)[0] == вид)
+    return итог <= int(м.get("предел_строк") or 0)
+
+
 def судить(payload: dict) -> int:
     инструмент = payload.get("tool_name")
     d_карта = маски_артефактов()
@@ -317,21 +425,32 @@ def судить(payload: dict) -> int:
         журнал({"исход": "файл масок не прочитан", "файл": str(АРТЕФАКТЫ),
                 "слово": "model-artifacts"})
         return 0
+    d = данные()
+    опыт = раздел_опыта(d)
+    карточки: list[str] = []
+    путь = ""
+    вид, кто = "", ""
     if инструмент == "Bash":
-        путь = путь_из_команды(str((payload.get("tool_input") or {}).get("command") or ""),
-                               d_карта)
-        if not путь:
-            return 0
+        команда = str((payload.get("tool_input") or {}).get("command") or "")
+        # До ветки «путь пуст»: у мутаций артефакта нет, бумагу пишет acceptance.py.
+        карточки = карточки_мутаций(команда, опыт)
+        if карточки:
+            вид = "мутации"
+        else:
+            путь = путь_из_команды(команда, d_карта)
+            if not путь:
+                return 0
     elif инструмент in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         путь = str((payload.get("tool_input") or {}).get("file_path") or "")
     else:
         return 0
-    if not путь:
+    if not путь and not вид:
         return 0
-    d = данные()
-    вид, кто = вид_по_пути(путь, d_карта)
-    if not вид:
-        return 0
+    if путь:
+        вид, кто = вид_по_пути(путь, d_карта)
+        if not вид:
+            return 0
+        карточки = [к for к in [карточка_по_пути(путь)] if к]
     причина = причина_двери()
     дверь = len(причина) >= ПРИЧИНА_МИН
     if кто == "помощник" and not дверь:
@@ -340,16 +459,33 @@ def судить(payload: dict) -> int:
     нужна = str((d.get("модели") or {}).get(вид) or d.get("умолчание") or "")
     if not нужна:
         return 0
+    половина = половина_опыта(вид, карточки, опыт)
+    if половина == "sonnet":
+        нужна = str(опыт.get("модель") or нужна)
     сейчас = модель_сессии(транскрипт_пишущего(payload))
     if not сейчас:
         журнал({"исход": "модель не прочитана", "вид": вид, "файл": путь})
         return 0
+    if мелкая_правка(d, вид, сейчас, payload, d_карта):
+        журнал({"исход": "мелкая правка", "вид": вид, "модель": сейчас, "файл": путь})
+        return 0
     if род(сейчас) == род(нужна):
+        for к in (карточки if половина else []):
+            журнал({"исход": "опыт", "вид": вид, "карточка": к, "половина": половина,
+                    "модель": сейчас, "агент": payload.get("agent_id")})
         return 0
     if дверь:
-        журнал({"исход": "дверь", "вид": вид, "нужна": нужна, "сейчас": сейчас,
-                "почему": причина, "файл": путь})
+        if половина:
+            for к in карточки:
+                журнал({"исход": "дверь", "вид": вид, "нужна": нужна, "сейчас": сейчас,
+                        "почему": причина, "файл": путь, "карточка": к,
+                        "половина": половина})
+        else:
+            журнал({"исход": "дверь", "вид": вид, "нужна": нужна, "сейчас": сейчас,
+                    "почему": причина, "файл": путь})
         return 0
+    if половина:
+        return deny_опыт(вид, ",".join(карточки), нужна, сейчас, путь, пишет_сама_смена(payload))
     return deny(вид, нужна, сейчас, путь, пишет_сама_смена(payload))
 
 

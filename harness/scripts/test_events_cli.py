@@ -26,9 +26,11 @@
 Механизм зовётся с дверями HARNESS_LOG_DIR / HARNESS_EVENTS_STATE /
 HARNESS_DEVMAP; путь к CLI — дверь HARNESS_EVENTS_CLI. Механизм боевых журналов
 не видит: в стенде 6 отказов, в боевом guard.jsonl — больше 1600; ответ с
-боевым числом выдал бы утечку двери. Второй стенд — КОПИЯ боевых журналов
-(проба только читает их для копирования, каталог копии 0700, удаляется в
-конце): бюджет обязан держаться на боевом объёме, а не на десяти строках.
+боевым числом выдал бы утечку двери. Второй стенд — ШИРОКИЙ: по журналу на
+каждую запись реестра journals.yaml, у каждого свой src и битая строка.
+Бюджет давит ширина (сколько журналов, src, отклонений), а не байты: копия
+боевых журналов (≈300 МБ) судила то же, но время пробы росло с боевым
+LOG_DIR и под нагрузкой упиралось в таймаут (флейк ворот 28.11.2026).
 Снимок /var/log/harness/.events до и после.
 
     python3 scripts/test_events_cli.py
@@ -89,10 +91,9 @@ def skip(name: str, why: str) -> None:
 
 
 def live_volume_mb() -> float:
-    """Объём боевых журналов, которые копируются в стенд (те же файлы, что берёт
-    copy_live_stand). Малый объём — свойство машины, а не поломка CLI: случаи,
+    """Объём боевых журналов корня, из которых case_install берёт образцы прав. Малый объём — свойство машины, а не поломка CLI: случаи,
     что судят боевой объём, при нём не судятся, а не краснеют."""
-    files = list(LIVE_SRC.glob("*.jsonl")) + list(LIVE_SRC.glob("evo/*.jsonl"))
+    files = list(LIVE_SRC.glob("*.jsonl"))
     return sum(p.stat().st_size for p in files
                if not p.is_symlink() and os.access(p, os.R_OK)) / 1e6
 
@@ -216,28 +217,35 @@ def build_stand(root: Path) -> dict:
     return {"log": log, "state": state, "devmap": root / "dev-map.yaml", "refusals": by_path}
 
 
-def copy_live_stand(root: Path) -> dict:
-    """Копия боевых журналов (только чтение боевых; CLI потом видит ТОЛЬКО
-    копию) плюс две подложенные строки потерь — факт, который знает лишь стенд.
-    Симлинк tokens.jsonl не копируется: он второй раз тот же месяц."""
-    src = LIVE_SRC
+def build_wide_stand(root: Path) -> dict:
+    """По журналу на КАЖДУЮ запись реестра (список разобран из journals.yaml, а
+    не вписан): своя строка v1 с ошибкой от своего src и битая строка. Ответ
+    обязан держать бюджет, когда журналов и src столько же, сколько у машины;
+    журналов с битыми строками больше, чем влезает, — journals обязан срезать."""
+    import yaml
+    registry = (yaml.safe_load((ROOT / "harness" / "config" / "journals.yaml")
+                               .read_text(encoding="utf-8")) or {}).get("journals") or {}
     log = root / "log"
     state = log / ".events"
     state.mkdir(parents=True)
     os.chmod(root, 0o700)
-    for p in list(src.glob("*.jsonl")) + list(src.glob("evo/*.jsonl")):
-        if p.is_symlink() or not os.access(p, os.R_OK):
-            continue
-        dst = log / p.relative_to(src)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p, dst)
+    files = set()
+    for i, (name, entry) in enumerate(registry.items()):
+        base = root / "panel-state" if entry.get("dir") == "panel_state" else log
+        path = base / entry["file"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = v1(1 + i / 100, f"scripts/wide/{name}-writer.sh", "wide.failed", "error", TASK, "arg")
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n{битая строка широкого стенда\n")
+        files.add(path)
     write_jsonl(state / "lost.jsonl", [
         {"ts": local(0.3), "journal": "guard", "src": SRC_GUARD, "reason": "lock-timeout", "kind": "lost"},
         {"ts": local(0.2), "journal": "gates", "src": "scripts/pre-commit-gate.sh", "reason": "short-write",
          "kind": "lost"},
     ])
     make_devmap(root / "dev-map.yaml")
-    return {"log": log, "state": state, "devmap": root / "dev-map.yaml"}
+    return {"log": log, "state": state, "devmap": root / "dev-map.yaml",
+            "registered": len(registry), "files": len(files)}
 
 
 def run(stand: dict, *args: str, extra: dict | None = None, as_user: str | None = None,
@@ -275,16 +283,14 @@ def first_line(text: str) -> str:
     return lines[0] if lines else ""
 
 
-def answer_shape(name: str, cmd: str, rc: int, out: str, err: str,
-                 next_needs_volume: bool = False) -> None:
+def answer_shape(name: str, cmd: str, rc: int, out: str, err: str) -> None:
     """Общее для каждого непустого ответа: rc 0, бюджет, «дальше:» последней строкой."""
     check(f"{name}: rc 0", 0, rc)
     if rc != 0:
         print(f"     stderr: {err.strip()[:300]}")
     n = tokens(out)
     check(f"{name}: в бюджете {BUDGET[cmd]} токенов (вышло {n})", True, 0 < n <= BUDGET[cmd])
-    judge = check_volume if next_needs_volume else check
-    judge(f"{name}: последняя строка — «дальше:»", True, last_line(out).startswith("дальше:"))
+    check(f"{name}: последняя строка — «дальше:»", True, last_line(out).startswith("дальше:"))
 
 
 def line_with(text: str, *needles: str) -> str:
@@ -679,23 +685,26 @@ def main() -> int:
         check("неизвестная задача: «просмотрено N журналов, M строк»", True, "просмотрено" in out)
         check("неизвестная задача: подсказки не выдумано", False, "дальше:" in out)
 
-        print("── БОЛЬНОЙ: боевой объём — бюджет держится на копии всех журналов (крит. 14а в объёме Ф1) ──")
-        copy = copy_live_stand(base / "copy")
-        mb = sum(p.stat().st_size for p in copy["log"].rglob("*.jsonl")) / 1e6
-        print(f"     копия: {mb:.1f} МБ")
-        check_volume("копия не меньше 20 МБ (иначе это не боевой объём)", True, mb >= MIN_LIVE_MB)
+        print("── БОЛЬНОЙ: ширина машины — бюджет держится на журнале каждой записи реестра (крит. 14а) ──")
+        wide = build_wide_stand(base / "wide")
+        print(f"     широкий стенд: записей реестра {wide['registered']}, файлов {wide['files']}")
+        check("проба: стенд несёт журнал каждой записи реестра (реестр не пуст)", True,
+              wide["registered"] > 0 and wide["files"] > 0)
         spent = 0
         for cmd in ("status", "journals", "lost"):
-            rc, out, err = run(copy, cmd)
-            answer_shape(f"копия {cmd}", cmd, rc, out, err, next_needs_volume=(cmd == "journals"))
+            rc, out, err = run(wide, cmd)
+            answer_shape(f"широкий {cmd}", cmd, rc, out, err)
             spent += tokens(out)
             if cmd == "status":
-                check("копия status: строка потерь с числом 2 (подложено стендом)", True,
+                check("широкий status: строка потерь с числом 2 (подложено стендом)", True,
                       bool(re.search(r"(?<!\d)2(?!\d)", line_with(out, "потер"))))
+            if cmd == "journals":
+                check("широкий journals: отклонений больше бюджета — названо «срезано:»", True,
+                      "срезано:" in out)
             if cmd == "lost":
-                check("копия lost: обе подложенные причины", (True, True),
+                check("широкий lost: обе подложенные причины", (True, True),
                       ("lock-timeout" in out, "short-write" in out))
-        print(f"     цена трёх ответов на копии: {spent} токенов")
+        print(f"     цена трёх ответов на широком стенде: {spent} токенов")
 
         print("── неверный вызов: rc 2 с причиной ──")
         # rc 2 даёт и сам python на несуществующий файл скрипта: голый код

@@ -225,6 +225,18 @@ def _git(repo: Path, *args: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, **kw)
 
 
+# Карта и её архив коммитятся вместе: перенос в архив (archive-map.py --перенести)
+# меняет оба файла, а гейт check-map-keeps-tasks.py отвергает карту, из которой
+# id исчез, без архива того же коммита.
+MAP_FILES = ("dev-map.yaml", "docs/dev-map-archive.yaml")
+
+
+def dirty_map_files(repo: Path) -> list[str]:
+    """Файлы карты, которые в рабочем дереве отличаются от HEAD или индекса."""
+    out = _git(repo, "status", "--porcelain", "-z", "--", *MAP_FILES).stdout
+    return [entry[3:] for entry in out.split("\0") if entry]
+
+
 def commit_cards(map_path: Path, line_id: str, chosen: list) -> None:
     """Коммитит СВОИ карточки сразу, под локом карты: незакоммиченная карта в
     основном дереве останавливает очередь слияния для всех помощников (код 4).
@@ -237,6 +249,19 @@ def commit_cards(map_path: Path, line_id: str, chosen: list) -> None:
     ids = [НАЧАЛО.search("".join(card)).group(2) for card in chosen]
     commit_from_head(map_path, lambda head, name: {name: insert_cards(head(name), line_id, chosen)},
                      ids, "запись")
+
+
+def merge_queue_lock():
+    """Замок очереди слияния без ожидания; None — занят. Коммит в master посреди пачки
+    начинает её круг заново, а держим до конца коммита: иначе окно на время pre-commit."""
+    from config import log_dir
+    handle = open(Path(log_dir()) / "merge-queue.lock", "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
 
 
 def commit_from_head(map_path: Path, edit, ids: list, what: str) -> None:
@@ -277,8 +302,14 @@ def commit_from_head(map_path: Path, edit, ids: list, what: str) -> None:
                    f"Писатель карты коммитит свою запись сам: грязная карта в основном\n"
                    f"дереве держит очередь слияния.\n\n"
                    + "".join(f"Dev-Map: {i}\n" for i in ids))
-        done = subprocess.run(["bash", str(COMMIT_WRAPPER), "--base", base, "-F", "-"],
-                              cwd=repo, env=env, input=message, capture_output=True, text=True)
+        queue = merge_queue_lock()
+        if queue is None:
+            print("карта записана, коммит отложен: пачка очереди слияния держит замок, "
+                  "карту закоммитит очередь в начале круга", file=sys.stderr)
+            return
+        with queue:
+            done = subprocess.run(["bash", str(COMMIT_WRAPPER), "--base", base, "-F", "-"],
+                                  cwd=repo, env=env, input=message, capture_output=True, text=True)
     if done.returncode:
         tail = (done.stderr.strip().splitlines() or ["?"])[-1]
         print(f"карта записана, коммит не лёг (код {done.returncode}): {tail}", file=sys.stderr)

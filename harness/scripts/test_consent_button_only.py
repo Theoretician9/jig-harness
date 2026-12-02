@@ -1117,14 +1117,43 @@ def name_of(node: ast.AST) -> str | None:
     return None
 
 
+def probe_train_judge() -> None:
+    """Вид «поезд» вынут из таблицы вид → файл — значит, его судью держит эта проба.
+
+    Замок 2 поезда зовёт train_consent.admit, и ни одна дверь не судит «поезд» кнопкой:
+    иначе нажатое «Да» стало бы согласием на срок мимо журнала входящих."""
+    tree = ast.parse(DEPLOY_GUARD.read_text(encoding="utf-8"))
+    lock = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_согласие_поезда"), None)
+    admits = lock is not None and any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "admit"
+        and name_of(n.func.value) == "train_consent" for n in ast.walk(lock))
+    verdict("AST) deploy_guard._согласие_поезда судит поезд через train_consent.admit", admits,
+            "функции нет" if lock is None else "train_consent.admit в замке 2 не зовётся")
+    by_button = []
+    for path in sorted(SCRIPTS.rglob("*.py")):
+        if path.name.startswith("test_"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and name_of(node.func) == "судить_кнопкой" and node.args
+                    and isinstance(node.args[0], ast.Constant) and node.args[0].value == "поезд"):
+                by_button.append(f"{path.relative_to(SCRIPTS)}:{node.lineno}")
+    verdict("AST) вид «поезд» нигде не судится кнопкой (судить_кнопкой(\"поезд\", …))", not by_button,
+            f"зовы: {by_button}")
+
+
 def probe_one_judge() -> None:
     print("— один судья (AST, spec §8 m9)")
     # Обратимые виды необратимой двери не имеют: «спека», «слой-человека» и
     # «собеседник» судит согласие_кнопкой их потребителя (слой человека —
     # self-set.py, собеседник — диспетчер канала), а не таблица ниже.
-    kinds = set(consent_kinds()) - {"спека", "слой-человека", "собеседник"}
-    verdict("AST) таблица вид → файл = owner_word.ВИДЫ_СОГЛАСИЯ без обратимых", bool(kinds) and kinds == set(JUDGE_FILES),
-            f"ВИДЫ_СОГЛАСИЯ−обратимые = {sorted(kinds)}, таблица = {sorted(JUDGE_FILES)}")
+    # «Поезд» кнопкой не судится вовсе: «Да» вида «поезд» задним числом в Telegram не
+    # сверить, поэтому замок 2 поезда (deploy_guard._согласие_поезда) судит согласие на
+    # срок по журналу входящих через train_consent.admit — это проверено отдельно ниже.
+    kinds = set(consent_kinds()) - {"спека", "слой-человека", "собеседник", "поезд"}
+    verdict("AST) таблица вид → файл = owner_word.ВИДЫ_СОГЛАСИЯ без обратимых и поезда",
+            bool(kinds) and kinds == set(JUDGE_FILES),
+            f"ВИДЫ_СОГЛАСИЯ−обратимые−поезд = {sorted(kinds)}, таблица = {sorted(JUDGE_FILES)}")
+    probe_train_judge()
     sign_at = judge_param_index("разрешение", "признак")
     for path in sorted({p for files in JUDGE_FILES.values() for p in files}):
         tree = ast.parse(path.read_text(encoding="utf-8"))

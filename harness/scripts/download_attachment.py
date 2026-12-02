@@ -41,6 +41,8 @@ import config as конф                                     # noqa: E402
 # Порядок важен: у фотографии есть и .photo, и (иногда) .thumbnail — брать надо
 # оригинал. Внутри .photo элементы идут по возрастанию размера, поэтому нужен
 # ПОСЛЕДНИЙ: первый — это превью 90×90, на нём ничего не разобрать.
+# Адрес Bot API переопределяем для стенда пробы.
+АДРЕС_API = os.environ.get("TG_API_BASE", "https://api.telegram.org").rstrip("/")
 ВИДЫ = ("photo", "document", "voice", "audio", "video", "video_note", "animation", "sticker")
 
 
@@ -95,7 +97,7 @@ def скачать(сообщение: dict, токен: str, каталог: Pa
             "во входящем нет вложения: ни одного из полей " + ", ".join(ВИДЫ)
         )
     ответ = запрос(
-        f"https://api.telegram.org/bot{токен}/getFile?"
+        f"{АДРЕС_API}/bot{токен}/getFile?"
         + urllib.parse.urlencode({"file_id": file_id})
     )
     if not ответ.get("ok"):
@@ -112,7 +114,7 @@ def скачать(сообщение: dict, токен: str, каталог: Pa
 
     каталог.mkdir(parents=True, exist_ok=True)
     куда = каталог / имя_файла(file_path, file_id, вид)
-    ссылка = f"https://api.telegram.org/file/bot{токен}/{urllib.parse.quote(file_path)}"
+    ссылка = f"{АДРЕС_API}/file/bot{токен}/{urllib.parse.quote(file_path)}"
     try:
         with urllib.request.urlopen(ссылка, timeout=СЕКУНД_НА_ЗАПРОС) as поток, куда.open("wb") as ф:
             shutil.copyfileobj(поток, ф)

@@ -152,6 +152,27 @@ FAIL_DURING=1 run_gates --хакатон
 case_check "стенд: красная проверка даёт код 1" "1" "$GATES_RC"
 case_check "код = код выхода ворот (красный прогон)" "$GATES_RC" "$(last код)"
 
+echo "── 1в. «прогон» итога связывает его с проверками этого прогона (В-3) ──"
+# Читатель основы (update.py, основа по sha) ищет проверки итога по "прогон" = data.run
+# строк gate.check в gates-timing.jsonl. Не тот run или его нет — итог без проверок.
+TIMING="$LOGS/gates-timing.jsonl"
+t0=0; [ -f "$TIMING" ] && t0=$(grep -c . "$TIMING")
+run_gates --хакатон
+RUN_OF_CHECKS=$(python3 - "$TIMING" "$t0" <<'PY'
+import json, sys
+from pathlib import Path
+path, skip = Path(sys.argv[1]), int(sys.argv[2])
+rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()[skip:] if x.strip()] if path.exists() else []
+runs = sorted({(r.get("data") or {}).get("run", "нет-run") for r in rows if r.get("event") == "gate.check"})
+print(runs[0] if len(runs) == 1 else f"run проверок этого прогона: {runs}")
+PY
+)
+RUN_SUMMARY=$(last прогон)
+RUN_FORM='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2} [0-9]+$'
+case_check '"прогон" строки итога = run проверок этого прогона в gates-timing.jsonl (вид "<время начала> <pid>")' \
+    "$RUN_OF_CHECKS" \
+    "$(grep -E "$RUN_FORM" <<< "$RUN_SUMMARY" || echo "не вида «<время начала> <pid>»: $RUN_SUMMARY")"
+
 echo "── 2. --хакатон, неотслеживаемый файл ──"
 printf 'лишний\n' > "$EXTRA"
 run_gates --хакатон

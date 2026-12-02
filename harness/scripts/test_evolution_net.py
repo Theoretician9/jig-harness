@@ -348,6 +348,8 @@ class Stand:
             "PYTHONDONTWRITEBYTECODE": "1", "TMUX_SESSION": self.tmux_session,
             "PATH": f"{self.root / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "PANE_ENTER_DELAY": "0",
+            # случайный сон тика (до 12 с) на сотне тиков стенда — четверть часа простоя
+            "EVOLUTION_POLL_JITTER_MAX_S": "0",
         })
         env.update(extra)
         return env
@@ -2323,8 +2325,8 @@ def sign_peer_name(base: Path, keys: Keys) -> None:
 
 def sign_peer_key(base: Path, keys: Keys) -> None:
     """Строка ключа копии сети «<имя> namespaces=…» в allowed_signers — формат списка,
-    не след установки (живой случай 20.11: «Да» на ключ sample-27, судья отказал по слову
-    sample-27 из PUBLIC_FORBIDDEN_WORDS, и ключ не занёсся)."""
+    не след установки (живой случай 20.11: «Да» на ключ sample-28, судья отказал по слову
+    sample-28 из PUBLIC_FORBIDDEN_WORDS, и ключ не занёсся)."""
     peer = next(p.split("/")[1][:-3] for p in base_tree(keys) if p.startswith("серверы/") and p.endswith(".md"))
     stranger = f"Copy{secrets.token_hex(3)}"
     st = Stand(base / "peer-key", keys, PUBLIC_FORBIDDEN_WORDS=f"{peer} {stranger}")

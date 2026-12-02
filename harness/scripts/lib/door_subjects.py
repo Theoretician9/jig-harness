@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -301,13 +302,96 @@ def spec_file(task_id: str, root=None) -> Path:
     return path
 
 
-def spec_subject(task_id: str, root=None) -> str:
-    """"<id> <sha256 файла спеки>": правка файла меняет предмет, и нажатие её не покрывает."""
+def _find_card(node, task_id: str) -> dict | None:
+    """Карточка с этим id в разобранной карте (карта вложена списками и словарями)."""
+    if isinstance(node, dict):
+        if node.get("id") == task_id and "status" in node:
+            return node
+        node = list(node.values())
+    if isinstance(node, list):
+        return next((card for card in (_find_card(item, task_id) for item in node) if card), None)
+    return None
+
+
+def queue_dir() -> Path:
+    """Каталог очереди слияния — та же формула, что у merge-queue.py; читается при вызове,
+    потому что проба и установка подменяют его средой."""
+    override = os.environ.get("HARNESS_MERGE_QUEUE_DIR")
+    if override:
+        return Path(override)
+    import config
+    return Path(os.environ.get("HARNESS_LOG_DIR") or config.log_dir()) / "merge-queue"
+
+
+def _queued_branches() -> list[str]:
+    """Ветки заявок: и ждущих (заявки/), и взятых в слияние (взяты/). Сливается ветка, а не
+    дерево заявки, поэтому поле «дерево» не читается; недописанные .tmp-* и битые пропускаются."""
+    branches = []
+    for sub in ("заявки", "взяты"):
+        for path in sorted((queue_dir() / sub).glob("*.json")):
+            try:
+                branch = json.loads(path.read_text(encoding="utf-8")).get("ветка")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(branch, str) and branch and branch not in branches:
+                branches.append(branch)
+    return branches
+
+
+def _git_blob(root: str, branch: str, path: str) -> bytes | None:
+    """Байты файла в ветке или None. Бинарно: текстовый режим git-обёртки сменил бы переводы строк,
+    и sha256 разошёлся бы с тем, что даст файл после слияния."""
     try:
-        digest = hashlib.sha256(spec_file(task_id, root).read_bytes()).hexdigest()
+        done = subprocess.run(["git", "-C", root, "show", f"refs/heads/{branch}:{path}"], capture_output=True,
+                              stdin=subprocess.DEVNULL, timeout=push_subject.GIT_TIMEOUT_SEC,
+                              env=dict(os.environ, GIT_NO_REPLACE_OBJECTS="1"))
+    except subprocess.TimeoutExpired:
+        raise SubjectError(f"git show {branch} не ответил за {push_subject.GIT_TIMEOUT_SEC} с") from None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _queued_spec(task_id: str, root: str) -> list[tuple[str, bytes, float]]:
+    """(ветка, байты спеки, время правки) по каждой заявке очереди, где в ветке есть карточка и спека."""
+    found = []
+    for branch in _queued_branches():
+        card_map = _git_blob(root, branch, "dev-map.yaml")
+        try:
+            card = _find_card(yaml.safe_load(card_map), task_id) if card_map is not None else None
+        except yaml.YAMLError:
+            continue    # карта чужой заявки негодна: одна такая не должна ронять кнопки остальных
+        spec = card.get("spec") if card else None
+        data = _git_blob(root, branch, spec) if isinstance(spec, str) and spec else None
+        if data is not None:
+            stamp = _out(root, "log", "-1", "--format=%ct", f"refs/heads/{branch}", "--", spec)
+            found.append((branch, data, float(stamp)))
+    return found
+
+
+def spec_source(task_id: str, root=None) -> tuple[bytes, float]:
+    """(байты спеки, время её правки): файл в корне или, если его там нет, текст из ветки заявки очереди.
+
+    Спека пишется в ветке и до слияния лежит только там, а владелец одобряет её ДО слияния.
+    Разные тексты в нескольких заявках — отказ: какой одобряется, кнопка не знает."""
+    try:
+        path = spec_file(task_id, root)
+    except SubjectError:
+        import spec_approval
+        queued = _queued_spec(task_id, str(root or spec_approval.КОРЕНЬ))
+        if not queued:
+            raise
+        if len({data for _, data, _ in queued}) > 1:
+            raise SubjectError(f"спека {task_id}: в заявках очереди разные тексты, неоднозначно — "
+                               f"ветки {', '.join(branch for branch, _, _ in queued)}") from None
+        return queued[0][1], queued[0][2]
+    try:
+        return path.read_bytes(), path.stat().st_mtime
     except OSError as err:
         raise SubjectError(f"спека {task_id} не прочитана: {type(err).__name__}") from None
-    return f"{task_id} {digest}"
+
+
+def spec_subject(task_id: str, root=None) -> str:
+    """"<id> <sha256 текста спеки>": правка текста меняет предмет, и нажатие её не покрывает."""
+    return f"{task_id} {hashlib.sha256(spec_source(task_id, root)[0]).hexdigest()}"
 
 
 def main(argv: list[str]) -> int:

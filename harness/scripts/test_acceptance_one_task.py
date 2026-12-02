@@ -73,7 +73,10 @@ def build(root: Path) -> dict:
     env = dict(os.environ, HARNESS_INSTALL_CONF=str(conf), HARNESS_CONF=str(root / "harness.conf"),
                PROJECT_DIR=str(proj), LOG_DIR=str(log), HARNESS_LOG_DIR=str(log),
                ACCEPTANCE_FORMS=str(forms), SERVICE_LOCKS_SUBDIR="services",
-               HARNESS_MAP_LOCK_WAIT="1", PYTHONDONTWRITEBYTECODE="1")
+               HARNESS_MAP_LOCK_WAIT="1", PYTHONDONTWRITEBYTECODE="1",
+               # Направление — линия карты стенда: под чужим HARNESS_ACTIVE_LINE прибор
+               # искал бы карточки вне стенда и не судил ни одной.
+               HARNESS_ACTIVE_LINE="harness")
     env.pop("HARNESS_IN_CHECKS_SLICE", None)
     return {"proj": proj, "log": log, "env": env, "map": proj / "dev-map.yaml",
             "queue": proj / "docs" / "приёмка" / "очередь-владельца.md",

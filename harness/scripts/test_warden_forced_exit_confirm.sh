@@ -59,7 +59,7 @@ case_check "образцы пунктов диалога вынуты из фа�
 missing=""
 for f in rotate_full выход_из_ротации смена_состоялась диалог_выхода_жив диалог_выхода_в \
          подсвеченный_пункт_в клавиши_подтверждения номер_пункта_выхода номер_пункта_фоном \
-         agent_rotation_prompt; do
+         agent_rotation_prompt handover_on_rotation; do
     text=$(sed -n "/^$f() {/,/^}/p" "$WARDEN")
     [ -n "$text" ] || missing="$missing $f"
     printf '%s\n' "$text" >> "$FUNCS"

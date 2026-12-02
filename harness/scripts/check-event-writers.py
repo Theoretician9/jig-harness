@@ -39,6 +39,8 @@ from pathlib import Path
 import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR / "lib"))
+import process_library  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
 CODE_TOPS = ("scripts", "harness")
@@ -727,10 +729,14 @@ def run_g1(root: Path, registry: dict) -> tuple[list[str], list[str]]:
     out.append(f"демонов {len(findings)}, без меток {len(bad)}, в долге {len(items_d)}, "
                f"долг найден {found_d} из {len(items_d)}")
 
+    # Свой механизм копии держит паспорт в слое установки: файл пакета затирает раскладка
+    # (копия сети 28.11.2026: свой деплой-скрипт краснел после каждого обновления).
     passports = {str(m.get("файл")) for m in load_yaml(root / "harness/config/mechanisms.yaml").get("механизмы") or []}
+    passports |= {str(m.get("файл")) for m in process_library.local_mechanisms()}
     literals = src_literals(files, root)
     orphans = [(rel, n, src) for rel, n, src in literals if src not in passports]
-    red += [f"{rel}:{n}: src «{src}» без паспорта в mechanisms.yaml" for rel, n, src in orphans]
+    red += [f"{rel}:{n}: src «{src}» без паспорта в mechanisms.yaml (свой механизм копии — в "
+            f"{process_library.local_mechanisms_place()})" for rel, n, src in orphans]
     out.append(f"литералов src {len(literals)}, без паспорта {len(orphans)}")
     return out, red
 

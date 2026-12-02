@@ -289,6 +289,7 @@ PYEOF
     d_start() {
         local name="$1" spec="$2" port
         S="$T/disp-$name"; D_STAND_BAD=0
+        DJ="$S/log/доставка.jsonl"; IJ="$S/log/inbox.jsonl"   # до первого выхода: сбой стенда не роняет пробу на unbound
         mkdir -p "$S/log" "$S/project" "$S/panel"
         printf '%s' "$spec" > "$S/updates.json"
         : > "$S/tmux-calls"; : > "$S/acks"; : > "$S/served"; : > "$S/tr-log"
@@ -296,7 +297,7 @@ PYEOF
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
         PROBA_STAND="$T/" python3 "$T/api.py" "$port" "$S/acks" "$S/api.ready" "$S/updates.json" "$S/served" > "$S/api.out" 2>&1 &
         PIDS_KILL+=($!); disown $!
-        wait_for 10 test -e "$S/api.ready" || { d_bad "Bot API не поднялся"; return; }
+        wait_for 60 test -e "$S/api.ready" || { d_bad "Bot API не поднялся"; return; }
         cat > "$S/install.conf" <<EOF
 PROJECT_DIR="$S/project"
 PROJECT_NAME="стенд"
@@ -329,7 +330,6 @@ EOF
             setsid nohup bash "$DISPATCHER" > "$S/dispatcher.out" 2>&1 < /dev/null &
         DPID=$!
         PIDS_KILL+=("$DPID"); disown "$DPID"
-        DJ="$S/log/доставка.jsonl"; IJ="$S/log/inbox.jsonl"
     }
     d_stop() {
         sleep 1.5   # фоновые метки дописываются
@@ -381,15 +381,18 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
 
     # (б) метки голоса и сырой JSON вне корня входящих.
     echo "— (б) метки голоса, JSON не в корне входящих"
-    mkdir -p "$T/disp-b"; echo 6 > "$T/disp-b/tr-sleep"
+    # Расшифровка держится, пока проба не осмотрит входящие: «пока идёт» — по
+    # затвору, а не по сну 6 с, который под нагрузкой кончался до осмотра.
+    mkdir -p "$T/disp-b"; : > "$T/disp-b/tr-hold"
     d_start b "$(upd '201:201:voice::0')"
-    wait_for 20 started || d_bad "расшифровка не началась за 20 с"
+    wait_for 60 started || d_bad "расшифровка не началась за 60 с"
     TS_V=$(mk ts_of "$DJ" 201)
     case_check "БОЛЬНОЙ (б): пока идёт расшифровка, в корне inbox/ файла голоса нет" "0" "$(root_txt "$TS_V")"
     case_check "(б) пока идёт расшифровка, сообщение ждёт в inbox/вложения/<message_id>.json" "1" \
         "$(find "$S/log/inbox/вложения" -maxdepth 1 -name '201.json' 2>/dev/null | grep -c .)"
     case_check "(б) inbox.jsonl: строка «вложение» до итога" "1" "$(mk journal "$IJ" 201 вложение)"
-    wait_for 30 kicked 201 || d_bad "голос не толкнут за 30 с"
+    : > "$S/tr-release"
+    wait_for 60 kicked 201 || d_bad "голос не толкнут за 60 с"
     case_check "(б) received на голос — одна" "1" "$(mk count "$DJ" received message_id 201)"
     case_check "БОЛЬНОЙ (б): attachment_started с ts приёма" "$TS_V" "$(mk field "$DJ" attachment_started message_id 201 ts)"
     case_check "(б) attachment_done: исход ok" "ok" "$(mk field "$DJ" attachment_done message_id 201 outcome)"
@@ -408,9 +411,13 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     mkdir -p "$T/disp-c"; echo 1 > "$T/disp-c/tr-sleep"; : > "$T/disp-c/pause"
     d_start c "$(upd '301:301:voice::0')"
     TS_V=""
-    wait_for 30 bash -c '[ -n "$(find "$1" -maxdepth 1 -name "*.txt" 2>/dev/null)" ]' _ "$S/log/inbox" \
-        || d_bad "расшифровка не легла во входящие за 30 с"
-    sleep 2
+    # Ждётся конец пути — отказ двери на ts приёма, а не секунды: под нагрузкой
+    # подбор и дверь идут дольше любого сна. Дверь, толкнувшая мимо паузы, отказа
+    # не пишет — предел истечёт, и проверки ниже красные.
+    wait_for 60 bash -c '[ -n "$(find "$1" -maxdepth 1 -name "*.txt" 2>/dev/null)" ]' _ "$S/log/inbox" \
+        || d_bad "расшифровка не легла во входящие за 60 с"
+    refused() { [ "$(mk covered "$DJ" kick_refused "$(mk ts_of "$DJ" 301)")" -ge 1 ] 2>/dev/null; }
+    wait_for 60 refused || true
     TS_V=$(mk ts_of "$DJ" 301)
     case_check "(в) на паузе расшифровка во входящих" "1" "$(root_txt "$TS_V")"
     case_check "(в) на паузе толчка нет" "0" "$(mk covered "$DJ" kick_sent "$TS_V")"
@@ -422,8 +429,8 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     echo "— (г) три голосовых подряд"
     mkdir -p "$T/disp-d"; echo 1.5 > "$T/disp-d/tr-sleep"
     d_start d "$(upd '401:401:voice::0' '402:402:voice::0' '403:403:voice::0')"
-    wait_for 40 kicked 403 || d_bad "третье голосовое не толкнуто за 40 с"
-    sleep 1
+    all_kicked() { kicked 401 && kicked 402 && kicked 403; }
+    wait_for 60 all_kicked || d_bad "три голосовых не толкнуты за 60 с"
     case_check "П-11: одновременно расшифровывалось не больше одного" "1" "$(max_overlap)"
     case_check "(г) все три толкнуты" "3" "$(( $(kicked 401 && echo 1 || echo 0) + $(kicked 402 && echo 1 || echo 0) + $(kicked 403 && echo 1 || echo 0) ))"
     case_check "(г) расшифровка шла по порядку прихода" "voice-F401.oga voice-F402.oga voice-F403.oga" \
@@ -434,7 +441,7 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     echo "— (д) обработчик убит SIGKILL"
     mkdir -p "$T/disp-e"; echo 30 > "$T/disp-e/tr-sleep"
     d_start e "$(upd '501:501:voice::0')"
-    wait_for 20 started || d_bad "расшифровка не началась за 20 с"
+    wait_for 60 started || d_bad "расшифровка не началась за 60 с"
     SID=$(awk '$1 == "start" {print $4; exit}' "$S/tr-log")
     echo 0.5 > "$S/tr-sleep"
     if [ -n "$SID" ] && [ "$SID" != "$(ps -o sid= -p "$DPID" 2>/dev/null | tr -d ' ')" ]; then
@@ -442,7 +449,7 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     else
         d_bad "расшифровка идёт в сессии диспетчера (sid ${SID:-нет}) — обработчика отдельно нет"
     fi
-    wait_for 30 kicked 501 || d_bad "голос не толкнут за 30 с после убийства обработчика"
+    wait_for 60 kicked 501 || d_bad "голос не толкнут за 60 с после убийства обработчика"
     sleep 1
     case_check "П-9: диспетчер жив после убийства обработчика" "да" "$(kill -0 "$DPID" 2>/dev/null && echo да || echo нет)"
     case_check "БОЛЬНОЙ П-9: обработчик поднят заново — расшифровок начато 2" "2" "$(cnt '^start' "$S/tr-log")"
@@ -454,8 +461,19 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     echo "— (е) дубль message_id"
     mkdir -p "$T/disp-f"; echo 2 > "$T/disp-f/tr-sleep"
     d_start f "$(upd '601:600:voice::0' '602:600:voice::0' '603:600:voice::9')"
-    wait_for 30 bash -c '[ -s "$1" ] && awk "\$1 == 603" "$1" | grep -q .' _ "$S/served" || d_bad "третий update не выдан за 30 с"
-    sleep 4
+    wait_for 60 bash -c '[ -s "$1" ] && awk "\$1 == 603" "$1" | grep -q .' _ "$S/served" || d_bad "третий update не выдан за 60 с"
+    # Ждётся конец пути, а не секунды (прежний сон 4 с под нагрузкой не дожидался
+    # толчка): три приёма, толчок на одном из них, у обработчика пусто. Код, что
+    # расшифровал бы дубль заново, или не закрыл бы его no_kick, — до предела
+    # не сойдётся, и проверки ниже красные.
+    settled_dup() {
+        [ "$(mk count "$DJ" received message_id 600)" = 3 ] || return 1
+        [ -z "$(find "$S/log/inbox/вложения" -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ] || return 1
+        local i n=0
+        for i in 0 1 2; do n=$((n + $(mk covered "$DJ" kick_sent "$(mk ts_of "$DJ" 600 "$i")"))); done
+        [ "$n" -ge 1 ]
+    }
+    wait_for 60 settled_dup || true
     case_check "СТЕНД (е): received на все три update" "3" "$(mk count "$DJ" received message_id 600)"
     case_check "БОЛЬНОЙ П-10: расшифровка одна" "1" "$(cnt '^start' "$S/tr-log")"
     case_check "П-10: строка «расшифровка» — одна" "1" "$(mk journal "$IJ" 600 расшифровка)"
@@ -473,7 +491,7 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
         X="$T/disp-g-$stage"; mkdir -p "$X"; echo 0.5 > "$X/tr-sleep"
         case "$stage" in расшифровка) : > "$X/tr-fail" ;; скачивание) : > "$X/dl-fail" ;; esac
         d_start "g-$stage" "$(upd '701:701:voice::0')"
-        wait_for 30 kicked 701 || d_bad "толчок об отказе не отдан за 30 с"
+        wait_for 60 kicked 701 || d_bad "толчок об отказе не отдан за 60 с"
         TS_V=$(mk ts_of "$DJ" 701)
         case_check "БОЛЬНОЙ (ж) $stage: attachment_done error, причина — этап" "error $stage" \
             "$(mk field "$DJ" attachment_done message_id 701 outcome) $(mk field "$DJ" attachment_done message_id 701 почему)"
@@ -499,7 +517,7 @@ except ValueError: print(f"нет метки (толчок {sys.argv[1]}, кон
     KEY="ghp_$(python3 -c 'import secrets; print(secrets.token_hex(18))')"
     mkdir -p "$T/disp-h"; echo 0.5 > "$T/disp-h/tr-sleep"; printf 'вот ключ %s запомни\n' "$KEY" > "$T/disp-h/tr-text"
     d_start h "$(upd '801:801:voice::0')"
-    wait_for 30 kicked 801 || d_bad "голос с ключом не толкнут за 30 с"
+    wait_for 60 kicked 801 || d_bad "голос с ключом не толкнут за 60 с"
     N_LEAK=0
     for f in "$S/log/inbox.jsonl" "$S/log/доставка.jsonl" "$S/acks" "$S/tmux-calls" "$S/log/tg-dispatcher.log" \
              $(find "$S/log/inbox" -maxdepth 1 -name '*.txt' 2>/dev/null); do

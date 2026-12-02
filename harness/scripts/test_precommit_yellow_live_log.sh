@@ -29,7 +29,10 @@ BEFORE=$(sha256sum "$LIVE_LOG" | cut -d' ' -f1)
 LIST_BEFORE=$(ls -A "$LIVE")
 
 rc=0
-env -u GATES_LOG_NAME LOG_DIR="$LIVE" bash "$src" --selftest-yellow > "$tmp/out" 2>&1 || rc=$?
+# HEAVY_SLOT_HELD=1 — как в воротах, где место пула уже держат: иначе хук берёт место
+# в пуле $LOG_DIR/heavy-slots стенда, и исход «новых файлов нет» зависел бы от того,
+# унаследовал ли запуск место пула (ворота — да, пустое окружение — нет).
+env -u GATES_LOG_NAME HEAVY_SLOT_HELD=1 LOG_DIR="$LIVE" bash "$src" --selftest-yellow > "$tmp/out" 2>&1 || rc=$?
 sed 's/^/    | /' "$tmp/out"
 
 case_check "самотест жёлтого гейта прошёл" "0" "$rc"

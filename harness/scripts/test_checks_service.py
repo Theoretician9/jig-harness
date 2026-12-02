@@ -70,6 +70,9 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+import config  # noqa: E402
+
 RB = HERE / "run-background.sh"
 PL = HERE / "lib" / "process_library.py"
 SIGN = "служба-проверок"
@@ -392,11 +395,12 @@ def judge_wrapper(stand: Path, base_yaml: dict, base_json: dict) -> None:
 # ── установщик --dry-run ───────────────────────────────────────────────────
 
 def find_installer():
+    """Пакет — по правилу машины (config.katalog_paketa: HARNESS_STARTER → STARTER_DIR → дом агента), не
+    по дому текущего пользователя: в коробке runner /home закрыт и Path.is_file падал PermissionError
+    (сверка §9.1 26.11), а пакет лежит в STARTER_DIR паспорта. os.path.* на закрытом пути отдаёт False."""
     door = os.environ.get("HARNESS_USTANOVIT")
-    candidates = [folder / "USTANOVIT.sh" for folder in HERE.parents]
-    home = Path(f"/home/{getpass.getuser()}")
-    candidates += [home / "starter" / "STARTER-PACKAGE" / "USTANOVIT.sh", home / "STARTER-PACKAGE" / "USTANOVIT.sh"]
-    package = next((c.parent for c in candidates if c.is_file() and (c.parent / "harness").is_dir()), None)
+    candidates = [folder / "USTANOVIT.sh" for folder in HERE.parents] + [config.katalog_paketa() / "USTANOVIT.sh"]
+    package = next((c.parent for c in candidates if os.path.isfile(c) and os.path.isdir(c.parent / "harness")), None)
     installer = Path(door) if door else (package / "USTANOVIT.sh" if package else None)
     return installer, package
 

@@ -14,7 +14,9 @@
 #   S4 --base не коммит — отказ кодом 2, коммита нет;
 #   C1 индекс от текущего HEAD — коммит идёт;
 #   C2 индекс от старого HEAD, форма `-- <свой путь>` — коммит идёт, правка соседа цела;
-#   C3 индекс от старого HEAD, но путь соседа в нём уже версии соседа — коммит идёт.
+#   C3 индекс от старого HEAD, но путь соседа в нём уже версии соседа — коммит идёт;
+#   C4 после коммита личным индексом общий индекс сведён к HEAD по закоммиченным путям,
+#      чужой staged путь цел; C5 пустой коммит личным индексом его не сбрасывает.
 #
 # Дверь мутаций: GIT_COMMIT_LOCKED_UNDER_TEST — путь к копии обёртки.
 set -uo pipefail
@@ -169,6 +171,18 @@ commit_while_waiting "$repoc3" "$STAND/c3" "$idxc3" -q -F "$STAND/msg"
 case_check "C3 код 0" "0" "$(cat "$STAND/c3.rc")"
 case_check "C3 своя правка в коммите" "a-own" "$(blob_of "$repoc3" a.txt)"
 case_check "C3 правка соседа цела" "o-neighbour" "$(blob_of "$repoc3" o.txt)"
+
+echo "== C4: после коммита личным индексом общий индекс знает закоммиченное, чужое staged цело"
+repoc4="$STAND/c4"; new_repo "$repoc4"
+echo z-staged > "$repoc4/z.txt"; git -C "$repoc4" add z.txt
+idxc4=$(own_index "$repoc4")
+(cd "$repoc4" && GIT_INDEX_FILE=$idxc4 bash "$WRAPPER" -q -F "$STAND/msg" -- a.txt) > "$STAND/c4.out" 2>&1
+case_check "C4 код 0" "0" "$?"
+case_check "C4 общий индекс: staged только чужой z.txt" "z.txt" "$(git -C "$repoc4" diff --cached --name-only | tr '\n' ' ' | sed 's/ $//')"
+
+GIT_INDEX_FILE=$idxc4 git -C "$repoc4" read-tree HEAD
+(cd "$repoc4" && GIT_INDEX_FILE=$idxc4 bash "$WRAPPER" -q --allow-empty -F "$STAND/msg") > "$STAND/c5.out" 2>&1
+case_check "C5 пустой коммит личным индексом: чужой z.txt staged цел" "z.txt" "$(git -C "$repoc4" diff --cached --name-only)"
 
 printf '\nИНДЕКС-ОТ-УШЕДШЕГО-HEAD: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

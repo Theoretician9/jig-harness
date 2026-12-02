@@ -23,7 +23,14 @@ import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
+# Форма ключа — у одного судьи (patterns.КЛЮЧ_ТРЕВОГИ, его читает alert-task.py): имя гейта
+# кириллическое, с пробелами, и в ключ как есть не ляжет.
+sys.path.insert(0, str(HERE / "lib"))
+from patterns import КЛЮЧ_ТРЕВОГИ as ALERT_KEY_FORM  # noqa: E402
+
 JUDGE = HERE / "gates-quarantine.py"
 RUN = "2026-11-13T02:00:00+05:00 4242"
 OTHER_RUN = "2026-11-12T02:00:00+05:00 4141"
@@ -370,6 +377,98 @@ def case_v_deadlines_for_release_checklist(stand):
     assert rc == 0, f"файла карантина нет — не находка, а код {rc}:\n{out}"
 
 
+
+ROOT = HERE.parent
+WATCH_SAYS = "продлить с причиной или починить"
+WATCH_KEY_PREFIX = "gates-quarantine:"
+
+
+def watch(stand: Path, entries: list[str] | None, now: str) -> tuple[int, str, list[dict]]:
+    """Сторож сроков: «--сторож» зовёт писателя задач через дверь HARNESS_ALERT_TASK — здесь
+    подмена, которая пишет каждый вызов строкой в свой файл. Боевой alert-task.py не зовётся:
+    карта и журналы окружения тоже свои, на случай, если код дверь не прочтёт.
+    Возврат: код, вывод, накопленные вызовы (повторный запуск того же стенда их дописывает)."""
+    judge(stand, entries, [], 0, need_summary=False)
+    calls = stand / "alert-calls.jsonl"
+    fake = stand / "alert-task-fake.py"
+    if not fake.exists():
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        f"with open({str(calls)!r}, 'a', encoding='utf-8') as f:\n"
+                        "    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n"
+                        "print('заведена')\n", encoding="utf-8")
+        fake.chmod(0o755)
+    env = {**os.environ, "HARNESS_ALERT_TASK": str(fake), "HARNESS_DEVMAP": str(stand / "dev-map.yaml"),
+           "LOG_DIR": str(stand / "log")}
+    proc = subprocess.run(
+        [sys.executable, str(JUDGE), "--сторож", "--карантин", str(stand / "gates-quarantine.yaml"),
+         "--карта", str(stand / "dev-map.yaml"), "--сейчас", now],
+        capture_output=True, text=True, timeout=60, env=env)
+    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return proc.returncode, proc.stdout + proc.stderr, [call_args(json.loads(l)) for l in lines]
+
+
+def call_args(argv: list[str]) -> dict:
+    """«--key K --title T --text X …» → {"--key": K, …}: судим вызов по смыслу, не по порядку."""
+    return {argv[i]: argv[i + 1] for i in range(len(argv) - 1) if argv[i].startswith("--")}
+
+
+def case_w_watch_48h_task_for_shift(stand):
+    # Поезда 01.12: записи карантина истекли в день поезда, чек-лист поймал их (--сроки), но в
+    # день выпуска — поздно, круг повторялся. Сторож за 48 ч до срока заводит смене задачу
+    # «продлить с причиной или починить» — по одной на гейт, повтор не плодит дубль.
+    # Зелёным оставит: сторож с запасом 24 ч (как чек-лист) — запись через 30 ч молчит;
+    # сторож на всякую запись — запись через ~100 ч даёт второй вызов; ключ со временем или
+    # счётчиком — второй запуск даёт другой ключ (alert-task сводит в повтор только РАВНЫЙ ключ);
+    # ключ без гейта — у двух гейтов один ключ, и вторая задача проглочена как повтор.
+    now = f"{TODAY.isoformat()}T18:00:00+05:00"       # до конца дня срока day(1) — 30 ч
+    soon = entry("скоро истечёт", made=day(-5), due=day(1))
+    later = entry("не скоро", made=day(-2), due=day(4))  # до конца дня day(4) — 102 ч
+    rc, out, calls = watch(stand, [soon, later], now)
+    assert rc == 0, f"сторож упал или не знает --сторож (код {rc}):\n{out}"
+    assert len(calls) == 1, f"ждали ровно один вызов задачи (запись через 30 ч), а {len(calls)}: {calls}\n{out}"
+    call = calls[0]
+    key = call.get("--key", "")
+    assert key.startswith(WATCH_KEY_PREFIX) and ALERT_KEY_FORM.fullmatch(key), \
+        f"ключ задачи «{key}» не «{WATCH_KEY_PREFIX}<гейт>» формы patterns.КЛЮЧ_ТРЕВОГИ: {call}"
+    said = f"{call.get('--title', '')}\n{call.get('--text', '')}"
+    assert call.get("--title") and WATCH_SAYS in call.get("--text", ""), \
+        f"текст задачи не говорит «{WATCH_SAYS}»: {call}"
+    assert "скоро истечёт" in said and CARD in said and "не скоро" not in said, \
+        f"задача не называет свой гейт и карточку (или называет чужой): {call}"
+    rc, out, calls = watch(stand, [soon, later], now)
+    assert rc == 0 and len(calls) == 2 and calls[1].get("--key") == key, \
+        f"повторный запуск: ключ не тот же — alert-task заведёт дубль (код {rc}): {calls}\n{out}"
+
+
+def case_x_watch_key_per_gate(stand):
+    # Две близкие записи — два вызова с РАЗНЫМИ ключами; просроченная — тоже задача смене
+    # (её уже судит --сроки как находку); файла нет — ни одного вызова, код 0.
+    now = f"{TODAY.isoformat()}T18:00:00+05:00"
+    near = [entry("скоро истечёт", made=day(-5), due=day(1)),
+            entry("тоже скоро", made=day(-6), due=day(0)),
+            entry("уже вышла", made=day(-7), due=day(-1))]
+    rc, out, calls = watch(stand, near, now)
+    keys = [c.get("--key") for c in calls]
+    assert rc == 0 and len(calls) == 3, f"ждали три вызова (две близкие и просроченная), код {rc}: {calls}\n{out}"
+    assert len(set(keys)) == 3, f"ключи гейтов совпали — alert-task проглотит задачу как повтор: {keys}"
+    (stand / "без-файла").mkdir()
+    rc, out, calls = watch(stand / "без-файла", None, now)
+    assert rc == 0 and not calls, f"файла карантина нет: код {rc}, вызовы {calls}\n{out}"
+
+
+def case_y_watch_registered_as_job(stand):
+    # Сторож без строки расписания мёртв и незаметен: задание «gates-quarantine.py --сторож»
+    # обязано стоять в system-jobs.yaml (его ставит install-new.py; блок порождён из
+    # process-library.yaml). Список заданий берётся разбором: пусто — провал.
+    jobs = (yaml.safe_load((ROOT / "harness/config/system-jobs.yaml").read_text(encoding="utf-8"))
+            or {}).get("задания") or []
+    assert jobs, "system-jobs.yaml: список «задания» пуст или не разобран"
+    mine = [j for j in jobs if "scripts/gates-quarantine.py" in str(j.get("команда"))
+            and "--сторож" in str(j.get("команда"))]
+    assert len(mine) == 1, f"задания «gates-quarantine.py --сторож» в system-jobs.yaml: {mine} (всего заданий {len(jobs)})"
+    assert mine[0].get("расписание") and mine[0].get("журнал"), f"задание без расписания или журнала: {mine[0]}"
+
+
 CASES = [
     ("а) свежий карантин → зелёный", case_a_fresh_quarantine_green),
     ("б) новый красный вне карантина", case_b_new_red_outside),
@@ -393,6 +492,9 @@ CASES = [
     ("ф) имя pre-commit под карантином копии", case_t_gate_mode_for_pre_commit),
     ("х) хук pre-commit: красный гейт под карантином копии", case_u_commit_hook_under_quarantine),
     ("ц) сроки для чек-листа выпуска: истекает за сутки", case_v_deadlines_for_release_checklist),
+    ("ч) сторож: за 48 ч до срока — задача смене", case_w_watch_48h_task_for_shift),
+    ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
+    ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),
 ]
 
 

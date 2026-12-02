@@ -1,0 +1,264 @@
+"""Сторож чтения секретов: что в SECRETS_DIR не читает ни одна сессия, кроме механизма.
+
+Сессия с сетью, прочитав файл секрета, может вынести значение в запрос; значение
+оседает и в транскрипте. Поэтому чтение запрещено ВСЕМ сессиям и помощникам, а
+законная дверь одна: ЗАКОММИЧЕННЫЙ неизменённый скрипт scripts/ или harness/,
+которому передан ПУТЬ к файлу, — он читает секрет сам, в свой довод, и в вывод
+сессии значение не попадает.
+
+Это барьер от случайности и от прямолинейного обхода, а не изоляция: команда,
+строящая путь программой, сюда не видна. Изоляция — другой uid (вопрос владельца).
+
+Модуль чистый: каталог секретов и рабочий каталог приходят доводами, чтобы проба
+подсовывала свои. Сам секрет и имена его файлов в отказ не попадают (И-3).
+"""
+import os
+import re
+import shlex
+import subprocess
+
+DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сессии запрещено: значение утекает в запросы "
+          "и в транскрипт. Дверь — механизм харнеса: закоммиченный неизменённый скрипт scripts/ "
+          "или harness/, которому передан ПУТЬ к файлу, а не значение. Узнать о файле без "
+          "содержимого можно: ls, stat, test -s.")
+
+# Глаголы, которым путь нужен, но содержимое они не читают и не печатают (mv и rm судит
+# защита путей И-1: «унести секрет» там называет свою причину).
+NO_CONTENT_VERBS = {"ls", "stat", "test", "[", "[[", "echo", "printf", "touch", "mkdir", "chmod", "chown", "mv", "rm", "rmdir"}
+INTERPRETERS = re.compile(r"python[\d.]*|bash|sh|zsh|dash|ksh|node|perl|ruby|php")
+# Путь предка каталога секретов эти глаголы читают рекурсивно — это то же чтение.
+RECURSIVE_VERBS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "tar", "zip", "7z", "rsync", "cp", "scp"}
+GREP_VERBS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
+WRAPPERS = {"timeout", "nohup", "env", "sudo", "nice", "setsid", "time", "command", "exec", "xargs"}
+SEPARATORS = {";", "&&", "||", "|", "&", "|&", "(", ")"}
+SKIPPED_REDIRECTS = {">", ">>", ">|", ">&", "&>", "&>>", "<<<", "<<", "<<-"}  # запись или heredoc: не чтение
+SECRETS_VAR = re.compile(r"\$\{SECRETS_DIR\}|\$SECRETS_DIR\b")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+PATH_PIECE = re.compile(r"[\w{}$~.\-/*?\[\]]+")
+GIT_ENV = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
+def real_secrets_dir(secrets_dir: str) -> str:
+    """Каталог секретов без символических ссылок; пустой или корень — защиты нет."""
+    if not secrets_dir:
+        return ""
+    path = os.path.realpath(secrets_dir)
+    return "" if path == "/" else path
+
+
+def inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root + "/")
+
+
+def touched(token: str, secrets: str, cwd: str) -> str:
+    """'inside' — токен называет путь под каталогом секретов; 'ancestor' — его предка; иначе ''."""
+    token = SECRETS_VAR.sub(secrets, token)
+    result = ""
+    for piece in PATH_PIECE.findall(token):
+        if "/" not in piece:
+            continue
+        path = os.path.realpath(piece if os.path.isabs(piece) else os.path.join(cwd, piece))
+        if inside(path, secrets):
+            return "inside"
+        # Предок — только целый довод или значение ключа: «/» внутри шаблона -e — не каталог.
+        whole = piece == token or token.endswith("=" + piece)
+        if whole and secrets.startswith(path.rstrip("/") + "/"):
+            result = "ancestor"
+    return result
+
+
+def mentions_text(text: str, secrets: str) -> bool:
+    return secrets in text or bool(SECRETS_VAR.search(text))
+
+
+def split_substitutions(text: str) -> tuple[str, list[str]]:
+    """(текст с заглушками вместо $(...) и `...`, их содержимое); в одинарных кавычках не ищет."""
+    outer, inner, i, quote = [], [], 0, None
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            outer.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "'" and quote is None:
+            quote = "'"
+        elif ch == '"':
+            quote = None if quote == '"' else '"'
+        elif text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += (text[j] == "(") - (text[j] == ")")
+                j += 1
+            inner.append(text[i + 2:j - 1])
+            outer.append(" SUBST ")
+            i = j
+            continue
+        elif ch == "`":
+            j = text.find("`", i + 1)
+            j = len(text) if j < 0 else j
+            inner.append(text[i + 1:j])
+            outer.append(" SUBST ")
+            i = j + 1
+            continue
+        outer.append(ch)
+        i += 1
+    return "".join(outer), inner
+
+
+def to_words(text: str) -> list[str] | None:
+    """Слова команды; перевод строки вне кавычек — граница. Не разобрали — None."""
+    glued, quote = [], None
+    for ch in text:
+        if quote is None and ch == "\n":
+            glued.append(" ; ")
+            continue
+        if ch in "\"'" and quote in (None, ch):
+            quote = None if quote else ch
+        glued.append(ch)
+    lexer = shlex.shlex("".join(glued), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def split_links(words: list[str]) -> list[tuple[list[str], list[str]]]:
+    """[(argv без обёрток, цели чтения «<»)] по звеньям; цели вывода «>» отброшены."""
+    chunks, current = [], []
+    for word in words:
+        if word in SEPARATORS:
+            chunks.append(current)
+            current = []
+        else:
+            current.append(word)
+    chunks.append(current)
+    links = []
+    for chunk in chunks:
+        argv, reads_from, i = [], [], 0
+        while i < len(chunk):
+            if chunk[i] == "<" and i + 1 < len(chunk):
+                reads_from.append(chunk[i + 1])
+                i += 2
+            elif chunk[i] in SKIPPED_REDIRECTS:
+                i += 2
+            else:
+                argv.append(chunk[i])
+                i += 1
+        while argv and (ASSIGNMENT.match(argv[0]) or os.path.basename(argv[0]) in WRAPPERS):
+            is_wrapper = not ASSIGNMENT.match(argv[0])
+            argv = argv[1:]
+            while is_wrapper and argv and (argv[0].startswith("-") or re.fullmatch(r"\d+[smhd]?", argv[0])):
+                argv = argv[1:]
+        links.append((argv, reads_from))
+    return links
+
+
+def interpreter_script(argv: list[str]) -> str | None:
+    """Скрипт, который запускает интерпретатор; None — он читает stdin или код из -c/-m."""
+    for arg in argv[1:]:
+        if arg in ("-c", "-m", "-"):
+            return None
+        if not arg.startswith("-"):
+            return arg
+    return None
+
+
+def is_mechanism(script: str, secrets: str, cwd: str) -> bool:
+    """Закоммиченный и неизменённый файл под scripts/ или harness/ дерева git, не в секретах."""
+    path = os.path.realpath(script if os.path.isabs(script) else os.path.join(cwd, script))
+    if inside(path, secrets) or not os.path.isfile(path):
+        return False
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", os.path.dirname(path), *args], env=env,
+                              capture_output=True, text=True, timeout=5)
+
+    try:
+        top = git("rev-parse", "--show-toplevel").stdout.strip()
+        if not top or not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/")
+                              for d in ("scripts", "harness")):
+            return False
+        return (git("ls-files", "--error-unmatch", "--", path).returncode == 0
+                and not git("status", "--porcelain", "--", path).stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def without_pattern(args: list[str]) -> list[str]:
+    """Доводы grep без шаблона: он — текст, а не путь, если -e/-f его не задали."""
+    if any(a.startswith(("--regexp", "--file")) or re.fullmatch(r"-[^-]*[ef]\S*", a) for a in args):
+        return args
+    i = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
+    return args if i is None else args[:i] + args[i + 1:]
+
+
+def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -> bool:
+    """Судит одно звено: True — читает секрет, и дверь его не прикрывает."""
+    if any(touched(t, secrets, cwd) for t in reads_from):
+        return True
+    if not argv:
+        return False
+    verb = os.path.basename(argv[0])
+    args = without_pattern(argv[1:]) if verb in GREP_VERBS else argv[1:]
+    hits = [touched(t, secrets, cwd) for t in args]
+    if not any(hits) or verb in NO_CONTENT_VERBS:
+        return False
+    if "inside" not in hits and verb not in RECURSIVE_VERBS:
+        return False        # предок каталога секретов вне рекурсивного чтения — просто путь
+    script = interpreter_script(argv) if INTERPRETERS.fullmatch(verb) else None
+    if script is None and "/" in argv[0] and os.path.isfile(os.path.join(cwd, argv[0])):
+        script = argv[0]    # сам исполняемый скрипт: ./scripts/x.sh <путь>
+    if script is not None and not touched(script, secrets, cwd):
+        return not is_mechanism(script, secrets, cwd)
+    return True
+
+
+def reads(text: str, secrets: str, cwd: str) -> bool:
+    outer, inner = split_substitutions(text)
+    if any(reads(sub, secrets, cwd) for sub in inner):
+        return True
+    words = to_words(outer)
+    if words is None:
+        return mentions_text(text, secrets)     # не разобрали — судим строго, по тексту
+    return any(link_reads(argv, r, secrets, cwd) for argv, r in split_links(words))
+
+
+def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
+    """Тело heredoc, которое исполнит интерпретатор со stdin, называет секрет — это чтение."""
+    if not any(mentions_text(b, secrets) for b in bodies):
+        return False
+    # Тело достаётся только своему конвейеру: «cat > f <<EOF» и следом «python3 -m x» — не код.
+    pipeline = []
+    for word in (to_words(bare) or []) + [";"]:
+        if word not in SEPARATORS or word in ("|", "|&"):
+            pipeline.append(word)
+            continue
+        if ({"<<", "<<-"} & set(pipeline)) and any(
+                INTERPRETERS.fullmatch(os.path.basename(argv[0])) and interpreter_script(argv) is None
+                for argv, _ in split_links(pipeline) if argv):
+            return True
+        pipeline = []
+    return False
+
+
+def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str) -> str | None:
+    """Причина отказа команде Bash или None. bare — команда без тел heredoc, bodies — их тексты."""
+    secrets = real_secrets_dir(secrets_dir)
+    if secrets and (reads(bare, secrets, cwd) or body_to_interpreter(bare, bodies, secrets)):
+        return DENIAL
+    return None
+
+
+def tool_denial(tool: str, tool_input: dict, secrets_dir: str, cwd: str) -> str | None:
+    """Read по пути под SECRETS_DIR; Grep — и по предку каталога: его поиск рекурсивен."""
+    secrets = real_secrets_dir(secrets_dir)
+    path = str(tool_input.get("file_path" if tool == "Read" else "path") or "")
+    if not secrets or not path:
+        return None
+    hit = touched(path if "/" in path else "./" + path, secrets, cwd)
+    return DENIAL if hit == "inside" or (hit == "ancestor" and tool == "Grep") else None

@@ -75,7 +75,12 @@ EOF
         || { echo "ПРОБА СЛОМАНА: в образце harness.conf не одна строка BACKUP_DIR"; exit 1; }
 }
 lay() {  # $1 = каталог случая → код раскладки; вывод в lay.out
-    env HARNESS_SELFTEST=1 HARNESS_INSTALL_CONF="$1/install.conf" HARNESS_CONF="$1/harness.conf" \
+    # Паспорт стенда — и в окружение: загрузчик ставит окружение выше install.conf, а поезд
+    # выпуска (publish.sh, train_judge_slice) экспортирует PROJECT_DIR среза и HARNESS_STARTER —
+    # унаследованные, они уводили раскладку в дерево среза (красная v0.16.0, 30.11.2026).
+    env -u STARTER_DIR -u HARNESS_HOME -u STATE_DIR -u HEARTBEAT_DIR -u PANEL_STATE_DIR -u SECRETS_DIR \
+        PROJECT_DIR="$1/proj" HARNESS_STARTER="$(dirname "$PKG")" \
+        HARNESS_SELFTEST=1 HARNESS_INSTALL_CONF="$1/install.conf" HARNESS_CONF="$1/harness.conf" \
         BACKUP_DIR= LOG_DIR= LAYOUT_LOCK_WAIT_SEC= timeout 600 bash "$LAYOUT" >> "$1/lay.out" 2>&1
 }
 

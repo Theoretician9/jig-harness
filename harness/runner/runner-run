@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""runner-run — тело коробки прогона (ExecStart, спека §3.1 п. 9, §7.5).
+
+Ступени задания идут по порядку в дереве /w/project:
+
+  pre-commit   bash scripts/pre-commit-gate.sh          (потолок GATES_RUN_TIMEOUT_SEC)
+  выбор        bash scripts/gates.sh --только "<имя>|<имя>…"
+  мутации      python3 scripts/acceptance.py --мутации-задачи <id>,<id>
+               (HARNESS_IN_CHECKS_SLICE=1)
+  пробы        команда задания как есть
+
+Красный pre-commit — выбор не идёт (как run_gates здесь). Потолок ступени —
+потолки_с[<имя>] задания. Каждая ступень — строка JSON в /out/ступени.jsonl
+({"имя", "код", "секунд"}) и её вывод в /out/вывод-<имя>.log.
+
+Запуск: runner-run <id> · runner-run --selftest (без сервера).
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+
+def load_entry():
+    """Регулярка id и дверь стенда — у входа; копия разошлась бы с ним молча.
+    В дереве вход лежит рядом, на сервере — в /usr/local/bin (root:root 755)."""
+    here = Path(__file__).resolve().parent / "runner-entry"
+    path = here if here.is_file() else Path("/usr/local/bin/runner-entry")
+    loader = importlib.machinery.SourceFileLoader("runner_entry", str(path))
+    spec = importlib.util.spec_from_loader("runner_entry", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ENTRY = load_entry()
+
+
+def box_paths(run_id: str) -> dict[str, Path]:
+    """Пути коробки. Стенд (RUNNER_STAND_ROOT) кладёт их под run/<id>, как их видит юнит по BindPaths."""
+    stand = ENTRY.stand_root()
+    if stand is None:
+        return {"job": Path("/etc/harness/задание.json"), "w": Path("/w"), "out": Path("/out"),
+                "repo": Path("/srv/runner/repo")}
+    run = Path(stand) / "run" / run_id
+    return {"job": run / "etc-harness" / "задание.json", "w": run / "w", "out": run / "out",
+            "repo": Path(stand) / "repo"}
+
+
+def step_argv(step: dict) -> list[str]:
+    """Команда ступени задания. Чистая."""
+    name = step["имя"]
+    if name == "pre-commit":
+        return ["bash", "scripts/pre-commit-gate.sh"]
+    if name == "выбор":
+        return ["bash", "scripts/gates.sh", "--только", "|".join(step["имена"])]
+    if name == "мутации":
+        return ["python3", "scripts/acceptance.py", "--мутации-задачи", ",".join(step["ids"])]
+    return list(step["команда"])
+
+
+TIMEOUT_CODE = 124  # как у coreutils timeout: ступень снята потолком
+
+
+def run_step(step: dict, project: Path, log: Path, ceiling) -> int:
+    """Одна ступень в своей группе процессов. Вывод всей группы пишется в log до последнего
+    писателя, поэтому после ступени группа снимается целиком: переживший лидера внук держал бы
+    трубу, а значит и прогон."""
+    env = {**os.environ, "HARNESS_IN_CHECKS_SLICE": "1"} if step["имя"] == "мутации" else None
+    proc = subprocess.Popen(step_argv(step), cwd=project, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    with open(log, "wb") as sink:
+        copier = threading.Thread(target=shutil.copyfileobj, args=(proc.stdout, sink))
+        copier.start()
+        try:
+            code = proc.wait(timeout=ceiling)
+        except subprocess.TimeoutExpired:
+            code = TIMEOUT_CODE
+        kill_group(proc.pid)
+        proc.wait()
+        copier.join()
+    return code
+
+
+def kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # лидер вышел чисто и группа пуста
+
+
+def run_steps(job: dict, project: Path, out: Path) -> int:
+    """Ступени job в дереве project; ступени.jsonl и вывод — в out.
+    Код — первый ненулевой код ступени, иначе 0. Красный pre-commit останавливает остальное."""
+    first_failure = 0
+    lines = []
+    for step in job["ступени"]:
+        name = step["имя"]
+        started = time.monotonic()
+        skipped = name == "выбор" and not step.get("имена")
+        code = 0 if skipped else run_step(step, project, out / f"вывод-{name}.log",
+                                          job["потолки_с"].get(name))
+        record = {"имя": name, "код": code, "секунд": round(time.monotonic() - started, 2)}
+        if skipped:
+            record["пропущена"] = True
+        lines.append(json.dumps(record, ensure_ascii=False) + "\n")
+        # Файл целиком после каждой ступени: оборванный юнит оставляет только законченные строки.
+        (out / "ступени.jsonl").write_text("".join(lines), encoding="utf-8")
+        first_failure = first_failure or code
+        if name == "pre-commit" and code != 0:
+            break
+    return first_failure
+
+
+def selftest() -> int:
+    import tempfile
+    failures = []
+    paths = 0
+
+    def check(name: str, expected, actual) -> None:
+        nonlocal paths
+        paths += 1
+        if expected == actual:
+            print(f"  ок    {name}")
+        else:
+            failures.append(name)
+            print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+    def steps_written(out: Path) -> list[dict]:
+        path = out / "ступени.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+    def attempt(call):
+        try:
+            return call()
+        except Exception as why:  # заглушка или поломка — случай ПЛОХО, а не обрыв самотеста
+            return f"исключение: {why!r}"
+
+    # ловит: имена выбора через пробел или запятую — боевой gates.sh ждёт «|».
+    check("выбор: gates.sh --только через |", ["bash", "scripts/gates.sh", "--только", "a|b"],
+          attempt(lambda: step_argv({"имя": "выбор", "имена": ["a", "b"]})))
+    check("pre-commit: pre-commit-gate.sh", ["bash", "scripts/pre-commit-gate.sh"],
+          attempt(lambda: step_argv({"имя": "pre-commit"})))
+    check("мутации: --мутации-задачи через запятую",
+          ["python3", "scripts/acceptance.py", "--мутации-задачи", "x,y"],
+          attempt(lambda: step_argv({"имя": "мутации", "ids": ["x", "y"]})))
+    check("пробы: команда задания как есть", ["python3", "t.py", "--a"],
+          attempt(lambda: step_argv({"имя": "пробы", "команда": ["python3", "t.py", "--a"]})))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stand = Path(tmp)
+        project = stand / "w" / "project"
+        (project / "scripts").mkdir(parents=True)
+        gates_called = stand / "gates-called"
+        # Подставные ступени: pre-commit — код из файла, gates.sh — метка вызова
+        # и свои доводы в вывод, acceptance.py — значение двери среза.
+        precommit_code = stand / "precommit-code"
+        (project / "scripts" / "pre-commit-gate.sh").write_text(
+            f'echo pre-commit; sleep "${{PRECOMMIT_SLEEP:-0}}"; exit "$(cat {precommit_code})"\n', encoding="utf-8")
+        (project / "scripts" / "gates.sh").write_text(
+            f': > {gates_called}; echo "доводы: $*"\n', encoding="utf-8")
+        (project / "scripts" / "acceptance.py").write_text(
+            "import os; print('срез=' + os.environ.get('HARNESS_IN_CHECKS_SLICE', ''))\n", encoding="utf-8")
+        steps = [{"имя": "pre-commit"}, {"имя": "выбор", "имена": ["a", "b"]}]
+        job = {"ступени": steps, "потолки_с": {"pre-commit": 30, "выбор": 30}}
+
+        precommit_code.write_text("1")
+        red_out = stand / "out-red"
+        red_out.mkdir()
+        code = attempt(lambda: run_steps(job, project, red_out))
+        written = steps_written(red_out)
+        # ловит: ступени идут подряд без суда pre-commit — выбор на красном, не как run_gates.
+        check("красный pre-commit: ступени.jsonl — только pre-commit", ["pre-commit"],
+              [s.get("имя") for s in written])
+        check("красный pre-commit: gates.sh не звался", False, gates_called.exists())
+        check("красный pre-commit: код ступени 1", [1], [s.get("код") for s in written])
+        check("красный pre-commit: код тела ≠ 0", True, isinstance(code, int) and code != 0)
+        check("красный pre-commit: вывод-pre-commit.log с выводом", True,
+              "pre-commit" in ((red_out / "вывод-pre-commit.log").read_text(encoding="utf-8")
+                               if (red_out / "вывод-pre-commit.log").is_file() else ""))
+
+        precommit_code.write_text("0")
+        green_out = stand / "out-green"
+        green_out.mkdir()
+        attempt(lambda: run_steps(job, project, green_out))
+        written = steps_written(green_out)
+        # ловит: выбор не идёт никогда — красный случай выше был бы зелёным даром.
+        check("зелёный pre-commit: ступени pre-commit, выбор", ["pre-commit", "выбор"],
+              [s.get("имя") for s in written])
+        check("зелёный pre-commit: секунд — число у каждой", True,
+              bool(written) and all(isinstance(s.get("секунд"), (int, float)) for s in written))
+        selection_log = green_out / "вывод-выбор.log"
+        check("выбор: gates.sh получил --только a|b", True,
+              selection_log.is_file() and "--только a|b" in selection_log.read_text(encoding="utf-8"))
+
+        mut_out = stand / "out-mut"
+        mut_out.mkdir()
+        attempt(lambda: run_steps({"ступени": [{"имя": "мутации", "ids": ["x"]}], "потолки_с": {"мутации": 30}},
+                                  project, mut_out))
+        mut_log = mut_out / "вывод-мутации.log"
+        # ловит: мутации без двери среза — acceptance.py ушёл бы в systemd-run, которого в коробке нет.
+        check("мутации: HARNESS_IN_CHECKS_SLICE=1", True,
+              mut_log.is_file() and "срез=1" in mut_log.read_text(encoding="utf-8"))
+
+        slow_out = stand / "out-slow"
+        slow_out.mkdir()
+        os.environ["PRECOMMIT_SLEEP"] = "20"
+        started = time.monotonic()
+        attempt(lambda: run_steps({"ступени": steps, "потолки_с": {"pre-commit": 1, "выбор": 30}},
+                                  project, slow_out))
+        took = time.monotonic() - started
+        del os.environ["PRECOMMIT_SLEEP"]
+        written = steps_written(slow_out)
+        # ловит: потолок ступени не передан — юнит жил бы до RuntimeMaxSec.
+        check("потолок ступени: снята за потолок, код ≠ 0", (True, True),
+              (took < 10, len(written) == 1 and written[0].get("код") not in (0, None)))
+
+    print(f"SELFTEST runner-run: {'зелёный' if not failures else 'КРАСНЫЙ'} "
+          f"(путей {paths}, ПЛОХО {len(failures)})")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--selftest"]:
+        return selftest()
+    if len(argv) != 1 or not ENTRY.valid_id(argv[0]):
+        print("runner-run: ждали «<id>» или --selftest", file=sys.stderr)
+        return 2
+    box = box_paths(argv[0])
+    job = json.loads(box["job"].read_text(encoding="utf-8"))
+    return run_steps(job, box["w"] / "project", box["out"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

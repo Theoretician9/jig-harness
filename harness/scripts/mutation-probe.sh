@@ -43,7 +43,10 @@ fi
 # и вложенные запуски самотеста очередь не берут: они дёшевы, а очередь занята часами.
 case "${1:-}" in
     --сверить-тексты|--selftest) ;;
+    # Срез узнаётся и по cgroup: служба nightly-mutations стоит в нём без метки, и её
+    # заявка в очередь не дожидается итога за срок ожидания, и прогон кончается без итога.
     *)  [ "$MUTPROBE_DEPTH" -ge 1 ] || [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \
+            || grep -q 'harness-checks\.slice' "${HARNESS_CHECKS_SLICE_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null \
             || exec python3 "$PWD/scripts/lib/batch_queue.py" --подать --без-ids --дерево "$PWD" -- \
                    bash "$PWD/scripts/run-in-checks-slice.sh" bash "$PWD/scripts/mutation-probe.sh" "$@" ;;
 esac
@@ -385,7 +388,9 @@ tree_hash() { # $1=файл $2=его копия; хеш содержимого 
         subst=""
         if [ -n "$probe" ] && [ "${cmd/$probe/}" != "$cmd" ]; then
             корень_в_копию "${probe%%/*}" || { printf '  ПЛОХО не скопировать окружение пробы: %s\n' "$name"; BAD=$((BAD+1)); return; }
-            cmd="${cmd//$probe/$TMP/дерево/$probe}"
+            # Проба, которая сама механизм, уже смотрит в копию первой подменой: путь
+            # копии содержит путь пробы, и вторая подмена дала бы «копия/копия».
+            [ "$probe" = "$src" ] || cmd="${cmd//$probe/$TMP/дерево/$probe}"
         fi
     fi
     if [ "$cmd" = "$proof" ] && [ -z "$subst" ]; then
@@ -711,6 +716,13 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/сосед.sh"
 [ "${PRIZNAK:-}" = 1 ] && { echo "зелёный"; exit 0; }
 echo "КРАСНЫЙ"; exit 1
 МЕХ
+    cat > "$STAND/scripts/self_probe.sh" <<'МЕХ'
+#!/usr/bin/env bash
+# Проба судит свои же строки: механизм и проба — один файл.
+PRIZNAK=1
+[ "$PRIZNAK" = 1 ] && { echo "зелёный"; exit 0; }
+echo "КРАСНЫЙ"; exit 1
+МЕХ
 
     # cd без подоболочки: в ( … ) флаг SELF_BAD остался бы у потомка, и
     # проваленная проба не покрасила бы самотест (тот же класс, что чинили
@@ -743,6 +755,13 @@ echo "КРАСНЫЙ"; exit 1
         "scripts/сосед.sh" "s/^PRIZNAK=1/PRIZNAK=0/" \
         "bash scripts/проба_соседа.sh" "из-копии" "проба из копии" \
         "scripts/проба_соседа.sh"
+
+    # Путь копии пробы, которая сама механизм, содержит путь пробы: вторая подмена
+    # дописала бы корень копии ещё раз, и чистая копия краснела бы кодом 127.
+    expect "проба, которая сама механизм, позвана из копии — мутация поймана" 1 0 \
+        "scripts/self_probe.sh" "s/^PRIZNAK=1/PRIZNAK=0/" \
+        "bash scripts/self_probe.sh" "из-копии" "проба сама механизм" \
+        "scripts/self_probe.sh"
 
     expect "мутация импортируемого модуля ТОЙ ЖЕ длины поймана (старый .pyc убран)" 1 0 \
         "scripts/lib/obshee.py" 's/ZNACHENIE = "ab"/ZNACHENIE = "ba"/' \
@@ -1240,7 +1259,7 @@ PRIZNAK=1
     fi
 
     if [ "$SELF_BAD" = 0 ]; then
-        echo "SELFTEST: зелёный (28 случаев, первым — больной «самотест слеп», последним — вложенный прогон при глубине ≥2 отказывает)"
+        echo "SELFTEST: зелёный (29 случаев, первым — больной «самотест слеп», последним — вложенный прогон при глубине ≥2 отказывает)"
         exit 0
     fi
     echo "SELFTEST: КРАСНЫЙ"; exit 1

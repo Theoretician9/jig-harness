@@ -16,7 +16,7 @@ writer would answer 6 to every case — green by form, not by rule.
 
     python3 scripts/test_alert_task.py                 # all sections
     python3 scripts/test_alert_task.py --section door  # door|weights|tgsend|patterns|senders|storm
-    python3 scripts/test_alert_task.py --section session,badq  # parts: session|empty|drainceil|badq|k5|stormj|retired
+    python3 scripts/test_alert_task.py --section session,badq  # parts: session|empty|drainceil|badq|k5|stormj|retired|watcherceil
     python3 scripts/test_alert_task.py --capture-reference <door.sh>
 
 Doors for mutation runs ([[probe-loads-the-live-mechanism]]):
@@ -36,6 +36,7 @@ import importlib.util
 import json
 import os
 import re
+import resource
 import secrets
 import shutil
 import subprocess
@@ -545,6 +546,7 @@ def section_door(tmp: Path) -> None:
     section_session(tmp)
     section_empty_line(tmp)
     section_drain_ceiling(tmp)
+    section_watcher_ceiling(tmp)
     section_bad_queue_row(tmp)
     section_retired_watcher(tmp)
 
@@ -750,6 +752,37 @@ def section_drain_ceiling(tmp: Path) -> None:
           st.board.exists() and "тревоги-выше-потолка" in st.board.read_text(encoding="utf-8"))
     check("R1-05 донос называет потолок своим числом, а не «снято»", (True, False),
           (bool(re.search(r"потол\w*\s*:?\s*1", out)), "снято 1" in out))
+
+
+# ── release without new reds, phase 1 Task 1: own ceiling per watcher ──
+
+def master_red_key(n: int) -> str:
+    return "master-red:" + hashlib.sha1(f"проверка {n}".encode("utf-8")).hexdigest()[:12]
+
+
+def section_watcher_ceiling(tmp: Path) -> None:
+    """ALERT_TASKS_PER_WATCHER_<СТОРОЖ> — свой потолок сторожа; нет ключа — общий.
+    Писатель стоп-линии заводит по карточке на красную проверку, и общий потолок 3
+    схлопнул бы засев шести красных в три карточки."""
+    print("── свой потолок сторожа по ключу ALERT_TASKS_PER_WATCHER_<СТОРОЖ> ──")
+    st = Stand(tmp / "watcher-cap", per_watcher="3")
+    own = {"ALERT_TASKS_PER_WATCHER_MASTER_RED": "8"}
+    codes = [st.raise_alert(master_red_key(n), f"Красна в master: проверка {n}", **own)[0]
+             for n in range(6)]
+    born = sum(len(st.by_source(master_red_key(n))) for n in range(6))
+    ceilings = sum(st.kinds(master_red_key(n)).count("потолок") for n in range(6))
+    check("БОЛЬНОЙ: per_watcher=3, ALERT_TASKS_PER_WATCHER_MASTER_RED=8, шесть ключей "
+          "master-red: → 6 карточек, событий «потолок» 0", ([0] * 6, 6, 0),
+          (codes, born, ceilings))
+    codes = [st.raise_alert(f"cap:{name}", f"Беда cap {name}", **own)[0] for name in "abcd"]
+    check("чужой сторож cap:a..d на том же стенде — четвёртый получает код 5 (общий потолок жив)",
+          [0, 0, 0, 5], codes)
+    plain = Stand(tmp / "watcher-cap-plain", per_watcher="3")
+    codes = [plain.raise_alert(master_red_key(n), f"Красна в master: проверка {n}")[0]
+             for n in range(4)]
+    check("без своего ключа master-red упирается в общий потолок 3 (свой ключ — не умолчание)",
+          ([0, 0, 0, 5], 3), (codes, sum(len(plain.by_source(master_red_key(n)))
+                                         for n in range(4))))
 
 
 # ── review r1 (R1-08): one broken queue row must not stop every alert ────────
@@ -1862,8 +1895,14 @@ def section_storm_journal(tmp: Path) -> None:
 
     st = storm_stand(tmp / "storm-order")
     spent, rows, timed_out = [], [], False
+    # Время процессора детей, не стена: «не долго считает» — свойство кода, а стена под нагрузкой
+    # машины (load 23–25 при 8 ядрах) мерит занятость соседей.
+    def child_cpu() -> float:
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return usage.ru_utime + usage.ru_stime
+
     for _ in range(3):
-        started = time.monotonic()
+        started = child_cpu()
         try:
             done = subprocess.run([sys.executable, str(WORK_QUEUE), str(st.map), "--порядок"],
                                   env=st.env(), capture_output=True, text=True,
@@ -1871,12 +1910,12 @@ def section_storm_journal(tmp: Path) -> None:
         except subprocess.TimeoutExpired:
             timed_out = True
             break
-        spent.append(time.monotonic() - started)
+        spent.append(child_cpu() - started)
         rows = re.findall(r"^\s+\d+\. (\S+) · (\d+) · (.*)$", done.stdout, re.M)
         if spent[-1] <= limit:
             break
     best = min(spent) if spent else float("inf")
-    check(f"R1-03 work-queue --порядок на шторме ≤ {limit:g} с (лучший из ≤3; вышло "
+    check(f"R1-03 work-queue --порядок на шторме ≤ {limit:g} с процессора (лучший из ≤3; вышло "
           f"{'предел истёк' if timed_out else f'{best:.2f} с'})", True, best <= limit)
     if rows:
         weight = {r[0]: int(r[1]) for r in rows}
@@ -1936,7 +1975,8 @@ SECTIONS = {"door": section_door, "weights": section_weights, "tgsend": section_
 # group in seconds instead of the whole door section (70 s).
 PARTS = {"session": section_session, "empty": section_empty_line,
          "drainceil": section_drain_ceiling, "badq": section_bad_queue_row,
-         "k5": section_k5, "stormj": section_storm_journal, "retired": section_retired_watcher}
+         "k5": section_k5, "stormj": section_storm_journal, "retired": section_retired_watcher,
+         "watcherceil": section_watcher_ceiling}
 
 
 def capture_reference(door: Path) -> int:

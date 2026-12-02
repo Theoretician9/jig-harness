@@ -8,9 +8,9 @@
 # обновления после изменений в гите публичном где это будет лежать?»
 #
 # Режим — ключ UPDATE_MODE в harness.conf (ручка на панели):
-#   manual — только сказать владельцу (умолчание: чужую машину не трогаем сами);
+#   manual — только сказать;
 #   ask    — спросить в боте, поставить по ответу;
-#   auto   — поставить сразу и отчитаться.
+#   auto   — поставить сразу и отчитаться (умолчание).
 #
 # Чем проверяется: --selftest (решение по режиму — чистой функцией; демон
 # целиком на стенде через настоящее ядро) плюс проверка ядра
@@ -29,7 +29,7 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
 
 PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}"
-UPDATE_MODE="${UPDATE_MODE:-manual}"
+UPDATE_MODE="${UPDATE_MODE:-auto}"
 YADRO="$PROJECT_DIR/scripts/update.py"
 
 say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }

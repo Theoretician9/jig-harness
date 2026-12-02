@@ -631,12 +631,13 @@ if isinstance(board, dict):
           f"неполные шаги: {[s for s in steps.values() if not step_keys <= set(s)]}")
     check(steps.get("тесты", {}).get("есть", False) is None,
           "«тесты» машиной не судятся: есть = null", f"тесты: {steps.get('тесты')}")
-    check(all(steps.get(k, {}).get("есть") is True for k in ALL_PAPERS),
+    wip_papers = [k for k in ALL_PAPERS if k != "мутации"]
+    check(all(steps.get(k, {}).get("есть") is True for k in wip_papers),
           "положенные бумаги отмечены «есть»", f"шаги: {steps}")
-    # Пульт держит мутации шагом ДО test (шаги_приёмки пусты): wip-задаче шаг положен,
-    # и судит его бумага гейта, а не «не положен». Долг без бумаги — строка t.done.
-    check(str(steps.get("мутации", {}).get("путь", "")).endswith(".tasks/t.allpapers/мутации.log"),
-          "wip: мутации — шаг до test, зелёная бумага задачи засчитана", f"мутации wip: {steps.get('мутации')}")
+    # Пульт откладывает мутации до приёмки (шаги_приёмки, решение владельца 30.11):
+    # wip-задаче шаг не положен, после test — положен и судится бумагой (t.test1 выше).
+    check(steps.get("мутации", {}).get("почему") == "не положен этой задаче",
+          "wip: мутации — шаг приёмки, в работе не спрошен", f"мутации wip: {steps.get('мутации')}")
     check(str(steps.get("спека", {}).get("путь", "")).endswith("docs/specs/t-all.md"),
           "путь спеки — тот, что назвал гейт", f"путь спеки: {steps.get('спека')}")
     named = {s.get("шаг"): s for s in (by_id.get("t.named") or {}).get("шаги") or []}.get("план", {})
@@ -671,6 +672,111 @@ if isinstance(board, dict):
     check(full.get("уровень_объявлен") == "крупная" and full.get("цена") == getattr(price, "цена")(BIG, settings["веса"]),
           "уровень объявленный и цена по коммитам — оба на карточке (C3)",
           f"уровень {full.get('уровень_объявлен')!r}, цена {full.get('цена')!r}")
+
+# ── общее — раз на сборку, не на карточку ────────────────────────────────
+# Тревога 29.11: сборка 660 карточек
+# шла ~1000 с при кроне */5, и метка пульса старела. Цена росла с числом
+# карточек: таблицу мутаций каждая карточка читала и копировала заново, а
+# `git log --grep` по всей истории шёл живым git на каждую. Судится счётчиком
+# вызовов, не секундами: секунды на загруженной машине флейкают.
+print("── общее — раз на сборку ──")
+import pathlib  # noqa: E402
+
+table_reads, launches = [], []
+real_read_text, real_subprocess_run = pathlib.Path.read_text, subprocess.run
+
+
+def counting_read_text(self, *args, **kwargs):
+    if self.name == "probe-mutations.yaml":
+        table_reads.append(str(self))
+    return real_read_text(self, *args, **kwargs)
+
+
+def counting_run(args, *rest, **kwargs):
+    # Ставится ДО build(): run_caches берёт его как «настоящий» запуск, и
+    # счётчик видит только то, что дошло до git и check-secrets.sh вживую.
+    if isinstance(args, list):
+        launches.append([str(a) for a in args])
+    return real_subprocess_run(args, *rest, **kwargs)
+
+
+def counted_build() -> dict | None:
+    table_reads.clear()
+    launches.clear()
+    pathlib.Path.read_text, subprocess.run = counting_read_text, counting_run
+    try:
+        return getattr(board_module, "build")(MAP_PATH, judge, NOW)
+    except Exception as exc:  # noqa: BLE001
+        path_bad(f"build() со счётчиками упал — {type(exc).__name__}: {exc}")
+        return None
+    finally:
+        pathlib.Path.read_text, subprocess.run = real_read_text, real_subprocess_run
+
+
+def judged(snapshot, step: str) -> list:
+    return [t["id"] for t in (snapshot or {}).get("задачи") or []
+            if any(s["шаг"] == step and s["есть"] is not None for s in t.get("шаги") or [])]
+
+
+def whole_history_greps() -> list:
+    # Запрос по всей истории: после «log» только ключи — без пути и диапазона.
+    # С путём или диапазоном ответ общей историей не даётся, их не судим.
+    found = []
+    for args in launches:
+        if args[:1] == ["git"] and "log" in args:
+            tail = args[args.index("log") + 1:]
+            if all(a.startswith("-") and a != "--" for a in tail) and any(a.startswith("--grep=") for a in tail):
+                found.append(" ".join(a for a in args if not a.startswith("/")))
+    return found
+
+
+shared = counted_build()
+mutation_cards = judged(shared, "мутации")
+if len(mutation_cards) < 2:
+    path_bad(f"посылка: шаг «мутации» судился у {len(mutation_cards)} карточек — счёт «раз на сборку» пуст")
+else:
+    check(len(table_reads) == 1,
+          f"таблица мутаций прочитана 1 раз на {len(mutation_cards)} карточек с шагом «мутации»",
+          f"таблица мутаций прочитана {len(table_reads)} раз на {len(mutation_cards)} карточек — "
+          f"разбор растёт с числом карточек")
+greps = whole_history_greps()
+check(not greps, "`git log --grep` по всей истории живым git не зовётся — ответ из одного прохода истории",
+      f"живых `git log --grep` по всей истории: {len(greps)}, первый: {greps[:1]}")
+# Тревога 30.11: сборка шла 940–1046 с; горячее — task_changed_lines, на каждый
+# файл каждой задачи `git log --reverse --grep … -- <файл>` обходил всю историю.
+# Файлы коммитов уже есть в общем проходе истории — путь отвечается из него.
+path_greps = [" ".join(a for a in args if not a.startswith("/")) for args in launches
+              if args[:1] == ["git"] and "log" in args and "--" in args
+              and any(a.startswith("--grep=") for a in args)]
+check(not path_greps and mutation_cards,
+      "`git log --reverse --grep … -- <файл>` живым git не зовётся — ответ из одного прохода истории",
+      f"живых `git log --grep … -- <файл>`: {len(path_greps)}, первый: {path_greps[:1]}")
+
+# Кэш живёт одну сборку: между сборками таблица правится, и кэш, переживший
+# свою сборку, отдал бы следующей старую таблицу.
+counted_build()
+check(len(table_reads) == 1, "следующая сборка перечитала таблицу мутаций 1 раз — кэш не пережил сборку",
+      f"следующая сборка прочитала таблицу {len(table_reads)} раз (ждали 1)")
+
+# Шаг «безопасность» в пульте фикстуры не включён, а на живой доске судится:
+# его судья зовётся напрямую на нескольких карточках внутри одной сборки.
+# Скан секретов всего репо (`rule_secrets` → check-secrets.sh) от карточки не
+# зависит — фильтр по строкам задачи идёт после него.
+security_ids = [t["id"] for t in HARNESS_TASKS if t.get("глубина")][:4]
+launches.clear()
+subprocess.run = counting_run
+try:
+    with getattr(board_module, "run_caches")():
+        for task_id in security_ids:
+            getattr(judge, "security_debts")(cards[task_id], ROOT)
+except Exception as exc:  # noqa: BLE001
+    path_bad(f"security_debts в сборке упал — {type(exc).__name__}: {exc}")
+finally:
+    subprocess.run = real_subprocess_run
+secrets_runs = [a for a in launches if a[:1] == ["bash"] and a[1:2] and a[1].endswith("check-secrets.sh")]
+check(len(secrets_runs) == 1,
+      f"скан секретов всего репо — 1 запуск на {len(security_ids)} карточек одной сборки",
+      f"скан секретов запущен {len(secrets_runs)} раз на {len(security_ids)} карточек одной сборки")
 
 # Битая карта — беда словами, а не пустая доска: пустая доска читается как
 # «задач нет», и владелец не узнает, что снимок не прочитал карту.
