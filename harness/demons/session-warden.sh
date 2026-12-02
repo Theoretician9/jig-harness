@@ -6071,7 +6071,7 @@ speed_kick_step() {
     if [ "$rc" != 0 ]; then say "скорость: судья не ответил (код $rc): $verdict"; return 0; fi
     IFS=$'\t' read -r kind count take <<<"$verdict"
     case "$kind" in
-        недобор|лишнее) ;;
+        недобор|лишнее|доведи) ;;
         ровно) rm -f "$LOG_DIR/speed.unanswered" "$offered"; say "скорость: ровно"; alert_task --resolve session-warden:speed-unanswered; return 0 ;;
         *) say "скорость: $verdict"; return 0 ;;
     esac
@@ -6088,6 +6088,18 @@ speed_kick_step() {
             HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.over ok "лишних=$count"
         else
             say "скорость: совет про лишнее не ушёл (в панели: $(pane_cmd))"
+        fi
+        return 0
+    fi
+    if [ "$kind" = доведи ]; then
+        text="[сторож скорости] $line1 Начатых задач $count — новых задач не бери, помощников ставь на доведение начатых: ${take// /, }."
+        if agent_prompt "$text"; then
+            date +%s > "$kick"
+            say "скорость: начатых $count, прошу довести: $take"
+            jlog "speed_kick" "$SESSION_ID" "доведи $count: $take"
+            HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.kick ok "доведи=$count" "задачи=$take"
+        else
+            say "скорость: пинок про доведение не ушёл (в панели: $(pane_cmd))"
         fi
         return 0
     fi

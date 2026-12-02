@@ -83,6 +83,13 @@ if [ "${1:-}" = "--команда" ]; then
     printf '%s\n' "$AGENT_START_CMD"
     exit 0
 fi
+# Ворота выключателя харнеса (harness-switch.py): файл есть — сессию не поднимать.
+# После перезагрузки harness-agent стоит в автозапуске и без этого поднял бы агента
+# выключенному харнесу. Файл битый — тоже закрыто.
+if [ "${1:-}" != "--selftest" ] && [ -e "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off.json" ]; then
+    echo "харнес выключен — сессию не поднимаю"
+    exit 0
+fi
 if [ "${1:-}" = "--в-панель" ]; then
     if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
         pane_now=$(tmux display-message -p -t "=$TMUX_SESSION:" '#{pane_current_command}')

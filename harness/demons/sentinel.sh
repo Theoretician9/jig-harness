@@ -143,6 +143,14 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 # 12.09.2026 — проба с TMUX_SESSION в окружении сменила модель в РАБОЧЕЙ панели).
 konf_zagruzit
 
+# Ворота выключателя харнеса (harness-switch.py): файл есть — агента не поднимать.
+# Юнит загрузки зовёт sentinel БЕЗ run-background.sh, и после перезагрузки
+# выключенный харнес иначе получил бы агента обратно. Файл битый — тоже закрыто.
+if [ -e "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off.json" ]; then
+    say "харнес выключен — присмотр не работает, агента не поднимаю"
+    exit 0
+fi
+
 TMUX_SESSION="${TMUX_SESSION:-agent}"
 AGENT_START_CMD="${AGENT_START_CMD:-claude --dangerously-skip-permissions}"
 # Сторож сессий бежит раз в 10 минут; 25 — два периода с запасом на долгую ротацию.

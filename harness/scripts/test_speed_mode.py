@@ -133,6 +133,7 @@ STAND_DATA = {
         "пинок_не_чаще_мин": 20,
         "после_подъёма_ждать_мин": 20,
         "в_зоне_добирать_по": 1,
+        "новых_пока_начатых_меньше": 6,
         "лишнее_не_чаще_мин": 60,
         "эскалация_после_пинков": 3,
         "эскалация_не_чаще_мин": 720,
@@ -544,6 +545,8 @@ def data_live():
           sorted(REQUIRED_BLOCKERS - set(found)))
     check("верхние ключи как в спеке 4.3", set(STAND_DATA) <= set(data),
           sorted(set(STAND_DATA) - set(data)))
+    limit = (data.get("сторож") or {}).get("новых_пока_начатых_меньше")
+    check("предел начатых — целое в данных сторожа", isinstance(limit, int) and limit > 0, limit)
     check("по умолчанию — medium (решение владельца 11.3)", data.get("по_умолчанию") == "medium",
           data.get("по_умолчанию"))
     acting = sorted(k for k, v in found.items() if (v or {}).get("действует", "да") != "нет")
@@ -788,7 +791,7 @@ def power_busy_fill_quota():
     with cpu_stand(busy=58, load=2.2, wip=2, plans=5) as s:
         s.measure(BASE)
         st = s.measure(BASE + 2 * MIN)
-        check("58 %: добор 5 (весь недобор до 7)", st.get("добор") == 5,
+        check("58 %: добор 4 (недобор до 6 — предел wip)", st.get("добор") == 4,
               (st.get("добор"), st.get("добор_почему")))
     with cpu_stand(busy=97, load=0.5, wip=2, plans=5) as s:
         s.measure(BASE)
@@ -1406,6 +1409,50 @@ def kick_over():
         s.measure(BASE)
         out = s.warden(0, BASE)
         check("в работе ровно потолок при готовых — «ровно»", out == "ровно", out)
+
+
+@case
+def kick_finish_started():
+    """Владелец 02.12: начатых (wip карты, с помощником или без) не меньше предела — новых не брать,
+    доводить начатые; меньше предела — добор не выше остатка до предела."""
+    limit = STAND_DATA["сторож"]["новых_пока_начатых_меньше"]
+    started = cards("w", limit + 1, "wip")
+    with Stand("ultra", started + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        kind, _, ids = kick_ids(s.warden(0, BASE))
+        check(f"{limit + 1} wip без помощников — добор 0", st.get("добор") == 0, st.get("добор"))
+        check("почему — «доведи начатые»", "доведи" in str(st.get("добор_почему")), st.get("добор_почему"))
+        check("сторож: «доведи», не «недобор»", kind == "доведи", kind)
+        check(f"«доведи» называет все {limit + 1} wip", sorted(ids) == sorted(c["id"] for c in started), ids)
+    # Граница предела: ровно limit начатых — уже «доведи», limit − 1 — ещё добор одной.
+    at_limit = cards("w", limit, "wip")
+    with Stand("ultra", at_limit + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        kind, _, ids = kick_ids(s.warden(0, BASE))
+        check(f"ровно {limit} wip без помощников — добор 0", st.get("добор") == 0, st.get("добор"))
+        check(f"ровно {limit} wip — почему «доведи начатые»", "доведи" in str(st.get("добор_почему")),
+              st.get("добор_почему"))
+        check(f"ровно {limit} wip — сторож «доведи»", kind == "доведи", kind)
+        check(f"«доведи» называет все {limit} wip", sorted(ids) == sorted(c["id"] for c in at_limit), ids)
+    with Stand("ultra", cards("w", limit - 1, "wip") + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        s.measure(BASE)
+        kind, size, _ = kick_ids(s.warden(0, BASE))
+        check(f"{limit - 1} wip без помощников, 5 готовых — недобор 1", (kind, size) == ("недобор", 1), (kind, size))
+    with Stand("ultra", cards("w", 3, "wip") + cards("p", 2)) as s:
+        s.warm_up(BASE)
+        s.measure(BASE)
+        kind, size, ids = kick_ids(s.warden(0, BASE))
+        check("3 wip с помощниками, 2 готовых — недобор 2 как раньше", (kind, size) == ("недобор", 2), (kind, size))
+        check("недобор называет готовые p1 p2", sorted(ids) == ["p1", "p2"], ids)
+    with Stand("ultra", cards("w", 3, "wip") + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        s.measure(BASE)
+        kind, size, _ = kick_ids(s.warden(0, BASE))
+        check(f"3 wip без помощников, 5 готовых — недобор {limit - 3} (до предела)",
+              (kind, size) == ("недобор", limit - 3), (kind, size))
 
 
 # ═══════════════════════════ события, состояние, функции ══════════════════════

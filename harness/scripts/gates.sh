@@ -289,6 +289,7 @@ done
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
 проверка "поезд судит живое на машине" bash scripts/test_publish_live_on_machine.sh
+проверка "повтор поезда гоняет только красные" bash scripts/test_publish_train_rerun_reds.sh
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py

@@ -8,14 +8,20 @@
 CLI для publish.sh:
   train_journal.py previous <журнал> <проект> [<сборка> <удалённый> <ветка>]
     печатает «тег|sha проекта|sha пакета|связь»; код 1 — прошлого выпуска нет
+  train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
+    печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import yaml
 
 JOURNAL = "release-train.jsonl"
 RELEASED = "выпущен"
@@ -91,7 +97,98 @@ def previous_green(journal: Path, project: Path | str, since: str, window: int) 
     return None
 
 
+PUBLISHER = "scripts/publish.sh"
+TRAIN_YAML = "harness/config/release-train.yaml"
+
+
+def row_age_ok(row: dict, hours: float) -> bool:
+    try:
+        stamp = datetime.fromisoformat(str(row.get("ts")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - stamp <= timedelta(hours=hours)
+
+
+def selection_inputs(project: Path | str, ref: str) -> list[str]:
+    """Шаблоны `выбор_входы:` release-train.yaml в ref; пусто — ключа нет или файл не разобран."""
+    raw = git(project, "show", f"{ref}:{TRAIN_YAML}")
+    try:
+        listed = (yaml.safe_load(raw) or {}).get("выбор_входы") if raw else None
+    except (yaml.YAMLError, AttributeError):
+        return []
+    return [str(p) for p in listed] if isinstance(listed, list) else []
+
+
+def rules_moved(project: Path | str, past: str, cut: str) -> bool:
+    """Сдвиг past..cut задел сами правила выбора (как rules_moved в merge-queue.py): зачёта нет."""
+    shift = git(project, "diff", "--name-only", past, cut).splitlines()
+    groups = [selection_inputs(project, ref) for ref in (past, cut)]
+    if not shift or not all(groups):
+        return True
+    return any(fnmatch.fnmatchcase(path, pattern) for path in shift for group in groups for pattern in group)
+
+
+def affected(root: Path, past: str, cut: str) -> set[str] | None:
+    """Имена, которые выбор поезда берёт по сдвигу past..cut; None — выбор не получен."""
+    done = subprocess.run(["python3", "-I", str(root / "scripts/select-checks.py"), "--корень", str(root),
+                           "--поезд", "--имена", "--диапазон", f"{past}..{cut}"],
+                          capture_output=True, text=True)
+    return set(filter(None, done.stdout.strip().split("|"))) if done.returncode == 0 else None
+
+
+def gate_verdicts(log: Path) -> tuple[set[str], set[str]]:
+    """(зелёные, красные) строки верхнего уровня журнала ворот."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set(), set()
+    green = set(re.findall(r"^  ок · (.+?) — ", text, re.M))
+    red = set(re.findall(r"^  ПЛОХО · (.+?) \(код \d+\)", text, re.M))
+    return green, red
+
+
+def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
+          names: list[str]) -> tuple[str, list[str]] | None:
+    """Зелёное прошлых ходов того же прошлого выпуска, не задетое сдвигом: судится прошлым итогом.
+
+    Каждое имя ищется по ВСЕМ ходам в пределах срока, от новых к старым: повтор гонит лишь
+    красные, и журнал его хода уже не несёт прежних зелёных — цепочка повторов иначе стала бы
+    полным прогоном. Имя, замеченное (зелёным или красным) в более новом ходе, из старого не берётся."""
+    credited: dict[str, str] = {}
+    open_names = list(names)
+    for row in reversed(rows(journal)):
+        data = row["data"]
+        gates = Path(str(data.get("журнал_ворот") or ""))
+        before = str(data.get("срез_проекта") or "")
+        if (row.get("src") != PUBLISHER or data.get("прошлый_sha_проекта") != past or not open_names
+                or not row_age_ok(row, hours) or not HEX40.match(before)
+                or not fnmatch.fnmatchcase(gates.name, "release-train-gates-*.log")
+                or gates.parent.resolve() != journal.parent.resolve()
+                or rules_moved(root, before, cut)):
+            continue
+        touched = affected(root, before, cut)
+        if touched is None:
+            continue
+        green, red = gate_verdicts(gates)
+        for name in list(open_names):
+            if name in green and name not in touched:
+                credited[name] = before
+            if name in green | red:
+                open_names.remove(name)
+    if not credited:
+        return None
+    return next(iter(credited.values())), [n for n in names if n in credited]
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 8 and argv[1] == "reuse":
+        found = reuse(Path(argv[2]), Path(argv[3]), argv[4], argv[5], float(argv[6]),
+                      [n for n in argv[7].split("|") if n])
+        if found:
+            print(found[0], "|".join(found[1]))
+        return 0
     if len(argv) < 4 or argv[1] != "previous":
         print(__doc__)
         return 2

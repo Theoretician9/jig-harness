@@ -769,12 +769,14 @@ install_product_cron() {
     fi
 }
 
-# Reload прокси, если он есть. Упал — сайт может отдавать старое: выкат не назван успешным.
+# Reload прокси, если он есть. Упал — стек жив, но сайт может отдавать старое: это оговорка §5.3
+# п. 7 с кодом 0, как у фронта и смоука: журнал итогов считает такой выкат живым (от него идут
+# откат и диапазон секретов), и код выхода не должен с ним спорить.
 reload_proxy() {
     if [ -n "${STACK_PROXY_RELOAD_CMD:-}" ]; then
         door_step proxy "$STACK_PROXY_RELOAD_CMD" && say "прокси перечитал конфиг" \
             || { door_show_out; say "reload прокси упал ($DOOR_WHY) — сайт может отдавать старое"
-                 record_result ok "выкачено с оговоркой: reload прокси упал"; exit 1; }
+                 DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }reload прокси упал"; }
     else
         say "STACK_PROXY_RELOAD_CMD пуст — прокси не задан (честно пропущено)"
     fi

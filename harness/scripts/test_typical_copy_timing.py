@@ -416,13 +416,27 @@ def check_judge(judge, work: Path) -> None:
            and "зов gates.sh 1 (после раскладки): --только S" in said,
            "П18 итог: стена до сообщения и всего, зов после сообщения — «хвост после сообщения»", said)
 
+def check_unread(judge) -> None:
+    """Отказ «итог не прочитан» (код 2) называет сторону и причину из вывода, а не хвост [-300:]."""
+    unrun = "  ПЛОХО · А — код 1\n  выбрано, не прогнано: 1 (маска секретов)\n=== итог: 0 зелёных, 1 красных ===\n"
+    text = judge.unread_message(Counter(), None, "=== итог: 1 зелёных, 0 красных ===\n", unrun)
+    report("после:" in text and "выбрано, не прогнано: 1 (маска секретов)" in text and "до:" not in text,
+           "П20 после с «выбрано, не прогнано: 1 (имя)» → отказ называет «после», строку и имя", text)
+    text = judge.unread_message(Counter(), None, None, "  ПЛОХО · А — код 1\n" + "шум\n" * 200)
+    report("после: итога нет" in text, "П20 после без «=== итог:» → «после: итога нет»", text)
+    text = judge.unread_message(None, Counter(), None, unrun.replace(": 1 (", ": 0 ("))
+    report("до: прогона ворот нет" in text and "после:" not in text,
+           "П20 до не прочитан (основы нет) → отказ называет «до», не «после»", text)
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="proba-typical-timing-"))
     try:
         judge = load(JUDGE, "typical_copy_judge")
         for check in (lambda: check_shim(judge, work), lambda: check_base(judge, work),
                       lambda: check_measure(judge), lambda: check_message(judge, work),
-                      lambda: check_orders(judge, work), lambda: check_judge(judge, work)):
+                      lambda: check_orders(judge, work), lambda: check_judge(judge, work),
+                      lambda: check_unread(judge)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

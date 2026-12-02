@@ -11,6 +11,7 @@
 #   on или ключа нет в непустом файле — работает;
 #   off, любое иное значение, файла нет / пуст / не читается — выключено:
 #   одна строка в вывод задания, process.skip в журнал, выход 0.
+# Выключатель харнеса (harness-off.json) сильнее всего ниже: исключения и служба-проверок не помогают.
 # Исключения (выключатель.исключения в process-library.yaml) работают при off;
 # записи с признаком `запуск: служба-проверок` под этой обёрткой не идут: ключ для них не действует.
 set -u
@@ -40,6 +41,22 @@ id_json="${id//[^A-Za-z0-9._-]/_}"
 # входа владельца, и их rc≠0 там стал бы ложным «демон падает»: ей — свой каталог.
 runs_dir="${HARNESS_RUNS_DIR:-$LOG_DIR}"
 
+# Одно место пропуска для выключателя харнеса, режима и выключателя фоновых:
+# $1 — строка в вывод, $2 — поле записи.
+skip_run() {
+    [ "$probe_only" -eq 0 ] || exit 1
+    echo "$1"
+    HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.skip skipped --json "{\"id\":\"$id_json\",$2}"
+    exit 0
+}
+
+# Ворота выключателя харнеса (harness-switch.py): файл есть — не работать. Стоят
+# ДО исключений выключателя фоновых и службы проверок: «вообще все процессы».
+# Файл битый — тоже закрыто: выключенный владельцем харнес не должен подняться.
+if [ -e "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off.json" ]; then
+    skip_run "[$id] харнес выключен" "\"значение\":\"harness-off\""
+fi
+
 conf_dir="$(konf_koren)"
 conf_file="${HARNESS_CONF:-$conf_dir/harness.conf}"
 install_file="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$conf_dir/install.conf}}"
@@ -68,14 +85,6 @@ else
 mode_why="$(python3 -I "$HERE/lib/harness_modes.py" gated "$id")"
 fi
 
-# Одно место пропуска для режима и выключателя: $1 — строка в вывод, $2 — поле записи.
-skip_run() {
-    [ "$probe_only" -eq 0 ] || exit 1
-    echo "$1"
-    HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.skip skipped --json "{\"id\":\"$id_json\",$2}"
-    exit 0
-}
-
 if [ -n "$mode_why" ]; then
     mode_json="${mode_why//[^[:alnum:]._ -]/_}"
     skip_run "[$id] выключено: $mode_why" "\"режим\":\"$mode_json\""
@@ -89,6 +98,36 @@ if [ "$state" = off ] && ! python3 -I "$HERE/lib/process_library.py" runs-when-o
     [ -z "$why" ] || msg="[$id] выключено выключателем (BACKGROUND_PROCESSES=$value, $why)"
     value_json="${value//[^A-Za-z0-9._?-]/_}"
     skip_run "$msg" "\"значение\":\"$value_json\""
+fi
+
+
+# Механизм, которым владеет исполнитель поводов (строка в его owned), идёт только
+# по его билету: иначе он шёл бы двумя путями — по расписанию и по поводу (M6).
+# Только встроенные bash: проверка стоит в каждом запуске, вилка утопила бы цену CPU.
+# Возраст билета — по эпохе выдачи в его первой строке: mtime без stat не узнать.
+trigger_dir="${TRIGGER_STATE_DIR:-$LOG_DIR/trigger-runner}"
+owned_by_triggers() {
+    local line
+    [ -r "$trigger_dir/owned" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ "$line" = "$id" ] && return 0
+    done <"$trigger_dir/owned"
+    return 1
+}
+ticket_fresh() {
+    local issued=""
+    [ -r "$trigger_dir/tickets/$id" ] && read -r issued <"$trigger_dir/tickets/$id"
+    [[ "$issued" =~ ^[0-9]+$ ]] && (( EPOCHSECONDS - issued < ${TRIGGER_TICKET_TTL_S:-120} ))
+}
+if owned_by_triggers; then
+    if ! ticket_fresh; then
+        [ "$probe_only" -eq 0 ] || exit 1
+        echo "[$id] владелец — поводы: запуск по расписанию отклонён"
+        HARNESS_TASK=- HARNESS_LOG_DIR="$runs_dir" harness_event process-runs scripts/run-background.sh process.skip skipped --json "{\"id\":\"$id_json\",\"причина\":\"владелец-поводы\"}"
+        exit 0
+    fi
+    # Билет — на один запуск: снят до ребёнка, второй вызов по нему не пройдёт.
+    [ "$probe_only" -eq 1 ] || rm -f -- "$trigger_dir/tickets/$id"
 fi
 
 [ "$probe_only" -eq 0 ] || exit 0

@@ -1243,6 +1243,74 @@ sobesedniki_prochitat() {
     TG_GROUP_SPEAKERS="$value"
 }
 sobesedniki_prochitat
+# Выключенный харнес (scripts/harness-switch.py). Остаётся только приёмник: диспетчер
+# слышит «включить», а прочее кладёт во входящие без модели и без пинка смене.
+# Судья один — файл состояния, тот же, что смотрят ворота cron, start-agent.sh и
+# sentinel.sh: есть файл (и битый тоже) — харнес выключен.
+SWITCH_PY="${HARNESS_SWITCH_PY:-$HERE/harness-switch.py}"
+HARNESS_OFF_ACK_QUIET_S="${HARNESS_OFF_ACK_QUIET_S:-1800}"
+harness_off_now() { [ -e "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off.json" ]; }
+
+# Одна строка на пачку (как pause_ack): метку двигает каждое сообщение, говорим после тишины.
+harness_off_ack() {  # $1=chat_id
+    local mark="${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off-told"
+    local quiet=$(( $(date +%s) - $(stat -c %Y "$mark" 2>/dev/null || echo 0) ))
+    touch "$mark"
+    [ "$quiet" -ge "$HARNESS_OFF_ACK_QUIET_S" ] || return 0
+    ack "$1" "Харнес выключен. Сообщение сохранено. Включить — кнопкой в меню."
+}
+
+# Выключатель идёт без дескрипторов 3 и 9: иначе потомок держал бы лок диспетчера.
+run_switch() { ( exec 3<&- 9>&-; python3 "$SWITCH_PY" "$@" 2>&1 ); }
+
+last_line() { grep -v '^[[:space:]]*$' <<<"$1" | tail -n1 || true; }
+
+harness_switch_off() {  # $1=chat_id
+    local out rc=0
+    out=$(run_switch --выключить --кто владелец) || rc=$?
+    # Код 1 — частично; прочие (4 разбор пуст, 6 чужая сессия) — отказ до любого действия.
+    case "$rc" in
+        0) ack "$1" "Харнес выключен. В меню остался один пункт — «Включить харнес»." ;;
+        1) ack "$1" "Харнес выключен не целиком (код $rc): $(last_line "$out")" ;;
+        *) ack "$1" "Харнес не выключен, ничего не тронуто (код $rc): $(last_line "$out")" ;;
+    esac
+    say "владелец выключил харнес (код $rc): $(last_line "$out")"
+}
+
+harness_switch_on() {  # $1=chat_id
+    local out rc=0 waiting
+    out=$(run_switch --включить --кто владелец) || rc=$?
+    rm -f "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off-told"
+    # Код 1 — частично; прочие (4 разбор пуст, 5 идёт снос) — отказ до любого действия.
+    case "$rc" in
+        0) ack "$1" "Харнес включён: всё поднято, сессия запущена, меню вернулось целиком." ;;
+        1) ack "$1" "Харнес включён не целиком (код $rc): $(last_line "$out")" ;;
+        *) ack "$1" "Харнес не включён, ничего не тронуто (код $rc): $(last_line "$out")" ;;
+    esac
+    say "владелец включает харнес (код $rc): $(last_line "$out")"
+    # Накопленное за время выключения надо отдать смене — как после «продолжить».
+    waiting=$(find "$INBOX" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l)
+    if harness_off_now; then return 0; fi
+    if [ "${waiting:-0}" -gt 0 ]; then
+        agent_kick "Харнес включён. Во входящих $waiting сообщени(е/я) владельца, они пришли, пока харнес стоял: разбери накопленное в $INBOX/ и разложи по карте."
+    fi
+}
+
+# Ответ выключенного харнеса на сообщение $2 (имя команды, может быть пусто).
+harness_off_reply() {  # $1=chat_id, $2=имя команды
+    case "$2" in
+        "harness_on")
+            ne_rabota_dlya_smeny "$TS" "команда harness_on"
+            harness_switch_on "$1" ;;
+        "harness_off")
+            ne_rabota_dlya_smeny "$TS" "команда harness_off"
+            ack "$1" "Харнес уже выключен. Включить — кнопкой в меню." ;;
+        *)
+            [ "$VOICE_HANDOFF" != 0 ] || delivery_mark kick_refused held "ts_список=$TS" "почему=харнес выключен" "когда=$(date +%s.%N)"
+            say "харнес выключен — сообщение легло во входящие, ни модель, ни смену не бужу"
+            harness_off_ack "$1" ;;
+    esac
+}
 
 OFFSET=$(cat "$OFFSET_FILE" 2>/dev/null || echo 0)
 BACKOFF=2
@@ -1251,6 +1319,16 @@ say "старт: слушаю чат $TG_CHAT_ID, offset=$OFFSET"
 # что пришло после этой отметки: раньше квитанции не записывались.
 HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/tg-dispatcher.sh delivery.ack_journal_on ok \
     "started_at=$(date +%s.%N)"
+
+# Файл выключения уже лежит (перезагрузка сервера при выключенном харнесе): юниты из
+# автозапуска успели подняться, гасим их снова. Не фоном, а до первого getUpdates:
+# выключатель щадит только своих предков, и отвязанный от диспетчера он погасил бы
+# его curl и sleep (cwd в проекте), а убитый sleep под set -e роняет диспетчер.
+if harness_off_now; then
+    say "старт при выключенном харнесе — гашу поднятое автозапуском"
+    run_switch --выключить --повтор --кто смена >> "$DISPATCH_LOG" \
+        || say "повтор выключения при старте вернул код $?"
+fi
 
 # Меню бота в Telegram сверяется с данными при каждом старте: диспетчер при выкате
 # не перезапускается, а меню живёт на стороне Telegram. Фоном — getMyCommands
@@ -1265,13 +1343,17 @@ HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/tg-dispatcher.
 
 while true; do
     mark_alive
-    deliver_panel_comments
-    voice_pickup
-    voice_worker_start
-    consent_send_pending || say "отправка запросов согласия упала"
+    # Выключенный харнес не доставляет комментарии панели, не расшифровывает голос и
+    # не шлёт запросы согласия: приёмник только слушает.
+    if ! harness_off_now; then
+        deliver_panel_comments
+        voice_pickup
+        voice_worker_start
+        consent_send_pending || say "отправка запросов согласия упала"
+    fi
     # Пока у обработчика есть работа, long-poll короткий: итог подбирается на круге.
     POLL_TIMEOUT=50
-    if voice_pending; then POLL_TIMEOUT=2; fi
+    if ! harness_off_now && voice_pending; then POLL_TIMEOUT=2; fi
     # URL с токеном — через stdin (curl -K -), не в argv (К-7): long-poll висит
     # до 60 с, и всё это время токен был бы виден любому в ps.
     RESP=$(printf 'url = "%s/getUpdates"\n' "$API" \
@@ -1542,6 +1624,13 @@ while true; do
         # if, а не «[ ... ] && ...»: под set -e ложное условие в конце команды
         # роняет весь диспетчер — и уронил бы на первом же обычном сообщении
         # (память: падение-под-set-e-молчит).
+        # Выключенный харнес слышит только «включить»: команда не пойдёт веткой ниже,
+        # а сообщение останется во входящих (файл не удаляется, как у команды).
+        if harness_off_now; then
+            harness_off_reply "$CHAT" "$CMD"
+            persist_offset "$UPDATE_ID"
+            continue
+        fi
         if [ -n "$CMD" ]; then ne_rabota_dlya_smeny "$TS" "команда $CMD"; fi
         # Паузу снимает ТОЛЬКО владелец — кнопкой «продолжить» или её словом.
         #
@@ -1581,6 +1670,14 @@ while true; do
                     ack "$CHAT" "Пропуска НЕ отозваны: $VYHOD_OTVET"
                     say "выход из панели не удался: $VYHOD_OTVET"
                 fi
+                persist_offset "$UPDATE_ID"
+                continue ;;
+            "harness_off")
+                harness_switch_off "$CHAT"
+                persist_offset "$UPDATE_ID"
+                continue ;;
+            "harness_on")
+                ack "$CHAT" "Харнес уже включён."
                 persist_offset "$UPDATE_ID"
                 continue ;;
             "pause")

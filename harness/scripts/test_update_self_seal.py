@@ -8,7 +8,9 @@
 
 Отказ — сигнал: ровно ОДИН вызов писателя тревог (alert-task.py, дверь
 HARNESS_ALERT_TASK) с ключом update:self-seal-refused (форма «<сторож>:<род
-беды>»). Успех печати — ни одного сигнала.
+беды>»). Успех печати — ни одной тревоги, а ровно один `--resolve` с тем же
+ключом: иначе тревога, раз поднятая, краснеет вечно (так стояла с 14.11.2026).
+Отказ `--resolve` не зовёт: снятие на отказе гасило бы тревогу сразу.
 
 Стенд — свой каталог harness-run-*: подставной sudo первым в PATH (пишет свои
 доводы и отвечает заданным кодом), подставной писатель тревог (пишет доводы
@@ -169,6 +171,10 @@ def key_of(argv: list) -> str:
     return ""
 
 
+def resolve_of(argv: list) -> str:
+    return argv[argv.index("--resolve") + 1] if "--resolve" in argv[:-1] else ""
+
+
 def run_case(root: Path, code: int, mode: str = "дверь") -> tuple:
     """(вызовы sudo, вызовы писателя тревог, код процесса, stderr).
     mode: «дверь» — писатель через HARNESS_ALERT_TASK; «живой» — <КОРЕНЬ>/scripts/alert-task.py;
@@ -282,19 +288,25 @@ def main() -> int:
                     any("/self-seal" in c for c in sudo_calls))
         cases.check("отказ: процесс не упал", (0, ""), (rc, "" if rc == 0 else err.strip()[-300:]))
         cases.check(f"отказ: ровно один сигнал с ключом {KEY}", [KEY], [key_of(a) for a in alerts])
+        cases.check("отказ: --resolve не зовётся", [], [a for a in alerts if "--resolve" in a])
 
         sudo_calls, alerts, rc, err = run_case(root, 0)
         cases.check("успех: обновление дошло до sudo self-seal", True,
                     any("/self-seal" in c for c in sudo_calls))
-        cases.check("успех: сигналов нет", [], alerts)
+        cases.check(f"успех: ровно один вызов писателя — --resolve {KEY}, без --key",
+                    [(KEY, "")], [(resolve_of(a), key_of(a)) for a in alerts])
+
+        _, alerts, rc, err = run_case(root, 0, "живой")
+        cases.check("успех, писатель без двери (<КОРЕНЬ>/scripts/alert-task.py): ровно один --resolve",
+                    ([KEY], 0), ([resolve_of(a) for a in alerts], rc))
 
         _, alerts, rc, err = run_case(root, 1, "живой")
         cases.check("отказ, писатель без двери (<КОРЕНЬ>/scripts/alert-task.py): ровно один сигнал",
                     ([KEY], 0), ([key_of(a) for a in alerts], rc))
 
         _, alerts, rc, err = run_case(root, 0, "без-sudo")
-        cases.check("sudo нет вовсе: процесс не упал и ровно один сигнал",
-                    (0, [KEY]), (rc, [key_of(a) for a in alerts]))
+        cases.check("sudo нет вовсе: процесс не упал и ровно один сигнал, без --resolve",
+                    (0, [(KEY, "")]), (rc, [(key_of(a), resolve_of(a)) for a in alerts]))
 
         check_layout_steps(root)
         check_cards_failure(root)

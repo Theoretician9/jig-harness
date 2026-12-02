@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import git_store  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 BOARD_DATA = Path(os.environ.get("HARNESS_BOARD_DATA")
@@ -406,13 +407,15 @@ def answer_grep(args: list, history_for):
 
 
 @contextlib.contextmanager
-def run_caches(judge=None):
+def run_caches(judge=None, store=None):
     """Общее считается один раз на сборку, а не на карточку.
 
     За сборку дерево не меняется, а судьи на каждой карточке заново звали одни и
     те же чтения git и скан секретов всего репо (2 с на карточку) и заново
     разбирали одни и те же YAML. Кэш живёт ровно в этом блоке: следующая сборка
     видит дерево заново. Кэшируются только чтения: git и check-secrets.sh.
+    `store` — хранилище на диске (git_store.AnswerStore): ответы git, не
+    менявшиеся между сборками, отдаются из него, а не живым git.
     """
     import yaml
     real_run, real_load = subprocess.run, yaml.safe_load
@@ -424,6 +427,16 @@ def run_caches(judge=None):
         return histories[root]
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
+    def stored_run(args, kwargs):
+        stored_key = store.key(args, kwargs) if store is not None else None
+        if stored_key is None:
+            return real_run(args, **kwargs)
+        done = store.get(stored_key, args)
+        if done is None:
+            done = real_run(args, **kwargs)
+            store.put(stored_key, done)
+        return done
+
     def cached_run(args, *rest, **kwargs):
         reads = (isinstance(args, list) and not rest and
                  (args[:1] == ["git"] or args[:1] == ["bash"] and str(args[1]).endswith("check-secrets.sh")))
@@ -434,7 +447,7 @@ def run_caches(judge=None):
             text = (answer_grep(args, history_for)
                     if args[0] == "git" and (kwargs.get("text") or kwargs.get("encoding")) else None)
             runs[key] = (subprocess.CompletedProcess(args, 0, text, "") if text is not None
-                         else real_run(args, *rest, **kwargs))
+                         else stored_run(args, kwargs))
         return runs[key]
 
     def cached_load(stream, Loader=None):
@@ -456,9 +469,15 @@ def run_caches(judge=None):
         subprocess.run, yaml.safe_load = real_run, real_load
 
 
-def build(map_path, judge, now: datetime) -> dict:
-    with run_caches(judge):
-        return build_uncached(map_path, judge, now)
+def build(map_path, judge, now: datetime, store=None) -> dict:
+    """`store` — каталог хранилища ответов git или None (всё живым git)."""
+    answers = git_store.AnswerStore(store, subprocess.run) if store is not None else None
+    with run_caches(judge, answers):
+        board = build_uncached(map_path, judge, now)
+    # Чистим только после целой сборки: оборванная не знает, что ещё спросят.
+    if answers is not None and not board.get("беда"):
+        answers.prune()
+    return board
 
 
 def build_uncached(map_path, judge, now: datetime) -> dict:
@@ -586,7 +605,8 @@ def main() -> int:
         (marks / "build-board").touch()
         print(f"доска: входы без изменений, задач {len(previous.get('задачи') or [])}, снято {now:%H:%M}")
         return 0
-    board = build(judge.КОРЕНЬ / "dev-map.yaml", judge, now)
+    board = build(judge.КОРЕНЬ / "dev-map.yaml", judge, now,
+                  store=Path(config.log_dir()) / "cache" / "build-board-git")
     write_atomic(target, board)
     stamp.write_text(fingerprint, encoding="utf-8")
     (marks / "build-board").touch()

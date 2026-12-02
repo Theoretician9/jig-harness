@@ -75,6 +75,7 @@ YAML
 set_stand_env() {
     STAND_ENV=(env -u HARNESS_TASK -u HARNESS_LOG_DIR -u HARNESS_EVENTS_STATE -u INSTALL_CONF
         -u CLAUDE_CODE_SESSION_ID -u PROJECT_DIR -u BACKGROUND_PROCESSES
+        -u TRIGGER_STATE_DIR -u TRIGGER_TICKET_TTL_S
         HARNESS_HOME="$T/home" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$CONF"
         LOG_DIR="$T/log" HARNESS_PROCESS_LIBRARY="$T/library.yaml" PYTHONDONTWRITEBYTECODE=1)
 }
@@ -283,6 +284,52 @@ new_stand 'BACKGROUND_PROCESSES=on
 run_rb probe-job -- sh -c 'echo строка-вывода; echo строка-ошибки >&2' >>"$T/job.log" 2>&1
 case_check "7 >>лог 2>&1 — обе строки ребёнка в логе" "2" \
     "$(grep -cE '^строка-(вывода|ошибки)$' "$T/job.log" 2>/dev/null || echo 0)"
+
+echo "── М6. владелец — поводы: один механизм — один путь запуска ──"
+# Спека ночных привязок, §2.7: id в owned исполнителя поводов идёт только по
+# его билету, иначе механизм шёл бы и по расписанию, и по поводу. Билет — эпоха
+# выдачи первой строкой; ребёнок пишет, видел ли он билет: снят ли тот ДО запуска.
+# Владелец стенда — probe-job; соседние строки ловят сравнение подстрокой.
+m6_stand() { # $1 = строки owned («-» — файла нет), $2 = эпоха билета («-» — билета нет)
+    new_stand 'BACKGROUND_PROCESSES=on
+'
+    TR="$T/log/trigger-runner"
+    mkdir -p "$TR/tickets"
+    [ "$1" = "-" ] || printf '%s' "$1" > "$TR/owned"
+    [ "$2" = "-" ] || printf '%s\n' "$2" > "$TR/tickets/probe-job"
+}
+m6_run() { # след ребёнка: «билет» — видел билет, «след» — не видел; печатает след|rc
+    local rc
+    run_rb probe-job -- sh -c '[ -e "$2" ] && echo билет > "$1" || echo след > "$1"' \
+        _ "$T/trace" "$TR/tickets/probe-job" > "$T/out"; rc=$?
+    echo "$(cat "$T/trace" 2>/dev/null || echo нет)|$rc"
+}
+now=$(printf '%(%s)T' -1)
+m6_stand 'probe
+probe-job
+probe-job-2
+' -
+got=$(m6_run)
+case_check "М6.1 БОЛЬНОЙ СЛУЧАЙ: id в owned без билета — отказ, rc 0, process.skip, строка" "нет|0|1|да" \
+    "$got|$(count_event process.skip)|$(grep -q '^\[probe-job\] владелец — поводы: запуск по расписанию отклонён' "$T/out" && echo да || echo "нет: $(cat "$T/out")")"
+m6_stand 'probe-job
+' "$now"
+case_check "М6.2 свежий билет — ребёнок пошёл, билет снят до запуска" "след|0|нет" \
+    "$(m6_run)|$([ -e "$TR/tickets/probe-job" ] && echo есть || echo нет)"
+m6_stand 'probe-job
+' "$(( now - 1000 ))"
+case_check "М6.3 БОЛЬНОЙ СЛУЧАЙ: билет старше TTL — отказ, process.skip" "нет|0|1" \
+    "$(m6_run)|$(count_event process.skip)"
+m6_stand 'probe
+probe-job-2
+' -
+case_check "М6.4 id не в owned (соседи-подстроки) — идёт" "след|0" "$(m6_run)"
+m6_stand - -
+case_check "М6.5 файла owned нет — идёт" "след|0" "$(m6_run)"
+m6_stand 'probe-job
+' -
+run_rb --разрешён probe-job >/dev/null; rc=$?
+case_check "М6.6 --разрешён: id в owned без билета — rc 1" "1" "$rc"
 
 echo "── 8. форма событий и цена ──"
 # Цена — CPU обёртки и всех её потомков (user+sys из wait4), а не стена: под

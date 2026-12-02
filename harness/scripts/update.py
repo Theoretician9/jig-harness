@@ -2142,7 +2142,7 @@ def _напечатать_эталон() -> None:
 
     Отказ (права нет, печать упала) оставляет эталон прежним: модели получают
     старую личность, а обновление выглядело бы успешным. Поэтому отказ — сигнал
-    писателю тревог (карточка), а не тишина. Вывод sudo владельцу не показываем."""
+    писателю тревог (карточка), а не тишина. Удачная печать снимает тревогу. Вывод sudo владельцу не показываем."""
     try:
         done = subprocess.run(["sudo", "-n", "/usr/local/lib/harness/self-seal", str(пакет())],
                               capture_output=True, text=True, timeout=60)
@@ -2152,6 +2152,8 @@ def _напечатать_эталон() -> None:
         refused, detail = True, f"не запущено: {error}"
     if refused:
         _сигнал_отказа_печати(detail)
+    else:
+        _позвать_писателя_тревог(["--resolve", "update:self-seal-refused"])
 
 
 def _пересобрать_карточки() -> bool:
@@ -2172,18 +2174,22 @@ def _эталон_личности() -> str:
     return os.environ.get("SELF_ETALON_DIR") or конф_модуль.корень_машины() + "/self"
 
 
-def _сигнал_отказа_печати(detail: str) -> None:
+def _позвать_писателя_тревог(args: list) -> None:
     writer = os.environ.get("HARNESS_ALERT_TASK") or str(КОРЕНЬ / "scripts" / "alert-task.py")
     command = [writer] if os.environ.get("HARNESS_ALERT_TASK") else [sys.executable, writer]
-    command += ["--key", "update:self-seal-refused", "--watcher", "update",
-                "--title", "Обновление: эталон личности не напечатан (self-seal отказал)",
-                "--text", f"После раскладки sudo self-seal отказал ({detail}). Модели читают прежний "
-                          f"эталон {_эталон_личности()}. Напечатать эталон по кнопке согласия или "
-                          "выдать право sudo на self-seal."]
     try:
-        subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        subprocess.run(command + args, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
+def _сигнал_отказа_печати(detail: str) -> None:
+    _позвать_писателя_тревог([
+        "--key", "update:self-seal-refused", "--watcher", "update",
+        "--title", "Обновление: эталон личности не напечатан (self-seal отказал)",
+        "--text", f"После раскладки sudo self-seal отказал ({detail}). Модели читают прежний "
+                  f"эталон {_эталон_личности()}. Напечатать эталон по кнопке согласия или "
+                  "выдать право sudo на self-seal."])
 
 
 def _разложить_пакет(archive=None, rollback_of=None) -> tuple:

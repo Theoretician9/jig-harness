@@ -700,12 +700,12 @@ def counting_run(args, *rest, **kwargs):
     return real_subprocess_run(args, *rest, **kwargs)
 
 
-def counted_build() -> dict | None:
+def counted_build(**options) -> dict | None:
     table_reads.clear()
     launches.clear()
     pathlib.Path.read_text, subprocess.run = counting_read_text, counting_run
     try:
-        return getattr(board_module, "build")(MAP_PATH, judge, NOW)
+        return getattr(board_module, "build")(MAP_PATH, judge, NOW, **options)
     except Exception as exc:  # noqa: BLE001
         path_bad(f"build() со счётчиками упал — {type(exc).__name__}: {exc}")
         return None
@@ -777,6 +777,73 @@ secrets_runs = [a for a in launches if a[:1] == ["bash"] and a[1:2] and a[1].end
 check(len(secrets_runs) == 1,
       f"скан секретов всего репо — 1 запуск на {len(security_ids)} карточек одной сборки",
       f"скан секретов запущен {len(secrets_runs)} раз на {len(security_ids)} карточек одной сборки")
+
+# ── ответы git — между сборками ──────────────────────────────────────────
+# Тревога 01.12: сборка 672 задач шла 375–419 с, из них git ~300–340 с (blame
+# 262, `log -p` и `diff SHA^` на каждый файл каждой задачи) — а крон */5. Между
+# сборками ответы почти все те же: хранилище на диске (`store`) отдаёт их
+# второй сборке, пока не сменился файл или его история. Судится счётчиком
+# живых вызовов, не секундами. Хранилище — своё, во временном каталоге.
+print("── ответы git — между сборками ──")
+
+
+def heavy_calls() -> list:
+    """Живые blame, `log -p … -- F` и `diff SHA^ -- F` последней сборки."""
+    found = []
+    for args in launches:
+        if args[:1] != ["git"] or "--" not in args:
+            continue
+        head = args[:args.index("--")]
+        if ("blame" in head or "log" in head and "-p" in head
+                or "diff" in head and any(a.endswith("^") for a in head)):
+            found.append(" ".join(a for a in args if not a.startswith("/")))
+    return found
+
+
+def comparable(snapshot) -> str:
+    return json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+
+
+STORE = TMP / "git-store"
+plain = counted_build()
+plain_heavy = heavy_calls()
+check(any(MECHANISM in c for c in plain_heavy),
+      f"посылка: сборка без хранилища зовёт blame/`log -p`/`diff SHA^` по механизму ({len(plain_heavy)})",
+      f"посылка: стенд не зовёт blame/`log -p`/`diff SHA^` по механизму — хранилищу нечего отдавать: {plain_heavy[:3]}")
+cold = counted_build(store=STORE)
+cold_heavy = heavy_calls()
+warm = counted_build(store=STORE)
+warm_heavy = heavy_calls()
+if plain is None or cold is None or warm is None:
+    path_bad("посылка: сборка с хранилищем не состоялась — build() не принимает store (см. выше)")
+elif not cold_heavy:
+    path_bad("посылка: первая сборка не позвала ни blame, ни `log -p`, ни `diff SHA^` — судить нечего")
+else:
+    check(not warm_heavy,
+          f"вторая сборка: живых blame/`log -p`/`diff SHA^` 0 (в первой {len(cold_heavy)}) — ответы из хранилища",
+          f"вторая сборка снова зовёт git вживую: {len(warm_heavy)} из {len(cold_heavy)}, первый: {warm_heavy[:1]}")
+    check(comparable(cold) == comparable(plain) and comparable(warm) == comparable(plain),
+          "доска с хранилищем (холодным и тёплым) совпадает с доской без него",
+          "доска с хранилищем расходится с доской без него — хранилище отдало не тот ответ")
+
+# Свежесть: правка механизма в дереве и новый коммит его меняют ключ — сборка
+# обязана спросить git вживую и собрать ту же доску, что собрала бы без хранилища.
+if plain is not None and cold is not None:
+    mechanism = ROOT / MECHANISM
+    kept = mechanism.read_text(encoding="utf-8")
+    for what, act in (
+            ("правка механизма в дереве", lambda: mechanism.write_text(kept + "строка в работе\n", encoding="utf-8")),
+            ("новый коммит механизма", lambda: (git_root("add", MECHANISM),
+                                                git_root("commit", "-qm", "механизм ещё\n\nDev-Map: t.test1")))):
+        act()
+        fresh = counted_build(store=STORE)
+        fresh_heavy = [c for c in heavy_calls() if MECHANISM in c]
+        truth = counted_build()
+        check(fresh is not None and fresh_heavy and comparable(fresh) == comparable(truth),
+              f"{what}: механизм спрошен вживую ({len(fresh_heavy)}), доска = доске без хранилища",
+              f"{what}: живых вызовов по механизму {len(fresh_heavy)}, доска "
+              f"{'совпала' if fresh is not None and comparable(fresh) == comparable(truth) else 'разошлась'}"
+              f" с доской без хранилища — старый ответ пережил смену файла")
 
 # Битая карта — беда словами, а не пустая доска: пустая доска читается как
 # «задач нет», и владелец не узнает, что снимок не прочитал карту.

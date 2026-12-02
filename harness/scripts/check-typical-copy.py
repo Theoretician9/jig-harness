@@ -222,7 +222,7 @@ class Stand:
                        base / "корень"):
             folder.mkdir(parents=True)
         self.crontab.write_text("", encoding="utf-8")
-        self.wall, self.started, self.base_reds, self.own_after = None, None, None, None
+        self.wall, self.started, self.base_reds, self.own_after, self.base_text = None, None, None, None, None
         tool(base / "bin" / "crontab", '#!/bin/sh\n[ "$1" = -l ] && exec cat "$FAKE_CRON"\n'
                                        '[ "$1" = - ] && exec cat > "$FAKE_CRON"\nexit 1\n')
         tool(base / "bin" / "bash", GATES_SHIM.replace("@BASE@", str(base)).replace("@PROJECT@", str(self.project)).replace("@PACKAGE@", str(self.package)))
@@ -359,6 +359,7 @@ class Stand:
         before_runs, after_runs = self.gate_runs()
         before = parse(before_runs[-1]) if before_runs else self.base_reds
         after_text = self.own_after if self.own_after is not None else (after_runs[-1] if after_runs else None)
+        self.read_texts = (before_runs[-1] if before_runs else self.base_text, after_text)
         return before, parse(after_text) if after_text is not None else None
 
     def run_selection(self, checks: list) -> str:
@@ -383,6 +384,7 @@ class Stand:
         self.settle_orders()
         said = self.run_selection(checks)
         promote_base(self.base / "журналы")
+        self.base_text = said
         return said
 
     def own_code_gaps(self) -> list:
@@ -622,6 +624,22 @@ def main() -> int:
         shutil.rmtree(base, ignore_errors=True)
 
 
+def unread_reason(text: str | None) -> str:
+    """Почему красные_из_вывода не прочла итог: прогона нет, строки итога нет или выбранное не прогнано."""
+    if text is None:
+        return "прогона ворот нет"
+    if "=== итог:" not in text:
+        return "итога нет — " + text.strip()[-300:]
+    return " | ".join(line.strip() for line in text.splitlines() if "выбрано, не прогнано:" in line)
+
+
+def unread_message(before, after, before_text: str | None, after_text: str | None) -> str:
+    """Отказ «итог не прочитан»: каждая непрочитанная сторона (до/после) и её причина."""
+    sides = (("до", before, before_text), ("после", after, after_text))
+    return "типовая копия: итог самопроверки не прочитан — " + "; ".join(
+        f"{side}: {unread_reason(text)}" for side, reds, text in sides if reds is None)
+
+
 def update_verdict(done: subprocess.CompletedProcess) -> tuple:
     """Итог update.py --поставить → (поставлено ли, причина отказа, строки «[обновление]»)."""
     said = done.stdout + done.stderr
@@ -667,7 +685,7 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         print("типовая копия: стенд не собрался — update.py не увидел нового выпуска")
         return 2
     if installed and (before is None or after is None):
-        print("типовая копия: итог самопроверки не прочитан — " + (stand.own_after or "ворот не было").strip()[-300:])
+        print(unread_message(before, after, *stand.read_texts))
         return 2
     if not installed:
         print(f"типовая копия: update.py --поставить не поставил: {reason}")

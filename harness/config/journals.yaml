@@ -530,6 +530,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  "merge-queue-duty":
+    file: "merge-queue-duty.jsonl"
+    writers: [scripts/merge-queue.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   "runner":
     file: "runner.jsonl"
     writers: [scripts/remote-run.py]

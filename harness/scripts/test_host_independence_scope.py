@@ -10,7 +10,14 @@
 Контракт прибора `scripts/check-host-independence.py`:
 - `choose_circle(gates_path, mark_path, root, now, full_days) -> (mode, checks, reason)`:
   mode — «полный» или «изменённые», checks — как у `проверки()`, reason — русская строка;
-- `write_mark(mark_path, root, now)` — JSON {"sha": HEAD, "ts": now};
+- `write_mark(mark_path, root, now)` — JSON {"sha": HEAD, "ts": now, "повторить": [...]};
+- полный круг пишет метку и при находках: «повторить» — имена бед и неизмеренных
+  (чистый круг — пустой список); метка без поля «повторить» годна, поле не список
+  строк — метка негодна (полный круг);
+- `choose_circle` в круге «изменённые» берёт имена «повторить» метки (те, что есть
+  в воротах) плюс изменённое с метки; недельный срок считается от ts метки;
+- `находки()` -> (беды, прогнано, законных, неизмерено, имена_бед): пятый элемент —
+  имена проверок ворот с необъявленной зависимостью от машины, в порядке круга;
 - метка `$LOG_DIR/host-independence-full.json`, путь подменяет HOST_INDEPENDENCE_MARK;
 - ключи harness.conf: HOST_INDEPENDENCE_FULL_DAYS (7), HOST_INDEPENDENCE_CHECK.
 
@@ -215,9 +222,19 @@ class Stand:
         with open(self.root / path, "a", encoding="utf-8") as out:
             out.write("# правка\n")
 
-    def put_mark(self, age_days: float = 1, sha: str | None = None) -> None:
-        write(self.mark, json.dumps({"sha": sha or self.head,
-                                     "ts": NOW - int(age_days * DAY)}))
+    def put_mark(self, age_days: float = 1, sha: str | None = None,
+                 repeat: object = None) -> None:
+        mark = {"sha": sha or self.head, "ts": NOW - int(age_days * DAY)}
+        if repeat is not None:
+            mark["повторить"] = repeat
+        write(self.mark, json.dumps(mark, ensure_ascii=False))
+
+    def read_mark(self) -> dict:
+        try:
+            mark = json.loads(self.mark.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return mark if isinstance(mark, dict) else {}
 
     def circle(self) -> tuple[str, list[str], str]:
         mode, checks, reason = INSTRUMENT_MODULE.choose_circle(
@@ -444,26 +461,86 @@ def write_mark_shape() -> None:
         expect_changed(st, "база из write_mark", {"изменяемая"})
 
 
-def red_full_keeps_no_mark() -> None:
-    """Красный полный круг метку не пишет и старую не двигает."""
+def red_full_marks_reds() -> None:
+    """Красный полный круг пишет метку со списком красных; следующий круг гоняет их."""
     with stand(extra_checks=(BOUND_CHECK,)) as st:
+        started = time.time()
         done = st.run()
         check("красный круг: код 1", done.returncode == 1,
               f"код {done.returncode}: {done.stdout[-200:]}")
-        check("красный круг метки не написал", not st.mark.exists())
-        st.put_mark(age_days=FULL_DAYS + 1)
-        before = st.mark.read_bytes()
+        mark = st.read_mark()
+        check("красный полный круг метку написал", bool(mark), f"метки нет: {st.mark}")
+        check("метка красного круга: sha — HEAD", mark.get("sha") == st.head, str(mark))
+        ts = mark.get("ts")
+        check("метка красного круга: ts — время прогона", isinstance(ts, (int, float))
+              and started - 1 <= ts <= time.time() + 1, str(mark))
+        check("метка красного круга: повторить — [зависимая]",
+              mark.get("повторить") == ["зависимая"], str(mark))
+        # Метка свежая, правок нет: круг — только красные метки, а не полный каждую ночь.
+        expect_changed(st, "после красного полного круга", {"зависимая"})
+        st.touch("scripts/test_changed.py")
+        expect_changed(st, "красные метки плюс изменённое", {"зависимая", "изменяемая"})
+        st.trace.unlink(missing_ok=True)
         done = st.run()
+        check("следующий круг процессом: гонял только их",
+              set(st.ran()) == {"зависимая", "изменяемая"}, str(st.ran()))
+        check("следующий круг краснеет той же находкой", done.returncode == 1
+              and "зависимая" in done.stdout, f"код {done.returncode}: {done.stdout[-200:]}")
+    with stand(extra_checks=(BOUND_CHECK,)) as st:
+        st.put_mark(age_days=FULL_DAYS + 1)
+        started = time.time()
+        done = st.run()
+        mark = st.read_mark()
         check("красный круг по сроку: код 1", done.returncode == 1, f"код {done.returncode}")
-        check("старая метка не сдвинута", st.mark.read_bytes() == before)
-        # Парой: то же дерево без находки метку пишет. Иначе молчание выше —
-        # заслуга прибора, который не пишет меток вообще.
+        check("красный круг по сроку сдвинул метку: новый ts и повторить",
+              isinstance(mark.get("ts"), (int, float)) and mark["ts"] >= started - 1
+              and mark.get("повторить") == ["зависимая"], str(mark))
+        expect_changed(st, "после красного круга по сроку", {"зависимая"})
+    # Недельный срок остаётся: метка с красными на срок — снова полный круг.
+    with stand(extra_checks=(BOUND_CHECK,)) as st:
+        st.put_mark(age_days=FULL_DAYS, repeat=["зависимая"])
+        expect_full(st, "метка с красными на срок")
+    with stand(extra_checks=(BOUND_CHECK,)) as st:
+        st.put_mark(repeat="зависимая")
+        expect_full(st, "повторить — строка, а не список")
+    with stand(extra_checks=(BOUND_CHECK,)) as st:
+        st.put_mark(repeat=["зависимая", "выбыла"])
+        expect_changed(st, "имя из повторить, которого в воротах нет", {"зависимая"})
+    # Парой: тот же стенд без находки пишет метку с пустым списком. Иначе список выше —
+    # заслуга прибора, который пишет в «повторить» всё подряд.
+    with stand(extra_checks=(BOUND_CHECK,)) as st:
         write(st.gates, re.sub(r'^проверка "зависимая".*\n', "",
                                st.gates.read_text(encoding="utf-8"), flags=re.M))
         st.commit("находки больше нет")
-        st.mark.unlink()
-        st.run()
-        check("тот же стенд без находки метку написал", st.mark.exists())
+        st.head = git(st.root, "rev-parse", "HEAD")
+        done = st.run()
+        mark = st.read_mark()
+        check("тот же стенд без находки: код 0", done.returncode == 0, f"код {done.returncode}")
+        check("чистый полный круг: повторить пуст", mark.get("повторить") == []
+              and mark.get("sha") == st.head, str(mark))
+
+
+def findings_name_the_reds() -> None:
+    """находки() отдаёт пятым элементом имена бед: по ним метка зовёт их снова."""
+    base = stand_dir()
+    try:
+        bound, flat = base / "bound.py", base / "flat.py"
+        write(bound, 'import os, sys\nsys.exit(0 if os.path.isdir(os.environ.get("HOME", "")) else 1)\n')
+        write(flat, "raise SystemExit(0)\n")
+        gates = base / "gates.sh"
+        write(gates, f'проверка "ровная" python3 {flat}\nпроверка "зависимая" python3 {bound}\n')
+        result = INSTRUMENT_MODULE.находки(gates, {}, {}, 20)
+        check("находки(): пять элементов", len(result) == 5, f"элементов {len(result)}")
+        check("находки(): пятый — [зависимая]", len(result) == 5 and result[4] == ["зависимая"]
+              and len(result[0]) == 1, str(result))
+        result = INSTRUMENT_MODULE.находки(gates, {"зависимая": "судит машину"}, {}, 20)
+        check("находки(): законная в пятый не идёт", len(result) == 5 and result[4] == []
+              and result[2] == 1, str(result))
+        result = INSTRUMENT_MODULE.находки(gates, {"призрак": "выбыла"}, {}, 20)
+        check("находки(): устаревшая запись данных — беда без имени проверки",
+              len(result) == 5 and result[4] == ["зависимая"] and len(result[0]) == 2, str(result))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def clean_full_writes_mark() -> None:
@@ -638,7 +715,7 @@ CASES = (
     closure_file_enters, new_gates_line_enters, week_passed_full,
     day_before_deadline_changed, no_mark_full, broken_mark_full, unknown_sha_full,
     git_failure_full, instrument_changed_full, nothing_changed_empty, write_mark_shape,
-    red_full_keeps_no_mark, clean_full_writes_mark, default_mark_in_log_dir,
+    red_full_marks_reds, findings_name_the_reds, clean_full_writes_mark, default_mark_in_log_dir,
     partial_keeps_mark, partial_red_keeps_mark, full_days_key, copy_off_key_zero,
     copy_off_key_missing, host_on_key_one, gates_line_stays_parsed, sample_conf_keys,
 )

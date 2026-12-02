@@ -263,6 +263,7 @@ SAMPLES = [
     ("log", 'ответы-в-канал.jsonl', {"v": 1, "ts": "2026-11-04T00:14:53+05:00", "src": "scripts/hooks/channel_reply_guard.py", "event": "channel_reply.block", "outcome": "refused", "task": "hr.sample", "task_from": "map", "session": "s-sample"}, '2026-11-03T19:14:53+00:00'),
     ("log", 'роли-помощников.jsonl', {"v": 1, "ts": "2026-11-04T09:26:18+05:00", "src": "scripts/hooks/lead_role_guard.py", "event": "role.decision", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": "s-sample"}, '2026-11-04T04:26:18+00:00'),
     ("log", 'merge-queue.jsonl', {"v": 1, "ts": "2026-11-13T04:04:22+05:00", "src": "scripts/merge-queue.py", "event": "mq.слито", "outcome": "ok", "task": "hr.sample", "task_from": "arg", "session": None}, '2026-11-12T23:04:22+00:00'),
+    ("log", 'merge-queue-duty.jsonl', {"v": 1, "ts": "2026-11-30T04:10:01+05:00", "src": "scripts/merge-queue.py", "event": "run.end", "outcome": "ok", "task": None, "task_from": "none", "session": None, "data": {"имя": "merge-queue-duty", "код": 0, "секунд": 0}}, '2026-11-29T23:10:01+00:00'),
     ("log", 'runner.jsonl', {"v": 1, "ts": "2026-11-23T08:10:00+05:00", "src": "scripts/remote-run.py", "event": "runner.fallback", "outcome": "skipped", "task": "hr.sample", "task_from": "map", "session": None, "data": {"причина": "ssh код 255"}}, '2026-11-23T03:10:00+00:00'),
     ("log", 'release-train.jsonl', {"v": 1, "ts": "2026-11-17T14:12:27+05:00", "src": "scripts/publish.sh", "event": "train.step", "outcome": "refused", "task": "hr.sample", "task_from": "env", "session": None, "data": {"состояние": "красное ядро", "код": 1}}, '2026-11-17T09:12:27+00:00'),
     # scripts/release-train.py --ход под events.run: свой журнал запусков крона.
@@ -321,8 +322,11 @@ SAMPLES = [
     ("log", 'widget-buttons.jsonl', {"v": 1, "ts": "2026-11-22T18:40:12+05:00", "src": "scripts/lib/widget_buttons.py", "event": "widget.press", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {"action": "w:refresh", "verdict": "accepted", "why": ""}}, '2026-11-22T13:40:12+00:00'),
     # scripts/devmap-keeper.py → events.run (формат v1): начало прогона ведения карты.
     ("log", 'devmap-keeper.jsonl', {"v": 1, "ts": "2026-11-22T03:15:04+05:00", "src": "scripts/devmap-keeper.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "devmap-keeper"}}, '2026-11-21T22:15:04+00:00'),
+    ("log", 'gates-quarantine-watch.jsonl', {"v": 1, "ts": "2026-12-01T15:30:00+05:00", "src": "scripts/gates-quarantine.py", "event": "run.end", "outcome": "ok", "task": None, "task_from": "none", "session": None, "data": {"имя": "gates-quarantine-watch", "код": 0, "секунд": 0}}, '2026-12-01T10:30:00+00:00'),
     # scripts/trigger-runner.py tick → events.emit (формат v1): решение исполнителя-тени по поводу.
     ("log", 'trigger-runner.jsonl', {"v": 1, "ts": "2026-11-30T00:41:07+05:00", "src": "scripts/trigger-runner.py", "event": "trigger.decision", "outcome": "skipped", "task": "hr.sample", "task_from": "history", "session": None, "data": {"механизм": "sample", "повод": "срок 3600", "решение": "отложен", "владелец": "расписание"}}, '2026-11-29T19:41:07+00:00'),
+    # scripts/gates-quarantine.py --сторож → events.run (формат v1): начало прогона сторожа сроков.
+    ("log", 'gates-quarantine-watch.jsonl', {"v": 1, "ts": "2026-12-02T00:14:21+05:00", "src": "scripts/gates-quarantine.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "gates-quarantine-watch"}}, '2026-12-01T19:14:21+00:00'),
 ]
 
 
@@ -586,16 +590,21 @@ def case_branch_names(base: Path) -> None:
     sys.path.insert(0, str(ROOT / "scripts" / "lib"))
     import patterns  # noqa: E402 — дверь формы секрета, общая с механизмом
     secret = next(s for s in (gen_secret()[:len(branch)] for _ in range(100)) if patterns.секреты_в_речи(s))
+    # Каталог прогона и номер пачки очереди: mq-<pid>-<эпоха> и <нс>-<pid> — та же беда сверки.
+    mq_dir, mq_pack = f"mq-{os.getpid()}-{int(time.time())}", f"{time.time_ns()}-{os.getpid()}"
     st = Stand(base, "branch")
     rc, res, err = run_child(emit_body(src=SRC, event="probe.branch", outcome="ok", journal="br",
                                        data={"ветка": branch, "кратко": short,
-                                             "итог": f"слито {branch} в master", "ключ": secret}),
+                                             "итог": f"слито {branch} в master", "ключ": secret,
+                                             "каталог": mq_dir, "пачка": mq_pack}),
                              st.env())
     raw = "\n".join(st.lines("br"))
     d = json.loads(st.lines("br")[0])["data"] if st.lines("br") else {}
     check("имя ветки worktree-agent-<hex> осталось", branch, d.get("ветка"))
     check("имя ветки agent-<hex> осталось", short, d.get("кратко"))
     check("имя ветки внутри фразы осталось", f"слито {branch} в master", d.get("итог"))
+    check("каталог прогона mq-<число>-<число> остался", mq_dir, d.get("каталог"))
+    check("номер пачки <нс>-<pid> остался", mq_pack, d.get("пачка"))
     check("секрет длины имени ветки — <СКРЫТО>, значения нет в файле", ("<СКРЫТО>", False),
           (d.get("ключ"), secret in raw))
 

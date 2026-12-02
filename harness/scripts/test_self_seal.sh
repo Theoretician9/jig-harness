@@ -390,7 +390,9 @@ case_check "нет права: ровно один сигнал, и он в пи
 update_run 0
 case_check "право есть: тот же вызов, итог раскладки (True, [])" \
     "$EXPECTED_TRACE" "$(paste -sd'|' "$UPD/trace")"
-case_check "право есть: сигналов нет" 0 "$(grep -c '' "$UPD/alerts")"
+# Удачная печать снимает прежнюю тревогу: ровно один вызов писателя, и это --resolve.
+case_check "право есть: тревоги нет, ровно одно снятие --resolve" "--resolve update:self-seal-refused" \
+    "$(paste -sd'|' "$UPD/alerts")"
 
 echo "── USTANOVIT.sh: право NOPASSWD на self-seal через записать_sudoers ──"
 if [ -f "$INSTALLER" ]; then

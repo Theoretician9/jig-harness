@@ -407,6 +407,19 @@ itog "$((TAGS_DO + 1))" "$(tags_n)" "4 выкат того же sha: тег по
 itog "да" "$([ -n "$(id_of "proba-api:${SHA4:0:12}")" ] && [ "$(id_of proba-api:latest)" = "$(id_of "proba-api:${SHA4:0:12}")" ] && echo да || echo нет)" \
      "4 выкат того же sha: :latest — образ :${SHA4:0:12}, собранный проверкой"
 
+echo "── 4б. повтор уже ЖИВОГО sha — «уже выкачено, нечего катить», код 0, ни «Да», ни дампа, ни тега (§5.3 п. 2) ──"
+# Случай 4 выше — первый живой выкат sha после --проверка; здесь тот же sha уже жив.
+TAGS_DO=$(tags_n)
+run_deploy
+itog "0" "$RC" "4б повтор живого sha: код 0"
+itog "да" "$(has "$VYVOD" "уже выкачено")" "4б повтор живого sha: «уже выкачено»"
+itog "да" "$(has "$VYVOD" "нечего катить")" "4б повтор живого sha: «нечего катить»"
+itog "нет" "$(gate_called)" "4б повтор живого sha: ворота («Да») не звались"
+itog "нет" "$(lock_taken)" "4б повтор живого sha: deploy.lock не взят"
+itog "$TAGS_DO" "$(tags_n)" "4б повтор живого sha: нового тега нет"
+itog "0" "$(sborok)" "4б повтор живого sha: сборок 0"
+itog "0" "$(prod_steps)" "4б повтор живого sha: миграций и служб нет"
+
 echo "── край: STACK_CHECKS_FILE пуст — этап T «пропущен: не задано» вслух, выкат идёт ──"
 bump "край: проверок нет"
 conf ""
@@ -772,7 +785,8 @@ conf 'STACK_STEP_TIMEOUTS="proxy=1"
 STACK_PROXY_RELOAD_CMD="sleep 40"'
 run_deploy
 itog "да" "$([ "$WALL" -lt 25 ] && echo да || echo нет)" "В3 proxy=1: reload снят потолком, стена ${WALL} с < 25 с"
-itog "нет" "$([ "$RC" = 0 ] && echo да || echo нет)" "В3 proxy=1: reload, снятый потолком, — не код 0 (вышло $RC)"
+itog "0" "$RC" "В3 proxy=1: reload, снятый потолком, — оговорка §5.3 п. 7, код 0"
+itog "да" "$(has "$VYVOD" "выкачено с оговоркой: reload прокси упал")" "В3 proxy=1: итог «выкачено с оговоркой: reload прокси упал»"
 remember_live
 
 echo "── В3. подъём отката (STACK_UP_CMD) под потолком rollback ──"
@@ -936,15 +950,17 @@ print("итог", str(data.get("итог", ""))[:80])
 PY
 }
 i1_field() { printf '%s\n' "$I1_REC" | sed -n "s/^$1 //p"; }
-for I1 in "оговорка прокси|STACK_PROXY_RELOAD_CMD=\"sleep 8; false\"" \
-          "авария|STACK_HEALTH_CMD=\"false\"
+# «имя|код выхода|ключи»: упавший reload прокси при живом стеке — оговорка §5.3 п. 7, код 0.
+for I1 in "оговорка прокси|0|STACK_PROXY_RELOAD_CMD=\"sleep 8; false\"" \
+          "авария|1|STACK_HEALTH_CMD=\"false\"
 DEPLOY_HEALTH_WAIT_SEC=\"8\""; do
     NAME="И1 ${I1%%|*}"
+    I1_KEYS=${I1#*|}
     bump "и1 ${I1%%|*}"
-    conf "${I1#*|}"
+    conf "${I1_KEYS#*|}"
     run_deploy
     I1_REC=$(i1_rec "$WALL")
-    itog "1" "$RC" "$NAME: код 1 (итог: $(i1_field итог))"
+    itog "${I1_KEYS%%|*}" "$RC" "$NAME: код ${I1_KEYS%%|*} (итог: $(i1_field итог))"
     itog "да" "$(i1_field сумма)" "$NAME: |сумма этапов − стена ${WALL} с| ≤ 5 с"
     itog "да" "$(i1_field M)" "$NAME: последний этап M не 0"
 done

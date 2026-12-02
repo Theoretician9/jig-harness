@@ -314,6 +314,8 @@ RC=0
 deploy() {  # $1 — код заглушки режима, $2 — код заглушки ворот
     : > "$STAND/poryadok"; : > "$STAND/mode.log"; : > "$STAND/docker.log"
     fresh_yes
+    # Свой sha на каждый выкат: повтор живого sha кончается «уже выкачено» (§5.3 п. 2) до сборки.
+    git -C "$PRODUCT" -c user.email="proba@stend" -c user.name="проба" commit -q --allow-empty -m "выкат"
     sleep 1   # тег выката именуется по секунде
     VYVOD=$(PATH="$FAKEBIN:$PATH" DOCKER_JOURNAL="$STAND/docker.log" \
             ORDER_FILE="$STAND/poryadok" MODE_JOURNAL="$STAND/mode.log" \

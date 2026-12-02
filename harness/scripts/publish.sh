@@ -353,7 +353,7 @@ TRAIN_JOURNAL="release-train.jsonl"
 TRAIN_CONFIG="harness/config/release-train.yaml"
 TRAIN_STATE=""
 TRAIN_SLICE_PROJECT="" TRAIN_SLICE_PACKAGE="" TRAIN_PREV_TAG="" TRAIN_PREV_PROJECT="" TRAIN_PREV_LINK=""
-TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
+TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
 TRAIN_GATES=""
 TRAIN_LIVE_RED_NAMES=""
 TRAIN_STARTED=0
@@ -545,6 +545,25 @@ PY
     TRAIN_CORE="зелёное"
 }
 
+# Повтор поезда не гоняет заново то, что зелёно в прошлых ходах того же выпуска и не задето сдвигом
+# (правила зачёта — train_journal.py reuse). Кладёт выбор МИНУС зачтённое в TRAIN_TO_RUN, число
+# зачтённых — в TRAIN_REUSED; без подстановки вывода: переменные нужны этой же оболочке.
+train_reuse_green() { # $1=каталог скриптов среза $2=журнал ворот $3=выбор через |
+    local root hours found credited
+    root=$(dirname "$1"); TRAIN_REUSED=0 TRAIN_TO_RUN=$3
+    hours=$(python3 -I -c 'import sys, yaml
+v = (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("повтор_зелёных_ч")
+print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "")' \
+        "$root/$TRAIN_CONFIG" 2>/dev/null)
+    [ -n "$hours" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
+        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$3" 2>>"$2")
+    [ -n "${found:-}" ] || return 0
+    credited=${found#* }
+    TRAIN_REUSED=$(printf '%s' "$credited" | tr '|' '\n' | grep -c .)
+    say "зачтено $TRAIN_REUSED зелёных среза ${found:0:8}"
+    TRAIN_TO_RUN=$(printf '%s' "$3" | tr '|' '\n' | grep -vxFf <(printf '%s' "$credited" | tr '|' '\n') | paste -sd'|' -)
+}
+
 # Выбор — проверки gates.sh, задетые диапазоном (select-checks.py --поезд). Дольше потолка —
 # «не дошли»: молчание ворот не читается успехом. Код ворот не судья: карантин гасит его для
 # старой поломки в дереве, а поезд везёт срез к копиям — красная в диапазоне стоит и в карантине.
@@ -557,6 +576,7 @@ train_selection() { # $1=каталог скриптов $2=журнал вор�
     TRAIN_SELECTED=$(printf '%s' "$imena" | tr '|' '\n' | grep -c .)
     TRAIN_SELECTED_NAMES=$(printf '%s' "$imena" | sed 's/|/, /g')
     [ -n "$imena" ] || return 0
+    [ "${3:---поезд}" = --поезд ] && { train_reuse_green "$1" "$2" "$imena"; imena=$TRAIN_TO_RUN; [ -n "$imena" ] || return 0; }
     potolok=$(train_ceiling_sec "$(dirname "$1")/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
     nachalo=$(( $(wc -l < "$2") + 1 ))
     # --всё: тяжёлую пробу, названную во входы_проб, выбор берёт, а без флага gates.sh её не гонит.
@@ -732,7 +752,7 @@ train_record() { # $1=каталог журнала $2=код хода
     pola=$(python3 -I - "${TRAIN_STATE:-отказ}" "$2" "$TRAIN_SLICE_PROJECT" \
         "$TRAIN_SLICE_PACKAGE" "$TRAIN_PREV_TAG" "$TRAIN_PREV_PROJECT" "$TRAIN_PREV_LINK" "$RELEASE_TAG" \
         "$TRAIN_SELECTED" "$TRAIN_RED" "$TRAIN_CORE" "$TRAIN_SEC_CORE" "$TRAIN_SEC_SELECTION" \
-        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" \
+        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" \
         <<'PY'
 import json, sys
 п = sys.argv[1:]
@@ -742,7 +762,7 @@ print(json.dumps({"состояние": п[0], "код": число(п[1]), "с�
                   "выбрано": число(п[8]), "красных": число(п[9]), "ядро": п[10],
                   "секунды": {"ядро": число(п[11]), "выбор": число(п[12]), "всего": число(п[13])},
                   "ворота": п[14], "красные": п[15], "в_карантине": число(п[16]),
-                  "журнал_ворот": п[17], "в_карантине_имена": п[18]}, ensure_ascii=False))
+                  "журнал_ворот": п[17], "в_карантине_имена": п[18], "зачтено": число(п[19])}, ensure_ascii=False))
 PY
     ) || { say "ВНИМАНИЕ: строка хода поезда не собрана"; return 0; }
     HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.step "$ishod" --json "$pola"

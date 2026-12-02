@@ -82,6 +82,7 @@ MQ_JOURNAL = "merge-queue"
 HELD = "держатся"
 # Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
 RELEASE_SIGN = "выпуск-ждёт"
+WEED_DETAILS = "docs/dev-map-подробности.yaml"
 QUEUE_DIRS = ("заявки", "взяты", "итоги", "отменены", "битые", HELD)
 POLL_SECONDS = 0.5
 # Генератор собранного документа гоняется дважды на конфликтный файл; зависший держал бы слиятеля
@@ -585,9 +586,10 @@ def reader_lines(text: str) -> list[str]:
 
 
 def run_in_slot(where: Path, names: list, env: dict, project: Path,
-                heartbeat=lambda: None) -> tuple[int, str, float]:
+                heartbeat=lambda: None, yield_now=lambda: False) -> tuple[int, str, float]:
     """`gates.sh --только <имена>` в месте очереди пула. Возврат: код, вывод, секунды от
-    получения места (ожидание места — не прогон)."""
+    получения места (ожидание места — не прогон). yield_now — знак «выпуск ждёт»: пачка в
+    выборе или в ожидании места иначе держала бы поезд 12–40 мин."""
     # Потолок — из master (проекта): ветка не поднимает его себе своим release-train.yaml.
     ceiling = selection_ceiling(project) * 60
     with tempfile.TemporaryDirectory(prefix="mq-slot-") as tmp:
@@ -608,10 +610,14 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
             if now - last_beat >= SELECTION_BEAT_SECONDS:
                 heartbeat()
                 last_beat = now
+            if yield_now():
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                raise ReleaseWaits()
             if acquired is None and marker.exists():
                 acquired = now
             if (acquired or began + ceiling) + ceiling < now:
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL)  # потолок
                 proc.wait()
                 raise Stop(3, f"ворота выбора не дошли: дольше потолка {ceiling / 60:g} мин")
             time.sleep(0.2)
@@ -623,7 +629,8 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
 
 
 def run_selection(where: Path, spans: list, env: dict, report: Report, project: Path,
-                  heartbeat=lambda: None, picked: list | None = None) -> None:
+                  heartbeat=lambda: None, picked: list | None = None,
+                  yield_now=lambda: False) -> None:
     """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве (picked — уже названные
     имена: выбор не считается второй раз).
     Пустой выбор gates.sh не зовёт: `--только ""` боевой gates.sh не принимает."""
@@ -636,7 +643,7 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
     if not names:
         return
     try:
-        returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat)
+        returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat, yield_now)
         report.fields["тяжёлых_с"] = heavy_seconds(output)
     except Stop:
         report.fields.update(причина="не дошли", красные=[], ступень="выбор")
@@ -975,7 +982,8 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
     # Диапазон от master, на который сделан rebase: master идёт вперёд за время ворот, и чужие
     # коммиты иначе попадали бы в выбор ветки.
     try:
-        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked)
+        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,
+                      lambda: release_waits(ctx))
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
@@ -1158,12 +1166,13 @@ def fast_forward(ctx: Context, branch: str) -> bool:
             return True
         if "would be overwritten" in text:
             blocking = [line.strip() for line in text.splitlines() if line.startswith("\t")]
-            if not set(blocking) <= set(cards.MAP_FILES):
+            journals = [path for path in blocking if task_journal(path)]
+            if not set(blocking) - set(journals) <= set(cards.MAP_FILES):
                 raise Stop(4, "правки основного дерева мешают слиянию:\n" + text.strip(), blocking)
-            refusal = commit_dirty_map(ctx, branch)
+            refusal = commit_dirty_map(ctx, branch) or commit_journals(ctx, branch, journals)
             if refusal:
                 raise Stop(4, refusal, blocking)
-            return False                    # карта легла в master: rebase и круг заново
+            return False                    # записи легли в master: rebase и круг заново
         if "index.lock" in text and attempt < LOCK_RETRY_TIMES:
             time.sleep(LOCK_RETRY_SECONDS)
             continue
@@ -1236,16 +1245,47 @@ def commit_dirty_map(ctx: Context, branch: str) -> str | None:
 def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None:
     """Под локом карта на диске не меняется: проверенное и закоммиченное — одни байты.
     Личный индекс от HEAD плюс файлы карты: чужие staged-пути общего индекса не уходят."""
+    # Прополка копией проекта, не очереди (HERE): копия в дереве помощника прополола бы чужую карту.
+    # Без неё писатели оставляют summary длиннее потолка, и гейт «прополка карты» отказывает коммит.
+    # Проект без weed-the-map.py (стенд проб, чужой проект с очередью) карту не полет: гейта прополки там нет.
+    if (ctx.project / "scripts" / "weed-the-map.py").exists():
+        weed = subprocess.run([sys.executable, str(ctx.project / "scripts" / "weed-the-map.py"), "--прополоть"],
+                              cwd=ctx.project, capture_output=True, text=True)
+        if weed.returncode:
+            tail = (weed.stderr.strip().splitlines() or weed.stdout.strip().splitlines() or ["?"])[-1]
+            return f"карта не прополота: {tail}"
+        if WEED_DETAILS not in files and git_out(ctx.project, "status", "--porcelain", "--", WEED_DETAILS):
+            files = [*files, WEED_DETAILS]
     for path in files:
         try:
             yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))
         except yaml.YAMLError as error:
             return f"{path} невалидна (yaml.safe_load), не коммичу: {error}"
+    return commit_main_files(ctx, files, "карта", (
+        f"Карта: записи писателей карты — коммит очереди слияния перед {branch}\n\n"
+        f"Писатели карты записали её под локом и не закоммитили; грязная карта\n"
+        f"основного дерева мешала слиянию, очередь коммитит её под тем же локом.\n"))
+
+
+def task_journal(path: str) -> bool:
+    """`.tasks/<id>/журнал.md` — только дописывается и сливается union (.gitattributes)."""
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == ".tasks" and parts[2] == "журнал.md"
+
+
+def commit_journals(ctx: Context, branch: str, files: list[str]) -> str | None:
+    """Журналы задач главного дерева, мешающие ff: их записи не теряются — union склеит их с
+    записями ветки на rebase (01.12 23:27 такой журнал отказал пачку из 3 веток кодом 4)."""
+    return commit_main_files(ctx, files, "запись журналов задач", (
+        f"Журналы задач: записи главного дерева — коммит очереди слияния перед {branch}\n\n"
+        f"Незакоммиченный журнал задачи мешал слиянию; журнал только дописывается,\n"
+        f"union склеит его с записями ветки.\n")) if files else None
+
+
+def commit_main_files(ctx: Context, files: list[str], what: str, message: str) -> str | None:
+    """Личный индекс от HEAD плюс файлы с диска: чужие staged-пути общего индекса не уходят."""
     base = rev(ctx.project, "HEAD")
     blobs = {path: git_out(ctx.project, "hash-object", "-w", "--", path) for path in files}
-    message = (f"Карта: записи писателей карты — коммит очереди слияния перед {branch}\n\n"
-               f"Писатели карты записали её под локом и не закоммитили; грязная карта\n"
-               f"основного дерева мешала слиянию, очередь коммитит её под тем же локом.\n")
     with tempfile.TemporaryDirectory(prefix="mq-map-") as tmp:
         env = {**git_env(), "GIT_INDEX_FILE": os.path.join(tmp, "index")}
         subprocess.run(["git", "read-tree", base], cwd=ctx.project, env=env, check=True)
@@ -1257,11 +1297,11 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
                               text=True)
     if done.returncode:
         tail = (done.stderr.strip().splitlines() or ["?"])[-1]
-        return f"карта не закоммичена (обёртка, код {done.returncode}): {tail}"
+        return f"{what} не закоммичена (обёртка, код {done.returncode}): {tail}"
     # Общий индекс держит прежний блоб карты: без сброса ff-слияние снова отказало бы.
     for path, blob_sha in blobs.items():
         git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")
-    say(f"карта закоммичена очередью: {rev(ctx.project, 'HEAD')}")
+    say(f"{what} закоммичена очередью: {rev(ctx.project, 'HEAD')}")
     return None
 
 
@@ -2011,10 +2051,10 @@ def narrow_regate(ctx: Context, base: str, chain: list, pack: list, span: str) -
 
 
 def writers_only(shift: list, chain: list) -> bool:
-    """Сдвиг master — только записи писателей (карта, память/): их ворота не судят, а повтор
+    """Сдвиг master — только записи писателей (карта, журналы задач, память/): их ворота не судят, а повтор
     стоит круга. Память ветки, задетая сдвигом, — уже не чужая запись: тогда ворота."""
     own = {path for entry in chain for _, path in entry.changes}
-    notes = {path for path in shift if path not in cards.MAP_FILES}
+    notes = {path for path in shift if path not in cards.MAP_FILES and not task_journal(path)}
     return all(path.startswith("память/") for path in notes) and not notes & own
 
 
@@ -2419,8 +2459,27 @@ def merge_released(ctx: Context) -> None:
         pack = claim_pack(ctx)
         if not pack:
             return
+        beat(ctx)
         run_pack_safely(ctx, pack)
         release_held(ctx)
+
+
+def serve_orphans(ctx: Context) -> int:
+    """Дежурный cron: подача — дитя сессии, и с её концом заявки лежат до чужой подачи.
+    Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
+    handle = try_lock(ctx)
+    if handle is None:
+        return 0
+    try:
+        if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")):
+            beat(ctx)
+            resolve_orphans(ctx)
+            drop_expired(ctx)
+            release_held(ctx)
+            merge_released(ctx)
+    finally:
+        handle.close()
+    return 0
 
 
 def tidy(ctx: Context, report: Report) -> None:
@@ -2455,9 +2514,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("target", nargs="?", help="ветка помощника или путь его дерева")
     parser.add_argument("--убрать", action="store_true", dest="tidy")
     parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--дослужить", action="store_true", dest="duty")
     args = parser.parse_args(argv)
-    if bool(args.target) == args.tidy:
-        parser.error("нужна ветка (или путь дерева) либо --убрать, не оба сразу")
+    if [bool(args.target), args.tidy, args.duty].count(True) != 1:
+        parser.error("нужна ветка (или путь дерева), --убрать или --дослужить — одно из них")
     return args
 
 
@@ -2470,6 +2530,10 @@ def main(argv: list[str]) -> int:
         # Копия из дерева помощника сняла бы под собой свои модули — итог упал бы без
         # JSON; слияние ведёт копия основного дерева.
         os.execv(sys.executable, [sys.executable, str(ctx.project / SRC), *argv])
+    if args.duty:
+        # Свой журнал: run.* дежурного не мешаются в итоги, которые считают commit-friction и отчёт.
+        return events.run(SRC, lambda: serve_orphans(ctx), journal="merge-queue-duty",
+                          name="merge-queue-duty", heartbeat="merge-queue")
     report = Report("-" if args.tidy else args.target, tidy=args.tidy)
     result, journal = None, True
     try:

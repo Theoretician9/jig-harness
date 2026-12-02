@@ -25,6 +25,10 @@
 # воротами не старше срока: дольше — код и окружение ушли, ворота надо гнать заново.
 согласие: { срок_среза_ч: 24, потолок_сут: 30 }
 
+# Повтор поезда зачитывает зелёные проверки прошлых ходов с тем же прошлым выпуском, если запись
+# хода не старше срока и сдвиг не задел выбор_входы: гонятся красные и задетое сдвигом.
+повтор_зелёных_ч: 24
+
 # Сколько коммитов назад искать предыдущий зелёный срез, если последний красный: без окна поиск
 # уходил бы в историю и вёз бы устаревшее.
 окно_срезов: 20
@@ -89,3 +93,4 @@
   scripts/test_owner_word_carrier.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
   scripts/test_publish_live_on_machine.sh: [scripts/publish.sh]
   scripts/test_gates_unrun.sh: [scripts/lib/gates_check.sh]
+  scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, scripts/lib/train_journal.py]

@@ -963,6 +963,47 @@ def case_t2_map_with_archive(tmp: Path) -> None:
     check("т2: ни одна карточка не потеряна", {"t0", "t1", "t2", "t3"}, kept)
 
 
+DETAILS = "docs/dev-map-подробности.yaml"
+WEED_HOOK = "#!/usr/bin/env bash\nexec python3 scripts/weed-the-map.py --проверить\n"
+# 504 знака, предложениями: так summary карточки писателя превысил потолок 500 (01.12).
+LONG_SUMMARY = ("Писатель карты завёл длинную находку. " * 14)[:504]
+
+
+def case_t3_map_weeded(tmp: Path) -> None:
+    # Поломка: очередь коммитит карту писателей как есть — гейт «прополка карты» отказывает
+    # (summary 504 > 500), карта основного грязная, очередь стоит кодом 4 (01.12 ~6 ч).
+    # Прополка не той копией (HERE, дерево помощника) — карта стенда не прополота.
+    print("т3) summary карточки писателя длиннее потолка — очередь полет карту и коммитит")
+    s = Stand(tmp / "т3")
+    s.write(s.proj, "scripts/weed-the-map.py", (HERE / "weed-the-map.py").read_text(encoding="utf-8"))
+    (s.proj / "scripts/lib").symlink_to(HERE / "lib")
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT)
+    git(s.proj, "add", "--", "scripts/weed-the-map.py", "scripts/lib", "dev-map.yaml")
+    git(s.proj, "commit", "-qm", "карта и прополка")
+    set_conf(s, DEVMAP_SUMMARY_MAX="500")
+    hook = s.proj / ".git/hooks/pre-commit"
+    hook.write_text(WEED_HOOK, encoding="utf-8")
+    hook.chmod(0o755)
+    branch, wt = s.tree("t3")
+    s.change(wt, "a.txt", "a-t3\n")
+    # Писатель (evolution-net, ревизия) дописал summary сверх потолка и не закоммитил.
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace(
+        "t3\n    status: plan\n", f't3\n    status: plan\n    summary: "{LONG_SUMMARY}"\n'))
+    code, _, out = s.queue(branch, "--json")
+    check("т3: код 0, правка ветки в master", (0, "a-t3\n"), (code, s.read("a.txt")))
+    check("т3: отказа коммита карты нет", [],
+          [line for line in out.splitlines() if "карта не закоммичена" in line])
+    check("т3: карта и подробности основного чисты", "",
+          git(s.proj, "status", "--porcelain", "--", "dev-map.yaml", DETAILS))
+    summary = re.search(r'^\s+summary: "(.*)"$', git(s.proj, "show", "master:dev-map.yaml"), re.M)
+    check("т3: summary карточки в master не длиннее 500", True,
+          bool(summary) and len(summary.group(1)) <= 500)
+    check("т3: полный текст в подробностях master", True,
+          LONG_SUMMARY in git(s.proj, "show", f"master:{DETAILS}", ok=False))
+    check("т3: ни одна карточка не потеряна", {"t1", "t2", "t3"},
+          map_ids(git(s.proj, "show", "master:dev-map.yaml")))
+
+
 def devmap_checks(s: Stand) -> list:
     path = s.logs / "stub-devmap.log"
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -1040,6 +1081,49 @@ def case_u_broken_map(tmp: Path) -> None:
     check("у: код 4, мешает карта", (4, ["dev-map.yaml"]), (code, data.get("мешают")))
     check("у: причина — невалидная карта", True, "невалидн" in out)
     check("у: master на месте, карта не тронута", (master, broken), (s.sha(), s.read("dev-map.yaml")))
+
+
+TASK_JOURNAL = ".tasks/t1/журнал.md"
+
+
+def case_tj_dirty_task_journal(tmp: Path) -> None:
+    # Поломка: незакоммиченный журнал задачи главного дерева держит пачку кодом 4 «мешают-правки»
+    # (с 19.11 — 29 отказов, 01.12 23:27 — пачка из 3 веток целиком). Журнал только дописывается
+    # и сливается union — очередь коммитит его, как карту; прочее в .tasks/ по-прежнему мешает.
+    print("тж) журнал задачи грязен в главном — очередь коммитит его сама")
+    for tracked in (True, False):
+        s = Stand(tmp / f"тж-{int(tracked)}")
+        s.change(s.proj, ".gitattributes",
+                 f"{JOURNAL} merge=union\n.tasks/*/журнал.md merge=union\n", "union журналов")
+        head = "# журнал\n" if tracked else ""
+        if tracked:
+            s.change(s.proj, TASK_JOURNAL, head, "журнал задачи")
+        branch, wt = s.tree(f"tj{int(tracked)}")
+        s.change(wt, TASK_JOURNAL, head + "- запись ветки\n")
+        s.write(s.proj, TASK_JOURNAL, head + "- запись главного\n")
+        code, data, out = s.queue(branch, "--json")
+        tag = f"тж({'отслеживается' if tracked else 'не отслеживается'})"
+        check(f"{tag}: код 0, мешающих нет", (0, []), (code, data.get("мешают", [])))
+        text = git(s.proj, "show", f"master:{TASK_JOURNAL}", ok=False)
+        check(f"{tag}: в master обе записи", (True, True),
+              ("- запись ветки" in text, "- запись главного" in text))
+        check(f"{tag}: журнал главного чист", "",
+              git(s.proj, "status", "--porcelain", "--", TASK_JOURNAL))
+        want = "Журналы задач: записи главного дерева — коммит очереди слияния перед "
+        check(f"{tag}: коммит журнала в истории", True,
+              any(line.startswith(want)
+                  for line in git(s.proj, "log", "--format=%s", "master").splitlines()))
+        check(f"{tag}: сдвиг журналом — ворота один раз", 1, len(s.gate_blocks()))
+
+    s = Stand(tmp / "тж-приказ")
+    branch, wt = s.tree("tjo")
+    s.change(wt, ".tasks/t1/приказ.md", "приказ ветки\n")
+    s.write(s.proj, ".tasks/t1/приказ.md", "приказ главного\n")
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json")
+    check("тж: не журнал в .tasks — код 4, файл не тронут",
+          (4, [".tasks/t1/приказ.md"], master, "приказ главного\n"),
+          (code, data.get("мешают"), s.sha(), s.read(".tasks/t1/приказ.md")))
 
 
 def case_v_called_from_tree(tmp: Path) -> None:
@@ -2211,6 +2295,58 @@ def case_release_yield(tmp: Path) -> None:
     check("Выпуск ждёт: знак с мёртвым pid — очередь довела пачку: 0, 0, 3", [0, 0, 3], codes)
 
 
+YIELD_LIMIT_SECONDS = 10   # от знака до свободного замка; стенд держит выбор 60 с
+YIELD_STAGE_SECONDS = "60"
+
+
+def release_yield_in_selection(tmp: Path, label: str, stage_line: str, **stub: str) -> None:
+    """Знак «выпуск ждёт» кладётся, когда пачка уже в выборе (stage_line в журнале заглушки
+    gates.sh/пула): замок очереди свободен за секунды, master не сдвинут, заявка в заявки/;
+    знак снят — та же ветка влита."""
+    s = Stand(tmp / label)
+    branch, wt = s.tree(label)
+    tip = s.change(wt, "scripts/node_lib.py", f"def verdict():\n    return 0  # {label}\n")
+    master = s.sha()
+    release = subprocess.Popen(["sleep", "300"])
+    proc = spawn(s, branch, "--json", **stub)
+    try:
+        staged = wait_for(lambda: any(line.startswith(stage_line) for line in s.gates_sh_log()),
+                          60, (proc,))
+        check(f"{label}: пачка дошла до выбора ({stage_line}…)", True, staged)
+        mq_dir(s).mkdir(parents=True, exist_ok=True)
+        (mq_dir(s) / "выпуск-ждёт").write_text(f"{release.pid} {int(time.time())}\n", encoding="utf-8")
+        signed = time.monotonic()
+        freed = wait_for(lambda: lock_free(s), YIELD_LIMIT_SECONDS * 2, (proc,))
+        spent = time.monotonic() - signed
+        check(f"{label}: замок очереди свободен не позже {YIELD_LIMIT_SECONDS} с от знака",
+              (True, True), (freed, spent <= YIELD_LIMIT_SECONDS))
+        check(f"{label}: пока знак жив — master на месте, заявка вернулась в заявки/",
+              (master, 1), (s.sha(), len(mq_names(s, "заявки"))))
+        sleeper = s.logs / "stub-gates-sleep.pid"
+        if sleeper.exists():
+            check(f"{label}: прерванный выбор погашен группой", False,
+                  alive(int(sleeper.read_text().strip())))
+    finally:
+        release.kill()
+        release.wait()
+    code, _, _ = collect(proc)
+    check(f"{label}: знак снят — ветка влита (код 0)", (0, tip), (code, s.sha()))
+
+
+def case_release_yield_slot_wait(tmp: Path) -> None:
+    # Поломка: знак читается только между прогонами ворот — пачка, ждущая место пула для
+    # выбора, держит замок всё ожидание, поезд ждёт её (01.12: 12–40 мин на поезд).
+    print("Выпуск ждёт, место) пачка ждёт место выбора — замок отдан сразу")
+    release_yield_in_selection(tmp, "ryw", "место: жду", MQ_STUB_SLOT_WAIT=YIELD_STAGE_SECONDS)
+
+
+def case_release_yield_in_selection(tmp: Path) -> None:
+    # Поломка: начатый выбор доводится при знаке — поезд ждёт выбор пачки целиком
+    # (выбор_с до 1584 с 01.12); прерванный выбор не погашен группой — сирота держит пул.
+    print("Выпуск ждёт, выбор) пачка в выборе — выбор прерван, замок отдан сразу")
+    release_yield_in_selection(tmp, "rys", "только=", MQ_STUB_GATES_SLEEP=YIELD_STAGE_SECONDS)
+
+
 def case_p38_red_found_map_retry(tmp: Path) -> None:
     """Виновная найдена, ff отказан сдвигом master картой: повтор судит только зелёный префикс,
     и сдвиг картой проходит без ворот. 30.11 03:37–06:4x каждый отказ ff после деления запускал
@@ -2329,6 +2465,42 @@ def case_p13_orphan_live_pid(tmp: Path) -> None:
     check("П13: сирота — итог 0 в итоги/, её правка в master", (0, "a-p13x\n"),
           ((results_by_branch(s).get(bx) or {}).get("код"), s.read("a.txt")))
     check("П13: взяты/ пуст", [], mq_names(s, "взяты"))
+
+
+def case_duty_serves_orphans(tmp: Path) -> None:
+    """Дежурный по расписанию (`--дослужить`): заявки без живых подач — сирота во взяты/ и
+    заявка в заявки/ — сливает он сам; замок занят — уходит, ничего не тронув; пусто — молчит.
+    Иначе заявки сессии, упёршейся в лимит, лежат до чьей-то новой подачи."""
+    # Поломка: ключа нет или дежурный не сливает, когда замок свободен — (а) краснеет; берёт
+    # замок с ожиданием или трогает очередь при занятом — (б); пишет при пустой очереди — (в).
+    print("ПД) дежурный дослуживает сирот очереди слияния")
+    s = Stand(tmp / "ПД")
+    bx, wx = s.tree("pdx")
+    tip = s.change(wx, "a.txt", "a-pdx\n")
+    by, wy = s.tree("pdy")
+    s.change(wy, "b.txt", "b-pdy\n")
+    beats = s.base / "метки"
+    beats.mkdir()
+    write_request(s, "взяты", bx, wx, слиятель=999999, orig_sha=tip)
+    write_request(s, "заявки", by, wy)
+    with HeldLock(s):
+        # Короткий предел: дежурный, ждущий замок, висел бы до предела очереди — здесь «висит».
+        code, _, _ = collect(spawn(s, "--дослужить", HEARTBEAT_DIR=str(beats)), timeout=30)
+        check("ПД(б): замок занят — код 0, очередь не тронута, итогов нет",
+              (0, 1, 1, [], "a0\n"), (code, len(mq_names(s, "взяты")), len(mq_names(s, "заявки")),
+                                     mq_names(s, "итоги"), s.read("a.txt")))
+    code, _, out = s.queue("--дослужить", HEARTBEAT_DIR=str(beats))
+    check("ПД(а): замок свободен — код 0, обе заявки слиты с итогом 0",
+          (0, 0, 0, "a-pdx\n", "b-pdy\n"),
+          (code, (results_by_branch(s).get(bx) or {}).get("код"),
+           (results_by_branch(s).get(by) or {}).get("код"), s.read("a.txt"), s.read("b.txt")))
+    check("ПД(а): заявки/ и взяты/ пусты, метка жизни дежурного поставлена",
+          ([], [], True), (mq_names(s, "заявки"), mq_names(s, "взяты"),
+                           (beats / "merge-queue").is_file()))
+    rows, pulse = len(s.rows()), (mq_dir(s) / "пульс").stat().st_mtime_ns
+    code, _, out = s.queue("--дослужить", HEARTBEAT_DIR=str(beats))
+    check("ПД(в): пусто — код 0, вывода нет, журнал очереди и пульс не тронуты",
+          (0, "", rows, pulse), (code, out, len(s.rows()), (mq_dir(s) / "пульс").stat().st_mtime_ns))
 
 
 def case_p14_gate_seconds_plain(tmp: Path) -> None:
@@ -3730,7 +3902,9 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_s_package_carried, case_t_dirty_map, case_t2_map_with_archive,
          case_map_moved_master,
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
-         case_u_broken_map,
+         # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода
+         case_t3_map_weeded,
+         case_u_broken_map, case_tj_dirty_task_journal,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree,
          case_y_unified_carried,
          case_sel_graph_red, case_sel_heavy_all, case_sel_doc_only, case_sel_ceiling, case_sel_green,
@@ -3757,10 +3931,14 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          # очередь пачками: деление красной пачки пополам — красные до кода
          case_p36_red_first_bisect_halves,
          case_release_yield,
+         # тормоза поезда 01.12, п.9: красные до кода
+         case_release_yield_slot_wait, case_release_yield_in_selection,
          case_p38_red_found_map_retry,
          case_p39_notes_shift_no_gates,
          # размер пачки по обстановке (владелец 29.11): красные до кода
          case_p37_adaptive_batch_size,
+         # дежурный по расписанию дослуживает сирот ушедших сессий
+         case_duty_serves_orphans,
          # читаемые пути и узкий повтор (спека пропускной способности очереди §0, §4.0)
          case_conflict_utf8_path, case_regate_outside, case_regate_tip_rules,
          case_regate_heavy_secs,

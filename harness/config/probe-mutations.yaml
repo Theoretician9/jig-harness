@@ -1786,6 +1786,8 @@
     # --план судит предусловия ключей (случай П-1).
     - 's@^    door_preflight || { say "план не составлен@    true || { say "план не составлен@'
     - 's@поправь \$HARNESS_CONF"; exit 1; }@поправь $HARNESS_CONF"; exit 0; }@'
+    # Ревью кода, круг 1 (I-1): повтор живого sha идёт весь путь — «Да», дамп, тег, миграции.
+    - 's@^LIVE_NOW=\$(last_live_release)$@LIVE_NOW=""@'
     мутация_случай:
     - '2) тесты после лока — красные тесты отказывают, когда deploy.lock уже взят'
     - '4) --проверка берёт лок выката'
@@ -1796,6 +1798,7 @@
     - 'Ф4-2 --проверка: код 1'
     - 'П-1) --план не судит предусловия: ключ, на котором выкат откажет, план пропускает'
     - 'П-1) --план с отказом предусловий выходит нулём'
+    - '4б повтор живого sha: «уже выкачено»'
   scripts/test_deploy_stages.sh#stages:
     # Шаги прода и отказ STACK_RUN_AS в lib/door_stages.sh.
     механизм: scripts/lib/door_stages.sh
@@ -1830,6 +1833,8 @@
     # Раунд ревью фазы 4 (запуск 49): итог посреди этапа не закрывает его; флаг пересоздания служб не ставится.
     - 's@^    \[ -n "\${STAGE_US\[M\]:-}" \] || stage_done .*$@    :@'
     - 's@^    SERVICES_RELEASED=1$@    :@'
+    # Ревью кода, круг 1 (m-2): упавший reload прокси при живом стеке — код 1 вместо оговорки.
+    - 's@^                 DEPLOY_CAVEATS="\${DEPLOY_CAVEATS:+\$DEPLOY_CAVEATS, }reload прокси упал"; }$@                 record_result ok "выкачено с оговоркой: reload прокси упал"; exit 1; }@'
     мутация_случай:
     - '5) root или агент в STACK_RUN_AS пропущен — door_run_as_ok всегда 0'
     - '7) смоук упал — выход 1 вместо «выкачено с оговоркой: смоук»'
@@ -1851,6 +1856,7 @@
     - 'N запись несёт этапы {S, X, B, T, D, G, K, R, P, M: с}'
     - 'И1 оговорка прокси: последний этап M не 0'
     - 'И3 STACK_UP_CMD задан: после пересоздания звался подъём отката'
+    - 'В3 proxy=1: reload, снятый потолком, — оговорка §5.3 п. 7, код 0'
   scripts/test_deploy_guard_consent.py:
     механизм: scripts/deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard_consent.py
@@ -2107,10 +2113,12 @@
     - 's/"пропавшие": sorted(set(было) - set(стало))/"пропавшие": []/'
     - s/сверх = принятые\[максимум:\]/сверх = []/
     - s/elif ключ in ключи_до or ключ in видели:/elif False:/
+    - s/предел_summary=прополка.потолок()/предел_summary=10**9/
     мутация_случай:
     - пропавшие из карты id не названы — «удалил 5, завёл 12» проходит счётом (C-10)
     - потолок находок не держится арифметикой — лишние карточки не вычеркнуты поимённо (I-14)
     - та же находка заводится второй раз — дубли по ключу не ловятся (I-11)
+    - 'summary 504: в карте не длиннее потолка 500 из harness.conf'
   scripts/test_update.py:
     механизм: scripts/update.py
     доказательство: python3 scripts/test_update.py
@@ -7381,7 +7389,7 @@
     мутация:
     - 's@; setsid nohup bash "\$HERE/voice-worker.sh"@; bash "\$HERE/voice-worker.sh"@;s@< /dev/null & )$@< /dev/null )@'
     - 's@^            if voice_known "\$MSG_ID"; then$@            if false; then@'
-    - 's@^    voice_worker_start$@    :@'
+    - 's@^        voice_worker_start$@        :@'
     - 's@^            otdelit_sekret "\$TS"$@            :@'
     - 's@^                mkdir -p "\$INBOX/вложения"$@                printf ''%s'' "\$MSG" > "\$INBOX/\$TS.txt"; mkdir -p "\$INBOX/вложения"@'
     - 's@^                delivery_mark attachment_started ok@                : attachment_started ok@'
@@ -9601,10 +9609,11 @@
     - 's@resp=$(bot_call answerCallbackQuery@resp=$(true@'
     # судье согласия не передан id владельца — в группе «Да» владельца снова отвергнуто
     - 's@ "${SECRETS_DIR:-}" "${TG_OWNER_ID:-}" @ "${SECRETS_DIR:-}" @'
-    # текст в группе (S-1, 19.11): судья отправителя не зван; без id владельца; отказ без ключа молчит
+    # текст в группе (S-1, 19.11): судья отправителя не зван; без id владельца; отказ без ключа молчит.
+    # Ответ «впиши TG_OWNER_ID» в группу шлёт очередь «не проверено» (neproverennoe_v_ochered), не ack отказа.
     - 's@^        if \[ "${TG_CHAT_ID:0:1}" = "-" \]; then$@        if false; then@'
     - 's@ sender "$TG_CHAT_ID" "${TG_OWNER_ID:-}" @ sender "$TG_CHAT_ID" @'
-    - 's@ack "$CHAT" "$(printf ''%s'' "$OTKAZ" | jq -r ''.answer'')"@true@'
+    - 's@^        ack "$1" "Не знаю твой id: впиши TG_OWNER_ID@        true "$1" "Не знаю твой id: впиши TG_OWNER_ID@'
     мутация_случай:
     - '2а) одна запись решения, событие «да»'
     - '6в) на каждое битое нажатие ответ вызван ровно раз'
@@ -13268,15 +13277,16 @@
     - "П-12 АР-4 publish.sh: build-public.py получает паспорт двери, не PUBLIC_PASPORT/HARNESS_HOME окружения"
     - "П-12 АР-4 publish.sh: build-public.py получает паспорт двери, не PUBLIC_PASPORT/HARNESS_HOME окружения"
     - "П-12 АР-4 publish.sh: check-public-clean.py получает паспорт двери, не PUBLIC_PASPORT/HARNESS_HOME окружения"
-  # АР-4: scripts/hooks/stop_reminder.sh — DAEMON_OWNED_PATHS выпал из доводов загрузчика.
+  # АР-4: scripts/hooks/stop_reminder.sh — STOP_REMINDER_REPEAT_MIN выпал из доводов загрузчика: срок повтора
+  # берёт окружение. Ключ, который дверь читает (${STOP_REMINDER_REPEAT_MIN:-60}); DAEMON_OWNED_PATHS она не читает.
   scripts/././././././././././././././././././././././././././test_owner_word_carrier.py:
     механизм: scripts/hooks/stop_reminder.sh
     доказательство: python3 scripts/././././././././././././././././././././././././././test_owner_word_carrier.py
     подмена: DOOR_UNDER_TEST
     мутация:
-    - 's@^  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DAEMON_OWNED_PATHS DEVMAP_TRACE_FRESH_MIN STOP_REMINDER_REPEAT_MIN STOP_REMINDER_COUNT_STEP$@  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DEVMAP_TRACE_FRESH_MIN STOP_REMINDER_REPEAT_MIN STOP_REMINDER_COUNT_STEP@'  # стр. 23: stop-daemon
+    - 's@^  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DAEMON_OWNED_PATHS DEVMAP_TRACE_FRESH_MIN STOP_REMINDER_REPEAT_MIN STOP_REMINDER_COUNT_STEP$@  konf_zagruzit_dveri PROJECT_DIR LOG_DIR DAEMON_OWNED_PATHS DEVMAP_TRACE_FRESH_MIN STOP_REMINDER_COUNT_STEP@'  # стр. 23: stop-repeat
     мутация_случай:
-    - "П-12 АР-4 stop_reminder.sh: 11 ключей подлогом в окружении → после konf_zagruzit_dveri (паспорт стенда без ключей двери) значение файла или умолчание, не окружение"
+    - "П-12 АР-4 stop_reminder.sh: ключи подлогом в окружении → после konf_zagruzit_dveri (паспорт стенда; без ключей двери) окружение взяло STOP_REMINDER_REPEAT_MIN"
   # publish.sh: данные замка 3 (карта, трейлеры) и доводы целей — от PROJECT_DIR
   # паспорта; konf_zagruzit (окружение старше файла) отдал бы их подложному PROJECT_DIR окружения.
   scripts/./././././././././././././././././././././././././././test_owner_word_carrier.py:
@@ -13476,6 +13486,26 @@
     - 's@^    dirty = cards.dirty_map_files(ctx.project)$@    dirty = [MAP] if git_out(ctx.project, "status", "--porcelain", "--", MAP) else []@'
     мутация_случай:
     - 'т2: карта и архив одним коммитом'
+  # Очередь полет карту писателей перед своим коммитом: summary сверх DEVMAP_SUMMARY_MAX иначе отвергает гейт «прополка карты», и очередь стоит кодом 4.
+  scripts/test_merge_queue.py#map-weeded:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_t3_map_weeded python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@"weed-the-map.py"), "--прополоть"\]@"weed-the-map.py"), "--selftest"]@'
+    - 's@^WEED_DETAILS = "docs/dev-map-подробности.yaml"$@WEED_DETAILS = "docs/нет-такого.yaml"@'
+    мутация_случай:
+    - 'т3: summary карточки в master не длиннее 500'
+    - 'т3: карта и подробности основного чисты'
+  # Знак «выпуск ждёт» прерывает пачку в выборе (ожидание места и прогон gates.sh --только): поезд не ждёт пачку десятки минут.
+  scripts/test_merge_queue.py#release-yield-selection:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_release_yield_slot_wait,case_release_yield_in_selection python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^            if yield_now():$@            if False:@'
+    мутация_случай:
+    - 'ryw: замок очереди свободен не позже 10 с от знака'
   # Ворота пачки судят её против base цепочки: карточка, легшая в master за время ворот, не «потеря».
   scripts/test_merge_queue.py#gates-batch-base:
     механизм: scripts/merge-queue.py
@@ -13591,6 +13621,19 @@
     - '1: «gates --только правленая --всё» позвана ровно раз'
     - '1: её корень — живой проект, PROJECT_DIR живой, HARNESS_STARTER — живой пакет (Ф-2)'
     - '3: rc=1 состояние=красное живое'
+  # Повтор поезда зачитывает зелёные прошлых ходов: гонятся красные и задетое сдвигом.
+  scripts/test_publish_train_rerun_reds.sh:
+    механизм: scripts/publish.sh
+    доказательство: bash scripts/test_publish_train_rerun_reds.sh
+    подмена: PUBLISH_SH
+    мутация:
+    - 's@^    \[ -n "\${found:-}" \] || return 0$@    return 0@'
+    - 's@grep -vxFf@grep -xFf@'
+    - 's@, "зачтено": число(п\[19\])@@'
+    мутация_случай:
+    - '3: gates.sh позван раз — «--только альфа --всё»'
+    - '3: gates.sh позван раз — «--только альфа --всё»'
+    - '3: запись хода: зачтено=2 выбрано=3'
   scripts/test_merge_queue.py#unified:
     # Главы UNIFIED/ — код пакета: очередь везёт их в пакет.
     механизм: scripts/compare-with-package.py
@@ -15305,9 +15348,9 @@
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked)$@        pass@'
+    - 's@^        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,$@        pass\n        _ = (@'
     - 's@^    if not names:$@    if False:@'
-    - 's@^        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked)$@        if not same:\n            run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked)@'
+    - 's@^        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,$@        if not same:\n            run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,@'
     - 's@float((train.get("выбор") or {}).get("потолок_мин", 15))@15.0@'
     - 's@ворота выбора не дошли: дольше потолка@ворота красные: дольше потолка@'
     - 's@^    return proc.returncode, output, round(time.monotonic() - (acquired or began), 1)$@    return proc.returncode, output, 0@'
@@ -15318,7 +15361,7 @@
     # дыры прошлого круга: по потолку убит один bash; место ждут без предела; потолок из ветки (Н-1)
     # «--поезд» в вызове выбора — не мутация: очередь зовёт без --всё, и флаг выбора не меняет
     # (правило 4 снято, К-1 вариант 2; сверка 20.11 на 7 файлах — выбор одинаков)
-    - 's@^                os.killpg(proc.pid, signal.SIGKILL)$@                proc.kill()@'
+    - 's@^                os.killpg(proc.pid, signal.SIGKILL)  # потолок$@                proc.kill()@'
     - 's@"scripts/heavy-slot.sh", "--не-дольше", str(int(ceiling) or 1), "--место-очереди", "--",@"scripts/heavy-slot.sh", "--место-очереди", "--",@'
     - 's@^    ceiling = selection_ceiling(project) \* 60$@    ceiling = selection_ceiling(where) * 60@'
     мутация_случай:
@@ -15790,10 +15833,12 @@
     мутация:
     - 's@^    return done.returncode not in (0, 3)$@    return done.returncode == 1@'
     - 's@^        refused = done.returncode != 0$@        refused = False@'
+    - 's@^        _позвать_писателя_тревог(\["--resolve", "update:self-seal-refused"\])$@        pass@'
     - 's@^        упавшие = \[\*упавшие, ("карточки помощников"@        упавшие = [("карточки помощников"@'
     мутация_случай:
     - 'сбой карточек (код-2): «карточки помощников» в упавших'
     - 'отказ: ровно один сигнал с ключом update:self-seal-refused'
+    - 'успех: ровно один вызов писателя — --resolve update:self-seal-refused, без --key'
     - 'сбой карточек и упавший сборщик производных: в упавших оба'
   scripts/test_work_queue_batches.py:
     механизм: scripts/work-queue.py
@@ -15816,6 +15861,22 @@
     - 's@    work = sorted(launched)$@    work = sorted(launched | {i for i, st in status.items() if st == "wip"})@'
     мутация_случай:
     - 'в работе 3 живых из 15 wip'
+  scripts/test_speed_mode.py#wip6:
+    # Владелец 02.12: начатых (wip карты) не меньше предела — новых не брать, доводить. Граница
+    # «ровно предел» отдельно для добора (fill_quota) и для списка «доведи» (finish_first).
+    механизм: harness/demons/speed_mode.py
+    доказательство: python3 scripts/test_speed_mode.py --случай kick_finish_started
+    подмена: SPEED_MODE_BIN
+    мутация:
+    - 's@^    if started_count >= limit:$@    if False:@'
+    - 's@^    short = min(eff, limit) - started_count$@    short = eff - started_count@'
+    - 's@^    if started_count >= limit:$@    if started_count > limit:@'
+    - 's@    return started if len(started) >= data\["сторож"\]\["новых_пока_начатых_меньше"\] else \[\]@    return started if len(started) > data["сторож"]["новых_пока_начатых_меньше"] else []@'
+    мутация_случай:
+    - 'почему — «доведи начатые»'
+    - '3 wip без помощников, 5 готовых — недобор 3 (до предела)'
+    - 'ровно 6 wip — почему «доведи начатые»'
+    - 'ровно 6 wip — сторож «доведи»'
   scripts/hooks/test_agent_budget_guard.py#speed:
     # Владелец 19.11: потолок «без-задачи» — задач режима скорости, счёт по живым помощникам.
     механизм: scripts/hooks/agent_budget_guard.py
@@ -17195,6 +17256,79 @@
     - 's@^  мутации_ждут:$@  мутации_ждут_мут:@'
     мутация_случай:
     - 'поля мутации_ждут нет в схеме — «scripts/acceptance.py:ПОМЕТКА_ИСХОДА пишет «мутации_ждут» — поле есть в схеме»'
+  scripts/test_harness_switch.py:
+    # Выключатель харнеса: граница своего, точное имя tmux, повтор, щадить себя;
+    # Ф0 — пространства имён, множества 1–4, sid оставляемого, окно тишины, коды 5 и 6;
+    # ворота cron в run-background.sh; меню по состоянию в bot-commands.py.
+    механизм: [scripts/harness-switch.py, scripts/run-background.sh, scripts/bot-commands.py]
+    доказательство: python3 scripts/test_harness_switch.py
+    подмена: из-копии
+    мутация:
+    - 's@return path == self.project or path.startswith(self.project + "/")@return path.startswith(self.project)@'
+    - 's@r"(?=\[/@r"(?=[+~/@'
+    - 's@tmux("kill-session", "-t", "=" + name)@tmux("kill-session", "-t", name)@'
+    - 's@^    if kind == "off": @    if False: @'
+    - 's@    spared = {os.getpid()}@    spared = set()@'
+    - 's@    pid = parent.get(os.getpid())@    pid = None@'
+    - 's@for unit in (u for u in s.keep if u in units):@for unit in ():@'
+    - 's@    if repeat and kind == "on":@    if False:@'
+    - 's@^if \[ -e "\${HARNESS_SWITCH_STATE_DIR:-\$PANEL_STATE_DIR}/harness-off.json" \]; then$@if [ -e "${HARNESS_SWITCH_STATE_DIR:-$PANEL_STATE_DIR}/harness-off.json" ] \&\& ! python3 -I "$HERE/lib/process_library.py" exempt "$id"; then@'
+    - 's@) == выключен\]@) <= выключен]@'
+    - 's@        if namespaces(entry) != ours:@        if False:@'
+    - 's@        return "sid"@        return None@'
+    - 's@    panes = {pid for pids in sessions.own.values() for pid in pids if pid > 1}@    panes = {p.ppid for p in procs if p.pid in {pid for pids in sessions.own.values() for pid in pids}}@'
+    - 's@    for pid in descendants(tree, seeds) - set(marks) - exempt:@    for pid in set():@'
+    - 's@    if s.install_id and (s.purge_root / s.install_id).exists():@    if False:@'
+    - 's@        time.sleep(max(0.0, min(s.silence_step, deadline - time.monotonic())))@        time.sleep(max(0.0, deadline - time.monotonic()))@'
+    - 's@return cmd_silence(s, s.silence_s if args.silence < 0 else args.silence)@return cmd_silence(s, 5.0 if args.silence < 0 else args.silence)@'
+    - 's@    return Sessions(own=own, foreign=sorted(set(panes) - set(own)))@    return Sessions(own=own, foreign=sorted(panes))@'
+    - 's@        if record.get("src") == RUNS_SRC and record.get("event") != "process.skip":@        if False:@'
+    - 's@        if when < int(since):@        if False:@'
+    мутация_случай:
+    - 'граница пути без «/»: cwd и exe в <проект>~, <проект>+old свои (Ф0-1, Ф0-2, Ф0-3)'
+    - 'граница в тексте пропускает «+» и «~»: cmdline <проект>+old свой (Ф0-1)'
+    - 'tmux kill-session без «=» (Ф0-3)'
+    - 'повтор перезаписывает было_активно пустым (П6)'
+    - 'выключатель шлёт сигнал сам себе (П13)'
+    - 'выключатель шлёт сигнал своему предку — диспетчеру (П13)'
+    - 'главный процесс диспетчера получил сигнал (П4)'
+    - '--повтор на включённом выключает (П14)'
+    - 'ворота run-background.sh после исключений: исключённый id идёт при выключенном (П11)'
+    - 'меню выключенного показывает все кнопки (П5)'
+    - 'нет проверки пространства имён: процессы с иным ns/mnt, ns/pid свои и получают сигнал (Ф0-1, Ф0-3)'
+    - 'вычет cgroup оставляемого целиком: setsid-дети диспетчера не «sid» (Ф0-1)'
+    - 'множество 2 как потомки сервера tmux: сервер и панель соседа свои (Ф0-1)'
+    - 'нет обхода ppid: ребёнок и внук своего с cwd «/» не свои (Ф0-1, Ф0-5)'
+    - '--включить без проверки каталога сноса: включение при сносе (Ф0-9)'
+    - 'снимок окна только в конце: pid, живший внутри окна, не назван «новым» (Ф0-6)'
+    - 'окно без довода не из ключа SWITCH_SILENCE_S (Ф0-7)'
+    - 'код 6 на свою сессию: выключение отказывает и без чужой сессии (Ф0-8, П-случаи выключения)'
+    - 'запуски run-background.sh за окно не судятся (Ф0-10)'
+    - 'запуск до окна судится как запуск за окно (Ф0-10)'
+  scripts/test_dispatcher_harness_off.sh:
+    # tg-dispatcher.sh: режим «выключен», ветки harness_off / harness_on, повтор при старте,
+    # честный ответ на отказ выключателя до действий (коды 5 и 6).
+    механизм: scripts/tg-dispatcher.sh
+    доказательство: bash scripts/test_dispatcher_harness_off.sh
+    подмена: из-копии
+    мутация:
+    - 's@^        if harness_off_now; then$@        if false; then@'
+    - 's@^    run_switch --выключить --повтор --кто смена >> "\$DISPATCH_LOG" \\$@    ( run_switch --выключить --повтор --кто смена >> "$DISPATCH_LOG" \& ) \\@'
+    - 's@        agent_kick "Харнес включён. Во входящих@        true "Харнес включён. Во входящих@'
+    - 's@            ack "\$1" "Харнес уже выключен. Включить — кнопкой в меню." ;;@            harness_switch_off "$1" ;;@'
+    - 's@\[ "\$quiet" -ge "\$HARNESS_OFF_ACK_QUIET_S" \] || return 0@true@'
+    - 's@out=\$(run_switch --выключить --кто владелец)@out=$(run_switch --выключить)@'
+    - 's@        \*) ack "\$1" "Харнес не выключен, ничего не тронуто (код \$rc)@        *) ack "$1" "Харнес выключен не целиком (код $rc)@'
+    - 's@        \*) ack "\$1" "Харнес не включён, ничего не тронуто (код \$rc)@        *) ack "$1" "Харнес включён не целиком (код $rc)@'
+    мутация_случай:
+    - 'диспетчер в выключенном пинает смену и разбирает в карту (в, г)'
+    - 'повтор при старте фоном: канал слушается до конца повтора (ж)'
+    - 'после включения смене не ушёл пинок о накопленном (е)'
+    - 'повторное «выключи» зовёт выключатель снова (д)'
+    - 'строка выключенного на каждое сообщение, а не одна на пачку (г)'
+    - 'выключение без подписи владельца (а)'
+    - 'код 6 отвечен «выключен не целиком» (и)'
+    - 'код 5 отвечен «включён не целиком» (к)'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

@@ -325,8 +325,10 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # В работе — то, что ведёт живой помощник: статус wip без помощника — брошенная карточка,
     # и счёт по статусам при 3 живых велел смене при ультра не брать новых.
     work = sorted(launched)
+    # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
+    started = sorted(i for i, st in status.items() if st == "wip")
     idle_waiting = waiting - launched
-    snap = {"in_work": work, "launched": launches["tasks"], "phantoms": launches["phantoms"],
+    snap = {"in_work": work, "started": started, "launched": launches["tasks"], "phantoms": launches["phantoms"],
             "no_label": sum(1 for i in work if i.startswith("без-метки:")),
             "waiting_count": sum(1 for i in idle_waiting if status.get(i) not in OPEN_STATUSES_OFF),
             "take": [], "broken": [], "deps": 0, "spec_limit": False}
@@ -641,9 +643,18 @@ def decide(prev: dict | None, now: float, data: dict, snap: dict, meas: dict, fa
             "reason": reason, "raised_at": raised_at}
 
 
-def fill_quota(eff: int, work_count: int, take: list, raw: dict, data: dict) -> tuple[int, str]:
-    """Сколько задач сторож может попросить взять сейчас (6.2) и почему."""
-    short = eff - work_count
+def finish_first(started: list, data: dict) -> list:
+    """Начатые задачи, которые надо доводить, а не брать новые: их не меньше предела."""
+    return started if len(started) >= data["сторож"]["новых_пока_начатых_меньше"] else []
+
+
+def fill_quota(eff: int, started_count: int, take: list, raw: dict, data: dict) -> tuple[int, str]:
+    """Сколько задач сторож может попросить взять сейчас (6.2) и почему.
+    started_count — живые помощники вместе с wip карты: добор не выше остатка до предела начатых."""
+    limit = data["сторож"]["новых_пока_начатых_меньше"]
+    if started_count >= limit:
+        return 0, f"начатых {started_count} при пределе {limit} — доведи начатые, новых не бери"
+    short = min(eff, limit) - started_count
     if short <= 0:
         return 0, "недобора нет"
     if not take:
@@ -822,7 +833,8 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
     mode, known = resolve_mode(data)
     verdict = decide(prev, now, data, snap, meas, fact, mode)
     eff, work = verdict["eff"], snap["in_work"]
-    quota, quota_why = fill_quota(eff, len(work), snap["take"], meas["raw"], data)
+    started = len(set(work) | set(snap["started"]))
+    quota, quota_why = fill_quota(eff, started, snap["take"], meas["raw"], data)
     told, said = tell_owner(prev or {}, now, data, mode, verdict)
     selected_changed = bool(prev) and (prev.get("выбранный") != mode)
     chose = who is not None or selected_changed
@@ -835,7 +847,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
         "блокеры": verdict["block"], "не_действуют": verdict["muted"], "кандидаты": verdict["cand"],
         "поднят_ts": verdict["raised_at"],
         "выбор_ts": to_iso(now) if chose else (prev or {}).get("выбор_ts"),
-        "добор": quota, "добор_почему": quota_why,
+        "добор": quota, "добор_почему": quota_why, "доводить": finish_first(snap["started"], data),
         "замер": meas["state"], "cpu_прошлый": meas["cpu"], "причина": verdict["reason"],
         "сказано": told,
     }
@@ -872,7 +884,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
 # ───────────────────────── чтение состояния ─────────────────────────
 
 STATE_FIELDS = ("выбранный", "выбранный_задач", "в_работе", "блокеры", "кандидаты", "к_взятию", "добор",
-                "добор_почему", "причина", "готовых", "ждут_владельца", "фантомов", "зависимостей", "битые")
+                "добор_почему", "доводить", "причина", "готовых", "ждут_владельца", "фантомов", "зависимостей", "битые")
 
 
 def fresh_state(now: float):
@@ -964,7 +976,8 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
     if eff - work < 1:
         return "ровно"
     cfg = data["сторож"]
-    if not st["к_взятию"]:
+    finish = st.get("доводить") or []
+    if not st["к_взятию"] and not finish:
         return "молчу\tготовых задач нет"
     chosen = parse_ts(st.get("выбор_ts"))
     if last_kick > 0 and now - last_kick < cfg["пинок_не_чаще_мин"] * 60 and (chosen is None or last_kick >= chosen):
@@ -978,6 +991,8 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
             return f"молчу\tкандидат {label}: {rec['причина']}, жду {wait_minutes(name, rec, data, st)} мин"
         if (block.get(name) or {}).get("признак", {}).get("есть"):
             return f"молчу\tпризнак {label} держится: {block[name]['причина']}"
+    if finish:
+        return f"доведи\t{len(finish)}\t{' '.join(finish)}"
     if st["добор"] < 1:
         return f"молчу\t{st['добор_почему']}"
     take = sorted(st["к_взятию"], key=lambda task: task in offered)

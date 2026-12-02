@@ -9,7 +9,11 @@
 """
 import datetime
 import importlib.util
+import os
+import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -84,6 +88,36 @@ def карточка(ид, ключ=None, статус="plan", длина=40, з
 проба("свежая находка не трогается", [], находки.устаревшие(ДО, 90, datetime.date(2026, 2, 1)))
 проба("карточка не из ревизии сроком не судится", [],
       находки.устаревшие(ШАПКА + карточка("hr.x", "inbox:1.0", заведено="2020-01-01"), 90, сегодня))
+
+# ── summary новой находки режется до потолка гейта «прополка карты»
+# Поломка: писатель ревизии кладёт находку с summary 504 при DEVMAP_SUMMARY_MAX=500 —
+# гейт отказывает коммиту карты, очередь слияния стоит кодом 4 (01.12 ~6 ч); или режет,
+# снимая находку целиком (работа агента выброшена), или читает потолок не из harness.conf.
+_прополка_спец = importlib.util.spec_from_file_location("прополка", КОРЕНЬ / "scripts" / "weed-the-map.py")
+прополка = importlib.util.module_from_spec(_прополка_спец)
+_прополка_спец.loader.exec_module(прополка)
+ДЛИННЫЙ = ("Агент ревизии описал находку подробно. " * 14)[:504]
+with tempfile.TemporaryDirectory() as сырой:
+    стенд = Path(сырой)
+    (стенд / "harness.conf").write_text('DEVMAP_SUMMARY_MAX="500"\n', encoding="utf-8")
+    (стенд / "до.yaml").write_text(ДО, encoding="utf-8")
+    (стенд / "после.yaml").write_text(
+        ДО + карточка("hr.н504", "ревизия:а:f:длинное summary").replace("x" * 40, ДЛИННЫЙ),
+        encoding="utf-8")
+    прогон = subprocess.run(
+        [sys.executable, str(КОРЕНЬ / "scripts" / "revision-findings.py"),
+         "--до", str(стенд / "до.yaml"), "--после", str(стенд / "после.yaml"),
+         "--максимум", "3", "--максимум-знаков", "1500", "--применить"],
+        capture_output=True, text=True, env={**os.environ, "HARNESS_CONF": str(стенд / "harness.conf")})
+    вышло = (стенд / "после.yaml").read_text(encoding="utf-8")
+    сводка = re.search(r'^\s+summary: "(.*)"$', вышло.split("id: hr.н504", 1)[-1], re.M)
+    проба("summary 504: находка принята, не снята как длинная", (0, True),
+          (прогон.returncode, "id: hr.н504" in вышло))
+    проба("summary 504: в карте не длиннее потолка 500 из harness.conf", True,
+          bool(сводка) and len(сводка.group(1)) <= 500)
+    проба("summary 504: начало текста сохранено", True,
+          bool(сводка) and сводка.group(1).startswith(ДЛИННЫЙ[:100]))
+    проба("summary 504: гейт прополки чист на карте писателя", [], прополка.находки(вышло, 500))
 
 print(f"СВЕРКА НАХОДОК: путей {путей}, неудач {неудач}")
 sys.exit(1 if неудач else 0)
