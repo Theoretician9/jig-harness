@@ -1317,12 +1317,16 @@ except Exception as ошибка:     # noqa: BLE001
 
 def доставить_из_данных(корень, строка_ключа):
     """Правки из НАСТОЯЩИХ данных на стенд при harness.conf стенда."""
+    import grp
     import os
     конфиг = корень / "harness.conf"
     конфиг.write_text(f"LOG_DIR=\"{корень / 'логи'}\"\n{строка_ключа}", encoding="utf-8")
-    имена = ("HARNESS_CONF", "SECURITY_STEP_LIVE", "HARNESS_PAJPLAJN")
+    имена = ("HARNESS_CONF", "SECURITY_STEP_LIVE", "HARNESS_PAJPLAJN", "EVENTS_GROUP")
     было = {имя: os.environ.get(имя) for имя in имена}
     os.environ["HARNESS_CONF"] = str(конфиг)
+    # Группа событий стенда — своя: шаг зовёт events.py install, а chown на группу
+    # машины (harness-panel), в которой пользователь не состоит, — EPERM (runner, 04.12).
+    os.environ["EVENTS_GROUP"] = grp.getgrgid(os.getgid()).gr_name
     os.environ.pop("SECURITY_STEP_LIVE", None)
     os.environ.pop("HARNESS_PAJPLAJN", None)
     try:

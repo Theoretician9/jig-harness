@@ -285,6 +285,7 @@ done
 проверка "раскладка печатает эталон личности" python3 scripts/test_layout_self_seal.py
 # Четыре несущих дефекта живой установки R7 (Д-20…Д-23): каждый ронял код установки или эталон.
 проверка "установщик: эталон на обновлении" bash scripts/test_installer_resume_seal.sh
+проверка "установщик: права панели на повторе" bash scripts/test_installer_panel_rights.sh
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
@@ -293,6 +294,7 @@ done
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
+проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh
 проверка "id сессии демона без uuidgen" bash scripts/test_claude_demon_session_id.sh
 # Голый mktemp проб обязан попадать в каталог harness-run-, который уборка /tmp опознаёт.
@@ -347,6 +349,7 @@ done
 проверка "личность: подсказки запуска через носитель" python3 scripts/test_agent_start_hints.py
 проверка "личность: отказ печати при обновлении — сигнал" python3 scripts/test_update_self_seal.py
 проверка "обновление: группа без TG_OWNER_ID — отказ" python3 scripts/test_update_owner_id.py
+проверка "обновление: права панели против шаблона" python3 scripts/test_update_panel_rights.py
 проверка "зов модели: сторож"         python3 scripts/test_check_model_call.py
 проверка "зов модели: приборы"        python3 scripts/test_instrument_carrier.py
 проверка "зов модели: код 79 у фоновых служб" bash scripts/test_carrier_exit79.sh
@@ -723,6 +726,8 @@ done
 # Заявка помощника на файл и предупреждение о чужой (FILE_CLAIM_* в harness.conf).
 проверка "заявка-на-файл" python3 scripts/hooks/test_file_claim_guard.py
 проверка "роли помощников" python3 scripts/hooks/test_lead_role_guard.py
+# Смена ищет данные помощником, а не сама (владелец 04.12.2026).
+проверка "сторож поиска"   python3 scripts/hooks/test_search_guard.py
 # План запуска помощников: код решает роль и число исполнителей (правила вложенности, 30.10.2026).
 проверка "план запуска"   python3 scripts/test_launch_plan.py
 проверка "сторож плана"   python3 scripts/hooks/test_launch_plan_guard.py

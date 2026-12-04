@@ -3,7 +3,7 @@
 
 Водитель поверх `publish.sh --поезд`: решает «пора ли», судит согласие и «Стоп» владельца,
 берёт прошлый зелёный срез, когда свежий красный, переводит исход publish.sh в состояние 1–5
-(§4.2), пишет train.day и шлёт владельцу «Поезд ушёл: …» и итог. Ворота, сборку и публикацию
+(§4.2), пишет train.day и шлёт владельцу одну весть — итог хода. Ворота, сборку и публикацию
 не повторяет.
 
   release-train.py --ход [--на ISO]                      заход (cron, каждые 5 минут)
@@ -51,6 +51,9 @@ DAY_LOCK = "release-train-day.lock"
 CONFIG = "harness/config/release-train.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
+DEFAULT_PER_TURN = 20
+# Метка, которую очередь слияния ставит в коммит пакета: ветка и вершина проекта — пара прицепа.
+QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$", re.MULTILINE)
 # Каталоги заявок merge-queue.py: поданные, ещё не слитые ветки (поданы, в пачке, держатся до
 # зелёного master). Недописанные «.tmp-*» — тоже подача.
 QUEUE_PENDING = ("заявки", "взяты", "держатся")
@@ -81,6 +84,7 @@ class Context:
         conf = _read_yaml(self.project / CONFIG)
         self.window = int(conf.get("окно_срезов") or DEFAULT_WINDOW)
         self.queue_wait_min = int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)
+        self.per_turn = int(conf.get("прицепов_на_ход") or DEFAULT_PER_TURN)
 
     @property
     def journal(self) -> Path:
@@ -171,6 +175,41 @@ def heads(ctx: Context) -> dict:
             "срез_пакета": git(ctx.package, "rev-parse", "HEAD")}
 
 
+def labeled_project(ctx: Context, package_sha: str) -> str:
+    """Коммит проекта, из которого очередь слияния сделала этот коммит пакета, или ""."""
+    label = QUEUE_LABEL.search(git(ctx.package, "log", "-1", "--format=%B", package_sha))
+    return git(ctx.project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
+
+
+def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
+    """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета: его
+    везёт publish.sh. Ход берёт не больше per_turn — последний прицеп с меткой очереди среди
+    первых N; его пара (метку очередь ставит под своим замком) идёт в train.cut. Иначе — HEAD
+    целиком: heads() читает проект и пакет без замка очереди и пары не даёт, срез проекта
+    publish.sh снимает сам под замком; меток нет — в train.cut «без_метки»."""
+    head = heads(ctx)
+    since = prev["срез_пакета"] if prev else ""
+    cars = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
+    cut = {"прицепов": len(cars), "без_метки": False}
+    if not bounded or len(cars) <= ctx.per_turn:
+        return head, cut
+    for package_sha in reversed(cars[:ctx.per_turn]):
+        project_sha = labeled_project(ctx, package_sha)
+        if project_sha:
+            pair = {"срез_проекта": project_sha, "срез_пакета": package_sha}
+            return pair, {**cut, **pair}
+    return head, {**cut, "без_метки": True}
+
+
+def overload(ctx: Context, lag: int) -> tuple[bool, bool]:
+    """(перегруз, тревога). Перегруз начинается выше 3N и держится, пока отставание не станет ≤ N;
+    тревога — только на входе в него."""
+    cuts = own_rows(ctx, "train.cut")
+    was = bool(cuts and cuts[-1]["data"].get("перегруз"))
+    over = lag > 3 * ctx.per_turn or (was and lag > ctx.per_turn)
+    return over, over and not was
+
+
 def last_day(ctx: Context) -> dict:
     """data последнего хода поезда (train.day) или {} — поезда ещё не было."""
     days = own_rows(ctx, "train.day")
@@ -206,8 +245,9 @@ def merge_queue_busy(ctx: Context) -> bool:
     return any(any((queue / sub).iterdir()) for sub in QUEUE_PENDING if (queue / sub).is_dir())
 
 
-def not_going(ctx: Context, reason: str, *, tell: bool = False) -> int:
-    record(ctx, "train.day", {"состояние": None, "решение": "не поехал", "причина": reason, **heads(ctx)},
+def not_going(ctx: Context, reason: str, now: dict, *, tell: bool = False) -> int:
+    """Срез в записи — срез хода now: по нему следующий заход судит «тот же срез — не ехать»."""
+    record(ctx, "train.day", {"состояние": None, "решение": "не поехал", "причина": reason, **now},
            "refused")
     print(f"поезд не поехал: {reason}")
     if tell:
@@ -225,40 +265,46 @@ def restart_moment(ctx: Context) -> float | None:
 def depart(ctx: Context) -> int:
     """Заход под замком: ехать ли сейчас — новый поезд, повтор после красных или перезапуск."""
     restart = restart_moment(ctx)
-    last, now = last_day(ctx), heads(ctx)
-    if restart is None and same_slice(last, now):
-        return 0
+    red = after_red(ctx)
     prev = previous_release(ctx)
+    # Повтор после красных везёт HEAD: починка, влитая дальше N-го прицепа, иначе не уехала бы.
+    now, cut = carried(ctx, prev, bounded=not red)
+    if restart is None and same_slice(last_day(ctx), now):
+        return 0
     if prev is None:
-        return refuse(ctx, "прошлого выпуска нет — первая публикация: publish.sh --первая")
+        return refuse(ctx, "прошлого выпуска нет — первая публикация: publish.sh --первая", now)
     if now["срез_пакета"] == prev["срез_пакета"]:
         # Нечего везти — тишина; слово перезапуска гасится записью хода.
         if restart is not None:
             record(ctx, "train.day", {"прошлый_тег": prev["тег"], "состояние": 1, "решение": "нечего везти", **now})
         return 0
-    red = after_red(ctx)
-    if restart is None and not red and not filled(ctx):
+    overloaded, alarm = overload(ctx, cut["прицепов"])
+    if restart is None and not red and not overloaded and not filled(ctx):
         return 0
     ok, why, _ = train_consent.admit(ctx.at.timestamp(), project=ctx.project)
     if not ok:
-        return refuse(ctx, why)
-    return run_train(ctx, prev, now, "перезапуск" if restart is not None else "повтор после красных" if red else "")
+        return refuse(ctx, why, now)
+    again = "перезапуск" if restart is not None else "повтор после красных" if red else ""
+    return run_train(ctx, prev, now, again, cut, (overloaded, alarm))
 
 
-def run_train(ctx: Context, prev: dict, now: dict, again: str) -> int:
-    """Ход на срезе захода now (master линеен: HEAD несёт и починки, и новые правки);
-    again — имя повтора или перезапуска для владельца."""
+def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: tuple[bool, bool]) -> int:
+    """Ход на срезе now; again — имя повтора или перезапуска для владельца. train.cut ложится до
+    зова: пару ограниченного среза publish.sh берёт из него (срез проекта по срезу пакета); ход
+    HEAD целиком пары не пишет — срез проекта publish.sh снимает сам под замком очереди."""
     package_head, project_head = now["срез_пакета"], now["срез_проекта"]
+    record(ctx, "train.cut", {**cut, "перегруз": load[0]})
+    if load[1]:
+        say(ctx, f"Поезд отстаёт на {cut['прицепов']} коммитов: ход везёт по {ctx.per_turn}, ходы идут без паузы.")
     ids, unverified = composition(ctx, prev["срез_проекта"], project_head)
     base = {"прошлый_тег": prev["тег"], "задач": len(ids), "не_проверено": len(unverified)}
     structure = composition_text(ids, unverified)
     if again:
         structure = f"{again} на срезе {package_head[:7]}: {structure}"
-    say(ctx, f"Поезд ушёл: {structure}")
     first, output = publish(ctx, package_head)
     if first.get("состояние") == "отказ":
         if BUSY_WORD in output:
-            return not_going(ctx, f"поезд {BUSY_WORD}")
+            return not_going(ctx, f"поезд {BUSY_WORD}", now)
         if STOP_REASON in output:
             return cancelled(ctx, now)
         reason = (output.strip().splitlines() or ["publish.sh отказал"])[-1]
@@ -315,8 +361,13 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
 
 
 def stop_day(ctx: Context, base: dict, state: int | None, step: dict, why: str, key: str) -> int:
+    # Новость судится до записи хода: после неё last_day вернул бы этот же отказ.
+    news = is_news(ctx, why)
     day_row(ctx, base, state, "не поехал", {**step, "тег": ""}, причина=why)
-    say(ctx, f"Поезд не ушёл: {why}.")
+    if news:
+        say(ctx, f"Поезд не ушёл: {why}.")
+    else:
+        print(f"поезд не поехал: {why} (повтор — владельцу не шлётся)")
     card(ctx, key, f"поезд выпусков не ушёл: {why}", f"Выпуск остановлен: {why}. Уровень: починка.")
     return 0
 
@@ -336,11 +387,11 @@ def cancelled(ctx: Context, now: dict) -> int:
     return 0
 
 
-def refuse(ctx: Context, why: str) -> int:
-    """Отказ до зова publish.sh: запись хода, при переходе — слово владельцу."""
+def refuse(ctx: Context, why: str, now: dict) -> int:
+    """Отказ до зова publish.sh: запись хода на срезе now, при переходе — слово владельцу."""
     if why == STOP_REASON:
-        return cancelled(ctx, heads(ctx))
-    return not_going(ctx, why, tell=is_news(ctx, why))
+        return cancelled(ctx, now)
+    return not_going(ctx, why, now, tell=is_news(ctx, why))
 
 
 def step(ctx: Context) -> int:

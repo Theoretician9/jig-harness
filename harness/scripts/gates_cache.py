@@ -215,11 +215,10 @@ def place_identity(path: str, root: str, hasher: Hasher) -> str | None:
 
 
 def passport_files() -> list[str]:
-    """Паспорт установки, как его находит scripts/lib/config.sh (konf_koren)."""
-    home = os.environ.get("HARNESS_HOME") or (
-        "/etc/harness" if os.path.isdir("/etc/harness") else os.path.join(os.environ.get("HOME", "/root"), ".harness"))
-    install = os.environ.get("HARNESS_INSTALL_CONF") or os.environ.get("INSTALL_CONF") or os.path.join(home, "install.conf")
-    return [install, os.environ.get("HARNESS_CONF") or os.path.join(home, "harness.conf")]
+    """Паспорт установки — тот же искатель, что у прочих питоновских скриптов (lib/config.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from config import путь_harness_conf, путь_install_conf  # noqa: PLC0415
+    return [путь_install_conf(), путь_harness_conf()]
 
 
 def tool_versions() -> list[str]:

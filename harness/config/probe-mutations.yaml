@@ -2024,23 +2024,38 @@
     - 'поезд: «Стоп» до прибытия прошлого поезда — новый поезд не отменяет → открыто'
   # Поезд выпусков (scripts/release-train.py): выход по заполнению (правка, очередь слияния, предел с
   # прибытия), повтор после красных без ожидания, тот же срез не по кругу, отказ допуска, ключ красной,
-  # срез захода в publish.sh, весть выхода.
+  # срез захода в publish.sh, одна весть на ход (без «ушёл» до publish.sh), граница прицепов на ход
+  # (§6а: срез — N-й прицеп, пара проекта, перегруз — одна весть и ходы без паузы до отставания ≤ N).
   scripts/test_release_train.py:
     механизм: scripts/release-train.py
     доказательство: python3 scripts/test_release_train.py
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
-    - 's/^    if restart is None and same_slice(last, now):$/    if False:/'
+    - 's/^    if restart is None and same_slice(last_day(ctx), now):$/    if False:/'
     - 's/^    return (not merge_queue_busy(ctx) or came is None$/    return (True or came is None/'
     - 's/^            or ctx.at - came >= dt.timedelta(minutes=ctx.queue_wait_min))$/            or False)/'
     - 's/int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)/DEFAULT_QUEUE_WAIT_MIN/'
-    - 's/^    if restart is None and not red and not filled(ctx):$/    if restart is None and not filled(ctx):/'
+    - 's/^    if restart is None and not red and not overloaded and not filled(ctx):$/    if restart is None and not overloaded and not filled(ctx):/'
     - 's/ for r in own_rows(ctx, "train.day") if r\["data"\].get("состояние") is not None\]/ for r in own_rows(ctx, "train.day")]/'
     - 's/^    if now\["срез_пакета"\] == prev\["срез_пакета"\]:$/    if False:/'
-    - 's/^        return refuse(ctx, why)$/        raise RuntimeError(why)/'
+    - 's/^        return refuse(ctx, why, now)$/        raise RuntimeError(why)/'
     - 's/hexdigest()\[:12\]/hexdigest()[:8]/'
     - 's/first, output = publish(ctx, package_head)/first, output = publish(ctx)/'
-    - 's/^    say(ctx, f"Поезд ушёл: {structure}")$/    pass/'
+    - 's/^    first, output = publish(ctx, package_head)$/    say(ctx, f"Поезд ушёл: {structure}"); first, output = publish(ctx, package_head)/'
+    - 's/^    if not bounded or len(cars) <= ctx.per_turn:$/    if True:/'
+    - 's/reversed(cars\[:ctx.per_turn\])/reversed(cars[:ctx.per_turn + 1])/'
+    - 's/^    return over, over and not was$/    return over, over/'
+    - 's/ and not overloaded and not filled(ctx):/ and not filled(ctx):/'
+    - 's/ or (was and lag > ctx.per_turn)//'
+    - 's/^DEFAULT_PER_TURN = 20$/DEFAULT_PER_TURN = 21/'
+    - 's/conf.get("прицепов_на_ход") or //'
+    - 's/carried(ctx, prev, bounded=not red)/carried(ctx, prev, bounded=True)/'
+    - 's/^            return pair, {\*\*cut, \*\*pair}$/            return pair, {**cut, "срез_пакета": package_sha}/'
+    - 's/over = lag > 3 \* ctx.per_turn or/over = lag > ctx.per_turn or/'
+    - 's/^        return head, cut$/        return head, {**cut, **head}/'
+    - 's/^        return cancelled(ctx, now)$/        return cancelled(ctx, heads(ctx))/'
+    - 's/^    return not_going(ctx, why, now, tell=/    return not_going(ctx, why, heads(ctx), tell=/'
+    - 's/^    return head, {\*\*cut, "без_метки": True}$/    return head, cut/'
     мутация_случай:
     - 'повтор-круг: тот же срез — повтора нет (повтор каждые 5 минут без нового среза)'
     - 'заполнение: правка есть, очередь занята, 30 мин с прибытия — ждёт (очередь не судится)'
@@ -2052,7 +2067,21 @@
     - 'без-согласия: train.day — не поехал, причина «нет согласия» (отказ допуска падал бы трассировкой)'
     - 'ключ красной: ключ = release-train:red-<sha1(имя)[:12]>'
     - 'сост2: publish.sh зван один раз на срез захода P2 (sha в доводе)'
-    - 'весть-выхода: первая весть — «Поезд ушёл: …» (вести выхода нет)'
+    - 'чек-лист-весть: отказ чек-листа — ровно одно сообщение (весть «ушёл» до publish.sh вернулась)'
+    - 'прицепы-срез: 50 прицепов, N=20 — publish.sh на 20-м прицепе пакета (срез без границы)'
+    - 'прицепы-срез: выпущена пара 20-го прицепа, состав — 20 задач (граница N+1: 21 задача)'
+    - 'прицепы-тревога: заходы при отставании 70, 50, 30 — второй вести нет (весть каждый заход)'
+    - 'прицепы-без-паузы: очередь занята — ходы подряд до отставания ≤ N (перегруз не снимает паузу)'
+    - 'прицепы-без-паузы: очередь занята — ходы подряд до отставания ≤ N (пауза снята лишь выше 3N)'
+    - 'прицепы-умолчание: ключа нет — граница 20'
+    - 'прицепы-данные: N=7 из release-train.yaml — срез 7-й прицеп, 7 задач (ключ не читается)'
+    - 'прицепы-повтор: после красного — повтор везёт HEAD с починкой (граница держит повтор)'
+    - 'прицепы-срез: выпущена пара 20-го прицепа (пары проекта нет в журнале — publish.sh судит HEAD проекта)'
+    - 'прицепы-края: 60 = 3N, очередь занята — ждёт, вести нет (порог перегруза N вместо 3N)'
+    - 'прицепы-пара-голова: 15 прицепов — ход HEAD целиком, пары в train.cut нет (пара heads() без замка очереди)'
+    - 'прицепы-стоп: «Стоп» — одна весть «отменён» (отказ пишет HEAD, а не срез хода — весть каждые 5 минут)'
+    - 'прицепы-без-согласия: тот же срез пишется один раз (отказ допуска пишет HEAD, а не срез хода)'
+    - 'прицепы-без-метки: 30 прицепов без меток — train.cut «без_метки: true» (HEAD молча)'
   # Слово согласия поезда и суд без записи (scripts/lib/train_consent.py) — судит проба поезда.
   # Двери у библиотеки нет: поезд находит её рядом с собой — зовётся проба из копии.
   scripts/test_release_train.py#train_consent:
@@ -13337,6 +13366,24 @@
     мутация_случай:
     - 'при --resume со штампами правило sudo и self-seal не ставятся — случай (а) и контроль'
     - '«эталон не напечатан» не доходит до сводки — случай (б)'
+  scripts/test_installer_panel_rights.sh:
+    # Пока строки прав панели в пакете нет, проба прикладывает патч задачи к испорченной копии:
+    # мутации стоят вне контекста патча.
+    механизм: ${STARTER_DIR}/USTANOVIT.sh
+    доказательство: bash scripts/test_installer_panel_rights.sh
+    подмена: USTANOVIT_UNDER_TEST
+    мутация:
+    - 's@^шаг_12$@true@'
+    - 's@^шаг_12() {@шаг_12() { уже_сделан шаг_12 \&\& return 0;@'
+    - 's@-m 0440 ''$tmp'' /etc/sudoers.d/$name@-m 0644 ''$tmp'' /etc/sudoers.d/$name@'
+    - 's@"visudo -cf ''$tmp''" "visudo -cf ''$tmp''; cat ''$tmp''"@"true" "visudo -cf ''$tmp''; cat ''$tmp''"@'
+    - 's@делай "$gen > ''$tmp''"@делай "true > ''$tmp''"@'
+    мутация_случай:
+    - 'шаг шаг_12 не вызывается прогоном'
+    - 'права панели ставит шаг_12, а он пропускается на --resume'
+    - 'install не тот'
+    - 'visudo отказал, а файл поставлен'
+    - 'поставлен не шаблон с подстановкой'
   scripts/test_installer_demon_probe.sh:
     механизм: ${STARTER_DIR}/USTANOVIT.sh
     доказательство: bash scripts/test_installer_demon_probe.sh
@@ -14104,11 +14151,13 @@
     доказательство: python3 scripts/test_select_checks_live.py
     подмена: SELECT_CHECKS
     мутация:
-    - 's@^    return \[r for r in rows if (r\[0\].name in living) == live\]$@    return rows@'
-    - 's@^    return \[r for r in rows if (r\[0\].name in living) == live\]$@    return [r for r in rows if live or r[0].name not in living]@'
+    - 's@^    return \[r for r in rows if r\[0\].name not in living\]$@    return rows@'
+    - 's@^        living &= live_release_names(root)$@        pass@'
+    - 's@^        raise LookupError(f"выпуск в .*$@        pass@'
     мутация_случай:
     - 'БОЛЬНОЙ: --поезд — проверка из живое:, задетая файлом, в выбор НЕ попадает'
-    - '--живое — та же проверка есть, остальных нет'
+    - 'БОЛЬНОЙ: --живое — живая без «выпуск:» (как «указания») в выбор НЕ попадает'
+    - '«выпуск:» без причины — код 2 и имя'
   # Повтор выбора очереди: слияние — группа коммитов одного трейлера, старый выбор — из
   # ревизии, отказ выбора — код 2, пути буквами.
   scripts/test_replay_queue_selection.py:
@@ -18190,6 +18239,70 @@
     - 'выключение без подписи владельца (а)'
     - 'код 6 отвечен «выключен не целиком» (и)'
     - 'код 5 отвечен «включён не целиком» (к)'
+  scripts/hooks/test_search_guard.py:
+    механизм: scripts/hooks/search_guard.py
+    доказательство: python3 scripts/hooks/test_search_guard.py
+    подмена: HARNESS_SEARCH_GUARD
+    мутация:
+    - 's@    if payload.get("agent_id"):@    if False:@'
+    - 's@        counter.unlink(missing_ok=True)@        pass@'
+    - 's@    if any(mark in text for mark in data.get("служебное") or \[\]):@    if False:@'
+    - 's@    if count <= limit:@    if True:@'
+    - 's@limit = int(data.get("порог", DEFAULT_LIMIT))@limit = DEFAULT_LIMIT@'
+    - 's@^DEFAULT_LIMIT = 4$@DEFAULT_LIMIT = 5@'
+    - 's@return any(word in reading for word@return False and any(word in reading for word@'
+    - 's@return tool in (data.get("читающие_инструменты") or \[\])@return False@'
+    - 's@if int(door.get("до") or 0) >= time.time() else ""@if False else ""@'
+    - 's@    if len(reason) < DOOR_REASON_MIN:@    if False:@'
+    - 's@counter = counter_path(session)@counter = counter_path("")@'
+    - 's@Отдай поиск помощнику harness-explorer: Agent с subagent_type harness-explorer и явной model;@Отдай поиск помощнику;@'
+    - 's@    except Exception as exc:  # noqa: BLE001@    except ZeroDivisionError as exc:  # noqa: BLE001@'
+    мутация_случай:
+    - 'десять чтений помощника — пропуск'
+    - '4 чтения, Agent, 4 чтения — все пропущены'
+    - 'десять служебных шагов — пропуск'
+    - 'пятое — отказ'
+    - 'порог 2 — третье чтение отказ'
+    - 'без ключа порог 4'
+    - 'пять cat кода — пятый отказ'
+    - 'пятое — отказ'
+    - 'с открытой дверью — пропуск'
+    - 'короткая причина — дверь не открыта'
+    - 'другая сессия — свой счёт'
+    - 'отказ называет harness-explorer'
+    - 'не JSON — код 0'
+  scripts/test_update_panel_rights.py:
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_update_panel_rights.py
+    подмена: UPDATE_PY
+    мутация:
+    - 's@^    missing, extra = wanted - have, have - wanted$@    missing, extra = set(), have - wanted@'
+    - 's@^        return \[f"нет прав панели {PANEL_SUDOERS}"\]$@        return []@'
+    - 's#\.replace("@AGENT_USER@", паспорт\.get("AGENT_USER") or "agent"))$#.replace("@AGENT_USER@", "agent"))#'
+    - 's@^    gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)$@    gaps = _rights_gaps(rights)@'
+    - 's@^        return \[f"права панели не сверены: нет шаблона {template}"\]$@        return []@'
+    мутация_случай:
+    - 'нет строки harness-mode.py (живой случай 03.12) — один пробел'
+    - 'раздела прав панели в копии нет — пробел назван'
+    - 'права панели совпадают с шаблоном — тишина'
+    - 'нет строки harness-mode.py (живой случай 03.12) — один пробел'
+    - 'шаблона в проекте нет — пробел назван, а не тишина'
+  scripts/test_merge_queue_panel_restart.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_panel_restart.py
+    подмена: MERGE_QUEUE_PY
+    мутация:
+    - 's@^    if not any(path\.startswith(PANEL_CODE_DIRS) for _, path in entry\.changes):$@    if False:@'
+    - 's@^        refusal = (done\.stderr or done\.stdout)\.strip() if done\.returncode else ""$@        refusal = ""@'
+    - 's@^        restart_panel_if_touched(entry)$@        pass@'
+    - 's@^PANEL_CODE_DIRS = ("harness/panel/", "scripts/lib/")$@PANEL_CODE_DIRS = ("harness/panel/server.py", "scripts/lib/")@'
+    - 's@^PANEL_CODE_DIRS = ("harness/panel/", "scripts/lib/")$@PANEL_CODE_DIRS = ("harness/panel/",)@'
+    мутация_случай:
+    - 'ветка панели не задела — systemctl не зовётся'
+    - 'отказ systemctl назван в «оставлено»'
+    - 'deliver_merged зовёт перезапуск панели'
+    - 'удалённый файл панели — тоже перезапуск'
+    - 'ветка задела scripts/lib/ — тоже перезапуск'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

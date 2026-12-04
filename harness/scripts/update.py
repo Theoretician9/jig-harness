@@ -387,9 +387,55 @@ def _rights_gaps(rights: Path) -> list[str]:
     return [f"нет прав агента: {'; '.join(parts)}"] if parts else []
 
 
+# Права службы панели растут с выпуском (кнопка режима 03.12 привезла harness-mode.py),
+# а ставит их только установщик под root. Шаблон — в проекте, подстановки — из паспорта
+# копии, как в шаге установщика; сравниваются правила, без комментариев.
+PANEL_SUDOERS = "/etc/sudoers.d/harness-panel"
+PANEL_SUDOERS_TEMPLATE = Path("harness") / "panel" / "sudoers-paneli.in"
+
+
+def _sudoers_rules(text: str) -> set[str]:
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")}
+
+
+def _rights_section(text: str, file: str) -> str | None:
+    """Раздел одного файла в копии прав (между «# файл: …»); None — файла в копии нет."""
+    parts = re.split(r"^# файл: (.+)$", text, flags=re.M)
+    sections = dict(zip(parts[1::2], parts[2::2]))
+    return sections.get(file)
+
+
+def _rule_names(rules: set[str]) -> str:
+    """Имя скрипта правила («… /scripts/harness-mode.py *» → harness-mode.py)."""
+    return ", ".join(sorted(Path(rule.removesuffix(" *").split()[-1]).name for rule in rules))
+
+
+def _panel_rights_gaps(rights: Path) -> list[str]:
+    if not rights.is_file():
+        return []  # копии прав нет — это уже назвал _rights_gaps
+    template = КОРЕНЬ / PANEL_SUDOERS_TEMPLATE
+    if not template.is_file():
+        return [f"права панели не сверены: нет шаблона {template}"]
+    text = rights.read_text(encoding="utf-8")
+    паспорт = конф_модуль.конфиг()
+    wanted = _sudoers_rules(template.read_text(encoding="utf-8").replace("@PROJECT_DIR@", паспорт.get("PROJECT_DIR") or str(КОРЕНЬ))
+                            .replace("@AGENT_USER@", паспорт.get("AGENT_USER") or "agent"))
+    section = _rights_section(text, PANEL_SUDOERS)
+    if section is None:
+        return [f"нет прав панели {PANEL_SUDOERS}"]
+    have = _sudoers_rules(section)
+    missing, extra = wanted - have, have - wanted
+    if not missing and not extra:
+        return []
+    said = ([f"нет правил: {_rule_names(missing)}"] if missing else []) + \
+           ([f"лишние правила: {_rule_names(extra)}"] if extra else [])
+    return [f"права панели {PANEL_SUDOERS} разошлись с шаблоном {PANEL_SUDOERS_TEMPLATE}: {'; '.join(said)}"]
+
+
 def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled, state: Path | None = None) -> list[str]:
     """Чего из root-части установки нет — по пункту на пробел."""
-    gaps = _rights_gaps(etc / "harness" / "sudo-rights.txt")
+    rights = etc / "harness" / "sudo-rights.txt"
+    gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)
     if not (etc / "logrotate.d" / "harness").is_file():
         gaps.append(f"нет {etc / 'logrotate.d' / 'harness'}")
     # Копии до 11.11 ставились без каталога аккаунтов, а STATE_DIR принадлежит root:

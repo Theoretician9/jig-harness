@@ -1502,6 +1502,12 @@ try:
                     text += ("# файл: /etc/sudoers.d/harness-agent-units\n"
                              "# Управление своими юнитами харнеса: точные имена, без подстановок.\n"
                              f"agent ALL=(root) NOPASSWD: {', '.join(rules)}\n")
+            # Права панели как их ставит установщик: шаблон проекта с подстановкой паспорта
+            # (расхождения судит scripts/test_update_panel_rights.py).
+            паспорт = обновление.конф_модуль.конфиг()
+            text += "# файл: /etc/sudoers.d/harness-panel\n" + (
+                (КОРЕНЬ / "harness" / "panel" / "sudoers-paneli.in").read_text(encoding="utf-8")
+                .replace("@PROJECT_DIR@", паспорт["PROJECT_DIR"]).replace("@AGENT_USER@", паспорт["AGENT_USER"]))
             (etc / "harness" / "sudo-rights.txt").write_text(text, encoding="utf-8")
         if logrotate:
             (etc / "logrotate.d" / "harness").write_text("/var/log/harness/*.log {}\n", encoding="utf-8")

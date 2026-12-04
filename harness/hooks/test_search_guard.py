@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Проба сторожа поиска смены (scripts/hooks/search_guard.py).
+
+Владелец 04.12.2026 04:52: «Тебе код должен был запретить делать это самому,
+верно же?» — смена прочла ~200 строк кода сама, чтобы составить приказ, вместо
+помощника harness-explorer.
+
+Контракт сторожа, который судит проба (стенд: свой HARNESS_LOG_DIR, своя копия
+данных через HARNESS_SEARCH_GUARD_CONF):
+  * главная сессия — вход без agent_id; читающий шаг — инструмент из
+    «читающие_инструменты» или Bash, где первое слово простой команды из
+    «читающие_команды»; шаг со служебной подстрокой («служебное») не считается;
+  * порог — ключ «порог» (нет ключа — 4): N шагов подряд пускаются, N+1-й — код 2,
+    в stderr «harness-explorer» и дверь «--door»;
+  * Agent/Task обнуляет счёт; сессия помощника (agent_id) не считается; счёт —
+    на session_id;
+  * дверь `search_guard.py --door 'причина'` (причина не короче 10 знаков) —
+    пропуск; короткая причина — дверь не открыта, код не 0;
+  * битый вход — код 0.
+
+Механизм — рядом либо HARNESS_SEARCH_GUARD (дверь для мутаций копии).
+Прогон: python3 scripts/hooks/test_search_guard.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+GUARD = Path(os.environ.get("HARNESS_SEARCH_GUARD") or HERE / "search_guard.py")
+CONF = HERE.parent.parent / "harness" / "config" / "search-guard.yaml"
+CODE = "/var/www/project/scripts/account-switch.py"
+NO_GUARD = -1
+
+checked = failed = 0
+
+
+def check(name, expected, actual) -> None:
+    global checked, failed
+    checked += 1
+    if expected == actual:
+        print(f"  ок    {name}")
+    else:
+        failed += 1
+        print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+
+class Stand:
+    """Свой каталог журналов и своя копия данных: счёт и дверь одного случая не видны другому."""
+
+    def __init__(self, root: Path, name: str, conf_text: str | None = None):
+        self.logs = root / name / "logs"
+        self.logs.mkdir(parents=True)
+        self.conf = root / name / "search-guard.yaml"
+        self.conf.write_text(conf_text if conf_text is not None else CONF.read_text(encoding="utf-8"),
+                             encoding="utf-8")
+
+    def env(self) -> dict:
+        return {**os.environ, "HARNESS_LOG_DIR": str(self.logs), "LOG_DIR": str(self.logs),
+                "HARNESS_SEARCH_GUARD_CONF": str(self.conf), "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def run(self, payload=None, raw: str | None = None) -> tuple:
+        # Без сторожа python3 вернул бы 2 — и больные случаи позеленели бы от его отсутствия.
+        if not GUARD.is_file():
+            return NO_GUARD, ""
+        p = subprocess.run([sys.executable, str(GUARD)], env=self.env(), capture_output=True, text=True,
+                           input=raw if raw is not None else json.dumps(payload, ensure_ascii=False))
+        return p.returncode, p.stderr
+
+    def code(self, payload) -> int:
+        return self.run(payload)[0]
+
+    def codes(self, payloads) -> list:
+        return [self.code(p) for p in payloads]
+
+    def door(self, reason: str) -> int:
+        if not GUARD.is_file():
+            return NO_GUARD
+        return subprocess.run([sys.executable, str(GUARD), "--door", reason], env=self.env(),
+                              capture_output=True, text=True).returncode
+
+
+def step(tool, session="main", agent=None, **inp) -> dict:
+    payload = {"session_id": session, "tool_name": tool, "tool_input": inp,
+               "hook_event_name": "PreToolUse"}
+    if agent:
+        payload.update(agent_id=agent, agent_type="harness-explorer")
+    return payload
+
+
+def read(path=CODE, **kw):
+    return step("Read", file_path=path, **kw)
+
+
+def bash(cmd, **kw):
+    return step("Bash", command=cmd, **kw)
+
+
+AGENT = step("Agent", subagent_type="harness-explorer", model="haiku", prompt="найди", description="поиск")
+CODE_READS = [read(), step("Grep", pattern="def main", path="/var/www/project/scripts"),
+              bash(f"sed -n 1,200p {CODE}"), step("Glob", pattern="scripts/**/*.py"),
+              bash(f"grep -n account {CODE} | head -40")]
+
+check("сторож есть", True, GUARD.is_file())
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+
+    print("больной: N+1 читающих шагов подряд (порог 4)")
+    s = Stand(root, "sick")
+    out = s.codes(CODE_READS[:4])
+    check("четыре чтения кода пропущены", [0, 0, 0, 0], out)
+    rc, err = s.run(CODE_READS[4])
+    check("пятое — отказ", 2, rc)
+    check("отказ называет harness-explorer", True, "harness-explorer" in err)
+    check("отказ называет дверь --door", True, "--door" in err)
+    check("после отказа шестое — тоже отказ", 2, s.code(read()))
+
+    print("больной: Bash cat кода считается")
+    s = Stand(root, "sick-cat")
+    check("пять cat кода — пятый отказ", [0, 0, 0, 0, 2], s.codes([bash(f"cat {CODE}")] * 5))
+
+    print("больной: порог из данных")
+    s = Stand(root, "sick-two", CONF.read_text(encoding="utf-8").replace("порог: 4", "порог: 2"))
+    check("порог 2 — третье чтение отказ", [0, 0, 2], s.codes([read()] * 3))
+    no_key = "\n".join(x for x in CONF.read_text(encoding="utf-8").splitlines() if not x.startswith("порог:"))
+    s = Stand(root, "sick-default", no_key + "\n")
+    check("без ключа порог 4", [0, 0, 0, 0, 2], s.codes([read()] * 5))
+
+    print("здоровый: N чтений")
+    s = Stand(root, "four")
+    check("четыре чтения — все пропущены", [0, 0, 0, 0], s.codes(CODE_READS[:4]))
+
+    print("здоровый: Agent обнуляет счёт")
+    s = Stand(root, "agent")
+    check("4 чтения, Agent, 4 чтения — все пропущены", [0] * 9, s.codes([read()] * 4 + [AGENT] + [read()] * 4))
+    s = Stand(root, "agent-after-refusal")
+    s.codes([read()] * 5)
+    check("после отказа Agent пропущен", 0, s.code(AGENT))
+    check("после Agent чтение пропущено", 0, s.code(read()))
+    s = Stand(root, "task")
+    check("Task тоже обнуляет", [0] * 9,
+          s.codes([read()] * 4 + [step("Task", subagent_type="harness-explorer")] + [read()] * 4))
+
+    print("здоровый: сессия помощника не считается")
+    s = Stand(root, "helper")
+    check("десять чтений помощника — пропуск", [0] * 10,
+          s.codes([read(agent="a1"), bash(f"cat {CODE}", agent="a1")] * 5))
+    check("чтения помощника не съели счёт смены", [0] * 4, s.codes([read()] * 4))
+
+    print("здоровый: счёт на сессию")
+    s = Stand(root, "sessions")
+    s.codes([read(session="A")] * 4)
+    check("другая сессия — свой счёт", 0, s.code(read(session="B")))
+
+    print("здоровый: служебное чтение не считается")
+    s = Stand(root, "service")
+    service = [read("/var/log/harness/inbox/1796338210.861700713.json"), read("/var/www/project/STATE.md"),
+               read("/var/www/project/docs/handover/SESSION-HANDOFF-2026-12-04.md"),
+               read("/var/www/project/память/ORDERS.md"),
+               bash("tail -5 /var/log/harness/gates.log"), bash("ls /var/log/harness/inbox/"),
+               bash("git status --short"), bash("git log --oneline -5"),
+               bash("bash scripts/tg_send.sh 'итог'"), step("Grep", pattern="x", path="/var/log/harness/")]
+    check("десять служебных шагов — пропуск", [0] * 10, s.codes(service))
+    check("служебное не двигает счёт: ещё 4 чтения кода пропущены", [0] * 4, s.codes([read()] * 4))
+    check("а пятое чтение кода — отказ", 2, s.code(read()))
+
+    print("здоровый: нечитающие шаги не отказываются")
+    s = Stand(root, "other")
+    s.codes([read()] * 4)
+    check("python3 скрипта после 4 чтений — пропуск", 0, s.code(bash("python3 scripts/who-writes.py")))
+    check("Edit после 4 чтений — пропуск", 0,
+          s.code(step("Edit", file_path="/var/www/project/STATE.md", old_string="a", new_string="b")))
+
+    print("здоровый: дверь")
+    s = Stand(root, "door")
+    s.codes([read()] * 4)
+    check("короткая причина — дверь не открыта", True, s.door("надо") != 0)
+    check("с закрытой дверью пятое — отказ", 2, s.code(read()))
+    check("дверь с причиной открыта", 0, s.door("чиню сам сторож поиска, читаю его код"))
+    check("с открытой дверью — пропуск", [0, 0], s.codes([read()] * 2))
+
+    print("битый вход")
+    s = Stand(root, "broken")
+    check("не JSON — код 0", 0, s.run(raw="{не json")[0])
+    check("не словарь — код 0", 0, s.run(raw="[1, 2]")[0])
+
+print(f"проверок {checked}, провалов {failed}")
+sys.exit(1 if failed else 0)

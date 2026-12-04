@@ -19,7 +19,8 @@
     не красными) едет от одной правки (срез пакета ≠ прошлого выпуска), когда очередь слияния
     пуста или с прибытия прошлого (train.day «конец») прошло `ждёт_очередь_мин`; повтор после
     красных (состояние 3–4, не поехал) — первым заходом с новым срезом, не ждёт; выпусков в
-    сутки сколько угодно; при выходе владельцу «Поезд ушёл: <состав>», без вопроса;
+    сутки сколько угодно; владельцу одна весть — итог хода с составом, без вопроса
+    («Поезд ушёл» до publish.sh не шлётся: при отказе чек-листа шла парой с «не ушёл»);
   * `--сухо --на ISO` — печать «срез: … », «состав: … », «решение: … »; ни publish.sh, ни
     канала, ни строки train.day;
   * `--согласие [--на ISO]` — суд согласия: код 0 и «согласие: есть …» без даты «до», иначе 1 и причина;
@@ -40,6 +41,18 @@
     tg_send.sh проекта: «записано» (без срока), «снято»; на «перезапусти поезд» при годном
     согласии (записью или кнопкой) — «принято, поезд пойдёт в ближайший ход»;
   * поезд зовёт publish.sh со срезом пакета захода (HEAD), sha в доводе;
+  * граница прицепов (план поезда §6а, слово владельца 04.12 05:32): прицеп — коммит пакета после
+    выпущенного среза пакета (его и везёт publish.sh: «после среза влито N коммит(ов) в пакет —
+    следующий поезд»); ход берёт не больше `прицепов_на_ход` (нет ключа — 20): срез — N-й прицеп,
+    его пара в проекте — по метке очереди «Очередь слияния: <ветка> <sha12 проекта>» в сообщении
+    коммита пакета; пару поезд кладёт строкой журнала поезда до зова (её читает publish.sh, как
+    train_journal_find), состав — задачи проекта до пары. Ход HEAD целиком (прицепов ≤ N, повтор
+    после красных, перезапуск, меток нет) пары не пишет: срез проекта publish.sh снимает под
+    замком очереди; меток нет среди первых N — в train.cut «без_метки: true». Отказ до зова
+    пишет срез хода, а не HEAD: «тот же срез — не ехать» судит его. Прицепов больше 3N — одна весть
+    «поезд отстаёт на K коммитов» (K — прицепов на заходе), до отставания ≤ N вторая не шлётся;
+    в перегрузе новый поезд не ждёт очередь слияния, пока отставание не станет ≤ N;
+  * ход работает кодом, загруженным на заходе: правка файлов поезда во время хода не действует;
   * перезапуск (решение управляющего 20.11): годное слово «перезапусти поезд» за день (текст
     входящего — сама фраза, цитата — весь текст, чат владельца) — ближайший ход cron БЕЗ флага
     едет, не дожидаясь очереди и без нового среза, на СВЕЖЕМ срезе (HEAD на момент хода), владельцу — срез и состав; слово
@@ -70,6 +83,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -131,7 +145,8 @@ runpy.run_path(spec["argv"][0], run_name="__main__")
 
 # Заглушка publish.sh: как боевой — замок release-train.lock без ожидания, строка train.step
 # на каждый ход (и на отказ замка), вердикт по плану стенда. Ключ плана — sha пакета из довода
-# или «head»; срез проекта — из карты стенда «пакет → проект».
+# или «head»; срез проекта — из карты стенда «пакет → проект», иначе (при доводе) из журнала
+# поезда, как у боевого publish.sh (train_journal_find), иначе master.
 STUB_PUBLISH_PY = r"""
 import fcntl, json, os, subprocess, sys, time
 LOG, PKG, PROJ = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -141,8 +156,22 @@ slices = json.load(open(os.path.join(LOG, "stub-slices.json"), encoding="utf-8")
 arg = args[1] if len(args) > 1 and args[0] == "--поезд" else ""
 pkg = arg or subprocess.run(["git", "-C", PKG, "rev-parse", "HEAD"], capture_output=True,
                             text=True).stdout.strip()
-proj = slices.get(pkg) or subprocess.run(["git", "-C", PROJ, "rev-parse", "master"],
-                                         capture_output=True, text=True).stdout.strip()
+
+def paired(pkg):
+    # Как train_journal_find боевого publish.sh: срез проекта — из последней строки журнала
+    # поезда с этим срезом пакета (только при доводе).
+    found = ""
+    for line in open(os.path.join(LOG, "release-train.jsonl"), encoding="utf-8").read().splitlines():
+        try:
+            data = json.loads(line)["data"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(data, dict) and data.get("срез_пакета") == pkg and data.get("срез_проекта"):
+            found = str(data["срез_проекта"])
+    return found
+
+proj = slices.get(pkg) or (arg and paired(pkg)) or subprocess.run(
+    ["git", "-C", PROJ, "rev-parse", "master"], capture_output=True, text=True).stdout.strip()
 step = dict(plan.get(arg or "head") or {"состояние": "красный выбор", "красные": "нет плана"})
 
 def row(data, outcome):
@@ -438,9 +467,9 @@ class Stand:
         return self.train("--ход", "--на", at("12:05", day))
 
     def said(self) -> list[str]:
-        """Сообщения владельцу после метки — об исходе: весть выхода «Поезд ушёл» судит
-        case_departure_message, здесь она не считается."""
-        return [m for m in self.messages()[self.mark:] if not m.startswith("Поезд ушёл:")]
+        """Сообщения владельцу после метки — об исходе; «Поезд ушёл» не шлётся вовсе
+        (case_checklist_one_message), и прошедшая весть не прячется за фильтром."""
+        return self.messages()[self.mark:]
 
     def train(self, *args: str, timeout: int = 60) -> tuple[int, str]:
         spec = {"lib": str(LIB), "папка": str(self.logs), "паспорт": self.passport, "граница": str(self.yard),
@@ -455,9 +484,10 @@ class Stand:
             print(f"    [{' '.join(args)}] код {proc.returncode}: {(proc.stdout + proc.stderr)[-600:]}")
         return proc.returncode, proc.stdout + proc.stderr
 
-    def start(self, *args: str) -> subprocess.Popen:
-        spec = {"lib": str(LIB), "папка": str(self.logs), "паспорт": self.passport, "граница": str(self.yard),
-                "ручки": self.knobs, "bot_api": self.api.url, "argv": [str(TRAIN), *args]}
+    def start(self, *args: str, code: Path = TRAIN) -> subprocess.Popen:
+        spec = {"lib": str(code.parent / "lib"), "папка": str(self.logs), "паспорт": self.passport,
+                "граница": str(self.yard), "ручки": self.knobs, "bot_api": self.api.url,
+                "argv": [str(code), *args]}
         return subprocess.Popen([sys.executable, "-I", "-c", RUNNER, json.dumps(spec, ensure_ascii=False)],
                                 cwd=str(self.yard), env=self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -610,7 +640,7 @@ def case_state2_green(root: Path) -> None:
     check("сост2: срез_пакета записи — P2", s.p2, day.get("срез_пакета"))
     check("сост2: срез_проекта записи — S2", s.s2, day.get("срез_проекта"))
     msgs = [m for m in s.messages() if "Выпуск" in m]
-    check("сост2: владельцу весть выхода и весть выпуска — две", 2, len(s.messages()))
+    check("сост2: владельцу одна весть — итог выпуска", 1, len(s.messages()))
     # Оглашение замка 3: непроверенное едет и названо (И-4), состав — числом.
     check("сост2: сообщение — тег, «2 задач», «не проверено тобой 1», hr.b", True,
           len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "не проверено тобой 1", "hr.b"))
@@ -733,8 +763,9 @@ def case_departure_message(root: Path) -> None:
     s.plan({"head": RELEASED, s.p2: RELEASED})
     s.go()
     msgs = s.messages()
-    check("весть-выхода: первая весть — «Поезд ушёл: 2 задач, не проверено тобой 1: hr.b»", True,
-          bool(msgs) and msgs[0].startswith("Поезд ушёл:") and has(msgs[0], "2 задач", "не проверено тобой 1", "hr.b"))
+    # Весть одна — итог хода: «ушёл» до publish.sh при отказе чек-листа шла парой с «не ушёл».
+    check("весть-выхода: одна весть — итог «Выпуск v0.2.0: 2 задач, не проверено тобой 1: hr.b»", True,
+          len(msgs) == 1 and msgs[0].startswith("Выпуск v0.2.0:") and has(msgs[0], "2 задач", "не проверено тобой 1", "hr.b"))
     check("весть-выхода: ни вопроса, ни просьбы ответить", False,
           any(word in m for m in msgs for word in ("ответь", "?", "перезапусти", "Стоп")))
     long = Stand(root, "весть-длинная")
@@ -1681,8 +1712,258 @@ def case_retry_red_no_wait(root: Path) -> None:
     s.train("--ход", "--на", at("12:10"))
     check("повтор-сразу: отказ до ворот после красного, новый срез, очередь занята — повтор едет сразу на P3", [["--поезд", s.p2], ["--поезд", p3]],
           s.published_args())
-    check("повтор-сразу: весть выхода называет повтор после красных", True,
-          any(m.startswith("Поезд ушёл:") and "повтор после красных" in m for m in s.messages()[s.mark:]))
+    check("повтор-сразу: весть итога называет повтор после красных", True,
+          any(m.startswith("Выпуск") and "повтор после красных" in m for m in s.messages()[s.mark:]))
+
+
+def case_checklist_one_message(root: Path) -> None:
+    # Поломка, которую ловит: «Поезд ушёл» до publish.sh и сразу «не ушёл» — два сообщения на отказ.
+    s = Stand(root, "чек-лист-весть")
+    refused = {"состояние": "чек-лист"}
+    s.plan({"head": refused, s.p2: refused})
+    s.go()
+    msgs = s.messages()
+    check("чек-лист-весть: отказ чек-листа — ровно одно сообщение, отказ, без «Поезд ушёл»", (1, True, False),
+          (len(msgs), bool(msgs) and msgs[0].startswith("Поезд не ушёл"),
+           any(m.startswith("Поезд ушёл") for m in msgs)))
+
+
+def case_same_refusal_said_once(root: Path) -> None:
+    # Спам 04.12: cron каждые 5 мин на новом срезе с тем же отказом publish.sh слал
+    # «Поезд не ушёл: …» каждый заход. Поломка, которую ловит: весть отказа без is_news.
+    s = Stand(root, "тот-же-отказ")
+    refused = {"состояние": "чек-лист"}
+    s.plan({"head": refused, s.p2: refused})
+    s.go()
+    s.plan({"head": refused, s.p2: refused, s.add_slice("hr.d")[1]: refused})
+    s.train("--ход", "--на", at("12:10"))
+    days = s.rows("train.day")
+    check("тот-же-отказ: два хода с одним отказом, владельцу одна весть", (["publish.sh: чек-лист"] * 2, 1),
+          ([d["data"].get("причина") for d in days], len([m for m in s.messages() if m.startswith("Поезд не ушёл")])))
+
+
+# ── граница прицепов на ход (план поезда §6а; слово владельца 04.12 05:32) ─────────────────────
+def add_cars(s: Stand, count: int, first: int) -> list[tuple[str, str]]:
+    """Прицепы first…first+count-1: пары (проект, пакет), как кладёт очередь слияния — коммит
+    пакета несёт метку «Очередь слияния: <ветка> <sha12 проекта>». В карту заглушки пары не
+    идут: срез проекта заглушка, как боевой publish.sh, берёт из журнала поезда. Каждый прицеп
+    выпускается своим тегом."""
+    cars = []
+    for i in range(first, first + count):
+        proj = commit(s.proj, f"прицеп {i}\n\nDev-Map: hr.car{i:03d}")
+        pkg = commit(s.pkg, f"прицеп {i}\n\nОчередь слияния: worktree-agent-car{i:03d} {proj[:12]}")
+        cars.append((proj, pkg))
+    plan = json.loads((s.logs / "stub-publish-plan.json").read_text(encoding="utf-8"))
+    plan.update({pkg: {"состояние": "выпущен", "тег": f"v0.2.{first + n}"} for n, (_, pkg) in enumerate(cars)})
+    s.plan(plan)
+    return cars
+
+
+def cars_stand(root: Path, name: str, count: int, per_turn: int | None = 20, **kw) -> tuple[Stand, list]:
+    """Прошлый выпуск S0/P0, за ним count прицепов; per_turn — ключ прицепов_на_ход (None — нет ключа)."""
+    s = Stand(root, name, package_after=False, **kw)
+    if per_turn is not None:
+        conf = s.proj / "harness" / "config" / "release-train.yaml"
+        conf.write_text(conf.read_text(encoding="utf-8") + f"прицепов_на_ход: {per_turn}\n", encoding="utf-8")
+    return s, add_cars(s, count, 1)
+
+
+def alarms(s: Stand) -> list[str]:
+    return [m for m in s.messages() if "отстаёт на" in m]
+
+
+def case_cars_cut_at_n(root: Path) -> None:
+    # Поломка, которую ловит: срез без границы (HEAD при 50 прицепах); граница N+1; пара проекта
+    # не та (состав и ворота судили бы HEAD проекта, а вёз бы 20-й пакета).
+    s, cars = cars_stand(root, "прицепы-срез", 50)
+    s.go()
+    check("прицепы-срез: 50 прицепов, N=20 — publish.sh на 20-м прицепе пакета",
+          [["--поезд", cars[19][1]]], s.published_args())
+    d = s.day()
+    check("прицепы-срез: выпущена пара 20-го прицепа, состав — 20 задач",
+          (2, cars[19][0], cars[19][1], 20), (d.get("состояние"), d.get("срез_проекта"), d.get("срез_пакета"),
+                                              d.get("задач")))
+    check("прицепы-срез: весть выпуска — 20 задач", True, any(m.startswith("Выпуск v0.2.20: 20 задач") for m in s.said()))
+    s.train("--ход", "--на", at("12:10"))
+    check("прицепы-срез: следующий ход — 40-й прицеп (остальные ждали)", ["--поезд", cars[39][1]],
+          (s.published_args() or [[]])[-1])
+
+
+def case_cars_under_n(root: Path) -> None:
+    # Контроль: прицепов меньше N — срез HEAD, граница не режет лишнего.
+    s, cars = cars_stand(root, "прицепы-мало", 15)
+    s.go()
+    d = s.day()
+    check("прицепы-мало: 15 прицепов — срез HEAD, 15 задач", ([["--поезд", cars[-1][1]]], cars[-1][0], 15),
+          (s.published_args(), d.get("срез_проекта"), d.get("задач")))
+
+
+def case_cars_overload_once(root: Path) -> None:
+    # Поломка, которую ловит: тревоги нет; тревога каждый заход; нет сброса после отставания ≤ N.
+    s, cars = cars_stand(root, "прицепы-тревога", 90)
+    s.go()
+    first = alarms(s)
+    check("прицепы-тревога: 90 > 3N — одна весть «отстаёт на 90»", (1, True),
+          (len(first), bool(first) and bool(re.search(r"[Пп]оезд отстаёт на 90\b", first[0]))))
+    for when in ("12:10", "12:15", "12:20"):
+        s.train("--ход", "--на", at(when))
+    check("прицепы-тревога: заходы при отставании 70, 50, 30 — второй вести нет, ходы шли",
+          (1, 4), (len(alarms(s)), len(s.published_args())))
+    s.train("--ход", "--на", at("12:25"))
+    check("прицепы-тревога: отставание 10 ≤ N — срез HEAD, вести нет", (cars[-1][1], 1),
+          ((s.published_args() or [[""]])[-1][-1], len(alarms(s))))
+    add_cars(s, 70, 91)
+    s.train("--ход", "--на", at("12:30"))
+    again = alarms(s)
+    check("прицепы-тревога: после сброса новый перегруз — вторая весть «отстаёт на 70»", (2, True),
+          (len(again), len(again) == 2 and bool(re.search(r"отстаёт на 70\b", again[1]))))
+
+
+def case_cars_overload_no_pause(root: Path) -> None:
+    # Поломка, которую ловит: перегруз ждёт очередь слияния, как новый поезд; пауза снимается лишь
+    # выше 3N, а не до отставания ≤ N; ниже N пауза не возвращается.
+    s, _ = cars_stand(root, "прицепы-без-паузы", 90)
+    busy_queue(s)
+    counts = []
+    for when in ("12:05", "12:10", "12:15", "12:20", "12:25"):
+        s.train("--ход", "--на", at(when))
+        counts.append(len(s.published_args()))
+    check("прицепы-без-паузы: очередь занята — ходы при отставании 90, 70, 50, 30 подряд, при 10 — ждёт",
+          [1, 2, 3, 4, 4], counts)
+
+
+def case_cars_default_n(root: Path) -> None:
+    # Поломка, которую ловит: нет ключа — границы нет (HEAD) или граница не 20.
+    s, cars = cars_stand(root, "прицепы-умолчание", 50, per_turn=None)
+    s.go()
+    check("прицепы-умолчание: ключа нет — граница 20", [["--поезд", cars[19][1]]], s.published_args())
+
+
+def case_cars_from_data(root: Path) -> None:
+    # Поломка, которую ловит: граница вшита в код, ключ прицепов_на_ход не читается.
+    s, cars = cars_stand(root, "прицепы-данные", 10, per_turn=7)
+    s.go()
+    check("прицепы-данные: N=7 из release-train.yaml — срез 7-й прицеп, 7 задач",
+          ([["--поезд", cars[6][1]]], 7), (s.published_args(), s.day().get("задач")))
+
+
+def case_cars_red_retry_head(root: Path) -> None:
+    # Поломка, которую ловит: граница держит и повтор после красных — красный N-й срез везётся
+    # снова и снова, а починка, влитая дальше N-го прицепа, не уезжает никогда.
+    s, cars = cars_stand(root, "прицепы-повтор", 50)
+    red = {"состояние": "красный выбор", "красные": "проба x"}
+    plan = json.loads((s.logs / "stub-publish-plan.json").read_text(encoding="utf-8"))
+    s.plan({**plan, "head": red, cars[19][1]: red, cars[-1][1]: red})
+    s.go()
+    fix = add_cars(s, 1, 51)
+    s.train("--ход", "--на", at("12:10"))
+    check("прицепы-повтор: после красного — повтор везёт HEAD с починкой", ["--поезд", fix[0][1]],
+          (s.published_args() or [[]])[-1])
+
+
+def case_cars_live_code(root: Path) -> None:
+    # Страж: правка поезда едет в master сразу, идущий ход работает кодом, загруженным на заходе.
+    # Поломка, которую ловит: ход перечитывает свой файл или библиотеку после зова publish.sh
+    # (перезапуск себя, ленивый импорт, зов соседнего скрипта поезда) — правка вступила бы посреди хода.
+    s = Stand(root, "живой-код")
+    s.plan({s.p2: {**RELEASED, "сон": 3}})
+    code = s.yard / "code"
+    shutil.copytree(TRAIN.parent / "lib", code / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in (TRAIN.name, "vitrina_status.py"):
+        if (TRAIN.parent / name).exists():
+            shutil.copy2(TRAIN.parent / name, code / name)
+    s.mark_said()
+    proc = s.start("--ход", "--на", at("12:05"), code=code / TRAIN.name)
+    deadline = time.monotonic() + 30
+    while not s.publish_calls() and time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(0.1)
+    for path in code.rglob("*.py"):
+        path.write_text('raise SystemExit("ход прочёл живой файл поезда")\n', encoding="utf-8")
+    try:
+        out = proc.communicate(timeout=60)[0]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out = "предел времени"
+    check("живой-код: правка файлов поезда во время хода — ход доехал своим кодом",
+          (0, "выпуск", True, False),
+          (proc.returncode, s.day().get("решение"), any(m.startswith("Выпуск") for m in s.said()),
+           "живой файл" in out))
+
+
+def cuts(s: Stand) -> list[dict]:
+    return [r["data"] for r in s.rows("train.cut")]
+
+
+def case_cars_pair_only_bounded(root: Path) -> None:
+    # Ревью §6а, находка 1: HEAD проекта и пакета ход читает двумя rev-parse без замка очереди —
+    # между ними очередь может слить, и пара (старый проект, новый пакет) легла бы в журнал, а
+    # publish.sh взял бы по ней срез проекта. Пару пишет только ограниченный срез с меткой
+    # очереди; ход «HEAD целиком» пары не пишет — срез проекта publish.sh снимает под замком.
+    # Поломка, которую ловит: train.cut несёт heads() и при прицепах ≤ N; ограниченный срез без пары.
+    s, cars = cars_stand(root, "прицепы-пара", 50)
+    s.go()
+    cut = (cuts(s) or [{}])[-1]
+    check("прицепы-пара: 50 прицепов — train.cut несёт пару 20-го прицепа по метке",
+          (cars[19][0], cars[19][1]), (cut.get("срез_проекта"), cut.get("срез_пакета")))
+    t, few = cars_stand(root, "прицепы-пара-голова", 15)
+    t.go()
+    cut = (cuts(t) or [{}])[-1]
+    check("прицепы-пара-голова: 15 прицепов — ход HEAD целиком, пары в train.cut нет",
+          (None, None, 15), (cut.get("срез_проекта"), cut.get("срез_пакета"), cut.get("прицепов")))
+    check("прицепы-пара-голова: publish.sh зван на HEAD пакета, срез проекта — master",
+          ([["--поезд", few[-1][1]]], few[-1][0]), (t.published_args(), t.day().get("срез_проекта")))
+
+
+def case_cars_stop_stays_cancelled(root: Path) -> None:
+    # Ревью §6а, находка 2: отказ до зова писал в train.day HEAD, а тот же срез судится по
+    # ограниченному срезу — при прицепах > N «тот же срез — не ехать» не срабатывал.
+    # Поломка, которую ловит: «Поезд отменён» каждые 5 минут; отказ допуска пишется каждый заход.
+    s, _ = cars_stand(root, "прицепы-стоп", 50)
+    s.mark_said()
+    s.say(at("11:30"), "Стоп", "830")
+    for when in ("12:05", "12:10", "12:15"):
+        s.train("--ход", "--на", at(when))
+    check("прицепы-стоп: 50 прицепов, «Стоп» — один отказ, одна весть «отменён», зовов нет",
+          (1, 1, 0), (len(s.rows("train.day")), len([m for m in s.said() if "отменён" in m]),
+                      len(s.published_args())))
+    u, _ = cars_stand(root, "прицепы-без-согласия", 50, consent=False)
+    for when in ("12:05", "12:10", "12:15"):
+        u.train("--ход", "--на", at(when))
+    check("прицепы-без-согласия: 50 прицепов, нет согласия — тот же срез пишется один раз",
+          (1, 0), (len(u.rows("train.day")), len(u.published_args())))
+
+
+def case_cars_no_label_named(root: Path) -> None:
+    # Ревью §6а, находка 4: меток очереди нет среди первых N — ход везёт HEAD; это не молча.
+    # Поломка, которую ловит: ход без метки неотличим в журнале от хода с меткой.
+    s, _ = cars_stand(root, "прицепы-без-метки", 0)
+    for i in range(30):
+        commit(s.proj, f"правка руками {i}\n\nDev-Map: hr.hand{i:03d}")
+        head = commit(s.pkg, f"пакет руками {i}")
+    s.plan({head: RELEASED})
+    s.go()
+    cut = (cuts(s) or [{}])[-1]
+    check("прицепы-без-метки: 30 прицепов без меток — HEAD, train.cut «без_метки: true»",
+          ([["--поезд", head]], True, None), (s.published_args(), cut.get("без_метки"), cut.get("срез_пакета")))
+    t, _ = cars_stand(root, "прицепы-с-меткой", 30)
+    t.go()
+    check("прицепы-с-меткой: метка есть — «без_метки: false»", False, (cuts(t) or [{}])[-1].get("без_метки"))
+
+
+def case_cars_overload_edges(root: Path) -> None:
+    # Края перегруза: ровно 3N — не перегруз (новый поезд ждёт занятую очередь), 3N+1 — перегруз.
+    # Поломка, которую ловит: порог перегруза N или 3N−1 вместо 3N (мутация M5 круга 1 выжила).
+    s, _ = cars_stand(root, "прицепы-края", 1)
+    s.go()
+    busy_queue(s)
+    add_cars(s, 60, 2)
+    s.train("--ход", "--на", at("12:10"))
+    check("прицепы-края: 60 = 3N, очередь занята — ждёт, вести нет", (1, 0), (len(s.published_args()), len(alarms(s))))
+    add_cars(s, 1, 62)
+    s.train("--ход", "--на", at("12:15"))
+    check("прицепы-края: 61 > 3N — едет без паузы, весть «отстаёт на 61»", (2, 1, True),
+          (len(s.published_args()), len(alarms(s)), bool(alarms(s)) and "отстаёт на 61" in alarms(s)[0]))
+    check("прицепы-края: срез — 20-й прицеп после выпущенного", "v0.2.21", s.day().get("тег"))
 
 
 CASES = (case_stand_alive,
@@ -1702,7 +1983,12 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
-         case_retry_stop_holds, case_retry_red_no_wait)
+         case_retry_stop_holds, case_retry_red_no_wait,
+         case_checklist_one_message, case_same_refusal_said_once,
+         case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
+         case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
+         case_cars_pair_only_bounded, case_cars_stop_stays_cancelled, case_cars_no_label_named,
+         case_cars_overload_edges)
 
 
 def main(argv: list[str]) -> int:

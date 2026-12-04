@@ -31,8 +31,10 @@
 проверок из `harness/config/gates-live.yaml: живое:` — они судят машину (журналы, процессы,
 индекс), а не коммит, и в дереве среза краснели бы чужим голосом.
 
-`--живое` — те же правила поезда, но остаются ТОЛЬКО проверки из `живое:`: поезд гонит их
-отдельной выборкой в живом дереве проекта. Нет файла gates-live.yaml — список пуст.
+`--живое` — те же правила поезда, но остаются ТОЛЬКО проверки из `живое:` с полем `выпуск:`
+(значение — причина): поезд гонит их отдельной выборкой в живом дереве проекта. Живое без поля
+судит машину и смену (память, inbox, журналы), а не то, что едет копиям, — поезд его не гонит
+вовсе, его судят pre-commit и gates.sh. Нет файла gates-live.yaml — список пуст.
 
 `--очередь` — выбор очереди слияния: проверки из `очередь_без_входов:` (release-train.yaml)
 правило 2 «входы механизма» не выбирает. Их входы — весь scripts/** (кэш прав: им нужна вся
@@ -460,6 +462,18 @@ def live_names(root: Path, known: set) -> set:
     return names
 
 
+def live_release_names(root: Path) -> set:
+    """Живые с дверью `выпуск:` — их вердикт касается и того, что едет копиям. Дверь без
+    причины — LookupError: пустое поле молча вернуло бы проверку в поезд или выбросило из него."""
+    path = root / LIVE
+    items = ((load_yaml(path) or {}).get("живое") or []) if path.is_file() else []
+    doors = {i.get("проверка"): i.get("выпуск") for i in items if isinstance(i, dict) and "выпуск" in i}
+    empty = sorted(str(n) for n, why in doors.items() if not isinstance(why, str) or not why.strip())
+    if empty:
+        raise LookupError(f"выпуск в {LIVE}: нет причины у {', '.join(empty)}")
+    return set(doors)
+
+
 def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False,
         live: bool = False, span: str | None = None) -> list:
     train = train or live
@@ -491,7 +505,10 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     if not train:
         return rows
     living = live_names(root, {c.name for c in checks})
-    return [r for r in rows if (r[0].name in living) == live]
+    if live:
+        living &= live_release_names(root)
+        return [r for r in rows if r[0].name in living]
+    return [r for r in rows if r[0].name not in living]
 
 
 def render(rows: list, names_only: bool) -> str:

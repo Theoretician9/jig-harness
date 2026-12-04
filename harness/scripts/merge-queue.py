@@ -2097,6 +2097,30 @@ def guarded(entry: Entry, steps) -> int:
             return 6
 
 
+# Панель импортирует scripts/lib (config, harness_modes, process_state, process_library…):
+# правка библиотеки так же остаётся вне памяти службы, как правка самой панели.
+PANEL_CODE_DIRS = ("harness/panel/", "scripts/lib/")
+PANEL_UNIT = "harness-panel.service"
+
+
+def restart_panel_if_touched(entry: Entry) -> None:
+    """Служба панели держит код, с которым её запустили: слитая правка её кода без
+    перезапуска ждала бы его сутками (03.12 — шесть суток на коде 27.11). Право на этот
+    restart у агента уже есть (sudoers 50-agent); отказ слияние не валит, а называется."""
+    if not any(path.startswith(PANEL_CODE_DIRS) for _, path in entry.changes):
+        return
+    command = [*shlex.split(os.environ.get("HARNESS_SYSTEMCTL") or "sudo -n systemctl"), "restart", PANEL_UNIT]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        refusal = (done.stderr or done.stdout).strip() if done.returncode else ""
+    except (OSError, subprocess.SubprocessError) as error:
+        refusal = str(error)
+    if refusal:
+        text = f"панель не перезапущена ({' '.join(command)}): {refusal} — служба на прежнем коде"
+        say(text)
+        entry.report.fields["оставлено"].append(text)
+
+
 def deliver_merged(ctx: Context, entry: Entry) -> int:
     """Ветка влита ff: пакет, ключи, дерево. Код итога."""
     fields = entry.report.fields
@@ -2110,6 +2134,7 @@ def deliver_merged(ctx: Context, entry: Entry) -> int:
         fields["пакет_файлов"], failed_command = sync_package(
             ctx, entry.carry, entry.branch, entry.before, entry.tip)
         keys_refusal = deliver_new_keys(ctx, entry.before, entry.tip, entry.report)
+        restart_panel_if_touched(entry)
         if moved:
             finish_tree(ctx, entry)
         if failed_command:

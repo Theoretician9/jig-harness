@@ -169,6 +169,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Read|Grep|Glob|Bash|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $CLAUDE_PROJECT_DIR/scripts/hooks/search_guard.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SubagentStop": [

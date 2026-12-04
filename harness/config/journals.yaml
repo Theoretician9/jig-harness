@@ -524,6 +524,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  "поиск-смены":
+    file: "поиск-смены.jsonl"
+    writers: [scripts/hooks/search_guard.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   "merge-queue":
     file: "merge-queue.jsonl"
     writers: [scripts/merge-queue.py]
