@@ -80,7 +80,7 @@ class Setup:
         self.silence_step = float(os.environ.get("HARNESS_SWITCH_SILENCE_STEP_S")
                                   or conf.get("SWITCH_SILENCE_STEP_S") or 5)
         self.proc_root = Path(os.environ.get("HARNESS_SWITCH_PROC_ROOT") or "/proc")
-        self.purge_root = Path(os.environ.get("HARNESS_SWITCH_PURGE_ROOT") or "/var/lib/harness-purge")
+        self.purge_root = Path(os.environ.get("HARNESS_SWITCH_PURGE_ROOT") or cfg.purge_root())
         state_dir = os.environ.get("HARNESS_SWITCH_STATE_DIR") or cfg.panel_state_dir()
         self.state_file = Path(state_dir) / STATE_NAME
         self.unit_dir = Path(os.environ.get("HARNESS_SWITCH_UNIT_DIR") or "/etc/systemd/system")

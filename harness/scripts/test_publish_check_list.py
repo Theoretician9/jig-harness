@@ -11,9 +11,22 @@
   непроверенные статусы и запись пропуска (3), согласие (2) — и печатает ВСЕ находки
   одним списком, не останавливаясь на первой; строка итога
   «=== чек-лист выпуска: находок N, секунд S ===», находки — под ней; код 0 — чисто, 1 — находки.
-* Ворот (gates.sh) и типовой копии (6г) не зовёт, в канал не пишет, общий каталог
-  сборки не трогает.
+* Ворот (gates.sh) не зовёт, в канал не пишет, общий каталог сборки не трогает.
 * `--поезд` и `--проверка` зовут его первым шагом: при находках — отказ до среза и ворот.
+
+Слово владельца 01.12.2026: «Всё, что тормозит сейчас поезд собери и исправь системно, чтобы
+больше не повторялось, чек лист выпуска дополни». Поезда 6–13 теряли по 75–95 минут ворот на
+вердиктах, видных за минуты до них (свод — тормоза-поезда-01-12.md в каталоге задачи):
+
+* п.1 — замок 3 поезда судится ДО ворот окончательно: нет согласия поезда (строка
+  «основание: согласие поезда» у судьи с `--поезд-согласие`) и нет записи пропуска на срок
+  поезда — находка; согласие поезда есть — не находка, оглашение после ворот.
+* п.2 — «живое на машине» (выборка `--живое` по разнице прошлый выпуск..master проекта,
+  те же проверки, что train_live после ворот) — в чек-листе; красное — находка.
+* п.3 — замок 6г (типовая копия) — в чек-листе; красная типовая — находка, ворота не начаты.
+* п.10 — запись пропуска годна, если переживёт поезд: оценка длины поезда — наибольшая
+  «секунды.всего» недавних ходов журнала поезда (не меньше пола CHECKLIST_WAIVER_MARGIN_SEC)
+  плюс предел ожидания замка очереди слияния (MERGE_QUEUE_WAIT_MIN).
 
 Каждый случай строит свой двор: пакет, удалённый с публичной веткой, проект с картой и
 трейлерами, журнал, стенд с КОПИЕЙ publish.sh (дверь паспорта — HARNESS_DOOR_STAND_HOME).
@@ -106,12 +119,40 @@ class Yard:
         p = self.project
         self.devmap(test_status="done")
         write(p / "harness/config/gates-quarantine.yaml", "карантин: []\n")
+        write(p / "harness/config/release-train.yaml", "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\n")
+        self._live_stubs()
         git(self.d, "init", "-q", "-b", "master", str(p))
         git(p, "add", "-A")
         git(p, "commit", "-qm", "карта")
+        self.prev_release = git(p, "rev-parse", "HEAD")
         git(p, "commit", "-q", "--allow-empty", "-m", f"задача\n\nDev-Map: {CARD_DONE}")
         git(p, "commit", "-q", "--allow-empty", "-m", f"задача вторая\n\nDev-Map: {CARD_TEST}")
         self.log.mkdir()
+        # Прошлый выпуск — запись журнала поезда: от неё живое судится по разнице, как у train_live.
+        self.journal_row("выпущен", 600, project=self.prev_release, tag="v0.1.0")
+
+    def _live_stubs(self):
+        # Живое (train_live) зовёт выбор и ворота ПРОЕКТА, не стенда: свои двери, свой журнал вызовов.
+        # Красное живое — файл «живое-красное» двора.
+        d = self.d
+        write(self.project / "scripts/select-checks.py",
+              "import pathlib, sys\n"
+              f"pathlib.Path({str(d / 'живое-звали')!r}).open('a').write('выбор ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+              "print('журналы: диск' if '--живое' in sys.argv else '')\n")
+        write(self.project / "scripts/gates.sh",
+              f'#!/bin/sh\necho "живые-ворота $*" >> "{d}/живое-звали"\n'
+              f'if [ -e "{d}/живое-красное" ]; then\n'
+              '  echo "  ПЛОХО · журналы: диск (код 1)"\n'
+              '  echo "=== итог: зелёных 0, красных 1, секунд 1 ==="\n  exit 1\nfi\n'
+              'echo "=== итог: зелёных 1, красных 0, секунд 1 ==="\n')
+
+    def journal_row(self, state: str, seconds: int, project: str = "", tag: str = ""):
+        row = {"v": 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%S+05:00"), "src": "scripts/publish.sh",
+               "event": "train.step", "outcome": "ok" if state == "выпущен" else "refused",
+               "data": {"состояние": state, "срез_проекта": project or self.prev_release, "срез_пакета": "",
+                        "тег": tag, "секунды": {"ядро": 0, "выбор": seconds, "всего": seconds}}}
+        with (self.log / "release-train.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def devmap(self, test_status: str):
         write(self.project / "dev-map.yaml",
@@ -133,11 +174,23 @@ class Yard:
         write(s / "deploy_guard.py",
               "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'согласие-звали').open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+              "if '--поезд-согласие' in sys.argv and (d / 'согласие-поезда').exists():\n"
+              "    print('предмет: подставной\\nоснование: согласие поезда'); sys.exit(0)\n"
               "rc = int((d / 'согласие-код').read_text()) if (d / 'согласие-код').exists() else 0\n"
               "print('согласия нет (подставной судья)' if rc else 'предмет: подставной')\nsys.exit(rc)\n")
         for name in ("gates.sh", "tg_send.sh"):
             write(s / name, f'#!/bin/sh\necho "{name} $*" >> "{self.d}/звали"\n')
-        write(s / "check-typical-copy.py", f'open("{self.d}/звали", "a").write("типовая\\n")\n')
+        # Типовая копия (6г): код — из файла «типовая-код» двора; звали — с доводами.
+        write(s / "check-typical-copy.py",
+              "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
+              + "(d / 'звали').open('a').write('типовая ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+              "if '--повтор-красных' in sys.argv:\n"
+              "    rc = int((d / 'повтор-код').read_text()) if (d / 'повтор-код').exists() else 0\n"
+              "    print('типовая копия: ещё красная «устройство»' if rc else 'типовая копия: красных прошлого отказа нет')\n"
+              "    sys.exit(rc)\n"
+              "rc = int((d / 'типовая-код').read_text()) if (d / 'типовая-код').exists() else 0\n"
+              "print('типовая копия: новая красная «библиотека процессов»' if rc "
+              "else 'типовая копия: новых красных нет')\nsys.exit(rc)\n")
         write(self.stand / "install.conf",
               f'PROJECT_DIR="{self.project}"\nAGENT_USER="подставной"\nLOG_DIR="{self.log}"\n'
               f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n'
@@ -199,6 +252,25 @@ class Yard:
     def refuse_consent(self):
         write(self.d / "согласие-код", "1\n")
 
+    def train_consent(self):
+        write(self.d / "согласие-поезда", "")
+
+    def spoil_typical(self):
+        write(self.d / "типовая-код", "1\n")
+
+    def spoil_live(self):
+        write(self.d / "живое-красное", "")
+
+    def queue_wait_min(self, minutes: int):
+        conf = self.stand / "harness.conf"
+        text = conf.read_text(encoding="utf-8").replace('MERGE_QUEUE_WAIT_MIN="1"', f'MERGE_QUEUE_WAIT_MIN="{minutes}"')
+        assert f'MERGE_QUEUE_WAIT_MIN="{minutes}"' in text, text
+        conf.write_text(text, encoding="utf-8")
+
+    def live_called(self) -> str:
+        f = self.d / "живое-звали"
+        return f.read_text(encoding="utf-8") if f.exists() else ""
+
     def run(self, *args: str):
         self.build_before = self.build_files()
         tmp = self.d / "tmp"
@@ -236,7 +308,7 @@ def assert_quiet(y: Yard, out: str):
     called = y.called()
     assert "gates.sh" not in called, f"чек-лист звал ворота:\n{called}\n{out}"
     assert "tg_send.sh" not in called, f"чек-лист писал в канал:\n{called}\n{out}"
-    assert "типовая" not in called, f"чек-лист звал типовую копию (замок 6г):\n{called}\n{out}"
+    assert called.count("типовая --старое") <= 1, f"чек-лист звал типовую копию (замок 6г) не однажды:\n{called}\n{out}"
     after = y.build_files()
     assert after == y.build_before, f"чек-лист тронул общий каталог сборки: {y.build_before} → {after}"
 
@@ -246,10 +318,14 @@ def case_clean(root: Path):
     y = Yard(root)
     rc, out, sec = y.run("--чек-лист")
     assert rc == 0 and findings(out) == 0, f"чистый двор — находки (код {rc}):\n{out}"
-    for lock in ("замок 6в", "замок 5", "замок 6 ", "замок 6б", "замок 3", "замок 2", "карантин"):
+    for lock in ("замок 6в", "замок 5", "замок 6 ", "замок 6б", "замок 3", "замок 2", "карантин",
+                 "замок 6г", "живое судится на машине"):
         assert lock in out, f"«{lock}» не назван:\n{out}"
     assert sec < 120, f"чек-лист шёл {sec:.0f} с — дольше двух минут"
     assert_quiet(y, out)
+    assert re.search(r"^типовая --старое \S+ --новое \S+$", y.called(), re.M), \
+        f"чек-лист не звал типовую копию (6г) со старым и новым деревом:\n{y.called()}\n{out}"
+    assert "живые-ворота" in y.live_called(), f"чек-лист не судил живое на машине:\n{y.live_called()}\n{out}"
 
 
 def one_finding(root: Path, spoil: str, *needles: str):
@@ -350,20 +426,193 @@ def case_train_refuses_before_slice(root):
 
 
 def case_train_unverified_promise(root):
-    # F10: непроверенное поезд оглашает, только если замок 2 откроет СОГЛАСИЕ ПОЕЗДА; открытый
-    # ручкой — отказ замка 3 после ворот. Согласие судится по часам у замка 2, поэтому чек-лист
-    # не останавливает (его вердикт не окончателен), но и не обещает оглашения без условия.
-    # Находка 6в держит ход до среза: проба судит строку чек-листа, а не ворота.
+    # F10: непроверенное поезд оглашает, только если замок 2 откроет СОГЛАСИЕ ПОЕЗДА. Согласие
+    # поезда есть (судья с --поезд-согласие печатает основание) — чек-лист не останавливает,
+    # а называет число и условие. Находка 6в держит ход до среза: проба судит строку чек-листа.
     y = Yard(root)
     y.spoil_status()
     y.spoil_notes_number()
+    y.train_consent()
     rc, out, _ = y.run("--поезд")
     assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна (6в):\n{out}"
-    assert "замок 3" not in finding_list(out), f"чек-лист поезда сделал непроверенное находкой:\n{out}"
+    assert "замок 3" not in finding_list(out), f"согласие поезда есть, а непроверенное — находка:\n{out}"
     line = next((s for s in out.splitlines() if s.startswith("замок 3 · поезд")), "")
     assert "непроверенных 1" in line, f"непроверенное не названо числом:\n{out}"
-    assert "согласие поезда" in line and "откажет" in line, \
-        f"чек-лист обещает оглашение без условия согласия поезда: «{line}»\n{out}"
+    assert "согласию поезда" in line, f"строка замка 3 не называет согласие поезда: «{line}»\n{out}"
+
+
+def case_train_no_consent_refuses(root):
+    # п.1 (поезд 13): согласия поезда нет, записи пропуска нет — замок 3 откажет после ворот
+    # наверняка; чек-лист называет это находкой до среза, ворота не начаты.
+    y = Yard(root)
+    y.spoil_status()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1, f"--поезд без согласия поезда с непроверенным — код {rc}:\n{out}"
+    assert findings(out) == 1, f"--поезд без согласия поезда: находок не одна (замок 3):\n{out}"
+    tail = finding_list(out)
+    assert "замок 3" in tail and CARD_TEST in tail, f"находка не про замок 3 с задачей:\n{tail}"
+    assert "согласия поезда" in tail, f"находка не называет, что согласия поезда нет:\n{tail}"
+    assert "ворота не начаты" in out, f"отказ не сказал «ворота не начаты»:\n{out}"
+    assert "срез: проект" not in out, f"--поезд резал срез при находке замка 3:\n{out}"
+    assert "gates.sh" not in y.called(), f"--поезд звал ворота при находке замка 3:\n{y.called()}"
+    asked = (y.d / "согласие-звали").read_text(encoding="utf-8") if (y.d / "согласие-звали").exists() else ""
+    assert "--поезд-согласие" in asked, f"чек-лист не спросил судью о согласии поезда (--поезд-согласие):\n{asked}\n{out}"
+
+
+def case_train_waiver_covers(root):
+    # п.1: согласия поезда нет, но годная запись пропуска переживёт поезд — замок 3 снят ею
+    # и в поезде; чек-лист называет срок записи. Находка 6в держит ход до среза.
+    y = Yard(root)
+    y.spoil_status()
+    y.spoil_notes_number()
+    y.waiver(5 * 3600)
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна (6в):\n{out}"
+    assert "замок 3" not in finding_list(out), f"годная запись пропуска, а замок 3 — находка:\n{out}"
+    assert re.search(r"^замок 3 .*пропущены по слову владельца.*до \d\d:\d\d", out, re.M), \
+        f"поезд: чек-лист не судил запись пропуска (срок не назван):\n{out}"
+
+
+def case_live_red(root):
+    # п.2 (поезд 5): красное живое на машине (журналы: диск) — находка чек-листа до среза; выбор
+    # живого — по той же разнице, что у train_live: прошлый выпуск..master проекта.
+    y = Yard(root)
+    y.spoil_live()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд с красным живым: код {rc}, находок не одна:\n{out}"
+    tail = finding_list(out)
+    assert "живое" in tail and "журналы: диск" in tail, f"находка не называет красное живое:\n{tail}"
+    assert "ворота не начаты" in out and "срез: проект" not in out, f"живое судилось не до среза:\n{out}"
+    assert "gates.sh" not in y.called(), f"--поезд звал ворота среза при красном живом:\n{y.called()}"
+    head = git(y.project, "rev-parse", "master")
+    live = y.live_called()
+    assert re.search(rf"^выбор .*--живое.*--диапазон {y.prev_release}\.\.{head}", live, re.M), \
+        f"живое выбрано не по разнице прошлый выпуск..master проекта:\n{live}"
+    assert re.search(r"^живые-ворота --только журналы: диск --всё$", live, re.M), f"живые ворота не звались выборкой:\n{live}"
+
+
+def case_typical_red(root):
+    # п.3 (поезд 12): типовая копия красна — находка чек-листа, ворота не начаты; 80 минут
+    # ворот не тратятся на выпуск, который 6г всё равно не пустит.
+    y = Yard(root)
+    y.spoil_typical()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд с красной типовой: код {rc}, находок не одна:\n{out}"
+    tail = finding_list(out)
+    assert "замок 6г" in tail and "библиотека процессов" in tail, f"находка не про 6г с её красной:\n{tail}"
+    assert "ворота не начаты" in out and "срез: проект" not in out, f"6г судился не до среза:\n{out}"
+    assert "gates.sh" not in y.called(), f"--поезд звал ворота при красной типовой:\n{y.called()}"
+    assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}"
+
+
+def case_heavy_deferred(root):
+    # Отказ за минуты (03.12: находка 6в ждала 2,6 ч типовой копии): при находке дешёвого замка
+    # тяжёлые — живое и типовая копия (6г) — не зовутся, а названы отложенными.
+    y = Yard(root)
+    y.spoil_notes_number()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"находка 6в: код {rc}, находок не одна:\n{out}"
+    assert "типовая" not in y.called(), f"при находке 6в звана типовая копия:\n{y.called()}\n{out}"
+    assert "живые-ворота" not in y.live_called(), f"при находке 6в судилось живое:\n{y.live_called()}\n{out}"
+    assert "замок 6г · отложен: есть находки дешёвых замков — сначала их" in out, f"6г не назван отложенным:\n{out}"
+    assert "6г" not in finding_list(out), f"отложенный 6г стал находкой:\n{out}"
+
+
+def case_heavy_last(root):
+    # Дешёвые чисты — тяжёлые зовутся, и ПОСЛЕ всех дешёвых: живое и 6г — последними строками до итога.
+    y = Yard(root)
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 0 and findings(out) == 0, f"чистый двор — находки (код {rc}):\n{out}"
+    assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}\n{out}"
+    pos = {k: out.find(k) for k in ("замок 6б", "сроки карантина", "замок 3", "замок 2",
+                                     "живое судится на машине", "замок 6г · типовая копия: новых красных")}
+    assert all(v >= 0 for v in pos.values()), f"не все строки названы: {pos}\n{out}"
+    cheap = max(pos[k] for k in ("замок 6б", "сроки карантина", "замок 3", "замок 2"))
+    assert cheap < pos["живое судится на машине"] < pos["замок 6г · типовая копия: новых красных"], f"тяжёлое не после дешёвого: {pos}\n{out}"
+
+
+def case_typical_rerun_red(root):
+    # Слово владельца 03.12 17:08 «повтор поезда — не с нуля, а с красных»: красная прошлого отказа 6г
+    # ещё красна — находка за минуты; живое и полный стенд (по 10 и 40 мин) не зовутся.
+    y = Yard(root)
+    write(y.d / "повтор-код", "1\n")
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд с ещё красной: код {rc}, находок не одна:\n{out}"
+    assert "устройство" in finding_list(out), f"находка не называет ещё красную:\n{out}"
+    called = y.called()
+    assert re.search(r"^типовая --повтор-красных --новое \S+$", called, re.M), f"повтор красных не звали:\n{called}"
+    assert "типовая --старое" not in called, f"при ещё красной строился полный стенд:\n{called}"
+    assert "живые-ворота" not in y.live_called(), f"при ещё красной судилось живое:\n{y.live_called()}"
+
+
+def case_typical_rerun_first(root):
+    # Позеленели — обычный полный ход, и повтор красных идёт ДО живого и полного стенда.
+    y = Yard(root)
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 0 and findings(out) == 0, f"чистый двор — находки (код {rc}):\n{out}"
+    called = y.called()
+    first, full = called.find("типовая --повтор-красных"), called.find("типовая --старое")
+    assert 0 <= first < full, f"повтор красных не перед полным стендом:\n{called}"
+    assert 0 <= out.find("красных прошлого отказа нет") < out.find("живое судится на машине"), f"повтор не до живого:\n{out}"
+
+
+def case_stale_build_rebuilt(root):
+    # 03.12: пакет ушёл вперёд за ход чек-листа — 6б отказал «остатки прошлой сборки; пересобрать».
+    # Устаревшая сборка — не дефект выпуска: чек-лист пересобирает её сам и судит свежую.
+    y = Yard(root)
+    real = HERE / "check-public-clean.py"
+    wrapper = y.stand / "scripts/check-public-clean.py"
+    wrapper.unlink()
+    write(wrapper,
+          "import pathlib, runpy, subprocess, sys\n"
+          f"d, real, pkg = pathlib.Path({str(y.d)!r}), {str(real)!r}, {str(y.package)!r}\n"
+          "n = d / 'чистота-зовов'\nk = int(n.read_text()) if n.exists() else 0\nn.write_text(str(k + 1))\n"
+          "if k == 1:  # второй зов — 6б: пакет ушёл вперёд после сборки\n"
+          "    pathlib.Path(pkg, 'harness/STATE.md').write_text('состояние ушло вперёд\\n')\n"
+          "    g = ['git', '-C', pkg, '-c', 'user.name=t', '-c', 'user.email=t@t']\n"
+          "    subprocess.run(g + ['commit', '-qam', 'пакет ушёл'], check=True)\n"
+          "sys.path.insert(0, str(pathlib.Path(real).parent))\nsys.argv[0] = real\n"
+          "runpy.run_path(real, run_name='__main__')\n")
+    rc, out, _ = y.run("--чек-лист")
+    assert "остатки прошлой сборки" not in finding_list(out), f"устаревшая сборка — находка, а не пересборка:\n{out}"
+    assert rc == 0 and findings(out) == 0, f"после пересборки — находки (код {rc}):\n{out}"
+    assert "сборка устарела" in out, f"пересборка не названа:\n{out}"
+    assert int((y.d / "чистота-зовов").read_text()) >= 4, f"свежая сборка не судилась:\n{out}"
+
+
+def waiver_vs_train(root, queue_min: int, history: tuple, waiver_sec: int):
+    y = Yard(root)
+    y.spoil_status()
+    y.queue_wait_min(queue_min)
+    for sec in history:
+        y.journal_row("отказ", sec)
+    y.waiver(waiver_sec)
+    rc, out, _ = y.run("--чек-лист")
+    return y, rc, out
+
+
+def case_waiver_queue_wait(root):
+    # п.10: запись на 1,5 ч при пределе ожидания очереди 2 ч — поезд её переживёт не наверняка:
+    # пол 1 ч ворот + 2 ч ожидания замка очереди > 1,5 ч. Пол без ожидания пускал бы.
+    _, rc, out = waiver_vs_train(root, 120, (), 5400)
+    assert rc == 1 and findings(out) == 1, f"запись короче поезда с ожиданием очереди — не находка (код {rc}):\n{out}"
+    tail = finding_list(out)
+    assert "замок 3" in tail and "очеред" in tail, f"находка не называет ожидание очереди в оценке поезда:\n{tail}"
+
+
+def case_waiver_train_history(root):
+    # п.10 (поезд 13: запись 3 ч, поезд ~1 ч 55 мин + ожидание): недавние ходы шли по 2 ч —
+    # запись на 1,5 ч их не переживёт, хоть пол в 1 ч и меньше.
+    _, rc, out = waiver_vs_train(root, 1, (6900, 7200, 900), 5400)
+    assert rc == 1 and findings(out) == 1, f"запись короче недавних ходов поезда — не находка (код {rc}):\n{out}"
+    assert "замок 3" in finding_list(out), f"находка не про замок 3:\n{out}"
+
+
+def case_waiver_short_history_ok(root):
+    # п.10, контроль: недавние ходы короткие, очередь ждётся минуту — запись на 1,5 ч годна.
+    # Ловит «оценку бесконечностью»: пол, раздутый до потолка записи, сделал бы находкой всякую.
+    _, rc, out = waiver_vs_train(root, 1, (1000,), 5400)
+    assert rc == 0 and findings(out) == 0, f"запись переживёт поезд, а находка (код {rc}):\n{out}"
 
 
 def case_bare_run_notes_before_button(root):
@@ -395,6 +644,19 @@ CASES = [
     ("м) --поезд: отказ до среза и ворот", case_train_refuses_before_slice),
     ("н) --поезд: непроверенное огласится лишь по согласию поезда — не обещано без условия",
      case_train_unverified_promise),
+    ("п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза", case_train_no_consent_refuses),
+    ("р) --поезд: запись пропуска на срок поезда снимает замок 3 и в поезде", case_train_waiver_covers),
+    ("с) --поезд: красное живое на машине — находка до среза", case_live_red),
+    ("т) --поезд: красная типовая копия (6г) — находка до среза", case_typical_red),
+    ("у) запись пропуска короче поезда с ожиданием очереди — находка", case_waiver_queue_wait),
+    ("ф) запись пропуска короче недавних ходов поезда — находка", case_waiver_train_history),
+    ("х) запись пропуска переживёт короткий поезд — не находка", case_waiver_short_history_ok),
+    ("ц) находка дешёвого замка — живое и 6г отложены, не зовутся", case_heavy_deferred),
+    ("ч) дешёвые чисты — живое и 6г зовутся последними", case_heavy_last),
+    ("щ) --поезд: красная прошлого 6г ещё красна — находка за минуты, живое и полный стенд не зовутся",
+     case_typical_rerun_red),
+    ("э) красные прошлого 6г позеленели — повтор до живого и полного стенда, ход полный", case_typical_rerun_first),
+    ("ш) пакет ушёл за ход — сборка пересобрана и судится, не отказ", case_stale_build_rebuilt),
     ("о) ход без ключей: не тот номер — отказ 6в до кнопки, согласие не спрошено", case_bare_run_notes_before_button),
 ]
 

@@ -1344,6 +1344,8 @@
     класс: D
   "scripts/test_gates_bounds.py":
     класс: D
+  "scripts/test_gates_auto_inputs.py":
+    класс: D
   "scripts/test_switch_account_bot.sh":
     класс: D
   "scripts/test_switch_account_limit.sh":

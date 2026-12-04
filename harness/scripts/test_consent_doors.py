@@ -1443,6 +1443,9 @@ def window_stand(yard: Yard) -> tuple[Stand, dict]:
     (project / "scripts" / "gates.sh").write_text(WINDOW_GATES, encoding="utf-8")
     (project / "scripts" / "deploy_guard.py").write_text(CLOCK_GUARD, encoding="utf-8")
     (project / "scripts" / "carrier.json").write_text(s.carrier, encoding="utf-8")
+    # Чек-лист до ворот судит и 6г: настоящий стенд на гигабайт, а предмет здесь — согласие.
+    (project / "scripts" / "check-typical-copy.py").write_text(
+        'print("типовая копия: новых красных нет (подставной)")\n', encoding="utf-8")
     door_project(project)
     # Чек-лист выпуска идёт до ворот и судит проект: карта задач (замки 6, 6б, сроки карантина)
     # и история без трейлеров Dev-Map (замок 3 — непроверенных нет). Без них отказ до ворот.

@@ -402,6 +402,52 @@ def c11c_rejected_seal_is_not_a_run():
     only(stand.debts(), "too_many_runs")
 
 
+def reseal_rounds(change_code):
+    # Три помощника вслед за первым: каждый коммитит прежнюю бумагу, затем
+    # (change_code) код задачи сдвигается — как правкой чужой задачи в общем
+    # файле, — и помощник перепечатывает бумагу под новый отпечаток.
+    stand = Stand()
+    for number, agent in enumerate(("agent-bbb", "agent-ccc", "agent-ddd"), 1):
+        extra = ({"net.py": stand.code["net.py"] + f"# {agent}\n"} if change_code
+                 else {"docs/h.md": f"{agent}\n"})      # служебный файл отпечатка не сдвигает
+        stand.code.update(extra)
+        commit(stand.root, extra)
+        stand.write_paper()
+        stand.skill(agent=agent, ts=f"2026-10-25T10:0{number}:00Z")
+        stand.seal(agent=agent, ts=f"2026-10-25T10:0{number}:30Z")
+    return stand
+
+
+def c11d_reseal_of_stale_paper_is_not_a_run():
+    # Прежние печати легли на бумаги с ДРУГИМ отпечатком: это перепечать
+    # устаревшей бумаги, а не круг «находка → правка → находка».
+    green(reseal_rounds(change_code=True).debts())
+
+
+def c11e_same_fingerprint_reseals_are_runs():
+    # Те же четыре помощника на ОДИН отпечаток (бумаги в истории) — четыре прогона.
+    only(reseal_rounds(change_code=False).debts(), "too_many_runs")
+
+
+def squashed_reseal_rounds(change_code):
+    # Очередь судит с HEAD = master: версии бумаги, запечатанные в ветках
+    # помощников, в истории HEAD нет — они живут только на ветке.
+    stand = reseal_rounds(change_code)
+    git(stand.root, "branch", "helpers")
+    git(stand.root, "reset", "-q", "--soft", stand.sha)
+    git(stand.root, "add", "-A")                # в HEAD — только последняя бумага
+    git(stand.root, "commit", "-q", "-m", "слияние\n\nDev-Map: " + TASK)
+    return stand
+
+
+def c11f_stale_reseal_on_side_branch_is_not_a_run():
+    green(squashed_reseal_rounds(change_code=True).debts())
+
+
+def c11g_same_fingerprint_on_side_branch_is_a_run():
+    only(squashed_reseal_rounds(change_code=False).debts(), "too_many_runs")
+
+
 def c16_rule_finding_without_trigger():
     # C1 ревью r1: правило кода нашло дыру, триггер класса молчит — бумага нужна.
     for code in ({"app/perm.sh": "chmod -R 755 /\n"},
@@ -573,6 +619,12 @@ def main():
         ("C11b один помощник, четыре печати — один прогон, зелёный", c11b_one_helper_many_edits),
         ("C11c печать sonnet — не прогон; четыре opus — прогонов больше трёх",
          c11c_rejected_seal_is_not_a_run),
+        ("C11d прежние печати на бумаги другого отпечатка — перепечать, не прогон", c11d_reseal_of_stale_paper_is_not_a_run),
+        ("C11e четыре помощника на один отпечаток в истории — прогонов больше трёх", c11e_same_fingerprint_reseals_are_runs),
+        ("C11f перепечать устаревшей бумаги из ветки помощника (версии нет в HEAD) — не прогон",
+         c11f_stale_reseal_on_side_branch_is_not_a_run),
+        ("C11g четыре помощника на один отпечаток, версии только в ветке — прогонов больше трёх",
+         c11g_same_fingerprint_on_side_branch_is_a_run),
         ("C16 находка правила без триггера класса — нужна бумага", c16_rule_finding_without_trigger),
         ("C17 ghp_ в коммите задачи — нужна бумага (C1+M2)", c17_token_in_task_commit_needs_paper),
         ("C12 после бумаги только служебные файлы — не устарел", c12),

@@ -339,7 +339,8 @@ def shared_registries():
     names = [m for m in data.get("shared_registries") or [] if "*" not in m and not m.endswith("/")]
     assert names, "в чек-листе нет shared_registries — проба судила бы пустой список"
     for must in ("harness/config/mechanisms.yaml", "harness/config/probe-mutations.yaml",
-                 "harness/config/harness.conf"):
+                 "harness/config/harness.conf", "scripts/gates.sh",
+                 "harness/config/journals.yaml", "harness/config/live-check-classes.yaml"):
         assert must in names, f"{must} не в shared_registries"
     return names
 

@@ -335,6 +335,34 @@ case_check "Ф5 окно и компакты меряны у преемника,
 case_check "Ф5 ротации по компактам закрытой нет: флаг не поставлен" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
 case_check "Ф5 событий rotation_flag_set нет" "0" "$(grep -c '"event":"rotation_flag_set"' "$T/log/rotation.jsonl")"
 
+# Последним: ротация Ф8 идёт по-настоящему и оставляет на сервере стенда свои сессии.
+echo "Ф8. смена аккаунта при живой дорабатывающей — переход её не ждёт"
+# Улика 02.12 19:20–19:49: автопереход начат (дверь: код 0, sample-34), а ротация 29 минут
+# писала «ждёт закрытия дорабатывающей 'agent-old-1796214317'»: «/exit» той не вышел.
+# Дверь стенда: --ждёт называет цель (код 0), остальное — «перехода нет». Сторож берёт
+# скрипты от своего пути (../../scripts): его копия лежит в дереве, где дверь подменена,
+# а остальные скрипты — ссылки на настоящие.
+W8="$T/w8"
+mkdir -p "$W8/harness/demons" "$W8/scripts"
+cp "$WARDEN" "$W8/harness/demons/session-warden.sh"
+for f in "$HERE"/*; do ln -sfn "$f" "$W8/scripts/$(basename "$f")"; done
+rm -f "$W8/scripts/account-switch.py"
+cat > "$W8/scripts/account-switch.py" <<'DOOR'
+import sys
+if "--ждёт" in sys.argv:
+    print("beta")
+    sys.exit(0)
+sys.exit(1)
+DOOR
+WARDEN_REAL="$WARDEN"; WARDEN="$W8/harness/demons/session-warden.sh"
+stand live 30; run
+WARDEN="$WARDEN_REAL"
+case_check "Ф8 ротация по смене аккаунта требовалась и не ждала дорабатывающую" "1|0" \
+    "$(grep -m1 -c 'ротация ТРЕБУЕТСЯ' "$T/log/run.$RUN_N")|$(grep -c 'ждёт закрытия дорабатывающей' "$T/log/run.$RUN_N")"
+case_check "Ф8 tmux-сессия дорабатывающей закрыта" "нет" "$(old_alive)"
+case_check "Ф8 событие finishing_aborted в журнале ротации" "да" \
+    "$(grep -q '"event":"finishing_aborted"' "$T/log/rotation.jsonl" && echo да || echo нет)"
+
 if [ "$CASES_FAILED" -eq 0 ]; then
     echo "ПРОБА ЗЕЛЁНАЯ: П5 доработка — путей $CASES_PATHS, старая гаснет сама, при потолке только письмо"
     exit 0

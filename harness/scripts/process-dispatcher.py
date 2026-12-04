@@ -315,6 +315,8 @@ def live_states(args, library: dict, idents: set, now: float) -> dict:
 def state_cell(found) -> str:
     if not found:
         return "-"
+    if found["value"] == "disabled" and found["why"]:
+        return f"погашен режимом ({found['why']})"
     word = process_state.LABELS[found["value"]]
     return f"{word} ({found['why']})" if found["value"] in ("failed", "skipped", "unknown") else word
 

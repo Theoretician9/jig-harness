@@ -366,6 +366,11 @@ door_on_exit() {
 raise_restored_services() {
     if [ -n "${STACK_UP_CMD:-}" ] && door_step rollback "$STACK_UP_CMD"; then
         say "подъём отката после обрыва: службы подняты на ${ROLLED_TO:-прошлом :latest}"
+        if health_ok rollback; then
+            say "живость подтверждена"
+        else
+            say "живость НЕ подтверждена — разбирать"
+        fi
         return 0
     fi
     [ -z "${STACK_UP_CMD:-}" ] || door_show_out
@@ -701,27 +706,33 @@ name_db_restore() {
     fi
 }
 
-# Health циклом. Потолок — DEPLOY_HEALTH_WAIT_SEC (по умолчанию 60 с): попыток вдвое
-# меньше, чем секунд, пауза между ними 2 с, а запрос длится до 5 с — реальное ожидание
-# от потолка до ~3,5 потолка (К-3: раньше и комментарий, и сообщение врали про «60 с»).
+# Health циклом: попытка каждые 2 с, пока не выйдет потолок DEPLOY_HEALTH_WAIT_SEC (по умолчанию
+# 60 с) по часам — счёт попыток зависшую попытку не видел бы. Первая попытка идёт всегда.
 # STACK_HEALTH_CMD (код 0 = живо) старше STACK_HEALTH_URL (200 = живо): у
 # продукта может не быть одной ручки «служба поднята», а сводная деловая ручка
 # откатывала бы образы на уже новой схеме из-за отказа, к выкату не причастного.
+# Команда живости идёт как шаги прода — из каталога продукта, от STACK_RUN_AS — под потолком одной
+# попытки DEPLOY_HEALTH_ONCE_SEC: принявшая соединение и молчащая команда не вешает дверь. Фаза
+# ($1: release | rollback | optional) уходит в команду переменной DEPLOY_HEALTH_PHASE — строгая
+# проверка схемы на откате иначе назвала бы живой стек аварией. Вывод шага (DOOR_OUT, DOOR_WHY)
+# принадлежит вызывающему: он ещё печатает причину упавшего шага.
 health_once() {
+    local phase=$1 rc=0 saved_out=$DOOR_OUT saved_why=$DOOR_WHY
     if [ -n "${STACK_HEALTH_CMD:-}" ]; then
-        bash -c "$STACK_HEALTH_CMD" >/dev/null 2>&1
-    else
-        [ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "$STACK_HEALTH_URL" || true)" = "200" ]
+        door_run_limited health "$(prod_dir)" "${STACK_RUN_AS:-}" \
+            "export DEPLOY_HEALTH_PHASE=$phase && exec timeout -k 2 ${DEPLOY_HEALTH_ONCE_SEC:-10} bash -c $(sh_quote "$STACK_HEALTH_CMD")" || rc=$?
+        DOOR_OUT=$saved_out
+        DOOR_WHY=$saved_why
+        return "$rc"
     fi
+    [ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "$STACK_HEALTH_URL" || true)" = "200" ]
 }
-health_ok() {
-    local i attempts=$(( ${DEPLOY_HEALTH_WAIT_SEC:-60} / 2 ))
-    [ "$attempts" -ge 1 ] || attempts=1
-    for i in $(seq 1 "$attempts"); do
-        health_once && return 0
+health_ok() {  # $1 фаза: release (по умолчанию) | rollback | optional
+    local deadline=$(( SECONDS + ${DEPLOY_HEALTH_WAIT_SEC:-60} ))
+    until health_once "${1:-release}"; do
+        [ "$SECONDS" -lt "$deadline" ] || return 1
         sleep 2
     done
-    return 1
 }
 
 # Живость не подтверждена (или пересоздание служб упало, RELEASE_OK=0): авто-откат на
@@ -736,7 +747,7 @@ rollback_flow() {
             say "STACK_UP_CMD пуст — образы возвращены, но стек не перезапущен; заполни в harness.conf"
         fi
         name_db_restore
-        if health_ok; then
+        if health_ok rollback; then
             say "откат жив (health 200) — ВЫКАТ ПРОВАЛЕН, стек на прошлой версии $ROLLED_TO"
             record_result error "ВЫКАТ ПРОВАЛЕН: живость не подтверждена, откат жив, стек на прошлой версии $ROLLED_TO"
         else
@@ -878,7 +889,7 @@ door_build_keeps_prod_ok() {
 # выходила «выкачено» кодом 0; «4G» молча ломала порог памяти тестов.
 door_numbers_ok() {
     local key
-    for key in DEPLOY_HEALTH_WAIT_SEC STACK_CHECK_MIN_FREE_MB; do
+    for key in DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB; do
         [[ ${!key:-0} =~ ^(0|[1-9][0-9]*)$ ]] \
             || { say "ОШИБКА: $key в $HARNESS_CONF — нужно целое число без знака и единиц, а не «${!key}» — выкат отменён до сборки"; return 1; }
     done
@@ -898,7 +909,182 @@ door_scan_policy_ok() {
     return 1
 }
 
-door_preflight() { door_numbers_ok && door_build_keeps_prod_ok && door_limits_parse && door_run_as_ok && door_checks_keys_ok && door_scan_policy_ok; }
+# Сверки списков служб с compose продукта. Один разбор на две сверки: `plan` (до сборки: расходятся
+# ли выкат и подъём отката, остались ли службы того же кода вне выката) и `nets` (после выката:
+# какие сети compose ждём у каждой названной службы). Конфиг compose — JSON
+# (`docker compose config --format json`) на дескрипторе 3 (stdin занят текстом разбора), пустой —
+# сверки по конфигу молчат.
+#   plan <build> <release> <up> <not_deployed> → строки отказов, код 1 если они есть
+#   nets <release>                              → строки «служба сеть»
+#   globals <release>                           → ключи compose до `up` (-f, -p…), строка на слово
+door_compose_tool() {
+    python3 -I - "$@" <<'PY'
+import json, re, shlex, sys
+
+GLOBAL_VALUE = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory"}
+VERB_VALUE = {
+    "up": {"--scale", "-t", "--timeout", "--pull", "--attach", "--no-attach", "--exit-code-from", "--wait-timeout"},
+    "build": {"--build-arg", "-m", "--memory", "--progress", "--ssh", "--secret", "--builder"},
+}
+
+
+def compose_calls(cmd):
+    """Слова после `compose` в каждом compose-вызове команды cmd."""
+    for line in re.split(r"[;&|\n]+", cmd or ""):
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue
+        for i, word in enumerate(words):
+            if word in ("compose", "docker-compose") or word.endswith("/docker-compose"):
+                yield words[i + 1:]
+                break
+
+
+def verb_services(cmd, verb):
+    """Службы, названные после подкоманды verb в каждом compose-вызове команды cmd."""
+    return [name for words in compose_calls(cmd) for name in after_verb(words, verb)]
+
+
+def verb_at(words):
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GLOBAL_VALUE else 1
+    return i
+
+
+def up_globals(cmd):
+    """Ключи compose (-f, -p, --profile…) первого вызова `up`: дверь читает тот проект, что выкат."""
+    for words in compose_calls(cmd):
+        i = verb_at(words)
+        if words[i:i + 1] == ["up"]:
+            return words[:i]
+    return []
+
+
+def after_verb(words, verb):
+    i = verb_at(words)
+    if i >= len(words) or words[i] != verb:
+        return []
+    out, skip = [], False
+    for word in words[i + 1:]:
+        if skip:
+            skip = False
+        elif word in VERB_VALUE[verb]:
+            skip = True
+        elif not word.startswith("-"):
+            out.append(word)
+    return out
+
+
+def load_config():
+    with open(3, encoding="utf-8", closefd=False) as fh:
+        text = fh.read().strip()
+    return json.loads(text) if text else {}
+
+
+def build_key(spec):
+    build = spec.get("build")
+    if not isinstance(build, dict) or not build.get("context"):
+        return None
+    return (build["context"], build.get("dockerfile") or "Dockerfile")
+
+
+def not_deployed(raw):
+    names, problems = set(), []
+    for line in (raw or "").splitlines():
+        if not line.strip():
+            continue
+        name, _, why = line.partition(":")
+        if not name.strip() or not why.strip():
+            problems.append(f"ОШИБКА: STACK_NOT_DEPLOYED: строка «{line.strip()}» — нужно «<служба>: <почему>»")
+        names.add(name.strip())
+    return names, problems
+
+
+def plan(build, release, up, raw_exceptions):
+    problems = []
+    released = verb_services(release, "up")
+    raised = verb_services(up, "up")
+    if released and raised and set(released) != set(raised):
+        only_release = sorted(set(released) - set(raised))
+        only_up = sorted(set(raised) - set(released))
+        problems.append(
+            "ОШИБКА: службы STACK_RELEASE_CMD и STACK_UP_CMD (подъём при откате) расходятся"
+            + (f"; только в выкате: {' '.join(only_release)}" if only_release else "")
+            + (f"; только в подъёме отката: {' '.join(only_up)}" if only_up else "")
+            + " — откат поднял бы не тот набор; выровняй списки — выкат отменён до сборки")
+    excused, bad = not_deployed(raw_exceptions)
+    problems += bad
+    services = load_config().get("services", {})
+    if not services:
+        return problems
+    built = verb_services(build, "build") or [n for n, spec in services.items() if build_key(spec)]
+    keys = {build_key(services[n]) for n in built if n in services} - {None}
+    if released:
+        for name, spec in services.items():
+            if build_key(spec) in keys and name not in released and name not in excused:
+                problems.append(
+                    f"ОШИБКА: служба {name} собрана из того же кода (build {build_key(spec)[0]}, {build_key(spec)[1]}), "
+                    f"что службы STACK_BUILD_CMD, но не названа в STACK_RELEASE_CMD — после «выкачено» она осталась бы "
+                    f"на старом образе; добавь её в STACK_RELEASE_CMD или назови исключение: "
+                    f"STACK_NOT_DEPLOYED=\"{name}: <почему>\" — выкат отменён до сборки")
+    return problems
+
+
+def nets(release):
+    spec = load_config()
+    project = spec.get("name", "")
+    declared = spec.get("networks") or {}
+    for name in verb_services(release, "up"):
+        service = (spec.get("services") or {}).get(name)
+        # network_mode (host, service:…) — сетей compose у службы нет, адреса ждать не в чем.
+        if service is None or service.get("network_mode"):
+            continue
+        for key in (service.get("networks") or {"default": None}):
+            print(name, (declared.get(key) or {}).get("name") or f"{project}_{key}")
+
+
+if sys.argv[1] == "plan":
+    found = plan(*sys.argv[2:6])
+    print("\n".join(found))
+    sys.exit(1 if found else 0)
+if sys.argv[1] == "globals":
+    print("\n".join(up_globals(sys.argv[2])))
+    sys.exit(0)
+nets(sys.argv[2])
+PY
+}
+
+# docker в каталоге продукта, от пользователя шагов прода — как идёт сам выкат.
+prod_docker() {
+    local runner=()
+    [ -z "${STACK_RUN_AS:-}" ] || runner=(sudo -n -u "$STACK_RUN_AS")
+    (cd "$(prod_dir)" && "${runner[@]+"${runner[@]}"}" docker "$@") </dev/null 6>&- 7>&- 8>&-
+}
+
+# compose с ключами вызова `up` из STACK_RELEASE_CMD: без них `config` и `ps` читали бы файл и
+# проект по умолчанию, а не те, что выкатываются.
+prod_compose() {
+    local flags=()
+    mapfile -t flags < <(door_compose_tool globals "${STACK_RELEASE_CMD:-}" | sed '/^$/d')
+    prod_docker compose "${flags[@]+"${flags[@]}"}" "$@"
+}
+
+# Сверка служб ДО сборки: выкат и подъём отката называют один набор, а служба того же кода, что
+# собирается, не остаётся без пересоздания молча (иначе «deploy ok» при старом образе). Compose
+# не ответил (docker ещё не виден до ensure_docker) — сверка по конфигу пропущена вслух; выкат
+# пройдёт её на втором заходе, после перезапуска под sg.
+door_services_ok() {
+    local cfg problems
+    cfg=$(prod_compose config --format json 2>/dev/null) \
+        || say "сверка служб с compose пропущена: docker compose config не ответил в $(prod_dir)"
+    problems=$(door_compose_tool plan "${STACK_BUILD_CMD:-}" "${STACK_RELEASE_CMD:-}" "${STACK_UP_CMD:-}" "${STACK_NOT_DEPLOYED:-}" 3<<<"$cfg") && return 0
+    printf '%s\n' "$problems"
+    return 1
+}
+
+door_preflight() { door_numbers_ok && door_build_keeps_prod_ok && door_limits_parse && door_run_as_ok && door_checks_keys_ok && door_scan_policy_ok && door_services_ok; }
 
 # Шаг под потолком: timeout снимает и зависший шаг, и его детей; дескрипторы локов (6, 7, 8)
 # закрыты, чтобы пережившая нас служба не держала лок. Вывод идёт в файл, а не в конвейер:
@@ -1131,10 +1317,32 @@ release_services() {
     say "пересоздание служб: $STACK_RELEASE_CMD"
     # С этой минуты службы могут стоять на новом образе: возврат :latest без подъёма их не вернёт.
     SERVICES_RELEASED=1
-    door_step release "$STACK_RELEASE_CMD" && return 0
+    if door_step release "$STACK_RELEASE_CMD"; then
+        release_networks_ok || RELEASE_OK=0
+        return 0
+    fi
     door_show_out
     say "пересоздание служб упало ($DOOR_WHY) — выкат не состоялся, иду в откат"
     RELEASE_OK=0
+}
+
+# Пересозданная служба должна иметь адрес в каждой сети, объявленной для неё в compose: живость по
+# порту хоста зелёная и у службы, потерявшей сеть, а соседи до неё не достучатся. Без адреса —
+# отказ, сеть названа.
+release_networks_ok() {
+    local cfg svc net id ip ok=0
+    cfg=$(prod_compose config --format json 2>/dev/null) \
+        || { say "сверка сетей пропущена: docker compose config не ответил в $(prod_dir)"; return 0; }
+    while read -r svc net; do
+        id=$(prod_compose ps -q "$svc" 2>/dev/null | head -n 1)
+        ip=$([ -z "$id" ] || prod_docker inspect --format '{{json .NetworkSettings.Networks}}' "$id" 2>/dev/null \
+             | NET="$net" python3 -I -c 'import json,os,sys; print((json.load(sys.stdin).get(os.environ["NET"]) or {}).get("IPAddress", ""))')
+        if [ -z "$ip" ]; then
+            say "служба $svc после пересоздания без адреса в сети $net (объявлена в compose) — выкат не состоялся, иду в откат"
+            ok=1
+        fi
+    done < <(door_compose_tool nets "$STACK_RELEASE_CMD" 3<<<"$cfg")
+    return "$ok"
 }
 
 # Необязательный шаг не блокирует живой выкат: падение называется в итоге словами (§5.3 п. 7).
@@ -1143,7 +1351,7 @@ optional_step() {  # $1 имя шага, $2 команда (пусто — ша�
     [ -n "$2" ] || return 0
     door_step "$1" "$2" && return 0
     door_show_out
-    if ! health_ok; then
+    if ! health_ok optional; then
         say "шаг $1 упал ($DOOR_WHY), и стек после него не отвечает — иду в откат"
         rollback_flow
     fi

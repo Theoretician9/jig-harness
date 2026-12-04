@@ -1,50 +1,53 @@
 #!/usr/bin/env python3
-"""Пробы поезда выпусков по расписанию scripts/release-train.py — до кода (фаза 2).
+"""Пробы поезда выпусков по заполнению scripts/release-train.py — до кода (фаза 2; слово владельца 04.12).
 
 Спека поезда выпусков: §4.2 (состояния среза 1–5), §4.1/§4.4
-(журнал release-train.jsonl, хэши среза открыты — DIGEST_KEYS), §5.1 (ход, оповещение,
-перезапуск словом владельца), §5.2 (согласие на 30 суток, вариант 1), §5.3 (замок, нет прошлого тега),
+(журнал release-train.jsonl, хэши среза открыты — DIGEST_KEYS), §5.1 (ход, весть выхода,
+перезапуск словом владельца), §5.2 (согласие без срока: поезд едет сам, слово 17.11), §5.3 (замок, нет прошлого тега),
 §11 «Фаза 2». Договор — контракт задачи (pretask.yaml), трейлер Dev-Map коммита.
 
 Что проба ждёт от кода (сверх спеки, договор берёт сторону):
   * корни: проект — PROJECT_DIR из install.conf (HARNESS_INSTALL_CONF), пакет —
     config.katalog_paketa() (HARNESS_STARTER), журналы — HARNESS_LOG_DIR; cwd пробы — не проект;
-  * ключи RELEASE_TRAIN_AT («ЧЧ:ММ», пусто — поезд выключен), RELEASE_TRAIN_NOTICE_MIN — из
-    HARNESS_CONF; потолок согласия — release-train.yaml `согласие.потолок_сут` проекта;
+  * ключ RELEASE_TRAIN_AT — выключатель (пусто — поезд выключен, иначе «ЧЧ:ММ»; расписания нет);
+    предел ожидания очереди — `ждёт_очередь_мин` проекта; срока у согласия нет;
   * поезд зовёт `bash $PROJECT_DIR/scripts/publish.sh --поезд [<sha пакета>]`, канал —
     `bash $PROJECT_DIR/scripts/tg_send.sh "<текст>"`, карточки —
     `python3 $PROJECT_DIR/scripts/alert-task.py --key release-train:<…> --title … --text …`;
     вердикт publish.sh читает из ПОСЛЕДНЕЙ строки train.step журнала, дописанной после зова;
-  * `--ход [--на ISO]` — заход расписания (cron каждые 5 мин): до окна — ничего; в окне
-    [AT − NOTICE_MIN, AT) — одно оповещение на день; с AT — один поезд на день;
+  * `--ход [--на ISO]` — заход (cron каждые 5 мин). Новый поезд (прошлый выпустил или отказал
+    не красными) едет от одной правки (срез пакета ≠ прошлого выпуска), когда очередь слияния
+    пуста или с прибытия прошлого (train.day «конец») прошло `ждёт_очередь_мин`; повтор после
+    красных (состояние 3–4, не поехал) — первым заходом с новым срезом, не ждёт; выпусков в
+    сутки сколько угодно; при выходе владельцу «Поезд ушёл: <состав>», без вопроса;
   * `--сухо --на ISO` — печать «срез: … », «состав: … », «решение: … »; ни publish.sh, ни
     канала, ни строки train.day;
-  * `--согласие [--на ISO]` — суд согласия: код 0 и «согласие: есть … до <ISO>», иначе 1 и причина;
+  * `--согласие [--на ISO]` — суд согласия: код 0 и «согласие: есть …» без даты «до», иначе 1 и причина;
   * строки поезда — events.emit в журнал release-train (src scripts/release-train.py):
-    train.notice и train.day; в data — «на» (логическое время хода, ISO), у train.day —
+    train.day; в data — «на» (логическое время хода, ISO) и «конец», у train.day —
     «состояние» 1–5 (None, если поезд не поехал до ворот), «решение», «причина», «срез_проекта»,
     «срез_пакета» (у выпуска — ВЫПУЩЕННЫЙ срез), «тег»;
   * согласие — $LOG_DIR/release-train-consent.json {v, источник: "inbox", id_входящего,
-    цитата, до}; судья: id есть в inbox.jsonl (owner_word, с message_id) и чат строки — чат
+    цитата}; записи нет — судится последнее слово «согласен на поезд» журнала входящих (нет
+    ни одного — согласия нет: предохранитель новой установки); судья: id есть в inbox.jsonl (owner_word, с message_id) и чат строки — чат
     владельца (TG_CHAT_ID паспорта), ТЕКСТ входящего — сама фраза согласия (та же функция
     разбора, что у on_inbox: «согласен на поезд[.]», без вопроса и оговорок), цитата равна
-    всему тексту, «дано» = ts входящего, до ≤ дано + min(потолок_сут, 30), на ≤ до, после
-    «дано» нет «останови поезд»; «Стоп» (первое слово) после оповещения дня и до выхода —
-    поезд дня отменён, запись цела;
+    всему тексту, «дано» — по Telegram, после «дано» нет «останови поезд»; давность не судится; «Стоп» (первое слово) после прибытия прошлого поезда —
+    выход на этом срезе отменён, запись цела; новая правка — новый поезд;
   * согласие кнопкой — «Да» владельца (from_id) на просьбу вида «поезд», цель «поезд»
-    (consent-requests.jsonl / consent-buttons.jsonl, owner_word): срок — момент «Да» +
-    min(потолок_сут, 30);
+    (consent-requests.jsonl / consent-buttons.jsonl, owner_word) — согласием не служит (F8);
   * on_inbox (`train_consent.py inbox <log_dir> <id>`) сам отвечает владельцу через
-    tg_send.sh проекта: «записано до <дата>», «снято»; на «перезапусти поезд» при годном
+    tg_send.sh проекта: «записано» (без срока), «снято»; на «перезапусти поезд» при годном
     согласии (записью или кнопкой) — «принято, поезд пойдёт в ближайший ход»;
-  * в срок поезд зовёт publish.sh со срезом пакета ИЗ ОПОВЕЩЕНИЯ дня (train.notice), а не HEAD;
+  * поезд зовёт publish.sh со срезом пакета захода (HEAD), sha в доводе;
   * перезапуск (решение управляющего 20.11): годное слово «перезапусти поезд» за день (текст
     входящего — сама фраза, цитата — весь текст, чат владельца) — ближайший ход cron БЕЗ флага
-    едет вне расписания на СВЕЖЕМ срезе (HEAD на момент хода), владельцу — срез и состав; слово
-    снимает более ранний «Стоп» дня и действует один раз;
+    едет, не дожидаясь очереди и без нового среза, на СВЕЖЕМ срезе (HEAD на момент хода), владельцу — срез и состав; слово
+    снимает более ранний «Стоп» и действует один раз;
+  * тот же срез после отказа не повторяется; «Стоп» держит и повтор;
   * допуск — один суд train_consent.admit: ход и замок 2 publish.sh (deploy_guard) судят
-    одинаково; расписание (RELEASE_TRAIN_AT, NOTICE_MIN) — из ручек носителя, как у admit;
-  * «Стоп» владельца — сообщение «поезд дня отменён по твоему слову», карточки «починка» нет;
+    одинаково; выключатель RELEASE_TRAIN_AT — из ручек носителя, как у admit;
+  * «Стоп» владельца — сообщение «поезд отменён по твоему слову», карточки «починка» нет;
   * `--на` в `--ход` принимается только с носителем стенда: из командной строки — отказ;
   * отказ publish.sh, кроме «уже идёт», — одно сообщение владельцу и карточка уровня
     «починка»; «уже идёт» — молча; «не пойдёт: нет согласия» — только при переходе.
@@ -88,7 +91,6 @@ TZ = "+05:00"
 CONSENT_QUOTE = "согласен на поезд"
 CONSENT_ID = "501"
 CONSENT_TS = f"2026-11-10T10:00:00{TZ}"
-CONSENT_UNTIL = f"2026-12-10T10:00:00{TZ}"
 OWNER = "4242"
 VERIFY_CHAT = "-1007770001"
 # Подставные Bot API стендов текущего случая: закрываются после случая.
@@ -259,7 +261,7 @@ RELEASE_TRAIN_YAML = """ядро:
     команда: "true"
 ядро_потолок_мин: 10
 выбор: {{ потолок_мин: 30 }}
-согласие: {{ срок_среза_ч: 24, потолок_сут: {cap} }}
+согласие: {{ срок_среза_ч: 24 }}
 окно_срезов: 20
 """
 DEV_MAP = """lines:
@@ -295,8 +297,8 @@ def commit(repo: Path, message: str) -> str:
 class Stand:
     """Проект и пакет git со срезами S0/P0 (прошлый выпуск v0.1.0), S1/P1 (hr.a), S2/P2 (hr.b)."""
 
-    def __init__(self, root: Path, name: str, *, train_at: str = "12:00", notice_min: str = "60",
-                 cap_days: int = 30, package_after: bool = True, released: bool = True,
+    def __init__(self, root: Path, name: str, *, train_at: str = "12:00",
+                 package_after: bool = True, released: bool = True,
                  consent: dict | None | bool = True):
         self.yard = root / name
         self.logs = self.yard / "log"
@@ -310,7 +312,7 @@ class Stand:
         git(self.pkg, "init", "-q", "-b", "master")
         (self.proj / "dev-map.yaml").write_text(DEV_MAP, encoding="utf-8")
         (self.proj / "harness" / "config" / "release-train.yaml").write_text(
-            RELEASE_TRAIN_YAML.format(cap=cap_days), encoding="utf-8")
+            RELEASE_TRAIN_YAML.format(), encoding="utf-8")
         (self.proj / "scripts" / "stub_publish.py").write_text(STUB_PUBLISH_PY, encoding="utf-8")
         (self.proj / "scripts" / "publish.sh").write_text(
             "#!/usr/bin/env bash\nexec python3 \"$(dirname \"$0\")/stub_publish.py\" "
@@ -336,7 +338,9 @@ class Stand:
             self.journal_row({"состояние": "выпущен", "тег": "v0.1.0", "срез_проекта": self.s0,
                               "срез_пакета": self.p0, "ворота": "зелёные"})
         (self.logs / "inbox.jsonl").write_text("", encoding="utf-8")
-        self.say(CONSENT_TS, CONSENT_QUOTE, CONSENT_ID)
+        # consent=False — новая установка: ни записи, ни слова согласия в журнале входящих.
+        if consent is not False:
+            self.say(CONSENT_TS, CONSENT_QUOTE, CONSENT_ID)
         if consent is True:
             self.consent()
         elif isinstance(consent, dict):
@@ -344,7 +348,7 @@ class Stand:
         install = {"LOG_DIR": str(self.logs), "PROJECT_DIR": str(self.proj), "AUTONOMY": "full",
                    "TG_CHAT_ID": OWNER, "TG_TOKEN_FILE": str(write_token(self.yard)),
                    "TG_VERIFY_CHAT_ID": VERIFY_CHAT}
-        harness = {"RELEASE_TRAIN_AT": train_at, "RELEASE_TRAIN_NOTICE_MIN": notice_min,
+        harness = {"RELEASE_TRAIN_AT": train_at,
                    "STARTER_DIR": str(self.pkg)}
         self.install = self.yard / "install.conf"
         self.harness = self.yard / "harness.conf"
@@ -413,7 +417,7 @@ class Stand:
         (self.logs / "consent-buttons.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
     def add_slice(self, task: str) -> tuple[str, str]:
-        """Ещё один срез проекта и пакета — влитое после оповещения."""
+        """Ещё один срез проекта и пакета — новая правка в master."""
         proj = commit(self.proj, f"правка {task}\n\nDev-Map: {task}")
         pkg = commit(self.pkg, f"пакет {task}")
         slices = json.loads((self.logs / "stub-slices.json").read_text(encoding="utf-8"))
@@ -421,23 +425,22 @@ class Stand:
         return proj, pkg
 
     def consent(self, **over) -> None:
-        record = {"v": 1, "источник": "inbox", "id_входящего": CONSENT_ID, "цитата": CONSENT_QUOTE,
-                  "до": CONSENT_UNTIL, **over}
+        record = {"v": 1, "источник": "inbox", "id_входящего": CONSENT_ID, "цитата": CONSENT_QUOTE, **over}
         self.write_json("release-train-consent.json", record)
 
-    def notice(self, day: str = DAY) -> None:
-        """Заход 11:05 — оповещение дня; сообщения владельцу дальше считает said()."""
-        self.train("--ход", "--на", at("11:05", day))
+    def mark_said(self) -> None:
+        """Сообщения владельцу дальше считает said()."""
         self.mark = len(self.messages())
 
     def go(self, day: str = DAY) -> tuple[int, str]:
-        """День по расписанию: оповещение 11:05, затем ход 12:05 (без оповещения поезд не идёт)."""
-        self.notice(day)
+        """Заход 12:05: правки есть, очередь слияния пуста — поезд по заполнению едет."""
+        self.mark_said()
         return self.train("--ход", "--на", at("12:05", day))
 
     def said(self) -> list[str]:
-        """Сообщения владельцу после последнего оповещения стенда."""
-        return self.messages()[self.mark:]
+        """Сообщения владельцу после метки — об исходе: весть выхода «Поезд ушёл» судит
+        case_departure_message, здесь она не считается."""
+        return [m for m in self.messages()[self.mark:] if not m.startswith("Поезд ушёл:")]
 
     def train(self, *args: str, timeout: int = 60) -> tuple[int, str]:
         spec = {"lib": str(LIB), "папка": str(self.logs), "паспорт": self.passport, "граница": str(self.yard),
@@ -535,6 +538,7 @@ class GuardStand(Stand):
 
 
 RELEASED = {"состояние": "выпущен", "тег": "v0.2.0"}
+RELEASED3 = {"состояние": "выпущен", "тег": "v0.3.0"}
 RESTART_PHRASE = "перезапусти поезд"
 
 
@@ -548,8 +552,8 @@ def restart(s: Stand, when: str, mid: str, text: str = RESTART_PHRASE, chat: str
 
 
 def stopped_day(s: Stand) -> None:
-    """Оповещение 11:05, «Стоп» 11:30, ход по расписанию 12:05 — поезд дня отменён словом владельца."""
-    s.notice()
+    """«Стоп» 11:30, заход 12:05 — выход на срезе P2 отменён словом владельца."""
+    s.mark_said()
     s.say(at("11:30"), "Стоп", "801")
     s.train("--ход", "--на", at("12:05"))
 
@@ -578,29 +582,27 @@ def case_stand_alive(root: Path) -> None:
 
 # ── §4.2 состояния среза ────────────────────────────────────────────────────────────────
 def case_state1_nothing(root: Path) -> None:
-    # Поломка, которую ловит: поезд зовёт publish.sh и шлёт владельцу «выпуск», когда везти нечего.
+    # Поломка, которую ловит: поезд зовёт publish.sh и шлёт владельцу «Поезд ушёл», когда везти
+    # нечего; каждый заход cron пишет строку хода.
     s = Stand(root, "сост1", package_after=False)
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p0: {"состояние": "выпущен", "тег": "v0.2.0"}})
+    s.plan({"head": RELEASED, s.p0: RELEASED})
     code, out = s.go()
     check("сост1: код 0", 0, code)
     check("сост1: publish.sh не зван", [], s.published_args())
-    check("сост1: владельцу ничего после оповещения", [], s.said())
-    check("сост1: строка train.day, состояние 1", 1, s.day().get("состояние"))
+    check("сост1: владельцу ничего — и вести выхода нет", [], s.messages())
+    check("сост1: строки хода нет — заход cron без правок не пишет журнал", [], s.rows("train.day"))
 
 
 def case_state2_green(root: Path) -> None:
-    # И-3: владелец решал «Стоп» по составу оповещения — едет срез оповещения (P2), а не HEAD
-    # пакета на 12:00 (P3, влито после оповещения: опоздавшее — следующий поезд, §5.1 п. 5).
-    # Поломка, которую ловит: зов `--поезд` без sha (HEAD) или с HEAD; состав сообщения по master.
+    # Поезд везёт срез захода — HEAD master и пакета (master линеен) — и отдаёт sha пакета
+    # publish.sh: выпущен ровно тот срез, чей состав сказан владельцу.
+    # Поломка, которую ловит: зов `--поезд` без sha (publish.sh возьмёт HEAD, что влилось позже
+    # вести); состав сообщения не по выпущенному срезу.
     s = Stand(root, "сост2")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.train("--ход", "--на", at("11:05"))
-    notices = s.rows("train.notice")
-    check("сост2: оповещение записало срез пакета P2", [s.p2], [r["data"].get("срез_пакета") for r in notices])
-    s.add_slice("hr.late")
-    code, out = s.train("--ход", "--на", at("12:05"))
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    code, out = s.go()
     check("сост2: код 0", 0, code)
-    check("сост2: publish.sh зван один раз на срез оповещения P2, не на HEAD", [["--поезд", s.p2]],
+    check("сост2: publish.sh зван один раз на срез захода P2 (sha в доводе)", [["--поезд", s.p2]],
           s.published_args())
     day = s.day()
     check("сост2: состояние 2", 2, day.get("состояние"))
@@ -608,12 +610,10 @@ def case_state2_green(root: Path) -> None:
     check("сост2: срез_пакета записи — P2", s.p2, day.get("срез_пакета"))
     check("сост2: срез_проекта записи — S2", s.s2, day.get("срез_проекта"))
     msgs = [m for m in s.messages() if "Выпуск" in m]
-    check("сост2: владельцу одно сообщение о выпуске (кроме оповещения)", 2, len(s.messages()))
-    # Оглашение замка 3: непроверенное едет и названо (И-4), состав — числом, состав
-    # выпущенного среза (hr.late не едет).
-    check("сост2: сообщение — тег, «2 задач», «не проверено тобой 1», hr.b, без hr.late", True,
-          len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "не проверено тобой 1", "hr.b")
-          and "hr.late" not in msgs[0])
+    check("сост2: владельцу весть выхода и весть выпуска — две", 2, len(s.messages()))
+    # Оглашение замка 3: непроверенное едет и названо (И-4), состав — числом.
+    check("сост2: сообщение — тег, «2 задач», «не проверено тобой 1», hr.b", True,
+          len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "не проверено тобой 1", "hr.b"))
     check("сост2: «на» строки — логическое время хода", at("12:05"), day.get("на"))
 
 
@@ -640,7 +640,7 @@ def case_state3_previous_green(root: Path) -> None:
             s.p2: {"состояние": "красный выбор", "красные": "проба-икс"},
             s.p1: {"состояние": "выпущен", "тег": "v0.2.0"}})
     code, out = s.go()
-    check("сост3: publish.sh — срез оповещения P2, затем прошлый зелёный срез P1", [["--поезд", s.p2], ["--поезд", s.p1]],
+    check("сост3: publish.sh — свежий срез P2, затем прошлый зелёный срез P1", [["--поезд", s.p2], ["--поезд", s.p1]],
           s.published_args())
     day = s.day()
     check("сост3: состояние 3", 3, day.get("состояние"))
@@ -724,55 +724,27 @@ def case_no_previous_release(root: Path) -> None:
     check("без-тега: причина «прошлого выпуска нет»", True, "прошлого выпуска нет" in (s.day().get("причина") or out))
 
 
-# ── расписание и оповещение (§5.1) ───────────────────────────────────────────────────────
-def case_schedule_before_window(root: Path) -> None:
-    s = Stand(root, "рано")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}})
-    code, out = s.train("--ход", "--на", at("10:00"))
-    check("рано: код 0", 0, code)
-    check("рано: ни publish.sh, ни канала, ни строк поезда", ([], [], [], []),
-          (s.published_args(), s.messages(), s.rows("train.day"), s.rows("train.notice")))
-
-
-def case_notice(root: Path) -> None:
-    s = Stand(root, "оповещение")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.train("--ход", "--на", at("11:05"))
+# ── выход по заполнению и весть выхода (§5.1; слово владельца 04.12) ───────────────────────────────────────────────────────
+def case_departure_message(root: Path) -> None:
+    # Слово владельца 04.12: вместо оповещения с вопросом — короткая весть при выходе, без вопроса.
+    # Поломка, которую ловит: весть просит ответа («ответь», «Стоп», «перезапусти поезд»); вести
+    # нет; весть не влезает в предел сторожа канала (1200 знаков; 03.12 55 id дали 1834).
+    s = Stand(root, "весть-выхода")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.go()
     msgs = s.messages()
-    check("оповещение: одно сообщение за час до выхода", 1, len(msgs))
-    check("оповещение: «12:00», «2 задач», «не проверено тобой 1», «Стоп»", True,
-          bool(msgs) and has(msgs[0], "12:00", "2 задач", "не проверено тобой 1", "Стоп"))
-    check("оповещение: publish.sh не зван", [], s.published_args())
-    check("оповещение: строка train.notice с «на»", [at("11:05")], [r["data"].get("на") for r in s.rows("train.notice")])
-    s.train("--ход", "--на", at("11:10"))
-    check("оповещение: второй заход в окне — второго сообщения нет", 1, len(s.messages()))
-
-
-def case_notice_minutes_from_data(root: Path) -> None:
-    # RELEASE_TRAIN_NOTICE_MIN — данные: 30 минут, заход в 11:05 — ещё рано, в 11:35 — пора.
-    s = Stand(root, "оповещение-30", notice_min="30")
-    s.train("--ход", "--на", at("11:05"))
-    check("оповещение-30: в 11:05 молчит", [], s.messages())
-    s.train("--ход", "--на", at("11:35"))
-    check("оповещение-30: в 11:35 оповестил", 1, len(s.messages()))
-
-
-def case_train_at_from_data(root: Path) -> None:
-    # RELEASE_TRAIN_AT — данные: и окно оповещения [14:00, 15:00), и выход 15:00 считаются от него.
-    # Поломка, которую ловит: 12:00 зашито в коде (оповещения в 14:05 нет, в 15:05 «уже ходил»
-    # или «не было оповещения»); окно оповещения от зашитого часа при выходе по данным.
-    # Поломка, которая оставит зелёной: NOTICE_MIN зашит 60 (здесь он и есть 60 — ловит
-    # case_notice_minutes_from_data).
-    s = Stand(root, "в-15", train_at="15:00")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.train("--ход", "--на", at("12:05"))
-    check("в-15: в 12:05 при RELEASE_TRAIN_AT=15:00 ни поезда, ни оповещения", ([], []),
-          (s.published_args(), s.rows("train.notice")))
-    s.train("--ход", "--на", at("14:05"))
-    check("в-15: в 14:05 оповещение дня со срезом P2", [s.p2],
-          [r["data"].get("срез_пакета") for r in s.rows("train.notice")])
-    s.train("--ход", "--на", at("15:05"))
-    check("в-15: в 15:05 поезд ушёл на срез оповещения P2", [["--поезд", s.p2]], s.published_args())
+    check("весть-выхода: первая весть — «Поезд ушёл: 2 задач, не проверено тобой 1: hr.b»", True,
+          bool(msgs) and msgs[0].startswith("Поезд ушёл:") and has(msgs[0], "2 задач", "не проверено тобой 1", "hr.b"))
+    check("весть-выхода: ни вопроса, ни просьбы ответить", False,
+          any(word in m for m in msgs for word in ("ответь", "?", "перезапусти", "Стоп")))
+    long = Stand(root, "весть-длинная")
+    for n in range(55):
+        commit(long.proj, f"правка {n}\n\nDev-Map: hr.very-long-task-identifier-for-channel-limit-{n:02d}")
+    long.plan({"head": RELEASED, long.p2: RELEASED})
+    long.go()
+    first = long.messages()[:1]
+    check("весть-длинная: весть выхода ≤1200 знаков и с «ещё»", (1, True, True),
+          (len(first), bool(first) and len(first[0]) <= 1200, bool(first) and "ещё" in first[0]))
 
 
 def case_train_off(root: Path) -> None:
@@ -815,26 +787,17 @@ def case_template_train_off(root: Path) -> None:
                   "поезд не включается слиянием", "", conf.get(key))
 
 
-def case_one_train_per_day(root: Path) -> None:
-    # Красный день без выпуска: второй заход того же дня не гонит поезд снова и не шлёт второго
-    # сообщения; назавтра — своё оповещение и свой поезд. Поломка, которую ловит: «уже ходил»
-    # по любой строке train.day (не дня) — назавтра молчит; «поехал, раз есть оповещение дня»
-    # без суда train.day — второй заход в 12:10 едет снова. Поломка, которая оставит зелёной:
-    # день по UTC вместо местного (12:05+05:00 — та же дата в UTC).
-    s = Stand(root, "раз-в-день")
-    s.plan({"head": {"состояние": "красный выбор", "красные": "проба-икс"},
-            s.p2: {"состояние": "красный выбор", "красные": "проба-икс"}})
-    s.train("--ход", "--на", at("11:05"))
-    after_notice = len(s.messages())
-    s.train("--ход", "--на", at("12:05"))
+def case_two_releases_a_day(root: Path) -> None:
+    # Слово владельца 04.12: поезд по заполнению, не раз в сутки — новая правка после выпуска
+    # едет тем же днём. Поломка, которую ловит: «поезд сегодня уже выпускал» (admit или ход).
+    s = GuardStand(root, "два-в-день")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.go()
+    _, p3 = s.add_slice("hr.c")
+    s.plan({"head": RELEASED3, s.p2: RELEASED, p3: RELEASED3})
     s.train("--ход", "--на", at("12:10"))
-    check("раз-в-день: publish.sh зван один раз — на срез оповещения P2", [["--поезд", s.p2]],
-          s.published_args())
-    check("раз-в-день: владельцу одно сообщение после оповещения", 1, len(s.messages()) - after_notice)
-    s.train("--ход", "--на", at("11:05", "2026-11-19"))
-    s.train("--ход", "--на", at("12:05", "2026-11-19"))
-    check("раз-в-день: назавтра поезд снова идёт — со своим оповещением", [["--поезд", s.p2]] * 2,
-          s.published_args())
+    check("два-в-день: второй выпуск дня — P3, замок 2 открыт оба раза", ([["--поезд", s.p2], ["--поезд", p3]],
+          ["открыт", "открыт"], 2), (s.published_args(), s.locks(), s.day().get("состояние")))
 
 
 def case_dry_run(root: Path) -> None:
@@ -852,11 +815,11 @@ def case_dry_run(root: Path) -> None:
 
 # ── замок (§5.3) ─────────────────────────────────────────────────────────────────────────
 def case_lock_held_outside(root: Path) -> None:
-    # Ручной publish.sh --поезд держит release-train.lock: поезд расписания не выдаёт это за
+    # Ручной publish.sh --поезд держит release-train.lock: поезд не выдаёт это за
     # «красное ядро»/«не дошли» — ни карточки «починка», ни тревожного сообщения.
     s = Stand(root, "замок-чужой")
     s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.notice()
+    s.mark_said()
     with open(s.logs / "release-train.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         code, out = s.train("--ход", "--на", at("12:05"))
@@ -865,13 +828,13 @@ def case_lock_held_outside(root: Path) -> None:
     check("замок-чужой: ни карточек, ни состояний 4/5", ([], False),
           (s.alerts(), s.day().get("состояние") in (4, 5)))
     # И-4: «уже идёт» — единственный отказ, о котором поезд молчит.
-    check("замок-чужой: владельцу ничего после оповещения — «уже идёт» молча", [], s.said())
+    check("замок-чужой: владельцу ничего об исходе — «уже идёт» молча", [], s.said())
 
 
 def case_lock_two_trains(root: Path) -> None:
     s = Stand(root, "замок-два")
     s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0", "сон": 3}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0", "сон": 3}})
-    s.notice()
+    s.mark_said()
     first = s.start("--ход", "--на", at("12:05"))
     time.sleep(0.8)
     second = s.start("--ход", "--на", at("12:06"))
@@ -881,11 +844,26 @@ def case_lock_two_trains(root: Path) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
     check("замок-два: выпуск один", 1, len(s.published_args()))
-    check("замок-два: владельцу одно сообщение после оповещения", 1, len(s.said()))
+    check("замок-два: владельцу одно сообщение об исходе", 1, len(s.said()))
     check("замок-два: состояние 2 записано один раз", 1,
           sum(1 for r in s.rows("train.day") if r["data"].get("состояние") == 2))
     check("замок-два: ни карточек, ни состояний 4/5", ([], False),
           (s.alerts(), any(r["data"].get("состояние") in (4, 5) for r in s.rows("train.day"))))
+
+
+def case_lock_day_busy(root: Path) -> None:
+    # Замок хода занят (идёт прошлый ход): заход ничего не делает и не пишет; ход кончился —
+    # ближайший заход едет. Поломка, которую ловит: заход при занятом замке пишет отказ или зовёт
+    # publish.sh параллельно.
+    s = Stand(root, "замок-хода")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    with open(s.logs / "release-train-day.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        code, out = s.train("--ход", "--на", at("12:05"))
+    check("замок-хода: занят — ни зова, ни train.day, ни вести", (0, [], [], []),
+          (code, s.published_args(), s.rows("train.day"), s.messages()))
+    s.train("--ход", "--на", at("12:10"))
+    check("замок-хода: свободен — ход едет на P2", ([["--поезд", s.p2]], 2), (s.published_args(), s.day().get("состояние")))
 
 
 # ── согласие (§5.2, вариант 1) ───────────────────────────────────────────────────────────
@@ -894,10 +872,14 @@ def consent_verdict(s: Stand, when: str = "12:05") -> tuple[int, str]:
 
 
 def case_consent_valid(root: Path) -> None:
+    # Срока нет: поезд едет сам, пока владелец не сказал «останови поезд». Поломка, которую ловит:
+    # срок вернулся (30 суток от CONSENT_TS 10.11 — к 20.01 согласие «просрочено»); «до» в выводе.
     s = Stand(root, "согласие")
     code, out = consent_verdict(s)
     check("согласие: годное — код 0", 0, code)
-    check("согласие: вывод «согласие: есть» и срок", True, has(out, "согласие: есть", "2026-12-10"))
+    check("согласие: вывод «согласие: есть», даты «до» нет", (True, False), (has(out, "согласие: есть"), " до " in out))
+    code, out = s.train("--согласие", "--на", at("12:05", "2027-01-20"))
+    check("согласие: через 71 сутки после слова — по-прежнему есть, код 0", (0, True), (code, "согласие: есть" in out))
 
 
 def case_consent_missing(root: Path) -> None:
@@ -912,29 +894,41 @@ def case_consent_missing(root: Path) -> None:
           (day.get("состояние"), "нет согласия" in (day.get("причина") or "")))
 
 
-def case_consent_expired(root: Path) -> None:
-    s = Stand(root, "просрочено", consent=False)
+def case_consent_old_record(root: Path) -> None:
+    # Запись прежней формы с полем «до» в прошлом — согласие есть: срок не судится, поезд идёт.
+    s = Stand(root, "давнее", consent=False)
     s.say(f"2026-10-15T10:00:00{TZ}", CONSENT_QUOTE, "601")
     s.consent(id_входящего="601", цитата=CONSENT_QUOTE, до=f"2026-11-14T10:00:00{TZ}")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
+    s.plan({"head": RELEASED, s.p2: RELEASED})
     code, out = consent_verdict(s)
-    check("просрочено: суд — код 1, «просрочено»", (1, True), (code, "просрочено" in out))
+    check("давнее: слово 15.10, «до» 14.11 прошло — суд: код 0, «согласие: есть»", (0, True),
+          (code, "согласие: есть" in out))
     s.go()
-    check("просрочено: поезд дня не идёт", [], s.published_args())
+    check("давнее: поезд едет на P2", [["--поезд", s.p2]], s.published_args())
 
 
-def case_consent_cap_from_data(root: Path) -> None:
-    # Потолок — данные release-train.yaml: при потолке 10 суток согласие 8-дневной давности
-    # (CONSENT_TS 10.11 → на 18.11) со сроком «до» 10.12 больше потолка — отказ.
-    s = Stand(root, "потолок-10", cap_days=10)
+def case_consent_word_without_record(root: Path) -> None:
+    # Записи нет, а слово «согласен на поезд» в журнале входящих есть — согласие дано, пока после
+    # последнего такого слова нет «останови поезд». Поломка, которую ловит: без записи — «нет
+    # согласия» (запись пропала — поезд встал); судится первое слово, а не последнее.
+    s = Stand(root, "слово-без-записи", consent=False)
+    s.say(CONSENT_TS, CONSENT_QUOTE, "651")
     code, out = consent_verdict(s)
-    check("потолок-10: суд — код 1, «потолок»", (1, True), (code, "потолк" in out))
-
-
-def case_consent_until_over_cap(root: Path) -> None:
-    s = Stand(root, "до-за-потолком", consent={"до": f"2026-12-20T10:00:00{TZ}"})
+    check("слово-без-записи: слово есть, записи нет — код 0, «согласие: есть»", (0, True),
+          (code, "согласие: есть" in out))
+    s.say(f"2026-11-12T10:00:00{TZ}", "останови поезд", "652")
     code, out = consent_verdict(s)
-    check("до-за-потолком: «до» дальше «дано + 30 суток» — код 1, «потолок»", (1, True), (code, "потолк" in out))
+    check("слово-без-записи: «останови поезд» после слова — код 1, «снято»", (1, True), (code, "снято" in out))
+    s.say(f"2026-11-14T10:00:00{TZ}", CONSENT_QUOTE, "653")
+    code, out = consent_verdict(s)
+    check("слово-без-записи: новое слово после «останови поезд» — снова код 0", 0, code)
+    s.say(at("13:00"), "останови поезд", "654")
+    code, _ = consent_verdict(s)
+    check("слово-без-записи: «останови поезд» позже момента суда (--на) не судится — код 0", 0, code)
+    s.say(at("12:00"), "останови поезд", "655")
+    s.say(at("12:30"), CONSENT_QUOTE, "656")
+    code, _ = consent_verdict(s)
+    check("слово-без-записи: слово согласия позже момента суда (--на) не судится — снято в 12:00, код 1", 1, code)
 
 
 def case_consent_unknown_inbox_id(root: Path) -> None:
@@ -966,76 +960,103 @@ def case_consent_broken(root: Path) -> None:
     check("битое: нечитаемое согласие — код 1, «не прочитано»", (1, True), (code, "не прочитано" in out))
 
 
-def case_stop_after_notice(root: Path) -> None:
+def case_stop_holds_slice(root: Path) -> None:
+    # «Стоп» без всякого оповещения годен: судится от прибытия прошлого поезда. Он отменяет выход на
+    # этом срезе; новая правка — новый поезд («Стоп» старше прибытия его не держит).
+    # Поломка, которую ловит: «Стоп» судится только после оповещения (его больше нет — «Стоп»
+    # мёртв); после отказа «Стопом» тот же срез едет следующим заходом; «Стоп» держит навсегда.
     s = Stand(root, "стоп")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.train("--ход", "--на", at("11:05"))
+    s.plan({"head": RELEASED, s.p2: RELEASED})
     before = (s.logs / "release-train-consent.json").read_bytes()
     s.say(at("11:30"), "Стоп", "801")
     s.train("--ход", "--на", at("12:05"))
-    check("стоп: поезд дня не идёт", [], s.published_args())
+    check("стоп: поезд не идёт", [], s.published_args())
     check("стоп: train.day — причина «стоп»", True, "стоп" in (s.day().get("причина") or "").lower())
     check("стоп: запись согласия цела", before, (s.logs / "release-train-consent.json").read_bytes())
     code, _ = consent_verdict(s, "12:10")
     check("стоп: согласие после «Стоп» по-прежнему годно", 0, code)
-    # Назавтра — своё оповещение; вчерашний «Стоп» раньше него и сегодняшний поезд не отменяет.
-    # Поломка, которую ловит: «Стоп» после ЛЮБОГО оповещения отменяет поезд — назавтра молчит.
-    # Поломка, которая оставит зелёной: «Стоп» судится без границы выхода (после 12:00) —
-    # ловить нечем, здесь «Стоп» до выхода.
-    s.train("--ход", "--на", at("11:05", "2026-11-19"))
-    s.train("--ход", "--на", at("12:05", "2026-11-19"))
-    check("стоп: назавтра поезд идёт — на срез оповещения дня P2", [["--поезд", s.p2]], s.published_args())
+    s.train("--ход", "--на", at("12:10"))
+    check("стоп: тот же срез — следующий заход не едет", [], s.published_args())
+    _, p3 = s.add_slice("hr.c")
+    s.plan({"head": RELEASED, s.p2: RELEASED, p3: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("стоп: новая правка — новый поезд на P3", [["--поезд", p3]], s.published_args())
 
 
 def case_stop_before_notice(root: Path) -> None:
-    # «Стоп» вчерашнего дня не отменяет сегодняшний поезд: иначе одно слово — стоп навсегда.
+    # «Стоп» вчерашнего дня, поезда ещё не было — сегодняшний поезд идёт: иначе одно слово — стоп
+    # навсегда (без прибытия «Стоп» судится от начала суток).
     s = Stand(root, "стоп-вчера")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
+    s.plan({"head": RELEASED, s.p2: RELEASED})
     s.say(at("15:00", "2026-11-17"), "Стоп", "802")
-    s.train("--ход", "--на", at("11:05"))
     s.train("--ход", "--на", at("12:05"))
-    check("стоп-вчера: поезд дня идёт — на срезе оповещения P2", [["--поезд", s.p2]], s.published_args())
+    check("стоп-вчера: поезд идёт — на срезе P2", [["--поезд", s.p2]], s.published_args())
 
 
-def case_no_notice_no_train(root: Path) -> None:
-    # Решение управляющего 20.11: владелец решает «Стоп» по составу оповещения — день без
-    # оповещения (заход в окне пропущен: машина спала, cron не шёл) поезд не везёт: train.day
-    # «не поехал», причина «не было оповещения», одно сообщение владельцу и карточка alert-task.
-    # Поломка, которую ловит: без оповещения ехать на HEAD (прежнее поведение); оповещение
-    # вчерашнего дня засчитано сегодняшним; молча не поехать; карточка с русским ключом (строгая
-    # заглушка отвечает 2); каждый заход cron дня — новое сообщение и карточка.
-    # Поломка, которая оставит зелёной: оповещение дня засчитано, хотя записано ПОСЛЕ выхода
-    # (на ≥ 12:00) — здесь его нет вовсе; закрыть отдельным случаем, если понадобится.
-    sys.path.insert(0, str(LIB))
-    import patterns
-    s = Stand(root, "без-оповещения")
-    log = s.yard / "strict-alert.log"
-    (s.proj / "scripts" / "alert-task.py").write_text(STRICT_ALERT.format(lib=str(LIB), log=str(log)),
-                                                      encoding="utf-8")
-    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-    s.train("--ход", "--на", at("11:05", "2026-11-17"))
-    check("без-оповещения: вчерашнее оповещение записано (стенд жив)", 1, len(s.rows("train.notice")))
-    before = len(s.messages())
-    code, out = s.train("--ход", "--на", at("12:05"))
-    check("без-оповещения: код 0, без трассировки", (0, False), (code, "Traceback" in out))
-    check("без-оповещения: publish.sh не зван", [], s.publish_calls())
-    day = s.day()
-    check("без-оповещения: train.day — не поехал, состояние None, «на» хода", (None, "не поехал", at("12:05")),
-          (day.get("состояние"), day.get("решение"), day.get("на")))
-    check("без-оповещения: причина «не было оповещения»", True, "не было оповещения" in (day.get("причина") or ""))
-    said = s.messages()[before:]
-    check("без-оповещения: владельцу одно сообщение с причиной «не было оповещения»", True,
-          len(said) == 1 and "не было оповещения" in said[0])
-    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
-    keys = [c[c.index("--key") + 1] if "--key" in c else "" for c in calls]
-    check("без-оповещения: одна карточка alert-task, ключ release-train:… по КЛЮЧ_ТРЕВОГИ", True,
-          len(keys) == 1 and keys[0].startswith("release-train:")
-          and bool(patterns.КЛЮЧ_ТРЕВОГИ.fullmatch(keys[0])))
+def busy_queue(s: Stand) -> Path:
+    """Заявка в очереди слияния: правка на последних стадиях."""
+    request = s.logs / "merge-queue" / "заявки" / "1796317661377068996-3140400.json"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    request.write_text('{"ветка": "agent-x"}', encoding="utf-8")
+    return request
+
+
+def released_then_change(root: Path, name: str, wait_min: int | None = None) -> tuple[Stand, str]:
+    """Выпуск 12:05 (прибытие ≈12:05), затем одна правка P3 и заявка в очереди слияния."""
+    s = Stand(root, name)
+    if wait_min is not None:
+        conf = s.proj / "harness" / "config" / "release-train.yaml"
+        conf.write_text(conf.read_text(encoding="utf-8") + f"ждёт_очередь_мин: {wait_min}\n", encoding="utf-8")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.go()
+    _, p3 = s.add_slice("hr.c")
+    s.plan({"head": RELEASED3, s.p2: RELEASED, p3: RELEASED3})
+    busy_queue(s)
+    return s, p3
+
+
+def case_fill_waits_queue(root: Path) -> None:
+    # Слово владельца 04.12: новый поезд — от одной правки, дожидаясь коммитов на последних
+    # стадиях (очередь слияния), но не дольше часа с прибытия прошлого.
+    # Поломка, которую ловит: ехать при занятой очереди сразу; ждать её без предела; предел от
+    # момента правки, а не от прибытия.
+    s, p3 = released_then_change(root, "заполнение")
+    check("заполнение: первый выпуск (стенд жив)", 1, len(s.published_args()))
+    s.train("--ход", "--на", at("12:35"))
+    check("заполнение: правка есть, очередь занята, 30 мин с прибытия — ждёт", 1, len(s.published_args()))
+    s.train("--ход", "--на", at("13:06"))
+    check("заполнение: 61 мин с прибытия — едет на P3", (2, p3), (len(s.published_args()), s.day().get("срез_пакета")))
+
+
+def case_fill_empty_queue_goes(root: Path) -> None:
+    # Правка есть, очередь пуста — ближайший заход едет, предела не ждёт.
+    s, p3 = released_then_change(root, "заполнение-пусто")
+    for request in (s.logs / "merge-queue" / "заявки").iterdir():
+        request.unlink()
     s.train("--ход", "--на", at("12:10"))
-    check("без-оповещения: второй заход дня — ни зова, ни второго сообщения, ни второй карточки",
-          ([], 1, 1, 1), (s.publish_calls(), len(s.messages()[before:]),
-                          len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0,
-                          len(s.rows("train.day"))))
+    check("заполнение-пусто: очередь пуста — едет сразу на P3", [["--поезд", s.p2], ["--поезд", p3]],
+          s.published_args())
+
+
+def case_fill_nothing_to_carry(root: Path) -> None:
+    # Нет правок после выпуска — ни хода, ни вести, ни строки, сколько бы ни прошло.
+    s = Stand(root, "заполнение-пусто-правок")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.go()
+    mark, rows = len(s.messages()), len(s.rows("train.day"))
+    for when in ("12:10", "13:30", "18:00"):
+        s.train("--ход", "--на", at(when))
+    check("заполнение-пусто-правок: ни зова, ни вести, ни строки хода", (1, mark, rows),
+          (len(s.published_args()), len(s.messages()), len(s.rows("train.day"))))
+
+
+def case_fill_wait_from_data(root: Path) -> None:
+    # Предел — ключ release-train.yaml «ждёт_очередь_мин», не число в коде.
+    s, _ = released_then_change(root, "заполнение-данные", wait_min=30)
+    s.train("--ход", "--на", at("12:30"))
+    check("заполнение-данные: предел 30, 25 мин с прибытия — ждёт", 1, len(s.published_args()))
+    s.train("--ход", "--на", at("12:40"))
+    check("заполнение-данные: предел 30, 35 мин с прибытия — едет", 2, len(s.published_args()))
 
 
 # ── перезапуск (§5.1 п. 5; решение управляющего 20.11): слово владельца, ход cron без флага ─────
@@ -1054,8 +1075,7 @@ def case_off_schedule(root: Path) -> None:
     check("вне-расписания: без слова владельца второго хода нет", 1, len(s.published_args()))
     restart(s, "14:02", "901")
     record = s.consent_record() or {}
-    check("вне-расписания: запись согласия цела — id_входящего и до прежние", (CONSENT_ID, CONSENT_UNTIL),
-          (record.get("id_входящего"), record.get("до")))
+    check("вне-расписания: запись согласия цела — id_входящего прежний", CONSENT_ID, record.get("id_входящего"))
     code, out = s.train("--ход", "--на", at("14:10"))
     check("вне-расписания: слово владельца дня — второй ход, ход cron без флага", (0, 2),
           (code, len(s.published_args())))
@@ -1083,31 +1103,33 @@ def case_off_schedule_refusal_not_crash(root: Path) -> None:
 
 
 def case_guard_stand_alive(root: Path) -> None:
-    # Стенд с настоящим замком 2 жив: плановый день открывается замком и выпускает срез оповещения.
+    # Стенд с настоящим замком 2 жив: заход открывается замком и выпускает срез захода.
     # Без этого «закрыт» в случаях перезапуска мог бы значить сломанную заглушку, а не правду замка.
     s = GuardStand(root, "замок-жив")
     s.plan({"head": RELEASED, s.p2: RELEASED})
     code, out = s.go()
     check("замок-жив: плановый ход — publish.sh зван раз, замок 2 открыт, кнопки не просил",
           (0, ["открыт"], [0]), (code, s.locks(), [c.get("кнопка") for c in s.publish_calls()]))
-    check("замок-жив: train.day — выпуск (состояние 2) на срезе оповещения P2", (2, s.p2),
+    check("замок-жив: train.day — выпуск (состояние 2) на срезе захода P2", (2, s.p2),
           (s.day().get("состояние"), s.day().get("срез_пакета")))
 
 
 def case_restart_after_stop(root: Path) -> None:
-    # К-н1, И-н1, Н-н2: «Стоп» после оповещения, починка влила hr.c, владелец сказал «перезапусти
-    # поезд». Ход cron (без флага) едет на СВЕЖЕМ срезе P3 (HEAD на момент хода, не P2 оповещения),
-    # и НАСТОЯЩИЙ замок 2 его пускает: слово снимает более ранний «Стоп» дня у одного суда admit.
-    # Поломка, которую ловит: ход пускает, замок режет (две правды, ревью К-н1, — «закрыт»); ход
-    # везёт срез оповещения (P2); перезапуск зовёт только флаг; на слово владельцу нет ответа;
+    # К-н1, И-н1, Н-н2: «Стоп» отменил выход на P2, владелец сказал «перезапусти поезд». Ход cron
+    # (без флага) едет на том же срезе (новой правки нет — без слова тот же срез не повторяется),
+    # и НАСТОЯЩИЙ замок 2 его пускает: слово снимает более ранний «Стоп» у одного суда admit.
+    # Новая правка сама дала бы новый поезд — здесь её нет нарочно.
+    # Поломка, которую ловит: ход пускает, замок режет (две правды, ревью К-н1, — «закрыт»);
+    # перезапуск зовёт только флаг; на слово владельцу нет ответа;
     # слово действует снова — второй ход 14:05. Поломка, которая оставит зелёной: слово снимает
     # «Стоп», сказанный и ПОСЛЕ него, — ловит case_stop_after_restart.
     s = GuardStand(root, "стоп-перезапуск")
     s.plan({"head": RELEASED, s.p2: RELEASED})
     stopped_day(s)
-    check("перезапуск: после «Стоп» поезд дня не идёт (стенд жив)", [], s.published_args())
-    _, p3 = s.add_slice("hr.c")
-    s.plan({"head": RELEASED, s.p2: RELEASED, p3: RELEASED})
+    check("перезапуск: после «Стоп» поезд не идёт (стенд жив)", [], s.published_args())
+    s.train("--ход", "--на", at("13:00"))
+    check("перезапуск: без слова тот же срез после «Стоп» не едет", [], s.published_args())
+    p3 = s.p2
     said = restart(s, "13:50", "901")
     check("перезапуск: владельцу одно сообщение «принято, поезд пойдёт в ближайший ход»", True,
           len(said) == 1 and has(said[0], "принято", "ближайший ход"))
@@ -1116,12 +1138,12 @@ def case_restart_after_stop(root: Path) -> None:
     check("перезапуск: ход cron без флага — код 0, publish.sh зван один раз", (0, 1),
           (code, len(s.published_args())))
     check("перезапуск: НАСТОЯЩИЙ замок 2 открыт — ход и замок судят одинаково", ["открыт"], s.locks())
-    check("перезапуск: выпущен СВЕЖИЙ срез P3 (HEAD на момент хода), не P2 оповещения", [p3],
+    check("перезапуск: выпущен срез захода P2 (HEAD на момент хода)", [p3],
           [st.get("срез_пакета") for st in s.steps() if st.get("состояние") == "выпущен"])
-    check("перезапуск: train.day — выпуск, состояние 2, срез P3", (2, p3),
+    check("перезапуск: train.day — выпуск, состояние 2, срез P2", (2, p3),
           (s.day().get("состояние"), s.day().get("срез_пакета")))
     said = s.messages()[mark:]
-    check("перезапуск: владельцу — срез (P3) и состав («задач»)", True,
+    check("перезапуск: владельцу — срез (P2) и состав («задач»)", True,
           any(has(m, p3[:7], "задач") for m in said))
     s.train("--ход", "--на", at("14:05"))
     check("перезапуск: слово действует один раз — ход 14:05 не едет", 1, len(s.published_args()))
@@ -1225,6 +1247,27 @@ def case_stop_after_restart(root: Path) -> None:
     check("стоп-после-перезапуска: «Стоп» позже слова — поезд не идёт", [], s.published_args())
 
 
+def case_restart_word_lines(root: Path) -> None:
+    # Слово перезапуска — одна строка сообщения целиком: владелец 04.12 написал приказ с
+    # продолжением на других строках, и поезд стоял. Вопрос, оговорка в той же строке и чужая
+    # форма глагола по-прежнему не слово. Поломка, которую ловит: fullmatch по всему тексту
+    # (приказ с продолжением не едет); search по строке (вопрос и оговорка едут).
+    # Поломка, которая оставит зелёной: строка судится без strip — текст владельца с пробелом
+    # в конце строки ловит и её.
+    variants = (("владелец", "перезапусти поезд \nИ в следующий раз не спрашивай об этом \nВыполняй цель", 1),
+                ("вопрос", "перезапусти поезд?", 0),
+                ("оговорка", "перезапусти поезд, если зелёное", 0),
+                ("чужая-форма", "а зачем перезапускать поезд", 0))
+    for n, (tag, text, rides) in enumerate(variants):
+        s = GuardStand(root, f"перезапуск-строка-{tag}")
+        s.plan({"head": RELEASED, s.p2: RELEASED})
+        stopped_day(s)
+        restart(s, "13:50", str(931 + n), text)
+        code, out = s.train("--ход", "--на", at("14:00"))
+        check(f"перезапуск-строка {tag}: {text!r} — publish.sh зван {rides} раз",
+              (0, False, rides), (code, "Traceback" in out, len(s.published_args())))
+
+
 def case_restart_word_forged(root: Path) -> None:
     # F9: слово перезапуска судится как согласие — ТЕКСТ входящего сама фраза (fullmatch), цитата —
     # весь текст, чат владельца, сказано сегодня. Подложное поле записи («привет» + цитата «п»)
@@ -1263,11 +1306,11 @@ def case_stop_tells_owner(root: Path) -> None:
     # case_stop_before_notice (поезд идёт), не текст сообщения.
     s = Stand(root, "стоп-слово")
     s.plan({"head": RELEASED, s.p2: RELEASED})
-    s.notice()
+    s.mark_said()
     s.say(at("11:30"), "Стоп", "801")
     s.train("--ход", "--на", at("12:05"))
     said = s.said()
-    check("стоп-слово: владельцу одно сообщение «поезд дня отменён по твоему слову»", True,
+    check("стоп-слово: владельцу одно сообщение «поезд отменён по твоему слову»", True,
           len(said) == 1 and "отменён по твоему слову" in said[0])
     check("стоп-слово: карточки нет", [], s.alerts())
     g = GuardStand(root, "стоп-во-время-ворот")
@@ -1287,32 +1330,21 @@ def case_stop_tells_owner(root: Path) -> None:
           (g.day().get("решение"), "стоп" in (g.day().get("причина") or "").lower()))
 
 
-def case_schedule_one_source(root: Path) -> None:
-    # Н-н4: расписание — одно, ручки носителя (файл машины), как читает admit. Окружение процесса
-    # (RELEASE_TRAIN_AT, HARNESS_CONF с другим AT и NOTICE_MIN) его не двигает: ход и замок судят
-    # одинаково. Поломка, которую ловит: Context читает AT/NOTICE из HARNESS_CONF или окружения
-    # (раунд 1). Поломка, которая оставит зелёной: NOTICE_MIN читается из окружения, а AT — нет, при
-    # равных значениях — здесь значения разные в обе стороны.
-    for tag, carrier_at, file_at, notice_at, go_at, quiet_at in (
-            ("носитель-12", "12:00", "15:00", "11:05", "12:05", None),
-            ("носитель-15", "15:00", "12:00", "14:05", "15:05", "12:05")):
-        s = Stand(root, f"одно-расписание-{tag}", train_at=carrier_at)
+def case_switch_one_source(root: Path) -> None:
+    # Н-н4: выключатель RELEASE_TRAIN_AT — один, ручки носителя (файл машины), как читает admit.
+    # Окружение процесса и HARNESS_CONF его не двигают: ход и замок судят одинаково.
+    # Поломка, которую ловит: Context читает ключ из HARNESS_CONF или окружения.
+    for tag, carrier_at, file_at, goes in (("носитель-пуст", "", "12:00", False),
+                                           ("носитель-задан", "12:00", "", True)):
+        s = Stand(root, f"выключатель-{tag}", train_at=carrier_at)
         s.plan({"head": RELEASED, s.p2: RELEASED})
         s.harness.write_text(s.harness.read_text(encoding="utf-8")
-                             .replace(f'RELEASE_TRAIN_AT="{carrier_at}"', f'RELEASE_TRAIN_AT="{file_at}"')
-                             .replace('RELEASE_TRAIN_NOTICE_MIN="60"', 'RELEASE_TRAIN_NOTICE_MIN="30"'),
+                             .replace(f'RELEASE_TRAIN_AT="{carrier_at}"', f'RELEASE_TRAIN_AT="{file_at}"'),
                              encoding="utf-8")
-        s.env.update(RELEASE_TRAIN_AT=file_at, RELEASE_TRAIN_NOTICE_MIN="30")
-        if quiet_at:
-            s.train("--ход", "--на", at("11:05"))
-            s.train("--ход", "--на", at(quiet_at))
-            check(f"одно-расписание {tag}: по AT окружения {file_at} — ни оповещения, ни поезда", ([], []),
-                  (s.rows("train.notice"), s.published_args()))
-        s.train("--ход", "--на", at(notice_at))
-        check(f"одно-расписание {tag}: оповещение в {notice_at} по ручкам носителя (AT {carrier_at}, за 60 мин)",
-              1, len(s.rows("train.notice")))
-        s.train("--ход", "--на", at(go_at))
-        check(f"одно-расписание {tag}: поезд в {go_at} по AT носителя", [["--поезд", s.p2]], s.published_args())
+        s.env.update(RELEASE_TRAIN_AT=file_at)
+        s.go()
+        check(f"выключатель {tag}: ключ носителя «{carrier_at}», окружения «{file_at}» — поезд "
+              f"{'идёт' if goes else 'выключен'}", [["--поезд", s.p2]] if goes else [], s.published_args())
 
 
 STRICT_ALERT = """#!/usr/bin/env python3
@@ -1374,7 +1406,7 @@ def case_judge_text_is_grant(root: Path) -> None:
     for tag, mid, text, quote, chat in forged:
         s = Stand(root, f"судья-{tag}", consent=False)
         s.say(CONSENT_TS, text, mid, chat=chat)
-        s.consent(id_входящего=mid, цитата=quote, до=CONSENT_UNTIL)
+        s.consent(id_входящего=mid, цитата=quote)
         s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
         code, out = consent_verdict(s)
         check(f"судья {tag}: «{text}» (чат {chat}) + цитата «{quote}» — не согласие, код 1", 1, code)
@@ -1383,29 +1415,23 @@ def case_judge_text_is_grant(root: Path) -> None:
     for n, text in enumerate((CONSENT_QUOTE, "Согласен на поезд.")):
         s = Stand(root, f"судья-годно-{n}", consent=False)
         s.say(CONSENT_TS, text, "781")
-        s.consent(id_входящего="781", цитата=text, до=CONSENT_UNTIL)
+        s.consent(id_входящего="781", цитата=text)
         code, out = consent_verdict(s)
         check(f"судья: «{text}», цитата — весь текст — согласие есть, код 0", 0, code)
 
 
 NOT_GRANTS = ("согласен на поезд?", "согласен ли ты на поезд?", "согласен, но не на поезд",
               "Согласен, что поезд пока рано пускать", "не согласен на поезд", "я думаю, согласен на поезд",
-              "согласен с тобой, поезд пусть стоит", "согласен на поезд? подумаю")
+              "согласен с тобой, поезд пусть стоит", "согласен на поезд? подумаю",
+              "согласен на поезд выпусков на 30 дней")
 GRANTS = (CONSENT_QUOTE, "Согласен на поезд.")
-
-
-def same_moment(a, b: str) -> bool:
-    try:
-        return dt.datetime.fromisoformat(str(a)) == dt.datetime.fromisoformat(b)
-    except ValueError:
-        return False
 
 
 def case_grant_word(root: Path) -> None:
     # F2/И-2: разбор слова в on_inbox — фраза согласия целиком; вопрос, оговорка и отрицание где
-    # угодно — не согласие. Владелец узнаёт итог: «записано до <дата>», «снято».
+    # угодно — не согласие. Владелец узнаёт итог: «записано» (без срока), «снято».
     # Поломка, которая оставит зелёной: ответ шлётся и на не-согласие («не про поезд») — ловит
-    # проверка «записано не уходит»; ответ без даты — ловит дата в ответе.
+    # проверка «записано не уходит»; срок в записи или ответе — ловят «до» записи и ответа.
     s = Stand(root, "слово-согласия", consent=False)
     path = s.logs / "release-train-consent.json"
     for n, text in enumerate(NOT_GRANTS):
@@ -1423,13 +1449,13 @@ def case_grant_word(root: Path) -> None:
         record = s.consent_record() or {}
         check(f"слово: «{text}» — согласие записано, id {mid}", mid, record.get("id_входящего"))
         check(f"слово: «{text}» — цитата равна всему тексту", text.strip(), record.get("цитата"))
-        check(f"слово: «{text}» — до = дано + 30 суток", True, same_moment(record.get("до"), at("09:00", "2026-12-18")))
+        check(f"слово: «{text}» — в записи нет срока «до»", False, "до" in record)
         if n == 0:
             code, _ = consent_verdict(s)
             check("слово: запись on_inbox судья принимает — код 0", 0, code)
         said = s.messages()[before:]
-        check(f"слово: «{text}» — владельцу одно сообщение «записано до 2026-12-18»", True,
-              len(said) == 1 and "записано до" in said[0] and ("2026-12-18" in said[0] or "18.12" in said[0]))
+        check(f"слово: «{text}» — владельцу одно сообщение «записано» без срока", True,
+              len(said) == 1 and "записано" in said[0] and " до " not in said[0] and "2026-12" not in said[0])
         path.unlink(missing_ok=True)
     s.consent()
     before = len(s.messages())
@@ -1441,19 +1467,6 @@ def case_grant_word(root: Path) -> None:
           len(said) == 1 and "снято" in said[0])
 
 
-def case_cap_over_30(root: Path) -> None:
-    # F6: потолок в данных выше 30 суток — отказ или обрезка до 30, не 3650 суток выпусков.
-    s = Stand(root, "потолок-3650", cap_days=3650, consent={"до": f"2026-12-20T10:00:00{TZ}"})
-    code, _ = consent_verdict(s)
-    check("потолок-3650: запись «дано + 40 сут» при потолке 3650 — код 1", 1, code)
-    t = Stand(root, "потолок-3650-слово", cap_days=3650, consent=False)
-    t.say(at("09:00"), CONSENT_QUOTE, "1400")
-    t.on_inbox("1400")
-    record = t.consent_record()
-    check("потолок-3650: on_inbox пишет «до» не дальше дано + 30 суток (или не пишет)", True,
-          record is None or dt.datetime.fromisoformat(str(record.get("до"))) <= dt.datetime.fromisoformat(at("09:00", "2026-12-18")))
-
-
 def case_button_consent(root: Path) -> None:
     # F8 (решение управляющего 20.11): кнопка «Да» вида «поезд» согласием на срок НЕ служит —
     # нажатие задним числом в Telegram не сверить, а журнал кнопок агент дописывает так же, как
@@ -1462,19 +1475,17 @@ def case_button_consent(root: Path) -> None:
     # ловит: суд кнопки «Да» на поезд остался (прежний _judge_button). Поломка, которая оставит
     # зелёной: кнопка годна при записи согласия рядом — здесь записи нет вовсе.
     yes = CONSENT_TS
-    for cap in (30, 3650):
-        s = Stand(root, f"кнопка-{cap}", consent=False, cap_days=cap)
-        s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
-        s.button(yes)
-        if cap == 30:
-            code, out = consent_verdict(s)
-            check("кнопка: «Да» владельца на «поезд» — не согласие на срок: код 1, «нет согласия»", (1, True),
-                  (code, "нет согласия" in out))
-            check("кнопка: срока от «Да» нет — в выводе нет «согласие: есть»", False, "согласие: есть" in out)
-            s.go()
-            check("кнопка: поезд дня по кнопке не идёт", 0, len(s.published_args()))
-        code, _ = s.train("--согласие", "--на", at("12:05", "2026-12-11"))
-        check(f"кнопка-{cap}: через 31 сутки после «Да» — нет согласия, код 1", 1, code)
+    s = Stand(root, "кнопка", consent=False)
+    s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}, s.p2: {"состояние": "выпущен", "тег": "v0.2.0"}})
+    s.button(yes)
+    code, out = consent_verdict(s)
+    check("кнопка: «Да» владельца на «поезд» — не согласие: код 1, «нет согласия»", (1, True),
+          (code, "нет согласия" in out))
+    check("кнопка: в выводе нет «согласие: есть»", False, "согласие: есть" in out)
+    s.go()
+    check("кнопка: поезд дня по кнопке не идёт", 0, len(s.published_args()))
+    code, _ = s.train("--согласие", "--на", at("12:05", "2026-12-11"))
+    check("кнопка: через 31 сутки после «Да» — нет согласия, код 1", 1, code)
     s = Stand(root, "кнопка-нельзя", consent=False)
     for tag, kw in (("чужой from_id", {"from_id": "5555"}), ("без просьбы", {"request": False}),
                     ("«Нет» после «Да»", {"after": ("consent.no", f"2026-11-12T10:00:00{TZ}")})):
@@ -1525,6 +1536,7 @@ def case_no_consent_said_once(root: Path) -> None:
     t.go()
     said += [m for m in t.said() if "не пойдёт" in m]
     t.say(at("09:00", "2026-11-19"), "останови поезд", "1600")
+    t.add_slice("hr.c")
     for day, want in (("2026-11-19", 1), ("2026-11-20", 1)):
         t.go(day)
         said += [m for m in t.said() if "не пойдёт" in m]
@@ -1593,24 +1605,104 @@ def case_alert_refused_single_call(root: Path) -> None:
               [c[c.index("--key") + 1] for c in calls if "--key" in c])
 
 
+# ── повтор после красных без слова (слова владельца 03.12, 04.12): новый срез едет сам ──────
+RED = {"состояние": "красный выбор", "красные": "проба-икс"}
+
+
+def red_day(root: Path, name: str) -> Stand:
+    """Ход 12:05 красный на срезе P2 — поезд не поехал (отказ красными)."""
+    s = Stand(root, name)
+    s.plan({"head": RED, s.p2: RED})
+    s.go()
+    return s
+
+
+def case_retry_after_fixed_red(root: Path) -> None:
+    # Красная починена новым срезом: ближайший заход cron везёт свежий HEAD без слова владельца.
+    # Поломка, которую ловит: второй ход только по слову «перезапусти поезд» (прежний гейт);
+    # повтор везёт прежний срез P2, а не свежий P3.
+    s = red_day(root, "повтор-починено")
+    check("повтор-починено: плановый ход красный — один зов (стенд жив)", 1, len(s.published_args()))
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: RED, p3: RELEASED})
+    code, out = s.train("--ход", "--на", at("12:10"))
+    check("повтор-починено: заход без слова владельца — второй зов publish.sh", (0, 2),
+          (code, len(s.published_args())))
+    check("повтор-починено: train.day — выпуск свежего среза P3", (2, p3),
+          (s.day().get("состояние"), s.day().get("срез_пакета")))
+    s.train("--ход", "--на", at("12:15"))
+    check("повтор-починено: после выпуска третьего хода нет", 2, len(s.published_args()))
+
+
+def case_retry_same_slice_no_loop(root: Path) -> None:
+    # Без круга: тот же срез — ни зова, ни сообщения; новый срез с той же красной — один ход,
+    # потом снова тишина до следующего среза. Поломка, которую ловит: повтор каждые 5 минут.
+    s = red_day(root, "повтор-круг")
+    mark = len(s.messages())
+    s.train("--ход", "--на", at("12:10"))
+    s.train("--ход", "--на", at("12:15"))
+    check("повтор-круг: тот же срез — повтора нет, владельцу ничего", (1, 0),
+          (len(s.published_args()), len(s.messages()) - mark))
+    _, p3 = s.add_slice("hr.not-fix")
+    s.plan({"head": RED, s.p2: RED, p3: RED})
+    s.train("--ход", "--на", at("12:20"))
+    check("повтор-круг: новый срез — один повтор", 2, len(s.published_args()))
+    s.train("--ход", "--на", at("12:25"))
+    s.train("--ход", "--на", at("12:30"))
+    check("повтор-круг: тот же новый срез и та же красная — больше не едет", 2, len(s.published_args()))
+
+
+def case_retry_stop_holds(root: Path) -> None:
+    # «Стоп» владельца после отказа держит день и тогда, когда красная починена.
+    s = red_day(root, "повтор-стоп")
+    s.say(at("12:07"), "Стоп", "820")
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: RED, p3: RELEASED})
+    s.train("--ход", "--на", at("12:10"))
+    s.train("--ход", "--на", at("12:15"))
+    check("повтор-стоп: «Стоп» после отказа — повтора нет", 1, len(s.published_args()))
+    check("повтор-стоп: train.day — отменён словом владельца", "стоп владельца", s.day().get("причина"))
+
+
+def case_retry_red_no_wait(root: Path) -> None:
+    # Уточнение владельца 04.12: поезд после красных не копит и не ждёт очередь — первый заход с
+    # новым срезом везёт повтор (короткий путь — зачёт зелёного и повтор с красных — в publish.sh).
+    # Поломка, которую ловит: повтор ждёт пустой очереди или часа (как новый поезд).
+    s = red_day(root, "повтор-сразу")
+    # Живьём 04.12: после красного хода заходы писали отказы до ворот (состояние None) — они поезд
+    # не останавливали, режим судит последний ход с вердиктом ворот.
+    s.journal_row({"на": at("12:07"), "конец": at("12:07"), "состояние": None, "решение": "не поехал",
+                   "причина": "не было оповещения", "срез_проекта": s.s2, "срез_пакета": s.p2},
+                  src="scripts/release-train.py", event="train.day")
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: RED, p3: RELEASED})
+    busy_queue(s)
+    s.mark_said()
+    s.train("--ход", "--на", at("12:10"))
+    check("повтор-сразу: отказ до ворот после красного, новый срез, очередь занята — повтор едет сразу на P3", [["--поезд", s.p2], ["--поезд", p3]],
+          s.published_args())
+    check("повтор-сразу: весть выхода называет повтор после красных", True,
+          any(m.startswith("Поезд ушёл:") and "повтор после красных" in m for m in s.messages()[s.mark:]))
+
+
 CASES = (case_stand_alive,
-         case_state1_nothing, case_state2_green, case_journal_digests_open, case_state3_previous_green,
+         case_state1_nothing, case_state2_green, case_departure_message, case_journal_digests_open, case_state3_previous_green,
          case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red,
          case_state5_not_finished, case_no_previous_release,
-         case_schedule_before_window, case_notice, case_notice_minutes_from_data, case_train_at_from_data,
-         case_train_off, case_template_train_off, case_one_train_per_day, case_dry_run,
-         case_lock_held_outside, case_lock_two_trains,
-         case_consent_valid, case_consent_missing, case_consent_expired, case_consent_cap_from_data,
-         case_consent_until_over_cap, case_consent_unknown_inbox_id, case_consent_quote_mismatch,
-         case_consent_withdrawn, case_consent_broken, case_stop_after_notice, case_stop_before_notice,
-         case_no_notice_no_train,
+         case_train_off, case_template_train_off, case_two_releases_a_day, case_dry_run,
+         case_lock_held_outside, case_lock_two_trains, case_lock_day_busy, case_consent_valid, case_consent_missing, case_consent_old_record,
+         case_consent_word_without_record, case_consent_unknown_inbox_id, case_consent_quote_mismatch,
+         case_consent_withdrawn, case_consent_broken, case_stop_holds_slice, case_stop_before_notice,
+         case_fill_waits_queue, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
          case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key,
-         case_judge_text_is_grant, case_grant_word, case_cap_over_30, case_button_consent,
+         case_judge_text_is_grant, case_grant_word, case_button_consent,
          case_publish_refusal_tells, case_no_consent_said_once, case_red_core_then_red_choice,
          case_on_refused_in_battle, case_alert_refused_single_call,
          case_guard_stand_alive, case_restart_after_stop, case_restart_once_after_red,
-         case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_stop_tells_owner,
-         case_schedule_one_source)
+         case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
+         case_stop_tells_owner,
+         case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
+         case_retry_stop_holds, case_retry_red_no_wait)
 
 
 def main(argv: list[str]) -> int:

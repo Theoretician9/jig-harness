@@ -236,8 +236,10 @@ COMMANDS_YAML="$HERE/../harness/config/bot-commands.yaml"
 [ -f "$COMMANDS_YAML" ] || COMMANDS_YAML="$HERE/../config/bot-commands.yaml"
 python3 -I -c '
 import json, sys, yaml
+# Харнес стенда включён: команды «при_выключенном: только» в его меню не стоят.
 full = [{"command": str(k["имя"]), "description": str(k["описание"])}
-        for k in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["команды"]]
+        for k in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["команды"]
+        if k.get("при_выключенном") != "только"]
 json.dump(full, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)
 json.dump([k for k in full if k["command"] != "account"], open(sys.argv[3], "w", encoding="utf-8"), ensure_ascii=False)
 ' "$COMMANDS_YAML" "$S/commands-full.json" "$S/mycommands.json" || { echo "ПРОБА: данные команд бота не прочитаны"; exit 1; }

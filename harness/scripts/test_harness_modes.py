@@ -19,15 +19,24 @@
 HARNESS_HOME / HARNESS_CONF / HARNESS_INSTALL_CONF / STATE_DIR / LOG_DIR / HARNESS_STARTER.
 Боевой /etc и живые журналы не трогаются.
 
-    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д
+    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д Ж З И К Л М Н О П Р
+
+Группы Ж–Р — ядро режимов (план docs/plans/2026-12-01-harness-modes-standard.md, Task 1):
+одно «разрешено ли» harness_modes.allowed, картина picture(), цель смены без слепка, печать
+без довода (строка на каждое выключенное, в строке — его id), --подключить, весть через
+<корень>/scripts/tg_send.sh, check-name/current, смена opus в каждом режиме.
 """
+import base64
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 from pathlib import Path
 
 import yaml
@@ -577,7 +586,669 @@ def group_e():
         s.cleanup()
 
 
-GROUPS = {"А": group_a, "Б": group_b, "В": group_c, "Г": group_d, "Д": group_e}
+# --- ядро режимов (план 2026-12-01-harness-modes-standard, Task 1): Ж … Р ---------------
+MIDDLE = "средний"
+LIB = ROOT / "scripts" / "lib"
+LIBRARY_JSON = CONFIG / "process-library.json"
+# Метка «роли» механизма на стенде: по ней видно, что «зачем» строки взято из механизма.
+ROLE_MARK = "роль-механизма-стенда"
+ROLE_JOB = "check-builder"
+SWITCH_FILES = ("harness.conf", "models.yaml", "pipeline.yaml")
+
+# harness_modes дерева зовётся отдельным процессом в окружении стенда: picture() и gated()
+# читают HARNESS_CONF и двери из окружения, а окружение пробы трогать нельзя.
+CORE_SNIPPET = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import harness_modes as h
+kind = sys.argv[2]
+if kind == "picture":
+    print(json.dumps(h.picture(*sys.argv[3:4]), ensure_ascii=False))
+else:
+    mode = sys.argv[3]
+    data = h.load()
+    print(json.dumps({i: [h.gated(i), h.allowed(i, mode, data)] for i in sys.argv[4:]},
+                     ensure_ascii=False))
+"""
+
+
+def background_ids(path: Path = LIBRARY_JSON) -> list:
+    """Вселенная «разрешено ли» — фоновые записи process-library.json (спека §3)."""
+    records = json.loads(path.read_text(encoding="utf-8")).get("процессы") or []
+    return [r["id"] for r in records if isinstance(r, dict) and r.get("класс") == "фоновый"]
+
+
+def mode_entries(path: Path = MODES) -> dict:
+    return (load_yaml(path).get("режимы") or {}) if path.is_file() else {}
+
+
+class CoreStand(Stand):
+    """Стенд ядра: свои копии process-library.json и mechanisms.yaml за дверями, подменный
+    tg_send.sh корня (каждый вызов — строка base64 в файле): живой канал не задевается."""
+
+    def __init__(self):
+        super().__init__()
+        shutil.copy(LIBRARY_JSON, self.cfg / "process-library.json")
+        shutil.copy(CONFIG / "mechanisms.yaml", self.cfg / "mechanisms.yaml")
+        self.sent = self.root / "tg-sent.b64"
+        stub = self.root / "scripts" / "tg_send.sh"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text(f'#!/usr/bin/env bash\nprintf "%s" "$*" | base64 -w0 >> "{self.sent}"\n'
+                        f'echo >> "{self.sent}"\n', encoding="utf-8")
+        stub.chmod(0o755)
+        self.set_conf("BACKGROUND_PROCESSES", "on")
+        self.drop_conf("HARNESS_MODE")
+        self.drop_conf("MODE_EXTRA_JOBS")
+
+    def env(self, **extra) -> dict:
+        # Слой установки из образца указывает на живой /etc — на стенде его нет.
+        env = super().env(**extra)
+        env.setdefault("HARNESS_PROCESS_LIBRARY_JSON", str(self.cfg / "process-library.json"))
+        env.setdefault("HARNESS_PROCESS_LIBRARY_LOCAL", str(self.root / "no-local-layer.json"))
+        env.setdefault("HARNESS_USTROJSTVO", str(self.cfg / "mechanisms.yaml"))
+        return env
+
+    def drop_conf(self, key: str) -> None:
+        lines = [l for l in self.conf.read_text(encoding="utf-8").splitlines()
+                 if not l.startswith(f"{key}=")]
+        self.conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def conf_key(self, key: str):
+        return conf_values(self.conf).get(key)
+
+    def drop_snapshots(self) -> None:
+        for sub in ("panel", "state"):
+            shutil.rmtree(self.root / sub / "modes", ignore_errors=True)
+
+    def messages(self) -> list:
+        if not self.sent.is_file():
+            return []
+        return [base64.b64decode(line).decode("utf-8")
+                for line in self.sent.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def core(self, *args):
+        """(значение, причина): вызов harness_modes дерева в окружении стенда."""
+        run = subprocess.run([sys.executable, "-c", CORE_SNIPPET, str(LIB), *args], env=self.env(),
+                             capture_output=True, text=True, timeout=120, cwd=str(self.root))
+        if run.returncode != 0:
+            tail = [l for l in run.stderr.strip().splitlines() if l.strip()]
+            return None, (tail[-1] if tail else f"rc={run.returncode}")
+        try:
+            return json.loads(run.stdout), ""
+        except ValueError:
+            return None, f"не JSON: {run.stdout.strip()[:160]!r}"
+
+    def picture(self, mode: str = ""):
+        return self.core("picture", *([mode] if mode else []))
+
+
+def off_ids(pic) -> set:
+    return {row.get("id") for row in (pic or {}).get("выключено") or []}
+
+
+# --- Ж: одно «разрешено ли» ---------------------------------------------------------------
+def group_zh():
+    print("Ж) одно «разрешено ли»: gated ⇔ allowed, обёртка — тот же ответ")
+    ids = background_ids()
+    check("Ж0 вселенная — фоновые process-library.json (разбором, не пуста)", bool(ids),
+          "фоновых записей нет")
+    s = CoreStand()
+    try:
+        for mode in (LIGHT, MIDDLE):
+            s.set_conf("HARNESS_MODE", mode)
+            answers, why = s.core("decide", mode, *ids)
+            split = sorted(i for i, (gate, ok) in (answers or {}).items() if (gate == "") != bool(ok))
+            check(f"Ж1 {mode}: gated(id) пусто ⇔ allowed(id) для каждого фонового",
+                  bool(ids) and answers is not None and not split and set(answers) == set(ids),
+                  why or f"расходятся: {split[:8]}")
+            wrapper = {pid: allowed(s, pid) for pid in ("check-builder", "nightly-gates", "backup")}
+            differ = sorted(pid for pid, rc in wrapper.items()
+                            if answers is None or (rc == 0) != bool((answers.get(pid) or [None, None])[1]))
+            check(f"Ж2 {mode}: run-background.sh --разрешён = allowed (check-builder, nightly-gates, backup)",
+                  answers is not None and not differ, why or f"расходятся: {differ}; обёртка {wrapper}")
+        pic, why = s.picture(FULL)
+        check("Ж3 полный: picture()['выключено'] == []", pic is not None and pic.get("выключено") == [],
+              why or f"выключено: {str((pic or {}).get('выключено'))[:200]}")
+    finally:
+        s.cleanup()
+
+
+# --- З: цель смены без слепка — образец по всем ключам, поверх запись -------------------
+def all_mode_keys(entries: dict) -> list:
+    seen = []
+    for entry in entries.values():
+        for name in SWITCH_FILES:
+            for key in (entry or {}).get(name) or {}:
+                if (name, key) not in seen:
+                    seen.append((name, key))
+    return seen
+
+
+def file_value(name: str, key: str, conf: Path, cfg: Path):
+    if name == "harness.conf":
+        return conf_values(conf).get(key)
+    return dotted(load_yaml(cfg / name), key)
+
+
+def target_mismatches(s: CoreStand, mode: str) -> tuple:
+    """(расхождения, ключи без цели): каждый ключ любого режима — запись режима, вне её — образец."""
+    entries = mode_entries(s.cfg / "modes.yaml")
+    entry = entries.get(mode) or {}
+    bad, orphan = [], []
+    for name, key in all_mode_keys(entries):
+        own = entry.get(name) or {}
+        want = own[key] if key in own else file_value(name, key, s.pkg_cfg / "harness.conf", s.pkg_cfg)
+        if want is None:
+            orphan.append(f"{name}:{key}")
+            continue
+        if name == "harness.conf":
+            want = str(want)
+        live = file_value(name, key, s.conf, s.cfg)
+        if live != want:
+            bad.append(f"{name} {key}={live!r}≠{want!r}")
+    return bad, orphan
+
+
+def group_z():
+    print("З) цель смены: вход без слепка — образец по ВСЕМ ключам, поверх — запись режима")
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        (s.root / "panel" / "modes" / f"{MIDDLE}.json").unlink(missing_ok=True)
+        run = s.mode(MIDDLE)
+        bad, orphan = target_mismatches(s, MIDDLE)
+        check("З1 лёгкий → средний без слепка: ключи записи — как в записи, прочие — образец пакета",
+              run.returncode == 0 and not bad, f"rc={run.returncode} {run.stderr.strip()[-160:]}; {bad[:6]}")
+        check("З2 нет ключей без цели (ни в записи, ни в образце)", run.returncode == 0 and not orphan,
+              f"rc={run.returncode}; без цели: {orphan[:8]}")
+        sample = conf_values(s.pkg_cfg / "harness.conf")
+        named = {k: (s.conf_key(k), sample.get(k)) for k in ("MODEL_CALLS_PER_DAY", "MAX_COMPACTS")}
+        top = (dotted(load_yaml(s.cfg / "models.yaml"), "умолчание"),
+               dotted(load_yaml(s.pkg_cfg / "models.yaml"), "умолчание"))
+        check("З3 MODEL_CALLS_PER_DAY, MAX_COMPACTS и «умолчание» models.yaml — значения образца",
+              run.returncode == 0 and all(live == want for live, want in named.values()) and top[0] == top[1],
+              f"rc={run.returncode}; (живое, образец): {named}, умолчание {top}")
+    finally:
+        s.cleanup()
+
+
+# --- И: печать без довода ------------------------------------------------------------------
+def names_word(line: str, word: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", line) is not None
+
+
+def group_i():
+    print("И) harness-mode.py без довода: режим и строка на каждое выключенное")
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        before = s.conf.read_bytes()
+        run = s.mode()
+        pic, why = s.picture(LIGHT)
+        off = sorted(off_ids(pic))
+        lines = run.stdout.splitlines()
+        rows = [l for l in lines[1:] if any(names_word(l, pid) for pid in off)]
+        unnamed = [pid for pid in off if not any(names_word(l, pid) for l in lines[1:])]
+        check("И1 первая строка «режим: лёгкий», код 0",
+              run.returncode == 0 and lines[:1] == [f"режим: {LIGHT}"],
+              f"rc={run.returncode}; {(run.stdout + run.stderr).strip()[-200:]!r}")
+        check("И2 строк выключенного = len(picture()['выключено']), каждое id названо",
+              pic is not None and bool(off) and len(rows) == len(off) and not unnamed,
+              why or f"строк {len(rows)} из {len(off)}; не названы: {unnamed[:6]}")
+        check("И3 печать ничего не пишет", s.conf.read_bytes() == before, "harness.conf изменён")
+    finally:
+        s.cleanup()
+
+
+# --- К: подключить одно задание (§2ж) ----------------------------------------------------
+def group_k():
+    print("К) --подключить / MODE_EXTRA_JOBS: по одному, слепком, не переезжает")
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        before = allowed(s, "check-builder")
+        run = s.mode("--подключить", "check-builder")
+        after = allowed(s, "check-builder")
+        check("К1 лёгкий: --подключить check-builder — разрешён (до — погашен)",
+              before == 1 and run.returncode == 0 and after == 0,
+              f"до rc={before}, после rc={after}; подключить rc={run.returncode} {run.stderr.strip()[-160:]}")
+        s.mode(FULL)
+        s.mode(LIGHT)
+        again = allowed(s, "check-builder")
+        check("К2 лёгкий → полный → лёгкий: check-builder по-прежнему подключён", after == 0 and again == 0,
+              f"rc={again}, MODE_EXTRA_JOBS={s.conf_key('MODE_EXTRA_JOBS')!r}")
+        (s.root / "panel" / "modes" / f"{MIDDLE}.json").unlink(missing_ok=True)
+        to_middle = s.mode(MIDDLE)
+        check("К3 лёгкий → средний без слепка: MODE_EXTRA_JOBS пуст",
+              after == 0 and to_middle.returncode == 0 and s.conf_key("MODE_EXTRA_JOBS") == "",
+              f"rc={to_middle.returncode} {to_middle.stderr.strip()[-120:]}; "
+              f"MODE_EXTRA_JOBS={s.conf_key('MODE_EXTRA_JOBS')!r}")
+        wrong = s.mode("--подключить", "нет-такого")
+        check("К4 --подключить нет-такого — код 2", wrong.returncode == 2 and run.returncode == 0,
+              f"rc={wrong.returncode}; известный id rc={run.returncode}")
+    finally:
+        s.cleanup()
+    group_k_old_snapshot()
+
+
+def group_k_old_snapshot():
+    # Слепок, снятый до ключа подключённого: подключённое лёгкого не должно переехать с ним.
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        joined = s.mode("--подключить", "check-builder")
+        entry = mode_entries(s.cfg / "modes.yaml").get(MIDDLE) or {}
+        old = {name: {k: v for k, v in (entry.get(name) or {}).items() if k != "MODE_EXTRA_JOBS"}
+               for name in SWITCH_FILES}
+        snap = s.root / "panel" / "modes" / f"{MIDDLE}.json"
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+        run = s.mode(MIDDLE)
+        check("К5 слепок старого вида без MODE_EXTRA_JOBS: подключённое не переезжает, ключ = \"\"",
+              joined.returncode == 0 and run.returncode == 0 and s.conf_key("MODE_EXTRA_JOBS") == "",
+              f"подключить rc={joined.returncode}; смена rc={run.returncode} {run.stderr.strip()[-120:]}; "
+              f"MODE_EXTRA_JOBS={s.conf_key('MODE_EXTRA_JOBS')!r}")
+    finally:
+        s.cleanup()
+
+
+# --- Л: живая карта вне режима (C3) ---------------------------------------------------------
+def group_l():
+    print("Л) живая карта работает в каждом режиме")
+    carriers = sorted(m for m, e in mode_entries().items()
+                      if "LIVE_MAP_ENABLED" in ((e or {}).get("harness.conf") or {}))
+    check("Л1 ни одна запись режима не несёт LIVE_MAP_ENABLED", MODES.is_file() and not carriers,
+          f"несут: {carriers}")
+    s = CoreStand()
+    try:
+        s.set_conf("LIVE_MAP_ENABLED", "1")
+        seen = []
+        for mode in (FULL, LIGHT, FULL):
+            s.drop_snapshots()
+            run = s.mode(mode)
+            seen.append((mode, run.returncode, s.conf_key("LIVE_MAP_ENABLED")))
+        check("Л2 полный → лёгкий → полный без слепков: LIVE_MAP_ENABLED = \"1\" на каждом шаге",
+              all(rc == 0 and value == "1" for _, rc, value in seen), f"(режим, rc, значение): {seen}")
+        rcs = {}
+        for mode in (FULL, LIGHT, MIDDLE):
+            s.set_conf("HARNESS_MODE", mode)
+            rcs[mode] = allowed(s, "live-map")
+        check("Л3 --разрешён live-map → 0 в каждом режиме", set(rcs.values()) == {0}, f"{rcs}")
+        group_l_old_snapshot(s)
+    finally:
+        s.cleanup()
+
+
+def group_l_old_snapshot(s: CoreStand) -> None:
+    # Слепки среза 1 несут LIVE_MAP_ENABLED="0": ключа нет в all_keys, значит слепок его не возвращает.
+    s.set_conf("LIVE_MAP_ENABLED", "1")
+    s.drop_conf("HARNESS_MODE")
+
+    def old_snapshot(mode: str) -> None:
+        path = s.root / "panel" / "modes" / f"{mode}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"harness.conf": {"SPEED_MODE": "slow", "LIVE_MAP_ENABLED": "0"},
+                                    "models.yaml": {}, "pipeline.yaml": {}}), encoding="utf-8")
+    old_snapshot(LIGHT)
+    to_light = s.mode(LIGHT)
+    kept_light = s.conf_key("LIVE_MAP_ENABLED")
+    old_snapshot(FULL)
+    show = s.mode(FULL, "--показать")
+    to_full = s.mode(FULL)
+    check("Л4 слепок старого вида с LIVE_MAP_ENABLED=\"0\": вход в лёгкий и полный оставляет \"1\", --показать — код 0",
+          to_light.returncode == 0 and to_full.returncode == 0 and show.returncode == 0
+          and kept_light == "1" and s.conf_key("LIVE_MAP_ENABLED") == "1",
+          f"rc: лёгкий {to_light.returncode}, показать {show.returncode}, полный {to_full.returncode}; "
+          f"значение после лёгкого {kept_light!r}, после полного {s.conf_key('LIVE_MAP_ENABLED')!r}; "
+          f"{show.stderr.strip()[-120:]}")
+
+
+# --- М: средний и «зачем» ---------------------------------------------------------------
+def map_object_ids() -> set:
+    return {o.get("id") for o in load_yaml(CONFIG / "live-map.yaml").get("объекты") or []}
+
+
+def group_m():
+    print("М) средний: данные; смена opus; карта_серым; «зачем» правилом панели")
+    entries = mode_entries()
+    middle = entries.get(MIDDLE) or {}
+    check("М1 средний есть и не черновик", bool(middle) and middle.get("статус") != "черновик"
+          and bool(middle.get("задания")), f"запись: {str(middle)[:120]!r}")
+    jobs = {j.get("имя") for j in load_yaml(CONFIG / "system-jobs.yaml").get("задания") or []}
+    library = {r.get("id") for r in json.loads(LIBRARY_JSON.read_text(encoding="utf-8"))["процессы"]}
+    names = [str(j).lstrip("+") for j in middle.get("задания") or []]
+    lost = sorted(n for n in names if n not in jobs or n not in library)
+    check("М2 каждое имя заданий среднего — в system-jobs.yaml и process-library.json",
+          bool(names) and not lost, f"нет: {lost}" if lost else "заданий нет")
+    sample = conf_values(CONFIG / "harness.conf")
+    docs = {n: load_yaml(CONFIG / n) for n in ("models.yaml", "pipeline.yaml")}
+    alien = [f"harness.conf:{k}" for k in middle.get("harness.conf") or {} if k not in sample]
+    alien += [f"{n}:{k}" for n in docs for k in middle.get(n) or {} if dotted(docs[n], k) is None]
+    check("М3 каждый ключ записи среднего есть в своём образце",
+          bool(middle.get("harness.conf")) and not alien, f"нет в образце: {alien[:8]}")
+    shifts = {m: ((e or {}).get("models.yaml") or {}).get("модели.смена")
+              for m, e in entries.items() if m != FULL}
+    check("М4 модели.смена = opus в записи каждого не-полного режима",
+          bool(shifts) and set(shifts.values()) == {"opus"}, f"{shifts}")
+    ids = map_object_ids()
+    grey = {m: list((e or {}).get("карта_серым") or []) for m, e in entries.items()}
+    stray = sorted({g for gs in grey.values() for g in gs} - ids)
+    checks_grey = sorted(m for m, gs in grey.items() if "checks" in gs)
+    light_has = "карта_серым" in (entries.get(LIGHT) or {})
+    check("М5 карта_серым ⊆ объектов live-map.yaml, «checks» серым нет ни в одном режиме",
+          bool(ids) and light_has and not stray and not checks_grey,
+          f"чужие: {stray}; checks у {checks_grey}; у лёгкого поле есть: {light_has}")
+    share = [m for m in (LIGHT, MIDDLE) if not (entries.get(m) or {}).get("доля_недели_pro")]
+    check("М6 доля_недели_pro есть у лёгкого и среднего", not share, f"нет у: {share}")
+    group_m_why()
+
+
+def mark_role(text: str, paths: list) -> str:
+    """Роль механизма первого из путей записи заменена меткой — текстом по якорю «- файл: <путь>»."""
+    lines = text.splitlines(keepends=True)
+    for path in paths:
+        start = next((i for i, l in enumerate(lines) if l.rstrip() == f"- файл: {path}"), None)
+        if start is None:
+            continue
+        for i in range(start + 1, len(lines)):
+            if lines[i].startswith("- "):
+                break
+            if lines[i].startswith("  роль:"):
+                end = i + 1
+                # Продолжение многострочной роли — отступ 4 или пустая строка внутри кавычек.
+                while end < len(lines) and (lines[end].startswith("    ") or not lines[end].strip()):
+                    end += 1
+                lines[i:end] = [f"  роль: {ROLE_MARK}\n"]
+                return "".join(lines)
+    return text
+
+
+def group_m_why():
+    # Стенд: у ROLE_JOB нет «зачем», а его механизм несёт помеченную «роль» — строка обязана взять её.
+    s = CoreStand()
+    try:
+        path = s.cfg / "process-library.json"
+        library = json.loads(path.read_text(encoding="utf-8"))
+        record = next(r for r in library["процессы"] if r.get("id") == ROLE_JOB)
+        record.pop("зачем", None)
+        path.write_text(json.dumps(library, ensure_ascii=False), encoding="utf-8")
+        mechanisms = s.cfg / "mechanisms.yaml"
+        mechanisms.write_text(mark_role(mechanisms.read_text(encoding="utf-8"),
+                                        [*(record.get("механизмы") or []), *(record.get("файлы") or [])]),
+                              encoding="utf-8")
+        roles = [m.get("роль") for m in load_yaml(mechanisms).get("механизмы") or [] if isinstance(m, dict)]
+        landed = roles.count(ROLE_MARK) == 1
+        pic, why = s.picture(LIGHT)
+        rows = (pic or {}).get("выключено") or []
+        empty = [r.get("id") for r in rows if not str(r.get("зачем") or "").strip()]
+        mine = next((r for r in rows if r.get("id") == ROLE_JOB), {})
+        check("М7 «зачем» каждой строки выключенного непусто; без поля — «роль» механизма",
+              landed and bool(rows) and not empty and mine.get("зачем") == ROLE_MARK,
+              why or f"пустые: {empty[:6]}; {ROLE_JOB}: {str(mine.get('зачем'))[:80]!r}; метка легла: {landed}")
+    finally:
+        s.cleanup()
+
+
+# --- Н: единство разбора ------------------------------------------------------------------
+def py_literals(path: Path, text: str) -> list:
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return [f"{path.relative_to(ROOT)}: не разбирается"]
+    kinds = {tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    hits = []
+    for tok in tokens:
+        if tok.type not in kinds:
+            continue
+        body = re.sub(r"""^[rbufRBUF]*('''|\"\"\"|'|")""", "", tok.string)
+        body = re.sub(r"""('''|\"\"\"|'|")$""", "", body)
+        if body == "modes.yaml" or body.endswith("/modes.yaml"):
+            hits.append(f"{path.relative_to(ROOT)}:{tok.start[0]}")
+    return hits
+
+
+def modes_literals(path: Path) -> list:
+    """Места кода, где строка равна modes.yaml или кончается на /modes.yaml (не комментарий)."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix == ".py":
+        return py_literals(path, text)
+    hits = []
+    for number, line in enumerate(text.splitlines(), 1):
+        code = re.sub(r"(^|\s)#.*$", "", line)
+        if re.search(r"(^|[\s\"'/=])modes\.yaml(?![\w.-])", code):
+            hits.append(f"{path.relative_to(ROOT)}:{number}")
+    return hits
+
+
+def code_files() -> list:
+    """.py и .sh под scripts/ и harness/, кроме проб (test_* в любом каталоге)."""
+    found = []
+    for top in ("scripts", "harness"):
+        for dirpath, dirnames, filenames in os.walk(ROOT / top):
+            dirnames[:] = [d for d in dirnames if d not in ("__pycache__", "node_modules")]
+            found += [Path(dirpath) / f for f in filenames
+                      if f.endswith((".py", ".sh")) and not f.startswith("test_")]
+    return found
+
+
+def drop_light_job(text: str, job: str) -> str:
+    """Задание убрано из списка «задания» лёгкого — текстом, в пределах записи лёгкого."""
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, l in enumerate(lines) if l.rstrip() == f"  {LIGHT}:"), None)
+    if start is None:
+        return text
+    for i in range(start + 1, len(lines)):
+        if re.match(r"^  \S", lines[i]):
+            break
+        if lines[i].startswith("    задания:") and "[" in lines[i]:
+            item = re.escape(job)
+            lines[i] = re.sub(rf"(?<=\[){item}, ?|, ?{item}(?=[,\]])|(?<=\[){item}(?=\])", "", lines[i], count=1)
+            return "".join(lines)
+        if lines[i].strip() == f"- {job}" and lines[i].startswith("      "):
+            del lines[i]
+            return "".join(lines)
+    return text
+
+
+def group_n():
+    print("Н) единство: modes.yaml разбирает только harness_modes.py")
+    files = code_files()
+    owner = LIB / "harness_modes.py"
+    strangers = [hit for f in files if f != owner for hit in modes_literals(f)]
+    check("Н1 литерал modes.yaml — только в scripts/lib/harness_modes.py",
+          len(files) > 50 and bool(modes_literals(owner)) and not strangers,
+          f"ещё у: {strangers[:6]}; файлов кода {len(files)}")
+    check("Н2 harness_modes.py не открывает process-library.json сам (только process_library.py)",
+          "process-library.json" not in owner.read_text(encoding="utf-8"),
+          "в harness_modes.py есть литерал process-library.json")
+    job = "resource-report"
+    s = CoreStand()
+    try:
+        s.set_conf("HARNESS_MODE", LIGHT)
+        rc_before = allowed(s, job)
+        pic_before, why_before = s.picture(LIGHT)
+        path = s.cfg / "modes.yaml"
+        count = len(mode_entries(path))
+        path.write_text(drop_light_job(path.read_text(encoding="utf-8"), job), encoding="utf-8")
+        mutated = mode_entries(path)
+        landed = (len(mutated) == count and job not in ((mutated.get(LIGHT) or {}).get("задания") or [])
+                  and job in ((mode_entries().get(LIGHT) or {}).get("задания") or []))
+        rc_after = allowed(s, job)
+        pic_after, why_after = s.picture(LIGHT)
+        check("Н3 мутация копии modes.yaml (resource-report из лёгкого) меняет обёртку и picture() одинаково",
+              landed and rc_before == 0 and rc_after == 1 and pic_before is not None and pic_after is not None
+              and job not in off_ids(pic_before) and job in off_ids(pic_after),
+              why_before or why_after or f"мутация легла: {landed}; обёртка {rc_before}→{rc_after}; "
+              f"picture выключено {job in off_ids(pic_before)}→{job in off_ids(pic_after)}")
+        answers, why = s.core("decide", LIGHT, job)
+        check("Н4 после мутации gated и allowed оба гасят мутированное задание",
+              landed and answers is not None and answers[job][0] != "" and answers[job][1] is False,
+              why or f"{answers}; мутация легла: {landed}")
+    finally:
+        s.cleanup()
+    group_n_library_door()
+
+
+def group_n_library_door():
+    # Записи нет в библиотеке проекта: увидеть её picture() может только через дверь стенда.
+    s = CoreStand()
+    try:
+        path = s.cfg / "process-library.json"
+        library = json.loads(path.read_text(encoding="utf-8"))
+        library["процессы"].append({"id": "probe-only-job", "название": "запись стенда", "класс": "фоновый",
+                                    "запуск": "крон", "зачем": "только на стенде", "файлы": []})
+        path.write_text(json.dumps(library, ensure_ascii=False), encoding="utf-8")
+        pic, why = s.picture(LIGHT)
+        check("Н5 picture() берёт записи через process_library (дверь HARNESS_PROCESS_LIBRARY_JSON)",
+              "probe-only-job" in off_ids(pic), why or "запись стенда не видна")
+    finally:
+        s.cleanup()
+
+
+# --- О: весть о смене --------------------------------------------------------------------
+def group_o():
+    print("О) весть: одна на смену, ноль на повтор и --показать")
+    s = CoreStand()
+    try:
+        s.set_conf("HARNESS_MODE", FULL)
+        run = s.mode(LIGHT)
+        sent = s.messages()
+        pic, why = s.picture(LIGHT)
+        found = re.search(r"выключилось:\s*(\d+)", sent[0]) if len(sent) == 1 else None
+        count = len(off_ids(pic))
+        check("О1 полный → лёгкий: ровно одно сообщение «Режим: полный → лёгкий.»",
+              run.returncode == 0 and len(sent) == 1 and sent[0].startswith(f"Режим: {FULL} → {LIGHT}."),
+              f"rc={run.returncode}; сообщений {len(sent)}: {[m[:80] for m in sent]}")
+        check("О2 выключилось M = len(picture('лёгкий')['выключено'])",
+              pic is not None and count > 0 and found is not None and int(found.group(1)) == count,
+              why or f"в вести {found.group(1) if found else None}, в картине {count}")
+        s.mode(LIGHT)
+        s.mode(LIGHT, "--показать")
+        check("О3 повтор лёгкого и --показать — ноль новых сообщений",
+              len(sent) == 1 and len(s.messages()) == len(sent),
+              f"после смены {len(sent)}, после повтора и показа {len(s.messages())}")
+    finally:
+        s.cleanup()
+
+
+# --- П: команды установщика (F4) -------------------------------------------------------
+def force_middle_draft(path: Path) -> bool:
+    """Средний на копии — черновик (вставка строки по якорю); True, если так и читается."""
+    if (mode_entries(path).get(MIDDLE) or {}).get("статус") != "черновик":
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        at = next((i for i, l in enumerate(lines) if l.rstrip() == f"  {MIDDLE}:"), None)
+        if at is not None:
+            lines.insert(at + 1, "    статус: черновик\n")
+            path.write_text("".join(lines), encoding="utf-8")
+    return (mode_entries(path).get(MIDDLE) or {}).get("статус") == "черновик"
+
+
+def group_p():
+    print("П) harness_modes.py check-name / current — без дерева проекта")
+    s = CoreStand()
+    try:
+        lib = s.root / "pkg" / "harness" / "scripts" / "lib"
+        lib.mkdir(parents=True)
+        for name in ("harness_modes.py", "config.py"):
+            shutil.copy(LIB / name, lib / name)
+        path = s.cfg / "modes.yaml"
+        draft = force_middle_draft(path)
+
+        def call(*args):
+            return subprocess.run([sys.executable, "-I", str(lib / "harness_modes.py"), *args],
+                                  env=s.env(HARNESS_MODES=str(path)), capture_output=True, text=True,
+                                  timeout=60, cwd=str(s.root))
+        runs = {name: call("check-name", name) for name in (LIGHT, "нет-такого", MIDDLE)}
+        codes = {name: run.returncode for name, run in runs.items()}
+        check("П1 check-name: лёгкий → 0, нет-такого → 2, средний-черновик → 3",
+              draft and codes == {LIGHT: 0, "нет-такого": 2, MIDDLE: 3},
+              f"черновик на стенде: {draft}; коды {codes}; {runs[LIGHT].stderr.strip()[-120:]!r}")
+        s.drop_conf("HARNESS_MODE")
+        empty = call("current")
+        s.set_conf("HARNESS_MODE", LIGHT)
+        light = call("current")
+        check("П2 current: без ключа — пустая строка, с HARNESS_MODE=\"лёгкий\" — «лёгкий»",
+              empty.returncode == 0 and empty.stdout.strip() == "" and light.returncode == 0
+              and light.stdout.strip() == LIGHT,
+              f"без ключа rc={empty.returncode} {empty.stdout!r} {empty.stderr.strip()[-100:]!r}; "
+              f"с ключом rc={light.returncode} {light.stdout!r}")
+    finally:
+        s.cleanup()
+
+
+# --- Р: смена opus в каждом режиме (F1) ------------------------------------------------
+def package_dir() -> Path:
+    sys.path.insert(0, str(LIB))
+    import config
+    return Path(config.katalog_paketa())
+
+
+def live_edit_values(path: Path) -> list:
+    rows = (load_yaml(path).get("живые_правки") or []) if path.is_file() else []
+    return [r.get("значение") for r in rows if isinstance(r, dict) and r.get("id") == "модель-смена"]
+
+
+def shift_walk(s: CoreStand) -> list:
+    """(шаг, rc, модели.смена) после каждого перехода и каждого входа без каталога слепков."""
+    seen = []
+
+    def step(name: str, mode: str, fresh: bool) -> None:
+        if fresh:
+            s.drop_snapshots()
+        run = s.mode(mode)
+        seen.append((name, run.returncode, dotted(load_yaml(s.cfg / "models.yaml"), "модели.смена")))
+    s.mode(LIGHT)
+    step("лёгкий → полный без слепка", FULL, True)
+    step("полный → средний без слепка", MIDDLE, True)
+    step("средний → лёгкий", LIGHT, False)
+    for mode in (FULL, MIDDLE, LIGHT):
+        step(f"вход в {mode} без слепков", mode, True)
+    return seen
+
+
+def stand_with_shift(pkg_models: Path, shift: str) -> tuple:
+    """Стенд, чей образец models.yaml — копия образца пакета со сменой shift; (стенд, легло ли)."""
+    s = CoreStand()
+    sample = s.pkg_cfg / "models.yaml"
+    text = re.sub(r"(?m)^(  смена:[ \t]*)\S+", r"\g<1>" + shift, pkg_models.read_text(encoding="utf-8"), count=1)
+    sample.write_text(text, encoding="utf-8")
+    return s, dotted(load_yaml(sample), "модели.смена") == shift
+
+
+def group_r():
+    print("Р) смена — opus в каждом режиме, включая полный без слепка")
+    pkg = package_dir()
+    pkg_models = pkg / "harness" / "config" / "models.yaml"
+    sample = dotted(load_yaml(pkg_models), "модели.смена") if pkg_models.is_file() else None
+    edits = {"проект": live_edit_values(CONFIG / "system-jobs.yaml"),
+             "пакет": live_edit_values(pkg / "harness" / "config" / "system-jobs.yaml")}
+    check("Р1 образец пакета models.yaml: модели.смена = opus", sample == "opus",
+          f"{pkg_models}: смена={sample!r}")
+    check("Р2 живая правка модель-смена = opus в проекте и пакете",
+          all(v == ["opus"] for v in edits.values()), f"{edits}")
+    if not pkg_models.is_file():
+        check("Р3 переходы со сменой opus", False, f"нет образца {pkg_models}")
+        return
+    s, landed = stand_with_shift(pkg_models, "opus")
+    try:
+        seen = shift_walk(s)
+        wrong = [x for x in seen if x[1] != 0 or x[2] != "opus"]
+        check("Р3 образец стенда — копия пакета со сменой opus: после КАЖДОГО перехода модели.смена = opus",
+              landed and bool(seen) and not wrong, f"образец лёг: {landed}; (шаг, rc, смена): {wrong[:4]}")
+    finally:
+        s.cleanup()
+    s, landed = stand_with_shift(pkg_models, "sonnet")
+    try:
+        seen = shift_walk(s)
+        check("Р4 контроль глаза: образец стенда «смена: sonnet» — после полного без слепка проба видит не-opus",
+              landed and any(shift != "opus" for _, _, shift in seen), f"образец лёг: {landed}; {seen}")
+    finally:
+        s.cleanup()
+
+
+GROUPS = {"А": group_a, "Б": group_b, "В": group_c, "Г": group_d, "Д": group_e,
+          "Ж": group_zh, "З": group_z, "И": group_i, "К": group_k, "Л": group_l, "М": group_m,
+          "Н": group_n, "О": group_o, "П": group_p, "Р": group_r}
 
 
 def main(argv) -> int:

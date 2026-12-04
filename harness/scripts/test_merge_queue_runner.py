@@ -595,6 +595,24 @@ def case_kinds_red_selection(tmp: Path) -> None:
     s.finish()
 
 
+
+def case_kinds_quarantine_new_red(tmp: Path) -> None:
+    # БОЛЬНОЙ СЛУЧАЙ 03.12.2026: красные под карантином master входили в master, поезд их ловил у копии.
+    # Поломка: код 0 выбора runner принят на веру при строке «ПЛОХО» (её простил карантин коробки),
+    # а на master проба зелёна.
+    print("(к8) RUNNER_KINDS=ворота: красная под карантином на runner, зелёная на master")
+    held = {"ступени": {"выбор": {"код": 0, "вывод": f"  ПЛОХО · {THERE_NAME} (код 1)\n"
+                                  f"  карантин · {THERE_NAME} — красный, карточка стенд, до 2099-01-01\n"}}}
+    s = RunnerStand(tmp / "к8", kinds="ворота", answers=[held])
+    branch, _ = branch_with(s, "k8", {"scripts/node_lib.py": GREEN_CHANGE.format("к8")})
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json")
+    check("(к8) код 3, master на месте, ступень выбор, красные [проба-узла], машина runner",
+          (3, master, "выбор", [THERE_NAME], "runner"),
+          (code, s.sha(), data.get("ступень"), data.get("красные"), data.get("машина")))
+    s.finish()
+
+
 def case_kinds_here_split(tmp: Path) -> None:
     # Поломка: имя «здесь» уехало на runner или не гонится вовсе (разбиение теряет локальную часть);
     # строки gate.check runner смешаны со здешними (§5.2).
@@ -740,7 +758,8 @@ def case_journal_registered(_tmp: Path) -> None:
 
 CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, case_shadow_match_and_count,
          case_shadow_late_old_pair, case_shadow_flake,
-         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_here_split,
+         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_quarantine_new_red,
+         case_kinds_here_split,
          case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_journal_registered)
 
 

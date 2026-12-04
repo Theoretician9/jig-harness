@@ -129,6 +129,24 @@ case_check "идущих нет, 1 завис, действие не задан�
 case_check "весть о зависшем называет «завис»" \
     "да" "$(grep -q "завис" <<< "$(verdict_text 0 1 0 60 сообщить)" && echo да || echo нет)"
 
+# Ворота целиком (живые тела): при смене аккаунта срок только сообщает — помощников
+# не обрывать (слово владельца 02.11.2026), даже при ключе «ротировать».
+echo "── СМЕНА АККАУНТА: срок ожидания вышел, ключ «ротировать» — ворота только сообщают ──"
+GATE_SH="$STAND/gate.sh"
+{ body rotation_helpers_verdict; body помощники_для_ротации; body действие_по_сроку_помощников
+  body rotation_helpers_gate; } > "$GATE_SH"
+gate() {  # $1 = ACCOUNT_ROTATION; идут 2, ждали 10 мин из 5 → «слово;код» ворот
+    bash -c 'set -uo pipefail; source "$1"
+        judge_work() { :; }; helpers_stood_in_limit() { echo 0; }
+        ROTATE_OWNER_OVERRIDE=0 JUDGE_AT=$(date +%s) JUDGE_HELPERS=2 JUDGE_HUNG=0
+        ROTATION_WAITED_SEC=600 ROTATION_WAITED_AT=$(date +%s)
+        ACCOUNT_ROTATION="$2" ROTATE_HELPERS_WAIT_MAX_MIN=5 ROTATE_HELPERS_TIMEOUT_ACTION=ротировать
+        rc=0; "$3" || rc=$?
+        printf "%s;%s\n" "${ROTATION_GATE_WORD%%:*}" "$rc"' _ "$GATE_SH" "$1" rotation_helpers_gate 2>&1
+}
+case_check "смена аккаунта, срок вышел, «ротировать» — весть, помощников не обрываем" "сообщить;1" "$(gate 1)"
+case_check "без смены аккаунта тот же срок — ключ как есть, ротация идёт" "ротировать;0" "$(gate 0)"
+
 # ── 2. ожидание без паузы (R-9) ─────────────────────────────────────────────
 WAITED="$STAND/waited.sh"
 body rotation_waited_sec > "$WAITED"
@@ -510,6 +528,15 @@ case_check "С10 пауза на стенде поставлена" "да" \
 run
 case_check "С10 на паузе метка живости флага свежая (моложе 60 с)" "свежая" \
     "$([ -e "$FLAG" ] && [ $(( $(date +%s) - $(stat -c %Y "$FLAG") )) -lt 60 ] && echo свежая || echo старая)"
+
+echo "С11. --account-switch (выбор владельца в боте) отвязывается сразу: ворот на входе нет"
+stand live
+run --account-switch
+sleep 0.5   # подставной setsid пишет фоном
+case_check "С11 --account-switch при идущем помощнике — код 0, отвязанный процесс есть" \
+    "0 есть" "$(cat "$T/rc") $([ -s "$T/detached.txt" ] && echo есть || echo нет)"
+case_check "С11 сказано «сторож запущен отдельным процессом»" \
+    "да" "$(yes_no grep -q 'сторож запущен отдельным процессом' "$T/log/run.$RUN_N")"
 
 printf '\nРОТАЦИЯ ЖДЁТ ПОМОЩНИКОВ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

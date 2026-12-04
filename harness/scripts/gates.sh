@@ -398,6 +398,9 @@ done
 # merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
 # молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
 проверка "очередь через runner" python3 scripts/test_merge_queue_runner.py
+# Мутации через второй сервер: без пробы прибор молча гнал бы всё здесь или, получив
+# предел runner, перегонял бы локально — удвоенный потолок.
+проверка "мутации через runner" bash scripts/test_mutation_probe_runner.sh
 # Разбор команд входа runner и задания — единственная граница второго сервера:
 # правка разбора без самотеста в воротах прошла бы зелёной (спека runner §7.7).
 проверка "вход runner"    python3 harness/runner/runner-entry --selftest
@@ -413,6 +416,7 @@ done
 # Проба «предел» идёт только живьём на сервере; в воротах — её синтаксис.
 проверка "предел runner" bash -n harness/runner/runner-probe-limit.sh
 проверка "дверь runner" python3 scripts/test_remote_run.py
+проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
 проверка "слово владельца сверено с Telegram" python3 scripts/test_owner_word_telegram.py
 проверка "трение коммита" python3 scripts/test_commit_friction.py
@@ -917,6 +921,8 @@ if [ "${1:-}" = "--всё" ]; then
     # Пул и кэш ворот: проба гонит свои стенды (около 40 с), полные ворота не трогает.
     проверка "ворота параллельно и с кэшем" python3 scripts/test_gates_parallel_cache.py
     проверка "ворота: пределы и вложенность" python3 scripts/test_gates_bounds.py
+    # Автовходы кэша: свой стенд из семи проверок и пятнадцать прогонов ворот на нём.
+    проверка "ворота: автовходы кэша" python3 scripts/test_gates_auto_inputs.py
     # Ставит из публичной сборки (в ней манифест слоя 1), а не из сырого пакета.
     проверка "установка ставит из сборки" python3 scripts/test_install_probe_built_tree.py
     # Живая проверка дозора позднего выхода: поднимает свою tmux-сессию,
@@ -973,6 +979,9 @@ if [ "${1:-}" = "--всё" ]; then
     # Одна цепочка выката (спека §5.1): тесты продукта до лока и ворот, --проверка, потолки шагов
     # прода, отказ STACK_RUN_AS root. Разбор файла проверок и тестовый этап — две пробы к ней.
     проверка "этапы выката"     bash scripts/test_deploy_stages.sh
+    # Живость под потолком и с фазой, подъём отката с живостью, сверка служб выката с compose
+    # (письма копий sample-34 и sample-11 21–22.11): исправный выкат не виснет и не зовётся аварией.
+    проверка "живость и службы выката" bash scripts/test_deploy_liveness.sh
     проверка "разбор файла проверок продукта" python3 scripts/test_server_checks_lib.py
     проверка "тестовый этап двери" bash scripts/test_door_checks.sh
     # Этапы D/I: скан образа до ворот, политика critical-fixable | warn, «скан не прочитан» не зелёное.
@@ -1042,6 +1051,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "преемник: скорость" python3 scripts/test_rotation_successor_speed.py
     проверка "преемник: обновление" python3 scripts/test_rotation_successor_update.py
     проверка "виджет статуса" python3 scripts/test_status_widget.py
+    проверка "виджет статуса: без сирот" python3 scripts/test_widget_orphans.py
     проверка "статус картинкой по задачам" python3 scripts/test_status_picture.py
     проверка "ведение карты" python3 scripts/test_devmap_keeper.py
     проверка "принудительный выход отвечает на диалог" bash scripts/test_warden_forced_exit_confirm.sh
@@ -1085,10 +1095,22 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "актуальный RFC"   python3 scripts/test_standard_current.py
     проверка "фоновая обёртка"  bash scripts/test_run_background.sh
     проверка "режимы харнеса"   python3 scripts/test_harness_modes.py
+    проверка "режим на панели"   python3 scripts/test_panel_mode.py
+    проверка "показ режима процессов"   python3 scripts/test_process_mode_view.py
     проверка "порт после смены" bash scripts/test_shift_leftover_port.sh
     проверка "пинок сторожа"    bash scripts/test_warden_kick.sh
     проверка "начало сторожа"   bash scripts/test_warden_pane_flag.sh
     проверка "кнопка будит смену" python3 scripts/test_button_press_wakes_shift.py
+    # Паспорта обещают ворота, а строки не было — «кто зовёт» и «население кода» краснели.
+    # Все на своих стендах; дольше всех диспетчер при выключенном харнесе (~40 с соло).
+    проверка "диспетчер: харнес выключен" bash scripts/test_dispatcher_harness_off.sh
+    проверка "один судья двух смен" python3 scripts/test_finishing_shift_judges.py
+    проверка "тревога входа runner" python3 scripts/test_runner_entry_alarm.py
+    проверка "хранилище ответов git" python3 scripts/test_git_store.py
+    проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
+    проверка "секреты: значение, не имя" bash scripts/test_check_secrets_letters.sh
+    проверка "секреты в логах: все env" python3 scripts/test_secret_in_logs_env_sources.py
+    проверка "окно компакта агента" bash scripts/test_start_agent_window.sh
     for f in scripts/work-queue.py scripts/compare-with-package.py \
                 scripts/download_attachment.py scripts/orders.py \
                 scripts/check-cyrillic-in-names.py \

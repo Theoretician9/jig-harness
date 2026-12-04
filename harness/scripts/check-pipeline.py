@@ -50,7 +50,15 @@ def _дерево_коммита() -> Path:
     помощника идёт из его git worktree: git зовёт хук с cwd = корень того
     дерева. Корень кода (импорты, конфиг) остаётся КОРЕНЬ. Вне репозитория
     (прогон руками из чужого каталога) — КОРЕНЬ, как и прежде.
+
+    Дверь HARNESS_PAPERS_ROOT — корень бумаг стенда пробы. Стенд не git-дерево,
+    и откат на КОРЕНЬ пускал судью безопасности сканировать секреты по всему
+    боевому репозиторию: 03.12.2026 так висели 25 сирот check-secrets.sh из
+    пробы виджета. Окружение — единственное, что доходит до всех детей стенда.
     """
+    дверь = os.environ.get("HARNESS_PAPERS_ROOT")
+    if дверь:
+        return Path(дверь)
     try:
         вывод = subprocess.run(["git", "rev-parse", "--show-toplevel"],
                                capture_output=True, text=True, timeout=30)
@@ -470,6 +478,26 @@ def _git_out(корень, *args):
     return вывод.stdout if вывод.returncode == 0 else None
 
 
+def _paper_fingerprints(корень, относительный) -> dict:
+    """{sha256 версии бумаги: её code_fingerprint} по истории git: печать хранит
+    только хеш файла, а отпечаток кода — в самой бумаге той версии.
+
+    История — ВСЕХ веток, не только HEAD: очередь судит с HEAD = master, а
+    помощник печатает бумагу в своей ветке, которая в master не входит."""
+    import yaml
+    итог = {}
+    for коммит in (_git_out(корень, "log", "--all", "--format=%H", "--", относительный) or "").split():
+        версия = subprocess.run(["git", "-C", str(корень), "show", f"{коммит}:{относительный}"],
+                                capture_output=True)
+        try:
+            данные = yaml.safe_load(версия.stdout) if версия.returncode == 0 else None
+        except yaml.YAMLError:
+            данные = None
+        if isinstance(данные, dict):
+            итог[hashlib.sha256(версия.stdout).hexdigest()] = str(данные.get("code_fingerprint"))
+    return итог
+
+
 def _seal_debts(бумага, относительный, журнал):
     """Печать и вызов скила: (признанные печати | None, беды). Файл судится по последней печати."""
     печати = [з for з in _jsonl(журнал / "artifact-seals.jsonl") if з.get("file") == относительный]
@@ -591,7 +619,13 @@ def security_debts(карточка, корень=БУМАГИ) -> list:
     беды += _where_debts(данные, корень, файлы)
     беды += _findings_debts(данные, корень, id_задачи)
     # Печать ставится на КАЖДЫЙ Write/Edit: прогон — это помощник, а не запись.
-    if len({п.get("agent") for п in печати}) > int(чек_лист.get("max_runs_per_task") or 3):
+    # Помощник, чья последняя печать легла на бумагу ДРУГОГО отпечатка, перепечатал
+    # устаревшую бумагу (код сдвинули чужие задачи), а не прошёл круг «находка →
+    # правка». Отпечаток неизвестен (версии нет в истории) — прогон.
+    отпечатки = _paper_fingerprints(корень, относительный)
+    последние = {п.get("agent"): п.get("sha256") for п in печати}
+    прогоны = [a for a, sha in последние.items() if отпечатки.get(sha, отпечаток) == отпечаток]
+    if len(прогоны) > int(чек_лист.get("max_runs_per_task") or 3):
         беды.append(SECURITY_REASONS["too_many_runs"])
     return беды
 

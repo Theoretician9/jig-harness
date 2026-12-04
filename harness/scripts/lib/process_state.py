@@ -21,6 +21,7 @@ from pathlib import Path
 import yaml
 
 import config
+import harness_modes
 import process_library
 import process_load
 
@@ -119,13 +120,16 @@ def _hosted_by_other(record: dict, records: list) -> bool:
     return any(unit in owned for unit in record.get("юниты") or ())
 
 
-def switch_state(record: dict, exempt: bool, key: str) -> str:
-    """идёт · погашен · вне · снят · иное: что выключатель делает с этой записью сейчас."""
+def switch_state(record: dict, exempt: bool, key: str, gated: str = "") -> str:
+    """идёт · погашен · вне · снят · иное: что выключатель и режим (gated — причина режима,
+    пусто, если режим не гасит) делают с этой записью сейчас."""
     status = record.get("статус", "")
     if status.startswith("снят"):
         return "снят"
     if status != "работает":
         return "иное"
+    if gated and record["класс"] == "фоновый":
+        return "погашен"
     if record["класс"] != "фоновый" or record["запуск"] == "служба-проверок":
         return "вне"
     return "идёт" if exempt or key == "on" else "погашен"
@@ -398,7 +402,7 @@ def gather(records: list, schedule: dict, logs, slow, now: float, key: str, exem
     exempt — id исключений выключателя; outside — id строк витрины вне библиотеки."""
     lines, partial = _tail(Path(logs) / "process-runs.jsonl", RUNS_TAIL_BYTES)
     first = _first_ts(lines)
-    facts = {"slow": slow, "key": key, "exempt": set(exempt), "outside": list(outside), "limit": limit_code(),
+    facts = {"slow": slow, "key": key, "mode": harness_modes.current_mode(), "exempt": set(exempt), "outside": list(outside), "limit": limit_code(),
              "runs": {"last": last_runs(lines, proc), "start": _epoch(first), "partial": partial},
              "sample": _sample_facts(logs), "agents": _agent_facts(logs, now), "cgroup": _cgroup_facts(records), **_systemd_facts(records)}
     calendars, facts["calendar_notes"] = _cron_calendars(records, schedule)
@@ -581,6 +585,9 @@ def _next_run(record: dict, facts: dict) -> tuple:
 
 def _scheduled(record: dict, facts: dict, now: float) -> dict:
     ident = record["id"]
+    by_mode = harness_modes.gated(ident, facts.get("mode", "")) if record["класс"] == "фоновый" else ""
+    if by_mode:
+        return _entry("scheduled", "disabled", by_mode, source="режим", checked=now)
     if switch_state(record, ident in facts["exempt"], facts["key"]) == "погашен":
         return _entry("scheduled", "disabled", source="выключатель", checked=now)
     has_unit = record["запуск"] in TIMER_LAUNCHES

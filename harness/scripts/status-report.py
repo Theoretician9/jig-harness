@@ -1053,12 +1053,26 @@ def direction_names(dev_map: dict) -> dict:
     return optional("направления", build, {})
 
 
+@functools.lru_cache(maxsize=1)
+def board_steps() -> dict:
+    """id карточки → шаги из снимка доски (build-board.py, крон */5): то же суждение гейта,
+    уже посчитанное. Живой суд каждой сданной задачи стоил 0,5–16 с, и --json не кончался."""
+    def build() -> dict:
+        path = Path(config.panel_state_dir()) / "board.json"
+        if not path.exists():  # снимка ещё нет — не поломка, карточки судит живой гейт
+            return {}
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        return {t["id"]: t["шаги"] for t in snapshot.get("задачи") or [] if t.get("шаги")}
+    return optional("снимок доски", build, {})
+
+
 def stage_bar(card: dict) -> list:
     """Полоса стадий суждением гейта доски: пройдены / текущая (первая непройденная) / остались.
     Шаги «не положен этой задаче» не показываются. Гейт не прочёл бумаги — полосы нет, статус идёт."""
     if not card:
         return []
-    steps = optional("полоса стадий", lambda: gate()[0].column(card, gate()[1])[2], None)
+    steps = board_steps().get(card.get("id")) or \
+        optional("полоса стадий", lambda: gate()[0].column(card, gate()[1])[2], None)
     if steps is None:
         return []
     bar, current_given = [], False

@@ -2572,8 +2572,8 @@ def restart_kind(command: str, args: str) -> str | None:
 OWNER_ROTATE = re.compile(r"session-warden\.sh\b[^;&|\n]*--rotate-now\s+--owner\b")
 
 
-# Ротация с преемником (спека ротация-ждёт-помощников, 14.7): старая смена «дорабатывает», канал, входящие
-# и STATE.md у преемника. Преемник и помощники старой не задеты: правило судит session_id главной сессии.
+# Ротация с преемником (спека ротация-ждёт-помощников, 14.7): старая смена «дорабатывает», канал, входящие,
+# STATE.md, пуш и выкат у преемника: ворота выката дорабатывающую в счёт смен не берут (shift_agents). Преемник и помощники старой не задеты: правило судит session_id главной сессии.
 _STATE_FILE = r"(?:[^\s;&|<>]*/)?STATE\.md(?![\w.-])"
 # Вызов tg_send.sh — в позиции команды, с кавычками: путь к нему часто стоит в кавычках, и в «видимом» он погашен.
 TG_SEND_CALL = re.compile(
@@ -2589,16 +2589,17 @@ INBOX_OR_STATE_WRITE = re.compile(
     re.MULTILINE)
 FINISHING_TEXT = (
     "Ты — дорабатывающая смена: канал и входящие у преемника (tmux `{tmux}`). "
-    "Пиши журнал задачи и handover, коммить; владельцу не пиши, входящие не трогай, STATE.md не правь: "
-    "пишет только преемник. Помощников доведи и остановись, «/exit» подаст сторож.")
+    "Пиши журнал задачи и handover, коммить; владельцу не пиши, входящие не трогай, STATE.md не правь, "
+    "не пушь и не выкатывай: это делает только преемник. Помощников доведи и остановись, «/exit» подаст сторож.")
 
 
-def finishing_channel_block(cmd: str, visible: str) -> str | None:
+def finishing_shift_block(cmd: str, visible: str) -> str | None:
     """Причина отказа главной сессии, которая дорабатывает после передачи преемнику, или None."""
     if ПОМОЩНИК or not СЕССИЯ:
         return None
     flag = rotation_flag.finishing_flag(СЕССИЯ)
-    if flag is None or not (TG_SEND_CALL.search(heredoc_вырезан(cmd)) or INBOX_OR_STATE_WRITE.search(visible)):
+    if flag is None or not (TG_SEND_CALL.search(heredoc_вырезан(cmd)) or INBOX_OR_STATE_WRITE.search(visible)
+                            or GIT_PUSH.search(visible) or DEPLOY_SH.search(visible)):
         return None
     return FINISHING_TEXT.format(tmux=flag.get("tmux_роли") or rotation_flag.main_tmux())
 
@@ -3176,7 +3177,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     if мимо_места:
         return deny(мимо_места)
 
-    finishing = finishing_channel_block(cmd, видимое)
+    finishing = finishing_shift_block(cmd, видимое)
     if finishing:
         return deny(finishing)
 

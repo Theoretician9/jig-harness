@@ -40,7 +40,6 @@ import events  # noqa: E402
 import owner_word  # noqa: E402
 import patterns  # noqa: E402
 import push_subject  # noqa: E402
-import train_consent  # noqa: E402
 
 BUTTONS = "consent-buttons.jsonl"
 REQUESTS = "consent-requests.jsonl"
@@ -317,9 +316,8 @@ def speaker_text(request: dict, secrets_dir: str, ttl: int) -> str:
 
 
 def train_text(request: dict, secrets_dir: str, ttl: int) -> str:
-    days = train_consent.cap_days(None)
     why = str(request.get("почему") or "")[:WHY_LIMIT]
-    return (f"Разрешить ежедневный поезд выпусков на срок до {days} сут?\n{why}\n"
+    return (f"Разрешить поезд выпусков? Он едет сам, без срока.\n{why}\n"
             f"Снять согласие: «останови поезд». Кнопка действует {ttl_phrase(ttl)}.")
 
 

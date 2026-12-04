@@ -1,9 +1,12 @@
 #!/usr/bin/env -S python3 -I
 """Согласие владельца на поезд выпусков (спека поезда выпусков §5.1–§5.2).
 
-Судья верит записи $LOG_DIR/release-train-consent.json лишь настолько, насколько её
-подтверждает журнал входящих: id входящего, цитата и момент «дано» берутся из inbox.jsonl
-(слово владельца с message_id, который ставит телеграм), а не из самого файла. Писатель —
+Срока у согласия нет: поезд едет сам, пока владелец не сказал «останови поезд» (решение 17.11:
+поезд выпускает сам, ход отменяет «Стоп»). Судья верит записи
+$LOG_DIR/release-train-consent.json лишь настолько, насколько её подтверждает журнал входящих:
+id входящего, цитата и момент «дано» берутся из inbox.jsonl (слово владельца с message_id,
+который ставит телеграм), а не из самого файла. Записи нет — судится последнее слово согласия
+журнала входящих; нет ни одного — согласия нет (предохранитель новой установки). Писатель —
 только код канала: диспетчер зовёт `inbox` на каждое входящее владельца. Из сессии зов
 write/withdraw отменяет сторож (guard_bash.запуск_писателя_согласия_поезда).
 
@@ -14,7 +17,7 @@ CLI (только для диспетчера):
   train_consent.py inbox <log_dir> <message_id>   слово «согласен на поезд…» → запись;
                                                   «останови поезд» → запись снята;
                                                   «перезапусти поезд» → владельцу «принято»
-  train_consent.py write <log_dir> --id … --цитата … --до <ISO>
+  train_consent.py write <log_dir> --id … --цитата …
   train_consent.py withdraw <log_dir>
 """
 from __future__ import annotations
@@ -28,29 +31,21 @@ import sys
 import tempfile
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import owner_word  # noqa: E402
 import train_journal  # noqa: E402
 
 CONSENT = "release-train-consent.json"
-CONFIG = "harness/config/release-train.yaml"
-DEFAULT_CAP_DAYS = 30
-# Потолок срока согласия в коде: данные release-train.yaml могут его только сузить.
-MAX_CAP_DAYS = 30
-DEFAULT_NOTICE_MIN = 60
-TRAIN_SRC = "scripts/release-train.py"
 AT_FORMAT = re.compile(r"(\d{1,2}):(\d{2})")
 STOP_WORD = re.compile(r"^\s*стоп\b", re.IGNORECASE)
 WITHDRAW_WORD = re.compile(r"останови\s+поезд", re.IGNORECASE)
 # Согласие — вся фраза и ничего кроме неё: вопрос, оговорка и отрицание согласием не станут.
-GRANT_PHRASE = re.compile(r"согласен на поезд(?: выпусков)?(?: на 30 дней)?[.!]?", re.IGNORECASE)
+GRANT_PHRASE = re.compile(r"согласен на поезд(?: выпусков)?[.!]?", re.IGNORECASE)
 RESTART_PHRASE = re.compile(r"перезапусти\s+поезд[.!]?", re.IGNORECASE)
 STOP_REASON = "стоп владельца"
 # Виды отказа admit: «нет согласия» — решает кнопка на срез; «правило дня» — слово и правило
-# владельца (Стоп, один поезд в день, расписание), кнопка их не отменяет.
+# владельца («Стоп»), кнопка его не отменяет.
 NO_CONSENT = "нет согласия"
 DAY_RULE = "правило дня"
 
@@ -61,22 +56,15 @@ def is_grant(text: str) -> bool:
 
 
 def is_restart(text: str) -> bool:
-    """Слово владельца — сама фраза «перезапусти поезд»: вопрос и оговорка перезапуском не станут."""
-    return RESTART_PHRASE.fullmatch(text.strip()) is not None
+    """Одна строка слова владельца — сама фраза «перезапусти поезд».
+
+    Строка, а не всё сообщение: приказ бывает с продолжением на других строках («Перезапусти
+    поезд\\nИ в следующий раз не спрашивай»). Вопрос и оговорка в той же строке — не перезапуск."""
+    return any(RESTART_PHRASE.fullmatch(line.strip()) for line in text.splitlines())
 
 
 class Unreadable(Exception):
     """Запись согласия есть, но разобрать её нельзя."""
-
-
-def cap_days(project: Path | str | None) -> int:
-    """Потолок срока согласия — данные release-train.yaml `согласие.потолок_сут`."""
-    root = Path(project) if project else Path(config.конфиг().get("PROJECT_DIR") or ".")
-    try:
-        data = yaml.safe_load((root / CONFIG).read_text(encoding="utf-8")) or {}
-        return min(int((data.get("согласие") or {}).get("потолок_сут") or DEFAULT_CAP_DAYS), MAX_CAP_DAYS)
-    except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
-        return DEFAULT_CAP_DAYS
 
 
 def read(folder: Path) -> dict | None:
@@ -96,6 +84,15 @@ def read(folder: Path) -> dict | None:
     return record
 
 
+def _last_grant(words: list[dict], at: float) -> dict | None:
+    """Запись из последнего слова согласия, сказанного не позже at; None — слова не было.
+
+    Запись пропала (снята, не записана), а слово в журнале есть — согласие дано; снято ли оно
+    после, судит _withdrawn."""
+    word = next((w for w in reversed(words) if w["когда"] <= at and is_grant(w["текст"])), None)
+    return None if word is None else {"id_входящего": word["message_id"], "цитата": word["текст"].strip()}
+
+
 def _withdrawn(words: list[dict], given: float, at: float) -> bool:
     return any(WITHDRAW_WORD.search(w["текст"]) and given < w["когда"] <= at for w in words)
 
@@ -107,15 +104,16 @@ def _from_owner_chat(holder, message_id: str) -> bool:
     return not chat or chat == str(holder.паспорт.get("TG_CHAT_ID") or "").strip()
 
 
-def _judge_record(at: float, holder, project) -> tuple[bool, str, dict]:
-    """Суд записи согласия по журналу входящих."""
+def _judge_record(at: float, holder) -> tuple[bool, str, dict]:
+    """Суд записи согласия (или последнего слова согласия) по журналу входящих."""
     try:
         record = read(holder.папка)
-        if record is None:
-            return False, "нет согласия", {}
         words = owner_word.слова_владельца_с(0, holder)
     except Unreadable as err:
         return False, f"согласие не прочитано: {err}", {}
+    record = record if record is not None else _last_grant(words, at)
+    if record is None:
+        return False, "нет согласия", {}
     source = next((w for w in words if w["message_id"] == str(record.get("id_входящего"))), None)
     if source is None:
         return False, "id входящего нет в журнале входящих", record
@@ -126,29 +124,24 @@ def _judge_record(at: float, holder, project) -> tuple[bool, str, dict]:
         return False, "цитата не совпадает с текстом входящего", record
     if not _from_owner_chat(holder, str(record.get("id_входящего"))):
         return False, "входящее не из чата владельца", record
-    until = owner_word._время(record.get("до"))
-    if until is None:
-        return False, "согласие не прочитано: срок «до» не разобран", record
     genuine, why, said = owner_word.telegram_confirms(source, holder)
     if not genuine or said is None:
         return False, why, record
-    given, cap = said, cap_days(project)
-    if until > given + cap * 86400:
-        return False, f"срок больше потолка ({cap} суток)", record
-    if at > until:
-        return False, "согласие просрочено", record
+    given = said
     if _withdrawn(words, given, at):
         return False, "согласие снято словом владельца", record
-    return True, f"согласие: есть, до {record['до']}, цитата «{quote}»", {**record, "дано": given}
+    when = dt.datetime.fromtimestamp(given).astimezone().isoformat(timespec="seconds")
+    return True, f"согласие: есть, дано {when}, цитата «{quote}»", {**record, "дано": given}
 
 
 def judge(at: float, carrier=None, project: Path | str | None = None) -> tuple[bool, str, dict]:
     """(годно, причина или «согласие: есть…», запись + «дано»). at — секунды эпохи.
 
-    Запись судится по журналу входящих и Telegram. Кнопка «Да» согласием на срок не служит:
-    нажатие задним числом в Telegram не сверить, а журнал кнопок дописывается, как входящие."""
+    Запись судится по журналу входящих и Telegram. Кнопка «Да» согласием не служит: нажатие
+    задним числом в Telegram не сверить, а журнал кнопок дописывается, как входящие. project
+    оставлен для вызывающих (release-train.py, deploy_guard.py): суд от проекта не зависит."""
     try:
-        return _judge_record(at, owner_word._взять(carrier), project)
+        return _judge_record(at, owner_word._взять(carrier))
     except owner_word.НетНосителя as err:
         return False, f"нет в журнале входящих: журнал не прочитан ({err})", {}
 
@@ -161,26 +154,11 @@ def stopped(since: float, at: float, carrier=None) -> dict | None:
     return None
 
 
-def _moment_in_day(moment: float | None, day_start: dt.datetime) -> bool:
-    return moment is not None and day_start.timestamp() <= moment < (day_start + dt.timedelta(days=1)).timestamp()
-
-
-def _day_moments(rows: list[dict], event: str, day_start: dt.datetime) -> list[float]:
-    """Логические моменты («на») строк события поезда за день."""
-    return [m for r in rows if r.get("src") == TRAIN_SRC and r.get("event") == event
-            and _moment_in_day(m := owner_word._время(r["data"].get("на")), day_start)]
-
-
-def _released_today(rows: list[dict], day_start: dt.datetime) -> bool:
-    return any(r.get("event") == "train.step" and r["data"].get("состояние") == train_journal.RELEASED
-               and _moment_in_day(owner_word._время(r.get("ts")), day_start) for r in rows)
-
-
 def restart_word(day_start: dt.datetime, last_day: float, at: float, holder) -> float | None:
     """Момент годного слова «перезапусти поезд» или None.
 
-    Годно: вся фраза, чат владельца, сказано сегодня и позже последнего хода дня (train.day) —
-    любой ход гасит слово, и cron не гонит ворота на одном слове каждые пять минут."""
+    Годно: вся фраза, чат владельца, сказано сегодня и позже прибытия прошлого поезда (конец его
+    хода, last_day) — любой ход гасит слово, и cron не гонит ворота на одном слове каждые пять минут."""
     since = max(day_start.timestamp(), last_day)
     found = [w for w in owner_word.слова_владельца_с(since, holder)
              if since < w["когда"] <= at and is_restart(w["текст"]) and _from_owner_chat(holder, w["message_id"])]
@@ -188,43 +166,29 @@ def restart_word(day_start: dt.datetime, last_day: float, at: float, holder) -> 
     return next((w["когда"] for w in reversed(found) if owner_word.telegram_confirms(w, holder)[0]), None)
 
 
-def _day_context(at: float, holder) -> tuple[dt.datetime, dt.datetime, list[dict], float | None]:
-    """(начало дня, выход поезда, строки журнала, слово перезапуска) на момент at."""
-    hour, minute = map(int, AT_FORMAT.fullmatch(str(holder.ручки.get("RELEASE_TRAIN_AT")).strip()).groups())
+def arrival_moment(at: float, holder) -> tuple[dt.datetime, float]:
+    """(начало дня, прибытие прошлого поезда) на момент at; поезда не было — начало дня."""
     day_start = dt.datetime.fromtimestamp(at).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    rows = train_journal.rows(holder.папка / train_journal.JOURNAL)
-    last_day = max(_day_moments(rows, "train.day", day_start), default=0.0)
-    return day_start, day_start.replace(hour=hour, minute=minute), rows, restart_word(day_start, last_day, at, holder)
-
-
-def _notice_moment(rows: list[dict], day_start: dt.datetime) -> float | None:
-    """Момент последнего оповещения дня (train.notice поезда) или None."""
-    return max(_day_moments(rows, "train.notice", day_start), default=None)
+    came = train_journal.arrival(holder.папка / train_journal.JOURNAL)
+    return day_start, came.timestamp() if came else day_start.timestamp()
 
 
 def _day_refusal(at: float, holder) -> str | None:
-    """Причина отказа по «Стопу», «один поезд в день» и расписанию; None — пускать.
+    """«Стоп» владельца или None — пускать.
 
-    «Стоп» судится от оповещения дня, а после слова «перезапусти поезд» — от слова: оно снимает
-    только более ранний «Стоп», «Стоп» позже слова держит день."""
-    day_start, departure, rows, restart = _day_context(at, holder)
-    notice_min = str(holder.ручки.get("RELEASE_TRAIN_NOTICE_MIN") or "").strip()
-    window = dt.timedelta(minutes=int(notice_min) if notice_min.isdigit() else DEFAULT_NOTICE_MIN)
-    since = max(_notice_moment(rows, day_start) or (departure - window).timestamp(), restart or 0.0)
-    if stopped(since, at, holder):
-        return STOP_REASON
-    if _released_today(rows, day_start):
-        return "поезд сегодня уже выпускал"
-    if at >= departure.timestamp() or restart is not None:
-        return None
-    return f"вне окна расписания (AT {departure:%H:%M}): нет слова «перезапусти поезд»"
+    Поезд ходит по заполнению, не по расписанию: «Стоп» судится от прибытия прошлого поезда, а
+    после слова «перезапусти поезд» — от слова: оно снимает только более ранний «Стоп». Отказ
+    «Стопом» — сам ход поезда: его запись сдвигает прибытие, «Стоп» отменяет один выход."""
+    day_start, came = arrival_moment(at, holder)
+    restart = restart_word(day_start, came, at, holder)
+    return STOP_REASON if stopped(max(came, restart or 0.0), at, holder) else None
 
 
 def admit(at: float, carrier=None, project: Path | str | None = None) -> tuple[bool, str, str]:
     """(пускать ли публикацию поезда сейчас, причина, вид отказа NO_CONSENT | DAY_RULE | «»).
 
-    Согласие, «Стоп», один поезд в день, расписание. Расписание — ручки носителя
-    (RELEASE_TRAIN_AT, RELEASE_TRAIN_NOTICE_MIN), не окружение процесса."""
+    Согласие и «Стоп». Выключатель — ручка носителя RELEASE_TRAIN_AT (пусто — поезд выключен),
+    не окружение процесса."""
     try:
         holder = owner_word._взять(carrier)
         knob = str(holder.ручки.get("RELEASE_TRAIN_AT") or "").strip()
@@ -301,7 +265,7 @@ def _acknowledge_restart(folder: Path, message_id: str, given: float, project: P
 
 
 def on_inbox(folder: Path, message_id: str, project: Path | str | None = None) -> str:
-    """Что сделало входящее: «снято», «перезапуск принят», «записано до <ISO>» или «» (не про поезд)."""
+    """Что сделало входящее: «снято», «перезапуск принят», «записано» или «» (не про поезд)."""
     row = _inbox_row(folder, message_id)
     if row is None:
         return ""
@@ -317,11 +281,9 @@ def on_inbox(folder: Path, message_id: str, project: Path | str | None = None) -
         return _acknowledge_restart(folder, message_id, given, project)
     if not is_grant(text):
         return ""
-    until = (dt.datetime.fromtimestamp(given).astimezone() + dt.timedelta(days=cap_days(project))
-             ).isoformat(timespec="seconds")
-    write(folder, {"id_входящего": message_id, "цитата": text.strip(), "до": until})
-    _tell_owner(f"согласие записано до {until}", project)
-    return f"записано до {until}"
+    write(folder, {"id_входящего": message_id, "цитата": text.strip()})
+    _tell_owner("согласие записано, поезд едет сам; остановить — «останови поезд»", project)
+    return "записано"
 
 
 def main(argv: list[str]) -> int:
@@ -335,7 +297,7 @@ def main(argv: list[str]) -> int:
         print("снято" if withdraw(folder) else "записи не было")
     else:
         opts = dict(zip(argv[3::2], argv[4::2]))
-        write(folder, {"id_входящего": opts["--id"], "цитата": opts["--цитата"], "до": opts["--до"]})
+        write(folder, {"id_входящего": opts["--id"], "цитата": opts["--цитата"]})
     return 0
 
 

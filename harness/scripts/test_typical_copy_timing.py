@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -429,6 +430,167 @@ def check_unread(judge) -> None:
            "П20 до не прочитан (основы нет) → отказ называет «до», не «после»", text)
 
 
+# Поезд 03.12 09:18: наш карантин дал выборке стенда «хозяин машины» — проверку раздела `--всё`;
+# выборка без `--всё` до неё не доходит, итог «выбрано, не прогнано: 1» не читается, замок 6г
+# отказывает кодом 2, хотя у копии (ключ HOST_INDEPENDENCE_CHECK=0) проверка не идёт по замыслу.
+HEAVY_GATES = ('#!/bin/bash\necho "доводы: $*"\necho "=== итог: 1 зелёных, 0 красных ==="\nexit 0\n'
+               'проверка "лёгкая" true\nif [ "${1:-}" = "--всё" ]; then\n    проверка "тяжёлая" true\nfi\n')
+
+
+def check_heavy_selection(judge, work: Path) -> None:
+    """Выборка стенда с тяжёлым именем зовёт gates.sh с `--всё` после `--только`; без тяжёлого — без него."""
+    project = work / "тяжёлая-выборка"
+    tool(project / "scripts" / "gates.sh", HEAVY_GATES)
+    stand = type("Стенд", (), {"project": project, "env": {"PATH": os.environ.get("PATH", "")}})()
+    said = judge.Stand.run_selection(stand, ["лёгкая", "тяжёлая"])
+    report("доводы: --только лёгкая|тяжёлая --всё" in said,
+           "П21 тяжёлое имя в выборке → `--только … --всё`", said)
+    said = judge.Stand.run_selection(stand, ["лёгкая"])
+    report("доводы: --только лёгкая" in said and "--всё" not in said,
+           "П21 только лёгкие имена → без `--всё`", said)
+
+def check_tail_skip(judge, work: Path) -> None:
+    """Основы нет — хвост после сообщения update.py не судит («судит ночной прогон»): стенд его не гоняет.
+    Замер 03.12: хвост 358 проверок — 5260 с из 5823 с замка 6г, и вердикт его не читал."""
+    code, said, stand = run_judge(judge, work, "нет", send=True)
+    tail = [call for call in stand.gate_calls() if call.get("хвост")]
+    log = stand.base / f"ворота-{tail[0]['n']}.log" if tail else stand.base / "нет-хвоста"
+    named = log.is_file() and "хвост после сообщения без основы не гоняется" in log.read_text(encoding="utf-8")
+    report(code == 0 and len(tail) == 1 and tail[0]["доводы"] == "--только хвост" and tail[0]["сек"] < TAIL_SEC
+           and named, "П23 основы нет: зов ворот после сообщения назван в своём журнале и не гоняется "
+           "(меньше TAIL_SEC)", (code, tail, said))
+    other = work / "стенд-пробы-хвоста" / "scripts" / "gates.sh"
+    tool(other, '#!/bin/bash\necho "ворота пробы: $*"\n')
+    said = shim(stand, str(other), "--только", "x")
+    report("ворота пробы: --только x" in said,
+           "П23 ворота чужого стенда (проба в выборке) после сообщения идут как есть", said)
+
+
+def check_cache(work: Path) -> None:
+    """Кэш вердикта: тот же вход (дерево старого, дерево сборки, сам судья) — прошлый вердикт без стенда,
+    со строкой «из кэша, вердикт от»; иной вход или иной судья — стенд строится заново."""
+    logs, servers = work / "журналы-кэша", work / "серверы-кэша"
+    previous, new = work / "старое-кэша", work / "новое-кэша"
+    for tree in (previous, new):
+        (tree / "harness").mkdir(parents=True)
+        (tree / "harness" / "f.txt").write_text(tree.name, encoding="utf-8")
+    servers.mkdir()
+    built = []
+
+    def call(path: Path, verdict: str, code: int):
+        module = load(path, f"typical_cache_{len(built)}_{code}")
+
+        def fake_judge(*args, **kwargs):
+            built.append(path)
+            print(verdict)
+            return code
+        module.judge = fake_judge
+        argv, saved_log = sys.argv, os.environ.get("LOG_DIR")
+        sys.argv = ["check-typical-copy.py", "--старое", str(previous), "--новое", str(new),
+                    "--копии", str(servers), "--карантин", str(work / "нет-карантина")]
+        os.environ["LOG_DIR"] = str(logs)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                got = module.main()
+        finally:
+            sys.argv = argv
+            os.environ.pop("LOG_DIR") if saved_log is None else os.environ.__setitem__("LOG_DIR", saved_log)
+        return got, out.getvalue()
+
+    red = "типовая копия: новая красная «изоляция tmux»: стенд"
+    first = call(JUDGE, red, 1)
+    again = call(JUDGE, red, 1)
+    report(len(built) == 1 and again[0] == 1 and "из кэша, вердикт от" in again[1] and "ключ" in again[1]
+           and again[1].rstrip().endswith(red),
+           "П24 тот же вход — красный вердикт из кэша: стенд не строился, код 1, последняя строка — вердикт",
+           (len(built), first, again))
+    report("ключ кэша" in first[1], "П24 свежий прогон печатает ключ кэша", first[1])
+    (new / "harness" / "f.txt").write_text("другая сборка", encoding="utf-8")
+    green = call(JUDGE, "типовая копия: встал, новых красных нет", 0)
+    report(len(built) == 2 and green[0] == 0 and "из кэша" not in green[1],
+           "П24 другая сборка — стенд строится заново", (len(built), green))
+    report(call(JUDGE, "иное", 1)[0] == 0 and len(built) == 2, "П24 зелёный вердикт тоже из кэша", len(built))
+    other = work / "судья-иной.py"
+    other.write_text(JUDGE.read_text(encoding="utf-8") + "\n# иной судья\n", encoding="utf-8")
+    call(other, "типовая копия: встал, новых красных нет", 0)
+    report(len(built) == 3, "П24 изменённый check-typical-copy.py — кэш не годится, стенд строится", len(built))
+    (new / "harness" / "f.txt").write_text("третья сборка", encoding="utf-8")
+    broken = "типовая копия: стенд не собрался — timeout"
+    call(JUDGE, broken, 2)
+    call(JUDGE, broken, 2)
+    report(len(built) == 5, "П24 «стенд не собрался» (код 2) не кэшируется: случай машины, не вердикт входа",
+           len(built))
+    (new / "harness" / "f.txt").write_text("четвёртая сборка", encoding="utf-8")
+    unrun = ("типовая копия: итог самопроверки не прочитан — после: выбрано, не прогнано: 1 (хозяин машины)")
+    call(JUDGE, unrun, 2)
+    cached = call(JUDGE, unrun, 2)
+    report(len(built) == 6 and cached[0] == 2 and "из кэша" in cached[1],
+           "П24 код 2 «выбрано, не прогнано» — свойство входа: из кэша", (len(built), cached))
+    (new / "harness" / "f.txt").write_text("пятая сборка", encoding="utf-8")
+    timed = "типовая копия: итог самопроверки не прочитан — до: итога нет — обрыв; после: выбрано, не прогнано: 1 (А)"
+    call(JUDGE, timed, 2)
+    call(JUDGE, timed, 2)
+    report(len(built) == 8, "П24 код 2 с «итога нет» хоть с одной стороны — не кэшируется", len(built))
+
+
+def check_rerun_reds(work: Path) -> None:
+    """Повтор с красных (слово владельца 03.12 17:08): красные — из последнего вердикта кэша с кодом 1;
+    стенд ставит новый выпуск с нуля и гонит только их. Ещё красная — код 1 с её именем; все
+    зелёны или прошлого отказа нет — код 0, и полный стенд судит сам."""
+    logs, new = work / "журналы-повтора", work / "новое-повтора"
+    verdicts = logs / "typical-copy-verdicts"
+    verdicts.mkdir(parents=True)
+    (new / "harness" / "config").mkdir(parents=True)
+    shutil.copy(SAMPLE_CONF, new / "harness" / "config" / "harness.conf")
+    module = load(JUDGE, "typical_rerun")
+    module.config.log_dir = lambda: str(logs)  # конфиг читается раз: LOG_DIR прошлого случая остался бы
+    built, asked = [], []
+    module.Stand.release = lambda self, tree, label: built.append(tree)
+    module.Stand.own_process = lambda self: None
+    module.new_updater = lambda tree: load(UPDATER, "typical_rerun_update")
+    answer = {"текст": ""}
+    module.Stand.run_selection = lambda self, checks: asked.append(list(checks)) or answer["текст"]
+
+    def verdict(name: str, code: int, said: str, age: int) -> None:
+        path = verdicts / f"{name}.json"
+        path.write_text(json.dumps({"код": code, "вывод": said}, ensure_ascii=False), encoding="utf-8")
+        os.utime(path, (time.time() - age, time.time() - age))
+
+    def call() -> tuple:
+        argv, saved_log = sys.argv, os.environ.get("LOG_DIR")
+        sys.argv = ["check-typical-copy.py", "--повтор-красных", "--новое", str(new)]
+        os.environ["LOG_DIR"] = str(logs)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                got = module.main()
+        finally:
+            sys.argv = argv
+            os.environ.pop("LOG_DIR") if saved_log is None else os.environ.__setitem__("LOG_DIR", saved_log)
+        return got, out.getvalue()
+
+    got = call()
+    report(got[0] == 0 and not built, "П25 прошлого вердикта нет — код 0, стенд не строится", (got, built))
+    verdict("старый", 1, "типовая копия: новая красная «давняя»: x\n", 200)
+    verdict("свежий", 1, "типовая копия: новая красная «свой текст»: x\nтиповая копия: новая красная «устройство»: y\n"
+            "типовая копия: новая красная «свой код копии»: после постановки нет — z\n"
+            f"типовая копия: новая красная «{module.TOY_RED}»: w\n", 100)
+    answer["текст"] = "  ПЛОХО · устройство — код 1\n=== итог: зелёных 1, красных 1 ===\n"
+    got = call()
+    report(asked == [["свой текст", "устройство"]],
+           "П25 гоняются только красные проверки последнего вердикта, без «свой код копии» и игрушки", asked)
+    report(got[0] == 1 and "«устройство»" in got[1].splitlines()[-1] and "свой текст" not in got[1].splitlines()[-1],
+           "П25 ещё красная — код 1, последняя строка называет её одну", got)
+    answer["текст"] = "  ок · устройство — 1 с\n=== итог: зелёных 2, красных 0 ===\n"
+    got = call()
+    report(got[0] == 0 and len(built) == 2, "П25 все красные позеленели — код 0, дальше полный стенд", got)
+    verdict("зелёный", 0, "типовая копия: встал, новых красных нет\n", 10)
+    asked.clear()
+    got = call()
+    report(got[0] == 0 and not asked, "П25 последний вердикт зелёный — гонять нечего", (got, asked))
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="proba-typical-timing-"))
     try:
@@ -436,7 +598,9 @@ def main() -> int:
         for check in (lambda: check_shim(judge, work), lambda: check_base(judge, work),
                       lambda: check_measure(judge), lambda: check_message(judge, work),
                       lambda: check_orders(judge, work), lambda: check_judge(judge, work),
-                      lambda: check_unread(judge)):
+                      lambda: check_unread(judge), lambda: check_heavy_selection(judge, work),
+                      lambda: check_tail_skip(judge, work), lambda: check_cache(work),
+                      lambda: check_rerun_reds(work)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

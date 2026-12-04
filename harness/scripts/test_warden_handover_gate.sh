@@ -176,5 +176,26 @@ case_check "передача старше ВСЕХ поручений ротац
 case_check "передача после второго поручения — ротация идёт" "0" "$(povtor 960 1)"
 case_check "тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение" "2" "$(povtor -60 0)"
 
+# ── откат переключения аккаунта ─────────────────────────────────────────────
+# Выше откат_без_передачи заглушён; здесь дверь зовёт настоящее тело: без него
+# не судится, что дверь вообще спрашивает откат и чем открывает себя.
+echo "── ОТКАТ АККАУНТА: свежая смена без помощников меняется без передачи ──"
+OTKAT_FN=$(sed -n '/^откат_без_передачи() {/,/^}/p' "$WARDEN")
+case_check "откат_без_передачи вынут из файла сторожа" "да" "$([ -n "$OTKAT_FN" ] && echo да || echo нет)"
+otkat_dver() {  # $1 = ACCOUNT_ROLLBACK (1/0), $2 = минут смене; печатает код двери
+    ( set +u
+      source "$FUNC"; eval "$DVER_FN"; eval "$OTKAT_FN"
+      echo "$T0" > "$STAND/clock"; PATH="$STAND/bin:$PATH"
+      say() { :; }; jlog() { :; }; tg_send() { return 0; }; подавлен_кулдауном() { return 0; }
+      AGE_MIN="$2"; миг_начала_сессии() { echo $((T0 - AGE_MIN * 60)); }; отказов_подряд() { echo 0; }; лимит_сейчас() { echo 0; }
+      передача_после() { echo 0; }
+      LOG_DIR="$STAND/log"; mkdir -p "$LOG_DIR"
+      ACCOUNT_ROTATION=0 ROTATE_WITHOUT_HANDOVER=0 ACCOUNT_ROLLBACK="$1" JUDGE_HELPERS=0 ACCOUNT_ROLLBACK_FRESH_MIN=15 SESSION_ID=proba
+      rc=0; дверь_ротации "$T0" >/dev/null 2>&1 || rc=$?
+      echo "$rc" )
+}
+case_check "откат свежей смены (5 мин) без помощников — дверь пускает без передачи" "0" "$(otkat_dver 1 5)"
+case_check "не откат — без передачи отказ, как прежде" "2" "$(otkat_dver 0 5)"
+
 printf '\nДВЕРЬ РОТАЦИИ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

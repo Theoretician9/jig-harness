@@ -1271,39 +1271,10 @@ nest_guard() {
 # TWO_AGENTS_CONFIRM_SEC: короткоживущий второй (каждый круг новый pid) — не
 # смена. Порог 540, а не 600: круги cron расходятся на секунды. Смена состава
 # сбрасывает since. Метка .told хранит, о каком составе уже сказано.
-# Потомок ли pid панели tmux-сессии: claude дорабатывающей смены под своей сессией.
-pid_в_сессии() {  # $1=pid $2=имя tmux-сессии → 0 да
-    local panes pane cur="$1" hops=0
-    panes=$(tmux list-panes -t "=$2:" -F '#{pane_pid}' 2>/dev/null) || return 1
-    while [[ "$cur" =~ ^[0-9]+$ ]] && [ "$cur" -gt 1 ] && [ "$hops" -lt 64 ]; do
-        for pane in $panes; do [ "$cur" = "$pane" ] && return 0; done
-        cur=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ' || true)
-        hops=$((hops + 1))
-    done
-    return 1
-}
-
-# При живом флаге «дорабатывает» второй основной claude в сессии флага законен:
-# старая смена доводит помощников (спека 14.3 п. 3). Тревога — при третьем или
-# при claude вне сессии флага. Печатает pid'ы без дорабатывающей.
-без_дорабатывающей() {  # $1 = номера процессов через пробел
-    local old pid out=""
-    [ "$(rotation_flag_read этап)" = дорабатывает ] || { printf '%s' "$1"; return 0; }
-    old=$(rotation_flag_read tmux)
-    [ -n "$old" ] || { printf '%s' "$1"; return 0; }
-    for pid in $1; do
-        pid_в_сессии "$pid" "$old" || out="${out:+$out }$pid"
-    done
-    printf '%s' "$out"
-}
-
+# Законная дорабатывающая смена (флаг) уже исключена судьёй two-agents.
 check_two_agents() {
     local state="$LOG_DIR/two-agents.state" pids rc=0 since="" since_epoch="" now fresh=1
     pids=$(agent_proc two-agents 2>/dev/null) || rc=$?
-    if [ "$rc" = 1 ]; then
-        pids=$(без_дорабатывающей "$pids")
-        [ "$(wc -w <<<"$pids")" -ge 2 ] || rc=0
-    fi
     case "$rc" in
         0)
             # Условие ушло — снимаем по журналу тревог, а не по метке .told:
@@ -4313,6 +4284,21 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
 
 доработка_шаг() { ( доработка_шаг_тело ) || say "ветка доработки: шаг прерван (код $?)"; }
 
+# Смена аккаунта дорабатывающую не ждёт: владелец 02.12 — переход при лимите «в любом
+# случае». Дорабатывающая, чей «/exit» не прошёл, держала бы ротацию до своего конца, а смена
+# всё это время стоит в лимите. Файлы её помощников остаются на диске; обрывается только ход.
+доработку_прервать() {  # $1 = причина ротации
+    local old_name old_sid since minutes
+    old_name=$(rotation_flag_read tmux); old_sid=$(rotation_flag_read сессия)
+    since=$(rotation_flag_read с_доработки)
+    [[ "$since" =~ ^[0-9]+$ ]] || since=$(date +%s)
+    minutes=$(( ($(date +%s) - since) / 60 ))
+    say "ротация ТРЕБУЕТСЯ ($1): смена аккаунта дорабатывающую '${old_name:-?}' не ждёт — закрываю её"
+    [ -z "$old_name" ] || tmux kill-session -t "=$old_name" 2>/dev/null || true
+    событие_доработки finishing_aborted "${old_sid:-?}" "$(rotation_flag_read роль)" "$(rotation_flag_read tmux_роли)" "$minutes" 0
+    rotation_flag_clear "дорабатывающая закрыта сменой аккаунта"
+}
+
 # Ветка доработки: каждый прогон сторожа и на паузе — по флагу КАЖДОЙ роли с этапом
 # «дорабатывает» (rotation-waits-helpers*.json).
 ветка_доработки() {
@@ -4768,8 +4754,12 @@ judge_work
 # Одна дорабатывающая за раз: новая ротация ждёт её закрытия (спека 14.5). Потолок
 # скорости это не трогает — этап «дорабатывает» не блокер.
 if [ "$NEED_ROTATE" = 1 ] && [ "$ROTATE_SUCCESSOR" = 1 ] && [ "$(rotation_flag_read этап)" = дорабатывает ]; then
-    say "ротация ТРЕБУЕТСЯ ($REASON), но ждёт закрытия дорабатывающей '$(rotation_flag_read tmux)'"
-    NEED_ROTATE=0; ROTATE_SUPPRESSED=1
+    if [ "$ACCOUNT_ROTATION" = 1 ]; then
+        доработку_прервать "$REASON"
+    else
+        say "ротация ТРЕБУЕТСЯ ($REASON), но ждёт закрытия дорабатывающей '$(rotation_flag_read tmux)'"
+        NEED_ROTATE=0; ROTATE_SUPPRESSED=1
+    fi
 fi
 if [ "$NEED_ROTATE" = 1 ] && [ "$ROTATE_SUCCESSOR" != 1 ]; then
     if ! rotation_helpers_gate; then

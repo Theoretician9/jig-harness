@@ -427,6 +427,12 @@ case_check "С-10б: старая сессия <имя>-old-* жива" да "$(
 case_check "С-10б: «/exit» в старую не введён" 0 "$(exit_typed c10b)"
 case_check "С-10б: флаг «дорабатывает» стоит" дорабатывает "$(flag_stage c10b)"
 
+# Антиповтор (ROTATE_COOLDOWN_MIN) держит повтор поручения той же смене; ключ входа
+# он не меняет — смена аккаунта сквозь него проходит.
+echo "── С-10в: смене только что подана команда ротации (антиповтор), а аккаунт в лимите ──"
+CASE_ROTATION_RUNNING=1 run_case c10v 1 600 300 0
+case_check "С-10в: антиповтор не держит смену аккаунта — преемник поднят" да "$(successor_up c10v)"
+
 # ══ Срез Ф3 (§6.2, решение В-4): limit-watch, когда в лимите все аккаунты ══
 # Стенд свой: копия дерева с НАСТОЯЩИМИ limit-watch.sh, limit_mark.py,
 # limit-in-log.py, stall-in-log.py и lib/; дверь account-switch.py — подставная,
@@ -644,7 +650,7 @@ case_check "С-4в: пинок в панель отдан в час сброса
 # панели, HARNESS_PANEL_STATE случая) несёт процент окна ключа смены. Порог LIMIT_PREPARE_PCT
 # (умолч. 90) по любому окну, впервые для его resets_at → дверь «--готовность --процент P
 # --окно 5ч|7д --сброс <resets_at>» и ОДИН толчок смене; метка лимит-подписки.упреждение =
-# resets_at. Переход заранее выключен (LIMIT_SWITCH_AHEAD_PCT=101): «--авто» не зовётся.
+# resets_at. Переход заранее — с LIMIT_SWITCH_AHEAD_PCT (95): ниже порога «--авто» не зовётся.
 # Старт процесса смены — отметка первой записи транскрипта смены (stall-in-log --shift-path):
 # снимок старше неё несёт проценты прежнего ключа (Н-5).
 # $1 = имя, $2 = процент 5ч, $3 = процент 7д, $4 = сек назад ts снимка («нет» — снимка нет),
@@ -691,7 +697,7 @@ reason_lw() { cat "$STAND/$1/log/limit-watch.причина" 2>/dev/null || echo
 NO_429="отказа 429 в журнале смены нет"
 
 PREP_CONF=$(env -u LIMIT_PREPARE_PCT -u LIMIT_SWITCH_AHEAD_PCT HARNESS_CONF="$SEED" HARNESS_INSTALL_CONF=/dev/null bash -c 'source "$1/lib/config.sh"; konf_zagruzit; echo "${LIMIT_PREPARE_PCT:-нет}/${LIMIT_SWITCH_AHEAD_PCT:-нет}"' _ "$HERE")
-case_check "С-5: harness.conf задаёт LIMIT_PREPARE_PCT=90 и LIMIT_SWITCH_AHEAD_PCT=101 (решение В-1)" 90/101 "$PREP_CONF"
+case_check "С-5: harness.conf задаёт LIMIT_PREPARE_PCT=90 и LIMIT_SWITCH_AHEAD_PCT=95 (слово владельца 02.12)" 90/95 "$PREP_CONF"
 
 echo "── С-5: 5ч = 91 %, снимок свежий, лимита нет — один толчок, готовность на beta, перехода нет ──"
 lw_prep_case c5 91 40 30 600
@@ -802,7 +808,7 @@ lw_prep_case f5a 91 40 30 600
 lw_old_setup f5a
 lw_old_run f5a; lw_old_run f5a
 case_check "Ф5а: оба обхода кончились кодом 0, «unbound variable» нет" "0 0|0" "$(rcs f5a)|$(unbound f5a)"
-case_check "Ф5а: умолчания 90/101 — 1 толчок, «--готовность» 1 раз, «--авто» 0" "1|1|0" "$(kicks f5a)|$(prep_calls f5a)|$(auto_calls f5a)"
+case_check "Ф5а: умолчания 90/95, окно 91 % — 1 толчок, «--готовность» 1 раз, «--авто» 0" "1|1|0" "$(kicks f5a)|$(prep_calls f5a)|$(auto_calls f5a)"
 case_check "Ф5а: снимок найден в STATE_DIR/panel-state, дверь спрошена «--процент 91»" да \
     "$(awk -F'\t' '$3 ~ /--готовность/' "$STAND/f5a/door.log" | grep -qE -- '--процент 91(\.0)? ' && echo да || echo "нет ($(head -c 200 "$STAND/f5a/door.log"))")"
 case_check "Ф5а: обход дошёл до конца (причина «$NO_429»)" "$NO_429" "$(reason_lw f5a)"

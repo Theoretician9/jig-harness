@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import settings                                       # noqa: E402
 import process_state                                  # noqa: E402
+import harness_modes                                  # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
 
@@ -765,14 +766,17 @@ def _words(value) -> str:
     return " ".join(str(value or "").split())
 
 
-def _process_card(record: dict, schedule: dict, exemptions: dict, mechanisms: dict, key: str, words) -> dict:
+def _process_card(record: dict, schedule: dict, exemptions: dict, mechanisms: dict, key: str, words,
+                  mode: str = "") -> dict:
     mechanism = next((mechanisms[путь] for путь in [*(record.get("механизмы") or []), *(record.get("файлы") or [])]
                       if путь in mechanisms), {})
     exempt = record["id"] in exemptions
+    by_mode = harness_modes.gated(record["id"], mode) if mode else ""
+    shown = process_state.switch_state(record, exempt, key, by_mode)
     return {
         "id": record["id"], "название": record["название"], "класс": record["класс"],
         "запуск": record["запуск"], "статус": record.get("статус", ""),
-        "состояние": process_state.switch_state(record, exempt, key),
+        "состояние": shown, "режим": by_mode if shown == "погашен" else "",
         "исключение": exemptions.get(record["id"]),
         "расписание": words((schedule.get(record["id"]) or {}).get("расписание"), record["запуск"]),
         "что_делает": _words(record.get("зачем") or mechanism.get("роль")),
@@ -790,9 +794,9 @@ def _process_library() -> dict:
     schedule = library.load()
     exemptions = {record["id"]: _words(record.get("основание"))
                   for record in (schedule.get("выключатель") or {}).get("исключения") or []}
-    mechanisms, key = _mechanisms_by_file(), _background_state()
+    mechanisms, key, mode = _mechanisms_by_file(), _background_state(), harness_modes.current_mode()
     class_order = {"фоновый": 0, "по внутреннему действию": 1, "сторонний": 2}
-    cards = [_process_card(r, schedule.get("процессы") or {}, exemptions, mechanisms, key, library.schedule_words)
+    cards = [_process_card(r, schedule.get("процессы") or {}, exemptions, mechanisms, key, library.schedule_words, mode)
              for r in records]
     cards.sort(key=lambda c: (class_order.get(c["класс"], 3), c["название"].lower()))
     return {"ключ": key, "исключений": sum(1 for c in cards if c["исключение"]), "записи": cards}
@@ -981,9 +985,17 @@ def обновления() -> dict:
             "версия": версия, "проверено минут назад": _минут(журнал)}
 
 
+def режим() -> dict:
+    """Текущий режим и готовые режимы с подписью «смысл» — из одного разбора modes.yaml."""
+    данные = harness_modes.load()
+    return {"сейчас": harness_modes.current_mode() or "полный",
+            "режимы": [{"имя": имя, "смысл": harness_modes.entry_of(данные, имя).get("смысл", "")}
+                       for имя in harness_modes.ready_modes(данные)]}
+
+
 def снять() -> dict:
     """Полный снимок для экрана."""
-    return {"работа": работа(), "сторожа": сторожа(), "канал": канал(),
+    return {"режим": режим(), "работа": работа(), "сторожа": сторожа(), "канал": канал(),
             "обновления": обновления(),
             "шаги": шаги(),
             "расход": расход(), "проверки": проверки(), "машина": машина(),

@@ -1374,7 +1374,10 @@ print("── выключатель задания ключом конфига 
 # раз в неделю ради строки «адрес не настроен». Задание с `если_задан: КЛЮЧ`
 # ставится в расписание и получает период метки, ТОЛЬКО когда ключ не пуст:
 # иначе строка крона жжёт запуски, а период без строки — ложное «МЁРТВ».
-def run_with_switch(value: str, equals: str = None) -> tuple:
+def run_with_switch(value: str | None, equals: str = None, sample: str = None,
+                    previous_sample: str = None) -> tuple:
+    """value None — ключа в живом конфиге нет; sample — образец проекта, previous_sample — след
+    прежнего образца: выключатель решает конфиг ПОСЛЕ доноски ключей образца."""
     jobs = [{"имя": "продукт", "расписание": "*/5 * * * *",
              "команда": "harness/demons/probe-product.sh", "журнал": "p.log",
              "если_задан": "PROBE_URL"}]
@@ -1400,7 +1403,15 @@ def run_with_switch(value: str, equals: str = None) -> tuple:
 
     with tempfile.TemporaryDirectory() as tmp:
         conf = Path(tmp) / "harness.conf"
-        conf.write_text(f'PROBE_URL="{value}"\nHEARTBEAT_PERIODS="other:10"\n', encoding="utf-8")
+        key_line = "" if value is None else f'PROBE_URL="{value}"\n'
+        conf.write_text(f'{key_line}HEARTBEAT_PERIODS="other:10"\n', encoding="utf-8")
+        project_saved = os.environ.get("PROJECT_DIR")
+        if sample is not None:
+            (Path(tmp) / "proj" / "harness" / "config").mkdir(parents=True)
+            (Path(tmp) / "proj" / "harness" / "config" / "harness.conf").write_text(sample, encoding="utf-8")
+            os.environ["PROJECT_DIR"] = str(Path(tmp) / "proj")
+        if previous_sample is not None:
+            conf.with_name(conf.name + ".образец").write_text(previous_sample, encoding="utf-8")
         доустановка.subprocess.run = run_into_memory
         доустановка.HARNESS_CONF = str(conf)
         доустановка._расписание_сейчас = lambda: "0 1 * * *  /own.sh\n"
@@ -1417,6 +1428,10 @@ def run_with_switch(value: str, equals: str = None) -> tuple:
             vars(доустановка).pop("install_git_hooks")
             if hooks_saved:
                 доустановка.install_git_hooks = hooks_saved
+            if project_saved is None:
+                os.environ.pop("PROJECT_DIR", None)
+            else:
+                os.environ["PROJECT_DIR"] = project_saved
             (доустановка.subprocess.run, доустановка.HARNESS_CONF,
              доустановка._расписание_сейчас, доустановка.прочитать_данные,
              доустановка.прочитать_живые_правки, доустановка.донести_память,
@@ -1448,6 +1463,28 @@ try:
         путь_ок("равно \"1\", ключ \"1\" — строка крона и период метки поставлены")
     else:
         путь_плохо(f"ключ \"1\" при равно \"1\" не поставил задание: код {code}, крон {cron!r}")
+    # Поезд 03.12 09:18, типовая копия: ключ включения доезжает из образца в ЭТОМ же прогоне
+    # (LIVE_MAP_ENABLED="1" новым умолчанием), а расписание судилось по конфигу ДО доноски — конфиг
+    # «включено», строки крона нет, «библиотека процессов: мёртвая запись live-map :: crontab».
+    sample_on = 'PROBE_URL="1"\nHEARTBEAT_PERIODS="other:10"\n'
+    code, cron, conf_text = run_with_switch(None, equals="1", sample=sample_on)
+    if code == 0 and 'PROBE_URL="1"' in conf_text and "probe-product.sh" in cron and "probe-product:5" in conf_text:
+        путь_ок("БОЛЬНОЙ СЛУЧАЙ 6г: ключа нет, образец включает — ключ, строка крона и период в одном прогоне")
+    else:
+        путь_плохо(f"ключ включения доехал из образца, а задания нет: код {code}, крон {cron!r}, "
+                   f"конфиг {conf_text!r}")
+    code, cron, conf_text = run_with_switch("0", equals="1", sample=sample_on,
+                                            previous_sample='PROBE_URL="0"\nHEARTBEAT_PERIODS="other:10"\n')
+    if code == 0 and 'PROBE_URL="1"' in conf_text and "probe-product.sh" in cron and "probe-product:5" in conf_text:
+        путь_ок("БОЛЬНОЙ СЛУЧАЙ 6г: нетронутое «0» пошло за образцом «1» — строка крона и период в том же прогоне")
+    else:
+        путь_плохо(f"умолчание сменилось на «1», а задания нет: код {code}, крон {cron!r}, конфиг {conf_text!r}")
+    code, cron, conf_text = run_with_switch("0", equals="1", sample=sample_on,
+                                            previous_sample='PROBE_URL="2"\nHEARTBEAT_PERIODS="other:10"\n')
+    if code == 0 and 'PROBE_URL="0"' in conf_text and "probe-product.sh" not in cron and "probe-product:" not in conf_text:
+        путь_ок("«0» владельца при образце «1» цело — задание не поставлено")
+    else:
+        путь_плохо(f"«0» владельца сменено или задание поставлено: код {code}, крон {cron!r}, конфиг {conf_text!r}")
 except Exception as error:     # noqa: BLE001
     путь_плохо(f"выключатель задания: {type(error).__name__}: {error}")
 

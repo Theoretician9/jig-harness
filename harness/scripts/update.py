@@ -52,6 +52,7 @@ import patterns as формы                          # noqa: E402
 import config as конф_модуль                              # noqa: E402
 import layout_journal                                     # noqa: E402
 import layout_manifest                                    # noqa: E402
+import harness_modes                                      # noqa: E402
 import layout_history                                     # noqa: E402
 import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
@@ -1431,7 +1432,8 @@ def _поставить_под_замком(*, разложить, переза�
         хвост += о_прочих + о_находке + о_укладке
         минут = math.ceil((datetime.now().astimezone() - начало).total_seconds() / 60)
         сказать(_with_release_note(
-            f"Харнес обновлён до {ответ['коммит'][:7]} за {минут} мин. Проверки: {строка}.{хвост}", каталог))
+            f"Харнес обновлён до {ответ['коммит'][:7]} за {минут} мин. Проверки: {строка}. "
+            f"Режим: {harness_modes.current_mode() or 'полный'}.{хвост}", каталог))
         # Отдельным сообщением: потолок заметок выпуска не смеет срезать команду.
         пробелы = сверить_корень()
         довезти = root_part_command(каталог) if пробелы else None

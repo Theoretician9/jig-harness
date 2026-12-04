@@ -230,20 +230,25 @@ PY
 }
 
 zamok_vorot() { # $1=каталог журнала [$2=каталог скриптов ворот] → 0 пустить, 1 отказ
-    local katalog="$1" skripty="${2:-$SCRIPTS_REAL}" slovo rc itog
-    slovo=$(proverit_zapis_propuska "$katalog" 2>/tmp/публикация-пропуск.err); rc=$?
+    local katalog="$1" skripty="${2:-$SCRIPTS_REAL}" slovo rc itog err_file waiver_err
+    # Свои файлы хода, не общие в /tmp: самотесты соседних ворот идут параллельно и
+    # переписывали друг другу причину отказа и хвост ворот между записью и чтением.
+    local gates_log="$katalog/publish-gates.log"
+    err_file=$(mktemp -t publish-waiver-XXXXXX) || { say "ОТКАЗ: временный файл замка 1 не создан"; return 1; }
+    slovo=$(proverit_zapis_propuska "$katalog" 2>"$err_file"); rc=$?
+    waiver_err=$(cat "$err_file"); rm -f "$err_file"
     if [ "$rc" = 3 ]; then
-        [ -s /tmp/публикация-пропуск.err ] && say "замок 1 · $(cat /tmp/публикация-пропуск.err)"
+        [ -n "$waiver_err" ] && say "замок 1 · $waiver_err"
         if itog=$(gates_summary_reusable "$katalog"); then
             say "замок 1 · ворота не гоняю: взят зелёный полный итог того же sha ($itog)"; return 0
         fi
-        bash "$skripty/gates.sh" > /tmp/публикация-ворота.log 2>&1 || {
+        bash "$skripty/gates.sh" > "$gates_log" 2>&1 || {
             say "ОТКАЗ: ворота красные — публиковать нельзя. Хвост:"
-            tail -5 /tmp/публикация-ворота.log; return 1; }
+            tail -5 "$gates_log"; return 1; }
         say "замок 1 · ворота зелёные"; return 0
     fi
     if [ "$rc" != 0 ]; then
-        say "ОТКАЗ: $(cat /tmp/публикация-пропуск.err)"; return 1
+        say "ОТКАЗ: $waiver_err"; return 1
     fi
     if ! hackathon_gates_scan_secrets "$skripty"; then
         say "ОТКАЗ: в составе быстрых ворот (gates-hackathon.yaml) нет проверки секретов — по слову публиковать нельзя"
@@ -251,9 +256,9 @@ zamok_vorot() { # $1=каталог журнала [$2=каталог скрип
     fi
     if ! { bash "$skripty/gates.sh" --хакатон \
            && python3 -I "$skripty/build-public.py" --selftest; } \
-           > /tmp/публикация-ворота.log 2>&1; then
+           > "$gates_log" 2>&1; then
         say "ОТКАЗ: быстрые ворота красные — публиковать нельзя. Хвост:"
-        tail -5 /tmp/публикация-ворота.log; return 1
+        tail -5 "$gates_log"; return 1
     fi
     printf '%s ворота пропущены по слову владельца «%s»; быстрое подмножество зелёное\n' \
         "$(date -Is)" "$slovo" >> "$katalog/publish.log"
@@ -467,6 +472,30 @@ for строка in строки:
             and состояние in (None, з.get("состояние"))):
         найдено = str(з[ответ])
 print(найдено)
+PY
+}
+
+# Наибольшая длина хода (секунды.всего) среди последних пяти ходов поезда этого скрипта: чем
+# мерить, переживёт ли запись пропуска следующий поезд. Нет журнала или записей — 0.
+train_journal_longest_sec() { # $1=журнал → секунды
+    python3 -I - "$1" <<'PY'
+import json, sys
+наибольшее, ходы = 0, []
+try:
+    строки = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except OSError:
+    строки = []
+for строка in строки:
+    try:
+        з = json.loads(строка)
+        if з["event"] == "train.step" and з["src"] == "scripts/publish.sh":
+            ходы.append(з["data"]["секунды"]["всего"])
+    except (ValueError, KeyError, TypeError):
+        continue
+for секунд in ходы[-5:]:
+    if isinstance(секунд, (int, float)):
+        наибольшее = max(наибольшее, секунд)
+print(int(наибольшее))
 PY
 }
 
@@ -921,6 +950,54 @@ release_version_write() { # $1=сборка $2=пакет → RELEASE_VERSION
     say "версия релиза: v$RELEASE_VERSION"
 }
 
+# Замок 6г: типовая чистая копия — прошлый выпуск обновляется до этого сборкой
+# копии (не наш пользователь, не наш tmux, без HARNESS_DEV_GATES), самопроверка без
+# новых красных. Копия сети 14.11.2026 откатывала 0.12.1 на двух красных, которых
+# наша машина не видела. Первой публикации сравнивать не с чем. Зовётся и боем, и чек-листом:
+# красная типовая не должна ждать конца ворот.
+# TYPICAL_COPY_CHECK — дверь самотеста: подставной судья вместо стенда на гигабайт; загрузчик
+# двери снял его из окружения, назвать его может только присваивание после загрузки.
+# Та же запись о пропуске, что снимает замки 1 и 3, снимает и 6г: владелец 02.12.2026
+# велел «сначала опубликуй, а потом найди ошибки», а стенд на час судит проверку, не выпуск.
+typical_judge() { printf '%s\n' "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}"; }
+
+lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
+    local sborka="$1" vyvod proshloe slovo
+    if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
+        printf '%s типовая копия (6г) пропущена по слову владельца «%s»\n' \
+            "$(date -Is)" "$slovo" >> "$LOG_DIR/publish.log"
+        say "замок 6г · пропущен по слову владельца «$slovo»"
+    elif git -C "$sborka" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null; then
+        proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
+        git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
+        if ! vyvod=$(python3 -I "$(typical_judge)" --старое "$proshloe" --новое "$sborka" 2>&1); then
+            rm -rf "$proshloe"
+            say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена"
+            printf '%s\n' "$vyvod" | sed 's/^/  /'
+            return 1
+        fi
+        rm -rf "$proshloe"
+        say "замок 6г · ${vyvod##*$'\n'}"
+    else
+        say "замок 6г · прошлого выпуска нет — типовой копии обновляться не с чего"
+    fi
+}
+
+# Повтор после отказа 6г (слово владельца 03.12 17:08: «повтор поезда — не с нуля, а с красных»):
+# красные прошлого вердикта стенда судятся на этой сборке за минуты. Ещё красная — находка, и живое
+# с полным стендом (10 и 40 мин) откладываются, как при любой находке. Пропуск 6г снимает и его.
+lock_typical_reds() { # $1=сборка → 0 повторять нечего или позеленели, 1 ещё красная
+    local vyvod
+    proverit_zapis_propuska "${LOG_DIR:-}" >/dev/null 2>&1 && return 0
+    git -C "$1" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null || return 0
+    if ! vyvod=$(python3 -I "$(typical_judge)" --повтор-красных --новое "$1" 2>&1); then
+        say "ОТКАЗ: красные прошлого отказа 6г ещё красны — полный стенд не строится"
+        printf '%s\n' "$vyvod" | sed 's/^/  /'
+        return 1
+    fi
+    say "замок 6г · ${vyvod##*$'\n'}"
+}
+
 # ── Замки 4-6 и публикация собранного дерева ────────────────────────────────
 # Наружу уезжает не пакет, а СБОРКА: инструмент без нашей мастерской. Порядок
 # замков — единственное, что здесь своё; сборка, поиск секретов и поиск следов
@@ -995,34 +1072,7 @@ release_version_write() { # $1=сборка $2=пакет → RELEASE_VERSION
 
     judge_release_notes "$sborka" "$paket" || return 1
 
-    # Замок 6г: типовая чистая копия — прошлый выпуск обновляется до этого сборкой
-    # копии (не наш пользователь, не наш tmux, без HARNESS_DEV_GATES), самопроверка без
-    # новых красных. Копия сети 14.11.2026 откатывала 0.12.1 на двух красных, которых
-    # наша машина не видела. Первой публикации сравнивать не с чем.
-    # TYPICAL_COPY_CHECK — дверь самотеста: подставной судья вместо стенда на гигабайт; загрузчик
-    # двери снял его из окружения, назвать его может только присваивание после загрузки.
-    # Та же запись о пропуске, что снимает замки 1 и 3, снимает и 6г: владелец 02.12.2026
-    # велел «сначала опубликуй, а потом найди ошибки», а стенд на час судит проверку, не выпуск.
-    local slovo
-    if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
-        printf '%s типовая копия (6г) пропущена по слову владельца «%s»\n' \
-            "$(date -Is)" "$slovo" >> "$LOG_DIR/publish.log"
-        say "замок 6г · пропущен по слову владельца «$slovo»"
-    elif git -C "$sborka" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null; then
-        local proshloe
-        proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
-        git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
-        if ! vyvod=$(python3 -I "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}" --старое "$proshloe" --новое "$sborka" 2>&1); then
-            rm -rf "$proshloe"
-            say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена"
-            printf '%s\n' "$vyvod" | sed 's/^/  /'
-            return 1
-        fi
-        rm -rf "$proshloe"
-        say "замок 6г · ${vyvod##*$'\n'}"
-    else
-        say "замок 6г · прошлого выпуска нет — типовой копии обновляться не с чего"
-    fi
+    lock_typical_copy "$sborka" || return 1
 
     # Сухой прогон доходит ровно досюда: замки 4-6 ПРОГНАНЫ, а ничего не
     # закоммичено и не отправлено. Прежде «--проверка» печатала «публиковать
@@ -1138,7 +1188,8 @@ build_in_scratch() { # $1=режим опубликовать_сборку → �
         say "ОТКАЗ: каталог сборки не скопирован во временный: $kopiya"; return 1
     fi
     PUBLIC_BUILD_DIR="$kopiya" опубликовать_сборку "$1"; rc=$?
-    rm -rf "$kopiya"
+    # Чек-лист судит типовую копию (6г) этой сборкой позже, после всех дешёвых замков.
+    [ "$1" = "--чек-лист" ] || rm -rf "$kopiya"
     return "$rc"
 }
 
@@ -1147,7 +1198,9 @@ build_in_scratch() { # $1=режим опубликовать_сборку → �
 # минуты. Чек-лист гонит те же замки, что бой (те же функции), но не останавливается на первом
 # отказе: находки копятся и печатаются все сразу под строкой итога. Ворот, типовой копии (6г),
 # канала и общего каталога сборки он не трогает — сборка идёт в копии (build_in_scratch).
-# Запись пропуска ворот должна пережить сами ворота поезда: иначе замок 3 упадёт после них.
+# Запись пропуска ворот должна пережить весь поезд (ворота и ожидание очереди слияния): иначе
+# замок 3 упадёт после ворот. Согласие поезда и живое на машине судятся здесь же, до ворот:
+# вердикт, видный за минуты, не должен ждать 80 минут ворот.
 CHECKLIST_FINDINGS=()
 CHECKLIST_WAIVER_MARGIN_SEC=3600
 
@@ -1167,7 +1220,10 @@ checklist_run() { # $1=метка замка $2…=команда: зелёны�
 }
 
 # Замки 5, 6, 6в, 6б в копии сборки (индекс уже собран). Зовётся из опубликовать_сборку --чек-лист.
+# Сборку помнит CHECKLIST_BUILD: по ней release_checklist судит 6г, когда дешёвые чисты.
+CHECKLIST_BUILD=""
 checklist_sborka_locks() { # $1=сборка $2=пакет $3=паспорт
+    CHECKLIST_BUILD="$1"
     checklist_run "замок 5" lock_secrets "$1"
     checklist_run "замок 6" anonymize_changelog "$1"
     local before=${#CHECKLIST_FINDINGS[@]}
@@ -1188,9 +1244,29 @@ checklist_sborka_locks() { # $1=сборка $2=пакет $3=паспорт
     checklist_run "замок 6б" lock_clean "$1" "$2" "$3" "заметках релиза" --без-истории
 }
 
+# Согласие поезда (замок 2) до ворот: тот же судья и ключ, что у боя, но без кнопки. Основание
+# называет только годное согласие владельца на поезд — строка судьи, а не код выхода.
+checklist_train_consent() { # → 0 согласие поезда есть
+    local out
+    out=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация \
+          --только-согласие --публикация "$PACKAGE_DIR" --поезд-согласие 2>&1) || return 1
+    printf '%s\n' "$out" | grep -qxF 'основание: согласие поезда'
+}
+
+# Оценка длины поезда: наибольший из недавних ходов (не меньше пола) плюс ожидание замка очереди слияния.
+# → CHECKLIST_TRAIN_EST_SEC; части — в TRAIN_LENGTH_*_SEC, чтобы находка называла ожидание очереди.
+checklist_train_estimate() {
+    TRAIN_LENGTH_HISTORY_SEC=$(train_journal_longest_sec "$LOG_DIR/$TRAIN_JOURNAL")
+    TRAIN_LENGTH_QUEUE_SEC=$(( ${MERGE_QUEUE_WAIT_MIN:-30} * 60 ))
+    [[ "$TRAIN_LENGTH_HISTORY_SEC" =~ ^[0-9]+$ ]] || TRAIN_LENGTH_HISTORY_SEC=0
+    [ "$TRAIN_LENGTH_HISTORY_SEC" -ge "$CHECKLIST_WAIVER_MARGIN_SEC" ] || TRAIN_LENGTH_HISTORY_SEC=$CHECKLIST_WAIVER_MARGIN_SEC
+    CHECKLIST_TRAIN_EST_SEC=$(( TRAIN_LENGTH_HISTORY_SEC + TRAIN_LENGTH_QUEUE_SEC ))
+}
+
 # Замок 3: непроверенные задачи диапазона; пропуск по записи слова владельца годен, если
 # переживёт ворота поезда. Не пишет в канал и журнал публикации: пропуск здесь не тратится.
-# Поезду непроверенное — не находка: бой его оглашает, а не останавливает (спека поезда §5.2).
+# Поезду непроверенное не находка лишь при согласии поезда (бой оглашает его, а не останавливает,
+# спека поезда §5.2); без согласия поезд судится записью пропуска на срок всего поезда, как остальные ходы.
 checklist_status_lock() { # $1=ход: поезд | проверка | список
     local pending until_epoch slovo left
     public_cutoff_point
@@ -1205,25 +1281,52 @@ checklist_status_lock() { # $1=ход: поезд | проверка | спис�
         checklist_add "замок 3" "нет PyYAML — статусы задач проверить нечем"; return
     fi
     if [ -z "$pending" ]; then say "замок 3 · все задачи диапазона проверены владельцем"; return; fi
-    if [ "$1" = "поезд" ]; then
-        # Согласие поезда судится по часам у замка 2, после ворот: здесь вердикт не окончателен.
-        say "замок 3 · поезд: непроверенных $(printf '%s\n' "$pending" | grep -c .) — огласятся после ворот, только если замок 2 откроет согласие поезда; иначе замок 3 откажет; done не ставится"
+    if [ "$1" = "поезд" ] && checklist_train_consent; then
+        say "замок 3 · поезд: непроверенных $(printf '%s\n' "$pending" | grep -c .) — огласятся по согласию поезда; done не ставится"
         return
     fi
+    checklist_train_estimate
     if slovo=$(proverit_zapis_propuska "$LOG_DIR" 2>/dev/null); then
         until_epoch=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8"))["до"]))' \
                       "$LOG_DIR/publish-gates-waiver.json")
         left=$(( until_epoch - $(date +%s) ))
-        if [ "$left" -ge "$CHECKLIST_WAIVER_MARGIN_SEC" ]; then
+        if [ "$left" -ge "$CHECKLIST_TRAIN_EST_SEC" ]; then
             say "замок 3 · статусы пропущены по слову владельца «$slovo», запись годна до $(date -d "@$until_epoch" +%H:%M); непроверенных: $(printf '%s\n' "$pending" | grep -c .)"
             return
         fi
-        checklist_add "замок 3" "запись о пропуске ворот истекает в $(date -d "@$until_epoch" +%H:%M) — раньше конца ворот поезда; задачи без проверки владельца:
+        checklist_add "замок 3" "запись о пропуске ворот истекает в $(date -d "@$until_epoch" +%H:%M) — раньше конца поезда (оценка $(( CHECKLIST_TRAIN_EST_SEC / 60 )) мин, из них ожидание очереди слияния $(( TRAIN_LENGTH_QUEUE_SEC / 60 )) мин); задачи без проверки владельца:
+$(printf '%s\n' "$pending" | sed 's/^/  • /')"
+        return
+    fi
+    if [ "$1" = "поезд" ]; then
+        checklist_add "замок 3" "поезд без согласия поезда и без записи пропуска на срок поезда (оценка $(( CHECKLIST_TRAIN_EST_SEC / 60 )) мин, из них ожидание очереди слияния $(( TRAIN_LENGTH_QUEUE_SEC / 60 )) мин) — замок 3 откажет после ворот; задачи без проверки владельца:
 $(printf '%s\n' "$pending" | sed 's/^/  • /')"
         return
     fi
     checklist_add "замок 3" "в публичную ветку попали бы задачи, которых владелец не проверял:
 $(printf '%s\n' "$pending" | sed 's/^/  • /')"
+}
+
+# Живое на машине (журналы, процессы, индекс) по разнице «прошлый выпуск..master проекта» — та же
+# выборка, что train_live после ворот. Красное живое держит поезд после 80 минут ворот; здесь оно
+# видно за минуты. Прошлого выпуска нет — судить не по чему, находки нет.
+checklist_live() {
+    local saved_slice="$TRAIN_SLICE_PROJECT" saved_tag="$TRAIN_PREV_TAG" saved_prev="$TRAIN_PREV_PROJECT" \
+          saved_link="$TRAIN_PREV_LINK" saved_red="$TRAIN_LIVE_RED_NAMES" saved_quar="$TRAIN_LIVE_QUARANTINED_NAMES" rc log
+    if ! train_previous_release "$LOG_DIR"; then
+        say "живое · прошлого выпуска нет — разницу судить не с чем"
+    else
+        TRAIN_SLICE_PROJECT=$(git -C "$PROJECT_DIR" rev-parse master)
+        log="$LOG_DIR/release-checklist-live-$(date +%Y%m%d-%H%M%S)-$BASHPID.log"
+        train_live "$log"; rc=$?
+        case "$rc" in
+            0) ;;
+            2) checklist_add "живое" "живая выборка на машине не дошла (предел выбора или сбой выбора); журнал: $log" ;;
+            *) checklist_add "живое" "красное живое на машине: ${TRAIN_LIVE_RED_NAMES:-код ворот без имён}; журнал: $log" ;;
+        esac
+    fi
+    TRAIN_SLICE_PROJECT="$saved_slice" TRAIN_PREV_TAG="$saved_tag" TRAIN_PREV_PROJECT="$saved_prev"
+    TRAIN_PREV_LINK="$saved_link" TRAIN_LIVE_RED_NAMES="$saved_red" TRAIN_LIVE_QUARANTINED_NAMES="$saved_quar"
 }
 
 # Замок 2: для поезда кнопка просится после ворот, на срез, — до них согласие лишь сведение;
@@ -1240,22 +1343,47 @@ checklist_consent_lock() { # $1=ход: поезд | проверка | спис
     fi
 }
 
-# → 0 находок нет, 1 есть; печатает пройденные пункты, итог и ПОД итогом нумерованные находки.
-release_checklist() { # $1=ход: поезд | проверка | список
-    local t0 rc n=0 f out
-    t0=$(date +%s)
-    CHECKLIST_FINDINGS=()
-    say "=== чек-лист выпуска: быстрые замки до ворот ==="
+# Сборка с дешёвыми замками (4, 5, 6, 6в, 6б); отказ сборки — находка. → 1, если файла вывода нет.
+checklist_build() {
+    local out rc
     out=$(mktemp -t publish-checklist-XXXXXX) || { say "ОТКАЗ: временный файл чек-листа не создан"; return 1; }
     CLEANUP_DIRS+=("$out")
     # Без подоболочки: находки копит та же оболочка, что печатает итог.
     build_in_scratch --чек-лист > "$out"; rc=$?
     if [ "$rc" != 0 ]; then checklist_add "замок 4 (сборка)" "$(cat "$out")"; else cat "$out"; fi
     rm -f "$out"
+}
+
+# → 0 находок нет, 1 есть; печатает пройденные пункты, итог и ПОД итогом нумерованные находки.
+release_checklist() { # $1=ход: поезд | проверка | список
+    local t0 rc n=0 f out
+    t0=$(date +%s)
+    CHECKLIST_FINDINGS=()
+    say "=== чек-лист выпуска: быстрые замки до ворот ==="
+    checklist_build || return 1
+    # Пакет ушёл вперёд за ход сборки — сборка устарела, а не грязна: пересобрать и судить свежую.
+    if printf '%s\n' "${CHECKLIST_FINDINGS[@]}" | grep -q 'остатки прошлой сборки'; then
+        say "сборка устарела: пакет ушёл вперёд — пересобираю и сужу свежую"
+        rm -rf "$CHECKLIST_BUILD"
+        CHECKLIST_FINDINGS=()
+        checklist_build || return 1
+    fi
     checklist_run "карантин" python3 -I "$SCRIPTS_REAL/gates-quarantine.py" --сроки \
         --карантин "$PROJECT_DIR/harness/config/gates-quarantine.yaml" --карта "$PROJECT_DIR/dev-map.yaml"
     checklist_status_lock "$1"
     checklist_consent_lock "$1"
+    # Тяжёлое — последним и только при чистых дешёвых: находка 6в не ждёт часа типовой копии.
+    if [ "${#CHECKLIST_FINDINGS[@]}" = 0 ] && [ -d "$CHECKLIST_BUILD" ]; then
+        checklist_run "замок 6г" lock_typical_reds "$CHECKLIST_BUILD"
+    fi
+    if [ "${#CHECKLIST_FINDINGS[@]}" = 0 ]; then checklist_live
+    else say "живое · отложено: есть находки дешёвых замков — сначала их"; fi
+    if [ "${#CHECKLIST_FINDINGS[@]}" != 0 ]; then
+        say "замок 6г · отложен: есть находки дешёвых замков — сначала их"
+    elif [ -d "$CHECKLIST_BUILD" ]; then
+        checklist_run "замок 6г" lock_typical_copy "$CHECKLIST_BUILD"
+    fi
+    rm -rf "$CHECKLIST_BUILD"
     say "=== чек-лист выпуска: находок ${#CHECKLIST_FINDINGS[@]}, секунд $(( $(date +%s) - t0 )) ==="
     for f in "${CHECKLIST_FINDINGS[@]}"; do
         n=$((n + 1))
@@ -1559,7 +1687,7 @@ if [ "${1:-}" = "--selftest" ]; then
             "$dvor/сборка" > "$dvor/харнес.conf"
         # Подставной судья типовой копии (замок 6г): код — из файла typical-rc двора,
         # доводы — в typical-args; настоящий стенд весит гигабайт и идёт своей пробой.
-        printf '#!/usr/bin/env python3\nimport sys, pathlib\nd = pathlib.Path(%s)\n(d / "typical-args").write_text(" ".join(sys.argv[1:]) + " | прошлое: " + ",".join(sorted(p.name for p in pathlib.Path(sys.argv[2]).iterdir())))\nrc = int((d / "typical-rc").read_text()) if (d / "typical-rc").exists() else 0\nprint("типовая копия: новая красная «изоляция tmux»: свой файл копии" if rc else "типовая копия: новых красных нет (подставной)")\nsys.exit(rc)\n' \
+        printf '#!/usr/bin/env python3\nimport sys, pathlib\nd = pathlib.Path(%s)\n"--повтор-красных" in sys.argv and sys.exit(print("типовая копия: красных прошлого отказа нет (подставной)"))\n(d / "typical-args").write_text(" ".join(sys.argv[1:]) + " | прошлое: " + ",".join(sorted(p.name for p in pathlib.Path(sys.argv[2]).iterdir())))\nrc = int((d / "typical-rc").read_text()) if (d / "typical-rc").exists() else 0\nprint("типовая копия: новая красная «изоляция tmux»: свой файл копии" if rc else "типовая копия: новых красных нет (подставной)")\nsys.exit(rc)\n' \
             "'$dvor'" > "$dvor/typical-stub.py"
     }
     proba_zapis() {  # $1=двор $2=название: новая запись простым языком СВЕРХУ заметок
@@ -1659,25 +1787,32 @@ except queue.Stop as stop:
     sys.exit(stop.code)
 PY
     }
+    # Чужой держатель замка держит его до знака «отпусти», а не секунды сна: под нагрузкой
+    # фоновый flock брал замок позже, чем проба начинала ход, или отпускал раньше её конца.
+    hold_lock() { # $1=файл замка $2=каталог знаков → возврат, когда замок взят; pid в HOLDER_PID
+        rm -f "$2/держит" "$2/отпусти"
+        flock -x "$1" bash -c 'touch "$1/держит"; until [ -e "$1/отпусти" ]; do sleep 0.1; done' _ "$2" &
+        HOLDER_PID=$!
+        until [ -e "$2/держит" ]; do sleep 0.1; done
+    }
+    release_held() { touch "$1/отпусти"; wait "$HOLDER_PID"; } # $1=каталог знаков
     mkdir -p "$T/очередь"
-    flock -x "$T/очередь/merge-queue.lock" sleep 5 &
-    HOLDER_PID=$!
-    sleep 1
+    hold_lock "$T/очередь/merge-queue.lock" "$T/очередь"
     OUT=$( (take_merge_queue_lock "$T/очередь" 1; echo "rc=$?") 2>&1 )
     if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'очередь слияния занята, жду' \
        && printf '%s' "$OUT" | grep -q 'ОТКАЗ'; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: очередь сливает — публикация ждёт и отказывает вслух по пределу"
     else echo "  ПЛОХО занятая очередь: ${OUT:0:150}"; ok=0; fi
-    wait "$HOLDER_PID"
+    release_held "$T/очередь"
     # Знак «выпуск ждёт» лежит, пока публикация ждёт замок, с её живым pid, и снят после взятия.
-    flock -x "$T/очередь/merge-queue.lock" sleep 3 &
-    HOLDER_PID=$!
-    sleep 0.5
+    hold_lock "$T/очередь/merge-queue.lock" "$T/очередь"
     ( take_merge_queue_lock "$T/очередь" 30; echo "rc=$?" > "$T/очередь/итог-знака" ) >/dev/null 2>&1 &
-    sleep 1.5
+    WAITER_PID=$!
+    # Знак ждём до предела ожидания ждущего: его нет и к пределу — это и есть поломка.
+    for _ in $(seq 300); do [ -s "$T/очередь/merge-queue/выпуск-ждёт" ] && break; sleep 0.1; done
     ZNAK=$(cat "$T/очередь/merge-queue/выпуск-ждёт" 2>/dev/null)
     if [ -n "$ZNAK" ] && kill -0 "${ZNAK%% *}" 2>/dev/null; then ZNAK_ZHIV=1; else ZNAK_ZHIV=0; fi
-    wait "$HOLDER_PID"; wait $!
+    release_held "$T/очередь"; wait "$WAITER_PID"
     if [ "$ZNAK_ZHIV" = 1 ] && [ ! -e "$T/очередь/merge-queue/выпуск-ждёт" ] \
        && grep -qx 'rc=0' "$T/очередь/итог-знака"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: публикация ждёт замок — знак «выпуск ждёт» с живым pid, после взятия снят"
@@ -2338,11 +2473,9 @@ PY
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд ждёт замок очереди без метки выпуска — слиятель получает место, метка после замка"
     else echo "  ПЛОХО поезд: метка выпуска при ожидании замка «$(cat "$T/метка-при-ожидании" 2>/dev/null)», после — $([ -s "$T/метка-выпуска" ] && echo есть || echo нет)"; ok=0; fi
     rm -f "$PD/звали"
-    flock -x "$T/журнал-поезда/$MERGE_QUEUE_LOCK_NAME" sleep 4 &
-    HOLDER_PID=$!
-    sleep 1
+    hold_lock "$T/журнал-поезда/$MERGE_QUEUE_LOCK_NAME" "$T"
     OUT=$(proba_posadka 1)
-    wait "$HOLDER_PID"
+    release_held "$T"
     if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'очередь слияния занята' \
        && ! printf '%s' "$OUT" | grep -q 'срез: проект' && ! grep -q '^ядро' "$PD/звали" 2>/dev/null; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — очередь сливает: срез не режется, пока пара проект/пакет движется"
@@ -2354,12 +2487,10 @@ PY
     mkdir -p "$T/журнал-замок"
     ZHIVOE="$PD/проект/.claude/worktrees/release-train-живое"
     git -C "$PD/проект" worktree add -q --detach "$ZHIVOE" HEAD > /dev/null 2>&1
-    flock -x "$T/журнал-замок/release-train.lock" sleep 4 &
-    HOLDER_PID=$!
-    sleep 1
+    hold_lock "$T/журнал-замок/release-train.lock" "$T"
     rm -f "$PD/звали"
     OUT=$(proba_posadka 5 "$T/журнал-замок")
-    wait "$HOLDER_PID"
+    release_held "$T"
     if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'поезд уже идёт' \
        && ! printf '%s' "$OUT" | grep -q 'срез: проект' && ! printf '%s' "$OUT" | grep -q 'замок очереди слияния взят' \
        && ! grep -q '^ядро' "$PD/звали" 2>/dev/null && [ -e "$ZHIVOE/.git" ]; then
@@ -2531,9 +2662,9 @@ PY
         printf 'RELEASE_TRAIN_AT="%s"\nRELEASE_TRAIN_NOTICE_MIN="60"\nTYPICAL_COPY_CHECK="%s"\nPUBLIC_PASPORT="%s"\n' \
             "$at" "$d/typical-stub.py" "$d/паспорт.conf" >> "$d/харнес.conf"
         # Слово владельца: согласие на поезд сутки назад, в журнале входящих с message_id.
-        printf '{"ts": "%s", "message_id": "5001", "text": "согласен на поезд выпусков на 30 дней"}\n%s\n' \
+        printf '{"ts": "%s", "message_id": "5001", "text": "согласен на поезд выпусков"}\n%s\n' \
             "$(date -d '-1 day' -Is)" "${2:-}" > "$d/inbox.jsonl"
-        proba_soglasie_poezda "$d" 5001 "согласен на поезд выпусков на 30 дней" "$(date -d '-1 day +30 day -1 min' -Is)"
+        proba_soglasie_poezda "$d" 5001 "согласен на поезд выпусков"
         # Судьи чек-листа рядом с дверью стенда — тем же набором, что у test_publish_check_list.py.
         mkdir -p "$d/стенд/scripts"
         local f
@@ -2542,8 +2673,8 @@ PY
         done
         cp "$SCRIPTS_REAL/check-secrets.sh" "$d/стенд/scripts/check-secrets.sh"
     }
-    proba_soglasie_poezda() { # $1=двор $2=id входящего $3=цитата $4=до (ISO)
-        printf '{"v": 1, "источник": "inbox", "id_входящего": "%s", "цитата": "%s", "до": "%s"}\n' "$2" "$3" "$4" \
+    proba_soglasie_poezda() { # $1=двор $2=id входящего $3=цитата
+        printf '{"v": 1, "источник": "inbox", "id_входящего": "%s", "цитата": "%s"}\n' "$2" "$3" \
             > "$1/release-train-consent.json"
     }
     proba_poezd_hod() { # $1=двор $2=тело судьи → вывод `--проверка --поезд` и rc
@@ -2551,18 +2682,18 @@ PY
     }
     ZAMOK2_EST='замок 2 · согласие владельца на публикацию есть'
     # И-6, К-2: замок 2 поезда судит настоящий deploy_guard — годное открывает, остальное — отказ.
-    for SLUCHAJ in годное просроченное чужой-id не-согласие стоп; do
+    for SLUCHAJ in годное снятое чужой-id не-согласие стоп; do
         PC="$T/поезд-целиком-$SLUCHAJ"
         VHOD=""
         case "$SLUCHAJ" in
             не-согласие) VHOD=$(printf '{"ts": "%s", "message_id": "5003", "text": "привет, как дела с картой?"}' "$(date -d '-5 min' -Is)") ;;
             стоп) VHOD=$(printf '{"ts": "%s", "message_id": "5004", "text": "Стоп"}' "$(date -d '-1 min' -Is)") ;;
+            снятое) VHOD=$(printf '{"ts": "%s", "message_id": "5005", "text": "останови поезд"}' "$(date -d '-10 min' -Is)") ;;
         esac
         proba_poezd_celikom "$PC" "$VHOD"
         case "$SLUCHAJ" in
-            просроченное) proba_soglasie_poezda "$PC" 5001 "согласен на поезд выпусков на 30 дней" "$(date -d '-10 min' -Is)" ;;
-            чужой-id) proba_soglasie_poezda "$PC" 9999 "согласен на поезд выпусков на 30 дней" "$(date -d '+29 day' -Is)" ;;
-            не-согласие) proba_soglasie_poezda "$PC" 5003 "п" "$(date -d '+29 day' -Is)" ;;
+            чужой-id) proba_soglasie_poezda "$PC" 9999 "согласен на поезд выпусков" ;;
+            не-согласие) proba_soglasie_poezda "$PC" 5003 "п" ;;
         esac
         OUT=$(proba_poezd_hod "$PC" "$SUDYA_POEZDA")
         if [ "$SLUCHAJ" = годное ]; then
@@ -2570,9 +2701,10 @@ PY
                 echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — годное согласие в окне расписания открывает замок 2 без кнопки"
             else echo "  ПЛОХО поезд целиком: годное согласие не открыло замок 2: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
         elif ! printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST" && printf '%s' "$OUT" | grep -q '^ОТКАЗ:' \
-             && printf '%s' "$OUT" | grep -q 'замок 1 · ворота поезда'; then
-            echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — согласие «$SLUCHAJ»: замок 2 закрыт после зелёных ворот"
-        else echo "  ПЛОХО поезд целиком: согласие «$SLUCHAJ» не закрыло замок 2: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
+             && printf '%s' "$OUT" | grep -q 'ворота не начаты' && printf '%s' "$OUT" | grep -q 'согласия поезда' \
+             && ! printf '%s' "$OUT" | grep -q 'замок 1 · ворота поезда'; then
+            echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — согласие «$SLUCHAJ»: чек-лист отказал по замку 3 до ворот"
+        else echo "  ПЛОХО поезд целиком: согласие «$SLUCHAJ» не остановило поезд до ворот: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
     done
     # И-7: замок 3 поезда оглашает непроверенное и не говорит «все проверены»; итог — строка поезда с числом.
     PC="$T/поезд-целиком-замок3"
@@ -2585,17 +2717,19 @@ PY
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — замок 3 огласил непроверенное, «все проверены» не сказано, итог поезда с числом 1"
     else echo "  ПЛОХО поезд целиком: замок 3 (итог «$ITOG3»): $(printf '%s' "$OUT" | grep -E 'замок 3|•|ОТКАЗ' | tail -5 | tr '\n' ' ')"; ok=0; fi
     # F10: оглашение непроверенного держит ОСНОВАНИЕ замка 2, а не флаг --поезд. Согласия поезда
-    # нет, замок 2 открыт ручкой (уровень «полный») — замок 3 отказывает, как у обычной публикации,
-    # и публичная ветка стоит. Боевой ход, не проверка: улика — вершина удалённого.
+    # нет, замок 2 открыт ручкой (уровень «полный») — замок 3 отказывает до ворот, в чек-листе, и
+    # публичная ветка стоит. Боевой ход, не проверка: улика — вершина удалённого.
     PC="$T/поезд-без-согласия"
     proba_poezd_celikom "$PC"
+    # Ни записи, ни слова согласия: без записи судится последнее слово журнала входящих.
     rm -f "$PC/release-train-consent.json"
+    : > "$PC/inbox.jsonl"
     printf 'AUTOMATION_LEVEL="full"\n' >> "$PC/харнес.conf"
     BYLO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
     OUT=$(proba_stend "$PC" "$SUDYA_POEZDA" --поезд)
     STALO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
-    if printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST" \
-       && printf '%s' "$OUT" | grep -q '^ОТКАЗ: в публичную ветку попали бы задачи, которых владелец НЕ проверял' \
+    if printf '%s' "$OUT" | grep -q '^ОТКАЗ:.*ворота не начаты' \
+       && printf '%s' "$OUT" | grep -q 'без согласия поезда' \
        && printf '%s' "$OUT" | grep -q 'hr.поезд-непроверенная' \
        && ! printf '%s' "$OUT" | grep -q 'замок 3 · поезд: уезжает' \
        && printf '%s' "$OUT" | grep -qx 'rc=1' && [ -n "$BYLO" ] && [ "$BYLO" = "$STALO" ]; then

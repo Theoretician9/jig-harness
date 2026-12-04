@@ -275,7 +275,10 @@ if "product-own-hook.sh" not in cmds:
     bad.append("хук продукта потерян")
 if not any("guard_bash.py" in c for c in cmds):
     bad.append("хука guard_bash.py харнеса нет")
-if cmds.count([c for c in cmds if "guard_bash.py" in c][0] if any("guard_bash.py" in c for c in cmds) else "") > 1:
+# Один сторож законно стоит на разных matcher (Bash и Read|Grep): задвоение — повтор пары.
+guard_pairs = [(g.get("matcher"), h["command"]) for g in st["hooks"].get("PreToolUse", [])
+               for h in g["hooks"] if "guard_bash.py" in h["command"]]
+if len(guard_pairs) != len(set(guard_pairs)):
     bad.append("хук харнеса задвоен")
 if "MyEvent" not in st["hooks"]:
     bad.append("чужое событие потеряно")

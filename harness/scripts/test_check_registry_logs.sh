@@ -9,6 +9,8 @@
 #   ровно одна строка-итог сверки, всегда, даже при нуле:
 #       журналов из реестра нет: <N>
 #   и на каждый отсутствующий журнал — строка с его именем (как претензия).
+#   Исключение — штампа установки нет: тогда вместо итога одна строка
+#       журналы не судятся: штампа установки шаг_9.done нет (<путь>) — …
 #   Общий код возврата пробу не волнует: его держат красным другие дыры
 #   реестра, поэтому судим только строку итога и имя.
 #
@@ -26,7 +28,8 @@
 #      «журналов ждут первого запуска: 1 (<имя>)»; журнала speed-mode (каждые
 #      2 мин) нет — претензия, его срок прошёл;
 #   4. установка 40 суток назад — тот же отсутствующий журнал уже претензия;
-#   5. штампа нет вовсе — момента установки не знаем, отсутствие — претензия;
+#   5. штампа нет вовсе — демоны на этой машине не ставились (стенд поезда:
+#      crontab подставной), журналы не судятся, и это названо строкой;
 #   6. каталог штампов в check-registry.py тот же, что STAMP_DIR установщика.
 #
 # Каталог штампов установщика подменяется HARNESS_INSTALL_STEPS_DIR, каталог
@@ -90,14 +93,18 @@ else
 fi
 
 # ── 1. живой реестр, все журналы на месте ───────────────────────────────────
-# Полный список имён — из вывода на пустом каталоге журналов без штампа.
+# Полный список имён — из вывода на пустом каталоге журналов при штампе
+# 40 суток назад: без штампа журналы не судятся (случай 5), а при давнем
+# никто уже не ждёт первого запуска.
 make_root "$T/live"
-mkdir -p "$T/steps-none" "$T/logs-empty" "$T/logs-all"
-LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+mkdir -p "$T/steps-none" "$T/steps-fresh" "$T/steps-old" "$T/logs-empty" "$T/logs-all"
+touch -d "30 minutes ago" "$T/steps-fresh/шаг_9.done"
+touch -d "40 days ago" "$T/steps-old/шаг_9.done"
+LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/empty.out" 2>&1
 sed -n 's/^.*журнал из реестра не найден на машине: \(.*\)$/\1/p' "$T/empty.out" > "$T/names"
 while IFS= read -r name; do : > "$T/logs-all/$name"; done < "$T/names"
-LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/live.out" 2>&1
 N_LIVE=$(count_missing "$T/live.out")
 if [ -z "$N_LIVE" ]; then
@@ -126,7 +133,7 @@ import sys
 assert якорь in текст, якорь
 open(путь, "w", encoding="utf-8").write(текст.replace(якорь, f"журнал: {стало}", 1))
 PY
-    LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+    LOG_DIR="$T/logs-all" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
         python3 "$T/fake/scripts/check-registry.py" > "$T/fake.out" 2>&1
     N_FAKE=$(count_missing "$T/fake.out")
     if [ -z "$N_FAKE" ]; then
@@ -146,9 +153,6 @@ fi
 # ждут_первого_запуска): от часов стенда случай не зависит. Запас — час, чтобы
 # момент не наступил, пока идёт проба. Месячная ревизия и недельная проба
 # восстановления в один час не сходятся, одна из двух годится всегда.
-mkdir -p "$T/steps-fresh" "$T/steps-old"
-touch -d "30 minutes ago" "$T/steps-fresh/шаг_9.done"
-touch -d "40 days ago" "$T/steps-old/шаг_9.done"
 pick_rare() {  # $1 = корень копии, $2 = штамп; печатает журнал или ничего
     python3 - "$1" "$2" project-revision.log проба-восстановления.log <<'PY'
 import os, sys, time, yaml
@@ -206,10 +210,14 @@ else
     fi
 
     run_fresh "$T/steps-none" "$T/none.out"
-    if claimed "$RARE" "$T/none.out"; then
-        ok "5. штампа нет: «$RARE» — претензия"
+    if claimed "$RARE" "$T/none.out" || claimed "$FAST" "$T/none.out"; then
+        bad "5. штампа нет: журнал назван претензией, а демоны на машине не ставились"
+    elif ! grep -q "журналы не судятся: штампа установки шаг_9.done нет" "$T/none.out"; then
+        bad "5. штампа нет: нет строки «журналы не судятся: штампа установки шаг_9.done нет»"
+    elif [ -n "$(count_missing "$T/none.out")" ]; then
+        bad "5. штампа нет: печатается «журналов из реестра нет: N», хотя журналы не судились"
     else
-        bad "5. штампа нет: «$RARE» не назван претензией"
+        ok "5. штампа нет: журналы не судятся, и причина названа"
     fi
 fi
 
@@ -233,7 +241,7 @@ fi
 # сжатой копии не имеет и по-прежнему краснит.
 rm -rf "$T/logs-gz"; mkdir -p "$T/logs-gz"
 while IFS= read -r name; do : > "$T/logs-gz/$name.gz"; done < "$T/names"
-LOG_DIR="$T/logs-gz" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+LOG_DIR="$T/logs-gz" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/gz.out" 2>&1
 N_GZ=$(count_missing "$T/gz.out")
 if [ ! -s "$T/names" ]; then
@@ -247,9 +255,9 @@ fi
 # ── 8. задание с «если_задан» при пустом ключе журнала не пишет ─────────────
 printf 'PRODUCT_HEALTH_URL=""\n' > "$T/conf-off"
 printf 'PRODUCT_HEALTH_URL="http://127.0.0.1:1/health"\n' > "$T/conf-on"
-HARNESS_CONF="$T/conf-off" LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+HARNESS_CONF="$T/conf-off" LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/gate-off.out" 2>&1
-HARNESS_CONF="$T/conf-on" LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-none" \
+HARNESS_CONF="$T/conf-on" LOG_DIR="$T/logs-empty" HARNESS_INSTALL_STEPS_DIR="$T/steps-old" \
     python3 "$T/live/scripts/check-registry.py" > "$T/gate-on.out" 2>&1
 if ! claimed "product-health.log" "$T/gate-on.out"; then
     bad "8. условие не создано: при заданном PRODUCT_HEALTH_URL журнал product-health.log не назван"

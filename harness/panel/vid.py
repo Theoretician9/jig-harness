@@ -405,6 +405,32 @@ def _карта_обновлений(данные: dict) -> str:
             f'<div class="подсказка">{html.escape(данные.get("строка", ""))}</div></div>')
 
 
+def _блок_режима(режим: dict, csrf: str) -> str:
+    """Кнопки режимов: нажатие зовёт /rezhim, а тот — scripts/harness-mode.py (единственного писателя)."""
+    сейчас = режим["сейчас"]
+    кнопки = "".join(
+        f'<form method="post" action="/rezhim" class="кнопки">'
+        f'<input type="hidden" name="csrf" value="{html.escape(csrf)}">'
+        f'<input type="hidden" name="режим" value="{html.escape(р["имя"])}">'
+        f'<button{" disabled" if р["имя"] == сейчас else ""}>{html.escape(р["имя"])}</button></form>'
+        f'<div class="подсказка">{html.escape(р["смысл"])}</div>'
+        for р in режим["режимы"])
+    return (f'<div class="ручка"><div class="имя">Режим: {html.escape(сейчас)}</div>'
+            f'<div class="пояснение">Режим решает, какие фоновые процессы работают.</div>{кнопки}</div>')
+
+
+def подтвердить_режим(имя: str, доля: str, csrf: str) -> str:
+    """Вопрос перед более тяжёлым режимом: «да» шлёт ту же кнопку с да=1, «нет» — назад."""
+    return _страница("Сменить режим?",
+                     f'<div class="ручка"><div class="имя">Включить режим «{html.escape(имя)}»?</div>'
+                     f'<div class="пояснение">{html.escape(доля)}</div>'
+                     f'<form method="post" action="/rezhim" class="кнопки">'
+                     f'<input type="hidden" name="csrf" value="{html.escape(csrf)}">'
+                     f'<input type="hidden" name="режим" value="{html.escape(имя)}">'
+                     f'<input type="hidden" name="да" value="1"><button>да</button></form>'
+                     f'<a href="/">нет</a></div>')
+
+
 def панель(снимок: dict, ручки: list[dict], csrf: str, сообщение: str = "") -> str:
     шапка = ('<div class="шапка"><div style="display:flex;align-items:center;gap:12px">'
              '<div class="значок">✳</div><h1>Панель управления харнесом</h1></div>'
@@ -433,7 +459,8 @@ def панель(снимок: dict, ручки: list[dict], csrf: str, сооб
                    + '</div>')
     заголовок_ручек = ('<h2 style="font-size:1rem;color:var(--тихо);margin:22px 2px 12px">'
                        'Чем можно управлять</h2>')
-    список = ('<div class="сетка">'
+    блок_режима = _блок_режима(снимок["режим"], csrf) if снимок.get("режим") else ""
+    список = ('<div class="сетка">' + блок_режима
               + "".join(_ручка(с, csrf) for с in ручки) + '</div>')
     низ = (f'<div class="подсказка" style="margin:18px 2px">Снято в '
            f'{html.escape(снимок["снято"])}. Опасные переключатели спрашивают '
@@ -993,6 +1020,8 @@ def _p_state_pill(card: dict) -> str:
     state = card["состояние"]
     if state == "идёт":
         return '<span class="пилюля зелёная">идёт</span>'
+    if card.get("режим"):
+        return f'<span class="пилюля жёлтая">{_e(card["режим"])}</span>'
     if state == "погашен":
         return '<span class="пилюля жёлтая">погашен выключателем</span>'
     if state == "снят":
@@ -1041,7 +1070,7 @@ def _p_card(card: dict) -> str:
     short = card["что_делает"] if len(card["что_делает"]) <= 150 else card["что_делает"][:147].rstrip() + "…"
     tags = _p_state_pill(card) + ('<span class="пилюля">исключение</span>' if card["исключение"] else "")
     own = ('<div class="мелко">своя служба, ключом не гасится</div>'
-           if card["запуск"] == "служба-проверок" else "")
+           if card["запуск"] == "служба-проверок" and not card.get("режим") else "")
     return (f'<article class="карточка" data-id="{_e(card["id"])}"><h3>{_e(card["название"])}</h3>'
             f'<div class="метки">{tags}</div><div class="расписание">{_e(card["расписание"])}</div>'
             f'<p class="что">{_e(short)}</p>{own}{_p_details(card)}</article>')

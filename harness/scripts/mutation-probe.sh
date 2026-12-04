@@ -36,6 +36,68 @@ if [ "$MUTPROBE_DEPTH" -ge 2 ] 2>/dev/null \
     echo "mutation-probe: отказ — вложенный запуск прибора (HARNESS_MUTPROBE_DEPTH=$MUTPROBE_DEPTH)" >&2
     exit 2
 fi
+# Конфиг грузится ДО двери очереди: решение «звать ли runner» читает его ключи.
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
+konf_zagruzit
+# Весь прогон прибора — одним заданием на второй сервер (`remote-run.py мутации`),
+# ДО двери очереди: ожидание runner не должно держать место местной очереди, занятой часами.
+# Таблицы стенда (HARNESS_INVARIANTS, HARNESS_PROBE_MUTATIONS) лежат вне дерева и на runner
+# не уедут, а метка MUTPROBE_REMOTE_TRIED не даёт коробке пойти на runner второй раз.
+mutprobe_na_runner() { # доводы прибора; код 0 — прогон выполнен там, код в RUNNER_RC; 1 — идти местно
+    case " ${RUNNER_KINDS:-} " in *" мутации "*) ;; *) return 1 ;; esac
+    [ -n "${REMOTE_RUNNER:-}" ] || return 1
+    case "${1:-}" in --сверить-тексты|--selftest) return 1 ;; esac
+    [ "$MUTPROBE_DEPTH" -eq 0 ] 2>/dev/null || return 1
+    [ -z "${MUTPROBE_REMOTE_TRIED:-}" ] || return 1
+    [ -z "${HARNESS_INVARIANTS:-}" ] && [ -z "${HARNESS_PROBE_MUTATIONS:-}" ] || return 1
+    local ceil="${MUTATION_REMOTE_CEILING_S:-14400}"
+    if [ -n "${MUTATION_DEADLINE_TS:-}" ]; then
+        ceil=$(( MUTATION_DEADLINE_TS - $(date +%s) + ${MUTATION_RUN_TIMEOUT_S:-180} + 60 )) 2>/dev/null || ceil=14400
+    fi
+    [ "$ceil" -ge 1 ] 2>/dev/null || ceil=1
+    [ "$ceil" -le 86400 ] || ceil=86400
+    local rtmp rc stages step_rc
+    rtmp=$(mktemp -d -t harness-run-XXXXXX) || return 1
+    stages=$(python3 -c '
+import json, sys
+print(json.dumps([{"имя": "пробы", "потолок_с": int(sys.argv[1]),
+    "команда": ["env", "HARNESS_IN_CHECKS_SLICE=1", "MUTPROBE_REMOTE_TRIED=1",
+                "bash", "scripts/mutation-probe.sh"] + sys.argv[2:]}], ensure_ascii=False))' "$ceil" "$@") \
+        || { rm -rf "$rtmp"; return 1; }
+    python3 "${MUTPROBE_REMOTE_CLIENT:-$PWD/scripts/remote-run.py}" мутации \
+        --дерево "$PWD" --ступени "$stages" --итог-в "$rtmp/итог" > /dev/null
+    rc=$?
+    case "$rc" in
+    0)  step_rc=$(python3 -c '
+import json, sys
+try:
+    for line in open(sys.argv[1], encoding="utf-8"):
+        if line.strip():
+            s = json.loads(line)
+            if s.get("имя") == "пробы" and isinstance(s.get("код"), int):
+                print(s["код"]); break
+except (OSError, ValueError):
+    pass' "$rtmp/итог/ступени.jsonl" 2>/dev/null)
+        if [ -z "$step_rc" ]; then
+            echo "mutation-probe: итог runner неполный (нет кода ступени «пробы») — прогон локально"
+            rm -rf "$rtmp"; export MUTPROBE_REMOTE_TRIED=1; return 1
+        fi
+        echo "mutation-probe: прогон на runner (код ступени $step_rc)"
+        if [ -f "$rtmp/итог/вывод-пробы.log" ]; then
+            cat "$rtmp/итог/вывод-пробы.log"
+            mkdir -p "$LOG_DIR" 2>/dev/null
+            grep -F '=== мутационная проба' "$rtmp/итог/вывод-пробы.log" >> "$LOG_DIR/мутации.log" 2>/dev/null
+        fi
+        rm -rf "$rtmp"; RUNNER_RC="$step_rc"; return 0 ;;
+    11) echo "mutation-probe: runner — предел (не дошли), локально не перегоняю"
+        [ -f "$rtmp/итог/вывод-пробы.log" ] && cat "$rtmp/итог/вывод-пробы.log"
+        rm -rf "$rtmp"; RUNNER_RC=124; return 0 ;;
+    *)  rm -rf "$rtmp"; export MUTPROBE_REMOTE_TRIED=1; return 1 ;;
+    esac
+}
+RUNNER_RC=0
+if mutprobe_na_runner "$@"; then exit "$RUNNER_RC"; fi
 # Тяжёлый прогон идёт под потолок среза harness-checks.slice, а не в cgroup
 # сессии, и в ОДНОЙ очереди тяжёлых прогонов с мутациями задач: «занято» там значит
 # «заявка подождёт», а не «тебя выкинули». Метку ставит дверь; в срезе (служба
@@ -54,9 +116,6 @@ esac
 # инвариантов ищет признак в мутации.log, и 28.09.2026 инвариант
 # «проверки-ловят» стоял «БЕЗ СЛЕДА 18 дн», хотя проба гонялась воротами.
 # Место журнала берётся общим загрузчиком: зашитый путь работает на одной машине.
-# shellcheck disable=SC1091
-. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
-konf_zagruzit
 # Механизм вне дерева проекта (установщик) в данных назван от пакета: `${STARTER_DIR}/USTANOVIT.sh`.
 # Абсолютный путь в данных уезжает в публичную сборку с чужим домашним каталогом и ломает её.
 MECH_STARTER="${MECH_STARTER:-$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.katalog_paketa())' \

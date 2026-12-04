@@ -108,6 +108,13 @@ def main() -> int:
         check(f"старая смена: {name} (код 2)", rc == 2, f"код {rc}")
         check(f"старая смена: {name} — текст называет её дорабатывающей",
               "дорабатывающ" in err.lower(), err.strip()[:160] or "stderr пуст")
+    # Выкат и пуш — у преемника: дорабатывающую в счёт двух смен не берут (agent_processes.shift_agents),
+    # и ворота выката её больше не запирают; без этого отказа она стала бы вторым выкатчиком.
+    for name, cmd in (("git push — отказ", "git push origin master"), ("deploy.sh — отказ", "./scripts/deploy.sh")):
+        rc, err = guard(env, cwd, OLD, cmd)
+        check(f"старая смена: {name} (код 2)", rc == 2, f"код {rc}")
+        check(f"старая смена: {name} — отказ дорабатывающей, а не ворот",
+              "дорабатывающ" in err.lower(), err.strip()[:160] or "stderr пуст")
     rc, err = guard(env, cwd, OLD, journal)
     check("старая смена: журнал задачи — проход", rc == 0, f"код {rc}: {err.strip()[:160]}")
     rc, err = guard(env, cwd, OLD, "git log -1 --format=%h")
@@ -117,6 +124,10 @@ def main() -> int:
     for name, cmd in (("tg_send.sh", tg), ("чтение inbox/", inbox_read), ("запись STATE.md", state_write)):
         rc, err = guard(env, cwd, NEW, cmd)
         check(f"преемник: {name} — проход", rc == 0, f"код {rc}: {err.strip()[:160]}")
+
+    rc, err = guard(env, cwd, NEW, "git push origin master")
+    check("преемник: git push — отказа дорабатывающей нет (судят ворота)", "дорабатывающ" not in err.lower(),
+          err.strip()[:160])
 
     print("── этап «идёт» (передача ещё пишется) — канал у старой смены ──")
     put_flag(root, "идёт")

@@ -2158,10 +2158,10 @@ def probe_kind_caption(yard: Yard) -> None:
 
 
 
-# Поезд выпусков (спека поезда выпусков, §5.2): согласие владельца на ежедневный выпуск
-# на срок. Вид судится как соседи — по тем же таблицам и тем же функциям, что их читают; потолок
-# срока — данные release-train.yaml, а не цифра пробы.
-TRAIN_CAP_FILE = ROOT / "harness" / "config" / "release-train.yaml"
+# Поезд выпусков (спека поезда выпусков, §5.2): согласие владельца на поезд — без срока, поезд
+# едет сам до «останови поезд». Вид судится как соседи — по тем же таблицам и тем же функциям,
+# что их читают; срока согласия нет ни в данных release-train.yaml, ни в коде.
+TRAIN_DATA_FILE = ROOT / "harness" / "config" / "release-train.yaml"
 TRAIN_STOP_PHRASE = "останови поезд"      # слово снятия согласия (спека §5.2, план п. 6)
 TRAIN_PY = r"""
 import importlib.util, json, sys
@@ -2183,7 +2183,7 @@ def safe(fn):
 print(json.dumps({
     "срок_вида": owner_word.СРОК_ВИДА_МИН.get("поезд"),
     "срок_кнопки": safe(lambda: owner_word.срок_кнопки_мин("поезд")),
-    "потолок_кода": safe(lambda: train_consent.cap_days(sys.argv[4])),
+    "срок_в_коде": [n for n in ("cap_days", "DEFAULT_CAP_DAYS", "MAX_CAP_DAYS") if hasattr(train_consent, n)],
     "погашение": callable(owner_word.ПОГАШЕНИЕ.get("поезд")),
     "разбор": callable(getattr(ask, "ПРЕДМЕТЫ", {}).get("поезд")),
     "отзыв": safe(lambda: owner_word._это_отзыв(phrase, "поезд", "поезд")),
@@ -2196,19 +2196,19 @@ print(json.dumps({
 """
 
 
-def train_cap_days() -> object:
-    """`согласие.потолок_сут` из данных поезда как есть (None — ключа нет)."""
+def train_consent_data() -> dict:
+    """Раздел `согласие` данных поезда как есть."""
     import yaml
-    data = yaml.safe_load(TRAIN_CAP_FILE.read_text(encoding="utf-8")) or {}
-    return (data.get("согласие") or {}).get("потолок_сут")
+    data = yaml.safe_load(TRAIN_DATA_FILE.read_text(encoding="utf-8")) or {}
+    return data.get("согласие") or {}
 
 
 def probe_kind_train(yard: Yard) -> None:
-    print("— виды-12. вид «поезд»: таблицы, срок под потолком данных, отзыв, текст, ask-consent, признаки")
+    print("— виды-12. вид «поезд»: таблицы, согласие без срока, отзыв, текст, ask-consent, признаки")
     d = Door(yard, "v12")
-    cap = train_cap_days()
-    cap_ok = isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
-    check(f"в12а) release-train.yaml согласие.потолок_сут — целое > 0 (есть: {cap!r})", True, cap_ok)
+    section = train_consent_data()
+    check(f"в12а) release-train.yaml: у согласия нет срока (потолок_сут) [{section!r}]", False,
+          "потолок_сут" in section)
     done = subprocess.run(["python3", "-c", TRAIN_PY, str(LIB), str(ASK), TRAIN_STOP_PHRASE,
                            str(ROOT), str(d.secrets)],
                           capture_output=True, text=True, timeout=60)
@@ -2218,23 +2218,23 @@ def probe_kind_train(yard: Yard) -> None:
         found = {"сбой": done.stderr.strip()[-200:]}
     check(f"в12б) таблицы читаются [{found.get('сбой', 'ок')}]", False, "сбой" in found)
     term = found.get("срок_вида")
-    check(f"в12в) СРОК_ВИДА_МИН[«поезд»] — целое, 0 < срок ≤ потолок_сут·1440 (срок {term!r}, потолок {cap!r})",
-          True, cap_ok and isinstance(term, int) and 0 < term <= cap * 1440)
-    check("в12г) срок_кнопки_мин(«поезд») под потолком данных (ключ harness.conf не выводит за потолок)",
-          True, cap_ok and isinstance(found.get("срок_кнопки"), int)
-          and 0 < found["срок_кнопки"] <= cap * 1440)
-    check("в12д) train_consent.cap_days читает тот же ключ данных", cap, found.get("потолок_кода"))
+    check(f"в12в) СРОК_ВИДА_МИН[«поезд»] — срок самой кнопки, целое > 0 (срок {term!r})",
+          True, isinstance(term, int) and 0 < term)
+    check("в12г) срок_кнопки_мин(«поезд») — целое > 0", True,
+          isinstance(found.get("срок_кнопки"), int) and 0 < found["срок_кнопки"])
+    check("в12д) в train_consent нет срока согласия (cap_days, DEFAULT_CAP_DAYS, MAX_CAP_DAYS)", [],
+          found.get("срок_в_коде"))
     check("в12е) ПОГАШЕНИЕ[«поезд»] — функция", True, found.get("погашение"))
     check("в12ж) ask-consent.py ПРЕДМЕТЫ[«поезд»] — разбор предмета", True, found.get("разбор"))
     check(f"в12з) «{TRAIN_STOP_PHRASE}» — отзыв «Да» вида «поезд» (ПРЕДМЕТ_ОТЗЫВА) и слово снятия"
           " train_consent", (True, True), (found.get("отзыв"), found.get("слово_снятия")))
     check("в12и) «поезд в 12:00 ушёл, ворота зелёные» — не отзыв", False, found.get("не_отзыв"))
     text = found.get("текст")
-    check(f"в12к) TEXT[«поезд»]: строка ≤ TEXT_LIMIT, называет поезд и потолок «{cap} суток»"
+    check(f"в12к) TEXT[«поезд»]: строка ≤ TEXT_LIMIT, называет поезд и «без срока», срока в сутках нет"
           f" [{str(text)[:120]!r}]", True,
-          isinstance(text, str) and not text.startswith("ошибка:") and cap_ok
+          isinstance(text, str) and not text.startswith("ошибка:")
           and len(text) <= int(found.get("предел_текста") or 0)
-          and "поезд" in text.lower() and f"{cap} сут" in text)
+          and "поезд" in text.lower() and "без срока" in text and "сут" not in text)
     rc, out, _nonce, _ = ask_raw(d.carrier, d.env, ["--вид", "поезд", "--предмет", "поезд",
                                                     "--почему", "проба: поезд"], d.dir)
     check(f"в12л) ask-consent.py --вид поезд: вид знаком, без падения [{out[-160:]}]", True,

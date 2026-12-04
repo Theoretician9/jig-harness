@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Оставить одну смену: закрыть лишних основных агентов, не тронув агента юнита.
+# Оставить одну смену: закрыть лишних сменных агентов, не тронув агента юнита.
+# Законная дорабатывающая смена ротации (флаг «дорабатывает», её судит
+# agent_processes.py) не лишняя: ей сигналов не шлётся и в счёт она не идёт.
 # Юнит harness-agent (KillMode=control-group): сигнал MainPID или серверу tmux
 # юнита снесёт всю группу вместе с живой сменой, поэтому им не шлётся ничего,
 # даже kill -0. Учёт процессов — в scripts/lib/agent_processes.py.
@@ -23,16 +25,25 @@ case "$grace" in ''|*[!0-9]*) echo "--grace: нужно целое число с
 lib() { python3 "$LIB" "$@"; }
 
 mainpid="$(lib mainpid)" || exit 1
-mains=" $(lib claude-list --main) "
-unit=" $(lib unit-agents) "
+mains=" $(lib two-agents) "
 count=$(wc -w <<<"$mains")
+finishing=" $(lib finishing-agents) "
+finishing_tmux="$(lib finishing-tmux)"
+for pid in $finishing; do
+    echo "$pid дорабатывает по флагу (tmux ${finishing_tmux}) — законна, не трогаю"
+done
+# Дорабатывающая живёт под тем же сервером tmux юнита: в счёт агентов юнита она не идёт.
+unit=" "
+for pid in $(lib unit-agents); do
+    case "$finishing" in *" $pid "*) ;; *) unit+="$pid " ;; esac
+done
 
 if [ "$count" -le 1 ]; then
-    echo "уже одна смена (основных агентов: $count)"
+    echo "уже одна смена (сменных агентов: $count)"
     exit 0
 fi
 if [ "${mainpid:-0}" -le 0 ]; then
-    echo "MainPID юнита harness-agent = 0: агент поднят не юнитом (сторожем через cron) — какую смену оставить, не угадываю; основные агенты:${mains% }; закрыть лишнюю руками: $(for p in $mains; do printf 'kill -TERM %s; ' "$p"; done)" >&2
+    echo "MainPID юнита harness-agent = 0: агент поднят не юнитом (сторожем через cron) — какую смену оставить, не угадываю; сменные агенты:${mains% }; закрыть лишнюю руками: $(for p in $mains; do printf 'kill -TERM %s; ' "$p"; done)" >&2
     exit 1
 fi
 n_unit=$(wc -w <<<"$unit")

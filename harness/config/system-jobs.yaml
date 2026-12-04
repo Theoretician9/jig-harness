@@ -172,8 +172,8 @@
     журнал: evolution-net.log
     если_задан: EVOLUTION_REMOTE_URL
   # Поезд выпусков (спека поезда выпусков §5.1). Строка крона стоит каждые 5 минут, а
-  # «пора ли», окно оповещения и «один поезд в день» решает код по данным (RELEASE_TRAIN_AT,
-  # RELEASE_TRAIN_NOTICE_MIN). `если_задан`: пустой RELEASE_TRAIN_AT — поезд выключен, задание
+  # «пора ли» решает код по заполнению (правка есть, очередь слияния пуста или ждали час) — не по
+  # расписанию. `если_задан`: пустой RELEASE_TRAIN_AT — поезд выключен, задание
   # не ставится. Выключатель владельца BACKGROUND_PROCESSES слушается, исключения нет: выпуск без
   # владельца не должен идти, пока он погасил фоновые процессы.
   - имя: release-train
@@ -327,7 +327,7 @@
   heartbeat-watch: 1440
   check-login-expiry: 30
   # 1080 при расписании раз в 6 часов: три пропущенных прохода подряд — молчание.
-  gates-quarantine-watch: 1080
+  gates-quarantine: 1080
   build-board: 5
   live-map: 5
   limit-watch: 5
@@ -470,6 +470,8 @@
   rasshirenija-watch: extensions-watch
   revizia-proekta: project-revision
   check-srok-vhoda: check-login-expiry
+  # Метка сторожа карантина названа по файлу, как у всех: имя задания — не имя метки.
+  gates-quarantine-watch: gates-quarantine
   proba-vosstanovleniya: restore-probe
 
 снять_ключи:
@@ -514,7 +516,7 @@
   - id: модель-смена
     файл: harness/config/models.yaml
     ключ: модели.смена
-    значение: sonnet
+    значение: opus
   # Свои необёрнутые строки crontab переписываются под run-background.sh (копия до правки).
   - id: обёртка-крона-2026-11
     один_раз: true

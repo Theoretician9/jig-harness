@@ -19,6 +19,11 @@
 #   • кэш: зелёный итог проверки запоминается по хешу её входов (поле `входы:`
 #     механизма в mechanisms.yaml) в $LOG_DIR/gates-cache.tsv. Красное и жёлтое
 #     не запоминаются, а пишутся строкой-гашением. GATES_NO_CACHE=1 — не читать.
+#     Без `входы:` при GATES_AUTO_INPUTS=1 (умолчание) ключ строят автовходы
+#     (gates_cache.py auto: код, вызываемые, читаемые файлы, судья, окружение среза)
+#     и среда прогона. Кэш один на LOG_DIR: очередь, поезд и постоянный прогон
+#     берут зелёное друг друга, если ключ совпал. Вердикт старше GATES_AUTO_TTL_H
+#     часов (умолчание 24) не берётся: зависимость от времени и машины разбор не видит.
 # После последней проверки gates.sh зовёт gates_wait_all: до него счёт неполон.
 
 # shellcheck disable=SC1091
@@ -56,6 +61,9 @@ YELLOW_CODE=77
 declare -A GATES_INPUTS=()      # файл механизма → хеш входов | NOINPUTS | MISSING <шаблон>
 declare -A GATES_CACHED=()      # ключ → код ПОСЛЕДНЕЙ строки кэша
 declare -A GATES_CACHE_LAST=()  # ключ → последняя строка вывода из кэша
+declare -A GATES_CACHE_TS=()    # ключ → секунды эпохи последней строки кэша
+declare -A GATES_AUTO=()        # имя проверки → AUTO <хеш> | NOAUTO <причина>
+declare -A GATES_AUTO_FILE=()   # имя проверки → файл проверки, по которому строился хеш
 declare -A GATES_SERIAL=()      # имя проверки → группа последовательных
 declare -A GATES_PIDS=()        # номер проверки → pid фоновой работы
 GATES_INIT_DONE=""
@@ -85,6 +93,15 @@ _gates_load_inputs() {
     done < <(python3 -I "$py" inputs --mechanisms "$GATES_MECHANISMS" --root "$GATES_ROOT")
 }
 
+_gates_load_auto() {
+    local py=$1 n f v
+    [ "${GATES_AUTO_INPUTS:-1}" = 1 ] && [ -n "$py" ] || return 0
+    while IFS=$'\t' read -r n f v; do
+        GATES_AUTO[$n]=$v
+        GATES_AUTO_FILE[$n]=$f
+    done < <(python3 -I "$py" auto --root "$GATES_ROOT")
+}
+
 _gates_load_serial() {
     local py=$1 c g
     [ -f "$GATES_SERIAL_FILE" ] && [ -n "$py" ] || return 0
@@ -105,6 +122,7 @@ _gates_load_cache() {
         [ -n "$k" ] || continue
         GATES_CACHED[$k]=$rc
         GATES_CACHE_LAST[$k]=$last
+        GATES_CACHE_TS[$k]=$t
     done < "$GATES_CACHE_FILE"
 }
 
@@ -118,6 +136,7 @@ _gates_init() {
     GATES_DEV_FILE="${GATES_DEV_FILE:-$GATES_ROOT/harness/config/gates-harness-dev.yaml}"
     local py; py=$(_gates_helper)
     _gates_load_inputs "$py"
+    _gates_load_auto "$py"
     _gates_load_serial "$py"
     _gates_load_cache "$py"
     _gates_load_dev_only
@@ -205,12 +224,56 @@ _gates_cache_key() {  # имя, команда...
         break
     done
     case "$digest" in
-        ""|NOINPUTS) return ;;
+        ""|NOINPUTS) _gates_auto_key "$name" "$@"; return ;;
         MISSING\ *) GATES_NOTE=" · не кэш: вход не найден ${digest#MISSING }"; return ;;
     esac
     GATES_NOTE=""
     GATES_KEY=$({ printf 'v1\0%s\0' "$name"; printf '%s\0' "$@"; printf '%s' "$digest"; } \
         | sha256sum | cut -d' ' -f1)
+}
+
+# Хеш автовходов годен, только если команда зовёт тот самый файл, по которому он
+# строился (первый довод после NAME=значение и исполнителя, как check_file выбора):
+# одноимённая проверка другого раздела gates.sh иначе взяла бы чужие входы.
+_gates_auto_key() {  # имя, команда...
+    local name=$1 arg="" auto; shift
+    [ "${GATES_AUTO_INPUTS:-1}" = 1 ] || return 0
+    auto=${GATES_AUTO[$name]:-}
+    case "$auto" in
+        "") return ;;
+        NOAUTO\ *) GATES_NOTE=" · не кэш: ${auto#NOAUTO }"; return ;;
+    esac
+    for arg in "$@"; do
+        case "$arg" in
+            -*) break ;;
+            *=*|python3|python|bash|sh) continue ;;
+        esac
+        break
+    done
+    if [ "$arg" != "${GATES_AUTO_FILE[$name]}" ]; then
+        GATES_NOTE=" · не кэш: команда зовёт не разобранный файл"
+        return
+    fi
+    GATES_NOTE=""
+    GATES_KEY=$({ printf 'auto1\0%s\0' "$name"; printf '%s\0' "$@"; printf '%s\0' "$auto"; _gates_env_dump; } \
+        | sha256sum | cut -d' ' -f1)
+}
+
+# Среда прогона в ключ — вся, кроме меток самого прогона (каталог прогона, ведущий, сеанс
+# терминала и службы): переменная, о которой разбор не знает, ключ только сужает.
+# Корень ворот, PROJECT_DIR и пакет — заменой: их состояние уже в хеше автовходов, а путь
+# среза свой у каждого хода и иначе не дал бы поезду ни одного попадания.
+_gates_env_dump() {
+    local line var
+    while IFS= read -r -d '' line; do
+        var=${line%%=*}
+        case "$var" in
+            TMPDIR|OLDPWD|SHLVL|_|GATES_LEAD_PID|GATES_LEAD_ROOT|GATES_NO_RECHECK|INVOCATION_ID) continue ;;
+            JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|TERM|TERM_*|TMUX|TMUX_PANE|SSH_*|DISPLAY) continue ;;
+            PROJECT_DIR|HARNESS_STARTER) printf '%s=<дерево>\0' "$var"; continue ;;
+        esac
+        printf '%s\0' "${line//"$GATES_ROOT"/<ROOT>}"
+    done < <(env -0 | sort -z)
 }
 
 # Дописывание — под замком: параллельные работы пишут в один файл. Табы в
@@ -275,7 +338,8 @@ _gates_job() {  # каталог блока, имя, группа, команд�
     _gates_cache_key "$name" "$@"
     local key=$GATES_KEY note=$GATES_NOTE
     printf '%s\0' "$@" > "$dir/cmd"
-    if [ -n "$key" ] && [ "${GATES_CACHED[$key]:-x}" = 0 ]; then
+    if [ -n "$key" ] && [ "${GATES_CACHED[$key]:-x}" = 0 ] \
+       && [ $(( $(date +%s) - ${GATES_CACHE_TS[$key]:-0} )) -lt $(( ${GATES_AUTO_TTL_H:-24} * 3600 )) ]; then
         kind=hit; rc=0; last=${GATES_CACHE_LAST[$key]}; note=" · из кэша"
     else
         [ -n "$key" ] && kind=run

@@ -31,7 +31,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from patterns import КЛЮЧ_ТРЕВОГИ as ALERT_KEY_FORM  # noqa: E402
 
-JUDGE = HERE / "gates-quarantine.py"
+# Дверь — для мутации КОПИИ суда (копия лежит в своём scripts/ рядом со ссылками на gates.sh и lib).
+JUDGE = Path(os.environ.get("GATES_QUARANTINE_UNDER_TEST") or HERE / "gates-quarantine.py")
 RUN = "2026-11-13T02:00:00+05:00 4242"
 OTHER_RUN = "2026-11-12T02:00:00+05:00 4141"
 TODAY = date(2030, 1, 10)
@@ -469,6 +470,33 @@ def case_y_watch_registered_as_job(stand):
     assert mine[0].get("расписание") and mine[0].get("журнал"), f"задание без расписания или журнала: {mine[0]}"
 
 
+def case_z_only_gates_of_gates_sh(stand):
+    # Карантин гасит только имя гейта ворот (scripts/gates.sh): гейты трубы pre-commit
+    # («пайплайн», «безопасность») — не неглавная красная обновления, а сам порядок работы.
+    # Зелёным оставит: суд без сверки с gates.sh (запись «пайплайн» прикроет); сверка по
+    # пустому списку (не прикроет и «библиотеку процессов» — её ловит первая проверка).
+    rc, out = gate_mode(stand, [entry("библиотека процессов")], "библиотека_процессов")
+    assert rc == 0, f"имя гейта ворот перестало гаситься, код {rc}:\n{out}"
+    # «безопасность» — гейт трубы, которого нет в gates.sh; «пайплайн» и «тесты до кода»
+    # в gates.sh есть (проверки с теми же именами), их суд не отличит — держит хук ниже.
+    rc, out = gate_mode(stand, [entry("безопасность")], "безопасность")
+    assert rc == 1, f"запись «безопасность» погасила гейт вне ворот, код {rc}:\n{out}"
+    assert "карантин не действует на безопасность: не гейт ворот" in out, f"отказ не назван:\n{out}"
+    # Хук: гейты трубы не гасятся и тогда, когда одноимённая проверка есть в воротах
+    # («тесты до кода» — и проверка gates.sh, и гейт трубы тесты_до_кода): сверка суда
+    # со списком ворот её не остановит, держит только исключение трубы в хуке.
+    # Зелёным оставит: хук без исключения трубы — ловит запись «тесты до кода».
+    today = date.today()
+    fresh = {"made": (today - timedelta(days=1)).isoformat(), "due": (today + timedelta(days=6)).isoformat()}
+    for gate, hook_name in (("пайплайн", "пайплайн"), ("тесты до кода", "тесты_до_кода")):
+        hook_stand = stand / f"хук-{hook_name}"
+        hook_stand.mkdir()
+        rc, out = commit_gate(hook_stand, [entry(gate, **fresh)], hook_name)
+        assert rc == 1 and "КОММИТ ОСТАНОВЛЕН" in out and "под карантином" not in out, \
+            f"хук: запись «{gate}» погасила гейт трубы {hook_name} (код {rc}):\n{out}"
+        assert f"карантин не действует на {hook_name}" in out, f"хук не показал отказ:\n{out}"
+
+
 CASES = [
     ("а) свежий карантин → зелёный", case_a_fresh_quarantine_green),
     ("б) новый красный вне карантина", case_b_new_red_outside),
@@ -495,6 +523,7 @@ CASES = [
     ("ч) сторож: за 48 ч до срока — задача смене", case_w_watch_48h_task_for_shift),
     ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
     ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),
+    ("э) карантин гасит только гейты ворот", case_z_only_gates_of_gates_sh),
 ]
 
 

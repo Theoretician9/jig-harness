@@ -2,6 +2,9 @@
 """Переключатель режима харнеса: лёгкий / средний / полный.
 
     python3 scripts/harness-mode.py <режим> [--корень P] [--показать]
+    python3 scripts/harness-mode.py                       # режим и что он выключает; ничего не пишет
+    python3 scripts/harness-mode.py --подключить <id>     # разрешить одно задание в текущем режиме
+    python3 scripts/harness-mode.py --отключить <id>
 
 Режим — значения ключей harness.conf, models.yaml и pipeline.yaml (данные —
 harness/config/modes.yaml). Писатель один: правка идёт ТЕКСТОМ по якорю ключа, а не
@@ -9,9 +12,10 @@ yaml.dump (он стирает комментарии), через lib/panel_wri
 запись). Под замком $STATE_DIR/live-config.lock — тем же, что держит install-new.py.
 
 Уходя из режима, скрипт сохраняет слепок значений ВСЕХ ключей любого режима в
-$PANEL_STATE_DIR/modes/<режим>.json; входя, берёт слепок нового режима, иначе запись modes.yaml,
-а у «полного» (записи ключей нет) — значения образцов пакета. HARNESS_MODE пишется
-последним: оборванная смена не выдаёт себя за совершённую.
+$PANEL_STATE_DIR/modes/<режим>.json; входя, берёт значения образцов пакета по ВСЕМ ключам режимов
+и поверх них запись нового режима (у «полного» записи ключей нет — одни образцы), а слепок, если
+он есть, — поверх всего. HARNESS_MODE пишется последним: оборванная смена не выдаёт себя за
+совершённую. После смены владельцу уходит одна весть через <корень>/scripts/tg_send.sh.
 
 Коды: 0 — готово (или --показать), 1 — не записано, 2 — неизвестный режим или доводы.
 """
@@ -20,6 +24,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -194,16 +199,26 @@ def differences(target: dict, current: dict) -> dict:
             for name, keys in target.items()}
 
 
+def overlay(base: dict, top: dict) -> dict:
+    """base, поверх него значения top; ключ без значения (None) верхний слой не перекрывает."""
+    return {name: {**base.get(name, {}), **{k: v for k, v in (top.get(name) or {}).items() if v is not None}}
+            for name in {*base, *top}}
+
+
 def choose_target(mode: str, current_mode: str, entry: dict, snapshot, keys: list) -> dict:
+    """Повтор текущего режима — только его запись. Вход в другой — образцы по всем ключам,
+    поверх них запись режима, поверх всего слепок в пределах all_keys (ключ, ушедший из режимов,
+    например LIVE_MAP_ENABLED в слепке старого вида, не возвращается): ключ, которого нет в старом слепке
+    (MODE_EXTRA_JOBS), так получает значение записи, а не остаётся от прежнего режима."""
     if current_mode == mode:
         return entry_values(entry)
-    if snapshot:
-        target = snapshot
-    elif any(entry_values(entry).values()):
-        target = entry_values(entry)
-    else:
-        target = package_values(keys)
-    return target
+    target = overlay(package_values(keys), entry_values(entry))
+    if not snapshot:
+        return target
+    known = set(map(tuple, keys))
+    inside = {name: {k: v for k, v in (part or {}).items() if (name, k) in known}
+              for name, part in snapshot.items()}
+    return overlay(target, inside)
 
 
 def write_files(changes: dict, conf_path: Path, cfg_dir: Path, mode: str, log_dir: Path) -> None:
@@ -232,6 +247,56 @@ def log_change(source: str, mode: str, keys: list) -> None:
                 data={"время": now, "откуда": source, "куда": mode, "ключи": keys})
 
 
+def names_text(ids: list) -> str:
+    shown = ", ".join(ids[:12]) + (f" … (+{len(ids) - 12})" if len(ids) > 12 else "")
+    return f"{len(ids)} ({shown})" if ids else "0"
+
+
+def announce(root: Path, before: dict, after: dict) -> None:
+    """Одна весть о смене: разность картин «до» и «после». Сбой канала смену не отменяет."""
+    was = {row["id"] for row in before["выключено"]}
+    now = {row["id"] for row in after["выключено"]}
+    text = (f"Режим: {before['режим']} → {after['режим']}. Включилось: {names_text(sorted(was - now))}; "
+            f"выключилось: {names_text(sorted(now - was))}.")
+    sender = root / "scripts" / "tg_send.sh"
+    try:
+        # 30 с: смена с вестью обязана уложиться в 60 с подъёма прав (panel_writer.поднять_права).
+        done = subprocess.run(["bash", str(sender), text], capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        print("весть о смене не ушла (tg_send.sh завис)", file=sys.stderr)
+        return
+    if done.returncode != 0:
+        print(f"весть о смене не ушла (rc={done.returncode})", file=sys.stderr)
+
+
+def print_state() -> int:
+    """Режим и строка на каждое выключенное; ничего не пишет."""
+    current = harness_modes.current_mode() or FULL
+    picture = harness_modes.picture(current)
+    print(f"режим: {current}")
+    for row in picture["выключено"]:
+        later = ", ".join(row["включится_в"]) or "нигде"
+        print(f"  {row['id']} — {row['название']} (включится в: {later})")
+    return 0
+
+
+def set_extra_job(job: str, join: bool) -> int:
+    """Подключить/отключить одно задание: список — ключ MODE_EXTRA_JOBS, слепок несёт его с режимом."""
+    if job not in {r["id"] for r in harness_modes.background_records()}:
+        print(f"нет такого фонового задания: «{job}»", file=sys.stderr)
+        return 2
+    conf_path = Path(config.путь_harness_conf())
+    names = sorted((harness_modes.extra_jobs() - {job}) | ({job} if join else set()))
+    value = " ".join(names)
+    text = conf_path.read_text(encoding="utf-8") if conf_path.is_file() else ""
+    писатель.снять_копию(conf_path, Path(config.log_dir()))
+    писатель.записать_атомарно(conf_path, set_conf_key(text, "MODE_EXTRA_JOBS", value))
+    mode = harness_modes.current_mode() or FULL
+    log_change(mode, mode, ["harness.conf:MODE_EXTRA_JOBS"])
+    print(f"{'подключено' if join else 'отключено'}: {job}; MODE_EXTRA_JOBS=«{value}»")
+    return 0
+
+
 def switch(mode: str, root: Path, show_only: bool) -> int:
     cfg_dir = root / "harness" / "config"
     conf_path = Path(config.путь_harness_conf())
@@ -257,7 +322,11 @@ def switch(mode: str, root: Path, show_only: bool) -> int:
     if current_mode == mode:
         return apply_changes(changes, listed, current_mode, mode, root)
     save_snapshot(state_dir, current_mode, current_values)
-    return apply_changes(changes, listed, current_mode, mode, root)
+    before = harness_modes.picture(current_mode)
+    code = apply_changes(changes, listed, current_mode, mode, root)
+    if code == 0:
+        announce(root, before, harness_modes.picture(mode))
+    return code
 
 
 def apply_changes(changes: dict, listed: list, current_mode: str, mode: str, root: Path) -> int:
@@ -273,13 +342,27 @@ def apply_changes(changes: dict, listed: list, current_mode: str, mode: str, roo
 
 
 def main(argv: list) -> int:
+    argv = [a for a in argv if a != "--под-sudo"]
     parser = argparse.ArgumentParser(description="режим харнеса")
-    parser.add_argument("режим")
+    parser.add_argument("режим", nargs="?")
     parser.add_argument("--корень")
     parser.add_argument("--показать", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--подключить", metavar="id")
+    group.add_argument("--отключить", metavar="id")
     args = parser.parse_args(argv)
+    # Строка sudoers отдаёт root любые доводы: под sudo — только имя режима, иначе чужой
+    # --корень подсунул бы свой modes.yaml и root записал бы его ключи в живой harness.conf.
+    if "--под-sudo" in sys.argv and argv != [args.режим]:
+        print("под sudo принимается только имя режима", file=sys.stderr)
+        return 2
     root = Path(args.корень) if args.корень else config.корень_дерева()
-    os.environ.setdefault("HARNESS_MODES", str(root / "harness" / "config" / "modes.yaml"))
+    os.environ.setdefault("HARNESS_MODES", str(harness_modes.modes_path(root)))
+    if args.подключить or args.отключить:
+        with harness_modes.live_config_lock():
+            return set_extra_job(args.подключить or args.отключить, bool(args.подключить))
+    if not args.режим:
+        return print_state()
     entry = harness_modes.entry_of(harness_modes.load(), args.режим)
     if not entry or entry.get("статус") == "черновик":
         known = [m for m, e in (harness_modes.load().get("режимы") or {}).items()
@@ -288,6 +371,11 @@ def main(argv: list) -> int:
         return 2
     if args.показать:
         return switch(args.режим, root, True)
+    # Кнопку жмёт служба панели под пользователем без права записи в конфиги: как у
+    # write-key.py, подъём — своей строкой sudoers, признак «уже поднимались» — доводом.
+    targets = [Path(config.путь_harness_conf())] + [root / "harness" / "config" / n for n in YAML_FILES]
+    if писатель.надо_поднять_права(targets) and "--под-sudo" not in sys.argv:
+        return писатель.поднять_права(Path(__file__).resolve(), argv)
     with harness_modes.live_config_lock():
         return switch(args.режим, root, False)
 

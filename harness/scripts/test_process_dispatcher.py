@@ -584,7 +584,7 @@ def case_library():
     shown = (view.get("probe-burner") or {}).get("доля_нагрузки", {}).get("замер")
     report(shown == measured, "registry(): замер probe-burner — из данных установки", [f"в реестре {repr(shown)[:120]}"])
     untouched = [i for i, r in before.items() if i != "probe-burner" and "доля_нагрузки" in r
-                 and (view.get(i) or {}).get("доля_нагрузки", {}).get("замер") != r["доля_нагрузки"]["замер"]]
+                 and (view.get(i) or {}).get("доля_нагрузки", {}).get("замер") != r["доля_нагрузки"].get("замер")]
     report(bool(view) and not untouched, "записи без замера показывают замер описания", untouched[:5] or [f"rc={rc}"])
 
     # Проход с данными только о другой записи файл переписывает, а замер probe-burner хранит.

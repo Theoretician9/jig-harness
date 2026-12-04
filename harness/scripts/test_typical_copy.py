@@ -35,7 +35,11 @@
 («не поставил»), строки о команде перехода нет;
 судья без строки crontab или коммита копии — «свой код копии» красный; судья, что
 не смотрит итог update.py, — нет «не поставил: самопроверка не прошла».
-Дверь живости: TYPICAL_COPY_JUDGE — путь судьи (мутированная КОПИЯ).
+Обновлятор до перезапуска собран из обновлятора выпуска: определение главные_проверки (ровно
+одно) заменено ответом None — снято каждое чтение главных, где бы его ни звали; определения нет
+или их два — проба падает с текстом, а не собирает обновлятор с главными.
+Двери живости: TYPICAL_COPY_JUDGE — путь судьи, TYPICAL_COPY_UPDATER — путь update.py выпуска
+(мутированные КОПИИ).
 
 Прогон (только фоном, десятки минут: стенды обновления):
     python3 scripts/test_typical_copy.py
@@ -63,9 +67,13 @@ BRIDGE = "типовая копия: обновлятор копии без пе
 # Обновлятор до перезапуска и до главных проверок (как 38c4ff1): сам ведёт постановку,
 # откатывает любая новая красная.
 PRE_RELAUNCH = (("        _перезапуститься_новой_версией(argv)\n", ""),
-                ("HARNESS_UPDATE_RELAUNCHED", "HARNESS_UPDATE_NONE"),
-                ("    главные = главные_проверки()\n    новые, прочие = {}, {}\n",
-                 "    главные = None\n    новые, прочие = {}, {}\n"))
+                ("HARNESS_UPDATE_RELAUNCHED", "HARNESS_UPDATE_NONE"))
+# Главных у него нет вовсе. Якорь — определение, а не вызов: Ф4 переставил вызов, и якорь по
+# соседней строке ослеп; ответ None у самого определения снимает любой вызов, где бы он ни стоял.
+MAIN_CHECKS_DEF = "def главные_проверки("
+NO_MAIN_CHECKS = ("def главные_проверки(*_args, **_kwargs):\n"
+                  "    return None   # проба: обновлятор старше главных проверок\n\n\n"
+                  "def _release_main_checks(")
 TOY = "типовая копия с продуктом-игрушкой: "
 TOY_BASE = "alpine:3.20"
 paths = failures = 0
@@ -112,6 +120,10 @@ def pre_relaunch(tree: Path) -> None:
         if before not in text:
             raise RuntimeError(f"обновлятор до перезапуска не собран: якоря нет в {UPDATER}: {before.strip()[:60]}")
         text = text.replace(before, after)
+    found = text.count(MAIN_CHECKS_DEF)
+    if found != 1:
+        raise RuntimeError(f"обновлятор до главных не собран: «{MAIN_CHECKS_DEF}» в {UPDATER} — {found} раз, ждал 1")
+    text = text.replace(MAIN_CHECKS_DEF, NO_MAIN_CHECKS)
     target.write_text(text, encoding="utf-8")
 
 
@@ -175,6 +187,8 @@ def main() -> int:
     try:
         clean = work / "выпуск"
         shutil.copytree(package, clean, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        if os.environ.get("TYPICAL_COPY_UPDATER"):
+            shutil.copyfile(os.environ["TYPICAL_COPY_UPDATER"], clean / UPDATER)
         no_quarantine = work / "карантин-пуст.yaml"
         no_quarantine.write_text("карантин: []\n", encoding="utf-8")
         no_servers = work / "серверов-нет"

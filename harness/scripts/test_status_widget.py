@@ -17,10 +17,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import zlib
@@ -28,7 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPORT = HERE / "status-report.py"
+# Дверь пробы мутаций: путь к копии сборщика; нет переменной — сборщик рядом с пробой.
+REPORT = Path(os.environ.get("HARNESS_STATUS_REPORT_UNDER_TEST") or HERE / "status-report.py")
 WIDGET = HERE / "status_widget.py"
 TG_SEND = HERE / "tg_send.sh"
 DIRECTIONS = HERE / "build-directions.py"
@@ -52,9 +55,23 @@ DIRECTION_NAME = "Разговор с владельцем"
 
 # ── общие куски ─────────────────────────────────────────────────────────────
 
-def run(cmd, env=None, stdin="", timeout=120, cwd=None):
-    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout,
-                          env=env, cwd=cwd)
+# Дверь предела — для test_widget_orphans.py: ему нужен предел, сработавший при живом внуке.
+RUN_TIMEOUT = float(os.environ.get("WIDGET_PROBE_TIMEOUT") or 120)
+
+
+def run(cmd, env=None, stdin="", timeout=None, cwd=None):
+    """subprocess.run, но предел убивает всю группу: run добивает только прямого ребёнка,
+    а внук (скан check-secrets.sh из судьи безопасности) оставался сиротой на десятки минут."""
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=env, cwd=cwd,
+                          start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout or RUN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def widget(*args, data=None, env=None):
@@ -124,6 +141,13 @@ class Stand:
         self.project = self.root / "project"
         self.log.mkdir()
         self.project.mkdir()
+        # Корень бумаг гейта — своё git-дерево с пустым коммитом: без него судья
+        # безопасности сканировал секреты по корню кода (боевому репозиторию).
+        self.papers = self.root / "bumagi"
+        git = ["git", "-C", str(self.papers), "-c", "user.name=proba", "-c", "user.email=proba@stend",
+               "-c", "core.hooksPath=/dev/null"]
+        subprocess.run(["git", "init", "-q", str(self.papers)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "стенд"], check=True)
         (self.root / "harness.conf").write_text(
             f'STATUS_STRUCT_MAX_CHARS="{CEILING}"\nSTATUS_MODEL_LABELS="{LABELS}"\n', encoding="utf-8")
         (self.root / "dev-map.yaml").write_text(
@@ -162,7 +186,10 @@ class Stand:
                             "PANEL_URL", "STATUS_WIDGET_PANEL_URL")}
         env.update(HARNESS_CONF=str(self.root / "harness.conf"), LOG_DIR=str(self.log),
                    PROJECT_DIR=str(self.project), HARNESS_HOME=str(self.root),
+                   HARNESS_PAPERS_ROOT=str(self.papers),
                    CLAUDE_PROJECTS_DIR=str(self.root / "projects"),
+                   # Свой каталог состояния панели без board.json: снимок боевой доски — не стенд.
+                   PANEL_STATE_DIR=str(self.root / "panel-state"),
                    HARNESS_DIRECTIONS=str(self.root / "net-napravleniy.yaml"),
                    https_proxy=DEAD_PROXY, HTTPS_PROXY=DEAD_PROXY, no_proxy="127.0.0.1",
                    NO_PROXY="127.0.0.1")
@@ -398,6 +425,75 @@ class ReportJson(unittest.TestCase):
         entry = self.doing_task(self.stand.report_json(
             HARNESS_DIRECTIONS=str(self.stand.root / "napravleniya.yaml"), HARNESS_DIRECTIONS_LOCAL=""))
         self.assertEqual(entry["part"], DIRECTION_NAME)
+
+
+# ── скорость --json: полоса из снимка доски, не живой суд на каждую задачу ──
+# Замер 04.12: на 76 сданных задачах --json не кончался за 120 с (текст — 11,7 с), и
+# кнопка «живая карта» не уходила: stage_bar судил гейтом каждую задачу заново (0,5–16 с
+# на карточку: git по истории, скан секретов), хотя доска (build-board.py, крон */5) уже
+# посчитала то же суждение в board.json. Стенд: SPEED_TASKS сданных задач с глубиной, git
+# гейта по корню бумаг стенда замедлен шимом — живой суд по карточкам не влезет в предел.
+
+SPEED_TASKS = 10
+SPEED_GIT_DELAY = 0.5           # с на вызов git по корню бумаг стенда
+SPEED_LIMIT = 25.0              # с; живой суд: ≥ SPEED_TASKS × вызовов_на_карточку × задержка
+SNAPSHOT_STEPS = [{"шаг": "код", "путь": None, "есть": True, "почему": "коммитов с Dev-Map: 2"},
+                  {"шаг": "спека", "путь": None, "есть": False, "почему": "нет спеки"},
+                  {"шаг": "план", "путь": None, "есть": None, "почему": "не положен этой задаче"},
+                  {"шаг": "ревью_кода", "путь": None, "есть": False, "почему": "нет ревью"}]
+SNAPSHOT_BAR = stage_list(["код"], "спека", ["ревью_кода"])
+
+
+class ReportJsonSpeed(unittest.TestCase):
+    def setUp(self):
+        self.stand = Stand()
+        root = self.stand.root
+        ids = [f"hr.demo-skorost-{i}" for i in range(SPEED_TASKS)]
+        with (root / "dev-map.yaml").open("a", encoding="utf-8") as out:
+            out.write("".join(f"  - id: {cid}\n    status: test\n    title: Сданная задача стенда {i}\n"
+                              "    глубина: {уровень: крупная, характер: разработка}\n"
+                              for i, cid in enumerate(ids)))
+        rows = [row for i, cid in enumerate(ids)
+                for row in (launch(f"s{i}", f"код задачи {i}", "harness-worker", "sonnet", f"{cid}#1"),
+                            finish(f"s{i}"))]
+        with self.stand.journal.open("a", encoding="utf-8") as out:
+            out.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        self.ids = ids
+        self.panel = root / "panel"
+        self.panel.mkdir()
+        board = {"снято": datetime.now().isoformat(timespec="seconds"), "беда": None,
+                 "задачи": [{"id": cid, "шаги": SNAPSHOT_STEPS} for cid in ids + [TASK_ID]]}
+        (self.panel / "board.json").write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+        shim = root / "bin"
+        shim.mkdir()
+        (shim / "git").write_text(
+            "#!/bin/sh\n"
+            f'case "$*" in *{self.stand.papers}*) sleep {SPEED_GIT_DELAY} ;; esac\n'
+            f'exec {shutil.which("git")} "$@"\n', encoding="utf-8")
+        (shim / "git").chmod(0o755)
+        self.path = f"{shim}:{os.environ['PATH']}"
+
+    def tearDown(self):
+        shutil.rmtree(self.stand.root, ignore_errors=True)
+
+    def test_json_within_limit_with_snapshot_bars(self):
+        """Поломка «живой суд на каждую задачу» — предел; «быстро, но без полос» — сверка полос."""
+        started = time.monotonic()
+        try:
+            done = run([sys.executable, str(REPORT), *self.stand.args(), "--json"],
+                       env=self.stand.env(PATH=self.path, PANEL_STATE_DIR=str(self.panel)),
+                       cwd=str(self.stand.root), timeout=SPEED_LIMIT)
+        except subprocess.TimeoutExpired:
+            self.fail(f"--json не кончился за {SPEED_LIMIT:.0f} с на {SPEED_TASKS} сданных задачах "
+                      f"(git гейта +{SPEED_GIT_DELAY} с на вызов): полоса судится заново на каждую задачу")
+        elapsed = time.monotonic() - started
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        data = json.loads(done.stdout)
+        delivered = {t["id"]: t["stages"] for t in data["delivered"]}
+        self.assertEqual(sorted(delivered), sorted(self.ids), f"сданные стенда: {sorted(delivered)}")
+        for cid in self.ids:
+            self.assertEqual(delivered[cid], SNAPSHOT_BAR, f"{cid}: полоса не из снимка доски")
+        print(f"--json за {elapsed:.1f} с на {SPEED_TASKS} сданных задачах", file=sys.stderr)
 
 
 # ── К-2, К-4, К-6…К-8: рендер status_widget.py ─────────────────────────────

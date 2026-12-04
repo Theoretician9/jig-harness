@@ -9,6 +9,7 @@
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -113,6 +114,19 @@ def judge(args) -> int:
     return min(new + bad, 255)
 
 
+def gate_names() -> set:
+    """Имена проверок ворот — тем же разбором, что у выбора проверок; пустой разбор — суд падает."""
+    spec = importlib.util.spec_from_file_location("select_checks", ROOT / "scripts" / "select-checks.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    text = (ROOT / "scripts" / "gates.sh").read_text(encoding="utf-8")
+    found = {c.name for c in mod.parse_checks(text)} | mod.heavy_names(text)
+    if not found:
+        raise SystemExit(1)
+    return found
+
+
 def judge_gate(args) -> int:
     """pre-commit копии: прикрыт ли карантином один гейт (имя через «_» — пробелы имени ворот)."""
     entries = load_entries(Path(args.quarantine))
@@ -122,6 +136,9 @@ def judge_gate(args) -> int:
     wanted = {args.gate, args.gate.replace("_", " ")}
     for e in entries:
         if e.get("гейт") in wanted and not defect(e, today, card_ids, names):
+            if not wanted & gate_names():
+                print(f"карантин не действует на {args.gate}: не гейт ворот")
+                return 1
             print(f"  карантин · {e['гейт']} — карточка {e['карточка']}, до {e['срок']}")
             return 0
     return 1
@@ -217,7 +234,7 @@ def main() -> int:
         if args.watch:
             # Под кроном: событие запуска и метка жизни ставит events.run, иначе смерть сторожа не видна.
             return events.run(SRC, lambda: watch(args), journal="gates-quarantine-watch",
-                              name="gates-quarantine-watch", heartbeat="gates-quarantine-watch")
+                              name="gates-quarantine-watch", heartbeat="gates-quarantine")
         if args.deadlines:
             return judge_deadlines(args)
         return judge_gate(args) if args.gate else judge(args)

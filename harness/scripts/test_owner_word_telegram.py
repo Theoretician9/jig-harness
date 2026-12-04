@@ -98,16 +98,15 @@ class Stand:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         return moment
 
-    def consent(self, mid: str, given: float, *, days: int = 29) -> None:
-        train_consent.write(self.logs, {"id_входящего": mid, "цитата": GRANT,
-                                        "до": iso(given + days * 86400)})
+    def consent(self, mid: str) -> None:
+        train_consent.write(self.logs, {"id_входящего": mid, "цитата": GRANT})
 
     def grant(self, mid: str, ago_s: float = 3600, *, real: bool = True, **tg) -> None:
         """Слово согласия в журнале и запись согласия; real — оно же есть в Telegram."""
         given = self.say(mid, GRANT, ago_s)
         if real:
             self.api.put(OWNER, mid, GRANT, given, **tg)
-        self.consent(mid, given)
+        self.consent(mid)
 
     def judge(self) -> tuple[bool, str]:
         ok, why, _ = train_consent.judge(self.now, self.carrier, self.dir)
@@ -165,7 +164,7 @@ def case_other_text(root: Path, api: BotApi) -> None:
     s = Stand(root, "other-text", api)
     given = s.say("503", GRANT, 3600)
     api.put(OWNER, "503", "привет", given)
-    s.consent("503", given)
+    s.consent("503")
     ok, why = s.judge()
     check("3) id есть в Telegram, текст другой — не согласие", False, ok)
 
@@ -174,7 +173,7 @@ def case_foreign_chat(root: Path, api: BotApi) -> None:
     s = Stand(root, "foreign-chat", api)
     given = s.say("504", GRANT, 3600, chat=OWNER)
     api.put("999", "504", GRANT, given, author=999)
-    s.consent("504", given)
+    s.consent("504")
     ok, why = s.judge()
     check("4) сообщение есть только в чужом чате (строка выдаёт его за чат владельца) — не согласие",
           False, ok)
@@ -210,12 +209,15 @@ def case_http_500(root: Path, api: BotApi) -> None:
 
 def case_telegram_date(root: Path, api: BotApi) -> None:
     s = Stand(root, "telegram-date", api)
+    # Срока нет: «дано» судит только «останови поезд» после слова. По ts строки (час назад)
+    # «останови поезд» 20 суток назад было бы раньше слова, и согласие годно.
     given = s.say("508", GRANT, 3600)
     api.put(OWNER, "508", GRANT, given - 40 * 86400)
-    s.consent("508", given)
+    s.consent("508")
+    s.say("515", "останови поезд", 20 * 86400)
     ok, why = s.judge()
-    check("8) ts строки свежий, а в Telegram слово 40 суток назад — «дано» берётся у Telegram: отказ",
-          False, ok)
+    check("8) ts строки свежий, а в Telegram слово 40 суток назад, «останови поезд» 20 суток назад —"
+          " «дано» берётся у Telegram: снято, отказ", False, ok)
 
 
 def case_no_verify_key(root: Path, api: BotApi) -> None:
@@ -234,7 +236,7 @@ def case_hidden_author(root: Path, api: BotApi) -> None:
     g = Stand(root, "hidden-group", api, passport={"TG_CHAT_ID": group, "TG_OWNER_ID": OWNER})
     given = g.say("511", GRANT, 3600, chat=group)
     api.put(group, "511", GRANT, given, hidden=True)
-    g.consent("511", given)
+    g.consent("511")
     check("10б) автор скрыт в группе — не согласие: в группе людей больше", False, g.judge()[0])
 
 

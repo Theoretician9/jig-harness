@@ -426,7 +426,32 @@ def case_int_and_float(case: Case, stand: Stand) -> None:
         case.check(mentions(line, five) and mentions(line, seven), f"{label}: в строке нет {five} и {seven}: {line!r}")
 
 
+# Сторож лимита (limit-watch.sh, prepare_ahead) верит снимку не старше 600 с. Строка состояния
+# без refreshInterval зовётся только по событиям интерфейса: пока главная молча ждёт помощников,
+# снимок стареет, и переход заранее молчит (улика 02.12: «снимка лимитов нет или он старый»
+# с 16:23 до лимита в 19:19). Настройки проекта — дверь STATUSLINE_SETTINGS.
+SNAPSHOT_FRESH_SEC = 600
+
+
+def settings_file() -> Path:
+    if os.environ.get("STATUSLINE_SETTINGS"):
+        return Path(os.environ["STATUSLINE_SETTINGS"])
+    for candidate in (HERE.parent / ".claude" / "settings.json", HERE.parent / "hooks" / "project-settings.json"):
+        if candidate.exists():
+            return candidate
+    raise ProbeError("настроек проекта нет ни в .claude/settings.json, ни в hooks/project-settings.json")
+
+
+def case_timer_refresh(case: Case, _stand: Stand) -> None:
+    line = json.loads(settings_file().read_text(encoding="utf-8")).get("statusLine") or {}
+    every = line.get("refreshInterval")
+    case.check("statusline_limits.py" in str(line.get("command")), f"строка состояния — не наш скрипт: {line!r}")
+    case.check(isinstance(every, int) and 0 < every <= SNAPSHOT_FRESH_SEC // 2,
+               f"statusLine.refreshInterval = {every!r}: снимок обязан обновляться чаще {SNAPSHOT_FRESH_SEC // 2} с")
+
+
 CASES = {
+    "обновление_по_таймеру": case_timer_refresh,
     "оба_окна": case_both_windows,
     "только_5ч": case_five_hour_only,
     "нет_rate_limits": case_no_rate_limits,

@@ -16,7 +16,9 @@
      которых вызывающего нет. Путь сегментами `"harness" / "config" / "x.yaml"` — три литерала,
      хвост последнего — голое имя: оно берёт F, только если такое имя в дереве (git) одно.
      Читателей больше `читатели_потолок:` (release-train.yaml) — F не раскрывается, судит
-     полный прогон;
+     полный прогон. F из `читатели_по_ключу:` (файл КЛЮЧ=значение, harness.conf) при
+     `--диапазон` судят только читатели, чей текст называет изменённый ключ; правка одних
+     комментариев — никто; ключ без читателя по имени или иная строка — все читатели F;
   Общий узел из `всегда_всё:` (release-train.yaml) судят только правила 1–3, как любой файл;
   граф через такой узел не раскрывается (он звено-посредник, а не вызов проверкой);
   и для проверок без файла (`bash -c '…'`): путь F упомянут в тексте команды.
@@ -354,8 +356,13 @@ def tree_names(root: Path) -> Counter:
     return Counter(Path(p).name for p in done.stdout.split("\0") if p)
 
 
-def readers(root: Path, checks: list, graph: dict, hubs: set, skip: set) -> dict:
-    """Хвост литерала → имена проверок, чей файл или прямо вызываемый им код его содержит."""
+def words(text: str) -> set:
+    return set(re.findall(r"\w+", text))
+
+
+def readers(root: Path, checks: list, graph: dict, hubs: set, skip: set, marks=literal_tails) -> dict:
+    """Метка (хвост литерала или слово) → имена проверок, чей файл или прямо вызываемый им код
+    её содержит вне комментариев."""
     who = who_module()
     tails_of = {}
     found = {}
@@ -367,7 +374,7 @@ def readers(root: Path, checks: list, graph: dict, hubs: set, skip: set) -> dict
         for rel in scanned:
             path = root / rel
             if rel not in tails_of:
-                tails_of[rel] = (literal_tails(who.без_слов(path.read_text(encoding="utf-8", errors="replace"), path.suffix))
+                tails_of[rel] = (marks(who.без_слов(path.read_text(encoding="utf-8", errors="replace"), path.suffix))
                                  if path.is_file() else set())
             for tail in tails_of[rel]:
                 found.setdefault(tail, set()).add(check.name)
@@ -381,17 +388,51 @@ def tail_fits(tail: str, f: str, names: Counter) -> bool:
     return "/" in tail or names.get(tail, 0) <= 1
 
 
-def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set, skip: set, ceiling: int) -> dict:
-    """Файл F → имена проверок, которые его читают; F с читателями сверх потолка не раскрывается."""
+# Строка файла ключей: КЛЮЧ=значение — формат, который читают и bash source, и мини-парсер.
+KEY_LINE = re.compile(r"(?:export\s+)?([A-Za-z_]\w*)=")
+
+
+def changed_keys(root: Path, span: str, f: str) -> set | None:
+    """Ключи, чьи строки диапазон правит в F; комментарии и пустые строки — не правка ключа.
+    None — правлена строка не вида КЛЮЧ=значение: по ключам F не судится."""
+    diff = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color",
+                           span, "--", f], capture_output=True, text=True, check=True).stdout
+    keys = set()
+    for line in diff.partition("\n@@")[2].splitlines():
+        text = line[1:].strip()
+        if line[:1] not in ("+", "-") or not text or text.startswith("#"):
+            continue
+        found = KEY_LINE.match(text)
+        if not found:
+            return None
+        keys.add(found.group(1))
+    return keys
+
+
+def narrowed(found: set, keys: set | None, by_word: dict) -> set:
+    """Читатели F, чей текст называет изменённый ключ. Ключ, который по имени не читает ни один
+    читатель, — снова все читатели: иначе правку такого ключа не судил бы никто."""
+    if keys is None:
+        return found
+    per_key = [found & by_word.get(key, set()) for key in keys]
+    return set().union(*per_key) if all(per_key) else found
+
+
+def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set, skip: set, ceiling: int,
+             keys_of: dict) -> dict:
+    """Файл F → имена проверок, которые его читают; F с читателями сверх потолка не раскрывается.
+    keys_of: F → изменённые ключи (changed_keys) — читатели сужаются до читателей ключа."""
     population = {str(p.relative_to(root)) for p in who_module().файлы_населения(root)}
     judged = [f for f in files if f not in population and f not in always_all]
     if not judged:
         return {}
     by_tail = readers(root, checks, graph, always_all, skip)
+    by_word = readers(root, checks, graph, always_all, skip, words) if keys_of else {}
     names = tree_names(root)
     result = {}
     for f in judged:
         found = set().union(*(who for tail, who in by_tail.items() if tail_fits(tail, f, names)))
+        found = narrowed(found, keys_of.get(f), by_word)
         if len(found) > ceiling:
             print(f"читатели: {f} — {len(found)} проверок, судит полный прогон", file=sys.stderr)
         elif found:
@@ -420,7 +461,7 @@ def live_names(root: Path, known: set) -> set:
 
 
 def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False,
-        live: bool = False) -> list:
+        live: bool = False, span: str | None = None) -> list:
     train = train or live
     checks = parse_checks((root / GATES).read_text(encoding="utf-8"))
     if not checks:
@@ -442,7 +483,10 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"] or c.name in inputs["own_only"]}
     ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
-    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling)
+    # Ключи видны только в диффе: у `--файлы` диапазона нет, файл ключей судят все его читатели.
+    by_key = set(train_data.get("читатели_по_ключу") or ()) if span else set()
+    keys_of = {f: changed_keys(root, span, f) for f in files if f in by_key}
+    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling, keys_of)
     rows = select(checks, files, always_all, inputs, heavy and not train)
     if not train:
         return rows
@@ -470,7 +514,7 @@ def cli(argv: list) -> int:
     root = Path(args.root)
     try:
         files = args.files if args.files is not None else changed_files(root, args.span)
-        rows = run(root, files, args.heavy, args.train, args.queue, args.live)
+        rows = run(root, files, args.heavy, args.train, args.queue, args.live, args.span)
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
         return 2

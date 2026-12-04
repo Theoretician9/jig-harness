@@ -56,12 +56,12 @@ molchu() {  # $1 = причина (постоянный текст без чис
 # аккаунты заведены, иначе установки без них гоняли бы дверь каждую минуту.
 # Код — в AUTO_RC, пусто — дверь не звана; строка в журнал — всегда, когда звана.
 # Вывод двери режется до одной строки: журнал читает человек, а не разбор.
-auto_perehod() {
+auto_perehod() {  # [$@ = доводы перехода заранее: --заранее --процент P --окно W --сброс N]
     AUTO_RC=""
     [ -f "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json" ] || return 0
     local out
     AUTO_RC=0
-    out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --авто --от смена 2>&1) || AUTO_RC=$?
+    out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --авто --от смена "$@" 2>&1) || AUTO_RC=$?
     say "авто: дверь автоперехода ответила кодом $AUTO_RC: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)"
     case "$AUTO_RC" in
         1|2|4) zapomnit_verdikt "$AUTO_RC" ;;
@@ -88,6 +88,8 @@ verdikt_derzhit() {
     case "$kod" in
         1) python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действует "$TRANSCRIPT" --после "$kogda" \
                >/dev/null 2>&1 && return 1
+           # Отказ помощника новее вердикта снимает его так же, как отказ главной.
+           [ -n "${HELPER_LIMIT_MIN:-}" ] && [ $(( $(date +%s) - HELPER_LIMIT_MIN * 60 )) -gt "$kogda" ] && return 1
            return 0 ;;
         # Код 2 — все в лимите, час не назван: опрос идёт раз в LIMIT_POLL_MIN минут, а не каждый
         # обход (решение В-4, исключение из слова 16.11 — память/owner-orders-16-11-verbatim.md:30;
@@ -210,6 +212,19 @@ LIMIT_MIN=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" "$TRANSCRIPT" 2>/dev/
 SVEZHIJ_OTKAZ=0
 [ -n "$LIMIT_MIN" ] && [ "$LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ] && SVEZHIJ_OTKAZ=1
 OTKAZ_BYL=$SVEZHIJ_OTKAZ
+# Помощники смены идут тем же аккаунтом, а главная, пока ждёт их, молчит: отказ 429
+# помощника — тот же факт лимита. Судятся только транскрипты, тронутые за окно свежести:
+# помощников за смену десятки, и каждый — запуск судьи.
+HELPER_LIMIT_MIN=""
+while IFS= read -r -d '' helper; do
+    m=$(python3 "$PROJECT_DIR/scripts/limit-in-log.py" "$helper" 2>/dev/null) || continue
+    if [ -z "$HELPER_LIMIT_MIN" ] || [ "$m" -lt "$HELPER_LIMIT_MIN" ]; then HELPER_LIMIT_MIN=$m; fi
+done < <(find "${TRANSCRIPT%.jsonl}/subagents" -maxdepth 1 -name '*.jsonl' -type f \
+             -mmin "-$LIMIT_FRESH_MIN" -print0 2>/dev/null)
+if [ -n "$HELPER_LIMIT_MIN" ] && [ "$HELPER_LIMIT_MIN" -le "$LIMIT_FRESH_MIN" ]; then
+    SVEZHIJ_OTKAZ=1; OTKAZ_BYL=1
+    if [ -z "$LIMIT_MIN" ] || [ "$HELPER_LIMIT_MIN" -lt "$LIMIT_MIN" ]; then LIMIT_MIN=$HELPER_LIMIT_MIN; fi
+fi
 if [ -n "$(printf '%s' "$LIMIT_JUDGE" | cut -f2)" ]; then
     SVEZHIJ_OTKAZ=1
     [ "$(printf '%s' "$LIMIT_JUDGE" | cut -f4)" = 1 ] && OTKAZ_BYL=1
@@ -342,7 +357,7 @@ fi
 # Строка состояния пишет снимок лимитов ключа смены. Окно дошло до LIMIT_PREPARE_PCT —
 # смене один раз на сброс говорят обновить STATE.md и передачу, пока она может писать, а
 # дверь заранее выбирает кандидата (--готовность: ни запуска, ни перехода, ни вести).
-# Переход заранее (--авто) зовётся только при LIMIT_SWITCH_AHEAD_PCT ниже 101.
+# Переход заранее (--авто --заранее) — с LIMIT_SWITCH_AHEAD_PCT; 101 его выключает.
 # Снимок старше десяти минут или старше старта смены несёт проценты прежнего ключа.
 PREPARE_MARK="$LOG_DIR/лимит-подписки.упреждение"
 PREPARE_WHY="$LOG_DIR/limit-watch.упреждение-причина"
@@ -408,6 +423,7 @@ prepare_ahead() {
     fi
     prepare_why ""
     [ -n "$PCT" ] || return 0
+    switch_ahead
     [ "$(cat "$PREPARE_MARK" 2>/dev/null || true)" = "$RESET" ] && return 0
     profiles="${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json"
     if [ -f "$profiles" ]; then
@@ -427,8 +443,20 @@ prepare_ahead() {
     else
         say "упреждение: окно $WINDOW $PCT %, толчок не отдан: ${PANE_REFUSAL:-причина не названа}"
     fi
-    # Переход заранее выключен порогом 101: дверь --авто судит живым вызовом и без лимита отвечает кодом 1.
-    if awk -v p="$PCT" -v a="${LIMIT_SWITCH_AHEAD_PCT:-101}" 'BEGIN { exit !(p >= a) }'; then auto_perehod; fi
+}
+
+# Переход заранее: окно дошло до LIMIT_SWITCH_AHEAD_PCT — дверь переводит смену, не дожидаясь
+# отказа 429. Зовётся до метки толчка: толчок отдаётся на меньшем проценте, и его метка не
+# должна гасить переход. Вердикт «все в лимите» (2, 4) держит и здесь: иначе каждый обход —
+# живые вызовы всех профилей. Вердикт 1 («текущий свободен») переходу заранее не указ.
+# Умолчание 95, а не «выключено»: обновление не трогает harness.conf копий, а переход
+# заранее владелец велел на каждом сервере.
+switch_ahead() {
+    awk -v p="$PCT" -v a="${LIMIT_SWITCH_AHEAD_PCT:-95}" 'BEGIN { exit !(p >= a) }' || return 0
+    local kod=""
+    read -r _ kod _ <"$VERDIKT_FILE" 2>/dev/null || true
+    if [ "$kod" != 1 ] && verdikt_derzhit; then return 0; fi
+    auto_perehod --заранее --процент "$PCT" --окно "$WINDOW" --сброс "$RESET"
 }
 prepare_ahead || true
 

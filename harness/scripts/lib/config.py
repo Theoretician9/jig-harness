@@ -262,6 +262,12 @@ def live_check_task_dir(состояние) -> Path:
     return Path(live_check_trace_root()) / (данные.get("каталог_следов") or "живая-проверка")
 
 
+def purge_root() -> str:
+    """Корень замороженных каталогов сноса (root): ключ PURGE_ROOT; пусто — машинный
+    каталог рядом с состоянием, не под ним — его пишет root, а не установка."""
+    return из_файла(путь_harness_conf()).get("PURGE_ROOT") or "/var/lib/harness-purge"
+
+
 def heartbeat_dir() -> str:
     return конфиг()["HEARTBEAT_DIR"]
 

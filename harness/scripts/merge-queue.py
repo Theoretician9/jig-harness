@@ -167,6 +167,8 @@ class Context:
         self.blameless_retries = int(values.get("MERGE_QUEUE_BLAMELESS_RETRIES") or 3)
         self.blameless_ttl = float(values.get("MERGE_QUEUE_BLAMELESS_TTL_H") or 24) * HOUR_SECONDS
         self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
+        # Минут идущей пачки без итога до тревоги дежурного; "0" — тревога выключена.
+        self.stall_minutes = float(values.get("MERGE_QUEUE_STALL_MIN") or 60)
         self.wait_seconds = (float(values.get("MERGE_QUEUE_WAIT_MIN") or 30)
                              + 2 * selection_ceiling(self.project)) * 60
         self.idle_seconds = float(values.get("WORKTREE_IDLE_H") or 6) * HOUR_SECONDS
@@ -562,6 +564,14 @@ def pick_checks(where: Path, spans: list) -> list[str]:
     """Имена проверок, задетых файлами всех диапазонов, — одним вызовом select-checks.py: правила
     выбора судят файл, так что выбор объединения файлов — объединение выборов, и порядок gates.sh
     выходит сам. LookupError — выбор не получен."""
+    names, readers = pick_with_readers(where, spans)
+    for line in readers:
+        say(line)
+    return names
+
+
+def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str]]:
+    """Выбор pick_checks и строки «читатели:» — файлы, которые выбор отдал полному прогону."""
     files = []
     for span in spans:
         proc = git(where, "diff", "--name-only", "-z", span)
@@ -569,15 +579,13 @@ def pick_checks(where: Path, spans: list) -> list[str]:
             raise LookupError(proc.stderr.strip())
         files += [path for path in proc.stdout.split("\0") if path]
     if not files:
-        return []
+        return [], []
     picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
                              "--имена", "--очередь", "--файлы", *dict.fromkeys(files)],
                             capture_output=True, text=True, errors="replace")
     if picked.returncode:
         raise LookupError(picked.stderr.strip())
-    for line in reader_lines(picked.stderr):
-        say(line)
-    return [n for n in picked.stdout.strip().split("|") if n]
+    return [n for n in picked.stdout.strip().split("|") if n], reader_lines(picked.stderr)
 
 
 def reader_lines(text: str) -> list[str]:
@@ -659,6 +667,8 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
         if unrun:
             report.fields["не_прогнано"] = unrun
         raise Stop(3, "ворота красные")
+    # Код 0 при строках «ПЛОХО» — красные, что простил карантин; их судит judge_quarantined.
+    report.fields["под_карантином"] = red_names(output)
 
 
 # Итог проверки на самом master — {имя: {"sha", "красна"}} в LOG_DIR. Красная на master
@@ -683,8 +693,12 @@ def master_verdicts(ctx: Context, where: Path) -> dict:
     kept = {}
     for anchor in {v["sha"] for v in memory.values()}:
         try:
-            touched = set(pick_checks(where, [f"{anchor}..{master}"]))
+            touched, readers = pick_with_readers(where, [f"{anchor}..{master}"])
         except LookupError:  # файл пережил историю (коммит узнавания пропал) — итог не сверить
+            continue
+        # Файл «судит полный прогон» выбор не раскрывает: пустой выбор — не «не тронут»
+        # (03.12: починка в owner-senders.yaml, «красна» жила 7,2 ч) — итоги узнаются заново.
+        if readers:
             continue
         kept.update({name: {"sha": master, "красна": v["красна"], "когда": v["когда"]}
                      for name, v in memory.items() if v["sha"] == anchor and name not in touched})
@@ -709,6 +723,22 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
                                  "когда": time.time()} for n in unknown if n not in unrun}}
     master_memory_file(ctx).write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
     return [n for n in reds if n in known and known[n]["красна"]]
+
+
+def judge_quarantined(ctx: Context, where: Path, env: dict, report: Report, known: dict) -> None:
+    """Красные, что простил карантин ворот ветки, судятся, как поезд судит типовую копию: у копии
+    карантина нет. Зелёная на master (и когда запись принесла сама ветка) — новая красная, ветка
+    возвращается с её именем; красная и на master — не новая."""
+    held = report.fields.pop("под_карантином", [])
+    if not held:
+        return
+    report.fields["красные"] = held
+    report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
+    new = [n for n in held if n not in report.fields["красны_на_master"]]
+    report.fields["красные"] = new
+    if new:
+        report.fields.update(причина="красные", ступень="выбор")
+        raise Stop(3, f"ворота красные: под карантином, а на master зелёные — {', '.join(new)}")
 
 
 # ───────────────────────────── ворота на втором сервере ─────────────────────────────
@@ -844,6 +874,8 @@ def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here
         reds += scratch.fields["красные"] if here_stop else []
         report.fields.update(причина="красные", красные=list(dict.fromkeys(reds)), ступень="выбор")
         raise Stop(3, "ворота красные")
+    held = red_names(read_log(folder, "выбор")) + scratch.fields.get("под_карантином", [])
+    report.fields["под_карантином"] = list(dict.fromkeys(held))
 
 
 def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan) -> tuple:
@@ -885,6 +917,7 @@ def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, s
         except Stop:
             report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
             raise
+        judge_quarantined(ctx, where, env, report, known)
 
 
 def shadow_verdict(report: Report, code: int) -> dict:
@@ -987,6 +1020,7 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
+    judge_quarantined(ctx, where, env, report, known)
 
 
 def judge_in_tree(ctx: Context, where: Path, env: dict, base: str, tip: str, same: str, spans: list,
@@ -1468,6 +1502,73 @@ def beat(ctx: Context) -> None:
     (ctx.queue_dir / "пульс").touch()
 
 
+def pack_mark_file(ctx: Context) -> Path:
+    return ctx.queue_dir / "пачка-идёт.json"
+
+
+def mark_pack(ctx: Context, pack: list | None) -> None:
+    """Метка идущей пачки: по ней дежурный видит, что пачка стоит без итога (пульс этого не
+    скажет — он бьётся и во время долгих ворот). None — пачка кончилась. Раунд ворот растёт
+    в run_prefix."""
+    if pack is None:
+        pack_mark_file(ctx).unlink(missing_ok=True)
+        return
+    write_json_atomic(pack_mark_file(ctx), {
+        "пачка": pack_id(pack[0].name), "ветки": [e.branch for e in pack],
+        "с": time.time(), "раунд": 0, "слиятель": os.getpid()})
+
+
+def count_gate_round(ctx: Context) -> None:
+    try:
+        mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return
+    mark["раунд"] += 1
+    write_json_atomic(pack_mark_file(ctx), mark)
+
+
+def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
+    """Карточка не будит владельца, а пачка стоит часами: весть в канал, раз на эпизод.
+    Эпизод — номер пачки в файле; код 1 двери (связь) эпизод не закрывает, повтор на след. обходе."""
+    door, told = ctx.project / "scripts" / "tg_send.sh", ctx.queue_dir / "пачка-тревога"
+    if not door.is_file() or (told.is_file() and told.read_text(encoding="utf-8") == mark["пачка"]):
+        return
+    waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
+    text = (f"Очередь слияния: {minutes:.0f} мин без слияния, пачка {', '.join(mark['ветки'])}, "
+            f"заявок {waiting}")
+    sent = subprocess.run(["bash", str(door), text[:300]], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    if sent.returncode == 0:
+        told.write_text(mark["пачка"], encoding="utf-8")
+
+
+def watch_pack_stall(ctx: Context) -> None:
+    """Дежурный: пачка идёт дольше MERGE_QUEUE_STALL_MIN минут — карточка через alert-task.py и
+    весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил); иначе тревога гасится.
+    Живость слиятеля — по pid метки: мёртвая метка — дело resolve_orphans, не тревоги."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    if not ctx.stall_minutes or not alert.is_file():
+        return
+    try:
+        mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
+        os.kill(mark["слиятель"], 0)
+        minutes = (time.time() - mark["с"]) / 60
+    except (FileNotFoundError, ValueError, KeyError, ProcessLookupError):
+        minutes = 0
+    if minutes <= ctx.stall_minutes:
+        argv = ["--resolve=merge-queue:pack-stall"]
+        (ctx.queue_dir / "пачка-тревога").unlink(missing_ok=True)
+    else:
+        text = (f"Пачка {mark['пачка']} ({', '.join(mark['ветки'])}) идёт {minutes:.0f} мин "
+                f"без итога, раунд ворот {mark['раунд']}; порог MERGE_QUEUE_STALL_MIN="
+                f"{ctx.stall_minutes:g}.")
+        argv = ["--key=merge-queue:pack-stall", "--watcher", "merge-queue-duty", "--title",
+                f"Очередь слияния: пачка {mark['пачка']} стоит {minutes:.0f} мин", "--text", text]
+        tell_owner_pack_stall(ctx, mark, minutes)
+    subprocess.run([sys.executable, str(alert), *argv], capture_output=True, text=True,
+                   stdin=subprocess.DEVNULL)
+
+
 def pause(ctx: Context, point: str) -> None:
     """Дверь проб: MQ_TEST_PAUSE=<точка>:<секунд> — слиятель встаёт в названной точке. Не больше
     минуты и со строкой в журнале: утёкшая в бой переменная видна, а не тихо замедляет очередь."""
@@ -1777,8 +1878,10 @@ class GateResult:
     """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная),
     число прогонов."""
 
-    def __init__(self, green: list, rest: list, runs: int):
+    def __init__(self, green: list, rest: list, runs: int, blameless: tuple = ()):
         self.green, self.rest, self.runs = green, rest, runs
+        # Ветки красной пачки, чьи красные все красны и на master: виновной среди них нет.
+        self.blameless = blameless
 
 
 def is_ancestor(project: Path, sha: str, of: str) -> bool:
@@ -1874,6 +1977,7 @@ def build_chain(ctx: Context, pack: list, base: str, check_map: bool) -> list:
 def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = ()) -> GateRun:
     """Ворота на префиксе 1..count: красные — не исключение, а прогон с текстом и полями.
     shift — диапазоны сдвига master к выбору префикса (см. gate_chain)."""
+    count_gate_round(ctx)
     scratch, buffer, ok = Report("-"), io.StringIO(), True
     tip = chain[count - 1].tip
     with capture(buffer):
@@ -1903,6 +2007,23 @@ def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = 
     return run
 
 
+def implicated(ctx: Context, base: str, chain: list, reds: list) -> list:
+    """Ветки пачки, чей собственный выбор задевает красные master: только они держатся. Остальные
+    красной пачки зелены сами по себе (выбор идёт по файлам префикса) — их ждёт следующий круг
+    без чужого красного; держать их значило бы запереть невиновных. Выбор не получен или никто
+    не задет (красные принёс сдвиг master) — держится вся пачка."""
+    picked = []
+    for index, entry in enumerate(chain):
+        start = base if index == 0 else chain[index - 1].tip
+        try:
+            names = pick_checks(ctx.project, [f"{start}..{entry.tip}"])
+        except LookupError:
+            return list(chain)
+        if set(names) & set(reds):
+            picked.append(entry)
+    return picked or list(chain)
+
+
 def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
     """Бисекция пополам: ищет наименьший красный префикс — его последняя ветка виновна, префикс
     короче на одну зелёный. Снятие по одной с хвоста стоило до len(chain) прогонов на пачку, а
@@ -1911,12 +2032,21 @@ def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateR
     вверх: красная последняя (частый случай — свежая ветка) находится за два прогона.
     Перепрогонов не больше ⌈log2 len(chain)⌉ — потолка не нужно: пачку ограничивает её размер.
     shift — диапазон сдвига prev_tip..tip в выбор КАЖДОГО прогона: проверка, задетая только
-    сдвигом, в выбор ветки не входит, и без него круг слил бы при известной красной."""
+    сдвигом, в выбор ветки не входит, и без него круг слил бы при известной красной.
+    Пачка красна только красными master — бисекции нет: каждый префикс несёт те же красные,
+    виновной не найти (02.12: префиксы 3, 2, 1 по 50–110 мин, очередь стояла 4 ч); держатся ветки,
+    чей выбор задевает красные master, остальные идут в следующий круг (implicated)."""
     if not chain:  # все ветки пачки выпали при сборке (конфликт) — судить нечего
         return GateResult([], [], 0)
     yield_to_release(ctx)
-    if run_prefix(ctx, base, chain, len(chain), shift).ok:
+    whole = run_prefix(ctx, base, chain, len(chain), shift)
+    if whole.ok:
         return GateResult(chain, [], 1)
+    if blameless(whole.fields):
+        held = implicated(ctx, base, chain, whole.fields["красные"])
+        for entry in held:
+            entry.red_run = whole
+        return GateResult([], held + [e for e in chain if e not in held], 1, tuple(held))
     count, green_size, red_size = 1, 0, len(chain)
     while red_size - green_size > 1:
         middle = (green_size + red_size + 1) // 2
@@ -2134,7 +2264,7 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                     continue
                 stop = Stop(6, f"master уходит из-под слияния: предел повторов {ctx.retries}")
         break
-    result = GateResult(result.green, result.rest + held, result.runs)
+    result = GateResult(result.green, result.rest + held, result.runs, result.blameless)
     write_json_atomic(batch_size_file(ctx),
                       {"размер": next_batch_size(batch_size(ctx), not result.rest, ctx.batch_max)})
     for entry in pack:
@@ -2203,7 +2333,7 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
             finish(ctx, entry, entry.stop.code, info)
         elif entry.fate in ("in_master", "empty"):
             finish(ctx, entry, deliver_settled(ctx, entry, base), info)
-        elif entry is guilty:
+        elif entry is guilty or entry in result.blameless:
             finish(ctx, entry, settle_guilty(ctx, entry, base), info)
         else:
             send_back(ctx, entry, info)
@@ -2213,6 +2343,7 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
     """Исключение вне шагов одной ветки: не получившие итог — назад в очередь, слиятель
     выходит с кодом 6 (сирота не растёт: заявка не виновата)."""
     info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
+    mark_pack(ctx, pack)
     try:
         run_pack(ctx, pack, info)
     except ReleaseWaits:
@@ -2227,6 +2358,8 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
             if not entry.done:
                 send_back(ctx, entry, info)
         raise Stop(6, f"слиятель упал вне шагов ветки, заявки вернулись в очередь:\n{trace}") from exc
+    finally:
+        mark_pack(ctx, None)
 
 
 def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
@@ -2467,6 +2600,8 @@ def merge_released(ctx: Context) -> None:
 def serve_orphans(ctx: Context) -> int:
     """Дежурный cron: подача — дитя сессии, и с её концом заявки лежат до чужой подачи.
     Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
+    # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
+    watch_pack_stall(ctx)
     handle = try_lock(ctx)
     if handle is None:
         return 0

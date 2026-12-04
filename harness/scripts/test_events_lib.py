@@ -804,6 +804,21 @@ def case_bash_door(base: Path) -> None:
           (p.returncode, "AFTER" in p.stdout))
 
 
+def holds_open(pid: int, path: Path) -> bool:
+    """Процесс держит файл открытым (по /proc/<pid>/fd)."""
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except FileNotFoundError:
+        return False
+    for fd in fds:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{fd}") == str(path):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def case_writer_inode(base: Path) -> None:
     print("── БОЛЬНОЙ (крит. 3а): файл переименовали, пока писатель ждал → строка в НОВОМ файле ──")
     st = Stand(base, "inode")
@@ -855,7 +870,11 @@ def case_writer_inode(base: Path) -> None:
     writer = subprocess.Popen([sys.executable, "-I", "-c", CHILD_HEAD +
                                emit_body(src=SRC, event="probe.x", outcome="ok", journal="rot")],
                               env=st.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd="/")
-    time.sleep(0.3)
+    # Ротации — только когда писатель уже держит журнал открытым: вошедший посреди них
+    # видит меньше трёх повторов, и предел по счёту вместо срока проходит зелёным.
+    wait_open = time.monotonic() + 10
+    while time.monotonic() < wait_open and not holds_open(writer.pid, p):
+        time.sleep(0.02)
     holder.stdin.write("go\n")
     holder.stdin.flush()
     holder.wait(timeout=10)

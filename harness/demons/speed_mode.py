@@ -577,7 +577,7 @@ def decide(prev: dict | None, now: float, data: dict, snap: dict, meas: dict, fa
     few = work_count + len(snap["take"])
     if few < tasks:
         why = (f"{snap['waiting_count']} {plural(snap['waiting_count'], 'спека ждёт', 'спеки ждут', 'спек ждут')}"
-               f" твоего «да», новых не начинаю" if snap["spec_limit"] else f"в карте готово только {len(snap['take'])}")
+               f" твоей кнопки «Да», новых не начинаю" if snap["spec_limit"] else f"в карте готово только {len(snap['take'])}")
         immediate("мало_задач", few, why)
 
     files_cfg = cfg["файлы"]

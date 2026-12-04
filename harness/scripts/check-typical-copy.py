@@ -50,6 +50,7 @@ update.py звал бы НАШИ службы), канал владельца н
 постановки обязан быть цел.
 
     python3 scripts/check-typical-copy.py --старое <дерево выпуска> --новое <сборка> [--карантин <yaml>] [--копии <каталог>]
+    python3 scripts/check-typical-copy.py --повтор-красных --новое <сборка>   # только красные прошлого отказа, с нуля
 Вторая типовая копия — с продуктом-игрушкой (эталонный выкат §6.1): Dockerfile на alpine:3.20,
 файл проверок с одним набором `image: артефакт`, ручка здоровья командой. Её deploy.sh идёт на
 новом выпуске: `--план` — выход 0 и названная цепочка; `--проверка` — если docker и образ базы
@@ -60,7 +61,11 @@ harness/config/gates-quarantine.yaml. Коды: 0 — новых красных 
 1 — есть или update.py не поставил (названы), 2 — стенд не собрался.
 """
 import argparse
+import contextlib
+import datetime
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -88,6 +93,10 @@ UPDATE_TIMEOUT = 2 * SELF_CHECK_TIMEOUT + 4 * STEP_TIMEOUT
 UPDATE_LINE = "[обновление]"
 RELAYED_LINES = 30
 SENT_TEXT = "Харнес обновлён"  # начало сообщения update.py об успешной постановке
+TAIL_UNJUDGED = "хвост-без-основы"  # метка в каталоге стенда: основы нет, хвост после сообщения не гонять
+VERDICTS_DIR = "typical-copy-verdicts"  # кэш вердиктов под LOG_DIR: ключ входа → код и вывод
+UNREAD_LINE = "типовая копия: итог самопроверки не прочитан — "
+UNRUN_REASON = "выбрано, не прогнано:"
 WALL_LIMIT = 900  # цель обновления: стена постановки не дольше 15 минут
 VERSION_FIELD = "версия_харнеса"
 RELEASE_NUMBER = re.compile(r"\b(\d+\.\d+\.\d+)\b")
@@ -107,6 +116,10 @@ FOREIGN_TEXT_CAP = 120  # текст страницы копии — чужой:
 # TYPICAL_GATES_CALL у потомков каждый прогон считался бы дважды (замер 30.11: 6 зовов вместо 2).
 # Маска — только tg_send.sh самой копии: стенды проб (test_tg_send_door_codes.sh и др.) зовут
 # tg_send.sh СВОЕГО стенда, и под широкую маску `*scripts/tg_send.sh` они получали бы код 1.
+# Зов ворот проекта копии после «Харнес обновлён» без основы стенд не гоняет (метка TAIL_UNJUDGED):
+# без основы update.py хвост не судит («судит ночной прогон»), постановку он не меняет, а «после»
+# замка — своя выборка стенда. Замер 03.12: хвост 358 проверок — 5260 с из 5823 с замка 6г.
+# Ворота чужих стендов (пробы в выборке) идут как есть: маска — gates.sh самой копии.
 GATES_SHIM = """#!/bin/bash
 if [ "$1" = "@PROJECT@/scripts/tg_send.sh" ]; then
     printf '%s\\t%s\\n' "$(date +%s.%N)" "${2:0:80}" >> "@BASE@/сообщения.tsv"
@@ -117,12 +130,18 @@ if [[ "$1" == *scripts/gates.sh ]] && [ -z "${TYPICAL_GATES_CALL:-}" ]; then
     n=$(( $(ls "@BASE@"/ворота-*.log 2>/dev/null | wc -l) + 1 ))
     phase=до; [ -e "@BASE@/раскладка-была" ] && phase=после
     started=$(date +%s.%N)
-    if [ "$#" = 1 ]; then
+    if [ "$1" = "@PROJECT@/scripts/gates.sh" ] && [ -e "@BASE@/@TAIL_UNJUDGED@" ] \\
+        && cut -f2 "@BASE@/сообщения.tsv" 2>/dev/null | grep -q "^@SENT@"; then
+        echo "типовая копия: хвост после сообщения без основы не гоняется — update.py его не судит" \\
+            | tee "@BASE@/ворота-$n.log"
+        rc=1
+    elif [ "$#" = 1 ]; then
         /bin/bash "$1" --только "$(cat "@BASE@/выборка")" 2>&1 | tee "@BASE@/ворота-$n.log"
+        rc=${PIPESTATUS[0]}
     else
         /bin/bash "$@" 2>&1 | tee "@BASE@/ворота-$n.log"
+        rc=${PIPESTATUS[0]}
     fi
-    rc=${PIPESTATUS[0]}
     printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$phase" "$started" "$(date +%s.%N)" "${*:2}" >> "@BASE@/зовы.tsv"
     exit "$rc"
 fi
@@ -214,6 +233,15 @@ def timing_lines(wall: float, calls: list, base_mode: str, total: float | None =
     return lines
 
 
+def select_checks():
+    """Выбор проверок (select-checks.py рядом): единственный счёт «что тяжёлое» в gates.sh."""
+    spec = importlib.util.spec_from_file_location("typical_copy_select", HERE / "select-checks.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module   # dataclass модуля ищет его в sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
 class Stand:
     def __init__(self, base: Path, sample_conf: Path, name: str = "типовая-копия"):
         self.base, self.package, self.project = base, base / "пакет", base / "копия"
@@ -225,7 +253,9 @@ class Stand:
         self.wall, self.started, self.base_reds, self.own_after, self.base_text = None, None, None, None, None
         tool(base / "bin" / "crontab", '#!/bin/sh\n[ "$1" = -l ] && exec cat "$FAKE_CRON"\n'
                                        '[ "$1" = - ] && exec cat > "$FAKE_CRON"\nexit 1\n')
-        tool(base / "bin" / "bash", GATES_SHIM.replace("@BASE@", str(base)).replace("@PROJECT@", str(self.project)).replace("@PACKAGE@", str(self.package)))
+        tool(base / "bin" / "bash", GATES_SHIM.replace("@BASE@", str(base)).replace("@PROJECT@", str(self.project))
+             .replace("@PACKAGE@", str(self.package)).replace("@TAIL_UNJUDGED@", TAIL_UNJUDGED)
+             .replace("@SENT@", SENT_TEXT))
         tool(base / "bin" / "sudo", SUDO_SHIM.replace("@BASE@", str(base)))
         (base / "install.conf").write_text(
             f'PROJECT_DIR="{self.project}"\nPROJECT_NAME="{name}"\nAGENT_USER="kopiya"\n'
@@ -364,8 +394,12 @@ class Stand:
 
     def run_selection(self, checks: list) -> str:
         """Выборка стенда на проекте копии мимо подмены: это не зов постановки, и его
-        повторный вход в ворота через bash стенда — тоже (метка TYPICAL_GATES_CALL)."""
-        done = run(["/bin/bash", str(self.project / "scripts" / "gates.sh"), "--только", "|".join(checks)],
+        повторный вход в ворота через bash стенда — тоже (метка TYPICAL_GATES_CALL). Имя раздела `--всё`
+        (наш карантин дал «хозяин машины») без флага не доходит до проверки, и итог не читается
+        «выбрано, не прогнано» — флаг ставится по тому же счёту тяжёлых, что у очереди слияния."""
+        gates = self.project / "scripts" / "gates.sh"
+        heavy = set(checks) & select_checks().heavy_names(gates.read_text(encoding="utf-8"))
+        done = run(["/bin/bash", str(gates), "--только", "|".join(checks), *(["--всё"] if heavy else [])],
                    {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, timeout=SELF_CHECK_TIMEOUT)
         return done.stdout + done.stderr
 
@@ -608,20 +642,138 @@ def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--старое", required=True, type=Path)
+    ap.add_argument("--старое", type=Path)
     ap.add_argument("--новое", required=True, type=Path)
+    ap.add_argument("--повтор-красных", action="store_true",
+                    help="только красные прошлого отказа (последний вердикт кэша) на новом выпуске, с нуля")
     ap.add_argument("--карантин", type=Path, default=default_quarantine())
     ap.add_argument("--основа", choices=("есть", "нет"), default="нет",
                     help="есть — перед постановкой подложить ночную основу того же sha; нет — журналы без итога полного режима")
     ap.add_argument("--копии", type=Path, default=None,
                     help="каталог страниц серверы/<копия>.md; умолчание — EVOLUTION_DIR/серверы")
     args = ap.parse_args()
+    if args.повтор_красных:
+        return recheck_reds(args.новое.resolve(), last_reds(Path(config.log_dir()) / VERDICTS_DIR))
+    if args.старое is None:
+        ap.error("нужно --старое")
+    previous, new = args.старое.resolve(), args.новое.resolve()
+    servers = args.копии if args.копии is not None else default_servers()
+    key = verdict_key(previous, new, args.карантин, servers, args.основа)
+    store = Path(config.log_dir()) / VERDICTS_DIR / f"{key}.json"
+    if store.is_file():
+        saved = json.loads(store.read_text(encoding="utf-8"))
+        print(f"типовая копия: из кэша, вердикт от {saved['время']} (ключ {key}) — стенд не строился")
+        print(saved["вывод"], end="")
+        return saved["код"]
+    print(f"типовая копия: ключ кэша {key}")
+    said = io.StringIO()
     base = Path(tempfile.mkdtemp(prefix="proba-typical-copy-"))
     try:
-        return judge(args.старое.resolve(), args.новое.resolve(), args.карантин,
-                     args.копии if args.копии is not None else default_servers(), base, args.основа)
+        with contextlib.redirect_stdout(Tee(sys.stdout, said)):
+            code = judge(previous, new, args.карантин, servers, base, args.основа)
     finally:
         shutil.rmtree(base, ignore_errors=True)
+    if reproducible(code, said.getvalue()):
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({"код": code, "вывод": said.getvalue(), "ключ": key,
+                                     "время": datetime.datetime.now().astimezone().isoformat(timespec="seconds")},
+                                    ensure_ascii=False), encoding="utf-8")
+    return code
+
+
+NEW_RED = re.compile(r"^типовая копия: новая красная «([^»]+)»", re.M)
+
+
+def last_reds(verdicts: Path) -> list:
+    """Красные проверки прошлого отказа — строки «новая красная» последнего вердикта кэша (у зелёного
+    их нет). «Свой код копии» и игрушка — не проверки ворот: их судит только полный стенд."""
+    saved = sorted(verdicts.glob("*.json"), key=lambda path: path.stat().st_mtime)
+    said = json.loads(saved[-1].read_text(encoding="utf-8"))["вывод"] if saved else ""
+    return [name for name in dict.fromkeys(NEW_RED.findall(said))
+            if name not in ("свой код копии", TOY_RED)]
+
+
+def recheck_reds(new: Path, names: list) -> int:
+    """Повтор поезда с красных (слово владельца 03.12 17:08): новый выпуск ставится в стенд копии с
+    нуля — свой процесс копии, без нашего карантина, — и гонятся только прошлые красные. Минуты против
+    часа стенда с обновлением. Ещё красная — 1; позеленели или судить не вышло — 0: судит полный стенд."""
+    if not names:
+        print("типовая копия: красных прошлого отказа нет — повторять нечего")
+        return 0
+    base = Path(tempfile.mkdtemp(prefix="proba-typical-reds-"))
+    try:
+        stand = Stand(base / "стенд", new / "harness" / "config" / "harness.conf")
+        stand.release(new, "новый выпуск")
+        stand.own_process()
+        reds = new_updater(new).красные_из_вывода(stand.run_selection(names))
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as trouble:
+        print(f"типовая копия: повтор красных не собрался — {trouble}; судит полный стенд")
+        return 0
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    if reds is None:
+        print("типовая копия: итог повтора красных не прочитан — судит полный стенд")
+        return 0
+    still = [name for name in names if reds.get(name)]
+    if still:
+        for name in still:
+            print(f"типовая копия: ещё красная «{name}»: {' | '.join(reds.причины.get(name, [])) or 'вывода нет'}")
+        print(f"типовая копия: ещё красные прошлого отказа на этой сборке: {', '.join(f'«{n}»' for n in still)}")
+        return 1
+    print(f"типовая копия: красные прошлого отказа позеленели ({len(names)}) — дальше полный стенд")
+    return 0
+
+
+class Tee(io.TextIOBase):
+    """Вывод судьи — и наружу по мере хода, и в кэш вердикта."""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            stream.flush()
+
+
+def tree_digest(tree: Path) -> str:
+    """Хэш содержимого дерева выпуска: пути, бит исполнения, байты (ссылка — её цель); .git и
+    __pycache__ не в счёт — стенд их не копирует."""
+    digest = hashlib.sha256()
+    for path in sorted(tree.rglob("*")):
+        rel = path.relative_to(tree)
+        if {".git", "__pycache__"} & set(rel.parts) or (path.is_dir() and not path.is_symlink()):
+            continue
+        body = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
+        digest.update(f"{rel}\0{os.access(path, os.X_OK)}\0{len(body)}\0".encode())
+        digest.update(body)
+    return digest.hexdigest()
+
+
+def verdict_key(previous: Path, new: Path, quarantine: Path, servers: Path | None, base_mode: str) -> str:
+    """Ключ вердикта — всё, от чего он зависит: дерево прошлого выпуска, дерево сборки, сам судья,
+    карантин хозяина, узнанные версии копий (коммиты — из истории сборки), основа, образ игрушки.
+    Тот же ключ — тот же стенд и те же красные: поезд 03.12 строил его 5 раз по полтора часа."""
+    parts = [tree_digest(previous), tree_digest(new),
+             hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest(),
+             quarantine.read_text(encoding="utf-8") if quarantine.is_file() else "",
+             json.dumps(copy_releases(new, servers), ensure_ascii=False), base_mode,
+             os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE]
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
+
+
+def reproducible(code: int, said: str) -> bool:
+    """Вердикт входа, а не случай машины. 0 и 1 судят выпуск. 2 — стенд не собрался или итог не
+    прочитан: обрыв по пределу под нагрузкой — случай, его гонят заново; «выбрано, не прогнано»
+    с каждой непрочитанной стороны — свойство входа (проверку выключает ключ стенда)."""
+    if code != 2:
+        return True
+    unread = [line[len(UNREAD_LINE):] for line in said.splitlines() if line.startswith(UNREAD_LINE)]
+    return bool(unread) and all(UNRUN_REASON in side for side in unread[0].split("; "))
 
 
 def unread_reason(text: str | None) -> str:
@@ -636,7 +788,7 @@ def unread_reason(text: str | None) -> str:
 def unread_message(before, after, before_text: str | None, after_text: str | None) -> str:
     """Отказ «итог не прочитан»: каждая непрочитанная сторона (до/после) и её причина."""
     sides = (("до", before, before_text), ("после", after, after_text))
-    return "типовая копия: итог самопроверки не прочитан — " + "; ".join(
+    return UNREAD_LINE + "; ".join(
         f"{side}: {unread_reason(text)}" for side, reds, text in sides if reds is None)
 
 
@@ -660,6 +812,8 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
             print("типовая копия: стенд не собрался — ни один старый выпуск не ставится")
             return 2
         updater = new_updater(new)
+        if base_mode == "нет":
+            (stand.base / TAIL_UNJUDGED).touch()
         stand.own_process()
         if base_mode == "есть":
             stand.base_reds = updater.красные_из_вывода(stand.make_base(checks))

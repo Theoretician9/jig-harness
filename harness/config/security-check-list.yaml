@@ -26,10 +26,15 @@ excluded_paths:
 # by the rules (the task's added lines), but do not enter the task's code
 # fingerprint: a foreign task's line would make the security paper stale while
 # the task's code is unchanged. Same mask syntax as excluded_paths.
+# Only append-only lists belong here; a file with logic (publish.sh,
+# check-pipeline.py) stays in the fingerprint, or real code edits go unseen.
 shared_registries:
   - "harness/config/mechanisms.yaml"
   - "harness/config/probe-mutations.yaml"
   - "harness/config/harness.conf"
+  - "scripts/gates.sh"
+  - "harness/config/journals.yaml"
+  - "harness/config/live-check-classes.yaml"
 
 classes:
   injection:

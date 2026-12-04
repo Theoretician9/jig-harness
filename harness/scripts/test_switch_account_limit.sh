@@ -742,6 +742,59 @@ case_check "Д-7 переход заранее: «--авто» звана каж
     "2|1" "$(door_calls '--авто --от смена')|$(door_calls '--домой')"
 state_launch alpha
 
+# ═══ П-1: переход заранее идёт и после толчка упреждения ════════════════════
+# Улика 02.12: толчок на 90 % (15:56) записал метку упреждения, а порог перехода выше
+# порога толчка: каждый следующий обход выходил по метке, не доходя до перехода.
+echo "── П-1: окно 96 %, толчок на 90 % уже отдан → «--авто --заранее» звана ──"
+lw_transcript 30 нет
+L=$(fresh_log lw-ahead-after-nudge); door_reset "0" beta
+mkdir -p "$L/panel"
+P1_RESET=$(( $(date +%s) + 7800 ))
+printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 96, "resets_at": %s}}}\n' \
+    "$(date +%s)" "$P1_RESET" > "$L/panel/лимиты-подписки.json"
+echo "$P1_RESET" > "$L/лимит-подписки.упреждение"
+export LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT=95 HARNESS_PANEL_STATE="$L/panel"
+lw_run "$L" >/dev/null
+unset LIMIT_PREPARE_PCT LIMIT_SWITCH_AHEAD_PCT HARNESS_PANEL_STATE
+case_check "П-1 «--авто --от смена --заранее --процент 96 --окно 5ч --сброс <сброс>» звана раз" 1 \
+    "$(door_calls "--авто --от смена --заранее --процент 96 --окно 5ч --сброс $P1_RESET")"
+state_launch alpha
+
+# ═══ П-2: отказ 429 только у помощника смены → дверь автоперехода звана ═════
+# Улика 02.12 19:25: помощники abd3727b… и a0785266… получили «You've hit your weekly
+# limit», а судья смотрел только журнал главной. Строка — из их транскриптов.
+echo "── П-2: 429 в транскрипте помощника, у главной отказа нет → «--авто» звана ──"
+lw_transcript 30 нет
+mkdir -p "${TRANSCRIPT%.jsonl}/subagents"
+python3 -I - "${TRANSCRIPT%.jsonl}/subagents/agent-a0proba429.jsonl" <<'PY'
+import datetime, json, sys, time
+ts = datetime.datetime.fromtimestamp(time.time() - 60, datetime.UTC).isoformat()
+open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({
+    "type": "assistant", "isSidechain": True, "agentId": "a0proba429", "timestamp": ts,
+    "error": "rate_limit", "isApiErrorMessage": True, "apiErrorStatus": 429,
+    "message": {"model": "<synthetic>", "role": "assistant", "content": [
+        {"type": "text", "text": "You've hit your weekly limit · resets Dec 7, 2pm (Asia/Qostanay)"}]}},
+    ensure_ascii=False) + "\n")
+PY
+L=$(fresh_log lw-helper-429); door_reset "0" beta
+lw_run "$L" >/dev/null
+case_check "П-2 «--авто --от смена» звана раз, причина молчания не «отказа нет»" "1|нет" \
+    "$(door_calls '--авто --от смена')|$(grep -q 'отказа 429' "$L/limit-watch.причина" 2>/dev/null && echo да || echo нет)"
+# Старый отказ помощника (час назад) — не повод: лимит мог пройти.
+touch -d '-1 hour' "${TRANSCRIPT%.jsonl}/subagents/agent-a0proba429.jsonl"
+python3 -I - "${TRANSCRIPT%.jsonl}/subagents/agent-a0proba429.jsonl" <<'PY'
+import json, sys, datetime, time
+p = sys.argv[1]; r = json.loads(open(p, encoding="utf-8").read())
+r["timestamp"] = datetime.datetime.fromtimestamp(time.time() - 3600, datetime.UTC).isoformat()
+open(p, "w", encoding="utf-8").write(json.dumps(r, ensure_ascii=False) + "\n")
+PY
+touch -d '-1 hour' "${TRANSCRIPT%.jsonl}/subagents/agent-a0proba429.jsonl"
+L=$(fresh_log lw-helper-429-old); door_reset "0" beta
+lw_run "$L" >/dev/null
+case_check "П-2 отказ помощника час назад → дверь не звана" 0 "$(door_calls '--авто --от смена')"
+rm -rf "${TRANSCRIPT%.jsonl}"
+state_launch alpha
+
 # ═══ А-18: фиктивных ключей и имён их файлов нет в журналах сигналов ═══════
 echo "── А-18: ключей нет в limit-watch.log и claude-demon.log ──"
 leaks() {  # $1 = имя журнала → число вхождений ключей и имён файлов ключей

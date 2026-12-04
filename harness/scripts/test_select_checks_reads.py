@@ -16,6 +16,12 @@
 git-индекс (единственность имени судит `git ls-files`). Случаи — отдельной пробой, а не в
 самотесте модуля: самотест живёт в файле механизма, пробы пишет вид «тесты».
 
+Правило «по изменённому ключу» (тормоз 8 поезда 01.12): файл ключей из
+`читатели_по_ключу:` (harness.conf) читают сотни проверок, и правило 4 отказывало — правку
+порога не судил никто. По диапазону git читатели сужаются до тех, чей текст называет
+изменённый ключ; правка одних комментариев не выбирает ничего; ключ, который по имени не
+читает никто, или строка не вида КЛЮЧ=значение — снова все читатели файла (безопасно).
+
 Дверь мутаций: SELECT_CHECKS — путь судимого select-checks.py (мутировать КОПИЮ).
 Код возврата: 0 — зелёная, 1 — красная.
 """
@@ -90,6 +96,99 @@ READERS_FILES = {
 # Глубина 1 — как боевые данные: литерал на глубине 2 (deep_leaf) вне графа.
 READERS_TRAIN = ("выбор_глубина_вызовов: 1\nвне_выбора:\n  - scripts/check-out.py\n"
                  "очередь_без_входов: [без входов]\n")
+
+# Файл ключей: пять читателей литералом при потолке 3 — без сужения по ключу отказ всегда.
+# «чужой» называет ALPHA_KEY, но файла не читает; у «комментарий-ключа» ключ лишь в комментарии.
+KEYS_CONF = "harness/config/keys.conf"
+KEYS_TEXT = '# пороги\nALPHA_KEY="1"\nBETA_KEY="2"\nLONELY_KEY="3"\n'
+KEYS_GATES = """\
+проверка "ключ-а" python3 scripts/check-key-a.py
+проверка "ключ-б" python3 scripts/check-key-b.py
+проверка "ключ-б2" bash scripts/check-key-b2.sh
+проверка "весь файл" python3 scripts/check-key-all.py
+проверка "комментарий-ключа" python3 scripts/check-key-com.py
+проверка "чужой" python3 scripts/check-key-alien.py
+"""
+KEYS_READ = 'CONF = ROOT / "harness/config/keys.conf"\n'
+KEYS_FILES = {
+    "scripts/check-key-a.py": KEYS_READ + 'LIMIT = conf("ALPHA_KEY")\n',
+    "scripts/check-key-b.py": KEYS_READ + 'LIMIT = conf("BETA_KEY")\n',
+    "scripts/check-key-b2.sh": '#!/usr/bin/env bash\nsource "$ROOT/harness/config/keys.conf"\necho "$BETA_KEY"\n',
+    "scripts/check-key-all.py": KEYS_READ + "print(CONF.read_text())\n",
+    "scripts/check-key-com.py": KEYS_READ + "# ALPHA_KEY здесь не читается\nprint(1)\n",
+    "scripts/check-key-alien.py": 'LIMIT = os.environ["ALPHA_KEY"]\n',
+    KEYS_CONF: KEYS_TEXT,
+}
+KEYS_ALL = "читатели: harness/config/keys.conf — 5 проверок"
+# Шаг стенда: (имя, правка текста файла ключей от предыдущего шага).
+KEYS_STEPS = (
+    ("альфа", lambda t: t.replace('ALPHA_KEY="1"', 'ALPHA_KEY="10"')),
+    ("бета", lambda t: t.replace('BETA_KEY="2"', 'BETA_KEY="20"')),
+    ("комментарий", lambda t: t.replace("# пороги", "# пороги машины\n\n# ещё")),
+    ("одинокий", lambda t: t.replace('LONELY_KEY="3"', 'LONELY_KEY="30"')),
+    ("альфа и одинокий", lambda t: t.replace('ALPHA_KEY="10"', 'ALPHA_KEY="11"')
+                                    .replace('LONELY_KEY="30"', 'LONELY_KEY="31"')),
+    ("не ключ", lambda t: t + "if true; then :; fi\n"),
+    ("удалён ключ", lambda t: t.replace('BETA_KEY="20"\n', "")),
+)
+
+
+def head(root: Path) -> str:
+    return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def keys_stand(sc, base: Path, name: str, by_key: bool) -> tuple[Path, dict]:
+    """Репозиторий стенда ключей и sha каждого шага; «до» — первый коммит."""
+    root = base / name
+    train = sc.STAND_TRAIN + "читатели_потолок: 3\nвыбор_глубина_вызовов: 1\n"
+    sc.make_stand(root, gates=sc.STAND_GATES + KEYS_GATES,
+                  train=train + (f"читатели_по_ключу:\n  - {KEYS_CONF}\n" if by_key else ""))
+    sc.make_files(root, KEYS_FILES)
+    sc.git_in(root, "init", "-q")
+    sc.git_in(root, "add", "-A")
+    sc.git_in(root, "commit", "-q", "-m", "до")
+    sha = {"до": head(root)}
+    for step, edit in KEYS_STEPS:
+        path = root / KEYS_CONF
+        path.write_text(edit(path.read_text(encoding="utf-8")), encoding="utf-8")
+        sc.git_in(root, "commit", "-q", "-am", step)
+        sha[step] = head(root)
+    return root, sha
+
+
+def keys_cases(sc, base: Path) -> None:
+    root, sha = keys_stand(sc, base, "ключи", by_key=True)
+    plain, plain_sha = keys_stand(sc, base, "ключи-без-данных", by_key=False)
+    order = ["до", *(step for step, _ in KEYS_STEPS)]
+
+    def pick(step: str, *flags: str, where: Path = root, shas: dict = sha) -> tuple[int, str, bool]:
+        span = f"{shas[order[order.index(step) - 1]]}..{shas[step]}"
+        code, out, err = run(where, "--имена", *flags, "--диапазон", span)
+        return code, out, KEYS_ALL in err
+
+    print("── по изменённому ключу ──")
+    check("K1 БОЛЬНОЙ: правка ALPHA_KEY — только его читатель «ключ-а», отказа нет "
+          "(«чужой» файла не читает, у «комментарий-ключа» ключ в комментарии)",
+          (0, "ключ-а", False), pick("альфа", "--очередь"))
+    check("K2 правка BETA_KEY — оба его читателя (python и bash), не больше потолка",
+          (0, "ключ-б|ключ-б2", False), pick("бета", "--поезд"))
+    check("K3 правка одних комментариев и пустых строк — ничего лишнего, отказа нет",
+          (0, "", False), pick("комментарий"))
+    check("K4 ключ, который по имени не читает никто, — все читатели файла (отказ потолка)",
+          (0, "", True), pick("одинокий"))
+    check("K5 читаемый ключ вместе с нечитаемым — все читатели файла",
+          (0, "", True), pick("альфа и одинокий"))
+    check("K6 строка не вида КЛЮЧ=значение — все читатели файла",
+          (0, "", True), pick("не ключ"))
+    check("K7 удалённая строка ключа — тоже правка ключа: его читатели",
+          (0, "ключ-б|ключ-б2", False), pick("удалён ключ"))
+    code, out, err = run(root, "--имена", "--файлы", KEYS_CONF)
+    check("K8 --файлы (диффа нет) — все читатели файла, как раньше",
+          (0, "", True), (code, out, KEYS_ALL in err))
+    check("K9 файл не назван в читатели_по_ключу — сужения нет, все читатели",
+          (0, "", True), pick("альфа", where=plain, shas=plain_sha))
+
 
 checked = failed = 0
 
@@ -175,6 +274,8 @@ def main() -> int:
               {"реестр", "общий-4", "спека-а", "без входов", "эпсилон"} <= parsed)
         listed = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
         check("стенд: a/spec.md и b/spec.md в индексе git", True, {"a/spec.md", "b/spec.md"} <= set(listed))
+
+        keys_cases(sc, base)
 
         print("── читает файл ──")
         code, out, _ = run(root, "--очередь", "--файлы", "harness/config/reg.yaml")

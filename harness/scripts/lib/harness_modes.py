@@ -5,7 +5,9 @@
 обновление не правит) и harness-mode.py (что писать). Режим текущей установки — ключ
 HARNESS_MODE из ФАЙЛА harness.conf, не из окружения: окружению режим не хозяин.
 
-    python3 scripts/lib/harness_modes.py gated <id>   # «режим <имя>» или пусто
+    python3 scripts/lib/harness_modes.py gated <id>        # «режим <имя>» или пусто
+    python3 scripts/lib/harness_modes.py check-name <имя>  # 0 есть, 2 нет, 3 черновик
+    python3 scripts/lib/harness_modes.py current           # HARNESS_MODE из harness.conf или пусто
 """
 import contextlib
 import fcntl
@@ -19,16 +21,24 @@ import config                                              # noqa: E402
 FILES = ("harness.conf", "models.yaml", "pipeline.yaml")
 
 
-def modes_path() -> Path:
+def modes_path(root=None) -> Path:
     given = os.environ.get("HARNESS_MODES")
     if given:
         return Path(given)
-    return config.корень_дерева() / "harness" / "config" / "modes.yaml"
+    return Path(root or config.корень_дерева()) / "harness" / "config" / "modes.yaml"
+
+
+_parsed: dict = {}
 
 
 def load() -> dict:
+    """Разбор modes.yaml один раз на правку файла: панель спрашивает про каждый процесс."""
     import yaml     # лениво: обёртка зовёт разбор при каждом запуске, а режима чаще всего нет
-    return yaml.safe_load(modes_path().read_text(encoding="utf-8")) or {}
+    path = modes_path()
+    stamp = (str(path), path.stat().st_mtime_ns)
+    if _parsed.get("stamp") != stamp:
+        _parsed.update(stamp=stamp, data=yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+    return _parsed["data"]
 
 
 def current_mode() -> str:
@@ -53,19 +63,86 @@ def conf_keys_of_current() -> set:
     return {key[len(prefix):] for key in mode_keys() if key.startswith(prefix)}
 
 
-def gated(job_id: str) -> str:
-    """«режим <имя>», если текущий режим не пускает задание; иначе пусто."""
-    mode = current_mode()
-    if not mode:
-        return ""
-    data = load()
+def extra_jobs() -> set:
+    """Задания, подключённые к режиму по одному: ключ из ФАЙЛА harness.conf, имена через пробел."""
+    return set(config.из_файла(config.путь_harness_conf()).get("MODE_EXTRA_JOBS", "").split())
+
+
+def allowed(job_id: str, mode: str, data: dict, extra=None) -> bool:
+    """Единственное «разрешено ли»: обязательные ∪ задания ∪ службы проверок ∪ подключённые.
+    У записи без ключа «задания» (полный) разрешено всё. extra — уже прочитанные подключённые:
+    чтение harness.conf дорого, а картина спрашивает «разрешено ли» десятки раз."""
     entry = entry_of(data, mode)
     if "задания" not in entry:
+        return True
+    names = set(data.get("обязательные_задания") or [])
+    names |= {str(j) for j in entry["задания"] or [] if not str(j).startswith("+")}
+    names |= set(entry.get("службы_проверок") or [])
+    return job_id in names | (extra_jobs() if extra is None else extra)
+
+
+def gated(job_id: str, mode: str | None = None) -> str:
+    """«режим <имя>», если режим не пускает задание; иначе пусто. Режим, уже прочитанный
+    звонящим, передаётся сюда: цикл по процессам не разбирает конфиг на каждом."""
+    mode = current_mode() if mode is None else mode
+    if not mode:
         return ""
-    allowed = set(data.get("обязательные_задания") or [])
-    allowed |= {str(j) for j in entry["задания"] or [] if not str(j).startswith("+")}
-    allowed |= set(entry.get("службы_проверок") or [])
-    return "" if job_id in allowed else f"режим {mode}"
+    return "" if allowed(job_id, mode, load()) else f"режим {mode}"
+
+
+def ready_modes(data: dict) -> list:
+    """Имена режимов без черновиков, в порядке файла."""
+    return [name for name, entry in (data.get("режимы") or {}).items()
+            if (entry or {}).get("статус") != "черновик"]
+
+
+def heavier(target: str, current: str, data: dict) -> bool:
+    """Переход в более тяжёлый режим — его подтверждают «да» (спека §6.3). Записи modes.yaml
+    идут от тяжёлого к лёгкому; пустой текущий — полный, как у картины."""
+    order = list(data.get("режимы") or {})
+    return order.index(target) < order.index(current or "полный")
+
+
+def background_records() -> list:
+    """Вселенная «разрешено ли» — фоновые записи библиотеки процессов (её разбирает process_library)."""
+    import process_library
+    return [r for r in process_library.registry().get("процессы") or []
+            if isinstance(r, dict) and r.get("класс") == "фоновый"]
+
+
+def off_row(record: dict, mode: str, data: dict, extra: set, mechanisms: dict) -> dict:
+    import process_library
+    return {
+        "id": record["id"], "название": record.get("название", ""),
+        "зачем": process_library.what_it_does(record, mechanisms), "файлы": list(record.get("файлы") or []),
+        "модель": (record.get("зовёт_модель") or {}).get("модель"),
+        "включится_в": [m for m in ready_modes(data) if m != mode and allowed(record["id"], m, data, extra)],
+        "подключено": record["id"] in extra,
+    }
+
+
+def picture(mode: str = "") -> dict:
+    """Что режим выключает: одна картина для карты, статуса, вести и печати. Подключённое
+    по одному (MODE_EXTRA_JOBS) уже разрешено и в «выключено» не попадает."""
+    data = load()
+    mode = mode or current_mode() or "полный"
+    entry = entry_of(data, mode)
+    extra = extra_jobs()
+    import process_library
+    mechanisms = process_library.mechanisms_by_file()      # один разбор на картину: файл большой
+    off = [off_row(r, mode, data, extra, mechanisms) for r in background_records()
+           if not allowed(r["id"], mode, data, extra)]
+    return {"режим": mode, "смысл": entry.get("смысл", ""), "режимы": ready_modes(data),
+            "ключи": {f"{name}:{key}": value for name in FILES for key, value in (entry.get(name) or {}).items()},
+            "карта_серым": list(entry.get("карта_серым") or []), "выключено": off}
+
+
+def check_name(name: str) -> int:
+    """0 — режим есть и не черновик, 2 — нет такого, 3 — черновик."""
+    entry = entry_of(load(), name)
+    if not entry:
+        return 2
+    return 3 if entry.get("статус") == "черновик" else 0
 
 
 @contextlib.contextmanager
@@ -87,7 +164,12 @@ def main(argv: list) -> int:
     if len(argv) == 2 and argv[0] == "gated":
         print(gated(argv[1]))
         return 0
-    print("harness_modes.py gated <id>", file=sys.stderr)
+    if len(argv) == 2 and argv[0] == "check-name":
+        return check_name(argv[1])
+    if argv == ["current"]:
+        print(current_mode())
+        return 0
+    print("harness_modes.py gated <id> | check-name <имя> | current", file=sys.stderr)
     return 2
 
 

@@ -47,15 +47,19 @@ CLI (код возврата — в скобках):
                           kill не зовётся
   unit-agents             pid основных агентов самого юнита (MainPID или его потомок);
                           MainPID=0 — пусто
-  two-agents              печатает pid основных агентов; (1) при двух и более
+  two-agents              печатает pid сменных агентов (основные без дорабатывающих);
+                          (1) при двух и более
+  finishing-tmux          имена tmux-сессий дорабатывающих смен из живых флагов
+  finishing-agents        печатает pid основных агентов, чей предок — панель tmux-сессии из поля
+                          `tmux` живого флага этапа «дорабатывает» (законная старая смена ротации)
   session-of-tmux <имя>   печатает sessionId живой сессии Claude в панели tmux-сессии
                           <имя>: реестр $CLAUDE_SESSIONS_DIR/<pid>.json (умолчание
                           /home/$AGENT_USER/.claude/sessions), pid — корень панели
                           или его потомок; записи нет — пусто, код 0
   --selftest              случаи на поддельном /proc (AGENT_PROC_ROOT)
 
-Импорт: main_agents(), main_pid(), tmux_servers(), ancestors(pid),
-claude_pids(), nest_status(). kill, systemctl и tmux зовутся только внешними
+Импорт: main_agents(), finishing_agents(), shift_agents(), main_pid(),
+tmux_servers(), ancestors(pid), claude_pids(), nest_status(). kill, systemctl и tmux зовутся только внешними
 программами через PATH — не os.kill: пробе нужна заглушка, а настоящий сигнал
 не должен уйти чужому процессу.
 """
@@ -67,6 +71,8 @@ import pwd
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # rotation_flag рядом; при импорте из другого места
 
 TMUX_COMM = "tmux: server"
 # Слова статуса и их коды возврата — одной таблицей: CLI и сторож читают её же.
@@ -193,6 +199,31 @@ def main_agents(procs: dict | None = None) -> list:
             if not _oneshot(procs[pid])
             and not any(_is_claude(procs[a]) for a in ancestors(pid, procs) if a in procs)
             and _launched(pid, procs, mainpid)]
+
+
+def _pane_pids(session: str) -> set:
+    try:
+        out = subprocess.run(["tmux", "list-panes", "-t", f"={session}:", "-F", "#{pane_pid}"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {int(w) for w in out.split() if w.isdigit()}
+
+
+def finishing_agents(procs: dict | None = None) -> list:
+    """Основные агенты дорабатывающей смены: потомки панели tmux-сессии из живого флага «дорабатывает».
+    Свежесть и этап судит rotation_flag — тот же судья, что у хуков и сторожа."""
+    import rotation_flag
+    procs = snapshot() if procs is None else procs
+    panes = set().union(*(_pane_pids(s) for s in rotation_flag.finishing_tmux()))
+    return [pid for pid in main_agents(procs) if panes.intersection(ancestors(pid, procs))]
+
+
+def shift_agents(procs: dict | None = None) -> list:
+    """Основные агенты без законной дорабатывающей смены: по ним считается «две смены»."""
+    procs = snapshot() if procs is None else procs
+    finishing = set(finishing_agents(procs))
+    return [pid for pid in main_agents(procs) if pid not in finishing]
 
 
 def unit_agents(procs: dict | None = None) -> list:
@@ -327,9 +358,14 @@ def cli(argv: list) -> int:
             return 2
         print(session_of_tmux(args[0]))
     elif cmd == "two-agents":
-        agents = main_agents()
+        agents = shift_agents()
         print(" ".join(map(str, agents)))
         return 1 if len(agents) >= 2 else 0
+    elif cmd == "finishing-agents":
+        print(" ".join(map(str, finishing_agents())))
+    elif cmd == "finishing-tmux":
+        import rotation_flag
+        print(" ".join(rotation_flag.finishing_tmux()))
     else:
         print(__doc__, file=sys.stderr)
         return 2

@@ -32,7 +32,7 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 # Путь берётся по РЕАЛЬНОМУ файлу (readlink -f): pre-commit подключён в
 # .git/hooks симлинком, и dirname дал бы .git/hooks, где библиотеки нет.
 # Поймано первым же коммитом после правки, 12.09.2026.
-konf_zagruzit PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD
+konf_zagruzit PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD CTX_WINDOW_TOKENS
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/agent_pane_log.sh"
 
 TMUX_SESSION="${TMUX_SESSION:-agent}"
@@ -40,6 +40,8 @@ AGENT_START_CMD="${AGENT_START_CMD:-claude --dangerously-skip-permissions}"
 # Вход — только по подписке владельца: носитель чужого ключа срывается у самой
 # команды (komanda_agenta, улика 10.10.2026 — его помнил сервер tmux).
 AGENT_START_CMD="$(komanda_agenta "$AGENT_START_CMD")"
+# Окно компакта задаёт режим через CTX_WINDOW_TOKENS; ключа нет — остаётся литерал юнита.
+[ -z "${CTX_WINDOW_TOKENS:-}" ] || AGENT_START_CMD="CLAUDE_CODE_AUTO_COMPACT_WINDOW=$CTX_WINDOW_TOKENS $AGENT_START_CMD"
 PROJECT_DIR="${PROJECT_DIR:-$HOME}"
 
 raised=0

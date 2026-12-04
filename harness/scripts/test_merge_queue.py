@@ -129,6 +129,7 @@ if [ -n "${MQ_STUB_GATES_SLEEP:-}" ]; then
   sleep "$MQ_STUB_GATES_SLEEP" & echo $! > "$LOG_DIR/stub-gates-sleep.pid"; wait $!
 fi
 red=0
+fresh=0
 unrun=""
 проверка() {
     local name="$1"; shift
@@ -142,7 +143,14 @@ unrun=""
     [ -n "${GATES_NO_RECHECK:-}" ] && [ "$name" = "${MQ_STUB_UNRUN_ON_MASTER:-}" ] && { unrun="$name"; return 0; }
     local solo=""
     [ "$name" = "${MQ_STUB_SOLO:-}" ] && solo=" — красная и соло"
+    # Строка красной — неизменна: test_merge_queue_runner.py вставляет журнал по ней как по якорю.
+    rc=0
     "$@" || { rc=$?; printf '  ПЛОХО · %s (код %d)%s\\n' "$name" "$rc" "$solo"; red=1; }
+    # QUARANTINE.txt дерева — карантин стенда (строка = имя): красная печатается, а код ворот
+    # краснят только прочие — как у боевого gates.sh с судом gates-quarantine.py.
+    if [ "$rc" != 0 ] && grep -qxF "$name" QUARANTINE.txt 2>/dev/null; then
+        printf '  карантин · %s — красный, карточка стенд, до 2099-01-01\\n' "$name"
+    elif [ "$rc" != 0 ]; then fresh=1; fi
 }
 проверка "проба-узла" python3 scripts/probe_node.py
 проверка "проба-вторая" python3 scripts/probe_other.py
@@ -154,6 +162,7 @@ if [ "${1:-}" = "--всё" ]; then
 echo "  секунды тяжёлой части: 3"
 fi
 [ -z "$unrun" ] || { printf '  выбрано, не прогнано: 1 (%s)\\n' "$unrun"; red=1; }
+[ -f QUARANTINE.txt ] && [ -z "$unrun" ] && red=$fresh
 exit $red
 """
 # Проба узла зовёт node_lib импортом: правка node_lib.py задевает её ТОЛЬКО графом «кто
@@ -2503,6 +2512,79 @@ def case_duty_serves_orphans(tmp: Path) -> None:
           (0, "", rows, pulse), (code, out, len(s.rows()), (mq_dir(s) / "пульс").stat().st_mtime_ns))
 
 
+STUB_ALERT = """import json, os, sys
+with open(os.path.join(os.environ["LOG_DIR"], "alert-calls.jsonl"), "a", encoding="utf-8") as out:
+    out.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+"""
+# Заглушка двери канала: стенд НИКОГДА не зовёт живой tg_send.sh — merge-queue.py ищет дверь
+# в PROJECT_DIR стенда, а там лежит только эта запись довода в журнал.
+STUB_TG = """#!/usr/bin/env bash
+printf '%s\\0' "$1" >> "$LOG_DIR/tg-calls.log"
+"""
+
+
+def case_duty_pack_stall(tmp: Path) -> None:
+    """Дежурный (`--дослужить`) заводит тревогу merge-queue:pack-stall, когда пачка живого
+    слиятеля идёт дольше MERGE_QUEUE_STALL_MIN без итога, а заявки ждут; свежая пачка, пустая
+    очередь или мёртвый слиятель — гасит. 02.12.2026 пачка стояла 4 ч без слияния, и никто
+    не заметил."""
+    # Поломка: дежурный смотрит после try_lock (стоящая пачка держит замок) — (а) молчит;
+    # порог не читается или сравнение перевёрнуто — (а) или (б) краснеет; мёртвый pid метки
+    # даёт тревогу — (г); метка пачки не снимается по итогу — (д); весть владельцу не уходит
+    # или уходит на каждом обходе той же пачки — (а).
+    print("ПС) дежурный: пачка стоит дольше порога — тревога, иначе гасит")
+    s = Stand(tmp / "ПС")
+    Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
+    Stand.write(s.proj, "scripts/tg_send.sh", STUB_TG)
+    calls_log, mark = s.logs / "alert-calls.jsonl", mq_dir(s) / "пачка-идёт.json"
+    tg_log = s.logs / "tg-calls.log"
+
+    def told() -> list:
+        return [x for x in tg_log.read_text(encoding="utf-8").split("\0") if x] \
+            if tg_log.exists() else []
+    by, wy = s.tree("psy")
+    s.change(wy, "b.txt", "b-psy\n")
+    write_request(s, "заявки", by, wy)
+
+    def duty(started: float | None, pid: int) -> tuple:
+        calls_log.unlink(missing_ok=True)
+        mark.unlink(missing_ok=True)
+        if started is not None:
+            mark.write_text(json.dumps({"пачка": "пачка-пс", "ветки": [by], "с": started,
+                                        "раунд": 2, "слиятель": pid}, ensure_ascii=False),
+                            encoding="utf-8")
+        with HeldLock(s):
+            code, _, _ = collect(spawn(s, "--дослужить"), timeout=30)
+        lines = calls_log.read_text(encoding="utf-8").splitlines() if calls_log.exists() else []
+        return code, [json.loads(x) for x in lines]
+
+    check("ПС: дверь канала в проекте стенда — заглушка, не живой tg_send.sh",
+          True, (s.proj / "scripts/tg_send.sh").read_text(encoding="utf-8") == STUB_TG)
+    code, calls = duty(time.time() - 61 * 60, os.getpid())
+    raised = [c for c in calls if "--key=merge-queue:pack-stall" in c]
+    said = " ".join(sum(raised, []))
+    check("ПС(а): пачка 61 мин при пороге 60 и заявках — код 0, одна тревога с пачкой и раундом",
+          (0, 1, True, True), (code, len(raised), "пачка-пс" in said, "раунд ворот 2" in said))
+    news = told()
+    check("ПС(а): одна весть владельцу — минуты, ветка, «заявок 1», не длиннее 300 знаков",
+          (1, True, True, True, True),
+          (len(news), *(news and ("61 мин" in news[0], by in news[0], "заявок 1" in news[0],
+                                  len(news[0]) <= 300) or (False,) * 4)))
+    duty(time.time() - 62 * 60, os.getpid())
+    check("ПС(а): второй обход той же пачки — новой вести нет", 1, len(told()))
+    for label, started, pid in (
+            ("ПС(б): пачка 5 мин — тревоги нет, гашение", time.time() - 300, os.getpid()),
+            ("ПС(в): пачки нет — тревоги нет, гашение", None, 0),
+            ("ПС(г): слиятель метки мёртв — тревоги нет, гашение", time.time() - 7200, 999999)):
+        tg_log.unlink(missing_ok=True)
+        code, calls = duty(started, pid)
+        check(label + ", вестей нет", (0, [["--resolve=merge-queue:pack-stall"]], []),
+              (code, calls, told()))
+    mark.unlink(missing_ok=True)
+    code, _, _ = s.queue(by)
+    check("ПС(д): пачка слита — код 0, метки идущей пачки нет", (0, False), (code, mark.exists()))
+
+
 def case_p14_gate_seconds_plain(tmp: Path) -> None:
     """Строк пачки с числом в ворота_с столько же, сколько прогонов ворот: commit-friction
     вычитает их из строк pre-commit gates.jsonl."""
@@ -3337,6 +3419,41 @@ def case_master_memory_expires(tmp: Path) -> None:
           (no_recheck_log(s)[1:], time.time() - learned < 600))
 
 
+FULL_RUN_STUB = """import os
+import runpy
+import sys
+# Выбор отдаёт docs/читаемое.md полному прогону (как owner-senders.yaml в очереди); иначе — настоящий.
+if __name__ == "__main__" and "docs/читаемое.md" in sys.argv:
+    print("читатели: docs/читаемое.md — 9 проверок, судит полный прогон", file=sys.stderr)
+    print("")
+    sys.exit(0)
+globals().update(runpy.run_path({real!r}, run_name=__name__))
+"""
+
+
+def case_master_memory_full_run(tmp: Path) -> None:
+    """Сдвиг master файлом, который выбор отдаёт полному прогону, — память итогов сброшена."""
+    # БОЛЬНОЙ СЛУЧАЙ 03.12.2026: «писатель тревог» держался «красной на master» 7,2 ч — починка
+    # 480922cb8 в owner-senders.yaml, а его выбор в очереди пуст («судит полный прогон»).
+    # Поломка: master_verdicts переносит итог, если пустой выбор диапазона его не называет.
+    print("М4-1п) master сдвинут файлом «судит полный прогон» — итог master узнаётся заново")
+    s = Stand(tmp / "м41п")
+    queue = queue_with_stub_selection(tmp / "м41п-копия", FULL_RUN_STUB)
+    s.change(s.proj, "scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.change(s.pkg, "harness/scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.logs.mkdir(parents=True, exist_ok=True)
+    (s.logs / "mq-master-red.json").write_text(json.dumps(
+        {"проба-узла": {"sha": s.sha(), "красна": True, "когда": time.time() - 600}},
+        ensure_ascii=False), encoding="utf-8")
+    s.change(s.proj, "docs/читаемое.md", "починка читаемого\n", "читаемое")
+    branch, wt = s.tree("p1")
+    s.change(wt, "scripts/node_lib.py", "# p1\ndef verdict():\n    return 1\n")
+    subprocess.run([sys.executable, str(queue), branch, "--json"], capture_output=True, text=True,
+                   env=s.env(), cwd=s.base, timeout=600)
+    check("М4-1п: ветка с соло, затем узнавание на master без соло",
+          ["без_соло=|узел=# p1", "без_соло=проба-узла|узел=def verdict():"], no_recheck_log(s))
+
+
 def case_master_red(tmp: Path) -> None:
     """М4-1: красная на самом master — соло-повтор не гонится; итог помнится по sha master."""
     # БОЛЬНОЙ СЛУЧАЙ 21.11.2026: с 14:47 master красен по 5 проверкам, каждая подача гнала общий
@@ -3406,6 +3523,49 @@ def case_master_green_remembered(tmp: Path) -> None:
           no_recheck_log(s))
     check("М4-1з: память — проба-узла зелёна на master",
           {"проба-узла": {"sha": s.sha(), "красна": False}}, master_memory(s))
+
+
+def quarantine_queue(s: Stand, name: str, quarantined_on_branch: bool) -> tuple[int, dict, str]:
+    """Ветка красит проба-узла; карантин стенда — на ветке (своя запись) или уже в master."""
+    branch, wt = s.tree(name)
+    if quarantined_on_branch:
+        s.change(wt, "QUARANTINE.txt", "проба-узла\n", "своя запись карантина")
+    s.change(wt, "scripts/node_lib.py", f"# {name}\ndef verdict():\n    return 1\n")
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json")
+    return code, data, master
+
+
+def case_quarantine_new_red(tmp: Path) -> None:
+    """Красная под карантином, зелёная на master, — новая: ветка возвращается с именем гейта."""
+    # БОЛЬНОЙ СЛУЧАЙ 03.12.2026: 6 красных вошли в master под карантином master, а поезд судит
+    # типовую копию и по карантинным гейтам (у копии карантина нет) — три хода поезда по ~55 мин.
+    # Поломка: очередь верит коду ворот 0 (карантин простил); судит своей записью ветки;
+    # прощает и красную, зелёную на master; не узнаёт итог master.
+    print("кар) красная под карантином, зелёная на master — ветка возвращается")
+    for label, own in (("кар-ветка", True), ("кар-master", False)):
+        s = Stand(tmp / label)
+        if not own:
+            s.change(s.proj, "QUARANTINE.txt", "проба-узла\n", "карантин master")
+        code, data, master = quarantine_queue(s, "q" + label[-1], own)
+        check(f"кар: {label} — код 3, master на месте, ступень выбор, красные [проба-узла], "
+              f"красны_на_master []", (3, master, "выбор", ["проба-узла"], []),
+              (code, s.sha(), data.get("ступень"), data.get("красные"), data.get("красны_на_master")))
+
+
+def case_quarantine_red_on_master(tmp: Path) -> None:
+    """Красная под карантином, красная и на master, — не новая: ветка сливается."""
+    # Поломка: карантинная красная возвращается всегда (master тоже красен — ветка не виновна;
+    # держание ждало бы зелёного master до снятия карантина).
+    print("кар-м) красная под карантином и на master — слито")
+    s = Stand(tmp / "кар-м")
+    s.change(s.proj, "QUARANTINE.txt", "проба-узла\n", "карантин master")
+    s.change(s.proj, "scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.change(s.pkg, "harness/scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    code, data, master = quarantine_queue(s, "qm", False)
+    # Итог master судится по памяти: зелёная пачка несёт в отчёт только секунды, не «красны_на_master».
+    check("кар-м: код 0, master ушёл вперёд, память — проба-узла красна на master", (0, True, True),
+          (code, s.sha() != master, master_memory(s).get("проба-узла", {}).get("красна")))
 
 
 def case_queue_own_files(tmp: Path) -> None:
@@ -3705,6 +3865,32 @@ def case_lq1_blameless_held(tmp: Path) -> None:
     check("lq1-в: ветка не влита, дерево на месте", (False, True), (in_master(s, s.sha(branch)), wt.exists()))
 
 
+def case_lq1_blameless_pack_no_bisect(tmp: Path) -> None:
+    """lq1-п: пачка красна только по красным master — бисекции нет, держится вся пачка."""
+    # БОЛЬНОЙ СЛУЧАЙ 02.12.2026: пачка из 5 красна по 14 проверкам, все 14 красны и на master
+    # (узнавание 17:23); бисекция гнала префиксы 3, 2, 1 по 50–110 мин — каждый несёт те же
+    # красные master, виновной быть не может. Очередь стояла 4 ч, 9 заявок ждали.
+    # Поломка: бисекция после безвинного прогона (вызовов выбора 4, а не 2); держится только
+    # первая, остальные назад в очередь — и следующая пачка снова краснеет на тех же красных.
+    print("lq1-п) пачка красна только по master — без бисекции, держится вся")
+    s = Stand(tmp / "lq1п")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="3")
+    marks = ("# метка-a", "# метка-b", "# метка-c")
+    spacer = "# —\n# —\n# —\n"
+    master_change(s, "scripts/node_lib.py", "".join(m + "\n" + spacer for m in marks) + RED_NODE,
+                  "master красный")
+    trees = [s.tree(f"lq1p{k}") for k in range(3)]
+    for (_, wt), mark in zip(trees, marks):
+        s.change(wt, "scripts/node_lib.py", s.read("scripts/node_lib.py", wt).replace(mark, mark + " ветка"))
+    res = submit_batch(s, "lq1-п", [b for b, _ in trees])
+    check("lq1-п: коды 3, 3, 3", [3, 3, 3], [res[b][0] for b, _ in trees])
+    calls = [line for line in s.gates_sh_log() if line.startswith("только=")]
+    check("lq1-п: выбор гнан дважды — пачка и узнавание на master, бисекции нет", 2, len(calls))
+    check("lq1-п: держатся все три", sorted(b for b, _ in trees), sorted(held_names(s)))
+    check("lq1-п: у каждой «красны_на_master» [проба-узла]", [["проба-узла"]] * 3,
+          [res[b][1].get("красны_на_master") for b, _ in trees])
+
+
 def case_lq1_held_resubmitted(tmp: Path) -> None:
     """lq1-г: master позеленел по этим воротам — держимая заявка подаётся снова сама и сливается."""
     # Поломка: держимая не возвращается в очередь; возвращается, но мимо ворот; ждёт подачи
@@ -3939,6 +4125,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p37_adaptive_batch_size,
          # дежурный по расписанию дослуживает сирот ушедших сессий
          case_duty_serves_orphans,
+         # тревога: пачка стоит дольше MERGE_QUEUE_STALL_MIN (02.12: 4 ч без слияния)
+         case_duty_pack_stall,
          # читаемые пути и узкий повтор (спека пропускной способности очереди §0, §4.0)
          case_conflict_utf8_path, case_regate_outside, case_regate_tip_rules,
          case_regate_heavy_secs,
@@ -3948,9 +4136,13 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_red_names,
          case_master_red, case_master_green_remembered, case_queue_own_files,
          case_master_unrun_not_remembered, case_master_memory_expires,
+         case_master_memory_full_run,
+         # карантин master не пускает новую красную: красные до кода
+         case_quarantine_new_red, case_quarantine_red_on_master,
          # отказ не по вине ветки (lq1): красные до кода
          case_lq1_built_conflict_rebuilt, case_lq1_built_and_plain_conflict,
-         case_lq1_blameless_held, case_lq1_held_resubmitted, case_lq1_held_expired,
+         case_lq1_blameless_held, case_lq1_blameless_pack_no_bisect,
+         case_lq1_held_resubmitted, case_lq1_held_expired,
          case_lq1_own_fault_not_held, case_lq1_bad_generator,
          case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_fresh_doc_untouched,
          case_lq1_unrelated_shift_keeps_held, case_lq1_helper_resubmits_held, case_lq1_unrun_not_held,

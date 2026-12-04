@@ -61,6 +61,7 @@ from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import cards  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import git_redirect  # noqa: E402
@@ -84,6 +85,10 @@ class Door(NamedTuple):
 
 class Unavailable(Exception):
     """Причина, по которой прогон уходит локально."""
+
+
+class StaleEntry(Unavailable):
+    """Вход runner старше master: чинит только установка от root, сам он не обновится."""
 
 
 def passport() -> tuple[str, dict]:
@@ -200,7 +205,44 @@ def judge_ready(answer: dict, d: Door, expected_sha: str) -> None:
     if free < floor:
         raise Unavailable(f"свободно {free:g} ГБ < RUNNER_MIN_FREE_GB {floor:g}")
     if answer.get("sha_входа") != expected_sha:
-        raise Unavailable(f"вход устарел: sha_входа {str(answer.get('sha_входа'))[:12]} ≠ master {expected_sha[:12]}")
+        raise StaleEntry(f"вход устарел: sha_входа {str(answer.get('sha_входа'))[:12]} ≠ master {expected_sha[:12]}")
+
+
+STALE_KEY = "runner-entry:stale"
+
+
+def alert(*args: str) -> None:
+    """Тревога через писатель задач; его отказ не должен менять исход «готов»."""
+    writer = os.environ.get("RUNNER_ENTRY_ALERT_TASK") or str(HERE / "alert-task.py")
+    try:
+        subprocess.run([sys.executable, writer, *args], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def alarm_stale(d: Door, why: StaleEntry, expected: str) -> None:
+    # Вход ставит только root на runner (Р-23): владельцу нужна одна строка, а не поиск причины.
+    host = d.address.split("@")[-1]
+    command = (f"cd {d.project} && git archive master harness/runner harness/config/runner.yaml | "
+               f"ssh root@{host} 'D=$(mktemp -d) && tar -x -C $D && bash $D/harness/runner/runner-setup.sh'")
+    alert("--key", STALE_KEY, "--watcher", "runner-entry",
+          "--title", "Вход runner устарел: обновить от root на втором сервере",
+          "--text", f"{why}. Ждёт хеш master {expected[:12]}. Команда владельцу (root на runner): {command}. "
+                    "После неё «remote-run.py готов» отдаёт этот sha_входа; тревога снимется сама.")
+
+
+def stale_alarm_open() -> bool:
+    """Тревога заведена или ждёт доноса. Читается файлом: писатель — процесс на каждый «готов»,
+    а из сессии он ещё и пишет строку отказа в журнал тревог."""
+    log = Path(config.log_dir())
+    def lines(name: str) -> list[str]:
+        try:
+            return (log / name).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+    queued = any(row.get("key") == STALE_KEY for row in cards.parse_journal(lines(cards.QUEUE_NAME)))
+    return queued or cards.key_state(lines(cards.JOURNAL_NAME), STALE_KEY) == "открыта"
 
 
 def ready(d: Door) -> dict:
@@ -208,7 +250,13 @@ def ready(d: Door) -> dict:
     refuse_redirects(d.project, d.package)
     expected = local_entry_sha(d.project)
     answer = ask_ready(d)
-    judge_ready(answer, d, expected)
+    try:
+        judge_ready(answer, d, expected)
+    except StaleEntry as why:
+        alarm_stale(d, why, expected)
+        raise
+    if stale_alarm_open():
+        alert("--resolve", STALE_KEY)
     return answer
 
 
@@ -521,10 +569,10 @@ def start_run(d: Door, job: dict) -> None:
         raise Unavailable(f"прогнать: код {done.returncode}: {last}")
 
 
-def submit_job(d: Door, req: Request, late_stages=None) -> tuple[dict, dict] | None:
+def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[dict, dict] | None:
     """Версия → задание: всё до запуска на runner. Возврат — задание и ответ готовности входа.
     late_stages — ступени, которых пока нет (тень): версии уходят раньше, ступени берутся перед
-    заданием; пустые — отправлять нечего, None."""
+    заданием; пустые — отправлять нечего, None. extras(run_id) — свои ссылки прогона (вид «типовая»)."""
     tree = req.tree or d.project
     answer = ready(d)
     package_sha = package_head(d)
@@ -537,6 +585,8 @@ def submit_job(d: Door, req: Request, late_stages=None) -> tuple[dict, dict] | N
     run_id = new_run_id()
     shas = (("основа", req.base_commit), ("предмет", subject), ("база", req.range_base))
     push_refs(d, tree, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in shas})
+    if extras:
+        extras(run_id)
     push_refs(d, d.package, "package", {f"refs/runs/{run_id}/пакет": package_sha})
     if late_stages:
         req = req._replace(stages=late_stages())
@@ -591,9 +641,9 @@ def check_gate_stages(req: Request, summary: dict) -> None:
             return  # красная ступень останавливает коробку: следующие не шли, и это не дыра
 
 
-def run(d: Door, req: Request) -> int:
-    """Одна дорога на ворота, мутации и пробы: версия → задание → опрос → итог."""
-    job, _ = submit_job(d, req)
+def run(d: Door, req: Request, extras=None, verdict_of=None) -> int:
+    """Одна дорога на ворота, мутации, пробы и типовую: версия → задание → опрос → итог."""
+    job, _ = submit_job(d, req, extras=extras)
     run_id = job["id"]
     emit_runner("runner.start", "ok", {"id": run_id})
     began, verdict = time.monotonic(), "error"
@@ -619,6 +669,8 @@ def run(d: Door, req: Request) -> int:
         raise Unavailable(f"итог runner битый: исход {outcome!r}")
     if req.kind == "ворота":
         check_gate_stages(req, summary)
+    if verdict_of:
+        return verdict_of(summary, req.out_dir)
     print(json.dumps(answer, ensure_ascii=False))
     return 0
 
@@ -920,11 +972,95 @@ def settle_pairs(d: Door, until: float | None = None) -> int:
     return 0
 
 
+# ---- вид «типовая»: замок 6г на runner — задание вида «пробы», ступень — тело коробки ----
+
+TYPICAL_STAGE = "пробы"
+TYPICAL_BODY = ["python3", "scripts/typical-sandbox.py"]
+TYPICAL_CEILING_SEC = 5400
+TYPICAL_JUDGE_CODES = (0, 1, 2)
+FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+HARNESS_VERSION = re.compile(r"^версия_харнеса:[ \t]*(.+)$", re.MULTILINE)
+
+
+def commit_folder(folder: Path, repo: Path, index: Path) -> str:
+    """Коммит файлов каталога (прошлый выпуск, выжимка копий): каталог не репозиторий. Свой индекс на
+    каталог — иначе файлы первого попали бы во второй."""
+    env = clean_git_env(GIT_DIR=str(repo), GIT_WORK_TREE=str(folder), GIT_INDEX_FILE=str(index), **SNAPSHOT_IDENTITY)
+    git_out(folder, "add", "-A", ".", env=env)
+    return git_out(folder, "commit-tree", git_out(folder, "write-tree", env=env), "-m", folder.name, env=env)
+
+
+def copies_digest(pages: Path, dest: Path) -> None:
+    """Из страниц копий уезжает только «версия_харнеса»: адреса и заметки копий на runner не нужны (И-3)."""
+    dest.mkdir()
+    for page in sorted(pages.rglob("*.md")):
+        head = FRONTMATTER.match(page.read_text(encoding="utf-8"))
+        version = HARNESS_VERSION.search(head.group(1)) if head else None
+        if version:
+            target = dest / page.relative_to(pages)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"---\nверсия_харнеса: {version.group(1).strip()}\n---\n", encoding="utf-8")
+
+
+def build_refs(build: Path) -> dict[str, str]:
+    """HEAD, метки и ветки удалённых сборки → имя ссылки прогона; локальные ветки судье не нужны."""
+    refs = {"сборка/head": git_out(build, "rev-parse", "HEAD")}
+    for line in git_out(build, "for-each-ref", "--format=%(refname) %(objectname)").splitlines():
+        name, sha = line.split()
+        for prefix, tail in (("refs/tags/", "сборка/tags/"), ("refs/remotes/", "сборка/remotes/")):
+            if name.startswith(prefix):
+                refs[tail + name[len(prefix):]] = sha
+    return refs
+
+
+def send_trees(d: Door, args: dict, scratch: Path, run_id: str) -> None:
+    refuse_redirects(args["новое"])
+    repo = scratch / "деревья.git"
+    git_out(scratch, "init", "-q", "--bare", str(repo))
+    trees = {"старое": commit_folder(args["старое"], repo, scratch / "индекс-старое")}
+    if args["копии"]:
+        copies_digest(args["копии"], scratch / "копии")
+        trees["копии"] = commit_folder(scratch / "копии", repo, scratch / "индекс-копии")
+    push_refs(d, repo, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in trees.items()})
+    push_refs(d, args["новое"], "project",
+              {f"refs/runs/{run_id}/{name}": sha for name, sha in build_refs(args["новое"]).items()})
+
+
+def typical_verdict(summary: dict, out_dir: Path) -> int:
+    """Код ступени — код судьи, вывод судьи — в stdout. Код вне 0/1/2 — итог неполный: судить здесь."""
+    step = next((s for s in summary.get("ступени", []) if s.get("имя") == TYPICAL_STAGE), {})
+    if step.get("код") not in TYPICAL_JUDGE_CODES:
+        raise Unavailable(f"итог runner неполный: код ступени {TYPICAL_STAGE} {step.get('код')!r}")
+    log = out_dir / f"вывод-{TYPICAL_STAGE}.log"
+    sys.stdout.write(log.read_text(encoding="utf-8") if log.is_file() else "")
+    return step["код"]
+
+
+def cmd_typical(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="remote-run.py типовая")
+    parser.add_argument("--старое", required=True, type=Path)
+    parser.add_argument("--новое", required=True, type=Path)
+    parser.add_argument("--копии", type=Path)
+    parser.add_argument("--потолок-с", type=int, default=TYPICAL_CEILING_SEC)
+    args = vars(parser.parse_args(argv))
+
+    def action(d: Door) -> int:
+        with tempfile.TemporaryDirectory(prefix="mq-runner-typical-") as tmp:
+            scratch = Path(tmp)
+            head = git_out(d.project, "rev-parse", "HEAD")
+            stage = {"имя": TYPICAL_STAGE, "команда": TYPICAL_BODY, "потолок_с": args["потолок_с"]}
+            req = Request("пробы", None, head, "", head, [stage], scratch / "итог")
+            return run(d, req, lambda run_id: send_trees(d, args, scratch, run_id), typical_verdict)
+
+    return with_door(action)
+
+
 COMMANDS = {"готов": lambda argv: cmd_ready() if not argv else None,
             "тень-сверить": lambda argv: cmd_settle(argv),
             "ворота": lambda argv: cmd_run("ворота", argv),
             "мутации": lambda argv: cmd_run("мутации", argv),
             "пробы": lambda argv: cmd_run("пробы", argv),
+            "типовая": lambda argv: cmd_typical(argv),
             "сироты": lambda argv: with_door(lambda d: 0)}
 
 

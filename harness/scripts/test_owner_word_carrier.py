@@ -515,8 +515,8 @@ def door_train_consent(stand: P12Stand, path: Path) -> tuple[bool, str]:
     append_jsonl(stand.log / "inbox.jsonl", {"ts": stamp(120), "chat_id": OWNER,
                                              "message_id": TRAIN_CONSENT_ID, "text": "согласен на поезд"})
     (stand.log / "release-train-consent.json").write_text(json.dumps(
-        {"v": 1, "источник": "inbox", "id_входящего": TRAIN_CONSENT_ID, "цитата": "согласен на поезд",
-         "до": stamp(-86400)}, ensure_ascii=False), encoding="utf-8")
+        {"v": 1, "источник": "inbox", "id_входящего": TRAIN_CONSENT_ID, "цитата": "согласен на поезд"},
+        ensure_ascii=False), encoding="utf-8")
     code, out, result = run_door({"как": "вызов", "файл": str(path), "модуль": "train_consent_under_test",
                                   "функция": "judge", "доводы": {"at": time.time()}}, stand.env())
     if code != 0 or "Traceback" in out or result is None:

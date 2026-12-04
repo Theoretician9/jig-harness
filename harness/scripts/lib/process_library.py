@@ -254,6 +254,27 @@ def registry(path=None) -> dict:
     return with_measure(with_local_layer(json.loads(Path(путь).read_text(encoding="utf-8"))))
 
 
+def mechanisms_by_file() -> dict:
+    """файл → запись механизма: «что делает» процесса без своего «зачем» берётся оттуда."""
+    import yaml
+    путь = Path(os.environ.get("HARNESS_USTROJSTVO") or _каталог_конфигов() / "mechanisms.yaml")
+    try:
+        записи = _прочитать_yaml(путь)["механизмы"]
+    except (OSError, KeyError, TypeError, yaml.YAMLError):
+        return {}
+    return {запись["файл"]: запись for запись in записи if isinstance(запись, dict) and запись.get("файл")}
+
+
+def what_it_does(record: dict, mechanisms=None) -> str:
+    """«Зачем» процесса одним правилом для панели и картины режима: поле записи, а без него —
+    «роль» механизма по его `механизмы`/`файлы`."""
+    if mechanisms is None:
+        mechanisms = mechanisms_by_file()
+    механизм = next((mechanisms[путь] for путь in [*(record.get("механизмы") or []), *(record.get("файлы") or [])]
+                     if путь in mechanisms), {})
+    return " ".join(str(record.get("зачем") or механизм.get("роль") or "").split())
+
+
 def is_exempt(process_id: str, path=None) -> bool:
     try:
         исключения = (load(path).get("выключатель") or {}).get("исключения") or []

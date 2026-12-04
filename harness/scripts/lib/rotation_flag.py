@@ -147,6 +147,18 @@ def finishing_sessions(now: float | None = None) -> list[str]:
     return found
 
 
+def finishing_tmux(now: float | None = None) -> list[str]:
+    """tmux-сессии всех дорабатывающих смен с живым флагом (любой роли): в них законно живёт старый claude."""
+    if not successor_enabled():
+        return []
+    found = []
+    for file in sorted(folder().glob("rotation-waits-helpers*.json")):
+        kind, data = _read(file, now)
+        if kind == "живой" and data.get("этап") == FINISHING and data.get("tmux"):
+            found.append(str(data["tmux"]))
+    return found
+
+
 def finishing_flag(session_id: str) -> dict | None:
     """Живой флаг «дорабатывает», если `session_id` — старая смена (канал и очередь у неё закрыты); иначе None.
     Пуст при ROTATE_SUCCESSOR=0."""

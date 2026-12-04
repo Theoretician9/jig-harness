@@ -608,11 +608,17 @@ here_only_gates() {  # ключ — только из install.conf паспор�
     fi
     # Карантин копии (gates-quarantine.py): известная неглавная красная после обновления
     # не должна вставать поперёк каждого коммита на срок записи.
-    local quarantined
-    if quarantined=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/gates-quarantine.py" \
+    # Гейты бумаг трубы (порядок работы, не красная обновления) карантином не гасятся вовсе.
+    local quarantined qrc=0
+    case " пайплайн безопасность тесты_до_кода " in
+        *" $name "*) echo "карантин не действует на $name: гейт трубы pre-commit" >&2
+                     fail "$name"; return 0 ;;
+    esac
+    quarantined=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/gates-quarantine.py" \
             --гейт "$name" --карантин "${PROJECT_DIR:-$PWD}/harness/config/gates-quarantine.yaml" \
-            --карта "${PROJECT_DIR:-$PWD}/dev-map.yaml" 2>/dev/null); then
-        printf '%s\n' "$quarantined"
+            --карта "${PROJECT_DIR:-$PWD}/dev-map.yaml" 2>/dev/null) || qrc=$?
+    [ -n "$quarantined" ] && printf '%s\n' "$quarantined"
+    if [ "$qrc" = 0 ]; then
         echo "[pre-commit] под карантином $name: коммит не остановлен"
         journal yellow "$name"
         return 0

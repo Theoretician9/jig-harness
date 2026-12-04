@@ -24,6 +24,7 @@ from pathlib import Path
 import yaml
 
 JOURNAL = "release-train.jsonl"
+TRAIN_SRC = "scripts/release-train.py"
 RELEASED = "выпущен"
 GREEN_GATES = "зелёные"
 LINK_RECORD = "запись"
@@ -46,6 +47,21 @@ def rows(journal: Path) -> list[dict]:
         if isinstance(row, dict) and isinstance(row.get("data"), dict):
             found.append(row)
     return found
+
+
+def arrival(journal: Path) -> datetime | None:
+    """Прибытие прошлого поезда — конец его последнего хода (train.day поезда, любой исход).
+
+    Судят двое: поезд (ждать ли очередь слияния) и допуск («Стоп» — от прибытия). Конец —
+    поле «конец»; строки до него несут только «на», начало хода."""
+    ends = []
+    for row in rows(journal):
+        if row.get("src") == TRAIN_SRC and row.get("event") == "train.day":
+            try:
+                ends.append(datetime.fromisoformat(row["data"].get("конец") or row["data"]["на"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return max(ends, default=None)
 
 
 def git(repo: Path | str, *args: str) -> str:

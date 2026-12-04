@@ -129,6 +129,19 @@
   # Место очереди слияния (scripts/merge-queue.py) и стенд пробы RFC (scripts/test_standard_current.py).
   - "mq-slot-"
   - "rfc-stand-"
+  # Пробы режимов и стендов 02–04.12: каждая убирает свой каталог сама (trap EXIT,
+  # rmtree, cleanup), прогон длится минуты — оборванный оставляет отход.
+  - "harness-mode-install-"   # scripts/test_install_mode_keys.sh:45
+  - "harness-window-"         # scripts/test_start_agent_window.sh:20
+  - "o-update-mode-line-"     # scripts/test_update_mode_line.py:130
+  - "panel-mode-probe-"       # scripts/test_panel_mode.py:123
+  - "process-mode-probe-"     # scripts/test_process_mode_view.py:55
+  - "test-git-store-"         # scripts/test_git_store.py:26
+  - "typical-sandbox-stand-"  # scripts/test_remote_run_typical.py:216
+  # Механизм: файл ошибки замка 1 публикации (scripts/publish.sh:237) живёт секунды
+  # одной проверки записи пропуска и удаляется сразу; срок отходов (2 ч давлением)
+  # живой файл не застанет, остаётся только от убитого хода.
+  - "publish-waiver-"
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -358,6 +371,12 @@
   - "проба-согласия-поезда-"
   - "проба-чтения-"
   - "проба-экрана-комментария-"
+  # Механизмы прогона типовой на runner — семья mq-runner-: каталог живёт весь прогон
+  # (потолок судьи TYPICAL_CEILING_SEC 5400 с плюс очередь), дольше срока отходов при
+  # давлении (2 ч), и держателя-процесса в нём может не быть во время ожидания итога.
+  # Убирают сами: TemporaryDirectory клиента; коробка runner одноразовая.
+  - "mq-runner-typical-"   # scripts/remote-run.py:1048
+  - "typical-sandbox-"     # scripts/typical-sandbox.py:62
   # Файл сообщения обёртки коммита: убирает её trap EXIT, срок отходов не нужен.
   - "harness-commit-msg."
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
