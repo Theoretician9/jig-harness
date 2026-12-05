@@ -139,19 +139,25 @@ def fallback(reason: str) -> int:
     return UNAVAILABLE
 
 
-def entry_sha_function():
-    """entry_sha входа runner — по пути файла, не копией: одна реализация на клиент и runner."""
+def entry_module():
+    """Вход runner — по пути файла, не копией: одна реализация хеша и списков якоря и груза на клиент и runner."""
     path = config.корень_дерева(__file__) / ENTRY
     if not path.is_file():
         raise Unavailable(f"вход не найден: {path}")
     loader = importlib.machinery.SourceFileLoader("runner_entry", str(path))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("runner_entry", loader))
     loader.exec_module(module)
-    return module.entry_sha
+    return module
 
 
-def local_entry_sha(project: Path) -> str:
-    """Хеш harness/runner/* ЗДЕШНЕГО master: runner ставится из master, не из рабочего дерева."""
+class MasterEntry(NamedTuple):
+    commit: str      # коммит master, по которому посчитаны оба хеша
+    anchor_sha: str  # хеш якоря: его root ставит на runner
+    cargo_sha: str   # хеш груза: он едет с заданием и исполняется в коробке
+
+
+def master_entry(project: Path) -> MasterEntry:
+    """Хеши якоря и груза harness/runner/ ЗДЕШНЕГО master: runner ставится из master, не из рабочего дерева."""
     def git(*args: str) -> bytes:
         done = subprocess.run(["git", "-C", str(project), *args], capture_output=True)
         if done.returncode:
@@ -159,10 +165,13 @@ def local_entry_sha(project: Path) -> str:
                               f"{done.stderr.decode(errors='replace').strip()[:200]}")
         return done.stdout
     # Вход хеширует только обычные файлы каталога: подкаталог или ссылка разошлись бы с ним навсегда.
-    entries = [e.split("\t", 1) for e in git("ls-tree", "-z", "master", f"{RUNNER_DIR}/").decode().split("\0") if e]
-    names = [name for meta, name in entries if meta.split()[:2] in (["100644", "blob"], ["100755", "blob"])]
-    files = {Path(name).name: git("show", f"master:{name}") for name in names}
-    return entry_sha_function()(files)
+    entry = entry_module()
+    commit = git("rev-parse", "master").decode().strip()
+    entries = [e.split("\t", 1) for e in git("ls-tree", "-z", commit, f"{RUNNER_DIR}/").decode().split("\0") if e]
+    names = [name for meta, name in entries if meta.split()[:2] in (["100644", "blob"], ["100755", "blob"])
+             and Path(name).name in (*entry.ANCHOR, *entry.CARGO)]
+    files = {Path(name).name: git("show", f"{commit}:{name}") for name in names}
+    return MasterEntry(commit, entry.anchor_sha(files), entry.cargo_sha(files))
 
 
 def refuse_redirects(*repos: Path) -> None:
@@ -204,8 +213,8 @@ def judge_ready(answer: dict, d: Door, expected_sha: str) -> None:
     floor = float(d.values.get("RUNNER_MIN_FREE_GB") or 20)
     if free < floor:
         raise Unavailable(f"свободно {free:g} ГБ < RUNNER_MIN_FREE_GB {floor:g}")
-    if answer.get("sha_входа") != expected_sha:
-        raise StaleEntry(f"вход устарел: sha_входа {str(answer.get('sha_входа'))[:12]} ≠ master {expected_sha[:12]}")
+    if answer.get("sha_якоря") != expected_sha:
+        raise StaleEntry(f"вход устарел: sha_якоря {str(answer.get('sha_якоря'))[:12]} ≠ master {expected_sha[:12]}")
 
 
 STALE_KEY = "runner-entry:stale"
@@ -229,7 +238,7 @@ def alarm_stale(d: Door, why: StaleEntry, expected: str) -> None:
     alert("--key", STALE_KEY, "--watcher", "runner-entry",
           "--title", "Вход runner устарел: обновить от root на втором сервере",
           "--text", f"{why}. Ждёт хеш master {expected[:12]}. Команда владельцу (root на runner): {command}. "
-                    "После неё «remote-run.py готов» отдаёт этот sha_входа; тревога снимется сама.")
+                    "После неё «remote-run.py готов» отдаёт этот sha_якоря; тревога снимется сама.")
 
 
 def stale_alarm_open() -> bool:
@@ -245,10 +254,10 @@ def stale_alarm_open() -> bool:
     return queued or cards.key_state(lines(cards.JOURNAL_NAME), STALE_KEY) == "открыта"
 
 
-def ready(d: Door) -> dict:
+def ready(d: Door, master: MasterEntry | None = None) -> dict:
     """Ответ входа runner, если по нему можно гнать прогон; иначе Unavailable с причиной."""
     refuse_redirects(d.project, d.package)
-    expected = local_entry_sha(d.project)
+    expected = (master or master_entry(d.project)).anchor_sha
     answer = ask_ready(d)
     try:
         judge_ready(answer, d, expected)
@@ -404,13 +413,14 @@ def build_passport(env: dict) -> dict:
     return {**texts, "sha": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
 
 
-def build_job(d: Door, req: Request, run_id: str, subject: str, package_sha: str) -> dict:
+def build_job(d: Door, req: Request, run_id: str, subject: str, package_sha: str, master: MasterEntry) -> dict:
     env = task_environment()
     missing = [step["имя"] for step in req.stages if "потолок_с" not in step]
     if missing:
         raise SystemExit(f"remote-run: у ступеней {missing} нет потолок_с")
     return {"id": run_id, "вид": req.kind, "основа": req.base_commit, "предмет": subject,
             "база": req.range_base, "пакет": package_sha,
+            "вход": {"коммит": master.commit, "груз_sha": master.cargo_sha},
             "ступени": [{k: v for k, v in step.items() if k != "потолок_с"} for step in req.stages],
             "потолки_с": {step["имя"]: step["потолок_с"] for step in req.stages},
             "ждать_места_с": number(d.values, "RUNNER_WAIT_SEC", 120),
@@ -574,7 +584,8 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     late_stages — ступени, которых пока нет (тень): версии уходят раньше, ступени берутся перед
     заданием; пустые — отправлять нечего, None. extras(run_id) — свои ссылки прогона (вид «типовая»)."""
     tree = req.tree or d.project
-    answer = ready(d)
+    master = master_entry(d.project)
+    answer = ready(d, master)
     package_sha = package_head(d)
     subject = req.subject
     if not subject:
@@ -585,6 +596,8 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     run_id = new_run_id()
     shas = (("основа", req.base_commit), ("предмет", subject), ("база", req.range_base))
     push_refs(d, tree, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in shas})
+    # Коммит master — из здешнего проекта: у «пробы» tree — снимок, master в нём нет.
+    push_refs(d, d.project, "project", {f"refs/runs/{run_id}/вход": master.commit})
     if extras:
         extras(run_id)
     push_refs(d, d.package, "package", {f"refs/runs/{run_id}/пакет": package_sha})
@@ -592,7 +605,7 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
         req = req._replace(stages=late_stages())
         if not req.stages:
             return None
-    job = build_job(d, req, run_id, subject, package_sha)
+    job = build_job(d, req, run_id, subject, package_sha, master)
     start_run(d, job)
     return job, answer
 
@@ -759,7 +772,7 @@ def start_shadow(d: Door, req: Request) -> int:
     verdict = read_line()
     if isinstance(verdict, dict) and verdict:
         write_json(shadow_dir(d) / f"{run_id}.json",
-                   {"задание": job, "локально": verdict, "sha_входа": answer.get("sha_входа")})
+                   {"задание": job, "локально": verdict, "sha_входа": f"{answer.get('sha_якоря')}:{job['вход']['груз_sha']}"})
         (pending_dir(d) / run_id).unlink(missing_ok=True)
     else:
         cancel(d, run_id)

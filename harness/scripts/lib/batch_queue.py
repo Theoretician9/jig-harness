@@ -54,9 +54,16 @@ REFUSED_RC = 3
 POLL_SEC = 1.0
 RESPAWN_SEC = 5.0
 RUN_LOG = "заход.log"
+# Итог захода, дописанный до proc.wait(): исполнитель, умерший в wait, не теряет вывод.
+RUN_RESULT = "итог-захода.json"
+RESULT_ORPHAN_LINE = "очередь: исполнитель умер после конца вывода, код захода не получен"
 HISTORY_TIMEOUT_SEC = 900
 HISTORY_UNREAD_RC = 2
 RESULT_KEEP_SEC = 7 * 86400
+# Заходов «не догнана, с ходом» без итога: попытку они не тратят, а свой заход молодит
+# заявку, поэтому предел возраста их не ловит. Ход конечен только при неизменном кэше
+# прибора; 19.11 задаче хватило трёх заходов (14 → 18 → 33), 12 — запас вчетверо.
+PROGRESS_ROUNDS = 12
 ALERT_KEY = "heavy-runs:lost"
 # heavy.requester-gone — не потеря: заявитель ушёл, его дерево убрано; событие пишется, тревоги нет.
 ALERT_EVENTS = ("heavy.lost", "mutations.history-unread")
@@ -194,6 +201,10 @@ def _close(state: dict, signs: list[str], code: int, lines: list[str]) -> None:
 
 def _give_back(request: dict, attempt: bool, pause: float) -> None:
     request["заход"] = None
+    # След захода остаётся: возраст сироты считается от взятия, а не от подачи. Возврат
+    # без попытки (75) точку не двигает: заявка за вечно занятым срезом теряется.
+    if attempt:
+        request["взята_прежде"] = request["взята"] or request.get("взята_прежде")
     request["взята"] = None
     request["не_раньше"] = time.time() + pause
     request["попыток"] += 1 if attempt else 0
@@ -201,24 +212,45 @@ def _give_back(request: dict, attempt: bool, pause: float) -> None:
 
 def fail_orphans(place: Path) -> None:
     """Зовётся под замком исполнителя: взятые и не закрытые заявки — от умершего.
-    Смерть — попытка заявке, чей заход оборвался; пауза не нужна."""
+    Смерть — попытка заявке, чей заход оборвался; пауза не нужна. Заход, кончивший
+    вывод до смерти исполнителя, закрыт его итогом: отработанное не перегоняется."""
+    finished = _read_run_result(place)
     with _state(place) as state:
-        for request in state["заявки"]:
-            if request["заход"]:
+        orphans = [з for з in state["заявки"] if з["заход"]]
+        done = [з["знак"] for з in orphans if з["знак"] in finished.get("знаки", [])]
+        if done:
+            _close(state, done, 1, finished["строки"] + [RESULT_ORPHAN_LINE])
+        for request in orphans:
+            if request["знак"] not in done:
                 _give_back(request, True, 0)
+    (place / RUN_RESULT).unlink(missing_ok=True)
 
 
-def _lost_reason(request: dict, conf: dict, now: float) -> str | None:
+def _read_run_result(place: Path) -> dict:
+    try:
+        data = json.loads((place / RUN_RESULT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and isinstance(data.get("строки"), list) else {}
+
+
+def _lost_reason(request: dict, conf: dict, now: float, last_run_end: float) -> str | None:
+    """Возраст — от последнего движения: подачи, взятия сиротой или конца чужого захода.
+    Ожидание за чужой работой не заброшенность; очередь, что не движется, всё же ловится."""
     if request["попыток"] >= int(conf["попыток"]):
         return f"{request['попыток']} попыток без итога"
-    if now - request["с"] > float(conf["предел_возраста_ч"]) * 3600:
+    if request.get("ходов", 0) >= PROGRESS_ROUNDS:
+        return f"{request['ходов']} заходов с ходом без итога"
+    since = max(request["с"], request.get("взята_прежде") or 0, last_run_end)
+    if now - since > float(conf["предел_возраста_ч"]) * 3600:
         return f"возраст больше {conf['предел_возраста_ч']} ч"
     return None
 
 
 def _drop_lost(state: dict, conf: dict) -> list[tuple[dict, str]]:
     now = time.time()
-    lost = [(з, _lost_reason(з, conf, now)) for з in state["заявки"] if з["заход"] is None]
+    run_end = state.get("заход_кончен") or 0
+    lost = [(з, _lost_reason(з, conf, now, run_end)) for з in state["заявки"] if з["заход"] is None]
     lost = [(з, reason) for з, reason in lost if reason]
     for request, reason in lost:
         _close(state, [request["знак"]], LOST_RC,
@@ -260,9 +292,12 @@ def take_batch(place: Path, window: float, cap: int,
     with _state(place) as state:
         lost = _drop_lost(state, conf or settings())
         batch = _pick(state, window, cap)
+    now = time.time()
     for request, reason in lost:
         _event("heavy.lost", "error", знак=request["знак"], ids=request["ids"],
-               дерево=request["дерево"], попыток=request["попыток"], причина=reason)
+               дерево=request["дерево"], попыток=request["попыток"], причина=reason,
+               с=request["с"], взята=request.get("взята_прежде"),
+               возраст_ч=round((now - request["с"]) / 3600, 1))
     return batch
 
 
@@ -305,7 +340,8 @@ def _to_stderr(line: str) -> None:
 
 
 def execute(command: list[str], ids: list[str], place: Path, echo=_to_stderr,
-            cwd: str | None = None, env: dict | None = None) -> tuple[int, list[str]]:
+            cwd: str | None = None, env: dict | None = None,
+            signs: list[str] | None = None) -> tuple[int, list[str]]:
     """Заход: строки исполнителя идут ПО МЕРЕ вывода в заход.log места очереди и
     в echo исполнителя — ход видно, пока заход идёт, и убитый по пределу заход
     оставляет след; итог собирается весь."""
@@ -324,10 +360,17 @@ def execute(command: list[str], ids: list[str], place: Path, echo=_to_stderr,
             run_log.write(line)
             run_log.flush()
             echo(line)
+    _write_run_result(place, signs or [], lines)
     code = proc.wait()
     if code:
         lines.append(f"очередь: заход {','.join(ids)} кончился кодом {code}")
     return code, lines
+
+
+def _write_run_result(place: Path, signs: list[str], lines: list[str]) -> None:
+    tmp = (place / RUN_RESULT).with_suffix(".tmp")
+    tmp.write_text(json.dumps({"знаки": signs, "строки": lines}, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(place / RUN_RESULT)
 
 
 def record_history(tree: str, ids: list[str], target: Path, env: dict) -> str | None:
@@ -371,14 +414,18 @@ def _progressed(lines: list[str]) -> set[str]:
     return {m[1] for m in map(PROGRESS_LINE.match, lines) if m and int(m[2])}
 
 
-def settle(place: Path, signs: list[str], code: int, lines: list[str]) -> None:
+def settle(place: Path, signs: list[str], code: int, lines: list[str], ran: bool = True) -> None:
     """Итог захода — заявкам пачки. 0 — всем закрыто; 75 — все вернулись без попытки;
     1 и 2 — каждая по своим id; иной код — всем. Заявка с id без итога возвращается без
     попытки, если заход дал ход по КАЖДОМУ такому id (новые мутации легли в кэш
-    прибора, повтор доберёт остальное); иначе — с попыткой. От вечного круга страхует
-    предел_возраста_ч."""
+    прибора, повтор доберёт остальное); иначе — с попыткой. Предел возраста такой круг
+    не ловит: свой заход ставит заход_кончен и молодит заявку; круг ограничен счётчиком
+    «ходов» (PROGRESS_ROUNDS). ran=False — заход не шёл (история не прочитана): точка
+    отсчёта ждущих не двигается."""
     pause = float(settings()["пауза_повтора_сек"])
     with _state(place) as state:
+        if ran and code != BUSY_RC:
+            state["заход_кончен"] = time.time()
         for request in [з for з in state["заявки"] if з["знак"] in signs]:
             if code == BUSY_RC:
                 _give_back(request, False, pause)
@@ -386,10 +433,13 @@ def settle(place: Path, signs: list[str], code: int, lines: list[str]) -> None:
             own = _own_codes(request["ids"], lines)
             if code in (1, 2) and request["ids"] and set(request["ids"]) - set(own):
                 lost = set(request["ids"]) - set(own)
-                _give_back(request, not lost <= _progressed(lines), pause)
+                progressed = lost <= _progressed(lines)
+                request["ходов"] = request.get("ходов", 0) + progressed
+                _give_back(request, not progressed, pause)
                 continue
             own_code = max(own.values()) if code in (1, 2) and own else code
             _close(state, [request["знак"]], own_code, lines)
+    (place / RUN_RESULT).unlink(missing_ok=True)
 
 
 def run_batch(place: Path, signs: list[str], ids: list[str], sample: dict, echo=_to_stderr) -> None:
@@ -397,6 +447,7 @@ def run_batch(place: Path, signs: list[str], ids: list[str], sample: dict, echo=
     env.pop("HARNESS_GIT_HISTORY", None)
     history = place / f"история-{os.getpid()}.json"
     code, lines = BUSY_RC, ["очередь: исполнитель упал посреди захода"]
+    problem = None
     try:
         problem = record_history(sample["дерево"], ids, history, env) if ids else None
         if problem:
@@ -405,10 +456,10 @@ def run_batch(place: Path, signs: list[str], ids: list[str], sample: dict, echo=
         else:
             if ids:
                 env["HARNESS_GIT_HISTORY"] = str(history)
-            code, lines = execute(sample["команда"], ids, place, echo, sample["дерево"], env)
+            code, lines = execute(sample["команда"], ids, place, echo, sample["дерево"], env, signs)
     finally:
         history.unlink(missing_ok=True)
-        settle(place, signs, code, lines)
+        settle(place, signs, code, lines, ran=not problem)
 
 
 def _purge_results(place: Path) -> None:

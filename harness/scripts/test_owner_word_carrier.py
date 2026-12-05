@@ -573,8 +573,9 @@ GATE_REACHED = "согласи"   # настоящие ворота говоря
 STAND_GATES_RED = "ворота стенда: красные"
 PLAIN_VAR = re.compile(r"\$\{?([A-Za-z_]\w*)\}?(/[^$\"]*)?")
 REAL_LOCATION = re.compile(r'readlink -f "?\$(\{BASH_SOURCE\[0\]\}|0)"?')
-# Библиотека, подключённая дверью от места скрипта: source "$(dirname "$(readlink -f …)")/lib/<имя>".
-DOOR_LIBS = re.compile(r'^source "\$\(dirname "\$\(readlink -f "\$\{BASH_SOURCE\[0\]\}"\)"\)/lib/([\w.-]+\.sh)"',
+# Файл, подключённый дверью от места скрипта: source "$(dirname "$(readlink -f …)")/[lib/]<имя>" —
+# библиотека lib/ или сосед (judge-slice.sh у publish.sh). Путь — от каталога scripts/.
+DOOR_LIBS = re.compile(r'^source "\$\(dirname "\$\(readlink -f "\$\{BASH_SOURCE\[0\]\}"\)"\)/((?:lib/)?[\w.-]+\.sh)"',
                        re.M)
 # Двери, которые проба не запускает, и почему: путь их ворот судит только статический случай.
 NOT_LAUNCHED = {"deploy.sh": "выкат запускает только оркестратор (И-2)"}
@@ -934,10 +935,10 @@ class PublishPathStand:
         # Библиотеки, которые дверь подключает в начале, — разбором её текста: список руками отставал
         # от двери (release_mark.sh, events.sh), и каждый прогон стенда падал на первой строке.
         sourced = DOOR_LIBS.findall(door.read_text(encoding="utf-8"))
-        if "config.sh" not in sourced:
+        if "lib/config.sh" not in sourced:
             raise RuntimeError(f"разбор publish.sh: подключённых lib/*.sh не найдено ({sourced})")
-        for name in sourced:
-            shutil.copyfile(LIB / name, scripts / "lib" / name)
+        for rel in sourced:
+            shutil.copyfile(SCRIPTS / rel, scripts / rel)
         # Быстрая дверь замка 1 (пропуск ворот) идёт до build-public.py, только если скан
         # секретов в составе быстрых ворот раскладки; без него зов сборщика там не судится.
         fast_gates = self.real / "harness" / "config" / "gates-hackathon.yaml"
@@ -1756,13 +1757,16 @@ def template_keys() -> set[str]:
 def door_env_keys(door: Path, conf_keys: set[str], loader_keys: set[str]) -> tuple[list[str], list[str]]:
     """(ключи, что дверь берёт после загрузки конфига; доводы её konf_zagruzit_dveri)."""
     lines = code_lines(door)
+    # Присвоение в подключённом соседе (judge-slice.sh у publish.sh) — тоже своё: дверь его исполняет.
+    sourced = [line for rel in DOOR_LIBS.findall(door.read_text(encoding="utf-8")) if not rel.startswith("lib/")
+               for line in code_lines(SCRIPTS / rel)]
     args = [word for line in lines if (found := DOOR_LOADER_ARGS.match(line))
             for word in found[1].split() if re.fullmatch(r"[A-Z][A-Z0-9_]*", word)]
     defaults = {key for line in lines for key in DOOR_DEFAULT.findall(line)}
     # Своя переменная двери — присвоена в ней не своим же умолчанием (HOLDER=$(…)) и не объявлена в
     # шаблоне harness.conf: самотест deploy.sh присваивает STACK_DB_DUMP_CMD, но это ключ конфига.
     own = {key for key in defaults - template_keys() if any(
-        re.match(rf'\s*(?:export\s+|local\s+|readonly\s+)?{key}=(?!"?\$\{{{key}:)', line) for line in lines)}
+        re.match(rf'\s*(?:export\s+|local\s+|readonly\s+)?{key}=(?!"?\$\{{{key}:)', line) for line in lines + sourced)}
     return sorted(((defaults - own) | conf_keys | loader_keys | set(args)) - set(PATH_KEYS)), args
 
 

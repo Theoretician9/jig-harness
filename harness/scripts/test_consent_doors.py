@@ -455,8 +455,12 @@ def probe_texts(yard: Yard) -> None:
           (True, True, True, True),
           ("prod" in text, head[:7] in text, "коммит 2: правка выката" in text,
            "С выката deploy-20261101-000000 — 2 коммит" in text))
-    check(f"2а) выкат: ≤ 700 знаков и «15 мин» (длина {len(text)})", (True, True),
-          (0 < len(text) <= 700, "15 мин" in text))
+    import owner_word
+    # unsent зовёт диспетчер без носителя: срок кнопки выката — из harness.conf МАШИНЫ, ручка
+    # стенда до него не доходит; цифра в пробе краснела бы от смены живого ключа, а не от дефекта.
+    срок_выката = f"Кнопка действует {BUTTONS_LIB.ttl_phrase(owner_word.срок_кнопки_мин('выкат'))}"
+    check(f"2а) выкат: ≤ 700 знаков, срок кнопки из конфига ({срок_выката}) (длина {len(text)})", (True, True),
+          (0 < len(text) <= 700, срок_выката in text))
 
     s = yard.stand(publish=True)
     rc, _out, nonce = s.ask("--вид", "публикация", "--репо", str(s.pkg), "--почему", "проба публикации")
@@ -468,7 +472,6 @@ def probe_texts(yard: Yard) -> None:
           (True, True, True, True, True),
           (pkg_head[:7] in text, str(s.public) in text, "ветка master" in text, f"сейчас там {tip[:7]}" in text,
            "С прошлой публикации 1 коммит" in text))
-    import owner_word
     # Текст строит диспетчер без носителя: срок публикации — из конфига МАШИНЫ (ключ), не цифра в пробе.
     срок_текста = f"Кнопка действует {BUTTONS_LIB.ttl_phrase(owner_word.срок_кнопки_мин('публикация'))}"
     check(f"2б) публикация: ≤ 700 знаков, срок кнопки из конфига ({срок_текста}), без «неотправленн» (длина {len(text)})",

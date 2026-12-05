@@ -95,6 +95,40 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
     return "\n".join(parts)
 
 
+def merged_after(log: str, since: int) -> list[str]:
+    """id карточек, у которых ВСЕ коммиты диапазона слиты позже since (секунды): их запись смены,
+    начатая в since, описать не могла. Карточка, слитая до записи и дополненная после, — описана.
+    log — `git log --format=%x1e%ct%n%B`."""
+    first: dict[str, int] = {}
+    for chunk in log.split("\x1e"):
+        stamp, _, body = chunk.strip().partition("\n")
+        for task_id in re.findall(r"^Dev-Map: *(\S+)", body, re.MULTILINE):
+            first[task_id] = min(first.get(task_id, int(stamp)), int(stamp))
+    return sorted(task_id for task_id, stamp in first.items() if stamp > since)
+
+
+def append_top(text: str, fixed: list[str], added: list[str]) -> str:
+    """Пункты — в конец своих подразделов ВЕРХНЕЙ записи (подраздела нет — новый в конце записи);
+    пункт, который уже есть в записи дословно, не повторяется. Прочий текст записи не трогается."""
+    start = text.find("\n## ") + 1
+    if not start:
+        return text
+    end = text.find("\n## ", start) + 1 or len(text)
+    present = {item for items in release_notes.записи(text[start:end])[0][1].values() for item in items}
+    lines = text[start:end].split("\n")
+    for name, items in (("Исправлено", fixed), ("Добавлено", added)):
+        new = [f"- {item}" for item in items if item not in present]
+        if not new:
+            continue
+        head = lines.index(f"### {name}") if f"### {name}" in lines else 0
+        stop = next((i for i in range(head + 1, len(lines)) if lines[i].startswith("### ")), len(lines))
+        if not head:
+            stop, new = len(lines), ["", f"### {name}", "", *new]
+        last = max(i for i in range(head, stop) if lines[i].strip())
+        lines[last + 1:last + 1] = new
+    return text[:start] + "\n".join(lines) + text[end:]
+
+
 def drop_top(text: str) -> str:
     """Текст без верхней записи: поезд заменяет свою, когда номер выпуска сменился."""
     start = text.find("\n## ")

@@ -78,8 +78,11 @@ inv crash green
 printf '  - id: s-crash\n    файл: %s\n    мутация: "s/X=1/X=2/"\n    мутация_случай: "без доказательства"\n' \
     "$T/green2.sh" >> "$T/crash.yaml"
 
+# HARNESS_IN_CHECKS_SLICE=1: вне среза (запуск из сессии, не из ворот) прибор ушёл бы
+# через дверь очереди — заявкой с исполнителем и срезом, а судятся пределы самого прибора.
 COMMON=(HARNESS_HOME="$T/home" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf"
-        HARNESS_PROBE_MUTATIONS="$T/none.yaml" MUTATION_RUN_TIMEOUT_S=2 TMPDIR="$T/tmp" HEARTBEAT_DIR="$T/hb")
+        HARNESS_PROBE_MUTATIONS="$T/none.yaml" MUTATION_RUN_TIMEOUT_S=2 TMPDIR="$T/tmp" HEARTBEAT_DIR="$T/hb"
+        HARNESS_IN_CHECKS_SLICE=1)
 UNSET=(-u MUTATION_DEADLINE_TS -u MUT_CACHE_DAYS -u HARNESS_EVENTS_STATE -u NIGHTLY_MUTATIONS_MAX_MIN
        -u MUTATION_SOFT_STOP_MIN_BEFORE -u NIGHTLY_MUTATIONS_ALERT_GAP_H)
 

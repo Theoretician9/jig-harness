@@ -142,7 +142,7 @@ setup_mount() {
 
 # ---------- раскладка, репозитории, хук ----------
 HOOK='#!/usr/bin/env bash
-# pre-receive: принимает только refs/runs/<id>/{основа,предмет,база,пакет} с верным id (§7.3).
+# pre-receive: принимает только refs/runs/<id>/{основа,предмет,база,пакет,вход} с верным id (§7.3).
 # Регулярку id держит runner-entry; здесь она берётся оттуда, не копируется.
 set -u
 valid_id() {
@@ -156,7 +156,7 @@ sys.exit(0 if e.valid_id(sys.argv[1]) else 1)" "$1"
 while read -r old new ref; do
     case "$ref" in refs/runs/*/*) ;; *) echo "runner: ссылка $ref не принимается" >&2; exit 1;; esac
     rest=${ref#refs/runs/}; id=${rest%%/*}; kind=${rest#*/}
-    case "$kind" in основа|предмет|база|пакет) ;; *) echo "runner: ссылка $ref не принимается" >&2; exit 1;; esac
+    case "$kind" in основа|предмет|база|пакет|вход) ;; *) echo "runner: ссылка $ref не принимается" >&2; exit 1;; esac
     valid_id "$id" || { echo "runner: id в $ref не по регулярке" >&2; exit 1; }
 done
 exit 0'
@@ -196,14 +196,14 @@ setup_layout() {
 # ---------- код стороны runner ----------
 setup_code() {
     local f n
-    for n in runner-entry runner-job runner-collect runner-prepare runner-run; do
+    for n in runner-entry runner-job runner-collect runner-prepare runner-run runner-boot; do
         [ -f "$RUNNER_SRC/$n" ] || die "нет $RUNNER_SRC/$n"
     done
     mkdirs /usr/local/bin /usr/local/sbin /usr/local/lib/runner
     put "$RUNNER_SRC/runner-entry" /usr/local/bin/runner-entry
     put "$RUNNER_SRC/runner-job" /usr/local/sbin/runner-job
     put "$RUNNER_SRC/runner-collect" /usr/local/sbin/runner-collect
-    # В lib/runner — весь набор: клиент хеширует harness/runner/*, вход — этот каталог (sha_входа).
+    # В lib/runner — весь набор: клиент хеширует harness/runner/*, вход — этот каталог (sha_якоря — по якорным файлам).
     for f in "$RUNNER_SRC"/*; do
         [ -f "$f" ] && [ ! -L "$f" ] && put "$f" "/usr/local/lib/runner/$(basename "$f")"
     done

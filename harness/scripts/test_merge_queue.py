@@ -843,6 +843,54 @@ def case_q3_sample_period_changed(tmp: Path) -> None:
           (code, 'HEARTBEAT_PERIODS="a:16 b:99 c:30"' in s.conf.read_text(encoding="utf-8")))
 
 
+def case_q4_sample_value_changed(tmp: Path) -> None:
+    # Поломка: слияние сменило в образце умолчание стоящего ключа (П6-8: CONFIRM_MAX_AGE_MIN
+    # 60 → 1440), а машинный конфиг остался при прежнем — дописываются лишь НОВЫЕ ключи /
+    # перетёрто значение владельца / строка ключа задвоена / без нового ключа рядом не доезжает.
+    print("q4) умолчание стоящего ключа, сменённое слиянием в образце, доезжает в машинный конфиг")
+    s = Stand(tmp / "q4")
+    sample = '# срок согласия, мин\nTTL="60"\n# срок владельца, мин\nMINE="60"\n'
+    s.change(s.proj, SAMPLE, sample, "образец")
+    s.change(s.pkg, SAMPLE, sample, "образец")
+    s.conf.write_text(s.conf.read_text(encoding="utf-8")
+                      + '# срок согласия, мин\nTTL="60"\n# мой срок\nMINE="30"\n', encoding="utf-8")
+    branch, wt = s.tree("q4")
+    s.change(wt, SAMPLE, sample.replace('"60"', '"1440"'))
+    code, data, _ = s.queue(branch, "--json")
+    after = s.conf.read_text(encoding="utf-8")
+    check("q4: код 0", 0, code)
+    check("q4a: нетронутое умолчание TTL — новое 1440, строка одна", ['TTL="1440"'],
+          [line for line in after.splitlines() if line.startswith("TTL=")])
+    check("q4b: значение владельца MINE (30) цело", ['MINE="30"'],
+          [line for line in after.splitlines() if line.startswith("MINE=")])
+    check("q4c: комментарий владельца на месте", True, "# мой срок\nMINE=" in after)
+    check("q4d: отчёт называет ключ", ["TTL"], data.get("ключи_машины"))
+
+
+def case_q5_deliver_keys_once(tmp: Path) -> None:
+    # Поломка: умолчание, сменённое уже влитым коммитом (П6-8 слит до носителя), нечем
+    # донести — разовый проход --доставить-ключи не меняет значение / перетирает своё
+    # владельца / трогает master / повтор задваивает строку.
+    print("q5) --доставить-ключи: разовый проход умолчаний для уже влитого изменения")
+    s = Stand(tmp / "q5")
+    sample = '# срок согласия, мин\nTTL="60"\n# срок владельца, мин\nMINE="60"\n'
+    before = s.change(s.proj, SAMPLE, sample, "образец")
+    after = s.change(s.proj, SAMPLE, sample.replace('"60"', '"1440"'), "П6-8")
+    s.conf.write_text(s.conf.read_text(encoding="utf-8")
+                      + '# срок согласия, мин\nTTL="60"\n# мой срок\nMINE="30"\n', encoding="utf-8")
+    code, _, out = s.queue("--доставить-ключи", before, after)
+    text = s.conf.read_text(encoding="utf-8")
+    check("q5: код 0", 0, code)
+    check("q5a: TTL — новое 1440, строка одна", ['TTL="1440"'],
+          [line for line in text.splitlines() if line.startswith("TTL=")])
+    check("q5b: значение владельца MINE (30) цело", ['MINE="30"'],
+          [line for line in text.splitlines() if line.startswith("MINE=")])
+    check("q5c: вывод называет ключ", True, "TTL" in out)
+    check("q5d: master не сдвинут", after, s.sha())
+    code, _, _ = s.queue("--доставить-ключи", before, after)
+    check("q5e: повтор ничего не меняет", (0, text), (code, s.conf.read_text(encoding="utf-8")))
+
+
 def case_r_key_unwritable(tmp: Path) -> None:
     # Поломка: конфиг не записан, а очередь молчит «слито» — ключа на машине нет.
     print("r) машинный конфиг не пишется — отказ называет ключ")
@@ -4082,7 +4130,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_q_new_sample_key, case_q3_sample_period_changed,
+         case_n_rollback, case_bad_call, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
+         case_q5_deliver_keys_once,
          case_r_key_unwritable,
          case_r2_key_root_dir,
          case_s_package_carried, case_t_dirty_map, case_t2_map_with_archive,

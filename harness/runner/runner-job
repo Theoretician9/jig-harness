@@ -56,15 +56,16 @@ MODES = ("старт", "стоп")
 KINDS = ("ворота", "мутации", "пробы")
 STEPS = ("pre-commit", "выбор", "мутации", "пробы")
 SHAS = ("основа", "предмет", "база", "пакет")
-REQUIRED = ("id", "вид", *SHAS, "ступени", "потолки_с", "ждать_места_с", "среда", "паспорт", "семя")
+REQUIRED = ("id", "вид", *SHAS, "вход", "ступени", "потолки_с", "ждать_места_с", "среда", "паспорт", "семя")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+CARGO_SHA_RE = re.compile(r"[0-9a-f]{64}")
 JOB_MAX_BYTES = 64 * 2**20  # семя — кэши ворот и мутаций, сейчас ~3,6 МБ
 STALE_SEC = 86400
 MAX_SEC = 86400  # потолок любого срока в задании: Infinity и 1e300 не должны дойти до systemd и ожидания
 LAUNCH_FAILED = 1
 NO_SLOT = 3
 BOX_DIRS = ("w", "log", "state", "tmp", "shm", "out")
-BOX_JOB_KEYS = ("id", "вид", *SHAS, "ступени", "потолки_с")  # среда, паспорт и семя коробке не нужны
+BOX_JOB_KEYS = ("id", "вид", *SHAS, "вход", "ступени", "потолки_с")  # среда, паспорт и семя коробке не нужны
 LIB = Path("/usr/local/lib/runner")
 
 
@@ -87,6 +88,19 @@ def is_number(value) -> bool:
             and math.isfinite(value) and 0 <= value <= MAX_SEC)
 
 
+def entry_errors(entry) -> list[str]:
+    """Форма поля «вход»: репозиторий здесь не читается — коммит и груз сверяет runner-boot в коробке."""
+    if not isinstance(entry, dict):
+        return ["вход — не объект"]
+    commit, cargo = entry.get("коммит"), entry.get("груз_sha")
+    errors = []
+    if not (isinstance(commit, str) and SHA_RE.fullmatch(commit)):
+        errors.append("вход.коммит не sha (40 hex)")
+    if not (isinstance(cargo, str) and CARGO_SHA_RE.fullmatch(cargo)):
+        errors.append("вход.груз_sha не sha (64 hex)")
+    return errors
+
+
 def validate_job(job, conf: dict) -> list[str]:
     """Причины отказа задания; пусто — годно. Чистая."""
     if not isinstance(job, dict):
@@ -98,6 +112,8 @@ def validate_job(job, conf: dict) -> list[str]:
         errors.append(f"вид не из {KINDS}")
     errors += [f"{key} не sha (40 hex)" for key in SHAS
                if not (isinstance(job.get(key), str) and SHA_RE.fullmatch(job[key]))]
+    if "вход" in job:  # отсутствие уже названо в REQUIRED
+        errors += entry_errors(job["вход"])
     steps = job.get("ступени")
     if not (isinstance(steps, list) and steps
             and all(isinstance(step, dict) and step.get("имя") in STEPS for step in steps)):
@@ -233,7 +249,7 @@ def unit_command(run_id: str, slot: int, job: dict) -> list[str]:
         f"BindReadOnlyPaths={run}/etc-harness:/etc/harness /srv/runner/repo",
         "PrivateNetwork=yes", "PrivateIPC=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",
         "ProtectProc=invisible",
-        f"ExecStartPre={LIB}/runner-prepare {run_id}",
+        f"ExecStartPre={LIB}/runner-boot prepare {run_id}",
         f"ExecStopPost=+/usr/bin/nsenter --mount=/proc/1/ns/mnt /usr/local/sbin/runner-collect {run_id}",
         f"RuntimeMaxSec={int(sum(job['потолки_с'].values())) + 60}",
     ]
@@ -241,19 +257,19 @@ def unit_command(run_id: str, slot: int, job: dict) -> list[str]:
             f"--uid=runner-s{slot}", "--gid=runner-box", "--slice=runner.slice",
             *(f"--property={prop}" for prop in props),
             *(f"--setenv={name}={value}" for name, value in sorted(job["среда"].items())),
-            f"{LIB}/runner-run", run_id]
+            f"{LIB}/runner-boot", "run", run_id]
 
 
-# Стенд повторяет юнит: prepare (ExecStartPre), run (ExecStart), collect (ExecStopPost) со средой Ф-23.
+# Стенд повторяет юнит: boot prepare (ExecStartPre), boot run (ExecStart), collect (ExecStopPost) со средой Ф-23.
 # trap: «стоп» шлёт TERM всей группе — цепочка доживает до collect, как ExecStopPost.
-STAND_CHAIN = ('trap : TERM; "$1" "$2" "$5" && "$1" "$3" "$5"; code=$?; result=success; '
+STAND_CHAIN = ('trap : TERM; "$1" "$2" prepare "$4" && "$1" "$2" run "$4"; code=$?; result=success; '
                '[ "$code" = 0 ] || result=exit-code; '
-               'SERVICE_RESULT=$result EXIT_CODE=exited EXIT_STATUS=$code "$1" "$4" "$5"')
+               'SERVICE_RESULT=$result EXIT_CODE=exited EXIT_STATUS=$code "$1" "$3" "$4"')
 
 
 def stand_chain_command(code_dir: Path, run_id: str) -> list[str]:
     return ["bash", "-c", STAND_CHAIN, "chain", sys.executable,
-            *(str(code_dir / name) for name in ("runner-prepare", "runner-run", "runner-collect")), run_id]
+            *(str(code_dir / name) for name in ("runner-boot", "runner-collect")), run_id]
 
 
 def launch(run_id: str, slot: int, job: dict, root: Path, stand: bool) -> None:
@@ -386,6 +402,7 @@ def selftest() -> int:
     good = {
         "id": "sample-19-4242-1763900000000000000", "вид": "ворота",
         **{key: "0123456789abcdef0123456789abcdef01234567" for key in SHAS},
+        "вход": {"коммит": "89abcdef0123456789abcdef0123456789abcdef", "груз_sha": "f" * 64},
         "ступени": [{"имя": "pre-commit"}, {"имя": "выбор", "имена": ["права секретов"]}],
         "потолки_с": {"pre-commit": 900, "выбор": 1800}, "ждать_места_с": 120,
         "среда": {"HARNESS_GATE_RANGE": "a..b", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
@@ -408,6 +425,10 @@ def selftest() -> int:
         errors = validate_job({**good, **change}, conf)
         check(f"отказ задания: {name}", True, any(word in e for e in errors))
     without = {k: v for k, v in good.items() if k != "паспорт"}
+    check("отказ задания: нет поля вход", True,
+          any("вход" in e for e in validate_job({k: v for k, v in good.items() if k != "вход"}, conf)))
+    check("отказ задания: вход с кривым коммитом", True,
+          any("вход" in e for e in validate_job({**good, "вход": {**good["вход"], "коммит": "abc"}}, conf)))
     check("отказ задания: нет поля паспорт", True, any("паспорт" in e for e in validate_job(without, conf)))
     check("отказ задания: не объект", True, bool(validate_job([good], conf)))
     # json.loads принимает Infinity и NaN: бесконечное ожидание места держит root и ssh,
@@ -539,6 +560,9 @@ def selftest() -> int:
     check("юнит: место — свой пользователь", True, "--uid=runner-s2" in command)
     check("юнит: срез runner.slice", True, "--slice=runner.slice" in command)
     check("юнит: RuntimeMaxSec = потолки + 60", True, "--property=RuntimeMaxSec=2760" in command)
+    check("юнит: ступени зовёт runner-boot", True,
+          "--property=ExecStartPre=/usr/local/lib/runner/runner-boot prepare x-1-1" in command
+          and command[-3:] == ["/usr/local/lib/runner/runner-boot", "run", "x-1-1"])
     check("юнит: среда задания — в --setenv", True, "--setenv=LANG=C.UTF-8" in command)
     check("юнит: сеть закрыта", True, "--property=PrivateNetwork=yes" in command)
     # «+» не выводит из mount-namespace юнита: под TemporaryFileSystem=/srv сборщик видел
@@ -573,7 +597,7 @@ def selftest() -> int:
               {name: ((etc / name).read_text(encoding="utf-8"), (etc / name).stat().st_mode & 0o777)
                if (etc / name).is_file() else None for name in texts})
     chain = stand_chain_command(Path("/code"), "x-1-1")
-    check("стенд: prepare, run, collect по порядку", ["runner-prepare", "runner-run", "runner-collect"],
+    check("стенд: boot, collect по порядку", ["runner-boot", "runner-collect"],
           [Path(word).name for word in chain if Path(word).name.startswith("runner-")])
 
     print(f"SELFTEST runner-job: {'зелёный' if not failures else 'КРАСНЫЙ'} "

@@ -25,11 +25,14 @@
 # Отдельной пробой, а не в самотесте publish.sh: самотест живёт в файле механизма, а пробы
 # пишет вид «тесты» (harness/config/model-artifacts.yaml). Двор свой: git-проект с
 # подставным gates.sh (пишет вызов и корень), НАСТОЯЩИЙ select-checks.py — ссылкой.
-# Дверь мутаций: PUBLISH_SH — путь publish.sh (мутировать КОПИЮ).
+# Судья среза (train_judge_slice, train_selection, train_core) живёт в judge-slice.sh, который
+# publish.sh подключает: разбор берёт оба файла.
+# Двери мутаций: PUBLISH_SH — путь publish.sh, JUDGE_SLICE_SH — путь judge-slice.sh (мутировать КОПИЮ).
 set -uo pipefail
 export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${PUBLISH_SH:-$HERE/publish.sh}"
+JUDGE="${JUDGE_SLICE_SH:-$HERE/judge-slice.sh}"
 # shellcheck disable=SC1091
 source "$HERE/lib/selftest_cases.sh"
 T=$(mktemp -d -t proba-publish-live-XXXXXX)
@@ -40,9 +43,9 @@ awk '
   /^[^[:space:]#][^[:space:]]*\(\) *\{/ { on=1 }
   on { print }
   on && /^}$/ { on=0 }
-' "$SRC" > "$T/lib.sh"
+' "$SRC" "$JUDGE" > "$T/lib.sh"
 for f in train_gates train_judge_slice train_selection train_core train_guard_args say; do
-    grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC"; exit 1; }
+    grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC и $JUDGE"; exit 1; }
 done
 SCRIPTS_REAL="$HERE"
 # shellcheck disable=SC1091

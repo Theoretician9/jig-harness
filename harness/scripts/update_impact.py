@@ -878,8 +878,6 @@ def code_fix_names(record):
 def code_fix_action(record):
     names = code_fix_names(record)
     touched = f"Задевает наш код: {names_shown(names)}. " if names else ""
-    if record["карточка"]:
-        return f"{touched}Сначала правка кода, карта: {record['причина']}."
     return f"{touched}Сначала правка кода; карточку завести не удалось."
 
 
@@ -915,21 +913,29 @@ def what_changed(record):
 
 def news_of_run(record, when):
     """Что стало известно именно в этом прогоне: переходы §6 говорят ОДИН раз — в прогон, где поле поставлено."""
-    return {field for field in ("не_вместилось_с", "модель_отказала_с", "карточка_напомнено")
+    return {field for field in ("не_вместилось_с", "модель_отказала_с")
             if record.get(field) and record[field] == when}
 
 
+def in_map(record):
+    """Правка кода с карточкой в карте — работа агента: смена берёт её из карты, напоминание «ждёт правки
+    кода N суток» остаётся в разборе. Владельцу о ней не пишем — решать ему нечего."""
+    return record["класс"] == "правка_кода" and bool(record["карточка"])
+
+
 def needs_owner(record, age, when):
-    """Есть что решать: новая карточка правки кода или напоминание о ней, правка кода без карточки, снятое
-    моделью ломающее, стойкий сбой разбора, заплатка безопасности ждёт дольше суток (ночная — двух)."""
+    """Есть что решать: правка кода, карточку которой завести не удалось, снятое моделью ломающее, стойкий
+    сбой разбора, заплатка безопасности ждёт дольше суток (ночная — двух)."""
+    if in_map(record):
+        return False
     late = "безопасность" in record["классы"] and age > (2 if record["класс"] == "поставит_ночью" else 1)
-    code = record["класс"] == "правка_кода" and (record["карточка_новая"] or not record["карточка"])
+    code = record["класс"] == "правка_кода"
     return code or record["снято_моделью"] > 0 or late or bool(news_of_run(record, when))
 
 
 def part_line(record, age, when):
     news = news_of_run(record, when)
-    if record["класс"] == "поставит_ночью" and not needs_owner(record, age, when):
+    if in_map(record) or record["класс"] == "поставит_ночью" and not needs_owner(record, age, when):
         return None
     if (record["класс"] == "отложить" and "безопасность" not in record["классы"] and not record["снято_моделью"]
             and not news):

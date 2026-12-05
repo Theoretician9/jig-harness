@@ -45,10 +45,10 @@
 # 10 «чужое цело» — чужие файлы байт-в-байт, fstab/passwd/group — прежние строки
 #    префиксом, новые — только runner*; ни один чужой файл не удалён. Зелёный,
 #    если установщик портит чужой файл, которого стенд не положил.
-# 11 «код стороны runner» — пять файлов байт-в-байт с RUNNER_SRC. Зелёный при
+# 11 «код стороны runner» — шесть файлов (с runner-boot) байт-в-байт с RUNNER_SRC. Зелёный при
 #    подмене прав (судит случай 8).
 # 12 «образ не создан на стенде». Зелёный, если образ создаётся, но мал.
-# 13 «pre-receive» — шесть потоков ссылок, код выхода. Зелёный, если хук верен на
+# 13 «pre-receive» — восемь потоков ссылок (с «вход»), код выхода. Зелёный, если хук верен на
 #    стенде, но runner-entry на сервере не тот (путь подменён на стендовый).
 # 14 «новые файлы — только из манифеста». Зелёный при лишнем файле внутри
 #    repo/*.git (не судится: там пишет git).
@@ -65,7 +65,7 @@ check() { n=$((n+1)); if [ "$2" = "$3" ]; then echo "ок: $1"; else echo "КР�
 
 FSTAB_LINE='/var/lib/runner.img /srv/runner ext4 loop,nofail,x-systemd.device-timeout=10s 0 2'
 SUDO_LINE='runner ALL=(root) NOPASSWD: /usr/local/sbin/runner-job'
-CODE="usr/local/bin/runner-entry usr/local/sbin/runner-job usr/local/sbin/runner-collect usr/local/lib/runner/runner-prepare usr/local/lib/runner/runner-run"
+CODE="usr/local/bin/runner-entry usr/local/sbin/runner-job usr/local/sbin/runner-collect usr/local/lib/runner/runner-prepare usr/local/lib/runner/runner-run usr/local/lib/runner/runner-boot"
 
 # Чужое, положенное до установщика (как на сервере 13.140.143.122, замер 25.11).
 seed() {
@@ -145,6 +145,7 @@ want_layout() { cat <<'L'
 /usr/local/sbin/runner-collect	root:root	755
 /usr/local/lib/runner/runner-prepare	root:root	755
 /usr/local/lib/runner/runner-run	root:root	755
+/usr/local/lib/runner/runner-boot	root:root	755
 L
 }
 while IFS=$'\t' read -r p own mode; do
@@ -165,7 +166,9 @@ git_key() {  # $1=файл $2=раздел $3=ключ → значения (к�
 # pre-receive — поведением, а не наличием: копия хука смотрит в runner-entry стенда.
 ID=sample-19-4242-1763900000000000000
 sed "s#/usr/local/bin/runner-entry#$D/usr/local/bin/runner-entry#" "$D/srv/runner/hooks/pre-receive" > "$T/hook"
+# «вход» — коммит master, из которого runner-boot достаёт груз (план-вход-сам §2).
 for case in "0 refs/runs/$ID/основа refs/runs/$ID/предмет refs/runs/$ID/база refs/runs/$ID/пакет" \
+            "0 refs/runs/$ID/вход" "0 refs/runs/$ID/основа refs/runs/$ID/вход" \
             "1 refs/heads/main" "1 refs/runs/$ID/чужое" "1 refs/runs/$ID/x/основа" "1 refs/runs/bad_id/основа" \
             "1 refs/runs/$ID/основа refs/tags/v1"; do
     set -- $case; want=$1; shift

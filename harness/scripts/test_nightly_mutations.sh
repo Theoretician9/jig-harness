@@ -236,7 +236,10 @@ check "9 БОЛЬНОЙ: код 1" "$(yes_if [ "$DAEMON_RC" = 1 ])" "код $DAE
 # демон ждёт замок (0.02 мин) и говорит владельцу, что не стартовал.
 LOCK="$T/log/locks/services/nightly-mutations.lock"
 mkdir -p "$(dirname "$LOCK")"
-flock "$LOCK" bash -c "sleep 30; true" "$MARK-lock" &
+# Держатель — один процесс: потомок (sleep) унаследовал бы замок и пережил kill, а
+# следующие случаи упёрлись бы в чужой замок.
+python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(30)' \
+    "$LOCK" "$MARK-lock" &
 sleep 0.5
 cat > "$T/touch.sh" <<TOUCH
 : > "$T/started"
@@ -249,7 +252,52 @@ check "10 БОЛЬНОЙ: при занятом локе прибор не за�
 check "10 БОЛЬНОЙ: журнал «замок занят»" "$(has 'замок занят' "$T/daemon.log")" "строки нет"
 check "10 БОЛЬНОЙ: весть «не стартовал: замок занят»" "$(has 'не стартовал: замок занят' "$T/tg.log")" "весть: «$(tg_text)»"
 check "10 БОЛЬНОЙ: ключ nightly-mutations:broken" "$(has 'nightly-mutations:broken' "$T/tg.log")" "весть: «$(tg_text)»"
+check "10 БОЛЬНОЙ: замок занят — метка хода стоит (демон ходил, тревога одна — broken)" "$(yes_if [ -s "$HB" ])" "метки нет"
 pkill -9 -f "$MARK-lock" 2>/dev/null
+
+# ── две тревоги вместо одной: метка хода стоит на каждом выходе боевого пути ──
+# «мёртв» (сторож пульса) — демон не запускался; nightly-mutations:broken — ходил, итога нет.
+# Заявитель очереди сдался по сроку: строка очереди и код 75, строки итога нет.
+cat > "$T/queue-gaveup.sh" <<'GAVEUP'
+printf 'очередь: не дождались итога за 18000 с — заявка bash scripts/mutation-probe.sh в очереди, дослужит heavy-queue\n'
+exit 75
+GAVEUP
+cat > "$T/clean.sh" <<'CLEAN'
+printf '=== мутационная проба: покраснели как надо 9, дыр 0, из кэша 1 ===\n'
+CLEAN
+start_daemon 1 queue-gaveup.sh 24
+wait_daemon "$LAST_PID" 30
+check "11 БОЛЬНОЙ: прогон без итога — метка хода стоит (демон ходил)" "$(yes_if [ -s "$HB" ])" \
+      "метки нет; журнал: $(tail -2 "$T/daemon.log" | tr '\n' '|')"
+check "11 страж: прогон без итога — весть nightly-mutations:broken, код 1" \
+      "$([ "$DAEMON_RC" = 1 ] && [ "$(has 'nightly-mutations:broken' "$T/tg.log")" = 1 ] && echo 1 || echo 0)" \
+      "код $DAEMON_RC, весть: «$(tg_text)»"
+
+# Идёт релиз, срок вышел: демон уступил, но ходил.
+mkdir -p "$T/proekt/scripts/lib"
+cat > "$T/proekt/scripts/lib/release_priority.py" <<'REL'
+import sys
+print("релиз стенда идёт", file=sys.stderr)
+sys.exit(75)
+REL
+NIGHTLY_MUTATIONS_RELEASE_POLL_S=1 start_daemon 0.01 clean.sh 24
+wait_daemon "$LAST_PID" 30
+rm -f "$T/proekt/scripts/lib/release_priority.py"
+check "12 стенд: демон уступил релизу (код 0, «уступил релизу»)" \
+      "$([ "$DAEMON_RC" = 0 ] && grep -q 'уступил релизу' "$T/daemon.log" && echo 1 || echo 0)" \
+      "код $DAEMON_RC; журнал: $(tail -2 "$T/daemon.log" | tr '\n' '|')"
+check "12 БОЛЬНОЙ: уступил релизу — метка хода стоит" "$(yes_if [ -s "$HB" ])" "метки нет"
+
+# Проверка запускаемости установщиком — не ход демона: метки нет.
+NIGHTLY_MUTATIONS_PROBE_ONLY=1 start_daemon 1 clean.sh 24
+wait_daemon "$LAST_PID" 30
+check "13 БОЛЬНОЙ: NIGHTLY_MUTATIONS_PROBE_ONLY=1 — метки хода нет" "$(yes_if [ ! -e "$HB" ])" "метка поставлена"
+
+# Чистый итог: метка стоит, вестей нет.
+start_daemon 1 clean.sh 24
+wait_daemon "$LAST_PID" 30
+check "14 чистый итог — метка стоит, вести нет" \
+      "$([ -s "$HB" ] && [ ! -s "$T/tg.log" ] && echo 1 || echo 0)" "весть: «$(tg_text)»"
 
 if [ "$failed" = 0 ]; then echo "ПРОБА ЗЕЛЁНАЯ: случаев $total"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: неудач $failed из $total"; exit 1

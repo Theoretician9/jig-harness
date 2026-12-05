@@ -189,12 +189,12 @@ RUNNER_FILES = {p.name: p.read_bytes() for p in sorted(RUNNER_SRC.iterdir())
                 if p.is_file() and not p.is_symlink()}
 
 
-def expected_entry_sha() -> str:
-    """Хеш настоящей функцией входа: проба не держит своей копии договора."""
+def expected_anchor_sha() -> str:
+    """sha_якоря настоящей функцией входа: проба не держит своей копии договора."""
     loader = importlib.machinery.SourceFileLoader("runner_entry", str(RUNNER_SRC / "runner-entry"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("runner_entry", loader))
     loader.exec_module(module)
-    return module.entry_sha(RUNNER_FILES)
+    return module.anchor_sha(RUNNER_FILES)
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -275,7 +275,7 @@ class Stand:
         answer = {"свободно_гб": 120.5,
                   "версии": {"git": "git version 2.43.0", "python3": "3.12.3",
                              "bash": "GNU bash, version 5.2.21(1)-release"},
-                  "мест_свободно": {"всего": 6, "под_ворота": 2}, "sha_входа": expected_entry_sha()}
+                  "мест_свободно": {"всего": 6, "под_ворота": 2}, "sha_якоря": expected_anchor_sha()}
         answer.update(override)
         return answer
 
@@ -301,7 +301,7 @@ class Stand:
 
 def answer_sha(stdout: str):
     try:
-        return json.loads(stdout).get("sha_входа")
+        return json.loads(stdout).get("sha_якоря")
     except ValueError:
         return f"не JSON: {stdout[:80]!r}"
 
@@ -329,7 +329,7 @@ PROBE_STEPS = [{"имя": "пробы", "команда": ["true"], "потол�
 def with_server(conf_extra: str = "", **kw):
     """Стенд с runner целиком: настоящие вход и runner-job, подставное тело, голые репозитории.
 
-    Тело FAKE_BODY лежит и в коде стенда runner, и в harness/runner проекта: sha_входа равны."""
+    Тело FAKE_BODY лежит и в коде стенда runner, и в harness/runner проекта: sha_якоря равны."""
     root, st = with_stand(min_free="0", package=True, runner_files=SERVER_FILES,
                           conf_extra=POLL_CONF + conf_extra, **kw)
     server = root / "server"
@@ -469,7 +469,7 @@ def main() -> int:
                "-i" in argv and argv[argv.index("-i") + 1] == str(st.key),
                option("ControlMaster"), option("ControlPath")))
         check("(б) готов: ответ runner — JSON в выводе, событий падения нет",
-              (expected_entry_sha(), []),
+              (expected_anchor_sha(), []),
               (answer_sha(done.stdout),
                [e for e in st.events() if e.get("event") == "runner.fallback"]))
         cm = st.state / "runner" / "cm"
@@ -485,12 +485,12 @@ def main() -> int:
         check("(в) ssh код 255 — «runner недоступен: …» в выводе и runner.fallback в журнале",
               (True, True, 10), (line, bool(reason) and "255" in reason, code))
 
-        # (г) чужой sha_входа — «вход устарел».
+        # (г) чужой sha_якоря — «вход устарел».
         root, st = with_stand()
         roots.append(root)
-        st.scenario(stdout=json.dumps(st.ready(sha_входа="0" * 64)))
+        st.scenario(stdout=json.dumps(st.ready(sha_якоря="0" * 64)))
         line, reason, code = fallback_reason(st, st.run("готов"))
-        check("(г) готов с чужим sha_входа — причина «вход устарел»",
+        check("(г) готов с чужим sha_якоря — причина «вход устарел»",
               (True, True, 10), (line, bool(reason) and reason.startswith("вход устарел"), code))
 
         # (г2) входа рядом с клиентом нет — сравнить не с чем: недоступен, ssh не звался.
@@ -556,8 +556,8 @@ def main() -> int:
         shutil.copy2(RUNNER_CONF, server / "conf" / "runner.yaml")
         st.scenario(entry=str(server / "code" / "runner-entry"), stand_root=str(server))
         done = st.run("готов")
-        check("(и) ответ настоящего входа «готов» принят: код 0, sha_входа совпал, падений нет",
-              (0, expected_entry_sha(), []),
+        check("(и) ответ настоящего входа «готов» принят: код 0, sha_якоря совпал, падений нет",
+              (0, expected_anchor_sha(), []),
               (done.returncode, answer_sha(done.stdout),
                [e.get("data") for e in st.events() if e.get("event") == "runner.fallback"]))
 
@@ -594,7 +594,7 @@ def main() -> int:
         git("add", "-A", cwd=st.project)
         git("commit", "-q", "-m", "подкаталог и ссылка", cwd=st.project)
         done = st.run("готов")
-        check("(к-ссылки) подкаталог и ссылка в harness/runner/ — sha_входа как у входа, код 0",
+        check("(к-ссылки) подкаталог и ссылка в harness/runner/ — sha_якоря как у входа, код 0",
               (0, []), (done.returncode,
                         [e.get("data") for e in st.events() if e.get("event") == "runner.fallback"]))
         # ---- T4: прогон целиком (вход и runner-job настоящие, тело — FAKE_BODY) ----
@@ -610,8 +610,9 @@ def main() -> int:
         answer = answer_json(done)
         check("(к) ворота: итог runner — код 0, машина runner, исход готов",
               (0, "runner", "готов"), (done.returncode, answer.get("машина"), answer.get("исход")))
-        check("(к) push: refs/runs/<id>/{основа,предмет,база} проекта и refs/runs/<id>/пакет пакета",
-              (st.shas, {"пакет": git("rev-parse", "HEAD", cwd=st.package)}),
+        check("(к) push: refs/runs/<id>/{основа,предмет,база,вход} проекта и refs/runs/<id>/пакет пакета",
+              ({**st.shas, "вход": git("rev-parse", "master", cwd=st.project)},
+               {"пакет": git("rev-parse", "HEAD", cwd=st.package)}),
               (run_refs(st, "project", rid), run_refs(st, "package", rid)))
         job = received(st, rid)
         check("(к) задание несёт отправленные sha; ssh только на адрес паспорта; push — в project.git",

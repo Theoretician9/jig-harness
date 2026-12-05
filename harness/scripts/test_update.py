@@ -4472,13 +4472,18 @@ try:
     print("── Ф-д: вопрос о затравке и снятое по истории (UZ1–UZ7) ──")
     ASKED_LOG = журналы / "раскладка-спрошено.jsonl"
     CONSENTS = журналы / "confirmations.jsonl"
-    LIVE_TG_OUT = Path(обновление.конф_модуль.из_файла("/etc/harness/install.conf").get("LOG_DIR")
-                       or "/var/log/harness") / "tg_out.jsonl"
+    # Дверь — для стенда самой пробы: машина без tg_out.jsonl (коробка runner) судится так же.
+    LIVE_TG_OUT = Path(os.environ.get("UPDATE_PROBE_LIVE_TG_OUT") or Path(
+        обновление.конф_модуль.из_файла("/etc/harness/install.conf").get("LOG_DIR")
+        or "/var/log/harness") / "tg_out.jsonl")
     SEED_MARK = "stale-uz"
 
     def live_out_size() -> int | None:
+        # Канал ни разу не писал — файла нет: это пустой журнал, а не «судить нечем».
         try:
             return LIVE_TG_OUT.stat().st_size
+        except FileNotFoundError:
+            return 0
         except OSError:
             return None
 
@@ -4490,6 +4495,8 @@ try:
             with open(LIVE_TG_OUT, "rb") as out:
                 out.seek(start if os.fstat(out.fileno()).st_size >= start else 0)
                 tail = out.read()
+        except FileNotFoundError:
+            return []
         except OSError as trouble:
             return [f"живой {LIVE_TG_OUT} не прочитан после случая: {trouble}"]
         return ([f"в живой канал ушёл текст стенда («{SEED_MARK}» в {LIVE_TG_OUT})"]

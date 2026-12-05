@@ -32,12 +32,16 @@
 # извлечение — провал. Двор свой: git-проект S0..S4 с подставным gates.sh (пишет вызов, печатает
 # «  ок · <имя> — » и «  ПЛОХО · <имя> (код 1)»), НАСТОЯЩИЙ select-checks.py — ссылкой; журнал
 # поезда и журнал ворот прошлого хода проба пишет сама. Живые журналы не читаются и не пишутся.
-# Двери мутаций: PUBLISH_SH — путь publish.sh, TRAIN_JOURNAL_PY — путь train_journal.py (мутировать
+# Судья среза (train_judge_slice, train_selection, train_core) живёт в judge-slice.sh, который
+# publish.sh подключает: разбор берёт оба файла.
+# Двери мутаций: PUBLISH_SH — путь publish.sh, JUDGE_SLICE_SH — путь judge-slice.sh,
+# TRAIN_JOURNAL_PY — путь train_journal.py (мутировать
 # КОПИЮ; вторая дверь подменяет и вызов из publish.sh через SCRIPTS_REAL — копия кладётся рядом).
 set -uo pipefail
 export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${PUBLISH_SH:-$HERE/publish.sh}"
+JUDGE="${JUDGE_SLICE_SH:-$HERE/judge-slice.sh}"
 TJ="${TRAIN_JOURNAL_PY:-$HERE/lib/train_journal.py}"
 # shellcheck disable=SC1091
 source "$HERE/lib/selftest_cases.sh"
@@ -51,9 +55,9 @@ awk '
   /^[^[:space:]#][^[:space:]]*\(\) *\{/ { on=1 }
   on { print }
   on && /^}$/ { on=0 }
-' "$SRC" > "$T/lib.sh"
+' "$SRC" "$JUDGE" > "$T/lib.sh"
 for f in train_gates train_judge_slice train_selection train_core train_record say; do
-    grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC"; exit 1; }
+    grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC и $JUDGE"; exit 1; }
 done
 # publish.sh зовёт $SCRIPTS_REAL/lib/train_journal.py: свой каталог скриптов со ссылками на
 # настоящие и копией train_journal.py из двери.
@@ -243,6 +247,46 @@ train "$PK" S2
 case_check "8: без ключа в release-train.yaml среза — весь выбор" "gates --только альфа|бета|гамма --всё;" "$(calls "$PK")"
 case_check "8: живой release-train.yaml несёт «повтор_зелёных_ч: 24»" "есть" \
     "$(grep -qxF 'повтор_зелёных_ч: 24' "$HERE/../harness/config/release-train.yaml" && echo есть || echo нет)"
+
+echo "── 9. БОЛЬНОЙ 05.12: повтор на ТОМ ЖЕ срезе гоняет только красные ──"
+# Живой случай: 6 красных ходов 10:54–13:22 05.12 на одном срезе eeb513a9a922 — «зачтено: 0»,
+# «выбрано: 56» при одной красной. Сдвиг «прошлый срез..срез» пуст, а пустой diff читался как
+# «правила выбора задеты». Последний случай — оборотная сторона: срез, которого git не знает,
+# не зачитывается (выбор по этому диапазону не получен).
+past_run "$PD" "$S0" "$S1"
+case_check "9: reuse на срезе прошлого хода — зачтены бета и гамма" "$S1 бета|гамма|код 0" "$(reuse "$PD" S1)"
+train "$PD" S1
+case_check "9: gates.sh позван раз — «--только альфа --всё»" "gates --только альфа --всё;" "$(calls "$PD")"
+case_check "9: запись хода: зачтено=2 выбрано=3" "есть" "$(has 'запись: зачтено=2 выбрано=3')"
+past_run "$PD" "$S0" "0123456789abcdef0123456789abcdef01234567"
+case_check "9: срез прошлого хода git не знает — зачёта нет" "|код 0" "$(reuse "$PD" S1)"
+
+echo "── 10. БОЛЬНОЙ 05.12: прерванный ход не судит — его «красные» не свежие ──"
+# Живой случай: ход 13:41 05.12 оборван TERM на выключении поезда — в журнале ворот 42 строки
+# «ПЛОХО · <имя> (код 2)» (нет скриптов в снесённом дереве среза), а строка хода — состояние
+# «отказ», ворота "" (суда не было). Повтор брал эти «красные» как новейший итог имени и не
+# зачитывал зелёные прошлого досуженного хода: 14 из 56 вместо 55.
+interrupted_run() {  # $1=двор $2=прошлый sha $3=срез → дописывает оборванный ход поверх past_run
+    local gl="$1/лог/release-train-gates-20261205-132947-2.log"
+    printf '  ПЛОХО · бета (код 2) — красная и соло\n  ПЛОХО · гамма (код 2) — красная и соло\n=== итог: зелёных 0, красных 2 ===\n' > "$gl"
+    python3 -I - "$1/лог/release-train.jsonl" "$2" "$3" "$gl" <<'PY'
+import json, sys
+from datetime import datetime
+journal, prev, cut, gates_log = sys.argv[1:]
+row = {"v": 1, "ts": datetime.now().astimezone().isoformat(timespec="seconds"), "src": "scripts/publish.sh",
+       "event": "train.step", "outcome": "ok",
+       "data": {"состояние": "отказ", "код": 0, "срез_проекта": cut, "срез_пакета": "",
+                "прошлый_sha_проекта": prev, "выбрано": 3, "красных": 0, "ядро": "зелёное",
+                "секунды": {"ядро": 8, "выбор": None, "всего": 777}, "ворота": "", "красные": "",
+                "журнал_ворот": gates_log, "зачтено": 0}}
+open(journal, "a", encoding="utf-8").write(json.dumps(row, ensure_ascii=False) + "\n")
+PY
+}
+past_run "$PD" "$S0" "$S1"
+interrupted_run "$PD" "$S0" "$S1"
+case_check "10: оборванный ход поверх досуженного — зачтены бета и гамма прошлого суда" "$S1 бета|гамма|код 0" "$(reuse "$PD" S1)"
+past_run "$PD" "$S0" "$S1"
+case_check "10: контроль — досуженный ход зачитывается как прежде" "$S1 бета|гамма|код 0" "$(reuse "$PD" S1)"
 
 [ "$CASES_PATHS" -gt 0 ] || { echo "FAIL: ни одного случая"; exit 1; }
 [ "$CASES_FAILED" -gt 0 ] && printf '%s\n' "$OUT" | tail -5 | sed 's/^/      последний ход: /'

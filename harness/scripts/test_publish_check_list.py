@@ -49,7 +49,7 @@ HERE = Path(__file__).resolve().parent
 PUBLISH = Path(os.environ.get("PUBLISH_UNDER_TEST") or HERE / "publish.sh")
 # Судьи, которых чек-лист зовёт рядом с собой (SCRIPTS_REAL стенда): настоящие, ссылкой.
 LINKED = ("build-public.py", "version.py", "check-release-notes.py", "check-public-clean.py",
-          "gates-quarantine.py", "vitrina_status.py", "service-only-diff.py")
+          "gates-quarantine.py", "vitrina_status.py", "service-only-diff.py", "judge-slice.sh")
 CARD_DONE = "hr.ck-done"
 CARD_TEST = "hr.ck-test"
 CARD_QUAR = "hr.ck-quarantine"

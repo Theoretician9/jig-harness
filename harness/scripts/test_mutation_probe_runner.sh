@@ -282,5 +282,86 @@ run_case "$K" "мутации" "runner@example.invalid" FAKE_MODE=ok HARNESS_MUT
 check "и вложенный запуск (глубина 1) — клиент не позван" "$([ "$(calls "$K")" = 0 ] && echo 1 || echo 0)" \
       "вызовов $(calls "$K"), хвост: $(tail_of "$K/out")"
 
+# ── (к) срок ожидания местного заявителя в очереди тяжёлых прогонов ─────────
+# Копия дерева без среза и без runner; очередь — запись своих доводов (срок, команда).
+QW="$T/qwait"
+mkdir -p "$QW/scripts"
+cp -r "$(dirname "$PROBE")/lib" "$QW/scripts/lib"
+cp "$PROBE" "$QW/scripts/mutation-probe.sh"
+cat > "$QW/scripts/lib/batch_queue.py" <<'QUEUE'
+import json, os, sys
+with open(os.environ["QUEUE_CALLS"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+QUEUE
+
+# $1 = каталог случая, дальше KEY=VAL окружения. Доводы прибора — дешёвый отбор механизма.
+run_wait_case() {
+    local dir="$1"; shift
+    mkdir -p "$dir/log"; : > "$dir/queue"
+    printf 'REMOTE_RUNNER=""\nRUNNER_KINDS=""\n' > "$dir/harness.conf"
+    env -u RUNNER_KINDS -u REMOTE_RUNNER -u MUTPROBE_REMOTE_TRIED -u HARNESS_INVARIANTS \
+        -u HARNESS_PROBE_MUTATIONS -u HARNESS_MUTPROBE_DEPTH -u HARNESS_MUTPROBE_SELFTEST_INNER \
+        -u MUTATION_DEADLINE_TS -u MUTATION_RUN_TIMEOUT_S -u MUTATION_REMOTE_CEILING_S \
+        HARNESS_HOME="$T/home" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$dir/harness.conf" \
+        LOG_DIR="$dir/log" TMPDIR="$T/tmp" HARNESS_IN_CHECKS_SLICE= \
+        HARNESS_CHECKS_SLICE_CGROUP_FILE="$T/no-cgroup" QUEUE_CALLS="$dir/queue" "$@" \
+        timeout 60 bash "$QW/scripts/mutation-probe.sh" --механизм "$NOMECH" \
+        > "$dir/out" 2>&1 < /dev/null
+}
+
+# Разбор доводов очереди: «вызовов|--ждать или пусто|--ждать до «--» (да/нет)|команда после «--»».
+wait_args() {
+    python3 - "$1/queue" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+argv = rows[0] if rows else []
+split = argv.index("--") if "--" in argv else len(argv)
+head, cmd = argv[:split], argv[split + 1:]
+wait = head[head.index("--ждать") + 1] if "--ждать" in head else ""
+print("|".join([str(len(rows)), wait, "да" if "--ждать" in head else "нет", " ".join(cmd[-4:])]))
+PY
+}
+num_in() { awk -v v="$1" -v lo="$2" -v hi="$3" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/ && v + 0 >= lo && v + 0 <= hi) }'; }
+
+# (к1) БОЛЬНОЙ: демон дал срок через час — заявитель ждёт итога не меньше срока и не
+# больше срока плюс предел запуска (180 с) и минута.
+K1="$T/k1"; dl=$(( $(date +%s) + 3600 ))
+run_wait_case "$K1" MUTATION_DEADLINE_TS="$dl"
+IFS='|' read -r n wait before cmd <<< "$(wait_args "$K1")"
+check "к1 заявка подана ровно раз (стенд дошёл до двери очереди)" "$([ "$n" = 1 ] && echo 1 || echo 0)" \
+      "вызовов $n, вывод: $(tail_of "$K1/out")"
+check "к1 БОЛЬНОЙ: срок демона через 3600 с → --ждать в [3590, 3930]" \
+      "$(num_in "$wait" 3590 3930 && echo 1 || echo 0)" "--ждать «$wait»"
+check "к1 БОЛЬНОЙ: --ждать — довод очереди (до «--»), не команды" "$([ "$before" = да ] && echo 1 || echo 0)" \
+      "доводы: $(head -1 "$K1/queue")"
+check "к1 команда после «--» — прибор в двери среза с доводами" \
+      "$(case "$cmd" in *"mutation-probe.sh --механизм $NOMECH") echo 1 ;; *) echo 0 ;; esac)" "команда «$cmd»"
+
+# (к2) БОЛЬНОЙ: срок уже прошёл — ждать не дольше запаса, а не 300 мин и не отрицательное.
+K2="$T/k2"
+run_wait_case "$K2" MUTATION_DEADLINE_TS=$(( $(date +%s) - 100000 ))
+IFS='|' read -r n wait _ _ <<< "$(wait_args "$K2")"
+check "к2 БОЛЬНОЙ: срок прошёл → --ждать в [1, 330], не умолчание очереди" \
+      "$(num_in "$wait" 1 330 && echo 1 || echo 0)" "вызовов $n, --ждать «$wait»"
+
+# (к3) Предел запуска из паспорта входит в срок: 1000 с → срок + 1000 + 60.
+K3="$T/k3"; dl=$(( $(date +%s) + 3600 ))
+run_wait_case "$K3" MUTATION_DEADLINE_TS="$dl" MUTATION_RUN_TIMEOUT_S=1000
+IFS='|' read -r n wait _ _ <<< "$(wait_args "$K3")"
+check "к3 БОЛЬНОЙ: MUTATION_RUN_TIMEOUT_S=1000 → --ждать в [4590, 4700]" \
+      "$(num_in "$wait" 4590 4700 && echo 1 || echo 0)" "вызовов $n, --ждать «$wait»"
+
+# (к4, к5) Стражи: ручной запуск без срока и мусор в сроке — умолчание очереди, прибор не падает.
+K4="$T/k4"
+run_wait_case "$K4"
+IFS='|' read -r n wait before _ <<< "$(wait_args "$K4")"
+check "к4 без MUTATION_DEADLINE_TS — --ждать не подан, заявка подана" \
+      "$([ "$n" = 1 ] && [ "$before" = нет ] && echo 1 || echo 0)" "вызовов $n, --ждать «$wait»"
+K5="$T/k5"
+run_wait_case "$K5" MUTATION_DEADLINE_TS=abc
+IFS='|' read -r n wait before _ <<< "$(wait_args "$K5")"
+check "к5 MUTATION_DEADLINE_TS=abc — заявка подана без --ждать" \
+      "$([ "$n" = 1 ] && [ "$before" = нет ] && echo 1 || echo 0)" "вызовов $n, --ждать «$wait»"
+
 if [ "$failed" = 0 ]; then echo "ПРОБА ЗЕЛЁНАЯ: $total путей"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: неудач $failed из $total"; exit 1

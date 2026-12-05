@@ -44,6 +44,20 @@ konf_zagruzit
 # ДО двери очереди: ожидание runner не должно держать место местной очереди, занятой часами.
 # Таблицы стенда (HARNESS_INVARIANTS, HARNESS_PROBE_MUTATIONS) лежат вне дерева и на runner
 # не уедут, а метка MUTPROBE_REMOTE_TRIED не даёт коробке пойти на runner второй раз.
+# Срок ожидания итога от срока демона: последний запуск пробы кончается за предел запуска,
+# плюс минута. Нужна и потолку runner, и двери очереди; зажим — 1…86400 с.
+# $1 — значение, когда срока нет (ручной запуск или мусор в MUTATION_DEADLINE_TS); без него
+# срока нет — код 1, ничего не печатается.
+mutprobe_srok_s() {
+    local srok="${1:-}"
+    if [ "${MUTATION_DEADLINE_TS:-}" -ge 0 ] 2>/dev/null; then
+        srok=$(( MUTATION_DEADLINE_TS - $(date +%s) + ${MUTATION_RUN_TIMEOUT_S:-180} + 60 ))
+    fi
+    [ -n "$srok" ] || return 1
+    [ "$srok" -ge 1 ] 2>/dev/null || srok=1
+    [ "$srok" -le 86400 ] || srok=86400
+    echo "$srok"
+}
 mutprobe_na_runner() { # доводы прибора; код 0 — прогон выполнен там, код в RUNNER_RC; 1 — идти местно
     case " ${RUNNER_KINDS:-} " in *" мутации "*) ;; *) return 1 ;; esac
     [ -n "${REMOTE_RUNNER:-}" ] || return 1
@@ -51,12 +65,8 @@ mutprobe_na_runner() { # доводы прибора; код 0 — прогон 
     [ "$MUTPROBE_DEPTH" -eq 0 ] 2>/dev/null || return 1
     [ -z "${MUTPROBE_REMOTE_TRIED:-}" ] || return 1
     [ -z "${HARNESS_INVARIANTS:-}" ] && [ -z "${HARNESS_PROBE_MUTATIONS:-}" ] || return 1
-    local ceil="${MUTATION_REMOTE_CEILING_S:-14400}"
-    if [ -n "${MUTATION_DEADLINE_TS:-}" ]; then
-        ceil=$(( MUTATION_DEADLINE_TS - $(date +%s) + ${MUTATION_RUN_TIMEOUT_S:-180} + 60 )) 2>/dev/null || ceil=14400
-    fi
-    [ "$ceil" -ge 1 ] 2>/dev/null || ceil=1
-    [ "$ceil" -le 86400 ] || ceil=86400
+    local ceil
+    ceil=$(mutprobe_srok_s "${MUTATION_REMOTE_CEILING_S:-14400}")
     local rtmp rc stages step_rc
     rtmp=$(mktemp -d -t harness-run-XXXXXX) || return 1
     # Кэш коробки (runner-collect кладёт его в итог) дописывается в местный: иначе
@@ -117,7 +127,8 @@ case "${1:-}" in
     # заявка в очередь не дожидается итога за срок ожидания, и прогон кончается без итога.
     *)  [ "$MUTPROBE_DEPTH" -ge 1 ] || [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \
             || grep -q 'harness-checks\.slice' "${HARNESS_CHECKS_SLICE_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null \
-            || exec python3 "$PWD/scripts/lib/batch_queue.py" --подать --без-ids --дерево "$PWD" -- \
+            || exec python3 "$PWD/scripts/lib/batch_queue.py" --подать --без-ids --дерево "$PWD" \
+                   $(mutprobe_srok_s | sed 's/^/--ждать /') -- \
                    bash "$PWD/scripts/run-in-checks-slice.sh" bash "$PWD/scripts/mutation-probe.sh" "$@" ;;
 esac
 # След прогона — в СВОЙ журнал, а не только в вывод вызывающего: покрытие

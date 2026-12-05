@@ -21,13 +21,16 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
+import copy
 import datetime as dt
 import difflib
 import fcntl
 import fnmatch
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -36,6 +39,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections import Counter
@@ -180,13 +184,35 @@ class Context:
         self.runner_kinds = values.get("RUNNER_KINDS", "").split()
         self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
         self.gates_timeout = int(values.get("GATES_RUN_TIMEOUT_SEC") or 5400)
+        # Кто судит выбор: «slice» — judge-slice.sh (срез и вид пакета, как у поезда), «legacy» — прежний вызов.
+        self.judge = values.get("MQ_JUDGE") or "slice"
+        # Спекулятивная пачка (Ф4.3): красная пачка делится на двух местах сразу, хвост за виновной
+        # судится поверх зелёной головы в той же пачке. Только локальные ворота: на runner — по-старому.
+        self.speculative = values.get("MQ_SPECULATIVE") == "1" and not self.runner_address
+        self.heavy_slots = int(values.get("HEAVY_SLOTS") or 4)
+        self.slot_package = self.package if self.judge == "slice" else None
 
 
 OUT = sys.stdout
 
 
+# Вывод шага — у каждого потока свой буфер: два прогона ворот спекулятивной пачки идут вместе.
+_local = threading.local()
+# Общее состояние двух потоков: пульс и круги пачки, память о красных master, деревья git.
+STATE_LOCK = threading.Lock()
+TREE_LOCK = threading.Lock()
+_tree_numbers = itertools.count(1)
+
+
+def cancelled() -> bool:
+    """Соседний прогон спекулятивной пачки упал или выпуск ждёт: этот прогон гасится."""
+    event = getattr(_local, "cancel", None)
+    return event is not None and event.is_set()
+
+
 def say(text: str) -> None:
-    print(text, file=OUT)
+    buffer = getattr(_local, "buf", None)
+    print(text, file=OUT if buffer is None else buffer)
 
 
 def git_env() -> dict:
@@ -593,23 +619,57 @@ def reader_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("читатели:")]
 
 
+def heavy_flag(heavy: set, names: list) -> str:
+    """Тяжёлая проба без --всё не идёт, а итог говорит «зелёных 0»: --всё — когда выбрана хоть одна."""
+    flag = "--всё" if heavy.intersection(names) else ""
+    return flag
+
+
+def slot_command(where: Path, names: list, marker: Path, log: Path, package: Path | None) -> tuple[list, dict]:
+    """Что исполнить в месте пула и добавка к среде. Без package — прежний вызов gates.sh (legacy).
+    С package — judge-slice.sh: дерево ветки и вид пакета на HEAD пакета, как у поезда; проверки из
+    `живое:` (gates-live.yaml) судят машину и в дереве среза краснели бы ложно — они идут вторым
+    вызовом gates.sh в живом окружении, как train_live у поезда."""
+    gates_text = (where / "scripts/gates.sh").read_text(encoding="utf-8")
+    heavy = select_checks.heavy_names(gates_text)
+    if package is None:
+        return ["bash", "-c", ': > "$0"; exec bash scripts/gates.sh --только "$1" $2', str(marker),
+                "|".join(names), heavy_flag(heavy, names)], {}
+    try:
+        live = select_checks.live_names(where, {c.name for c in select_checks.parse_checks(gates_text)})
+    except LookupError as error:
+        raise Stop(3, f"живое не разобрано: {error}")
+    sliced = [n for n in names if n not in live]
+    living = [n for n in names if n in live]
+    sha = rev(package, "HEAD")
+    if sha is None:
+        raise Stop(3, "у пакета нет HEAD — вид пакета для судьи среза не собрать")
+    script = ('rc=0; : > "$0"\n'
+              'if [ -n "$1" ]; then bash "$5" --дерево "$PWD" --пакет-sha "$6" --журнал "$7" --имена "$1" $2 || rc=$?; fi\n'
+              'if [ -n "$3" ]; then bash scripts/gates.sh --только "$3" $4 || rc=$?; fi\n'
+              'exit $rc')
+    command = ["bash", "-c", script, str(marker), "|".join(sliced),
+               heavy_flag(heavy, sliced), "|".join(living), heavy_flag(heavy, living),
+               str(HERE / "judge-slice.sh"), sha, str(log.with_name("журнал-ворот"))]
+    return command, {"JUDGE_PACKAGE_REPO": str(package), "JUDGE_VIEW_PARENT": str(log.parent)}
+
+
 def run_in_slot(where: Path, names: list, env: dict, project: Path,
-                heartbeat=lambda: None, yield_now=lambda: False) -> tuple[int, str, float]:
-    """`gates.sh --только <имена>` в месте очереди пула. Возврат: код, вывод, секунды от
-    получения места (ожидание места — не прогон). yield_now — знак «выпуск ждёт»: пачка в
-    выборе или в ожидании места иначе держала бы поезд 12–40 мин."""
+                heartbeat=lambda: None, yield_now=lambda: False,
+                package: Path | None = None) -> tuple[int, str, float]:
+    """`gates.sh --только <имена>` (или судья среза, если назван package) в месте очереди пула.
+    Возврат: код, вывод, секунды от получения места (ожидание места — не прогон). yield_now — знак
+    «выпуск ждёт»: пачка в выборе или в ожидании места иначе держала бы поезд 12–40 мин."""
     # Потолок — из master (проекта): ветка не поднимает его себе своим release-train.yaml.
     ceiling = selection_ceiling(project) * 60
+    # Второй прогон спекулятивной пачки ждёт общее место недолго: места нет — идёт без него, не стоит.
+    place_wait = getattr(_local, "slot_wait", None) or ceiling
     with tempfile.TemporaryDirectory(prefix="mq-slot-") as tmp:
         marker, log = Path(tmp, "место"), Path(tmp, "вывод")
-        # Тяжёлая проба без --всё не идёт, а итог говорит «зелёных 0»: --всё — когда выбрана хоть одна.
-        heavy = select_checks.heavy_names((where / "scripts/gates.sh").read_text(encoding="utf-8"))
-        flag = "--всё" if heavy.intersection(names) else ""
-        command = ["bash", "scripts/heavy-slot.sh", "--не-дольше", str(int(ceiling) or 1), "--место-очереди", "--",
-                   "bash", "-c", ': > "$0"; exec bash scripts/gates.sh --только "$1" $2', str(marker),
-                   "|".join(names), flag]
+        inner, extra_env = slot_command(where, names, marker, log, package)
+        command = ["bash", "scripts/heavy-slot.sh", "--не-дольше", str(int(place_wait) or 1), "--место-очереди", "--", *inner]
         with log.open("w") as out:
-            proc = subprocess.Popen(command, cwd=where, env=env, start_new_session=True,
+            proc = subprocess.Popen(command, cwd=where, env={**env, **extra_env}, start_new_session=True,
                                     stdout=out, stderr=subprocess.STDOUT)
         began = last_beat = time.monotonic()
         acquired = None
@@ -638,7 +698,7 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
 
 def run_selection(where: Path, spans: list, env: dict, report: Report, project: Path,
                   heartbeat=lambda: None, picked: list | None = None,
-                  yield_now=lambda: False) -> None:
+                  yield_now=lambda: False, package: Path | None = None) -> None:
     """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве (picked — уже названные
     имена: выбор не считается второй раз).
     Пустой выбор gates.sh не зовёт: `--только ""` боевой gates.sh не принимает."""
@@ -651,7 +711,7 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
     if not names:
         return
     try:
-        returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat, yield_now)
+        returncode, output, report.fields["выбор_с"] = run_in_slot(where, names, env, project, heartbeat, yield_now, package)
         report.fields["тяжёлых_с"] = heavy_seconds(output)
     except Stop:
         report.fields.update(причина="не дошли", красные=[], ступень="выбор")
@@ -715,13 +775,14 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
         git(where, "read-tree", "--reset", "-u", "master")
         _, output, _ = run_in_slot(where, unknown, {**env, "GATES_NO_RECHECK": "|".join(unknown),
                                                     "HARNESS_GATE_RANGE": "master..master"}, ctx.project,
-                                lambda: beat(ctx))
+                                lambda: beat(ctx), package=ctx.slot_package)
         master_reds, unrun = red_names(output), unrun_names(output)
         # Не прогнанное на master (имя ему незнакомо) — итога нет: «красна на master» прощала бы
         # его каждой ветке.
         known = {**known, **{n: {"sha": rev(ctx.project, "master"), "красна": n in master_reds,
                                  "когда": time.time()} for n in unknown if n not in unrun}}
-    master_memory_file(ctx).write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+    with STATE_LOCK:
+        master_memory_file(ctx).write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
     return [n for n in reds if n in known and known[n]["красна"]]
 
 
@@ -884,7 +945,8 @@ def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan)
     if not plan.here:
         return scratch, None
     try:
-        run_selection(where, spans, env, scratch, ctx.project, lambda: beat(ctx), plan.here)
+        run_selection(where, spans, env, scratch, ctx.project, lambda: beat(ctx), plan.here,
+                      package=ctx.slot_package)
     except Stop as stop:
         return scratch, stop
     return scratch, None
@@ -1016,7 +1078,7 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
     # коммиты иначе попадали бы в выбор ветки.
     try:
         run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,
-                      lambda: release_waits(ctx))
+                      lambda: release_waits(ctx) or cancelled(), ctx.slot_package)
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
@@ -1045,10 +1107,13 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""
     if ctx.runner_address:
         report.fields["машина"] = "локально"
-    where = ctx.mq_dir / f"mq-{os.getpid()}-{int(time.time())}"
+    with STATE_LOCK:
+        number = next(_tree_numbers)
+    where = ctx.mq_dir / f"mq-{os.getpid()}-{int(time.time())}-{number}"
     # Не текущий master: гейты pre-commit судят индекс против HEAD, и карточка, записанная
     # в master за время ворот, иначе выглядит потерянной пачкой.
-    proc = git(ctx.project, "worktree", "add", "--detach", str(where), base)  # HEAD — base цепочки
+    with TREE_LOCK:
+        proc = git(ctx.project, "worktree", "add", "--detach", str(where), base)  # HEAD — base цепочки
     if proc.returncode:
         raise Stop(6, f"временное дерево не создано: {proc.stderr.strip()}")
     env = {k: v for k, v in os.environ.items()
@@ -1068,7 +1133,8 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     finally:
         if shadow:
             abandon_shadow(shadow)
-        git(ctx.project, "worktree", "remove", "--force", str(where))
+        with TREE_LOCK:
+            git(ctx.project, "worktree", "remove", "--force", str(where))
         beat(ctx)
 
 
@@ -1425,15 +1491,17 @@ def sync_package(ctx: Context, carry: list, branch: str, before: str, tip: str) 
 # ───────────────────────────── ключи машинного конфига ─────────────────────────────
 
 def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str | None:
-    """Ключи, которые слияние внесло в образец, — дописать в машинный конфиг.
+    """Ключи, которые слияние внесло в образец, — дописать в машинный конфиг и обновить умолчание стоящего.
 
     На этой машине код идёт прямо из master: обновления (update.py → install-new.py),
     которое дописывает ключи образца у копий, здесь нет, и новый обязательный ключ
     валил читателя сети до ручной правки (EVOLUTION_MAX_PATCH_BYTES, 15.11.2026).
     Только ключи ЭТОГО слияния: давние пропуски машины живут на умолчаниях кода, и
     дописать их значит сменить поведение без решения. Срок метки, который слияние
-    сменило в образце, идёт тем же законом, что у копий (install-new обновить_периоды):
-    меняется, только если на машине стоял прежний срок образца. None — готово, иначе отказ."""
+    сменило в образце, и умолчание стоящего ключа идут тем же законом, что у копий
+    (install-new обновить_периоды, обновить_значения): меняются, только если на машине
+    стоял прежний срок/значение образца и владелец не выбрал своё в панели.
+    None — готово, иначе отказ."""
     install_new = _load("install_new", HERE / "install-new.py")
     sample_before = (blob(ctx.project, before, SAMPLE_CONF) or b"").decode()
     sample_tip = (blob(ctx.project, tip, SAMPLE_CONF) or b"").decode()
@@ -1443,8 +1511,11 @@ def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str
     target = Path(config.путь_harness_conf())
     text = target.read_text(encoding="utf-8")
     appended, keys, _ = install_new.дополнить_из_образца(text, brought)
+    chosen = install_new.выбрано_в_панели(Path(config.log_dir()) / "панель.jsonl",
+                                          config.из_текста(appended))
+    appended, values = install_new.обновить_значения(appended, sample_before, sample_tip, chosen)
     appended, periods = install_new.обновить_периоды(appended, sample_before, sample_tip)
-    keys = keys + [f"HEARTBEAT_PERIODS {name}" for name in periods]
+    keys = keys + values + [f"HEARTBEAT_PERIODS {name}" for name in periods]
     if not keys:
         return None
     report.fields["ключи_машины"] = keys
@@ -1452,7 +1523,7 @@ def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str
         return f"слито, но {target} не пишется: ключи {', '.join(keys)} не дописаны — код их ждёт"
     install_new.писатель.снять_копию(target)
     install_new.писатель.записать_атомарно(target, appended)
-    say(f"дописаны в {target}: {', '.join(keys)}")
+    say(f"дописаны и обновлены в {target}: {', '.join(keys)}")
     return None
 
 
@@ -1519,12 +1590,13 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
 
 
 def count_gate_round(ctx: Context) -> None:
-    try:
-        mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return
-    mark["раунд"] += 1
-    write_json_atomic(pack_mark_file(ctx), mark)
+    with STATE_LOCK:
+        try:
+            mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return
+        mark["раунд"] += 1
+        write_json_atomic(pack_mark_file(ctx), mark)
 
 
 def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
@@ -1693,6 +1765,15 @@ class Entry:
     def orig(self) -> str | None:
         return self.request.get("orig_sha")
 
+    def clone(self) -> "Entry":
+        """Копия для предположительной цепочки: свои поля и вывод, чтобы сборка догадки не писала
+        в заявку, пока вердикта по ней нет."""
+        twin = copy.copy(self)
+        twin.report = Report(self.branch)
+        twin.report.fields = copy.deepcopy(self.report.fields)
+        twin.out = io.StringIO()
+        return twin
+
     def begin_attempt(self, base: str) -> None:
         """Новый круг пачки (master ушёл): всё, что считали на прошлом, — заново."""
         self.fate, self.stop, self.red_run = "chain", None, None
@@ -1708,12 +1789,12 @@ class Entry:
 @contextlib.contextmanager
 def capture(buffer: io.StringIO):
     """Текст шага — в вывод ветки, а не слиятелю: итог отдаёт его той подаче, чья ветка."""
-    global OUT
-    saved, OUT = OUT, buffer
+    saved = getattr(_local, "buf", None)
+    _local.buf = buffer
     try:
         yield
     finally:
-        OUT = saved
+        _local.buf = saved
 
 
 def crash_text() -> str:
@@ -1878,8 +1959,10 @@ class GateResult:
     """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная),
     число прогонов."""
 
-    def __init__(self, green: list, rest: list, runs: int, blameless: tuple = ()):
+    def __init__(self, green: list, rest: list, runs: int, blameless: tuple = (), guilty: tuple | None = None):
         self.green, self.rest, self.runs = green, rest, runs
+        # Бисекция называет одну виновную (первую в rest); спекулятивная пачка — всех, кого выбросила.
+        self.guilty = tuple(rest[:1]) if guilty is None else tuple(guilty)
         # Ветки красной пачки, чьи красные все красны и на master: виновной среди них нет.
         self.blameless = blameless
 
@@ -1947,15 +2030,19 @@ def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, w
     return tip
 
 
-def build_chain(ctx: Context, pack: list, base: str, check_map: bool) -> list:
-    """Цепочка пачки над base во временном дереве; выпавшие ветки несут свой отказ."""
-    where = ctx.mq_dir / f"mq-{os.getpid()}-chain"
-    git(ctx.project, "worktree", "remove", "--force", str(where))
-    proc = git(ctx.project, "worktree", "add", "--detach", str(where), base)
+def build_chain(ctx: Context, pack: list, base: str, check_map: bool, prefix: list | None = None,
+                tag: str = "") -> list:
+    """Цепочка пачки над base во временном дереве; выпавшие ветки несут свой отказ. prefix —
+    уже собранная голова цепочки: pack встаёт над её вершиной (хвост за виновной); tag — имя
+    дерева, когда две цепочки собираются одновременно."""
+    where = ctx.mq_dir / f"mq-{os.getpid()}-chain{tag}"
+    with TREE_LOCK:
+        git(ctx.project, "worktree", "remove", "--force", str(where))
+        proc = git(ctx.project, "worktree", "add", "--detach", str(where), base)
     if proc.returncode:
         raise Stop(6, f"временное дерево цепочки не создано: {proc.stderr.strip()}")
-    chain: list = []
-    top = base
+    chain: list = list(prefix or [])
+    top = chain[-1].tip if chain else base
     try:
         for entry in pack:
             with capture(entry.out):
@@ -1970,16 +2057,23 @@ def build_chain(ctx: Context, pack: list, base: str, check_map: bool) -> list:
                     entry.fate, entry.stop = "dropped", Stop(6, crash_text())
                     say(entry.stop.message)
     finally:
-        git(ctx.project, "worktree", "remove", "--force", str(where))
+        with TREE_LOCK:
+            git(ctx.project, "worktree", "remove", "--force", str(where))
     return chain
 
 
 def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = ()) -> GateRun:
     """Ворота на префиксе 1..count: красные — не исключение, а прогон с текстом и полями.
     shift — диапазоны сдвига master к выбору префикса (см. gate_chain)."""
+    run = run_probe(ctx, base, chain[count - 1].tip, shift)
+    apply_run(run, chain[:count])
+    return run
+
+
+def run_probe(ctx: Context, base: str, tip: str, shift: tuple = ()) -> GateRun:
+    """Прогон ворот на вершине tip, заявок не трогает: безопасен в потоке."""
     count_gate_round(ctx)
     scratch, buffer, ok = Report("-"), io.StringIO(), True
-    tip = chain[count - 1].tip
     with capture(buffer):
         try:
             run_gates(ctx, base, tip, scratch, [f"{base}..{tip}", *shift])
@@ -1988,23 +2082,27 @@ def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = 
                 raise
             ok = False
             say(stop.message)
-    run = GateRun(count, ok, scratch.fields, buffer.getvalue())
-    last = chain[count - 1]
+    return GateRun(0, ok, scratch.fields, buffer.getvalue())
+
+
+def apply_run(run: GateRun, chain: list) -> None:
+    """Итог прогона — в заявки префикса chain (последняя из них — вершина прогона)."""
+    run.count = len(chain)
+    last = chain[-1]
     last.report.fields.update(ворота_с=run.fields.get("ворота_с"), выбор_с=run.fields.get("выбор_с"),
                               тяжёлых_с=run.fields.get("тяжёлых_с"))
     if "машина" in run.fields:
-        for entry in chain[:count]:
+        for entry in chain:
             entry.report.fields["машина"] = run.fields["машина"]
     if "ворота" in run.fields:
         last.report.fields["ворота"] = run.fields["ворота"]
-    for entry in chain[:count]:
+    for entry in chain:
         entry.report.fields["выбор"] = run.fields.get("выбор", [])
-    if ok:
+    if run.ok:
         # Текст зелёного прогона выбрасывается, а отказ «читатели:» должен остаться в журнале.
         last.out.write("".join(line + "\n" for line in reader_lines(run.text)))
     else:
         last.red_run = run
-    return run
 
 
 def implicated(ctx: Context, base: str, chain: list, reds: list) -> list:
@@ -2057,6 +2155,176 @@ def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateR
         else:
             red_size = middle
     return GateResult(chain[:green_size], chain[green_size:], count)
+
+
+# Второй прогон спекулятивной пачки ждёт общее место пула столько секунд и не больше.
+SPECULATIVE_SLOT_WAIT_SECONDS = 20
+
+
+def gate_round(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
+    """Судья круга: спекулятивная пачка (MQ_SPECULATIVE=1) или бисекция."""
+    if ctx.speculative:
+        return gate_speculative(ctx, base, chain, shift)
+    return gate_chain(ctx, base, chain, shift)
+
+
+def pool_has_room(ctx: Context) -> bool:
+    """Свободно ли общее место пула для второго прогона. Нет каталога мест — пул не занят ничем."""
+    folder = ctx.log_dir / "heavy-slots"
+    if not folder.is_dir():
+        return True
+    for number in range(1, ctx.heavy_slots + 1):
+        try:
+            with open(folder / f"{number}.lock", "a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+        except OSError:  # BlockingIOError — место занято
+            continue
+    return False
+
+
+class Probe(NamedTuple):
+    """Что судить: вершина, имена веток под ней и дерево вершины (ключ запомненных итогов)."""
+    tip: str
+    names: list
+    tree: str
+
+
+def hypothetical_tip(ctx: Context, base: str, current: list, skip: int) -> str | None:
+    """Вершина цепочки без ветки skip: хвост за ней собирается поверх головы на копиях заявок.
+    None — хвост на другой основе не лёг, догадка отпадает."""
+    tail = [e.clone() for e in current[skip + 1:]]
+    if not tail:
+        return current[skip - 1].tip if skip else base
+    try:
+        built = build_chain(ctx, tail, base, False, prefix=current[:skip], tag="-spec")
+    except Stop:
+        return None
+    return built[-1].tip if len(built) == len(current) - 1 else None
+
+
+def spec_plan(current: list, green: int, red: int | None) -> list:
+    """Что судить на этом круге на двух местах. Цель круга — сузить пару «зелёный префикс green <
+    красный red»: без красного — целое и половина; ширина 2 — префикс и догадка «виновна верхняя
+    красного префикса» (хвост уже собран без неё); шире — два префикса на третях."""
+    size = len(current)
+    if red is None:
+        middle = (green + size + 1) // 2
+        return [("prefix", size)] + ([("prefix", middle)] if green < middle < size else [])
+    width = red - green
+    if width == 2:
+        # Догадка «виновна последняя красного префикса»: своё целое — если красный и есть вся цепочка,
+        # тогда без неё остаётся сам префикс, уже судимый.
+        return [("prefix", green + 1), ("without", green if red == size else red - 1)]
+    return [("prefix", green + width // 3), ("prefix", green + (2 * width + 2) // 3)]
+
+
+def tree_of(ctx: Context, trees: dict, tip: str) -> str:
+    if tip not in trees:
+        trees[tip] = rev(ctx.project, f"{tip}^{{tree}}") or tip
+    return trees[tip]
+
+
+def spec_probes(ctx: Context, base: str, current: list, plan: list, trees: dict) -> list:
+    probes = []
+    for kind, number in plan:
+        if kind == "prefix":
+            tip, names = current[number - 1].tip, [e.name for e in current[:number]]
+        else:
+            tip = hypothetical_tip(ctx, base, current, number)
+            names = [e.name for i, e in enumerate(current) if i != number]
+        if tip:
+            probes.append(Probe(tip, names, tree_of(ctx, trees, tip)))
+    return probes
+
+
+def run_probes(ctx: Context, base: str, probes: list, shift: tuple) -> list:
+    """Прогоны на двух потоках. Второму нужно общее место пула: нет места — идёт один. Упал один
+    или выпуск ждёт — гасится и другой (его группа процессов убивается в run_in_slot)."""
+    if len(probes) > 1 and not pool_has_room(ctx):
+        probes = probes[:1]
+    stop = threading.Event()
+
+    def work(index: int, probe: Probe) -> GateRun:
+        _local.cancel = stop
+        _local.slot_wait = SPECULATIVE_SLOT_WAIT_SECONDS if index else None
+        try:
+            return run_probe(ctx, base, probe.tip, shift)
+        except BaseException:
+            stop.set()
+            raise
+
+    if len(probes) == 1:
+        return [run_probe(ctx, base, probes[0].tip, shift)]
+    with concurrent.futures.ThreadPoolExecutor(len(probes)) as pool:
+        futures = [pool.submit(work, i, p) for i, p in enumerate(probes)]
+        errors = [f.exception() for f in futures]
+    real = [e for e in errors if e and not isinstance(e, ReleaseWaits)]
+    if real:
+        raise real[0]
+    if any(errors):
+        raise ReleaseWaits()
+    return [f.result() for f in futures]
+
+
+def gate_speculative(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
+    """Деление красной пачки на двух местах сразу (план «поезд каждый час» Ф4.3, как Zuul).
+    Бисекция gate_chain выбрасывает виновную и отдаёт хвост за ней следующей пачкой: полный круг
+    ворот заново (44 красные пачки за 7 дней — 49 веток назад). Здесь хвост судится в этой же
+    пачке: найдя виновную, цепочка собирается без неё, хвост поверх зелёной головы, а итог цепочки
+    уже мог быть получен догадкой на втором месте. Красная только по красным master — как в gate_chain.
+    Итоги ключатся деревом вершины, а не sha: пересборка хвоста даёт те же деревья с новыми sha."""
+    if not chain:
+        return GateResult([], [], 0)
+    by_name = {e.name: e for e in chain}
+    results, trees, found = {}, {}, []
+    current, green, red, red_run, runs, first = list(chain), 0, None, None, 0, True
+    while current:
+        yield_to_release(ctx)
+        known = results.get(tree_of(ctx, trees, current[-1].tip))
+        if red is None and known is not None:
+            if known.ok:
+                break
+            red, red_run = len(current), known
+        if red is not None and red - green == 1:
+            found.append((current[green], red_run))
+            tail = current[green + 1:]
+            current = build_chain(ctx, tail, base, False, prefix=current[:green]) if tail else current[:green]
+            red, red_run = None, None
+            continue
+        plan = spec_plan(current, green, red)
+        probes = [p for p in spec_probes(ctx, base, current, plan, trees) if p.tree not in results]
+        fresh = run_probes(ctx, base, probes, shift) if probes else []
+        for probe, run in zip(probes, fresh):
+            run.names = probe.names
+            results[probe.tree] = run
+        runs += len(fresh)
+        if red is None:
+            whole = results[tree_of(ctx, trees, current[-1].tip)]
+            if whole.ok:
+                break
+            if first and blameless(whole.fields):
+                apply_run(whole, chain)
+                held = implicated(ctx, base, chain, whole.fields["красные"])
+                for entry in held:
+                    entry.red_run = whole
+                return GateResult([], held + [e for e in chain if e not in held], runs, tuple(held))
+            red, red_run = len(current), whole
+        first = False
+        for number in sorted(n for kind, n in plan if kind == "prefix"):
+            run = results.get(tree_of(ctx, trees, current[number - 1].tip))
+            if run is None or number <= green or number >= red:
+                continue
+            if run.ok:
+                green = number
+            else:
+                red, red_run = number, run
+                break
+    for entry, run in found:
+        apply_run(run, [by_name[name] for name in run.names])
+    if current:
+        apply_run(results[tree_of(ctx, trees, current[-1].tip)], current)
+    return GateResult(current, [entry for entry, _ in found], runs, (), tuple(e for e, _ in found))
 
 
 def move_branch(entry: Entry, target: str) -> bool:
@@ -2226,7 +2494,7 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     if last is None or [e.name for e in chain] != last[0]:
         if last is not None:
             say("цепочка изменилась после сдвига master: ворота повторяю")
-        return gate_chain(ctx, base, chain), tip
+        return gate_round(ctx, base, chain), tip
     judged_tip = last[1]
     # Выбор ветки судил прошлый круг; begin_attempt его обнулил, а итог должен его нести.
     for entry, chosen in zip(chain, last[2]):
@@ -2245,12 +2513,12 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     elif narrow_regate(ctx, base, chain, pack, span[0]):
         return GateResult(chain, [], 1), tip
     # Тот же base и та же итерация: повтор не тратится, красная узкого входит в каждый прогон.
-    return gate_chain(ctx, base, chain, span), tip
+    return gate_round(ctx, base, chain, span), tip
 
 
 def run_pack(ctx: Context, pack: list, info: dict) -> None:
     # judged — кого судит круг; held — виновные и хвосты прошлых кругов: их вердикт уже есть.
-    retries, last, judged, held = 0, None, pack, []
+    retries, last, judged, held, held_guilty = 0, None, pack, [], ()
     while True:
         # Карта коммитится до цепочки, чтобы ворота шли один раз; невалидную или под долгим
         # локом оставляем — мешает ли она, решит слияние.
@@ -2284,12 +2552,14 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                     # картой гнал всю пачку полным кругом (30.11: три круга по 34–50 мин).
                     if result.rest:
                         judged, held, judged_tip = result.green, result.rest + held, result.green[-1].tip
+                        held_guilty = result.guilty + held_guilty
                     last = ([e.name for e in result.green], judged_tip,
                             [e.report.fields["выбор"] for e in result.green])
                     continue
                 stop = Stop(6, f"master уходит из-под слияния: предел повторов {ctx.retries}")
         break
-    result = GateResult(result.green, result.rest + held, result.runs, result.blameless)
+    guilty = result.guilty + held_guilty if ctx.speculative else None
+    result = GateResult(result.green, result.rest + held, result.runs, result.blameless, guilty)
     write_json_atomic(batch_size_file(ctx),
                       {"размер": next_batch_size(batch_size(ctx), not result.rest, ctx.batch_max)})
     for entry in pack:
@@ -2349,8 +2619,8 @@ def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
 
 
 def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: dict) -> None:
-    """Все, кроме влитых: выпавшие — со своим кодом, виновная — 3, хвост — назад в очередь."""
-    guilty = result.rest[0] if result.rest else None
+    """Все, кроме влитых: выпавшие — со своим кодом, виновная — 3, хвост — назад в очередь
+    (у спекулятивной пачки хвост судился в ней же: назад идут только вклад-уже-у-соседей)."""
     for entry in pack:
         if entry.done:
             continue
@@ -2358,7 +2628,7 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
             finish(ctx, entry, entry.stop.code, info)
         elif entry.fate in ("in_master", "empty"):
             finish(ctx, entry, deliver_settled(ctx, entry, base), info)
-        elif entry is guilty or entry in result.blameless:
+        elif entry in result.guilty or entry in result.blameless:
             finish(ctx, entry, settle_guilty(ctx, entry, base), info)
         else:
             send_back(ctx, entry, info)
@@ -2675,9 +2945,11 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--убрать", action="store_true", dest="tidy")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--дослужить", action="store_true", dest="duty")
+    parser.add_argument("--доставить-ключи", nargs=2, metavar=("SHA_ДО", "SHA_ПОСЛЕ"), dest="deliver",
+                        help="разовый проход ключей образца для уже влитого изменения, без слияния")
     args = parser.parse_args(argv)
-    if [bool(args.target), args.tidy, args.duty].count(True) != 1:
-        parser.error("нужна ветка (или путь дерева), --убрать или --дослужить — одно из них")
+    if [bool(args.target), args.tidy, args.duty, bool(args.deliver)].count(True) != 1:
+        parser.error("нужна ветка (или путь дерева), --убрать, --дослужить или --доставить-ключи — одно из них")
     return args
 
 
@@ -2694,6 +2966,11 @@ def main(argv: list[str]) -> int:
         # Свой журнал: run.* дежурного не мешаются в итоги, которые считают commit-friction и отчёт.
         return events.run(SRC, lambda: serve_orphans(ctx), journal="merge-queue-duty",
                           name="merge-queue-duty", heartbeat="merge-queue")
+    if args.deliver:
+        refusal = deliver_new_keys(ctx, *args.deliver, Report("-", tidy=True))
+        if refusal:
+            print(refusal, file=sys.stderr)
+        return 1 if refusal else 0
     report = Report("-" if args.tidy else args.target, tidy=args.tidy)
     result, journal = None, True
     try:

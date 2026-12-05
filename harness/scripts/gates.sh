@@ -398,6 +398,9 @@ done
 # Ускорение мутаций не смеет превратить «нечем проверить» в «всё поймано».
 проверка "ускорение мутаций" python3 scripts/test_mutation_speed.py
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
+проверка "очередь слияния спекулятивная" python3 scripts/test_merge_queue_speculative.py
+# Судья среза — один у поезда и очереди: окружение (дерево, вид пакета, карточки), путь поезда и путь очереди.
+проверка "судья среза" python3 scripts/test_judge_slice.py
 # Ворота очереди через второй сервер (тень, вердикт runner, падение на здешний): правка
 # merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
 # молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
@@ -409,6 +412,7 @@ done
 # правка разбора без самотеста в воротах прошла бы зелёной (спека runner §7.7).
 проверка "вход runner"    python3 harness/runner/runner-entry --selftest
 проверка "задание runner" python3 harness/runner/runner-job --selftest
+проверка "загрузчик runner" python3 harness/runner/runner-boot --selftest
 # Коробка прогона: дерево как у очереди, тело со ступенями, сборщик итога (спека §4.1, §7.5).
 проверка "дерево runner"  python3 harness/runner/runner-prepare --selftest
 проверка "тело runner"    python3 harness/runner/runner-run --selftest
@@ -1116,6 +1120,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "диспетчер: харнес выключен" bash scripts/test_dispatcher_harness_off.sh
     проверка "один судья двух смен" python3 scripts/test_finishing_shift_judges.py
     проверка "тревога входа runner" python3 scripts/test_runner_entry_alarm.py
+    проверка "два слоя runner" python3 scripts/test_runner_two_layers.py
     проверка "хранилище ответов git" python3 scripts/test_git_store.py
     проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
     проверка "секреты: значение, не имя" bash scripts/test_check_secrets_letters.sh

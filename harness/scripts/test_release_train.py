@@ -1731,6 +1731,27 @@ def case_retry_same_slice_no_loop(root: Path) -> None:
     check("повтор-круг: тот же новый срез и та же красная — больше не едет", 2, len(s.published_args()))
 
 
+def case_retry_project_moved_same_cut(root: Path) -> None:
+    # Живьём 05.12: после красного выбора master проекта двигали коммиты мимо пакета (передача,
+    # карта), а срез пакета стоял. publish.sh берёт срез проекта из журнала по срезу пакета —
+    # ворота шли на том же срезе каждые 30 мин по ~28 мин, и очередь слияния возвращала пачки.
+    # Поломка, которую ловит: тот же срез судится по master, а не по срезу, который повезёт publish.sh.
+    s = red_day(root, "повтор-тот-же-срез")
+    commit(s.proj, "Передача: смена")
+    s.train("--ход", "--на", at("12:10"))
+    s.train("--ход", "--на", at("12:15"))
+    check("повтор-тот-же-срез: master сдвинут мимо пакета — зова publish.sh нет", 1, len(s.published_args()))
+    skips = [r["data"] for r in s.rows("train.skip")]
+    check("повтор-тот-же-срез: пропуск записан — причина и срез отказа",
+          ("пропуск: срез не изменился", s.s2, s.p2),
+          (skips[-1].get("причина"), skips[-1].get("срез_проекта"), skips[-1].get("срез_пакета")) if skips else None)
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: RED, p3: RELEASED})
+    s.train("--ход", "--на", at("12:20"))
+    check("повтор-тот-же-срез: новый срез пакета — повтор сразу", [["--поезд", s.p2], ["--поезд", p3]],
+          s.published_args())
+
+
 def case_retry_stop_holds(root: Path) -> None:
     # «Стоп» владельца после отказа держит день и тогда, когда красная починена.
     s = red_day(root, "повтор-стоп")
@@ -2164,6 +2185,101 @@ def case_notes_shift_renumbered(root: Path) -> None:
           shift.replace("Выпуск 0.1.1: запись смены", "Выпуск 0.2.0: запись смены", 1).rstrip("\n"), text)
 
 
+LATE_DEV_MAP = NOTES_DEV_MAP + """      - {id: hr.late-fix, status: test, title: "Пункты после записи смены не теряются", глубина: {характер: починка}}
+      - {id: hr.late-feat, status: test, title: "Выпуск называет правки, слитые позже", глубина: {характер: разработка}}
+      - {id: hr.late-same, status: test, title: "Своё словами смены", глубина: {характер: разработка}}
+"""
+
+
+def later_slice(s: Stand, task: str, minutes: int) -> None:
+    """Срез, слитый через minutes минут после записи смены: время коммита — данные пробы."""
+    os.environ["GIT_COMMITTER_DATE"] = f"{int(time.time()) + minutes * 60} +0500"
+    try:
+        s.add_slice(task)
+    finally:
+        del os.environ["GIT_COMMITTER_DATE"]
+
+
+def case_notes_shift_appended(root: Path) -> None:
+    # Пробел 05.12: запись смены «Выпуск 0.18.0» написана в 00:43, после неё слиты новые карточки —
+    # их пунктов в выпуске не было: поезд в чужую запись не дописывал.
+    # Поломка, которую ловит: слитое после записи смены не попадает в выпуск; или поезд дублирует
+    # описанное сменой (карточка слита до записи, ещё один её коммит — после; название уже пунктом);
+    # или переписывает запись смены, ставит её не первой, метит её своей (следующий ход заменил бы
+    # текст смены).
+    s = Stand(root, "заметки-смена-дописана", package_after=False, notes=RELEASED_NOTES)
+    (s.proj / "dev-map.yaml").write_text(LATE_DEV_MAP, encoding="utf-8")
+    for task in ("hr.fix", "hr.feat"):
+        s.add_slice(task)
+    body = ("### Исправлено\n\n- Кнопка режима на месте.\n\n"
+            "### Что изменилось для вас\n\n- Своё словами смены\n\n")
+    shift = RELEASED_NOTES.replace("## 2026-11-17", "## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n"
+                                   + body + "## 2026-11-17", 1)
+    (s.pkg / NOTES).write_text(shift, encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    commit(s.pkg, "Что нового: запись смены")
+    for minutes, task in enumerate(("hr.late-fix", "hr.late-feat", "hr.late-same", "hr.fix", "hr.evo-sample-34-x"), 1):
+        later_slice(s, task, minutes)
+    before = git(s.pkg, "rev-parse", "HEAD")
+    s.go()
+    head = git(s.pkg, "rev-parse", "HEAD")
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    entries = [line[3:] for line in text.splitlines() if line.startswith("## ")]
+    check("заметки-смена-дописана: один коммит поверх HEAD, publish.sh на нём, запись смены первая",
+          (before, [["--поезд", head]], "2026-11-18 — Выпуск 0.1.1: запись смены"),
+          (git(s.pkg, "rev-parse", "HEAD~1"), s.published_args(), (entries or [""])[0]))
+    sys.path.insert(0, str(LIB))
+    import release_notes
+    parts = (release_notes.записи(text) or [("", {})])[0][1]
+    check("заметки-смена-дописана: пункты слитых позже — в разделах, описанное сменой не повторено",
+          {"Исправлено": ["Кнопка режима на месте.", "Пункты после записи смены не теряются"],
+           "Добавлено": ["Выпуск называет правки, слитые позже"],
+           release_notes.ДЛЯ_ВАС: ["Своё словами смены"]}, parts)
+    check("заметки-смена-дописана: замок 6в пускает, коммит — не «своя запись» поезда",
+          ([], False), (judged(text, RELEASED_NOTES),
+                        git(s.pkg, "log", "-1", "--format=%s").startswith("Что нового: запись о выпуске")))
+    added = ("- Пункты после записи смены не теряются", "- Выпуск называет правки, слитые позже")
+    top, _, rest = text.partition("\n## 2026-11-17")
+    top = top.replace("\n### Добавлено\n", "\n", 1)
+    check("заметки-смена-дописана: без дописанного — текст смены тот же, строка в строку",
+          [line for line in shift.splitlines() if line],
+          [line for line in (top + "\n## 2026-11-17" + rest).splitlines() if line and line not in added])
+
+
+def case_notes_shift_after_train(root: Path) -> None:
+    # Начало записи смены — первый коммит файла заметок НЕ от поезда: запись поезда не выехала,
+    # смена написала свою поверх; слитое между ними смена видела и описала своими словами.
+    # Поломка, которую ловит: коммит поезда принят за начало записи смены — карточку, слитую до
+    # записи смены, поезд дописывает повтором.
+    s = Stand(root, "заметки-смена-после-поезда", package_after=False, notes=RELEASED_NOTES)
+    (s.proj / "dev-map.yaml").write_text(LATE_DEV_MAP, encoding="utf-8")
+    train_entry = "## 2026-11-18 — Выпуск 0.1.1\n\n### Добавлено\n\n- Черновик поезда\n\n"
+    (s.pkg / NOTES).write_text(RELEASED_NOTES.replace("## 2026-11-17", train_entry + "## 2026-11-17", 1),
+                               encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    commit(s.pkg, "Что нового: запись о выпуске 0.1.1")
+    later_slice(s, "hr.late-fix", 1)
+    shift_entry = ("## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n### Исправлено\n\n- Своими словами смены\n\n"
+                   "### Что изменилось для вас\n\n- Смена сказала сама\n\n")
+    (s.pkg / NOTES).write_text(RELEASED_NOTES.replace("## 2026-11-17", shift_entry + "## 2026-11-17", 1),
+                               encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    os.environ["GIT_COMMITTER_DATE"] = f"{int(time.time()) + 2 * 60} +0500"
+    try:
+        commit(s.pkg, "Что нового: запись смены")
+    finally:
+        del os.environ["GIT_COMMITTER_DATE"]
+    later_slice(s, "hr.late-feat", 3)
+    s.go()
+    sys.path.insert(0, str(LIB))
+    import release_notes
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    check("заметки-смена-после-поезда: слитое до записи смены не дописано, слитое после — дописано",
+          {"Исправлено": ["Своими словами смены"], "Добавлено": ["Выпуск называет правки, слитые позже"],
+           release_notes.ДЛЯ_ВАС: ["Смена сказала сама"]},
+          (release_notes.записи(text) or [("", {})])[0][1])
+
+
 def case_notes_commit_failed(root: Path) -> None:
     # Коммит записи не прошёл (крюк пакета отказал): поезд не едет на старом HEAD молча.
     # Поломка, которую ловит: отказ коммита не замечен — publish.sh зван на срезе без записи.
@@ -2202,14 +2318,15 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
-         case_retry_stop_holds, case_retry_red_no_wait,
+         case_retry_project_moved_same_cut, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_only_bounded, case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_overload_edges,
          case_notes_drafted, case_notes_shift_first, case_notes_minor_number, case_notes_bounded_goes_head,
-         case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_commit_failed,
+         case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
+         case_notes_shift_after_train, case_notes_commit_failed,
          case_notes_no_file_untouched)
 
 

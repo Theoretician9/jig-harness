@@ -108,6 +108,12 @@ report_no_summary() {  # $1 = код выхода демона
     notify "$STAMP_BROKEN" "Полный прогон мутаций закончился без итога. Журнал: $(basename "$ZHURNAL")" --task nightly-mutations:broken
 }
 
+# Метка хода: демон ходил. Ставится на КАЖДОМ выходе боевого пути: «не запускался»
+# (сторож пульса) и «прогон без итога» (nightly-mutations:broken) — две разные тревоги.
+mark_walked() {
+    mkdir -p "$HEARTBEAT_DIR" && date -Is > "$HEARTBEAT_DIR/nightly-mutations"
+}
+
 # ── самотест ────────────────────────────────────────────────────────────────
 if [ "${1:-}" = "--selftest" ]; then
     T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -198,6 +204,7 @@ if ! flock -n 9; then
     if ! flock -w "$LOCK_WAIT_SEC" 9 8>&-; then
         say "ОТКАЗ: замок не освободился за ${NIGHTLY_MUTATIONS_LOCK_WAIT_MIN:-50} мин — прогон не стартовал"
         notify "$STAMP_BROKEN" "Полный прогон мутаций не стартовал: замок занят дольше ${NIGHTLY_MUTATIONS_LOCK_WAIT_MIN:-50} мин (держит другой прогон мутаций)." --task nightly-mutations:broken
+        mark_walked
         exit 1
     fi
     exec 8>&-
@@ -205,7 +212,7 @@ fi
 ZHURNAL="$LOG_DIR/nightly-mutations-$(date +%Y%m%d).log"
 say "недельный прогон мутаций: $MUT_CMD"
 harness_run nightly-mutations
-trap 'rc=$?; report_no_summary "$rc"; harness_run_end "$rc"' EXIT
+trap 'rc=$?; mark_walked; report_no_summary "$rc"; harness_run_end "$rc"' EXIT
 # Релиз идёт — прибор ждёт его конца; ожидание идёт в счёт срока (START_TS).
 RELEASE_POLL_S="${NIGHTLY_MUTATIONS_RELEASE_POLL_S:-300}"
 while reason="$(python3 -I "$PROJECT_DIR/scripts/lib/release_priority.py" --задачи "" 2>&1 >/dev/null)"; [ $? = 75 ]; do
@@ -231,10 +238,6 @@ RC=$?
 ITOG="$(itog_stroka "$ZHURNAL")"
 LIMIT=0
 { [ "$RC" = 124 ] || [ "$RC" = 137 ]; } && LIMIT=1
-if [ -n "$ITOG" ] || [ "$LIMIT" = 1 ]; then
-    mkdir -p "$HEARTBEAT_DIR"
-    date -Is > "$HEARTBEAT_DIR/nightly-mutations"
-fi
 
 if [ -z "$ITOG" ] && [ "$LIMIT" = 1 ]; then
     LAST_LINE="$(grep -v '^[[:space:]]*$' "$ZHURNAL" | tail -1)"

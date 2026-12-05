@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_runner_entry_alarm.py — тревога устаревшего входа runner в клиенте (scripts/remote-run.py, `готов`).
 
-Вход runner обновляет только root на втором сервере (runner-setup.sh): клиент, увидев sha_входа ≠
+Вход runner обновляет только root на втором сервере (runner-setup.sh): клиент, увидев sha_якоря ≠
 master, обязан завести тревогу runner-entry:stale с хешем master и командой владельцу, а увидев
 свежий вход — снять её. Исход «готов» тревога не меняет: устаревший — код 10 и прогон локально,
 свежий — код 0; отсутствующий или падающий писатель тревог исхода тоже не меняет.
@@ -67,7 +67,7 @@ def alert_calls(root: Path) -> list[list[str]]:
 
 
 def stale(st) -> None:
-    st.scenario(stdout=json.dumps(st.ready(sha_входа=STALE_SHA)))
+    st.scenario(stdout=json.dumps(st.ready(sha_якоря=STALE_SHA)))
 
 
 def open_alarm(st, how: str) -> bool:
@@ -100,7 +100,7 @@ def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
-    master = stand_lib.expected_entry_sha()
+    master = stand_lib.expected_anchor_sha()
     try:
         # (а) вход устарел: ровно одна тревога с ключом, хешем master и командой root; исход — локально.
         root, st = stand()
@@ -123,7 +123,7 @@ def main() -> int:
         root, st = stand()
         roots.append(root)
         done = st.run("готов")
-        check("(б) свежий вход, тревога не открыта — код 0, sha_входа master, писатель не звался",
+        check("(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель не звался",
               (0, master, []), (done.returncode, stand_lib.answer_sha(done.stdout), alert_calls(root)))
 
         # (б2, б3) свежий вход, тревога открыта журналом или ждёт доноса — ровно одно снятие.

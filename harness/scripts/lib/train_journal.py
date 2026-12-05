@@ -129,6 +129,9 @@ def previous_green(journal: Path, project: Path | str, since: str, window: int) 
 
 
 PUBLISHER = "scripts/publish.sh"
+# Вердикты `ворота`, после которых журнал ворот несёт итог выбора (judge-slice.sh, publish.sh):
+# пусто — ход оборван до суда, «не дошли»/«красное ядро»/«отказ» — выбор не судился.
+SELECTION_JUDGED = (GREEN_GATES, "красный выбор", "красное живое")
 TRAIN_YAML = "harness/config/release-train.yaml"
 
 
@@ -153,10 +156,13 @@ def selection_inputs(project: Path | str, ref: str) -> list[str]:
 
 
 def rules_moved(project: Path | str, past: str, cut: str) -> bool:
-    """Сдвиг past..cut задел сами правила выбора (как rules_moved в merge-queue.py): зачёта нет."""
+    """Сдвиг past..cut задел сами правила выбора (как rules_moved в merge-queue.py): зачёта нет.
+
+    Пустой сдвиг — повтор на том же срезе — правил не задел. Сдвиг, который git не построил,
+    отсекает affected(): выбор по тому же диапазону не получен."""
     shift = git(project, "diff", "--name-only", past, cut).splitlines()
     groups = [selection_inputs(project, ref) for ref in (past, cut)]
-    if not shift or not all(groups):
+    if not all(groups):
         return True
     return any(fnmatch.fnmatchcase(path, pattern) for path in shift for group in groups for pattern in group)
 
@@ -186,14 +192,16 @@ def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
 
     Каждое имя ищется по ВСЕМ ходам в пределах срока, от новых к старым: повтор гонит лишь
     красные, и журнал его хода уже не несёт прежних зелёных — цепочка повторов иначе стала бы
-    полным прогоном. Имя, замеченное (зелёным или красным) в более новом ходе, из старого не берётся."""
+    полным прогоном. Имя, замеченное (зелёным или красным) в более новом ходе, из старого не берётся.
+    Ход без вердикта выбора (оборван, не дошёл) не судит: его «ПЛОХО (код 2)» — обрыв, не красное."""
     credited: dict[str, str] = {}
     open_names = list(names)
     for row in reversed(rows(journal)):
         data = row["data"]
         gates = Path(str(data.get("журнал_ворот") or ""))
         before = str(data.get("срез_проекта") or "")
-        if (row.get("src") != PUBLISHER or data.get("прошлый_sha_проекта") != past or not open_names
+        if (row.get("src") != PUBLISHER or data.get("ворота") not in SELECTION_JUDGED
+                or data.get("прошлый_sha_проекта") != past or not open_names
                 or not row_age_ok(row, hours) or not HEX40.match(before)
                 or not fnmatch.fnmatchcase(gates.name, "release-train-gates-*.log")
                 or gates.parent.resolve() != journal.parent.resolve()

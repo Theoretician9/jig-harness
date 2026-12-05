@@ -15,12 +15,13 @@ jobs/<id>, results/<id>.
   отменить <id>                           runner-job стоп
 
 Ответ «готов» — {"свободно_гб", "версии": {"git", "python3", "bash"},
-"мест_свободно": {"всего", "под_ворота"}, "sha_входа"}; образ не смонтирован —
+"мест_свободно": {"всего", "под_ворота"}, "sha_якоря"}; образ не смонтирован —
 {"ошибка": "образ не смонтирован"} и код 1.
 
-entry_sha(files) — хеш кода стороны runner; клиент (scripts/remote-run.py)
-грузит этот файл по пути и считает тот же хеш по harness/runner/* своего
-master (§7.7): не равны — «вход устарел».
+anchor_sha(files) — хеш якоря: кода, который ставит root (ANCHOR); клиент
+(scripts/remote-run.py) грузит этот файл по пути и считает тот же хеш по якорным
+файлам harness/runner/ своего master (§7.7): не равны — «вход устарел».
+Груз (CARGO: ступени коробки) едет с заданием и в хеш якоря не входит.
 
 Запуск: runner-entry (из sshd) · runner-entry --selftest (без сервера).
 """
@@ -44,6 +45,10 @@ REPOS = ("project", "package")
 ID_COMMANDS = {"прогнать": "run", "состояние": "state", "итог": "result", "отменить": "cancel"}
 JOB = ["sudo", "-n", "/usr/local/sbin/runner-job"]
 REFUSED = 2
+# Якорь ставит root редко; груз исполняется в коробке и едет с каждым заданием (runner-boot).
+# Пробы runner-probe-*.sh не входят никуда: на runner их ничто не исполняет.
+ANCHOR = ("runner-entry", "runner-job", "runner-collect", "runner-setup.sh", "runner-boot")
+CARGO = ("runner-prepare", "runner-run")
 
 
 class Refused(Exception):
@@ -88,10 +93,19 @@ def entry_sha(files: dict[str, bytes]) -> str:
     return digest.hexdigest()
 
 
-def entry_sha_dir(directory: Path) -> str:
-    """entry_sha обычных файлов каталога (без подкаталогов)."""
-    return entry_sha({p.name: p.read_bytes() for p in Path(directory).iterdir()
-                      if p.is_file() and not p.is_symlink()})
+def anchor_sha(files: dict[str, bytes]) -> str:
+    """entry_sha якорных файлов; отсутствующий в хеш не входит."""
+    return entry_sha({name: data for name, data in files.items() if name in ANCHOR})
+
+
+def cargo_sha(files: dict[str, bytes]) -> str:
+    return entry_sha({name: data for name, data in files.items() if name in CARGO})
+
+
+def dir_files(directory: Path) -> dict[str, bytes]:
+    """Обычные файлы каталога (без подкаталогов и ссылок): имя → содержимое."""
+    return {p.name: p.read_bytes() for p in Path(directory).iterdir()
+            if p.is_file() and not p.is_symlink()}
 
 
 def stand_root() -> str | None:
@@ -147,7 +161,7 @@ def ready(root: Path, stand: bool) -> int:
                    "python3": sys.version.split()[0],
                    "bash": first_line(["bash", "--version"])},
         "мест_свободно": free_slots(root),
-        "sha_входа": entry_sha_dir(code_dir(stand)),
+        "sha_якоря": anchor_sha(dir_files(code_dir(stand))),
     }
     print(json.dumps(answer, ensure_ascii=False))
     return 0
@@ -246,21 +260,27 @@ def selftest() -> int:
         check(f"разобрано: {command}", expected, outcome(command))
 
     base = {"runner-job": b"job", "runner-entry": b"entry"}
-    check("sha_входа: 64 hex", True, bool(re.fullmatch(r"[0-9a-f]{64}", entry_sha(base))))
-    check("sha_входа: порядок словаря не важен", entry_sha(base),
+    check("entry_sha: 64 hex", True, bool(re.fullmatch(r"[0-9a-f]{64}", entry_sha(base))))
+    check("entry_sha: порядок словаря не важен", entry_sha(base),
           entry_sha(dict(reversed(list(base.items())))))
-    check("sha_входа: правка содержимого меняет хеш", False,
+    check("entry_sha: правка содержимого меняет хеш", False,
           entry_sha(base) == entry_sha({**base, "runner-job": b"job2"}))
-    check("sha_входа: новый файл меняет хеш", False,
+    check("entry_sha: новый файл меняет хеш", False,
           entry_sha(base) == entry_sha({**base, "runner-run": b""}))
-    check("sha_входа: склейка имени и содержимого различима", False,
+    check("entry_sha: склейка имени и содержимого различима", False,
           entry_sha({"a": b"bc"}) == entry_sha({"ab": b"c"}))
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         for name, data in base.items():
             (Path(tmp) / name).write_bytes(data)
         (Path(tmp) / "подкаталог").mkdir()
-        check("sha_входа с диска = sha_входа словаря", entry_sha(base), entry_sha_dir(Path(tmp)))
+        check("файлы каталога = словарь", base, dir_files(Path(tmp)))
+    moved = {**base, "runner-run": b"run", "runner-probe-x.sh": b"p"}
+    check("sha_якоря: правка груза и пробы не двигает", anchor_sha(base), anchor_sha({**base, "runner-run": b"run2",
+          "runner-probe-x.sh": b"p"}))
+    check("sha_якоря: правка якоря двигает", False, anchor_sha(moved) == anchor_sha({**moved, "runner-job": b"job2"}))
+    check("sha_груза: правка якоря не двигает", cargo_sha(moved), cargo_sha({**moved, "runner-job": b"job2"}))
+    check("sha_груза: правка груза двигает", False, cargo_sha(moved) == cargo_sha({**moved, "runner-run": b"run2"}))
 
     print(f"SELFTEST runner-entry: {'зелёный' if not failures else 'КРАСНЫЙ'} "
           f"(путей {paths}, ПЛОХО {len(failures)})")

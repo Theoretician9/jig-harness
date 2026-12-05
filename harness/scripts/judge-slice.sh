@@ -1,0 +1,244 @@
+# shellcheck shell=bash
+# judge-slice.sh — судья среза: один у поезда выпусков (publish.sh) и у очереди слияния (merge-queue.py).
+#
+# «Окружение поезда» в двух копиях расходилось: очередь судила живыми проектом и пакетом и пропускала
+# то, что поезд находил красным в срезе. Здесь оно одно: проверки идут с PROJECT_DIR = дерево среза и
+# HARNESS_STARTER = вид пакета, карточки агентов пересобраны под дерево.
+#
+#   bash scripts/judge-slice.sh --дерево <каталог> (--пакет <вид> | --пакет-sha <sha>) --журнал <файл> \
+#        (--диапазон <прошлый>..<срез> | --имена "<a|b>" [--всё])
+#   --диапазон — путь поезда: ядро release-train.yaml, выбор select-checks.py --поезд, повтор зелёных;
+#   --имена    — путь очереди: выбор уже сделан по задетому пачкой, ядра и повтора нет;
+#   --пакет-sha — вид пакета на этом sha строит сам судья (в JUDGE_VIEW_PARENT, иначе в TMPDIR; объекты
+#                 — из JUDGE_PACKAGE_REPO или PACKAGE_DIR) и убирает его на выходе.
+# Код: 0 зелёный, 1 красный, 2 не дошли. Вывод ворот — в stdout (и в журнал): красные — строками
+# «  ПЛОХО · имя (код N)». Файл подключается publish.sh (функции) и запускается сам (режим по BASH_SOURCE).
+
+SCRIPTS_REAL="${SCRIPTS_REAL:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}"
+TRAIN_CONFIG="${TRAIN_CONFIG:-harness/config/release-train.yaml}"
+TRAIN_JOURNAL="${TRAIN_JOURNAL:-release-train.jsonl}"
+TRAIN_PREV_PROJECT="${TRAIN_PREV_PROJECT:-}" TRAIN_SLICE_PROJECT="${TRAIN_SLICE_PROJECT:-}"
+TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES=""
+TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
+TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0
+declare -p CLEANUP_DIRS > /dev/null 2>&1 || CLEANUP_DIRS=()
+declare -F say > /dev/null || say() { printf '%s\n' "$*"; }
+
+# Потолок из release-train.yaml, минуты → секунды.
+train_ceiling_sec() { # $1=release-train.yaml $2=ключ [$3=вложенный ключ]
+    python3 -I -c 'import sys, yaml
+value = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+for key in sys.argv[2:]:
+    value = value[key]
+print(float(value) * 60)' "$@"
+}
+
+# Сборщик, номер выпуска и судья чистоты читают пакет как каталог с HEAD. Срез — не HEAD,
+# поэтому им дан вид пакета на срезе: свой .git на объектах пакета (alternates) и с теми же
+# удалёнными — их адреса судья ищет в сборке. Сам пакет не трогается.
+train_package_view() { # $1=sha среза → PACKAGE_VIEW; 1 — отказ
+    local view objects remote
+    view=$(mktemp -d -p "${JUDGE_VIEW_PARENT:-${TMPDIR:-/tmp}}" publish-train-package-XXXXXX) || { say "ОТКАЗ: каталог вида пакета не создан"; return 1; }
+    CLEANUP_DIRS+=("$view")
+    objects="$(git -C "$PACKAGE_DIR" rev-parse --path-format=absolute --git-common-dir)/objects"
+    if ! { git init -q "$view" && printf '%s\n' "$objects" > "$view/.git/objects/info/alternates" \
+           && git -C "$view" -c advice.detachedHead=false checkout -q --detach "$1"; }; then
+        say "ОТКАЗ: вид пакета на срезе ${1:0:12} не собран"; return 1
+    fi
+    for remote in $(git -C "$PACKAGE_DIR" remote); do
+        git -C "$view" remote add "$remote" "$(git -C "$PACKAGE_DIR" remote get-url "$remote")" || return 1
+    done
+    PACKAGE_VIEW="$view"
+}
+
+# Ядро — стоп-список release-train.yaml: любой красный — срез не едет.
+train_core() { # $1=корень (release-train.yaml, scripts/) $2=журнал ворот → 0 зелёное, 1 красное, 2 не дошло
+    local spisok imya komanda ceiling rc
+    if ! ceiling=$(train_ceiling_sec "$1/$TRAIN_CONFIG" ядро_потолок_мин 2>&1); then
+        TRAIN_CORE="не прочитано"; say "ОТКАЗ: потолок ядра не прочитан из $TRAIN_CONFIG: ${ceiling:0:200}"; return 1
+    fi
+    if ! spisok=$(python3 -I - "$1/$TRAIN_CONFIG" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" 2>&1 <<'PY'
+import sys, yaml
+данные, прошлый, срез = sys.argv[1:4]
+for пункт in (yaml.safe_load(open(данные, encoding="utf-8")) or {}).get("ядро") or []:
+    команда = str(пункт["команда"]).replace("{прошлый}", прошлый).replace("{срез}", срез)
+    print(f"{пункт['имя']}\t{команда}")
+PY
+    ) || [ -z "$spisok" ]; then
+        TRAIN_CORE="не прочитано"; say "ОТКАЗ: ядро поезда не прочитано из $TRAIN_CONFIG: ${spisok:0:200}"; return 1
+    fi
+    while IFS=$'\t' read -r imya komanda; do
+        (cd "$1" && timeout --kill-after=30 "$ceiling" bash -c "$komanda") >> "$2" 2>&1 < /dev/null; rc=$?
+        case "$rc" in
+            0) ;;
+            124|137) TRAIN_CORE="не дошло: $imya"; return 2 ;;
+            *) TRAIN_CORE="красное: $imya"; say "ОТКАЗ: красное ядро — «$imya». Хвост:"; tail -5 "$2"; return 1 ;;
+        esac
+    done <<< "$spisok"
+    TRAIN_CORE="зелёное"
+}
+
+# Повтор поезда не гоняет заново то, что зелёно в прошлых ходах того же выпуска и не задето сдвигом
+# (правила зачёта — train_journal.py reuse). Кладёт выбор МИНУС зачтённое в TRAIN_TO_RUN, число
+# зачтённых — в TRAIN_REUSED; без подстановки вывода: переменные нужны этой же оболочке.
+train_reuse_green() { # $1=каталог скриптов среза $2=журнал ворот $3=выбор через |
+    local root hours found credited
+    root=$(dirname "$1"); TRAIN_REUSED=0 TRAIN_TO_RUN=$3
+    hours=$(python3 -I -c 'import sys, yaml
+v = (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("повтор_зелёных_ч")
+print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "")' \
+        "$root/$TRAIN_CONFIG" 2>/dev/null)
+    [ -n "$hours" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
+        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$3" 2>>"$2")
+    [ -n "${found:-}" ] || return 0
+    credited=${found#* }
+    TRAIN_REUSED=$(printf '%s' "$credited" | tr '|' '\n' | grep -c .)
+    say "зачтено $TRAIN_REUSED зелёных среза ${found:0:8}"
+    TRAIN_TO_RUN=$(printf '%s' "$3" | tr '|' '\n' | grep -vxFf <(printf '%s' "$credited" | tr '|' '\n') | paste -sd'|' -)
+}
+
+# Выбор — проверки gates.sh, задетые диапазоном (select-checks.py --поезд). Дольше потолка —
+# «не дошли»: молчание ворот не читается успехом. Код ворот не судья: карантин гасит его для
+# старой поломки в дереве, а поезд везёт срез к копиям — красная в диапазоне стоит и в карантине.
+# $3 — ключ выбора: --поезд (срез, без «живого») или --живое (только оно, см. train_live).
+train_selection() { # $1=каталог скриптов $2=журнал ворот [$3=ключ выбора] → 0 зелёный, 1 красный, 2 не дошли
+    local imena potolok
+    TRAIN_RED=0
+    imena=$(python3 -I "$1/select-checks.py" --корень "$(dirname "$1")" "${3:---поезд}" --имена \
+                    --диапазон "$TRAIN_PREV_PROJECT..$TRAIN_SLICE_PROJECT" 2>>"$2") || return 2
+    TRAIN_SELECTED=$(printf '%s' "$imena" | tr '|' '\n' | grep -c .)
+    TRAIN_SELECTED_NAMES=$(printf '%s' "$imena" | sed 's/|/, /g')
+    [ -n "$imena" ] || return 0
+    [ "${3:---поезд}" = --поезд ] && { train_reuse_green "$1" "$2" "$imena"; imena=$TRAIN_TO_RUN; [ -n "$imena" ] || return 0; }
+    potolok=$(train_ceiling_sec "$(dirname "$1")/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
+    # --всё: тяжёлую пробу, названную во входы_проб, выбор берёт, а без флага gates.sh её не гонит.
+    judge_run_named "$1" "$2" "$imena" --всё "$potolok"
+}
+
+# Прогон названных проверок gates.sh и разбор итога — общий для поезда и очереди: красные, карантин,
+# не прогнанное. JUDGE_GATES_RC — код самих ворот (очередь судит им, поезд — разобранным счётом).
+judge_run_named() { # $1=каталог скриптов $2=журнал ворот $3=имена через | $4=«--всё» или пусто $5=потолок, с (пусто — без своего) → 0 зелёный, 1 красный, 2 не дошли
+    local rc nachalo itog krasnye karantin neprognano imya held=() fresh=() runner=()
+    [ -z "${5:-}" ] || runner=(timeout --kill-after=30 "$5")
+    TRAIN_RED=0
+    nachalo=$(( $(wc -l < "$2") + 1 ))
+    "${runner[@]}" bash "$1/gates.sh" --только "$3" ${4:+"$4"} >> "$2" 2>&1 < /dev/null; rc=$?
+    JUDGE_GATES_RC=$rc
+    case "$rc" in 124|137) return 2 ;; esac
+    itog=$(tail -n +"$nachalo" "$2")
+    TRAIN_RED=$(printf '%s\n' "$itog" | sed -n 's/^=== итог: зелёных [0-9]*, красных \([0-9]*\).*/\1/p' | tail -1)
+    krasnye=$(printf '%s\n' "$itog" | sed -n 's/^  ПЛОХО · \(.*\) (код [0-9]*).*/\1/p' | sort -u)
+    karantin=$(printf '%s\n' "$itog" | sed -n 's/^  карантин · \(.*\) — красный, .*/\1/p' | sort -u)
+    # Выбранное, но не прогнанное, судится красным кодом выхода без строки «ПЛОХО ·»: имя берём из
+    # «выбрано, не прогнано» — отказ называет его, а не «код ворот без имён».
+    neprognano=$(printf '%s\n' "$itog" | sed -n 's/^  выбрано, не прогнано: [0-9]* (\(.*\))$/\1/p' | tail -1 | sed 's/, /\n/g')
+    # Красная под годной карточкой карантина срез не держит (просроченная карточка строки «карантин ·»
+    # не получает — красная считается новой), но ходит именем в замок 1, запись хода и просьбу кнопки.
+    while IFS= read -r imya; do
+        [ -n "$imya" ] || continue
+        if grep -qxF -- "$imya" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi
+    done <<< "$krasnye"
+    while IFS= read -r imya; do
+        [ -n "$imya" ] && fresh+=("$imya (не прогнано)")
+    done <<< "$neprognano"
+    TRAIN_QUARANTINED=${#held[@]}
+    TRAIN_QUARANTINED_NAMES=$(printf '%s\n' "${held[@]}" | paste -sd, - | sed 's/,/, /g')
+    TRAIN_RED_NAMES=$(printf '%s\n' "${fresh[@]}" | paste -sd, - | sed 's/,/, /g')
+    # Счёт итога — до вычета: красная без разобранного имени остаётся новой и стоит.
+    [[ "$TRAIN_RED" =~ ^[0-9]+$ ]] && TRAIN_RED=$(( TRAIN_RED - TRAIN_QUARANTINED ))
+    [ "$rc" = 0 ] && [ "$TRAIN_RED" = 0 ] && return 0
+    return 1
+}
+
+train_judge_slice() { # $1=дерево проекта на срезе $2=журнал ворот → 0 пустить, 1 стоп
+    local t0 rc quarantined=""
+    # Проверки берут проект по паспорту (PROJECT_DIR), а пакет — через katalog_paketa()
+    # (HARNESS_STARTER): без этих двух они судили бы живые проект и пакет, которые очередь
+    # двигает во время ворот, а не срез.
+    local -x PROJECT_DIR="$1" HARNESS_STARTER="$PACKAGE_VIEW"
+    judge_cards "$1" "$2"
+    t0=$(date +%s)
+    train_core "$1" "$2"; rc=$?
+    TRAIN_SEC_CORE=$(( $(date +%s) - t0 ))
+    case "$rc" in
+        1) TRAIN_STATE="красное ядро"; TRAIN_GATES="$TRAIN_STATE"; return 1 ;;
+        2) TRAIN_STATE="не дошли"; TRAIN_GATES="$TRAIN_STATE"
+           say "ОТКАЗ: ядро поезда не дошло за потолок — «${TRAIN_CORE#не дошло: }»; журнал: $2"; return 1 ;;
+    esac
+    t0=$(date +%s)
+    train_selection "$1/scripts" "$2"; rc=$?
+    TRAIN_SEC_SELECTION=$(( $(date +%s) - t0 ))
+    [ "$TRAIN_QUARANTINED" -gt 0 ] && quarantined=", в карантине $TRAIN_QUARANTINED: $TRAIN_QUARANTINED_NAMES"
+    say "замок 1 · ворота поезда: диапазон ${TRAIN_PREV_PROJECT:0:8}..${TRAIN_SLICE_PROJECT:0:8}, выбрано ${TRAIN_SELECTED:-?}, красных ${TRAIN_RED:-?}$quarantined, ядро $TRAIN_CORE, секунд $((TRAIN_SEC_CORE + TRAIN_SEC_SELECTION))"
+    case "$rc" in
+        0) TRAIN_GATES="зелёные"; return 0 ;;
+        2) TRAIN_STATE="не дошли"
+           say "ОТКАЗ: ворота поезда не дошли (предел выбора или сбой выбора) — срез не судим; журнал: $2" ;;
+        *) TRAIN_STATE="красный выбор"
+           say "ОТКАЗ: красные в выборе: ${TRAIN_RED_NAMES:-код ворот без имён, см. $2} — срез не едет" ;;
+    esac
+    TRAIN_GATES="$TRAIN_STATE"
+    return 1
+}
+
+# Окружение, общее для обоих путей: карточки агентов несут путь проекта — собранные под живое дерево,
+# они не равны сборке под PROJECT_DIR среза, и сторож запуска помощников отказывает каждой пробе.
+judge_cards() { # $1=дерево проекта $2=журнал ворот
+    (cd "$1" && python3 -I scripts/self-prompt.py --карточки --в "$1/.claude/agents") >> "$2" 2>&1 \
+        || say "карточки агентов в дереве среза не пересобраны — пробы сторожа запуска покраснеют; журнал: $2"
+}
+
+# Путь очереди: названные проверки в дереве ветки, без ядра и без своего выбора. Потолок — у очереди
+# (она гасит прогон сама). Код судят сами ворота: карантин гасит его для старой поломки в дереве.
+judge_names() { # $1=дерево проекта $2=журнал ворот $3=имена через | $4=«--всё» или пусто → 0 зелёный, 1 красный
+    local -x PROJECT_DIR="$1" HARNESS_STARTER="$PACKAGE_VIEW"
+    judge_cards "$1" "$2"
+    judge_run_named "$1/scripts" "$2" "$3" "$4" ""
+    [ "$JUDGE_GATES_RC" = 0 ]
+}
+
+judge_main() {
+    local tree="" view="" sha="" log="" range="" names="" all="" have_names=0 rc
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --дерево) tree=${2:-}; shift 2 ;;
+            --пакет) view=${2:-}; shift 2 ;;
+            --пакет-sha) sha=${2:-}; shift 2 ;;
+            --журнал) log=${2:-}; shift 2 ;;
+            --диапазон) range=${2:-}; shift 2 ;;
+            --имена) names=${2:-}; have_names=1; shift 2 ;;
+            --всё) all=--всё; shift ;;
+            *) say "judge-slice: неизвестный ключ «$1»"; return 2 ;;
+        esac
+    done
+    if [ ! -d "$tree" ] || [ -z "$log" ] || { [ -z "$view" ] && [ -z "$sha" ]; } \
+       || { [ -z "$range" ] && [ "$have_names" = 0 ]; }; then
+        say "judge-slice: нужны --дерево, --журнал, --пакет или --пакет-sha, --диапазон или --имена"; return 2
+    fi
+    tree=$(cd "$tree" && pwd)
+    if [ -n "$sha" ]; then
+        PACKAGE_DIR="${JUDGE_PACKAGE_REPO:-${PACKAGE_DIR:-${HARNESS_STARTER:-}}}"
+        trap 'rm -rf "${CLEANUP_DIRS[@]}"' EXIT
+        train_package_view "$sha" || return 2
+        view=$PACKAGE_VIEW
+    fi
+    PACKAGE_VIEW=$view
+    : >> "$log"
+    local before; before=$(wc -l < "$log")
+    if [ "$have_names" = 1 ]; then
+        judge_names "$tree" "$log" "$names" "$all"; rc=$?
+        rc=$(( rc == 0 ? 0 : 1 ))
+    else
+        TRAIN_PREV_PROJECT=${range%%..*} TRAIN_SLICE_PROJECT=${range##*..}
+        train_judge_slice "$tree" "$log"; rc=$?
+        [ "$rc" = 0 ] || { [ "$TRAIN_STATE" = "не дошли" ] && rc=2 || rc=1; }
+    fi
+    tail -n +"$((before + 1))" "$log"
+    return "$rc"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    set -uo pipefail
+    judge_main "$@"
+    exit $?
+fi

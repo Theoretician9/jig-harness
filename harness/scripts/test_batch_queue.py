@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,7 @@ from selftest_cases import Cases  # noqa: E402
 
 QUEUE = Path(os.environ.get("HARNESS_BATCH_QUEUE") or HERE / "lib" / "batch_queue.py")
 BUSY_RC = 75
+ORPHAN_LINE = "очередь: исполнитель умер после конца вывода, код захода не получен"
 
 cases = Cases()
 check = cases.check
@@ -790,6 +792,189 @@ def heavy_alarm_busy_runner(tmp: Path) -> None:
           (0, 1, before), (r.returncode, len(s.runs()), len(s.alert_calls())))
 
 
+HOUR = 3600
+
+# Первая заявка «идёт 25 ч»: под замком очереди сдвигает `с` чужой заявки на 25 ч назад —
+# столько та прождала за ней. Кончает кодом из 4-го довода (0 — итог, 75 — срез занят).
+AGE_SHIFT = '''#!/usr/bin/env python3
+import fcntl, json, sys
+place, other, hours = sys.argv[1], sys.argv[2], float(sys.argv[3])
+with open(place + "/очередь.lock", "a+") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    state = json.load(open(place + "/очередь.json", encoding="utf-8"))
+    for request in state["заявки"]:
+        if request["знак"] == other:
+            request["с"] -= hours * 3600
+    with open(place + "/очередь.json", "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False)
+print("=== долгий заход стенда кончен ===", flush=True)
+sys.exit(int(sys.argv[4]) if len(sys.argv) > 4 else 0)
+'''
+
+# Заход, который кончил вывод (EOF), а затем повис: исполнитель стоит в proc.wait(), и его
+# убивают. Второй вызов — «повтор», чтобы перегон был виден.
+EOF_THEN_HANG = '''#!/usr/bin/env python3
+import os, sys, time
+calls, marker = sys.argv[1], sys.argv[2]
+with open(calls, "a", encoding="utf-8") as fh:
+    fh.write("заход\\n")
+if os.path.exists(marker):
+    print("повтор: заход прогнан второй раз", flush=True)
+    sys.exit(0)
+open(marker, "w").close()
+print("=== мутационная проба: покраснели как надо 7, дыр 1, из кэша 0 ===", flush=True)
+os.close(1)
+os.close(2)
+time.sleep(120)
+'''
+
+
+def lost_events(s: Heavy) -> list[dict]:
+    rows = []
+    for path in s.logs.rglob("*.jsonl"):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("event") == "heavy.lost":
+                rows.append(row)
+    return rows
+
+
+def heavy_busy_is_not_a_run(tmp: Path) -> None:
+    """А(возраст-75). 25 ч срез отвечал «занято» (75) — ни один заход не прошёл. Поломка:
+    75 считается концом работы — и заявка за вечно занятым срезом не теряется никогда."""
+    s = Heavy(tmp / "б0б")
+    s.set(rc=0)
+    shifter = _write(s.main / "age_shift.py", AGE_SHIFT)
+    busy = s.request("з0", label="занято")
+    busy["команда"] = [sys.executable, str(shifter), str(s.place), "з1", "25", str(BUSY_RC)]
+    s.seed(busy, s.request("з1", label="ждёт"))
+    s.serve()
+    check("А(возраст-75) 25 ч только «занято» (75) → ждущая «потеряна», heavy.lost, не прогнана",
+          (True, True, []), (lost(s.result("з1")), bool(lost_events(s)), [r["метка"] for r in s.runs()]))
+
+
+def heavy_orphan_age_from_take(tmp: Path) -> None:
+    """А(возраст-сирота). Подана 43 ч назад, взята 21 ч назад, исполнитель умер. Поломка:
+    возраст сироты считается от подачи — отработавшая заявка закрывается как заброшенная."""
+    s = Heavy(tmp / "б1")
+    s.set(rc=0)
+    s.seed(s.request("з1", с=time.time() - 43 * HOUR, взята=time.time() - 21 * HOUR, заход=dead_pid()))
+    s.serve()
+    result = s.result("з1") or {}
+    check("А(возраст-сирота) сирота с заходом не «потеряна», heavy.lost нет, заход дан снова, итог 0",
+          (False, 0, 1, 0), (lost(result), len(lost_events(s)), len(s.runs()), result.get("код")))
+
+
+def heavy_age_after_long_first(tmp: Path) -> None:
+    """А(возраст-за-долгим). Вторая заявка ждёт за первой, шедшей «25 ч». Поломка: точка
+    отсчёта возраста — подача, без конца чужого захода."""
+    s = Heavy(tmp / "б2")
+    s.set(rc=0)
+    shifter = _write(s.main / "age_shift.py", AGE_SHIFT)
+    first = s.request("з1", label="первая")
+    first["команда"] = [sys.executable, str(shifter), str(s.place), "з2", "25"]
+    s.seed(first, s.request("з2", label="вторая"))
+    s.serve()
+    second = s.result("з2") or {}
+    check("А(возраст-за-долгим) вторая, прождавшая 25 ч за чужим заходом: прогнана, итог 0, heavy.lost нет",
+          (0, ["вторая"], 0, False),
+          ((s.result("з1") or {}).get("код"), [r["метка"] for r in s.runs()], len(lost_events(s)), lost(second)))
+
+
+def heavy_result_survives_executor_death(tmp: Path) -> None:
+    """А(итог-до-wait). Заход напечатал итог и закрыл вывод, исполнитель убит в proc.wait().
+    Поломки: итог пишется только после wait; итог сохранён, но сирота его не читает и перегоняет."""
+    s = Heavy(tmp / "б3")
+    calls, marker = s.tmp / "б3-заходы.log", s.tmp / "б3-маркер"
+    script = _write(s.main / "eof_hang.py", EOF_THEN_HANG)
+    request = s.request("з1", label="eof")
+    request["команда"] = [sys.executable, str(script), str(calls), str(marker)]
+    s.seed(request)
+    proc = subprocess.Popen([sys.executable, str(s.queue), "--дослужить"], env=s.env(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    run_log = s.place / "заход.log"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if run_log.is_file() and "=== мутационная проба" in run_log.read_text(encoding="utf-8", errors="replace"):
+            break
+        time.sleep(0.1)
+    time.sleep(2)  # исполнитель дочитал до EOF и встал в proc.wait()
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    s.serve()
+    result = s.result("з1") or {}
+    lines = "\n".join(result.get("строки") or [])
+    runs = calls.read_text(encoding="utf-8").count("заход") if calls.is_file() else 0
+    check("А(итог-до-wait) итог захода записан строками, не потеряна, заход один, heavy.lost нет",
+          (True, False, 1, 0),
+          ("=== мутационная проба: покраснели как надо 7, дыр 1" in lines, lost(result), runs, len(lost_events(s))))
+    # Итог сироты — 1 (не 0: код захода не получен; не 2: это не потеря), со строкой очереди.
+    check("А(итог-до-wait) сирота с сохранённым итогом закрыта кодом 1 со строкой о смерти исполнителя",
+          (1, True), (result.get("код"), ORPHAN_LINE in lines))
+
+
+def heavy_lost_event_fields(tmp: Path) -> None:
+    """А(поля-потери). heavy.lost «по возрасту» несёт с, взята, возраст_ч. Поломка: поля есть, но пустые."""
+    s = Heavy(tmp / "б4")
+    s.set(rc=BUSY_RC)
+    submitted = time.time() - 25 * HOUR
+    # Взята 24,5 ч назад: возраст «от подачи» (25) и «от взятия» (24,5) расходятся,
+    # и проба видит, от чего считан возраст_ч.
+    taken = time.time() - 24.5 * HOUR
+    s.seed(s.request("з1", с=submitted, взята_прежде=taken))
+    s.serve()
+    data = (lost_events(s) or [{}])[-1].get("data") or {}
+    age = data.get("возраст_ч")
+    check("А(поля-потери) heavy.lost несёт «с», «взята», «возраст_ч» ≈ 25 (от подачи, не от взятия)",
+          (True, True, True),
+          (isinstance(data.get("с"), (int, float)) and abs(data["с"] - submitted) < 5,
+           isinstance(data.get("взята"), (int, float)) and abs(data["взята"] - taken) < 5,
+           isinstance(age, (int, float)) and 24.9 <= age <= 25.2))
+
+
+def heavy_busy_after_take_is_lost(tmp: Path) -> None:
+    """А(взята-75). Своя заявка взята в заход, пока ей 25 ч, и получила 75. Поломка: 75
+    переносит взятие в «взята_прежде» — заявка молодеет на каждом тике и не теряется никогда."""
+    s = Heavy(tmp / "б5")
+    shifter = _write(s.main / "age_shift.py", AGE_SHIFT)
+    request = s.request("з1", label="своя")
+    request["команда"] = [sys.executable, str(shifter), str(s.place), "з1", "25", str(BUSY_RC)]
+    s.seed(request)
+    s.serve()
+    check("А(взята-75) взята, 75, подана 25 ч назад → «потеряна», heavy.lost",
+          (True, 1), (lost(s.result("з1")), len(lost_events(s))))
+
+
+def heavy_progress_rounds_bounded(tmp: Path) -> None:
+    """А(круг-с-ходом). Заявка каждый заход «не догнана, новых мутаций 5»: попытку не тратит,
+    а свой же заход молодит её точку отсчёта. Поломка: круг ничем не ограничен — заход вечно."""
+    s = Heavy(tmp / "б6")
+    s.set(rc=1, lines={"hr.a": "не догнана, новых мутаций 5" + SHORT_TAIL})
+    s.seed(s.request("за", ["hr.a"]))
+    for _ in range(30):
+        s.serve()
+        if s.result("за"):
+            break
+        s.edit("за", не_раньше=0)
+    result = s.result("за") or {}
+    check("А(круг-с-ходом) круг с ходом кончен «потеряна» с heavy.lost, но позже трёх попыток",
+          (True, True, True), (lost(result), len(lost_events(s)) == 1, 3 < len(s.runs()) < 30))
+
+
+def heavy_history_unread_is_not_a_run(tmp: Path) -> None:
+    """А(история-не-заход). История не прочитана — команда не звана. Поломка: такой «заход»
+    ставит заход_кончен и молодит все ждущие заявки, хотя работы не было."""
+    s = Heavy(tmp / "б7")
+    s.history_rc.write_text("2", encoding="utf-8")
+    s.seed(s.request("за", ["hr.a"]))
+    s.serve()
+    check("А(история-не-заход) история не прочитана → команда не звана, заход_кончен не поставлен",
+          (0, None), (len(s.runs()), s.state().get("заход_кончен")))
+
+
 HEAVY_PROBES = (("А тревога при занятом исполнителе", heavy_alarm_busy_runner), ("А 75", heavy_busy_returns), ("А смерть", heavy_runner_death),
                 ("А итог по id", heavy_own_results), ("А недогнана с ходом", heavy_short_progress),
                 ("А возраст", heavy_age),
@@ -797,7 +982,12 @@ HEAVY_PROBES = (("А тревога при занятом исполнителе
                 ("А замок и срез", heavy_lock_and_slice), ("А среда", heavy_env),
                 ("А смерть заявителя", heavy_requester_killed), ("А дубль", heavy_duplicate),
                 ("А старая заявка", heavy_old_request), ("А история", heavy_history_step),
-                ("А выключатель", heavy_switch_off), ("А пустая команда", heavy_empty_command))
+                ("А выключатель", heavy_switch_off), ("А пустая команда", heavy_empty_command),
+                ("А возраст за 75", heavy_busy_is_not_a_run), ("А возраст сироты", heavy_orphan_age_from_take),
+                ("А возраст за долгим", heavy_age_after_long_first),
+                ("А итог до wait", heavy_result_survives_executor_death), ("А поля потери", heavy_lost_event_fields),
+                ("А взята и 75", heavy_busy_after_take_is_lost), ("А круг с ходом", heavy_progress_rounds_bounded),
+                ("А история не заход", heavy_history_unread_is_not_a_run))
 
 
 def main() -> int:

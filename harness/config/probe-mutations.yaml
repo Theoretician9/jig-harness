@@ -2972,9 +2972,9 @@
     - 'долг свеж: каждое имя долга всё ещё читает пакет мимо искателя'
   # Беда карантина: красные все под карточкой, но код ворот ненулевой — ход обязан отказать.
   scripts/publish.sh#train_quarantine_trouble:
-    механизм: scripts/publish.sh
+    механизм: scripts/judge-slice.sh
     доказательство: bash scripts/publish.sh --selftest
-    подмена: '-'
+    подмена: из-копии
     мутация:
     - 's@^    \[ "\$rc" = 0 \] && \[ "\$TRAIN_RED" = 0 \] && return 0$@    [ "$TRAIN_RED" = 0 ] \&\& return 0@'
     мутация_случай:
@@ -4094,38 +4094,26 @@
     - 's/^build_in_scratch --заметки || exit 1$/опубликовать_сборку --заметки || exit 1/'
     - 's/^        say "ОТКАЗ: сборка не прошла — $itog"; return 1; }$/        say "ОТКАЗ: сборка не прошла — $itog"; return 0; }/'
     - 's/^    \[\[ "${MERGE_QUEUE_WAIT_MIN:-30}" =~ ^\[0-9\]+$ \]\] || {$/    true || {/'
-    - 's/^    timeout --kill-after=30 "\$potolok" bash /    bash /'
-    - 's/bash -c "\$komanda") >> "\$2" 2>&1 < \/dev\/null; rc=\$?$/bash -c "$komanda"; true) >> "$2" 2>\&1 < \/dev\/null; rc=$?/'
-    - 's/--диапазон "\$TRAIN_PREV_PROJECT..\$TRAIN_SLICE_PROJECT"/--диапазон "$TRAIN_PREV_PROJECT..master"/'
     - 's/paket="\${PACKAGE_VIEW:-\$PACKAGE_DIR}"/paket="$PACKAGE_DIR"/'
     - 's/^    if \[ "\${TRAIN:-0}" = 1 \]; then train_record/    if false; then train_record/'
     - 's@^    ids=$(ids_iz_istorii "$1" "${TRAIN_SLICE_PROJECT:-}"); rc=$?$@    ids=$(ids_iz_istorii "$1"); rc=$?@'
-    - 's/^        if grep -qxF -- "$imya" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi$/        if true; then held+=("$imya"); else fresh+=("$imya"); fi/'
     - 's/^    take_merge_queue_lock "\$1" "\$3" || return 1$/    take_merge_queue_lock "$1" "$3" || return 1; release_merge_queue_lock() { :; }/'
     - 's/^    train_judge_slice "\$TRAIN_TREE" /    train_judge_slice "$PROJECT_DIR" /'
     - 's/^    git -C "\$PROJECT_DIR" worktree remove --force "\$TRAIN_TREE" > \/dev\/null 2>\&1 \\$/    false \\/'
-    - 's/(cd "\$1" \&\& timeout --kill-after=30 "\$ceiling" bash -c/(cd "$1" \&\& bash -c/'
     - 's/^    if ! train_commit_ok "\$TRAIN_SLICE_PROJECT" || ! train_commit_ok "\$TRAIN_PREV_PROJECT"; then$/    if false; then/'
     - 's/^    \[\[ "\$1" =~ ^\[0-9a-f\]{40}\$ \]\] \&\& /    /'
     - 's/ \&\& git -C "\$PROJECT_DIR" cat-file -e "\$1^{commit}" 2>\/dev\/null$//'
     - 's/^    train_record "\$1" ""$/    :/'
     - 's/^    take_train_lock "\$1" || return 1$/    : take_train_lock/'
     - 's/^while os.getppid() == owner:$/while False:/'
-    - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x HARNESS_STARTER="$PACKAGE_VIEW"/'
-    - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x PROJECT_DIR="$1"/'
     - 's/^    train_sweep_trees$/    :/'
     - 's/^    git -C "\$PROJECT_DIR" worktree prune > \/dev\/null 2>\&1$/    :/'
-    - 's/ --только "\$imena" --всё >> / --только "$imena" >> /'
     - 's@    for tree in "$PROJECT_DIR/.claude/worktrees"/release-train-\*; do@    for tree in "$PROJECT_DIR/.claude/worktrees"/*; do@'
     - 's/^    take_train_lock "\$1" || return 1$/    train_sweep_trees; take_train_lock "$1" || return 1/'
     - 's/"в_карантине_имена": п\[18\], /"в_карантине_имена": "", /'
-    - 's/, в карантине \$TRAIN_QUARANTINED: \$TRAIN_QUARANTINED_NAMES"/, в карантине $TRAIN_QUARANTINED"/'
-    - 's/TRAIN_RED=\$(( TRAIN_RED - TRAIN_QUARANTINED ))/TRAIN_RED=$(( TRAIN_RED ))/'
     - 's/^    \[ "\$TRAIN_QUARANTINED" -gt 0 \] \&\& TRAIN_GUARD_ARGS+=(--в-карантине "\$TRAIN_QUARANTINED_NAMES")$/    :/'
     - 's|^    HARNESS_LOG_DIR="\$1" harness_event release-train scripts/publish.sh train.step "\$ishod" --json "\$pola"$|    printf ''%s\\n'' "$pola" >> "$1/$TRAIN_JOURNAL"|'
     - 's/^        з = json.loads(строка)\["data"\]$/        з = json.loads(строка)/'
-    - 's|^    (cd "$1" && python3 -I scripts/self-prompt.py --карточки|    (cd "$1" \&\& python3 scripts/self-prompt.py --карточки|'
-    - 's|^    (cd "$1" && python3 -I scripts/self-prompt.py|    (cd "$1" \&\& true scripts/self-prompt.py|'
     мутация_случай:
     - 'замок 6в не зовёт судью заметок — релиз без новой записи уезжает наружу (БОЛЬНОЙ «беззаписи»)'
     - 'замок 6в не стоит вовсе — релиз без новой записи уезжает наружу (БОЛЬНОЙ «беззаписи»)'
@@ -4139,36 +4127,56 @@
     - 'ранний суд заметок собирает в общем каталоге — просьба кнопки теряет строку личности (БОЛЬНОЙ «ранний суд заметок собирает во временном»)'
     - 'упавшая ранняя сборка — «до кнопки не судится» с кодом 0 (БОЛЬНОЙ «ранняя сборка упала»)'
     - 'дробный предел ожидания очереди — синтаксическая ошибка bash вместо отказа (БОЛЬНОЙ «дробный предел ожидания»)'
-    - 'выбор поезда без предела времени — повисшие ворота ждут, а не «не дошли» (БОЛЬНОЙ «выбор дольше потолка»)'
-    - 'красное ядро поезда не останавливает срез (БОЛЬНОЙ «красное ядро останавливает»)'
-    - 'диапазон поезда до HEAD master, а не до среза — красное вне среза держит выпуск (БОЛЬНОЙ «красное вне диапазона не останавливает»)'
     - 'сборка поезда из пакета, а не из вида на срезе — сдвиг пакета после кнопки рвёт выпуск (БОЛЬНОЙ «согласие на срез переживает сдвиг пакета»)'
     - 'ход поезда не пишется в release-train.jsonl на выходе (ход, оборванный отказом, записан)'
     - 'замок 3 поезда читает трейлеры до HEAD проекта, а не до среза (БОЛЬНОЙ «замок 3 читает трейлеры до среза проекта»)'
-    - 'всякая красная считается карантинной — красная с просроченным карантином едет (БОЛЬНОЙ «красная с просроченным карантином останавливает срез»)'
     - 'поезд держит замок очереди на воротах — очередь ждёт и падает кодом 8 (БОЛЬНОЙ «замок очереди взят на срез и отпущен»)'
     - 'ворота поезда судят живое дерево проекта, а не срез (БОЛЬНОЙ «поломка, влитая в проект во время ворот, не красит срез»)'
     - 'дерево среза не убирается после ворот (БОЛЬНОЙ «починка, влитая после среза… дерево среза убрано»)'
-    - 'ядро поезда без предела времени — повисшее ядро ждёт, а не «не дошли» (БОЛЬНОЙ «ядро дольше потолка»)'
     - 'значения журнала поезда идут в git и bash -c без проверки — команда из журнала исполнена (БОЛЬНОЙ «подлог журнала»)'
     - 'годность sha журнала без формы 40 hex — имя ссылки HEAD проходит (БОЛЬНОЙ «подлог журнала: имя ссылки, а не sha»)'
     - 'годность sha журнала без cat-file — 40 нулей проходят (БОЛЬНОЙ «подлог журнала: 40 нулей, не коммит»)'
     - 'зелёные ворота пишутся только на выходе — дверь того же хода кнопку не просит (БОЛЬНОЙ «пакет ушёл за время ворот»)'
     - 'поезд не берёт свой замок — второй ход идёт вперемешку с первым (БОЛЬНОЙ «второй ход при идущем первом»)'
     - 'держатель замка поезда отпускает его сразу — ворота идут без замка (БОЛЬНОЙ «замок поезда держится и во время ворот»)'
-    - 'ворота среза берут проект по паспорту живым — поломка, влитая во время ворот, красит срез (БОЛЬНОЙ «проверка по паспорту и по каталогу пакета судит срез»)'
-    - 'ворота среза берут пакет через katalog_paketa() живым — поломка пакета во время ворот красит срез (БОЛЬНОЙ «проверка по паспорту и по каталогу пакета судит срез»)'
     - 'дерево среза, оставленное убитым ходом, не снимается (БОЛЬНОЙ «дерево среза, оставленное убитым ходом, снято следующим ходом»)'
     - 'регистрация дерева без каталога остаётся в git worktree list (БОЛЬНОЙ «дерево среза, оставленное убитым ходом, снято»)'
-    - 'выбор поезда без --всё — тяжёлая проба из входы_проб выбрана, но не прогнана (БОЛЬНОЙ «красное вне диапазона не останавливает»: ворота зовутся с --всё)'
     - 'подметание по маске * снимает дерево помощника с незакоммиченной работой (БОЛЬНОЙ «дерево среза, оставленное убитым ходом, снято…; чужое дерево и каталог с файлом целы»)'
     - 'подметание до замка поезда снимает живое дерево идущего хода (БОЛЬНОЙ «второй ход при идущем первом… дерево первого хода цело»)'
     - 'имена карантинных красных не пишутся в запись хода поезда (БОЛЬНОЙ «поезд — ход, оборванный отказом, записан»)'
-    - 'замок 1 поезда не называет карантинные красные (БОЛЬНОЙ «красная в карантине срез не держит, но названа»)'
-    - 'карантинные красные считаются в «красных» хода — срез не едет (БОЛЬНОЙ «красная в карантине срез не держит, но названа»)'
     - 'просьба кнопки поезда не получает имена карантинных красных (БОЛЬНОЙ «просьба кнопки называет карантинные красные»)'
     - 'поезд 17.11: ход дописывается в обход events.emit — строка без event/outcome, поля в корне (ход, оборванный отказом, записан)'
     - 'поезд 17.11: train_journal_find читает поля из корня, а не из data (прошлый выпуск: по записи release-train.jsonl)'
+  # Судья среза вынесен в judge-slice.sh: publish.sh подключает его рядом с собой, и самотест
+  # двери из копии дерева судит испорченного судью.
+  scripts/publish.sh#judge-slice:
+    механизм: scripts/judge-slice.sh
+    доказательство: bash scripts/publish.sh --selftest
+    подмена: из-копии
+    мутация:
+    - 's/^    \[ -z "\${5:-}" \] || runner=(timeout --kill-after=30 "\$5")$/    :/'
+    - 's/bash -c "\$komanda") >> "\$2" 2>&1 < \/dev\/null; rc=\$?$/bash -c "$komanda"; true) >> "$2" 2>\&1 < \/dev\/null; rc=$?/'
+    - 's/--диапазон "\$TRAIN_PREV_PROJECT..\$TRAIN_SLICE_PROJECT"/--диапазон "$TRAIN_PREV_PROJECT..master"/'
+    - 's/^        if grep -qxF -- "$imya" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi$/        if true; then held+=("$imya"); else fresh+=("$imya"); fi/'
+    - 's/(cd "\$1" \&\& timeout --kill-after=30 "\$ceiling" bash -c/(cd "$1" \&\& bash -c/'
+    - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x HARNESS_STARTER="$PACKAGE_VIEW"/g'
+    - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x PROJECT_DIR="$1"/g'
+    - 's/"\$imena" --всё "\$potolok"/"$imena" "" "$potolok"/'
+    - 's/, в карантине \$TRAIN_QUARANTINED: \$TRAIN_QUARANTINED_NAMES"/, в карантине $TRAIN_QUARANTINED"/'
+    - 's/TRAIN_RED=\$(( TRAIN_RED - TRAIN_QUARANTINED ))/TRAIN_RED=$(( TRAIN_RED ))/'
+    - 's|^    (cd "$1" && python3 -I scripts/self-prompt.py --карточки|    (cd "$1" \&\& python3 scripts/self-prompt.py --карточки|'
+    - 's|^    (cd "$1" && python3 -I scripts/self-prompt.py|    (cd "$1" \&\& true scripts/self-prompt.py|'
+    мутация_случай:
+    - 'выбор поезда без предела времени — повисшие ворота ждут, а не «не дошли» (БОЛЬНОЙ «выбор дольше потолка»)'
+    - 'красное ядро поезда не останавливает срез (БОЛЬНОЙ «красное ядро останавливает»)'
+    - 'диапазон поезда до HEAD master, а не до среза — красное вне среза держит выпуск (БОЛЬНОЙ «красное вне диапазона не останавливает»)'
+    - 'всякая красная считается карантинной — красная с просроченным карантином едет (БОЛЬНОЙ «красная с просроченным карантином останавливает срез»)'
+    - 'ядро поезда без предела времени — повисшее ядро ждёт, а не «не дошли» (БОЛЬНОЙ «ядро дольше потолка»)'
+    - 'ворота среза берут проект по паспорту живым — поломка, влитая во время ворот, красит срез (БОЛЬНОЙ «проверка по паспорту и по каталогу пакета судит срез»)'
+    - 'ворота среза берут пакет через katalog_paketa() живым — поломка пакета во время ворот красит срез (БОЛЬНОЙ «проверка по паспорту и по каталогу пакета судит срез»)'
+    - 'выбор поезда без --всё — тяжёлая проба из входы_проб выбрана, но не прогнана (БОЛЬНОЙ «красное вне диапазона не останавливает»: ворота зовутся с --всё)'
+    - 'замок 1 поезда не называет карантинные красные (БОЛЬНОЙ «красная в карантине срез не держит, но названа»)'
+    - 'карантинные красные считаются в «красных» хода — срез не едет (БОЛЬНОЙ «красная в карантине срез не держит, но названа»)'
     - 'карточки среза собираются без python3 -I — сборщик видит окружение зовущего (БОЛЬНОЙ «карточки агентов пересобраны в дереве среза»)'
     - 'карточки агентов в дереве среза не пересобираются — сторож запуска отказывает пробам (БОЛЬНОЙ «карточки агентов пересобраны в дереве среза»)'
   scripts/test_tmp_sweep.py:
@@ -8609,6 +8617,9 @@
     - 's/\[ -z "$ITOG" \] && \[ "$LIMIT" = 1 \]/[ "$LIMIT" = 1 ]/'
     - 's/alert_task --resolve nightly-mutations:broken/:/'
     - 's/--task nightly-mutations:red/--task nightly-mutations:broken/'
+    - 's/rc=$?; mark_walked; report_no_summary/rc=$?; report_no_summary/'
+    - 's@^    say "проверка запускаемости"$@    say "проверка запускаемости"; mark_walked@'
+    - 's@^        mark_walked$@        :@'
     мутация_случай:
     - '1 БОЛЬНОЙ: предел снят — висящий прогон не обрезан'
     - '2 БОЛЬНОЙ: пауза вестей снята — при свежем штампе весть идёт снова'
@@ -8616,6 +8627,9 @@
     - '4 БОЛЬНОЙ: итог при коде 124 принят за предел — красная проба названа обрывом'
     - '5 дыр 0: задача nightly-mutations:broken не гасится'
     - '4 БОЛЬНОЙ: красная проба идёт под ключом broken, а не red'
+    - '11 БОЛЬНОЙ: прогон без итога — метка хода стоит (демон ходил)'
+    - '13 БОЛЬНОЙ: NIGHTLY_MUTATIONS_PROBE_ONLY=1 — метки хода нет'
+    - '10 БОЛЬНОЙ: замок занят — метка хода стоит (демон ходил, тревога одна — broken)'
   scripts/hooks/test_channel_reply_guard.sh:
     # hr.channel-reply-strict: служебный ход, дверь «ответ не нужен», журнал решений (cr1 cr2 cr5 cr6).
     механизм: scripts/hooks/channel_reply_guard.py
@@ -9471,8 +9485,8 @@
     - 's@        rm -rf "$rtmp"; RUNNER_RC=124; return 0 ;;@        rm -rf "$rtmp"; return 1 ;;@'
     - 's@    \*)  rm -rf "$rtmp"; export MUTPROBE_REMOTE_TRIED=1; return 1 ;;@    *)  rm -rf "$rtmp"; return 1 ;;@'
     - 's@RUNNER_RC="$step_rc"; return 0 ;;@RUNNER_RC="$rc"; return 0 ;;@'
-    - 's@    \[ "$ceil" -le 86400 \] || ceil=86400@    :@'
-    - 's@    \[ "$ceil" -ge 1 \] 2>/dev/null || ceil=1@    :@'
+    - 's@    \[ "$srok" -le 86400 \] || srok=86400@    :@'
+    - 's@    \[ "$srok" -ge 1 \] 2>/dev/null || srok=1@    :@'
     - 's#^if mutprobe_na_runner "\$@"; then#if [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \&\& mutprobe_na_runner "$@"; then#'
     - 's@            grep -F ''=== мутационная проба'' "$rtmp/итог/вывод-пробы.log" >> "$LOG_DIR/мутации.log" 2>/dev/null@            :@'
     - 's@        if \[ -z "$step_rc" \]; then@        if false; then@'
@@ -9481,12 +9495,14 @@
     - 's@    \[ "$MUTPROBE_DEPTH" -eq 0 \] 2>/dev/null || return 1@    :@'
     - 's@    \[ -z "${MUTPROBE_REMOTE_TRIED:-}" \] || return 1@    :@'
     - 's@    case "${1:-}" in --сверить-тексты|--selftest) return 1 ;; esac@    :@'
-    - 's@    if \[ -n "${MUTATION_DEADLINE_TS:-}" \]; then@    if false; then@'
+    - 's@    if \[ "${MUTATION_DEADLINE_TS:-}" -ge 0 \] 2>/dev/null; then@    if false; then@'
     - 's@"MUTPROBE_REMOTE_TRIED=1",@@'
     - 's@        \[ -f "$rtmp/итог/вывод-пробы.log" \] \&\& cat "$rtmp/итог/вывод-пробы.log"@        :@'
     - 's@            cat "$rtmp/итог/вывод-пробы.log"$@            :@'
-    - 's@    local ceil="${MUTATION_REMOTE_CEILING_S:-14400}"@    local ceil=14400@'
+    - 's@    ceil=$(mutprobe_srok_s "${MUTATION_REMOTE_CEILING_S:-14400}")@    ceil=$(mutprobe_srok_s "14400")@'
     - 's@ >> "$LOG_DIR/mutations-cache.tsv" \\$@ > /dev/null \\@'
+    - 's@ + ${MUTATION_RUN_TIMEOUT_S:-180} + 60 ))@ + 300 ))@'
+    - 's@^                   $(mutprobe_srok_s | sed .*@                   -- \\@'
     мутация_случай:
     - 'г БОЛЬНОЙ: без «мутации» в RUNNER_KINDS клиент не позван'
     - 'г REMOTE_RUNNER пуст — клиент не позван'
@@ -9509,6 +9525,8 @@
     - 'а БОЛЬНОЙ: вывод runner в выводе прибора (итог для демона и приёмки)'
     - 'з потолок — ключ MUTATION_REMOTE_CEILING_S (777)'
     - 'а БОЛЬНОЙ: кэш коробки дописан в местный кэш, старые строки целы'
+    - 'к3 БОЛЬНОЙ: MUTATION_RUN_TIMEOUT_S=1000 → --ждать в [4590, 4700]'
+    - 'к1 БОЛЬНОЙ: срок демона через 3600 с → --ждать в [3590, 3930]'
 
   scripts/test_nightly_mutations_lock.sh:
     # nightly-mutations.sh: ожидание замка полным прогоном, а не немедленный выход (04.11, mutations-schedule; на копии).
@@ -14003,14 +14021,64 @@
     - '7: строка пропуска называет исключённую (--кроме первым, --только вторым — один круг разбора)'
     - '7: строка пропуска называет исключённую (общий конец)'
     - '10: строка пропуска называет исключённую (ветка --хакатон)'
+  # Судья среза — один у поезда и очереди: окружение (дерево, вид пакета, карточки), ядро, --всё.
+  scripts/test_judge_slice.py:
+    механизм: scripts/judge-slice.sh
+    доказательство: python3 scripts/test_judge_slice.py
+    подмена: HARNESS_JUDGE_SLICE
+    мутация:
+    - 's/ \${4:+"\$4"}//'
+    - 's/^    judge_cards "\$1" "\$2"$/    :/g'
+    - 's/^\(    local -x PROJECT_DIR=\)"\$1"/\1"$PROJECT_DIR"/g'
+    - 's/^\(    local -x PROJECT_DIR="\$1" HARNESS_STARTER=\)"\$PACKAGE_VIEW"/\1"${HARNESS_STARTER:-}"/g'
+    - 's/python3 -I scripts\/self-prompt.py/python3 scripts\/self-prompt.py/'
+    - 's/^    train_core "\$1" "\$2"; rc=\$?$/    rc=0; TRAIN_CORE=ok/'
+    - 's/"\$imena" --всё "\$potolok"/"$imena" "" "$potolok"/'
+    мутация_случай:
+    - 'А3: с --всё — gates.sh получает --всё'
+    - 'А2: карточки пересобраны под дерево, питон с -I'
+    - 'А2: проверки видят PROJECT_DIR = дерево среза, HARNESS_STARTER = вид пакета'
+    - 'А2: проверки видят PROJECT_DIR = дерево среза, HARNESS_STARTER = вид пакета'
+    - 'А2: карточки пересобраны под дерево, питон с -I'
+    - 'А2: ядро позвано с диапазоном'
+    - 'А2: выбор по диапазону с --всё'
+  # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
+  scripts/test_judge_slice.py#queue:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_judge_slice.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's/or "slice"$/or "legacy"/'
+    - 's/^    sliced = \[n for n in names if n not in live\]$/    sliced = list(names)/'
+    - 's/^    living = \[n for n in names if n in live\]$/    living = []/'
+    мутация_случай:
+    - 'Б: PROJECT_DIR = дерево очереди (mq-*), где идут ворота'
+    - 'Е: два вызова gates.sh — срез и живое'
+    - 'Е: живая — в живом окружении (PROJECT_DIR не подменён, пакет живой)'
+  # Спекулятивная пачка очереди (Ф4.3): красная пачка делится на двух местах, виновная выкидывается,
+  # хвост судится в той же пачке и не возвращается в очередь.
+  scripts/test_merge_queue_speculative.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_speculative.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^\(        self.speculative = values.get("MQ_SPECULATIVE") \)== "1"@\1!= "x"@'
+    - 's@^            current = build_chain(ctx, tail, base, False, prefix=current\[:green\]) if tail else current\[:green\]$@            current = current[:green]@'
+    - 's@^    if len(probes) > 1 and not pool_has_room(ctx):$@    if len(probes) > 1:@'
+    - 's@^    return GateResult(current, \[entry for entry, _ in found\], runs@    return GateResult(current + [e for e, _ in found], [entry for entry, _ in found], runs@'
+    мутация_случай:
+    - 'ф43-0: 4-я вернулась в очередь (одна строка mq.возврат)'
+    - 'ф43-1: ни одного mq.возврат'
+    - 'ф43-1: пик одновременных прогонов — ровно 2 места'
+    - 'ф43-1: коды 0, 0, 3, 0'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
     механизм: scripts/merge-queue.py
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        flag = "--всё" if heavy.intersection(names) else ""$@        flag = ""@'
-    - 's@^        flag = "--всё" if heavy.intersection(names) else ""$@        flag = "--всё"@'
+    - 's@^    flag = "--всё" if heavy.intersection(names) else ""$@    flag = ""@'
+    - 's@^    flag = "--всё" if heavy.intersection(names) else ""$@    flag = "--всё"@'
     - 's@^        report.fields\["тяжёлых_с"\] = heavy_seconds(output)$@        pass@'
     мутация_случай:
     - 'В0: тяжёлая: gates.sh звался один раз и с --всё'
@@ -14241,13 +14309,19 @@
     доказательство: bash scripts/test_publish_train_rerun_reds.sh
     подмена: PUBLISH_SH
     мутация:
+    - 's@, "зачтено": число(п\[19\])@@'
+    мутация_случай:
+    - '3: запись хода: зачтено=2 выбрано=3'
+  scripts/test_publish_train_rerun_reds.sh#judge-slice:
+    механизм: scripts/judge-slice.sh
+    доказательство: bash scripts/test_publish_train_rerun_reds.sh
+    подмена: JUDGE_SLICE_SH
+    мутация:
     - 's@^    \[ -n "\${found:-}" \] || return 0$@    return 0@'
     - 's@grep -vxFf@grep -xFf@'
-    - 's@, "зачтено": число(п\[19\])@@'
     мутация_случай:
     - '3: gates.sh позван раз — «--только альфа --всё»'
     - '3: gates.sh позван раз — «--только альфа --всё»'
-    - '3: запись хода: зачтено=2 выбрано=3'
   scripts/test_merge_queue.py#unified:
     # Главы UNIFIED/ — код пакета: очередь везёт их в пакет.
     механизм: scripts/compare-with-package.py
@@ -15637,12 +15711,24 @@
     мутация:
     - 's@^    left = pending\[0\]\["с"\] + window - time.time()$@    left = 0@'
     - 's@^        if signs and len(ids) + len(fresh) > cap:$@        if False:@'
-    - 's@^            if request\["заход"\]:$@            if False:@'
+    - 's@^            if request\["знак"\] not in done:$@            if False:@'
     - 's@^    return code, lines$@    return 0, lines@'
     - 's@^        run_batch(place, \*batch, echo)$@        run_batch(place, *batch, echo); break@'
     - 's@^    deadline = time.monotonic() + wait$@    deadline = time.monotonic() + wait * 100@'
     - 's@^    for request in pending:$@    for request in pending[:1]:@'
     - 's@^            _close(state, \[request\["знак"\]\], own_code, lines)$@            pass@'
+    - 's@^    since = max(request\["с"\], request.get("взята_прежде") or 0, last_run_end)$@    since = max(request["с"], last_run_end)@'
+    - 's@^            state\["заход_кончен"\] = time.time()$@            pass@'
+    - 's@^        if ran and code != BUSY_RC:$@        if ran:@'
+    - 's@^    finished = _read_run_result(place)$@    finished = {}@'
+    - 's@^    _write_run_result(place, signs or \[\], lines)$@    pass@'
+    - 's@^               с=request\["с"\], взята=request.get("взята_прежде"),$@               с=0, взята=None,@'
+    - 's@^            _close(state, done, 1, finished\["строки"\] + \[RESULT_ORPHAN_LINE\])$@            _close(state, done, 0, finished["строки"] + [RESULT_ORPHAN_LINE])@'
+    - 's@^            _close(state, done, 1, finished\["строки"\] + \[RESULT_ORPHAN_LINE\])$@            _close(state, done, 1, finished["строки"])@'
+    - 's@возраст_ч=round((now - request\["с"\]) / 3600, 1))@возраст_ч=round((now - max(request["с"], request.get("взята_прежде") or 0)) / 3600, 1))@'
+    - 's@^    if attempt:$@    if True:@'
+    - 's@^    if request.get("ходов", 0) >= PROGRESS_ROUNDS:$@    if False:@'
+    - 's@^        if ran and code != BUSY_RC:$@        if code != BUSY_RC:@'
     мутация_случай:
     - '1 два вызова подряд в окне — один заход с обоими id'
     - '14 потолок пачки 2: три заявки — два захода, первый с двумя id'
@@ -15652,6 +15738,18 @@
     - '11 предел ожидания: заявка за долгим заходом уходит с отказом 75 в срок'
     - '1 два вызова подряд в окне — один заход с обоими id'
     - '3 обе заявки получили итог захода: код 0 и строку своего id'
+    - 'А(возраст-сирота) сирота с заходом не «потеряна», heavy.lost нет, заход дан снова, итог 0'
+    - 'А(возраст-за-долгим) вторая, прождавшая 25 ч за чужим заходом: прогнана, итог 0, heavy.lost нет'
+    - 'А(возраст-75) 25 ч только «занято» (75) → ждущая «потеряна», heavy.lost, не прогнана'
+    - 'А(итог-до-wait) итог захода записан строками, не потеряна, заход один, heavy.lost нет'
+    - 'А(итог-до-wait) итог захода записан строками, не потеряна, заход один, heavy.lost нет'
+    - 'А(поля-потери) heavy.lost несёт «с», «взята», «возраст_ч» ≈ 25 (от подачи, не от взятия)'
+    - 'А(итог-до-wait) сирота с сохранённым итогом закрыта кодом 1 со строкой о смерти исполнителя'
+    - 'А(итог-до-wait) сирота с сохранённым итогом закрыта кодом 1 со строкой о смерти исполнителя'
+    - 'А(поля-потери) heavy.lost несёт «с», «взята», «возраст_ч» ≈ 25 (от подачи, не от взятия)'
+    - 'А(взята-75) взята, 75, подана 25 ч назад → «потеряна», heavy.lost'
+    - 'А(круг-с-ходом) круг с ходом кончен «потеряна» с heavy.lost, но позже трёх попыток'
+    - 'А(история-не-заход) история не прочитана → команда не звана, заход_кончен не поставлен'
   scripts/test_mutations_step.py#закон-пачек:
     # Шаг мутаций — заявка в очередь пачек: два вызова подряд в окне — один заход в срез, каждый видит свой итог (слово владельца 14.11).
     механизм: scripts/acceptance.py
@@ -15730,7 +15828,7 @@
     доказательство: python3 scripts/test_batch_queue.py
     подмена: HARNESS_BATCH_QUEUE
     мутация:
-    - 's@^                _give_back(request, not lost <= _progressed(lines), pause)$@                _give_back(request, True, pause)@'
+    - 's@^                _give_back(request, not progressed, pause)$@                _give_back(request, True, pause)@'
     - 's@ if m and int(m\[2\])}$@ if m and True}@'
     мутация_случай:
     - 'А(е2) код 1, «не догнана, новых мутаций 5», попыток было 2 → в очереди, попыток 2, итога нет'
@@ -17658,9 +17756,9 @@
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
     - '(в) ssh код 255 — «runner недоступен: …» в выводе и runner.fallback в журнале'
-    - '(и) ответ настоящего входа «готов» принят: код 0, sha_входа совпал, падений нет'
+    - '(и) ответ настоящего входа «готов» принят: код 0, sha_якоря совпал, падений нет'
     - '(и2) «свободно_гб»: нет ключа — недоступен, причина названа, код 10'
-    - '(к-ссылки) подкаталог и ссылка в harness/runner/ — sha_входа как у входа, код 0'
+    - '(к-ссылки) подкаталог и ссылка в harness/runner/ — sha_якоря как у входа, код 0'
     - '(и3) ответ «готов» — список — недоступен, код 10, без трассировки'
     - '(о) архив итога с символьная ссылка — «итог runner битый», вне каталога ничего'
     - '(л) git status --porcelain дерева до и после снимка равен (прогон был)'
@@ -17726,7 +17824,7 @@
     - '(к3) новое — клон сборки: HEAD, метка и публичная ветка под родными именами'
     - '(к4) копии — выжимка страниц'
     - '(к1) код судьи — код тела коробки'
-  # Тревога устаревшего входа runner: заводит при чужом sha_входа, снимает при свежем, исход «готов» не меняет.
+  # Тревога устаревшего входа runner: заводит при чужом sha_якоря, снимает при свежем, исход «готов» не меняет.
   scripts/test_runner_entry_alarm.py:
     механизм: scripts/remote-run.py
     доказательство: python3 scripts/test_runner_entry_alarm.py
@@ -17739,8 +17837,33 @@
     мутация_случай:
     - '(а) ровно один зов писателя, ключ runner-entry:stale, снятия нет'
     - '(б2) свежий вход, тревога открыта (журнал) — код 0, один зов --resolve runner-entry:stale'
-    - '(б) свежий вход, тревога не открыта — код 0, sha_входа master, писатель не звался'
+    - '(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель не звался'
     - '(г) писатель fails: устаревший вход — исход тот же'
+  # Два слоя кода runner: якорь сверяет груз из коммита задания, ступени груза — вне якоря.
+  scripts/test_runner_two_layers.py:
+    механизм: harness/runner/runner-boot
+    доказательство: python3 scripts/test_runner_two_layers.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if cargo != entry\["груз_sha"\]:$@    if False:@'
+    мутация_случай:
+    - '(б) чужой груз_sha: код 2, ступень не исполнена'
+  scripts/test_runner_two_layers.py#anchor:
+    механизм: harness/runner/runner-entry
+    доказательство: python3 scripts/test_runner_two_layers.py
+    подмена: из-копии
+    мутация:
+    - 's@^ANCHOR = ("runner-entry", @ANCHOR = ("runner-run", "runner-entry", @'
+    мутация_случай:
+    - '(я) правка runner-run не двигает sha_якоря'
+  scripts/test_runner_two_layers.py#job:
+    механизм: harness/runner/runner-job
+    доказательство: python3 scripts/test_runner_two_layers.py
+    подмена: из-копии
+    мутация:
+    - 's@^REQUIRED = ("id", "вид", \*SHAS, "вход", @REQUIRED = ("id", "вид", *SHAS, @'
+    мутация_случай:
+    - '(з) задание без «вход» — отказ со словом «вход»'
   # Ключи предмета (диапазон, трейлеры) уезжают в среду задания, но паспорт_sha их не берёт.
   scripts/test_merge_queue_runner.py#subject_keys:
     механизм: scripts/remote-run.py
