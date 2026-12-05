@@ -105,6 +105,8 @@
     класс: A1
   "harness/demons/memory-commit.sh":
     класс: A1
+  "harness/demons/master-gates.sh":
+    класс: A1
   "harness/demons/memory-revision.sh":
     класс: A1
   "harness/demons/nightly-gates.sh":
@@ -1322,6 +1324,8 @@
   "scripts/test_merge_queue.py":
     класс: D
   "scripts/test_release_train.py":
+    класс: D
+  "scripts/test_master_gates.py":
     класс: D
   "scripts/test_owner_word_telegram.py":
     класс: D

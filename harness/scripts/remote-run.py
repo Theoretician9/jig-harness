@@ -833,7 +833,8 @@ def local_solo(d: Door, job: dict, name: str) -> bool:
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
                "LOG_DIR": str(log_root(d)), "HARNESS_GATE_RANGE": f"{job['база']}..{job['предмет']}"}
         try:
-            done = subprocess.run(["bash", "scripts/gates.sh", "--только", name], cwd=where, env=env,
+            # --всё — как у runner-run: соло тяжёлой без него «не прогнано» на обеих сторонах.
+            done = subprocess.run(["bash", "scripts/gates.sh", "--только", name, "--всё"], cwd=where, env=env,
                                   capture_output=True, timeout=number(d.values, "GATES_RUN_TIMEOUT_SEC", 5400))
             return done.returncode != 0
         except subprocess.TimeoutExpired:

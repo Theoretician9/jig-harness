@@ -292,5 +292,19 @@ check "11 без ключа — писатель стоп-линии не поз
 check "11 без ключа — красный итог заводит nightly-gates:red, как прежде" "$(sent 'nightly-gates:red')" \
       "в вести: «$(told)»"
 
+# ── образец harness.conf включает путь по снимку ─────────────────────────────
+# Решение Ф3.3а (приёмка пробного ночного): новая установка ночью судит снимок,
+# откат — ключ =0 в своём harness.conf. Значение — последнее присваивание в
+# образце, как его прочтёт config.sh; ключа нет — пусто, и случай красный.
+SAMPLE_CONF="${NIGHTLY_GATES_CONF_UNDER_TEST:-$HERE/../harness/config/harness.conf}"
+SAMPLE_VAL="$(sed -n 's/^NIGHTLY_GATES_SNAPSHOT=\([^[:space:]#]*\).*/\1/p' "$SAMPLE_CONF" 2>/dev/null | tail -1)"
+check "12 образец harness.conf несёт NIGHTLY_GATES_SNAPSHOT=1" "$([ "$SAMPLE_VAL" = 1 ] && echo 1 || echo 0)" \
+      "в $SAMPLE_CONF: «${SAMPLE_VAL:-ключа нет}»"
+scenario "$SNAP_RED" "$LIVE_GREEN" "всё true"
+run_daemon "$SAMPLE_VAL"
+check "12 БОЛЬНОЙ: ключ образца без окружения — ночной идёт по снимку, писатель позван" \
+      "$([ -e "$T/snap-args.log" ] && [ "$(sl_calls)" = 1 ] && echo 1 || echo 0)" \
+      "доводы снимка: «$(cat "$T/snap-args.log" 2>/dev/null)», вызовов писателя $(sl_calls)"
+
 if [ "$failed" = 0 ]; then echo "ПРОБА ЗЕЛЁНАЯ: случаев $total"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: неудач $failed из $total"; exit 1

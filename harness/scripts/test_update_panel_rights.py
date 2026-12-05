@@ -29,7 +29,9 @@ sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
 
 UPDATE = Path(os.environ.get("UPDATE_PY") or HERE / "update.py")
-TEMPLATE = HERE.parent / "harness" / "panel" / "sudoers-paneli.in"
+# Сначала место проекта (scripts/ рядом с harness/), затем пакета (scripts/ уже внутри harness/).
+TEMPLATE = next(place for place in (HERE.parent / "harness" / "panel" / "sudoers-paneli.in",
+                                    HERE.parent / "panel" / "sudoers-paneli.in") if place.is_file())
 PANEL_FILE = "/etc/sudoers.d/harness-panel"
 
 stand = Path(tempfile.mkdtemp(prefix="harness-run-panel-rights-"))

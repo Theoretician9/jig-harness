@@ -230,6 +230,34 @@ case_check "флаг ротации: сессия — уходящая смен�
 case_check "флаг ротации: tmux — имя старой сессии" "${OLD_NAME:-нет сессии}" "$(flag_field tmux)"
 case_check "флаг ротации: преемник — sid новой смены" "$SUCCESSOR" "$(flag_field преемник)"
 
+# Удачная ротация — служебное: итог в журнал сторожа, канал владельца молчит.
+echo "── итог ротации — под капотом ──"
+case_check "итог ротации не ушёл в канал владельца («Ротация выполнена»)" "0" \
+    "$(grep -c 'Ротация выполнена' "$T/kanal.txt")"
+case_check "итог ротации — строка rotation_done в журнале сторожа" "1" \
+    "$(jq -r 'select(.event=="rotation_done") | .event' "$T/log/rotation.jsonl" 2>/dev/null | grep -c .)"
+
+# Доработка дольше предела — служебное: никого не убивают, новая смена работает.
+# Шаг доработки из живого файла сторожа, руки подменены: флаг, панель, судья помощников.
+echo "── доработка дольше ROTATE_FINISHING_MAX_MIN — под капотом ──"
+FIN="$STAND/finishing"; mkdir -p "$FIN"
+FIN_BODY=$(sed -n '/^доработка_шаг_тело() {/,/^}/p' "$WARDEN")
+case_check "доработка_шаг_тело вынута из файла сторожа" "да" "$([ -n "$FIN_BODY" ] && echo да || echo нет)"
+: > "$FIN/kanal.txt"; : > "$FIN/rotation.jsonl"; : > "$FIN/old.jsonl"
+FIN_DIR="$FIN" FIN_SINCE=$(( $(date +%s) - 400 * 60 )) bash -c '
+    eval "$1"
+    rotation_flag_read() { case "$1" in tmux) echo old-pane ;; сессия) echo old ;; с_доработки) echo "$FIN_SINCE" ;; поручено) echo 0 ;; преемник) echo succ ;; *) echo ;; esac; }
+    жив_tmux() { return 0; }; agent_proc() { :; }; pane_cmd() { echo claude; }
+    judge_work() { JUDGE_HELPERS=1; JUDGE_HUNG=0; }; helpers_of_kind_in_limit() { echo 0; }
+    ход_завершён_сессии() { echo 0; }; простой_панели() { echo 0; }; shift_transcript_in() { :; }
+    judge_helpers_text() { echo "помощник стенда"; }; rotation_flag_put() { :; }; say() { :; }
+    tg_send() { printf "%s\n" "$1" >> "$FIN_DIR/kanal.txt"; }
+    jlog() { printf "{\"event\":\"%s\",\"detail\":\"%s\"}\n" "$1" "$3" >> "$FIN_DIR/rotation.jsonl"; }
+    PROJECT_TRANSCRIPTS="$FIN_DIR"; ROTATE_FINISHING_MAX_MIN=360; ROTATE_REFUSED_TELL_GAP_MIN=180
+    доработка_шаг_тело' _ "$FIN_BODY" > "$FIN/out" 2>&1
+case_check "доработка 400 мин: в канал владельца ничего" "0" "$(grep -c . "$FIN/kanal.txt")"
+case_check "доработка 400 мин: строка finishing_long в журнале сторожа" "1" "$(grep -c '"finishing_long"' "$FIN/rotation.jsonl")"
+
 if [ "$VIA_REQUEST" = 1 ]; then
     echo "── заявка ротации «обновление» ──"
     case_check "заявка снята после начала ротации" "нет" "$([ -e "$REQUEST" ] && echo есть || echo нет)"

@@ -300,6 +300,30 @@ DEV_MAP = """lines:
       - {id: hr.b, status: test, title: непроверенная}
 """
 
+NOTES = "ЧТО-НОВОГО.md"
+RELEASED_NOTES = """# Что нового
+
+## 2026-11-17 — Выпуск 0.1.0: первый выпуск
+
+### Добавлено
+
+- Первый выпуск.
+
+### Что изменилось для вас
+
+- Харнес можно поставить.
+"""
+# Карта стенда заметок: починка → «Исправлено», разработка → «Добавлено»; письмо копии
+# (завёл evolution-net.py) и название со словарём смены — счётом одной строкой.
+NOTES_DEV_MAP = """lines:
+  - id: harness
+    tasks:
+      - {id: hr.fix, status: test, title: "Панель не теряет кнопку режима", глубина: {характер: починка}}
+      - {id: hr.feat, status: test, title: "Поезд сам пишет запись о выпуске", глубина: {характер: разработка}}
+      - {id: hr.evo-sample-34-x, status: plan, title: "? от sample-34: x", завёл: scripts/evolution-net.py, глубина: {характер: разработка}}
+      - {id: hr.jargon, status: test, title: "Гейт карты читает dev-map.yaml", глубина: {характер: починка}}
+"""
+
 checked = 0
 failed = 0
 
@@ -328,7 +352,7 @@ class Stand:
 
     def __init__(self, root: Path, name: str, *, train_at: str = "12:00",
                  package_after: bool = True, released: bool = True,
-                 consent: dict | None | bool = True):
+                 consent: dict | None | bool = True, notes: str | None = None):
         self.yard = root / name
         self.logs = self.yard / "log"
         self.api = BotApi()
@@ -349,6 +373,10 @@ class Stand:
         (self.proj / "scripts" / "tg_send.sh").write_text(STUB_TG.format(log=self.logs), encoding="utf-8")
         (self.proj / "scripts" / "alert-task.py").write_text(STUB_ALERT.format(log=self.logs), encoding="utf-8")
         git(self.proj, "add", "-A")
+        if notes is not None:
+            # Заметки выпуска пакета: записи прошлого выпуска лежат в его срезе P0.
+            (self.pkg / NOTES).write_text(notes, encoding="utf-8")
+            git(self.pkg, "add", "-A")
         self.s_old = commit(self.proj, "до прошлого выпуска\n\nDev-Map: hr.old")
         self.p_old = commit(self.pkg, "пакет до прошлого выпуска")
         self.s0 = commit(self.proj, "прошлый выпуск")
@@ -1057,6 +1085,26 @@ def case_fill_waits_queue(root: Path) -> None:
     check("заполнение: правка есть, очередь занята, 30 мин с прибытия — ждёт", 1, len(s.published_args()))
     s.train("--ход", "--на", at("13:06"))
     check("заполнение: 61 мин с прибытия — едет на P3", (2, p3), (len(s.published_args()), s.day().get("срез_пакета")))
+
+
+def case_fill_refusal_not_arrival(root: Path) -> None:
+    # 05.12 00:37→01:40: отказ чек-листа до ворот перезапускал час ожидания очереди, и починка
+    # стояла час. Слово 04.12: прибытие — выпуск или ход, дошедший до ворот, не отказ до них.
+    # Поломка, которую ловит: arrival() считает отказ до ворот (состояние None) прибытием.
+    s, p3 = released_then_change(root, "заполнение-отказ")
+    for request in (s.logs / "merge-queue" / "заявки").iterdir():
+        request.unlink()
+    refused = {"состояние": "чек-лист"}
+    s.plan({"head": refused, s.p2: RELEASED, p3: refused})
+    s.train("--ход", "--на", at("12:40"))
+    check("заполнение-отказ: ход 12:40 отказан чек-листом до ворот", (None, "publish.sh: чек-лист"),
+          (s.day().get("состояние"), s.day().get("причина")))
+    _, p4 = s.add_slice("hr.d")
+    s.plan({"head": RELEASED3, s.p2: RELEASED, p3: refused, p4: RELEASED3})
+    busy_queue(s)
+    s.train("--ход", "--на", at("13:06"))
+    check("заполнение-отказ: 61 мин с выпуска, 26 с отказа, очередь занята — едет на починке P4",
+          (3, p4), (len(s.published_args()), s.day().get("срез_пакета")))
 
 
 def case_fill_empty_queue_goes(root: Path) -> None:
@@ -1869,7 +1917,7 @@ def case_cars_live_code(root: Path) -> None:
     s.plan({s.p2: {**RELEASED, "сон": 3}})
     code = s.yard / "code"
     shutil.copytree(TRAIN.parent / "lib", code / "lib", ignore=shutil.ignore_patterns("__pycache__"))
-    for name in (TRAIN.name, "vitrina_status.py"):
+    for name in (TRAIN.name, "vitrina_status.py", "version.py"):
         if (TRAIN.parent / name).exists():
             shutil.copy2(TRAIN.parent / name, code / name)
     s.mark_said()
@@ -1966,6 +2014,177 @@ def case_cars_overload_edges(root: Path) -> None:
     check("прицепы-края: срез — 20-й прицеп после выпущенного", "v0.2.21", s.day().get("тег"))
 
 
+# ── поезд сам пишет запись «Что нового» ─────────────────────────────────────────────────────────
+# Простой 04.12 16:00–18:4x и 05.12 00:3x: замок 6в отказывал «запись … уже выходила», запись
+# нового номера писала смена руками. Теперь её пишет поезд до зова publish.sh.
+def notes_stand(root: Path, name: str) -> Stand:
+    """Прошлый выпуск v0.1.0 с записью «Выпуск 0.1.0» в срезе P0; за ним четыре задачи карты."""
+    s = Stand(root, name, package_after=False, notes=RELEASED_NOTES)
+    (s.proj / "dev-map.yaml").write_text(NOTES_DEV_MAP, encoding="utf-8")
+    for task in ("hr.fix", "hr.feat", "hr.evo-sample-34-x", "hr.jargon"):
+        s.add_slice(task)
+    return s
+
+
+def judged(text: str, released: str) -> list:
+    """Суд замка 6в над верхней записью — тот же модуль, что у check-release-notes.py."""
+    sys.path.insert(0, str(LIB))
+    import release_notes
+    return release_notes.отказы(text, {h for h, _ in release_notes.записи(released)})
+
+
+def case_notes_drafted(root: Path) -> None:
+    # Поломка, которую ловит: поезд везёт пакет без новой записи (замок 6в стоит часами);
+    # запись без номера или с чужим; жаргон и письма копий списком; запись не закоммичена.
+    s = notes_stand(root, "заметки-черновик")
+    before = git(s.pkg, "rev-parse", "HEAD")
+    s.go()
+    head = git(s.pkg, "rev-parse", "HEAD")
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    check("заметки-черновик: поезд закоммитил запись в пакет одним коммитом поверх HEAD",
+          (1, before, ""), (int(git(s.pkg, "rev-list", "--count", f"{before}..{head}")),
+                            git(s.pkg, "rev-parse", "HEAD~1"), git(s.pkg, "status", "--porcelain")))
+    check("заметки-черновик: publish.sh зван на срезе с записью", [["--поезд", head]], s.published_args())
+    check("заметки-черновик: верхняя запись — «2026-11-18 — Выпуск 0.1.1»", True,
+          top.startswith("2026-11-18 — Выпуск 0.1.1"))
+    check("заметки-черновик: замок 6в запись пускает", [], judged(text, RELEASED_NOTES))
+    sections = top.split("### ")
+    fixed = next((p for p in sections if p.startswith("Исправлено")), "")
+    added = next((p for p in sections if p.startswith("Добавлено")), "")
+    check("заметки-черновик: починка — в «Исправлено», разработка — в «Добавлено»", (True, True),
+          ("Панель не теряет кнопку режима" in fixed, "Поезд сам пишет запись о выпуске" in added))
+    check("заметки-черновик: письмо копии и жаргон — не пунктами, а счётом «2» одной строкой",
+          (False, False, True), ("? от sample-34" in top, "dev-map" in top,
+                                 any("2" in line and "служебн" in line for line in top.splitlines())))
+    check("заметки-черновик: прошлая запись цела под новой", True, "## 2026-11-17 — Выпуск 0.1.0" in text)
+
+
+def case_notes_shift_first(root: Path) -> None:
+    # Контроль приоритета: запись смены для нового номера есть — поезд её не трогает и не коммитит.
+    s = notes_stand(root, "заметки-смены")
+    own = RELEASED_NOTES.replace("## 2026-11-17", "## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n"
+                                 "### Добавлено\n\n- Своё.\n\n### Что изменилось для вас\n\n- Своё.\n\n## 2026-11-17", 1)
+    (s.pkg / NOTES).write_text(own, encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    head = commit(s.pkg, "Что нового: запись смены")
+    s.go()
+    check("заметки-смены: пакет не тронут, publish.sh на HEAD смены", (head, [["--поезд", head]]),
+          (git(s.pkg, "rev-parse", "HEAD"), s.published_args()))
+
+
+def case_notes_minor_number(root: Path) -> None:
+    # Номер записи — тем же счётом, что тег (version.py): новый механизм в пакете — минор.
+    # Поломка, которую ловит: черновик всегда «патч» — замок 6в отказал бы несовпадением номера.
+    s = notes_stand(root, "заметки-минор")
+    (s.pkg / "harness" / "demons").mkdir(parents=True)
+    (s.pkg / "harness" / "demons" / "new.sh").write_text("true\n", encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    commit(s.pkg, "новый демон")
+    s.go()
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    check("заметки-минор: новый демон — «Выпуск 0.2.0»", True, top.startswith("2026-11-18 — Выпуск 0.2.0"))
+
+
+def case_notes_bounded_goes_head(root: Path) -> None:
+    # Прицепов больше прицепов_на_ход, а записи нет: запись ложится поверх HEAD пакета, и
+    # ограниченный срез её бы не вёз — замок 6в отказывал бы на каждом ходу.
+    # Поломка, которую ловит: ход везёт 20-й прицеп без записи; train.cut не называет причину.
+    s, cars = cars_stand(root, "заметки-срез", 25, notes=RELEASED_NOTES)
+    before = git(s.pkg, "rev-parse", "HEAD")
+    s.go()
+    head = git(s.pkg, "rev-parse", "HEAD")
+    cut = (cuts(s) or [{}])[0]
+    check("заметки-срез: 25 прицепов без записи — запись поверх HEAD, publish.sh на ней, «запись: true»",
+          (before, [["--поезд", head]], True, None),
+          (git(s.pkg, "rev-parse", "HEAD~1"), s.published_args()[:1], cut.get("запись"), cut.get("срез_пакета")))
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    check("заметки-срез: верхняя запись — «Выпуск 0.1.1»", True, top.startswith("2026-11-18 — Выпуск 0.1.1"))
+
+
+def refusal(s: Stand) -> str:
+    return str(s.day().get("причина") or "") if s.day().get("решение") == "не поехал" else ""
+
+
+def case_notes_dirty_kept(root: Path) -> None:
+    # Смена правит ЧТО-НОВОГО.md в пакете и ещё не закоммитила: поезд правку не затирает.
+    # Поломка, которую ловит: поезд пишет файл поверх правки смены и везёт свою запись.
+    s = notes_stand(root, "заметки-грязный-пакет")
+    before = git(s.pkg, "rev-parse", "HEAD")
+    draft = RELEASED_NOTES.replace("## 2026-11-17", "## 2026-11-18 — Выпуск 0.1.1: смена пишет руками\n\n"
+                                   "## 2026-11-17", 1)
+    (s.pkg / NOTES).write_text(draft, encoding="utf-8")
+    s.go()
+    check("заметки-грязный-пакет: правка смены цела, HEAD не сдвинут, publish.sh не зван, отказ назван",
+          (True, before, [], True),
+          ((s.pkg / NOTES).read_text(encoding="utf-8") == draft, git(s.pkg, "rev-parse", "HEAD"),
+           s.published_args(), NOTES in refusal(s)))
+
+
+def case_notes_retry_renumbers(root: Path) -> None:
+    # Повтор после красных: до него в пакет влит новый механизм — номер стал 0.2.0. Свою запись
+    # 0.1.1 (её коммит — «Что нового: запись о выпуске …») поезд заменяет, второй не пишет.
+    # Поломка, которую ловит: поезд стоит со старым номером (6в отказывает навсегда) или пишет вторую.
+    s = notes_stand(root, "заметки-повтор")
+    s.plan({"head": {"состояние": "красный выбор", "красные": "проба x"}})
+    s.go()
+    (s.pkg / "harness" / "demons").mkdir(parents=True)
+    (s.pkg / "harness" / "demons" / "new.sh").write_text("true\n", encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    commit(s.pkg, "починка: новый демон")
+    s.train("--ход", "--на", at("12:10"))
+    entries = [line[3:] for line in git(s.pkg, "show", f"HEAD:{NOTES}").splitlines() if line.startswith("## ")]
+    check("заметки-повтор: своя запись заменена на «Выпуск 0.2.0», второй нет, прошлая цела",
+          ["2026-11-18 — Выпуск 0.2.0", "2026-11-17 — Выпуск 0.1.0: первый выпуск"], entries)
+    check("заметки-повтор: publish.sh зван дважды, второй раз на HEAD с новой записью",
+          [["--поезд", git(s.pkg, "rev-parse", "HEAD")]], s.published_args()[1:])
+
+
+def case_notes_shift_renumbered(root: Path) -> None:
+    # Простой 05.12 05:0x–05:12: сверху запись смены «Выпуск 0.1.1», затем влит новый механизм —
+    # номер стал 0.2.0. Номер ставит поезд, а не смена: заголовок перенумерован, текст смены цел.
+    # Поломка, которую ловит: поезд не трогает чужую запись со старым номером — 6в отказывает навсегда.
+    s = notes_stand(root, "заметки-смена-перенумерована")
+    body = "### Добавлено\n\n- Своё.\n\n### Что изменилось для вас\n\n- Своё.\n\n"
+    shift = RELEASED_NOTES.replace("## 2026-11-17", "## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n"
+                                   + body + "## 2026-11-17", 1)
+    (s.pkg / NOTES).write_text(shift, encoding="utf-8")
+    (s.pkg / "harness" / "demons").mkdir(parents=True)
+    (s.pkg / "harness" / "demons" / "new.sh").write_text("true\n", encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    before = commit(s.pkg, "Что нового: запись смены; новый демон")
+    s.go()
+    head = git(s.pkg, "rev-parse", "HEAD")
+    text = git(s.pkg, "show", f"HEAD:{NOTES}")
+    check("заметки-смена-перенумерована: один коммит поверх HEAD, publish.sh на нём",
+          (before, [["--поезд", head]]), (git(s.pkg, "rev-parse", "HEAD~1"), s.published_args()))
+    check("заметки-смена-перенумерована: заголовок — 0.2.0, остальной текст смены тот же",
+          shift.replace("Выпуск 0.1.1: запись смены", "Выпуск 0.2.0: запись смены", 1).rstrip("\n"), text)
+
+
+def case_notes_commit_failed(root: Path) -> None:
+    # Коммит записи не прошёл (крюк пакета отказал): поезд не едет на старом HEAD молча.
+    # Поломка, которую ловит: отказ коммита не замечен — publish.sh зван на срезе без записи.
+    s = notes_stand(root, "заметки-коммит-упал")
+    hook = s.pkg / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    before = git(s.pkg, "rev-parse", "HEAD")
+    s.go()
+    check("заметки-коммит-упал: HEAD не сдвинут, publish.sh не зван, отказ назван",
+          (before, [], True), (git(s.pkg, "rev-parse", "HEAD"), s.published_args(), "коммит" in refusal(s)))
+
+
+def case_notes_no_file_untouched(root: Path) -> None:
+    # Контроль соседей: у пакета без файла заметок (стенды прочих случаев) поезд ничего не пишет.
+    s = Stand(root, "заметки-нет-файла")
+    s.go()
+    check("заметки-нет-файла: пакет не тронут, publish.sh на P2", (s.p2, [["--поезд", s.p2]]),
+          (git(s.pkg, "rev-parse", "HEAD"), s.published_args()))
+
+
 CASES = (case_stand_alive,
          case_state1_nothing, case_state2_green, case_departure_message, case_journal_digests_open, case_state3_previous_green,
          case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red,
@@ -1974,7 +2193,7 @@ CASES = (case_stand_alive,
          case_lock_held_outside, case_lock_two_trains, case_lock_day_busy, case_consent_valid, case_consent_missing, case_consent_old_record,
          case_consent_word_without_record, case_consent_unknown_inbox_id, case_consent_quote_mismatch,
          case_consent_withdrawn, case_consent_broken, case_stop_holds_slice, case_stop_before_notice,
-         case_fill_waits_queue, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
+         case_fill_waits_queue, case_fill_refusal_not_arrival, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
          case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key,
          case_judge_text_is_grant, case_grant_word, case_button_consent,
          case_publish_refusal_tells, case_no_consent_said_once, case_red_core_then_red_choice,
@@ -1988,7 +2207,10 @@ CASES = (case_stand_alive,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_only_bounded, case_cars_stop_stays_cancelled, case_cars_no_label_named,
-         case_cars_overload_edges)
+         case_cars_overload_edges,
+         case_notes_drafted, case_notes_shift_first, case_notes_minor_number, case_notes_bounded_goes_head,
+         case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_commit_failed,
+         case_notes_no_file_untouched)
 
 
 def main(argv: list[str]) -> int:

@@ -1636,9 +1636,9 @@ def probe_door(yard: Yard) -> None:
 
 
 def machine_ttl() -> int:
-    """Срок кнопки по harness.conf машины; ключа нет — умолчание спеки, 15."""
+    """Срок кнопки по harness.conf машины; ключа нет — умолчание судьи, сутки."""
     value = config.из_файла(f"{config.корень_машины()}/harness.conf").get("CONSENT_BUTTON_TTL_MIN", "")
-    return int(value) if value.strip().isdigit() else 15
+    return int(value) if value.strip().isdigit() else 1440
 
 
 def probe_carrier(yard: Yard) -> None:

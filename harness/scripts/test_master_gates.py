@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+"""Пробы демона постоянного прогона harness/demons/master-gates.sh — до кода (Ф3.3, спека §5.2).
+
+Демон судит master по ПРИРОСТУ: судить «прошлый выпуск..HEAD» каждый раз — три четверти машины
+(спека §5.2, 41 прогон × 2106 с × 6 процессов в сутки). Контракт, который судят пробы:
+
+  bash harness/demons/master-gates.sh            (cron раз в 10 мин, без доводов)
+  * MASTER_GATES=0 (умолчание harness.conf) — выход 0, ничего не судится, строк нет;
+  * судья — scripts/judge-slice.sh (спека §5.1, второй копии нет), дверь MASTER_GATES_JUDGE;
+    зовётся через пул тяжёлых scripts/heavy-slot.sh (дверь MASTER_GATES_HEAVY_SLOT) обычным
+    местом (класса «постоянный» в пуле ещё нет — строка несёт `место: обычное`);
+  * доводы судьи: --дерево <PROJECT_DIR/.claude/worktrees/master-gates-*> на HEAD master,
+    --пакет-sha <HEAD пакета> (или --пакет <вид> на нём), --журнал <файл>, --диапазон S0..S,
+    где S0 — sha последней судимой строки, а первый прогон после выпуска — «прошлый выпуск..S»;
+    прошлый выпуск — из журнала поезда, дверь стенда MASTER_GATES_PREV="<тег> <sha>";
+  * судья идёт с GATES_JOBS=${MASTER_GATES_JOBS:-2} и nice 19, без метки выпуска;
+  * master не ушёл от S0 — судья не зовётся, метка жизни ставится;
+  * итог — строка $LOG_DIR/постоянный-прогон.jsonl (поля спеки §5.2), `покрыто` — по выбору
+    select-checks.py --поезд «прошлый выпуск..S» и зелёным вердиктам строк, не задетым после;
+  * каждая строка с итогом питает стоп-линию: scripts/stop-line.py --источник постоянный --sha S
+    --чисто true --журнал <вывод судьи> (дверь MASTER_GATES_STOP_LINE); итога нет (код 2) —
+    стоп-линия не зовётся, тревога master-gates:broken (спека §3.1 п. 6);
+  * бюджет: сумма `секунды.цпу` строк за сутки ≥ MASTER_GATES_CPU_H × 3600 — судья не зовётся,
+    строка {"отказ": "бюджет"}; метка выпуска жива — не стартует; замок очереди слияния
+    ($LOG_DIR/merge-queue.lock) занят дольше 5 с — пропуск, не ожидание;
+  * один экземпляр (свой замок); дерево демона уходит после прогона и не сносится
+    train_sweep_trees (publish.sh сносит только release-train-*).
+
+Стенд свой: git-проект с подставным gates.sh (альфа ← scripts/a.sh, бета ← scripts/b.sh) и
+НАСТОЯЩИМ select-checks.py (ссылка), git-пакет, свой LOG_DIR/HEARTBEAT_DIR/harness.conf,
+подставные судья, пул, стоп-линия, tg_send.sh и alert-task.py — пишут доводы в журналы стенда.
+
+Двери мутаций: MASTER_GATES_UNDER_TEST (демон), HARNESS_PUBLISH (publish.sh для train_sweep_trees).
+Прогон: python3 scripts/test_master_gates.py
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent               # scripts/ (harness/scripts/ в пакете)
+ROOT = HERE.parent
+
+
+def first_existing(*paths: Path) -> Path:
+    return next((p for p in paths if p.exists()), paths[0])
+
+
+DAEMON = Path(os.environ.get("MASTER_GATES_UNDER_TEST")
+              or first_existing(ROOT / "harness/demons/master-gates.sh", ROOT / "demons/master-gates.sh"))
+PUBLISH = Path(os.environ.get("HARNESS_PUBLISH") or HERE / "publish.sh")
+CONF = first_existing(ROOT / "harness/config/harness.conf", ROOT / "config/harness.conf")
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+sys.path.insert(0, str(HERE / "lib"))
+import config  # noqa: E402
+
+JOURNAL = "постоянный-прогон.jsonl"
+
+checked = failed = 0
+
+
+def check(name: str, expected, actual) -> None:
+    global checked, failed
+    checked += 1
+    if expected == actual:
+        print(f"  ок    {name}")
+    else:
+        failed += 1
+        print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
+
+
+def write(path: Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+# ── стенд ─────────────────────────────────────────────────────────────────────────────────────
+STAND_GATES = r'''#!/usr/bin/env bash
+ONLY="${2:-}"
+cd "$(dirname "$0")/.." || exit 2
+проверка() {
+    local n="$1"; shift
+    case "|$ONLY|" in *"|$n|"*) ;; *) return ;; esac
+    "$@" > /dev/null 2>&1 && printf '  ок · %s\n' "$n" || printf '  ПЛОХО · %s (код 1)\n' "$n"
+}
+проверка "альфа" bash scripts/a.sh
+проверка "бета" bash scripts/b.sh
+'''
+
+# Судья стенда: доводы и среда — строкой JSON в «судья.log»; вердикты — из файла «вердикты»,
+# код — из «код», «спать» держит его N секунд, «жечь» — секунду процессорного времени.
+STUB_JUDGE = r'''#!/usr/bin/env bash
+S="$STAND"
+TREE=""; VIEW=""; LOG=""
+a=("$@")
+for ((i = 0; i < ${#a[@]}; i++)); do
+    case "${a[$i]}" in
+        --дерево) TREE="${a[$((i + 1))]}" ;;
+        --пакет) VIEW="${a[$((i + 1))]}" ;;
+        --журнал) LOG="${a[$((i + 1))]}" ;;
+    esac
+done
+python3 -I - "$S/судья.log" "$TREE" "$VIEW" "$(nice)" "$@" <<'PY'
+import json, os, subprocess, sys
+log, tree, view, niceness, *args = sys.argv[1:]
+head = lambda d: subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True,
+                                text=True).stdout.strip() if d else ""
+row = {"доводы": args, "дерево_head": head(tree), "вид_head": head(view), "nice": niceness,
+       "GATES_JOBS": os.environ.get("GATES_JOBS", ""),
+       "HARNESS_RELEASE_PID": os.environ.get("HARNESS_RELEASE_PID", ""),
+       "HEAVY_SLOT_HELD": os.environ.get("HEAVY_SLOT_HELD", "")}
+with open(log, "a", encoding="utf-8") as f:
+    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+PY
+[ -f "$S/спать" ] && sleep "$(cat "$S/спать")"
+[ -f "$S/жечь" ] && python3 -I -c 'import time
+t = time.process_time()
+while time.process_time() - t < 1.0: pass'
+OUT="$(cat "$S/вердикты" 2>/dev/null)"
+[ -n "$LOG" ] && printf '%s\n' "$OUT" >> "$LOG"
+printf '%s\n' "$OUT"
+exit "$(cat "$S/код" 2>/dev/null || echo 0)"
+'''
+
+STUB_HEAVY = r'''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STAND/пул.log"
+[ "${1:-}" = "--" ] || { while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; }
+shift
+export HEAVY_SLOT_HELD=1
+exec "$@"
+'''
+
+# Стоп-линия стенда: доводы — JSON, и копия журнала, который ей дали.
+STUB_STOP_LINE = r'''import json, os, sys
+args = sys.argv[1:]
+row = {"доводы": args}
+if "--журнал" in args:
+    try:
+        row["журнал"] = open(args[args.index("--журнал") + 1], encoding="utf-8").read()
+    except OSError as e:
+        row["журнал"] = f"не прочитан: {e}"
+with open(os.path.join(os.environ["STAND"], "стоп-линия.log"), "a", encoding="utf-8") as f:
+    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+print("стоп-линия: стенд")
+'''
+
+STUB_TG = '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$STAND/tg.log"\n'
+STUB_ALERT = ('import os, sys\nwith open(os.path.join(os.environ["STAND"], "alert.log"), "a", '
+              'encoding="utf-8") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n')
+
+
+class Stand:
+    def __init__(self, base: Path):
+        self.base = base
+        self.proj, self.pkg = base / "проект", base / "пакет"
+        self.log, self.hb = base / "лог", base / "hb"
+        for d in (self.log, self.hb, self.pkg):
+            d.mkdir(parents=True)
+        p = self.proj
+        write(p / "scripts/gates.sh", STAND_GATES, 0o755)
+        write(p / "scripts/a.sh", "exit 0\n")
+        write(p / "scripts/b.sh", "exit 0\n")
+        write(p / "scripts/tg_send.sh", STUB_TG, 0o755)
+        write(p / "scripts/alert-task.py", STUB_ALERT)
+        write(p / "harness/config/release-train.yaml", "выбор: { потолок_мин: 2 }\n")
+        write(p / "harness/config/mechanisms.yaml", "механизмы: []\n")
+        (p / "scripts/select-checks.py").symlink_to(HERE / "select-checks.py")
+        write(p / ".gitignore", ".claude/\n")
+        subprocess.run(["git", "init", "-q", "-b", "master", str(p)], check=True)
+        git(p, "add", "-A")
+        git(p, "commit", "-qm", "прошлый выпуск")
+        self.prev = git(p, "rev-parse", "HEAD")
+        subprocess.run(["git", "init", "-q", "-b", "master", str(self.pkg)], check=True)
+        write(self.pkg / "README", "пакет\n")
+        git(self.pkg, "add", "-A")
+        git(self.pkg, "commit", "-qm", "пакет")
+        self.pkg_head = git(self.pkg, "rev-parse", "HEAD")
+        write(base / "stub/judge-slice.sh", STUB_JUDGE, 0o755)
+        write(base / "stub/heavy-slot.sh", STUB_HEAVY, 0o755)
+        write(base / "stub/stop-line.py", STUB_STOP_LINE)
+        write(base / "harness.conf", "MASTER_GATES=1\nMASTER_GATES_CPU_H=1\n")
+        write(base / "install.conf", "")
+        self.prev_release = f"v0.1.0 {self.prev}"
+
+    def commit(self, rel: str) -> str:
+        with (self.proj / rel).open("a", encoding="utf-8") as f:
+            f.write("# правка\n")
+        git(self.proj, "commit", "-qam", f"правка {rel}")
+        return git(self.proj, "rev-parse", "HEAD")
+
+    def verdicts(self, text: str, code: int = 0) -> None:
+        write(self.base / "вердикты", text)
+        write(self.base / "код", str(code))
+
+    def env(self, **extra: str) -> dict:
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MASTER_GATES", "GATES_JOBS", "HARNESS_RELEASE", "HEAVY_SLOT"))
+               and k not in ("HARNESS_HOME", "CLAUDE_CODE_SESSION_ID")}
+        env.update({
+            "STAND": str(self.base), "PROJECT_DIR": str(self.proj), "HARNESS_STARTER": str(self.pkg),
+            "LOG_DIR": str(self.log), "HEARTBEAT_DIR": str(self.hb),
+            "HARNESS_CONF": str(self.base / "harness.conf"),
+            "HARNESS_INSTALL_CONF": str(self.base / "install.conf"),
+            "HARNESS_RELEASE_MARK": str(self.base / "метка-выпуска"),
+            "MASTER_GATES_JUDGE": str(self.base / "stub/judge-slice.sh"),
+            "MASTER_GATES_HEAVY_SLOT": str(self.base / "stub/heavy-slot.sh"),
+            "MASTER_GATES_STOP_LINE": str(self.base / "stub/stop-line.py"),
+            "MASTER_GATES_PREV": self.prev_release,
+        })
+        env.update(extra)
+        return env
+
+    def popen(self, **extra: str) -> subprocess.Popen:
+        return subprocess.Popen(["timeout", "-k", "5", "90", "bash", str(DAEMON)], env=self.env(**extra),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                text=True, errors="replace")
+
+    def run(self, **extra: str) -> tuple[int, str, float]:
+        if not DAEMON.is_file():
+            return 127, f"нет {DAEMON}", 0.0
+        t0 = time.monotonic()
+        proc = self.popen(**extra)
+        out, _ = proc.communicate()
+        return proc.returncode, out, time.monotonic() - t0
+
+    def lines(self, name: str) -> list:
+        path = self.base / name
+        if not path.exists():
+            return []
+        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def rows(self) -> list:
+        path = self.log / JOURNAL
+        if not path.exists():
+            return []
+        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def judge_calls(self) -> list:
+        return self.lines("судья.log")
+
+    def stop_calls(self) -> list:
+        return self.lines("стоп-линия.log")
+
+    def text(self, name: str) -> str:
+        path = self.base / name
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def arg(call: dict | None, flag: str) -> str:
+    args = (call or {}).get("доводы", [])
+    return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else "нет довода"
+
+
+def last(items: list) -> dict:
+    return items[-1] if items else {}
+
+
+def now_iso(hours_ago: float = 0) -> str:
+    return (dt.datetime.now().astimezone() - dt.timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+
+
+# ── случаи ────────────────────────────────────────────────────────────────────────────────────
+def case_exists() -> None:
+    print("К0) демон есть, bash его разбирает, судья — judge-slice.sh, своей копии судьи нет")
+    check("К0: harness/demons/master-gates.sh есть", True, DAEMON.is_file())
+    syntax = subprocess.run(["bash", "-n", str(DAEMON)], capture_output=True) if DAEMON.is_file() else None
+    check("К0: bash -n — код 0", 0, syntax.returncode if syntax else None)
+    text = DAEMON.read_text(encoding="utf-8") if DAEMON.is_file() else ""
+    # Поломка: демон гонит gates.sh сам — вторая копия «окружения поезда» (спека §5.1).
+    check("К0: демон называет judge-slice.sh", True, "judge-slice.sh" in text)
+    check("К0: своего вызова gates.sh в демоне нет", [], re.findall(r'gates\.sh"?\s+--', text))
+    # Поломка: демон ставит метку выпуска — пул не даёт мест никому (heavy-slot.sh, спека §5.2).
+    check("К0: демон не ставит метку выпуска", False, "release_mark_take" in text)
+
+
+def case_off(tmp: Path) -> None:
+    print("К1) MASTER_GATES=0 — демон молчит: ни судьи, ни строк")
+    st = Stand(tmp / "К1")
+    st.commit("scripts/a.sh")
+    code, out, _ = st.run(MASTER_GATES="0")
+    check("К1: код 0", 0, code)
+    check("К1: судья не позван, строк нет", (0, 0), (len(st.judge_calls()), len(st.rows())))
+
+
+def case_chain(tmp: Path) -> None:
+    st = Stand(tmp / "К2")
+
+    print("К2) первый прогон после выпуска: «прошлый выпуск..S», дерево master-gates-*, пул, строка")
+    c1 = st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    (st.base / "жечь").touch()
+    code, out, _ = st.run()
+    (st.base / "жечь").unlink()
+    calls, rows = st.judge_calls(), st.rows()
+    call, row = last(calls), last(rows)
+    check("К2: код демона 0", 0, code)
+    check("К2: судья позван один раз", 1, len(calls))
+    check("К2: --диапазон прошлый выпуск..HEAD", f"{st.prev}..{c1}", arg(call, "--диапазон"))
+    tree = arg(call, "--дерево")
+    check("К2: дерево — PROJECT_DIR/.claude/worktrees/master-gates-*", True,
+          tree.startswith(f"{st.proj}/.claude/worktrees/master-gates-"))
+    check("К2: дерево на HEAD master", c1, call.get("дерево_head"))
+    package = arg(call, "--пакет-sha") if "--пакет-sha" in call.get("доводы", []) else call.get("вид_head")
+    check("К2: пакет судьи — HEAD пакета", st.pkg_head, package)
+    check("К2: --журнал назван", True, arg(call, "--журнал") != "нет довода")
+    check("К2: GATES_JOBS=2 и nice 19", ("2", "19"), (call.get("GATES_JOBS"), call.get("nice")))
+    check("К2: без метки выпуска", "", call.get("HARNESS_RELEASE_PID", "не позван"))
+    check("К2: судья идёт через пул тяжёлых", ("1", True),
+          (call.get("HEAVY_SLOT_HELD"), "judge-slice.sh" in st.text("пул.log")))
+    check("К2: дерево демона убрано после прогона", [],
+          sorted(x.name for x in (st.proj / ".claude/worktrees").glob("master-gates-*")))
+    check("К2: строка в постоянный-прогон.jsonl", 1, len(rows))
+    check("К2: строка — sha проекта и пакета, выпуск, судимый_с",
+          (c1, st.pkg_head, "v0.1.0", st.prev, st.prev),
+          (row.get("sha_проекта"), row.get("sha_пакета"), row.get("прошлый_выпуск"),
+           row.get("прошлый_sha_проекта"), row.get("судимый_с")))
+    check("К2: строка — вердикты", (0, 0, [], ["альфа"], 1),
+          (row.get("код"), row.get("красных"), row.get("красные"), row.get("зелёные"), row.get("выбрано")))
+    check("К2: судья — sha256", True, bool(re.fullmatch(r"[0-9a-f]{64}", str(row.get("судья", "")))))
+    check("К2: покрыто true (выбор прошлый..S = {альфа}, альфа зелёна на S)", True, row.get("покрыто"))
+    cpu = (row.get("секунды") or {}).get("цпу")
+    check("К2: секунды.цпу — процессорное время судьи (≥ 0,5 с при секунде счёта)", True,
+          isinstance(cpu, (int, float)) and cpu >= 0.5)
+    check("К2: место в пуле записано — обычное", "обычное", row.get("место"))
+    check("К2: метка жизни master-gates", True, (st.hb / "master-gates").is_file())
+    sl = last(st.stop_calls())
+    check("К2: стоп-линия — источник постоянный, sha S, чисто true", ("постоянный", c1, "true"),
+          (arg(sl, "--источник"), arg(sl, "--sha"), arg(sl, "--чисто")))
+    check("К2: стоп-линии дан вывод судьи", True, "ок · альфа" in sl.get("журнал", ""))
+
+    print("К3) master не ушёл — судья не зовётся, метка жизни свежая")
+    mark = st.hb / "master-gates"
+    if mark.exists():
+        os.utime(mark, (time.time() - 3600, time.time() - 3600))
+    code, out, _ = st.run()
+    check("К3: код 0", 0, code)
+    check("К3: судья не позван", 1, len(st.judge_calls()))
+    check("К3: метка жизни обновлена", True, mark.exists() and time.time() - mark.stat().st_mtime < 120)
+
+    print("К4) прирост: S0..S, покрыто — по зелёным прошлых строк, не задетым после")
+    c2 = st.commit("scripts/b.sh")
+    st.verdicts("  ок · бета — 0 с\n")
+    st.run()
+    call, row = last(st.judge_calls()), last(st.rows())
+    check("К4: --диапазон S0..S", f"{c1}..{c2}", arg(call, "--диапазон"))
+    check("К4: судимый_с = S0", c1, row.get("судимый_с"))
+    check("К4: покрыто true (альфа зелёна на S0 и не задета, бета зелёна на S)", True, row.get("покрыто"))
+
+    print("К5) БОЛЬНОЙ: задетая после зелёного проверка без пересуда — не покрыто")
+    # Поломка «покрытие без пересуда задетых»: альфа зелёна на c1, c3 правит a.sh, а судья её
+    # не назвал — старый зелёный вердикт засчитан.
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · бета — 0 с\n")
+    st.run()
+    row = last(st.rows())
+    check("К5: код 0, покрыто false", (0, False), (row.get("код"), row.get("покрыто")))
+
+    print("К6) задета и красна: строка красная, стоп-линия получает ПЛОХО, карантин разобран")
+    c4 = st.commit("scripts/a.sh")
+    st.verdicts("  ПЛОХО · альфа (код 1) — упала\n  карантин · бета — красный, запись до 31.12\n", 1)
+    st.run()
+    row, sl = last(st.rows()), last(st.stop_calls())
+    check("К6: код 1, красных 1, красные [альфа], покрыто false", (1, 1, ["альфа"], False),
+          (row.get("код"), row.get("красных"), row.get("красные"), row.get("покрыто")))
+    check("К6: в_карантине [бета]", ["бета"], row.get("в_карантине"))
+    check("К6: стоп-линия на sha S с ПЛОХО в журнале", (c4, True),
+          (arg(sl, "--sha"), "ПЛОХО · альфа" in sl.get("журнал", "")))
+
+    print("К7) новый выпуск: диапазон снова «прошлый выпуск..S», не S0..S")
+    c2_tag = f"v0.2.0 {c2}"
+    c5 = st.commit("scripts/b.sh")
+    st.verdicts("  ок · альфа — 0 с\n  ок · бета — 0 с\n")
+    st.run(MASTER_GATES_PREV=c2_tag)
+    call, row = last(st.judge_calls()), last(st.rows())
+    check("К7: --диапазон прошлый выпуск..S", f"{c2}..{c5}", arg(call, "--диапазон"))
+    check("К7: прошлый_выпуск v0.2.0", ("v0.2.0", c2), (row.get("прошлый_выпуск"), row.get("прошлый_sha_проекта")))
+
+    print("К8) БОЛЬНОЙ: судья не дошёл (код 2) — не зелёное, стоп-линия молчит, тревога broken")
+    st.commit("scripts/a.sh")
+    stops = len(st.stop_calls())
+    st.verdicts("", 2)
+    st.run(MASTER_GATES_PREV=c2_tag)
+    row = last(st.rows())
+    check("К8: строка код 2, покрыто false", (2, False), (row.get("код"), row.get("покрыто")))
+    check("К8: стоп-линия не позвана", stops, len(st.stop_calls()))
+    check("К8: тревога master-gates:broken", True,
+          "master-gates:broken" in st.text("tg.log") + st.text("alert.log"))
+
+
+def case_budget(tmp: Path) -> None:
+    print("К9) бюджет CPU за сутки: сверх MASTER_GATES_CPU_H — отказ строкой, вчерашнее не в счёт")
+    st = Stand(tmp / "К9")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    old = {"ts": now_iso(1), "отказ": None, "код": 0, "секунды": {"цпу": 4000}}
+    write(st.log / JOURNAL, json.dumps(old, ensure_ascii=False) + "\n")
+    code, out, _ = st.run()
+    row = last(st.rows())
+    check("К9: судья не позван", 0, len(st.judge_calls()))
+    check("К9: строка {отказ: бюджет}", "бюджет", row.get("отказ"))
+    check("К9: метка жизни и в отказе", True, (st.hb / "master-gates").is_file())
+    old["ts"] = now_iso(25)
+    write(st.log / JOURNAL, json.dumps(old, ensure_ascii=False) + "\n")
+    st.run()
+    check("К9: строка старше суток бюджет не ест — судья позван", 1, len(st.judge_calls()))
+
+
+def proc_start(pid: int) -> str:
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return stat.rsplit(") ", 1)[1].split()[19]
+
+
+def case_release_mark(tmp: Path) -> None:
+    print("К10) метка выпуска стоит — демон не стартует")
+    st = Stand(tmp / "К10")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        write(st.base / "метка-выпуска", f"{holder.pid} {proc_start(holder.pid)}\n")
+        code, out, _ = st.run()
+    finally:
+        holder.kill()
+        holder.wait()
+    check("К10: код 0, судья не позван", (0, 0), (code, len(st.judge_calls())))
+
+
+def case_queue_lock(tmp: Path) -> None:
+    print("К11) замок очереди слияния занят — пропуск за ≤ 5 с ожидания, не ожидание до конца")
+    st = Stand(tmp / "К11")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    holder = subprocess.Popen(["flock", "-x", str(st.log / "merge-queue.lock"), "sleep", "40"])
+    try:
+        time.sleep(0.5)
+        code, out, took = st.run()
+    finally:
+        holder.kill()
+        holder.wait()
+    check("К11: судья не позван", 0, len(st.judge_calls()))
+    check("К11: демон вышел быстрее 15 с", True, 0 < took < 15)
+
+
+def case_single(tmp: Path) -> None:
+    print("К12) один экземпляр: второй запуск при идущем прогоне выходит сразу")
+    st = Stand(tmp / "К12")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    write(st.base / "спать", "6")
+    if not DAEMON.is_file():
+        check("К12: первый прогон начался", True, False)
+        return
+    first = st.popen()
+    deadline = time.monotonic() + 30
+    while not st.judge_calls() and time.monotonic() < deadline and first.poll() is None:
+        time.sleep(0.2)
+    code, out, took = st.run()
+    first.communicate()
+    check("К12: второй вышел быстрее 4 с (не ждал первого)", True, took < 4)
+    check("К12: судья позван один раз на два запуска", 1, len(st.judge_calls()))
+
+
+def case_sweep(tmp: Path) -> None:
+    print("К13) train_sweep_trees сносит release-train-*, дерево master-gates-* цело")
+    st = Stand(tmp / "К13")
+    wt = st.proj / ".claude/worktrees"
+    for name in ("master-gates-x", "release-train-y"):
+        git(st.proj, "worktree", "add", "-q", "--detach", str(wt / name), "HEAD")
+    text = PUBLISH.read_text(encoding="utf-8")
+    body = re.search(r"^train_sweep_trees\(\) \{.*?^\}", text, re.S | re.M)
+    if not body:
+        check("К13: train_sweep_trees найдена в publish.sh", True, False)
+        return
+    subprocess.run(["bash", "-c", body.group(0) + "\ntrain_sweep_trees"],
+                   env={**os.environ, "PROJECT_DIR": str(st.proj)}, check=False)
+    check("К13: master-gates-x цело, release-train-y снесено", (True, False),
+          ((wt / "master-gates-x").is_dir(), (wt / "release-train-y").exists()))
+
+
+def case_conf() -> None:
+    print("К14) ключи в harness.conf: MASTER_GATES=0 (откат), бюджет, места")
+    keys = config.из_файла(str(CONF))
+    check("К14: MASTER_GATES=0", "0", keys.get("MASTER_GATES"))
+    check("К14: MASTER_GATES_CPU_H — число", True, bool(re.fullmatch(r"\d+(\.\d+)?", keys.get("MASTER_GATES_CPU_H", ""))))
+    check("К14: MASTER_GATES_JOBS=2", "2", keys.get("MASTER_GATES_JOBS"))
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="master-gates-proba-") as tmp_s:
+        tmp = Path(tmp_s)
+        case_exists()
+        case_off(tmp)
+        case_chain(tmp)
+        case_budget(tmp)
+        case_release_mark(tmp)
+        case_queue_lock(tmp)
+        case_single(tmp)
+        case_sweep(tmp)
+        case_conf()
+        # Деревья стенда регистрирует git стенда; каталог снимает TemporaryDirectory.
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"master-gates --selftest: проверок {checked}, неудач {failed}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

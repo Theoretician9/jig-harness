@@ -939,12 +939,16 @@ chmod +x "$B/bin/curl" "$B/bin/tmux"
 MARK_B="$B/log/лимит-подписки.состояние"
 B_MAIN="$B_DIR/$SID.jsonl"
 
+# HARNESS_ACCOUNT_DIR: судья метки читает переходы ключа из state.json двери
+# аккаунтов; без двери стенд читал бы каталог машины, и чужой переход новее
+# метки менял бы исход.
 env_b() {
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT PATH="$B/bin:$PATH" \
         STAND_CURL_CALLS="$B/log/curl.calls" STAND_CURL_ARGS="$B/log/curl.args" STAND_TMUX_LOG="$B/log/tmux.log" \
         LOG_DIR="$B/log" PROJECT_DIR="$B_PROJECT" HEARTBEAT_DIR="$B/log/heartbeat" \
         HARNESS_INSTALL_CONF="$B/install.conf" HARNESS_CONF="$B/install.conf" \
         CLAUDE_PROJECTS_DIR="$B/transcripts" HELPER_FRESH_MIN=20 \
+        HARNESS_ACCOUNT_DIR="$B/account" \
         PANE_ENTER_DELAY=0 LIMIT_KICK_DELAY_SEC=0 "$@"
 }
 stand_b() { rm -rf "$B/log"; mkdir -p "$B/log/heartbeat"; }
@@ -978,11 +982,14 @@ case_check "Б9: метку снял её судья по слову смены"
 env_b bash "$B_PROJECT/harness/demons/limit-watch.sh" >/dev/null 2>&1
 case_check "Б9: limit-watch следом молчит — «Лимит обновился» в исходящих одно" "1" "$(sent_with 'Лимит обновился')"
 
-echo "── Б. Б9б (страж): демон без признака сессии при стоящей метке — придержано, как прежде ──"
+echo "── Б. Б9б (страж): демон без признака сессии при стоящей метке — метку не снимает ──"
+# Смена ответила после метки — лимит не держится, дверь открыта (25.11.2026):
+# сводка демона уходит. Но весть о лимите — слово смены, не демона: метка стоит.
 stand_b; limit_scene
 printf '%s limit %s\n' "$(( $(date +%s) - 5940 ))" "$(( $(date +%s) + 3600 ))" > "$MARK_B"
 env_b bash "$B_PROJECT/scripts/tg_send.sh" 'Утренняя сводка харнеса: живых 25.' >/dev/null 2>&1
-case_check "Б9б: транспорт не позван" "0" "$(curl_calls)"
+case_check "Б9б: дверь открыта над работающей сменой — транспорт позван" "1" "$(curl_calls)"
+case_check "Б9б: весть судьи демон не уносит" "нет" "$(args_have 'простой составил')"
 case_check "Б9б: метка стоит" "есть" "$(exists "$MARK_B")"
 
 echo "── Б. Б9в (страж): признак сессии есть, а успешного ответа после метки нет — придержано ──"

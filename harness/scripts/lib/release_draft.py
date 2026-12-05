@@ -1,0 +1,110 @@
+"""Черновик записи «Что нового» для выпуска поезда: номер, состав, текст.
+
+Запись пишет поезд, когда смена не успела: замок 6в публикации отказывает, пока сверху файла
+запись, которая уже выходила. Текст собирается из карточек карты, вошедших в выпуск: починка —
+в «Исправлено», разработка — в «Добавлено»; письма копий и названия со словарём смены не
+пускаются пунктами — их считает одна строка.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import release_notes
+import yaml
+
+SERVICE_ORIGIN = "evolution-net.py"
+
+
+def top_title(text: str) -> str | None:
+    parsed = release_notes.записи(text)
+    return parsed[0][0] if parsed else None
+
+
+def top_number(text: str) -> str | None:
+    """Номер, который называет верхняя запись, — тем же разбором, что замок 6в в publish.sh."""
+    found = re.search(r"Выпуск ([0-9]+(?:\.[0-9]+)+)", top_title(text) or "")
+    return found.group(1) if found else None
+
+
+def renumber_top(text: str, number: str) -> str:
+    """Заголовок верхней записи — под новым номером; текст записи (смены) не трогается."""
+    start = text.find("\n## ") + 1
+    end = text.find("\n", start)
+    title = re.sub(r"Выпуск [0-9]+(?:\.[0-9]+)+", f"Выпуск {number}", text[start:end], count=1)
+    return text[:start] + title + text[end:]
+
+
+def needs_draft(text: str, released_text: str) -> bool:
+    """Верхняя запись уже выходила в прошлом выпуске (или записей нет): нужна новая.
+    Новая верхняя запись смены — её поезд не трогает."""
+    released = {title for title, _ in release_notes.записи(released_text)}
+    return top_title(text) is None or top_title(text) in released
+
+
+def tasks_by_id(*maps: Path) -> dict:
+    """{id: карточка} из карты и её архива: id и title лежат в словарях любой вложенности."""
+    found: dict = {}
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            if "id" in node and "title" in node:
+                found.setdefault(str(node["id"]), node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for path in maps:
+        try:
+            walk(yaml.safe_load(path.read_text(encoding="utf-8")))
+        except (OSError, yaml.YAMLError):
+            continue
+    return found
+
+
+def sections(ids: list[str], tasks: dict) -> tuple[list[str], list[str], int]:
+    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены
+    или карточка, которой нет ни в карте, ни в архиве (названия для человека у неё нет)."""
+    fixed, added, service = [], [], 0
+    for task_id in ids:
+        task = tasks.get(task_id)
+        title = str(task["title"]).strip() if task else ""
+        if not task or str(task.get("завёл") or "").endswith(SERVICE_ORIGIN) or release_notes.жаргон_в(title):
+            service += 1
+            continue
+        kind = task["глубина"].get("характер") if isinstance(task.get("глубина"), dict) else None
+        target = fixed if kind == "починка" else added
+        if title not in target:
+            target.append(title)
+    return fixed, added, service
+
+
+def entry(date: str, version: str, fixed: list[str], added: list[str], service: int) -> str:
+    """Текст записи: три подраздела; общая фраза «для вас» — по числу правок, строка служебных
+    считает свои правки, а не себя одну."""
+    count = len(fixed) + len(added) + service
+    if service:
+        added = [*added, f"Ещё служебных правок: {service} (внутренняя работа и письма копий)."]
+    parts = [f"## {date} — Выпуск {version}", ""]
+    for name, items in (("Исправлено", fixed), ("Добавлено", added)):
+        if items:
+            parts += [f"### {name}", "", *[f"- {item}" for item in items], ""]
+    parts += [f"### {release_notes.ДЛЯ_ВАС}", "", f"- Выпуск собран поездом: {count} правок, перечисленных выше.", ""]
+    return "\n".join(parts)
+
+
+def drop_top(text: str) -> str:
+    """Текст без верхней записи: поезд заменяет свою, когда номер выпуска сменился."""
+    start = text.find("\n## ")
+    end = text.find("\n## ", start + 1)
+    return text if start < 0 else text[:start + 1] + (text[end + 1:] if end >= 0 else "")
+
+
+def insert_top(text: str, new_entry: str) -> str:
+    """Запись — над самой верхней: новые сверху, шапка файла остаётся."""
+    cut = text.find("\n## ")
+    if cut < 0:
+        return text.rstrip("\n") + "\n\n" + new_entry
+    return text[:cut + 1] + new_entry + "\n" + text[cut + 1:]

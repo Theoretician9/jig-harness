@@ -826,11 +826,13 @@ def main() -> int:
         sent = job.get("паспорт", {})
         got = {**config.из_текста(sent.get("install.conf", "")), **config.из_текста(sent.get("harness.conf", ""))}
         ours = {**config.из_файла(str(st.home / "install.conf")), **config.из_файла(str(st.home / "harness.conf"))}
-        strike = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["паспорт"]["вычеркнуть"]
+        runner_yaml = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))
+        strike = runner_yaml["паспорт"]["вычеркнуть"]
         kept = {key for key in ours if not any(fnmatch.fnmatchcase(key, pattern) for pattern in strike)}
-        check("(ф) паспорт задания = паспорт стенда минус паспорт.вычеркнуть, REMOTE_RUNNER=\"\"",
-              (sorted(kept | {"REMOTE_RUNNER", "PRE_COMMIT_HERE_ONLY"}), "", "как есть"),
-              (sorted(set(got) - {"SECRETS_DIR", "AGENT_USER"}), got.get("REMOTE_RUNNER"), got.get("PLAIN_PROBE")))
+        # Ключи коробки уезжают и тогда, когда паспорта стенда у них нет (SECRETS_DIR, EVOLUTION_DIR).
+        check("(ф) паспорт задания = паспорт стенда минус паспорт.вычеркнуть плюс коробка, REMOTE_RUNNER=\"\"",
+              (sorted(kept | set(runner_yaml["коробка"]) | {"REMOTE_RUNNER", "PRE_COMMIT_HERE_ONLY"}), "", "как есть"),
+              (sorted(set(got) - {"AGENT_USER"}), got.get("REMOTE_RUNNER"), got.get("PLAIN_PROBE")))
         boxed = {"PROJECT_DIR": "/w/project", "STARTER_DIR": "/w/package", "LOG_DIR": "/var/log/harness",
                  "STATE_DIR": "/var/lib/harness"}
         check("(ф) пути паспорта — пути коробки; паспорт.sha — sha256",
@@ -954,6 +956,22 @@ def main() -> int:
             check(f"({label}) тень на pre-commit: там {there.get('код', 0)}, здесь красные {local_reds} — "
                   f"суд {want[0]} по {want[1]}, соло нет", (0,) + want + (None,),
                   (client.returncode, judged, names, solo))
+
+        # (ш) соло здесь — тот же вызов, что ступень «выбор» runner-run: без --всё тяжёлая проба
+        # «выбрано, не прогнано» красна на обеих сторонах, и каждая её пара — ложный flake.
+        loader = importlib.machinery.SourceFileLoader("remote_run_solo", str(MECHANISM))
+        body = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote_run_solo", loader))
+        loader.exec_module(body)
+        seen: list[list[str]] = []
+        body.git_out = lambda *args, **kwargs: ""
+        body.log_root = lambda d: Path(tempfile.gettempdir())
+        body.subprocess = type("FakeSubprocess", (), {
+            "TimeoutExpired": subprocess.TimeoutExpired,
+            "run": staticmethod(lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0))})
+        door = type("SoloDoor", (), {"project": Path(tempfile.gettempdir()), "values": {}})()
+        red = body.local_solo(door, {"основа": "a", "предмет": "b", "база": "c"}, "тяжёлая")
+        check("(ш) соло здесь: gates.sh --только <имя> --всё, код 0 — зелёная",
+              ([["bash", "scripts/gates.sh", "--только", "тяжёлая", "--всё"]], False), (seen, red))
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

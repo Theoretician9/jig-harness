@@ -413,9 +413,12 @@ def _rule_names(rules: set[str]) -> str:
 def _panel_rights_gaps(rights: Path) -> list[str]:
     if not rights.is_file():
         return []  # копии прав нет — это уже назвал _rights_gaps
-    template = КОРЕНЬ / PANEL_SUDOERS_TEMPLATE
-    if not template.is_file():
-        return [f"права панели не сверены: нет шаблона {template}"]
+    # Как данные отката (каталоги_данных): в установке шаблон под harness/, в пакете КОРЕНЬ
+    # уже harness/. Третьего места (рядом с update.py) нет: шаблон судит копию, не выпуск.
+    places = [base.parent / "panel" / PANEL_SUDOERS_TEMPLATE.name for base in каталоги_данных()[:2]]
+    template = next((place for place in places if place.is_file()), None)
+    if template is None:
+        return [f"права панели не сверены: нет шаблона {PANEL_SUDOERS_TEMPLATE.name} в {', '.join(map(str, places))}"]
     text = rights.read_text(encoding="utf-8")
     паспорт = конф_модуль.конфиг()
     wanted = _sudoers_rules(template.read_text(encoding="utf-8").replace("@PROJECT_DIR@", паспорт.get("PROJECT_DIR") or str(КОРЕНЬ))

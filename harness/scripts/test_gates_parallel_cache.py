@@ -79,7 +79,8 @@ exit "$rc"
 CACHED_SH = r"""#!/usr/bin/env bash
 echo run >> "$MARKS/$(basename "$0" .sh)"
 echo "последняя $(basename "$0" .sh)"
-exit "${RC_OVERRIDE:-__RC__}"
+[ -f "$MARKS/.red" ] && exit 3  # красный без смены окружения: окружение входит в ключ
+exit __RC__
 """
 
 # Одним скриптом ходят проверки с разными доводами: метка — по доводу.
@@ -403,7 +404,9 @@ def case_tombstone(st: Stand) -> None:
     st.run()
     st.run()
     hits_before = st.runs("flaky")
-    st.run(GATES_NO_CACHE="1", RC_OVERRIDE="3")
+    (st.marks / ".red").touch()
+    st.run(GATES_NO_CACHE="1")
+    (st.marks / ".red").unlink()
     st.run()
     case("(д) красный на тех же входах гасит прежний зелёный: следующий прогон гонит заново",
          hits_before == 1 and st.runs("flaky") == 3,

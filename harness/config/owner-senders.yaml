@@ -106,6 +106,8 @@ model_task:
   harness/demons/nightly-gates.sh:
     - {kind: card, key: "nightly-gates:red", why: "красный итог ночных ворот — работа модели; волна 1"}
     - {kind: card, key: "nightly-gates:broken", why: "обрыв ночного прогона — работа модели; волна 1"}
+  harness/demons/master-gates.sh:
+    - {kind: card, key: "master-gates:broken", why: "судья постоянного прогона не дошёл до итога — поломка прибора, работа модели; красное master несёт стоп-линия"}
   harness/demons/nightly-mutations.sh:
     - {kind: card, key: "nightly-mutations:red", why: "дыры полного прогона мутаций — проверка не видит поломки, работа модели"}
     - {kind: card, key: "nightly-mutations:broken", why: "прогон мутаций без итога, упёрся в предел или выронил записи — поломка прибора, работа модели"}

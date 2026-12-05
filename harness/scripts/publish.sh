@@ -40,7 +40,7 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/release_mark.sh"
 # PUBLIC_PASPORT — путь паспорта для сборщика: только от паспорта двери (ниже), не из окружения;
 # самотест называет свой двор присваиванием уже ПОСЛЕ загрузки.
 # Так же TYPICAL_COPY_CHECK — судья замка 6г: из окружения боевой запуск подменил бы его и прошёл замок.
-konf_zagruzit_dveri STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN
+konf_zagruzit_dveri STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW
 
 # Судья слова владельца — рядом с этим скриптом, а не по окружению: путь от реального файла.
 SCRIPTS_REAL="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -272,6 +272,7 @@ CLEANUP_DIRS=()
 QUEUE_LOCK_HOLDER=""
 cleanup_on_exit() {
     local rc=$?
+    [ -z "${TYPICAL_BG_PID:-}" ] || typical_background_stop
     if [ "${TRAIN:-0}" = 1 ]; then train_record "${LOG_DIR:-}" "$rc"; fi
     train_slice_tree_remove
     release_train_lock
@@ -961,6 +962,27 @@ release_version_write() { # $1=сборка $2=пакет → RELEASE_VERSION
 # велел «сначала опубликуй, а потом найди ошибки», а стенд на час судит проверку, не выпуск.
 typical_judge() { printf '%s\n' "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}"; }
 
+# Вид «типовая» на runner (план-6г-runner, шаги 4–5): RUNNER_KINDS — вердикт с runner, код 10 —
+# судить здесь, 11 — отказ (перегон здесь удвоил бы стену); RUNNER_SHADOW — судит здешний, runner
+# рядом, пара кодов — в $STATE_DIR/runner/тень-6г/ для сверки перед боем.
+runner_has_typical() { case " $1 " in *" типовая "*) return 0 ;; esac; return 1; }
+typical_verdict() { # $1=старое $2=новое → вывод и код судьи
+    local rc runner_pid runner_rc
+    if runner_has_typical "${RUNNER_KINDS:-}"; then
+        python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2"; rc=$?
+        [ "$rc" = 11 ] && { echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 1; }
+        [ "$rc" = 10 ] || return "$rc"
+    fi
+    runner_has_typical "${RUNNER_SHADOW:-}" || { python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; return; }
+    python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2" > /dev/null 2>&1 & runner_pid=$!
+    python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; rc=$?
+    wait "$runner_pid"; runner_rc=$?
+    mkdir -p "$STATE_DIR/runner/тень-6г" && printf '{"время": "%s", "сборка": "%s", "здесь": %s, "runner": %s}\n' \
+        "$(date -Is)" "$(git -C "$2" rev-parse HEAD 2>/dev/null)" "$rc" "$runner_rc" \
+        > "$STATE_DIR/runner/тень-6г/$(date +%Y%m%d-%H%M%S)-$$.json"
+    return "$rc"
+}
+
 lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
     local sborka="$1" vyvod proshloe slovo
     if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
@@ -970,7 +992,7 @@ lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
     elif git -C "$sborka" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null; then
         proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
         git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
-        if ! vyvod=$(python3 -I "$(typical_judge)" --старое "$proshloe" --новое "$sborka" 2>&1); then
+        if ! vyvod=$(typical_verdict "$proshloe" "$sborka" 2>&1); then
             rm -rf "$proshloe"
             say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена"
             printf '%s\n' "$vyvod" | sed 's/^/  /'
@@ -1354,6 +1376,30 @@ checklist_build() {
     rm -f "$out"
 }
 
+# Бой поезда: 6г на runner идёт фоном, ворота — сразу; стена — max(6г, ворота), итог ждёт обоих.
+# Сборку 6г убирает обработчик выхода (она в CLEANUP_DIRS), а не чек-лист: она нужна до конца runner.
+TYPICAL_BG_PID=""
+typical_background_start() { # $1=сборка
+    TYPICAL_BG_OUT=$(mktemp -t publish-typical-XXXXXX); CLEANUP_DIRS+=("$TYPICAL_BG_OUT")
+    say "замок 6г · старт $(date -Is)"
+    lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1 & TYPICAL_BG_PID=$!
+}
+typical_background_join() { # → 0 годится или не запускался, 1 отказ
+    local rc
+    [ -n "$TYPICAL_BG_PID" ] || return 0
+    wait "$TYPICAL_BG_PID"; rc=$?; TYPICAL_BG_PID=""
+    say "замок 6г · конец $(date -Is)"
+    cat "$TYPICAL_BG_OUT"
+    return "$rc"
+}
+# Ход оборван (сигнал или выход между стартом и ожиданием): 6г гаснет со всеми потомками, иначе
+# клиент runner живёт сиротой, а обработчик выхода стирает сборку у него из-под ног.
+process_tree() { local c; echo "$1"; for c in $(pgrep -P "$1"); do process_tree "$c"; done; }
+typical_background_stop() {
+    kill $(process_tree "$TYPICAL_BG_PID") 2>/dev/null
+    wait "$TYPICAL_BG_PID" 2>/dev/null; TYPICAL_BG_PID=""
+}
+
 # → 0 находок нет, 1 есть; печатает пройденные пункты, итог и ПОД итогом нумерованные находки.
 release_checklist() { # $1=ход: поезд | проверка | список
     local t0 rc n=0 f out
@@ -1380,6 +1426,8 @@ release_checklist() { # $1=ход: поезд | проверка | список
     else say "живое · отложено: есть находки дешёвых замков — сначала их"; fi
     if [ "${#CHECKLIST_FINDINGS[@]}" != 0 ]; then
         say "замок 6г · отложен: есть находки дешёвых замков — сначала их"
+    elif [ -d "$CHECKLIST_BUILD" ] && [ "$1" = поезд ] && runner_has_typical "${RUNNER_KINDS:-}"; then
+        typical_background_start "$CHECKLIST_BUILD"; CHECKLIST_BUILD=""
     elif [ -d "$CHECKLIST_BUILD" ]; then
         checklist_run "замок 6г" lock_typical_copy "$CHECKLIST_BUILD"
     fi
@@ -2829,8 +2877,12 @@ fi
 # «не тот номер») чинится правкой пакета и новым срезом; стой ворота за ним, вердикт среза
 # прятался бы за отказом заметок, и о красном коде узнавали бы лишь после правки заметок.
 if [ "$TRAIN" = 1 ]; then
+    [ -z "$TYPICAL_BG_PID" ] || say "ворота поезда · старт $(date -Is)"
     train_board "${LOG_DIR:?пуст LOG_DIR — не прочитан паспорт установки}" "$TRAIN_ARG" \
-        "$(( ${MERGE_QUEUE_WAIT_MIN:-30} * 60 ))" || exit 1
+        "$(( ${MERGE_QUEUE_WAIT_MIN:-30} * 60 ))"; TRAIN_RC=$?
+    [ -z "$TYPICAL_BG_PID" ] || say "ворота поезда · конец $(date -Is)"
+    typical_background_join || { [ "$TRAIN_RC" = 0 ] && TRAIN_STATE="чек-лист"; TRAIN_RC=1; }
+    [ "$TRAIN_RC" = 0 ] || exit 1
 fi
 # Заметки и номер выпуска — до кнопки и до ворот: правка заметок после «Да» сдвигает
 # пакет и сжигает кнопку, а ворота идут десятки минут.

@@ -99,7 +99,8 @@ commit() {  # репозиторий → OUT, RC; HEAD до и после — в
   local r="$1"
   H0=$(git -C "$r" rev-parse HEAD)
   RC=0
-  OUT=$(cd "$r" && PROJECT_DIR="$r" LOG_DIR="$r/log" HARNESS_LOG_DIR="$r/log" \
+  # Паспорт хука — пустой паспорт стенда: паспорт коробки runner выключил бы судью (PRE_COMMIT_HERE_ONLY).
+  OUT=$(cd "$r" && PROJECT_DIR="$r" LOG_DIR="$r/log" HARNESS_LOG_DIR="$r/log" HARNESS_DOOR_STAND_HOME="$r" \
         HARNESS_CONF="$r/harness.conf" HARNESS_INSTALL_CONF="$r/install.conf" \
         git -c core.hooksPath="$r/.git/hooks" commit -q -m проба 2>&1 < /dev/null) || RC=$?
   H1=$(git -C "$r" rev-parse HEAD)

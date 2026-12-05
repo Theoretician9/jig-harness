@@ -193,7 +193,7 @@ def machine_conf(name: str) -> dict:
 
 def machine_term_min() -> int:
     raw = str(machine_conf("harness.conf").get("CONSENT_BUTTON_TTL_MIN") or "").strip()
-    return int(raw) if raw.isdigit() else 15
+    return int(raw) if raw.isdigit() else 1440
 
 
 # ── разбор дверей (П-12, П-6) ────────────────────────────────────────────────
@@ -975,7 +975,9 @@ class PublishPathStand:
         write_conf(self.etc / "harness.conf", {
             "PUBLIC_BUILD_DIR": self.build, "PUBLIC_REMOTE": "nrp-stand-pub", "PUBLIC_BRANCH": "pubb",
             "PUBLIC_COMMIT_EMAIL": "nrp@stand", "PUBLIC_COMMIT_NAME": "nrp-stand",
-            "STARTER_DIR": self.package})   # ключ двери — только паспортом (АР-4)
+            "STARTER_DIR": self.package,   # ключ двери — только паспортом (АР-4)
+            # Без вида «типовая» у runner замок 6г не зовёт remote-run.py — цель не достигается.
+            "RUNNER_KINDS": "типовая"})
 
     def stub(self, path: Path, helper: Path, key: str, side: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1910,6 +1912,24 @@ def case_healthy(ow) -> None:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def case_day_term(ow) -> None:
+    """Слово и кнопка владельца живут сутки: он отвечает не сразу, протухшее «Да» ставило работу (разбор 04.12)."""
+    name = "сутки: окно слова, срок кнопки и потолок момента — 1440 мин в судье, шаблоне и deploy_guard"
+    template = next((d / "harness.conf" for d in (SCRIPTS.parent / "harness" / "config", SCRIPTS.parent / "config")
+                     if (d / "harness.conf").is_file()), None)
+    import config
+    values = config.из_файла(str(template)) if template else {}
+    keys = ("CONFIRM_MAX_AGE_MIN", "CONSENT_FRESHNESS_ANCHOR_MAX_MIN", "CONSENT_BUTTON_TTL_MIN")
+    seen = {key: values.get(key, "нет") for key in keys}
+    seen["ОКНО_ПО_УМОЛЧАНИЮ"] = str(getattr(ow, "ОКНО_ПО_УМОЛЧАНИЮ", "нет"))
+    seen["СРОК_КНОПКИ_ПО_УМОЛЧАНИЮ"] = str(getattr(ow, "СРОК_КНОПКИ_ПО_УМОЛЧАНИЮ", "нет"))
+    guard = door_file("deploy_guard.py", SCRIPTS / "deploy_guard.py").read_text(encoding="utf-8")
+    found = re.search(r'get\("CONSENT_FRESHNESS_ANCHOR_MAX_MIN"\) or (\d+)\)', guard)
+    seen["deploy_guard умолчание потолка"] = found[1] if found else "нет"
+    wrong = {key: value for key, value in seen.items() if value != "1440"}
+    report(name, not wrong, f"не 1440: {wrong}")
+
+
 def case_term_from_env(ow) -> None:
     name = "П-12 срок: CONSENT_BUTTON_TTL_MIN=999999999 в окружении не продлевает «Да» старше боевого срока"
     term = machine_term_min()
@@ -2084,6 +2104,7 @@ def main() -> int:
     case_freshness_anchor()
     case_publish_exec_paths()
     if ow is not None:
+        case_day_term(ow)
         case_term_from_env(ow)
         case_healthy(ow)
         case_p11_no_argument(ow)

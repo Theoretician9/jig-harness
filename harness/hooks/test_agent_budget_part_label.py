@@ -71,6 +71,9 @@ class Stand:
                    HARNESS_EVENTS_STATE=str(self.base / "state"),
                    HARNESS_PIPELINE_CONF=str(self.pipeline),
                    HARNESS_HELPER_ROLES=str(self.roles),
+                   # Карточки и эталон стенда: сверка карточек хука судит дерево, а не машину —
+                   # в коробке runner эталона /etc/harness/self нет, и хук отказывал запуску.
+                   SELF_ETALON_DIR=str(self.base / "etalon-none"), SELF_CARDS_DIR=str(self.base / "cards"),
                    PYTHONDONTWRITEBYTECODE="1")
         return env
 

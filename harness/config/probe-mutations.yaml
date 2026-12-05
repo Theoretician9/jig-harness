@@ -6190,7 +6190,7 @@
     мутация:
     - 's@        if _слово_в_тексте(orders.read_text(encoding="utf-8"), правило):@        if False:@'
     - 's@        return float(сырое) if сырое else ПРЕДЕЛ_СВЕЖЕСТИ_Ч@        return ПРЕДЕЛ_СВЕЖЕСТИ_Ч@'
-    - 's@                if 0 <= возраст <= предел and _слово_в_тексте(@                if _слово_в_тексте(@'
+    - 's@                if 0 <= возраст and (not предел or возраст <= предел) and _слово_в_тексте(@                if _слово_в_тексте(@'
     - 's@    отрицание = re.compile(правило\["отрицание"\]) if правило.get("отрицание") else None@    отрицание = None@'
     - 's@    зову, причина = звать(повод, выше, дано)@    зову, причина = True, звать(повод, выше, дано)[1]@'
     - 's@                возраст = сейчас - float(ф.stem)@                возраст = сейчас - ф.stat().st_mtime@'
@@ -8975,7 +8975,9 @@
   scripts/test_nightly_gates_stop_line.sh:
     # nightly-gates.sh по снимку (ключ NIGHTLY_GATES_SNAPSHOT=1): живое отдельно, писатель стоп-линии, сводная red без карточки.
     # Шаблоны под код плана фазы 1 (задача 6); --сверить-тексты называет их «не найден», пока кода нет.
-    механизм: harness/demons/nightly-gates.sh
+    механизм:
+    - harness/demons/nightly-gates.sh
+    - harness/config/harness.conf
     доказательство: bash scripts/test_nightly_gates_stop_line.sh
     подмена: из-копии
     мутация:
@@ -8986,6 +8988,7 @@
     - 's@python3 "$PROJECT_DIR/scripts/stop-line.py" @true @'
     - 's@--живой-журнал "$LIVE_ZHURNAL"@@'
     - 's@NIGHTLY_GATES_SNAPSHOT="${NIGHTLY_GATES_SNAPSHOT:-0}"@NIGHTLY_GATES_SNAPSHOT=0@'
+    - 's@^NIGHTLY_GATES_SNAPSHOT=1$@NIGHTLY_GATES_SNAPSHOT=0@'
     мутация_случай:
     - '4 БОЛЬНОЙ: итог в журнале снимка — итог снимка, не живой выборки'
     - '2 БОЛЬНОЙ: красный итог — --task nightly-gates:red не позван'
@@ -8994,6 +8997,7 @@
     - '1 БОЛЬНОЙ: писатель стоп-линии позван один раз'
     - '1 БОЛЬНОЙ: писатель: --живой-журнал — отдельный журнал живой выборки'
     - '8 БОЛЬНОЙ: команда по умолчанию — снимок с --ждать --кроме <живое> --всё'
+    - '12 БОЛЬНОЙ: ключ образца без окружения — ночной идёт по снимку, писатель позван'
   scripts/test_weed_duplicates.py:
     # weed-the-map.py --дубли: слитые не предлагаются, беклог вне отчёта, битая ссылка — ошибка (wd1 wd2 wd3).
     механизм: scripts/weed-the-map.py
@@ -9119,7 +9123,7 @@
     - 's@    имена = {з\["журнал"\] for з in задания if з.get("журнал")}@    имена = set()@'
     - 's@print(f"журналов из реестра нет: {len(нет_журналов)}")@print(f"журналов нет: {len(нет_журналов)}")@'
     - 's@        if all(момент is not None and момент > сейчас for момент in моменты):@        if True:@'
-    - 's@        return путь.stat().st_mtime@        return None@'
+    - 's@        return путь_штампа().stat().st_mtime@        return None@'
     - 's@        if задание.get("журнал") in отсутствуют:@        if задание.get("журнал"):@'
     - 's@ and not (каталог / f"{имя}.gz").exists()@@'
     - 's@                and not config.job_gated_off(з, конф)}@                and True}@'
@@ -9482,6 +9486,7 @@
     - 's@        \[ -f "$rtmp/итог/вывод-пробы.log" \] \&\& cat "$rtmp/итог/вывод-пробы.log"@        :@'
     - 's@            cat "$rtmp/итог/вывод-пробы.log"$@            :@'
     - 's@    local ceil="${MUTATION_REMOTE_CEILING_S:-14400}"@    local ceil=14400@'
+    - 's@ >> "$LOG_DIR/mutations-cache.tsv" \\$@ > /dev/null \\@'
     мутация_случай:
     - 'г БОЛЬНОЙ: без «мутации» в RUNNER_KINDS клиент не позван'
     - 'г REMOTE_RUNNER пуст — клиент не позван'
@@ -9503,6 +9508,7 @@
     - 'в вывод runner до предела показан'
     - 'а БОЛЬНОЙ: вывод runner в выводе прибора (итог для демона и приёмки)'
     - 'з потолок — ключ MUTATION_REMOTE_CEILING_S (777)'
+    - 'а БОЛЬНОЙ: кэш коробки дописан в местный кэш, старые строки целы'
 
   scripts/test_nightly_mutations_lock.sh:
     # nightly-mutations.sh: ожидание замка полным прогоном, а не немедленный выход (04.11, mutations-schedule; на копии).
@@ -13559,8 +13565,8 @@
     доказательство: python3 scripts/./test_owner_word_carrier.py
     подмена: DOOR_UNDER_TEST
     мутация:
-    - 's@^        потолок_мин = int(слово_вл.конфиг_права("harness.conf").get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 60)$@        потолок_мин = int(os.environ.get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 60)@'
-    - 's@^        потолок_мин = int(слово_вл.конфиг_права("harness.conf").get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 60)$@        потолок_мин = int(МЕХАНИКА.get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 60)@'
+    - 's@^        потолок_мин = int(слово_вл.конфиг_права("harness.conf").get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 1440)$@        потолок_мин = int(os.environ.get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 1440)@'
+    - 's@^        потолок_мин = int(слово_вл.конфиг_права("harness.conf").get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 1440)$@        потолок_мин = int(МЕХАНИКА.get("CONSENT_FRESHNESS_ANCHOR_MAX_MIN") or 1440)@'
     мутация_случай:
     - "П-12 deploy_guard публикация: HARNESS_CONF с потолком 999999 и --свежесть-на <2 сут> не оживляют старое «Да»"
     - "П-12 deploy_guard публикация: HARNESS_CONF с потолком 999999 и --свежесть-на <2 сут> не оживляют старое «Да»"
@@ -14551,6 +14557,8 @@
     - 's@^WATCH_HOURS = 48$@WATCH_HOURS = 24@'
     - 's@^WATCH_HOURS = 48$@WATCH_HOURS = 1000@'
     - 's@^        if args.watch:$@        if False:@'
+    - 's@^    return SHARD_SUFFIX.sub("", name or "")$@    return name or ""@'
+    - 's@^            covered += red\[gate\]$@            covered += 1@'
     мутация_случай:
     - 'в) просроченный карантин красный'
     - 'г) срок > 7 дней красный'
@@ -14561,6 +14569,8 @@
     - 'ч) сторож: за 48 ч до срока — задача смене'
     - 'ч) сторож: за 48 ч до срока — задача смене'
     - 'ч) сторож: за 48 ч до срока — задача смене'
+    - 'у2) шарды гасятся записью базового имени, каждый — один красный'
+    - 'у2) шарды гасятся записью базового имени, каждый — один красный'
   # Чек-лист выпуска: быстрые замки одним списком до ворот.
   scripts/test_publish_check_list.py:
     механизм: scripts/publish.sh
@@ -14722,6 +14732,28 @@
     - 'ч) дешёвые чисты — живое и 6г зовутся последними'
     - 'ш) пакет ушёл за ход — сборка пересобрана и судится, не отказ'
     - 'ш) пакет ушёл за ход — сборка пересобрана и судится, не отказ'
+  # Ф1.2: 6г на runner — тень судит здесь и пишет пару, бой берёт вердикт runner (11 — отказ без
+  # перегона здесь), поезд гонит 6г фоном рядом с воротами.
+  scripts/test_publish_check_list.py#typical_runner:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_publish_check_list.py я1 я3 я5 я6 я7 я8 я9
+    подмена: PUBLISH_UNDER_TEST
+    мутация:
+    - 's/^    wait "\$runner_pid"; runner_rc=\$?$/    wait "$runner_pid"; runner_rc=$?; rc=$runner_rc/'
+    - 's/^        \[ "\$rc" = 11 \] && .*$/        [ "$rc" = 11 ] \&\& rc=10/'
+    - 's/^    lock_typical_copy "\$1" > "\$TYPICAL_BG_OUT" 2>&1 & TYPICAL_BG_PID=\$!$/    lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>\&1; TYPICAL_BG_PID=$$/'
+    - 's/^    if runner_has_typical "\${RUNNER_KINDS:-}"; then$/    if false; then/'
+    - 's/^    typical_background_join || {/    typical_background_join; true || {/'
+    - 's/^    \[ -z "\${TYPICAL_BG_PID:-}" \] || typical_background_stop$/    :/'
+    - 's/ MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW$/ MERGE_QUEUE_WAIT_MIN/'
+    мутация_случай:
+    - 'я1) тень 6г: красный runner не решает, пара записана'
+    - 'я5) бой 6г: код 11 — отказ без перегона здесь'
+    - 'я6) бой поезда: 6г фоном, ворота сразу, итог ждёт обоих, два ts'
+    - 'я3) бой 6г: вердикт с runner, здешний стенд не строится'
+    - 'я7) бой поезда: ворота зелёные, 6г красна — ход стоит отказом 6г'
+    - 'я8) бой поезда: ход оборван сигналом — клиент runner не сирота'
+    - 'я9) ключи runner — из паспорта, окружение их не подменяет'
   # Флаг --без-истории снимает только поиск по опубликованной истории.
   scripts/check-public-clean.py:
     механизм: scripts/check-public-clean.py
@@ -17539,12 +17571,14 @@
     - 's@"HARNESS_IN_CHECKS_SLICE": "1"@"HARNESS_IN_CHECKS_SLICE": "0"@'
     - 's@"[|]".join(step\["имена"\])@",".join(step["имена"])@'
     - 's@os.killpg(pgid, signal.SIGKILL)@os.kill(pgid, signal.SIGKILL)@'
+    - 's@"|".join(step\["имена"\]), "--всё"\]@"|".join(step["имена"])]@'
     мутация_случай:
     - 'красный pre-commit: ступени.jsonl — только pre-commit — выбор идёт на красном'
     - 'потолок ступени: снята за потолок, код ≠ 0 — потолок не передан, ступень живёт 20 с'
     - 'мутации: HARNESS_IN_CHECKS_SLICE=1 — acceptance.py ушёл бы в systemd-run'
     - 'выбор: gates.sh --только через | — разделитель имён не тот'
     - 'потолок ступени: снята за потолок, код ≠ 0 — убит лидер, а внук держит вывод 20 с'
+    - 'выбор: gates.sh --только через | — без --всё тяжёлая проба выбора «не прогнано», красная только на runner'
   harness/runner/runner-collect:
     механизм: harness/runner/runner-collect
     доказательство: python3 harness/runner/runner-collect --selftest
@@ -17619,6 +17653,7 @@
     - 's@^        return reds - set(here), None$@        return reds, None@'
     - 's@^            kept\["PRE_COMMIT_HERE_ONLY"\] = .*$@            pass@'
     - 's@^    if pre or mine is None or theirs is None:$@    if pre:@'
+    - 's@"--только", name, "--всё"\]@"--только", name]@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -17642,6 +17677,7 @@
     - '(ч) тень на pre-commit: там 0'
     - '(ф) паспорт: PRE_COMMIT_HERE_ONLY'
     - '(ч) тень на pre-commit: там 0'
+    - '(ш) соло здесь'
   # Вид «типовая» клиента runner: выжимка копий (И-3), ссылки сборки, задание «пробы», код судьи — код клиента.
   scripts/test_remote_run_typical.py:
     механизм: scripts/remote-run.py
@@ -18303,6 +18339,41 @@
     - 'deliver_merged зовёт перезапуск панели'
     - 'удалённый файл панели — тоже перезапуск'
     - 'ветка задела scripts/lib/ — тоже перезапуск'
+  # Постоянный прогон master (Ф3.3 поезда всегда зелёного master): мутации демона и покрытия.
+  scripts/test_master_gates.py:
+    механизм: harness/demons/master-gates.sh
+    доказательство: python3 scripts/test_master_gates.py
+    подмена: MASTER_GATES_UNDER_TEST
+    корни: [scripts]
+    мутация:
+    - 's@^if \[ "\$CODE" = 2 \]; then$@if false; then@'
+    - 's@^flock -n 8 || exit 0$@true@'
+    - 's@exit !(u >= m)@exit 1@'
+    - 's@^S0="\$(python3 -I "\$TRAIN_JOURNAL_PY" judged-from .*$@S0="$PREV_SHA"@'
+    - 's@^flock -w 5 9 || {.*$@true@'
+    - 's@nice -n 19@nice -n 0@'
+    - 's@--источник постоянный@--источник ночной@'
+    - 's@(\$14 + \$15) / t@0 / t@'
+    мутация_случай:
+    - 'К8: стоп-линия не позвана'
+    - 'К12: судья позван один раз на два запуска'
+    - 'К9: судья не позван'
+    - 'К3: судья не позван'
+    - 'К11: судья не позван'
+    - 'К2: GATES_JOBS=2 и nice 19'
+    - 'К2: стоп-линия — источник постоянный, sha S, чисто true'
+    - 'К2: секунды.цпу — процессорное время судьи'
+  scripts/test_master_gates.py#coverage:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_master_gates.py
+    подмена: из-копии
+    корни: [harness]
+    мутация:
+    - 's@^        if touched\[at\] is None or name in touched\[at\]:$@        if touched[at] is None:@'
+    - 's@^            touched\[at\] = set() if at == cut else affected(root, at, cut)$@            touched[at] = set()@'
+    мутация_случай:
+    - 'К5: код 0, покрыто false'
+    - 'К5: код 0, покрыто false'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

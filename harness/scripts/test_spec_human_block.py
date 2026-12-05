@@ -23,6 +23,8 @@
       лимит канала < тело ≤ потолок → блок ВЛОЖЕНИЕМ (--file + непустой
                                      --caption), полная спека отдельным
                                      вложением; «отправлена» в журнале.
+      AUTOMATION_LEVEL=full        → код ≠ 0, tg_send не зван, «отправлена» нет,
+                                     в выводе «full» и «ревью»; partial — как выше.
   Лимит канала — ЖЁСТКИЙ потолок из потолки(корень) в check-channel-messages.py,
   того же читателя, которым tg_send.sh (проверить_правила) судит текст. Число
   стенда нарочно НЕ 1400: зашитое в код 1400 вместо читателя проба ловит.
@@ -451,6 +453,32 @@ def standards_send_checks() -> None:
         stand.drop()
 
 
+def level_checks() -> None:
+    print("— 8. уровень full: спеку согласует ревью, владельцу она не уходит")
+    stand = Stand(spec_with(exact(300, "уровень")))
+    try:
+        # Уровень — из harness.conf стенда; переменная окружения перебила бы файл.
+        stand.env.pop("AUTOMATION_LEVEL", None)
+        stand.harness_conf.write_text('AUTOMATION_LEVEL="full"\n', encoding="utf-8")
+        done = stand.send()
+        out = (done.stdout or "") + (done.stderr or "")
+        check("БОЛЬНОЙ СЛУЧАЙ: full — код не 0", done.returncode != 0,
+              f"код {done.returncode}: {out.strip()[-300:]!r}")
+        check("full: tg_send не зван ни разу", not stand.calls(stand.tg_calls),
+              f"вызовов {len(stand.calls(stand.tg_calls))}")
+        check("full: кнопка не запрошена", not stand.calls(stand.ask_calls))
+        check("full: записи «отправлена» нет", not stand.sent_records())
+        check("full: в выводе причина — уровень full и ревью",
+              "full" in out and "ревью" in out, f"вывод: {out.strip()[-300:]!r}")
+        stand.harness_conf.write_text('AUTOMATION_LEVEL="partial"\n', encoding="utf-8")
+        done = stand.send()
+        check("partial: как прежде — код 0, tg_send зван, «отправлена» есть",
+              done.returncode == 0 and stand.calls(stand.tg_calls) and len(stand.sent_records()) == 1,
+              f"код {done.returncode}: {(done.stdout or '')[-300:]!r}")
+    finally:
+        stand.drop()
+
+
 def main() -> int:
     print(f"проба блока «Для человека»; предмет {SUBJECT}")
     if not SUBJECT.is_file() or not CHANNEL_GUARD.is_file():
@@ -463,6 +491,7 @@ def main() -> int:
     attachment_checks()
     standards_unit_checks()
     standards_send_checks()
+    level_checks()
     bad = sum(1 for _, ok in RESULTS if not ok)
     if not RESULTS:
         print("ИТОГО: путей 0, неудач 1 (пустой список проверок)")

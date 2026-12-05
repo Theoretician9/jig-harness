@@ -29,7 +29,9 @@ src=${USTANOVIT_UNDER_TEST:-$here/../USTANOVIT.sh}
 # Патч лежит в каталоге своей задачи; имя карточки в коде копии не держится — ищем по имени файла.
 default_patch=$(ls "$root"/.tasks/*/USTANOVIT-panel-rights.patch 2>/dev/null | head -1)
 patchf=${PANEL_RIGHTS_PATCH-$default_patch}
-template=$root/harness/panel/sudoers-paneli.in
+# Шаблон — из пакета установщика ($here): в пакете $root — уже каталог harness, и
+# $root/harness/panel там нет.
+template=$here/panel/sudoers-paneli.in
 [ -f "$template" ] || { echo "FAIL: шаблона $template нет"; exit 1; }
 fail=0
 ok() { echo "ok:   $1"; }

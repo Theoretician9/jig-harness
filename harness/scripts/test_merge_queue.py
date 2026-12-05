@@ -4149,8 +4149,23 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_lq1_fix_merged_releases_held, case_lq1_tidy_merges_released)
 
 
+def shard_of(cases: list, spec: str) -> list:
+    """Доля `i/N` набора: случай с номером k (с нуля) идёт в шард k % N + 1. Порядок CASES один — деление
+    детерминировано; довод вне 1…N или не «i/N» — ValueError."""
+    left, sep, right = spec.partition("/")
+    if not (sep and left.isdigit() and right.isdigit() and 1 <= int(left) <= int(right)):
+        raise ValueError(spec)
+    index, count = int(left), int(right)
+    return [case for k, case in enumerate(cases) if k % count + 1 == index]
+
+
 def main() -> int:
     global checked, failed
+    argv = sys.argv[1:]
+    shard = argv[argv.index("--шард") + 1] if "--шард" in argv[:-1] else None
+    if "--шард" in argv and shard is None:
+        print("--шард: нужен довод i/N", file=sys.stderr)
+        return 2
     if not QUEUE.exists():
         print(f"нет {QUEUE}: случаи идут, механизма нет — красные")
     # MQ_TEST_ONLY=<регулярка по имени случая> — прогон части набора (долгий набор целиком — ночью).
@@ -4158,6 +4173,15 @@ def main() -> int:
     names = [re.escape(n) for n in os.environ.get("MQ_CASES", "").split(",") if n]
     only = re.compile(os.environ.get("MQ_TEST_ONLY") or (f"^({'|'.join(names)})$" if names else ""))
     cases = [case for case in CASES if only.search(case.__name__)]
+    if shard is not None:
+        try:
+            cases = shard_of(cases, shard)
+        except ValueError:
+            print(f"--шард {shard}: нужен вид i/N, 1 <= i <= N", file=sys.stderr)
+            return 2
+    if "--список" in argv:
+        print("\n".join(case.__name__ for case in cases))
+        return 0
     if not cases:
         print(f"MQ_TEST_ONLY={only.pattern!r}: ни одного случая — провал")
         return 1

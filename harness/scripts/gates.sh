@@ -269,6 +269,7 @@ done
 проверка "замок раскладки" python3 scripts/test_layout_lock.py
 проверка "заметки выпуска" python3 scripts/test_release_notes.py
 проверка "карантин ворот" python3 scripts/test_gates_quarantine.py
+проверка "шарды ворот" python3 scripts/test_check_shards.py
 проверка "флейки ворот" python3 scripts/test_gates_flake_recheck.py
 проверка "причины красных ворот" python3 scripts/test_gates_red_reasons.py
 # Только этот самотест судит plan_absent, info/exclude, коммит пакета и связку
@@ -421,6 +422,10 @@ done
 проверка "дверь runner" python3 scripts/test_remote_run.py
 проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
+# Код выпуска «всегда зелёный master»: общий кэш ворот очереди, поезда и постоянного
+# прогона (Ф2) и демон постоянного прогона master (Ф3.3). Свои стенды, ~25 с каждая.
+проверка "общий кэш ворот" python3 scripts/test_gates_shared_cache.py
+проверка "постоянный прогон master" python3 scripts/test_master_gates.py
 проверка "слово владельца сверено с Telegram" python3 scripts/test_owner_word_telegram.py
 проверка "трение коммита" python3 scripts/test_commit_friction.py
 проверка "сверка с пакетом: отложенное" python3 scripts/test_compare_package_deferred.py

@@ -246,6 +246,22 @@ def case_s_solo_recheck_last_verdict(stand):
     assert rc2 == 0 and "в карантине 1" in summary(out2), f"красный и соло не прикрыт: «{summary(out2)}»\n{out2}"
 
 
+def case_shards_under_base_name(stand):
+    # Ворота гонят проверку шардами «<имя> i/N» (check-shards.yaml), а карантин назван по
+    # базовому имени: запись «очередь слияния» гасит красный шард, каждый шард — один красный.
+    shards = [f"очередь слияния {i}/4" for i in range(1, 5)]
+    rc, out = judge(stand, [entry("очередь слияния")],
+                    [journal_line(n, "refused" if n.endswith(" 2/4") else "ok") for n in shards], 1)
+    assert rc == 0, f"красный шард 2/4 под записью базового имени дал код {rc}:\n{out}"
+    assert "в карантине 1" in summary(out) and "новых красных 0" in summary(out), \
+        f"шард 2/4 посчитан не один раз: «{summary(out)}»\n{out}"
+    assert "карантин можно снять" not in out, f"проверка с красным шардом названа зелёной:\n{out}"
+    rc2, out2 = judge(stand, [entry("очередь слияния")],
+                      [journal_line(n, "refused" if n.endswith((" 2/4", " 4/4")) else "ok") for n in shards], 2)
+    assert rc2 == 0 and "в карантине 2" in summary(out2), \
+        f"два красных шарда — не два в карантине (код {rc2}): «{summary(out2)}»\n{out2}"
+
+
 def gate_mode(stand: Path, entries: list[str], name: str):
     """Суд одного имени для pre-commit: «--гейт <имя>» без журнала и счёта прогона.
     Карта та же, что у judge: условие строит сам случай."""
@@ -517,6 +533,7 @@ CASES = [
     ("с) карточка — только id задачи", case_q_card_is_task_only),
     ("т) оборванная строка журнала пропускается", case_r_torn_journal_line_skipped),
     ("у) перепрогон соло: судит последний вердикт", case_s_solo_recheck_last_verdict),
+    ("у2) шарды гасятся записью базового имени, каждый — один красный", case_shards_under_base_name),
     ("ф) имя pre-commit под карантином копии", case_t_gate_mode_for_pre_commit),
     ("х) хук pre-commit: красный гейт под карантином копии", case_u_commit_hook_under_quarantine),
     ("ц) сроки для чек-листа выпуска: истекает за сутки", case_v_deadlines_for_release_checklist),

@@ -2232,6 +2232,9 @@ trap 'финал' EXIT
   (( ${#own_units[@]} )) || стоп "$step" "не собран список своих юнитов харнеса" "ls '$HARNESS_SRC/panel'"
   выдать_sudoers "$step" harness-agent-readonly "правила_чтения_sudoers '$AGENT_USER'"
   выдать_sudoers "$step" harness-agent-units "правила_юнитов_sudoers '$AGENT_USER' ${own_units[*]}"
+  # Права панели растут с выпусками (новые кнопки — новые строки шаблона), а шаг 10 при --resume
+  # пропускается по отметке: без этой строки обновление их не довезёт. Шаблон и подстановки — те же, что в шаге 10.
+  выдать_sudoers "$step" harness-panel "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$PROJECT_DIR/harness/panel/sudoers-paneli.in'"
   # Журнал читается группой, а не sudo. Группа adm не нужна: она открывает auth.log и syslog.
   # Шаг 1 уже выдал её до запуска агента; здесь — для машин, которых этот шаг не видел. Живой агент
   # получает группу только с новым запуском: сам его не перезапускаем (оборвали бы смену).

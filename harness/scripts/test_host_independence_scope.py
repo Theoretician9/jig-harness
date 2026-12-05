@@ -351,6 +351,20 @@ def closure_file_enters() -> None:
             expect_changed(st, label, {expected})
 
 
+def absolute_mention_survives() -> None:
+    """Абсолютный недоступный путь в тексте пробы (/root/...) — не файл дерева, не падение."""
+    with tempfile.TemporaryDirectory(prefix="hi-abs-") as tmp:
+        root = Path(tmp)
+        write(root / "scripts/test_abs.py", "# /root/.claude/settings.json и scripts/lib/near.py\n")
+        write(root / "scripts/lib/near.py", "x = 1\n")
+        try:
+            got = INSTRUMENT_MODULE._замыкание({"scripts/test_abs.py"}, root, {})
+        except OSError as error:
+            got = f"упало: {type(error).__name__}"
+        check("абсолютное недоступное упоминание: замыкание без падения, путь дерева найден",
+              got == {"scripts/test_abs.py", "scripts/lib/near.py"}, f"вышло {got}")
+
+
 def new_gates_line_enters() -> None:
     """Новая или изменённая строка gates.sh попала; остальные от этого не попали."""
     with stand() as st:
@@ -712,7 +726,7 @@ def sample_conf_keys() -> None:
 
 CASES = (
     changed_probe_enters, unchanged_probe_stays_out, mechanism_changed_enters,
-    closure_file_enters, new_gates_line_enters, week_passed_full,
+    closure_file_enters, absolute_mention_survives, new_gates_line_enters, week_passed_full,
     day_before_deadline_changed, no_mark_full, broken_mark_full, unknown_sha_full,
     git_failure_full, instrument_changed_full, nothing_changed_empty, write_mark_shape,
     red_full_marks_reds, findings_name_the_reds, clean_full_writes_mark, default_mark_in_log_dir,

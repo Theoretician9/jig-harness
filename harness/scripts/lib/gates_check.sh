@@ -73,8 +73,37 @@ GATES_NEXT_PRINT=1              # номер проверки, чей блок �
 GATES_STAT_HIT=0
 GATES_STAT_RUN=0
 GATES_STAT_NONE=0
+GATES_RUN_VARS=""               # переменные хода из harness.conf (GATES_RUN_VARS)
 GATES_KEY=""                    # результат _gates_cache_key
 GATES_NOTE=""
+
+# Имя шарда «проверка i/N» → базовое «проверка» в GATES_BASE. Данные установки (карантин,
+# серийные группы, автовходы, пределы, выборка) названы по проверке, а не по шарду.
+_gates_base() {  # имя
+    GATES_BASE=$1
+    [[ $1 =~ ^(.+)\ [0-9]+/[0-9]+$ ]] && GATES_BASE=${BASH_REMATCH[1]}
+    return 0
+}
+
+# Шарды проверок — данные check-shards.yaml (HARNESS_CHECK_SHARDS — путь стенда):
+# GATES_SHARDS[проверка]=число, GATES_SHARD_PATTERN — образец имени. Нет файла — шардов нет.
+GATES_SHARD_PATTERN=""
+declare -A GATES_SHARDS=()
+GATES_SHARDS_LOADED=""
+_gates_shards_load() {
+    [ -n "$GATES_SHARDS_LOADED" ] && return 0
+    GATES_SHARDS_LOADED=1
+    local file="${HARNESS_CHECK_SHARDS:-${GATES_ROOT:-${ROOT:-$PWD}}/harness/config/check-shards.yaml}" c n
+    [ -f "$file" ] || return 0
+    while IFS=$'\t' read -r c n; do
+        [ -n "$c" ] || continue
+        if [ "$c" = "@имя" ]; then GATES_SHARD_PATTERN=$n; else GATES_SHARDS[$c]=$n; fi
+    done < <(python3 -c 'import sys, yaml
+d = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+print("@имя\t" + str(d.get("имя", "")))
+for s in d.get("шарды") or []:
+    print("%s\t%s" % (s["проверка"], s.get("число", 1)))' "$file")
+}
 
 # ── ленивая инициализация ────────────────────────────────────────────────────
 
@@ -135,6 +164,7 @@ _gates_init() {
     GATES_CACHE_FILE="${GATES_CACHE_FILE:-$LOG_DIR/gates-cache.tsv}"
     GATES_DEV_FILE="${GATES_DEV_FILE:-$GATES_ROOT/harness/config/gates-harness-dev.yaml}"
     local py; py=$(_gates_helper)
+    if [ -n "$py" ]; then GATES_RUN_VARS=$(python3 -I "$py" run-vars | tr '\n' ' '); fi
     _gates_load_inputs "$py"
     _gates_load_auto "$py"
     _gates_load_serial "$py"
@@ -228,7 +258,7 @@ _gates_cache_key() {  # имя, команда...
         MISSING\ *) GATES_NOTE=" · не кэш: вход не найден ${digest#MISSING }"; return ;;
     esac
     GATES_NOTE=""
-    GATES_KEY=$({ printf 'v1\0%s\0' "$name"; printf '%s\0' "$@"; printf '%s' "$digest"; } \
+    GATES_KEY=$({ printf 'v1\0%s\0' "$name"; _gates_args "$@"; printf '%s\0' "$digest"; _gates_env_dump; } \
         | sha256sum | cut -d' ' -f1)
 }
 
@@ -238,7 +268,7 @@ _gates_cache_key() {  # имя, команда...
 _gates_auto_key() {  # имя, команда...
     local name=$1 arg="" auto; shift
     [ "${GATES_AUTO_INPUTS:-1}" = 1 ] || return 0
-    auto=${GATES_AUTO[$name]:-}
+    _gates_base "$name"; auto=${GATES_AUTO[$GATES_BASE]:-}
     case "$auto" in
         "") return ;;
         NOAUTO\ *) GATES_NOTE=" · не кэш: ${auto#NOAUTO }"; return ;;
@@ -250,12 +280,12 @@ _gates_auto_key() {  # имя, команда...
         esac
         break
     done
-    if [ "$arg" != "${GATES_AUTO_FILE[$name]}" ]; then
+    if [ "$arg" != "${GATES_AUTO_FILE[$GATES_BASE]}" ]; then
         GATES_NOTE=" · не кэш: команда зовёт не разобранный файл"
         return
     fi
     GATES_NOTE=""
-    GATES_KEY=$({ printf 'auto1\0%s\0' "$name"; printf '%s\0' "$@"; printf '%s\0' "$auto"; _gates_env_dump; } \
+    GATES_KEY=$({ printf 'auto1\0%s\0' "$name"; _gates_args "$@"; printf '%s\0' "$auto"; _gates_env_dump; } \
         | sha256sum | cut -d' ' -f1)
 }
 
@@ -263,15 +293,26 @@ _gates_auto_key() {  # имя, команда...
 # терминала и службы): переменная, о которой разбор не знает, ключ только сужает.
 # Корень ворот, PROJECT_DIR и пакет — заменой: их состояние уже в хеше автовходов, а путь
 # среза свой у каждого хода и иначе не дал бы поезду ни одного попадания.
+_gates_args() {
+    local a
+    for a in "$@"; do printf '%s\0' "${a//"$GATES_ROOT"/<ROOT>}"; done
+}
+# Переменные хода (GATES_RUN_VARS) из общей выгрузки убраны: в ключ их кладёт gates_cache.py
+# только тем проверкам, чей код их называет.
+_gates_is_run_var() {
+    case " $GATES_RUN_VARS " in *" $1 "*) return 0 ;; esac
+    return 1
+}
 _gates_env_dump() {
     local line var
     while IFS= read -r -d '' line; do
         var=${line%%=*}
         case "$var" in
-            TMPDIR|OLDPWD|SHLVL|_|GATES_LEAD_PID|GATES_LEAD_ROOT|GATES_NO_RECHECK|INVOCATION_ID) continue ;;
+            TMPDIR|OLDPWD|SHLVL|_|GATES_LEAD_PID|GATES_LEAD_ROOT|GATES_NO_RECHECK|GATES_NO_CACHE|INVOCATION_ID) continue ;;
             JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|TERM|TERM_*|TMUX|TMUX_PANE|SSH_*|DISPLAY) continue ;;
             PROJECT_DIR|HARNESS_STARTER) printf '%s=<дерево>\0' "$var"; continue ;;
         esac
+        _gates_is_run_var "$var" && continue
         printf '%s\0' "${line//"$GATES_ROOT"/<ROOT>}"
     done < <(env -0 | sort -z)
 }
@@ -291,8 +332,9 @@ _gates_cache_append() {  # ключ, имя, код, последняя стро
 _gates_check_limit() {  # имя → секунды (0 — без предела)
     local pair pairs
     IFS='|' read -ra pairs <<< "${GATES_CHECK_TIMEOUT_LONG:-}"
+    _gates_base "$1"
     for pair in "${pairs[@]}"; do
-        [ "${pair%%=*}" = "$1" ] && { printf '%s' "${pair#*=}"; return; }
+        [ "${pair%%=*}" = "$GATES_BASE" ] && { printf '%s' "${pair#*=}"; return; }
     done
     printf '%s' "${GATES_CHECK_TIMEOUT_SEC:-3600}"
 }
@@ -382,7 +424,7 @@ _gates_print_block() {  # каталог блока
         # Выравнивания колонок нет по той же причине — printf %-22s тоже
         # байтовый, и русские имена разъезжали бы вместо ровного столбца.
         printf '  ок · %s — %s%s\n' "$name" "${last:0:90}" "$note"
-    elif [ "${GATES_RECHECK:-0}" = 1 ] && [ -f "$dir/cmd" ] && [[ "|${GATES_NO_RECHECK:-}|" != *"|$name|"* ]]; then
+    elif [ "${GATES_RECHECK:-0}" = 1 ] && [ -f "$dir/cmd" ] && _gates_base "$name" && [[ "|${GATES_NO_RECHECK:-}|" != *"|$GATES_BASE|"* ]]; then
         _gates_defer_red "$dir"
         printf '  красная в общем прогоне · %s (код %d) — перепрогон соло в конце\n' "$name" "$rc"
         sed 's/^/       /' "$dir/out"
@@ -582,14 +624,16 @@ _gates_run_inline() {  # имя, группа, команда...
     _gates_flush
 }
 
-проверка() {  # имя, команда...
-    local name="$1"; shift
+_gates_check_one() {  # имя (шарда), команда...
+    local name="$1" base; shift
+    _gates_base "$name"; base=$GATES_BASE
     # Выборка (gates.sh --только): проверка вне списка не идёт и не считается.
-    case "|${ONLY_CHECKS:-}|" in "||"|*"|$name|"*) ;; *) return ;; esac
-    GATES_SEEN[$name]=1
-    case "|${EXCEPT_CHECKS:-}|" in *"|$name|"*) GATES_EXCEPT_SKIPPED+=("$name"); return ;; esac
+    # Целое имя берёт все шарды, имя шарда — один.
+    case "|${ONLY_CHECKS:-}|" in "||"|*"|$name|"*|*"|$base|"*) ;; *) return ;; esac
+    GATES_SEEN[$name]=1; GATES_SEEN[$base]=1
+    case "|${EXCEPT_CHECKS:-}|" in *"|$name|"*|*"|$base|"*) GATES_EXCEPT_SKIPPED+=("$name"); return ;; esac
     _gates_init
-    if [ -n "${GATES_DEV_ONLY[$name]+x}" ] && [ "${HARNESS_DEV_GATES:-0}" != 1 ]; then
+    if [ -n "${GATES_DEV_ONLY[$base]+x}" ] && [ "${HARNESS_DEV_GATES:-0}" != 1 ]; then
         GATES_DEV_SKIPPED+=("$name")
         return
     fi
@@ -603,7 +647,7 @@ _gates_run_inline() {  # имя, группа, команда...
         echo "гейт объявлен без команды" | _gates_note_red "$name" 0
         return
     fi
-    local group=${GATES_SERIAL[$name]:-}
+    local group=${GATES_SERIAL[$base]:-}
     if [ "${GATES_JOBS:-1}" -le 1 ]; then
         _gates_run_inline "$name" "" "$@"
     elif [ "$group" = "одна" ]; then
@@ -613,6 +657,22 @@ _gates_run_inline() {  # имя, группа, команда...
     else
         _gates_launch "$name" "$group" "$@"
     fi
+}
+
+# Проверка с числом шардов N > 1 в check-shards.yaml идёт N запусками «<команда> --шард i/N»
+# под именами по образцу из данных; без записи или при N = 1 — одна проверка под своим именем.
+проверка() {  # имя, команда...
+    local name="$1" count i shard; shift
+    _gates_shards_load
+    count=${GATES_SHARDS[$name]:-1}
+    if [ "$count" -le 1 ] || [ "$#" -eq 0 ]; then
+        _gates_check_one "$name" "$@"
+        return
+    fi
+    for ((i = 1; i <= count; i++)); do
+        shard=${GATES_SHARD_PATTERN//\{проверка\}/$name}; shard=${shard//\{i\}/$i}; shard=${shard//\{n\}/$count}
+        _gates_check_one "$shard" "$@" --шард "$i/$count"
+    done
 }
 
 # ── замок прогона: второй на том же состоянии дерева присоединяется к первому ──

@@ -7,6 +7,8 @@
         строки «<файл>\\t<хеш входов>» | «<файл>\\tNOINPUTS» | «<файл>\\tMISSING <шаблон>»
     gates_cache.py serial --file <gates-serial.yaml>
         строки «<проверка>\\t<группа>»
+    gates_cache.py run-vars
+        имена переменных хода (GATES_RUN_VARS): в ключ только проверкам, чей код их называет
     gates_cache.py compact <gates-cache.tsv>
         оставляет по последней строке на ключ не старше 14 суток
     gates_cache.py auto --root <корень>
@@ -25,6 +27,10 @@ PROJECT_DIR. Код, который обходит каталоги, зовёт 
 читает не названные файлы — ему в хеш идёт всё дерево. Не кэшируются: «живое» из
 gates-live.yaml (судит машину), проверка без файла, имя, объявленное дважды. Ложный
 зелёный хуже медленного: где разбор не уверен, ключ шире или кэша нет.
+
+Ключ общий для очереди, поезда и постоянного прогона: пути корня и пакета входят меткой
+<ROOT>/<ПАКЕТ>, а не абсолютным путём (у каждого хода свой срез); v1 подмешивает судью и
+окружение среза; тождество дерева — индекс (`ls-files -s`) и `diff --binary`.
 
     python3 scripts/gates_cache.py --selftest
 """
@@ -90,8 +96,30 @@ class Hasher:
         return self.memo[path]
 
 
-def inputs_digest(files: list[str], hasher: Hasher) -> str:
-    text = "".join(f"{p}\0{hasher.file(p)}\n" for p in files)
+def label(p: str, root: str) -> str:
+    for base, mark in ((root, "<ROOT>"), (os.environ.get("HARNESS_STARTER", ""), "<ПАКЕТ>")):
+        if base and (p + "/").startswith(base.rstrip("/") + "/"):
+            return mark + p[len(base.rstrip("/")):]
+    return p
+
+
+RUN_VARS = "HARNESS_GATE_RANGE HARNESS_PIPELINE_DEV_MAP"
+
+
+def run_vars() -> list[str]:
+    """Переменные хода: GATES_RUN_VARS из harness.conf, нет ключа — вшитые. В ключ идут только
+    тем проверкам, чей код их называет."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+    from config import из_файла, путь_harness_conf  # noqa: PLC0415
+    return (из_файла(путь_harness_conf()).get("GATES_RUN_VARS") or RUN_VARS).split()
+
+
+def run_vars_read(text: str) -> str:
+    return "".join(f"{v}={os.environ.get(v, '')}\n" for v in run_vars() if v in text)
+
+
+def inputs_digest(files: list[str], hasher: Hasher, root: str = "") -> str:
+    text = "".join(f"{label(p, root)}\0{hasher.file(p)}\n" for p in files)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -106,14 +134,25 @@ def mechanism_line(mech: dict, root: str, hasher: Hasher) -> str:
         if not matched:
             return f"{script}\tMISSING {pattern}"
         files.update(matched)
-    return f"{script}\t{inputs_digest(sorted(files), hasher)}"
+    # Переменную хода может читать не сам скрипт, а его вход (вызываемый помощник).
+    code = "".join(Path(p).read_text(encoding="utf-8", errors="replace") for p in sorted(files) if Path(p).is_file())
+    return f"{script}\t{inputs_digest(sorted(files), hasher, root)}{run_vars_read(code)}"
 
 
 def cmd_inputs(mechanisms: str, root: str) -> int:
     hasher = Hasher()
+    env, reason = slice_digest(root, hasher)
+    env = f"{judge_digest(root, hasher)}{env}"
     for mech in load_yaml(mechanisms)["механизмы"]:
         if mech.get("файл"):
-            print(mechanism_line(mech, root, hasher))
+            line = mechanism_line(mech, root, hasher)
+            name, _, digest = line.partition("\t")
+            if digest == "NOINPUTS" or digest.startswith("MISSING"):
+                print(line)
+            elif reason:
+                print(f"{name}\tMISSING окружение среза: {reason}")
+            else:
+                print(f"{name}\t" + hashlib.sha256((digest + env).encode()).hexdigest())
     return 0
 
 
@@ -181,8 +220,8 @@ def git_out(path: str, *args: str) -> bytes | None:
 
 def tree_identity(path: str, hasher: Hasher) -> str | None:
     """HEAD, правки и неотслеживаемые файлы дерева; не git — None (состояние не опознать)."""
-    head = git_out(path, "rev-parse", "HEAD")
-    diff = git_out(path, "diff", "HEAD", "--binary")
+    head = git_out(path, "ls-files", "-s", "-z")
+    diff = git_out(path, "diff", "--binary")
     untracked = git_out(path, "ls-files", "-o", "--exclude-standard", "-z")
     if head is None or diff is None or untracked is None:
         return None
@@ -335,7 +374,8 @@ def auto_lines(root: Path, sc, checks: list):
                 verdict = "NOAUTO обходит дерево, а дерево не под git"
             else:
                 content = "".join(f"{rel}\0{hasher.file(f'{root}/{rel}')}\n" for rel in sorted(files))
-                text = f"auto1\n{judge}\n{slice_env}\n{own}\n{content}\n{tree[0] if wide else '-'}"
+                code = "".join((root / r).read_text(encoding="utf-8", errors="replace") for r in closure if (root / r).is_file())
+                text = f"auto1\n{judge}\n{slice_env}\n{own}\n{content}\n{tree[0] if wide else '-'}\n{run_vars_read(code)}"
                 verdict = "AUTO " + hashlib.sha256(text.encode("utf-8")).hexdigest()
         yield check.name, own, verdict
 
@@ -389,6 +429,9 @@ def main(argv: list[str]) -> int:
         return cmd_inputs(argv[2], argv[4])
     if argv[:1] == ["serial"] and len(argv) == 3 and argv[1] == "--file":
         return cmd_serial(argv[2])
+    if argv == ["run-vars"]:
+        print("\n".join(run_vars()))
+        return 0
     if argv[:1] == ["compact"] and len(argv) == 2:
         return cmd_compact(argv[1])
     if argv[:1] == ["auto"] and len(argv) == 3 and argv[1] == "--root":

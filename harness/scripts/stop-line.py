@@ -105,6 +105,7 @@ class Writer:
         self.alert = os.environ.get("STOP_LINE_ALERT_TASK") or str(HERE / "alert-task.py")
         self.select = os.environ.get("STOP_LINE_SELECT") or str(HERE / "select-checks.py")
         self.max_red = int(setting("MASTER_RED_MAX", str(MASTER_RED_MAX_DEFAULT)))
+        self.alert_timeout = int(os.environ.get("STOP_LINE_ALERT_TIMEOUT_SEC") or 300)
         self.selected: dict = {}        # sha → имена, выбранные его файлами: один выбор на коммит
 
     # ── история и тревоги ────────────────────────────────────────────────
@@ -127,8 +128,12 @@ class Writer:
         return env
 
     def alert_call(self, args: list, env: dict) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, self.alert, *args], env=env,
-                              capture_output=True, text=True, timeout=300)
+        # Зависший писатель тревог — отказ, а не падение: строка журнала пишется всё равно.
+        try:
+            return subprocess.run([sys.executable, self.alert, *args], env=env,
+                                  capture_output=True, text=True, timeout=self.alert_timeout)
+        except subprocess.TimeoutExpired as hung:
+            return subprocess.CompletedProcess(hung.cmd, 124, "", f"таймаут {self.alert_timeout} с")
 
     def open_keys(self) -> set:
         done = self.alert_call(["--open"], dict(os.environ))
@@ -256,16 +261,19 @@ def run(args: argparse.Namespace) -> int:
 
     resolved = resolve_greens(writer, greens, reds, rows, open_keys)
     held = mass_held_names(rows, open_keys)
-    moved = transitions_of(reds, rows, held)
+    # Первый прогон: переходов не видно, свежими считаются все красные коммита —
+    # иначе десятки заводятся поштучно, по полторы минуты каждая.
+    moved = (transitions_of(reds, rows, held) if rows
+             else [n for n in reds if n not in held and n not in live_names])
     mass = None
-    if rows and len(moved) > writer.max_red:
+    if len(moved) > writer.max_red:
         mass = {"ключ": f"master-red:mass-{args.sha[:8]}", "имена": moved}
     own = [n for n in reds if n not in held and not (mass and n in moved)]
 
     env = writer.alert_env(len(reds))
     born, repeated, failures = 0, 0, []
     if mass:
-        key, title, text = writer.mass_card(moved, rows[-1]["sha"])
+        key, title, text = writer.mass_card(moved, rows[-1]["sha"] if rows else None)
         code, kind, why = writer.raise_key(key, title, text, env)
         born += kind == "заведена"
         failures += [why] if code else []

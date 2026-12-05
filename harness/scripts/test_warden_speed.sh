@@ -44,7 +44,7 @@ trap 'rm -rf "$T"' EXIT
 
 # ── функции сторожа: вырезаются из файла по имени ───────────────────────────
 # Разбор, а не список строк: пустой вырез — красный, а не «нечего проверять».
-FUNCS="say подавлен_кулдауном jlog tg_send agent_prompt speed_judge_cfg speed_escalate speed_kick_step"
+FUNCS="say подавлен_кулдауном jlog tg_send alert_task alert_task_rc agent_prompt speed_judge_cfg speed_escalate speed_kick_step"
 awk -v names="$FUNCS" '
     BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) want[list[i] "() {"] = 1 }
     !inside { for (k in want) if (index($0, k) == 1) { inside = 1; got[k] = 1; break } }
@@ -111,6 +111,11 @@ cat > "$PROJ/scripts/tg_send.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/tg.log"
 EOF
+# Писатель карточек стенда: эскалация — карточка для модели, а не весть в канал.
+cat > "$PROJ/scripts/alert-task.py" <<EOF
+import sys
+open("$T/alert.log", "a", encoding="utf-8").write(" ".join(sys.argv[1:]) + "\\n")
+EOF
 cat > "$T/bin/tmux" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/tmux.log"
@@ -148,7 +153,7 @@ STAND_ENV=(env PATH="$T/bin:$PATH" STAND="$T" PANE_LIB="$PANE_LIB" PROJECT_DIR="
 printf 'LOG_DIR="%s"\n' "$T/log" > "$T/harness.conf"
 
 fresh() {  # чистое состояние: журналы, метки, ответы судьи
-    rm -rf "$T/log" "$T/sent.txt" "$T/tmux.log" "$T/tg.log" "$PROJ/judge"/{calls.jsonl,verdict,shown,rc.*}
+    rm -rf "$T/log" "$T/sent.txt" "$T/tmux.log" "$T/tg.log" "$T/alert.log" "$PROJ/judge"/{calls.jsonl,verdict,shown,rc.*}
     mkdir -p "$T/log"
 }
 judge() { printf '%b' "$1" > "$PROJ/judge/verdict"; printf '%b' "$2" > "$PROJ/judge/shown"; }
@@ -172,6 +177,8 @@ PY
 }
 age() { touch -d "-$2 min" "$T/log/$1"; }   # состарить метку на N минут
 tg_count() { [ -f "$T/tg.log" ] && wc -l < "$T/tg.log" || echo 0; }
+# Эскалация — служебное: карточка под ключом и строка журнала сторожа, канал молчит.
+escalations() { count '--key session-warden:speed-unanswered' "$T/alert.log"; }
 
 SHOWN_MED='Режим «средний»: 3 задачи одновременно. Сейчас могу 3.\nВ работе 1, могу взять ещё 2.\n'
 
@@ -243,15 +250,17 @@ case_check "6: окно прошло — второй совет" "2" "$(speed_t
 echo "── 7. эскалация ──"
 fresh; judge 'недобор\t2\thr.x hr.y' 'Режим «быстрый»: 5 задач одновременно. Сейчас могу 5.\nВ работе 3, могу взять ещё 2.\n'
 for n in 1 2 3; do pass; [ -f "$T/log/speed.kick" ] && age speed.kick 21; done
-case_check "7: три пинка без прибавки — пинков 3, владельцу 0" "3 0" "$(speed_texts) $(tg_count)"
+case_check "7: три пинка без прибавки — пинков 3, владельцу 0" "3 0" "$(speed_texts) $(escalations)"
 pass; age speed.kick 21
-case_check "7: третий неотвеченный — одно слово владельцу" "1" "$(tg_count)"
+case_check "7: третий неотвеченный — одно слово владельцу" "1" "$(escalations)"
 case_check "7: в слове числа из слов судьи (в работе 3, режим 5)" "да" \
-    "$(grep -q 'в работе 3 при режиме 5' "$T/tg.log" 2>/dev/null && echo да || echo нет)"
+    "$(grep -q 'в работе 3 при режиме 5' "$T/alert.log" 2>/dev/null && echo да || echo нет)"
 case_check "7: слово под своей меткой задачи" "да" \
-    "$(grep -q -- '--task session-warden:speed-unanswered' "$T/tg.log" 2>/dev/null && echo да || echo нет)"
+    "$(grep -q -- '--key session-warden:speed-unanswered' "$T/alert.log" 2>/dev/null && echo да || echo нет)"
+case_check "7: служебное под капотом — в канал владельцу ничего" "0" "$(tg_count)"
+case_check "7: строка speed_unanswered в журнале сторожа" "1" "$(count '"speed_unanswered"' "$T/log/rotation.jsonl")"
 pass; age speed.kick 21
-case_check "7: следующий неотвеченный — второго слова нет (не чаще окна)" "1" "$(tg_count)"
+case_check "7: следующий неотвеченный — второго слова нет (не чаще окна)" "1" "$(escalations)"
 judge 'недобор\t1\thr.z' 'Режим «быстрый»: 5 задач одновременно. Сейчас могу 5.\nВ работе 4, могу взять ещё 1.\n'
 pass
 case_check "7: прибавка — счёт неотвеченных снят" "0" "$(cat "$T/log/speed.unanswered" 2>/dev/null)"

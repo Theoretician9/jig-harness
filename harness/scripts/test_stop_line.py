@@ -114,8 +114,9 @@ def stand_gates() -> str:
 class Stand:
     """Свой мир одной группы случаев: репозиторий, карта, журналы, паспорт."""
 
-    def __init__(self, base: Path):
+    def __init__(self, base: Path, max_red: int = MASTER_RED_MAX):
         self.base = base
+        self.alert = ALERT_TASK
         self.repo = base / "repo"
         self.log = base / "log"
         self.map = base / "map" / "dev-map.yaml"
@@ -136,7 +137,7 @@ class Stand:
         self.select_door.chmod(0o755)
         self.settings = {
             "ACTIVE_LINE": "harness", "ALERT_TASKS_PER_WATCHER": "3",
-            "MASTER_RED_MAX": str(MASTER_RED_MAX),
+            "MASTER_RED_MAX": str(max_red),
             "ALERT_LOCK_WAIT_SEC": "5", "DEVMAP_SUMMARY_MAX": "500",
             "SERVICE_LOCKS_SUBDIR": "services",
         }
@@ -205,7 +206,8 @@ class Stand:
             "HEARTBEAT_DIR": str(self.base / "heartbeat"), "STATE_DIR": str(self.base / "state"),
             # Проба — корень стенда: ворота гонят из сессии, `claude` — предок пробы.
             "ALERT_STAND_ROOT": str(os.getpid()),
-            "STOP_LINE_ALERT_TASK": str(ALERT_TASK),
+            "STOP_LINE_ALERT_TASK": str(self.alert),
+            "STOP_LINE_ALERT_TIMEOUT_SEC": "2",
             "STOP_LINE_SELECT": str(self.select_door),
         })
         env.update(self.settings)
@@ -317,7 +319,7 @@ SEED = ["альфа", "бета", "гамма", "дельта", "эпсилон"
 
 def group_seed(tmp: Path) -> None:
     print("── засев, повтор, позеленела, флейк (случаи 1, 4, 5, 12) ──")
-    st = Stand(tmp / "seed")
+    st = Stand(tmp / "seed", max_red=len(SEED))      # засев не массовый: 6 ≤ предела
     log1 = st.result_log("seed-1.log", red=SEED, green=greens_except(*SEED), noise=True)
     rc, out, err = st.stop_line(st.c0, True, log1)
     cards_born = sum(len(st.cards(key_of(n))) for n in SEED)
@@ -433,6 +435,33 @@ def group_mass(tmp: Path) -> None:
                       len(st.master_red_cards())))
 
 
+# ── случаи 14, 15: массовое на пустом журнале, писатель тревог висит ───────
+
+def group_first_mass(tmp: Path) -> None:
+    print("── массовое на первом прогоне (случай 14) ──")
+    st = Stand(tmp / "first", max_red=8)
+    red = [f"красная-{i:02d}" for i in range(20)]
+    rc, out, _ = st.stop_line(st.c0, True, st.result_log("fm-1.log", red=red, green=ALL_NAMES))
+    mass = [t for t in st.master_red_cards()
+            if str(t.get("источник")).startswith("тревога:master-red:mass-")]
+    rows = st.stop_rows()
+    check("14 пустой журнал, 20 красных > MASTER_RED_MAX=8 → код 0, одна карточка mass-, "
+          "своих 0, строка журнала записана", (0, 1, 1, 1),
+          (rc, len(mass), len(st.master_red_cards()), len(rows)))
+
+
+def group_alert_hangs(tmp: Path) -> None:
+    print("── писатель тревог висит (случай 15) ──")
+    st = Stand(tmp / "hang")
+    st.alert = tmp / "hang-alert.py"
+    st.alert.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    rc, _, err = st.stop_line(st.c0, True, st.result_log("hang-1.log", red=["альфа"],
+                                                         green=greens_except("альфа")))
+    check("15 писатель тревог висит дольше предела → код 1, строка журнала записана, "
+          "отказ назван, без трассировки", (1, 1, True, False),
+          (rc, len(st.stop_rows()), "писатель тревог отказал" in err, "Traceback" in err))
+
+
 # ── случай 8: «не судилась» — не «зелёная» ─────────────────────────────────
 
 def group_unjudged(tmp: Path) -> None:
@@ -504,7 +533,7 @@ def group_mute(tmp: Path) -> None:
 
 GROUPS = {"seed": group_seed, "transition": group_transition, "dirty": group_dirty,
           "mass": group_mass, "unjudged": group_unjudged, "selection": group_selection,
-          "mute": group_mute}
+          "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs}
 
 
 def main(argv: list[str]) -> int:

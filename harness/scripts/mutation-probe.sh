@@ -59,6 +59,12 @@ mutprobe_na_runner() { # доводы прибора; код 0 — прогон 
     [ "$ceil" -le 86400 ] || ceil=86400
     local rtmp rc stages step_rc
     rtmp=$(mktemp -d -t harness-run-XXXXXX) || return 1
+    # Кэш коробки (runner-collect кладёт его в итог) дописывается в местный: иначе
+    # набранное на runner пропадало с итогом, и второй заход шёл «из кэша 0».
+    keep_box_cache() { [ -s "$rtmp/итог/mutations-cache.tsv" ] || return 0
+        mkdir -p "$LOG_DIR" 2>/dev/null
+        cat "$rtmp/итог/mutations-cache.tsv" >> "$LOG_DIR/mutations-cache.tsv" \
+            || echo "mutation-probe: кэш коробки не дописан: $LOG_DIR/mutations-cache.tsv" >&2; }
     stages=$(python3 -c '
 import json, sys
 print(json.dumps([{"имя": "пробы", "потолок_с": int(sys.argv[1]),
@@ -89,9 +95,11 @@ except (OSError, ValueError):
             mkdir -p "$LOG_DIR" 2>/dev/null
             grep -F '=== мутационная проба' "$rtmp/итог/вывод-пробы.log" >> "$LOG_DIR/мутации.log" 2>/dev/null
         fi
+        keep_box_cache
         rm -rf "$rtmp"; RUNNER_RC="$step_rc"; return 0 ;;
     11) echo "mutation-probe: runner — предел (не дошли), локально не перегоняю"
         [ -f "$rtmp/итог/вывод-пробы.log" ] && cat "$rtmp/итог/вывод-пробы.log"
+        keep_box_cache
         rm -rf "$rtmp"; RUNNER_RC=124; return 0 ;;
     *)  rm -rf "$rtmp"; export MUTPROBE_REMOTE_TRIED=1; return 1 ;;
     esac

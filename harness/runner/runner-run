@@ -62,7 +62,9 @@ def step_argv(step: dict) -> list[str]:
     if name == "pre-commit":
         return ["bash", "scripts/pre-commit-gate.sh"]
     if name == "выбор":
-        return ["bash", "scripts/gates.sh", "--только", "|".join(step["имена"])]
+        # --всё всегда: без него тяжёлая проба выбора не идёт и судится красной, а лёгким он
+        # ничего не добавляет — очередь здесь ставит его, когда тяжёлая выбрана (run_in_slot).
+        return ["bash", "scripts/gates.sh", "--только", "|".join(step["имена"]), "--всё"]
     if name == "мутации":
         return ["python3", "scripts/acceptance.py", "--мутации-задачи", ",".join(step["ids"])]
     return list(step["команда"])
@@ -147,8 +149,9 @@ def selftest() -> int:
         except Exception as why:  # заглушка или поломка — случай ПЛОХО, а не обрыв самотеста
             return f"исключение: {why!r}"
 
-    # ловит: имена выбора через пробел или запятую — боевой gates.sh ждёт «|».
-    check("выбор: gates.sh --только через |", ["bash", "scripts/gates.sh", "--только", "a|b"],
+    # ловит: имена выбора через пробел или запятую — боевой gates.sh ждёт «|»; выбор без --всё —
+    # тяжёлая проба в нём «выбрано, не прогнано», то есть красная только на runner.
+    check("выбор: gates.sh --только через |", ["bash", "scripts/gates.sh", "--только", "a|b", "--всё"],
           attempt(lambda: step_argv({"имя": "выбор", "имена": ["a", "b"]})))
     check("pre-commit: pre-commit-gate.sh", ["bash", "scripts/pre-commit-gate.sh"],
           attempt(lambda: step_argv({"имя": "pre-commit"})))

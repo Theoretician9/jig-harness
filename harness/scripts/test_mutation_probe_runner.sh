@@ -44,6 +44,10 @@ stages = json.loads(arg("--ступени") or "[]")
 out = pathlib.Path(arg("--итог-в"))
 out.mkdir(parents=True, exist_ok=True)
 name = stages[0]["имя"] if stages and isinstance(stages[0], dict) else "пробы"
+# Кэш коробки едет в итог (runner-collect, BOX_JOURNALS): строка зелёной мутации.
+if mode in ("ok", "limit"):
+    (out / "mutations-cache.tsv").write_text(f"ключ-коробки-{mode}\t1796400000\tудалённая-1\t\n",
+                                             encoding="utf-8")
 if mode == "limit":
     (out / f"вывод-{name}.log").write_text("  ок    мутация поймана: удалённая-1\n", encoding="utf-8")
     print(json.dumps({"машина": "runner", "исход": "предел", "ступени": [], "причина": "не дошли"},
@@ -120,6 +124,7 @@ PY
 
 # ── (а) вид включён, клиент вернул 0 ────────────────────────────────────────
 A="$T/a"
+mkdir -p "$A/log"; printf 'старый-ключ\t1796400000\tместная\t\n' > "$A/log/mutations-cache.tsv"
 run_case "$A" "мутации пробы" "runner@example.invalid" FAKE_MODE=ok -- --механизм "$NOMECH"
 IFS='|' read -r kind tree outset nstages sname ceil cmd <<< "$(first_call "$A")"
 check "а БОЛЬНОЙ: клиент позван ровно раз, видом «мутации»" \
@@ -145,6 +150,12 @@ check "а БОЛЬНОЙ: вывод runner в выводе прибора (ит
 check "а итог runner дописан в свой мутации.log" \
       "$(has '=== мутационная проба: покраснели как надо 7, дыр 1, из кэша 0 ===' "$A/log/мутации.log")" \
       "журнал: $(tail_of "$A/log/мутации.log")"
+# Без этого кэш, набранный на runner, пропадал с итогом: второй заход той же задачи
+# снова гонял всё («из кэша 0», заходы 05.12 00:21 и 01:49).
+check "а БОЛЬНОЙ: кэш коробки дописан в местный кэш, старые строки целы" \
+      "$([ "$(has 'ключ-коробки-ok' "$A/log/mutations-cache.tsv")" = 1 ] \
+         && [ "$(has 'старый-ключ' "$A/log/mutations-cache.tsv")" = 1 ] && echo 1 || echo 0)" \
+      "кэш: $(tail_of "$A/log/mutations-cache.tsv")"
 check "а код прибора — код ступени runner (1)" "$([ "$RC" = 1 ] && echo 1 || echo 0)" "код $RC"
 check "а строка «на runner» видна" "$(has 'на runner' "$A/out")" "хвост: $(tail_of "$A/out")"
 
@@ -173,6 +184,8 @@ check "в клиент позван" "$([ "$(calls "$C")" = 1 ] && echo 1 || ech
 check "в БОЛЬНОЙ: локально НЕ перегнано" "$(hasnt "$LOCAL_LINE" "$C/out")" "хвост: $(tail_of "$C/out")"
 check "в БОЛЬНОЙ: исход «предел» назван" "$(has 'предел' "$C/out")" "хвост: $(tail_of "$C/out")"
 check "в вывод runner до предела показан" "$(has 'удалённая-1' "$C/out")" "хвост: $(tail_of "$C/out")"
+check "в кэш коробки до предела дописан в местный" "$(has 'ключ-коробки-limit' "$C/log/mutations-cache.tsv")" \
+      "кэш: $(tail_of "$C/log/mutations-cache.tsv")"
 check "в код 124 (демон судит его как упор в предел)" "$([ "$RC" = 124 ] && echo 1 || echo 0)" "код $RC"
 
 # ── (г) вид выключен — клиент не зовётся ────────────────────────────────────

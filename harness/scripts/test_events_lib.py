@@ -211,7 +211,9 @@ def live_snapshot():
         return ("нет",)
     import yaml
     registered = set(yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))["journals"])
-    lost = (LIVE_EVENTS / "lost.jsonl").read_text(encoding="utf-8", errors="replace")
+    # Потерь на машине не было — файла нет (коробка runner): это ноль строк, не поломка пробы.
+    lost_file = LIVE_EVENTS / "lost.jsonl"
+    lost = lost_file.read_text(encoding="utf-8", errors="replace") if lost_file.exists() else ""
     stand_rows = sum(1 for m in re.finditer(r'"journal": "([^"]*)"', lost) if m.group(1) not in registered)
     cache = LIVE_EVENTS / "current-task.json"
     return stand_rows, cache.exists() and STAND_PREFIX in cache.read_text(encoding="utf-8", errors="replace")

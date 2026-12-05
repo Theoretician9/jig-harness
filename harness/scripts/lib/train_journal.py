@@ -10,10 +10,20 @@ CLI для publish.sh:
     печатает «тег|sha проекта|sha пакета|связь»; код 1 — прошлого выпуска нет
   train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
+
+CLI для harness/demons/master-gates.sh (постоянный прогон master, журнал постоянный-прогон.jsonl):
+  train_journal.py cpu-today <журнал>              процессорных секунд судьи за сутки
+  train_journal.py judged-from <журнал> <проект> <прошлый sha> <S>
+    с чего судить прирост: sha последней судимой строки того же прошлого выпуска (если он предок S)
+  train_journal.py last-refusal <журнал> <S>       код 0, если последняя строка — отказ на этом S
+  train_journal.py refusal-row <журнал> <S> <причина>   строка отказа (бюджет): судья не звался
+  train_journal.py master-row <журнал> <корень> <тег> <прошлый sha> <S0> <S> <пакет> <код> <журнал судьи>
+                              <файл судьи> <стена с> <цпу с>   дописывает строку, печатает «покрыто …»
 """
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import re
 import subprocess
@@ -49,13 +59,18 @@ def rows(journal: Path) -> list[dict]:
     return found
 
 
-def arrival(journal: Path) -> datetime | None:
+def arrival(journal: Path, gated: bool = False) -> datetime | None:
     """Прибытие прошлого поезда — конец его последнего хода (train.day поезда, любой исход).
 
     Судят двое: поезд (ждать ли очередь слияния) и допуск («Стоп» — от прибытия). Конец —
-    поле «конец»; строки до него несут только «на», начало хода."""
+    поле «конец»; строки до него несут только «на», начало хода. gated — только ходы, дошедшие
+    до вердикта ворот (состояние не None): очередь ждут от выпуска, а отказ до ворот (чек-лист,
+    «Стоп») заново заводил бы час ожидания при лежащей починке. Допуску нужен любой ход:
+    отказ «Стопом» гасит «Стоп» и слово перезапуска."""
     ends = []
     for row in rows(journal):
+        if gated and row["data"].get("состояние") is None:
+            continue
         if row.get("src") == TRAIN_SRC and row.get("event") == "train.day":
             try:
                 ends.append(datetime.fromisoformat(row["data"].get("конец") or row["data"]["на"]))
@@ -198,7 +213,141 @@ def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
     return next(iter(credited.values())), [n for n in names if n in credited]
 
 
+MASTER_JUDGE_DONE = (0, 1)     # код судьи с итогом; 2 — судья не дошёл, срез не судим
+
+
+def plain_rows(journal: Path) -> list[dict]:
+    """Строки журнала постоянного прогона — плоские, без конверта поезда."""
+    try:
+        lines = journal.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            found.append(row)
+    return found
+
+
+def cpu_today(journal: Path) -> float:
+    """Процессорные секунды судьи за последние 24 ч: сумма `секунды.цпу` строк."""
+    total = 0.0
+    for row in plain_rows(journal):
+        cpu = (row.get("секунды") or {}).get("цпу")
+        if isinstance(cpu, (int, float)) and row_age_ok(row, 24):
+            total += cpu
+    return total
+
+
+def judged_from(journal: Path, project: Path | str, prev: str, cut: str) -> str:
+    """Начало прироста: sha последней судимой строки с тем же прошлым выпуском, иначе прошлый выпуск.
+
+    Строка без итога (код 2) срез не судит; не предок cut (master переписан) — тоже не точка отсчёта."""
+    for row in reversed(plain_rows(journal)):
+        sha = str(row.get("sha_проекта") or "")
+        if row.get("прошлый_sha_проекта") != prev or row.get("код") not in MASTER_JUDGE_DONE \
+                or not HEX40.match(sha):
+            continue
+        if subprocess.run(["git", "-C", str(project), "merge-base", "--is-ancestor", sha, cut],
+                          capture_output=True).returncode == 0:
+            return sha
+    return prev
+
+
+def last_is_refusal(journal: Path, cut: str) -> bool:
+    found = plain_rows(journal)
+    return bool(found) and bool(found[-1].get("отказ")) and found[-1].get("sha_проекта") == cut
+
+
+def verdicts(text: str) -> dict[str, list[str]]:
+    """Вердикты журнала судьи: зелёные, красные и карантин («карантин · имя — красный, …»)."""
+    return {
+        "зелёные": re.findall(r"^  ок · (.+?) — ", text, re.M),
+        "красные": re.findall(r"^  ПЛОХО · (.+?) \(код \d+\)", text, re.M),
+        "в_карантине": re.findall(r"^  карантин · (.+?) — красный", text, re.M),
+    }
+
+
+def covered(history: list[dict], root: Path, prev: str, cut: str,
+            now: dict[str, list[str]]) -> tuple[list[str] | None, bool]:
+    """(выбор поезда «прошлый выпуск..cut», покрыт ли он): имя покрыто, если его последний вердикт
+    в этом выпуске зелёный и сдвиг от того среза до cut его не задел — иначе нужен пересуд.
+
+    Выбор даёт affected() — тот же select-checks, что у поезда; второй копии нет."""
+    selected = affected(root, prev, cut)
+    if selected is None:
+        return None, False
+    names = sorted(selected)
+    seen = [r for r in history if r.get("прошлый_sha_проекта") == prev and r.get("код") in MASTER_JUDGE_DONE
+            and HEX40.match(str(r.get("sha_проекта") or ""))]
+    seen.append({"sha_проекта": cut, "зелёные": now["зелёные"], "красные": now["красные"]})
+    touched: dict[str, set[str] | None] = {}
+    for name in names:
+        newest = next((r for r in reversed(seen)
+                       if name in (r.get("зелёные") or []) + (r.get("красные") or [])), None)
+        if newest is None or name not in newest.get("зелёные", []):
+            return names, False
+        at = newest["sha_проекта"]
+        if at not in touched:
+            touched[at] = set() if at == cut else affected(root, at, cut)
+        if touched[at] is None or name in touched[at]:
+            return names, False
+    return names, True
+
+
+def refusal_row(journal: Path, cut: str, why: str) -> None:
+    """Строка отказа: судья не звался (бюджет), на срезе cut."""
+    row = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"), "отказ": why,
+           "sha_проекта": cut, "секунды": {"цпу": 0}}
+    with journal.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def master_gates_row(journal: Path, root: Path, release: dict, start: str, cut: str, package: str,
+                     code: int, judge_log: Path, judge_file: Path, wall: float, cpu: float) -> dict:
+    """Строка постоянного прогона (спека §5.2); дописывает её в журнал и возвращает."""
+    text = judge_log.read_text(encoding="utf-8", errors="replace") if judge_log.is_file() else ""
+    seen = verdicts(text)
+    names, whole = covered(plain_rows(journal), root, release["срез_проекта"], cut, seen) \
+        if code in MASTER_JUDGE_DONE else (None, False)
+    try:
+        judge = hashlib.sha256(judge_file.read_bytes()).hexdigest()
+    except OSError:
+        judge = ""
+    row = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"), "отказ": None,
+           "sha_проекта": cut, "sha_пакета": package, "прошлый_выпуск": release["тег"],
+           "прошлый_sha_проекта": release["срез_проекта"], "судимый_с": start, "код": code,
+           "красных": len(seen["красные"]), **seen, "выбрано": None if names is None else len(names),
+           "судья": judge, "покрыто": whole, "секунды": {"стена": round(wall), "цпу": round(cpu, 1)},
+           "место": "обычное"}
+    with journal.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return row
+
+
 def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "cpu-today" and len(argv) == 3:
+        print(cpu_today(Path(argv[2])))
+        return 0
+    if cmd == "judged-from" and len(argv) == 6:
+        print(judged_from(Path(argv[2]), argv[3], argv[4], argv[5]))
+        return 0
+    if cmd == "last-refusal" and len(argv) == 4:
+        return 0 if last_is_refusal(Path(argv[2]), argv[3]) else 1
+    if cmd == "refusal-row" and len(argv) == 5:
+        refusal_row(Path(argv[2]), argv[3], argv[4])
+        return 0
+    if cmd == "master-row" and len(argv) == 14:
+        row = master_gates_row(Path(argv[2]), Path(argv[3]), {"тег": argv[4], "срез_проекта": argv[5]},
+                               argv[6], argv[7], argv[8], int(argv[9]), Path(argv[10]), Path(argv[11]),
+                               float(argv[12]), float(argv[13]))
+        print(f"покрыто {row['покрыто']}, красных {row['красных']}")
+        return 0
     if len(argv) == 8 and argv[1] == "reuse":
         found = reuse(Path(argv[2]), Path(argv[3]), argv[4], argv[5], float(argv[6]),
                       [n for n in argv[7].split("|") if n])

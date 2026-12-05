@@ -237,7 +237,7 @@ cp "$sweep" "$t/tmp-sweep-holders"; chmod 755 "$t/tmp-sweep-holders"
 agent_rules=$(agent_sudoers "$fresh")
 [ "$(grep -c . <<<"$agent_rules")" -ge 3 ] && ok "Г условие: правила 50-agent разобраны: $(grep -c . <<<"$agent_rules")" \
   || bad "Г условие: правила 50-agent из сухого прогона не разобраны"
-gaps_out=$(AGENT_RULES="$agent_rules" python3 -I - "$upd" "$here/scripts" "$t/upd" <<'PY' 2>&1
+gaps_out=$(AGENT_RULES="$agent_rules" PANEL_TEMPLATE="$here/panel/sudoers-paneli.in" python3 -I - "$upd" "$here/scripts" "$t/upd" <<'PY' 2>&1
 import importlib.util, os, sys
 from pathlib import Path
 upd, scripts, stand = sys.argv[1], sys.argv[2], Path(sys.argv[3])
@@ -246,6 +246,10 @@ spec = importlib.util.spec_from_file_location("update_under_test", upd)
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 agent_rules = os.environ["AGENT_RULES"]
 units = ", ".join(f"/usr/bin/systemctl {a} {u}" for u in m.RESTARTED_UNITS for a in ("restart", "start", "stop", "status"))
+# Права панели — как их ставит установщик: шаблон пакета с подстановкой паспорта.
+pas = m.конф_модуль.конфиг()
+panel = "# файл: /etc/sudoers.d/harness-panel\n" + (Path(os.environ["PANEL_TEMPLATE"]).read_text(encoding="utf-8")
+    .replace("@PROJECT_DIR@", pas.get("PROJECT_DIR") or str(m.КОРЕНЬ)).replace("@AGENT_USER@", pas.get("AGENT_USER") or "agent"))
 def gaps(drop):
     etc = stand / drop.replace("/", "_")
     (etc / "harness").mkdir(parents=True); (etc / "logrotate.d").mkdir()
@@ -254,7 +258,7 @@ def gaps(drop):
     (etc / "harness" / "sudo-rights.txt").write_text(
         "# файл: /etc/sudoers.d/50-agent\n" + kept + "\n"
         "# файл: /etc/sudoers.d/harness-agent-readonly\nagent ALL=(root) NOPASSWD: /usr/bin/ss -ltnp\n"
-        f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n", encoding="utf-8")
+        f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n" + panel, encoding="utf-8")
     (stand / "state" / "account").mkdir(parents=True, exist_ok=True)
     return m.root_part_gaps(etc=etc, enabled=lambda unit: True, state=stand / "state")
 print("всё", gaps(""))
@@ -286,7 +290,7 @@ acc_line="+ install -d -o $agent -g $agent -m 750 '$state_dir/account'"
 [ "$(grep -c -- "/account'" <<<"$fresh")" = 1 ] && [ "$(grep -cxF -- "  $acc_line" <<<"$fresh")" = 1 ] \
   && ok "Д1: свежая установка заводит каталог аккаунтов ровно одной строкой" \
   || bad "Д1: свежая установка трогает каталог аккаунтов не одной строкой: $(grep -c -- "/account'" <<<"$fresh")"
-acc_out=$(AGENT_RULES="$agent_rules" python3 -I - "$upd" "$here/scripts" "$t/acc" <<'PY' 2>&1
+acc_out=$(AGENT_RULES="$agent_rules" PANEL_TEMPLATE="$here/panel/sudoers-paneli.in" python3 -I - "$upd" "$here/scripts" "$t/acc" <<'PY' 2>&1
 import importlib.util, os, sys
 from pathlib import Path
 upd, scripts, stand = sys.argv[1], sys.argv[2], Path(sys.argv[3])
@@ -294,13 +298,17 @@ sys.path.insert(0, scripts); sys.path.insert(0, scripts + "/lib")
 spec = importlib.util.spec_from_file_location("update_under_test", upd)
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 units = ", ".join(f"/usr/bin/systemctl {a} {u}" for u in m.RESTARTED_UNITS for a in ("restart", "start", "stop", "status"))
+# Права панели — как их ставит установщик: шаблон пакета с подстановкой паспорта.
+pas = m.конф_модуль.конфиг()
+panel = "# файл: /etc/sudoers.d/harness-panel\n" + (Path(os.environ["PANEL_TEMPLATE"]).read_text(encoding="utf-8")
+    .replace("@PROJECT_DIR@", pas.get("PROJECT_DIR") or str(m.КОРЕНЬ)).replace("@AGENT_USER@", pas.get("AGENT_USER") or "agent"))
 etc = stand / "etc"
 (etc / "harness").mkdir(parents=True); (etc / "logrotate.d").mkdir()
 (etc / "logrotate.d" / "harness").write_text("x\n", encoding="utf-8")
 (etc / "harness" / "sudo-rights.txt").write_text(
     "# файл: /etc/sudoers.d/50-agent\n" + os.environ["AGENT_RULES"] + "\n"
     "# файл: /etc/sudoers.d/harness-agent-readonly\nagent ALL=(root) NOPASSWD: /usr/bin/ss -ltnp\n"
-    f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n", encoding="utf-8")
+    f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n" + panel, encoding="utf-8")
 old, new = stand / "old-state", stand / "new-state"
 old.mkdir(); (new / "account").mkdir(parents=True)
 print("старая", m.root_part_gaps(etc=etc, enabled=lambda unit: True, state=old))

@@ -22,7 +22,8 @@
 #     cron задания session-warden в harness/config/system-jobs.yaml. Пульс
 #     действует на обходе, если REPORT_AGE_MIN + WARDEN_PERIOD_MIN > PULSE_MAX_MIN
 #     (на следующем обходе было бы поздно).
-#   * статус сторожа владельцу (tg_send, одно сообщение): работа есть (wip в
+#   * статус сторожа — служебное, уходит под капот: строка pulse_auto в журнале
+#     сторожа (rotation.jsonl), в канал владельца ни слова. Работа есть (wip в
 #     карте или очередь), отчёта нет ≥ порога, главная простаивает и пинок пульса
 #     на этом обходе не уходит. Текст начинается «Статус от сторожа:» и несёт:
 #     id карточек wip, «Помощников: N», последний шаг (последняя непустая
@@ -328,8 +329,9 @@ report_ago() {  # $1 = секунд назад последний отчёт с�
     touch -d "@$(( $(date +%s) - $1 ))" "$T/log/last_report"
 }
 pane_has() { grep -qF -- "$1" "$T/pane.txt" 2>/dev/null && echo да || echo нет; }
-statuses() { local n; n=$(grep -c 'Статус от сторожа' "$T/channel.txt" 2>/dev/null); echo "${n:-0}"; }
-status_has() { grep 'Статус от сторожа' "$T/channel.txt" 2>/dev/null | grep -qF -- "$1" && echo да || echo нет; }
+statuses() { local n; n=$(grep '"pulse_auto"' "$T/log/rotation.jsonl" 2>/dev/null | grep -c 'Статус от сторожа'); echo "${n:-0}"; }
+status_has() { grep '"pulse_auto"' "$T/log/rotation.jsonl" 2>/dev/null | grep 'Статус от сторожа' | grep -qF -- "$1" && echo да || echo нет; }
+in_channel() { local n; n=$(grep -c 'Статус от сторожа' "$T/channel.txt" 2>/dev/null); echo "${n:-0}"; }
 silent_lines() { local n; n=$(grep -c 'пульс: молчу — ' "$T/log/warden.out" 2>/dev/null); echo "${n:-0}"; }
 silent_has() { grep 'пульс: молчу — ' "$T/log/warden.out" 2>/dev/null | grep -qF -- "$1" && echo да || echo нет; }
 show_pulse() {  # причина красного — из журнала сторожа, а не догадка
@@ -346,6 +348,7 @@ REPORT_MTIME=$(stat -c %Y "$T/log/last_report")
 run_warden
 show_pulse
 case_check "Б1.1 БОЛЬНОЙ СЛУЧАЙ 02.11: владельцу ушёл ровно один статус сторожа" "1" "$(statuses)"
+case_check "Б1.1к: статус сторожа — служебное, в канал владельца не ушёл" "0" "$(in_channel)"
 case_check "Б1.2: в статусе карточка в работе hr.b" "да" "$(status_has 'hr.b')"
 case_check "Б1.3: в статусе число помощников («Помощников: 0»)" "да" "$(status_has 'Помощников: 0')"
 case_check "Б1.4: в статусе последний шаг из журнала карточки" "да" "$(status_has 'тесты до кода, жду.')"
@@ -449,6 +452,7 @@ printf 'answer %s\n' "$(ago 09:13:56)" | scene "$TR"
 report_ago $(( 28 * 60 + 47 ))
 run_warden
 case_check "В1.3: 28 + шаг 10 > 30 — статус сторожа ушёл" "1" "$(statuses)"
+case_check "В1.3к: статус под капотом, канал молчит" "0" "$(in_channel)"
 
 echo "── В2. отчёт 15 мин, главная работает — тишина, и она записана ──"
 stand работа

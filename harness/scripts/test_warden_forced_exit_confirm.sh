@@ -59,7 +59,7 @@ case_check "образцы пунктов диалога вынуты из фа�
 missing=""
 for f in rotate_full выход_из_ротации смена_состоялась диалог_выхода_жив диалог_выхода_в \
          подсвеченный_пункт_в клавиши_подтверждения номер_пункта_выхода номер_пункта_фоном \
-         agent_rotation_prompt handover_on_rotation; do
+         agent_rotation_prompt handover_on_rotation весть_о_ротации_нужна; do
     text=$(sed -n "/^$f() {/,/^}/p" "$WARDEN")
     [ -n "$text" ] || missing="$missing $f"
     printf '%s\n' "$text" >> "$FUNCS"
@@ -104,7 +104,7 @@ pane_command() {
 agent_prompt() { ev "поручение"; return 0; }
 say() { printf '%s сказано: %s\n' "$((VT / 1000))" "$*" >> "$EV.say"; }
 jlog() { ev "журнал $1"; }
-tg_send() { ev "канал"; return 0; }
+tg_send() { ev "канал $1"; return 0; }
 дверь_ротации() { return 0; }
 rotation_flag_put() { :; }
 сохранить_снимок() { echo снимок; }
@@ -122,7 +122,8 @@ reboot_switch() { echo 0; }
 reboot_last_failed() { echo 0; }
 reboot_window_verdict() { echo "нет: стенд"; return 1; }
 reboot_for_rotation() { return 1; }
-start_agent() { ev "подъём преемника (панель $PANE)"; return 1; }
+start_agent() { ev "подъём преемника (панель $PANE)"; [ "${START_OK:-0}" = 1 ]; }
+приёмка_передачи() { return 0; }
 подхватить_работу() { return 0; }
 EOF
 
@@ -175,8 +176,15 @@ case_check "ни «1», ни Enter, пока помощники идут (<100 �
 case_check "после помощников выход доведён: панель стала оболочкой" "да" \
     "$(yes_no grep -q 'подъём преемника (панель bash)' "$STAND/helpers.events")"
 
+# Удачная ротация — служебное: итог в журнал сторожа, канал владельца молчит.
+echo "── 4. преемник поднят, приём подтверждён: итог под капотом ──"
+run raised FORCE_ROTATE=1 START_OK=1 ACCOUNT_ROTATION=0
+case_check "ротация дошла до конца (код 0)" "1" "$(count raised 'конец 0')"
+case_check "итог ротации не ушёл в канал владельца («Ротация выполнена»)" "0" "$(count raised 'канал Ротация выполнена')"
+case_check "итог ротации — строка rotation_done в журнале сторожа" "1" "$(count raised 'журнал rotation_done')"
+
 if [ "$CASES_FAILED" -gt 0 ]; then
-    for n in forced control helpers; do
+    for n in forced control helpers raised; do
         [ -f "$STAND/$n.events" ] || continue
         echo "── события прогона $n ──"; cat "$STAND/$n.events"; tail -5 "$STAND/$n.out"
     done

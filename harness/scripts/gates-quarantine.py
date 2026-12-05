@@ -12,8 +12,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -31,8 +33,17 @@ WATCH_HOURS = 48
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def red_gates(journal: Path, run: str) -> tuple[set, set]:
-    """(красные, зелёные) имена гейтов этого прогона; чужие прогоны не в счёт.
+SHARD_SUFFIX = re.compile(r" \d+/\d+$")
+
+
+def base_name(name: str) -> str:
+    """Имя проверки без шарда: карантин назван по проверке, а ворота гонят её шардами «имя i/N»."""
+    return SHARD_SUFFIX.sub("", name or "")
+
+
+def red_gates(journal: Path, run: str) -> tuple[Counter, set]:
+    """(красные шарды по базовому имени, зелёные базовые имена) этого прогона; чужие прогоны не в счёт.
+    Проверка зелёная, только если красных шардов у неё нет.
 
     Вердикт имени — ПОСЛЕДНЯЯ строка: ворота перепрогоняют красную соло, и у флейка
     вторая строка того же прогона — ok (RED его не считает)."""
@@ -50,7 +61,8 @@ def red_gates(journal: Path, run: str) -> tuple[set, set]:
             continue
         # gates_check.sh пишет outcome только ok|refused: всё, что не refused, — ok.
         refused[data.get("name")] = rec.get("outcome") == "refused"
-    return {n for n, r in refused.items() if r}, {n for n, r in refused.items() if not r}
+    red = Counter(base_name(n) for n, r in refused.items() if r)
+    return red, {base_name(n) for n, r in refused.items() if not r} - set(red)
 
 
 def load_entries(path: Path) -> list:
@@ -99,7 +111,7 @@ def judge(args) -> int:
             bad += 1
             print(f"  ПЛОХО · карантин: {gate} — {why} (карточка {card})")
         elif gate in red:
-            covered += 1
+            covered += red[gate]
             print(f"  карантин · {gate} — красный, карточка {card}, до {e['срок']}")
         elif gate in green:
             print(f"  карантин можно снять · {gate} — зелёный в этом прогоне (карточка {card})")

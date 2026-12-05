@@ -511,10 +511,26 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     return [r for r in rows if r[0].name not in living]
 
 
-def render(rows: list, names_only: bool) -> str:
+SHARDS = "harness/config/check-shards.yaml"
+
+
+def shard_names(name: str, root: Path) -> list:
+    """Имена, под которыми проверка идёт в воротах: шарды «{проверка} {i}/{n}» при числе > 1
+    в check-shards.yaml (путь стенда — HARNESS_CHECK_SHARDS), иначе прежнее имя.
+    Раскрывается на выводе: внутри разбора имя проверки остаётся базовым (по нему ключи входов)."""
+    path = Path(os.environ.get("HARNESS_CHECK_SHARDS") or root / SHARDS)
+    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    count = next((int(s.get("число") or 1) for s in data.get("шарды") or [] if s.get("проверка") == name), 1)
+    if count <= 1:
+        return [name]
+    return [data["имя"].format(проверка=name, i=i, n=count) for i in range(1, count + 1)]
+
+
+def render(rows: list, names_only: bool, root: Path = ROOT) -> str:
+    shards = [(n, label, f) for c, label, f in rows for n in shard_names(c.name, root)]
     if names_only:
-        return "|".join(c.name for c, _, _ in rows)
-    return "\n".join(f"{c.name} ← {label} ← {f}" for c, label, f in rows)
+        return "|".join(n for n, _, _ in shards)
+    return "\n".join(f"{n} ← {label} ← {f}" for n, label, f in shards)
 
 
 def cli(argv: list) -> int:
@@ -535,7 +551,7 @@ def cli(argv: list) -> int:
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
         return 2
-    print(render(rows, args.names))
+    print(render(rows, args.names, root))
     return 0
 
 

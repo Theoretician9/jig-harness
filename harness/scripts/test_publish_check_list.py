@@ -42,7 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -191,6 +191,21 @@ class Yard:
               "rc = int((d / 'типовая-код').read_text()) if (d / 'типовая-код').exists() else 0\n"
               "print('типовая копия: новая красная «библиотека процессов»' if rc "
               "else 'типовая копия: новых красных нет')\nsys.exit(rc)\n")
+        # Клиент runner (вид «типовая»): код — из «runner-код», сон — из «runner-сон»; метки старта
+        # и конца — эпохой; дерево сборки, пропавшее до конца, — метка «сборка-пропала».
+        write(s / "remote-run.py",
+              "import pathlib, sys, time\nd = pathlib.Path(%r)\n" % str(self.d)
+              + "(d / 'звали').open('a').write('runner ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+              "(d / 'runner-старт').write_text(str(time.time()))\n"
+              "time.sleep(float((d / 'runner-сон').read_text()) if (d / 'runner-сон').exists() else 0)\n"
+              "new = sys.argv[sys.argv.index('--новое') + 1]\n"
+              "if not pathlib.Path(new).is_dir(): (d / 'сборка-пропала').write_text(new)\n"
+              "(d / 'runner-конец').write_text(str(time.time()))\n"
+              "rc = int((d / 'runner-код').read_text()) if (d / 'runner-код').exists() else 0\n"
+              "if rc == 10: print('runner недоступен: проба — прогон локально', file=sys.stderr)\n"
+              "elif rc == 11: print('runner: потолок вышел (проба)', file=sys.stderr)\n"
+              "else: print('типовая копия: новая красная «на runner»' if rc else 'типовая копия: новых красных нет (runner)')\n"
+              "sys.exit(rc)\n")
         write(self.stand / "install.conf",
               f'PROJECT_DIR="{self.project}"\nAGENT_USER="подставной"\nLOG_DIR="{self.log}"\n'
               f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n'
@@ -261,6 +276,16 @@ class Yard:
     def spoil_live(self):
         write(self.d / "живое-красное", "")
 
+    def runner(self, kinds: str = "", shadow: str = "", code: int = 0, sleep: float = 0):
+        with (self.stand / "harness.conf").open("a", encoding="utf-8") as conf:
+            conf.write(f'RUNNER_KINDS="{kinds}"\nRUNNER_SHADOW="{shadow}"\n')
+        write(self.d / "runner-код", f"{code}\n")
+        write(self.d / "runner-сон", f"{sleep}\n")
+
+    def shadow_pairs(self) -> list:
+        where = self.stand / "state/runner/тень-6г"
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(where.glob("*.json"))] if where.is_dir() else []
+
     def queue_wait_min(self, minutes: int):
         conf = self.stand / "harness.conf"
         text = conf.read_text(encoding="utf-8").replace('MERGE_QUEUE_WAIT_MIN="1"', f'MERGE_QUEUE_WAIT_MIN="{minutes}"')
@@ -271,11 +296,11 @@ class Yard:
         f = self.d / "живое-звали"
         return f.read_text(encoding="utf-8") if f.exists() else ""
 
-    def run(self, *args: str):
+    def run(self, *args: str, extra_env: dict | None = None):
         self.build_before = self.build_files()
         tmp = self.d / "tmp"
         tmp.mkdir(exist_ok=True)
-        env = {**os.environ, "TMPDIR": str(tmp), "HARNESS_DOOR_STAND_HOME": str(self.stand)}
+        env = {**os.environ, **(extra_env or {}), "TMPDIR": str(tmp), "HARNESS_DOOR_STAND_HOME": str(self.stand)}
         for key in ("PROJECT_DIR", "HARNESS_STARTER", "LOG_DIR", "HARNESS_LOG_DIR"):
             env.pop(key, None)
         t0 = time.time()
@@ -326,6 +351,9 @@ def case_clean(root: Path):
     assert re.search(r"^типовая --старое \S+ --новое \S+$", y.called(), re.M), \
         f"чек-лист не звал типовую копию (6г) со старым и новым деревом:\n{y.called()}\n{out}"
     assert "живые-ворота" in y.live_called(), f"чек-лист не судил живое на машине:\n{y.live_called()}\n{out}"
+    # Ключи runner пусты — 6г как до runner: клиент не зовётся, пар тени нет.
+    assert "runner " not in y.called(), f"ключи runner пусты, а клиент runner звали:\n{y.called()}"
+    assert not y.shadow_pairs(), f"ключи runner пусты, а пара тени записана: {y.shadow_pairs()}"
 
 
 def one_finding(root: Path, spoil: str, *needles: str):
@@ -556,6 +584,136 @@ def case_typical_rerun_first(root):
     assert 0 <= out.find("красных прошлого отказа нет") < out.find("живое судится на машине"), f"повтор не до живого:\n{out}"
 
 
+def case_runner_shadow_green(root):
+    # Ф1.2 тень: RUNNER_SHADOW=типовая — вердикт судит здешний судья; runner зовётся рядом, и пара
+    # (здесь, runner) ложится в $STATE_DIR/runner/тень-6г/. Красный runner в тени — не находка.
+    y = Yard(root)
+    y.runner(shadow="типовая", code=1)
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 0 and findings(out) == 0, f"тень: красный runner решил вердикт (код {rc}):\n{out}"
+    called = y.called()
+    assert re.search(r"^runner типовая --старое \S+ --новое \S+$", called, re.M), f"тень не звала runner:\n{called}"
+    assert re.search(r"^типовая --старое ", called, re.M), f"тень: здешний судья не судил:\n{called}"
+    pairs = y.shadow_pairs()
+    assert len(pairs) == 1 and pairs[0].get("здесь") == 0 and pairs[0].get("runner") == 1, \
+        f"пара тени не записана или не та: {pairs}\n{out}"
+
+
+def case_runner_shadow_red(root):
+    # Тень: здешний красный решает и при зелёном runner.
+    y = Yard(root)
+    y.runner(shadow="типовая", code=0)
+    y.spoil_typical()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"тень: здешняя красная не решила (код {rc}):\n{out}"
+    assert "библиотека процессов" in finding_list(out), f"находка не здешняя:\n{out}"
+    pairs = y.shadow_pairs()
+    assert len(pairs) == 1 and pairs[0].get("здесь") == 1 and pairs[0].get("runner") == 0, f"пара тени: {pairs}"
+
+
+def case_runner_fight_verdict(root):
+    # Бой: RUNNER_KINDS=типовая — вердикт с runner, здешний стенд не строится.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=1)
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"бой: красный runner — не находка (код {rc}):\n{out}"
+    assert "на runner" in finding_list(out), f"находка не с runner:\n{out}"
+    assert not re.search(r"^типовая --старое ", y.called(), re.M), f"бой: здешний стенд строился:\n{y.called()}"
+    assert not y.shadow_pairs(), "бой записал пару тени"
+
+
+def case_runner_fight_unavailable(root):
+    # Бой: код 10 (runner недоступен) — судит здешний, вслух.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=10)
+    y.spoil_typical()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"бой, код 10: здешняя красная не решила (код {rc}):\n{out}"
+    assert "библиотека процессов" in finding_list(out), f"находка не здешняя:\n{out}"
+    assert len(re.findall(r"^типовая --старое ", y.called(), re.M)) == 1, \
+        f"бой, код 10: здешний судья звался не однажды:\n{y.called()}"
+    assert "runner недоступен" in out, f"уход на локальный молчалив:\n{out}"
+
+
+def case_runner_fight_ceiling(root):
+    # Бой: код 11 (потолок runner вышел) — отказ, здесь не перегонять: удвоило бы стену.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=11)
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 1 and findings(out) == 1, f"бой, код 11 — не отказ (код {rc}):\n{out}"
+    assert "потолок" in finding_list(out), f"отказ не называет потолок:\n{out}"
+    assert not re.search(r"^типовая --старое ", y.called(), re.M), f"бой, код 11: перегон здесь:\n{y.called()}"
+
+
+def iso_epoch(out: str, label: str) -> float:
+    m = re.search(rf"^{label} (\S+)$", out, re.M)
+    assert m, f"нет строки «{label} <время>»:\n{out}"
+    return datetime.fromisoformat(m.group(1)).timestamp()
+
+
+def case_runner_parallel(root):
+    # Ф1.2: в бою поезда 6г уходит фоном после дешёвых замков, ворота стартуют сразу, итог ждёт обоих;
+    # в журнале по два ts у 6г и у ворот. Ворота стенда краснеют на ядре — 6г всё равно дождан.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=0, sleep=4)
+    y.train_consent()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1, f"ворота стенда красны, а код {rc}:\n{out}"
+    t6 = iso_epoch(out, "замок 6г · старт")
+    tg = iso_epoch(out, "ворота поезда · старт")
+    iso_epoch(out, "ворота поезда · конец")
+    t6_end = iso_epoch(out, "замок 6г · конец")
+    runner_end = float((y.d / "runner-конец").read_text())
+    assert t6 <= tg < runner_end - 1, f"ворота ждали 6г: 6г {t6}, ворота {tg}, конец runner {runner_end}:\n{out}"
+    assert t6_end >= int(runner_end), f"итог не дождался 6г:\n{out}"
+    assert not (y.d / "сборка-пропала").exists(), f"сборку 6г убрали до конца runner:\n{out}"
+    assert not re.search(r"^типовая --старое ", y.called(), re.M), f"бой поезда: здешний стенд строился:\n{y.called()}"
+
+
+def case_runner_parallel_typical_red(root):
+    # Ворота поезда зелёные (ядро — «true»), 6г на runner красна: ход стоит после ворот, заметки не
+    # судятся, последняя строка хода — «чек-лист». Красные ворота прятали бы потерю кода 6г.
+    y = Yard(root)
+    write(y.project / "harness/config/release-train.yaml",
+          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n  - { имя: пусто, команда: 'true' }\n")
+    git(y.project, "add", "-A")
+    git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
+    y.runner(kinds="типовая", code=1)
+    y.train_consent()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and "ядро зелёное" in out, f"ворота стенда не зелёные или код {rc}:\n{out}"
+    assert "замок 6в" not in out[out.find("замок 6г · конец"):], f"красная 6г не остановила ход:\n{out}"
+    last = json.loads((y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert last["data"]["состояние"] == "чек-лист", f"ход записан не отказом 6г: {last}"
+
+
+def case_runner_killed_with_train(root):
+    # Ход оборван сигналом, пока 6г на runner идёт фоном: клиент runner не остаётся сиротой.
+    y = Yard(root)
+    y.runner(kinds="типовая", code=0, sleep=6)
+    y.train_consent()
+    env = {**os.environ, "TMPDIR": str(y.d / "tmp"), "HARNESS_DOOR_STAND_HOME": str(y.stand)}
+    (y.d / "tmp").mkdir(exist_ok=True)
+    proc = subprocess.Popen(["bash", str(y.stand / "scripts/publish.sh"), "--поезд"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if (y.d / "runner-старт").exists():
+            break
+        time.sleep(0.1)
+    proc.terminate()
+    proc.wait(timeout=60)
+    time.sleep(8)
+    assert (y.d / "runner-старт").exists(), "runner не стартовал"
+    assert not (y.d / "runner-конец").exists(), "оборванный ход оставил клиент runner сиротой"
+
+
+def case_runner_keys_not_from_env(root):
+    # Ключи runner — только из паспорта: окружение не переводит 6г на runner мимо данных.
+    y = Yard(root)
+    rc, out, _ = y.run("--чек-лист", extra_env={"RUNNER_KINDS": "типовая", "RUNNER_SHADOW": "типовая"})
+    assert rc == 0 and "runner " not in y.called(), f"окружение подменило ключи runner (код {rc}):\n{y.called()}\n{out}"
+
+
 def case_stale_build_rebuilt(root):
     # 03.12: пакет ушёл вперёд за ход чек-листа — 6б отказал «остатки прошлой сборки; пересобрать».
     # Устаревшая сборка — не дефект выпуска: чек-лист пересобирает её сам и судит свежую.
@@ -656,6 +814,15 @@ CASES = [
     ("щ) --поезд: красная прошлого 6г ещё красна — находка за минуты, живое и полный стенд не зовутся",
      case_typical_rerun_red),
     ("э) красные прошлого 6г позеленели — повтор до живого и полного стенда, ход полный", case_typical_rerun_first),
+    ("я1) тень 6г: красный runner не решает, пара записана", case_runner_shadow_green),
+    ("я2) тень 6г: здешняя красная решает, пара записана", case_runner_shadow_red),
+    ("я3) бой 6г: вердикт с runner, здешний стенд не строится", case_runner_fight_verdict),
+    ("я4) бой 6г: код 10 — судит здешний, вслух", case_runner_fight_unavailable),
+    ("я5) бой 6г: код 11 — отказ без перегона здесь", case_runner_fight_ceiling),
+    ("я6) бой поезда: 6г фоном, ворота сразу, итог ждёт обоих, два ts", case_runner_parallel),
+    ("я7) бой поезда: ворота зелёные, 6г красна — ход стоит отказом 6г", case_runner_parallel_typical_red),
+    ("я8) бой поезда: ход оборван сигналом — клиент runner не сирота", case_runner_killed_with_train),
+    ("я9) ключи runner — из паспорта, окружение их не подменяет", case_runner_keys_not_from_env),
     ("ш) пакет ушёл за ход — сборка пересобрана и судится, не отказ", case_stale_build_rebuilt),
     ("о) ход без ключей: не тот номер — отказ 6в до кнопки, согласие не спрошено", case_bare_run_notes_before_button),
 ]
