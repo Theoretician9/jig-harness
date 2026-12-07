@@ -55,6 +55,7 @@ import config  # noqa: E402
 import events  # noqa: E402
 import launch_plan_lib  # noqa: E402
 import rotation_flag  # noqa: E402
+from cards import dev_map_ids  # noqa: E402
 
 SRC = "harness/demons/speed_mode.py"
 JOURNAL = "режим-скорости"
@@ -309,6 +310,32 @@ def run_work_queue() -> tuple[list, list, int]:
     return ready, broken, deps
 
 
+MERGE_WAITING = ("заявки", "взяты")    # подкаталоги очереди слияния: заявка и взятая в пачку
+
+
+def queued_cards() -> set:
+    """id из трейлеров Dev-Map веток, что ждут в очереди слияния (заявки и взятые в пачку).
+
+    Работа по ним сделана и ждёт поезда, а карта master ещё говорит plan или wip: без этого
+    счёта сторож предлагал их снова, и свежая смена делала поданное второй раз."""
+    folder = Path(events.log_dir()) / "merge-queue"
+    branches = []
+    for sub in MERGE_WAITING:
+        for request in sorted((folder / sub).glob("*.json")):
+            try:
+                branches.append(json.loads(request.read_text(encoding="utf-8"))["ветка"])
+            except (OSError, ValueError, KeyError):
+                continue    # слиятель переложил заявку между списком и чтением
+    if not branches:
+        return set()
+    project = config.конфиг().get("PROJECT_DIR") or str(ROOT)
+    done = subprocess.run(["git", "-C", project, "log", "--ignore-missing", "--format=%B", *branches,
+                           "--not", "master", "--"], capture_output=True, text=True, timeout=30)
+    if done.returncode != 0:
+        raise MeasureError(f"git log веток очереди слияния: {done.stderr.strip()[-200:]}")
+    return set(dev_map_ids(done.stdout))
+
+
 def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     cards = load_cards()
     line = config.активная_линия()
@@ -326,16 +353,18 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # и счёт по статусам при 3 живых велел смене при ультра не брать новых.
     work = sorted(launched)
     # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
-    started = sorted(i for i, st in status.items() if st == "wip")
+    queued = queued_cards() & set(status)
+    blocked = {card.get("id") for _, card in cards if card.get("blocked")}
+    started = sorted(i for i, st in status.items() if st == "wip" and i not in queued and i not in blocked)
     idle_waiting = waiting - launched
     snap = {"in_work": work, "started": started, "launched": launches["tasks"], "phantoms": launches["phantoms"],
             "no_label": sum(1 for i in work if i.startswith("без-метки:")),
             "waiting_count": sum(1 for i in idle_waiting if status.get(i) not in OPEN_STATUSES_OFF),
-            "take": [], "broken": [], "deps": 0, "spec_limit": False}
+            "queued": sorted(queued), "take": [], "broken": [], "deps": 0, "spec_limit": False}
     if not want_ready:
         return snap
     ready, snap["broken"], snap["deps"] = run_work_queue()
-    take = [i for i in ready if i not in work and i not in idle_waiting]
+    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued]
     snap["spec_limit"] = partial and snap["waiting_count"] >= data["спек_ждут_владельца_максимум"]
     if snap["spec_limit"]:
         take = [i for i in take if not (status.get(i) == "plan" and approval.одобрена(i, records) is None)]
@@ -643,18 +672,22 @@ def decide(prev: dict | None, now: float, data: dict, snap: dict, meas: dict, fa
             "reason": reason, "raised_at": raised_at}
 
 
-def finish_first(started: list, data: dict) -> list:
+def started_limit(tasks: int, data: dict) -> int:
+    """Предел начатых: выбранный режим плюс запас на то, что ждёт чужой руки или мимолётно занято."""
+    return tasks + data["сторож"]["начатых_сверх_режима"]
+
+
+def finish_first(started: list, limit: int) -> list:
     """Начатые задачи, которые надо доводить, а не брать новые: их не меньше предела."""
-    return started if len(started) >= data["сторож"]["новых_пока_начатых_меньше"] else []
+    return started if len(started) >= limit else []
 
 
-def fill_quota(eff: int, started_count: int, take: list, raw: dict, data: dict) -> tuple[int, str]:
+def fill_quota(eff: int, started_count: int, limit: int, take: list, raw: dict, data: dict) -> tuple[int, str]:
     """Сколько задач сторож может попросить взять сейчас (6.2) и почему.
     started_count — живые помощники вместе с wip карты: добор не выше остатка до предела начатых."""
-    limit = data["сторож"]["новых_пока_начатых_меньше"]
     if started_count >= limit:
         return 0, f"начатых {started_count} при пределе {limit} — доведи начатые, новых не бери"
-    short = min(eff, limit) - started_count
+    short = eff - started_count
     if short <= 0:
         return 0, "недобора нет"
     if not take:
@@ -834,20 +867,21 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
     verdict = decide(prev, now, data, snap, meas, fact, mode)
     eff, work = verdict["eff"], snap["in_work"]
     started = len(set(work) | set(snap["started"]))
-    quota, quota_why = fill_quota(eff, started, snap["take"], meas["raw"], data)
+    limit = started_limit(verdict["tasks"], data)
+    quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data)
     told, said = tell_owner(prev or {}, now, data, mode, verdict)
     selected_changed = bool(prev) and (prev.get("выбранный") != mode)
     chose = who is not None or selected_changed
     state = {
         "ts": to_iso(now), "выбранный": mode, "выбранный_задач": verdict["tasks"],
         "эффективный": eff, "в_работе": work, "готовых": len(snap["take"]),
-        "ждут_владельца": snap["waiting_count"], "к_взятию": snap["take"],
+        "ждут_владельца": snap["waiting_count"], "к_взятию": snap["take"], "ждут_слияния": snap["queued"],
         "фантомов": snap["phantoms"], "без_метки": snap["no_label"],
         "зависимостей": snap["deps"], "битые": snap["broken"],
         "блокеры": verdict["block"], "не_действуют": verdict["muted"], "кандидаты": verdict["cand"],
         "поднят_ts": verdict["raised_at"],
         "выбор_ts": to_iso(now) if chose else (prev or {}).get("выбор_ts"),
-        "добор": quota, "добор_почему": quota_why, "доводить": finish_first(snap["started"], data),
+        "добор": quota, "добор_почему": quota_why, "доводить": finish_first(snap["started"], limit),
         "замер": meas["state"], "cpu_прошлый": meas["cpu"], "причина": verdict["reason"],
         "сказано": told,
     }
@@ -937,7 +971,9 @@ def show(st: dict, data: dict, short: bool) -> list:
         why = "" if st["эффективный"] >= st["выбранный_задач"] else f" — {st['причина']}"
         lines.append(f"Режим «{name}»: {tasks_word(st['выбранный_задач'])} одновременно. "
                      f"Сейчас могу {st['эффективный']}{why}.")
-        lines.append(f"В работе {len(work)}, {st['добор_почему']}.")
+        queued = st.get("ждут_слияния") or []
+        waits = f", ждут слияния {len(queued)}" if queued else ""
+        lines.append(f"В работе {len(work)}{waits}, {st['добор_почему']}.")
         return lines + pinned_lines(st)
     lines += [f"выбранный: {st['выбранный']} ({st['выбранный_задач']})",
               f"эффективный: {st['эффективный']}",
@@ -991,6 +1027,11 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
             return f"молчу\tкандидат {label}: {rec['причина']}, жду {wait_minutes(name, rec, data, st)} мин"
         if (block.get(name) or {}).get("признак", {}).get("есть"):
             return f"молчу\tпризнак {label} держится: {block[name]['причина']}"
+    names = finish or sorted(st["к_взятию"], key=lambda task: task in offered)[:max(st["добор"], 0)]
+    repeat = cfg["повтор_не_чаще_мин"] * 60
+    if (names and set(names) <= offered and last_kick > 0 and now - last_kick < repeat
+            and (chosen is None or last_kick >= chosen)):
+        return f"молчу\tте же задачи предлагали {round((now - last_kick) / 60)} мин назад"
     if finish:
         return f"доведи\t{len(finish)}\t{' '.join(finish)}"
     if st["добор"] < 1:

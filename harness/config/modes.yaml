@@ -50,7 +50,7 @@
       HELPER_WORKTREE: "0"
       REVIZIA_MODEL: haiku
       CTX_WINDOW_TOKENS: "400000"
-      CTX_ROTATE_PCT: "75"
+      CTX_ROTATE_PCT: "50"
       MAP_FROM_MESSAGE_ENABLED: "1"
       # Подключённые заданием «подключить» (по одному, через пробел) помнятся в своём режиме.
       MODE_EXTRA_JOBS: ""

@@ -20,8 +20,11 @@ message_id есть в чате владельца, его текст совпа
     стенда — заглушка; окружение (TG_API_BASE) судья не слушает, носитель без адреса — отказ;
   * кнопка «Да» вида «поезд» согласием на срок не служит: нажатие задним числом в Telegram не
     сверить, а журнал кнопок агент дописывает так же, как журнал входящих;
-  * сверка — в суде согласия поезда (train_consent.judge/admit) и в слове «перезапусти поезд»
-    (restart_word): это слова, которые ОТКРЫВАЮТ выпуск.
+  * служебный чат совпал с чатом владельца — не пересылать вовсе (владелец видит пересланное
+    своё сообщение, deleteMessage не успевает): отказ «пересылка запрещена»;
+  * сверка — в суде согласия поезда (train_consent.judge, `release-train.py --согласие`); допуск
+    (admit) и слово «перезапусти поезд» (restart_word) её не зовут: поезд едет сам (слово владельца
+    03.12/04.12), а пересылку из своего чата владелец видит сообщением от бота.
 
 Стенд — свой каталог (mktemp), свой inbox.jsonl и подставной Bot API на свободном порту
 127.0.0.1. Механизм берётся РЯДОМ с пробой (scripts/lib; подмена «из-копии»).
@@ -156,8 +159,7 @@ def case_forged(root: Path, api: BotApi) -> None:
     check("2а) подложная строка (id нет в Telegram) — не согласие", False, ok)
     check("2б) причина отказа называет Telegram", True, says_telegram(why))
     ok_admit, why_admit, kind = train_consent.admit(s.now, s.carrier, s.dir)
-    check("2в) admit по подложной строке — отказ «нет согласия»", (False, train_consent.NO_CONSENT),
-          (ok_admit, kind))
+    check("2в) admit согласия не судит — подложная строка поезд не держит", (True, ""), (ok_admit, kind))
 
 
 def case_other_text(root: Path, api: BotApi) -> None:
@@ -228,6 +230,23 @@ def case_no_verify_key(root: Path, api: BotApi) -> None:
     check("9б) причина называет ключ TG_VERIFY_CHAT_ID", True, "TG_VERIFY_CHAT_ID" in why)
 
 
+def case_verify_is_owner_chat(root: Path, api: BotApi) -> None:
+    # Служебный чат = чат владельца: пересланное, даже тихое и сразу снятое, владелец видит.
+    s = Stand(root, "verify-owner", api, passport={"TG_VERIFY_CHAT_ID": f" {OWNER} "})
+    s.grant("516")
+    said = s.say("517", RESTART, 30)
+    api.put(OWNER, "517", RESTART, said)
+    ok, why = s.judge()
+    day_start = dt.datetime.fromtimestamp(s.now).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    restart = train_consent.restart_word(day_start, 0.0, s.now, s.carrier)
+    sent = [p for p in api.forwards() if p.get("message_id") in ("516", "517")]
+    check("14а) служебный чат сверки = чат владельца — forwardMessage не зовётся ни судом, ни перезапуском",
+          [], sent)
+    check("14б) служебный чат = чат владельца — не согласие, причина: пересылка запрещена",
+          (False, True), (ok, "пересылка запрещена" in why))
+    check("14в) служебный чат = чат владельца — слово перезапуска есть: Telegram не спрашивается", True, restart is not None)
+
+
 def case_hidden_author(root: Path, api: BotApi) -> None:
     s = Stand(root, "hidden-private", api)
     s.grant("510", hidden=True)
@@ -245,8 +264,9 @@ def case_restart_forged(root: Path, api: BotApi) -> None:
     s.grant("512", ago_s=7200)
     day_start = dt.datetime.fromtimestamp(s.now).astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     s.say("513", RESTART, 60)
-    forged = train_consent.restart_word(day_start, 0.0, s.now, s.carrier)
-    check("11а) подложное «перезапусти поезд» (id нет в Telegram) — слова перезапуска нет", None, forged)
+    moment = train_consent.restart_word(day_start, 0.0, s.now, s.carrier)
+    check("11а) «перезапусти поезд» из чата владельца — слово есть без сверки, Telegram не спрошен",
+          (True, []), (moment is not None, [p for p in api.forwards() if p.get("message_id") == "513"]))
     said = s.say("514", RESTART, 30)
     api.put(OWNER, "514", RESTART, said)
     check("11б) подлинное «перезапусти поезд» — слово есть",
@@ -299,7 +319,7 @@ CASES = {
     "подлинное": case_genuine, "подлог": case_forged, "текст": case_other_text,
     "чужой-чат": case_foreign_chat, "бот": case_bot_author, "недоступен": case_unreachable,
     "500": case_http_500, "дата": case_telegram_date, "ключ": case_no_verify_key,
-    "скрытый": case_hidden_author, "перезапуск": case_restart_forged, "кнопка": case_train_button,
+    "скрытый": case_hidden_author, "свой-чат": case_verify_is_owner_chat, "перезапуск": case_restart_forged, "кнопка": case_train_button,
     "окружение": case_env_address,
 }
 

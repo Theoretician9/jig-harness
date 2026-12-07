@@ -543,16 +543,21 @@ def findings_name_the_reds() -> None:
         write(flat, "raise SystemExit(0)\n")
         gates = base / "gates.sh"
         write(gates, f'проверка "ровная" python3 {flat}\nпроверка "зависимая" python3 {bound}\n')
-        result = INSTRUMENT_MODULE.находки(gates, {}, {}, 20)
-        check("находки(): пять элементов", len(result) == 5, f"элементов {len(result)}")
-        check("находки(): пятый — [зависимая]", len(result) == 5 and result[4] == ["зависимая"]
-              and len(result[0]) == 1, str(result))
-        result = INSTRUMENT_MODULE.находки(gates, {"зависимая": "судит машину"}, {}, 20)
-        check("находки(): законная в пятый не идёт", len(result) == 5 and result[4] == []
-              and result[2] == 1, str(result))
-        result = INSTRUMENT_MODULE.находки(gates, {"призрак": "выбыла"}, {}, 20)
-        check("находки(): устаревшая запись данных — беда без имени проверки",
-              len(result) == 5 and result[4] == ["зависимая"] and len(result[0]) == 2, str(result))
+        # Дом — СВОЙ, каталог стенда: прогон «как обычно» наследует HOME процесса пробы,
+        # а прибор гоняет её под несуществующим домом — тогда «зависимая» краснела во
+        # всех трёх прогонах одинаково, расхождения не было, и случай судил машину.
+        with INSTRUMENT_MODULE.свой_дом(base):
+            result = INSTRUMENT_MODULE.находки(gates, {}, {}, 20)
+            check("находки(): пять элементов", len(result) == 5, f"элементов {len(result)}")
+            check("находки(): пятый — [зависимая]", len(result) == 5
+                  and result[4] == ["зависимая"] and len(result[0]) == 1, str(result))
+            result = INSTRUMENT_MODULE.находки(gates, {"зависимая": "судит машину"}, {}, 20)
+            check("находки(): законная в пятый не идёт", len(result) == 5 and result[4] == []
+                  and result[2] == 1, str(result))
+            result = INSTRUMENT_MODULE.находки(gates, {"призрак": "выбыла"}, {}, 20)
+            check("находки(): устаревшая запись данных — беда без имени проверки",
+                  len(result) == 5 and result[4] == ["зависимая"] and len(result[0]) == 2,
+                  str(result))
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
@@ -724,6 +729,86 @@ def sample_conf_keys() -> None:
     check("HOST_INDEPENDENCE_FULL_DAYS=7 в образце", values.get("HOST_INDEPENDENCE_FULL_DAYS") == "7")
 
 
+# Проба через библиотеку карты: код упоминает реестр, реестр называет чужое —
+# как настоящая карта называет сотни файлов, которые проба не зовёт.
+MAP_CHECK = ("через карту", "python3 scripts/test_map.py", "scripts/test_map.py")
+MAP_SHARED_CONF = 'FILE_CLAIM_SHARED="dev-map.yaml"\n'
+
+
+def map_stand(st: Stand) -> None:
+    """Дописать стенду реестр, его библиотеку и карточку задачи; база — с ними."""
+    write(st.root / "scripts/test_map.py",
+          trace_writer(st.trace, "через карту") + 'READER = "scripts/lib/map_reader.py"\n')
+    write(st.root / "scripts/lib/map_reader.py",
+          'MAP = "dev-map.yaml"\nCARD = ".tasks/t1/card.yaml"\n')
+    write(st.root / "dev-map.yaml",
+          "# называет чужое: scripts/lib/inner_tool.py и scripts/test_quiet.py\n")
+    write(st.root / "scripts/lib/inner_tool.py", "X = 1\n")
+    write(st.root / ".tasks/t1/card.yaml", "статус: wip\n")
+    write(st.home / "harness.conf", MAP_SHARED_CONF)
+    st.commit("карта")
+    st.head = git(st.root, "rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def stand_conf(st: Stand):
+    """harness.conf стенда на время выбора круга в процессе пробы, а не живой."""
+    before = os.environ.get("HARNESS_CONF")
+    os.environ["HARNESS_CONF"] = str(st.home / "harness.conf")
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("HARNESS_CONF", None)
+        else:
+            os.environ["HARNESS_CONF"] = before
+
+
+def data_is_closure_leaf() -> None:
+    """Данные — листья замыкания; правка реестра или карточки не гонит пробы."""
+    with stand(extra_checks=(MAP_CHECK,)) as st:
+        map_stand(st)
+        names = [name for name, _ in INSTRUMENT_MODULE.проверки(st.gates)]
+        files = git(st.root, "ls-files").splitlines()
+        by_name: dict = {}
+        for path in files:
+            by_name.setdefault(path.rsplit("/", 1)[-1], set()).add(path)
+        start = {"scripts/test_map.py"}
+        want = {"scripts/test_map.py", "scripts/lib/map_reader.py", "dev-map.yaml",
+                ".tasks/t1/card.yaml"}
+        got = INSTRUMENT_MODULE._замыкание(start, st.root, by_name)
+        check("замыкание: реестр вошёл листом, его упоминания — нет",
+              got == want, f"вышло {sorted(got)}")
+        cache: dict = {}
+        got = INSTRUMENT_MODULE._замыкание(start, st.root, by_name, cache)
+        check("замыкание с кэшем: то же самое", got == want, f"вышло {sorted(got)}")
+        check("кэш: прочитан код, данные не читались",
+              set(cache) >= {"scripts/test_map.py", "scripts/lib/map_reader.py"}
+              and not cache.get("dev-map.yaml"), f"кэш {cache}")
+        with stand_conf(st):
+            st.put_mark()
+            st.touch("scripts/lib/inner_tool.py")
+            expect_changed(st, "файл, названный только в реестре", set())
+    for label, path in (("правлен только общий реестр", "dev-map.yaml"),
+                        ("правлена только карточка задачи", ".tasks/t1/card.yaml")):
+        with stand(extra_checks=(MAP_CHECK,)) as st:
+            map_stand(st)
+            with stand_conf(st):
+                st.put_mark()
+                st.touch(path)
+                mode, circle, reason = st.circle()
+                check(f"{label}: круг не берёт проверок", mode == PARTIAL and circle == []
+                      and len(names) > 1, f"режим {mode!r}, в круге {circle}, {reason}")
+    # Парой: библиотека карты — код, её правка ведёт пробу в круг. Иначе пустой
+    # круг выше — заслуга прибора, который не видит библиотеку вовсе.
+    with stand(extra_checks=(MAP_CHECK,)) as st:
+        map_stand(st)
+        with stand_conf(st):
+            st.put_mark()
+            st.touch("scripts/lib/map_reader.py")
+            expect_changed(st, "правлена библиотека карты", {"через карту"})
+
+
 CASES = (
     changed_probe_enters, unchanged_probe_stays_out, mechanism_changed_enters,
     closure_file_enters, absolute_mention_survives, new_gates_line_enters, week_passed_full,
@@ -732,6 +817,7 @@ CASES = (
     red_full_marks_reds, findings_name_the_reds, clean_full_writes_mark, default_mark_in_log_dir,
     partial_keeps_mark, partial_red_keeps_mark, full_days_key, copy_off_key_zero,
     copy_off_key_missing, host_on_key_one, gates_line_stays_parsed, sample_conf_keys,
+    data_is_closure_leaf,
 )
 
 

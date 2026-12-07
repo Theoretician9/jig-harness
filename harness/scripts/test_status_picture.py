@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PICTURE = HERE / "status_picture.py"
+# Дверь для мутаций КОПИИ: путь картинки статуса; по умолчанию живой файл.
+PICTURE = Path(os.environ.get("STATUS_PICTURE_UNDER_TEST") or HERE / "status_picture.py")
 TG_SEND = HERE / "tg_send.sh"
 CARD_ID = re.compile(r"\b(?:hr|pr)\.[\w.-]*\w")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"

@@ -138,6 +138,7 @@
   - "process-mode-probe-"     # scripts/test_process_mode_view.py:55
   - "test-git-store-"         # scripts/test_git_store.py:26
   - "typical-sandbox-stand-"  # scripts/test_remote_run_typical.py:216
+  - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
   # Механизм: файл ошибки замка 1 публикации (scripts/publish.sh:237) живёт секунды
   # одной проверки записи пропуска и удаляется сразу; срок отходов (2 ч давлением)
   # живой файл не застанет, остаётся только от убитого хода.
@@ -320,6 +321,8 @@
   - "проба-двери-событий-"
   - "проба-журнала-поезда-"
   - "проба-итога-ворот-"
+  - "etc-"  # scripts/test_update_panel_rights.py: dir= стенда harness-run-panel-rights-
+  - ".gates-snapshot-probe."  # scripts/test_gates_snapshot.sh: в /var/tmp, убирает trap
   # Создатели 19.11–01.12 без записи (T-R красен на чистом дереве): пока «неизвестное».
   - ".tmp-"
   - "HarnessProba-20261121-130000-"
@@ -371,6 +374,15 @@
   - "проба-согласия-поезда-"
   - "проба-чтения-"
   - "проба-экрана-комментария-"
+  # Создатели 01–06.12 без записи (T-R красен на чистом дереве): убирают за собой
+  # сами — TemporaryDirectory, finally rmtree или CLEANUP_DIRS publish.sh.
+  - "check-shards-"
+  - "gates-auto-"
+  - "gates-shared-"
+  - "hi-abs-"
+  - "master-gates-proba-"
+  - "publish-typical-"
+  - "runner-two-layers-"
   # Механизмы прогона типовой на runner — семья mq-runner-: каталог живёт весь прогон
   # (потолок судьи TYPICAL_CEILING_SEC 5400 с плюс очередь), дольше срока отходов при
   # давлении (2 ч), и держателя-процесса в нём может не быть во время ожидания итога.

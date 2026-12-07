@@ -72,6 +72,7 @@ def default_sentinel() -> Path:
 
 SENTINEL = Path(os.environ.get("HARNESS_SENTINEL") or default_sentinel())
 BOOT_CHECK = Path(os.environ.get("HARNESS_BOOT_CHECK") or HERE / "boot_check.py")
+GUARD = HERE / "check-channel-messages.py"
 # Умолчание следа — под LOG_DIR стенда (корень следов пуст в его harness.conf).
 TRACE = Path("живая-проверка") / "hr.reboot-in-rotation-window" / "живьём"
 OWNER_LIMIT = 700  # память/TONE.md: отчёт до 700 знаков
@@ -254,8 +255,22 @@ class Stand:
 
 
 def text_of(message: list[str]) -> str:
-    """Текст вести — первый довод, не ключ двери."""
+    """Текст вести: у вложения — подпись, иначе первый довод, не ключ двери."""
+    if "--file" in message and "--caption" in message:
+        return message[message.index("--caption") + 1]
     return next((arg for arg in message if not arg.startswith("--")), "")
+
+
+def attached(message: list[str]) -> str:
+    """Содержимое вложенного файла; нет вложения — пусто."""
+    if "--file" not in message:
+        return ""
+    path = Path(message[message.index("--file") + 1])
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def boot_reports(messages: list[list[str]]) -> list[list[str]]:
+    return [m for m in messages if text_of(m).startswith("Сервер загрузился")]
 
 
 def about_reboot(messages: list[list[str]]) -> list[str]:
@@ -404,19 +419,92 @@ def section_no_marker(tmp: Path) -> None:
     check("весть — прежний доклад о загрузке", True, "Сервер загрузился" in text)
     check("о перезагрузке в окне не говорит", False, "при смене сессии" in text)
     check("boot_check звался без метки — след есть", True, "поднялся: ок" in st.trace_text())
-    check("весть называет итог подъёма систем", True, "поднялся: ок" in text)
+    check("полный доклад во вложении называет итог подъёма систем", True,
+          bool(sent) and "поднялся: ок" in attached(sent[0]))
     check("reboot-last.json не записан", False, st.last.exists())
 
     print("── ВНЕЗАПНАЯ ПЕРЕЗАГРУЗКА (метки нет), ЮНИТ НЕ ПОДНЯЛСЯ: то же слово о неподнявшемся ──")
     red = Stand(tmp / "plain-red")
     (red.stub / "inactive").write_text("proba-panel\n", encoding="utf-8")
     rc = red.sentinel()
-    text = " ".join(text_of(m) for m in red.sent())
+    text = " ".join(text_of(m) + attached(m) for m in red.sent())
     check("sentinel вернул красный код", 1, rc)
     check("весть говорит НЕ ПОДНЯЛСЯ", True, "НЕ ПОДНЯЛСЯ" in text)
     check("весть названа с ключом карточки sentinel:start-red", True,
           any("sentinel:start-red" in m for m in red.sent()))
     check("метки нет — reboot-last.json не записан", False, red.last.exists())
+
+
+def set_ceiling(st: Stand, hard: int) -> None:
+    """Потолок канала стенда — машинной строкой документа тона, как у живого сторожа."""
+    put(st.project / "память" / "TONE.md",
+        f"# Тон\n<!-- потолки: мягкий=100 жёсткий={hard} -->\n", 0o644)
+
+
+def guard_verdict(st: Stand, text: str) -> int:
+    """Настоящий сторож канала судит подпись по потолку стенда: 0 — пропустит."""
+    env = {**os.environ, "PROJECT_DIR": str(st.project),
+           "HARNESS_INSTALL_CONF": str(st.base / "install.conf"), "HARNESS_CONF": str(st.base / "harness.conf")}
+    return subprocess.run([sys.executable, str(GUARD), "--текст", text], env=env,
+                          capture_output=True, text=True, timeout=60).returncode
+
+
+def red_stand(tmp: Path, name: str, hard: int, reds: int) -> Stand:
+    """Загрузка без метки, в перечне подъёма reds неподнявшихся юнитов — доклад длинный."""
+    st = Stand(tmp / name)
+    shutil.copy(GUARD, st.project / "scripts" / GUARD.name)
+    set_ceiling(st, hard)
+    names = [f"проба-юнит-{n:02d}" for n in range(1, reds + 1)]
+    st.list.write_text(yaml.safe_dump({"проверки": [
+        {"имя": n, "вид": "юнит", "юнит": f"proba-unit-{i}"} for i, n in enumerate(names, 1)]},
+        allow_unicode=True), encoding="utf-8")
+    (st.stub / "inactive").write_text("".join(f"proba-unit-{i}\n" for i in range(1, reds + 1)),
+                                      encoding="utf-8")
+    st.sentinel()
+    return st
+
+
+def section_long_report(tmp: Path) -> None:
+    print("── ДОКЛАД ЗАГРУЗКИ ДЛИННЕЕ ПОТОЛКА КАНАЛА: итог в канал, полный — вложением ──")
+    # Улика 05.12.2026: доклад 2231 знак при потолке 1200 — сторож канала отказал,
+    # владелец после перезагрузки не получил ничего, юнит boot упал кодом 1.
+    st = Stand(tmp / "long-green")
+    shutil.copy(GUARD, st.project / "scripts" / GUARD.name)
+    set_ceiling(st, 300)
+    rc = st.sentinel()
+    boot = boot_reports(st.sent())
+    check("зелёная загрузка: ровно один доклад", 1, len(boot))
+    message = boot[0] if boot else []
+    caption = text_of(message)
+    check("доклад уходит вложением (--file … --caption …)", True,
+          "--file" in message and "--caption" in message)
+    check(f"итог не длиннее потолка 300 (вышло {len(caption)})", True, 0 < len(caption) <= 300)
+    check("итог проходит настоящего сторожа канала", 0, guard_verdict(st, caption))
+    check("итог называет число пунктов и красных", True, "пунктов" in caption and "красных 0" in caption)
+    full = attached(message)
+    check("вложение — полный доклад: юниты, проверки, итог подъёма", True,
+          all(part in full for part in ("Сервер загрузился", "юнит harness-agent: active",
+                                         "сторож команд: ок", "поднялся: ок")))
+    check("всё зелёное — sentinel кончил кодом 0", 0, rc)
+
+    reds = 30
+    small = red_stand(tmp, "long-red-300", 300, reds)
+    big = red_stand(tmp, "long-red-600", 600, reds)
+    cap_small = text_of((boot_reports(small.sent()) or [[]])[0])
+    cap_big = text_of((boot_reports(big.sent()) or [[]])[0])
+    check(f"красная загрузка, потолок 300: итог в пределе (вышло {len(cap_small)})", True,
+          0 < len(cap_small) <= 300)
+    check(f"красная загрузка, потолок 600: итог в пределе (вышло {len(cap_big)})", True,
+          0 < len(cap_big) <= 600)
+    check("предел берётся из документа тона: при 600 итог длиннее, чем при 300", True,
+          len(cap_big) > len(cap_small))
+    check("итог красной загрузки проходит настоящего сторожа", (0, 0),
+          (guard_verdict(small, cap_small), guard_verdict(big, cap_big)))
+    check("итог называет красные по имени", True, "проба-юнит-01" in cap_small)
+    check("урезанный список говорит, сколько не вошло («и ещё N»)", True, "и ещё" in cap_small)
+    full = attached((boot_reports(small.sent()) or [[]])[0])
+    check(f"вложение несёт все {reds} красных имён", True,
+          all(f"проба-юнит-{n:02d}" in full for n in range(1, reds + 1)))
 
 
 def section_switch(tmp: Path) -> None:
@@ -451,7 +539,7 @@ def main() -> int:
     check(f"носитель проверки на месте: {BOOT_CHECK.name}", True, BOOT_CHECK.is_file())
     with tempfile.TemporaryDirectory(prefix="sentinel-restart-probe-") as tmp:
         for section in (section_green, section_red, section_planned, section_stuck_marker, section_no_marker,
-                        section_switch):
+                        section_long_report, section_switch):
             try:
                 section(Path(tmp))
             except Exception as error:  # упавший раздел — неудача, а не тишина

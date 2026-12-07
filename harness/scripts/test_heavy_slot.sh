@@ -246,9 +246,20 @@ def body(name):
     return found.group(1) if found else ""
 if not re.search(r"^    release_mark_take\b", body("take_release_mark"), re.M):
     bad.append("take_release_mark метку не берёт")
-train = body("train_board")
-order = [train.find(s) for s in ("\n    take_merge_queue_lock ", "\n    take_release_mark\n", "\n    train_gates ")]
-if min(order) < 0 or order != sorted(order):
+# Поезд судится по путям: ветка if/else train_board — свой путь от входа до ворот. На каждом
+# метка до ворот; замок очереди, если путь его берёт, — до метки; хоть один путь замок берёт.
+words = [l.split()[0] for l in body("train_board").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+paths = [words]
+if "if" in words and "fi" in words:
+    i, j = words.index("if"), words.index("fi")
+    paths = [words[:i] + part.split() + words[j + 1:] for part in " ".join(words[i + 1:j]).split(" else ")]
+def path_ok(p):
+    if "take_release_mark" not in p or "train_gates" not in p:
+        return False
+    mark = p.index("take_release_mark")
+    lock = p.index("take_merge_queue_lock") if "take_merge_queue_lock" in p else -1
+    return lock < mark < p.index("train_gates")
+if not all(map(path_ok, paths)) or not any("take_merge_queue_lock" in p for p in paths):
     bad.append("поезд: метка не между замком очереди и воротами")
 queue = text.find('\n    take_merge_queue_lock "${LOG_DIR')
 mark = re.search(r"\n[^\s#][^\n]*\btake_release_mark\n", text)

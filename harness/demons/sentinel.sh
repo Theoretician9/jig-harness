@@ -168,7 +168,7 @@ tg_send() {  # $1 = текст владельцу, дальше доводы д�
     if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
         "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null && return 0
     fi
-    say "сообщение владельцу НЕ ушло: $1"
+    say "сообщение владельцу НЕ ушло: $*"
     return 1
 }
 
@@ -516,7 +516,7 @@ fi
 
 REPORT="Сервер загрузился, проверяю системы.
 
-$AGENT_LINE"
+агент: $AGENT_LINE"
 for unit in $UNITS; do
     REPORT="$REPORT
 юнит $unit: $(состояние_юнита "$unit")"
@@ -573,6 +573,28 @@ if [ "$RC" -ne 0 ] || [[ "$REPORT" == *КРАСНЫЙ* ]]; then
 elif [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
     python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve sentinel:start-red </dev/null >/dev/null 2>&1 || true
 fi
-tg_send "$REPORT" "${DOOR_ARGS[@]}" || RC=1
+# Полный доклад длиннее потолка сторожа канала (2231 знак при 1200 — 05.12.2026,
+# владелец не получил ничего): в канал идёт итог под потолок, полный — вложением.
+REPORT_FILE="$LOG_DIR/sentinel-boot-$(date +%F).txt"
+printf '%s\n' "$REPORT" > "$REPORT_FILE"
+CEILING=$(cd "$PROJECT_DIR" && python3 scripts/check-channel-messages.py --потолок 2>/dev/null)
+[[ "$CEILING" =~ ^[0-9]+$ ]] || CEILING=1200
+ITEMS=$(printf '%s\n' "$REPORT" | grep -cE ': (ок|КРАСНЫЙ)')
+mapfile -t RED_NAMES < <(printf '%s\n' "$REPORT" | grep 'КРАСНЫЙ' | sed -E 's/: КРАСНЫЙ.*//; s/^.*\): //')
+CAPTION="Сервер загрузился: пунктов $ITEMS, красных ${#RED_NAMES[@]}"
+if [ "${#RED_NAMES[@]}" -gt 0 ]; then
+    shown=0; list=""
+    for name in "${RED_NAMES[@]}"; do
+        # резерв под хвост «… и ещё N» с запасом на трёхзначное число
+        candidate="$CAPTION: ${list:+$list, }$name… и ещё 999"
+        [ "${#candidate}" -le "$CEILING" ] || break
+        list="${list:+$list, }$name"; shown=$((shown + 1))
+    done
+    left=$(( ${#RED_NAMES[@]} - shown ))
+    CAPTION="$CAPTION: $list"
+    [ "$left" -gt 0 ] && CAPTION="$CAPTION… и ещё $left"
+fi
+CAPTION="${CAPTION:0:$CEILING}"
+tg_send --file "$REPORT_FILE" --caption "$CAPTION" "${DOOR_ARGS[@]}" || RC=1
 touch "$HEARTBEAT_DIR/sentinel"
 exit "$RC"

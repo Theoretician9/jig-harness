@@ -638,6 +638,41 @@ verdict "$(grep -qx -- '--resolve devmap-selfheal:agent-failed' "$T/alerts.txt" 
 verdict "$(grep -q -- '--key' "$T/alerts.txt" 2>/dev/null && echo 0 || echo 1)" \
     "сосед: успешный прогон тревогу не заводит" "тревоги: $(tr '\n' '|' 2>/dev/null < "$T/alerts.txt")"
 
+# ── общий лок карты занят соседом в минуту крона ─────────────────────────────
+# БОЛЬНОЙ СЛУЧАЙ 04–05.12.2026: в 04:15:03 лок карты держал другой писатель
+# секунды, демон с `flock -n` уходил с «другой прогон ещё идёт» БЕЗ метки жизни —
+# две ночи без починки карты, heartbeat-watch звал его мёртвым (метке 62 ч).
+# Холдер — фоновый flock стенда; его PID гасится в конце случая.
+hold_map_lock() {  # $1 = стенд, $2 = секунд держать; ставит HOLDER
+    local lock="$1/log/locks/services/dev-map.lock"
+    mkdir -p "$(dirname "$lock")"
+    flock "$lock" sleep "$2" &
+    HOLDER=$!
+    local _
+    for _ in $(seq 1 50); do flock -n "$lock" true || return 0; sleep 0.1; done
+    echo "ПРОБА СЛОМАНА: холдер лока не взял $lock"; exit 1
+}
+
+new_stand
+hold_map_lock "$T" 30
+out_busy=$(SELFHEAL_LOCK_WAIT_SEC=1 run_daemon "$T")
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+verdict "$([ -e "$T/hb/devmap-selfheal" ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ: лок карты занят дольше ожидания — честный выход с меткой жизни" \
+    "метка: $([ -e "$T/hb/devmap-selfheal" ] && echo есть || echo нет), rc=$(cat "$T/rc")"
+verdict "$(printf '%s' "$out_busy" | grep -q 'выхожу' && echo 1 || echo 0)" \
+    "сосед: отказ по занятому локу назван в журнале демона"
+
+new_stand
+map_text test wip 1 1 0 > "$T/model-map.yaml"
+before=$(head_of "$T")
+hold_map_lock "$T" 2
+SELFHEAL_LOCK_WAIT_SEC=20 run_daemon "$T" >/dev/null
+wait "$HOLDER" 2>/dev/null
+verdict "$([ "$before" != "$(head_of "$T")" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ: сосед держал лок карты секунды — демон дождался и закоммитил починку" \
+    "hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc")"
+
 echo
 echo "всего путей: $total, неудач: $bad"
 [ "$bad" = 0 ]

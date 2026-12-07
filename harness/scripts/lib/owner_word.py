@@ -351,6 +351,10 @@ def telegram_confirms(word: dict, holder: Носитель) -> tuple[bool, str, 
     verify = str(holder.паспорт.get("TG_VERIFY_CHAT_ID") or "").strip()
     if not verify:
         return False, "нет TG_VERIFY_CHAT_ID в паспорте — слово с Telegram не сверить", None
+    # Пересланное в чат владельца он видит раньше, чем deleteMessage его снимет: своё старое
+    # слово, пришедшее от бота, — шум хуже отказа сверки.
+    if verify == str(holder.паспорт.get("TG_CHAT_ID") or "").strip():
+        return False, "служебный чат сверки = чат владельца — пересылка запрещена", None
     try:
         message = _bot_call(holder, "forwardMessage", {
             "chat_id": verify, "from_chat_id": str(holder.паспорт.get("TG_CHAT_ID") or ""),

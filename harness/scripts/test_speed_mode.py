@@ -133,7 +133,8 @@ STAND_DATA = {
         "пинок_не_чаще_мин": 20,
         "после_подъёма_ждать_мин": 20,
         "в_зоне_добирать_по": 1,
-        "новых_пока_начатых_меньше": 6,
+        "начатых_сверх_режима": 3,
+        "повтор_не_чаще_мин": 60,
         "лишнее_не_чаще_мин": 60,
         "эскалация_после_пинков": 3,
         "эскалация_не_чаще_мин": 720,
@@ -545,8 +546,14 @@ def data_live():
           sorted(REQUIRED_BLOCKERS - set(found)))
     check("верхние ключи как в спеке 4.3", set(STAND_DATA) <= set(data),
           sorted(set(STAND_DATA) - set(data)))
-    limit = (data.get("сторож") or {}).get("новых_пока_начатых_меньше")
-    check("предел начатых — целое в данных сторожа", isinstance(limit, int) and limit > 0, limit)
+    guard = data.get("сторож") or {}
+    surplus = guard.get("начатых_сверх_режима")
+    check("запас начатых сверх режима — целое в данных сторожа", isinstance(surplus, int) and surplus >= 0,
+          surplus)
+    check("предела-числа начатых нет: он резал бы «ультра»", "новых_пока_начатых_меньше" not in guard,
+          sorted(guard))
+    gap = guard.get("повтор_не_чаще_мин")
+    check("окно повтора тех же задач — целое в данных сторожа", isinstance(gap, int) and gap > 0, gap)
     check("по умолчанию — medium (решение владельца 11.3)", data.get("по_умолчанию") == "medium",
           data.get("по_умолчанию"))
     acting = sorted(k for k, v in found.items() if (v or {}).get("действует", "да") != "нет")
@@ -791,7 +798,7 @@ def power_busy_fill_quota():
     with cpu_stand(busy=58, load=2.2, wip=2, plans=5) as s:
         s.measure(BASE)
         st = s.measure(BASE + 2 * MIN)
-        check("58 %: добор 4 (недобор до 6 — предел wip)", st.get("добор") == 4,
+        check("58 %: добор 5 (весь недобор до 7: предел начатых не режет «ультра»)", st.get("добор") == 5,
               (st.get("добор"), st.get("добор_почему")))
     with cpu_stand(busy=97, load=0.5, wip=2, plans=5) as s:
         s.measure(BASE)
@@ -1414,10 +1421,10 @@ def kick_over():
 @case
 def kick_finish_started():
     """Владелец 02.12: начатых (wip карты, с помощником или без) не меньше предела — новых не брать,
-    доводить начатые; меньше предела — добор не выше остатка до предела."""
-    limit = STAND_DATA["сторож"]["новых_пока_начатых_меньше"]
+    доводить начатые. Предел — задач выбранного режима плюс запас из данных: у среднего это 6."""
+    limit = STAND_DATA["режимы"]["medium"]["задач"] + STAND_DATA["сторож"]["начатых_сверх_режима"]
     started = cards("w", limit + 1, "wip")
-    with Stand("ultra", started + cards("p", 5), live_wip=False) as s:
+    with Stand("medium", started + cards("p", 5), live_wip=False) as s:
         s.warm_up(BASE)
         st = s.measure(BASE)
         kind, _, ids = kick_ids(s.warden(0, BASE))
@@ -1425,9 +1432,9 @@ def kick_finish_started():
         check("почему — «доведи начатые»", "доведи" in str(st.get("добор_почему")), st.get("добор_почему"))
         check("сторож: «доведи», не «недобор»", kind == "доведи", kind)
         check(f"«доведи» называет все {limit + 1} wip", sorted(ids) == sorted(c["id"] for c in started), ids)
-    # Граница предела: ровно limit начатых — уже «доведи», limit − 1 — ещё добор одной.
+    # Граница предела: ровно limit начатых — уже «доведи», limit − 1 — ещё нет.
     at_limit = cards("w", limit, "wip")
-    with Stand("ultra", at_limit + cards("p", 5), live_wip=False) as s:
+    with Stand("medium", at_limit + cards("p", 5), live_wip=False) as s:
         s.warm_up(BASE)
         st = s.measure(BASE)
         kind, _, ids = kick_ids(s.warden(0, BASE))
@@ -1436,23 +1443,134 @@ def kick_finish_started():
               st.get("добор_почему"))
         check(f"ровно {limit} wip — сторож «доведи»", kind == "доведи", kind)
         check(f"«доведи» называет все {limit} wip", sorted(ids) == sorted(c["id"] for c in at_limit), ids)
-    with Stand("ultra", cards("w", limit - 1, "wip") + cards("p", 5), live_wip=False) as s:
+    with Stand("medium", cards("w", limit - 1, "wip") + cards("p", 5), live_wip=False) as s:
         s.warm_up(BASE)
         s.measure(BASE)
-        kind, size, _ = kick_ids(s.warden(0, BASE))
-        check(f"{limit - 1} wip без помощников, 5 готовых — недобор 1", (kind, size) == ("недобор", 1), (kind, size))
+        kind, _, _ = kick_ids(s.warden(0, BASE))
+        check(f"{limit - 1} wip без помощников — не «доведи»", kind != "доведи", kind)
     with Stand("ultra", cards("w", 3, "wip") + cards("p", 2)) as s:
         s.warm_up(BASE)
         s.measure(BASE)
         kind, size, ids = kick_ids(s.warden(0, BASE))
         check("3 wip с помощниками, 2 готовых — недобор 2 как раньше", (kind, size) == ("недобор", 2), (kind, size))
         check("недобор называет готовые p1 p2", sorted(ids) == ["p1", "p2"], ids)
-    with Stand("ultra", cards("w", 3, "wip") + cards("p", 5), live_wip=False) as s:
+    with Stand("medium", cards("w", 1, "wip") + cards("p", 5), live_wip=False) as s:
         s.warm_up(BASE)
         s.measure(BASE)
         kind, size, _ = kick_ids(s.warden(0, BASE))
-        check(f"3 wip без помощников, 5 готовых — недобор {limit - 3} (до предела)",
-              (kind, size) == ("недобор", limit - 3), (kind, size))
+        check("1 wip без помощника при среднем, 5 готовых — недобор 2 (брошенная занимает место)",
+              (kind, size) == ("недобор", 2), (kind, size))
+
+
+@case
+def ultra_started_cap():
+    """Находка sample-34 04.12: предел начатых не режет «ультра» до 6 — он идёт от выбранного режима."""
+    surplus = STAND_DATA["сторож"]["начатых_сверх_режима"]
+    with Stand("ultra", cards("w", 7, "wip") + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        kind, size, ids = kick_ids(s.warden(0, BASE))
+        check("ультра, 7 начатых, 5 готовых — сторож добирает, не «доведи»", kind == "недобор",
+              (kind, st.get("добор_почему")))
+        check("ультра, 7 начатых — добор 3 (до 10 режима)", size == 3, (size, st.get("добор_почему")))
+        check("ультра, 7 начатых — «доводить» пуст", st.get("доводить") == [], st.get("доводить"))
+    started = cards("w", 10 + surplus, "wip")
+    with Stand("ultra", started + cards("p", 5), live_wip=False) as s:
+        s.warm_up(BASE)
+        s.measure(BASE)
+        kind, _, ids = kick_ids(s.warden(0, BASE))
+        check(f"ультра, {10 + surplus} начатых — «доведи» (предел режим + {surplus})", kind == "доведи", kind)
+
+
+@case
+def blocked_wip_not_started():
+    """Находка sample-34 05.12: wip с blocked ждёт чужую руку — его не «доводят» и места он не занимает.
+    17 начатых, 15 из них с blocked, 2 помощника на ходу — «доведи» нет."""
+    waiting = [{"id": f"b{i}", "status": "wip", "blocked": "ждёт строителя"} for i in range(1, 16)]
+    moving = cards("w", 2, "wip")
+    for extra in ([], cards("p", 3)):
+        with Stand("medium", waiting + moving + extra, live_wip=False) as s:
+            for card in moving:
+                s.launch(f"live-{card['id']}", LIVE_UNTIL, LIVE_UNTIL, part=card["id"], quiet_s=0)
+            s.warm_up(BASE)
+            st = s.measure(BASE)
+            out = s.warden(0, BASE)
+            kind, size, _ = kick_ids(out)
+            if not extra:
+                check("17 начатых, 15 с blocked, 2 на ходу, готовых нет — толчка нет",
+                      kind in ("молчу", "ровно"), out)
+                check("15 с blocked — «доводить» пуст", st.get("доводить") == [], st.get("доводить"))
+            else:
+                check("15 с blocked, 2 на ходу, 3 готовых — недобор 1, не «доведи»",
+                      (kind, size) == ("недобор", 1), out)
+
+
+def git_in(where: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True, text=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p",
+                        "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "p@p"})
+
+
+def queue_branch(s: Stand, sub: str, branch: str, ids: list) -> None:
+    """Ветка с коммитом «Dev-Map: <ids>» и заявка на неё в каталоге очереди слияния стенда."""
+    if not (s.project / ".git").exists():
+        git_in(s.project, "init", "-q", "-b", "master")
+        git_in(s.project, "commit", "-q", "--allow-empty", "-m", "начало")
+    git_in(s.project, "branch", branch, "master")
+    git_in(s.project, "checkout", "-q", branch)
+    git_in(s.project, "commit", "-q", "--allow-empty", "-m", f"работа\n\nDev-Map: {', '.join(ids)}")
+    git_in(s.project, "checkout", "-q", "master")
+    folder = s.log / "merge-queue" / sub
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{branch}.json").write_text(json.dumps({"ветка": branch, "дерево": str(s.project / branch)},
+                                                      ensure_ascii=False), encoding="utf-8")
+
+
+@case
+def queued_not_offered():
+    """Живой пример 05.12 23:50: готовые карточки поданы в очередь слияния, а сторож предлагает их
+    снова и пишет «В работе 0». Поданное (заявки и взятые) — не свободная работа и не начатое."""
+    with Stand("medium", cards("p", 4) + [{"id": "w1", "status": "wip"}], live_wip=False) as s:
+        queue_branch(s, "заявки", "wt-a", ["p1"])
+        queue_branch(s, "взяты", "wt-b", ["p2", "w1"])
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        take = st.get("к_взятию") or []
+        check("к взятию — без поданных в очередь (p3 p4)", sorted(take) == ["p3", "p4"], take)
+        check("ждут слияния — p1 p2 w1", st.get("ждут_слияния") == ["p1", "p2", "w1"], st.get("ждут_слияния"))
+        kind, size, ids = kick_ids(s.warden(0, BASE))
+        check("сторож не предлагает поданное", kind == "недобор" and not {"p1", "p2"} & set(ids), (kind, ids))
+        check("поданный wip не занимает место — недобор 2", size == 2, (kind, size))
+        shown = s.run("--показать", "--коротко", at=BASE).stdout
+        check("коротко: «ждут слияния 3» рядом с «В работе 0»", "В работе 0, ждут слияния 3" in shown, shown)
+
+
+@case
+def warden_no_repeat():
+    """Находка sample-34 05.12: тот же набор задач при неизменном состоянии — не чаще окна повтора;
+    новый набор — пинок по обычному окну."""
+    gap = STAND_DATA["сторож"]["повтор_не_чаще_мин"]
+    with Stand("medium", cards("w", 2, "wip") + cards("p", 1)) as s:
+        s.measure(BASE)
+
+        def kick(minutes_ago: int, offered: str) -> str:
+            done = s.run("--сторожу", "--последний-пинок", str(BASE - minutes_ago * MIN),
+                         "--предложено", offered, at=BASE)
+            return done.stdout.strip()
+
+        out = kick(25, "p1")
+        check(f"те же задачи 25 мин назад — молчу (окно повтора {gap} мин)", out.startswith("молчу"), out)
+        out = kick(gap + 1, "p1")
+        check(f"те же задачи {gap + 1} мин назад — пинок", out.startswith("недобор"), out)
+        out = kick(25, "")
+        check("новые задачи 25 мин назад — пинок по обычному окну", out.startswith("недобор"), out)
+    limit = STAND_DATA["режимы"]["medium"]["задач"] + STAND_DATA["сторож"]["начатых_сверх_режима"]
+    started = cards("w", limit, "wip")
+    with Stand("medium", started + cards("p", 2), live_wip=False) as s:
+        s.measure(BASE)
+        same = " ".join(c["id"] for c in started)
+        out = s.run("--сторожу", "--последний-пинок", str(BASE - 25 * MIN), "--предложено", same, at=BASE).stdout
+        check("«доведи» тех же начатых 25 мин назад — молчу", out.startswith("молчу"), out)
 
 
 # ═══════════════════════════ события, состояние, функции ══════════════════════

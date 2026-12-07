@@ -869,6 +869,9 @@ ENV_PROJECT_DIR="${PROJECT_DIR:-}"; ENV_SECRETS_DIR="${SECRETS_DIR:-}"
 ENV_AGENT_USER="${AGENT_USER:-}"; ENV_PRODUCT_PATH="${PRODUCT_PATH:-}"
 PROJECT_NAME=""; PROJECT_DIR=""; SECRETS_DIR=""; TG_CHAT_ID=""; BOT_TOKEN=""
 AGENT_USER="agent"; AUTONOMY="semi"; OWNER_TZ=""; PRODUCT_PATH=""
+# Режим харнеса: ответ владельца (пусто = полный). Применяется ПОСЛЕДНИМ шагом, а
+# источник правды после установки — HARNESS_MODE в harness.conf, не этот ключ.
+HARNESS_MODE=""
 # Места — ОТ КОРНЯ установки, а не зашитыми путями: корень задаётся
 # HARNESS_HOME, и на машине без права писать в /etc он лежит в доме
 # пользователя. Зашитые «/var/log/harness» ставили харнес ровно на одну машину
@@ -892,6 +895,20 @@ if [[ -r "$CONF" ]]; then
 fi
 PROJECT_DIR="${ENV_PROJECT_DIR:-$PROJECT_DIR}"; SECRETS_DIR="${ENV_SECRETS_DIR:-$SECRETS_DIR}"
 AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$PRODUCT_PATH}"
+
+спросить_режим() { # 4/4: режим харнеса → HARNESS_MODE; повтор, пока ответ не из списка
+  local answer
+  скажи "  4/4 режим харнеса: лёгкий (Pro) / средний (Max) / полный"
+  скажи "      подписка Pro → лёгкий, Max → средний, без ограничений → полный; Enter — полный"
+  while :; do
+    read -r -p "  режим харнеса [полный]: " answer
+    answer="${answer:-полный}"
+    case "$answer" in
+      лёгкий|средний|полный) HARNESS_MODE="$answer"; return 0 ;;
+    esac
+    скажи "      только: лёгкий, средний, полный"
+  done
+}
 
 опрос() {
   заголовок "ОПРОС (единственный интерактив; дальше скрипт идёт без остановок)"
@@ -931,7 +948,7 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
     OWNER_TZ="${OWNER_TZ:-Etc/UTC}"
     TG_TOKEN_FILE="$SECRETS_DIR/tg_bot_token"
     скажи "  (dry-run: конфига нет, вопросы не задаю — подставлены демо-значения)"
-    скажи "  PROJECT_NAME=$PROJECT_NAME PROJECT_DIR=$PROJECT_DIR SECRETS_DIR=$SECRETS_DIR TG_CHAT_ID=$TG_CHAT_ID вариант канала=$TG_CHANNEL_VARIANT"
+    скажи "  PROJECT_NAME=$PROJECT_NAME PROJECT_DIR=$PROJECT_DIR SECRETS_DIR=$SECRETS_DIR TG_CHAT_ID=$TG_CHAT_ID вариант канала=$TG_CHANNEL_VARIANT режим: ${HARNESS_MODE:-полный}"
     return 0
   fi
   # Ревизия вопросов (указание владельца 13.09.2026: «лишние вопросы… надо
@@ -943,7 +960,7 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
   #   • вариант канала один поддерживаемый (Б); эксперимент включается
   #     переменной TG_CHANNEL_VARIANT=A, а не вопросом каждому ставящему.
   while :; do
-    read -r -p "  1/3 имя проекта латиницей (напр. myproject): " PROJECT_NAME
+    read -r -p "  1/4 имя проекта латиницей (напр. myproject): " PROJECT_NAME
     [[ "$PROJECT_NAME" =~ ^[A-Za-z0-9_-]+$ ]] && break
     скажи "      только латиница/цифры/дефис/подчёркивание"
   done
@@ -961,7 +978,7 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
     if reason="$(путь_годен "$why")"; then PRODUCT_PATH="$(нормализовать_путь "$why")"; break; fi
     скажи "      $reason"
   done
-  скажи "  2/3 токен бота"
+  скажи "  2/4 токен бота"
   спросить_токен
   предупредить_о_вебхуке "$BOT_TOKEN"
   TG_CHANNEL_VARIANT="${TG_CHANNEL_VARIANT:-B}"
@@ -984,11 +1001,12 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
   while :; do
     local tz_default; tz_default="$(readlink -f /etc/localtime 2>/dev/null | sed 's|^/usr/share/zoneinfo/||')"
     [[ -f "/usr/share/zoneinfo/${tz_default:-}" ]] || tz_default="Etc/UTC"
-    read -r -p "  3/3 часовой пояс ВЛАДЕЛЬЦА (напр. Asia/Yekaterinburg; список: timedatectl list-timezones) [$tz_default]: " OWNER_TZ
+    read -r -p "  3/4 часовой пояс ВЛАДЕЛЬЦА (напр. Asia/Yekaterinburg; список: timedatectl list-timezones) [$tz_default]: " OWNER_TZ
     OWNER_TZ="${OWNER_TZ:-$tz_default}"
     [[ -f "/usr/share/zoneinfo/$OWNER_TZ" ]] && break
     скажи "      такого пояса нет в /usr/share/zoneinfo — проверьте написание"
   done
+  спросить_режим
   TG_TOKEN_FILE="$SECRETS_DIR/tg_bot_token"
   скажи ""
   скажи "  принято: PROJECT_NAME=$PROJECT_NAME PROJECT_DIR=$PROJECT_DIR SECRETS_DIR=$SECRETS_DIR"
@@ -1015,6 +1033,7 @@ TG_CHAT_ID="$TG_CHAT_ID"           # chat_id владельца
 TG_GROUP_SPEAKERS=""                # необязательно: from.id собеседников группы через запятую (партнёр владельца); пусто — слушаем только владельца
 AUTONOMY="$AUTONOMY"               # semi | full — режим из 00-ВВОДНЫЕ §1.2; данные, не код
 OWNER_TZ="$OWNER_TZ"               # часовой пояс ВЛАДЕЛЬЦА: по нему живёт сервер и расписания демонов
+HARNESS_MODE="$HARNESS_MODE"       # ответ о режиме (лёгкий | средний | полный; пусто — полный); для --resume, источник режима — harness.conf
 STATE_DIR="$STATE_DIR"             # корень состояния: под ним heartbeat, panel-state, secrets
 HEARTBEAT_DIR="$HEARTBEAT_DIR"
 LOG_DIR="$LOG_DIR"
@@ -1171,11 +1190,28 @@ EOF
   отметить шаг_2
 }
 
+режим_судить() { # $1 = имя режима → 0 есть, 2 нет такого, 3 черновик; читает, поэтому и в --dry-run
+  local checker="$SCRIPT_DIR/harness/scripts/lib/harness_modes.py" modes="$SCRIPT_DIR/harness/config/modes.yaml"
+  printf '  + HARNESS_MODES=%s python3 -I %s check-name %s\n' "$modes" "$checker" "$1"
+  HARNESS_MODES="$modes" python3 -I "$checker" check-name "$1"
+}
+
 шаг_2б() { # docker + compose для агента: продукт живёт на compose, без root агенту их не поставить
   # Группа docker = права root для агента; принято, пока продукт на compose.
   # Своя отметка: машина, установленная до шага, получает docker и при --resume.
   # Отказ не обрывает установку, но идёт в итог громко и без отметки шага.
   local step="шаг 2б — docker"; CURRENT_STEP="$step"
+  # Имя режима судится до шагов, что меняют машину: неверное имя не должно стоить установки.
+  local mode_rc=0
+  if [[ -n "$HARNESS_MODE" ]]; then
+    режим_судить "$HARNESS_MODE" || mode_rc=$?
+    case "$mode_rc" in
+      0) ;;
+      2) стоп "$step" "режим $HARNESS_MODE: нет такого в harness/config/modes.yaml" "python3 -I $HARNESS_SRC/scripts/lib/harness_modes.py check-name $HARNESS_MODE" ;;
+      3) стоп "$step" "режим $HARNESS_MODE: черновик — ставить нельзя" "python3 -I $HARNESS_SRC/scripts/lib/harness_modes.py check-name $HARNESS_MODE" ;;
+      *) стоп "$step" "режим $HARNESS_MODE: имя не удалось проверить (код $mode_rc)" "python3 -I $HARNESS_SRC/scripts/lib/harness_modes.py check-name $HARNESS_MODE" ;;
+    esac
+  fi
   уже_сделан шаг_2б && { скажи "[$step] пропуск (--resume)"; return 0; }
   заголовок "$step"
   local cmd="bash '$HARNESS_SRC/scripts/install-docker.sh' '$AGENT_USER'"
@@ -2281,6 +2317,22 @@ trap 'финал' EXIT
     "ls -l /etc/harness/sudo-rights.txt"
 }
 
+шаг_14() { # режим харнеса — ПОСЛЕДНИМ: всё остальное уже стоит; кнопка владельца после установки сильнее ответа
+  local step="шаг 14 — режим харнеса"; CURRENT_STEP="$step"
+  заголовок "$step"
+  # Читает harness.conf корня установки; запись ключа — только через harness-mode.py (одна правда).
+  local current
+  current="$(HARNESS_CONF="$HARNESS_ROOT/harness.conf" python3 -I "$HARNESS_SRC/scripts/lib/harness_modes.py" current 2>/dev/null || true)"
+  if [[ -n "$current" ]]; then
+    скажи "режим: $current — выбран после установки, не трогаю"
+  elif [[ -n "$HARNESS_MODE" && "$HARNESS_MODE" != "полный" ]]; then
+    делай "sudo -u $AGENT_USER python3 $PROJECT_DIR/scripts/harness-mode.py $HARNESS_MODE"
+    DONE_LIST+=("режим харнеса: $HARNESS_MODE (harness-mode.py)")
+  else
+    скажи "режим: полный"
+  fi
+}
+
 шаг_0
 шаг_1
 шаг_1б
@@ -2300,6 +2352,7 @@ trap 'финал' EXIT
 шаг_11
 шаг_12
 шаг_13
+шаг_14
 # Код выхода — итог, а не «дошли до конца»: упавший шаг не прячется за нулём. Список отказов
 # живёт только в этом прогоне, поэтому при --resume прошлый отказ, который теперь прошёл, в него не попадает.
 (( ${#FAILED_LIST[@]} == 0 )) && exit 0

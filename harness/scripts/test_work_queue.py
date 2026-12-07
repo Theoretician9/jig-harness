@@ -360,4 +360,65 @@ check(rc == 0 and first.startswith(f"СЛЕДУЮЩАЯ РАБОТА: {failed_id
       "--следующая, живая форма провала: «СЛЕДУЮЩАЯ РАБОТА» — он",
       f"--следующая, живая форма провала: код {rc}, {first!r}")
 
+# ── поезд стоит: его держатели — первыми ──────────────────────────────────
+# БОЛЬНОЙ СЛУЧАЙ 07.12: цель «поезд и выкаты как часы — первым», а поезд стоял
+# 37 отказов чек-листа с 06.12 04:28, и голова порядка звала начатую карточку
+# документов. Держатели поезда: карточки записей карантина ворот (чек-лист судит
+# их сроки) и тревоги поезда (источник «тревога:release-train:…»). Журнал
+# поезда — в LOG_DIR стенда, карантин — свой файл стенда.
+print("── поезд стоит ──")
+QUARANTINE = TMP / "gates-quarantine.yaml"
+QUARANTINE.write_text("карантин:\n" + "".join(
+    f'  - гейт: "{gate}"\n    карточка: {card}\n    заведено: "2026-12-01"\n    срок: "2026-12-07"\n'
+    for gate, card in (("г1", "t.карантин"), ("г2", "t.сдана"))), encoding="utf-8")
+TRAIN_RULE = {**SETTINGS, "поезд_стоит": {"журнал": "release-train.jsonl", "отказов": 3,
+                                          "карантин": str(QUARANTINE),
+                                          "тревоги": ["release-train:"]}}
+
+
+def train_log(*outcomes: str) -> None:
+    # Форма живого конверта release-train.jsonl: событие, исход, data.
+    rows = [{"event": "train.step", "outcome": "refused", "data": {}}]  # шаг — не день
+    rows += [{"event": "train.day", "outcome": o, "data": {"причина": "publish.sh: чек-лист"}}
+             for o in outcomes]
+    (LOGS / "release-train.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def train_order(data: dict) -> list:
+    return [м["id"] for м in wq.порядок(data, направление="h", настройки=TRAIN_RULE, внимание={})]
+
+
+holders = stand({"id": "идёт", "status": "wip"},
+                {"id": "t.чужая", "status": "plan", "источник": SOURCE},
+                {"id": "t.карантин", "status": "plan"},
+                {"id": "t.тревога", "status": "plan", "источник": "тревога:release-train:refused"},
+                # Живой случай 07.12: держатели карантина — в test без провала,
+                # а их гейт всё ещё в карантине: держит поезд — значит, не сделана.
+                {"id": "t.сдана", "status": "test"},
+                queue=["t.чужая"])
+train_log("ok", "refused", "refused", "refused")
+got = train_order(holders)
+check(set(got[:3]) == {"t.карантин", "t.тревога", "t.сдана"} and got[3:4] == ["идёт"],
+      "поезд стоит (3 отказа дня после ok): карантин (и test) и тревога поезда — над wip",
+      f"поезд стоит, порядок {got}: держатели поезда не первые")
+first_place = next((м for м in wq.порядок(holders, направление="h", настройки=TRAIN_RULE,
+                                          внимание={}) if м["id"] == "t.карантин"), {})
+check("держит поезд" in first_place.get("почему", ""),
+      "в «почему» держателя сказано «держит поезд»",
+      f"«почему» держателя: {first_place.get('почему')!r}")
+train_log("ok", "refused", "refused")
+got = train_order(holders)
+check(got[:1] == ["идёт"] and "t.сдана" not in got, "два отказа — ещё не «стоит»: порядок прежний",
+      f"два отказа, порядок {got}: держатели поднялись раньше порога")
+train_log("refused", "refused", "refused", "ok")
+got = train_order(holders)
+check(got[:1] == ["идёт"], "после ok поезд едет: отказы до него не считаются",
+      f"поезд поехал, порядок {got}: старые отказы подняли держателей")
+(LOGS / "release-train.jsonl").unlink()
+rule = wq.настройки().get("поезд_стоит") or {}
+check(rule.get("отказов") == 3 and (HERE.parent / str(rule.get("карантин"))).is_file(),
+      "queue.yaml несёт правило «поезд_стоит» с живым файлом карантина",
+      f"правило «поезд_стоит» в queue.yaml: {rule}")
+
 finish()

@@ -13,6 +13,8 @@ yaml.dump (он стирает комментарии), через lib/panel_wri
 
 Уходя из режима, скрипт сохраняет слепок значений ВСЕХ ключей любого режима в
 $PANEL_STATE_DIR/modes/<режим>.json; входя, берёт значения образцов пакета по ВСЕМ ключам режимов
+(пакета не видно, как службе панели под ProtectHome, — их копию, что обновление кладёт в
+$PANEL_STATE_DIR/образцы-режимов.json)
 и поверх них запись нового режима (у «полного» записи ключей нет — одни образцы), а слепок, если
 он есть, — поверх всего. HARNESS_MODE пишется последним: оборванная смена не выдаёт себя за
 совершённую. После смены владельцу уходит одна весть через <корень>/scripts/tg_send.sh.
@@ -44,15 +46,36 @@ class ModeError(Exception):
     pass
 
 
+# Под sudo значения приходят из каталога, куда пишет служба панели (образцы, слепки), а
+# harness.conf исполняется source: пропускается только ключ реестра режимов со значением
+# простой формы.
+CONF_VALUE = re.compile(r"[A-Za-z0-9_./:@ -]*")   # пробел — для MODE_EXTRA_JOBS; внутри "…" безопасен
+YAML_WORD = re.compile(r"[\w./:@-]*")             # \w — кириллица имён шагов
+
+
+def plain(value) -> bool:
+    if value is None or isinstance(value, (bool, int, float)):
+        return True
+    if isinstance(value, str):
+        return bool(YAML_WORD.fullmatch(value))
+    if isinstance(value, list):
+        return all(plain(item) for item in value)
+    if isinstance(value, dict):
+        return all(plain(k) and plain(v) for k, v in value.items())
+    return False
+
+
+def check_changes(changes: dict, keys: list) -> None:
+    known = set(map(tuple, keys))
+    for name, part in changes.items():
+        for key, value in part.items():
+            fits = CONF_VALUE.fullmatch(str(value)) if name == "harness.conf" else plain(value)
+            if (name, key) not in known or not fits:
+                raise ModeError(f"запись отказана: {name}:{key}={value!r} — не ключ режимов "
+                                f"или значение не простой формы (буквы, цифры, _./:@- и пробел)")
+
+
 # --- значения ключей --------------------------------------------------------------------
-def dotted(data: dict, path: str):
-    section, _, key = path.partition(".")
-    if not key:
-        return data.get(section)
-    value = data.get(section)
-    return value.get(key) if isinstance(value, dict) else None
-
-
 def read_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
@@ -63,36 +86,13 @@ def read_values(keys: list, conf_path: Path, cfg_dir: Path) -> dict:
     docs = {name: read_yaml(cfg_dir / name) for name in YAML_FILES}
     out: dict = {}
     for name, key in keys:
-        value = conf.get(key) if name == "harness.conf" else dotted(docs[name], key)
+        value = conf.get(key) if name == "harness.conf" else harness_modes.dotted(docs[name], key)
         out.setdefault(name, {})[key] = value
     return out
 
 
 def entry_values(entry: dict) -> dict:
     return {name: dict(entry.get(name) or {}) for name in harness_modes.FILES}
-
-
-def package_values(keys: list) -> dict:
-    """Значения образцов пакета — то, к чему «полный» возвращается без слепка."""
-    sample_dir = config.katalog_paketa() / "harness" / "config"
-    conf = config.из_файла(str(sample_dir / "harness.conf"))
-    docs = {name: read_yaml(sample_dir / name) for name in YAML_FILES}
-    out: dict = {}
-    for name, key in keys:
-        value = conf.get(key) if name == "harness.conf" else dotted(docs[name], key)
-        out.setdefault(name, {})[key] = value
-    return out
-
-
-def all_keys(data: dict) -> list:
-    """Ключи ЛЮБОГО режима: слепок и «полный» без слепка покрывают их все."""
-    seen = []
-    for entry in (data.get("режимы") or {}).values():
-        for name in harness_modes.FILES:
-            for key in (entry or {}).get(name) or {}:
-                if (name, key) not in seen:
-                    seen.append((name, key))
-    return seen
 
 
 # --- слепок -----------------------------------------------------------------------------
@@ -186,7 +186,7 @@ def new_yaml_text(text: str, changes: dict) -> str:
         text = set_yaml_key(text, path, value)
     parsed = yaml.safe_load(text) or {}
     for path, value in changes.items():
-        if dotted(parsed, path) != value:
+        if harness_modes.dotted(parsed, path) != value:
             raise ModeError(f"после правки «{path}» читается иначе — запись отменена")
     return text
 
@@ -212,7 +212,7 @@ def choose_target(mode: str, current_mode: str, entry: dict, snapshot, keys: lis
     (MODE_EXTRA_JOBS), так получает значение записи, а не остаётся от прежнего режима."""
     if current_mode == mode:
         return entry_values(entry)
-    target = overlay(package_values(keys), entry_values(entry))
+    target = overlay(harness_modes.sample_values(keys), entry_values(entry))
     if not snapshot:
         return target
     known = set(map(tuple, keys))
@@ -224,6 +224,7 @@ def choose_target(mode: str, current_mode: str, entry: dict, snapshot, keys: lis
 def write_files(changes: dict, conf_path: Path, cfg_dir: Path, mode: str, log_dir: Path) -> None:
     """Сначала собираются все новые тексты (отказ — до первой записи), потом пишутся;
     HARNESS_MODE — последним."""
+    check_changes(changes, harness_modes.all_keys(harness_modes.load()))
     texts = {}
     for name in YAML_FILES:
         if changes.get(name):
@@ -304,7 +305,7 @@ def switch(mode: str, root: Path, show_only: bool) -> int:
     log_dir = Path(config.log_dir())
     data = harness_modes.load()
     entry = harness_modes.entry_of(data, mode)
-    keys = all_keys(data)
+    keys = harness_modes.all_keys(data)
     current_mode = config.из_файла(str(conf_path)).get("HARNESS_MODE") or FULL
     current_values = read_values(keys, conf_path, cfg_dir)
     snapshot = load_snapshot(state_dir, mode) if current_mode != mode else None
@@ -327,6 +328,14 @@ def switch(mode: str, root: Path, show_only: bool) -> int:
     if code == 0:
         announce(root, before, harness_modes.picture(mode))
     return code
+
+
+def switch_or_refuse(mode: str, root: Path, show_only: bool) -> int:
+    try:
+        return switch(mode, root, show_only)
+    except (harness_modes.SamplesError, ModeError) as why:
+        print(why, file=sys.stderr)
+        return 1
 
 
 def apply_changes(changes: dict, listed: list, current_mode: str, mode: str, root: Path) -> int:
@@ -370,14 +379,14 @@ def main(argv: list) -> int:
         print(f"неизвестный режим «{args.режим}»; есть: {', '.join(known)}", file=sys.stderr)
         return 2
     if args.показать:
-        return switch(args.режим, root, True)
+        return switch_or_refuse(args.режим, root, True)
     # Кнопку жмёт служба панели под пользователем без права записи в конфиги: как у
     # write-key.py, подъём — своей строкой sudoers, признак «уже поднимались» — доводом.
     targets = [Path(config.путь_harness_conf())] + [root / "harness" / "config" / n for n in YAML_FILES]
     if писатель.надо_поднять_права(targets) and "--под-sudo" not in sys.argv:
         return писатель.поднять_права(Path(__file__).resolve(), argv)
     with harness_modes.live_config_lock():
-        return switch(args.режим, root, False)
+        return switch_or_refuse(args.режим, root, False)
 
 
 if __name__ == "__main__":

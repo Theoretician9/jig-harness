@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Поезд выпусков по заполнению (спека поезда выпусков §5; слово владельца 04.12).
 
-Водитель поверх `publish.sh --поезд`: решает «пора ли», судит согласие и «Стоп» владельца,
+Водитель поверх `publish.sh --поезд`: решает «пора ли», судит «Стоп» владельца (согласия не ждёт),
 берёт прошлый зелёный срез, когда свежий красный, переводит исход publish.sh в состояние 1–5
 (§4.2), пишет train.day и шлёт владельцу одну весть — итог хода. Ворота, сборку и публикацию
 не повторяет.
@@ -67,14 +67,16 @@ BUSY_WORD = "уже идёт"
 STOP_REASON = train_consent.STOP_REASON
 SHOWN_IDS = 10
 NOTES_FILE = release_notes.ИМЯ_ФАЙЛА
-# Начало сообщения коммита записи поезда: по нему поезд узнаёт свою запись в пакете.
+# Сообщения коммитов поезда в файле заметок пакета: до 06.12 поезд коммитил запись в пакет, эти
+# коммиты остались в истории — по ним поезд отличает свою старую запись от записи смены.
 NOTES_COMMIT = "Что нового: запись о выпуске"
 SHIFT_RENUMBER = "Что нового: номер записи смены"
 SHIFT_APPEND = "Что нового: в запись смены — пункты слитого после неё"
 # Все коммиты поезда в файле заметок: первый коммит файла НЕ из них — начало записи смены.
 TRAIN_NOTES = (NOTES_COMMIT, SHIFT_RENUMBER, SHIFT_APPEND)
-QUEUE_LOCK_NAME = "merge-queue.lock"
-QUEUE_LOCK_WAIT_S = 120
+# Файл заметок хода: поезд переписывает его каждым ходом, publish.sh кладёт его в сборку выпуска.
+NOTES_OUT = "release-train-notes.md"
+MASTER_GATES_JOURNAL = "постоянный-прогон.jsonl"
 RELEASE_DATA = "harness/config/release.yaml"
 # Состояние publish.sh (последняя train.step) → состояние дня §4.2.
 STATE_OF = {"выпущен": 2, "нечего везти": 1, "красный выбор": 3, "красное ядро": 4, "не дошли": 5}
@@ -93,7 +95,11 @@ class Context:
         self.build = keys.get("PUBLIC_BUILD_DIR") or None
         self.remote, self.branch = keys.get("PUBLIC_REMOTE", ""), keys.get("PUBLIC_BRANCH", "")
         # Выключатель — ручка носителя, как у допуска: ход и замок 2 судят одну правду.
-        self.train_at = (owner_word.носитель().ручки.get("RELEASE_TRAIN_AT") or "").strip()
+        knobs = owner_word.носитель().ручки
+        self.train_at = (knobs.get("RELEASE_TRAIN_AT") or "").strip()
+        # Ручки harness.conf, а не паспорт: в install.conf этих ключей нет.
+        self.build_dir = str(knobs.get("PUBLIC_BUILD_DIR") or keys.get("PUBLIC_BUILD_DIR") or "")
+        self.take_master_gates = str(knobs.get("TRAIN_TAKE_MASTER_GATES") or "0").strip() == "1"
         self.started = time.monotonic()
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
@@ -148,6 +154,16 @@ def card(ctx: Context, key: str, title: str, text: str) -> None:
     проверки — в заголовке и тексте."""
     tool = [sys.executable, str(ctx.project / "scripts" / "alert-task.py")]
     subprocess.run([*tool, "--key", key, "--title", title, "--text", text])
+
+
+def clear_alerts(ctx: Context) -> None:
+    """Выпуск свежего среза опровергает все тревоги поезда: снять их некому, кроме поезда,
+    а имя красной проверки в ключе — sha1, поэтому открытые ключи берутся у писателя."""
+    tool = [sys.executable, str(ctx.project / "scripts" / "alert-task.py")]
+    listed = subprocess.run([*tool, "--open"], capture_output=True, text=True).stdout
+    for key in [line.split("\t")[0] for line in listed.splitlines()]:
+        if key.startswith("release-train:"):
+            subprocess.run([*tool, "--resolve", key])
 
 
 def previous_release(ctx: Context) -> dict | None:
@@ -213,75 +229,76 @@ def shift_unlisted(ctx: Context, prev: dict, cut: dict) -> tuple[list[str], list
     return release_draft.sections(ids, tasks_of(ctx.project))[:2] if ids else ([], [])
 
 
-def notes_missing(ctx: Context, prev: dict, cut: dict) -> bool:
-    """В срезе есть файл заметок, а записи нового номера нет: верхняя уже выходила (замок 6в
-    откажет) или называет другой номер — свою или смены (до хода влит новый механизм); либо в
-    записи смены не хватает пунктов слитого после неё."""
-    text, released = notes_at(ctx, cut["срез_пакета"]), notes_at(ctx, prev["срез_пакета"])
-    if text is None:
+def published_notes(ctx: Context, prev: dict) -> str | None:
+    """Файл заметок, опубликованный в сборке на теге прошлого выпуска: полная история выпусков,
+    включая записи поезда, которых в пакете нет. Сборки или файла нет — None."""
+    if not ctx.build_dir or not (Path(ctx.build_dir) / ".git").exists():
+        return None
+    return git(Path(ctx.build_dir), "show", f"{prev['тег']}:{NOTES_FILE}") or None
+
+
+def bare_title(title: str | None) -> str:
+    """Заголовок записи без номера выпуска: номер ставит выпуск, и перенумерованная запись смены
+    остаётся той же записью."""
+    return re.sub(r"Выпуск [0-9]+(?:\.[0-9]+)+", "Выпуск", title or "")
+
+
+def shift_entry_on_top(ctx: Context, cut: dict, text: str, released_text: str) -> bool:
+    """Верхняя запись пакета — запись смены: ещё не выходила и не написана поездом."""
+    if release_draft.top_title(text) is None:
         return False
-    if release_draft.needs_draft(text, released or "") or (
-            release_draft.top_number(text) != next_version(ctx, prev)):
-        return True
-    return not own_top(ctx, cut["срез_пакета"]) and release_draft.append_top(
-        text, *shift_unlisted(ctx, prev, cut)) != text
+    released = {bare_title(title) for title, _ in release_notes.записи(released_text)}
+    return bare_title(release_draft.top_title(text)) not in released and not own_top(ctx, cut["срез_пакета"])
 
 
-def draft_notes(ctx: Context, prev: dict, now: dict) -> tuple[dict, str]:
-    """(срез хода, отказ). Записи для нового номера нет — поезд коммитит её поверх HEAD пакета под
-    замком очереди слияния (тем же, что берёт выпуск), срез хода — этот коммит. У записи смены
-    (верхней, ещё не выходившей) поезд меняет только номер в заголовке."""
-    if not notes_missing(ctx, prev, now):
-        return now, ""
-    # Карту разбирают до замка: очередь слияния ждёт его, пока поезд держит.
-    tasks = tasks_of(ctx.project)
-    with open(ctx.log / QUEUE_LOCK_NAME, "a") as lock:
-        deadline = time.monotonic() + QUEUE_LOCK_WAIT_S
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    return now, "очередь слияния занята: запись «Что нового» не закоммичена"
-                time.sleep(0.2)
-        head = heads(ctx)
-        if not notes_missing(ctx, prev, head):
-            return head, ""
-        return write_notes(ctx, prev, head, tasks)
+def top_entry(text: str) -> str:
+    start = text.find("\n## ") + 1
+    end = text.find("\n## ", start) + 1
+    return text[start:end or len(text)].rstrip("\n") + "\n"
 
 
-def write_notes(ctx: Context, prev: dict, head: dict, tasks: dict) -> tuple[dict, str]:
-    if git(ctx.package, "status", "--porcelain", "--", NOTES_FILE):
-        return head, f"в пакете незакоммиченная правка {NOTES_FILE}: поезд её не затирает"
+def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tuple[str, str]:
+    """(новая верхняя запись или "", отказ). Запись смены — её текст под номером поезда и с
+    пунктами слитого после неё; иначе запись по составу выпуска (пусто — везти нечего)."""
     number = next_version(ctx, prev)
-    text, released_text = notes_at(ctx, head["срез_пакета"]), notes_at(ctx, prev["срез_пакета"]) or ""
-    if not release_draft.needs_draft(text, released_text) and not own_top(ctx, head["срез_пакета"]):
-        # Номер ставит поезд, а не смена: у записи смены меняется только номер в заголовке.
+    if shifted:
         new = release_draft.renumber_top(text, number)
         if release_draft.top_number(new) != number:
-            return head, f"верхняя запись {NOTES_FILE} без «Выпуск X.Y.Z» в заголовке: номер {number} не поставить"
-        message = f"{SHIFT_RENUMBER} — {number}" if new != text else f"{SHIFT_APPEND} {number}"
-        new = release_draft.append_top(new, *shift_unlisted(ctx, prev, head))
+            return "", f"верхняя запись {NOTES_FILE} без «Выпуск X.Y.Z» в заголовке: номер {number} не поставить"
+        return top_entry(release_draft.append_top(new, *shift_unlisted(ctx, prev, cut))), ""
+    ids, _ = composition(ctx, prev["срез_проекта"], cut["срез_проекта"])
+    if not ids:
+        return "", ""
+    return release_draft.entry(ctx.at.date().isoformat(), number,
+                               *release_draft.sections(ids, tasks_of(ctx.project))), ""
+
+
+def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:
+    """(текст файла заметок выпуска, отказ). Пакета поезд не трогает: база — опубликованный файл
+    прошлого выпуска (его нет — файл пакета на срезе), сверху новая запись. None — у среза пакета
+    файла заметок нет, поезд его не заводит."""
+    text = notes_at(ctx, cut["срез_пакета"])
+    if text is None:
+        return None, ""
+    published = published_notes(ctx, prev)
+    released_text = published if published is not None else notes_at(ctx, prev["срез_пакета"]) or ""
+    shifted = shift_entry_on_top(ctx, cut, text, released_text)
+    entry, why = new_top(ctx, prev, cut, text, shifted)
+    if why:
+        return None, why
+    if not entry:
+        return (published if published is not None else text), ""
+    if published is not None:
+        base = published
+    elif shifted:
+        base = release_draft.drop_top(text)
     else:
-        ids, _ = composition(ctx, prev["срез_проекта"], head["срез_проекта"])
-        if not ids:
-            return head, ""
-        if not release_draft.needs_draft(text, released_text):
-            text = release_draft.drop_top(text)  # своя запись со старым номером — заменяется
-        message = f"{NOTES_COMMIT} {number}"
-        new = release_draft.insert_top(text, release_draft.entry(ctx.at.date().isoformat(), number,
-                                                                 *release_draft.sections(ids, tasks)))
+        base = text if release_draft.needs_draft(text, released_text) else release_draft.drop_top(text)
+    new = release_draft.insert_top(base, entry)
     released = {title for title, _ in release_notes.записи(released_text)}
     if refusals := release_notes.отказы(new, released):
-        return head, "запись «Что нового» не прошла замок 6в: " + "; ".join(refusals)
-    (ctx.package / NOTES_FILE).write_text(new, encoding="utf-8")
-    git(ctx.package, "add", "--", NOTES_FILE)
-    git(ctx.package, "commit", "-q", "-m", message, "--", NOTES_FILE)
-    after = git(ctx.package, "rev-parse", "HEAD")
-    if after == head["срез_пакета"]:
-        return head, f"коммит записи «Что нового» в пакет не прошёл: {NOTES_FILE} изменён, не закоммичен"
-    return {"срез_проекта": head["срез_проекта"], "срез_пакета": after}, ""
+        return None, "запись «Что нового» не прошла замок 6в: " + "; ".join(refusals)
+    return new, ""
 
 
 def composition_text(ids: list[str], unverified: list[str]) -> str:
@@ -291,11 +308,17 @@ def composition_text(ids: list[str], unverified: list[str]) -> str:
     return f"{len(ids)} задач, не проверено тобой {len(unverified)}{tail}"
 
 
-def publish(ctx: Context, package_sha: str = "") -> tuple[dict, str]:
-    """Зов publish.sh --поезд. Вердикт — последняя train.step после зова, а не вывод."""
+def publish(ctx: Context, package_sha: str = "", notes: str | None = None) -> tuple[dict, str]:
+    """Зов publish.sh --поезд. Вердикт — последняя train.step после зова, а не вывод. Текст заметок
+    выпуска (None — у среза файла заметок нет) едет файлом в доводе."""
     before = len(train_journal.rows(ctx.journal))
-    done = subprocess.run(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд",
-                           *([package_sha] if package_sha else [])], capture_output=True, text=True)
+    args = [package_sha] if package_sha else []
+    if notes is not None:
+        out = ctx.log / NOTES_OUT
+        out.write_text(notes.rstrip("\n") + "\n", encoding="utf-8")
+        args += ["--заметки-поезда", str(out)]
+    done = subprocess.run(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
+                          capture_output=True, text=True)
     output = done.stdout + done.stderr
     print(output, end="" if output.endswith("\n") else "\n")
     steps = [r["data"] for r in train_journal.rows(ctx.journal)[before:] if r.get("event") == "train.step"]
@@ -314,24 +337,37 @@ def labeled_project(ctx: Context, package_sha: str) -> str:
     return git(ctx.project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
 
 
+def master_pair(ctx: Context, prev: dict | None, window: list[str]) -> dict | None:
+    """Пара годной строки постоянного прогона (Ф3.4), если ключ включён и её пакет в окне хода."""
+    if not (ctx.take_master_gates and prev):
+        return None
+    row = train_journal.take_master_row(ctx.log / MASTER_GATES_JOURNAL, ctx.project, ctx.package,
+                                        ctx.project / CONFIG, prev["срез_проекта"],
+                                        train_journal.judge_id(HERE))
+    if row and row["sha_пакета"] in window:
+        return {"срез_проекта": row["sha_проекта"], "срез_пакета": row["sha_пакета"]}
+    return None
+
+
 def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
     """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета: его
-    везёт publish.sh. Ход берёт не больше per_turn — последний прицеп с меткой очереди среди
-    первых N; его пара (метку очередь ставит под своим замком) идёт в train.cut. Иначе — HEAD
-    целиком: heads() читает проект и пакет без замка очереди и пары не даёт, срез проекта
-    publish.sh снимает сам под замком; меток нет — в train.cut «без_метки»."""
+    везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара:
+    годная строка постоянного прогона в окне; иначе пакет — последний прицеп окна, проект — по
+    последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
+    HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
+    publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
     since = prev["срез_пакета"] if prev else ""
     cars = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
+    window = cars[:ctx.per_turn] if bounded else cars
     cut = {"прицепов": len(cars), "без_метки": False}
-    if not bounded or len(cars) <= ctx.per_turn:
-        return head, cut
-    for package_sha in reversed(cars[:ctx.per_turn]):
-        project_sha = labeled_project(ctx, package_sha)
-        if project_sha:
-            pair = {"срез_проекта": project_sha, "срез_пакета": package_sha}
+    if pair := master_pair(ctx, prev, window):
+        return pair, {**cut, **pair}
+    for package_sha in reversed(window):
+        if project_sha := labeled_project(ctx, package_sha):
+            pair = {"срез_проекта": project_sha, "срез_пакета": window[-1]}
             return pair, {**cut, **pair}
-    return head, {**cut, "без_метки": True}
+    return head, {**cut, **head, "без_метки": True}
 
 
 def overload(ctx: Context, lag: int) -> tuple[bool, bool]:
@@ -435,16 +471,11 @@ def depart(ctx: Context) -> int:
 
 def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: tuple[bool, bool]) -> int:
     """Ход на срезе now; again — имя повтора или перезапуска для владельца. train.cut ложится до
-    зова: пару ограниченного среза publish.sh берёт из него (срез проекта по срезу пакета); ход
-    HEAD целиком пары не пишет — срез проекта publish.sh снимает сам под замком очереди."""
-    if "срез_пакета" in cut and notes_missing(ctx, prev, now):
-        # Ограниченный срез без записи: запись ляжет поверх HEAD, поэтому едет HEAD целиком.
-        cut = {"прицепов": cut["прицепов"], "без_метки": False, "запись": True}
-        now = heads(ctx)
+    зова: пару среза publish.sh берёт из него и замка очереди слияния не просит."""
     record(ctx, "train.cut", {**cut, "перегруз": load[0]})
     if load[1]:
         say(ctx, f"Поезд отстаёт на {cut['прицепов']} коммитов: ход везёт по {ctx.per_turn}, ходы идут без паузы.")
-    now, why = draft_notes(ctx, prev, now)
+    notes, why = train_notes(ctx, prev, now)
     if why:
         return not_going(ctx, why, now, tell=is_news(ctx, why))
     package_head, project_head = now["срез_пакета"], now["срез_проекта"]
@@ -453,7 +484,7 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
     structure = composition_text(ids, unverified)
     if again:
         structure = f"{again} на срезе {package_head[:7]}: {structure}"
-    first, output = publish(ctx, package_head)
+    first, output = publish(ctx, package_head, notes)
     if first.get("состояние") == "отказ":
         if BUSY_WORD in output:
             return not_going(ctx, f"поезд {BUSY_WORD}", now)
@@ -477,6 +508,7 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
     state = STATE_OF.get(first.get("состояние"))
     if state == 2:
         day_row(ctx, base, 2, "выпуск", first)
+        clear_alerts(ctx)
         say(ctx, f"Выпуск {first.get('тег')}: {structure}")
         return 0
     if state == 1:
@@ -496,7 +528,10 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
         card(ctx, red_key(name), f"красная проверка в поезде: {name}",
              f"Срез поезда не поехал: красная проверка «{name}». Починить.")
     green = train_journal.previous_green(ctx.journal, ctx.project, prev["срез_проекта"], ctx.window)
-    second = publish(ctx, green["срез_пакета"])[0] if green else None
+    second, notes_why = None, ""
+    if green:
+        notes, notes_why = train_notes(ctx, prev, green)
+        second = None if notes_why else publish(ctx, green["срез_пакета"], notes)[0]
     if second and second.get("состояние") == "выпущен":
         day_row(ctx, base, 3, "прошлый зелёный", second, красные_свежего=", ".join(reds))
         say(ctx, f"Выпуск {second.get('тег')} на прошлом зелёном срезе: свежий срез красный "
@@ -506,7 +541,8 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
         return stop_day(ctx, base, 5, second, "ворота не дошли", "release-train:not-finished")
     if first.get("состояние") == "красное ядро" and (second is None or second.get("состояние") == "красное ядро"):
         return stop_day(ctx, base, 4, first, f"красное ядро — {first.get('ядро')}", "release-train:core")
-    why = "прошлого зелёного среза нет" if second is None else f"прошлый зелёный срез: {second.get('состояние')}"
+    why = notes_why or ("прошлого зелёного среза нет" if second is None
+                        else f"прошлый зелёный срез: {second.get('состояние')}")
     day_row(ctx, base, 3, "не поехал", {**first, "тег": ""}, причина=why)
     say(ctx, f"Поезд не ушёл: {'красные ' + ', '.join(reds) + '; ' if reds else ''}{why}.")
     return 0
@@ -563,7 +599,7 @@ def dry(ctx: Context) -> int:
     ids, unverified = composition(ctx, prev["срез_проекта"] if prev else "", project_head)
     print(f"срез: проект {project_head} пакет {package_head}")
     print(f"состав: {composition_text(ids, unverified)}")
-    ok, why, _ = train_consent.judge(ctx.at.timestamp(), project=ctx.project)
+    ok, why, _ = train_consent.admit(ctx.at.timestamp(), project=ctx.project)
     if not ok:
         print(f"решение: не ехать — {why}")
     elif prev is None:

@@ -214,6 +214,31 @@ if [ -n "$project_dir" ] && python3 "$project_dir/scripts/pause.py" --идёт-�
   echo "  Снимает её только он: кнопка «продолжить» в меню бота или слово «продолжай»."
 fi
 
+# --- ПОЕЗД ВЫПУСКОВ: стоит ли (цель владельца — «поезд как часы — первым») ---
+# 07.12.2026 смена полтора часа не видела, что поезд стоит с 06.12 04:28: 37 отказов
+# train.day подряд лежали в журнале, а сводка о поезде молчала.
+if [ -n "$log_dir" ]; then
+  python3 - "$log_dir/release-train.jsonl" "$log_dir/release-train.log" <<'PY' 2>/dev/null || echo "поезд: журнал не читается"
+import json, sys
+try:
+    days = [r for r in map(json.loads, open(sys.argv[1], encoding="utf-8")) if r.get("event") == "train.day"]
+except FileNotFoundError:
+    days = []
+if not days:
+    sys.exit(print("поезд: журнала нет"))
+last = next((r["ts"] for r in reversed(days) if (r.get("data") or {}).get("решение") == "выпуск"), "не было")
+ok_at = max((i for i, r in enumerate(days) if r.get("outcome") == "ok"), default=-1)
+refused = [r for r in days[ok_at + 1:] if r.get("outcome") == "refused"]
+if len(refused) < 3:
+    sys.exit(print(f"поезд: последний выпуск {last}"))
+try:
+    reason = [l.strip() for l in open(sys.argv[2], encoding="utf-8", errors="replace") if l.startswith("ОТКАЗ")][-1]
+except (FileNotFoundError, IndexError):
+    reason = (refused[-1].get("data") or {}).get("причина") or "?"
+print(f"⚠ ПОЕЗД СТОИТ: последний выпуск {last}, отказов {len(refused)}, причина: {reason}")
+PY
+fi
+
 # --- НАМЕЧЕННОЕ: то, что смена должна доделать, пережившее лимит и ротацию ---
 # Владелец 21.09.2026: «Лимит не должен сбрасывать намеченные планы». Запись
 # ставит КОД (гейт пайплайна в момент отказа) и он же снимает её, когда шаг

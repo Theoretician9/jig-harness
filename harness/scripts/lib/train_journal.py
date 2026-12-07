@@ -11,6 +11,11 @@ CLI для publish.sh:
   train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
 
+CLI для publish.sh (поезд берёт итог постоянного прогона, спека §5.3):
+  train_journal.py master-gates <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> [<довод пакета>]
+    печатает «sha проекта|sha пакета|ts|выбрано|в карантине через ;» годной строки; годной нет — пусто
+  train_journal.py judge-id <каталог скриптов>   отпечаток судьи: sha256 judge-slice.sh и publish.sh рядом
+
 CLI для harness/demons/master-gates.sh (постоянный прогон master, журнал постоянный-прогон.jsonl):
   train_journal.py cpu-today <журнал>              процессорных секунд судьи за сутки
   train_journal.py judged-from <журнал> <проект> <прошлый sha> <S>
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -315,6 +321,77 @@ def refusal_row(journal: Path, cut: str, why: str) -> None:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def judge_id(scripts_dir: Path) -> str:
+    """Отпечаток судьи: байты judge-slice.sh, за ними publish.sh из одного каталога.
+
+    Строка постоянного прогона годна поезду только при том же отпечатке: иная версия судьи или
+    самого поезда судила бы иначе. Демон пишет его в строку, поезд сверяет — формула одна."""
+    digest = hashlib.sha256()
+    for name in ("judge-slice.sh", "publish.sh"):
+        try:
+            digest.update((scripts_dir / name).read_bytes())
+        except OSError:
+            pass
+    return digest.hexdigest()
+
+
+def quarantine_covers(project: Path, names: list[str]) -> bool:
+    """Каждое имя прикрыто годной записью карантина живого проекта СЕЙЧАС (судит gates-quarantine.py)."""
+    if not names:
+        return True
+    path = Path(__file__).resolve().parent.parent / "gates-quarantine.py"
+    spec = importlib.util.spec_from_file_location("gates_quarantine", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    entries = module.load_entries(project / "harness/config/gates-quarantine.yaml")
+    try:
+        devmap = yaml.safe_load((project / "dev-map.yaml").read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    card_ids = module.cards.task_ids(devmap)
+    gates = [e.get("гейт") for e in entries]
+    today = datetime.now().date()
+    live = {e.get("гейт") for e in entries if not module.defect(e, today, card_ids, gates)}
+    return all(name in live for name in names)
+
+
+def is_ancestor(repo: Path | str, old: str, new: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", old, new],
+                          capture_output=True).returncode == 0
+
+
+def master_row_fits(row: dict, project: Path, package: Path, past: str, judge: str, hours: float,
+                    window: int, wanted_package: str) -> bool:
+    """Условия спеки §5.3: итог зелёный, о том же выпуске и судье, свежий, близкий и прикрытый."""
+    sha, pkg = str(row.get("sha_проекта") or ""), str(row.get("sha_пакета") or "")
+    if (row.get("отказ") or row.get("код") != 0 or row.get("красных") != 0 or row.get("покрыто") is not True
+            or row.get("прошлый_sha_проекта") != past or row.get("судья") != judge
+            or not HEX40.match(sha) or not HEX40.match(pkg) or sha == past or not row_age_ok(row, hours)):
+        return False
+    if wanted_package and pkg != wanted_package:
+        return False
+    behind = git(project, "rev-list", "--count", f"{sha}..master")
+    if not (is_ancestor(project, sha, "master") and behind.isdigit() and int(behind) <= window
+            and is_ancestor(package, pkg, "HEAD")):
+        return False
+    return quarantine_covers(project, [str(n) for n in row.get("в_карантине") or []])
+
+
+def take_master_row(journal: Path, project: Path, package: Path, train_yaml: Path, past: str,
+                    judge: str, wanted_package: str = "") -> dict | None:
+    """Последняя годная строка постоянного прогона для поезда или None. Битые строки и отказы пропускаются."""
+    try:
+        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
+        return None
+    for row in reversed(plain_rows(journal)):
+        if master_row_fits(row, project, package, past, judge, hours, window, wanted_package):
+            return row
+    return None
+
+
 def master_gates_row(journal: Path, root: Path, release: dict, start: str, cut: str, package: str,
                      code: int, judge_log: Path, judge_file: Path, wall: float, cpu: float) -> dict:
     """Строка постоянного прогона (спека §5.2); дописывает её в журнал и возвращает."""
@@ -322,15 +399,11 @@ def master_gates_row(journal: Path, root: Path, release: dict, start: str, cut: 
     seen = verdicts(text)
     names, whole = covered(plain_rows(journal), root, release["срез_проекта"], cut, seen) \
         if code in MASTER_JUDGE_DONE else (None, False)
-    try:
-        judge = hashlib.sha256(judge_file.read_bytes()).hexdigest()
-    except OSError:
-        judge = ""
     row = {"ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"), "отказ": None,
            "sha_проекта": cut, "sha_пакета": package, "прошлый_выпуск": release["тег"],
            "прошлый_sha_проекта": release["срез_проекта"], "судимый_с": start, "код": code,
            "красных": len(seen["красные"]), **seen, "выбрано": None if names is None else len(names),
-           "судья": judge, "покрыто": whole, "секунды": {"стена": round(wall), "цпу": round(cpu, 1)},
+           "судья": judge_id(judge_file.parent), "покрыто": whole, "секунды": {"стена": round(wall), "цпу": round(cpu, 1)},
            "место": "обычное"}
     with journal.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -339,6 +412,16 @@ def master_gates_row(journal: Path, root: Path, release: dict, start: str, cut: 
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "judge-id" and len(argv) == 3:
+        print(judge_id(Path(argv[2])))
+        return 0
+    if cmd == "master-gates" and len(argv) in (8, 9):
+        row = take_master_row(Path(argv[2]), Path(argv[3]), Path(argv[4]), Path(argv[5]), argv[6], argv[7],
+                              argv[8] if len(argv) == 9 else "")
+        if row:
+            print("|".join([row["sha_проекта"], row["sha_пакета"], str(row["ts"]), str(row.get("выбрано") or 0),
+                            ";".join(str(n) for n in row.get("в_карантине") or [])]))
+        return 0
     if cmd == "cpu-today" and len(argv) == 3:
         print(cpu_today(Path(argv[2])))
         return 0

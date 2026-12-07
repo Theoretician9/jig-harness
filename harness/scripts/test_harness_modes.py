@@ -19,7 +19,7 @@
 HARNESS_HOME / HARNESS_CONF / HARNESS_INSTALL_CONF / STATE_DIR / LOG_DIR / HARNESS_STARTER.
 Боевой /etc и живые журналы не трогаются.
 
-    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д Ж З И К Л М Н О П Р
+    python3 scripts/test_harness_modes.py [имя-группы …]   # А Б В Г Д Ж З И К Л М Н О П Р С Т
 
 Группы Ж–Р — ядро режимов (план docs/plans/2026-12-01-harness-modes-standard.md, Task 1):
 одно «разрешено ли» harness_modes.allowed, картина picture(), цель смены без слепка, печать
@@ -1246,9 +1246,142 @@ def group_r():
         s.cleanup()
 
 
+# --- С: песочница службы панели -------------------------------------------------------------
+# Служба панели живёт с ProtectHome=yes, и поднятый ею через sudo root видит пустой /home: пакет
+# в /home/<агент>/starter для него отсутствует (FileNotFoundError, улика 05.12 19:42). Песочницы
+# без root здесь не завести (systemd-run --user: нет шины; unshare -r: uid_map запрещён), поэтому
+# стенд прячет каталог пакета переименованием: путь katalog_paketa() тот же, файлов за ним нет —
+# ровно то, что видит процесс в песочнице. PANEL_STATE_DIR службе виден (ReadWritePaths).
+INSTALL_MAIN_SNIPPET = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("install_new", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+real_run = mod.subprocess.run
+class Done:
+    returncode = 0
+    stdout = stderr = ""
+mod.subprocess.run = lambda cmd, *a, **k: Done() if list(cmd[:1]) == ["crontab"] else real_run(cmd, *a, **k)
+sys.exit(mod.main([]))
+"""
+
+
+def samples_file(s: CoreStand) -> Path:
+    return s.root / "panel" / "образцы-режимов.json"
+
+
+def hide_package(s: CoreStand) -> None:
+    hidden = s.root / "pkg-за-песочницей"
+    (s.root / "pkg").rename(hidden)
+    s.pkg_cfg = hidden / "harness" / "config"
+
+
+def save_samples(s: CoreStand):
+    return subprocess.run([sys.executable, str(LIB / "harness_modes.py"), "save-samples"], env=s.env(),
+                          capture_output=True, text=True, timeout=60, cwd=str(s.root))
+
+
+def group_s():
+    print("С) песочница службы панели: пакет в /home не виден")
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        saved = save_samples(s)
+        hide_package(s)
+        s.drop_snapshots()
+        run = s.mode(MIDDLE)
+        bad, orphan = target_mismatches(s, MIDDLE)
+        check("С1 пакет скрыт, образцы сохранены — лёгкий → средний без слепка: образцы пакета по всем ключам",
+              saved.returncode == 0 and run.returncode == 0 and not bad and not orphan,
+              f"save-samples rc={saved.returncode} {saved.stderr.strip()[-120:]}; смена rc={run.returncode} "
+              f"{run.stderr.strip()[-200:]}; {bad[:4]} без цели {orphan[:4]}")
+    finally:
+        s.cleanup()
+    s = CoreStand()
+    try:
+        s.mode(LIGHT)
+        samples_file(s).unlink(missing_ok=True)
+        hide_package(s)
+        s.drop_snapshots()
+        before = s.files()
+        run = s.mode(MIDDLE)
+        check("С2 пакет скрыт и образцов нет — отказ с путём к починке, файлы не тронуты",
+              run.returncode != 0 and "save-samples" in run.stderr and "Traceback" not in run.stderr
+              and s.files() == before,
+              f"rc={run.returncode}; stderr={run.stderr.strip()[-200:]!r}; тронуты={s.files() != before}")
+    finally:
+        s.cleanup()
+    s = CoreStand()
+    try:
+        run = subprocess.run([sys.executable, "-c", INSTALL_MAIN_SNIPPET, str(INSTALL_NEW)],
+                             env=s.env(PROJECT_DIR=str(s.root)), capture_output=True, text=True,
+                             timeout=180, cwd=str(s.root))
+        try:
+            saved = json.loads(samples_file(s).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        entries = mode_entries(s.cfg / "modes.yaml")
+        wrong = [f"{name}:{key}" for name, key in all_mode_keys(entries)
+                 if (saved.get(name) or {}).get(key, "нет") !=
+                 file_value(name, key, s.pkg_cfg / "harness.conf", s.pkg_cfg)]
+        check("С3 обновление (install-new.py) кладёт образцы ключей режимов в PANEL_STATE_DIR",
+              bool(saved) and bool(entries) and not wrong,
+              f"rc={run.returncode} {(run.stdout + run.stderr).strip()[-160:]!r}; расходятся: {wrong[:6]}")
+    finally:
+        s.cleanup()
+    s = CoreStand()
+    try:
+        first = s.mode(LIGHT)
+        lines = [l for l in s.conf.read_text(encoding="utf-8").splitlines() if l.startswith("HARNESS_MODE=")]
+        shown = s.mode(LIGHT, "--показать")
+        check("С4 конфиг без строки HARNESS_MODE: смена дописывает одну строку, затем расхождений 0",
+              first.returncode == 0 and lines == [f'HARNESS_MODE="{LIGHT}"']
+              and f"расхождений с режимом «{LIGHT}»: 0" in shown.stdout and "HARNESS_MODE:" not in shown.stdout,
+              f"rc={first.returncode}; строки={lines}; показ={shown.stdout.strip()[-200:]!r}")
+    finally:
+        s.cleanup()
+
+
+# --- Т: значения из каталога службы панели (бумага безопасности, находка S-3) --------------
+def poisoned_switch(s: CoreStand, poison) -> tuple:
+    """(rc, stderr, тронуты ли файлы, исполнилась ли подстановка при source конфига)."""
+    before = s.files()
+    run = s.mode(FULL)
+    subprocess.run(["bash", "-c", 'source "$1" >/dev/null 2>&1', "_", str(s.conf)],
+                   env=s.env(), capture_output=True, timeout=60, cwd=str(s.root))
+    return run.returncode, run.stderr, s.files() != before, poison.exists()
+
+
+def group_t():
+    print("Т) значение ключа из образцов/слепка: форма проверена до записи, подстановка не исполнится")
+    for case, place in (("Т1 слепок modes/полный.json", "слепок"), ("Т2 образцы-режимов.json", "образцы")):
+        s = CoreStand()
+        try:
+            s.mode(LIGHT)
+            poison = s.root / "pwn"
+            bad = {"harness.conf": {"CTX_ROTATE_PCT": f"$(touch {poison})"}}
+            if place == "образцы":
+                save_samples(s)
+                saved = json.loads(samples_file(s).read_text(encoding="utf-8"))
+                saved["harness.conf"].update(bad["harness.conf"])
+                samples_file(s).write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+                hide_package(s)
+                s.drop_snapshots()
+            else:
+                path = s.root / "panel" / "modes" / f"{FULL}.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            rc, err, touched, ran = poisoned_switch(s, poison)
+            check(f"{case}: значение «$(touch …)» — отказ с именем ключа, файлы не тронуты, подстановки нет",
+                  rc == 1 and "CTX_ROTATE_PCT" in err and "Traceback" not in err and not touched and not ran,
+                  f"rc={rc}; тронуты={touched}; исполнилось={ran}; stderr={err.strip()[-200:]!r}")
+        finally:
+            s.cleanup()
+
+
 GROUPS = {"А": group_a, "Б": group_b, "В": group_c, "Г": group_d, "Д": group_e,
           "Ж": group_zh, "З": group_z, "И": group_i, "К": group_k, "Л": group_l, "М": group_m,
-          "Н": group_n, "О": group_o, "П": group_p, "Р": group_r}
+          "Н": group_n, "О": group_o, "П": group_p, "Р": group_r, "С": group_s,
+          "Т": group_t}
 
 
 def main(argv) -> int:

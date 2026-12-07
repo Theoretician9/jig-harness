@@ -43,7 +43,7 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/judge-slice.sh"
 # PUBLIC_PASPORT — путь паспорта для сборщика: только от паспорта двери (ниже), не из окружения;
 # самотест называет свой двор присваиванием уже ПОСЛЕ загрузки.
 # Так же TYPICAL_COPY_CHECK — судья замка 6г: из окружения боевой запуск подменил бы его и прошёл замок.
-konf_zagruzit_dveri STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW
+konf_zagruzit_dveri STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW TRAIN_TAKE_MASTER_GATES
 
 # Судья слова владельца — рядом с этим скриптом, а не по окружению: путь от реального файла.
 SCRIPTS_REAL="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -362,7 +362,7 @@ TRAIN_JOURNAL="release-train.jsonl"
 TRAIN_CONFIG="harness/config/release-train.yaml"
 TRAIN_STATE=""
 TRAIN_SLICE_PROJECT="" TRAIN_SLICE_PACKAGE="" TRAIN_PREV_TAG="" TRAIN_PREV_PROJECT="" TRAIN_PREV_LINK=""
-TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
+TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION="" TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED=""
 TRAIN_GATES=""
 TRAIN_LIVE_RED_NAMES=""
 TRAIN_STARTED=0
@@ -451,22 +451,27 @@ train_sweep_trees() {
 train_journal_find() { # $1=журнал $2=поле $3=значение $4=поле ответа [$5=состояние]
     python3 -I - "$@" <<'PY'
 import json, sys
-путь, поле, значение, ответ = sys.argv[1:5]
-состояние = sys.argv[5] if len(sys.argv) > 5 else None
-найдено = ""
+path, field, value, answer = sys.argv[1:5]
+state = sys.argv[5] if len(sys.argv) > 5 else None
+found = ""
 try:
-    строки = open(путь, encoding="utf-8").read().splitlines()
+    lines = open(path, encoding="utf-8").read().splitlines()
 except OSError:
-    строки = []
-for строка in строки:
+    lines = []
+for line in lines:
     try:
-        з = json.loads(строка)["data"]
+        row = json.loads(line)
+        data = row["data"]
     except (ValueError, KeyError, TypeError):
         continue
-    if (isinstance(з, dict) and з.get(поле) == значение and з.get(ответ)
-            and состояние in (None, з.get("состояние"))):
-        найдено = str(з[ответ])
-print(найдено)
+    # Пару среза несут только срез хода (train.cut) и ход publish.sh (train.step). Отказы хода
+    # (train.day, train.skip) и train.cut «без_метки» пишут master и HEAD, прочитанные без замка
+    # очереди: посреди слияния master уже с веткой, а пакет ещё без неё.
+    if (isinstance(data, dict) and row.get("event") in ("train.cut", "train.step")
+            and data.get(field) == value and data.get(answer) and not data.get("без_метки")
+            and state in (None, data.get("состояние"))):
+        found = str(data[answer])
+print(found)
 PY
 }
 
@@ -503,6 +508,14 @@ train_previous_release() { # $1=каталог журнала → TRAIN_PREV_*; 
         "${PUBLIC_BUILD_DIR:-}" "${PUBLIC_REMOTE:-}" "${PUBLIC_BRANCH:-}") || return 1
     IFS='|' read -r TRAIN_PREV_TAG TRAIN_PREV_PROJECT _ TRAIN_PREV_LINK <<< "$found"
     [ -n "$TRAIN_PREV_TAG" ] && [ -n "$TRAIN_PREV_PROJECT" ]
+}
+
+# Журнал поезда даёт срез проекта для названного среза пакета: замок очереди слияния не нужен.
+train_pair_in_journal() { # $1=каталог журнала $2=sha пакета из довода → 0 пара есть
+    [ -n "$2" ] || return 1
+    local sha
+    sha=$(git -C "$PACKAGE_DIR" rev-parse --verify -q "$2^{commit}") || return 1
+    [ -n "$(train_journal_find "$1/$TRAIN_JOURNAL" срез_пакета "$sha" срез_проекта)" ]
 }
 
 # Срез пакета — довод (после кнопки) или HEAD; срез проекта — из записи хода, резавшего этот
@@ -576,6 +589,41 @@ train_live_refusal() { # $1=код живой выборки $2=журнал в�
     TRAIN_GATES="$TRAIN_STATE"
 }
 
+# Итог постоянного прогона (демон master-gates.sh) вместо своего выбора среза. Только по ключу
+# паспорта TRAIN_TAKE_MASTER_GATES=1; годной строки нет — пусто, поезд судит сам. Строка берёт
+# пару среза себе: ворота идут на ней, а не на HEAD master.
+train_take_master_gates() { # $1=каталог журнала $2=sha пакета из довода → TRAIN_TAKEN_*; 1 — годной нет
+    local found judge
+    TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED=""
+    [ "${TRAIN_TAKE_MASTER_GATES:-0}" = 1 ] || return 1
+    judge=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" judge-id "$SCRIPTS_REAL") || return 1
+    found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" master-gates "$1/постоянный-прогон.jsonl" \
+        "$PROJECT_DIR" "$PACKAGE_DIR" "$PROJECT_DIR/$TRAIN_CONFIG" "$TRAIN_PREV_PROJECT" "$judge" "$2" 2> /dev/null)
+    [ -n "$found" ] || return 1
+    IFS='|' read -r TRAIN_SLICE_PROJECT TRAIN_SLICE_PACKAGE TRAIN_TAKEN_TS TRAIN_TAKEN_SELECTED TRAIN_TAKEN_QUARANTINED <<< "$found"
+    say "замок 1 · взят итог постоянного прогона ${TRAIN_SLICE_PROJECT:0:8} от $TRAIN_TAKEN_TS, ворота не гоняю"
+}
+
+# Взятая строка: срез уже судил демон тем же судьёй; ядро (стоп-список, секунды) идёт всё равно.
+train_gates_taken() { # $1=журнал ворот → 0 пустить, 1 стоп
+    local rc t0
+    local -x PROJECT_DIR="$TRAIN_TREE" HARNESS_STARTER="$PACKAGE_VIEW"
+    judge_cards "$TRAIN_TREE" "$1"
+    t0=$(date +%s)
+    train_core "$TRAIN_TREE" "$1"; rc=$?
+    TRAIN_SEC_CORE=$(( $(date +%s) - t0 ))
+    case "$rc" in
+        1) TRAIN_STATE="красное ядро" ;;
+        2) TRAIN_STATE="не дошли"; say "ОТКАЗ: ядро поезда не дошло за потолок — «${TRAIN_CORE#не дошло: }»; журнал: $1" ;;
+        *) TRAIN_GATES="зелёные" TRAIN_SEC_SELECTION=0 TRAIN_SELECTED=$TRAIN_TAKEN_SELECTED TRAIN_RED=0
+           TRAIN_QUARANTINED_NAMES=$(sed 's/;/, /g' <<< "$TRAIN_TAKEN_QUARANTINED")
+           TRAIN_QUARANTINED=$(printf '%s' "$TRAIN_TAKEN_QUARANTINED" | tr ';' '\n' | grep -c .)
+           return 0 ;;
+    esac
+    TRAIN_GATES="$TRAIN_STATE"
+    return 1
+}
+
 train_gates() { # $1=каталог журнала → 0 пустить, 1 стоп
     local rc
     if ! train_commit_ok "$TRAIN_SLICE_PROJECT" || ! train_commit_ok "$TRAIN_PREV_PROJECT"; then
@@ -585,7 +633,8 @@ train_gates() { # $1=каталог журнала → 0 пустить, 1 ст�
     fi
     train_slice_tree || return 1
     TRAIN_GATES_LOG="$1/release-train-gates-$(date +%Y%m%d-%H%M%S)-$BASHPID.log"
-    train_judge_slice "$TRAIN_TREE" "$TRAIN_GATES_LOG"; rc=$?
+    if [ -n "$TRAIN_TAKEN_TS" ]; then train_gates_taken "$TRAIN_GATES_LOG"; rc=$?
+    else train_judge_slice "$TRAIN_TREE" "$TRAIN_GATES_LOG"; rc=$?; fi
     [ "$rc" = 0 ] && { train_live "$TRAIN_GATES_LOG"; rc=$?; [ "$rc" = 0 ] || train_live_refusal "$rc" "$TRAIN_GATES_LOG"; [ "$rc" = 0 ] || rc=1; }
     train_slice_tree_remove
     return "$rc"
@@ -608,17 +657,26 @@ train_board() { # $1=каталог журнала $2=sha пакета из до
     TRAIN_STARTED=$(date +%s)
     take_train_lock "$1" || return 1
     train_sweep_trees
-    take_merge_queue_lock "$1" "$3" || return 1
-    take_release_mark
-    train_cut_slice "$1" "$2"; rc=$?
-    release_merge_queue_lock
-    [ "$rc" = 0 ] || return 1
-    say "замок очереди слияния отпущен: срез снят, слияния идут, пока судятся ворота"
+    # Пара среза в журнале поезда (её записал ход по метке очереди) читается без замка: master и
+    # HEAD пакета заново не читаются. Нет пары — срез проекта снимается под замком очереди.
+    if train_pair_in_journal "$1" "$2"; then
+        say "замок очереди не нужен: пара среза из журнала поезда"
+        take_release_mark
+        train_cut_slice "$1" "$2" || return 1
+    else
+        take_merge_queue_lock "$1" "$3" || return 1
+        take_release_mark
+        train_cut_slice "$1" "$2"; rc=$?
+        release_merge_queue_lock
+        [ "$rc" = 0 ] || return 1
+        say "замок очереди слияния отпущен: срез снят, слияния идут, пока судятся ворота"
+    fi
     if ! train_previous_release "$1"; then
         say "ОТКАЗ: прошлого выпуска нет — поезд не идёт; первая публикация — bash scripts/publish.sh --первая"
         return 1
     fi
     say "прошлый выпуск: $TRAIN_PREV_TAG, проект $TRAIN_PREV_PROJECT ($TRAIN_PREV_LINK)"
+    train_take_master_gates "$1" "$2"
     PAKET_SHA="$TRAIN_SLICE_PACKAGE"
     train_package_view "$PAKET_SHA" || return 1
     train_gates "$1" || return 1
@@ -907,6 +965,11 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     # отвечать, из какого состояния пакета собрана (ревью кода 12.09.2026, №12).
     [ -n "$hesh" ] || { say "ОТКАЗ: не разобран вывод сборщика, хэш пакета пуст"; return 1; }
     say "замок 4 · собрано: $itog"
+    # Запись «Что нового» поезда — файл сборки: ложится до индекса, и все пути (бой, --заметки,
+    # --сухо, --чек-лист) судят и публикуют именно её, а не файл пакета.
+    if [ -n "${TRAIN_NOTES_FILE:-}" ]; then
+        cp -- "$TRAIN_NOTES_FILE" "$sborka/ЧТО-НОВОГО.md" || { say "ОТКАЗ: заметки поезда не положены в сборку"; return 1; }
+    fi
     # Новый манифест написал сборщик по собранному дереву.
     сказать_смену_слоя1 "$proshlyj" "$(LC_ALL=C sort "$sborka/harness/self/MANIFEST.sha256" 2>/dev/null)"
 
@@ -2585,7 +2648,8 @@ PY
         proba_stend "$1" "$2" --проверка --поезд
     }
     ZAMOK2_EST='замок 2 · согласие владельца на публикацию есть'
-    # И-6, К-2: замок 2 поезда судит настоящий deploy_guard — годное открывает, остальное — отказ.
+    # И-6, К-2: замок 2 поезда судит настоящий deploy_guard. Согласия допуск не судит (слово
+    # владельца 03.12/04.12): годная, чужая и негодная запись открывают; «Стоп» и «останови поезд» — отказ.
     for SLUCHAJ in годное снятое чужой-id не-согласие стоп; do
         PC="$T/поезд-целиком-$SLUCHAJ"
         VHOD=""
@@ -2600,10 +2664,10 @@ PY
             не-согласие) proba_soglasie_poezda "$PC" 5003 "п" ;;
         esac
         OUT=$(proba_poezd_hod "$PC" "$SUDYA_POEZDA")
-        if [ "$SLUCHAJ" = годное ]; then
+        if [ "$SLUCHAJ" != снятое ] && [ "$SLUCHAJ" != стоп ]; then
             if printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST"; then
-                echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — годное согласие в окне расписания открывает замок 2 без кнопки"
-            else echo "  ПЛОХО поезд целиком: годное согласие не открыло замок 2: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
+                echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — запись «$SLUCHAJ», «Стопа» нет: замок 2 открыт без кнопки"
+            else echo "  ПЛОХО поезд целиком: запись «$SLUCHAJ» без «Стопа» не открыла замок 2: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
         elif ! printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST" && printf '%s' "$OUT" | grep -q '^ОТКАЗ:' \
              && printf '%s' "$OUT" | grep -q 'ворота не начаты' && printf '%s' "$OUT" | grep -q 'согласия поезда' \
              && ! printf '%s' "$OUT" | grep -q 'замок 1 · ворота поезда'; then
@@ -2620,15 +2684,13 @@ PY
        && printf '%s' "$ITOG3" | grep -q 'поезд' && printf '%s' "$ITOG3" | grep -qw '1'; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — замок 3 огласил непроверенное, «все проверены» не сказано, итог поезда с числом 1"
     else echo "  ПЛОХО поезд целиком: замок 3 (итог «$ITOG3»): $(printf '%s' "$OUT" | grep -E 'замок 3|•|ОТКАЗ' | tail -5 | tr '\n' ' ')"; ok=0; fi
-    # F10: оглашение непроверенного держит ОСНОВАНИЕ замка 2, а не флаг --поезд. Согласия поезда
-    # нет, замок 2 открыт ручкой (уровень «полный») — замок 3 отказывает до ворот, в чек-листе, и
-    # публичная ветка стоит. Боевой ход, не проверка: улика — вершина удалённого.
+    # F10: оглашение непроверенного держит ОСНОВАНИЕ замка 2, а не флаг --поезд. Допуск поезда
+    # не дан (выключатель RELEASE_TRAIN_AT пуст — согласия допуск не судит), замок 2 открыт ручкой
+    # (уровень «полный») — замок 3 отказывает до ворот, в чек-листе, и публичная ветка стоит.
+    # Боевой ход, не проверка: улика — вершина удалённого.
     PC="$T/поезд-без-согласия"
     proba_poezd_celikom "$PC"
-    # Ни записи, ни слова согласия: без записи судится последнее слово журнала входящих.
-    rm -f "$PC/release-train-consent.json"
-    : > "$PC/inbox.jsonl"
-    printf 'AUTOMATION_LEVEL="full"\n' >> "$PC/харнес.conf"
+    printf 'AUTOMATION_LEVEL="full"\nRELEASE_TRAIN_AT=""\n' >> "$PC/харнес.conf"
     BYLO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
     OUT=$(proba_stend "$PC" "$SUDYA_POEZDA" --поезд)
     STALO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
@@ -2678,6 +2740,18 @@ if [ "${1:-}" = "--поезд" ]; then
     TRAIN=1; TRAIN_ARG="${2:-}"
 elif [ "$CHECK_ONLY" = 1 ] && [ "${2:-}" = "--поезд" ]; then
     TRAIN=1; TRAIN_ARG="${3:-}"
+fi
+# Запись «Что нового» поезда едет файлом в выпуске, а не в пакете: --заметки-поезда <путь>.
+TRAIN_NOTES_FILE=""
+if [ "$TRAIN" = 1 ]; then
+    for ((i = 1; i < $#; i++)); do
+        [ "${!i}" = "--заметки-поезда" ] && { j=$((i + 1)); TRAIN_NOTES_FILE="${!j}"; }
+    done
+    [ "$TRAIN_ARG" = "--заметки-поезда" ] && TRAIN_ARG=""
+    if [ -n "$TRAIN_NOTES_FILE" ]; then
+        TRAIN_NOTES_FILE=$(readlink -f -- "$TRAIN_NOTES_FILE")
+        [ -f "$TRAIN_NOTES_FILE" ] || { say "ОТКАЗ: файл заметок поезда не найден: $TRAIN_NOTES_FILE"; exit 1; }
+    fi
 fi
 # Первая публикация — особый случай, и решает его владелец, а не скрипт.
 # Публичной ветки ещё нет: отсекать нечего, и замок 3 судить не по чему.
@@ -2759,7 +2833,7 @@ if [ "$TRAIN" = 1 ]; then train_guard_args; TRAIN_GUARD_ARGS+=(--поезд-со
 PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
         --публикация "$PACKAGE_DIR" "${TRAIN_GUARD_ARGS[@]}" $PREFLIGHT_ASK 2>&1) || {
     say "ОТКАЗ: $PREFLIGHT_REFUSAL"
-    [ "$TRAIN" = 1 ] && say "после кнопки «Да» — тот же срез: bash scripts/publish.sh --поезд $TRAIN_SLICE_PACKAGE"
+    [ "$TRAIN" = 1 ] && say "после кнопки «Да» — тот же срез: bash scripts/publish.sh --поезд $TRAIN_SLICE_PACKAGE${TRAIN_NOTES_FILE:+ --заметки-поезда $TRAIN_NOTES_FILE}"
     exit 1
 }
 [ "$TRAIN" = 1 ] || zamok_vorot "${LOG_DIR:?пуст LOG_DIR — не прочитан паспорт установки}" || exit 1

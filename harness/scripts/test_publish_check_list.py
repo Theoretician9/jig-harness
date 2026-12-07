@@ -787,6 +787,93 @@ def case_bare_run_notes_before_button(root):
     assert "gates.sh" not in y.called(), f"ход звал ворота при не том номере:\n{y.called()}"
 
 
+# ── Поезд не ждёт очередь слияния (06.12: поезд стоял с 10:50 — «очередь слияния занята») ──
+def train_yard(root: Path) -> Yard:
+    """Двор, который `--проверка --поезд` проходит целиком: ядро поезда, согласие поезда."""
+    y = Yard(root)
+    write(y.project / "harness/config/release-train.yaml",
+          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n  - { имя: пусто, команда: 'true' }\n"
+          "согласие: { срок_среза_ч: 24 }\nокно_срезов: 20\n")
+    git(y.project, "add", "-A")
+    git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
+    y.train_consent()
+    return y
+
+
+NOTES_6V_OK = "замок 6в · заметки выпуска простым языком есть, номер v0.1.0 совпадает"
+
+
+def case_train_notes_file_judged(root):
+    # Запись «Что нового» поезда едет в выпуске: release-train.py кладёт файл в довод
+    # `--заметки-поезда`, publish.sh — в сборку после build-public, до замка 6в, во всех путях
+    # (чек-лист, ранний суд до кнопки, сухой прогон, бой). Пакет её не несёт.
+    # Зелёным оставит: файл довода не кладётся (судится пакет) или кладётся не во все сборки.
+    y = train_yard(root)
+    y.spoil_notes_number()
+    sha = git(y.package, "rev-parse", "HEAD")
+    good = y.d / "заметки-поезда.md"
+    write(good, notes("Выпуск 0.1.0: запись поезда"))
+    rc, out, _ = y.run("--проверка", "--поезд", sha, "--заметки-поезда", str(good))
+    assert rc == 0 and "ОТКАЗ" not in out, f"пакет 0.2.0, файл поезда 0.1.0 — код {rc}:\n{out}"
+    assert out.count(NOTES_6V_OK) == 3, f"6в судил файл поезда не во всех трёх сборках:\n{out}"
+    # Обратная сторона: пакет годен, файл поезда с чужим номером — 6в судит файл, а не пакет.
+    z = train_yard(root / "обратный")
+    bad = z.d / "заметки-поезда.md"
+    write(bad, notes("Выпуск 0.3.0: чужой номер"))
+    rc, out, _ = z.run("--проверка", "--поезд", git(z.package, "rev-parse", "HEAD"), "--заметки-поезда", str(bad))
+    assert rc == 1 and re.search(r"замок 6в .*0\.3\.0.*v0\.1\.0", out), \
+        f"файл поезда 0.3.0 при годном пакете — 6в не отказал по файлу (код {rc}):\n{out}"
+
+
+def case_train_pair_no_queue_lock(root):
+    # Срез с парой в журнале поезда (train.cut хода) publish.sh режет без замка очереди слияния:
+    # пару согласовала метка очереди. Замок держат — поезд не ждёт и знака «выпуск ждёт» не кладёт.
+    # Зелёным оставит: train_board берёт замок и при паре из журнала (ждёт MERGE_QUEUE_WAIT_MIN).
+    import fcntl
+    y = train_yard(root)
+    # Пара — коммит с ядром поезда; master ушёл дальше: срез судится по паре журнала, а не по master.
+    git(y.project, "commit", "-q", "--allow-empty", "-m", f"после среза\n\nDev-Map: {CARD_DONE}")
+    sha = git(y.package, "rev-parse", "HEAD")
+    pair = git(y.project, "rev-parse", "master~1")
+    row = {"v": 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%S+05:00"), "src": "scripts/release-train.py",
+           "event": "train.cut", "outcome": "ok",
+           "data": {"прицепов": 1, "без_метки": False, "срез_проекта": pair, "срез_пакета": sha}}
+    with (y.log / "release-train.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    with open(y.log / "merge-queue.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        rc, out, sec = y.run("--проверка", "--поезд", sha)
+    assert "очередь слияния занята" not in out and "замок очереди слияния взят" not in out, \
+        f"пара в журнале, а поезд брал замок очереди:\n{out}"
+    assert f"срез: проект {pair}, пакет {sha}" in out, f"срез не пара журнала:\n{out}"
+    assert rc == 0 and sec < 45, f"код {rc}, {sec:.0f} с:\n{out}"
+    assert not (y.log / "merge-queue" / "выпуск-ждёт").exists(), "знак «выпуск ждёт» положен без замка"
+
+
+def case_train_unlocked_pair_not_trusted(root):
+    # Ход без меток очереди пишет пару (master, HEAD), прочитанную без замка, и в train.cut
+    # («без_метки»), и в отказ хода train.day. Отказ хода — не пара среза: прочитанная посреди
+    # слияния (master уже с веткой, пакет ещё без неё), она увезла бы рассогласованный выпуск.
+    # Зелёным оставит: train_journal_find верит любой строке со срезом пакета, кроме «без_метки».
+    y = train_yard(root)
+    git(y.project, "commit", "-q", "--allow-empty", "-m", f"после среза\n\nDev-Map: {CARD_DONE}")
+    sha = git(y.package, "rev-parse", "HEAD")
+    master, stale = git(y.project, "rev-parse", "master"), git(y.project, "rev-parse", "master~1")
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S+05:00")
+    rows = [{"event": "train.cut", "outcome": "ok",
+             "data": {"прицепов": 1, "без_метки": True, "срез_проекта": stale, "срез_пакета": sha}},
+            {"event": "train.day", "outcome": "refused",
+             "data": {"состояние": None, "решение": "не поехал", "причина": "нет согласия",
+                      "срез_проекта": stale, "срез_пакета": sha}}]
+    with (y.log / "release-train.jsonl").open("a", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps({"v": 1, "ts": ts, "src": "scripts/release-train.py", **row},
+                                ensure_ascii=False) + "\n")
+    rc, out, _ = y.run("--проверка", "--поезд", sha)
+    assert "замок очереди слияния взят" in out, f"пара отказа хода принята за пару среза:\n{out}"
+    assert f"срез: проект {master}, пакет {sha}" in out, f"срез проекта не master под замком:\n{out}"
+
+
 CASES = [
     ("а) чистый двор — 0 находок, все замки названы, < 2 мин, тихо", case_clean),
     ("б) заметки: не тот номер (6в)", case_notes),
@@ -825,6 +912,9 @@ CASES = [
     ("я9) ключи runner — из паспорта, окружение их не подменяет", case_runner_keys_not_from_env),
     ("ш) пакет ушёл за ход — сборка пересобрана и судится, не отказ", case_stale_build_rebuilt),
     ("о) ход без ключей: не тот номер — отказ 6в до кнопки, согласие не спрошено", case_bare_run_notes_before_button),
+    ("ю1) поезд: файл заметок довода — в сборке всех путей, 6в судит его, а не пакет", case_train_notes_file_judged),
+    ("ю2) поезд: пара в журнале — срез без замка очереди слияния, не ждёт", case_train_pair_no_queue_lock),
+    ("ю3) поезд: пара отказа хода (без замка) — не пара среза, срез под замком", case_train_unlocked_pair_not_trusted),
 ]
 
 

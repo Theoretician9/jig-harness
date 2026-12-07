@@ -409,7 +409,10 @@ def built_files(where: Path, onto: str) -> dict[str, str]:
         # Сломанный реестр в master не повод валить подачу исключением: собранных документов
         # не узнать, а красный реестр скажут ворота.
         return {}
-    return {item["собирает"]: item["файл"] for item in records if item.get("собирает")}
+    # `собирает:` — строка или список: один генератор может собирать несколько документов
+    # (build-docs.py). Строку оборачиваем в список, дальше одна форма.
+    return {doc: item["файл"] for item in records if item.get("собирает")
+            for doc in ([item["собирает"]] if isinstance(item["собирает"], str) else item["собирает"])}
 
 
 def run_generator(where: Path, generator: str, *args: str) -> bool:
@@ -547,6 +550,7 @@ RED_LINE = re.compile(r"^(?:  ПЛОХО · (.+?) \(код \d+\)(?: — крас
                       r"|(=== ворота превысили общий предел.*))$", re.M)
 # «  выбрано, не прогнано: N (имя, имя)» — выбранное, но не исполненное: тоже красное для отказа.
 UNRUN_LINE = re.compile(r"^  выбрано, не прогнано: \d+ \((.+)\)$", re.M)
+REFUSAL_TAIL_LINES = 10
 HEAVY_SECS_LINE = re.compile(r"^ *секунды тяжёлой части: ([0-9]+(?:[.,][0-9]+)?)$", re.M)
 
 
@@ -572,6 +576,15 @@ def heavy_seconds(output: str):
     """Секунды тяжёлой части из строки ворот; нет строки (лёгкий выбор) — None."""
     found = HEAVY_SECS_LINE.findall(output)
     return float(found[-1].replace(",", ".")) if found else None
+
+
+def refusal(code: int, output: str, reds: list) -> dict:
+    """Поля отказа выбора. Код ворот не нуль, а красной проверки нет (беда карантина, сбой судьи
+    среза или пула мест) — это «сбой ступени», не «красные»: пустой список красных никому не
+    говорит, что чинить. Код и хвост вывода — в запись: журнал слиятеля их не хранит."""
+    reason = "красные" if reds else "не прогнано" if unrun_names(output) else "сбой ступени"
+    return {"причина": reason, "красные": reds, "ступень": "выбор", "код_ступени": code,
+            "хвост": output.splitlines()[-REFUSAL_TAIL_LINES:]}
 
 
 def run_pre_commit(where: Path, env: dict, report: Report) -> None:
@@ -722,8 +735,7 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
         # Не прогнанное — не красная проверка: на master его не гонять (его там тоже не прогонят)
         # и под «красны на master» не прощать.
         reds = [n for n in red_names(output) if n not in unrun]
-        report.fields.update(причина="красные" if reds or not unrun else "не прогнано",
-                             красные=reds, ступень="выбор")
+        report.fields.update(refusal(returncode, output, reds))
         if unrun:
             report.fields["не_прогнано"] = unrun
         raise Stop(3, "ворота красные")
@@ -923,7 +935,7 @@ def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here
     seconds = [max(sel.get("секунд", 0) - sel.get("ждал_места_с", 0), 0)] if sel else []
     seconds += [scratch.fields["выбор_с"]] if scratch.fields["выбор_с"] is not None else []
     report.fields["выбор_с"] = round(max(seconds), 1) if seconds else None
-    reds = []
+    reds, text = [], ""
     if sel.get("код"):
         text = read_log(folder, "выбор")
         say_tail(text)
@@ -933,7 +945,9 @@ def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here
         raise here_stop
     if sel.get("код") or here_stop:
         reds += scratch.fields["красные"] if here_stop else []
-        report.fields.update(причина="красные", красные=list(dict.fromkeys(reds)), ступень="выбор")
+        text = "\n".join([text, *scratch.fields.get("хвост", [])])
+        code = sel.get("код") or scratch.fields.get("код_ступени")
+        report.fields.update(refusal(code, text, list(dict.fromkeys(reds))))
         raise Stop(3, "ворота красные")
     held = red_names(read_log(folder, "выбор")) + scratch.fields.get("под_карантином", [])
     report.fields["под_карантином"] = list(dict.fromkeys(held))
@@ -1606,7 +1620,7 @@ def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
     if not door.is_file() or (told.is_file() and told.read_text(encoding="utf-8") == mark["пачка"]):
         return
     waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
-    text = (f"Очередь слияния: {minutes:.0f} мин без слияния, пачка {', '.join(mark['ветки'])}, "
+    text = (f"Очередь слияния: {minutes:.0f} мин без движения, пачка {', '.join(mark['ветки'])}, "
             f"заявок {waiting}")
     sent = subprocess.run(["bash", str(door), text[:300]], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
@@ -1614,9 +1628,33 @@ def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
         told.write_text(mark["пачка"], encoding="utf-8")
 
 
+def last_motion(pid: int) -> float:
+    """Время рождения самого молодого живого потомка pid (эпоха, с); потомков нет — 0.
+    Живые долгие ворота рождают процессы, зависшие — нет: по ним отличаем работу от стояния."""
+    boot = next(float(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines()
+                if l.startswith("btime"))
+    newest, queue = 0.0, [pid]
+    while queue:
+        cur = queue.pop()
+        try:
+            for task in Path(f"/proc/{cur}/task").iterdir():
+                queue += [int(c) for c in (task / "children").read_text().split()]
+            if cur == pid:
+                continue
+            # comm может содержать пробелы и скобки: поля считаем после последней «)»
+            fields = Path(f"/proc/{cur}/stat").read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if fields[0] != "Z":
+            newest = max(newest, boot + int(fields[19]) / os.sysconf("SC_CLK_TCK"))
+    return newest
+
+
 def watch_pack_stall(ctx: Context) -> None:
-    """Дежурный: пачка идёт дольше MERGE_QUEUE_STALL_MIN минут — карточка через alert-task.py и
-    весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил); иначе тревога гасится.
+    """Дежурный: пачка без движения дольше MERGE_QUEUE_STALL_MIN минут — карточка через
+    alert-task.py и весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил);
+    иначе тревога гасится. Движение — от метки или рождения потомка слиятеля, что позже: живые
+    ворота четвёртым раундом идут дольше порога (06.12, 07.12 ложная тревога).
     Живость слиятеля — по pid метки: мёртвая метка — дело resolve_orphans, не тревоги."""
     alert = ctx.project / "scripts" / "alert-task.py"
     if not ctx.stall_minutes or not alert.is_file():
@@ -1624,18 +1662,18 @@ def watch_pack_stall(ctx: Context) -> None:
     try:
         mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
         os.kill(mark["слиятель"], 0)
-        minutes = (time.time() - mark["с"]) / 60
+        minutes = (time.time() - max(mark["с"], last_motion(mark["слиятель"]))) / 60
     except (FileNotFoundError, ValueError, KeyError, ProcessLookupError):
         minutes = 0
     if minutes <= ctx.stall_minutes:
         argv = ["--resolve=merge-queue:pack-stall"]
         (ctx.queue_dir / "пачка-тревога").unlink(missing_ok=True)
     else:
-        text = (f"Пачка {mark['пачка']} ({', '.join(mark['ветки'])}) идёт {minutes:.0f} мин "
-                f"без итога, раунд ворот {mark['раунд']}; порог MERGE_QUEUE_STALL_MIN="
+        text = (f"Пачка {mark['пачка']} ({', '.join(mark['ветки'])}) без движения {minutes:.0f} мин "
+                f"(итога нет), раунд ворот {mark['раунд']}; порог MERGE_QUEUE_STALL_MIN="
                 f"{ctx.stall_minutes:g}.")
         argv = ["--key=merge-queue:pack-stall", "--watcher", "merge-queue-duty", "--title",
-                f"Очередь слияния: пачка {mark['пачка']} стоит {minutes:.0f} мин", "--text", text]
+                f"Очередь слияния: пачка {mark['пачка']} без движения {minutes:.0f} мин", "--text", text]
         tell_owner_pack_stall(ctx, mark, minutes)
     subprocess.run([sys.executable, str(alert), *argv], capture_output=True, text=True,
                    stdin=subprocess.DEVNULL)
@@ -2441,7 +2479,7 @@ def reject_green(entry: Entry, stop: Stop) -> int:
 def blame(entry: Entry) -> int:
     """Виновная: поля и хвост ворот того прогона, где она последняя."""
     run = entry.red_run
-    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master")
+    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master", "код_ступени", "хвост")
     entry.report.fields.update({k: run.fields[k] for k in keys if k in run.fields})
     entry.out.write(run.text)
     return 3
@@ -2884,7 +2922,9 @@ def merge_released(ctx: Context) -> None:
             prepare_pack(ctx)
         except Stop:
             return
-        pack = claim_pack(ctx)
+        # Знак — как в serve: уступившая пачка вернулась в голову очереди, и без него дежурный
+        # брал её снова, не отпуская замок (06.12: 47 возвратов без ворот, поезд отказал по 1800 с).
+        pack = [] if release_waits(ctx) else claim_pack(ctx)
         if not pack:
             return
         beat(ctx)

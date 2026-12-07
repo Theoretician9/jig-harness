@@ -34,6 +34,15 @@ def путь_плохо(текст: str) -> None:
     print("ПЛОХО · " + текст)
 
 
+# main() кладёт образцы режимов в PANEL_STATE_DIR и берёт там замок живых конфигов: проба —
+# в своём каталоге, а не в живом /var/lib/harness/panel-state.
+import atexit                                               # noqa: E402
+import os                                                   # noqa: E402
+import shutil                                               # noqa: E402
+import tempfile                                             # noqa: E402
+os.environ["PANEL_STATE_DIR"] = tempfile.mkdtemp(prefix="install-new-panel-")
+atexit.register(shutil.rmtree, os.environ["PANEL_STATE_DIR"], True)
+
 спец = importlib.util.spec_from_file_location(
     "доустановка", КОРЕНЬ / "scripts" / "install-new.py")
 доустановка = importlib.util.module_from_spec(спец)

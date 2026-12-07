@@ -595,6 +595,21 @@ def case_kinds_red_selection(tmp: Path) -> None:
     s.finish()
 
 
+def case_kinds_selection_fails_unnamed(tmp: Path) -> None:
+    # Поломка: выбор runner вышел кодом 1 без строки красной (беда карантина) — отказ «красные»
+    # с пустым списком, ни кода ступени, ни хвоста вывода в записи.
+    print("(к2б) RUNNER_KINDS=ворота: выбор на runner — код 1 без красной")
+    quar = "  ПЛОХО · карантин: сроки присмотра — карточки нет в карте (карточка hr.x)"
+    s = RunnerStand(tmp / "к2б", kinds="ворота",
+                    answers=[{"ступени": {"выбор": {"код": 1, "красные": [], "вывод": quar + "\n"}}}])
+    branch, _ = branch_with(s, "k2b", {"scripts/node_lib.py": GREEN_CHANGE.format("к2б")})
+    code, data, _ = s.queue(branch, "--json")
+    check("(к2б) код 3, причина «сбой ступени», красных нет, код ступени 1, хвост с бедой, машина runner",
+          (3, "сбой ступени", [], 1, True, "runner"),
+          (code, data.get("причина"), data.get("красные"), data.get("код_ступени"),
+           quar in (data.get("хвост") or []), data.get("машина")))
+    s.finish()
+
 
 def case_kinds_quarantine_new_red(tmp: Path) -> None:
     # БОЛЬНОЙ СЛУЧАЙ 03.12.2026: красные под карантином master входили в master, поезд их ловил у копии.
@@ -758,7 +773,8 @@ def case_journal_registered(_tmp: Path) -> None:
 
 CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, case_shadow_match_and_count,
          case_shadow_late_old_pair, case_shadow_flake,
-         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_quarantine_new_red,
+         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
+         case_kinds_quarantine_new_red,
          case_kinds_here_split,
          case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_journal_registered)
 

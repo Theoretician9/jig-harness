@@ -16,7 +16,7 @@ writer would answer 6 to every case — green by form, not by rule.
 
     python3 scripts/test_alert_task.py                 # all sections
     python3 scripts/test_alert_task.py --section door  # door|weights|tgsend|patterns|senders|storm
-    python3 scripts/test_alert_task.py --section session,badq  # parts: session|empty|drainceil|badq|k5|stormj|retired|watcherceil
+    python3 scripts/test_alert_task.py --section session,badq  # parts: session|watchsession|empty|drainceil|badq|k5|stormj|retired|watcherceil
     python3 scripts/test_alert_task.py --capture-reference <door.sh>
 
 Doors for mutation runs ([[probe-loads-the-live-mechanism]]):
@@ -544,6 +544,7 @@ def section_door(tmp: Path) -> None:
     section_pause(tmp)
     section_parallel(tmp)
     section_session(tmp)
+    section_watcher_in_session(tmp)
     section_empty_line(tmp)
     section_drain_ceiling(tmp)
     section_watcher_ceiling(tmp)
@@ -686,6 +687,87 @@ def section_session(tmp: Path) -> None:
                                                     "tool_input": {"command": command}}),
                                   capture_output=True, text=True, env=clean_env(), timeout=60)
             check(f"guard_bash: «{command[:70]}» → {verdict}", verdict, done.returncode)
+
+
+def section_watcher_in_session(tmp: Path) -> None:
+    """A watcher's alert must not be lost because a session launched the watcher
+    (gates under a helper run remote-run.py; 285 alerts refused 29.11-06.12,
+    .tasks/hr.outcome-slo-watch/). The carrier: the NEAREST project script above
+    the writer decides. A watcher of the writer's own tree passes; a shell
+    typed by the shift, a probe, a script outside the tree and the pass-through
+    door tg_send.sh (its key comes from ITS caller) do not."""
+    print("── сторож, запущенный из сессии: тревога доходит (hr.outcome-slo-watch) ──")
+    st = Stand(tmp / "watcher-in-session")
+    bash = shutil.which("bash") or "/bin/bash"
+    launchers = st.base / "launchers"
+    launchers.mkdir()
+    (launchers / "claude").symlink_to(bash)
+    tree = st.base / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    writer = tree / "scripts" / "alert-task.py"
+    shutil.copy2(WRITER, writer)
+    forward = '#!/bin/bash\n"$@"; exit $?\n'         # forks: the writer sees this script as parent
+    for script in (tree / "scripts" / "stand-watch.sh", tree / "scripts" / "tg_send.sh",
+                   tree / "scripts" / "test_stand.sh", st.base / "outside-watch.sh"):
+        script.write_text(forward, encoding="utf-8")
+
+    def chain(*scripts: Path, args: tuple = (), **extra) -> int:
+        links = [part for s in scripts for part in (bash, str(s))]
+        done = subprocess.run([str(launchers / "claude"), "-c",
+                               'env -u CLAUDE_CODE_SESSION_ID "$@"; rc=$?; exit $rc', "claude",
+                               *links, sys.executable, str(writer), *args],
+                              env=st.env(HARNESS_CARDS_LIB=str(CARDS_DIR), **extra),
+                              capture_output=True, text=True, timeout=60, cwd=str(st.base))
+        return done.returncode
+
+    def raise_via(key: str, *scripts: Path) -> int:
+        return chain(*scripts, args=("--key", key, "--title", f"Беда {key}", "--text", "t"))
+
+    watch = tree / "scripts" / "stand-watch.sh"
+    rc = raise_via("wis:watch", watch)
+    check("сторож своего дерева под claude: --key — код 0, карточка заведена", (0, 1),
+          (rc, len(st.by_source("wis:watch"))))
+    rc = chain(watch, args=("--resolve", "wis:watch"))
+    check("сторож своего дерева под claude: --resolve — код 0", 0, rc)
+    check("после --resolve сторожа --is-green 0", 0, st.run("--is-green", "wis:watch")[0])
+    timeout = shutil.which("timeout") or "/usr/bin/timeout"
+    done = subprocess.run([str(launchers / "claude"), "-c",
+                           'env -u CLAUDE_CODE_SESSION_ID "$@"; rc=$?; exit $rc', "claude",
+                           bash, str(watch), timeout, "30", sys.executable, str(writer),
+                           "--key", "wis:wrap", "--title", "t", "--text", "t"],
+                          env=st.env(HARNESS_CARDS_LIB=str(CARDS_DIR)),
+                          capture_output=True, text=True, timeout=60, cwd=str(st.base))
+    check("сторож → timeout 30 → писатель (run-in-checks-slice.sh): обёртка прозрачна, код 0",
+          0, done.returncode)
+    rc = raise_via("wis:door", watch, tree / "scripts" / "tg_send.sh")
+    check("сторож → дверь tg_send.sh → писатель: код 0, карточка заведена", (0, 1),
+          (rc, len(st.by_source("wis:door"))))
+    for key, scripts, name in (
+            ("wis:bare-door", (tree / "scripts" / "tg_send.sh",), "дверь tg_send.sh без сторожа"),
+            ("wis:probe", (tree / "scripts" / "test_stand.sh",), "проба test_*"),
+            ("wis:outside", (st.base / "outside-watch.sh",), "скрипт вне дерева писателя"),
+            ("wis:shell", (), "оболочка смены без скрипта")):
+        before = sha1(st.map)
+        rc = raise_via(key, *scripts)
+        check(f"{name} под claude: --key — код 6, карта не тронута", (6, before), (rc, sha1(st.map)))
+    # Над claude стоят скрипты харнеса (claude-run.sh, session-warden.sh): они
+    # не звонящий — иначе любая оболочка смены прошла бы.
+    before = sha1(st.map)
+    done = subprocess.run([bash, str(watch), str(launchers / "claude"), "-c",
+                           'env -u CLAUDE_CODE_SESSION_ID "$@"; rc=$?; exit $rc', "claude",
+                           sys.executable, str(writer), "--key", "wis:above", "--title", "t", "--text", "t"],
+                          env=st.env(HARNESS_CARDS_LIB=str(CARDS_DIR)),
+                          capture_output=True, text=True, timeout=60, cwd=str(st.base))
+    check("сторож НАД claude не в счёт: --key — код 6, карта не тронута", (6, before),
+          (done.returncode, sha1(st.map)))
+    # Демон, отпущенный сессией через setsid: предка claude нет, переменная унаследована.
+    for key, script, verdict in (("wis:env", watch, 0), ("wis:env-probe", tree / "scripts" / "test_stand.sh", 6)):
+        done = subprocess.run([bash, str(script), sys.executable, str(writer), "--key", key,
+                               "--title", "Беда", "--text", "t"],
+                              env=st.env(HARNESS_CARDS_LIB=str(CARDS_DIR), CLAUDE_CODE_SESSION_ID="x"),
+                              capture_output=True, text=True, timeout=60, cwd=str(st.base))
+        check(f"{script.name} с CLAUDE_CODE_SESSION_ID без claude: --key — код {verdict}",
+              verdict, done.returncode)
 
 
 # ── review r1 (R1-02): a line without tasks loses the intent ─────────────────
@@ -1973,7 +2055,8 @@ SECTIONS = {"door": section_door, "weights": section_weights, "tgsend": section_
             "patterns": section_patterns, "senders": section_senders, "storm": section_storm}
 # Parts of the sections above, callable alone: a mutation run judges one case
 # group in seconds instead of the whole door section (70 s).
-PARTS = {"session": section_session, "empty": section_empty_line,
+PARTS = {"session": section_session, "watchsession": section_watcher_in_session,
+         "empty": section_empty_line,
          "drainceil": section_drain_ceiling, "badq": section_bad_queue_row,
          "k5": section_k5, "stormj": section_storm_journal, "retired": section_retired_watcher,
          "watcherceil": section_watcher_ceiling}

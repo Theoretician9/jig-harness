@@ -292,6 +292,7 @@ done
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
 проверка "поезд судит живое на машине" bash scripts/test_publish_live_on_machine.sh
 проверка "повтор поезда гоняет только красные" bash scripts/test_publish_train_rerun_reds.sh
+проверка "поезд берёт зелёный итог постоянного прогона" python3 scripts/test_train_takes_master_gates.py
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
@@ -313,6 +314,8 @@ done
 проверка "хук копит провалы" bash scripts/test_precommit_accumulates.sh
 проверка "общий индекс после личного коммита" bash scripts/test_post_commit_heal_index.sh
 проверка "контейнеры в отчёте старта" bash scripts/test_session_state_containers.sh
+проверка "поезд в отчёте старта" bash scripts/test_session_state_train.sh
+проверка "порог ротации 200 тыс." python3 scripts/test_rotate_default.py
 проверка "первая задача: путь продукта" bash scripts/test_first_task_product_path.sh
 проверка "пул мест-проба" bash scripts/test_heavy_slot.sh
 проверка "известный отказ хоста" bash scripts/test_session_known_failed.sh

@@ -8,6 +8,7 @@ HARNESS_MODE из ФАЙЛА harness.conf, не из окружения: окр�
     python3 scripts/lib/harness_modes.py gated <id>        # «режим <имя>» или пусто
     python3 scripts/lib/harness_modes.py check-name <имя>  # 0 есть, 2 нет, 3 черновик
     python3 scripts/lib/harness_modes.py current           # HARNESS_MODE из harness.conf или пусто
+    python3 scripts/lib/harness_modes.py save-samples      # образцы пакета по ключам режимов -> PANEL_STATE_DIR
 """
 import contextlib
 import fcntl
@@ -56,6 +57,79 @@ def mode_keys(mode: str = "") -> set:
         return set()
     entry = entry_of(load(), mode)
     return {f"{name}:{key}" for name in FILES for key in (entry.get(name) or {})}
+
+
+def all_keys(data: dict) -> list:
+    """[(файл, ключ)] ЛЮБОГО режима: слепок и вход без слепка покрывают их все."""
+    seen = []
+    for entry in (data.get("режимы") or {}).values():
+        for name in FILES:
+            for key in (entry or {}).get(name) or {}:
+                if (name, key) not in seen:
+                    seen.append((name, key))
+    return seen
+
+
+class SamplesError(Exception):
+    pass
+
+
+def samples_path() -> Path:
+    """Образцы ключей режимов лежат и в каталоге состояния панели: служба панели живёт с
+    ProtectHome=yes, и поднятый ею через sudo root пакета в /home не видит (улика 05.12)."""
+    return Path(config.panel_state_dir()) / "образцы-режимов.json"
+
+
+def package_samples(keys: list) -> dict:
+    """{файл: {ключ: значение}} из образцов пакета; пакета не видно — OSError."""
+    import yaml
+    sample_dir = config.katalog_paketa() / "harness" / "config"
+    conf = config.из_текста((sample_dir / "harness.conf").read_text(encoding="utf-8"))
+    docs = {name: yaml.safe_load((sample_dir / name).read_text(encoding="utf-8")) or {}
+            for name in FILES if name != "harness.conf"}
+    out: dict = {}
+    for name, key in keys:
+        out.setdefault(name, {})[key] = conf.get(key) if name == "harness.conf" else dotted(docs[name], key)
+    return out
+
+
+def dotted(data: dict, path: str):
+    section, _, key = path.partition(".")
+    if not key:
+        return data.get(section)
+    value = data.get(section)
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def save_samples() -> Path:
+    """Сохранить образцы пакета по всем ключам режимов туда, где их видит служба панели.
+    Зовёт обновление (install-new.py) после каждой раскладки: пакет тогда виден и свеж."""
+    import json
+    import panel_writer
+    path = samples_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(package_samples(all_keys(load())), ensure_ascii=False, indent=1) + "\n"
+    panel_writer.записать_атомарно(path, text)
+    return path
+
+
+def sample_values(keys: list) -> dict:
+    """Образцы пакета, если он виден; иначе — сохранённые обновлением. Ключа, которого нет в
+    сохранённых (режим получил его позже обновления), нет и в ответе: смена его не трогает."""
+    import json
+    try:
+        return package_samples(keys)
+    except OSError:
+        pass
+    try:
+        saved = json.loads(samples_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError) as why:
+        raise SamplesError(
+            f"образцы режимов не прочитаны: пакета {config.katalog_paketa()} не видно, а в "
+            f"{samples_path()} их нет ({why.__class__.__name__}); положить: "
+            f"python3 scripts/lib/harness_modes.py save-samples (от агента, вне песочницы панели)")
+    return {name: {key: (saved.get(name) or {}).get(key) for n, key in keys if n == name}
+            for name in {n for n, _ in keys}}
 
 
 def conf_keys_of_current() -> set:
@@ -169,7 +243,10 @@ def main(argv: list) -> int:
     if argv == ["current"]:
         print(current_mode())
         return 0
-    print("harness_modes.py gated <id> | check-name <имя> | current", file=sys.stderr)
+    if argv == ["save-samples"]:
+        print(save_samples())
+        return 0
+    print("harness_modes.py gated <id> | check-name <имя> | current | save-samples", file=sys.stderr)
     return 2
 
 

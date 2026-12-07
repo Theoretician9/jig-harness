@@ -161,6 +161,8 @@ if [ "${1:-}" = "--всё" ]; then
 проверка "тяжёлая-проба" python3 scripts/probe_heavy.py
 echo "  секунды тяжёлой части: 3"
 fi
+# MQ_STUB_QUAR_BAD: беда карантина — строка суда gates-quarantine.py и код 1 без красной проверки.
+[ -z "${MQ_STUB_QUAR_BAD:-}" ] || { echo "  ПЛОХО · карантин: сроки присмотра — карточки нет в карте (карточка hr.x)"; exit 1; }
 [ -z "$unrun" ] || { printf '  выбрано, не прогнано: 1 (%s)\\n' "$unrun"; red=1; }
 [ -f QUARANTINE.txt ] && [ -z "$unrun" ] && red=$fresh
 exit $red
@@ -736,6 +738,26 @@ def case_bad_call(tmp: Path) -> None:
     s.change(wt, "a.txt", "a-x\n")
     git(s.proj, "checkout", "-q", "-b", "чужая")
     check("основное не на master — код 2", 2, s.queue(branch)[0])
+
+
+def case_built_files_list(tmp: Path) -> None:
+    # Поломка: `собирает:` списком (генератор нескольких документов) роняет слиятель TypeError
+    # и вся пачка стоит «master-не-стоит».
+    print("собирает: списком")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("merge_queue_probe", QUEUE)
+    mq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mq)
+    s = Stand(tmp / "собирает-списком")
+    s.change(s.proj, "harness/config/mechanisms.yaml",
+             "механизмы:\n- файл: scripts/build-docs.py\n  собирает: [docs/А.md, docs/Б.md]\n"
+             "- файл: scripts/build-one.py\n  собирает: docs/В.md\n- файл: scripts/plain.py\n")
+    try:
+        built = mq.built_files(s.proj, "master")
+    except TypeError as err:
+        built = f"TypeError: {err}"
+    check("каждый документ — своему генератору", {"docs/А.md": "scripts/build-docs.py",
+          "docs/Б.md": "scripts/build-docs.py", "docs/В.md": "scripts/build-one.py"}, built)
 
 
 SAMPLE = "/".join(("harness", "config", "harness.conf"))
@@ -2560,6 +2582,34 @@ def case_duty_serves_orphans(tmp: Path) -> None:
           (0, "", rows, pulse), (code, out, len(s.rows()), (mq_dir(s) / "пульс").stat().st_mtime_ns))
 
 
+def case_duty_release_yield(tmp: Path) -> None:
+    """Дежурный уступает выпуску: при живом знаке «выпуск ждёт» новую пачку не берёт и отпускает
+    замок. 05.12 23:00–06.12 02:10 дежурный pid 9350 брал пачку, ворота уступали знаку, заявки
+    возвращались — и он брал их снова: 47 mq.возврат без ворот, поезд отказал по пределу 1800 с."""
+    # Поломка: merge_released не смотрит знак — дежурный крутит пачку «взял → вернул» без конца
+    # и не выходит (висит), замок занят; при выходе с пачкой — есть mq.возврат.
+    print("ПД-выпуск) дежурный при знаке «выпуск ждёт» не берёт пачку и отдаёт замок")
+    s = Stand(tmp / "ПДв")
+    branches = []
+    for label in ("pdrx", "pdry"):
+        branch, wt = s.tree(label)
+        s.change(wt, f"{label}.txt", f"{label}\n")
+        write_request(s, "заявки", branch, wt)
+        branches.append(branch)
+    release = subprocess.Popen(["sleep", "300"])
+    try:
+        (mq_dir(s) / "выпуск-ждёт").write_text(f"{release.pid} {int(time.time())}\n", encoding="utf-8")
+        code, _, _ = collect(spawn(s, "--дослужить"), timeout=30)
+        returns = sum(len(rows_of(s, b, "mq.возврат")) for b in branches)
+        check("ПД-выпуск: код 0, замок свободен, заявки на месте, ворот и возвратов нет",
+              (0, True, 2, [], 0, 0),
+              (code, lock_free(s), len(mq_names(s, "заявки")), mq_names(s, "взяты"),
+               len(s.gate_blocks()), returns))
+    finally:
+        release.kill()
+        release.wait()
+
+
 STUB_ALERT = """import json, os, sys
 with open(os.path.join(os.environ["LOG_DIR"], "alert-calls.jsonl"), "a", encoding="utf-8") as out:
     out.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
@@ -2579,7 +2629,10 @@ def case_duty_pack_stall(tmp: Path) -> None:
     # Поломка: дежурный смотрит после try_lock (стоящая пачка держит замок) — (а) молчит;
     # порог не читается или сравнение перевёрнуто — (а) или (б) краснеет; мёртвый pid метки
     # даёт тревогу — (г); метка пачки не снимается по итогу — (д); весть владельцу не уходит
-    # или уходит на каждом обходе той же пачки — (а).
+    # или уходит на каждом обходе той же пачки — (а); стояние судится по времени пачки, а не
+    # от последнего движения (свежий живой потомок слиятеля) — (е): 06.12 и 07.12 тревога
+    # «стоит 61 мин» легла на пачки, чьи ворота шли живыми четвёртым раундом; зомби-потомок
+    # считается движением — (ж).
     print("ПС) дежурный: пачка стоит дольше порога — тревога, иначе гасит")
     s = Stand(tmp / "ПС")
     Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
@@ -2608,7 +2661,12 @@ def case_duty_pack_stall(tmp: Path) -> None:
 
     check("ПС: дверь канала в проекте стенда — заглушка, не живой tg_send.sh",
           True, (s.proj / "scripts/tg_send.sh").read_text(encoding="utf-8") == STUB_TG)
-    code, calls = duty(time.time() - 61 * 60, os.getpid())
+    # Слиятель без потомков — стоит; слиятель, чей потомок родился сейчас, — работает. Свой
+    # процесс пробы слиятелем не годится: дежурный — его потомок, и он сам выглядел бы движением.
+    idle = subprocess.Popen(["sleep", "300"])
+    busy = subprocess.Popen(["bash", "-c", "sleep 300 & wait"], start_new_session=True)
+    time.sleep(0.5)
+    code, calls = duty(time.time() - 61 * 60, idle.pid)
     raised = [c for c in calls if "--key=merge-queue:pack-stall" in c]
     said = " ".join(sum(raised, []))
     check("ПС(а): пачка 61 мин при пороге 60 и заявках — код 0, одна тревога с пачкой и раундом",
@@ -2618,16 +2676,28 @@ def case_duty_pack_stall(tmp: Path) -> None:
           (1, True, True, True, True),
           (len(news), *(news and ("61 мин" in news[0], by in news[0], "заявок 1" in news[0],
                                   len(news[0]) <= 300) or (False,) * 4)))
-    duty(time.time() - 62 * 60, os.getpid())
+    duty(time.time() - 62 * 60, idle.pid)
     check("ПС(а): второй обход той же пачки — новой вести нет", 1, len(told()))
     for label, started, pid in (
-            ("ПС(б): пачка 5 мин — тревоги нет, гашение", time.time() - 300, os.getpid()),
+            ("ПС(б): пачка 5 мин — тревоги нет, гашение", time.time() - 300, idle.pid),
             ("ПС(в): пачки нет — тревоги нет, гашение", None, 0),
-            ("ПС(г): слиятель метки мёртв — тревоги нет, гашение", time.time() - 7200, 999999)):
+            ("ПС(г): слиятель метки мёртв — тревоги нет, гашение", time.time() - 7200, 999999),
+            ("ПС(е): пачка 61 мин, у слиятеля свежий живой потомок — работает, гашение",
+             time.time() - 61 * 60, busy.pid)):
         tg_log.unlink(missing_ok=True)
         code, calls = duty(started, pid)
         check(label + ", вестей нет", (0, [["--resolve=merge-queue:pack-stall"]], []),
               (code, calls, told()))
+    # Свежий потомок-зомби — не движение: sleep после exec своего ребёнка не собирает.
+    zombie = subprocess.Popen(["bash", "-c", "sleep 0 & exec sleep 300"], start_new_session=True)
+    time.sleep(0.5)
+    code, calls = duty(time.time() - 61 * 60, zombie.pid)
+    check("ПС(ж): пачка 61 мин, у слиятеля только свежий зомби — стоит, тревога",
+          (0, 1), (code, len([c for c in calls if "--key=merge-queue:pack-stall" in c])))
+    idle.kill()
+    os.killpg(busy.pid, signal.SIGKILL)
+    os.killpg(zombie.pid, signal.SIGKILL)
+    idle.wait(), busy.wait(), zombie.wait()
     mark.unlink(missing_ok=True)
     code, _, _ = s.queue(by)
     check("ПС(д): пачка слита — код 0, метки идущей пачки нет", (0, False), (code, mark.exists()))
@@ -4039,6 +4109,25 @@ def case_lq1_unrun_not_held(tmp: Path) -> None:
            len(rows_of(s, branch, "mq.держится"))))
 
 
+def case_selection_fails_unnamed(tmp: Path) -> None:
+    """Ворота выбора вышли не нулём без строки красной проверки (беда карантина: запись на карточку,
+    ушедшую в архив) — отказ не «красные» с пустым списком, а «сбой ступени» с кодом и хвостом."""
+    # Поломка: причина «красные» при «красные» [] — ветку некому чинить, повод не назван (06.12:
+    # 7 отказов подряд, каждый прогон выбора — код 1, красных 0, «бед карантина 1»); код ступени
+    # или хвост вывода не в записи — журнал слиятеля пуст, причину не прочесть.
+    print("сс) выбор вышел кодом 1 без красной — «сбой ступени», код и хвост в записи")
+    s = Stand(tmp / "сс")
+    branch, _ = branch_probe_node(s, "unnamed")
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_QUAR_BAD="1")
+    check("сс: код 3, причина «сбой ступени», красных нет, код ступени 1",
+          (3, "сбой ступени", [], 1), (code, data.get("причина"), data.get("красные"), data.get("код_ступени")))
+    check("сс: хвост вывода несёт строку беды карантина", True,
+          any("ПЛОХО · карантин" in line for line in data.get("хвост") or []))
+    check("сс: журнал merge-queue.jsonl несёт те же причину и хвост", ("сбой ступени", data.get("хвост")),
+          (s.last_data().get("причина"), s.last_data().get("хвост")))
+    check("сс: не держится — беда не красная на master", (None, []), (data.get("держится"), held_names(s)))
+
+
 def case_lq1_unrelated_shift_keeps_held(tmp: Path) -> None:
     """lq1-ж: master сдвинут мимо входов проба-узла, запомненный итог master по ней всё ещё
     красный — держимая не подаётся (горячий круг: тот же отказ на каждой подаче)."""
@@ -4130,7 +4219,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
+         case_n_rollback, case_bad_call, case_built_files_list, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
          case_q5_deliver_keys_once,
          case_r_key_unwritable,
          case_r2_key_root_dir,
@@ -4174,6 +4263,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p37_adaptive_batch_size,
          # дежурный по расписанию дослуживает сирот ушедших сессий
          case_duty_serves_orphans,
+         # дежурный уступает выпуску (06.12: петля «взял → вернул» держала замок, поезд стоял)
+         case_duty_release_yield,
          # тревога: пачка стоит дольше MERGE_QUEUE_STALL_MIN (02.12: 4 ч без слияния)
          case_duty_pack_stall,
          # читаемые пути и узкий повтор (спека пропускной способности очереди §0, §4.0)
@@ -4195,7 +4286,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_lq1_own_fault_not_held, case_lq1_bad_generator,
          case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_fresh_doc_untouched,
          case_lq1_unrelated_shift_keeps_held, case_lq1_helper_resubmits_held, case_lq1_unrun_not_held,
-         case_lq1_fix_merged_releases_held, case_lq1_tidy_merges_released)
+         case_lq1_fix_merged_releases_held, case_lq1_tidy_merges_released,
+         case_selection_fails_unnamed)
 
 
 def shard_of(cases: list, spec: str) -> list:

@@ -16,6 +16,7 @@
 Последняя строка: «ХРАНИЛИЩЕ GIT: путей N, неудач M»; код 0 — все пути зелёные.
 """
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -50,7 +51,9 @@ def write(name: str, text: str) -> None:
     (REPO / name).write_text(text, encoding="utf-8")
 
 
-spec = importlib.util.spec_from_file_location("git_store", HERE / "lib" / "git_store.py")
+# Дверь для мутаций КОПИИ: путь хранилища; по умолчанию живой файл.
+STORE_UNDER_TEST = os.environ.get("GIT_STORE_UNDER_TEST") or str(HERE / "lib" / "git_store.py")
+spec = importlib.util.spec_from_file_location("git_store", STORE_UNDER_TEST)
 store_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(store_module)
 

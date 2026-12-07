@@ -6020,12 +6020,25 @@ print(speed_mode.load_data()["сторож"][sys.argv[2]])
 PY
 }
 
-# Пинок не отвечен, если задач в работе не прибавилось к следующему пинку; после
-# нескольких подряд смена не берёт задачи сама — тогда слово владельцу.
-speed_escalate() {  # в_работе, режим
-    local work="$1" mode="$2" state="$LOG_DIR/speed.unanswered" prev_work="$LOG_DIR/speed.kick.work"
-    local count=0 after gap owner="$LOG_DIR/speed.owner" age=""
-    [ -f "$prev_work" ] && [ "$work" -le "$(cat "$prev_work" 2>/dev/null || echo 999999)" ] \
+# Пинок не отвечен, если задач в работе не прибавилось к следующему пинку и судья
+# с прошлого пинка не записал взятия по метке: взятая и сданная за окно задача
+# из «в работе» уже ушла в очередь слияния, и одного счёта мало. После
+# нескольких неотвеченных подряд смена не берёт задачи сама — тогда слово владельцу.
+speed_escalate() {  # в_работе, режим, эпоха прошлого пинка
+    local work="$1" mode="$2" since="${3:-0}" state="$LOG_DIR/speed.unanswered" prev_work="$LOG_DIR/speed.kick.work"
+    local count=0 after gap owner="$LOG_DIR/speed.owner" age="" taken
+    taken=$(tail -n 3000 "$LOG_DIR/режим-скорости.jsonl" 2>/dev/null | grep '"task.taken"' | python3 -c '
+import datetime, json, sys
+since = float(sys.argv[1])
+rows = []
+for line in sys.stdin:
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        continue
+print(sum(1 for r in rows if (r.get("data") or {}).get("откуда") == "метка"
+          and datetime.datetime.fromisoformat(r["ts"]).timestamp() > since))' "$since" 2>/dev/null)
+    [ -f "$prev_work" ] && [ "${taken:-0}" = 0 ] && [ "$work" -le "$(cat "$prev_work" 2>/dev/null || echo 999999)" ] \
         && count=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
     echo "$count" > "$state"
     echo "$work" > "$prev_work"
@@ -6084,6 +6097,7 @@ speed_kick_step() {
             say "скорость: начатых $count, прошу довести: $take"
             jlog "speed_kick" "$SESSION_ID" "доведи $count: $take"
             HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.kick ok "доведи=$count" "задачи=$take"
+            tr ' ' '\n' <<<"$take" >> "$offered"
         else
             say "скорость: пинок про доведение не ушёл (в панели: $(pane_cmd))"
         fi
@@ -6097,7 +6111,7 @@ speed_kick_step() {
         say "скорость: недобор, прошу взять $count: $take"
         jlog "speed_kick" "$SESSION_ID" "добор $count: $take"
         HARNESS_LOG_DIR="$LOG_DIR" harness_event режим-скорости harness/demons/session-warden.sh speed.kick ok "добор=$count" "задачи=$take" "в_работе=${work:-?}"
-        [[ "$work" =~ ^[0-9]+$ ]] && speed_escalate "$work" "${mode:-?}"
+        [[ "$work" =~ ^[0-9]+$ ]] && speed_escalate "$work" "${mode:-?}" "$last_kick"
         tr ' ' '\n' <<<"$take" >> "$offered"
     else
         say "скорость: пинок про недобор не ушёл (в панели: $(pane_cmd))"

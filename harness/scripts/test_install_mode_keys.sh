@@ -37,7 +37,7 @@ else
 fi
 src=${USTANOVIT_UNDER_TEST:-$pkg/USTANOVIT.sh}
 [ -f "$src" ] || { echo "FAIL: установщик $src не найден — судить нечего"; exit 1; }
-ETALON_COMMIT=fcf41041
+ETALON_COMMIT=8a0f56a9
 fail=0; total=0
 ok()  { total=$((total + 1)); echo "ok:   $1"; }
 bad() { total=$((total + 1)); echo "FAIL: $1"; fail=$((fail + 1)); }

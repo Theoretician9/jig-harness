@@ -176,6 +176,7 @@ model_task:
 # Упоминают дверь канала, но владельцу сами не пишут.
 not_senders:
   scripts/acceptance.py: строка tg_send.sh в списке разрешённых команд приёмки
+  scripts/alert-task.py: tg_send.sh — имя проходной двери в родословной звонящего (её ключ дал её звонящий); сам в канал не пишет
   scripts/check-function-before-definition.py: tg_send — имя функции в образцах самотеста
   scripts/check-owner-senders.py: сам судья — имя двери в его описании и данных
   scripts/check-typical-copy.py: подменяет tg_send.sh в стенде типичной копии — зов update.py пишется в сообщения.tsv, в канал не уходит

@@ -409,6 +409,9 @@ def самотест():
 def main():
     if '--selftest' in sys.argv:
         return самотест()
+    if '--потолок' in sys.argv:
+        print(потолки()[1])
+        return 0
     if '--текст' in sys.argv:
         текст = sys.argv[sys.argv.index('--текст') + 1]
     else:

@@ -312,19 +312,25 @@ def inside(path, root) -> bool:
 
 
 def live_backups_snapshot():
-    """(имя, mtime, размер, inode) записей живого каталога копий + mtime самого
-    каталога; None — не прочитан. Имена не печатаются (имя бывает ключом)."""
+    """(имя, mtime, размер, inode) записей живого каталога копий, которые пишет
+    update.py: «обновление-*» и «раскладка» с её содержимым; None — не прочитан.
+    Суточные копии и дампы соседей пишут в тот же каталог другие агенты — их и
+    mtime самого каталога проба не судит: она судит код, а не машину.
+    Имена не печатаются (имя бывает ключом)."""
     live = обновление.конф_модуль.из_файла("/etc/harness/harness.conf").get("BACKUP_DIR", "")
     if not live:
         return None
+    rows = []
     try:
-        own = os.stat(live)
-        with os.scandir(live) as entries:
-            rows = sorted((e.name, e.stat(follow_symlinks=False).st_mtime_ns,
-                           e.stat(follow_symlinks=False).st_size, e.inode()) for e in entries)
+        for where in (Path(live), Path(live) / "раскладка"):
+            if where.is_dir():
+                with os.scandir(where) as entries:
+                    rows += [(str(where / e.name), e.stat(follow_symlinks=False).st_mtime_ns,
+                              e.stat(follow_symlinks=False).st_size, e.inode()) for e in entries
+                             if where.name == "раскладка" or e.name.startswith(("обновление-", "раскладка"))]
     except OSError:
         return None
-    return own.st_mtime_ns, rows
+    return sorted(rows)
 
 
 LIVE_BACKUPS_BEFORE = live_backups_snapshot()
@@ -4153,9 +4159,13 @@ try:
     def case_u8() -> list:
         mark = STAND / "u8-генератор.метка"
         mark.unlink(missing_ok=True)
+        # Предел — по своему стенду: раскладка базы в start_case замеряет, за
+        # сколько раскладчик доходит до генератора под нынешней загрузкой.
+        started = time.monotonic()
         start_case(lambda src: generator_stub(src, mark, None))
+        limit = 2 * (time.monotonic() - started) + 15
         before, _ = project_set()
-        result, _said = run_update(adapter([], timeout_for=lambda kw: 15 if forward(kw) else 300))
+        result, _said = run_update(adapter([], timeout_for=lambda kw: limit if forward(kw) else 300))
         troubles = rolled_back(result) + same_set(before)
         pid = read_pid(mark, 0.5)
         if pid is None:
@@ -4165,7 +4175,7 @@ try:
             if not wait_dead(pid):
                 troubles.append(f"заглушка генератора {pid} жива после таймаута")
         return troubles
-    run_case("U8 (1ж2) генератор B дольше предела 15 с: живых нет, множество = «до»", case_u8)
+    run_case("U8 (1ж2) генератор B дольше предела: живых нет, множество = «до»", case_u8)
 
     # ── U9 (1з): оборванная прошлая раскладка названа владельцу один раз ──
     # Зелёным оставит: «разобран» без имени архива — исключено: строка журнала
@@ -4280,10 +4290,21 @@ try:
         mark.unlink(missing_ok=True)
         flag.unlink(missing_ok=True)
         start_case(b_new_only, change_base=lambda src: generator_stub(src, mark, flag))
+        # Предел отката — по своему стенду: прямая раскладка той же версии
+        # дошла до генератора за took["прямой"] под нынешней загрузкой; +15 с —
+        # генератор отката уже спит (120 с), и обрывает его таймаут, а не дверь.
+        took = {}
+
+        def clock(kw):
+            if forward(kw):
+                took["старт"] = time.monotonic()
+            else:
+                took["прямой"] = time.monotonic() - took["старт"]
+                flag.touch()
         try:
             result, said = run_update(adapter(
-                [], before=lambda kw: None if forward(kw) else flag.touch(),
-                timeout_for=lambda kw: 300 if forward(kw) else 15))
+                [], before=clock,
+                timeout_for=lambda kw: 300 if forward(kw) else took["прямой"] + 15))
         finally:
             flag.unlink(missing_ok=True)
         troubles = rolled_back(result)
@@ -5405,7 +5426,7 @@ try:
     elif live_after != LIVE_BACKUPS_BEFORE:
         путь_плохо("U13 граница: живой каталог копий изменился за прогон пробы")
     else:
-        путь_ок(f"U13 граница: живой каталог копий тот же ({len(LIVE_BACKUPS_BEFORE[1])} записей)")
+        путь_ок(f"U13 граница: записи update.py в живом каталоге копий те же ({len(LIVE_BACKUPS_BEFORE)})")
 
     # ── U14 (К23): растяжка — ни одного зова мимо названных чтений ──
     # Не требует кода Ф-г. Зелёным оставит: писатель мимо PATH (python пишет файл

@@ -192,8 +192,12 @@ if [ "$MODE" != "список" ]; then
     LOCK_FILE="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/dev-map.lock"
     mkdir -p "$(dirname "$LOCK_FILE")"
     exec 9>"$LOCK_FILE"
-    if ! flock -n 9; then
-        say "другой прогон devmap-selfheal ещё идёт (лок $LOCK_FILE) — выхожу"
+    # Ждать с пределом, а не -n: прогон раз в сутки, а соседние писатели держат
+    # лок секунды-минуты — 04 и 05.12.2026 мгновенный отказ в 04:15:03 стоил двух
+    # ночей починки. Отказ — тоже прогон: без метки сторож зовёт демона мёртвым.
+    if ! flock -w "${SELFHEAL_LOCK_WAIT_SEC:-900}" 9; then
+        say "лок карты занят дольше ${SELFHEAL_LOCK_WAIT_SEC:-900} с (лок $LOCK_FILE) — выхожу"
+        alive
         exit 0
     fi
 fi

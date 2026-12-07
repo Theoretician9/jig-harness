@@ -81,8 +81,10 @@ class Stand:
         scripts = tmp / "scripts"
         scripts.mkdir()
         (scripts / "acceptance.py").write_text(STAND_ACCEPTANCE, encoding="utf-8")
-        self.env = {**os.environ, "FAKE_CALLS": str(self.calls), "FAKE_PAPERS": str(self.papers),
-                    **fake}
+        # Метку среза стенд не наследует: прибор мутаций гонит пробу в срезе (runner,
+        # заход очереди), и исполнитель стенда отказывал бы — чистая копия красная.
+        self.env = {**{k: v for k, v in os.environ.items() if k != "HARNESS_IN_CHECKS_SLICE"},
+                    "FAKE_CALLS": str(self.calls), "FAKE_PAPERS": str(self.papers), **fake}
 
     def start(self, ids: str, window: float = 0, cap: int = 6, wait: float = 30) -> subprocess.Popen:
         return subprocess.Popen(
@@ -600,6 +602,8 @@ def heavy_helper_tree(tmp: Path) -> None:
     check("А(и) событие heavy.requester-gone, заявки сняты из очереди", (True, None, None),
           ("heavy.requester-gone" in s.events(), s.pending("помощник"), s.pending("нет-дерева")))
     check("А(и) в дереве помощника новых файлов нет", before, tree_files(helper))
+    # Тревогу судит начало тика, а событие пишет drain того же тика: судит следующий.
+    s.serve()
     check("А(и) heavy.requester-gone — не потеря: тревога heavy-runs:lost не поднята", False,
           any("--key" in c and "heavy-runs:lost" in c for c in s.alert_calls()))
     s.seed(s.request("под-замком", дерево=str(locked)))

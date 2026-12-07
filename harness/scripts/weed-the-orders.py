@@ -28,6 +28,7 @@ import importlib.util
 import os
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
@@ -82,6 +83,19 @@ def дописать_в_запись(запись: Path, цитата: str) -> b
     return True
 
 
+def в_архив(память: Path, прежние: list[str]) -> None:
+    """Прежний абзац целиком — в архив прополки: гейт check-memory-weeding.py
+    считает сокращённую строку потерей, если её нет в память/archive/, и
+    демон памяти без архива не коммитил ничего (07.12: 159 отказов подряд)."""
+    архив = память / "archive" / f"orders-weed-{date.today():%d-%m}.md"
+    архив.parent.mkdir(parents=True, exist_ok=True)
+    шапка = "" if архив.exists() else (
+        f"# Прополка ORDERS.md {date.today():%d.%m} — прежние строки сокращённых "
+        "абзацев (weed-the-orders.py); цитаты целиком — в записях по ссылке\n")
+    with архив.open("a", encoding="utf-8") as файл:
+        файл.write(шапка + "".join(f"\n{абзац.strip()}\n" for абзац in прежние))
+
+
 def прополоть(указания: Path, память: Path, потолок: int = ПОТОЛОК) -> dict:
     """Один проход: сокращает столько абзацев, сколько нужно до порога."""
     текст = указания.read_text(encoding="utf-8")
@@ -91,7 +105,7 @@ def прополоть(указания: Path, память: Path, потоло�
         return {"нужно": False, "было": было, "стало": было, "перенесено": []}
     куски = абзацы(текст)
     порядок = sorted(range(len(куски)), key=lambda и: len(куски[и]), reverse=True)
-    перенесено = []
+    перенесено, ушло = [], []
     for и in порядок:
         if tokens("\n\n".join(куски)) <= цель:
             break
@@ -108,10 +122,12 @@ def прополоть(указания: Path, память: Path, потоло�
         # Замена, которая не короче, — просто порча слов владельца.
         if len(новый) >= len(куски[и]):
             continue
+        ушло.append(куски[и])
         куски[и] = новый
         перенесено.append(ссылка)
     стало_текст = "\n\n".join(куски)
     if перенесено:
+        в_архив(память, ушло)
         указания.write_text(стало_текст, encoding="utf-8")
     return {"нужно": True, "было": было, "стало": tokens(стало_текст),
             "перенесено": перенесено}
@@ -183,6 +199,30 @@ def самотест() -> int:
     редкий.write_text("abcde " * 1000, encoding="utf-8")  # 6000 знаков, ~1580 токенов
     проба("знаков много, токенов мало — не нужна",
           прополоть(редкий, двор / "память")["нужно"] is False)
+
+    # БОЛЬНОЙ СЛУЧАЙ 07.12: сокращённая строка ушла из ORDERS.md без архива —
+    # гейт прополки краснел, и демон памяти не коммитил 159 раз подряд.
+    import subprocess
+    репо = двор / "репо"
+    (репо / "память").mkdir(parents=True)
+    (репо / "память" / "длинное-указание.md").write_text("тело\n", encoding="utf-8")
+    (репо / "память" / "ORDERS.md").write_text(
+        f"# УКАЗАНИЯ\n\n**13.09:** «{длинная}» — [[длинное-указание]].\n", encoding="utf-8")
+    слои = двор / "слои.yaml"
+    слои.write_text("без_потерь:\n  - память/ORDERS.md\nархив_прополки: память/archive/\n",
+                    encoding="utf-8")
+    гит = ["git", "-C", str(репо), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(гит + ["init", "-q"], check=True)
+    subprocess.run(гит + ["add", "-A"], check=True)
+    subprocess.run(гит + ["commit", "-qm", "база"], check=True)
+    прополоть(репо / "память" / "ORDERS.md", репо / "память", потолок=100)
+    subprocess.run(гит + ["add", "-A"], check=True)
+    гейт = subprocess.run(
+        [sys.executable, str(КОРЕНЬ / "scripts" / "check-memory-weeding.py"), "--staged"],
+        capture_output=True, text=True,
+        env={**os.environ, "MEMORY_WEEDING_ROOT": str(репо), "MEMORY_LAYERS": str(слои)})
+    проба("БОЛЬНОЙ СЛУЧАЙ: прополка → гейт прополки зелёный (строка в архиве)",
+          гейт.returncode == 0, гейт.stdout.strip()[-300:])
 
     shutil.rmtree(двор, ignore_errors=True)
     print(f"САМОТЕСТ propolka-ukazanij: неудач {неудач}")

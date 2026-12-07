@@ -103,9 +103,54 @@ def stand_root(paths: Paths) -> int:
     return int(root)
 
 
+# Дверь, а не сторож: ключ ей дал ЕЁ звонящий, судить надо его.
+PASS_THROUGH = {"tg_send.sh"}
+
+
+def script_of(pid: int) -> Path | None:
+    """Файл, который исполняет процесс: `bash x.sh`, `python3 -u x.py`. Обёртка
+    (`timeout 30 …`) и код в строке (`bash -c …`) файла не исполняют — None."""
+    try:
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        cwd = Path(os.readlink(f"/proc/{pid}/cwd"))
+    except OSError:
+        return None
+    for arg in argv[1:]:
+        if arg and not arg.startswith("-"):
+            path = (cwd / arg).resolve()
+            return path if path.is_file() else None
+    return None
+
+
+def watcher_caller(stop: int) -> Path | None:
+    """Ближайший скрипт над писателем (до `claude` или `stop`), если это сторож
+    своего дерева: scripts/ или harness/demons/, не проба `test_*`. Сторож,
+    которого запустила сессия (ворота помощника гонят remote-run.py), судит
+    реальность сам, и его тревога не должна теряться; 29.11–06.12 так
+    отказано 285 тревог (.tasks/hr.outcome-slo-watch/)."""
+    tree = HERE.parent.resolve()
+    homes = {tree / "scripts", tree / "harness" / "demons"}
+    pid = os.getppid()
+    while pid > 1 and pid != stop:
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+        except OSError:
+            return None
+        fields = dict(line.split(":\t", 1) for line in status.splitlines() if ":\t" in line)
+        if fields.get("Name", "").strip() == "claude":
+            return None
+        script = script_of(pid)
+        if script and script.name not in PASS_THROUGH:
+            watcher = script.parent in homes and not script.name.startswith("test_")
+            return script if watcher else None
+        pid = int(fields.get("PPid", "0").strip() or 0)
+    return None
+
+
 def called_from_session(paths: Paths) -> bool:
-    return (bool(os.environ.get("CLAUDE_CODE_SESSION_ID"))
-            or bool(claude_ancestors(stand_root(paths))))
+    stop = stand_root(paths)
+    in_session = bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) or bool(claude_ancestors(stop))
+    return in_session and watcher_caller(stop) is None
 
 
 def refuse_session(paths: Paths, key: str, watcher: str | None) -> int:
