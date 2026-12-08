@@ -1176,8 +1176,10 @@ def command_dismissed(card_id):
     if record is None:
         print(f"не знаю: части {part_name} нет в последнем разборе")
         return 2
+    # id целиком, не хвост: у …-1-2-1 хвост совпадает с записью 2.1 чужой версии.
+    prefix = card_id.partition(".")[0]
     left = sorted({h["имя"] for h in record["задетые"]
-                   if h["ломающий"] and card_id.endswith("-" + slug(h["запись"]))})
+                   if h["ломающий"] and card_id == f"{prefix}.update-{slug(part_name)}-{slug(h['запись'])}"})
     if left:
         print(f"НЕ СНЯТО {card_id}: наш код ещё зовёт {', '.join(left)}")
         return 1
