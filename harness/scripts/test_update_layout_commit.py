@@ -594,12 +594,74 @@ def install_cases() -> None:
           (HOOK_TAIL in r["находки"], HOOK_TAIL in str((r["итог"].get("коммит укладки") or {}).get("беда"))))
 
 
+# Хук-двойник гейта пайплайна: у рабочей копии wip всегда больше одной, трейлера у укладки нет —
+# пропускает только честная дверь, причину пишет в файл (письмо sample-34 04.12).
+def pipeline_hook(why_file: Path) -> str:
+    return ('#!/bin/bash\n'
+            'if [ -n "$HARNESS_PIPELINE_FORCE" ] && [ -n "$HARNESS_PIPELINE_WHY" ]; then\n'
+            f'  printf "%s" "$HARNESS_PIPELINE_WHY" > "{why_file}"; exit 0\nfi\n'
+            'echo "безопасность: задето классов 5, находок 0" >&2\n'
+            'echo "[пайплайн] крупная работа, а задача не названа: карточек в статусе wip — 20" >&2\n'
+            'echo "[pre-commit] GATE FAIL: пайплайн" >&2\n'
+            'echo "[pre-commit] КОММИТ ОСТАНОВЛЕН: красных гейтов 1:" >&2\n'
+            'echo "  - пайплайн" >&2\nexit 1\n')
+
+
+# Отказ настоящих ворот: первая строка — сведения гейта «безопасность», отказал другой.
+GATE_REFUSAL = ('#!/bin/bash\necho "безопасность: задето классов 5, находок 0" >&2\n'
+                'echo "[pre-commit] GATE FAIL: библиотека_процессов" >&2\n'
+                'echo "[pre-commit] КОММИТ ОСТАНОВЛЕН: красных гейтов 1:" >&2\n'
+                'echo "  - библиотека_процессов" >&2\nexit 1\n')
+
+
+def peer_letter_cases() -> None:
+    """Письма sample-34 04.12 и 05.12 (разбор 07.12, строки 25 и 47): коммит укладки встал на гейте
+    пайплайна, отказ назван «безопасностью», а новые файлы остались в индексе пустыми заготовками."""
+    for key in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY"):
+        os.environ.pop(key, None)
+    print("— П5-25а. коммит укладки идёт честной дверью пайплайна с причиной-укладкой")
+    project = STAND / "проект-пайплайн"
+    why = STAND / "причина-обхода"
+    start = make_project(project, pipeline_hook(why))
+    archive = STAND / "архив-пайплайн"
+    lay_forward(project, archive)
+    message = "Укладка харнеса aaaaaaa → bbbbbbb"
+    ok, paths, _, failure = commit_layout(project, project / ".layout-manifest", archive, message)
+    check("25а) гейт пайплайна (wip>1, без трейлера) пропустил укладку", (True, ""), (ok, failure))
+    check("25а) коммит укладки лёг поверх начала", start,
+          git(project, "rev-parse", "HEAD^").stdout.strip())
+    check("25а) причина обхода называет укладку", message,
+          why.read_text(encoding="utf-8") if why.is_file() else "причины нет")
+    check("25а) дверь открыта только коммиту укладки, не всему процессу обновления", (None, None),
+          (os.environ.get("HARNESS_PIPELINE_FORCE"), os.environ.get("HARNESS_PIPELINE_WHY")))
+
+    print("— П5-25б. владельцу — имя отказавшего гейта, не первая строка вывода")
+    project = STAND / "проект-гейт-отказ"
+    make_project(project, GATE_REFUSAL)
+    archive = STAND / "архив-гейт-отказ"
+    lay_forward(project, archive)
+    commit = update.commit_layout(project, project / ".layout-manifest", archive,
+                                  "Укладка харнеса aaaaaaa → bbbbbbb")
+    words = update._layout_commit_words(commit, "b" * 40, archive)
+    check("25б) слова называют отказавший гейт", True, "библиотека_процессов" in words)
+    check("25б) сведения гейта «безопасность» не выданы за отказ", False, "задето классов" in words)
+
+    print("— П5-47. отказ коммита не оставляет новых файлов пустыми заготовками в индексе")
+    new = "harness/new.txt"
+    check("47) отказ — ok False", False, commit.ok)
+    check("47) новый файл укладки не в индексе (ни заготовкой intent-to-add)", "",
+          git(project, "ls-files", "--stage", "--", new).stdout.strip())
+    check("47) новый файл укладки на диске цел", "new v2\n",
+          (project / new).read_text(encoding="utf-8") if (project / new).is_file() else "нет файла")
+
+
 def main() -> int:
     try:
         function_cases()
         refusal_cases()
         review_minor_cases()
         install_cases()
+        peer_letter_cases()
     finally:
         shutil.rmtree(STAND, ignore_errors=True)
     if cases.ok:

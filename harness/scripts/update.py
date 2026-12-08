@@ -1673,12 +1673,24 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
 
 
 def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
-    """Коммит только дверью копии; неотслеженные — через intent-to-add, чтобы отказ хука
-    не оставил их в общем индексе целиком (голый коммит живой смены их не увезёт)."""
+    """Коммит только дверью копии; неотслеженные — через intent-to-add (без него `commit -- путь`
+    их не знает), при отказе заготовки снимаются: пустой blob в индексе краснит ворота по снимку
+    на каждом коммите копии (письмо sample-34 05.12)."""
     new = [p for p in paths if dirty[p] == "??"]
     if new:
         subprocess.run(["git", "add", "-N", "--", *new], cwd=str(project), env=env,
                        capture_output=True, text=True, errors="replace", timeout=120)
+    done = _commit_through_door(project, paths, message, env)
+    if new and done.returncode not in (0, 3):
+        subprocess.run(["git", "rm", "--cached", "-q", "--", *new], cwd=str(project), env=env,
+                       capture_output=True, text=True, errors="replace", timeout=120)
+    return done
+
+
+def _commit_through_door(project: Path, paths: list, message: str, env: dict):
+    # Укладка — не работа задачи: у рабочей копии wip всегда больше одной, и без двери гейт
+    # пайплайна отказывает каждой укладке (письмо sample-34 04.12). Дверь — только этому коммиту.
+    env = {**env, "HARNESS_PIPELINE_FORCE": "1", "HARNESS_PIPELINE_WHY": message}
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:
         handle.write(message + "\n")
     try:
@@ -1741,8 +1753,11 @@ def commit_layout(project, manifest, archive, message) -> LayoutCommit:
 
 
 def _first_line(text: str) -> str:
-    """Канал — итог и числа: хвост хука до 20 строк уходит в находку и итог, не в сообщение."""
-    return (text or "").strip().split("\n", 1)[0]
+    """Канал — итог и числа: хвост хука до 20 строк уходит в находку и итог, не в сообщение.
+    Отказ ворот назван их сводкой: первая строка вывода — сведения первого гейта, не отказ."""
+    text = (text or "").strip()
+    gates = re.findall(r"^\s+- (\S+)$", text.partition("КОММИТ ОСТАНОВЛЕН")[2], re.M)
+    return f"красные гейты: {', '.join(gates)}" if gates else text.split("\n", 1)[0]
 
 
 def _edited_words(edited: list) -> str:
