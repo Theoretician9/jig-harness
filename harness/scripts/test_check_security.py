@@ -362,6 +362,60 @@ def case_fp_ignores_foreign_line_in_registry():
     assert mod.code_fingerprint(TASK, root) != before, "правка кода задачи не сдвинула отпечаток"
 
 
+SHARED_OWN = "def own():\n    return 1\n"
+
+
+def shared_repo():
+    """Задача внесла свои строки в общий файл shared.py (как publish.sh, owner_word.py)."""
+    root = make_repo()
+    commit(root, {"shared.py": SHARED_OWN})
+    return root
+
+
+def case_fp_ignores_foreign_line_in_shared_file():
+    """Б1: чужая задача дописала строки в начало и в конец общего файла — строки
+    задачи те же, отпечаток прежний. Отпечаток по строкам, внесённым коммитами
+    задачи (blame), а не по файлу целиком."""
+    mod = module()
+    root = shared_repo()
+    before = mod.code_fingerprint(TASK, root)
+    assert before and len(before) == 64, before
+    commit(root, {"shared.py": "import os\n" + SHARED_OWN + "def other():\n    return 2\n"},
+           task="t.other")
+    assert mod.code_fingerprint(TASK, root) == before, "чужие строки в общем файле сдвинули отпечаток"
+
+
+def case_fp_ignores_foreign_line_via_merge():
+    """Б1: master принёс в общий файл чужую строку коммитом СЛИЯНИЯ в ветку задачи
+    (трейлер задачи у слияния, как у слияний очереди) — отпечаток прежний."""
+    mod = module()
+    root = shared_repo()
+    git(root, "branch", "-M", "task")
+    git(root, "branch", "master")
+    git(root, "checkout", "-q", "master")
+    commit(root, {"shared.py": SHARED_OWN + "def other():\n    return 2\n"}, task="t.other")
+    git(root, "checkout", "-q", "task")
+    commit(root, {"task_only.md": "заметка\n"})
+    before = mod.code_fingerprint(TASK, root)
+    git(root, "merge", "-q", "--no-ff", "master", "-m", f"слияние master\n\nDev-Map: {TASK}\n")
+    assert git(root, "rev-parse", "-q", "--verify", "HEAD^2", check=False).strip(), "стенд: нет слияния"
+    assert mod.code_fingerprint(TASK, root) == before, "чужая строка, принесённая слиянием, сдвинула отпечаток"
+
+
+def case_fp_moves_with_own_line_in_shared_file():
+    """Б2: правка СВОЕЙ строки в общем файле (коммитом задачи и в индексе) —
+    отпечаток другой: сужение до строк задачи не ослепило его к коду задачи."""
+    mod = module()
+    root = shared_repo()
+    commit(root, {"shared.py": "import os\n" + SHARED_OWN}, task="t.other")
+    before = mod.code_fingerprint(TASK, root)
+    commit(root, {"shared.py": "import os\ndef own():\n    return 5\n"})
+    committed = mod.code_fingerprint(TASK, root)
+    assert committed != before, "правка своей строки коммитом задачи не сдвинула отпечаток"
+    stage(root, {"shared.py": "import os\ndef own():\n    return 7\n"})
+    assert mod.code_fingerprint(TASK, root) != committed, "правка своей строки в индексе не сдвинула отпечаток"
+
+
 def case_git_refuses():
     mod = module()
     root = tmp_dir()            # не репозиторий
@@ -660,6 +714,12 @@ def main():
     run_case("F3 правка чужого файла не двигает отпечаток", case_fp_ignores_foreign_file)
     run_case("F4 чужая строка в общем реестре не двигает отпечаток, код задачи двигает",
              case_fp_ignores_foreign_line_in_registry)
+    run_case("Б1 чужие строки в общем файле не двигают отпечаток",
+             case_fp_ignores_foreign_line_in_shared_file)
+    run_case("Б1 чужая строка, принесённая слиянием master, не двигает отпечаток",
+             case_fp_ignores_foreign_line_via_merge)
+    run_case("Б2 правка своей строки в общем файле двигает отпечаток",
+             case_fp_moves_with_own_line_in_shared_file)
     run_case("G1 git отказал — None и код 3 со словом «git молчит»", case_git_refuses)
     run_case("P1 --по-истории: задач 5, задето 2", case_history_count)
     run_case("R1 --staged отмечает прогон при задетом классе", case_staged_marks_run_when_touched)

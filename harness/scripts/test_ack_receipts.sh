@@ -81,12 +81,15 @@ print(json.dumps({"задачи": [], "указания": [], "вопросы": 
 PYEOF
 
 # Bot API: getUpdates отдаёт строки файла updates.jsonl от offset; каждый
-# sendMessage — строка в acks.
+# sendMessage — строка в acks; каждая реакция (setMessageReaction) — строка
+# «<message_id> <reaction>» в reactions рядом: квитанция бывает отметкой на
+# сообщении владельца, и ответ реакции — result:true, без message_id.
 cat > "$T/api.py" <<'PYEOF'
 import json, os, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port, updates, acks, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+reactions = os.path.join(os.path.dirname(acks), "reactions")
 
 
 def pending(offset):
@@ -114,6 +117,14 @@ class Handler(BaseHTTPRequestHandler):
             if not found:
                 time.sleep(0.5)
             self.reply({"ok": True, "result": found})
+            return
+        if self.path.endswith("/setMessageReaction"):
+            if os.path.exists(updates + ".fail"):
+                self.reply({"ok": False, "description": "stand: setMessageReaction refused"})
+                return
+            with open(reactions, "a", encoding="utf-8") as fh:
+                fh.write(f'{(form.get("message_id") or [""])[0]} {(form.get("reaction") or [""])[0]}\n')
+            self.reply({"ok": True, "result": True})
             return
         if os.path.exists(updates + ".fail"):
             self.reply({"ok": False, "description": "stand: sendMessage refused"})
@@ -156,6 +167,11 @@ journal_count() { count "$2" "$1/log/inbox.jsonl"; }
 model_count() { count "$2" "$1/model-calls"; }
 acks_exact() { count -xF "$2" "$1/acks"; }
 acks_starting() { count "^$2" "$1/acks"; }
+# Квитанций на сообщение: реакций на его message_id плюс текстов «принял: …».
+# Ровно одна — квитанция дошла и не задвоилась (реакция и текст разом — две).
+receipts() {  # $1 = стенд, $2 = message_id, $3 = текст «принял: …»
+    echo $(( $(count -E "^$2 " "$1/reactions") + $(acks_exact "$1" "$3") ))
+}
 offset_is() { [ "$(cat "$1/log/tg_offset" 2>/dev/null)" = "$2" ]; }
 all_parsed() {  # $1 = стенд, дальше — метки сообщений: каждое разобрано
     local s=$1 n; shift
@@ -227,10 +243,11 @@ start_stand plain
 say_owner "$S" 301 "посчитай остатки склада, метка-1"
 wait_for "$WAIT_S" offset_is "$S" 302 >/dev/null
 sleep 3
-case_check "а) владелец получил «принял: …»" 1 "$(acks_exact "$S" "принял: посчитай остатки склада, метка-1")"
+case_check "а) владелец получил «принял»: реакцию на сообщение или текст, одно" 1 \
+    "$(receipts "$S" 301 "принял: посчитай остатки склада, метка-1")"
 case_check "а) в журнале ровно одна строка квитанции на сообщение" 1 "$(journal_rows "$S" | grep -c '"message_id": "301"')"
-case_check "а) исход ok и id сообщения Telegram записан" "ok 4242" \
-    "$(ack_field "$S" '[.outcome, .data.tg_message_id] | join(" ")' 301)"
+case_check "а) исход ok, способ — реакция-отметка (method=reaction)" "ok reaction" \
+    "$(ack_field "$S" '[.outcome, .data.method] | join(" ")' 301)"
 STEM=$(inbox_stem "$S" метка-1)
 case_check "а) метка квитанции = имя файла во входящих" "$STEM" "$(ack_field "$S" '.data.ts' 301)"
 case_check "а) время отправки записано и не раньше приёма" да \
@@ -266,7 +283,7 @@ say_owner "$P" 402 "и ещё одну, метка-5"
 wait_for "$WAIT_S" offset_is "$P" 403 >/dev/null
 sleep 3
 case_check "г) на паузе каждое сообщение получило своё «принял»" "1 1" \
-    "$(acks_exact "$P" "принял: накидываю мысль, метка-4") $(acks_exact "$P" "принял: и ещё одну, метка-5")"
+    "$(receipts "$P" 401 "принял: накидываю мысль, метка-4") $(receipts "$P" 402 "принял: и ещё одну, метка-5")"
 case_check "г) обе квитанции в журнале с исходом ok" "ok ok" \
     "$(ack_field "$P" '.outcome' 401) $(ack_field "$P" '.outcome' 402)"
 
@@ -311,6 +328,16 @@ case_check "е) квитанция с исходом error не считаетс
 jr delivery.ack ok "$M_LATE" $(( NOW - 70 ))
 rm "$C/inbox/$M_FRESH.txt"
 case_check "е) после удачной квитанции — зелено" 0 "$(check_rc)"
+# Квитанция реакцией-отметкой (фаза 5 скрытия служебного): ответ setMessageReaction
+# без message_id — id сообщения Telegram пуст, способ method=reaction. Сверка судит
+# исход, а не способ: такая квитанция — квитанция.
+M_REACT="$(( NOW - 95 )).600000000"
+echo x > "$C/inbox/обработано/$M_REACT.txt"; jr delivery.queued ok "$M_REACT" $(( NOW - 95 ))
+jq -cn --arg ts "$M_REACT" --argjson s "$(( NOW - 94 ))" \
+    '{ts:"2026-11-03T00:00:00+05:00", event:"delivery.ack", outcome:"ok",
+      data:{ts:$ts, sent_at:$s, tg_message_id:"", method:"reaction"}}' >> "$C/доставка.jsonl"
+case_check "е) квитанция реакцией (tg_message_id пуст, method=reaction) — не нарушение" "0 0" \
+    "$(check_rc) $(count "^$M_REACT" "$C/out")"
 echo x > "$C/inbox/обработано/$M_OLD.txt"; jr delivery.queued ok "$M_OLD" $(( NOW - 9000 ))
 case_check "е) сообщение до начала журнала не судится" 0 "$(check_rc)"
 echo x > "$C/inbox/not-a-stamp.txt"

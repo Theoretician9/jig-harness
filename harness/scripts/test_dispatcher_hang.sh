@@ -86,7 +86,8 @@ chmod +x "$T/bin/tmux"
 # staged: update 101 сразу, 102 и 103 — через 2 с после первой выдачи 101
 #         (владелец пишет ПОСЛЕ того, как толчок завис);
 # all:    все три сразу.
-# Каждый sendMessage пишется строкой в acks — так проба видит «принял».
+# Каждый sendMessage пишется строкой в acks, каждая реакция (setMessageReaction) —
+# строкой «<message_id>» в reactions рядом: так проба видит «принял» любым способом.
 cat > "$T/api.py" <<'PYEOF'
 import json
 import sys
@@ -132,6 +133,11 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(1)       # long-poll: не крутить цикл впустую
             self.reply({"ok": True, "result": [update(u) for u in ids]})
             return
+        if self.path.endswith("/setMessageReaction"):
+            with open(acks.rsplit("/", 1)[0] + "/reactions", "a") as fh:
+                fh.write((form.get("message_id") or [""])[0] + "\n")
+            self.reply({"ok": True, "result": True})
+            return
         with open(acks, "a") as fh:
             fh.write((form.get("text") or [""])[0].replace("\n", " ") + "\n")
         self.reply({"ok": True, "result": {"message_id": 1}})
@@ -161,7 +167,8 @@ yes_no() { "$@" && echo да || echo нет; }
 inbox_has() { grep -qs "сообщение $2" "$1"/log/inbox/*.txt; }
 journal_has() { grep -Eqs "$2" "$1/log/tg-dispatcher.log"; }
 offset_is() { [ "$(cat "$1/log/tg_offset" 2>/dev/null)" = "$2" ]; }
-ack_has() { grep -qs "принял: срочно, сообщение $2" "$1/acks"; }
+# «Принял» на сообщение — реакция на его message_id или текст «принял: …».
+ack_has() { grep -qsx "$2" "$1/reactions" || grep -qs "принял: срочно, сообщение $2" "$1/acks"; }
 kick_started() { grep -qs '^send-keys .* -l -- Владелец написал' "$1/tmux-calls"; }
 called() { grep -qs "^$2" "$1/tmux-calls"; }
 

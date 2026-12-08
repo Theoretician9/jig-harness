@@ -65,9 +65,9 @@ def git(*args, where=REPO):
                            "user.email=p@p", *args], capture_output=True, text=True, timeout=180)
 
 
-def card(task_id):
+def card(task_id, status="wip"):
     return "\n".join([
-        f"      - id: {task_id}", "        status: wip",
+        f"      - id: {task_id}", f"        status: {status}",
         f'        title: "Задача {task_id}"', f'        summary: "образец пробы {task_id}"',
         f"        глубина: {{ уровень: крупная, характер: разработка, кем: смена, "
         f'когда: "{TODAY}" }}',
@@ -75,10 +75,11 @@ def card(task_id):
         '        spec: "docs/wt.md"'])
 
 
-def map_text(ids):
+def map_text(ids, statuses=None):
     return ("version: 1\nqueue: []\nlayers:\n  - { id: infra, label: \"Инфра\", color: \"#5aa06a\" }\n"
             "lines:\n  - id: core\n    layer: infra\n    name: \"Ядро\"\n    tasks:\n"
-            + "\n".join(card(task_id) for task_id in ids) + "\n")
+            + "\n".join(card(task_id, (statuses or {}).get(task_id, "wip")) for task_id in ids)
+            + "\n")
 
 
 def build_repo():
@@ -136,6 +137,58 @@ def commit_from_work_tree(name, wip_ids, papers_in_work_tree):
     return before != after, done.stdout + done.stderr
 
 
+def commit_merge(name, own_to_test):
+    """Коммит СЛИЯНИЯ master в ветку worktree (есть MERGE_HEAD).
+
+    Код задачи hr.m-<name> уже в ветке (ветка взята от master после него);
+    потом master закрыл её (wip → test) коммитом карты, и ветка, ведущая
+    hr.w-<name>, вливает master. В индексе слияния hr.m-<name> — test, в HEAD
+    ветки — wip: этот переход сделал master, а не коммит слияния (живой случай
+    07.12, MERGE_HEAD c8c1971ae). own_to_test —
+    ветка здесь же сама переводит hr.w-<name> в test: такой переход делает
+    коммит слияния, и гейт обязан его судить. hr.k-<name> — оставшаяся wip,
+    чтобы коммит было кому назвать. Вывод — (коммит прошёл, вывод git)."""
+    ours, theirs, keep = f"hr.w-{name}", f"hr.m-{name}", f"hr.k-{name}"
+    ids = [ours, theirs, keep]
+    big = "".join(f"x{i} = {i}\n" for i in range(350))
+    write(REPO, {"dev-map.yaml": map_text(ids), f"app/master_{name}.py": big})
+    git("add", "dev-map.yaml", f"app/master_{name}.py")
+    git("commit", "-q", "--no-verify", "-m", f"работа master {name}\n\nDev-Map: {theirs}\n")
+    tree = WORK / f"wt-{name}"
+    git("worktree", "add", "-q", str(tree), "-b", f"w-{name}")
+    write(tree, {f"app/own_{name}.py": big, **PAPERS})
+    git("add", "-A", where=tree)
+    git("commit", "-q", "--no-verify", "-m", f"работа ветки {name}\n\nDev-Map: {ours}\n",
+        where=tree)
+    write(REPO, {"dev-map.yaml": map_text(ids, {theirs: "test"})})
+    git("add", "dev-map.yaml")
+    git("commit", "-q", "--no-verify", "-m", f"master закрыл {theirs}\n\nDev-Map: {theirs}\n")
+    merged = git("merge", "-q", "--no-ff", "--no-commit", "master", where=tree)
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", where=tree).returncode != 0:
+        raise AssertionError(f"стенд: MERGE_HEAD не создан: {merged.stderr}")
+    if own_to_test:
+        write(tree, {"dev-map.yaml": map_text(ids, {ours: "test", theirs: "test"})})
+        git("add", "dev-map.yaml", where=tree)
+    before = git("rev-parse", "HEAD", where=tree).stdout.strip()
+    done = git("commit", "-q", "-m", f"слияние master {name}\n\nDev-Map: {ours}\n", where=tree)
+    after = git("rev-parse", "HEAD", where=tree).stdout.strip()
+    return before != after, done.stdout + done.stderr
+
+
+def merge_cases():
+    passed, out = commit_merge("a1", own_to_test=False)
+    cases.check("А1 слияние: переход hr.m-a1 wip→test сделан в MERGE_HEAD — гейт его не судит",
+                True, passed and "hr.m-a1" not in out)
+    if not passed or "hr.m-a1" in out:
+        print(out)
+
+    passed, out = commit_merge("a2", own_to_test=True)
+    cases.check("А2 слияние: СВОЙ переход hr.w-a2 wip→test в коммите слияния — гейт судит",
+                True, not passed and "hr.w-a2 уходит в test" in out)
+    if passed or "hr.w-a2 уходит в test" not in out:
+        print(out)
+
+
 def gate_cases():
     build_repo()
 
@@ -161,6 +214,7 @@ def gate_cases():
 def main():
     try:
         gate_cases()
+        merge_cases()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

@@ -99,6 +99,8 @@
   - "proba-ack-retry-"
   - "proba-update-root-"
   - "proba-update-systemctl-"
+  - "dsl-direction-"          # scripts/test_direction_every_launch.py:159
+  - "install-new-panel-"      # scripts/test_install_new.py:43
   # Проба переключения смены на аккаунт (scripts/test_switch_account.sh).
   - "switch-acc-"
   # Стенды прежде голого mktemp -d («tmp.XXXXXXXXXX»): их отходы лежали «неизвестным».

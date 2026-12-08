@@ -948,37 +948,71 @@ ack() {  # chat_id, текст
         || say "ack не ушёл (сеть?) — цикл продолжает"
 }
 
-# Квитанция «принял» на входящее владельца — с записью в журнал доставка
-# (delivery.ack): метка сообщения (= имя файла во входящих), время приёма и
-# отправки, id сообщения Telegram или причина отказа. Без записи «владелец
-# получил принял» нельзя было ни проверить, ни услышать сбой: ack() молчит о
-# ответе Bot API. Текст ответа API не пишется — только его message_id и
-# description; stderr curl в журнал не идёт (там может быть адрес с токеном).
-kvitanciya() {  # chat_id, метка(TS), message_id, текст
-    local resp rc=0 tg_id err outcome=ok try
-    # Повтор — только при отказе СЕТИ (curl rc≠0: таймаут 28, нет маршрута…).
-    # Ответ Bot API с ошибкой повторять нельзя: сообщение могло дойти, и владелец
-    # получил бы «принял» дважды. Квитанция идёт в фоне, пауза цикл не держит.
-    for try in 1 2 3; do
+# Квитанция «принял» на входящее владельца — отметка-реакция на ЕГО сообщении, а не
+# отдельный текст (слово владельца 26.11: служебное уходит под капот). Отказ API на
+# реакцию (чат запрещает реакции, эмодзи не из списка) — прежний текст «принял: …»:
+# квитанция должна дойти в любом случае. Событие delivery.ack пишется с полем
+# method=reaction|text: метка сообщения (= имя файла во входящих), время приёма и
+# отправки, id сообщения Telegram (для реакции его нет) или причина отказа. Без записи
+# «владелец получил принял» нельзя было ни проверить, ни услышать сбой: ack() молчит
+# об ответе Bot API. Текст ответа API не пишется — только message_id и description;
+# stderr curl в журнал не идёт (там может быть адрес с токеном).
+post_reaction() {  # chat_id, message_id → ответ Bot API; rc = rc curl
+    # reaction — JSON-массив; собирает jq, чтобы эмодзи не ломало кавычки.
+    printf 'url = "%s/setMessageReaction"\n' "$API" \
+        | curl -sS --max-time 10 -K - -X POST \
+            --data-urlencode "chat_id=$1" \
+            --data-urlencode "message_id=$2" \
+            --data-urlencode "reaction=$(jq -cn --arg e "${ACK_REACTION_EMOJI:-👍}" '[{type:"emoji",emoji:$e}]')" 2>/dev/null
+}
+post_text() {  # chat_id, текст → ответ Bot API; rc = rc curl
+    printf 'url = "%s/sendMessage"\n' "$API" \
+        | curl -sS --max-time 10 -K - -X POST \
+            --data-urlencode "chat_id=$1" \
+            --data-urlencode "text=$2" 2>/dev/null
+}
+# Повтор — только при отказе СЕТИ (curl rc≠0: таймаут 28, нет маршрута…). Ответ Bot API
+# с ошибкой повторять нельзя: сообщение могло дойти, и владелец получил бы «принял»
+# дважды. Квитанция идёт в фоне, пауза цикл не держит. Ответ — в stdout, rc — последний;
+# поэтому say здесь — в stderr: её строка в stdout склеилась бы с ответом, и удачная
+# со второй попытки реакция сочлась бы отказом (вдогонку — лишний текст).
+retry_net() {  # попыток, команда… → ответ; повтор только при rc≠0
+    local tries=$1 try rc=0 resp; shift
+    for ((try = 1; try <= tries; try++)); do
         rc=0
-        resp=$(printf 'url = "%s/sendMessage"\n' "$API" \
-            | curl -sS --max-time 10 -K - -X POST \
-                --data-urlencode "chat_id=$1" \
-                --data-urlencode "text=$4" 2>/dev/null) || rc=$?
+        resp=$("$@") || rc=$?
         [ "$rc" -ne 0 ] || break
-        [ "$try" -lt 3 ] || break
-        say "квитанция на $3: сеть не ответила (curl rc=$rc), повтор $try из 2"
+        [ "$try" -lt "$tries" ] || break
+        say "квитанция: сеть не ответила (curl rc=$rc), повтор $try из $((tries - 1))" >&2
         sleep "${KVITANCIYA_PAUZA_S:-3}"
     done
-    tg_id=$(printf '%s' "$resp" | jq -r '.result.message_id // empty' 2>/dev/null || true)
-    if [ -z "$tg_id" ]; then
-        outcome=error
-        err=$(printf '%s' "$resp" | jq -r '.description // empty' 2>/dev/null || true)
-        err="${err:-нет ответа Bot API (curl rc=$rc)}"
-        say "квитанция на $3 не ушла: ${err:0:120}"
+    printf '%s' "$resp"
+    return "$rc"
+}
+kvitanciya() {  # chat_id, метка(TS), message_id, текст
+    local resp="" rc=0 tg_id="" err="" outcome=ok method=reaction text_tries=3
+    if [ -n "$3" ]; then
+        resp=$(retry_net 3 post_reaction "$1" "$3") || rc=$?
+    fi
+    # Сеть не ответила на три реакции (до 36 с) — текст одной попыткой: ещё три растянули
+    # бы квитанцию до 72 с, дальше срока сверки check-ack-receipts.py (60 с).
+    [ "$rc" -eq 0 ] || text_tries=1
+    # Успех реакции — .ok, не .result.message_id: ответ setMessageReaction — result:true.
+    if [ -z "$3" ] || [ "$(printf '%s' "$resp" | jq -r '.ok' 2>/dev/null)" != true ]; then
+        [ -z "$3" ] || say "квитанция на $3: реакция не встала, шлю текстом"
+        method=text
+        rc=0
+        resp=$(retry_net "$text_tries" post_text "$1" "$4") || rc=$?
+        tg_id=$(printf '%s' "$resp" | jq -r '.result.message_id // empty' 2>/dev/null || true)
+        if [ -z "$tg_id" ]; then
+            outcome=error
+            err=$(printf '%s' "$resp" | jq -r '.description // empty' 2>/dev/null || true)
+            err="${err:-нет ответа Bot API (curl rc=$rc)}"
+            say "квитанция на $3 не ушла: ${err:0:120}"
+        fi
     fi
     HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/tg-dispatcher.sh delivery.ack "$outcome" \
-        "ts=$2" "message_id=$3" "sent_at=$(date +%s.%N)" "tg_message_id=$tg_id" "error=${err:-}"
+        "ts=$2" "message_id=$3" "sent_at=$(date +%s.%N)" "tg_message_id=$tg_id" "error=$err" "method=$method"
 }
 
 # «Принял» не ждёт ответа Bot API: толчок сообщения идёт следом, а не после curl.

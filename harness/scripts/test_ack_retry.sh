@@ -1,38 +1,146 @@
 #!/usr/bin/env bash
-# Проба повтора квитанции «принял»: сеть упала — повторить, ответ API с ошибкой — нет.
-# Условие своё: подставной curl в своём PATH, функция берётся из боевого файла
+# Проба квитанции «принял»: реакция-отметка на сообщение владельца, запасной
+# текст при отказе API реакции; повтор — только при отказе сети, ответ API с
+# ошибкой не повторяется (двойная квитанция).
+# Условие своё: подставной curl в своём PATH, функции берутся из боевого файла
 # разбором, а не копией. Мутация: HARNESS_DISPATCHER=<копия с мутацией>.
 set -uo pipefail
+export LC_ALL=C.UTF-8
 SRC="${HARNESS_DISPATCHER:-$(dirname "$(readlink -f "$0")")/tg-dispatcher.sh}"
 T=$(mktemp -d /tmp/proba-ack-retry-XXXXXX); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
-sed -n '/^kvitanciya() {/,/^}/p' "$SRC" > "$T/fn.sh"
+
+# Тело функции по имени; однострочная кончается на своей строке.
+fn_body() {
+    awk -v head="$1() {" '
+        index($0, head) == 1 { on = 1; print; if ($0 ~ /}[[:space:]]*$/) exit; next }
+        on { print; if ($0 ~ /^}/) exit }' "$SRC"
+}
+# Подставное — только событие доставки (в каталог пробы). say — боевая: она пишет и в
+# stdout, и подставная без этого спрятала бы склейку её строки с ответом Bot API.
+harness_event() { shift 3; printf '%s\n' "$@" > "$T/ev"; }
+# kvitanciya и всё, что она зовёт из того же файла (замыкание по именам): помощник
+# вроде post_reaction или bot_call берётся сам, под любым именем. Подставные из
+# файла не брать.
+fn_body kvitanciya > "$T/fn.sh"
 [ -s "$T/fn.sh" ] || { echo "ПРОБА КРАСНАЯ: функция kvitanciya не найдена"; exit 1; }
-# curl: первые FAIL_N вызовов — rc=28, потом ответ из $REPLY
+grep -oE '^[^ #(]+\(\) *\{' "$SRC" | sed 's/() *{$//' | grep -vxE 'kvitanciya|harness_event' > "$T/names"
+[ -s "$T/names" ] || { echo "ПРОБА КРАСНАЯ: разбор функций файла пуст"; exit 1; }
+taken=" kvitanciya "
+grew=1
+while [ "$grew" = 1 ]; do
+    grew=0
+    while IFS= read -r name; do
+        case "$taken" in *" $name "*) continue ;; esac
+        grep -qw -- "$name" "$T/fn.sh" || continue
+        fn_body "$name" >> "$T/fn.sh"; taken="$taken$name "; grew=1
+    done < "$T/names"
+done
+
+# curl: метод — из строки url конфига на stdin (curl -K -), доводы — в args.<метод>;
+# первые FAIL_N вызовов метода FAIL_METHOD — rc=28, потом ответ по методу.
 cat > "$T/bin/curl" <<'C'
 #!/usr/bin/env bash
-cat >/dev/null
-n=$(cat "$STATE/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/n"
-[ "$n" -le "$FAIL_N" ] && exit 28
-printf '%s' "$REPLY"
+method=$(sed -n 's@^url = ".*/\([A-Za-z]*\)"$@\1@p' | head -1)
+echo "${method:-?}" >> "$STATE/methods"
+printf '%s\0' "$@" > "$STATE/args.${method:-?}"
+if [ "$method" = "$FAIL_METHOD" ] || [ "$FAIL_METHOD" = any ]; then
+    n=$(cat "$STATE/n" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$STATE/n"
+    [ "$n" -le "$FAIL_N" ] && exit 28
+fi
+case "$method" in
+    setMessageReaction) printf '%s' "$REPLY_REACTION" ;;
+    sendMessage) printf '%s' "$REPLY_TEXT" ;;
+    *) printf '%s' '{"ok":false,"description":"проба: неизвестный метод"}' ;;
+esac
 C
 chmod +x "$T/bin/curl"
-run() {  # FAIL_N REPLY → число вызовов curl и события
-    rm -f "$T/n" "$T/ev" "$T/say"
-    ( export PATH="$T/bin:$PATH" STATE="$T" FAIL_N="$1" REPLY="$2" KVITANCIYA_PAUZA_S=0
-      API=x LOG_DIR="$T"
-      say() { echo "$*" >> "$T/say"; }
-      harness_event() { echo "$4" >> "$T/ev"; }
-      . "$T/fn.sh"; kvitanciya 1 ts 2 текст )
-    echo "$(cat "$T/n") $(tr '\n' ,< "$T/ev")"
+
+# Поля запроса из доводов curl: пары имя=значение (--data-urlencode, -d, -F…)
+# или тело JSON (-d '{…}', --json) — способ сборки запроса не судится.
+cat > "$T/fields.py" <<'P'
+import json, sys
+args = open(sys.argv[1], "rb").read().decode().split("\0")[:-1]
+data_flags = {"--data-urlencode", "-d", "--data", "--data-raw", "--data-binary",
+              "--json", "-F", "--form", "--form-string"}
+out = {}
+for flag, value in zip(args, args[1:]):
+    if flag not in data_flags:
+        continue
+    if value.lstrip().startswith("{"):
+        out.update(json.loads(value))
+    elif "=" in value:
+        key, val = value.split("=", 1)
+        out[key] = val
+print(json.dumps(out, ensure_ascii=False))
+P
+EMOJI="👀"   # не значение по умолчанию: вшитое в код эмодзи проба увидит
+field() {  # $1 = метод, $2 = выражение jq над полями запроса
+    [ -e "$T/args.$1" ] || { echo "нет запроса $1"; return; }
+    python3 "$T/fields.py" "$T/args.$1" | jq -c --arg e "$EMOJI" "$2"
 }
-bad=0
-check() { [ "$2" = "$3" ] || { echo "КРАСНО: $1: ждали «$2», вышло «$3»"; bad=$((bad+1)); }; }
+reaction_ok() {  # запрос реакции: чат, сообщение владельца, одна отметка из конфига
+    field setMessageReaction '[(.chat_id|tostring) == "1", (.message_id|tostring) == "2",
+        ((.reaction // "null") | if type == "string" then fromjson else . end)
+            == [{type: "emoji", emoji: $e}]] | all'
+}
+
+# run MSG_ID FAIL_METHOD FAIL_N REPLY_REACTION REPLY_TEXT →
+# «<вызовов реакции> <вызовов текста> <исход> <method>»
+run() {
+    rm -f "$T/n" "$T/ev" "$T/methods" "$T/say" "$T"/args.*
+    ( export PATH="$T/bin:$PATH" STATE="$T" FAIL_METHOD="$2" FAIL_N="$3" \
+        REPLY_REACTION="$4" REPLY_TEXT="$5" KVITANCIYA_PAUZA_S=0 ACK_REACTION_EMOJI="$EMOJI"
+      API=x LOG_DIR="$T" DISPATCH_LOG="$T/say"
+      . "$T/fn.sh"; kvitanciya 1 ts "$1" "принял: текст" ) > "$T/out" 2> "$T/err"
+    printf '%s %s %s %s\n' "$(grep -cx setMessageReaction "$T/methods" 2>/dev/null)" \
+        "$(grep -cx sendMessage "$T/methods" 2>/dev/null)" \
+        "$(head -1 "$T/ev" 2>/dev/null)" "$(sed -n 's/^method=//p' "$T/ev" 2>/dev/null)"
+}
+# Прежние пути (текст, без способа в событии): «<вызовов curl> <исход>,».
+run_text() {  # FAIL_N REPLY
+    local out; out=$(run "" any "$1" "" "$2")
+    echo "$(cat "$T/n" 2>/dev/null || echo 0) $(head -1 "$T/ev" 2>/dev/null)," \
+        "$([ "$(echo "$out" | cut -d' ' -f1)" = 0 ] && echo без-реакции || echo с-реакцией)"
+}
+error_of() { sed -n 's/^error=//p' "$T/ev" 2>/dev/null; }
+
+bad=0 paths=0
+check() { paths=$((paths+1)); [ "$2" = "$3" ] || { echo "КРАСНО: $1: ждали «$2», вышло «$3»"; bad=$((bad+1)); }; }
+R_OK='{"ok":true,"result":true}'
+R_BAD='{"ok":false,"error_code":400,"description":"Bad Request: REACTION_INVALID"}'
 OK='{"ok":true,"result":{"message_id":5}}'
-check "сеть упала раз, потом ушло" "2 ok," "$(run 1 "$OK")"
-check "сеть упала дважды, третья ушла" "3 ok," "$(run 2 "$OK")"
-check "сеть мертва — три попытки и error" "3 error," "$(run 9 "")"
-check "ответ API с ошибкой не повторяется" "1 error," "$(run 0 '{"ok":false,"description":"x"}')"
-check "здоровая отправка — один вызов" "1 ok," "$(run 0 "$OK")"
-[ "$bad" = 0 ] && { echo "ПРОБА ЗЕЛЁНАЯ: 5 путей"; exit 0; }
-echo "ПРОБА КРАСНАЯ: $bad"; exit 1
+T_BAD='{"ok":false,"error_code":403,"description":"Forbidden: bot was blocked"}'
+
+# 1. БОЛЬНОЙ: реакция принята — отметка на сообщении, текста «принял» нет.
+check "реакция принята — одна реакция, без текста" "1 0 ok reaction" "$(run 2 none 0 "$R_OK" "$OK")"
+check "реакция: чат, сообщение и эмодзи из конфига" true "$(reaction_ok)"
+# 2. API отверг реакцию — сразу запасной текст, реакция не повторяется.
+check "реакция отвергнута — запасной текст" "1 1 ok text" "$(run 2 none 0 "$R_BAD" "$OK")"
+check "запасной текст — прежний «принял: …»" '"принял: текст"' "$(field sendMessage .text)"
+# 3. Сеть упала на реакции дважды — повтор реакции, текста нет.
+check "сеть упала на реакции дважды — третья ушла" "3 0 ok reaction" \
+    "$(run 2 setMessageReaction 2 "$R_OK" "$OK")"
+check "сеть упала на реакции раз — вторая ушла" "2 0 ok reaction" \
+    "$(run 2 setMessageReaction 1 "$R_OK" "$OK")"
+# 4. Нет id входящего — ставить реакцию не на что.
+check "нет message_id — сразу текст" "0 1 ok text" "$(run "" none 0 "$R_OK" "$OK")"
+# 5. Оба пути отвергнуты — error с причиной от API.
+check "оба пути отвергнуты — error" "1 1 error" "$(run 2 none 0 "$R_BAD" "$T_BAD" | cut -d' ' -f1-3)"
+e=$(error_of)
+check "причина отказа — description ответа API" да \
+    "$(case "$e" in "Bad Request: REACTION_INVALID"|"Forbidden: bot was blocked") echo да ;; *) echo "нет: $e" ;; esac)"
+# 6. Сеть мертва на реакции — три попытки реакции, текст ОДНОЙ попыткой и error:
+# ещё три текстом растянули бы квитанцию до 72 с (curl --max-time 10 ×6 + паузы).
+check "сеть мертва на реакции — три реакции, один текст, error" "3 1 error" \
+    "$(run 2 any 99 "$R_OK" "$OK" | cut -d' ' -f1-3)"
+check "сеть мертва на реакции, текст ушёл с первой — ok text" "3 1 ok text" \
+    "$(run 2 setMessageReaction 99 "$R_OK" "$OK")"
+# 6. Прежние пути текста (нет message_id): повтор при сети, нет повтора при ответе API.
+check "сеть упала раз, потом ушло" "2 ok, без-реакции" "$(run_text 1 "$OK")"
+check "сеть упала дважды, третья ушла" "3 ok, без-реакции" "$(run_text 2 "$OK")"
+check "сеть мертва — три попытки и error" "3 error, без-реакции" "$(run_text 9 "")"
+check "ответ API с ошибкой не повторяется" "1 error, без-реакции" "$(run_text 0 '{"ok":false,"description":"x"}')"
+check "здоровая отправка — один вызов" "1 ok, без-реакции" "$(run_text 0 "$OK")"
+[ "$bad" = 0 ] && { echo "ПРОБА ЗЕЛЁНАЯ: $paths путей"; exit 0; }
+echo "ПРОБА КРАСНАЯ: $bad из $paths"; exit 1

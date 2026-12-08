@@ -23,7 +23,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PIPELINE = HERE / "check-pipeline.py"
+# Дверь PIPELINE_UNDER_TEST — для мутаций КОПИИ гейта: живой файл не мутируется.
+PIPELINE = Path(os.environ.get("PIPELINE_UNDER_TEST") or HERE / "check-pipeline.py")
 SECURITY = HERE / "check-security.py"
 TASK = "t.sec-gate"
 PAPER = f".tasks/{TASK}/безопасность.yaml"
@@ -130,6 +131,7 @@ class Stand:
         answers = [{"id": q, "verdict": "ok", "where": "net.py:1"}
                    for q in question_ids("access")]
         return {"code_fingerprint": self.fingerprint(),
+                "fingerprint_version": 2,
                 "checklist": "security-check-list.yaml@x",
                 "classes": {"access": {"touched": True, "answers": answers}},
                 "findings": [], "code_findings": [], "verdict": "clean"}
@@ -211,6 +213,25 @@ def c3c_seal_not_by_hook():
     stand.seal(source="рука")
     stand.skill()
     only(stand.debts(), "not_sealed")           # строка печати дописана не хуком
+
+
+FOREIGN_SHA = "f" * 64     # sha версии бумаги из чужой, неслитой ветки
+
+
+def c3d_foreign_branch_seal_after_own():
+    # Журнал печатей общий для всех веток: помощник неслитой ветки печатает
+    # свою версию того же файла позже. Судится печать версии на ЭТОМ дереве.
+    stand = Stand()
+    stand.seal(agent="agent-bbb", sha=FOREIGN_SHA, ts="2026-10-25T11:00:00Z")
+    green(stand.debts())
+
+
+def c3e_only_foreign_branch_seal():
+    stand = Stand(with_paper=False)
+    stand.write_paper()
+    stand.seal(sha=FOREIGN_SHA)
+    stand.skill()
+    only(stand.debts(), "not_sealed")           # запечатана лишь чужая версия
 
 
 def c4():
@@ -474,6 +495,27 @@ def c12():
     green(stand.debts())
 
 
+def c18_paper_without_version_is_judged_by_v1():
+    """Бумага без fingerprint_version подписана формулой 1 (blob файла целиком):
+    на неизменённом коде принята; чужая строка в общем файле по-прежнему делает
+    её «от прошлого кода» — v1 от этого не лечится; переподпись даёт v2, и
+    чужая строка её уже не двигает."""
+    stand = Stand(with_paper=False)
+    paper = stand.good_paper()
+    paper.pop("fingerprint_version")
+    paper["code_fingerprint"] = security().code_fingerprint(TASK, stand.root, version=1)
+    assert paper["code_fingerprint"] != stand.fingerprint(), "стенд: формулы 1 и 2 совпали"
+    stand.write_paper(paper)
+    stand.seal()
+    stand.skill()
+    green(stand.debts())
+    commit(stand.root, {"net.py": stand.code["net.py"] + "# чужая строка\n"}, task="t.other")
+    only(stand.debts(), "stale")
+    stand.write_paper()
+    stand.seal(ts="2026-10-25T10:01:00Z")
+    green(stand.debts())
+
+
 def c13():
     stand = Stand(code={"style.css": "a{color:red}\n"}, with_paper=False)
     green(stand.debts())
@@ -601,6 +643,9 @@ def main():
         ("C3 sha после печати не совпал", c3),
         ("C3b печать без agent (смена)", c3b),
         ("C3c печать записана не хуком", c3c_seal_not_by_hook),
+        ("C3d своя версия запечатана, позже — печать чужой ветки: зелёный",
+         c3d_foreign_branch_seal_after_own),
+        ("C3e запечатана только версия чужой ветки", c3e_only_foreign_branch_seal),
         ("C4 модель печати не opus", c4),
         ("C5 скил позвал другой агент", c5),
         ("C5b скил позван после печати", c5b_skill_after_seal),
@@ -628,6 +673,7 @@ def main():
         ("C16 находка правила без триггера класса — нужна бумага", c16_rule_finding_without_trigger),
         ("C17 ghp_ в коммите задачи — нужна бумага (C1+M2)", c17_token_in_task_commit_needs_paper),
         ("C12 после бумаги только служебные файлы — не устарел", c12),
+        ("C18 бумага без fingerprint_version судится формулой 1; переподпись — v2", c18_paper_without_version_is_judged_by_v1),
         ("C13 классов не задето — бумаги не требует", c13),
         ("C14 характер «починка» шаг не снимает", c14),
         ("C15 git молчит — красный none_read", c15),

@@ -3615,10 +3615,12 @@
     - 's@^    ) &$@    )@'
     - 's@        exec 3<&- 9>&-@        exec 3<\&-@'
     - 's@^mark_alive() { date +%s > "$ALIVE_FILE" || true; }@mark_alive() { :; }@'
+    - 's@retry_net 3 post_reaction "\$1" "\$3"@retry_net 3 post_reaction "$1" 1@'
     мутация_случай:
     - 'толчок висит 60 с — сообщение 102 всё равно легло во входящие'
     - 'лок диспетчера свободен — рестарт поднимется'
     - 'признак круга tg-dispatcher.alive свежий (≤ 3 с), пока толчки висят'
+    - 'владелец получил «принял» на 103'
   scripts/tg-dispatcher.sh#kick-async:
     механизм: scripts/tg-dispatcher.sh
     доказательство: bash scripts/tg-dispatcher.sh --selftest
@@ -4759,6 +4761,7 @@
     - 's/^    mode = \["--staged"\] if ctx.task_id is None else \[\]$/    mode = ["--staged"]/'
     - 's/^            number = int(hunk.group(1)) if hunk else 0$/            number = len(lines.get(current) or []) + 1/'
     - 's/^    return {path: \[(n, r) for n, r in numbered(rows) if not is_comment(r)\]$/    return {path: [(i, r) for i, (n, r) in enumerate([x for x in numbered(rows) if not is_comment(x[1])], 1)]/'
+    - 's/^        elif row.startswith("\\t") and sha in own:$/        elif row.startswith("\\t"):/'
     мутация_случай:
     - находки check-secrets.sh не читаются → S1
     - SELECT … FROM не узнаётся как SQL → S2
@@ -4806,6 +4809,7 @@
     - 'M2 r2: --task судит секреты только по индексу — секрет в коммите задачи не найден → M2 ×2'
     - 'M3 r2: номер строки — порядковый среди добавленных, не по заголовку hunk-а → M3 вставка в середину'
     - 'M3 r2: комментарии выброшены ДО нумерации — номер съезжает → M3 после трёх комментариев, marker-no-reason'
+    - 'отпечаток v2 берёт все строки файла, а не строки задачи → Б1'
   scripts/test_security_gate.py:
     # Гейт закрытия шага «безопасность»: 9 проверок §4.6 спеки hr.pipeline-cybersecurity-check и дата включения.
     механизм: scripts/check-pipeline.py
@@ -4839,6 +4843,7 @@
     - 's/    return \[п for п in печати if guard.род(п.get("model")) == "opus"\], \[\]/    return печати, []/'
     - 's/ if отпечатки.get(sha, отпечаток) == отпечаток\]/]/'
     - 's/"log", "--all", "--format=%H", "--", относительный/"log", "--format=%H", "--", относительный/'
+    - 's/int(данные.get("fingerprint_version") or 1)/int(данные.get("fingerprint_version") or 2)/'
     мутация_случай:
     - 'п.1: «git молчит» читается как «классов нет» → C15'
     - 'п.1: задача без задетых классов требует бумагу → C13'
@@ -4866,6 +4871,8 @@
     - 'M1 r2: прогоном считается каждая печать, а не помощник → C11b'
     - 'п.9: отвергнутая печать не той модели считается прогоном → C11c'
     - 'п.9: перепечать бумаги под новый отпечаток считается прогоном → C11d'
+    - 'п.9: версии бумаги только в ветке помощника не читаются — перепечать считается прогоном → C11f'
+    - 'бумага без fingerprint_version судится формулой 2 — подписанная v1 устарела на неизменённом коде → C18'
   harness/../scripts/test_security_gate.py:
     # Тот же гейт, кортежи уровней. Ключ через harness/: проба читает чек-лист
     # harness/config/security-check-list.yaml, и корень harness/ обязан попасть в
@@ -8777,9 +8784,13 @@
     мутация:
     - 's/            kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/            pauza_derzhit "" || kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/'
     - 's/        outcome=error$/        outcome=ok/'
+    - 's/^    if \[ -n "\$3" \]; then$/    if false; then/'
+    - 's/^    if \[ -z "\$3" \] || \[ "\$(printf/    if : || [ "$(printf/'
     мутация_случай:
     - 'г) на паузе каждое сообщение получило своё «принял»'
     - 'б) исход error, причина названа'
+    - 'а) исход ok, способ — реакция-отметка (method=reaction)'
+    - 'г) на паузе каждое сообщение получило своё «принял»'
   scripts/./test_ack_receipts.sh:
     # check-ack-receipts.py: сверка входящих с журналом квитанций (ak3 ak4).
     механизм: scripts/check-ack-receipts.py
@@ -11712,11 +11723,21 @@
     доказательство: bash scripts/test_ack_retry.sh
     подмена: HARNESS_DISPATCHER
     мутация:
-    - 's@^        \[ "\$try" -lt 3 \] || break$@        break@'
+    - 's@^        \[ "\$try" -lt "\$tries" \] || break$@        break@'
     - 's@^        \[ "\$rc" -ne 0 \] || break$@        :@'
+    - 's@jq -r .\.ok. 2>/dev/null)" != true@jq -r .result.message_id 2>/dev/null)" = ""@'
+    - 's@^        resp=\$(retry_net "\$text_tries" post_text "\$1" "\$4") || rc=\$?$@        :@'
+    - 's@^        \[ "\$rc" -ne 0 \] || break$@        [ "\$rc" -ne 0 ] || [ "\$(printf %s "\$resp" | jq -r .ok)" != true ] || break@'
+    - 's@ повтор \$try из \$((tries - 1))" >&2$@ повтор $try из $((tries - 1))"@'
+    - 's@^    \[ "\$rc" -eq 0 \] || text_tries=1$@    :@'
     мутация_случай:
     - 'сеть упала раз, потом ушло'
     - 'ответ API с ошибкой не повторяется'
+    - 'реакция принята — одна реакция, без текста'
+    - 'реакция отвергнута — запасной текст'
+    - 'реакция отвергнута — запасной текст'
+    - 'сеть упала на реакции дважды — третья ушла'
+    - 'сеть мертва на реакции — три реакции, один текст, error'
   scripts/test_precommit_accumulates.sh:
     механизм: scripts/pre-commit-gate.sh
     доказательство: bash scripts/test_precommit_accumulates.sh
@@ -16290,8 +16311,10 @@
     подмена: PIPELINE_GATE_UNDER_TEST
     мутация:
     - 's@^БУМАГИ = _дерево_коммита()$@БУМАГИ = КОРЕНЬ@'
+    - 's@^    if not _идёт_слияние():$@    if True:@'
     мутация_случай:
     - 'Т-1 две wip, трейлер, бумаги только в worktree: коммит прошёл'
+    - 'А1 слияние: база коммита всегда HEAD — переход из MERGE_HEAD судится как свой'
   # Ворота очереди по изменённым файлам (фаза 4): выбор select-checks.py после pre-commit-gate.
   scripts/test_merge_queue.py#selection:
     механизм: scripts/merge-queue.py

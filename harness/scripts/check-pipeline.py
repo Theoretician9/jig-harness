@@ -499,12 +499,15 @@ def _paper_fingerprints(корень, относительный) -> dict:
 
 
 def _seal_debts(бумага, относительный, журнал):
-    """Печать и вызов скила: (признанные печати | None, беды). Файл судится по последней печати."""
+    """Печать и вызов скила: (признанные печати | None, беды). Файл судится по
+    последней печати ЭТОЙ версии бумаги.
+
+    Журнал печатей один на все ветки: помощник неслитой ветки печатает свою
+    версию того же пути позже, и «последняя печать файла» судила бы чужое дерево."""
     печати = [з for з in _jsonl(журнал / "artifact-seals.jsonl") if з.get("file") == относительный]
-    последняя = печати[-1] if печати else None
     sha = hashlib.sha256(бумага.read_bytes()).hexdigest()
-    if (not последняя or последняя.get("источник") != "хук"
-            or not последняя.get("agent") or последняя.get("sha256") != sha):
+    последняя = next((п for п in reversed(печати) if п.get("sha256") == sha), None)
+    if not последняя or последняя.get("источник") != "хук" or not последняя.get("agent"):
         return None, [SECURITY_REASONS["not_sealed"]]
     guard = _sibling("model_guard", "hooks/model_guard.py", "../hooks/model_guard.py")
     if guard.род(последняя.get("model")) != "opus":
@@ -608,7 +611,12 @@ def security_debts(карточка, корень=БУМАГИ) -> list:
         данные = yaml.safe_load(бумага.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError:
         return [SECURITY_REASONS["not_sealed"]]
-    отпечаток = sec.code_fingerprint(id_задачи, корень)
+    # Бумага без fingerprint_version подписана формулой 1 (blob файла целиком): судится ею.
+    try:
+        версия = int(данные.get("fingerprint_version") or 1)
+    except (TypeError, ValueError):
+        версия = 0
+    отпечаток = sec.code_fingerprint(id_задачи, корень, version=версия) if версия in (1, 2) else ""
     if отпечаток is None:
         return [SECURITY_REASONS["none_read"]]
     if str(данные.get("code_fingerprint")) != отпечаток:
@@ -804,6 +812,41 @@ def _карта_из(ревизия):
         return None
 
 
+def _идёт_слияние():
+    """Есть MERGE_HEAD: коммит завершает слияние, и HEAD — не вся его база."""
+    try:
+        return subprocess.run(["git", "-C", str(КОРЕНЬ), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
+                              capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _статус_записи(запись):
+    """Статус карточки или кортеж статусов (повтор id) — для сравнения сторон."""
+    if isinstance(запись, list):
+        return tuple(к.get("status") for к in запись)
+    return запись.get("status")
+
+
+def _база_коммита(было, стало, по_ид):
+    """«Было» коммита в виде по_ид(...): HEAD, а при слиянии — по задаче та сторона,
+    с которой совпал индекс. Переход, который принёс MERGE_HEAD, сделан там, а не
+    этим коммитом (07.12: слияние master в ветку судилось как закрытие чужих задач);
+    расходится индекс с MERGE_HEAD — это правка самого слияния, база HEAD.
+    """
+    база = по_ид(было)
+    if not _идёт_слияние():
+        return база
+    чужая = _карта_из("MERGE_HEAD:")
+    if чужая is None:
+        return база
+    чужие, теперь = по_ид(чужая), по_ид(стало)
+    for ид, запись in теперь.items():
+        if ид in чужие and _статус_записи(запись) == _статус_записи(чужие[ид]):
+            база[ид] = чужие[ид]
+    return база
+
+
 def карты_коммита():
     """Статусы (HEAD, индекс) — или None, если git не отдал карту.
 
@@ -816,7 +859,7 @@ def карты_коммита():
         было = {}
     if было is None or стало is None:
         return None
-    return _статусы(было), _статусы(стало)
+    return _база_коммита(было, стало, _статусы), _статусы(стало)
 
 
 def _git_жив():
@@ -2251,7 +2294,7 @@ def _cards_head_and_index():
         was = {}
     if was is None or now is None:
         return None
-    return _cards_by_id(was), _cards_by_id(now)
+    return _база_коммита(was, now, _cards_by_id), _cards_by_id(now)
 
 
 def _is_hackathon_anywhere(task_id, before, after):

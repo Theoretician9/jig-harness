@@ -210,8 +210,13 @@ class H(BaseHTTPRequestHandler):
             if not ids:
                 time.sleep(1)
             self.reply({"ok": True, "result": [update(u) for u in ids]}); return
+        # Квитанция — реакция на сообщение владельца или текст «принял: …»: строка
+        # «<момент> реакция <message_id>» или «<момент> <текст>».
+        reaction = self.path.endswith("/setMessageReaction")
+        what = f"реакция {(form.get('message_id') or [''])[0]}" if reaction \
+            else (form.get("text") or [""])[0].replace("\n", " ")
         with open(acks, "a") as fh:
-            fh.write(f"{time.time():.3f} " + (form.get("text") or [""])[0].replace("\n", " ") + "\n")
+            fh.write(f"{time.time():.3f} {what}\n")
         if mode == "drop":
             self.close_connection = True; return
         if mode == "hold":
@@ -220,7 +225,7 @@ class H(BaseHTTPRequestHandler):
                 if ready_ and not self.connection.recv(1, socket.MSG_PEEK):
                     break  # curl ушёл по своему таймауту
         time.sleep(delay)
-        self.reply({"ok": True, "result": {"message_id": 1}})
+        self.reply({"ok": True, "result": True if reaction else {"message_id": 1}})
     do_GET = do_POST
     def log_message(self, *_): pass
 srv = ThreadingHTTPServer(("127.0.0.1", port), H)
@@ -317,17 +322,18 @@ EOF
         "$(mk kick_before "$DJ" 901)"
     case_check "БОЛЬНОЙ (а): толчок второго отдан, пока «принял» ждёт ответа" "да" \
         "$(mk kick_before "$DJ" 902)"
-    # (б) «принял» всё равно уходит, и не позже 30 с от приёма (правило канала 1).
+    # (б) «принял» всё равно уходит, и не позже 30 с от приёма (правило канала 1):
+    # реакцией на сообщение владельца или, если реакция не встала, текстом.
     for pair in "901:первое сообщение пробы" "902:второе сообщение пробы"; do
         uid="${pair%%:*}"; words="${pair#*:}"
         rec=$(mk rec_when "$DJ" "$uid")
-        got=$(python3 - "$DS/acks" "$words" "${rec:-None}" <<'PYEOF'
+        got=$(python3 - "$DS/acks" "$words" "${rec:-None}" "$uid" <<'PYEOF'
 import sys
-path, words, rec = sys.argv[1], sys.argv[2], sys.argv[3]
+path, words, rec, uid = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 hits = []
 for line in open(path, encoding="utf-8", errors="replace"):
     at, _, text = line.rstrip("\n").partition(" ")
-    if text.startswith("принял: ") and words in text:
+    if (text.startswith("принял: ") and words in text) or text == f"реакция {uid}":
         hits.append(float(at))
 if rec == "None" or not hits:
     print("нет")
@@ -335,13 +341,14 @@ else:
     print("да" if 0 <= min(hits) - float(rec) <= 30 else f"через {min(hits) - float(rec):.1f} с")
 PYEOF
 )
-        case_check "(б) «принял: …» на $uid дошло до Bot API ≤ 30 с от received" "да" "$got"
+        case_check "(б) «принял» на $uid дошло до Bot API ≤ 30 с от received" "да" "$got"
     done
-    # Лишнее обращение законно только как повтор после обрыва curl по таймауту, и
-    # каждый такой повтор диспетчер называет в журнале: дубль без строки — дефект.
-    RETRIES=$(grep -c 'сеть не ответила .*повтор' "$DS/log/tg-dispatcher.log" 2>/dev/null)
+    # Лишнее обращение законно только как повтор после обрыва curl по таймауту или
+    # текст вдогонку невставшей реакции, и каждое такое диспетчер называет в журнале:
+    # дубль без строки — дефект.
+    RETRIES=$(grep -cE 'сеть не ответила .*повтор|реакция не встала' "$DS/log/tg-dispatcher.log" 2>/dev/null)
     case_check "(б) «принял» по одному на сообщение (2 и повторы, названные в журнале)" "$((2 + ${RETRIES:-0}))" \
-        "$(grep -c ' принял: ' "$DS/acks" 2>/dev/null || echo 0)"
+        "$(grep -cE ' (принял: |реакция )' "$DS/acks" 2>/dev/null || echo 0)"
 
     # (в) фоновый «принял» не держит лок диспетчера: диспетчер убит (только он, не
     # группа), пока «принял» висит в Bot API, — лок свободен для нового диспетчера.
@@ -350,7 +357,7 @@ PYEOF
     wait_for 8 kicks_are "$DJ" 1 || d_bad "толчка нет за 8 с — «принял» держит цикл"
     kill -KILL "$DPID" 2>/dev/null
     sleep 0.3
-    HANGING=$(python3 -c 'import sys,time; xs=[float(l.split()[0]) for l in open(sys.argv[1]) if " принял: " in l]; print("да" if xs and time.time() - min(xs) < 11 else "нет")' "$DS/acks" 2>/dev/null || echo нет)
+    HANGING=$(python3 -c 'import sys,time; xs=[float(l.split()[0]) for l in open(sys.argv[1]) if " принял: " in l or " реакция " in l]; print("да" if xs and time.time() - min(xs) < 11 else "нет")' "$DS/acks" 2>/dev/null || echo нет)
     if wait_for 4 lock_free "$DLOCK"; then FREE=да; else FREE=нет; fi
     case_check "СТЕНД (в): «принял» ещё висит в Bot API в момент проверки лока" "да" "$HANGING"
     case_check "БОЛЬНОЙ (в): после смерти диспетчера лок свободен, хотя «принял» висит" "да" "$FREE"

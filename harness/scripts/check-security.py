@@ -520,10 +520,50 @@ def blob_of(root, path, source, commits):
     return out.split()[1] if out.strip() else "-"
 
 
-def code_fingerprint(task_id, root, source="index") -> str | None:
-    """sha256 от «путь\\tblob» файлов задачи без служебных и общих реестров;
-    None — git молчит. Реестр в отпечатке устаревал бы от строки чужой задачи
-    при неизменном коде этой; свои строки задачи в нём судят правила."""
+ZERO_SHA = "0" * 40
+FINGERPRINT_VERSION = 2
+
+
+def own_lines_text(root, path, source, commits) -> str | None:
+    """Тексты строк файла, которые blame относит к коммитам задачи или к правке
+    в индексе (нулевой sha), по порядку; None — git молчит. Файла нет — «-».
+    Строки чужих задач в общем файле в отпечаток не входят: их дописывают,
+    пока код этой задачи не менялся."""
+    own = set(commits) | {ZERO_SHA}
+    if source == "history":
+        if not commits:
+            return "-"
+        args, stdin = ["blame", "--line-porcelain", commits[0], "--", path], None
+    else:
+        staged = git(root, "show", f":{path}")
+        if staged is None:
+            return "-" if blob_of(root, path, source, commits) == "-" else None
+        args = ["blame", "--line-porcelain", "--contents", "-", "--", path]
+        stdin = staged
+    try:
+        done = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), *args],
+                              input=stdin, capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=SERVICE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return "-" if blob_of(root, path, source, commits) == "-" else None
+    texts, sha = [], None
+    for row in done.stdout.splitlines():
+        head = re.match(r"([0-9a-f]{40}) \d+ \d+", row)
+        if head:
+            sha = head.group(1)
+        elif row.startswith("\t") and sha in own:
+            texts.append(row[1:])
+    return "\n".join(texts)
+
+
+def code_fingerprint(task_id, root, source="index", version=FINGERPRINT_VERSION) -> str | None:
+    """sha256 от «путь\\tсвёртка» файлов задачи без служебных и общих реестров;
+    None — git молчит. Версия 2: свёртка — тексты строк, которые внесла задача
+    (blame); версия 1 (бумаги, подписанные раньше): blob файла целиком, чужая
+    строка в общем файле его сдвигала. Реестр в отпечатке устаревал бы от строки
+    чужой задачи при неизменном коде этой; свои строки задачи в нём судят правила."""
     try:
         checklist = load_checklist()
     except Unreadable:
@@ -531,12 +571,18 @@ def code_fingerprint(task_id, root, source="index") -> str | None:
     names = task_files(task_id, root, source)
     if names is None:
         return None
-    commits = task_commits(task_id, root) if source == "history" else []
+    commits = task_commits(task_id, root)
+    if commits is None:
+        return None
     rows = []
     for path in names:
         if is_excluded(path, checklist) or is_excluded(path, checklist, "shared_registries"):
             continue
-        blob = blob_of(root, path, source, commits)
+        if version == 1:
+            blob = blob_of(root, path, source, commits if source == "history" else [])
+        else:
+            own = own_lines_text(root, path, source, commits)
+            blob = None if own is None else hashlib.sha256(own.encode("utf-8")).hexdigest()
         if blob is None:
             return None
         rows.append(f"{path}\t{blob}")
@@ -590,8 +636,8 @@ def mode_task(task_id, root) -> int:
     fingerprint = code_fingerprint(task_id, root)
     if fingerprint is None:
         raise Unreadable("изменения задачи не прочитаны: git молчит")
-    data = {"fingerprint": fingerprint, "touched": touched_classes(lines, checklist, findings),
-            "rules_judged": judged, "files": len(task_files(task_id, root) or []),
+    data = {"fingerprint": fingerprint, "fingerprint_version": FINGERPRINT_VERSION,
+            "touched": touched_classes(lines, checklist, findings), "rules_judged": judged, "files": len(task_files(task_id, root) or []),
             "findings": findings}
     target = Path(root) / ".tasks" / task_id / "безопасность-код.json"
     target.parent.mkdir(parents=True, exist_ok=True)

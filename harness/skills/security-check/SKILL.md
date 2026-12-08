@@ -41,6 +41,7 @@ description: Когда включён шаг «безопасность» и к
 
 ```yaml
 code_fingerprint: <вывод check-security.py --fingerprint <id>>
+fingerprint_version: 2   # формула отпечатка; без поля бумага судится старой (1)
 checklist: security-check-list.yaml@<sha256 файла>
 classes:
   injection: {touched: true, answers: [{id: inj-sql, verdict: ok, where: "api/x.py:41"}]}
