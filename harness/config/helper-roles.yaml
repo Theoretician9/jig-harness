@@ -33,6 +33,10 @@
              "scripts/merge-queue.py", "scripts/commit-friction.py",
              "scripts/hooks/launch_plan_guard.py --door", "scripts/hooks/agent_budget_guard.py --door"]
     git: [status, log, diff, show, branch, rev-parse, ls-files, cat-file]
+    # Присвоение перед командой: имя → скрипты, перед которыми оно пускается. Дверь бюджета
+    # помощников пишет запись на задачу из HARNESS_TASK — без него законного хода нет; любое
+    # другое имя (PYTHONPATH подменяет модули) или другой скрипт — отказ.
+    присвоения: {HARNESS_TASK: [scripts/hooks/agent_budget_guard.py]}
 
 # Вывод роли и потолка исполнителей кодом (launch-plan.py). Первая подошедшая
 # строка правил; смена читает как таблицу. Значения старта, правятся по обкатке.

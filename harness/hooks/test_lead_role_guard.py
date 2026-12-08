@@ -179,6 +179,24 @@ with tempfile.TemporaryDirectory() as tmp:
                 "cat <<\\E\nx\nE\nrm y", "ls # <<E\nrm y", "ls <(rm ls)", f"echo >({LOGS}/e.sh)"]:
         check(f"отказ: {cmd.splitlines()[0][:60]}", 2, code(bash(LEAD, cmd)))
 
+    # Живой дефект 08.12: дверь бюджета помощников, которую карточка велит открывать перед
+    # запуском, идёт с присвоением HARNESS_TASK= — сторож судил «HARNESS_TASK=x» как команду
+    # вне списка, и законной двери не было. Поломка, что оставила бы зелёной: пускать любое
+    # присвоение или любое после HARNESS_TASK= — ловят отказы ниже.
+    print("управляющий: присвоение для двери бюджета")
+    for cmd in ["HARNESS_TASK=hr.x python3 scripts/hooks/agent_budget_guard.py --door 'кончились'",
+                f"HARNESS_TASK='hr.x' python3 {ROOT}/scripts/hooks/agent_budget_guard.py --door 'x'",
+                "env HARNESS_TASK=hr.x python3 scripts/hooks/agent_budget_guard.py --door 'x'"]:
+        check(f"можно: {cmd[:60]}", 0, code(bash(LEAD, cmd)))
+    for cmd in ["HARNESS_TASK=x python3 -c 'open(\"f\", \"w\")'", "FOO=1 bash -c 'echo > f'",
+                "FOO=1 python3 scripts/hooks/agent_budget_guard.py --door x",
+                "PYTHONPATH=/tmp/e HARNESS_TASK=x python3 scripts/hooks/agent_budget_guard.py --door x",
+                "HARNESS_TASK=x python3 scripts/who-writes.py",
+                "HARNESS_TASK=x python3 scripts/hooks/agent_budget_guard.py --door x --selftest",
+                "HARNESS_TASK=x rm f", "HARNESS_TASK=x", "env -i HARNESS_TASK=x rm f",
+                "env HARNESS_TASK=x bash -c 'echo > f'"]:
+        check(f"отказ: {cmd[:60]}", 2, code(bash(LEAD, cmd)))
+
     print("управляющий: Agent")
     check("harness-worker с моделью — можно", 0,
           code(call(LEAD, "Agent", subagent_type=WORK, model="sonnet", prompt="p")))

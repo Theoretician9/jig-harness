@@ -51,6 +51,7 @@ OPERATOR_CHARS = "();<>|&\n"
 OPERATOR_PIECES = re.compile(r"&&|\|\||;;|<<<|<<-?|>>|>&|&>|>\||[();<>|&\n]")
 SHELL_C_FLAGS = re.compile(r"^-[eluvx]*c[eluvx]*$")
 SUBSTITUTION = ("`", "$(")
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Команды из списка чтения, которые пишут или запускают чужое своим доводом: довод под шаблон — отказ.
 # У git branch пишет и голое имя: оно создаёт ветку.
 WRITING_ARGS = {"find": r"^-(exec|ok|delete|fprint|fls)", "sort": r"^(-[^-]*o|--output)", "rg": r"^--pre",
@@ -234,11 +235,37 @@ def strip_prefixes(words: list) -> list:
     return words
 
 
+def script_call(words: list) -> list:
+    """argv интерпретатора с первого слова-не-флага, путь скрипта — относительно проекта."""
+    script_at = next((i for i, w in enumerate(words) if i and not w.startswith("-")), 0)
+    call = words[script_at:]
+    return [project_relative(call[0])] + call[1:] if call else []
+
+
+def strip_assignments(words: list, role: dict) -> tuple:
+    """(команда без «env» и ведущих ИМЯ=…, причина отказа или пусто).
+
+    Присвоение меняет поведение скрипта (PYTHONPATH подменяет модули), поэтому пускается
+    только имя из «присвоения» и только перед скриптом из его списка.
+    """
+    rest = words[1:] if words[:1] == ["env"] else words
+    names = []
+    while rest and ASSIGNMENT.match(rest[0]):
+        names.append(rest[0].split("=", 1)[0])
+        rest = rest[1:]
+    if not names:
+        return words, ""
+    script = script_call(rest)[:1]
+    allowed = role.get("присвоения") or {}
+    bad = next((n for n in names if not script or script[0] not in allowed.get(n, [])), "")
+    return rest, f"присвоение {bad} перед {' '.join(rest[:2])[:40] or 'ничем'}: вне списка" if bad else ""
+
+
 def segment_verdict(words: list, role: dict) -> str:
     """Причина отказа для одной простой команды или пусто."""
-    words = strip_prefixes(words)
-    if not words:
-        return ""
+    words, reason = strip_assignments(strip_prefixes(words), role)
+    if reason or not words:
+        return reason
     name = os.path.basename(words[0])
     bad = writing_arg(words)
     if bad:
@@ -249,10 +276,7 @@ def segment_verdict(words: list, role: dict) -> str:
     if name in ("bash", "sh") and len(words) > 1 and SHELL_C_FLAGS.match(words[1]):
         return bash_verdict(words[2], role) if len(words) > 2 else f"{name} -c без команды"
     if name in ("python3", "bash", "sh"):
-        script_at = next((i for i, w in enumerate(words) if i and not w.startswith("-")), 0)
-        call = words[script_at:]
-        if call:
-            call = [project_relative(call[0])] + call[1:]
+        call = script_call(words)
         script = call[0] if call else ""
         return "" if script_allowed(call, role) else f"{name} {script[:40]}: скрипт вне списка"
     return "" if name in role.get("команды", []) else f"{name}: команда вне списка чтения"
