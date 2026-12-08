@@ -467,6 +467,40 @@ CASES = [
     (0, "В-2: find по данным БЕЗ -delete", "find /opt/app/data -name '*.py' -print"),
     (2, "В-2: docker cp контейнер→контейнер", "docker cp backend:/app/x.py worker:/app/x.py"),
     (0, "В-2: docker cp контейнер→наружу (дамп)", "docker cp backend:/app/dump.sql /tmp/dump.sql"),
+    # ssh <хост> <команда> — та же команда оболочкой чужой машины (sshd зовёт `$SHELL -c`
+    # со склеенными через пробел доводами). Письмо копии 06.12.2026: прод переехал на
+    # другой сервер, и «ssh <хост> docker cp … боевой:…» прошёл с rc 0 — после ssh стоит
+    # имя хоста, а не позиция команды, и ни одно правило хвоста не видело.
+    (2, "В-2 ssh: docker cp в контейнер", "ssh root@prod docker cp /tmp/x.py app:/tmp/x.py"),
+    (2, "В-2 ssh: опции с доводом, команда в кавычках",
+     "ssh -o BatchMode=yes -p 22 prod 'docker cp /tmp/x.py app:/tmp/x.py'"),
+    (2, "В-2 ssh: rm -rf данных", "ssh prod rm -rf /opt/app/data/x"),
+    (2, "В-2 ssh: после ; команда в двойных кавычках", 'ls; ssh -T prod "docker compose restart backend"'),
+    (2, "В-2 ssh: два звена в одних кавычках", 'ssh prod "true; docker cp /tmp/x.py app:/tmp/x.py"'),
+    (2, "В-2 ssh: -- перед хостом", "ssh -o BatchMode=yes -- prod docker cp /tmp/x.py app:/tmp/x.py"),
+    (2, "В-2 ssh: -- после хоста", "ssh prod -- docker cp /tmp/x.py app:/tmp/x.py"),
+    # Склейка флагов, последний берёт довод (getopt): «-vp 22» — регулярка опций его не знала.
+    (2, "В-2 ssh: склеенные флаги -vp 22", "ssh -vp 22 prod docker cp /tmp/x.py app:/tmp/x.py"),
+    (2, "В-2 ssh: под sudo", "sudo ssh prod docker cp /tmp/x.py app:/tmp/x.py"),
+    # «;» в кавычках хвоста — не конец команды ssh: хвост режется по разбору слов, не по знаку.
+    (2, "В-2 ssh: bash -c с ; в кавычках без внешних кавычек",
+     "ssh prod bash -c 'true; docker cp /tmp/x.py app:/tmp/x.py'"),
+    (2, "В-2 ssh: bash -c внутри кавычек ssh", "ssh prod 'bash -c \"docker cp /tmp/x.py app:/tmp/x.py\"'"),
+    # Без команды sshd отдаёт вход оболочке входа — тело heredoc исполняется там.
+    (2, "В-2 ssh: команда телом heredoc без команды", "ssh prod <<'X'\ndocker cp /tmp/x.py app:/tmp/x.py\nX"),
+    (2, "В-2 ssh: команда телом heredoc в bash -s", "ssh prod bash -s <<'X'\ndocker cp /tmp/x.py app:/tmp/x.py\nX"),
+    (0, "В-2 ssh: безобидная команда в кавычках", "ssh prod 'docker ps'"),
+    (0, "В-2 ssh: чтение данных — не удаление", "ssh prod cat /opt/app/data/x"),
+    (0, "В-2 ssh: docker cp из контейнера наружу", "ssh prod docker cp backend:/app/dump.sql /tmp/dump.sql"),
+    (0, "В-2 ssh: проброс порта без команды", "ssh -L 8080:localhost:80 prod"),
+    (0, "В-2 ssh: ssh как довод rsync -e — не команда", "rsync -e 'ssh -p 22' -a /tmp/a host:/tmp/b"),
+    (0, "В-3 ssh: рассказ о ssh docker cp в echo — не команда",
+     'echo "ssh prod docker cp /tmp/x.py app:/tmp/x.py"'),
+    # Пустая нагрузка роняла check() (str.split("")), main() ловил исключение и
+    # пропускал обратимое: незакрытый heredoc в eval гасил ВСЕ правила соседних
+    # звеньев. Правка ssh делает такую нагрузку обычной («ssh h bash -s <<X»).
+    (2, "В-2: пустая вложенная нагрузка не гасит соседнее звено",
+     "eval \"bash -s <<'X'\"; docker cp /tmp/x.py app:/tmp/x.py"),
     # --- В-3: ложные срабатывания — паттерны заякорены на позицию команды ---
     (0, "В-3: echo про compose restart — не команда", "echo 'не делай docker compose restart'"),
     (0, "В-3: grep по документации про compose restart", "grep -rn 'docker compose restart' docs/"),
@@ -2449,6 +2483,9 @@ def проверить_чтение_секретов() -> tuple[int, int]:
         (дерево / "scripts").mkdir(parents=True)
         for имя_файла in ("edited.sh", "clean.sh", "clean.py"):
             (дерево / "scripts" / имя_файла).write_text("echo ok\n", encoding="utf-8")
+        # Механизм, который сам называет каталог секретов в тексте, — законная дверь.
+        (дерево / "scripts" / "names_dir.py").write_text(
+            f"print(len(open('{ключи}/' + 'x').read()))\n", encoding="utf-8")
         (дерево / ".gitignore").write_text("ignored.sh\n", encoding="utf-8")
         гит = ["git", "-C", str(дерево), "-c", "user.name=proba", "-c", "user.email=proba@localhost"]
         for шаг in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "proba"]):
@@ -2522,6 +2559,32 @@ def проверить_чтение_секретов() -> tuple[int, int]:
             (0, "дверь: механизм sh получает ПУТЬ", f"bash {механизм_sh} --token-file {ф}"),
             (0, "дверь: механизм py получает ПУТЬ через $SECRETS_DIR",
              f"python3 {механизм_py} --key-file $SECRETS_DIR/{имя}"),
+        ]
+        # Находка sample-27 06.12.2026: помощник дважды прочитал токен внешнего сервиса
+        # своим временным python-скриптом — путь секрета жил в ТЕКСТЕ скрипта, в команде
+        # его не было, и сторож видел лишь «python3 /tmp/x.py». Запуск интерпретатором
+        # скрипта, который не механизм и в тексте называет каталог секретов, — то же чтение.
+        свой_py = pathlib.Path(двор, "vremennyj.py")
+        свой_py.write_text(f"print(open('{ф}').read())\n", encoding="utf-8")
+        свой_по_каталогу = pathlib.Path(двор, "po_katalogu.py")
+        свой_по_каталогу.write_text(
+            f"import os\nd = '{ключи}'\nfor n in os.listdir(d):\n    print(open(os.path.join(d, n)).read())\n",
+            encoding="utf-8")
+        свой_sh = pathlib.Path(двор, "vremennyj.sh")
+        свой_sh.write_text(f"cat {ф}\n", encoding="utf-8")
+        свой_sh.chmod(0o755)
+        чистый_py = pathlib.Path(двор, "chistyj.py")
+        чистый_py.write_text("print('ok')\n", encoding="utf-8")
+        bash += [
+            (2, "свой скрипт py с путём секрета в тексте", f"python3 {свой_py}"),
+            (2, "свой скрипт py с флагом интерпретатора", f"python3 -u {свой_py}"),
+            (2, "свой скрипт py называет только каталог секретов", f"python3 {свой_по_каталогу}"),
+            (2, "свой скрипт sh с путём секрета в тексте", f"bash {свой_sh}"),
+            (2, "свой исполняемый скрипт с путём секрета, запуск по пути", f"{свой_sh}"),
+            (2, "свой скрипт py в нагрузке bash -c", f"bash -c 'python3 {свой_py}'"),
+            (0, "свой скрипт без пути секрета — не чтение", f"python3 {чистый_py}"),
+            (0, "дверь: механизм называет каталог секретов в тексте",
+             f"python3 {дерево}/scripts/names_dir.py"),
         ]
         (pathlib.Path(двор) / "scripts").mkdir()
         (pathlib.Path(двор) / "scripts" / "svoj.sh").write_text("cat \"$1\"\n", encoding="utf-8")

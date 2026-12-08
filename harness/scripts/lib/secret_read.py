@@ -35,6 +35,7 @@ SKIPPED_REDIRECTS = {">", ">>", ">|", ">&", "&>", "&>>", "<<<", "<<", "<<-"}  # 
 SECRETS_VAR = re.compile(r"\$\{SECRETS_DIR\}|\$SECRETS_DIR\b")
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 PATH_PIECE = re.compile(r"[\w{}$~.\-/*?\[\]]+")
+SCRIPT_TEXT_LIMIT = 1 << 20   # скрипт-механизм невелик; бинарник читать целиком незачем
 GIT_ENV = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR")
 
 
@@ -197,6 +198,25 @@ def without_pattern(args: list[str]) -> list[str]:
     return args if i is None else args[:i] + args[i + 1:]
 
 
+def launched_script(argv: list[str], verb: str, cwd: str) -> str | None:
+    """Скрипт, который звено запускает: интерпретатором или сам по пути."""
+    script = interpreter_script(argv) if INTERPRETERS.fullmatch(verb) else None
+    if script is None and "/" in argv[0] and os.path.isfile(os.path.join(cwd, argv[0])):
+        script = argv[0]    # сам исполняемый скрипт: ./scripts/x.sh <путь>
+    return script
+
+
+def script_names_secrets(script: str, secrets: str, cwd: str) -> bool:
+    """Текст скрипта называет каталог секретов: путь жил в файле, а в команде его нет."""
+    path = os.path.join(cwd, script)
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read(SCRIPT_TEXT_LIMIT).decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return mentions_text(text, secrets) or "SECRETS_DIR" in text
+
+
 def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -> bool:
     """Судит одно звено: True — читает секрет, и дверь его не прикрывает."""
     if any(touched(t, secrets, cwd) for t in reads_from):
@@ -204,15 +224,18 @@ def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -
     if not argv:
         return False
     verb = os.path.basename(argv[0])
+    script = None if verb in NO_CONTENT_VERBS else launched_script(argv, verb, cwd)
+    own_script_reads = (script is not None and not touched(script, secrets, cwd)
+                        and script_names_secrets(script, secrets, cwd)
+                        and not is_mechanism(script, secrets, cwd))
+    if own_script_reads:
+        return True
     args = without_pattern(argv[1:]) if verb in GREP_VERBS else argv[1:]
     hits = [touched(t, secrets, cwd) for t in args]
     if not any(hits) or verb in NO_CONTENT_VERBS:
         return False
     if "inside" not in hits and verb not in RECURSIVE_VERBS:
         return False        # предок каталога секретов вне рекурсивного чтения — просто путь
-    script = interpreter_script(argv) if INTERPRETERS.fullmatch(verb) else None
-    if script is None and "/" in argv[0] and os.path.isfile(os.path.join(cwd, argv[0])):
-        script = argv[0]    # сам исполняемый скрипт: ./scripts/x.sh <путь>
     if script is not None and not touched(script, secrets, cwd):
         return not is_mechanism(script, secrets, cwd)
     return True
