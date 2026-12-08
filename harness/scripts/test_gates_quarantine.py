@@ -63,7 +63,7 @@ def entry(gate: str, card: str | None = CARD, made: str = day(-1),
 
 
 def judge(stand: Path, entries: list[str] | None, verdicts: list[str], red: int,
-          need_summary: bool = True):
+          need_summary: bool = True, env: dict | None = None):
     """entries None — файла карантина нет вовсе. Код ≠ 0 от упавшего суда
     иначе сошёл бы за «красный», потому суд обязан существовать и, если
     карантин не пуст, печатать строку итога (кроме случая, где суд роняют)."""
@@ -83,7 +83,7 @@ def judge(stand: Path, entries: list[str] | None, verdicts: list[str], red: int,
     proc = subprocess.run(
         [sys.executable, str(JUDGE), "--карантин", str(quarantine), "--карта", str(devmap),
          "--журнал", str(journal), "--прогон", RUN, "--красных", str(red), "--сегодня", TODAY.isoformat()],
-        capture_output=True, text=True, timeout=60)
+        capture_output=True, text=True, timeout=60, env={**os.environ, "LOG_DIR": str(stand / "log"), **(env or {})})
     out = proc.stdout + proc.stderr
     if entries and need_summary:
         assert summary(out), f"нет строки «=== карантин …» (код {proc.returncode}):\n{out}"
@@ -361,37 +361,75 @@ def case_u_commit_hook_under_quarantine(stand):
             f"{label}: красный гейт не остановил коммит (код {rc}):\n{out}"
 
 
-def deadlines(stand: Path, entries: list[str] | None, now: str):
-    """Суд сроков для чек-листа выпуска: «--сроки» без журнала и счёта прогона, часы — «--сейчас»."""
+def alert_door(stand: Path) -> tuple[Path, Path]:
+    """Подмена писателя задач (дверь HARNESS_ALERT_TASK): каждый вызов — строкой в свой файл."""
+    calls, fake = stand / "alert-calls.jsonl", stand / "alert-task-fake.py"
+    if not fake.exists():
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        f"with open({str(calls)!r}, 'a', encoding='utf-8') as f:\n"
+                        "    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n"
+                        "print('заведена')\n", encoding="utf-8")
+        fake.chmod(0o755)
+    return fake, calls
+
+
+def door_calls(calls: Path) -> list[dict]:
+    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return [call_args(json.loads(l)) for l in lines]
+
+
+def deadlines(stand: Path, entries: list[str] | None, now: str, env: dict | None = None):
+    """Суд сроков для чек-листа выпуска: «--сроки» без журнала и счёта прогона, часы — «--сейчас».
+    Тревоги идут в подмену писателя задач; возврат: код, вывод, накопленные вызовы."""
     judge(stand, entries, [], 0, need_summary=False)
+    fake, calls = alert_door(stand)
     proc = subprocess.run(
         [sys.executable, str(JUDGE), "--сроки", "--карантин", str(stand / "gates-quarantine.yaml"),
          "--карта", str(stand / "dev-map.yaml"), "--сейчас", now],
-        capture_output=True, text=True, timeout=60)
-    return proc.returncode, proc.stdout + proc.stderr
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "HARNESS_ALERT_TASK": str(fake), "LOG_DIR": str(stand / "log"), **(env or {})})
+    return proc.returncode, proc.stdout + proc.stderr, door_calls(calls)
 
 
 def case_v_deadlines_for_release_checklist(stand):
-    # Выпуск 0.15.0: 7 записей истекли в полночь, пока шли ворота поезда, и круг сгорел.
-    # Чек-лист обязан назвать запись, срок которой кончается в ближайшие 24 ч, и просроченную,
-    # — до ворот. Зелёным оставит: суд, судящий «срок < сегодня» без запаса, — ловит запись
-    # со сроком сегодня в 20:00; суд, краснеющий на всякой записи, — ловит свежую.
+    # Выпуск 0.15.0: 7 записей истекли в полночь, пока шли ворота поезда, — чек-лист с тех пор
+    # судил «истекает в ближайшие 24 ч» находкой, и поезд стоял с 06.12 04:28 на ДЕЙСТВУЮЩИХ
+    # записях. Решение смены 07.12: запас до срока — тревога смене (тот же писатель задач и
+    # ключ, что у сторожа), стоп — только запись, которая уже не действует.
+    # Зелёным оставит: суд, краснеющий на запасе (прежний), — ловит «сегодня» с кодом 1;
+    # суд без тревоги — ловит пустые вызовы; суд, молчащий о просроченной, — ловит «вчера»;
+    # запас, вшитый в код, а не из данных, — ловит QUARANTINE_ALERT_HOURS=2.
     evening = f"{TODAY.isoformat()}T20:00:00+05:00"
     fresh = entry("свежая", made=day(-1), due=day(3))
-    rc, out = deadlines(stand, [fresh], evening)
-    assert rc == 0 and "сроки карантина" in out, f"свежая запись — находка (код {rc}):\n{out}"
-    rc, out = deadlines(stand, [entry("сегодня", made=day(-3), due=day(0))], evening)
-    assert rc == 1 and "сегодня" in out and "истекает" in out, \
-        f"срок кончается в полночь, а не названо (код {rc}):\n{out}"
-    rc, out = deadlines(stand, [entry("вчера", made=day(-5), due=day(-1))], evening)
+    rc, out, calls = deadlines(stand, [fresh], evening)
+    assert rc == 0 and "сроки карантина" in out and not calls, \
+        f"свежая запись — находка или тревога (код {rc}, вызовы {calls}):\n{out}"
+    soon = stand / "запас"
+    soon.mkdir()
+    rc, out, calls = deadlines(soon, [entry("сегодня", made=day(-3), due=day(0))], evening)
+    assert rc == 0, f"запись действует до полуночи — а поезд встал (код {rc}):\n{out}"
+    assert "ПЛОХО" not in out and "тревога" in out and "сегодня" in out, \
+        f"запас до срока не назван тревогой (код {rc}):\n{out}"
+    assert len(calls) == 1 and calls[0].get("--key", "").startswith(WATCH_KEY_PREFIX) \
+        and calls[0].get("--watcher") == "gates-quarantine" and "сегодня" in calls[0].get("--title", ""), \
+        f"тревога не ушла смене ключом сторожа: {calls}\n{out}"
+    data = stand / "запас-из-данных"
+    data.mkdir()
+    rc, out, calls = deadlines(data, [entry("сегодня", made=day(-3), due=day(0))], evening,
+                               env={"QUARANTINE_ALERT_HOURS": "2"})
+    assert rc == 0 and not calls, f"запас 2 ч из данных, до срока 4 ч — а тревога {calls} (код {rc}):\n{out}"
+    rc, out, calls = deadlines(stand, [entry("вчера", made=day(-5), due=day(-1))], evening)
     assert rc == 1 and "вчера" in out and "срок вышел" in out, f"просроченная не названа (код {rc}):\n{out}"
-    rc, out = deadlines(stand, [entry("сегодня", made=day(-3), due=day(0)),
-                                entry("вчера", made=day(-5), due=day(-1)), fresh], evening)
-    assert rc == 1 and "сегодня" in out and "вчера" in out and "находок 2" in out, \
-        f"две находки не названы одним списком (код {rc}):\n{out}"
+    both = stand / "обе"
+    both.mkdir()
+    rc, out, calls = deadlines(both, [entry("сегодня", made=day(-3), due=day(0)),
+                                      entry("вчера", made=day(-5), due=day(-1)), fresh], evening)
+    assert rc == 1 and "находок 1" in out and "вчера" in out and len(calls) == 1, \
+        f"находка — только просроченная, запас — тревогой (код {rc}, вызовы {calls}):\n{out}"
     (stand / "без-файла").mkdir()
-    rc, out = deadlines(stand / "без-файла", None, evening)
+    rc, out, calls = deadlines(stand / "без-файла", None, evening)
     assert rc == 0, f"файла карантина нет — не находка, а код {rc}:\n{out}"
+
 
 
 
@@ -400,28 +438,21 @@ WATCH_SAYS = "продлить с причиной или починить"
 WATCH_KEY_PREFIX = "gates-quarantine:"
 
 
-def watch(stand: Path, entries: list[str] | None, now: str) -> tuple[int, str, list[dict]]:
+def watch(stand: Path, entries: list[str] | None, now: str,
+          extra_env: dict | None = None) -> tuple[int, str, list[dict]]:
     """Сторож сроков: «--сторож» зовёт писателя задач через дверь HARNESS_ALERT_TASK — здесь
     подмена, которая пишет каждый вызов строкой в свой файл. Боевой alert-task.py не зовётся:
     карта и журналы окружения тоже свои, на случай, если код дверь не прочтёт.
     Возврат: код, вывод, накопленные вызовы (повторный запуск того же стенда их дописывает)."""
     judge(stand, entries, [], 0, need_summary=False)
-    calls = stand / "alert-calls.jsonl"
-    fake = stand / "alert-task-fake.py"
-    if not fake.exists():
-        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
-                        f"with open({str(calls)!r}, 'a', encoding='utf-8') as f:\n"
-                        "    f.write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n"
-                        "print('заведена')\n", encoding="utf-8")
-        fake.chmod(0o755)
+    fake, calls = alert_door(stand)
     env = {**os.environ, "HARNESS_ALERT_TASK": str(fake), "HARNESS_DEVMAP": str(stand / "dev-map.yaml"),
-           "LOG_DIR": str(stand / "log")}
+           "LOG_DIR": str(stand / "log"), **(extra_env or {})}
     proc = subprocess.run(
         [sys.executable, str(JUDGE), "--сторож", "--карантин", str(stand / "gates-quarantine.yaml"),
          "--карта", str(stand / "dev-map.yaml"), "--сейчас", now],
         capture_output=True, text=True, timeout=60, env=env)
-    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
-    return proc.returncode, proc.stdout + proc.stderr, [call_args(json.loads(l)) for l in lines]
+    return proc.returncode, proc.stdout + proc.stderr, door_calls(calls)
 
 
 def call_args(argv: list[str]) -> dict:
@@ -455,6 +486,11 @@ def case_w_watch_48h_task_for_shift(stand):
     rc, out, calls = watch(stand, [soon, later], now)
     assert rc == 0 and len(calls) == 2 and calls[1].get("--key") == key, \
         f"повторный запуск: ключ не тот же — alert-task заведёт дубль (код {rc}): {calls}\n{out}"
+    # Запас сторожа — данные (QUARANTINE_WATCH_HOURS), не число в коде.
+    short = stand / "запас-24"
+    short.mkdir()
+    rc, out, calls = watch(short, [soon, later], now, {"QUARANTINE_WATCH_HOURS": "24"})
+    assert rc == 0 and not calls, f"запас сторожа 24 ч из данных, до срока 30 ч — а вызовы {calls}:\n{out}"
 
 
 def case_x_watch_key_per_gate(stand):
@@ -513,6 +549,8 @@ def case_z_only_gates_of_gates_sh(stand):
         assert f"карантин не действует на {hook_name}" in out, f"хук не показал отказ:\n{out}"
 
 
+
+
 CASES = [
     ("а) свежий карантин → зелёный", case_a_fresh_quarantine_green),
     ("б) новый красный вне карантина", case_b_new_red_outside),
@@ -536,7 +574,7 @@ CASES = [
     ("у2) шарды гасятся записью базового имени, каждый — один красный", case_shards_under_base_name),
     ("ф) имя pre-commit под карантином копии", case_t_gate_mode_for_pre_commit),
     ("х) хук pre-commit: красный гейт под карантином копии", case_u_commit_hook_under_quarantine),
-    ("ц) сроки для чек-листа выпуска: истекает за сутки", case_v_deadlines_for_release_checklist),
+    ("ц) сроки для чек-листа: запас — тревога, стоп — только истёкшая", case_v_deadlines_for_release_checklist),
     ("ч) сторож: за 48 ч до срока — задача смене", case_w_watch_48h_task_for_shift),
     ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
     ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),

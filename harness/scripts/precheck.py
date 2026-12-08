@@ -85,6 +85,9 @@ def parse_gate(line: str, name: str) -> dict:
     piped = re.match(r"""^printf '%s\\n' "\$(\w+)" \| (.*)$""", line)
     if piped:
         stdin_var, line = piped.group(1), piped.group(2)
+    here_string = re.match(r"""^(.*?)\s*<<<\s*"\$(\w+)"$""", line)
+    if here_string:
+        line, stdin_var = here_string.group(1), here_string.group(2)
     # Жёлтый код щадит только гейты, идущие через функцию `гейт`; строка
     # `|| fail` валит коммит на любом ненулевом коде.
     yellow = line.startswith(f'гейт "{name}" ')

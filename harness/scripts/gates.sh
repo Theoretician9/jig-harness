@@ -332,6 +332,7 @@ done
 # каждой подменяет claude, модель не тратится. Живая приёмка — только с
 # ключом --подставной; живьём её гонит смена по слову.
 проверка "личность: сборка"           python3 scripts/test_self_prompt.py
+проверка "личность: направление в каждом запуске" python3 scripts/test_direction_every_launch.py
 проверка "личность: носитель claude-run" bash scripts/test_claude_run.sh
 проверка "аккаунт: переключение смены" bash scripts/test_switch_account.sh
 проверка "аккаунт: смена из Telegram" bash scripts/test_switch_account_bot.sh

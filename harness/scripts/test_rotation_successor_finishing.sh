@@ -22,6 +22,10 @@
 #   Ф5 дорабатывающая закрыта в этом прогоне и записала в свой транскрипт при выходе
 #      (он стал свежайшим) — смена прогона всё равно преемник: ни замера, ни ротации
 #      по компактам закрытой (улика 26.11 09:30:19, «сессия bd410a4d… компактов 1»).
+#   Ф9 ход оборван недельным лимитом: метки хода нет, транскрипт кончается system
+#      turn_duration после поручения → «/exit» (Ф9б: помощник идёт → не подан;
+#      Ф9в: turn_duration до поручения → ход не закончен;
+#      Ф9г: последняя запись — свежий assistant, не turn_duration → не подан).
 #   Ф6 отставная ещё доводит помощника, sid во флаге — мёртвой, а её транскрипт
 #      свежайший (простаивающий Claude трогает mtime), преемник молчит дольше
 #      SILENCE_MAX_MIN: смена прогона — преемник из реестра, толчок тишины пишется
@@ -121,6 +125,7 @@ CTX_WINDOW_TOKENS=400000  # не-секрет: размер окна модел�
 MAX_COMPACTS=1
 ROTATE_NEEDS_OWNER=0
 ROTATE_IDLE_SEC=0
+FINISHING_TURN_END_FROM_TRANSCRIPT=1
 ROTATE_EXIT_WAIT_SEC=30
 ROTATE_FLAG_STALE_MIN=30
 ROTATE_FINISHING_MAX_MIN=360
@@ -283,6 +288,63 @@ echo "Ф4б. то же, но у сессии в панели помощник и
 stand done 30 "$DEAD" "$SESSION" live; run
 case_check "Ф4б «/exit» не подан: помощник настоящей сессии идёт" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
 case_check "Ф4б старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
+
+# Ход, оборванный недельным лимитом: Claude пишет ответ-отказ и system turn_duration,
+# а хук Stop молчит — метки хода нет (улика 30.11: 61 прогон «ждёт закрытия»).
+limit_tail() {  # $1 = секунд назад для turn_duration → хвост транскрипта $SESSION, метка снята
+    python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" "$1" <<'PY7'
+import datetime, json, sys, time
+path, sid, ago = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def rec(kind, back, **extra):
+    ts = datetime.datetime.fromtimestamp(time.time() - back, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dict(type=kind, timestamp=ts, sessionId=sid, entrypoint="cli", cwd="/stand", **extra)
+tail = [
+    rec("user", ago + 20, message={"role": "user", "content": "Сторож: статус владельцу."}),
+    rec("assistant", ago + 10, message={"role": "assistant", "stop_reason": "stop_sequence", "content": [
+        {"type": "text", "text": "You've hit your weekly limit · resets Dec 3"}]}),
+    rec("system", ago, subtype="turn_duration", durationMs=900),
+]
+with open(path, "a", encoding="utf-8") as f:
+    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in tail)
+PY7
+    rm -f "$T/log/turn-end.$SESSION.stamp"
+}
+
+echo "Ф9. ход оборван лимитом: метки нет, транскрипт кончается turn_duration — «/exit»"
+stand done 30; limit_tail 100; run
+case_check "Ф9 старой смене подан «/exit»: конец хода по turn_duration" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф9 tmux-сессия старой закрыта" "нет" "$(old_alive)"
+case_check "Ф9 флаг снят" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+case_check "Ф9 событие finishing_done в журнале ротации" "да" \
+    "$(grep -q '"event":"finishing_done"' "$T/log/rotation.jsonl" && echo да || echo нет)"
+
+echo "Ф9б. то же, но помощник старой идёт — ждать"
+stand live 30; limit_tail 100; run
+case_check "Ф9б «/exit» не подан: помощник идёт" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф9б флаг цел: этап «дорабатывает»" "дорабатывает" "$(flag_field этап)"
+
+echo "Ф9в. turn_duration старше поручения — ход не закончен"
+stand done 30; limit_tail 3000; run
+case_check "Ф9в «/exit» не подан: turn_duration до поручения" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф9в старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
+
+# Конец хода — только запись turn_duration: свежая запись assistant/user после
+# поручения значит, что ход идёт, и «/exit» оборвал бы живую работу.
+echo "Ф9г. метки нет, помощников нет, последняя запись — свежий assistant после поручения — ждать"
+stand done 30
+python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" <<'PY9'
+import datetime, json, sys, time
+path, sid = sys.argv[1], sys.argv[2]
+ts = datetime.datetime.fromtimestamp(time.time() - 60, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+r = dict(type="assistant", timestamp=ts, sessionId=sid, entrypoint="cli", cwd="/stand",
+         message={"role": "assistant", "content": [{"type": "text", "text": "Продолжаю."}]})
+with open(path, "a", encoding="utf-8") as f:
+    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+PY9
+rm -f "$T/log/turn-end.$SESSION.stamp"
+run
+case_check "Ф9г «/exit» не подан: последняя запись не turn_duration" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф9г старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
 
 echo "Ф6. отставная с помощником, её транскрипт свежайший, преемник молчит — толкать преемника"
 stand live 30 "$DEAD" "$SESSION"

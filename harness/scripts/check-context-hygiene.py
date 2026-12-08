@@ -166,7 +166,8 @@ def check_self_size(repo: Path, r: Report) -> None:
     for набор in наборы.values():
         if "потолок" not in набор or "поля" in набор or "раздел" in набор:
             continue
-        файл = repo / набор["из"]
+        # Документы копии (направление, стратегия) политика называет через каталог памяти.
+        файл = repo / набор["из"].replace("${MEMORY_DIR_NAME}", memory_home(repo).name)
         if not файл.exists():
             continue
         size = цена(файл)

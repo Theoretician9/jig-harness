@@ -1809,6 +1809,25 @@ def case_retry_same_slice_no_loop(root: Path) -> None:
     check("повтор-круг: тот же новый срез и та же красная — больше не едет", 2, len(s.published_args()))
 
 
+def case_retry_unrelated_refusal_not_held(root: Path) -> None:
+    # 06–07.12: отказ, не зависящий от среза (замок «Что нового», чек-лист), лёг в train.day с парой
+    # среза, и каждый заход 20 ч писал «пропуск: срез не изменился». Тот же срез держит только отказ
+    # красными ворот этого среза. Поломка, которую ловит: пропуск по срезу после любого отказа;
+    # пропуск, не различающий и красные ворот (повтор каждые 5 минут).
+    s = Stand(root, "отказ-не-от-среза")
+    s.plan({"head": {"состояние": "чек-лист"}, s.p2: {"состояние": "чек-лист"}})
+    s.go()
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.train("--ход", "--на", at("12:10"))
+    check("отказ-не-от-среза: чек-лист отказал — тот же срез заходит снова и выпускает",
+          ([["--поезд", s.p2]] * 2, [], 2),
+          (s.published_args(), s.rows("train.skip"), s.day().get("состояние")))
+    r = red_day(root, "отказ-красными")
+    r.train("--ход", "--на", at("12:10"))
+    check("отказ-красными: тот же срез — пропуск, зов один", (1, "пропуск: срез не изменился"),
+          (len(r.published_args()), (r.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+
+
 def case_retry_project_moved_same_cut(root: Path) -> None:
     # Живьём 05.12: после красного выбора master проекта двигали коммиты мимо пакета (передача,
     # карта), а срез пакета стоял. publish.sh берёт срез проекта из журнала по срезу пакета —
@@ -2480,6 +2499,7 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
+         case_retry_unrelated_refusal_not_held,
          case_retry_project_moved_same_cut, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,

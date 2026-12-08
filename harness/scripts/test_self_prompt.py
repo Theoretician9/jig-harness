@@ -37,6 +37,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
+import config  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 from token_estimate import tokens  # noqa: E402
 
@@ -145,7 +146,11 @@ def check_live_classes(root: Path) -> None:
 
 def live_piece(spec: dict) -> str:
     """Кусок набора так, как его режет сборщик: файл целиком, поля JSON или раздел."""
-    text = (ROOT / spec["из"]).read_text(encoding="utf-8")
+    memory = config.конфиг(config.путь_harness_conf()).get("MEMORY_DIR_NAME") or "память"
+    path = ROOT / spec["из"].replace("${MEMORY_DIR_NAME}", memory.strip())
+    if "нет" in spec and not path.exists():
+        return spec["нет"]   # документа копии нет — сборщик кладёт строку «нет»
+    text = path.read_text(encoding="utf-8")
     if "поля" in spec:
         data = json.loads(text)
         return json.dumps({k: data[k] for k in spec["поля"]}, ensure_ascii=False, indent=2)
@@ -336,7 +341,8 @@ def check_passport_expanded(root: Path) -> None:
 
 def live_sources(policy: dict, cls: str) -> list:
     sets = policy.get("наборы") or {}
-    return [ROOT / sets[name]["из"] for name in policy["классы"][cls] if name in sets]
+    # Набор «текст» файла не имеет: его строка — в самой политике.
+    return [ROOT / sets[name]["из"] for name in policy["классы"][cls] if "из" in sets.get(name, {})]
 
 
 def check_live_passport(root: Path) -> None:

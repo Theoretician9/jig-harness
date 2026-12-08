@@ -17742,6 +17742,9 @@
     - 's@^    mtime=$(последняя_запись_транскрипта "$3")$@    mtime=$(stat -c ''%Y'' "$3" 2>/dev/null || echo 0)@'
     - 's@^REGISTRY_SID=$(agent_proc session-of-tmux "$ROTATION_MAIN_SESSION" 2>/dev/null || true)$@REGISTRY_SID=""@'
     - 's@^\[ -z "$REGISTRY_SID" \] || SHIFT_TRANSCRIPT="$TRANSCRIPT"$@true@'
+    - 's@td=$(turn_duration_epoch "$3")@td=0@'
+    - 's@ && \[ "$td" -ge "$ordered" \]@@'
+    - 's@ok = rec.get("type") == "system" and rec.get("subtype") == "turn_duration"@ok = True@'
     мутация_случай:
     - 'Ф1 старой смене подан «/exit»'
     - 'Ф3 одна строка finishing_long за два прогона (строки нет)'
@@ -17751,6 +17754,9 @@
     - 'Ф4в старой смене подан «/exit»: mtime без записей — не новый ход'
     - 'Ф5 окно и компакты меряны у преемника, не у закрытой'
     - 'Ф6 толчок тишины записан под sid преемника'
+    - 'Ф9 старой смене подан «/exit»: конец хода по turn_duration'
+    - 'Ф9в «/exit» не подан: turn_duration до поручения'
+    - 'Ф9г «/exit» не подан: последняя запись не turn_duration'
   # Вход runner на втором сервере (runner прогонов, T1): разбор
   # SSH_ORIGINAL_COMMAND — единственная граница ключа runner.
   harness/runner/runner-entry:

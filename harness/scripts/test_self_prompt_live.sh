@@ -10,6 +10,8 @@
 #   исполнитель, управляющий, разведчик — claude-run.sh --класс прибор -p из
 #                каталога стенда с карточками помощников; внутри — Agent нужного
 #                типа, ответ помощника дословно (карточка = его системный промпт)
+#   подагент     хук SubagentStart (scripts/hooks/direction_context.py): метку он
+#                срезает, судится тело — совпало с телом сборщика, класс зелёный
 #   оркестратор  komanda_agenta в своём tmux-сервере «tmux -L sap-proba-$$»
 #                (отступление 3 плана: дверь сторожа не нужна), снятие —
 #                «tmux -L sap-proba-$$ kill-server»
@@ -174,17 +176,32 @@ EOF
     cat "$S/out/orchestrator.out" 2>/dev/null
 }
 
+# Помощнику слово и документы копии несёт хук SubagentStart (класс «подагент»), и
+# метку он срезает: её судят карточки. Потому здесь судится тело, а не метка:
+# вывод хука обязан совпасть с телом, которое сборщик собрал для класса.
+ask_subagent_hook() { # $1 = класс
+    local body
+    body=$(cd "$S/empty" && SELF_TREE_DIR="$ROOT" python3 "$HERE/hooks/direction_context.py" < /dev/null 2>&1 |
+        python3 -c 'import json,sys; print(json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"], end="")' 2>&1)
+    if [ -n "$body" ] && [ "$body" = "$(tail -n +2 "$S/expected-$1.md")" ]; then
+        sed -n 1p "$S/expected-$1.md"
+    else
+        echo "хук SubagentStart дал не то тело: «$(tr '\n' ' ' <<< "$body" | cut -c1-120)»"
+    fi
+}
+
 named=0; total=0; ALL_LABELS=()
 for cls in "${CLASSES[@]}"; do
     total=$((total + 1))
     passport="$PROJECT_DIR"
-    case "$cls" in демон|прибор|оркестратор) ;; *) passport="$CARDS_PROJECT_DIR" ;; esac
+    case "$cls" in демон|прибор|оркестратор|подагент) ;; *) passport="$CARDS_PROJECT_DIR" ;; esac
     want=$(label_of "$cls" "$passport")
     [ -n "$want" ] && ALL_LABELS+=("$want")
     case "$cls" in
         демон) answer=$(ask_demon) ;;
         прибор) answer=$(ask_tool) ;;
         оркестратор) answer=$(ask_orchestrator) ;;
+        подагент) answer=$(ask_subagent_hook "$cls") ;;
         *)  card=$(card_of "$cls")
             if [ -n "$card" ]; then answer=$(ask_helper "$card")
             else answer="способа позвать класс «$cls» в пробе нет (ни путь, ни карточка помощника)"; fi ;;

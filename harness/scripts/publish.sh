@@ -2779,6 +2779,8 @@ if [ "$CHECK_ONLY" = 1 ] || [ "$TRAIN" = 1 ]; then
     release_checklist "$CHECKLIST_MODE" || {
         say "ОТКАЗ: чек-лист выпуска: находок ${#CHECKLIST_FINDINGS[@]} — ворота не начаты"
         TRAIN_STATE="чек-лист"
+        # Причина отказа — в train.step, а не только в текстовом логе: метка замка каждой находки.
+        TRAIN_RED_NAMES=$(for f in "${CHECKLIST_FINDINGS[@]}"; do echo "${f%% — *}"; done | sort -u | paste -sd, - | sed 's/,/, /g')
         exit 1
     }
 fi

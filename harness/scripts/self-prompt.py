@@ -8,7 +8,9 @@
 
 Наборы текста и классы — в harness/config/launch-policy.yaml. Слой 1 читается
 из эталона (SELF_ETALON_DIR, по умолчанию /etc/harness/self): его держит дверь
-согласия, а не копия харнеса. Слой 2 (instance.yaml) — всегда из дерева.
+согласия, а не копия харнеса. Слой 2 (instance.yaml, документы копии) — всегда
+из дерева. Набор «текст» — строка самой политики; набор с «нет» при отсутствии
+файла даёт эту строку вместо отказа.
 
 Коды: 0 — собрано из эталона; 3 — эталона нет, слой 1 взят из дерева (файл
 собран); 1 — отказ (файл НЕ создаётся, причина в stderr).
@@ -57,8 +59,15 @@ def load_policy(path: Path) -> dict:
     return policy
 
 
+def with_memory_dir(text: str) -> str:
+    """Каталог памяти у каждой копии свой (MEMORY_DIR_NAME): документы копии
+    (направление, стратегия) политика называет через него."""
+    memory = config.конфиг(config.путь_harness_conf()).get("MEMORY_DIR_NAME") or "память"
+    return text.replace("${MEMORY_DIR_NAME}", memory.strip())
+
+
 def source_path(spec: dict, etalon: Path, tree: Path, etalon_present: bool) -> Path:
-    rel = spec["из"]
+    rel = with_memory_dir(spec["из"])
     if spec.get("слой") == 1 and etalon_present:
         # Эталон хранит harness/self/<x> как <эталон>/<x>.
         return etalon / rel.removeprefix(SELF_PREFIX)
@@ -81,7 +90,13 @@ def cut(text: str, spec: dict, name: str) -> str:
 
 
 def piece_of(name: str, spec: dict, etalon: Path, tree: Path, etalon_present: bool) -> str:
+    if "текст" in spec:
+        return spec["текст"].rstrip("\n") + "\n"
     path = source_path(spec, etalon, tree, etalon_present)
+    if "нет" in spec and not path.exists():
+        # Документа копии ещё нет (новая установка): модель узнаёт об этом и
+        # стартует, а не встаёт кодом 79 носителя.
+        return with_memory_dir(spec["нет"]).rstrip("\n") + "\n"
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:

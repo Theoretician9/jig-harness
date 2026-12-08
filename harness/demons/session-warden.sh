@@ -4009,13 +4009,39 @@ for line in reversed(lines):
 print(0)
 PY
 }
+# Время последней записи транскрипта, если это system/turn_duration (ход кончился), иначе 0.
+turn_duration_epoch() {  # $1=транскрипт → epoch/0
+    python3 - "$1" <<'PY' 2>/dev/null || echo 0
+import datetime, json, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - 4_000_000))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+except OSError:
+    print(0); sys.exit()
+for line in reversed(lines):
+    try:
+        rec = json.loads(line)
+        ts = datetime.datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00"))
+    except (ValueError, KeyError, AttributeError, TypeError):
+        continue
+    ok = rec.get("type") == "system" and rec.get("subtype") == "turn_duration"
+    print(int(ts.timestamp()) if ok else 0)
+    sys.exit()
+print(0)
+PY
+}
+
 ход_завершён_сессии() {  # $1=sid $2=поручено (epoch) $3=транскрипт → 1/0
-    local stamp ordered="${2:-0}" mtime
+    local stamp ordered="${2:-0}" mtime td=0
     stamp=$(cat "$LOG_DIR/turn-end.$1.stamp" 2>/dev/null || echo 0)
     [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
     [[ "$ordered" =~ ^[0-9]+$ ]] || ordered=0
     mtime=$(последняя_запись_транскрипта "$3")
-    if [ "$stamp" -gt 0 ] && [ "$stamp" -ge "$ordered" ] && [ "$stamp" -ge $(( mtime - 10 )) ]; then
+    [ "${FINISHING_TURN_END_FROM_TRANSCRIPT:-0}" = 1 ] && td=$(turn_duration_epoch "$3")
+    if { [ "$stamp" -gt 0 ] && [ "$stamp" -ge "$ordered" ] && [ "$stamp" -ge $(( mtime - 10 )) ]; } \
+        || { [ "$td" -gt 0 ] && [ "$td" -ge "$ordered" ]; }; then
         printf '1'
     # Ход, оборванный отказом лимита, хук Stop не метит: без этого дорабатывающая в
     # лимите «не кончила ход» до сброса окна и держит каждую ротацию, переход аккаунта тоже.

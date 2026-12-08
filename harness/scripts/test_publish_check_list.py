@@ -248,12 +248,24 @@ class Yard:
         # FETCH_HEAD до прогона: fetch точки отсечки иначе добавит файл, и «тихо» судило бы его.
         git(self.build, "fetch", "-q", "jig")
 
-    def spoil_quarantine(self):
+    def quarantine_entry(self, gate: str, made_days: int, due_days: int):
         today = date.today()
         write(self.project / "harness/config/gates-quarantine.yaml",
-              f'карантин:\n  - гейт: "истекающая"\n    карточка: {CARD_QUAR}\n'
-              f'    заведено: "{(today - timedelta(days=2)).isoformat()}"\n    срок: "{today.isoformat()}"\n'
-              '    причина: "проба"\n')
+              f'карантин:\n  - гейт: "{gate}"\n    карточка: {CARD_QUAR}\n'
+              f'    заведено: "{(today + timedelta(days=made_days)).isoformat()}"\n'
+              f'    срок: "{(today + timedelta(days=due_days)).isoformat()}"\n    причина: "проба"\n')
+
+    def spoil_quarantine(self):
+        # Стоп поезда — только запись, которая уже не действует (срок вчера).
+        self.quarantine_entry("просроченная", -3, -1)
+
+    def quarantine_due_today(self):
+        # Запись действует до полуночи: запас до срока < суток — тревога смене, не находка.
+        self.quarantine_entry("истекающая", -2, 0)
+
+    def alert_calls(self) -> list:
+        f = self.d / "тревоги"
+        return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
     def spoil_status(self):
         self.devmap(test_status="test")
@@ -300,13 +312,24 @@ class Yard:
         self.build_before = self.build_files()
         tmp = self.d / "tmp"
         tmp.mkdir(exist_ok=True)
-        env = {**os.environ, **(extra_env or {}), "TMPDIR": str(tmp), "HARNESS_DOOR_STAND_HOME": str(self.stand)}
+        env = {**os.environ, **(extra_env or {}), "TMPDIR": str(tmp), "HARNESS_DOOR_STAND_HOME": str(self.stand),
+               "HARNESS_ALERT_TASK": str(self._alert_door())}
         for key in ("PROJECT_DIR", "HARNESS_STARTER", "LOG_DIR", "HARNESS_LOG_DIR"):
             env.pop(key, None)
         t0 = time.time()
         proc = subprocess.run(["bash", str(self.stand / "scripts/publish.sh"), *args], capture_output=True,
                               text=True, env=env, timeout=600)
         return proc.returncode, proc.stdout + proc.stderr, time.time() - t0
+
+    def _alert_door(self) -> Path:
+        """Писатель задач тревог (дверь HARNESS_ALERT_TASK): вызовы — строками в «тревоги» двора."""
+        door = self.d / "alert-task-подмена"
+        if not door.exists():
+            write(door, f"#!{sys.executable}\nimport json, sys\n"
+                        f"open({str(self.d / 'тревоги')!r}, 'a', encoding='utf-8')"
+                        ".write(json.dumps(sys.argv[1:], ensure_ascii=False) + '\\n')\n")
+            door.chmod(0o755)
+        return door
 
     def build_files(self):
         if not self.build.exists():
@@ -385,7 +408,23 @@ def case_release_title(root):
 
 
 def case_quarantine(root):
-    one_finding(root, "spoil_quarantine", "карантин", "истекающая", "истекает")
+    one_finding(root, "spoil_quarantine", "карантин", "просроченная", "срок вышел")
+
+
+def case_quarantine_due_soon_alerts(root):
+    # Поезд стоял с 06.12 04:28: чек-лист судил находкой запись, которая ещё действовала
+    # (истекает 07.12 24:00). Решение смены 07.12: запас до срока — тревога смене тем же
+    # писателем задач, что у сторожа карантина; поезд не встаёт.
+    # Зелёным оставит: прежний чек-лист — находка «истекает»; чек-лист без тревоги — пустые вызовы.
+    y = Yard(root)
+    y.quarantine_due_today()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 0 and findings(out) == 0, f"действующая запись с запасом < суток — находка (код {rc}):\n{out}"
+    assert "тревога" in out and "истекающая" in out, f"запас до срока не назван тревогой:\n{out}"
+    calls = y.alert_calls()
+    assert len(calls) == 1 and "истекающая" in " ".join(calls[0]) and "--key" in calls[0], \
+        f"тревога смене не ушла писателю задач: {calls}\n{out}"
+    assert_quiet(y, out)
 
 
 def case_status_no_waiver(root):
@@ -422,7 +461,7 @@ def case_all_at_once(root):
     assert rc == 1, f"все порчи — код {rc}:\n{out}"
     n = findings(out)
     tail = finding_list(out)
-    for needle in ("6в", "замок 5", "замок 6", "истекающая", "замок 3"):
+    for needle in ("6в", "замок 5", "замок 6", "просроченная", "замок 3"):
         assert needle in tail, f"в общем списке нет «{needle}» (находок {n}):\n{tail}"
     assert n >= 5, f"находок {n}, а порч пять:\n{tail}"
     assert_quiet(y, out)
@@ -451,6 +490,20 @@ def case_train_refuses_before_slice(root):
     assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна:\n{out}"
     assert "срез: проект" not in out, f"--поезд резал срез при находках:\n{out}"
     assert "gates.sh" not in y.called(), f"--поезд звал ворота при находках:\n{y.called()}"
+
+
+def case_train_refusal_names_findings(root):
+    # Разбор 08.12: 6 отказов чек-листа без причины в release-train.jsonl — «красные» train.step
+    # были пусты, находки жили только в текстовом логе. Поломка, которую ловит: отказ чек-листа
+    # пишет шаг без названий находок.
+    y = Yard(root)
+    y.spoil_notes_number()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна:\n{out}"
+    rows = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()]
+    steps = [r["data"] for r in rows if r.get("event") == "train.step"]
+    assert steps and steps[-1].get("состояние") == "чек-лист" and "замок 6в" in (steps[-1].get("красные") or ""), \
+        f"отказ чек-листа без названия находки в «красные»: {steps[-1:]}\n{out}"
 
 
 def case_train_unverified_promise(root):
@@ -880,13 +933,15 @@ CASES = [
     ("в) секрет в сборке (5)", case_secret),
     ("г) след установки в сборке (6)", case_trace),
     ("д) след в прошлой секции CHANGELOG (6б)", case_release_title),
-    ("е) карантин истекает в ближайшие сутки", case_quarantine),
+    ("е) карантин: срок вышел — находка", case_quarantine),
+    ("е2) карантин истекает в ближайшие сутки — тревога, не стоп", case_quarantine_due_soon_alerts),
     ("ж) непроверенный статус без записи пропуска (3)", case_status_no_waiver),
     ("з) годная запись пропуска — срок назван, не находка", case_status_waiver_ok),
     ("и) запись пропуска истекает раньше ворот — находка", case_status_waiver_expiring),
     ("к) все находки сразу — одним списком", case_all_at_once),
     ("л) --проверка: чек-лист первым, согласие — находка", case_check_mode_consent),
     ("м) --поезд: отказ до среза и ворот", case_train_refuses_before_slice),
+    ("м2) --поезд: отказ чек-листа называет находки в «красные» train.step", case_train_refusal_names_findings),
     ("н) --поезд: непроверенное огласится лишь по согласию поезда — не обещано без условия",
      case_train_unverified_promise),
     ("п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза", case_train_no_consent_refuses),
