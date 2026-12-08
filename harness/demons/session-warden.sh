@@ -6063,7 +6063,7 @@ for line in sys.stdin:
     except ValueError:
         continue
 print(sum(1 for r in rows if (r.get("data") or {}).get("откуда") == "метка"
-          and datetime.datetime.fromisoformat(r["ts"]).timestamp() > since))' "$since" 2>/dev/null)
+          and datetime.datetime.fromisoformat(r["ts"]).timestamp() > since))' "$since" 2>/dev/null) || true
     [ -f "$prev_work" ] && [ "${taken:-0}" = 0 ] && [ "$work" -le "$(cat "$prev_work" 2>/dev/null || echo 999999)" ] \
         && count=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
     echo "$count" > "$state"

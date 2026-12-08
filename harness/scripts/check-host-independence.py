@@ -57,7 +57,7 @@ import config as конф                                     # noqa: E402
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "host-independence.yaml"
 # Группы, которые и в воротах идут по очереди: пул прибора их тоже не смешивает.
 ГРУППЫ = КОРЕНЬ / "harness" / "config" / "gates-serial.yaml"
-ТАЙМИНГИ = Path("/var/log/harness/gates-timing.jsonl")
+ТАЙМИНГИ = Path(конф.log_dir()) / "gates-timing.jsonl"
 НЕ_ПРИМЕНИМО = 77
 ОТКАЗ = 2
 ПОЛНЫЙ, ИЗМЕНЁННЫЕ = "полный", "изменённые"
