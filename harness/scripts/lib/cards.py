@@ -341,7 +341,8 @@ def _flow(value) -> str:
 
 def _field_indent(lines: list) -> str:
     first = next((i for i, s in enumerate(lines) if "- id:" in s), 0)
-    after = lines[first + 1] if first + 1 < len(lines) else "        x"
+    # Пустая строка не несёт отступа: в живой карте есть карточки с пустыми строками между полями.
+    after = next((s for s in lines[first + 1:] if s.strip()), "        x")
     return after[:len(after) - len(after.lstrip())]
 
 

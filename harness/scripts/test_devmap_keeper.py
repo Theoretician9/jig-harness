@@ -347,6 +347,14 @@ def lib_cases(cards) -> None:
         return ((DEFAULTS["volume"], [{"label": "пункт", "done": False}]),
                 (card.get("volume"), card.get("checklist")))
 
+    @case("fill_defaults: пустая строка после `- id:` — поля встают отступом полей, карточка читается")
+    def _():
+        # В живой карте есть карточка с пустой строкой после id: отступ брался из пустой
+        # строки, поля ложились в нулевую колонку, и карта переставала читаться.
+        block = "      - id: t.gap\n\n        status: plan\n\n        title: \"g\"\n"
+        card = yaml.safe_load("x:\n" + need(cards, "fill_defaults")(block, DEFAULTS))["x"][0]
+        return ("t.gap", DEFAULTS["when"]), (card.get("id"), card.get("when"))
+
     @case("when_fact: первый вход в работу, последний в закрытое, последний в done")
     def _():
         transitions = [(day(d + " 10:00"), old, new) for d, old, new in TRANSITIONS_A]
