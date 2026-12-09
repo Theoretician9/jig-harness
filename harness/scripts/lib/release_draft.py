@@ -95,6 +95,36 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
     return "\n".join(parts)
 
 
+def written_entry(date: str, version: str, answer: dict) -> str:
+    """Запись по ответу модели: заголовок и разделы ставит код, текст пунктов — из ответа."""
+    def items(key: str) -> list[str]:
+        return [str(item).strip() for item in answer.get(key) or [] if str(item).strip()]
+
+    main = str(answer.get("главное") or "").strip()
+    parts = [f"## {date} — Выпуск {version}" + (f" — {main}" if main else ""), ""]
+    for name, key in (("Исправлено", "исправлено"), ("Добавлено", "добавлено"),
+                      (release_notes.ДЛЯ_ВАС, "при_обновлении")):
+        if items(key):
+            parts += [f"### {name}", "", *[f"- {item}" for item in items(key)], ""]
+    return "\n".join(parts)
+
+
+def written_refusal(entry: str, version: str, traces) -> str:
+    """Первая причина, по которой запись модели не годится; пусто — годится. traces — регулярка
+    следов установки или None."""
+    card = re.search(r"\bhr\.[\w.-]+", entry)
+    quote = re.search(r"«[^»]*»", entry)
+    if card:
+        return f"id карточки «{card.group(0)}»"
+    if quote:
+        return "цитата в «»"
+    if traces and traces.search(entry):
+        return "след установки"
+    if top_number(entry) != version:
+        return f"номер в заголовке не {version}"
+    return "; ".join(release_notes.отказы(entry, set()))
+
+
 def merged_after(log: str, since: int) -> list[str]:
     """id карточек, у которых ВСЕ коммиты диапазона слиты позже since (секунды): их запись смены,
     начатая в since, описать не могла. Карточка, слитая до записи и дополненная после, — описана.

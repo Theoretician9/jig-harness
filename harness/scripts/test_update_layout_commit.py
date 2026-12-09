@@ -54,7 +54,10 @@ STAND = Path(tempfile.mkdtemp(prefix="proba-update-layout-commit-"))
 LOGS = STAND / "журналы"
 (LOGS / "locks").mkdir(parents=True)
 PASSPORT = STAND / "install.conf"
-(STAND / "harness.conf").write_text(f'BACKUP_DIR="{STAND / "копии"}"\n', encoding="utf-8")
+# Имя продукта стенда: судья чистоты правок копии ищет его в правках пакета.
+PRODUCT = "mojprodukt"
+(STAND / "harness.conf").write_text(f'BACKUP_DIR="{STAND / "копии"}"\nPRODUCT_ALIASES="{PRODUCT}"\n',
+                                    encoding="utf-8")
 FINDINGS = STAND / "находки.log"
 FINDING_DOOR = STAND / "дверь-находки"
 FINDING_DOOR.write_text(
@@ -86,6 +89,11 @@ SELECTED = sorted(["harness/a.txt", "harness/new.txt", "harness/old.txt",
                    "harness/lag.txt", "harness/lag2.txt"])
 EDITED = sorted([EDITED_BODY, EDITED_KEPT])
 ROLLBACK_PATHS = ["harness/a.txt", "harness/new.txt", "harness/old.txt"]
+# Правки копии в пакете, которые валят гейты чистоты коммита укладки (письмо копии 09.12.2026:
+# литерал продукта и id карточки своей карты в шапке пробы — откат после 92 мин ворот).
+DOOR = "harness/scripts/door.sh"
+NEW_DOOR = "harness/scripts/new-door.sh"
+CARD = "cf.door-move"
 
 cases = Cases()
 check = cases.check
@@ -121,6 +129,11 @@ def passing_hook(marker: Path) -> str:
 
 # Хвост отказа хука: владельцу — только первая строка, хвост — в находку и итог (ревью Ф1 MINOR-3).
 HOOK_TAIL = "деталь хука: последняя строка отказа"
+
+
+def env_hook(marker: Path) -> str:
+    """Хук пишет, каким коммит назван дверью: коммит отката несёт свой архив."""
+    return f'#!/bin/bash\necho "откат=${{HARNESS_LAYOUT_ROLLBACK:-}}" >> "{marker}"\nexit 0\n'
 
 
 def refusing_hook() -> str:
@@ -502,7 +515,7 @@ def stub_outer(new: str, archive: Path) -> None:
     update.записать_версию = lambda *_: None
 
 
-def install(name: str, hook: str, after: Counter) -> dict:
+def install(name: str, hook: str, after: Counter, prepare=None) -> dict:
     """Одна постановка на свежем стенде → итог, сказанное, темы HEAD проекта при зовах ворот."""
     project, package = STAND / f"постановка-{name}" / "проект", STAND / f"постановка-{name}" / "пакет"
     start = make_project(project, hook)
@@ -512,10 +525,13 @@ def install(name: str, hook: str, after: Counter) -> dict:
                         encoding="utf-8")
     os.environ["HARNESS_STARTER"] = str(package)
     stub_outer(new, archive)
+    if prepare is not None:
+        prepare(project, package)
     FINDINGS.unlink(missing_ok=True)
-    seen, told, restarts = [], [], []
+    seen, told, restarts, lays = [], [], [], []
 
     def lay(archive=None, rollback_of=None):
+        lays.append(archive)
         (lay_forward(project, archive) if rollback_of is None
          else lay_rollback(project, archive, rollback_of))
         return True, []
@@ -531,7 +547,7 @@ def install(name: str, hook: str, after: Counter) -> dict:
     except Exception as trouble:  # noqa: BLE001 — падение постановки и есть находка
         result = {"исключение": f"{type(trouble).__name__}: {trouble}"}
     return {"итог": result, "сказано": " ".join(told), "зовы": seen, "проект": project, "разложить": lay,
-            "перезапуски": restarts,
+            "перезапуски": restarts, "раскладки": lays, "архив": archive,
             "пакет": package, "старт": start, "прежний": old, "новый": new,
             "находки": FINDINGS.read_text(encoding="utf-8") if FINDINGS.exists() else ""}
 
@@ -561,7 +577,8 @@ def install_cases() -> None:
           git(r["проект"], "rev-parse", "HEAD^").stdout.strip())
 
     print("— П-д. откат: коммит отката поверх коммита укладки")
-    r = install("откат", passing_hook(STAND / "хук-откат"), Counter({"сторож команд": 1}))
+    marker = STAND / "хук-откат"
+    r = install("откат", env_hook(marker), Counter({"сторож команд": 1}))
     old7, new7 = r["прежний"][:7], r["новый"][:7]
     check("П-д) не поставлено (новая красная главной)", False, r["итог"].get("поставлено"))
     check("П-д) две последние темы: откат над укладкой",
@@ -572,6 +589,33 @@ def install_cases() -> None:
     check("П-д) пути отката чисты", [], dirty(r["проект"], ROLLBACK_PATHS))
     check("П-д) перезапуск отката — до коммита отката (службы не ждут хуков на отвергнутом коде)",
           f"Укладка харнеса {old7} → {new7}", (r["перезапуски"] or ["перезапуска нет"])[-1])
+    rollback_archive = r["архив"].with_name(r["архив"].name + "-откат")
+    check("П-д) хук видит коммит отката по его архиву, коммит укладки — без него",
+          ["откат=", f"откат={rollback_archive}"],
+          marker.read_text(encoding="utf-8").splitlines() if marker.exists() else "хук не звался")
+
+    print("— П-з. правки копии в пакете нечисты: отказ ДО ворот, с файлом и строкой")
+
+    def dirty_package(project: Path, package: Path) -> None:
+        write(package, DOOR, f"#!/bin/bash\necho {PRODUCT}\n")
+        git(package, "add", DOOR)
+        git(package, "commit", "-q", "-m", "свой коммит копии")
+        write(package, DOOR, f"#!/bin/bash\necho {PRODUCT}\n# проба наборов, {CARD}\n")
+        write(package, NEW_DOOR, f"# {PRODUCT.upper()} — новый файл копии\n")
+        write(project, FOREIGN, f"задачи:\n- id: {CARD}\n")
+    r = install("грязь", passing_hook(STAND / "хук-грязь"), Counter(), prepare=dirty_package)
+    trouble = str(r["итог"].get("беда"))
+    check("П-з) не поставлено", False, r["итог"].get("поставлено"))
+    check("П-з) ворота не запускались", [], r["зовы"])
+    check("П-з) раскладка не запускалась", [], r["раскладки"])
+    check("П-з) литерал продукта своего коммита назван файлом и строкой", True,
+          f"{DOOR}:2" in trouble and PRODUCT in trouble)
+    check("П-з) id карточки незакоммиченной правки назван файлом и строкой", True,
+          f"{DOOR}:3" in trouble and CARD in trouble)
+    check("П-з) новый файл копии вне git тоже судится", True, f"{NEW_DOOR}:1" in trouble)
+    check("П-з) владельцу сказано то же", True, f"{DOOR}:2" in r["сказано"])
+    check("П-з) пакет не тронут: стоит на своём коммите", "свой коммит копии",
+          git(r["пакет"], "log", "-1", "--format=%s").stdout.strip())
 
     print("— П-е. хук копии отказал: постановка стоит, причина и число названы, находка ушла")
     r = install("отказ", refusing_hook(), Counter())

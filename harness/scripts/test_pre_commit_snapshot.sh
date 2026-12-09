@@ -461,6 +461,40 @@ check "имя продукта в индексе — GATE FAIL: харнес_н�
 printf 'x = 3\n' > "$S/$PURE"
 commit_note
 check "имя продукта в индексе, на диске чисто — GATE FAIL: харнес_не_чист" "$(failed_on харнес_не_чист; echo $?)"
+
+echo "── 12б. коммит отката укладки гейты чистоты не судят — только весь в журнале отката"
+# Откат возвращает прежнее: его коммит нельзя блокировать (письмо копии 09.12.2026 —
+# коммит отката упал на харнес_не_чист и карточки_в_коммите). Признак — архив отката,
+# чей журнал покрывает каждый путь коммита; голое имя переменной гейт не выключает.
+ROLLBACK_ARCH="$T/копии/раскладка/стенд-20261209-101010-1-откат"
+NOT_ROLLBACK="$T/копии/раскладка/стенд-20261209-101010-2"
+mkdir -p "$ROLLBACK_ARCH" "$NOT_ROLLBACK"
+rollback_journal() {  # каталог, режим, пути...
+    local dir="$1" mode="$2" p; shift 2
+    { printf '# прогон 7 %s план=%s перекрыть=0\n' "$mode" "$#"
+      for p in "$@"; do
+          printf 'возвращён\t-\t%s\t%s\nготово\t-\t-\t%s\n' "$(printf '%040d' 0)" "$p" "$p"
+      done
+      printf 'итог\t-\t-\t%s\n' "$#"; } > "$dir/journal.tsv"
+}
+printf 'x = 4  # %s\n' "$PRODUCT" > "$S/$PURE"
+g add "$PURE"
+export HARNESS_LAYOUT_ROLLBACK="$ROLLBACK_ARCH"
+rollback_journal "$ROLLBACK_ARCH" обновление "$PURE" probe-note.txt
+commit_note
+check "журнал не отката — GATE FAIL: харнес_не_чист" "$(failed_on харнес_не_чист; echo $?)"
+rollback_journal "$ROLLBACK_ARCH" откат probe-note.txt
+commit_note
+check "журнал отката без $PURE — GATE FAIL: харнес_не_чист" "$(failed_on харнес_не_чист; echo $?)"
+rollback_journal "$NOT_ROLLBACK" откат "$PURE" probe-note.txt
+HARNESS_LAYOUT_ROLLBACK="$NOT_ROLLBACK"
+commit_note
+check "архив не отката по имени — GATE FAIL: харнес_не_чист" "$(failed_on харнес_не_чист; echo $?)"
+HARNESS_LAYOUT_ROLLBACK="$ROLLBACK_ARCH"
+rollback_journal "$ROLLBACK_ARCH" откат "$PURE" probe-note.txt
+commit_note
+check "коммит отката весь в журнале — проходит, гейты чистоты не судят" "$(passed; echo $?)"
+unset HARNESS_LAYOUT_ROLLBACK
 back_to_base "$PURE"
 
 echo "── 13. сбой снятия снимка краснит, а не судит неполный снимок"

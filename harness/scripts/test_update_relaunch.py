@@ -19,12 +19,15 @@ systemctl) — заглушки первыми в PATH, раскладчик и 
      перезапуска нет;
   Р4 предел ворот — ключ harness.conf, ход ворот виден в журнале, пока они идут,
      оборванные пределом ворота убиты вместе с детьми.
+  Р9 соседи, которых update.py зовёт через _соседний, грузятся из извлечения
+     прежнего обновлятора (только update.py, lib, config).
 
 Прогон: python3 scripts/test_update_relaunch.py   (0 — все случаи прошли)
 """
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -96,11 +99,31 @@ cp -r "$here/scripts/lib/." "$STAND_PROJECT/scripts/lib/"
 """
 
 
+def соседи_обновлятора() -> list:
+    """Файлы рядом с update.py, которые он грузит (_соседний), и то, что грузят они, —
+    по именам «*.py» в их тексте. Релиз и проект стенда без них не ставятся."""
+    найдено = [файл for _, файл in re.findall(r'_соседний\("([^"]+)", "([^"]+)"\)', новый_текст())]
+    очередь = list(найдено)
+    while очередь:
+        текст = (HERE / очередь.pop()).read_text(encoding="utf-8")
+        for имя in re.findall(r'"([\w.-]+\.py)"', текст):
+            if имя not in найдено and (HERE / имя).is_file():
+                найдено.append(имя)
+                очередь.append(имя)
+    return найдено
+
+
+def положить_соседей(скрипты: Path) -> None:
+    for имя in соседи_обновлятора():
+        shutil.copy2(HERE / имя, скрипты / имя)
+
+
 def положить_релиз(исток: Path, обновлятор: str, метка: str) -> str:
     скрипты = исток / "harness" / "scripts"
     скрипты.mkdir(parents=True, exist_ok=True)
     (скрипты / "update.py").write_text(обновлятор, encoding="utf-8")
     if not (скрипты / "lib").exists():
+        положить_соседей(скрипты)
         shutil.copytree(LIB, скрипты / "lib", ignore=shutil.ignore_patterns("__pycache__"))
         конф = исток / "harness" / "config"
         конф.mkdir(parents=True)
@@ -180,6 +203,7 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
         (конф_проекта / "copy-subject-checks.yaml").write_text(
             "проверки:\n  - {имя: гигиена, предмет: данные, почему: стенд}\n", encoding="utf-8")
         shutil.copy2(HERE / "service-only-diff.py", скрипты / "service-only-diff.py")
+        положить_соседей(скрипты)
 
         дом = к / "home"
         установка = дом / ".harness"
@@ -514,6 +538,52 @@ def случай_р8():
     return беды
 
 
+СОСЕДИ_ЗОВ = """
+import os, runpy, sys
+модуль = runpy.run_path(sys.argv[1])
+for имя, файл in zip(sys.argv[2::2], sys.argv[3::2]):
+    модуль["_соседний"](имя, файл)
+    print("ок", файл)
+"""
+
+
+def случай_р9():
+    """Каждый сосед, которого update.py зовёт через _соседний, грузится из извлечения:
+    его делает ПРЕЖНИЙ обновлятор (или команда перехода) только из update.py, lib и config.
+    Поезд 09.12.2026: check-harness-clean.py не найден — стенд копии не ставился."""
+    соседи = re.findall(r'_соседний\("([^"]+)", "([^"]+)"\)', новый_текст())
+    if not соседи:
+        return ["в update.py не найдено ни одного зова _соседний — проба судит пустое"]
+    корень = Path(tempfile.mkdtemp(prefix="proba-update-neighbours-"))
+    try:
+        пакет = корень / "package"
+        скрипты = пакет / "harness" / "scripts"
+        shutil.copytree(HERE, скрипты, ignore=shutil.ignore_patterns("__pycache__", "*.log"),
+                        symlinks=True)
+        shutil.copytree(CONFIG, пакет / "harness" / "config")
+        гит("init", "-q", "-b", "master", где=пакет)
+        гит("add", "-A", где=пакет)
+        гит("-c", "user.email=proba@harness", "-c", "user.name=proba",
+            "commit", "-q", "-m", "релиз", где=пакет)
+        коммит = гит("rev-parse", "HEAD", где=пакет)
+        извлечение = корень / "harness-update-new-proba"
+        извлечение.mkdir()
+        архив = subprocess.run(["git", "archive", "--format=tar", коммит, "--",
+                                "harness/scripts/update.py", "harness/scripts/lib", "harness/config"],
+                               cwd=str(пакет), capture_output=True, timeout=120, check=True)
+        subprocess.run(["tar", "-x", "-C", str(извлечение)], input=архив.stdout, check=True)
+        доводы = [x for пара in соседи for x in пара]
+        готово = subprocess.run(
+            [sys.executable, "-c", СОСЕДИ_ЗОВ, str(извлечение / "harness/scripts/update.py"), *доводы],
+            capture_output=True, text=True, timeout=120,
+            env={**os.environ, "HARNESS_STARTER": str(пакет), "HARNESS_UPDATE_RELAUNCHED": коммит})
+        if готово.returncode != 0 or вывод(готово).count("ок ") != len(соседи):
+            return [f"соседей {len(соседи)}, из извлечения не загрузились: {хвост(готово)}"]
+        return []
+    finally:
+        shutil.rmtree(корень, ignore_errors=True)
+
+
 СЛУЧАИ = (
     ("Р1 update.py копии прежним путём: ворота «до» и «после» гонит обновлятор новой версии, релиз встал",
      случай_р1),
@@ -527,6 +597,7 @@ def случай_р8():
      случай_р6),
     ("Р7 красная, что была в основе, не новая — релиз встаёт", случай_р7),
     ("Р8 основа старше 7 суток, выборочная или оборванная — ворота идут до обновления", случай_р8),
+    ("Р9 соседи update.py (_соседний) грузятся из извлечения прежнего обновлятора", случай_р9),
 )
 
 

@@ -308,3 +308,33 @@ def rollback_outcome(journal: Journal) -> dict:
 
 def count_new_version_files(journal: Journal) -> int:
     return sum(1 for action in journal.actions if action.kind in NEW_VERSION_ACTIONS)
+
+
+def rollback_commit_refusal(archive: str, staged: list) -> str:
+    """Пусто — коммит целиком из раскладки отката `archive`; иначе — почему не он.
+
+    Имя переменной без архива, журнал не отката или путь коммита вне журнала — не откат:
+    иначе `HARNESS_LAYOUT_ROLLBACK=… git commit` выключал бы гейты чистоты кому угодно."""
+    name = os.path.basename(archive.rstrip("/"))
+    if not (re.fullmatch(ARCHIVE_NAME % ".+", name) and name.endswith("-откат")):
+        return f"{archive!r} — не архив раскладки отката"
+    journal, reason = read_journal(archive)
+    if journal is None or journal.mode != "откат":
+        return f"журнал отката в {archive} не прочитан: {reason or 'нет журнала отката'}"
+    outside = sorted(set(staged) - {action.path for action in journal.actions})
+    if not staged or outside:
+        return f"пути коммита вне журнала отката: {', '.join(outside[:5]) or 'коммит пуст'}"
+    return ""
+
+
+if __name__ == "__main__":
+    # pre-commit: «layout_journal.py --коммит-отката <архив>» → 0, если коммит — откат укладки.
+    import subprocess
+    import sys
+    if sys.argv[1:2] != ["--коммит-отката"] or len(sys.argv) != 3:
+        sys.exit("использование: layout_journal.py --коммит-отката <архив отката>")
+    names = subprocess.run(["git", "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
+                           capture_output=True, text=True, check=True).stdout
+    refusal = rollback_commit_refusal(sys.argv[2], [name for name in names.split("\0") if name])
+    print(refusal or f"коммит отката укладки {sys.argv[2]}")
+    sys.exit(1 if refusal else 0)

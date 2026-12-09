@@ -324,7 +324,8 @@ RELEASED_NOTES = """# Что нового
 NOTES_DEV_MAP = """lines:
   - id: harness
     tasks:
-      - {id: hr.fix, status: test, title: "Панель не теряет кнопку режима", глубина: {характер: починка}}
+      - {id: hr.fix, status: test, title: "Панель не теряет кнопку режима", глубина: {характер: починка},
+         summary: "Кнопка режима пропадала с панели после перезагрузки страницы"}
       - {id: hr.feat, status: test, title: "Поезд сам пишет запись о выпуске", глубина: {характер: разработка}}
       - {id: hr.evo-sample-34-x, status: plan, title: "? от sample-34: x", завёл: scripts/evolution-net.py, глубина: {характер: разработка}}
       - {id: hr.jargon, status: test, title: "Гейт карты читает dev-map.yaml", глубина: {характер: починка}}
@@ -2473,6 +2474,109 @@ def case_notes_shift_after_train(root: Path) -> None:
           (release_notes.записи(sent_notes(s)) or [("", {})])[0][1])
 
 
+# ── запись «Что нового» пишет модель (слово владельца 09.12) ──────────────────────────────────
+# Черновик из НАЗВАНИЙ карточек выходил цитатами владельца — «полная чушь». Теперь запись пишет
+# модель через дверь харнеса ask-the-model.py проекта (на стенде — заглушка); ответ судят замок 6в
+# и судья: нет id карточек, цитат в «», следов установки. Модель упала или ответ не прошёл —
+# прежний черновик из названий, поезд едет, в журнале поезда train.notes с причиной.
+STUB_MODEL_PY = r"""
+import json, os, sys
+LOG = {log!r}
+args = sys.argv[1:]
+question = open(args[args.index("--вопрос-файл") + 1], encoding="utf-8").read()
+with open(os.path.join(LOG, "stub-model.log"), "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"доводы": args, "вопрос": question}}, ensure_ascii=False) + "\n")
+plan = json.load(open(os.path.join(LOG, "stub-model.json"), encoding="utf-8"))
+if plan.get("код"):
+    print(plan.get("ошибка", ""), file=sys.stderr)
+    sys.exit(plan["код"])
+print(json.dumps(plan["ответ"], ensure_ascii=False))
+"""
+GOOD_ANSWER = {"главное": "кнопка режима на месте, запись о выпуске пишется сама",
+               "исправлено": ["Кнопка режима на панели больше не пропадает после перезагрузки страницы."],
+               "добавлено": ["Запись о выпуске теперь появляется сама при каждом выпуске."],
+               "при_обновлении": ["Ничего делать не нужно."]}
+
+
+def model_stand(root: Path, name: str, plan: dict) -> Stand:
+    """Стенд заметок с заглушкой модели в scripts проекта и новым файлом в пакете."""
+    s = notes_stand(root, name)
+    (s.proj / "scripts" / "ask-the-model.py").write_text(STUB_MODEL_PY.format(log=str(s.logs)), encoding="utf-8")
+    s.write_json("stub-model.json", plan)
+    (s.pkg / "новый-механизм.md").write_text("новое\n", encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    proj, pkg = commit(s.proj, "правка hr.feat2\n\nDev-Map: hr.feat"), commit(s.pkg, "пакет: новый механизм")
+    slices = json.loads((s.logs / "stub-slices.json").read_text(encoding="utf-8"))
+    s.write_json("stub-slices.json", {**slices, pkg: proj})
+    return s
+
+
+def model_calls(s: Stand) -> list[dict]:
+    path = s.logs / "stub-model.log"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def notes_rows(s: Stand) -> list[dict]:
+    return [r.get("data", {}) | {"исход": r.get("outcome")} for r in s.rows("train.notes")]
+
+
+def case_notes_model_writes(root: Path) -> None:
+    # Поломка, которую ловит: запись по-прежнему из названий карточек; модель зовётся не дверью
+    # харнеса (не тем поводом); в вопрос не попали заголовки пакета, summary карточек, новые файлы.
+    s = model_stand(root, "заметки-модель", {"ответ": GOOD_ANSWER})
+    s.go()
+    text = sent_notes(s)
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    calls = model_calls(s)
+    check("заметки-модель: модель звана один раз, поводом «запись-что-нового»", (1, True),
+          (len(calls), bool(calls) and "запись-что-нового" in calls[0]["доводы"]))
+    question = calls[0]["вопрос"] if calls else ""
+    check("заметки-модель: в вопросе заголовки пакета, summary карточки, новый файл", (True, True, True),
+          ("пакет hr.fix" in question, "пропадала с панели после перезагрузки" in question,
+           "новый-механизм.md" in question))
+    check("заметки-модель: заголовок — дата, номер и главное", True,
+          top.startswith("2026-11-18 — Выпуск 0.1.1 — кнопка режима на месте"))
+    check("заметки-модель: пункты модели в записи, названий карточек нет", (True, True, False),
+          ("больше не пропадает после перезагрузки" in top, "Ничего делать не нужно." in top,
+           "Панель не теряет кнопку режима" in top))
+    check("заметки-модель: замок 6в запись пускает", [], judged(text, RELEASED_NOTES))
+    check("заметки-модель: train.notes «модель»", ["модель"], [r.get("путь") for r in notes_rows(s)])
+
+
+def case_notes_model_judged(root: Path) -> None:
+    # Поломка, которую ловит: ответ модели с id карточки, цитатой в «» или следом установки уходит
+    # в выпуск; суд отказал, а поезд встал вместо отката на черновик из названий.
+    bad = {"id карточки": ["Починили hr.fix-panel: кнопка на месте."],
+           "цитата": ["Владелец просил «чтобы кнопка не пропадала», теперь она на месте."],
+           "след установки": ["Кнопка Тайнопись на месте."]}
+    for number, (name, items) in enumerate(bad.items()):
+        s = model_stand(root, f"заметки-суд-{number}", {"ответ": {**GOOD_ANSWER, "исправлено": items}})
+        with open(s.harness, "a", encoding="utf-8") as fh:
+            fh.write('PUBLIC_FORBIDDEN_WORDS="Тайнопись"\n')
+        s.go()
+        text = sent_notes(s)
+        top = text.split("\n## ")[1] if "\n## " in text else ""
+        rows = notes_rows(s)
+        check(f"заметки-суд ({name}): откат на черновик из названий, поезд едет", (1, True, False),
+              (len(notes_calls(s)), "Панель не теряет кнопку режима" in top, items[0] in text))
+        check(f"заметки-суд ({name}): train.notes «черновик» с причиной «{name}»", ("черновик", True),
+              (rows[-1].get("путь") if rows else None,
+               bool(rows) and name in str(rows[-1].get("причина", ""))))
+
+
+def case_notes_model_down(root: Path) -> None:
+    # Поломка, которую ловит: модель недоступна — поезд встаёт или везёт пакет без записи.
+    s = model_stand(root, "заметки-модель-упала", {"код": 2, "ошибка": "отказ: лимит подписки"})
+    s.go()
+    text = sent_notes(s)
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    rows = notes_rows(s)
+    check("заметки-модель-упала: поезд едет с черновиком из названий", (1, True, []),
+          (len(notes_calls(s)), "Панель не теряет кнопку режима" in top, judged(text, RELEASED_NOTES)))
+    check("заметки-модель-упала: train.notes «черновик», причина — отказ модели", ("черновик", True),
+          (rows[-1].get("путь") if rows else None, bool(rows) and "лимит" in str(rows[-1].get("причина", ""))))
+
+
 def case_notes_no_file_untouched(root: Path) -> None:
     # Контроль соседей: у пакета без файла заметок (стенды прочих случаев) поезд файла не заводит.
     s = Stand(root, "заметки-нет-файла")
@@ -2510,6 +2614,7 @@ CASES = (case_stand_alive,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
+         case_notes_model_writes, case_notes_model_judged, case_notes_model_down,
          case_notes_no_file_untouched)
 
 

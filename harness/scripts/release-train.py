@@ -31,6 +31,7 @@ import datetime as dt
 import fcntl
 import functools
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -269,8 +270,49 @@ def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tu
     ids, _ = composition(ctx, prev["срез_проекта"], cut["срез_проекта"])
     if not ids:
         return "", ""
-    return release_draft.entry(ctx.at.date().isoformat(), number,
-                               *release_draft.sections(ids, tasks_of(ctx.project))), ""
+    tasks = tasks_of(ctx.project)
+    written, why = written_by_model(ctx, prev, cut, number, ids, tasks)
+    record(ctx, "train.notes", {"путь": "модель" if written else "черновик", "причина": why},
+           "ok" if written else "refused")
+    return written or release_draft.entry(ctx.at.date().isoformat(), number,
+                                          *release_draft.sections(ids, tasks)), ""
+
+
+def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: dict) -> str:
+    """Что вошло в выпуск: заголовки коммитов пакета, summary карточек, новые файлы пакета."""
+    span = f"{prev['срез_пакета']}..{cut['срез_пакета']}"
+    titles = git(ctx.package, "log", "--no-merges", "--format=%s", span)
+    summaries = "\n".join(f"- {tasks[i].get('summary') or tasks[i]['title']}" for i in ids if i in tasks)
+    added = git(ctx.package, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=A", span)
+    return ("Напиши запись «Что нового» для пользователей выпуска. Язык — обычные слова человека, "
+            "который пользуется системой: без цитат, без id карточек, без жаргона разработки. "
+            "Каждый пункт — одна понятная фраза о том, что изменилось для пользователя.\n\n"
+            f"Заголовки правок пакета:\n{titles}\n\nЧто делали (карточки):\n{summaries}\n\n"
+            f"Новые файлы пакета:\n{added}\n")
+
+
+def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list[str],
+                     tasks: dict) -> tuple[str, str]:
+    """(запись, причина отказа): модель через дверь харнеса; отказ или суд — пустая запись."""
+    question = ctx.log / "notes-question.txt"
+    question.write_text(model_question(ctx, prev, cut, ids, tasks), encoding="utf-8")
+    try:
+        done = subprocess.run([sys.executable, str(ctx.project / "scripts" / "ask-the-model.py"),
+                               "--повод", "запись-что-нового", "--вопрос-файл", str(question),
+                               "--таймаут", "240"], capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return "", "модель не ответила за 300 с"
+    if done.returncode:
+        return "", (done.stderr.strip().splitlines() or [f"код {done.returncode}"])[-1]
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        return "", "ответ модели не разобрался"
+    entry = release_draft.written_entry(ctx.at.date().isoformat(), number, answer)
+    judge = version._судья_чистоты()
+    traces = judge.шаблон_слов(judge.образцы(version._паспорт(), ctx.package, ctx.project))
+    why = release_draft.written_refusal(entry, number, traces)
+    return ("", why) if why else (entry, "")
 
 
 def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:

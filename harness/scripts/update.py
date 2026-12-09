@@ -272,6 +272,78 @@ def _keep_litter_copies(каталог: Path, archive: Path, пути: list, п�
     return ""
 
 
+def _дополнить_извлечение() -> None:
+    """Обновлятор исполняется из извлечения — довезти весь harness/scripts своего коммита.
+    Извлекает ПРЕЖНИЙ обновлятор копии (или команда перехода) своим списком путей:
+    update.py, lib, config. Список — договор между версиями, новым его не расширить,
+    а соседи-гейты, которых зовёт обновлятор, в него не входят (поезд 09.12.2026)."""
+    извлечение = Path(__file__).resolve().parents[2]
+    if not извлечение.name.startswith(ПРЕФИКС_ИЗВЛЕЧЕНИЯ):
+        return
+    коммит = os.environ.get(МЕТКА_ПЕРЕЗАПУСКА) or "FETCH_HEAD"
+    архив = subprocess.run(["git", "archive", "--format=tar", коммит, "--", "harness/scripts"],
+                           cwd=str(пакет()), capture_output=True, timeout=120)
+    if архив.returncode == 0:
+        with tarfile.open(fileobj=io.BytesIO(архив.stdout)) as tar:
+            tar.extractall(извлечение, filter="data")
+
+
+def _соседний(имя: str, файл: str):
+    путь = Path(__file__).resolve().with_name(файл)
+    if not путь.is_file():
+        _дополнить_извлечение()
+    спека = importlib.util.spec_from_file_location(имя, путь)
+    модуль = importlib.util.module_from_spec(спека)
+    спека.loader.exec_module(модуль)
+    return модуль
+
+
+def _добавленные_правками_копии(каталог: Path, база: str, добавленные_строки) -> list:
+    """[(путь пакета, строка, текст)]: что копия добавила в пакет от публичной базы —
+    свои коммиты, незакоммиченное и новые файлы вне git; всё это раскладка понесёт в проект."""
+    дифф = _гит("diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=d", база, где=каталог).stdout
+    строки = добавленные_строки(дифф)
+    новые = _гит("ls-files", "--others", "--exclude-standard", "-z", где=каталог).stdout
+    for путь in filter(None, новые.split("\0")):
+        try:
+            текст = (каталог / путь).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        строки += [(путь, номер, с) for номер, с in enumerate(текст.splitlines(), 1)]
+    return строки
+
+
+def copy_edits_dirt(каталог: Path, база: str, проект: Path) -> list:
+    """«файл:строка: …» — добавленные копией строки пакета, на которых встанут гейты чистоты
+    коммита укладки (харнес_не_чист, карточки_в_коммите). Их же правила и данные: судья,
+    разошедшийся с гейтом, пропустил бы то, что тот отвергнет после часа ворот."""
+    чистота = _соседний("check_harness_clean", "check-harness-clean.py")
+    замок = _соседний("check_commit_map_ids", "check-commit-map-ids.py")
+    строки = [(п, н, т, замок.сверка.место_в_проекте(п))
+              for п, н, т in _добавленные_правками_копии(каталог, база, замок.добавленные_строки)]
+    строки = [с for с in строки if с[3]]   # пути без пары в проекте раскладка не кладёт
+    if not строки:
+        return []
+    имена = чистота.имена_продукта()
+    продукт = re.compile("|".join(map(re.escape, имена)), re.IGNORECASE) if имена else None
+    try:
+        карточки = замок.чистота.образец_карточек(замок.чистота.карточки_проекта(каталог, каталог, проект))
+    except замок.чистота.ОтказКарты:
+        карточки = None   # карты нет — гейт копии тоже жёлтый, а не красный
+    правила_файл = проект / "harness" / "config" / "public-build.yaml"
+    правила = (yaml.safe_load(правила_файл.read_text(encoding="utf-8")) or {}
+               if правила_файл.is_file() else {})
+    скилы = замок.сверка.скилы_наборов(каталог)
+    находки = []
+    for путь, номер, текст, в_проекте in строки:
+        найдено = продукт.search(текст) if продукт and not в_проекте.startswith(чистота.ПРОИЗВОДНЫЕ) else None
+        if найдено:
+            находки.append(f"{путь}:{номер}: имя продукта «{найдено.group(0)}»")
+        if карточки and замок.едет_в_сборку(в_проекте, правила, скилы):
+            находки += [f"{путь}:{номер}: карточка={ид}" for ид in dict.fromkeys(карточки.findall(текст))]
+    return находки
+
+
 def разбор(эталон: str, новый: str) -> dict:
     """Что делать с каждым файлом: таблица §1 спеки.
 
@@ -1331,6 +1403,15 @@ def _поставить_под_замком(*, разложить, переза�
 
     if _count_own_commits(каталог, ответ["коммит"]) is None:
         return отказ("не удалось сосчитать свои коммиты пакета — пакет не тронут")
+    # Секунды до часа ворот: эти строки уронят коммит укладки, и прогон кончится откатом.
+    база = _гит("merge-base", "HEAD", ответ["коммит"], где=каталог).stdout.strip() or "HEAD"
+    грязь = copy_edits_dirt(каталог, база, _layout_project()[0])
+    if грязь:
+        return отказ(
+            f"правки копии в пакете нарушают чистоту пакета: {'; '.join(грязь[:12])}"
+            f"{f' (и ещё {len(грязь) - 12})' if len(грязь) > 12 else ''}. Имя продукта — из "
+            f"PRODUCT_ALIASES, id карточки — в трейлер Dev-Map, не в файл. Ворота не запускались, "
+            f"пакет не тронут")
 
     # Судим РАЗНИЦУ красных: среда живой установки (срок входа, nginx, журналы) даёт
     # красные всегда, «красных 0» не бывает. Основа — ночные ворота по sha: копия коммитит
@@ -1614,6 +1695,7 @@ LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
 # Замок обёртки ждёт до 300 с, остальное — хуки копии.
 LAYOUT_COMMIT_TIMEOUT_SEC = 900
 _GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
+ROLLBACK_COMMIT_KEY = "HARNESS_LAYOUT_ROLLBACK"
 
 
 def _layout_project() -> tuple:
@@ -1731,12 +1813,16 @@ def _stop_group(proc) -> None:
         proc.communicate()
 
 
-def commit_layout(project, manifest, archive, message) -> LayoutCommit:
+def commit_layout(project, manifest, archive, message, rollback=False) -> LayoutCommit:
     """Коммит укладки: пути описи с blob описи и снятые журналом этого прогона.
     Отказ — в failure, не исключением: исключение в _разложить_и_проверить = откат,
-    а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude."""
+    а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude.
+    Коммит отката называет хуку свой архив: откат возвращает прежнее, гейты чистоты его
+    не блокируют, если журнал архива покрывает весь коммит (pre-commit-gate.sh)."""
     project = Path(project)
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_PLACE_KEYS}
+    env = {k: v for k, v in os.environ.items() if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY)}
+    if rollback:
+        env[ROLLBACK_COMMIT_KEY] = str(archive)
     try:
         parsed = layout_manifest.parse_bytes(Path(manifest).read_bytes())
     except OSError as trouble:
@@ -1799,7 +1885,7 @@ def _commit_rollback(new_commit: str, previous: str, archive: Path) -> str:
     """Откат — новым коммитом поверх укладки, историю не переписываем → слова владельцу."""
     project, manifest = _layout_project()
     commit = commit_layout(project, manifest, archive,
-                           f"Откат укладки {new_commit[:7]} → {previous[:7]}")
+                           f"Откат укладки {new_commit[:7]} → {previous[:7]}", rollback=True)
     if not commit.ok:
         print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
     failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
