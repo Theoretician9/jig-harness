@@ -795,6 +795,37 @@ case_check "П-2 отказ помощника час назад → дверь 
 rm -rf "${TRANSCRIPT%.jsonl}"
 state_launch alpha
 
+# ═══ П-3: порог harness.conf — аккаунт выкачивается до конца, переход при 429 ══
+# Слово владельца 04.12 05:30: «выкачай его до конца а потом на это аккаунт переходи даже
+# если он будет в 5 часовом лимите». Порог — из НАСТОЯЩЕГО harness.conf (раскладка проекта
+# или пакета): окно 100 % без отказа — перехода заранее нет; отказ 429 — переход без «--заранее».
+# Живость отрицания — П-1: тот же стенд при пороге 95 зовёт «--заранее».
+echo "── П-3: порог из harness.conf, окно 100 % → без 429 перехода нет, с 429 — «--авто» ──"
+CONF_SEED=""
+for c in "$HERE/../config/harness.conf" "$HERE/../harness/config/harness.conf"; do
+    [ -f "$c" ] && { CONF_SEED="$c"; break; }
+done
+AHEAD_CONF=$(env -u LIMIT_SWITCH_AHEAD_PCT HARNESS_CONF="$CONF_SEED" HARNESS_INSTALL_CONF=/dev/null \
+    bash -c 'source "$1/lib/config.sh"; konf_zagruzit; echo "${LIMIT_SWITCH_AHEAD_PCT:-нет}"' _ "$HERE")
+p3_run() {  # $1 = имя, $2 = сек назад отказ 429 («нет» — отказа нет) → LOG_DIR
+    local L
+    lw_transcript 30 "$2" "$(( $(date +%s) + 7200 ))"
+    L=$(fresh_log "$1"); door_reset "0" beta
+    mkdir -p "$L/panel"
+    printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": %s}}}\n' \
+        "$(date +%s)" "$(( $(date +%s) + 7800 ))" > "$L/panel/лимиты-подписки.json"
+    LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT="$AHEAD_CONF" HARNESS_PANEL_STATE="$L/panel" lw_run "$L" >/dev/null
+}
+case_check "П-3 harness.conf задаёт LIMIT_SWITCH_AHEAD_PCT=101 (слово владельца 04.12)" 101 "$AHEAD_CONF"
+p3_run lw-drain-full нет
+case_check "П-3 окно 100 %, отказа нет → «--авто» не звана (аккаунт выкачивается до конца)" 0 \
+    "$(door_calls '--авто')"
+state_launch alpha
+p3_run lw-drain-429 60
+case_check "П-3 отказ 429 при том же пороге → «--авто --от смена» звана раз, «--заранее» нет" "1|0" \
+    "$(door_calls '--авто --от смена')|$(door_calls '--заранее')"
+state_launch alpha
+
 # ═══ А-18: фиктивных ключей и имён их файлов нет в журналах сигналов ═══════
 echo "── А-18: ключей нет в limit-watch.log и claude-demon.log ──"
 leaks() {  # $1 = имя журнала → число вхождений ключей и имён файлов ключей

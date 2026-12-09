@@ -697,7 +697,7 @@ reason_lw() { cat "$STAND/$1/log/limit-watch.причина" 2>/dev/null || echo
 NO_429="отказа 429 в журнале смены нет"
 
 PREP_CONF=$(env -u LIMIT_PREPARE_PCT -u LIMIT_SWITCH_AHEAD_PCT HARNESS_CONF="$SEED" HARNESS_INSTALL_CONF=/dev/null bash -c 'source "$1/lib/config.sh"; konf_zagruzit; echo "${LIMIT_PREPARE_PCT:-нет}/${LIMIT_SWITCH_AHEAD_PCT:-нет}"' _ "$HERE")
-case_check "С-5: harness.conf задаёт LIMIT_PREPARE_PCT=90 и LIMIT_SWITCH_AHEAD_PCT=95 (слово владельца 02.12)" 90/95 "$PREP_CONF"
+case_check "С-5: harness.conf задаёт LIMIT_PREPARE_PCT=90 и LIMIT_SWITCH_AHEAD_PCT=101 (слово владельца 04.12: выкачать до конца)" 90/101 "$PREP_CONF"
 
 echo "── С-5: 5ч = 91 %, снимок свежий, лимита нет — один толчок, готовность на beta, перехода нет ──"
 lw_prep_case c5 91 40 30 600
