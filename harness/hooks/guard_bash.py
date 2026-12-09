@@ -757,6 +757,21 @@ def rm_protected_targets(cmd: str) -> list[str]:
     return найденные
 
 
+def rm_glob_after_cd(cmd: str) -> str | None:
+    """Относительная маска rm после cd: цель такой команды оболочка Claude Code
+    не вычисляет и задаёт вопрос Yes/No в консоли даже без режима подтверждений —
+    а владелец консоль не видит. Возвращает первую такую маску."""
+    после_cd = False
+    for звено in _звенья(cmd):
+        голова = звено["argv"][:1]
+        после_cd = после_cd or голова in (["cd"], ["pushd"])
+        if после_cd and голова == ["rm"]:
+            for т in звено["argv"][1:]:
+                if not т.startswith("-") and not os.path.isabs(т) and any(с in т for с in "*?["):
+                    return т
+    return None
+
+
 def find_delete_targets(cmd: str) -> list[str]:
     """ВСЕ пути из find ... -delete, задевающие каталог данных/бэкапов."""
     найденные = []
@@ -3510,6 +3525,15 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "  2) причина в самой команде, она уходит в след:\n"
             "     HARNESS_DATA_DELETE_WHY='<его слово>' rm -rf <путь>\n"
             + _как_просить(target)
+        )
+
+    маска = rm_glob_after_cd(cmd)
+    if маска:
+        return deny(
+            f"«rm {маска}» после cd — относительная маска: оболочка не видит цель\n"
+            "и спросит Yes/No в консоли, которую владелец не видит.\n"
+            "Законная форма: полный путь без cd — rm -f /абсолютный/каталог/hb/*;\n"
+            "для своего временного — каталог из mktemp -d и маска от него."
         )
 
     отказ = дверь_данных_по_имени(cmd, find_delete_targets, видимое)

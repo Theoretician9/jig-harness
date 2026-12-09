@@ -650,8 +650,15 @@ def board(snapshot: dict) -> str:
              f'</div>' if snapshot.get("устарела") else "")
     problem = (f'<div class="карта problem">{html.escape(str(snapshot["беда"]))}</div>'
                if snapshot.get("беда") else "")
+    # Очередь — часть карты, а не вторая сущность: итог раскладывается на
+    # очередь (первая колонка снимка), беклог и всё взятое в работу между ними.
+    queued = sum(len(by_column[c]) for c in columns[:1])
+    parked = len(by_column.get("беклог", []))
+    split = (f'в очереди {queued} · в работе {len(tasks) - queued - parked} · '
+             f'в беклоге {parked}')
     summary = (f'<div class="карта" style="margin-bottom:14px">'
                f'<div class="число">{len(tasks)}<span class="мелко"> задач в карте</span></div>'
+               f'<div class="подсказка">{split}</div>'
                f'<div class="подсказка">направление '
                f'{html.escape(str(snapshot.get("направление") or "все"))} · '
                f'в архиве: {html.escape(_or_dash(snapshot.get("архив")))} · снято '

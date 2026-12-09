@@ -456,6 +456,24 @@ if [ "${1:-}" = "--selftest" ]; then
     # БОЛЬНОЙ СЛУЧАЙ: проба не имеет права трогать боевой журнал недоставленного.
     проба "отказ стенда записан в стендовый журнал, а не в боевой" \
           "$([ -f "$GOLYJ_TMP/tg_failures.log" ] && echo 1 || echo 0)"
+    # Улика 08.12: «текст --файл путь --caption …» ушёл одним текстом, файл
+    # выброшен молча, а вывод сказал «доставлено». Подставной curl в PATH
+    # записывает метод Bot API — сети нет, канал владельца не тронут.
+    mkdir -p "$GOLYJ_TMP/bin"
+    printf '#!/bin/sh\nsed -n "s|.*/||;s|\\"\\$||p" >> "%s/calls"\necho "{\\"ok\\":true,\\"result\\":{\\"message_id\\":1}}"\n' \
+        "$GOLYJ_TMP" > "$GOLYJ_TMP/bin/curl"
+    chmod +x "$GOLYJ_TMP/bin/curl"
+    стенд() { env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT PATH="$GOLYJ_TMP/bin:$PATH" \
+                  HARNESS_INSTALL_CONF="$GOLYJ_TMP/install.conf" bash "$0" --несмотря-на-лимит "$@"; }
+    : > "$GOLYJ_TMP/calls"
+    стенд "Сводка архитектуры за день" --файл "$GOLYJ_TMP/ответ.txt" \
+          --caption "Архитектура харнеса целиком, одним документом" >/dev/null 2>&1 && BOTH_RC=0 || BOTH_RC=$?
+    проба "БОЛЬНОЙ СЛУЧАЙ: текст и вложение одним вызовом — уходят ОБА, текст первым" \
+          "$([ "$BOTH_RC" = 0 ] && [ "$(tr '\n' ' ' < "$GOLYJ_TMP/calls")" = "sendMessage sendDocument " ] && echo 1 || echo 0)"
+    : > "$GOLYJ_TMP/calls"
+    стенд "Сводка за день" --молча >/dev/null 2>&1 && ODD_RC=0 || ODD_RC=$?
+    проба "БОЛЬНОЙ СЛУЧАЙ: незнакомый флаг после текста — отказ 4, ничего не ушло" \
+          "$([ "$ODD_RC" = 4 ] && [ ! -s "$GOLYJ_TMP/calls" ] && echo 1 || echo 0)"
     rm -rf "$GOLYJ_TMP"
 
     rm -f "$PARTS_FILE"
@@ -499,6 +517,7 @@ NE_DOSYLAT=0
 JA_DOSYL=0
 STATUS_DOOR=0
 ARGS=()
+LIMIT_FLAGS=()
 TASK_KEY=""
 ZHDU_KLYUCH=0
 for A in "$@"; do
@@ -506,9 +525,9 @@ for A in "$@"; do
         TASK_KEY="$A"; ZHDU_KLYUCH=0; continue
     fi
     case "$A" in
-        --несмотря-на-лимит) BEZ_UCHETA_LIMITA=1 ;;
-        --не-досылать)       NE_DOSYLAT=1 ;;
-        --досыл)             JA_DOSYL=1 ;;
+        --несмотря-на-лимит) BEZ_UCHETA_LIMITA=1; LIMIT_FLAGS+=("$A") ;;
+        --не-досылать)       NE_DOSYLAT=1; LIMIT_FLAGS+=("$A") ;;
+        --досыл)             JA_DOSYL=1; LIMIT_FLAGS+=("$A") ;;
         # Структурный статус: потолок длины берёт сторож канала из harness.conf,
         # текст собирает status-report.py из журнала и карты, аргумент-текст отвергается.
         --статус)            STATUS_DOOR=1 ;;
@@ -635,6 +654,19 @@ RULES_REFUSAL_CODE=4
         "$(date -Is)" >> "$FAIL_LOG" 2>/dev/null || true
     exit "$RULES_REFUSAL_CODE"
 }
+# Текст и вложение одним вызовом — два вызова себя: текст первым, затем файл.
+# Улика 08.12 (дважды): разбор смотрел только $1, файл уходил в никуда, а вывод
+# говорил «доставлено». Флаг после текста, кроме файла, — опечатка, не текст.
+if [ $# -gt 1 ] && [ "${1:-}" != "--file" ]; then
+    if [ "$(канон_флаг "$2")" = "--file" ]; then
+        bash "$0" "${LIMIT_FLAGS[@]}" "$1" || exit $?
+        exec bash "$0" "${LIMIT_FLAGS[@]}" "${@:2}"
+    fi
+    case "$2" in
+        --*) echo "tg_send: ОТКАЗ — незнакомый флаг «$2» после текста; известны: --file /путь [--caption «подпись»]" >&2
+             отказ_правил ;;
+    esac
+fi
 RULES_TEXT="${1:-}"
 if [ "${1:-}" = "--file" ]; then
     # Подпись — тот же текст владельцу: вопрос о «да» вложением не обходит сторожа.
