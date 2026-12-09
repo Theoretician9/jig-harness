@@ -11845,6 +11845,25 @@
     мутация_случай:
     - 'оркестратор: без эталона — файл с меткой'
     - 'правка источника меняет метку'
+  # direction_context.py: хук SubagentStart несёт слово, направление и стратегию каждому помощнику.
+  scripts/test_direction_every_launch.py:
+    механизм: scripts/hooks/direction_context.py
+    доказательство: python3 scripts/test_direction_every_launch.py
+    подмена: DIRECTION_HOOK
+    мутация:
+    # метка сборки остаётся первой строкой — слово «Эффективно» уже не первое
+    - 's@    return text.partition("\\n")\[2\]@    return text@'
+    # чужое имя события: Claude Code контекст не примет
+    - 's@"hookEventName": "SubagentStart"@"hookEventName": "SessionStart"@'
+    # дерево копии не читается — документы ищутся не там
+    - 's@os.environ.get("SELF_TREE_DIR") or @@'
+    # хук молчит
+    - 's@^    print(json.dumps@    0 and print(json.dumps@'
+    мутация_случай:
+    - 'хук general-purpose: слово первым, «не задано» и «не задана»'
+    - 'хук general-purpose: слово первым, «не задано» и «не задана»'
+    - 'хук для general-purpose: слово, маяк, стратегия, порядок'
+    - 'хук для general-purpose: слово, маяк, стратегия, порядок'
   # Ч14 стандартов: scripts/test_live_key.sh
   scripts/test_live_key.sh:
     механизм: harness/demons/session-warden.sh
