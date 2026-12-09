@@ -7,7 +7,7 @@
 нельзя, пока долг открыт. Срок режима — 72 часа.
 Спека: docs/specs/2026-10-28-режим-хакатон.md.
 
-Библиотека (зовут check-pipeline.py, pre-commit-gate.sh, deploy.sh) и CLI:
+Библиотека (зовут check-pipeline.py, launch-plan.py, сторожа запуска, очередь, поезд) и CLI:
 
     python3 scripts/hackathon.py --активен [--карта <путь>]
     python3 scripts/hackathon.py --включить [часы]
@@ -15,6 +15,9 @@
     python3 scripts/hackathon.py --включить-задачу <id> --карта <путь>
     python3 scripts/hackathon.py --проверить-карту <путь>
     python3 scripts/hackathon.py --строка [--карта <путь>]   (одна строка для оглядки старта)
+    python3 scripts/hackathon.py --режим-копии [пути…]       (код 0 — режим действует на эти пути)
+    python3 scripts/hackathon.py --правило <ключ>            (значение modes.yaml → хакатон.<ключ>)
+    python3 scripts/hackathon.py --запретные                 (пути со stdin; код 1 — есть задетые)
 """
 import ast
 import datetime as dt
@@ -34,11 +37,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import cards                                              # noqa: E402
 import config                                             # noqa: E402
+import harness_modes                                      # noqa: E402
 
 LEVEL = "хакатон"
 KEY = "HACKATHON_UNTIL"
 DEFAULT_HOURS = 72
 DEBT_SUFFIX = "-prod-debt"
+DEFAULT_DEPLOY_EVERY_MIN = 5
 
 
 def _conf(conf_path):
@@ -47,13 +52,7 @@ def _conf(conf_path):
 
 def until(conf_path=None):
     """Срок режима или None: пусто, нет ключа, не разобрано и «без пояса» — всё None."""
-    raw = config.из_файла(_conf(conf_path)).get(KEY, "")
-    try:
-        moment = dt.datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    # Срок без пояса нельзя сравнить с «сейчас» честно: режим не включается.
-    return moment if moment.tzinfo else None
+    return _deadline_of(config.из_файла(_conf(conf_path)).get(KEY, ""))
 
 
 def until_text(conf_path=None):
@@ -61,9 +60,68 @@ def until_text(conf_path=None):
     return config.из_файла(_conf(conf_path)).get(KEY, "") if until(conf_path) else None
 
 
-def active(now=None, conf_path=None):
-    deadline = until(conf_path)
+def _deadline_of(raw):
+    """Срок без пояса нельзя сравнить с «сейчас» честно: режим не включается."""
+    try:
+        moment = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None
+
+
+def active_in(values, now=None):
+    """Срок в силе по словарю конфига. Чистая: судит только переданный словарь."""
+    deadline = _deadline_of(values.get(KEY, ""))
     return deadline is not None and (now or dt.datetime.now(dt.timezone.utc)) < deadline
+
+
+def active(now=None, conf_path=None):
+    return active_in(config.из_файла(_conf(conf_path)), now)
+
+
+def machine_values():
+    """Конфиг МАШИНЫ, не окружения: HARNESS_CONF не включает режим (И-2).
+
+    Стенд — только копия скрипта вне PROJECT_DIR с HARNESS_DOOR_STAND_HOME.
+    """
+    return config.из_файла(config.корень_двери(__file__) + "/harness.conf")
+
+
+def covers(paths=None, values=None, now=None):
+    """Режим действует на эти пути; paths=None — на всю копию (истина только при copy).
+
+    Пустой или незнакомый HACKATHON_SCOPE — как product: безопасная сторона (Р-1).
+    """
+    values = machine_values() if values is None else values
+    if not active_in(values, now):
+        return False
+    if values.get("HACKATHON_SCOPE", "") == "copy":
+        return True
+    product = values.get("PRODUCT_DIR", "").rstrip("/")
+    if not paths or not product:
+        return False
+    return all(path.startswith(product + "/") for path in paths)
+
+
+def agents_limit(values=None):
+    """HACKATHON_AGENTS: 0 — без потолка; None — число неверно, потолки не снимать (Р-2)."""
+    raw = (machine_values() if values is None else values).get("HACKATHON_AGENTS", "").strip()
+    if not raw:
+        return 0
+    if not re.fullmatch(r"[0-9]+", raw):
+        return None
+    return int(raw)
+
+
+def deploy_every_min(values=None):
+    raw = (machine_values() if values is None else values).get("HACKATHON_DEPLOY_EVERY_MIN", "").strip()
+    return int(raw) if re.fullmatch(r"[0-9]+", raw) and int(raw) >= 1 else DEFAULT_DEPLOY_EVERY_MIN
+
+
+def rule(key):
+    """Значение modes.yaml → хакатон.<key> или None, если ключа нет."""
+    value = (harness_modes.load().get("хакатон") or {}).get(key)
+    return None if value is None else str(value)
 
 
 def is_hackathon(card):
@@ -427,6 +485,17 @@ def main(argv):
     def value_of(flag):
         return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
 
+    if "--режим-копии" in argv:
+        paths = argv[argv.index("--режим-копии") + 1:]
+        return 0 if covers(paths or None) else 1
+    if "--правило" in argv:
+        print(rule(value_of("--правило") or "") or "")
+        return 0
+    if "--запретные" in argv:
+        hit = touches_harness_guards([line for line in sys.stdin.read().splitlines() if line])
+        for path in hit:
+            print(path)
+        return 1 if hit else 0
     if "--активен" in argv:
         return cmd_active(value_of("--карта"))
     if "--строка" in argv:

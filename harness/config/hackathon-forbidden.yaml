@@ -22,3 +22,9 @@ paths:
   - scripts/hooks/*
   - scripts/spec_approval.py
   - scripts/tg_send.sh
+  - harness/config/modes.yaml
+  - harness/config/release-train.yaml
+  - harness/config/gates-quarantine.yaml
+  - harness/config/switches.yaml
+  - .gitattributes
+  - scripts/own-checks.py

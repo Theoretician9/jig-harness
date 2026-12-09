@@ -292,6 +292,7 @@ dev-map.yaml и лок карты не трогаются; путь лока, в
 проекта с мутацией); по умолчанию — проект, где лежит проба.
 
     python3 scripts/test_hackathon.py
+    python3 scripts/test_hackathon.py режим-копии   # только случаи признака режима копии (Task 0)
 """
 import ast
 import datetime as dt
@@ -342,7 +343,7 @@ SANDBOX_ENV = {
 }
 os.environ.update(SANDBOX_ENV)
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_BACKLOG_OWNER_WORD",
-             "SERVICE_LOCKS_SUBDIR", "AUTOMATION_LEVEL"):
+             "SERVICE_LOCKS_SUBDIR", "AUTOMATION_LEVEL", "HARNESS_DOOR_STAND_HOME"):
     os.environ.pop(door, None)
 
 TZ = dt.timezone(dt.timedelta(hours=5))
@@ -1770,6 +1771,298 @@ def status_line_cases():
                 [f"хакатон: до {future}; уровней хакатон 2"], done.stdout.splitlines())
 
 
+# ── Признак режима копии (план 2026-12-09-hackathon-unlimited, Task 0) ──
+# Контракт: machine_values() — конфиг машины через config.корень_двери (окружение HARNESS_CONF
+# режим НЕ включает; стенд — копия скрипта вне PROJECT_DIR с HARNESS_DOOR_STAND_HOME);
+# covers(paths=None, values=None, now=None) — active_in и (HACKATHON_SCOPE=copy или все пути
+# под PRODUCT_DIR/), пустой или незнакомый scope = product (Р-1); active_in(values, now);
+# agents_limit(values=None) — "" и "0" → 0, не целое или < 0 → None (Р-2);
+# deploy_every_min(values=None) — по умолчанию 5; rule(key) через harness_modes.load();
+# CLI --режим-копии, --правило, --запретные (+ шесть путей Р-8); ключи HACKATHON_* пишет
+# write-key.py по реестру switches.yaml.
+SPEC_RULES = {"агентов": "пользователь", "коммит": "свои_тесты", "слияние": "сразу",
+              "общий_прогон": "кнопка", "выкат": "быстрый", "публикация": "стоит"}
+# Рычаги самого режима и поезда (Р-8): хакатонный коммит иначе ослабил бы свой суд.
+MODE_FORBIDDEN = ("harness/config/modes.yaml", "harness/config/release-train.yaml",
+                  "harness/config/gates-quarantine.yaml", "harness/config/switches.yaml",
+                  ".gitattributes", "scripts/own-checks.py")
+
+
+def mode_values(scope, product_dir, until_value):
+    values = {"HACKATHON_UNTIL": until_value, "PRODUCT_DIR": product_dir}
+    if scope is not None:
+        values["HACKATHON_SCOPE"] = scope
+    return values
+
+
+def scope_lines(scope, product_dir, until_value):
+    lines = [f'PRODUCT_DIR="{product_dir}"', f'HACKATHON_UNTIL="{until_value}"']
+    if scope is not None:
+        lines.append(f'HACKATHON_SCOPE="{scope}"')
+    return lines
+
+
+def covers_cases():
+    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
+    lib_mode = load("hackathon_mode", SOURCE / "scripts" / "hackathon.py")
+    # Смешанные пути ловят covers, глухой к paths; sample-31bad/ — сверку префикса без «/»;
+    # "", "Copy", "prod" и нет ключа — нормализацию незнакомого scope в product (Р-1).
+    for scope, product, until_value, paths, want in (
+            ("copy", "sample-31", future, None, True),
+            ("copy", "sample-31", future, ["scripts/x.py"], True),
+            ("product", "sample-31", future, None, False),
+            ("product", "sample-31", future, ["sample-31/a.py"], True),
+            ("product", "sample-31/", future, ["sample-31/a.py"], True),
+            ("product", "sample-31/", future, ["sample-31bad/x.py"], False),
+            ("product", "sample-31", future, ["sample-31/a.py", "sample-31/sub/b.py"], True),
+            ("product", "sample-31", future, ["sample-31/a.py", "scripts/x.py"], False),
+            ("product", "sample-31", future, ["sample-31bad/x.py"], False),
+            ("product", "sample-31", future, ["scripts/sample-31/a.py"], False),
+            ("product", "sample-31", future, [], False),
+            ("product", "sample-31", future, [""], False),
+            ("", "sample-31", future, ["scripts/x.py"], False),
+            ("", "sample-31", future, None, False),
+            ("", "sample-31", future, ["sample-31/a.py"], True),
+            ("Copy", "sample-31", future, None, False),
+            ("prod", "sample-31", future, ["scripts/x.py"], False),
+            (None, "sample-31", future, None, False),
+            ("copy", "sample-31", past, None, False),
+            ("copy", "sample-31", past, ["sample-31/a.py"], False),
+            ("product", "sample-31", past, ["sample-31/a.py"], False),
+            ("product", "", future, ["sample-31/a.py"], False),
+            ("product", "", future, ["a.py"], False),
+            ("product", "", future, None, False)):
+        cases.check(f"covers(values): scope={scope!r}, PRODUCT_DIR={product!r}, "
+                    f"срок {'+' if until_value == future else '−'}1 ч, пути {paths} → {want}",
+                    want, lib_mode.covers(paths, values=mode_values(scope, product, until_value),
+                                          now=NOW))
+
+    on = mode_values("copy", "sample-31", future)
+    cases.check("covers(now=…): срок +1 ч, now = +2 ч → False", False,
+                lib_mode.covers(None, values=on, now=NOW + dt.timedelta(hours=2)))
+
+    cases.check("active_in({}) → False", False, lib_mode.active_in({}, NOW))
+    cases.check("active_in: срок +1 ч → True", True,
+                lib_mode.active_in({"HACKATHON_UNTIL": future}, NOW))
+    cases.check("active_in: срок −1 ч → False", False,
+                lib_mode.active_in({"HACKATHON_UNTIL": past}, NOW))
+    cases.check("active_in: срок без пояса → False", False,
+                lib_mode.active_in({"HACKATHON_UNTIL": (NOW + dt.timedelta(hours=1))
+                                    .replace(tzinfo=None).isoformat()}, NOW))
+
+
+def env_door_cases():
+    """Окружение HARNESS_CONF режим не включает (Р13): ответ при стенд-конфе «вкл» и «выкл» один.
+
+    Сравнение двух стендов, а не «машина выключена»: проба верна и на машине, где хакатон идёт.
+    """
+    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
+    lib_mode = load("hackathon_door", SOURCE / "scripts" / "hackathon.py")
+
+    def under(until_value, extra, func):
+        write_conf(until_value, extra=extra)
+        return func()
+
+    on, off = (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], future), \
+              (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], past)
+    cases.check("machine_values(): HARNESS_CONF «вкл» и «выкл» — один и тот же словарь", True,
+                under(on[1], on[0], lib_mode.machine_values)
+                == under(off[1], off[0], lib_mode.machine_values))
+    cases.check("covers(): HARNESS_CONF «вкл» и «выкл» — один ответ (читается машина)",
+                under(off[1], off[0], lambda: lib_mode.covers(now=NOW)),
+                under(on[1], on[0], lambda: lib_mode.covers(now=NOW)))
+    cases.check("agents_limit(): HACKATHON_AGENTS 40 и 41 в HARNESS_CONF — один ответ",
+                under(None, ['HACKATHON_AGENTS="40"'], lib_mode.agents_limit),
+                under(None, ['HACKATHON_AGENTS="41"'], lib_mode.agents_limit))
+    cases.check("deploy_every_min(): 7 и 8 в HARNESS_CONF — один ответ",
+                under(None, ['HACKATHON_DEPLOY_EVERY_MIN="7"'], lib_mode.deploy_every_min),
+                under(None, ['HACKATHON_DEPLOY_EVERY_MIN="8"'], lib_mode.deploy_every_min))
+    # Тот же суд подпроцессом CLI — так зовут bash-читатели (pre-commit, nightly-gates).
+    code_on = under(on[1], on[0], lambda: hackathon_cli("--режим-копии")[0])
+    code_off = under(off[1], off[0], lambda: hackathon_cli("--режим-копии")[0])
+    # Код вне 0/1 (ключа CLI нет) не должен сойти за «одинаково».
+    cases.check("CLI --режим-копии: HARNESS_CONF «вкл» (copy, +1 ч) и «выкл» — один код из 0/1",
+                (code_off, True), (code_on, code_on in (0, 1)))
+
+
+def stand_of(name, conf_lines):
+    """Стенд S вне PROJECT_DIR: install.conf, harness.conf, копия hackathon.py и scripts/lib."""
+    stand = WORK / f"stand-{name}"
+    shutil.rmtree(stand, ignore_errors=True)
+    (stand / "scripts").mkdir(parents=True)
+    shutil.copy2(SOURCE / "scripts" / "hackathon.py", stand / "scripts" / "hackathon.py")
+    shutil.copytree(SOURCE / "scripts" / "lib", stand / "scripts" / "lib",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (stand / "install.conf").write_text(f'LOG_DIR="{LOG_DIR}"\n', encoding="utf-8")
+    (stand / "harness.conf").write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+    return stand
+
+
+def stand_cli(stand, *args):
+    env = {**os.environ, "HARNESS_DOOR_STAND_HOME": str(stand)}
+    done = subprocess.run([sys.executable, str(stand / "scripts" / "hackathon.py"), *args],
+                          capture_output=True, text=True, timeout=60, cwd=WORK, env=env)
+    return done.returncode, done.stdout + done.stderr
+
+
+def limits_cases():
+    lib_mode = load("hackathon_limits", SOURCE / "scripts" / "hackathon.py")
+    for raw, want in (("", 0), ("0", 0), ("40", 40), ("abc", None), ("-3", None), ("4.5", None)):
+        cases.check(f"agents_limit(HACKATHON_AGENTS={raw!r}) → {want}", want,
+                    lib_mode.agents_limit({"HACKATHON_AGENTS": raw}))
+    cases.check("agents_limit: ключа нет → 0", 0, lib_mode.agents_limit({}))
+
+    for values, want, name in (({}, 5, "ключа нет"),
+                               ({"HACKATHON_DEPLOY_EVERY_MIN": ""}, 5, "пусто"),
+                               ({"HACKATHON_DEPLOY_EVERY_MIN": "abc"}, 5, "не целое"),
+                               ({"HACKATHON_DEPLOY_EVERY_MIN": "0"}, 5, "0 (< 1)"),
+                               ({"HACKATHON_DEPLOY_EVERY_MIN": "10"}, 10, "10")):
+        cases.check(f"deploy_every_min ({name}) → {want}", want, lib_mode.deploy_every_min(values))
+
+
+def with_modes(path, func):
+    """Дверь HARNESS_MODES на время вызова: стенд не должен пережить случай."""
+    before = os.environ.get("HARNESS_MODES")
+    os.environ["HARNESS_MODES"] = str(path)
+    try:
+        return func()
+    finally:
+        if before is None:
+            os.environ.pop("HARNESS_MODES", None)
+        else:
+            os.environ["HARNESS_MODES"] = before
+
+
+def rule_cases():
+    lib_mode = load("hackathon_rule", SOURCE / "scripts" / "hackathon.py")
+    # Разные файлы на каждый стенд: кэш load() держится за (путь, mtime).
+    stand_on, stand_off, stand_none = (WORK / "modes-on.yaml", WORK / "modes-off.yaml",
+                                       WORK / "modes-none.yaml")
+    stand_on.write_text("режимы: {}\nхакатон:\n  слияние: сразу\n  коммит: свои_тесты\n",
+                        encoding="utf-8")
+    # Значение, которого нет в живом modes.yaml: проба видит, что читается дверь, а не дерево.
+    stand_off.write_text("режимы: {}\nхакатон:\n  слияние: выкл\n", encoding="utf-8")
+    stand_none.write_text("режимы: {}\n", encoding="utf-8")
+    cases.check("rule(«слияние») на стенде HARNESS_MODES → «сразу»", "сразу",
+                with_modes(stand_on, lambda: lib_mode.rule("слияние")))
+    cases.check("rule(«слияние») на стенде с «выкл» → «выкл» (читается дверь)", "выкл",
+                with_modes(stand_off, lambda: lib_mode.rule("слияние")))
+    cases.check("rule: ключа нет → None", None,
+                with_modes(stand_on, lambda: lib_mode.rule("нет_такого")))
+    cases.check("rule: раздела «хакатон» нет → None", None,
+                with_modes(stand_none, lambda: lib_mode.rule("слияние")))
+    tree_modes = SOURCE / "harness" / "config" / "modes.yaml"
+    cases.check("modes.yaml дерева: раздел «хакатон» — шесть рычагов спеки", SPEC_RULES,
+                with_modes(tree_modes, lambda: {key: lib_mode.rule(key) for key in SPEC_RULES}))
+
+    code, out = with_modes(stand_on, lambda: hackathon_cli("--правило", "слияние"))
+    cases.check("CLI --правило слияние: код 0, печать «сразу»", (0, "сразу"), (code, out.strip()))
+    code, out = with_modes(stand_on, lambda: hackathon_cli("--правило", "нет_такого"))
+    cases.check("CLI --правило нет_такого: код 0, пусто", (0, ""), (code, out.strip()))
+
+
+def mode_cli_cases():
+    """CLI судит конфиг машины; включить его можно только стендом-копией (Р13)."""
+    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
+    for scope, product, until_value, args, want in (
+            ("product", "sample-31", future, ["sample-31/a.py"], 0),
+            ("product", "sample-31", future, ["sample-31/a.py", "scripts/x.py"], 1),
+            ("product", "sample-31", future, ["sample-31bad/x.py"], 1),
+            ("product", "sample-31", future, [], 1),
+            ("copy", "sample-31", future, [], 0),
+            ("copy", "sample-31", future, ["scripts/x.py"], 0),
+            ("copy", "sample-31", "", [], 1),
+            ("copy", "sample-31", past, [], 1),
+            ("product", "sample-31", past, ["sample-31/a.py"], 1),
+            ("product", "", future, ["sample-31/a.py"], 1),
+            ("", "sample-31", future, ["scripts/x.py"], 1),
+            ("Copy", "sample-31", future, ["scripts/x.py"], 1)):
+        stand = stand_of("cli", scope_lines(scope, product, until_value))
+        when = {future: "+1 ч", past: "−1 ч", "": "пусто"}[until_value]
+        cases.check(f"стенд CLI --режим-копии {' '.join(args) or '(без путей)'}: "
+                    f"scope={scope!r}, PRODUCT_DIR={product!r}, срок {when} → код {want}",
+                    want, stand_cli(stand, "--режим-копии", *args)[0])
+
+
+def forbidden_cli(paths):
+    done = subprocess.run([sys.executable, str(SOURCE / "scripts" / "hackathon.py"), "--запретные"],
+                          input="".join(f"{path}\n" for path in paths), capture_output=True,
+                          text=True, timeout=600, cwd=WORK)
+    return done.returncode, done.stdout.split()
+
+
+def forbidden_cli_cases():
+    write_conf(iso(NOW + dt.timedelta(hours=1)))
+    cases.check("CLI --запретные: безобидный путь → код 0, печать пуста", (0, []),
+                forbidden_cli(["docs/x.md"]))
+    cases.check("CLI --запретные: sample-31/a.py → код 0, печать пуста", (0, []),
+                forbidden_cli(["sample-31/a.py"]))
+    cases.check("CLI --запретные: печатает только задетый (deploy.sh, lib/cards.py), код 1",
+                (1, ["scripts/deploy.sh", "scripts/lib/cards.py"]),
+                forbidden_cli(["docs/x.md", "scripts/deploy.sh", "scripts/lib/cards.py"]))
+    cases.check("CLI --запретные: scripts/hackathon.py и sample-31/a.py → только hackathon.py, код 1",
+                (1, ["scripts/hackathon.py"]), forbidden_cli(["scripts/hackathon.py", "sample-31/a.py"]))
+    for path in MODE_FORBIDDEN:
+        cases.check(f"CLI --запретные: {path} (Р-8) → код 1, печать пути", (1, [path]),
+                    forbidden_cli([path]))
+    cases.check("CLI --запретные: шесть путей Р-8 разом → все шесть, код 1",
+                (1, list(MODE_FORBIDDEN)), forbidden_cli(MODE_FORBIDDEN))
+
+
+def write_key_cli(key, value, conf=CONF):
+    done = subprocess.run([sys.executable, str(SOURCE / "scripts" / "write-key.py"), key, value],
+                          capture_output=True, text=True, timeout=60, cwd=WORK,
+                          env={**os.environ, "HARNESS_CONF": str(conf)})
+    return done.returncode, done.stdout + done.stderr
+
+
+def write_key_cases():
+    # Реестр настоящий (switches.yaml дерева), конф — стенд HARNESS_CONF.
+    for key, value in (("HACKATHON_SCOPE", "product"), ("HACKATHON_AGENTS", "40"),
+                       ("HACKATHON_DEPLOY_EVERY_MIN", "5")):
+        write_conf(None)
+        code, out = write_key_cli(key, value)
+        written = из_текста(CONF.read_text(encoding="utf-8")).get(key)
+        cases.check(f"write-key.py {key} {value}: код 0, ключ в стенд-конфе", (0, value),
+                    (code, written))
+    write_conf(None)
+    cases.check("write-key.py HACKATHON_SCOPE all: не из перечня → код 3", 3,
+                write_key_cli("HACKATHON_SCOPE", "all")[0])
+    # Писатель и читатель сходятся на одном файле: write-key в harness.conf стенда, CLI — им же.
+    stand = stand_of("write", scope_lines("copy", "sample-31", iso(NOW + dt.timedelta(hours=1))))
+    before = stand_cli(stand, "--режим-копии")[0]
+    write_key_cli("HACKATHON_SCOPE", "product", conf=stand / "harness.conf")
+    cases.check("стенд copy → write-key product: --режим-копии без путей код 0 → 1", (0, 1),
+                (before, stand_cli(stand, "--режим-копии")[0]))
+
+
+def conf_sample_cases():
+    text = (SOURCE / "harness" / "config" / "harness.conf").read_text(encoding="utf-8")
+    sample = из_текста(text)
+    # Образец — product (Р-1): доставка новых ключей несёт его на машину, copy открыл бы копию.
+    cases.check("образец harness.conf: HACKATHON_AGENTS=0, HACKATHON_SCOPE=product, "
+                "HACKATHON_DEPLOY_EVERY_MIN=5",
+                ("0", "product", "5"),
+                (sample.get("HACKATHON_AGENTS"), sample.get("HACKATHON_SCOPE"),
+                 sample.get("HACKATHON_DEPLOY_EVERY_MIN")))
+    keys = [line.split("=", 1)[0] for line in text.splitlines() if line.startswith("HACKATHON_")]
+    cases.check("образец harness.conf: первый ключ HACKATHON_* — HACKATHON_UNTIL, новых три",
+                ("HACKATHON_UNTIL", 4), (keys[0] if keys else None, len(keys)))
+
+
+MODE_GROUPS = (("covers и active_in", covers_cases), ("дверь окружением закрыта", env_door_cases),
+               ("agents_limit, deploy_every_min", limits_cases),
+               ("rule и --правило", rule_cases), ("--режим-копии на стенде", mode_cli_cases),
+               ("--запретные", forbidden_cli_cases), ("write-key ключей хакатона", write_key_cases),
+               ("образец harness.conf", conf_sample_cases))
+
+
+def mode_cases():
+    for name, func in MODE_GROUPS:
+        print(f"── режим копии: {name} ──")
+        guarded(f"режим копии: {name}", func)
+
+
 def git_root_of(folder):
     done = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
                           capture_output=True, text=True, timeout=30,
@@ -1779,6 +2072,12 @@ def git_root_of(folder):
 
 def main():
     print(f"── предмет: {SOURCE}; песочница: {WORK} ──")
+    if sys.argv[1:] == ["режим-копии"]:
+        try:
+            mode_cases()
+        finally:
+            shutil.rmtree(WORK, ignore_errors=True)
+        return verdict()
     try:
         # Первым: без кэша каждый вызов суда ниже стоит десятки секунд.
         print("── кэш judge_dependencies: один разбор на корень за процесс ──")
@@ -1813,8 +2112,13 @@ def main():
         guarded("источник запретов", forbidden_source_cases)
         print("── --строка: режим и уровни хакатон в оглядке старта ──")
         guarded("--строка", status_line_cases)
+        mode_cases()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
+    return verdict()
+
+
+def verdict():
     if cases.paths == 0:
         print("ПРОБА КРАСНАЯ: ни одного случая не прошло")
         return 1
