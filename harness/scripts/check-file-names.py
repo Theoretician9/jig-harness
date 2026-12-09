@@ -522,6 +522,10 @@ def main():
         return самотест()
     if "--hook" in sys.argv:
         return режим_хука()
+    if sys.stdin.isatty():  # иначе молча ждёт ввода с терминала
+        print("использование: git diff --cached --name-only --diff-filter=AR | "
+              "python3 scripts/check-file-names.py  (или --hook, --selftest)", file=sys.stderr)
+        return 2
     пути = sys.stdin.read().splitlines()
     плохие = находки(пути, расширения_кода(), пути_контекста())
     транслитные = транслитные_имена(пути, расширения_кода(), пути_контекста())

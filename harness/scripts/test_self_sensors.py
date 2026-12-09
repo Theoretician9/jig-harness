@@ -666,10 +666,24 @@ def case_empty_past(tmp: Path) -> None:
           [k for k in ("efficiency", "autonomy") if "--key" in st.verbs(f"self-sensors:{k}")])
 
 
+def case_named_inbox(tmp: Path) -> None:
+    print("── 18. имя входящего не число — время из mtime, датчик не падает ──")
+    # Находка sample-27 07.12: приёмник пересылки кладёт `vlad-728.txt`, и
+    # float(имени) ронял весь --show; журнал датчиков встал на пять суток.
+    st = Stand(tmp)
+    st.message(IN_CURRENT, "почему пусто")
+    named = st.inbox / "vlad-728.txt"
+    named.write_text("предлагаю новый раздел", encoding="utf-8")
+    os.utime(named, (IN_CURRENT + 60, IN_CURRENT + 60))
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("оба сообщения в текущем окне: числовое и vlad-728", 2,
+          counts(data, "autonomy", "сейчас").get("сообщения"))
+
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
          case_record_once, case_worse, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
-         case_whole_days, case_accepted_not_dated, case_empty_past)
+         case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox)
 
 
 # ── стенд не протёк ────────────────────────────────────────────────────────

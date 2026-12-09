@@ -2816,6 +2816,29 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
                 bad += 1
             else:
                 print(f"  ок    {имя}")
+        # Находка sample-34 09.12: тестовый `docker run` и боевая служба делят образ —
+        # выборка ПО ОБРАЗУ гасит прод при любом имени продукта (и без него).
+        по_образу = [
+            (2, "БОЛЬНОЙ sample-34 09.12 дословно: {{.Image}} | awk | xargs -r docker stop",
+             "pkill -f \"[r]un-tests.sh\" ; docker ps --format '{{.ID}} {{.Image}}' | "
+             "awk '$2==\"shopfront-backend\"{print $1}' | xargs -r docker stop", по_прозвищу),
+            (2, "docker stop $(docker ps -q --filter ancestor=<образ>) без продукта",
+             "docker stop $(docker ps -q --filter ancestor=app-backend)", без_продукта),
+            (2, "docker ps -q -f ancestor=<образ> | xargs docker rm -f",
+             "docker ps -q -f ancestor=app-backend | xargs docker rm -f", без_продукта),
+            (0, "свой контейнер по имени гасится", "docker stop proba-tests-1", по_прозвищу),
+            (0, "чтение выборки по образу не задето",
+             "docker ps --filter ancestor=shopfront-backend", по_прозвищу),
+        ]
+        for ждём, имя, cmd, env in по_образу:
+            путей += 1
+            код, текст = run_вывод(cmd, env=env)
+            if код != ждём or (ждём and "--cidfile" not in текст):
+                print(f"  ПЛОХО {имя}: ждали {ждём}"
+                      f"{' и подсказку --cidfile' if ждём else ''}, вышло {код} — {cmd}")
+                bad += 1
+            else:
+                print(f"  ок    {имя}")
     return bad, путей
 
 

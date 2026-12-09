@@ -138,6 +138,14 @@ def owner_words(raw: str, ours: set) -> str:
     return "\n".join(kept).strip()
 
 
+def received_at(file: Path) -> float:
+    """Время приёма: имя `date +%s.%N`; чужой приёмник (`vlad-728.txt`) — по mtime."""
+    try:
+        return float(file.name.split(".")[0])
+    except ValueError:
+        return file.stat().st_mtime
+
+
 def message_counts(world: World) -> dict:
     marks = world.settings["маркеры"]
     reminder = marker_regex(marks["напоминание"])
@@ -145,7 +153,7 @@ def message_counts(world: World) -> dict:
     ours = FROM_MESSAGE.наши_строки(world.log / "tg_out.jsonl", world.at, CHANNEL)
     counts = {w: {"напоминания": 0, "идеи": 0, "сообщения": 0} for w in world.windows}
     for file in sorted((world.log / "inbox" / "обработано").glob("*.txt")):
-        window = world.window_of(float(file.name.split(".")[0]))
+        window = world.window_of(received_at(file))
         raw = CHANNEL.текст_сообщения(file)
         if window is None or not raw:
             continue

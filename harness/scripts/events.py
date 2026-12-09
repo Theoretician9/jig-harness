@@ -109,6 +109,10 @@ def top_line(label: str, counter: dict[str, int], limit: int = 3) -> str:
 def fit(answer: Answer, budget: int) -> tuple[list[str], list[str], int]:
     """Блоки по приоритету: что не влезло — не печатается, а называется числом.
     Возвращает (строки ответа, оставшиеся строки блоков, срезано)."""
+    def cost(lines: list[str]) -> int:
+        # Мерить как напечатано: print допишет перевод строки, и он сдвигает округление.
+        return tokens("\n".join(lines) + "\n")
+
     kept = list(answer.lines)
     hint = "дальше: " + "; ".join(answer.next) if answer.next and not answer.empty else None
     cut = 0
@@ -121,16 +125,14 @@ def fit(answer: Answer, budget: int) -> tuple[list[str], list[str], int]:
             out.append(hint)
         return out
 
-    while kept and tokens("\n".join(build(True))) > budget:
+    while kept and cost(build(True)) > budget:
         kept.pop()
         cut += 1
     out = build(True)
-    if tokens("\n".join(out)) > budget:
+    if cost(out) > budget:
         out = build(False)
-    text = "\n".join(out)
-    while tokens(text) > budget and len(out[0]) > 20:
+    while cost(out) > budget and len(out[0]) > 20:
         out[0] = out[0][: int(len(out[0]) * 0.8)].rstrip() + "…"
-        text = "\n".join(out)
     return out, kept, cut
 
 

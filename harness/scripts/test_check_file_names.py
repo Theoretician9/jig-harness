@@ -192,6 +192,23 @@ def main() -> int:
             итог(вышло.returncode == ждём, f"файл поезда: {имя}",
                  f"код {вышло.returncode}, ждали {ждём}: {вышло.stderr.strip()[:160]}")
 
+    # Находка sample-27 08.12 п.4: без аргументов и без трубы гейт ждал ввода с
+    # терминала молча. Терминал стенда — псевдотерминал, а не настоящий.
+    import pty
+    ведущий, ведомый = pty.openpty()
+    try:
+        вышло = subprocess.run([sys.executable, str(ПОДСУДНЫЙ)], stdin=ведомый,
+                               capture_output=True, text=True, timeout=10)
+        итог(вышло.returncode == 2 and "check-file-names.py" in вышло.stderr,
+             "БОЛЬНОЙ sample-27 08.12: без трубы — код 2 и подсказка, не ожидание",
+             f"код {вышло.returncode}: {вышло.stderr.strip()[:160]}")
+    except subprocess.TimeoutExpired:
+        итог(False, "БОЛЬНОЙ sample-27 08.12: без трубы — код 2 и подсказка, не ожидание",
+             "ждал ввода 10 с")
+    finally:
+        os.close(ведущий)
+        os.close(ведомый)
+
     print(f"\nвсего путей: {всего}, неудач: {плохо}")
     return 1 if плохо else 0
 

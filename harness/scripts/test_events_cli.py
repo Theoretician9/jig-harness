@@ -460,6 +460,22 @@ def json_counts(stand: dict, task_id: str) -> dict:
         return {"не JSON": out[:200]}
 
 
+def case_budget_counts_printed(base: Path) -> None:
+    """Тревога поезда 08.12 07:24: бюджет 60 дал 61 — механизм мерил ответ без
+    перевода строки, который допечатывает print. Перебор бюджетов делает
+    границу округления неизбежной, а не делом случая данных стенда."""
+    print("── БОЛЬНОЙ: --бюджет мерит ответ как напечатанный ──")
+    spec = importlib.util.spec_from_file_location("events_probe", CLI)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["events_probe"] = mod
+    spec.loader.exec_module(mod)
+    answer = mod.Answer("задача hr.x: событий 30 за 7d",
+                        [f"08.12 07:{i:02d} guard_bash отказ команда rm -rf {i}" for i in range(30)],
+                        next=["events.py task hr.x --подробно"], more_cmd="events.py task hr.x --подробно")
+    over = [b for b in range(40, 200) if tokens("\n".join(mod.fit(answer, b)[0]) + "\n") > b]
+    check(f"fit: напечатанный ответ ≤ бюджета на 40..199 (превышен на {over})", [], over)
+
+
 def case_inferred_task(base: Path) -> None:
     """Вывод задачи читалкой (спека §5.2, §7.1): tokens-* и rotation — по сессии
     («последний вызов скила с задачей в той же сессии ДО события»), gates — по
@@ -596,7 +612,8 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="events-cli-probe-"))
     print(f"стенд: {base}; механизм: {CLI}")
     try:
-        for case in (case_cyrillic_task, case_index_lock_shared, case_install, case_inferred_task):
+        for case in (case_cyrillic_task, case_index_lock_shared, case_install, case_inferred_task,
+                     case_budget_counts_printed):
             try:
                 case(base)
             except Exception as exc:  # падение случая — его неудача, а не конец прогона
