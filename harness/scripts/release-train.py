@@ -286,7 +286,8 @@ def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: d
     added = git(ctx.package, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=A", span)
     return ("Напиши запись «Что нового» для пользователей выпуска. Язык — обычные слова человека, "
             "который пользуется системой: без цитат, без id карточек, без жаргона разработки. "
-            "Каждый пункт — одна понятная фраза о том, что изменилось для пользователя.\n\n"
+            "Каждый пункт — одна понятная фраза о том, что изменилось для пользователя. "
+            "Не переноси в запись слова карточек в кавычках.\n\n"
             f"Заголовки правок пакета:\n{titles}\n\nЧто делали (карточки):\n{summaries}\n\n"
             f"Новые файлы пакета:\n{added}\n")
 
@@ -295,7 +296,8 @@ def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list
                      tasks: dict) -> tuple[str, str]:
     """(запись, причина отказа): модель через дверь харнеса; отказ или суд — пустая запись."""
     question = ctx.log / "notes-question.txt"
-    question.write_text(model_question(ctx, prev, cut, ids, tasks), encoding="utf-8")
+    text = model_question(ctx, prev, cut, ids, tasks)
+    question.write_text(text, encoding="utf-8")
     try:
         done = subprocess.run([sys.executable, str(ctx.project / "scripts" / "ask-the-model.py"),
                                "--повод", "запись-что-нового", "--вопрос-файл", str(question),
@@ -311,7 +313,7 @@ def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list
     entry = release_draft.written_entry(ctx.at.date().isoformat(), number, answer)
     judge = version._судья_чистоты()
     traces = judge.шаблон_слов(judge.образцы(version._паспорт(), ctx.package, ctx.project))
-    why = release_draft.written_refusal(entry, number, traces)
+    why = release_draft.written_refusal(entry, number, traces, text)
     return ("", why) if why else (entry, "")
 
 

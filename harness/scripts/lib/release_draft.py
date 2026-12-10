@@ -109,14 +109,17 @@ def written_entry(date: str, version: str, answer: dict) -> str:
     return "\n".join(parts)
 
 
-def written_refusal(entry: str, version: str, traces) -> str:
+def written_refusal(entry: str, version: str, traces, source: str = "") -> str:
     """Первая причина, по которой запись модели не годится; пусто — годится. traces — регулярка
-    следов установки или None."""
+    следов установки или None; source — исходный материал вопроса модели."""
     card = re.search(r"\bhr\.[\w.-]+", entry)
-    quote = re.search(r"«[^»]*»", entry)
+    # название в «» — не цитата: отказ только на дословный кусок материала из 3+ слов
+    haystack = source.casefold()
+    quote = next((q for q in re.findall(r"«([^»]*)»", entry)
+                  if len(q.split()) >= 3 and q.strip().casefold() in haystack), None)
     if card:
         return f"id карточки «{card.group(0)}»"
-    if quote:
+    if quote is not None:
         return "цитата в «»"
     if traces and traces.search(entry):
         return "след установки"

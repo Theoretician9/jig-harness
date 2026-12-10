@@ -2547,7 +2547,7 @@ def case_notes_model_judged(root: Path) -> None:
     # Поломка, которую ловит: ответ модели с id карточки, цитатой в «» или следом установки уходит
     # в выпуск; суд отказал, а поезд встал вместо отката на черновик из названий.
     bad = {"id карточки": ["Починили hr.fix-panel: кнопка на месте."],
-           "цитата": ["Владелец просил «чтобы кнопка не пропадала», теперь она на месте."],
+           "цитата": ["Владелец писал, что кнопка «пропадала с панели после перезагрузки», теперь она на месте."],
            "след установки": ["Кнопка Тайнопись на месте."]}
     for number, (name, items) in enumerate(bad.items()):
         s = model_stand(root, f"заметки-суд-{number}", {"ответ": {**GOOD_ANSWER, "исправлено": items}})
@@ -2562,6 +2562,21 @@ def case_notes_model_judged(root: Path) -> None:
         check(f"заметки-суд ({name}): train.notes «черновик» с причиной «{name}»", ("черновик", True),
               (rows[-1].get("путь") if rows else None,
                bool(rows) and name in str(rows[-1].get("причина", ""))))
+
+
+def case_notes_model_title_ok(root: Path) -> None:
+    # Поломка, которую ловит: суд считает цитатой любые «» — запись модели с названиями раздела
+    # и панели («Что нового», «Панели») отброшена, хотя дословной фразы из материала в ней нет.
+    items = ["В разделе «Что нового» видно, что кнопка режима на «Панели» больше не пропадает."]
+    s = model_stand(root, "заметки-названия", {"ответ": {**GOOD_ANSWER, "исправлено": items}})
+    s.go()
+    text = sent_notes(s)
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    rows = notes_rows(s)
+    check("заметки-названия: запись модели с названиями в «» в выпуске", (1, True, False),
+          (len(notes_calls(s)), items[0] in top, "Панель не теряет кнопку режима" in top))
+    check("заметки-названия: train.notes «модель» без причины", ("модель", ""),
+          (rows[-1].get("путь") if rows else None, str(rows[-1].get("причина") or "") if rows else None))
 
 
 def case_notes_model_down(root: Path) -> None:
@@ -2614,7 +2629,8 @@ CASES = (case_stand_alive,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
-         case_notes_model_writes, case_notes_model_judged, case_notes_model_down,
+         case_notes_model_writes, case_notes_model_judged, case_notes_model_title_ok,
+         case_notes_model_down,
          case_notes_no_file_untouched)
 
 
