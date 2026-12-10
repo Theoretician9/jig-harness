@@ -12186,8 +12186,8 @@
     - 's@-ge "\$SHIFT_START"@-ge 0@'
     # С-11б: снимок не стареет — проценты пятнадцатиминутной давности толкают
     - 's@-gt 600 \]@-gt 999999 ]@'
-    # С-5: умолчание LIMIT_SWITCH_AHEAD_PCT 0 вместо 95 — переход заранее на любом проценте окна
-    - 's@LIMIT_SWITCH_AHEAD_PCT:-95}@LIMIT_SWITCH_AHEAD_PCT:-0}@'
+    # С-5: умолчание LIMIT_SWITCH_AHEAD_PCT 0 вместо 101 — переход заранее на любом проценте окна
+    - 's@LIMIT_SWITCH_AHEAD_PCT:-101}@LIMIT_SWITCH_AHEAD_PCT:-0}@'
     мутация_случай:
     - 'С-5: второй обход на тот же resets_at — толчка нет (всего 1)'
     - 'С-11: снимок 95 % старше старта смены — толчка нет'
@@ -12219,7 +12219,7 @@
     # умолчание опроса 0 вместо 15 — дверь «--авто» каждый обход
     - 's@LIMIT_POLL_MIN:-15}@LIMIT_POLL_MIN:-0}@'
     # умолчание порога перехода заранее снято — старая копия падает под set -u
-    - 's@LIMIT_SWITCH_AHEAD_PCT:-95}@LIMIT_SWITCH_AHEAD_PCT}@'
+    - 's@LIMIT_SWITCH_AHEAD_PCT:-101}@LIMIT_SWITCH_AHEAD_PCT}@'
     # каталог снимка только из окружения стенда — в копии без него обход падает
     - 's@HARNESS_PANEL_STATE:-\$PANEL_STATE_DIR}@HARNESS_PANEL_STATE}@'
     мутация_случай:

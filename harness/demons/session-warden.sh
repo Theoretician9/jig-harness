@@ -6068,7 +6068,11 @@ print(sum(1 for r in rows if (r.get("data") or {}).get("откуда") == "ме�
         && count=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 ))
     echo "$count" > "$state"
     echo "$work" > "$prev_work"
-    [ "$count" -gt 0 ] || rm -f "$LOG_DIR/speed.offered"
+    # Отвеченный пинок снимает карточку: при вечном недоборе «ровно» не наступает.
+    if [ "$count" = 0 ]; then
+        rm -f "$LOG_DIR/speed.offered"
+        alert_task --resolve session-warden:speed-unanswered
+    fi
     after=$(speed_judge_cfg эскалация_после_пинков)
     gap=$(speed_judge_cfg эскалация_не_чаще_мин)
     [[ "$after" =~ ^[0-9]+$ && "$gap" =~ ^[0-9]+$ ]] || return 0

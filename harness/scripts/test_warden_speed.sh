@@ -287,6 +287,16 @@ taken метка '-30 min'
 for n in 1 2 3 4; do pass; age speed.kick 21; done
 case_check "7б: взятие по метке ДО прошлого пинка — не ответ, слово владельцу" "1" "$(escalations)"
 
+# ── 7в. отвеченный пинок снимает открытую карточку ─────────────────────────
+# При вечном недоборе «ровно» не наступает, и без снятия карточка висит красной.
+echo "── 7в. отвеченный пинок снимает карточку ──"
+resolves() { count '--resolve session-warden:speed-unanswered' "$T/alert.log"; }
+before=$(resolves); pass; age speed.kick 21
+case_check "7в: неотвеченный пинок ключ не снимает" "$before" "$(resolves)"
+taken метка; pass
+case_check "7в: пинок отвечен — счёт 0 и снятие ключа" "0 $((before + 1))" \
+    "$(cat "$T/log/speed.unanswered" 2>/dev/null) $(resolves)"
+
 # ── 7а. память предложенного: судья знает, что уже предлагалось ────────────
 echo "── 7а. память предложенного ──"
 offered() { [ -f "$T/log/speed.offered" ] && sort -u "$T/log/speed.offered" | tr '\n' ' ' | sed 's/ $//' || echo нет; }
