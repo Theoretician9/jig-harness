@@ -760,6 +760,43 @@ def case_built_files_list(tmp: Path) -> None:
           "docs/Б.md": "scripts/build-docs.py", "docs/В.md": "scripts/build-one.py"}, built)
 
 
+def case_first_request(tmp: Path) -> None:
+    # Поломка: ускоритель самой очереди стоит в хвосте за десятками заявок (07.12: 57 заявок,
+    # ~1 ветка/ч). Заявка «первой» берётся раньше старших, остальные — в прежнем порядке.
+    print("первой: заявка с флагом идёт вперёд")
+    import importlib.util
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("merge_queue_first", QUEUE)
+    mq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mq)
+    queue = tmp / "первой"
+    ctx = SimpleNamespace(queue_dir=queue)
+    saved_logs = os.environ.get("HARNESS_LOG_DIR")
+    os.environ["HARNESS_LOG_DIR"] = str(tmp / "первой-журналы")  # события пробы — не в боевой журнал
+    for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", False)):
+        mq.write_json_atomic(queue / "заявки" / name, {"ветка": name, "дерево": str(tmp), "первой": first})
+    mq.batch_size = lambda ctx: 3
+    mq.claim = lambda ctx, name, request: SimpleNamespace(name=name)
+    check("первой: забор — 3, затем прежний порядок", ["3-1.json", "1-1.json", "2-1.json"],
+          [e.name for e in mq.claim_pack(ctx)])
+    try:
+        flag = getattr(mq.parse(["b", "--первой"]), "first", None)
+    except SystemExit:
+        flag = "argparse: флага нет"
+    check("первой: флаг подачи --первой", True, flag)
+    mq.require_main_on_master = mq.require_clean = lambda *a: None
+    mq.find_tree = lambda ctx, target: {"branch": "bx", "path": tmp}
+    mq.find_request = lambda ctx, branch: None
+    mq.await_result = lambda ctx, name, requested: json.loads(
+        (queue / "заявки" / name).read_text(encoding="utf-8"))
+    try:
+        written = mq.submit(ctx, "bx", SimpleNamespace(fields={}), first=True).get("первой")
+    except TypeError as err:
+        written = f"TypeError: {err}"
+    check("первой: подача пишет поле заявки", True, written)
+    os.environ.pop("HARNESS_LOG_DIR") if saved_logs is None else os.environ.update(HARNESS_LOG_DIR=saved_logs)
+
+
 SAMPLE = "/".join(("harness", "config", "harness.conf"))
 
 
@@ -1832,7 +1869,7 @@ def case_sel_same_tree(tmp: Path) -> None:
 # $LOG_DIR/mq-pause-<точка> и спит; проба ждёт метку, а не удачу sleep.
 
 MQ = "merge-queue"
-REQUEST_KEYS = {"ветка", "дерево", "pid", "подано", "попыток", "одна", "слиятель", "orig_sha", "сирота"}
+REQUEST_KEYS = {"ветка", "дерево", "pid", "подано", "попыток", "одна", "слиятель", "orig_sha", "сирота", "первой"}
 RFC3339 = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?([+-]\d\d:\d\d|Z)$")
 QUEUED_WAIT = 10   # столько проба ждёт, что подача положила заявку; нынешний код не кладёт никогда
 MARK_WAIT = 60     # столько проба ждёт метку двери
@@ -4219,7 +4256,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_built_files_list, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
+         case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
          case_q5_deliver_keys_once,
          case_r_key_unwritable,
          case_r2_key_root_dir,

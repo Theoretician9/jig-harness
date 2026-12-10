@@ -1871,10 +1871,13 @@ def next_batch_size(size: int, green: bool, ceiling: int) -> int:
 
 
 def claim_pack(ctx: Context) -> list[Entry]:
-    """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной."""
+    """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной. Заявки «первой»
+    (ускорители самой очереди) — вперёд, сортировка устойчива: среди своих порядок подачи."""
     taken: list[Entry] = []
     limit = batch_size(ctx)
-    for name in list_names(ctx.queue_dir / "заявки"):
+    names = list_names(ctx.queue_dir / "заявки")
+    names.sort(key=lambda n: not (read_request(ctx, "заявки", n) or {}).get("первой"))
+    for name in names:
         if len(taken) == limit:
             break
         request = read_request(ctx, "заявки", name)
@@ -2894,7 +2897,7 @@ def await_result(ctx: Context, name: str, requested: float) -> dict:
         time.sleep(POLL_SECONDS)
 
 
-def submit(ctx: Context, target: str, report: Report) -> dict:
+def submit(ctx: Context, target: str, report: Report, first: bool = False) -> dict:
     """Подача: цель разбирает она (у слиятеля другой cwd), заявка — файлом, дальше ждём итог."""
     require_main_on_master(ctx)
     tree = find_tree(ctx, target)
@@ -2909,7 +2912,8 @@ def submit(ctx: Context, target: str, report: Report) -> dict:
         name = f"{time.time_ns()}-{os.getpid()}.json"
         request = {"ветка": tree["branch"], "дерево": str(tree["path"]), "pid": os.getpid(),
                    "подано": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                   "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None}
+                   "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
+                   "первой": first}
         write_json_atomic(ctx.queue_dir / "заявки" / name, request)
     return await_result(ctx, name, requested_at(request))
 
@@ -2985,6 +2989,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--убрать", action="store_true", dest="tidy")
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument("--дослужить", action="store_true", dest="duty")
+    parser.add_argument("--первой", action="store_true", dest="first",
+                        help="заявка встаёт в голову очереди (ускоритель самой очереди)")
     parser.add_argument("--доставить-ключи", nargs=2, metavar=("SHA_ДО", "SHA_ПОСЛЕ"), dest="deliver",
                         help="разовый проход ключей образца для уже влитого изменения, без слияния")
     args = parser.parse_args(argv)
@@ -3017,7 +3023,7 @@ def main(argv: list[str]) -> int:
         if args.tidy:
             run_tidy(ctx, report)
         else:
-            result = submit(ctx, args.target, report)
+            result = submit(ctx, args.target, report, args.first)
     except Stop as stop:
         if stop.message:
             say(stop.message)

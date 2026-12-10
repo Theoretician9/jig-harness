@@ -331,6 +331,8 @@ SAMPLES = [
     ("log", 'trigger-runner.jsonl', {"v": 1, "ts": "2026-11-30T00:41:07+05:00", "src": "scripts/trigger-runner.py", "event": "trigger.decision", "outcome": "skipped", "task": "hr.sample", "task_from": "history", "session": None, "data": {"механизм": "sample", "повод": "срок 3600", "решение": "отложен", "владелец": "расписание"}}, '2026-11-29T19:41:07+00:00'),
     # scripts/gates-quarantine.py --сторож → events.run (формат v1): начало прогона сторожа сроков.
     ("log", 'gates-quarantine-watch.jsonl', {"v": 1, "ts": "2026-12-02T00:14:21+05:00", "src": "scripts/gates-quarantine.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "gates-quarantine-watch"}}, '2026-12-01T19:14:21+00:00'),
+    # scripts/update_impact.py → events.emit (формат v1): карточка обновления заведена разбором.
+    ("log", 'обновления.jsonl', {"v": 1, "ts": "2026-12-09T13:35:00+05:00", "src": "scripts/update_impact.py", "event": "update.card", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"id": "hr.sample", "уже_есть": False}}, '2026-12-09T08:35:00+00:00'),
 ]
 
 
