@@ -83,6 +83,11 @@ RELEASE_DATA = "harness/config/release.yaml"
 STATE_OF = {"выпущен": 2, "нечего везти": 1, "красный выбор": 3, "красное ядро": 4, "не дошли": 5}
 # Отказ красными ворот (выбор или ядро): после него повтор не копит и не ждёт очередь.
 RED_STATES = (3, 4)
+# Отказ чек-листа publish.sh и метки его находок, которые судит одна сборка среза: «замок 6г» —
+# красные прошлого стенда на этой сборке. Тот же срез даст ту же находку; прочие метки (заметки
+# модели, согласие, карантин, живое) зависят от машины и часов — после них заход повторяется.
+CHECKLIST_REASON = "publish.sh: чек-лист"
+SLICE_BOUND_LOCKS = frozenset({"замок 6г"})
 
 
 class Context:
@@ -433,9 +438,12 @@ def last_day(ctx: Context) -> dict:
 
 def same_slice(last: dict, now: dict) -> bool:
     """Прошлый ход не поехал на том же срезе красными его ворот: тот же срез дал бы тот же отказ.
-    Отказ не от среза (замок, чек-лист, очередь) держал срез 20 ч — после него заход. «Стоп» —
-    слово владельца: держит срез до новой правки, иначе каждый заход слал бы «отменён»."""
-    held = last.get("состояние") in RED_STATES or last.get("причина") == STOP_REASON
+    Отказ не от среза (замок, чек-лист, очередь) держал срез 20 ч — после него заход; чек-лист
+    только находками сборки (SLICE_BOUND_LOCKS) — от среза. «Стоп» — слово владельца: держит срез
+    до новой правки, иначе каждый заход слал бы «отменён»."""
+    reds = {name for name in (last.get("красные") or "").split(", ") if name}
+    held = (last.get("состояние") in RED_STATES or last.get("причина") == STOP_REASON
+            or (last.get("причина") == CHECKLIST_REASON and bool(reds) and reds <= SLICE_BOUND_LOCKS))
     return held and last.get("решение") == "не поехал" and (
         (last.get("срез_проекта"), last.get("срез_пакета")) == (now["срез_проекта"], now["срез_пакета"]))
 
@@ -534,6 +542,10 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
     if again:
         structure = f"{again} на срезе {package_head[:7]}: {structure}"
     first, output = publish(ctx, package_head, notes)
+    # Отказ чек-листа publish.sh пишет до среза, без пары: запись хода несёт пару этого хода,
+    # иначе same_slice не узнал бы тот же срез.
+    first = {**first, "срез_проекта": first.get("срез_проекта") or project_head,
+             "срез_пакета": first.get("срез_пакета") or package_head}
     if first.get("состояние") == "отказ":
         if BUSY_WORD in output:
             return not_going(ctx, f"поезд {BUSY_WORD}", now)

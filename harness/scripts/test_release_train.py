@@ -1829,6 +1829,33 @@ def case_retry_unrelated_refusal_not_held(root: Path) -> None:
           (len(r.published_args()), (r.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
 
 
+def case_retry_typical_reds_held(root: Path) -> None:
+    # 10.12 09:00–09:38: отказ чек-листа «замок 6г» (красные прошлого стенда ещё красны на этой
+    # сборке) — вердикт сборки, а не машины; тот же срез заходил каждые 5 минут, 8 отказов по 3,5 мин
+    # чек-листа. publish.sh при отказе чек-листа пары среза не пишет — её несёт ход поезда.
+    # Поломка, которую ловит: 6г не держит срез; держит любой отказ чек-листа (06–07.12, 20 ч).
+    typical = {"состояние": "чек-лист", "красные": "замок 6г", "срез_проекта": "", "срез_пакета": ""}
+    s = Stand(root, "отказ-6г")
+    s.plan({"head": typical, s.p2: typical})
+    s.go()
+    check("отказ-6г: запись хода несёт пару среза, хотя publish.sh её не дал", (s.s2, s.p2),
+          (s.day().get("срез_проекта"), s.day().get("срез_пакета")))
+    s.train("--ход", "--на", at("12:10"))
+    check("отказ-6г: тот же срез — пропуск, зов один", (1, "пропуск: срез не изменился"),
+          (len(s.published_args()), (s.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: typical, p3: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("отказ-6г: новый срез пакета — едет сразу", 2, len(s.published_args()))
+    mixed = {**typical, "красные": "замок 6в, замок 6г"}
+    m = Stand(root, "отказ-6г-и-6в")
+    m.plan({"head": mixed, m.p2: mixed})
+    m.go()
+    m.plan({"head": RELEASED, m.p2: RELEASED})
+    m.train("--ход", "--на", at("12:10"))
+    check("отказ-6г-и-6в: среди находок не только 6г — тот же срез заходит снова", 2, len(m.published_args()))
+
+
 def case_retry_project_moved_same_cut(root: Path) -> None:
     # Живьём 05.12: после красного выбора master проекта двигали коммиты мимо пакета (передача,
     # карта), а срез пакета стоял. publish.sh берёт срез проекта из журнала по срезу пакета —
@@ -2678,7 +2705,7 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
-         case_retry_unrelated_refusal_not_held,
+         case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
          case_retry_project_moved_same_cut, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,

@@ -1010,6 +1010,15 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
 
     judge_release_notes "$sborka" "$paket" || return 1
 
+    # Версия, VERSION и CHANGELOG — до 6г, как в чек-листе (checklist_sborka_locks): 6г судит то же
+    # дерево, и ключ кэша вердикта совпадает. Иначе полный стенд строился второй раз после ворот.
+    # CHANGELOG появляется ПОСЛЕ замка 6, поэтому судья чистоты зовётся второй раз
+    # (замер 13.10.2026 — в заметки попадало 40 заголовков из 532).
+    if ! git -C "$sborka" diff --cached --quiet; then
+        release_version_write "$sborka" "$paket" || return 1
+        lock_clean "$sborka" "$paket" "$pasport" "заметках релиза" || return 1
+    fi
+
     lock_typical_copy "$sborka" || return 1
 
     # Сухой прогон доходит ровно досюда: замки 4-6 ПРОГНАНЫ, а ничего не
@@ -1040,14 +1049,10 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     if git -C "$sborka" diff --cached --quiet; then
         say "новых изменений нет, но прошлая отправка не прошла — повторяю отправку"
     else
-        # Версия, VERSION и CHANGELOG — ДО коммита (см. release_version_write).
+        # Версия, VERSION и CHANGELOG записаны до 6г (см. выше) и едут этим коммитом.
         # Первая строка сообщения НЕ меняется: её разбирает update.py
         # (`бытие_из_своего_пакета`), и новый формат погасил бы извещение об
         # обновлении у всех, кто уже поставил харнес. Версия едет телом и тегом.
-        # CHANGELOG появляется ПОСЛЕ замка 6, поэтому судья чистоты зовётся второй раз
-        # (замер 13.10.2026 — в заметки попадало 40 заголовков из 532).
-        release_version_write "$sborka" "$paket" || return 1
-        lock_clean "$sborka" "$paket" "$pasport" "заметках релиза" || return 1
         # Индекс собран ДО замков — VERSION и CHANGELOG появились после него.
         git -C "$sborka" add -A
         git -C "$sborka" -c user.name="$PUBLIC_COMMIT_NAME" \
@@ -1652,7 +1657,7 @@ if [ "${1:-}" = "--selftest" ]; then
             "$dvor/сборка" > "$dvor/харнес.conf"
         # Подставной судья типовой копии (замок 6г): код — из файла typical-rc двора,
         # доводы — в typical-args; настоящий стенд весит гигабайт и идёт своей пробой.
-        printf '#!/usr/bin/env python3\nimport sys, pathlib\nd = pathlib.Path(%s)\n"--повтор-красных" in sys.argv and sys.exit(print("типовая копия: красных прошлого отказа нет (подставной)"))\n(d / "typical-args").write_text(" ".join(sys.argv[1:]) + " | прошлое: " + ",".join(sorted(p.name for p in pathlib.Path(sys.argv[2]).iterdir())))\nrc = int((d / "typical-rc").read_text()) if (d / "typical-rc").exists() else 0\nprint("типовая копия: новая красная «изоляция tmux»: свой файл копии" if rc else "типовая копия: новых красных нет (подставной)")\nsys.exit(rc)\n' \
+        printf '#!/usr/bin/env python3\nimport sys, pathlib\nd = pathlib.Path(%s)\n"--повтор-красных" in sys.argv and sys.exit(print("типовая копия: красных прошлого отказа нет (подставной)"))\n(d / "typical-args").write_text(" ".join(sys.argv[1:]) + " | прошлое: " + ",".join(sorted(p.name for p in pathlib.Path(sys.argv[2]).iterdir())) + " | новое VERSION: " + ((pathlib.Path(sys.argv[4]) / "VERSION").read_text().strip() if (pathlib.Path(sys.argv[4]) / "VERSION").is_file() else "нет"))\nrc =int((d / "typical-rc").read_text()) if (d / "typical-rc").exists() else 0\nprint("типовая копия: новая красная «изоляция tmux»: свой файл копии" if rc else "типовая копия: новых красных нет (подставной)")\nsys.exit(rc)\n' \
             "'$dvor'" > "$dvor/typical-stub.py"
     }
     proba_zapis() {  # $1=двор $2=название: новая запись простым языком СВЕРХУ заметок
@@ -1900,6 +1905,13 @@ PY
         echo "  ПЛОХО второй релиз: код $RC, версия «$VERS2», теги «$TEGI2», секций $SEKCIJ"; ok=0
     fi
     TEGI="$TEGI2"
+    # Бой судит 6г тем же деревом, что чек-лист: с VERSION и CHANGELOG этого выпуска. Иначе
+    # ключ кэша вердикта расходится, и полный стенд строится второй раз после ворот (10.12: 18–37 мин).
+    if grep -q 'новое VERSION: 0.2.0' "$T/здоровый/typical-args" 2>/dev/null; then
+        echo "  ок    6г боя судит дерево с VERSION выпуска — то же, что чек-лист: кэш вердикта годен"
+    else
+        echo "  ПЛОХО 6г боя судит дерево без VERSION выпуска: $(grep -o 'новое VERSION: .*' "$T/здоровый/typical-args" 2>/dev/null)"; ok=0
+    fi
 
     # БОЛЬНОЙ (замок 6г): типовая чистая копия нашла новую красную — выпуск не уходит,
     # в отказе имя проверки и причина; судье дан прошлый выпуск с удалённого.
