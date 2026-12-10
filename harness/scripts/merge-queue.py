@@ -69,6 +69,17 @@ cards = _load("cards_lib", LIB_DIR / "cards.py")
 # Что тяжёлое, знает один источник — разбор gates.sh в select-checks.py (второго списка нет).
 select_checks = _load("select_checks_lib", HERE / "select-checks.py")
 
+# Python читает код один раз, а слиятель и ждущий живут часами: правка очереди на диске
+# не действовала бы до их конца. Сверяем mtime своего файла и загруженных модулей проекта.
+CODE_FILES = sorted({Path(__file__)} | {
+    Path(module.__file__) for module in list(sys.modules.values())
+    if getattr(module, "__file__", None) and Path(module.__file__).is_relative_to(HERE)})
+CODE_MTIME = max(path.stat().st_mtime for path in CODE_FILES)
+
+
+def code_changed() -> bool:
+    return max(path.stat().st_mtime for path in CODE_FILES) > CODE_MTIME
+
 SRC = "scripts/merge-queue.py"
 RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызов", 3: "ворота", 4: "мешают-правки",
            5: "грязное-дерево", 6: "master-не-стоит", 7: "пакет-разошёлся",
@@ -2803,7 +2814,8 @@ def serve(ctx: Context, own: str) -> None:
         run_pack_safely(ctx, pack)
         # Слияние могло починить master: держимые смотрятся сразу, не ждут следующей подачи.
         release_held(ctx)
-        if release_due(ctx, own):
+        # Новый код — замок отпускаем: его вызывающий перезапустится (await_result).
+        if release_due(ctx, own) or code_changed():
             break
     finish_settling(settling)
     pause(ctx, "перед_отпуском")
@@ -2869,6 +2881,9 @@ def await_result(ctx: Context, name: str, requested: float) -> dict:
         result = read_result(ctx, name)
         if result is not None:
             return result
+        if code_changed():
+            # Повторная подача находит эту заявку (find_request) и ждёт её уже новым кодом.
+            os.execv(sys.executable, [sys.executable, *sys.argv])
         where = locate(ctx, name)
         if where == "итоги":
             time.sleep(0.05)

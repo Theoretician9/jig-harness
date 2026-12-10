@@ -797,6 +797,92 @@ def case_first_request(tmp: Path) -> None:
     os.environ.pop("HARNESS_LOG_DIR") if saved_logs is None else os.environ.update(HARNESS_LOG_DIR=saved_logs)
 
 
+def load_queue(alias: str):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(alias, QUEUE)
+    mq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mq)
+    return mq
+
+
+def case_merger_releases_on_new_code(tmp: Path) -> None:
+    # Поломка: слиятель часами держит замок на коде, прочитанном при старте (10.12: флаг
+    # --первой игнорировался, 52 заявки переподавали руками). Код на диске новее — после
+    # пачки замок отпускается. Живой файл не трогаем: «новее» — сдвиг запомненного mtime.
+    print("перезапуск: слиятель отпускает замок, когда код на диске новее")
+    from types import SimpleNamespace
+    mq = load_queue("merge_queue_reexec_serve")
+    noop = lambda *a, **k: None  # noqa: E731
+    for name in ("beat", "start_settling", "sweep_old_results", "resolve_orphans", "drop_expired",
+                 "release_held", "prepare_pack", "pause", "commit_memory", "finish_settling"):
+        setattr(mq, name, noop)
+    packs = []
+    mq.release_waits = lambda ctx: False
+    mq.claim_pack = lambda ctx: ["пачка"] if len(packs) < 3 else []
+    mq.run_pack_safely = lambda ctx, pack: packs.append(pack)
+    mq.release_due = lambda ctx, own: False
+    ctx = SimpleNamespace(queue_dir=tmp / "перезапуск-слиятель")
+    mq.serve(ctx, "свой.json")
+    check("перезапуск: код прежний — пачки до пустой очереди", 3, len(packs))
+    packs.clear()
+    mq.CODE_MTIME = 0.0
+    mq.serve(ctx, "свой.json")
+    check("перезапуск: код новее — одна пачка, замок отпущен", 1, len(packs))
+
+
+def case_waiter_reexecs_on_new_code(tmp: Path) -> None:
+    # Поломка: ждущий итог заявки живёт часами и, взяв свободный замок, сливает старым кодом.
+    # Код новее — процесс перезапускается тем же argv; повторная подача находит свою заявку,
+    # вторую не пишет, «первой» не теряет.
+    print("перезапуск: ждущий перезапускается, заявка одна")
+    from types import SimpleNamespace
+    mq = load_queue("merge_queue_reexec_wait")
+    queue = tmp / "перезапуск-ждущий"
+    ctx = SimpleNamespace(queue_dir=queue)
+    name = "1-1.json"
+    mq.write_json_atomic(queue / "заявки" / name, {"ветка": "bx", "дерево": str(tmp), "pid": 1,
+                         "подано": "2026-12-10T10:00:00+05:00", "первой": True})
+
+    class Exec(Exception):
+        pass
+
+    class Waited(Exception):
+        pass
+
+    def fake_execv(path, args):
+        raise Exec(args)
+
+    def no_progress(ctx, requested):
+        raise Waited()
+
+    mq.release_waits = lambda ctx: False
+    mq.try_lock = lambda ctx: None
+    mq.stalled = no_progress
+    saved_execv = os.execv
+    os.execv = fake_execv
+    try:
+        mq.CODE_MTIME = 0.0
+        try:
+            mq.await_result(ctx, name, 0.0)
+            seen = "вернулся без перезапуска"
+        except Exec as call:
+            seen = call.args[0]
+        except Waited:
+            seen = "ждал дальше старым кодом"
+    finally:
+        os.execv = saved_execv
+    check("перезапуск: execv тем же интерпретатором и argv", [sys.executable, *sys.argv], seen)
+    mq.require_main_on_master = mq.require_clean = lambda *a: None
+    mq.find_tree = lambda ctx, target: {"branch": "bx", "path": tmp}
+    mq.await_result = lambda ctx, found, requested: found
+    again = mq.submit(ctx, "bx", SimpleNamespace(fields={}))
+    waiting = sorted(p.name for p in (queue / "заявки").iterdir())
+    check("перезапуск: подача заново ждёт ту же заявку", name, again)
+    check("перезапуск: заявка одна", [name], waiting)
+    check("перезапуск: «первой» сохранено", True,
+          json.loads((queue / "заявки" / name).read_text(encoding="utf-8")).get("первой"))
+
+
 SAMPLE = "/".join(("harness", "config", "harness.conf"))
 
 
@@ -4256,7 +4342,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
+         case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_merger_releases_on_new_code,
+         case_waiter_reexecs_on_new_code,case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
          case_q5_deliver_keys_once,
          case_r_key_unwritable,
          case_r2_key_root_dir,
