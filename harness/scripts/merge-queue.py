@@ -95,6 +95,9 @@ QUEUED_NOTE = "ждёт заявка очереди тяжёлых прогон�
 IDLE_NOTE = "ещё не простаивает"
 MQ_JOURNAL = "merge-queue"
 HELD = "держатся"
+# Причина возврата в очередь → счётчик заявки: по счётчику очередь меняет путь ветки, а не гонит
+# её по кругу.
+RETURN_COUNTERS = {"хвост": "возвратов_хвостом", "выпуск": "уступок_выпуску", "исключение": "падений"}
 # Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
 RELEASE_SIGN = "выпуск-ждёт"
 WEED_DETAILS = "docs/dev-map-подробности.yaml"
@@ -108,6 +111,10 @@ RESULT_TTL_SECONDS = 86400
 PAUSE_MAX_SECONDS = 60
 # Слиятель, убитый на заявке дважды, — заявка его роняет: итог 6, а не третий круг.
 ORPHAN_LIMIT = 2
+# Уступок выпуску у одной заявки, после которых очередь зовёт человека: уступка ветку не наказывает,
+# но пять подряд — возвращённое кольцо «выпуск и очередь мешают друг другу». Сторож, а не политика
+# ветки, поэтому порога нет в harness.conf.
+RELEASE_YIELD_ALARM = 5
 SELECTION_BEAT_SECONDS = 60
 HOUR_SECONDS = 3600
 SAMPLE_CONF = "harness/config/harness.conf"
@@ -180,6 +187,7 @@ class Context:
         self.retries = int(values.get("MERGE_QUEUE_RETRIES") or 3)
         self.batch_max = int(values.get("MERGE_QUEUE_BATCH_MAX") or 12)
         self.blameless_retries = int(values.get("MERGE_QUEUE_BLAMELESS_RETRIES") or 3)
+        self.return_limit = int(values.get("MERGE_QUEUE_RETURN_LIMIT") or 3)
         self.blameless_ttl = float(values.get("MERGE_QUEUE_BLAMELESS_TTL_H") or 24) * HOUR_SECONDS
         self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
         # Минут идущей пачки без итога до тревоги дежурного; "0" — тревога выключена.
@@ -611,17 +619,19 @@ def run_pre_commit(where: Path, env: dict, report: Report) -> None:
 
 
 def pick_checks(where: Path, spans: list) -> list[str]:
-    """Имена проверок, задетых файлами всех диапазонов, — одним вызовом select-checks.py: правила
-    выбора судят файл, так что выбор объединения файлов — объединение выборов, и порядок gates.sh
-    выходит сам. LookupError — выбор не получен."""
-    names, readers = pick_with_readers(where, spans)
+    """Имена проверок, задетых правками всех диапазонов, — одним вызовом select-checks.py с
+    диапазонами: порядок gates.sh выходит сам, а узкие правила (ключи файла ключей, строки
+    объявлений gates.sh) видят дифф, которого у списка файлов нет. LookupError — выбор не получен."""
+    names, readers, _ = pick_with_readers(where, spans)
     for line in readers:
         say(line)
     return names
 
 
-def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str]]:
-    """Выбор pick_checks и строки «читатели:» — файлы, которые выбор отдал полному прогону."""
+def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str], set | None]:
+    """Выбор pick_checks, строки «читатели:» — файлы, которые выбор отдал полному прогону, — и
+    имена их читателей. None: строки имён к каждому отказу нет (выбор старого вида) — читателей
+    не назвать."""
     files = []
     for span in spans:
         proc = git(where, "diff", "--name-only", "-z", span)
@@ -629,13 +639,18 @@ def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str]]:
             raise LookupError(proc.stderr.strip())
         files += [path for path in proc.stdout.split("\0") if path]
     if not files:
-        return [], []
+        return [], [], set()
     picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
-                             "--имена", "--очередь", "--файлы", *dict.fromkeys(files)],
+                             "--имена", "--очередь", "--читатели-имена",
+                             *(arg for span in spans for arg in ("--диапазон", span))],
                             capture_output=True, text=True, errors="replace")
     if picked.returncode:
         raise LookupError(picked.stderr.strip())
-    return [n for n in picked.stdout.strip().split("|") if n], reader_lines(picked.stderr)
+    refusals = reader_lines(picked.stderr)
+    named = [line for line in picked.stderr.splitlines() if line.startswith("читатели-имена:")]
+    readers = None if len(named) < len(refusals) else {
+        n for line in named for n in line.split(" — ", 1)[1].split("|") if n}
+    return [n for n in picked.stdout.strip().split("|") if n], refusals, readers
 
 
 def reader_lines(text: str) -> list[str]:
@@ -776,15 +791,19 @@ def master_verdicts(ctx: Context, where: Path) -> dict:
     kept = {}
     for anchor in {v["sha"] for v in memory.values()}:
         try:
-            touched, readers = pick_with_readers(where, [f"{anchor}..{master}"])
+            touched, _, reader_names = pick_with_readers(where, [f"{anchor}..{master}"])
         except LookupError:  # файл пережил историю (коммит узнавания пропал) — итог не сверить
             continue
         # Файл «судит полный прогон» выбор не раскрывает: пустой выбор — не «не тронут»
-        # (03.12: починка в owner-senders.yaml, «красна» жила 7,2 ч) — итоги узнаются заново.
-        if readers:
+        # (03.12: починка в owner-senders.yaml, «красна» жила 7,2 ч). Сбрасываются итоги читателей
+        # задетого файла; не назвал их выбор — все итоги якоря узнаются заново. Проверки вне
+        # выбора очереди (очередь_без_входов, вне_выбора) в читателях не числятся: их итог
+        # переносится.
+        if reader_names is None:
             continue
+        stale = set(touched) | reader_names
         kept.update({name: {"sha": master, "красна": v["красна"], "когда": v["когда"]}
-                     for name, v in memory.items() if v["sha"] == anchor and name not in touched})
+                     for name, v in memory.items() if v["sha"] == anchor and name not in stale})
     return kept
 
 
@@ -1920,17 +1939,49 @@ def finish(ctx: Context, entry: Entry, code: int, info: dict) -> None:
     (ctx.queue_dir / "взяты" / entry.name).unlink(missing_ok=True)
 
 
-def send_back(ctx: Context, entry: Entry, info: dict) -> None:
+def send_back(ctx: Context, entry: Entry, info: dict, reason: str) -> dict:
     """Назад в очередь под прежним именем (встанет в голову): ветка не тронута, у неё свои
-    коммиты."""
+    коммиты. reason — ключ RETURN_COUNTERS. Исчерпанный предел меняет путь: хвост судится один,
+    падение уходит в держатся/. Возврат — записанная заявка."""
+    counter = RETURN_COUNTERS[reason]
     request = {**entry.request, "попыток": int(entry.request.get("попыток") or 0) + 1,
-               "слиятель": None, "orig_sha": None, "одна": bool(entry.request.get("одна"))}
+               "слиятель": None, "orig_sha": None, "одна": bool(entry.request.get("одна")),
+               counter: int(entry.request.get(counter) or 0) + 1}
+    # «одна» вечна (флаг переносится при каждом возврате): ветка остаётся одиночкой навсегда, и
+    # пачка на её кругах — из одной. Безвредно: она в голове, вердикт ей нужнее, чем соседям.
+    if request.get("возвратов_хвостом", 0) >= ctx.return_limit:
+        request["одна"] = True
+    if reason == "выпуск":
+        # Тревога судит уступки подряд одной пачки (по id головы), не жизнь заявки.
+        same = entry.request.get("пачка_уступки") == info["id"]
+        request.update(пачка_уступки=info["id"],
+                       уступок_пачки=(int(entry.request.get("уступок_пачки") or 0) if same else 0) + 1)
+    target = "заявки"
+    if request.get("падений", 0) >= ctx.return_limit:
+        # Падение вне шагов ветки на каждом круге — кольцо; возвращает такую только новая подача
+        # или руки по карточке (release_held её не трогает).
+        # Метки красной master старой пачки сняты: по ним подача этой же заявки держалась бы без
+        # ворот, а лежит она по падению.
+        request.update({"причина": "падение", "держится_с": request.get("держится_с") or now_iso(),
+                        "сирота": 0})
+        request.pop("красны_на_master", None)
+        request.pop("sha_ветки", None)
+        target = HELD
     write_json_atomic(ctx.queue_dir / "взяты" / entry.name, request)
-    os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / "заявки" / entry.name)
+    (ctx.queue_dir / target).mkdir(parents=True, exist_ok=True)
+    os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / target / entry.name)
     entry.done = True
     data = {k: v for k, v in entry.report.fields.items() if k not in ("код", "итог")}
-    data.update(ожидание_с=None, одна=request["одна"], попыток=request["попыток"], пачка=info)
+    data.update(ожидание_с=None, одна=request["одна"], попыток=request["попыток"], пачка=info,
+                причина_возврата=reason,
+                **{name: int(request.get(name) or 0) for name in RETURN_COUNTERS.values()})
     events.emit(SRC, "mq.возврат", "skipped", journal=MQ_JOURNAL, data=data)
+    if target == HELD:
+        # Итог нужен подаче, которую слиятель не обслуживал: без него она видит «держатся»,
+        # берёт свободный замок и кружит до срока держания. Файл держания остаётся.
+        entry.report.fields["причина"] = "падение"
+        finish(ctx, entry, 6, info)
+    return request
 
 
 def pack_id(name: str) -> str:
@@ -2641,20 +2692,22 @@ def unheld(branch: str, reason: str) -> None:
                 data={"ветка": branch, "причина": reason})
 
 
-def hold(ctx: Context, entry: Entry, base: str) -> None:
+def hold(ctx: Context, entry: Entry, base: str, no_gates: bool = False) -> None:
     """Заявка ложится в держатся/ с метками, по которым её вернут: помощник уйдёт, ветку
-    доведёт очередь. «держится_с» не обновляется при повторе: срок — на всё держание."""
+    доведёт очередь. «держится_с» не обновляется при повторе: срок — на всё держание.
+    no_gates — держим по памяти красных, ворота не гонялись."""
     fields = entry.report.fields
     request = {**entry.request, "слиятель": None, "orig_sha": None, "сирота": 0,
                "держится_с": entry.request.get("держится_с") or now_iso(),
                "повторов_держания": int(entry.request.get("повторов_держания") or 0),
-               "красны_на_master": fields["красны_на_master"], "sha_master": base}
+               "красны_на_master": fields["красны_на_master"], "sha_master": base,
+               "sha_ветки": entry.orig}
     write_json_atomic(ctx.queue_dir / HELD / entry.name, request)
     fields["держится"] = True
     entry.out.write("заявка держится до зелёного master\n")
     events.emit(SRC, "mq.держится", "skipped", journal=MQ_JOURNAL,
                 data={"ветка": entry.branch, "красны_на_master": fields["красны_на_master"],
-                      "повторов_держания": request["повторов_держания"]})
+                      "повторов_держания": request["повторов_держания"], "без_ворот": no_gates})
 
 
 def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
@@ -2683,7 +2736,7 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
         elif entry in result.guilty or entry in result.blameless:
             finish(ctx, entry, settle_guilty(ctx, entry, base), info)
         else:
-            send_back(ctx, entry, info)
+            send_back(ctx, entry, info, "хвост")
 
 
 def run_pack_safely(ctx: Context, pack: list) -> None:
@@ -2692,21 +2745,56 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
     info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
     mark_pack(ctx, pack)
     try:
-        run_pack(ctx, pack, info)
+        pack = hold_still_red(ctx, pack, info)
+        if pack:
+            run_pack(ctx, pack, info)
     except ReleaseWaits:
         # Доказанные зелёные тоже назад: слияние и выпуск в одно время не идут.
         say("выпуск ждёт замок: пачка прекращена, заявки вернулись в очередь")
-        for entry in pack:
-            if not entry.done:
-                send_back(ctx, entry, info)
+        sent = [send_back(ctx, entry, info, "выпуск") for entry in pack if not entry.done]
+        if max(r["уступок_пачки"] for r in sent) >= RELEASE_YIELD_ALARM:
+            write_alarm(ctx, f"merge-queue:release-yield:{info['id']}",
+                        f"Очередь слияния: пачка {info['id']} уступает выпуску снова и снова",
+                        f"Пачка {info['id']} ({', '.join(info['ветки'])}) уступила выпуску "
+                        f"{RELEASE_YIELD_ALARM} раз: выпуск и очередь мешают друг другу.")
     except Exception as exc:  # noqa: BLE001
         trace = "\n".join(traceback.format_exc().splitlines()[-12:])
-        for entry in pack:
-            if not entry.done:
-                send_back(ctx, entry, info)
+        sent = [send_back(ctx, entry, info, "исключение") for entry in pack if not entry.done]
+        if any(r["падений"] >= ctx.return_limit for r in sent):
+            where = traceback.extract_tb(exc.__traceback__)[-1].name
+            write_alarm(ctx, f"merge-queue:crash:{type(exc).__name__}:{where}",
+                        f"Очередь слияния: слиятель падает в {where} ({type(exc).__name__})",
+                        f"Заявки {', '.join(r['ветка'] for r in sent)} лежат в держатся/ с причиной "
+                        f"«падение», вернуть — новой подачей или mv.\n{trace}")
         raise Stop(6, f"слиятель упал вне шагов ветки, заявки вернулись в очередь:\n{trace}") from exc
     finally:
         mark_pack(ctx, None)
+
+
+def write_alarm(ctx: Context, key: str, title: str, text: str) -> None:
+    """Метка тревоги: карточку заводит дежурный (watch_queue_alarms) — alert-task.py отказывает
+    зову из сессии, а слиятель чаще всего потомок сессии помощника."""
+    marks = ctx.queue_dir / "тревоги"
+    marks.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(marks / f"{key.replace(':', '_')}.json", {"ключ": key, "заголовок": title, "текст": text})
+
+
+def watch_queue_alarms(ctx: Context) -> None:
+    """Дежурный: метки тревог слиятеля — в карточки alert-task.py; принятую метку снимаем. Повтор
+    того же ключа alert-task.py считает повтором, а не новой карточкой."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    if not alert.is_file():
+        return
+    for name in list_names(ctx.queue_dir / "тревоги"):
+        try:
+            mark = json.loads((ctx.queue_dir / "тревоги" / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        done = subprocess.run([sys.executable, str(alert), f"--key={mark['ключ']}", "--watcher",
+                               "merge-queue-duty", "--title", mark["заголовок"], "--text", mark["текст"]],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if done.returncode == 0:
+            (ctx.queue_dir / "тревоги" / name).unlink(missing_ok=True)
 
 
 def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
@@ -2721,6 +2809,11 @@ def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
         os.rename(held, claim)
     except FileNotFoundError:
         return
+    if request.pop("причина", None) == "падение":
+        # Метки красной master старой пачки: по ним круг после падения прошёл бы без ворот.
+        request.pop("красны_на_master", None)
+        request.pop("sha_ветки", None)
+    request["падений"] = 0
     if again:
         request["повторов_держания"] = int(request.get("повторов_держания") or 0) + 1
     request["подано"] = now_iso()
@@ -2740,6 +2833,34 @@ def master_red_names(ctx: Context) -> set[str]:
         return {name for name, verdict in master_verdicts(ctx, where).items() if verdict["красна"]}
     finally:
         git(ctx.project, "worktree", "remove", "--force", str(where))
+
+
+def still_red(ctx: Context, request: dict, tip: str, red: set[str] | None = None) -> list[str]:
+    """Красные, которыми держалась заявка и которые master всё ещё числит красными. Пусто, если
+    в ветке новый коммит: она могла чинить красную в себе, и её судят ворота."""
+    remembered = request.get("красны_на_master")
+    if not remembered or request.get("sha_ветки") != tip:
+        return []
+    return sorted((master_red_names(ctx) if red is None else red) & set(remembered))
+
+
+def hold_still_red(ctx: Context, pack: list, info: dict) -> list:
+    """Взятые заявки, у которых красные те же, — назад в держатся/ без ворот: полный круг дал бы
+    тот же отказ. Остальные идут в прогон."""
+    base, rest = rev(ctx.project, "master"), []
+    red = None  # множество одно на master: дерево и выбор (≈9 с) — один раз на пачку, и только если нужно
+    for entry in pack:
+        if red is None and entry.request.get("красны_на_master") and entry.request.get("sha_ветки") == entry.orig:
+            red = master_red_names(ctx)
+        reds = still_red(ctx, entry.request, entry.orig, red)
+        if not reds:
+            rest.append(entry)
+            continue
+        entry.report.fields.update(причина="держится", красные=reds, красны_на_master=reds,
+                                   держится=True, без_ворот=True)
+        hold(ctx, entry, base, no_gates=True)
+        finish(ctx, entry, 3, info)
+    return rest
 
 
 def held_expired(ctx: Context, request: dict) -> bool:
@@ -2763,7 +2884,9 @@ def release_held(ctx: Context) -> int:
     waiting = []
     for name in list_names(ctx.queue_dir / HELD):
         request = read_request(ctx, HELD, name)
-        if request and request.get("sha_master") != rev(ctx.project, "master"):
+        # Держимая по падению красных не имеет: пустое пересечение возвращало бы её на каждом
+        # сдвиге master — снова кольцо. Её возвращает подача ветки или руки.
+        if request and request.get("причина") != "падение" and request.get("sha_master") != rev(ctx.project, "master"):
             waiting.append((name, request))
     if not waiting:
         return 0
@@ -2922,6 +3045,16 @@ def submit(ctx: Context, target: str, report: Report, first: bool = False) -> di
     if found:
         name, request = found
         if (ctx.queue_dir / HELD / name).exists():
+            # Лежащую по падению судят ворота: красные master в ней — след прошлой пачки, не причина.
+            reds = [] if request.get("причина") == "падение" else still_red(
+                ctx, request, rev(ctx.project, f"refs/heads/{tree['branch']}"))
+            if reds:
+                events.emit(SRC, "mq.держится", "skipped", journal=MQ_JOURNAL,
+                            data={"ветка": tree["branch"], "красны_на_master": reds,
+                                  "повторов_держания": request.get("повторов_держания"), "без_ворот": True})
+                raise QueueStop(3, "держится до зелёного master: красны " + ", ".join(reds),
+                                {"причина": "держится", "красные": reds, "красны_на_master": reds,
+                                 "держится": True, "без_ворот": True})
             requeue_held(ctx, name, request, again=False)
     else:
         name = f"{time.time_ns()}-{os.getpid()}.json"
@@ -2956,6 +3089,9 @@ def serve_orphans(ctx: Context) -> int:
     Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
     # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
     watch_pack_stall(ctx)
+    watch_queue_alarms(ctx)
+    if release_waits(ctx):
+        return 0
     handle = try_lock(ctx)
     if handle is None:
         return 0

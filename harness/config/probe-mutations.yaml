@@ -14291,6 +14291,15 @@
     - 's@^                                    тяжёлых_с=scratch.fields\["тяжёлых_с"\])$@                                    )@'
     мутация_случай:
     - 'П27т: --json и журнал несут тяжёлых_с узкого прогона'
+  # Очередь отдаёт выбору диапазоны, не файлы: узкое правило по ключам видит только дифф.
+  scripts/test_merge_queue.py#sel-by-key:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_sel_by_key python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@\*(arg for span in spans for arg in ("--диапазон", span))\]@"--файлы", *dict.fromkeys(files)]@'
+    мутация_случай:
+    - 'Ш3: код 0, выбор — только проба-узла'
   # Память итогов master: не прогнанное на master не записано, итог живёт срок с узнавания.
   scripts/test_merge_queue.py#master-memory:
     механизм: scripts/merge-queue.py
@@ -14471,6 +14480,7 @@
     - 's@args.live, args.span)@args.live)@'
     - 's@^            return None$@            continue@'
     - 's@set(train_data.get("читатели_по_ключу") or ()) if span else set()@set(files) if span else set()@'
+    - 's@^    if not lines:$@    if False:@'
     мутация_случай:
     - '1 БОЛЬНОЙ: литерал без слеша (путь сегментами)'
     - '3 литерал в комментарии — не выбирает'
@@ -14488,6 +14498,7 @@
     - 'K1 БОЛЬНОЙ: правка ALPHA_KEY'
     - 'K6 строка не вида КЛЮЧ=значение'
     - 'K9 файл не назван в читатели_по_ключу'
+    - 'K10 правка без строк (бит исполнения)'
   # Поезд судит живое на машине: живая выборка в живом дереве, красная держит поезд.
   scripts/test_publish_live_on_machine.sh:
     механизм: scripts/publish.sh
@@ -16486,6 +16497,54 @@
     - 'таблица: граф назван своим правилом «кто зовёт»'
     - 'граф и в --поезд: правила 1–3 там действуют'
     - 'граф: глубина 1 (импорт) выбирает; упоминание в комментарии дельты — не вызов'
+  # Узкий выбор по объявлениям gates.sh (круг 1): суд хвоста shlex, нулевой отступ вне
+  # раздела, бит — прежнее правило, сирота входы_проб — код 2, метки. Хвост без
+  # punctuation_chars и без `endswith("\\")` — равносильные мутанты (shlex и так режет
+  # операторы и отказывает на одиноком `\`), в список не входят.
+  scripts/select-checks.py#declarations:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/select-checks.py --selftest
+    подмена: '-'
+    мутация:
+    - 's@    return None if any(t and set(t) <= SHELL_OPERATORS for t in tokens) else found.group(1)$@    return found.group(1)@'
+    - 's@^        tokens = list(lexer)$@        tokens = list(lexer) if found.group(2).count("''") % 2 == 0 else []@'
+    - 's@^    lexer.commenters = ""$@    pass@'
+    - 's@^TOP_DECLARATION = re.compile(r''^проверка@TOP_DECLARATION = re.compile(r''^\\s*проверка@'
+    - 's@if not found or line in in_sections:@if not found:@'
+    - 's@^    if not changed:$@    if False:@'
+    - 's@^    stale = sorted(set(inputs\["probes"\])@    stale = [] if inputs["gates_narrow"] else sorted(set(inputs["probes"])@'
+    - 's@        narrow = f == GATES and inputs\["gates_narrow"\]@        narrow = False@'
+    - 's@        narrow = f == GATES and inputs\["gates_narrow"\]@        narrow = inputs["gates_narrow"]@'
+    - 's@ if names else {}$@@'
+    - 's@^    marks.update({c.name: DECLARED_LABEL for c in checks if c.name in names})$@    pass@'
+    - 's@ for c in checks if c.name in names})$@ for c in checks if c.name in names and c.name not in list_readers})@'
+    - 's@^    inputs\["gates_narrow"\] = declared is not None$@    inputs["gates_narrow"] = bool(declared)@'
+    мутация_случай:
+    - 'объявление с хвостом «и» — не одно объявление: звавшие gates.sh выбраны'
+    - 'объявление с хвостом «кавычка» — не одно объявление: звавшие gates.sh выбраны'
+    - 'объявление с хвостом «решётка в слове» — не одно объявление: звавшие gates.sh выбраны'
+    - 'объявление с отступом вне раздела флага (тело условия) — прежнее правило'
+    - 'объявление с нулевым отступом внутри раздела флага — прежнее правило'
+    - 'правка без строк (бит исполнения) — прежнее правило, не пусто'
+    - 'БОЛЬНОЙ: удалённое объявление оставило ключ входы_проб сиротой — код 2 и имя ключа, как без объявлений'
+    - 'БОЛЬНОЙ: правка строки объявления gates.sh — объявленная проверка и читатели объявлений, не «зовёт ворота»'
+    - 'объявление и правка другого файла — другой файл судят его правила'
+    - 'правка одних комментариев gates.sh — пусто'
+    - 'БОЛЬНОЙ: правка строки объявления gates.sh — объявленная проверка и читатели объявлений, не «зовёт ворота»'
+    - 'объявленная проверка из объявления_читают — метка «объявление ворот»'
+    - 'правка одних комментариев gates.sh — пусто'
+  # Список объявления_читают: проверка, чей файл несёт регулярку объявления, — в нём.
+  # Читатели без регулярки (кто зовёт, незнакомый ключ, хозяин-круг…) этим не судятся.
+  scripts/select-checks.py#declarations-list:
+    механизм: harness/config/release-train.yaml
+    доказательство: python3 scripts/select-checks.py --selftest
+    подмена: 'из-копии'
+    мутация:
+    - 's@^  - устройство$@@'
+    - 's@^  - "скорость: судья"$@@'
+    мутация_случай:
+    - 'боевой: проверка, чей файл разбирает объявления регуляркой `проверка\s`, — в объявления_читают'
+    - 'боевой: проверка, чей файл разбирает объявления регуляркой `проверка\s`, — в объявления_читают'
   # Строка «аккаунт: …» — на каком аккаунте смена и демоны. Печатающие места
   # (status-report.py, session_state.sh) проба судит своими дверями
   # HARNESS_STATUS_REPORT_UNDER_TEST и SESSION_STATE_SH; здесь — читатель.

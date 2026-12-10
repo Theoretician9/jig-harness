@@ -20,7 +20,8 @@ git-индекс (единственность имени судит `git ls-fil
 `читатели_по_ключу:` (harness.conf) читают сотни проверок, и правило 4 отказывало — правку
 порога не судил никто. По диапазону git читатели сужаются до тех, чей текст называет
 изменённый ключ; правка одних комментариев не выбирает ничего; ключ, который по имени не
-читает никто, или строка не вида КЛЮЧ=значение — снова все читатели файла (безопасно).
+читает никто, строка не вида КЛЮЧ=значение или правка без строк (бит исполнения) — снова все
+читатели файла (безопасно).
 
 Дверь мутаций: SELECT_CHECKS — путь судимого select-checks.py (мутировать КОПИЮ).
 Код возврата: 0 — зелёная, 1 — красная.
@@ -131,6 +132,7 @@ KEYS_STEPS = (
     ("не ключ", lambda t: t + "if true; then :; fi\n"),
     ("удалён ключ", lambda t: t.replace('BETA_KEY="20"\n', "")),
 )
+BIT_STEP = "бит"
 
 
 def head(root: Path) -> str:
@@ -154,13 +156,17 @@ def keys_stand(sc, base: Path, name: str, by_key: bool) -> tuple[Path, dict]:
         path.write_text(edit(path.read_text(encoding="utf-8")), encoding="utf-8")
         sc.git_in(root, "commit", "-q", "-am", step)
         sha[step] = head(root)
+    # Правка без строк — один бит исполнения: ключей в диффе нет, но файл правлен.
+    (root / KEYS_CONF).chmod(0o755)
+    sc.git_in(root, "commit", "-q", "-am", BIT_STEP)
+    sha[BIT_STEP] = head(root)
     return root, sha
 
 
 def keys_cases(sc, base: Path) -> None:
     root, sha = keys_stand(sc, base, "ключи", by_key=True)
     plain, plain_sha = keys_stand(sc, base, "ключи-без-данных", by_key=False)
-    order = ["до", *(step for step, _ in KEYS_STEPS)]
+    order = ["до", *(step for step, _ in KEYS_STEPS), BIT_STEP]
 
     def pick(step: str, *flags: str, where: Path = root, shas: dict = sha) -> tuple[int, str, bool]:
         span = f"{shas[order[order.index(step) - 1]]}..{shas[step]}"
@@ -188,6 +194,8 @@ def keys_cases(sc, base: Path) -> None:
           (0, "", True), (code, out, KEYS_ALL in err))
     check("K9 файл не назван в читатели_по_ключу — сужения нет, все читатели",
           (0, "", True), pick("альфа", where=plain, shas=plain_sha))
+    check("K10 правка без строк (бит исполнения) — все читатели файла, не пусто",
+          (0, "", True), pick(BIT_STEP))
 
 
 checked = failed = 0
@@ -316,6 +324,27 @@ def main() -> int:
         check("9 --имена при отказе: stdout — только имена через «|», строка отказа — в stderr",
               (0, "реестр", False, True),
               (code, out, "читатели:" in out, refusal(err, "harness/config/shared.yaml", CEILING + 1)))
+        # Очередь сбрасывает память итогов master только по читателям задетого файла
+        # (очередь без повторных кругов, В-6 ревью): имена есть у выбора, их надо
+        # напечатать. Обманет: строка без имён или с базовыми не всех читателей — судим список.
+        code, out, err = run(root, "--очередь", "--имена", "--читатели-имена", "--файлы",
+                             "harness/config/shared.yaml")
+        named = [line.split(" — ", 1)[1].split("|") for line in err.splitlines()
+                 if line.startswith("читатели-имена: harness/config/shared.yaml — ")]
+        check("9а --читатели-имена при отказе: в stderr строка имён всех читателей, stdout пуст, "
+              "отказ «читатели:» на месте",
+              (0, "", [["общий-1", "общий-2", "общий-3", "общий-4"]], True),
+              (code, out, [sorted(n) for n in named], refusal(err, "harness/config/shared.yaml", CEILING + 1)))
+        # Строка имён не должна портить разбор следующих файлов: a/spec.md судится голым
+        # хвостом «spec.md», а его единственность — по дереву имён. Обманет: файл после
+        # отказного, который выбирается литералом со слешем, — дерево имён не спрашивается.
+        code, out, _ = run(root, "--очередь", "--имена", "--читатели-имена", "--файлы",
+                           "harness/config/shared.yaml", "a/spec.md")
+        check("9а --читатели-имена: файл после отказного (голый хвост) судится, выход 0",
+              (0, "спека-а"), (code, out))
+        _, _, err = run(root, "--очередь", "--имена", "--файлы", "harness/config/shared.yaml")
+        check("9а без флага строки «читатели-имена:» нет (поезд и пробы читают «читатели:»)",
+              False, any(line.startswith("читатели-имена:") for line in err.splitlines()))
 
         print("── хвост пути и единственность имени ──")
         check("10 голое имя spec.md при двух spec.md в дереве — не выбирает; «a/spec.md» — выбирает",

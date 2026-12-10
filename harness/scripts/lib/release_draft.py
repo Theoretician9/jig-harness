@@ -65,13 +65,14 @@ def tasks_by_id(*maps: Path) -> dict:
 
 
 def sections(ids: list[str], tasks: dict) -> tuple[list[str], list[str], int]:
-    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены
+    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены или поручением человеку
     или карточка, которой нет ни в карте, ни в архиве (названия для человека у неё нет)."""
     fixed, added, service = [], [], 0
     for task_id in ids:
         task = tasks.get(task_id)
         title = str(task["title"]).strip() if task else ""
-        if not task or str(task.get("завёл") or "").endswith(SERVICE_ORIGIN) or release_notes.жаргон_в(title):
+        if not task or str(task.get("завёл") or "").endswith(SERVICE_ORIGIN) or release_notes.жаргон_в(title) \
+                or release_notes.поручение_в(title):
             service += 1
             continue
         kind = task["глубина"].get("характер") if isinstance(task.get("глубина"), dict) else None

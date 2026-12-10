@@ -31,7 +31,9 @@
 # Очередь одна (замок merge-queue.lock), поэтому место одно; занято — как все, в общий пул.
 #
 # Пока идут ворота выпуска (метка lib/release_mark.sh), новым заявкам места нет,
-# кроме потомков выпуска (HARNESS_RELEASE_PID); взявшие место дослуживают.
+# кроме потомков выпуска (HARNESS_RELEASE_PID); взявшие место дослуживают. Место очереди метка
+# не закрывает: пока выпуск идёт, его берёт очередь (не больше одной её работы), и каждое такое
+# окно — событие heavy.slot-take (место=mq, выпуск=pid) с парным heavy.slot-free (секунд).
 set -u
 MAX_WAIT=""
 QUEUE_PLACE=""
@@ -66,13 +68,15 @@ case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy-slot: HEAVY_SLOTS=«$SLOTS» не ч
 DIR="$LOG_DIR/heavy-slots"
 mkdir -p "$DIR"
 
-take_slot() {  # ставит FD на открытый и взятый замок; код 1 — мест нет (заняты или идёт выпуск)
-    local k
-    RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] && return 1
-    RELEASE=""
-    for k in ${QUEUE_PLACE:+mq} $(seq 1 "$SLOTS"); do
+take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или идёт выпуск)
+    local k pool
+    RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
+    # Метка выпуска закрывает общий пул, но не место очереди: очередь держит свой замок, и за её
+    # ожиданием стоят все подачи; рядом с выпуском идёт не больше одной её работы.
+    pool=$([ -n "$RELEASE" ] || seq 1 "$SLOTS")
+    for k in ${QUEUE_PLACE:+mq} $pool; do
         exec {FD}>>"$DIR/$k.lock" || continue
-        flock -n "$FD" && return 0
+        flock -n "$FD" && { SLOT=$k; return 0; }
         exec {FD}>&-
     done
     return 1
@@ -95,7 +99,15 @@ until take_slot; do
     fi
     sleep 0.5
 done
-waited=$(( $(date +%s) - started ))
+taken=$(date +%s)
+waited=$(( taken - started ))
+# Окно взятия mq пишется при каждом взятии: пересечение с ходом поезда считает разбор, а
+# запись только под меткой сместила бы медиану к одному выпуску.
+on_queue_slot=""
+if [ "$SLOT" = mq ]; then
+    on_queue_slot=1
+    harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-take ok "место=mq" "выпуск=$RELEASE"
+fi
 if [ "$waited" -gt "${HEAVY_SLOT_WAIT_EVENT_S:-5}" ]; then
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-wait ok "секунд=$waited" \
         "команда=$(printf '%s ' "$@" | cut -c1-300)" "мест=$SLOTS"
@@ -112,4 +124,6 @@ while :; do
     wait "$child"; rc=$?
     kill -0 "$child" 2>/dev/null || break
 done
+[ -z "$on_queue_slot" ] || harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-free ok \
+    "место=mq" "секунд=$(( $(date +%s) - taken ))"
 exit "$rc"

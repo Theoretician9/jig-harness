@@ -311,5 +311,72 @@ kill -KILL -- "-$QHOLDER" 2>/dev/null
 kill -KILL -- "-$HOLDER" 2>/dev/null
 sleep 0.3
 
+echo "(л) метка выпуска не закрывает место очереди"
+# БОЛЬНОЙ СЛУЧАЙ 05–06.12: take_slot отказывал при метке выпуска ДО перебора мест — и месту
+# очереди тоже. Очередь ждала место весь ход поезда, держа свой замок; за ней стояли все
+# подачи (≈4,2 ч за 48 ч). Судим код при timeout 10 и отсутствие ожидания, а не время (В-4).
+# Свои условия: держатели (к) погашены, метки (и) нет, замки мест свободны.
+rm -f "$HARNESS_RELEASE_MARK"
+for i in $(seq 1 40); do
+    flock -n "$T/log/heavy-slots/mq.lock" true 2>/dev/null && flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break
+    sleep 0.1
+done
+sleep 60 >/dev/null 2>&1 &
+REL2=$!
+PIDS+=("$REL2")
+bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL2"
+case_check "(л) стенд: метка выпуска — pid своего выпуска" "$REL2" "$(cut -d' ' -f1 "$HARNESS_RELEASE_MARK" 2>/dev/null)"
+rm -f "$EVENTS"
+HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
+rc=$?
+case_check "(л) метка стоит, mq свободен — --место-очереди идёт: код 0, «идёт выпуск» нет, heavy.slot-wait нет" \
+    "0:0:0" "$rc:$(grep -c 'идёт выпуск' "$T/l.err"):$(cat "$EVENTS" 2>/dev/null | grep -c '"heavy.slot-wait"')"
+rm -f "$EVENTS"
+HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- sleep 1 2>/dev/null
+rc=$?
+verdict=$(python3 - "$EVENTS" "$REL2" <<'PY'
+import json, sys
+try:
+    rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+except OSError:
+    rows = []
+take = [r.get("data") or {} for r in rows if r.get("event") == "heavy.slot-take"]
+free = [r.get("data") or {} for r in rows if r.get("event") == "heavy.slot-free"]
+bad = []
+if [(d.get("место"), str(d.get("выпуск"))) for d in take] != [("mq", sys.argv[2])]:
+    bad.append(f"heavy.slot-take {take}")
+if len(free) != 1 or not str(free[0].get("секунд", "")).isdigit():
+    bad.append(f"heavy.slot-free {free}")
+print("; ".join(bad) or "ок")
+PY
+)
+case_check "(л) под меткой взятие mq — событие heavy.slot-take (место=mq, выпуск=pid), после конца — heavy.slot-free с секундами" \
+    "0:ок" "$rc:$verdict"
+# Держатель mq — голый flock, не обёртка: под меткой обёртка до кода место бы не взяла.
+setsid flock "$T/log/heavy-slots/mq.lock" sleep 30 </dev/null >/dev/null 2>&1 &
+QHOLDER2=$!
+PIDS+=("$QHOLDER2")
+held=0
+for i in $(seq 1 40); do
+    ! flock -n "$T/log/heavy-slots/mq.lock" true 2>/dev/null && { held=1; break; }
+    sleep 0.1
+done
+case_check "(л) стенд: mq.lock держит другой держатель" 1 "$held"
+HEAVY_SLOTS=1 timeout 3 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
+rc=$?
+case_check "(л) метка стоит, mq занят — заявка с --место-очереди в общий пул не проходит: ждёт (124) и говорит «идёт выпуск»" \
+    "124:1" "$rc:$(grep -c 'идёт выпуск' "$T/l.err")"
+kill -KILL -- "-$QHOLDER2" 2>/dev/null
+HEAVY_SLOTS=1 timeout 3 bash "$SLOT" -- true 2>"$T/l.err"
+rc=$?
+case_check "(л) контроль: без флага под меткой — ждёт (124), «идёт выпуск»" "124:1" "$rc:$(grep -c 'идёт выпуск' "$T/l.err")"
+rm -f "$EVENTS"
+rm -f "$HARNESS_RELEASE_MARK"
+HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- true 2>/dev/null
+rc=$?
+case_check "(л) без метки взятие mq — пара take (выпуск пуст) и free" "0:1:1:1" \
+    "$rc:$(grep -c '"heavy.slot-take"' "$EVENTS" 2>/dev/null):$(grep -c '"heavy.slot-free"' "$EVENTS" 2>/dev/null):$(grep '"heavy.slot-take"' "$EVENTS" 2>/dev/null | grep -c '"выпуск": *""')"
+kill -KILL "$REL2" 2>/dev/null
+
 echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

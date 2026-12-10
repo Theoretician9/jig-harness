@@ -1668,6 +1668,28 @@ def case_sel_range_from_rebase(tmp: Path) -> None:
     check("Ш1: выбор гонялся (проба-узла)", True, any("проба-узла" in line for line in calls))
 
 
+def case_sel_by_key(tmp: Path) -> None:
+    """Узкий выбор: правка одного ключа файла `читатели_по_ключу:` — только читатели ключа."""
+    # Поломка: очередь зовёт select-checks с `--файлы` — диффа он не видит, ключей тоже, и файл
+    # ключей судят все его читатели (здесь обе пробы); диапазоны не дошли до выбора.
+    print("Ш3) правка одного ключа файла ключей — выбор: только читатель ключа")
+    s = Stand(tmp / "Ш3")
+    conf = 'CONF = "data/keys.conf"\n'
+    s.change(s.proj, "data/keys.conf", 'MQ_KEY_NODE="1"\nMQ_KEY_OTHER="2"\n', "стенд: файл ключей")
+    s.change(s.proj, "scripts/probe_other.py", conf + 'KEY = "MQ_KEY_OTHER"\nprint(\'вторая\')\n',
+             "стенд: вторая читает свой ключ")
+    s.change(s.proj, "scripts/node_lib.py", conf + 'KEY = "MQ_KEY_NODE"\n\n\ndef verdict():\n    return 0\n',
+             "стенд: узел читает свой ключ")
+    s.change(s.proj, "harness/config/release-train.yaml",
+             s.read("harness/config/release-train.yaml") + "читатели_по_ключу:\n  - data/keys.conf\n",
+             "стенд: файл ключей судится по ключу")
+    branch, wt = s.tree("w3")
+    s.change(wt, "data/keys.conf", 'MQ_KEY_NODE="10"\nMQ_KEY_OTHER="2"\n')
+    code, data, _ = s.queue(branch, "--json")
+    check("Ш3: код 0, выбор — только проба-узла (читатель MQ_KEY_NODE), не оба читателя файла",
+          (0, ["проба-узла"]), (code, data.get("выбор")))
+
+
 PRE_REBASE_GIT = """#!/usr/bin/env bash
 # Обёртка git стенда Ш2: перед первым rebase — чужой коммит в master основного, т.е. между
 # чтением sha master очередью и самим rebase. Дальше — настоящий git.
@@ -3660,11 +3682,26 @@ def case_master_memory_expires(tmp: Path) -> None:
           (no_recheck_log(s)[1:], time.time() - learned < 600))
 
 
-FULL_RUN_STUB = """import os
+# Очередь зовёт выбор диапазонами: задет ли файл — из диффа, как у настоящего select-checks.
+STUB_TOUCHES = """import os
 import runpy
+import subprocess
 import sys
+
+
+def touches(rel):
+    args = sys.argv
+    root = args[args.index("--корень") + 1]
+    spans = [args[i + 1] for i, arg in enumerate(args) if arg == "--диапазон"]
+    return any(rel in subprocess.run(["git", "-c", "core.quotepath=false", "-C", root, "diff",
+                                      "--name-only", span], capture_output=True, text=True).stdout
+               for span in spans)
+
+
+"""
+FULL_RUN_STUB = STUB_TOUCHES + """\
 # Выбор отдаёт docs/читаемое.md полному прогону (как owner-senders.yaml в очереди); иначе — настоящий.
-if __name__ == "__main__" and "docs/читаемое.md" in sys.argv:
+if __name__ == "__main__" and touches("docs/читаемое.md"):
     print("читатели: docs/читаемое.md — 9 проверок, судит полный прогон", file=sys.stderr)
     print("")
     sys.exit(0)
@@ -4266,7 +4303,7 @@ def case_lq1_unrelated_shift_keeps_held(tmp: Path) -> None:
 
 def case_lq1_helper_resubmits_held(tmp: Path) -> None:
     """lq1-з: помощник подаёт держимую ветку снова — её заявка забрана из держатся/ (не вторая),
-    прогон новый, потолок не тратится."""
+    повтор без ворот, потолок не тратится."""
     # Поломка: find_request не смотрит держатся/ — вторая заявка той же ветки; старый итог 3 не
     # снят — подача читает его без прогона; подача помощника растит счётчик повторов.
     print("lq1-з) помощник подаёт держимую ветку — заявка та же, потолок цел")
@@ -4276,7 +4313,7 @@ def case_lq1_helper_resubmits_held(tmp: Path) -> None:
     check("lq1-з: код 3, держится", (3, True), (code, data.get("держится")))
     check("lq1-з: держится та же заявка, повторов_держания 0", (name, 0),
           (mq_names(s, HELD), held_request(s).get("повторов_держания")))
-    check("lq1-з: прогон новый — две строки mq.держится", 2, len(rows_of(s, branch, "mq.держится")))
+    check("lq1-з: повтор без ворот — две строки mq.держится", 2, len(rows_of(s, branch, "mq.держится")))
 
 
 def case_lq1_fix_merged_releases_held(tmp: Path) -> None:
@@ -4338,6 +4375,570 @@ def case_memory_before_pack(tmp: Path) -> None:
     check("пм: память до пачки — ворота один раз", 1, len(s.gate_blocks()))
 
 
+# ───── очередь без повторных кругов: красные до кода ─────
+
+
+def live_release(s: Stand) -> subprocess.Popen:
+    """Знак «выпуск ждёт» с pid живого процесса — как его кладёт publish.sh."""
+    release = subprocess.Popen(["sleep", "300"])
+    mq_dir(s).mkdir(parents=True, exist_ok=True)
+    (mq_dir(s) / "выпуск-ждёт").write_text(f"{release.pid} {int(time.time())}\n", encoding="utf-8")
+    return release
+
+
+def case_tidy_yields_to_release(tmp: Path) -> None:
+    """0а: под знаком выпуска `--убрать` возвращает держимую в заявки/, но пачку не берёт.
+    БОЛЬНОЙ СЛУЧАЙ 06.12 01:40–02:58: merge_released не смотрел знак — пачка уступала, заявки
+    назад, тут же снова забор: 46 возвратов, поезд ждал замок 1800 с и отказал."""
+    # Обманет: ничего, если судить сразу код (не «висит»), число mq.возврат, свободный замок и
+    # master на месте. Стенд держимый: без возврата держимой tidy merge_released не зовёт вовсе.
+    print("0а-у) знак выпуска — --убрать не гонит пачку по кругу")
+    s, branch, _, _, code = held_stand(tmp, "0а-у")
+    check("0а-у: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    master_change(s, "scripts/probe_node.py", FIXED_PROBE, "master: проба-узла починена")
+    master = s.sha()
+    release = live_release(s)
+    try:
+        code, _, _ = collect(spawn(s, "--убрать"), timeout=10)
+        check("0а-у: --убрать вышел с кодом 0 за 10 с (не «висит»)", 0, code)
+        check("0а-у: держимая вернулась в заявки/ и ждёт там", [branch], queued_names(s))
+        check("0а-у: строк mq.возврат ветки 0 (кольца нет)", 0, len(rows_of(s, branch, "mq.возврат")))
+        check("0а-у: замок свободен, master на месте", (True, master), (lock_free(s), s.sha()))
+    finally:
+        release.kill()
+        release.wait()
+
+
+def case_duty_yields_to_release(tmp: Path) -> None:
+    """0а: под знаком выпуска дежурный (`--дослужить`) замок не берёт: сирота не возвращается,
+    заявка не забирается."""
+    # Обманет: проверка знака в merge_released при её отсутствии в serve_orphans — кольца нет,
+    # и только сирота с «сирота: 0» видит, что дежурный брал замок (resolve_orphans звался).
+    print("0а-д) знак выпуска — дежурный не берёт замок")
+    s = Stand(tmp / "0а-д")
+    bx, wx = s.tree("0ad-x")
+    s.change(wx, "a.txt", "a-0ad\n")
+    by, wy = s.tree("0ad-y")
+    tip_y = s.change(wy, "b.txt", "b-0ad\n")
+    write_request(s, "заявки", bx, wx)
+    write_request(s, "взяты", by, wy, слиятель=999999, orig_sha=tip_y)
+    master = s.sha()
+    release = live_release(s)
+    try:
+        code, _, _ = collect(spawn(s, "--дослужить"), timeout=10)
+        check("0а-д: --дослужить вышел с кодом 0 за 10 с (не «висит»)", 0, code)
+        check("0а-д: заявка в заявки/", [bx], queued_names(s))
+        orphans = [read_json(mq_dir(s, "взяты") / n) for n in mq_names(s, "взяты")]
+        check("0а-д: сирота во взяты/ с «сирота: 0» — замок не брался",
+              [(by, 0)], [(r.get("ветка"), r.get("сирота")) for r in orphans])
+        check("0а-д: строк mq.возврат 0, master на месте",
+              (0, master), (len(rows_of(s, bx, "mq.возврат")) + len(rows_of(s, by, "mq.возврат")), s.sha()))
+    finally:
+        release.kill()
+        release.wait()
+
+
+JUDGE_ROUND_ANCHOR = "def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple:\n"
+
+
+def queue_crashing_round(tmp: Path) -> Path | None:
+    """Копия механизма, у которой круг падает: первой строкой тела judge_round — исключение.
+    Двери «упасть в круге» в боевом коде нет и не нужно; судимый код (send_back, счётчики,
+    предел) в копии тот же. Копия берётся с QUEUE — дверь мутаций идёт сквозь. None — якорь
+    не найден ровно раз: переименование функции не должно делать пробу пустой."""
+    text = QUEUE.read_text(encoding="utf-8")
+    if text.count(JUDGE_ROUND_ANCHOR) != 1:
+        return None
+    folder = tmp / "mq-crash-round"
+    folder.mkdir(parents=True)
+    for entry in HERE.iterdir():
+        if entry.name != "merge-queue.py":
+            (folder / entry.name).symlink_to(entry)
+    (folder / "merge-queue.py").write_text(
+        text.replace(JUDGE_ROUND_ANCHOR, JUDGE_ROUND_ANCHOR + '    raise RuntimeError("проба: круг упал")\n'),
+        encoding="utf-8")
+    return folder / "merge-queue.py"
+
+
+def run_copy(s: Stand, queue: Path, *args: str, timeout: float = 300, **extra: str) -> tuple:
+    """(код, вывод) копии механизма; cwd — не проект; не уложилась в timeout — код «висит»."""
+    try:
+        proc = subprocess.run([sys.executable, str(queue), *args], capture_output=True, text=True,
+                              env=s.env(**extra), cwd=s.base, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "висит", ""
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def return_fields(row: dict) -> tuple:
+    """(причина_возврата, возвратов_хвостом, уступок_выпуску, падений, попыток) строки mq.возврат."""
+    data = row.get("data") or {}
+    return tuple(data.get(k) for k in ("причина_возврата", "возвратов_хвостом", "уступок_выпуску",
+                                       "падений", "попыток"))
+
+
+def case_return_reason_release(tmp: Path) -> None:
+    """0: возврат уступкой выпуску несёт причину «выпуск» и свой счётчик; «попыток» — сумма,
+    как была (её читают разборы журнала)."""
+    # Обманет: мутация «все три вызова с причиной хвост» — её ловит «выпуск» здесь.
+    print("0-в) причина возврата: уступка выпуску")
+    s = Stand(tmp / "0-в")
+    trees = [s.tree(x) for x in ("0v-a", "0v-b")]
+    s.change(trees[0][1], "a.txt", "a-0v\n")
+    s.change(trees[1][1], "GATE_RED", "красная\n")
+    release = subprocess.Popen(["sleep", "300"])
+    procs = []
+    try:
+        with HeldLock(s, pulse=True) as held:
+            for branch, _ in trees:
+                procs.append(spawn(s, branch, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
+                want = len(procs)
+                wait_for(lambda: held.beat() or len(mq_names(s, "заявки")) >= want, QUEUED_WAIT)
+        yielded = wait_for(lambda: len(mq_names(s, "заявки")) == 2 and bool(s.gate_blocks())
+                           and lock_free(s), 120, tuple(procs))
+        check("0-в: стенд — пачка уступила, обе заявки назад", True, yielded)
+        rows = [rows_of(s, b, "mq.возврат") for b, _ in trees]
+        check("0-в: у обеих первая строка mq.возврат — причина «выпуск», хвостом 0, уступок 1, "
+              "падений 0, попыток 1", [("выпуск", 0, 1, 0, 1)] * 2,
+              [return_fields(r[0]) if r else None for r in rows])
+    finally:
+        release.kill()
+        release.wait()
+    check("0-в: знак мёртв — пачка доведена: 0, 3", [0, 3], [collect(p)[0] for p in procs])
+
+
+def case_return_reason_crash(tmp: Path) -> None:
+    """0: возврат падением слиятеля несёт причину «исключение» и счётчик «падений»."""
+    # Обманет: мутация «все три вызова с причиной хвост» — её ловит «исключение» здесь.
+    print("0-и) причина возврата: исключение в круге")
+    s = Stand(tmp / "0-и")
+    queue = queue_crashing_round(tmp / "0-и-копия")
+    check("0-и: якорь judge_round в механизме найден ровно раз", True, queue is not None)
+    if queue is None:
+        return
+    branch, wt = s.tree("0i")
+    s.change(wt, "a.txt", "a-0i\n")
+    code, out = run_copy(s, queue, branch, "--json", timeout=120)
+    check("0-и: стенд — подача кодом 6, трасса круга в выводе", (6, True), (code, "проба: круг упал" in out))
+    check("0-и: заявка вернулась в заявки/", [branch], queued_names(s))
+    rows = rows_of(s, branch, "mq.возврат")
+    check("0-и: строка mq.возврат — причина «исключение», хвостом 0, уступок 0, падений 1, попыток 1",
+          ("исключение", 0, 0, 1, 1), return_fields(rows[0]) if rows else None)
+
+
+def case_return_reason_tail(tmp: Path) -> None:
+    """0 (В-5 ревью): возврат хвостом за виновной несёт причину «хвост»."""
+    # Обманет: мутация «вызов в settle_rest с причиной исключение» — без этой третьей ветки
+    # две пробы выше её не видят.
+    print("0-х) причина возврата: хвост за виновной")
+    s = Stand(tmp / "0-х")
+    (ba, wa), (bb, wb) = s.tree("0x-a"), s.tree("0x-b")
+    s.change(wa, "GATE_RED", "красная\n")
+    s.change(wb, "a.txt", "a-0x\n")
+    res = submit_batch(s, "0-х", [ba, bb])
+    check("0-х: стенд — коды A 3, B 0", [3, 0], [res[ba][0], res[bb][0]])
+    rows = rows_of(s, bb, "mq.возврат")
+    check("0-х: первая строка mq.возврат B — причина «хвост», хвостом 1, уступок 0, падений 0, попыток 1",
+          ("хвост", 1, 0, 0, 1), return_fields(rows[0]) if rows else None)
+
+
+def gate_calls(s: Stand) -> tuple:
+    """(вызовов выбора gates.sh, блоков pre-commit) — по журналам заглушек."""
+    return len([x for x in s.gates_sh_log() if x.startswith("только=")]), len(s.gate_blocks())
+
+
+def held_rows_without_gates(s: Stand, branch: str) -> list:
+    return [(r.get("data") or {}).get("без_ворот") for r in rows_of(s, branch, "mq.держится")]
+
+
+def case_held_resubmit_same_tip_no_gates(tmp: Path) -> None:
+    """1(а): повторная подача держимой ветки с той же вершиной при той же красной master —
+    код 3 без ворот, заявка остаётся в держатся/. 05.12: 4 полных круга подряд на «двери
+    согласия», каждый 600–1200 с."""
+    # Обманет: сверка без вершины ветки здесь зелена — её ловит case_held_new_tip_goes_round.
+    print("1а) держимая подана снова, вершина та же — ворот нет")
+    s, branch, _, _, code = held_stand(tmp, "1а")
+    check("1а: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    before = gate_calls(s)
+    code, data, _ = s.queue(branch, "--json")
+    check("1а: код 3, держится", (3, True), (code, data.get("держится")))
+    check("1а: вызовов выбора и pre-commit не прибавилось", before, gate_calls(s))
+    request = held_request(s)
+    check("1а: заявка в держатся/, повторов_держания 0, sha_ветки — вершина ветки",
+          ([branch], 0, s.sha(branch)),
+          (held_names(s), request.get("повторов_держания"), request.get("sha_ветки")))
+    check("1а: последняя строка mq.держится — без_ворот: true", True,
+          (held_rows_without_gates(s, branch) or [None])[-1])
+
+
+def case_held_master_touched_goes_round(tmp: Path) -> None:
+    """1(а), контроль: master тронул входы красной — память не держит, ветка идёт кругом и влита.
+    Зелёный и до кода: судит, что (а) не держит сверх памяти."""
+    print("1а-м) master тронул входы красной — круг, ветка влита")
+    s, branch, _, _, code = held_stand(tmp, "1а-м")
+    check("1а-м: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    master_change(s, "scripts/probe_node.py", FIXED_PROBE, "master: проба-узла починена")
+    before = gate_calls(s)
+    code, _, _ = s.queue(branch, "--json")
+    # Ветка ложится rebase — её sha в master нет; правка ветки видна в файле.
+    check("1а-м: код 0, правка ветки в master", (0, True),
+          (code, s.read("scripts/node_lib.py").startswith("# правка ветки")))
+    check("1а-м: ворота вызваны (pre-commit прибавился)", True, gate_calls(s)[1] > before[1])
+
+
+def case_held_new_tip_goes_round(tmp: Path) -> None:
+    """1(а), Б-1 ревью: в ветке новый коммит — память её не держит, круг идёт; держится она
+    снова уже с новой вершиной."""
+    # Обманет: still_red без сравнения вершины — держал бы ветку, которая чинит красную в себе.
+    print("1а-в) у держимой новая вершина — круг идёт")
+    s, branch, wt, _, code = held_stand(tmp, "1а-в")
+    check("1а-в: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    tip = s.change(wt, "b.txt", "b-новая-вершина\n")
+    before = gate_calls(s)
+    code, _, _ = s.queue(branch, "--json")
+    check("1а-в: код 3 по красной master", 3, code)
+    check("1а-в: ворота вызваны (pre-commit прибавился)", True, gate_calls(s)[1] > before[1])
+    check("1а-в: в держатся/ — заявка с sha_ветки новой вершины", ([branch], tip),
+          (held_names(s), held_request(s).get("sha_ветки")))
+
+
+def case_claimed_held_no_gates(tmp: Path) -> None:
+    """1(б): держимую вернули в заявки/ раньше времени (как release_held на сдвиге, который не
+    снял красную) — дежурный забирает её и снова держит без ворот."""
+    # Обманет: сверка только в submit — дежурный гонит её полным кругом.
+    print("1б) забранная держимая с той же красной — держится без ворот")
+    s, branch, _, _, code = held_stand(tmp, "1б")
+    check("1б: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    name = mq_names(s, HELD)[0]
+    os.rename(mq_dir(s, HELD) / name, mq_dir(s, "заявки") / name)
+    before = gate_calls(s)
+    code, _, _ = collect(spawn(s, "--дослужить"), timeout=300)
+    check("1б: --дослужить код 0", 0, code)
+    check("1б: вызовов выбора и pre-commit не прибавилось", before, gate_calls(s))
+    check("1б: заявка снова в держатся/, заявки/ пуст", ([branch], []), (held_names(s), queued_names(s)))
+    check("1б: последняя строка mq.держится — без_ворот: true", True,
+          (held_rows_without_gates(s, branch) or [None])[-1])
+
+
+READERS_NAMED_STUB = STUB_TOUCHES + """\
+# Отказ «читатели:» вместе со строкой имён читателей (флаг --читатели-имена); иначе — настоящий.
+if __name__ == "__main__" and touches("docs/читаемое.md"):
+    print("читатели: docs/читаемое.md — 9 проверок, судит полный прогон", file=sys.stderr)
+    print("читатели-имена: docs/читаемое.md — @@ИМЕНА@@", file=sys.stderr)
+    print("")
+    sys.exit(0)
+globals().update(runpy.run_path({real!r}, run_name=__name__))
+"""
+
+
+def readers_named_log(tmp: Path, label: str, readers: str) -> list:
+    """Стенд case_master_memory_full_run, но выбор называет читателей docs/читаемое.md.
+    → строки «без_соло=…|узел=…» заглушки gates.sh."""
+    s = Stand(tmp / label)
+    queue = queue_with_stub_selection(tmp / f"{label}-копия", READERS_NAMED_STUB.replace("@@ИМЕНА@@", readers))
+    s.change(s.proj, "scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.change(s.pkg, "harness/scripts/node_lib.py", "def verdict():\n    return 1\n", "master красный")
+    s.logs.mkdir(parents=True, exist_ok=True)
+    (s.logs / "mq-master-red.json").write_text(json.dumps(
+        {"проба-узла": {"sha": s.sha(), "красна": True, "когда": time.time() - 600}},
+        ensure_ascii=False), encoding="utf-8")
+    s.change(s.proj, "docs/читаемое.md", "правка читаемого\n", "читаемое")
+    branch, wt = s.tree("p1")
+    s.change(wt, "scripts/node_lib.py", "# p1\ndef verdict():\n    return 1\n")
+    run_copy(s, queue, branch, "--json")
+    return no_recheck_log(s)
+
+
+def case_master_memory_readers_named(tmp: Path) -> None:
+    """1(в), В-6 ревью: файл сверх потолка читателей сбрасывает только итоги своих читателей.
+    05.12: коммиты STATE.md и память/* сбрасывали все итоги master — «двери согласия»
+    узнавалась заново, держимые шли полным кругом."""
+    # Обманет: стенд, где красная X читает задетый файл, — поэтому вторая половина: X среди
+    # читателей — итог сброшен, узнавание на master есть (зелёная и до кода).
+    print("М4-1и) читатели названы — сброс только их итогов")
+    check("М4-1и: X не читает задетый файл — итог перенесён, узнавания на master нет",
+          ["без_соло=проба-узла|узел=# p1"],
+          readers_named_log(tmp, "м41и", "проба-вторая|тяжёлая-проба"))
+    check("М4-1и: X среди читателей задетого файла — итог сброшен, узнавание на master",
+          ["без_соло=|узел=# p1", "без_соло=проба-узла|узел=def verdict():"],
+          readers_named_log(tmp, "м41и-x", "проба-вторая|проба-узла"))
+
+
+EARLY_NAME = "0000000000000000000-{k}.json"   # раньше имени заявки подачи (<time_ns>-<pid>.json)
+LATE_NAME = "9999999999999999999-{k}.json"    # позже
+
+
+def put_request(s: Stand, name: str, branch: str, tree: Path) -> None:
+    """Заявка под заданным именем: имя решает место в пачке (list_names сортирует)."""
+    body = {"ветка": branch, "дерево": str(tree), "pid": 999999,
+            "подано": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "попыток": 0,
+            "одна": False, "слиятель": None, "orig_sha": None, "сирота": 0}
+    mq_dir(s, "заявки").mkdir(parents=True, exist_ok=True)
+    (mq_dir(s, "заявки") / name).write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+
+def tail_limit(tmp: Path, label: str, limit: int, **conf: str) -> None:
+    """Хвост B за новой виновной A_k каждый круг (В-2 ревью: без новой подачи виновной B второй
+    раз хвостом не стал бы). B подан с паузой перед каждым забором; на паузе проба кладёт A_k
+    с именем раньше B и размер пачки 2 (красная пачка режет его вдвое). После limit хвостов
+    A_{limit+1} кладётся ПОСЛЕ B: без «одна» пачка [B, A] слила бы B зелёным префиксом."""
+    s = Stand(tmp / label)
+    if conf:
+        set_conf(s, **conf)
+    guilty = [s.tree(f"{label}-a{k}") for k in range(1, limit + 2)]
+    for _, wt in guilty:
+        s.change(wt, "GATE_RED", "красная\n")
+    bb, wb = s.tree(f"{label}-b")
+    s.change(wb, "b.txt", f"b-{label}\n")
+    mark = pause_mark(s, "перед_забором")
+    proc = spawn(s, bb, "--json", MQ_TEST_PAUSE="перед_забором:5")
+    paused = 0
+    for k, (ba, wa) in enumerate(guilty, start=1):
+        if not wait_for(mark.exists, MARK_WAIT, (proc,)):
+            break
+        put_request(s, (EARLY_NAME if k <= limit else LATE_NAME).format(k=k), ba, wa)
+        put_batch_size(s, 2)
+        mark.unlink()
+        paused += 1
+    code, _, _ = collect(proc, timeout=300)
+    check(f"{label}: стенд — {limit + 1} пауз перед забором, B влита", (limit + 1, 0), (paused, code))
+    results = results_by_branch(s)
+    check(f"{label}: стенд — виновные A1…A{limit} осуждены кодом 3", [3] * limit,
+          [(results.get(b) or {}).get("код") for b, _ in guilty[:limit]])
+    backs = rows_of(s, bb, "mq.возврат")
+    check(f"{label}: строк mq.возврат B — {limit}, у последней «одна: true»", (limit, True),
+          (len(backs), ((backs[-1].get("data") or {}).get("одна") if backs else None)))
+    merged = rows_of(s, bb, "mq.слито")
+    check(f"{label}: B слита пачкой из одной себя", [bb],
+          ((merged[-1].get("data") or {}).get("пачка") or {}).get("ветки") if merged else None)
+
+
+def case_tail_limit_alone(tmp: Path) -> None:
+    """2: хвост после MERGE_QUEUE_RETURN_LIMIT (умолчание 3) возвратов судится один."""
+    # Обманет: проба без новой подачи виновной перед каждым кругом (закрыто В-2: A_k на паузе).
+    print("2-х) хвост трижды — следующий круг один")
+    tail_limit(tmp, "2х", 3)
+
+
+def case_tail_limit_from_key(tmp: Path) -> None:
+    """2: предел берётся из ключа MERGE_QUEUE_RETURN_LIMIT."""
+    # Обманет: ничего — мутация «константа 3 вместо ключа» даёт 3 строки, а не 2.
+    print("2-к) предел возвратов из ключа: 2")
+    tail_limit(tmp, "2к", 2, MERGE_QUEUE_RETURN_LIMIT="2")
+
+
+def alert_calls(s: Stand, prefix: str) -> list:
+    """Доводы вызовов заглушки alert-task.py, начинающиеся с prefix."""
+    log = s.logs / "alert-calls.jsonl"
+    calls = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return [a for c in calls for a in c if a.startswith(prefix)]
+
+
+def case_crash_limit_held_alarm(tmp: Path) -> None:
+    """2, В-1 ревью: слиятель упал на заявке трижды — заявка в держатся/ с причиной «падение»,
+    одна карточка тревоги по трассе (тип исключения и функция последнего кадра) через дежурного:
+    alert-task.py отказывает зову из сессии, а слиятель — чаще всего подача помощника."""
+    # Обманет: ключ карточки по ветке — вызов назван не тем ключом; падение назад в заявки/ —
+    # заявки/ не пуст; release_held возвращает «падение» на сдвиге master — проверка --убрать.
+    print("2-п) три падения — держится, одна карточка")
+    s = Stand(tmp / "2-п")
+    queue = queue_crashing_round(tmp / "2-п-копия")
+    check("2-п: якорь judge_round в механизме найден ровно раз", True, queue is not None)
+    if queue is None:
+        return
+    branch, wt = s.tree("2p")
+    s.change(wt, "a.txt", "a-2p\n")
+    codes = [run_copy(s, queue, branch, "--json", timeout=120)[0] for _ in range(3)]
+    check("2-п: стенд — три подачи, каждая код 6", [6, 6, 6], codes)
+    request = held_request(s)
+    check("2-п: заявка в держатся/ с причиной «падение», падений 3; заявки/ пуст",
+          ([branch], "падение", 3, []),
+          (held_names(s), request.get("причина"), request.get("падений"), queued_names(s)))
+    check("2-п: одна метка тревоги", 1, len(mq_names(s, "тревоги")))
+    Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
+    key = "--key=merge-queue:crash:RuntimeError:judge_round"
+    code, _ = run_copy(s, queue, "--дослужить", timeout=60)
+    check("2-п: дежурный — код 0, один вызов alert-task с ключом по трассе, метка снята",
+          (0, [key], []), (code, alert_calls(s, "--key=merge-queue:crash"), mq_names(s, "тревоги")))
+    run_copy(s, queue, "--дослужить", timeout=60)
+    check("2-п: второй обход — новых вызовов нет", [key], alert_calls(s, "--key=merge-queue:crash"))
+    s.change(s.proj, "docs/сдвиг.md", "сдвиг master\n", "сдвиг master")
+    # --убрать зовёт release_held всегда; дежурный при пустых заявки/ и взяты/ его не зовёт —
+    # проверка через него была бы пустой.
+    code, _ = run_copy(s, queue, "--убрать", timeout=60)
+    check("2-п: сдвиг master и --убрать — заявка в держатся/, не в заявки/ (не кольцо)",
+          (0, [branch], []), (code, held_names(s), queued_names(s)))
+
+
+def spawn_copy(s: Stand, queue: Path, *args: str) -> subprocess.Popen:
+    """Подача копией механизма фоном — как spawn, но не боевой QUEUE."""
+    return subprocess.Popen([sys.executable, str(queue), *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=s.env(), cwd=s.base)
+
+
+def case_crash_limit_waiter_exits(tmp: Path) -> None:
+    """2, Б-2 ревью кода: пачка из двух веток упала в третий раз — обе в держатся/, и подача
+    ветки, которую слиятель не обслуживал, получает итог 6 сразу. Без итога она видела
+    «держатся», брала свободный замок, serve выходил сразу — и так по кругу до срока держания
+    (24 ч), а её пульс прятал от других подач настоящую остановку очереди."""
+    # Обманет: пачка из одной (2-п) — подача там сама слиятель, Stop(6) выводит её без итога.
+    print("2-пж) падение пачки из двух — вторая подача выходит с итогом 6")
+    s = Stand(tmp / "2-пж")
+    queue = queue_crashing_round(tmp / "2-пж-копия")
+    check("2-пж: якорь judge_round в механизме найден ровно раз", True, queue is not None)
+    if queue is None:
+        return
+    trees = [s.tree(x) for x in ("2pw-a", "2pw-b")]
+    for k, (_, wt) in enumerate(trees):
+        s.change(wt, f"w{k}.txt", f"w{k}-2pw\n")
+        write_request(s, "заявки", trees[k][0], wt, попыток=2, падений=2)
+    procs = [spawn_copy(s, queue, branch, "--json") for branch, _ in trees]
+    codes = [collect(p, timeout=60)[0] for p in procs]
+    check("2-пж: обе подачи вышли кодом 6 за 60 с (не «висит»)", [6, 6], codes)
+    results = results_by_branch(s)
+    check("2-пж: обе в держатся/, у обеих итог 6",
+          (sorted(b for b, _ in trees), [6, 6]),
+          (sorted(held_names(s)), [(results.get(b) or {}).get("код") for b, _ in trees]))
+
+
+def case_crash_held_old_reds_goes_round(tmp: Path) -> None:
+    """2, В-3 ревью кода: заявка, державшаяся по красной master, легла в держатся/ по падению
+    с той же вершиной. Её подача возвращает её в круг — ворота судят, а не память старых красных:
+    лежит она по падению, и release_held её не вернёт."""
+    # Обманет: сверка памяти пропущена только в submit — hold_still_red у слиятеля держит её
+    # без ворот теми же старыми красными; поэтому судим вызов ворот, а не путь подачи.
+    print("2-пк) держимая по падению со старыми красными — подача идёт кругом")
+    s, branch, _, _, code = held_stand(tmp, "2-пк")
+    check("2-пк: стенд — ветка держится по красной master", (3, [branch]), (code, held_names(s)))
+    name = mq_names(s, HELD)[0]
+    request = {**read_json(mq_dir(s, HELD) / name), "причина": "падение", "падений": 3}
+    (mq_dir(s, HELD) / name).write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+    before = gate_calls(s)
+    s.queue(branch, "--json")
+    check("2-пк: ворота вызваны (pre-commit прибавился)", True, gate_calls(s)[1] > before[1])
+    check("2-пк: последняя строка mq.держится — не без ворот", False,
+          bool((held_rows_without_gates(s, branch) or [None])[-1]))
+
+
+def case_release_yield_alarm_per_pack(tmp: Path) -> None:
+    """2, В-5 ревью кода: тревога — «≥ 5 уступок у одной пачки» (спека), не за жизнь заявки.
+    Заявка с 4 уступками в прошлых пачках уступает раз в новой — метки нет."""
+    # Обманет: порог по счётчику головы пачки — голова здесь свежая; по счётчику любой
+    # заявки пачки — ловит B с 4 прошлыми уступками.
+    print("2-вп) уступки прошлых пачек не копятся в тревогу новой")
+    s = Stand(tmp / "2-вп")
+    (ba, wa), (bb, wb) = s.tree("2vp-a"), s.tree("2vp-b")
+    s.change(wa, "a.txt", "a-2vp\n")
+    s.change(wb, "GATE_RED", "красная\n")
+    release = subprocess.Popen(["sleep", "300"])
+    procs = []
+    try:
+        with HeldLock(s, pulse=True) as held:
+            procs.append(spawn(s, ba, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
+            wait_for(lambda: held.beat() or len(mq_names(s, "заявки")) >= 1, QUEUED_WAIT)
+            write_request(s, "заявки", bb, wb, попыток=4, уступок_выпуску=4)
+            procs.append(spawn(s, bb, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
+            time.sleep(1)
+        yielded = wait_for(lambda: len(mq_names(s, "заявки")) == 2 and bool(s.gate_blocks())
+                           and lock_free(s), 120, tuple(procs))
+        check("2-вп: стенд — пачка уступила, обе назад; у B уступок 5 за жизнь", (True, 5),
+              (yielded, ((rows_of(s, bb, "mq.возврат") or [{}])[0].get("data") or {}).get("уступок_выпуску")))
+        check("2-вп: меток тревоги нет — пачка уступила один раз", [], mq_names(s, "тревоги"))
+    finally:
+        release.kill()
+        release.wait()
+    check("2-вп: знак мёртв — пачка доведена: 0, 3", [0, 3], [collect(p)[0] for p in procs])
+
+
+RED_NAMES_COUNT_STUB = """import os
+import runpy
+import sys
+# Считает вызовы выбора с читателями (master_red_names, ворота пачки) — остальное как настоящий.
+if __name__ == "__main__" and "--читатели-имена" in sys.argv:
+    with open(os.path.join(os.environ["LOG_DIR"], "stub-red-names.log"), "a", encoding="utf-8") as log:
+        log.write("вызван\\n")
+globals().update(runpy.run_path({real!r}, run_name=__name__))
+"""
+
+
+def case_claimed_held_red_names_once(tmp: Path) -> None:
+    """1(б), В-6 ревью кода: две забранные держимые с той же красной — красные master судятся
+    один раз на пачку: множество одно на master, а каждый расчёт — дерево и выбор (≈9 с) под
+    замком очереди."""
+    # Обманет: master не сдвинут — диапазон памяти пуст, выбор не зовётся ни разу; поэтому
+    # сдвиг master файлом не из входов красной, и стенд требует хотя бы один вызов.
+    print("1б-р) две забранные держимые — красные master один раз")
+    s = Stand(tmp / "1б-р")
+    master_change(s, "scripts/node_lib.py", RED_NODE, "master красный")
+    branches = []
+    for k in (1, 2):
+        branch, wt = s.tree(f"1br-{k}")
+        s.change(wt, "scripts/node_lib.py", f"# правка ветки {k}\n" + RED_NODE)
+        code, _, _ = s.queue(branch, "--json")
+        branches.append((branch, code))
+    check("1б-р: стенд — обе ветки держатся", ([3, 3], sorted(b for b, _ in branches)),
+          ([c for _, c in branches], sorted(held_names(s))))
+    s.change(s.proj, "docs/сдвиг.md", "сдвиг master\n", "сдвиг master")
+    for name in mq_names(s, HELD):
+        os.rename(mq_dir(s, HELD) / name, mq_dir(s, "заявки") / name)
+    queue = queue_with_stub_selection(tmp / "1б-р-копия", RED_NAMES_COUNT_STUB)
+    before = gate_calls(s)
+    code, _ = run_copy(s, queue, "--дослужить", timeout=300)
+    log = s.logs / "stub-red-names.log"
+    calls = len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+    check("1б-р: --дослужить код 0, обе снова в держатся/ без ворот",
+          (0, sorted(b for b, _ in branches), before),
+          (code, sorted(held_names(s)), gate_calls(s)))
+    check("1б-р: выбор с читателями вызван один раз на пачку", 1, calls)
+
+
+def case_release_yield_alarm(tmp: Path) -> None:
+    """2: пачка уступила выпуску пять раз — метка тревоги «выпуск и очередь мешают друг другу»
+    по id пачки, дежурный заводит одну карточку. Ветку уступки не наказывают."""
+    # Обманет: метка по ветке, а не по пачке — ключ не тот; порог выше 5 — метки нет.
+    print("2-в) пять уступок выпуску — одна карточка")
+    s = Stand(tmp / "2-в")
+    trees = [s.tree(x) for x in ("2v-a", "2v-b")]
+    s.change(trees[0][1], "a.txt", "a-2v\n")
+    s.change(trees[1][1], "GATE_RED", "красная\n")
+    sign = mq_dir(s) / "выпуск-ждёт"
+    release = subprocess.Popen(["sleep", "300"])
+    procs = []
+    first = trees[0][0]
+    pack = None
+    try:
+        with HeldLock(s, pulse=True) as held:
+            for branch, _ in trees:
+                procs.append(spawn(s, branch, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
+                want = len(procs)
+                wait_for(lambda: held.beat() or len(mq_names(s, "заявки")) >= want, QUEUED_WAIT)
+            names = mq_names(s, "заявки")
+            pack = names[0].removesuffix(".json") if names else None
+        yields = 0
+        for k in range(1, 6):
+            # Ждём k-ю уступку: заявки назад, замок свободен; знак снят — подача берёт замок сама,
+            # заглушка ворот ставит знак снова после прогона.
+            if not wait_for(lambda: len(rows_of(s, first, "mq.возврат")) >= k
+                            and len(mq_names(s, "заявки")) == 2 and lock_free(s), 120, tuple(procs)):
+                break
+            yields = k
+            if k < 5:
+                sign.unlink(missing_ok=True)
+        check("2-в: стенд — пять уступок подряд", 5, yields)
+        alarms = [read_json(mq_dir(s, "тревоги") / n) for n in mq_names(s, "тревоги")]
+        check("2-в: одна метка тревоги с ключом по id пачки",
+              [f"merge-queue:release-yield:{pack}"], [a.get("ключ") for a in alarms])
+    finally:
+        release.kill()
+        release.wait()
+    check("2-в: знак мёртв — пачка доведена: 0, 3", [0, 3], [collect(p)[0] for p in procs])
+    Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
+    code, _, _ = collect(spawn(s, "--дослужить"), timeout=60)
+    check("2-в: дежурный — один вызов alert-task с ключом пачки",
+          (0, [f"--key=merge-queue:release-yield:{pack}"]),
+          (code, alert_calls(s, "--key=merge-queue:release-yield")))
+
+
 CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case_c_conflict, case_d_red_gate,
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
@@ -4360,7 +4961,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_sel_shared_node, case_sel_same_tree, case_sel_slot_wait,
          case_lock_wait_covers_ceiling, case_sel_slot_never, case_sel_ceiling_from_master,
          case_sel_record_ceiling, case_sel_record_red, case_sel_range_from_rebase,
-         case_sel_range_before_rebase, case_sel_record_red_strict,
+         case_sel_range_before_rebase, case_sel_record_red_strict, case_sel_by_key,
          # очередь пачкой (спека ит.3 §6): красные до кода
          case_p1_code8_by_pulse, case_p2_precommit_names, case_p3_no_reasonless_code3,
          case_p4_single_as_today, case_p5_atomic_and_broken, case_p6_queued_while_locked,
@@ -4411,7 +5012,19 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_rebuild_after_clean_rebase, case_rebuild_generator_fails, case_rebuild_fresh_doc_untouched,
          case_lq1_unrelated_shift_keeps_held, case_lq1_helper_resubmits_held, case_lq1_unrun_not_held,
          case_lq1_fix_merged_releases_held, case_lq1_tidy_merges_released,
-         case_selection_fails_unnamed)
+         case_selection_fails_unnamed,
+         # очередь без повторных кругов (06.12): красные до кода, кроме контроля
+         # case_held_master_touched_goes_round
+         case_tidy_yields_to_release, case_duty_yields_to_release,
+         case_return_reason_release, case_return_reason_crash, case_return_reason_tail,
+         case_held_resubmit_same_tip_no_gates, case_held_master_touched_goes_round,
+         case_held_new_tip_goes_round, case_claimed_held_no_gates,
+         case_master_memory_readers_named,
+         case_tail_limit_alone, case_tail_limit_from_key, case_crash_limit_held_alarm,
+         case_release_yield_alarm,
+         # круг правок 1 по ревью кода: красные до кода
+         case_crash_limit_waiter_exits, case_crash_held_old_reds_goes_round,
+         case_release_yield_alarm_per_pack, case_claimed_held_red_names_once)
 
 
 def shard_of(cases: list, spec: str) -> list:

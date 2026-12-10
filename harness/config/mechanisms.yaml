@@ -12686,7 +12686,7 @@
     '
   доказательство: scripts/gates.sh, scripts/pre-commit-gate.sh, scripts/acceptance.py, scripts/hooks/guard_bash.py
   проверяется: bash scripts/test_heavy_slot.sh
-  пишет: события heavy.slot-wait и heavy.slot-overflow в журнал heavy-slots, замки мест в $LOG_DIR/heavy-slots/
+  пишет: события heavy.slot-wait, heavy.slot-overflow, heavy.slot-take и heavy.slot-free в журнал heavy-slots, замки мест в $LOG_DIR/heavy-slots/
   заведён: '2026-11-19'
 - файл: scripts/test_heavy_slot.sh
   элемент: machine.resources

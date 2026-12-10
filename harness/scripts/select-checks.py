@@ -22,6 +22,10 @@
   Общий узел из `всегда_всё:` (release-train.yaml) судят только правила 1–3, как любой файл;
   граф через такой узел не раскрывается (он звено-посредник, а не вызов проверкой);
   и для проверок без файла (`bash -c '…'`): путь F упомянут в тексте команды.
+Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
+объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
+судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
+никто. Иная строка или правка без строк (бит, имя) — правила выше.
 
 Берутся проверки обычного прогона gates.sh. Тяжёлые — раздел `--всё` — идут только по
 флагу `--всё` или названные во `входы_проб:`; тогда запускать `gates.sh --только "<имена>"
@@ -41,12 +45,14 @@
 раскладка), и выбор брал их на каждую подачу; без своих файлов в диапазоне их судит
 nightly-gates (`gates.sh --всё`).
 
-    select-checks.py --диапазон A..B [--имена] [--поезд]
-    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--очередь] [--живое]
+    select-checks.py --диапазон A..B [--диапазон C..D …] [--имена] [--поезд]
+    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--очередь] [--живое] [--читатели-имена]
     select-checks.py --selftest
 
 Код 0 — выбор готов (пустой выбор — пустая строка); при отказе правила 4 в stderr строка
-`читатели: F — N проверок, судит полный прогон` (stdout читают очередь, поезд и стоп-линия); 2 — разбора проверок нет, ключ
+`читатели: F — N проверок, судит полный прогон` (stdout читают очередь, поезд и стоп-линия);
+с `--читатели-имена` рядом вторая строка `читатели-имена: F — имя1|имя2|…` (имена как в воротах:
+память очереди сбрасывает итоги только этих читателей); 2 — разбора проверок нет, ключ
 `входы_проб:` или `живое:` не называет проверку, gates-live.yaml не читается или git не ответил: это провал, а не «ничего не задето».
 """
 from __future__ import annotations
@@ -79,6 +85,9 @@ DECLARATION = re.compile(r'^\s*проверка\s+"([^"$]+)"\s*(.*)$')
 # тяжёлые проверки; «--selftest» — проверки-подделки самотеста ворот («падающая»), настоящими
 # они не являются и в выбор попасть не должны; остальные разделы флагов (--хакатон) — не обычный прогон.
 SECTION_OPEN = re.compile(r'^if \[ "\$\{1:-\}" = "(--[\w-]+)" \]; then\s*$')
+# Объявление верхнего уровня для узкого выбора: нулевой отступ (тела разделов gates.sh с отступом).
+TOP_DECLARATION = re.compile(r'^проверка\s+"([^"$]+)"\s+(.*)$')
+SHELL_OPERATORS = set("();<>|&")
 FILE_LIKE = re.compile(r"[\w./-]+")
 
 
@@ -108,18 +117,27 @@ def read_command(first: str, lines: list, start: int) -> tuple:
     return command, i
 
 
-def parse_checks(gates_text: str) -> list:
-    """Проверки gates.sh в порядке объявления. Разбор, а не список: список разошёлся бы с файлом."""
-    checks, section, i = [], None, 0
-    lines = gates_text.splitlines()
-    while i < len(lines):
-        line = lines[i]
-        i += 1
+def line_sections(lines: list) -> list:
+    """Раздел флага каждой строки gates.sh; None — верхний уровень (строка `fi` — уже он)."""
+    sections, section = [], None
+    for line in lines:
         opened = SECTION_OPEN.match(line)
         if opened:
             section = opened.group(1)
         elif section and re.match(r"fi\b", line):
             section = None
+        sections.append(section)
+    return sections
+
+
+def parse_checks(gates_text: str) -> list:
+    """Проверки gates.sh в порядке объявления. Разбор, а не список: список разошёлся бы с файлом."""
+    checks, i = [], 0
+    lines = gates_text.splitlines()
+    sections = line_sections(lines)
+    while i < len(lines):
+        line, section = lines[i], sections[i]
+        i += 1
         found = DECLARATION.match(line)
         if found:
             command, i = read_command(found.group(2), lines, i)
@@ -221,6 +239,24 @@ def rule_reads(check: Check, f: str, inputs: dict) -> bool:
     return check.name in inputs["read_by"].get(f, ())
 
 
+DECLARED_LABEL, READS_LABEL = "объявление ворот", "читает объявления"
+
+
+def rule_declared(check: Check, f: str, inputs: dict) -> bool:
+    return inputs["declared"].get(check.name) == DECLARED_LABEL
+
+
+def rule_reads_declarations(check: Check, f: str, inputs: dict) -> bool:
+    return inputs["declared"].get(check.name) == READS_LABEL
+
+
+# Правка gates.sh одними строками объявления судится только этими правилами: остальные видели бы
+# в файле узел «кто зовёт» с десятками «звавших», у которых "scripts/gates.sh" — строка стенда.
+DECLARATION_RULES = (
+    (DECLARED_LABEL, rule_declared),
+    (READS_LABEL, rule_reads_declarations),
+)
+
 RULES = (
     ("файл проверки", rule_file),
     ("самотест", rule_selftest),
@@ -234,7 +270,8 @@ RULES = (
 
 def first_reason(check: Check, files: list, inputs: dict):
     for f in files:
-        for label, rule in RULES:
+        narrow = f == GATES and inputs["gates_narrow"]
+        for label, rule in (DECLARATION_RULES if narrow else RULES):
             if rule(check, f, inputs):
                 return label, f
     return None
@@ -254,10 +291,64 @@ def select(checks: list, files: list, always_all: list, inputs: dict, heavy: boo
     return rows
 
 
-def changed_files(root: Path, span: str) -> list:
-    out = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "--name-only", "-z", span],
-                         capture_output=True, text=True, check=True).stdout
-    return [p for p in out.split("\0") if p]
+def changed_files(root: Path, spans: list) -> list:
+    """Файлы всех диапазонов: объединение, порядок первого появления."""
+    found = {}
+    for span in spans:
+        out = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "--name-only", "-z", span],
+                             capture_output=True, text=True, check=True).stdout
+        found.update(dict.fromkeys(p for p in out.split("\0") if p))
+    return list(found)
+
+
+def changed_lines(root: Path, spans: list, f: str) -> list:
+    """Текст изменённых строк (добавленных и удалённых) файла F во всех диапазонах."""
+    lines = []
+    for span in spans:
+        diff = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color",
+                               span, "--", f], capture_output=True, text=True, check=True).stdout
+        lines += [line[1:] for line in diff.partition("\n@@")[2].splitlines() if line[:1] in ("+", "-")]
+    return lines
+
+
+def is_blank_or_comment(line: str) -> bool:
+    return not line.strip() or line.lstrip().startswith("#")
+
+
+def plain_declaration(line: str, in_sections: set) -> str | None:
+    """Имя проверки, если строка — одно объявление верхнего уровня: нулевой отступ, вне раздела
+    флага, хвост — простая команда: shlex разбирает её целиком (одинокий `\\` переноса он
+    отвергает сам) и операторов оболочки в ней нет."""
+    found = TOP_DECLARATION.match(line)
+    if not found or line in in_sections:
+        return None
+    lexer = shlex.shlex(found.group(2), posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    return None if any(t and set(t) <= SHELL_OPERATORS for t in tokens) else found.group(1)
+
+
+def gates_declarations(root: Path, spans: list, gates_text: str) -> list | None:
+    """Имена из изменённых строк gates.sh, если правка — одни объявления верхнего уровня и
+    комментарии. None — судит прежнее правило: иная строка или правка без строк (бит, имя файла)."""
+    changed = changed_lines(root, spans, GATES)
+    if not changed:
+        return None
+    lines = gates_text.splitlines()
+    in_sections = {line for line, section in zip(lines, line_sections(lines)) if section}
+    names = [plain_declaration(line, in_sections) for line in changed if not is_blank_or_comment(line)]
+    return None if None in names else names
+
+
+def declaration_marks(names: list, checks: list, list_readers: list) -> dict:
+    """Имя проверки → метка правила. Одни комментарии (имён нет) — никто. Удалённое объявление
+    имени в нынешнем gates.sh не имеет — остаются читатели. Объявленный читатель — «объявление ворот»."""
+    marks = {reader: READS_LABEL for reader in list_readers} if names else {}
+    marks.update({c.name: DECLARED_LABEL for c in checks if c.name in names})
+    return marks
 
 
 # Без ключа в данных — глубина 2: звено «файл → вызванный» и ещё одно за ним.
@@ -394,15 +485,17 @@ def tail_fits(tail: str, f: str, names: Counter) -> bool:
 KEY_LINE = re.compile(r"(?:export\s+)?([A-Za-z_]\w*)=")
 
 
-def changed_keys(root: Path, span: str, f: str) -> set | None:
-    """Ключи, чьи строки диапазон правит в F; комментарии и пустые строки — не правка ключа.
-    None — правлена строка не вида КЛЮЧ=значение: по ключам F не судится."""
-    diff = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "-U0", "--no-color",
-                           span, "--", f], capture_output=True, text=True, check=True).stdout
+def changed_keys(root: Path, spans: list, f: str) -> set | None:
+    """Ключи, чьи строки диапазоны правят в F; комментарии и пустые строки — не правка ключа.
+    None — правлена строка не вида КЛЮЧ=значение или правка без строк (бит, имя файла): по
+    ключам F не судится — пустое множество не выбрало бы ни одного читателя."""
+    lines = changed_lines(root, spans, f)
+    if not lines:
+        return None
     keys = set()
-    for line in diff.partition("\n@@")[2].splitlines():
-        text = line[1:].strip()
-        if line[:1] not in ("+", "-") or not text or text.startswith("#"):
+    for line in lines:
+        text = line.strip()
+        if is_blank_or_comment(text):
             continue
         found = KEY_LINE.match(text)
         if not found:
@@ -421,7 +514,7 @@ def narrowed(found: set, keys: set | None, by_word: dict) -> set:
 
 
 def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set, skip: set, ceiling: int,
-             keys_of: dict) -> dict:
+             keys_of: dict, name_readers: bool = False) -> dict:
     """Файл F → имена проверок, которые его читают; F с читателями сверх потолка не раскрывается.
     keys_of: F → изменённые ключи (changed_keys) — читатели сужаются до читателей ключа."""
     population = {str(p.relative_to(root)) for p in who_module().файлы_населения(root)}
@@ -437,6 +530,9 @@ def reads_of(root: Path, checks: list, files: list, graph: dict, always_all: set
         found = narrowed(found, keys_of.get(f), by_word)
         if len(found) > ceiling:
             print(f"читатели: {f} — {len(found)} проверок, судит полный прогон", file=sys.stderr)
+            if name_readers:
+                named = sorted(n for c in found for n in shard_names(c, root))
+                print(f"читатели-имена: {f} — {'|'.join(named)}", file=sys.stderr)
         elif found:
             result[f] = found
     return result
@@ -475,9 +571,10 @@ def live_release_names(root: Path) -> set:
 
 
 def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False,
-        live: bool = False, span: str | None = None) -> list:
+        live: bool = False, spans: list | None = None, name_readers: bool = False) -> list:
     train = train or live
-    checks = parse_checks((root / GATES).read_text(encoding="utf-8"))
+    gates_text = (root / GATES).read_text(encoding="utf-8")
+    checks = parse_checks(gates_text)
     if not checks:
         raise LookupError(f"в {GATES} не разобрано ни одной проверки")
     train_data = load_yaml(root / TRAIN)
@@ -485,7 +582,15 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     inputs = {"mechanism": mechanism_inputs(root), "probes": train_data.get("входы_проб") or {},
               "outside": set(train_data.get("вне_выбора") or ()),
               "own_only": set(train_data.get("очередь_без_входов") or []) if queue else set()}
+    list_readers = list(train_data.get("объявления_читают") or [])
+    absent = sorted(set(list_readers) - {c.name for c in checks})
+    if absent:
+        raise LookupError(f"объявления_читают в {TRAIN}: нет проверки {', '.join(absent)} в {GATES}")
+    declared = gates_declarations(root, spans, gates_text) if spans and GATES in files else None
+    inputs["gates_narrow"] = declared is not None
+    inputs["declared"] = declaration_marks(declared or [], checks, list_readers)
     # Ключ без проверки с таким файлом (проба переименована или удалена) молча не выбирал бы ничего.
+    # И при правке одних объявлений: другого судьи у сироты в очереди нет.
     stale = sorted(set(inputs["probes"]) - {check_file(c.words) for c in checks})
     if stale:
         raise LookupError(f"входы_проб в {TRAIN}: нет проверки с файлом {', '.join(stale)}")
@@ -498,9 +603,10 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"] or c.name in inputs["own_only"]}
     ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
     # Ключи видны только в диффе: у `--файлы` диапазона нет, файл ключей судят все его читатели.
-    by_key = set(train_data.get("читатели_по_ключу") or ()) if span else set()
-    keys_of = {f: changed_keys(root, span, f) for f in files if f in by_key}
-    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling, keys_of)
+    by_key = set(train_data.get("читатели_по_ключу") or ()) if spans else set()
+    keys_of = {f: changed_keys(root, spans, f) for f in files if f in by_key}
+    inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling, keys_of,
+                                 name_readers)
     rows = select(checks, files, always_all, inputs, heavy and not train)
     if not train:
         return rows
@@ -535,19 +641,21 @@ def render(rows: list, names_only: bool, root: Path = ROOT) -> str:
 
 def cli(argv: list) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--диапазон", dest="span")
+    parser.add_argument("--диапазон", dest="spans", action="append")
     parser.add_argument("--файлы", dest="files", nargs="+")
     parser.add_argument("--имена", dest="names", action="store_true")
     parser.add_argument("--всё", dest="heavy", action="store_true")
     parser.add_argument("--поезд", dest="train", action="store_true")
     parser.add_argument("--очередь", dest="queue", action="store_true")
     parser.add_argument("--живое", dest="live", action="store_true")
+    parser.add_argument("--читатели-имена", dest="name_readers", action="store_true")
     parser.add_argument("--корень", dest="root", default=str(ROOT))
     args = parser.parse_args(argv)
     root = Path(args.root)
     try:
-        files = args.files if args.files is not None else changed_files(root, args.span)
-        rows = run(root, files, args.heavy, args.train, args.queue, args.live, args.span)
+        files = args.files if args.files is not None else changed_files(root, args.spans)
+        rows = run(root, files, args.heavy, args.train, args.queue, args.live, args.spans,
+                    args.name_readers)
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
         return 2
@@ -840,6 +948,139 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
     ]
 
 
+# Правка gates.sh одними строками объявления `проверка "имя" …` (6 из 7 самых широких подач
+# очереди 08–10.12) тянула правилом «кто зовёт» 34–38 файлов, где "scripts/gates.sh" — строка
+# стенда или журнала: ≈3380 с медиан на подачу, 59 % стены выбора за 48 ч. Объявление меняет
+# список проверок, а не машину ворот: судят его сама объявленная проверка и читатели списка
+# (`объявления_читают:`). Ключ — данные; без диапазона (`--файлы`) строк не видно — как прежде.
+DECL_TRAIN = STAND_TRAIN + "объявления_читают: [альфа]\n"
+DECL_STALE_TRAIN = STAND_TRAIN + "объявления_читают: [нет-такой]\n"
+
+
+def decl_repo(where: Path, train: str, edit, extra: dict | None = None, mode: bool = False,
+              base: str = STAND_GATES + HUB_GATES_LINE) -> None:
+    """Стенд узла ворот под git: коммит «основа» (gates.sh — base), затем правка gates.sh функцией
+    edit(текст), файлы extra (путь → текст) и, при mode, бит исполнения gates.sh — одним коммитом."""
+    make_stand(where, gates=base, train=train)
+    make_files(where, HUB_FILES)
+    git_in(where, "init", "-q")
+    git_in(where, "add", "-A")
+    git_in(where, "commit", "-q", "-m", "основа")
+    gates = where / GATES
+    gates.write_text(edit(gates.read_text(encoding="utf-8")), encoding="utf-8")
+    make_files(where, extra or {})
+    if mode:
+        gates.chmod(0o755)
+    git_in(where, "add", "-A")
+    git_in(where, "commit", "-q", "-m", "правка")
+
+
+def declaration_cases(tmp: Path) -> list:
+    """(описание, условие): узел gates.sh по строкам объявления."""
+    stands = {
+        "объявление": (DECL_TRAIN, lambda t: t.replace("scripts/epsilon.py\n", "scripts/epsilon.py --x\n")),
+        "удалено": (DECL_TRAIN, lambda t: t.replace("проверка \"гамма\" bash -c 'echo scripts/gamma-thing.py; exit 0'\n", "")),
+        "сирота": (DECL_TRAIN, lambda t: t.replace('проверка "бета" bash scripts/beta.sh\n', "")),
+        "комментарий": (DECL_TRAIN, lambda t: t + "# заметка о проверках\n"),
+        "машина": (DECL_TRAIN, lambda t: t + 'echo "итог"\n'),
+        "продолжение": (DECL_TRAIN, lambda t: t.replace("--продолжение scripts/tail-arg.py", "--продолжение scripts/tail-arg.py --y")),
+        "устаревший": (DECL_STALE_TRAIN, lambda t: t.replace("scripts/epsilon.py\n", "scripts/epsilon.py --x\n")),
+    }
+    plain = 'проверка "эпсилон" python3 scripts/epsilon.py'
+    # Хвосты, которые shlex не разбирает целиком или которые несут машину оболочки: строка тогда
+    # не одно объявление, и судит прежнее правило.
+    for label, tail in (("и", " && echo x"), ("или", " || true"), ("точка с запятой", "; echo x"),
+                        ("документ", " <<EOF"), ("кавычка", " 'незакрыта"), ("перенос", " \\"),
+                        ("решётка в слове", " --x=#1 && echo x")):
+        stands[f"хвост {label}"] = (DECL_TRAIN, lambda t, tail=tail: t.replace(plain + "\n", plain + tail + "\n"))
+    # Объявления блока самотеста ворот (отступ, раздел --selftest) — подделки: их правку судят
+    # читатели самотеста gates.sh, а не объявленная проверка.
+    stands["блок самотеста"] = (DECL_TRAIN, lambda t: t.replace("bash -c 'exit 3'", "bash -c 'exit 0'"))
+    # Нулевой отступ не выводит строку из раздела флага: судит раздел, а не отступ.
+    stands["раздел без отступа"] = (DECL_TRAIN, lambda t: t.replace(
+        "    exit 0\nfi\n", "    exit 0\nпроверка \"подделка\" bash -c 'exit 0'\nfi\n", 1))
+    stands["смесь"] = (DECL_TRAIN, lambda t: t.replace("scripts/epsilon.py\n", "scripts/epsilon.py --x\n")
+                       + 'echo "итог"\n')
+    stands["порядок меток"] = (DECL_TRAIN, lambda t: t.replace("scripts/alpha.py --flag", "scripts/alpha.py --flag --y"))
+    out = {}
+    for label, (train, edit) in stands.items():
+        where = Path(tmp, f"объявления-{label}")
+        decl_repo(where, train, edit)
+        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+    for label, extra, mode in (("бит", None, True), ("с другим файлом", {"scripts/beta.sh": "echo b\n"}, False)):
+        where = Path(tmp, f"объявления-{label}")
+        edit = stands["объявление"][1] if extra else (lambda t: t)
+        decl_repo(where, DECL_TRAIN, edit, extra, mode)
+        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+    # Отступ вне раздела флага (тело условия верхнего уровня) — строка не верхнего уровня.
+    where = Path(tmp, "объявления-отступ вне раздела")
+    decl_repo(where, DECL_TRAIN, lambda t: t.replace("scripts/epsilon.py\nfi\n", "scripts/epsilon.py --x\nfi\n"),
+              base=STAND_GATES + HUB_GATES_LINE + 'if [ -n "${X:-}" ]; then\n'
+              '    проверка "условная" python3 scripts/epsilon.py\nfi\n')
+    out["отступ вне раздела"] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+    order = cli_in(Path(tmp, "объявления-порядок меток"), "--диапазон", "HEAD~1..HEAD", "--очередь")
+    plain = cli_in(Path(tmp, "объявления-объявление"), "--файлы", GATES, "--имена", "--очередь")
+    table = cli_in(Path(tmp, "объявления-объявление"), "--диапазон", "HEAD~1..HEAD", "--очередь")
+    spans = Path(tmp, "объявления-диапазоны")
+    make_stand(spans)
+    git_in(spans, "init", "-q")
+    git_in(spans, "add", "-A")
+    git_in(spans, "commit", "-q", "-m", "основа")
+    for rel in ("scripts/beta.sh", "scripts/alpha.py"):
+        (spans / rel).write_text("# правка\n", encoding="utf-8")
+        git_in(spans, "add", "-A")
+        git_in(spans, "commit", "-q", "-m", rel)
+    two = cli_in(spans, "--диапазон", "HEAD~2..HEAD~1", "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+    ok = lambda name, want: out[name].returncode == 0 and out[name].stdout.strip() == want  # noqa: E731
+    wide = lambda name: out[name].returncode == 0 and "зовёт ворота" in out[name].stdout.strip().split("|")  # noqa: E731
+    readers = load_yaml(ROOT / TRAIN).get("объявления_читают") or []
+    real_checks = parse_checks((ROOT / GATES).read_text(encoding="utf-8"))
+    gates_names = {c.name for c in real_checks}
+    # Файл, несущий регулярку объявления, разбирает строки `проверка "…"` gates.sh — их правка
+    # может его покраснить. Признак достаточный, не необходимый: читатели без регулярки
+    # (стенд-функция `проверка`, прогон gates.sh) этим случаем не проверяются.
+    parsers = {c.name for c in real_checks if (f := check_file(c.words)) and (ROOT / f).is_file()
+               and "проверка\\s" in (ROOT / f).read_text(encoding="utf-8", errors="replace")}
+    tails = [label for label in stands if label.startswith("хвост ")]
+    return [
+        ("БОЛЬНОЙ: правка строки объявления gates.sh — объявленная проверка и читатели объявлений, "
+         "не «зовёт ворота»", ok("объявление", "альфа|эпсилон")),
+        ("удалённое объявление — только читатели объявлений", ok("удалено", "альфа")),
+        ("БОЛЬНОЙ: удалённое объявление оставило ключ входы_проб сиротой — код 2 и имя ключа, "
+         "как без объявлений", out["сирота"].returncode == 2 and "scripts/beta.sh" in out["сирота"].stderr),
+        *((f"объявление с хвостом «{label[6:]}» — не одно объявление: звавшие gates.sh выбраны", wide(label))
+          for label in tails),
+        ("объявление в блоке самотеста gates.sh (отступ, раздел) — прежнее правило", wide("блок самотеста")),
+        ("правка без строк (бит исполнения) — прежнее правило, не пусто", wide("бит")),
+        ("объявление и иная строка в одном диапазоне — прежнее правило", wide("смесь")),
+        ("объявление и правка другого файла — другой файл судят его правила",
+         ok("с другим файлом", "альфа|бета|эпсилон")),
+        ("объявленная проверка из объявления_читают — метка «объявление ворот»",
+         order.returncode == 0 and order.stdout.strip() == "альфа ← объявление ворот ← scripts/gates.sh"),
+        ("боевой release-train.yaml: объявления_читают непуст, каждое имя — проверка gates.sh",
+         bool(readers) and set(readers) <= gates_names),
+        ("боевой: проверка, чей файл разбирает объявления регуляркой `проверка\\s`, — в объявления_читают",
+         bool(parsers) and parsers <= set(readers)),
+        ("объявление с нулевым отступом внутри раздела флага — прежнее правило", wide("раздел без отступа")),
+        ("объявление с отступом вне раздела флага (тело условия) — прежнее правило", wide("отступ вне раздела")),
+        ("правка одних комментариев gates.sh — пусто", ok("комментарий", "")),
+        ("строка не-объявление в gates.sh — прежнее правило: звавшие gates.sh выбраны",
+         out["машина"].returncode == 0 and "зовёт ворота" in out["машина"].stdout.strip().split("|")),
+        ("правка строки-продолжения объявления — не объявление: звавшие gates.sh выбраны",
+         out["продолжение"].returncode == 0 and "зовёт ворота" in out["продолжение"].stdout.strip().split("|")),
+        ("--файлы без диапазона: строк не видно — звавшие gates.sh выбраны, как прежде",
+         plain.returncode == 0 and "зовёт ворота" in plain.stdout.strip().split("|")),
+        ("таблица: объявленная — «объявление ворот», читатель — «читает объявления»",
+         table.returncode == 0
+         and table.stdout.strip() == "альфа ← читает объявления ← scripts/gates.sh"
+                                     "\nэпсилон ← объявление ворот ← scripts/gates.sh"),
+        ("БОЛЬНОЙ: имя в объявления_читают без проверки в gates.sh — код 2 и имя",
+         out["устаревший"].returncode == 2 and "нет-такой" in out["устаревший"].stderr),
+        ("--диапазон дважды (очередь — цепочка диапазонов): файлы обоих", two.returncode == 0
+         and two.stdout.strip() == "альфа|бета"),
+    ]
+
+
 def selftest() -> int:
     with tempfile.TemporaryDirectory(prefix="select-checks-") as tmp:
         root, empty, repo = Path(tmp, "стенд"), Path(tmp, "пустой"), Path(tmp, "репо")
@@ -871,6 +1112,7 @@ def selftest() -> int:
                              (reads, {**READS_FILES, TRAIN: DEPTH_TRAIN.format(depth=1)})):
             make_files(where, files)
         cases += narrow_cases(depth1, depth2, census, census_stale, reads)
+        cases += declaration_cases(Path(tmp))
     failed = [name for name, ok in cases if not ok]
     for name in failed:
         print(f"САМОТЕСТ ПРОВАЛЕН: {name}")
