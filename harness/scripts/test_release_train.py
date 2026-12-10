@@ -2566,7 +2566,7 @@ def case_notes_model_judged(root: Path) -> None:
 
 def case_notes_model_down(root: Path) -> None:
     # Поломка, которую ловит: модель недоступна — поезд встаёт или везёт пакет без записи.
-    s = model_stand(root, "заметки-модель-упала", {"код": 2, "ошибка": "отказ: лимит подписки"})
+    s = model_stand(root, "заметки-модель-упала", {"код": 2, "ошибка": "отказ: модель недоступна"})
     s.go()
     text = sent_notes(s)
     top = text.split("\n## ")[1] if "\n## " in text else ""
@@ -2574,7 +2574,7 @@ def case_notes_model_down(root: Path) -> None:
     check("заметки-модель-упала: поезд едет с черновиком из названий", (1, True, []),
           (len(notes_calls(s)), "Панель не теряет кнопку режима" in top, judged(text, RELEASED_NOTES)))
     check("заметки-модель-упала: train.notes «черновик», причина — отказ модели", ("черновик", True),
-          (rows[-1].get("путь") if rows else None, bool(rows) and "лимит" in str(rows[-1].get("причина", ""))))
+          (rows[-1].get("путь") if rows else None, bool(rows) and "недоступна" in str(rows[-1].get("причина", ""))))
 
 
 def case_notes_no_file_untouched(root: Path) -> None:

@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import date as dt_date
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -43,6 +44,9 @@ sys.path.insert(0, str(HERE))
 import stack_freshness as sf  # noqa: E402 — http_get, recorded_or_live, compare, write_json_atomic
 sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402 — общий писатель карты: блок карточки, лок, сверка id
+import events  # noqa: E402 — журнал событий: update.card, update.installed
+
+SRC = "scripts/update_impact.py"
 
 PAGES_MAX = 5                       # страниц выпусков GitHub за прогон: 31 выпуск claude-code — 2 страницы по 20
 CLASS_ORDER = ("безопасность", "ломающее", "новое", "исправление")
@@ -1133,6 +1137,7 @@ def file_code_card(session, record, part, shape):
     record["карточка"] = card_id
     if cards.блок(session.board.text, card_id):
         print(f"карточка {card_id}: уже_есть")
+        events.emit(SRC, "update.card", "ok", journal="обновления", data={"id": card_id, "уже_есть": True})
         return
     ours = [h for h in record["задетые"] if h["запись"] in versions and (h["ломающий"] or h["имя"] in
                                                                          record["подтверждено_моделью"])]
@@ -1143,8 +1148,10 @@ def file_code_card(session, record, part, shape):
     if session.board.write(card_id, text):
         record["карточка_новая"] = True
         print(f"карточка {card_id}: заведена")
+        events.emit(SRC, "update.card", "ok", journal="обновления", data={"id": card_id, "уже_есть": False})
     else:
         print(f"карточка {card_id}: уже_есть")
+        events.emit(SRC, "update.card", "ok", journal="обновления", data={"id": card_id, "уже_есть": True})
 
 
 def file_review_card(session, record, when):
@@ -1257,6 +1264,24 @@ def rules_path():
                 HERE.parent / "harness" / "config" / "update-impact.yaml")
 
 
+def emit_installed(measurement, parts, session):
+    """Часть встала: замер видит «текущая» не ниже прошлого разбора «по» — событие со сроком от выхода."""
+    rows = {r["имя"]: r for r in measurement.get("части", [])}
+    kinds = {p["имя"]: (p.get("изменения") or {}).get("вид") for p in parts}
+    for name, prev in session.previous.items():
+        row = rows.get(name)
+        kind = kinds.get(name)
+        if not row or not row.get("текущая") or kind not in KINDS:
+            continue
+        if sf.compare(KINDS[kind][0], row["текущая"], prev["по"], session.ctx) < 0:
+            continue
+        released = prev.get("выход_по")
+        days = (session.ctx.now.date() - dt_date.fromisoformat(released[:10])).days if released else None
+        events.emit(SRC, "update.installed", "ok", journal="обновления",
+                    data={"часть": name, "по": prev["по"], "выход_по": released, "сутки": days,
+                          "классы": prev.get("классы", [])})
+
+
 def command_analyse():
     env = sf.build_env()
     registry = sf.load_registry(env.registry_path)
@@ -1275,6 +1300,7 @@ def command_analyse():
     session = Session(ctx, load_rules(rules_path()), env.project_dir, stack_dir / "разбор-кэш", rows, registry.parts,
                       previous=sf.read_state_file(stack_dir / "разбор.json"))
     result = analyse(measurement, registry.parts, session)
+    emit_installed(measurement, registry.parts, session)
     sf.write_json_atomic(stack_dir / "разбор.json", result)
     print(f"разобрано частей {len(result['части'])}, вызовов модели {session.calls}")
     return 0

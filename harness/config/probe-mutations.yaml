@@ -690,7 +690,7 @@
     подмена: из-копии
     мутация:
     - 's@^if \[ "$BEZ_UCHETA_LIMITA" = 0 \] && \[ "$LIFT_AFTER_DELIVERY" = 0 \] \\$@if false \&\& [ "$LIFT_AFTER_DELIVERY" = 0 ] \\@'
-    - 's@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=1 ;;@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=0 ;;@'
+    - 's@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=1; LIMIT_FLAGS+=("$A") ;;@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=0; LIMIT_FLAGS+=("$A") ;;@'
     - 's@if \[ "$NE_DOSYLAT" = 1 \] || \[ "$JA_DOSYL" = 1 \]; then@if true; then@'
     - 's@^    if повод != "limit":$@    if False:@'
     - 's@    return ВЕСТЬ_О_ЛИМИТЕ.format(час=_час(сброс))@    return ВЕСТЬ_О_ЛИМИТЕ_БЕЗ_ЧАСА@'
@@ -3899,7 +3899,7 @@
     мутация:
     - 's/^    _ОБЁРТКА_МЕСТА: _после_разделителя,$//'
     - 's/("write", "withdraw", "inbox") for а in argv\[1:\]/("write", "withdraw") for а in argv[1:]/'
-    - 's/итог.append((shlex.join(нагрузка), имя == _ОБЁРТКА_МЕСТА))/итог.append((shlex.join(нагрузка), False))/'
+    - 's/итог.append((нагрузка, имя == _ОБЁРТКА_МЕСТА))/итог.append((нагрузка, False))/'
     мутация_случай:
     - 'двери поезда под обёрткой (оркестратор): heavy-slot.sh -- python3 train_consent.py write'
     - 'двери поезда под обёрткой: F7: python3 train_consent.py inbox'
@@ -4820,8 +4820,8 @@
     - 's/    if not затронутые:/    if False:/'
     - 's/    if not бумага.is_file():/    if False:/'
     - 's/ or not последняя.get("agent")//'
-    - 's/ or последняя.get("sha256") != sha//'
-    - 's/if (not последняя or последняя.get("источник") != "хук"/if (not последняя/'
+    - 's/ for п in reversed(печати) if п.get("sha256") == sha)/ for п in reversed(печати))/'
+    - 's/if not последняя or последняя.get("источник") != "хук" or not/if not последняя or not/'
     - 's/    if guard.род(последняя.get("model")) != "opus":/    if False:/'
     - 's/ and з.get("агент") == последняя\["agent"\]//'
     - 's/and str(з.get("ts") or "") <= str(последняя.get("ts") or "")/and True/'
@@ -9840,7 +9840,7 @@
     доказательство: python3 scripts/./test_check_security.py
     подмена: из-копии
     мутация:
-    - 's/encoding="utf-8", errors="replace"/text=True/'
+    - 's/^                              capture_output=True, encoding="utf-8", errors="replace",$/                              capture_output=True, text=True,/'
     мутация_случай:
     - 'битый байт роняет гейт Traceback: «B1 --staged: битый байт и shell=True — без Traceback, находка shell-input», «B2 … находок 0», «B3 … соседнее нарушение найдено»'
   scripts/check-secrets.sh:
@@ -14808,8 +14808,8 @@
     - 's@^        refused\[data.get("name")\] = rec.get("outcome") == "refused"$@        refused.setdefault(data.get("name"), rec.get("outcome") == "refused")@'
     - 's@^            if left <= args.hours:$@            if left <= 0:@'
     - 's@^        if args.deadlines:$@        if False:@'
-    - 's@^WATCH_HOURS = 48$@WATCH_HOURS = 24@'
-    - 's@^WATCH_HOURS = 48$@WATCH_HOURS = 1000@'
+    - 's@("QUARANTINE_WATCH_HOURS", WATCH_HOURS) if args.watch@("QUARANTINE_ALERT_HOURS", ALERT_HOURS) if args.watch@'
+    - 's@^        args.hours = float(os.environ.get(key) or config.из_файла(config.путь_harness_conf()).get(key) or default)$@        args.hours = 1000.0@'
     - 's@^        if args.watch:$@        if False:@'
     - 's@^    return SHARD_SUFFIX.sub("", name or "")$@    return name or ""@'
     - 's@^            covered += red\[gate\]$@            covered += 1@'
@@ -17430,11 +17430,9 @@
     мутация:
     - 's@if п.startswith(ПУТИ_КОДА_ХАРНЕСА)@if False@'
     - 's@"harness/scripts/", "harness/config/"@"harness/config/"@'
-    - 's@join(свой_код)}\. Обновление их@join([])}. Обновление их@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ копии сети: ворота правлены здесь, обновление меняет и их, и реестр — в миг раскладки пара одной версии'
     - 'БОЛЬНОЙ СЛУЧАЙ копии сети: ворота правлены здесь, обновление меняет и их, и реестр — в миг раскладки пара одной версии'
-    - 'БОЛЬНОЙ СЛУЧАЙ копии сети: отказ до слияния — пакет не сдвинут, файл назван'
   # Мусор прогона (обновление быстрее и проще, Ф2): дубли и перестановки в данных харнеса не держат постановку.
   scripts/test_update_run_litter.py:
     механизм: scripts/update.py

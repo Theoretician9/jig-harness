@@ -253,6 +253,12 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: stack.question
+  обновления:
+    file: "обновления.jsonl"
+    writers: [scripts/update_impact.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   stream-json-sample:
     file: stream-json-sample.jsonl
     kind: sample
