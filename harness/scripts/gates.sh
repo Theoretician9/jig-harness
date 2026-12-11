@@ -1130,6 +1130,10 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "один судья двух смен" python3 scripts/test_finishing_shift_judges.py
     проверка "тревога входа runner" python3 scripts/test_runner_entry_alarm.py
     проверка "два слоя runner" python3 scripts/test_runner_two_layers.py
+    проверка "коробка runner" python3 scripts/test_runner_sandbox.py
+    проверка "находка обновления: дверь сети" python3 scripts/test_update_finding_door.py
+    проверка "обновление: новые ключи образца" python3 scripts/test_update_config_keys.py
+    проверка "выключатель модуля" python3 scripts/test_module_switch.py
     проверка "хранилище ответов git" python3 scripts/test_git_store.py
     проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
     проверка "секреты: значение, не имя" bash scripts/test_check_secrets_letters.sh
