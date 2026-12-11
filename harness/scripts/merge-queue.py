@@ -199,17 +199,29 @@ class Context:
         self.queue_dir = self.log_dir / "merge-queue"
         # Ключи runner здесь только для решения «звать ли клиент»: назвать другой адрес они не могут,
         # дверь и адрес клиент берёт из паспорта машины сам (закрыта — молча код 10).
-        self.runner_address = values.get("REMOTE_RUNNER", "")
-        self.runner_kinds = values.get("RUNNER_KINDS", "").split()
-        self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
+        self.read_runner_keys(values)
         self.gates_timeout = int(values.get("GATES_RUN_TIMEOUT_SEC") or 5400)
         # Кто судит выбор: «slice» — judge-slice.sh (срез и вид пакета, как у поезда), «legacy» — прежний вызов.
         self.judge = values.get("MQ_JUDGE") or "slice"
         # Спекулятивная пачка (Ф4.3): красная пачка делится на двух местах сразу, хвост за виновной
         # судится поверх зелёной головы в той же пачке. Только локальные ворота: на runner — по-старому.
-        self.speculative = values.get("MQ_SPECULATIVE") == "1" and not self.runner_address
+        self.speculative_key = values.get("MQ_SPECULATIVE") == "1"
         self.heavy_slots = int(values.get("HEAVY_SLOTS") or 4)
         self.slot_package = self.package if self.judge == "slice" else None
+
+    @property
+    def speculative(self) -> bool:
+        return self.speculative_key and not self.runner_address
+
+    def read_runner_keys(self, values: dict) -> None:
+        self.runner_address = values.get("REMOTE_RUNNER", "")
+        self.runner_kinds = values.get("RUNNER_KINDS", "").split()
+        self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
+
+    def refresh_runner_keys(self) -> None:
+        """Слиятель живёт часами, а владелец правит harness.conf (в том числе кнопкой панели):
+        ключи, от которых зависит, где судятся ворота пачки, читаются заново на входе в каждую."""
+        self.read_runner_keys(config.конфиг(config.путь_harness_conf()))
 
 
 OUT = sys.stdout
@@ -1152,6 +1164,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     """Ворота на вершине ветки во временном дереве: pre-commit-gate, затем выбор по файлам
     диапазонов spans (по умолчанию — ветки, base..tip). Зелёная запись хука на то же дерево
     против текущего master снимает только pre-commit: выбор хук не гонял. Дерево снимается всегда."""
+    ctx.refresh_runner_keys()
     beat(ctx)
     same = checked_tree(ctx, tip)
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""

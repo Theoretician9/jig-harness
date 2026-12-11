@@ -19031,6 +19031,16 @@
     - 'deliver_merged зовёт перезапуск панели'
     - 'удалённый файл панели — тоже перезапуск'
     - 'ветка задела scripts/lib/ — тоже перезапуск'
+  scripts/test_merge_queue_refresh.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_refresh.py
+    подмена: MERGE_QUEUE_PY
+    мутация:
+    - 's@^    ctx\.refresh_runner_keys\(\)$@    pass@'
+    - 's@^        self\.read_runner_keys\(config\.конфиг\(config\.путь_harness_conf\(\)\)\)$@        pass@'
+    мутация_случай:
+    - 'пачка после правки на B: ворота на runner'
+    - 'следующая пачка после правки на C: тень'
   # Постоянный прогон master (Ф3.3 поезда всегда зелёного master): мутации демона и покрытия.
   scripts/test_master_gates.py:
     механизм: harness/demons/master-gates.sh
