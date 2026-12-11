@@ -189,12 +189,17 @@ def sweep(root: Path, now_ns: int) -> None:
     for run_id in stale_ids(os.listdir(jobs) if jobs.is_dir() else [], now_ns):
         if not unit_loaded(run_id):
             (jobs / run_id).unlink(missing_ok=True)
-    for kind in ("results", "run"):
-        where = root / kind
-        names = os.listdir(where) if where.is_dir() else []
-        for run_id in stale_ids(names, now_ns):
-            if not (root / "jobs" / run_id).exists():
-                shutil.rmtree(where / run_id, ignore_errors=True)
+    # Возраст итога и рабочего каталога — по mtime, не по эпохе в id: id ставится при постановке в
+    # очередь, а итог кладёт сборщик позже; по id уборка соседнего старта сносила свежий итог.
+    # Нет итога — судит mtime run/<id>. Загруженный юнит — прогон идёт, его не трогаем.
+    for run_id in sorted(set(os.listdir(root / "results") if (root / "results").is_dir() else [])
+                         | set(os.listdir(root / "run") if (root / "run").is_dir() else [])):
+        if not ENTRY.valid_id(run_id) or (root / "jobs" / run_id).exists() or unit_loaded(run_id):
+            continue
+        stamp = next(p for p in (root / "results" / run_id, root / "run" / run_id) if p.is_dir())
+        if now_ns - stamp.stat().st_mtime_ns > STALE_SEC * 10**9:
+            for kind in ("results", "run"):
+                shutil.rmtree(root / kind / run_id, ignore_errors=True)
     for name in ENTRY.REPOS:
         repo = root / "repo" / f"{name}.git"
         if not repo.is_dir():

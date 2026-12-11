@@ -77,7 +77,13 @@ def run_step(step: dict, project: Path, log: Path, ceiling) -> int:
     """Одна ступень в своей группе процессов. Вывод всей группы пишется в log до последнего
     писателя, поэтому после ступени группа снимается целиком: переживший лидера внук держал бы
     трубу, а значит и прогон."""
-    env = {**os.environ, "HARNESS_IN_CHECKS_SLICE": "1"} if step["имя"] == "мутации" else None
+    # У runner-sN в passwd HOME=/nonexistent: пробам с TemporaryDirectory(dir=~) нужен записываемый HOME.
+    # Он внутри w (не в project), чтобы не грязнить дерево ворот.
+    home = project.parent / "home"
+    home.mkdir(exist_ok=True)
+    env = {**os.environ, "HOME": str(home)}
+    if step["имя"] == "мутации":
+        env["HARNESS_IN_CHECKS_SLICE"] = "1"
     proc = subprocess.Popen(step_argv(step), cwd=project, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     with open(log, "wb") as sink:

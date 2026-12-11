@@ -18008,7 +18008,7 @@
     мутация:
     - 's@^        if name == "pre-commit" and code != 0:@        if False:@'
     - 's@proc.wait(timeout=ceiling)@proc.wait()@'
-    - 's@"HARNESS_IN_CHECKS_SLICE": "1"@"HARNESS_IN_CHECKS_SLICE": "0"@'
+    - 's@env\["HARNESS_IN_CHECKS_SLICE"\] = "1"@env["HARNESS_IN_CHECKS_SLICE"] = "0"@'
     - 's@"[|]".join(step\["имена"\])@",".join(step["имена"])@'
     - 's@os.killpg(pgid, signal.SIGKILL)@os.kill(pgid, signal.SIGKILL)@'
     - 's@"|".join(step\["имена"\]), "--всё"\]@"|".join(step["имена"])]@'
@@ -18206,6 +18206,33 @@
     - 's@^REQUIRED = ("id", "вид", \*SHAS, "вход", @REQUIRED = ("id", "вид", *SHAS, @'
     мутация_случай:
     - '(з) задание без «вход» — отказ со словом «вход»'
+  # Коробка runner: HOME ступени, уборка по mtime итога, сборщик без run/<id>.
+  scripts/test_runner_sandbox.py#home:
+    механизм: harness/runner/runner-run
+    доказательство: python3 scripts/test_runner_sandbox.py
+    подмена: из-копии
+    мутация:
+    - 's@^    env = {\*\*os.environ, "HOME": str(home)}$@    env = {**os.environ}@'
+    мутация_случай:
+    - '(д) HOME ступени — внутри run/<id>/w, не в w/project'
+  scripts/test_runner_sandbox.py#sweep:
+    механизм: harness/runner/runner-job
+    доказательство: python3 scripts/test_runner_sandbox.py
+    подмена: из-копии
+    мутация:
+    - 's@^        if now_ns - stamp.stat().st_mtime_ns > STALE_SEC \* 10\*\*9:$@        if now_ns - int(run_id.rsplit("-", 1)[1]) > STALE_SEC * 10**9:@'
+    - 's@ or (root / "jobs" / run_id).exists() or unit_loaded(run_id):$@ or (root / "jobs" / run_id).exists():@'
+    мутация_случай:
+    - '(у) старый id, свежий итог: results/<id> и run/<id> пережили уборку'
+    - '(у) старый id, юнит загружен: не тронут'
+  scripts/test_runner_sandbox.py#collect:
+    механизм: harness/runner/runner-collect
+    доказательство: python3 scripts/test_runner_sandbox.py
+    подмена: из-копии
+    мутация:
+    - 's@^    shutil.rmtree(run, ignore_errors=True)$@    shutil.rmtree(run)@'
+    мутация_случай:
+    - '(с) run/<id> снят соседом: код 0'
   # Ключи предмета (диапазон, трейлеры) уезжают в среду задания, но паспорт_sha их не берёт.
   scripts/test_merge_queue_runner.py#subject_keys:
     механизм: scripts/remote-run.py

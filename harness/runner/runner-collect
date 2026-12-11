@@ -181,7 +181,8 @@ def collect(root: Path, run_id: str, service: dict, limit_bytes: int, group: str
             shutil.chown(path, group=group)
     temp.rename(results / run_id)
     job_path.unlink()
-    shutil.rmtree(run)
+    # run/<id> могла снять уборка соседнего старта между rename итога и этим местом; итог уже на месте.
+    shutil.rmtree(run, ignore_errors=True)
 
 
 def selftest() -> int:
