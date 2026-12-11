@@ -362,6 +362,11 @@ done
 проверка "вход: тот же аккаунт после старта" python3 scripts/test_login_after_start_same_account.py
 проверка "вход: организация без прямого запроса" python3 scripts/test_login_organization_without_api.py
 проверка "аккаунт: лимит из потока CLI" python3 scripts/test_limit_from_stream.py
+# Пробы без вызывающего (паспорт обещал ворота или «по вызову», строки не было) —
+# «кто зовёт» и «население кода» краснели на master 11.12.
+проверка "аккаунт: автопереход — живой ответ" python3 scripts/test_account_auto_live_limit.py
+проверка "модули харнеса: сторож" python3 scripts/test_check_module_coverage.py
+проверка "страница архитектуры: сверка" python3 scripts/test_check_architecture_html_coverage.py
 проверка "кто зовёт"      python3 scripts/check-who-calls.py
 # Мера Ф2 ревизии: население — ВСЕ .py/.sh харнеса (193), а не только
 # механизмы реестра. Печатает СПИСОК: инструменты смены, живых только через

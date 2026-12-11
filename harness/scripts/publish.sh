@@ -152,6 +152,20 @@ PY
 # владелец сказал про выпуск целиком. Честность держится оглаской: журнал
 # публикации и список непроверенных в канал владельцу, статус done не ставится.
 # $1=каталог журнала, $2=список непроверенных; 0 — пропуск по записи, иначе 1.
+# Владельцу непроверенное называют названиями задач, не номерами карточек: разбор один,
+# в release_draft.py, им же пользуется поезд (release-train.py).
+# Разбор названий упал — владельцу уходят номера карточек (первое слово строки): пустой хвост
+# вести о непроверенном был бы молчаливой публикацией (И-4).
+nazvaniya_neproverennyh() { # stdin=строки «id (статус …)» → «N — название; … и ещё K»
+    local ids
+    ids=$(cat)
+    # -I не пускает каталог скрипта в путь: lib вставлен явно, чтобы release_draft нашёл release_notes.
+    printf '%s\n' "$ids" | python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import release_draft
+sys.exit(release_draft.main([sys.argv[0], "waiting", *sys.argv[2:]]))' "$SCRIPTS_REAL/lib" "$PROJECT_DIR/dev-map.yaml" \
+        "$PROJECT_DIR/docs/dev-map-archive.yaml" 10 2>/dev/null \
+        || printf '%s\n' "$ids" | awk 'NF {printf "%s%s", sep, $1; sep=", "} END {print ""}'
+}
+
 propustit_statusy_po_slovu() {
     local katalog="$1" spisok="$2" slovo
     slovo=$(proverit_zapis_propuska "$katalog" 2>/dev/null) || return 1
@@ -160,7 +174,7 @@ propustit_statusy_po_slovu() {
     say "замок 3 · статусы пропущены по слову владельца «$slovo»; уезжает непроверенное — $(printf '%s\n' "$spisok" | grep -c .) задач(и):"
     printf '%s\n' "$spisok" | sed 's/^/  • /'
     [ "$CHECK_ONLY" = 1 ] && return 0
-    bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову «$slovo». В публичную ветку уезжает непроверенное тобой: $(printf '%s\n' "$spisok" | sed 's/ (статус.*//' | paste -sd, | sed 's/,/, /g')" >/dev/null 2>&1 || true
+    bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову «$slovo». В публичную ветку уезжает непроверенное тобой: $(printf '%s\n' "$spisok" | nazvaniya_neproverennyh)" >/dev/null 2>&1 || true
 }
 
 # Полные ворота идут десятки минут; если последняя ПОЛНАЯ строка итога (режим
@@ -362,7 +376,7 @@ TRAIN_JOURNAL="release-train.jsonl"
 TRAIN_CONFIG="harness/config/release-train.yaml"
 TRAIN_STATE=""
 TRAIN_SLICE_PROJECT="" TRAIN_SLICE_PACKAGE="" TRAIN_PREV_TAG="" TRAIN_PREV_PROJECT="" TRAIN_PREV_LINK=""
-TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION="" TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED=""
+TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES="" TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_LIVE_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION="" TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED="" TRAIN_FINDINGS=""
 TRAIN_GATES=""
 TRAIN_LIVE_RED_NAMES=""
 TRAIN_STARTED=0
@@ -693,7 +707,7 @@ train_record() { # $1=каталог журнала $2=код хода
     pola=$(python3 -I - "${TRAIN_STATE:-отказ}" "$2" "$TRAIN_SLICE_PROJECT" \
         "$TRAIN_SLICE_PACKAGE" "$TRAIN_PREV_TAG" "$TRAIN_PREV_PROJECT" "$TRAIN_PREV_LINK" "$RELEASE_TAG" \
         "$TRAIN_SELECTED" "$TRAIN_RED" "$TRAIN_CORE" "$TRAIN_SEC_CORE" "$TRAIN_SEC_SELECTION" \
-        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" \
+        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" "${TRAIN_FINDINGS:-}" \
         <<'PY'
 import json, sys
 п = sys.argv[1:]
@@ -703,7 +717,8 @@ print(json.dumps({"состояние": п[0], "код": число(п[1]), "с�
                   "выбрано": число(п[8]), "красных": число(п[9]), "ядро": п[10],
                   "секунды": {"ядро": число(п[11]), "выбор": число(п[12]), "всего": число(п[13])},
                   "ворота": п[14], "красные": п[15], "в_карантине": число(п[16]),
-                  "журнал_ворот": п[17], "в_карантине_имена": п[18], "зачтено": число(п[19])}, ensure_ascii=False))
+                  "журнал_ворот": п[17], "в_карантине_имена": п[18], "зачтено": число(п[19]),
+                  "находки": [x for x in п[20].split("\n") if x]}, ensure_ascii=False))
 PY
     ) || { say "ВНИМАНИЕ: строка хода поезда не собрана"; return 0; }
     HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.step "$ishod" --json "$pola"
@@ -1146,6 +1161,9 @@ build_in_scratch() { # $1=режим опубликовать_сборку → �
 # вердикт, видный за минуты, не должен ждать 80 минут ворот.
 CHECKLIST_FINDINGS=()
 CHECKLIST_WAIVER_MARGIN_SEC=3600
+# Предел длины одной находки в журнале хода: суть читается с первой строки, а хвост находки
+# (списки файлов, трассы) раздувает строку события, которую читают люди и разборщики.
+CHECKLIST_FINDING_MAX=200
 
 checklist_add() { # $1=метка замка $2=вывод отказа: первая строка — суть, остальное — подробности
     local first rest
@@ -1622,6 +1640,17 @@ if [ "${1:-}" = "--selftest" ]; then
     else
         echo "  ПЛОХО самотест разбора статусов витрины не прошёл"; ok=0
     fi
+    # БОЛЬНОЙ СЛУЧАЙ 4: разбор названий упал — владельцу всё равно уходят номера карточек, а не
+    # пустой хвост «…тобой, » (весть «публикую по твоему слову» без списка непроверенного — И-4).
+    NAZV_DVOR=$(mktemp -d); mkdir -p "$NAZV_DVOR/lib"
+    printf 'raise SystemExit(1)\n' > "$NAZV_DVOR/lib/release_draft.py"
+    NAZV_VYVOD=$(printf 'hr.x (статус test)\n' | SCRIPTS_REAL="$NAZV_DVOR" PROJECT_DIR="$NAZV_DVOR" nazvaniya_neproverennyh 2>/dev/null || true)
+    if printf '%s' "$NAZV_VYVOD" | grep -q 'hr.x'; then
+        echo "  ок    разбор названий упал — владельцу уходят номера карточек, хвост не пуст"
+    else
+        echo "  ПЛОХО разбор названий упал, а хвост вести пуст: «$NAZV_VYVOD»"; ok=0
+    fi
+    rm -rf "$NAZV_DVOR"
     # Далёкое будущее: задач нет — и замок обязан молчать, а не выдумывать.
     if [ -z "$(непроверенные_с "$(date -d '1 day' +%Y-%m-%dT%H:%M:%S)")" ]; then
         echo "  ок    задач после момента нет — замок молчит"
@@ -1729,6 +1758,8 @@ if [ "${1:-}" = "--selftest" ]; then
         local d="$1"
         mkdir -p "$d/проект/scripts" "$d/лог"
         printf '#!/bin/sh\necho "$1" >> "%s/ушло"\n' "$d" > "$d/проект/scripts/tg_send.sh"
+        ln -sfn "$SCRIPTS_REAL/lib" "$d/проект/scripts/lib"
+        printf -- '- id: задача-а\n  title: Первая задача\n- id: задача-б\n  title: Вторая задача\n' > "$d/проект/dev-map.yaml"
         [ -n "$2" ] && printf '%s' "$2" > "$d/лог/publish-gates-waiver.json"
         ( PROJECT_DIR="$d/проект" SCRIPTS_REAL="$d/проект/scripts" CHECK_ONLY=0 propustit_statusy_po_slovu "$d/лог" $'задача-а (статус test)\nзадача-б (статус test)' 2>&1 ); echo "rc=$?"
     }
@@ -1739,7 +1770,7 @@ if [ "${1:-}" = "--selftest" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: статусы с просроченной записью — замок 3 не снят"
     else echo "  ПЛОХО просроченная запись сняла статусы: ${OUT:0:150}"; ok=0; fi
     OUT=$(proba_statusy "$T/с3" "$(zapis_propuska -60 3600)"); if printf '%s' "$OUT" | grep -q 'rc=0' \
-       && grep -q 'задача-а, задача-б' "$T/с3/ушло" && grep -q 'статусы пропущены по слову владельца «без прогона полного»' "$T/с3/лог/publish.log"; then
+       && grep -q 'Первая задача; Вторая задача' "$T/с3/ушло" && grep -q 'статусы пропущены по слову владельца «без прогона полного»' "$T/с3/лог/publish.log"; then
         echo "  ок    запись о пропуске — статусы пропущены, список ушёл владельцу, строка в журнале"
     else echo "  ПЛОХО статусы по записи: ${OUT:0:150}"; ok=0; fi
 
@@ -2792,7 +2823,9 @@ if [ "$CHECK_ONLY" = 1 ] || [ "$TRAIN" = 1 ]; then
         say "ОТКАЗ: чек-лист выпуска: находок ${#CHECKLIST_FINDINGS[@]} — ворота не начаты"
         TRAIN_STATE="чек-лист"
         # Причина отказа — в train.step, а не только в текстовом логе: метка замка каждой находки.
+        # метка находки — в «красные» (имена), метка с сутью (первая строка) — в «находки»
         TRAIN_RED_NAMES=$(for f in "${CHECKLIST_FINDINGS[@]}"; do echo "${f%% — *}"; done | sort -u | paste -sd, - | sed 's/,/, /g')
+        TRAIN_FINDINGS=$(for f in "${CHECKLIST_FINDINGS[@]}"; do l="${f%%$'\n'*}"; l="${l/ — /: }"; printf '%s\n' "${l:0:$CHECKLIST_FINDING_MAX}"; done)
         exit 1
     }
 fi
@@ -2910,7 +2943,7 @@ fi
 if [ -n "$PENDING" ] && [ "$PO_SLOVU" = 1 ]; then
     say "ПО СЛОВУ ВЛАДЕЛЬЦА: уезжает непроверенное им — $(printf '%s\n' "$PENDING" | grep -c .) задач(и):"
     printf '%s\n' "$PENDING" | sed 's/^/  • /'
-    SPISOK=$(printf '%s\n' "$PENDING" | sed 's/ (статус.*//' | paste -sd', ')
+    SPISOK=$(printf '%s\n' "$PENDING" | nazvaniya_neproverennyh)
     bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову. В публичную ветку уезжает непроверенное тобой: $SPISOK" >/dev/null 2>&1 || true
     PENDING=""
 fi

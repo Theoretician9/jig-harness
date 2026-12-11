@@ -677,8 +677,9 @@ def case_state2_green(root: Path) -> None:
     msgs = [m for m in s.messages() if "Выпуск" in m]
     check("сост2: владельцу одна весть — итог выпуска", 1, len(s.messages()))
     # Оглашение замка 3: непроверенное едет и названо (И-4), состав — числом.
-    check("сост2: сообщение — тег, «2 задач», «не проверено тобой 1», hr.b", True,
-          len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "не проверено тобой 1", "hr.b"))
+    check("сост2: сообщение — тег, «2 задач», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
+          len(msgs) == 1 and has(msgs[0], "v0.2.0", "2 задач", "Ждут твоей проверки: 1 — непроверенная")
+          and "hr." not in msgs[0])
     check("сост2: «на» строки — логическое время хода", at("12:05"), day.get("на"))
 
 
@@ -799,8 +800,9 @@ def case_departure_message(root: Path) -> None:
     s.go()
     msgs = s.messages()
     # Весть одна — итог хода: «ушёл» до publish.sh при отказе чек-листа шла парой с «не ушёл».
-    check("весть-выхода: одна весть — итог «Выпуск v0.2.0: 2 задач, не проверено тобой 1: hr.b»", True,
-          len(msgs) == 1 and msgs[0].startswith("Выпуск v0.2.0:") and has(msgs[0], "2 задач", "не проверено тобой 1", "hr.b"))
+    check("весть-выхода: одна весть — итог «Выпуск v0.2.0: 2 задач», «Ждут твоей проверки: 1 — непроверенная», без hr.", True,
+          len(msgs) == 1 and msgs[0].startswith("Выпуск v0.2.0:")
+          and has(msgs[0], "2 задач", "Ждут твоей проверки: 1 — непроверенная") and "hr." not in msgs[0])
     check("весть-выхода: ни вопроса, ни просьбы ответить", False,
           any(word in m for m in msgs for word in ("ответь", "?", "перезапусти", "Стоп")))
     long = Stand(root, "весть-длинная")
@@ -2229,6 +2231,99 @@ def case_notes_drafted(root: Path) -> None:
     check("заметки-черновик: прошлая запись цела под новой", True, "## 2026-11-17 — Выпуск 0.1.0" in text)
 
 
+def case_release_message_single(root: Path) -> None:
+    # Дефект 10.12 19:48–19:49: на выпуск v0.20.0 владельцу ушли две вести — список id от поезда
+    # и «Что нового» руками смены. Владелец: «это разве не одно и тоже?», «мне надо там тоже по
+    # человечески». Поломка, которую ловит: весть без «Что нового» (смена допишет вторую);
+    # хвост проверки номерами карточек, а не названиями; две вести на выпуск.
+    s = notes_stand(root, "весть-одна")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    msgs = s.messages()
+    text = msgs[0] if msgs else ""
+    check("весть-одна: на выпуск ровно одна весть", 1, len(msgs))
+    check("весть-одна: в ней «Что нового» — пункты записи выпуска", True,
+          has(text, "Что нового", "Панель не теряет кнопку режима", "Поезд сам пишет запись о выпуске"))
+    check("весть-одна: хвост — сколько ждёт проверки, названиями", True,
+          has(text, "Ждут твоей проверки: 4", "и ещё 2"))
+    check("весть-одна: ни одного номера карточки вида hr.xxx", [], re.findall(r"\bhr\.[a-z-]+", text))
+    # Слово владельца 20:16: «в одном месте делалось то что дублируется» — весть о выпуске шлёт
+    # один зов в коде; разбор — по тексту механизма, пустой разбор = провал.
+    senders = re.findall(r"say\(ctx, f\"Выпуск ", TRAIN.read_text(encoding="utf-8"))
+    check("весть-одна: в поезде ровно один зов вести о выпуске", 1, len(senders))
+
+
+def case_release_message_limit(root: Path) -> None:
+    # Поломка, которую ловит: «Что нового» длинным выпуском перерастает предел сторожа канала
+    # (1200 знаков) — tg_send.sh весть отменяет, и владелец не узнаёт о выпуске вовсе.
+    s = Stand(root, "весть-предел", package_after=False, notes=RELEASED_NOTES)
+    rows = [f'      - {{id: hr.long-{n:02d}, status: test, title: "Длинное название задачи номер {n:02d}'
+            f' о том, как поезд везёт выпуск владельцу", глубина: {{характер: разработка}}}}' for n in range(30)]
+    (s.proj / "dev-map.yaml").write_text("lines:\n  - id: harness\n    tasks:\n" + "\n".join(rows) + "\n",
+                                         encoding="utf-8")
+    for n in range(30):
+        s.add_slice(f"hr.long-{n:02d}")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    msgs = s.messages()
+    text = msgs[0] if msgs else ""
+    check("весть-предел: одна весть, в ней «Что нового», не длиннее 1200 знаков", (1, True, True),
+          (len(msgs), "Что нового" in text, 0 < len(text) <= 1200))
+    # Ревью П2: обрезка с конца срезала хвост «Ждут твоей проверки» — оглашение непроверенного
+    # (И-4) пропадало молча. Поломка, которую ловит: хвост проверки срезан или обрублен; счёт в
+    # нём не 30; «Что нового» обрублен посреди названия, а не урезан пунктами с «и ещё».
+    # Заглушка канала склеивает переводы строк в пробелы — разбор по словам, не по «\n».
+    news, _, tail = text.partition("Ждут твоей проверки: ")
+    shown = len(re.findall(r"Длинное название задачи номер \d\d о том, как поезд везёт выпуск владельцу", tail))
+    more = re.search(r" и ещё (\d+)\.\s*$", tail)
+    check("весть-предел: хвост «Ждут твоей проверки: 30 — …» цел, названо + «и ещё K» = 30",
+          (True, True, 30), (tail.startswith("30 — "), text.rstrip().endswith("."),
+                             shown + (int(more.group(1)) if more else 0)))
+    check("весть-предел: ни одного обрубленного названия — каждое начатое дописано до конца",
+          text.count("Длинное название"), text.count("выпуск владельцу"))
+    check("весть-предел: «Что нового» урезан пунктами — в нём «и ещё»", True,
+          "Что нового" in news and " и ещё " in news.partition("Что нового")[2])
+
+
+def case_release_message_green_slice(root: Path) -> None:
+    # Ревью П1: выпуск на ПРОШЛОМ зелёном срезе называл в «Ждут твоей проверки» задачи СВЕЖЕГО
+    # (красного) среза — состав считался по prev..голова, а уехал зелёный срез. Поломка, которую
+    # ловит: хвост проверки по свежему срезу; хвост без задачи, которая уехала зелёным срезом.
+    s = Stand(root, "весть-зелёный")
+    (s.proj / "dev-map.yaml").write_text(
+        "lines:\n  - id: harness\n    tasks:\n"
+        "      - {id: hr.a, status: test, title: задача зелёного среза}\n"
+        "      - {id: hr.b, status: test, title: задача красного среза}\n", encoding="utf-8")
+    s.green_slice(s.p1, s.s1)
+    s.plan({"head": {"состояние": "красный выбор", "красные": "проба-икс"},
+            s.p2: {"состояние": "красный выбор", "красные": "проба-икс"},
+            s.p1: {"состояние": "выпущен", "тег": "v0.2.0"}})
+    s.go()
+    msgs = s.said()
+    text = msgs[0] if msgs else ""
+    check("весть-зелёный: выпуск на срезе P1, одна весть", ([["--поезд", s.p2], ["--поезд", s.p1]], 1),
+          (s.published_args(), len(msgs)))
+    check("весть-зелёный: ждёт проверки задача зелёного среза, задачи красного среза в вести нет",
+          (True, False), ("Ждут твоей проверки: 1 — задача зелёного среза" in text, "задача красного среза" in text))
+
+
+def case_waiting_same_titles(root: Path) -> None:
+    # Ревью П3: у двух карточек одно название — sections его не повторяет, а «и ещё» считалось от
+    # числа карточек и завышалось. K = (исправлено + добавлено − показанные) + служебные.
+    # Поломка, которую ловит: «и ещё» от len(ids); служебные выпали из «ещё».
+    sys.path.insert(0, str(LIB))
+    import release_draft
+    tasks = {"a": {"id": "a", "title": "Икс"}, "b": {"id": "b", "title": "Икс"},
+             "c": {"id": "c", "title": "Игрек"}, "d": {"id": "d", "title": "Зет"},
+             "e": {"id": "e", "title": "Дубль-вэ"}}
+    check("ждут-одинаковые: 5 карточек, 4 названия, показано 3 — «и ещё 1»",
+          "5 — Икс; Игрек; Зет и ещё 1", release_draft.waiting(list("abcde"), tasks, 3))
+    check("ждут-одинаковые: служебная (нет в карте) входит в «ещё»",
+          "6 — Икс; Игрек; Зет и ещё 2", release_draft.waiting([*"abcde", "x"], tasks, 3))
+    check("ждут-одинаковые: все названия показаны — без «и ещё»",
+          "2 — Икс", release_draft.waiting(["a", "b"], tasks, 3))
+
+
 def case_notes_queue_busy_no_wait(root: Path) -> None:
     # Простой 06.12 с 10:50: запись ждала замок очереди слияния 120 с и отказывала «очередь
     # слияния занята» — при вечно занятой очереди поезд не ехал вовсе.
@@ -2712,7 +2807,7 @@ CASES = (case_stand_alive,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_always, case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_overload_edges,
-         case_notes_drafted, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
+         case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,

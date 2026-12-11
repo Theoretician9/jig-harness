@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import release_notes
@@ -80,6 +81,18 @@ def sections(ids: list[str], tasks: dict) -> tuple[list[str], list[str], int]:
         if title not in target:
             target.append(title)
     return fixed, added, service
+
+
+def waiting(ids: list[str], tasks: dict, shown: int) -> str:
+    """«N — название; название и ещё K»: чем владельцу называть непроверенные карточки. K — названия,
+    не поместившиеся в shown, и служебные (названия у них нет); одинаковые названия — одно."""
+    fixed, added, service = sections(ids, tasks)
+    titles = fixed + added
+    names = titles[:shown]
+    if not names:
+        return f"{len(ids)} (служебные)"
+    more = len(titles) - len(names) + service
+    return f"{len(ids)} — " + "; ".join(names) + (f" и ещё {more}" if more else "")
 
 
 def entry(date: str, version: str, fixed: list[str], added: list[str], service: int) -> str:
@@ -176,3 +189,18 @@ def insert_top(text: str, new_entry: str) -> str:
     if cut < 0:
         return text.rstrip("\n") + "\n\n" + new_entry
     return text[:cut + 1] + new_entry + "\n" + text[cut + 1:]
+
+
+def main(argv: list[str]) -> int:
+    """`waiting <карта> <архив> <показать>`: id карточек со стандартного входа (первое слово строки) —
+    текст «N — названия» для канала; им же пользуется publish.sh."""
+    if len(argv) != 5 or argv[1] != "waiting":
+        print(main.__doc__)
+        return 2
+    ids = [line.split()[0] for line in sys.stdin.read().splitlines() if line.strip()]
+    print(waiting(ids, tasks_by_id(Path(argv[2]), Path(argv[3])), int(argv[4])))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

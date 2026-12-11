@@ -67,6 +67,10 @@ QUEUE_PENDING = ("заявки", "взяты", "держатся")
 BUSY_WORD = "уже идёт"
 STOP_REASON = train_consent.STOP_REASON
 SHOWN_IDS = 10
+# Жёсткий предел сообщения владельцу (знаков): длиннее сторож канала весть отменяет, и владелец не
+# узнаёт о выпуске. Носитель предела — строка «потолки: … жёсткий=1200» в память/TONE.md, которую
+# читает сторож канала; здесь число продублировано: поезд режет весть сам, по смыслу, до отправки.
+CHANNEL_LIMIT = 1200
 NOTES_FILE = release_notes.ИМЯ_ФАЙЛА
 # Сообщения коммитов поезда в файле заметок пакета: до 06.12 поезд коммитил запись в пакет, эти
 # коммиты остались в истории — по ним поезд отличает свою старую запись от записи смены.
@@ -353,10 +357,41 @@ def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:
 
 
 def composition_text(ids: list[str], unverified: list[str]) -> str:
-    # Весть обязана влезть в предел сторожа канала (1200 знаков): весь список id его превышал.
+    """Сухой прогон для разработчика: номера карточек нужны ему, владельцу состав называет announce."""
     more = f" и ещё {len(unverified) - SHOWN_IDS}" if len(unverified) > SHOWN_IDS else ""
     tail = f": {', '.join(unverified[:SHOWN_IDS])}{more}" if unverified else ""
     return f"{len(ids)} задач, не проверено тобой {len(unverified)}{tail}"
+
+
+def release_news(ctx: Context, notes: str | None, unverified: list[str], room: int) -> str:
+    """Хвост вести о выпуске, не длиннее room знаков: «Ждут твоей проверки» — названиями, а не
+    номерами карточек (владельцу номер ничего не говорит) — идёт целиком, потому что непроверенное
+    нельзя терять (И-4); «Что нового» урезается пунктами до остатка с припиской «и ещё K»."""
+    waiting = (f"\n\nЖдут твоей проверки: "
+               f"{release_draft.waiting(unverified, tasks_of(ctx.project), SHOWN_IDS)}.") if unverified else ""
+    entries = release_notes.записи(notes or "")
+    points = [(name, point) for name, items in (entries[0][1] if entries else {}).items() for point in items]
+    for kept in range(len(points), 0, -1):
+        news = news_text(points[:kept], len(points) - kept)
+        if len(news) + len(waiting) <= room:
+            return news + waiting
+    return waiting
+
+
+def news_text(points: list[tuple[str, str]], hidden: int) -> str:
+    """«Что нового»: по строке на раздел, пункты через «; »; hidden — сколько пунктов не вошло."""
+    by_section: dict[str, list[str]] = {}
+    for name, point in points:
+        by_section.setdefault(name, []).append(point)
+    lines = [f"{name}: {'; '.join(items)}" for name, items in by_section.items()]
+    return "\n\nЧто нового:\n" + "\n".join(lines) + (f" и ещё {hidden}" if hidden else "")
+
+
+def announce(ctx: Context, tag: str, lead: str, notes: str | None, unverified: list[str]) -> None:
+    """Единственная весть владельцу о выпуске: сторож канала не пропускает длиннее предела,
+    поэтому «Что нового» подгоняется под остаток."""
+    news = release_news(ctx, notes, unverified, CHANNEL_LIMIT - len(f"Выпуск {tag}: {lead}"))
+    say(ctx, f"Выпуск {tag}: {lead}{news}")
 
 
 def publish(ctx: Context, package_sha: str = "", notes: str | None = None) -> tuple[dict, str]:
@@ -538,9 +573,7 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
     package_head, project_head = now["срез_пакета"], now["срез_проекта"]
     ids, unverified = composition(ctx, prev["срез_проекта"], project_head)
     base = {"прошлый_тег": prev["тег"], "задач": len(ids), "не_проверено": len(unverified)}
-    structure = composition_text(ids, unverified)
-    if again:
-        structure = f"{again} на срезе {package_head[:7]}: {structure}"
+    prefix = f"{again} на срезе {package_head[:7]}: " if again else ""
     first, output = publish(ctx, package_head, notes)
     # Отказ чек-листа publish.sh пишет до среза, без пары: запись хода несёт пару этого хода,
     # иначе same_slice не узнал бы тот же срез.
@@ -554,7 +587,7 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
         reason = (output.strip().splitlines() or ["publish.sh отказал"])[-1]
         carried = {"срез_проекта": project_head, "срез_пакета": package_head}
         return stop_day(ctx, base, None, carried, reason, "release-train:refused")
-    return settle(ctx, prev, first, base, structure)
+    return settle(ctx, prev, first, base, prefix, (ids, unverified), notes)
 
 
 def day_row(ctx: Context, base: dict, state: int | None, decision: str, step: dict, **extra) -> None:
@@ -564,13 +597,18 @@ def day_row(ctx: Context, base: dict, state: int | None, decision: str, step: di
            "ok" if state in (1, 2, 3) else "refused")
 
 
-def settle(ctx: Context, prev: dict, first: dict, base: dict, structure: str) -> int:
+def structure_of(prefix: str, ids: list[str]) -> str:
+    return f"{prefix}{len(ids)} задач"
+
+
+def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
+           content: tuple[list[str], list[str]], notes: str | None) -> int:
     """Первый ход дал вердикт: выпущен, нечего везти, не дошли, красный выбор, красное ядро."""
     state = STATE_OF.get(first.get("состояние"))
     if state == 2:
         day_row(ctx, base, 2, "выпуск", first)
         clear_alerts(ctx)
-        say(ctx, f"Выпуск {first.get('тег')}: {structure}")
+        announce(ctx, first.get("тег"), structure_of(prefix, content[0]), notes, content[1])
         return 0
     if state == 1:
         day_row(ctx, base, 1, "нечего везти", first)
@@ -578,11 +616,11 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
     if state == 5:
         return stop_day(ctx, base, 5, first, "ворота не дошли", "release-train:not-finished")
     if state in (3, 4):
-        return on_red(ctx, prev, first, base, structure)
+        return on_red(ctx, prev, first, base, prefix)
     return stop_day(ctx, base, None, first, f"publish.sh: {first.get('состояние')}", "release-train:refused")
 
 
-def on_red(ctx: Context, prev: dict, first: dict, base: dict, structure: str) -> int:
+def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> int:
     """Красно на свежем срезе: прошлый зелёный срез, повтор ядра только на нём (§4.2 п. 3–4)."""
     reds = [name for name in (first.get("красные") or "").split(", ") if name]
     for name in reds:
@@ -595,8 +633,11 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, structure: str) ->
         second = None if notes_why else publish(ctx, green["срез_пакета"], notes)[0]
     if second and second.get("состояние") == "выпущен":
         day_row(ctx, base, 3, "прошлый зелёный", second, красные_свежего=", ".join(reds))
-        say(ctx, f"Выпуск {second.get('тег')} на прошлом зелёном срезе: свежий срез красный "
-                 f"({', '.join(reds) or first.get('ядро') or 'ядро'}). {structure}")
+        # Уехал зелёный срез: состав и непроверенное — его, а не свежего красного.
+        ids, unverified = composition(ctx, prev["срез_проекта"], green["срез_проекта"])
+        announce(ctx, second.get("тег"), f"на прошлом зелёном срезе: свежий срез красный "
+                 f"({', '.join(reds) or first.get('ядро') or 'ядро'}). {structure_of(prefix, ids)}",
+                 notes, unverified)
         return 0
     if second and second.get("состояние") == "не дошли":
         return stop_day(ctx, base, 5, second, "ворота не дошли", "release-train:not-finished")

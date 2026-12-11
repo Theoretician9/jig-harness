@@ -506,6 +506,38 @@ def case_train_refusal_names_findings(root):
         f"отказ чек-листа без названия находки в «красные»: {steps[-1:]}\n{out}"
 
 
+# Предел строки находки в train.step: суть отказа — первая строка, хвост — в текстовом логе.
+FINDING_LINE_MAX = 200
+PRINTED_FINDING = re.compile(r"^\d+\. (.+?) — (.+)$", re.M)
+
+
+def case_train_refusal_finding_lines(root):
+    # Разбор 09.12: за 7 суток 307 из 317 отказов «publish.sh: чек-лист» в release-train.jsonl
+    # называли лишь метку замка («замок 6в»), суть находки жила только в release-train.log без
+    # времени. Договор: train.step несёт «находки» — список «метка: первая строка находки»,
+    # по одной на находку, без хвоста подробностей, не длиннее FINDING_LINE_MAX.
+    # Зелёной оставили бы: пустой список или одна метка (ловит равенство напечатанному списку),
+    # только первая находка (порчи две), хвост подробностей в строке (ловит «\n»).
+    y = Yard(root)
+    y.spoil_notes_number()
+    y.spoil_secret()
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 2, f"--поезд: код {rc}, находок не две:\n{out}"
+    printed = [f"{label}: {first}" for label, first in PRINTED_FINDING.findall(finding_list(out))]
+    assert len(printed) == 2, f"не разобраны напечатанные находки: {printed}\n{out}"
+    rows = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()]
+    steps = [r["data"] for r in rows if r.get("event") == "train.step"]
+    assert steps and steps[-1].get("состояние") == "чек-лист", f"нет шага отказа чек-листа: {steps[-1:]}\n{out}"
+    got = steps[-1].get("находки")
+    assert isinstance(got, list) and got, f"train.step без «находки» — суть отказа только в текстовом логе: {steps[-1]}"
+    assert all("\n" not in g and len(g) <= FINDING_LINE_MAX for g in got), \
+        f"строка находки не одна или длиннее {FINDING_LINE_MAX}: {got}"
+    assert sorted(got) == sorted(p[:FINDING_LINE_MAX] for p in printed), \
+        f"«находки» train.step не равны напечатанным:\n шаг: {got}\n лог: {printed}"
+    assert any(g.startswith("замок 6в: ") and "0.2.0" in g for g in got), f"нет сути находки 6в: {got}"
+    assert "замок 6в" in (steps[-1].get("красные") or ""), f"«красные» потеряли метку замка: {steps[-1]}"
+
+
 def case_train_unverified_promise(root):
     # F10: непроверенное поезд оглашает, только если замок 2 откроет СОГЛАСИЕ ПОЕЗДА. Согласие
     # поезда есть (судья с --поезд-согласие печатает основание) — чек-лист не останавливает,
@@ -942,6 +974,7 @@ CASES = [
     ("л) --проверка: чек-лист первым, согласие — находка", case_check_mode_consent),
     ("м) --поезд: отказ до среза и ворот", case_train_refuses_before_slice),
     ("м2) --поезд: отказ чек-листа называет находки в «красные» train.step", case_train_refusal_names_findings),
+    ("м3) --поезд: train.step несёт «находки» — метка и первая строка каждой", case_train_refusal_finding_lines),
     ("н) --поезд: непроверенное огласится лишь по согласию поезда — не обещано без условия",
      case_train_unverified_promise),
     ("п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза", case_train_no_consent_refuses),

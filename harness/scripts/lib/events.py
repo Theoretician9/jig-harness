@@ -439,7 +439,7 @@ def _task_from_history() -> str | None:
         return None
     if proc.returncode != 0:
         return None
-    found = re.search(r"^Dev-Map:\s*(\S+)", proc.stdout, re.MULTILINE)
+    found = re.search(r"^Dev-Map:[ \t]*(\S+)", proc.stdout, re.MULTILINE)
     return found.group(1) if found else None
 
 
@@ -659,7 +659,7 @@ def _commit_tasks(root: str) -> dict[str, str]:
         parts = record.strip("\n").split("\x00", 2)
         if len(parts) < 3:
             continue
-        found = re.search(r"^Dev-Map:\s*(\S+)", parts[2], re.MULTILINE)
+        found = re.search(r"^Dev-Map:[ \t]*(\S+)", parts[2], re.MULTILINE)
         if found:
             for parent in parts[1].split():
                 seen.setdefault(parent, set()).add(found.group(1))

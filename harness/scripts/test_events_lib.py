@@ -1068,6 +1068,42 @@ def case_contract_extras(base: Path) -> None:
     check("read: образец потока посчитан пропущенным", True, bool(stats.get("skipped_sample")))
 
 
+def git_commit(repo: Path, message: str) -> str:
+    """Пустой коммит с телом `message`; вернуть его полный sha."""
+    ident = ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(repo), *ident, "commit", "-q", "--allow-empty", "-F", "-"],
+                   input=message, text=True, check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                          text=True, check=True, capture_output=True).stdout.strip()
+
+
+def case_empty_trailer(base: Path) -> None:
+    """Пустой трейлер `Dev-Map:` — задачи нет. Имя задачи берётся только с той
+    же строки: `\\s*` в разборе переходил перевод строки, и строка соавтора под
+    пустым трейлером (коммит 6dd450b54) дала task=«Co-Authored-By:» в
+    release-train.jsonl. Ждём точные значения, а не «не соавтор»: механизм,
+    который вовсе перестал читать историю, проверку «не соавтор» прошёл бы."""
+    print("── пустой Dev-Map: — задачи нет; имя задачи только на той же строке ──")
+    empty = "Заголовок\n\nDev-Map:\nCo-Authored-By: X <x@y>\n"
+    st = Stand(base, "trailer-history", wip=0)
+    subprocess.run(["git", "init", "-q", str(st.root)], check=True, capture_output=True)
+    git_commit(st.root, "Прошлая работа\n\nDev-Map: hr.prev-task\n")
+    git_commit(st.root, empty)
+    rc, res, err = run_child("out(list(ev.current_task()))\n", st.env())
+    check("история: пустой трейлер пропущен → задача прошлого коммита с трейлером",
+          ["hr.prev-task", "history"], res if res is not None else err[-300:])
+
+    st2 = Stand(base, "trailer-parents", wip=0)
+    subprocess.run(["git", "init", "-q", str(st2.root)], check=True, capture_output=True)
+    root_sha = git_commit(st2.root, "Начало\n")
+    empty_sha = git_commit(st2.root, empty)
+    git_commit(st2.root, "Дальше\n\nDev-Map: hr.real\n")
+    rc, res, err = run_child(f"out(ev._commit_tasks({str(st2.root)!r}))\n", st2.env())
+    res = res if res is not None else {"stderr": err[-300:]}
+    check("родители: ребёнок с пустым трейлером родителю задачу не даёт", None, res.get(root_sha))
+    check("родители: ребёнок с непустым трейлером даёт задачу (контроль)", "hr.real", res.get(empty_sha))
+
+
 def main() -> int:
     snap = live_snapshot()
     # Литерал, а не константа: уборка /tmp (test_tmp_sweep, T-R) ищет создателя префикса по литералу в вызове.
@@ -1077,7 +1113,7 @@ def main() -> int:
     print(f"стенд: {base}; механизм: {LIB}; группа событий: {GROUP_NAME}")
     cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_unwritable, case_short_write, case_never_raises, case_bad_journal_name,
              case_secrets, case_branch_names, case_train_digests, case_sizes, case_writer_inode, case_format, case_modes, case_other_user,
-             case_current_task, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
+             case_current_task, case_empty_trailer, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
     try:
         for c in cases:
             try:
