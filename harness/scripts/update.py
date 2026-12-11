@@ -58,6 +58,7 @@ import layout_history                                     # noqa: E402
 import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
 import panel_writer as писатель                           # noqa: E402
+import config_backfill                                   # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 
@@ -936,7 +937,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "время": datetime.now().astimezone().isoformat(timespec="seconds"), "минут": minutes,
             "итог": verdict, "беда": result.get("беда"), "проверки": result.get("проверки"), "новые красные": new_reds,
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
-            "root-часть": root_gaps, "находка": result.get("находка") or None}
+            "root-часть": root_gaps, "ключи настроек": result.get("ключи настроек"),
+            "находка": result.get("находка") or None}
     text = (f"# Отчёт установки: {data['до']} → {data['после'] or '—'}, {verdict}\n\n```yaml\n"
             + yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
             + "```\n\n## Сказано владельцу\n\n" + "".join(f"- {line}\n" for line in said))
@@ -1670,7 +1672,9 @@ def _поставить_под_замком(*, разложить, переза�
             copy=копия, copy_before_rollback=копия_до_отката, archive=forward_archive)
     откат_разложен, _ = разложить(archive=rollback_archive, rollback_of=forward_archive)
     перезапустить()
-    откат_коммит_слова = _commit_rollback(ответ["коммит"], прежний, rollback_archive)
+    уложено = укладка.get("итог")
+    откат_коммит_слова = _commit_rollback(ответ["коммит"], прежний, rollback_archive,
+                                          laid=уложено.paths if уложено is not None and уложено.ok else [])
     clear_rotation_request()
     где_копия = (f"Копия до отката: {копия_до_отката}" if копия_до_отката
                  else "Второй копии нет — снять не удалось")
@@ -1883,7 +1887,7 @@ def _stop_group(proc) -> None:
         proc.communicate()
 
 
-def commit_layout(project, manifest, archive, message, rollback=False) -> LayoutCommit:
+def commit_layout(project, manifest, archive, message, rollback=False, only=None) -> LayoutCommit:
     """Коммит укладки: пути описи с blob описи и снятые журналом этого прогона.
     Отказ — в failure, не исключением: исключение в _разложить_и_проверить = откат,
     а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude.
@@ -1904,6 +1908,8 @@ def commit_layout(project, manifest, archive, message, rollback=False) -> Layout
         if refused:
             return LayoutCommit(False, [], [], refused)
         paths, edited = _layout_commit_paths(project, parsed, archive, dirty, env)
+        if only is not None:
+            paths = [path for path in paths if path in only]
         if not paths:
             return LayoutCommit(True, [], edited, "")
         done = _run_layout_commit(project, paths, dirty, message, env)
@@ -1951,11 +1957,16 @@ def _layout_commit_summary(commit) -> dict:
             "правлены копией": commit.edited, "беда": commit.failure}
 
 
-def _commit_rollback(new_commit: str, previous: str, archive: Path) -> str:
-    """Откат — новым коммитом поверх укладки, историю не переписываем → слова владельцу."""
+def _commit_rollback(new_commit: str, previous: str, archive: Path, laid=None) -> str:
+    """Откат — новым коммитом поверх укладки, историю не переписываем → слова владельцу.
+    `laid` — пути, что коммит укладки этой постановки унёс в историю: откат возвращает только их.
+    Не было коммита укладки — HEAD и так прежний, а неотслеженный свой файл копии из её коммита
+    пакета коммит отката унёс бы в историю под гейт имён (CF 10.12.2026). None — пути не известны
+    (откат по слову в другом процессе): судит опись."""
     project, manifest = _layout_project()
     commit = commit_layout(project, manifest, archive,
-                           f"Откат укладки {new_commit[:7]} → {previous[:7]}", rollback=True)
+                           f"Откат укладки {new_commit[:7]} → {previous[:7]}", rollback=True,
+                           only=None if laid is None else set(laid))
     if not commit.ok:
         print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
     failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
@@ -2971,6 +2982,9 @@ def main(argv: list) -> int:
         итог = поставить(сказать=say,
                          reset_own="--сбросить-свои" in argv,
                          despite_reds="--несмотря-на-красные" in argv)
+        if итог.get("поставлено"):   # новые ключи образца — забота обновления, не человека (слово владельца 10.12)
+            итог["ключи настроек"] = config_backfill.after_install(КОРЕНЬ, итог.get("архив раскладки"),
+                                                                   _позвать_писателя_тревог)
         report = _report_install(итог, before, said, math.ceil((time.monotonic() - started) / 60))
         print(f"[обновление] отчёт установки хозяину: {report or 'отправлен'}")
         archive_line = _archive_line(итог)

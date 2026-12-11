@@ -96,6 +96,10 @@ ROLLBACK_PATHS = ["harness/a.txt", "harness/new.txt", "harness/old.txt"]
 DOOR = "harness/scripts/door.sh"
 NEW_DOOR = "harness/scripts/new-door.sh"
 CARD = "cf.door-move"
+# Свой файл из коммита пакета копии: в описи прежней версии, в проекте не закоммичен (CF 10.12.2026 —
+# её scripts/test_mutprobe_run_tmp.sh; коммит отката взял его и встал на гейте имён).
+OWN_PACKAGE = "harness/own-package-probe.sh"
+BEFORE_EXTRA: dict = {}
 
 cases = Cases()
 check = cases.check
@@ -153,7 +157,7 @@ def manifest_text(body: dict, kept: dict) -> str:
 
 def manifest_before() -> str:
     body = {"harness/a.txt": "a v1\n", "harness/old.txt": "old v1\n", **LEFT_BY_PREVIOUS,
-            EDITED_BODY: "eb v1\n"}
+            EDITED_BODY: "eb v1\n", **BEFORE_EXTRA}
     return manifest_text(body, {EDITED_KEPT: LOCAL_EDIT[EDITED_KEPT]})
 
 
@@ -569,7 +573,7 @@ def stub_outer(new: str, archive: Path) -> None:
     update.записать_версию = lambda *_: None
 
 
-def install(name: str, hook: str, after: Counter, prepare=None) -> dict:
+def install(name: str, hook: str, after: Counter, prepare=None, forward_ok: bool = True) -> dict:
     """Одна постановка на свежем стенде → итог, сказанное, темы HEAD проекта при зовах ворот."""
     project, package = STAND / f"постановка-{name}" / "проект", STAND / f"постановка-{name}" / "пакет"
     start = make_project(project, hook)
@@ -588,7 +592,7 @@ def install(name: str, hook: str, after: Counter, prepare=None) -> dict:
         lays.append(archive)
         (lay_forward(project, archive) if rollback_of is None
          else lay_rollback(project, archive, rollback_of))
-        return True, []
+        return forward_ok or rollback_of is not None, []
 
     def gates(только=None):
         seen.append(head_subject(project))
@@ -690,6 +694,29 @@ def install_cases() -> None:
           HOOK_TAIL in r["сказано"])
     check("П-е) хвост хука — в находке и в итоге целиком", (True, True),
           (HOOK_TAIL in r["находки"], HOOK_TAIL in str((r["итог"].get("коммит укладки") or {}).get("беда"))))
+
+
+    print("— П-и. раскладка не удалась: коммита укладки не было — нет и коммита отката")
+
+    def own_package_file(project: Path, package: Path) -> None:
+        BEFORE_EXTRA[OWN_PACKAGE] = "своя проба копии\n"
+        write(project, OWN_PACKAGE, BEFORE_EXTRA[OWN_PACKAGE])
+        write(project, ".layout-manifest", manifest_before())
+    try:
+        r = install("упала", passing_hook(STAND / "хук-упала"), Counter(), prepare=own_package_file,
+                    forward_ok=False)
+        refused = install("упала-гейт", refusing_hook(), Counter(), prepare=own_package_file,
+                          forward_ok=False)
+    finally:
+        BEFORE_EXTRA.clear()
+    check("П-и) не поставлено: раскладка не удалась", (False, True),
+          (r["итог"].get("поставлено"), "раскладка пакета не удалась" in str(r["итог"].get("беда"))))
+    check("П-и) HEAD проекта прежний: коммита отката нет", r["старт"],
+          git(r["проект"], "rev-parse", "HEAD").stdout.strip())
+    check("П-и) свой файл копии из её коммита пакета остался неотслеженным", [OWN_PACKAGE],
+          dirty(r["проект"], [OWN_PACKAGE]))
+    check("П-и) хук копии отказал бы — коммит отката не звался, отказа в словах нет", False,
+          "Коммит отката не удался" in refused["сказано"])
 
 
 # Хук-двойник гейта пайплайна: у рабочей копии wip всегда больше одной, трейлера у укладки нет —

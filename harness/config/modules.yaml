@@ -146,6 +146,9 @@
     выключаемый: true
     по_умолчанию: включён
     элементы: [pipeline.stages, pipeline.spec, pipeline.skills, quality.gates, quality.mutations, quality.live-check, quality.code-bar]
+    механизмы:
+      - scripts/lib/module_switch.py
+      - scripts/test_module_switch.py
 
   - id: install
     имя: Установка и режимы

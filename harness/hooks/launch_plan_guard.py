@@ -44,6 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config                                            # noqa: E402
 import events                                            # noqa: E402
+import module_switch                                     # noqa: E402
 
 SRC = "scripts/hooks/launch_plan_guard.py"
 EVENT = "nesting.decision"
@@ -220,6 +221,10 @@ REASONS = {
     4: "задаче нужен план, а его нет",
     5: "исполнителей задачи запущено уже сколько положено",
 }
+MODULE_OFF_TEXT = (
+    "Модуль «Разработка» выключен (MODULE_DEVELOPMENT=0): шаги трубы — спека, код, ревью — "
+    "не запускаются.\nПорекомендуй владельцу включить. Как включить: "
+    "python3 scripts/write-key.py MODULE_DEVELOPMENT 1 (или панель → «Разработчик»).")
 DOOR_HINT = ("Законная дверь на 15 минут: python3 scripts/hooks/launch_plan_guard.py "
              "--door 'причина'")
 
@@ -269,6 +274,10 @@ def decide(payload: dict) -> tuple:
     chapter = "/".join(chapter_path) or None
     n = int(label["n"]) if label["n"] else None
     part = f"{label['path']}#{n}" if n is not None else label["path"]
+    # Запуск шага трубы — работа модуля: выключенный отказывает раньше двери и строгости.
+    if not module_switch.enabled("development"):
+        record("refused", task, session, {"отказ": "module-off", "модуль": "development"})
+        return 2, MODULE_OFF_TEXT, ""
     data = {"ид": uuid.uuid4().hex[:12], "часть": part, "тип": kind, "отказ": None,
             "предупреждение": False, "дверь": None}
     try:
