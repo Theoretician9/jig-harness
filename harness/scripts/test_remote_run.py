@@ -458,14 +458,14 @@ class ShadowBench:
                                    st.state, {})
         self.base = git("rev-parse", "HEAD", cwd=st.project)
 
-    def pair(self, born_ns: int, *, entry: str = "вход-1", passport: str = "паспорт-1", **extra) -> Path:
+    def pair(self, born_ns: int, *, entry: str = "вход-1", rules: str = "правила-1", **extra) -> Path:
         """Пара в форме start_shadow: задание (id — хвост time_ns), здешний вердикт, sha_входа."""
         run_id = f"host-1-{born_ns}"
         head = git("rev-parse", "HEAD", cwd=self.st.project)
         job = {"id": run_id, "основа": head, "предмет": head, "база": self.base,
-               "ступени": [{"имя": "выбор", "имена": ["стенд"]}], "паспорт": {"sha": passport}}
+               "ступени": [{"имя": "выбор", "имена": ["стенд"]}], "паспорт": {"sha": "паспорт-1"}}
         pair = {"задание": job, "локально": {"код": 0, "ступень": "выбор", "красные": [], "выбор": ["стенд"]},
-                "sha_входа": entry, **extra}
+                "sha_входа": entry, "правила_sha": rules, **extra}
         path = self.st.state / "runner" / "тень" / f"{run_id}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(pair, ensure_ascii=False), encoding="utf-8")
@@ -554,9 +554,9 @@ def shadow_expired_cases(check, roots: list[Path], now: int) -> None:
 
 
 def shadow_old_key_cases(check, roots: list[Path], now: int) -> None:
-    # (тень-старый-ключ) пара ключа (sha_входа + паспорт_sha), родившаяся до обнуления счёта под
+    # (тень-старый-ключ) пара ключа (sha_входа + правила_sha), родившаяся до обнуления счёта под
     # новым ключом, судится, но ни в счёт, ни в diverge нового ключа не идёт: событие skipped с
-    # меткой «старый ключ». Пара знает свой ключ сама: sha_входа и задание.паспорт.sha.
+    # меткой «старый ключ». Пара знает свой ключ сама: sha_входа и правила_sha (хеш правил паспорта).
     # Зелёной оставит: «пар 0» в данных diverge как метка — diverge старого ключа краснеет;
     # контроль (тень-ключ-текущий) — подавление diverge у всех пар краснеет там.
     root, st = with_stand()
@@ -568,7 +568,7 @@ def shadow_old_key_cases(check, roots: list[Path], now: int) -> None:
     bench.settle(stale)
     rows = bench.of(stale)
     check("(тень-старый-ключ) пара старого ключа с расхождением — не diverge, skipped с «старый ключ», счёт цел",
-          ([], True, {"пар": 1, "ключ": {"sha_входа": "вход-2", "паспорт_sha": "паспорт-1"}}, False),
+          ([], True, {"пар": 1, "ключ": {"sha_входа": "вход-2", "правила_sha": "правила-1"}}, False),
           ([e for e in rows if e["event"] == "runner.diverge"],
            any(e["outcome"] == "skipped" and "старый ключ" in json.dumps(e, ensure_ascii=False) for e in rows),
            {k: (bench.count() or {}).get(k) for k in ("пар", "ключ")}, stale.exists()))
@@ -618,7 +618,7 @@ def shadow_exit_cases(check, roots: list[Path], now: int) -> None:
     with (st.tree / "harness" / "config" / "runner.yaml").open("a", encoding="utf-8") as fh:
         fh.write("\nтень:\n  пар_для_выхода: 3\n")
     bench = ShadowBench(st)
-    key = {"sha_входа": "вход-1", "паспорт_sha": "паспорт-1"}
+    key = {"sha_входа": "вход-1", "правила_sha": "правила-1"}
     born = iter(range(now - 3600 * 10**9, now, 10**9))
 
     def judge(outcomes: str, entry: str) -> tuple:

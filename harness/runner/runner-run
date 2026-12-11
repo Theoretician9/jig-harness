@@ -81,7 +81,9 @@ def run_step(step: dict, project: Path, log: Path, ceiling) -> int:
     # Он внутри w (не в project), чтобы не грязнить дерево ворот.
     home = project.parent / "home"
     home.mkdir(exist_ok=True)
-    env = {**os.environ, "HOME": str(home)}
+    # SHELL там же — /usr/sbin/nologin, а tmux исполняет команду панели через $SHELL -c: панель
+    # умирает сразу, и свой сервер tmux у проб не живёт («no server running»).
+    env = {**os.environ, "HOME": str(home), "SHELL": "/bin/bash"}
     if step["имя"] == "мутации":
         env["HARNESS_IN_CHECKS_SLICE"] = "1"
     proc = subprocess.Popen(step_argv(step), cwd=project, env=env, stdin=subprocess.DEVNULL,

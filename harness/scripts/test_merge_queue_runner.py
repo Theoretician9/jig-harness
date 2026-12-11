@@ -29,7 +29,8 @@ install.conf и harness.conf — те же файлы, что HARNESS_INSTALL_CO
     Совпало — runner.shadow, data: {"id": <id пары>, "пар": <счёт с обнуления>}; разный итог имени —
     соло-перегон обеими сторонами на том же предмете (здесь — `gates.sh --только <имя>`, там —
     новое задание со ступенью, у которой «имена» == [<имя>]); соло совпали — runner.flake, разные —
-    runner.diverge, data обоих: {"имя": <имя>, ...}. Смена паспорт_sha (или sha_входа) обнуляет «пар».
+    runner.diverge, data обоих: {"имя": <имя>, ...}. Смена правил паспорта (runner.yaml: паспорт,
+    коробка, среда) или sha_входа обнуляет «пар»; посторонний ключ harness.conf и имя в «здесь» — нет.
     Очередь зовёт `тень-сверить` в начале цикла: пара, законченная до подачи, судится этой подачей.
   * RUNNER_KINDS="ворота": задание со ступенями pre-commit и выбор (имена без runner.yaml→здесь);
     красный pre-commit на runner → код 3, ступень "pre-commit", красные — как у локального;
@@ -458,9 +459,29 @@ def case_shadow_not_waiting(tmp: Path) -> None:
     base.finish()
 
 
+def edit_tool_conf(s: "RunnerStand", change) -> None:
+    path = s.tool / "harness" / "config" / "runner.yaml"
+    conf = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(conf)
+    path.write_text(yaml.safe_dump(conf, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+
+def shadow_pair(s: "RunnerStand", label: str) -> list:
+    """Одна пара тени до суда: «пар» её runner.shadow."""
+    branch, _ = branch_with(s, label, {"scripts/node_lib.py": GREEN_CHANGE.format(label)})
+    s.queue(branch, "--json")
+    run_id = next(iter(s.pairs()), "")
+    if run_id:
+        wait_for(lambda: s.result_ready(run_id), 60)
+    s.client("тень-сверить")
+    return [(e.get("data") or {}).get("пар") for e in s.named("runner.shadow")
+            if (e.get("data") or {}).get("id") == run_id]
+
+
 def case_shadow_match_and_count(tmp: Path) -> None:
     # Поломка: очередь не зовёт тень-сверить в начале цикла; пара не снимается после суда
-    # (повтор считает её дважды); счёт пар не обнуляется при смене паспорта; совпавшая пара
+    # (повтор считает её дважды); счёт пар не обнуляется при смене правил паспорта или обнуляется
+    # посторонним ключом harness.conf и именем в «здесь»; совпавшая пара
     # гонит соло-перегон.
     print("(с) тень-сверить: совпавшие пары, начало цикла очереди, счёт пар и его обнуление")
     s = RunnerStand(tmp / "с", shadow="ворота")
@@ -484,18 +505,17 @@ def case_shadow_match_and_count(tmp: Path) -> None:
     again = s.client("тень-сверить")
     check("(с) повторный тень-сверить событий не пишет, пар не осталось", (0, before, []),
           (again.returncode, len(s.events()), list(s.pairs())))
-    # Паспорт задания — harness.conf двери без вычеркнутых ключей: новый ключ меняет паспорт_sha.
-    mq.set_conf(s, MQ_STAND_MARK="паспорт сменился")
-    b3, _ = branch_with(s, "s3", {"scripts/node_lib.py": GREEN_CHANGE.format("пара 3")})
-    code3, _, _ = s.queue(b3, "--json")
-    id3 = next(iter(s.pairs()), "")
-    ready3 = bool(id3) and wait_for(lambda: s.result_ready(id3), 60)
-    s.client("тень-сверить")
-    shadow3 = [e for e in s.named("runner.shadow") if (e.get("data") or {}).get("id") == id3]
-    check("(с) смена паспорт_sha обнуляет счёт: пар = 1", (0, True, [1]),
-          (code3, ready3, [(e.get("data") or {}).get("пар") for e in shadow3]))
-    check("(с) совпавшие пары не гонят соло и не пишут flake/diverge: 3 задания, событий 0",
-          (3, [], []), (len(s.received()), s.named("runner.flake"), s.named("runner.diverge")))
+    # Ключ счёта — правила паспорта (runner.yaml: паспорт, коробка, среда) и sha_входа. Посторонний
+    # ключ harness.conf и имя в «здесь» (PRE_COMMIT_HERE_ONLY паспорта) счёт не обнуляют (§9.2).
+    mq.set_conf(s, MQ_STAND_MARK="посторонний ключ")
+    edit_tool_conf(s, lambda c: (c["здесь"].append("ещё здесь"), c["здесь_pre_commit"].append("ещё_здесь")))
+    count3 = shadow_pair(s, "s3")
+    check("(с) посторонний ключ harness.conf и имя в «здесь» счёт не обнуляют: пар = 3", [3], count3)
+    edit_tool_conf(s, lambda c: c["паспорт"]["вычеркнуть"].append("MQ_STAND_STRIKE*"))
+    count4 = shadow_pair(s, "s4")
+    check("(с) смена правил паспорта обнуляет счёт: пар = 1", [1], count4)
+    check("(с) совпавшие пары не гонят соло и не пишут flake/diverge: 4 задания, событий 0",
+          (4, [], []), (len(s.received()), s.named("runner.flake"), s.named("runner.diverge")))
     s.finish()
 
 
@@ -507,7 +527,7 @@ def case_shadow_late_old_pair(tmp: Path) -> None:
     door = types.SimpleNamespace(state_dir=tmp / "п")
 
     def pair(passport: str, born: int) -> dict:
-        return {"sha_входа": "вход", "задание": {"id": f"host-1-{born}", "паспорт": {"sha": passport}}}
+        return {"sha_входа": "вход", "правила_sha": passport, "задание": {"id": f"host-1-{born}"}}
 
     counts = [client.count_pair(door, pair(p, born))
               for p, born in (("старый", 100), ("новый", 200), ("новый", 250), ("старый", 150), ("новый", 300))]
@@ -777,7 +797,7 @@ MACHINE_ONLY = (
     "пайплайн-история",                              # check-pipeline.py читает $LOG_DIR/пайплайн-обходы.jsonl
     "карточки",                                      # self-prompt.py подставляет PROJECT_DIR/AGENT_USER/PROJECT_NAME
     "личность: живая приёмка (подставной claude)",   # отпечаток личности зависит от машины
-    "личность: подсказки запуска через носитель",    # tmux: в юните коробки сервер не поднимается
+    "личность: подсказки запуска через носитель",    # tmux: SHELL=nologin в юните коробки, панель умирает
     "потеря сокета",                                 # tmux
     "аккаунт: переключение смены",                   # tmux
 )

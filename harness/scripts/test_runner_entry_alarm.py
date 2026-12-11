@@ -118,6 +118,10 @@ def main() -> int:
               (True, True, True, True),
               (master[:12] in text, f"cd {st.project} && git archive master harness/runner" in text,
                "ssh root@stand.example" in text, "runner-setup.sh" in text))
+        # Тревога называет работу, а не просьбу к владельцу: её берёт агент, у кого есть ключ root.
+        check("(а) текст тревоги: работа «переустановить runner из master: cd …», не «Команда владельцу»",
+              (True, False), (f"переустановить runner из master: cd {st.project}" in text,
+                              "владельцу" in text))
 
         # (б) свежий вход, тревоги нет — писатель не зовётся вовсе.
         root, st = stand()

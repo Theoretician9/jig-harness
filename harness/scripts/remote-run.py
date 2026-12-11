@@ -235,13 +235,14 @@ def alert(*args: str) -> None:
 
 
 def alarm_stale(d: Door, why: StaleEntry, expected: str) -> None:
-    # Вход ставит только root на runner (Р-23): владельцу нужна одна строка, а не поиск причины.
+    # Вход ставит только root на runner (Р-23). Тревога — работа для того, у кого есть ключ root,
+    # а не вопрос владельцу: одна строка команды, без поиска причины.
     host = d.address.split("@")[-1]
     command = (f"cd {d.project} && git archive master harness/runner harness/config/runner.yaml | "
                f"ssh root@{host} 'D=$(mktemp -d) && tar -x -C $D && bash $D/harness/runner/runner-setup.sh'")
     alert("--key", STALE_KEY, "--watcher", "runner-entry",
           "--title", "Вход runner устарел: обновить от root на втором сервере",
-          "--text", f"{why}. Ждёт хеш master {expected[:12]}. Команда владельцу (root на runner): {command}. "
+          "--text", f"{why}. Ждёт хеш master {expected[:12]}. Работа: переустановить runner из master: {command}. "
                     "После неё «remote-run.py готов» отдаёт этот sha_якоря; тревога снимется сама.")
 
 
@@ -396,6 +397,18 @@ def passport_texts() -> dict:
     present = {k for text in texts.values() for k in config.из_текста(text)}
     texts["install.conf"] += "".join(f'{k}="{v}"\n' for k, v in boxed.items() if k not in present)
     return texts
+
+
+# Правила паспорта — то, что решает, с чем коробка идёт: вычеркнутое, пути коробки, белый список среды.
+# Значения harness.conf и список «здесь» сюда не входят: посторонний ключ конфига и имя, ушедшее
+# здесь, — не повод начинать тень заново (§9.2).
+PASSPORT_RULES = ("паспорт", "коробка", "среда")
+
+
+def passport_rules_sha() -> str:
+    conf = runner_conf()
+    rules = {name: conf.get(name) for name in PASSPORT_RULES}
+    return hashlib.sha256(json.dumps(rules, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def task_environment() -> dict:
@@ -788,7 +801,8 @@ def start_shadow(d: Door, req: Request) -> int:
     verdict = read_line()
     if isinstance(verdict, dict) and verdict:
         write_json(shadow_dir(d) / f"{run_id}.json",
-                   {"задание": job, "локально": verdict, "sha_входа": f"{answer.get('sha_якоря')}:{job['вход']['груз_sha']}"})
+                   {"задание": job, "локально": verdict, "sha_входа": f"{answer.get('sha_якоря')}:{job['вход']['груз_sha']}",
+                    "правила_sha": passport_rules_sha()})
         (pending_dir(d) / run_id).unlink(missing_ok=True)
     else:
         cancel(d, run_id)
@@ -887,12 +901,12 @@ def local_solo(d: Door, job: dict, name: str) -> bool:
 
 
 def count_pair(d: Door, pair: dict, outcome: str = "ok") -> int:
-    """Пар с обнуления; правка кода стороны runner (sha_входа) или паспорта обнуляет счёт (§9.2).
+    """Пар с обнуления; правка кода стороны runner (sha_входа) или правил паспорта обнуляет счёт (§9.2).
     Пара чужого ключа, отправленная раньше обнуления, — 0: её итог приходит позже новых (сверка
     идёт по имени файла, а в нём pid), и она не свидетель ни нового ключа, ни повода его сбросить.
     Исход пары (ok/diverge) ложится в счёт: «последние N» иначе не вычислить."""
     path = d.state_dir / "runner" / "тень-счёт.json"
-    key = {"sha_входа": pair.get("sha_входа"), "паспорт_sha": pair["задание"]["паспорт"]["sha"]}
+    key = {"sha_входа": pair.get("sha_входа"), "правила_sha": pair.get("правила_sha")}
     born = int(pair["задание"]["id"].rsplit("-", 1)[-1])  # new_run_id: хвост — time_ns отправки
     try:
         state = json.loads(path.read_text(encoding="utf-8"))

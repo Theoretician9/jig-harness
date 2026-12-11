@@ -4820,6 +4820,41 @@ def case_crash_held_old_reds_goes_round(tmp: Path) -> None:
           bool((held_rows_without_gates(s, branch) or [None])[-1]))
 
 
+def case_held_resubmit_busy_lock(tmp: Path) -> None:
+    """1(а): подача держимой с той же вершиной получает итог 3 сразу, не вставая за чужим
+    слиятелем. Без сверки в submit заявка шла в заявки/ и ждала замок — итог тот же (её держал
+    бы hold_still_red), но подача висела за чужой пачкой, а круг 05.12 — 600–1200 с."""
+    # Обманет: свободный замок — без сверки в submit подача сама берёт его, и hold_still_red
+    # даёт тот же код 3 без ворот (так мутация пережила 1а); поэтому замок держит чужой слиятель.
+    print("1а-з) держимая подана снова при занятом замке — итог 3 сразу")
+    s, branch, _, _, code = held_stand(tmp, "1а-з")
+    check("1а-з: стенд — ветка держится", (3, [branch]), (code, held_names(s)))
+    with HeldLock(s, pulse=True):
+        code, data, _ = collect(spawn(s, branch, "--json"), timeout=20)
+        check("1а-з: замок занят — код 3 за 20 с, держится, заявка в держатся/, заявки/ пуст",
+              (3, True, [branch], []), (code, data.get("держится"), held_names(s), queued_names(s)))
+
+
+def case_crash_resubmit_resets_count(tmp: Path) -> None:
+    """2: подача ветки, лежащей по падению, обнуляет счётчик падений: новое падение — первое,
+    заявка назад в заявки/, а не снова в держатся/ с первого же круга."""
+    # Обманет: стенд без исчерпанного счётчика — падений меньше предела и без обнуления.
+    print("2-пс) подача держимой по падению обнуляет падения")
+    s = Stand(tmp / "2-пс")
+    queue = queue_crashing_round(tmp / "2-пс-копия")
+    check("2-пс: якорь judge_round в механизме найден ровно раз", True, queue is not None)
+    if queue is None:
+        return
+    branch, wt = s.tree("2ps")
+    s.change(wt, "a.txt", "a-2ps\n")
+    write_request(s, HELD, branch, wt, попыток=3, падений=3, причина="падение")
+    code, _ = run_copy(s, queue, branch, "--json", timeout=120)
+    rows = rows_of(s, branch, "mq.возврат")
+    check("2-пс: код 6; заявка в заявки/, держатся/ пуст; падений 1",
+          (6, [branch], [], 1),
+          (code, queued_names(s), held_names(s), (rows[-1].get("data") or {}).get("падений") if rows else None))
+
+
 def case_release_yield_alarm_per_pack(tmp: Path) -> None:
     """2, В-5 ревью кода: тревога — «≥ 5 уступок у одной пачки» (спека), не за жизнь заявки.
     Заявка с 4 уступками в прошлых пачках уступает раз в новой — метки нет."""
@@ -4836,7 +4871,9 @@ def case_release_yield_alarm_per_pack(tmp: Path) -> None:
         with HeldLock(s, pulse=True) as held:
             procs.append(spawn(s, ba, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
             wait_for(lambda: held.beat() or len(mq_names(s, "заявки")) >= 1, QUEUED_WAIT)
-            write_request(s, "заявки", bb, wb, попыток=4, уступок_выпуску=4)
+            # Уступки прошлой пачки — со своим id: счёт пачки не наследует их.
+            write_request(s, "заявки", bb, wb, попыток=4, уступок_выпуску=4,
+                          пачка_уступки="0-прошлая-пачка", уступок_пачки=4)
             procs.append(spawn(s, bb, "--json", MQ_STUB_RELEASE_PID=str(release.pid)))
             time.sleep(1)
         yielded = wait_for(lambda: len(mq_names(s, "заявки")) == 2 and bool(s.gate_blocks())
@@ -5024,7 +5061,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_release_yield_alarm,
          # круг правок 1 по ревью кода: красные до кода
          case_crash_limit_waiter_exits, case_crash_held_old_reds_goes_round,
-         case_release_yield_alarm_per_pack, case_claimed_held_red_names_once)
+         case_release_yield_alarm_per_pack, case_claimed_held_red_names_once,
+         case_held_resubmit_busy_lock, case_crash_resubmit_resets_count)
 
 
 def shard_of(cases: list, spec: str) -> list:

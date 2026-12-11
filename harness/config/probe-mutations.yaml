@@ -16477,6 +16477,93 @@
     - 'ПС(е): пачка 61 мин, у слиятеля свежий живой потомок — работает, гашение, вестей нет'
     - 'ПС(ж): пачка 61 мин, у слиятеля только свежий зомби — стоит, тревога'
     - 'ПС(е): пачка 61 мин, у слиятеля свежий живой потомок — работает, гашение, вестей нет'
+  # Очередь без повторных кругов, 0а: знак выпуска останавливает --убрать (merge_released) и
+  # дежурного (serve_orphans). Строки знака повторены в serve и yield_to_release — флаг g.
+  scripts/test_merge_queue.py#nrc-release-sign:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_tidy_yields_to_release,case_duty_yields_to_release python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^        pack = \[\] if release_waits(ctx) else claim_pack(ctx)$@        pack = claim_pack(ctx)@g'
+    - 's@^    if release_waits(ctx):$@    if False:@g'
+    мутация_случай:
+    - '0а-у: строк mq.возврат ветки 0 (кольца нет)'
+    - '0а-д: сирота во взяты/ с «сирота: 0» — замок не брался'
+  # Очередь без повторных кругов, 0: причина возврата у каждого из трёх вызовов send_back своя.
+  scripts/test_merge_queue.py#nrc-reason:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_return_reason_release,case_return_reason_crash,case_return_reason_tail python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@send_back(ctx, entry, info, "хвост")@send_back(ctx, entry, info, "исключение")@'
+    - 's@send_back(ctx, entry, info, "выпуск") for@send_back(ctx, entry, info, "хвост") for@'
+    - 's@send_back(ctx, entry, info, "исключение") for@send_back(ctx, entry, info, "хвост") for@'
+    - 's@                причина_возврата=reason,@                причина_возврата="хвост",@'
+    мутация_случай:
+    - '0-х: первая строка mq.возврат B — причина «хвост», хвостом 1'
+    - '0-в: у обеих первая строка mq.возврат — причина «выпуск», уступок 1'
+    - '0-и: строка mq.возврат — причина «исключение», падений 1'
+    - '0-в: причина в строке mq.возврат не из довода reason'
+  # Очередь без повторных кругов, 1а/1б: держимая с той же вершиной и той же красной master —
+  # держится без ворот и при подаче (submit), и у слиятеля (hold_still_red).
+  scripts/test_merge_queue.py#nrc-still-red:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_held_resubmit_same_tip_no_gates,case_held_new_tip_goes_round,case_claimed_held_no_gates,case_crash_held_old_reds_goes_round,case_claimed_held_red_names_once,case_held_resubmit_busy_lock python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@    if not remembered or request.get("sha_ветки") != tip:@    if not remembered:@'
+    - 's@^            if reds:$@            if False:@'
+    - 's@^        pack = hold_still_red(ctx, pack, info)$@        pass@'
+    - 's@               "sha_ветки": entry.orig}@               "sha_ветки": None}@'
+    - 's@        if red is None and entry.request.get("красны_на_master") and@        if True or red is None and entry.request.get("красны_на_master") and@'
+    - 's@reds = \[\] if request.get("причина") == "падение" else still_red(@reds = still_red(@'
+    мутация_случай:
+    - '1а-в: ворота вызваны (pre-commit прибавился) — сверка без вершины ветки'
+    - '1а-з: замок занят — код 3 за 20 с, держится, заявка в держатся/ — сверки в submit нет'
+    - '1б: вызовов выбора и pre-commit не прибавилось — сверки у слиятеля нет'
+    - '1а: sha_ветки — вершина ветки'
+    - '1б-р: выбор с читателями вызван один раз на пачку'
+    - '2-пк: ворота вызваны — держимая по падению судится, а не памятью старых красных'
+  # Очередь без повторных кругов, 2: хвост после MERGE_QUEUE_RETURN_LIMIT возвратов судится один.
+  scripts/test_merge_queue.py#nrc-tail-limit:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_tail_limit_alone,case_tail_limit_from_key python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@int(values.get("MERGE_QUEUE_RETURN_LIMIT") or 3)@3@'
+    - 's@^    if request.get("возвратов_хвостом", 0) >= ctx.return_limit:$@    if False:@'
+    мутация_случай:
+    - '2к: строк mq.возврат B — 2, у последней «одна: true» — предел не из ключа'
+    - '2х: B слита пачкой из одной себя'
+  # Очередь без повторных кругов, 2: падений ≥ предела — держится с причиной «падение», итог 6,
+  # одна карточка по трассе; новая подача сбрасывает счётчик падений.
+  scripts/test_merge_queue.py#nrc-crash-limit:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_crash_limit_held_alarm,case_crash_limit_waiter_exits,case_crash_resubmit_resets_count python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^    if request.get("падений", 0) >= ctx.return_limit:$@    if False:@'
+    - 's@        if any(r\["падений"\] >= ctx.return_limit for r in sent):@        if False:@'
+    - 's@f"merge-queue:crash:{type(exc).__name__}:{where}"@f"merge-queue:crash:{len(sent)}"@'
+    - 's@^        finish(ctx, entry, 6, info)$@        pass@'
+    - 's@^    request\["падений"\] = 0$@    pass@'
+    мутация_случай:
+    - '2-п: заявка в держатся/ с причиной «падение», падений 3'
+    - '2-п: одна метка тревоги'
+    - '2-п: дежурный — один вызов alert-task с ключом по трассе'
+    - '2-пж: обе подачи вышли кодом 6 за 60 с (не «висит»)'
+    - '2-пс: код 6; заявка в заявки/, держатся/ пуст; падений 1 — подача не обнулила падения'
+  # Очередь без повторных кругов, 2: ≥ 5 уступок одной пачки — одна метка тревоги по id пачки.
+  scripts/test_merge_queue.py#nrc-yield-alarm:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_release_yield_alarm,case_release_yield_alarm_per_pack python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@        if max(r\["уступок_пачки"\] for r in sent) >= RELEASE_YIELD_ALARM:@        if False:@'
+    - 's@        same = entry.request.get("пачка_уступки") == info\["id"\]@        same = True@'
+    мутация_случай:
+    - '2-в: одна метка тревоги с ключом по id пачки'
+    - '2-вп: меток тревоги нет — уступки прошлой пачки засчитаны новой'
   # Выбор проверок поезда выпусков: правило файла, «всё» по общим узлам и код 2 на пустом разборе.
   scripts/select-checks.py:
     механизм: scripts/select-checks.py
@@ -18237,11 +18324,13 @@
     - 's@^        alert("--resolve", STALE_KEY)$@        pass@'
     - 's@^    if stale_alarm_open():$@    if True:@'
     - 's@^                       capture_output=True, timeout=30)$@                       timeout=30)@'
+    - 's@Работа: переустановить runner из master: {command}@Команда владельцу (root на runner): {command}@'
     мутация_случай:
     - '(а) ровно один зов писателя, ключ runner-entry:stale, снятия нет'
     - '(б2) свежий вход, тревога открыта (журнал) — код 0, один зов --resolve runner-entry:stale'
     - '(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель не звался'
     - '(г) писатель fails: устаревший вход — исход тот же'
+    - '(а) текст тревоги: работа «переустановить runner из master: cd …», не «Команда владельцу»'
   # Два слоя кода runner: якорь сверяет груз из коммита задания, ступени груза — вне якоря.
   scripts/test_runner_two_layers.py:
     механизм: harness/runner/runner-boot
@@ -18273,7 +18362,7 @@
     доказательство: python3 scripts/test_runner_sandbox.py
     подмена: из-копии
     мутация:
-    - 's@^    env = {\*\*os.environ, "HOME": str(home)}$@    env = {**os.environ}@'
+    - 's@^    env = {\*\*os.environ, "HOME": str(home), "SHELL": "/bin/bash"}$@    env = {**os.environ, "SHELL": "/bin/bash"}@'
     мутация_случай:
     - '(д) HOME ступени — внутри run/<id>/w, не в w/project'
   scripts/test_runner_sandbox.py#sweep:

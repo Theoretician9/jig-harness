@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_runner_sandbox.py — проба коробки runner: HOME коробки, уборка runner-job, сборщик без run/<id>.
+"""test_runner_sandbox.py — проба коробки runner: HOME и SHELL коробки, уборка runner-job, сборщик без run/<id>.
 
 Дефекты найдены разбором тени (10.12): на runner красны «сторож команд» и «хакатон: ворота», а
 уборка соседнего старта снесла итог прогона, который сборщик только что положил.
@@ -11,6 +11,11 @@
       ворот), каталог есть и в него пишется.
       Зелёной оставит: HOME, поставленный только стенду (дверь RUNNER_STAND_ROOT), а не юниту, —
       проба судит тело runner-run, а не строку systemd-run.
+      Там же SHELL: у runner-sN в passwd /usr/sbin/nologin, systemd кладёт его в SHELL юнита, а tmux
+      исполняет команду панели через $SHELL -c — панель умирает сразу, и свой сервер пробы не живёт
+      («no server running», красны «потеря сокета» и «аккаунт: переключение смены», 11.12).
+      Ступень при SHELL=/usr/sbin/nologin получает оболочку, что исполняет -c.
+      Зелёной оставит: SHELL, поставленный только при пустом SHELL окружения, — стенд даёт nologin.
   (у) уборка runner-job (sweep): возраст — по mtime итога results/<id>, а не по эпохе в id; id с
       загруженным юнитом не трогается. Итог со старым id и свежим mtime (сборщик только что
       переименовал его) переживает уборку вместе с run/<id>; итог со старым mtime снимается (сторож
@@ -73,11 +78,11 @@ def home_cases(check, tmp: Path) -> None:
     run = tmp / "run" / run_id
     for name in ("etc-harness", "w/project", "out"):
         (run / name).mkdir(parents=True)
-    script = 'echo "HOME=$HOME"; touch "$HOME/проба-записи"'
+    script = 'echo "HOME=$HOME"; touch "$HOME/проба-записи"; "$SHELL" -c "echo SHELL-c-исполнен"'
     job = {"ступени": [{"имя": "пробы", "команда": ["sh", "-c", script]}], "потолки_с": {"пробы": 30}}
     (run / "etc-harness" / "задание.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
     done = subprocess.run([sys.executable, str(RUNNER_DIR / "runner-run"), run_id], capture_output=True,
-                          text=True, timeout=60, env=stand_env(tmp, HOME="/nonexistent"))
+                          text=True, timeout=60, env=stand_env(tmp, HOME="/nonexistent", SHELL="/usr/sbin/nologin"))
     log = run / "out" / "вывод-пробы.log"
     text = log.read_text(encoding="utf-8") if log.is_file() else ""
     seen = next((line[5:] for line in text.splitlines() if line.startswith("HOME=")), "")
@@ -88,6 +93,8 @@ def home_cases(check, tmp: Path) -> None:
     check("(д) HOME ступени — внутри run/<id>/w, не в w/project", (True, seen), (inside, seen))
     check("(д) HOME создан и записываем", (True, True),
           (bool(home and home.is_dir()), bool(home and (home / "проба-записи").is_file())))
+    check("(д) SHELL ступени исполняет -c при nologin в passwd (tmux поднимает панель через $SHELL)",
+          True, "SHELL-c-исполнен" in text.splitlines())
 
 
 # ---- (у) уборка runner-job ----
