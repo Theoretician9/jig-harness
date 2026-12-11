@@ -24,7 +24,13 @@ FSTAB_LINE='/var/lib/runner.img /srv/runner ext4 loop,nofail,x-systemd.device-ti
 SUDO_LINE='runner ALL=(root) NOPASSWD: /usr/local/sbin/runner-job'
 IMAGE=/var/lib/runner.img
 IMAGE_SIZE=100G
-BOXES="runner-s1 runner-s2 runner-s3 runner-s4 runner-s5 runner-s6"
+# Коробка на каждое место runner.yaml (места.всего): runner-job занимает место N и ставит
+# коробку runner-sN — места больше коробок, и задание падает на getpwnam (11.12, 10 мест, 6 коробок).
+boxes_of() {
+    python3 -c 'import sys, yaml
+n = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["места"]["всего"]
+print(" ".join(f"runner-s{i}" for i in range(1, n + 1)))' "$1"
+}
 FORBIDDEN_GROUPS='docker sudo agent harness-panel'
 
 say() { echo "runner-setup: $*"; }
@@ -97,7 +103,9 @@ setup_users() {
     add_group runner; add_group runner-box
     add_user runner runner /srv/runner/home /bin/sh   # вход только принудительной командой (restrict)
     reg_user runner runner
-    local b
+    local b BOXES
+    BOXES=$(boxes_of "$RUNNER_SRC/../config/runner.yaml") || die "нет числа места.всего в runner.yaml"
+    [ -n "$BOXES" ] || die "места.всего в runner.yaml — ноль коробок"
     for b in $BOXES; do add_user "$b" runner-box /nonexistent /usr/sbin/nologin; reg_user "$b" runner-box; done
     if [ "$LIVE" = 1 ]; then  # проверка, не правка: чужую группу не снимаем
         local u g

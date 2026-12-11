@@ -42,7 +42,7 @@ _спец.loader.exec_module(стенд_ф3)
 BLOB = "a" * 40
 СООБЩЕНИЕ = re.compile(r"Харнес обновлён до [0-9a-f]{7} за \d+ мин\.")
 # Суть находки хвоста целиком: голое «-tail» есть и в пути временного каталога стенда.
-НАХОДКА_ХВОСТА = re.compile(r"--суть update-[0-9a-f]{7}-tail\b")
+НАХОДКА_ХВОСТА = re.compile(r"Исход: хвост\.")
 
 
 def журнал_раскладки(archive: Path) -> None:
@@ -97,7 +97,7 @@ def двери_хвоста(корень: Path) -> None:
     """Писатель тревог заводит карточку; дверь находки пишет доводы — по ним судится находка хвоста."""
     двери = корень / "двери"
     (двери / "alert-task").write_text(f"#!/bin/sh\necho 'заведена {КАРТОЧКА}'\n", encoding="utf-8")
-    (двери / "finding").write_text(f"#!/bin/sh\necho \"$@\" >> '{двери / 'finding.log'}'\n", encoding="utf-8")
+    (двери / "finding").write_text(f"#!/bin/sh\necho \"$@\" >> '{двери / 'finding.log'}'\n[ \"$1\" = --находка ] && cat \"$2\" >> '{двери / 'finding.log'}'\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
 
 
 def прогон(подготовить, *, до=(), после=(), хвост=(), выбор=None, s_после=None, главных_нет=False) -> dict:

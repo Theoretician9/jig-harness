@@ -95,7 +95,7 @@ def окружение(корень: Path, пакет: Path) -> None:
     двери = корень / "двери"
     двери.mkdir(exist_ok=True)
     for имя in ("alert-task", "finding", "tg"):
-        (двери / имя).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (двери / имя).write_text("#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
         (двери / имя).chmod(0o755)
     for ключ in ("PROJECT_DIR", "PROJECT_NAME", "LOG_DIR", "BACKUP_DIR", "STATE_DIR",
                  "HEARTBEAT_DIR", "STARTER_DIR", "PUBLIC_BRANCH", "PUBLIC_REMOTE"):

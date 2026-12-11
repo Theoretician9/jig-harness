@@ -39,9 +39,11 @@
 #  8 «раскладка §7.2–7.3» — права/владельцы в манифесте. Зелёный, если манифест
 #    врёт про то, что делает chown на сервере: манифест и chown — один список
 #    в установщике (договор), иначе проба судит бумагу.
-#  9 «пользователи» — runner, runner-s1…6, runner-box, nologin, домашний каталог
-#    runner, не в docker/sudo/agent/harness-panel. Зелёный при группе, дописанной
-#    в /etc/group строкой «docker2…» — ловится: чужая группа по имени, не префиксу.
+#  9 «пользователи» — runner, runner-s1…N (N — места.всего из runner.yaml рядом с кодом),
+#    runner-box, nologin, домашний каталог runner, не в docker/sudo/agent/harness-panel.
+#    Зелёный при группе, дописанной в /etc/group строкой «docker2…» — ловится: чужая
+#    группа по имени, не префиксу. Коробок меньше мест — runner-job занимает место без
+#    пользователя (getpwnam runner-sN, 11.12): N берётся из данных, не из пробы.
 # 10 «чужое цело» — чужие файлы байт-в-байт, fstab/passwd/group — прежние строки
 #    префиксом, новые — только runner*; ни один чужой файл не удалён. Зелёный,
 #    если установщик портит чужой файл, которого стенд не положил.
@@ -187,12 +189,23 @@ check "пользователь runner: основная группа runner" ru
 check "пользователь runner: дом и оболочка" "/srv/runner/home:/bin/sh" \
     "$(awk -F: '$1=="runner"{print $6":"$7}' "$D/etc/passwd")"
 check "группа runner-box есть" 1 "$(grep -c '^runner-box:' "$D/etc/group")"
-for i in 1 2 3 4 5 6; do
+SEATS=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["места"]["всего"])' \
+    "$SRC/../config/runner.yaml")
+check "коробок в манифесте столько же, сколько мест" "$SEATS" "$(awk -F'\t' '$1=="user" && $2 ~ /^runner-s[0-9]+$/' "$M" | wc -l)"
+# Число коробок — из данных, не константа под нынешние 10: стенд с тремя местами даёт три коробки.
+mkdir -p "$T/three/config" "$T/three-root/etc"
+cp -a "$SRC" "$T/three/runner"
+sed 's/^\(  всего:\).*/\1 3/' "$SRC/../config/runner.yaml" > "$T/three/config/runner.yaml"
+cp "$T/before/etc/passwd" "$T/before/etc/group" "$T/before/etc/fstab" "$T/three-root/etc/"
+DESTDIR="$T/three-root" RUNNER_SRC="$T/three/runner" bash "$SETUP" > "$T/three.log" 2>&1
+check "три места — три коробки" "runner-s1 runner-s2 runner-s3" \
+    "$(awk -F'\t' '$1=="user" && $2 ~ /^runner-s[0-9]+$/ {print $2}' "$T/three-root/.runner-setup-manifest" | tr '\n' ' ' | sed 's/ $//')"
+for i in $(seq 1 "$SEATS"); do
     u="runner-s$i"
     check "$u: в runner-box" 1 "$(groups_of "$u" | tr , '\n' | grep -cx runner-box)"
     check "$u: nologin" /usr/sbin/nologin "$(awk -F: -v u="$u" '$1==u{print $7}' "$D/etc/passwd")"
 done
-for u in runner runner-s1 runner-s2 runner-s3 runner-s4 runner-s5 runner-s6; do
+for u in runner $(seq -f 'runner-s%g' 1 "$SEATS"); do
     bad_g=$(groups_of "$u" | tr , '\n' | grep -xE 'docker|sudo|agent|harness-panel' | tr '\n' ' ')
     in_file=$(awk -F: -v u="$u" '$1 ~ /^(docker|sudo|agent|harness-panel)$/ {n=split($4,a,","); for(i=1;i<=n;i++) if(a[i]==u) print $1}' "$D/etc/group" | tr '\n' ' ')
     check "$u: не в docker/sudo/agent/harness-panel" "" "$bad_g$in_file"
@@ -211,9 +224,9 @@ for f in etc/fstab etc/passwd etc/group; do
     check "чужое: $f — прежние строки целы" префикс "$r"
 done
 check "чужое: в passwd дописаны только runner*" "" \
-    "$(tail -n +"$(($(wc -l < "$T/before/etc/passwd") + 1))" "$D/etc/passwd" | grep -v '^runner\(-s[1-6]\)\?:' | tr '\n' ' ')"
+    "$(tail -n +"$(($(wc -l < "$T/before/etc/passwd") + 1))" "$D/etc/passwd" | grep -v '^runner\(-s[0-9]\+\)\?:' | tr '\n' ' ')"
 check "чужое: в group дописаны только runner*" "" \
-    "$(tail -n +"$(($(wc -l < "$T/before/etc/group") + 1))" "$D/etc/group" | grep -v '^runner\(-s[1-6]\|-box\)\?:' | tr '\n' ' ')"
+    "$(tail -n +"$(($(wc -l < "$T/before/etc/group") + 1))" "$D/etc/group" | grep -v '^runner\(-s[0-9]\+\|-box\)\?:' | tr '\n' ' ')"
 check "чужое: ни один файл не удалён" "" \
     "$(cd "$T/before" && find . -type f | while read -r f; do [ -e "$D/$f" ] || printf '%s ' "$f"; done)"
 

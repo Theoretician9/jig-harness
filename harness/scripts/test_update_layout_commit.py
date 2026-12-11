@@ -64,8 +64,10 @@ FINDING_DOOR.write_text(
     "#!/bin/bash\n"
     f'log="{FINDINGS}"\n'
     'printf "%s\\n" "$*" >> "$log"\n'
-    'while [ $# -gt 0 ]; do [ "$1" = --файл ] && cat "$2" >> "$log"; shift; done\n'
-    'echo --- >> "$log"\n', encoding="utf-8")
+    # Протокол двери evolution-net.py: --находка <файл> печатает sha, --отправить <sha> шлёт.
+    '[ "$1" = --находка ] && cat "$2" >> "$log"\n'
+    'echo --- >> "$log"\n'
+    'echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', encoding="utf-8")
 FINDING_DOOR.chmod(0o755)
 os.environ.update(HARNESS_HOME=str(STAND), HARNESS_INSTALL_CONF=str(PASSPORT),
                   HARNESS_CONF=str(STAND / "harness.conf"), LOG_DIR=str(LOGS),
@@ -480,6 +482,58 @@ def review_minor_cases() -> None:
 
 # ── постановка целиком: где стоит коммит и что видит владелец ───────────────
 
+def busy_index_git(fails: int) -> dict:
+    """Окружение с git, у которого первые `fails` зовов `add` видят занятый index.lock:
+    сессия копии (git status строки состояния) держит общий индекс миг. Снимок sample-34 09.12:
+    отказ `add -N` молчал, и коммит говорил «pathspec … did not match» о новом файле выпуска."""
+    door = Path(tempfile.mkdtemp(prefix="git-", dir=STAND))
+    real = shutil.which("git")
+    (door / "git").write_text(
+        "#!/bin/bash\n"
+        f'n=$(cat "{door}/n" 2>/dev/null || echo 0)\n'
+        f'if [ "$1" = add ] && [ "$n" -lt {fails} ]; then echo $((n+1)) > "{door}/n"\n'
+        "  echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2; exit 128; fi\n"
+        f'exec "{real}" "$@"\n', encoding="utf-8")
+    (door / "git").chmod(0o755)
+    return {**os.environ, "PATH": f"{door}:{os.environ['PATH']}"}
+
+
+def busy_index_cases() -> None:
+    print("— Ф1-н. общий индекс занят мигом: новый файл выпуска всё равно в коммите")
+    project = STAND / "проект-индекс-занят"
+    make_project(project, passing_hook(STAND / "хук-занят"))
+    archive = STAND / "архив-занят"
+    lay_forward(project, archive)
+    saved = dict(os.environ)
+    os.environ.update(busy_index_git(1))
+    try:
+        ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive,
+                                          "Укладка харнеса aaaaaaa → bbbbbbb")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    check("н) миг занятого индекса — коммит удался", (True, ""), (ok, failure))
+    check("н) новый файл выпуска в коммите", True, "harness/new.txt" in head_paths(project))
+
+    print("— Ф1-о. индекс занят всё время: отказ называет git add, не ложный pathspec")
+    project = STAND / "проект-индекс-занят-всегда"
+    start = make_project(project, passing_hook(STAND / "хук-занят-всегда"))
+    archive = STAND / "архив-занят-всегда"
+    lay_forward(project, archive)
+    os.environ.update(busy_index_git(99))
+    try:
+        ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive,
+                                          "Укладка харнеса aaaaaaa → bbbbbbb")
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    check("о) отказ — ok False, HEAD прежний", (False, start),
+          (ok, git(project, "rev-parse", "HEAD").stdout.strip()))
+    check("о) причина — git add и index.lock, не pathspec", (True, False),
+          (isinstance(failure, str) and "git add" in failure and "index.lock" in failure,
+           isinstance(failure, str) and "pathspec" in failure))
+
+
 def make_package(root: Path) -> tuple:
     """Пакет: master на прежнем, ветка «новая» на новом → (прежний, новый)."""
     root.mkdir(parents=True)
@@ -629,8 +683,8 @@ def install_cases() -> None:
           f"незакоммичено {len(SELECTED)}" in r["сказано"])
     check("П-е) итог несёт число незакоммиченных", len(SELECTED),
           (r["итог"].get("коммит укладки") or {}).get("незакоммичено"))
-    check("П-е) находка в сеть с сутью коммита укладки", True,
-          f"update-{new7}-layout-commit" in r["находки"])
+    check("П-е) находка в сеть о коммите укладки", True,
+          f"# Коммит укладки {new7} не удался" in r["находки"])
     check("П-е) находка несёт текст отказа хука", True, HOOK_REFUSAL in r["находки"])
     check("П-е) владельцу — первая строка отказа, хвоста хука в словах нет", False,
           HOOK_TAIL in r["сказано"])
@@ -704,6 +758,7 @@ def main() -> int:
         function_cases()
         refusal_cases()
         review_minor_cases()
+        busy_index_cases()
         install_cases()
         peer_letter_cases()
     finally:

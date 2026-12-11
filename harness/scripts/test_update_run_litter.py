@@ -184,7 +184,7 @@ def окружение(корень: Path, пакет: Path) -> None:
     двери = корень / "двери"
     двери.mkdir(exist_ok=True)
     for имя in ("alert-task", "finding", "tg"):
-        (двери / имя).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (двери / имя).write_text("#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
         (двери / имя).chmod(0o755)
     for ключ in ("PROJECT_DIR", "PROJECT_NAME", "LOG_DIR", "BACKUP_DIR", "STATE_DIR",
                  "HEARTBEAT_DIR", "STARTER_DIR", "PUBLIC_BRANCH", "PUBLIC_REMOTE"):
@@ -242,7 +242,9 @@ def прогон(правки: dict, архив_закрыт: bool = False, в_�
         def прочесть(файл):
             return файл.read_text(encoding="utf-8") if архив and файл.is_file() else None
         правки_в_архиве = {п: прочесть(Path(архив or ".") / ПАПКА_ПРАВОК / п) for п in (ДАННЫЕ, КОД)}
-        находка_правок = прочесть(Path(архив or ".") / "находка-own-edits.md")
+        # Полный текст лежит в архиве под именем записи сети: <дата>-update-<sha7>-own-edits-<ЧЧММСС>-ok.md.
+        записи = sorted(Path(архив).glob("полный-текст-*-update-*-own-edits-*.md")) if архив else []
+        находка_правок = прочесть(записи[0]) if записи else None
         return {
             "ответ": ответ, "до": a, "после": гит("rev-parse", "HEAD", где=пакет),
             "в миг раскладки": в_миг_раскладки,

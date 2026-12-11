@@ -864,7 +864,7 @@ def probe_group_no_key(yard: Yard) -> None:
     check("б5) на три сообщения — ОДНА строка в канал о паспорте без TG_OWNER_ID", 1,
           sum("TG_OWNER_ID" in t for t in told))
     check("б6) неузнанному слову «принял» не говорится: в канал ушла только строка о паспорте",
-          [], [t for t in told if "TG_OWNER_ID" not in t])
+          ([], 0), ([t for t in told if "TG_OWNER_ID" not in t], len(reacted(st, GROUP))))
     # Ключ, присланный в группу без TG_OWNER_ID, идёт мимо судьи секретов, если очередь
     # берёт сырой текст: значение легло бы открытым в inbox/ и в окно сессии (И-3).
     value = secrets.token_hex(20)
@@ -958,6 +958,25 @@ def group_notices(st: Stand, needle: str) -> list:
             if r["form"].get("chat_id") == str(GROUP) and needle in r["form"].get("text", "")]
 
 
+def reacted(st: Stand, chat: int) -> list:
+    """message_id, на которые в чат встала реакция с эмодзи: квитанция «принял» — реакция (ф5)."""
+    def emoji(form: dict) -> bool:
+        try:
+            return any(x.get("emoji") for x in json.loads(form.get("reaction") or "[]"))
+        except (ValueError, AttributeError, TypeError):
+            return False
+    return [int(r["form"]["message_id"]) for r in st.calls("setMessageReaction")
+            if r["form"].get("chat_id") == str(chat) and emoji(r["form"])]
+
+
+def receipts(st: Stand, chat: int) -> int:
+    """Квитанций в чат в любом виде — реакцией или запасным текстом «принял»: где квитанции быть
+    не должно, молчать обязаны оба пути."""
+    texts = [r for r in st.calls("sendMessage") if r["form"].get("chat_id") == str(chat)
+             and r["form"].get("text", "").startswith("принял")]
+    return len(reacted(st, chat)) + len(texts)
+
+
 def speaker_questions(st: Stand, who: int) -> list:
     """Вопрос «добавить в собеседники?» о from.id: сообщение в канал с кнопками, где назван id."""
     return [r for r in st.calls("sendMessage") if r["form"].get("chat_id") == str(GROUP)
@@ -1006,15 +1025,15 @@ def probe_group_speaker(yard: Yard) -> None:
     print("— 3з. группа с собеседником: его текст во входящих с подписью, незнакомцу — извещение владельцу")
     st = Stand(yard, "group-speaker", chat_id=GROUP, owner_id=OWNER, speakers=f"111, {SPEAKER}")
     before = owner_word_counts(st)
-    st.say_in("партнёр: проверь ролик к пятнице", from_id=SPEAKER, name="Партнёр")
+    said = st.say_in("партнёр: проверь ролик к пятнице", from_id=SPEAKER, name="Партнёр")
     files = queue_files(st)
     body = files[-1].read_text(encoding="utf-8") if files else ""
     check("з1) текст собеседника лёг во входящие файлом", 1, len(files))
     check("з2) файл несёт текст, первая строка — подпись «от: Партнёр <id>»", (True, True),
           ("партнёр: проверь ролик к пятнице" in body, body.startswith(f"от: Партнёр {SPEAKER}")))
-    time.sleep(2)   # квитанция уходит фоном: считать после неё
-    check("з3) собеседнику ушла квитанция «принял», как владельцу", True,
-          any(t.startswith("принял") for t in group_notices(st, "")))
+    # Квитанция уходит фоном (kvitanciya_async): ждать её, а не читать раз.
+    check("з3) собеседнику ушла квитанция «принял», как владельцу: реакция на ЕГО сообщение", True,
+          wait_for(lambda: said in reacted(st, GROUP)))
     # Пинок уходит фоном (kick_async) и под нагрузкой опаздывает дольше квитанции: ждать его, а не читать раз.
     check("з4) сессия разбужена и знает, что пишет не владелец (from.id в пинке)", True,
           wait_for(lambda: str(SPEAKER) in st.text("tmux-calls")))
@@ -1112,8 +1131,8 @@ def probe_speaker_attachment(yard: Yard) -> None:
     (st.dir / "token").write_text("000:STAND", encoding="utf-8")
     before = owner_word_counts(st)
     caption = f"партнёр: макет обложки {secrets.token_hex(3)}"
-    st.say_in("", from_id=SPEAKER, name="Партнёр", caption=caption,
-              photo=[{"file_id": "mini-1", "file_size": 10}, {"file_id": "big-1", "file_size": 99}])
+    photo = st.say_in("", from_id=SPEAKER, name="Партнёр", caption=caption,
+                      photo=[{"file_id": "mini-1", "file_size": 10}, {"file_id": "big-1", "file_size": 99}])
     files = speaker_files(st, SPEAKER, "Партнёр")
     body = files[-1].read_text(encoding="utf-8") if files else ""
     check("зв1) фото собеседника с подписью — файл во входящих с первой строкой «от: Партнёр <id>»", 1, len(files))
@@ -1121,11 +1140,11 @@ def probe_speaker_attachment(yard: Yard) -> None:
     saved = saved_files(st, body)
     check("зв3) в файле ссылка на сохранённый во входящие/файлы/ снимок, и это крупный размер", (1, True),
           (len(saved), bool(saved) and saved[0].read_bytes().endswith(b"big-1.jpg")))
-    check("зв4) собеседнику ушла квитанция «принял»", True,
-          wait_for(lambda: any(t.startswith("принял") for t in group_notices(st, "фото"))))
+    check("зв4) собеседнику ушла квитанция «принял»: реакция на его фото", True,
+          wait_for(lambda: photo in reacted(st, GROUP)))
     check("зв5) сессия разбужена: пинок с from.id собеседника и путём файла", True,
           wait_for(lambda: str(SPEAKER) in st.text("tmux-calls") and "файлы" in st.text("tmux-calls")))
-    st.say_in("", from_id=SPEAKER, name="Партнёр", photo=[{"file_id": "bare-2", "file_size": 10}])
+    bare = st.say_in("", from_id=SPEAKER, name="Партнёр", photo=[{"file_id": "bare-2", "file_size": 10}])
     files = speaker_files(st, SPEAKER, "Партнёр")
     body = files[-1].read_text(encoding="utf-8") if len(files) == 2 else ""
     check("зв6) фото без подписи — тоже лёг файлом «от:» со ссылкой на снимок", (2, 1),
@@ -1137,13 +1156,13 @@ def probe_speaker_attachment(yard: Yard) -> None:
     # Квитанция на фото без подписи идёт фоном (kvitanciya_async): счёт берётся после неё,
     # иначе запоздавшая чужая квитанция ложится в окно зв9.
     check("зв6б) на фото без подписи ушла своя квитанция «принял»", True,
-          wait_for(lambda: len(group_notices(st, "принял")) >= 2))
-    queued, receipts = len(queue_files(st)), len(group_notices(st, "принял"))
+          wait_for(lambda: bare in reacted(st, GROUP)))
+    queued, sent = len(queue_files(st)), receipts(st, GROUP)
     st.say_in("", from_id=SPEAKER, name="Партнёр",
               new_chat_members=[{"id": SPEAKER, "is_bot": False, "first_name": "Партнёр"}])
     time.sleep(2)
     check("зв9) вход собеседника в группу без текста и вложения: во входящие не лёг, квитанции нет",
-          (queued, receipts), (len(queue_files(st)), len(group_notices(st, "принял"))))
+          (queued, sent), (len(queue_files(st)), receipts(st, GROUP)))
     queued = len(queue_files(st))
     st.say_in("", from_id=STRANGER, name="Незнакомец", caption="мой снимок",
               photo=[{"file_id": "alien-3", "file_size": 10}])
@@ -1479,7 +1498,7 @@ def probe_broken(st: Stand) -> None:
            st.press(f"c:{secrets.token_urlsafe(16)}:y", 1),
            st.press(f"c:{secrets.token_urlsafe(16)}:y", None, with_message=False),
            st.press("c:" + "x" * 40 + ":y", 1)]
-    st.say_owner("проба шесть, метка-6")
+    said = st.say_owner("проба шесть, метка-6")
     alive = True
     try:
         os.kill(st.disp_pid, 0)
@@ -1487,11 +1506,14 @@ def probe_broken(st: Stand) -> None:
         alive = False
     check("6а) диспетчер жив после битых нажатий", True, alive)
     def acks() -> list:
-        return [r for r in st.calls("sendMessage") if r["form"].get("text", "").startswith("принял:")
-                and "метка-6" in r["form"].get("text", "")]
+        """Квитанции на это сообщение: реакции на его message_id и запасной текст с его меткой."""
+        texts = [r for r in st.calls("sendMessage") if r["form"].get("text", "").startswith("принял:")
+                 and "метка-6" in r["form"].get("text", "")]
+        return [m for m in reacted(st, OWNER) if m == said] + texts
     # «принял» уходит фоном (kvitanciya_async) — после сдвига offset.
-    wait_for(lambda: len(acks()) >= 1)
-    check("6б) следующее сообщение владельца получило «принял:»", 1, len(acks()))
+    wait_for(lambda: said in reacted(st, OWNER))
+    time.sleep(1)   # вдогонку к реакции мог уйти лишний текст: считать после него
+    check("6б) следующее сообщение владельца получило «принял» — реакцию, ровно одну", [said], acks())
     check("6б) и легло в inbox.jsonl", True, "метка-6" in st.text("log/inbox.jsonl"))
     check("6в) на каждое битое нажатие ответ вызван ровно раз", [1] * len(cbs), [st.answers(c) for c in cbs])
     check("6г) записей в журнале кнопок не прибавилось", before, len(read_jsonl(st.buttons)))

@@ -854,32 +854,61 @@ def _в_карантин_копии(прочие: dict, коммит: str) -> tu
     return {**карточки, **{имя: карточка for имя in новые}}, беды
 
 
-# Код отказа разбора доводов у evolution-net.py: у копии режима отправки находок нет.
-НЕТ_РЕЖИМА_ОТПРАВКИ = 2
+# Код двери evolution-net.py «нет клона, ключа или роли отправителя» (NOT_READY): не тревога.
+ДВЕРЬ_НЕ_ГОТОВА = 4
+# Потолок записи — EVOLUTION_MAX_ENTRY_BYTES двери; здесь его умолчание и запас на строку «обрезано».
+ПОТОЛОК_ЗАПИСИ_УМОЛЧАНИЕ = 16384
+ЗАПАС_НА_ОБРЕЗАНО = 200
 
 
-def _послать_находку(текст: str, коммит: str, архив: Path, суть: str = "reds") -> str:
-    """Находка о новых красных в сеть эволюции → пусто при успехе, иначе слово об отказе.
+def _влезть_в_потолок(текст: str) -> str:
+    """Строки с конца до потолка двери; в записи — «обрезано N строк», полный текст лежит в архиве."""
+    потолок = int(конф_модуль.конфиг(конф_модуль.путь_harness_conf()).get("EVOLUTION_MAX_ENTRY_BYTES")
+                  or ПОТОЛОК_ЗАПИСИ_УМОЛЧАНИЕ) - ЗАПАС_НА_ОБРЕЗАНО
+    строки = текст.splitlines()
+    убрано = 0
+    while len("\n".join(строки).encode("utf-8")) > потолок and len(строки) > 1:
+        строки.pop()
+        убрано += 1
+    хвост = f"\n\nобрезано {убрано} строк, полный текст — в архиве прогона" if убрано else ""
+    return "\n".join(строки) + хвост + "\n"
 
-    Текст ложится в архив прямого прогона до отправки: отказ двери не теряет находку.
-    Отправителя находок у копии пока нет (evolution-net.py — только хозяин): отказ
-    двери — слово владельцу, обновлению и откату он не мешает."""
+
+def _зов_двери(команда: list, *доводы: str) -> subprocess.CompletedProcess:
+    return subprocess.run([*команда, *доводы], capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL)
+
+
+def _послать_находку(текст: str, коммит: str, архив: Path, исход: str = "ok", суть: str = "") -> str:
+    """Отчёт обновления в сеть эволюции настоящей дверью: --находка <файл> → sha → --отправить sha.
+
+    Пусто при успехе, иначе слово об отказе. Полный текст ложится в архив прямого прогона
+    до отправки: отказ двери не теряет находку. Имя записи проходит FILE_FORM двери; время
+    в нём — потому что то же имя дверь принимает только дописью, а повторный прогон законен.
+    Исход — ok | rollback | not-started."""
     дверь = os.environ.get("HARNESS_EVOLUTION_FINDING")
     команда = [дверь] if дверь else [sys.executable, str(КОРЕНЬ / "scripts" / "evolution-net.py")]
-    # Находки о красных и о коммите укладки бывают в одном прогоне: у каждой свой файл.
-    файл = архив / ("находка.md" if суть == "reds" else f"находка-{суть}.md")
+    сейчас = datetime.now()
+    # Суть в имени: красные, укладка, правки и отчёт одного прогона ложатся в одну секунду.
+    файл = архив / f"{сейчас:%Y-%m-%d}-update-{коммит[:7]}-{суть + '-' if суть else ''}{сейчас:%H%M%S}-{исход}.md"
     try:
         архив.mkdir(parents=True, exist_ok=True)   # отказ до первой записи раскладчика оставляет архив без каталога
-        файл.write_text(текст, encoding="utf-8")
-        готово = subprocess.run(
-            [*команда, "--находка-копии", "--суть", f"update-{коммит[:7]}-{суть}", "--файл", str(файл)],
-            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        (архив / f"полный-текст-{файл.name}").write_text(текст, encoding="utf-8")
+        # Своё имя в путях архивов судья следов установки двери не пускает; копию называет путь записи.
+        имя = конф_модуль.конфиг().get("PROJECT_NAME", "")
+        файл.write_text(_влезть_в_потолок(текст.replace(имя, "<копия>") if имя else текст), encoding="utf-8")
+        готово = _зов_двери(команда, "--находка", str(файл))
+        if готово.returncode == 0:
+            sha = (готово.stdout.strip().splitlines() or [""])[-1]
+            if not sha:
+                return f"находка не отправлена: дверь не назвала sha; текст — {файл}"
+            готово = _зов_двери(команда, "--отправить", sha)
     except (OSError, subprocess.SubprocessError) as беда:
         return f"находка не отправлена: {беда}"
     if готово.returncode == 0:
         return ""
-    if готово.returncode == НЕТ_РЕЖИМА_ОТПРАВКИ:
-        return f"находка не отправлена: у копии нет отправителя находок; текст — {файл}"
+    if готово.returncode == ДВЕРЬ_НЕ_ГОТОВА:
+        return f"находка не отправлена: у установки нет сети или роль не шлёт отчётов; текст — {файл}"
     строки = [с.strip() for с in (готово.stderr or готово.stdout).splitlines() if с.strip()]
     return f"находка не отправлена: {строки[-1] if строки else 'вывода нет'}"
 
@@ -892,6 +921,29 @@ def _текст_правок(прежний: str, коммит: str, пути: l
     return (f"# Обновление {прежний[:7]} → {коммит[:7]}: правки копии в коде харнеса\n\n"
             f"Поставлено по обновлению; прежний вид — в архиве раскладки, папка {ПАПКА_ПРАВОК}.\n\n"
             f"```diff\n{дифф}```\n")
+
+
+def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
+    """Отчёт хозяину после КАЖДОЙ постановки (слово владельца 09.12): блок YAML для счёта
+    «встало от каждой копии» и сказанное владельцу. → слово об отказе двери или пусто."""
+    layout, root_gaps = result.get("коммит укладки") or {}, result.get("root-часть")
+    new_reds = sorted({**(result.get("прочие новые красные") or {}), **(result.get("причины новых красных") or {})})
+    clean = layout.get("ок", True) and not root_gaps and not new_reds
+    verdict = (("встало" if clean else "частично") if result.get("поставлено")
+               else "откат" if result.get("откат") else "не поставлено")
+    data = {"отчёт-установки": 1,
+            "до": (before or "")[:7], "после": (result.get("коммит") or "")[:7],
+            "время": datetime.now().astimezone().isoformat(timespec="seconds"), "минут": minutes,
+            "итог": verdict, "беда": result.get("беда"), "проверки": result.get("проверки"), "новые красные": new_reds,
+            "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
+            "root-часть": root_gaps, "находка": result.get("находка") or None}
+    text = (f"# Отчёт установки: {data['до']} → {data['после'] or '—'}, {verdict}\n\n```yaml\n"
+            + yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
+            + "```\n\n## Сказано владельцу\n\n" + "".join(f"- {line}\n" for line in said))
+    outcome = "ok" if result.get("поставлено") else "rollback" if result.get("откат") else "not-started"
+    commit = result.get("коммит") or result.get("откачено") or before or "0" * 7
+    archive = Path(result.get("архив раскладки") or Path(конф_модуль.log_dir()) / "отчёты-установки")
+    return _послать_находку(text, commit, archive, outcome, "report")
 
 
 def _текст_находки(прежний: str, коммит: str, исход: str, красные: dict) -> str:
@@ -1475,7 +1527,7 @@ def _поставить_под_замком(*, разложить, переза�
             return отказ(f"копия правки копии не легла в {forward_archive / ПАПКА_ПРАВОК} "
                          f"({не_легло}): {', '.join(свой_код)} — файл не затёрт. Пакет не тронут")
         находка_правок = _послать_находку(_текст_правок(прежний, ответ["коммит"], свой_код, каталог, с_диска),
-                                          ответ["коммит"], forward_archive, суть="own-edits")
+                                          ответ["коммит"], forward_archive, "ok", "own-edits")
     if мусор:
         не_легло = _keep_litter_copies(каталог, forward_archive, мусор)
         if не_легло:
@@ -1525,7 +1577,7 @@ def _поставить_под_замком(*, разложить, переза�
     красные_находки = {**((новые if причина else None) or {}), **прочие}
     находка = (_послать_находку(
         _текст_находки(прежний, ответ["коммит"], "откат" if причина else "поставлено", красные_находки),
-        ответ["коммит"], forward_archive) if красные_находки else "")
+        ответ["коммит"], forward_archive, "rollback" if причина else "ok", "reds") if красные_находки else "")
     о_прочих = f" Прочие новые красные: {слова_о_причинах(прочие)}." if прочие else ""
     о_находке = f" {находка}." if находка else ""
     карточки = {}
@@ -1574,14 +1626,17 @@ def _поставить_под_замком(*, разложить, переза�
         пробелы = сверить_корень()
         довезти = root_part_command(каталог) if пробелы else None
         if довезти:
+            # Команду под root владельцу не шлём (память/no-root-steps-for-the-owner.md): она — в журнал.
             сказать(f"Часть установки, которую ставит только root, не доехала: {'; '.join(пробелы)}. "
-                    f"Обновление её не ставит — запустите одну команду: {довезти}")
+                    f"Это забота харнеса, не ваша: пробел ушёл хозяину отчётом установки, "
+                    f"довезёт дверь root-apply.")
         _ask_about_seed(_seed_paths_since(начало), спросить)
         итог_хвоста = _хвост_после_s(
             проверить, выбрать_хвост, forward_archive,
             основа=Красные(выбор.reds) if выбор.reds is not None and выбор.service else None,
             главные=главные, набор_s=check_set_s(), коммит=ответ["коммит"], прежний=прежний, сказать=сказать)
         return {"поставлено": True, "коммит": ответ["коммит"], "проверки": строка, "довезти": довезти,
+                "root-часть": пробелы,
                 "версия записана": not версия_беда,
                 "копия": str(копия), "расхождения": не_тронуто, "мусор прогона": мусор,
                 "правки копии": свой_код, "находка правок": находка_правок,
@@ -1694,6 +1749,7 @@ def clear_rotation_request() -> None:
 LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
 # Замок обёртки ждёт до 300 с, остальное — хуки копии.
 LAYOUT_COMMIT_TIMEOUT_SEC = 900
+ADD_INTENT_TRIES, ADD_INTENT_PAUSE_SEC = 5, 1
 _GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
 ROLLBACK_COMMIT_KEY = "HARNESS_LAYOUT_ROLLBACK"
 
@@ -1766,13 +1822,27 @@ def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, en
     их не знает), при отказе заготовки снимаются: пустой blob в индексе краснит ворота по снимку
     на каждом коммите копии (письмо sample-34 05.12)."""
     new = [p for p in paths if dirty[p] == "??"]
-    if new:
-        subprocess.run(["git", "add", "-N", "--", *new], cwd=str(project), env=env,
-                       capture_output=True, text=True, errors="replace", timeout=120)
+    added = _add_intent(project, new, env)
+    if added.returncode != 0:
+        return subprocess.CompletedProcess(added.args, added.returncode, "",
+                                           f"git add -N: {added.stderr.strip()}")
     done = _commit_through_door(project, paths, message, env)
     if new and done.returncode not in (0, 3):
         subprocess.run(["git", "rm", "--cached", "-q", "--", *new], cwd=str(project), env=env,
                        capture_output=True, text=True, errors="replace", timeout=120)
+    return done
+
+
+def _add_intent(project: Path, new: list, env: dict):
+    """Заготовки новых путей с повтором: общий index.lock мигом держит git status сессии копии,
+    и молчаливый отказ `add -N` выходил ложным «pathspec … did not match» (снимок sample-34 09.12)."""
+    done = subprocess.CompletedProcess([], 0, "", "")
+    for _ in range(ADD_INTENT_TRIES if new else 0):
+        done = subprocess.run(["git", "add", "-N", "--", *new], cwd=str(project), env=env,
+                              capture_output=True, text=True, errors="replace", timeout=120)
+        if done.returncode == 0:
+            break
+        time.sleep(ADD_INTENT_PAUSE_SEC)
     return done
 
 
@@ -1868,7 +1938,7 @@ def _layout_commit_words(commit, new_commit: str, archive: Path) -> str:
     words += (f" Коммит укладки не удался: {_first_line(commit.failure)}; незакоммичено {count} "
               f"{_plural_ru(count, 'файл', 'файла', 'файлов')} — догонит следующая постановка.")
     sent = _послать_находку(f"# Коммит укладки {new_commit[:7]} не удался\n\n{commit.failure}\n",
-                            new_commit, archive, суть="layout-commit")
+                            new_commit, archive, "ok", "layout-commit")
     return words + (f" {sent}." if sent else "")
 
 
@@ -1994,7 +2064,7 @@ def _хвост_после_s(проверить, выбрать_хвост, ар
         print(f"[обновление] {слово}: красных {sum(красные.values())}, все были до обновления")
         return {"исход": "нет новых", "имена": выбор}
     карточки, беды = _в_карантин_копии(новые, коммит)
-    находка = _послать_находку(_текст_находки(прежний, коммит, "хвост", новые), коммит, архив, суть="tail")
+    находка = _послать_находку(_текст_находки(прежний, коммит, "хвост", новые), коммит, архив, "ok", "tail")
     слова = f"Хвост проверок после обновления ({len(выбор)}): новые красные: {слова_о_причинах(новые)}."
     if карточки:
         слова += (f" В карантине копии на {СРОК_КАРАНТИНА_ДНЕЙ} дней: "
@@ -2893,9 +2963,16 @@ def main(argv: list) -> int:
     argv = _взять_корень(argv)
     if "--поставить" in argv:
         _перезапуститься_новой_версией(argv)
-        итог = поставить(сказать=_сказать_владельцу,
+        before, said, started = версия_установки().get("коммит", ""), [], time.monotonic()
+
+        def say(text: str) -> None:
+            said.append(text)
+            _сказать_владельцу(text)
+        итог = поставить(сказать=say,
                          reset_own="--сбросить-свои" in argv,
                          despite_reds="--несмотря-на-красные" in argv)
+        report = _report_install(итог, before, said, math.ceil((time.monotonic() - started) / 60))
+        print(f"[обновление] отчёт установки хозяину: {report or 'отправлен'}")
         archive_line = _archive_line(итог)
         if archive_line:
             print(archive_line)

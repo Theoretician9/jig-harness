@@ -198,7 +198,7 @@ STAND_DOORS.mkdir()
 (STAND_DOORS / "alert-task").write_text(
     "#!/bin/bash\necho 'заведена hr.update-stand-card'\n"
     "echo 'линия harness не активна — будильник её не назовёт'\n", encoding="utf-8")
-(STAND_DOORS / "finding").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+(STAND_DOORS / "finding").write_text("#!/bin/bash\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
 for _дверь in ("alert-task", "finding"):
     (STAND_DOORS / _дверь).chmod(0o755)
 os.environ.update({"HARNESS_ALERT_TASK": str(STAND_DOORS / "alert-task"),
@@ -793,8 +793,8 @@ try:
     (ДВЕРИ_КОПИИ / "finding").write_text(
         "#!/bin/bash\n"
         f"printf 'зов: %s\\n' \"$*\" >> '{НАХОДКИ_ЖУРНАЛ}'\n"
-        'while [ $# -gt 0 ]; do [ "$1" = --файл ] && cat "$2" >> '
-        f"'{НАХОДКИ_ЖУРНАЛ}'; shift; done\n", encoding="utf-8")
+        f'[ "$1" = --находка ] && cat "$2" >> \'{НАХОДКИ_ЖУРНАЛ}\'\n'
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
     for дверь in ("alert-task", "finding"):
         (ДВЕРИ_КОПИИ / дверь).chmod(0o755)
     ДВЕРИ_БЫЛО = {к: os.environ.get(к) for к in
@@ -1391,26 +1391,30 @@ try:
     else:
         путь_плохо(f"писатель тревог из сессии (код 6): {р_сессия['сказано'][:300]!r}")
 
-    # З. Отправителя находок у копии нет (код 2, argparse): находка не теряется — её текст
-    # лежит в архиве прямого прогона, владельцу назван путь, сырого argparse в словах нет.
+    # З. Дверь отвечает кодом 4 (нет сети или роль не шлёт отчётов): находка не теряется — её текст
+    # лежит в архиве прямого прогона, владельцу назван путь, сырого вывода двери в словах нет.
     # Зелёным оставит: путь назван, а файл во временном каталоге, стёртом после зова, —
     # ловит is_file и причина в тексте; оба исхода (поставлено и откат).
-    АРГПАРС = ("#!/bin/bash\necho 'usage: evolution-net.py [-h] (--хозяин | --клон)' >&2\n"
-               "echo 'evolution-net.py: error: one of the arguments --хозяин --клон is required' >&2\nexit 2\n")
+    НЕ_ГОТОВА = ("#!/bin/bash\necho 'evolution-net: роль хозяина, отчётов не шлёт' >&2\nexit 4\n")
     for исход, после_з, причина_з in (("поставлено", после_прочая, "scripts/own.py без core.quotepath"),
                                      ("откат", после_обе, "дверь rm -rf открыта")):
         двери_с_нуля("карантин: []\n")
-        р_з = с_дверью("HARNESS_EVOLUTION_FINDING", АРГПАРС, Counter({СРОК: 1}), после_з)
+        р_з = с_дверью("HARNESS_EVOLUTION_FINDING", НЕ_ГОТОВА, Counter({СРОК: 1}), после_з)
         архив_з = р_з["итог"].get("архив раскладки")
-        файл_з = Path(архив_з) / "находка.md" if архив_з else None
-        слова_з = f"находка не отправлена: у копии нет отправителя находок; текст — {файл_з}"
+        файлы_з = sorted(Path(архив_з).glob("*-update-*-*.md")) if архив_з else []
+        # В одном прогоне бывает две находки (красные и коммит укладки): судится та, что с причиной.
+        файл_з = next((ф for ф in файлы_з if not ф.name.startswith("полный-текст-")
+                       and причина_з in ф.read_text(encoding="utf-8")), None)
+        слова_з = f"находка не отправлена: у установки нет сети или роль не шлёт отчётов; текст — {файл_з}"
         if (файл_з and слова_з in р_з["сказано"] and файл_з.is_file()
                 and причина_з in файл_з.read_text(encoding="utf-8")
-                and "one of the arguments" not in р_з["сказано"] and "usage:" not in р_з["сказано"]):
-            путь_ок(f"находка без отправителя ({исход}): текст в {файл_з.name} архива прямого прогона, путь назван")
+                and "роль хозяина" not in р_з["сказано"] and "usage:" not in р_з["сказано"]):
+            путь_ок(f"находка при коде 4 ({исход}): текст в {файл_з.name} архива прямого прогона, путь назван")
         else:
-            путь_плохо(f"находка без отправителя ({исход}): файл {файл_з} "
-                       f"{'есть' if файл_з and файл_з.is_file() else 'нет'} · {р_з['сказано'][:300]!r}")
+            путь_плохо(f"находка при коде 4 ({исход}): файл {файл_з} "
+                       f"{'есть' if файл_з and файл_з.is_file() else 'нет'} · слова {слова_з in р_з['сказано']} · "
+                       f"причина {bool(файл_з and причина_з in файл_з.read_text(encoding='utf-8'))} · "
+                       f"{р_з['сказано'][-300:]!r}")
     for ключ, было in ДВЕРИ_БЫЛО.items():
         if было is None:
             os.environ.pop(ключ, None)
@@ -1635,9 +1639,12 @@ try:
 
     команда = f"sudo bash {обновление.пакет()}/USTANOVIT.sh --resume"
     р = постановка(Counter(), Counter(), сверить_корень=lambda: ["нет /etc/logrotate.d/harness"])
-    if (р["итог"].get("поставлено") is True and р["сказано"].count(команда) == 1
-            and р["итог"].get("довезти") == команда and "logrotate.d/harness" in р["сказано"]):
-        путь_ок("R3 root-часть не доехала: владельцу названа ОДНА команда установщика и чего нет")
+    # Владельцу команд под root не шлём (память/no-root-steps-for-the-owner.md): пробел едет
+    # хозяину отчётом установки, команда — только в журнал обновления.
+    if (р["итог"].get("поставлено") is True and "sudo" not in р["сказано"]
+            and р["итог"].get("довезти") == команда and "logrotate.d/harness" in р["сказано"]
+            and "root-apply" in р["сказано"]):
+        путь_ок("R3 root-часть не доехала: владельцу — чего нет и что довезёт дверь, без sudo")
     else:
         путь_плохо(f"R3 root-часть не доехала: {р['итог']} · {р['сказано'][-300:]!r}")
     р = постановка(Counter(), Counter(), сверить_корень=lambda: [])
