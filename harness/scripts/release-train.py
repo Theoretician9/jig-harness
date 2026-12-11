@@ -72,6 +72,9 @@ SHOWN_IDS = 10
 # читает сторож канала; здесь число продублировано: поезд режет весть сам, по смыслу, до отправки.
 CHANNEL_LIMIT = 1200
 NOTES_FILE = release_notes.ИМЯ_ФАЙЛА
+# Переписанная человеческим языком история выпусков: поезд подставляет её вместо старых записей базы.
+NOTES_HISTORY = "harness/config/release-notes-history.md"
+ENTRY_NUMBER = re.compile(r"^## .*?Выпуск (\d+(?:\.\d+)+)")
 # Сообщения коммитов поезда в файле заметок пакета: до 06.12 поезд коммитил запись в пакет, эти
 # коммиты остались в истории — по ним поезд отличает свою старую запись от записи смены.
 NOTES_COMMIT = "Что нового: запись о выпуске"
@@ -258,7 +261,10 @@ def shift_entry_on_top(ctx: Context, cut: dict, text: str, released_text: str) -
     if release_draft.top_title(text) is None:
         return False
     released = {bare_title(title) for title, _ in release_notes.записи(released_text)}
-    return bare_title(release_draft.top_title(text)) not in released and not own_top(ctx, cut["срез_пакета"])
+    number = entry_number(top_entry(text))
+    covered = number is not None and number <= (history_top(ctx.project) or ())
+    return (bare_title(release_draft.top_title(text)) not in released and not covered
+            and not own_top(ctx, cut["срез_пакета"]))
 
 
 def top_entry(text: str) -> str:
@@ -328,6 +334,32 @@ def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list
     return ("", why) if why else (entry, "")
 
 
+def entry_number(chunk: str) -> tuple[int, ...] | None:
+    found = ENTRY_NUMBER.match(chunk)
+    return tuple(int(part) for part in found.group(1).split(".")) if found else None
+
+
+def history_top(project: Path) -> tuple[int, ...] | None:
+    """Наибольший номер выпуска в файле истории: выпуски до него история уже описала. Файла нет — None."""
+    history = project / NOTES_HISTORY
+    if not history.is_file():
+        return None
+    return max((n for n in map(entry_number, re.split(r"(?m)^(?=## )", history.read_text(encoding="utf-8"))) if n),
+               default=None)
+
+
+def apply_history(base: str, history: str) -> str:
+    """База, где записи с номером не выше наибольшего в истории и записи без номера заменены записями
+    истории; записи новее остаются выше них, шапка базы цела. Истории нет — база как есть."""
+    rewritten = [c for c in re.split(r"(?m)^(?=## )", history) if c.startswith("## ")]
+    top = max((n for n in map(entry_number, rewritten) if n), default=None)
+    if top is None:
+        return base
+    head, *chunks = re.split(r"(?m)^(?=## )", base)
+    newer = [c for c in chunks if (n := entry_number(c)) and n > top]
+    return "".join(c.rstrip("\n") + "\n\n" for c in [head, *newer, *rewritten] if c.strip()).rstrip("\n") + "\n"
+
+
 def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:
     """(текст файла заметок выпуска, отказ). Пакета поезд не трогает: база — опубликованный файл
     прошлого выпуска (его нет — файл пакета на срезе), сверху новая запись. None — у среза пакета
@@ -349,6 +381,9 @@ def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:
         base = release_draft.drop_top(text)
     else:
         base = text if release_draft.needs_draft(text, released_text) else release_draft.drop_top(text)
+    history = ctx.project / NOTES_HISTORY
+    if history.is_file():
+        base = apply_history(base, history.read_text(encoding="utf-8"))
     new = release_draft.insert_top(base, entry)
     released = {title for title, _ in release_notes.записи(released_text)}
     if refusals := release_notes.отказы(new, released):

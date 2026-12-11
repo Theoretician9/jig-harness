@@ -2402,6 +2402,202 @@ def case_notes_published_history_kept(root: Path) -> None:
            "2026-11-16 — Выпуск 0.0.9: старый выпуск"], headings(sent_notes(t)))
 
 
+
+# ── переписанная история «Что нового» ─────────────────────────────────────────────────────────
+# Слово владельца 09.12 и 10.12: в опубликованном файле цитаты и названия карточек — историю
+# переписать человеческим языком. Носитель — файл истории в проекте; поезд заменяет им старые
+# записи базы, новее истории — не трогает.
+HISTORY_CONST = re.compile(r'^NOTES_HISTORY\s*=\s*"([^"]+)"', re.MULTILINE)
+RELEASE_NUMBER = re.compile(r"^\d{4}-\d{2}-\d{2} — Выпуск ([0-9]+(?:\.[0-9]+)+)\b")
+LONG_QUOTE = re.compile(r"«([^«»]+)»|\"([^\"\n]+)\"|„([^„“\n]+)“")
+PUBLISHED_WITH_UNNUMBERED = """# Что нового
+
+## 2026-11-17 — Выпуск 0.1.0
+
+### Добавлено
+
+- Запись поезда, вышедшая только в сборке.
+
+### Что изменилось для вас
+
+- Выпуск собран поездом.
+
+## 2026-11-16 — Выпуск 0.0.10: десятый патч новее девятого
+
+### Добавлено
+
+- Цело: десятый патч.
+
+### Что изменилось для вас
+
+- Ничего.
+
+## 2026-11-16 — Выпуск 0.0.9: старый выпуск
+
+### Добавлено
+
+- Старое девятое.
+
+### Что изменилось для вас
+
+- Ничего.
+
+## 2026-11-15 — Выпуск 0.0.8: ещё старее
+
+### Исправлено
+
+- Старое восьмое.
+
+### Что изменилось для вас
+
+- Ничего.
+
+## 2026-11-10 — первые шаги
+
+### Добавлено
+
+- Старое без номера.
+
+### Что изменилось для вас
+
+- Ничего.
+"""
+REWRITTEN_HISTORY = """## 2026-11-16 — Выпуск 0.0.9: панель запоминает выбранный режим
+
+### Исправлено
+
+- Переписанное девятое.
+
+### Что изменилось для вас
+
+- Ничего делать не нужно.
+
+## 2026-11-15 — Выпуск 0.0.8: бот отвечает быстрее
+
+### Добавлено
+
+- Переписанное восьмое.
+
+### Что изменилось для вас
+
+- Ничего делать не нужно.
+"""
+
+
+def history_path() -> str:
+    """Путь файла истории из кода поезда: константа NOTES_HISTORY; её нет — пусто (провал)."""
+    found = HISTORY_CONST.search(TRAIN.read_text(encoding="utf-8")) if TRAIN.exists() else None
+    return found.group(1) if found else ""
+
+
+def version_key(number: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in number.split("."))
+
+
+def case_notes_history_replaces(root: Path) -> None:
+    # Поломка, которую ловит: поезд не читает файл истории (старые записи с цитатами едут дальше);
+    # заменяет только записи с номером, оставляя записи без номера; съедает запись новее истории
+    # (0.1.0); сравнивает номера строкой; кладёт новую запись не сверху.
+    s = published_stand(root, "заметки-история-переписана", PUBLISHED_OLDER, PUBLISHED_WITH_UNNUMBERED)
+    rel = history_path()
+    check("история-переписана: путь файла истории — константа NOTES_HISTORY в коде поезда", True, bool(rel))
+    if rel:
+        (s.proj / rel).parent.mkdir(parents=True, exist_ok=True)
+        (s.proj / rel).write_text(REWRITTEN_HISTORY, encoding="utf-8")
+    s.go()
+    text = sent_notes(s)
+    titles = headings(text)
+    check("история-переписана: новая 0.1.1 сверху, 0.1.0 цела, 0.0.9 и 0.0.8 — из истории, без номера — нет",
+          [True, "2026-11-17 — Выпуск 0.1.0", "2026-11-16 — Выпуск 0.0.10: десятый патч новее девятого",
+           "2026-11-16 — Выпуск 0.0.9: панель запоминает выбранный режим",
+           "2026-11-15 — Выпуск 0.0.8: бот отвечает быстрее"],
+          [bool(titles) and titles[0].startswith("2026-11-18 — Выпуск 0.1.1"), *titles[1:]])
+    check("история-переписана: пункты истории на месте, старых нет, пункт 0.1.0 цел",
+          (True, True, [], True, True),
+          ("Переписанное девятое." in text, "Переписанное восьмое." in text,
+           [old for old in ("Старое девятое.", "Старое восьмое.", "Старое без номера.") if old in text],
+           "Запись поезда, вышедшая только в сборке." in text and "Цело: десятый патч." in text, text.startswith("# Что нового")))
+
+
+def case_notes_history_top_released(root: Path) -> None:
+    # Опубликованный файл уже с заголовками истории, а верхняя запись пакета — старая запись смены с
+    # прежним заголовком, номер не выше наибольшего в истории. Поломка, которую ловит: поезд не находит её
+    # среди вышедших, перенумеровывает и публикует сверху повторно.
+    s = published_stand(root, "заметки-история-верх-вышла", PUBLISHED_OLDER, "# Что нового\n\n" + REWRITTEN_HISTORY)
+    rel = history_path()
+    if rel:
+        (s.proj / rel).parent.mkdir(parents=True, exist_ok=True)
+        (s.proj / rel).write_text(REWRITTEN_HISTORY, encoding="utf-8")
+    s.go()
+    text = sent_notes(s)
+    check("история-верх-вышла: старая запись смены не опубликована повторно, история цела",
+          (False, True), ("- Старое.\n" in text, "2026-11-16 — Выпуск 0.0.9: панель запоминает выбранный режим" in headings(text)))
+
+
+def case_notes_history_absent(root: Path) -> None:
+    # Контроль: файла истории нет — текст прежний (опубликованный + новая запись), байт в байт
+    # ниже новой записи. Поломка, которую ловит: поезд без файла истории роняет записи без номера
+    # или ломает базу.
+    s = published_stand(root, "заметки-история-нет", PUBLISHED_OLDER, PUBLISHED_WITH_UNNUMBERED)
+    s.go()
+    text = sent_notes(s)
+    titles = headings(text)
+    check("история-нет: опубликованные записи все на месте под новой 0.1.1",
+          [True, "2026-11-17 — Выпуск 0.1.0", "2026-11-16 — Выпуск 0.0.10: десятый патч новее девятого",
+           "2026-11-16 — Выпуск 0.0.9: старый выпуск",
+           "2026-11-15 — Выпуск 0.0.8: ещё старее", "2026-11-10 — первые шаги"],
+          [bool(titles) and titles[0].startswith("2026-11-18 — Выпуск 0.1.1"), *titles[1:]])
+    tail = PUBLISHED_WITH_UNNUMBERED[PUBLISHED_WITH_UNNUMBERED.index("## 2026-11-17"):]
+    check("история-нет: ниже новой записи — опубликованный текст байт в байт", True, text.endswith(tail))
+
+
+def history_items(entry_text: str) -> list[str]:
+    """Пункты записи целиком: строка «- …» вместе со строками-продолжениями (записи берёт только первую)."""
+    items: list[str] = []
+    inside = False
+    for line in entry_text.splitlines():
+        if re.match(r"\s*[-*] +\S", line):
+            items.append(re.sub(r"^\s*[-*] +", "", line).strip())
+            inside = True
+        elif inside and line.startswith(" ") and line.strip():
+            items[-1] += " " + line.strip()
+        else:
+            inside = False
+    return items
+
+
+def case_notes_history_file(root: Path) -> None:
+    # Суд самого файла истории (зеленеет, когда текст написан). Поломка, которую ловит: файла нет
+    # или он пуст; запись без «Выпуск X.Y.Z»; повтор или беспорядок номеров; запись без «Что
+    # изменилось для вас»; жаргон, поручение человеку, номер карточки или цитата владельца
+    # в «» — хоть в строке-продолжении пункта.
+    sys.path.insert(0, str(LIB))
+    import release_notes
+    rel = history_path()
+    path = TRAIN.parent.parent / rel if rel else None
+    text = path.read_text(encoding="utf-8") if path and path.is_file() else ""
+    check("история-файл: константа NOTES_HISTORY и файл по ней есть", (True, True), (bool(rel), bool(text)))
+    entries = release_notes.записи(text)
+    check("история-файл: разбор не пуст", True, len(entries) > 0)
+    chunks = re.split(r"(?m)^(?=## )", text)
+    bodies = [chunk for chunk in chunks if chunk.startswith("## ")]
+    numbers = [RELEASE_NUMBER.match(title) for title, _ in entries]
+    check("история-файл: у каждой записи «ГГГГ-ММ-ДД — Выпуск X.Y.Z»",
+          [], [title for (title, _), number in zip(entries, numbers) if not number])
+    keys = [version_key(number.group(1)) for number in numbers if number]
+    check("история-файл: номера уникальны и строго убывают", True,
+          bool(keys) and all(a > b for a, b in zip(keys, keys[1:])))
+    refused = {title: why for title, why in ((b.splitlines()[0][3:], release_notes.отказы(b, set())) for b in bodies) if why}
+    check("история-файл: каждая запись проходит суд замка 6в как верхняя", {}, refused)
+    dirty = [(item[:60], why) for body in bodies for item in history_items(body)
+             for why in (release_notes.жаргон_в(item), release_notes.поручение_в(item)) if why]
+    dirty += [(title[:60], why) for title, _ in entries for why in (release_notes.жаргон_в(title),) if why]
+    check("история-файл: пункты и заголовки без жаргона, путей, номеров карточек и поручений", [], dirty)
+    quotes = [q for match in LONG_QUOTE.finditer(text) for q in match.groups() if q and len(q.split()) > 2]
+    check("история-файл: нет цитат в кавычках длиннее 2 слов", [], quotes[:5])
+    check("история-файл: нет номеров карточек", [], re.findall(r"\b(?:hr|pr|pb)\.[a-z0-9][a-z0-9.-]+", text)[:5])
+
+
 def case_notes_shift_first(root: Path) -> None:
     # Контроль приоритета: запись смены для нового номера есть — поезд везёт её как есть.
     s = notes_stand(root, "заметки-смены")
@@ -2808,6 +3004,7 @@ CASES = (case_stand_alive,
          case_cars_pair_always, case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_overload_edges,
          case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
+         case_notes_history_replaces, case_notes_history_top_released, case_notes_history_absent, case_notes_history_file,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
