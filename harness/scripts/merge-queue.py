@@ -884,12 +884,18 @@ class ClientCall:
 
 
 def runner_here_names() -> list:
-    """Проверки, что идут здесь, а не на runner (runner.yaml → здесь): судят живую машину."""
+    """Проверки, что идут здесь, а не на runner: runner.yaml → здесь и живое gates-live.yaml.
+    Живые судят эту машину: в коробке они зелёные вхолостую (10.12: «журналы: диск» здесь
+    refused, на runner зелёный). LookupError (живое не разобрано, имя вне gates.sh) не гасится:
+    список «здесь» без живых — молчаливая дыра; remote_plan ловит его так же, как ошибку выбора."""
     path = HERE.parent / "harness" / "config" / "runner.yaml"
     try:
-        return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("здесь") or []
+        listed = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("здесь") or []
     except OSError:
-        return []
+        listed = []
+    gates_text = (HERE / "gates.sh").read_text(encoding="utf-8")
+    live = select_checks.live_names(HERE.parent, {c.name for c in select_checks.parse_checks(gates_text)})
+    return list(dict.fromkeys([*listed, *sorted(live)]))
 
 
 def remote_plan(ctx: Context, where: Path, spans: list, same: str) -> Plan | None:
@@ -897,9 +903,9 @@ def remote_plan(ctx: Context, where: Path, spans: list, same: str) -> Plan | Non
     нынешним путём, и он сам скажет про выбор на своём месте)."""
     try:
         names = pick_checks(where, spans)
+        here_names = runner_here_names()
     except LookupError:
         return None
-    here_names = runner_here_names()
     here = [n for n in names if n in here_names]
     there = [n for n in names if n not in here]
     stages = [] if same else [{"имя": "pre-commit", "потолок_с": ctx.gates_timeout}]

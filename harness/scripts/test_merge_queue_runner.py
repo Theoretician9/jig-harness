@@ -771,12 +771,163 @@ def case_journal_registered(_tmp: Path) -> None:
                                          "runner.flake", "runner.diverge", "runner.mutations")])
 
 
+# Проверки живого этой машины: читают живое этой машины или не работают в коробке runner —
+# там они зеленели бы или краснели вхолостую.
+MACHINE_ONLY = (
+    "пайплайн-история",                              # check-pipeline.py читает $LOG_DIR/пайплайн-обходы.jsonl
+    "карточки",                                      # self-prompt.py подставляет PROJECT_DIR/AGENT_USER/PROJECT_NAME
+    "личность: живая приёмка (подставной claude)",   # отпечаток личности зависит от машины
+    "личность: подсказки запуска через носитель",    # tmux: в юните коробки сервер не поднимается
+    "потеря сокета",                                 # tmux
+    "аккаунт: переключение смены",                   # tmux
+)
+BOTH_KINDS = "ворота мутации пробы"
+
+
+def live_yaml_names() -> list:
+    """Имена `живое:` gates-live.yaml — разбором файла, не из механизма."""
+    data = yaml.safe_load((ROOT / "harness" / "config" / "gates-live.yaml").read_text(encoding="utf-8")) or {}
+    return [i.get("проверка") for i in data.get("живое") or [] if isinstance(i, dict) and i.get("проверка")]
+
+
+def gates_sh_names() -> set:
+    text = (ROOT / "scripts" / "gates.sh").read_text(encoding="utf-8")
+    return set(re.findall(r'^проверка "([^"]+)"', text, re.M))
+
+
+def unit_queue(tmp: Path):
+    """Модуль очереди (копия из QUEUE — дверь мутаций) в дереве с настоящими runner.yaml и
+    gates-live.yaml: runner_here_names читает их от своего каталога, и копия в чужом каталоге
+    иначе судила бы пустоту."""
+    scripts = tmp / "scripts"
+    scripts.mkdir(parents=True)
+    for path in SCRIPTS.iterdir():
+        if path.name not in ("merge-queue.py", "__pycache__"):
+            (scripts / path.name).symlink_to(path)
+    shutil.copy2(QUEUE, scripts / "merge-queue.py")
+    (tmp / "harness" / "config").mkdir(parents=True)
+    for name in ("runner.yaml", "gates-live.yaml", "release-train.yaml"):
+        shutil.copy2(ROOT / "harness" / "config" / name, tmp / "harness" / "config" / name)
+    return load(f"mq_unit_{tmp.name}", scripts / "merge-queue.py")
+
+
+def unit_plan(queue, names: list):
+    """remote_plan на заданном выборе: pick_checks подменён, остальное — как у очереди."""
+    queue.pick_checks = lambda where, spans: list(names)
+    ctx = types.SimpleNamespace(gates_timeout=60, project=ROOT)
+    return queue.remote_plan(ctx, ROOT, ["a..b"], "")
+
+
+def sent_names(plan) -> list:
+    return [n for st in (plan.stages if plan else []) for n in st.get("имена") or []]
+
+
+def case_live_stays_here(tmp: Path) -> None:
+    # Поломка: живые ведутся вторым списком — runner_here_names отдаёт только runner.yaml→здесь, и
+    # «журналы: диск» уезжает в ступень «выбор» (на runner судит пустую коробку, зелёный вхолостую;
+    # 10.12: здесь refused, там зелёный). Пустой разбор gates-live.yaml — провал, а не зелёный.
+    print("(л1) живое gates-live.yaml не уезжает на runner: ни в ступень «выбор», ни в тень")
+    live = live_yaml_names()
+    check("(л1) gates-live.yaml разобран: имён живого больше нуля", True, bool(live))
+    queue = unit_queue(tmp / "л1")
+    here = set(queue.runner_here_names())
+    check("(л1) runner_here_names ⊇ все имена gates-live.yaml", [], [n for n in live if n not in here])
+    plan = unit_plan(queue, [*live, THERE_NAME])
+    sent = sent_names(plan)
+    # Ступени тени — те же plan.stages (judge_shadowed → feed_shadow): одна проверка держит оба пути.
+    check("(л1) remote_plan: в ступенях runner (и тени) нет ни одного живого, обычная — есть",
+          ([], True), ([n for n in sent if n in live], THERE_NAME in sent))
+    check("(л1) remote_plan: все живые — в здешней части плана", [],
+          [n for n in live if n not in (plan.here if plan else [])])
+
+
+def here_block_lines() -> list:
+    """Строки блока `здесь:` runner.yaml (до следующего ключа верхнего уровня)."""
+    lines = (ROOT / "harness" / "config" / "runner.yaml").read_text(encoding="utf-8").splitlines()
+    block, inside = [], False
+    for line in lines:
+        if re.match(r"^[^\s#]", line):
+            inside = line.startswith("здесь:")
+            continue
+        if inside:
+            block.append(line)
+    return block
+
+
+def reason_of(block: list, name: str) -> str:
+    """Комментарий-причина строки `- <имя>` (имя в кавычках или без) блока здесь; нет — пусто."""
+    for line in block:
+        m = re.match(r"""^\s*-\s*(["']?)(.+?)\1\s+#\s*(.*\S)\s*$""", line)
+        if m and m.group(2) == name:
+            return m.group(3)
+    return ""
+
+
+def case_machine_only_here(tmp: Path) -> None:
+    # Поломка: проверку, читающую живое машины или нерабочую в коробке, оставили на runner; имя
+    # внесено без причины; внесено неразобранным (`- личность: живая …` YAML читает как словарь,
+    # не строку); проверку переименовали в gates.sh, и запись в runner.yaml молча ничего не держит.
+    print("(л2) проверки живого этой машины и tmux — в runner.yaml→здесь с причиной")
+    known = gates_sh_names()
+    check("(л2) все шесть имён — проверки gates.sh", [], [n for n in MACHINE_ONLY if n not in known])
+    conf = yaml.safe_load((ROOT / "harness" / "config" / "runner.yaml").read_text(encoding="utf-8")) or {}
+    listed = [n for n in conf.get("здесь") or [] if isinstance(n, str)]
+    check("(л2) runner.yaml→здесь (строки) содержит каждое имя", [],
+          [n for n in MACHINE_ONLY if n not in listed])
+    block = here_block_lines()
+    check("(л2) у каждого имени в блоке здесь — комментарий-причина", [],
+          [n for n in MACHINE_ONLY if not reason_of(block, n)])
+    plan = unit_plan(unit_queue(tmp / "л2"), [*MACHINE_ONLY, THERE_NAME])
+    check("(л2) remote_plan: ни одно из шести не уходит на runner", [],
+          [n for n in sent_names(plan) if n in MACHINE_ONLY])
+
+
+def runner_kinds_values() -> list:
+    data = yaml.safe_load((ROOT / "harness" / "config" / "switches.yaml").read_text(encoding="utf-8")) or {}
+    entry = next((i for i in data.get("переключатели") or []
+                  if isinstance(i, dict) and i.get("ключ") == "RUNNER_KINDS"), {})
+    return [v.get("значение") for v in entry.get("значения") or [] if isinstance(v, dict)]
+
+
+def gates_without_shadow(s: RunnerStand, label: str) -> None:
+    branch, tip = branch_with(s, label, {"scripts/node_lib.py": GREEN_CHANGE.format(label)})
+    code, data, _ = s.queue(branch, "--json")
+    check(f"({label}) влито с runner: код 0, master == вершина, машина runner", (0, tip, "runner"),
+          (code, s.sha(), data.get("машина")))
+    # Клиент тени стучится «готов» и шлёт версии ещё до ступеней: с пустыми ступенями задания и пары
+    # нет, но второй «готов» — след запущенной тени (мутация условия start_shadow).
+    ready = [c for c in s.ssh_calls() if c and c[-1] == "готов"]
+    check(f"({label}) тень не шлётся: одно задание на runner, пар тени нет, «готов» один", (1, {}, 1),
+          (len(s.received()), s.pairs(), len(ready)))
+    s.finish()
+
+
+def case_kinds_both_value(tmp: Path) -> None:
+    # Поломка: в двери RUNNER_KINDS нет значения «ворота мутации пробы» — снять ворота, не сняв
+    # мутации, панелью нельзя; очередь читает RUNNER_KINDS целой строкой («ворота» != «ворота
+    # мутации пробы»), и при обоих видах ворота идут здесь, а тень уходит.
+    print(f"(л3) RUNNER_KINDS=«{BOTH_KINDS}»: значение в двери, ворота с runner, тени нет")
+    values = runner_kinds_values()
+    check("(л3) switches.yaml: значения RUNNER_KINDS разобраны", True, bool(values))
+    check(f"(л3) switches.yaml: значение «{BOTH_KINDS}» есть", True, BOTH_KINDS in values)
+    gates_without_shadow(RunnerStand(tmp / "л3", kinds=BOTH_KINDS, shadow="ворота"), "л3")
+
+
+def case_kinds_gates_no_shadow(tmp: Path) -> None:
+    # Поломка: start_shadow не смотрит RUNNER_KINDS — при «ворота» в обоих ключах runner судит
+    # дважды (решение и тень), и пара тени сверяет runner сам с собой.
+    print("(л4) RUNNER_KINDS=ворота и RUNNER_SHADOW=ворота: решение с runner, тень не шлётся")
+    gates_without_shadow(RunnerStand(tmp / "л4", kinds="ворота", shadow="ворота"), "л4")
+
+
 CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, case_shadow_match_and_count,
          case_shadow_late_old_pair, case_shadow_flake,
          case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
          case_kinds_quarantine_new_red,
          case_kinds_here_split,
-         case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_journal_registered)
+         case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse,
+         case_live_stays_here, case_machine_only_here, case_kinds_both_value, case_kinds_gates_no_shadow,
+         case_journal_registered)
 
 
 def main() -> int:

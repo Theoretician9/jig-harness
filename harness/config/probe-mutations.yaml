@@ -3166,7 +3166,7 @@
     - 's|^    образец: ''.*@.*''$|    образец: ''^[a-z_]+@[0-9.]+$''|'
     мутация_случай:
     - 'боевой реестр: перечень RUNNER_SHADOW = ровно ['''', ''ворота''] · боевая строка RUNNER_SHADOW=''мутации'' → код 3'
-    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
+    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
     - 'боевая строка RUNNER_KNOWN_HOSTS=''/home/user/x'' → код 3 — путь вне .ssh'
     - 'боевая строка REMOTE_RUNNER=''root@999.1.1.1'' → код 3 — октет больше 255'
   scripts/./test_write_key.py:
@@ -3803,9 +3803,9 @@
     - 's#")(?!\[\\\\w-\])"#")\\\\b"#'
     - 's#")(?!\[\\\\w-\])"#")(?!-)"#'
     - 's#(?:stop|rm|kill)#(?:stop|rm)#'
-    - 's#docker\\s+ps\\b\[^;&\]\*?" + имя#НЕТ-ТАКОЙ-ФОРМЫ" + имя#'
+    - 's#docker\\s+ps\\b\[^;&\]\*?" + цель#НЕТ-ТАКОЙ-ФОРМЫ" + цель#'
     - 's#имена = \[(данные.get("PRODUCT_DIR") or "").strip().strip("/").split("/")\[-1\]\]#имена = [""]#'
-    - 's#re.search(ф, текст) for ф in формы#re.search(ф, кавычки_погашены(текст)) for ф in формы#'
+    - 's#re.search(ф, текст) for ф in _формы_выборки(имя)#re.search(ф, кавычки_погашены(текст)) for ф in _формы_выборки(имя)#'
     - 's#«{re.search(имя, найдено.group(0)).group(0)}»#«продукта»#'
     - 's#^    if not имена:$#    if False:#'
     - 's@    if ALERT_TASK_WRITE.search(видимое):@    if False:@'
@@ -9412,7 +9412,7 @@
     - 's@s/^Режим «\[^»\]\*»: \\(\[0-9\]\[0-9\]\*\\) .\*/\\1/p@s/^Режим «[^»]*» \\([0-9][0-9]*\\) .*/\\1/p@'
     - 's@            date +%s > "$over"@            :@'
     - 's@        ровно) rm -f "$LOG_DIR/speed.unanswered" "$offered"; say@        ровно) rm -f "$offered"; say@'
-    - 's@    \[ "$count" -gt 0 \] || rm -f "$LOG_DIR/speed.offered"@    :@'
+    - 's@^        rm -f "$LOG_DIR/speed.offered"$@        :@'
     - 's@    local offered="$LOG_DIR/speed.offered"@    local offered="$LOG_DIR/speed.offered.x"@'
     - 's@--предложено "$(cat "$offered" 2>/dev/null)"@--предложено ""@'
     - 's@        ровно) rm -f "$LOG_DIR/speed.unanswered" "$offered"; say@        ровно) rm -f "$LOG_DIR/speed.unanswered"; say@'
@@ -12065,7 +12065,7 @@
     # А-3: решение без живого вызова — текущий allowed всё равно уходит в переход
     - 's@^    if д\["статус"\] == "rejected":$@    if True:@'
     # А-4: кандидаты с будущим сбросом снова вызываются (качели)
-    - 's@^        if имя in исключить or int((известные.get(имя) or {}).get("сброс") or 0) > time.time():$@        if имя in исключить:@'
+    - 's@^        if имя in исключить or _в_лимите_по_записи(известные.get(имя)):$@        if имя in исключить:@'
     # А-4: вторая весть «все в лимите», хотя метка уже стояла
     - 's@^    if поставлена == 0:$@    if поставлена <= 1:@'
     # А-5: предел считает и удачные автопереходы
@@ -12743,13 +12743,13 @@
     подмена: ACCOUNT_SWITCH_UNDER_TEST
     мутация:
     # отказавший подозреваемый не выбирается: судит всегда последний (файл входа)
-    - 's@^    имя, д = next\(\(з for з in замеры if з\[1\]\["статус"\] == "rejected"\), замеры\[-1\]\)$@    имя, д = замеры[-1]@'
+    - 's@^    имя, д = next((з for з in замеры if з\[1\]\["статус"\] == "rejected"), замеры\[-1\])$@    имя, д = замеры[-1]@'
     # файл входа не становится вторым подозреваемым
-    - 's@^            подозреваемые.append\(\(None, вход\)\)$@            pass@'
+    - 's@^            подозреваемые.append((None, вход))$@            pass@'
     # запись «лимиты» любого возраста — доказательство
     - 's@^    свежая = .*$@    свежая = True@'
     # свободному по живому ответу старая запись не гасится
-    - 's@^        if вердикт == "ок" and известные.get\(имя\):.*$@        if False:@'
+    - 's@^        if вердикт == "ок" and известные.get(имя):.*$@        if False:@'
     мутация_случай:
     - 'И-2 откуда — аккаунт ключа окружения (iat), а не аккаунт файла входа'
     - 'В-2 откуда — аккаунт, которому живой ответ отказал (old по организации входа)'
@@ -13777,6 +13777,29 @@
     - 's@^    consent = layout_history.consent_after(question)$@    consent = layout_history.consent_after(question, layout_history.owner_word.Носитель(папка=Path(log_dir), uid=None, паспорт={}, граница=Path("/"), окно_мин=60, срок_кнопки_мин=None))@'
     мутация_случай:
     - "П-12 layout-door.py: окружение стенда → отказ, предмет на месте"
+  # АР-4: scripts/lib/config.sh — дыра: дверь снимает из окружения только ключи паспорта машины и доводы, а ключ
+  # копии без Telegram (TG_CHAT_ID, PUBLIC_REMOTE) берёт из окружения.
+  scripts/test_owner_word_carrier.py#door-known-keys:
+    механизм: scripts/lib/config.sh
+    доказательство: python3 scripts/test_owner_word_carrier.py
+    подмена: DOOR_UNDER_TEST
+    мутация:
+    - 's@^                 \[ "\$rezhim" = dveri \] && _konf_izvestnye_kljuchi); do$@                 ); do@'
+    - 's@"\$dir/install-keys.txt"@/dev/null@'
+    мутация_случай:
+    - "паспорт стенда без ключей вне доводов двери"
+    - "паспорт стенда без ключей вне доводов двери"
+  # scripts/build-watch-periods.py — дыра: путь пакета вычисляется и при своём стенде (PermissionError за ProtectHome).
+  scripts/test_build_watch_periods.py#stand-no-package:
+    механизм: scripts/build-watch-periods.py
+    доказательство: python3 scripts/test_build_watch_periods.py
+    подмена: из-копии
+    мутация:
+    - 's/^    if not свой_стенд:$/    if True:/'
+    - 's/^    if образец is not None and образец.exists():$/    if образец.exists() and образец is not None:/'
+    мутация_случай:
+    - "свой стенд, пакет (HARNESS_STARTER) в каталоге 000"
+    - "свой стенд, пакет (HARNESS_STARTER) в каталоге 000"
   # АР-1: scripts/deploy_guard.py — дыра: потолок --свежесть-на из окружения процесса (os.environ) или из МЕХАНИКА (HARNESS_CONF окружения) вместо носителя машины.
   scripts/./test_owner_word_carrier.py:
     механизм: scripts/deploy_guard.py
@@ -14323,8 +14346,8 @@
     доказательство: env MQ_CASES=case_master_memory_full_run python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        if readers:$@        if False:@'
-    - 's@if n\], reader_lines(picked.stderr)$@if n], []@'
+    - 's@^    readers = None if len(named) < len(refusals) else {$@    readers = set() if len(named) < len(refusals) else {@'
+    - 's@^    refusals = reader_lines(picked.stderr)$@    refusals = []@'
     мутация_случай:
     - 'М4-1п: ветка с соло, затем узнавание на master без соло'
     - 'М4-1п: ветка с соло, затем узнавание на master без соло'
@@ -14477,11 +14500,11 @@
     - 's@ if rel not in hubs\]@]@'
     - 's@^    if keys is None:$@    if True:@'
     - 's@    return set().union(\*per_key) if all(per_key) else found$@    return set().union(*per_key)@'
-    - 's@ or text.startswith("#"):$@:@'
+    - 's@^        if is_blank_or_comment(text):$@        if not text:@'
     - 's@found \& by_word.get(key, set())@by_word.get(key, set())@'
-    - 's@args.live, args.span)@args.live)@'
+    - 's@args.live, args.spans,@args.live, None,@'
     - 's@^            return None$@            continue@'
-    - 's@set(train_data.get("читатели_по_ключу") or ()) if span else set()@set(files) if span else set()@'
+    - 's@set(train_data.get("читатели_по_ключу") or ()) if spans else set()@set(files) if spans else set()@'
     - 's@^    if not lines:$@    if False:@'
     мутация_случай:
     - '1 БОЛЬНОЙ: литерал без слеша (путь сегментами)'
@@ -14642,7 +14665,7 @@
     - 's@^    for name in list_names(ctx.queue_dir / "взяты"):$@    for name in []:@'
     - 's@"попыток": int(entry.request.get("попыток") or 0) + 1@"попыток": int(entry.request.get("попыток") or 0)@'
     - 's@ожидание_с=None, одна=request@одна=request@'
-    - 's@    os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / "заявки" / entry.name)@    os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / "отменены" / entry.name)@'
+    - 's@^    target = "заявки"$@    target = "отменены"@'
     - 's@    events.emit(SRC, "mq.пауза"@    0 and events.emit(SRC, "mq.пауза"@'
     - 's@^    pause(ctx, "перед_отпуском")$@    pass@'
     - 's@        if where == "заявки" and stalled(ctx, requested):@        if False:@'
@@ -16413,9 +16436,9 @@
     подмена: HARNESS_MERGE_QUEUE
     мутация:
     - 's@^        env\["GATES_NO_RECHECK"\] = "|".join(n for n, v in known.items() if v\["красна"\])$@        env["GATES_NO_RECHECK"] = ""@'
-    - 's@"--имена", "--очередь", "--файлы"@"--имена", "--файлы"@'
+    - 's@"--имена", "--очередь", "--читатели-имена",@"--имена", "--читатели-имена",@'
     - 's@"красна": n in master_reds,@"красна": True,@'
-    - 's@if v\["sha"\] == anchor and name not in touched}@if v["sha"] == anchor and True}@'
+    - 's@if v\["sha"\] == anchor and name not in stale})@if v["sha"] == anchor and True})@'
     - 's@^    for match in RED_LINE.finditer(output):$@    for match in ():@'
     мутация_случай:
     - 'М4-1: вторая подача на том же master — код 3, один вызов gates.sh без соло для проба-узла'
@@ -16632,7 +16655,7 @@
     доказательство: bash scripts/test_heavy_slot.sh
     подмена: HEAVY_SLOT_SH
     мутация:
-    - 's@        flock -n "\$FD" && return 0@        return 0@'
+    - 's@        flock -n "\$FD" && { SLOT=\$k; return 0; }@        SLOT=$k; return 0@'
     - 's#^nice -n 10 "\$@" {FD}>&- <&0 &$#nice -n 10 "$@" <\&0 \&#'
     - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
     - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
@@ -16645,10 +16668,10 @@
     - 's@heavy.slot-overflow skipped@heavy.slot-overflow-x skipped@'
     - 's@^trap .kill -TERM "\$child" 2>/dev/null. TERM INT HUP$@:@'
     - 's@^exit "\$rc"$@exit 0@'
-    - 's@^    RELEASE=\$(release_mark_owner) && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] && return 1$@    RELEASE=""@'
-    - 's@ && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] && return 1$@ \&\& return 1@'
+    - 's@^    RELEASE=\$(release_mark_owner) && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@    RELEASE=""@'
+    - 's@ && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@ || RELEASE=""@'
     - 's@идёт выпуск (pid \$RELEASE)@все места заняты@'
-    - 's@for k in \${QUEUE_PLACE:+mq} \$(seq 1 "\$SLOTS"); do@for k in $(seq 1 "$SLOTS"); do@'
+    - 's@for k in \${QUEUE_PLACE:+mq} \$pool; do@for k in $pool; do@'
     мутация_случай:
     - '(а) одновременно не больше 2 и места оба в деле'
     - '(г) KILL обёртки — место свободно, хотя её команда (sleep) жива'
@@ -18056,6 +18079,8 @@
     - 's@self.runner_address = values.get("REMOTE_RUNNER", "")$@self.runner_address = values.get("REMOTE_RUNNER", "") or "x"@'
     - 's@"--тень", stdin=True, env=env)@"--тень", stdin=True)@'
     - 's@"--итог-в", out, env=env)@"--итог-в", out)@'
+    - 's@^    return list(dict.fromkeys(\[\*listed, \*sorted(live)\]))$@    return list(dict.fromkeys(listed))@'
+    - 's@^    return list(dict.fromkeys(\[\*listed, \*sorted(live)\]))$@    return sorted(live)@'
     мутация_случай:
     - '(к6) пульс тронут, пока runner гнал задание — опрос без пульса'
     - '(к4) вход недоступен (код 10) — ответ None читался вердиктом'
@@ -18065,6 +18090,26 @@
     - '(з) дверь закрыта — ssh зовётся при пустом REMOTE_RUNNER'
     - '(т) среда задания'
     - '(к1) среда задания'
+    - '(л1) runner_here_names ⊇ все имена gates-live.yaml'
+    - '(л2) remote_plan: ни одно из шести не уходит на runner'
+  # Строка «здесь» в runner.yaml — данные, а не код: мутируется копия runner.yaml в копии дерева.
+  scripts/test_merge_queue_runner.py#here-row:
+    механизм: harness/config/runner.yaml
+    доказательство: env MQR_TEST_ONLY=case_machine_only_here python3 scripts/test_merge_queue_runner.py
+    подмена: из-копии
+    мутация:
+    - 's@^  - "потеря сокета"  # .*$@@'
+    мутация_случай:
+    - '(л2) runner.yaml→здесь (строки) содержит каждое имя'
+  # Значение «ворота мутации пробы» в switches.yaml: без него панель не покажет боевую строку.
+  scripts/test_merge_queue_runner.py#kinds-value:
+    механизм: harness/config/switches.yaml
+    доказательство: env MQR_TEST_ONLY=case_kinds_both_value python3 scripts/test_merge_queue_runner.py
+    подмена: из-копии
+    мутация:
+    - 's@^      - { значение: "ворота мутации пробы", подпись: "ворота, мутации и пробы" }$@@'
+    мутация_случай:
+    - '(л3) switches.yaml: значение «ворота мутации пробы» есть'
   scripts/test_remote_run.py:
     # Дверь клиента runner: паспорт машины, закреплённый ключ хоста, падение на локальный не молча.
     механизм: scripts/remote-run.py
@@ -18094,6 +18139,14 @@
     - 's@^            kept\["PRE_COMMIT_HERE_ONLY"\] = .*$@            pass@'
     - 's@^    if pre or mine is None or theirs is None:$@    if pre:@'
     - 's@"--только", name, "--всё"\]@"--только", name]@'
+    - 's@^    if not (d.package / ".git").exists():$@    if git_out(d.package, "status", "--porcelain") or not (d.package / ".git").exists():@'
+    - 's@^    if states != \["готов"\] \* len(ids) and expired(pair):$@    if False:@'
+    - 's@^    if count == 0:  .*$@    if False:@'
+    - 's@data\["вывод"\] = str(log)@pass@'
+    - 's@^            "тень-итог": lambda argv: cmd_total(argv),$@@'
+    - 's@^    bad = window.count("diverge")$@    bad = outcomes.count("diverge")@'
+    - 's@state\["исходы"\] = \[\*state.get("исходы", \[\]), outcome\]@pass@'
+    - 's@^        if time.monotonic() - started > ceiling:$@        if False:@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -18118,6 +18171,14 @@
     - '(ф) паспорт: PRE_COMMIT_HERE_ONLY'
     - '(ч) тень на pre-commit: там 0'
     - '(ш) соло здесь'
+    - '(тень-пакет) грязный пакет — отказ вернулся'
+    - '(тень-истекла) «нет такого» у пары старше суток — diverge'
+    - '(тень-старый-ключ) пара старого ключа — diverge вместо skipped'
+    - '(тень-соло-вывод) путь к хвосту вывода не попал в diverge'
+    - '(тень-итог-1) команды тень-итог нет'
+    - '(тень-итог-4) окно за всё время ключа вместо последних N'
+    - '(тень-итог-1) счёт не хранит исход пар'
+    - '(тень-ждать-потолок) «идёт» вечно — потолка нет'
   # Вид «типовая» клиента runner: выжимка копий (И-3), ссылки сборки, задание «пробы», код судьи — код клиента.
   scripts/test_remote_run_typical.py:
     механизм: scripts/remote-run.py

@@ -609,6 +609,47 @@ rc_own, out_own, _ = own_stand(with_passport=True)
 сошлось("паспорт в поле «механизмы» слоя установки — сошлось, имён 2",
         rc_own, out_own, СОШЛОСЬ, "имён 2")
 
+print("── стенд не трогает пакет: путь пакета недоступен ──")
+# Второй сервер 07.12 (коробка под ProtectHome): стенд задаёт HARNESS_CONF без STARTER_DIR,
+# katalog_paketa() откатывается на /home/<агент>/starter/…, и `образец.exists()` бросает
+# PermissionError ДО проверки «свой_стенд» — восемь путей самотеста упали трассировкой. Здесь
+# дом агента читается, и случай прятался. Стенд сам делает путь пакета недоступным (каталог 000):
+# а) пакет назван HARNESS_STARTER; б) откат по AGENT_USER — имя «../<каталог 000>» уводит
+# /home/<агент>/starter в тот же каталог, то есть стенд читал бы ЖИВОЙ пакет машины. Сверка своего
+# стенда к образцу пакета отношения не имеет: трассировки быть не должно, вердикт — по стенду.
+def locked_package_stand(how: str):
+    stand = двор([паспорт("harness/demons/pakage.sh", "Демон пакета",
+                          повод("крон", "*/5 * * * *", метка("pakage", 5)))], {"pakage": 5})
+    locked = stand["каталог"] / "запертый"
+    (locked / "starter" / "STARTER-PACKAGE" / "harness" / "config").mkdir(parents=True)
+    handles = {РУЧКА_РЕЕСТР: stand[РУЧКА_РЕЕСТР], РУЧКА_КОНФИГ: stand[РУЧКА_КОНФИГ]}
+    if how == "HARNESS_STARTER":
+        handles["HARNESS_STARTER"] = locked / "starter" / "STARTER-PACKAGE"
+    else:
+        install = stand["каталог"] / "install.conf"
+        install.write_text(f'AGENT_USER="..{locked}"\n', encoding="utf-8")
+        handles["HARNESS_INSTALL_CONF"] = install
+    locked.chmod(0)
+    try:
+        if os.access(locked / "starter", os.F_OK):
+            return None, "каталог 000 доступен (root?) — случай не судится"
+        saved = os.environ.pop("HARNESS_STARTER", None)
+        try:
+            return прогон(("--проверить",), ручки=handles)
+        finally:
+            if saved is not None:
+                os.environ["HARNESS_STARTER"] = saved
+    finally:
+        locked.chmod(0o755)
+        shutil.rmtree(stand["каталог"], ignore_errors=True)
+
+
+for how in ("HARNESS_STARTER", "откат по AGENT_USER"):
+    rc_lk, out_lk = locked_package_stand(how)
+    # rc None (каталог 000 читается) — не зелёный: случай не судился.
+    сошлось(f"свой стенд, пакет ({how}) в каталоге 000 — без трассировки, сошлось по стенду",
+            -2 if rc_lk is None else rc_lk, out_lk[-300:], СОШЛОСЬ, "имён 1")   # хвост — имя исключения
+
 print("── боевые файлы не тронуты ──")
 # Слепок снят до первой пробы, сверяется после всех прогонов
 # ([[the-probe-played-on-production]]). /etc/harness/harness.conf здесь главный: его

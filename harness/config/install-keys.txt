@@ -1,0 +1,28 @@
+# Ключи паспорта install.conf — по одному в строке.
+#
+# Зачем. Образца install.conf в дереве нет (его пишет установка), а дверь (konf_zagruzit_dveri)
+# обязана снять из окружения КАЖДЫЙ ключ конфига, даже если в паспорте этой копии его нет:
+# копия без Telegram не имеет TG_CHAT_ID в install.conf, и дверь брала его из окружения
+# (второй сервер, 07.12: 25 расхождений тени). Ключи harness.conf дверь знает по образцу
+# harness.conf рядом с этим файлом, ключи install.conf — по этому списку.
+#
+# Новый ключ install.conf, который пишет установка, — строкой сюда: иначе дверь на копии, чей
+# паспорт его не несёт, возьмёт его из окружения. Читает scripts/lib/config.sh (_konf_chitat).
+PROJECT_NAME
+PROJECT_DIR
+AGENT_USER
+CC_VERSION
+SECRETS_DIR
+TG_TOKEN_FILE
+TG_CHAT_ID
+TG_VERIFY_CHAT_ID
+TG_CHANNEL_VARIANT
+TG_GROUP_SPEAKERS
+AUTONOMY
+OWNER_TZ
+STATE_DIR
+HEARTBEAT_DIR
+LOG_DIR
+BACKUP_DIR
+HARNESS_MODE
+PRODUCT_PATH

@@ -84,6 +84,20 @@ konf_zagruzit_dveri() {  # $@ — как у konf_zagruzit; дверь — выз
     _konf_chitat dveri "$KONF_DVERI_KOREN" "$INSTALL_CONF" "$HARNESS_CONF" "$@"
 }
 
+# Ключи конфига, известные загрузчику без паспорта машины: образец harness.conf и перечень ключей
+# install.conf лежат рядом (проект: harness/config, пакет: config). Дверь снимает их из окружения
+# все: паспорт копии без Telegram не несёт TG_CHAT_ID, и окружение иначе заняло бы его место.
+_konf_izvestnye_kljuchi() {
+    local lib dir
+    lib="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+    for dir in "$lib/../../harness/config" "$lib/../../config"; do
+        [ -r "$dir/harness.conf" ] || continue
+        sed -n 's/^[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$dir/harness.conf"
+        sed -n 's/^[[:space:]]*\([A-Z][A-Z0-9_]*\)[[:space:]]*$/\1/p' "$dir/install-keys.txt" 2>/dev/null
+        return 0
+    done
+}
+
 # $1 = режим (okruzhenie — окружение старше файла; dveri — окружение не читается вовсе),
 # $2 = корень, $3 = install.conf, $4 = harness.conf, дальше — ключи сверх объявленных.
 _konf_chitat() {
@@ -92,7 +106,8 @@ _konf_chitat() {
 
     local key val saved=()
     for key in $(printf '%s\n' "$@"; sed -n 's/^[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' \
-                 "$install_conf" "$harness_conf" 2>/dev/null | sort -u); do
+                 "$install_conf" "$harness_conf" 2>/dev/null | sort -u
+                 [ "$rezhim" = dveri ] && _konf_izvestnye_kljuchi); do
         if [ "$rezhim" = dveri ]; then
             # Дверь исполняет необратимое по слову владельца: ключ из окружения она не берёт.
             unset "$key"

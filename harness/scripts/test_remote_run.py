@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -425,6 +426,269 @@ def life_ids(lived: dict) -> tuple:
     return one(lived["start"]), one(lived["end"])
 
 
+# ---- сверка тени: суд пар в этом процессе (механизм из дерева стенда, сеть подменена) ----
+
+DAY_NS = 86400 * 10**9  # runner-job STALE_SEC: итог и ссылки прогона живут сутки
+JUDGED = ("runner.shadow", "runner.flake", "runner.diverge")
+
+
+class ShadowBench:
+    """Механизм из дерева стенда, загруженный в этот процесс: состояние прогона и итог runner
+    подменены, события копятся списком. Окружение двери стенда ставится только на время вызова:
+    log_root и runner_conf читают паспорт и данные стенда, а не машины."""
+
+    def __init__(self, st: Stand) -> None:
+        self.st = st
+        name = f"remote_run_bench_{id(self)}"
+        loader = importlib.machinery.SourceFileLoader(name, str(st.tree / "scripts" / "remote-run.py"))
+        self.body = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+        loader.exec_module(self.body)
+        self.emitted: list[dict] = []
+        self.states: dict[str, str] = {}
+        self.summary = {"исход": "готов", "ступени": [{"имя": "выбор", "код": 0}]}
+
+        def emit(src, event, outcome, **kw):
+            self.emitted.append({"event": event, "outcome": outcome, "data": kw.get("data") or {}})
+            return True
+
+        self.body.events = type("BenchEvents", (), {"emit": staticmethod(emit)})
+        self.body.run_state = lambda d, run_id: self.states.get(run_id, "готов")
+        self.body.fetch_summary = lambda d, job: self.summary
+        self.door = self.body.Door(ADDRESS, str(st.key), str(st.known_hosts), st.project, st.package,
+                                   st.state, {})
+        self.base = git("rev-parse", "HEAD", cwd=st.project)
+
+    def pair(self, born_ns: int, *, entry: str = "вход-1", passport: str = "паспорт-1", **extra) -> Path:
+        """Пара в форме start_shadow: задание (id — хвост time_ns), здешний вердикт, sha_входа."""
+        run_id = f"host-1-{born_ns}"
+        head = git("rev-parse", "HEAD", cwd=self.st.project)
+        job = {"id": run_id, "основа": head, "предмет": head, "база": self.base,
+               "ступени": [{"имя": "выбор", "имена": ["стенд"]}], "паспорт": {"sha": passport}}
+        pair = {"задание": job, "локально": {"код": 0, "ступень": "выбор", "красные": [], "выбор": ["стенд"]},
+                "sha_входа": entry, **extra}
+        path = self.st.state / "runner" / "тень" / f"{run_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(pair, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def in_stand(self, action):
+        saved = dict(os.environ)
+        os.environ.update({k: self.st.env[k] for k in ("HARNESS_DOOR_STAND_HOME", "HARNESS_HOME",
+                                                       "LOG_DIR", "STATE_DIR")})
+        try:
+            return action()
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
+    def settle(self, path: Path) -> None:
+        self.in_stand(lambda: self.body.settle_pair(self.door, path))
+
+    def of(self, path: Path) -> list[dict]:
+        return [e for e in self.emitted if e["data"].get("id") == path.stem]
+
+    def count(self) -> dict | None:
+        path = self.st.state / "runner" / "тень-счёт.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def paths_in(data, root: Path) -> list[Path]:
+    """Строки данных события, называющие существующий файл под корнем стенда."""
+    if isinstance(data, dict):
+        return [p for value in data.values() for p in paths_in(value, root)]
+    if isinstance(data, list):
+        return [p for value in data for p in paths_in(value, root)]
+    if isinstance(data, str) and data.startswith(str(root)) and Path(data).is_file():
+        return [Path(data)]
+    return []
+
+
+def shadow_package_cases(check, roots: list[Path]) -> None:
+    # (тень-пакет) пакет по порядку работы всегда грязный (sync_package пишет его, не коммитя):
+    # задание берёт HEAD пакета как есть, без проверки чистоты; нет пакета — по-прежнему отказ.
+    # Зелёной оставит: снимок грязного дерева пакета (take_snapshot) вместо HEAD — sha не равен HEAD.
+    root, st = with_stand(package=True)
+    roots.append(root)
+    (st.package / "VERSION").write_text("пакет, правка\n", encoding="utf-8")
+    (st.package / "чужое.txt").write_text("незакоммичено\n", encoding="utf-8")
+    bench = ShadowBench(st)
+    try:
+        got = bench.in_stand(lambda: bench.body.package_head(bench.door))
+    except bench.body.Unavailable as why:
+        got = f"Unavailable: {why}"
+    gone = bench.door._replace(package=root / "нет-такого")
+    try:
+        bench.in_stand(lambda: bench.body.package_head(gone))
+        missing = "без отказа"
+    except bench.body.Unavailable:
+        missing = "Unavailable"
+    check("(тень-пакет) грязный пакет — sha = HEAD пакета без отказа; пакета нет — Unavailable",
+          (git("rev-parse", "HEAD", cwd=st.package), "Unavailable"), (got, missing))
+
+
+def shadow_expired_cases(check, roots: list[Path], now: int) -> None:
+    # (тень-истекла) «нет такого» у пары, чей id старше суток (runner-job снял её по STALE_SEC), —
+    # не расхождение: итога и не могло быть. Событие «не судима», без счёта, пара снята.
+    # Зелёной оставит: возраст по mtime файла пары — здесь файл свежий, старше только id;
+    # контроль (тень-истекла-молодая) — «никогда не diverge на нет такого» краснеет там.
+    root, st = with_stand()
+    roots.append(root)
+    bench = ShadowBench(st)
+    old = bench.pair(now - 2 * DAY_NS)
+    bench.states[old.stem] = "нет такого"
+    bench.settle(old)
+    rows = bench.of(old)
+    check("(тень-истекла) пара старше суток, «нет такого» — одно событие skipped не из суда, без счёта, пара снята",
+          ([], 1, "skipped", False, None, False),
+          ([e for e in rows if e["event"] == "runner.diverge"], len(rows),
+           rows[0]["outcome"] if len(rows) == 1 else None,
+           len(rows) == 1 and rows[0]["event"] in JUDGED, bench.count(), old.exists()))
+    root, st = with_stand()  # свой стенд: счёт контроля не зависит от исхода старой пары
+    roots.append(root)
+    bench = ShadowBench(st)
+    young = bench.pair(now - 3600 * 10**9)
+    bench.states[young.stem] = "нет такого"
+    bench.settle(young)
+    check("(тень-истекла-молодая) пара часового возраста, «нет такого» — по-прежнему runner.diverge и счёт",
+          (["runner.diverge"], 1), ([e["event"] for e in bench.of(young)], (bench.count() or {}).get("пар")))
+
+
+def shadow_old_key_cases(check, roots: list[Path], now: int) -> None:
+    # (тень-старый-ключ) пара ключа (sha_входа + паспорт_sha), родившаяся до обнуления счёта под
+    # новым ключом, судится, но ни в счёт, ни в diverge нового ключа не идёт: событие skipped с
+    # меткой «старый ключ». Пара знает свой ключ сама: sha_входа и задание.паспорт.sha.
+    # Зелёной оставит: «пар 0» в данных diverge как метка — diverge старого ключа краснеет;
+    # контроль (тень-ключ-текущий) — подавление diverge у всех пар краснеет там.
+    root, st = with_stand()
+    roots.append(root)
+    bench = ShadowBench(st)
+    bench.settle(bench.pair(now - 600 * 10**9, entry="вход-2"))
+    stale = bench.pair(now - 3600 * 10**9, entry="вход-1")
+    bench.states[stale.stem] = "нет такого"
+    bench.settle(stale)
+    rows = bench.of(stale)
+    check("(тень-старый-ключ) пара старого ключа с расхождением — не diverge, skipped с «старый ключ», счёт цел",
+          ([], True, {"пар": 1, "ключ": {"sha_входа": "вход-2", "паспорт_sha": "паспорт-1"}}, False),
+          ([e for e in rows if e["event"] == "runner.diverge"],
+           any(e["outcome"] == "skipped" and "старый ключ" in json.dumps(e, ensure_ascii=False) for e in rows),
+           {k: (bench.count() or {}).get(k) for k in ("пар", "ключ")}, stale.exists()))
+    current = bench.pair(now - 300 * 10**9, entry="вход-2")
+    bench.states[current.stem] = "нет такого"
+    bench.settle(current)
+    check("(тень-ключ-текущий) пара текущего ключа с расхождением — runner.diverge, пар 2",
+          (["runner.diverge"], 2), ([e["event"] for e in bench.of(current)], (bench.count() or {}).get("пар")))
+
+
+def shadow_solo_output_cases(check, roots: list[Path], now: int) -> None:
+    # (тень-соло-вывод) здешнее соло красное — его вывод доказательство расхождения: хвост stdout+stderr
+    # (≤ 64 КБ) ложится файлом вне дерева соло (оно снимается), путь — в данных runner.diverge.
+    # Зелёной оставит: голова вывода вместо хвоста — маркеров конца нет; файл в дереве соло —
+    # оно снято, файла нет; весь вывод без предела — больше 64 КБ.
+    root, st = with_stand()
+    roots.append(root)
+    (st.project / "scripts").mkdir()
+    (st.project / "scripts" / "gates.sh").write_text(
+        "echo ГОЛОВА-ВЫВОДА\nhead -c 200000 /dev/zero | tr '\\0' 'x'\necho\n"
+        "echo ХВОСТ-СТДЕРР >&2\necho ХВОСТ-СТДАУТ\nexit 1\n", encoding="utf-8")
+    git("add", "scripts/gates.sh", cwd=st.project)
+    git("commit", "-q", "-m", "красный gates.sh", cwd=st.project)
+    bench = ShadowBench(st)
+    solo = bench.pair(now - 60 * 10**9, кандидаты={"стенд": f"host-2-{now}"})
+    bench.settle(solo)
+    diverged = [e for e in bench.of(solo) if e["event"] == "runner.diverge"]
+    found = paths_in(diverged[0]["data"], root) if len(diverged) == 1 else []
+    text = found[0].read_bytes() if len(found) == 1 else b""
+    check("(тень-соло-вывод) diverge соло несёт путь к файлу хвоста здешнего вывода: оба конца есть, головы нет, ≤ 64 КБ",
+          (1, 1, True, True, False, True),
+          (len(diverged), len(found), "ХВОСТ-СТДАУТ".encode() in text, "ХВОСТ-СТДЕРР".encode() in text,
+           "ГОЛОВА-ВЫВОДА".encode() in text, 0 < len(text) <= 64 * 1024 + 1024))
+
+
+def shadow_exit_cases(check, roots: list[Path], now: int) -> None:
+    # (тень-итог) критерий выхода §9.2: ≥ порога пар под текущим ключом и 0 runner.diverge в
+    # последних «порог» пар. Порог — данные runner.yaml (тень.пар_для_выхода), в стенде 3.
+    # Счёт хранит исход каждой пары: иначе «последние N» не вычислить.
+    # Зелёной оставит: «расхождений за всё время ключа» вместо окна — шаг 4 (три чистых после
+    # diverge) краснеет; порог константой в коде — стенд с порогом 3 краснеет; счёт без сброса
+    # по ключу — шаг 5 краснеет.
+    check("(тень-итог-данные) runner.yaml: тень.пар_для_выхода = 50 (§9.2)", 50,
+          (yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8")).get("тень") or {}).get("пар_для_выхода"))
+    root, st = with_stand()
+    roots.append(root)
+    with (st.tree / "harness" / "config" / "runner.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("\nтень:\n  пар_для_выхода: 3\n")
+    bench = ShadowBench(st)
+    key = {"sha_входа": "вход-1", "паспорт_sha": "паспорт-1"}
+    born = iter(range(now - 3600 * 10**9, now, 10**9))
+
+    def judge(outcomes: str, entry: str) -> tuple:
+        for outcome in outcomes:
+            path = bench.pair(next(born), entry=entry)
+            if outcome == "d":
+                bench.states[path.stem] = "нет такого"
+            bench.settle(path)
+        done = st.run("тень-итог")
+        total = answer_json(done)
+        return done.returncode, {k: total.get(k) for k in ("ключ", "пар", "расхождений_в_последних",
+                                                           "чистая_серия", "готово", "порог")}
+
+    def want(entry: str, pairs: int, diverged: int, clean: int, ready: bool) -> dict:
+        return {"ключ": {**key, "sha_входа": entry}, "пар": pairs, "расхождений_в_последних": diverged,
+                "чистая_серия": clean, "готово": ready, "порог": 3}
+
+    steps = (("2 чистых", "oo", "вход-1", want("вход-1", 2, 0, 2, False)),
+             ("+1 чистая", "o", "вход-1", want("вход-1", 3, 0, 3, True)),
+             ("+1 diverge", "d", "вход-1", want("вход-1", 4, 1, 0, False)),
+             ("+3 чистых", "ooo", "вход-1", want("вход-1", 7, 0, 3, True)),
+             ("новый ключ", "o", "вход-2", want("вход-2", 1, 0, 1, False)))
+    for number, (label, outcomes, entry, expected) in enumerate(steps, 1):
+        check(f"(тень-итог-{number}) {label}: код 0, итог тени по счёту пар", (0, expected), judge(outcomes, entry))
+
+
+def wait_ceiling_cases(check, roots: list[Path]) -> None:
+    # (тень-ждать-потолок) у ожидания итога свой потолок: вход отвечает «идёт» вечно (зависший
+    # юнит) — Unavailable за HARNESS_RUNNER_WAIT_SEC, а не вечный опрос, держащий место очереди.
+    # Зелёной оставит: потолок только на молчании (RUNNER_LOST_SEC) — «идёт» его сбрасывает.
+    root, st = with_stand()
+    roots.append(root)
+    bench = ShadowBench(st)
+    bench.body.run_state = lambda d, run_id: "идёт"
+    bench.body.cancel = lambda d, run_id: None
+    ticking = bench.door._replace(values={"RUNNER_POLL_SEC": "1", "RUNNER_LOST_SEC": "300"})
+    outcome: list[str] = []
+
+    def wait() -> None:
+        try:
+            bench.body.wait_for_result(ticking, "host-1-1")
+            outcome.append("итог")
+        except bench.body.Unavailable as why:
+            outcome.append(f"Unavailable: {why}")
+
+    saved = os.environ.get("HARNESS_RUNNER_WAIT_SEC")
+    os.environ["HARNESS_RUNNER_WAIT_SEC"] = "2"
+    try:
+        waiter = threading.Thread(target=wait, daemon=True)
+        waiter.start()
+        waiter.join(20)
+    finally:
+        if saved is None:
+            os.environ.pop("HARNESS_RUNNER_WAIT_SEC", None)
+        else:
+            os.environ["HARNESS_RUNNER_WAIT_SEC"] = saved
+    check("(тень-ждать-потолок) «идёт» вечно при HARNESS_RUNNER_WAIT_SEC=2 — Unavailable за ≤ 20 с",
+          (False, True), (waiter.is_alive(), bool(outcome) and outcome[0].startswith("Unavailable")))
+
+
+def shadow_cases(check, roots: list[Path]) -> None:
+    now = time.time_ns()
+    shadow_package_cases(check, roots)
+    shadow_expired_cases(check, roots, now)
+    shadow_old_key_cases(check, roots, now)
+    shadow_solo_output_cases(check, roots, now)
+    shadow_exit_cases(check, roots, now)
+    wait_ceiling_cases(check, roots)
+
+
 def main() -> int:
     cases = Cases()
     check = cases.check
@@ -675,15 +939,20 @@ def main() -> int:
               (line, reason, code, verb_ids(st, "прогнать"),
                any(c and c[-1].startswith("git-receive-pack") for c in st.calls())))
 
-        # (н) пакет с незакоммиченной правкой — локально «пакет не закоммичен».
-        # Зелёной оставит: проверка «грязи» только по неотслеживаемым (здесь правка отслеживаемого).
+        # (н) пакет с незакоммиченной правкой — прогон идёт, задание и ссылка несут HEAD пакета:
+        # пакет по порядку работы всегда грязный (sync_package), отказ по грязи снимал каждую тень.
+        # Зелёной оставит: снимок грязного дерева пакета — sha в задании не равен HEAD.
         root, st = with_server()
         roots.append(root)
         (st.package / "VERSION").write_text("пакет, правка\n", encoding="utf-8")
         done, _ = gates(st)
-        line, reason, code = fallback_reason(st, done)
-        check("(н) пакет с правкой — «пакет не закоммичен», «прогнать» не звался",
-              (True, "пакет не закоммичен", 10, []), (line, reason, code, verb_ids(st, "прогнать")))
+        ids = verb_ids(st, "прогнать")
+        rid = ids[-1] if ids else ""
+        head = git("rev-parse", "HEAD", cwd=st.package)
+        check("(н) пакет с правкой — код 0, задание и refs/runs/<id>/пакет = HEAD пакета, падений нет",
+              (0, head, {"пакет": head}, []),
+              (done.returncode, received(st, rid).get("пакет"), run_refs(st, "package", rid),
+               [e for e in st.events() if e.get("event") == "runner.fallback"]))
 
         # (о) архив итога с чужой записью — «итог runner битый», вне каталога пусто.
         # Зелёной оставит: только extractall(filter="data") — он пропускает ссылки ВНУТРЬ каталога,
@@ -968,11 +1237,13 @@ def main() -> int:
         body.log_root = lambda d: Path(tempfile.gettempdir())
         body.subprocess = type("FakeSubprocess", (), {
             "TimeoutExpired": subprocess.TimeoutExpired,
-            "run": staticmethod(lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0))})
+            "run": staticmethod(lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0, b"", b""))})
         door = type("SoloDoor", (), {"project": Path(tempfile.gettempdir()), "values": {}})()
         red = body.local_solo(door, {"основа": "a", "предмет": "b", "база": "c"}, "тяжёлая")
         check("(ш) соло здесь: gates.sh --только <имя> --всё, код 0 — зелёная",
               ([["bash", "scripts/gates.sh", "--только", "тяжёлая", "--всё"]], False), (seen, red))
+
+        shadow_cases(check, roots)
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

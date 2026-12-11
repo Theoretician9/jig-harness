@@ -23,6 +23,10 @@
         Судит законченные пары (§9.2): совпало — runner.shadow; разный итог имени — соло-задание на
         runner и `gates.sh --только <имя>` здесь, затем runner.flake (соло совпали) или runner.diverge.
         Незаконченная пара остаётся; повторный вызов судит дальше. 0 — всегда, кроме недоступного входа (10).
+    remote-run.py тень-итог
+        Критерий выхода тени (§9.2) по счёту пар: JSON {ключ, пар, расхождений_в_последних, чистая_серия,
+        готово, порог}. Порог — runner.yaml тень.пар_для_выхода, окно — последние «порог» пар; готово —
+        пар не меньше порога и расхождений в окне нет. Код 0, ssh не зовётся (10 — дверь закрыта).
     remote-run.py пробы|мутации --дерево <каталог> --ступени <json> --итог-в <каталог>
     remote-run.py сироты
         Ступень — {"имя", "потолок_с", …}: потолок клиент переносит в задание.потолки_с.
@@ -339,12 +343,12 @@ def check_secrets(*args: str, cwd: Path | None = None) -> bool:
 
 
 def package_head(d: Door) -> str:
-    """HEAD пакета; грязный пакет — отказ: его в это время пишет sync_package, снимать с него нельзя."""
+    """HEAD пакета без проверки чистоты. Здешний судья (slot_command) судит вид пакета на HEAD, а грязь
+    в пакете — чужие неслитые правки, которые по порядку работы лежат там всегда (sync_package пишет
+    пакет, не коммитя): отказ по грязи не пускал бы на runner почти никогда."""
     if not (d.package / ".git").exists():
         raise Unavailable(f"пакет не найден: {d.package}")
-    if git_out(d.package, "status", "--porcelain"):
-        raise Unavailable("пакет не закоммичен")
-    return git_out(d.package, "rev-parse", "HEAD")
+    return git_out(d.package, "rev-parse", "--verify", "HEAD^{commit}")
 
 
 def push_refs(d: Door, repo: Path, name: str, refs: dict[str, str]) -> None:
@@ -475,12 +479,24 @@ def run_state(d: Door, run_id: str) -> str | None:
     return done.stdout.strip() if done is not None and done.returncode == 0 else None
 
 
+# Потолок ожидания итога: чуть выше самой долгой ступени (типовая — 5400 с) с запасом на очередь
+# мест runner. Ключ RUNNER_WAIT_SEC занят иным смыслом (паспорт машины), поэтому свой — из окружения.
+RESULT_WAIT_SEC = 7200
+
+
 def wait_for_result(d: Door, run_id: str) -> None:
-    """Ждать итог. Опрос, молчащий дольше RUNNER_LOST_SEC, — потеря связи: снять прогон; долгое «идёт» — нет."""
+    """Ждать итог. Опрос, молчащий дольше RUNNER_LOST_SEC, — потеря связи: снять прогон. «Идёт» молчанием
+    не считается, но у всего ожидания свой потолок HARNESS_RUNNER_WAIT_SEC: зависший юнит отвечает «идёт»
+    вечно и держал бы место очереди."""
     poll = number(d.values, "RUNNER_POLL_SEC", 15)
     lost = number(d.values, "RUNNER_LOST_SEC", 300)
+    ceiling = number(os.environ, "HARNESS_RUNNER_WAIT_SEC", RESULT_WAIT_SEC)
+    started = time.monotonic()
     silent_since = None
     while True:
+        if time.monotonic() - started > ceiling:
+            cancel(d, run_id)
+            raise Unavailable("итог runner не пришёл за потолок ожидания")
         answer = run_state(d, run_id)
         if answer == "готов":
             return
@@ -837,8 +853,18 @@ def start_solo(d: Door, job: dict, name: str) -> str:
     return solo["id"]
 
 
+SOLO_TAIL_BYTES = 64 * 1024
+
+
+def solo_log_path(d: Door, job: dict, name: str) -> Path:
+    """Файл хвоста здешнего соло: в каталоге журналов, не в дереве соло — оно снимается."""
+    safe = re.sub(r"[^\w.-]+", "_", name)
+    return log_root(d) / "runner" / f"соло-{job.get('id')}-{safe}.log"
+
+
 def local_solo(d: Door, job: dict, name: str) -> bool:
-    """Красна ли проверка здесь: `gates.sh --только <имя>` в дереве на предмет (HEAD — основа)."""
+    """Красна ли проверка здесь: `gates.sh --только <имя>` в дереве на предмет (HEAD — основа).
+    Вывод красного соло — доказательство расхождения: хвост stdout+stderr ложится файлом solo_log_path."""
     where = d.project / ".claude" / "worktrees" / f"shadow-{os.getpid()}-{time.time_ns()}"
     git_out(d.project, "worktree", "add", "--detach", str(where), job["основа"])
     try:
@@ -849,6 +875,10 @@ def local_solo(d: Door, job: dict, name: str) -> bool:
             # --всё — как у runner-run: соло тяжёлой без него «не прогнано» на обеих сторонах.
             done = subprocess.run(["bash", "scripts/gates.sh", "--только", name, "--всё"], cwd=where, env=env,
                                   capture_output=True, timeout=number(d.values, "GATES_RUN_TIMEOUT_SEC", 5400))
+            if done.returncode != 0:
+                log = solo_log_path(d, job, name)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_bytes((done.stdout + done.stderr)[-SOLO_TAIL_BYTES:])
             return done.returncode != 0
         except subprocess.TimeoutExpired:
             return True
@@ -856,10 +886,11 @@ def local_solo(d: Door, job: dict, name: str) -> bool:
         git_out(d.project, "worktree", "remove", "--force", str(where))
 
 
-def count_pair(d: Door, pair: dict) -> int:
+def count_pair(d: Door, pair: dict, outcome: str = "ok") -> int:
     """Пар с обнуления; правка кода стороны runner (sha_входа) или паспорта обнуляет счёт (§9.2).
     Пара чужого ключа, отправленная раньше обнуления, — 0: её итог приходит позже новых (сверка
-    идёт по имени файла, а в нём pid), и она не свидетель ни нового ключа, ни повода его сбросить."""
+    идёт по имени файла, а в нём pid), и она не свидетель ни нового ключа, ни повода его сбросить.
+    Исход пары (ok/diverge) ложится в счёт: «последние N» иначе не вычислить."""
     path = d.state_dir / "runner" / "тень-счёт.json"
     key = {"sha_входа": pair.get("sha_входа"), "паспорт_sha": pair["задание"]["паспорт"]["sha"]}
     born = int(pair["задание"]["id"].rsplit("-", 1)[-1])  # new_run_id: хвост — time_ns отправки
@@ -870,8 +901,9 @@ def count_pair(d: Door, pair: dict) -> int:
     if state.get("ключ") != key:
         if born < state.get("с", 0):
             return 0
-        state = {"ключ": key, "пар": 0, "с": born}
+        state = {"ключ": key, "пар": 0, "с": born, "исходы": []}
     state["пар"] += 1
+    state["исходы"] = [*state.get("исходы", []), outcome]
     write_json(path, state)
     return state["пар"]
 
@@ -882,8 +914,12 @@ def emit_runner(event: str, outcome: str, data: dict) -> None:
 
 def conclude(d: Door, path: Path, pair: dict, flakes: dict, diverged: dict) -> None:
     """Суд над парой: события, счёт, пара снята. flakes/diverged — {имя: данные}."""
-    count = count_pair(d, pair)
     run_id = pair["задание"]["id"]
+    count = count_pair(d, pair, "diverge" if diverged else "ok")
+    if count == 0:  # пара ключа, обнулённого до неё: ни свидетель, ни повод нового ключа
+        emit_runner("runner.old-key", "skipped", {"id": run_id, "причина": "старый ключ"})
+        path.unlink(missing_ok=True)
+        return
     for name, data in flakes.items():
         emit_runner("runner.flake", "ok", {"имя": name, "id": run_id, "пар": count, **data})
     for name, data in diverged.items():
@@ -893,8 +929,10 @@ def conclude(d: Door, path: Path, pair: dict, flakes: dict, diverged: dict) -> N
     path.unlink(missing_ok=True)
 
 
-def too_old(path: Path) -> bool:
-    return time.time() - path.stat().st_mtime > PAIR_MAX_AGE_SEC
+def expired(pair: dict) -> bool:
+    """Пара старше суток по id (хвост — time_ns отправки): runner снял итог и ссылки (§3.2). Возраст файла
+    не годится: пару переписывают при каждом заходе."""
+    return time.time_ns() - int(pair["задание"]["id"].rsplit("-", 1)[-1]) > PAIR_MAX_AGE_SEC * 10**9
 
 
 def candidates_of(pair: dict, summary: dict) -> tuple[list, list]:
@@ -930,7 +968,11 @@ def finish_pair(d: Door, path: Path, pair: dict) -> None:
         solo = {"id": solo_id, "основа": job["основа"], "предмет": job["предмет"]}
         there = runner_results(fetch_summary(d, solo), [name])[1].get(name)
         here = local_solo(d, job, name)
-        (flakes if there == here else diverged)[name] = {"локально": here, "runner": there}
+        data = {"локально": here, "runner": there}
+        log = solo_log_path(d, job, name)
+        if here and log.is_file():
+            data["вывод"] = str(log)
+        (flakes if there == here else diverged)[name] = data
     conclude(d, path, pair, flakes, diverged)
 
 
@@ -946,12 +988,15 @@ def settle_pair(d: Door, path: Path) -> None:
     waiting = pair.get("кандидаты")
     ids = list(waiting.values()) if waiting else [run_id]
     states = [run_state(d, i) for i in ids]
+    if states != ["готов"] * len(ids) and expired(pair):
+        # итога и не могло быть: runner снял его по сроку — это не расхождение и не в счёт
+        emit_runner("runner.expired", "skipped", {"id": run_id, "причина": "пара старше суток, итога нет"})
+        path.unlink(missing_ok=True)
+        return
     if "нет такого" in states:
         conclude(d, path, pair, {}, {"прогон": {"причина": "прогон исчез на runner"}})
         return
     if states != ["готов"] * len(ids):
-        if too_old(path):
-            conclude(d, path, pair, {}, {"прогон": {"причина": "итог runner не пришёл за сутки"}})
         return
     try:
         if waiting:
@@ -959,13 +1004,39 @@ def settle_pair(d: Door, path: Path) -> None:
             return
         summary = fetch_summary(d, job)
     except Unavailable:
-        if too_old(path):
+        if expired(pair):
             conclude(d, path, pair, {}, {"прогон": {"причина": "итог runner не получен за сутки"}})
         return
     if summary.get("исход") != "готов":
         conclude(d, path, pair, {}, {"прогон": {"причина": f"исход runner: {summary.get('исход')}"}})
         return
     open_pair(d, path, pair, summary)
+
+
+def shadow_total(d: Door) -> dict:
+    """Критерий выхода тени (§9.2): не меньше порога пар под текущим ключом и ни одного расхождения в
+    последних «порог» парах. Порог — данные runner.yaml; счёт хранит исход каждой пары."""
+    try:
+        state = json.loads((d.state_dir / "runner" / "тень-счёт.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    limit = runner_conf()["тень"]["пар_для_выхода"]
+    outcomes = state.get("исходы", [])
+    window = outcomes[-limit:]
+    series = len(outcomes) - (max((i for i, o in enumerate(outcomes) if o != "ok"), default=-1) + 1)
+    bad = window.count("diverge")
+    return {"ключ": state.get("ключ"), "пар": state.get("пар", 0), "расхождений_в_последних": bad,
+            "чистая_серия": series, "готово": state.get("пар", 0) >= limit and bad == 0, "порог": limit}
+
+
+def cmd_total(argv: list[str]) -> int | None:
+    if argv:
+        return None
+    d = door()
+    if d is None:
+        return UNAVAILABLE
+    print(json.dumps(shadow_total(d), ensure_ascii=False))
+    return 0
 
 
 def settle_pairs(d: Door, until: float | None = None) -> int:
@@ -1071,6 +1142,7 @@ def cmd_typical(argv: list[str]) -> int:
 
 COMMANDS = {"готов": lambda argv: cmd_ready() if not argv else None,
             "тень-сверить": lambda argv: cmd_settle(argv),
+            "тень-итог": lambda argv: cmd_total(argv),
             "ворота": lambda argv: cmd_run("ворота", argv),
             "мутации": lambda argv: cmd_run("мутации", argv),
             "пробы": lambda argv: cmd_run("пробы", argv),

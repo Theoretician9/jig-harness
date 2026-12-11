@@ -32,7 +32,8 @@ python-файл сам ставит HARNESS_OWNER_WORD_STEND=1, свой пас�
             след у паспорта, метки подлога нет. Каждая bash-дверь режима двери из разбора: её ключи
             (паспорт стенда, умолчания «${KEY:-» двери, доводы и умолчания загрузчика) подлогом в
             окружении после konf_zagruzit_dveri равны значению без подлога — при паспорте стенда,
-            машины и паспорте стенда без ключей двери (в нём ключ KEY="${KEY:-…}"). publish.sh: --паспорт сборщику и гейту чистоты —
+            машины, паспорте стенда без ключей двери (в нём ключ KEY="${KEY:-…}") и паспорте стенда
+            без ключей вне доводов двери (копия без Telegram: TG_CHAT_ID, PUBLIC_REMOTE). publish.sh: --паспорт сборщику и гейту чистоты —
             паспорт двери при PUBLIC_PASPORT/HARNESS_HOME на подлог. Обратный: обычный konf_zagruzit
             ставит окружение старше файла.
 
@@ -673,6 +674,12 @@ class BashGateStand:
         release.parent.mkdir(parents=True)
         shutil.copyfile(next(p for p in (SCRIPTS.parent / "harness" / "config" / "release.yaml",
                                          SCRIPTS.parent / "config" / "release.yaml") if p.exists()), release)
+        # Образец harness.conf и перечень ключей install.conf: по ним дверь снимает из окружения
+        # ключи, которых нет в паспорте копии (_konf_izvestnye_kljuchi).
+        for known in ("harness.conf", "install-keys.txt"):
+            shutil.copyfile(next(p for p in (SCRIPTS.parent / "harness" / "config" / known,
+                                             SCRIPTS.parent / "config" / known) if p.exists()),
+                            release.parent / known)
         if SCRIPTS not in HOOKS.parents and HOOKS != SCRIPTS:
             shutil.copytree(HOOKS, self.real / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copyfile(JUDGE_PATH, self.real / "lib" / "owner_word.py")
@@ -1812,6 +1819,27 @@ def judge_drop_keys(stand: DropStand) -> None:
                "дамп и след у паспорта, подлог не тронут", not found, f"{'; '.join(found)}: {tail(out, 160)}")
 
 
+# Паспорт копии без Telegram и публикации (второй сервер, 07.12): TG_CHAT_ID и PUBLIC_REMOTE в нём нет,
+# а в окружении они есть — deploy.sh взял оба из окружения. Здесь «паспорт машины» зеленел лишь потому,
+# что паспорт этой машины несёт ключи. Стенд убирает из паспорта стенда КАЖДЫЙ ключ, которого нет в
+# доводах konf_zagruzit_dveri двери (LOG_DIR остаётся уликой прочтения): ключ двери снимается из
+# окружения независимо от того, назван ли он в файле. Список вне доводов — разбором паспорта стенда.
+def lean_passport(stand: DropStand, door: str, args: list[str]) -> Path:
+    home = stand.root / f"паспорт-без-ключей-вне-доводов-{door}"
+    home.mkdir(exist_ok=True)
+    keep = {*args, "LOG_DIR"}
+    for name in ("install.conf", "harness.conf"):
+        lines = (stand.etc / name).read_text(encoding="utf-8").splitlines(keepends=True)
+        (home / name).write_text("".join(line for line in lines if (found := CONF_KEY.match(line)) is None
+                                         or found[1] in keep), encoding="utf-8")
+    dropped = sorted(CONF_KEY.findall((stand.etc / "install.conf").read_text(encoding="utf-8")
+                                      + (stand.etc / "harness.conf").read_text(encoding="utf-8")))
+    dropped = [key for key in dropped if key not in keep]
+    if not {"TG_CHAT_ID", "PUBLIC_REMOTE"} & set(dropped):
+        raise RuntimeError(f"{door}: паспорт без ключей вне доводов несёт TG_CHAT_ID и PUBLIC_REMOTE — стенд слеп")
+    return home
+
+
 def judge_loader_keys(stand: DropStand, doors: list[Path]) -> None:
     """Каждая дверь из разбора: ключ подлогом в окружении после konf_zagruzit_dveri равен значению без подлога."""
     lib = stand.real / "lib" / "config.sh"
@@ -1837,10 +1865,13 @@ def judge_loader_keys(stand: DropStand, doors: list[Path]) -> None:
         probe = copy_of(stand, path).parent / "nrp-door-keys.sh"
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.write_text(KEYS_PROBE, encoding="utf-8")
+        lean_home = lean_passport(stand, path.name, args)
         # (где, окружение, судимые ключи, LOG_DIR — улика, что этот паспорт прочитан)
         for where, extra, judged, witness in (
                 ("паспорт стенда", {STAND_HOME_KEY: str(stand.etc)}, keys, str(stand.log)),
                 ("паспорт машины", {}, keys, None),
+                ("паспорт стенда без ключей вне доводов двери", {STAND_HOME_KEY: str(lean_home)}, keys,
+                 str(stand.log)),
                 ("паспорт стенда без ключей двери", {STAND_HOME_KEY: str(bare_home)}, [*own_keys, *bare_extra],
                  str(bare_home / "log"))):
             forged = {key: FORGED + key for key in judged}
