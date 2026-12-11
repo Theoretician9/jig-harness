@@ -12896,11 +12896,11 @@
     - 'TEMP DIR ВОРОТ: каталог ворот не убран после самотеста — осталось 1'
   # Г3 (дефекты обновления): ключи образца доезжают до живого конфига.
   scripts/test_install_new.py#g3:
-    механизм: scripts/install-new.py
+    механизм: scripts/lib/config_backfill.py
     доказательство: python3 scripts/test_install_new.py
     подмена: из-копии
     мутация:
-    - 's@ if к not in стоят\]$@ if True]@'
+    - 's@ if key not in present(live)\]$@ if True]@'
     мутация_случай:
     - 'Г3: новый ключ дописан с комментарием, значение владельца цело, лишний назван, повтор пуст'
   # Д-26 (R8 11.11) и дубль ключа (17.10): новые значения умолчаний доезжают, повтор снимается.
@@ -17575,16 +17575,16 @@
     - 's@^    project = Path(project)$@    raise RuntimeError("мутант: commit_layout бросает")@'
     - 's@n{commit.failure}@n@'
     - 's@^    слова += _commit_rollback(коммит, прежний, откатный)$@    pass@'
-    - 's@^    откат_коммит_слова = _commit_rollback(ответ\["коммит"\], прежний, rollback_archive)$@    откат_коммит_слова = ""@'
-    - 's@^    if new:$@    if False:@'
+    - 's@^    откат_коммит_слова = _commit_rollback(ответ\["коммит"\], прежний, rollback_archive,$@    откат_коммит_слова = "" if True else _commit_rollback(ответ["коммит"], прежний, rollback_archive,@'
+    - 's@range(ADD_INTENT_TRIES if new else 0)@range(0)@'
     - 's@return f" Правлены здесь и не закоммичены: {_named(edited)}." if edited else ""@return ""@'
-    - 's@суть="layout-commit")@суть="reds")@'
+    - 's@"ok", "layout-commit")$@"ok", "reds")@'
     - 's@"незакоммичено": 0 if commit.ok else len(commit.paths),@"незакоммичено": 0,@'
     - 's@незакоммичено {count} @незакоммичено @'
     - 's@^                          capture_output=True, text=True, errors="replace", timeout=120)$@                          capture_output=True, text=True, timeout=120)@'
     - 's@stderr=subprocess.PIPE, text=True, errors="replace",$@stderr=subprocess.PIPE, text=True,@'
     - 's@        return {}, f"git status: {done.stderr.strip()}"@        pass@'
-    - 's@^    откат_коммит_слова = _commit_rollback(ответ\["коммит"\], прежний, rollback_archive)$@    откат_коммит_слова = _commit_rollback(ответ["коммит"], прежний, rollback_archive); перезапустить()@'
+    - 's@laid=уложено.paths if уложено is not None and уложено.ok else \[\])$@laid=уложено.paths if уложено is not None and уложено.ok else []); перезапустить()@'
     - 's@^            _stop_group(proc)$@            proc.kill()@'
     - 's@^                                start_new_session=True)$@                                start_new_session=False)@'
     - 's@не удался: {_first_line(commit.failure)}; незакоммичено@не удался: {commit.failure}; незакоммичено@'
@@ -18997,6 +18997,45 @@
     - 'з) запись карантина снята после строки'
     - 'н) старше срок_среза_ч — свой прогон'
     - 'о) дальше окно_срезов — свой прогон'
+  # Выключатель модуля «Разработка»: судья module_switch и отказ сторожа плана запуска.
+  scripts/test_module_switch.py:
+    механизм: scripts/lib/module_switch.py
+    доказательство: python3 scripts/test_module_switch.py
+    подмена: из-копии
+    корни: [harness]
+    мутация:
+    - 's@^    module = find_module(module_id)$@    return True@'
+    - 's@^    if value == OFF:$@    if value == "off":@'
+    - 's@^    if value == OFF:$@    if value != OFF:@'
+    - 's@^    return module.get("по_умолчанию") == DEFAULT_ON$@    return False@'
+    - 's@^    return module.get("по_умолчанию") == DEFAULT_ON$@    return True@'
+    - 's@^    if module.get("никогда_не_выключается") is True or module.get("выключаемый") is not True:$@    if False:@'
+    - 's@ or module.get("выключаемый") is not True:$@:@'
+    - 's@^    raise UnknownModule(module_id)$@    return {}@'
+    мутация_случай:
+    - 'с2 MODULE_DEVELOPMENT=0 → выключен'
+    - 'с2 MODULE_DEVELOPMENT=0 → выключен'
+    - 'с1 нет ключа → включён (по_умолчанию)'
+    - 'с1 нет ключа → включён (по_умолчанию)'
+    - 'с4г выключаемый с по_умолчанию «выключен»: нет ключа → выключен, 1 → включён'
+    - 'с4 никогда_не_выключаемые модули при MODULE_<ID>=0 всё равно включены'
+    - 'с4в не выключаемый модуль (ручки нет) при MODULE_<ID>=0 и без ключа включён'
+    - 'с5 неизвестный id → UnknownModule, не молчание'
+  scripts/test_module_switch.py#hook:
+    механизм: scripts/hooks/launch_plan_guard.py
+    доказательство: python3 scripts/test_module_switch.py
+    подмена: из-копии
+    корни: [harness]
+    мутация:
+    - 's@^    if not module_switch.enabled("development"):$@    if False:@'
+    - 's@^    if not module_switch.enabled("development"):$@    if not module_switch.enabled("development") and not door_reason():@'
+    - 's@"отказ": "module-off"@"отказ": "off"@'
+    - 's@^    except Exception as exc:  # noqa: BLE001 — своя ошибка хука не роняет работу$@    except ImportError as exc:@'
+    мутация_случай:
+    - 'х1 выкл + метка «Часть:» → отказ с причиной и «как включить»'
+    - 'х2 выкл + открытая дверь → всё равно отказ'
+    - 'х1 выкл + метка «Часть:» → отказ с причиной и «как включить»'
+    - 'х6 modules.yaml не разобрать → проход со строкой сбоя, не трасса'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

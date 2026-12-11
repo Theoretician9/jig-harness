@@ -2,6 +2,8 @@
 
 Одна регулярка на всех, кто ходит в сеть по закреплённому адресу (сеть серверов, клиент runner):
 копия разошлась бы с оригиналом на первом же новом ключе, и один из двух путей остался бы открыт.
+filter.* и core.fsmonitor — выкладка принятого в дерево клона (ls-files, read-tree,
+checkout-index) исполнила бы фильтр или монитор из конфига.
 include.* — потому что в подключённом файле лежит то же самое, а `git config --local` без
 --includes его не видит.
 """
@@ -10,7 +12,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-CLONE_REDIRECT = r"^(include\..*|includeif\..*|url\..*|remote\..*\.pushurl|core\.hookspath)$"
+CLONE_REDIRECT = r"^(include\..*|includeif\..*|url\..*|remote\..*\.pushurl|core\.hookspath|core\.fsmonitor|filter\..*)$"
 
 
 def redirects(repo: Path) -> list[str]:

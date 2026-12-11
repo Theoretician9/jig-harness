@@ -206,12 +206,81 @@ def case_first_lock(base: Path, keys) -> None:
           sum(spy.count(sub, second.pid) for sub in NETWORK))
 
 
+def case_tree(base: Path, keys) -> None:
+    """Карточка hr.net-clone-sees-origin (11.12): находка sample-34 9051325 судима и принята
+    читателем, но в рабочем дереве клона её нет — fetch двигает только
+    refs/remotes/origin/main, локальный main и дерево стоят с 28.11, а люди, агенты и
+    check-typical-copy.py читают файлы из дерева EVOLUTION_DIR."""
+    st = net.Stand(base, keys)
+    first = st.tick()
+    check("T0 первый тик хозяина → код 0 (стенд годен)", (0, True), (first.rc, first.clean))
+    found = "находки/HarnessX/2026-12-11-tree-sees-origin.md"
+    body = net.entry("HarnessX", "косяк", "3")
+    sha = st.add({found: body}, keys.x)
+    moved = st.tick()
+    # T1 — краснеет, если свежий подписанный коммит origin не судим и не принят за один проход
+    check("T1 один проход: код 0, судимо 1, принято 1, last_seen = main",
+          (0, 1, 1, sha), (moved.rc, moved.summary.get("судимо"), moved.summary.get("принято"),
+                           st.read_state().get("last_seen")))
+    seen = st.clone / found
+    # T2 — краснеет, пока принятый файл виден только по ссылке origin/main, а не в дереве клона
+    in_tree = "файла в дереве нет" if not seen.is_file() else \
+        "те же байты" if seen.read_bytes() == body else "другие байты"
+    check("T2 принятая находка видна в рабочем дереве клона", "те же байты", in_tree)
+    rogue = "находки/HarnessX/2026-12-11-tree-unsigned.md"
+    st.add({rogue: net.entry("HarnessX", "косяк", "3")}, None)
+    refused = st.tick()
+    # T3 — краснеет, если дерево двигают голым checkout origin/main: отвергнутое легло бы рядом с принятым
+    check("T3 отвергнутый (без подписи) коммит: отвергнуто 1, файла в дереве нет",
+          (1, False), (refused.summary.get("отвергнуто"), (st.clone / rogue).exists()))
+    stale, draft = st.clone / "находки/HarnessX/было-в-main.md", st.clone / "черновик.md"
+    for path in (stale, draft):
+        path.write_text("не принято\n", encoding="utf-8")
+    net.git(st.clone, "add", str(stale.relative_to(st.clone)))   # отслеживался со старого main клона
+    laid = seen.stat().st_mtime_ns
+    idle = st.tick()
+    # T4 — краснеет, если проход без новых коммитов переписывает все файлы дерева (крон раз в минуту:
+    # каждую минуту сотни файлов и mtime-шум для всех, кто следит за деревом)
+    check("T4 проход без сдвига: код 0, файл принятого не переписан", (0, laid),
+          (idle.rc, seen.stat().st_mtime_ns))
+    # T5 — краснеет, если отслеживавшийся, но не принятый файл остаётся в дереве, или если
+    # выкладка убирает неотслеживаемое (черновик человека в клоне)
+    check("T5 отслеживавшийся не принятый убран, неотслеживаемый черновик цел", (False, True),
+          (stale.exists(), draft.exists()))
+    marker = st.root / "filter-ran"
+    net.git(st.clone, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    (st.clone / ".git/info/attributes").write_text("* filter=evil\n", encoding="utf-8")
+    st.add({"находки/HarnessX/2026-12-11-tree-filter.md": net.entry("HarnessX", "косяк", "3")}, keys.x)
+    filtered = st.tick()
+    # T6 — краснеет, если filter.* в конфиге клона не отказ: выкладка исполнила бы чужую команду
+    check("T6 filter.* в конфиге клона → код 2, фильтр не исполнен", (2, False),
+          (filtered.rc, marker.exists()))
+    net.git(st.clone, "config", "--unset", "filter.evil.smudge")
+    net.git(st.clone, "config", "core.fsmonitor", f"touch {marker}; true")
+    watched = st.tick()
+    # T6b — краснеет, если core.fsmonitor не отказ: ls-files и read-tree выкладки исполняют его команду
+    check("T6b core.fsmonitor в конфиге клона → код 2, команда не исполнена", (2, False),
+          (watched.rc, marker.exists()))
+
+
+def case_copy_tree(base: Path, keys) -> None:
+    """Тот же шаг у копии (EVOLUTION_ROLE=copy): её проход кончается в finish_copy_pass."""
+    st, _a, b = net.mail_stand(base, keys, "copy-tree")
+    tick(b)
+    letter(st, keys, "tree")
+    moved = tick(b)
+    mail = b.clone / net.mail_path(net.MAIL_A, net.MAIL_B, "tree")
+    # T7 — краснеет, если проход копии не выкладывает принятое в дерево своего клона
+    check("T7 копия: код 0, принятое письмо лежит в дереве клона копии", (0, True), (moved.rc, mail.is_file()))
+
+
 def main() -> int:
     check(f"скрипт под пробой есть: {net.SCRIPT.name}", True, net.SCRIPT.is_file())
     case_schedule()
     with tempfile.TemporaryDirectory(prefix="evolution-net-poll-") as tmp:
         keys = net.Keys(Path(tmp) / "keys")
-        for name, case in (("poll", case_poll), ("lock", case_lock), ("first-lock", case_first_lock)):
+        for name, case in (("poll", case_poll), ("lock", case_lock), ("first-lock", case_first_lock),
+                           ("tree", case_tree), ("copy-tree", case_copy_tree)):
             try:
                 case(Path(tmp) / name, keys)
             except Exception as error:  # падение случая — провал, а не тишина

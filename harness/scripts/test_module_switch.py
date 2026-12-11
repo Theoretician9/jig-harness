@@ -155,6 +155,41 @@ def _s4b():
     assert out.stdout.strip() == "False", f"rc={out.returncode} {out.stdout!r} {out.stderr[-200:]!r}"
 
 
+STAND_MODULES = """модули:
+  - id: fixed
+    элементы: []
+  - id: optin
+    выключаемый: true
+    по_умолчанию: выключен
+    элементы: []
+"""
+
+
+def stand_enabled(module_id: str, values: dict, modules_text: str = STAND_MODULES) -> str:
+    """enabled() на своём modules.yaml (HARNESS_MODULES) в отдельном процессе."""
+    st = Stand(None)
+    path = Path(st.tmp.name) / "modules.yaml"
+    path.write_text(modules_text, encoding="utf-8")
+    code = ("import json, sys; sys.path.insert(0, %r); import module_switch as m; "
+            "print(m.enabled(sys.argv[1], json.loads(sys.argv[2])))" % str(ROOT / "scripts" / "lib"))
+    out = subprocess.run([sys.executable, "-c", code, module_id, json.dumps(values)],
+                         capture_output=True, text=True, env={**st.env, "HARNESS_MODULES": str(path)},
+                         timeout=30)
+    return out.stdout.strip() or f"rc={out.returncode} {out.stderr[-200:]!r}"
+
+
+@case("с4в не выключаемый модуль (ручки нет) при MODULE_<ID>=0 и без ключа включён")
+def _s4c():
+    assert stand_enabled("fixed", {"MODULE_FIXED": "0"}) == "True"
+    assert stand_enabled("fixed", {}) == "True"
+
+
+@case("с4г выключаемый с по_умолчанию «выключен»: нет ключа → выключен, 1 → включён")
+def _s4d():
+    assert stand_enabled("optin", {}) == "False"
+    assert stand_enabled("optin", {"MODULE_OPTIN": "1"}) == "True"
+
+
 @case("с5 неизвестный id → UnknownModule, не молчание")
 def _s5():
     js = judge()
@@ -203,6 +238,21 @@ def _h4():
 def _h5():
     proc = Stand("0").hook("Разбери журнал, без метки части.")
     assert proc.returncode == 0, f"код {proc.returncode}, stderr {proc.stderr[-200:]!r}"
+
+
+@case("х6 modules.yaml не разобрать → проход со строкой сбоя, не трасса")
+def _h6():
+    # Сбой судьи не останавливает трубу: по умолчанию модуль включён, а сломанный
+    # реестр иначе запер бы все шаги, в том числе починку самого реестра.
+    st = Stand("1")
+    broken = Path(st.tmp.name) / "modules.yaml"
+    broken.write_text("модули: [\n", encoding="utf-8")
+    st.env["HARNESS_MODULES"] = str(broken)
+    proc = st.hook(LABELED)
+    assert proc.returncode == 0 and "Traceback" not in proc.stderr, \
+        f"код {proc.returncode}, stderr {proc.stderr[-200:]!r}"
+    rows = [r for r in st.journal() if (r.get("data") or {}).get("сбой")]
+    assert rows, f"сбой не записан: {st.journal()[-2:]}"
 
 
 @case("р1 строка switches.yaml сходится с кодом и образцом конфига")

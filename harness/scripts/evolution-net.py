@@ -264,7 +264,7 @@ def redirect_refusal(cfg: Settings) -> str | None:
     found = git_run(cfg.clone, "config", "--local", "--includes", "--name-only", "--get-regexp", CLONE_REDIRECT)
     if found.returncode == 0:
         names = ", ".join(sorted(set(found.stdout.decode(errors="replace").split())))
-        return visible(f"в конфиге клона заданы {names} (include.*, url.*, remote.*.pushurl, core.hooksPath)")[:TEXT_MAX]
+        return visible(f"в конфиге клона заданы {names} (include.*, url.*, remote.*.pushurl, core.hooksPath, core.fsmonitor, filter.*)")[:TEXT_MAX]
     return None
 
 
@@ -1344,8 +1344,34 @@ def judge_pass(cfg: Settings, trust: str, state: dict, moved: bool = False) -> t
     entered = enter_approved_keys(cfg, state, trust)
     if entered:
         save_state(cfg, state)
+    lay_tree_or_alarm(cfg, state["accepted"])
     print(f"evolution-net --читать: судимо {judged}, принято {taken}, отвергнуто {refused}, карточек {made}")
     return OK, entered
+
+
+def lay_accepted_tree(cfg: Settings, accepted: dict) -> None:
+    """Рабочее дерево клона = принятое. Читающие (check-typical-copy, check-public-clean,
+    люди) берут файлы из дерева, а fetch двигает только refs/remotes/origin/main; голый
+    checkout origin/main положил бы рядом с принятым и отвергнутые коммиты, поэтому
+    индекс строится из `accepted`, как в build_host_commit. Отслеживавшееся раньше,
+    но не принятое, убирается; неотслеживаемое не трогаем. refs/heads/main не двигаем.
+    filter.* в конфиге клона (исполнил бы чужой код при выкладке) отвергает read_pass до суда.
+    Крон зовёт это раз в минуту: `read-tree -m` сохраняет stat у путей с тем же блобом, а
+    `checkout-index -u` пишет свежий stat, поэтому неизменные файлы не переписываются."""
+    before = git(cfg.clone, "ls-files", "-z").decode(errors="surrogateescape").split("\0")
+    git(cfg.clone, "read-tree", "-m", tree_of(cfg, accepted))
+    git(cfg.clone, "checkout-index", "-a", "-f", "-u")
+    for path in filter(None, before):
+        if path not in accepted:
+            (cfg.clone / path).unlink(missing_ok=True)
+
+
+def lay_tree_or_alarm(cfg: Settings, accepted: dict) -> None:
+    """Неудачная выкладка не роняет проход: суд и состояние уже сохранены."""
+    try:
+        lay_accepted_tree(cfg, accepted)
+    except (GitError, OSError) as error:
+        alarm(cfg, f"дерево клона не выложено: {error}")
 
 
 def finish_copy_pass(cfg: Settings, state: dict, counts: tuple) -> tuple[int, bool]:
@@ -1356,6 +1382,7 @@ def finish_copy_pass(cfg: Settings, state: dict, counts: tuple) -> tuple[int, bo
     state["checked_at"] = now_stamp()
     state.pop("first", None)
     save_state(cfg, state)
+    lay_tree_or_alarm(cfg, state["accepted"])
     print("evolution-net --читать: судимо {}, принято {}, отвергнуто {}, писем {}".format(*counts, delivered))
     return OK, False
 
@@ -1420,16 +1447,21 @@ def build_host_commit(cfg: Settings, base: dict, edits: dict, message: str) -> s
     а не из origin/main, поэтому дерево = base + правки по построению. Автор задан
     явно: без глобального конфига у git его нет, а имя сервера в общий репозиторий
     уходить не должно. `commit-tree` не слушает commit.gpgsign — `-S` явно."""
+    entries = dict(base)
+    for path, data in edits.items():
+        entries[path] = git_text(cfg.clone, "hash-object", "-w", "--stdin", input=data)
+    return signed_commit(cfg, tree_of(cfg, entries), message)
+
+
+def tree_of(cfg: Settings, entries: dict) -> str:
+    """Дерево из «путь → блоб» во временном индексе: индекс клона не трогается.
+    Все 100644 — иные режимы отвергает суд (mode_refusal)."""
     with tempfile.TemporaryDirectory(prefix="evolution-net-") as tmp:
         index = Path(tmp) / "index"
         git(cfg.clone, "read-tree", "--empty", index=index)
-        entries = dict(base)
-        for path, data in edits.items():
-            entries[path] = git_text(cfg.clone, "hash-object", "-w", "--stdin", input=data)
         listing = "".join(f"100644 {blob}\t{path}\0" for path, blob in entries.items()).encode()
         git(cfg.clone, "update-index", "-z", "--add", "--index-info", input=listing, index=index)
-        tree = git_text(cfg.clone, "write-tree", index=index)
-    return signed_commit(cfg, tree, message)
+        return git_text(cfg.clone, "write-tree", index=index)
 
 
 def signed_commit(cfg: Settings, tree: str, message: str) -> str:
