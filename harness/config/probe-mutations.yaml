@@ -16787,7 +16787,7 @@
     подмена: HEAVY_SLOT_SH
     мутация:
     - 's@        flock -n "\$FD" && { SLOT=\$k; return 0; }@        SLOT=$k; return 0@'
-    - 's#^nice -n 10 "\$@" {FD}>&- <&0 &$#nice -n 10 "$@" <\&0 \&#'
+    - 's#^timeout -k 10 "\$LIMIT" nice -n 10 "\$@" {FD}>&- <&0 &$#timeout -k 10 "$LIMIT" nice -n 10 "$@" <\&0 \&#'
     - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
     - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
     - 's@grep -q .harness-checks\\\.slice. "\${HARNESS_CHECKS_SLICE_CGROUP_FILE@grep -q НЕТ-ТАКОГО "${HARNESS_CHECKS_SLICE_CGROUP_FILE@'
@@ -16803,6 +16803,7 @@
     - 's@ && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@ || RELEASE=""@'
     - 's@идёт выпуск (pid \$RELEASE)@все места заняты@'
     - 's@for k in \${QUEUE_PLACE:+mq} \$pool; do@for k in $pool; do@'
+    - 's@^timeout -k 10 "\$LIMIT" nice -n 10 @nice -n 10 @'
     мутация_случай:
     - '(а) одновременно не больше 2 и места оба в деле'
     - '(г) KILL обёртки — место свободно, хотя её команда (sleep) жива'
@@ -16821,6 +16822,7 @@
     - '(и) потомок выпуска (HARNESS_RELEASE_PID) берёт место сразу'
     - '(и) ждущая заявка говорит, что ждёт выпуск'
     - '(к) все места заняты — заявка с --место-очереди идёт сразу, код 0'
+    - '(м) событие heavy.slot-timeout: место, команда, предел'
   scripts/test_heavy_slot.sh#gates:
     механизм: scripts/gates.sh
     доказательство: bash scripts/test_heavy_slot.sh

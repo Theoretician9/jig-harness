@@ -3,6 +3,7 @@
 # heavy-slot.sh — общий пул мест для тяжёлых прогонов вне среза (job server).
 #
 #   bash scripts/heavy-slot.sh [--не-дольше <сек>] [--место-очереди] -- <команда> [доводы...]
+#   bash scripts/heavy-slot.sh --состояние     # держатели мест (минут, команда) и число ждущих
 #
 # Зачем. Пробы и ворота помощников идут в cgroup сессии, мимо потолка
 # harness-checks.slice: при 13–16 помощниках машина занята на 7,4 ядра из 8,
@@ -34,23 +35,34 @@
 # кроме потомков выпуска (HARNESS_RELEASE_PID); взявшие место дослуживают. Место очереди метка
 # не закрывает: пока выпуск идёт, его берёт очередь (не больше одной её работы), и каждое такое
 # окно — событие heavy.slot-take (место=mq, выпуск=pid) с парным heavy.slot-free (секунд).
+#
+# Прогон под местом живёт не дольше HEAVY_SLOT_MAX_MIN: зависший держал бы место сутками, а
+# очередь за ним — часами. По сроку timeout гасит ВСЮ группу прогона (TERM, через 10 с KILL) —
+# своя группа у timeout, поэтому и осиротевший прогон добивается в срок; событие heavy.slot-timeout.
+#
+# Очередь честная: заявка — файл-билет в $DIR/queue с временем прихода в имени, под flock
+# ждущего; пул берёт только голова среди живых билетов (мёртвый билет ядро отпустило — его
+# убирают). Мимо очереди — место очереди слияния (своё место) и потомки выпуска (голова под
+# меткой выпуска места не возьмёт, а выпуск ждал бы её).
 set -u
 MAX_WAIT=""
 QUEUE_PLACE=""
+STATUS=""
 while :; do
     case "${1:-}" in
         --не-дольше) MAX_WAIT="${2:-}"; shift 2 ;;
         --место-очереди) QUEUE_PLACE=1; shift ;;
+        --состояние) STATUS=1; shift ;;
         *) break ;;
     esac
 done
 [ "${1:-}" = "--" ] && shift
-[ $# -gt 0 ] || { echo "heavy-slot: нет команды (bash scripts/heavy-slot.sh -- <команда>)" >&2; exit 2; }
+[ $# -gt 0 ] || [ -n "$STATUS" ] || { echo "heavy-slot: нет команды (bash scripts/heavy-slot.sh -- <команда>)" >&2; exit 2; }
 # Срез узнаётся и по cgroup: ночные юниты стоят в нём без метки HARNESS_IN_CHECKS_SLICE.
 # В срезе метка места тоже ставится: вызывающий, который заворачивает сам себя
 # (gates.sh), по ней не заходит в обёртку второй раз.
-if [ -n "${HEAVY_SLOT_HELD:-}${HARNESS_IN_CHECKS_SLICE:-}" ] \
-   || grep -q 'harness-checks\.slice' "${HARNESS_CHECKS_SLICE_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null; then
+if [ -z "$STATUS" ] && { [ -n "${HEAVY_SLOT_HELD:-}${HARNESS_IN_CHECKS_SLICE:-}" ] \
+   || grep -q 'harness-checks\.slice' "${HARNESS_CHECKS_SLICE_CGROUP_FILE:-/proc/self/cgroup}" 2>/dev/null; }; then
     export HEAVY_SLOT_HELD=1
     exec "$@"
 fi
@@ -65,15 +77,51 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 konf_zagruzit
 SLOTS="${HEAVY_SLOTS:-4}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy-slot: HEAVY_SLOTS=«$SLOTS» не число мест — беру 4" >&2; SLOTS=4 ;; esac
+LIMIT="${HEAVY_SLOT_MAX_S:-$(( ${HEAVY_SLOT_MAX_MIN:-120} * 60 ))}"
 DIR="$LOG_DIR/heavy-slots"
-mkdir -p "$DIR"
+QDIR="$DIR/queue"
+mkdir -p "$QDIR"
+
+show_state() {
+    local k pid since cmd t live=0 oldest="" now; now=$(date +%s)
+    echo "мест $SLOTS, предел прогона $LIMIT с"
+    for k in $(seq 1 "$SLOTS") mq; do
+        if flock -n "$DIR/$k.lock" true 2>/dev/null; then echo "место $k: свободно"; continue; fi
+        read -r pid since cmd 2>/dev/null < "$DIR/$k.who" || { echo "место $k: занято, держатель не записан"; continue; }
+        echo "место $k: $(( (now - since) / 60 )) мин, pid $pid: $cmd"
+    done
+    for t in "$QDIR"/*; do
+        [ -e "$t" ] || continue
+        flock -n "$t" true 2>/dev/null && continue
+        live=$((live + 1)); oldest=${oldest:-${t##*/}}
+    done
+    echo "ждут: $live${oldest:+, дольше всех $(( (now - ${oldest%%.*} / 1000000000) / 60 )) мин}"
+}
+[ -z "$STATUS" ] || { show_state; exit 0; }
+
+CMDLINE=$(printf '%s ' "$@" | cut -c1-300)
+exec {TFD}>"$QDIR/.$$"
+flock "$TFD"
+TICKET="$QDIR/$(date +%s%N).$$"
+mv "$QDIR/.$$" "$TICKET"
+drop_ticket() { rm -f "$TICKET"; exec {TFD}>&-; }
+
+queue_first() {  # код 0 — впереди нет живых билетов; мёртвые по пути убирает
+    local t
+    for t in "$QDIR"/*; do
+        [ "$t" = "$TICKET" ] && return 0
+        flock -n "$t" true 2>/dev/null && { rm -f "$t"; continue; }
+        return 1
+    done
+}
 
 take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или идёт выпуск)
     local k pool
     RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
     # Метка выпуска закрывает общий пул, но не место очереди: очередь держит свой замок, и за её
     # ожиданием стоят все подачи; рядом с выпуском идёт не больше одной её работы.
-    pool=$([ -n "$RELEASE" ] || seq 1 "$SLOTS")
+    pool=""
+    if [ -z "$RELEASE" ] && { [ -n "${HARNESS_RELEASE_PID:-}" ] || queue_first; }; then pool=$(seq 1 "$SLOTS"); fi
     for k in ${QUEUE_PLACE:+mq} $pool; do
         exec {FD}>>"$DIR/$k.lock" || continue
         flock -n "$FD" && { SLOT=$k; return 0; }
@@ -93,7 +141,8 @@ until take_slot; do
     if [ -n "$MAX_WAIT" ] && [ $(( $(date +%s) - started )) -ge "$MAX_WAIT" ]; then
         echo "heavy-slot: места нет ${MAX_WAIT} с — иду без места" >&2
         harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-overflow skipped "секунд=$MAX_WAIT" \
-            "команда=$(printf '%s ' "$@" | cut -c1-300)" "мест=$SLOTS"
+            "команда=$CMDLINE" "мест=$SLOTS"
+        drop_ticket
         export HEAVY_SLOT_HELD=1
         exec nice -n 10 "$@"
     fi
@@ -101,6 +150,8 @@ until take_slot; do
 done
 taken=$(date +%s)
 waited=$(( taken - started ))
+drop_ticket
+printf '%s %s %s\n' "$$" "$taken" "$CMDLINE" > "$DIR/$SLOT.who"
 # Окно взятия mq пишется при каждом взятии: пересечение с ходом поезда считает разбор, а
 # запись только под меткой сместила бы медиану к одному выпуску.
 on_queue_slot=""
@@ -110,13 +161,13 @@ if [ "$SLOT" = mq ]; then
 fi
 if [ "$waited" -gt "${HEAVY_SLOT_WAIT_EVENT_S:-5}" ]; then
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-wait ok "секунд=$waited" \
-        "команда=$(printf '%s ' "$@" | cut -c1-300)" "мест=$SLOTS"
+        "команда=$CMDLINE" "мест=$SLOTS"
 fi
 
 export HEAVY_SLOT_HELD=1
 # Сигнал обёртке (timeout, kill вызывающего) доходит до команды: без пересылки
 # убитая обёртка отпустила бы место, а команда шла бы дальше мимо счёта.
-nice -n 10 "$@" {FD}>&- <&0 &
+timeout -k 10 "$LIMIT" nice -n 10 "$@" {FD}>&- <&0 &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
 rc=0
@@ -124,6 +175,11 @@ while :; do
     wait "$child"; rc=$?
     kill -0 "$child" 2>/dev/null || break
 done
+if [ "$rc" = 124 ] || [ "$rc" = 137 ] && [ $(( $(date +%s) - taken )) -ge "$LIMIT" ]; then
+    echo "heavy-slot: прогон держал место $SLOT дольше $LIMIT с — убит со всей группой" >&2
+    harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-timeout error "место=$SLOT" \
+        "предел_секунд=$LIMIT" "команда=$CMDLINE"
+fi
 [ -z "$on_queue_slot" ] || harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-free ok \
     "место=mq" "секунд=$(( $(date +%s) - taken ))"
 exit "$rc"

@@ -378,5 +378,71 @@ case_check "(л) без метки взятие mq — пара take (выпус
     "$rc:$(grep -c '"heavy.slot-take"' "$EVENTS" 2>/dev/null):$(grep -c '"heavy.slot-free"' "$EVENTS" 2>/dev/null):$(grep '"heavy.slot-take"' "$EVENTS" 2>/dev/null | grep -c '"выпуск": *""')"
 kill -KILL "$REL2" 2>/dev/null
 
+echo "(м) предел времени под местом: зависший прогон убит вместе с потомками"
+# БОЛЬНОЙ СЛУЧАЙ 12.12: место держал зависший test_live_map_budget.py трое суток, 44 прогона
+# ждали места часами. Внук глух к TERM — судим и добивание KILL, а не только вежливый TERM.
+rm -f "$EVENTS"
+for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break; sleep 0.1; done
+HANG="32.$$"
+s0=$(date +%s)
+HEAVY_SLOTS=1 HEAVY_SLOT_MAX_S=2 timeout 40 bash "$SLOT" -- \
+    bash -c 'trap "" TERM; sleep "$1" & wait; echo метка-зависания' _ "$HANG" >/dev/null 2>&1
+took=$(( $(date +%s) - s0 ))
+case_check "(м) обёртка вышла по пределу (2 с + добивание), а не по внешнему timeout 40 с: ≤ 20 с" \
+    1 "$(( took <= 20 ))"
+case_check "(м) внук, глухой к TERM, убит" 0 "$(pgrep -fxc "sleep $HANG")"
+pkill -KILL -fx "sleep $HANG" 2>/dev/null
+case_check "(м) место свободно сразу после" 0 "$(flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null; echo $?)"
+verdict=$(python3 - "$EVENTS" <<'PY'
+import json, sys
+try:
+    rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+except OSError:
+    rows = []
+rows = [r.get("data") or {} for r in rows if r.get("event") == "heavy.slot-timeout"]
+if len(rows) != 1:
+    print(f"событий heavy.slot-timeout {len(rows)}")
+    sys.exit()
+d, bad = rows[0], []
+if str(d.get("предел_секунд")) != "2":
+    bad.append(f"предел_секунд={d.get('предел_секунд')}")
+if "метка-зависания" not in str(d.get("команда", "")):
+    bad.append(f"команда={d.get('команда')!r}")
+if str(d.get("место")) != "1":
+    bad.append(f"место={d.get('место')}")
+print("; ".join(bad) or "ок")
+PY
+)
+case_check "(м) событие heavy.slot-timeout: место, команда, предел" ок "$verdict"
+HEAVY_SLOTS=1 HEAVY_SLOT_MAX_S=5 timeout 20 bash "$SLOT" -- bash -c 'sleep 1; exit 3' 2>/dev/null
+case_check "(м) контроль: прогон короче предела — свой код 3, без убийства" 3 "$?"
+
+echo "(н) ждущие берут место в порядке прихода"
+rm -f "$T/order"
+hold_one 3
+for n in 1 2 3 4 5; do
+    HEAVY_SLOTS=1 timeout 40 bash "$SLOT" -- bash -c 'echo "$1" >> "$2"; sleep 0.2' _ "$n" "$T/order" 2>/dev/null &
+    sleep 0.35
+done
+wait
+case_check "(н) порядок взятия = порядок прихода" "1 2 3 4 5" "$(paste -sd' ' "$T/order" 2>/dev/null)"
+
+echo "(о) --состояние: держатели и ждущие"
+hold_one 30
+HEAVY_SLOTS=1 setsid bash "$SLOT" -- true </dev/null >/dev/null 2>&1 &
+WAITER=$!
+PIDS+=("$WAITER")
+sleep 1
+out=$(HEAVY_SLOTS=1 timeout 5 bash "$SLOT" --состояние 2>&1)
+case_check "(о) код 0" 0 "$?"
+case_check "(о) место 1 занято командой держателя" 1 "$(grep -c '^место 1: .*sleep 30' <<< "$out")"
+case_check "(о) ждут: 1" 1 "$(grep -c '^ждут: 1' <<< "$out")"
+kill -KILL -- "-$WAITER" 2>/dev/null
+kill -KILL -- "-$HOLDER" 2>/dev/null
+for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break; sleep 0.1; done
+out=$(HEAVY_SLOTS=1 timeout 5 bash "$SLOT" --состояние 2>&1)
+case_check "(о) держатель убит — место 1 свободно, ждут: 0" "1:1" \
+    "$(grep -c '^место 1: свободно' <<< "$out"):$(grep -c '^ждут: 0' <<< "$out")"
+
 echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]
