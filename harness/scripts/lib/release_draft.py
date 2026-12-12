@@ -65,15 +65,16 @@ def tasks_by_id(*maps: Path) -> dict:
     return found
 
 
-def sections(ids: list[str], tasks: dict) -> tuple[list[str], list[str], int]:
-    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены или поручением человеку
-    или карточка, которой нет ни в карте, ни в архиве (названия для человека у неё нет)."""
+def sections(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[str], int]:
+    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены, поручением человеку
+    или следом установки (traces — регулярка судьи чистоты или None) или карточка, которой нет ни в карте, ни в
+    архиве (названия для человека у неё нет)."""
     fixed, added, service = [], [], 0
     for task_id in ids:
         task = tasks.get(task_id)
         title = str(task["title"]).strip() if task else ""
         if not task or str(task.get("завёл") or "").endswith(SERVICE_ORIGIN) or release_notes.жаргон_в(title) \
-                or release_notes.поручение_в(title):
+                or release_notes.поручение_в(title) or (traces and traces.search(title)):
             service += 1
             continue
         kind = task["глубина"].get("характер") if isinstance(task.get("глубина"), dict) else None

@@ -724,6 +724,26 @@ PY
     HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.step "$ishod" --json "$pola"
 }
 
+# Стадия хода до ворот — строки train.stage начала и конца: без них журнал поезда молчал 13–16 мин
+# между заметками и стартом ворот (замер 12.12), и судья хода не видел, куда ушло время.
+# Пишет только ход поезда: голый чек-лист — не ход.
+declare -A TRAIN_STAGE_T0=()
+train_stage() { # $1=стадия $2=начало|конец [$3=код] [ключ число]… → всегда 0
+    [ "${TRAIN:-0}" = 1 ] || return 0
+    local stage="$1" phase="$2" code="${3:-0}" ishod=ok now data
+    now=$(date +%s)
+    data="{\"стадия\": \"$stage\", \"фаза\": \"$phase\""
+    if [ "$phase" = начало ]; then
+        TRAIN_STAGE_T0[$stage]=$now
+    else
+        [ "$code" = 0 ] || ishod=refused
+        data+=", \"код\": $code, \"секунды\": $(( now - ${TRAIN_STAGE_T0[$stage]:-$now} ))"
+        shift 3
+        while [ "$#" -ge 2 ]; do data+=", \"$1\": $2"; shift 2; done
+    fi
+    HARNESS_LOG_DIR="${LOG_DIR:-}" harness_event release-train scripts/publish.sh train.stage "$ishod" --json "$data}"
+}
+
 # ── Замок 6в: заметки выпуска простым языком и тот же номер, что у тега ─────
 # Слово владельца 24.10.2026: «в релизы харнеса писать человеческим языком что было
 # исправлено добавлено». Судится и до кнопки (обе ветки зовут эту функцию): правка
@@ -1315,13 +1335,17 @@ checklist_build() {
     rm -f "$out"
 }
 
-# Бой поезда: 6г на runner идёт фоном, ворота — сразу; стена — max(6г, ворота), итог ждёт обоих.
-# Сборку 6г убирает обработчик выхода (она в CLEANUP_DIRS), а не чек-лист: она нужна до конца runner.
+# Поезд: 6г (здесь или на runner) идёт фоном, ворота — сразу; стена — max(6г, ворота), итог ждёт
+# обоих. Перед воротами стенд здесь стоил 10–12 мин каждого хода (v0.20.3, v0.20.8, v0.21.0).
+# Конец стадии пишет сам фон: момент конца стенда, а не момент, когда ворота дошли до ожидания.
+# Сборку 6г убирает обработчик выхода (она в CLEANUP_DIRS), а не чек-лист: она нужна до конца стенда.
 TYPICAL_BG_PID=""
 typical_background_start() { # $1=сборка
     TYPICAL_BG_OUT=$(mktemp -t publish-typical-XXXXXX); CLEANUP_DIRS+=("$TYPICAL_BG_OUT")
     say "замок 6г · старт $(date -Is)"
-    lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1 & TYPICAL_BG_PID=$!
+    train_stage 6г начало
+    { lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?; train_stage 6г конец "$bg_rc"; exit "$bg_rc"; } &
+    TYPICAL_BG_PID=$!
 }
 typical_background_join() { # → 0 годится или не запускался, 1 отказ
     local rc
@@ -1345,6 +1369,7 @@ release_checklist() { # $1=ход: поезд | проверка | список
     t0=$(date +%s)
     CHECKLIST_FINDINGS=()
     say "=== чек-лист выпуска: быстрые замки до ворот ==="
+    train_stage чек-лист начало
     checklist_build || return 1
     # Пакет ушёл вперёд за ход сборки — сборка устарела, а не грязна: пересобрать и судить свежую.
     if printf '%s\n' "${CHECKLIST_FINDINGS[@]}" | grep -q 'остатки прошлой сборки'; then
@@ -1363,9 +1388,11 @@ release_checklist() { # $1=ход: поезд | проверка | список
     fi
     if [ "${#CHECKLIST_FINDINGS[@]}" = 0 ]; then checklist_live
     else say "живое · отложено: есть находки дешёвых замков — сначала их"; fi
+    # Полный стенд 6г поезда — уже не чек-лист, а своя стадия рядом с воротами: конец чек-листа — здесь.
+    train_stage чек-лист конец "$(( ${#CHECKLIST_FINDINGS[@]} > 0 ))" находок "${#CHECKLIST_FINDINGS[@]}"
     if [ "${#CHECKLIST_FINDINGS[@]}" != 0 ]; then
         say "замок 6г · отложен: есть находки дешёвых замков — сначала их"
-    elif [ -d "$CHECKLIST_BUILD" ] && [ "$1" = поезд ] && runner_has_typical "${RUNNER_KINDS:-}"; then
+    elif [ -d "$CHECKLIST_BUILD" ] && [ "$1" = поезд ]; then
         typical_background_start "$CHECKLIST_BUILD"; CHECKLIST_BUILD=""
     elif [ -d "$CHECKLIST_BUILD" ]; then
         checklist_run "замок 6г" lock_typical_copy "$CHECKLIST_BUILD"

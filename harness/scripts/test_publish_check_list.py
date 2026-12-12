@@ -24,6 +24,9 @@
 * п.2 — «живое на машине» (выборка `--живое` по разнице прошлый выпуск..master проекта,
   те же проверки, что train_live после ворот) — в чек-листе; красное — находка.
 * п.3 — замок 6г (типовая копия) — в чек-листе; красная типовая — находка, ворота не начаты.
+  У поезда полный стенд 6г идёт фоном рядом с воротами (часы поезда 12.12: перед воротами он стоил
+  10–12 мин хода); красная типовая держит ход отказом 6г после ворот. Чек-лист и 6г поезда пишут
+  train.stage начала и конца в журнал поезда.
 * п.10 — запись пропуска годна, если переживёт поезд: оценка длины поезда — наибольшая
   «секунды.всего» недавних ходов журнала поезда (не меньше пола CHECKLIST_WAIVER_MARGIN_SEC)
   плюс предел ожидания замка очереди слияния (MERGE_QUEUE_WAIT_MIN).
@@ -180,7 +183,8 @@ class Yard:
               "print('согласия нет (подставной судья)' if rc else 'предмет: подставной')\nsys.exit(rc)\n")
         for name in ("gates.sh", "tg_send.sh"):
             write(s / name, f'#!/bin/sh\necho "{name} $*" >> "{self.d}/звали"\n')
-        # Типовая копия (6г): код — из файла «типовая-код» двора; звали — с доводами.
+        # Типовая копия (6г): код — из файла «типовая-код» двора, сон — из «типовая-сон»; звали — с
+        # доводами; старт и конец полного стенда — эпохой.
         write(s / "check-typical-copy.py",
               "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'звали').open('a').write('типовая ' + ' '.join(sys.argv[1:]) + '\\n')\n"
@@ -188,6 +192,9 @@ class Yard:
               "    rc = int((d / 'повтор-код').read_text()) if (d / 'повтор-код').exists() else 0\n"
               "    print('типовая копия: ещё красная «устройство»' if rc else 'типовая копия: красных прошлого отказа нет')\n"
               "    sys.exit(rc)\n"
+              "import time\n(d / 'типовая-старт').write_text(str(time.time()))\n"
+              "time.sleep(float((d / 'типовая-сон').read_text()) if (d / 'типовая-сон').exists() else 0)\n"
+              "(d / 'типовая-конец').write_text(str(time.time()))\n"
               "rc = int((d / 'типовая-код').read_text()) if (d / 'типовая-код').exists() else 0\n"
               "print('типовая копия: новая красная «библиотека процессов»' if rc "
               "else 'типовая копия: новых красных нет')\nsys.exit(rc)\n")
@@ -604,18 +611,80 @@ def case_live_red(root):
     assert re.search(r"^живые-ворота --только журналы: диск --всё$", live, re.M), f"живые ворота не звались выборкой:\n{live}"
 
 
+def green_core(y: "Yard"):
+    """Ядро ворот стенда — «true»: ворота поезда зелёные, ход доходит до итога 6г."""
+    write(y.project / "harness/config/release-train.yaml",
+          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n  - { имя: пусто, команда: 'true' }\n")
+    git(y.project, "add", "-A")
+    git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
+
+
+def train_stages(y: "Yard") -> list[tuple[str, str, str, dict]]:
+    """(стадия, фаза, исход, data) строк train.stage журнала поезда — по порядку."""
+    f = y.log / "release-train.jsonl"
+    rows = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return [(r["data"].get("стадия"), r["data"].get("фаза"), r["outcome"], r["data"])
+            for r in rows if r.get("event") == "train.stage"]
+
+
 def case_typical_red(root):
-    # п.3 (поезд 12): типовая копия красна — находка чек-листа, ворота не начаты; 80 минут
-    # ворот не тратятся на выпуск, который 6г всё равно не пустит.
+    # п.3 (поезд 12) на часах поезда (12.12): полный стенд 6г идёт рядом с воротами, а не перед ними —
+    # красная типовая всё равно держит ход: отказ 6г, а не выпуск; стенд строится однажды.
     y = Yard(root)
+    green_core(y)
+    y.train_consent()
     y.spoil_typical()
     rc, out, _ = y.run("--поезд")
-    assert rc == 1 and findings(out) == 1, f"--поезд с красной типовой: код {rc}, находок не одна:\n{out}"
-    tail = finding_list(out)
-    assert "замок 6г" in tail and "библиотека процессов" in tail, f"находка не про 6г с её красной:\n{tail}"
-    assert "ворота не начаты" in out and "срез: проект" not in out, f"6г судился не до среза:\n{out}"
-    assert "gates.sh" not in y.called(), f"--поезд звал ворота при красной типовой:\n{y.called()}"
+    assert rc == 1 and "ядро зелёное" in out, f"--поезд с красной типовой: код {rc}:\n{out}"
+    assert "библиотека процессов" in out[out.find("замок 6г · конец"):], f"отказ не про 6г с её красной:\n{out}"
+    assert "замок 6в" not in out[out.find("замок 6г · конец"):], f"красная 6г не остановила ход:\n{out}"
     assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}"
+    steps = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()
+             if '"train.step"' in l]
+    assert steps[-1]["data"]["состояние"] == "чек-лист", f"ход записан не отказом 6г: {steps[-1]}"
+    end = [s for s in train_stages(y) if s[:2] == ("6г", "конец")]
+    assert len(end) == 1 and end[0][2] == "refused" and end[0][3].get("код") == 1, f"конец 6г не отказ: {end}"
+
+
+def case_train_typical_parallel_local(root):
+    # Часы поезда (12.12): полный стенд 6г без runner шёл ПЕРЕД воротами 10–12 мин (v0.20.3, v0.20.8,
+    # v0.21.0) — ход за 60 мин. Теперь он фоном и здесь: ворота стартуют до конца стенда, итог ждёт обоих.
+    y = Yard(root)
+    green_core(y)
+    y.train_consent()
+    write(y.d / "типовая-сон", "4\n")
+    rc, out, _ = y.run("--поезд")
+    assert "ядро зелёное" in out, f"ворота стенда не зелёные (код {rc}):\n{out}"
+    t6, tg = iso_epoch(out, "замок 6г · старт"), iso_epoch(out, "ворота поезда · старт")
+    end = float((y.d / "типовая-конец").read_text())
+    assert t6 <= tg < end - 1, f"ворота ждали стенд 6г: 6г {t6}, ворота {tg}, конец стенда {end}:\n{out}"
+    assert iso_epoch(out, "замок 6г · конец") >= int(end), f"итог не дождался 6г:\n{out}"
+    assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}"
+
+
+def case_train_stage_events(root):
+    # Дыра 13–16 мин без записей журнала поезда (12.12): чек-лист и 6г пишут train.stage начала и конца.
+    y = Yard(root)
+    green_core(y)
+    y.train_consent()
+    write(y.d / "типовая-сон", "2\n")
+    y.run("--поезд")
+    stages = train_stages(y)
+    seq = [(s, f) for s, f, _, _ in stages]
+    assert seq[:4] == [("чек-лист", "начало"), ("чек-лист", "конец"), ("6г", "начало"), ("6г", "конец")], \
+        f"стадии не те или не по порядку: {seq}"
+    ends = {s: (o, d) for s, f, o, d in stages if f == "конец"}
+    assert ends["чек-лист"][0] == "ok" and ends["чек-лист"][1].get("находок") == 0, f"конец чек-листа: {ends}"
+    assert ends["6г"][0] == "ok" and ends["6г"][1].get("код") == 0, f"конец 6г: {ends}"
+    assert ends["6г"][1].get("секунды", -1) >= 2, f"секунды 6г не мерят стенд: {ends}"
+    assert all(isinstance(d.get("секунды"), int) for _, (_, d) in ends.items()), f"нет секунд: {ends}"
+
+
+def case_checklist_no_train_events(root):
+    # Голый чек-лист — не ход поезда: журнал поезда он не пишет.
+    y = Yard(root)
+    y.run("--чек-лист")
+    assert not train_stages(y), f"голый чек-лист писал журнал поезда: {train_stages(y)}"
 
 
 def case_heavy_deferred(root):
@@ -980,7 +1049,10 @@ CASES = [
     ("п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза", case_train_no_consent_refuses),
     ("р) --поезд: запись пропуска на срок поезда снимает замок 3 и в поезде", case_train_waiver_covers),
     ("с) --поезд: красное живое на машине — находка до среза", case_live_red),
-    ("т) --поезд: красная типовая копия (6г) — находка до среза", case_typical_red),
+    ("т) --поезд: красная типовая копия (6г) рядом с воротами — ход стоит отказом 6г", case_typical_red),
+    ("т2) --поезд без runner: стенд 6г фоном, ворота сразу, итог ждёт обоих", case_train_typical_parallel_local),
+    ("т3) --поезд: чек-лист и 6г пишут train.stage начала и конца", case_train_stage_events),
+    ("т4) голый чек-лист журнал поезда не пишет", case_checklist_no_train_events),
     ("у) запись пропуска короче поезда с ожиданием очереди — находка", case_waiver_queue_wait),
     ("ф) запись пропуска короче недавних ходов поезда — находка", case_waiver_train_history),
     ("х) запись пропуска переживёт короткий поезд — не находка", case_waiver_short_history_ok),

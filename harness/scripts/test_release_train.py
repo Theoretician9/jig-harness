@@ -2882,6 +2882,19 @@ def case_notes_model_judged(root: Path) -> None:
                bool(rows) and name in str(rows[-1].get("причина", ""))))
 
 
+def case_notes_draft_trace(root: Path) -> None:
+    # Поломка, которую ловит: модель отвергнута за след установки, а черновик из названий карточек
+    # везёт тот же след названием карточки — замок 6 отказывает поезду.
+    s = model_stand(root, "заметки-след-черновика", {"ответ": GOOD_ANSWER})
+    with open(s.harness, "a", encoding="utf-8") as fh:
+        fh.write('PUBLIC_FORBIDDEN_WORDS="режима"\n')
+    s.go()
+    text = sent_notes(s)
+    top = text.split("\n## ")[1].split("\n## ")[0] if "\n## " in text else ""
+    check("заметки-след-черновика: название со следом — служебной строкой, поезд едет", (1, False, True),
+          (len(notes_calls(s)), "режима" in top.casefold(), "Ещё служебных правок" in top))
+
+
 def case_notes_model_title_ok(root: Path) -> None:
     # Поломка, которую ловит: суд считает цитатой любые «» — запись модели с названиями раздела
     # и панели («Что нового», «Панели») отброшена, хотя дословной фразы из материала в ней нет.
@@ -3008,7 +3021,7 @@ CASES = (case_stand_alive,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
-         case_notes_model_writes, case_notes_model_judged, case_notes_model_title_ok,
+         case_notes_model_writes, case_notes_model_judged, case_notes_draft_trace, case_notes_model_title_ok,
          case_notes_model_down, case_notes_errand_words, case_notes_model_errand,
          case_notes_no_file_untouched)
 

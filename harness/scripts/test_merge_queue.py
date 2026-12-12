@@ -770,7 +770,7 @@ def case_first_request(tmp: Path) -> None:
     mq = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mq)
     queue = tmp / "первой"
-    ctx = SimpleNamespace(queue_dir=queue)
+    ctx = SimpleNamespace(queue_dir=queue, project=tmp)  # не репа: файлов веток нет, отбор прежний
     saved_logs = os.environ.get("HARNESS_LOG_DIR")
     os.environ["HARNESS_LOG_DIR"] = str(tmp / "первой-журналы")  # события пробы — не в боевой журнал
     for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", False)):
@@ -803,6 +803,64 @@ def load_queue(alias: str):
     mq = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mq)
     return mq
+
+
+def disjoint_packs(tmp: Path, label: str, *changes: dict) -> tuple:
+    """Заявки по порядку с правками changes ({путь: текст} на ветку) → (первая пачка, заявки/
+    после неё, вторая пачка). Забор настоящим rename, ворота не зовутся."""
+    from types import SimpleNamespace
+    mq = load_queue(f"merge_queue_{label}")
+    s = Stand(tmp / label)
+    s.change(s.proj, "harness/config/mechanisms.yaml",
+             "механизмы:\n- файл: scripts/build.py\n  собирает: docs/built.md\n")
+    for i, files in enumerate(changes, 1):
+        branch, where = s.tree(f"{label}{i}")
+        for rel, text in files.items():
+            s.change(where, rel, text)
+        mq.write_json_atomic(s.base / "очередь" / "заявки" / f"{i}-1.json",
+                             {"ветка": branch, "дерево": str(where)})
+    ctx = SimpleNamespace(queue_dir=s.base / "очередь", project=s.proj)
+    (ctx.queue_dir / "взяты").mkdir(parents=True, exist_ok=True)
+    mq.batch_size = lambda ctx: 3
+
+    def claim(ctx, name, request):
+        os.rename(ctx.queue_dir / "заявки" / name, ctx.queue_dir / "взяты" / name)
+        return SimpleNamespace(name=name)
+    mq.claim = claim
+    saved_logs = os.environ.get("HARNESS_LOG_DIR")
+    os.environ["HARNESS_LOG_DIR"] = str(s.logs)  # события пробы — не в боевой журнал
+    try:
+        pack = [e.name for e in mq.claim_pack(ctx)]
+        left = sorted(p.name for p in (ctx.queue_dir / "заявки").iterdir())
+        following = [e.name for e in mq.claim_pack(ctx)]
+    finally:
+        os.environ.pop("HARNESS_LOG_DIR") if saved_logs is None else os.environ.update(HARNESS_LOG_DIR=saved_logs)
+    return pack, left, following
+
+
+def case_pack_disjoint_files(tmp: Path) -> None:
+    # Поломка: в пачку идут ветки с общим файлом — сосед rebase-ом конфликтует (код 1) или
+    # краснеет на сверке/воротах (7/4): за 24 ч 29 из 48 отказов (60 %), горячий файл
+    # harness/config/probe-mutations.yaml. Пересекающаяся заявка ждёт следующую пачку.
+    print("П3: пачка — только ветки с непересекающимися файлами")
+    check("П3а: общий файл — разные пачки: вторая ждёт в заявки/ и берётся следующей, третья "
+          "без общего файла — в первую",
+          (["1-1.json", "3-1.json"], ["2-1.json"], ["2-1.json"]),
+          disjoint_packs(tmp, "p3a", {"a.txt": "первая\n"}, {"a.txt": "вторая\n", "b.txt": "б\n"},
+                         {"c.txt": "третья\n"}))
+    check("П3б: без общего файла — одна пачка",
+          (["1-1.json", "2-1.json"], [], []),
+          disjoint_packs(tmp, "p3b", {"a.txt": "первая\n"}, {"b.txt": "вторая\n"}))
+    check("П3в: общий только dev-map.yaml и собранный документ — одна пачка",
+          (["1-1.json", "2-1.json"], [], []),
+          disjoint_packs(tmp, "p3c", {"dev-map.yaml": "a: 1\n", "docs/built.md": "1\n", "a.txt": "1\n"},
+                         {"dev-map.yaml": "b: 2\n", "docs/built.md": "2\n", "b.txt": "2\n"}))
+    # Файл с merge=union сливается без конфликта, а делил пачки: docs/ИЗМЕНЕНИЯ-ПАКЕТА.md правят
+    # 55 из 458 коммитов master. Union задаёт .gitattributes стенда, не шаблон в коде.
+    check("П3г: общий только файл с merge=union — одна пачка",
+          (["1-1.json", "2-1.json"], [], []),
+          disjoint_packs(tmp, "p3d", {JOURNAL: "| 1 | первая |\n", "a.txt": "1\n"},
+                         {JOURNAL: "| 2 | вторая |\n", "b.txt": "2\n"}))
 
 
 def case_merger_releases_on_new_code(tmp: Path) -> None:
@@ -2353,17 +2411,19 @@ def case_p9b_conflict_neighbour(tmp: Path) -> None:
     """Конфликт с соседом по пачке называет соседа, а текст конфликта доходит до своей подачи."""
     # Поломка: конфликт_с всегда «master»; глобальный say — имя файла у слиятеля, не у подачи.
     print("П9б) конфликт с соседом по пачке — имя соседа и файл у своей подачи")
+    # Соседи с общим файлом в одну пачку не идут (П3); общей остаётся карта — её пачка не делит,
+    # а rebase не сводит.
     s = Stand(tmp / "П9б")
     b1, w1 = s.tree("p9first")
     b2, w2 = s.tree("p9second")
-    s.change(w1, "a.txt", "a-первая\n")
-    s.change(w2, "a.txt", "a-вторая\n")
+    s.change(w1, "dev-map.yaml", MAP_TEXT.replace("plan", "test", 1))
+    s.change(w2, "dev-map.yaml", MAP_TEXT.replace("plan", "wip", 1))
     lead, procs, _ = merger_first(s, "П9б", b1, [b2])
     code1, _, _ = collect(lead)
     code2, data2, err2 = collect(procs[0][1])
     check("П9б: первая 0, вторая 1", (0, 1), (code1, code2))
     check("П9б: конфликт_с — имя первой", b1, data2.get("конфликт_с"))
-    check("П9б: имя файла в stderr подачи второй", True, "a.txt" in err2)
+    check("П9б: имя файла в stderr подачи второй", True, "dev-map.yaml" in err2)
 
 
 def case_p10_bisect_last(tmp: Path) -> None:
@@ -3024,7 +3084,10 @@ def case_p27_package_against_master(tmp: Path) -> None:
     """Сверка пакета ветки k опирается на master, не на before_k (ит.3 §4.2 п.5–6): иначе правка
     ветки j<k читается как «пакет удалил строки» — ложный код 7."""
     # Поломка: опора package_plan — before_k; вторая ветка того же файла получила бы код 7.
-    print("П27) две ветки правят один файл пакета в одной пачке")
+    # Общий файл теперь делит пачку (П3), и здесь ветки идут в двух пачках: опора на master
+    # при соседе той же пачки осталась без пробы — она достижима лишь при сбое чтения файлов
+    # ветки (pack_files отдаёт пусто), а такой сбой стенд не воспроизводит.
+    print("П27) две ветки правят один файл пакета в двух пачках (П3)")
     s = Stand(tmp / "П27")
     text = "один\nдва\nтри\nчетыре\nпять\n"
     s.change(s.proj, "scripts/tool.py", text)
@@ -3034,8 +3097,10 @@ def case_p27_package_against_master(tmp: Path) -> None:
     s.change(trees[1][1], "scripts/tool.py", text.replace("пять", "ПЯТЬ"))
     res = submit_batch(s, "П27", [b for b, _ in trees])
     check("П27: обе — код 0", [0, 0], [res[b][0] for b, _ in trees])
-    check("П27: одна пачка на обе", True,
-          len({str((res[b][1].get("пачка") or {}).get("ветки")) for b, _ in trees}) == 1
+    # Общий файл делит пачку (П3): соседство одного файла в пачке теперь бывает только при сбое
+    # чтения файлов ветки, а вторая сверяется уже на master с первой.
+    check("П27: общий файл — две пачки", True,
+          len({str((res[b][1].get("пачка") or {}).get("ветки")) for b, _ in trees}) == 2
           and bool((res[trees[0][0]][1].get("пачка") or {}).get("ветки")))
     check("П27: в пакете обе правки", text.replace("один", "ОДИН").replace("пять", "ПЯТЬ"),
           s.read("harness/scripts/tool.py", s.pkg))
@@ -4153,13 +4218,14 @@ def case_lq1_blameless_pack_no_bisect(tmp: Path) -> None:
     print("lq1-п) пачка красна только по master — без бисекции, держится вся")
     s = Stand(tmp / "lq1п")
     set_conf(s, MERGE_QUEUE_BATCH_MAX="3")
-    marks = ("# метка-a", "# метка-b", "# метка-c")
-    spacer = "# —\n# —\n# —\n"
-    master_change(s, "scripts/node_lib.py", "".join(m + "\n" + spacer for m in marks) + RED_NODE,
-                  "master красный")
+    master_change(s, "scripts/node_lib.py", RED_NODE, "master красный")
+    # Свой вход пробы на ветку: ветки с общим файлом в одну пачку не идут (П3).
+    master_change(s, "scripts/node_lib2.py", "# второй узел\n", "второй узел")
+    probe = s.read("scripts/probe_node.py").replace("import node_lib\n", "import node_lib\nimport node_lib2\n")
+    master_change(s, "scripts/probe_node.py", probe, "проба зовёт второй узел")
     trees = [s.tree(f"lq1p{k}") for k in range(3)]
-    for (_, wt), mark in zip(trees, marks):
-        s.change(wt, "scripts/node_lib.py", s.read("scripts/node_lib.py", wt).replace(mark, mark + " ветка"))
+    for (_, wt), rel in zip(trees, ("scripts/node_lib.py", "scripts/probe_node.py", "scripts/node_lib2.py")):
+        s.change(wt, rel, s.read(rel, wt).replace("\n", "\n# ветка\n", 1))
     res = submit_batch(s, "lq1-п", [b for b, _ in trees])
     check("lq1-п: коды 3, 3, 3", [3, 3, 3], [res[b][0] for b, _ in trees])
     calls = [line for line in s.gates_sh_log() if line.startswith("только=")]
@@ -4908,9 +4974,10 @@ def case_claimed_held_red_names_once(tmp: Path) -> None:
     s = Stand(tmp / "1б-р")
     master_change(s, "scripts/node_lib.py", RED_NODE, "master красный")
     branches = []
-    for k in (1, 2):
+    # Свой вход пробы на ветку: ветки с общим файлом в одну пачку не идут (П3).
+    for k, rel in ((1, "scripts/node_lib.py"), (2, "scripts/probe_node.py")):
         branch, wt = s.tree(f"1br-{k}")
-        s.change(wt, "scripts/node_lib.py", f"# правка ветки {k}\n" + RED_NODE)
+        s.change(wt, rel, f"# правка ветки {k}\n" + s.read(rel))
         code, _, _ = s.queue(branch, "--json")
         branches.append((branch, code))
     check("1б-р: стенд — обе ветки держатся", ([3, 3], sorted(b for b, _ in branches)),
@@ -4980,7 +5047,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_e_dirty_helper, case_f_dirty_main, case_g_locked, case_h_package,
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
-         case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_merger_releases_on_new_code,
+         case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_pack_disjoint_files,
+         case_merger_releases_on_new_code,
          case_waiter_reexecs_on_new_code,case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
          case_q5_deliver_keys_once,
          case_r_key_unwritable,

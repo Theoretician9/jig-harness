@@ -6,7 +6,7 @@
     evolution-net.py --якорь --первый --правки <каталог>   # то же на пустой истории: заверить дерево origin/main
     evolution-net.py --отправить <40-hex sha>      # единственная дверь push в общий репозиторий
     evolution-net.py --находка <ГГГГ-ММ-ДД-суть.md>  # копия: подписанный коммит своей находки, не отправляя
-    evolution-net.py --письмо <адресат> <ГГГГ-ММ-ДД-суть.md>  # копия: подписанный коммит письма в ящик другой копии
+    evolution-net.py --письмо <адресат> <ГГГГ-ММ-ДД-суть.md>  # копия: подписанный коммит письма в ящик другой копии; без приветствий и благодарностей — сразу суть
     evolution-net.py --перечитать <sha>…           # заново судить отвергнутые, чья причина снята
 
 Общий репозиторий HarnessEvolution пишут чужие серверы, поэтому каждый коммит —
@@ -1894,10 +1894,40 @@ def finding_command(cfg: Settings, file: str) -> int:
     return OK
 
 
+COURTESY_CONFIG = "letter-courtesy.yaml"
+
+
+def words_of(text: str) -> list:
+    """Слова строки: без регистра, знаки препинания — пробелы."""
+    return re.sub(r"[^\w]+", " ", text.lower()).split()
+
+
+def courtesy_refusal(cfg: Settings, data: bytes) -> str:
+    """Отказ письму, чья первая или последняя строка тела начинается с оборота вежливости
+    (список — harness/config/letter-courtesy.yaml): лишние токены. Середина не судится."""
+    spec = yaml.safe_load((cfg.project / "harness" / "config" / COURTESY_CONFIG).read_text(encoding="utf-8"))
+    phrases = [words_of(x) for x in spec["обороты"]]
+    parsed = split_entry(data)
+    body = parsed[1] if parsed else data
+    lines = [x.strip() for x in body.decode(errors="replace").splitlines()]
+    lines = [x for x in lines if x and not x.startswith("#")]
+    for line in lines[:1] + lines[-1:]:
+        words = words_of(line)
+        for phrase in phrases:
+            if words[:len(phrase)] == phrase:
+                return (f"отказ: письмо между серверами — без приветствий и благодарностей, "
+                        f"сразу суть; строка начинается с «{' '.join(phrase)}»")
+    return ""
+
+
 def letter_command(cfg: Settings, to: str, file: str) -> int:
     """Подписанный коммит письма: дерево свежего origin/main + один новый файл
-    почта/<адресат>/<ГГГГ-ММ-ДД>-<эта копия>-<суть>.md. Печатает sha; не отправляет."""
+    почта/<адресат>/<ГГГГ-ММ-ДД>-<эта копия>-<суть>.md. Печатает sha; не отправляет.
+    Без приветствий и благодарностей — сразу суть."""
     path, data = copy_entry(cfg, file, "письма")
+    problem = courtesy_refusal(cfg, data)
+    if problem:
+        raise Refusal(DOOR_REFUSED, problem)
     if not DIR_FORM.fullmatch(to) or to == cfg.project_name:
         raise Refusal(DOOR_REFUSED, f"отказ: адресат {visible(to)[:80]} — имя другой копии "
                                     "(латиница, цифры, _ и -), не эта копия")

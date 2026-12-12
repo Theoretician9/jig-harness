@@ -14997,7 +14997,7 @@
   # запись пропуска годна на оценку длины поезда: история ходов и ожидание замка очереди.
   scripts/test_publish_check_list.py#train_brakes:
     механизм: scripts/publish.sh
-    доказательство: python3 scripts/test_publish_check_list.py с) т) у) ф) х)
+    доказательство: python3 scripts/test_publish_check_list.py с) ч) у) ф) х)
     подмена: PUBLISH_UNDER_TEST
     мутация:
     - 's/^    if \[ "\${#CHECKLIST_FINDINGS\[@\]}" = 0 \]; then checklist_live$/    if [ "${#CHECKLIST_FINDINGS[@]}" = 0 ]; then :/'
@@ -15007,10 +15007,28 @@
     - 's/^CHECKLIST_WAIVER_MARGIN_SEC=3600$/CHECKLIST_WAIVER_MARGIN_SEC=21600/'
     мутация_случай:
     - 'с) --поезд: красное живое на машине — находка до среза'
-    - 'т) --поезд: красная типовая копия (6г) — находка до среза'
+    - 'ч) дешёвые чисты — живое и 6г зовутся последними'
     - 'у) запись пропуска короче поезда с ожиданием очереди — находка'
     - 'ф) запись пропуска короче недавних ходов поезда — находка'
     - 'х) запись пропуска переживёт короткий поезд — не находка'
+  # Часы поезда 12.12: полный стенд 6г поезда — фоном рядом с воротами и без runner; чек-лист и 6г
+  # пишут train.stage начала и конца в журнал поезда (дыра 13–16 мин без записей).
+  scripts/test_publish_check_list.py#train_pre_publish_gap:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_publish_check_list.py т
+    подмена: PUBLISH_UNDER_TEST
+    мутация:
+    - 's/^    elif \[ -d "\$CHECKLIST_BUILD" \] \&\& \[ "\$1" = поезд \]; then$/    elif [ -d "$CHECKLIST_BUILD" ] \&\& [ "$1" = поезд ] \&\& runner_has_typical "${RUNNER_KINDS:-}"; then/'
+    - 's/^    \[ "\${TRAIN:-0}" = 1 \] || return 0$/    return 0/'
+    - 's/^    \[ "\${TRAIN:-0}" = 1 \] || return 0$/    :/'
+    - 's/\$(( now - \${TRAIN_STAGE_T0\[\$stage\]:-\$now} ))/0/'
+    - 's/train_stage 6г конец "\$bg_rc"/train_stage 6г конец 0/'
+    мутация_случай:
+    - 'т2) --поезд без runner: стенд 6г фоном, ворота сразу, итог ждёт обоих'
+    - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
+    - 'т4) голый чек-лист журнал поезда не пишет'
+    - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
+    - 'т) --поезд: красная типовая копия (6г) рядом с воротами — ход стоит отказом 6г'
   # Повтор поезда с красных (слово владельца 03.12 17:08): красные прошлого вердикта 6г — из кэша,
   # судятся на новом выпуске с нуля одной выборкой; ещё красная — код 1 с её именем.
   scripts/test_typical_copy_timing.py#rerun_reds:
@@ -15067,7 +15085,7 @@
     мутация:
     - 's/^    wait "\$runner_pid"; runner_rc=\$?$/    wait "$runner_pid"; runner_rc=$?; rc=$runner_rc/'
     - 's/^        \[ "\$rc" = 11 \] && .*$/        [ "$rc" = 11 ] \&\& rc=10/'
-    - 's/^    lock_typical_copy "\$1" > "\$TYPICAL_BG_OUT" 2>&1 & TYPICAL_BG_PID=\$!$/    lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>\&1; TYPICAL_BG_PID=$$/'
+    - 's/^    TYPICAL_BG_PID=\$!$/    wait $!; TYPICAL_BG_PID=$$/'
     - 's/^    if runner_has_typical "\${RUNNER_KINDS:-}"; then$/    if false; then/'
     - 's/^    typical_background_join || {/    typical_background_join; true || {/'
     - 's/^    \[ -z "\${TYPICAL_BG_PID:-}" \] || typical_background_stop$/    :/'
@@ -15240,6 +15258,8 @@
     - 's@target = f"почта/{to}/{day}-{cfg.project_name}-{gist}"@target = f"почта/{to}/{day}-{gist}"@'
     - 's@mode.add_argument("--письмо", metavar=("АДРЕСАТ", "ФАЙЛ"), nargs=2, dest="letter")@mode.add_argument("--письмо", metavar="ФАЙЛ", dest="letter")@'
     - 's@^            return letter_command(cfg, \*args.letter)$@            return finding_command(cfg, args.letter[1])@'
+    - 's@for line in lines\[:1\] + lines\[-1:\]:@for line in lines[-1:]:@'
+    - 's@for line in lines\[:1\] + lines\[-1:\]:@for line in lines[:1]:@'
     # lcf2, 25.11: Д1 форма имени и отказ, Д3 каталог состояния и сверка
     # доставленного. Снята «очередь писем не снимается» (pop → get): после Д3 эквивалентна — письма
     # остаются в state, но сверка с журналом письма-копий.jsonl гасит повтор, MR8/ME2/MW5 зелены.
@@ -19145,6 +19165,24 @@
     - 'х2 выкл + открытая дверь → всё равно отказ'
     - 'х1 выкл + метка «Часть:» → отказ с причиной и «как включить»'
     - 'х6 modules.yaml не разобрать → проход со строкой сбоя, не трасса'
+  # Пачка очереди — только ветки с непересекающимися файлами (П3): пересекающаяся ждёт следующую
+  # пачку, собранные документы и карта не в счёт.
+  scripts/test_merge_queue.py#pack-disjoint:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_pack_disjoint_files python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^        if files & held:$@        if False:@'
+    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP}$@    exempt = {MAP}@'
+    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP}$@    exempt = set(built_files(ctx.project, "master"))@'
+    - 's@^        files = pack_files(ctx, request\["ветка"\], exempt)$@&\n        if files \& held: break@'
+    - 's@^    return files - union_paths(ctx, files)$@    return files@'
+    мутация_случай:
+    - 'П3а: общий файл — разные пачки: вторая ждёт в заявки/ и берётся следующей, третья без общего файла — в первую'
+    - 'П3в: общий только dev-map.yaml и собранный документ — одна пачка'
+    - 'П3в: общий только dev-map.yaml и собранный документ — одна пачка'
+    - 'П3а: общий файл — разные пачки: вторая ждёт в заявки/ и берётся следующей, третья без общего файла — в первую'
+    - 'П3г: общий только файл с merge=union — одна пачка'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

@@ -282,6 +282,7 @@ class Stand:
         (config / "evolution-host.pub").write_text(
             f'{HOST_PRINCIPAL} namespaces="git" {keys.pub(keys.host)}\n', encoding="utf-8")
         (config / "evolution-anchor").write_text(self.anchor + "\n", encoding="utf-8")
+        (config / "letter-courtesy.yaml").write_bytes((ROOT / COURTESY).read_bytes())
         self.host_signers = config / "evolution-host.pub"
         (root / "install.conf").write_text("".join(f'{k}="{v}"\n' for k, v in {
             "PROJECT_NAME": NAME, "PROJECT_DIR": self.project, "AGENT_USER": os.environ.get("USER", "agent"),
@@ -3025,6 +3026,7 @@ def section_copy(base: Path, keys: Keys) -> None:
 MAIL_A, MAIL_B = "HarnessX", "HarnessY"           # ключи x и w — оба в allowed_signers стенда
 MAIL_DAY = "2026-11-23"
 MAIL_BODY = "Тело письма стенда."
+COURTESY = "harness/config/letter-courtesy.yaml"     # слова вежливости, которым дверь отказывает
 MAIL_JOURNAL = "письма-копий.jsonl"               # под LOG_DIR копии; журнал реестра journals.yaml
 
 
@@ -3162,6 +3164,37 @@ def mail_write(base: Path, keys: Keys) -> None:
     r = st.run("--письмо", MAIL_B, str(a.letter(MAIL_B, "host")))
     # ML9 — краснеет, если хозяин шлёт письма мимо --якорь (его дверь — якорь и суд дерева)
     check("ML9 --письмо у хозяина → код 4, sha нет", (4, True, ""), (r.rc, r.clean, printed_sha(r)))
+
+
+def mail_courtesy(base: Path, keys: Keys) -> None:
+    """Письмо между серверами — без приветствий и благодарностей: дверь отказывает по первой
+    и последней непустой строке тела (слова — harness/config/letter-courtesy.yaml), середина
+    не судится. Слова владельца 11.12: «зачем постоянно здороваться, это же лишние траты токенов»."""
+    st, a, _b = mail_stand(base, keys, "mail-courtesy")
+    tip = st.remote_main()
+
+    def refused(name: str, gist: str, body: str, word: str) -> None:
+        r = a.run("--письмо", MAIL_B, str(a.letter(MAIL_B, gist, body=body)))
+        check(name, (2, "", tip, True, True),
+              (r.rc, printed_sha(r), st.remote_main(), r.says("без приветствий"), r.says(word)))
+
+    def passed(name: str, gist: str, body: str) -> None:
+        r = a.run("--письмо", MAIL_B, str(a.letter(MAIL_B, gist, body=body)))
+        check(name, (0, True), (r.rc, bool(printed_sha(r))))
+
+    # MC1 — краснеет, если дверь не судит первую строку тела
+    refused("MC1 «Здравствуйте!» первой строкой → код 2", "hello", "Здравствуйте!\nСуть стенда.", "здравствуйте")
+    # MC2 — краснеет, если сравнение целой строкой, а не по началу без знаков
+    refused("MC2 «Добрый день, коллеги» → код 2", "day", "Добрый день, коллеги\nСуть стенда.", "добрый день")
+    # MC3 — краснеет, если дверь не судит последнюю строку тела
+    refused("MC3 «Спасибо!» последней строкой → код 2", "thanks", "Суть стенда.\n\nСпасибо!\n", "спасибо")
+    # MC4 — краснеет, если концовка с подписью проходит
+    refused("MC4 «С уважением, X» последней → код 2", "regards", "Суть стенда.\nС уважением, стенд",
+            "с уважением")
+    # MC5 — краснеет, если судится середина письма
+    passed("MC5 «спасибо» в середине → код 0", "middle", "Суть стенда.\nспасибо за прошлый ответ\nЕщё суть.")
+    # MC6 — краснеет, если дверь отказывает письму без вежливости
+    passed("MC6 письмо без вежливости → код 0", "plain", "Суть стенда: что сломалось и что нужно.")
 
 
 def mail_door(base: Path, keys: Keys) -> None:
@@ -3401,6 +3434,7 @@ def section_mail(base: Path, keys: Keys) -> None:
     mail_redeliver(base, keys)
     mail_write(base, keys)
     mail_door(base, keys)
+    mail_courtesy(base, keys)
     mail_read(base, keys)
     mail_judge(base, keys)
     mail_live(base, keys)

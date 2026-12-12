@@ -1919,10 +1919,39 @@ def next_batch_size(size: int, green: bool, ceiling: int) -> int:
     return max(1, min(ceiling, size + 2 if green else size // 2))
 
 
+def union_paths(ctx: Context, paths: set[str]) -> set[str]:
+    """Пути с merge=union по .gitattributes проекта: git сливает их без конфликта. Носитель —
+    атрибуты, а не шаблоны здесь: новый union-файл не требует правки очереди."""
+    if not paths:
+        return set()
+    proc = git(ctx.project, "check-attr", "-z", "merge", "--", *sorted(paths))
+    fields = proc.stdout.split("\0") if proc.returncode == 0 else []
+    return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "union"}
+
+
+def pack_files(ctx: Context, branch: str, exempt: set[str]) -> set[str]:
+    """Файлы ветки от её merge-base с master без exempt — путей, общих для любых веток пачки, —
+    и без union-файлов. Сбой чтения — пусто: заявка берётся как раньше, а rebase и ворота
+    скажут своё."""
+    tip = f"refs/heads/{branch}"
+    base = git_out(ctx.project, "merge-base", "master", tip)
+    proc = git(ctx.project, "diff", "--name-only", "--no-renames", "-z", base, tip) if base else None
+    if proc is None or proc.returncode:
+        return set()
+    files = {path for path in proc.stdout.split("\0") if path} - exempt
+    return files - union_paths(ctx, files)
+
+
 def claim_pack(ctx: Context) -> list[Entry]:
     """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной. Заявки «первой»
-    (ускорители самой очереди) — вперёд, сортировка устойчива: среди своих порядок подачи."""
+    (ускорители самой очереди) — вперёд, сортировка устойчива: среди своих порядок подачи.
+    Заявка с файлом, общим с уже взятыми, ждёт следующую пачку: за 24 ч 60 % отказов 1/7/4 были
+    у соседей по общему файлу. Собранные документы не в счёт — их очередь пересобирает сама;
+    карту тоже — её правит почти каждая ветка, и пачки выродились бы в одну (конфликт по карте
+    остаётся кодом 1). Первая берётся всегда, поэтому пропущенная начнёт следующую пачку."""
     taken: list[Entry] = []
+    exempt = set(built_files(ctx.project, "master")) | {MAP}
+    held: set[str] = set()
     limit = batch_size(ctx)
     names = list_names(ctx.queue_dir / "заявки")
     names.sort(key=lambda n: not (read_request(ctx, "заявки", n) or {}).get("первой"))
@@ -1934,10 +1963,14 @@ def claim_pack(ctx: Context) -> list[Entry]:
             if request is not None:
                 break
             continue
+        files = pack_files(ctx, request["ветка"], exempt)
+        if files & held:
+            continue
         entry = claim(ctx, name, request)
         if entry is None:
             continue
         taken.append(entry)
+        held |= files
         if request.get("одна"):
             break
     return taken

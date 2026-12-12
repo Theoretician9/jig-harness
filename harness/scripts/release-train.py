@@ -215,6 +215,13 @@ def own_top(ctx: Context, package_sha: str) -> bool:
     return git(ctx.package, "log", "-1", "--format=%s", package_sha, "--", NOTES_FILE).startswith(NOTES_COMMIT)
 
 
+def traces_of(ctx: Context):
+    """Регулярка следов установки — образцы судьи замка 6: ими судится и запись модели, и черновик
+    из названий карточек."""
+    judge = version._судья_чистоты()
+    return judge.шаблон_слов(judge.образцы(version._паспорт(), ctx.package, ctx.project))
+
+
 @functools.cache
 def tasks_of(project: Path) -> dict:
     """Карта и архив: живой разбор стоит ~11 с, поэтому только по нужде и один раз за ход."""
@@ -239,7 +246,7 @@ def shift_unlisted(ctx: Context, prev: dict, cut: dict) -> tuple[list[str], list
         return [], []
     log = git(ctx.project, "log", "--format=%x1e%ct%n%B", f"{prev['срез_проекта']}..{cut['срез_проекта']}")
     ids = release_draft.merged_after(log, since)
-    return release_draft.sections(ids, tasks_of(ctx.project))[:2] if ids else ([], [])
+    return release_draft.sections(ids, tasks_of(ctx.project), traces_of(ctx))[:2] if ids else ([], [])
 
 
 def published_notes(ctx: Context, prev: dict) -> str | None:
@@ -290,7 +297,7 @@ def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tu
     record(ctx, "train.notes", {"путь": "модель" if written else "черновик", "причина": why},
            "ok" if written else "refused")
     return written or release_draft.entry(ctx.at.date().isoformat(), number,
-                                          *release_draft.sections(ids, tasks)), ""
+                                          *release_draft.sections(ids, tasks, traces_of(ctx))), ""
 
 
 def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: dict) -> str:
@@ -328,9 +335,7 @@ def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list
     except ValueError:
         return "", "ответ модели не разобрался"
     entry = release_draft.written_entry(ctx.at.date().isoformat(), number, answer)
-    judge = version._судья_чистоты()
-    traces = judge.шаблон_слов(judge.образцы(version._паспорт(), ctx.package, ctx.project))
-    why = release_draft.written_refusal(entry, number, traces, text)
+    why = release_draft.written_refusal(entry, number, traces_of(ctx), text)
     return ("", why) if why else (entry, "")
 
 
