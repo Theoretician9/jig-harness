@@ -416,19 +416,32 @@ def case_lock_timeout(base: Path) -> None:
         [sys.executable, "-c",
          "import fcntl,os,sys,time\n"
          f"fd=os.open({str(p)!r}, os.O_WRONLY|os.O_CREAT|os.O_APPEND, 0o640)\n"
-         "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(6)\n"],
+         "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(30)\n"],
         stdout=subprocess.PIPE, text=True)
     try:
         holder.stdout.readline()
         t0 = time.monotonic()
-        rc, res, err = run_child(emit_body(src=SRC, event="probe.x", outcome="ok", journal="probe"), st.env())
+        # Ожидание мерит сам ребёнок вокруг emit, прогретого записью в другой журнал:
+        # запуск python и холодные импорты под нагрузкой (до 1,3 с) не в счёт.
+        rc, got, err = run_child(
+            "ev.emit(src=%r, event='probe.warm', outcome='ok', journal='warm')\n"
+            "t=__import__('time').monotonic(); r=ev.emit(src=%r, event='probe.x', outcome='ok', journal='probe')\n"
+            "out([r, __import__('time').monotonic() - t])\n" % (SRC, SRC), st.env())
+        res, waited = got or (None, 0.0)
         took = time.monotonic() - t0
+        holder_alive = holder.poll() is None
     finally:
         holder.kill()
         holder.wait()
     check("занятая блокировка: emit вернул False", False, res)
     check("занятая блокировка: ребёнок не упал (rc 0)", 0, rc)
-    check("срок — около 2 с, не вечность и не мгновенно", True, 1.8 <= took <= 4.5)
+    # Стена с запуском python под нагрузкой ~30 на 8 CPU ушла за 4,5 с (флейк
+    # поезда 12.12) и прятала мгновенный отказ за временем запуска. «Не мгновенно» —
+    # ожидание внутри emit; «не вечность» — держатель спит 30 с, и писатель обязан
+    # сдаться, пока блокировка ещё занята; предел 10× срока — от раздутого срока.
+    check("срок не мгновенный: emit ждал не меньше 2 с", True, waited >= 1.95)
+    check("не вечность: сдался сам, держатель ещё жив", True, holder_alive)
+    check("не вечность: уложился в 10× срока (20 с)", True, took <= 20)
     check("в журнал ничего не легло", [], st.lines("probe"))
     check("строка потери с причиной lock-timeout", ["lock-timeout"],
           [x.get("reason") for x in st.lost() if x.get("journal") == "probe"])
@@ -892,7 +905,10 @@ def case_writer_inode(base: Path) -> None:
                    for i in range(5) if (st.log / f"archive-{i}.jsonl").exists())
     check("пять ротаций: в архивах ни строки", 0, archived)
     check("пять ротаций: потери rotated-away нет", False, any(x.get("reason") == "rotated-away" for x in st.lost()))
-    check("пять ротаций: уложился в срок (< 3 с с запуском python)", True, took < 3.5)
+    # Срок 2 с доказан выше: писатель, ждавший дольше, вернул бы rotated-away.
+    # Стена здесь — лишь предел от зависания: при нагрузке ~47 на 8 CPU запуск
+    # python съел больше 3,5 с (флейк 12.12), отсюда запас 10× срока.
+    check("пять ротаций: не завис (< 20 с с запуском python)", True, took < 20)
 
 
 def case_race(base: Path) -> None:

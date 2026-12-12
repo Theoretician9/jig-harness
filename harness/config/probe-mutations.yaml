@@ -7152,6 +7152,7 @@
     - 's@^    if key in RUN_ID_KEYS and .*:$@    if False:@'
     - 's@^RUN_ID_KEYS = frozenset({"id"})$@RUN_ID_KEYS = frozenset({"id", "run"})@'
     - 's@^RUN_ID = re.compile(.*)$@RUN_ID = re.compile(r".+")@'
+    - 's@^                    if time.monotonic() - started >= WRITE_DEADLINE_S:$@                    if False:@'
     мутация_случай:
     - 'M1: права нового журнала не ставятся fchmod'
     - 'M2: файлы .events 0640 — второй пользователь группы не допишет'
@@ -7189,6 +7190,7 @@
     - 'runner T7: исключение id снято — «номер прогона в ключе id остался как есть»'
     - 'runner T7: исключение шире id — «тот же номер в ключе вне id — <СКРЫТО>»'
     - 'runner T7: форма номера прогона = любое значение — «номер с секретом вместо эпохи в ключе id — секрет скрыт»'
+    - 'поезд 12.12: блокировка ждётся вечно — «не вечность: сдался сам, держатель ещё жив»'
   scripts/test_events_lib.py#events.sh:
     # bash-дверь: проба берёт events.sh дверью HARNESS_EVENTS_SH; питон двери падает (файла нет, rc 2).
     механизм: scripts/lib/events.sh
