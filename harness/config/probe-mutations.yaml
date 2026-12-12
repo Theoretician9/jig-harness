@@ -16324,6 +16324,37 @@
     мутация_случай:
     - 'т12: base = HEAD ветки, а не master'
     - 'т12: base в строке журнала есть'
+  # Очередь сама переносит ветку, отказанную конфликтом, в rb-ветку.
+  scripts/test_merge_queue_conflict_rebase.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_conflict_rebase.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@    if not ctx.conflict_rebase or entry.stop.code != 1 or not entry.orig:@    if entry.stop.code != 1 or not entry.orig:@'
+    - 's@    if entry.branch.startswith(REBASED_PREFIX):@    if False:@'
+    - 's@"worktree", "add", "-b", target@"worktree", "add", "-B", target@'
+    - 's@    if counts\[3\] != counts\[1\] + counts\[2\] - counts\[0\]:@    if False:@'
+    - 's@        if len(set(map(repr, keys))) != len(keys):@        if False:@'
+    - 's@union and path in UNION_REGISTRIES\]@union]@'
+    - 's@    enqueue_rebased(ctx, target, where)@    pass@'
+    - 's@        entry.report.fields\["перенесено"\] = target@        pass@'
+    - 's@    write_alarm(ctx, f"merge-queue:rebase:@    (lambda *a: None)(ctx, f"merge-queue:rebase:@'
+    - 's@rebase_onto(where, rev(ctx.project, "master"), union=True)@rebase_onto(where, rev(ctx.project, "master"), union=False)@'
+    - 's@        drop_rebased(ctx, where, target)@        pass@'
+    - 's@values.get("MERGE_QUEUE_CONFLICT_REBASE") != "0"@True@'
+    мутация_случай:
+    - 'т4: выключатель не читается — перенос идёт при «0»'
+    - 'т3: rb-ветку переносят повторно — rb-rb-…'
+    - 'т7: чужая rb-ветка затирается переносом'
+    - 'т5б: счёт записей не сверяется — замену одного элемента с обеих сторон берут обеими'
+    - 'т5: повторный ключ не отвергается — вклад одной стороны пропадает'
+    - 'т2: любой конфликтный файл объединяется, не только реестры из списка'
+    - 'т1: перенесённая ветка не ставится в очередь снова'
+    - 'т1: итог не называет rb-ветку'
+    - 'т2: неудавшийся перенос не зовёт смену тревогой'
+    - 'т1: перенос без объединения реестров — конфликт остаётся'
+    - 'т2: неудавшийся перенос оставляет rb-ветку и дерево'
+    - 'т4: ключ выключателя не читается из harness.conf'
   # Судья служебных отметок: класс DAEMON_OWNED_PATHS и только добавленные строки (разделы Е, Ж).
   scripts/test_service_only_diff.py:
     механизм: scripts/service-only-diff.py

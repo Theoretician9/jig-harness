@@ -298,6 +298,7 @@ done
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
 проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
 проверка "очередь перечитывает ключи runner на каждую пачку" python3 scripts/test_merge_queue_refresh.py
+проверка "очередь сама переносит ветку, отказанную конфликтом" python3 scripts/test_merge_queue_conflict_rebase.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh
 проверка "id сессии демона без uuidgen" bash scripts/test_claude_demon_session_id.sh
 # Голый mktemp проб обязан попадать в каталог harness-run-, который уборка /tmp опознаёт.

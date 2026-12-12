@@ -106,6 +106,10 @@ POLL_SECONDS = 0.5
 # Генератор собранного документа гоняется дважды на конфликтный файл; зависший держал бы слиятеля
 # под замком очереди, поэтому предел с запасом на самый тяжёлый генератор.
 GENERATOR_TIMEOUT_SECONDS = 300
+# Реестры, чьи конфликты очередь снимает объединением сторон: записи в них только добавляются.
+UNION_REGISTRIES = ("dev-map.yaml", "harness/config/mechanisms.yaml", "harness/config/probe-mutations.yaml")
+REBASED_PREFIX = "rb-"
+LEGACY_BRANCH_PREFIX = "worktree-agent-"
 # Итог и отмена живут дольше любого ожидания: оно ограничено пульсом слиятеля.
 RESULT_TTL_SECONDS = 86400
 PAUSE_MAX_SECONDS = 60
@@ -195,6 +199,8 @@ class Context:
         self.wait_seconds = (float(values.get("MERGE_QUEUE_WAIT_MIN") or 30)
                              + 2 * selection_ceiling(self.project)) * 60
         self.idle_seconds = float(values.get("WORKTREE_IDLE_H") or 6) * HOUR_SECONDS
+        # Перенос ветки, отказанной конфликтом, в rb-ветку; "0" — как раньше, ветка остаётся помощнику.
+        self.conflict_rebase = values.get("MERGE_QUEUE_CONFLICT_REBASE") != "0"
         self.mq_dir = self.project / ".claude" / "worktrees"
         self.queue_dir = self.log_dir / "merge-queue"
         # Ключи runner здесь только для решения «звать ли клиент»: назвать другой адрес они не могут,
@@ -480,7 +486,66 @@ def conflicted_files(where: Path) -> list[str]:
     return [path for path in listed.split("\0") if path]
 
 
-def rebase_onto(where: Path, onto: str) -> list[str]:
+class UniqueKeyLoader(yaml.SafeLoader):
+    """Повторный ключ — отказ: обе стороны правили одну строку, и объединение дало два ключа,
+    из которых yaml молча оставляет последний (вклад другой стороны пропал бы)."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
+        if len(set(map(repr, keys))) != len(keys):
+            raise yaml.YAMLError("повторный ключ")
+        return super().construct_mapping(node, deep)
+
+
+def node_count(node) -> int:
+    """Число узлов дерева yaml: счёт результата объединения должен сойтись с суммой добавленного
+    сторонами, иначе объединение что-то потеряло (повторный ключ yaml молча затирает)."""
+    if isinstance(node, dict):
+        return 1 + sum(1 + node_count(value) for value in node.values())
+    if isinstance(node, list):
+        return 1 + sum(node_count(value) for value in node)
+    return 1
+
+
+def union_registry(where: Path, path: str) -> bool:
+    """Конфликт реестра снимается объединением сторон, если результат читается yaml и узлов в нём
+    ровно столько, сколько добавили обе стороны. Иначе False, дерево не тронуто."""
+    stages = [git(where, "show", f":{n}:{path}", binary=True) for n in (1, 2, 3)]
+    if any(stage.returncode for stage in stages):
+        return False
+    base, ours, theirs = (stage.stdout for stage in stages)
+    with tempfile.TemporaryDirectory() as raw:
+        files = []
+        for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
+            (Path(raw) / name).write_bytes(text)
+            files.append(str(Path(raw) / name))
+        merged = subprocess.run(["git", "merge-file", "-p", "--union", *files],
+                                capture_output=True, env=git_env())
+    # Код merge-file — число конфликтов (0…127); ошибка — отрицательный или больше.
+    if not 0 <= merged.returncode <= 127:
+        return False
+    try:
+        counts = [node_count(yaml.load(text, Loader=UniqueKeyLoader))  # noqa: S506 — SafeLoader
+                  for text in (base, ours, theirs, merged.stdout)]
+    except yaml.YAMLError:
+        return False
+    if counts[3] != counts[1] + counts[2] - counts[0]:
+        return False
+    (where / path).write_bytes(merged.stdout)
+    return git(where, "add", "--", path).returncode == 0
+
+
+def resolve_conflicts(where: Path, onto: str, files: list[str], union: bool) -> bool:
+    """Конфликт шага rebase снимает очередь сама: собранные документы — генератором, реестры из
+    UNION_REGISTRIES (только при union) — объединением. Иное или сбой — False."""
+    registries = [path for path in files if union and path in UNION_REGISTRIES]
+    if not all(union_registry(where, path) for path in registries):
+        return False
+    rest = [path for path in files if path not in registries]
+    return not rest or rebuild_built(where, onto, rest)
+
+
+def rebase_onto(where: Path, onto: str, union: bool = False) -> list[str]:
     """Rebase на sha onto (в дереве цепочки), а не на имя master: имя читается заново и могло
     уйти вперёд, тогда диапазон выбора втянул бы чужие коммиты. Конфликт только в собранных
     документах очередь разрешает сама на каждом коммите (шагов не больше коммитов ветки);
@@ -490,7 +555,7 @@ def rebase_onto(where: Path, onto: str) -> list[str]:
     proc, rebuilt = git(where, "rebase", onto), []
     while proc.returncode and steps:
         files = conflicted_files(where)
-        if not rebuild_built(where, onto, files):
+        if not resolve_conflicts(where, onto, files, union):
             break
         rebuilt += [path for path in files if path not in rebuilt]
         steps -= 1
@@ -2775,6 +2840,64 @@ def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
     return code
 
 
+def rebased_name(branch: str) -> str:
+    return REBASED_PREFIX + branch.removeprefix(LEGACY_BRANCH_PREFIX)
+
+
+def drop_rebased(ctx: Context, where: Path, branch: str) -> None:
+    """Неудавшийся перенос: дерево и свежая rb-ветка (создана этим же переносом) убираются."""
+    git(ctx.project, "worktree", "remove", "--force", str(where))
+    git(ctx.project, "branch", "-D", branch)
+
+
+def enqueue_rebased(ctx: Context, branch: str, where: Path) -> None:
+    """Заявка на rb-ветку — той же формой, что пишет подача руками; ждущего итога у неё нет."""
+    name = f"{time.time_ns()}-{os.getpid()}.json"
+    write_json_atomic(ctx.queue_dir / "заявки" / name,
+                      {"ветка": branch, "дерево": str(where), "pid": os.getpid(), "подано": now_iso(),
+                       "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
+                       "первой": False})
+
+
+def move_to_rebased(ctx: Context, entry: Entry) -> tuple[str, list]:
+    """Перенос ветки на текущий master в rb-ветку со своим деревом. → (rb-ветка, []) или
+    ("", [причина отказа, файлы конфликта…]). Исходная ветка не трогается: rb-ветка встаёт на её
+    вершину и двигается сама."""
+    target = rebased_name(entry.branch)
+    if entry.branch.startswith(REBASED_PREFIX):
+        return "", ["rb-ветку повторно не переношу: перенос был, конфликт остался"]
+    where = ctx.mq_dir / target
+    added = git(ctx.project, "worktree", "add", "-b", target, str(where), entry.orig)
+    if added.returncode:
+        return "", [f"дерево переноса не создано: {added.stderr.strip()}"]
+    try:
+        rebase_onto(where, rev(ctx.project, "master"), union=True)
+    except Stop as stop:
+        drop_rebased(ctx, where, target)
+        return "", ["конфликт не снят очередью"] + stop.files
+    enqueue_rebased(ctx, target, where)
+    return target, []
+
+
+def rebase_refused_conflict(ctx: Context, entry: Entry) -> None:
+    """Ветка отказана конфликтом (код 1): очередь сама переносит её в rb-ветку и ставит заявку
+    снова, а если не вышло — зовёт смену: иначе брошенную ветку не заметит никто (42 % итогов
+    за 12 ч). Одна попытка на ветку: rb-ветку и ветку, чья rb уже есть, повторно не переносят."""
+    if not ctx.conflict_rebase or entry.stop.code != 1 or not entry.orig:
+        return
+    target, refusal = move_to_rebased(ctx, entry)
+    if target:
+        entry.report.fields["перенесено"] = target
+        say(f"перенесено → {target}: заявка поставлена снова")
+        return
+    files = entry.stop.files or refusal[1:]
+    say("перенос не удался: " + refusal[0])
+    write_alarm(ctx, f"merge-queue:rebase:{entry.branch}",
+                f"Очередь не перенесла ветку {entry.branch} после конфликта",
+                f"{refusal[0]}. Ветка: {entry.branch}. Файлы конфликта: {', '.join(files) or 'не названы'}. "
+                "Перенос руками: rebase на master в rb-ветку и подача.")
+
+
 def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: dict) -> None:
     """Все, кроме влитых: выпавшие — со своим кодом, виновная — 3, хвост — назад в очередь
     (у спекулятивной пачки хвост судился в ней же: назад идут только вклад-уже-у-соседей)."""
@@ -2782,6 +2905,8 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
         if entry.done:
             continue
         if entry.fate == "dropped":
+            with capture(entry.out):
+                rebase_refused_conflict(ctx, entry)
             finish(ctx, entry, entry.stop.code, info)
         elif entry.fate in ("in_master", "empty"):
             finish(ctx, entry, deliver_settled(ctx, entry, base), info)
