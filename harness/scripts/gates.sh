@@ -569,6 +569,7 @@ done
 проверка "живая карта: сборщик" python3 scripts/test_live_map.py
 проверка "очередь по статусам" python3 scripts/test_work_queue.py
 проверка "очередь: ждёт внешнего" python3 scripts/test_work_queue_external_wait.py
+проверка "очередь по плану" python3 scripts/test_work_queue_plan.py
 проверка "очередь по важности" python3 scripts/test_queue_importance.py
 проверка "доска панели"   python3 harness/panel/test_task_board.py
 проверка "живая карта: страница" python3 harness/panel/test_live_map_page.py

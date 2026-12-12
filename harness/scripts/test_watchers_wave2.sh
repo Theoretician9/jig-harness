@@ -397,7 +397,7 @@ scenario_heartbeat-watch() {
 
 scenario_memory-commit() {
     local s="$1" p="$1/tree"
-    cp "$HERE/board.py" "$HERE/pause.py" "$p/scripts/"
+    cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$p/scripts/"
     mkdir -p "$p/память"
     git -C "$p" init -q
     git -C "$p" config user.email "proba@stend"; git -C "$p" config user.name "проба"
@@ -735,7 +735,7 @@ if want memory-commit; then
 echo "── R2-03 memory-commit: «правок памяти нет» гасит blocked ──"
 S="$T/mem-shift"; P="$S/tree"
 build_stand "$S" "${SRC[memory-commit]}" memory-commit real
-cp "$HERE/board.py" "$HERE/pause.py" "$P/scripts/"
+cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$P/scripts/"
 mkdir -p "$P/память"
 git -C "$P" init -q
 git -C "$P" config user.email "proba@stend"; git -C "$P" config user.name "проба"

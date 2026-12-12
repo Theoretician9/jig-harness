@@ -1036,6 +1036,8 @@
     класс: D
   "scripts/test_map_from_message_not_work.py":
     класс: D
+  "scripts/test_work_queue_plan.py":
+    класс: D
   "scripts/test_work_queue_lanes.py":
     класс: D
   "scripts/statusline_limits.py":

@@ -19,7 +19,7 @@
 нет / оно битое / старше 10 минут («судья скорости не отвечает»).
 Публичные функции для импорта: in_work, ceiling_alive, effective.
 
-Двери стенда: SPEED_MODE_DATA, SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PATH, WORK_QUEUE_BIN,
+Двери стенда: SPEED_MODE_DATA, SPEED_QUEUE_CONF (queue.yaml с план_работ), SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PATH, WORK_QUEUE_BIN,
 HARNESS_PANEL_STATE, HARNESS_DEVMAP, HARNESS_LOG_DIR, CLAUDE_PROJECTS_DIR, SPEED_TG_SEND
 (скрипт отправки владельцу; стенд без него не шлёт), SPEED_MSG_WINDOW_MIN (окно сообщений).
 """
@@ -310,7 +310,8 @@ def run_work_queue() -> tuple[list, list, int]:
     return ready, broken, deps
 
 
-MERGE_WAITING = ("заявки", "взяты")    # подкаталоги очереди слияния: заявка и взятая в пачку
+# Подкаталоги очереди слияния, где ветка ждёт поезда: заявка, взятая в пачку, удержанная при красном master.
+MERGE_WAITING = ("заявки", "взяты", "держатся")
 
 
 def queued_cards() -> set:
@@ -336,6 +337,30 @@ def queued_cards() -> set:
     return set(dev_map_ids(done.stdout))
 
 
+def claimed_cards(now: float) -> set:
+    """id карточек со свежей заявкой на файл: смену без помощника журнал запусков не видит."""
+    window = conf_float("FILE_CLAIM_MIN", 60) * 60
+    rows = read_tail_rows(Path(events.log_dir()) / "заявки-на-файлы.jsonl", ('"file.claim"',))
+    return {r.get("task") for r in rows if r.get("event") == "file.claim" and r.get("outcome") == "ok"
+            and 0 <= now - (parse_ts(r.get("ts")) or 0) <= window}
+
+
+def later_phase_cards(status: dict) -> set:
+    """id фаз план_работ после первой открытой: план идёт фазами, а не весом."""
+    path = Path(os.environ.get("SPEED_QUEUE_CONF") or ROOT / "harness" / "config" / "queue.yaml")
+    try:
+        plan = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("план_работ") or []
+    except OSError:
+        return set()
+    later, open_seen = set(), False
+    for phase in plan:
+        ids = phase.get("задачи") or []
+        if open_seen:
+            later.update(ids)
+        open_seen = open_seen or any(status.get(i) in ("plan", "wip") for i in ids)
+    return later
+
+
 def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     cards = load_cards()
     line = config.активная_линия()
@@ -353,18 +378,21 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # и счёт по статусам при 3 живых велел смене при ультра не брать новых.
     work = sorted(launched)
     # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
+    # Поданное, заявленное сменой и поздняя фаза плана — не свободная работа: их не предлагают.
     queued = queued_cards() & set(status)
+    claimed = claimed_cards(now) & {i for i, st in status.items() if st in ("plan", "wip")}
     blocked = {card.get("id") for _, card in cards if card.get("blocked")}
-    started = sorted(i for i, st in status.items() if st == "wip" and i not in queued and i not in blocked)
+    later = later_phase_cards({card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
+    started = sorted(i for i, st in status.items() if st == "wip" and i not in queued | claimed | blocked | later)
     idle_waiting = waiting - launched
     snap = {"in_work": work, "started": started, "launched": launches["tasks"], "phantoms": launches["phantoms"],
             "no_label": sum(1 for i in work if i.startswith("без-метки:")),
             "waiting_count": sum(1 for i in idle_waiting if status.get(i) not in OPEN_STATUSES_OFF),
-            "queued": sorted(queued), "take": [], "broken": [], "deps": 0, "spec_limit": False}
+            "queued": sorted(queued), "claimed": sorted(claimed), "take": [], "broken": [], "deps": 0, "spec_limit": False}
     if not want_ready:
         return snap
     ready, snap["broken"], snap["deps"] = run_work_queue()
-    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued]
+    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued | claimed | later]
     snap["spec_limit"] = partial and snap["waiting_count"] >= data["спек_ждут_владельца_максимум"]
     if snap["spec_limit"]:
         take = [i for i in take if not (status.get(i) == "plan" and approval.одобрена(i, records) is None)]
@@ -866,7 +894,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
     mode, known = resolve_mode(data)
     verdict = decide(prev, now, data, snap, meas, fact, mode)
     eff, work = verdict["eff"], snap["in_work"]
-    started = len(set(work) | set(snap["started"]))
+    started = len(set(work) | set(snap["started"]) | set(snap["claimed"]))
     limit = started_limit(verdict["tasks"], data)
     quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data)
     told, said = tell_owner(prev or {}, now, data, mode, verdict)

@@ -25,7 +25,7 @@ trap 'rm -rf "$STAND"' EXIT
 
 PROJECT="$STAND/proekt"
 mkdir -p "$PROJECT/scripts" "$PROJECT/память" "$STAND/zhurnal" "$STAND/doska"
-cp "$HERE/board.py" "$HERE/pause.py" "$PROJECT/scripts/"
+cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$PROJECT/scripts/"
 mkdir -p "$PROJECT/scripts/lib" && cp "$HERE/lib/config.py" "$PROJECT/scripts/lib/"
 
 # Паспорт стенда: демон читает PROJECT_DIR и LOG_DIR ИЗ ФАЙЛА, а не из
@@ -84,8 +84,16 @@ progon() {
         MEMORY_SUBDIR="память" \
         HARNESS_PANEL_STATE="$STAND/panel-state" \
         HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
+        HARNESS_COMMIT_LOCK_WAIT=1 \
         bash "$DEMON" > "${1:-/dev/null}" 2>&1
 }
+
+# Занятый git — замок коммита обёртки, который держит другой коммитер: демон
+# коммитит личным индексом, и общий .git/index.lock его не останавливает.
+# Замок держит дескриптор пробы; обёртка открывает файл заново и ждёт 1 с (код 4).
+ZAMOK_KOMMITA="$PROJECT/.git/harness-commit.lock"
+zanyat_git() { exec 8>>"$ZAMOK_KOMMITA"; flock -n 8 || echo "  ПРОБА СЛОМАНА: замок коммита не взят"; }
+osvobodit_git() { flock -u 8; exec 8>&-; }
 
 skazano() { grep -c . "$STAND/zhurnal/kanal.txt" 2>/dev/null || echo 0; }
 # board.py на отсутствующей записи печатает «записи нет» — НЕПУСТУЮ строку.
@@ -223,12 +231,12 @@ gejt_s_imenem gejt_odin
 progon
 SKAZANO_DO=$(skazano)
 case_check "первый отказ гейта посчитан" "1" "$(schet)"
-: > "$PROJECT/.git/index.lock"
+zanyat_git
 rm -f "$STAND/zhurnal/heartbeat/memory-commit"
 progon
-rm -f "$PROJECT/.git/index.lock"
-case_check "вывод коммита — отказ блокировки индекса" \
-    "да" "$(grep -q 'index.lock' "$STAND/zhurnal/memory-commit.вывод" && echo да || echo нет)"
+osvobodit_git
+case_check "вывод коммита — отказ занятого замка коммита" \
+    "да" "$(grep -q 'замок коммита занят' "$STAND/zhurnal/memory-commit.вывод" && echo да || echo нет)"
 case_check "занятый индекс счёт неудач не двигает" "1" "$(schet)"
 case_check "о занятом индексе владельцу не пишем" "$SKAZANO_DO" "$(skazano)"
 case_check "метка пульса стоит — обход состоялся" \
@@ -273,14 +281,14 @@ zelenyj_gejt
 progon
 SKAZANO_DO=$(skazano)
 printf 'пятая редакция\n' > "$PROJECT/память/запись.md"
-: > "$PROJECT/.git/index.lock"
+zanyat_git
 PULS_VSE=да
 for _ in 1 2 3 4; do
     rm -f "$STAND/zhurnal/heartbeat/memory-commit"
     progon
     [ -f "$STAND/zhurnal/heartbeat/memory-commit" ] || PULS_VSE=нет
 done
-rm -f "$PROJECT/.git/index.lock"
+osvobodit_git
 case_check "серия занятых индексов счёт не растит" "0" "$(schet)"
 case_check "о серии занятых индексов владельцу не пишем" "$SKAZANO_DO" "$(skazano)"
 case_check "долга на доске от занятого индекса нет" "нет" "$(doska_est)"
@@ -290,7 +298,7 @@ case_check "занятые индексы считаются своим счёт
 echo "── застрявший индекс виден: по своему порогу — слово владельцу и долг ──"
 # Блокировка, которую никто не снимет, иначе молчала бы вечно: правка памяти
 # не в гите, а сторож здоров по метке. Порог занятых индексов на стенде 5.
-: > "$PROJECT/.git/index.lock"
+zanyat_git
 rm -f "$STAND/zhurnal/heartbeat/memory-commit"
 progon
 SOOBSHCHENIE=$(tail -1 "$STAND/zhurnal/kanal.txt" 2>/dev/null || true)
@@ -306,7 +314,7 @@ case_check "метка пульса стоит на пороге блокиро�
 progon; progon; progon
 case_check "за порогом блокировок владельцу не повторяем" "$((SKAZANO_DO + 1))" "$(skazano)"
 case_check "счёт занятых индексов идёт дальше" "8" "$(schet_zamkov)"
-rm -f "$PROJECT/.git/index.lock"
+osvobodit_git
 
 echo "── индекс освободился: счёт занятых индексов и долг сняты ──"
 progon
@@ -481,6 +489,77 @@ case_check "Z2 подпись называет отметки разбора с�
 case_check "Z2 сверка состава: оба файла в коммите" \
     "0" "$(grep -c . "$STAND/zhurnal/memory-commit.вывод.назвал-не-внёс" 2>/dev/null || true)"
 
+echo "── БОЛЬНОЙ СЛУЧАЙ 12.12: чужое в общем индексе и общий index.lock — не дело демона ──"
+# 12.12 04:30 `git commit -o память` держал общий .git/index.lock все минуты гейтов:
+# post-commit самолечения карты не свёл общий индекс («git занят»), и в нём осталась
+# staged старая карта. Гейт стенда судит то, что видит: занятый общий индекс и
+# любой путь коммита вне памяти — красные.
+cat > "$PROJECT/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if [ -e "$(git rev-parse --git-dir)/index.lock" ]; then
+    echo "[pre-commit] GATE FAIL: obshchij_indeks_zanyat"; exit 1
+fi
+chuzhie=$(git -c core.quotepath=false diff --cached --name-only | grep -v '^память/' || true)
+[ -z "$chuzhie" ] || { echo "[pre-commit] GATE FAIL: chuzhoe_v_kommite $chuzhie"; exit 1; }
+HOOK
+chmod +x "$PROJECT/.git/hooks/pre-commit"
+printf 'чужая правка смены\n' > "$PROJECT/chuzhoe.txt"
+git -C "$PROJECT" add -- chuzhoe.txt
+printf 'д1\n' > "$PROJECT/память/запись.md"
+printf 'новая запись д1\n' > "$PROJECT/память/д1-новая.md"
+SK=$(skazano); DO=$(git -C "$PROJECT" rev-parse HEAD)
+progon "$STAND/d1.out"
+SOSTAV="$(git -C "$PROJECT" -c core.quotepath=false show --name-only --format= HEAD 2>/dev/null || true)"
+case_check "Д1 память закоммичена при чужом staged в общем индексе" "да" \
+    "$([ "$(git -C "$PROJECT" rev-parse HEAD)" != "$DO" ] && printf '%s\n' "$SOSTAV" | grep -qxF 'память/запись.md' && echo да || echo нет)"
+case_check "Д1 новая запись памяти в коммите" "да" \
+    "$(printf '%s\n' "$SOSTAV" | grep -qxF 'память/д1-новая.md' && echo да || echo нет)"
+case_check "Д1 чужой staged в коммит не попал" "нет" \
+    "$(printf '%s\n' "$SOSTAV" | grep -qxF 'chuzhoe.txt' && echo да || echo нет)"
+case_check "Д1 чужой staged остался staged в общем индексе" "да" \
+    "$(git -C "$PROJECT" diff --cached --name-only | grep -qxF 'chuzhoe.txt' && echo да || echo нет)"
+case_check "Д1 общий индекс по путям памяти сведён к HEAD" "" \
+    "$(git -C "$PROJECT" status --porcelain -- память 2>/dev/null || true)"
+case_check "Д1 отказов нет, владельцу не пишем" "0 $SK" "$(schet) $(skazano)"
+git -C "$PROJECT" rm -q --cached -- chuzhoe.txt; rm -f "$PROJECT/chuzhoe.txt"
+
+echo "── БОЛЬНОЙ СЛУЧАЙ 12.12 04:34: HEAD ушёл посреди гейтов — не красный гейт ──"
+# Живой случай: самолечение карты закоммитило новую карточку, пока гейты демона
+# ждали тяжёлого места; гейт сверил дерево от прежнего HEAD с новым HEAD и назвал
+# карточку «исчезнувшей» (карта_теряет_задачи). Отказ на ушедшей базе — занятость:
+# повтор на следующем обходе от нового HEAD, ни счёта гейтов, ни слова владельцу.
+cat > "$PROJECT/.git/hooks/pre-commit" <<HOOK
+#!/usr/bin/env bash
+if [ ! -e "$STAND/head-ushel" ]; then
+    : > "$STAND/head-ushel"
+    t="$STAND/chuzhoj-indeks"; rm -f "\$t"
+    GIT_INDEX_FILE="\$t" git read-tree HEAD
+    blob=\$(printf 'новая карточка\n' | git hash-object -w --stdin)
+    GIT_INDEX_FILE="\$t" git update-index --add --cacheinfo "100644,\$blob,dev-map.yaml"
+    c=\$(printf 'самолечение карты\n' | git commit-tree "\$(GIT_INDEX_FILE="\$t" git write-tree)" -p HEAD)
+    git update-ref HEAD "\$c"
+fi
+chuzhie=\$(git -c core.quotepath=false diff --cached --name-only | grep -v '^память/' || true)
+[ -z "\$chuzhie" ] || { echo "[pre-commit] GATE FAIL: karta_teryaet_zadachi \$chuzhie"; exit 1; }
+HOOK
+chmod +x "$PROJECT/.git/hooks/pre-commit"
+printf 'д2\n' > "$PROJECT/память/запись.md"
+SK=$(skazano)
+rm -f "$STAND/zhurnal/heartbeat/memory-commit"
+progon "$STAND/d2.out"
+case_check "Д2 стенд: HEAD ушёл посреди гейтов, гейт покраснел" "да" \
+    "$(git -C "$PROJECT" show HEAD:dev-map.yaml >/dev/null 2>&1 && grep -q 'karta_teryaet_zadachi' "$STAND/zhurnal/memory-commit.вывод" && echo да || echo нет)"
+case_check "Д2 ушедший HEAD счёт гейтов не двигает" "0" "$(schet)"
+case_check "Д2 об ушедшем HEAD владельцу не пишем" "$SK" "$(skazano)"
+case_check "Д2 ушедший HEAD идёт в счёт занятого git" "1" "$(schet_zamkov)"
+case_check "Д2 метка пульса стоит" "да" "$(puls)"
+progon "$STAND/d2b.out"
+case_check "Д2 повтор от нового HEAD: память закоммичена" "да" \
+    "$(git -C "$PROJECT" -c core.quotepath=false show --name-only --format= HEAD | grep -qxF 'память/запись.md' && echo да || echo нет)"
+case_check "Д2 чужой коммит цел: карта в HEAD осталась" "да" \
+    "$(git -C "$PROJECT" show HEAD:dev-map.yaml >/dev/null 2>&1 && echo да || echo нет)"
+zelenyj_gejt
+
 # ══ Е: служебные отметки — пачкой, не под замком очереди слияния ════════════
 # Спека тяжёлых прогонов, раздел Е, и ревью ЕЖ п. 1, 2, 7. Каждый случай —
 # свой проект, свой LOG_DIR и свой файл замка $LOG_DIR/merge-queue.lock (боевой замок
@@ -492,7 +571,7 @@ e_stand() {  # $1 — имя случая; ставит EP (проект), EL (�
     local d="$STAND/e/$1"
     EP="$d/proekt"; EL="$d/zhurnal"; ELOCK="$EL/merge-queue.lock"
     mkdir -p "$EP/scripts/lib" "$EP/память" "$EL"
-    cp "$HERE/board.py" "$HERE/pause.py" "$EP/scripts/"
+    cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$EP/scripts/"
     cp "$HERE/lib/config.py" "$EP/scripts/lib/"
     # Единый судья класса путей (ревью ЕЖ п. 6): демон зовёт его из проекта.
     cp "$HERE/service-only-diff.py" "$EP/scripts/" 2>/dev/null \

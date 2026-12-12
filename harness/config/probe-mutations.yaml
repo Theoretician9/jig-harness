@@ -11664,6 +11664,18 @@
     - 'починка — правило не судит'
     - 'БОЛЬНОЙ СЛУЧАЙ: без «Стандартов» — код 1, tg_send не зван, причина названа'
     - 'новая разработка без раздела — код 1 и id задачи в выводе'
+  scripts/test_work_queue_plan.py:
+    # work-queue.py: единый план работ (план_работ в queue.yaml) — фазы раньше
+    # хвоста, слово владельца, провал и тревога выше плана.
+    механизм: scripts/work-queue.py
+    доказательство: python3 scripts/test_work_queue_plan.py
+    подмена: WQ_SCRIPT
+    мутация:
+    - 's/^    хвост = len(/    хвост = 0 * len(/'
+    - 's/ступень, фаза = (0, "") if слово or провал or ид in тревоги else/ступень, фаза = (0, "") if слово or провал else/'
+    - 's/итог.setdefault(ид, (номер, /итог.setdefault(ид, (1, /'
+    - 's/^        if фаза:$/        if not фаза:/'
+    класс: D
   scripts/test_work_queue_lanes.py:
     # work-queue.py: тревоги проверок — ночная полоса, аварии и неизвестные
     # ключи — днём (hr.checks-alerts-separate-lane).

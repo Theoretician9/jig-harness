@@ -360,6 +360,7 @@ class Stand:
             "CLAUDE_PROJECTS_DIR": str(self.projects), "PROJECT_DIR": str(self.project),
             "SPEED_PROC_DIR": str(self.proc), "SPEED_AFFINITY": str(self.affinity), "SPEED_DISK_PATH": str(self.root),
             "SPEED_MODE_DATA": str(self.root / "speed-modes.yaml"),
+            "SPEED_QUEUE_CONF": str(self.root / "queue.yaml"),
             "SPEED_MODE_BIN": str(JUDGE), "PYTHONDONTWRITEBYTECODE": "1",
         })
         return env
@@ -1543,6 +1544,69 @@ def queued_not_offered():
         check("поданный wip не занимает место — недобор 2", size == 2, (kind, size))
         shown = s.run("--показать", "--коротко", at=BASE).stdout
         check("коротко: «ждут слияния 3» рядом с «В работе 0»", "В работе 0, ждут слияния 3" in shown, shown)
+
+
+def offered(s: Stand) -> tuple[list, list]:
+    """(к взятию, начатые) одного прохода: начатые — то, что сторож велит «доведи»."""
+    st = s.measure(BASE)
+    snap = s.call("gather", BASE, s.data)
+    return sorted(st.get("к_взятию") or []), sorted(snap.get("started") or [])
+
+
+@case
+def held_branch_not_offered():
+    """Живой пример 12.12: ветка, которую слиятель держит («держатся» — master красный), ждёт
+    поезда так же, как заявка; сторож предлагал её задачу снова."""
+    with Stand("medium", cards("p", 3) + [{"id": "w1", "status": "wip"}], live_wip=False) as s:
+        queue_branch(s, "держатся", "wt-h", ["p1", "w1"])
+        take, started = offered(s)
+        check("к взятию — без держащейся в очереди (p2 p3)", take == ["p2", "p3"], take)
+        check("начатые — без держащейся в очереди", "w1" not in started, started)
+
+
+def claim(s: Stand, task: str, minutes: int, session: str = "other") -> None:
+    s.append("заявки-на-файлы.jsonl", {
+        "v": 1, "ts": iso(BASE - minutes * MIN), "src": "scripts/hooks/file_claim_guard.py",
+        "event": "file.claim", "outcome": "ok", "task": task, "task_from": "arg", "session": session,
+        "data": {"путь": f"/x/{task}.py", "агент": "", "тип": "оркестратор"}})
+
+
+@case
+def claimed_not_offered():
+    """Задачу ведёт другая смена без помощника — запусков нет, но её заявки на файлы свежие.
+    Заявка старше окна FILE_CLAIM_MIN — смена ушла, задача снова свободна."""
+    with Stand("medium", cards("p", 3) + [{"id": "w1", "status": "wip"}], live_wip=False) as s:
+        s.conf["FILE_CLAIM_MIN"] = "60"
+        s.write_conf()
+        claim(s, "p1", 10)
+        claim(s, "w1", 5)
+        claim(s, "p2", 90)
+        take, started = offered(s)
+        check("к взятию — без заявленной сменой p1, w1; p2 (заявка 90 мин) свободна",
+              take == ["p2", "p3"], take)
+        check("начатые — без заявленной w1", "w1" not in started, started)
+
+
+@case
+def plan_phase_order():
+    """План работ (queue.yaml план_работ): задача поздней фазы не предлагается, пока в ранней
+    есть открытая карточка; хвост вне плана — как прежде. Живой пример 12.12: карточка
+    архитектуры (фаза Ш2) шла в пинок при открытой П0."""
+    plan = {"план_работ": [{"фаза": "П0", "задачи": ["a1", "a2"]},
+                           {"фаза": "Ш2", "задачи": ["b1", "b2"]}]}
+    with Stand("medium", [{"id": "a1", "status": "plan"}, {"id": "a2", "status": "test"},
+                          {"id": "b1", "status": "wip"}, {"id": "b2", "status": "plan"},
+                          {"id": "t1", "status": "plan"}], live_wip=False) as s:
+        (s.root / "queue.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True), encoding="utf-8")
+        take, started = offered(s)
+        check("П0 открыта — к взятию a1 и хвост t1, без Ш2", take == ["a1", "t1"], take)
+        check("П0 открыта — wip Ш2 не в начатых", "b1" not in started, started)
+        s.set_cards([{"id": "a1", "status": "test"}, {"id": "a2", "status": "test"},
+                     {"id": "b1", "status": "wip"}, {"id": "b2", "status": "plan"},
+                     {"id": "t1", "status": "plan"}])
+        take, started = offered(s)
+        check("П0 закрыта — Ш2 предлагается", {"b1", "b2"} <= set(take), take)
+        check("П0 закрыта — wip Ш2 в начатых", "b1" in started, started)
 
 
 @case
