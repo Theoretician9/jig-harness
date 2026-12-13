@@ -178,7 +178,8 @@ class Yard:
               "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'согласие-звали').open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
               "if '--поезд-согласие' in sys.argv and (d / 'согласие-поезда').exists():\n"
-              "    print('предмет: подставной\\nоснование: согласие поезда'); sys.exit(0)\n"
+              "    print('' if (d / 'без-предмета').exists() else 'предмет: подставной')\n"
+              "    print('основание: согласие поезда'); sys.exit(0)\n"
               "rc = int((d / 'согласие-код').read_text()) if (d / 'согласие-код').exists() else 0\n"
               "print('согласия нет (подставной судья)' if rc else 'предмет: подставной')\nsys.exit(rc)\n")
         for name in ("gates.sh", "tg_send.sh"):
@@ -670,14 +671,49 @@ def case_train_stage_events(root):
     write(y.d / "типовая-сон", "2\n")
     y.run("--поезд")
     stages = train_stages(y)
-    seq = [(s, f) for s, f, _, _ in stages]
+    seq = [(s, f) for s, f, _, _ in stages if s in ("чек-лист", "6г")]
     assert seq[:4] == [("чек-лист", "начало"), ("чек-лист", "конец"), ("6г", "начало"), ("6г", "конец")], \
         f"стадии не те или не по порядку: {seq}"
+    # Стадии боя (П9, 13.12): очередь, заметки, сборка — каждая с началом и концом по порядку, секунды в конце.
+    battle = [(s, f) for s, f, _, _ in stages if s in ("очередь", "заметки", "сборка")]
+    assert battle == [("очередь", "начало"), ("очередь", "конец"), ("заметки", "начало"), ("заметки", "конец"),
+                      ("сборка", "начало"), ("сборка", "конец")], f"стадии боя не те или не по порядку: {battle}"
     ends = {s: (o, d) for s, f, o, d in stages if f == "конец"}
     assert ends["чек-лист"][0] == "ok" and ends["чек-лист"][1].get("находок") == 0, f"конец чек-листа: {ends}"
     assert ends["6г"][0] == "ok" and ends["6г"][1].get("код") == 0, f"конец 6г: {ends}"
     assert ends["6г"][1].get("секунды", -1) >= 2, f"секунды 6г не мерят стенд: {ends}"
     assert all(isinstance(d.get("секунды"), int) for _, (_, d) in ends.items()), f"нет секунд: {ends}"
+
+
+PUSH_STAGES = ("сборка", "следы", "6г-бой", "отправка-ветки", "отправка-тега")
+
+
+def case_train_stage_push(root):
+    # Ход поезда после 6г до «опубликовано» (21,8–27,8 мин, 12.12) шёл без записей: стадии боя до пуша
+    # пишутся парами, по порядку, без перекрытия, с ts и секундами. Пуш — в bare-репозиторий двора.
+    # Предмет замка 2 подставной судья не строит — сверку предмета судят пробы door_subjects.
+    # Зелёным оставит: стадия отправки без строк, пара не закрыта или секунды не по часам строк.
+    y = Yard(root)
+    green_core(y)
+    y.train_consent()
+    write(y.d / "без-предмета", "")
+    git(y.d, "clone", "-q", "-o", "jig", str(y.remote), str(y.build))
+    write(y.build / ".публичная-сборка", "")  # метка: сборщик пишет только в свой каталог
+    rc, out, _ = y.run("--поезд")
+    assert rc == 0 and "релиз помечен: v0.1.0" in out, f"ход не дошёл до пуша (код {rc}):\n{out}"
+    assert git(y.remote, "tag", "-l") == "v0.1.0", f"тег не в удалённом двора: {git(y.remote, 'tag', '-l')}"
+    rows = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()
+            if '"train.stage"' in l]
+    push = [r for r in rows if r["data"]["стадия"] in PUSH_STAGES]
+    seq = [(r["data"]["стадия"], r["data"]["фаза"]) for r in push]
+    assert seq == [(s, f) for s in PUSH_STAGES for f in ("начало", "конец")], f"стадии боя не парами по порядку: {seq}"
+    ts = [datetime.fromisoformat(r["ts"]).timestamp() for r in push]
+    assert ts == sorted(ts), f"ts стадий не по порядку: {[r['ts'] for r in push]}"
+    for start, end, t0, t1 in zip(push[::2], push[1::2], ts[::2], ts[1::2]):
+        d = end["data"]
+        assert end["outcome"] == "ok" and d.get("код") == 0, f"конец {d['стадия']} не ok: {end}"
+        assert isinstance(d.get("секунды"), int) and abs(d["секунды"] - (t1 - t0)) <= 1, \
+            f"секунды {d['стадия']} не по ts строк ({t0}→{t1}): {d}"
 
 
 def case_checklist_no_train_events(root):
@@ -1053,6 +1089,8 @@ CASES = [
     ("т2) --поезд без runner: стенд 6г фоном, ворота сразу, итог ждёт обоих", case_train_typical_parallel_local),
     ("т3) --поезд: чек-лист и 6г пишут train.stage начала и конца", case_train_stage_events),
     ("т4) голый чек-лист журнал поезда не пишет", case_checklist_no_train_events),
+    ("т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды",
+     case_train_stage_push),
     ("у) запись пропуска короче поезда с ожиданием очереди — находка", case_waiver_queue_wait),
     ("ф) запись пропуска короче недавних ходов поезда — находка", case_waiver_train_history),
     ("х) запись пропуска переживёт короткий поезд — не находка", case_waiver_short_history_ok),

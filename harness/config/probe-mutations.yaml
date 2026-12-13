@@ -4217,13 +4217,13 @@
     - 's/^    if \[ "$nazvan" != "$nomer" \]; then$/    if false; then/'
     - 's/^sys.stdin.read()$/time.sleep(30)/'
     - 's/^    take_merge_queue_lock "${LOG_DIR:?/    : take_merge_queue_lock "${LOG_DIR:?/'
-    - 's/^build_in_scratch --заметки || exit 1$/опубликовать_сборку --заметки || exit 1/'
+    - 's/^train_timed заметки build_in_scratch --заметки || exit 1$/train_timed заметки опубликовать_сборку --заметки || exit 1/'
     - 's/^        say "ОТКАЗ: сборка не прошла — $itog"; return 1; }$/        say "ОТКАЗ: сборка не прошла — $itog"; return 0; }/'
     - 's/^    \[\[ "${MERGE_QUEUE_WAIT_MIN:-30}" =~ ^\[0-9\]+$ \]\] || {$/    true || {/'
     - 's/paket="\${PACKAGE_VIEW:-\$PACKAGE_DIR}"/paket="$PACKAGE_DIR"/'
     - 's/^    if \[ "\${TRAIN:-0}" = 1 \]; then train_record/    if false; then train_record/'
     - 's@^    ids=$(ids_iz_istorii "$1" "${TRAIN_SLICE_PROJECT:-}"); rc=$?$@    ids=$(ids_iz_istorii "$1"); rc=$?@'
-    - 's/^        take_merge_queue_lock "\$1" "\$3" || return 1$/        take_merge_queue_lock "$1" "$3" || return 1; release_merge_queue_lock() { :; }/'
+    - 's/^        train_timed очередь take_merge_queue_lock "\$1" "\$3" || return 1$/        train_timed очередь take_merge_queue_lock "$1" "$3" || return 1; release_merge_queue_lock() { :; }/'
     - 's/^    else train_judge_slice "\$TRAIN_TREE" /    else train_judge_slice "$PROJECT_DIR" /'
     - 's/^    git -C "\$PROJECT_DIR" worktree remove --force "\$TRAIN_TREE" > \/dev\/null 2>\&1 \\$/    false \\/'
     - 's/^    if ! train_commit_ok "\$TRAIN_SLICE_PROJECT" || ! train_commit_ok "\$TRAIN_PREV_PROJECT"; then$/    if false; then/'
@@ -14984,7 +14984,7 @@
     доказательство: python3 scripts/test_publish_check_list.py о)
     подмена: PUBLISH_UNDER_TEST
     мутация:
-    - 's/^build_in_scratch --заметки || exit 1$/: заметки до кнопки не судятся/'
+    - 's/^train_timed заметки build_in_scratch --заметки || exit 1$/: заметки до кнопки не судятся/'
     мутация_случай:
     - 'о) ход без ключей: не тот номер — согласие спрошено до суда заметок, 6в не назван'
   # Чек-лист выпуска: суть находки и упавшая сборка — судит самотест publish.sh.
@@ -15077,12 +15077,26 @@
     - 's/^    \[ "\${TRAIN:-0}" = 1 \] || return 0$/    :/'
     - 's/\$(( now - \${TRAIN_STAGE_T0\[\$stage\]:-\$now} ))/0/'
     - 's/train_stage 6г конец "\$bg_rc"/train_stage 6г конец 0/'
+    - 's/^    \$ts сборка конец "\$build_rc"$/    :/'
+    - 's/^train_timed заметки build_in_scratch --заметки || exit 1$/build_in_scratch --заметки || exit 1/'
+    - 's/^        train_timed очередь take_merge_queue_lock "\$1" "\$3" || return 1$/        take_merge_queue_lock "$1" "$3" || return 1/'
+    - 's/^    \$ts следы конец "\$follow_rc"$/    :/'
+    - 's/^    \$ts 6г-бой начало$/    :/'
+    - 's/^    \$ts отправка-ветки начало$/    :/'
+    - 's/^        \$ts отправка-тега конец "\$push_rc"$/        :/'
     мутация_случай:
     - 'т2) --поезд без runner: стенд 6г фоном, ворота сразу, итог ждёт обоих'
     - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
     - 'т4) голый чек-лист журнал поезда не пишет'
     - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
     - 'т) --поезд: красная типовая копия (6г) рядом с воротами — ход стоит отказом 6г'
+    - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
+    - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
+    - 'т3) --поезд: чек-лист и 6г пишут train.stage начала и конца'
+    - 'т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды'
+    - 'т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды'
+    - 'т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды'
+    - 'т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды'
   # Повтор поезда с красных (слово владельца 03.12 17:08): красные прошлого вердикта 6г — из кэша,
   # судятся на новом выпуске с нуля одной выборкой; ещё красная — код 1 с её именем.
   scripts/test_typical_copy_timing.py#rerun_reds:

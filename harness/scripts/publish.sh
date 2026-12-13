@@ -678,7 +678,7 @@ train_board() { # $1=каталог журнала $2=sha пакета из до
         take_release_mark
         train_cut_slice "$1" "$2" || return 1
     else
-        take_merge_queue_lock "$1" "$3" || return 1
+        train_timed очередь take_merge_queue_lock "$1" "$3" || return 1
         take_release_mark
         train_cut_slice "$1" "$2"; rc=$?
         release_merge_queue_lock
@@ -742,6 +742,12 @@ train_stage() { # $1=стадия $2=начало|конец [$3=код] [клю
         while [ "$#" -ge 2 ]; do data+=", \"$1\": $2"; shift 2; done
     fi
     HARNESS_LOG_DIR="${LOG_DIR:-}" harness_event release-train scripts/publish.sh train.stage "$ishod" --json "$data}"
+}
+
+# Стадия вокруг команды: начало, команда, конец с её кодом; код команды возвращается как есть.
+train_timed() { # $1=стадия $2…=команда → код команды
+    local stage="$1" rc; shift
+    train_stage "$stage" начало; "$@"; rc=$?; train_stage "$stage" конец "$rc"; return "$rc"
 }
 
 # ── Замок 6в: заметки выпуска простым языком и тот же номер, что у тега ─────
@@ -981,7 +987,9 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     # срезе: его HEAD и есть срез, а сдвиг самого пакета после среза не мешает.
     local paket_sha="${PAKET_SHA:-$(git -C "$paket" rev-parse HEAD 2>/dev/null)}"
     # Прошлый выпуск — манифест в каталоге сборки: снять ДО сборки, она его заменит.
-    local proshlyj=""
+    local proshlyj="" ts=train_stage
+    # Стадии боя пишет только боевой ход: заметки, чек-лист и сухой прогон — у них свои стадии выше.
+    [ -z "$rezhim" ] || ts=:
     [ -f "$sborka/harness/self/MANIFEST.sha256" ] && proshlyj="$(LC_ALL=C sort "$sborka/harness/self/MANIFEST.sha256")"
 
     # Замок 4: собрать из УЧТЁННОГО состояния пакета.
@@ -990,9 +998,12 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     # проба зеленела лишь потому, что настоящие имена не встретились в
     # подставном дереве (ревью кода 12.09.2026, №10).
     local pasport="${PUBLIC_PASPORT:-$KONF_DVERI_KOREN/install.conf}"
+    $ts сборка начало
     itog=$(python3 -I "$SCRIPTS_REAL/build-public.py" \
                    --пакет "$paket" --куда "$sborka" --паспорт "$pasport" \
-                   --коммит "$paket_sha" 2>&1) || {
+                   --коммит "$paket_sha" 2>&1); local build_rc=$?
+    $ts сборка конец "$build_rc"
+    [ "$build_rc" = 0 ] || {
         say "ОТКАЗ: сборка не прошла — $itog"; return 1; }
     hesh=$(printf '%s' "$itog" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["пакет"])' 2>/dev/null)
     # Пустой хэш означает, что вывод сборщика не разобран: дальше он ушёл бы в
@@ -1039,9 +1050,11 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     # Замок 5 (И-3): у нового репозитория своих хуков нет, и сторож секретов
     # его не сторожит — зовём явно, по временному индексу.
     local vyvod
-    lock_secrets "$sborka" || return 1
-    anonymize_changelog "$sborka" || return 1
-    lock_clean "$sborka" "$paket" "$pasport" "сборке" || return 1
+    $ts следы начало
+    lock_secrets "$sborka" && anonymize_changelog "$sborka" && lock_clean "$sborka" "$paket" "$pasport" "сборке"
+    local follow_rc=$?
+    $ts следы конец "$follow_rc"
+    [ "$follow_rc" = 0 ] || return 1
 
     judge_release_notes "$sborka" "$paket" || return 1
 
@@ -1054,7 +1067,10 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
         lock_clean "$sborka" "$paket" "$pasport" "заметках релиза" || return 1
     fi
 
-    lock_typical_copy "$sborka" || return 1
+    $ts 6г-бой начало
+    lock_typical_copy "$sborka"; local typical_rc=$?
+    $ts 6г-бой конец "$typical_rc"
+    [ "$typical_rc" = 0 ] || return 1
 
     # Сухой прогон доходит ровно досюда: замки 4-6 ПРОГНАНЫ, а ничего не
     # закоммичено и не отправлено. Прежде «--проверка» печатала «публиковать
@@ -1119,7 +1135,10 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
             return 1
         fi
     fi
-    if ! git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" 2>&1; then
+    $ts отправка-ветки начало
+    git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" 2>&1; local push_rc=$?
+    $ts отправка-ветки конец "$push_rc"
+    if [ "$push_rc" != 0 ]; then
         say "ОТКАЗ: push в $PUBLIC_BRANCH не прошёл — разберись руками"
         return 1
     fi
@@ -1142,7 +1161,10 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
             say "ОТКАЗ: тег $teg не поставлен — ветка опубликована, метки версии нет"
             return 1
         fi
-        if ! git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "refs/tags/$teg" 2>&1; then
+        $ts отправка-тега начало
+        git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "refs/tags/$teg" 2>&1; push_rc=$?
+        $ts отправка-тега конец "$push_rc"
+        if [ "$push_rc" != 0 ]; then
             say "ОТКАЗ: тег $teg не отправлен — ветка опубликована, у людей нет метки версии"
             return 1
         fi
@@ -2901,7 +2923,7 @@ if [ "$TRAIN" = 1 ]; then
 fi
 # Заметки и номер выпуска — до кнопки и до ворот: правка заметок после «Да» сдвигает
 # пакет и сжигает кнопку, а ворота идут десятки минут.
-build_in_scratch --заметки || exit 1
+train_timed заметки build_in_scratch --заметки || exit 1
 
 # ── Замок 1: ворота ────────────────────────────────────────────────────────
 # Свежесть согласия спрашивается ДО ворот (не тратя «да»), а тратится после:
