@@ -30,6 +30,10 @@
 НАСТОЯЩИМ select-checks.py (ссылка), git-пакет, свой LOG_DIR/HEARTBEAT_DIR/harness.conf,
 подставные судья, пул, стоп-линия, tg_send.sh и alert-task.py — пишут доводы в журналы стенда.
 
+Под cron HARNESS_STARTER нет: К15/К16 судят, что демон находит пакет так же, как
+konf_katalog_paketa (STARTER_DIR паспорта → /home/<AGENT_USER>/starter/STARTER-PACKAGE), и что
+настоящий judge-slice.sh (его строка PACKAGE_DIR=…) получает тот же пакет.
+
 Двери мутаций: MASTER_GATES_UNDER_TEST (демон), HARNESS_PUBLISH (publish.sh для train_sweep_trees).
 Прогон: python3 scripts/test_master_gates.py
 """
@@ -103,6 +107,8 @@ cd "$(dirname "$0")/.." || exit 2
 
 # Судья стенда: доводы и среда — строкой JSON в «судья.log»; вердикты — из файла «вердикты»,
 # код — из «код», «спать» держит его N секунд, «жечь» — секунду процессорного времени.
+# «пакет_судьи» — каталог, из которого НАСТОЯЩИЙ judge-slice.sh строил бы вид пакета при
+# --пакет-sha: его строка PACKAGE_DIR=… исполняется в среде, которую дал демон.
 STUB_JUDGE = r'''#!/usr/bin/env bash
 S="$STAND"
 TREE=""; VIEW=""; LOG=""
@@ -114,12 +120,16 @@ for ((i = 0; i < ${#a[@]}; i++)); do
         --журнал) LOG="${a[$((i + 1))]}" ;;
     esac
 done
-python3 -I - "$S/судья.log" "$TREE" "$VIEW" "$(nice)" "$@" <<'PY'
+PKG_LINE="$(grep -m1 -E '^[[:space:]]*PACKAGE_DIR=' "$JUDGE_REAL")"
+PKG_REPO="строка PACKAGE_DIR= в judge-slice.sh не найдена"
+[ -n "$PKG_LINE" ] && PKG_REPO="$(eval "$PKG_LINE"; printf '%s' "$PACKAGE_DIR")"
+python3 -I - "$S/судья.log" "$TREE" "$VIEW" "$(nice)" "$PKG_REPO" "$@" <<'PY'
 import json, os, subprocess, sys
-log, tree, view, niceness, *args = sys.argv[1:]
+log, tree, view, niceness, pkg_repo, *args = sys.argv[1:]
 head = lambda d: subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True,
                                 text=True).stdout.strip() if d else ""
 row = {"доводы": args, "дерево_head": head(tree), "вид_head": head(view), "nice": niceness,
+       "пакет_судьи": pkg_repo, "пакет_судьи_head": head(pkg_repo),
        "GATES_JOBS": os.environ.get("GATES_JOBS", ""),
        "HARNESS_RELEASE_PID": os.environ.get("HARNESS_RELEASE_PID", ""),
        "HEAVY_SLOT_HELD": os.environ.get("HEAVY_SLOT_HELD", "")}
@@ -220,20 +230,21 @@ class Stand:
             "MASTER_GATES_HEAVY_SLOT": str(self.base / "stub/heavy-slot.sh"),
             "MASTER_GATES_STOP_LINE": str(self.base / "stub/stop-line.py"),
             "MASTER_GATES_PREV": self.prev_release,
+            "JUDGE_REAL": str(HERE / "judge-slice.sh"),
         })
         env.update(extra)
         return env
 
-    def popen(self, **extra: str) -> subprocess.Popen:
-        return subprocess.Popen(["timeout", "-k", "5", "90", "bash", str(DAEMON)], env=self.env(**extra),
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                text=True, errors="replace")
+    def popen(self, env: dict | None = None, **extra: str) -> subprocess.Popen:
+        return subprocess.Popen(["timeout", "-k", "5", "90", "bash", str(DAEMON)], env=env or self.env(**extra),
+                                cwd=self.base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, text=True, errors="replace")
 
-    def run(self, **extra: str) -> tuple[int, str, float]:
+    def run(self, env: dict | None = None, **extra: str) -> tuple[int, str, float]:
         if not DAEMON.is_file():
             return 127, f"нет {DAEMON}", 0.0
         t0 = time.monotonic()
-        proc = self.popen(**extra)
+        proc = self.popen(env, **extra)
         out, _ = proc.communicate()
         return proc.returncode, out, time.monotonic() - t0
 
@@ -491,6 +502,58 @@ def case_sweep(tmp: Path) -> None:
           ((wt / "master-gates-x").is_dir(), (wt / "release-train-y").exists()))
 
 
+# Под cron окружение пустое: пакет называет только паспорт (STARTER_DIR) или конвенция установки
+# /home/<AGENT_USER>/starter/STARTER-PACKAGE. Каталог cron — дом, не git-дерево.
+CRON_ABSENT = ("HARNESS_STARTER", "STARTER_DIR", "PACKAGE_DIR", "JUDGE_PACKAGE_REPO", "AGENT_USER")
+
+
+def cron_env(st: Stand) -> dict:
+    env = st.env()
+    for key in CRON_ABSENT:
+        env.pop(key, None)
+    return env
+
+
+def judge_package_checks(tag: str, st: Stand) -> None:
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    code, out, _ = st.run(cron_env(st))
+    call, row = last(st.judge_calls()), last(st.rows())
+    # Поломка: путь пакета только из окружения — демон молча выходит 0 и не судит никогда.
+    check(f"{tag}: пакет прочитан (нет «HEAD пакета не прочитан»)", False, "HEAD пакета не прочитан" in out)
+    check(f"{tag}: судья позван", 1, len(st.judge_calls()))
+    check(f"{tag}: строка — sha пакета стенда", st.pkg_head, row.get("sha_пакета"))
+    # Поломка: демон пакет нашёл, но судье не передал — судья строит вид пакета из пустого пути.
+    check(f"{tag}: судья строит вид из пакета стенда", st.pkg_head, call.get("пакет_судьи_head"))
+
+
+def case_starter_from_passport(tmp: Path) -> None:
+    print("К15) cron без HARNESS_STARTER: пакет — STARTER_DIR паспорта, судье он тоже дан")
+    st = Stand(tmp / "К15")
+    with (st.base / "harness.conf").open("a", encoding="utf-8") as f:
+        f.write(f'STARTER_DIR="{st.pkg}"\n')
+    judge_package_checks("К15", st)
+
+
+def case_starter_by_convention(tmp: Path) -> None:
+    print("К16) cron без HARNESS_STARTER, STARTER_DIR пуст, как в паспорте: пакет — /home/<AGENT_USER>/starter/STARTER-PACKAGE")
+    st = Stand(tmp / "К16")
+    # Пакет по конвенции стенд не создаёт: /home ему не принадлежит, а в коробке runner закрыт
+    # целиком (ProtectHome, d---------), и путь через него не проходит. Судится путь, который демон
+    # назвал, не найдя там пакета; что найденный пакет доходит до судьи, судит К15.
+    user = f"harness-stand-{os.getpid()}-{time.monotonic_ns()}"
+    with (st.base / "harness.conf").open("a", encoding="utf-8") as f:
+        f.write('STARTER_DIR=""\n')
+    write(st.base / "install.conf", f'AGENT_USER="{user}"\n')
+    st.commit("scripts/a.sh")
+    code, out, _ = st.run(cron_env(st))
+    # Поломка: путь пакета только из окружения — демон ищет пакет в пустом пути, а не в доме AGENT_USER.
+    check("К16: пакет ищется в /home/<AGENT_USER>/starter/STARTER-PACKAGE", True,
+          f"HEAD пакета не прочитан (/home/{user}/starter/STARTER-PACKAGE)" in out)
+    check("К16: пакета нет — код 0, судья не позван, строки нет", (0, 0, 0),
+          (code, len(st.judge_calls()), len(st.rows())))
+
+
 def case_conf() -> None:
     print("К14) ключи в harness.conf: MASTER_GATES=0 (откат), бюджет, места")
     keys = config.из_файла(str(CONF))
@@ -510,6 +573,8 @@ def main() -> int:
         case_queue_lock(tmp)
         case_single(tmp)
         case_sweep(tmp)
+        case_starter_from_passport(tmp)
+        case_starter_by_convention(tmp)
         case_conf()
         # Деревья стенда регистрирует git стенда; каталог снимает TemporaryDirectory.
         shutil.rmtree(tmp, ignore_errors=True)

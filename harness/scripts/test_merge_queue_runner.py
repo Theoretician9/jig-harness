@@ -797,9 +797,13 @@ MACHINE_ONLY = (
     "пайплайн-история",                              # check-pipeline.py читает $LOG_DIR/пайплайн-обходы.jsonl
     "карточки",                                      # self-prompt.py подставляет PROJECT_DIR/AGENT_USER/PROJECT_NAME
     "личность: живая приёмка (подставной claude)",   # отпечаток личности зависит от машины
-    "личность: подсказки запуска через носитель",    # tmux: SHELL=nologin в юните коробки, панель умирает
-    "потеря сокета",                                 # tmux
-    "аккаунт: переключение смены",                   # tmux
+)
+# tmux-пробы идут на runner: runner-run ставит ступеням SHELL=/bin/bash, соло 11.12 зелёные на обеих
+# сторонах. Имя, вернувшееся в «здесь», снова гонится только на этой машине и грузит её.
+RUNNER_TMUX = (
+    "личность: подсказки запуска через носитель",
+    "потеря сокета",
+    "аккаунт: переключение смены",
 )
 BOTH_KINDS = "ворота мутации пробы"
 
@@ -887,18 +891,19 @@ def case_machine_only_here(tmp: Path) -> None:
     # Поломка: проверку, читающую живое машины или нерабочую в коробке, оставили на runner; имя
     # внесено без причины; внесено неразобранным (`- личность: живая …` YAML читает как словарь,
     # не строку); проверку переименовали в gates.sh, и запись в runner.yaml молча ничего не держит.
-    print("(л2) проверки живого этой машины и tmux — в runner.yaml→здесь с причиной")
+    print("(л2) проверки живого этой машины — в runner.yaml→здесь с причиной, tmux-пробы — нет")
     known = gates_sh_names()
-    check("(л2) все шесть имён — проверки gates.sh", [], [n for n in MACHINE_ONLY if n not in known])
+    check("(л2) все имена — проверки gates.sh", [], [n for n in (*MACHINE_ONLY, *RUNNER_TMUX) if n not in known])
     conf = yaml.safe_load((ROOT / "harness" / "config" / "runner.yaml").read_text(encoding="utf-8")) or {}
     listed = [n for n in conf.get("здесь") or [] if isinstance(n, str)]
     check("(л2) runner.yaml→здесь (строки) содержит каждое имя", [],
           [n for n in MACHINE_ONLY if n not in listed])
+    check("(л2) tmux-пробы не в runner.yaml→здесь", [], [n for n in RUNNER_TMUX if n in listed])
     block = here_block_lines()
     check("(л2) у каждого имени в блоке здесь — комментарий-причина", [],
           [n for n in MACHINE_ONLY if not reason_of(block, n)])
     plan = unit_plan(unit_queue(tmp / "л2"), [*MACHINE_ONLY, THERE_NAME])
-    check("(л2) remote_plan: ни одно из шести не уходит на runner", [],
+    check("(л2) remote_plan: ни одно из них не уходит на runner", [],
           [n for n in sent_names(plan) if n in MACHINE_ONLY])
 
 

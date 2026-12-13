@@ -300,13 +300,27 @@ def line_with(text: str, *needles: str) -> str:
     return ""
 
 
-def live_snapshot():
+def live_snapshot(events: Path = LIVE_EVENTS) -> int:
     """След стенда в боевом .events, а не тишина каталога: туда пишет вся машина.
     Разбор ACK_REASON оставляет только стенд. След в индексе не держится: следующий
-    стенд перестроил бы его, — утечку индекса ловят ответы CLI по числам стенда."""
-    if not LIVE_EVENTS.exists():
-        return ("нет",)
-    return (LIVE_EVENTS / "lost.jsonl").read_text(encoding="utf-8", errors="replace").count(ACK_REASON)
+    стенд перестроил бы его, — утечку индекса ловят ответы CLI по числам стенда.
+    Нет каталога или lost.jsonl — разборов 0: в коробке runner /var/log/harness свой
+    и пустой, .events заводит соседняя проба посреди прогона — это не след стенда."""
+    lost = events / "lost.jsonl"
+    if not lost.exists():
+        return 0
+    return lost.read_text(encoding="utf-8", errors="replace").count(ACK_REASON)
+
+
+def case_live_snapshot_shapes(base: Path) -> None:
+    """Формы боевого .events на runner: нет каталога, каталог без lost.jsonl, lost.jsonl
+    со следом. Первые две — один ответ, иначе сосед, заведший каталог, красит пробу."""
+    events = base / "live-shape" / ".events"
+    check("след: нет .events — 0 разборов", 0, live_snapshot(events))
+    events.mkdir(parents=True)
+    check("след: .events без lost.jsonl — 0 разборов", 0, live_snapshot(events))
+    (events / "lost.jsonl").write_text(f'{{"r": "{ACK_REASON}"}}\n{{"r": "{ACK_REASON}"}}\n', encoding="utf-8")
+    check("след: lost.jsonl с двумя разборами — 2", 2, live_snapshot(events))
 
 
 def live_modes() -> dict:
@@ -612,8 +626,8 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="events-cli-probe-"))
     print(f"стенд: {base}; механизм: {CLI}")
     try:
-        for case in (case_cyrillic_task, case_index_lock_shared, case_install, case_inferred_task,
-                     case_budget_counts_printed):
+        for case in (case_live_snapshot_shapes, case_cyrillic_task, case_index_lock_shared, case_install,
+                     case_inferred_task, case_budget_counts_printed):
             try:
                 case(base)
             except Exception as exc:  # падение случая — его неудача, а не конец прогона

@@ -49,7 +49,7 @@ konf_zagruzit
 : "${PROJECT_DIR:?пуст PROJECT_DIR}"
 : "${LOG_DIR:?пуст LOG_DIR}"
 : "${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}"
-STARTER="${HARNESS_STARTER:-}"
+STARTER="$(konf_katalog_paketa)"
 JUDGE="${MASTER_GATES_JUDGE:-$SCRIPTS/judge-slice.sh}"
 HEAVY_SLOT="${MASTER_GATES_HEAVY_SLOT:-$SCRIPTS/heavy-slot.sh}"
 STOP_LINE="${MASTER_GATES_STOP_LINE:-$SCRIPTS/stop-line.py}"
@@ -149,7 +149,7 @@ CPU0="$(child_cpu_seconds)"
 ( exec > /dev/null 2>&1 8>&-; while sleep 300; do date -Is > "$HEARTBEAT_DIR/master-gates"; done ) &
 PULSE_PID=$!
 unset HARNESS_RELEASE_PID HEAVY_SLOT_HELD
-GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 19 timeout -k 60 "${MAX_MIN}m" \
+JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 19 timeout -k 60 "${MAX_MIN}m" \
     bash "$HEAVY_SLOT" -- bash "$JUDGE" --дерево "$TREE" --пакет-sha "$PKG" --журнал "$JUDGE_LOG" \
     --диапазон "$S0..$S" > "$OUT" 2>&1 < /dev/null
 RC=$?
