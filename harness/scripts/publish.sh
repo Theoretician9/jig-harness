@@ -1610,7 +1610,7 @@ if [ "${1:-}" = "--selftest" ]; then
     PUSTOJ_KONFIG="$STEND/install.conf"
     printf 'PROJECT_DIR="%s"\nPUBLIC_BRANCH=""\n' "$(mktemp -d)" > "$PUSTOJ_KONFIG"
     OUT=$(HARNESS_DOOR_STAND_HOME="$STEND" bash "$STEND/scripts/publish.sh" --проверка 2>&1); RC=$?
-    if [ "$RC" = 2 ] && printf '%s' "$OUT" | grep -q "PUBLIC_BRANCH"; then
+    if [ "$RC" = 2 ] && grep -q "PUBLIC_BRANCH" <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: ветки не заданы — отказ с внятной причиной"
     else
         echo "  ПЛОХО ветки не заданы: код $RC, ответ: ${OUT:0:120}"; ok=0
@@ -1620,7 +1620,7 @@ if [ "${1:-}" = "--selftest" ]; then
     : > "$PUSTOJ_KONFIG"
     OUT=$(HARNESS_DOOR_STAND_HOME="$STEND" bash "$STEND/scripts/publish.sh" --проверка 2>&1); RC=$?
     rm -rf "$STEND"
-    if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q "PROJECT_DIR"; then
+    if [ "$RC" != 0 ] && grep -q "PROJECT_DIR" <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: без паспорта отказ вслух, а не чужой каталог"
     else
         echo "  ПЛОХО без паспорта: код $RC, ответ: ${OUT:0:120}"; ok=0
@@ -1695,7 +1695,7 @@ if [ "${1:-}" = "--selftest" ]; then
     NAZV_DVOR=$(mktemp -d); mkdir -p "$NAZV_DVOR/lib"
     printf 'raise SystemExit(1)\n' > "$NAZV_DVOR/lib/release_draft.py"
     NAZV_VYVOD=$(printf 'hr.x (статус test)\n' | SCRIPTS_REAL="$NAZV_DVOR" PROJECT_DIR="$NAZV_DVOR" nazvaniya_neproverennyh 2>/dev/null || true)
-    if printf '%s' "$NAZV_VYVOD" | grep -q 'hr.x'; then
+    if grep -q 'hr.x' <<< "$NAZV_VYVOD"; then
         echo "  ок    разбор названий упал — владельцу уходят номера карточек, хвост не пуст"
     else
         echo "  ПЛОХО разбор названий упал, а хвост вести пуст: «$NAZV_VYVOD»"; ok=0
@@ -1779,27 +1779,27 @@ if [ "${1:-}" = "--selftest" ]; then
         printf '{"слово":"без прогона полного","id_входящего":"1793351076.532892567","причина":"проба","выдана":%s,"до":%s}' \
             "$((n+$1))" "$((n+$2))"
     }
-    OUT=$(proba_vorota "$T/в1" ""); if printf '%s' "$OUT" | grep -q 'rc=0' \
+    OUT=$(proba_vorota "$T/в1" ""); if grep -q 'rc=0' <<< "$OUT" \
        && grep -qx 'gates ' "$T/в1/звали" && ! grep -q -- 'хакатон' "$T/в1/звали"; then
         echo "  ок    ворота без записи о пропуске — полный прогон, как раньше"
     else echo "  ПЛОХО без записи не полный прогон: ${OUT:0:150}"; ok=0; fi
-    OUT=$(proba_vorota "$T/в2" "$(zapis_propuska -60 3600)"); if printf '%s' "$OUT" | grep -q 'rc=0' \
+    OUT=$(proba_vorota "$T/в2" "$(zapis_propuska -60 3600)"); if grep -q 'rc=0' <<< "$OUT" \
        && grep -q 'gates --хакатон' "$T/в2/звали" && ! grep -q secrets "$T/в2/звали" \
        && grep -q build "$T/в2/звали" && grep -q 'ворота пропущены по слову владельца «без прогона полного»' "$T/в2/лог/publish.log"; then
         echo "  ок    запись о пропуске — быстрое подмножество и строка в журнале публикации"
     else echo "  ПЛОХО запись о пропуске не открыла быструю дверь: ${OUT:0:150}"; ok=0; fi
     # Просроченная запись — записи нет: полный прогон, как без неё, а не отказ.
-    OUT=$(proba_vorota "$T/в3" "$(zapis_propuska -7200 -60)"); if printf '%s' "$OUT" | grep -q 'rc=0' \
-       && printf '%s' "$OUT" | grep -q 'пропуск ворот просрочен (до .*) — как нет пропуска' \
-       && ! printf '%s' "$OUT" | grep -q 'ОТКАЗ' \
+    OUT=$(proba_vorota "$T/в3" "$(zapis_propuska -7200 -60)"); if grep -q 'rc=0' <<< "$OUT" \
+       && grep -q 'пропуск ворот просрочен (до .*) — как нет пропуска' <<< "$OUT" \
+       && ! grep -q 'ОТКАЗ' <<< "$OUT" \
        && grep -qx 'gates ' "$T/в3/звали" && ! grep -q -- 'хакатон' "$T/в3/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: просроченная запись о пропуске — полный прогон, не отказ"
     else echo "  ПЛОХО просроченная запись: ${OUT:0:150}"; ok=0; fi
-    OUT=$(proba_vorota "$T/в4" "$(zapis_propuska -60 999999)"); if printf '%s' "$OUT" | grep -q 'rc=1' \
-       && printf '%s' "$OUT" | grep -q 'срок' && [ ! -e "$T/в4/звали" ]; then
+    OUT=$(proba_vorota "$T/в4" "$(zapis_propuska -60 999999)"); if grep -q 'rc=1' <<< "$OUT" \
+       && grep -q 'срок' <<< "$OUT" && [ ! -e "$T/в4/звали" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: запись без конечного срока (дольше 6 часов) — не дверь"
     else echo "  ПЛОХО запись без срока пропущена: ${OUT:0:150}"; ok=0; fi
-    OUT=$(proba_vorota "$T/в5" '{"слово":"","id_входящего":"1","причина":"x","выдана":1,"до":2}'); if printf '%s' "$OUT" | grep -q 'rc=1'; then
+    OUT=$(proba_vorota "$T/в5" '{"слово":"","id_входящего":"1","причина":"x","выдана":1,"до":2}'); if grep -q 'rc=1' <<< "$OUT"; then
         echo "  ок    запись без цитаты владельца — не дверь"
     else echo "  ПЛОХО запись без цитаты пропущена: ${OUT:0:150}"; ok=0; fi
 
@@ -1813,13 +1813,13 @@ if [ "${1:-}" = "--selftest" ]; then
         [ -n "$2" ] && printf '%s' "$2" > "$d/лог/publish-gates-waiver.json"
         ( PROJECT_DIR="$d/проект" SCRIPTS_REAL="$d/проект/scripts" CHECK_ONLY=0 propustit_statusy_po_slovu "$d/лог" $'задача-а (статус test)\nзадача-б (статус test)' 2>&1 ); echo "rc=$?"
     }
-    OUT=$(proba_statusy "$T/с1" ""); if printf '%s' "$OUT" | grep -q 'rc=1' && [ ! -e "$T/с1/ушло" ]; then
+    OUT=$(proba_statusy "$T/с1" ""); if grep -q 'rc=1' <<< "$OUT" && [ ! -e "$T/с1/ушло" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: статусы без записи о пропуске — замок 3 не снят"
     else echo "  ПЛОХО без записи статусы пропущены: ${OUT:0:150}"; ok=0; fi
-    OUT=$(proba_statusy "$T/с2" "$(zapis_propuska -7200 -60)"); if printf '%s' "$OUT" | grep -q 'rc=1' && [ ! -e "$T/с2/ушло" ]; then
+    OUT=$(proba_statusy "$T/с2" "$(zapis_propuska -7200 -60)"); if grep -q 'rc=1' <<< "$OUT" && [ ! -e "$T/с2/ушло" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: статусы с просроченной записью — замок 3 не снят"
     else echo "  ПЛОХО просроченная запись сняла статусы: ${OUT:0:150}"; ok=0; fi
-    OUT=$(proba_statusy "$T/с3" "$(zapis_propuska -60 3600)"); if printf '%s' "$OUT" | grep -q 'rc=0' \
+    OUT=$(proba_statusy "$T/с3" "$(zapis_propuska -60 3600)"); if grep -q 'rc=0' <<< "$OUT" \
        && grep -q 'Первая задача; Вторая задача' "$T/с3/ушло" && grep -q 'статусы пропущены по слову владельца «без прогона полного»' "$T/с3/лог/publish.log"; then
         echo "  ок    запись о пропуске — статусы пропущены, список ушёл владельцу, строка в журнале"
     else echo "  ПЛОХО статусы по записи: ${OUT:0:150}"; ok=0; fi
@@ -1850,8 +1850,8 @@ PY
     mkdir -p "$T/очередь"
     hold_lock "$T/очередь/merge-queue.lock" "$T/очередь"
     OUT=$( (take_merge_queue_lock "$T/очередь" 1; echo "rc=$?") 2>&1 )
-    if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'очередь слияния занята, жду' \
-       && printf '%s' "$OUT" | grep -q 'ОТКАЗ'; then
+    if grep -q 'rc=1' <<< "$OUT" && grep -q 'очередь слияния занята, жду' <<< "$OUT" \
+       && grep -q 'ОТКАЗ' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: очередь сливает — публикация ждёт и отказывает вслух по пределу"
     else echo "  ПЛОХО занятая очередь: ${OUT:0:150}"; ok=0; fi
     release_held "$T/очередь"
@@ -1871,7 +1871,7 @@ PY
     else echo "  ПЛОХО знак ожидания выпуска: «$ZNAK» жив=$ZNAK_ZHIV; после — $(ls "$T/очередь/merge-queue" 2>&1)"; ok=0; fi
     OUT=$( (take_merge_queue_lock "$T/очередь" 60 && queue_takes_lock "$T/очередь"; echo "rc=$?") 2>&1 )
     AFTER_EXIT=$(queue_takes_lock "$T/очередь" >/dev/null 2>&1; echo $?)
-    if printf '%s' "$OUT" | grep -q 'rc=8' && [ "$AFTER_EXIT" = 0 ]; then
+    if grep -q 'rc=8' <<< "$OUT" && [ "$AFTER_EXIT" = 0 ]; then
         echo "  ок    публикация держит замок очереди слияния: очередь не сливает, после выхода замок свободен"
     else echo "  ПЛОХО замок очереди: пока держит публикация — ${OUT:0:120}; после выхода — код $AFTER_EXIT"; ok=0; fi
     # Осиротевший потомок публикации (setsid, переживает её) замка не держит: обработчик
@@ -1895,8 +1895,8 @@ PY
             PUBLIC_PASPORT="$T/сухо/паспорт.conf" PROJECT_DIR="$PROJECT_DIR" \
             опубликовать_сборку --сухо 2>&1) ); RC=$?
     STALO_SUHO=$(kommitov "$T/сухо/удалённый.git")
-    if [ "$RC" = 0 ] && printf '%s' "$OUT" | grep -q 'замок 6' \
-       && printf '%s' "$OUT" | grep -q 'сухой прогон' && [ "$BYLO_SUHO" = "$STALO_SUHO" ]; then
+    if [ "$RC" = 0 ] && grep -q 'замок 6' <<< "$OUT" \
+       && grep -q 'сухой прогон' <<< "$OUT" && [ "$BYLO_SUHO" = "$STALO_SUHO" ]; then
         echo "  ок    сухой прогон: замки 4-6 выполнены, ничего не отправлено"
     else
         echo "  ПЛОХО сухой прогон: код $RC, коммитов $BYLO_SUHO→$STALO_SUHO: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"; ok=0
@@ -1909,7 +1909,7 @@ PY
     git -C "$T/чистота/пакет" -c user.name=t -c user.email=t@t commit -qm след
     BYLO=$(kommitov "$T/чистота/удалённый.git")
     OUT=$(proba_publ "$T/чистота"); RC=$?
-    if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q 'образец=PROJECT_DIR' \
+    if [ "$RC" != 0 ] && grep -q 'образец=PROJECT_DIR' <<< "$OUT" \
        && [ "$(kommitov "$T/чистота/удалённый.git")" = "$BYLO" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: след установки — отказ, push не звался"
     else
@@ -1927,7 +1927,7 @@ PY
     OUT=$(proba_publ "$T/секрет"); RC=$?
     # Проба требует ПРИЧИНУ отказа, а не просто ненулевой код: «команды нет»
     # (127) выглядит как успешная защита и зеленит пробу впустую.
-    if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -qi 'секрет' \
+    if [ "$RC" != 0 ] && grep -qi 'секрет' <<< "$OUT" \
        && [ "$(kommitov "$T/секрет/удалённый.git")" = "0" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: похожее на секрет — отказ, ничего не уехало"
     else
@@ -1941,8 +1941,8 @@ PY
     AVTOR=$(git -C "$T/здоровый/сборка" log -1 --format=%ae 2>/dev/null)
     HESH_PAKETA=$(git -C "$T/здоровый/пакет" rev-parse --short HEAD)
     if [ "$RC" = 0 ] && [ "$(kommitov "$T/здоровый/удалённый.git")" = "1" ] \
-       && printf '%s' "$SOOBSH" | grep -q "^версия от" \
-       && printf '%s' "$SOOBSH" | grep -q "$HESH_PAKETA" \
+       && grep -q "^версия от" <<< "$SOOBSH" \
+       && grep -q "$HESH_PAKETA" <<< "$SOOBSH" \
        && [ "$AVTOR" = "proba@harness.local" ]; then
         echo "  ок    здоровый: сборка опубликована, автор и хэш пакета в коммите"
     else
@@ -1955,9 +1955,9 @@ PY
     TEGI=$(git -C "$T/здоровый/удалённый.git" tag -l 'v*' | tr '\n' ' ')
     VERS=$(tr -d '[:space:]' < "$T/здоровый/сборка/VERSION" 2>/dev/null)
     ZHURNAL=$(cat "$T/здоровый/сборка/CHANGELOG.md" 2>/dev/null)
-    if [ -n "$VERS" ] && printf '%s' "$TEGI" | grep -q "v$VERS" \
-       && printf '%s' "$ZHURNAL" | grep -q "## \[$VERS\]" \
-       && printf '%s' "$ZHURNAL" | grep -q "$HESH_PAKETA"; then
+    if [ -n "$VERS" ] && grep -q "v$VERS" <<< "$TEGI" \
+       && grep -q "## \[$VERS\]" <<< "$ZHURNAL" \
+       && grep -q "$HESH_PAKETA" <<< "$ZHURNAL"; then
         echo "  ок    релиз: версия $VERS, тег на удалённом, журнал с хэшем пакета"
     else
         echo "  ПЛОХО релиз без метки: VERSION «$VERS», теги «$TEGI», журнала знаков ${#ZHURNAL}"; ok=0
@@ -1980,8 +1980,8 @@ PY
     TEGI2=$(git -C "$T/здоровый/удалённый.git" tag -l 'v*' | tr '\n' ' ')
     SEKCIJ=$(grep -c '^## \[' "$T/здоровый/сборка/CHANGELOG.md" 2>/dev/null || echo 0)
     if [ "$RC" = 0 ] && [ "$VERS2" = "0.2.0" ] && [ "$SEKCIJ" = "2" ] \
-       && printf '%s' "$TEGI2" | grep -q "v0.1.0" \
-       && printf '%s' "$TEGI2" | grep -q "v0.2.0"; then
+       && grep -q "v0.1.0" <<< "$TEGI2" \
+       && grep -q "v0.2.0" <<< "$TEGI2"; then
         echo "  ок    второй релиз: новый механизм дал минор $VERS2, тегов 2, секций в журнале 2"
     else
         echo "  ПЛОХО второй релиз: код $RC, версия «$VERS2», теги «$TEGI2», секций $SEKCIJ"; ok=0
@@ -2005,8 +2005,8 @@ PY
     echo 1 > "$T/здоровый/typical-rc"
     OUT=$(proba_publ "$T/здоровый"); RC=$?
     rm -f "$T/здоровый/typical-rc"
-    if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -q 'типовая чистая копия' \
-       && printf '%s' "$OUT" | grep -q 'новая красная «изоляция tmux»: свой файл копии' \
+    if [ "$RC" != 0 ] && grep -q 'типовая чистая копия' <<< "$OUT" \
+       && grep -q 'новая красная «изоляция tmux»: свой файл копии' <<< "$OUT" \
        && grep -q 'VERSION' "$T/здоровый/typical-args" \
        && [ "$(kommitov "$T/здоровый/удалённый.git")" = "$BYLO" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: новая красная типовой копии — отказ с именем и причиной, push не звался"
@@ -2028,7 +2028,7 @@ PY
     rm -f "$T/слово6г/typical-args"; zapis_propuska -60 3600 > "$T/слово6г/publish-gates-waiver.json"
     OUT=$(proba_publ "$T/слово6г"); RC=$?
     if [ "$RC" = 0 ] && [ ! -f "$T/слово6г/typical-args" ] \
-       && printf '%s' "$OUT" | grep -q 'замок 6г · пропущен по слову владельца «без прогона полного»' \
+       && grep -q 'замок 6г · пропущен по слову владельца «без прогона полного»' <<< "$OUT" \
        && grep -q 'типовая копия (6г) пропущена по слову' "$T/слово6г/publish.log"; then
         echo "  ок    замок 6г: годная запись о пропуске — судья не зван, выпуск ушёл, след в журнале"
     else echo "  ПЛОХО годная запись не сняла 6г: код $RC, ${OUT: -160}"; ok=0; fi
@@ -2049,7 +2049,7 @@ PY
     # Тег — обещание версии. Ветка не уехала — тега быть не должно: иначе на
     # удалённом появилась бы метка на коммит, которого там нет.
     TEGI_POSLE=$(git -C "$T/здоровый/удалённый.git" tag -l 'v*' | tr '\n' ' ')
-    if [ "$RC" != 0 ] && printf '%s' "$OUT" | grep -qi 'расхожд' \
+    if [ "$RC" != 0 ] && grep -qi 'расхожд' <<< "$OUT" \
        && [ "$(kommitov "$T/здоровый/удалённый.git")" = "$BYLO" ] \
        && [ "$TEGI_POSLE" = "$TEGI" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: расхождение веток — отказ, история не переписана, тега нет"
@@ -2082,7 +2082,7 @@ PY
     TEGI_POVTOR=$(git -C "$T/повтор/удалённый.git" tag -l 'v*' | tr '\n' ' ')
     VERS_POVTOR=$(tr -d '[:space:]' < "$T/повтор/сборка/VERSION" 2>/dev/null)
     if [ "$RC" = 0 ] && [ "$(kommitov "$T/повтор/удалённый.git")" -ge 1 ] \
-       && printf '%s' "$TEGI_POVTOR" | grep -q "v$VERS_POVTOR"; then
+       && grep -q "v$VERS_POVTOR" <<< "$TEGI_POVTOR"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: повтор после упавшей отправки дожал релиз v$VERS_POVTOR"
     else
         echo "  ПЛОХО повтор не отправил: код $RC, коммитов $(kommitov "$T/повтор/удалённый.git"), теги «$TEGI_POVTOR», версия «$VERS_POVTOR», ${OUT:0:90}"; ok=0
@@ -2099,7 +2099,7 @@ PY
     TEGI_STALO=$(git -C "$T/призрак/удалённый.git" tag -l 'v*' | tr '\n' ' ')
     if [ "$RC" = 0 ] && [ "$(kommitov "$T/призрак/удалённый.git")" = "$BYLO" ] \
        && [ "$TEGI_STALO" = "$TEGI_BYLO" ] \
-       && printf '%s' "$OUT" | grep -q 'публиковать нечего'; then
+       && grep -q 'публиковать нечего' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: изменений нет — второго релиза не выпущено (теги $TEGI_STALO)"
     else
         echo "  ПЛОХО призрачный релиз: код $RC, теги было «$TEGI_BYLO» стало «$TEGI_STALO», ${OUT:0:90}"; ok=0
@@ -2115,7 +2115,7 @@ PY
     git -C "$T/беззаписи/пакет" add -A
     git -C "$T/беззаписи/пакет" -c user.name=t -c user.email=t@t commit -qm ещё
     OUT=$(proba_publ "$T/беззаписи"); RC=$?
-    if [ "$RC" != 0 ] && [ "$BYLO" = 1 ] && printf '%s' "$OUT" | grep -q 'уже выходила' \
+    if [ "$RC" != 0 ] && [ "$BYLO" = 1 ] && grep -q 'уже выходила' <<< "$OUT" \
        && [ "$(kommitov "$T/беззаписи/удалённый.git")" = "$BYLO" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: релиз без новой записи простым языком — отказ, наружу не уехало"
     else
@@ -2151,8 +2151,8 @@ PY
     OUT=$(proba_proverki "$T/номер")
     # Чек-лист идёт первым шагом и спрашивает согласие без просьбы кнопки (судья стенда лишь
     # оставляет след) — след согласия здесь не судится, судится отказ до ворот с обоими номерами.
-    if printf '%s' "$OUT" | grep -q 'номер выпуска: v0.1.0' && printf '%s' "$OUT" | grep -q 'замок 6в — .*0\.2\.0.*v0\.1\.0' \
-       && ! printf '%s' "$OUT" | grep -q 'rc=0'; then
+    if grep -q 'номер выпуска: v0.1.0' <<< "$OUT" && grep -q 'замок 6в — .*0\.2\.0.*v0\.1\.0' <<< "$OUT" \
+       && ! grep -q 'rc=0' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: --проверка: запись называет не тот номер — красный 6в с обоими номерами, до кнопки"
     else echo "  ПЛОХО номер в заметках не сверен до кнопки: $(printf '%s' "$OUT" | tail -4 | tr '\n' ' ')"; ok=0; fi
     # Манифест прошлого выпуска в общем каталоге сборки — опора строки «меняются
@@ -2170,8 +2170,8 @@ PY
     proba_dvor "$T/проверка"
     proba_manifest "$T/проверка"
     OUT=$(proba_proverki "$T/проверка")
-    if printf '%s' "$OUT" | grep -q 'номер выпуска: v0.1.0' \
-       && printf '%s' "$OUT" | grep -q 'замок 6в · заметки выпуска простым языком есть' \
+    if grep -q 'номер выпуска: v0.1.0' <<< "$OUT" \
+       && grep -q 'замок 6в · заметки выпуска простым языком есть' <<< "$OUT" \
        && [ -e "$T/проверка/согласие-звали" ]; then
         echo "  ок    --проверка: заметки и номер судятся до кнопки, затем спрашивается согласие"
     else echo "  ПЛОХО --проверка не судит заметки до кнопки: $(printf '%s' "$OUT" | tail -4 | tr '\n' ' ')"; ok=0; fi
@@ -2184,7 +2184,7 @@ PY
     printf 'исключить: [\n' > "$T/несборка/пакет/harness/config/public-build.yaml"
     git -C "$T/несборка/пакет" -c user.name=t -c user.email=t@t commit -qam "сломанный конфиг сборки"
     OUT=$(proba_proverki "$T/несборка")
-    if printf '%s' "$OUT" | grep -q 'замок 4 (сборка) — сборка не прошла' && printf '%s' "$OUT" | grep -q 'rc=1'; then
+    if grep -q 'замок 4 (сборка) — сборка не прошла' <<< "$OUT" && grep -q 'rc=1' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: ранняя сборка упала — отказ с причиной до кнопки"
     else echo "  ПЛОХО упавшая ранняя сборка не отказала: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
 
@@ -2211,7 +2211,7 @@ PY
     OUT=$(proba_stend "$T/боевой" "$SUDYA_ZAMOK")
     AFTER_RUN=$(queue_takes_lock "$T/боевой" >/dev/null 2>&1; echo $?)
     kill "$(cat "$T/боевой/сирота" 2>/dev/null)" 2>/dev/null
-    if printf '%s' "$OUT" | grep -q 'замок очереди держится' && [ "$AFTER_RUN" = 0 ]; then
+    if grep -q 'замок очереди держится' <<< "$OUT" && [ "$AFTER_RUN" = 0 ]; then
         echo "  ок    боевой ход: ворота зовутся под замком очереди, после выхода замок свободен при живом потомке"
     else echo "  ПЛОХО боевой ход и замок очереди: take_lock после выхода $AFTER_RUN; $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     if sborka_ne_tronuta "$T/боевой"; then
@@ -2222,8 +2222,8 @@ PY
     proba_dvor "$T/предел"
     printf 'MERGE_QUEUE_WAIT_MIN="0.5"\n' >> "$T/предел/харнес.conf"
     OUT=$(proba_stend "$T/предел" "$SUDYA_NET")
-    if printf '%s' "$OUT" | grep -q 'MERGE_QUEUE_WAIT_MIN=«0.5».*целое число минут' && printf '%s' "$OUT" | grep -q 'rc=2' \
-       && ! printf '%s' "$OUT" | grep -qi 'syntax\|синтакс' && [ ! -e "$T/предел/согласие-звали" ]; then
+    if grep -q 'MERGE_QUEUE_WAIT_MIN=«0.5».*целое число минут' <<< "$OUT" && grep -q 'rc=2' <<< "$OUT" \
+       && ! grep -qi 'syntax\|синтакс' <<< "$OUT" && [ ! -e "$T/предел/согласие-звали" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: дробный предел ожидания очереди — понятный отказ, кнопку не просили"
     else echo "  ПЛОХО дробный предел очереди: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
 
@@ -2303,8 +2303,8 @@ SH
     S0=$(git -C "$PD/проект" rev-parse HEAD~3); S1=$(git -C "$PD/проект" rev-parse HEAD~2)
     S2=$(git -C "$PD/проект" rev-parse HEAD~1); S3=$(git -C "$PD/проект" rev-parse HEAD)
     OUT=$(proba_poezd_vorota "$PD" "$S0" "$S2")
-    if printf '%s' "$OUT" | grep -q 'rc=0 состояние= ворота=зелёные' \
-       && printf '%s' "$OUT" | grep -q "замок 1 · ворота поезда: диапазон ${S0:0:8}..${S2:0:8}, выбрано 1, красных 0, ядро зелёное, секунд [0-9]" \
+    if grep -q 'rc=0 состояние= ворота=зелёные' <<< "$OUT" \
+       && grep -q "замок 1 · ворота поезда: диапазон ${S0:0:8}..${S2:0:8}, выбрано 1, красных 0, ядро зелёное, секунд [0-9]" <<< "$OUT" \
        && grep -qx 'gates --только правленая --всё' "$PD/звали" && grep -qx "ядро $S0..$S2" "$PD/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — красное вне диапазона не останавливает, выбор по диапазону и ядро"
     else echo "  ПЛОХО поезд: красное вне диапазона: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ') | $(tr '\n' ' ' < "$PD/звали" 2>/dev/null)"; ok=0; fi
@@ -2314,19 +2314,19 @@ SH
     echo 1 > "$PD/ядро-код"
     OUT=$(proba_poezd_vorota "$PD" "$S0" "$S2")
     rm -f "$PD/ядро-код"
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=красное ядро' && printf '%s' "$OUT" | grep -q 'ОТКАЗ: красное ядро — «секреты по диапазону»' \
+    if grep -q 'rc=1 состояние=красное ядро' <<< "$OUT" && grep -q 'ОТКАЗ: красное ядро — «секреты по диапазону»' <<< "$OUT" \
        && ! grep -q '^gates' "$PD/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — красное ядро останавливает, выбор не гоняется"
     else echo "  ПЛОХО поезд: красное ядро: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     touch "$PD/медленно"
     OUT=$(proba_poezd_vorota "$PD" "$S0" "$S2")
     rm -f "$PD/медленно"
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=не дошли' && printf '%s' "$OUT" | grep -q 'ворота поезда не дошли' \
-       && ! printf '%s' "$OUT" | grep -q 'красные в выборе'; then
+    if grep -q 'rc=1 состояние=не дошли' <<< "$OUT" && grep -q 'ворота поезда не дошли' <<< "$OUT" \
+       && ! grep -q 'красные в выборе' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — выбор дольше потолка: «не дошли», а не «красные» и не «зелёные»"
     else echo "  ПЛОХО поезд: выбор дольше потолка: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     OUT=$(proba_poezd_vorota "$PD" "$S2" "$S3")
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=красный выбор' && printf '%s' "$OUT" | grep -q 'красные в выборе: старая красная'; then
+    if grep -q 'rc=1 состояние=красный выбор' <<< "$OUT" && grep -q 'красные в выборе: старая красная' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — красное в диапазоне останавливает срез с именем проверки"
     else echo "  ПЛОХО поезд: красное в диапазоне: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     # Красная под годной карточкой карантина срез не держит, но и не прячется: имя — в замке 1,
@@ -2334,27 +2334,27 @@ SH
     touch "$PD/карантин"
     OUT=$(proba_poezd_vorota "$PD" "$S2" "$S3")
     rm -f "$PD/карантин"
-    if printf '%s' "$OUT" | grep -q 'rc=0 состояние= ворота=зелёные' \
-       && printf '%s' "$OUT" | grep -q 'красных 0, в карантине 1: старая красная, ядро' \
-       && printf '%s' "$OUT" | grep -q 'красных=0 карантин=1: старая красная$' \
-       && ! printf '%s' "$OUT" | grep -q 'ОТКАЗ'; then
+    if grep -q 'rc=0 состояние= ворота=зелёные' <<< "$OUT" \
+       && grep -q 'красных 0, в карантине 1: старая красная, ядро' <<< "$OUT" \
+       && grep -q 'красных=0 карантин=1: старая красная$' <<< "$OUT" \
+       && ! grep -q 'ОТКАЗ' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — красная в карантине срез не держит, но названа: замок 1 и поля хода"
     else echo "  ПЛОХО поезд: красная в карантине: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     # Код ворот ≠ 0 при всех красных под карантином — беда самого карантина, а не «чисто»: ход отказывает.
     touch "$PD/карантин-беда"
     OUT=$(proba_poezd_vorota "$PD" "$S2" "$S3")
     rm -f "$PD/карантин-беда"
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=красный выбор' \
-       && printf '%s' "$OUT" | grep -q 'красные в выборе: код ворот без имён' \
-       && printf '%s' "$OUT" | grep -q 'красных=0 карантин=1: старая красная$'; then
+    if grep -q 'rc=1 состояние=красный выбор' <<< "$OUT" \
+       && grep -q 'красные в выборе: код ворот без имён' <<< "$OUT" \
+       && grep -q 'красных=0 карантин=1: старая красная$' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — все красные в карантине, но код ворот ненулевой: ход отказывает"
     else echo "  ПЛОХО поезд: беда карантина: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     touch "$PD/карантин-просрочен"
     OUT=$(proba_poezd_vorota "$PD" "$S2" "$S3")
     rm -f "$PD/карантин-просрочен"
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=красный выбор' \
-       && printf '%s' "$OUT" | grep -q 'красные в выборе: старая красная — срез не едет' \
-       && printf '%s' "$OUT" | grep -q 'красных=1 карантин=0:'; then
+    if grep -q 'rc=1 состояние=красный выбор' <<< "$OUT" \
+       && grep -q 'красные в выборе: старая красная — срез не едет' <<< "$OUT" \
+       && grep -q 'красных=1 карантин=0:' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — красная с просроченным карантином останавливает срез"
     else echo "  ПЛОХО поезд: просроченный карантин: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     # Имена карантина — в просьбе кнопки.
@@ -2374,14 +2374,14 @@ PY
         echo "  ок    поезд — просьба кнопки называет карантинные красные («в карантине K: имена»)"
     else echo "  ПЛОХО просьба кнопки не называет карантин: $(printf '%s' "$ASKTXT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     OUT=$(proba_poezd_vorota "$PD" "$S1" "$S2")
-    if printf '%s' "$OUT" | grep -q 'rc=0' && printf '%s' "$OUT" | grep -q 'выбрано 0, красных 0' \
+    if grep -q 'rc=0' <<< "$OUT" && grep -q 'выбрано 0, красных 0' <<< "$OUT" \
        && ! grep -q '^gates' "$PD/звали"; then
         echo "  ок    поезд — диапазон без задетых проверок: «выбрано 0», ворота не гоняются"
     else echo "  ПЛОХО поезд: пустой выбор: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     touch "$PD/ядро-медленно"
     OUT=$(proba_poezd_vorota "$PD" "$S0" "$S2")
     rm -f "$PD/ядро-медленно"
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=не дошли ворота=не дошли ядро=не дошло: секреты по диапазону' \
+    if grep -q 'rc=1 состояние=не дошли ворота=не дошли ядро=не дошло: секреты по диапазону' <<< "$OUT" \
        && ! grep -q '^gates' "$PD/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — ядро дольше потолка: «не дошли», выбор не гоняется"
     else echo "  ПЛОХО поезд: ядро дольше потолка: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2398,7 +2398,7 @@ PY
     proba_vlit a.sh 1
     OUT=$(proba_poezd_vorota "$PK" "$K0" "$K2")
     VLITO=$(git -C "$PK/проект" log -1 --format=%s)
-    if printf '%s' "$OUT" | grep -q 'rc=0 состояние= ворота=зелёные' && [ "$VLITO" = "очередь: a.sh" ] \
+    if grep -q 'rc=0 состояние= ворота=зелёные' <<< "$OUT" && [ "$VLITO" = "очередь: a.sh" ] \
        && grep -qx 'gates --только правленая --всё' "$PK/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — поломка, влитая в проект во время ворот, не красит срез"
     else echo "  ПЛОХО поезд: поломка после среза судилась: «$VLITO» $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2406,7 +2406,7 @@ PY
     OUT=$(proba_poezd_vorota "$PK" "$K2" "$K3")
     rm -f "$PK/во-время-ядра"
     DEREVYA=$(git -C "$PK/проект" worktree list --porcelain | grep -c '^worktree ')
-    if printf '%s' "$OUT" | grep -q 'rc=1 состояние=красный выбор' && printf '%s' "$OUT" | grep -q 'красные в выборе: старая красная' \
+    if grep -q 'rc=1 состояние=красный выбор' <<< "$OUT" && grep -q 'красные в выборе: старая красная' <<< "$OUT" \
        && [ "$(git -C "$PK/проект" log -1 --format=%s)" = "очередь: old-red.sh" ] && [ "$DEREVYA" = 1 ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — починка, влитая после среза, не делает срез зелёным; дерево среза убрано"
     else echo "  ПЛОХО поезд: починка после среза судилась (деревьев $DEREVYA): $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2453,7 +2453,7 @@ SH
     printf 'touch "%s/проект/сломано" "%s/пакет/сломано"\ngit -C "%s/проект" add сломано\ngit -C "%s/проект" -c user.name=q -c user.email=q@q commit -qm "очередь: сломано"\n' \
         "$PP" "$PP" "$PP" "$PP" > "$PP/во-время-ядра"
     OUT=$(PACKAGE_VIEW="$PP/вид-пакета" proba_poezd_vorota "$PP" "$P0" "$P2")
-    if printf '%s' "$OUT" | grep -q 'rc=0 состояние= ворота=зелёные' && [ -e "$PP/пакет/сломано" ] \
+    if grep -q 'rc=0 состояние= ворота=зелёные' <<< "$OUT" && [ -e "$PP/пакет/сломано" ] \
        && [ "$(git -C "$PP/проект" log -1 --format=%s)" = "очередь: сломано" ] && grep -qx 'gates --только правленая --всё' "$PP/звали"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — проверка по паспорту и по каталогу пакета судит срез: поломка, влитая в живые проект и пакет во время ворот, не красит срез"
     else echo "  ПЛОХО поезд: проверка по паспорту судила живое: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ') | $(tr '\n' ' ' < "$PP/звали" 2>/dev/null)"; ok=0; fi
@@ -2482,9 +2482,9 @@ PY
              rm -rf "$PACKAGE_VIEW"; exit "$rc" ) 2>&1 ); RC=$?
     OPUBL=$(git -C "$T/срез/удалённый.git" -c core.quotepath=false ls-tree -r --name-only master 2>/dev/null)
     SOOBSH=$(git -C "$T/срез/удалённый.git" log -1 --format=%s master 2>/dev/null)
-    if [ "$RC" = 0 ] && [ -n "$PREDMET_SREZA" ] && printf '%s\n' "$OPUBL" | grep -qx 'harness/demons/srez.sh' \
-       && ! printf '%s\n' "$OPUBL" | grep -q 'posle-sreza.txt' \
-       && printf '%s' "$SOOBSH" | grep -q "$(git -C "$T/срез/пакет" rev-parse --short "$SREZ")"; then
+    if [ "$RC" = 0 ] && [ -n "$PREDMET_SREZA" ] && grep -qx 'harness/demons/srez.sh' <<< "$OPUBL" \
+       && ! grep -q 'posle-sreza.txt' <<< "$OPUBL" \
+       && grep -q "$(git -C "$T/срез/пакет" rev-parse --short "$SREZ")" <<< "$SOOBSH"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — согласие на срез переживает сдвиг пакета, опубликован срез, а не HEAD"
     else echo "  ПЛОХО поезд: согласие на срез: код $RC, «$SOOBSH», $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
 
@@ -2517,8 +2517,8 @@ PY
     rm -f "$PD/звали"
     OUT=$(proba_posadka 5)
     rm -f "$PD/поезд-путь"
-    if grep -qx 'очередь во время ворот: 0' "$PD/звали" 2>/dev/null && printf '%s' "$OUT" | grep -q 'замок очереди слияния взят' \
-       && printf '%s' "$OUT" | grep -q "срез: проект $S3"; then
+    if grep -qx 'очередь во время ворот: 0' "$PD/звали" 2>/dev/null && grep -q 'замок очереди слияния взят' <<< "$OUT" \
+       && grep -q "срез: проект $S3" <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — замок очереди взят на срез и отпущен: во время ворот очередь берёт замок"
     else echo "  ПЛОХО поезд: замок очереди во время ворот: $(tr '\n' ' ' < "$PD/звали" 2>/dev/null) | $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     if grep -qx 'поезд во время ворот: 1' "$PD/звали" 2>/dev/null; then
@@ -2539,15 +2539,15 @@ PY
     OUT=$(proba_posadka 600)
     wait "$HOLDER_PID"
     if [ "$(cat "$T/метка-при-ожидании" 2>/dev/null)" = нет ] && [ -s "$T/метка-выпуска" ] \
-       && printf '%s' "$OUT" | grep -q 'замок очереди слияния взят'; then
+       && grep -q 'замок очереди слияния взят' <<< "$OUT"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд ждёт замок очереди без метки выпуска — слиятель получает место, метка после замка"
     else echo "  ПЛОХО поезд: метка выпуска при ожидании замка «$(cat "$T/метка-при-ожидании" 2>/dev/null)», после — $([ -s "$T/метка-выпуска" ] && echo есть || echo нет)"; ok=0; fi
     rm -f "$PD/звали"
     hold_lock "$T/журнал-поезда/$MERGE_QUEUE_LOCK_NAME" "$T"
     OUT=$(proba_posadka 1)
     release_held "$T"
-    if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'очередь слияния занята' \
-       && ! printf '%s' "$OUT" | grep -q 'срез: проект' && ! grep -q '^ядро' "$PD/звали" 2>/dev/null; then
+    if grep -q 'rc=1' <<< "$OUT" && grep -q 'очередь слияния занята' <<< "$OUT" \
+       && ! grep -q 'срез: проект' <<< "$OUT" && ! grep -q '^ядро' "$PD/звали" 2>/dev/null; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — очередь сливает: срез не режется, пока пара проект/пакет движется"
     else echo "  ПЛОХО поезд: срез при занятой очереди: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
     rm -f "$PD/очередь-путь"
@@ -2561,8 +2561,8 @@ PY
     rm -f "$PD/звали"
     OUT=$(proba_posadka 5 "$T/журнал-замок")
     release_held "$T"
-    if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'поезд уже идёт' \
-       && ! printf '%s' "$OUT" | grep -q 'срез: проект' && ! printf '%s' "$OUT" | grep -q 'замок очереди слияния взят' \
+    if grep -q 'rc=1' <<< "$OUT" && grep -q 'поезд уже идёт' <<< "$OUT" \
+       && ! grep -q 'срез: проект' <<< "$OUT" && ! grep -q 'замок очереди слияния взят' <<< "$OUT" \
        && ! grep -q '^ядро' "$PD/звали" 2>/dev/null && [ -e "$ZHIVOE/.git" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — второй ход при идущем первом: отказ «поезд уже идёт» до среза, дерево первого хода цело"
     else echo "  ПЛОХО поезд: второй ход при занятом замке поезда (дерево первого хода: $([ -e "$ZHIVOE/.git" ] && echo цело || echo СНЯТО)): $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2607,7 +2607,7 @@ PY
                   "{\"состояние\": \"выпущен\", \"тег\": \"$TEG_SREZA\", \"срез_проекта\": \"HEAD\"}||прошлый выпуск — имя ссылки, а не sha"; do
         IFS='|' read -r STROKA DOVOD CHTO <<< "$PODLOG"
         OUT=$(proba_podlog "$T/журнал-подлог-$RANDOM" "$STROKA" "$DOVOD")
-        if printf '%s' "$OUT" | grep -q 'rc=1' && printf '%s' "$OUT" | grep -q 'не коммит проекта' \
+        if grep -q 'rc=1' <<< "$OUT" && grep -q 'не коммит проекта' <<< "$OUT" \
            && [ ! -e "$VNEDRENO" ] && ! grep -q '^ядро' "$PD/звали" 2>/dev/null; then
             echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — подлог журнала ($CHTO): отказ, команда не исполнена"
         else echo "  ПЛОХО поезд: подлог журнала ($CHTO): $([ -e "$VNEDRENO" ] && echo 'ВНЕДРЕНО') $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2631,7 +2631,7 @@ import door_subjects
 print(door_subjects.publish_subject(sys.argv[2], sys.argv[3], "jig", "master", sys.argv[4], sys.argv[5]))
 PY
 )
-    if printf '%s' "$OUT" | grep -q 'rc=0' && [ "${PREDMET_HODA%% *}" = "$SREZ_HODA" ] \
+    if grep -q 'rc=0' <<< "$OUT" && [ "${PREDMET_HODA%% *}" = "$SREZ_HODA" ] \
        && [ "$(git -C "$T/срез/пакет" rev-parse HEAD)" != "$SREZ_HODA" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд — пакет ушёл за время ворот: кнопка в том же ходе просится на срез"
     else echo "  ПЛОХО поезд: дверь не видит зелёных ворот хода: «${PREDMET_HODA:0:160}» $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"; ok=0; fi
@@ -2768,12 +2768,12 @@ PY
         esac
         OUT=$(proba_poezd_hod "$PC" "$SUDYA_POEZDA")
         if [ "$SLUCHAJ" != снятое ] && [ "$SLUCHAJ" != стоп ]; then
-            if printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST"; then
+            if grep -qF "$ZAMOK2_EST" <<< "$OUT"; then
                 echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — запись «$SLUCHAJ», «Стопа» нет: замок 2 открыт без кнопки"
             else echo "  ПЛОХО поезд целиком: запись «$SLUCHAJ» без «Стопа» не открыла замок 2: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
-        elif ! printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST" && printf '%s' "$OUT" | grep -q '^ОТКАЗ:' \
-             && printf '%s' "$OUT" | grep -q 'ворота не начаты' && printf '%s' "$OUT" | grep -q 'согласия поезда' \
-             && ! printf '%s' "$OUT" | grep -q 'замок 1 · ворота поезда'; then
+        elif ! grep -qF "$ZAMOK2_EST" <<< "$OUT" && grep -q '^ОТКАЗ:' <<< "$OUT" \
+             && grep -q 'ворота не начаты' <<< "$OUT" && grep -q 'согласия поезда' <<< "$OUT" \
+             && ! grep -q 'замок 1 · ворота поезда' <<< "$OUT"; then
             echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — согласие «$SLUCHAJ»: чек-лист отказал по замку 3 до ворот"
         else echo "  ПЛОХО поезд целиком: согласие «$SLUCHAJ» не остановило поезд до ворот: $(printf '%s' "$OUT" | grep -E 'ОТКАЗ|замок|согласи' | tail -4 | tr '\n' ' ')"; ok=0; fi
     done
@@ -2782,9 +2782,9 @@ PY
     proba_poezd_celikom "$PC"
     OUT=$(proba_poezd_hod "$PC" "$SUDYA_DA")
     ITOG3=$(printf '%s\n' "$OUT" | grep '^замок 3 ·' | tail -1)
-    if printf '%s' "$OUT" | grep -q 'hr.поезд-непроверенная' \
-       && ! printf '%s' "$OUT" | grep -q 'все задачи диапазона проверены владельцем' \
-       && printf '%s' "$ITOG3" | grep -q 'поезд' && printf '%s' "$ITOG3" | grep -qw '1'; then
+    if grep -q 'hr.поезд-непроверенная' <<< "$OUT" \
+       && ! grep -q 'все задачи диапазона проверены владельцем' <<< "$OUT" \
+       && grep -q 'поезд' <<< "$ITOG3" && grep -qw '1' <<< "$ITOG3"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд целиком — замок 3 огласил непроверенное, «все проверены» не сказано, итог поезда с числом 1"
     else echo "  ПЛОХО поезд целиком: замок 3 (итог «$ITOG3»): $(printf '%s' "$OUT" | grep -E 'замок 3|•|ОТКАЗ' | tail -5 | tr '\n' ' ')"; ok=0; fi
     # F10: оглашение непроверенного держит ОСНОВАНИЕ замка 2, а не флаг --поезд. Допуск поезда
@@ -2797,23 +2797,31 @@ PY
     BYLO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
     OUT=$(proba_stend "$PC" "$SUDYA_POEZDA" --поезд)
     STALO=$(git -C "$PC/удалённый.git" rev-parse --verify -q refs/heads/master)
-    if printf '%s' "$OUT" | grep -q '^ОТКАЗ:.*ворота не начаты' \
-       && printf '%s' "$OUT" | grep -q 'без согласия поезда' \
-       && printf '%s' "$OUT" | grep -q 'hr.поезд-непроверенная' \
-       && ! printf '%s' "$OUT" | grep -q 'замок 3 · поезд: уезжает' \
-       && printf '%s' "$OUT" | grep -qx 'rc=1' && [ -n "$BYLO" ] && [ "$BYLO" = "$STALO" ]; then
+    if grep -q '^ОТКАЗ:.*ворота не начаты' <<< "$OUT" \
+       && grep -q 'без согласия поезда' <<< "$OUT" \
+       && grep -q 'hr.поезд-непроверенная' <<< "$OUT" \
+       && ! grep -q 'замок 3 · поезд: уезжает' <<< "$OUT" \
+       && grep -qx 'rc=1' <<< "$OUT" && [ -n "$BYLO" ] && [ "$BYLO" = "$STALO" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: поезд без согласия поезда, замок 2 открыт ручкой — замок 3 отказал, публичная ветка стоит"
     else echo "  ПЛОХО поезд без согласия поезда: непроверенное не остановлено (удалённый ${BYLO:0:8} → ${STALO:0:8}): $(printf '%s' "$OUT" | grep -E 'замок [23]|•|ОТКАЗ|rc=' | tail -6 | tr '\n' ' ')"; ok=0; fi
     # F10, контроль: годное согласие поезда у настоящего судьи — замок 3 оглашает непроверенное.
     PC="$T/поезд-согласие-замок3"
     proba_poezd_celikom "$PC"
     OUT=$(proba_poezd_hod "$PC" "$SUDYA_POEZDA")
-    if printf '%s' "$OUT" | grep -qF "$ZAMOK2_EST" \
-       && printf '%s' "$OUT" | grep -q '^замок 3 · поезд: непроверенных 1' \
-       && ! printf '%s' "$OUT" | grep -q '^ОТКАЗ' && printf '%s' "$OUT" | grep -qx 'rc=0'; then
+    if grep -qF "$ZAMOK2_EST" <<< "$OUT" \
+       && grep -q '^замок 3 · поезд: непроверенных 1' <<< "$OUT" \
+       && ! grep -q '^ОТКАЗ' <<< "$OUT" && grep -qx 'rc=0' <<< "$OUT"; then
         echo "  ок    поезд целиком: годное согласие поезда у настоящего судьи — замок 3 оглашает непроверенное"
     else echo "  ПЛОХО поезд с годным согласием: замок 3 не огласил: $(printf '%s' "$OUT" | grep -E 'замок [23]|•|ОТКАЗ|rc=' | tail -6 | tr '\n' ' ')"; ok=0; fi
     rm -rf "$T"
+
+    # Под pipefail текст из printf трубой в grep -q — ложно красная проверка: grep
+    # выходит на первом совпадении, printf ловит SIGPIPE, труба — 141 (8 из 3000
+    # в воротах поезда без вины кода). Текст — через <<<.
+    TRUBA=$(sed -n '/^if \[ "${1:-}" = "--selftest" \]/,/^    PUTEJ=/p' "$0" | grep -nE 'printf [^|]*[|] *grep -[a-zA-Z]*q' || true)
+    if [ -z "$TRUBA" ]; then
+        echo "  ок    проверки самотеста кормят grep -q через <<<, не трубой — нет ложных 141 под pipefail"
+    else echo "  ПЛОХО проверки самотеста кормят grep -q трубой (SIGPIPE → 141): $(head -3 <<< "$TRUBA" | tr '\n' ' ')"; ok=0; fi
 
     PUTEJ=$(grep -c '^\s*echo "  ок    ' "$0" || true)
     [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: $PUTEJ путей, первым — больной случай"; exit 0; }
