@@ -14,6 +14,8 @@
   * одна wip без трейлера — судится на pre-commit, как прежде;
   * очередь слияний (commit-msg нет): трейлеры ветки приходят переменной
     HARNESS_PIPELINE_DEV_MAP; пустая — отказ сразу, без откладывания;
+  * хакатон активен, трейлера нет: коммит только память/ проходит, путь вне
+    память/ — отказ с подсказкой «Dev-Map: <id>»;
   * merge-queue.branch_trailers берёт id только из коммитов ветки.
 
 Окружение своё: git-репозиторий во временном каталоге с копией scripts/,
@@ -23,6 +25,7 @@ MERGE_QUEUE_UNDER_TEST — путь к merge-queue.py (рядом с ним ну
 
     python3 scripts/test_pipeline_trailer_card.py
 """
+import datetime as dt
 import importlib.util
 import os
 import shutil
@@ -183,6 +186,33 @@ def gate_cases():
                 (1, True, True), (pre, "wip — 5" in out, "Dev-Map: <id>" in out))
 
 
+def memory_cases():
+    """Хакатон активен, трейлера нет: коммит одной памяти (все пути в память/) не встаёт за
+    трейлером, любой путь вне память/ — встаёт, как прежде (решение оркестратора 12.12)."""
+    future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).isoformat(timespec="seconds")
+    CONF.write_text(CONF.read_text(encoding="utf-8") + f'HACKATHON_UNTIL="{future}"\n',
+                    encoding="utf-8")
+    hackathon_wip = card("hr.h").replace("уровень: крупная", "уровень: хакатон")
+    (REPO / "dev-map.yaml").write_text(map_text([hackathon_wip, card("hr.p", "plan")]),
+                                       encoding="utf-8")
+    git("add", "dev-map.yaml")
+    git("commit", "-qm", "карта хакатона")
+    message_file = WORK / "memory-message.txt"
+    message_file.write_text("запись памяти без трейлера\n", encoding="utf-8")
+    for name, paths, want in (("только память/", ["память/запись.md"], 0),
+                              ("память/ и docs/", ["память/вторая.md", "docs/x.md"], 1),
+                              ("только docs/", ["docs/y.md"], 1)):
+        for path in paths:
+            (REPO / path).parent.mkdir(exist_ok=True)
+            (REPO / path).write_text(f"правка {name}\n", encoding="utf-8")
+            git("add", path)
+        code, out = stage(["--commit-msg", str(message_file)], dict(os.environ))
+        cases.check(f"Т-11 хакатон активен, без трейлера, {name}: код {want}"
+                    + ("" if want == 0 else ", подсказка «Dev-Map: hr.h»"),
+                    (want, want == 1), (code, "Dev-Map: hr.h" in out))
+        git("commit", "-qm", f"случай {name}")
+
+
 def queue_cases():
     queue = os.environ.get("MERGE_QUEUE_UNDER_TEST") or HERE / "merge-queue.py"
     spec = importlib.util.spec_from_file_location("merge_queue_probe", queue)
@@ -207,6 +237,7 @@ def queue_cases():
 def main():
     try:
         gate_cases()
+        memory_cases()
         queue_cases()
     finally:
         shutil.rmtree(WORK, ignore_errors=True)

@@ -145,6 +145,13 @@
   # одной проверки записи пропуска и удаляется сразу; срок отходов (2 ч давлением)
   # живой файл не застанет, остаётся только от убитого хода.
   - "publish-waiver-"
+  # Пробы 05–11.12: каждая убирает свой каталог сама (TemporaryDirectory, rmtree);
+  # оборванный прогон оставляет отход.
+  - "acct-live-"              # scripts/test_account_auto_live_limit.py:271
+  - "modswitch-"              # scripts/test_module_switch.py:69
+  - "module-coverage-"        # scripts/test_check_module_coverage.py:74
+  - "update-config-keys-"     # scripts/test_update_config_keys.py:165
+  - "update-finding-door-"    # scripts/test_update_finding_door.py:54
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -187,6 +194,7 @@
   - "shift-port-probe."
   - "warden-speed."
   - "pd-isolated-"
+  - "git-"                    # scripts/test_update_layout_commit.py:493, dir=STAND
   # Слово или точка в конце: префикс реестра отходов — имя пробы с дефисом, слово съело бы чужое.
   - "след-"
   - "доска-"

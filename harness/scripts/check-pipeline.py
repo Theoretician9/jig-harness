@@ -2397,7 +2397,7 @@ def _trailer_present_or_door(maps):
     """Коммит без трейлера Dev-Map при активном режиме: пускает только дверь с причиной."""
     mode_cards = [task_id for task_id in dict.fromkeys([*maps[0], *maps[1]])
                   if _is_hackathon_anywhere(task_id, *maps)]
-    if not mode_cards or not hackathon.active():
+    if not mode_cards or not hackathon.active() or _memory_only_commit():
         return True
     if дверь_открыта(", ".join(mode_cards), "коммит без трейлера Dev-Map при режиме хакатон"):
         return True
@@ -2407,6 +2407,13 @@ def _trailer_present_or_door(maps):
         print(f"    Dev-Map: {task_id}")
     print("    Честная дверь: HARNESS_PIPELINE_FORCE=1 и HARNESS_PIPELINE_WHY='почему'.")
     return False
+
+
+def _memory_only_commit():
+    """Все пути индекса в память/: запись памяти не работа карточки, и трейлер хакатона
+    ей назвать нечего. Индекс не прочитан — не память: суд трейлера идёт как прежде."""
+    staged = _модуль_цены()._индекс()
+    return bool(staged) and all(entry["путь"].startswith("память/") for entry in staged)
 
 
 def main():
