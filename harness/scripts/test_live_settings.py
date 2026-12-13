@@ -15,12 +15,14 @@ pipeline.yaml / queue.yaml / … целиком («настройки владе
 """
 import importlib.util
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import git  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "scripts" / "lib" / "live_settings.py"
@@ -70,10 +72,6 @@ def load_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
 def package_stand(stand: Path, rel: str, versions: list) -> Path:

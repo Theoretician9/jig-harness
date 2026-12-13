@@ -25,6 +25,9 @@ from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 COMPARE = Path(os.environ.get("HARNESS_COMPARE_PACKAGE") or HERE / "compare-with-package.py")
 DEFERRED = "отложена"
 HARNESS_FILE = "scripts/tool.py"
@@ -45,9 +48,7 @@ def check(name: str, expected, actual) -> None:
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
 
 
-def git(where: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True,
-                          text=True, env={**os.environ, **GIT_ENV}).stdout
+git = git_with(strip=False, env=GIT_ENV)
 
 
 class Stand:

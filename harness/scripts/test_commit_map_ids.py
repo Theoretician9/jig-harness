@@ -30,6 +30,9 @@ import tempfile
 from pathlib import Path
 
 ЗДЕСЬ = Path(__file__).resolve().parent
+sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+from stand import git_with  # noqa: E402
+
 ГЕЙТ = Path(os.environ.get("HARNESS_COMMIT_MAP_IDS_SRC") or ЗДЕСЬ) / "check-commit-map-ids.py"
 
 КАРТОЧКА = "hr.stend-kartochka-proekta"
@@ -45,10 +48,7 @@ def случай(ok: bool, текст: str, подробно: str = "") -> None:
     print(("  ок    " if ok else "  ПЛОХО ") + текст + ("" if ok else f": {подробно}"))
 
 
-def git(проект: Path, *доводы: str) -> None:
-    subprocess.run(["git", "-C", str(проект), "-c", "user.name=стенд", "-c", "user.email=s@s",
-                    "-c", "core.hooksPath=/dev/null", *доводы],
-                   check=True, capture_output=True, text=True)
+git = git_with(config=("user.name=стенд", "user.email=s@s", "core.hooksPath=/dev/null"))
 
 
 def писать(проект: Path, путь: str, текст: str | bytes) -> None:

@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+from stand import Judge, git  # noqa: E402
 
 ROOT = config.корень_дерева(__file__)
 HERE = Path(__file__).resolve().parent
@@ -74,23 +75,8 @@ fi
 exit 99
 '''
 
-paths = 0
-failures = 0
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global paths, failures
-    paths += 1
-    if ok:
-        print(f"  ок    {name}")
-    else:
-        failures += 1
-        print(f"  ПЛОХО {name}" + (f": {detail}" if detail else ""))
-
-
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True,
-                   capture_output=True)
+judge = Judge()
+check = judge.check
 
 
 def build_stand(base: Path, hook_text: str) -> Path:
@@ -242,8 +228,9 @@ def main() -> int:
         check("строки нет: код 2", rc == 2, f"rc={rc}\n{out}")
         check("строки нет: названо имя гейта", "пайплайн" in out, out)
 
-    print(f"SELFTEST: {'зелёный' if not failures else 'КРАСНЫЙ'} ({paths} путей, неудач {failures})")
-    return 1 if failures else 0
+    print(f"SELFTEST: {'зелёный' if not judge.failures else 'КРАСНЫЙ'} "
+          f"({judge.paths} путей, неудач {judge.failures})")
+    return 1 if judge.failures else 0
 
 
 if __name__ == "__main__":

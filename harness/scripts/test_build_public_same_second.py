@@ -20,6 +20,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import git_with  # noqa: E402
+
 UNDER_TEST = Path(os.environ.get("BUILD_PUBLIC_UNDER_TEST")
                   or Path(__file__).resolve().parent / "build-public.py")
 SAME_SECOND = dict(os.environ,
@@ -37,10 +40,7 @@ def probe(ok: bool, text: str) -> None:
     print(("  ок    " if ok else "  ПЛОХО ") + text)
 
 
-def git(package: Path, *args: str, env=None) -> str:
-    return subprocess.run(["git", "-C", str(package), "-c", "user.name=t",
-                           "-c", "user.email=t@t", *args],
-                          capture_output=True, text=True, check=True, env=env).stdout.strip()
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 def commit_same_second(package: Path, text: str) -> None:

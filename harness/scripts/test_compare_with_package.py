@@ -34,29 +34,18 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import Judge, git_with  # noqa: E402
+
 GATE = Path(os.environ.get("COMPARE_WITH_PACKAGE_GATE")
             or Path(__file__).resolve().parent / "compare-with-package.py")
 JOURNAL = "docs/ИЗМЕНЕНИЯ-ПАКЕТА.md"
 SETTINGS = Path(os.environ.get("PROJECT_SETTINGS_FILE")
                 or Path(__file__).resolve().parent.parent / ".claude" / "settings.json")
 
-paths = 0
-failures = 0
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global paths, failures
-    paths += 1
-    if ok:
-        print(f"  ок    {name}")
-    else:
-        failures += 1
-        print(f"  ПЛОХО {name}" + (f": {detail}" if detail else ""))
-
-
-def git(where: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(where), "-c", "user.name=p", "-c", "user.email=p@p", *args],
-                   capture_output=True, check=True)
+judge = Judge()
+check = judge.check
+git = git_with(config=("user.name=p", "user.email=p@p"))
 
 
 def write(path: Path, text: str) -> None:
@@ -241,8 +230,8 @@ def main() -> int:
         check("здоровый: двойник закоммичен и совпадает — rc 0", rc == 0, out)
     finally:
         shutil.rmtree(base, ignore_errors=True)
-    print(f"ИТОГ: путей {paths}, провалов {failures}")
-    return 1 if failures else 0
+    print(f"ИТОГ: путей {judge.paths}, провалов {judge.failures}")
+    return 1 if judge.failures else 0
 
 
 if __name__ == "__main__":

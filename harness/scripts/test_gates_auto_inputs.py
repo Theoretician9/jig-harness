@@ -31,6 +31,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
 CACHE_PY = Path(os.environ.get("GATES_AUTO_CACHE_PY") or ROOT / "scripts/gates_cache.py")
 CHECK_LIB = Path(os.environ.get("GATES_CHECK_LIB") or ROOT / "scripts/lib/gates_check.sh")
 # Копируются как есть: разбор проверок, граф «кто зовёт», загрузчик конфига, журнал событий.
@@ -85,9 +88,7 @@ FILES = {
 CACHEABLE = ["альфа", "бета", "обход", "срез"]
 
 
-def git(where: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   check=True, capture_output=True)
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 def write(root: Path, files: dict) -> None:

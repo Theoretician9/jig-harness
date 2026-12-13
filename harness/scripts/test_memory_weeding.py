@@ -49,6 +49,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
 GATE = Path(os.environ.get("MEMORY_WEEDING_PY") or ROOT / "scripts" / "check-memory-weeding.py")
 PRECOMMIT = Path(os.environ.get("PRECOMMIT_UNDER_TEST") or Path(__file__).resolve().parent / "pre-commit-gate.sh")
 
@@ -96,8 +99,7 @@ def check(name: str, ok: bool, details: str = "") -> None:
         print(f"ПЛОХО · {name} — {details[:400]}")
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=GIT_ENV)
+git = git_with(env=GIT_ENV)
 
 
 def write(repo: Path, rel: str, lines: list[str]) -> None:

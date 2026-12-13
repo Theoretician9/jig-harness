@@ -1978,10 +1978,16 @@ def batch_size(ctx: Context) -> int:
     return min(size, ctx.batch_max)
 
 
-def next_batch_size(size: int, green: bool, ceiling: int) -> int:
-    """Размер по обстановке (владелец 29.11): зелёная пачка — следующая на 2 больше, красная —
-    вдвое меньше; ключ MERGE_QUEUE_BATCH_MAX — только потолок."""
-    return max(1, min(ceiling, size + 2 if green else size // 2))
+def next_batch_size(size: int, result: "GateResult", stop: "Stop | None", ceiling: int) -> int:
+    """Размер по обстановке (владелец 29.11): вина ветки — вдвое меньше; ворота пачки зелёные и
+    слито — на 2 больше; прочее — прежний. Красное только master'а (blameless) и отказы не ворот
+    (выпали при сборке, отказ слияния) о размере ничего не говорят: резать за них — размер сидел
+    на 3. Ключ MERGE_QUEUE_BATCH_MAX — только потолок."""
+    if set(result.guilty) - set(result.blameless):
+        size //= 2
+    elif result.green and not result.rest and stop is None:
+        size += 2
+    return max(1, min(ceiling, size))
 
 
 def union_paths(ctx: Context, paths: set[str]) -> set[str]:
@@ -2781,7 +2787,7 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
     guilty = result.guilty + held_guilty if ctx.speculative else None
     result = GateResult(result.green, result.rest + held, result.runs, result.blameless, guilty)
     write_json_atomic(batch_size_file(ctx),
-                      {"размер": next_batch_size(batch_size(ctx), not result.rest, ctx.batch_max)})
+                      {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_max)})
     for entry in pack:
         entry.report.fields["повторов"] = retries
     if result.green and stop is None:

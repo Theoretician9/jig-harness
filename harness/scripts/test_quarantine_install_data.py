@@ -29,7 +29,6 @@ harness/config/gates-quarantine.yaml вёз 30 записей НАШЕЙ уст�
 import importlib.util
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +38,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from config import katalog_paketa, корень_дерева  # noqa: E402
+from stand import git_with  # noqa: E402
 
 TREE = корень_дерева(__file__)
 DATA = TREE / "harness" / "config" / "public-build.yaml"
@@ -74,10 +74,7 @@ def check(ok: bool, text: str, detail: str = "") -> None:
     print(("  ок    " if ok else "  ПЛОХО ") + text + ("" if ok else f": {detail}"))
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=proba",
-                           "-c", "user.email=proba@stand", "-c", "commit.gpgsign=false", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+git = git_with(config=("user.name=proba", "user.email=proba@stand", "commit.gpgsign=false"))
 
 
 def records_of(text: str):

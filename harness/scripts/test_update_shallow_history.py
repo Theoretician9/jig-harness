@@ -31,6 +31,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 UPDATE = HERE / "update.py"
 
 paths = failures = 0
@@ -43,10 +46,7 @@ def check(ok: bool, text: str, detail: str = "") -> None:
     print(("  ок    " if ok else "  ПЛОХО ") + text + ("" if ok else f": {detail}"))
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=proba",
-                           "-c", "user.email=proba@stand", "-c", "commit.gpgsign=false", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+git = git_with(config=("user.name=proba", "user.email=proba@stand", "commit.gpgsign=false"))
 
 
 def commit(repo: Path, rel: str, text: str, message: str) -> None:

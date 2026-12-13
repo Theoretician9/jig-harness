@@ -47,6 +47,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 MODULE_PATH = HERE / "check-security.py"
 TASK = "t.mask-1"
 CHECKLIST_NAME = "security-check-list.yaml"
@@ -69,13 +72,7 @@ def rand(length: int) -> str:
     return "".join(secrets.choice(ALPHABET) for _ in range(length - 1)) + secrets.choice(string.digits)
 
 
-def git(root, *args):
-    done = subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.quotepath=false",
-         "-C", str(root), *args], capture_output=True, text=True)
-    if done.returncode != 0:
-        raise SystemExit(f"git {args[0]}: {done.stderr.strip()}")
-    return done.stdout
+git = git_with(strip=False, config=("user.name=t", "user.email=t@t", "core.quotepath=false"))
 
 
 def write(root, name, text):

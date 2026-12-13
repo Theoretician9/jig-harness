@@ -37,6 +37,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 SUBJECT = Path(os.environ.get("REPLAY_SELECTION_UNDER_TEST") or HERE / "replay-queue-selection.py")
 CALLS_ENV = "REPLAY_STAND_CALLS"
 CYRILLIC = ".tasks/т/спека.md"
@@ -84,9 +87,7 @@ def check(name: str, expected, actual) -> None:
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
-                          capture_output=True, text=True, check=True).stdout.strip()
+git = git_with(config=("core.quotepath=false",))
 
 
 def commit(repo: Path, files: dict[str, str], message: str) -> str:

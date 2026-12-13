@@ -32,6 +32,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 DOOR = (HERE / "layout-door.py").absolute()
 # Таблица перевода путей пакета — стенд кладёт копию. Проба лежит в scripts/ проекта
 # (таблица в harness/config/) или в harness/scripts/ пакета (таблица в harness/config/).
@@ -70,12 +73,8 @@ def blob_of(path: Path) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def git(root: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "стенд", "GIT_AUTHOR_EMAIL": "s@t",
-           "GIT_COMMITTER_NAME": "стенд", "GIT_COMMITTER_EMAIL": "s@t"}
-    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                          env=env, check=True)
-    return done.stdout.strip()
+git = git_with(env={"GIT_AUTHOR_NAME": "стенд", "GIT_AUTHOR_EMAIL": "s@t",
+                     "GIT_COMMITTER_NAME": "стенд", "GIT_COMMITTER_EMAIL": "s@t"})
 
 
 def put(root: Path, rel: str, text: str) -> Path:

@@ -97,6 +97,7 @@ HERE = Path(__file__).resolve().parent
 # Заглушка Bot API — помощник пробы, берётся рядом с пробой, а не у механизма под дверью.
 sys.path.insert(0, str(HERE / "lib"))
 from bot_api_stub import BotApi, write_token  # noqa: E402
+from stand import git_with  # noqa: E402
 TRAIN = Path(os.environ.get("HARNESS_RELEASE_TRAIN") or HERE / "release-train.py")
 LIB = TRAIN.parent / "lib"
 # Замок 2 стенда GuardStand — НАСТОЯЩИЕ ворота: рядом с поездом или копия мутации.
@@ -344,9 +345,7 @@ def check(name: str, want, got) -> None:
     print(f"  {'ок   ' if ok else 'ПЛОХО'} {name}" + ("" if ok else f": ждали {want!r}, получили {got!r}"))
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True,
-                          env={**os.environ, **GIT_ENV}).stdout.strip()
+git = git_with(env=GIT_ENV)
 
 
 def commit(repo: Path, message: str) -> str:

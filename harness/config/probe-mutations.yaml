@@ -14700,8 +14700,8 @@
     - 's@^        rebase_onto(where, base)$@        pass@'
     - 's@entry.carry, entry.deleted = package_plan(ctx, tip, changes)@entry.carry, entry.deleted = [], []@'
     - 's@        return line_extras(\*(t.splitlines() for t in (master, package, tip)))@        return []@'
-    - 's@    return max(1, min(ceiling, size + 2 if green else size // 2))@    return max(1, min(ceiling, size if green else size // 2))@'
-    - 's@    return max(1, min(ceiling, size + 2 if green else size // 2))@    return max(1, min(ceiling, size + 2 if green else size - 1))@'
+    - 's@^        size += 2$@        size += 0@'
+    - 's@^        size //= 2$@        size -= 1@'
     - 's@        elif entry in result.guilty or entry in result.blameless:@        elif entry in result.rest or entry in result.blameless:@'
     - 's@    last.report.fields.update(ворота_с=@    chain[0].report.fields.update(ворота_с=@'
     - 's@        if (ctx.queue_dir / "итоги" / name).exists():@        if False:@'
@@ -14760,6 +14760,17 @@
     мутация_случай:
     - 'П36: снятие по одной с хвоста вместо деления пополам'
     - 'П10: середина с округлением вниз — красная последняя за три прогона'
+  # Размер пачки режет только вина ветки: красное только master'а и отказ не ворот — размер прежний.
+  scripts/test_merge_queue.py#batch-size-blame:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_p37b_size_kept_without_branch_fault python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^    if set(result.guilty) - set(result.blameless):$@    if result.rest:@'
+    - 's@^    elif result.green and not result.rest and stop is None:$@    elif not result.rest:@'
+    мутация_случай:
+    - 'П37б: красна только по master — код 3, красны_на_master [проба-узла], размер 6'
+    - 'П37б: пакет разошёлся — код 7, размер 6'
   scripts/test_merge_queue.py:
     механизм: scripts/merge-queue.py
     доказательство: python3 scripts/test_merge_queue.py

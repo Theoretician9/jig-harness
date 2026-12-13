@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 LIVE_MAP = HERE.parent / "dev-map.yaml"
 HEAL_HOOK = HERE / "post-commit-heal-index.sh"
@@ -62,12 +63,7 @@ def sha1(path: Path) -> str:
     return hashlib.sha1(path.read_bytes()).hexdigest() if path.exists() else "нет"
 
 
-def git(repo: Path, *args: str, check_rc: bool = True) -> str:
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                          env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"})
-    if check_rc and done.returncode:
-        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()}")
-    return done.stdout
+git = git_with(strip=False, env={"GIT_CONFIG_GLOBAL": "/dev/null"})
 
 
 class Stand:

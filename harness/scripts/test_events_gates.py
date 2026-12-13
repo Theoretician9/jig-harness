@@ -61,7 +61,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-GATE = os.environ.get("HARNESS_EVENT_WRITERS") or str(ROOT / "scripts" / "check-event-writers.py")
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+GATE =os.environ.get("HARNESS_EVENT_WRITERS") or str(ROOT / "scripts" / "check-event-writers.py")
 CLI = os.environ.get("HARNESS_EVENTS_CLI") or str(ROOT / "scripts" / "events.py")
 SECRETS_GATE = ROOT / "scripts" / "check-secret-in-logs.py"
 LIVE_REGISTRY = ROOT / "harness" / "config" / "journals.yaml"
@@ -153,10 +156,9 @@ def line_of(text: str, marker: str) -> int:
     raise AssertionError(f"маркер {marker!r} не найден в тексте стенда")
 
 
-def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=probe",
-                    "-c", "user.email=probe@localhost", "-c", "init.defaultBranch=master",
-                    "-C", str(root), *args], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+# input="" — пустой stdin, как DEVNULL у остальных вызовов пробы: git стенда не ждёт ввода.
+git = git_with(config=("core.hooksPath=/dev/null", "user.name=probe", "user.email=probe@localhost",
+                       "init.defaultBranch=master"), input="")
 
 
 # ───────────────────────── стенд дерева кода (G1, G2 --registry) ─────────────────────────

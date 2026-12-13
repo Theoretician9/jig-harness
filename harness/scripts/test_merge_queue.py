@@ -2729,6 +2729,30 @@ def case_p37_adaptive_batch_size(tmp: Path) -> None:
     check("П37: потолок 2 при размере 9 в файле — пачки не больше 2", 2, max(sizes))
 
 
+def case_p37b_size_kept_without_branch_fault(tmp: Path) -> None:
+    """Размер режется только виной ветки (замер 24 ч к 11.12: размер сидел на 3, 16 из 39 пачек
+    многораундовые). Красное только master'а и отказ не ворот (код 7) — размер прежний: не растёт
+    и не падает. Вина ветки — пополам, зелёная — +2 — судит П37."""
+    # Поломка: красная по master режет 6 → 3; отказ кодом 7 (пачка без суда) растит 6 → 8;
+    # «прежний» спутан с потолком или единицей — не 6.
+    print("П37б) красное только master'а и код 7 — размер пачки прежний")
+    s = Stand(tmp / "П37б")
+    set_conf(s, MERGE_QUEUE_BATCH_MAX="12")
+    master_change(s, "scripts/node_lib.py", RED_NODE, "master красный")
+    put_batch_size(s, 6)
+    branch, wt = s.tree("p37bheld")
+    s.change(wt, "scripts/node_lib.py", "# правка ветки\n" + RED_NODE)
+    code, data, _ = s.queue(branch, "--json")
+    check("П37б: красна только по master — код 3, красны_на_master [проба-узла], размер 6",
+          (3, ["проба-узла"], 6), (code, data.get("красны_на_master"), batch_size_state(s)))
+    put_batch_size(s, 6)
+    branch, wt = s.tree("p37bpkg")
+    s.change(wt, "scripts/tool2.py", "вершина\n")
+    s.write(s.pkg, "harness/scripts/tool2.py", "третье\n")
+    code, _, _ = s.queue(branch)
+    check("П37б: пакет разошёлся — код 7, размер 6", (7, 6), (code, batch_size_state(s)))
+
+
 def case_p13_orphan_live_pid(tmp: Path) -> None:
     """Всё во взяты/ при взятии замка — сироты убитого слиятеля, даже если pid жив (pid
     переиспользуется): иначе заявка висит вечно."""
@@ -5090,7 +5114,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p38_red_found_map_retry,
          case_p39_notes_shift_no_gates,
          # размер пачки по обстановке (владелец 29.11): красные до кода
-         case_p37_adaptive_batch_size,
+         case_p37_adaptive_batch_size, case_p37b_size_kept_without_branch_fault,
          # дежурный по расписанию дослуживает сирот ушедших сессий
          case_duty_serves_orphans,
          # дежурный уступает выпуску (06.12: петля «взял → вернул» держала замок, поезд стоял)

@@ -10,9 +10,12 @@
 у живого дерева ничего не доказывает.
 
 Прогон:
-    python3 scripts/test_update.py
-Код возврата: 0 — все пути прошли, 1 — есть упавший.
+    python3 scripts/test_update.py [--шард i/N] [--список]
+Случаи — функции из CASES, каждый на своём дворе; `--шард i/N` берёт свою долю
+(check-shards.yaml), `--список` печатает имена случаев, ничего не гоняя.
+Код возврата: 0 — все пути прошли, 1 — есть упавший, 2 — плохой довод --шард.
 """
+import ast
 import contextlib
 import fcntl
 import hashlib
@@ -25,15 +28,22 @@ import pwd
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import time as время_мод
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
+from datetime import date as дата
+
+import yaml
+import yaml as ямл
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 путей = неудач = 0
@@ -357,7 +367,657 @@ for what, read in (("backup_dir", обновление.конф_модуль.bac
 if aimed_live:
     stand_refusal("; ".join(aimed_live))
 
-try:
+
+def fresh_yard() -> None:
+    """Свой двор случая: подставной публичный репозиторий, пакет и файл версии —
+    случай не наследует ни дерева, ни ключей соседа по прогону."""
+    global врем, удалённый, исток, пакет
+    shutil.rmtree(врем, ignore_errors=True)
+    врем, удалённый, исток, пакет = двор()
+    os.environ["HARNESS_STARTER"] = str(пакет)
+    os.environ["HARNESS_VERSION_FILE"] = str(врем / "версия-харнеса")
+    stand_backup_dir(STAND_BACKUPS)
+
+
+def root_case(name, judge):
+    try:
+        troubles = judge()
+    except Exception as беда:  # noqa: BLE001 — сбой случая и есть находка
+        troubles = [f"исключение {type(беда).__name__}: {беда}"]
+    (путь_плохо(f"{name}: {'; '.join(troubles)}") if troubles else путь_ок(name))
+
+
+ДИСПЕТЧЕР = КОРЕНЬ / "scripts" / "tg-dispatcher.sh"
+текст_дисп = ДИСПЕТЧЕР.read_text(encoding="utf-8")
+функция = re.search(r"(?ms)^start_update\(\) *\{.*?^\}", текст_дисп)
+
+def доводы_запуска(команда: str) -> list | None:
+    стенд = Path(tempfile.mkdtemp(prefix="дисп-", dir=врем))
+    (стенд / "bin").mkdir()
+    (стенд / "bin" / "python3").write_text(
+        "#!/bin/bash\nf=$(mktemp \"$STAND_ARGS/зов.XXXXXX\")\n"
+        "printf '%s\\n' \"$@\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f.done\"\n", encoding="utf-8")
+    (стенд / "bin" / "python3").chmod(0o755)
+    (стенд / "доводы").mkdir()
+    среда = dict(os.environ, PATH=f"{стенд / 'bin'}:{os.environ['PATH']}",
+                 STAND_ARGS=str(стенд / "доводы"), PROJECT_DIR=str(КОРЕНЬ),
+                 LOG_DIR=str(стенд))
+    subprocess.run(["bash", "-c", функция.group(0) + f"\nstart_update {команда}\n"],
+                   env=среда, capture_output=True, text=True, timeout=30)
+    for _ in range(100):
+        зовы = [ф for ф in (стенд / "доводы").glob("*.done")]
+        if any("update.py" in ф.read_text(encoding="utf-8") for ф in зовы):
+            break
+        время_мод.sleep(0.1)
+    for ф in (стенд / "доводы").glob("*.done"):
+        доводы = ф.read_text(encoding="utf-8").split("\n")[:-1]
+        if доводы and доводы[0].endswith("scripts/update.py"):
+            return доводы[1:]
+    return None
+
+
+def postanovka_stand() -> None:
+    """Стенд постановки: свой двор, имена красных и `постановка` с судьями."""
+    global врем, удалённый, исток, пакет, СРОК, NGINX, НОВАЯ, счёт_обновлений, постановка
+    global судить_проход, судить_откат
+    shutil.rmtree(врем, ignore_errors=True)
+    врем, удалённый, исток, пакет = двор()
+    os.environ["HARNESS_STARTER"] = str(пакет)
+    os.environ["HARNESS_VERSION_FILE"] = str(врем / "версия-харнеса")
+    stand_backup_dir(врем / "копии")
+    гит("config", "user.email", "проба@харнес", где=пакет)
+    гит("config", "user.name", "проба", где=пакет)
+    обновление.записать_версию(гит("rev-parse", "HEAD", где=пакет).stdout.strip())
+
+    # НОВАЯ — главная проверка (harness/config/update-rollback.yaml): с 17.11 откатывает
+    # только новая красная главной, прочие ставятся с карантином копии.
+    СРОК, NGINX, НОВАЯ = "срок входа", "nginx отвечает", ГЛАВНАЯ
+    счёт_обновлений = [0]
+    def постановка(до, после, **ещё) -> dict:
+        """Одно обновление в публичной ветке и постановка с подменой ворот."""
+        счёт_обновлений[0] += 1
+        номер = счёт_обновлений[0]
+        (исток / "harness" / "правило.txt").write_text(
+            f"версия {номер} {до} {после}\n", encoding="utf-8")
+        гит("add", "-A", где=исток); гит("commit", "-m", f"обновление {номер}", где=исток)
+        гит("push", "origin", "master", где=исток)
+        сказано, разложено = [], []
+        ворота = ворота_проба(до, после)
+        было = гит("rev-parse", "HEAD", где=пакет).stdout.strip()
+        версия_было = обновление.версия_установки().get("коммит")
+        итог = поставить_без_падения(
+            разложить=lambda **_: разложено.append(1) or РАЗЛОЖЕНО,
+            перезапустить=lambda: True, проверить=ворота, сказать=сказано.append, **ещё)
+        return {"итог": итог, "сказано": " | ".join(сказано), "зовы": ворота.зовы,
+                "было": было, "стало": гит("rev-parse", "HEAD", где=пакет).stdout.strip(),
+                "новый": гит("rev-parse", "HEAD", где=исток).stdout.strip(),
+                "версия_было": версия_было, "разложено": len(разложено),
+                "версия": обновление.версия_установки().get("коммит")}
+
+    def судить_проход(имя, р, красных: int) -> None:
+        if (р["итог"].get("поставлено") is True and р["стало"] == р["новый"]
+                and р["версия"] == р["новый"]):
+            путь_ок(f"{имя}: поставлено, пакет и версия на {р['новый'][:7]}")
+        else:
+            путь_плохо(f"{имя}: не поставлено — {р['итог']} · {р['сказано'][:160]}")
+        if len(р["зовы"]) == 2 and р["зовы"][0] == р["было"] and р["зовы"][1] == р["новый"]:
+            путь_ок(f"{имя}: ворота прогнаны ДО слияния и ПОСЛЕ раскладки")
+        else:
+            путь_плохо(f"{имя}: прогоны ворот не те (на коммитах {[з[:7] for з in р['зовы']]}, "
+                       f"ждали {р['было'][:7]} и {р['новый'][:7]})")
+        if f"красных {красных}" in р["сказано"]:
+            путь_ок(f"{имя}: владельцу сказано, что красных осталось {красных}")
+        else:
+            путь_плохо(f"{имя}: в сказанном нет «красных {красных}»: {р['сказано'][:160]}")
+
+    def судить_откат(имя, р) -> None:
+        if (р["итог"].get("поставлено") is False and р["стало"] == р["было"]
+                and р["версия"] == р["версия_было"] and "исключение" not in р["итог"]):
+            путь_ок(f"{имя}: откат, пакет и версия прежние")
+        else:
+            путь_плохо(f"{имя}: отката нет — {р['итог']} · пакет {р['стало'][:7]}, был {р['было'][:7]}")
+        if "откат" in р["сказано"].lower() or "не поставлено" in р["сказано"]:
+            путь_ок(f"{имя}: владельцу сказано: {р['сказано'][:70]}")
+        else:
+            путь_плохо(f"{имя}: владельцу ничего не сказано")
+
+
+def copy_doors() -> None:
+    """Двери карантина копии, карточки и находки стенда постановки (вернуть — ДВЕРИ_БЫЛО)."""
+    global ДВЕРИ_КОПИИ, КАРАНТИН_КОПИИ, КАРТОЧКИ_ЖУРНАЛ, НАХОДКИ_ЖУРНАЛ, ЗОВЫ_КАРТОЧЕК
+    global КАРТОЧКА_ПРОБЫ, ДВЕРИ_БЫЛО
+    # Двери карантина копии, карточки и находки — до первого случая: прочая новая
+    # красная иначе писала бы живой карантин проекта, живую карту и сеть эволюции.
+    ДВЕРИ_КОПИИ = Path(tempfile.mkdtemp(prefix="обновление-двери-копии-"))
+    КАРАНТИН_КОПИИ = ДВЕРИ_КОПИИ / "gates-quarantine.yaml"
+    КАРТОЧКИ_ЖУРНАЛ, НАХОДКИ_ЖУРНАЛ = ДВЕРИ_КОПИИ / "карточки.log", ДВЕРИ_КОПИИ / "находки.log"
+    ЗОВЫ_КАРТОЧЕК = ДВЕРИ_КОПИИ / "зовы-карточек.log"
+    КАРТОЧКА_ПРОБЫ = "hr.update-quarantine-probe"
+    # Дверь ведёт себя как настоящий alert-task: потолок открытых карточек сторожа — 3
+    # (ALERT_TASKS_PER_WATCHER, код 5), а после «заведена <id>» у копии, чья активная
+    # линия не harness, — вторая строка notice.
+    (ДВЕРИ_КОПИИ / "alert-task").write_text(
+        "#!/bin/bash\n"
+        f"if [ -f '{ЗОВЫ_КАРТОЧЕК}' ] && [ \"$(wc -l < '{ЗОВЫ_КАРТОЧЕК}')\" -ge 3 ]; then\n"
+        "  echo 'потолок update: открыто 3'; exit 5\nfi\n"
+        f"echo зов >> '{ЗОВЫ_КАРТОЧЕК}'\n"
+        f"printf '%s\\n' \"$*\" >> '{КАРТОЧКИ_ЖУРНАЛ}'\necho 'заведена {КАРТОЧКА_ПРОБЫ}'\n"
+        "echo 'линия harness не активна — будильник её не назовёт'\n", encoding="utf-8")
+    (ДВЕРИ_КОПИИ / "finding").write_text(
+        "#!/bin/bash\n"
+        f"printf 'зов: %s\\n' \"$*\" >> '{НАХОДКИ_ЖУРНАЛ}'\n"
+        f'[ "$1" = --находка ] && cat "$2" >> \'{НАХОДКИ_ЖУРНАЛ}\'\n'
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
+    for дверь in ("alert-task", "finding"):
+        (ДВЕРИ_КОПИИ / дверь).chmod(0o755)
+    ДВЕРИ_БЫЛО = {к: os.environ.get(к) for к in
+                  ("HARNESS_ALERT_TASK", "HARNESS_GATES_QUARANTINE", "HARNESS_EVOLUTION_FINDING")}
+    os.environ.update({"HARNESS_ALERT_TASK": str(ДВЕРИ_КОПИИ / "alert-task"),
+                       "HARNESS_GATES_QUARANTINE": str(КАРАНТИН_КОПИИ),
+                       "HARNESS_EVOLUTION_FINDING": str(ДВЕРИ_КОПИИ / "finding")})
+
+
+# ══ Ф-г: откат по журналу прямого прогона (hr.layout-manifest-removes-stale) ══
+# Договор update.py (план Ф-г Task 5 + pretask-fg.yaml, решения смены (а)–(и)):
+#   * `_run_layout(command, env, timeout) -> CompletedProcess`: Popen своей
+#     группой (start_new_session), по таймауту killpg группы и код -9;
+#   * `_launch_layout(archive=None, rollback_of=None, timeout=…)` →
+#     True | False | LayoutNotStarted — ТОЛЬКО раскладчик, без пересборки и
+#     install-new.py: пробы зовут его, а не `_разложить_пакет` (тот пишет
+#     живой crontab);
+#   * `разложить(archive=…, rollback_of=…)`: прямой зов — свой архив под
+#     <BACKUP_DIR стенда>/раскладка/стенд-ГГГГММДД-ЧЧММСС-pid, откатный —
+#     архив «<прямой>-откат» и rollback_of = прямой; каталоги создаёт дверь (а);
+#   * ответ `поставить()`: «архив раскладки», «архив отката»; при коде 3 —
+#     «копия» и «копия до отката» (R1-08).
+# Стенд: git-пакет — выгрузка HEAD пакета SOURCE_PACKAGE (коммит A), проект
+# стенда разложен A настоящим раскладчиком, B — коммит публичной ветки.
+# «Множество» — {(путь, blob, режим)} файлов корней укладки без яруса 1 описи;
+# остатки *.layout-tmp считаются отдельно и обязаны быть 0.
+def fg_stand() -> None:
+    """Стенд Ф-г: имена, помощники и git-стенд пакета. Собирается раз на процесс:
+    пути git-стенда постоянные под $S, а каждый случай сам кладёт базу (start_case)."""
+    global RED_AFTER, ARCHIVE_NAME, NEW_SH_TEXT, OWN_EDIT, manifest_spec, layout_manifest, stand
+    global stand_trouble, StandBroken, git_blob, git_ok, commit_all, build_git_stand
+    global settle_derived_doc, layout_env, output_tail, lay_directly, project_set, same_set
+    global process_alive, wait_dead, read_pid, gates, forward, adapter, run_update, rolled_back
+    global installed, calls_split, journal_text, has_total, plant_orphan, start_case, run_case
+    global b_new_only, b_deploy_only, b_deploy_and_new, owner_edits_deploy, generator_stub
+    os.environ["HARNESS_VERSION_FILE"] = str(STAND / "версия-фг")
+    stand_backup_dir(STAND_BACKUPS)
+    if "stand" in globals():  # собран (или его беда записана) раньше в этом процессе
+        return
+    RED_AFTER = Counter({ГЛАВНАЯ: 1})
+    ARCHIVE_NAME = re.compile(r"стенд-\d{8}-\d{6}-\d+")
+    NEW_SH_TEXT = "#!/bin/bash\necho 'новый файл версии B'\n"
+    OWN_EDIT = "# правка владельца X (проба Ф-г)\n"
+
+    manifest_spec = importlib.util.spec_from_file_location(
+        "layout_manifest_for_update", КОРЕНЬ / "scripts" / "lib" / "layout_manifest.py")
+    layout_manifest = importlib.util.module_from_spec(manifest_spec)
+    manifest_spec.loader.exec_module(layout_manifest)
+
+    class StandBroken(Exception):
+        """Стенд не встал: случай не судим, и это не зелёный."""
+
+    def git_blob(data: bytes) -> str:
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+    def git_ok(*args, where) -> str:
+        done = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=where,
+                              capture_output=True, text=True, timeout=300)
+        if done.returncode != 0:
+            raise StandBroken(f"git {' '.join(args[:2])}: {(done.stderr or done.stdout).strip()[:200]}")
+        return done.stdout.strip()
+
+    def commit_all(where: Path, message: str) -> str:
+        git_ok("add", "-A", where=where)
+        git_ok("commit", "-q", "-m", message, where=where)
+        return git_ok("rev-parse", "HEAD", where=where)
+
+    def build_git_stand() -> tuple:
+        remote, source, package = STAND / "пакет-публичный.git", STAND / "пакет-исток", STAND / "пакет"
+        git_ok("init", "-q", "--bare", "-b", "master", str(remote), where=STAND)
+        # Версия A — КОММИТ пакета, не его рабочее дерево: живой пакет держит чужой
+        # незакоммиченный перенос (21.11 с 14:57 — mechanisms.yaml на 673 механизма при
+        # CLAUDE.md на 666), и раскладка B перекрывала в стенде harness/CLAUDE.md лишним
+        # файлом — U1/U4/U8/U15/U17 судили не свой счёт «убраны/возвращены».
+        exported = subprocess.run(["git", "-C", str(SOURCE_PACKAGE), "archive", "--format=tar", "HEAD"],
+                                  capture_output=True, timeout=300)
+        if exported.returncode != 0:
+            raise StandBroken(f"git archive HEAD пакета {SOURCE_PACKAGE}: "
+                              f"{exported.stderr.decode(errors='replace').strip()[:200]}")
+        source.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as tar:
+            tar.extractall(source, filter="tar")
+        git_ok("init", "-q", "-b", "master", where=source)
+        git_ok("config", "user.email", "проба@харнес", where=source)
+        git_ok("config", "user.name", "проба", where=source)
+        stand_a = commit_all(source, "A")
+        git_ok("remote", "add", "origin", str(remote), where=source)
+        git_ok("push", "-q", "origin", "master", where=source)
+        git_ok("clone", "-q", str(remote), str(package), where=STAND)
+        if not (package / "harness" / "razlozhit-harnes.sh").is_file():
+            raise StandBroken(f"в копии пакета {SOURCE_PACKAGE} нет harness/razlozhit-harnes.sh")
+        return source, package, settle_derived_doc(source, package, stand_a)
+
+    def settle_derived_doc(source: Path, package: Path, stand_a: str) -> str:
+        """A, чей harness/CLAUDE.md равен собранному раскладкой из данных A.
+
+        Раскладка кладёт harness/CLAUDE.md пакета и тут же пересобирает его из реестра
+        механизмов. Отстал документ в пакете от реестра — каждая раскладка перекрывает
+        его заново, и счёт «убраны/возвращены/не убраны (N)» U-случаев судит этот
+        дрейф пакета, а не B. Дрейф судит гейт `build-claude-md.py --проверить`."""
+        done = lay_directly(package)
+        if done.returncode != 0:
+            raise StandBroken(f"раскладка A для сборки документа: код {done.returncode}: "
+                              f"{output_tail(done)}")
+        built = (STAND_PROJECT / "harness" / "CLAUDE.md").read_bytes()
+        if built == (source / "harness" / "CLAUDE.md").read_bytes():
+            return stand_a
+        (source / "harness" / "CLAUDE.md").write_bytes(built)
+        settled = commit_all(source, "A: harness/CLAUDE.md по реестру A")
+        git_ok("push", "-q", "origin", "master", where=source)
+        git_ok("pull", "-q", "--ff-only", "origin", "master", where=package)
+        return settled
+
+    def layout_env() -> dict:
+        return {k: v for k, v in os.environ.items()
+                if k not in ("HARNESS_LAYOUT_ARCHIVE", "HARNESS_LAYOUT_KILL_AFTER_WRITE")}
+
+    def output_tail(done) -> str:
+        lines = [s for s in ((done.stderr or "") + (done.stdout or "")).splitlines() if s.strip()]
+        return " / ".join(lines[-3:])[:300]
+
+    def lay_directly(package: Path):
+        """Раскладка стенда мимо update.py: так ставится «до» и на старом коде."""
+        return subprocess.run(["bash", str(package / "harness" / "razlozhit-harnes.sh")],
+                              env=layout_env(), capture_output=True, text=True, timeout=600)
+
+    def project_set() -> tuple:
+        found, remnants = {}, []
+        for root in ("scripts", "harness", "UNIFIED"):
+            for dirpath, dirnames, filenames in os.walk(STAND_PROJECT / root):
+                dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+                for name in filenames:
+                    full = Path(dirpath) / name
+                    rel = full.relative_to(STAND_PROJECT).as_posix()
+                    if name.endswith(".layout-tmp"):
+                        remnants.append(rel)
+                        continue
+                    if name.endswith(".pyc") or layout_manifest.forbidden_tier(rel) == 1:
+                        continue
+                    info = os.lstat(full)
+                    found[rel] = ((git_blob(full.read_bytes()), oct(info.st_mode & 0o7777))
+                                  if stat.S_ISREG(info.st_mode) else ("не файл", oct(info.st_mode)))
+        return found, remnants
+
+    def same_set(before: dict) -> list:
+        after, remnants = project_set()
+        diff = [f"+{p}" for p in sorted(after.keys() - before.keys())]
+        diff += [f"-{p}" for p in sorted(before.keys() - after.keys())]
+        diff += [f"~{p} {before[p]}→{after[p]}" for p in sorted(before.keys() & after.keys())
+                 if before[p] != after[p]]
+        troubles = [f"множество ≠ «до» ({len(diff)}): {', '.join(diff[:6])}"] if diff else []
+        if remnants:
+            troubles.append(f"остатки .layout-tmp: {', '.join(remnants[:4])}")
+        return troubles
+
+    def process_alive(pid: int) -> bool:
+        """Зомби — не живой писатель: os.kill(pid, 0) отвечает «жив» и ему (замер плана)."""
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        return text.rsplit(")", 1)[1].split()[0] != "Z"
+
+    def wait_dead(pid: int, limit: float = 5.0) -> bool:
+        end = time.monotonic() + limit
+        while time.monotonic() < end and process_alive(pid):
+            time.sleep(0.1)
+        return not process_alive(pid)
+
+    def read_pid(path: Path, limit: float = 5.0) -> int | None:
+        end = time.monotonic() + limit
+        while True:
+            words = path.read_text(encoding="utf-8").split() if path.is_file() else []
+            if words and words[-1].isdigit():
+                return int(words[-1])
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.1)
+
+    def gates(after: Counter):
+        answers = [Counter(), after]
+        return lambda **_: answers.pop(0) if answers else Counter()
+
+    def forward(kw) -> bool:
+        return kw.get("rollback_of") is None
+
+    def adapter(calls: list, env_for=None, timeout_for=None, before=None, drop_rollback_of=False):
+        """Переходник разложить → _launch_layout (расхождение 10 плана): настоящий
+        раскладчик стенда, без пересборки и install-new.py."""
+        def lay(**kw):
+            calls.append(dict(kw))
+            if before:
+                before(kw)
+            args = dict(kw)
+            if drop_rollback_of:
+                args["rollback_of"] = None
+            if timeout_for:
+                args["timeout"] = timeout_for(kw)
+            extra = env_for(kw) if env_for else {}
+            saved = {k: os.environ.get(k) for k in extra}
+            os.environ.update(extra)
+            try:
+                return (обновление._launch_layout(**args), [])
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        return lay
+
+    def run_update(lay, after: Counter = RED_AFTER) -> tuple:
+        said = []
+        result = поставить_без_падения(разложить=lay, перезапустить=lambda: True,
+                                       проверить=gates(after), сказать=said.append)
+        return result, " | ".join(said)
+
+    def rolled_back(result: dict) -> list:
+        troubles = []
+        if "исключение" in result:
+            troubles.append(f"исключение {result['исключение']}")
+        if result.get("поставлено") is not False:
+            troubles.append(f"поставлено {result.get('поставлено')!r} (ждали False)")
+        return troubles
+
+    def installed(result: dict, said: str) -> list:
+        return [] if result.get("поставлено") is True else [f"не поставлено: {result} · {said[:160]!r}"]
+
+    def calls_split(calls: list) -> tuple:
+        forward_calls = [c for c in calls if forward(c)]
+        rollback_calls = [c for c in calls if not forward(c)]
+        return ((forward_calls[0] if forward_calls else {}),
+                (rollback_calls[0] if rollback_calls else {}))
+
+    def journal_text(archive) -> str | None:
+        journal = Path(str(archive)) / "journal.tsv" if archive else None
+        return journal.read_text(encoding="utf-8") if journal and journal.is_file() else None
+
+    def has_total(text: str) -> bool:
+        return any(line.startswith("итог\t") for line in text.splitlines())
+
+    def plant_orphan(name: str, rel: str) -> Path:
+        orphan = STAND_BACKUPS / "раскладка" / name
+        orphan.mkdir(parents=True)
+        (orphan / "journal.tsv").write_text(
+            f"# прогон 1 раскладка план=1 перекрыть=0\nположен-новый\t-\t{'a' * 40}\t{rel}\n",
+            encoding="utf-8")
+        return orphan
+
+    stand = {}
+    stand_trouble = []
+
+    def start_case(change_b=None, change_base=None, lay: bool = True) -> str:
+        """Исток и пакет на A (или A' = A + change_base), B = база + change_b в
+        публичной ветке, каталог копий пуст, проект стенда разложен базой."""
+        if not stand:
+            raise StandBroken(stand_trouble[0] if stand_trouble else "git-стенд не собран")
+        git_ok("reset", "-q", "--hard", stand["a"], where=stand["source"])
+        base = stand["a"]
+        if change_base:
+            change_base(stand["source"])
+            base = commit_all(stand["source"], "A'")
+        if change_b:
+            change_b(stand["source"])
+            commit_all(stand["source"], "B")
+        git_ok("push", "-q", "--force", "origin", "master", where=stand["source"])
+        git_ok("fetch", "-q", "origin", "master", where=stand["package"])
+        git_ok("reset", "-q", "--hard", base, where=stand["package"])
+        os.environ["HARNESS_STARTER"] = str(stand["package"])
+        обновление.записать_версию(base)
+        shutil.rmtree(STAND_BACKUPS, ignore_errors=True)
+        STAND_BACKUPS.mkdir()
+        shutil.rmtree(STAND_PROJECT, ignore_errors=True)
+        if lay:
+            done = lay_directly(stand["package"])
+            if done.returncode != 0:
+                raise StandBroken(f"раскладка базы в проект стенда: код {done.returncode}: "
+                                  f"{output_tail(done)}")
+        return base
+
+    def run_case(label: str, body) -> None:
+        try:
+            troubles = body()
+        except StandBroken as trouble:
+            troubles = [f"стенд не встал: {trouble}"]
+        except Exception as trouble:  # noqa: BLE001 — сбой пробы и есть находка
+            troubles = [f"сбой пробы {type(trouble).__name__}: {trouble}"]
+        if troubles:
+            путь_плохо(f"{label}: " + "; ".join(troubles))
+        else:
+            путь_ок(label)
+
+    def b_new_only(src: Path) -> None:
+        new = src / "harness" / "scripts" / "new.sh"
+        new.write_text(NEW_SH_TEXT, encoding="utf-8")
+        new.chmod(0o755)
+
+    def b_deploy_only(src: Path, mark: str = "B") -> None:
+        deploy = src / "harness" / "scripts" / "deploy.sh"
+        deploy.write_text(deploy.read_text(encoding="utf-8") + f"# версия {mark} (проба Ф-г)\n",
+                          encoding="utf-8")
+
+    def b_deploy_and_new(src: Path) -> None:
+        b_deploy_only(src)
+        b_new_only(src)
+
+    def owner_edits_deploy() -> None:
+        deploy = STAND_PROJECT / "scripts" / "deploy.sh"
+        deploy.write_text(deploy.read_text(encoding="utf-8") + OWN_EDIT, encoding="utf-8")
+
+    def generator_stub(src: Path, mark: Path, flag: Path | None) -> None:
+        """BUILD-SKILLS.py версии: пишет свой pid в метку и спит 120 с (при флаге)."""
+        condition = f"os.path.exists({str(flag)!r})" if flag else "True"
+        (src / "harness" / "BUILD-SKILLS.py").write_text(
+            "import os, time\n"
+            f"if {condition}:\n"
+            f"    with open({str(mark)!r}, 'a', encoding='utf-8') as f:\n"
+            "        f.write(f'начал {os.getpid()}\\n')\n"
+            "    time.sleep(120)\n", encoding="utf-8")
+
+    try:
+        stand["source"], stand["package"], stand["a"] = build_git_stand()
+    except (StandBroken, OSError, shutil.Error) as trouble:
+        stand_trouble.append(f"git-стенд пакета не собран: {trouble}")
+
+
+# ── Ф-д: вопрос о затравке и снятое по истории (UZ1–UZ7, pretask-fd.yaml) ──
+# Договор, под который пишется код (решения смены (а1)…(е), journal 18:02):
+#   * `поставить(..., спросить=<функция>)`: `спросить(текст) -> int`, 0 — вопрос ушёл.
+#     Зовётся только в удачной ветке, отдельной отправкой. Default — КОРЕНЬ/scripts/
+#     tg_send.sh и молчит при HARNESS_TG_SEND="".
+#   * Список вопроса — строка двери «по истории пакета снял бы N: …» прямого прогона
+#     (один судья, решение (б)); она же печатается в журнал обновления с «[обновление] ».
+#   * Носитель вопроса — <LOG_DIR>/раскладка-спрошено.jsonl, строка {"ts", "пути",
+#     "вопрос"}; ts берётся ДО отправки, строка пишется только при коде 0. Тот же набор
+#     путей моложе 7 суток не спрашивается, другой набор — новый вопрос.
+#   * Согласие — confirmations.jsonl в папке НОСИТЕЛЯ слова: «да, убрать» с message_id
+#     после вопроса. Носитель стенда (python3 стенда → раннер двери) — те же журналы.
+#   * Текст после снятия (§5): «Убрал по истории пакета N файл: <пути> — он в архиве
+#     копий.» по «снят» с пометкой «# по истории пакета: <путь>»; «Убрал K файл
+#     прежней версии» — по прочим «снят» (решение (в)).
+#   * CLI: `--затравка` печатает строку двери, не отправляет; `--затравка-спросить`
+#     задаёт вопрос default-отправкой.
+# Стенд: история пакета несёт blob файла в коммите A0 (база A' его удаляет), файл
+# кладётся в проект после раскладки базы — «разложен старым кодом без описи». Отправка
+# вопроса в каждом случае — заглушка; в конце случая судится, что в ЖИВОЙ tg_out.jsonl
+# не дописано ни строки с меткой стенда.
+def fd_stand() -> None:
+    """Стенд Ф-д поверх стенда Ф-г: носители вопроса и согласия, помощники случаев UZ."""
+    global ASKED_LOG, CONSENTS, LIVE_TG_OUT, SEED_MARK, live_out_size, live_channel_clean
+    global reset_seed_logs, stamp, write_question, write_consent, asked_lines, asker, stale_text
+    global with_stale_history, plant_stale, update_with_question, door_named, removed_in
+    global question_troubles, seeded, channel_root, channel_calls
+    fg_stand()
+    ASKED_LOG = журналы / "раскладка-спрошено.jsonl"
+    CONSENTS = журналы / "confirmations.jsonl"
+    # Дверь — для стенда самой пробы: машина без tg_out.jsonl (коробка runner) судится так же.
+    LIVE_TG_OUT = Path(os.environ.get("UPDATE_PROBE_LIVE_TG_OUT") or Path(
+        обновление.конф_модуль.из_файла("/etc/harness/install.conf").get("LOG_DIR")
+        or "/var/log/harness") / "tg_out.jsonl")
+    SEED_MARK = "stale-uz"
+
+    def live_out_size() -> int | None:
+        # Канал ни разу не писал — файла нет: это пустой журнал, а не «судить нечем».
+        try:
+            return LIVE_TG_OUT.stat().st_size
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return None
+
+    def live_channel_clean(start: int | None) -> list:
+        """Дописанное в живой tg_out.jsonl за случай не несёт метки стенда."""
+        if start is None:
+            return [f"живой {LIVE_TG_OUT} не прочитан до случая — судить нечем"]
+        try:
+            with open(LIVE_TG_OUT, "rb") as out:
+                out.seek(start if os.fstat(out.fileno()).st_size >= start else 0)
+                tail = out.read()
+        except FileNotFoundError:
+            return []
+        except OSError as trouble:
+            return [f"живой {LIVE_TG_OUT} не прочитан после случая: {trouble}"]
+        return ([f"в живой канал ушёл текст стенда («{SEED_MARK}» в {LIVE_TG_OUT})"]
+                if SEED_MARK.encode() in tail else [])
+
+    def reset_seed_logs() -> None:
+        for carrier in (ASKED_LOG, CONSENTS, журналы / "раскладка-затравка.json"):
+            carrier.unlink(missing_ok=True)
+
+    def stamp(age: timedelta) -> str:
+        return (datetime.now().astimezone() - age).isoformat(timespec="seconds")
+
+    def write_question(paths: list, age: timedelta) -> None:
+        with open(ASKED_LOG, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"ts": stamp(age), "пути": paths, "вопрос": "вопрос стенда"},
+                                 ensure_ascii=False) + "\n")
+
+    def write_consent(age: timedelta) -> None:
+        """Запись диспетчера: нижний регистр, message_id, kind any (tg-dispatcher.sh)."""
+        with open(CONSENTS, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"ts": stamp(age), "text": "да, убрать", "message_id": "9001",
+                                  "kind": "any"}, ensure_ascii=False) + "\n")
+
+    def asked_lines() -> list:
+        if not ASKED_LOG.is_file():
+            return []
+        return [json.loads(line) for line in ASKED_LOG.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+
+    def asker(code: int = 0, hold: float = 0.0):
+        """Заглушка отправки вопроса: помнит текст и миг получения, отвечает кодом случая.
+        hold — задержка ответа: время, взятое ПОСЛЕ отправки, выйдет позже мига получения."""
+        calls = []
+
+        def ask(text, *_, **__):
+            calls.append((str(text), datetime.now().astimezone()))
+            if hold:
+                time.sleep(hold)
+            return code
+        ask.calls = calls
+        return ask
+
+    def stale_text(tag: str) -> str:
+        return f"# опись прежней версии харнеса (проба Ф-д, {tag})\n"
+
+    def with_stale_history(rel: str, tag: str):
+        """change_base: коммит A0 кладёт rel, база A' его удаляет — blob только в истории."""
+        def change(src: Path) -> None:
+            stale = src / rel
+            stale.write_text(stale_text(tag), encoding="utf-8")
+            commit_all(src, f"A0: {rel} прежней версии")
+            stale.unlink()
+        return change
+
+    def plant_stale(rel: str, tag: str, mode: int = 0o644) -> None:
+        stale = STAND_PROJECT / rel
+        stale.write_text(stale_text(tag), encoding="utf-8")
+        stale.chmod(mode)
+
+    def update_with_question(ask, after: Counter | None = None) -> tuple:
+        """Постановка с подменённой отправкой вопроса → (ответ, сказанное, напечатанное)."""
+        said, printed = [], io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            result = поставить_без_падения(
+                разложить=adapter([]), перезапустить=lambda: True,
+                проверить=gates(Counter() if after is None else after),
+                сказать=said.append, спросить=ask)
+        return result, " | ".join(said), printed.getvalue()
+
+    def door_named(printed: str, rel: str) -> list:
+        """Условие случая: дверь прямого прогона назвала файл. Без него «вопроса нет» зелено даром."""
+        want = f"по истории пакета снял бы 1: {rel}"
+        return [] if want in printed else [
+            f"в журнале обновления нет «{want}» — дверь файл не назвала: {printed[-200:]!r}"]
+
+    def removed_in(text: str, rel: str) -> bool:
+        rows = [line.split("\t") for line in text.splitlines()]
+        return (any(row[0] == "снят" and row[-1] == rel for row in rows)
+                and any(row[0] == "готово" and row[-1] == rel for row in rows))
+
+    def question_troubles(text: str, rel: str) -> list:
+        return [f"в вопросе нет «{want}»: {text[:200]!r}"
+                for want in ("На сервере 1 файл от прежних версий харнеса", rel, "«да, убрать»")
+                if want not in text]
+
+    def seeded(body):
+        """Случай Ф-д: носители вопроса и согласия стенда чисты до и после, живой канал судится."""
+        def run() -> list:
+            start = live_out_size()
+            reset_seed_logs()
+            try:
+                troubles = body()
+            except StandBroken as trouble:
+                troubles = [f"стенд не встал: {trouble}"]
+            except Exception as trouble:  # noqa: BLE001 — сбой пробы и есть находка
+                troubles = [f"сбой пробы {type(trouble).__name__}: {trouble}"]
+            finally:
+                reset_seed_logs()
+            return troubles + live_channel_clean(start)
+        return run
+
+    @contextlib.contextmanager
+    def channel_root(tag: str):
+        """КОРЕНЬ update.py → зеркало стенда: scripts/ — ссылки на живые файлы, кроме
+        tg_send.sh — заглушки, пишущей «ЗОВ <текст>» в метку. Отдаёт путь метки."""
+        root, mark = STAND / f"корень-{tag}", STAND / f"канал-{tag}.log"
+        shutil.rmtree(root, ignore_errors=True)
+        mark.unlink(missing_ok=True)
+        (root / "scripts").mkdir(parents=True)
+        for entry in (КОРЕНЬ / "scripts").iterdir():
+            if entry.name != "tg_send.sh":
+                os.symlink(entry, root / "scripts" / entry.name)
+        os.symlink(КОРЕНЬ / "harness", root / "harness")
+        stub = root / "scripts" / "tg_send.sh"
+        stub.write_text(f"#!/bin/bash\nprintf 'ЗОВ %s\\n' \"$1\" >> '{mark}'\nexit 0\n", encoding="utf-8")
+        stub.chmod(0o755)
+        saved = обновление.КОРЕНЬ
+        обновление.КОРЕНЬ = root
+        try:
+            yield mark
+        finally:
+            обновление.КОРЕНЬ = saved
+
+    def channel_calls(mark: Path) -> list:
+        text = mark.read_text(encoding="utf-8") if mark.is_file() else ""
+        return [chunk for chunk in text.split("ЗОВ ")[1:]]
+
+
+def case_check_versions() -> None:
     print("── версия установки ──")
     if обновление.версия_установки() == {}:
         путь_ок("версии нет — пустой ответ, а не выдумка")
@@ -446,6 +1106,10 @@ try:
         путь_ок("отсутствие пакета названо словами, а не пустотой")
     else:
         путь_плохо(f"без пакета ответ не тот: {ответ4}")
+
+
+def case_analysis_install() -> None:
+    global врем, удалённый, исток, пакет
     print("── разбор: три исхода по каждому файлу (§1 спеки) ──")
     # Двор заново: нужна чистая история, где видно и обновление, и местную
     # правку, и файл, который трогали обе стороны.
@@ -630,6 +1294,8 @@ try:
     else:
         путь_плохо(f"чужая сборка не замечена: {ответ_ч}")
 
+
+def case_check_exit_codes() -> None:
     print("── договор сверки — код возврата, а не фраза ──")
     # Исход сверки update-watch читает по коду, поэтому каждый исход — свой код.
     прежний = обновление.спросить_обновления
@@ -646,6 +1312,8 @@ try:
             путь_плохо(f"{имя}: ждали {ждём}, вышло {вышло}")
     обновление.спросить_обновления = прежний
 
+
+def case_gate_reds() -> None:
     print("── разбор вывода ворот: счёт красных имён ──")
     # Образец снят с живого прогона (/var/log/harness/ворота-18-10-финал.log,
     # жёлтый — ворота-task3.log), укорочен; строка «БЕЗ КОМАНДЫ» — форма из
@@ -759,98 +1427,11 @@ try:
     else:
         путь_плохо(f"находка: у причины из 6 строк вышло {строки_длинной!r} · {текст_находки[:300]!r}")
 
+
+def case_new_reds() -> None:
     print("── постановка судит НОВЫЕ красные, а не их число ──")
-    shutil.rmtree(врем, ignore_errors=True)
-    врем, удалённый, исток, пакет = двор()
-    os.environ["HARNESS_STARTER"] = str(пакет)
-    os.environ["HARNESS_VERSION_FILE"] = str(врем / "версия-харнеса")
-    stand_backup_dir(врем / "копии")
-    гит("config", "user.email", "проба@харнес", где=пакет)
-    гит("config", "user.name", "проба", где=пакет)
-    обновление.записать_версию(гит("rev-parse", "HEAD", где=пакет).stdout.strip())
-
-    # НОВАЯ — главная проверка (harness/config/update-rollback.yaml): с 17.11 откатывает
-    # только новая красная главной, прочие ставятся с карантином копии.
-    СРОК, NGINX, НОВАЯ = "срок входа", "nginx отвечает", ГЛАВНАЯ
-    счёт_обновлений = [0]
-    # Двери карантина копии, карточки и находки — до первого случая: прочая новая
-    # красная иначе писала бы живой карантин проекта, живую карту и сеть эволюции.
-    ДВЕРИ_КОПИИ = Path(tempfile.mkdtemp(prefix="обновление-двери-копии-"))
-    КАРАНТИН_КОПИИ = ДВЕРИ_КОПИИ / "gates-quarantine.yaml"
-    КАРТОЧКИ_ЖУРНАЛ, НАХОДКИ_ЖУРНАЛ = ДВЕРИ_КОПИИ / "карточки.log", ДВЕРИ_КОПИИ / "находки.log"
-    ЗОВЫ_КАРТОЧЕК = ДВЕРИ_КОПИИ / "зовы-карточек.log"
-    КАРТОЧКА_ПРОБЫ = "hr.update-quarantine-probe"
-    # Дверь ведёт себя как настоящий alert-task: потолок открытых карточек сторожа — 3
-    # (ALERT_TASKS_PER_WATCHER, код 5), а после «заведена <id>» у копии, чья активная
-    # линия не harness, — вторая строка notice.
-    (ДВЕРИ_КОПИИ / "alert-task").write_text(
-        "#!/bin/bash\n"
-        f"if [ -f '{ЗОВЫ_КАРТОЧЕК}' ] && [ \"$(wc -l < '{ЗОВЫ_КАРТОЧЕК}')\" -ge 3 ]; then\n"
-        "  echo 'потолок update: открыто 3'; exit 5\nfi\n"
-        f"echo зов >> '{ЗОВЫ_КАРТОЧЕК}'\n"
-        f"printf '%s\\n' \"$*\" >> '{КАРТОЧКИ_ЖУРНАЛ}'\necho 'заведена {КАРТОЧКА_ПРОБЫ}'\n"
-        "echo 'линия harness не активна — будильник её не назовёт'\n", encoding="utf-8")
-    (ДВЕРИ_КОПИИ / "finding").write_text(
-        "#!/bin/bash\n"
-        f"printf 'зов: %s\\n' \"$*\" >> '{НАХОДКИ_ЖУРНАЛ}'\n"
-        f'[ "$1" = --находка ] && cat "$2" >> \'{НАХОДКИ_ЖУРНАЛ}\'\n'
-        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
-    for дверь in ("alert-task", "finding"):
-        (ДВЕРИ_КОПИИ / дверь).chmod(0o755)
-    ДВЕРИ_БЫЛО = {к: os.environ.get(к) for к in
-                  ("HARNESS_ALERT_TASK", "HARNESS_GATES_QUARANTINE", "HARNESS_EVOLUTION_FINDING")}
-    os.environ.update({"HARNESS_ALERT_TASK": str(ДВЕРИ_КОПИИ / "alert-task"),
-                       "HARNESS_GATES_QUARANTINE": str(КАРАНТИН_КОПИИ),
-                       "HARNESS_EVOLUTION_FINDING": str(ДВЕРИ_КОПИИ / "finding")})
-
-    def постановка(до, после, **ещё) -> dict:
-        """Одно обновление в публичной ветке и постановка с подменой ворот."""
-        счёт_обновлений[0] += 1
-        номер = счёт_обновлений[0]
-        (исток / "harness" / "правило.txt").write_text(
-            f"версия {номер} {до} {после}\n", encoding="utf-8")
-        гит("add", "-A", где=исток); гит("commit", "-m", f"обновление {номер}", где=исток)
-        гит("push", "origin", "master", где=исток)
-        сказано, разложено = [], []
-        ворота = ворота_проба(до, после)
-        было = гит("rev-parse", "HEAD", где=пакет).stdout.strip()
-        версия_было = обновление.версия_установки().get("коммит")
-        итог = поставить_без_падения(
-            разложить=lambda **_: разложено.append(1) or РАЗЛОЖЕНО,
-            перезапустить=lambda: True, проверить=ворота, сказать=сказано.append, **ещё)
-        return {"итог": итог, "сказано": " | ".join(сказано), "зовы": ворота.зовы,
-                "было": было, "стало": гит("rev-parse", "HEAD", где=пакет).stdout.strip(),
-                "новый": гит("rev-parse", "HEAD", где=исток).stdout.strip(),
-                "версия_было": версия_было, "разложено": len(разложено),
-                "версия": обновление.версия_установки().get("коммит")}
-
-    def судить_проход(имя, р, красных: int) -> None:
-        if (р["итог"].get("поставлено") is True and р["стало"] == р["новый"]
-                and р["версия"] == р["новый"]):
-            путь_ок(f"{имя}: поставлено, пакет и версия на {р['новый'][:7]}")
-        else:
-            путь_плохо(f"{имя}: не поставлено — {р['итог']} · {р['сказано'][:160]}")
-        if len(р["зовы"]) == 2 and р["зовы"][0] == р["было"] and р["зовы"][1] == р["новый"]:
-            путь_ок(f"{имя}: ворота прогнаны ДО слияния и ПОСЛЕ раскладки")
-        else:
-            путь_плохо(f"{имя}: прогоны ворот не те (на коммитах {[з[:7] for з in р['зовы']]}, "
-                       f"ждали {р['было'][:7]} и {р['новый'][:7]})")
-        if f"красных {красных}" in р["сказано"]:
-            путь_ок(f"{имя}: владельцу сказано, что красных осталось {красных}")
-        else:
-            путь_плохо(f"{имя}: в сказанном нет «красных {красных}»: {р['сказано'][:160]}")
-
-    def судить_откат(имя, р) -> None:
-        if (р["итог"].get("поставлено") is False and р["стало"] == р["было"]
-                and р["версия"] == р["версия_было"] and "исключение" not in р["итог"]):
-            путь_ок(f"{имя}: откат, пакет и версия прежние")
-        else:
-            путь_плохо(f"{имя}: отката нет — {р['итог']} · пакет {р['стало'][:7]}, был {р['было'][:7]}")
-        if "откат" in р["сказано"].lower() or "не поставлено" in р["сказано"]:
-            путь_ок(f"{имя}: владельцу сказано: {р['сказано'][:70]}")
-        else:
-            путь_плохо(f"{имя}: владельцу ничего не сказано")
-
+    postanovka_stand()
+    copy_doors()
     р = постановка(Counter({СРОК: 1, NGINX: 1}), Counter({СРОК: 1, NGINX: 1}))
     судить_проход("до {A,B} после {A,B}", р, 2)
     # Честная строка, K=0 (спека «обновление копии за 15 минут» §0, контракт среза 1):
@@ -926,8 +1507,6 @@ try:
     # новая красная ГЛАВНОЙ проверки — список в harness/config/update-rollback.yaml;
     # прочая новая красная: обновление встаёт, запись в карантин копии (гейт, карточка
     # писателя тревог, срок 7 дней) и находка с причинами в сеть эволюции.
-    import yaml as ямл
-    from datetime import date as дата
     ПРОЧАЯ = "quotepath"
     главные = getattr(обновление, "главные_проверки", lambda *_: None)()
     if главные is not None and НОВАЯ in главные and ПРОЧАЯ not in главные:
@@ -1438,6 +2017,9 @@ try:
     else:
         путь_плохо(f"до без итога: отказ не сказан: {р['сказано'][:160]}")
 
+
+def case_reds_multiplicity() -> None:
+    postanovka_stand()
     print("── счёт красных с кратностью ──")
     # Имя «скилы-самотест» в воротах носят ДВЕ разные проверки. Множество склеивает их, и поломка второй прячется за красной
     # первой. Какая поломка оставит эти случаи зелёными: разбор, отдающий счёт,
@@ -1469,15 +2051,12 @@ try:
     р = постановка(Counter({НОВАЯ: 2}), Counter({НОВАЯ: 2}))
     судить_проход("до {X:2} после {X:2}", р, 2)
 
+
+def case_root_part() -> None:
+    postanovka_stand()
     print("── root-часть установки после обновления: одна команда установщика ──")
     # Обновление ставит файлы механики, но не sudoers, таймеры и logrotate: их ставит
     # только установщик под root. Чего нет — владельцу одна команда, и только тогда.
-    def root_case(name, judge):
-        try:
-            troubles = judge()
-        except Exception as беда:  # noqa: BLE001 — сбой случая и есть находка
-            troubles = [f"исключение {type(беда).__name__}: {беда}"]
-        (путь_плохо(f"{name}: {'; '.join(troubles)}") if troubles else путь_ок(name))
 
     библиотека_спец = importlib.util.spec_from_file_location(
         "библиотека_процессов", КОРЕНЬ / "scripts" / "lib" / "process_library.py")
@@ -1667,6 +2246,9 @@ try:
     else:
         путь_плохо(f"R5 root-часть: в выводе --поставить нет команды: {вывод_cli.getvalue()!r}")
 
+
+def case_version_written() -> None:
+    postanovka_stand()
     print("── версия пишется туда, куда пишет агент; беда записи не глушит весть ──")
     # Живая установка 09.11: STATE_DIR принадлежит root, update.py идёт от агента —
     # PermissionError после раскладки, версия не записана, владелец не извещён.
@@ -1787,6 +2369,9 @@ try:
     root_case("V3д ворота обновления: предел — не меньше 1,5 × прошлого полного прогона, и он же у gates.sh",
               case_gates_limit_from_runs)
 
+
+def case_release_notes() -> None:
+    postanovka_stand()
     print("── заметки выпуска: строка «Что нового» в сообщении об обновлении ──")
     # hr.release-notes-human-language: сообщение «Харнес обновлён» несёт первую строку
     # «Что изменилось для вас» из заметок ПРИШЕДШЕЙ версии — и не растёт за потолок.
@@ -1811,6 +2396,9 @@ try:
     else:
         путь_плохо("заметки выпуска: заметок нет, а к сообщению что-то приписано")
 
+
+def case_edit_during_before() -> None:
+    global врем, удалённый, исток, пакет
     print("── правка пакета во время прогона «до» не теряется ──")
     # Слияние сбрасывает дерево (`checkout -- .`), и правку, сделанную за
     # минуты прогона «до», спасает только копия, снятая ПОСЛЕ него. Подмена
@@ -2071,6 +2659,8 @@ try:
     finally:
         STAND_HARNESS_CONF.write_text(конф_до_раскладки, encoding="utf-8")
 
+
+def case_gates_timeout_none() -> None:
     print("── оборванный пределом прогон ворот → None ──")
     # Какая поломка оставила бы случай зелёным: поимка ЛЮБОГО исключения в
     # прогнать_ворота — она тоже даёт None; это не дефект договора. Живой обрыв
@@ -2088,6 +2678,9 @@ try:
     else:
         путь_плохо(f"прогон по пределу отдал {от_ворот_предел!r}, ждали None")
 
+
+def case_edit_during_after() -> None:
+    global врем, удалённый, исток, пакет
     print("── правка пакета во время прогона «после» уходит в копию до отката ──")
     # Между слиянием и откатом идёт второй прогон ворот (~20 мин), и правка
     # пакета за эти минуты (смена правит харнес «в два места») не лежит в
@@ -2227,10 +2820,10 @@ try:
     #   * Исключение из разложить / перезапустить / проверить «после» (то есть
     #     после слияния) → откат на прежний коммит, версия прежняя, в сказанном
     #     текст исключения; `поставить()` не бросает.
-    import uuid
-    import ast
-    import yaml
 
+
+def case_derived_builders() -> None:
+    global врем, удалённый, исток, пакет
     print("── пересборка производных: список сборщиков из реестра ──")
     метка = uuid.uuid4().hex[:8]
     сб_а, сб_б, сб_в = (f"scripts/build-а{метка}.py", f"scripts/build-б{метка}.py",
@@ -2813,6 +3406,9 @@ try:
                        f"{гит('rev-parse', 'HEAD', где=пакет).stdout.strip()[:7]}, "
                        f"был {прежний_и[:7]} · сказано {сказано_и[:200]!r}")
 
+
+def case_diverged_d3() -> None:
+    global врем, удалённый, исток, пакет
     print("── Д-3: пакет разошёлся — свои коммиты уходят в ветку-страховку ──")
     # Договор (hr.update-diverged-package-reset), под который пишется код:
     #   * `поставить(..., reset_own: bool = False, host: str | None = None)`;
@@ -2884,9 +3480,6 @@ try:
     #     Не удался — сказано «откат не удался — пакет стоит на НОВОЙ версии»
     #     со словами git, «сделан откат на» нет, ветка-страховка цела и
     #     названа («целы в ветке <имя>»). Удался — ветка удаляется `branch -d`.
-    import re
-    import socket
-    import time as время_мод
     СВОИХ = 3
 
     def двор_разошёлся(своих: int = СВОИХ) -> tuple:
@@ -3419,33 +4012,6 @@ try:
     # не запускается даже при пути, вшитом мимо PROJECT_DIR.
     # Поломка, оставляющая зелёным: ветка case зовёт start_update с
     # постоянным «update» вместо "$CMD" — ловит отдельный путь ниже текстом.
-    ДИСПЕТЧЕР = КОРЕНЬ / "scripts" / "tg-dispatcher.sh"
-    текст_дисп = ДИСПЕТЧЕР.read_text(encoding="utf-8")
-    функция = re.search(r"(?ms)^start_update\(\) *\{.*?^\}", текст_дисп)
-
-    def доводы_запуска(команда: str) -> list | None:
-        стенд = Path(tempfile.mkdtemp(prefix="дисп-", dir=врем))
-        (стенд / "bin").mkdir()
-        (стенд / "bin" / "python3").write_text(
-            "#!/bin/bash\nf=$(mktemp \"$STAND_ARGS/зов.XXXXXX\")\n"
-            "printf '%s\\n' \"$@\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f.done\"\n", encoding="utf-8")
-        (стенд / "bin" / "python3").chmod(0o755)
-        (стенд / "доводы").mkdir()
-        среда = dict(os.environ, PATH=f"{стенд / 'bin'}:{os.environ['PATH']}",
-                     STAND_ARGS=str(стенд / "доводы"), PROJECT_DIR=str(КОРЕНЬ),
-                     LOG_DIR=str(стенд))
-        subprocess.run(["bash", "-c", функция.group(0) + f"\nstart_update {команда}\n"],
-                       env=среда, capture_output=True, text=True, timeout=30)
-        for _ in range(100):
-            зовы = [ф for ф in (стенд / "доводы").glob("*.done")]
-            if any("update.py" in ф.read_text(encoding="utf-8") for ф in зовы):
-                break
-            время_мод.sleep(0.1)
-        for ф in (стенд / "доводы").glob("*.done"):
-            доводы = ф.read_text(encoding="utf-8").split("\n")[:-1]
-            if доводы and доводы[0].endswith("scripts/update.py"):
-                return доводы[1:]
-        return None
 
     if функция:
         сброс_д, обычн_д = доводы_запуска("update_reset"), доводы_запуска("update")
@@ -3551,6 +4117,8 @@ try:
                    f"публичный {публ_окно[:7]} · ветки {ветки_окно} · вершина «{тема_окно}», "
                    f"своих {счёт_окно!r} · ворот {len(зовы_окна_ff)} · сказано {сказано_окно[:300]!r}")
 
+
+def case_live_registry() -> None:
     print("── живой реестр: каждый сборщик документа в docs/ назван полем «собирает» ──")
     # Список сборщиков берётся РАЗБОРОМ файлов, не перечнем: сборщик пишет в
     # docs/, если в нём есть имя уровня модуля, чьё значение содержит строку
@@ -3627,6 +4195,8 @@ try:
         путь_ок(f"все {len(гейты_сборщиков)} документа под гейтом «--проверить» пересобираются: "
                 f"{', '.join(гейты_сборщиков)}")
 
+
+def case_claude_md_builder() -> None:
     print("── сборщик CLAUDE.md: неизменный документ не переписывает ──")
     # Раскладка зовёт каждого сборщика «собирает» (update.py --пересобрать-производные), а
     # самотест раскладчика, случай е), требует от повтора той же версии прежних mtime и inode.
@@ -3659,307 +4229,10 @@ try:
         else:
             путь_ок(f"повторная сборка CLAUDE.md файл не тронула ({до.st_size} байт)")
 
-    # ══ Ф-г: откат по журналу прямого прогона (hr.layout-manifest-removes-stale) ══
-    # Договор update.py (план Ф-г Task 5 + pretask-fg.yaml, решения смены (а)–(и)):
-    #   * `_run_layout(command, env, timeout) -> CompletedProcess`: Popen своей
-    #     группой (start_new_session), по таймауту killpg группы и код -9;
-    #   * `_launch_layout(archive=None, rollback_of=None, timeout=…)` →
-    #     True | False | LayoutNotStarted — ТОЛЬКО раскладчик, без пересборки и
-    #     install-new.py: пробы зовут его, а не `_разложить_пакет` (тот пишет
-    #     живой crontab);
-    #   * `разложить(archive=…, rollback_of=…)`: прямой зов — свой архив под
-    #     <BACKUP_DIR стенда>/раскладка/стенд-ГГГГММДД-ЧЧММСС-pid, откатный —
-    #     архив «<прямой>-откат» и rollback_of = прямой; каталоги создаёт дверь (а);
-    #   * ответ `поставить()`: «архив раскладки», «архив отката»; при коде 3 —
-    #     «копия» и «копия до отката» (R1-08).
-    # Стенд: git-пакет — выгрузка HEAD пакета SOURCE_PACKAGE (коммит A), проект
-    # стенда разложен A настоящим раскладчиком, B — коммит публичной ветки.
-    # «Множество» — {(путь, blob, режим)} файлов корней укладки без яруса 1 описи;
-    # остатки *.layout-tmp считаются отдельно и обязаны быть 0.
+
+def case_fg_u7() -> None:
     print("── Ф-г: откат по журналу прямого прогона (U1–U17) ──")
-    RED_AFTER = Counter({ГЛАВНАЯ: 1})
-    ARCHIVE_NAME = re.compile(r"стенд-\d{8}-\d{6}-\d+")
-    NEW_SH_TEXT = "#!/bin/bash\necho 'новый файл версии B'\n"
-    OWN_EDIT = "# правка владельца X (проба Ф-г)\n"
-    os.environ["HARNESS_VERSION_FILE"] = str(STAND / "версия-фг")
-    stand_backup_dir(STAND_BACKUPS)
-
-    manifest_spec = importlib.util.spec_from_file_location(
-        "layout_manifest_for_update", КОРЕНЬ / "scripts" / "lib" / "layout_manifest.py")
-    layout_manifest = importlib.util.module_from_spec(manifest_spec)
-    manifest_spec.loader.exec_module(layout_manifest)
-
-    class StandBroken(Exception):
-        """Стенд не встал: случай не судим, и это не зелёный."""
-
-    def git_blob(data: bytes) -> str:
-        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
-
-    def git_ok(*args, where) -> str:
-        done = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=where,
-                              capture_output=True, text=True, timeout=300)
-        if done.returncode != 0:
-            raise StandBroken(f"git {' '.join(args[:2])}: {(done.stderr or done.stdout).strip()[:200]}")
-        return done.stdout.strip()
-
-    def commit_all(where: Path, message: str) -> str:
-        git_ok("add", "-A", where=where)
-        git_ok("commit", "-q", "-m", message, where=where)
-        return git_ok("rev-parse", "HEAD", where=where)
-
-    def build_git_stand() -> tuple:
-        remote, source, package = STAND / "пакет-публичный.git", STAND / "пакет-исток", STAND / "пакет"
-        git_ok("init", "-q", "--bare", "-b", "master", str(remote), where=STAND)
-        # Версия A — КОММИТ пакета, не его рабочее дерево: живой пакет держит чужой
-        # незакоммиченный перенос (21.11 с 14:57 — mechanisms.yaml на 673 механизма при
-        # CLAUDE.md на 666), и раскладка B перекрывала в стенде harness/CLAUDE.md лишним
-        # файлом — U1/U4/U8/U15/U17 судили не свой счёт «убраны/возвращены».
-        exported = subprocess.run(["git", "-C", str(SOURCE_PACKAGE), "archive", "--format=tar", "HEAD"],
-                                  capture_output=True, timeout=300)
-        if exported.returncode != 0:
-            raise StandBroken(f"git archive HEAD пакета {SOURCE_PACKAGE}: "
-                              f"{exported.stderr.decode(errors='replace').strip()[:200]}")
-        source.mkdir()
-        with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as tar:
-            tar.extractall(source, filter="tar")
-        git_ok("init", "-q", "-b", "master", where=source)
-        git_ok("config", "user.email", "проба@харнес", where=source)
-        git_ok("config", "user.name", "проба", where=source)
-        stand_a = commit_all(source, "A")
-        git_ok("remote", "add", "origin", str(remote), where=source)
-        git_ok("push", "-q", "origin", "master", where=source)
-        git_ok("clone", "-q", str(remote), str(package), where=STAND)
-        if not (package / "harness" / "razlozhit-harnes.sh").is_file():
-            raise StandBroken(f"в копии пакета {SOURCE_PACKAGE} нет harness/razlozhit-harnes.sh")
-        return source, package, settle_derived_doc(source, package, stand_a)
-
-    def settle_derived_doc(source: Path, package: Path, stand_a: str) -> str:
-        """A, чей harness/CLAUDE.md равен собранному раскладкой из данных A.
-
-        Раскладка кладёт harness/CLAUDE.md пакета и тут же пересобирает его из реестра
-        механизмов. Отстал документ в пакете от реестра — каждая раскладка перекрывает
-        его заново, и счёт «убраны/возвращены/не убраны (N)» U-случаев судит этот
-        дрейф пакета, а не B. Дрейф судит гейт `build-claude-md.py --проверить`."""
-        done = lay_directly(package)
-        if done.returncode != 0:
-            raise StandBroken(f"раскладка A для сборки документа: код {done.returncode}: "
-                              f"{output_tail(done)}")
-        built = (STAND_PROJECT / "harness" / "CLAUDE.md").read_bytes()
-        if built == (source / "harness" / "CLAUDE.md").read_bytes():
-            return stand_a
-        (source / "harness" / "CLAUDE.md").write_bytes(built)
-        settled = commit_all(source, "A: harness/CLAUDE.md по реестру A")
-        git_ok("push", "-q", "origin", "master", where=source)
-        git_ok("pull", "-q", "--ff-only", "origin", "master", where=package)
-        return settled
-
-    def layout_env() -> dict:
-        return {k: v for k, v in os.environ.items()
-                if k not in ("HARNESS_LAYOUT_ARCHIVE", "HARNESS_LAYOUT_KILL_AFTER_WRITE")}
-
-    def output_tail(done) -> str:
-        lines = [s for s in ((done.stderr or "") + (done.stdout or "")).splitlines() if s.strip()]
-        return " / ".join(lines[-3:])[:300]
-
-    def lay_directly(package: Path):
-        """Раскладка стенда мимо update.py: так ставится «до» и на старом коде."""
-        return subprocess.run(["bash", str(package / "harness" / "razlozhit-harnes.sh")],
-                              env=layout_env(), capture_output=True, text=True, timeout=600)
-
-    def project_set() -> tuple:
-        found, remnants = {}, []
-        for root in ("scripts", "harness", "UNIFIED"):
-            for dirpath, dirnames, filenames in os.walk(STAND_PROJECT / root):
-                dirnames[:] = [d for d in dirnames if d != "__pycache__"]
-                for name in filenames:
-                    full = Path(dirpath) / name
-                    rel = full.relative_to(STAND_PROJECT).as_posix()
-                    if name.endswith(".layout-tmp"):
-                        remnants.append(rel)
-                        continue
-                    if name.endswith(".pyc") or layout_manifest.forbidden_tier(rel) == 1:
-                        continue
-                    info = os.lstat(full)
-                    found[rel] = ((git_blob(full.read_bytes()), oct(info.st_mode & 0o7777))
-                                  if stat.S_ISREG(info.st_mode) else ("не файл", oct(info.st_mode)))
-        return found, remnants
-
-    def same_set(before: dict) -> list:
-        after, remnants = project_set()
-        diff = [f"+{p}" for p in sorted(after.keys() - before.keys())]
-        diff += [f"-{p}" for p in sorted(before.keys() - after.keys())]
-        diff += [f"~{p} {before[p]}→{after[p]}" for p in sorted(before.keys() & after.keys())
-                 if before[p] != after[p]]
-        troubles = [f"множество ≠ «до» ({len(diff)}): {', '.join(diff[:6])}"] if diff else []
-        if remnants:
-            troubles.append(f"остатки .layout-tmp: {', '.join(remnants[:4])}")
-        return troubles
-
-    def process_alive(pid: int) -> bool:
-        """Зомби — не живой писатель: os.kill(pid, 0) отвечает «жив» и ему (замер плана)."""
-        try:
-            text = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            return False
-        return text.rsplit(")", 1)[1].split()[0] != "Z"
-
-    def wait_dead(pid: int, limit: float = 5.0) -> bool:
-        end = time.monotonic() + limit
-        while time.monotonic() < end and process_alive(pid):
-            time.sleep(0.1)
-        return not process_alive(pid)
-
-    def read_pid(path: Path, limit: float = 5.0) -> int | None:
-        end = time.monotonic() + limit
-        while True:
-            words = path.read_text(encoding="utf-8").split() if path.is_file() else []
-            if words and words[-1].isdigit():
-                return int(words[-1])
-            if time.monotonic() >= end:
-                return None
-            time.sleep(0.1)
-
-    def gates(after: Counter):
-        answers = [Counter(), after]
-        return lambda **_: answers.pop(0) if answers else Counter()
-
-    def forward(kw) -> bool:
-        return kw.get("rollback_of") is None
-
-    def adapter(calls: list, env_for=None, timeout_for=None, before=None, drop_rollback_of=False):
-        """Переходник разложить → _launch_layout (расхождение 10 плана): настоящий
-        раскладчик стенда, без пересборки и install-new.py."""
-        def lay(**kw):
-            calls.append(dict(kw))
-            if before:
-                before(kw)
-            args = dict(kw)
-            if drop_rollback_of:
-                args["rollback_of"] = None
-            if timeout_for:
-                args["timeout"] = timeout_for(kw)
-            extra = env_for(kw) if env_for else {}
-            saved = {k: os.environ.get(k) for k in extra}
-            os.environ.update(extra)
-            try:
-                return (обновление._launch_layout(**args), [])
-            finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
-        return lay
-
-    def run_update(lay, after: Counter = RED_AFTER) -> tuple:
-        said = []
-        result = поставить_без_падения(разложить=lay, перезапустить=lambda: True,
-                                       проверить=gates(after), сказать=said.append)
-        return result, " | ".join(said)
-
-    def rolled_back(result: dict) -> list:
-        troubles = []
-        if "исключение" in result:
-            troubles.append(f"исключение {result['исключение']}")
-        if result.get("поставлено") is not False:
-            troubles.append(f"поставлено {result.get('поставлено')!r} (ждали False)")
-        return troubles
-
-    def installed(result: dict, said: str) -> list:
-        return [] if result.get("поставлено") is True else [f"не поставлено: {result} · {said[:160]!r}"]
-
-    def calls_split(calls: list) -> tuple:
-        forward_calls = [c for c in calls if forward(c)]
-        rollback_calls = [c for c in calls if not forward(c)]
-        return ((forward_calls[0] if forward_calls else {}),
-                (rollback_calls[0] if rollback_calls else {}))
-
-    def journal_text(archive) -> str | None:
-        journal = Path(str(archive)) / "journal.tsv" if archive else None
-        return journal.read_text(encoding="utf-8") if journal and journal.is_file() else None
-
-    def has_total(text: str) -> bool:
-        return any(line.startswith("итог\t") for line in text.splitlines())
-
-    def plant_orphan(name: str, rel: str) -> Path:
-        orphan = STAND_BACKUPS / "раскладка" / name
-        orphan.mkdir(parents=True)
-        (orphan / "journal.tsv").write_text(
-            f"# прогон 1 раскладка план=1 перекрыть=0\nположен-новый\t-\t{'a' * 40}\t{rel}\n",
-            encoding="utf-8")
-        return orphan
-
-    stand: dict = {}
-    stand_trouble: list = []
-
-    def start_case(change_b=None, change_base=None, lay: bool = True) -> str:
-        """Исток и пакет на A (или A' = A + change_base), B = база + change_b в
-        публичной ветке, каталог копий пуст, проект стенда разложен базой."""
-        if not stand:
-            raise StandBroken(stand_trouble[0] if stand_trouble else "git-стенд не собран")
-        git_ok("reset", "-q", "--hard", stand["a"], where=stand["source"])
-        base = stand["a"]
-        if change_base:
-            change_base(stand["source"])
-            base = commit_all(stand["source"], "A'")
-        if change_b:
-            change_b(stand["source"])
-            commit_all(stand["source"], "B")
-        git_ok("push", "-q", "--force", "origin", "master", where=stand["source"])
-        git_ok("fetch", "-q", "origin", "master", where=stand["package"])
-        git_ok("reset", "-q", "--hard", base, where=stand["package"])
-        os.environ["HARNESS_STARTER"] = str(stand["package"])
-        обновление.записать_версию(base)
-        shutil.rmtree(STAND_BACKUPS, ignore_errors=True)
-        STAND_BACKUPS.mkdir()
-        shutil.rmtree(STAND_PROJECT, ignore_errors=True)
-        if lay:
-            done = lay_directly(stand["package"])
-            if done.returncode != 0:
-                raise StandBroken(f"раскладка базы в проект стенда: код {done.returncode}: "
-                                  f"{output_tail(done)}")
-        return base
-
-    def run_case(label: str, body) -> None:
-        try:
-            troubles = body()
-        except StandBroken as trouble:
-            troubles = [f"стенд не встал: {trouble}"]
-        except Exception as trouble:  # noqa: BLE001 — сбой пробы и есть находка
-            troubles = [f"сбой пробы {type(trouble).__name__}: {trouble}"]
-        if troubles:
-            путь_плохо(f"{label}: " + "; ".join(troubles))
-        else:
-            путь_ок(label)
-
-    def b_new_only(src: Path) -> None:
-        new = src / "harness" / "scripts" / "new.sh"
-        new.write_text(NEW_SH_TEXT, encoding="utf-8")
-        new.chmod(0o755)
-
-    def b_deploy_only(src: Path, mark: str = "B") -> None:
-        deploy = src / "harness" / "scripts" / "deploy.sh"
-        deploy.write_text(deploy.read_text(encoding="utf-8") + f"# версия {mark} (проба Ф-г)\n",
-                          encoding="utf-8")
-
-    def b_deploy_and_new(src: Path) -> None:
-        b_deploy_only(src)
-        b_new_only(src)
-
-    def owner_edits_deploy() -> None:
-        deploy = STAND_PROJECT / "scripts" / "deploy.sh"
-        deploy.write_text(deploy.read_text(encoding="utf-8") + OWN_EDIT, encoding="utf-8")
-
-    def generator_stub(src: Path, mark: Path, flag: Path | None) -> None:
-        """BUILD-SKILLS.py версии: пишет свой pid в метку и спит 120 с (при флаге)."""
-        condition = f"os.path.exists({str(flag)!r})" if flag else "True"
-        (src / "harness" / "BUILD-SKILLS.py").write_text(
-            "import os, time\n"
-            f"if {condition}:\n"
-            f"    with open({str(mark)!r}, 'a', encoding='utf-8') as f:\n"
-            "        f.write(f'начал {os.getpid()}\\n')\n"
-            "    time.sleep(120)\n", encoding="utf-8")
-
+    fg_stand()
     # ── U7 (1ж1): таймаут бьёт ГРУППУ раскладчика, а не одного bash ──
     def case_u7(label: str, script_tail: str) -> list:
         run_layout = getattr(обновление, "_run_layout", None)
@@ -3996,11 +4269,9 @@ try:
     run_case("U7б (1ж1) таймаут _run_layout, лидер вышел, внук держит stdout: внук мёртв",
              lambda: case_u7("u7b", ""))
 
-    try:
-        stand["source"], stand["package"], stand["a"] = build_git_stand()
-    except (StandBroken, OSError, shutil.Error) as trouble:
-        stand_trouble.append(f"git-стенд пакета не собран: {trouble}")
 
+def case_fg_stand_stable() -> None:
+    fg_stand()
     # ── механика стенда: повторная раскладка A не меняет множество ──
     # Не требует кода Ф-г (зелёный и на старом). Без него «множество = до» могло
     # бы краснеть от самого стенда (генератор, байткод), а не от отката.
@@ -4016,6 +4287,9 @@ try:
     run_case("стенд: повторная раскладка A не меняет множество (механика, не Ф-г)",
              case_stand_is_stable)
 
+
+def case_fg_u1() -> None:
+    fg_stand()
     # ── U1 (1а): перекрытый свой X возвращён, новый файл B снят в архив отката ──
     # Зелёным оставит: ничего из «откат кладёт A без возврата X» (краснеет
     # deploy.sh во множестве) и «убраны» не из журнала (число 1 в тексте).
@@ -4044,6 +4318,9 @@ try:
         return troubles
     run_case("U1 (1а) откат: множество = «до», свой X возвращён, new.sh в архиве отката", case_u1)
 
+
+def case_fg_u2() -> None:
+    fg_stand()
     # ── U2 (1б): прямой прогон убит после 2-й записи — откат по журналу без итога ──
     # Зелёным оставит: переменная обрыва не дошла до двери (тогда это U1) —
     # исключено: судится журнал прямого БЕЗ строки «итог».
@@ -4062,6 +4339,9 @@ try:
         return troubles
     run_case("U2 (1б) обрыв прямого после 2-й записи: множество = «до»", case_u2)
 
+
+def case_fg_u3() -> None:
+    fg_stand()
     # ── U3 (1в): свой new.sh до обновления, B кладёт пакетный — свой вернулся ──
     # Зелёным оставит: откат снимает перекрытый как новый и возвращает его же —
     # исключено: судится отсутствие new.sh в архиве ОТКАТА.
@@ -4084,6 +4364,9 @@ try:
     run_case("U3 (1в) свой new.sh до обновления: после отката свой побайтно, в архиве отката его нет",
              case_u3)
 
+
+def case_fg_u4() -> None:
+    fg_stand()
     # ── U4 (1г): журнал отката → /dev/full — «не убраны (2)» с причиной ОС ──
     # Зелёным оставит: N посчитано по плану B, а не по журналу прямого (здесь тоже
     # 2) — это держит проба модуля count_new_version_files, не этот случай.
@@ -4106,6 +4389,9 @@ try:
     run_case("U4 (1г) архив отката недоступен (/dev/full): «Файлы новой версии не убраны (2): …»",
              case_u4)
 
+
+def case_fg_u5() -> None:
+    fg_stand()
     # ── U5 (1д): HARNESS_BACKUP_DIR не читается, каталог копий — ключ стенда ──
     # Зелёным оставит: каталог копий жёстким путём без переменной — исключено:
     # копия и архив обязаны лечь под ключ BACKUP_DIR стенда.
@@ -4133,6 +4419,9 @@ try:
         return troubles
     run_case("U5 (1д) HARNESS_BACKUP_DIR не читается: копия и архив только под ключом стенда", case_u5)
 
+
+def case_fg_u6() -> None:
+    fg_stand()
     # ── U6 (1е): 12 новых файлов B сняты откатом при пороге стенда ──
     # Ключ порога «1», не «25» плана: 12 из ~400 строк описи — 3 %, при 25 порог
     # не сработал бы, и «порог действует в откате» прошёл бы зелёным.
@@ -4160,6 +4449,9 @@ try:
     run_case("U6 (1е) 12 новых файлов B: после отката все 12 в архиве отката, порог не действует",
              case_u6)
 
+
+def case_fg_u8() -> None:
+    fg_stand()
     # ── U8 (1ж2): генератор B спит дольше предела — живых писателей нет ──
     # Зелёным оставит: таймаут лёг в дверь, а не в генератор (Р17) — исключено:
     # судится метка заглушки «начал».
@@ -4184,6 +4476,9 @@ try:
         return troubles
     run_case("U8 (1ж2) генератор B дольше предела: живых нет, множество = «до»", case_u8)
 
+
+def case_fg_u9() -> None:
+    fg_stand()
     # ── U9 (1з): оборванная прошлая раскладка названа владельцу один раз ──
     # Зелёным оставит: «разобран» без имени архива — исключено: строка журнала
     # судится целиком, с архивом этой постановки.
@@ -4209,6 +4504,9 @@ try:
     run_case("U9 (1з) оборванный журнал: «1 файл без итога», «разобран» = архив постановки, "
              "второй раз не назван", case_u9)
 
+
+def case_fg_u10() -> None:
+    fg_stand()
     # ── U10 (R1-08): код 3 прямой раскладки — пути копий в словаре, не в канале ──
     # Зелёным оставит: ключи есть, но ведут в несуществующее — исключено: is_dir.
     def case_u10() -> list:
@@ -4227,6 +4525,9 @@ try:
         return troubles
     run_case("U10 (R1-08) код 3: «копия» и «копия до отката» — каталоги, в сказанном путей нет", case_u10)
 
+
+def case_fg_u11() -> None:
+    fg_stand()
     # ── U11 (расхождение 7, решение (д)): раскладчик проигнорировал --откат ──
     # Зелёным оставит: «не умеет» печатается всегда — исключено: U17 ждёт, что
     # при откате по журналу его нет.
@@ -4244,6 +4545,9 @@ try:
         return troubles
     run_case("U11 (расхождение 7) откат без --откат: «не умеет», «убраны: 0» нет", case_u11)
 
+
+def case_fg_u12() -> None:
+    fg_stand()
     # ── U12 (расхождение 9): пути архивов выбирает update.py и отдаёт раскладчику ──
     # Зелёным оставит: update.py создаёт каталоги сам (решение (а) против) —
     # исключено: на прямом зове стаб видит, что ни прямого, ни откатного архива
@@ -4290,6 +4594,9 @@ try:
     run_case("U12 (расхождение 9) прямой и откатный зов несут свои архивы, при коде 3 откатного нет",
              case_u12)
 
+
+def case_fg_u15() -> None:
+    fg_stand()
     # ── U15 (решение (ж)): откатная раскладка оборвана таймаутом ──
     # Зелёным оставит: таймаут лёг в дверь отката — исключено меткой генератора A'.
     def case_u15() -> list:
@@ -4328,6 +4635,9 @@ try:
     run_case("U15 (решение ж) откат оборван таймаутом: сказано «откат оборван по времени», живых нет",
              case_u15)
 
+
+def case_fg_u16() -> None:
+    fg_stand()
     # ── U16 (Р12): прямой прогон убит, оборванный журнал разбирает ОТКАТ ──
     # Зелёным оставит: update.py ищет «разобран» только по прямому архиву —
     # исключено: прямой убит до читателя, назвать мог только откатный.
@@ -4350,6 +4660,9 @@ try:
         return troubles
     run_case("U16 (Р12) прямой убит: оборванный журнал разобран откатом и назван владельцу", case_u16)
 
+
+def case_fg_u17() -> None:
+    fg_stand()
     # ── U17 (Р13, решение (з)): B без единого файла укладки — опись прежняя побайтно ──
     # Зелёным оставит: ничего из «опись осталась со строкой пакета B» — судятся байты.
     def case_u17() -> list:
@@ -4373,6 +4686,9 @@ try:
     run_case("U17 (Р13) B без файлов укладки: опись = прежней побайтно, «убраны: 0. … возвращены: 0.»",
              case_u17)
 
+
+def case_fg_u18() -> None:
+    fg_stand()
     # ── U18 (ревью Ф-г, FG-01/FG-02): слова обычного отката не лгут ──
     # Зелёным оставит: «разобран» прямому дописан всегда — исключено: прямой ЗАКОНЧЕН (есть «итог»),
     # назвать его оборванным нечем. Удалённый владельцем новый файл — «по другим причинам», не «правлен».
@@ -4399,6 +4715,9 @@ try:
     run_case("U18 (FG-01/02) закончен прямой: «оборвалась» нет; файл удалён владельцем — «по другим причинам»",
              case_u18)
 
+
+def case_fg_u19() -> None:
+    fg_stand()
     # ── U19 (FG-03): занятый путь возврата — слова с числами ──
     # Зелёным оставит: общая фраза «не удалась» — исключено: судятся числа и занятый путь.
     def case_u19() -> list:
@@ -4424,6 +4743,9 @@ try:
         return troubles
     run_case("U19 (FG-03) код 1 «занято»: слова с числами и занятым путём", case_u19)
 
+
+def case_fg_u20() -> None:
+    fg_stand()
     # ── U20 (FG-03): после кода 1 при дочитанном откате производные пересобираются ──
     # Зелёным оставит: выход при любом отказе — исключено: журнал отката с «итог» это отличает.
     def case_u20() -> list:
@@ -4453,6 +4775,9 @@ try:
     run_case("U20 (FG-03) код 1 при законченном откате: производные и install-new идут; без «итог» — нет",
              case_u20)
 
+
+def case_fg_u21() -> None:
+    fg_stand()
     # ── U21 (FG-06): откат оборван по времени — «возвращено N, осталось M» из журнала ──
     # Зелёным оставит: числа из плана B — исключено: журнал отката без «итог» сочинён здесь.
     def case_u21() -> list:
@@ -4476,182 +4801,10 @@ try:
         return troubles
     run_case("U21 (FG-06) откат оборван по времени: «возвращено 1, осталось 1» из журнала", case_u21)
 
-    # ── Ф-д: вопрос о затравке и снятое по истории (UZ1–UZ7, pretask-fd.yaml) ──
-    # Договор, под который пишется код (решения смены (а1)…(е), journal 18:02):
-    #   * `поставить(..., спросить=<функция>)`: `спросить(текст) -> int`, 0 — вопрос ушёл.
-    #     Зовётся только в удачной ветке, отдельной отправкой. Default — КОРЕНЬ/scripts/
-    #     tg_send.sh и молчит при HARNESS_TG_SEND="".
-    #   * Список вопроса — строка двери «по истории пакета снял бы N: …» прямого прогона
-    #     (один судья, решение (б)); она же печатается в журнал обновления с «[обновление] ».
-    #   * Носитель вопроса — <LOG_DIR>/раскладка-спрошено.jsonl, строка {"ts", "пути",
-    #     "вопрос"}; ts берётся ДО отправки, строка пишется только при коде 0. Тот же набор
-    #     путей моложе 7 суток не спрашивается, другой набор — новый вопрос.
-    #   * Согласие — confirmations.jsonl в папке НОСИТЕЛЯ слова: «да, убрать» с message_id
-    #     после вопроса. Носитель стенда (python3 стенда → раннер двери) — те же журналы.
-    #   * Текст после снятия (§5): «Убрал по истории пакета N файл: <пути> — он в архиве
-    #     копий.» по «снят» с пометкой «# по истории пакета: <путь>»; «Убрал K файл
-    #     прежней версии» — по прочим «снят» (решение (в)).
-    #   * CLI: `--затравка` печатает строку двери, не отправляет; `--затравка-спросить`
-    #     задаёт вопрос default-отправкой.
-    # Стенд: история пакета несёт blob файла в коммите A0 (база A' его удаляет), файл
-    # кладётся в проект после раскладки базы — «разложен старым кодом без описи». Отправка
-    # вопроса в каждом случае — заглушка; в конце случая судится, что в ЖИВОЙ tg_out.jsonl
-    # не дописано ни строки с меткой стенда.
+
+def case_fd_uz1() -> None:
     print("── Ф-д: вопрос о затравке и снятое по истории (UZ1–UZ7) ──")
-    ASKED_LOG = журналы / "раскладка-спрошено.jsonl"
-    CONSENTS = журналы / "confirmations.jsonl"
-    # Дверь — для стенда самой пробы: машина без tg_out.jsonl (коробка runner) судится так же.
-    LIVE_TG_OUT = Path(os.environ.get("UPDATE_PROBE_LIVE_TG_OUT") or Path(
-        обновление.конф_модуль.из_файла("/etc/harness/install.conf").get("LOG_DIR")
-        or "/var/log/harness") / "tg_out.jsonl")
-    SEED_MARK = "stale-uz"
-
-    def live_out_size() -> int | None:
-        # Канал ни разу не писал — файла нет: это пустой журнал, а не «судить нечем».
-        try:
-            return LIVE_TG_OUT.stat().st_size
-        except FileNotFoundError:
-            return 0
-        except OSError:
-            return None
-
-    def live_channel_clean(start: int | None) -> list:
-        """Дописанное в живой tg_out.jsonl за случай не несёт метки стенда."""
-        if start is None:
-            return [f"живой {LIVE_TG_OUT} не прочитан до случая — судить нечем"]
-        try:
-            with open(LIVE_TG_OUT, "rb") as out:
-                out.seek(start if os.fstat(out.fileno()).st_size >= start else 0)
-                tail = out.read()
-        except FileNotFoundError:
-            return []
-        except OSError as trouble:
-            return [f"живой {LIVE_TG_OUT} не прочитан после случая: {trouble}"]
-        return ([f"в живой канал ушёл текст стенда («{SEED_MARK}» в {LIVE_TG_OUT})"]
-                if SEED_MARK.encode() in tail else [])
-
-    def reset_seed_logs() -> None:
-        for carrier in (ASKED_LOG, CONSENTS, журналы / "раскладка-затравка.json"):
-            carrier.unlink(missing_ok=True)
-
-    def stamp(age: timedelta) -> str:
-        return (datetime.now().astimezone() - age).isoformat(timespec="seconds")
-
-    def write_question(paths: list, age: timedelta) -> None:
-        with open(ASKED_LOG, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"ts": stamp(age), "пути": paths, "вопрос": "вопрос стенда"},
-                                 ensure_ascii=False) + "\n")
-
-    def write_consent(age: timedelta) -> None:
-        """Запись диспетчера: нижний регистр, message_id, kind any (tg-dispatcher.sh)."""
-        with open(CONSENTS, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"ts": stamp(age), "text": "да, убрать", "message_id": "9001",
-                                  "kind": "any"}, ensure_ascii=False) + "\n")
-
-    def asked_lines() -> list:
-        if not ASKED_LOG.is_file():
-            return []
-        return [json.loads(line) for line in ASKED_LOG.read_text(encoding="utf-8").splitlines()
-                if line.strip()]
-
-    def asker(code: int = 0, hold: float = 0.0):
-        """Заглушка отправки вопроса: помнит текст и миг получения, отвечает кодом случая.
-        hold — задержка ответа: время, взятое ПОСЛЕ отправки, выйдет позже мига получения."""
-        calls = []
-
-        def ask(text, *_, **__):
-            calls.append((str(text), datetime.now().astimezone()))
-            if hold:
-                time.sleep(hold)
-            return code
-        ask.calls = calls
-        return ask
-
-    def stale_text(tag: str) -> str:
-        return f"# опись прежней версии харнеса (проба Ф-д, {tag})\n"
-
-    def with_stale_history(rel: str, tag: str):
-        """change_base: коммит A0 кладёт rel, база A' его удаляет — blob только в истории."""
-        def change(src: Path) -> None:
-            stale = src / rel
-            stale.write_text(stale_text(tag), encoding="utf-8")
-            commit_all(src, f"A0: {rel} прежней версии")
-            stale.unlink()
-        return change
-
-    def plant_stale(rel: str, tag: str, mode: int = 0o644) -> None:
-        stale = STAND_PROJECT / rel
-        stale.write_text(stale_text(tag), encoding="utf-8")
-        stale.chmod(mode)
-
-    def update_with_question(ask, after: Counter | None = None) -> tuple:
-        """Постановка с подменённой отправкой вопроса → (ответ, сказанное, напечатанное)."""
-        said, printed = [], io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            result = поставить_без_падения(
-                разложить=adapter([]), перезапустить=lambda: True,
-                проверить=gates(Counter() if after is None else after),
-                сказать=said.append, спросить=ask)
-        return result, " | ".join(said), printed.getvalue()
-
-    def door_named(printed: str, rel: str) -> list:
-        """Условие случая: дверь прямого прогона назвала файл. Без него «вопроса нет» зелено даром."""
-        want = f"по истории пакета снял бы 1: {rel}"
-        return [] if want in printed else [
-            f"в журнале обновления нет «{want}» — дверь файл не назвала: {printed[-200:]!r}"]
-
-    def removed_in(text: str, rel: str) -> bool:
-        rows = [line.split("\t") for line in text.splitlines()]
-        return (any(row[0] == "снят" and row[-1] == rel for row in rows)
-                and any(row[0] == "готово" and row[-1] == rel for row in rows))
-
-    def question_troubles(text: str, rel: str) -> list:
-        return [f"в вопросе нет «{want}»: {text[:200]!r}"
-                for want in ("На сервере 1 файл от прежних версий харнеса", rel, "«да, убрать»")
-                if want not in text]
-
-    def seeded(body):
-        """Случай Ф-д: носители вопроса и согласия стенда чисты до и после, живой канал судится."""
-        def run() -> list:
-            start = live_out_size()
-            reset_seed_logs()
-            try:
-                troubles = body()
-            except StandBroken as trouble:
-                troubles = [f"стенд не встал: {trouble}"]
-            except Exception as trouble:  # noqa: BLE001 — сбой пробы и есть находка
-                troubles = [f"сбой пробы {type(trouble).__name__}: {trouble}"]
-            finally:
-                reset_seed_logs()
-            return troubles + live_channel_clean(start)
-        return run
-
-    @contextlib.contextmanager
-    def channel_root(tag: str):
-        """КОРЕНЬ update.py → зеркало стенда: scripts/ — ссылки на живые файлы, кроме
-        tg_send.sh — заглушки, пишущей «ЗОВ <текст>» в метку. Отдаёт путь метки."""
-        root, mark = STAND / f"корень-{tag}", STAND / f"канал-{tag}.log"
-        shutil.rmtree(root, ignore_errors=True)
-        mark.unlink(missing_ok=True)
-        (root / "scripts").mkdir(parents=True)
-        for entry in (КОРЕНЬ / "scripts").iterdir():
-            if entry.name != "tg_send.sh":
-                os.symlink(entry, root / "scripts" / entry.name)
-        os.symlink(КОРЕНЬ / "harness", root / "harness")
-        stub = root / "scripts" / "tg_send.sh"
-        stub.write_text(f"#!/bin/bash\nprintf 'ЗОВ %s\\n' \"$1\" >> '{mark}'\nexit 0\n", encoding="utf-8")
-        stub.chmod(0o755)
-        saved = обновление.КОРЕНЬ
-        обновление.КОРЕНЬ = root
-        try:
-            yield mark
-        finally:
-            обновление.КОРЕНЬ = saved
-
-    def channel_calls(mark: Path) -> list:
-        text = mark.read_text(encoding="utf-8") if mark.is_file() else ""
-        return [chunk for chunk in text.split("ЗОВ ")[1:]]
-
+    fd_stand()
     # ── UZ1: удачное обновление + неизвестный наш файл → вопрос, носитель после кода 0 ──
     # Зелёным оставит: ничего из «ts взят после отправки» — заглушка держит ответ 1,2 с,
     # и такой ts выйдет позже мига получения; «вопрос из своего счёта update.py» — строка
@@ -4707,6 +4860,9 @@ try:
     run_case("UZ1 удачное обновление, неизвестный наш файл: вопрос отдельной отправкой, носитель после кода 0; "
              "HARNESS_TG_SEND=\"\" — default молчит", seeded(case_uz1))
 
+
+def case_fd_uz2() -> None:
+    fd_stand()
     # ── UZ2: тот же список спрошен 1 сутки назад — второго вопроса нет; другой — есть ──
     # Зелёным оставит: «вопрос не задаётся никогда» — держит UZ1 и вторая половина
     # здесь; «любой вопрос моложе 7 суток глушит» — вторая половина (другой набор путей).
@@ -4728,6 +4884,9 @@ try:
     run_case("UZ2 тот же список спрошен сутки назад — второго вопроса нет; другой список — новый вопрос",
              seeded(case_uz2))
 
+
+def case_fd_uz3() -> None:
+    fd_stand()
     # ── UZ3: тот же список спрошен 8 суток назад — спрошен снова ──
     # Зелёным оставит: окно не 7 суток, а «больше 8» — не ловит; ловит «повтора нет никогда».
     def case_uz3() -> list:
@@ -4749,6 +4908,9 @@ try:
         return troubles
     run_case("UZ3 тот же список спрошен 8 суток назад — спрошен снова, носитель дописан", seeded(case_uz3))
 
+
+def case_fd_uz4() -> None:
+    fd_stand()
     # ── UZ4: отправка ответила кодом 1 — носитель не пишется, обновление поставлено ──
     # Зелёным оставит: «вопрос не задаётся вовсе» — исключено: заглушка обязана быть звана.
     def case_uz4() -> list:
@@ -4767,6 +4929,9 @@ try:
         return troubles
     run_case("UZ4 отправка вопроса кодом 1: носителя нет, обновление поставлено", seeded(case_uz4))
 
+
+def case_fd_uz5() -> None:
+    fd_stand()
     # ── UZ5 (решение (г)): прямой снял по согласию, ворота красные — откат вернул ──
     # Зелёным оставит: прямой прогон ничего не снял (множество = «до» даром) — исключено:
     # судятся «снят» и «готово» пути в журнале прямого и файл в его архиве.
@@ -4794,6 +4959,9 @@ try:
     run_case("UZ5 (г) снят по согласию, ворота красные: откат вернул файл, blob и режим, множество = «до»",
              seeded(case_uz5))
 
+
+def case_fd_uz6() -> None:
+    fd_stand()
     # ── UZ6 (FD-01): CLI смены — просмотр итога последнего прогона, а не раскладка ──
     # `--затравка` и `--затравка-спросить` не кладут пакет в проект и не снимают: они берут
     # строку двери из итога последней постановки (<LOG_DIR>/раскладка-затравка.json).
@@ -4870,6 +5038,9 @@ try:
     run_case("UZ6 --затравка и --затравка-спросить читают итог прогона: проект, опись и копии не тронуты даже при живом согласии",
              seeded(case_uz6))
 
+
+def case_fd_uz7() -> None:
+    fd_stand()
     # ── UZ7 (решение (в)): снято по истории 1 и по описи 1 — тексты владельцу раздельно ──
     # Зелёным оставит: «Убрал по истории» по всем «снят» — исключено: снятых два, ждём 1.
     def case_uz7() -> list:
@@ -4903,6 +5074,10 @@ try:
         return troubles
     run_case("UZ7 (в) снято по истории 1 и по описи 1: «Убрал по истории пакета 1 файл», «Убрал 1 файл прежней версии»",
              seeded(case_uz7))
+
+
+def case_fd_uz8() -> None:
+    fd_stand()
     # ── UZ8 (FD-05, FD-08, FD-11): слова владельцу о снятом ──
     # Журнал, который не прочитался, — не «ничего не убрано»; длинный список режется числом;
     # путь с «, » в имени остаётся одним путём, а не двумя.
@@ -4937,7 +5112,9 @@ try:
             troubles.append(f"путь с «, » или число испорчены: {words!r}")
         return troubles
     run_case("UZ8 (FD-05/08/11) слова о снятом: нечитаемый журнал назван, список режется числом", case_uz8)
-    print(f"вопросов из прочих случаев (подмена, в канал не ушли): {len(QUESTIONS_FROM_OTHER_CASES)}")
+
+
+def case_crontab_systemd_rollback() -> None:
     print("── откат снимает строки crontab, добавленные новой версией (находка копии сети 17.11) ──")
     # После отката 053ac37 у копии сети осталась строка новой версии «30 4 * * * …claude-mem-fix»:
     # доустановка (install-new.py) в _разложить_пакет только ДОБАВЛЯЕТ строки, и на
@@ -5267,6 +5444,8 @@ try:
                 os.environ[ключ] = было
         shutil.rmtree(юн_двор, ignore_errors=True)
 
+
+def case_put_output() -> None:
     print("── вывод --поставить: причины в печати и без буфера (находка копии сети 14.11) ──")
     # Фоном с выводом в файл лог стоял пустым 1 ч 49 мин: весь вывод пришёл в конце.
     # Подставная постановка печатает ход и спит; файл обязан получить строку до её конца.
@@ -5424,6 +5603,10 @@ try:
     else:
         путь_плохо("бот (г): ветки case с \"update_reset_force\", зовущей start_update \"$CMD\", нет")
 
+
+def final_checks() -> None:
+    """U13 и U14 — суд над всем прогоном процесса: идут после его последнего случая."""
+    print(f"вопросов из прочих случаев (подмена, в канал не ушли): {len(QUESTIONS_FROM_OTHER_CASES)}")
     # ── U13 (критерий 2): живой каталог копий не тронут ни одним случаем ──
     # Не требует кода Ф-г. Зелёным оставит: запись в живой каталог мимо его mtime
     # и mtime его записей — новая запись или удаление меняют mtime каталога.
@@ -5447,22 +5630,117 @@ try:
         путь_ок(f"U14 растяжка: зовов 0 (чтений отвечено отказом: {len(reads)})")
     print(f"растяжка: зовов {len(tripped)}")
 
-finally:
-    # Заглушки, которых пробы ждали мёртвыми, добиваются здесь: живой sleep 300
-    # или генератор пережил бы прогон. pid сверяется с командой — чужой не тронуть.
-    for waited in WAITED_PIDS:
-        try:
-            command_line = Path(f"/proc/{waited}/cmdline").read_bytes()
-        except OSError:
-            continue
-        if b"sleep" in command_line or b"BUILD-SKILLS" in command_line:
-            with contextlib.suppress(OSError):
-                os.kill(waited, signal.SIGKILL)
-    shutil.rmtree(врем, ignore_errors=True)
-    shutil.rmtree(STAND, ignore_errors=True)
 
-print(f"ОБНОВЛЕНИЕ: путей {путей}, неудач {неудач}")
-if неудач:
-    sys.exit(1)
-print(json.dumps({"проверка": "обновление", "путей": путей, "неудач": 0},
-                 ensure_ascii=False))
+# Порядок — прежний порядок секций; шард i/N берёт случаи k % N + 1 = i.
+CASES = [
+    case_check_versions,
+    case_analysis_install,
+    case_check_exit_codes,
+    case_gate_reds,
+    case_new_reds,
+    case_reds_multiplicity,
+    case_root_part,
+    case_version_written,
+    case_release_notes,
+    case_edit_during_before,
+    case_gates_timeout_none,
+    case_edit_during_after,
+    case_derived_builders,
+    case_diverged_d3,
+    case_live_registry,
+    case_claude_md_builder,
+    case_fg_u7,
+    case_fg_stand_stable,
+    case_fg_u1,
+    case_fg_u2,
+    case_fg_u3,
+    case_fg_u4,
+    case_fg_u5,
+    case_fg_u6,
+    case_fg_u8,
+    case_fg_u9,
+    case_fg_u10,
+    case_fg_u11,
+    case_fg_u12,
+    case_fg_u15,
+    case_fg_u16,
+    case_fg_u17,
+    case_fg_u18,
+    case_fg_u19,
+    case_fg_u20,
+    case_fg_u21,
+    case_fd_uz1,
+    case_fd_uz2,
+    case_fd_uz3,
+    case_fd_uz4,
+    case_fd_uz5,
+    case_fd_uz6,
+    case_fd_uz7,
+    case_fd_uz8,
+    case_crontab_systemd_rollback,
+    case_put_output,
+]
+
+
+def shard_of(cases: list, spec: str) -> list:
+    """Доля `i/N` набора: случай номер k (с нуля) идёт в шард k % N + 1. Порядок CASES один —
+    деление детерминировано; довод вне 1…N или не «i/N» — ValueError."""
+    left, sep, right = spec.partition("/")
+    if not (sep and left.isdigit() and right.isdigit() and 1 <= int(left) <= int(right)):
+        raise ValueError(spec)
+    index, count = int(left), int(right)
+    return [case for k, case in enumerate(cases) if k % count + 1 == index]
+
+
+def run_cases(cases: list) -> None:
+    """Каждый случай — на своём дворе; падение случая — неудача пути, а не конец прогона."""
+    for case in cases:
+        fresh_yard()
+        try:
+            case()
+        except Exception as беда:  # noqa: BLE001 — сбой случая и есть находка
+            путь_плохо(f"{case.__name__}: исключение {type(беда).__name__}: {беда}")
+    final_checks()
+
+
+def main(argv: list) -> int:
+    try:
+        shard = argv[argv.index("--шард") + 1] if "--шард" in argv[:-1] else None
+        if "--шард" in argv and shard is None:
+            print("--шард: нужен довод i/N", file=sys.stderr)
+            return 2
+        cases = CASES
+        if shard is not None:
+            try:
+                cases = shard_of(CASES, shard)
+            except ValueError:
+                print(f"--шард {shard}: нужен вид i/N, 1 <= i <= N", file=sys.stderr)
+                return 2
+        if "--список" in argv:
+            print("\n".join(case.__name__ for case in cases))
+            return 0
+        run_cases(cases)
+    finally:
+        # Заглушки, которых пробы ждали мёртвыми, добиваются здесь: живой sleep 300
+        # или генератор пережил бы прогон. pid сверяется с командой — чужой не тронуть.
+        for waited in WAITED_PIDS:
+            try:
+                command_line = Path(f"/proc/{waited}/cmdline").read_bytes()
+            except OSError:
+                continue
+            if b"sleep" in command_line or b"BUILD-SKILLS" in command_line:
+                with contextlib.suppress(OSError):
+                    os.kill(waited, signal.SIGKILL)
+        shutil.rmtree(врем, ignore_errors=True)
+        shutil.rmtree(STAND, ignore_errors=True)
+
+    print(f"ОБНОВЛЕНИЕ: путей {путей}, неудач {неудач}")
+    if неудач:
+        return 1
+    print(json.dumps({"проверка": "обновление", "путей": путей, "неудач": 0},
+                     ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

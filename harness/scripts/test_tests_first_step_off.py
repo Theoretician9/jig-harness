@@ -23,6 +23,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import git_run_with  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 # Дверь мутаций: гейт стенда копируется отсюда (мутация судит КОПИЮ, не живой файл).
 GATE = Path(os.environ.get("TESTS_FIRST_UNDER_TEST") or ROOT / "scripts" / "check-tests-first.py")
@@ -50,9 +53,7 @@ def check(name, ok, details=""):
         print(f"  ПЛОХО {name} — {details}")
 
 
-def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                          text=True, env=GIT_ENV)
+git = git_run_with(env=GIT_ENV)
 
 
 def pult_text(levels):

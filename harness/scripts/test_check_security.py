@@ -22,6 +22,9 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 MODULE_PATH = HERE / "check-security.py"
 TASK = "t.sec-1"
 CHECKLIST_NAME = "security-check-list.yaml"
@@ -61,14 +64,7 @@ def tmp_dir(prefix="безопасность-стенд-"):
     return path
 
 
-def git(root, *args, check=True):
-    done = subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.quotepath=false",
-         "-C", str(root), *args],
-        capture_output=True, text=True)
-    if check and done.returncode != 0:
-        raise AssertionError(f"git {' '.join(args)}: {done.stderr.strip()}")
-    return done.stdout
+git = git_with(strip=False, config=("user.name=t", "user.email=t@t", "core.quotepath=false"))
 
 
 def make_repo():

@@ -33,7 +33,6 @@ import hashlib
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -43,6 +42,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_run_with  # noqa: E402
 
 # Проба идёт и из хука коммита: унаследованный индекс увёл бы git стенда в чужое дерево.
 for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
@@ -105,9 +105,7 @@ cases = Cases()
 check = cases.check
 
 
-def git(where: Path, *args) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=str(where),
-                          capture_output=True, text=True, timeout=120)
+git = git_run_with(check=False, timeout=120, config=("core.quotepath=false",))
 
 
 def blob(text: str) -> str:

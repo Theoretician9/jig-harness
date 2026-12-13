@@ -52,7 +52,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(os.environ.get("HOST_INDEPENDENCE_BIN")
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+BIN =Path(os.environ.get("HOST_INDEPENDENCE_BIN")
            or ROOT / "scripts" / "check-host-independence.py")
 GATES_SH = Path(os.environ.get("HOST_SCOPE_GATES_SH") or ROOT / "scripts" / "gates.sh")
 SAMPLE_CONF = Path(os.environ.get("HOST_SCOPE_SAMPLE_CONF")
@@ -141,12 +144,8 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def git(root: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
-         "-c", "commit.gpgsign=false", *args],
-        cwd=root, capture_output=True, text=True, timeout=30, check=True)
-    return done.stdout.strip()
+git = git_with(config=("user.name=probe", "user.email=probe@example.invalid", "commit.gpgsign=false"),
+               timeout=30)
 
 
 def stand_dir() -> Path:

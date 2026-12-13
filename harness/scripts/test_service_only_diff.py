@@ -40,6 +40,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 JUDGE = Path(os.environ.get("HARNESS_SERVICE_ONLY_DIFF") or HERE / "service-only-diff.py")
 KEY = 'DAEMON_OWNED_PATHS="память/.tasks-triaged память/.orders-processed docs/приёмка/"'
 
@@ -72,10 +75,8 @@ FULL_KEY = ('DAEMON_OWNED_PATHS="память/.tasks-triaged память/.order
             'память/.details-triaged память/.указания-разобрано docs/приёмка/"')
 
 
-def git(repo: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=p", "-c", "user.email=p@p",
-                           *args], check=True, capture_output=True, text=True, env=env).stdout
+git = git_with(strip=False, config=("user.name=p", "user.email=p@p"),
+               env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def repo_at_a(root: Path) -> tuple[Path, str]:

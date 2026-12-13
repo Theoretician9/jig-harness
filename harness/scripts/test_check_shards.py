@@ -188,9 +188,8 @@ def judge_gates(data: dict, tmp: Path) -> None:
 def main() -> int:
     data = yaml.safe_load(DATA.read_text(encoding="utf-8")) or {}
     entries = {s.get("проверка"): s.get("число") for s in data.get("шарды") or []}
-    # «Обновление» пока 1: test_update.py — один try с общим стендом, по случаям не делится.
-    case("данные: «обновление» 1 (откат), «очередь слияния» 4, образец имени есть",
-         entries.get("обновление") == 1 and entries.get("очередь слияния") == 4
+    case("данные: «обновление» 3, «очередь слияния» 4, образец имени есть",
+         entries.get("обновление") == 3 and entries.get("очередь слияния") == 4
          and "{i}" in str(data.get("имя", "")) and "{проверка}" in str(data.get("имя", "")),
          f"{DATA}: {data}")
     if failed:

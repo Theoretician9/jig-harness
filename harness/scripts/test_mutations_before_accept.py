@@ -24,13 +24,13 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
-import subprocess
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 ACCEPTANCE = Path(os.environ.get("HARNESS_ACCEPTANCE") or HERE / "acceptance.py")
 CHECK_PIPELINE = Path(os.environ.get("HARNESS_CHECK_PIPELINE") or HERE / "check-pipeline.py")
@@ -83,11 +83,8 @@ STAND_PROBES = f"""пробы:
 """
 
 
-def git(root: Path, *args: str) -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
-           "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"}
-    return subprocess.run(["git", "-C", str(root), *args], env=env, check=True,
-                          capture_output=True, text=True).stdout.strip()
+git = git_with(env={"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
+                     "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"})
 
 
 def commit(root: Path, task: str = TASK) -> str:
