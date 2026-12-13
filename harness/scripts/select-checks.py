@@ -21,7 +21,11 @@
      комментариев — никто; ключ без читателя по имени или иная строка — все читатели F;
   Общий узел из `всегда_всё:` (release-train.yaml) судят только правила 1–3, как любой файл;
   граф через такой узел не раскрывается (он звено-посредник, а не вызов проверкой);
-  и для проверок без файла (`bash -c '…'`): путь F упомянут в тексте команды.
+  и для проверок без файла (`bash -c '…'`): путь F упомянут в тексте команды;
+  5. F — цель записи реестра проверки или сам реестр: `цели_реестров:` (release-train.yaml) —
+     файл проверки → {реестр, раздел, поле}; значение поля (строка или список) у записи
+     раздела — путь, который проверка судит по данным («мутации стоят» сверяет тексты мутаций
+     с их файлами-целями). Путь с подстановкой `${…}` — не путь дерева.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -187,7 +191,9 @@ def selftest_names(path: str) -> set:
 
 
 def load_yaml(path: Path):
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    # Сишный разбор: реестр мутаций (14 тыс. строк) чистым Python читается 2 с на каждую подачу очереди.
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=loader) or {}
 
 
 def mechanism_inputs(root: Path) -> dict:
@@ -202,6 +208,27 @@ def mechanism_inputs(root: Path) -> dict:
         for pattern in mech.get("входы") or []:
             found.update(os.path.relpath(p, root) for p in gates_cache.expand(str(pattern), str(root)))
         result[mech["файл"]] = found
+    return result
+
+
+def registry_targets(root: Path, spec: dict) -> dict:
+    """Файл проверки → пути из полей записей её реестров и сами реестры.
+
+    Нечитаемый реестр — отказ, а не пустота: пустой выбор молча пропустил бы проверку."""
+    result = {}
+    for own, sources in spec.items():
+        found = set()
+        for source in sources:
+            path = root / source["реестр"]
+            if not path.is_file():
+                raise LookupError(f"цели_реестров в {TRAIN}: нет реестра {source['реестр']}")
+            records = load_yaml(path).get(source["раздел"]) or []
+            for record in records.values() if isinstance(records, dict) else records:
+                value = (record or {}).get(source["поле"])
+                found.update(v for v in (value if isinstance(value, list) else [value])
+                             if isinstance(v, str) and "${" not in v)
+            found.add(source["реестр"])
+        result[own] = {os.path.normpath(p) for p in found}
     return result
 
 
@@ -224,6 +251,11 @@ def rule_inputs(check: Check, f: str, inputs: dict) -> bool:
 def rule_probe_inputs(check: Check, f: str, inputs: dict) -> bool:
     own = check_file(check.words)
     return own is not None and f in inputs["probes"].get(own, ())
+
+
+def rule_registry(check: Check, f: str, inputs: dict) -> bool:
+    own = check_file(check.words)
+    return own is not None and f in inputs["registry"].get(own, ())
 
 
 def rule_called(check: Check, f: str, inputs: dict) -> bool:
@@ -262,6 +294,7 @@ RULES = (
     ("самотест", rule_selftest),
     ("входы механизма", rule_inputs),
     ("входы проб", rule_probe_inputs),
+    ("цели реестра", rule_registry),
     ("упомянут в команде", rule_mention),
     ("кто зовёт", rule_called),
     ("читает файл", rule_reads),
@@ -598,6 +631,11 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     unknown = sorted(inputs["outside"] - files_of_checks)
     if unknown:
         raise LookupError(f"вне_выбора в {TRAIN}: нет проверки с файлом {', '.join(unknown)}")
+    registries = train_data.get("цели_реестров") or {}
+    orphan = sorted(set(registries) - files_of_checks)
+    if orphan:
+        raise LookupError(f"цели_реестров в {TRAIN}: нет проверки с файлом {', '.join(orphan)}")
+    inputs["registry"] = registry_targets(root, registries)
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"] or c.name in inputs["own_only"]}

@@ -140,3 +140,11 @@
   scripts/test_publish_live_on_machine.sh: [scripts/publish.sh]
   scripts/test_gates_unrun.sh: [scripts/lib/gates_check.sh]
   scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, scripts/lib/train_journal.py]
+
+# Проверки, которые судят файлы, названные в ДАННЫХ реестра (select-checks.py, правило 5): цель
+# записи не видна ни графом вызовов, ни литералом. Ветка ab7aa3b правила scripts/update.py, выбор
+# не взял «мутации стоят», отставшие тексты мутаций ушли в master и остановили очередь (11.12).
+цели_реестров:
+  scripts/mutation-probe.sh:
+  - {реестр: harness/config/probe-mutations.yaml, раздел: пробы, поле: механизм}
+  - {реестр: harness/config/invariants.yaml, раздел: инварианты, поле: файл}

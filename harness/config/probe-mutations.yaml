@@ -1388,7 +1388,7 @@
     подмена: из-копии
     мутация:
     - s/printf '%s' "${1:-}" | grep -q/return 0; printf '%s' "${1:-}" | grep -q/
-    - s/if \[ -n "$NOVYE" \]; then/if false; then/
+    - 's@^GIT_INDEX_FILE="$OWN_INDEX" git add -A -- "$MEMORY_SUBDIR"$@GIT_INDEX_FILE="$OWN_INDEX" git add -u -- "$MEMORY_SUBDIR"@'
     - s/FAILS_MAX="${MEMORY_COMMIT_FAILS_MAX:-6}"/FAILS_MAX=99999/
     - "s/index.lock': File exists|cannot lock ref 'HEAD'/index.lock': File exists/"
     - 's/ORDERS.md)                  printf/ORDERS-X.md)                printf/'
@@ -1398,7 +1398,7 @@
     - 's@PERIOD_MIN="${MEMORY_SERVICE_COMMIT_MIN:-60}"@PERIOD_MIN=0@'
     - 's|-- "${CLASS_PATHS\[@\]}" 2>/dev/null|2>/dev/null|'
     - 's|"$MEMORY_SUBDIR"/\*) CLASS_PATHS|"$MEMORY_SUBDIR"/.tasks-triaged) CLASS_PATHS|'
-    - 's|^if git commit -o "$MEMORY_SUBDIR"|flock -u 9; if git commit -o "$MEMORY_SUBDIR"|'
+    - 's@^COMMIT_RC=0$@COMMIT_RC=0; flock -u 9@'
     - 's|-mmin +"$WAIT_MIN"|-mmin +99999|'
     - 's|^    \[ "$OWNER_PATHS" -gt 0 \] \|\| WAIT_MIN="${MEMORY_SERVICE_COMMIT_MIN:-60}"$|    :|'
     - 's|^        \[ -f "$DEFERRED_FILE" \] \|\| : > "$DEFERRED_FILE"$|        true|'
@@ -14309,7 +14309,7 @@
     доказательство: python3 scripts/test_merge_queue_speculative.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^\(        self.speculative = values.get("MQ_SPECULATIVE") \)== "1"@\1!= "x"@'
+    - 's@^\(        self.speculative_key = values.get("MQ_SPECULATIVE") \)== "1"@\1!= "x"@'
     - 's@^            current = build_chain(ctx, tail, base, False, prefix=current\[:green\]) if tail else current\[:green\]$@            current = current[:green]@'
     - 's@^    if len(probes) > 1 and not pool_has_room(ctx):$@    if len(probes) > 1:@'
     - 's@^    return GateResult(current, \[entry for entry, _ in found\], runs@    return GateResult(current + [e for e, _ in found], [entry for entry, _ in found], runs@'
@@ -14548,6 +14548,26 @@
     - 'K6 строка не вида КЛЮЧ=значение'
     - 'K9 файл не назван в читатели_по_ключу'
     - 'K10 правка без строк (бит исполнения)'
+  # Правило «цели реестра»: цель записи реестра (строка и список), второй реестр, сам реестр,
+  # путь с подстановкой не берётся, ключ без проверки и нечитаемый реестр — код 2.
+  scripts/test_select_checks_registry.py:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/test_select_checks_registry.py
+    подмена: SELECT_CHECKS
+    мутация:
+    - 's@^    ("цели реестра", rule_registry),$@@'
+    - 's@(value if isinstance(value, list) else \[value\])@[value]@'
+    - 's@ if isinstance(v, str) and "\${" not in v)@ if isinstance(v, str))@'
+    - 's@^            found.add(source\["реестр"\])$@            pass@'
+    - 's@^    if orphan:$@    if False:@'
+    - 's@^            if not path.is_file():$@            if False:@'
+    мутация_случай:
+    - '1 БОЛЬНОЙ: цель записи (механизм: строка)'
+    - '2 цель из списка механизмов'
+    - '6 путь с подстановкой'
+    - '4 сам реестр'
+    - '7 ключ без проверки с таким файлом'
+    - '8 нечитаемый реестр'
   # Поезд судит живое на машине: живая выборка в живом дереве, красная держит поезд.
   scripts/test_publish_live_on_machine.sh:
     механизм: scripts/publish.sh
@@ -16819,8 +16839,8 @@
     мутация:
     - 's@        flock -n "\$FD" && { SLOT=\$k; return 0; }@        SLOT=$k; return 0@'
     - 's#^timeout -k 10 "\$LIMIT" nice -n 10 "\$@" {FD}>&- <&0 &$#timeout -k 10 "$LIMIT" nice -n 10 "$@" <\&0 \&#'
-    - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
-    - 's@^if \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@if [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
+    - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
+    - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
     - 's@grep -q .harness-checks\\\.slice. "\${HARNESS_CHECKS_SLICE_CGROUP_FILE@grep -q НЕТ-ТАКОГО "${HARNESS_CHECKS_SLICE_CGROUP_FILE@'
     - 's@^if \[ "\$waited" -gt "\${HEAVY_SLOT_WAIT_EVENT_S:-5}" \]; then$@if false; then@'
     - 's@"секунд=\$waited"@"секунд=0"@'
@@ -17172,7 +17192,7 @@
     доказательство: python3 scripts/test_speed_mode.py --случай blocked_wip_not_started
     подмена: SPEED_MODE_BIN
     мутация:
-    - 's@ and i not in queued and i not in blocked)@ and i not in queued)@'
+    - 's@ and i not in queued | claimed | blocked | later)@ and i not in queued | claimed | later)@'
     мутация_случай:
     - '15 с blocked — «доводить» пуст'
   scripts/test_speed_mode.py#queued:
@@ -17183,9 +17203,9 @@
     подмена: SPEED_MODE_BIN
     мутация:
     - 's@^    return set(dev_map_ids(done.stdout))$@    return set()@'
-    - 's@^MERGE_WAITING = ("заявки", "взяты")@MERGE_WAITING = ("заявки",)@'
-    - 's@ and i not in idle_waiting and i not in queued\]@ and i not in idle_waiting]@'
-    - 's@ if st == "wip" and i not in queued and i not in blocked)@ if st == "wip" and i not in blocked)@'
+    - 's@^MERGE_WAITING = ("заявки", "взяты", "держатся")$@MERGE_WAITING = ("заявки", "держатся")@'
+    - 's@ and i not in idle_waiting and i not in queued | claimed | later\]@ and i not in idle_waiting and i not in claimed | later]@'
+    - 's@ if st == "wip" and i not in queued | claimed | blocked | later)@ if st == "wip" and i not in claimed | blocked | later)@'
     - 's@^        waits = f", ждут слияния {len(queued)}" if queued else ""$@        waits = ""@'
     мутация_случай:
     - 'к взятию — без поданных в очередь (p3 p4)'
@@ -19103,8 +19123,8 @@
     доказательство: python3 scripts/test_merge_queue_refresh.py
     подмена: MERGE_QUEUE_PY
     мутация:
-    - 's@^    ctx\.refresh_runner_keys\(\)$@    pass@'
-    - 's@^        self\.read_runner_keys\(config\.конфиг\(config\.путь_harness_conf\(\)\)\)$@        pass@'
+    - 's@^    ctx\.refresh_runner_keys()$@    pass@'
+    - 's@^        self\.read_runner_keys(config\.конфиг(config\.путь_harness_conf()))$@        pass@'
     мутация_случай:
     - 'пачка после правки на B: ворота на runner'
     - 'следующая пачка после правки на C: тень'

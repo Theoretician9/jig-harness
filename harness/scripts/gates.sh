@@ -262,6 +262,7 @@ done
 проверка "выбор поезда без живого" python3 scripts/test_select_checks_live.py
 проверка "повтор выбора очереди" python3 scripts/test_replay_queue_selection.py
 проверка "выбор: читает файл" python3 scripts/test_select_checks_reads.py
+проверка "выбор: цели реестра"      python3 scripts/test_select_checks_registry.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
