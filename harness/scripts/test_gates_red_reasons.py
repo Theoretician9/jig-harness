@@ -14,7 +14,10 @@
   * итоговая красная (сразу и «красная и соло») — в файле с первой строкой причины;
   * зелёная и флейк (соло зелёная) в файл не идут;
   * прогон без красных переписывает файл строкой «красных нет» — прежние причины не врут;
-  * gates.sh сохраняет файл перед каждой строкой «=== итог:».
+  * gates.sh сохраняет файл перед каждой строкой «=== итог:»;
+  * вывод КАЖДОГО красного хода (и первого хода флейка, соло-зелёного) — целиком файлом
+    $LOG_DIR/gates-red/<время>-<имя>.log, путь назван в выводе ворот: флейк, зелёный соло,
+    иначе не оставлял причины.
 
 Стенд — фиктивные проверки через вход обёртки; свой LOG_DIR, полные ворота не идут.
 Двери для мутаций: GATES_CHECK_LIB (путь обёртки), GATES_SH (путь gates.sh).
@@ -33,6 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LIB = os.environ.get("GATES_CHECK_LIB") or str(ROOT / "scripts/lib/gates_check.sh")
 GATES_SH = os.environ.get("GATES_SH") or str(ROOT / "scripts/gates.sh")
 REASONS = "ворота-причины-красных.txt"
+RED_LOGS = "gates-red"
 
 # $1 — LOG_DIR стенда, $2 — обёртка, $3 — GATES_RECHECK, $4 — GATES_JOBS, $5 — 1: с красными.
 STAND = r"""
@@ -91,6 +95,18 @@ def main() -> int:
             flake_red = recheck == "0"
             case(f"{mode}: зелёная не в файле, флейк — только как красная без перепрогона",
                  "зелёная" not in text and (("флейк" in text) == flake_red), text[-300:] or "пусто")
+            logs = {f.name: f.read_text(encoding="utf-8") for f in (log_dir / RED_LOGS).glob("*.log")} \
+                if (log_dir / RED_LOGS).is_dir() else {}
+            secrets = [t for n, t in logs.items() if "секреты" in n]
+            flake = [t for n, t in logs.items() if "флейк" in n]
+            case(f"{mode}: вывод красной целиком — файл с именем проверки, кодом и второй строкой",
+                 bool(secrets) and all("код: 3" in t and "вторая строка" in t for t in secrets),
+                 f"файлы: {sorted(logs)}")
+            case(f"{mode}: первый красный прогон флейка тоже сохранён, зелёная — нет",
+                 bool(flake) and "упала в общем" in flake[0] and not any("зелёная" in n for n in logs),
+                 f"файлы: {sorted(logs)}")
+            case(f"{mode}: путь файла вывода назван в выводе ворот",
+                 any(f"{RED_LOGS}/{n}" in out for n in logs), out[-300:])
             out = run_stand(log_dir, recheck, jobs, with_reds="0")
             text = reasons(log_dir)
             case(f"{mode}: прогон без красных переписал файл «красных нет»",

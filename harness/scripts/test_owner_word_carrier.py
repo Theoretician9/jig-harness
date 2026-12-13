@@ -142,6 +142,17 @@ def new_stand() -> Path:
     return Path(tempfile.mkdtemp(prefix="nrp-stand-"))
 
 
+# Предел прогона двери — страж зависания, не мера скорости: конец прогона — выход процесса.
+# Самотест publish.sh в стенде шёл 88–96 с при нагрузке 11 на 8 ядрах (13.12), а под нагрузкой
+# 40+ узкая стена 180 с рвала исправный прогон и гасила весь стенд путей. Предел растёт с нагрузкой.
+DOOR_SOLO_S = 180
+
+
+def stand_term(solo_s: float, load: float | None = None) -> int:
+    load = os.getloadavg()[0] if load is None else load
+    return int(solo_s * max(1.0, load / (os.cpu_count() or 1)))
+
+
 def stamp(ago_s: float) -> str:
     return datetime.datetime.fromtimestamp(time.time() - ago_s).astimezone().isoformat(timespec="seconds")
 
@@ -752,7 +763,7 @@ class BashGateStand:
     def run(self, door: Path, args: list[str], stdin: str = "", cwd: Path | None = None) -> tuple[int, str]:
         self.trace.unlink(missing_ok=True)
         done = subprocess.run(["bash", str(door), *args], input=stdin, capture_output=True, text=True,
-                              env=self.env(), timeout=180, cwd=str(cwd or self.root))
+                              env=self.env(), timeout=stand_term(DOOR_SOLO_S), cwd=str(cwd or self.root))
         return done.returncode, done.stdout + done.stderr
 
     def stub_called(self) -> list:
@@ -1012,7 +1023,7 @@ class PublishPathStand:
 
     def run(self, args: list[str]) -> tuple[int, str]:
         done = subprocess.run(["bash", str(self.real / "scripts" / "publish.sh"), *args],
-                              capture_output=True, text=True, env=self.env(), timeout=180,
+                              capture_output=True, text=True, env=self.env(), timeout=stand_term(DOOR_SOLO_S),
                               cwd=str(self.root))
         return done.returncode, done.stdout + done.stderr
 
@@ -1718,7 +1729,7 @@ class DropStand(BashGateStand):
             place.mkdir(parents=True)
         env = {k: v for k, v in self.env().items() if k not in DROP_KEYS}
         done = subprocess.run(["bash", str(self.real / "drop-database.sh"), STAND_BASH_DB], capture_output=True,
-                              text=True, env={**env, **forged}, timeout=180, cwd=str(self.root))
+                              text=True, env={**env, **forged}, timeout=stand_term(DOOR_SOLO_S), cwd=str(self.root))
         return done.returncode, done.stdout + done.stderr
 
     def trouble(self, code: int) -> list[str]:
@@ -2126,6 +2137,13 @@ def case_combat_untouched(before: dict[Path, int]) -> None:
            f"{len(stray)} строк, первая: {stray[0][:160] if stray else ''}")
 
 
+def case_stand_term() -> None:
+    cores = os.cpu_count() or 1
+    calm, busy = stand_term(DOOR_SOLO_S, 0.0), stand_term(DOOR_SOLO_S, 5.0 * cores)
+    report("срок прогона двери растёт с нагрузкой: при 5×ядер — не меньше 5× спокойного",
+           calm >= DOOR_SOLO_S and busy >= 5 * calm, f"спокойно {calm} с, под нагрузкой {busy} с")
+
+
 def main() -> int:
     print(f"судья под пробой: {JUDGE_PATH}; layout-door: {LAYOUT_DOOR_PATH}", flush=True)
     sys.path.insert(0, str(LIB))
@@ -2145,6 +2163,7 @@ def main() -> int:
         case_p11_no_argument(ow)
         case_p6_signatures(ow)
     case_userns()
+    case_stand_term()
     case_combat_untouched(before)
     bad = sum(1 for verdict, *_ in results if verdict == "ПЛОХО")
     skipped = [name for verdict, name, _ in results if verdict == "НЕ СУДИТСЯ"]

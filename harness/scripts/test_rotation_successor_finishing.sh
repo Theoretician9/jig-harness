@@ -25,7 +25,9 @@
 #   Ф9 ход оборван недельным лимитом: метки хода нет, транскрипт кончается system
 #      turn_duration после поручения → «/exit» (Ф9б: помощник идёт → не подан;
 #      Ф9в: turn_duration до поручения → ход не закончен;
-#      Ф9г: последняя запись — свежий assistant, не turn_duration → не подан).
+#      Ф9г: последняя запись — свежий assistant, не turn_duration → не подан;
+#      Ф9д: после turn_duration только уведомление помощника → подан;
+#      Ф9е: за уведомлением ответ модели → не подан).
 #   Ф6 отставная ещё доводит помощника, sid во флаге — мёртвой, а её транскрипт
 #      свежайший (простаивающий Claude трогает mtime), преемник молчит дольше
 #      SILENCE_MAX_MIN: смена прогона — преемник из реестра, толчок тишины пишется
@@ -345,6 +347,44 @@ rm -f "$T/log/turn-end.$SESSION.stamp"
 run
 case_check "Ф9г «/exit» не подан: последняя запись не turn_duration" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
 case_check "Ф9г старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
+
+# Уведомление помощника, пришедшее после конца хода, пишется в транскрипт без хода
+# модели (queueTranscriptOnly) — ход не возобновлён (улика 12.12: 4fa7c55f висела
+# 913+ мин). Форма записей снята с хвоста живого транскрипта 11.12 20:44.
+notify_tail() {  # $1 = react (после уведомления модель ответила) | "" → хвост $SESSION
+    python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" "$HELPER" "${1:-}" <<'PY10'
+import datetime, json, sys, time
+path, sid, helper, react = sys.argv[1:5]
+def rec(kind, back, **extra):
+    ts = datetime.datetime.fromtimestamp(time.time() - back, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dict(type=kind, timestamp=ts, sessionId=sid, **extra)
+note = ("<task-notification>\n<task-id>" + helper + "</task-id>\n<tool-use-id>toolu_stand_" + helper
+        + "</tool-use-id>\n<status>failed</status>\n<summary>Agent \"проба\" failed</summary>\n</task-notification>")
+tail = [
+    rec("system", 190, subtype="turn_duration", durationMs=900, isMeta=False, entrypoint="cli", cwd="/stand"),
+    rec("queue-operation", 60, operation="enqueue", content=note),
+    rec("queue-operation", 60, operation="dequeue"),
+    rec("user", 60, message={"role": "user", "content": note}, origin={"kind": "task-notification", "producer": "session-task"},
+        promptSource="system", queueSkipAttachments=True, queueTranscriptOnly=True, entrypoint="cli", cwd="/stand"),
+]
+if react:
+    tail.append(rec("assistant", 30, entrypoint="cli", cwd="/stand",
+                    message={"role": "assistant", "content": [{"type": "text", "text": "Помощник упал — перезапускаю."}]}))
+with open(path, "a", encoding="utf-8") as f:
+    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in tail)
+    f.write(json.dumps({"type": "last-prompt", "lastPrompt": "x", "sessionId": sid}) + "\n")
+PY10
+    rm -f "$T/log/turn-end.$SESSION.stamp"
+}
+
+echo "Ф9д. после turn_duration пришло только уведомление помощника — ход закончен, «/exit»"
+stand done 30; notify_tail; run
+case_check "Ф9д старой смене подан «/exit»: уведомление после конца хода хода не открывает" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф9д флаг снят" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
+
+echo "Ф9е. после уведомления модель ответила — ход идёт, ждать"
+stand done 30; notify_tail react; run
+case_check "Ф9е «/exit» не подан: за уведомлением ход модели" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
 
 echo "Ф6. отставная с помощником, её транскрипт свежайший, преемник молчит — толкать преемника"
 stand live 30 "$DEAD" "$SESSION"

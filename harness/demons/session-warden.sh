@@ -4026,6 +4026,10 @@ for line in reversed(lines):
         ts = datetime.datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00"))
     except (ValueError, KeyError, AttributeError, TypeError):
         continue
+    # Уведомление помощника после конца хода ложится в транскрипт без хода модели
+    # (queueTranscriptOnly): судить по нему — держать отставную смену вечно (12.12).
+    if rec.get("type") == "queue-operation" or (rec.get("origin") or {}).get("kind") == "task-notification":
+        continue
     ok = rec.get("type") == "system" and rec.get("subtype") == "turn_duration"
     print(int(ts.timestamp()) if ok else 0)
     sys.exit()

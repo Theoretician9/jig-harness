@@ -394,6 +394,7 @@ _gates_job() {  # каталог блока, имя, группа, команд�
         [ -n "$key" ] && _gates_cache_append "$key" "$name" "$rc" "$last"
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq "$YELLOW_CODE" ] || outcome=refused
+    [ "$outcome" = refused ] && _gates_save_red_out "$name" "$rc" "$out" > "$dir/redlog"
     printf '%s\n' "$out" > "$dir/out"
     printf '%s' "$last" > "$dir/last"
     printf '%s' "$note" > "$dir/note"
@@ -428,12 +429,32 @@ _gates_print_block() {  # каталог блока
         _gates_defer_red "$dir"
         printf '  красная в общем прогоне · %s (код %d) — перепрогон соло в конце\n' "$name" "$rc"
         sed 's/^/       /' "$dir/out"
+        _gates_red_out_line "$dir"
     else
         RED=$((RED + 1))
         printf '  ПЛОХО · %s (код %d)\n' "$name" "$rc"
         sed 's/^/       /' "$dir/out"
+        _gates_red_out_line "$dir"
         _gates_note_red "$name" "$rc" < "$dir/out"
     fi
+}
+
+# Вывод красного хода целиком — файлом в $LOG_DIR/gates-red: вывод ворот зовущий часто не
+# хранит, и флейк (соло зелёная) иначе не оставлял причины. Печатает путь файла (пусто — не записан).
+_gates_save_red_out() {  # имя, код, вывод
+    local dir="${GATES_TIMING_DIR:-$LOG_DIR}/gates-red" file
+    mkdir -p "$dir" 2>/dev/null || return 0
+    # Срок жизни — две недели: каталог свой, без него он рос бы каждой красной очереди слияния.
+    find "$dir" -maxdepth 1 -name '*.log' -mtime +14 -delete 2>/dev/null
+    file="$dir/$(date +%Y%m%d-%H%M%S)-$BASHPID-${1//[\/ ]/_}.log"
+    { printf 'проверка: %s\nкод: %s\nпрогон: %s\n---\n' "$1" "$2" "${GATES_RUN:-}"
+      printf '%s\n' "$3"; } > "$file" 2>/dev/null && printf '%s' "$file"
+    return 0
+}
+
+_gates_red_out_line() {  # каталог блока
+    [ -s "$1/redlog" ] && printf '       вывод целиком: %s\n' "$(< "$1/redlog")"
+    return 0
 }
 
 # Итоговая красная — именем, кодом и первыми строками вывода в GATES_REDS_FILE (пусто — не пишется).
@@ -508,11 +529,13 @@ _gates_recheck_one() {  # каталог отложенного блока
         [ "${count:-0}" -ge 2 ] && fix=" — починить"
         printf '  флейк · %s — красная в общем прогоне (код %d), соло зелёная; флейк %s раз за 7 дней%s\n' \
             "$name" "$first" "${count:-?}" "$fix"
+        _gates_red_out_line "$dir"
     else
         _gates_journal "$name" refused "$us" "$rc" solo
         RED=$((RED + 1))
         printf '  ПЛОХО · %s (код %d) — красная и соло\n' "$name" "$rc"
         printf '%s\n' "$out" | sed 's/^/       /'
+        printf '       вывод соло целиком: %s\n' "$(_gates_save_red_out "$name" "$rc" "$out")"
         printf '%s\n' "$out" | _gates_note_red "$name" "$rc"
     fi
 }

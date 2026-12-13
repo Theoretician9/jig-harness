@@ -1320,7 +1320,8 @@ checklist_consent_lock() { # $1=ход: поезд | проверка | спис
     elif [ "$1" = "проверка" ]; then
         checklist_add "замок 2" "$out"
     else
-        say "замок 2 · согласия пока нет — поезд просит кнопку после ворот, на срез"
+        # Причина судьи — в строку: без неё «согласия нет» на стенде нельзя было отличить от сбоя носителя.
+        say "замок 2 · согласия пока нет — поезд просит кнопку после ворот, на срез ($(printf '%s' "$out" | tail -1))"
     fi
 }
 
@@ -1834,10 +1835,11 @@ PY
     release_held "$T/очередь"
     # Знак «выпуск ждёт» лежит, пока публикация ждёт замок, с её живым pid, и снят после взятия.
     hold_lock "$T/очередь/merge-queue.lock" "$T/очередь"
-    ( take_merge_queue_lock "$T/очередь" 30; echo "rc=$?" > "$T/очередь/итог-знака" ) >/dev/null 2>&1 &
+    ( take_merge_queue_lock "$T/очередь" 600; echo "rc=$?" > "$T/очередь/итог-знака" ) >/dev/null 2>&1 &
     WAITER_PID=$!
-    # Знак ждём до предела ожидания ждущего: его нет и к пределу — это и есть поломка.
-    for _ in $(seq 300); do [ -s "$T/очередь/merge-queue/выпуск-ждёт" ] && break; sleep 0.1; done
+    # Знак ждём, пока ждущий жив: вышел без знака — это и есть поломка. Предел ждущего 600 с —
+    # страховка от зависания, а не часы пробы.
+    until [ -s "$T/очередь/merge-queue/выпуск-ждёт" ] || ! kill -0 "$WAITER_PID" 2>/dev/null; do sleep 0.1; done
     ZNAK=$(cat "$T/очередь/merge-queue/выпуск-ждёт" 2>/dev/null)
     if [ -n "$ZNAK" ] && kill -0 "${ZNAK%% *}" 2>/dev/null; then ZNAK_ZHIV=1; else ZNAK_ZHIV=0; fi
     release_held "$T/очередь"; wait "$WAITER_PID"
@@ -2237,7 +2239,9 @@ PY
     [ "$RED" = 0 ]
 SH
         } > "$p/scripts/gates.sh"
-        printf '[ -e "%s/медленно" ] && sleep 30\n[ -f "%s/по-паспорту" ] && { bash "%s/по-паспорту" || exit 1; }\nexit 0\n' \
+        # «Медленное» висит, пока проба не снимет знак (страховка — 600 с), а не секунды сна:
+        # обычный ход под нагрузкой пула не должен упираться в потолок, а медленный — обязан.
+        printf 'n=0; while [ -e "%s/медленно" ] && [ $n -lt 3000 ]; do sleep 0.2; n=$((n + 1)); done\n[ -f "%s/по-паспорту" ] && { bash "%s/по-паспорту" || exit 1; }\nexit 0\n' \
             "$d" "$d" "$d" > "$p/scripts/a.sh"
         printf 'exit 1\n' > "$p/scripts/old-red.sh"
         printf 'echo "ядро $*" >> "%s/звали"\n' "$d" > "$p/scripts/core.sh"
@@ -2245,11 +2249,13 @@ SH
             "$d" "$d" "$d" >> "$p/scripts/core.sh"
         printf '[ -f "%s/поезд-путь" ] && { flock -n "$(cat "%s/поезд-путь")" true; echo "поезд во время ворот: $?" >> "%s/звали"; }\n' \
             "$d" "$d" "$d" >> "$p/scripts/core.sh"
-        printf '[ -f "%s/во-время-ядра" ] && bash "%s/во-время-ядра"\n[ -e "%s/ядро-медленно" ] && sleep 30\n' \
+        printf '[ -f "%s/во-время-ядра" ] && bash "%s/во-время-ядра"\nn=0; while [ -e "%s/ядро-медленно" ] && [ $n -lt 3000 ]; do sleep 0.2; n=$((n + 1)); done\n' \
             "$d" "$d" "$d" >> "$p/scripts/core.sh"
         printf '[ -f "%s/по-паспорту" ] && { bash "%s/по-паспорту" || exit 1; }\n' "$d" "$d" >> "$p/scripts/core.sh"
         printf 'exit "$(cat "%s/ядро-код" 2>/dev/null || echo 0)"\n' "$d" >> "$p/scripts/core.sh"
-        printf 'ядро:\n  - имя: секреты по диапазону\n    команда: "bash scripts/core.sh {прошлый}..{срез}"\nядро_потолок_мин: 0.05\nвыбор: { потолок_мин: 0.05 }\n' \
+        # Потолки 30 с — в десятки раз дольше обычного хода стенда (доли секунды; ядро «по паспорту»
+        # грузит модули питона): прежние 3 с под нагрузкой пула ворот обычный ход «не доводили».
+        printf 'ядро:\n  - имя: секреты по диапазону\n    команда: "bash scripts/core.sh {прошлый}..{срез}"\nядро_потолок_мин: 0.5\nвыбор: { потолок_мин: 0.5 }\n' \
             > "$p/harness/config/release-train.yaml"
         printf 'механизмы: []\n' > "$p/harness/config/mechanisms.yaml"
         ln -s "$SCRIPTS_REAL/select-checks.py" "$p/scripts/select-checks.py"
@@ -2499,11 +2505,16 @@ PY
     # Взаимная блокировка 30.11: слиятель держит замок и ждёт место пула, а метка выпуска мест
     # не даёт. Пока поезд ждёт замок, метки нет; взял — метка есть.
     rm -f "$PD/звали" "$T/метка-выпуска"
-    flock -x "$T/журнал-поезда/$MERGE_QUEUE_LOCK_NAME" bash -c 'sleep 2; HARNESS_RELEASE_MARK="$1/метка-выпуска"
+    # Держатель судит метку, когда поезд УЖЕ ждёт (знак «выпуск ждёт»), а не через секунды сна:
+    # под нагрузкой поезд начинал ход раньше, чем фоновый flock брал замок. 600 с — страховка.
+    rm -f "$T/держит"
+    flock -x "$T/журнал-поезда/$MERGE_QUEUE_LOCK_NAME" bash -c 'touch "$1/держит"; n=0
+        while [ ! -s "$1/журнал-поезда/merge-queue/выпуск-ждёт" ] && [ $n -lt 6000 ]; do sleep 0.1; n=$((n + 1)); done
+        HARNESS_RELEASE_MARK="$1/метка-выпуска"
         . "$2/lib/release_mark.sh"; release_mark_owner > /dev/null && echo есть > "$1/метка-при-ожидании" || echo нет > "$1/метка-при-ожидании"' _ "$T" "$SCRIPTS_REAL" &
     HOLDER_PID=$!
-    sleep 0.5
-    OUT=$(proba_posadka 30)
+    until [ -e "$T/держит" ] || ! kill -0 "$HOLDER_PID" 2>/dev/null; do sleep 0.1; done
+    OUT=$(proba_posadka 600)
     wait "$HOLDER_PID"
     if [ "$(cat "$T/метка-при-ожидании" 2>/dev/null)" = нет ] && [ -s "$T/метка-выпуска" ] \
        && printf '%s' "$OUT" | grep -q 'замок очереди слияния взят'; then

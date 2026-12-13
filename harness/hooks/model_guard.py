@@ -391,16 +391,23 @@ def deny_опыт(вид: str, карточка: str, нужна: str, сейч�
     return 2
 
 
-def мелкая_правка(d: dict, вид: str, сейчас: str, payload: dict, карта: dict) -> bool:
+def мелкая_правка(d: dict, вид: str, сейчас: str, payload: dict, карта: dict,
+                  путь: str) -> bool:
     """Вид из «мелкая_правка» её моделью: строки вида в дереве помощника (новый файл
-    целиком) + эта правка ≤ «предел_строк». Запись оболочкой не измерить — не мелкая."""
+    целиком) + эта правка ≤ «предел_строк». Действие команды оболочки до прогона не
+    измерить: её прежние записи видны в дереве, а сама она считается своими строками —
+    sed по многим строкам или cp недосчитаются, перебор поймает следующая запись."""
     м, вход = d.get("мелкая_правка") or {}, payload.get("tool_input") or {}
     if вид not in (м.get("виды") or []) or род(сейчас) != род(str(м.get("модель"))):
         return False
-    файл = Path(str(payload.get("cwd") or КОРЕНЬ)) / str(вход.get("file_path") or "")
-    пары = ([(файл.read_text(encoding="utf-8") if файл.exists() else "", вход["content"])]
-            if "content" in вход else [(п.get("old_string", ""), п["new_string"])
-                                       for п in вход.get("edits") or [вход] if "new_string" in п])
+    файл = Path(str(payload.get("cwd") or КОРЕНЬ)) / путь
+    if "content" in вход:
+        пары = [(файл.read_text(encoding="utf-8") if файл.exists() else "", вход["content"])]
+    elif "command" in вход:
+        пары = [("", str(вход["command"]))]
+    else:
+        пары = [(п.get("old_string", ""), п["new_string"])
+                for п in вход.get("edits") or [вход] if "new_string" in п]
     git = ["git", "-C", str(файл.parent)]
     верх = subprocess.run(git + ["rev-parse", "--show-toplevel"], capture_output=True, text=True)
     if not пары or верх.returncode:
@@ -466,7 +473,7 @@ def судить(payload: dict) -> int:
     if not сейчас:
         журнал({"исход": "модель не прочитана", "вид": вид, "файл": путь})
         return 0
-    if мелкая_правка(d, вид, сейчас, payload, d_карта):
+    if мелкая_правка(d, вид, сейчас, payload, d_карта, путь):
         журнал({"исход": "мелкая правка", "вид": вид, "модель": сейчас, "файл": путь})
         return 0
     if род(сейчас) == род(нужна):
