@@ -501,9 +501,10 @@ def check_cache(work: Path) -> None:
     red = "типовая копия: новая красная «изоляция tmux»: стенд"
     first = call(JUDGE, red, 1)
     again = call(JUDGE, red, 1)
+    # Вердикт отказа кончается планом классов (П26): из кэша — тот же вывод, что дал стенд.
     report(len(built) == 1 and again[0] == 1 and "из кэша, вердикт от" in again[1] and "ключ" in again[1]
-           and again[1].rstrip().endswith(red),
-           "П24 тот же вход — красный вердикт из кэша: стенд не строился, код 1, последняя строка — вердикт",
+           and red in again[1] and again[1].split("\n", 1)[1] == first[1].split("\n", 1)[1],
+           "П24 тот же вход — красный вердикт из кэша: стенд не строился, код 1, вывод — тот же вердикт",
            (len(built), first, again))
     report("ключ кэша" in first[1], "П24 свежий прогон печатает ключ кэша", first[1])
     (new / "harness" / "f.txt").write_text("другая сборка", encoding="utf-8")
@@ -591,6 +592,88 @@ def check_rerun_reds(work: Path) -> None:
     report(got[0] == 0 and not asked, "П25 последний вердикт зелёный — гонять нечего", (got, asked))
 
 
+def red_class_tree(new: Path) -> None:
+    """Сборка для классов: gates.sh пакета и файлы проверок; общий файл данных связывает «А» и «Б»."""
+    tool(new / "harness" / "scripts" / "gates.sh",
+         '#!/bin/bash\nпроверка "А" python3 scripts/check-a.py\nпроверка "Б" python3 scripts/check-b.py\n'
+         'проверка "В" bash -c \'true\'\nпроверка "Г" python3 scripts/check-g.py --строго\n')
+    for rel in ("scripts/check-a.py", "scripts/test_check_a.py", "scripts/check-b.py",
+                "scripts/check-g.py", "config/shared.yaml"):
+        tool(new / "harness" / rel, "# файл сборки\n")
+
+
+RED_VERDICT = ("типовая копия: новая красная «А»: ПЛОХО harness/config/shared.yaml не сходится\n"
+               "типовая копия: новая красная «Б»: /tmp/стенд/копия/harness/config/shared.yaml:3 чужой ключ\n"
+               "типовая копия: новая красная «Г»: вывода нет\n"
+               "типовая копия: новая красная «В»: код 1\n"
+               "типовая копия: новая красная «свой код копии»: после постановки нет — scripts/own.sh\n")
+
+
+def check_red_classes(work: Path) -> None:
+    """Красные стенда — классами (ночь 14.11: релиз чинился по одной причине за раз, стенд ~2 ч):
+    красные с общим файлом — один класс, без общих — разные (их чинят параллельно), красные без
+    узнанных файлов — один класс «файлы не узнаны» (параллель вслепую столкнула бы правки). План —
+    в вердикте отказа (он же в кэше) и по `--классы` из последнего вердикта, для запуска исполнителей."""
+    new, logs = work / "новое-классов", work / "журналы-классов"
+    red_class_tree(new)
+    module = load(JUDGE, "typical_red_classes")
+    classes = module.red_classes(RED_VERDICT, new)
+    shape = [(c["красные"], c["файлы"]) for c in classes]
+    report(shape == [(["А", "Б"], ["harness/config/shared.yaml", "harness/scripts/check-a.py",
+                                   "harness/scripts/check-b.py", "harness/scripts/test_check_a.py"]),
+                     (["Г"], ["harness/scripts/check-g.py"]),
+                     (["В", "свой код копии"], [])],
+           "П26 красные с общим файлом — один класс, без общих — разные, без файлов — один класс последним",
+           shape)
+    report(module.red_classes("типовая копия: встал, новых красных нет\n", new) == [],
+           "П26 зелёный вердикт — классов нет", module.red_classes("", new))
+
+    def call(*args: str, verdict: str = "", code: int = 1) -> tuple:
+        mod = load(JUDGE, f"typical_red_classes_{len(args)}_{code}")
+        mod.judge = lambda *a, **k: print(verdict, end="") or code
+        argv, saved_log = sys.argv, os.environ.get("LOG_DIR")
+        sys.argv = ["check-typical-copy.py", *args]
+        os.environ["LOG_DIR"] = str(logs)
+        mod.config.log_dir = lambda: str(logs)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                got = mod.main()
+        finally:
+            sys.argv = argv
+            os.environ.pop("LOG_DIR") if saved_log is None else os.environ.__setitem__("LOG_DIR", saved_log)
+        return got, out.getvalue()
+
+    old = work / "старое-классов"
+    (old / "harness").mkdir(parents=True)
+    tree_args = ("--старое", str(old), "--новое", str(new), "--копии", str(work / "серверы-классов"),
+                 "--карантин", str(work / "нет-карантина"))
+    (work / "серверы-классов").mkdir()
+    got = call(*tree_args, verdict=RED_VERDICT)
+    plan = [line for line in got[1].splitlines() if line.startswith("типовая копия: класс ")]
+    report(got[0] == 1 and len(plan) == 3 and "«А», «Б»" in plan[0] and "harness/scripts/check-b.py" in plan[0]
+           and "файлы не узнаны" in plan[2] and "классов 3" in got[1],
+           "П26 отказ стенда печатает план классов: строка на класс и их число", got)
+    cached = call(*tree_args, verdict="не тот", code=1)
+    report("из кэша" in cached[1] and len([l for l in cached[1].splitlines()
+                                           if l.startswith("типовая копия: класс ")]) == 3,
+           "П26 план классов — в кэше вердикта вместе с отказом", cached)
+    listed = call("--классы", "--новое", str(new))
+    try:
+        parsed = json.loads(listed[1])
+    except ValueError:
+        parsed = None
+    report(listed[0] == 0 and isinstance(parsed, list) and [c["красные"] for c in parsed]
+           == [["А", "Б"], ["Г"], ["В", "свой код копии"]],
+           "П26 --классы отдаёт план последнего вердикта JSON для запуска исполнителей", listed)
+    (new / "harness" / "f.txt").write_text("иная сборка", encoding="utf-8")
+    green = call(*tree_args, verdict="типовая копия: встал, новых красных нет\n", code=0)
+    report(green[0] == 0 and "класс" not in green[1], "П26 зелёный вердикт — плана нет", green)
+    listed = call("--классы", "--новое", str(new))
+    report(listed[0] == 0 and json.loads(listed[1] or "null") == [],
+           "П26 --классы после зелёного — пустой план", listed)
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="proba-typical-timing-"))
     try:
@@ -600,7 +683,7 @@ def main() -> int:
                       lambda: check_orders(judge, work), lambda: check_judge(judge, work),
                       lambda: check_unread(judge), lambda: check_heavy_selection(judge, work),
                       lambda: check_tail_skip(judge, work), lambda: check_cache(work),
-                      lambda: check_rerun_reds(work)):
+                      lambda: check_rerun_reds(work), lambda: check_red_classes(work)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

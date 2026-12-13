@@ -51,6 +51,11 @@ update.py звал бы НАШИ службы), канал владельца н
 
     python3 scripts/check-typical-copy.py --старое <дерево выпуска> --новое <сборка> [--карантин <yaml>] [--копии <каталог>]
     python3 scripts/check-typical-copy.py --повтор-красных --новое <сборка>   # только красные прошлого отказа, с нуля
+    python3 scripts/check-typical-copy.py --классы --новое <сборка>   # план классов последнего вердикта, JSON
+Классы красных. Отказ кончается планом починки: красные с общим файлом сборки (файл проверки, её
+самотест, путь из причины) — один класс, без общих — разные, их чинят исполнители параллельно; красные
+без узнанных файлов — один класс «файлы не узнаны». Повтор стенда ждёт закрытия всех: замок 6г
+сперва гонит красные прошлого отказа (`--повтор-красных`).
 Вторая типовая копия — с продуктом-игрушкой (эталонный выкат §6.1): Dockerfile на alpine:3.20,
 файл проверок с одним набором `image: артефакт`, ручка здоровья командой. Её deploy.sh идёт на
 новом выпуске: `--план` — выход 0 и названная цепочка; `--проверка` — если docker и образ базы
@@ -651,7 +656,13 @@ def main() -> int:
                     help="есть — перед постановкой подложить ночную основу того же sha; нет — журналы без итога полного режима")
     ap.add_argument("--копии", type=Path, default=None,
                     help="каталог страниц серверы/<копия>.md; умолчание — EVOLUTION_DIR/серверы")
+    ap.add_argument("--классы", action="store_true",
+                    help="план классов красных последнего вердикта кэша на сборке --новое, JSON")
     args = ap.parse_args()
+    if args.классы:
+        print(json.dumps(red_classes(last_said(Path(config.log_dir()) / VERDICTS_DIR), args.новое.resolve()),
+                         ensure_ascii=False, indent=1))
+        return 0
     if args.повтор_красных:
         return recheck_reds(args.новое.resolve(), last_reds(Path(config.log_dir()) / VERDICTS_DIR))
     if args.старое is None:
@@ -671,6 +682,8 @@ def main() -> int:
     try:
         with contextlib.redirect_stdout(Tee(sys.stdout, said)):
             code = judge(previous, new, args.карантин, servers, base, args.основа)
+            if code == 1:
+                print("\n".join(class_lines(red_classes(said.getvalue(), new))))
     finally:
         shutil.rmtree(base, ignore_errors=True)
     if reproducible(code, said.getvalue()):
@@ -684,13 +697,79 @@ def main() -> int:
 NEW_RED = re.compile(r"^типовая копия: новая красная «([^»]+)»", re.M)
 
 
+def last_said(verdicts: Path) -> str:
+    """Вывод последнего вердикта кэша; кэша нет — пусто."""
+    saved = sorted(verdicts.glob("*.json"), key=lambda path: path.stat().st_mtime)
+    return json.loads(saved[-1].read_text(encoding="utf-8"))["вывод"] if saved else ""
+
+
 def last_reds(verdicts: Path) -> list:
     """Красные проверки прошлого отказа — строки «новая красная» последнего вердикта кэша (у зелёного
     их нет). «Свой код копии» и игрушка — не проверки ворот: их судит только полный стенд."""
-    saved = sorted(verdicts.glob("*.json"), key=lambda path: path.stat().st_mtime)
-    said = json.loads(saved[-1].read_text(encoding="utf-8"))["вывод"] if saved else ""
+    said = last_said(verdicts)
     return [name for name in dict.fromkeys(NEW_RED.findall(said))
             if name not in ("свой код копии", TOY_RED)]
+
+
+RED_REASON = re.compile(r"^типовая копия: новая красная «([^»]+)»:?(.*)$", re.M)
+PATH_WORD = re.compile(r"[\w./-]+\.\w+")
+
+
+def build_files(new: Path) -> list:
+    """Пути файлов сборки от её корня — словарь, которым узнаются файлы красной."""
+    return sorted(str(path.relative_to(new)) for path in new.rglob("*")
+                  if path.is_file() and ".git" not in path.relative_to(new).parts)
+
+
+def known_paths(word: str, files: list) -> set:
+    """Файлы сборки, которые называет слово: точно, хвостом пути стенда (…/копия/harness/x) или
+    путём проекта (scripts/x — это harness/scripts/x сборки). Голое имя без «/» не узнаётся."""
+    word = word.split(":")[0]
+    return {f for f in files if f == word or f.endswith("/" + word) and "/" in word or word.endswith("/" + f)}
+
+
+def red_classes(said: str, new: Path) -> list:
+    """Красные отказа — классы для параллельной починки (ночь 14.11: релиз 0.11.1 чинился по одной
+    причине за раз при стенде ~2 ч). Файлы красной — файл её проверки в gates.sh сборки, его самотест
+    и пути из причины; общий файл сливает классы: параллельные правки одного файла столкнулись бы.
+    Красные без узнанных файлов — один класс последним: развести их вслепую нельзя."""
+    reasons = {}
+    for name, reason in RED_REASON.findall(said):
+        reasons.setdefault(name, []).append(reason)
+    if not reasons:
+        return []
+    files = build_files(new)
+    gates = next((path for path in (new / "harness" / "scripts" / "gates.sh", new / "scripts" / "gates.sh")
+                  if path.is_file()), None)
+    picker = select_checks()
+    commands = {} if gates is None else {check.name: picker.check_file(check.words)
+                                         for check in picker.parse_checks(gates.read_text(encoding="utf-8"))}
+    classes, blind = [], []
+    for name, said_lines in reasons.items():
+        own = commands.get(name)
+        words = ([own, *picker.selftest_names(own)] if own else []) + PATH_WORD.findall(" ".join(said_lines))
+        touched = set().union(*(known_paths(word, files) for word in words))
+        if not touched:
+            blind.append(name)
+            continue
+        joined = [c for c in classes if c[1] & touched]
+        classes = [c for c in classes if not c[1] & touched]
+        classes.append(([n for c in joined for n in c[0]] + [name], touched.union(*(c[1] for c in joined))))
+    plan = [{"красные": names, "файлы": sorted(paths)} for names, paths in classes]
+    return plan + ([{"красные": blind, "файлы": []}] if blind else [])
+
+
+def class_lines(classes: list) -> list:
+    """План починки строками вердикта: число классов и строка на класс."""
+    if not classes:
+        return []
+    lines = [f"типовая копия: план починки — классов {len(classes)}: каждый чинит свой исполнитель "
+             f"параллельно (файлы без пересечений); повтор стенда — после всех (`--повтор-красных`)"]
+    for n, item in enumerate(classes, 1):
+        reds = ", ".join(f"«{name}»" for name in item["красные"])
+        lines.append(f"типовая копия: класс {n}: {reds} — "
+                     + (f"файлы: {', '.join(item['файлы'])}" if item["файлы"] else "файлы не узнаны"))
+    return lines
 
 
 def recheck_reds(new: Path, names: list) -> int:
