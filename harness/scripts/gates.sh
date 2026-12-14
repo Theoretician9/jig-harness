@@ -413,6 +413,7 @@ done
 проверка "ускорение мутаций" python3 scripts/test_mutation_speed.py
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
 проверка "очередь слияния спекулятивная" python3 scripts/test_merge_queue_speculative.py
+проверка "замер пропускной способности очереди" python3 scripts/test_queue_throughput.py
 # Судья среза — один у поезда и очереди: окружение (дерево, вид пакета, карточки), путь поезда и путь очереди.
 проверка "судья среза" python3 scripts/test_judge_slice.py
 # Ворота очереди через второй сервер (тень, вердикт runner, падение на здешний): правка
@@ -688,6 +689,7 @@ done
 проверка "замок: имена копий сети" python3 scripts/test_public_clean_copy_names.py
 проверка "журнал выпусков без имён копий" python3 scripts/test_version_changelog_copy_names.py
 проверка "сборщик: имя копии целым словом" python3 scripts/test_build_public_copy_names_word.py
+проверка "чистота: история одним проходом" python3 scripts/test_public_clean_history_one_pass.py
 проверка "карточки в коммите" python3 scripts/test_commit_map_ids.py
 проверка "каталог следов из данных" python3 scripts/test_live_check_trace_dir.py
 # Пробы, которых не звал никто: «население кода» 14.11.2026 — 8 без вызывающего

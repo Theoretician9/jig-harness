@@ -31,9 +31,12 @@
 # умножается на число ждущих (замер 21.11: 40 ожиданий за 6 суток, 5,0 ч, до 7020 с).
 # Очередь одна (замок merge-queue.lock), поэтому место одно; занято — как все, в общий пул.
 #
-# Пока идут ворота выпуска (метка lib/release_mark.sh), новым заявкам места нет,
-# кроме потомков выпуска (HARNESS_RELEASE_PID); взявшие место дослуживают. Место очереди метка
-# не закрывает: пока выпуск идёт, его берёт очередь (не больше одной её работы), и каждое такое
+# Пока идёт выпуск (метка lib/release_mark.sh), у него своя доля — HEAVY_SLOT_RELEASE_SHARE
+# верхних мест: их берут только потомки выпуска (HARNESS_RELEASE_PID), сперва свою долю, потом
+# свободное общее; прочие заявки берут лишь общие места. Весь пул выпуск не закрывает: 13.12 ход
+# поезда держал его так почти 2 ч, и при свободных местах стояли все пробы. Доля = HEAVY_SLOTS —
+# прежняя исключительность. Взявшие место дослуживают. Место очереди метка не закрывает: пока
+# выпуск идёт, его берёт очередь (не больше одной её работы), и каждое такое
 # окно — событие heavy.slot-take (место=mq, выпуск=pid) с парным heavy.slot-free (секунд).
 #
 # Прогон под местом живёт не дольше HEAVY_SLOT_MAX_MIN: зависший держал бы место сутками, а
@@ -77,6 +80,10 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 konf_zagruzit
 SLOTS="${HEAVY_SLOTS:-4}"
 case "$SLOTS" in ''|*[!0-9]*|0) echo "heavy-slot: HEAVY_SLOTS=«$SLOTS» не число мест — беру 4" >&2; SLOTS=4 ;; esac
+SHARE="${HEAVY_SLOT_RELEASE_SHARE:-2}"
+case "$SHARE" in ''|*[!0-9]*) echo "heavy-slot: HEAVY_SLOT_RELEASE_SHARE=«$SHARE» не число мест — беру 2" >&2; SHARE=2 ;; esac
+[ "$SHARE" -le "$SLOTS" ] || SHARE=$SLOTS
+COMMON=$(( SLOTS - SHARE ))
 LIMIT="${HEAVY_SLOT_MAX_S:-$(( ${HEAVY_SLOT_MAX_MIN:-120} * 60 ))}"
 DIR="$LOG_DIR/heavy-slots"
 QDIR="$DIR/queue"
@@ -115,13 +122,19 @@ queue_first() {  # код 0 — впереди нет живых билетов;
     done
 }
 
-take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или идёт выпуск)
-    local k pool
+take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит доля выпуска)
+    local k pool open
     RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
-    # Метка выпуска закрывает общий пул, но не место очереди: очередь держит свой замок, и за её
-    # ожиданием стоят все подачи; рядом с выпуском идёт не больше одной её работы.
+    # Потомок выпуска идёт мимо очереди и берёт сперва свою долю. Прочим при выпуске — только общие
+    # места: доля выпуска (верхние места) ждёт его. Место очереди метка не закрывает вовсе.
     pool=""
-    if [ -z "$RELEASE" ] && { [ -n "${HARNESS_RELEASE_PID:-}" ] || queue_first; }; then pool=$(seq 1 "$SLOTS"); fi
+    if [ -z "$RELEASE" ] && [ -n "${HARNESS_RELEASE_PID:-}" ]; then
+        pool="$(seq "$((COMMON + 1))" "$SLOTS") $(seq 1 "$COMMON")"
+    elif queue_first; then
+        open=$SLOTS
+        [ -z "$RELEASE" ] || open=$COMMON
+        pool=$(seq 1 "$open")
+    fi
     for k in ${QUEUE_PLACE:+mq} $pool; do
         exec {FD}>>"$DIR/$k.lock" || continue
         flock -n "$FD" && { SLOT=$k; return 0; }
@@ -134,7 +147,7 @@ started=$(date +%s)
 said=""
 until take_slot; do
     if [ -n "$RELEASE" ] && [ "$said" != release ]; then
-        echo "heavy-slot: идёт выпуск (pid $RELEASE) — новым заявкам места нет, жду его конца" >&2; said=release
+        echo "heavy-slot: идёт выпуск (pid $RELEASE) — $SHARE из $SLOTS мест его доля, жду общее место ($COMMON) в своей очереди" >&2; said=release
     elif [ -z "$RELEASE" ] && [ -z "$said" ]; then
         echo "heavy-slot: все $SLOTS мест заняты — жду своей очереди" >&2; said=1
     fi

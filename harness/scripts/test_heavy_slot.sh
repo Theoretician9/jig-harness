@@ -248,7 +248,11 @@ if not re.search(r"^    release_mark_take\b", body("take_release_mark"), re.M):
     bad.append("take_release_mark метку не берёт")
 # Поезд судится по путям: ветка if/else train_board — свой путь от входа до ворот. На каждом
 # метка до ворот; замок очереди, если путь его берёт, — до метки; хоть один путь замок берёт.
-words = [l.split()[0] for l in body("train_board").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+# «train_timed <стадия> <команда>» — замер стадии хода (train.stage): судится команда, а не обёртка.
+def head(line):
+    parts = line.split()
+    return parts[2] if parts[0] == "train_timed" and len(parts) > 2 else parts[0]
+words = [head(l) for l in body("train_board").splitlines() if l.strip() and not l.lstrip().startswith("#")]
 paths = [words]
 if "if" in words and "fi" in words:
     i, j = words.index("if"), words.index("fi")
@@ -263,7 +267,8 @@ if not all(map(path_ok, paths)) or not any("take_merge_queue_lock" in p for p in
     bad.append("поезд: метка не между замком очереди и воротами")
 queue = text.find('\n    take_merge_queue_lock "${LOG_DIR')
 mark = re.search(r"\n[^\s#][^\n]*\btake_release_mark\n", text)
-notes = text.find("\nbuild_in_scratch --заметки")
+found_notes = re.search(r"\n(?:train_timed \S+ )?build_in_scratch --заметки", text)
+notes = found_notes.start() if found_notes else -1
 if queue < 0 or not mark or notes < 0 or not queue < mark.start() < notes:
     bad.append("метка не берётся после замка очереди до заметок и ворот")
 cleanup = body("cleanup_on_exit")
@@ -443,6 +448,30 @@ for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null &
 out=$(HEAVY_SLOTS=1 timeout 5 bash "$SLOT" --состояние 2>&1)
 case_check "(о) держатель убит — место 1 свободно, ждут: 0" "1:1" \
     "$(grep -c '^место 1: свободно' <<< "$out"):$(grep -c '^ждут: 0' <<< "$out")"
+
+echo "(п) выпуск держит свою долю пула, а не весь пул"
+# БОЛЬНОЙ СЛУЧАЙ 13.12: ход поезда 15:18–17:07 закрыл пул целиком — при 6 местах три стояли
+# пустыми, а пробы помощников и очереди ждали «идёт выпуск» почти 2 ч. Доля выпуска —
+# HEAVY_SLOT_RELEASE_SHARE (2) верхних мест; прочие места остаются общими. Стенд: 3 места.
+sleep 60 >/dev/null 2>&1 &
+REL3=$!
+PIDS+=("$REL3")
+bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL3"
+who_has() { grep -l -- "$1" "$T"/log/heavy-slots/*.who 2>/dev/null | sed 's@.*/@@' | paste -sd' '; }
+HEAVY_SLOTS=3 timeout 10 bash "$SLOT" -- echo метка-п-общая 2>"$T/p.err" >/dev/null
+case_check "(п) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, общее место свободно — заявка идёт сразу (код 0)" 0 "$?"
+case_check "(п) общая заявка взяла общее место 1, не долю выпуска" "1.who" "$(who_has метка-п-общая)"
+HEAVY_SLOTS=3 HARNESS_RELEASE_PID="$REL3" timeout 10 bash "$SLOT" -- echo метка-п-выпуск >/dev/null
+case_check "(п) потомок выпуска идёт сразу и берёт место своей доли (2), а не общее" "0:2.who" "$?:$(who_has метка-п-выпуск)"
+HEAVY_SLOTS=3 setsid bash "$SLOT" -- sleep 30 </dev/null >/dev/null 2>&1 &
+PHOLDER=$!
+PIDS+=("$PHOLDER")
+for _ in $(seq 1 40); do ! flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break; sleep 0.1; done
+HEAVY_SLOTS=3 timeout 3 bash "$SLOT" -- true 2>"$T/p.err"
+case_check "(п) общее место занято, доля выпуска свободна — общая заявка ждёт (timeout 124) и говорит «идёт выпуск»" \
+    "124:1" "$?:$(grep -c 'идёт выпуск' "$T/p.err")"
+kill -KILL -- "-$PHOLDER" 2>/dev/null
+kill -KILL "$REL3" 2>/dev/null
 
 echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]
