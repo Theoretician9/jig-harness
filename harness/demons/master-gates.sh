@@ -109,7 +109,9 @@ fi
 
 # HEAD master и HEAD пакета читаются под замком очереди слияния: между ними очередь не вольёт.
 # Дерево тоже ставится под замком; к судье замок отпущен.
-exec 9> "$LOG_DIR/merge-queue.lock"
+QUEUE_LOCK="$(python3 -I "$SCRIPTS/lib/queue_lock.py" path "$LOG_DIR" 2>&1)" && [ -n "$QUEUE_LOCK" ] \
+    || { say "путь замка очереди не получен: ${QUEUE_LOCK:-пустой ответ}"; exit 1; }
+exec 9>> "$QUEUE_LOCK"
 flock -w 5 9 || { say "замок очереди слияния занят — пропуск"; exit 0; }
 S="$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')" || { say "master не прочитан"; exit 0; }
 PKG="$(git -C "$STARTER" rev-parse --verify -q 'HEAD^{commit}')" || { say "HEAD пакета не прочитан ($STARTER)"; exit 0; }
@@ -172,5 +174,40 @@ if [ "$CODE" = 2 ]; then
 fi
 alert_task --resolve master-gates:broken
 say "стоп-линия: $(python3 "$STOP_LINE" --источник постоянный --sha "$S" --чисто true --журнал "$JUDGE_LOG" 2>&1 | tail -1)"
+
+# Замок 6г на том же пакете — заранее: поезд берёт итог из этой же строки и стенд не строит заново.
+# Через пул тяжёлых и nice, как судья; метка жизни бьётся, пока идёт. Красная и непокрытая строки — без 6г.
+TYPICAL="${MASTER_GATES_TYPICAL:-$SCRIPTS/publish.sh}"
+typical_wanted() {  # 6г гнать: master всё ещё S, пакет этого выпуска 6г не судим, выпуска нет
+    [ "$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')" = "$S" ] || { say "замок 6г: master ушёл от $S — пропуск"; return 1; }
+    if python3 -I "$TRAIN_JOURNAL_PY" typical-judged "$JOURNAL" "$PREV_TAG" "$PKG"; then
+        say "замок 6г: пакет $PKG этого выпуска уже судим — пропуск"; return 1
+    fi
+    release_mark_owner > /dev/null 2>&1 && { say "замок 6г: метка выпуска встала — пропуск"; return 1; }
+    return 0
+}
+if python3 -I "$TRAIN_JOURNAL_PY" typical-due "$JOURNAL" "$S" && typical_wanted; then
+    ( exec > /dev/null 2>&1 8>&-; while sleep 300; do date -Is > "$HEARTBEAT_DIR/master-gates"; done ) &
+    PULSE_PID=$!
+    OUT="$(mktemp)"
+    T0=$(date +%s)
+    CPU0="$(child_cpu_seconds)"
+    GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 19 timeout -k 60 "${MAX_MIN}m" \
+        bash "$HEAVY_SLOT" -- bash "$TYPICAL" --типовая-копия "$PKG" > "$OUT" 2>&1 < /dev/null
+    RC=$?
+    kill "$PULSE_PID" 2> /dev/null; PULSE_PID=""
+    CPU6="$(awk -v a="$CPU0" -v b="$(child_cpu_seconds)" 'BEGIN { printf "%.1f", b - a }')"
+    python3 -I "$TRAIN_JOURNAL_PY" add-cpu "$JOURNAL" "$S" "$CPU6"
+    KEY="$(sed -n 's/^замок 6г · ключ //p' "$OUT" | tail -1)"
+    # Код 10 (runner недоступен), код 11 (потолок runner), обрыв и предел — итога 6г нет: поля нет, поезд погонит сам.
+    if [ "$RC" -le 1 ] && [ -n "$KEY" ] \
+        && python3 -I "$TRAIN_JOURNAL_PY" typical-row "$JOURNAL" "$S" "$RC" "$KEY" "$(tail -c 4000 "$OUT")"; then
+        say "замок 6г: код $RC за $(( $(date +%s) - T0 )) с, итог в строке $S"
+    else
+        say "замок 6г: итога нет (код $RC) — поле не записано"
+    fi
+    rm -f "$OUT"
+    date -Is > "$HEARTBEAT_DIR/master-gates"
+fi
 exit 0
 }

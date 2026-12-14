@@ -169,7 +169,8 @@ fi
 
 # Замок держим до конца git commit: «проверил и отпустил» оставил бы очереди окно
 # на время pre-commit (~70 с). Файл замка есть всегда — судит только flock.
-QUEUE_LOCK="$LOG_DIR/merge-queue.lock"
+QUEUE_LOCK="$(python3 -I "$PROJECT_DIR/scripts/lib/queue_lock.py" path "$LOG_DIR" 2>&1)" && [ -n "$QUEUE_LOCK" ] \
+    || { say "путь замка очереди не получен: ${QUEUE_LOCK:-пустой ответ}"; pulse; exit 1; }
 exec 9>>"$QUEUE_LOCK"
 # MERGE_QUEUE_LOCK_HELD — зовёт сама очередь под своим замком в начале пачки: пачки подряд
 # иначе держали бы коммит памяти без конца.

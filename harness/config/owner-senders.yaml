@@ -185,6 +185,7 @@ not_senders:
   scripts/select-checks.py: tg_send.sh в комментарии о хабе графа вызовов (глубина выбора); в канал не пишет
   scripts/gates.sh: упоминание двери в комментарии о правилах переписки
   scripts/hooks/channel_reply_guard.py: имя двери в подсказке отказа — сам владельцу не пишет
+  scripts/hooks/system_sends.py: tg_send.sh в докстроке — читает журнал tg_out.jsonl и печатает сессии чужие вести; в канал не пишет
   scripts/hooks/guard_bash.py: tg_send.sh — образец поиска вызова двери в правиле ротации с преемником (старая смена не пишет в канал); сам владельцу не пишет
   scripts/install-probe.sh: tg_send в шаблоне поиска утечек стенда установки
   scripts/mutation-probe.sh: слово tg_send в комментарии о причинах ложных «дыр» прибора

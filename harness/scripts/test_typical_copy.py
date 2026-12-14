@@ -38,11 +38,17 @@
 Обновлятор до перезапуска собран из обновлятора выпуска: определение главные_проверки (ровно
 одно) заменено ответом None — снято каждое чтение главных, где бы его ни звали; определения нет
 или их два — проба падает с текстом, а не собирает обновлятор с главными.
+Ключ вердикта (`--ключ`, по нему поезд берёт итог 6г у постоянного прогона): одинаков, когда в
+новом дереве разнятся только VERSION, CHANGELOG.md, ЧТО-НОВОГО.md корня (их пишет только поезд, у
+демона их нет); разный при иной правке сборки, при том же имени не в корне (harness/VERSION) и
+при любой правке старого дерева, VERSION корня тоже. Поломка, что оставит часть зелёной: ключ,
+не зависящий от карантина или версий копий, — их судят пробы поезда, не эта.
 Двери живости: TYPICAL_COPY_JUDGE — путь судьи, TYPICAL_COPY_UPDATER — путь update.py выпуска
 (мутированные КОПИИ).
 
 Прогон (только фоном, десятки минут: стенды обновления):
     python3 scripts/test_typical_copy.py
+    python3 scripts/test_typical_copy.py --ключ   — только ключ вердикта, секунды
 Последняя строка: `ТИПОВАЯ КОПИЯ: путей N, неудач F`.
 """
 import os
@@ -181,10 +187,68 @@ def release_history(work: Path, clean: Path) -> tuple:
     return build, previous, servers
 
 
+def verdict_key(old: Path, new: Path, quarantine: Path, servers: Path) -> str:
+    done = subprocess.run([sys.executable, str(JUDGE), "--ключ", "--старое", str(old), "--новое", str(new),
+                           "--карантин", str(quarantine), "--копии", str(servers)],
+                          capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise RuntimeError(f"--ключ: код {done.returncode}: {(done.stdout + done.stderr)[-400:]}")
+    return done.stdout.strip()
+
+
+def key_formula(work: Path) -> None:
+    """Ключ — от обоих деревьев, кроме трёх файлов корня новой сборки, которые пишет только поезд."""
+    old, new = work / "ключ-старое", work / "ключ-новое"
+    for tree in (old, new):
+        for rel, body in (("VERSION", "0.1.0\n"), ("CHANGELOG.md", "# журнал\n"), ("ЧТО-НОВОГО.md", "новое\n"),
+                          ("harness/VERSION", "0.1.0\n"), ("harness/scripts/a.py", "print(1)\n")):
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(body, encoding="utf-8")
+    quarantine = work / "ключ-карантин.yaml"
+    quarantine.write_text("карантин: []\n", encoding="utf-8")
+    servers = work / "ключ-серверов-нет"
+    servers.mkdir()
+
+    def key() -> str:
+        return verdict_key(old, new, quarantine, servers)
+
+    def edited(tree: Path, rel: str) -> str:
+        """Ключ при правке rel в tree; правка снимается."""
+        target = tree / rel
+        body = target.read_text(encoding="utf-8")
+        target.write_text(body + "правка поезда\n", encoding="utf-8")
+        try:
+            return key()
+        finally:
+            target.write_text(body, encoding="utf-8")
+
+    base = key()
+    report(key() == base, "ключ: тот же вход → тот же ключ")
+    for rel in ("VERSION", "CHANGELOG.md", "ЧТО-НОВОГО.md"):
+        report(edited(new, rel) == base, f"ключ: иной {rel} корня сборки (пишет поезд) → ключ тот же",
+               "ключ демона не совпадёт с ключом поезда")
+    report(edited(new, "harness/scripts/a.py") != base, "ключ: иная правка файла сборки → ключ другой",
+           "другая сборка взяла бы чужой итог 6г")
+    report(edited(new, "harness/VERSION") != base, "ключ: harness/VERSION сборки (не корень) → ключ другой",
+           "пропуск по имени файла, а не по пути от корня")
+    for rel in ("VERSION", "harness/scripts/a.py"):
+        report(edited(old, rel) != base, f"ключ: правка {rel} старого дерева → ключ другой",
+               "другой прошлый выпуск взял бы чужой итог 6г")
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--ключ"]:
+        work = Path(tempfile.mkdtemp(prefix="proba-typical-copy-trees-"))
+        try:
+            key_formula(work)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        print(f"ТИПОВАЯ КОПИЯ: путей {paths}, неудач {failures}")
+        return 1 if failures else 0
     package = config.katalog_paketa()
     work = Path(tempfile.mkdtemp(prefix="proba-typical-copy-trees-"))
     try:
+        key_formula(work)
         clean = work / "выпуск"
         shutil.copytree(package, clean, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         if os.environ.get("TYPICAL_COPY_UPDATER"):

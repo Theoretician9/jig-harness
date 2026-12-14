@@ -310,34 +310,13 @@ trap cleanup_on_exit EXIT
 # после выхода публикации. Держатель — coproc: его трубу bash детям не передаёт, и
 # держатель отпускает замок, как только трубу закрыл последний её владелец — эта
 # оболочка, даже убитая без обработчика выхода.
-MERGE_QUEUE_LOCK_NAME="merge-queue.lock"
-read -r -d '' MERGE_QUEUE_HOLDER_PY <<'PY' || true
-import fcntl, sys, time
-путь, предел = sys.argv[1], float(sys.argv[2])
-try:
-    замок = open(путь, "a")
-except OSError as беда:
-    print(f"ОТКАЗ: файл замка очереди слияния не открыт: {беда}", flush=True); sys.exit(1)
-начало, сказано = time.monotonic(), False
-while True:
-    try:
-        fcntl.flock(замок, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-    except BlockingIOError:
-        if not сказано:
-            print("занято", flush=True); сказано = True
-        if time.monotonic() - начало > предел:
-            print(f"ОТКАЗ: очередь слияния занята дольше {предел:g} с — публикация не начата", flush=True); sys.exit(1)
-        time.sleep(0.2)
-print("взят", flush=True)
-sys.stdin.read()
-PY
 # Знак ожидания: очередь, увидев его с живым pid, не начинает следующий прогон ворот и
 # новую пачку, а отпускает замок — иначе деление красной пачки держит выпуск часами (30.11).
 QUEUE_YIELD_SIGN=""
 take_merge_queue_lock() { # $1=каталог журнала $2=предел ожидания, с → 0 взят, 1 отказ
     local otvet stroka
     # stderr держателя — в ту же трубу: чужой поток вывода он держал бы открытым, пока жив.
-    coproc QUEUE_LOCK { exec python3 -I -c "$MERGE_QUEUE_HOLDER_PY" "$1/$MERGE_QUEUE_LOCK_NAME" "$2" 2>&1; }
+    coproc QUEUE_LOCK { exec python3 -I "$SCRIPTS_REAL/lib/queue_lock.py" hold "$1" "$2" 2>&1; }
     # bash снимает имена coproc, когда держатель выходит: номер и pid — в свои переменные.
     otvet=${QUEUE_LOCK[0]}
     QUEUE_LOCK_HOLDER=$QUEUE_LOCK_PID
@@ -604,17 +583,18 @@ train_live_refusal() { # $1=код живой выборки $2=журнал в�
 }
 
 # Итог постоянного прогона (демон master-gates.sh) вместо своего выбора среза. Только по ключу
-# паспорта TRAIN_TAKE_MASTER_GATES=1; годной строки нет — пусто, поезд судит сам. Строка берёт
-# пару среза себе: ворота идут на ней, а не на HEAD master.
-train_take_master_gates() { # $1=каталог журнала $2=sha пакета из довода → TRAIN_TAKEN_*; 1 — годной нет
+# паспорта TRAIN_TAKE_MASTER_GATES=1 и только о ТОЧНОЙ паре среза хода (разбор выкатов 12.12 §4 П1):
+# строка о предке не о том дереве, что едет, — срез не переносится, поезд судит его сам.
+train_take_master_gates() { # $1=каталог журнала; срез уже снят → TRAIN_TAKEN_*; 1 — годной нет
     local found judge
     TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED=""
     [ "${TRAIN_TAKE_MASTER_GATES:-0}" = 1 ] || return 1
     judge=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" judge-id "$SCRIPTS_REAL") || return 1
     found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" master-gates "$1/постоянный-прогон.jsonl" \
-        "$PROJECT_DIR" "$PACKAGE_DIR" "$PROJECT_DIR/$TRAIN_CONFIG" "$TRAIN_PREV_PROJECT" "$judge" "$2" 2> /dev/null)
+        "$PROJECT_DIR" "$PACKAGE_DIR" "$PROJECT_DIR/$TRAIN_CONFIG" "$TRAIN_PREV_PROJECT" "$judge" \
+        "$TRAIN_SLICE_PROJECT" "$TRAIN_SLICE_PACKAGE" 2> /dev/null)
     [ -n "$found" ] || return 1
-    IFS='|' read -r TRAIN_SLICE_PROJECT TRAIN_SLICE_PACKAGE TRAIN_TAKEN_TS TRAIN_TAKEN_SELECTED TRAIN_TAKEN_QUARANTINED <<< "$found"
+    IFS='|' read -r _ _ TRAIN_TAKEN_TS TRAIN_TAKEN_SELECTED TRAIN_TAKEN_QUARANTINED <<< "$found"
     say "замок 1 · взят итог постоянного прогона ${TRAIN_SLICE_PROJECT:0:8} от $TRAIN_TAKEN_TS, ворота не гоняю"
 }
 
@@ -638,7 +618,42 @@ train_gates_taken() { # $1=журнал ворот → 0 пустить, 1 ст�
     return 1
 }
 
+# Тень моста: при выключенном ключе поезд судит свои ворота и ВДОБАВОК пишет одну запись о том, что
+# решил бы мост для ТОЧНО этой пары. Итог хода — только от своих ворот; сбой тени ход не роняет.
+train_bridge_shadow() { # $1=каталог журнала; $2=миг решения моста (ISO); свои ворота уже отыграли
+    [ "${TRAIN_TAKE_MASTER_GATES:-0}" = 1 ] && return 0
+    local judge found="" bridge="" row_ts="" kind own pola
+    judge=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" judge-id "$SCRIPTS_REAL" 2> /dev/null) || judge=""
+    [ -n "$judge" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" bridge-shadow-row \
+        "$1/постоянный-прогон.jsonl" "$PROJECT_DIR" "$PACKAGE_DIR" "$PROJECT_DIR/$TRAIN_CONFIG" \
+        "$TRAIN_PREV_PROJECT" "$judge" "$TRAIN_SLICE_PROJECT" "$TRAIN_SLICE_PACKAGE" "$2" 2> /dev/null)
+    bridge=${found%%|*} row_ts=${found#*|}
+    [ -n "$found" ] || { bridge="" row_ts=""; }
+    kind="мост_неприменим"
+    if [ -n "$bridge" ]; then
+        own=красные; [ "$TRAIN_GATES" = "зелёные" ] && own=зелёные
+        kind="мост_разошёлся"; [ "$bridge" = "$own" ] && kind="мост_совпал"
+    fi
+    pola=$(python3 -I - "$kind" "$bridge" "$TRAIN_GATES" "$TRAIN_SLICE_PROJECT" "$TRAIN_SLICE_PACKAGE" "$row_ts" \
+        <<'PY' 2> /dev/null
+import json, sys
+п = sys.argv[1:]
+print(json.dumps(dict(zip(("тень", "мост", "ворота", "срез_проекта", "срез_пакета", "строка_ts"), п)),
+                 ensure_ascii=False))
+PY
+    ) || return 0
+    HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.bridge_shadow ok --json "$pola" || true
+}
+
 train_gates() { # $1=каталог журнала → 0 пустить, 1 стоп
+    local rc moment
+    moment=$(date -Iseconds) # мост решает до своих ворот: строки позже этого мига ему не видны
+    train_gates_own "$1"; rc=$?
+    train_bridge_shadow "$1" "$moment"
+    return "$rc"
+}
+
+train_gates_own() { # $1=каталог журнала → 0 пустить, 1 стоп
     local rc
     if ! train_commit_ok "$TRAIN_SLICE_PROJECT" || ! train_commit_ok "$TRAIN_PREV_PROJECT"; then
         TRAIN_GATES="отказ"
@@ -690,7 +705,7 @@ train_board() { # $1=каталог журнала $2=sha пакета из до
         return 1
     fi
     say "прошлый выпуск: $TRAIN_PREV_TAG, проект $TRAIN_PREV_PROJECT ($TRAIN_PREV_LINK)"
-    train_take_master_gates "$1" "$2"
+    train_take_master_gates "$1"
     PAKET_SHA="$TRAIN_SLICE_PACKAGE"
     train_package_view "$PAKET_SHA" || return 1
     train_gates "$1" || return 1
@@ -922,7 +937,7 @@ typical_verdict() { # $1=старое $2=новое → вывод и код с�
     local rc runner_pid runner_rc
     if runner_has_typical "${RUNNER_KINDS:-}"; then
         python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2"; rc=$?
-        [ "$rc" = 11 ] && { echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 1; }
+        [ "$rc" = 11 ] && { echo "типовая копия: потолок runner вышел — здесь не перегоняется"; return 11; }
         [ "$rc" = 10 ] || return "$rc"
     fi
     runner_has_typical "${RUNNER_SHADOW:-}" || { python3 -I "$(typical_judge)" --старое "$1" --новое "$2"; return; }
@@ -935,6 +950,26 @@ typical_verdict() { # $1=старое $2=новое → вывод и код с�
     return "$rc"
 }
 
+# Итог 6г из постоянного прогона (демон master-gates.sh пишет его в строку журнала): годен, если
+# строка о том же пакете и прошлом выпуске, а ключ судьи 6г — тот же (версии копий, карантин, судья,
+# оба дерева, кроме файлов, которые пишет только поезд). Ключ считает сам судья: второй копии нет.
+typical_key() { python3 -I "$(typical_judge)" --ключ --старое "$1" --новое "$2"; } # $1=прошлое $2=сборка
+typical_previous_tag() { # → тег прошлого выпуска; 1 — прошлого выпуска нет
+    local found
+    found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" previous "${LOG_DIR:-}/$TRAIN_JOURNAL" "$PROJECT_DIR" \
+        "${PUBLIC_BUILD_DIR:-}" "${PUBLIC_REMOTE:-}" "${PUBLIC_BRANCH:-}") || return 1
+    printf '%s\n' "${found%%|*}"
+}
+typical_taken() { # $1=прошлое $2=сборка → 0 итог взят (6г не гонять), 1 годной строки нет
+    local pkg tag key found
+    [ "${TRAIN_TAKE_MASTER_GATES:-0}" = 1 ] || return 1
+    pkg=$(sed -n 's/^пакет: //p' "$2/.публичная-сборка" 2> /dev/null | head -1)
+    tag=$(typical_previous_tag) && key=$(typical_key "$1" "$2" 2> /dev/null) || return 1
+    found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" typical-take "${LOG_DIR:-}/постоянный-прогон.jsonl" \
+        "$PROJECT_DIR/$TRAIN_CONFIG" "$pkg" "$tag" "$key") || return 1
+    say "замок 6г · взят итог постоянного прогона ${found:0:8} от ${found#*|}"
+}
+
 lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
     local sborka="$1" vyvod proshloe slovo
     if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
@@ -944,6 +979,7 @@ lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
     elif git -C "$sborka" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null; then
         proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
         git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
+        typical_taken "$proshloe" "$sborka" && { rm -rf "$proshloe"; return 0; }
         if ! vyvod=$(typical_verdict "$proshloe" "$sborka" 2>&1); then
             rm -rf "$proshloe"
             say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена"
@@ -955,6 +991,24 @@ lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
     else
         say "замок 6г · прошлого выпуска нет — типовой копии обновляться не с чего"
     fi
+}
+
+# 6г для постоянного прогона (демон master-gates.sh): сборка тем же кодом, что у поезда, ключ — строкой
+# вывода, затем судья (код 11 — потолок runner, не вердикт). Слово владельца о пропуске демона не касается: итог пишется в журнал для поезда.
+typical_for_master() { # $1=sha пакета → код судьи 6г; 1 — сборка или прошлый выпуск не готовы
+    local proshloe key rc
+    train_package_view "$1" || return 1
+    build_in_scratch --чек-лист > /dev/null || { say "ОТКАЗ: сборка для 6г не собрана"; return 1; }
+    [ -d "$CHECKLIST_BUILD" ] || { say "ОТКАЗ: сборка для 6г не осталась"; return 1; }
+    git -C "$CHECKLIST_BUILD" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" > /dev/null \
+        || { say "ОТКАЗ: прошлого выпуска нет — 6г судить не с чем"; return 1; }
+    proshloe=$(mktemp -d -t proba-typical-release-XXXXXX) || return 1
+    git -C "$CHECKLIST_BUILD" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
+    key=$(typical_key "$proshloe" "$CHECKLIST_BUILD") || { rm -rf "$proshloe" "$CHECKLIST_BUILD"; say "ОТКАЗ: ключ 6г не посчитан"; return 1; }
+    say "замок 6г · ключ $key"
+    typical_verdict "$proshloe" "$CHECKLIST_BUILD"; rc=$?
+    rm -rf "$proshloe" "$CHECKLIST_BUILD"
+    return "$rc"
 }
 
 # Повтор после отказа 6г (слово владельца 03.12 17:08: «повтор поезда — не с нуля, а с красных»):
@@ -1593,6 +1647,8 @@ perepisat_istoriyu() { # $1=каталог копии $2=файл бэкапа
 
 if [ "${1:-}" = "--selftest" ]; then
     ok=1
+    # Имя файла замка знает один модуль; пробы ниже берут его отсюда.
+    MERGE_QUEUE_LOCK_NAME="$(basename "$(python3 -I "$SCRIPTS_REAL/lib/queue_lock.py" path .)")"
     # БОЛЬНОЙ СЛУЧАЙ первым: несуществующая ветка обязана дать отказ, а не
     # молчаливый успех — «опубликовано» без публикации хуже, чем отказ.
     # Пустые переменные окружения проба создать НЕ может: скрипт читает
@@ -2865,6 +2921,10 @@ if [ "$TRAIN" = 1 ]; then
     fi
 fi
 # Первая публикация — особый случай, и решает его владелец, а не скрипт.
+# Постоянный прогон: 6г на сборке из пакета на sha, ничего не публикуя; код — код судьи.
+if [ "${1:-}" = "--типовая-копия" ]; then
+    typical_for_master "${2:?нужен sha пакета}"; exit $?
+fi
 # Публичной ветки ещё нет: отсекать нечего, и замок 3 судить не по чему.
 # 11.09.2026 владелец сказал: «1 публикуй как есть, проверю — обновим если
 # что-то не так». Флаг работает ТОЛЬКО при отсутствующей публичной ветке и

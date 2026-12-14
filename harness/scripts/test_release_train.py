@@ -2990,6 +2990,26 @@ def case_notes_no_file_untouched(root: Path) -> None:
           (git(s.pkg, "rev-parse", "HEAD"), s.published_args()))
 
 
+def case_cars_master_row_not_cut(root: Path) -> None:
+    # Мост (TRAIN_TAKE_MASTER_GATES=1) берёт итог только о точной паре среза хода (спека
+    # РАЗБОР-ВЫКАТОВ-2026-12-12.md §4 П1, §5.2): зелёная строка постоянного прогона о предке среза
+    # хода срез не переносит — пара по метке очереди, ворота publish.sh судят её сами.
+    # Поломка, которую ловит: ход ставит срез на пару строки (3-й прицеп вместо 5-го).
+    sys.path.insert(0, str(LIB))
+    import train_journal  # noqa: E402 — судья тот же, что у хода под дверью
+    s, cars = cars_stand(root, "прицепы-строка-предок", 5)
+    s.knobs["TRAIN_TAKE_MASTER_GATES"] = "1"  # ручки носителя: ход читает ключ из них
+    row = {"ts": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "sha_проекта": cars[2][0], "sha_пакета": cars[2][1], "прошлый_выпуск": "v0.1.0",
+           "прошлый_sha_проекта": s.s0, "судимый_с": s.s0, "судья": train_journal.judge_id(TRAIN.parent),
+           "выбрано": 1, "красных": 0, "красные": [], "в_карантине": [], "покрыто": True, "код": 0}
+    (s.logs / "постоянный-прогон.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    s.go()
+    cut = (cuts(s) or [{}])[-1]
+    check("прицепы-строка-предок: ключ 1, строка о 3-м прицепе — срез хода пара 5-го по метке",
+          (cars[4][0], cars[4][1]), (cut.get("срез_проекта"), cut.get("срез_пакета")))
+
+
 CASES = (case_stand_alive,
          case_state1_nothing, case_state2_green, case_departure_message, case_journal_digests_open, case_state3_previous_green,
          case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red,
@@ -3014,6 +3034,7 @@ CASES = (case_stand_alive,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_always, case_cars_stop_stays_cancelled, case_cars_no_label_named,
+         case_cars_master_row_not_cut,
          case_cars_overload_edges,
          case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
          case_notes_history_replaces, case_notes_history_top_released, case_notes_history_absent, case_notes_history_file,

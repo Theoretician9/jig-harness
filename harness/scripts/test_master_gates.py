@@ -466,6 +466,25 @@ def case_queue_lock(tmp: Path) -> None:
     check("К11: демон вышел быстрее 15 с", True, 0 < took < 15)
 
 
+def case_queue_lock_path_failed(tmp: Path) -> None:
+    print("К11б) путь замка очереди не получен — своё слово и код 1, не «занят — пропуск»")
+    st = Stand(tmp / "К11б")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    shim = st.base / "shim"
+    shim.mkdir()
+    real = shutil.which("python3")
+    write(shim / "python3", f'''#!/usr/bin/env bash
+case "$*" in *queue_lock.py*path*) echo "стенд: путь не посчитан" >&2; exit 3 ;; esac
+exec {real} "$@"
+''', 0o755)
+    code, out, _ = st.run(PATH=f"{shim}:{os.environ['PATH']}")
+    check("К11б: код 1", 1, code)
+    check("К11б: слово про путь замка", True, "путь замка очереди не получен" in out)
+    check("К11б: не «занят»", False, "занят" in out)
+    check("К11б: судья не позван", 0, len(st.judge_calls()))
+
+
 def case_single(tmp: Path) -> None:
     print("К12) один экземпляр: второй запуск при идущем прогоне выходит сразу")
     st = Stand(tmp / "К12")
@@ -571,6 +590,7 @@ def main() -> int:
         case_budget(tmp)
         case_release_mark(tmp)
         case_queue_lock(tmp)
+        case_queue_lock_path_failed(tmp)
         case_single(tmp)
         case_sweep(tmp)
         case_starter_from_passport(tmp)

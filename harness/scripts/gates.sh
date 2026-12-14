@@ -268,6 +268,7 @@ done
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
 проверка "история раскладки" python3 scripts/test_layout_history.py
 проверка "замок раскладки" python3 scripts/test_layout_lock.py
+проверка "один замок очереди слияния (queue_lock)" python3 scripts/test_queue_lock_single.py
 проверка "заметки выпуска" python3 scripts/test_release_notes.py
 проверка "карантин ворот" python3 scripts/test_gates_quarantine.py
 проверка "шарды ворот" python3 scripts/test_check_shards.py
@@ -294,12 +295,15 @@ done
 проверка "поезд судит живое на машине" bash scripts/test_publish_live_on_machine.sh
 проверка "повтор поезда гоняет только красные" bash scripts/test_publish_train_rerun_reds.sh
 проверка "поезд берёт зелёный итог постоянного прогона" python3 scripts/test_train_takes_master_gates.py
+проверка "тень моста — поезд пишет, что решил бы мост" python3 scripts/test_train_bridge_shadow.py
+проверка "поезд берёт итог типовой копии" python3 scripts/test_train_takes_typical_copy.py
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
 проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
 проверка "очередь перечитывает ключи runner на каждую пачку" python3 scripts/test_merge_queue_refresh.py
 проверка "очередь сама переносит ветку, отказанную конфликтом" python3 scripts/test_merge_queue_conflict_rebase.py
+проверка "сторож брошенных веток очереди" python3 scripts/test_merge_queue_abandoned.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh
 проверка "id сессии демона без uuidgen" bash scripts/test_claude_demon_session_id.sh
 # Голый mktemp проб обязан попадать в каталог harness-run-, который уборка /tmp опознаёт.

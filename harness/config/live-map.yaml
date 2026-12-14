@@ -25,7 +25,7 @@
   - {журнал: guard,          события: [guard.verdict],  объект: checks}
   - {журнал: merge-queue,    события: ["*"],            объект: merge}
   - {журнал: вызовы-агентов, события: ["*"],            объект: helpers}
-  - {журнал: release-train,  события: [train.step],     объект: release}
+  - {журнал: release-train,  события: [train.step, train.bridge_shadow], объект: release}
   - {журнал: тревоги-сторожей, события: ["*"],          объект: machine}
   - {журнал: runner,         события: [runner.fallback, runner.start, runner.end], объект: machine}
   - {журнал: придержано-лимитом, события: [tg.held],    объект: fuel}
@@ -74,7 +74,7 @@
     пунктир: false
     отрезки: [[release, tasks]]
     журналы:
-      - {журнал: release-train, события: [train.step]}
+      - {журнал: release-train, события: [train.step, train.bridge_shadow]}
   - id: alarm
     имя: Тревога
     цвет: "#ef4444"

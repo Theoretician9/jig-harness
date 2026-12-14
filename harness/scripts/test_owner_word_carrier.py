@@ -916,6 +916,19 @@ if answer == "собрано":
 if answer:
     print(answer)
 '''
+# Цели, которые дверь зовёт как свою библиотеку, а не как внешнее действие: заглушка на их месте
+# меняет ход самой двери. Держатель замка очереди (lib/queue_lock.py hold) молчал бы вместо «занято»,
+# и самотест двери ждал бы знака «выпуск ждёт» до своего предела 600 с — стенд рвался по сроку.
+# Настоящая сторона пишет след и зовёт настоящий модуль; подлог — обычная заглушка.
+REAL_LIBS = ("lib/queue_lock.py",)
+PASS_STUB = '''import json, os, runpy, sys
+data = {k: os.environ.get(k, "") for k in ("DEVMAP", "DEVMAP_ARCHIVE", "IDS")}
+with open(%r, "a", encoding="utf-8") as s:
+    s.write(json.dumps({"цель": %r, "сторона": %r, "argv": sys.argv[1:], "данные": data},
+                       ensure_ascii=False) + "\\n")
+sys.argv[0] = %r
+runpy.run_path(%r, run_name="__main__")
+'''
 GIT_WRAPPER = '''#!/usr/bin/env bash
 # git стенда: всё, кроме push, — настоящий git; push не уходит никуда.
 for a in "$@"; do
@@ -967,7 +980,10 @@ class PublishPathStand:
         helper.write_text(EXEC_STUB % json.dumps(STUB_ANSWERS, ensure_ascii=False), encoding="utf-8")
         for side, top in (("настоящая", self.real), ("подлог", self.fake)):
             for key in targets:
-                self.stub(top / "scripts" / key, helper, key, side)
+                if side == "настоящая" and key in REAL_LIBS:
+                    self.pass_through(key)
+                else:
+                    self.stub(top / "scripts" / key, helper, key, side)
             # Судья замка 6г зовётся «${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/…}» — разбор его не берёт,
             # а без него публикация кончалась отказом 6г, не дойдя до сверки предмета перед пушем.
             self.stub(top / "scripts" / TYPICAL_JUDGE, helper, TYPICAL_JUDGE, side)
@@ -1007,6 +1023,19 @@ class PublishPathStand:
         else:
             path.write_text(f"import runpy, sys\nsys.argv[1:1] = {call[1:]!r}\n"
                             f"runpy.run_path({call[0]!r}, run_name='__main__')\n", encoding="utf-8")
+
+    def pass_through(self, key: str) -> None:
+        """Настоящий модуль с соседями, которых он импортирует, — вне scripts/, на месте цели — след и зов."""
+        source = SCRIPTS / key
+        libs = self.root / "real-libs"
+        libs.mkdir(exist_ok=True)
+        shutil.copyfile(source, libs / source.name)
+        for name in re.findall(r"^import (\w+)", source.read_text(encoding="utf-8"), re.M):
+            if (source.parent / f"{name}.py").exists():
+                shutil.copyfile(source.parent / f"{name}.py", libs / f"{name}.py")
+        real = str(libs / source.name)
+        (self.real / "scripts" / key).write_text(PASS_STUB % (str(self.trace), key, "настоящая", real, real),
+                                                 encoding="utf-8")
 
     def env(self) -> dict:
         base = {k: v for k, v in os.environ.items()

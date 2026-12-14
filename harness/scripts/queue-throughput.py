@@ -5,7 +5,7 @@
   начало — забор заявок: имя головы пачки (`пачка.id` = «<подано, нс>-<pid>») + её `ожидание_с`;
            голова — строка пачки с наибольшим ожиданием (все заявки пачки взяты одним забором);
   конец  — последняя строка итога пачки в merge-queue.jsonl.
-Слиятель один (замок merge-queue.lock), поэтому начало не раньше конца прошлой пачки. Если
+Слиятель один (замок очереди — scripts/lib/queue_lock.py), поэтому начало не раньше конца прошлой пачки. Если
 голова держалась (mq.держится: подачу переписали, имя осталось старым) или у пачки одни
 возвраты (ожидания нет), начало — оценка снизу: конец минус ворота пачки.
 
@@ -31,6 +31,9 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import config  # noqa: E402
 
 HIDDEN = "<СКРЫТО>"
 # Команда места очереди в slot_command merge-queue.py: метка «место» — первым делом.
@@ -304,11 +307,11 @@ def print_table(report: dict) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--журналы", dest="logs", default="/var/log/harness")
+    parser.add_argument("--журналы", dest="logs", default=None)
     parser.add_argument("--с", dest="since", default="2026-11-28")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    log_dir = Path(args.logs)
+    log_dir = Path(args.logs or config.log_dir())
     report = measure(log_dir, args.since)
     if report is None:
         print(f"нет данных: в {log_dir / 'merge-queue.jsonl'} нет строк пачек с {args.since} "

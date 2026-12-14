@@ -2583,6 +2583,21 @@
     мутация_случай:
     - 'определения главных нет — обновлятор до перезапуска собран бы с главными; проба падает с текстом, а не молчит'
     - 'определений главных два — подмена одного оставила бы другое; проба падает с текстом'
+  # Ключ вердикта 6г (Ф4 поезда всегда зелёного master): поезд берёт итог 6г демона по нему.
+  scripts/test_typical_copy.py#key:
+    механизм: scripts/check-typical-copy.py
+    доказательство: python3 scripts/test_typical_copy.py --ключ
+    подмена: TYPICAL_COPY_JUDGE
+    мутация:
+    - 's@tree_digest(new, TRAIN_WRITTEN)@tree_digest(new)@'
+    - 's@^        if str(rel) in skip:$@        if rel.name in skip:@'
+    - 's@\[tree_digest(previous), @[tree_digest(previous, TRAIN_WRITTEN), @'
+    - 's@"CHANGELOG.md", "ЧТО-НОВОГО.md"})@"CHANGELOG.md"})@'
+    мутация_случай:
+    - 'ключ: иной VERSION корня сборки (пишет поезд) → ключ тот же'
+    - 'ключ: harness/VERSION сборки (не корень) → ключ другой'
+    - 'ключ: правка VERSION старого дерева → ключ другой'
+    - 'ключ: иной ЧТО-НОВОГО.md корня сборки (пишет поезд) → ключ тот же'
   # check-typical-copy.py: мера времени обновления на стенде (стена, зовы gates.sh, основа того же sha).
   scripts/test_typical_copy_timing.py:
     механизм: scripts/check-typical-copy.py
@@ -2612,7 +2627,7 @@
     - 's@^        self.settle_orders()$@        pass@'
     - 's~^if \[ "\$1" = "@PROJECT@/scripts/tg_send\.sh" \]; then$~if false; then~'
     - 's@^    if store\.is_file():$@    if False:@'
-    - 's@\[tree_digest(previous), tree_digest(new),@[tree_digest(previous),@'
+    - 's@\[tree_digest(previous), tree_digest(new, TRAIN_WRITTEN),@[tree_digest(previous),@'
     - 's@^             hashlib\.sha256(Path(__file__)\.resolve()\.read_bytes())\.hexdigest(),$@             "",@'
     - 's@^    if code != 2:$@    if True:@'
     - 's@^        if base_mode == "нет":$@        if False:@'
@@ -4202,6 +4217,16 @@
     - 's/^    if by_tag:$/    if False:/'
     мутация_случай:
     - 'прошлый выпуск всегда по времени тега — запись поезда не читается (прошлый выпуск: по записи release-train.jsonl)'
+  # Держатель замка очереди для publish.sh живёт в lib/queue_lock.py (CLI hold, П9);
+  # publish.sh зовёт его рядом с собой — самотест зовётся из копии.
+  scripts/publish.sh#queue_lock:
+    механизм: scripts/lib/queue_lock.py
+    доказательство: bash scripts/publish.sh --selftest
+    подмена: из-копии
+    мутация:
+    - 's/^        sys.stdin.read()$/        time.sleep(30)/'
+    мутация_случай:
+    - 'держатель замка переживает публикацию — очередь стоит за ним (БОЛЬНОЙ «потомок пережил публикацию»)'
   scripts/publish.sh:
     # Замок 6в (заметки выпуска): судит БОЛЬНОЙ случай «беззаписи» самотеста publish.sh.
     механизм: scripts/publish.sh
@@ -4213,9 +4238,8 @@
     - 's/^if not 0 < до - выдана <= потолок:$/if False:/'
     - 's/^    slovo=\$(proverit_zapis_propuska "\$katalog" 2>\/dev\/null) || return 1$/    slovo=x/'
     - 's/— как нет пропуска", file=sys.stderr); sys.exit(3)$/— как нет пропуска", file=sys.stderr); sys.exit(1)/'
-    - 's|"$1/$MERGE_QUEUE_LOCK_NAME" "$2" 2>&1; }$|"$1/$MERGE_QUEUE_LOCK_NAME.svoj" "$2" 2>\&1; }|'
+    - 's|queue_lock.py" hold "$1" "$2" 2>&1; }$|queue_lock.py" hold "$1/svoj" "$2" 2>\&1; }|'
     - 's/^    if \[ "$nazvan" != "$nomer" \]; then$/    if false; then/'
-    - 's/^sys.stdin.read()$/time.sleep(30)/'
     - 's/^    take_merge_queue_lock "${LOG_DIR:?/    : take_merge_queue_lock "${LOG_DIR:?/'
     - 's/^train_timed заметки build_in_scratch --заметки || exit 1$/train_timed заметки опубликовать_сборку --заметки || exit 1/'
     - 's/^        say "ОТКАЗ: сборка не прошла — $itog"; return 1; }$/        say "ОТКАЗ: сборка не прошла — $itog"; return 0; }/'
@@ -4248,7 +4272,6 @@
     - 'просроченная запись о пропуске снова отказ — выпуск встаёт (БОЛЬНОЙ «просроченная запись»)'
     - 'публикация держит свой файл замка — очередь сливает под ней (замок очереди слияния)'
     - 'номер в заметках не сверяется с тегом (БОЛЬНОЙ «--проверка: запись называет не тот номер»)'
-    - 'держатель замка переживает публикацию — очередь стоит за ним (БОЛЬНОЙ «потомок пережил публикацию»)'
     - 'боевой ход не берёт замок очереди — слияние под воротами сжигает кнопку (боевой ход: ворота под замком очереди)'
     - 'ранний суд заметок собирает в общем каталоге — просьба кнопки теряет строку личности (БОЛЬНОЙ «ранний суд заметок собирает во временном»)'
     - 'упавшая ранняя сборка — «до кнопки не судится» с кодом 0 (БОЛЬНОЙ «ранняя сборка упала»)'
@@ -14795,7 +14818,7 @@
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)$@        pass@'
+    - 's@^    return queue_lock.try_take(ctx.log_dir)$@    return queue_lock._open(ctx.log_dir)@'
     - 's@^    git(where, "rebase", "--abort")$@    pass@'
     - 's@"merge", "--ff-only", branch@"merge", "--no-edit", branch@'
     - 's@        if extras:@        if False:@'
@@ -16448,6 +16471,37 @@
     - 'т1: перенос без объединения реестров — конфликт остаётся'
     - 'т2: неудавшийся перенос оставляет rb-ветку и дерево'
     - 'т4: ключ выключателя не читается из harness.conf'
+  # Сторож «отказано и брошено»: отказанные и выпавшие ветки, которые никто не подал снова.
+  scripts/test_merge_queue_abandoned.py:
+    механизм: scripts/lib/abandoned_branches.py
+    доказательство: python3 scripts/test_merge_queue_abandoned.py
+    подмена: HARNESS_ABANDONED_BRANCHES
+    мутация:
+    - 's@    for sub in QUEUED_DIRS:@    for sub in QUEUED_DIRS[:1]:@'
+    - 's@row\["ts"\] >= last\[branch\]\["ts"\]@True@'
+    - 's@task.get("status") == "done" or @@'
+    - 's@if s not in master\]@]@'
+    - 's@row\["итог"\] != MERGED and now - row\["ts"\] <= window_h \* 3600@row["итог"] != MERGED@'
+    - 's@moved if moved in tips else branch@branch@'
+    - 's@or now - since <= hours \* 3600@or False@'
+    - 's@        if item\["ветка"\] not in seen:@        if True:@'
+    - 's@for i in found if i\["ветка"\] not in raised)@for i in found)@'
+    - 's@    for branch in sorted((seen | raised) - now):@    for branch in []:@'
+    - 's@            break@            continue@'
+    - 's@key=lambda i: i\["часов"\]@key=lambda i: 0@'
+    мутация_случай:
+    - 'б2: держатся и взяты не читаются — ветка в очереди числится брошенной'
+    - 'б3: берётся любой итог, а не последний'
+    - 'б6: done-карточка тоже судится'
+    - 'б4: слитая rebase-ом (sha другие) числится брошенной'
+    - 'б5: окно не судится — отказы прошлых недель брошены'
+    - 'б7: rb-ветка не подменяет исходную — брошены обе'
+    - 'б5: порог часов не судится'
+    - 'б8: событие на каждом прогоне'
+    - 'б8: тревога на каждом прогоне'
+    - 'б8: вернувшаяся ветка не гасит тревогу'
+    - 'б8: после отказа потолка alert-task зовётся по разу на каждую брошенную'
+    - 'б8: тревоги заводятся не со свежих'
   # Судья служебных отметок: класс DAEMON_OWNED_PATHS и только добавленные строки (разделы Е, Ж).
   scripts/test_service_only_diff.py:
     механизм: scripts/service-only-diff.py
@@ -16854,14 +16908,15 @@
     - '--сейчас без профилей: молчит, код 3'
     - '--сейчас: одна строка «аккаунт: …», код 0'
   scripts/test_accounts_now.py#status-report.py:
-    # Печать строки «аккаунт: …» в статусе: строка есть, последняя, и место под неё вычтено из потолка.
+    # Печать строки «аккаунт: …» в статусе: строка есть, последняя, и место под хвост отчёта
+    # («брошено веток», затем аккаунт) вычтено из потолка.
     механизм: scripts/status-report.py
     доказательство: python3 scripts/test_accounts_now.py
     подмена: HARNESS_STATUS_REPORT_UNDER_TEST
     мутация:
     - 's/^    return done.stdout.strip() if done.returncode == 0 else ""$/    return ""/'
-    - 's/^    room = ceiling - (len(account) + 1 if account else 0)$/    room = ceiling/'
-    - 's/^    text += "\\n" + account if account else ""$/    pass/'
+    - 's/^                    ceiling - len(tail))$/                    ceiling)/'
+    - 's/^    text += tail$/    pass/'
     мутация_случай:
     - 'status-report.py: строка «аккаунт: …» в статусе'
     - 'status-report.py: со строкой «аккаунт: …» статус не длиннее потолка'
@@ -19223,7 +19278,7 @@
     - 's@exit !(u >= m)@exit 1@'
     - 's@^S0="\$(python3 -I "\$TRAIN_JOURNAL_PY" judged-from .*$@S0="$PREV_SHA"@'
     - 's@^flock -w 5 9 || {.*$@true@'
-    - 's@nice -n 19@nice -n 0@'
+    - 's@^JUDGE_PACKAGE_REPO="\$STARTER" GATES_JOBS="\${MASTER_GATES_JOBS:-2}" nice -n 19@JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 0@'
     - 's@--источник постоянный@--источник ночной@'
     - 's@(\$14 + \$15) / t@0 / t@'
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-}"@'
@@ -19258,30 +19313,155 @@
     доказательство: python3 scripts/test_train_takes_master_gates.py
     подмена: PUBLISH_UNDER_TEST
     мутация:
-    - 's@^    \[ "\${TRAIN_TAKE_MASTER_GATES:-0}" = 1 \] || return 1$@    :@'
+    - 's@^    local found judge$@    local found judge; local TRAIN_TAKE_MASTER_GATES=1@'
     - 's@^    if \[ -n "\$TRAIN_TAKEN_TS" \]; then train_gates_taken@    if false; then train_gates_taken@'
-    - 's@"\$judge" "\$2" 2> /dev/null)@"$judge" 2> /dev/null)@'
+    - 's@^        "\$TRAIN_SLICE_PROJECT" "\$TRAIN_SLICE_PACKAGE" 2> /dev/null)$@        "$(git -C "$PROJECT_DIR" rev-parse master)" "$TRAIN_SLICE_PACKAGE" 2> /dev/null)@'
     мутация_случай:
     - 'р) ключ 0 — свой прогон'
-    - 'а) годная строка — срез её'
-    - 'к) довод --поезд <sha пакета> не тот'
+    - 'а) годная строка о точной паре среза'
+    - 'а2) срез — пара журнала поезда'
   scripts/test_train_takes_master_gates.py#select:
     механизм: scripts/lib/train_journal.py
     доказательство: python3 scripts/test_train_takes_master_gates.py
     подмена: из-копии
     корни: [scripts]
     мутация:
-    - 's@^        if master_row_fits(row, project, package, past, judge, hours, window, wanted_package):$@        if True:@'
-    - 's@ or row.get("судья") != judge@@'
+    - 's@^        if master_row_fits(row, project, package, past, judge, hours, window, pair):$@        if True:@'
+    - 's@^            or row.get("прошлый_sha_проекта") != past or row.get("судья") != judge$@            or row.get("прошлый_sha_проекта") != past@'
     - 's@^    return quarantine_covers(project, \[str(n) for n in row.get("в_карантине") or \[\]\])$@    return True@'
     - 's@ or sha == past or not row_age_ok(row, hours)@ or sha == past@'
     - 's@behind.isdigit() and int(behind) <= window$@behind.isdigit() and int(behind) <= 10**9@'
+    - 's@^    if (sha, pkg) != pair:$@    if pkg != pair[1]:@'
+    - 's@^    if (sha, pkg) != pair:$@    if sha != pair[0]:@'
+    - 's@^    if (sha, pkg) != pair:$@    if False:@'
     мутация_случай:
     - 'д) строка красная — свой прогон'
     - 'л) другой судья — свой прогон'
     - 'з) запись карантина снята после строки'
     - 'н) старше срок_среза_ч — свой прогон'
     - 'о) дальше окно_срезов — свой прогон'
+    - 'у) строка о предке master'
+    - 'ф) строка о предке пакета'
+    - 'х) строка о паре-предке целиком'
+  # Тень моста при выключенном ключе (П1): одна запись о том, что решил бы мост, итог хода — от своих ворот.
+  scripts/test_train_bridge_shadow.py:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_train_bridge_shadow.py
+    подмена: PUBLISH_UNDER_TEST
+    мутация:
+    - 's@"\$judge" "\$TRAIN_SLICE_PROJECT" "\$TRAIN_SLICE_PACKAGE" "\$2" 2> /dev/null)$@"$judge" "${TRAIN_SLICE_PROJECT:0:8}" "$TRAIN_SLICE_PACKAGE" "$2" 2> /dev/null)@'
+    - 's@^    train_gates_own "\$1"; rc=\$?$@    train_bridge_shadow "$1"; train_gates_own "$1"; rc=$?@'
+    мутация_случай:
+    - 'а) пара сошлась, оба зелёные'
+    - 'а) пара сошлась, оба зелёные'
+  scripts/test_train_bridge_shadow.py#count:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_bridge_shadow.py г
+    подмена: из-копии
+    корни: [scripts]
+    мутация:
+    - 's@^        if row.get("event") == "train.bridge_shadow" and row\["data"\].get("тень") in found:$@        if row["data"].get("тень") in found:@'
+    мутация_случай:
+    - 'г) счёт тени одной командой'
+  scripts/test_train_bridge_shadow.py#prefix:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_bridge_shadow.py б5
+    подмена: из-копии
+    корни: [scripts]
+    мутация:
+    - 's@^        if (row.get("sha_проекта") != pair_project or row.get("sha_пакета") != pair_package$@        if (str(row.get("sha_проекта"))[:8] != pair_project[:8] or str(row.get("sha_пакета"))[:8] != pair_package[:8]@'
+    мутация_случай:
+    - 'б5) общий префикс 8 знаков'
+  scripts/test_train_bridge_shadow.py#moment:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_bridge_shadow.py б6
+    подмена: из-копии
+    корни: [scripts]
+    мутация:
+    - 's@^                or not row_age_ok(row, hours) or row_stamp(row.get("ts")) > seen_by$@                or not row_age_ok(row, hours)@'
+    мутация_случай:
+    - 'б6) строка о паре дописана во время своих ворот'
+  # Поезд берёт итог 6г из постоянного прогона (Ф4 поезда всегда зелёного master): приём в publish.sh,
+  # отбор строки и запись итога в train_journal.py, зов 6г демоном.
+  scripts/test_train_takes_typical_copy.py:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_train_takes_typical_copy.py а б в г е ж
+    подмена: PUBLISH_UNDER_TEST
+    мутация:
+    - 's@^    local pkg tag key found$@    local pkg tag key found; local TRAIN_TAKE_MASTER_GATES=1@'
+    - 's@key=\$(typical_key "\$1" "\$2" 2> /dev/null)@key=$(typical_key "$2" "$1" 2> /dev/null)@'
+    - 's@"\$2/\.публичная-сборка" 2> /dev/null | head -1)@"$1/.публичная-сборка" 2> /dev/null | head -1)@'
+    - 's@^        typical_taken "\$proshloe" "\$sborka" && { rm -rf "\$proshloe"; return 0; }$@        :@'
+    - 's@^    key=\$(typical_key "\$proshloe" "\$CHECKLIST_BUILD")@    : > "$CHECKLIST_BUILD/.demon"; key=$(typical_key "$proshloe" "$CHECKLIST_BUILD")@'
+    - 's@здесь не перегоняется"; return 11; }@здесь не перегоняется"; return 1; }@'
+    мутация_случай:
+    - 'г4) ключ паспорта 0 — 6г гонится'
+    - 'б) другой sha пакета — 6г гонится (ключ не от судимой пары)'
+    - 'а) годная строка — 6г не зовётся'
+    - 'а) годная строка — 6г не зовётся'
+    - 'е) сквозной: сборка демона несёт лишний файл — ключ не совпал с ключом поезда'
+    - 'ж) publish.sh --типовая-копия: потолок runner (11) — код не 0/1'
+  scripts/test_train_takes_typical_copy.py#take:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_takes_typical_copy.py а б в г
+    подмена: из-копии
+    корни: [scripts]
+    мутация:
+    - 's@^                and str(row.get("sha_пакета") or "").startswith(pkg_short)$@                and True@'
+    - 's@^                and row.get("прошлый_выпуск") == prev_tag and row_age_ok(row, hours)):$@                and row_age_ok(row, hours)):@'
+    - 's@ and row.get("прошлый_выпуск") == prev_tag and row_age_ok(row, hours)):$@ and row.get("прошлый_выпуск") == prev_tag):@'
+    - 's@typical.get("код") == 0 and typical.get("ключ") == key$@typical.get("ключ") == key@'
+    - 's@ and typical.get("ключ") == key$@@'
+    мутация_случай:
+    - 'б) другой sha пакета — 6г гонится'
+    - 'в) другой прошлый публичный тег — 6г гонится'
+    - 'г5) строка старше срок_среза_ч — 6г гонится'
+    - 'г) типовая_копия.код 1 — 6г гонится'
+    - 'г3) другой ключ судьи 6г — 6г гонится; г6) строка ворот взята, её 6г другого ключа'
+  scripts/test_train_takes_typical_copy.py#row:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_takes_typical_copy.py д
+    подмена: из-копии
+    корни: [scripts]
+    мутация:
+    - 's@^    green = row.get("код") == 0 and row.get("красных") == 0 and row.get("покрыто") is True$@    green = True@'
+    - 's@^    lines\[number\] = json.dumps(row, ensure_ascii=False)$@    lines.append(json.dumps(row, ensure_ascii=False))@'
+    - 's@^            return row.get("sha_пакета") == package$@            return False@'
+    - 's@^            return row.get("sha_пакета") == package$@            return True@'
+    - 's@^    seconds\["цпу"\] = round(float(seconds.get("цпу") or 0) + cpu, 1)$@    pass@'
+    мутация_случай:
+    - 'д3) демон: красная строка — 6г не зовётся'
+    - 'д) демон: типовая_копия в ту же строку'
+    - 'д8) демон: пакет тот же, что у прошлого 6г выпуска, — 6г не зовётся'
+    - 'д8) демон: другой пакет — 6г зовётся'
+    - 'д10) демон: цпу 6г — в секунды.цпу строки'
+  scripts/test_train_takes_typical_copy.py#demon:
+    механизм: harness/demons/master-gates.sh
+    доказательство: python3 scripts/test_train_takes_typical_copy.py д
+    подмена: MASTER_GATES_UNDER_TEST
+    корни: [scripts]
+    мутация:
+    - 's@bash "\$HEAVY_SLOT" -- bash "\$TYPICAL" --типовая-копия@bash "$TYPICAL" --типовая-копия@'
+    - 's@--типовая-копия "\$PKG" >@--типовая-копия "$S" >@'
+    - 's@^    if \[ "\$RC" -le 1 \] && \[ -n "\$KEY" \] \\$@    if [ "$RC" -le 10 ] \&\& [ -n "$KEY" ] \\@'
+    - 's@^    if \[ "\$RC" -le 1 \] && \[ -n "\$KEY" \] \\$@    if [ "$RC" -le 1 ] \\@'
+    - 's@^if python3 -I "\$TRAIN_JOURNAL_PY" typical-due "\$JOURNAL" "\$S" && typical_wanted; then$@if true; then@'
+    - 's@^    \[ "\$(git -C "\$PROJECT_DIR" rev-parse --verify -q .master^{commit}.)" = "\$S" \] || @    true || @'
+    - 's@rev-parse --verify -q .master^{commit}.)" = "\$S" \] || @rev-parse --verify -q "$S")" = "$S" ] || @'
+    - 's@^    if python3 -I "\$TRAIN_JOURNAL_PY" typical-judged @    if false \&\& python3 -I "$TRAIN_JOURNAL_PY" typical-judged @'
+    - 's@^    release_mark_owner > /dev/null 2>&1 && { say "замок 6г@    false \&\& { say "замок 6г@'
+    - 's@^    python3 -I "\$TRAIN_JOURNAL_PY" add-cpu "\$JOURNAL" "\$S" "\$CPU6"$@    :@'
+    мутация_случай:
+    - 'д) демон: 6г через пул тяжёлых'
+    - 'д) демон: 6г на sha пакета'
+    - 'д5) демон: 6г без итога (код 10) — поля нет'
+    - 'д6) демон: 6г не назвал ключ — поля нет'
+    - 'д3) демон: красная строка — 6г не зовётся'
+    - 'д7) демон: master ушёл от S за время судьи — 6г не зовётся'
+    - 'д7) демон: master ушёл от S за время судьи — 6г не зовётся (сверка сама с собой)'
+    - 'д8) демон: пакет тот же, что у прошлого 6г выпуска, — 6г не зовётся'
+    - 'д9) демон: метка выпуска встала после судьи — 6г не зовётся'
+    - 'д10) демон: цпу 6г — в секунды.цпу строки; д10б) без итога'
   # Выключатель модуля «Разработка»: судья module_switch и отказ сторожа плана запуска.
   scripts/test_module_switch.py:
     механизм: scripts/lib/module_switch.py
@@ -19339,6 +19519,23 @@
     - 'П3в: общий только dev-map.yaml и собранный документ — одна пачка'
     - 'П3а: общий файл — разные пачки: вторая ждёт в заявки/ и берётся следующей, третья без общего файла — в первую'
     - 'П3г: общий только файл с merge=union — одна пачка'
+  # Один замок очереди слияния (П9): по мутации на правило договора queue_lock.
+  scripts/test_queue_lock_single.py:
+    механизм: scripts/lib/queue_lock.py
+    доказательство: python3 scripts/test_queue_lock_single.py
+    подмена: из-копии
+    мутация:
+    - 's/^    if _flock_nb(handle):$/    if True:/'
+    - 's/^        if waited > wait_seconds:$/        if True:/'
+    - 's/^    target = path(log_dir)$/    return []/'
+    - 's/^        while not _flock_nb(handle):$/        while False:/'
+    - 's/^    return open(path(log_dir), "a")$/    return open(path(log_dir), "w")/'
+    мутация_случай:
+    - 'занятый замок: try_take — None'
+    - 'занятый замок: take ждёт предел и отказывает Busy'
+    - 'держатель виден: holders — pid держателя'
+    - 'publish-путь держит — take_lock очереди отказывает кодом 8'
+    - 'содержимое файла замка цело после take, try_take и hold (открытие не «w»)'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

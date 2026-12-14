@@ -141,6 +141,8 @@
   - "test-git-store-"         # scripts/test_git_store.py:26
   - "typical-sandbox-stand-"  # scripts/test_remote_run_typical.py:216
   - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
+  - "train-takes-typical-"  # scripts/test_train_takes_typical_copy.py:278
+  - "train-bridge-shadow-"  # scripts/test_train_bridge_shadow.py:305
   # Механизм: файл ошибки замка 1 публикации (scripts/publish.sh:237) живёт секунды
   # одной проверки записи пропуска и удаляется сразу; срок отходов (2 ч давлением)
   # живой файл не застанет, остаётся только от убитого хода.

@@ -1264,6 +1264,47 @@ def case_t3_map_weeded(tmp: Path) -> None:
           map_ids(git(s.proj, "show", "master:dev-map.yaml")))
 
 
+def stale_map_stand(tmp: Path, name: str, writer_text: str) -> tuple:
+    """Писатель прочёл карту, master получил коммит карты (t2 → test), писатель кладёт на диск
+    СТАРЫЙ снимок со своей правкой. Ветка карты не трогает."""
+    s = Stand(tmp / name)
+    s.change(s.proj, "dev-map.yaml", MAP_TEXT, "карта")
+    branch, wt = s.tree(name)
+    s.change(wt, "a.txt", f"a-{name}\n")
+    s.change(s.proj, "dev-map.yaml", MAP_TEXT.replace("t2\n    status: plan", "t2\n    status: test"),
+             "t2 в test")
+    s.write(s.proj, "dev-map.yaml", writer_text)
+    return s, branch
+
+
+def case_t4_stale_map_snapshot(tmp: Path) -> None:
+    # Поломка: очередь коммитит рабочий файл карты целиком — старый снимок писателя откатывает
+    # коммиты карты, легшие в master после его чтения (2e72b0bac 13.12 откатил c01add559).
+    print("т4) карта писателя — старый снимок; master ушёл вперёд — обе правки целы")
+    s, branch = stale_map_stand(tmp, "t4", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    code, _, out = s.queue(branch, "--json")
+    text = git(s.proj, "show", "master:dev-map.yaml")
+    check("т4: код 0, правка ветки в master", (0, "a-t4\n"), (code, s.read("a.txt")))
+    check("т4: коммит master (t2 test) не откачен, правка писателя (t3 wip) легла", (True, True),
+          ("t2\n    status: test" in text, "t3\n    status: wip" in text))
+    check("т4: карта основного чиста", "", git(s.proj, "status", "--porcelain", "--", "dev-map.yaml"))
+
+
+def case_t5_stale_map_conflict(tmp: Path) -> None:
+    # Поломка: правка писателя на той же строке, что коммит master, молча побеждает его —
+    # откат без следа. Ожидание: отказ коммита карты с именем карточки, карта master цела;
+    # ветка, карты не трогающая, сливается (грязная карта ей не мешает).
+    print("т5) правка писателя по старому снимку спорит с master — отказ с именем карточки")
+    s, branch = stale_map_stand(tmp, "t5", MAP_TEXT.replace("t2\n    status: plan", "t2\n    status: wip"))
+    code, _, out = s.queue(branch, "--json")
+    check("т5: код 0, правка ветки в master", (0, "a-t5\n"), (code, s.read("a.txt")))
+    check("т5: карта master не откачена (t2 test)", True,
+          "t2\n    status: test" in git(s.proj, "show", "master:dev-map.yaml"))
+    check("т5: отказ называет карточку t2", True,
+          any("карта не закоммичена" in line and "t2" in line for line in out.splitlines()))
+    check("т5: правка писателя осталась на диске", True, "t2\n    status: wip" in s.read("dev-map.yaml"))
+
+
 def devmap_checks(s: Stand) -> list:
     path = s.logs / "stub-devmap.log"
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -5082,6 +5123,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
          # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода
          case_t3_map_weeded,
+         # старый снимок карты писателя откатывал master (2e72b0bac 13.12): красный до кода
+         case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
          case_u_broken_map, case_tj_dirty_task_journal,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree,
          case_y_unified_carried,

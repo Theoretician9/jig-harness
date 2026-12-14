@@ -12,9 +12,14 @@ CLI для publish.sh:
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
 
 CLI для publish.sh (поезд берёт итог постоянного прогона, спека §5.3):
-  train_journal.py master-gates <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> [<довод пакета>]
-    печатает «sha проекта|sha пакета|ts|выбрано|в карантине через ;» годной строки; годной нет — пусто
+  train_journal.py master-gates <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> <срез проекта> <срез пакета>
+    печатает «sha проекта|sha пакета|ts|выбрано|в карантине через ;» годной строки о ТОЧНО этой паре; годной нет — пусто
   train_journal.py judge-id <каталог скриптов>   отпечаток судьи: sha256 judge-slice.sh и publish.sh рядом
+
+CLI для publish.sh (тень моста при выключенном ключе, спека «спека-тень-моста.md»):
+  train_journal.py bridge-shadow-row <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> <sha проекта хода> <sha пакета хода>
+    печатает «зелёные|ts» или «красные|ts» последней строки о ТОЧНО этой паре; такой нет — пусто
+  train_journal.py bridge-shadow <release-train.jsonl>   «тень моста: совпал N, разошёлся M, неприменим K»
 
 CLI для harness/demons/master-gates.sh (постоянный прогон master, журнал постоянный-прогон.jsonl):
   train_journal.py cpu-today <журнал>              процессорных секунд судьи за сутки
@@ -24,6 +29,12 @@ CLI для harness/demons/master-gates.sh (постоянный прогон mas
   train_journal.py refusal-row <журнал> <S> <причина>   строка отказа (бюджет): судья не звался
   train_journal.py master-row <журнал> <корень> <тег> <прошлый sha> <S0> <S> <пакет> <код> <журнал судьи>
                               <файл судьи> <стена с> <цпу с>   дописывает строку, печатает «покрыто …»
+  train_journal.py typical-due <журнал> <S>        код 0, если последняя строка S зелёная, покрытая и без типовая_копия
+  train_journal.py typical-row <журнал> <S> <код> <ключ> <вывод>   дописывает типовая_копия в ту же строку
+  train_journal.py typical-judged <журнал> <прошлый тег> <sha пакета>   код 0, если 6г этой пары уже записан
+  train_journal.py add-cpu <журнал> <S> <цпу-с>   прибавляет цпу 6г к последней строке среза
+  train_journal.py typical-take <журнал> <release-train.yaml> <sha пакета (можно короткий)> <прошлый тег> <ключ>
+    печатает «sha проекта|ts» строки с годным итогом 6г (код 0, тот же ключ); годной нет — код 1
 """
 from __future__ import annotations
 
@@ -31,6 +42,7 @@ import fnmatch
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -45,6 +57,7 @@ RELEASED = "выпущен"
 GREEN_GATES = "зелёные"
 LINK_RECORD = "запись"
 LINK_TIME = "связь по времени"
+TYPICAL_OUT_MAX = 4000
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -141,14 +154,18 @@ SELECTION_JUDGED = (GREEN_GATES, "красный выбор", "красное ж
 TRAIN_YAML = "harness/config/release-train.yaml"
 
 
-def row_age_ok(row: dict, hours: float) -> bool:
+def row_stamp(ts) -> datetime | None:
+    """Время строки журнала с поясом (без пояса — UTC) или None, если не разобрано."""
     try:
-        stamp = datetime.fromisoformat(str(row.get("ts")).replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
     except ValueError:
-        return False
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - stamp <= timedelta(hours=hours)
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def row_age_ok(row: dict, hours: float) -> bool:
+    stamp = row_stamp(row.get("ts"))
+    return stamp is not None and datetime.now(timezone.utc) - stamp <= timedelta(hours=hours)
 
 
 def selection_inputs(project: Path | str, ref: str) -> list[str]:
@@ -362,14 +379,15 @@ def is_ancestor(repo: Path | str, old: str, new: str) -> bool:
 
 
 def master_row_fits(row: dict, project: Path, package: Path, past: str, judge: str, hours: float,
-                    window: int, wanted_package: str) -> bool:
-    """Условия спеки §5.3: итог зелёный, о том же выпуске и судье, свежий, близкий и прикрытый."""
+                    window: int, pair: tuple[str, str]) -> bool:
+    """Условия спеки §5.3: итог зелёный, о том же выпуске и судье, свежий, близкий и прикрытый — и о
+    ТОЧНОЙ паре среза хода (разбор выкатов 12.12 §4 П1): итог о предке не о том дереве, что едет."""
     sha, pkg = str(row.get("sha_проекта") or ""), str(row.get("sha_пакета") or "")
     if (row.get("отказ") or row.get("код") != 0 or row.get("красных") != 0 or row.get("покрыто") is not True
             or row.get("прошлый_sha_проекта") != past or row.get("судья") != judge
             or not HEX40.match(sha) or not HEX40.match(pkg) or sha == past or not row_age_ok(row, hours)):
         return False
-    if wanted_package and pkg != wanted_package:
+    if (sha, pkg) != pair:
         return False
     behind = git(project, "rev-list", "--count", f"{sha}..master")
     if not (is_ancestor(project, sha, "master") and behind.isdigit() and int(behind) <= window
@@ -379,7 +397,7 @@ def master_row_fits(row: dict, project: Path, package: Path, past: str, judge: s
 
 
 def take_master_row(journal: Path, project: Path, package: Path, train_yaml: Path, past: str,
-                    judge: str, wanted_package: str = "") -> dict | None:
+                    judge: str, pair: tuple[str, str]) -> dict | None:
     """Последняя годная строка постоянного прогона для поезда или None. Битые строки и отказы пропускаются."""
     try:
         agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
@@ -387,7 +405,129 @@ def take_master_row(journal: Path, project: Path, package: Path, train_yaml: Pat
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
     for row in reversed(plain_rows(journal)):
-        if master_row_fits(row, project, package, past, judge, hours, window, wanted_package):
+        if master_row_fits(row, project, package, past, judge, hours, window, pair):
+            return row
+    return None
+
+
+def shadow_row(journal: Path, project: Path, package: Path, train_yaml: Path, past: str, judge: str,
+               pair_project: str, pair_package: str, moment: str) -> tuple[str, str] | None:
+    """Что сказал бы мост о ТОЧНОЙ паре хода: («зелёные»|«красные», ts строки) или None.
+    Пара сравнивается полными sha: короткий префикс совпал бы с чужой строкой. moment — ISO-время,
+    когда мост решал бы (до своих ворот): строка, дописанная позже, мосту не видна."""
+    try:
+        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
+        return None
+    seen_by = row_stamp(moment)
+    for row in reversed(plain_rows(journal)):
+        if (row.get("sha_проекта") != pair_project or row.get("sha_пакета") != pair_package
+                or not row_age_ok(row, hours) or row_stamp(row.get("ts")) > seen_by
+                or row.get("отказ") or row.get("код") not in (0, 1)
+                or row.get("прошлый_sha_проекта") != past or row.get("судья") != judge):
+            continue
+        if master_row_fits(row, project, package, past, judge, hours, window, (pair_project, pair_package)):
+            return "зелёные", str(row.get("ts"))
+        if row.get("код") == 1 or (row.get("красных") or 0) > 0:
+            return "красные", str(row.get("ts"))
+        return None
+    return None
+
+
+def bridge_shadow_count(journal: Path) -> tuple[int, int, int]:
+    """(совпал, разошёлся, неприменим) по событиям train.bridge_shadow; чужие и битые строки не считаются."""
+    found = {"мост_совпал": 0, "мост_разошёлся": 0, "мост_неприменим": 0}
+    for row in rows(journal):
+        if row.get("event") == "train.bridge_shadow" and row["data"].get("тень") in found:
+            found[row["data"]["тень"]] += 1
+    return found["мост_совпал"], found["мост_разошёлся"], found["мост_неприменим"]
+
+
+def last_cut_index(lines: list[str], cut: str) -> tuple[int, dict] | None:
+    """Номер и строка последней строки среза cut без «отказ»."""
+    found = None
+    for number, line in enumerate(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("sha_проекта") == cut and not row.get("отказ"):
+            found = (number, row)
+    return found
+
+
+def typical_due_index(lines: list[str], cut: str) -> int | None:
+    """Номер последней строки среза cut — если она зелёная, покрытая и 6г в ней ещё не записан."""
+    found = last_cut_index(lines, cut)
+    if found is None:
+        return None
+    row = found[1]
+    green = row.get("код") == 0 and row.get("красных") == 0 and row.get("покрыто") is True
+    return found[0] if green and "типовая_копия" not in row else None
+
+
+def typical_due(journal: Path, cut: str) -> bool:
+    try:
+        return typical_due_index(journal.read_text(encoding="utf-8").splitlines(), cut) is not None
+    except OSError:
+        return False
+
+
+def typical_row(journal: Path, cut: str, code: int, key: str, out: str) -> bool:
+    """Дописывает типовая_копия в ТУ ЖЕ последнюю строку среза cut; файл подменяется целиком (tmp + replace)."""
+    lines = journal.read_text(encoding="utf-8").splitlines()
+    number = typical_due_index(lines, cut)
+    if number is None:
+        return False
+    row = json.loads(lines[number])
+    row["типовая_копия"] = {"код": code, "ключ": key, "вывод": out[-TYPICAL_OUT_MAX:]}
+    lines[number] = json.dumps(row, ensure_ascii=False)
+    tmp = journal.with_name(journal.name + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.replace(journal)
+    return True
+
+
+def typical_judged(journal: Path, prev_tag: str, package: str) -> bool:
+    """Последняя строка с типовая_копия того же прошлого выпуска — о пакете package: 6г этой пары уже есть."""
+    for row in reversed(plain_rows(journal)):
+        if row.get("прошлый_выпуск") == prev_tag and isinstance(row.get("типовая_копия"), dict):
+            return row.get("sha_пакета") == package
+    return False
+
+
+def add_cpu(journal: Path, cut: str, cpu: float) -> bool:
+    """Прибавляет цпу-секунды 6г к последней строке среза cut; файл подменяется целиком (tmp + replace)."""
+    lines = journal.read_text(encoding="utf-8").splitlines()
+    found = last_cut_index(lines, cut)
+    if found is None:
+        return False
+    number, row = found
+    seconds = row.setdefault("секунды", {})
+    seconds["цпу"] = round(float(seconds.get("цпу") or 0) + cpu, 1)
+    seconds["цпу_6г"] = round(cpu, 1)
+    new_line = json.dumps(row, ensure_ascii=False)
+    lines[number] = new_line
+    tmp = journal.with_name(journal.name + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, journal)
+    return True
+
+
+def take_typical(journal: Path, train_yaml: Path, pkg_short: str, prev_tag: str, key: str) -> dict | None:
+    """Последняя строка с зелёным итогом 6г того же пакета, прошлого выпуска и ключа, не старше среза."""
+    try:
+        hours = float(yaml.safe_load(train_yaml.read_text(encoding="utf-8"))["согласие"]["срок_среза_ч"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
+        return None
+    if not pkg_short or not prev_tag or not key:
+        return None
+    for row in reversed(plain_rows(journal)):
+        typical = row.get("типовая_копия")
+        if (isinstance(typical, dict) and typical.get("код") == 0 and typical.get("ключ") == key
+                and str(row.get("sha_пакета") or "").startswith(pkg_short)
+                and row.get("прошлый_выпуск") == prev_tag and row_age_ok(row, hours)):
             return row
     return None
 
@@ -415,12 +555,35 @@ def main(argv: list[str]) -> int:
     if cmd == "judge-id" and len(argv) == 3:
         print(judge_id(Path(argv[2])))
         return 0
-    if cmd == "master-gates" and len(argv) in (8, 9):
+    if cmd == "master-gates" and len(argv) == 10:
         row = take_master_row(Path(argv[2]), Path(argv[3]), Path(argv[4]), Path(argv[5]), argv[6], argv[7],
-                              argv[8] if len(argv) == 9 else "")
+                              (argv[8], argv[9]))
         if row:
             print("|".join([row["sha_проекта"], row["sha_пакета"], str(row["ts"]), str(row.get("выбрано") or 0),
                             ";".join(str(n) for n in row.get("в_карантине") or [])]))
+        return 0
+    if cmd == "bridge-shadow-row" and len(argv) == 11:
+        found = shadow_row(Path(argv[2]), Path(argv[3]), Path(argv[4]), Path(argv[5]), argv[6], argv[7],
+                           argv[8], argv[9], argv[10])
+        if found:
+            print("|".join(found))
+        return 0
+    if cmd == "bridge-shadow" and len(argv) == 3:
+        print("тень моста: совпал %d, разошёлся %d, неприменим %d" % bridge_shadow_count(Path(argv[2])))
+        return 0
+    if cmd == "typical-due" and len(argv) == 4:
+        return 0 if typical_due(Path(argv[2]), argv[3]) else 1
+    if cmd == "typical-row" and len(argv) == 7:
+        return 0 if typical_row(Path(argv[2]), argv[3], int(argv[4]), argv[5], argv[6]) else 1
+    if cmd == "typical-judged" and len(argv) == 5:
+        return 0 if typical_judged(Path(argv[2]), argv[3], argv[4]) else 1
+    if cmd == "add-cpu" and len(argv) == 5:
+        return 0 if add_cpu(Path(argv[2]), argv[3], float(argv[4])) else 1
+    if cmd == "typical-take" and len(argv) == 7:
+        row = take_typical(Path(argv[2]), Path(argv[3]), argv[4], argv[5], argv[6])
+        if row is None:
+            return 1
+        print(f"{row['sha_проекта']}|{row['ts']}")
         return 0
     if cmd == "cpu-today" and len(argv) == 3:
         print(cpu_today(Path(argv[2])))

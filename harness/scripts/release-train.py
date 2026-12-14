@@ -84,7 +84,6 @@ SHIFT_APPEND = "Что нового: в запись смены — пункты
 TRAIN_NOTES = (NOTES_COMMIT, SHIFT_RENUMBER, SHIFT_APPEND)
 # Файл заметок хода: поезд переписывает его каждым ходом, publish.sh кладёт его в сборку выпуска.
 NOTES_OUT = "release-train-notes.md"
-MASTER_GATES_JOURNAL = "постоянный-прогон.jsonl"
 RELEASE_DATA = "harness/config/release.yaml"
 # Состояние publish.sh (последняя train.step) → состояние дня §4.2.
 STATE_OF = {"выпущен": 2, "нечего везти": 1, "красный выбор": 3, "красное ядро": 4, "не дошли": 5}
@@ -112,7 +111,6 @@ class Context:
         self.train_at = (knobs.get("RELEASE_TRAIN_AT") or "").strip()
         # Ручки harness.conf, а не паспорт: в install.conf этих ключей нет.
         self.build_dir = str(knobs.get("PUBLIC_BUILD_DIR") or keys.get("PUBLIC_BUILD_DIR") or "")
-        self.take_master_gates = str(knobs.get("TRAIN_TAKE_MASTER_GATES") or "0").strip() == "1"
         self.started = time.monotonic()
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
@@ -463,23 +461,10 @@ def labeled_project(ctx: Context, package_sha: str) -> str:
     return git(ctx.project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
 
 
-def master_pair(ctx: Context, prev: dict | None, window: list[str]) -> dict | None:
-    """Пара годной строки постоянного прогона (Ф3.4), если ключ включён и её пакет в окне хода."""
-    if not (ctx.take_master_gates and prev):
-        return None
-    row = train_journal.take_master_row(ctx.log / MASTER_GATES_JOURNAL, ctx.project, ctx.package,
-                                        ctx.project / CONFIG, prev["срез_проекта"],
-                                        train_journal.judge_id(HERE))
-    if row and row["sha_пакета"] in window:
-        return {"срез_проекта": row["sha_проекта"], "срез_пакета": row["sha_пакета"]}
-    return None
-
-
 def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
     """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета: его
     везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара:
-    годная строка постоянного прогона в окне; иначе пакет — последний прицеп окна, проект — по
-    последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
+    пакет — последний прицеп окна, проект — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
     HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
     publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
@@ -487,8 +472,6 @@ def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]
     cars = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
     window = cars[:ctx.per_turn] if bounded else cars
     cut = {"прицепов": len(cars), "без_метки": False}
-    if pair := master_pair(ctx, prev, window):
-        return pair, {**cut, **pair}
     for package_sha in reversed(window):
         if project_sha := labeled_project(ctx, package_sha):
             pair = {"срез_проекта": project_sha, "срез_пакета": window[-1]}

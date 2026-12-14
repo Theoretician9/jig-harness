@@ -52,6 +52,7 @@ HERE = Path(__file__).resolve().parent
 LIB_DIR = HERE / "lib"
 sys.path.insert(0, str(LIB_DIR))
 import config  # noqa: E402
+import queue_lock  # noqa: E402
 
 
 def _load(name: str, path: Path):
@@ -66,6 +67,7 @@ def _load(name: str, path: Path):
 
 events = _load("events_lib", LIB_DIR / "events.py")
 cards = _load("cards_lib", LIB_DIR / "cards.py")
+abandoned = _load("abandoned_branches", LIB_DIR / "abandoned_branches.py")
 # Что тяжёлое, знает один источник — разбор gates.sh в select-checks.py (второго списка нет).
 select_checks = _load("select_checks_lib", HERE / "select-checks.py")
 
@@ -127,6 +129,11 @@ TRAIN = "harness/config/release-train.yaml"
 # Писатели держат лок карты секунды; демон — до получаса, и очередь за ним не стоит:
 # карта остаётся грязной, и слияние решит, мешает ли она.
 MAP_LOCK_WAIT_SECONDS = 60
+# Сколько последних ревизий карты судить базой писателя: писатель держит снимок минуты,
+# а карта за сутки получает десятки коммитов. Снимок старше — база старше, правки
+# между ними одинаковы с обеих сторон, и слияние их не теряет.
+WRITER_BASE_DEPTH = 30
+MAP_ID_LINE = re.compile(r"^\s*-\s*\{?\s*id:\s*([^\s,}]+)")
 COMMIT_WRAPPER = HERE / "git-commit-locked.sh"
 
 
@@ -201,6 +208,7 @@ class Context:
         self.idle_seconds = float(values.get("WORKTREE_IDLE_H") or 6) * HOUR_SECONDS
         # Перенос ветки, отказанной конфликтом, в rb-ветку; "0" — как раньше, ветка остаётся помощнику.
         self.conflict_rebase = values.get("MERGE_QUEUE_CONFLICT_REBASE") != "0"
+        self.abandoned_hours, self.abandoned_window = abandoned.settings(values)
         self.mq_dir = self.project / ".claude" / "worktrees"
         self.queue_dir = self.log_dir / "merge-queue"
         # Ключи runner здесь только для решения «звать ли клиент»: назвать другой адрес они не могут,
@@ -287,20 +295,12 @@ def blob(where: Path, ref: str, path: str) -> bytes | None:
 
 def take_lock(ctx: Context):
     """Замок на весь прогон; (файл замка, секунд ожидания). Не взят за предел — код 8."""
-    ctx.log_dir.mkdir(parents=True, exist_ok=True)
-    handle = open(ctx.log_dir / "merge-queue.lock", "w")
-    started = time.monotonic()
-    while True:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return handle, time.monotonic() - started
-        except BlockingIOError:
-            waited = time.monotonic() - started
-            if waited > ctx.wait_seconds:
-                refusal = Stop(8, f"замок очереди занят дольше {ctx.wait_seconds / 60:g} мин")
-                refusal.waited = waited
-                raise refusal
-            time.sleep(0.2)
+    try:
+        return queue_lock.take(ctx.log_dir, ctx.wait_seconds)
+    except queue_lock.Busy as busy:
+        refusal = Stop(8, f"замок очереди занят дольше {ctx.wait_seconds / 60:g} мин")
+        refusal.waited = busy.waited
+        raise refusal
 
 
 # ───────────────────────────── деревья ─────────────────────────────
@@ -1485,6 +1485,9 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
         if WEED_DETAILS not in files and git_out(ctx.project, "status", "--porcelain", "--", WEED_DETAILS):
             files = [*files, WEED_DETAILS]
     for path in files:
+        refusal = onto_head(ctx.project, path) if path in cards.MAP_FILES else None
+        if refusal:
+            return refusal
         try:
             yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))
         except yaml.YAMLError as error:
@@ -1493,6 +1496,59 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
         f"Карта: записи писателей карты — коммит очереди слияния перед {branch}\n\n"
         f"Писатели карты записали её под локом и не закоммитили; грязная карта\n"
         f"основного дерева мешала слиянию, очередь коммитит её под тем же локом.\n"))
+
+
+def writer_base(project: Path, path: str) -> str | None:
+    """Коммит ревизии файла, от которой писатель читал: из последних ревизий HEAD — ближайшая
+    к файлу на диске. Ничья — старшая: спорная строка уйдёт в отказ, а не в молчаливый откат.
+    None — писатель читал ревизию HEAD (или файла в HEAD нет): его разница — весь файл."""
+    revisions = git_out(project, "log", f"-{WRITER_BASE_DEPTH}", "--format=%H", "HEAD", "--", path).split()
+    distances = []
+    for sha in revisions:
+        added, deleted, *_ = git_out(project, "diff", "--numstat", sha, "--", path).split() or ["0", "0"]
+        distances.append(int(added) + int(deleted))
+    if not revisions:
+        return None
+    nearest = max(range(len(revisions)), key=lambda i: (-distances[i], i))
+    return revisions[nearest] if nearest else None
+
+
+def onto_head(project: Path, path: str) -> str | None:
+    """Файл карты на диске — разница писателя от ревизии, которую он читал, а не вся карта:
+    старый снимок целиком откатил бы коммиты карты, легшие в master после чтения (2e72b0bac
+    13.12 откатил c01add559). Трёхстороннее слияние кладёт поверх HEAD только разницу.
+    None — файл на диске пересчитан поверх HEAD; строка — отказ с карточками спора."""
+    base = writer_base(project, path)
+    if base is None:
+        return None
+    target = project / path
+    with tempfile.TemporaryDirectory(prefix="mq-map-merge-") as tmp:
+        ours, old = Path(tmp) / "head", Path(tmp) / "base"
+        ours.write_bytes(blob(project, "HEAD", path) or b"")
+        old.write_bytes(blob(project, base, path) or b"")
+        merged = git(project, "merge-file", "-p", "-L", "HEAD", "-L", "база", "-L", "писатель",
+                     str(ours), str(old), str(target), binary=True)
+    if merged.returncode < 0 or merged.returncode > 127:
+        return f"{path}: слияние с HEAD не удалось (git merge-file, код {merged.returncode})"
+    if merged.returncode:
+        disputed = conflict_cards(merged.stdout.decode("utf-8", "replace"))
+        return (f"карта не закоммичена: {path} писателя спорит с HEAD в карточках "
+                f"{', '.join(disputed) or '?'} (база {base[:12]}) — откатила бы master")
+    write_atomic(target, merged.stdout, False)
+    say(f"{path}: разница писателей от {base[:12]} положена поверх HEAD")
+    return None
+
+
+def conflict_cards(text: str) -> list[str]:
+    """id карточек, в которых стоят метки конфликта: ближайший `id:` выше метки."""
+    found, current = [], None
+    for line in text.splitlines():
+        hit = MAP_ID_LINE.match(line)
+        if hit:
+            current = hit.group(1)
+        elif line.startswith("<<<<<<<") and current and current not in found:
+            found.append(current)
+    return found
 
 
 def task_journal(path: str) -> bool:
@@ -2980,6 +3036,18 @@ def watch_queue_alarms(ctx: Context) -> None:
             (ctx.queue_dir / "тревоги" / name).unlink(missing_ok=True)
 
 
+def watch_abandoned(ctx: Context) -> None:
+    """Дежурный: ветки, отказанные или выпавшие из очереди и не поданные снова, — тревога-карточка
+    на каждую, событие и снимок для статуса. Переподачи нет: отказ воротами требует починки."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    found = abandoned.find(ctx.queue_dir, ctx.project, ctx.log_dir / f"{MQ_JOURNAL}.jsonl",
+                           ctx.project / "dev-map.yaml", ctx.abandoned_hours, ctx.abandoned_window)
+    raise_alert = lambda argv: subprocess.run(  # noqa: E731
+        [sys.executable, str(alert), *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL).returncode
+    emit = lambda item: events.emit(SRC, "mq.брошена", "error", journal="merge-queue-duty", data=item)  # noqa: E731
+    abandoned.watch(ctx.queue_dir, found, raise_alert, emit)
+
+
 def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
     """Держимая — назад в заявки/ под прежним именем (встанет в голову). again — повторная
     подача слиятеля, она тратит потолок; подача помощником не тратит. Старый итог 3 снимается:
@@ -3092,7 +3160,7 @@ def commit_memory(ctx: Context) -> None:
     demon = ctx.project / "harness" / "demons" / "memory-commit.sh"
     if demon.is_file():
         done = subprocess.run(["bash", str(demon)], cwd=ctx.project, capture_output=True, text=True,
-                              env={**git_env(), "MERGE_QUEUE_LOCK_HELD": str(ctx.log_dir / "merge-queue.lock")})
+                              env={**git_env(), "MERGE_QUEUE_LOCK_HELD": str(queue_lock.path(ctx.log_dir))})
         say(f"память до пачки: код {done.returncode}")
 
 
@@ -3139,14 +3207,7 @@ class QueueStop(Stop):
 
 
 def try_lock(ctx: Context):
-    ctx.log_dir.mkdir(parents=True, exist_ok=True)
-    handle = open(ctx.log_dir / "merge-queue.lock", "w")
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    return handle
+    return queue_lock.try_take(ctx.log_dir)
 
 
 def read_result(ctx: Context, name: str) -> dict | None:
@@ -3273,6 +3334,7 @@ def serve_orphans(ctx: Context) -> int:
     # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
     watch_pack_stall(ctx)
     watch_queue_alarms(ctx)
+    watch_abandoned(ctx)
     if release_waits(ctx):
         return 0
     handle = try_lock(ctx)

@@ -26,7 +26,7 @@ trap 'rm -rf "$STAND"' EXIT
 PROJECT="$STAND/proekt"
 mkdir -p "$PROJECT/scripts" "$PROJECT/память" "$STAND/zhurnal" "$STAND/doska"
 cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$PROJECT/scripts/"
-mkdir -p "$PROJECT/scripts/lib" && cp "$HERE/lib/config.py" "$PROJECT/scripts/lib/"
+mkdir -p "$PROJECT/scripts/lib" && cp "$HERE/lib/config.py" "$HERE/lib/queue_lock.py" "$HERE/lib/layout_lock.py" "$PROJECT/scripts/lib/"
 
 # Паспорт стенда: демон читает PROJECT_DIR и LOG_DIR ИЗ ФАЙЛА, а не из
 # окружения (так он и задуман: cron окружения не даёт). Проба, которая задала
@@ -572,7 +572,7 @@ e_stand() {  # $1 — имя случая; ставит EP (проект), EL (�
     EP="$d/proekt"; EL="$d/zhurnal"; ELOCK="$EL/merge-queue.lock"
     mkdir -p "$EP/scripts/lib" "$EP/память" "$EL"
     cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$EP/scripts/"
-    cp "$HERE/lib/config.py" "$EP/scripts/lib/"
+    cp "$HERE/lib/config.py" "$HERE/lib/queue_lock.py" "$HERE/lib/layout_lock.py" "$EP/scripts/lib/"
     # Единый судья класса путей (ревью ЕЖ п. 6): демон зовёт его из проекта.
     cp "$HERE/service-only-diff.py" "$EP/scripts/" 2>/dev/null \
         || echo "  (судьи класса scripts/service-only-diff.py нет — механизма нет)"

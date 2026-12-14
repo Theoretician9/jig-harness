@@ -13,12 +13,16 @@
   прикрыто годной записью карантина живого проекта СЕЙЧАС;
 * `судья` = sha256 байтов judge-slice.sh, за ними publish.sh — тех, что лежат рядом с publish.sh
   хода (SCRIPTS_REAL): иная версия судьи — иная строка;
-* годная строка есть — срез = её пара sha; выбор среза не идёт (select-checks.py --поезд не
+* строка берётся ТОЛЬКО о точной паре среза хода (срез проекта, срез пакета — полные sha;
+  спека РАЗБОР-ВЫКАТОВ-2026-12-12.md §4 П1 «Условие безопасности», §5.2): срез хода — пара журнала
+  поезда для довода пакета, иначе (HEAD master, довод или HEAD пакета). Строка о предке среза
+  (проект или пакет не равен) срез не переносит — поезд судит свой срез полными воротами;
+* годная строка есть — срез хода остаётся её парой; выбор среза не идёт (select-checks.py --поезд не
   зовётся), замок 1 печатает «замок 1 · взят итог постоянного прогона <sha8> от <ts>, ворота не
   гоняю», запись хода «ворота зелёные» несёт её пару и `секунды.выбор` = 0; живая выборка идёт
   всё равно (её итог — о машине сейчас);
 * годной строки нет (файла нет, строка красная, не покрыта, о другом выпуске, судье, пакете,
-  старая, далёкая, карантин снят) — поезд как сейчас: срез = HEAD master, свой выбор;
+  старая, далёкая, карантин снят, не та пара) — поезд как сейчас: свой срез, свой выбор;
 * ключ TRAIN_TAKE_MASTER_GATES — только из паспорта (harness.conf), умолчание 0: окружение не
   включает приём строки, пропускающий ворота.
 
@@ -51,8 +55,8 @@ def now_iso(hours_ago: float = 0) -> str:
 
 
 class Stand:
-    """Двор с зелёным ядром, согласием поезда и ключом; строка демона — о срезе S/P, master и пакет
-    ушли от него на коммит, чтобы «срез = строка» отличался от «срез = HEAD»."""
+    """Двор с зелёным ядром, согласием поезда и ключом. Пара old_* — предок: master и пакет ушли от
+    неё на коммит. Строка по умолчанию — о точной паре среза хода без довода (HEAD master, HEAD пакета)."""
 
     def __init__(self, root: Path, key: str = "1", quarantine: bool = False):
         y = self.y = Yard(root)
@@ -71,14 +75,22 @@ class Stand:
         if key is not None:
             with (y.stand / "harness.conf").open("a", encoding="utf-8") as conf:
                 conf.write(f'TRAIN_TAKE_MASTER_GATES="{key}"\n')
-        self.slice_project = git(y.project, "rev-parse", "HEAD")
-        self.slice_package = git(y.package, "rev-parse", "HEAD")
+        self.old_project = git(y.project, "rev-parse", "HEAD")
+        self.old_package = git(y.package, "rev-parse", "HEAD")
         self.judge = hashlib.sha256((y.stand / "scripts/judge-slice.sh").read_bytes()
                                     + (y.stand / "scripts/publish.sh").read_bytes()).hexdigest()
         git(y.project, "commit", "-q", "--allow-empty", "-m", "после строки")
         y.package_commit("harness/STATE.md", "состояние после строки\n", "пакет после строки")
-        self.head = git(y.project, "rev-parse", "HEAD")
+        self.head = self.slice_project = git(y.project, "rev-parse", "HEAD")
+        self.slice_package = git(y.package, "rev-parse", "HEAD")
         self.ts = ""
+
+    def pair_in_journal(self, project: str, package: str) -> None:
+        """Пара среза в журнале поезда (её пишет release-train.py до зова): довод пакета даёт срез проекта."""
+        row = {"v": 1, "ts": now_iso(), "src": "scripts/release-train.py", "event": "train.cut", "outcome": "ok",
+               "data": {"срез_проекта": project, "срез_пакета": package, "без_метки": False}}
+        with (self.y.log / "release-train.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def row(self, **over) -> dict:
         row = {"ts": now_iso(1), "sha_проекта": self.slice_project, "sha_пакета": self.slice_package,
@@ -111,23 +123,25 @@ class Stand:
         return green[-1] if green else {}
 
 
-def assert_taken(st: Stand, out: str, sha: str | None = None, ts: str | None = None) -> None:
-    sha, ts = sha or st.slice_project, ts or st.ts
+def assert_taken(st: Stand, out: str, sha: str | None = None, ts: str | None = None,
+                 package: str | None = None) -> None:
+    sha, ts, package = sha or st.slice_project, ts or st.ts, package or st.slice_package
     line = f"замок 1 · {TAKEN} {sha[:8]} от {ts}, ворота не гоняю"
     assert line in out, f"нет строки «{line}»:\n{out}"
     assert not st.slice_selections(), f"строка годна, а выбор среза шёл:\n{st.y.live_called()}"
     assert "замок 1 · живое судится на машине" in out[out.find(TAKEN):], \
         f"при взятой строке живая выборка не шла после неё:\n{out}"
     row = st.gates_row()
-    assert (row.get("срез_проекта"), row.get("срез_пакета")) == (sha, st.slice_package), \
-        f"срез хода — не пара строки ({sha[:8]}, {st.slice_package[:8]}): {row}\n{out}"
+    assert (row.get("срез_проекта"), row.get("срез_пакета")) == (sha, package), \
+        f"срез хода — не пара строки ({sha[:8]}, {package[:8]}): {row}\n{out}"
     assert (row.get("секунды") or {}).get("выбор") == 0, f"секунды.выбор ≠ 0 при взятой строке: {row}"
 
 
-def assert_own_run(st: Stand, out: str, why: str) -> None:
+def assert_own_run(st: Stand, out: str, why: str, cut: str | None = None) -> None:
     assert TAKEN not in out, f"{why}: строка взята, а не годна:\n{out}"
     assert st.slice_selections(), f"{why}: свой выбор среза не шёл (как сейчас):\n{st.y.live_called()}\n{out}"
-    assert f"срез: проект {st.head}" in out, f"{why}: срез не HEAD master (как сейчас):\n{out}"
+    cut = cut or st.head
+    assert f"срез: проект {cut}" in out, f"{why}: срез не свой {cut[:8]} — перенесён на строку:\n{out}"
 
 
 def case_good_row(root):
@@ -135,6 +149,39 @@ def case_good_row(root):
     st.put(st.row())
     _, out = st.run()
     assert_taken(st, out)
+
+
+def case_good_row_journal_pair(root):
+    # Срез хода — пара журнала поезда (предок master): строка о точно ней взята, срез не HEAD.
+    st = Stand(root)
+    st.pair_in_journal(st.old_project, st.old_package)
+    st.put(st.row(sha_проекта=st.old_project, sha_пакета=st.old_package))
+    _, out = st.run(st.old_package)
+    assert_taken(st, out, sha=st.old_project, package=st.old_package)
+
+
+def case_ancestor_project(root):
+    # Строка о предке master при том же пакете: срез проекта хода не равен — полные ворота, срез свой.
+    st = Stand(root)
+    st.put(st.row(sha_проекта=st.old_project))
+    _, out = st.run()
+    assert_own_run(st, out, "срез проекта строки — предок master, не срез хода")
+
+
+def case_ancestor_package(root):
+    # Строка о том же проекте, но о предке пакета: срез пакета хода не равен — полные ворота.
+    st = Stand(root)
+    st.put(st.row(sha_пакета=st.old_package))
+    _, out = st.run()
+    assert_own_run(st, out, "срез пакета строки — предок HEAD пакета, не срез хода")
+
+
+def case_ancestor_pair(root):
+    # Строка о паре-предке целиком (прежний перенос среза на строку): срез хода свой, полные ворота.
+    st = Stand(root)
+    st.put(st.row(sha_проекта=st.old_project, sha_пакета=st.old_package))
+    _, out = st.run()
+    assert_own_run(st, out, "пара строки — предок пары хода")
 
 
 def case_good_row_quarantine(root):
@@ -188,10 +235,10 @@ def case_not_reached(root):
 def case_quarantine_gone(root):
     # Запись карантина снята после строки: «красная под карантином» сейчас не прикрыта.
     st = Stand(root, quarantine=True)
-    st.put(st.row(в_карантине=[QUAR_GATE]))
     write(st.y.project / "harness/config/gates-quarantine.yaml", "карантин: []\n")
     git(st.y.project, "commit", "-qam", "карантин снят")
-    st.head = git(st.y.project, "rev-parse", "HEAD")
+    st.head = st.slice_project = git(st.y.project, "rev-parse", "HEAD")
+    st.put(st.row(в_карантине=[QUAR_GATE]))
     _, out = st.run()
     assert_own_run(st, out, "запись карантина снята после строки")
 
@@ -207,7 +254,7 @@ def case_package_argument(root):
     # Довод --поезд <sha пакета> (после кнопки) — предмет согласия: строка о другом sha пакета не годна.
     st = Stand(root)
     st.put(st.row())
-    arg = git(st.y.package, "rev-parse", "HEAD")
+    arg = st.old_package
     _, out = st.run(arg)
     assert TAKEN not in out, f"довод пакета {arg[:8]}, а взята строка о {st.slice_package[:8]}:\n{out}"
     assert st.slice_selections(), f"довод пакета: свой выбор среза не шёл:\n{st.y.live_called()}\n{out}"
@@ -235,22 +282,25 @@ def case_stale(root):
 
 
 def case_far(root):
+    # Срез хода — пара журнала, строка о точно ней, но master ушёл дальше окна: свой прогон.
     st = Stand(root)
-    st.put(st.row())
+    st.pair_in_journal(st.old_project, st.old_package)
+    st.put(st.row(sha_проекта=st.old_project, sha_пакета=st.old_package))
     for n in range(20):
         git(st.y.project, "commit", "-q", "--allow-empty", "-m", f"слияние {n}")
     st.head = git(st.y.project, "rev-parse", "HEAD")
-    _, out = st.run()
-    assert_own_run(st, out, "строка дальше окно_срезов (20) от HEAD")
+    _, out = st.run(st.old_package)
+    assert_own_run(st, out, "строка дальше окно_срезов (20) от HEAD", cut=st.old_project)
 
 
 def case_not_ancestor(root):
     st = Stand(root)
     side = git(st.y.project, "commit-tree", "-p", st.y.prev_release, "-m", "чужая ветка",
                git(st.y.project, "rev-parse", "HEAD^{tree}"))
-    st.put(st.row(sha_проекта=side))
-    _, out = st.run()
-    assert_own_run(st, out, "sha проекта строки не предок master")
+    st.pair_in_journal(side, st.old_package)
+    st.put(st.row(sha_проекта=side, sha_пакета=st.old_package))
+    _, out = st.run(st.old_package)
+    assert_own_run(st, out, "sha проекта строки не предок master", cut=side)
 
 
 def case_key_off(root):
@@ -276,7 +326,12 @@ def case_key_not_from_env(root):
 
 
 CASES = [
-    ("а) годная строка — срез её, выбора нет, «взят итог», секунды.выбор 0, живое идёт", case_good_row),
+    ("а) годная строка о точной паре среза — взята, выбора нет, «взят итог», секунды.выбор 0, живое идёт",
+     case_good_row),
+    ("а2) срез — пара журнала поезда, строка о точно ней — взята, срез не HEAD", case_good_row_journal_pair),
+    ("у) строка о предке master (срез проекта не равен) — полные ворота", case_ancestor_project),
+    ("ф) строка о предке пакета (срез пакета не равен) — полные ворота", case_ancestor_package),
+    ("х) строка о паре-предке целиком — срез не переносится, полные ворота", case_ancestor_pair),
     ("б) годная строка с карантином, прикрытым и сейчас — взята", case_good_row_quarantine),
     ("в) последняя ГОДНАЯ: поздняя красная, отказ бюджета и битая строка не заслоняют", case_last_green_wins),
     ("г) строк нет — как сейчас", case_no_file),

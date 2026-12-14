@@ -255,13 +255,8 @@ def merge_queue_lock():
     """Замок очереди слияния без ожидания; None — занят. Коммит в master посреди пачки
     начинает её круг заново, а держим до конца коммита: иначе окно на время pre-commit."""
     from config import log_dir
-    handle = open(Path(log_dir()) / "merge-queue.lock", "a")
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        handle.close()
-        return None
-    return handle
+    import queue_lock
+    return queue_lock.try_take(log_dir())
 
 
 def commit_from_head(map_path: Path, edit, ids: list, what: str) -> None:

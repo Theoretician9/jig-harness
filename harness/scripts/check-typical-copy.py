@@ -658,6 +658,7 @@ def main() -> int:
                     help="каталог страниц серверы/<копия>.md; умолчание — EVOLUTION_DIR/серверы")
     ap.add_argument("--классы", action="store_true",
                     help="план классов красных последнего вердикта кэша на сборке --новое, JSON")
+    ap.add_argument("--ключ", action="store_true", help="напечатать ключ вердикта пары и выйти")
     args = ap.parse_args()
     if args.классы:
         print(json.dumps(red_classes(last_said(Path(config.log_dir()) / VERDICTS_DIR), args.новое.resolve()),
@@ -670,6 +671,9 @@ def main() -> int:
     previous, new = args.старое.resolve(), args.новое.resolve()
     servers = args.копии if args.копии is not None else default_servers()
     key = verdict_key(previous, new, args.карантин, servers, args.основа)
+    if args.ключ:
+        print(key)
+        return 0
     store = Path(config.log_dir()) / VERDICTS_DIR / f"{key}.json"
     if store.is_file():
         saved = json.loads(store.read_text(encoding="utf-8"))
@@ -819,13 +823,18 @@ class Tee(io.TextIOBase):
             stream.flush()
 
 
-def tree_digest(tree: Path) -> str:
+TRAIN_WRITTEN = frozenset({"VERSION", "CHANGELOG.md", "ЧТО-НОВОГО.md"})
+
+
+def tree_digest(tree: Path, skip: frozenset = frozenset()) -> str:
     """Хэш содержимого дерева выпуска: пути, бит исполнения, байты (ссылка — её цель); .git и
-    __pycache__ не в счёт — стенд их не копирует."""
+    __pycache__ не в счёт — стенд их не копирует; skip — файлы корня, которые не судят."""
     digest = hashlib.sha256()
     for path in sorted(tree.rglob("*")):
         rel = path.relative_to(tree)
         if {".git", "__pycache__"} & set(rel.parts) or (path.is_dir() and not path.is_symlink()):
+            continue
+        if str(rel) in skip:
             continue
         body = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
         digest.update(f"{rel}\0{os.access(path, os.X_OK)}\0{len(body)}\0".encode())
@@ -836,8 +845,10 @@ def tree_digest(tree: Path) -> str:
 def verdict_key(previous: Path, new: Path, quarantine: Path, servers: Path | None, base_mode: str) -> str:
     """Ключ вердикта — всё, от чего он зависит: дерево прошлого выпуска, дерево сборки, сам судья,
     карантин хозяина, узнанные версии копий (коммиты — из истории сборки), основа, образ игрушки.
-    Тот же ключ — тот же стенд и те же красные: поезд 03.12 строил его 5 раз по полтора часа."""
-    parts = [tree_digest(previous), tree_digest(new),
+    Тот же ключ — тот же стенд и те же красные: поезд 03.12 строил его 5 раз по полтора часа.
+    В новом дереве не считаются файлы, которые пишет только поезд (update.py читает из них только текст сообщения ЧТО-НОВОГО.md, вердикт от них не зависит): иначе
+    ключ демона постоянного прогона, у которого их нет, никогда не совпал бы с ключом поезда."""
+    parts = [tree_digest(previous), tree_digest(new, TRAIN_WRITTEN),
              hashlib.sha256(Path(__file__).resolve().read_bytes()).hexdigest(),
              quarantine.read_text(encoding="utf-8") if quarantine.is_file() else "",
              json.dumps(copy_releases(new, servers), ensure_ascii=False), base_mode,

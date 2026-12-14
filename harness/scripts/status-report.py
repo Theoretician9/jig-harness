@@ -65,6 +65,8 @@ refs/remotes/origin/main клона EVOLUTION_DIR коммитами автор�
 (начатая тоже); нет — первая пачка `--пачки` с открытыми карточками. --очередь F без --пачки F — пачек нет.
 В СДЕЛАНО при STATUS_DONE_SINCE_LAST=1 и пустом блоке: живы помощники — «с HH:MM ничего не сдано, работа
 идёт», иначе — «с HH:MM нового нет; последний помощник кончил HH:MM».
+Хвост отчёта: «брошено веток: N» из $LOG_DIR/merge-queue/брошены.json (снимок дежурного очереди; нет
+брошенных — строки нет), затем строка аккаунта.
 --json — вместо текста один JSON-объект version 1 (поле text — тот же текст) для status_widget.py.
 Этапы берутся из $PROJECT_DIR/.tasks/<id>/ (журнал.md, harness-code-review.md, мутации.log) и
 из git (коммиты со строкой «Dev-Map: <id>»). Вывод в stdout, код 0.
@@ -121,6 +123,7 @@ STEP_MERGED = "• слито веток: {count}"
 STEP_LETTERS = "• письма копиям: {count} — {whom}"
 MERGED_EVENT = "mq.слито"
 MERGE_JOURNAL = "merge-queue.jsonl"
+ABANDONED_SNAPSHOT = "merge-queue/брошены.json"
 MAIL_ROOT = "почта"
 TONE_FILE = "память/TONE.md"
 TONE_SOFT = re.compile(r"<!--\s*потолки:\s*мягкий=(\d{3,5})")
@@ -1124,6 +1127,15 @@ def account_line() -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def abandoned_line(log_dir: str) -> str:
+    """«брошено веток: N» из снимка дежурного очереди (lib/abandoned_branches.py); нет брошенных — строки нет."""
+    try:
+        count = len(json.loads((Path(log_dir) / ABANDONED_SNAPSHOT).read_text(encoding="utf-8"))["ветки"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return f"брошено веток: {count}" if count else ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--журнал-вызовов", dest="journal")
@@ -1199,9 +1211,10 @@ def main() -> int:
     finished = lambda n: task_finished(n, cards, project, umbrellas_done)
     continued = lambda n: continued_by_other(n, launches)
     account = account_line()
-    room = ceiling - (len(account) + 1 if account else 0)
-    text = assemble(Report(sections, lost_items(lost, titles, labels, finished, continued), upcoming, fallback), room)
-    text += "\n" + account if account else ""
+    tail = "".join("\n" + line for line in (abandoned_line(log_dir), account) if line)
+    text = assemble(Report(sections, lost_items(lost, titles, labels, finished, continued), upcoming, fallback),
+                    ceiling - len(tail))
+    text += tail
     if args.as_json:
         parts, lines = direction_names(dev_map), line_titles(dev_map)
         make = lambda t: task_json(t, titles, cards, labels, parts, lines)
