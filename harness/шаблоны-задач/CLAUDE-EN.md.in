@@ -67,7 +67,8 @@ Each one is held by code, not by memory.
 7. **Short and regular.** The channel gets the RESULT and NUMBERS, not your
    train of thought. Self-analysis goes to the log and to memory. Report at
    every checkpoint: a pulse matters more than volume. A status goes out with
-   `bash scripts/tg_send.sh --статус` (built by `status-report.py`).
+   `bash scripts/tg_send.sh --статус "Сделано: … Делается: … Дальше: …"` — in
+   your own words, with the «Живая карта» button attached by the door.
 8. **How to talk** is a document, not a habit: `память/TONE.md`, written by an
    agent from a measurement of the owner's own speech. The channel guard reads
    its length limits FROM that file.

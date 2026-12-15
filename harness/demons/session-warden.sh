@@ -5667,10 +5667,10 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
             say "пульс: работа идёт (${WORK_AGE_MIN} мин), а отчёта владельцу нет ${REPORT_AGE_MIN} мин — прошу статус"
             if helpers_present; then
                 jlog "pulse_kick" "$SESSION_ID" "отчёта нет ${REPORT_AGE_MIN} мин при идущей работе; работают помощники: $JUDGE_HELPERS"
-                PULSE_TEXT="[сторож сессий] Владельцу нет отчёта ${REPORT_AGE_MIN} мин. Работают помощники: $(judge_helpers_text пинок). Дай статус командой bash scripts/tg_send.sh --статус. Новых помощников ради отчёта не запускай."
+                PULSE_TEXT="[сторож сессий] Владельцу нет отчёта ${REPORT_AGE_MIN} мин. Работают помощники: $(judge_helpers_text пинок). Дай статус словами: bash scripts/tg_send.sh --статус \"Сделано: … Делается: … Дальше: …\" (кнопка «Живая карта» приложится сама). Новых помощников ради отчёта не запускай."
             else
                 jlog "pulse_kick" "$SESSION_ID" "отчёта нет ${REPORT_AGE_MIN} мин при идущей работе"
-                PULSE_TEXT="[сторож сессий] Владельцу нет отчёта ${REPORT_AGE_MIN} минут, а работа идёт. Дай статус командой bash scripts/tg_send.sh --статус. Без разбора своих действий — он идёт в журнал."
+                PULSE_TEXT="[сторож сессий] Владельцу нет отчёта ${REPORT_AGE_MIN} минут, а работа идёт. Дай статус словами: bash scripts/tg_send.sh --статус \"Сделано: … Делается: … Дальше: …\" (кнопка «Живая карта» приложится сама). Без разбора своих действий — он идёт в журнал."
             fi
             agent_prompt "$PULSE_TEXT" \
                 || say "пинок про пульс не ушёл (в панели: $(pane_cmd))"

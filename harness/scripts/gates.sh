@@ -717,6 +717,7 @@ done
 проверка "чтение скила-проба" python3 scripts/test_security_skill_by_read.py
 проверка "коды двери отправки" bash scripts/test_tg_send_door_codes.sh
 проверка "маршрут двери канала" bash scripts/test_tg_send_route.sh
+проверка "статус словами с картой" bash scripts/test_tg_send_status_text.sh
 проверка "эталон обновления" python3 scripts/test_update_etalon_text.py
 # Пробы боевых путей, которых не звал никто («население кода» 19.11.2026): строка аккаунта,
 # файл истории захода мутаций, судья служебных путей. Все на своих стендах, вместе секунды.

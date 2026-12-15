@@ -312,13 +312,13 @@ def run_work_queue() -> tuple[list, list, int]:
 
 # Подкаталоги очереди слияния, где ветка ждёт поезда: заявка, взятая в пачку, удержанная при красном master.
 MERGE_WAITING = ("заявки", "взяты", "держатся")
+# Тревога «очередь не перенесла ветку» и имя rb-ветки переноса — как их пишет scripts/merge-queue.py.
+REBASE_ALERT_SOURCE = "тревога:merge-queue:rebase:"
+REBASED_PREFIX, LEGACY_BRANCH_PREFIX = "rb-", "worktree-agent-"
+PART_TRAILER = re.compile(r"^Часть:\s*([^\s#]+)", re.M)
 
 
-def queued_cards() -> set:
-    """id из трейлеров Dev-Map веток, что ждут в очереди слияния (заявки и взятые в пачку).
-
-    Работа по ним сделана и ждёт поезда, а карта master ещё говорит plan или wip: без этого
-    счёта сторож предлагал их снова, и свежая смена делала поданное второй раз."""
+def waiting_branches() -> list:
     folder = Path(events.log_dir()) / "merge-queue"
     branches = []
     for sub in MERGE_WAITING:
@@ -327,6 +327,29 @@ def queued_cards() -> set:
                 branches.append(json.loads(request.read_text(encoding="utf-8"))["ветка"])
             except (OSError, ValueError, KeyError):
                 continue    # слиятель переложил заявку между списком и чтением
+    return branches
+
+
+def rebase_alerts_in_queue(cards: list, branches: list) -> set:
+    """id тревог переноса, чья ветка или её rb-ветка уже ждёт в очереди: перенос сделан и подан,
+    а карточка тревоги закроется только следующим прогоном сторожа очереди."""
+    waiting = set(branches)
+    found = set()
+    for _, card in cards:
+        source = str(card.get("источник") or "")
+        branch = source.removeprefix(REBASE_ALERT_SOURCE)
+        if branch != source and {branch, REBASED_PREFIX + branch.removeprefix(LEGACY_BRANCH_PREFIX)} & waiting:
+            found.add(card.get("id"))
+    return found
+
+
+def queued_cards(cards: list) -> set:
+    """id из трейлеров Dev-Map веток, что ждут в очереди слияния (заявки и взятые в пачку),
+    и тревоги переноса, закрытые поданной веткой.
+
+    Работа по ним сделана и ждёт поезда, а карта master ещё говорит plan или wip: без этого
+    счёта сторож предлагал их снова, и свежая смена делала поданное второй раз."""
+    branches = waiting_branches()
     if not branches:
         return set()
     project = config.конфиг().get("PROJECT_DIR") or str(ROOT)
@@ -334,7 +357,17 @@ def queued_cards() -> set:
                            "--not", "master", "--"], capture_output=True, text=True, timeout=30)
     if done.returncode != 0:
         raise MeasureError(f"git log веток очереди слияния: {done.stderr.strip()[-200:]}")
-    return set(dev_map_ids(done.stdout))
+    # «Часть: <id>#N» — карточка, которую ветка закрывает, когда Dev-Map называет другую
+    # (перенос ветки руками несёт Dev-Map перенесённой работы и Часть тревоги переноса).
+    parts = set(PART_TRAILER.findall(done.stdout))
+    return set(dev_map_ids(done.stdout)) | parts | rebase_alerts_in_queue(cards, branches)
+
+
+def busy_batches(cards: list, busy: set) -> set:
+    """id карточек явной пачки (поле `пачка:`), в которой одну уже ведут: пачку берут целиком,
+    и сосед идущей работы — не свободная задача для новой смены."""
+    names = {card.get("пачка") for _, card in cards if card.get("пачка") and card.get("id") in busy}
+    return {card.get("id") for _, card in cards if card.get("пачка") in names} - busy
 
 
 def claimed_cards(now: float) -> set:
@@ -376,7 +409,7 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     work = sorted(launched)
     # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
     # Поданное, заявленное сменой и поздняя фаза плана — не свободная работа: их не предлагают.
-    queued = queued_cards() & set(status)
+    queued = queued_cards(cards) & set(status)
     claimed = claimed_cards(now) & {i for i, st in status.items() if st in ("plan", "wip")}
     blocked = {card.get("id") for _, card in cards if card.get("blocked")}
     later = later_phase_cards({card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
@@ -389,7 +422,8 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     if not want_ready:
         return snap
     ready, snap["broken"], snap["deps"] = run_work_queue()
-    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued | claimed | later]
+    bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
+    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued | claimed | later | bound]
     snap["spec_limit"] = partial and snap["waiting_count"] >= data["спек_ждут_владельца_максимум"]
     if snap["spec_limit"]:
         take = [i for i in take if not (status.get(i) == "plan" and approval.одобрена(i, records) is None)]
@@ -707,9 +741,26 @@ def finish_first(started: list, limit: int) -> list:
     return started if len(started) >= limit else []
 
 
-def fill_quota(eff: int, started_count: int, limit: int, take: list, raw: dict, data: dict) -> tuple[int, str]:
+def bottleneck(raw: dict, queued: int, guard: dict) -> str:
+    """Почему новые задачи не ускорят работу; пусто — узкое место в смене.
+
+    Действует и при выключенных блокерах мощности и аварии: те режут потолок режима, а здесь
+    решается только, просить ли смену взять ещё. Перегруженный сервер и очередь слияния за
+    красным master не разгружаются тем, что смена начнёт больше."""
+    load_max = guard["нагрузка_на_ядро_не_добирать_выше"]
+    if raw["load"] > load_max:
+        return f"нагрузка {num(raw['load'])}/ядро, порог {num(load_max)}"
+    queue_max = guard["ждут_слияния_не_добирать_от"]
+    if queued >= queue_max:
+        return f"узкое место — очередь слияния: ждут {queued}, порог {queue_max}"
+    return ""
+
+
+def fill_quota(eff: int, started_count: int, limit: int, take: list, raw: dict, data: dict,
+               queued: int) -> tuple[int, str]:
     """Сколько задач сторож может попросить взять сейчас (6.2) и почему.
-    started_count — живые помощники вместе с wip карты: добор не выше остатка до предела начатых."""
+    started_count — живые помощники вместе с wip карты: добор не выше остатка до предела начатых;
+    queued — карточки, что ждут в очереди слияния."""
     if started_count >= limit:
         return 0, f"начатых {started_count} при пределе {limit} — доведи начатые, новых не бери"
     short = eff - started_count
@@ -717,6 +768,9 @@ def fill_quota(eff: int, started_count: int, limit: int, take: list, raw: dict, 
         return 0, "недобора нет"
     if not take:
         return 0, "готовых задач нет"
+    stuck = bottleneck(raw, queued, data["сторож"])
+    if stuck:
+        return 0, f"не добираю — {stuck}"
     pow_cfg = data["блокеры"]["мощность"]
     busy = "занятость неизвестна" if raw["busy"] is None else f"занято {num(raw['busy'], 0)} %"
     if not acts(pow_cfg):
@@ -893,7 +947,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
     eff, work = verdict["eff"], snap["in_work"]
     started = len(set(work) | set(snap["started"]) | set(snap["claimed"]))
     limit = started_limit(verdict["tasks"], data)
-    quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data)
+    quota, quota_why = fill_quota(eff, started, limit, snap["take"], meas["raw"], data, len(snap["queued"]))
     told, said = tell_owner(prev or {}, now, data, mode, verdict)
     selected_changed = bool(prev) and (prev.get("выбранный") != mode)
     chose = who is not None or selected_changed

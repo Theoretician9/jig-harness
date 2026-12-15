@@ -73,7 +73,8 @@ Each one is held by code, not by memory.
 7. **Short and regular.** The channel gets the RESULT and NUMBERS, not your
    train of thought. Self-analysis goes to the log and to memory. Report at
    every checkpoint: a pulse matters more than volume. A status goes out with
-   `bash scripts/tg_send.sh --статус` (built by `status-report.py`).
+   `bash scripts/tg_send.sh --статус "Сделано: … Делается: … Дальше: …"` — in
+   your own words, with the «Живая карта» button attached by the door.
 8. **How to talk** is a document, not a habit: `память/TONE.md`, written by an
    agent from a measurement of the owner's own speech. The channel guard reads
    its length limits FROM that file.
@@ -198,7 +199,7 @@ Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
 ## What is watching (built from the registry)
 
 <!-- AUTO:mechanisms -->
-850 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 756, daemons — 44, skills — 19, hooks — 31). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
+851 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 757, daemons — 44, skills — 19, hooks — 31). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
 <!-- /AUTO -->
 
 ---

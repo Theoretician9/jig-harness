@@ -8927,11 +8927,13 @@
     - 's#^    GIT_DIR="$SNAP_GIT_DIR" GIT_INDEX_FILE="$SNAP_INDEX" "$@"$#    GIT_INDEX_FILE="$SNAP_INDEX" "$@"#'
     - 's@^гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
     - 's@^гейт "импорты" на_снимке python3 "$SNAP_DIR/scripts/check-imports.py"@гейт "импорты" python3 "$SNAP_DIR/scripts/check-imports.py"@'
+    - 's@^    гейт "ожидания_владельца" python3 .*@    true@'
     мутация_случай:
     - 'снимок не снят целиком — GATE FAIL: снимок_индекса'
     - 'писатель и строка долга в индексе — GATE FAIL: писатели_журналов'
     - 'длинный summary в неиндексированной dev-map.yaml, commit -o — проходит'
     - 'битый импорт в индексе, на диске чисто — GATE FAIL: импорты'
+    - 'ожидание без основания в индексе, на диске чисто — GATE FAIL: ожидания_владельца'
   scripts/hooks/test_guard_bash.py#protected-paths:
     # hr.security-three-holes, дыры 1 и 2: защита по пути и журнал согласий (gb1 gb2 gb3).
     механизм: scripts/hooks/guard_bash.py
@@ -17380,6 +17382,20 @@
     - 'text — подпись ЦЕЛИКОМ'
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'имени файла нет во всём журнале исходящих'
+  scripts/test_tg_send_status_text.sh:
+    механизм: scripts/tg_send.sh
+    доказательство: bash scripts/test_tg_send_status_text.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    \[ \$# = 1 \] || refuse@    false \&\& refuse@'
+    - 's@^    STATUS_WORDS=1$@    :@'
+    - 's@^    \[ "\${STATUS_DOOR:-0}" = 1 \] && \[ "\${STATUS_WORDS:-0}" = 0 \] && GUARD_ARGS=(--статус)$@    [ "${STATUS_DOOR:-0}" = 1 ] \&\& GUARD_ARGS=(--статус)@'
+    - 's@^        printf .%s. "\$1" | grep -qE "\$part" || return 1$@        :@'
+    мутация_случай:
+    - 'два текста после --статус — отказ вызова'
+    - 'сборщик статуса не позван (ни сборкой, ни меткой)'
+    - 'БОЛЬНОЙ СЛУЧАЙ 03.11: ручной текст с заголовками судится потолком вести 1800 — отказ'
+    - 'статус без трёх частей — отказ'
   scripts/test_update_self_seal.py:
     механизм: scripts/update.py
     доказательство: python3 scripts/test_update_self_seal.py
@@ -17459,9 +17475,9 @@
     доказательство: python3 scripts/test_speed_mode.py --случай queued_not_offered
     подмена: SPEED_MODE_BIN
     мутация:
-    - 's@^    return set(dev_map_ids(done.stdout))$@    return set()@'
+    - 's@^    return set(dev_map_ids(done.stdout)) | parts | rebase_alerts_in_queue(cards, branches)$@    return parts | rebase_alerts_in_queue(cards, branches)@'
     - 's@^MERGE_WAITING = ("заявки", "взяты", "держатся")$@MERGE_WAITING = ("заявки", "держатся")@'
-    - 's@ and i not in idle_waiting and i not in queued | claimed | later\]@ and i not in idle_waiting and i not in claimed | later]@'
+    - 's@ and i not in idle_waiting and i not in queued | claimed | later | bound\]@ and i not in idle_waiting and i not in claimed | later | bound]@'
     - 's@ if st == "wip" and i not in queued | claimed | blocked | later)@ if st == "wip" and i not in claimed | blocked | later)@'
     - 's@^        waits = f", ждут слияния {len(queued)}" if queued else ""$@        waits = ""@'
     мутация_случай:
@@ -17470,6 +17486,37 @@
     - 'сторож не предлагает поданное'
     - 'поданный wip не занимает место — недобор 2'
     - 'коротко: «ждут слияния 3» рядом с «В работе 0»'
+  scripts/test_speed_mode.py#bound:
+    # Наблюдение 13.12: тревога переноса, чья ветка или rb-ветка подана (или названа «Часть:»
+    # поданной ветки), и сосед пачки с идущей
+    # работой не предлагаются.
+    механизм: harness/demons/speed_mode.py
+    доказательство: python3 scripts/test_speed_mode.py --случай queue_bound_not_offered
+    подмена: SPEED_MODE_BIN
+    мутация:
+    - 's@^    return set(dev_map_ids(done.stdout)) | parts | rebase_alerts_in_queue(cards, branches)$@    return set(dev_map_ids(done.stdout)) | parts@'
+    - 's@^    parts = set(PART_TRAILER.findall(done.stdout))$@    parts = set()@'
+    - 's@{branch, REBASED_PREFIX + branch.removeprefix(LEGACY_BRANCH_PREFIX)} \& waiting@{branch} \& waiting@'
+    - 's@ and i not in idle_waiting and i not in queued | claimed | later | bound\]@ and i not in idle_waiting and i not in queued | claimed | later]@'
+    - 's@busy_batches(cards, launched | claimed | {i for@busy_batches(cards, launched | {i for@'
+    мутация_случай:
+    - 'к взятию — без поданных тревог, занятых пачек и blocked (b1 c1 p1 r3)'
+    - 'ждут слияния — тревоги r1 r2 r4'
+  scripts/test_speed_mode.py#blocked_elsewhere:
+    # Живой случай 14.12: «возьми ещё» при loadavg 19–25 на 8 ядрах и 17–20 ждущих слияния.
+    механизм: harness/demons/speed_mode.py
+    доказательство: python3 scripts/test_speed_mode.py --случай no_fill_when_blocked_elsewhere
+    подмена: SPEED_MODE_BIN
+    мутация:
+    - 's@^    if raw\["load"\] > load_max:$@    if False:@'
+    - 's@^    if queued >= queue_max:$@    if False:@'
+    - 's@^    if stuck:$@    if False:@'
+    - 's@meas\["raw"\], data, len(snap\["queued"\]))$@meas["raw"], data, 0)@'
+    мутация_случай:
+    - 'нагрузка 3,0/ядро: добор 0'
+    - 'ждут слияния 5 при пороге 5: добор 0'
+    - 'нагрузка 3,0/ядро: добор 0'
+    - 'ждут слияния 5 при пороге 5: добор 0'
   scripts/test_speed_mode.py#repeat:
     # Находка sample-34 05.12: тот же набор задач при том же состоянии — не чаще окна повтора.
     механизм: harness/demons/speed_mode.py

@@ -138,6 +138,8 @@ STAND_DATA = {
         "лишнее_не_чаще_мин": 60,
         "эскалация_после_пинков": 3,
         "эскалация_не_чаще_мин": 720,
+        "нагрузка_на_ядро_не_добирать_выше": 2.3,
+        "ждут_слияния_не_добирать_от": 5,
     },
     "сообщения": {"не_чаще_мин": 30},
 }
@@ -1512,14 +1514,15 @@ def git_in(where: Path, *args: str) -> None:
                         "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "p@p"})
 
 
-def queue_branch(s: Stand, sub: str, branch: str, ids: list) -> None:
-    """Ветка с коммитом «Dev-Map: <ids>» и заявка на неё в каталоге очереди слияния стенда."""
+def queue_branch(s: Stand, sub: str, branch: str, ids: list, part: str = "") -> None:
+    """Ветка с коммитом «Dev-Map: <ids>» (и «Часть: <part>») и заявка на неё в каталоге очереди слияния стенда."""
     if not (s.project / ".git").exists():
         git_in(s.project, "init", "-q", "-b", "master")
         git_in(s.project, "commit", "-q", "--allow-empty", "-m", "начало")
     git_in(s.project, "branch", branch, "master")
     git_in(s.project, "checkout", "-q", branch)
-    git_in(s.project, "commit", "-q", "--allow-empty", "-m", f"работа\n\nDev-Map: {', '.join(ids)}")
+    trailer = f"Часть: {part}\n" if part else ""
+    git_in(s.project, "commit", "-q", "--allow-empty", "-m", f"работа\n\n{trailer}Dev-Map: {', '.join(ids)}")
     git_in(s.project, "checkout", "-q", "master")
     folder = s.log / "merge-queue" / sub
     folder.mkdir(parents=True, exist_ok=True)
@@ -1562,6 +1565,72 @@ def held_branch_not_offered():
         take, started = offered(s)
         check("к взятию — без держащейся в очереди (p2 p3)", take == ["p2", "p3"], take)
         check("начатые — без держащейся в очереди", "w1" not in started, started)
+
+
+@case
+def no_fill_when_blocked_elsewhere():
+    """Живой случай 14.12 02:10–05:30: «ультра», мощность и авария не действуют, loadavg 19–25 на
+    8 ядрах, ждут слияния 17–20 за красным master — сторож пять раз велел «Возьми ещё 5–7».
+    Нагрузка на ядро выше порога данных или поданных не меньше порога — не добирать и сказать почему."""
+    muted = {"блокеры.мощность.действует": "нет", "блокеры.авария.действует": "нет"}
+    with Stand("ultra", cards("w", 2, "wip") + cards("p", 5) + cards("q", 5), data_patch=muted) as s:
+        s.busy_pct = 58     # ниже порога мощности: молчать сторож должен по нагрузке и очереди, не по ней
+        s.set_load(3.0)
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        why = st.get("добор_почему") or ""
+        check("нагрузка 3,0/ядро: добор 0", st.get("добор") == 0, (st.get("добор"), why))
+        check("причина — нагрузка и порог из данных", "нагрузка 3/ядро, порог 2,3" in why, why)
+        out = s.warden(0, BASE)
+        check("сторож молчит с причиной нагрузки", out.startswith("молчу\t") and "нагрузка" in out, out)
+        s.set_load(0.5)
+        queue_branch(s, "держатся", "wt-red", ["q1", "q2", "q3", "q4", "q5"])
+        st = s.measure(BASE + 2 * MIN)
+        why = st.get("добор_почему") or ""
+        check("ждут слияния 5 при пороге 5: добор 0", st.get("добор") == 0, (st.get("добор"), why))
+        check("причина — узкое место очередь слияния", "узкое место — очередь слияния: ждут 5, порог 5" in why, why)
+        out = s.warden(0, BASE + 2 * MIN)
+        check("сторож молчит с причиной очереди", out.startswith("молчу\t") and "очередь слияния" in out, out)
+    with Stand("ultra", cards("w", 2, "wip") + cards("p", 5) + cards("q", 4), data_patch=muted) as s:
+        s.busy_pct = 58
+        s.set_load(2.2)
+        queue_branch(s, "заявки", "wt-few", ["q1", "q2", "q3", "q4"])
+        s.warm_up(BASE)
+        st = s.measure(BASE)
+        check("2,2/ядро и ждут слияния 4 — добор есть (5)", st.get("добор") == 5,
+              (st.get("добор"), st.get("добор_почему")))
+
+
+@case
+def queue_bound_not_offered():
+    """Наблюдение 13.12: сторож предлагал тревогу «очередь не перенесла ветку», когда ветка уже
+    перенесена в rb-ветку и подана, и письма пачки, которую уже ведут. Тревога о ветке, чья
+    rb-ветка или она сама ждёт в очереди, и карточка из трейлера «Часть:» поданной ветки
+    (перенос руками cherry-pick, 2cb1d4ddf) — поданное; пачка с идущей работой — занята целиком;
+    blocked без свободного пункта не предлагается."""
+    alert = "тревога:merge-queue:rebase:worktree-agent-"
+    with Stand("medium", [{"id": "r1", "status": "plan", "источник": alert + "zz1"},
+                          {"id": "r2", "status": "plan", "источник": alert + "zz2"},
+                          {"id": "r3", "status": "plan", "источник": alert + "zz3"},
+                          {"id": "r4", "status": "plan", "источник": alert + "zz4"},
+                          {"id": "b1", "status": "wip", "пачка": "evo"},
+                          {"id": "b2", "status": "plan", "пачка": "evo"},
+                          {"id": "d1", "status": "plan", "пачка": "evo2"},
+                          {"id": "d2", "status": "plan", "пачка": "evo2"},
+                          {"id": "c1", "status": "plan", "пачка": "free"},
+                          {"id": "x1", "status": "plan", "blocked": "ждёт владельца"},
+                          {"id": "p1", "status": "plan"}], live_wip=False) as s:
+        queue_branch(s, "заявки", "rb-zz1", ["p0"])
+        queue_branch(s, "взяты", "worktree-agent-zz2", ["p0"])
+        queue_branch(s, "заявки", "wt-manual", ["p0"], part="r4#1")
+        claim(s, "d1", 5)
+        take, started = offered(s)
+        # b1 — wip без помощника: голова пачки остаётся к взятию, её соседа b2 нет.
+        check("к взятию — без поданных тревог, занятых пачек и blocked (b1 c1 p1 r3)",
+              take == ["b1", "c1", "p1", "r3"], take)
+        check("ждут слияния — тревоги r1 r2 r4", s.state().get("ждут_слияния") == ["r1", "r2", "r4"],
+              s.state().get("ждут_слияния"))
+        check("wip пачки — в начатых", started == ["b1"], started)
 
 
 def claim(s: Stand, task: str, minutes: int, session: str = "other") -> None:
@@ -2173,6 +2242,11 @@ def muted_blockers_keep_mode():
         check("причина — «блокеров нет»", st.get("причина") == "блокеров нет", st.get("причина"))
         check("ceiling_alive — потолок ultra 12, не аварийные 2",
               s.call("ceiling_alive", BASE + 40 * MIN) == 12, s.call("ceiling_alive", BASE + 40 * MIN))
+        check("4,5/ядро выше порога сторожа — добор 0 по нагрузке, режим не тронут",
+              st.get("добор") == 0 and "нагрузка" in (st.get("добор_почему") or ""),
+              (st.get("добор"), st.get("добор_почему")))
+        s.set_load(2.0)
+        st = s.measure(BASE + 42 * MIN)
         check("добор — весь недобор по готовым (1), не ноль из-за занятости", st.get("добор") == 1,
               (st.get("добор"), st.get("добор_почему")))
     with Stand("ultra", cards("w", 10, "wip") + cards("p", 2),
