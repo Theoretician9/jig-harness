@@ -21,7 +21,7 @@ TRAIN_PREV_PROJECT="${TRAIN_PREV_PROJECT:-}" TRAIN_SLICE_PROJECT="${TRAIN_SLICE_
 TRAIN_SLICE_PACKAGE="${TRAIN_SLICE_PACKAGE:-}"
 TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES=""
 TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
-TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0
+TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0 TRAIN_FLAKE_NAMES=""
 declare -p CLEANUP_DIRS > /dev/null 2>&1 || CLEANUP_DIRS=()
 declare -F say > /dev/null || say() { printf '%s\n' "$*"; }
 
@@ -171,7 +171,7 @@ print(steps[0].get("код", 1) if steps else 1)')
 judge_run_named() { # $1=каталог скриптов $2=журнал ворот $3=имена через | $4=«--всё» или пусто $5=потолок, с (пусто — без своего) → 0 зелёный, 1 красный, 2 не дошли
     local rc nachalo runner=()
     [ -z "${5:-}" ] || runner=(timeout --kill-after=30 "$5")
-    TRAIN_RED=0
+    TRAIN_RED=0 TRAIN_FLAKE_NAMES=""
     nachalo=$(( $(wc -l < "$2") + 1 ))
     "${runner[@]}" bash "$1/gates.sh" --только "$3" ${4:+"$4"} >> "$2" 2>&1 < /dev/null; rc=$?
     case "$rc" in 124|137) JUDGE_GATES_RC=$rc; return 2 ;; esac
@@ -186,6 +186,10 @@ judge_parse_output() { # $1=журнал $2=первая строка итога
     TRAIN_RED=$(printf '%s\n' "$itog" | sed -n 's/^=== итог: зелёных [0-9]*, красных \([0-9]*\).*/\1/p' | tail -1)
     krasnye=$(printf '%s\n' "$itog" | sed -n 's/^  ПЛОХО · \(.*\) (код [0-9]*).*/\1/p' | sort -u)
     karantin=$(printf '%s\n' "$itog" | sed -n 's/^  карантин · \(.*\) — красный, .*/\1/p' | sort -u)
+    # Повтор красной — у обёртки ворот (gates_recheck_reds, один соло): зелёная при повторе — флейк,
+    # ход не держит, но идёт именем в запись хода и в «замок 1» — чинить пробу, а не прощать молча.
+    TRAIN_FLAKE_NAMES=$(printf '%s\n' "$itog" | sed -n 's/^  флейк · \(.*\) — красная в общем прогоне.*/\1/p' \
+        | sort -u | paste -sd, - | sed 's/,/, /g')
     # Выбранное, но не прогнанное, судится красным кодом выхода без строки «ПЛОХО ·»: имя берём из
     # «выбрано, не прогнано» — отказ называет его, а не «код ворот без имён».
     neprognano=$(printf '%s\n' "$itog" | sed -n 's/^  выбрано, не прогнано: [0-9]* (\(.*\))$/\1/p' | tail -1 | sed 's/, /\n/g')
@@ -226,6 +230,7 @@ train_judge_slice() { # $1=дерево проекта на срезе $2=жур
     train_selection "$1/scripts" "$2"; rc=$?
     TRAIN_SEC_SELECTION=$(( $(date +%s) - t0 ))
     [ "$TRAIN_QUARANTINED" -gt 0 ] && quarantined=", в карантине $TRAIN_QUARANTINED: $TRAIN_QUARANTINED_NAMES"
+    [ -n "$TRAIN_FLAKE_NAMES" ] && quarantined+=", флейки (зелёные при повторе): $TRAIN_FLAKE_NAMES"
     say "замок 1 · ворота поезда: диапазон ${TRAIN_PREV_PROJECT:0:8}..${TRAIN_SLICE_PROJECT:0:8}, выбрано ${TRAIN_SELECTED:-?}, красных ${TRAIN_RED:-?}$quarantined, ядро $TRAIN_CORE, секунд $((TRAIN_SEC_CORE + TRAIN_SEC_SELECTION))"
     case "$rc" in
         0) TRAIN_GATES="зелёные"; return 0 ;;

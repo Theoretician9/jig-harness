@@ -939,6 +939,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
             "root-часть": root_gaps, "ключи настроек": result.get("ключи настроек"),
             "находка": result.get("находка") or None}
+    if result.get("раскладка"):
+        data["раскладка"] = result["раскладка"]
     text = (f"# Отчёт установки: {data['до']} → {data['после'] or '—'}, {verdict}\n\n```yaml\n"
             + yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
             + "```\n\n## Сказано владельцу\n\n" + "".join(f"- {line}\n" for line in said))
@@ -1722,7 +1724,8 @@ def _поставить_под_замком(*, разложить, переза�
             "прочие новые красные": прочие, "находка": находка,
             "откат разложен": bool(откат_разложен),
             "архив раскладки": str(forward_archive), "архив отката": str(rollback_archive),
-            "откат по журналу": rollback_outcome, "оборванные": orphans}
+            "откат по журналу": rollback_outcome, "оборванные": orphans,
+            "раскладка": раскладка_ок.report() if isinstance(раскладка_ок, LayoutFailed) else None}
 
 
 def _отказ_раскладки_не_начата(reason, прежний, rollback_failure, branch_text, branch_info, сказать,
@@ -2017,7 +2020,8 @@ def _разложить_и_проверить(разложить, перезап
     try:
         раскладка_ок, упавшие = разложить(archive=archive, rollback_of=None)
         if not раскладка_ок:
-            return раскладка_ок, упавшие, "раскладка пакета не удалась", None, {}
+            код = f" (код {раскладка_ок.code})" if isinstance(раскладка_ок, LayoutFailed) else ""
+            return раскладка_ок, упавшие, f"раскладка пакета не удалась{код}", None, {}
         перезапустить()
         cold_paths_check(archive)
         if after_layout is not None:   # коммит укладки — до ворот: они судят дерево, каким оно ляжет в историю
@@ -2194,6 +2198,38 @@ class LayoutTimedOut:
 
     def __bool__(self) -> bool:
         return False
+
+
+# Хвост вывода упавшего раскладчика в отчёте: строк — как у хвоста коммита укладки,
+# байт — чтобы отчёт с ним влез в потолок записи сети.
+LAYOUT_TAIL_LINES = 20
+LAYOUT_TAIL_BYTES = 2000
+
+
+class LayoutFailed:
+    """Раскладчик вышел кодом не 0 и не 3: проект мог остаться на середине.
+
+    Ложен, как прежнее False, но несёт код и хвост вывода: без них отчёт копии
+    говорил только «раскладка пакета не удалась», и причину отката было не найти."""
+
+    def __init__(self, code: int, tail: str) -> None:
+        self.code, self.tail = code, tail
+
+    def __bool__(self) -> bool:
+        return False
+
+    def report(self) -> dict:
+        return {"код": self.code, "хвост": self.tail}
+
+
+def _layout_tail(stdout: str, stderr: str) -> str:
+    """Последние строки вывода (stderr последним — там беда), не длиннее LAYOUT_TAIL_BYTES."""
+    lines = [line for line in f"{stdout or ''}\n{stderr or ''}".splitlines() if line.strip()]
+    lines = lines[-LAYOUT_TAIL_LINES:]
+    while len("\n".join(lines).encode("utf-8")) > LAYOUT_TAIL_BYTES and len(lines) > 1:
+        lines.pop(0)
+    tail = "\n".join(lines)
+    return tail.encode("utf-8")[-LAYOUT_TAIL_BYTES:].decode("utf-8", "ignore")
 
 
 def _причина_отказа_раскладки(stderr: str) -> str:
@@ -2383,7 +2419,7 @@ def _removed_words(archive) -> str:
 
 
 def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
-    """Только раскладчик → True | False | LayoutNotStarted | LayoutTimedOut.
+    """Только раскладчик → True | LayoutFailed | LayoutNotStarted | LayoutTimedOut.
 
     Без пересборки и доустановки: они пишут живой crontab и harness.conf, поэтому
     пробы зовут эту половину. Архив и откат идут доводами, а не окружением процесса
@@ -2400,7 +2436,7 @@ def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
     if done.returncode == КОД_РАСКЛАДКА_НЕ_НАЧАТА:
         return LayoutNotStarted(_причина_отказа_раскладки(done.stderr))
     if done.returncode != 0:
-        return False
+        return LayoutFailed(done.returncode, _layout_tail(done.stdout, done.stderr))
     _напечатать_строки_описи(done.stdout)
     if rollback_of is None:
         _save_seed_view(done.stdout)
@@ -2761,7 +2797,7 @@ def _записать_шаги_после_двери(archive) -> None:
 def _rollback_finished(launched, archive, rollback_of) -> bool:
     """Откат дошёл до «итог», но дверь вернула 1 (занятый путь): файлы уже разложены, и проект
     без пересборки производных остался бы с производными новой версии."""
-    if launched is not False or rollback_of is None or archive is None:
+    if launched is not False and not isinstance(launched, LayoutFailed) or rollback_of is None or archive is None:
         return False
     journal = layout_journal.read_journal(archive)[0]
     return journal is not None and journal.mode == "откат" and journal.has_total

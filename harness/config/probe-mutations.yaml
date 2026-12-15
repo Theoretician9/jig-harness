@@ -8112,6 +8112,17 @@
     - 'второй флейк той же проверки за неделю — «флейк 2 раз за 7 дней — починить»'
     - 'флейк старше 7 дней и флейк другой проверки не в счёт — «1 раз»'
     - 'GATES_NO_RECHECK: названная красная — без соло, флейк — с соло'
+  scripts/test_train_flake_retry.py:
+    # Флейк выбора поезда: имя в записи хода и в «замок 1»; повтор — у обёртки (test_gates_flake_recheck).
+    механизм: scripts/judge-slice.sh
+    доказательство: python3 scripts/test_train_flake_retry.py
+    подмена: HARNESS_JUDGE_SLICE
+    мутация:
+    - 's@ — красная в общем прогоне\.\*/@ — красная в общем прогонеX.*/@'
+    - 's@\[ -n "\$TRAIN_FLAKE_NAMES" \] \&\& quarantined+=@false \&\& quarantined+=@'
+    мутация_случай:
+    - 'красная через раз: строка хода train.step — «флейки»: [''через-раз'']'
+    - 'красная через раз: строка «замок 1» называет флейки'
   scripts/test_gates_parallel_cache.py:
     механизм: scripts/lib/gates_check.sh
     доказательство: python3 scripts/test_gates_parallel_cache.py

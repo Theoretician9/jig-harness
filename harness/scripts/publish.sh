@@ -722,7 +722,7 @@ train_record() { # $1=каталог журнала $2=код хода
     pola=$(python3 -I - "${TRAIN_STATE:-отказ}" "$2" "$TRAIN_SLICE_PROJECT" \
         "$TRAIN_SLICE_PACKAGE" "$TRAIN_PREV_TAG" "$TRAIN_PREV_PROJECT" "$TRAIN_PREV_LINK" "$RELEASE_TAG" \
         "$TRAIN_SELECTED" "$TRAIN_RED" "$TRAIN_CORE" "$TRAIN_SEC_CORE" "$TRAIN_SEC_SELECTION" \
-        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" "${TRAIN_FINDINGS:-}" \
+        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" "${TRAIN_FINDINGS:-}" "${TRAIN_FLAKE_NAMES:-}" \
         <<'PY'
 import json, sys
 п = sys.argv[1:]
@@ -733,7 +733,8 @@ print(json.dumps({"состояние": п[0], "код": число(п[1]), "с�
                   "секунды": {"ядро": число(п[11]), "выбор": число(п[12]), "всего": число(п[13])},
                   "ворота": п[14], "красные": п[15], "в_карантине": число(п[16]),
                   "журнал_ворот": п[17], "в_карантине_имена": п[18], "зачтено": число(п[19]),
-                  "находки": [x for x in п[20].split("\n") if x]}, ensure_ascii=False))
+                  "находки": [x for x in п[20].split("\n") if x],
+                  "флейки": [x for x in п[21].split(", ") if x]}, ensure_ascii=False))
 PY
     ) || { say "ВНИМАНИЕ: строка хода поезда не собрана"; return 0; }
     HARNESS_LOG_DIR="$1" harness_event release-train scripts/publish.sh train.step "$ishod" --json "$pola"

@@ -56,6 +56,8 @@ LOGS = STAND / "журналы"
 PASSPORT = STAND / "install.conf"
 # Имя продукта стенда: судья чистоты правок копии ищет его в правках пакета.
 PRODUCT = "mojprodukt"
+# Метка поддельного раскладчика: по ней проба находит его вывод в итоге и отчёте установки.
+LAYOUT_MARK = "метка-раскладчика-упал-7f3"
 (STAND / "harness.conf").write_text(f'BACKUP_DIR="{STAND / "копии"}"\nPRODUCT_ALIASES="{PRODUCT}"\n',
                                     encoding="utf-8")
 FINDINGS = STAND / "находки.log"
@@ -571,8 +573,11 @@ def stub_outer(new: str, archive: Path) -> None:
     update.записать_версию = lambda *_: None
 
 
-def install(name: str, hook: str, after: Counter, prepare=None, forward_ok: bool = True) -> dict:
-    """Одна постановка на свежем стенде → итог, сказанное, темы HEAD проекта при зовах ворот."""
+def install(name: str, hook: str, after: Counter, prepare=None, forward_ok: bool = True,
+            forward=None) -> dict:
+    """Одна постановка на свежем стенде → итог, сказанное, темы HEAD проекта при зовах ворот.
+
+    `forward(archive)` — свой прямой прогон раскладки вместо подменного (итог раскладчика как есть)."""
     project, package = STAND / f"постановка-{name}" / "проект", STAND / f"постановка-{name}" / "пакет"
     start = make_project(project, hook)
     old, new = make_package(package)
@@ -588,6 +593,9 @@ def install(name: str, hook: str, after: Counter, prepare=None, forward_ok: bool
 
     def lay(archive=None, rollback_of=None):
         lays.append(archive)
+        if forward is not None and rollback_of is None:   # раскладка легла и упала на середине
+            lay_forward(project, archive)
+            return forward(archive), []
         (lay_forward(project, archive) if rollback_of is None
          else lay_rollback(project, archive, rollback_of))
         return forward_ok or rollback_of is not None, []
@@ -715,6 +723,38 @@ def install_cases() -> None:
           dirty(r["проект"], [OWN_PACKAGE]))
     check("П-и) хук копии отказал бы — коммит отката не звался, отказа в словах нет", False,
           "Коммит отката не удался" in refused["сказано"])
+
+    print("— П-к. раскладчик упал кодом 1: код и хвост его вывода — в итоге и в отчёте установки")
+    # Откуда: отчёт копии sample-11 15.12 нёс только «раскладка пакета не удалась» —
+    # ни кода, ни вывода раскладчика, причину отката по отчёту не найти.
+    fake = STAND / "пакет-падающий-раскладчик"
+    write(fake, "harness/razlozhit-harnes.sh",
+          # Строки шума по ~220 байт: двадцать последних не влезли бы в предел хвоста.
+          f'for i in $(seq 1 400); do echo "строка-шума-$i {"ш" * 100}"; done\n'
+          f"echo '{LAYOUT_MARK}' >&2\nexit 1\n")
+
+    def falling_layout(archive):
+        real_package = update.пакет
+        update.пакет = lambda: fake
+        try:
+            return update._launch_layout(archive=archive)
+        finally:
+            update.пакет = real_package
+    r = install("раскладчик-1", passing_hook(STAND / "хук-раскладчик-1"), Counter(), forward=falling_layout)
+    layout = r["итог"].get("раскладка") or {}
+    check("П-к) постановка без исключения", None, r["итог"].get("исключение"))
+    check("П-к) не поставлено, откат", (False, True), (r["итог"].get("поставлено"), bool(r["итог"].get("откат"))))
+    check("П-к) итог несёт код раскладчика", 1, layout.get("код"))
+    check("П-к) итог несёт метку из вывода раскладчика", True, LAYOUT_MARK in str(layout.get("хвост")))
+    check("П-к) хвост ограничен по байтам", True,
+          len(str(layout.get("хвост")).encode("utf-8")) <= getattr(update, "LAYOUT_TAIL_BYTES", 0))
+    check("П-к) беда называет код раскладчика", True, "код 1" in str(r["итог"].get("беда")))
+    FINDINGS.unlink(missing_ok=True)
+    word = update._report_install(r["итог"], r["прежний"], [], 1)
+    sent = FINDINGS.read_text(encoding="utf-8") if FINDINGS.exists() else ""
+    check("П-к) отчёт установки ушёл в сеть", "", word)
+    check("П-к) в отчёте установки — код и метка раскладчика", (True, True),
+          ("код: 1" in sent, LAYOUT_MARK in sent))
 
 
 # Хук-двойник гейта пайплайна: у рабочей копии wip всегда больше одной, трейлера у укладки нет —
