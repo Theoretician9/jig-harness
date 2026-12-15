@@ -60,6 +60,7 @@ HOOK_SETTINGS = next((p for p in (SCRIPTS.parent / ".claude" / "settings.json", 
 DEPLOY_GUARD = SCRIPTS / "deploy_guard.py"
 PROTECTED_DELETE = SCRIPTS / "protected-delete.py"
 EVOLUTION_NET = SCRIPTS / "evolution-net.py"
+RUNNER_UPDATE = SCRIPTS / "runner-update.py"
 ASK = SCRIPTS / "ask-consent.py"
 PUBLISH = SCRIPTS / "publish.sh"
 DROP_DB = SCRIPTS / "drop-database.sh"
@@ -1085,7 +1086,8 @@ def probe_guard_import_crash(yard: Yard) -> None:
 # ── один судья (AST) ─────────────────────────────────────────────────────────
 JUDGE_FILES = {"выкат": [DEPLOY_GUARD], "пуш": [DEPLOY_GUARD], "публикация": [DEPLOY_GUARD],
                "снос-базы": [DEPLOY_GUARD], "перепись": [DEPLOY_GUARD],
-               "удаление": [PROTECTED_DELETE, GUARD_HOOK], "ключ-сети": [EVOLUTION_NET]}
+               "удаление": [PROTECTED_DELETE, GUARD_HOOK], "ключ-сети": [EVOLUTION_NET],
+               "обновление-runner": [RUNNER_UPDATE], "ключ-runner": [RUNNER_UPDATE]}
 TEXT_NAMES = {"это_голое_согласие", "это_разрешение_цели", "_слова_владельца", "_согласие", "_приказ_переписи"}
 REVERSIBLE = {"это_разрешение_перезапуска", "это_разрешение_чтения"}
 

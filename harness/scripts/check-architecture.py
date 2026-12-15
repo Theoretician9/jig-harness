@@ -15,7 +15,8 @@
 
 Двери (для проб): HARNESS_ARCHITECTURE, HARNESS_USTROJSTVO, HARNESS_DEVMAP,
 HARNESS_PIPELINE_CONF, HARNESS_GATES_SH, HARNESS_ARCHITECTURE_READERS,
-HARNESS_CONF, ARCHITECTURE_NOW (часы, эпоха).
+HARNESS_CONF, ARCHITECTURE_NOW (часы, эпоха). ARCHITECTURE_BASE_DEVMAP — карта HEAD:
+`--карта` судит только карточки, которых там нет или что правлены (pre-commit).
 Код возврата: 0 — чисто, 1 — есть претензия, 2 — неверный вызов.
 """
 import datetime
@@ -321,7 +322,12 @@ def проверить_карту() -> int:
     реестр = architecture.load()
     карта = architecture.load_yaml_fast(путь("HARNESS_DEVMAP", "dev-map.yaml")) or {}
     карточки = карточки_линий(карта, настр["линии"])
-    р = разобрать_карточки(карточки, реестр, настр["срок_ч"])
+    база = os.environ.get("ARCHITECTURE_BASE_DEVMAP")
+    if база:  # pre-commit: судит карточки коммита — чужой долг карты не держит каждый коммит
+        прежние = {к.get("id"): к for к in карточки_линий(
+            architecture.load_yaml_fast(Path(база)) or {}, настр["линии"])}
+        карточки = [к for к in карточки if прежние.get(к.get("id")) != к]
+    р =разобрать_карточки(карточки, реестр, настр["срок_ч"])
     строго = настр["строго"]
     для_срока = [("без элемента старше срока", р["без_старых"]), ("test с новым элементом", р["обещан"])]
     # Вне реестра красно всегда; срок и обещанный элемент — только при строгости.

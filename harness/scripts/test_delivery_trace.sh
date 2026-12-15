@@ -140,14 +140,16 @@ def kick_delay(path, uid):
     return f"{min(kicks) - rec:.2f}"
 
 def kick_before(path, uid):
-    """Толчок раньше, чем кончилась первая квитанция «принял» — вся серия попыток,
-    до метки delivery.ack. Синхронный «принял» толкает только после неё. Конец
-    первого обращения (обрыв curl через 10 с) мерил машину: под нагрузкой судьи
-    ворот толчка шли дольше 10 с, и здоровый толчок второго выходил «после»."""
+    """Толчок раньше, чем кончилась квитанция «принял» ЭТОГО сообщения — вся серия
+    попыток, до его метки delivery.ack. Синхронный «принял» толкает только после неё.
+    Конец чужой квитанции мерил машину: серия первого сообщения кончается через ~40 с
+    от его приёма, а толчок второго идёт после разбора первого — в стенде поезда
+    (нагрузка ворот) он выходил позже, хотя квитанции не ждал."""
     ts = rec_ts(path, uid)
     kicks = [float(d["когда"]) for d in rows(path, "kick_sent")
              if ts in str(d.get("ts_список") or "").split(",")]
-    ends = [float(d["sent_at"]) for d in rows(path, "ack") if d.get("sent_at")]
+    ends = [float(d["sent_at"]) for d in rows(path, "ack")
+            if d.get("sent_at") and str(d.get("ts")) == ts]
     if not ends:
         return "нет (квитанция «принял» не кончилась)"
     ended = min(ends)
@@ -224,7 +226,21 @@ class H(BaseHTTPRequestHandler):
                 ready_, _, _ = select.select([self.connection], [], [], 0.05)
                 if ready_ and not self.connection.recv(1, socket.MSG_PEEK):
                     break  # curl ушёл по своему таймауту
-        time.sleep(delay)
+        if mode == "sleep":
+            # Пока клиент на связи, рядом с acks лежит метка: «принял висит» — это
+            # открытое обращение, а не секунды от прихода (те мерили нагрузку машины).
+            mark = f"{acks}.inflight.{os.getpid()}.{id(self)}"
+            open(mark, "w").close()
+            end = time.time() + delay
+            try:
+                while time.time() < end:
+                    ready_, _, _ = select.select([self.connection], [], [], 0.05)
+                    if ready_ and not self.connection.recv(1, socket.MSG_PEEK):
+                        return  # curl ушёл по своему таймауту
+            finally:
+                os.remove(mark)
+        else:
+            time.sleep(delay)
         self.reply({"ok": True, "result": True if reaction else {"message_id": 1}})
     do_GET = do_POST
     def log_message(self, *_): pass
@@ -288,7 +304,7 @@ EOF
         DLOCK="$DS/log/locks/services/tg-dispatcher.lock"
         # $! — обёртка: setsid вне группы-лидера форкается, и диспетчер живёт под
         # другим pid. Свой pid диспетчер пишет первой строкой лок-файла.
-        wait_for 10 grep -qE '^[0-9]+$' "$DLOCK" || { d_bad "диспетчер не взял лок за 10 с"; return; }
+        wait_for 30 grep -qE '^[0-9]+$' "$DLOCK" || { d_bad "диспетчер не взял лок за 30 с"; return; }
         DPID=$(head -1 "$DLOCK")
         PIDS_KILL+=("$DPID")
     }
@@ -312,12 +328,12 @@ EOF
     # 8 с — бюджет мерил машину, а не код.
     echo "— (а) sendMessage не отвечает до толчков, два текста одним пакетом"
     d_start slow "901:первое сообщение пробы про карту;902:второе сообщение пробы про панель" hold 0
-    wait_for 40 kicks_are "$DJ" 2 || true
+    wait_for 90 kicks_are "$DJ" 2 || true
     : > "$DS/release"
     # Квитанции — фоном в группе диспетчера: погасить её раньше меток delivery.ack
     # значило бы судить порядок без конца «принял».
-    wait_for 40 acks_are "$DJ" 2 || d_bad "меток delivery.ack нет за 40 с"
-    d_finish 40; d_reached "медленный «принял»"
+    wait_for 90 acks_are "$DJ" 2 || d_bad "меток delivery.ack нет за 90 с"
+    d_finish 90; d_reached "медленный «принял»"
     case_check "БОЛЬНОЙ (а): толчок первого отдан, пока «принял» ждёт ответа" "да" \
         "$(mk kick_before "$DJ" 901)"
     case_check "БОЛЬНОЙ (а): толчок второго отдан, пока «принял» ждёт ответа" "да" \
@@ -353,12 +369,19 @@ PYEOF
     # (в) фоновый «принял» не держит лок диспетчера: диспетчер убит (только он, не
     # группа), пока «принял» висит в Bot API, — лок свободен для нового диспетчера.
     echo "— (в) диспетчер убит, пока «принял» висит"
-    d_start lock "911:сообщение пробы про лок" sleep 12
-    wait_for 8 kicks_are "$DJ" 1 || d_bad "толчка нет за 8 с — «принял» держит цикл"
+    # Условие стенда судится событием, а не секундами: убить, когда обращение
+    # «принял» открыто, и признать его висящим, если после проверки лока оно ещё
+    # открыто или пришёл повтор (серия жива). Секунды (толчок ≤ 8 с, «принял» моложе
+    # 11 с) мерили нагрузку: в стенде поезда (ворота, load ~20) стенд не собирался.
+    ack_open() { compgen -G "$DS/acks.inflight.*" >/dev/null; }
+    ack_alive() { ack_open || [ "$(wc -l < "$DS/acks")" -gt "$ACKS_AT_KILL" ]; }
+    d_start lock "911:сообщение пробы про лок" sleep 60
+    wait_for 60 ack_open || d_bad "«принял» не дошло до Bot API за 60 с"
+    ACKS_AT_KILL=$(wc -l < "$DS/acks")
     kill -KILL "$DPID" 2>/dev/null
     sleep 0.3
-    HANGING=$(python3 -c 'import sys,time; xs=[float(l.split()[0]) for l in open(sys.argv[1]) if " принял: " in l or " реакция " in l]; print("да" if xs and time.time() - min(xs) < 11 else "нет")' "$DS/acks" 2>/dev/null || echo нет)
     if wait_for 4 lock_free "$DLOCK"; then FREE=да; else FREE=нет; fi
+    if wait_for 3 ack_alive; then HANGING=да; else HANGING=нет; fi
     case_check "СТЕНД (в): «принял» ещё висит в Bot API в момент проверки лока" "да" "$HANGING"
     case_check "БОЛЬНОЙ (в): после смерти диспетчера лок свободен, хотя «принял» висит" "да" "$FREE"
     kill -KILL -- "-$DPID" 2>/dev/null
@@ -366,7 +389,7 @@ PYEOF
     # (г) «принял» не ушёл (связь рвётся): цикл жив, толчок отдан, отказ назван в журнале.
     echo "— (г) sendMessage рвёт связь"
     d_start drop "921:сообщение пробы при лежащем канале" drop 0
-    d_finish 30; d_reached "лежащий канал"
+    d_finish 90; d_reached "лежащий канал"
     # Судится сам толчок: секунды до него под нагрузкой машины доходили до 4,7 с.
     case_check "(г) толчок отдан, хотя «принял» не ушёл" "да" \
         "$(D=$(mk kick_delay "$DJ" 921); [ "$D" != нет ] && echo да || echo "нет (толчка нет)")"
@@ -383,12 +406,12 @@ PYEOF
         echo "$rc|$(grep -v '^[[:space:]]*$' "$1/trace.out" | tail -1)"
     }
     d_start live "931:почини кнопку обновления в панели;932:статус" sleep 0
-    d_finish 40; d_reached "текст и команда"
+    d_finish 90; d_reached "текст и команда"
     R=$(trace_on "$DS/log")
     case_check "(д) текст и команда: сверка ПРОЙДЕН, код 0, n=2" "0|n=2|ПРОЙДЕН" \
         "${R%%|*}|$(grep -oE 'n=[0-9]+' <<< "${R#*|}")|$(grep -oE 'ПРОЙДЕН|ПРОВАЛ|ОТКАЗ' <<< "${R#*|}")"
     d_start paused "941:почини кнопку обновления в панели" sleep 0 pause
-    d_finish 40; d_reached "пауза"
+    d_finish 90; d_reached "пауза"
     R=$(trace_on "$DS/log")
     case_check "(д) текст на паузе: сверка ПРОЙДЕН, код 0, n=1" "0|n=1|ПРОЙДЕН" \
         "${R%%|*}|$(grep -oE 'n=[0-9]+' <<< "${R#*|}")|$(grep -oE 'ПРОЙДЕН|ПРОВАЛ|ОТКАЗ' <<< "${R#*|}")"

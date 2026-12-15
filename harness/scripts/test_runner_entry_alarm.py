@@ -2,13 +2,15 @@
 """test_runner_entry_alarm.py — тревога устаревшего входа runner в клиенте (scripts/remote-run.py, `готов`).
 
 Вход runner обновляет только root на втором сервере (runner-setup.sh): клиент, увидев sha_якоря ≠
-master, обязан завести тревогу runner-entry:stale с хешем master и командой владельцу, а увидев
-свежий вход — снять её. Исход «готов» тревога не меняет: устаревший — код 10 и прогон локально,
+master, обязан завести тревогу runner-entry:stale с хешем master и попросить кнопку «обновление-runner»
+на этот хеш (не root-команду владельцу: спека-обновление-runner.md, S-01), а увидев свежий вход —
+снять тревогу. Исход «готов» тревога не меняет: устаревший — код 10 и прогон локально,
 свежий — код 0; отсутствующий или падающий писатель тревог исхода тоже не меняет.
 
 Стенд — Stand пробы test_remote_run.py (копия клиента вне PROJECT_DIR, свой паспорт, подставной ssh
 с ответом «готов» по договору входа). Писатель тревог подставлен дверью RUNNER_ENTRY_ALERT_TASK:
-пишет свои доводы строкой JSON в файл стенда. Журнал тревог стенда — $LOG_DIR стенда.
+пишет свои доводы строкой JSON в файл стенда. Проситель кнопки — дверью RUNNER_ENTRY_ASK, тем же
+подставным. Журнал тревог стенда — $LOG_DIR стенда.
 
 Механизм — из двери HARNESS_REMOTE_RUN (путь копии под мутацией), иначе рядом с пробой.
 
@@ -56,7 +58,19 @@ def stand(writer: str = "ok"):
     if writer == "fails":
         (alert_dir / "writer-fails").touch()
     st.env["RUNNER_ENTRY_ALERT_TASK"] = str(alert_dir / "alert-task.py")
+    # Проситель кнопки всегда подставной: настоящий ask-consent писал бы в журнал запросов машины.
+    ask_dir = root / "ask"
+    ask_dir.mkdir()
+    (ask_dir / "alert-task.py").write_text(FAKE_WRITER, encoding="utf-8")
+    st.env["RUNNER_ENTRY_ASK"] = str(ask_dir / "alert-task.py")
     return root, st
+
+
+def ask_calls(root: Path) -> list[list[str]]:
+    path = root / "ask" / "alert-calls.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def alert_calls(root: Path) -> list[list[str]]:
@@ -102,7 +116,7 @@ def main() -> int:
     roots: list[Path] = []
     master = stand_lib.expected_anchor_sha()
     try:
-        # (а) вход устарел: ровно одна тревога с ключом, хешем master и командой root; исход — локально.
+        # (а) вход устарел: ровно одна тревога с ключом и хешем master, кнопка вместо root-команды; исход — локально.
         root, st = stand()
         roots.append(root)
         stale(st)
@@ -114,21 +128,22 @@ def main() -> int:
               (1, KEY, False), (len(calls), value(calls[0], "--key") if calls else "",
                                 any("--resolve" in c for c in calls)))
         text = value(calls[0], "--text") if calls else ""
-        check("(а) текст тревоги: хеш master и команда root-установки на адрес runner",
-              (True, True, True, True),
-              (master[:12] in text, f"cd {st.project} && git archive master harness/runner" in text,
-               "ssh root@stand.example" in text, "runner-setup.sh" in text))
-        # Тревога называет работу, а не просьбу к владельцу: её берёт агент, у кого есть ключ root.
-        check("(а) текст тревоги: работа «переустановить runner из master: cd …», не «Команда владельцу»",
-              (True, False), (f"переустановить runner из master: cd {st.project}" in text,
-                              "владельцу" in text))
+        # Тревога называет работу, а не просьбу к владельцу: владельцу уходит кнопка, не команда.
+        check("(а) текст тревоги: хеш master, кнопка «обновление-runner», ни root-команды, ни «Команда владельцу»",
+              (True, True, False, False),
+              (master[:12] in text, "обновление-runner" in text, "ssh root@" in text,
+               "Команда владельцу" in text))
+        check("(а) ровно одна просьба кнопки «обновление-runner» на коммит master (якорь выводится из него)",
+              [("обновление-runner", stand_lib.git("rev-parse", "master", cwd=st.project))],
+              [(value(a, "--вид"), value(a, "--предмет-двери")) for a in ask_calls(root)])
 
         # (б) свежий вход, тревоги нет — писатель не зовётся вовсе.
         root, st = stand()
         roots.append(root)
         done = st.run("готов")
-        check("(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель не звался",
-              (0, master, []), (done.returncode, stand_lib.answer_sha(done.stdout), alert_calls(root)))
+        check("(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель и проситель не звались",
+              (0, master, [], []), (done.returncode, stand_lib.answer_sha(done.stdout), alert_calls(root),
+                                    ask_calls(root)))
 
         # (б2, б3) свежий вход, тревога открыта журналом или ждёт доноса — ровно одно снятие.
         for label, how in (("б2", "журнал"), ("б3", "очередь")):

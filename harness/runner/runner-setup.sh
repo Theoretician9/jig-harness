@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # runner-setup.sh — установщик стороны runner на втором сервере (спека §7.1–7.7).
 #
-#   bash runner-setup.sh [--key <файл .pub>]    от root на сервере
+#   bash runner-setup.sh [--key <файл .pub>] [--update-key <файл .pub>]    от root на сервере
 #   DESTDIR=<корень> bash runner-setup.sh       стенд без root: только файлы и манифест
 #   bash runner-setup.sh --selftest             прогон на временном DESTDIR, идемпотентность
 #
@@ -11,13 +11,15 @@
 #
 # Один список (reg) служит и манифесту стенда, и chown/chmod на сервере: манифест
 # $DESTDIR/.runner-setup-manifest не может врать про то, что делает сервер.
-# Ключ клиента ставит не установка, а отдельный довод --key (§7.2).
+# Ключ клиента ставит не установка, а отдельный довод --key (§7.2); ключ обновления службы панели —
+# довод --update-key: строка в runner_keys/root с принудительной командой runner-update (S-01).
 set -euo pipefail
 
 DESTDIR="${DESTDIR:-}"
 SELF_DIR=$(dirname "$(readlink -f "$0")")
 RUNNER_SRC="${RUNNER_SRC:-$SELF_DIR}"
 KEY_FILE=""
+UPDATE_KEY_FILE=""
 LIVE=1; [ -n "$DESTDIR" ] && LIVE=0
 
 FSTAB_LINE='/var/lib/runner.img /srv/runner ext4 loop,nofail,x-systemd.device-timeout=10s 0 2'
@@ -204,13 +206,14 @@ setup_layout() {
 # ---------- код стороны runner ----------
 setup_code() {
     local f n
-    for n in runner-entry runner-job runner-collect runner-prepare runner-run runner-boot; do
+    for n in runner-entry runner-job runner-collect runner-prepare runner-run runner-boot runner-update; do
         [ -f "$RUNNER_SRC/$n" ] || die "нет $RUNNER_SRC/$n"
     done
     mkdirs /usr/local/bin /usr/local/sbin /usr/local/lib/runner
     put "$RUNNER_SRC/runner-entry" /usr/local/bin/runner-entry
     put "$RUNNER_SRC/runner-job" /usr/local/sbin/runner-job
     put "$RUNNER_SRC/runner-collect" /usr/local/sbin/runner-collect
+    put "$RUNNER_SRC/runner-update" /usr/local/sbin/runner-update
     # В lib/runner — весь набор: клиент хеширует harness/runner/*, вход — этот каталог (sha_якоря — по якорным файлам).
     for f in "$RUNNER_SRC"/*; do
         [ -f "$f" ] && [ ! -L "$f" ] && put "$f" "/usr/local/lib/runner/$(basename "$f")"
@@ -218,6 +221,7 @@ setup_code() {
     reg /usr/local/bin/runner-entry root:root 755
     reg /usr/local/sbin/runner-job root:root 755
     reg /usr/local/sbin/runner-collect root:root 755
+    reg /usr/local/sbin/runner-update root:root 755
     reg /usr/local/lib/runner root:root 755
     for f in "$RUNNER_SRC"/*; do
         [ -f "$f" ] && [ ! -L "$f" ] && reg "/usr/local/lib/runner/$(basename "$f")" root:root 755
@@ -226,17 +230,39 @@ setup_code() {
 }
 
 # ---------- ssh ----------
-SSHD_CONF='# runner (спека §7.2): ключ входа runner читается из каталога root; прочим — без изменений.
+RUNNER_KEYS='/etc/ssh/runner_keys/%u'
+# Файлы ключей root — действующие по sshd -T, не вшитые умолчания: на сервере живут чужие копии
+# (sample-27) со своими путями, и Match их перекрыл бы. Свой путь из ответа убирается: второй
+# прогон видит уже поставленный 40-runner.conf и иначе дописал бы его дважды.
+root_keys_files() {
+    local current
+    current=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 | awk '$1=="authorizedkeysfile"{$1=""; print}') \
+        || die "sshd -T не ответил: файлы ключей root неизвестны"
+    current=$(printf '%s\n' $current | grep -vxF "$RUNNER_KEYS" | tr '\n' ' ')
+    [ -n "$current" ] || die "sshd -T без authorizedkeysfile для root"
+    printf '%s%s' "$current" "$RUNNER_KEYS"
+}
+sshd_conf() {  # файлы ключей root
+    cat <<EOF
+# runner (спека §7.2): ключ входа runner читается из каталога root; прочим — без изменений.
 Match User runner
-    AuthorizedKeysFile /etc/ssh/runner_keys/%u
+    AuthorizedKeysFile $RUNNER_KEYS
     DisableForwarding yes
     PermitTTY no
-    PasswordAuthentication no'
+    PasswordAuthentication no
+
+# Ключ обновления службы панели (S-01): root входит им только принудительной командой runner-update;
+# прежние ключи root остаются: файлы — те, что sshd читал до этого блока.
+Match User root
+    AuthorizedKeysFile $1
+EOF
+}
 setup_ssh() {
     mkdirs /etc/ssh/runner_keys /etc/ssh/sshd_config.d
     reg /etc/ssh/runner_keys root:root 755
     local dst; dst=$(P /etc/ssh/sshd_config.d/40-runner.conf)
-    local want; want=$(mktemp); printf '%s\n' "$SSHD_CONF" > "$want"
+    local root_keys; root_keys=$(root_keys_files)
+    local want; want=$(mktemp); sshd_conf "$root_keys" > "$want"
     if ! cmp -s "$want" "$dst" 2>/dev/null; then
         if [ "$LIVE" = 1 ]; then
             # sshd -t читает конфиг целиком с Include, поэтому проверка — на месте, до reload;
@@ -255,18 +281,20 @@ setup_ssh() {
     fi
     rm -f "$want"
     reg /etc/ssh/sshd_config.d/40-runner.conf root:root 644
-    install_key
+    install_key "$KEY_FILE" runner /usr/local/bin/runner-entry
+    install_key "$UPDATE_KEY_FILE" root /usr/local/sbin/runner-update
 }
-install_key() {
-    [ -n "$KEY_FILE" ] || return 0
-    [ -f "$KEY_FILE" ] || die "нет файла ключа $KEY_FILE"
+install_key() {  # файл ключа, пользователь, принудительная команда
+    local file=$1 user=$2 command=$3
+    [ -n "$file" ] || return 0
+    [ -f "$file" ] || die "нет файла ключа $file"
     local type blob comment
-    read -r type blob comment < "$KEY_FILE" || true
-    case "$type" in ssh-ed25519|ssh-rsa|ecdsa-sha2-*) ;; *) die "в $KEY_FILE нет открытого ключа";; esac
-    [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]] || die "ключ в $KEY_FILE повреждён"
-    [ "$(grep -c . "$KEY_FILE")" = 1 ] || die "в $KEY_FILE должна быть одна строка"
-    put_text /etc/ssh/runner_keys/runner "command=\"/usr/local/bin/runner-entry\",restrict $type $blob ${comment:-}"
-    reg /etc/ssh/runner_keys/runner root:root 644
+    read -r type blob comment < "$file" || true
+    case "$type" in ssh-ed25519|ssh-rsa|ecdsa-sha2-*) ;; *) die "в $file нет открытого ключа";; esac
+    [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]] || die "ключ в $file повреждён"
+    [ "$(grep -c . "$file")" = 1 ] || die "в $file должна быть одна строка"
+    put_text "/etc/ssh/runner_keys/$user" "command=\"$command\",restrict $type $blob ${comment:-}"
+    reg "/etc/ssh/runner_keys/$user" root:root 644
 }
 
 # ---------- sudoers, slice ----------
@@ -339,8 +367,14 @@ selftest() {
     printf 'root:x:0:0:root:/root:/bin/bash\n' > "$D/etc/passwd"
     printf 'root:x:0:\n' > "$D/etc/group"
     printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest k@h\n' > "$T/k.pub"
+    printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIupdate runner-update\n' > "$T/u.pub"
+    # Подставной sshd -T: нестандартный файл ключей root (как у чужой копии на сервере) и уже
+    # дописанный наш путь (второй прогон на сервере видит свой 40-runner.conf) — он не удваивается.
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\necho "port 22"\necho "authorizedkeysfile /etc/sample-27/keys/%%u .ssh/authorized_keys /etc/ssh/runner_keys/%%u"\n' > "$T/bin/sshd"
+    chmod +x "$T/bin/sshd"
     for _ in 1 2; do
-        DESTDIR="$D" RUNNER_SRC="$RUNNER_SRC" bash "$0" --key "$T/k.pub" > "$T/run.log" 2>&1; rc=$?
+        PATH="$T/bin:$PATH" DESTDIR="$D" RUNNER_SRC="$RUNNER_SRC" bash "$0" --key "$T/k.pub" --update-key "$T/u.pub" > "$T/run.log" 2>&1; rc=$?
         chk "прогон: код" 0 "$rc"
         [ "$rc" = 0 ] || cat "$T/run.log"
         [ -z "${h1:-}" ] && h1=$(tree_hash "$D") || h2=$(tree_hash "$D")
@@ -350,6 +384,9 @@ selftest() {
     chk "fstab: прежняя строка цела" 1 "$(grep -cx 'LABEL=root / ext4 defaults 0 1' "$D/etc/fstab")"
     chk "sudoers: одна строка" 1 "$(grep -vc '^[[:space:]]*\(#\|$\)' "$D/etc/sudoers.d/runner")"
     chk "ключ: строка с command и restrict" 1 "$(grep -c '^command="/usr/local/bin/runner-entry",restrict ssh-ed25519 ' "$D/etc/ssh/runner_keys/runner")"
+    chk "ключ обновления: command=runner-update и restrict" 1 "$(grep -c '^command="/usr/local/sbin/runner-update",restrict ssh-ed25519 ' "$D/etc/ssh/runner_keys/root")"
+    chk "вход обновления поставлен" 1 "$([ -x "$D/usr/local/sbin/runner-update" ] && echo 1 || echo 0)"
+    chk "sshd: Match User root — действующие файлы root из sshd -T и runner_keys" "    AuthorizedKeysFile /etc/sample-27/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" "$(sed -n '/^Match User root/,$p' "$D/etc/ssh/sshd_config.d/40-runner.conf" | grep AuthorizedKeysFile)"
     chk "образ не создан" "" "$(find "$D" -type f -size +10M)"
     rm -rf "$T"
     if [ "$bad" = 0 ]; then echo "SELFTEST runner-setup: зелёный"; return 0; fi
@@ -360,6 +397,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --selftest) selftest; exit $? ;;
         --key) [ $# -ge 2 ] || die "--key без файла"; KEY_FILE=$2; shift 2 ;;
+        --update-key) [ $# -ge 2 ] || die "--update-key без файла"; UPDATE_KEY_FILE=$2; shift 2 ;;
         *) die "неизвестный довод: $1" ;;
     esac
 done

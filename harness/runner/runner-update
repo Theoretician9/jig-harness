@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""runner-update — единственная команда ключа обновления службы панели на втором сервере (root).
+
+Строка ключа `command="/usr/local/sbin/runner-update",restrict` (спека-обновление-runner.md §б):
+что бы ни прислал клиент, sshd зовёт этот файл; SSH_ORIGINAL_COMMAND не читается.
+Со stdin идёт tar `git archive <коммит> harness/runner harness/config/runner.yaml`: потолок 32 МБ,
+только обычные файлы под harness/runner/ и harness/config/runner.yaml; ссылки, «..», абсолютные
+пути и всё прочее — отказ до распаковки (код 2). Распаковка — во временный каталог, затем
+`runner-setup.sh` БЕЗ --key: ключ прогонов остаётся прежним. Вывод и код установки — клиенту.
+
+Запуск: runner-update (из sshd) · runner-update --selftest (без сервера).
+"""
+import io
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+
+LIMIT_BYTES = 32 * 2**20
+REFUSED = 2
+RUNNER_DIR = "harness/runner"
+CONF_FILE = "harness/config/runner.yaml"
+PARENT_DIRS = ("harness", "harness/config", RUNNER_DIR)
+
+
+def refuse_unsafe(tar: tarfile.TarFile) -> None:
+    total = 0
+    for member in tar.getmembers():
+        name = member.name
+        if name.startswith("/") or ".." in PurePosixPath(name).parts:
+            raise ValueError(f"путь {name!r}")
+        if not (member.isfile() or member.isdir()):
+            raise ValueError(f"запись {name!r} — ссылка или не файл")
+        inside = name == CONF_FILE or name.startswith(RUNNER_DIR + "/")
+        if not (inside or (member.isdir() and name.rstrip("/") in PARENT_DIRS)):
+            raise ValueError(f"путь {name!r} вне {RUNNER_DIR}/ и {CONF_FILE}")
+        total += member.size
+    if total > LIMIT_BYTES:
+        raise ValueError(f"распакованный размер больше {LIMIT_BYTES // 2**20} МБ")
+
+
+def unpack(data: bytes, dest: Path) -> None:
+    if len(data) > LIMIT_BYTES:
+        raise ValueError(f"архив больше {LIMIT_BYTES // 2**20} МБ")
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        refuse_unsafe(tar)
+        tar.extractall(dest, filter="data")
+
+
+def install(data: bytes) -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="runner-update-"))
+    try:
+        try:
+            unpack(data, tmp)
+        except (ValueError, tarfile.TarError, OSError) as why:
+            print(f"runner-update: архив отвергнут: {why}", file=sys.stderr)
+            return REFUSED
+        setup = tmp / RUNNER_DIR / "runner-setup.sh"
+        if not setup.is_file():
+            print("runner-update: в архиве нет runner-setup.sh", file=sys.stderr)
+            return REFUSED
+        return subprocess.run(["bash", str(setup)], stdin=subprocess.DEVNULL).returncode
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def make_tar(files: dict[str, bytes], extra=None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:") as tar:
+        for name, body in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+        for info in extra or []:
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+def selftest() -> int:
+    bad = 0
+
+    def check(name: str, want, got) -> None:
+        nonlocal bad
+        bad += want != got
+        print(f"  {'ок   ' if want == got else 'ПЛОХО'} {name}" + ("" if want == got else f": {want!r} ≠ {got!r}"))
+
+    def verdict(data: bytes) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                unpack(data, Path(tmp))
+            except (ValueError, tarfile.TarError) as why:
+                return f"отказ: {why}"
+            return "принят"
+
+    good = {f"{RUNNER_DIR}/runner-setup.sh": b"#!/bin/sh\n", CONF_FILE: b"x: 1\n"}
+    check("архив из harness/runner и runner.yaml принят", "принят", verdict(make_tar(good)))
+    check("путь вне разрешённых — отказ", True, verdict(make_tar({**good, "etc/passwd": b"x"})).startswith("отказ"))
+    check("«..» — отказ", True, verdict(make_tar({**good, f"{RUNNER_DIR}/../../x": b"x"})).startswith("отказ"))
+    check("абсолютный путь — отказ", True, verdict(make_tar({"/etc/x": b"x"})).startswith("отказ"))
+    link = tarfile.TarInfo(f"{RUNNER_DIR}/ln")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    check("ссылка — отказ", True, verdict(make_tar(good, [link])).startswith("отказ"))
+    big = make_tar({f"{RUNNER_DIR}/big": b"0" * (LIMIT_BYTES + 1)})
+    check("больше потолка — отказ", True, verdict(big).startswith("отказ"))
+    print("SELFTEST runner-update: " + ("зелёный" if not bad else f"КРАСНЫЙ ({bad})"))
+    return 1 if bad else 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--selftest"]:
+        return selftest()
+    return install(sys.stdin.buffer.read(LIMIT_BYTES + 1))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

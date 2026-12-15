@@ -1327,22 +1327,36 @@ release_services() {
 }
 
 # Пересозданная служба должна иметь адрес в каждой сети, объявленной для неё в compose: живость по
-# порту хоста зелёная и у службы, потерявшей сеть, а соседи до неё не достучатся. Без адреса —
-# отказ, сеть названа.
+# порту хоста зелёная и у службы, потерявшей сеть, а соседи до неё не достучатся. compose так
+# поднимает службу без адреса без видимой причины (sample-11, дважды за сутки), а
+# подключение к сети заново лечит: сперва оно, под именем службы — по нему её ищут соседи.
+# Адреса нет и после — отказ, сеть названа.
 release_networks_ok() {
     local cfg svc net id ip ok=0
     cfg=$(prod_compose config --format json 2>/dev/null) \
         || { say "сверка сетей пропущена: docker compose config не ответил в $(prod_dir)"; return 0; }
     while read -r svc net; do
         id=$(prod_compose ps -q "$svc" 2>/dev/null | head -n 1)
-        ip=$([ -z "$id" ] || prod_docker inspect --format '{{json .NetworkSettings.Networks}}' "$id" 2>/dev/null \
-             | NET="$net" python3 -I -c 'import json,os,sys; print((json.load(sys.stdin).get(os.environ["NET"]) or {}).get("IPAddress", ""))')
+        ip=$(service_ip "$id" "$net")
+        if [ -z "$ip" ] && [ -n "$id" ]; then
+            # Запись сети без адреса держит место: connect поверх неё docker отвергает.
+            prod_docker network disconnect -f "$net" "$id" >/dev/null 2>&1
+            prod_docker network connect --alias "$svc" "$net" "$id" >/dev/null 2>&1
+            ip=$(service_ip "$id" "$net")
+            [ -z "$ip" ] || say "служба $svc после пересоздания была без адреса — подключена к сети $net заново ($ip)"
+        fi
         if [ -z "$ip" ]; then
             say "служба $svc после пересоздания без адреса в сети $net (объявлена в compose) — выкат не состоялся, иду в откат"
             ok=1
         fi
     done < <(door_compose_tool nets "$STACK_RELEASE_CMD" 3<<<"$cfg")
     return "$ok"
+}
+
+service_ip() {  # $1 id контейнера (пусто — адреса нет), $2 сеть
+    [ -n "$1" ] || return 0
+    prod_docker inspect --format '{{json .NetworkSettings.Networks}}' "$1" 2>/dev/null \
+        | NET="$2" python3 -I -c 'import json,os,sys; print((json.load(sys.stdin).get(os.environ["NET"]) or {}).get("IPAddress", ""))'
 }
 
 # Необязательный шаг не блокирует живой выкат: падение называется в итоге словами (§5.3 п. 7).

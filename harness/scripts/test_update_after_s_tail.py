@@ -69,6 +69,10 @@ class Ворота:
         только = None if только is None else frozenset(только)
         if not self.разложено:
             этап, ответ = "до", self.до
+        elif self._повтор_после(только):
+            # Повтор новых красных (П13) — красная в стенде постоянная, флейк судит
+            # test_update_retry_red.py; иначе повтор шёл бы зелёным «хвостом» и прощал её.
+            этап, ответ = "повтор", self.после
         elif только is None or только == self.s_после():
             этап, ответ = "после", self.после
         else:
@@ -76,6 +80,11 @@ class Ворота:
             self.замок_занят = замок_занят()
         self.события.append(("ворота", этап, только))
         return None if ответ is None else Counter(ответ)
+
+    def _повтор_после(self, только) -> bool:
+        прошлый = next((э for вид, э, _ in reversed(self.события) if вид == "ворота"), None)
+        return (прошлый == "после" and bool(только) and self.после is not None
+                and только <= set(self.после))
 
     def зовы(self, этап) -> list:
         return [т for вид, э, т in self.события if вид == "ворота" and э == этап]
@@ -356,8 +365,9 @@ def main() -> int:
     select_tail = getattr(модуль, "select_tail", None)
     release_files = getattr(модуль, "release_files", None)
     имена = select_tail(["scripts/update.py"]) if select_tail else None
+    # «обновление» идёт шардами (harness/config/check-shards.yaml): выбор отдаёт «обновление i/N».
     case("select_tail: настоящий select-checks.py по файлу выпуска → имена в порядке gates.sh, есть «обновление»",
-         isinstance(имена, list) and "обновление" in имена, имена)
+         isinstance(имена, list) and any(re.fullmatch(r"обновление( \d+/\d+)?", имя) for имя in имена), имена)
     case("select_tail: файлов нет — пусто, селектор не зовётся", select_tail is not None and select_tail([]) == [],
          select_tail)
     with tempfile.TemporaryDirectory(prefix="o-after-s-journal-") as архив:

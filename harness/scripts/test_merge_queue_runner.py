@@ -773,6 +773,40 @@ def case_kinds_pulse(tmp: Path) -> None:
     s.finish()
 
 
+RUNNER_YIELD_LIMIT_SECONDS = 45   # от знака до свободного замка: опрос клиента — раз в RUNNER_BEAT_SECONDS
+
+
+def case_kinds_release_yield(tmp: Path) -> None:
+    # Поломка: опрос runner не смотрит знак «выпуск ждёт» — пачка держит замок весь выбор на runner
+    # (15.12 00:53–01:23: выбор_с 2398 с на runner, поезд отказал по пределу 1800 с).
+    print("(к7) RUNNER_KINDS=ворота: знак «выпуск ждёт» во время опроса runner — замок отдан")
+    s = RunnerStand(tmp / "к7", kinds="ворота", answers=[{"sleep": 240}, {}])
+    branch, tip = branch_with(s, "k7", {"scripts/node_lib.py": GREEN_CHANGE.format("к7")})
+    master = s.sha()
+    release = subprocess.Popen(["sleep", "600"])
+    proc = mq.spawn(s, branch, "--json")
+    try:
+        jobs = s.server / "jobs"
+        running = mq.wait_for(lambda: jobs.is_dir() and any(not p.name.startswith(".") for p in jobs.iterdir()),
+                              120, (proc,))
+        check("(к7) прогон на runner начат", True, running)
+        mq.mq_dir(s).mkdir(parents=True, exist_ok=True)
+        (mq.mq_dir(s) / "выпуск-ждёт").write_text(f"{release.pid} {int(time.time())}\n", encoding="utf-8")
+        signed = time.monotonic()
+        freed = mq.wait_for(lambda: mq.lock_free(s), RUNNER_YIELD_LIMIT_SECONDS * 2, (proc,))
+        spent = time.monotonic() - signed
+        check(f"(к7) замок очереди свободен не позже {RUNNER_YIELD_LIMIT_SECONDS} с от знака",
+              (True, True), (freed, spent <= RUNNER_YIELD_LIMIT_SECONDS))
+        check("(к7) пока знак жив — master на месте, заявка вернулась в заявки/",
+              (master, 1), (s.sha(), len(mq.mq_names(s, "заявки"))))
+    finally:
+        release.kill()
+        release.wait()
+    code, _, _ = mq.collect(proc)
+    check("(к7) знак снят — ветка влита (код 0)", (0, tip), (code, s.sha()))
+    s.finish()
+
+
 def case_journal_registered(_tmp: Path) -> None:
     # Поломка: журнал runner не в реестре (читалка его не видит) или пишет не тот, кто назван.
     print("(ж) журнал runner зарегистрирован, src строк — из writers")
@@ -950,7 +984,7 @@ CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, c
          case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
          case_kinds_quarantine_new_red,
          case_kinds_here_split,
-         case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse,
+         case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_kinds_release_yield,
          case_live_stays_here, case_machine_only_here, case_kinds_both_value, case_kinds_gates_no_shadow,
          case_journal_registered)
 

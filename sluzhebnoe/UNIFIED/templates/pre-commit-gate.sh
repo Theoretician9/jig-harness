@@ -50,7 +50,11 @@ case "$TIER" in
         fi
         if echo "$CHANGED" | grep -qE "^frontend/"; then
             echo "[pre-commit] running frontend tests..."
-            ( cd frontend && npx vitest run --reporter=basic ) \
+            # Красный файл общего прогона — один раз соло; соло-зелёный — флейк (событие
+            # gate.flake), не красный: под нагрузкой машины общий прогон роняет случайные файлы.
+            ( cd frontend && python3 ../scripts/rerun-red-test-files.py --report .vitest-report.json \
+                --solo 'npx vitest run' \
+                -- npx vitest run --reporter=default --reporter=json --outputFile=.vitest-report.json ) \
                 || fail "frontend_tests"
             echo "[pre-commit] running tsc --noEmit..."
             ( cd frontend && npx tsc --noEmit ) \

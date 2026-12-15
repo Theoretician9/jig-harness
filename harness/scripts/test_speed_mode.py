@@ -360,7 +360,7 @@ class Stand:
             "CLAUDE_PROJECTS_DIR": str(self.projects), "PROJECT_DIR": str(self.project),
             "SPEED_PROC_DIR": str(self.proc), "SPEED_AFFINITY": str(self.affinity), "SPEED_DISK_PATH": str(self.root),
             "SPEED_MODE_DATA": str(self.root / "speed-modes.yaml"),
-            "SPEED_QUEUE_CONF": str(self.root / "queue.yaml"),
+            "SPEED_WORK_PLAN": str(self.root / "work-plan.yaml"),
             "SPEED_MODE_BIN": str(JUDGE), "PYTHONDONTWRITEBYTECODE": "1",
         })
         return env
@@ -1589,7 +1589,7 @@ def claimed_not_offered():
 
 @case
 def plan_phase_order():
-    """План работ (queue.yaml план_работ): задача поздней фазы не предлагается, пока в ранней
+    """План работ (work-plan.yaml план_работ): задача поздней фазы не предлагается, пока в ранней
     есть открытая карточка; хвост вне плана — как прежде. Живой пример 12.12: карточка
     архитектуры (фаза Ш2) шла в пинок при открытой П0."""
     plan = {"план_работ": [{"фаза": "П0", "задачи": ["a1", "a2"]},
@@ -1597,7 +1597,7 @@ def plan_phase_order():
     with Stand("medium", [{"id": "a1", "status": "plan"}, {"id": "a2", "status": "test"},
                           {"id": "b1", "status": "wip"}, {"id": "b2", "status": "plan"},
                           {"id": "t1", "status": "plan"}], live_wip=False) as s:
-        (s.root / "queue.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True), encoding="utf-8")
+        (s.root / "work-plan.yaml").write_text(yaml.safe_dump(plan, allow_unicode=True), encoding="utf-8")
         take, started = offered(s)
         check("П0 открыта — к взятию a1 и хвост t1, без Ш2", take == ["a1", "t1"], take)
         check("П0 открыта — wip Ш2 не в начатых", "b1" not in started, started)

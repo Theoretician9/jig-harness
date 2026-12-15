@@ -47,7 +47,8 @@ JOB = ["sudo", "-n", "/usr/local/sbin/runner-job"]
 REFUSED = 2
 # Якорь ставит root редко; груз исполняется в коробке и едет с каждым заданием (runner-boot).
 # Пробы runner-probe-*.sh не входят никуда: на runner их ничто не исполняет.
-ANCHOR = ("runner-entry", "runner-job", "runner-collect", "runner-setup.sh", "runner-boot")
+# runner-update — вход ключа обновления (root): устаревший он тоже поднимает «вход устарел».
+ANCHOR = ("runner-entry", "runner-job", "runner-collect", "runner-setup.sh", "runner-boot", "runner-update")
 CARGO = ("runner-prepare", "runner-run")
 
 

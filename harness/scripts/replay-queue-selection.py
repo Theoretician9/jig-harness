@@ -106,7 +106,7 @@ def materialize(rev: str, root: Path, tmp: Path) -> Path:
 
 def pick(select_path: Path, root: Path, files: list[str]) -> list[str]:
     picked = subprocess.run([sys.executable, "-I", str(select_path), "--корень", str(root),
-                             "--очередь", "--имена", "--файлы", *files],
+                             "--имена", "--файлы", *files],
                             capture_output=True, text=True)
     if picked.returncode != 0:
         fail(f"выбор {select_path} вернул код {picked.returncode}: {picked.stderr.strip()}")

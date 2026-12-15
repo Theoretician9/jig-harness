@@ -44,13 +44,11 @@
 судит машину и смену (память, inbox, журналы), а не то, что едет копиям, — поезд его не гонит
 вовсе, его судят pre-commit и gates.sh. Нет файла gates-live.yaml — список пуст.
 
-`--очередь` — выбор очереди слияния: проверки из `очередь_без_входов:` (release-train.yaml)
-правило 2 «входы механизма» не выбирает. Их входы — весь scripts/** (кэш прав: им нужна вся
-раскладка), и выбор брал их на каждую подачу; без своих файлов в диапазоне их судит
-nightly-gates (`gates.sh --всё`).
+Проверки из `вне_выбора:` (release-train.yaml) правило 2 «входы механизма» не выбирает ни в
+каком режиме; прежний ключ `очередь_без_входов:` (имена проверок) в конфиге копии значит то же.
 
     select-checks.py --диапазон A..B [--диапазон C..D …] [--имена] [--поезд]
-    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--очередь] [--живое] [--читатели-имена]
+    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--живое] [--читатели-имена]
     select-checks.py --selftest
 
 Код 0 — выбор готов (пустой выбор — пустая строка); при отказе правила 4 в stderr строка
@@ -244,8 +242,7 @@ def rule_selftest(check: Check, f: str, inputs: dict) -> bool:
 def rule_inputs(check: Check, f: str, inputs: dict) -> bool:
     own = check_file(check.words)
     # Перепись всего дерева (вход `scripts/**`) не различает ветки: её судит ночь, а не выбор.
-    return (own is not None and own not in inputs["outside"] and check.name not in inputs["own_only"]
-            and f in inputs["mechanism"].get(own, ()))
+    return own is not None and own not in inputs["outside"] and f in inputs["mechanism"].get(own, ())
 
 
 def rule_probe_inputs(check: Check, f: str, inputs: dict) -> bool:
@@ -603,7 +600,7 @@ def live_release_names(root: Path) -> set:
     return set(doors)
 
 
-def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool = False,
+def run(root: Path, files: list, heavy: bool, train: bool = False,
         live: bool = False, spans: list | None = None, name_readers: bool = False) -> list:
     train = train or live
     gates_text = (root / GATES).read_text(encoding="utf-8")
@@ -612,9 +609,10 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
         raise LookupError(f"в {GATES} не разобрано ни одной проверки")
     train_data = load_yaml(root / TRAIN)
     always_all = train_data.get("всегда_всё") or []
+    legacy = set(train_data.get("очередь_без_входов") or ())  # прежний ключ в конфигах копий
     inputs = {"mechanism": mechanism_inputs(root), "probes": train_data.get("входы_проб") or {},
-              "outside": set(train_data.get("вне_выбора") or ()),
-              "own_only": set(train_data.get("очередь_без_входов") or []) if queue else set()}
+              "outside": set(train_data.get("вне_выбора") or ()) | {
+                  check_file(c.words) for c in checks if c.name in legacy and check_file(c.words)}}
     list_readers = list(train_data.get("объявления_читают") or [])
     absent = sorted(set(list_readers) - {c.name for c in checks})
     if absent:
@@ -638,7 +636,7 @@ def run(root: Path, files: list, heavy: bool, train: bool = False, queue: bool =
     inputs["registry"] = registry_targets(root, registries)
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
-    skip = {c.name for c in checks if check_file(c.words) in inputs["outside"] or c.name in inputs["own_only"]}
+    skip = {c.name for c in checks if check_file(c.words) in inputs["outside"]}
     ceiling = train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)
     # Ключи видны только в диффе: у `--файлы` диапазона нет, файл ключей судят все его читатели.
     by_key = set(train_data.get("читатели_по_ключу") or ()) if spans else set()
@@ -684,7 +682,6 @@ def cli(argv: list) -> int:
     parser.add_argument("--имена", dest="names", action="store_true")
     parser.add_argument("--всё", dest="heavy", action="store_true")
     parser.add_argument("--поезд", dest="train", action="store_true")
-    parser.add_argument("--очередь", dest="queue", action="store_true")
     parser.add_argument("--живое", dest="live", action="store_true")
     parser.add_argument("--читатели-имена", dest="name_readers", action="store_true")
     parser.add_argument("--корень", dest="root", default=str(ROOT))
@@ -692,7 +689,7 @@ def cli(argv: list) -> int:
     root = Path(args.root)
     try:
         files = args.files if args.files is not None else changed_files(root, args.spans)
-        rows = run(root, files, args.heavy, args.train, args.queue, args.live, args.spans,
+        rows = run(root, files, args.heavy, args.train, args.live, args.spans,
                     args.name_readers)
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
@@ -893,18 +890,15 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
     stale_key = cli_in(stale, "--файлы", "docs/readme.md", "--поезд")
     live = cli_in(ROOT, "--файлы", "docs/readme.md", "--поезд")
     graph_table = cli_in(root, "--файлы", "scripts/alpha-deep.sh")
-    own_inputs = cli_in(own, "--файлы", "data/alpha-1.json", "--имена", "--очередь")
-    own_file = cli_in(own, "--файлы", "scripts/alpha.py", "--имена", "--очередь")
-    own_train = cli_in(own, "--файлы", "data/alpha-1.json", "--имена")
+    own_inputs = cli_in(own, "--файлы", "data/alpha-1.json", "--имена")
+    own_file = cli_in(own, "--файлы", "scripts/alpha.py", "--имена")
     return [
         # 21.11.2026: «обновление» и «население кода» выбирались входами scripts/** на каждую
         # подачу очереди — 950–2100 с дважды; без своих файлов их судит ночь.
-        ("БОЛЬНОЙ: --очередь — проверку из очередь_без_входов входы механизма не выбирают",
+        ("БОЛЬНОЙ: прежний ключ очередь_без_входов — проверку входы механизма не выбирают",
          own_inputs.returncode == 0 and own_inputs.stdout.strip() == ""),
-        ("--очередь: свой файл проверки из очередь_без_входов выбирает её",
+        ("прежний ключ: свой файл проверки выбирает её",
          own_file.returncode == 0 and own_file.stdout.strip() == "альфа"),
-        ("без --очередь ключ очередь_без_входов не действует: входы выбирают",
-         own_train.returncode == 0 and own_train.stdout.strip() == "альфа"),
         # К-1 (решение оркестратора 20.11, вариант 2): «всё» шло 32–87 мин при потолке 30 —
         # ветку на общий узел очередь не сливала никогда. Узел судят правила 1–3, промах — ночь.
         ("БОЛЬНОЙ: правка gates_check.sh без --поезд — не «всё», а её самотест и звавшие её",
@@ -1044,21 +1038,21 @@ def declaration_cases(tmp: Path) -> list:
     for label, (train, edit) in stands.items():
         where = Path(tmp, f"объявления-{label}")
         decl_repo(where, train, edit)
-        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена")
     for label, extra, mode in (("бит", None, True), ("с другим файлом", {"scripts/beta.sh": "echo b\n"}, False)):
         where = Path(tmp, f"объявления-{label}")
         edit = stands["объявление"][1] if extra else (lambda t: t)
         decl_repo(where, DECL_TRAIN, edit, extra, mode)
-        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+        out[label] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена")
     # Отступ вне раздела флага (тело условия верхнего уровня) — строка не верхнего уровня.
     where = Path(tmp, "объявления-отступ вне раздела")
     decl_repo(where, DECL_TRAIN, lambda t: t.replace("scripts/epsilon.py\nfi\n", "scripts/epsilon.py --x\nfi\n"),
               base=STAND_GATES + HUB_GATES_LINE + 'if [ -n "${X:-}" ]; then\n'
               '    проверка "условная" python3 scripts/epsilon.py\nfi\n')
-    out["отступ вне раздела"] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
-    order = cli_in(Path(tmp, "объявления-порядок меток"), "--диапазон", "HEAD~1..HEAD", "--очередь")
-    plain = cli_in(Path(tmp, "объявления-объявление"), "--файлы", GATES, "--имена", "--очередь")
-    table = cli_in(Path(tmp, "объявления-объявление"), "--диапазон", "HEAD~1..HEAD", "--очередь")
+    out["отступ вне раздела"] = cli_in(where, "--диапазон", "HEAD~1..HEAD", "--имена")
+    order = cli_in(Path(tmp, "объявления-порядок меток"), "--диапазон", "HEAD~1..HEAD")
+    plain = cli_in(Path(tmp, "объявления-объявление"), "--файлы", GATES, "--имена")
+    table = cli_in(Path(tmp, "объявления-объявление"), "--диапазон", "HEAD~1..HEAD")
     spans = Path(tmp, "объявления-диапазоны")
     make_stand(spans)
     git_in(spans, "init", "-q")
@@ -1068,7 +1062,7 @@ def declaration_cases(tmp: Path) -> list:
         (spans / rel).write_text("# правка\n", encoding="utf-8")
         git_in(spans, "add", "-A")
         git_in(spans, "commit", "-q", "-m", rel)
-    two = cli_in(spans, "--диапазон", "HEAD~2..HEAD~1", "--диапазон", "HEAD~1..HEAD", "--имена", "--очередь")
+    two = cli_in(spans, "--диапазон", "HEAD~2..HEAD~1", "--диапазон", "HEAD~1..HEAD", "--имена")
     ok = lambda name, want: out[name].returncode == 0 and out[name].stdout.strip() == want  # noqa: E731
     wide = lambda name: out[name].returncode == 0 and "зовёт ворота" in out[name].stdout.strip().split("|")  # noqa: E731
     readers = load_yaml(ROOT / TRAIN).get("объявления_читают") or []

@@ -803,6 +803,20 @@ if printf '%s\n' "$CHANGED" | grep -qE '^harness/config/(live-check-[^/]*|mechan
         python3 "${PRECOMMIT_LIVE_CHECK_JUDGE:-$SNAP_DIR/scripts/build-live-check-list.py}" --данные
 fi
 
+# ── 2ж. «Кто зовёт» и архитектура — по предмету коммита, база — HEAD ───────
+# 12.12.2026 паспорт пробы без вызова и карточка вне реестра вошли в master: оба
+# сторожа звались только воротами. Полный «кто зовёт» идёт минуты, поэтому здесь —
+# механизмы и карточки коммита. Правка реестра частей судит карту целиком.
+git show HEAD:harness/config/mechanisms.yaml > "$STAGE_TMP/mechanisms-head.yaml" 2>/dev/null || true
+гейт "кто_зовёт" python3 "$SNAP_DIR/scripts/check-who-calls.py" --коммит "$STAGE_TMP/mechanisms-head.yaml" <<< "$CHANGED"
+if printf '%s\n' "$CHANGED" | grep -qE '^(dev-map\.yaml|harness/config/(architecture|mechanisms)\.yaml)$'; then
+    git show HEAD:dev-map.yaml > "$STAGE_TMP/dev-map-head.yaml" 2>/dev/null || true
+    MAP_BASE="$STAGE_TMP/dev-map-head.yaml"
+    printf '%s\n' "$CHANGED" | grep -qx 'harness/config/architecture.yaml' && MAP_BASE=""
+    гейт "архитектура" env -u HARNESS_ARCHITECTURE -u HARNESS_USTROJSTVO -u HARNESS_DEVMAP \
+        ARCHITECTURE_BASE_DEVMAP="$MAP_BASE" python3 "$SNAP_DIR/scripts/check-architecture.py"
+fi
+
 # ── 3. Синтаксис staged-скриптов — по содержимому индекса (К-4) ─────────────
 while IFS= read -r f; do
     [ -z "$f" ] && continue

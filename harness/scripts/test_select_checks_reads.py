@@ -176,7 +176,7 @@ def keys_cases(sc, base: Path) -> None:
     print("── по изменённому ключу ──")
     check("K1 БОЛЬНОЙ: правка ALPHA_KEY — только его читатель «ключ-а», отказа нет "
           "(«чужой» файла не читает, у «комментарий-ключа» ключ в комментарии)",
-          (0, "ключ-а", False), pick("альфа", "--очередь"))
+          (0, "ключ-а", False), pick("альфа"))
     check("K2 правка BETA_KEY — оба его читателя (python и bash), не больше потолка",
           (0, "ключ-б|ключ-б2", False), pick("бета", "--поезд"))
     check("K3 правка одних комментариев и пустых строк — ничего лишнего, отказа нет",
@@ -286,40 +286,60 @@ def main() -> int:
         keys_cases(sc, base)
 
         print("── читает файл ──")
-        code, out, _ = run(root, "--очередь", "--файлы", "harness/config/reg.yaml")
-        check("1 БОЛЬНОЙ: литерал без слеша (путь сегментами) — --очередь выбирает «реестр», "
+        code, out, _ = run(root, "--файлы", "harness/config/reg.yaml")
+        check("1 БОЛЬНОЙ: литерал без слеша (путь сегментами) — выбирает «реестр», "
               "причина «читает файл»", (0, "реестр ← читает файл ← harness/config/reg.yaml"), (code, out))
         check("2 литерал-путь в bash ($ROOT/…) — выбирает", (0, "реестр-баш"),
-              names(root, "--очередь", "--файлы", "harness/config/reg2.yaml"))
+              names(root, "--файлы", "harness/config/reg2.yaml"))
         check("3 литерал в комментарии — не выбирает", (0, ""),
-              names(root, "--очередь", "--файлы", "harness/config/com.yaml"))
+              names(root, "--файлы", "harness/config/com.yaml"))
         check("4 литерал в прямом вызываемом (глубина 1) — выбирает", (0, "через звено"),
-              names(root, "--очередь", "--файлы", "harness/config/via.yaml"))
+              names(root, "--файлы", "harness/config/via.yaml"))
         check("4 литерал на глубине 2 при выбор_глубина_вызовов: 1 — не выбирает", (0, ""),
-              names(root, "--очередь", "--файлы", "harness/config/deep.yaml"))
+              names(root, "--файлы", "harness/config/deep.yaml"))
         check("5 литерал в хабе всегда_всё — не выбирает ни сам хаб, ни звавших", (0, ""),
-              names(root, "--очередь", "--файлы", "harness/config/hub.yaml"))
+              names(root, "--файлы", "harness/config/hub.yaml"))
         check("6 проверка из вне_выбора — не читатель", (0, ""),
-              names(root, "--очередь", "--файлы", "harness/config/out.yaml"))
-        check("6 из очередь_без_входов при --очередь — не читатель", (0, ""),
-              names(root, "--очередь", "--файлы", "harness/config/own.yaml"))
-        check("6 из очередь_без_входов без --очередь — читатель", (0, "без входов"),
+              names(root, "--файлы", "harness/config/out.yaml"))
+        check("6 из прежнего ключа очередь_без_входов (конфиг копии) — не читатель", (0, ""),
               names(root, "--файлы", "harness/config/own.yaml"))
 
+        # «Вне выбора по входам механизма» — один смысл, один ключ `вне_выбора:`: второй ключ
+        # (очередь_без_входов, только при --очередь) расходился с первым молча. Конфиг копии
+        # до обновления несёт прежний ключ — его исключение не теряется ни в очереди, ни в поезде.
+        print("── один ключ исключения ──")
+        live_keys = sc.load_yaml(LIVE_ROOT / sc.TRAIN)
+        check("6а БОЛЬНОЙ: в release-train.yaml дерева вне_выбора есть, очередь_без_входов нет",
+              (True, False), (isinstance(live_keys.get("вне_выбора"), list), "очередь_без_входов" in live_keys))
+        check("6а БОЛЬНОЙ: флага --очередь нет — выбор очереди и поезда один, код 2", 2,
+              run(root, "--очередь", "--файлы", "harness/config/reg.yaml")[0])
+        legacy = base / "прежний-ключ"
+        sc.make_stand(legacy, train=sc.STAND_TRAIN + "очередь_без_входов: [альфа]\n")
+        control = base / "без-ключа"
+        sc.make_stand(control)
+        check("6а контроль: без ключа входы механизма выбирают «альфа»", (0, "альфа"),
+              names(control, "--файлы", "data/alpha-1.json"))
+        check("6а БОЛЬНОЙ: прежний ключ — входы механизма «альфа» не выбирают", (0, ""),
+              names(legacy, "--файлы", "data/alpha-1.json"))
+        check("6а прежний ключ: и в --поезд входы механизма не выбирают", (0, ""),
+              names(legacy, "--поезд", "--файлы", "data/alpha-1.json"))
+        check("6а прежний ключ: свой файл проверки выбирает её", (0, "альфа"),
+              names(legacy, "--файлы", "scripts/alpha.py"))
+
         print("── потолок читателей ──")
-        code, out, err = run(root, "--очередь", "--имена", "--файлы", "harness/config/shared.yaml")
+        code, out, err = run(root, "--имена", "--файлы", "harness/config/shared.yaml")
         check(f"7 БОЛЬНОЙ: читателей {CEILING + 1} при потолке {CEILING} — ни одна не выбрана, отказ в stderr",
               (0, "", True), (code, out, refusal(err, "harness/config/shared.yaml", CEILING + 1)))
-        code, out, err = run(root, "--очередь", "--имена", "--файлы", "harness/config/three.yaml")
+        code, out, err = run(root, "--имена", "--файлы", "harness/config/three.yaml")
         check(f"7 читателей ровно {CEILING} — выбраны все, отказа нет",
               (0, "общий-1|общий-2|общий-3", False), (code, out, "читатели:" in err))
-        code, out, err = run(tight, "--очередь", "--имена", "--файлы", "harness/config/three.yaml")
+        code, out, err = run(tight, "--имена", "--файлы", "harness/config/three.yaml")
         check("8 потолок из данных: читатели_потолок: 1 — те же три читателя отказаны",
               (0, "", True), (code, out, refusal(err, "harness/config/three.yaml", 3)))
         check("8 ключа нет — умолчание 8: все четыре читателя shared.yaml выбраны",
               (0, "общий-1|общий-2|общий-3|общий-4"),
-              names(default, "--очередь", "--файлы", "harness/config/shared.yaml"))
-        code, out, err = run(root, "--очередь", "--имена", "--файлы",
+              names(default, "--файлы", "harness/config/shared.yaml"))
+        code, out, err = run(root, "--имена", "--файлы",
                              "harness/config/shared.yaml", "harness/config/reg.yaml")
         check("9 --имена при отказе: stdout — только имена через «|», строка отказа — в stderr",
               (0, "реестр", False, True),
@@ -327,7 +347,7 @@ def main() -> int:
         # Очередь сбрасывает память итогов master только по читателям задетого файла
         # (очередь без повторных кругов, В-6 ревью): имена есть у выбора, их надо
         # напечатать. Обманет: строка без имён или с базовыми не всех читателей — судим список.
-        code, out, err = run(root, "--очередь", "--имена", "--читатели-имена", "--файлы",
+        code, out, err = run(root, "--имена", "--читатели-имена", "--файлы",
                              "harness/config/shared.yaml")
         named = [line.split(" — ", 1)[1].split("|") for line in err.splitlines()
                  if line.startswith("читатели-имена: harness/config/shared.yaml — ")]
@@ -338,25 +358,25 @@ def main() -> int:
         # Строка имён не должна портить разбор следующих файлов: a/spec.md судится голым
         # хвостом «spec.md», а его единственность — по дереву имён. Обманет: файл после
         # отказного, который выбирается литералом со слешем, — дерево имён не спрашивается.
-        code, out, _ = run(root, "--очередь", "--имена", "--читатели-имена", "--файлы",
+        code, out, _ = run(root, "--имена", "--читатели-имена", "--файлы",
                            "harness/config/shared.yaml", "a/spec.md")
         check("9а --читатели-имена: файл после отказного (голый хвост) судится, выход 0",
               (0, "спека-а"), (code, out))
-        _, _, err = run(root, "--очередь", "--имена", "--файлы", "harness/config/shared.yaml")
+        _, _, err = run(root, "--имена", "--файлы", "harness/config/shared.yaml")
         check("9а без флага строки «читатели-имена:» нет (поезд и пробы читают «читатели:»)",
               False, any(line.startswith("читатели-имена:") for line in err.splitlines()))
 
         print("── хвост пути и единственность имени ──")
         check("10 голое имя spec.md при двух spec.md в дереве — не выбирает; «a/spec.md» — выбирает",
-              (0, "спека-а"), names(root, "--очередь", "--файлы", "a/spec.md"))
+              (0, "спека-а"), names(root, "--файлы", "a/spec.md"))
         check("10 «a/spec.md» не читатель b/spec.md, голое имя не единственно", (0, ""),
-              names(root, "--очередь", "--файлы", "b/spec.md"))
+              names(root, "--файлы", "b/spec.md"))
         check("10 не репозиторий — единственность не проверить, голое имя выбирает (выбор шире)",
-              (0, "спека-голая|спека-а"), names(loose, "--очередь", "--файлы", "a/spec.md"))
+              (0, "спека-голая|спека-а"), names(loose, "--файлы", "a/spec.md"))
         check("11 хвост не совпал: «other/reg.yaml» не читатель harness/config/reg.yaml",
-              (0, "реестр"), names(root, "--очередь", "--файлы", "harness/config/reg.yaml"))
+              (0, "реестр"), names(root, "--файлы", "harness/config/reg.yaml"))
         check("12 правка кода (scripts/epsilon.py, голое имя в данных names_data.py) — правило молчит",
-              (0, "эпсилон"), names(root, "--очередь", "--файлы", "scripts/epsilon.py"))
+              (0, "эпсилон"), names(root, "--файлы", "scripts/epsilon.py"))
 
         print("── поезд и стоп-линия ──")
         check("13 --поезд — правило действует", (0, "реестр"),
@@ -369,9 +389,9 @@ def main() -> int:
     check("14 стенд: путь данных «реестра стека» найден разбором его исходника", True,
           data_file is not None and (LIVE_ROOT / data_file).is_file())
     if data_file:
-        code, out, _ = run(LIVE_ROOT, "--очередь", "--файлы", data_file)
+        code, out, _ = run(LIVE_ROOT, "--файлы", data_file)
         rows = out.splitlines()
-        check("14 боевое: --очередь по файлу данных «реестра стека» — он выбран правилом «читает файл»",
+        check("14 боевое: по файлу данных «реестра стека» — он выбран правилом «читает файл»",
               (0, True), (code, f"{LIVE_CHECK} ← читает файл ← {data_file}" in rows))
         check("14 проба сама не читатель живого файла данных (её литерал менял бы вход правила)",
               False, any(r.startswith(f"{OWN_NAME} ←") for r in rows))

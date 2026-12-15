@@ -254,7 +254,10 @@ class Stand:
             git(root, "commit", "-qm", "начальный")
         self.conf = base / "harness.conf"
         self.conf.write_text(f'HELPER_WORKTREE="1"\nMERGE_QUEUE_RETRIES="{RETRIES}"\n'
-                             f'MERGE_QUEUE_WAIT_MIN="2"\nSTARTER_DIR="{self.pkg}"\n',
+                             f'MERGE_QUEUE_WAIT_MIN="2"\nSTARTER_DIR="{self.pkg}"\n'
+                             # Предпроверка подачи судится своей пробой (test_merge_queue_presubmit.py):
+                             # здесь конфликт и красная карта должны дойти до шагов самой очереди.
+                             'MERGE_QUEUE_PRESUBMIT="0"\n',
                              encoding="utf-8")
         self.install = base / "install.conf"
         self.install.write_text(f'PROJECT_DIR="{self.proj}"\nAGENT_USER="нет-такого"\n',
@@ -269,10 +272,14 @@ class Stand:
         return ((root or self.proj) / rel).read_text(encoding="utf-8")
 
     def env(self, **extra: str) -> dict:
+        # Переменные ворот о ветке (merge-queue.gate_env) описывают ветку, которую судит внешняя
+        # очередь, а не ветки стенда: унаследованная дверь Pipeline-Door открывала суд стенда.
         env = {k: v for k, v in os.environ.items()
                if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "PROJECT_DIR",
                             "STARTER_DIR", "HARNESS_TASK", "SERVICE_LOCKS_SUBDIR",
-                            "HEAVY_SLOT_HELD", "HARNESS_IN_CHECKS_SLICE", "HEAVY_SLOT_ACQUIRED_FILE")}
+                            "HEAVY_SLOT_HELD", "HARNESS_IN_CHECKS_SLICE", "HEAVY_SLOT_ACQUIRED_FILE",
+                            "HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY",
+                            "HARNESS_PIPELINE_DEV_MAP", "HARNESS_GATE_RANGE")}
         env.update(GIT_ENV, LOG_DIR=str(self.logs), HARNESS_LOG_DIR=str(self.logs),
                    HARNESS_CONF=str(self.conf), HARNESS_INSTALL_CONF=str(self.install),
                    HARNESS_STARTER=str(self.pkg), HARNESS_EVENTS_STATE=str(self.base / "state"),
@@ -770,7 +777,9 @@ def case_first_request(tmp: Path) -> None:
     mq = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mq)
     queue = tmp / "первой"
-    ctx = SimpleNamespace(queue_dir=queue, project=tmp)  # не репа: файлов веток нет, отбор прежний
+    # Не репа: файлов веток нет, отбор прежний. Предпроверку подачи судит своя проба
+    # (test_merge_queue_presubmit.py) — здесь она без ветки упала бы на rev().
+    ctx = SimpleNamespace(queue_dir=queue, project=tmp, presubmit=False)
     saved_logs = os.environ.get("HARNESS_LOG_DIR")
     os.environ["HARNESS_LOG_DIR"] = str(tmp / "первой-журналы")  # события пробы — не в боевой журнал
     for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", False)):
@@ -1149,7 +1158,8 @@ def hold_map_lock(s: Stand, seconds: float) -> subprocess.Popen:
     holder = subprocess.Popen([sys.executable, "-c",
                                "import fcntl,sys,time\n"
                                "h=open(sys.argv[1],'a'); fcntl.flock(h, fcntl.LOCK_EX)\n"
-                               "print('взят', flush=True); time.sleep(float(sys.argv[2]))",
+                               "print('взят', flush=True); time.sleep(float(sys.argv[2]))\n"
+                               "print(time.time(), flush=True)",
                                str(lock), str(seconds)], stdout=subprocess.PIPE, text=True)
     holder.stdout.readline()
     return holder
@@ -1165,6 +1175,7 @@ def case_t_dirty_map(tmp: Path) -> None:
     started = time.monotonic()
     code, _, _ = s.queue(branch, "--json")
     waited = time.monotonic() - started
+    released = float(holder.stdout.readline())
     holder.wait()
     check("т: код 0", 0, code)
     subjects = git(s.proj, "log", "--format=%s", "master").splitlines()
@@ -1175,10 +1186,46 @@ def case_t_dirty_map(tmp: Path) -> None:
           ("t1\n    status: test" in text, "t3\n    status: wip" in text))
     check("т: карта основного чиста", "", git(s.proj, "status", "--porcelain", "--", "dev-map.yaml"))
     check("т: коммит ждал лок писателя карты", True, waited >= 2.5)
+    # Время всей подачи лок не судит: его ждут и другие шаги очереди. Коммит карты — не раньше,
+    # чем писатель отпустил лок (%ct — целые секунды, отсюда int).
+    stamps = dict(line.split(" ", 1)[::-1] for line in
+                  git(s.proj, "log", "--format=%ct %s", "master").splitlines())
+    check("т: коммит карты — после того, как писатель отпустил лок", True,
+          int(stamps.get(want, 0)) >= int(released))
     check("т: карта закоммичена до ворот — ворота один раз", 1, len(s.gate_blocks()))
 
 
-ARCHIVE = "docs/dev-map-archive.yaml"
+def case_t6_map_lock_busy_long(tmp: Path) -> None:
+    # Поломка: лок карты занят дольше ожидания очереди — пачка отказана кодом 4 «мешают-правки»
+    # (14.12 09:47, 4 ветки; ожидание было числом 60 в коде). Ожидание не из ключа
+    # COMMIT_LOCK_WAIT_SEC — очередь ждёт свои 60 с и отказывает; занятый лок не возвращает
+    # пачку в очередь — отказ.
+    print("т6) лок карты занят 90 с чужим писателем — пачка не отказана, карта закоммичена после")
+    s, branch = map_stand(tmp, "t6")
+    set_conf(s, COMMIT_LOCK_WAIT_SEC="5")
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    holder = hold_map_lock(s, 90)
+    started = time.monotonic()
+    code, data, out = s.queue(branch, "--json")
+    waited = time.monotonic() - started
+    holder.wait()
+    check("т6: код 0, а не 4 «мешают-правки»", (0, "слито"), (code, data.get("итог")))
+    check("т6: слияние дождалось писателя карты", True, waited >= 85)
+    # Коммит карты из ff называет вершину (sha), из начала круга — ветку: судим по началу темы.
+    subjects = git(s.proj, "log", "--format=%s", "master").splitlines()
+    want = "Карта: записи писателей карты — коммит очереди слияния перед "
+    check("т6: коммит карты в истории", True, any(line.startswith(want) for line in subjects))
+    text = s.read("dev-map.yaml")
+    check("т6: обе правки карты в master", (True, True),
+          ("t1\n    status: test" in text, "t3\n    status: wip" in text))
+    check("т6: ожидание лока — из ключа (5 с), а не 60", True,
+          "лок карты занят дольше 5 с" in out)
+    reasons = [(r.get("data") or {}).get("причина_возврата") for r in rows_of(s, branch, "mq.возврат")]
+    check("т6: исчерпав повторы, пачка вернулась в очередь (причина «лок-карты»)", True,
+          "лок-карты" in reasons)
+
+
+ARCHIVE ="docs/dev-map-archive.yaml"
 ARCHIVE_TEXT = "lines:\n- id: l1\n  tasks:\n  - id: t0\n    status: done\n"
 KEEPS_TASKS_HOOK = ("#!/usr/bin/env bash\n"
                     "git diff --cached --name-only | python3 scripts/check-map-keeps-tasks.py\n")
@@ -5119,6 +5166,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_r_key_unwritable,
          case_r2_key_root_dir,
          case_s_package_carried, case_t_dirty_map, case_t2_map_with_archive,
+         # лок карты занят дольше ожидания (14.12 09:47, пачка из 4 веток кодом 4): красный до кода
+         case_t6_map_lock_busy_long,
          case_map_moved_master,
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
          # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода

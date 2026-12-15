@@ -189,7 +189,7 @@ journals:
     reason_field: failed
   gates-timing:
     file: gates-timing.jsonl
-    writers: [scripts/lib/gates_check.sh, scripts/remote-run.py]
+    writers: [scripts/lib/gates_check.sh, scripts/remote-run.py, scripts/rerun-red-test-files.py]
     time_field: ts
     time_kind: tz
     event_from: "field:event"

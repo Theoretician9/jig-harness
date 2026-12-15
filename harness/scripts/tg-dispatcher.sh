@@ -1375,15 +1375,23 @@ fi
 ' _ "$HERE/bot-commands.py" 2>&1 | while IFS= read -r line; do printf '%s  %s\n' "$(date '+%F %T')" "$line"; done \
     >> "$DISPATCH_LOG" 2>&1 < /dev/null & )
 
+# Приём комментариев и запросы согласия стоят ~4 с процессора (два python), а оборот
+# при коротком опросе (голос в работе) идёт каждые 2 с: на каждом обороте канал ел
+# ядра вхолостую (замер 14.12 — 2,54 ядра). Поэтому они — раз в DISPATCH_SIDE_EVERY_S.
+SIDE_EVERY_S="${DISPATCH_SIDE_EVERY_S:-30}"
+SIDE_LAST=$((-SIDE_EVERY_S))
 while true; do
     mark_alive
     # Выключенный харнес не доставляет комментарии панели, не расшифровывает голос и
     # не шлёт запросы согласия: приёмник только слушает.
     if ! harness_off_now; then
-        deliver_panel_comments
         voice_pickup
         voice_worker_start
-        consent_send_pending || say "отправка запросов согласия упала"
+        if [ $((SECONDS - SIDE_LAST)) -ge "$SIDE_EVERY_S" ]; then
+            SIDE_LAST=$SECONDS
+            deliver_panel_comments
+            consent_send_pending || say "отправка запросов согласия упала"
+        fi
     fi
     # Пока у обработчика есть работа, long-poll короткий: итог подбирается на круге.
     POLL_TIMEOUT=50

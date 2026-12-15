@@ -116,8 +116,26 @@ def networks_of(svc):
     out = {}
     for net in (spec["services"][svc].get("networks") or {"default": None}):
         real = (declared.get(net) or {}).get("name", f"{project()}_{net}")
-        out[real] = {"IPAddress": os.environ.get("NET_IP", ""), "Aliases": [svc]}
+        out[real] = {"IPAddress": os.environ.get("NET_IP", "") or healed(real, svc), "Aliases": [svc]}
     return out
+
+
+def healed(net, svc):
+    """Адрес после `network connect`: $NET_HEAL_IP, если подключение записано в $NET_STATE."""
+    state = os.environ.get("NET_STATE", "")
+    if not state or not os.path.exists(state):
+        return ""
+    with open(state, encoding="utf-8") as fh:
+        joined = f"{net} cont-{svc}" in fh.read().splitlines()
+    return os.environ.get("NET_HEAL_IP", "") if joined else ""
+
+
+def do_network_join(words):
+    """`network connect [--alias A] <сеть> <контейнер>` пишет подключение в $NET_STATE."""
+    plain = [w for i, w in enumerate(words) if not w.startswith("-") and words[i - 1] != "--alias"]
+    if len(plain) == 2 and os.environ.get("NET_STATE"):
+        with open(os.environ["NET_STATE"], "a", encoding="utf-8") as fh:
+            fh.write(f"{plain[0]} {plain[1]}\n")
 
 
 def container(svc):
@@ -227,6 +245,8 @@ elif args[0] == "container" and args[1:2] == ["inspect"]:
     do_inspect(args[2:])
 elif args[0] == "network" and args[1:2] == ["inspect"]:
     do_network_inspect(args[2:])
+elif args[0] == "network" and args[1:2] == ["connect"]:
+    do_network_join(args[2:])
 elif args[0] == "ps":
     svc = next((a.split("=", 2)[2] for a in args if a.startswith("label=com.docker.compose.service=")), None)
     if svc in compose()["services"]:
@@ -368,6 +388,18 @@ lib_run 'release_services; echo "RELEASE_OK=$RELEASE_OK"' \
     STACK_RELEASE_CMD="docker compose -f $STAND/compose-abc.json up -d --no-deps app-video" \
     DOCKER_COMPOSE_JSON="$STAND/compose-video.json" NET_IP=""
 itog "да" "$(has "$OUT" "RELEASE_OK=1")" "С-4 сверка сетей читает compose-файл из -f STACK_RELEASE_CMD"
+# С-6: compose поднял службу без адреса (sample-11, дважды за сутки). Дверь подключает её к
+# сети сама — под именем службы, чтобы соседи нашли её по DNS — и судит адрес заново; откат лишь
+# когда подключение не дало адреса (С-2).
+: > "$STAND/docker.log"
+: > "$STAND/net-state"
+lib_run 'release_services; echo "RELEASE_OK=$RELEASE_OK"' \
+    STACK_RELEASE_CMD="$RELEASE_VIDEO" DOCKER_COMPOSE_JSON="$STAND/compose-video.json" NET_IP="" \
+    NET_STATE="$STAND/net-state" NET_HEAL_IP="172.19.0.9"
+itog "да" "$(has "$OUT" "RELEASE_OK=1")" "С-6 служба без адреса подключена к сети заново — пересоздание принято"
+itog "да" "$(has "$(cat "$STAND/docker.log")" "network connect --alias app-video html_backend cont-app-video")" \
+    "С-6 подключение идёт под именем службы (--alias app-video) в сеть html_backend"
+itog "да" "$(has "$OUT" "подключена к сети html_backend заново")" "С-6 подключение названо словами"
 
 # ── план выката: сверки списков служб ────────────────────────────────────────
 cat > "$STAND/install.conf" <<CONF

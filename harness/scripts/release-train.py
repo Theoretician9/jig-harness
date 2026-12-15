@@ -607,10 +607,18 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
             return not_going(ctx, f"поезд {BUSY_WORD}", now)
         if STOP_REASON in output:
             return cancelled(ctx, now)
-        reason = (output.strip().splitlines() or ["publish.sh отказал"])[-1]
+        reason = refusal_line(output)
         carried = {"срез_проекта": project_head, "срез_пакета": package_head}
         return stop_day(ctx, base, None, carried, reason, "release-train:refused")
     return settle(ctx, prev, first, base, prefix, (ids, unverified), notes)
+
+
+def refusal_line(output: str) -> str:
+    """Причина отказа publish.sh: последняя строка «ОТКАЗ: …». Последняя строка вывода ею бывает
+    не всегда: судья замка 6г идёт рядом с воротами и допечатывает свой итог после отказа (15.12)."""
+    lines = output.strip().splitlines()
+    refusals = [line for line in lines if line.startswith("ОТКАЗ")]
+    return (refusals or lines or ["publish.sh отказал"])[-1]
 
 
 def day_row(ctx: Context, base: dict, state: int | None, decision: str, step: dict, **extra) -> None:

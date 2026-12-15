@@ -355,9 +355,104 @@ def case_e_sample_key() -> None:
           ("MQ_JUDGE" in queue, "judge-slice.sh" in queue))
 
 
+# ── поезд на runner: тот же клиент remote-run.py `ворота`, что у очереди (RUNNER_KINDS ∋ ворота) ──
+# Поддельный клиент лежит рядом с КОПИЕЙ судьи (SCRIPTS_REAL — каталог судьи): код — из файла
+# «runner-код» двора, вывод ступени «выбор» — в --итог-в, красная — файл «runner-красная».
+FAKE_CLIENT = r"""import json, pathlib, sys
+d = pathlib.Path(%r)
+a = sys.argv[1:]
+with (d / "звали").open("a", encoding="utf-8") as f:
+    f.write("runner " + " ".join(a) + "\n")
+rc = int((d / "runner-код").read_text()) if (d / "runner-код").exists() else 0
+if rc == 10:
+    print("runner недоступен: проба — прогон локально", file=sys.stderr); sys.exit(10)
+stages = json.loads(a[a.index("--ступени") + 1])
+red = (d / "runner-красная").exists()
+out = pathlib.Path(a[a.index("--итог-в") + 1])
+names = stages[0]["имена"] if stages else []
+text = "".join("  ПЛОХО · %%s (код 1)\n" %% n for n in names if red)
+text += "=== итог: зелёных %%d, красных %%d ===\n" %% (0 if red else len(names), len(names) if red else 0)
+(out / "вывод-выбор.log").write_text(text, encoding="utf-8")
+outcome = "предел" if rc == 11 else "готов"
+print(json.dumps({"машина": "runner", "исход": outcome,
+                  "ступени": [{"имя": "выбор", "код": 1 if red else 0}]}, ensure_ascii=False))
+sys.exit(rc)
+"""
+
+
+def runner_judge(base: Path) -> Path:
+    """Копия судьи с поддельным клиентом рядом: дверь мутации — HARNESS_JUDGE_SLICE (копия)."""
+    tool = base / "инструмент"
+    tool.mkdir(parents=True, exist_ok=True)
+    (tool / "judge-slice.sh").write_bytes(JUDGE.read_bytes())
+    write(tool / "remote-run.py", FAKE_CLIENT % str(base))
+    return tool / "judge-slice.sh"
+
+
+def run_runner_judge(base: Path, judge: Path, kinds: str, code: int, *args: str) -> tuple[int, str, list]:
+    (base / "звали").unlink(missing_ok=True)
+    (base / "runner-код").write_text(str(code), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "SCRIPTS_REAL"}
+    env.update(PROJECT_DIR=str(base / "живой-проект"), HARNESS_STARTER=str(base / "живой-пакет"),
+               LOG_DIR=str(base / "лог"), RUNNER_KINDS=kinds)
+    (base / "лог").mkdir(exist_ok=True)
+    proc = subprocess.run(["bash", str(judge), *args], capture_output=True, text=True, errors="replace",
+                          env=env, cwd=base, timeout=300)
+    called = (base / "звали").read_text(encoding="utf-8").splitlines() if (base / "звали").exists() else []
+    return proc.returncode, proc.stdout + proc.stderr, called
+
+
+def case_g_train_on_runner(tmp: Path) -> None:
+    # Поломка: поезд гонит полные ворота здесь при RUNNER_KINDS ∋ ворота (14.12: heavy-slot убил
+    # их по 7200 с на перегруженной машине) или пишет второй клиент мимо remote-run.py; недоступный
+    # runner роняет ход вместо здешнего прогона; потолок runner (11) перегоняется здесь вдвое.
+    print("Ж) поезд: выбор среза — на runner тем же клиентом, что у очереди; недоступен — здесь")
+    base = tmp / "Ж"
+    proj, view, prev, cut = train_stand(base)
+    judge = runner_judge(base)
+    args = ("--дерево", str(proj), "--пакет", str(view), "--диапазон", f"{prev}..{cut}")
+    log = lambda n: ("--журнал", str(base / f"лог/ворота-{n}.log"))  # noqa: E731
+    gates = lambda called: [x for x in called if x.startswith("gates ")]  # noqa: E731
+    runner = lambda called: [x for x in called if x.startswith("runner ")]  # noqa: E731
+
+    code, out, called = run_runner_judge(base, judge, "ворота мутации", 0, *log(1), *args)
+    sent = runner(called)
+    check("Ж1: RUNNER_KINDS ∋ ворота — код 0, выбор здесь не гонялся", (0, []), (code, gates(called)))
+    check("Ж1: клиент позван один раз видом «ворота» на срезе: основа = предмет = срез, база = прошлый",
+          (1, True), (len(sent), bool(sent) and sent[0].startswith(
+              f"runner ворота --основа {cut} --предмет {cut} --база {prev} --ступени ")))
+    check("Ж1: ступень «выбор» несёт выбранное имя", True,
+          bool(sent) and '"имя": "выбор"' in sent[0] and '"правленая"' in sent[0] and "потолок_с" in sent[0])
+    check("Ж1: ядро всё равно здесь", True, f"ядро {prev}..{cut}" in called)
+
+    (base / "runner-красная").touch()
+    code, out, called = run_runner_judge(base, judge, "ворота", 0, *log(2), *args)
+    (base / "runner-красная").unlink()
+    check("Ж2: красная на runner — код 1 и имя в выводе судьи", (1, True),
+          (code, "  ПЛОХО · правленая (код 1)" in out))
+
+    code, out, called = run_runner_judge(base, judge, "ворота", 10, *log(3), *args)
+    check("Ж3: runner недоступен (10) — выбор здесь, код 0, вслух", (0, ["gates --только правленая --всё"], True),
+          (code, gates(called), "runner недоступен" in out))
+
+    code, out, called = run_runner_judge(base, judge, "ворота", 11, *log(4), *args)
+    check("Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется", (2, []), (code, gates(called)))
+
+    code, out, called = run_runner_judge(base, judge, "мутации пробы", 0, *log(5), *args)
+    check("Ж5: без «ворота» в RUNNER_KINDS — клиент не зовётся, выбор здесь", ([], ["gates --только правленая --всё"]),
+          (runner(called), gates(called)))
+
+    write(proj / "harness/config/runner.yaml", "здесь:\n  - правленая\n")
+    code, out, called = run_runner_judge(base, judge, "ворота", 0, *log(6), *args)
+    (proj / "harness/config/runner.yaml").unlink()
+    check("Ж6: имя из runner.yaml «здесь» — гонится здесь, на runner нечего слать", (0, [], ["gates --только правленая --всё"]),
+          (code, runner(called), gates(called)))
+
+
 CASES_PLAIN = (case_a_judge_exists, case_a_publish_delegates, case_e_sample_key)
 CASES_TMP = (case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
-             case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart)
+             case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
+             case_g_train_on_runner)
 
 
 def main() -> int:

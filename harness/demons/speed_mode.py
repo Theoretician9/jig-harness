@@ -19,7 +19,7 @@
 нет / оно битое / старше 10 минут («судья скорости не отвечает»).
 Публичные функции для импорта: in_work, ceiling_alive, effective.
 
-Двери стенда: SPEED_MODE_DATA, SPEED_QUEUE_CONF (queue.yaml с план_работ), SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PATH, WORK_QUEUE_BIN,
+Двери стенда: SPEED_MODE_DATA, SPEED_WORK_PLAN (work-plan.yaml с план_работ), SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PATH, WORK_QUEUE_BIN,
 HARNESS_PANEL_STATE, HARNESS_DEVMAP, HARNESS_LOG_DIR, CLAUDE_PROJECTS_DIR, SPEED_TG_SEND
 (скрипт отправки владельцу; стенд без него не шлёт), SPEED_MSG_WINDOW_MIN (окно сообщений).
 """
@@ -346,12 +346,9 @@ def claimed_cards(now: float) -> set:
 
 
 def later_phase_cards(status: dict) -> set:
-    """id фаз план_работ после первой открытой: план идёт фазами, а не весом."""
-    path = Path(os.environ.get("SPEED_QUEUE_CONF") or ROOT / "harness" / "config" / "queue.yaml")
-    try:
-        plan = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("план_работ") or []
-    except OSError:
-        return set()
+    """id фаз план_работ после первой открытой: план идёт фазами, а не весом.
+    План читает прибор очереди (одно место чтения work-plan.yaml)."""
+    plan = load_script("work_queue", "work-queue.py").план_работ(os.environ.get("SPEED_WORK_PLAN"))
     later, open_seen = set(), False
     for phase in plan:
         ids = phase.get("задачи") or []

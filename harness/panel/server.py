@@ -27,12 +27,14 @@
 """
 import errno
 import html
+import importlib.machinery
 import importlib.util
 import json
 import os
 import secrets
 import subprocess
 import sys
+import threading
 import urllib.parse
 import time
 from collections import deque
@@ -895,12 +897,37 @@ def собрать(порт: int) -> ThreadingHTTPServer:
                       f"проверке нужен свой свободный порт") from беда
 
 
+ТИК_ОБНОВЛЕНИЯ_RUNNER_СЕК = 60
+
+
+def обновление_runner_тик() -> None:
+    """Один тик обновления runner по кнопке; упавший тик — в журнал, службу не роняет."""
+    try:
+        загрузчик = importlib.machinery.SourceFileLoader(
+            "runner_update", str(КОРЕНЬ / "scripts" / "runner-update.py"))
+        модуль = importlib.util.module_from_spec(importlib.util.spec_from_loader("runner_update", загрузчик))
+        загрузчик.exec_module(модуль)
+        итог = модуль.run_once()
+        if итог.get("сообщение"):
+            сказать_владельцу(итог["сообщение"])
+    except Exception as беда:  # noqa: BLE001 — нить не умирает: следующий тик через минуту
+        записать_в_журнал({"событие": "обновление-runner-тик-упал",
+                           "ошибка": f"{type(беда).__name__}: {беда}"[:300]})
+
+
+def нить_обновления_runner() -> None:
+    while True:
+        обновление_runner_тик()
+        time.sleep(ТИК_ОБНОВЛЕНИЯ_RUNNER_СЕК)
+
+
 def main() -> int:
     порт = 8787
     if "--порт" in sys.argv:
         порт = int(sys.argv[sys.argv.index("--порт") + 1])
     служба = собрать(порт)
     print(f"[панель] слушаю 127.0.0.1:{порт}")
+    threading.Thread(target=нить_обновления_runner, daemon=True, name="обновление-runner").start()
     служба.serve_forever()
     return 0
 

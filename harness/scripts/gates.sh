@@ -273,6 +273,7 @@ done
 проверка "карантин ворот" python3 scripts/test_gates_quarantine.py
 проверка "шарды ворот" python3 scripts/test_check_shards.py
 проверка "флейки ворот" python3 scripts/test_gates_flake_recheck.py
+проверка "флейки тестов продукта" python3 scripts/test_rerun_red_test_files.py
 проверка "причины красных ворот" python3 scripts/test_gates_red_reasons.py
 # Только этот самотест судит plan_absent, info/exclude, коммит пакета и связку
 # «дверь ↔ раскладчик»; раскладчик живёт в пакете, а не в проекте.
@@ -303,6 +304,7 @@ done
 проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
 проверка "очередь перечитывает ключи runner на каждую пачку" python3 scripts/test_merge_queue_refresh.py
 проверка "очередь сама переносит ветку, отказанную конфликтом" python3 scripts/test_merge_queue_conflict_rebase.py
+проверка "предпроверка подачи очереди слияния" python3 scripts/test_merge_queue_presubmit.py
 проверка "сторож брошенных веток очереди" python3 scripts/test_merge_queue_abandoned.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh
 проверка "id сессии демона без uuidgen" bash scripts/test_claude_demon_session_id.sh
@@ -418,12 +420,16 @@ done
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
 проверка "очередь слияния спекулятивная" python3 scripts/test_merge_queue_speculative.py
 проверка "замер пропускной способности очереди" python3 scripts/test_queue_throughput.py
+проверка "очередь: быстрый путь хакатона" python3 scripts/test_merge_fast.py
 # Судья среза — один у поезда и очереди: окружение (дерево, вид пакета, карточки), путь поезда и путь очереди.
 проверка "судья среза" python3 scripts/test_judge_slice.py
 # Ворота очереди через второй сервер (тень, вердикт runner, падение на здешний): правка
 # merge-queue.py или remote-run.py без этой пробы пустила бы в очередь ожидание runner или
 # молчаливый уход в локальный прогон (спека runner §3.1 п. 2, §8).
 проверка "очередь через runner" python3 scripts/test_merge_queue_runner.py
+# Обновление входа runner — только кнопкой владельца на sha master, ключ у службы панели (S-01):
+# без пробы исполнитель мог бы звать ssh без «Да» или слать не тот коммит.
+проверка "обновление runner кнопкой" python3 scripts/test_runner_update_button.py
 # Мутации через второй сервер: без пробы прибор молча гнал бы всё здесь или, получив
 # предел runner, перегонял бы локально — удвоенный потолок.
 проверка "мутации через runner" bash scripts/test_mutation_probe_runner.sh
@@ -504,6 +510,7 @@ done
 # 11.09). Уровень задачи — из замера индекса, а не из заявленного объёма.
 проверка "пайплайн-гейт"  python3 scripts/check-pipeline.py
 проверка "пайплайн по трейлеру" python3 scripts/test_pipeline_trailer_card.py
+проверка "пайплайн: суд как у очереди" python3 scripts/test_pipeline_queue_parity.py
 проверка "пайплайн: бумаги из дерева коммита" python3 scripts/test_check_pipeline_work_tree.py
 проверка "пайплайн: бумаги по ссылке карточки" python3 scripts/test_pipeline_artifacts_by_pointer.py
 # Дубль той же проверки ПО ИСТОРИИ задачи: pre-commit обходится одним
@@ -511,6 +518,7 @@ done
 # (ревью спеки 23.09.2026). Здесь работа судится целиком по трейлерам
 # «Dev-Map», то есть видна и та, что прошла мимо ворот.
 проверка "пайплайн-история" python3 scripts/check-pipeline.py --по-истории
+проверка "пайплайн-история: один проход" python3 scripts/test_pipeline_history_one_pass.py
 проверка "тесты до кода"  python3 scripts/check-tests-first.py
 # Импорт ведёт в существующий модуль. Перевод имён 11.09 оставил 171 импорт
 # указывать на исчезнувшее имя, и НИ ОДИН сторож этого не увидел: ruff судит
@@ -783,6 +791,9 @@ done
 # Приём канала не должен вставать от зависшего tmux и сторож обязан это видеть.
 проверка "приём-зависание" bash scripts/test_dispatcher_hang.sh
 проверка "сторож приёма"   bash scripts/test_dispatcher_stall_watch.sh
+# Побочные проверки круга приёма — по таймеру DISPATCH_SIDE_EVERY_S, не на каждом обороте
+# getUpdates: 14.12 служба ела 2,54 ядра вхолостую.
+проверка "приём: побочные проверки по таймеру" bash scripts/test_dispatcher_side_checks.sh
 # Код 4 канала (отказ правил) у демонов с повтором — одно событие, не залп одного текста.
 проверка "код 4 канала — не повтор"   bash scripts/test_channel_callers_code4.sh
 # Ручка «слать сразу» (PANE_SEND_NOW): аккорд только после успешного толчка и
@@ -1148,6 +1159,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "выключатель модуля" python3 scripts/test_module_switch.py
     проверка "хранилище ответов git" python3 scripts/test_git_store.py
     проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
+    проверка "обновление: повтор красного" python3 scripts/test_update_retry_red.py
     проверка "секреты: значение, не имя" bash scripts/test_check_secrets_letters.sh
     проверка "секреты в логах: все env" python3 scripts/test_secret_in_logs_env_sources.py
     проверка "окно компакта агента" bash scripts/test_start_agent_window.sh

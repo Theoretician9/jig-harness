@@ -63,7 +63,7 @@ def batch_keys(text: str) -> dict:
     queue.beat = lambda *_: None
     queue.checked_tree = lambda *_: ""
     queue.rev = lambda *_: ""
-    queue.branch_trailers = lambda *_: ""
+    queue.gate_env = lambda *_: {}
     queue.git = lambda *a, **k: type("P", (), {"returncode": 0, "stderr": ""})()
     try:
         queue.run_gates(ctx, "b", "t", queue.Report("probe"))

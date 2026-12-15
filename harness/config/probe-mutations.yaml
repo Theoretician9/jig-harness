@@ -651,6 +651,25 @@
     - 'объём коммита пачки: доля не по числу трейлеров — мелкая карточка пачки снова крупная'
     - 'объём коммита пачки: строки не делятся между карточками трейлеров'
     - 'объём коммита пачки: файлы не делятся между карточками трейлеров'
+  # --по-истории читает историю одним проходом: цена и отбор задач из общей истории.
+  scripts/test_pipeline_history_one_pass.py:
+    механизм: scripts/pipeline.py
+    доказательство: python3 scripts/test_pipeline_history_one_pass.py
+    подмена: PIPELINE_PRICE_UNDER_TEST
+    мутация:
+    - 's@        доля = 1 / max.*@        доля = 1@'
+    - 's@if шаблон.fullmatch(хвост)@if хвост == id_задачи@'
+    мутация_случай:
+    - 'коммит пачки: доля объёма не по числу трейлеров'
+    - 'отбор коммитов задачи по равенству хвоста, а не по шаблону id'
+  scripts/test_pipeline_history_one_pass.py#gate:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_pipeline_history_one_pass.py
+    подмена: PIPELINE_GATE_UNDER_TEST
+    мутация:
+    - 's@^    признаки = (цена.признаки_задачи(id_задачи) if коммиты_задачи is None$@    признаки = (цена.признаки_задачи(id_задачи) if True@'
+    мутация_случай:
+    - 'долг_задачи читает историю задачи сам, а не из общей истории'
   scripts/test_depth_automatic.py:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/test_depth_automatic.py
@@ -912,13 +931,16 @@
     - 's@сумма % 2 == 0@сумма % 2 == 1@'
     - 's@    if not опыт_включён():@    if False:@'
     - 's@    return половины.pop() if len(половины) == 1 else ""@    return половины.pop()@'
-    - 's@        карточки = карточки_мутаций(команда, опыт)@        карточки = []@'
+    - 's@        карточки = карточки_мутаций(str(вход.*@        карточки = []@'
     - 's@        for к in (карточки if половина else \[\]):@        for к in []:@'
     - 's@    if половина == "sonnet":@    if False:@'
     - 's@        return deny_опыт(вид, ",".join(карточки), нужна, сейчас, путь, пишет_сама_смена(payload))@        return deny(вид, нужна, сейчас, путь, пишет_сама_смена(payload))@'
     - 's@"почему": причина, "файл": путь, "карточка": к,@"почему": причина, "файл": путь, "x": к,@'
     - 's@"модель": сейчас, "агент": payload.get("agent_id")})@"модель": сейчас, "агент": ""})@'
     - 's@    return м.group(1) if м else ""@    return ""@'
+    - 's@    return re.sub(r"^.*worktrees.*@    return чистый@'
+    - 's@    if вид not in виды\[1:\] or род(сейчас) != .*:@    if вид not in виды[1:]:@'
+    - 's@карта)\[0\] == виды\[0\]@карта)[0] in виды@'
     мутация_случай:
     - сторож пропускает ЛЮБУЮ модель — важный шаг снова делается чем попало
     - дверь открывается пустой причиной, то есть обходится молча
@@ -949,6 +971,9 @@
     - 'дверь в опыте без карточки в журнале — отступы не сосчитать'
     - 'строка опыта без agent_id — траты помощника не найти'
     - 'карточка из пути .tasks/<id>/ не берётся — опыта на ревью кода нет'
+    - 'worktree: путь помощника не срезается до пути проекта — sonnet пишет пробу и спеку через Write'
+    - 'круг: род не сверяется с моделью первого вида — haiku, писавший пробу, пишет код'
+    - 'круг: открывает любой вид круга, а не первый — opus, писавший код, пишет код сверх предела'
   scripts/hooks/test_model_guard.py#model-for:
     механизм: scripts/model-for.sh
     доказательство: python3 scripts/hooks/test_model_guard.py
@@ -1955,6 +1980,8 @@
     - 's/problems.append(f"ОШИБКА: STACK_NOT_DEPLOYED: строка/pass  # (f"ОШИБКА: STACK_NOT_DEPLOYED: строка/'
     - 's/3<<<"\$cfg") && return 0$/3<<<"$cfg"); return 0/'
     - 's/ && door_services_ok; }$/; }/'
+    - 's/            prod_docker network connect --alias "\$svc" "\$net" "\$id" >\/dev\/null 2>&1$/            :/'
+    - 's/network connect --alias "\$svc" "\$net"/network connect "$net"/'
     - 's/DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB/DEPLOY_HEALTH_WAIT_SEC STACK_CHECK_MIN_FREE_MB/'
     мутация_случай:
     - 'Ж-1 висящая команда живости: health_ok вернул 1 сам'
@@ -1986,6 +2013,8 @@
     - 'С-1 служба того же кода вне выката: план отказал'
     - 'С-1 план называет app-poller: тот же build, вне STACK_RELEASE_CMD'
     - 'Ж-6 DEPLOY_HEALTH_ONCE_SEC=abc: план отказал и назвал ключ'
+    - 'С-6 служба без адреса подключена к сети заново — пересоздание принято'
+    - 'С-6 подключение идёт под именем службы (--alias app-video) в сеть html_backend'
   scripts/test_deploy_liveness.sh#deploy:
     # Ключи P1 в загрузке deploy.sh: ключ вне списка, которого нет в паспорте, дверь взяла бы из окружения.
     механизм: scripts/deploy.sh
@@ -2416,7 +2445,7 @@
     # проб, код ещё не написан; автор кода подгоняет их к своим строкам
     # (ровно одно вхождение, `mutation-probe.sh --сверить-тексты`).
     - s/раскладка_ок, упавшие = разложить(archive=archive, rollback_of=None)/раскладка_ок, упавшие = разложить(archive=archive, rollback_of=None); раскладка_ок = раскладка_ок and not упавшие/
-    - s/except Exception as беда:/except ZeroDivisionError as беда:/
+    - 's/^    except Exception as беда:$/    except ZeroDivisionError as беда:/'
     - s/if not раскладка_ок:/if False:/
     - s/откат_разложен, _ = разложить(archive=rollback_archive, rollback_of=forward_archive)/откат_разложен = True; разложить(archive=rollback_archive, rollback_of=forward_archive)/
     - s/except (subprocess.TimeoutExpired, OSError) as беда:/except ZeroDivisionError as беда:/
@@ -8047,6 +8076,23 @@
     - 'соло-красная не в файле причин'
     - 'прогон без красных не переписал файл «красных нет»'
     - 'красная без строк причины'
+  scripts/test_rerun_red_test_files.py:
+    # Красный файл общего прогона продукта — соло; соло-зелёный — флейк с событием.
+    механизм: scripts/rerun-red-test-files.py
+    доказательство: python3 scripts/test_rerun_red_test_files.py
+    подмена: RERUN_RED_TEST_FILES
+    мутация:
+    - 's@        if solo == 0:@        if True:@'
+    - 's@"gate.flake", "ok"@"gate.flakeX", "ok"@'
+    - 's@        os.remove(args.report)@        pass@'
+    - 's@return first if still_red else 0@return 0@'
+    - 's@r.get("status") == "failed"@r.get("status") == "passed"@'
+    мутация_случай:
+    - 'красный и соло: код не 0, «ПЛОХО · c.test»'
+    - 'флейки: событие gate.flake на каждый файл'
+    - 'отчёт прошлого прогона не судит новый: код не 0, old.test соло не гонялся'
+    - 'красный и соло: код не 0, «ПЛОХО · c.test»'
+    - 'флейки: код 0, соло только упавшие b и c'
   scripts/test_gates_flake_recheck.py:
     # Красная общего прогона — соло; соло-зелёная — флейк.
     механизм: scripts/lib/gates_check.sh
@@ -11690,12 +11736,14 @@
     - 'БОЛЬНОЙ СЛУЧАЙ: без «Стандартов» — код 1, tg_send не зван, причина названа'
     - 'новая разработка без раздела — код 1 и id задачи в выводе'
   scripts/test_work_queue_plan.py:
-    # work-queue.py: единый план работ (план_работ в queue.yaml) — фазы раньше
-    # хвоста, слово владельца, провал и тревога выше плана.
+    # work-queue.py: единый план работ (план_работ в work-plan.yaml) — фазы раньше
+    # хвоста, слово владельца, провал и тревога выше плана; раздел в queue.yaml не читается.
     механизм: scripts/work-queue.py
     доказательство: python3 scripts/test_work_queue_plan.py
     подмена: WQ_SCRIPT
     мутация:
+    - 's/^    свои.pop("план_работ", None)$/    pass/'
+    - 's/^    if план or not путь:$/    if False:/'
     - 's/^    хвост = len(/    хвост = 0 * len(/'
     - 's/ступень, фаза = (0, "") if слово or провал or ид in тревоги else/ступень, фаза = (0, "") if слово or провал else/'
     - 's/итог.setdefault(ид, (номер, /итог.setdefault(ид, (1, /'
@@ -13271,7 +13319,7 @@
     - 's@^    if НЕ_ПРОГНАНО\.search(текст):$@    if False:@'
     - 's@env={\*\*os\.environ, "GATES_TIMING_DIR": str(свой_журнал),@env={**os.environ,@'
     - 's@^    _этап(проверить, "хвост")$@    pass@'
-    - 's@"хвост": "update-gates-tail.log"}@"хвост": "update-gates.log"}@'
+    - 's@"хвост": "update-gates-tail.log",@"хвост": "update-gates.log",@'
     мутация_случай:
     - 'Хвост: один зов — выбор по файлам минус S'
     - 'П1 после раскладки ворота ПОСЛЕ — ровно один зов набором S, полного нет'
@@ -13378,11 +13426,11 @@
     подмена: из-копии
     мутация:
     - 's@"перепись": _погашено_предметом, "слой-человека": _погашено_записью_слоя,$@"перепись": _погашено_предметом,@'
-    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд")$@                 "ключ-сети", "собеседник", "поезд")@'
-    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд")$@                 "слой-человека", "собеседник", "поезд")@'
-    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд")$@                 "слой-человека", "ключ-сети", "собеседник")@'
+    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner")$@                 "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner")@'
+    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner")$@                 "слой-человека", "собеседник", "поезд", "обновление-runner", "ключ-runner")@'
+    - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner")$@                 "слой-человека", "ключ-сети", "собеседник", "обновление-runner", "ключ-runner")@'
     - 's@^             "ключ-сети": _погашено_предметом, "собеседник": _погашено_предметом,$@             "собеседник": _погашено_предметом,@'
-    - 's@^             "поезд": _погашено_предметом}$@             }@'
+    - 's@^             "поезд": _погашено_предметом, "обновление-runner": _погашено_обновлением,$@             "обновление-runner": _погашено_обновлением,@'
     - 's@^                  "ключ-сети": re.compile(r"ключ|подпис"),$@@'
     мутация_случай:
     - 'в10б) owner_word.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ (нет погашения «слой-человека»)'
@@ -13399,7 +13447,7 @@
     мутация:
     - 's@"слой-человека": предмет_слоя_человека, "ключ-сети": предмет_ключа_сети,@"ключ-сети": предмет_ключа_сети,@'
     - 's@"слой-человека": предмет_слоя_человека, "ключ-сети": предмет_ключа_сети,@"слой-человека": предмет_слоя_человека,@'
-    - 's@"собеседник": предмет_собеседника, "поезд": предмет_поезда}@"собеседник": предмет_собеседника}@'
+    - 's@"собеседник": предмет_собеседника, "поезд": предмет_поезда,$@"собеседник": предмет_собеседника,@'
     мутация_случай:
     - 'в10б) ask-consent.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ'
     - 'ключ сети: нет разбора предмета «ключ-сети» — «в10б) ask-consent.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ»'
@@ -14323,6 +14371,8 @@
     - 's/python3 -I scripts\/self-prompt.py/python3 scripts\/self-prompt.py/'
     - 's/^    train_core "\$1" "\$2"; rc=\$?$/    rc=0; TRAIN_CORE=ok/'
     - 's/"\$imena" --всё "\$potolok"/"$imena" "" "$potolok"/'
+    - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& runner_has_gates \&\& .*$//'
+    - 's/^        11) say .*return 2 ;;$/        11) ;;/'
     мутация_случай:
     - 'А3: с --всё — gates.sh получает --всё'
     - 'А2: карточки пересобраны под дерево, питон с -I'
@@ -14331,6 +14381,8 @@
     - 'А2: карточки пересобраны под дерево, питон с -I'
     - 'А2: ядро позвано с диапазоном'
     - 'А2: выбор по диапазону с --всё'
+    - 'Ж1: RUNNER_KINDS ∋ ворота — код 0, выбор здесь не гонялся'
+    - 'Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
     механизм: scripts/merge-queue.py
@@ -14360,6 +14412,38 @@
     - 'ф43-1: ни одного mq.возврат'
     - 'ф43-1: пик одновременных прогонов — ровно 2 места'
     - 'ф43-1: коды 0, 0, 3, 0'
+  # Предпроверка подачи очереди: конфликт, карта, пайплайн по трейлеру и тексты мутаций судятся до заявки;
+  # красное и на master не судится; дверь --без-предпроверки оставляет след с причиной.
+  scripts/test_merge_queue_presubmit.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_presubmit.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^    if own:$@    if False:@'
+    - 's@^    own = \[path for path in conflicts if path not in removable\]$@    own = list(conflicts)@'
+    - 's@^    return \[Finding("карта", MAP, @    return [] and [Finding("карта", MAP, @'
+    - 's@^        if run_judge(project, \[\*judge, str(folder / "master-map.yaml")\], env).returncode:$@        if False:@'
+    - 's@^        elif card.get("status") in ("plan", "беклог"):$@        elif False:@'
+    - 's@^        elif isinstance(depth, dict) and depth.get("кем") == "автомат":$@        elif False:@'
+    - 's@^            todo = "карточки нет в карте: завести её или поправить трейлер Dev-Map"$@            continue@'
+    - 's@^        if "id" in node and "status" in node:$@        if False:@'
+    - 's@^            fresh = text_failures(ctx.project, tree, env, tables, 3, folder) - on_master$@            fresh = set()@'
+    - 's@^\(            fresh = text_failures(ctx.project, tree, env, tables, 3, folder)\) - on_master$@\1@'
+    - 's@^    if skip_reason is not None:$@    if False:@'
+    - 's@"причина_обхода": skip_reason}@"причина_обхода": None}@'
+    мутация_случай:
+    - 'п1: причина — предпроверка'
+    - 'п2: код 0, отказов нет'
+    - 'п3: код 3'
+    - 'п4: код 0, отказов нет'
+    - 'п5: класс «пайплайн»'
+    - 'п5б: код 3, «пайплайн»'
+    - 'п5в: код 3, «пайплайн»'
+    - 'п5: причина — статус plan'
+    - 'п6: код 3'
+    - 'п8: код 0, отказов нет'
+    - 'п10: отказ — конфликтом очереди, не предпроверкой'
+    - 'п10: строка обхода с причиной'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
     механизм: scripts/merge-queue.py
@@ -14709,9 +14793,9 @@
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@    if shift and writers_only(shift, chain):@    if False:@'
-    - 's@    if shift and writers_only(shift, chain):@    if shift is not None:@'
-    - 's@    if shift and writers_only(shift, chain):@    if shift is not None and writers_only(shift, chain):@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if False:@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if shift is not None:@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if shift is not None and writers_only(shift, chain):@'
     - 's@    if check_map and any(path == MAP for _, path in changes):@    if False:@'
     - 's@entry.report.fields\["повторов_без_ворот"\] += 1@pass@'
     - 's@        raise Stop(3, "карта ветки после rebase на master красная")@        pass@'
@@ -14827,8 +14911,8 @@
     - 's@if current == versions\["до"\] and current != versions\["после"\]:@if False:@'
     - 's@done = git(ctx.package, "commit", "-F", handle.name, "--", \*changed) if not added.returncode else added@done = added@'
     - 's@    if gate.returncode:@    if False:@'
-    - 's@git(where, "read-tree", "--reset", "-u", tip)@None@'
-    - 's@if retries < ctx.retries:@if retries <= ctx.retries:@'
+    - 's@^        checkout = git(where, "read-tree", "--reset", "-u", tip)$@        checkout = None@'
+    - 's@^                if retries < ctx.retries:$@                if retries <= ctx.retries:@'
     - 's@data = compare.сравнимое(path, blob(ctx.project, tip, path) or b"")@data = blob(ctx.project, tip, path) or b""@'
     - 's@self.success = "убрано" if tidy else RESULTS\[0\]@self.success = RESULTS[0]@'
     - 's@if "would be overwritten" in text:@if False:@'
@@ -14853,11 +14937,11 @@
     - 's@blob(ctx.project, before, SAMPLE_CONF)@blob(ctx.project, tip, SAMPLE_CONF)@'
     - 's@appended, keys, _ = install_new.дополнить_из_образца(text, brought)@appended, keys, _ = brought, list(new), []@'
     - 's@            return commit_map_locked(ctx, branch, dirty)@            return None@'
-    - 's@with cards.map_lock(cards.lock_path(), MAP_LOCK_WAIT_SECONDS):@if True:@'
+    - 's@with cards.map_lock(cards.lock_path(), ctx.map_lock_wait):@if True:@'
     - 's@            yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))@            pass@'
     - 's@report.fields\["мешают"\] = stop.files@pass@'
     - 's@        git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")@        pass@'
-    - 's@^        refusal = commit_dirty_map(ctx, pack\[0\].branch)$@        refusal = None@'
+    - 's@^            refusal = commit_dirty_map(ctx, pack\[0\].branch)$@            refusal = None@'
     - 's@    if HERE.is_relative_to(ctx.mq_dir):@    if False:@'
     мутация_случай:
     - 'и: без flock очереди не ждут друг друга'
@@ -14895,7 +14979,7 @@
     - 'ключи машины: разность образца пуста — NEW не дописан, случаи q и r'
     - 'ключи машины: конфиг переписан образцом — «q: прежний текст конфига цел»'
     - 'т: грязная карта не коммитится — код 4 вместо 0'
-    - 'т: коммит карты мимо лока писателей — «коммит ждал лок»'
+    - 'т: коммит карты мимо лока писателей — коммит карты раньше, чем писатель отпустил лок'
     - 'у: невалидная карта закоммичена — «код 4, мешает карта»'
     - 'е/у: мешающие файлы не в JSON — «мешающий файл назван в JSON»'
     - 'в2: копия из дерева помощника не уходит в основное — «код 0 и JSON «слито»»'
@@ -15592,7 +15676,7 @@
     мутация:
     - 's@^if ! flock -w "\$wait_s" 9; then$@if false; then@'
     - 's@^\[ "\$rc" -eq 0 \] || exit "\$rc"$@&; exit 0@'
-    - 's@committed=\$(git log -1 --format=%B "\$c" | git stripspace --strip-comments)@committed=$(git log -1 --format=%B "$c")@'
+    - 's@committed=\$(git log -1 --format=%B "\$c" | clean_msg)@committed=$(git log -1 --format=%B "$c")@'
     - 's%^git commit "\${args\[@\]}" 9>&-$%& || true%'
     - 's@^    exit 4$@    :@'
     - 's@--path-format=absolute --git-dir) || exit@--path-format=absolute --git-common-dir) || exit@'
@@ -16594,15 +16678,54 @@
     мутация:
     - 's@for task_id in dict.fromkeys(named or ())@for task_id in dict.fromkeys(())@'
     - 's@        if named is None and wip > 1:@        if False:@'
-    - 's@    if len(_wip_cards(_карта_из(":"))) < 2:@    if True:@'
+    - 's@    if not крупная(признаки):@    if True:@'
     - 's@.get("status") in ("wip", "test")\]@.get("status") is not None]@'
     - 's@None if named is None else named.split())@None)@'
     мутация_случай:
     - 'Т-1 пять wip, трейлер hr.w1 со спекой: pre-commit 0, commit-msg 0'
     - 'Т-1 пять wip, трейлер hr.w1 со спекой: pre-commit 0, commit-msg 0'
     - 'Т-1 commit-msg судил именно hr.w1: «hr.w1: крупная … спека и ревью на месте»'
-    - 'Т-4 трейлер на карточку в plan — задача не названа: commit-msg 1, «wip — 5»'
+    - 'Т-4 трейлер на карточку в plan: commit-msg 1, «карточка hr.p в статусе plan»'
     - 'Т-7 очередь: трейлеры ветки «hr.w1» переменной — pre-commit 0 и суд hr.w1'
+  # Локальный суд пайплайна совпадает с судом ворот очереди: честный отказ, цена ветки, подсказка, дверь.
+  scripts/test_pipeline_queue_parity.py:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_pipeline_queue_parity.py
+    подмена: PIPELINE_GATE_UNDER_TEST
+    мутация:
+    - 's@if названные_не_в_работе(named, data)$@if False@'
+    - 's@    признаки = price.признаки_ветки()@    признаки = price.признаки_коммита()@'
+    - 's@            подсказать_перевод_в_wip(sys.argv\[position\])@            pass@'
+    - 's@            записать_дверь_в_сообщение(sys.argv\[position\])@            pass@'
+    - 's@    if len(_wip_cards(карта)) < 2 and крупная@    if крупная@'
+    мутация_случай:
+    - 'А-1 отказ называет карточку и статус: «карточка hr.p в статусе plan»'
+    - 'Б-2 ветка: два мелких коммита hr.w2 (вместе крупная) — commit-msg 1 про spec:'
+    - 'Г-1 подсказка: «hr.p в статусе plan» и «wip»'
+    - 'В-1 commit-msg с дверью: код 0, трейлер «Pipeline-Door: стенд пробы»'
+    - 'А-1 commit-msg, трейлер на hr.p в plan, крупная работа: код 1'
+  scripts/test_pipeline_queue_parity.py#price:
+    механизм: scripts/pipeline.py
+    доказательство: python3 scripts/test_pipeline_queue_parity.py
+    подмена: PIPELINE_PRICE_UNDER_TEST
+    мутация: 's@    против = \[база\] if база else \[\]@    против = []@'
+    мутация_случай: 'Б-2 ветка: два мелких коммита hr.w2 (вместе крупная) — commit-msg 1 про spec:'
+  scripts/test_pipeline_queue_parity.py#queue:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_pipeline_queue_parity.py
+    подмена: MERGE_QUEUE_UNDER_TEST
+    мутация:
+    - 's@    if doors:@    if False:@'
+    - 's@f"дверь коммита {sha\[:12\]} ветки@f"дверь коммита ветки@'
+    мутация_случай:
+    - 'В-4 gate_env: дверь открыта, причина несёт sha, ветку и «стенд очереди»'
+    - 'В-4 gate_env: дверь открыта, причина несёт sha, ветку и «стенд очереди»'
+  scripts/test_pipeline_queue_parity.py#wrapper:
+    механизм: scripts/git-commit-locked.sh
+    доказательство: python3 scripts/test_pipeline_queue_parity.py
+    подмена: GIT_COMMIT_LOCKED_UNDER_TEST
+    мутация: "s@clean_msg() { grep -v '^Pipeline-Door: ' | @clean_msg() { @"
+    мутация_случай: 'В-3 обёртка, хук дописал «Pipeline-Door: стенд»: код 0'
   # Гейт пайплайна ищет бумаги задачи в дереве коммита (worktree помощника), а не в дереве своего файла.
   scripts/test_check_pipeline_work_tree.py:
     механизм: scripts/check-pipeline.py
@@ -16651,20 +16774,18 @@
     - 'В9: код 0, влито — не «не дошли»'
     - 'В10: код 3 «не дошли» по потолку master'
   # М4 (спека-шаг2 § 5а): красная на самом master — соло не гонится, итог помнится по якорю;
-  # «очередь_без_входов» — выбор очереди с --очередь. Шаг 2 (б): имена красных в записи.
+  # Шаг 2 (б): имена красных в записи.
   scripts/test_merge_queue.py#master-red:
     механизм: scripts/merge-queue.py
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
     - 's@^        env\["GATES_NO_RECHECK"\] = "|".join(n for n, v in known.items() if v\["красна"\])$@        env["GATES_NO_RECHECK"] = ""@'
-    - 's@"--имена", "--очередь", "--читатели-имена",@"--имена", "--читатели-имена",@'
     - 's@"красна": n in master_reds,@"красна": True,@'
     - 's@if v\["sha"\] == anchor and name not in stale})@if v["sha"] == anchor and True})@'
     - 's@^    for match in RED_LINE.finditer(output):$@    for match in ():@'
     мутация_случай:
     - 'М4-1: вторая подача на том же master — код 3, один вызов gates.sh без соло для проба-узла'
-    - 'М4-2: правка чужого скрипта — выбор пуст, влито'
     - 'М4-1з: память — проба-узла зелёна на master'
     - 'М4-1: master тронул файл проверки — память снята, ветка с соло и узнавание заново'
     - 'кр: --json «красные» — проба-первая (один раз), проба-вторая, общий предел'
@@ -16799,7 +16920,7 @@
     - 's@    return own is not None and f in inputs\["probes"\].get(own, ())@    return False@'
     - 's@^    pool = \[c for c in checks if c in regular or check_file(c.words) in inputs\["probes"\]\]$@    pool = regular@'
     - 's@^    if stale:$@    if False:@'
-    - 's@ and check.name not in inputs\["own_only"\]@@'
+    - 's@ and check_file(c.words)}}$@ and False}}@'
     - 's@^    ("читает файл", rule_reads),$@@'
     мутация_случай:
     - 'файл проверки — её имя'
@@ -16809,7 +16930,7 @@
     - 'БОЛЬНОЙ: --поезд, правка библиотеки двери — пробы, названные в входы_проб'
     - 'БОЛЬНОЙ: --поезд, правка библиотеки двери — пробы, названные в входы_проб'
     - 'БОЛЬНОЙ: ключ входы_проб без проверки с таким файлом — код 2 и имя ключа'
-    - 'БОЛЬНОЙ: --очередь — проверку из очередь_без_входов входы механизма не выбирают'
+    - 'БОЛЬНОЙ: прежний ключ очередь_без_входов — проверку входы механизма не выбирают'
     - 'БОЛЬНОЙ: литерал без слеша — путь из сегментов'
   # Граф «кто зовёт» (правило 3, фаза 4): глубина, комментарий не вызов, граф и в --поезд.
   scripts/select-checks.py#calls:
@@ -17498,13 +17619,38 @@
     подмена: из-копии
     корни: [harness]
     мутация:
-    - 's@f"Режим: {harness_modes.current_mode() or .полный.}.{хвост}"@f"{хвост}"@'
+    - 's@f"Режим: {harness_modes.current_mode() or .полный.}.{о_флейках}{хвост}"@f"{о_флейках}{хвост}"@'
     - 's@{harness_modes.current_mode() or .полный.}@{harness_modes.current_mode()}@'
     - 's@{harness_modes.current_mode() or .полный.}@{os.environ.get("HARNESS_MODE") or harness_modes.current_mode() or "полный"}@'
     мутация_случай:
     - 'Р1) в вести «Режим: лёгкий» — из файла, не из окружения'
     - 'Р2) без ключа — «Режим: полный»'
     - 'Р2) без ключа — «Режим: полный» (окружению режим не хозяин)'
+  scripts/test_update_retry_red.py:
+    # update.py: новая красная «после» гоняется ещё раз ОДИН раз; зелёная при повторе — флейк.
+    # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_update_retry_red.py
+    подмена: из-копии
+    корни: [harness]
+    мутация:
+    - 's@flakes.extend(_простить_флейки(проверить, красные_после, красные_до))@pass@'
+    - 's@^    повтор = проверить(только=frozenset(новые))$@    повтор = проверить(только=frozenset(новые)); повтор = проверить(только=frozenset(новые))@'
+    - 's@^    if повтор is None:$@    if повтор is None:\n        return sorted(новые)@'
+    - 's@if повтор\[имя\] <= красные_до\[имя\])@if повтор[имя] == 0)@'
+    - 's@^    повтор = проверить(только=frozenset(новые))$@    повтор = проверить(только=frozenset(красные_после))@'
+    - 's@^    _этап(проверить, "повтор")$@    pass@'
+    - 's@{итог_отката}\.{о_флейках}@{итог_отката}.@'
+    - 's@"флейки": флейки, "откат": прежний@"откат": прежний@'
+    мутация_случай:
+    - 'Ф1) флейк отката не даёт: обновление встало'
+    - 'Ф2) повтор ровно один'
+    - 'Ф4) повтор без итога ничего не прощает — откат'
+    - 'Ф5) до 1, после 2, повтор 1 — флейк, обновление встало'
+    - 'Ф6) повтор — только новой красной'
+    - 'Ф7) повтор — в update-gates-retry.log'
+    - 'Ф8) флейк — в вести отката'
+    - 'Ф8) флейк — в ответе «флейки» отката'
   scripts/test_consent_buttons.py#consent_buttons.py:
     # sender_verdict: без ключа — признак unverified и from.id отправителя.
     механизм: scripts/lib/consent_buttons.py
@@ -17523,7 +17669,7 @@
     подмена: из-копии
     мутация:
     - 's@Он едет сам, без срока.@Он едет сам, на срок до 30 сут.@'
-    - 's@^        "поезд": train_text}$@        }@'
+    - 's@^        "поезд": train_text, "обновление-runner"@        "обновление-runner"@'
     мутация_случай:
     - 'в12к) TEXT[«поезд»] снова называет срок «N сут» вместо «без срока»'
     - 'в10б) consent_buttons.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ («поезд» выпал из TEXT)'
@@ -18391,7 +18537,7 @@
     доказательство: python3 scripts/test_merge_queue_runner.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@call.proc.wait(timeout=RUNNER_BEAT_SECONDS)@call.proc.wait()@'
+    - 's@call.proc.wait(timeout=POLL_SECONDS)@call.proc.wait()@'
     - 's@^        if answer is None:$@        if False:@'
     - 's@^    on_runner = bool(ctx.runner_address) and "ворота" in ctx.runner_kinds$@    on_runner = shadow is not None or bool(ctx.runner_address) and "ворота" in ctx.runner_kinds@'
     - 's@^    here = \[n for n in names if n in here_names\]$@    here = []@'
@@ -18559,13 +18705,13 @@
     - 's@^        alert("--resolve", STALE_KEY)$@        pass@'
     - 's@^    if stale_alarm_open():$@    if True:@'
     - 's@^                       capture_output=True, timeout=30)$@                       timeout=30)@'
-    - 's@Работа: переустановить runner из master: {command}@Команда владельцу (root на runner): {command}@'
+    - 's@Кнопка „обновление-runner“ на якорь @Команда владельцу (root на runner): @'
     мутация_случай:
     - '(а) ровно один зов писателя, ключ runner-entry:stale, снятия нет'
     - '(б2) свежий вход, тревога открыта (журнал) — код 0, один зов --resolve runner-entry:stale'
-    - '(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель не звался'
+    - '(б) свежий вход, тревога не открыта — код 0, sha_якоря master, писатель и проситель не звались'
     - '(г) писатель fails: устаревший вход — исход тот же'
-    - '(а) текст тревоги: работа «переустановить runner из master: cd …», не «Команда владельцу»'
+    - '(а) текст тревоги: хеш master, кнопка «обновление-runner», ни root-команды, ни «Команда владельцу»'
   # Два слоя кода runner: якорь сверяет груз из коммита задания, ступени груза — вне якоря.
   scripts/test_runner_two_layers.py:
     механизм: harness/runner/runner-boot

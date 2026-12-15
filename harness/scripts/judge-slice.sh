@@ -18,6 +18,7 @@ SCRIPTS_REAL="${SCRIPTS_REAL:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}"
 TRAIN_CONFIG="${TRAIN_CONFIG:-harness/config/release-train.yaml}"
 TRAIN_JOURNAL="${TRAIN_JOURNAL:-release-train.jsonl}"
 TRAIN_PREV_PROJECT="${TRAIN_PREV_PROJECT:-}" TRAIN_SLICE_PROJECT="${TRAIN_SLICE_PROJECT:-}"
+TRAIN_SLICE_PACKAGE="${TRAIN_SLICE_PACKAGE:-}"
 TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES=""
 TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
 TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0
@@ -111,21 +112,77 @@ train_selection() { # $1=каталог скриптов $2=журнал вор�
     [ -n "$imena" ] || return 0
     [ "${3:---поезд}" = --поезд ] && { train_reuse_green "$1" "$2" "$imena"; imena=$TRAIN_TO_RUN; [ -n "$imena" ] || return 0; }
     potolok=$(train_ceiling_sec "$(dirname "$1")/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
+    [ "${3:---поезд}" = --поезд ] && runner_has_gates && { train_selection_on_runner "$1" "$2" "$imena" "$potolok"; return; }
     # --всё: тяжёлую пробу, названную во входы_проб, выбор берёт, а без флага gates.sh её не гонит.
     judge_run_named "$1" "$2" "$imena" --всё "$potolok"
+}
+
+# Тот же признак, что у очереди (merge-queue.py): RUNNER_KINDS — виды работ, которые уходят на runner.
+runner_has_gates() { case " ${RUNNER_KINDS:-} " in *" ворота "*) return 0 ;; esac; return 1; }
+
+# Делит выбор по runner.yaml «здесь» (проверки, которые на runner не идут — читают живое дерево; список
+# тот же, что у очереди): строка 1 — гонять здесь, строка 2 — слать на runner. Имена через |.
+runner_split_names() { # $1=файл runner.yaml $2=имена через |
+    python3 -I -c 'import sys, yaml
+try:
+    here = set((yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("здесь") or [])
+except OSError:
+    here = set()
+names = sys.argv[2].split("|")
+print("|".join(n for n in names if n in here))
+print("|".join(n for n in names if n not in here))' "$1" "$2"
+}
+
+# Выбор среза поезда — на runner клиентом remote-run.py ворота (тот же, что у очереди). Недоступен (10) —
+# выбор здесь, вслух; предел (11) — «не дошли» без перегона здесь: он удвоил бы потолок.
+train_selection_on_runner() { # $1=каталог скриптов $2=журнал $3=имена через | $4=потолок, с → 0/1/2
+    local split here there out answer code stage_rc=0 here_rc=0 nachalo stages pkg=()
+    split=$(runner_split_names "$(dirname "$1")/harness/config/runner.yaml" "$3") || return 2
+    here=$(printf '%s\n' "$split" | sed -n 1p) there=$(printf '%s\n' "$split" | sed -n 2p)
+    [ -n "$there" ] || { judge_run_named "$1" "$2" "$3" --всё "$4"; return; }
+    nachalo=$(( $(wc -l < "$2") + 1 ))
+    out=$(mktemp -d) || return 2
+    CLEANUP_DIRS+=("$out")
+    stages=$(python3 -I -c 'import json, sys
+print(json.dumps([{"имя": "выбор", "имена": sys.argv[1].split("|"), "потолок_с": int(float(sys.argv[2]))}], ensure_ascii=False))' "$there" "$4")
+    [ -z "$TRAIN_SLICE_PACKAGE" ] || pkg=(--пакет "$TRAIN_SLICE_PACKAGE")
+    answer=$(python3 -I "$SCRIPTS_REAL/remote-run.py" ворота --основа "$TRAIN_SLICE_PROJECT" \
+             --предмет "$TRAIN_SLICE_PROJECT" --база "$TRAIN_PREV_PROJECT" --ступени "$stages" \
+             --итог-в "$out" ${pkg[@]+"${pkg[@]}"} 2>>"$2"); code=$?
+    case "$code" in
+        0) stage_rc=$(printf '%s' "$answer" | python3 -I -c 'import json, sys
+steps = [s for s in json.load(sys.stdin).get("ступени", []) if s.get("имя") == "выбор"]
+print(steps[0].get("код", 1) if steps else 1)')
+           cat "$out/вывод-выбор.log" >> "$2" 2>/dev/null ;;
+        11) say "потолок runner вышел — выбор среза здесь не перегоняется"; return 2 ;;
+        *) say "$(grep -h 'runner недоступен' "$2" | tail -1)"
+           say "выбор среза — здесь"
+           judge_run_named "$1" "$2" "$3" --всё "$4"; return ;;
+    esac
+    if [ -n "$here" ]; then
+        timeout --kill-after=30 "$4" bash "$1/gates.sh" --только "$here" --всё >> "$2" 2>&1 < /dev/null; here_rc=$?
+        case "$here_rc" in 124|137) return 2 ;; esac
+    fi
+    judge_parse_output "$2" "$nachalo" "$(( stage_rc != 0 ? stage_rc : here_rc ))"
 }
 
 # Прогон названных проверок gates.sh и разбор итога — общий для поезда и очереди: красные, карантин,
 # не прогнанное. JUDGE_GATES_RC — код самих ворот (очередь судит им, поезд — разобранным счётом).
 judge_run_named() { # $1=каталог скриптов $2=журнал ворот $3=имена через | $4=«--всё» или пусто $5=потолок, с (пусто — без своего) → 0 зелёный, 1 красный, 2 не дошли
-    local rc nachalo itog krasnye karantin neprognano imya held=() fresh=() runner=()
+    local rc nachalo runner=()
     [ -z "${5:-}" ] || runner=(timeout --kill-after=30 "$5")
     TRAIN_RED=0
     nachalo=$(( $(wc -l < "$2") + 1 ))
     "${runner[@]}" bash "$1/gates.sh" --только "$3" ${4:+"$4"} >> "$2" 2>&1 < /dev/null; rc=$?
+    case "$rc" in 124|137) JUDGE_GATES_RC=$rc; return 2 ;; esac
+    judge_parse_output "$2" "$nachalo" "$rc"
+}
+
+# Разбор итога ворот из журнала: красные, карантин, не прогнанное. Ставит JUDGE_GATES_RC — код ворот.
+judge_parse_output() { # $1=журнал $2=первая строка итога $3=код ворот → 0 зелёный, 1 красный
+    local rc=$3 itog krasnye karantin neprognano imya held=() fresh=()
     JUDGE_GATES_RC=$rc
-    case "$rc" in 124|137) return 2 ;; esac
-    itog=$(tail -n +"$nachalo" "$2")
+    itog=$(tail -n +"$2" "$1")
     TRAIN_RED=$(printf '%s\n' "$itog" | sed -n 's/^=== итог: зелёных [0-9]*, красных \([0-9]*\).*/\1/p' | tail -1)
     krasnye=$(printf '%s\n' "$itog" | sed -n 's/^  ПЛОХО · \(.*\) (код [0-9]*).*/\1/p' | sort -u)
     karantin=$(printf '%s\n' "$itog" | sed -n 's/^  карантин · \(.*\) — красный, .*/\1/p' | sort -u)
@@ -203,7 +260,7 @@ judge_main() {
         case "$1" in
             --дерево) tree=${2:-}; shift 2 ;;
             --пакет) view=${2:-}; shift 2 ;;
-            --пакет-sha) sha=${2:-}; shift 2 ;;
+            --пакет-sha) sha=${2:-}; TRAIN_SLICE_PACKAGE=$sha; shift 2 ;;
             --журнал) log=${2:-}; shift 2 ;;
             --диапазон) range=${2:-}; shift 2 ;;
             --имена) names=${2:-}; have_names=1; shift 2 ;;

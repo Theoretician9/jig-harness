@@ -2,7 +2,7 @@
 """test_runner_two_layers.py — проба двух слоёв кода runner: неизменный якорь и груз с заданием.
 
 План «вход runner обновляется сам» (каталог задачи, план-вход-сам.md) §2, §4. Якорь (root ставит редко):
-runner-entry, runner-job, runner-collect, runner-setup.sh, runner-boot. Груз (едет с заданием):
+runner-entry, runner-job, runner-collect, runner-setup.sh, runner-boot, runner-update. Груз (едет с заданием):
 runner-prepare, runner-run. Пробы runner-probe-*.sh — ни там, ни там.
 
 Случаи и поломка, которая оставит их ЗЕЛЁНЫМИ (дыра, названная заранее):
@@ -108,7 +108,8 @@ def entry_cases(check, tmp: Path) -> None:
     for name, moved in [("runner-run", False), ("runner-prepare", False),
                         ("runner-probe-limit.sh", False), ("runner-probe-isolation.sh", False),
                         ("runner-entry", True), ("runner-job", True), ("runner-collect", True),
-                        ("runner-setup.sh", True), ("runner-boot", True)]:
+                        ("runner-setup.sh", True), ("runner-boot", True),
+                        ("runner-update", True)]:
         path = code / name
         if not path.is_file():
             check(f"(я) {name} есть в коде runner", True, False)

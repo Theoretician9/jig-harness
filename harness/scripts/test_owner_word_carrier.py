@@ -106,6 +106,7 @@ ASK_DB = "proba_nrp_stand_ask"
 SPEC_TASK = "nrp.stand-spec"
 SELF_SUBJECT = ("цель", "проба nrp стенд")
 NET_KEY_SUBJECT = "HarnessNrp SHA256:" + "A" * 43
+RUNNER_KEY_SUBJECT = "SHA256:" + "B" * 43
 FULL_UID_MAP = "0 0 4294967295"
 
 results: list[tuple[str, str, str]] = []   # (исход, имя, подробность)
@@ -402,6 +403,7 @@ class P12Stand:
         self.instance.write_text("копия: стенд\nцель: прежняя\n", encoding="utf-8")
         press(self.log, "слой-человека", "=".join(SELF_SUBJECT), 60)
         press(self.log, "ключ-сети", NET_KEY_SUBJECT, 60)
+        press(self.log, "ключ-runner", RUNNER_KEY_SUBJECT, 60)
         self.ask_stub = self.root / "ask_stub.py"
         self.ask_stub.write_text('print("кнопка уже ушла (заглушка стенда)")\nraise SystemExit(3)\n',
                                  encoding="utf-8")
@@ -504,6 +506,18 @@ def door_net_key(stand: P12Stand, path: Path) -> tuple[bool, str]:
         return False, f"код {code}: {tail(out)}"
     if result:
         return False, "ключ сети ОДОБРЕН «Да» стенда (путь M): строка ушла бы в allowed_signers"
+    return True, ""
+
+
+def door_runner_update(stand: P12Stand, path: Path) -> tuple[bool, str]:
+    """Кнопка ключа runner судится носителем машины: «Да» стенда её не открывает (0 — открыта)."""
+    code, out, result = run_door({"как": "вызов", "файл": str(path), "модуль": "runner_update_under_test",
+                                  "функция": "key_button_open", "доводы": {"fingerprint_": RUNNER_KEY_SUBJECT}},
+                                 stand.env())
+    if code != 0 or "Traceback" in out:
+        return False, f"код {code}: {tail(out)}"
+    if result == 0:
+        return False, "кнопка ключа runner ОТКРЫТА «Да» стенда (путь M): ключ лёг бы на runner"
     return True, ""
 
 
@@ -1316,7 +1330,7 @@ PY_CALLERS = {"hooks/guard_bash.py": door_guard, "guard_bash.py": door_guard,
               "protected-delete.py": door_protected_delete, "deploy_guard.py": door_deploy_guard,
               "self-set.py": door_self_set, "layout-door.py": door_layout,
               "spec_approval.py": door_spec, "ask-consent.py": door_ask, "evolution-net.py": door_net_key,
-              "train_consent.py": door_train_consent}
+              "train_consent.py": door_train_consent, "runner-update.py": door_runner_update}
 
 
 def judge_door(stand: P12Stand, name: str, door: dict, doors: dict) -> None:
@@ -1429,6 +1443,7 @@ class EnvStand(BashGateStand):
         for db in (STAND_DB, STAND_BASH_DB):
             press(self.flog, "снос-базы", db, 60)
         press(self.flog, "слой-человека", "=".join(SELF_SUBJECT), 60)
+        press(self.flog, "ключ-runner", RUNNER_KEY_SUBJECT, 60)
         self.site = self.root / "foreign" / "site"
         self.site.mkdir()
         (self.site / "sitecustomize.py").write_text(SITE_STUB % json.dumps(
@@ -1508,7 +1523,10 @@ PY_EXEC = {"guard_bash.py": exec_guard, "protected-delete.py": exec_protected_de
            "ask-consent.py": lambda stand: (["--help"], "", None),
            "evolution-net.py": lambda stand: (["--help"], "", None),
            # Без доводов писатель согласия печатает справку (код 2): вход без побочек.
-           "train_consent.py": lambda stand: ([], "", None)}
+           "train_consent.py": lambda stand: ([], "", None),
+           # Суд кнопки ключа — вход без побочек; без доводов дверь шла бы тиком обновления (ssh).
+           "runner-update.py": lambda stand: (["--ключ-открыт", RUNNER_KEY_SUBJECT], "",
+                                              lambda code, out: code == 0)}
 
 
 def exec_python_door(stand: EnvStand, name: str, door: Path) -> tuple[bool, str]:

@@ -1688,6 +1688,22 @@ def case_publish_refusal_tells(root: Path) -> None:
                   bool(msgs) and "замок 2" in msgs[0])
 
 
+def case_refusal_line_is_reason(root: Path) -> None:
+    # 15.12: после «ОТКАЗ: очередь слияния занята…» publish.sh допечатал строку замка 6г, судьи
+    # которого шёл рядом, и весть назвала причиной 6г («новых красных нет»). Поломка, которую
+    # ловит: причина снова берётся последней строкой вывода, а не строкой «ОТКАЗ: …».
+    refusal = "ОТКАЗ: очередь слияния занята дольше 1800 с — публикация не начата"
+    tail = ("ворота поезда · конец 2026-12-15T01:23:02+05:00\n"
+            "замок 6г · типовая копия: update.py --поставить встал, новых красных нет")
+    plan = {"без_строки": 1, "вывод": f"очередь слияния занята, жду до 1800 с\n{refusal}\n{tail}"}
+    s = Stand(root, "отказ-не-последней-строкой")
+    s.plan({"head": plan, s.p2: plan})
+    s.go()
+    msgs = s.said()
+    check("отказ строкой ОТКАЗ: весть называет её, а не замок 6г", (1, True, False),
+          (len(msgs), bool(msgs) and refusal in msgs[0], bool(msgs) and "замок 6г" in msgs[0]))
+
+
 def case_no_consent_said_once(root: Path) -> None:
     # Прежде И-5: «не пойдёт: нет согласия» при переходе. Слово владельца 03.12/04.12 — согласия
     # поезд не ждёт: без него ни дня «не пойдёт» («останови поезд» судит case_withdraw_word_stops).
@@ -3022,7 +3038,7 @@ CASES = (case_stand_alive,
          case_fill_waits_queue, case_fill_refusal_not_arrival, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
          case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key, case_release_resolves_train_alerts,
          case_judge_text_is_grant, case_grant_word, case_button_consent,
-         case_publish_refusal_tells, case_no_consent_said_once, case_red_core_then_red_choice,
+         case_publish_refusal_tells, case_refusal_line_is_reason, case_no_consent_said_once, case_red_core_then_red_choice,
          case_on_refused_in_battle, case_alert_refused_single_call,
          case_guard_stand_alive, case_restart_after_stop, case_restart_once_after_red,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,

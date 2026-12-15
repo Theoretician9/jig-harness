@@ -10,6 +10,7 @@
     откладывается до стадии commit-msg (код 0, слово «commit-msg» в выводе);
   * commit-msg: трейлер называет wip-карточку со спекой и ревью — код 0;
     трейлер называет карточку без spec: — код 1, отказ про spec:;
+    трейлер называет карточку в plan — код 1, отказ называет её статус;
     трейлера нет — код 1, отказ называет число wip и дверь «Dev-Map: <id>»;
   * одна wip без трейлера — судится на pre-commit, как прежде;
   * очередь слияний (commit-msg нет): трейлеры ветки приходят переменной
@@ -164,8 +165,8 @@ def gate_cases():
                 (pre, second, "spec:" in out and "hr.w2" in out))
 
     pre, second, out = run(five_wip(), "правка\n\nDev-Map: hr.p\n")
-    cases.check("Т-4 трейлер на карточку в plan — задача не названа: commit-msg 1, «wip — 5»",
-                (0, 1, True), (pre, second, "wip — 5" in out))
+    cases.check("Т-4 трейлер на карточку в plan: commit-msg 1, «карточка hr.p в статусе plan»",
+                (0, 1, True), (pre, second, "карточка hr.p в статусе plan" in out))
 
     pre, _, out = run([card("hr.w1"), card("hr.p", "plan")], "", commit_msg=False)
     cases.check("Т-5 одна wip без трейлера — суд на pre-commit, как прежде: код 0, «hr.w1: крупная»",

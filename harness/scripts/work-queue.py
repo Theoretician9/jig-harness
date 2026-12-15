@@ -249,15 +249,38 @@ def активное_направление() -> str:
 }
 
 
-def настройки(путь: str | Path | None = None) -> dict:
-    """Данные порядка. Нет файла — умолчания, а не отказ: прибор не гейт."""
+# План работ — данные ЭТОЙ установки (id её карточек), как dev-map.yaml: лежит в
+# корне проекта, который в пакет не отображается. В queue.yaml (файл пакета) план
+# уехал бы в публичную сборку — замок 6 publish.sh остановил поезд.
+ПЛАН_РАБОТ = Path(__file__).resolve().parent.parent / "work-plan.yaml"
+
+
+def план_работ(путь: str | Path | None = None) -> list:
+    """Фазы плана из work-plan.yaml. Нет файла — плана нет: у копии свой или никакого."""
+    try:
+        данные = yaml.safe_load(Path(путь or ПЛАН_РАБОТ).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    return данные.get("план_работ") or []
+
+
+def настройки(путь: str | Path | None = None, план: str | Path | None = None) -> dict:
+    """Данные порядка. Нет файла — умолчания, а не отказ: прибор не гейт.
+
+    План — из work-plan.yaml: живой, когда путь не назван, иначе только названный
+    `план` (стенд с чужим queue.yaml не должен подхватить живой план). Раздел
+    `план_работ`, оставшийся в queue.yaml копии из прежнего пакета, не читается.
+    """
     файл = Path(путь) if путь else (Path(__file__).resolve().parent.parent
                                     / "harness" / "config" / "queue.yaml")
     итог = dict(НАСТРОЙКИ_ПО_УМОЛЧАНИЮ)
+    if план or not путь:
+        итог["план_работ"] = план_работ(план)
     try:
         свои = yaml.safe_load(файл.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return итог
+    свои.pop("план_работ", None)
     итог.update({к: v for к, v in свои.items() if v is not None})
     итог["веса"] = {**НАСТРОЙКИ_ПО_УМОЛЧАНИЮ["веса"], **(свои.get("веса") or {})}
     return итог
@@ -520,7 +543,7 @@ def importance_class(card: dict, cfg: dict) -> int:
 
 
 def фазы_плана(наст: dict) -> dict[str, tuple[int, str]]:
-    """{id: (номер фазы с 1, имя фазы)} из раздела `план_работ` queue.yaml.
+    """{id: (номер фазы с 1, имя фазы)} из раздела `план_работ` настроек (work-plan.yaml).
 
     Карточка, названная в двух фазах, стоит в первой: план делается по фазам.
     """

@@ -110,7 +110,6 @@ def main() -> int:
               (0, "альфа"), run(live, *touched, "--поезд")[:2])
         check("нет gates-live.yaml — --поезд как прежде", (0, "альфа|бета"),
               run(plain, *touched, "--поезд")[:2])
-        check("--очередь живое: не вычитает", (0, "альфа|бета"), run(live, *touched, "--очередь")[:2])
         check("без ключа режима живое: не вычитает", (0, "альфа|бета"), run(live, *touched)[:2])
         check("--поезд: тяжёлая из входы_проб в живое: — вычтена", (0, "дельта"),
               run(live, "--файлы", "scripts/lib/door.py", "--имена", "--поезд")[:2])
@@ -136,7 +135,7 @@ def main() -> int:
         check("живое: не список — код 2", 2, run(not_list, *touched, "--поезд")[0])
         code, _, err = run(no_reason, *touched, "--живое")
         check("«выпуск:» без причины — код 2 и имя", (2, True), (code, "бета" in err))
-        check("--очередь живое: не читает (битый файл — не отказ)", 0, run(broken, *touched, "--очередь")[0])
+        check("без ключа режима живое: не читает (битый файл — не отказ)", 0, run(broken, *touched)[0])
 
     print("── боевое дерево ──")
     real = ("--файлы", "scripts/tasks-from-channel.py", "--имена")
@@ -150,10 +149,10 @@ def main() -> int:
     check("БОЛЬНОЙ боевое: «указания» не в выборе среза", (0, False), (code, "указания" in out.split("|")))
     code, out, _ = run(LIVE_ROOT, "--файлы", "scripts/check-external-callers.py", "--имена", "--живое")
     check("боевое: спорная «внешние вызовы» (дверь выпуск:) — в живой выборке", (0, "внешние вызовы"), (code, out))
-    code, out, _ = run(LIVE_ROOT, "--файлы", "scripts/publish.sh", "--очередь")
+    code, out, _ = run(LIVE_ROOT, "--файлы", "scripts/publish.sh")
     rows = out.splitlines()
     # Счёт строк не судим: новая проверка, задетая publish.sh, — не поломка вычитания.
-    check("боевое: --очередь по publish.sh несёт «двери согласия» и «слово владельца: носитель»",
+    check("боевое: выбор очереди по publish.sh несёт «двери согласия» и «слово владельца: носитель»",
           (0, True, True), (code, any(r.startswith("двери согласия ←") for r in rows),
                             any(r.startswith("слово владельца: носитель ←") for r in rows)))
 

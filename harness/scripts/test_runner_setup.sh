@@ -31,7 +31,8 @@
 #    на сервере нет — это судит проба сервера (T5 шаг 4).
 #  5 «sudoers: одна строка». Зелёный, если visudo -cf не зовётся (в DESTDIR его
 #    нет); это видно только на сервере.
-#  6 «40-runner.conf» — Match User runner и четыре правила. Зелёный при правилах
+#  6 «40-runner.conf» — Match User runner и четыре правила; у Match User root файлы ключей —
+#    ответ подставного sshd -T плюс runner_keys (чужие ключи root не отваливаются). Зелёный при правилах
 #    ВНЕ блока Match (вторая строка Match до них): порядок судится грубо — правило
 #    после строки Match.
 #  7 «runner.slice» — пять потолков. Зелёный при лишнем ключе, ослабляющем
@@ -82,8 +83,11 @@ seed() {
     printf '%s\n' 'root:x:0:' 'sudo:x:27:ubuntu' 'docker:x:112:agent' 'agent:x:1001:' \
         'harness-panel:x:988:agent' 'ubuntu:x:1000:' > "$D/etc/group"
 }
+# Подставной sshd -T: у root на сервере свой файл ключей чужой копии — блок Match User root его сохраняет.
+mkdir -p "$T/bin"
+printf '#!/bin/sh\necho "authorizedkeysfile /etc/sample-27/keys/%%u .ssh/authorized_keys"\n' > "$T/bin/sshd"; chmod +x "$T/bin/sshd"
 tree_hash() { (cd "$D" && find . -printf '%p %m %s\n' | LC_ALL=C sort && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16; }
-install_once() { DESTDIR="$D" RUNNER_SRC="$SRC" bash "$SETUP" > "$T/setup.log" 2>&1; echo $?; }
+install_once() { PATH="$T/bin:$PATH" DESTDIR="$D" RUNNER_SRC="$SRC" bash "$SETUP" > "$T/setup.log" 2>&1; echo $?; }
 
 # 1
 if [ ! -f "$SETUP" ]; then
@@ -118,6 +122,9 @@ for rule in 'AuthorizedKeysFile /etc/ssh/runner_keys/%u' 'DisableForwarding yes'
     got=$(awk -v r="$rule" '{$1=$1} $0=="Match User runner"{m=1; next} /^Match /{m=0} m && $0==r{c++} END{print c+0}' "$C" 2>/dev/null)
     check "40-runner.conf: «$rule» под Match User runner" 1 "${got:-0}"
 done
+check "40-runner.conf: файлы ключей root — из sshd -T и runner_keys" \
+    "AuthorizedKeysFile /etc/sample-27/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" \
+    "$(awk '{$1=$1} $0=="Match User root"{m=1; next} /^Match /{m=0} m && /^AuthorizedKeysFile /' "$C" 2>/dev/null)"
 check "40-runner.conf: Match User runner один" 1 "$(grep -c '^[[:space:]]*Match User runner[[:space:]]*$' "$C" 2>/dev/null || true)"
 # 7
 S="$D/etc/systemd/system/runner.slice"
@@ -197,7 +204,7 @@ mkdir -p "$T/three/config" "$T/three-root/etc"
 cp -a "$SRC" "$T/three/runner"
 sed 's/^\(  всего:\).*/\1 3/' "$SRC/../config/runner.yaml" > "$T/three/config/runner.yaml"
 cp "$T/before/etc/passwd" "$T/before/etc/group" "$T/before/etc/fstab" "$T/three-root/etc/"
-DESTDIR="$T/three-root" RUNNER_SRC="$T/three/runner" bash "$SETUP" > "$T/three.log" 2>&1
+PATH="$T/bin:$PATH" DESTDIR="$T/three-root" RUNNER_SRC="$T/three/runner" bash "$SETUP" > "$T/three.log" 2>&1
 check "три места — три коробки" "runner-s1 runner-s2 runner-s3" \
     "$(awk -F'\t' '$1=="user" && $2 ~ /^runner-s[0-9]+$/ {print $2}' "$T/three-root/.runner-setup-manifest" | tr '\n' ' ' | sed 's/ $//')"
 for i in $(seq 1 "$SEATS"); do

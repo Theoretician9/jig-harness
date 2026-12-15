@@ -831,19 +831,18 @@ def case_slots() -> None:
 # ═════════════════════════ Task 3: ритм, будильник, запуск ═════════════════════════
 
 def case_k1_start() -> None:
-    section("К-1(б): холодный старт на удвоенных боевых реестрах ≤ 3,0 с ЦП")
+    section("К-1(б): холодный старт на боевых реестрах ≤ 3,0 с ЦП")
     if not (LIVE_MECHANISMS.is_file() and LIVE_DEVMAP.is_file()):
         path_bad(f"нет копий для стенда: {LIVE_MECHANISMS} или {LIVE_DEVMAP}")
         return
     stand = Stand("k1-start")
-    # Боевые реестры дважды подряд (текстом: у списка механизмов — вдвое больше
-    # записей, у карты повтор ключей разбирается до конца): одна копия 22.11 —
-    # 870 и 919 КБ, и yaml.safe_load на них стоит 3,0 с ЦП, ровно у порога, так
-    # что мутация К-1(б) то краснела, то нет. Двойной объём — запас на рост
-    # реестров (ветка 19c5ba51 добавляет +712 строк механизмов) и ясный красный.
+    # Боевые реестры одной копией: порог судит настоящий холодный старт. Удвоение
+    # было запасом на рост, пока реестры были малы; к 15.12 они сами выросли
+    # вдвое (1,16 и 1,84 МБ), и удвоенные стоили 4,1–4,3 с ЦП при чистом коде.
+    # Одна копия — 2,2–2,3 с, yaml.SafeLoader вместо CSafeLoader — 10–13 с:
+    # мутация К-1(б) красная с запасом. Рост реестров за 3,0 с — уже живая беда.
     for source, target in ((LIVE_MECHANISMS, stand.mechanisms), (LIVE_DEVMAP, stand.devmap)):
-        text = source.read_text(encoding="utf-8")
-        target.write_text(text + "\n" + text, encoding="utf-8")
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     stand.touch_all()
     state = stand.state_file()
     for title, keep_state in (("без файла состояния", False), ("с файлом состояния", True)):
@@ -2719,13 +2718,13 @@ def case_r5_no_parts() -> None:
           f"самотест без реестра — {why(proc)}; вывод {proc.stdout.strip()[-200:]!r}")
 
     # К-1 круга 5: разбор mechanisms.yaml (~1 МБ) уходит из старта — на его месте каталог,
-    # и сборщик, что его открывает, падает. Карта — удвоенная боевая, суток в журналах нет.
+    # и сборщик, что его открывает, падает. Карта — боевая (почему не удвоенная — К-1(б)),
+    # суток в журналах нет.
     cold = Stand("r5-cold-start")
     cold.mechanisms.unlink()
     cold.mechanisms.mkdir()
     if LIVE_DEVMAP.is_file():
-        text = LIVE_DEVMAP.read_text(encoding="utf-8")
-        cold.devmap.write_text(text + "\n" + text, encoding="utf-8")
+        cold.devmap.write_text(LIVE_DEVMAP.read_text(encoding="utf-8"), encoding="utf-8")
     cold.touch_all()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.perf_counter()

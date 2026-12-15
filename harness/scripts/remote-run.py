@@ -160,8 +160,9 @@ class MasterEntry(NamedTuple):
     cargo_sha: str   # хеш груза: он едет с заданием и исполняется в коробке
 
 
-def master_entry(project: Path) -> MasterEntry:
-    """Хеши якоря и груза harness/runner/ ЗДЕШНЕГО master: runner ставится из master, не из рабочего дерева."""
+def master_entry(project: Path, ref: str = "master") -> MasterEntry:
+    """Хеши якоря и груза harness/runner/ ЗДЕШНЕГО master (или коммита ref): runner ставится из истории,
+    не из рабочего дерева."""
     def git(*args: str) -> bytes:
         done = subprocess.run(["git", "-C", str(project), *args], capture_output=True)
         if done.returncode:
@@ -170,7 +171,7 @@ def master_entry(project: Path) -> MasterEntry:
         return done.stdout
     # Вход хеширует только обычные файлы каталога: подкаталог или ссылка разошлись бы с ним навсегда.
     entry = entry_module()
-    commit = git("rev-parse", "master").decode().strip()
+    commit = git("rev-parse", ref).decode().strip()
     entries = [e.split("\t", 1) for e in git("ls-tree", "-z", commit, f"{RUNNER_DIR}/").decode().split("\0") if e]
     names = [name for meta, name in entries if meta.split()[:2] in (["100644", "blob"], ["100755", "blob"])
              and Path(name).name in (*entry.ANCHOR, *entry.CARGO)]
@@ -234,16 +235,29 @@ def alert(*args: str) -> None:
         pass
 
 
+ASK_CONSENT = "scripts/ask-consent.py"
+
+
+def ask_update_button(d: Door, commit: str) -> None:
+    """Кнопка «обновление-runner» владельцу; отказ просителя исход «готов» не меняет."""
+    asker = os.environ.get("RUNNER_ENTRY_ASK") or str(config.корень_дерева(__file__) / ASK_CONSENT)
+    try:
+        subprocess.run([sys.executable, asker, "--вид", "обновление-runner", "--предмет-двери", commit,
+                        "--репо", str(d.project), "--почему", "вход runner устарел: sha_якоря ≠ master"],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def alarm_stale(d: Door, why: StaleEntry, expected: str) -> None:
-    # Вход ставит только root на runner (Р-23). Тревога — работа для того, у кого есть ключ root,
-    # а не вопрос владельцу: одна строка команды, без поиска причины.
-    host = d.address.split("@")[-1]
-    command = (f"cd {d.project} && git archive master harness/runner harness/config/runner.yaml | "
-               f"ssh root@{host} 'D=$(mktemp -d) && tar -x -C $D && bash $D/harness/runner/runner-setup.sh'")
+    # Вход ставит на runner служба панели после «Да» владельца (S-01): владельцу — кнопка, не root-команда.
+    commit = master_entry(d.project).commit
+    ask_update_button(d, commit)
     alert("--key", STALE_KEY, "--watcher", "runner-entry",
-          "--title", "Вход runner устарел: обновить от root на втором сервере",
-          "--text", f"{why}. Ждёт хеш master {expected[:12]}. Работа: переустановить runner из master: {command}. "
-                    "После неё «remote-run.py готов» отдаёт этот sha_якоря; тревога снимется сама.")
+          "--title", "Вход runner устарел: ждёт кнопки владельца",
+          "--text", f"{why}. Ждёт хеш master {expected[:12]}. Кнопка „обновление-runner“ на якорь "
+                    f"{expected[:12]} (коммит {commit[:12]}) ушла владельцу; после „Да“ обновит панель. "
+                    "После этого «remote-run.py готов» отдаёт этот sha_якоря; тревога снимется сама.")
 
 
 def stale_alarm_open() -> bool:
@@ -302,6 +316,7 @@ class Request(NamedTuple):
     range_base: str
     stages: list
     out_dir: Path | None  # None — итог не распаковывается (тень, соло-перегон)
+    package: str = ""     # sha пакета; "" — HEAD пакета (очередь), поезд судит свой срез
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -343,13 +358,13 @@ def check_secrets(*args: str, cwd: Path | None = None) -> bool:
                           env=clean_git_env()).returncode == 0
 
 
-def package_head(d: Door) -> str:
+def package_head(d: Door, sha: str = "") -> str:
     """HEAD пакета без проверки чистоты. Здешний судья (slot_command) судит вид пакета на HEAD, а грязь
     в пакете — чужие неслитые правки, которые по порядку работы лежат там всегда (sync_package пишет
     пакет, не коммитя): отказ по грязи не пускал бы на runner почти никогда."""
     if not (d.package / ".git").exists():
         raise Unavailable(f"пакет не найден: {d.package}")
-    return git_out(d.package, "rev-parse", "--verify", "HEAD^{commit}")
+    return git_out(d.package, "rev-parse", "--verify", f"{sha or 'HEAD'}^{{commit}}")
 
 
 def push_refs(d: Door, repo: Path, name: str, refs: dict[str, str]) -> None:
@@ -615,7 +630,7 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     tree = req.tree or d.project
     master = master_entry(d.project)
     answer = ready(d, master)
-    package_sha = package_head(d)
+    package_sha = package_head(d, req.package)
     subject = req.subject
     if not subject:
         subject = take_snapshot(tree)
@@ -736,6 +751,7 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     if kind == "ворота":
         parser.add_argument("--тень", action="store_true")
         parser.add_argument("--итог-в")
+        parser.add_argument("--пакет", default="")
         for name in ("основа", "предмет", "база"):
             parser.add_argument(f"--{name}", required=True)
     else:
@@ -748,7 +764,7 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     stages = json.loads(args["ступени"]) if args["ступени"] else []
     out_dir = Path(args["итог_в"]) if args["итог_в"] else None
     if kind == "ворота":
-        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir), shadow
+        return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir, args["пакет"]), shadow
     tree = Path(args["дерево"])
     head = git_out(tree, "rev-parse", "HEAD")
     return Request(kind, tree, head, "", head, stages, out_dir), shadow

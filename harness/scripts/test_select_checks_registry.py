@@ -15,7 +15,7 @@
 Ключ без проверки с таким файлом и нечитаемый реестр — код 2: «не прочитали» не равно «пусто».
 
 Стенд — make_stand модуля плюс своя проверка-сверщик и два своих реестра. Выбор зовётся так
-же, как его зовёт очередь (merge-queue.py: --корень --имена --очередь --файлы).
+же, как его зовёт очередь (merge-queue.py: --корень --имена --файлы).
 
 Дверь мутаций: SELECT_CHECKS — путь судимого select-checks.py (мутировать КОПИЮ).
 Код возврата: 0 — зелёная, 1 — красная.
@@ -99,7 +99,7 @@ def stand(sc, base: Path, name: str, train_tail: str) -> Path:
 
 def queue_pick(root: Path, *files: str) -> tuple[int, list, str]:
     """Вызов, как у очереди: код, имена через «|», stderr."""
-    proc = subprocess.run([sys.executable, str(SUBJECT), "--корень", str(root), "--имена", "--очередь",
+    proc = subprocess.run([sys.executable, str(SUBJECT), "--корень", str(root), "--имена",
                            "--файлы", *files], capture_output=True, text=True)
     return proc.returncode, [n for n in proc.stdout.strip().split("|") if n], proc.stderr
 

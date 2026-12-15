@@ -321,12 +321,26 @@ def train_text(request: dict, secrets_dir: str, ttl: int) -> str:
             f"Снять согласие: «останови поезд». Кнопка действует {ttl_phrase(ttl)}.")
 
 
+def runner_update_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    commit = str(request["цель"])
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    return (f"Обновить вход runner (второй сервер) из master, коммит {commit[:12]}? Служба панели отправит туда "
+            f"harness/runner и runner.yaml этого коммита; ключ прогонов не меняется.\n"
+            f"{why}\nКнопка действует {ttl_phrase(ttl)}.")
+
+
+def runner_key_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    return (f"Поставить на runner ключ обновления службы панели {request['цель']}? Один заход прежним ключом; "
+            f"дальше runner обновляется только кнопкой.\n{why}\nКнопка действует {ttl_phrase(ttl)}.")
+
+
 # Текст по виду: ключи — ВИДЫ_СОГЛАСИЯ.
 TEXT = {"удаление": delete_text, "пуш": push_text, "выкат": deploy_text,
         "публикация": publish_text, "спека": spec_text, "снос-базы": drop_text,
         "перепись": rewrite_text, "слой-человека": layer_text, "ключ-сети": net_key_text,
         "собеседник": speaker_text,
-        "поезд": train_text}
+        "поезд": train_text, "обновление-runner": runner_update_text, "ключ-runner": runner_key_text}
 
 
 def message_text(request: dict, secrets_dir: str, ttl: int) -> str:
@@ -345,12 +359,15 @@ def unsent(log: Path, secrets_dir: str) -> list[dict]:
     for request in read_rows(log / REQUESTS):
         nonce = request.get("nonce")
         kind = request.get("вид", owner_word.ВИД_ПО_УМОЛЧАНИЮ)
-        ttl = owner_word.срок_кнопки_мин(kind)
         if not nonce or not request.get("цель") or nonce in seen:
             continue
         seen.add(nonce)
         age = minutes_since(request.get("ts"))
-        if last_sent(buttons, nonce) or decided(buttons, nonce) or age is None or age > ttl:
+        if last_sent(buttons, nonce) or decided(buttons, nonce) or age is None:
+            continue
+        # Срок читает harness.conf (~40 мс разбора) — только у запроса, который ещё ждёт.
+        ttl = owner_word.срок_кнопки_мин(kind)
+        if age > ttl:
             continue
         if kind not in owner_word.ВИДЫ_СОГЛАСИЯ:
             print(f"запрос {nonce[:8]}: незнакомый вид «{kind}» — не отправлен", file=sys.stderr)

@@ -180,11 +180,14 @@ if [ -n "$base" ] && [ "$head_now" != "$base" ] && { [ "$paths" = 0 ] || [ "$inc
     fi
 fi
 
-# Подано: сообщение после той же очистки, что у committed (см. ниже).
+# Подано: сообщение после той же очистки, что у committed (см. ниже). Трейлер
+# Pipeline-Door дописывает хук commit-msg, когда коммит прошёл дверью пайплайна
+# (check-pipeline.py): он не расхождение, и сверка его не видит с обеих сторон.
+clean_msg() { grep -v '^Pipeline-Door: ' | git stripspace --strip-comments; }
 if [ -n "$msg_file" ]; then
-    submitted=$(git stripspace --strip-comments < "$msg_file" 2>/dev/null)
+    submitted=$(clean_msg < "$msg_file" 2>/dev/null)
 else
-    submitted=$(printf '%s\n\n' "${msg_texts[@]}" | git stripspace --strip-comments)
+    submitted=$(printf '%s\n\n' "${msg_texts[@]}" | clean_msg)
 fi
 
 before=$(git rev-parse -q --verify HEAD || true)
@@ -219,7 +222,7 @@ else
 fi
 
 for c in $candidates; do
-    committed=$(git log -1 --format=%B "$c" | git stripspace --strip-comments)
+    committed=$(git log -1 --format=%B "$c" | clean_msg)
     [ "$committed" = "$submitted" ] && { sync_shared_index "$c"; exit 0; }
 done
 

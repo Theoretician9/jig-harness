@@ -6,7 +6,8 @@
 вписан — 442 plan-карточки шли порядком строк файла. Два источника «что
 дальше». Стратегия владельца: «план — шаг за шагом до пустой карты».
 
-Контракт (раздел `план_работ` в harness/config/queue.yaml):
+Контракт (раздел `план_работ` в work-plan.yaml в корне проекта — данные ЭТОЙ
+установки, как dev-map.yaml; в пакет и публичную сборку не едет):
   1. карточка фазы плана идёт раньше любой карточки хвоста того же яруса,
      при любой важности и свежести хвоста;
   2. фаза k раньше фазы k+1 при любой важности; внутри фазы — прежний вес;
@@ -14,8 +15,12 @@
   4. закрытая и беклог-карточка плана в порядок не входит (план работу не
      воскрешает); «почему» называет фазу;
   5. без раздела — прежний порядок по весу;
-  6. живая карта и живой queue.yaml (копии): первые 10 мест без сигналов
-     выше плана — первая фаза, номера фаз не убывают.
+  6. живая карта и живой план (копии): первые 10 мест без сигналов
+     выше плана — первая фаза, номера фаз не убывают;
+  7. план не едет в пакет: work-plan.yaml не отображается в пакет, в
+     queue.yaml (файл пакета) нет ни раздела плана, ни id карточек карты;
+     раздел `план_работ`, оставшийся в queue.yaml копии, порядок не читает;
+  8. живой `work-queue.py dev-map.yaml --порядок` называет фазу плана.
 
 Модуль берётся из WQ_SCRIPT (дверь для копии под мутацией), по умолчанию —
 соседний `work-queue.py`. Живая карта копируется во временный каталог.
@@ -26,7 +31,9 @@
 """
 import importlib.util
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -113,10 +120,11 @@ def case_live_copy():
     try:
         shutil.copy2(ROOT / "dev-map.yaml", stand / "dev-map.yaml")
         shutil.copy2(ROOT / "harness" / "config" / "queue.yaml", stand / "queue.yaml")
+        shutil.copy2(ROOT / "work-plan.yaml", stand / "work-plan.yaml")
         data = yaml.safe_load((stand / "dev-map.yaml").read_text(encoding="utf-8"))
-        наст = wq.настройки(stand / "queue.yaml")
+        наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
         plan = наст.get("план_работ") or []
-        assert len(plan) >= 2, f"в queue.yaml фаз плана {len(plan)}"
+        assert len(plan) >= 2, f"в work-plan.yaml фаз плана {len(plan)}"
         phase = {ид: n for n, ф in enumerate(plan, 1) for ид in ф.get("задачи") or []}
         places = wq.порядок(data, "", наст, {}, {}, без_потолка=True, внешние={})
         signals = ("внимание владельца", "провалила проверку", "тревога сторожа")
@@ -133,8 +141,46 @@ def case_live_copy():
         shutil.rmtree(stand, ignore_errors=True)
 
 
+def case_plan_not_in_package():
+    compare_path = ROOT / "scripts" / "compare-with-package.py"
+    spec = importlib.util.spec_from_file_location("compare_plan", compare_path)
+    compare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    assert compare.место_в_пакете("work-plan.yaml") is None, "work-plan.yaml едет в пакет"
+    text = (ROOT / "harness" / "config" / "queue.yaml").read_text(encoding="utf-8")
+    assert "план_работ" not in (yaml.safe_load(text) or {}), "в queue.yaml раздел план_работ"
+    data = yaml.safe_load((ROOT / "dev-map.yaml").read_text(encoding="utf-8"))
+    card_ids = {t.get("id") for line in data.get("lines") or [] for t in line.get("tasks") or []}
+    assert len(card_ids) > 100, f"карта разобрана пустой: {len(card_ids)} id"
+    found = sorted(set(re.findall(r"hr\.[\w.-]+", text)) & card_ids)
+    assert not found, f"в queue.yaml id карточек: {found[:3]}"
+
+
+def case_queue_plan_ignored():
+    stand = Path(tempfile.mkdtemp(prefix="test-wq-plan-"))
+    try:
+        (stand / "queue.yaml").write_text(yaml.safe_dump({"план_работ": PLAN}, allow_unicode=True),
+                                          encoding="utf-8")
+        наст = wq.настройки(stand / "queue.yaml")
+        assert not wq.фазы_плана(наст), "план прочитан из queue.yaml"
+        (stand / "work-plan.yaml").write_text(yaml.safe_dump({"план_работ": PLAN}, allow_unicode=True),
+                                              encoding="utf-8")
+        наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
+        assert wq.фазы_плана(наст).get("hr.f1") == (2, "Ф1 тормоза"), wq.фазы_плана(наст)
+    finally:
+        shutil.rmtree(stand, ignore_errors=True)
+
+
+def case_live_order_names_phase():
+    done = subprocess.run([sys.executable, str(SCRIPT), str(ROOT / "dev-map.yaml"), "--порядок"],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-300:]
+    assert "план: П0" in done.stdout, done.stdout[-400:]
+
+
 CASES = [case_plan_beats_tail, case_phase_order, case_signals_above_plan,
-         case_closed_not_revived, case_no_plan_by_weight, case_live_copy]
+         case_closed_not_revived, case_no_plan_by_weight, case_live_copy,
+         case_plan_not_in_package, case_queue_plan_ignored, case_live_order_names_phase]
 
 
 def main() -> int:
