@@ -972,8 +972,22 @@ typical_taken() { # $1=прошлое $2=сборка → 0 итог взят (6
     say "замок 6г · взят итог постоянного прогона ${found:0:8} от ${found#*|}"
 }
 
+# Отказ 6г: причина и хвост вывода судьи — в строку отказа и в находки журнала поезда. Разбор отказа
+# 15.12 21:24: поезд записал только «publish.sh: чек-лист», вывода судьи не было нигде.
+TYPICAL_TAIL_BYTES=2000
+typical_refusal() { # $1=код судьи $2=вывод → строка «код N: причина», затем хвост вывода ≤ TYPICAL_TAIL_BYTES
+    local reason
+    reason=$(printf '%s\n' "$2" | grep -E '^ *типовая копия: (стенд не собрался|update.py --поставить не поставил|новая красная|итог самопроверки не прочитан)' | head -1)
+    [ -n "$reason" ] || reason=$(printf '%s\n' "$2" | grep -v '^[[:space:]]*$' | tail -1)
+    reason="${reason#"${reason%%[![:space:]]*}"}"
+    printf 'код %s: %s\n' "$1" "${reason:-судья 6г кончился без вывода}" | cut -c1-300
+    printf '%s' "$2" | tail -c "$TYPICAL_TAIL_BYTES"
+}
+# Строки шагов судьи (секунды, превышение срока) — наружу при любом исходе: срок — сигнал поезду.
+typical_step_lines() { printf '%s\n' "$1" | grep -E '^типовая копия: (шаг «|превышение срока: )' | sed 's/^/замок 6г · /'; }
+
 lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
-    local sborka="$1" vyvod proshloe slovo
+    local sborka="$1" vyvod proshloe slovo rc live
     if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
         printf '%s типовая копия (6г) пропущена по слову владельца «%s»\n' \
             "$(date -Is)" "$slovo" >> "$LOG_DIR/publish.log"
@@ -982,14 +996,18 @@ lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
         proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
         git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
         typical_taken "$proshloe" "$sborka" && { rm -rf "$proshloe"; return 0; }
-        if ! vyvod=$(typical_verdict "$proshloe" "$sborka" 2>&1); then
-            rm -rf "$proshloe"
-            say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена"
+        # Живой вывод судьи — в журнал поезда по мере хода: поезд судит зависание по росту журналов, а
+        # вывод отказа остаётся на диске (pipefail отдаёт код судьи, а не tee).
+        live=/dev/null; [ -d "${LOG_DIR:-}" ] && live="$LOG_DIR/release-train-typical.log"
+        vyvod=$(set -o pipefail; typical_verdict "$proshloe" "$sborka" 2>&1 | tee "$live"); rc=$?
+        rm -rf "$proshloe"
+        typical_step_lines "$vyvod"
+        if [ "$rc" != 0 ]; then
+            say "ОТКАЗ: типовая чистая копия не обновилась без новых красных — публикация отменена; причина 6г: $(typical_refusal "$rc" "$vyvod" | head -1)"
             printf '%s\n' "$vyvod" | sed 's/^/  /'
             return 1
         fi
-        rm -rf "$proshloe"
-        say "замок 6г · ${vyvod##*$'\n'}"
+        say "замок 6г · $(printf '%s\n' "$vyvod" | grep -vE '^типовая копия: (шаг «|превышение срока: )' | tail -1)"
     else
         say "замок 6г · прошлого выпуска нет — типовой копии обновляться не с чего"
     fi
@@ -1421,7 +1439,10 @@ typical_background_start() { # $1=сборка
     TYPICAL_BG_OUT=$(mktemp -t publish-typical-XXXXXX); CLEANUP_DIRS+=("$TYPICAL_BG_OUT")
     say "замок 6г · старт $(date -Is)"
     train_stage 6г начало
-    { lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?; train_stage 6г конец "$bg_rc"; exit "$bg_rc"; } &
+    { lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?
+      # Секунды шагов стенда — в строку конца стадии: журнал поезда видит, где ушло время.
+      mapfile -t stage_fields < <(sed -n 's/^замок 6г · типовая копия: шаг «\([^»"]*\)» — \([0-9]*\) с$/шаг \1\n\2/p' "$TYPICAL_BG_OUT")
+      train_stage 6г конец "$bg_rc" "${stage_fields[@]}"; exit "$bg_rc"; } &
     TYPICAL_BG_PID=$!
 }
 typical_background_join() { # → 0 годится или не запускался, 1 отказ
@@ -1430,6 +1451,8 @@ typical_background_join() { # → 0 годится или не запускал�
     wait "$TYPICAL_BG_PID"; rc=$?; TYPICAL_BG_PID=""
     say "замок 6г · конец $(date -Is)"
     cat "$TYPICAL_BG_OUT"
+    # Находки хода — причина и хвост вывода судьи: журнал поезда помнит, почему 6г отказал.
+    [ "$rc" = 0 ] || TRAIN_FINDINGS="замок 6г: $(typical_refusal "$rc" "$(cat "$TYPICAL_BG_OUT")")"
     return "$rc"
 }
 # Ход оборван (сигнал или выход между стартом и ожиданием): 6г гаснет со всеми потомками, иначе

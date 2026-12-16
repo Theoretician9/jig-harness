@@ -1141,6 +1141,8 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "потолок разбора сообщений" python3 scripts/test_owner_message_ceiling.py
     проверка "типовая копия-проба" python3 scripts/test_typical_copy.py
     проверка "типовая копия: мера стенда" python3 scripts/test_typical_copy_timing.py
+    проверка "типовая копия: до достаточного" python3 scripts/test_typical_copy_short.py
+    проверка "образец продукта-проба" python3 scripts/test_sample_product.py
     проверка "свои записи при закрытом слое" python3 scripts/test_layout_carry_own_refusal.py
     проверка "шаг мутаций"      python3 scripts/test_mutations_step.py
     проверка "показ диспетчера" python3 scripts/test_process_dispatcher_v2.py

@@ -4,8 +4,11 @@
 Источник: docs/РАЗБОР-ВЫКАТОВ-2026-12-12.md §4 П4 и §5.2 (условие безопасности высокого риска).
 
 Что проба ждёт от кода (договор):
-  * release-train.py зовёт publish.sh в СВОЕЙ группе процессов и держит предел — ручка
-    harness.conf TRAIN_PUBLISH_TIMEOUT_SEC (умолчание 5400 = 90 мин). По пределу — SIGTERM всей
+  * release-train.py зовёт publish.sh в СВОЕЙ группе процессов и держит предел ЗАВИСАНИЯ — ручка
+    harness.conf TRAIN_PUBLISH_HANG_SEC: нет вывода publish.sh и роста журналов поезда (release-train*
+    в LOG_DIR) столько секунд. Срок TRAIN_PUBLISH_TIMEOUT_SEC не обрывает (слово владельца 15.12):
+    publish.sh, что говорит дольше срока, доходит до конца, а поезд пишет train.overrun с секундами
+    стадий и шлёт тревогу (случай медленный-говорит). По пределу зависания — SIGTERM всей
     группе (trap выхода publish.sh успевает убрать за собой), и не раньше чем через 30 с —
     SIGKILL группе, если в ней кто-то жив. subprocess.run(timeout=) не годится: он убивает только
     bash, дети остаются сиротами и держат замки.
@@ -140,7 +143,8 @@ def hang_stand(root: Path, name: str, publish: str = "",
     s.passport.update(keys)
     s.env.update(keys)
     s.install.write_text("".join(f'{k}="{v}"\n' for k, v in s.passport.items()), encoding="utf-8")
-    s.knobs.update({"TRAIN_PUBLISH_TIMEOUT_SEC": str(LIMIT), "PUBLIC_BUILD_DIR": str(build)})
+    s.knobs.update({"TRAIN_PUBLISH_TIMEOUT_SEC": str(LIMIT), "TRAIN_PUBLISH_HANG_SEC": str(LIMIT),
+                    "PUBLIC_BUILD_DIR": str(build)})
     s.harness.write_text("".join(f'{k}="{v}"\n' for k, v in s.knobs.items()), encoding="utf-8")
     return s, remote, build, marks
 
@@ -327,6 +331,38 @@ def case_escaped_pipe_holder(root: Path) -> None:
     check("сбежавший: train.day — состояние 5", 5, s.day().get("состояние"))
 
 
+# Медленный, но живой publish.sh: говорит каждые 0,5 с дольше срока и предела зависания, пишет стадию.
+STAGE_ROW = ('{"v": 1, "ts": "2026-12-16T00:00:00+05:00", "src": "scripts/publish.sh", "event": "train.stage", '
+             '"outcome": "ok", "data": {"стадия": "6г", "фаза": "конец", "код": 0, "секунды": 7}}\n')
+SLOW_TALKER = r"""#!/usr/bin/env bash
+M={marks}
+echo "зов $$" >> "$M/calls"
+trap 'echo "TERM 0" >> "$M/marks"; exit 143' TERM
+cat "$M/строка-стадии" >> "{journal}"
+for i in $(seq 1 {ticks}); do echo "стадия идёт $i"; sleep 0.5; done
+echo "конец 0" >> "$M/marks"
+"""
+
+
+def case_slow_talker_not_killed(root: Path) -> None:
+    # Поломки: срок снова обрывает живой publish.sh; превышение срока не пишется в журнал поезда;
+    # тревога без разбивки по стадиям.
+    s, _, _, marks = hang_stand(root, "медленный-говорит")
+    (marks / "строка-стадии").write_text(STAGE_ROW, encoding="utf-8")
+    (s.proj / "scripts" / "publish.sh").write_text(
+        SLOW_TALKER.format(marks=marks, journal=s.logs / "release-train.jsonl", ticks=4 * LIMIT), encoding="utf-8")
+    took, rc, out = go_timed(s)
+    seen = [w for w, _ in marks_of(marks)]
+    check("медленный-говорит: дольше срока и предела зависания, но с выводом — дошёл до конца, не снят",
+          (True, False), ("конец" in seen, "TERM" in seen))
+    over = s.rows("train.overrun")
+    check("медленный-говорит: train.overrun — секунды больше срока и стадия 6г с секундами", True,
+          bool(over) and over[-1]["data"].get("секунды", 0) > LIMIT
+          and over[-1]["data"].get("стадии", {}).get("6г") == 7)
+    check("медленный-говорит: тревога в канал с разбивкой по стадиям", True,
+          any("при сроке" in m and "6г 7 с" in m for m in s.said()))
+
+
 def case_template_train_key(root: Path) -> None:
     # Поломка: ключа нет в образце — копии не видят ручку, предел живёт только в коде.
     text = TEMPLATE.read_text(encoding="utf-8")
@@ -471,7 +507,7 @@ def case_typical_ceiling_key(root: Path) -> None:
 
 CASES = (case_hang_group_killed, case_timeout_tag_on_remote, case_timeout_branch_without_tag,
          case_timeout_push_not_landed, case_timeout_old_tag_not_release, case_timeout_remote_hangs,
-         case_escaped_pipe_holder,
+         case_escaped_pipe_holder, case_slow_talker_not_killed,
          case_template_train_key,
          case_tag_on_public_head, case_tag_ancestor_ok, case_tag_not_ancestor_refused,
          case_tag_version_mismatch_refused, case_tag_remote_existing_not_moved,

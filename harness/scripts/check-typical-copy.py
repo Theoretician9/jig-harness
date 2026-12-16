@@ -49,6 +49,13 @@ update.py звал бы НАШИ службы), канал владельца н
 строкой, а не отказом. Свой код копии (коммит проекта, строка crontab, свои .sh) после
 постановки обязан быть цел.
 
+Глубина (ключ TYPICAL_COPY_DEPTH harness.conf): «короткий» (умолчание) — в выборке только проверки
+предмета копии, зовы ворот обновлятора с `--только X` сужаются до X ∩ выборка: прочее этот же коммит
+прошёл в воротах поезда. Установка, постановка, раскладка, откат, свой код и игрушка — как в
+«полный». Срок TYPICAL_COPY_TIMEOUT_SEC стенд не обрывает: под вердиктом — строка на каждый шаг с
+секундами и, за сроком, строка «превышение срока»; обрыв — только зависание (нет вывода и роста
+журналов TYPICAL_COPY_HANG_MIN минут) с причиной «завис на шаге X».
+
     python3 scripts/check-typical-copy.py --старое <дерево выпуска> --новое <сборка> [--карантин <yaml>] [--копии <каталог>]
     python3 scripts/check-typical-copy.py --повтор-красных --новое <сборка>   # только красные прошлого отказа, с нуля
     python3 scripts/check-typical-copy.py --классы --новое <сборка>   # план классов последнего вердикта, JSON
@@ -76,6 +83,8 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -89,23 +98,44 @@ sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
 from patterns import ЗАГОЛОВОК_РЕЛИЗА  # noqa: E402
 
-STEP_TIMEOUT = 900
-# Самопроверка — под тем же пределом, что у копии (UPDATE_GATES_TIMEOUT_SEC, умолчание
-# update.py): один «самотест раскладчика» идёт полчаса, и 900 с обрывали стенд раньше вердикта.
-SELF_CHECK_TIMEOUT = 5400
-# Потолок постановки — замок 6г держится не дольше (ключ TYPICAL_COPY_TIMEOUT_SEC): честный
-# прогон самопроверки идёт ~30 мин, а потолок в 4 ч держал бы замок очереди слияния и поезд полдня.
+STEP_TIMEOUT = 900  # потолок вопросов к истории сборки: мгновенные команды, а не шаги стенда
+# Срок стенда (ключ TYPICAL_COPY_TIMEOUT_SEC) — сигнал, а не обрыв (слово владельца 15.12 21:5x:
+# «если время больше ограниченного, надо понять почему, а потом принять решение»): шаги идут до
+# конца, судья пишет секунды каждого шага и строку превышения, поезд шлёт тревогу.
 DEFAULT_UPDATE_TIMEOUT = 3600
+# Обрыв — только зависание: шаг молчит и журналы стенда не растут столько минут (ключ
+# TYPICAL_COPY_HANG_MIN). Сорок — запас над самой долгой проверкой без вывода (самотест раскладчика ~30 мин).
+DEFAULT_HANG_MIN = 40
+POLL_SEC = 10
+# Глубина 6г (ключ TYPICAL_COPY_DEPTH). «короткий» — ворота стенда гоняют только проверки предмета
+# копии: прочую выборку этот же коммит прошёл в воротах поезда (15.12: 2304 с из 2583 с стены).
+# «полный» — выборка с главными проверками отката и карантином хозяина, зовы обновлятора как есть.
+DEPTHS = ("короткий", "полный")
+OVERRUN_LINE = "типовая копия: превышение срока: "
+STEP_LINE = "типовая копия: шаг «"
+# Пульс шага: стенд идёт и его журналы растут — строка не чаще PULSE_SEC. Поезд судит зависание
+# publish.sh по росту вывода, а вывод судьи иначе молчал бы весь шаг постановки (~40 мин).
+PULSE_LINE = "типовая копия: идёт шаг «"
+PULSE_SEC = 300
+
+
+def conf_keys() -> dict:
+    return config.конфиг(config.путь_harness_conf())
 
 
 def update_timeout() -> int:
-    raw = config.конфиг(config.путь_harness_conf()).get("TYPICAL_COPY_TIMEOUT_SEC", "")
+    raw = conf_keys().get("TYPICAL_COPY_TIMEOUT_SEC", "")
     return int(raw) if str(raw).strip().isdigit() and int(raw) > 0 else DEFAULT_UPDATE_TIMEOUT
 
 
-def self_check_timeout() -> int:
-    """Самопроверка не живёт дольше потолка всей постановки."""
-    return min(SELF_CHECK_TIMEOUT, update_timeout())
+def hang_seconds() -> float:
+    raw = conf_keys().get("TYPICAL_COPY_HANG_MIN", "")
+    return 60 * (int(raw) if str(raw).strip().isdigit() and int(raw) > 0 else DEFAULT_HANG_MIN)
+
+
+def depth_of(keys: dict) -> str:
+    value = str(keys.get("TYPICAL_COPY_DEPTH", "")).strip()
+    return value if value in DEPTHS else DEPTHS[0]
 
 
 UPDATE_LINE = "[обновление]"
@@ -138,6 +168,8 @@ FOREIGN_TEXT_CAP = 120  # текст страницы копии — чужой:
 # без основы update.py хвост не судит («судит ночной прогон»), постановку он не меняет, а «после»
 # замка — своя выборка стенда. Замер 03.12: хвост 358 проверок — 5260 с из 5823 с замка 6г.
 # Ворота чужих стендов (пробы в выборке) идут как есть: маска — gates.sh самой копии.
+# Короткий режим (метка «короткий» в каталоге стенда): зов ворот копии с `--только X` идёт как
+# X ∩ выборка — набор S обновлятора повторял бы ворота поезда; пусто — зов не гоняется, итог пуст.
 GATES_SHIM = """#!/bin/bash
 if [ "$1" = "@PROJECT@/scripts/tg_send.sh" ]; then
     printf '%s\\t%s\\n' "$(date +%s.%N)" "${2:0:80}" >> "@BASE@/сообщения.tsv"
@@ -153,6 +185,16 @@ if [[ "$1" == *scripts/gates.sh ]] && [ -z "${TYPICAL_GATES_CALL:-}" ]; then
         echo "типовая копия: хвост после сообщения без основы не гоняется — update.py его не судит" \\
             | tee "@BASE@/ворота-$n.log"
         rc=1
+    elif [[ "$1" == "@PROJECT@/scripts/gates.sh" && "${2:-}" == --только && -e "@BASE@/короткий" ]]; then
+        keep=$(tr '|' '\\n' <<< "$3" | grep -Fxf <(tr '|' '\\n' < "@BASE@/выборка") | paste -sd'|' -)
+        if [ -z "$keep" ]; then
+            printf '%s\\n' "типовая копия: короткий режим — в зове нет проверок предмета копии, не гоняется" \\
+                "=== итог: 0 зелёных, 0 красных ===" | tee "@BASE@/ворота-$n.log"
+            rc=0
+        else
+            /bin/bash "$1" --только "$keep" "${@:4}" 2>&1 | tee "@BASE@/ворота-$n.log"
+            rc=${PIPESTATUS[0]}
+        fi
     elif [ "$#" = 1 ]; then
         /bin/bash "$1" --только "$(cat "@BASE@/выборка")" 2>&1 | tee "@BASE@/ворота-$n.log"
         rc=${PIPESTATUS[0]}
@@ -182,6 +224,15 @@ TOY_RED = "выкат продукта-игрушки"
 TOY_LINE = "типовая копия с продуктом-игрушкой: "
 TOY_CHECKS = ("suites:\n  - name: na-artefakte\n    image: артефакт\n    base: alpine:3.20\n"
               "    install: 'true'\n    manifests: []\n    timeout_s: 60\n    steps:\n      - cmd: 'true'\n")
+# Ворота выката машины судят согласие по /etc/harness и просили бы кнопку у владельца: стенд зовёт двойник.
+PYTHON_SHIM = """#!/bin/bash
+if [ "$1" = -I ] && [ "$2" = "@PROJECT@/scripts/deploy_guard.py" ]; then
+    echo "ворота стенда: двойник" | tee -a "@BASE@/журналы/ворота-стенда.log"
+    exit 0
+fi
+exec @PYTHON@ "$@"
+"""
+TOY_COMPOSE = 'services:\n  {name}:\n    image: {name}:${{IMAGE_TAG:-latest}}\n    labels:\n      harness.stand: typical-toy\n    ports:\n      - "{port}:8080"\n'
 OWN_SCRIPT = "scripts/typical-backup.sh"
 OWN_TMUX = "scripts/typical-preview.sh"
 # Свой код продукта копии: пароль в адресе базы, разбитый на два литерала (находка копии сети 10.11.2026).
@@ -201,9 +252,70 @@ RELAUNCH_MARK = "HARNESS_UPDATE_RELAUNCHED"
 BRIDGE_LINE = "типовая копия: обновлятор копии без перезапуска — ставит команда перехода нового выпуска"
 
 
-def run(command: list, env: dict, cwd=None, timeout: int = STEP_TIMEOUT) -> subprocess.CompletedProcess:
-    return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True,
-                          timeout=timeout, stdin=subprocess.DEVNULL)
+class Hung(subprocess.SubprocessError):
+    """Шаг стенда завис: нет вывода и роста журналов дольше TYPICAL_COPY_HANG_MIN."""
+
+
+STEPS: list = []  # (шаг, секунды) текущего стенда — по порядку
+CURRENT_STEP = ["подготовка"]
+
+
+@contextlib.contextmanager
+def step(name: str):
+    """Шаг стенда: его имя называет зависание, его секунды — строка итога."""
+    CURRENT_STEP[0], started = name, time.monotonic()
+    try:
+        yield
+    finally:
+        STEPS.append((name, time.monotonic() - started))
+
+
+def progress(files: tuple, watch: Path | None) -> int:
+    """Мера хода: байты вывода шага и журналов стенда. Не растёт — шаг молчит."""
+    total = sum(os.fstat(f.fileno()).st_size for f in files)
+    if watch is not None and watch.is_dir():
+        total += sum(path.stat().st_size for path in watch.rglob("*") if path.is_file())
+    return total
+
+
+def run(command: list, env: dict, cwd=None, watch: Path | None = None) -> subprocess.CompletedProcess:
+    """Команда шага до конца, как бы долго она ни шла; обрыв — только зависание (Hung)."""
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=out, stderr=err, text=True,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        seen, still = progress((out, err), watch), time.monotonic()
+        pulsed = still
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=POLL_SEC)
+            if proc.poll() is not None:
+                break
+            now = progress((out, err), watch)
+            if now != seen:
+                seen, still = now, time.monotonic()
+                if still - pulsed >= PULSE_SEC:
+                    print(f"{PULSE_LINE}{CURRENT_STEP[0]}», журналы растут", flush=True)
+                    pulsed = still
+            elif time.monotonic() - still > hang_seconds():
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                raise Hung(f"завис на шаге «{CURRENT_STEP[0]}»: нет вывода и роста журналов "
+                           f"{hang_seconds() / 60:g} мин (ключ TYPICAL_COPY_HANG_MIN) — "
+                           f"{' '.join(str(part) for part in command[:3])}")
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(command, proc.returncode, out.read(), err.read())
+
+
+def step_lines(steps: list, total: float, limit: int) -> list:
+    """Секунды каждого шага и — за сроком — строка превышения с самым долгим шагом."""
+    lines = [f"{STEP_LINE}{name}» — {round(sec)} с" for name, sec in steps]
+    if steps and total > limit:
+        name, sec = max(steps, key=lambda item: item[1])
+        lines.append(f"{OVERRUN_LINE}всего {round(total)} с при сроке {limit} с (ключ TYPICAL_COPY_TIMEOUT_SEC); "
+                     f"дольше всех — шаг «{name}» {round(sec)} с")
+    return lines
 
 
 def git(where: Path, *args) -> str:
@@ -275,6 +387,9 @@ class Stand:
              .replace("@PACKAGE@", str(self.package)).replace("@TAIL_UNJUDGED@", TAIL_UNJUDGED)
              .replace("@SENT@", SENT_TEXT))
         tool(base / "bin" / "sudo", SUDO_SHIM.replace("@BASE@", str(base)))
+        tool(base / "bin" / "python3", PYTHON_SHIM.replace("@BASE@", str(base))
+             .replace("@PROJECT@", str(self.project)).replace("@PYTHON@", shlex.quote(sys.executable)))
+        self.name = name
         (base / "install.conf").write_text(
             f'PROJECT_DIR="{self.project}"\nPROJECT_NAME="{name}"\nAGENT_USER="kopiya"\n'
             f'LOG_DIR="{base}/журналы"\nHEARTBEAT_DIR="{base}/метки"\nPANEL_STATE_DIR="{base}/панель"\n',
@@ -282,7 +397,9 @@ class Stand:
         conf = re.sub(r'(?m)^BACKUP_DIR=.*$', f'BACKUP_DIR="{base}/копии"',
                       sample_conf.read_text(encoding="utf-8"))
         (base / "harness.conf").write_text(conf, encoding="utf-8")
-        self.env = {"PATH": f"{base}/bin:/usr/local/bin:/usr/bin:/bin", "HOME": f"{base}/дом",
+        docker = shutil.which("docker")  # docker судьи (у пробы — заглушка) стоит перед системными каталогами
+        docker_dir = f"{Path(docker).parent}:" if docker else ""
+        self.env = {"PATH": f"{base}/bin:{docker_dir}/usr/local/bin:/usr/bin:/bin", "HOME": f"{base}/дом",
                     "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HARNESS_SELFTEST": "1",
                     "HARNESS_HOME": f"{base}/корень", "HARNESS_INSTALL_CONF": f"{base}/install.conf",
                     "HARNESS_CONF": f"{base}/harness.conf", "HARNESS_DOOR_STAND_HOME": str(base),
@@ -353,6 +470,10 @@ class Stand:
         """Умеет ли обновлятор копии передать постановку обновлятору нового выпуска."""
         return RELAUNCH_MARK in (self.project / "scripts" / "update.py").read_text(encoding="utf-8")
 
+    def narrow(self) -> None:
+        """Короткий режим: зовы ворот обновлятора сужаются до выборки стенда."""
+        (self.base / "короткий").touch()
+
     def start_watch(self) -> None:
         """Постановка начинается: раскладка прежнего выпуска не в счёт, фаза зовов ворот — «до»."""
         (self.base / "раскладка-была").unlink(missing_ok=True)
@@ -367,7 +488,7 @@ class Stand:
         self.start_watch()
         started, self.started = time.monotonic(), time.time()
         try:
-            return run(command, self.env, cwd=self.project, timeout=update_timeout())
+            return run(command, self.env, cwd=self.project, watch=self.base / "журналы")
         finally:
             self.wall = time.monotonic() - started
 
@@ -418,7 +539,7 @@ class Stand:
         gates = self.project / "scripts" / "gates.sh"
         heavy = set(checks) & select_checks().heavy_names(gates.read_text(encoding="utf-8"))
         done = run(["/bin/bash", str(gates), "--только", "|".join(checks), *(["--всё"] if heavy else [])],
-                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, timeout=self_check_timeout())
+                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, watch=self.base / "журналы")
         return done.stdout + done.stderr
 
     def settle_orders(self) -> None:
@@ -467,51 +588,63 @@ class Stand:
         (product / "deploy").mkdir(parents=True)
         (product / "Dockerfile").write_text(f'FROM {base_image}\nCMD ["sleep", "300"]\n', encoding="utf-8")
         (product / "deploy" / "server-checks.yaml").write_text(TOY_CHECKS, encoding="utf-8")
+        with socket.socket() as probe:  # свободный порт: ядро выдаёт его на bind(0)
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        (product / "docker-compose.yml").write_text(TOY_COMPOSE.format(name=self.name, port=port), encoding="utf-8")
         git(product, "init", "-q")
         git(product, "add", "-A")
         git(product, "commit", "-q", "-m", "игрушка")
-        keys = (f'PRODUCT_REPO="{product}"\nSTACK_IMAGES="{TOY_NAME}"\n'
-                f"STACK_BUILD_CMD='docker build -q -t {TOY_NAME}:${{IMAGE_TAG:-latest}} .'\n"
-                'STACK_HEALTH_CMD="true"\nDEPLOY_HEALTH_WAIT_SEC="4"\n'
+        up = f"docker compose -p {self.name} up -d"  # свой compose project: чужие службы не трогаются
+        keys = (f'PRODUCT_REPO="{product}"\nSTACK_IMAGES="{self.name}"\n'
+                f"STACK_BUILD_CMD='docker build -q -t {self.name}:${{IMAGE_TAG:-latest}} .'\n"
+                f"STACK_RELEASE_CMD='{up}'\nSTACK_UP_CMD='{up}'\n"
+                f"STACK_HEALTH_CMD='{{ [ \"$DEPLOY_HEALTH_PHASE\" = rollback ] || test ! -e {self.base}/health-down; }} "
+                f"&& out=$(docker compose -p {self.name} "
+                f"port {self.name} 8080) && [ \"${{out##*:}}\" = {port} ]'\n"
+                'DEPLOY_HEALTH_WAIT_SEC="4"\n'
                 'STACK_CHECKS_FILE="deploy/server-checks.yaml"\nSTACK_CHECK_MIN_FREE_MB="512"\n'
                 f'STACK_CHECK_UID="{os.getuid()}:{os.getgid()}"\n')
         conf = self.base / "harness.conf"
         conf.write_text(conf.read_text(encoding="utf-8") + "\n" + keys, encoding="utf-8")
+        self.enable_duty()
         self.env.update({"DEPLOY_CHECK_WORK_ROOT": str(self.base / "копии-проверок"),
                          "DEPLOY_CHECK_LOG_ROOT": str(self.base / "журналы-проверок")})
 
-    def deploy(self, key: str) -> subprocess.CompletedProcess:
-        return run(["bash", str(self.project / "scripts" / "deploy.sh"), key], self.env, cwd=self.project)
+    def enable_duty(self) -> None:
+        """Дежурный очереди слияния включён только в стенде образца; в образце пакета ключ пуст."""
+        conf = self.base / "harness.conf"
+        conf.write_text(re.sub(r'(?m)^MERGE_QUEUE_DUTY_ENABLED=.*$', 'MERGE_QUEUE_DUTY_ENABLED="1"',
+                               conf.read_text(encoding="utf-8")), encoding="utf-8")
+
+    def deploy(self, *keys: str) -> subprocess.CompletedProcess:
+        return run(["bash", str(self.project / "scripts" / "deploy.sh"), *keys], self.env, cwd=self.project)
 
     def clean_docker(self) -> None:
-        """Контейнеры наборов, сети и образы игрушки не остаются: всё — по имени установки."""
-        for listing, remove in ((["ps", "-aq"], ["rm", "-f"]), (["network", "ls", "-q"], ["network", "rm"])):
-            found = run(["docker", *listing, "--filter", f"name={TOY_NAME}"], self.env)
-            ids = found.stdout.split() if found.returncode == 0 else []
-            if ids:
-                run(["docker", *remove, *ids], self.env)
-        images = run(["docker", "images", "-q", TOY_NAME], self.env)
-        if images.returncode == 0 and images.stdout.split():
-            run(["docker", "rmi", "-f", *dict.fromkeys(images.stdout.split())], self.env)
+        """Контейнеры наборов, сети и образы игрушки не остаются: всё — по имени этого стенда."""
+        remove_stand_docker(self.name, self.env, self.base / "product")
 
     def self_check(self, checks: list) -> str:
         done = run(["bash", str(self.project / "scripts" / "gates.sh"), "--только", "|".join(checks)],
-                   self.env, cwd=self.project, timeout=self_check_timeout())
+                   self.env, cwd=self.project, watch=self.base / "журналы")
         return done.stdout + done.stderr
 
 
-def checks_of(tree: Path, quarantine: Path) -> tuple:
-    """(проверки стенда, имена с предметом «данные»): предмет копии и главные проверки отката из
-    нового выпуска, наш карантин."""
+def checks_of(tree: Path, quarantine: Path, depth: str = "полный") -> tuple:
+    """(проверки стенда, имена с предметом «данные»): предмет копии и — в полном режиме — главные
+    проверки отката из нового выпуска и наш карантин."""
     subject = (yaml.safe_load((tree / "harness" / "config" / "copy-subject-checks.yaml")
                               .read_text(encoding="utf-8")) or {}).get("проверки") or []
+    data_checks = {entry["имя"] for entry in subject if entry.get("предмет") == "данные"}
+    if depth == "короткий":
+        return list(dict.fromkeys(entry["имя"] for entry in subject)), data_checks
     rollback = tree / "harness" / "config" / "update-rollback.yaml"
     main_checks = ((yaml.safe_load(rollback.read_text(encoding="utf-8")) or {}).get("главные") or []
                    if rollback.is_file() else [])
     held = ((yaml.safe_load(quarantine.read_text(encoding="utf-8")) or {}).get("карантин") or []
             if quarantine.is_file() else [])
     names = [entry["имя"] for entry in subject + main_checks] + [entry["гейт"] for entry in held]
-    return list(dict.fromkeys(names)), {entry["имя"] for entry in subject if entry.get("предмет") == "данные"}
+    return list(dict.fromkeys(names)), data_checks
 
 
 def default_servers() -> Path | None:
@@ -628,12 +761,75 @@ def docker_has(image: str) -> bool:
                           stdin=subprocess.DEVNULL).returncode == 0
 
 
+def full_deploys(stand: Stand) -> list:
+    """Выкат целиком дважды: живой, затем с мёртвым health — откат на образ первого. Строки журнала выката стенда."""
+    first = stand.deploy()
+    said = first.stdout + first.stderr
+    if first.returncode != 0 or "health 200 — выкат жив" not in said:
+        return [f"типовая копия: новая красная «{TOY_RED}»: выкат код {first.returncode}: " + said.strip()[-300:]]
+    (stand.base / "product" / "второй-выкат.txt").write_text("второй выкат\n", encoding="utf-8")
+    git(stand.base / "product", "add", "-A")
+    git(stand.base / "product", "commit", "-q", "-m", "второй выкат")
+    (stand.base / "health-down").touch()
+    second = stand.deploy()
+    said = second.stdout + second.stderr
+    if second.returncode == 0 or "откат жив" not in said or "ВЫКАТ ПРОВАЛЕН" not in said:
+        return [f"типовая копия: новая красная «{TOY_RED}»: второй выкат без отката, код {second.returncode}: "
+                + said.strip()[-300:]]
+    journal = (stand.base / "журналы" / "deploy.log").read_text(encoding="utf-8").splitlines()
+    return [f"{TOY_LINE}журнал выката: {line.strip()}" for line in journal
+            if re.search(r"сборка|health|откат|тег", line)]
+
+
+STAND_LABEL = "harness.stand=typical-toy"
+STAND_NAME = re.compile(rf"^{TOY_NAME}-(\d+)-[a-z0-9_]+")
+
+
+def remove_stand_docker(name: str, env: dict, product: Path) -> None:
+    """Снять с docker всё, что принадлежит стенду name: контейнеры, сети, службы compose, образы. Только по имени."""
+    for listing, remove in ((["ps", "-aq"], ["rm", "-f"]), (["network", "ls", "-q"], ["network", "rm"])):
+        found = run(["docker", *listing, "--filter", f"name={name}"], env)
+        ids = found.stdout.split() if found.returncode == 0 else []
+        if ids:
+            run(["docker", *remove, *ids], env)
+    if product.is_dir():
+        run(["docker", "compose", "-p", name, "down"], env, cwd=product)
+    images = run(["docker", "images", "-q", name], env)
+    if images.returncode == 0 and images.stdout.split():
+        run(["docker", "rmi", "-f", *dict.fromkeys(images.stdout.split())], env)
+
+
+def pid_dead(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def reap_dead_stands(env: dict) -> None:
+    """Остатки чужих стендов, чей процесс умер (оборвали SIGKILL): по метке и по имени typical-toy-<pid>-*."""
+    ps = run(["docker", "ps", "-a", "--filter", f"label={STAND_LABEL}",
+              "--format", '{{.Label "com.docker.compose.project"}}'], env)
+    images = run(["docker", "images", "--filter", f"reference={TOY_NAME}-*", "--format", "{{.Repository}}"], env)
+    seen = (ps.stdout.split() if ps.returncode == 0 else []) + (images.stdout.split() if images.returncode == 0 else [])
+    names = {m.group(0) for m in map(STAND_NAME.match, seen) if m and pid_dead(int(m.group(1)))}
+    for name in sorted(names):
+        remove_stand_docker(name, env, Path("/nonexistent"))
+
+
 def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
     """Вторая типовая копия: выкат продукта-игрушки на новом выпуске. Строки итога; провал — «новая красная»."""
     work = Path(tempfile.mkdtemp(prefix="proba-typical-copy-toy-"))
     stand = None
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # без этого finally (уборка docker) не идёт
     try:
-        stand = Stand(work, sample_conf, name=TOY_NAME)
+        stand = Stand(work, sample_conf, name=f"{TOY_NAME}-{os.getpid()}-{work.name[-8:].lower()}")
+        if shutil.which("docker"):
+            reap_dead_stands(stand.env)
+        stand.enable_duty()
         stand.release(new, "новый выпуск")
         stand.add_toy_product(base_image)
         plan = stand.deploy("--план")
@@ -649,7 +845,7 @@ def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
         if check.returncode != 0 or "success" not in said:
             return lines + [f"типовая копия: новая красная «{TOY_RED}»: --проверка код {check.returncode}: "
                             + said.strip()[-300:]]
-        return lines + [f"{TOY_LINE}--проверка: тесты success"]
+        return lines + [f"{TOY_LINE}--проверка: тесты success"] + full_deploys(stand)
     except (RuntimeError, OSError, subprocess.SubprocessError) as trouble:
         return [f"типовая копия: новая красная «{TOY_RED}»: стенд игрушки не собрался — {trouble}"]
     finally:
@@ -683,7 +879,8 @@ def main() -> int:
         ap.error("нужно --старое")
     previous, new = args.старое.resolve(), args.новое.resolve()
     servers = args.копии if args.копии is not None else default_servers()
-    key = verdict_key(previous, new, args.карантин, servers, args.основа)
+    depth = depth_of(conf_keys())
+    key = verdict_key(previous, new, args.карантин, servers, f"{args.основа} {depth}")
     if args.ключ:
         print(key)
         return 0
@@ -698,14 +895,17 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="proba-typical-copy-"))
     try:
         with contextlib.redirect_stdout(Tee(sys.stdout, said)):
-            code = judge(previous, new, args.карантин, servers, base, args.основа)
+            code = judge_timed(previous, new, args.карантин, servers, base, args.основа, depth)
             if code == 1:
                 print("\n".join(class_lines(red_classes(said.getvalue(), new))))
     finally:
         shutil.rmtree(base, ignore_errors=True)
     if reproducible(code, said.getvalue()):
         store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_text(json.dumps({"код": code, "вывод": said.getvalue(), "ключ": key,
+        # Секунды шагов — свойство этого прогона, а не входа: из кэша они не повторяются тревогой.
+        kept = "".join(line for line in said.getvalue().splitlines(keepends=True)
+                       if not line.startswith((STEP_LINE, OVERRUN_LINE, PULSE_LINE)))
+        store.write_text(json.dumps({"код": code, "вывод": kept, "ключ": key,
                                      "время": datetime.datetime.now().astimezone().isoformat(timespec="seconds")},
                                     ensure_ascii=False), encoding="utf-8")
     return code
@@ -906,29 +1106,35 @@ def update_verdict(done: subprocess.CompletedProcess) -> tuple:
 
 
 def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
-          base_mode: str = "нет") -> int:
+          base_mode: str = "нет", depth: str = "полный") -> int:
     try:
-        checks, data_checks = checks_of(new, quarantine)
-        print(f"типовая копия: проверок {len(checks)}: {' | '.join(checks)}")
-        stand, old, source = installed_stand(previous, new, servers, base)
+        checks, data_checks = checks_of(new, quarantine, depth)
+        print(f"типовая копия: режим 6г: {depth}; проверок {len(checks)}: {' | '.join(checks)}")
+        with step("установка прошлого выпуска"):
+            stand, old, source = installed_stand(previous, new, servers, base)
         if stand is None:
             print("типовая копия: стенд не собрался — ни один старый выпуск не ставится")
             return 2
         updater = new_updater(new)
+        if depth == "короткий":
+            stand.narrow()
         if base_mode == "нет":
             (stand.base / TAIL_UNJUDGED).touch()
         stand.own_process()
         if base_mode == "есть":
-            stand.base_reds = updater.красные_из_вывода(stand.make_base(checks))
+            with step("основа"):
+                stand.base_reds = updater.красные_из_вывода(stand.make_base(checks))
         stand.owner_says_during_update(*OWNER_LATE)
         stand.publish(new, "новый выпуск")
         bridge = None if stand.relaunches() else getattr(updater, "КОМАНДА_ПЕРЕХОДА", None)
         if bridge is not None:
             print(BRIDGE_LINE)
-        done = stand.update(checks, bridge)
+        with step("постановка"):
+            done = stand.update(checks, bridge)
         installed, reason, update_lines = update_verdict(done)
         if installed:  # выборка с карантином хозяина — вне стены: замок судит карантин, а не набор S обновлятора
-            stand.own_after = stand.run_selection(checks)
+            with step("ворота стенда после"):
+                stand.own_after = stand.run_selection(checks)
         before, after = stand.before_after(updater.красные_из_вывода)
         gaps = stand.own_code_gaps()
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as trouble:
@@ -959,14 +1165,24 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
     else:
         print(f"типовая копия: свой код копии цел: коммит проекта {stand.own_commit[:7]}, строка crontab "
               f"typical-backup, {OWN_SCRIPT}, {OWN_TMUX}, {OWN_PRODUCT}")
-    toy = toy_product_lines(new, old / "harness" / "config" / "harness.conf",
-                            os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE)
+    with step("продукт-игрушка"):
+        toy = toy_product_lines(new, old / "harness" / "config" / "harness.conf",
+                                os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE)
     print("\n".join(toy))
     if not installed or fresh or gaps or any("новая красная" in line for line in toy):
         return 1
     print(f"типовая копия: update.py --поставить с {source} встал, новых красных нет (харнеса; проверок "
           f"{len(checks)}, красных до {sum(before.values())}, после {sum(after.values())})")
     return 0
+
+
+def judge_timed(*args) -> int:
+    """judge и под ним секунды шагов: срок — сигнал, вердикт идёт до конца при любом времени."""
+    STEPS.clear()
+    started = time.monotonic()
+    code = judge(*args)
+    print("\n".join(step_lines(STEPS, time.monotonic() - started, update_timeout())))
+    return code
 
 
 if __name__ == "__main__":

@@ -85,7 +85,10 @@ REMOTE_RUN = Path(os.environ.get("HARNESS_REMOTE_RUN") or SCRIPTS / "remote-run.
 ADDRESS = "runner@stand.example"
 HERE_NAME = "проба-вторая"
 THERE_NAME = "проба-узла"
-SHADOW_MAX_GROWTH_SEC = 5
+# Рост стены в тени судится против сна runner, а не против нуля: отправка задания под нагрузкой
+# 10–12 на 8 ядрах добавляет 9–10 с к короткой стене стенда, а ждущая итога тень — весь сон.
+SHADOW_RUNNER_SLEEP_SEC = 60
+SHADOW_MAX_GROWTH_SEC = SHADOW_RUNNER_SLEEP_SEC // 2
 WAIT_DECISION_SEC = 180
 
 # Тело прогона стенда (runner-run): ответ по номеру задания, итог по договору §3.2 атомарно.
@@ -429,7 +432,7 @@ def case_shadow_not_waiting(tmp: Path) -> None:
     base = RunnerStand(tmp / "т-без", runner="")
     branch0, _ = branch_with(base, "t0", {"scripts/node_lib.py": GREEN_CHANGE.format("тень 0")})
     code0, _, _, wall0 = timed_queue(base, branch0)
-    red_late = {"sleep": 60, "ступени": {"pre-commit": {"код": 1, "красные": ["гейт-икс"],
+    red_late = {"sleep": SHADOW_RUNNER_SLEEP_SEC, "ступени": {"pre-commit": {"код": 1, "красные": ["гейт-икс"],
                                                       "вывод": "[pre-commit] GATE FAIL: гейт-икс\n"}}}
     s = RunnerStand(tmp / "т", shadow="ворота", answers=[red_late])
     branch, tip = branch_with(s, "t1", {"scripts/node_lib.py": GREEN_CHANGE.format("тень 1")})
@@ -807,6 +810,45 @@ def case_kinds_release_yield(tmp: Path) -> None:
     s.finish()
 
 
+def pid_start(pid: int) -> str:
+    """Время старта процесса — поле 22 /proc/<pid>/stat, как у lib/release_mark.sh."""
+    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    return stat.rsplit(") ", 1)[1].split()[19]
+
+
+def case_kinds_release_share(tmp: Path) -> None:
+    # Поломка: задание очереди не несёт долю потоков, пока идёт выпуск, — коробка очереди берёт
+    # ядра−2 наравне с поездом, и обе работы на runner идут дольше (16.12: проверка в 1,38 раза
+    # дольше при двух заданиях сразу). Или доля прилипает и без выпуска — очередь медленна всегда.
+    print("(к9) RUNNER_KINDS=ворота: при метке выпуска задание очереди несёт HARNESS_GATES_JOBS из конфига")
+    s = RunnerStand(tmp / "к9", kinds="ворота")
+    with s.conf.open("a", encoding="utf-8") as fh:
+        fh.write('RUNNER_QUEUE_GATES_JOBS_IN_RELEASE="3"\n')
+    branch, tip = branch_with(s, "k9a", {"scripts/node_lib.py": GREEN_CHANGE.format("к9а")})
+    code, _, _ = s.queue(branch, "--json")
+    plain = (s.received() or [{}])[-1].get("среда") or {}
+    check("(к9) без выпуска: влито, в среде задания нет HARNESS_GATES_JOBS",
+          (0, tip, False), (code, s.sha(), "HARNESS_GATES_JOBS" in plain))
+    release = subprocess.Popen(["sleep", "600"])
+    try:
+        mark = s.logs / "heavy-slots" / "release.mark"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(f"{release.pid} {pid_start(release.pid)}\n", encoding="utf-8")
+        branch, tip = branch_with(s, "k9b", {"scripts/node_lib.py": GREEN_CHANGE.format("к9б")})
+        code, _, _ = s.queue(branch, "--json")
+        shared = (s.received() or [{}])[-1].get("среда") or {}
+        check("(к9) выпуск идёт: влито, HARNESS_GATES_JOBS = RUNNER_QUEUE_GATES_JOBS_IN_RELEASE",
+              (0, tip, "3"), (code, s.sha(), shared.get("HARNESS_GATES_JOBS")))
+    finally:
+        release.kill()
+        release.wait()
+    branch, tip = branch_with(s, "k9c", {"scripts/node_lib.py": GREEN_CHANGE.format("к9в")})
+    code, _, _ = s.queue(branch, "--json")
+    dead = (s.received() or [{}])[-1].get("среда") or {}
+    check("(к9) метка мёртвого выпуска: доли нет", (0, False), (code, "HARNESS_GATES_JOBS" in dead))
+    s.finish()
+
+
 def case_journal_registered(_tmp: Path) -> None:
     # Поломка: журнал runner не в реестре (читалка его не видит) или пишет не тот, кто назван.
     print("(ж) журнал runner зарегистрирован, src строк — из writers")
@@ -985,6 +1027,7 @@ CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, c
          case_kinds_quarantine_new_red,
          case_kinds_here_split,
          case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_kinds_release_yield,
+         case_kinds_release_share,
          case_live_stays_here, case_machine_only_here, case_kinds_both_value, case_kinds_gates_no_shadow,
          case_journal_registered)
 

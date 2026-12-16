@@ -85,6 +85,25 @@ try:
     else:
         путь_плохо(f"самодельный скил не пойман: {беды}")
 
+    print("── БОЛЬНОЙ: в skills.old остаток, который нельзя удалить ──")
+    # Остаток чужого владельца (root) на установке: rmtree падал PermissionError,
+    # раскладка не проходила, обновление откатывалось. Стенд воспроизводит это
+    # каталогом без права записи; сборка обязана убрать его с дороги, а не упасть.
+    stuck_dir = двор / "skills.old" / "locked"
+    stuck_dir.mkdir(parents=True)
+    (stuck_dir / "SKILL.md").write_text("остаток\n", encoding="utf-8")
+    stuck_dir.chmod(0o555)
+    try:
+        сборка.write_atomic(собрано, двор / "skills")
+        aside = [п.name for п in двор.iterdir() if п.name.startswith("skills.old.")]
+        if сборка.sverit(собрано, двор / "skills") == [] and aside \
+                and not (двор / "skills.old").exists():
+            путь_ок(f"неудаляемый skills.old отодвинут в {aside[0]}, сборка прошла")
+        else:
+            путь_плохо(f"skills.old не отодвинут: рядом {sorted(п.name for п in двор.iterdir())}")
+    except (OSError, SystemExit) as err:
+        путь_плохо(f"неудаляемый skills.old валит сборку: {err!r}")
+
     print("── боевой путь: команда гейта на живом дереве ──")
     # Зовём ТАК ЖЕ, как ворота: отдельным процессом, по коду возврата.
     готово = subprocess.run([sys.executable, str(КОРЕНЬ / "harness" / "BUILD-SKILLS.py"),
@@ -94,6 +113,8 @@ try:
     else:
         путь_плохо(f"живой прогон: код {готово.returncode}, {готово.stdout[-200:]}")
 finally:
+    for locked in двор.glob("skills.old*/locked"):
+        locked.chmod(0o755)
     shutil.rmtree(двор, ignore_errors=True)
 
 print(f"\nитого путей {путей}, неудач {неудач}")

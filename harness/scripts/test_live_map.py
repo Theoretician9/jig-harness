@@ -882,7 +882,7 @@ def wait_snapshots(stand: Stand, deadline: float, count: int, seen: list) -> Non
 
 def case_k7_rhythm() -> None:
     section("К-7: ритм простоя, будильник зрителя, частый ритм")
-    life = 16
+    life = 20
     stand = Stand("k7", conf={"LIVE_MAP_IDLE_S": "4", "LIVE_MAP_PERIOD_S": "1"})
     stand.touch_all()
     if not COLLECTOR.is_file():
@@ -910,13 +910,15 @@ def case_k7_rhythm() -> None:
         if woke:
             # Снимок будильника — не шаг частого ритма: под нагрузкой первый шаг после
             # него дольше (2,44 с при load 10–14). Судятся три шага между следующими.
+            # Верх шага — середина между частым (1 с) и простоем (4 с): при load 10–12 на
+            # 8 ядрах шаг частого ритма доходит до 2 с, а ритм простоя — всё равно ≥ 3 с.
             fast_from = len(seen)
-            wait_snapshots(stand, time.perf_counter() + 6, 4, seen)
+            wait_snapshots(stand, time.perf_counter() + 9, 4, seen)
             fast = seen[fast_from:]
             steps = [round(b[0] - a[0], 2) for a, b in zip(fast, fast[1:])]
-            check(len(fast) == 4 and all(0.5 <= s <= 1.5 for s in steps)
+            check(len(fast) == 4 and all(0.5 <= s <= 2.5 for s in steps)
                   and all(s[2].get("период_с") == 1 for s in fast),
-                  f"при зрителе: после снимка будильника три шага {steps} ≈ 1±0,5, период_с 1",
+                  f"при зрителе: после снимка будильника три шага {steps} — от 0,5 до 2,5 с, период_с 1",
                   f"при зрителе: снимков после будильника {len(fast)}, шаги {steps}, период_с "
                   f"{[s[2].get('период_с') for s in fast]}")
         else:

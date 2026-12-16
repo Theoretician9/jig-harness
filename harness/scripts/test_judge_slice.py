@@ -449,10 +449,26 @@ def case_g_train_on_runner(tmp: Path) -> None:
           (code, runner(called), gates(called)))
 
 
+def case_h_quarantine_shard(tmp: Path) -> None:
+    # Поломка: имя красной сверяется с карантином как есть — шард «очередь слияния 3/4» под записью
+    # «очередь слияния» (карантин назван по проверке, ворота гонят шарды) остаётся новой и держит срез.
+    print("З) красный шард под карантином проверки — в карантине, не новый")
+    log = tmp / "з-журнал"
+    write(log, "  ПЛОХО · очередь слияния 3/4 (код 1) — красная и соло\n"
+               "  ПЛОХО · правленая (код 1) — красная и соло\n"
+               "=== итог: зелёных 3, красных 2 ===\n"
+               "  карантин · очередь слияния — красный, карточка hr.proba, до 2099-01-01\n")
+    out = subprocess.run(["bash", "-c", 'source "$1"; judge_parse_output "$2" 1 1; '
+                          'printf "%s|%s|%s|%s" "$TRAIN_RED" "$TRAIN_QUARANTINED" "$TRAIN_QUARANTINED_NAMES" "$TRAIN_RED_NAMES"',
+                          "_", str(JUDGE), str(log)], capture_output=True, text=True).stdout
+    check("З: красных 1 (правленая), в карантине 1 — шард «очередь слияния 3/4»",
+          "1|1|очередь слияния 3/4|правленая", out)
+
+
 CASES_PLAIN = (case_a_judge_exists, case_a_publish_delegates, case_e_sample_key)
 CASES_TMP = (case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
-             case_g_train_on_runner)
+             case_g_train_on_runner, case_h_quarantine_shard)
 
 
 def main() -> int:

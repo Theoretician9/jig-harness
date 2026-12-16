@@ -3040,15 +3040,17 @@ def case_p14_gate_seconds_plain(tmp: Path) -> None:
 
 def case_p16_return_no_code8(tmp: Path) -> None:
     """Возврат в очередь не даёт код 8: предел меряется от пульса, а не от подачи."""
-    # Поломка: предел от подачи — третья (4 прогона > 3 с от подачи) уходит с кодом 8.
+    # Поломка: предел от подачи — третья (4 прогона по 3 с > 9 с от подачи) уходит с кодом 8.
+    # Предел 9 с, а не 3: под нагрузкой 10–12 на 8 ядрах промежуток между пульсами слиятеля
+    # (прогон заглушки и работа с деревом) уходил за 3 с при сне 1 с — код 8 без поломки.
     print("П16) вернувшаяся после бисекции не получает код 8")
     s = Stand(tmp / "П16")
-    fast_limit(s, "0", "0.025")                     # предел 3 с
+    fast_limit(s, "0", "0.075")                     # предел 9 с
     trees = [s.tree(x) for x in ("p16a", "p16b", "p16c")]
     s.change(trees[0][1], "a.txt", "a-p16\n")
     s.change(trees[1][1], "GATE_RED", "красная\n")
     s.change(trees[2][1], "b.txt", "b-p16\n")
-    res = submit_batch(s, "П16", [b for b, _ in trees], MQ_STUB_SLEEP="1")
+    res = submit_batch(s, "П16", [b for b, _ in trees], MQ_STUB_SLEEP="3")
     check("П16: коды 0, 3, 0 (третья не 8)", [0, 3, 0], [res[b][0] for b, _ in trees])
     check("П16: прогонов ворот 4 — дольше предела от подачи", 4, len(s.gate_blocks()))
     # Поломка «предел от подачи» в пачке выше не видна: вернувшаяся сразу берёт свободный замок.
@@ -3057,11 +3059,11 @@ def case_p16_return_no_code8(tmp: Path) -> None:
     s.change(wl, "c.txt", "c-p16d\n")
     with HeldLock(s, pulse=True) as held:
         proc = spawn(s, late, "--json")
-        deadline = time.monotonic() + 6
+        deadline = time.monotonic() + 12
         while time.monotonic() < deadline and proc.poll() is None:
             held.beat()
             time.sleep(0.5)
-    check("П16: ждала 6 с при живом пульсе (предел 3 с) — код 0, не 8", 0, collect(proc)[0])
+    check("П16: ждала 12 с при живом пульсе (предел 9 с) — код 0, не 8", 0, collect(proc)[0])
 
 
 def case_p17_release_after_own(tmp: Path) -> None:

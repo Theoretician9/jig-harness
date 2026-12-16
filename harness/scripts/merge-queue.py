@@ -254,6 +254,8 @@ class Context:
         self.runner_address = values.get("REMOTE_RUNNER", "")
         self.runner_kinds = values.get("RUNNER_KINDS", "").split()
         self.runner_shadow = values.get("RUNNER_SHADOW", "").split()
+        # Ключа нет в паспорте машины — доля по умолчанию; пустое значение — доли нет.
+        self.runner_jobs_in_release = values.get("RUNNER_QUEUE_GATES_JOBS_IN_RELEASE", "2")
 
     def refresh_runner_keys(self) -> None:
         """Слиятель живёт часами, а владелец правит harness.conf (в том числе кнопкой панели):
@@ -1145,13 +1147,31 @@ def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan,
     return scratch, None
 
 
+def release_running(ctx: Context) -> bool:
+    """Идёт выпуск: живая метка lib/release_mark.sh — та же, по которой делит места пул heavy-slot."""
+    done = subprocess.run(["bash", "-c", '. "$1"; release_mark_owner', "_", str(HERE / "lib" / "release_mark.sh")],
+                          env={**os.environ, "LOG_DIR": str(ctx.log_dir)}, capture_output=True)
+    return done.returncode == 0
+
+
+def runner_client_env(ctx: Context, env: dict) -> dict:
+    """Пока идёт выпуск, задание очереди на runner берёт меньшую долю потоков ворот: поезд и очередь
+    делят ядра runner, и поровну обе идут дольше (16.12: проверка в 1,38 раза дольше при двух
+    заданиях сразу). Без выпуска доли нет — очередь берёт всё. Доля — среда HARNESS_*: другую
+    коробка из задания не примет."""
+    if not ctx.runner_jobs_in_release or not release_running(ctx):
+        return env
+    return {**env, "HARNESS_GATES_JOBS": ctx.runner_jobs_in_release}
+
+
 def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, same: str, spans: list,
                     report: Report, known: dict, plan: Plan) -> None:
     """Вердикт — с runner (RUNNER_KINDS). Недоступен — здешний путь; предел (код 11) — «не дошли»
     без здешнего перегона: он удвоил бы потолок."""
     with tempfile.TemporaryDirectory(prefix="mq-runner-out-") as out:
         call = ClientCall(*gates_args(where, base, tip), "--ступени",
-                          json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out, env=env)
+                          json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out,
+                          env=runner_client_env(ctx, env))
         yield_now = lambda: release_waits(ctx) or cancelled()  # noqa: E731
         try:
             here = run_here_part(ctx, where, env, spans, plan, yield_now)

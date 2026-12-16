@@ -163,7 +163,7 @@ class Stand:
         # Унаследованные ключи ворот и журнала вычищаются: прогон пробы из-под
         # настоящих ворот иначе взял бы их пул, кэш и признак вложенного прогона.
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("GATES_", "HARNESS_LOG_DIR", "GIT_"))
+               if not k.startswith(("GATES_", "HARNESS_GATES_JOBS", "HARNESS_LOG_DIR", "GIT_"))
                and k not in ("LOG_DIR", "ONLY_CHECKS", "EXCEPT_CHECKS")}
         env.update(LOG_DIR=str(self.log), GATES_TIMING_DIR=str(self.timing),
                    MARKS=str(self.marks), GATES_ROOT=str(self.dir),
@@ -483,6 +483,15 @@ def case_join(st: Stand) -> None:
          f"ПУЛ {max(1, nproc - 2)}" in out1, tail(out1))
 
 
+def case_join_runner_share(st: Stand) -> None:
+    # Поломка: коробка runner не слышит долю потоков — среда задания пропускает только HARNESS_*,
+    # GATES_JOBS туда не доезжает, и очередь при поезде берёт ядра−2 наравне с ним.
+    out, _, _ = st.run(STAND_JOIN="1", HARNESS_GATES_JOBS="2")
+    case("(з) без GATES_JOBS пул = HARNESS_GATES_JOBS (доля задания runner)", "ПУЛ 2" in out, tail(out))
+    out, _, _ = st.run(STAND_JOIN="1", HARNESS_GATES_JOBS="2", GATES_JOBS="3")
+    case("(з) GATES_JOBS сильнее HARNESS_GATES_JOBS", "ПУЛ 3" in out, tail(out))
+
+
 def case_join_other_tree(st: Stand) -> None:
     first = st.popen(STAND_JOIN="1")
     time.sleep(0.5)
@@ -587,6 +596,7 @@ def main() -> int:
         (SERIAL_CHECKS, case_serial_group),
         (ALONE_CHECKS, case_alone),
         (JOIN_CHECKS, case_join),
+        (JOIN_CHECKS, case_join_runner_share),
         (JOIN_CHECKS, case_join_other_tree),
         (JOIN_CHECKS, case_join_tracked_edit),
         (JOIN_CHECKS, case_join_nested),

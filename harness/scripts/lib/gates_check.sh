@@ -851,7 +851,8 @@ gates_join_or_lead() {  # доводы...
     fi
     unset GATES_LEAD_PID GATES_LEAD_ROOT
     if [ -z "${GATES_JOBS:-}" ]; then
-        GATES_JOBS=$(( $(nproc) - 2 ))
+        # Коробка runner берёт из среды задания только HARNESS_*: так приходит доля потоков очереди.
+        GATES_JOBS=${HARNESS_GATES_JOBS:-$(( $(nproc) - 2 ))}
         [ "$GATES_JOBS" -ge 1 ] || GATES_JOBS=1
     fi
     GATES_JOIN_DIR="${GATES_JOIN_DIR:-$LOG_DIR}"

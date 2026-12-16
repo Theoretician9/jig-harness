@@ -376,7 +376,7 @@ def run_judge(judge, work: Path, mode: str, send: bool = False):
     stand = judge_stand(judge, work, f"суд-{label}")
     if send:
         stand.env["FAKE_SEND"] = "1"
-    judge.checks_of = lambda tree, quarantine: (["А", "Б"], set())
+    judge.checks_of = lambda tree, quarantine, *depth: (["А", "Б"], set())
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_timing_update_judge")
     judge.toy_product_lines = lambda *args: []
@@ -441,7 +441,7 @@ def check_heavy_selection(judge, work: Path) -> None:
     """Выборка стенда с тяжёлым именем зовёт gates.sh с `--всё` после `--только`; без тяжёлого — без него."""
     project = work / "тяжёлая-выборка"
     tool(project / "scripts" / "gates.sh", HEAVY_GATES)
-    stand = type("Стенд", (), {"project": project, "env": {"PATH": os.environ.get("PATH", "")}})()
+    stand = type("Стенд", (), {"project": project, "base": project, "env": {"PATH": os.environ.get("PATH", "")}})()
     said = judge.Stand.run_selection(stand, ["лёгкая", "тяжёлая"])
     report("доводы: --только лёгкая|тяжёлая --всё" in said,
            "П21 тяжёлое имя в выборке → `--только … --всё`", said)

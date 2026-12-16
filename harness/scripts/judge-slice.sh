@@ -197,7 +197,8 @@ judge_parse_output() { # $1=журнал $2=первая строка итога
     # не получает — красная считается новой), но ходит именем в замок 1, запись хода и просьбу кнопки.
     while IFS= read -r imya; do
         [ -n "$imya" ] || continue
-        if grep -qxF -- "$imya" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi
+        # Карантин назван по проверке, а ворота гонят её шардами «имя i/N» (как base_name в gates-quarantine.py).
+        if grep -qxF -- "$(sed -E 's# [0-9]+/[0-9]+$##' <<< "$imya")" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi
     done <<< "$krasnye"
     while IFS= read -r imya; do
         [ -n "$imya" ] && fresh+=("$imya (не прогнано)")

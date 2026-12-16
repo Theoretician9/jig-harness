@@ -626,10 +626,12 @@
     - 's@        elif файл.read_text(encoding="utf-8") != текст:@        elif False:@'
     - 's@        if not файл.exists():@        if False:@'
     - 's@if п.is_dir() and п.name not in rendered) if out_root.is_dir() else \[\]@if False) if out_root.is_dir() else []@'
+    - 's@        set_aside(path, err)@        raise@'
     мутация_случай:
     - скил, правленный руками мимо главы, сверкой не ловится — главы и скилы расходятся молча
     - пропавший с диска скил сверкой не ловится — агент зовёт скил, которого нет
     - самодельный скил мимо глав сверкой не ловится
+    - неудаляемый остаток в skills.old валит сборку — раскладка падает, обновление установки откатывается
   scripts/test_skill_names_its_artifact.py:
     механизм: UNIFIED/05-ПАЙПЛАЙН.md
     доказательство: python3 scripts/test_skill_names_its_artifact.py
@@ -1626,6 +1628,7 @@
     - 's/return str((accounts.профиль(name) or {}).get("подпись") or name)/return str((accounts.профиль(name) or {}).get("ключ") or name)/'
     - 's/        held = isinstance(reset, int) and reset > now.timestamp()/        held = isinstance(reset, int)/'
     - 's/    if ready.get("кандидат") and ready\["кандидат"\] != state.get("идёт"):/    if ready.get("кандидат"):/'
+    - 's/due = time.time() - last >= mode/due = time.time() - last >= idle/'
     мутация_случай:
     - 'К-2: строки журнала разобраны мимо общего разборщика событий — формат журнала читается вторым судьёй'
     - 'К-3: чтение с начала, а не с курсора — каждый снимок пересчитывает старые события'
@@ -1723,6 +1726,7 @@
     - 'срез 10: имя аккаунта — файл ключа, а не подпись (И-3)'
     - 'срез 10: прошедший сброс лимита считается «в лимите»'
     - 'срез 10: кандидат, равный идущему, показан как переход'
+    - 'К-7: частый ритм назван в период_с, а снимки идут с шагом простоя'
   scripts/test_build_board.py:
     механизм: [scripts/build-board.py, scripts/acceptance.py]
     доказательство: python3 scripts/test_build_board.py
@@ -2658,6 +2662,53 @@
     - 'ключ: harness/VERSION сборки (не корень) → ключ другой'
     - 'ключ: правка VERSION старого дерева → ключ другой'
     - 'ключ: иной ЧТО-НОВОГО.md корня сборки (пишет поезд) → ключ тот же'
+  # check-typical-copy.py: стенд продукта-образца (6г ставит выпуск и проходит deploy.sh продукта целиком, П16).
+  scripts/test_sample_product.py:
+    механизм: scripts/check-typical-copy.py
+    доказательство: python3 scripts/test_sample_product.py
+    подмена: SAMPLE_PRODUCT_JUDGE
+    мутация:
+    - 's@up = f"docker compose -p {self.name} up -d"@up = f"docker compose up -d"@'
+    - 's@^        tool(base / "bin" / "python3", PYTHON_SHIM@        tool(base / "bin" / "python3-нет", PYTHON_SHIM@'
+    - 's@^        docker_dir = f"{Path(docker).parent}:" if docker else ""$@        docker_dir = ""@'
+    - 's@^        self.enable_duty()$@        pass@'
+    - 's@^    second = stand.deploy()$@    second = first@'
+    - 's@return \[f"{TOY_LINE}журнал выката: {line.strip()}" for line in journal@return [f"{TOY_LINE}{line.strip()}" for line in journal@'
+    - 's@name=f"{TOY_NAME}-{os.getpid()}-{work.name\[-8:\].lower()}"@name=TOY_NAME@'
+    - 's@^    signal.signal(signal.SIGTERM, lambda \*_: sys.exit(143)).*$@    pass@'
+    - 's@ and pid_dead(int(m.group(1)))@@'
+    - 's@^            reap_dead_stands(stand.env)$@            pass@'
+    мутация_случай:
+    - 'compose project по умолчанию (имя каталога) — у образца нет `-p`, его службы встали бы рядом с чужими'
+    - 'стенд берёт python3 машины — ворота выката судили бы согласие по /etc/harness и просили бы кнопку у владельца'
+    - 'стенд берёт docker из системных каталогов, а не docker судьи — заглушка пробы не видна, выкат шёл бы вживую'
+    - 'дежурный очереди не включён в стенде образца — ключ не судится'
+    - 'выкат без второго прохода — отката нет в журнале выката'
+    - 'строки журнала выката не названы журналом — 6г пересказывает шаги словами, а не выносит журнал'
+    - 'общее имя typical-toy у двух стендов — второй прогон делит compose project и образы с первым, уборка одного сносит чужое'
+    - 'без обработчика SIGTERM — finally не идёт, `docker compose down` не зовётся, стенд остаётся живым на машине'
+    - 'уборка остатков сносит и живые чужие стенды — параллельный прогон теряет службу и образы посреди выката'
+    - 'старт стенда не убирает остатки мёртвых стендов — оборванный SIGKILL стенд живёт на машине до руки'
+  # install-new.py: доустановка не открывает двери согласия владельца.
+  scripts/test_sample_product.py#install:
+    механизм: scripts/install-new.py
+    доказательство: python3 scripts/test_sample_product.py
+    подмена: SAMPLE_PRODUCT_INSTALL_NEW
+    мутация:
+    - 's@^    имена = \[к for к in имена if к not in КЛЮЧИ_СОГЛАСИЯ\]$@    pass@'
+    - 's@config_backfill.backfill_text(конфиг, закрыть_согласие(образец))@config_backfill.backfill_text(конфиг, образец)@'
+    мутация_случай:
+    - 'смена умолчания ключа согласия в образце доезжает до копии — дверь открывается обновлением'
+    - 'отсутствующий ключ согласия дописывается открытым значением образца'
+  # harness.conf образца пакета: дежурный очереди включён только в стенде образца, у копий выключен.
+  scripts/test_sample_product.py#sample:
+    механизм: harness/config/harness.conf
+    доказательство: python3 scripts/test_sample_product.py
+    подмена: из-копии
+    мутация:
+    - 's@^MERGE_QUEUE_DUTY_ENABLED=""$@MERGE_QUEUE_DUTY_ENABLED="1"@'
+    мутация_случай:
+    - 'ключ дежурного включён в образце пакета — он включился бы у всех копий'
   # check-typical-copy.py: мера времени обновления на стенде (стена, зовы gates.sh, основа того же sha).
   scripts/test_typical_copy_timing.py:
     механизм: scripts/check-typical-copy.py
@@ -2725,6 +2776,53 @@
     - 'хвост без основы режется и при основе — метка не нужна, зов после сообщения не гоняется всегда'
     - 'маска хвоста ловит любые gates.sh — ворота чужого стенда (проба в выборке) не идут'
     - 'код 2 кэшируется, если «выбрано, не прогнано» хоть с одной стороны, а другая — «итога нет»'
+  # check-typical-copy.py: 6г до достаточного (короткий режим), срок — сигнал, обрыв — только зависание.
+  scripts/test_typical_copy_short.py:
+    механизм: scripts/check-typical-copy.py
+    доказательство: python3 scripts/test_typical_copy_short.py
+    подмена: TYPICAL_COPY_JUDGE
+    мутация:
+    - 's/return value if value in DEPTHS else DEPTHS\[0\]/return DEPTHS[1]/'
+    - 's/^    if depth == "короткий":$/    if False:/'
+    - 's/^            stand.narrow()$/            pass/'
+    - 's~-e "@BASE@/короткий"~-e "@BASE@/нет-метки"~'
+    - 's/^            elif time.monotonic() - still > hang_seconds():$/            elif False:/'
+    - 's/^                seen, still = now, time.monotonic()$/                seen = now/'
+    - 's/^    if watch is not None and watch.is_dir():$/    if False:/'
+    - 's/^    if steps and total > limit:$/    if False:/'
+    мутация_случай:
+    - 'ключа TYPICAL_COPY_DEPTH нет — режим полный, стенд снова повторяет ворота поезда'
+    - 'короткий режим берёт в выборку главные проверки отката и карантин'
+    - 'короткий режим не сужает зовы ворот обновлятора — набор S гоняется целиком'
+    - 'подмена bash стенда не сужает «--только X» до выборки'
+    - 'зависание не обрывается — молчащий шаг держит замок 6г бессрочно'
+    - 'рост вывода не продлевает шаг — медленный, но живой шаг обрывается'
+    - 'рост журналов стенда не считается ходом — шаг, пишущий только в журналы, обрывается'
+    - 'за сроком нет строки превышения — поезд не узнаёт, где ушло время'
+  scripts/test_typical_copy_short.py#publish:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_typical_copy_short.py
+    подмена: PUBLISH_SH
+    мутация:
+    - 's/^TYPICAL_TAIL_BYTES=2000$/TYPICAL_TAIL_BYTES=200000/'
+    - 's/(стенд не собрался|update.py --поставить не поставил|новая красная|/(НЕТ-ТАКОЙ|/'
+    - 's/^    \[ "\$rc" = 0 \] || TRAIN_FINDINGS=.*$/    true/'
+    - 's/^        typical_step_lines "\$vyvod"$/        true/'
+    мутация_случай:
+    - 'хвост вывода судьи без предела по байтам'
+    - 'причина отказа — последняя строка вывода, а не строка отказа судьи'
+    - 'отказ фона 6г не пишет причину и хвост в находки хода поезда'
+    - 'строки шагов судьи не выходят наружу — поезд не видит секунд и превышения'
+  scripts/test_typical_copy_short.py#train:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_typical_copy_short.py
+    подмена: RELEASE_TRAIN_PY
+    мутация:
+    - 's/ + (f" — {findings\[0\]}" if findings else "")$//'
+    - 's/^    if not overrun:$/    if True:/'
+    мутация_случай:
+    - 'причина отказа поезда без первой находки — канал видит только «publish.sh: чек-лист»'
+    - 'превышение срока 6г без тревоги поезда'
   # razlozhit-harnes.sh: свои записи библиотеки процессов при закрытом слое установки (копии сети 15.11).
   scripts/test_layout_carry_own_refusal.py:
     механизм: ${STARTER_DIR}/harness/razlozhit-harnes.sh
@@ -4366,7 +4464,7 @@
     - 's/^    \[ -z "\${5:-}" \] || runner=(timeout --kill-after=30 "\$5")$/    :/'
     - 's/bash -c "\$komanda") >> "\$2" 2>&1 < \/dev\/null; rc=\$?$/bash -c "$komanda"; true) >> "$2" 2>\&1 < \/dev\/null; rc=$?/'
     - 's/--диапазон "\$TRAIN_PREV_PROJECT..\$TRAIN_SLICE_PROJECT"/--диапазон "$TRAIN_PREV_PROJECT..master"/'
-    - 's/^        if grep -qxF -- "$imya" <<< "$karantin"; then held+=("$imya"); else fresh+=("$imya"); fi$/        if true; then held+=("$imya"); else fresh+=("$imya"); fi/'
+    - 's/ <<< "$karantin"; then held+=/ <<< "$karantin" || true; then held+=/'
     - 's/(cd "\$1" \&\& timeout --kill-after=30 "\$ceiling" bash -c/(cd "$1" \&\& bash -c/'
     - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x HARNESS_STARTER="$PACKAGE_VIEW"/g'
     - 's/^    local -x PROJECT_DIR="\$1" HARNESS_STARTER="\$PACKAGE_VIEW"$/    local -x PROJECT_DIR="$1"/g'
@@ -10606,7 +10704,7 @@
     доказательство: python3 scripts/./././././././././test_consent_doors.py --случай пуш
     подмена: из-копии
     мутация:
-    - 's@        if ! vyvod=$(typical_verdict@        if false \&\& ! vyvod=$(typical_verdict@'
+    - 's@ | tee "$live"); rc=$?$@ | tee "$live"); rc=0@'
     - 's@"${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typical-copy.py}"@"$SCRIPTS_REAL/check-typical-copy.py"@'
     мутация_случай:
     - '6г 7г/7а2) замок 6г снят — типовая копия с новой красной не останавливает выпуск'
@@ -13448,10 +13546,12 @@
     - 's@^    if справка:$@    if False:@'
     - 's@^        print(f"\[население\] БЕЗ ВЫЗЫВАЮЩЕГО@        print(*справка); print(f"[население] БЕЗ ВЫЗЫВАЮЩЕГО@'
     - 's@^    return имя\[:-3\] if имя.endswith(".py") else имя$@    return ""@'
+    - 's@^        чужой_код = .*$@        чужой_код = {"": re.sub(re.escape(файл), "", тексты.get("код харнеса", ""))}@'
     мутация_случай:
     - 'справка названа после вердикта (красный)'
     - 'вердикт первой строкой (красный)'
     - 'отсев подстрокой: 33 файла × 34 носителя — регулярок не больше 10'
+    - 'код харнеса режется один раз: 20 механизмов — замен по тексту кода 0'
   # ЧП#3 стандартов (K56): строки, изменённые задачей, без единой мутации.
   # Таблицы по виду судит виды-10 пробы кнопок: ключи == ВИДЫ_СОГЛАСИЯ во всех трёх файлах.
   scripts/./././././././././test_consent_buttons.py:
@@ -14417,6 +14517,7 @@
     - 's/"\$imena" --всё "\$potolok"/"$imena" "" "$potolok"/'
     - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& runner_has_gates \&\& .*$//'
     - 's/^        11) say .*return 2 ;;$/        11) ;;/'
+    - 's@\[0-9\]+/\[0-9\]+\$##@x##@'
     мутация_случай:
     - 'А3: с --всё — gates.sh получает --всё'
     - 'А2: карточки пересобраны под дерево, питон с -I'
@@ -14427,6 +14528,7 @@
     - 'А2: выбор по диапазону с --всё'
     - 'Ж1: RUNNER_KINDS ∋ ворота — код 0, выбор здесь не гонялся'
     - 'Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется'
+    - 'З: красных 1 (правленая), в карантине 1 — шард «очередь слияния 3/4»'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
     механизм: scripts/merge-queue.py
@@ -18633,7 +18735,7 @@
     - 's@^    if not plan.here:$@    if True:@'
     - 's@self.runner_address = values.get("REMOTE_RUNNER", "")$@self.runner_address = values.get("REMOTE_RUNNER", "") or "x"@'
     - 's@"--тень", stdin=True, env=env)@"--тень", stdin=True)@'
-    - 's@"--итог-в", out, env=env)@"--итог-в", out)@'
+    - 's@env=runner_client_env(ctx, env))@)@'
     - 's@^    return list(dict.fromkeys(\[\*listed, \*sorted(live)\]))$@    return list(dict.fromkeys(listed))@'
     - 's@^    return list(dict.fromkeys(\[\*listed, \*sorted(live)\]))$@    return sorted(live)@'
     мутация_случай:
@@ -18703,7 +18805,10 @@
     - 's@^            "тень-итог": lambda argv: cmd_total(argv),$@@'
     - 's@^    bad = window.count("diverge")$@    bad = outcomes.count("diverge")@'
     - 's@state\["исходы"\] = \[\*state.get("исходы", \[\]), outcome\]@pass@'
-    - 's@^        if time.monotonic() - started > ceiling:$@        if False:@'
+    - 's@^            report_overrun(run_id, waited, ceiling)$@            cancel(d, run_id); raise Unavailable("итог runner не пришёл за потолок ожидания")@'
+    - 's@^        if not overrun and waited > ceiling:$@        if waited > ceiling:@'
+    - 's@^    alert("--key", OVERRUN_KEY,@    0 and alert("--key", OVERRUN_KEY,@'
+    - 's@^                raise Unavailable("связь потеряна на прогоне")$@                pass@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -18735,7 +18840,10 @@
     - '(тень-итог-1) команды тень-итог нет'
     - '(тень-итог-4) окно за всё время ключа вместо последних N'
     - '(тень-итог-1) счёт не хранит исход пар'
-    - '(тень-ждать-потолок) «идёт» вечно — потолка нет'
+    - '(тень-ждать-потолок) превышение срока снимает прогон вместо сигнала'
+    - '(тень-ждать-потолок) строка превышения на каждом опросе за потолком'
+    - '(тень-ждать-потолок) превышение без тревоги'
+    - '(тень-ждать-потеря) молчание опроса за потолком не обрывает'
   # Вид «типовая» клиента runner: выжимка копий (И-3), ссылки сборки, задание «пробы», код судьи — код клиента.
   scripts/test_remote_run_typical.py:
     механизм: scripts/remote-run.py
@@ -19798,9 +19906,22 @@
     доказательство: python3 scripts/test_publish_timeout.py --случай escaped_pipe_holder
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
-    - 's/proc.communicate(timeout=PIPE_DRAIN_SEC)/proc.communicate()/'
+    - 's/^            kill_session(proc)$/            proc.kill()/'
     мутация_случай:
-    - 'сбежавший: ход висит, пока жив потомок с трубой вывода'
+    - 'сбежавший: при зависании снят только bash — держатели замков живы'
+  # Срок publish.sh — сигнал, а не обрыв: живой publish.sh доходит до конца, превышение — train.overrun и тревога.
+  scripts/test_publish_timeout.py#slow_talker:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай slow_talker_not_killed
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    return (sum(os.fstat(f.fileno()).st_size for f in files)$/    return (0/'
+    - 's/^    if wall > ctx.publish_timeout:$/    if False:/'
+    - 's/"стадии": dict(stages\["конец"\])/"стадии": {}/'
+    мутация_случай:
+    - 'медленный-говорит: вывод не считается ходом — живой publish.sh снят как зависший'
+    - 'медленный-говорит: превышение срока не пишется и не тревожит'
+    - 'медленный-говорит: train.overrun без секунд стадий'
   # Суд по ls-remote после предела — со своим пределом: удалённый, из-за которого висел push, висит и тут.
   scripts/test_publish_timeout.py#remote_hangs:
     механизм: scripts/release-train.py

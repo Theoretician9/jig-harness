@@ -510,21 +510,36 @@ def run_state(d: Door, run_id: str) -> str | None:
 # Потолок ожидания итога: чуть выше самой долгой ступени (типовая — 5400 с) с запасом на очередь
 # мест runner. Ключ RUNNER_WAIT_SEC занят иным смыслом (паспорт машины), поэтому свой — из окружения.
 RESULT_WAIT_SEC = 7200
+OVERRUN_KEY = "runner-entry:overrun"
+
+
+def report_overrun(run_id: str, seconds: float, ceiling: float) -> None:
+    """Превышение срока — сигнал, не обрыв (слово владельца 15.12): строка в журнал runner и тревога,
+    чтобы кто-то понял почему. Ключ тревоги один на все прогоны: повтор — строка журнала, не карточка."""
+    emit_runner("runner.overrun", "warn", {"id": run_id, "секунд": round(seconds), "потолок_с": ceiling})
+    alert("--key", OVERRUN_KEY, "--watcher", "runner-entry",
+          "--title", "Прогон на runner идёт дольше потолка ожидания",
+          "--text", f"Прогон {run_id} отвечает «идёт» {round(seconds)} с при потолке {ceiling:g} с "
+                    "(HARNESS_RUNNER_WAIT_SEC). Работа не снята и ждёт итога: понять, почему долго "
+                    "(места runner, поезд, ступень), и решить.")
 
 
 def wait_for_result(d: Door, run_id: str) -> None:
-    """Ждать итог. Опрос, молчащий дольше RUNNER_LOST_SEC, — потеря связи: снять прогон. «Идёт» молчанием
-    не считается, но у всего ожидания свой потолок HARNESS_RUNNER_WAIT_SEC: зависший юнит отвечает «идёт»
-    вечно и держал бы место очереди."""
+    """Ждать итог. Снимает прогон только потеря связи: опрос молчит дольше RUNNER_LOST_SEC. «Идёт» за
+    потолком HARNESS_RUNNER_WAIT_SEC — превышение: сигнал один раз, ожидание дальше. Признака хода у
+    входа нет (состояние — только «идёт»/«готов»/«нет такого»), поэтому зависшее «идёт» не отличить
+    от долгой работы — его ловит тревога превышения, а не обрыв."""
     poll = number(d.values, "RUNNER_POLL_SEC", 15)
     lost = number(d.values, "RUNNER_LOST_SEC", 300)
     ceiling = number(os.environ, "HARNESS_RUNNER_WAIT_SEC", RESULT_WAIT_SEC)
     started = time.monotonic()
     silent_since = None
+    overrun = False
     while True:
-        if time.monotonic() - started > ceiling:
-            cancel(d, run_id)
-            raise Unavailable("итог runner не пришёл за потолок ожидания")
+        waited = time.monotonic() - started
+        if not overrun and waited > ceiling:
+            overrun = True
+            report_overrun(run_id, waited, ceiling)
         answer = run_state(d, run_id)
         if answer == "готов":
             return

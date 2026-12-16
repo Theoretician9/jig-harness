@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Проба замка 6г «до достаточного» (check-typical-copy.py, publish.sh, release-train.py).
+
+Владелец 15.12: «Как упростить проверку на типовой копии только до достаточного». Выборка gates.sh
+стенда повторяла то, что этот же коммит прошёл в воротах поезда: 2304 с из 2583 с стены 15.12.
+Короткий режим (ключ TYPICAL_COPY_DEPTH, умолчание «короткий») оставляет в воротах стенда только
+проверки предмета копии (harness/config/copy-subject-checks.yaml): их наша машина не видит. Зов
+gates.sh обновлятора с `--только X` стенд сужает до X ∩ выборка; пусто — зов не гоняется, итог
+пуст. Установка, `update.py --поставить`, раскладка и откат идут как есть. «полный» — как раньше.
+
+Слово владельца 15.12 21:5x: «Зачем ограничивать по времени и обрывать?». Срок
+TYPICAL_COPY_TIMEOUT_SEC — сигнал, а не обрыв: шаг, что идёт долго и говорит, доходит до вердикта,
+судья пишет строку на каждый шаг и строку превышения; поезд шлёт тревогу. Обрыв — только зависание:
+нет вывода и роста TYPICAL_COPY_HANG_MIN, с причиной «завис на шаге X».
+
+Отказ 6г (разбор 21:24: вывода не было нигде) — причина и хвост вывода судьи (предел по байтам)
+идут в строку отказа и в находки журнала поезда; причина отказа поезда несёт первую находку.
+
+Какая поломка оставит пробу зелёной: та, что видна только настоящему update.py и gates.sh (здесь
+поддельные), — их судит прогон стенда 6г.
+Двери живости: TYPICAL_COPY_JUDGE — судья, PUBLISH_SH — publish.sh, RELEASE_TRAIN_PY — release-train.py
+(мутированные КОПИИ).
+
+    python3 scripts/test_typical_copy_short.py
+Последняя строка: `6Г ДО ДОСТАТОЧНОГО: путей N, неудач F`.
+"""
+import contextlib
+import importlib.util
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
+PUBLISH = Path(os.environ.get("PUBLISH_SH") or HERE / "publish.sh")
+TRAIN = Path(os.environ.get("RELEASE_TRAIN_PY") or HERE / "release-train.py")
+UPDATER = HERE / "update.py"
+SAMPLE_CONF = next(path for path in (HERE.parent / "harness" / "config" / "harness.conf",
+                                     HERE.parent / "config" / "harness.conf") if path.is_file())
+paths = failures = 0
+
+# Ворота копии: печатают доводы и одну красную «поддельная», итог читается.
+FAKE_GATES = ('#!/bin/bash\necho "доводы: $*" | tee -a "$HARNESS_DOOR_STAND_HOME/доводы-ворот.txt"\n'
+              'echo "  ПЛОХО · поддельная — код 1"\necho "=== итог: 0 зелёных, 1 красных ==="\n')
+FAKE_LAYOUT = '#!/bin/bash\necho "раскладка: $*" >> "$HARNESS_DOOR_STAND_HOME/раскладки.txt"\n'
+# Обновлятор копии: ворота до (полный зов), раскладка, ворота после (набор S), откат раскладкой.
+FAKE_UPDATER = """import os, subprocess, time
+from pathlib import Path
+root = Path(__file__).resolve().parent.parent
+gates = str(root / "scripts" / "gates.sh")
+layout = os.environ["HARNESS_STARTER"] + "/harness/razlozhit-harnes.sh"
+subprocess.run(["bash", gates])
+subprocess.run(["bash", layout])
+subprocess.run(["bash", gates, "--только", "сторож команд|изоляция tmux"])
+subprocess.run(["bash", gates, "--только", "сторож приёма"])
+subprocess.run(["bash", layout, "--откат", "/архив"])
+for _ in range(int(os.environ.get("FAKE_SLOW", "0"))):
+    print("[обновление] идёт", flush=True)
+    time.sleep(0.2)
+print("[обновление] поставлено: 9.9.9", flush=True)
+"""
+
+
+def report(ok: bool, text: str, detail="") -> None:
+    global paths, failures
+    paths += 1
+    failures += not ok
+    print(("ок    · " if ok else "КРАСН · ") + text + ("" if ok else f": {str(detail)[-600:]}"), flush=True)
+
+
+def load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tool(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def shim(stand, *args) -> str:
+    done = subprocess.run([str(stand.base / "bin" / "bash"), *args], capture_output=True, text=True,
+                          timeout=60, stdin=subprocess.DEVNULL, env={**os.environ, **stand.env})
+    return done.stdout + done.stderr
+
+
+def release_tree(work: Path) -> Path:
+    tree = work / "выпуск"
+    config = tree / "harness" / "config"
+    config.mkdir(parents=True)
+    (config / "copy-subject-checks.yaml").write_text(
+        "проверки:\n  - имя: изоляция tmux\n    предмет: машина\n  - имя: указания\n    предмет: данные\n",
+        encoding="utf-8")
+    (config / "update-rollback.yaml").write_text("главные:\n  - имя: сторож команд\n", encoding="utf-8")
+    (work / "карантин.yaml").write_text("карантин:\n  - гейт: признаки\n", encoding="utf-8")
+    return tree
+
+
+def check_depth(judge, work: Path) -> None:
+    report(judge.depth_of({}) == "короткий", "К1 ключа TYPICAL_COPY_DEPTH нет → короткий режим", judge.depth_of({}))
+    report(judge.depth_of({"TYPICAL_COPY_DEPTH": "полный"}) == "полный",
+           "К1 TYPICAL_COPY_DEPTH=полный → полный режим", judge.depth_of({"TYPICAL_COPY_DEPTH": "полный"}))
+    tree = release_tree(work)
+    short, data = judge.checks_of(tree, work / "карантин.yaml", "короткий")
+    report(short == ["изоляция tmux", "указания"] and data == {"указания"},
+           "К2 короткий: выборка — только предмет копии, без главных отката и карантина", (short, data))
+    full, _ = judge.checks_of(tree, work / "карантин.yaml", "полный")
+    report(full == ["изоляция tmux", "указания", "сторож команд", "признаки"],
+           "К2 полный: выборка как раньше — предмет, главные, карантин", full)
+
+
+def check_narrow(judge, work: Path) -> None:
+    stand = judge.Stand(work / "стенд-сужения", SAMPLE_CONF)
+    gates = stand.project / "scripts" / "gates.sh"
+    tool(gates, FAKE_GATES)
+    (stand.base / "выборка").write_text("изоляция tmux|указания", encoding="utf-8")
+    stand.narrow()
+    said = shim(stand, str(gates), "--только", "сторож команд|изоляция tmux")
+    report("доводы: --только изоляция tmux" in said and "сторож команд" not in said.split("доводы:")[-1],
+           "К3 короткий: зов --только X идёт как X ∩ выборка", said)
+    said = shim(stand, str(gates), "--только", "сторож приёма")
+    report("доводы:" not in said and "=== итог: 0 зелёных, 0 красных ===" in said,
+           "К3 короткий: X ∩ выборка пусто — ворота не зовутся, итог пуст и читается", said)
+    said = shim(stand, str(gates))
+    report("доводы: --только изоляция tmux|указания" in said, "К3 полный зов — выборка стенда", said)
+
+
+def judge_stand(judge, work: Path, label: str):
+    stand = judge.Stand(work / label, SAMPLE_CONF)
+    stand.own_process = stand.publish = lambda *args: None
+    stand.relaunches, stand.own_code_gaps = (lambda: True), (lambda: [])
+    tool(stand.project / "scripts" / "update.py", FAKE_UPDATER)
+    tool(stand.project / "scripts" / "gates.sh", FAKE_GATES)
+    tool(stand.package / "harness" / "razlozhit-harnes.sh", FAKE_LAYOUT)
+    return stand
+
+
+def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0):
+    stand = judge_stand(judge, work, label)
+    stand.env["FAKE_SLOW"] = str(slow)
+    tree = release_tree(work / f"дерево-{label}")
+    judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
+    judge.new_updater = lambda tree: load(UPDATER, "typical_short_update")
+    judge.toy_product_lines = lambda *args: []
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = judge.judge_timed(tree, tree, work / f"дерево-{label}" / "карантин.yaml", None,
+                                 work / f"база-{label}", "нет", depth)
+    args = (stand.base / "доводы-ворот.txt").read_text(encoding="utf-8") if (stand.base / "доводы-ворот.txt").is_file() else ""
+    layouts = (stand.base / "раскладки.txt").read_text(encoding="utf-8") if (stand.base / "раскладки.txt").is_file() else ""
+    return code, out.getvalue(), args, layouts
+
+
+def check_judge_short(judge, work: Path) -> None:
+    code, said, args, layouts = run_judge(judge, work, "короткий", "короткий")
+    report(code == 0 and "встал, новых красных нет" in said, "К4 короткий: постановка дошла до вердикта", (code, said))
+    report("сторож команд" not in args and "сторож приёма" not in args and "доводы: --только изоляция tmux|указания" in args,
+           "К4 короткий: ворота стенда «до/после» не гоняют выборку поезда — только предмет копии", args)
+    report("раскладка: \n" in layouts and "раскладка: --откат /архив" in layouts,
+           "К4 короткий: установка, раскладка обновления и откат зовутся как есть", layouts)
+    report("режим 6г: короткий" in said, "К4 итог называет режим", said)
+    code, said, args, layouts = run_judge(judge, work, "полный", "полный")
+    report("сторож приёма" in args and "сторож команд" in args, "К5 полный: зовы обновлятора идут как есть", args)
+
+
+def check_hang(judge, work: Path) -> None:
+    judge.hang_seconds = lambda: 1.0
+    judge.POLL_SEC = 0.1
+    talker = [sys.executable, "-c", "import time\nfor i in range(8):\n    print(i, flush=True); time.sleep(0.3)"]
+    try:
+        with judge.step("говорящий"):
+            done = judge.run(talker, dict(os.environ))
+        report(done.returncode == 0 and done.stdout.split() == [str(i) for i in range(8)],
+               "К6 шаг дольше предела зависания, но с выводом — доходит до конца", done.stdout)
+    except Exception as trouble:  # noqa: BLE001 — проба называет сломанное
+        report(False, "К6 шаг дольше предела зависания, но с выводом — доходит до конца", trouble)
+    started = time.monotonic()
+    try:
+        with judge.step("молчащий"):
+            judge.run(["sleep", "30"], dict(os.environ))
+        report(False, "К7 молчащий шаг обрывается с причиной", "не оборван")
+    except judge.Hung as hung:
+        report("завис на шаге «молчащий»" in str(hung) and time.monotonic() - started < 10,
+               "К7 молчащий шаг обрывается с причиной «завис на шаге X»", hung)
+    watched = work / "растёт"
+    watched.mkdir()
+    grower = [sys.executable, "-c", f"import time\nfor i in range(8):\n    open('{watched}/f', 'a').write('x'); time.sleep(0.3)"]
+    try:
+        with judge.step("растущий"):
+            done = judge.run(grower, dict(os.environ), watch=watched)
+        report(done.returncode == 0, "К8 шаг без вывода, но с ростом журналов — не обрывается", done.returncode)
+    except judge.Hung as hung:
+        report(False, "К8 шаг без вывода, но с ростом журналов — не обрывается", hung)
+
+
+def check_overrun(judge, work: Path) -> None:
+    judge.hang_seconds = lambda: 30.0
+    judge.update_timeout = lambda: 1
+    code, said, _, _ = run_judge(judge, work, "медленный", "короткий", slow=8)
+    report(code == 0 and "встал, новых красных нет" in said,
+           "К9 медленная постановка за сроком доходит до вердикта (не обрыв)", (code, said))
+    report(re.search(r"типовая копия: шаг «постановка» — \d+ с", said) is not None,
+           "К9 строка шага с секундами", said)
+    report(re.search(r"типовая копия: превышение срока: всего \d+ с при сроке 1 с .*шаг «постановка»", said) is not None,
+           "К9 строка превышения называет срок и самый долгий шаг", said)
+    judge.update_timeout = lambda: 10 ** 6
+    code, said, _, _ = run_judge(judge, work, "в-срок", "короткий")
+    report("превышение срока" not in said, "К9 в сроке — строки превышения нет", said)
+
+
+def publish_function(name: str) -> str:
+    text = PUBLISH.read_text(encoding="utf-8")
+    body = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}$", text)
+    tail = re.search(r"(?m)^TYPICAL_TAIL_BYTES=.*$", text)
+    return (tail.group(0) + "\n" if tail else "") + (body.group(0) if body else "")
+
+
+def check_refusal(work: Path) -> None:
+    lib = publish_function("typical_refusal")
+    report("typical_refusal()" in lib, "К10 функция typical_refusal есть в publish.sh", lib[:200])
+    said = ("типовая копия: проверок 2\n" + "шум\n" * 3000
+            + "типовая копия: стенд не собрался — завис на шаге «постановка»: нет вывода и роста 40 мин\n"
+            + "типовая копия: шаг «постановка» — 3832 с\n")
+    out_file = work / "вывод-судьи.txt"
+    out_file.write_text(said, encoding="utf-8")
+    done = subprocess.run(["bash", "-c", lib + '\ntypical_refusal 2 "$(cat "$1")"', "_", str(out_file)],
+                          capture_output=True, text=True, timeout=30)
+    lines = done.stdout.splitlines()
+    report(bool(lines) and lines[0].startswith("код 2: типовая копия: стенд не собрался — завис на шаге «постановка»"),
+           "К10 первая строка — код и причина отказа судьи", done.stdout[:300] + done.stderr)
+    report(len(done.stdout.encode()) < 2600 and "шаг «постановка» — 3832 с" in done.stdout,
+           "К10 хвост вывода — в пределе по байтам и с концом вывода", len(done.stdout.encode()))
+    done = subprocess.run(["bash", "-c", lib + '\ntypical_refusal 143 ""'], capture_output=True, text=True, timeout=30)
+    report(done.stdout.startswith("код 143: судья 6г кончился без вывода"),
+           "К10 судья оборван без вывода — причина названа кодом", done.stdout)
+    # Замок целиком: судья выходит кодом 1 с меткой — метка в строке отказа и в находках хода поезда.
+    judged = work / "судья-с-меткой.txt"
+    judged.write_text("типовая копия: проверок 2\nтиповая копия: новая красная «метка-6г»: причина\n"
+                      "типовая копия: шаг «постановка» — 12 с\n", encoding="utf-8")
+    stubs = ('say() { printf "%s\\n" "$*"; }\nproverit_zapis_propuska() { return 1; }\n'
+             'git() { return 0; }\ntar() { cat > /dev/null; }\ntypical_taken() { return 1; }\n'
+             'typical_verdict() { cat "$JUDGED"; return 1; }\ntrain_stage() { :; }\n')
+    script = (lib + "\n" + publish_function("typical_step_lines") + "\n" + publish_function("lock_typical_copy")
+              + "\n" + publish_function("typical_background_join") + "\n" + stubs
+              + 'lock_typical_copy /нет-сборки; echo "rc=$?"\n'
+              + 'TYPICAL_BG_OUT="$OUT"; lock_typical_copy /нет-сборки > "$OUT"; (exit 1) & TYPICAL_BG_PID=$!\n'
+              + 'typical_background_join > /dev/null; echo "находки=$TRAIN_FINDINGS"\n')
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "JUDGED": str(judged), "OUT": str(work / "фон-6г.txt")})
+    said = done.stdout
+    refusal = next((line for line in said.splitlines() if line.startswith("ОТКАЗ:")), "")
+    report("rc=1" in said and "причина 6г: код 1: типовая копия: новая красная «метка-6г»" in refusal,
+           "К10 замок 6г: строка отказа несёт код и метку судьи", said + done.stderr)
+    report("замок 6г · типовая копия: шаг «постановка» — 12 с" in said,
+           "К10 замок 6г: строки шагов судьи — наружу", said)
+    report("находки=замок 6г: код 1: типовая копия: новая красная «метка-6г»" in said,
+           "К10 фон 6г: отказ — причина и хвост в находках хода поезда", said + done.stderr)
+
+
+def check_train(work: Path) -> None:
+    train = load(TRAIN, "release_train_short")
+    why = train.refusal_reason({"состояние": "чек-лист", "находки": ["замок 6г: код 2: типовая копия: завис"]})
+    report(why == "publish.sh: чек-лист — замок 6г: код 2: типовая копия: завис",
+           "К11 причина отказа поезда несёт первую находку", why)
+    report(train.refusal_reason({"состояние": "чек-лист"}) == "publish.sh: чек-лист",
+           "К11 без находок — причина как раньше", train.refusal_reason({"состояние": "чек-лист"}))
+    sent, cards = [], []
+    train.say = lambda ctx, text: sent.append(text) or True
+    train.card = lambda ctx, key, title, text: cards.append((key, text))
+    output = ("замок 6г · типовая копия: шаг «постановка» — 3700 с\n"
+              "замок 6г · типовая копия: превышение срока: всего 3832 с при сроке 3600 с "
+              "(ключ TYPICAL_COPY_TIMEOUT_SEC); дольше всех — шаг «постановка» 3700 с\n")
+    train.warn_typical_overrun(object(), output)
+    report(len(sent) == 1 and "превышение срока: всего 3832 с" in sent[0] and "шаг «постановка» — 3700 с" in sent[0]
+           and cards and cards[0][0].startswith("release-train:"),
+           "К12 превышение срока 6г — тревога поезда в канал с разбивкой по шагам и карточка", (sent, cards))
+    sent.clear()
+    train.warn_typical_overrun(object(), "замок 6г · типовая копия: шаг «постановка» — 30 с\n")
+    report(not sent, "К12 без превышения тревоги нет", sent)
+
+
+def main() -> int:
+    work = Path(tempfile.mkdtemp(prefix="proba-typical-short-"))
+    try:
+        judge = load(JUDGE, "typical_copy_judge_short")
+        for check in (lambda: check_depth(judge, work), lambda: check_narrow(judge, work),
+                      lambda: check_judge_short(judge, work), lambda: check_hang(judge, work),
+                      lambda: check_overrun(judge, work), lambda: check_refusal(work),
+                      lambda: check_train(work)):
+            try:
+                check()
+            except Exception as trouble:  # noqa: BLE001 — проба называет сломанное, а не падает на первом
+                report(False, "случай упал исключением", f"{type(trouble).__name__}: {trouble}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"6Г ДО ДОСТАТОЧНОГО: путей {paths}, неудач {failures}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

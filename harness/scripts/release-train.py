@@ -37,6 +37,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -60,12 +61,15 @@ CONFIG = "harness/config/release-train.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
 DEFAULT_PER_TURN = 20
-# Предел зова publish.sh: 90 мин (ручка TRAIN_PUBLISH_TIMEOUT_SEC). Дольше — ход висит и держит замки.
+# Срок зова publish.sh (ручка TRAIN_PUBLISH_TIMEOUT_SEC) — сигнал, а не обрыв (слово владельца 15.12
+# 21:5x: «если время больше ограниченного, надо понять почему»): за сроком — строка train.overrun
+# с секундами стадий и тревога. Обрыв — только зависание: publish.sh молчит и журналы поезда
+# (release-train* в LOG_DIR: стадии, ворота, живой вывод 6г) не растут TRAIN_PUBLISH_HANG_SEC.
 DEFAULT_PUBLISH_TIMEOUT_SEC = 5400
+DEFAULT_PUBLISH_HANG_SEC = 2700
+HANG_POLL_SEC = 5
 # От SIGTERM группе до SIGKILL: trap выхода publish.sh успевает убрать за собой.
 KILL_GRACE_SEC = 30
-# После SIGKILL сеанса трубу держит разве что ушедший из него потомок: вывод ждём недолго.
-PIPE_DRAIN_SEC = 5
 # Вопрос сборке и удалённому после предела: с KILL_GRACE_SEC ход укладывается в предел + 1 мин.
 # 10 с: под нагрузкой сам ход съедает ~14 с, а живой ls-remote отвечает за 1–2 с.
 REMOTE_QUERY_SEC = 10
@@ -122,6 +126,7 @@ class Context:
         # Ручки harness.conf, а не паспорт: в install.conf этих ключей нет.
         self.build_dir = str(knobs.get("PUBLIC_BUILD_DIR") or keys.get("PUBLIC_BUILD_DIR") or "")
         self.publish_timeout = int(str(knobs.get("TRAIN_PUBLISH_TIMEOUT_SEC") or DEFAULT_PUBLISH_TIMEOUT_SEC))
+        self.publish_hang = int(str(knobs.get("TRAIN_PUBLISH_HANG_SEC") or DEFAULT_PUBLISH_HANG_SEC))
         self.started = time.monotonic()
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
@@ -519,6 +524,57 @@ def after_timeout(ctx: Context, package_sha: str, prev_tag: str) -> dict:
     return {"состояние": "предел", "срез_пакета": package_sha}
 
 
+def publish_progress(ctx: Context, files: tuple) -> int:
+    """Мера хода publish.sh: байты его вывода и журналов поезда. Не растёт — publish.sh молчит."""
+    return (sum(os.fstat(f.fileno()).st_size for f in files)
+            + sum(path.stat().st_size for path in ctx.log.glob("release-train*") if path.is_file()))
+
+
+def wait_unless_hung(ctx: Context, proc: subprocess.Popen, files: tuple) -> bool:
+    """Ждать publish.sh до конца, как бы долго он ни шёл; True — завис и снят (kill_session)."""
+    seen, still = publish_progress(ctx, files), time.monotonic()
+    while True:
+        try:
+            proc.wait(timeout=HANG_POLL_SEC)
+            return False
+        except subprocess.TimeoutExpired:
+            pass
+        now = publish_progress(ctx, files)
+        if now != seen:
+            seen, still = now, time.monotonic()
+        elif time.monotonic() - still > ctx.publish_hang:
+            kill_session(proc)
+            return True
+
+
+def stage_seconds(rows: list) -> dict:
+    """Стадии хода из train.stage: {"конец": [(стадия, секунды)…], "открыта": стадия без конца или ""}."""
+    ended, opened = [], []
+    for row in rows:
+        data = row["data"]
+        if row.get("event") != "train.stage":
+            continue
+        if data.get("фаза") == "начало":
+            opened.append(data.get("стадия"))
+        elif data.get("фаза") == "конец":
+            ended.append((data.get("стадия"), data.get("секунды")))
+            if data.get("стадия") in opened:
+                opened.remove(data.get("стадия"))
+    return {"конец": ended, "открыта": opened[-1] if opened else ""}
+
+
+def warn_publish_overrun(ctx: Context, wall: float, stages: dict) -> None:
+    """publish.sh шёл дольше срока: строка train.overrun в журнал поезда и тревога с разбивкой по стадиям."""
+    split = "; ".join(f"{name} {sec} с" for name, sec in stages["конец"]) or "стадий в журнале нет"
+    open_part = f"; не кончилась: {stages['открыта']}" if stages["открыта"] else ""
+    record(ctx, "train.overrun", {"секунды": round(wall), "срок": ctx.publish_timeout,
+                                  "стадии": dict(stages["конец"]), "открыта": stages["открыта"]})
+    text = (f"Поезд: publish.sh шёл {round(wall)} с при сроке {ctx.publish_timeout} с "
+            f"(TRAIN_PUBLISH_TIMEOUT_SEC) — по стадиям: {split}{open_part}")
+    say(ctx, text)
+    card(ctx, "release-train:publish-overrun", "publish.sh шёл дольше срока", text + ". Уровень: разбор времени.")
+
+
 def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
             prev_tag: str = "") -> tuple[dict, str]:
     """Зов publish.sh --поезд. Вердикт — последняя train.step после зова, а не вывод. Текст заметок
@@ -530,24 +586,25 @@ def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
         out = ctx.log / NOTES_OUT
         out.write_text(notes.rstrip("\n") + "\n", encoding="utf-8")
         args += ["--заметки-поезда", str(out)]
-    proc = subprocess.Popen(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        stdout, stderr = proc.communicate(timeout=ctx.publish_timeout)
-    except subprocess.TimeoutExpired:
-        kill_session(proc)
-        try:
-            stdout, stderr = proc.communicate(timeout=PIPE_DRAIN_SEC)
-        except subprocess.TimeoutExpired:
-            # Трубу держит ушедший в свой сеанс потомок: конца его вывода ход не ждёт.
-            proc.stdout.close()
-            proc.stderr.close()
-            stdout, stderr = "", "(вывод publish.sh не дочитан: трубу держит ушедший из сеанса потомок)\n"
-        output = (stdout or "") + (stderr or "")
-        print(output, end="" if output.endswith("\n") else "\n")
-        return after_timeout(ctx, package_sha, prev_tag), output
-    output = stdout + stderr
+    # Вывод — в файлы, не в трубу: ушедший в свой сеанс потомок держал бы трубу, а файл читается сразу.
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
+                                stdout=out, stderr=err, text=True, start_new_session=True)
+        started = time.monotonic()
+        hung = wait_unless_hung(ctx, proc, (out, err))
+        wall = time.monotonic() - started
+        out.seek(0)
+        err.seek(0)
+        output = out.read() + err.read()
     print(output, end="" if output.endswith("\n") else "\n")
+    stages = stage_seconds(train_journal.rows(ctx.journal)[before:])
+    if wall > ctx.publish_timeout:
+        warn_publish_overrun(ctx, wall, stages)
+    if hung:
+        output += (f"поезд: publish.sh завис на стадии «{stages['открыта'] or 'до первой стадии'}» — нет вывода "
+                   f"и роста журналов поезда {ctx.publish_hang} с (предел зависания TRAIN_PUBLISH_HANG_SEC)\n")
+        return after_timeout(ctx, package_sha, prev_tag), output
+    warn_typical_overrun(ctx, output)
     steps = [r["data"] for r in train_journal.rows(ctx.journal)[before:] if r.get("event") == "train.step"]
     return (steps[-1] if steps else {"состояние": "отказ"}), output
 
@@ -604,7 +661,7 @@ def same_slice(last: dict, now: dict) -> bool:
     до новой правки, иначе каждый заход слал бы «отменён»."""
     reds = {name for name in (last.get("красные") or "").split(", ") if name}
     held = (last.get("состояние") in RED_STATES or last.get("причина") == STOP_REASON
-            or (last.get("причина") == CHECKLIST_REASON and bool(reds) and reds <= SLICE_BOUND_LOCKS))
+            or ((last.get("причина") or "").startswith(CHECKLIST_REASON) and bool(reds) and reds <= SLICE_BOUND_LOCKS))
     return held and last.get("решение") == "не поехал" and (
         (last.get("срез_проекта"), last.get("срез_пакета")) == (now["срез_проекта"], now["срез_пакета"]))
 
@@ -750,10 +807,32 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
     if state == 5:
         return stop_day(ctx, base, 5, first, "ворота не дошли", "release-train:not-finished")
     if first.get("состояние") == "предел":
-        return stop_day(ctx, base, 5, first, "предел времени publish.sh", "release-train:timeout")
+        return stop_day(ctx, base, 5, first, "publish.sh завис (предел зависания TRAIN_PUBLISH_HANG_SEC)", "release-train:timeout")
     if state in (3, 4):
         return on_red(ctx, prev, first, base, prefix)
-    return stop_day(ctx, base, None, first, f"publish.sh: {first.get('состояние')}", "release-train:refused")
+    return stop_day(ctx, base, None, first, refusal_reason(first), "release-train:refused")
+
+
+def refusal_reason(step: dict) -> str:
+    """Причина отказа хода: состояние publish.sh и первая находка — канал узнаёт, почему, а не только где."""
+    findings = step.get("находки") or []
+    return f"publish.sh: {step.get('состояние')}" + (f" — {findings[0]}" if findings else "")
+
+
+# Строки шагов 6г в выводе publish.sh: срок стенда — сигнал, а не обрыв (слово владельца 15.12 21:5x).
+TYPICAL_STEP = re.compile(r"^замок 6г · (типовая копия: (?:шаг «|превышение срока: ).*)$", re.M)
+
+
+def warn_typical_overrun(ctx: Context, output: str) -> None:
+    """6г шла дольше срока — тревога поезда (канал и карточка) с разбивкой по шагам; в срок — молчание."""
+    lines = TYPICAL_STEP.findall(output)
+    overrun = [line for line in lines if "превышение срока: " in line]
+    if not overrun:
+        return
+    text = "Поезд: стенд 6г шёл дольше срока — " + "; ".join(
+        [overrun[-1], *(line for line in lines if line not in overrun)])
+    say(ctx, text)
+    card(ctx, "release-train:typical-overrun", "стенд 6г шёл дольше срока", text + ". Уровень: разбор времени.")
 
 
 def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> int:
@@ -778,7 +857,7 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
     if second and second.get("состояние") == "не дошли":
         return stop_day(ctx, base, 5, second, "ворота не дошли", "release-train:not-finished")
     if second and second.get("состояние") == "предел":
-        return stop_day(ctx, base, 5, second, "предел времени publish.sh", "release-train:timeout")
+        return stop_day(ctx, base, 5, second, "publish.sh завис (предел зависания TRAIN_PUBLISH_HANG_SEC)", "release-train:timeout")
     if first.get("состояние") == "красное ядро" and (second is None or second.get("состояние") == "красное ядро"):
         return stop_day(ctx, base, 4, first, f"красное ядро — {first.get('ядро')}", "release-train:core")
     why = notes_why or ("прошлого зелёного среза нет" if second is None

@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # ── Декларативная таблица скилов ─────────────────────────────────────────────
@@ -300,13 +301,40 @@ def verify(rendered: dict) -> None:
         sys.exit("СБОРКА-СКИЛОВ: проверка не пройдена:\n  " + "\n  ".join(bad))
 
 
+def free_swap_dir(path: Path) -> None:
+    """Освободить имя обменного каталога (skills.tmp / skills.old).
+
+    Остаток чужого владельца (root после ручной сборки) rmtree не удаляет —
+    и раскладка падала, а обновление установки откатывалось. Имя в своём
+    родителе освобождает и переименование: остаток уходит в
+    <имя>.<время>, о мусоре — предупреждение. Падать — только если нельзя и
+    переименовать."""
+    if not path.exists():
+        return
+    try:
+        shutil.rmtree(path)
+    except PermissionError as err:
+        set_aside(path, err)
+
+
+def set_aside(path: Path, err: OSError) -> None:
+    aside = path.with_name(f"{path.name}.{datetime.now():%Y%m%d-%H%M%S-%f}")
+    try:
+        os.rename(path, aside)
+    except OSError as rename_err:
+        sys.exit(f"СБОРКА-СКИЛОВ: {path} не удалить ({err}) и не отодвинуть "
+                 f"({rename_err}) — нужен владелец остатка")
+    print(f"СБОРКА-СКИЛОВ: предупреждение — {path} не удалить ({err}), "
+          f"отодвинут в {aside.name}; убрать руками владельцу остатка",
+          file=sys.stderr)
+
+
 def write_atomic(rendered: dict, out_root: Path) -> None:
     """Записать всё в skills.tmp и атомарно подменить skills/ (os.replace)."""
     tmp_root = out_root.parent / (out_root.name + ".tmp")
     old_root = out_root.parent / (out_root.name + ".old")
-    for stale in (tmp_root, old_root):
-        if stale.exists():
-            shutil.rmtree(stale)
+    free_swap_dir(tmp_root)
+    free_swap_dir(old_root)
     for name, text in rendered.items():
         skill_dir = tmp_root / name
         skill_dir.mkdir(parents=True)
@@ -314,8 +342,7 @@ def write_atomic(rendered: dict, out_root: Path) -> None:
     if out_root.exists():
         os.replace(out_root, old_root)
     os.replace(tmp_root, out_root)
-    if old_root.exists():
-        shutil.rmtree(old_root)
+    free_swap_dir(old_root)
 
 
 def svyazat_s_obolochkoj(out_root: Path) -> tuple:

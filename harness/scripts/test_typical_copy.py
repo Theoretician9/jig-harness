@@ -92,8 +92,18 @@ def report(ok: bool, text: str, detail: str = "") -> None:
     print(("ок    · " if ok else "КРАСН · ") + text + ("" if ok else f": {detail}"), flush=True)
 
 
+def full_depth_conf(work: Path) -> str:
+    """harness.conf машины с TYPICAL_COPY_DEPTH="полный": проба судит главные проверки отката и карантин,
+    их гоняет только полный режим (короткий — test_typical_copy_short.py)."""
+    conf = work / "harness-полный.conf"
+    if not conf.is_file():
+        conf.write_text(Path(config.путь_harness_conf()).read_text(encoding="utf-8")
+                        + '\nTYPICAL_COPY_DEPTH="полный"\n', encoding="utf-8")
+    return str(conf)
+
+
 def judged(old: Path, new: Path, quarantine: Path, servers: Path, toy_image: str = "") -> tuple:
-    env = {**os.environ, "TYPICAL_COPY_TOY_IMAGE": toy_image}
+    env = {**os.environ, "TYPICAL_COPY_TOY_IMAGE": toy_image, "HARNESS_CONF": full_depth_conf(new.parent)}
     done = subprocess.run([sys.executable, str(JUDGE), "--старое", str(old), "--новое", str(new),
                            "--карантин", str(quarantine), "--копии", str(servers)], env=env,
                           capture_output=True, text=True, timeout=7200, stdin=subprocess.DEVNULL)
@@ -284,6 +294,10 @@ def main() -> int:
         if docker_has(TOY_BASE):
             report(f"{TOY}--проверка: тесты success" in said,
                    f"игрушка: docker и {TOY_BASE} есть → --проверка прошла, тесты success", said[-400:])
+            report(f"{TOY}журнал выката: " in said and "health 200 — выкат жив" in said
+                   and "ВЫКАТ ПРОВАЛЕН" in said and "новая красная «выкат продукта-игрушки»" not in said,
+                   "игрушка: полный выкат дважды → журнал выката стенда несёт health и откат, красных нет",
+                   said[-400:])
         else:
             report(f"{TOY}--проверка пропущено: нет docker/образа" in said,
                    f"игрушка: docker или {TOY_BASE} нет → --проверка пропущена словами", said[-400:])

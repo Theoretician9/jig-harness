@@ -403,6 +403,23 @@ CASES = (case_module, case_fast_green, case_fast_red, case_off, case_product, ca
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 
 
+def warm_judge_cache(folder: Path) -> None:
+    """Кэш разбора суда хакатона на прогон, прогретый до случаев.
+
+    Судья быстрого пути (touches_harness_guards) выводит зависимости суда разбором ~700 файлов:
+    ~31 с процессора, под нагрузкой 40–50 — 80–100 с стены. Холодный разбор в каждом слиятеле
+    стенда выносил случай «з» за 60 с ожидания знака: проба судила нагрузку машины, а не уступку
+    выпуску. Каталог прогона — тот же носитель, что у test_hackathon.py; ключ разбора — путь,
+    mtime и размер файла, поэтому правка механизма или мутация копии кэш не обманывают."""
+    os.environ["HARNESS_JUDGE_CACHE"] = str(folder)
+    code = ("import importlib.util, sys; "
+            "spec = importlib.util.spec_from_file_location('hackathon_warm', sys.argv[1]); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            "mod.judge_dependencies()")
+    subprocess.run([sys.executable, "-c", code, str(mq.QUEUE.parent / "hackathon.py")],
+                   cwd=mq.QUEUE.parent, check=False, timeout=600)
+
+
 def main() -> int:
     started = time.monotonic()
     if not mq.QUEUE.exists():
@@ -413,6 +430,7 @@ def main() -> int:
         print(f"MQ_TEST_ONLY={only.pattern!r}: ни одного случая — провал")
         return 1
     with tempfile.TemporaryDirectory() as raw:
+        warm_judge_cache(Path(raw) / "judge-cache")
         for case in cases:
             try:
                 case(Path(raw))

@@ -645,16 +645,17 @@ def shadow_exit_cases(check, roots: list[Path], now: int) -> None:
         check(f"(тень-итог-{number}) {label}: код 0, итог тени по счёту пар", (0, expected), judge(outcomes, entry))
 
 
-def wait_ceiling_cases(check, roots: list[Path]) -> None:
-    # (тень-ждать-потолок) у ожидания итога свой потолок: вход отвечает «идёт» вечно (зависший
-    # юнит) — Unavailable за HARNESS_RUNNER_WAIT_SEC, а не вечный опрос, держащий место очереди.
-    # Зелёной оставит: потолок только на молчании (RUNNER_LOST_SEC) — «идёт» его сбрасывает.
-    root, st = with_stand()
-    roots.append(root)
+def wait_overrun_bench(st: Stand, answers, lost: str) -> dict:
+    """Ожидание итога в этом процессе: вход отвечает по часам answers(прошло_с), отмена и тревога
+    копятся списком, потолок ожидания HARNESS_RUNNER_WAIT_SEC=2."""
     bench = ShadowBench(st)
-    bench.body.run_state = lambda d, run_id: "идёт"
-    bench.body.cancel = lambda d, run_id: None
-    ticking = bench.door._replace(values={"RUNNER_POLL_SEC": "1", "RUNNER_LOST_SEC": "300"})
+    started = time.monotonic()
+    bench.body.run_state = lambda d, run_id: answers(time.monotonic() - started)
+    cancels: list[str] = []
+    alerts: list[tuple] = []
+    bench.body.cancel = lambda d, run_id: cancels.append(run_id)
+    bench.body.alert = lambda *args: alerts.append(args)
+    ticking = bench.door._replace(values={"RUNNER_POLL_SEC": "1", "RUNNER_LOST_SEC": lost})
     outcome: list[str] = []
 
     def wait() -> None:
@@ -669,14 +670,42 @@ def wait_ceiling_cases(check, roots: list[Path]) -> None:
     try:
         waiter = threading.Thread(target=wait, daemon=True)
         waiter.start()
-        waiter.join(20)
+        waiter.join(30)
     finally:
         if saved is None:
             os.environ.pop("HARNESS_RUNNER_WAIT_SEC", None)
         else:
             os.environ["HARNESS_RUNNER_WAIT_SEC"] = saved
-    check("(тень-ждать-потолок) «идёт» вечно при HARNESS_RUNNER_WAIT_SEC=2 — Unavailable за ≤ 20 с",
-          (False, True), (waiter.is_alive(), bool(outcome) and outcome[0].startswith("Unavailable")))
+    overruns = [e for e in bench.emitted if e["event"] == "runner.overrun"]
+    return {"alive": waiter.is_alive(), "outcome": outcome, "cancels": cancels, "alerts": alerts,
+            "overruns": overruns}
+
+
+def wait_ceiling_cases(check, roots: list[Path]) -> None:
+    # (тень-ждать-потолок) Слово владельца 15.12: превышение срока — сигнал, не обрыв. Вход отвечает
+    # «идёт» дольше HARNESS_RUNNER_WAIT_SEC — итог дождан, отмены нет; за потолком одна строка
+    # runner.overrun (id, секунды) и одна тревога. Раньше этот случай ждал обратного (Unavailable):
+    # 16.12 так выброшены 2 ч пачки очереди слияния, честно шедшей на занятом runner.
+    # Зелёной оставит: ничего из «снимает по сроку» — отмена и исход видны; строка на каждом опросе
+    # за потолком — счёт строк и тревог ровно 1.
+    root, st = with_stand()
+    roots.append(root)
+    seen = wait_overrun_bench(st, lambda passed: "идёт" if passed < 5 else "готов", lost="300")
+    data = seen["overruns"][0]["data"] if len(seen["overruns"]) == 1 else {}
+    check("(тень-ждать-потолок) «идёт» 5 с при HARNESS_RUNNER_WAIT_SEC=2 — итог принят, отмены нет, "
+          "одна строка runner.overrun с id и секундами ≥ 2, одна тревога",
+          (False, ["итог"], [], 1, "host-1-1", True, 1),
+          (seen["alive"], seen["outcome"], seen["cancels"], len(seen["overruns"]), data.get("id"),
+           isinstance(data.get("секунд"), (int, float)) and data.get("секунд") >= 2, len(seen["alerts"])))
+    # (тень-ждать-потеря) за потолком потеря связи по-прежнему обрыв: «идёт» 3 с, затем опрос молчит
+    # дольше RUNNER_LOST_SEC=2 — отмена того id и Unavailable «связь потеряна на прогоне».
+    # Зелёной оставит: ничего из «после превышения ждёт вечно» — поток жив, исхода нет.
+    root, st = with_stand()
+    roots.append(root)
+    seen = wait_overrun_bench(st, lambda passed: "идёт" if passed < 3 else None, lost="2")
+    check("(тень-ждать-потеря) за потолком опрос молчит дольше RUNNER_LOST_SEC — отмена <id>, «связь потеряна»",
+          (False, ["Unavailable: связь потеряна на прогоне"], ["host-1-1"]),
+          (seen["alive"], seen["outcome"], seen["cancels"]))
 
 
 def shadow_cases(check, roots: list[Path]) -> None:
