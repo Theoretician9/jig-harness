@@ -320,6 +320,8 @@ PREV12=$(sha12_of "$PREV_TAG")
 itog "да" "$([ -n "$PREV12" ] && [ -n "$(id_of "proba-api:$PREV12")" ] && echo да || echo нет)" \
      "5 условие: новейший тег $PREV_TAG есть, и его образ :$PREV12 на стенде есть"
 [ -f "$RESULTS" ] && mv "$RESULTS" "$RESULTS.do-obnovleniya"
+# Первый выкат после обновления не знает и файла «был живым» (П15): иначе откат шёл бы на него.
+rm -f "$STAND/state/deploy-live.json"
 commit_product "пятый-провал"
 set_id "proba-api:latest" "sha256:snimok"
 set_id "proba-api:previous" "sha256:snimok"

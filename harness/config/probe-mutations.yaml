@@ -1846,6 +1846,37 @@
     - 's#^ensure_docker "$@"$#ensure_docker#'
     мутация_случай:
     - 'ensure_docker без "$@" — перезапуск под sg теряет ключи выката'
+  # П15: откат только на образ «был живым».
+  scripts/test_deploy_live_digest.sh:
+    механизм: scripts/lib/door_stages.sh
+    доказательство: bash scripts/test_deploy_live_digest.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    if \[ -n "${STACK_IMAGES:-}" \] && retag_marked_live; then$@    if false; then@'
+    мутация_случай:
+    - '3) откат читает журнал итогов, а не файл «был живым» — образ загрязнённого :previous вместо живого A'
+  scripts/test_deploy_live_digest.sh#wiring:
+    механизм: scripts/deploy.sh
+    доказательство: bash scripts/test_deploy_live_digest.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    if \[ "$RELEASE_OK" = 1 \] && health_ok; then$@    mark_live_images\n&@;s@^mark_live_images$@true@'
+    - 's@^        say "health 200 — выкат жив"$@&\n        mark_live_images@;s@^mark_live_images$@true@'
+    - 's@^mark_live_images$@mark_live_images\nmark_live_images@'
+    мутация_случай:
+    - '2) запись «был живым» стоит до health — красный выкат переписывает файл'
+    - '3б) запись сразу после health, до смоука — стек, убитый смоуком, записан живым'
+    - '7) второй вызов записи — писателей двое'
+  scripts/test_deploy_live_digest.sh#guard:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: bash scripts/test_deploy_live_digest.sh
+    подмена: GUARD_UNDER_TEST
+    мутация:
+    - 's@^    путь = данные.get("DEPLOY_LIVE_FILE", "") or .*$@    путь = "/нет/такого"@'
+    - 's@len(хекс) >= 12 and re.fullmatch(r"\[0-9a-f\]+", хекс) and any(i.startswith(хекс) for i in ids)@хекс in ids@'
+    мутация_случай:
+    - '6) сторож не читает файл «был живым» — rmi образа живого выката проходит'
+    - '6) сторож судит только полный id — короткий id и id без префикса проходят'
   scripts/test_deploy_artifact.sh:
     механизм: scripts/lib/door_stages.sh
     доказательство: bash scripts/test_deploy_artifact.sh
@@ -2021,7 +2052,7 @@
     доказательство: bash scripts/test_deploy_liveness.sh
     подмена: из-копии
     мутация:
-    - 's/ DEPLOY_HEALTH_ONCE_SEC STACK_NOT_DEPLOYED$/ DEPLOY_HEALTH_ONCE_SEC/'
+    - 's/ DEPLOY_HEALTH_ONCE_SEC STACK_NOT_DEPLOYED / DEPLOY_HEALTH_ONCE_SEC /'
     - 's/ STACK_SCAN_POLICY DEPLOY_HEALTH_ONCE_SEC / STACK_SCAN_POLICY /'
     мутация_случай:
     - 'Д-1 STACK_NOT_DEPLOYED из окружения не исключение: план отказал'
@@ -2189,8 +2220,8 @@
     - 's/^    if now\["срез_пакета"\] == prev\["срез_пакета"\]:$/    if False:/'
     - 's/^        return refuse(ctx, why, now)$/        raise RuntimeError(why)/'
     - 's/hexdigest()\[:12\]/hexdigest()[:8]/'
-    - 's/first, output = publish(ctx, package_head, notes)/first, output = publish(ctx, package_head)/'
-    - 's/^    first, output = publish(ctx, package_head, notes)$/    say(ctx, f"Поезд ушёл: {structure}"); first, output = publish(ctx, package_head, notes)/'
+    - 's/first, output = publish(ctx, package_head, notes, prev\["тег"\])/first, output = publish(ctx, package_head, None, prev["тег"])/'
+    - 's/^    first, output = publish(ctx, package_head, notes, prev\["тег"\])$/    say(ctx, f"Поезд ушёл: {structure}"); first, output = publish(ctx, package_head, notes, prev["тег"])/'
     - 's/^    window = cars\[:ctx.per_turn\] if bounded else cars$/    window = cars/'
     - 's/^    window = cars\[:ctx.per_turn\] if bounded else cars$/    window = cars[:ctx.per_turn + 1] if bounded else cars/'
     - 's/^        args += \["--заметки-поезда", str(out)\]$/        pass/'
@@ -19740,6 +19771,92 @@
     - 'держатель виден: holders — pid держателя'
     - 'publish-путь держит — take_lock очереди отказывает кодом 8'
     - 'содержимое файла замка цело после take, try_take и hold (открытие не «w»)'
+  scripts/test_publish_timeout.py:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай hang_group_killed
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    signal_session(sid, signal.SIGTERM)$/    proc.kill()/'
+    - 's/^    signal_session(sid, signal.SIGTERM)$/    signal_session(sid, signal.SIGKILL)/'
+    - 's/^        if int(fields\[3\]) == sid and fields\[0\] != "Z":$/        if int(fields[2]) == sid and fields[0] != "Z":/'
+    мутация_случай:
+    - 'висит: bash убит, дети с замками живы — SIGTERM группе не дошёл, trap заглушки молчит'
+    - 'висит: сразу SIGKILL — trap выхода заглушки не сработал, TERM не виден'
+    - 'висит: снята группа, а не сеанс — timeout ворот в своей группе жив'
+  # После предела «выпущен» — только тег на HEAD сборки, а HEAD — коммит этого среза.
+  scripts/test_publish_timeout.py#old_tag:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай timeout_old_tag_not_release
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/ and short and package_sha.startswith(short.group(1)))/)/'
+    мутация_случай:
+    - 'чужой-тег: ход назвал своим выпуском тег, поставленный мимо поезда'
+  # Трубу держит ушедший из сеанса потомок: ход не ждёт конца вывода.
+  scripts/test_publish_timeout.py#escaped_pipe:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай escaped_pipe_holder
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/proc.communicate(timeout=PIPE_DRAIN_SEC)/proc.communicate()/'
+    мутация_случай:
+    - 'сбежавший: ход висит, пока жив потомок с трубой вывода'
+  # Суд по ls-remote после предела — со своим пределом: удалённый, из-за которого висел push, висит и тут.
+  scripts/test_publish_timeout.py#remote_hangs:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай timeout_remote_hangs
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/timeout=REMOTE_QUERY_SEC, stdin=subprocess.DEVNULL)/stdin=subprocess.DEVNULL)/'
+    мутация_случай:
+    - 'удалённый-висит: ход висит на ls-remote после снятия publish.sh'
+  # Судья тега (scripts/lib/release_tag.py): тег не на неотправленный коммит.
+  scripts/test_publish_timeout.py#tag_ancestor:
+    механизм: scripts/lib/release_tag.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай tag_not_ancestor_refused
+    подмена: RELEASE_TAG_UNDER_TEST
+    мутация:
+    - 's/^    if git(build, "merge-base", "--is-ancestor", head, branch_sha, check=False).returncode != 0:$/    if False:/'
+    мутация_случай:
+    - 'тег-не-предок: тег встал на неотправленный коммит, отказа нет'
+  # Судья тега: чужой тег не двигается, force нет.
+  scripts/test_publish_timeout.py#tag_force:
+    механизм: scripts/lib/release_tag.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай tag_remote_existing_not_moved
+    подмена: RELEASE_TAG_UNDER_TEST
+    мутация:
+    - 's/^        if remote_tag != head:$/        if False:/; s/"push", "--quiet", remote, f"refs/"push", "--quiet", "--force", remote, f"refs/'
+    мутация_случай:
+    - 'тег-удалённый-стоит: тег у удалённого сдвинут force-пушем'
+  # Потолок замка 6г из ключа harness.conf, умолчание ≤ 3600 с.
+  scripts/test_publish_timeout.py#typical_ceiling:
+    механизм: scripts/check-typical-copy.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай typical_ceiling_key
+    подмена: TYPICAL_COPY_CHECK
+    мутация:
+    - 's/^DEFAULT_UPDATE_TIMEOUT = 3600$/DEFAULT_UPDATE_TIMEOUT = 14400/'
+    - 's/get("TYPICAL_COPY_TIMEOUT_SEC", "")/get("TYPICAL_COPY_TIMEOUT_NONE", "")/'
+    мутация_случай:
+    - '6г: без ключа потолок больше 3600 с'
+    - '6г: потолок не читается из TYPICAL_COPY_TIMEOUT_SEC'
+  # publish.sh ставит тег только через судью.
+  scripts/test_publish_timeout.py#publish_judge:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_publish_timeout.py --случай publish_uses_tag_judge
+    подмена: PUBLISH_SH_UNDER_TEST
+    мутация:
+    - 's@lib/release_tag.py@lib/own_tag.py@'
+    мутация_случай:
+    - 'publish.sh: тег — только через lib/release_tag.py'
+  # Ручка предела поезда объявлена в образце.
+  scripts/test_publish_timeout.py#template_key:
+    механизм: harness/config/harness.conf
+    доказательство: python3 scripts/test_publish_timeout.py --случай template_train_key
+    подмена: HARNESS_CONF_TEMPLATE
+    мутация:
+    - 's/^TRAIN_PUBLISH_TIMEOUT_SEC="5400"$/TRAIN_PUBLISH_TIMEOUT_SEC="9000"/'
+    мутация_случай:
+    - 'образец: TRAIN_PUBLISH_TIMEOUT_SEC объявлен, 0 < значение ≤ 5400'
 без_мутаций:
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'

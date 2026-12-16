@@ -926,6 +926,8 @@ if answer == "собрано":
     (куда / f"стенд-{uuid.uuid4().hex}.txt").write_text("сборка стенда\\n", encoding="utf-8")
     # Замок 6в сверяет номер верхней записи с ответом version.py стенда (0.0.1).
     (куда / "ЧТО-НОВОГО.md").write_text("## 2026-11-17 — Выпуск 0.0.1: стенд\\n", encoding="utf-8")
+    # Номер в сборке: без него дверь после отправки ветки не зовёт судью тега (lib/release_tag.py).
+    (куда / "VERSION").write_text("0.0.1\\n", encoding="utf-8")
     answer = json.dumps({"пакет": "стенд"})
 if answer:
     print(answer)
@@ -944,9 +946,14 @@ sys.argv[0] = %r
 runpy.run_path(%r, run_name="__main__")
 '''
 GIT_WRAPPER = '''#!/usr/bin/env bash
-# git стенда: всё, кроме push, — настоящий git; push не уходит никуда.
+# git стенда: всё, кроме push, — настоящий git; push не уходит никуда. STAND_PUSH_PRETEND=1 — push
+# «проходит» (код 0, удалённый не тронут): иначе ни один прогон не дошёл бы до шага тега после отправки.
 for a in "$@"; do
-    [ "$a" = push ] && { printf '%%s\\n' "$*" >> %s; echo "push перехвачен стендом" >&2; exit 1; }
+    if [ "$a" = push ]; then
+        printf '%%s\\n' "$*" >> %s
+        [ "${STAND_PUSH_PRETEND:-}" = 1 ] && exit 0
+        echo "push перехвачен стендом" >&2; exit 1
+    fi
 done
 exec %s "$@"
 '''
@@ -1064,9 +1071,10 @@ class PublishPathStand:
                 "PUBLIC_PASPORT": str(self.fake / "etc" / "install.conf"), STAND_HOME_KEY: str(self.etc),
                 "PYTHONDONTWRITEBYTECODE": "1"}
 
-    def run(self, args: list[str]) -> tuple[int, str]:
+    def run(self, args: list[str], extra: dict | None = None) -> tuple[int, str]:
         done = subprocess.run(["bash", str(self.real / "scripts" / "publish.sh"), *args],
-                              capture_output=True, text=True, env=self.env(), timeout=stand_term(DOOR_SOLO_S),
+                              capture_output=True, text=True, env={**self.env(), **(extra or {})},
+                              timeout=stand_term(DOOR_SOLO_S),
                               cwd=str(self.root))
         return done.returncode, done.stdout + done.stderr
 
@@ -1137,6 +1145,8 @@ def case_publish_exec_paths() -> None:
         runs.append(("по слову", *stand.run(["--по-слову"])))
         stand.waiver()
         runs.append(("пропуск ворот", *stand.run([])))
+        # Отправка ветки «прошла» — дверь доходит до судьи тега (lib/release_tag.py после push).
+        runs.append(("тег", *stand.run([], {"STAND_PUSH_PRETEND": "1"})))
         stand.reusable_gates_summary()
         runs.append(("итог ворот", *stand.run([])))
         # Суд сроков карантина зовёт только чек-лист выпуска.

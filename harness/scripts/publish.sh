@@ -442,7 +442,8 @@ train_sweep_trees() {
 # Значение поля из последней строки журнала поезда, где поле_поиска = значение (и состояние, если названо).
 # Строка — событие events.emit: поля хода в data.
 train_journal_find() { # $1=журнал $2=поле $3=значение $4=поле ответа [$5=состояние]
-    python3 -I - "$@" <<'PY'
+    # Предел 120 с: нет ответа — пусто, как «записи нет» (путь полных ворот), не отказ.
+    timeout 120 python3 -I - "$@" <<'PY'
 import json, sys
 path, field, value, answer = sys.argv[1:5]
 state = sys.argv[5] if len(sys.argv) > 5 else None
@@ -497,7 +498,7 @@ PY
 # времени тега. Судья один на publish.sh и release-train.py (lib/train_journal.py), копии нет.
 train_previous_release() { # $1=каталог журнала → TRAIN_PREV_*; 1 — прошлого выпуска нет
     local found
-    found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" previous "$1/$TRAIN_JOURNAL" "$PROJECT_DIR" \
+    found=$(timeout 120 python3 -I "$SCRIPTS_REAL/lib/train_journal.py" previous "$1/$TRAIN_JOURNAL" "$PROJECT_DIR" \
         "${PUBLIC_BUILD_DIR:-}" "${PUBLIC_REMOTE:-}" "${PUBLIC_BRANCH:-}") || return 1
     IFS='|' read -r TRAIN_PREV_TAG TRAIN_PREV_PROJECT _ TRAIN_PREV_LINK <<< "$found"
     [ -n "$TRAIN_PREV_TAG" ] && [ -n "$TRAIN_PREV_PROJECT" ]
@@ -589,8 +590,8 @@ train_take_master_gates() { # $1=каталог журнала; срез уже 
     local found judge
     TRAIN_TAKEN_TS="" TRAIN_TAKEN_SELECTED="" TRAIN_TAKEN_QUARANTINED=""
     [ "${TRAIN_TAKE_MASTER_GATES:-0}" = 1 ] || return 1
-    judge=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" judge-id "$SCRIPTS_REAL") || return 1
-    found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" master-gates "$1/постоянный-прогон.jsonl" \
+    judge=$(timeout 120 python3 -I "$SCRIPTS_REAL/lib/train_journal.py" judge-id "$SCRIPTS_REAL") || return 1
+    found=$(timeout 120 python3 -I "$SCRIPTS_REAL/lib/train_journal.py" master-gates "$1/постоянный-прогон.jsonl" \
         "$PROJECT_DIR" "$PACKAGE_DIR" "$PROJECT_DIR/$TRAIN_CONFIG" "$TRAIN_PREV_PROJECT" "$judge" \
         "$TRAIN_SLICE_PROJECT" "$TRAIN_SLICE_PACKAGE" 2> /dev/null)
     [ -n "$found" ] || return 1
@@ -1208,19 +1209,17 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
         say "ВНИМАНИЕ: в сборке нет VERSION — релиз опубликован без тега"
     else
         teg="v$nomer"
-        if git -C "$sborka" rev-parse -q --verify "refs/tags/$teg" >/dev/null; then
-            say "тег $teg уже стоит"
-        elif ! git -C "$sborka" -c user.name="$PUBLIC_COMMIT_NAME" \
-                  -c user.email="$PUBLIC_COMMIT_EMAIL" \
-                  tag -a "$teg" -m "релиз $teg, пакет $hesh"; then
-            say "ОТКАЗ: тег $teg не поставлен — ветка опубликована, метки версии нет"
-            return 1
-        fi
+        # Тег ставит и отправляет один судья: HEAD — предок ветки удалённого, VERSION == номер,
+        # чужой тег не двигается, force нет.
         $ts отправка-тега начало
-        git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "refs/tags/$teg" 2>&1; push_rc=$?
+        vyvod=$(RELEASE_TAG_MESSAGE="релиз $teg, пакет $hesh" \
+                PUBLIC_COMMIT_NAME="${PUBLIC_COMMIT_NAME:-}" PUBLIC_COMMIT_EMAIL="${PUBLIC_COMMIT_EMAIL:-}" \
+                python3 -I "$SCRIPTS_REAL/lib/release_tag.py" "$sborka" "$PUBLIC_REMOTE" "$PUBLIC_BRANCH" "$teg" 2>&1)
+        push_rc=$?
         $ts отправка-тега конец "$push_rc"
         if [ "$push_rc" != 0 ]; then
-            say "ОТКАЗ: тег $teg не отправлен — ветка опубликована, у людей нет метки версии"
+            say "$vyvod"
+            say "ОТКАЗ: тег $teg не поставлен — ветка опубликована, метки версии нет"
             return 1
         fi
         say "релиз помечен: $teg"

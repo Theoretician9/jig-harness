@@ -570,6 +570,8 @@
     класс: D
   "scripts/test_deploy_guard_own_user.py":
     класс: D
+  "scripts/test_deploy_live_digest.sh":
+    класс: D
   "scripts/test_deploy_product.sh":
     класс: D
   "scripts/test_depth_automatic.py":
@@ -1325,7 +1327,11 @@
     почему: "считает попытки pre-commit на коммит, падения сверки и следы замков по журналам — прибор"
   "scripts/test_merge_queue.py":
     класс: D
+  "scripts/test_merge_queue_red_master.py":
+    класс: D
   "scripts/test_release_train.py":
+    класс: D
+  "scripts/test_publish_timeout.py":
     класс: D
   "scripts/test_master_gates.py":
     класс: D

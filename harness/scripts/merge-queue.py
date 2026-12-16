@@ -88,7 +88,13 @@ def code_changed() -> bool:
 SRC = "scripts/merge-queue.py"
 RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызов", 3: "ворота", 4: "мешают-правки",
            5: "грязное-дерево", 6: "master-не-стоит", 7: "пакет-разошёлся",
-           8: "замок-не-взят", 9: "пакет-не-закоммичен", 10: "ключи-не-дописаны"}
+           8: "замок-не-взят", 9: "пакет-не-закоммичен", 10: "ключи-не-дописаны",
+           11: "держится"}
+# «Держится» — не отказ: ветка не виновата, красное чужое (красно и на master), чинить в ней нечего.
+HELD_CODE = 11
+MASTER_RED_FILE = "master-красен.json"
+MASTER_RED_KEY = "merge-queue:master-red"
+MASTER_RED_LONG_KEY = "merge-queue:master-red-long"
 HUNK_LINES = 200
 STALE_TEMP_SECONDS = 3600
 LOCK_RETRY_SECONDS = 2
@@ -136,6 +142,11 @@ TRAIN = "harness/config/release-train.yaml"
 WRITER_BASE_DEPTH = 30
 MAP_ID_LINE = re.compile(r"^\s*-\s*\{?\s*id:\s*([^\s,}]+)")
 COMMIT_WRAPPER = HERE / "git-commit-locked.sh"
+
+
+def outcome_of(code: int) -> str:
+    """Исход строки итога: держание — skipped, не error, иначе панель числит его отказом."""
+    return "ok" if code == 0 else "skipped" if code == HELD_CODE else "error"
 
 
 class Stop(Exception):
@@ -208,6 +219,8 @@ class Context:
         self.map_lock_wait = float(values.get("COMMIT_LOCK_WAIT_SEC") or 300)
         self.return_limit = int(values.get("MERGE_QUEUE_RETURN_LIMIT") or 3)
         self.blameless_ttl = float(values.get("MERGE_QUEUE_BLAMELESS_TTL_H") or 24) * HOUR_SECONDS
+        # Часов красного master до тревоги «долго»: эпизод считается от первого держания.
+        self.master_red_alarm = float(values.get("MERGE_QUEUE_MASTER_RED_ALARM_H") or 2) * HOUR_SECONDS
         self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
         # Минут идущей пачки без итога до тревоги дежурного; "0" — тревога выключена.
         self.stall_minutes = float(values.get("MERGE_QUEUE_STALL_MIN") or 60)
@@ -1913,6 +1926,57 @@ def watch_pack_stall(ctx: Context) -> None:
                    stdin=subprocess.DEVNULL)
 
 
+def master_red_file(ctx: Context) -> Path:
+    return ctx.queue_dir / MASTER_RED_FILE
+
+
+def open_master_red(ctx: Context, names: list) -> None:
+    """Эпизод красного master начинается с первого держания; повторные держания его не сдвигают."""
+    if not master_red_file(ctx).exists():
+        write_json_atomic(master_red_file(ctx), {"с": time.time(), "красные": sorted(names),
+                                                 "карточка_отдана": False, "долго_отдано": False})
+
+
+def close_master_red(ctx: Context, alert: Path) -> None:
+    for key in (MASTER_RED_KEY, MASTER_RED_LONG_KEY):
+        (ctx.queue_dir / "тревоги" / f"{key.replace(':', '_')}.json").unlink(missing_ok=True)
+        subprocess.run([sys.executable, str(alert), f"--resolve={key}"], capture_output=True,
+                       text=True, stdin=subprocess.DEVNULL)
+    master_red_file(ctx).unlink(missing_ok=True)
+
+
+def watch_master_red(ctx: Context) -> None:
+    """Дежурный: красный master — стоп линии, и карточка на эпизод одна (иначе красное видели
+    только по отказам веток, 12.12: 114 держимых отказов «ворота»). Дольше порога — одна тревога
+    «долго». Позеленел — обе гасятся. Без держимых и без эпизода master не судим: дерево и выбор
+    стоят секунды, а обход идёт раз в 5 минут."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    episode = master_red_file(ctx)
+    if not alert.is_file() or not (episode.exists() or list_names(ctx.queue_dir / HELD)):
+        return
+    red = sorted(master_red_names(ctx))
+    if not red:
+        if episode.exists():
+            close_master_red(ctx, alert)
+        return
+    open_master_red(ctx, red)
+    state = json.loads(episode.read_text(encoding="utf-8"))
+    state["красные"] = red
+    names = ", ".join(red)
+    if not state["карточка_отдана"]:
+        write_alarm(ctx, MASTER_RED_KEY, "Очередь слияния: master красен, ветки держатся",
+                    f"Красны на master: {names}. Ветки без своей поломки держатся (код 11), чинить надо master.")
+        state["карточка_отдана"] = True
+    hours = (time.time() - state["с"]) / HOUR_SECONDS
+    if time.time() - state["с"] > ctx.master_red_alarm and not state["долго_отдано"]:
+        events.emit(SRC, "mq.master-красен-долго", "skipped", journal=MQ_JOURNAL,
+                    data={"красные": red, "часов": round(hours, 2)})
+        write_alarm(ctx, MASTER_RED_LONG_KEY, f"Очередь слияния: master красен {hours:.1f} ч",
+                    f"Красны на master {hours:.1f} ч: {names}. Держимые ветки стоят.")
+        state["долго_отдано"] = True
+    write_json_atomic(episode, state)
+
+
 def pause(ctx: Context, point: str) -> None:
     """Дверь проб: MQ_TEST_PAUSE=<точка>:<секунд> — слиятель встаёт в названной точке. Не больше
     минуты и со строкой в журнале: утёкшая в бой переменная видна, а не тихо замедляет очередь."""
@@ -2172,7 +2236,7 @@ def finish(ctx: Context, entry: Entry, code: int, info: dict) -> None:
     затем снять взяты/."""
     entry.report.fields["пачка"] = info
     result = entry.report.finish(code)
-    events.emit(SRC, f"mq.{result['итог']}", "ok" if code == 0 else "error", journal=MQ_JOURNAL,
+    events.emit(SRC, f"mq.{result['итог']}", outcome_of(code), journal=MQ_JOURNAL,
                 data=result)
     write_json_atomic(ctx.queue_dir / "итоги" / entry.name,
                       {"отчёт": result, "вывод": entry.out.getvalue()})
@@ -2949,30 +3013,28 @@ def hold(ctx: Context, entry: Entry, base: str, no_gates: bool = False) -> None:
     доведёт очередь. «держится_с» не обновляется при повторе: срок — на всё держание.
     no_gates — держим по памяти красных, ворота не гонялись."""
     fields = entry.report.fields
-    request = {**entry.request, "слиятель": None, "orig_sha": None, "сирота": 0,
+    # Предел повторов исчерпан — не отказ за чужое красное, а держание без автоповтора: вернёт
+    # подача ветки, снимет срок; о долгом красном скажет тревога «долго».
+    stopped = int(entry.request.get("повторов_держания") or 0) >= ctx.blameless_retries
+    open_master_red(ctx, fields["красны_на_master"])
+    request = {**entry.request, "без_автоповтора": stopped, "слиятель": None, "orig_sha": None, "сирота": 0,
                "держится_с": entry.request.get("держится_с") or now_iso(),
                "повторов_держания": int(entry.request.get("повторов_держания") or 0),
                "красны_на_master": fields["красны_на_master"], "sha_master": base,
                "sha_ветки": entry.orig}
     write_json_atomic(ctx.queue_dir / HELD / entry.name, request)
-    fields["держится"] = True
+    # Строку «mq.держится» пишет итог ветки (finish): отдельная дала бы две на одно держание.
+    fields.update(держится=True, повторов_держания=request["повторов_держания"], без_ворот=no_gates)
     entry.out.write("заявка держится до зелёного master\n")
-    events.emit(SRC, "mq.держится", "skipped", journal=MQ_JOURNAL,
-                data={"ветка": entry.branch, "красны_на_master": fields["красны_на_master"],
-                      "повторов_держания": request["повторов_держания"], "без_ворот": no_gates})
 
 
 def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
-    """Код виновной. Красная только по master — заявка держится, пока потолок повторов не
-    исчерпан; иначе отказ прежний."""
+    """Код виновной. Красная только по master — заявка держится (код 11), иначе отказ 3."""
     code = blame(entry)
     if not blameless(entry.report.fields):
         return code
-    if int(entry.request.get("повторов_держания") or 0) >= ctx.blameless_retries:
-        unheld(entry.branch, "потолок")
-    else:
-        hold(ctx, entry, base)
-    return code
+    hold(ctx, entry, base)
+    return HELD_CODE
 
 
 def rebased_name(branch: str) -> str:
@@ -3325,7 +3387,7 @@ def hold_still_red(ctx: Context, pack: list, info: dict) -> list:
         entry.report.fields.update(причина="держится", красные=reds, красны_на_master=reds,
                                    держится=True, без_ворот=True)
         hold(ctx, entry, base, no_gates=True)
-        finish(ctx, entry, 3, info)
+        finish(ctx, entry, HELD_CODE, info)
     return rest
 
 
@@ -3341,6 +3403,11 @@ def drop_expired(ctx: Context) -> None:
         if request and held_expired(ctx, request):
             (ctx.queue_dir / HELD / name).unlink(missing_ok=True)
             unheld(request["ветка"], "срок")
+            if request.get("без_автоповтора"):
+                branch = request["ветка"]
+                write_alarm(ctx, f"merge-queue:held-expired:{branch}",
+                            f"Очередь слияния: ветка {branch} снята по сроку держания",
+                            f"Ветка {branch} держалась без автоповтора и снята по сроку; подайте заново.")
 
 
 def release_held(ctx: Context) -> int:
@@ -3352,7 +3419,8 @@ def release_held(ctx: Context) -> int:
         request = read_request(ctx, HELD, name)
         # Держимая по падению красных не имеет: пустое пересечение возвращало бы её на каждом
         # сдвиге master — снова кольцо. Её возвращает подача ветки или руки.
-        if request and request.get("причина") != "падение" and request.get("sha_master") != rev(ctx.project, "master"):
+        if (request and request.get("причина") != "падение" and not request.get("без_автоповтора")
+                and request.get("sha_master") != rev(ctx.project, "master")):
             waiting.append((name, request))
     if not waiting:
         return 0
@@ -3731,12 +3799,10 @@ def submit(ctx: Context, target: str, report: Report, first: bool = False,
             reds = [] if request.get("причина") == "падение" else still_red(
                 ctx, request, rev(ctx.project, f"refs/heads/{tree['branch']}"))
             if reds:
-                events.emit(SRC, "mq.держится", "skipped", journal=MQ_JOURNAL,
-                            data={"ветка": tree["branch"], "красны_на_master": reds,
-                                  "повторов_держания": request.get("повторов_держания"), "без_ворот": True})
-                raise QueueStop(3, "держится до зелёного master: красны " + ", ".join(reds),
+                raise QueueStop(HELD_CODE, "держится до зелёного master: красны " + ", ".join(reds),
                                 {"причина": "держится", "красные": reds, "красны_на_master": reds,
-                                 "держится": True, "без_ворот": True})
+                                 "держится": True, "без_ворот": True,
+                                 "повторов_держания": request.get("повторов_держания")})
             requeue_held(ctx, name, request, again=False)
     else:
         name = f"{time.time_ns()}-{os.getpid()}.json"
@@ -3782,6 +3848,7 @@ def serve_orphans(ctx: Context) -> int:
     Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
     # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
     watch_pack_stall(ctx)
+    watch_master_red(ctx)
     watch_queue_alarms(ctx)
     watch_abandoned(ctx)
     if release_waits(ctx):
@@ -3896,7 +3963,7 @@ def main(argv: list[str]) -> int:
         fields = report.fields
     code = fields["код"]
     if journal:
-        events.emit(SRC, f"mq.{fields['итог']}", "ok" if code == 0 else "error", journal=MQ_JOURNAL,
+        events.emit(SRC, f"mq.{fields['итог']}", outcome_of(code), journal=MQ_JOURNAL,
                     data=fields)
     if args.as_json:
         print(json.dumps(fields, ensure_ascii=False), file=sys.stdout)

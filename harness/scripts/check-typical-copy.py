@@ -93,8 +93,21 @@ STEP_TIMEOUT = 900
 # Самопроверка — под тем же пределом, что у копии (UPDATE_GATES_TIMEOUT_SEC, умолчание
 # update.py): один «самотест раскладчика» идёт полчаса, и 900 с обрывали стенд раньше вердикта.
 SELF_CHECK_TIMEOUT = 5400
-# Постановка: ворота до и после, каждые под пределом копии, раскладка и раскладка отката.
-UPDATE_TIMEOUT = 2 * SELF_CHECK_TIMEOUT + 4 * STEP_TIMEOUT
+# Потолок постановки — замок 6г держится не дольше (ключ TYPICAL_COPY_TIMEOUT_SEC): честный
+# прогон самопроверки идёт ~30 мин, а потолок в 4 ч держал бы замок очереди слияния и поезд полдня.
+DEFAULT_UPDATE_TIMEOUT = 3600
+
+
+def update_timeout() -> int:
+    raw = config.конфиг(config.путь_harness_conf()).get("TYPICAL_COPY_TIMEOUT_SEC", "")
+    return int(raw) if str(raw).strip().isdigit() and int(raw) > 0 else DEFAULT_UPDATE_TIMEOUT
+
+
+def self_check_timeout() -> int:
+    """Самопроверка не живёт дольше потолка всей постановки."""
+    return min(SELF_CHECK_TIMEOUT, update_timeout())
+
+
 UPDATE_LINE = "[обновление]"
 RELAYED_LINES = 30
 SENT_TEXT = "Харнес обновлён"  # начало сообщения update.py об успешной постановке
@@ -354,7 +367,7 @@ class Stand:
         self.start_watch()
         started, self.started = time.monotonic(), time.time()
         try:
-            return run(command, self.env, cwd=self.project, timeout=UPDATE_TIMEOUT)
+            return run(command, self.env, cwd=self.project, timeout=update_timeout())
         finally:
             self.wall = time.monotonic() - started
 
@@ -405,7 +418,7 @@ class Stand:
         gates = self.project / "scripts" / "gates.sh"
         heavy = set(checks) & select_checks().heavy_names(gates.read_text(encoding="utf-8"))
         done = run(["/bin/bash", str(gates), "--только", "|".join(checks), *(["--всё"] if heavy else [])],
-                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, timeout=SELF_CHECK_TIMEOUT)
+                   {**self.env, "TYPICAL_GATES_CALL": "1"}, cwd=self.project, timeout=self_check_timeout())
         return done.stdout + done.stderr
 
     def settle_orders(self) -> None:
@@ -483,7 +496,7 @@ class Stand:
 
     def self_check(self, checks: list) -> str:
         done = run(["bash", str(self.project / "scripts" / "gates.sh"), "--только", "|".join(checks)],
-                   self.env, cwd=self.project, timeout=SELF_CHECK_TIMEOUT)
+                   self.env, cwd=self.project, timeout=self_check_timeout())
         return done.stdout + done.stderr
 
 

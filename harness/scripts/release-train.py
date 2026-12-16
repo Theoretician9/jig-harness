@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -59,6 +60,15 @@ CONFIG = "harness/config/release-train.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
 DEFAULT_PER_TURN = 20
+# Предел зова publish.sh: 90 мин (ручка TRAIN_PUBLISH_TIMEOUT_SEC). Дольше — ход висит и держит замки.
+DEFAULT_PUBLISH_TIMEOUT_SEC = 5400
+# От SIGTERM группе до SIGKILL: trap выхода publish.sh успевает убрать за собой.
+KILL_GRACE_SEC = 30
+# После SIGKILL сеанса трубу держит разве что ушедший из него потомок: вывод ждём недолго.
+PIPE_DRAIN_SEC = 5
+# Вопрос сборке и удалённому после предела: с KILL_GRACE_SEC ход укладывается в предел + 1 мин.
+# 10 с: под нагрузкой сам ход съедает ~14 с, а живой ls-remote отвечает за 1–2 с.
+REMOTE_QUERY_SEC = 10
 # Метка, которую очередь слияния ставит в коммит пакета: ветка и вершина проекта — пара прицепа.
 QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$", re.MULTILINE)
 # Каталоги заявок merge-queue.py: поданные, ещё не слитые ветки (поданы, в пачке, держатся до
@@ -111,6 +121,7 @@ class Context:
         self.train_at = (knobs.get("RELEASE_TRAIN_AT") or "").strip()
         # Ручки harness.conf, а не паспорт: в install.conf этих ключей нет.
         self.build_dir = str(knobs.get("PUBLIC_BUILD_DIR") or keys.get("PUBLIC_BUILD_DIR") or "")
+        self.publish_timeout = int(str(knobs.get("TRAIN_PUBLISH_TIMEOUT_SEC") or DEFAULT_PUBLISH_TIMEOUT_SEC))
         self.started = time.monotonic()
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
@@ -432,18 +443,110 @@ def announce(ctx: Context, tag: str, lead: str, notes: str | None, unverified: l
     say(ctx, f"Выпуск {tag}: {lead}{news}")
 
 
-def publish(ctx: Context, package_sha: str = "", notes: str | None = None) -> tuple[dict, str]:
+def session_pids(sid: int) -> list[int]:
+    """Живые процессы сеанса sid по /proc; зомби не в счёт — их прибирает родитель."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rpartition(")")[2].split()
+        except OSError:
+            continue
+        if int(fields[3]) == sid and fields[0] != "Z":
+            found.append(int(entry.name))
+    return found
+
+
+def signal_session(sid: int, sig: int) -> None:
+    for pid in session_pids(sid):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+
+
+def kill_session(proc: subprocess.Popen) -> None:
+    """SIGTERM всему сеансу publish.sh, до KILL_GRACE_SEC ждём его конца, потом SIGKILL. Сеанс, а
+    не группа: GNU timeout (ворота в judge-slice.sh) уводит себя в свою группу, оставаясь в сеансе,
+    и killpg его не задел бы. subprocess.run(timeout=) убил бы только bash — дети остались бы
+    сиротами с замками в руках. Ушедший в свой сеанс (setsid) недосягаем — его предел свой."""
+    sid = proc.pid
+    signal_session(sid, signal.SIGTERM)
+    deadline = time.monotonic() + KILL_GRACE_SEC
+    while time.monotonic() < deadline:
+        proc.poll()
+        if not session_pids(sid):
+            break
+        time.sleep(0.2)
+    signal_session(sid, signal.SIGKILL)
+    proc.wait()
+
+
+def build_git(ctx: Context, *args: str) -> str:
+    """Ответ git сборки или пусто. Свой предел: предел publish.sh часто срабатывает оттого, что
+    висит удалённый, и ls-remote к нему висел бы так же, держа замок дня."""
+    try:
+        done = subprocess.run(["git", "-C", ctx.build_dir, *args], capture_output=True, text=True,
+                              timeout=REMOTE_QUERY_SEC, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def remote_release_tag(ctx: Context, package_sha: str, prev_tag: str) -> str:
+    """Тег выпуска ЭТОГО среза на удалённом (ls-remote), иначе пусто. Номер — из VERSION сборки;
+    тег у удалённого обязан стоять на HEAD сборки, а HEAD — быть коммитом среза: publish.sh пишет
+    в него «пакет <короткий sha среза>». Без этой сверки ход, снятый до сборки, назвал бы своим
+    выпуском тег, поставленный мимо поезда."""
+    number = build_git(ctx, "show", "HEAD:VERSION")
+    head = build_git(ctx, "rev-parse", "HEAD")
+    short = re.search(r"пакет ([0-9a-f]{7,40})\s*$", build_git(ctx, "log", "-1", "--format=%s", "HEAD"))
+    if not (number and head and package_sha and short and package_sha.startswith(short.group(1))):
+        return ""
+    tag = f"v{number}"
+    listed = build_git(ctx, "ls-remote", ctx.remote, f"refs/tags/{tag}^{{}}")
+    return tag if listed.split("\t")[0] == head and tag != prev_tag else ""
+
+
+def after_timeout(ctx: Context, package_sha: str, prev_tag: str) -> dict:
+    """publish.sh снят по пределу: ни ветку, ни тег ход сам не отправляет (повтор — обычным путём
+    publish.sh следующим ходом). Что есть — решает удалённый."""
+    tag = remote_release_tag(ctx, package_sha, prev_tag)
+    if tag:
+        cut = journal_cut(ctx, {"срез_проекта": None, "срез_пакета": package_sha})
+        return {"состояние": "выпущен", "тег": tag, **cut}
+    return {"состояние": "предел", "срез_пакета": package_sha}
+
+
+def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
+            prev_tag: str = "") -> tuple[dict, str]:
     """Зов publish.sh --поезд. Вердикт — последняя train.step после зова, а не вывод. Текст заметок
-    выпуска (None — у среза файла заметок нет) едет файлом в доводе."""
+    выпуска (None — у среза файла заметок нет) едет файлом в доводе. Свой сеанс процессов и предел
+    TRAIN_PUBLISH_TIMEOUT_SEC: по пределу сеанс снимается, вердикт — по удалённому."""
     before = len(train_journal.rows(ctx.journal))
     args = [package_sha] if package_sha else []
     if notes is not None:
         out = ctx.log / NOTES_OUT
         out.write_text(notes.rstrip("\n") + "\n", encoding="utf-8")
         args += ["--заметки-поезда", str(out)]
-    done = subprocess.run(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
-                          capture_output=True, text=True)
-    output = done.stdout + done.stderr
+    proc = subprocess.Popen(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(timeout=ctx.publish_timeout)
+    except subprocess.TimeoutExpired:
+        kill_session(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=PIPE_DRAIN_SEC)
+        except subprocess.TimeoutExpired:
+            # Трубу держит ушедший в свой сеанс потомок: конца его вывода ход не ждёт.
+            proc.stdout.close()
+            proc.stderr.close()
+            stdout, stderr = "", "(вывод publish.sh не дочитан: трубу держит ушедший из сеанса потомок)\n"
+        output = (stdout or "") + (stderr or "")
+        print(output, end="" if output.endswith("\n") else "\n")
+        return after_timeout(ctx, package_sha, prev_tag), output
+    output = stdout + stderr
     print(output, end="" if output.endswith("\n") else "\n")
     steps = [r["data"] for r in train_journal.rows(ctx.journal)[before:] if r.get("event") == "train.step"]
     return (steps[-1] if steps else {"состояние": "отказ"}), output
@@ -597,7 +700,7 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
     ids, unverified = composition(ctx, prev["срез_проекта"], project_head)
     base = {"прошлый_тег": prev["тег"], "задач": len(ids), "не_проверено": len(unverified)}
     prefix = f"{again} на срезе {package_head[:7]}: " if again else ""
-    first, output = publish(ctx, package_head, notes)
+    first, output = publish(ctx, package_head, notes, prev["тег"])
     # Отказ чек-листа publish.sh пишет до среза, без пары: запись хода несёт пару этого хода,
     # иначе same_slice не узнал бы тот же срез.
     first = {**first, "срез_проекта": first.get("срез_проекта") or project_head,
@@ -646,6 +749,8 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
         return 0
     if state == 5:
         return stop_day(ctx, base, 5, first, "ворота не дошли", "release-train:not-finished")
+    if first.get("состояние") == "предел":
+        return stop_day(ctx, base, 5, first, "предел времени publish.sh", "release-train:timeout")
     if state in (3, 4):
         return on_red(ctx, prev, first, base, prefix)
     return stop_day(ctx, base, None, first, f"publish.sh: {first.get('состояние')}", "release-train:refused")
@@ -661,7 +766,7 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
     second, notes_why = None, ""
     if green:
         notes, notes_why = train_notes(ctx, prev, green)
-        second = None if notes_why else publish(ctx, green["срез_пакета"], notes)[0]
+        second = None if notes_why else publish(ctx, green["срез_пакета"], notes, prev["тег"])[0]
     if second and second.get("состояние") == "выпущен":
         day_row(ctx, base, 3, "прошлый зелёный", second, красные_свежего=", ".join(reds))
         # Уехал зелёный срез: состав и непроверенное — его, а не свежего красного.
@@ -672,6 +777,8 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
         return 0
     if second and second.get("состояние") == "не дошли":
         return stop_day(ctx, base, 5, second, "ворота не дошли", "release-train:not-finished")
+    if second and second.get("состояние") == "предел":
+        return stop_day(ctx, base, 5, second, "предел времени publish.sh", "release-train:timeout")
     if first.get("состояние") == "красное ядро" and (second is None or second.get("состояние") == "красное ядро"):
         return stop_day(ctx, base, 4, first, f"красное ядро — {first.get('ядро')}", "release-train:core")
     why = notes_why or ("прошлого зелёного среза нет" if second is None

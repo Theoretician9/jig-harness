@@ -1304,6 +1304,52 @@ def проба_мимо_места(cmd: str) -> str | None:
     return None
 
 
+def _образы_был_живым() -> tuple[set[str], set[str]]:
+    """(полные id без sha256:, теги «имя:sha12») образов живого выката; нет файла или он битый — пусто."""
+    данные = read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH)
+    # STATE_DIR — с умолчанием от корня, как у deploy.sh (config.sh): копия без ключа в install.conf
+    # пишет файл в $корень/state, и сторож обязан смотреть туда же.
+    путь = данные.get("DEPLOY_LIVE_FILE", "") or os.path.join(конф.конфиг()["STATE_DIR"], "deploy-live.json")
+    try:
+        with open(путь, encoding="utf-8") as fh:
+            запись = json.load(fh)
+        образы = запись["образы"]
+        sha12 = str(запись.get("sha", ""))
+        ids = {str(v).removeprefix("sha256:").lower() for v in образы.values()}
+        return ids, {f"{имя}:{sha12}" for имя in образы if sha12}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return set(), set()
+
+
+def _цели_rmi(argv: list[str]) -> list[str]:
+    """Образы, которые сносит `docker rmi …` / `docker image rm …`; не снос — пусто."""
+    if not argv or os.path.basename(argv[0]) != "docker":
+        return []
+    слова = [а for а in argv[1:] if not а.startswith("-")]
+    if слова[:1] == ["rmi"]:
+        слова = слова[1:]
+    elif слова[:2] == ["image", "rm"]:
+        слова = слова[2:]
+    else:
+        return []
+    return слова
+
+
+def снос_образа_был_живым(cmd: str) -> str | None:
+    """Первая цель rmi/image rm, которая есть образ «был живым» (файл deploy-live.json); иначе None."""
+    ids, теги = _образы_был_живым()
+    if not ids and not теги:
+        return None
+    for звено in _звенья(cmd):
+        for цель in _цели_rmi(звено["argv"]):
+            хекс = цель.removeprefix("sha256:").lower()
+            if len(хекс) >= 12 and re.fullmatch(r"[0-9a-f]+", хекс) and any(i.startswith(хекс) for i in ids):
+                return цель
+            if any(цель == т or цель.endswith("/" + т) for т in теги):
+                return цель
+    return None
+
+
 def необратимое_в(cmd: str) -> bool:
     """Ловит ли команду хоть одна необратимая дверь. Кнопок не читает и сети не трогает: зовётся, когда сторож упал."""
     видимое = кавычки_погашены(heredoc_вырезан(cmd))
@@ -3324,6 +3370,16 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "пересобрать его нечем — прежнего кода в образе уже нет.\n"
             "Снимок обновляется сам при следующем выкате. Дверь закрыта наглухо:\n"
             "кнопки «Да» на образ нет, а текст владельца необратимое не открывает.\n"
+            "Снести образ нарочно владелец может руками на сервере."
+        )
+
+    снесённый = снос_образа_был_живым(cmd)
+    if снесённый:
+        return deny(
+            f"Удаление образа «был живым» ({снесённый}) — снос точки отката (И-1, И-2):\n"
+            "на него deploy.sh возвращает прод при мёртвом health, и пересобрать его нечем.\n"
+            "Образ записан в файле «был живым» (DEPLOY_LIVE_FILE, по умолчанию $STATE_DIR/deploy-live.json)\n"
+            "после зелёного health. Дверь закрыта наглухо: текст владельца необратимое не открывает.\n"
             "Снести образ нарочно владелец может руками на сервере."
         )
 

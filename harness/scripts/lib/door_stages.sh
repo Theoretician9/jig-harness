@@ -622,6 +622,9 @@ restore_images() {
         rollback_by_product_cmd
         return 0
     fi
+    if [ -n "${STACK_IMAGES:-}" ] && retag_marked_live; then
+        return 0
+    fi
     if [ -n "${STACK_IMAGES:-}" ] && [ -n "$live" ] && retag_live_release "$live_tag" "$live12" $live_refs; then
         return 0
     fi
@@ -672,6 +675,53 @@ retag_previous() {  # $1 = строка последнего живого вык
     done
     return 0
 }
+# ── «был живым»: образы последнего выката с зелёным health ──────────────────
+# Файл — состояние, не журнал: журнал итогов не знает выката, который был жив, но не записан
+# (случай sample-34 10.12). Пишет его только mark_live_images, после зелёного health и смоука.
+live_file() { printf '%s' "${DEPLOY_LIVE_FILE:-${STATE_DIR:?пуст STATE_DIR}/deploy-live.json}"; }
+
+# Записать образы выката как «был живым»: id в порядке STACK_IMAGES; tmp рядом + mv — файл
+# целиком старый или целиком новый. Образов нет — писать нечего. Сбой записи не валит выкат:
+# под set -e выход отсюда увёл бы живой прод в откат (door_on_exit).
+mark_live_images() {
+    local file tmp="" json
+    [ -n "${STACK_IMAGES:-}" ] && [ -n "${IMAGE_IDS:-}" ] || return 0
+    file=$(live_file)
+    mkdir -p "$(dirname "$file")" && tmp=$(mktemp "$file.XXXXXX") \
+        && json=$(jq -cn --arg tag "$TAG" --arg sha "$IMAGE_SHA12" --arg names "$STACK_IMAGES" --arg ids "$IMAGE_IDS" \
+        '[$names | split(" ")[] | select(. != "")] as $n | [$ids | split(" ")[] | select(. != "")] as $i
+         | {"тег": $tag, "sha": $sha, "образы": ([range(0; $n | length)] | map({($n[.]): $i[.]}) | add)}') \
+        && printf '%s\n' "$json" > "$tmp" && mv "$tmp" "$file" || { rm -f "$tmp"; say "ВНИМАНИЕ: запись «был живым» не легла: $file"; return 0; }
+    say "записано «был живым»: $TAG (:$IMAGE_SHA12)"
+}
+
+# Откат на образы из файла «был живым» → :latest. Код 1 — записи или образа нет: вызывающий идёт
+# прежним путём, а громкая строка говорит почему.
+retag_marked_live() {
+    local file tag img ref i
+    local -a imgs refs=()
+    file=$(live_file)
+    tag=$(jq -r '.["тег"] // empty' "$file" 2>/dev/null) || tag=""
+    if [ -z "$tag" ]; then
+        say "ВНИМАНИЕ: записи «был живым» нет ($file) — откат прежним путём"
+        return 1
+    fi
+    imgs=($STACK_IMAGES)
+    for img in "${imgs[@]}"; do
+        ref=$(jq -r --arg n "$img" '.["образы"][$n] // empty' "$file" 2>/dev/null) || ref=""
+        refs+=("${ref:-нет-записи}")
+    done
+    if ! images_present "${refs[@]}"; then
+        say "ВНИМАНИЕ: образа «был живым» $tag нет — откат прежним путём"
+        return 1
+    fi
+    say "возвращаю образы «был живым» $tag → :latest"
+    for i in "${!imgs[@]}"; do
+        docker tag "${refs[i]}" "${imgs[i]}:latest"
+    done
+    ROLLED_TO=$tag
+}
+
 # Все адреса образов (тег или id) на месте — иначе откат поднял бы часть стека.
 images_present() {
     local ref

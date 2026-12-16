@@ -299,6 +299,7 @@ done
 проверка "тень моста — поезд пишет, что решил бы мост" python3 scripts/test_train_bridge_shadow.py
 проверка "поезд берёт итог типовой копии" python3 scripts/test_train_takes_typical_copy.py
 проверка "чек-лист выпуска" python3 scripts/test_publish_check_list.py
+проверка "предел publish.sh в поезде" python3 scripts/test_publish_timeout.py
 проверка "журнал хука называет дерево и секунды" bash scripts/test_precommit_journal_tree.sh
 проверка "очередь не гоняет ворота на том же дереве" python3 scripts/test_merge_queue_same_tree.py
 проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
@@ -418,6 +419,7 @@ done
 # Ускорение мутаций не смеет превратить «нечем проверить» в «всё поймано».
 проверка "ускорение мутаций" python3 scripts/test_mutation_speed.py
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
+проверка "очередь: красный master держит" python3 scripts/test_merge_queue_red_master.py
 проверка "очередь слияния спекулятивная" python3 scripts/test_merge_queue_speculative.py
 проверка "замер пропускной способности очереди" python3 scripts/test_queue_throughput.py
 проверка "очередь: быстрый путь хакатона" python3 scripts/test_merge_fast.py
@@ -1025,6 +1027,9 @@ if [ "${1:-}" = "--всё" ]; then
     # Граница продукт/харнес: выкат продукта не судит и не пишет харнес (спека §5.4).
     проверка "граница выката"   bash scripts/test_deploy_boundary.sh
     проверка "образ выката и откат" bash scripts/test_deploy_artifact.sh
+    # Откат — только на образ «был живым» (находка sample-34 10.12): запись после зелёного health
+    # и смоука, откат читает её, сторож не даёт удалить этот образ.
+    проверка "откат на образ «был живым»" bash scripts/test_deploy_live_digest.sh
     # Одна цепочка выката (спека §5.1): тесты продукта до лока и ворот, --проверка, потолки шагов
     # прода, отказ STACK_RUN_AS root. Разбор файла проверок и тестовый этап — две пробы к ней.
     проверка "этапы выката"     bash scripts/test_deploy_stages.sh
