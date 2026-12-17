@@ -156,9 +156,10 @@ def section_counts(tmp: Path) -> None:
     check("после отказа по числу карта не тронута", before, alerts.sha1(st.map))
     # No trailing newline: the neighbour's «- id:» line glues onto the last
     # field, and its id disappears from the parsed map.
+    # The C parser's message names line and column, not the neighbour's text.
     got = result(child(st, card_text("hr.glued", "проба:glue", newline=False), "проба:glue"))
     check("карточка, съевшая соседа → отказ «потеряла задачи»", True,
-          got["outcome"].startswith("refused:") and "hr.sample-one" in got["outcome"])
+          got["outcome"].startswith("refused:") and "line 19" in got["outcome"])
     check("после отказа по пропавшему id карта не тронута", before, alerts.sha1(st.map))
     # The glued case above dies in the YAML parser, so it never reaches the
     # «lost id» check. Here the map stays VALID: the trailing «#» turns the
@@ -208,7 +209,40 @@ def section_wiring(tmp: Path) -> None:
           "cards-lib: случаев" in done.stdout)
 
 
-SECTIONS = (section_lock, section_recheck, section_counts, section_open_card, section_wiring)
+def section_fast_parse(tmp: Path) -> None:
+    """Карта ~2 МБ разбирается под замком карты 5–6 раз на запись: чистый
+    safe_load стоит ~13 с на разбор, CSafeLoader ~2,4 с. Судим загрузчик, а не
+    секунды — замер времени на загруженной машине флейкает."""
+    print("── разбор карты CSafeLoader ──")
+    import yaml
+    if not getattr(yaml, "__with_libyaml__", False):
+        check("быстрый разбор: libyaml на машине нет — случай не судится", True, True)
+        return
+    lib = alerts.load_cards()
+    loaders = []
+    real_load, real_safe = yaml.load, yaml.safe_load
+
+    def load(stream, Loader=None, **kw):  # noqa: N803 — имя довода из yaml
+        loaders.append(getattr(Loader, "__name__", str(Loader)))
+        return real_load(stream, Loader=Loader, **kw)
+
+    def safe_load(stream):
+        loaders.append("safe_load")
+        return real_safe(stream)
+    text = alerts.SAMPLE_MAP
+    yaml.load, yaml.safe_load = load, safe_load
+    try:
+        lib.insert_cards(text, "harness", [card_text("hr.fast", "проба:fast")])
+        lib.keep_map(text, {}, {})
+        lib.open_card_by_source(text, "проба:fast")
+    finally:
+        yaml.load, yaml.safe_load = real_load, real_safe
+    check("быстрый разбор: insert_cards, keep_map, open_card_by_source — карта разобрана "
+          "CSafeLoader и только им", ["CSafeLoader"] * 5, loaders)
+
+
+SECTIONS = (section_lock, section_recheck, section_counts, section_open_card, section_fast_parse,
+            section_wiring)
 
 
 def main() -> int:

@@ -6167,6 +6167,7 @@
     - 's@        if wait_sec is None:@        if True:@'
     - 's@    return Path(settings\["LOG_DIR"\]) / "locks" / subdir / "dev-map.lock"@    return Path(settings["LOG_DIR"]) / "locks" / subdir / "other.lock"@'
     - 's@task.get("status") not in CLOSED_STATUSES:@True:@'
+    - 's@    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}@    return yaml.safe_load(text) or {}@'
     мутация_случай:
     - 'Р-4 в каждой из 20 пар ровно одна карточка'
     - 'дубль существующего id → отказ «стало ≠ было + новые»'
@@ -6174,6 +6175,7 @@
     - 'lock_wait_sec=0.5 при чужом flock → LockBusy за ≤ 1,5 с'
     - 'lock_wait_sec=0.5 при чужом flock на пути конфига → LockBusy'
     - 'open_card_by_source: done/принято — не открытая'
+    - 'быстрый разбор: insert_cards, keep_map, open_card_by_source — карта разобрана CSafeLoader и только им'
   # Свой потолок сторожа ALERT_TASKS_PER_WATCHER_<СТОРОЖ> («выпуск без новых красных», фаза 1, Task 1).
   scripts/test_alert_task.py#watcherceil:
     механизм: scripts/alert-task.py

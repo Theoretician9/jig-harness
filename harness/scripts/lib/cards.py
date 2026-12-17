@@ -154,6 +154,12 @@ def map_lock(path: Path, wait_sec: float | None = None):
         yield
 
 
+def parse_map(text: str) -> dict:
+    """Разбор карты C-загрузчиком: карта ~2 МБ, а разборов под замком карты 5–6
+    на запись; safe_load стоит ~13 с на разбор, CSafeLoader ~2,4 с."""
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+
+
 def task_ids(data: dict) -> set:
     return {t.get("id") for line in data.get("lines") or [] for t in line.get("tasks") or []}
 
@@ -179,13 +185,13 @@ def insert_position(lines: list, line_id: str) -> int:
 def insert_cards(text: str, line_id: str, cards: list) -> str:
     """Текст карты с карточками перед первой задачей линии. Сверка числом и id
     стоит здесь, одна на обоих писателей."""
-    before = yaml.safe_load(text) or {}
+    before = parse_map(text)
     before_ids = task_ids(before)
     lines = text.splitlines(keepends=True)
     at = insert_position(lines, line_id)
     lines[at:at] = ["".join(c) for c in cards]
     new_text = "".join(lines)
-    after_ids = task_ids(yaml.safe_load(new_text) or {})
+    after_ids = task_ids(parse_map(new_text))
     lost = before_ids - after_ids
     if lost:
         raise MapRefused(f"ОТКАЗ: правка потеряла задачи: {sorted(lost)}")
@@ -439,7 +445,7 @@ def set_when(block: str, fact: dict) -> str:
 def keep_map(text: str, transitions: dict, defaults: dict) -> tuple[str, list]:
     """(новый текст карты, id изменённых карточек): умолчания, затем факт `when`.
     Сверка как у insert_cards: id и их число прежние, вне {умолчания, when} ключи равны."""
-    before = yaml.safe_load(text) or {}
+    before = parse_map(text)
     live = task_ids(before)
     result, changed = text, []
     for task_id, block_text, start, end in reversed(блоки(text)):
@@ -449,7 +455,7 @@ def keep_map(text: str, transitions: dict, defaults: dict) -> tuple[str, list]:
         if new_block != block_text:
             result = result[:start] + new_block + result[end:]
             changed.append(task_id)
-    after = yaml.safe_load(result) or {}
+    after = parse_map(result)
     if task_ids(after) != live:
         raise MapRefused("ОТКАЗ: правка изменила состав задач карты")
     skip = set(defaults) | {"when"}
@@ -463,7 +469,7 @@ def keep_map(text: str, transitions: dict, defaults: dict) -> tuple[str, list]:
 
 
 def open_card_by_source(map_text: str, source: str) -> dict | None:
-    return open_card_in(yaml.safe_load(map_text) or {}, source)
+    return open_card_in(parse_map(map_text), source)
 
 
 def open_card_in(data: dict, source: str) -> dict | None:
