@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Проба: сторож сессий толкает смену, когда поезд выпусков стоит.
+#
+# Улика 16.12.2026: после отказа 21:31 поезд 40 мин не делал нового захода —
+# ход висел, cron писал «ход поезда уже идёт — этот заход ничего не делает».
+# Смена не знала; сторож толкал её «работы не видно» и чужими задачами, про
+# поезд — ни слова. Слово владельца 16.12: «как сделать, чтобы ты следовал
+# цели самостоятельно?»
+#
+# Судится: train_stall_text (из ЖИВОГО файла сторожа; дверь мутаций —
+# HARNESS_SESSION_WARDEN), ключ порога после загрузчика конфига, порядок:
+# толчок поезда раньше пинка «работы не видно» и глушит его.
+set -uo pipefail
+export LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/lib/selftest_cases.sh"
+
+WARDEN="${HARNESS_SESSION_WARDEN:-$HERE/../harness/demons/session-warden.sh}"
+[ -f "$WARDEN" ] || WARDEN="$HERE/../demons/session-warden.sh"
+[ -f "$WARDEN" ] || { echo "ПЛОХО: сторожа нет по пути раскладки — проверять нечего"; exit 1; }
+CONF="$HERE/../harness/config/harness.conf"
+[ -f "$CONF" ] || CONF="$HERE/../config/harness.conf"
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+FUNC="$T/func.sh"
+sed -n "/^train_stall_text() {/,/^}/p" "$WARDEN" > "$FUNC"
+case_check "функция train_stall_text вынута из файла сторожа" \
+    "да" "$([ -s "$FUNC" ] && echo да || echo нет)"
+
+NOW=$(date -d '2026-12-16T22:11:00+05:00' +%s)
+ev() {  # $1=время $2=событие $3=исход [$4=data JSON]
+    local data="${4:-}"
+    [ -n "$data" ] || data='{}'
+    printf '{"v": 1, "ts": "2026-12-16T%s:00+05:00", "src": "scripts/publish.sh", "event": "%s", "outcome": "%s", "data": %s}\n' \
+        "$1" "$2" "$3" "$data"
+}
+run() {  # $1=журнал событий $2=текстовый журнал → «текст;код»
+    local out rc=0
+    out=$(bash -c 'set -uo pipefail; source "$1"; shift; train_stall_text "$@"' \
+        _ "$FUNC" "$1" "$2" "$NOW" 20 4242 2>&1) || rc=$?
+    printf '%s;%s\n' "$out" "$rc"
+}
+has() { grep -qF -- "$2" <<< "$1" && echo да || echo нет; }
+
+BUSY="ход поезда уже идёт — этот заход ничего не делает"
+
+echo "── БОЛЬНОЙ СЛУЧАЙ 16.12: ход висит 40 мин, cron пишет «уже идёт» ──"
+J="$T/hung.jsonl"; L="$T/hung.log"
+ev 21:31 train.step refused '{"состояние": "красный выбор"}' > "$J"
+printf 'Поезд не ушёл: красные\n%s\n%s\n' "$BUSY" "$BUSY" > "$L"
+OUT=$(run "$J" "$L")
+case_check "ход висит — толчок (код 0)" "0" "${OUT##*;}"
+case_check "текст называет минуты простоя" "да" "$(has "$OUT" "Поезд стоит 40 мин")"
+case_check "текст называет последнее событие" "да" "$(has "$OUT" "train.step")"
+case_check "текст даёт команду на pid хода" "да" "$(has "$OUT" "pstree -p 4242")"
+case_check "текст говорит, что ход висит" "да" "$(has "$OUT" "уже идёт")"
+
+echo "── БОЛЬНОЙ СЛУЧАЙ: отказ 40 мин назад, после — только train.day, нового среза нет ──"
+J="$T/ref.jsonl"; L="$T/ref.log"
+{ ev 21:31 train.step refused '{"состояние": "красный выбор"}'
+  ev 22:05 train.day ok '{"решение": "не поехал"}'; } > "$J"
+printf 'Поезд не ушёл: красные слово владельца\n' > "$L"
+OUT=$(run "$J" "$L")
+case_check "отказ без нового train.cut — толчок" "0" "${OUT##*;}"
+case_check "текст называет отказ" "да" "$(has "$OUT" "refused")"
+case_check "текст называет причину отказа" "да" "$(has "$OUT" "красный выбор")"
+
+echo "── ЗДОРОВАЯ ПОЛОВИНА: поезд едет — молчим ──"
+J="$T/fresh.jsonl"; L="$T/fresh.log"
+ev 22:01 train.step refused > "$J"; printf '%s\n' "$BUSY" > "$L"
+case_check "ход «уже идёт», но событие 10 мин назад (< 20) — молчим" ";1" "$(run "$J" "$L")"
+J="$T/cut.jsonl"; L="$T/cut.log"
+{ ev 21:31 train.step refused; ev 21:40 train.cut ok; ev 21:45 train.stage ok; } > "$J"
+printf 'замок 6г: шаг постановка\n' > "$L"
+case_check "после отказа новый train.cut, ход не висит — молчим" ";1" "$(run "$J" "$L")"
+J="$T/idle.jsonl"; L="$T/idle.log"
+ev 21:00 train.day ok '{"решение": "нечего везти"}' > "$J"
+printf 'Поезд: нечего везти\n' > "$L"
+case_check "старое событие без отказа, ход не висит — молчим" ";1" "$(run "$J" "$L")"
+case_check "журнала событий нет — молчим" ";1" "$(run "$T/nope.jsonl" "$T/nope.log")"
+J="$T/busyold.jsonl"; L="$T/busyold.log"
+ev 21:00 train.day ok > "$J"; printf '%s\nПоезд ушёл: v0.21.22\n' "$BUSY" > "$L"
+case_check "«уже идёт» не в последней строке — ход закончился, молчим" ";1" "$(run "$J" "$L")"
+
+echo "── ПРОВОДКА: ключ после загрузчика, толчок раньше пинка «работы не видно» ──"
+LOADER=$(grep -n '^konf_zagruzit' "$WARDEN" | head -1 | cut -d: -f1)
+KEY=$(grep -n '^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-' "$WARDEN" | head -1 | cut -d: -f1)
+case_check "TRAIN_STALL_MIN берётся ПОСЛЕ konf_zagruzit" "да" \
+    "$([ -n "$KEY" ] && [ -n "$LOADER" ] && [ "$KEY" -gt "$LOADER" ] && echo да || echo нет)"
+case_check "ключ TRAIN_STALL_MIN есть в harness.conf" "да" \
+    "$(grep -qE '^TRAIN_STALL_MIN=[0-9]+$' "$CONF" && echo да || echo нет)"
+CALL=$(grep -n 'train_stall_text "' "$WARDEN" | head -1 | cut -d: -f1)
+KICK=$(grep -n 'agent_prompt "Работы не видно' "$WARDEN" | head -1 | cut -d: -f1)
+case_check "вызов толчка поезда стоит раньше пинка «работы не видно»" "да" \
+    "$([ -n "$CALL" ] && [ -n "$KICK" ] && [ "$CALL" -lt "$KICK" ] && echo да || echo нет)"
+case_check "пинок «работы не видно» глушится толчком поезда" "да" \
+    "$(grep -E 'IDLE_MIN" -gt "\$SILENCE_MAX_MIN" \] && ! helpers_present && \[ "\$TRAIN_KICKED" != 1 \]; then$' "$WARDEN" >/dev/null && echo да || echo нет)"
+
+[ "$CASES_FAILED" = 0 ] && { echo "ИТОГ: зелёный ($CASES_PATHS путей)"; exit 0; }
+echo "ИТОГ: КРАСНЫЙ ($CASES_FAILED из $CASES_PATHS)"; exit 1

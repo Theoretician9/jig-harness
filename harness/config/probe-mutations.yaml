@@ -1061,6 +1061,22 @@
     - 'БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт'
     - 'БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт'
     - 'тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение'
+  scripts/test_warden_train_stall.sh:
+    механизм: harness/demons/session-warden.sh
+    доказательство: bash scripts/test_warden_train_stall.sh
+    подмена: HARNESS_SESSION_WARDEN
+    мутация:
+    - 's@and not any(r.get("event") == "train.cut" for r in rows\[refused\[-1\]:\])@and True@'
+    - 's@"уже идёт" in last_line and age_min(last) >= limit@"уже идёт" in last_line@'
+    - 's@ && \[ "$TRAIN_KICKED" != 1 \]; then@; then@'
+    - 's@^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-20}"$@:@'
+    - 's@pstree -p {pid or .<pid хода>.}@pstree -p@'
+    мутация_случай:
+    - 'после отказа новый train.cut, ход не висит — молчим'
+    - 'ход «уже идёт», но событие 10 мин назад (< 20) — молчим'
+    - 'пинок «работы не видно» глушится толчком поезда'
+    - 'TRAIN_STALL_MIN берётся ПОСЛЕ konf_zagruzit'
+    - 'текст даёт команду на pid хода'
   # server_hygiene_check.py: основа образа базы по Config.Env (PG_MAJOR/MYSQL_MAJOR/MARIADB_MAJOR).
   # Ключ через scripts/: копия демона ищет scripts/lib/config.py вверх по дереву,
   # и «из-копии» тогда кладёт рядом scripts/ вместе с harness/. «./» перед именем — чтобы путь
@@ -4727,13 +4743,13 @@
     подмена: из-копии
     мутация:
     - 's/^    elif \[ "$VERDICT" = "объявить-немоту" \]; then$/    elif false; then/'
-    - 's/^        elif \[ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" \] && ! helpers_present; then$/        elif IDLE_MIN="${JUDGE_MAIN_MIN:-0}"; [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ]; then/'
+    - 's/^        elif \[ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" \] && ! helpers_present && \[ "$TRAIN_KICKED" != 1 \]; then$/        elif IDLE_MIN="${JUDGE_MAIN_MIN:-0}"; [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] \&\& [ "$TRAIN_KICKED" != 1 ]; then/'
     - 's/^    WORK_AGE_MIN="${JUDGE_WORK_MIN:-0}"$/    WORK_AGE_MIN=$(( ( $(date +%s) - $(stat -c "%Y" "$TRANSCRIPT") ) \/ 60 ))/'
     - 's/^        elif \[ "$STALL_KICK_AGE_SEC" -lt $(( ${KICK_ANSWER_WAIT_MIN:-5} \* 60 )) \] || helpers_present; then$/        elif true; then/'
     - 's/^           && \[ "$KICK_AGE" -ge "${KICK_ANSWER_WAIT_MIN:-5}" \] \\$/           \&\& [ "$KICK_AGE" -ge 60 ] \\/'
     - 's/^        \[ "$rc" != 3 \] || say "судья работы отказал: /        [ "$rc" != 3 ] || say "судья: /'
     - 's|^    STALL_KICK="$LOG_DIR/stall.kick"$|    STALL_KICK="$LOG_DIR/stall.kick2"|'
-    - 's/^        elif \[ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" \] && ! helpers_present; then$/        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ]; then/'
+    - 's/^        elif \[ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" \] && ! helpers_present && \[ "$TRAIN_KICKED" != 1 \]; then$/        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] \&\& [ "$TRAIN_KICKED" != 1 ]; then/'
     - 's/^           && \[ "$(stat -c .%Y. "$PULSE_MARK" 2>\/dev\/null || echo 0)" -le "$(stat -c .%Y. "$PULSE_KICK")" \]; then$/           \&\& true; then/'
     - 's/^            rm -f "$STALL_KICK" "$STALL_REPLIED"; STALL_KICK_AGE_SEC=""$/            :/'
     - 's/^    ! helpers_present || PULSE_WORK_AGE=0$/    :/'

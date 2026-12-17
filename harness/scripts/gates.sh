@@ -1093,6 +1093,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "рестарт при помощниках" python3 scripts/hooks/test_guard_bash_restart_helpers.py
     проверка "окно перезагрузки" bash scripts/test_server_restart_window.sh
     проверка "ротация ждёт помощников" bash scripts/test_warden_rotation_waits_helpers.sh
+    проверка "сторож: поезд стоит" bash scripts/test_warden_train_stall.sh
     # Ротация с преемником, виджет статуса v2 и ведение карты: в реестре «в воротах»,
     # а строки здесь не было — «кто зовёт» краснел.
     проверка "преемник: сторож" bash scripts/test_rotation_successor_warden.sh

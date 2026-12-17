@@ -1553,6 +1553,49 @@ stall_reason() {  # $1=признак лимита(0/1) $2=у приглашен
     fi
 }
 
+# Поезд стоит, если ход висит (cron пишет «уже идёт», а событий нет дольше
+# порога) или отказ старше порога так и не сменился новым срезом (train.cut).
+# Смена сама этого не видит: журналы поезда она не читает, пока не скажут.
+train_stall_text() {  # $1=журнал событий $2=текстовый журнал $3=сейчас epoch $4=порог мин $5=pid хода → текст, 0 — толкать
+    [ -s "$1" ] || return 1
+    local last_line=""
+    [ -f "$2" ] && last_line=$(grep -v '^[[:space:]]*$' "$2" | tail -1)
+    python3 - "$1" "$3" "$4" "$5" "$last_line" "$2" <<'PY'
+import json, sys
+from datetime import datetime
+path, now, limit, pid, last_line, text_log = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
+rows = []
+for line in open(path, encoding="utf-8"):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+if not rows:
+    sys.exit(1)
+
+def age_min(row):
+    return (now - datetime.fromisoformat(row["ts"]).timestamp()) // 60
+
+def name(row):
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    why = data.get("причина") or data.get("состояние") or data.get("решение")
+    when = row["ts"][11:16]
+    return f'{row.get("event")} {row.get("outcome")} в {when}' + (f" ({why})" if why else "")
+
+last = rows[-1]
+refused = [i for i, r in enumerate(rows) if r.get("outcome") == "refused"]
+look = f"Смотри: pstree -p {pid or '<pid хода>'}; tail {text_log}; tail -3 {path}."
+if "уже идёт" in last_line and age_min(last) >= limit:
+    print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
+elif refused and not any(r.get("event") == "train.cut" for r in rows[refused[-1]:]) \
+        and age_min(rows[refused[-1]]) >= limit:
+    row = rows[refused[-1]]
+    print(f"Поезд стоит {age_min(row):.0f} мин: отказ без нового среза — {name(row)}. {look} Почини причину отказа, чтобы следующий заход поехал.")
+else:
+    sys.exit(1)
+PY
+}
+
 if [ "${1:-}" = "--selftest" ]; then
     ok_flag=1
     NOW=1000000
@@ -2984,6 +3027,7 @@ AGENT_DEAD_MIN="${AGENT_DEAD_MIN:-15}"
 AGENT_DEAD_RESPECT_ATTACHED="${AGENT_DEAD_RESPECT_ATTACHED:-1}"
 AGENT_DEAD_COOLDOWN_MIN="${AGENT_DEAD_COOLDOWN_MIN:-120}"
 AGENT_ATTACHED_IDLE_MIN="${AGENT_ATTACHED_IDLE_MIN:-10}"
+TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-20}"
 
 # Ротация с преемником (спека ротация-ждёт-помощников, раздел 14). 1 — преемник
 # поднимается сразу после передачи, старая смена дорабатывает помощников в
@@ -5475,6 +5519,28 @@ access_refused
 # Дешёвое чтение файла, поэтому и на паузе владельца.
 shift_self_mark_check
 
+# ── 5б. Поезд стоит — толчок смене раньше «работы не видно» ────────────────
+# Поезд выпусков — первая цель стратегии: стоящий поезд важнее чужой задачи из
+# очереди, поэтому этот толчок глушит пинок тишины на том же обходе.
+TRAIN_KICKED=0
+TRAIN_TOLD="$LOG_DIR/train-stall.told"
+if [ "$WORK_PAUSED" != 1 ]; then
+    TRAIN_TOLD_AGE=""
+    [ -f "$TRAIN_TOLD" ] && TRAIN_TOLD_AGE=$(( ( $(date +%s) - $(stat -c '%Y' "$TRAIN_TOLD") ) / 60 ))
+    # Старейший «--ход» держит замок хода; поздние заходы cron выходят сразу.
+    TRAIN_PID=$(pgrep -o -f '[r]elease-train.py --ход' 2>/dev/null || true)
+    if ! подавлен_кулдауном "$TRAIN_TOLD_AGE" "$TRAIN_STALL_MIN" \
+       && TRAIN_TEXT=$(train_stall_text "$LOG_DIR/release-train.jsonl" "$LOG_DIR/release-train.log" \
+            "$(date +%s)" "$TRAIN_STALL_MIN" "$TRAIN_PID"); then
+        say "поезд стоит — толчок смене: $TRAIN_TEXT"
+        if agent_prompt "[сторож сессий] $TRAIN_TEXT"; then
+            touch "$TRAIN_TOLD"
+            TRAIN_KICKED=1
+            jlog "train_stall_kick" "$SESSION_ID" "$TRAIN_TEXT"
+        fi
+    fi
+fi
+
 # ── 6. Silence-watchdog: очередь непуста, а агент молчит ────────────────────
 DEVMAP="$PROJECT_DIR/dev-map.yaml"
 if [ "$WORK_PAUSED" = 1 ]; then
@@ -5499,7 +5565,7 @@ elif [ -f "$DEVMAP" ]; then
         # уведомления, и работа идёт; статус у смены просит пульс.
         if [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present && subscription_holds; then
             say "тишина ${IDLE_MIN} мин, $(limit_until_text) — молчу"
-        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present; then
+        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present && [ "$TRAIN_KICKED" != 1 ]; then
             say "тишина: очередь непуста, транскрипт молчит ${IDLE_MIN} мин (> ${SILENCE_MAX_MIN}) — пинок в tmux"
             if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
                 # Пинок НАЗЫВАЕТ, что брать: владелец 26.09.2026 — «если у
