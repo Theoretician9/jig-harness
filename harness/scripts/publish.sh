@@ -977,7 +977,7 @@ typical_taken() { # $1=прошлое $2=сборка → 0 итог взят (6
 TYPICAL_TAIL_BYTES=2000
 typical_refusal() { # $1=код судьи $2=вывод → строка «код N: причина», затем хвост вывода ≤ TYPICAL_TAIL_BYTES
     local reason
-    reason=$(printf '%s\n' "$2" | grep -E '^ *типовая копия: (стенд не собрался|update.py --поставить не поставил|новая красная|итог самопроверки не прочитан)' | head -1)
+    reason=$(printf '%s\n' "$2" | grep -E '^ *типовая копия: (стенд не собрался|update.py --поставить не поставил|новая красная|канал копии после обновления|итог самопроверки не прочитан)' | head -1)
     [ -n "$reason" ] || reason=$(printf '%s\n' "$2" | grep -v '^[[:space:]]*$' | tail -1)
     reason="${reason#"${reason%%[![:space:]]*}"}"
     printf 'код %s: %s\n' "$1" "${reason:-судья 6г кончился без вывода}" | cut -c1-300
@@ -2967,6 +2967,14 @@ say "=== публикация: сборка → $PUBLIC_REMOTE/$PUBLIC_BRANCH ==
 # видные за минуты, не должны стоить круга ворот. Голый --чек-лист — только он и выход.
 if [ "${1:-}" = "--чек-лист" ]; then
     release_checklist список; exit $?
+fi
+# Поезд со срезом в доводе: чек-лист и фоновый 6г судят сборку из СРЕЗА — ту, что повезёт бой.
+# Сборка из HEAD пакета давала другой ключ кэша вердикта 6г, и бой строил стенд второй раз
+# (16.12: чек-лист собрал 94618828, срез 19dbb60f — «6г-бой» 2987 с вместо секунд).
+if [ "$TRAIN" = 1 ] && [ -n "$TRAIN_ARG" ]; then
+    PAKET_SHA=$(git -C "$PACKAGE_DIR" rev-parse --verify -q "$TRAIN_ARG^{commit}") \
+        || { say "ОТКАЗ: среза пакета «$TRAIN_ARG» нет в истории пакета"; exit 1; }
+    train_package_view "$PAKET_SHA" || exit 1
 fi
 if [ "$CHECK_ONLY" = 1 ] || [ "$TRAIN" = 1 ]; then
     if [ "$CHECK_ONLY" = 1 ] && [ "$TRAIN" = 0 ]; then CHECKLIST_MODE=проверка; else CHECKLIST_MODE=поезд; fi

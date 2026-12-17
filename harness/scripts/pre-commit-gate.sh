@@ -335,8 +335,20 @@ fi
 # карты выше идёт мимо: её зовут демоны, и она дешевле очереди. Ждём не дольше
 # HEAVY_SLOT_COMMIT_WAIT_S: хук идёт под замком коммита своего дерева и под index.lock.
 # Стенд пробы, куда скопирован один хук без обёртки, идёт как прежде.
+# Лёгкий путь — коммит одних записей писателей карты очередью слияния (HARNESS_COMMIT_MAP_ONLY=1):
+# полный набор шёл 8–10 мин, писатели за это время снова пачкали карту, и пачка 17.12 трижды
+# коммитила карту и сгорела по повторам. Ключ без индекса из одних этих файлов не действует:
+# код им гейты не обходит. Удалённые пути тоже судятся — фильтра d здесь нет.
+MAP_ONLY_PATHS='^(dev-map\.yaml|docs/dev-map-archive\.yaml|docs/dev-map-подробности\.yaml|\.tasks/[^/]+/журнал\.md)$'
+MAP_ONLY=0
+if [ "${HARNESS_COMMIT_MAP_ONLY:-}" = 1 ]; then
+    map_only_staged=$(git -c core.quotepath=false diff --cached --name-only)
+    [ -n "$map_only_staged" ] && ! printf '%s\n' "$map_only_staged" | grep -qvE "$MAP_ONLY_PATHS" \
+        && MAP_ONLY=1
+fi
+
 HEAVY_SLOT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/heavy-slot.sh"
-[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] \
+[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] \
     || exec bash "$HEAVY_SLOT" --не-дольше "${HEAVY_SLOT_COMMIT_WAIT_S:-120}" \
         -- bash "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
 
@@ -565,6 +577,34 @@ fail() {
     return 0
 }
 
+map_gates() {  # 3в и 4: пропажа задач и схема карты и архива — в полном и лёгком пути
+    # ── 3в. Задача не исчезает из карты молча ───────────────────────────────
+    # 09.09.2026 жадное регулярное выражение при сжатии поля progress съело 88
+    # задач. YAML остался валидным, все ворота — зелёными, пропажу поймала
+    # только ручная проверка числа id. Перенос в архив законен, бесследная
+    # пропажа — потеря данных (И-1).
+    python3 "$SCRIPT_DIR/check-map-keeps-tasks.py" <<< "$CHANGED" || fail "карта_теряет_задачи"
+
+    # ── 4. Схема dev-map.yaml, если карта в коммите ─────────────────────────────
+    # Проверяются: схема карточки (поля, типы, статусы — данные
+    # harness/config/devmap-schema.yaml), обязательные поля, статусный гейт И-4
+    # (done только с tested_at либо owner_testable: false), queue без закрытых
+    # задач. Содержимое — из индекса (К-4), как и весь остальной staged.
+    if echo "$CHANGED" | grep -qx "dev-map.yaml"; then
+        git -c core.quotepath=false show ":dev-map.yaml" > "$STAGE_TMP/dev-map.yaml" \
+            || fail "index_read:dev-map.yaml"
+        devmap_check "$STAGE_TMP/dev-map.yaml" || fail "devmap_schema"
+    fi
+    # Архив — по той же схеме полей и статусов (harness/config/devmap-schema.yaml):
+    # карточка уезжает туда целиком, и незнакомое поле или опечатка статуса иначе
+    # жили бы в истории молча.
+    if echo "$CHANGED" | grep -qx "docs/dev-map-archive.yaml"; then
+        git -c core.quotepath=false show ":docs/dev-map-archive.yaml" > "$STAGE_TMP/dev-map-archive.yaml" \
+            || fail "index_read:docs/dev-map-archive.yaml"
+        devmap_check "$STAGE_TMP/dev-map-archive.yaml" --архив || fail "devmap_archive_schema"
+    fi
+}
+
 подвести() {  # печатает все провалы прогона, ненулевой код при хотя бы одном
     [ "${#GATE_FAILURES[@]}" -eq 0 ] && return 0
     journal fail "$(IFS=,; echo "${GATE_FAILURES[*]}")"
@@ -754,6 +794,17 @@ SNAP_INDEX="$(realpath "${GIT_INDEX_FILE:-$SNAP_GIT_DIR/index}")"
 echo "[pre-commit] staged:"
 echo "$CHANGED" | sed 's/^/  /'
 
+if [ "$MAP_ONLY" = 1 ]; then
+    echo "[pre-commit] лёгкий путь: в коммите только записи писателей карты (HARNESS_COMMIT_MAP_ONLY)"
+    "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
+    гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
+    map_gates
+    подвести
+    journal pass ""
+    echo "[pre-commit] гейты лёгкого пути пройдены"
+    exit 0
+fi
+
 
 # ── 1. Секреты по staged-содержимому ────────────────────────────────────────
 "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
@@ -939,31 +990,7 @@ printf '%s\n' "$CHANGED" | python3 "$SNAP_DIR/scripts/check-harness-clean.py" --
 гейт "карточки_в_коммите" python3 "$SNAP_DIR/scripts/check-commit-map-ids.py"
 fi
 
-# ── 3в. Задача не исчезает из карты молча ───────────────────────────────
-# 09.09.2026 жадное регулярное выражение при сжатии поля progress съело 88
-# задач. YAML остался валидным, все ворота — зелёными, пропажу поймала
-# только ручная проверка числа id. Перенос в архив законен, бесследная
-# пропажа — потеря данных (И-1).
-python3 "$SCRIPT_DIR/check-map-keeps-tasks.py" <<< "$CHANGED" || fail "карта_теряет_задачи"
-
-# ── 4. Схема dev-map.yaml, если карта в коммите ─────────────────────────────
-# Проверяются: схема карточки (поля, типы, статусы — данные
-# harness/config/devmap-schema.yaml), обязательные поля, статусный гейт И-4
-# (done только с tested_at либо owner_testable: false), queue без закрытых
-# задач. Содержимое — из индекса (К-4), как и весь остальной staged.
-if echo "$CHANGED" | grep -qx "dev-map.yaml"; then
-    git -c core.quotepath=false show ":dev-map.yaml" > "$STAGE_TMP/dev-map.yaml" \
-        || fail "index_read:dev-map.yaml"
-    devmap_check "$STAGE_TMP/dev-map.yaml" || fail "devmap_schema"
-fi
-# Архив — по той же схеме полей и статусов (harness/config/devmap-schema.yaml):
-# карточка уезжает туда целиком, и незнакомое поле или опечатка статуса иначе
-# жили бы в истории молча.
-if echo "$CHANGED" | grep -qx "docs/dev-map-archive.yaml"; then
-    git -c core.quotepath=false show ":docs/dev-map-archive.yaml" > "$STAGE_TMP/dev-map-archive.yaml" \
-        || fail "index_read:docs/dev-map-archive.yaml"
-    devmap_check "$STAGE_TMP/dev-map-archive.yaml" --архив || fail "devmap_archive_schema"
-fi
+map_gates
 
 # ── 5. Линтеры кода продукта — данными, не кодом ────────────────────────────
 # Гоняются, только когда тронут САМ продукт. Владелец 11.09.2026: «давай теперь

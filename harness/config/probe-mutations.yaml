@@ -2806,6 +2806,10 @@
     - 's/^                seen, still = now, time.monotonic()$/                seen = now/'
     - 's/^    if watch is not None and watch.is_dir():$/    if False:/'
     - 's/^    if steps and total > limit:$/    if False:/'
+    - 's/^            channel = stand.channel_gaps() if installed else \[\]$/            channel = []/'
+    - 's/ or fresh or gaps or channel or any(/ or fresh or gaps or any(/'
+    - 's/^        if door.returncode != 0 or door.stdout.strip():$/        if door.returncode != 0:/'
+    - 's/^        gaps = \[\] if start.returncode == 0 else \[$/        gaps = [] if True else [/'
     мутация_случай:
     - 'ключа TYPICAL_COPY_DEPTH нет — режим полный, стенд снова повторяет ворота поезда'
     - 'короткий режим берёт в выборку главные проверки отката и карантин'
@@ -2815,6 +2819,10 @@
     - 'рост вывода не продлевает шаг — медленный, но живой шаг обрывается'
     - 'рост журналов стенда не считается ходом — шаг, пишущий только в журналы, обрывается'
     - 'за сроком нет строки превышения — поезд не узнаёт, где ушло время'
+    - 'канал копии после постановки не судится — tg_send.sh вне коммита (sample-34 16.12) проходит 6г'
+    - 'мёртвый канал копии назван, но 6г зелёная'
+    - 'отказ двери секретов копии tg_send.sh не считается мёртвым каналом'
+    - 'нечитаемый секрет канала на старте диспетчера не считается мёртвым каналом'
   scripts/test_typical_copy_short.py#publish:
     механизм: scripts/publish.sh
     доказательство: python3 scripts/test_typical_copy_short.py
@@ -2822,11 +2830,13 @@
     мутация:
     - 's/^TYPICAL_TAIL_BYTES=2000$/TYPICAL_TAIL_BYTES=200000/'
     - 's/(стенд не собрался|update.py --поставить не поставил|новая красная|/(НЕТ-ТАКОЙ|/'
+    - 's/|канал копии после обновления|/|/'
     - 's/^    \[ "\$rc" = 0 \] || TRAIN_FINDINGS=.*$/    true/'
     - 's/^        typical_step_lines "\$vyvod"$/        true/'
     мутация_случай:
     - 'хвост вывода судьи без предела по байтам'
     - 'причина отказа — последняя строка вывода, а не строка отказа судьи'
+    - 'мёртвый канал копии не становится причиной отказа 6г'
     - 'отказ фона 6г не пишет причину и хвост в находки хода поезда'
     - 'строки шагов судьи не выходят наружу — поезд не видит секунд и превышения'
   scripts/test_typical_copy_short.py#train:
@@ -14920,7 +14930,7 @@
     доказательство: env MQ_TEST_ONLY=regate_ python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@    elif narrow_regate(ctx, base, chain, pack, span\[0\]):@    elif False:@'
+    - 's@        if narrow_regate(ctx, base, chain, pack, span\[0\]):@        if False:@'
     - 's@    span = (f"{judged_tip}..{tip}",)@    span = (f"{base}..{tip}",)@'
     - 's@            run_gates(ctx, base, chain\[-1\].tip, scratch, \[span\])@            run_gates(ctx, base, base, scratch, [span])@'
     - 's@    return gate_round(ctx, base, chain, span), tip@    return gate_round(ctx, base, chain), tip@'
@@ -14957,9 +14967,9 @@
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if False:@'
-    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if shift is not None:@'
-    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):@    if shift is not None and writers_only(shift, chain):@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):@    if False:@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):@    if shift is not None:@'
+    - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):@    if shift is not None and writers_only(shift, chain, shift_data):@'
     - 's@    if check_map and any(path == MAP for _, path in changes):@    if False:@'
     - 's@entry.report.fields\["повторов_без_ворот"\] += 1@pass@'
     - 's@        raise Stop(3, "карта ветки после rebase на master красная")@        pass@'
@@ -15076,7 +15086,7 @@
     - 's@done = git(ctx.package, "commit", "-F", handle.name, "--", \*changed) if not added.returncode else added@done = added@'
     - 's@    if gate.returncode:@    if False:@'
     - 's@^        checkout = git(where, "read-tree", "--reset", "-u", tip)$@        checkout = None@'
-    - 's@^                if retries < ctx.retries:$@                if retries <= ctx.retries:@'
+    - 's@^                if own or retries < ctx.retries:$@                if own or retries <= ctx.retries:@'
     - 's@data = compare.сравнимое(path, blob(ctx.project, tip, path) or b"")@data = blob(ctx.project, tip, path) or b""@'
     - 's@self.success = "убрано" if tidy else RESULTS\[0\]@self.success = RESULTS[0]@'
     - 's@if "would be overwritten" in text:@if False:@'
@@ -18236,6 +18246,17 @@
     - '(е) И-1: копия мусора лечь не может — отказ, пакет не сдвинут, файл-мусор на месте'
     - '(д) мусор: итог называет путь и папку мусора в архиве'
     - '(ж) мусор + merge --ff-only отказал: файл-мусор на месте байт в байт, раскладка не звана'
+  # update.py: коммит укладки у копии без имени git — запасное имя harness, своё имя копии не перекрывается.
+  scripts/test_layout_commit_identity.py:
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_layout_commit_identity.py
+    подмена: TEST_LAYOUT_IDENTITY_UPDATE
+    мутация:
+    - 's@env = {\*\*env, \*\*_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",@env = {**env, "HARNESS_PIPELINE_FORCE": "1",@'
+    - 's@^    if known.returncode == 0:$@    if False:@'
+    мутация_случай:
+    - 'запасного имени нет — коммит укладки у копии без имени git падает кодом 128, tg_send.sh вне HEAD'
+    - 'запасное имя ставится всегда — коммит укладки перекрывает имя копии'
   # Коммит укладки и отката (обновление быстрее и проще, Ф1): проба находит update.py рядом с собой.
   scripts/test_update_layout_commit.py:
     механизм: scripts/update.py
@@ -19746,7 +19767,7 @@
   # отбор строки и запись итога в train_journal.py, зов 6г демоном.
   scripts/test_train_takes_typical_copy.py:
     механизм: scripts/publish.sh
-    доказательство: python3 scripts/test_train_takes_typical_copy.py а б в г е ж
+    доказательство: python3 scripts/test_train_takes_typical_copy.py а б в г е ж з
     подмена: PUBLISH_UNDER_TEST
     мутация:
     - 's@^    local pkg tag key found$@    local pkg tag key found; local TRAIN_TAKE_MASTER_GATES=1@'
@@ -19755,6 +19776,7 @@
     - 's@^        typical_taken "\$proshloe" "\$sborka" && { rm -rf "\$proshloe"; return 0; }$@        :@'
     - 's@^    key=\$(typical_key "\$proshloe" "\$CHECKLIST_BUILD")@    : > "$CHECKLIST_BUILD/.demon"; key=$(typical_key "$proshloe" "$CHECKLIST_BUILD")@'
     - 's@здесь не перегоняется"; return 11; }@здесь не перегоняется"; return 1; }@'
+    - 's@^if \[ "\$TRAIN" = 1 \] \&\& \[ -n "\$TRAIN_ARG" \]; then$@if false; then@'
     мутация_случай:
     - 'г4) ключ паспорта 0 — 6г гонится'
     - 'б) другой sha пакета — 6г гонится (ключ не от судимой пары)'
@@ -19762,6 +19784,7 @@
     - 'а) годная строка — 6г не зовётся'
     - 'е) сквозной: сборка демона несёт лишний файл — ключ не совпал с ключом поезда'
     - 'ж) publish.sh --типовая-копия: потолок runner (11) — код не 0/1'
+    - 'з) срез в доводе, пакет ушёл вперёд — 6г чек-листа судит сборку из среза'
   scripts/test_train_takes_typical_copy.py#take:
     механизм: scripts/lib/train_journal.py
     доказательство: python3 scripts/test_train_takes_typical_copy.py а б в г

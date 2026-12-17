@@ -16,6 +16,12 @@ TYPICAL_COPY_TIMEOUT_SEC — сигнал, а не обрыв: шаг, что и
 Отказ 6г (разбор 21:24: вывода не было нигде) — причина и хвост вывода судьи (предел по байтам)
 идут в строку отказа и в находки журнала поезда; причина отказа поезда несёт первую находку.
 
+Канал копии после обновления (копия sample-34 16.12: укладка не закоммитилась, дверь секретов отказала
+tg_send.sh, канал молчал ~10 ч): после постановки судья повторяет без сети старт диспетчера копии
+(загрузчик конфига копии, TG_CHAT_ID, непустой TG_TOKEN_FILE) и дверь секретов копии на зов tg_send.sh.
+Обновлятор, что оставил tg_send.sh правленным вне коммита, или нечитаемый токен — красная 6г
+«канал копии после обновления: …».
+
 Какая поломка оставит пробу зелёной: та, что видна только настоящему update.py и gates.sh (здесь
 поддельные), — их судит прогон стенда 6г.
 Двери живости: TYPICAL_COPY_JUDGE — судья, PUBLISH_SH — publish.sh, RELEASE_TRAIN_PY — release-train.py
@@ -42,6 +48,8 @@ JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.
 PUBLISH = Path(os.environ.get("PUBLISH_SH") or HERE / "publish.sh")
 TRAIN = Path(os.environ.get("RELEASE_TRAIN_PY") or HERE / "release-train.py")
 UPDATER = HERE / "update.py"
+CHANNEL_FILES = ("lib/config.sh", "lib/secret_read.py", "tg_send.sh")
+CHANNEL_LINE = "типовая копия: канал копии после обновления: "
 SAMPLE_CONF = next(path for path in (HERE.parent / "harness" / "config" / "harness.conf",
                                      HERE.parent / "config" / "harness.conf") if path.is_file())
 paths = failures = 0
@@ -61,6 +69,9 @@ subprocess.run(["bash", layout])
 subprocess.run(["bash", gates, "--только", "сторож команд|изоляция tmux"])
 subprocess.run(["bash", gates, "--только", "сторож приёма"])
 subprocess.run(["bash", layout, "--откат", "/архив"])
+if os.environ.get("FAKE_DIRTY"):  # как у sample-34: укладка легла, а в коммит не вошла
+    with open(root / "scripts" / "tg_send.sh", "a", encoding="utf-8") as sent:
+        sent.write("# новая строка выпуска\\n")
 for _ in range(int(os.environ.get("FAKE_SLOW", "0"))):
     print("[обновление] идёт", flush=True)
     time.sleep(0.2)
@@ -142,12 +153,25 @@ def judge_stand(judge, work: Path, label: str):
     tool(stand.project / "scripts" / "update.py", FAKE_UPDATER)
     tool(stand.project / "scripts" / "gates.sh", FAKE_GATES)
     tool(stand.package / "harness" / "razlozhit-harnes.sh", FAKE_LAYOUT)
+    lay_channel(stand)
     return stand
 
 
-def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0):
+def lay_channel(stand) -> None:
+    """Канал копии — настоящие загрузчик конфига, дверь секретов и tg_send.sh, закоммичены в проект."""
+    for rel in CHANNEL_FILES:
+        (stand.project / "scripts" / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(HERE / rel, stand.project / "scripts" / rel)
+    project = ["git", "-C", str(stand.project), "-c", "user.name=proba", "-c", "user.email=proba@stand"]
+    subprocess.run([*project, "add", *(f"scripts/{rel}" for rel in CHANNEL_FILES)], check=True, capture_output=True)
+    subprocess.run([*project, "commit", "-q", "-m", "канал копии"], check=True, capture_output=True)
+
+
+def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0, dirty: bool = False):
     stand = judge_stand(judge, work, label)
     stand.env["FAKE_SLOW"] = str(slow)
+    if dirty:
+        stand.env["FAKE_DIRTY"] = "1"
     tree = release_tree(work / f"дерево-{label}")
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_short_update")
@@ -169,8 +193,24 @@ def check_judge_short(judge, work: Path) -> None:
     report("раскладка: \n" in layouts and "раскладка: --откат /архив" in layouts,
            "К4 короткий: установка, раскладка обновления и откат зовутся как есть", layouts)
     report("режим 6г: короткий" in said, "К4 итог называет режим", said)
+    report(CHANNEL_LINE not in said, "К4 канал копии после чистой постановки жив — строки отказа нет", said)
     code, said, args, layouts = run_judge(judge, work, "полный", "полный")
     report("сторож приёма" in args and "сторож команд" in args, "К5 полный: зовы обновлятора идут как есть", args)
+
+
+def check_channel(judge, work: Path) -> None:
+    code, said, _, _ = run_judge(judge, work, "канал-sample-34", "короткий", dirty=True)
+    report(code == 1 and CHANNEL_LINE in said and "встал, новых красных нет" not in said,
+           "К13 БОЛЬНОЙ СЛУЧАЙ sample-34: tg_send.sh после постановки вне коммита — 6г красная, причина названа",
+           (code, said))
+    stand = judge_stand(judge, work, "канал-токен")
+    gaps = stand.channel_gaps()
+    report(gaps == [], "К14 канал стенда с токеном и чистым tg_send.sh жив", gaps)
+    token = next((stand.base / "секреты").iterdir())
+    token.unlink()
+    gaps = stand.channel_gaps()
+    report(len(gaps) == 1 and "TG_TOKEN_FILE" in gaps[0] and token.name not in gaps[0],
+           "К14 БОЛЬНОЙ СЛУЧАЙ: секрет канала не читается — названо, имя файла не печатается", gaps)
 
 
 def check_hang(judge, work: Path) -> None:
@@ -240,6 +280,12 @@ def check_refusal(work: Path) -> None:
            "К10 первая строка — код и причина отказа судьи", done.stdout[:300] + done.stderr)
     report(len(done.stdout.encode()) < 2600 and "шаг «постановка» — 3832 с" in done.stdout,
            "К10 хвост вывода — в пределе по байтам и с концом вывода", len(done.stdout.encode()))
+    out_file.write_text("типовая копия: проверок 2\n" + CHANNEL_LINE + "дверь секретов отказала tg_send.sh\n"
+                        "типовая копия: шаг «канал копии» — 1 с\n", encoding="utf-8")
+    done = subprocess.run(["bash", "-c", lib + '\ntypical_refusal 1 "$(cat "$1")"', "_", str(out_file)],
+                          capture_output=True, text=True, timeout=30)
+    report(done.stdout.startswith("код 1: " + CHANNEL_LINE + "дверь секретов"),
+           "К10 мёртвый канал копии — причина отказа 6г", done.stdout[:300] + done.stderr)
     done = subprocess.run(["bash", "-c", lib + '\ntypical_refusal 143 ""'], capture_output=True, text=True, timeout=30)
     report(done.stdout.startswith("код 143: судья 6г кончился без вывода"),
            "К10 судья оборван без вывода — причина названа кодом", done.stdout)
@@ -294,7 +340,8 @@ def main() -> int:
     try:
         judge = load(JUDGE, "typical_copy_judge_short")
         for check in (lambda: check_depth(judge, work), lambda: check_narrow(judge, work),
-                      lambda: check_judge_short(judge, work), lambda: check_hang(judge, work),
+                      lambda: check_judge_short(judge, work), lambda: check_channel(judge, work),
+                      lambda: check_hang(judge, work),
                       lambda: check_overrun(judge, work), lambda: check_refusal(work),
                       lambda: check_train(work)):
             try:

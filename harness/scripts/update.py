@@ -1878,10 +1878,23 @@ def _add_intent(project: Path, new: list, env: dict):
     return done
 
 
+def _fallback_identity(project: Path, env: dict) -> dict:
+    """Имя коммита харнеса, если у копии своего нет. Установщик user.name/email не ставит, и
+    git commit отказывал кодом 128 до хуков: укладка оставалась вне HEAD, дверь секретов резала
+    tg_send.sh (типовая копия поезда 17.12, канал sample-34 16.12). Своё имя копии не перекрывается."""
+    known = subprocess.run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=str(project), env=env,
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    if known.returncode == 0:
+        return {}
+    return {"GIT_AUTHOR_NAME": "harness", "GIT_AUTHOR_EMAIL": "harness@local",
+            "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@local"}
+
+
 def _commit_through_door(project: Path, paths: list, message: str, env: dict):
     # Укладка — не работа задачи: у рабочей копии wip всегда больше одной, и без двери гейт
     # пайплайна отказывает каждой укладке (письмо sample-34 04.12). Дверь — только этому коммиту.
-    env = {**env, "HARNESS_PIPELINE_FORCE": "1", "HARNESS_PIPELINE_WHY": message}
+    env = {**env, **_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",
+           "HARNESS_PIPELINE_WHY": message}
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:
         handle.write(message + "\n")
     try:

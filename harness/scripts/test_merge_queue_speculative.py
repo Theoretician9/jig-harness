@@ -121,6 +121,24 @@ def case_off_as_now(tmp: Path) -> None:
     mq.check("ф43-0: прогоны шли по одному", 1, peak(runs(s)))
 
 
+def case_bisect_journal(tmp: Path) -> None:
+    """Бисекция пишет в merge-queue.jsonl строку на каждый прогон префикса: пачка, ветки, итог, красные."""
+    # Поломка: бисекция молчит до выхода слиятеля (17.12) — строк mq.префикс 0, виновную не видно.
+    print("ф43-0б) ключ 0: красна 3-я из 4 — строка журнала на каждый прогон префикса")
+    s = stand(tmp, "bisect", "0")
+    trees = branches(s, "bisect", ["br1.txt", "br2.txt", "RED_c", "br4.txt"])
+    mq.submit_batch(s, "ф43-0б", [b for b, _ in trees])
+    rows = [r.get("data") or {} for r in s.rows() if r.get("event") == "mq.префикс"]
+    mq.check("ф43-0б: строк mq.префикс столько же, сколько прогонов ворот", started(s), len(rows))
+    names = [b for b, _ in trees]
+    head = [r for r in rows if r.get("ветки") == names[:3]]
+    mq.check("ф43-0б: префикс 1–3 — красный, у всех строк пачка и список красных", (True, True),
+             (bool(head) and head[0].get("итог") == "красный",
+              all(r.get("пачка") and isinstance(r.get("красные"), list) for r in rows)))
+    mq.check("ф43-0б: префикс 1–2 — зелёный", ["зелёный"],
+             [r.get("итог") for r in rows if r.get("ветки") == names[:2]])
+
+
 def case_red_third(tmp: Path) -> None:
     """Красна 3-я из 4: слиты 1, 2, 4 в той же пачке, 3 отказана, прогонов ≤ 4, два места сразу."""
     # Поломка: хвост назад в очередь (как при «0») — mq.возврат 1, у 4-й другая пачка.
@@ -195,7 +213,7 @@ def case_all_green(tmp: Path) -> None:
     mq.check("ф43-5: прогонов ворот ≤ 2", True, 1 <= started(s) <= 2)
 
 
-CASES = (case_off_as_now, case_red_third, case_two_red, case_interaction, case_conflict_one,
+CASES = (case_off_as_now, case_bisect_journal, case_red_third, case_two_red, case_interaction, case_conflict_one,
          case_all_green)
 
 

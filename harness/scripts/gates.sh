@@ -607,6 +607,7 @@ done
 проверка "обновление: пара файлов" python3 scripts/test_update_kept_file_pair.py
 проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py
 проверка "обновление: коммит укладки" python3 scripts/test_update_layout_commit.py
+проверка "обновление: коммит укладки без имени git" python3 scripts/test_layout_commit_identity.py
 проверка "обновление: основа по sha" python3 scripts/test_update_base_by_sha.py
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py

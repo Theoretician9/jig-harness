@@ -126,6 +126,19 @@ TREE_KEY_JUDGE = (
     "print('типовая копия: новых красных нет')\n")
 DEMON_KEY = "замок 6г · ключ "
 
+# Судья случая «з»: к зову дописывает метку пакета сборки «--новое» (.публичная-сборка «пакет: <sha>») —
+# дерево сборки стирается после 6г, а судить надо, из какого среза пакета она собрана.
+PACKAGE_JUDGE = (
+    "import pathlib, sys\nd = pathlib.Path(%r)\n"
+    "new = pathlib.Path(sys.argv[sys.argv.index('--новое') + 1]) if '--новое' in sys.argv else None\n"
+    "mark = (new / '.публичная-сборка').read_text() if new and (new / '.публичная-сборка').is_file() else ''\n"
+    "pkg = next((l[len('пакет: '):] for l in mark.splitlines() if l.startswith('пакет: ')), 'нет')\n"
+    "(d / 'звали').open('a').write('типовая ' + ' '.join(sys.argv[1:]) + ' пакет-сборки ' + pkg + '\\n')\n"
+    "if '--ключ' in sys.argv:\n"
+    "    print('k1typical')\n"
+    "    sys.exit(0)\n"
+    "print('типовая копия: красных прошлого отказа нет' if '--повтор-красных' in sys.argv else 'типовая копия: новых красных нет')\n")
+
 
 class TrainStand(Stand):
     """Строка демона — о HEAD пакета: из него собирают и чек-лист, и сухой ход (срез = строка)."""
@@ -285,6 +298,23 @@ def case_stale(root):
     st.put(st.typical_row(GOOD, ts=now_iso(25)))
     _, out = st.run()
     assert_judged(st, out, "строка старше срок_среза_ч (24)")
+
+
+def case_checklist_builds_slice(root):
+    # Поезд со срезом в доводе (пара из журнала), а пакет ушёл от среза вперёд. Фоновый 6г чек-листа обязан
+    # судить сборку из СРЕЗА — ту, что повезёт бой: сборка из HEAD — другой ключ кэша вердикта, и бой
+    # строил полный стенд второй раз (16.12: чек-лист собрал 94618828, срез 19dbb60f, «6г-бой» 2987 с).
+    st = TrainStand(root, key="0")
+    write(st.y.stand / "scripts/check-typical-copy.py", PACKAGE_JUDGE % str(st.y.d))
+    st.pair_in_journal(st.old_project, st.old_package)
+    _, out = st.run(st.old_package)
+    judged = [c for c in st.calls() if c.startswith("типовая --старое")]
+    assert len(judged) >= 2, f"стенд: 6г чек-листа и сухого хода не звали оба: {st.calls()}\n{out[-3000:]}"
+    # Метка сборки несёт короткий sha пакета: сверка — префиксом, как у typical_taken.
+    built = [c.rsplit(" пакет-сборки ", 1)[-1].strip() for c in judged]
+    other = [b for b in built if b == "нет" or not st.old_package.startswith(b)]
+    assert not other, (f"6г судил сборку не из среза {st.old_package[:8]} (HEAD пакета {st.package_head[:8]}): "
+                       f"пакеты сборок {other}\n{out[-3000:]}")
 
 
 # ── демон ─────────────────────────────────────────────────────────────────────────────────────
@@ -542,6 +572,7 @@ CASES = [
     ("д10б) демон: цпу 6г без итога (код 10) — в секунды.цпу строки", case_demon_cpu_no_verdict),
     ("е) сквозной: сборка publish.sh --типовая-копия — ключ поезда, итог взят", case_demon_build_is_train_build),
     ("ж) publish.sh --типовая-копия: потолок runner (11) — код не 0/1", case_publish_ceiling_not_red),
+    ("з) срез в доводе, пакет ушёл вперёд — 6г чек-листа судит сборку из среза", case_checklist_builds_slice),
 ]
 
 

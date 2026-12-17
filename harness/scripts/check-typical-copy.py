@@ -248,6 +248,18 @@ OWN_CRON = "run-background.sh typical-backup -- "
 # старше него сам ведёт постановку новой версии, и откатывает любая новая красная, — этого
 # выпуск не исправит. Такой копии агент харнеса шлёт команду перехода (КОМАНДА_ПЕРЕХОДА
 # нового выпуска); стенд ставит ею же, иначе каждый выпуск отказывал бы на данных копии.
+# Канал копии после обновления — без сети (копия sample-34 16.12: укладка не закоммитилась, дверь секретов
+# отказала каждому tg_send.sh, канал молчал ~10 ч). Ключи канала стенд получает только к суду: с ними
+# доустановка и ворота стенда шли бы иначе, чем шли до сих пор.
+CHANNEL_LINE = "типовая копия: канал копии после обновления: "
+CHANNEL_CALL = "bash scripts/tg_send.sh проба"  # так канал зовёт сессия копии; дверь секретов судит эту команду
+# Старт tg-dispatcher.sh копии: её загрузчик конфига, затем те же два отказа, что у диспетчера.
+DISPATCHER_START = ('source "$1/scripts/lib/config.sh" && konf_zagruzit || exit 1\n'
+                    '[ -n "${TG_CHAT_ID:-}" ] || { echo "в install.conf пуст TG_CHAT_ID"; exit 1; }\n'
+                    '[ -n "${TG_TOKEN_FILE:-}" ] && [ -s "$TG_TOKEN_FILE" ] '
+                    '|| { echo "TG_TOKEN_FILE пуст или файла нет"; exit 1; }\n')
+SECRET_DOOR = ("import sys; sys.path.insert(0, sys.argv[1] + '/scripts/lib'); import secret_read; "
+               "print(secret_read.bash_denial(sys.argv[2], [], sys.argv[3], sys.argv[1]) or '', end='')")
 RELAUNCH_MARK = "HARNESS_UPDATE_RELAUNCHED"
 BRIDGE_LINE = "типовая копия: обновлятор копии без перезапуска — ставит команда перехода нового выпуска"
 
@@ -567,6 +579,35 @@ class Stand:
             gaps.append("строка crontab typical-backup")
         if git_answer(self.project, "merge-base", "--is-ancestor", self.own_commit, "HEAD") is None:
             gaps.append(f"коммит проекта {self.own_commit[:7]}")
+        return gaps
+
+    def give_channel(self) -> None:
+        """Ключи канала в паспорт стенда, как у живой копии: каталог секретов, токен, чат."""
+        conf = self.base / "install.conf"
+        if "TG_TOKEN_FILE=" in conf.read_text(encoding="utf-8"):
+            return
+        secrets = self.base / "секреты"
+        secrets.mkdir(mode=0o700, exist_ok=True)
+        token = secrets / "token"
+        token.write_text("0:typical-stand\n", encoding="utf-8")  # не-секрет: токен стенда, сети нет
+        token.chmod(0o600)
+        with conf.open("a", encoding="utf-8") as tail:
+            tail.write(f'SECRETS_DIR="{secrets}"\nTG_TOKEN_FILE="{token}"\nTG_CHAT_ID="1"\n')
+
+    def channel_gaps(self) -> list:
+        """Чем канал копии после постановки мёртв: старт диспетчера не читает секрет или дверь
+        секретов копии не пускает tg_send.sh (правлен и не закоммичен, как у sample-34). Код — копии."""
+        self.give_channel()
+        start = run(["/bin/bash", "-c", DISPATCHER_START, "_", str(self.project)], self.env, cwd=self.project)
+        gaps = [] if start.returncode == 0 else [
+            "старт диспетчера не читает секрет — " + ((start.stdout + start.stderr).strip()[-200:] or f"код {start.returncode}")]
+        door = run([sys.executable, "-c", SECRET_DOOR, str(self.project), CHANNEL_CALL, str(self.base / "секреты")],
+                   self.env, cwd=self.project)
+        if door.returncode != 0 or door.stdout.strip():
+            dirty = git_answer(self.project, "status", "--porcelain", "--", "scripts/tg_send.sh") or ""
+            gaps.append("дверь секретов отказала tg_send.sh"
+                        + (" — он правлен и не закоммичен" if dirty.strip() else "")
+                        + ("" if door.returncode == 0 else f" (код {door.returncode}: {door.stderr.strip()[-200:]})"))
         return gaps
 
     def owner_says(self, ident: str, text: str, when: int) -> None:
@@ -1137,6 +1178,8 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
                 stand.own_after = stand.run_selection(checks)
         before, after = stand.before_after(updater.красные_из_вывода)
         gaps = stand.own_code_gaps()
+        with step("канал копии"):
+            channel = stand.channel_gaps() if installed else []
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as trouble:
         print(f"типовая копия: стенд не собрался — {trouble}")
         return 2
@@ -1160,6 +1203,8 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         fresh = sorted(name for name in after - before if name not in data_checks)
         for name in fresh:
             print(f"типовая копия: новая красная «{name}»: {' | '.join(after.причины.get(name, [])) or 'вывода нет'}")
+    for gap in channel:
+        print(CHANNEL_LINE + gap)
     if gaps:
         print(f"типовая копия: новая красная «свой код копии»: после постановки нет — {', '.join(gaps)}")
     else:
@@ -1169,7 +1214,7 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         toy = toy_product_lines(new, old / "harness" / "config" / "harness.conf",
                                 os.environ.get("TYPICAL_COPY_TOY_IMAGE") or TOY_BASE)
     print("\n".join(toy))
-    if not installed or fresh or gaps or any("новая красная" in line for line in toy):
+    if not installed or fresh or gaps or channel or any("новая красная" in line for line in toy):
         return 1
     print(f"типовая копия: update.py --поставить с {source} встал, новых красных нет (харнеса; проверок "
           f"{len(checks)}, красных до {sum(before.values())}, после {sum(after.values())})")

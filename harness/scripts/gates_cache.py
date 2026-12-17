@@ -13,6 +13,8 @@
         оставляет по последней строке на ключ не старше 14 суток
     gates_cache.py auto --root <корень>
         строки «<проверка>\\t<файл>\\tAUTO <хеш>» | «<проверка>\\t<файл>\\tNOAUTO <причина>»
+    gates_cache.py durations --journal <gates-timing.jsonl>
+        строки «<проверка>\\t<секунды>»: среднее трёх последних ходов в пуле (порядок запуска)
 
 Вход механизма — путь или шаблон от корня проекта (`**` рекурсивно; абсолютный путь и
 `$ПЕРЕМЕННАЯ` допустимы — пакет лежит вне проекта). Сам скрипт механизма входит всегда:
@@ -40,6 +42,7 @@ import fcntl
 import glob
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -390,6 +393,43 @@ def cmd_auto(root: str) -> int:
     return 0
 
 
+# Хвост журнала, а не весь: журнал секунд — десятки мегабайт, а порядку пула хватает
+# последних прогонов (полный прогон — сотни строк, ~150 КБ).
+DURATIONS_TAIL_BYTES = 4 * 1024 * 1024
+DURATIONS_LAST = 3
+
+
+def durations(lines) -> dict[str, float]:
+    """Секунды проверки — среднее последних ходов; строки из кэша и соло — не ход в общем пуле."""
+    seen: dict[str, list[float]] = {}
+    for line in lines:
+        if '"gate.check"' not in line:
+            continue
+        try:
+            data = json.loads(line).get("data") or {}
+            name, secs = data["name"], float(data["secs"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if data.get("cached") or data.get("solo"):
+            continue
+        seen.setdefault(name, []).append(secs)
+    return {name: sum(v[-DURATIONS_LAST:]) / len(v[-DURATIONS_LAST:]) for name, v in seen.items()}
+
+
+def cmd_durations(journal: str) -> int:
+    try:
+        with open(journal, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - DURATIONS_TAIL_BYTES))
+            text = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return 0
+    for name, secs in durations(text.splitlines()).items():
+        if "\t" not in name and "\n" not in name:
+            print(f"{name}\t{secs:.3f}")
+    return 0
+
+
 def selftest() -> int:
     ok = True
 
@@ -418,6 +458,9 @@ def selftest() -> int:
     rows = [f"k1\t{int(now) - 10}\tn\t0\ta", f"k1\t{int(now) - 5}\tn\t3\tb", f"k2\t{int(now) - 99 * 86400}\tn\t0\tc"]
     kept = compact_rows(rows, now)
     case("сжатие: последняя строка ключа, старое уходит", kept == [rows[1]])
+    log = [json.dumps({"event": "gate.check", "data": {"name": "a", "secs": s, **extra}})
+           for s, extra in ((1, {}), (2, {}), (3, {}), (4, {}), (900, {"solo": True}), (0, {"cached": True}))]
+    case("секунды: среднее трёх последних ходов пула, соло и кэш не в счёт", durations(log) == {"a": 3.0})
     print("итог:", "зелёно" if ok else "КРАСНО")
     return 0 if ok else 1
 
@@ -434,6 +477,8 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["compact"] and len(argv) == 2:
         return cmd_compact(argv[1])
+    if argv[:1] == ["durations"] and len(argv) == 3 and argv[1] == "--journal":
+        return cmd_durations(argv[2])
     if argv[:1] == ["auto"] and len(argv) == 3 and argv[1] == "--root":
         return cmd_auto(argv[2])
     print(__doc__, file=sys.stderr)

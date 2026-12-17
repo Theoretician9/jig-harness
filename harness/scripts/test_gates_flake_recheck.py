@@ -76,6 +76,25 @@ gates_recheck_reds
 printf 'СЧЁТ %s %s %s\n' "$GREEN" "$RED" "${FLAKES:-нет}"
 """
 
+# Р4 разбора выкатов (замер 17.12): соло-перепрогоны шли по одному и держали хвост ворот
+# 16–51 мин. Красные перепрогоняются РАЗОМ (не больше GATES_JOBS), печать и счёт — по порядку
+# объявления. Каждый запуск пишет «начало конец» в <имя>.t; первая — дольше, чтобы порядок
+# завершения разошёлся с объявленным.
+STAND_PAR = r"""
+set -uo pipefail
+export LC_ALL=C.UTF-8
+LOG_DIR="$1"
+. "$2"
+GATES_RECHECK=1
+GATES_JOBS="$3"
+for n in 1 2 3; do
+    проверка "соло$n" bash -c 's=$(date +%s.%N); sleep "$2"; printf "%s %s\n" "$s" "$(date +%s.%N)" >> "$0/$1.t"; echo красна $1; exit 3' "$1" "соло$n" "$((4 - n))"
+done
+gates_wait_all
+gates_recheck_reds
+printf 'СЧЁТ %s %s %s\n' "$GREEN" "$RED" "${FLAKES:-нет}"
+"""
+
 failed: list[str] = []
 passed: list[str] = []
 
@@ -176,6 +195,28 @@ def judge_load_wait() -> None:
              "СЧЁТ 0 3 0" in out and len(seen(log_dir, "срок")) == 2, out[-800:])
 
 
+def judge_parallel_solo() -> None:
+    """Поломки: соло по одному (интервалы соло не пересекаются, стена ~6 с); печать в порядке
+    завершения (соло3 раньше соло1); счёт красных теряет параллельные (не 3)."""
+    with tempfile.TemporaryDirectory(prefix="gates-flake-par-") as tmp:
+        log_dir = Path(tmp)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HARNESS_LOG_DIR", "GATES_"))}
+        env.update(GATES_AUTO_INPUTS="0")
+        out = subprocess.run(["bash", "-c", STAND_PAR, "stand", str(log_dir), LIB, "3"],
+                             capture_output=True, text=True, timeout=120, env=env)
+        out = out.stdout + out.stderr
+        solo = []
+        for n in (1, 2, 3):
+            path = log_dir / f"соло{n}.t"
+            lines = path.read_text().splitlines() if path.is_file() else []
+            solo.append(tuple(map(float, lines[1].split())) if len(lines) == 2 else None)
+        together = all(solo) and max(s for s, _ in solo) < min(e for _, e in solo)
+        case("перепрогон красных разом: три соло шли одновременно", together, f"соло {solo}\n{out[-600:]}")
+        order = re.findall(r"ПЛОХО · (соло\d) \(код 3\) — красная и соло", out)
+        case("перепрогон разом: вердикты соло — в порядке объявления, счёт красных 3",
+             order == ["соло1", "соло2", "соло3"] and "СЧЁТ 0 3 0" in out, f"порядок {order}\n{out[-600:]}")
+
+
 def main() -> int:
     judge_pass("последовательно", "1")
     judge_pass("пул 3", "3")
@@ -220,6 +261,7 @@ def main() -> int:
              f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
 
     judge_load_wait()
+    judge_parallel_solo()
 
     gates = Path(GATES_SH).read_text(encoding="utf-8")
     finals = [m.start() for m in re.finditer(r'echo "=== итог', gates)]

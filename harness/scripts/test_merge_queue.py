@@ -74,6 +74,9 @@ fi
   echo "== $PWD"
   for f in a.txt b.txt; do [ -f "$f" ] && echo "$f: $(cat "$f")"; done
 } >> "$LOG_DIR/stub-gate.log"
+# Метка пачки, какой её видит прогон: по ней пробы судят «причина_раунда».
+mark="$LOG_DIR/merge-queue/пачка-идёт.json"
+if [ -f "$mark" ]; then { cat "$mark"; echo; } >> "$LOG_DIR/stub-marks.log"; fi
 if [ -n "${MQ_STUB_SLEEP:-}" ]; then sleep "$MQ_STUB_SLEEP"; fi
 if [ -n "${MQ_STUB_MOVE:-}" ]; then
   env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE \\
@@ -1375,6 +1378,39 @@ def case_map_moved_master(tmp: Path) -> None:
     check("кс: ветка не трогала карту — сверки карты нет", [], devmap_checks(s))
 
 
+# Писатель карты дописывает её после каждого коммита карты очереди — как 17.12, когда коммит
+# карты шёл полным pre-commit 8–10 мин и писатели успевали снова. Пишет и ключ лёгкого пути.
+WRITER_AFTER_MAP_HOOK = """#!/usr/bin/env bash
+case "$(git log -1 --format=%s)" in Карта:*) ;; *) exit 0 ;; esac
+log={log}
+echo "map_only=${{HARNESS_COMMIT_MAP_ONLY:-}}" >> "$log"
+n=$(wc -l < "$log")
+[ "$n" -gt {limit} ] || echo "# писатель $n" >> dev-map.yaml
+"""
+
+
+def case_own_map_commits_not_retries(tmp: Path) -> None:
+    # Поломка: сдвиг master собственным коммитом карты очереди тратит повтор — пачка 2054323 17.12:
+    # 8 повторов, итог 6 «master-не-стоит», 2 ч впустую. Поломка 2: коммит карты без ключа лёгкого
+    # пути HARNESS_COMMIT_MAP_ONLY — хук гонит полный набор 8–10 мин.
+    print("кс2) писатель пачкает карту после каждого коммита карты очереди — повторы не тратятся")
+    s, branch = map_stand(tmp, "кс2")
+    log = s.logs / "map-commits.log"
+    limit = 2 * RETRIES + 3
+    hook = s.proj / ".git/hooks/post-commit"
+    hook.write_text(WRITER_AFTER_MAP_HOOK.format(log=log, limit=limit), encoding="utf-8")
+    hook.chmod(0o755)
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT + "# писатель 0\n")
+    code, data, out = s.queue(branch, "--json")
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    check("кс2: стенд — коммитов карты очереди больше предела повторов", True, len(lines) > RETRIES + 1)
+    check("кс2: код 0, правка ветки в master", (0, True),
+          (code, "t1\n    status: test" in s.read("dev-map.yaml")))
+    check("кс2: повторов 0 — сдвиги своей картой не в счёт", 0, data.get("повторов"))
+    check("кс2: ворота прогнаны 1 раз", 1, len(s.gate_blocks()))
+    check("кс2: каждый коммит карты — с ключом лёгкого пути", {"map_only=1"}, set(lines))
+
+
 def case_other_moved_master(tmp: Path) -> None:
     # Поломка: проверка «только карта» пропускает любой сдвиг master — ворота не судили
     # чужой файл вместе с веткой (прогонов 1 вместо 2).
@@ -2603,8 +2639,10 @@ def case_p12_tail_back(tmp: Path) -> None:
     # Маскировщик журнала скрывал «<ns>-<pid>.json» при семизначном pid — все пачки сливались в одну.
     check("П14б: id пачки в журнале не скрыт маскировщиком", True,
           bool(batch_id) and "СКРЫТО" not in str(batch_id))
+    # Строки mq.префикс несут «пачка» строкой-id, а не словарём итога ветки — их здесь не считаем.
     numbered = [(r.get("data") or {}).get("ветка") for r in s.rows()
-                if ((r.get("data") or {}).get("пачка") or {}).get("id") == batch_id
+                if isinstance((r.get("data") or {}).get("пачка"), dict)
+                and r["data"]["пачка"].get("id") == batch_id
                 and isinstance((r.get("data") or {}).get("ворота_с"), (int, float))]
     check("П14б: строк первой пачки с числом в ворота_с — 3, у последних веток прогонов 4, 2, 1",
           sorted(trees[k][0] for k in (0, 1, 3)), sorted(numbered) if batch_id else ["нет пачки"])
@@ -2746,6 +2784,7 @@ def case_p39_notes_shift_no_gates(tmp: Path) -> None:
     # Поломка: «только картой» без память/ — 2 прогона; без сверки с файлами ветки — 1 у второго.
     print("П39) master сдвинут записью в память/ — ворота не повторяются")
     s = Stand(tmp / "П39")
+    s.change(s.proj, TRAIN_REL, SHIFT_DATA)
     notes = "".join(f"строка {k}\n" for k in range(10))
     s.change(s.proj, "память/x.md", notes, "память")
     branch, wt = s.tree("p39a")
@@ -2754,12 +2793,49 @@ def case_p39_notes_shift_no_gates(tmp: Path) -> None:
     check("П39: код 0, прогонов ворот 1, повторов_без_ворот 1", (0, 1, 1),
           (code, len(s.gate_blocks()), data.get("повторов_без_ворот")))
     s = Stand(tmp / "П39б")
+    s.change(s.proj, TRAIN_REL, SHIFT_DATA)
     s.change(s.proj, "память/x.md", notes, "память")
     branch, wt = s.tree("p39b")
     s.change(wt, "память/x.md", "ветка\n" + notes)
     code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:память/x.md")
     check("П39б: память ветки задета сдвигом — код 0, прогонов ворот 2, повторов_без_ворот 0",
           (0, 2, 0), (code, len(s.gate_blocks()), data.get("повторов_без_ворот")))
+
+
+TRAIN_REL = "harness/config/release-train.yaml"
+SHIFT_DATA = "данные_смены:\n  - память/*\n  - STATE.md\n  - docs/handover/*\n"
+
+
+def stub_marks(s: Stand) -> list:
+    """Метки пачки, какими их видел каждый прогон заглушки ворот."""
+    path = s.logs / "stub-marks.log"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def case_p39c_shift_data_no_gates(tmp: Path) -> None:
+    """Сдвиг master данными смены (`данные_смены:` в release-train.yaml: память, STATE.md,
+    передача) — повтор без ворот; причина каждого круга — в метке пачки «причина_раунда»."""
+    # Поломка: класс писателей — только префикс память/ (STATE.md и передача гонят второй прогон);
+    # причина круга не пишется в метку.
+    print("П39в) master сдвинут данными смены — ворота не повторяются, причина круга в метке")
+    for rel in ("память/.tasks-triaged", "STATE.md", "docs/handover/SESSION-HANDOFF.md"):
+        s = Stand(tmp / f"П39в-{Path(rel).name}")
+        s.change(s.proj, TRAIN_REL, SHIFT_DATA)
+        s.change(s.proj, rel, "запись\n", "данные смены")
+        branch, wt = s.tree("p39c")
+        s.change(wt, "a.txt", "a-p39c\n")
+        code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:{rel}")
+        check(f"П39в: {rel} — код 0, прогонов ворот 1, повторов_без_ворот 1", (0, 1, 1),
+              (code, len(s.gate_blocks()), data.get("повторов_без_ворот")))
+    s = Stand(tmp / "П39в-код")
+    s.change(s.proj, TRAIN_REL, SHIFT_DATA)
+    branch, wt = s.tree("p39c2")
+    s.change(wt, "a.txt", "a-p39c\n")
+    code, _, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:b.txt")
+    check("П39в: сдвиг кодом — два прогона, причины кругов в метке",
+          (0, ["первый круг", "сдвиг master задел правила выбора: полный круг"]),
+          (code, [m.get("причина_раунда") for m in stub_marks(s)]))
 
 
 def batch_size_state(s: Stand) -> int | None:
@@ -5232,7 +5308,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_s_package_carried, case_t_dirty_map, case_t2_map_with_archive,
          # лок карты занят дольше ожидания (14.12 09:47, пачка из 4 веток кодом 4): красный до кода
          case_t6_map_lock_busy_long,
-         case_map_moved_master,
+         case_map_moved_master, case_own_map_commits_not_retries,
          case_other_moved_master, case_map_moved_branch_map, case_map_moved_branch_map_red,
          # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода
          case_t3_map_weeded,
@@ -5269,6 +5345,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_release_yield_slot_wait, case_release_yield_in_selection,
          case_p38_red_found_map_retry,
          case_p39_notes_shift_no_gates,
+         case_p39c_shift_data_no_gates,
          # размер пачки по обстановке (владелец 29.11): красные до кода
          case_p37_adaptive_batch_size, case_p37b_size_kept_without_branch_fault,
          # дежурный по расписанию дослуживает сирот ушедших сессий

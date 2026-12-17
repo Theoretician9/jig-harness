@@ -247,6 +247,9 @@ class Context:
         self.speculative_key = values.get("MQ_SPECULATIVE") == "1"
         self.heavy_slots = int(values.get("HEAVY_SLOTS") or 4)
         self.slot_package = self.package if self.judge == "slice" else None
+        # Коммиты записей писателей, сделанные самой очередью: сдвиг master только ими — не
+        # «master уходит», повтор пачки не тратится (17.12: три коммита карты съели 8 повторов).
+        self.own_commits: set[str] = set()
 
     @property
     def speculative(self) -> bool:
@@ -1513,12 +1516,12 @@ def shift_paths(project: Path, judged_tip: str, tip: str) -> list[str] | None:
     return [path for path in proc.stdout.split("\0") if path] if proc.returncode == 0 else None
 
 
-def selection_inputs(project: Path, ref: str) -> list[str]:
-    """Шаблоны `выбор_входы:` из release-train.yaml в ref. Пусто — ключа нет, он не список или
-    файл не разобран: правила выбора могли измениться."""
+def train_patterns(project: Path, ref: str, key: str) -> list[str]:
+    """Шаблоны списка key из release-train.yaml в ref. Пусто — ключа нет, он не список или
+    файл не разобран."""
     raw = blob(project, ref, TRAIN)
     try:
-        listed = (yaml.safe_load(raw) or {}).get("выбор_входы") if raw else None
+        listed = (yaml.safe_load(raw) or {}).get(key) if raw else None
     except (yaml.YAMLError, AttributeError):
         return []
     return [str(pattern) for pattern in listed] if isinstance(listed, list) else []
@@ -1528,7 +1531,8 @@ def rules_moved(project: Path, refs: tuple, shift: list) -> bool:
     """Сдвиг задел сами правила выбора (gates.sh, mechanisms.yaml, судью): судить его выбором по
     старому смыслу нельзя. Список — объединение из base и прошлой вершины: сдвиг, вынесший путь
     из списка и тут же поменявший правило, всё равно виден; ветка так может путь лишь добавить."""
-    groups = [selection_inputs(project, ref) for ref in refs]
+    # Пустой список — правила выбора могли измениться: полный круг.
+    groups = [train_patterns(project, ref, "выбор_входы") for ref in refs]
     if not all(groups):
         return True
     return any(fnmatch.fnmatchcase(path, pattern)
@@ -1670,7 +1674,11 @@ def commit_main_files(ctx: Context, branch: str, files: list[str], what: str, me
         # принадлежит одной карточке: законная дверь check-pipeline с причиной оставляет след в журнале.
         env = {**git_env(), "GIT_INDEX_FILE": os.path.join(tmp, "index"),
                "HARNESS_PIPELINE_FORCE": "1",
-               "HARNESS_PIPELINE_WHY": f"очередь слияния: механический коммит {what} перед {branch}"}
+               "HARNESS_PIPELINE_WHY": f"очередь слияния: механический коммит {what} перед {branch}",
+               # Лёгкий путь pre-commit (карта, архив, подробности, журналы задач): полный набор шёл
+               # 8–10 мин, и писатели успевали снова запачкать карту до слияния. Хук берёт ключ, только
+               # когда в индексе нет ничего, кроме этих файлов.
+               "HARNESS_COMMIT_MAP_ONLY": "1"}
         subprocess.run(["git", "read-tree", base], cwd=ctx.project, env=env, check=True)
         for path, blob_sha in blobs.items():
             subprocess.run(["git", "update-index", "--add", "--cacheinfo",
@@ -1684,7 +1692,9 @@ def commit_main_files(ctx: Context, branch: str, files: list[str], what: str, me
     # Общий индекс держит прежний блоб карты: без сброса ff-слияние снова отказало бы.
     for path, blob_sha in blobs.items():
         git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")
-    say(f"{what} закоммичена очередью: {rev(ctx.project, 'HEAD')}")
+    sha = rev(ctx.project, "HEAD")
+    ctx.own_commits.add(sha)
+    say(f"{what} закоммичена очередью: {sha}")
     return None
 
 
@@ -1869,17 +1879,28 @@ def mark_pack(ctx: Context, pack: list | None) -> None:
         return
     write_json_atomic(pack_mark_file(ctx), {
         "пачка": pack_id(pack[0].name), "ветки": [e.branch for e in pack],
-        "с": time.time(), "раунд": 0, "слиятель": os.getpid()})
+        "с": time.time(), "раунд": 0, "причина_раунда": "первый круг", "слиятель": os.getpid()})
 
 
-def count_gate_round(ctx: Context) -> None:
+def update_mark(ctx: Context, change) -> None:
     with STATE_LOCK:
         try:
             mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             return
-        mark["раунд"] += 1
+        change(mark)
         write_json_atomic(pack_mark_file(ctx), mark)
+
+
+def count_gate_round(ctx: Context) -> None:
+    update_mark(ctx, lambda mark: mark.update({"раунд": mark["раунд"] + 1}))
+
+
+def note_round(ctx: Context, reason: str) -> str:
+    """Почему идёт следующий круг — в метку пачки: «раунд 4» без причины читался как повтор по
+    сдвигу master, а это было деление красной пачки. Возвращает reason — для say."""
+    update_mark(ctx, lambda mark: mark.update({"причина_раунда": reason}))
+    return reason
 
 
 def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
@@ -2512,6 +2533,10 @@ def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = 
     shift — диапазоны сдвига master к выбору префикса (см. gate_chain)."""
     run = run_probe(ctx, base, chain[count - 1].tip, shift)
     apply_run(run, chain[:count])
+    # Строка на каждый прогон: без неё виновную красной пачки не видно до выхода слиятеля (17.12).
+    events.emit(SRC, "mq.префикс", "ok" if run.ok else "error", journal=MQ_JOURNAL, data={
+        "пачка": pack_id(chain[0].name), "ветки": [e.branch for e in chain[:count]],
+        "итог": "зелёный" if run.ok else "красный", "красные": run.fields.get("красные") or []})
     return run
 
 
@@ -2595,6 +2620,7 @@ def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateR
         middle = (green_size + red_size + 1) // 2
         count += 1
         yield_to_release(ctx)
+        note_round(ctx, f"деление красной пачки: префикс {middle} из {len(chain)}")
         if run_prefix(ctx, base, chain, middle, shift).ok:
             green_size = middle
         else:
@@ -2918,12 +2944,15 @@ def narrow_regate(ctx: Context, base: str, chain: list, pack: list, span: str) -
     return ok
 
 
-def writers_only(shift: list, chain: list) -> bool:
-    """Сдвиг master — только записи писателей (карта, журналы задач, память/): их ворота не судят, а повтор
-    стоит круга. Память ветки, задетая сдвигом, — уже не чужая запись: тогда ворота."""
+def writers_only(shift: list, chain: list, shift_data: list) -> bool:
+    """Сдвиг master — только записи писателей (карта, журналы задач, данные смены — `данные_смены:`
+    release-train.yaml): их коммит прошёл свой pre-commit, выбор их не раскрывает (читателей сверх
+    потолка), а повтор стоит круга. Запись, которую правит и ветка, — уже не чужая: тогда ворота."""
     own = {path for entry in chain for _, path in entry.changes}
-    notes = {path for path in shift if path not in cards.MAP_FILES and not task_journal(path)}
-    return all(path.startswith("память/") for path in notes) and not notes & own
+    notes = {path for path in shift
+             if path not in cards.MAP_FILES and path != WEED_DETAILS and not task_journal(path)}
+    return (all(any(fnmatch.fnmatchcase(path, pattern) for pattern in shift_data) for path in notes)
+            and not notes & own)
 
 
 def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple:
@@ -2938,7 +2967,7 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     # выпасть, и остаток никто не судил. Судимая цепочка непуста, так что пустая — тоже другая.
     if last is None or [e.name for e in chain] != last[0]:
         if last is not None:
-            say("цепочка изменилась после сдвига master: ворота повторяю")
+            say(note_round(ctx, "цепочка изменилась после сдвига master: ворота повторяю"))
         return gate_round(ctx, base, chain), tip
     judged_tip = last[1]
     # Выбор ветки судил прошлый круг; begin_attempt его обнулил, а итог должен его нести.
@@ -2947,25 +2976,41 @@ def judge_round(ctx: Context, base: str, chain: list, pack: list, last) -> tuple
     shift = shift_paths(ctx.project, judged_tip, tip)
     # Дерево не изменилось и вершина та же — ff ждал лок карты, master стоит: судить нечего.
     # Пустой сдвиг при новой вершине — master двинулся мимо дерева, это полный круг.
-    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain):
+    shift_data = train_patterns(ctx.project, base, "данные_смены")
+    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):
         # Коммит карты прошёл свой pre-commit, карту ветки сверил build_chain; разность копится
         # от последнего судимого дерева.
-        say("master сдвинут только картой: ворота не повторяю")
+        say(note_round(ctx, "master сдвинут только картой: ворота не повторяю"))
         for entry in pack:
             entry.report.fields["повторов_без_ворот"] += 1
         return GateResult(chain, [], 0), judged_tip
     span = (f"{judged_tip}..{tip}",)
     if shift is None or rules_moved(ctx.project, (base, judged_tip), shift):
-        say("сдвиг master задел правила выбора: полный круг")
-    elif narrow_regate(ctx, base, chain, pack, span[0]):
-        return GateResult(chain, [], 1), tip
+        say(note_round(ctx, "сдвиг master задел правила выбора: полный круг"))
+    else:
+        note_round(ctx, f"сдвиг master ({len(shift)} файлов) вне правил выбора: узкий повтор")
+        if narrow_regate(ctx, base, chain, pack, span[0]):
+            return GateResult(chain, [], 1), tip
+        note_round(ctx, "узкий повтор красный: круг ворот по сдвигу")
     # Тот же base и та же итерация: повтор не тратится, красная узкого входит в каждый прогон.
     return gate_round(ctx, base, chain, span), tip
+
+
+# Писатель, пачкающий карту быстрее коммита, крутил бы пачку без конца: сверх предела сдвиги
+# своими коммитами снова тратят обычные повторы.
+OWN_SHIFTS_MAX = 20
+
+
+def moved_only_by_queue(ctx: Context, base: str) -> bool:
+    """master после base — только коммиты записей, сделанные этой очередью (и хоть один есть)."""
+    moved = git_out(ctx.project, "rev-list", f"{base}..master").split()
+    return bool(moved) and set(moved) <= ctx.own_commits
 
 
 def run_pack(ctx: Context, pack: list, info: dict) -> None:
     # judged — кого судит круг; held — виновные и хвосты прошлых кругов: их вердикт уже есть.
     retries, last, judged, held, held_guilty = 0, None, pack, [], ()
+    own_shifts = 0
     while True:
         # Карта коммитится до цепочки, чтобы ворота шли один раз; невалидную или под долгим
         # локом оставляем — мешает ли она, решит слияние.
@@ -2998,8 +3043,13 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                 merged, map_busy = False, True
             if not merged and stop is None:
                 pause(ctx, "после_отказа_ff")
-                if retries < ctx.retries:
-                    retries += 1
+                own = not map_busy and own_shifts < OWN_SHIFTS_MAX and moved_only_by_queue(ctx, base)
+                if own or retries < ctx.retries:
+                    if own:
+                        own_shifts += 1
+                        say("master сдвинут только коммитами записей очереди: повтор не в счёт")
+                    else:
+                        retries += 1
                     # Виновная найдена: повтор судит только зелёный префикс — иначе сдвиг master
                     # картой гнал всю пачку полным кругом (30.11: три круга по 34–50 мин).
                     if result.rest:

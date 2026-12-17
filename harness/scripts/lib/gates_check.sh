@@ -12,8 +12,8 @@
 # считается путь ворота-итог.jsonl).
 #
 # Две меры скорости (спека в .tasks/):
-#   • пул: при GATES_JOBS>1 проверки идут фоном, а печатает и считает ТОЛЬКО
-#     родитель, в порядке объявления (_gates_flush). Умолчание обёртки — 1:
+#   • пул: при GATES_JOBS>1 проверки копятся до барьера и идут фоном, долгие по журналу
+#     секунд — первыми; печатает и считает ТОЛЬКО родитель, в порядке объявления (_gates_flush). Умолчание обёртки — 1:
 #     самотест ворот и пробы-стенды читают счётчики сразу после вызова.
 #     Пул включает gates_join_or_lead (его зовёт только gates.sh).
 #   • кэш: зелёный итог проверки запоминается по хешу её входов (поле `входы:`
@@ -66,6 +66,9 @@ declare -A GATES_AUTO=()        # имя проверки → AUTO <хеш> | NO
 declare -A GATES_AUTO_FILE=()   # имя проверки → файл проверки, по которому строился хеш
 declare -A GATES_SERIAL=()      # имя проверки → группа последовательных
 declare -A GATES_PIDS=()        # номер проверки → pid фоновой работы
+GATES_QUEUE=()                  # номера блоков пула, ждущих запуска у барьера
+declare -A GATES_EST=()         # имя проверки → секунды прошлых прогонов (порядок пула)
+GATES_DURATIONS_LOADED=""
 GATES_INIT_DONE=""
 GATES_OUT_DIR=""                # база блоков вывода; живёт, пока есть непропечатанные
 GATES_N=0                       # сколько проверок объявлено в текущей базе
@@ -534,17 +537,32 @@ _gates_wait_load() {  # имя
         "$1" "$((SECONDS - started))" "$load" "$cores"
 }
 
+# Соло одной красной — в фоне, вердикт файлами блока (solo-*): печать и счёт — в родителе,
+# _gates_recheck_report. Группа последовательных — под своим замком: соло идут разом.
+_gates_recheck_run() {  # каталог отложенного блока, группа
+    local dir=$1 group=$2 name out rc started
+    local -a cmd
+    name=$(< "$dir/name")
+    mapfile -d '' cmd < "$dir/cmd"
+    _gates_timed_out "$dir" && _gates_wait_load "$name" > "$dir/solo-wait"
+    if [ -n "$group" ]; then exec 8> "$GATES_RECHECK_DIR/group-$group.lock"; flock 8; fi
+    started=${EPOCHREALTIME/./}
+    out=$(_gates_bounded "$(_gates_check_limit "$name")" "${cmd[@]}" 2>&1 8>&-); rc=$?
+    printf '%s' "$(( ${EPOCHREALTIME/./} - started ))" > "$dir/solo-us"
+    printf '%s' "$out" > "$dir/solo-out"
+    printf '%s' "$rc" > "$dir/solo-rc"
+}
+
 # Соло-вердикт — тоже строкой gate.check того же прогона: суд карантина берёт
 # последний вердикт имени, и флейк под карантином не расходится со счётом RED.
-_gates_recheck_one() {  # каталог отложенного блока
-    local dir=$1 name first out rc started us count
-    local -a cmd
+_gates_recheck_report() {  # каталог отложенного блока
+    local dir=$1 name first out rc=255 us=0 count
     name=$(< "$dir/name"); first=$(< "$dir/rc")
-    mapfile -d '' cmd < "$dir/cmd"
-    _gates_timed_out "$dir" && _gates_wait_load "$name"
-    started=${EPOCHREALTIME/./}
-    out=$(_gates_bounded "$(_gates_check_limit "$name")" "${cmd[@]}" 2>&1); rc=$?
-    us=$(( ${EPOCHREALTIME/./} - started ))
+    [ -f "$dir/solo-wait" ] && cat "$dir/solo-wait"
+    # Соло, оборвавшееся до вердикта, — красное: пропавшее не бывает флейком.
+    [ -f "$dir/solo-rc" ] && rc=$(< "$dir/solo-rc")
+    [ -f "$dir/solo-us" ] && us=$(< "$dir/solo-us")
+    out=$(cat "$dir/solo-out" 2>/dev/null)
     if [ "$rc" -eq 0 ] || [ "$rc" -eq "$YELLOW_CODE" ]; then
         _gates_journal "$name" ok "$us" "$rc" solo
         HARNESS_LOG_DIR="${GATES_TIMING_DIR:-$LOG_DIR}" harness_event gates-timing scripts/gates.sh gate.flake ok \
@@ -572,15 +590,29 @@ gates_flakes_tail() {
     return 0
 }
 
-# После барьера: каждую отложенную красную — один раз отдельно, по порядку объявления.
+# После барьера: каждую отложенную красную — один раз вне общего пула. Соло идут РАЗОМ, не
+# больше GATES_JOBS (Р4 разбора выкатов, замер 17.12: соло по одному держали хвост ворот
+# 16–51 мин); красных единицы, их нагрузка — не нагрузка пула. Группа «одна» — после всех и
+# одна. Вердикты печатаются и считаются по порядку объявления.
 gates_recheck_reds() {
     [ -n "$GATES_RECHECK_DIR" ] || return 0
-    local dir total n
+    local dir total n group
+    local -a pids=() alone=()
+    # Число блоков — до первого замка группы: замки лежат в том же каталоге.
     total=$(find "$GATES_RECHECK_DIR" -mindepth 1 -maxdepth 1 | wc -l)
     printf -- '--- перепрогон соло красных общего прогона: %d ---\n' "$total"
     for ((n = 1; n <= total; n++)); do
         dir="$GATES_RECHECK_DIR/$n"
-        _gates_recheck_one "$dir"
+        _gates_base "$(< "$dir/name")"; group=${GATES_SERIAL[$GATES_BASE]:-}
+        if [ "$group" = "одна" ]; then alone+=("$dir"); continue; fi
+        _gates_throttle
+        _gates_recheck_run "$dir" "$group" &
+        pids+=("$!")
+    done
+    for n in ${pids[@]+"${pids[@]}"}; do wait "$n" || true; done
+    for dir in ${alone[@]+"${alone[@]}"}; do _gates_recheck_run "$dir" ""; done
+    for ((n = 1; n <= total; n++)); do
+        _gates_recheck_report "$GATES_RECHECK_DIR/$n"
     done
     rm -rf "$GATES_RECHECK_DIR"
     GATES_RECHECK_DIR=""
@@ -623,6 +655,7 @@ _gates_flush() {  # [force]
 # канала tee открытой, и ловушка выхода ведущего ждала бы tee до предела.
 gates_wait_all() {
     local n pid pids=()
+    _gates_drain
     # Готовое печатается по мере готовности: длинная проверка в хвосте иначе держала
     # весь вывод до конца прогона (журнал самопроверки копии сети пуст до итога, 14.11.2026).
     # Ждём в порядке блоков (ключи массива порядка не держат) и по снятому списку:
@@ -657,13 +690,50 @@ _gates_throttle() {
     done
 }
 
+# Пул не пускает проверку при объявлении, а копит до барьера: тогда виден весь список, и
+# долгие идут первыми (Р5 разбора выкатов, 17.12: долгая, объявленная в хвосте, стартовала
+# последней и держала ворота одна). Номер блока — по объявлению: печать прежняя.
 _gates_launch() {  # имя, группа, команда...
-    local name=$1 group=$2; shift 2
-    _gates_throttle
+    local name=$1 group=$2 dir; shift 2
     _gates_new_block
-    ( _gates_job "$GATES_OUT_DIR/$GATES_N" "$name" "$group" "$@" ) &
-    GATES_PIDS[$GATES_N]=$!
-    _gates_flush
+    dir="$GATES_OUT_DIR/$GATES_N"
+    printf '%s' "$name" > "$dir/name"
+    printf '%s' "$group" > "$dir/group"
+    printf '%s\0' "$@" > "$dir/cmd"
+    GATES_QUEUE+=("$GATES_N")
+}
+
+# Секунды прошлых прогонов по имени проверки — один раз за прогон, из журнала секунд.
+_gates_load_durations() {
+    [ -n "$GATES_DURATIONS_LOADED" ] && return 0
+    GATES_DURATIONS_LOADED=1
+    local py name secs
+    py=$(_gates_helper)
+    [ -n "$py" ] || return 0
+    while IFS=$'\t' read -r name secs; do
+        GATES_EST[$name]=$secs
+    done < <(python3 -I "$py" durations --journal "${GATES_TIMING_DIR:-$LOG_DIR}/gates-timing.jsonl")
+}
+
+# Очередь — в пул по убыванию прошлых секунд; без истории — первой (может быть долгой, а из
+# кэша кончится сразу). Равные — по объявлению.
+_gates_drain() {
+    [ "${#GATES_QUEUE[@]}" -gt 0 ] || return 0
+    _gates_load_durations
+    local n dir order
+    local -a cmd
+    order=$(for n in "${GATES_QUEUE[@]}"; do
+        printf '%s\t%s\n' "${GATES_EST[$(< "$GATES_OUT_DIR/$n/name")]:-1e12}" "$n"
+    done | sort -t$'\t' -k1,1gr -k2,2n | cut -f2)
+    GATES_QUEUE=()
+    for n in $order; do
+        dir="$GATES_OUT_DIR/$n"
+        mapfile -d '' cmd < "$dir/cmd"
+        _gates_throttle
+        ( _gates_job "$dir" "$(< "$dir/name")" "$(< "$dir/group")" "${cmd[@]}" ) &
+        GATES_PIDS[$n]=$!
+        _gates_flush
+    done
 }
 
 _gates_run_inline() {  # имя, группа, команда...

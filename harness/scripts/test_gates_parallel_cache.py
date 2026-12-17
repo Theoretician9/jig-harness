@@ -460,6 +460,44 @@ def case_alone(st: Stand) -> None:
          f"прочие {others}")
 
 
+# ── долгие первыми: порядок запуска по секундам прошлых прогонов ─────────────
+
+# Р5 разбора выкатов (замер 17.12): долгая, объявленная последней, стартовала последней и
+# держала хвост ворот одна. Пул запускает проверки по убыванию секунд прошлых прогонов
+# (gate.check, data.secs журнала секунд; строки из кэша и соло не в счёт), печать и счёт —
+# по-прежнему в порядке объявления. Без истории — порядок объявления.
+LONGEST_CHECKS = (
+    'проверка "к1" bash chk/run.sh к1 0.5\n'
+    'проверка "к2" bash chk/run.sh к2 0.5\n'
+    'проверка "к3" bash chk/run.sh к3 0.5\n'
+    'проверка "долгая" bash chk/run.sh долгая 1\n'
+)
+
+
+def timing_row(name: str, secs: float, **extra) -> str:
+    import json
+    data = {"name": name, "run": "прошлый", "secs": secs, "rc": 0, **extra}
+    return json.dumps({"v": 1, "ts": "2026-12-16T10:00:00+05:00", "src": "scripts/gates.sh",
+                       "event": "gate.check", "outcome": "ok", "data": data}, ensure_ascii=False) + "\n"
+
+
+def case_longest_first(st: Stand) -> None:
+    """Поломки: пул идёт в порядке объявления (долгая ждёт конца к1 и к2); печать идёт в порядке
+    запуска. Что соло и кэш не в счёт секунд, судит gates_cache.py --selftest."""
+    rows = (timing_row("к1", 1) + timing_row("к2", 2) + timing_row("к3", 3) + timing_row("долгая", 600)
+            + timing_row("к3", 0.0, cached=True) + timing_row("к1", 900, solo=True))
+    (st.timing / "gates-timing.jsonl").write_text(rows, encoding="utf-8")
+    out, _, _ = st.run(GATES_JOBS="2")
+    ivs = {n: st.intervals(n)[0] for n in ("к1", "к2", "к3", "долгая") if st.intervals(n)}
+    # Порядок старта соседей одной волны решает планировщик машины, а не пул; судится волна:
+    # в порядке объявления долгая ждёт конца к1 и к2, по прошлым секундам — стартует до их конца.
+    first_wave = len(ivs) == 4 and ivs["долгая"][0] < min(ivs["к1"][1], ivs["к2"][1])
+    case("долгие первыми: пул 2 пускает долгую в первой волне, до конца к1 и к2",
+         first_wave, f"интервалы {ivs}; {tail(out)}")
+    case("долгие первыми: печать — в порядке объявления",
+         check_lines(out) == ["к1", "к2", "к3", "долгая"], f"порядок печати {check_lines(out)}")
+
+
 # ── (з) замок прогона ─────────────────────────────────────────────────────────
 
 JOIN_CHECKS = 'проверка "медленная" bash chk/run.sh медленная 2\n'
@@ -595,6 +633,7 @@ def main() -> int:
         (TOMB_CHECKS, case_tombstone),
         (SERIAL_CHECKS, case_serial_group),
         (ALONE_CHECKS, case_alone),
+        (LONGEST_CHECKS, case_longest_first),
         (JOIN_CHECKS, case_join),
         (JOIN_CHECKS, case_join_runner_share),
         (JOIN_CHECKS, case_join_other_tree),
