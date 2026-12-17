@@ -224,6 +224,8 @@ class Context:
         self.master_memory_ttl = float(values.get("MERGE_QUEUE_MASTER_MEMORY_TTL_H") or 6) * HOUR_SECONDS
         # Минут идущей пачки без итога до тревоги дежурного; "0" — тревога выключена.
         self.stall_minutes = float(values.get("MERGE_QUEUE_STALL_MIN") or 60)
+        # Секунд, сколько дежурный ждёт итог alert-task.py; дальше зов доходит сам, без него.
+        self.alert_wait = float(values.get("MERGE_QUEUE_ALERT_WAIT_SEC") or 120)
         self.wait_seconds = (float(values.get("MERGE_QUEUE_WAIT_MIN") or 30)
                              + 2 * selection_ceiling(self.project)) * 60
         self.idle_seconds = float(values.get("WORKTREE_IDLE_H") or 6) * HOUR_SECONDS
@@ -1917,6 +1919,21 @@ def last_motion(pid: int) -> float:
     return newest
 
 
+def call_alert(ctx: Context, argv: list) -> int | None:
+    """Код alert-task.py или None — итога не дождались за ctx.alert_wait. 16.12 зов встал за
+    замком тревог на час, дежурные ждали его без предела и копились (97 штук, старейший 14 ч).
+    Зов за пределом не обрывается: тревога доходит сама, дежурный идёт дальше с событием."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    proc = subprocess.Popen([sys.executable, str(alert), *argv], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        return proc.wait(timeout=ctx.alert_wait)
+    except subprocess.TimeoutExpired:
+        events.emit(SRC, "mq.тревога-без-итога", "skipped", journal="merge-queue-duty",
+                    data={"зов": argv[0], "pid": proc.pid, "ждали_с": ctx.alert_wait})
+        return None
+
+
 def watch_pack_stall(ctx: Context) -> None:
     """Дежурный: пачка без движения дольше MERGE_QUEUE_STALL_MIN минут — карточка через
     alert-task.py и весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил);
@@ -1942,8 +1959,7 @@ def watch_pack_stall(ctx: Context) -> None:
         argv = ["--key=merge-queue:pack-stall", "--watcher", "merge-queue-duty", "--title",
                 f"Очередь слияния: пачка {mark['пачка']} без движения {minutes:.0f} мин", "--text", text]
         tell_owner_pack_stall(ctx, mark, minutes)
-    subprocess.run([sys.executable, str(alert), *argv], capture_output=True, text=True,
-                   stdin=subprocess.DEVNULL)
+    call_alert(ctx, argv)
 
 
 def master_red_file(ctx: Context) -> Path:
@@ -1957,11 +1973,10 @@ def open_master_red(ctx: Context, names: list) -> None:
                                                  "карточка_отдана": False, "долго_отдано": False})
 
 
-def close_master_red(ctx: Context, alert: Path) -> None:
+def close_master_red(ctx: Context) -> None:
     for key in (MASTER_RED_KEY, MASTER_RED_LONG_KEY):
         (ctx.queue_dir / "тревоги" / f"{key.replace(':', '_')}.json").unlink(missing_ok=True)
-        subprocess.run([sys.executable, str(alert), f"--resolve={key}"], capture_output=True,
-                       text=True, stdin=subprocess.DEVNULL)
+        call_alert(ctx, [f"--resolve={key}"])
     master_red_file(ctx).unlink(missing_ok=True)
 
 
@@ -1977,7 +1992,7 @@ def watch_master_red(ctx: Context) -> None:
     red = sorted(master_red_names(ctx))
     if not red:
         if episode.exists():
-            close_master_red(ctx, alert)
+            close_master_red(ctx)
         return
     open_master_red(ctx, red)
     state = json.loads(episode.read_text(encoding="utf-8"))
@@ -3326,23 +3341,19 @@ def watch_queue_alarms(ctx: Context) -> None:
             mark = json.loads((ctx.queue_dir / "тревоги" / name).read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
-        done = subprocess.run([sys.executable, str(alert), f"--key={mark['ключ']}", "--watcher",
-                               "merge-queue-duty", "--title", mark["заголовок"], "--text", mark["текст"]],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        if done.returncode == 0:
+        code = call_alert(ctx, [f"--key={mark['ключ']}", "--watcher", "merge-queue-duty",
+                                "--title", mark["заголовок"], "--text", mark["текст"]])
+        if code == 0:
             (ctx.queue_dir / "тревоги" / name).unlink(missing_ok=True)
 
 
 def watch_abandoned(ctx: Context) -> None:
     """Дежурный: ветки, отказанные или выпавшие из очереди и не поданные снова, — тревога-карточка
     на каждую, событие и снимок для статуса. Переподачи нет: отказ воротами требует починки."""
-    alert = ctx.project / "scripts" / "alert-task.py"
     found = abandoned.find(ctx.queue_dir, ctx.project, ctx.log_dir / f"{MQ_JOURNAL}.jsonl",
                            ctx.project / "dev-map.yaml", ctx.abandoned_hours, ctx.abandoned_window)
-    raise_alert = lambda argv: subprocess.run(  # noqa: E731
-        [sys.executable, str(alert), *argv], capture_output=True, text=True, stdin=subprocess.DEVNULL).returncode
     emit = lambda item: events.emit(SRC, "mq.брошена", "error", journal="merge-queue-duty", data=item)  # noqa: E731
-    abandoned.watch(ctx.queue_dir, found, raise_alert, emit)
+    abandoned.watch(ctx.queue_dir, found, lambda argv: call_alert(ctx, argv), emit)
 
 
 def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
@@ -3863,6 +3874,20 @@ def merge_released(ctx: Context) -> None:
         release_held(ctx)
 
 
+def take_duty(ctx: Context):
+    """Замок дежурного без ожидания: один на машину. 16.12 cron звал его каждые 10 мин, пока
+    прежние ждали тревогу, — 97 копий. Файл держится открытым до выхода процесса."""
+    path = ctx.log_dir / "locks" / "merge-queue-duty.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
 def serve_orphans(ctx: Context) -> int:
     """Дежурный cron: подача — дитя сессии, и с её концом заявки лежат до чужой подачи.
     Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
@@ -3947,6 +3972,10 @@ def main(argv: list[str]) -> int:
         # JSON; слияние ведёт копия основного дерева.
         os.execv(sys.executable, [sys.executable, str(ctx.project / SRC), *argv])
     if args.duty:
+        duty = take_duty(ctx)
+        if duty is None:
+            print("merge-queue: дежурный уже идёт — второй не нужен")
+            return 0
         # Свой журнал: run.* дежурного не мешаются в итоги, которые считают commit-friction и отчёт.
         return events.run(SRC, lambda: serve_orphans(ctx), journal="merge-queue-duty",
                           name="merge-queue-duty", heartbeat="merge-queue")

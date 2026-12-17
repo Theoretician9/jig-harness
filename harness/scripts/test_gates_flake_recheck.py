@@ -55,6 +55,27 @@ gates_recheck_reds
 printf 'СЧЁТ %s %s %s\n' "$GREEN" "$RED" "${FLAKES:-нет}"
 """
 
+# Слово владельца 16.12: «Зачем когда падает под нагрузкой надо делать заново». Красная ТОЛЬКО
+# по сроку (TimeoutExpired, «timed out», код 124) — «не дошла»: соло ждёт, пока нагрузка
+# (GATES_LOADAVG_FILE стенда) опустится ниже числа ядер, предел — GATES_SOLO_LOAD_WAIT_SEC.
+# «срок» и «срок124» под высокой нагрузкой падают по сроку; «красная» — по делу и ждать не должна.
+# Каждый запуск пишет в <имя>.runs нагрузку, которую видел. $5 — файл нагрузки.
+STAND_LOAD = r"""
+set -uo pipefail
+export LC_ALL=C.UTF-8
+LOG_DIR="$1"
+. "$2"
+GATES_RECHECK="$3"
+GATES_JOBS="$4"
+export L="$5"
+проверка "красная" bash -c 'cut -d" " -f1 "$L" >> "$0/красная.runs"; echo сломано; exit 3' "$1"
+проверка "срок" bash -c 'cut -d" " -f1 "$L" >> "$0/срок.runs"; read -r l _ < "$L"; if [ "$(wc -l < "$0/срок.runs")" -eq 1 ] || [ "${l%%.*}" -ge 100 ]; then echo "  ПЛОХО П-12 стенд: TimeoutExpired: Command [x] timed out after 180 seconds"; exit 1; fi; echo дошла' "$1"
+проверка "срок124" bash -c 'cut -d" " -f1 "$L" >> "$0/срок124.runs"; read -r l _ < "$L"; if [ "$(wc -l < "$0/срок124.runs")" -eq 1 ] || [ "${l%%.*}" -ge 100 ]; then exit 124; fi; echo дошла' "$1"
+gates_wait_all
+gates_recheck_reds
+printf 'СЧЁТ %s %s %s\n' "$GREEN" "$RED" "${FLAKES:-нет}"
+"""
+
 failed: list[str] = []
 passed: list[str] = []
 
@@ -66,7 +87,8 @@ def case(name: str, ok: bool, detail: str = "") -> None:
 
 def run_stand(log_dir: Path, recheck: str = "1", jobs: str = "1", **extra: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HARNESS_LOG_DIR", "GATES_"))}
-    env.update(extra)
+    # Автовходы кэша разбирают всё дерево (100+ с под нагрузкой) — стенд судит перепрогон, не кэш.
+    env.update(GATES_AUTO_INPUTS="0", **extra)
     proc = subprocess.run(["bash", "-c", STAND, "stand", str(log_dir), LIB, recheck, jobs],
                           capture_output=True, text=True, timeout=120, env=env)
     return proc.stdout + proc.stderr
@@ -112,6 +134,48 @@ def judge_pass(label: str, jobs: str) -> None:
              [(r.get("data") or {}).get("name") for r in rows] == ["флейк"], f"события: {rows}")
 
 
+def run_load_stand(log_dir: Path, load: Path, wait: str) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HARNESS_LOG_DIR", "GATES_"))}
+    env.update(GATES_AUTO_INPUTS="0", GATES_LOADAVG_FILE=str(load), GATES_SOLO_LOAD_WAIT_SEC=wait, GATES_SOLO_LOAD_POLL_SEC="0.2")
+    proc = subprocess.run(["bash", "-c", STAND_LOAD, "stand", str(log_dir), LIB, "1", "1", str(load)],
+                          capture_output=True, text=True, timeout=120, env=env)
+    return proc.stdout + proc.stderr
+
+
+def seen(log_dir: Path, name: str) -> list[str]:
+    path = log_dir / f"{name}.runs"
+    return path.read_text(encoding="utf-8").split() if path.is_file() else []
+
+
+def judge_load_wait() -> None:
+    """Нагрузка 999 падает до 0.10 через 3 с после общего прогона: соло «срок» ждёт спада, «красная» — нет.
+    Поломки: соло не ждёт (срок красный, видел 999); ждёт всякая красная («красная» видела 0.10);
+    код 124 не считается сроком; предел ожидания не держится (стенд висит до таймаута пробы)."""
+    with tempfile.TemporaryDirectory(prefix="gates-flake-load-") as tmp:
+        log_dir, load = Path(tmp), Path(tmp) / "loadavg"
+        load.write_text("999.00 999.00 999.00 1/1 1\n", encoding="utf-8")
+        # Спад — через 3 с после первого хода последней проверки: соло без ожидания идёт раньше.
+        dropper = subprocess.Popen(["bash", "-c", 'until [ -s "$1/срок124.runs" ]; do sleep 0.1; done; '
+                                    'sleep 3; echo "0.10 0.10 0.10 1/1 1" > "$0"', str(load), tmp])
+        out = run_load_stand(log_dir, load, "60")
+        dropper.wait()
+        case("срок под нагрузкой: соло ждало спада нагрузки и дошло (флейки 2, красная 1)",
+             "СЧЁТ 0 1 2" in out and seen(log_dir, "срок")[1:] == ["0.10"]
+             and seen(log_dir, "срок124")[1:] == ["0.10"],
+             f"срок видел {seen(log_dir, 'срок')}, срок124 {seen(log_dir, 'срок124')}\n{out[-800:]}")
+        case("срок под нагрузкой: вывод называет «не дошла» и ожидание спада",
+             "не дошла · срок" in out, out[-800:])
+        case("красная по делу: соло без ожидания нагрузки",
+             seen(log_dir, "красная") == ["999.00", "999.00"], f"красная видела {seen(log_dir, 'красная')}")
+
+    with tempfile.TemporaryDirectory(prefix="gates-flake-load-cap-") as tmp:
+        log_dir, load = Path(tmp), Path(tmp) / "loadavg"
+        load.write_text("999.00 999.00 999.00 1/1 1\n", encoding="utf-8")
+        out = run_load_stand(log_dir, load, "1")
+        case("нагрузка не спала за предел ожидания — соло всё равно идёт, красна — красная (3)",
+             "СЧЁТ 0 3 0" in out and len(seen(log_dir, "срок")) == 2, out[-800:])
+
+
 def main() -> int:
     judge_pass("последовательно", "1")
     judge_pass("пул 3", "3")
@@ -154,6 +218,8 @@ def main() -> int:
         case("GATES_NO_RECHECK: названная красная — без соло, флейк — с соло",
              (runs(log_dir, "красная"), runs(log_dir, "флейк"), "СЧЁТ 1 1 1" in out) == (1, 2, True),
              f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
+
+    judge_load_wait()
 
     gates = Path(GATES_SH).read_text(encoding="utf-8")
     finals = [m.start() for m in re.finditer(r'echo "=== итог', gates)]

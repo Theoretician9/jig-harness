@@ -178,9 +178,11 @@ def red_key(name: str) -> str:
 
 def card(ctx: Context, key: str, title: str, text: str) -> None:
     """Карточка по alert-task.py. Ключ тревоги — латиница (patterns.КЛЮЧ_ТРЕВОГИ), русское имя
-    проверки — в заголовке и тексте."""
+    проверки — в заголовке и тексте. Отсоединённо и без ожидания: 16.12 ход 40 мин стоял на
+    alert-task.py, ждавшем замок очереди ~99 тревог, и cron-заходы писали «ход поезда уже идёт»."""
     tool = [sys.executable, str(ctx.project / "scripts" / "alert-task.py")]
-    subprocess.run([*tool, "--key", key, "--title", title, "--text", text])
+    subprocess.Popen([*tool, "--key", key, "--title", title, "--text", text], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def clear_alerts(ctx: Context) -> None:

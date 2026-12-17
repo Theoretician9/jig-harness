@@ -16,7 +16,7 @@ writer would answer 6 to every case — green by form, not by rule.
 
     python3 scripts/test_alert_task.py                 # all sections
     python3 scripts/test_alert_task.py --section door  # door|weights|tgsend|patterns|senders|storm
-    python3 scripts/test_alert_task.py --section session,badq  # parts: session|watchsession|empty|drainceil|badq|k5|stormj|retired|watcherceil
+    python3 scripts/test_alert_task.py --section session,badq  # parts: session|watchsession|empty|drainceil|badq|k5|stormj|retired|watcherceil|queuelock
     python3 scripts/test_alert_task.py --capture-reference <door.sh>
 
 Doors for mutation runs ([[probe-loads-the-live-mechanism]]):
@@ -549,6 +549,7 @@ def section_door(tmp: Path) -> None:
     section_drain_ceiling(tmp)
     section_watcher_ceiling(tmp)
     section_bad_queue_row(tmp)
+    section_queue_lock(tmp)
     section_retired_watcher(tmp)
 
 
@@ -865,6 +866,77 @@ def section_watcher_ceiling(tmp: Path) -> None:
     check("без своего ключа master-red упирается в общий потолок 3 (свой ключ — не умолчание)",
           ([0, 0, 0, 5], 3), (codes, sum(len(plain.by_source(master_red_key(n)))
                                          for n in range(4))))
+
+
+# ── incident 16.12: the queue lock held 63 min by one drain ──────────────────
+
+def filler_cards(count: int) -> str:
+    """Heavy map: the live one is 1.9 MB and one yaml.safe_load costs 15 s."""
+    return "".join(manual_card(f"hr.filler-{n}", "plan", f"inbox:{n}") for n in range(count))
+
+
+def busy_spans(lock: Path, until: subprocess.Popen, step: float = 0.05) -> float:
+    """Longest run of seconds the lock stayed taken while `until` lives."""
+    import fcntl
+    longest, since = 0.0, None
+    with open(lock, "a", encoding="utf-8") as handle:
+        while until.poll() is None:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                since = None
+            except BlockingIOError:
+                since = since or time.monotonic()
+                longest = max(longest, time.monotonic() - since)
+            time.sleep(step)
+    return longest
+
+
+def section_queue_lock(tmp: Path) -> None:
+    """16.12 18:07–19:10: a drain held тревоги-ждут.lock 63 min — every queued row was
+    judged under it (full map parse per row and per open key), and 124 raisers stood
+    behind. Under the queue lock only short work; a stuck holder is left with an event."""
+    print("── замок очереди: под ним только короткая работа, ожидание с пределом (16.12) ──")
+    st = Stand(tmp / "queue-lock", lock_wait="1", per_watcher="3")
+    for name in "abc":
+        st.raise_alert(f"mq:rebase:open-{name}", f"Беда {name}")
+    st.add_card(filler_cards(1500))
+    st.queue.write_text("".join(json.dumps(
+        {"ts": f"2026-12-16T17:{10 + n}:00.000000+05:00", "key": f"mq:rebase:rb-{n}",
+         "title": "Очередь не перенесла ветку", "text": "конфликт", "line": "harness",
+         "watcher": "mq"}, ensure_ascii=False) + "\n" for n in range(6)), encoding="utf-8")
+    lock = st.log / "locks" / "тревоги-ждут.lock"
+    started = time.monotonic()
+    drainer = st.popen("--drain")
+    longest = busy_spans(lock, drainer)
+    out, _ = drainer.communicate(timeout=600)
+    spent = time.monotonic() - started
+    print(f"  замок очереди держался подряд {longest:.1f} с из {spent:.1f} с доноса")
+    check("стенд: донос шести строк у потолка идёт дольше 2 с (тяжёлая карта)", True, spent > 2)
+    check("16.12 замок очереди не держится всё время доноса (≤ 1 с подряд)", True, longest <= 1.0)
+    check("16.12 донос у потолка снял все шесть строк", (0, True),
+          (len(st.queue_rows()), "потолок 6" in out))
+
+    held = subprocess.Popen(
+        [sys.executable, "-c",
+         "import fcntl,sys,time\n"
+         "f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX)\n"
+         "print('held',flush=True); time.sleep(120)", str(lock)], stdout=subprocess.PIPE, text=True)
+    held.stdout.readline()
+    maplock = st.hold_lock(120)
+    try:
+        started = time.monotonic()
+        rc, out, _ = st.raise_alert("mq:rebase:stuck", "Беда за зависшим замком", timeout=60,
+                                    ALERT_QUEUE_LOCK_WAIT_SEC="1")
+        spent = time.monotonic() - started
+    finally:
+        for proc in (held, maplock):
+            proc.kill()
+            proc.wait()
+    check("16.12 зависший держатель замка очереди: зов уходит с пределом, код 4", (4, True),
+          (rc, spent < 30))
+    check("16.12 уход от зависшего замка записан событием", True,
+          "замок-очереди-занят" in st.kinds("mq:rebase:stuck"))
 
 
 # ── review r1 (R1-08): one broken queue row must not stop every alert ────────
@@ -2059,7 +2131,7 @@ PARTS = {"session": section_session, "watchsession": section_watcher_in_session,
          "empty": section_empty_line,
          "drainceil": section_drain_ceiling, "badq": section_bad_queue_row,
          "k5": section_k5, "stormj": section_storm_journal, "retired": section_retired_watcher,
-         "watcherceil": section_watcher_ceiling}
+         "watcherceil": section_watcher_ceiling, "queuelock": section_queue_lock}
 
 
 def capture_reference(door: Path) -> int:

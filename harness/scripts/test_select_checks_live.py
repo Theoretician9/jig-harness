@@ -114,6 +114,24 @@ def main() -> int:
         check("--поезд: тяжёлая из входы_проб в живое: — вычтена", (0, "дельта"),
               run(live, "--файлы", "scripts/lib/door.py", "--имена", "--поезд")[:2])
 
+        print("── вне_поезда: шум нагрузки ──")
+        # Слово владельца 16.12 «меньше шума больше пользы»: проверка из `вне_поезда:` (release-train.yaml)
+        # в выбор поезда не идёт, в очереди и полном прогоне остаётся.
+        outside = "вне_поезда:\n  - проверка: \"альфа\"\n    почему: стенд — краснеет от нагрузки\n"
+        quiet = stand(sc, base, "вне-поезда", None)
+        sc.make_files(quiet, {sc.TRAIN: sc.STAND_TRAIN + outside})
+        check("БОЛЬНОЙ: --поезд — проверка из вне_поезда:, задетая файлом, в выбор НЕ попадает",
+              (0, "бета"), run(quiet, *touched, "--поезд")[:2])
+        check("без --поезд вне_поезда: не вычитает", (0, "альфа|бета"), run(quiet, *touched)[:2])
+        orphan = stand(sc, base, "вне-поезда-сирота", None)
+        sc.make_files(orphan, {sc.TRAIN: sc.STAND_TRAIN + outside.replace("альфа", "нет-такой-проверки")})
+        code, _, err = run(orphan, *touched, "--поезд")
+        check("вне_поезда: имя вне gates.sh — код 2 и имя", (2, True), (code, "нет-такой-проверки" in err))
+        mute = stand(sc, base, "вне-поезда-без-причины", None)
+        sc.make_files(mute, {sc.TRAIN: sc.STAND_TRAIN + outside.replace("стенд — краснеет от нагрузки", '""')})
+        code, _, err = run(mute, *touched, "--поезд")
+        check("вне_поезда: без причины — код 2 и имя", (2, True), (code, "альфа" in err))
+
         print("── своя выборка «живого» ──")
         check("БОЛЬНОЙ: --живое — живая без «выпуск:» (как «указания») в выбор НЕ попадает", (0, ""),
               run(live, *touched, "--живое")[:2])
@@ -149,6 +167,16 @@ def main() -> int:
     check("БОЛЬНОЙ боевое: «указания» не в выборе среза", (0, False), (code, "указания" in out.split("|")))
     code, out, _ = run(LIVE_ROOT, "--файлы", "scripts/check-external-callers.py", "--имена", "--живое")
     check("боевое: спорная «внешние вызовы» (дверь выпуск:) — в живой выборке", (0, "внешние вызовы"), (code, out))
+    queue = ("--файлы", "scripts/test_merge_queue.py", "--имена")
+    code, out, _ = run(LIVE_ROOT, *queue, "--поезд")
+    picked = out.split("|")
+    check("БОЛЬНОЙ боевое: --поезд без шардов «очередь слияния» и без «очередь через runner»",
+          (0, False, False), (code, any(n.startswith("очередь слияния ") and "/" in n for n in picked),
+                              "очередь через runner" in picked))
+    code, out, _ = run(LIVE_ROOT, *queue)
+    picked = out.split("|")
+    check("боевое: без --поезд шарды «очередь слияния 1/4» и «очередь через runner» в выборе",
+          (0, True, True), (code, "очередь слияния 1/4" in picked, "очередь через runner" in picked))
     code, out, _ = run(LIVE_ROOT, "--файлы", "scripts/publish.sh")
     rows = out.splitlines()
     # Счёт строк не судим: новая проверка, задетая publish.sh, — не поломка вычитания.

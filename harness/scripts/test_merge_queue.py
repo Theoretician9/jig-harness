@@ -2938,6 +2938,60 @@ printf '%s\\0' "$1" >> "$LOG_DIR/tg-calls.log"
 """
 
 
+# Писатель тревог, вставший за замком тревог (16.12: держатель 63 мин): пишет pid и спит.
+STUB_ALERT_STUCK = """import os, sys, time
+with open(os.path.join(os.environ["LOG_DIR"], "alert-stuck.pid"), "a", encoding="utf-8") as out:
+    out.write(f"{os.getpid()}\\n")
+time.sleep(float(os.environ.get("STUB_ALERT_SLEEP", "120")))
+"""
+
+
+def case_duty_alert_stuck(tmp: Path) -> None:
+    """Дежурный не ждёт alert-task.py без предела и не плодится. 16.12 18:07–19:10 зов тревоги
+    встал за замком тревоги-ждут.lock; ~97 дежурных `--дослужить` (cron раз в 10 мин, старейший
+    14 ч) ждали своих alert-task — нагрузка 16 на 8 ядрах, очередь 3 ч без движения."""
+    # Поломка: subprocess.run без предела — (а) «висит»; предел обрывает зов (kill) — (а) зов
+    # мёртв; второй дежурный не смотрит замок дежурного — (б) ждёт или идёт вторым.
+    print("ПТ) дежурный: тревога с пределом, второй дежурный выходит сразу")
+    s = Stand(tmp / "ПТ")
+    Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT_STUCK)
+    marks = mq_dir(s) / "тревоги"
+    marks.mkdir(parents=True, exist_ok=True)
+    (marks / "merge-queue_rebase_rb-x.json").write_text(json.dumps(
+        {"ключ": "merge-queue:rebase:rb-x", "заголовок": "Очередь не перенесла ветку rb-x",
+         "текст": "конфликт"}, ensure_ascii=False), encoding="utf-8")
+    with s.conf.open("a", encoding="utf-8") as conf:
+        conf.write('MERGE_QUEUE_ALERT_WAIT_SEC="2"\n')
+    first = spawn(s, "--дослужить")
+    pids = s.logs / "alert-stuck.pid"
+    deadline = time.monotonic() + 30
+    while not pids.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    started = time.monotonic()
+    code, _, _ = collect(spawn(s, "--дослужить"), timeout=10)
+    second = time.monotonic() - started
+    check("ПТ(б): второй дежурный при живом первом — код 0 за 5 с, зова тревоги не делал",
+          (0, True, 1), (code, second < 5, len(pids.read_text(encoding="utf-8").split())
+                         if pids.exists() else 0))
+    code, _, _ = collect(first, timeout=30)
+    alive, called = [], pids.read_text(encoding="utf-8").split() if pids.exists() else []
+    for pid in called:
+        try:
+            os.kill(int(pid), 0)
+            alive.append(pid)
+        except ProcessLookupError:
+            pass
+    # Зовов два: гашение pack-stall и метка тревоги, каждый встаёт до предела.
+    check("ПТ(а): дежурный за зависшими зовами выходит сам (код 0), зовы живы — не оборваны, метка цела",
+          (0, True, True), (code, bool(called) and alive == called,
+                            (marks / "merge-queue_rebase_rb-x.json").exists()))
+    duty_rows = (s.logs / "merge-queue-duty.jsonl")
+    check("ПТ(а): событие mq.тревога-без-итога записано", True,
+          duty_rows.exists() and "mq.тревога-без-итога" in duty_rows.read_text(encoding="utf-8"))
+    for pid in alive:
+        os.kill(int(pid), signal.SIGKILL)
+
+
 def case_duty_pack_stall(tmp: Path) -> None:
     """Дежурный (`--дослужить`) заводит тревогу merge-queue:pack-stall, когда пачка живого
     слиятеля идёт дольше MERGE_QUEUE_STALL_MIN без итога, а заявки ждут; свежая пачка, пустая
@@ -5223,6 +5277,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_duty_release_yield,
          # тревога: пачка стоит дольше MERGE_QUEUE_STALL_MIN (02.12: 4 ч без слияния)
          case_duty_pack_stall,
+         # 16.12: дежурные ждали тревогу без предела и копились (97 копий)
+         case_duty_alert_stuck,
          # читаемые пути и узкий повтор (спека пропускной способности очереди §0, §4.0)
          case_conflict_utf8_path, case_regate_outside, case_regate_tip_rules,
          case_regate_heavy_secs,

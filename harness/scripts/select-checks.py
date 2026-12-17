@@ -37,7 +37,9 @@
 
 `--поезд` — выбор для ворот выпуска: без тяжёлых, кроме названных во `входы_проб:`; и без
 проверок из `harness/config/gates-live.yaml: живое:` — они судят машину (журналы, процессы,
-индекс), а не коммит, и в дереве среза краснели бы чужим голосом.
+индекс), а не коммит, и в дереве среза краснели бы чужим голосом. Ещё без проверок из
+`вне_поезда:` (release-train.yaml, у каждой причина): их красное в поезде — нагрузка, не дефект;
+шарды уходят вместе с проверкой по базовому имени.
 
 `--живое` — те же правила поезда, но остаются ТОЛЬКО проверки из `живое:` с полем `выпуск:`
 (значение — причина): поезд гонит их отдельной выборкой в живом дереве проекта. Живое без поля
@@ -600,6 +602,20 @@ def live_release_names(root: Path) -> set:
     return set(doors)
 
 
+def off_train_names(train_data: dict, known: set) -> set:
+    """Имена из `вне_поезда:` — поезд их не гонит, очередь и полный прогон гонят. Имя вне
+    gates.sh или пустая причина — LookupError: опечатка молча вернула бы шум в поезд."""
+    items = train_data.get("вне_поезда") or []
+    doors = {i.get("проверка"): i.get("почему") for i in items}
+    absent = sorted(str(n) for n in doors if n not in known)
+    if absent:
+        raise LookupError(f"вне_поезда в {TRAIN}: нет проверки {', '.join(absent)} в {GATES}")
+    mute = sorted(str(n) for n, why in doors.items() if not isinstance(why, str) or not why.strip())
+    if mute:
+        raise LookupError(f"вне_поезда в {TRAIN}: нет причины у {', '.join(mute)}")
+    return set(doors)
+
+
 def run(root: Path, files: list, heavy: bool, train: bool = False,
         live: bool = False, spans: list | None = None, name_readers: bool = False) -> list:
     train = train or live
@@ -646,6 +662,8 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     rows = select(checks, files, always_all, inputs, heavy and not train)
     if not train:
         return rows
+    quiet = off_train_names(train_data, {c.name for c in checks})
+    rows = [r for r in rows if r[0].name not in quiet]
     living = live_names(root, {c.name for c in checks})
     if live:
         living &= live_release_names(root)

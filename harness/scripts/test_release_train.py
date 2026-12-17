@@ -336,6 +336,20 @@ checked = 0
 failed = 0
 
 
+def settled_lines(path: Path, quiet: float = 0.5, cap: float = 5.0) -> list[list[str]]:
+    """Строки лога заглушки alert-task: поезд зовёт её отсоединённо и не ждёт, поэтому лог
+    дописывается после конца хода — читаем, когда он затих на quiet секунд (не дольше cap)."""
+    started, last, seen_at = time.monotonic(), None, time.monotonic()
+    while time.monotonic() - started < cap:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if text != last:
+            last, seen_at = text, time.monotonic()
+        elif time.monotonic() - seen_at >= quiet:
+            break
+        time.sleep(0.1)
+    return [json.loads(line) for line in (last or "").splitlines() if line.strip()]
+
+
 def check(name: str, want, got) -> None:
     global checked, failed
     checked += 1
@@ -555,8 +569,7 @@ class Stand:
         return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.exists() else []
 
     def alerts(self) -> list[list[str]]:
-        path = self.logs / "stub-alert.log"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+        return settled_lines(self.logs / "stub-alert.log")
 
     def day(self) -> dict:
         """data последней строки train.day — или {}."""
@@ -1515,7 +1528,7 @@ def case_red_check_card_key(root: Path) -> None:
     red = {"состояние": "красный выбор", "красные": ", ".join(names)}
     s.plan({"head": red, s.p2: red})
     s.go()
-    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    calls = sorted(settled_lines(log), key=lambda c: names.index(next(n for n in names if n in " ".join(c))))
     keys = [c[c.index("--key") + 1] if "--key" in c else "" for c in calls]
     titles = [c[c.index("--title") + 1] if "--title" in c else "" for c in calls]
     texts = [c[c.index("--text") + 1] if "--text" in c else "" for c in calls]
@@ -1529,6 +1542,30 @@ def case_red_check_card_key(root: Path) -> None:
     check("ключ красной: русское имя — в тексте", True,
           len(texts) == len(names) and all(n in t for n, t in zip(names, texts)))
     check("ключ красной: общего ключа release-train:red нет", 0, keys.count("release-train:red"))
+
+
+SLOW_ALERT = """#!/usr/bin/env python3
+import json, sys, time
+time.sleep(30)
+with open({log!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+"""
+
+
+def case_red_card_not_awaited(root: Path) -> None:
+    # 16.12: после отказа 21:31 ход поезда 40 мин стоял на дочернем alert-task.py — тот ждал замок
+    # очереди ~99 тревог, а cron-заходы писали «ход поезда уже идёт». Тревога уходит отсоединённо:
+    # ход кончается, не дожидаясь её. Поломка: subprocess.run (ход ≥30 с) — красная.
+    s = Stand(root, "тревога-не-ждём")
+    log = s.yard / "slow-alert.log"
+    (s.proj / "scripts" / "alert-task.py").write_text(SLOW_ALERT.format(log=str(log)), encoding="utf-8")
+    red = {"состояние": "красный выбор", "красные": "проба-икс"}
+    s.plan({"head": red, s.p2: red})
+    started = time.monotonic()
+    s.go()
+    took = time.monotonic() - started
+    check("тревога не ждём: ход кончился раньше сна заглушки alert-task (30 с)", True, took < 20)
+    check("тревога не ждём: заглушка alert-task ещё не дописала лог к концу хода", False, log.exists())
 
 
 OPEN_ALERT = """#!/usr/bin/env python3
@@ -3036,7 +3073,7 @@ CASES = (case_stand_alive,
          case_consent_word_without_record, case_consent_unknown_inbox_id, case_consent_quote_mismatch,
          case_consent_withdrawn, case_consent_broken, case_stop_holds_slice, case_stop_before_notice,
          case_fill_waits_queue, case_fill_refusal_not_arrival, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
-         case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key, case_release_resolves_train_alerts,
+         case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key, case_red_card_not_awaited, case_release_resolves_train_alerts,
          case_judge_text_is_grant, case_grant_word, case_button_consent,
          case_publish_refusal_tells, case_refusal_line_is_reason, case_no_consent_said_once, case_red_core_then_red_choice,
          case_on_refused_in_battle, case_alert_refused_single_call,

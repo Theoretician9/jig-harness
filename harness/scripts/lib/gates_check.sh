@@ -509,6 +509,31 @@ for line in lines:
 print(n)' "${GATES_TIMING_DIR:-$LOG_DIR}/gates-timing.jsonl" "$1"
 }
 
+# Красная ТОЛЬКО по сроку — «не дошла», а не вердикт кода (слово владельца 16.12: «Зачем когда
+# падает под нагрузкой надо делать заново»): выбор поезда 16.12 отказан одной пробой, чей
+# publish.sh --selftest упал TimeoutExpired при load 9–14 на 8 ядрах, и соло сразу под той же
+# нагрузкой упало так же. Признак: код 124, либо в выводе есть срок и каждая строка «ПЛОХО» — о сроке.
+_GATES_TIMEOUT_RE='TimeoutExpired|timed out|превысил предел'
+_gates_timed_out() {  # каталог блока
+    [ "$(< "$1/rc")" -eq 124 ] && return 0
+    grep -Eq "$_GATES_TIMEOUT_RE" "$1/out" || return 1
+    ! grep -E 'ПЛОХО|FAIL' "$1/out" | grep -Evq "$_GATES_TIMEOUT_RE"
+}
+
+# Соло «не дошедшей» ждёт, пока нагрузка за минуту опустится ниже числа ядер; предел
+# GATES_SOLO_LOAD_WAIT_SEC (умолчание 1800: это меньше перезапуска выпуска, ~1 ч). Не спала —
+# соло идёт всё равно, и красная после него — красная.
+_gates_wait_load() {  # имя
+    local file=${GATES_LOADAVG_FILE:-/proc/loadavg} limit=${GATES_SOLO_LOAD_WAIT_SEC:-1800} cores load started=$SECONDS
+    cores=$(nproc)
+    while read -r load _ < "$file" && awk -v l="$load" -v c="$cores" 'BEGIN { exit !(l >= c) }'; do
+        [ $((SECONDS - started)) -ge "$limit" ] && break
+        sleep "${GATES_SOLO_LOAD_POLL_SEC:-15}"
+    done
+    printf '  не дошла · %s — красная по сроку; соло после ожидания %d с, нагрузка %s на %d ядрах\n' \
+        "$1" "$((SECONDS - started))" "$load" "$cores"
+}
+
 # Соло-вердикт — тоже строкой gate.check того же прогона: суд карантина берёт
 # последний вердикт имени, и флейк под карантином не расходится со счётом RED.
 _gates_recheck_one() {  # каталог отложенного блока
@@ -516,6 +541,7 @@ _gates_recheck_one() {  # каталог отложенного блока
     local -a cmd
     name=$(< "$dir/name"); first=$(< "$dir/rc")
     mapfile -d '' cmd < "$dir/cmd"
+    _gates_timed_out "$dir" && _gates_wait_load "$name"
     started=${EPOCHREALTIME/./}
     out=$(_gates_bounded "$(_gates_check_limit "$name")" "${cmd[@]}" 2>&1); rc=$?
     us=$(( ${EPOCHREALTIME/./} - started ))

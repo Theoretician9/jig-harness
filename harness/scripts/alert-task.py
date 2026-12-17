@@ -70,6 +70,7 @@ class Paths:
         self.journal = self.log / cards.JOURNAL_NAME
         self.queue = self.log / cards.QUEUE_NAME
         self.queue_lock = self.log / "locks" / "тревоги-ждут.lock"
+        self.drain_lock = self.log / "locks" / "тревоги-донос.lock"
         self.journal_lock = self.log / "locks" / "тревоги-журнал.lock"
         self.failures = self.log / "tg_failures.log"
 
@@ -282,15 +283,17 @@ def render_card(card_id: str, key: str, title: str, summary: str, watcher: str) 
 
 # ── зов: решение под локом ──────────────────────────────────────────────────
 
-def open_keys_of(paths: Paths, map_text: str, watcher: str, skip: str) -> list:
+def open_keys_of(paths: Paths, data: dict, watcher: str, skip: str) -> list:
     """Открытые ключи сторожа: журнал говорит «открыта» И карточка ещё открыта.
-    Только журнал держал бы место за карточкой, которую уже закрыли руками."""
+    Только журнал держал бы место за карточкой, которую уже закрыли руками.
+    Карта приходит разобранной: разбор живой карты стоит 15 с, а 16.12 его повторяли
+    на каждый открытый ключ каждой строки очереди."""
     rows = cards.parse_journal(journal_lines(paths))
     folded = cards.fold_journal(rows)
     keys = {r["ключ"] for r in rows
             if r.get("сторож") == watcher and r.get("ключ") and r["ключ"] != skip}
     return sorted(k for k in keys if cards.state_of(folded.get(k)) == "открыта"
-                  and cards.open_card_by_source(map_text, cards.ALERT_SOURCE_PREFIX + k))
+                  and cards.open_card_in(data, cards.ALERT_SOURCE_PREFIX + k))
 
 
 class Outcome:
@@ -313,14 +316,14 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
     chosen: dict = {}
 
     def decide(map_text: str) -> bool:
-        data = yaml.safe_load(map_text) or {}
-        found = cards.open_card_by_source(map_text, source)
+        data = chosen["data"] = yaml.safe_load(map_text) or {}
+        found = cards.open_card_in(data, source)
         if found:
             result.kind = "беклог" if found.get("status") == "беклог" else "повтор"
             result.card_id = found["id"]
             log_event(paths, result.kind, key, found["id"], watcher=watcher)
             return False
-        opened = open_keys_of(paths, map_text, watcher, key)
+        opened = open_keys_of(paths, data, watcher, key)
         ceiling = setting(f"ALERT_TASKS_PER_WATCHER_{watcher.upper().replace('-', '_')}",
                           setting("ALERT_TASKS_PER_WATCHER", "3"))
         if len(opened) >= int(ceiling):
@@ -337,9 +340,9 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
         chosen["line"] = line
         return True
 
-    def build(map_text: str) -> list:
-        data = yaml.safe_load(map_text) or {}
-        taken = cards.task_ids(data) | archive_ids(paths)
+    def build(_map_text: str) -> list:
+        # Тот же текст под тем же замком карты: разбор из decide годится.
+        taken = cards.task_ids(chosen["data"]) | archive_ids(paths)
         title = cards.без_ключей(intent.get("title") or key).strip()[:110] or key
         summary = build_summary(paths, watcher, intent.get("text") or title)
         prefix = cards.приставка_линии(chosen["line"])
@@ -363,16 +366,31 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
 
 # ── очередь отложенных намерений ───────────────────────────────────────────
 
+class QueueBusy(Exception):
+    """Замок очереди не взят за предел: держатель завис, а ждать его — встать всем."""
+
+
 class QueueLock:
-    """Короткий замок очереди: ничей другой, кроме писателей очереди."""
+    """Короткий замок очереди: под ним только чтение и запись файла очереди. 16.12 донос
+    держал его 63 мин, и за ним встали 124 зова; ожидание поэтому с пределом
+    ALERT_QUEUE_LOCK_WAIT_SEC, дальше — QueueBusy."""
 
     def __init__(self, paths: Paths) -> None:
         paths.queue_lock.parent.mkdir(parents=True, exist_ok=True)
         self.handle = open(paths.queue_lock, "a", encoding="utf-8")
+        self.wait = float(setting("ALERT_QUEUE_LOCK_WAIT_SEC", "30"))
 
     def __enter__(self):
-        fcntl.flock(self.handle, fcntl.LOCK_EX)
-        return self
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    self.handle.close()
+                    raise QueueBusy(f"замок очереди занят дольше {self.wait:g} с") from None
+                time.sleep(0.1)
 
     def __exit__(self, *_exc) -> None:
         self.handle.close()
@@ -407,47 +425,66 @@ def green_after(lines: list, key: str, stamp: str) -> bool:
 
 
 def drain(paths: Paths) -> dict:
+    """Донос очереди. Строки судятся ВНЕ замка очереди (каждая — разбор карты под замком
+    карты), а под ним только снимок и запись: 16.12 суд шёл под замком, и зовы стояли час.
+    Доносит один процесс: второй, увидев занятый замок доноса, уходит — строки донесёт тот."""
     stats = {"added": 0, "repeats": 0, "dropped": 0, "ceiling": 0, "left": 0, "reason": ""}
     if not paths.queue.exists() or paths.queue.stat().st_size == 0:
         return stats
-    wait = float(setting("ALERT_LOCK_WAIT_SEC", "5"))
+    paths.drain_lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(paths.drain_lock, "a", encoding="utf-8") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            stats["left"], stats["reason"] = len(queue_rows(paths)), "донос уже идёт"
+            return stats
+        return drain_held(paths, stats)
+
+
+def row_id(row: dict) -> tuple:
+    return row["key"], str(row.get("ts"))
+
+
+def drain_held(paths: Paths, stats: dict) -> dict:
     with QueueLock(paths):
         rows = queue_rows(paths)
         broken = len([x for x in paths.queue.read_text(encoding="utf-8").splitlines()
                       if x.strip()]) - len(rows)
-        if broken:
-            print(f"alert-task: в очереди {broken} строк без ключа пропущено", file=sys.stderr)
-        remaining, stopped = [], False
-        for row in rows:
-            if stopped:
-                remaining.append(row)
-                continue
-            key = row["key"]
-            if green_after(journal_lines(paths), key, str(row.get("ts"))):
-                log_event(paths, "снята-до-записи", key, watcher=row.get("watcher"))
-                stats["dropped"] += 1
-                continue
-            try:
-                outcome = process(paths, row, wait, "донесена")
-            except cards.LockBusy:
-                stopped, stats["reason"] = True, "лок карты занят"
-                remaining.append(row)
-                continue
-            except (yaml.YAMLError, OSError, cards.MapRefused) as error:
-                stopped, stats["reason"] = True, f"карта не принимает: {error}"
-                remaining.append(row)
-                continue
-            if outcome.kind == "донесена":
-                stats["added"] += 1
-            elif outcome.kind == "повтор":
-                stats["repeats"] += 1
-            elif outcome.kind == "потолок":
-                stats["ceiling"] += 1
-                say_ceiling(outcome)
-            else:
-                stats["dropped"] += 1
+    if broken:
+        print(f"alert-task: в очереди {broken} строк без ключа пропущено", file=sys.stderr)
+    wait = float(setting("ALERT_LOCK_WAIT_SEC", "5"))
+    lines = journal_lines(paths)
+    handled = set()
+    for row in rows:
+        key = row["key"]
+        if green_after(lines, key, str(row.get("ts"))):
+            log_event(paths, "снята-до-записи", key, watcher=row.get("watcher"))
+            stats["dropped"] += 1
+            handled.add(row_id(row))
+            continue
+        try:
+            outcome = process(paths, row, wait, "донесена")
+        except cards.LockBusy:
+            stats["reason"] = "лок карты занят"
+            break
+        except (yaml.YAMLError, OSError, cards.MapRefused) as error:
+            stats["reason"] = f"карта не принимает: {error}"
+            break
+        handled.add(row_id(row))
+        if outcome.kind == "донесена":
+            stats["added"] += 1
+        elif outcome.kind == "повтор":
+            stats["repeats"] += 1
+        elif outcome.kind == "потолок":
+            stats["ceiling"] += 1
+            say_ceiling(outcome)
+        else:
+            stats["dropped"] += 1
+    # Строки, легшие за время суда, и новое намерение того же ключа (свежее ts) остаются.
+    with QueueLock(paths):
+        remaining = [r for r in queue_rows(paths) if row_id(r) not in handled]
         store_queue(paths, remaining)
-        stats["left"] = len(remaining)
+    stats["left"] = len(remaining)
     return stats
 
 
@@ -476,6 +513,19 @@ def note_failure(paths: Paths, key: str, why: str) -> None:
 
 # ── команды ────────────────────────────────────────────────────────────────
 
+def queue_intent(paths: Paths, intent: dict, why: str) -> bool:
+    """Намерение — в очередь; False — замок очереди завис. Намерение тогда не ждёт его,
+    а уходит событием «замок-очереди-занят»: сторож позовёт снова следующим прогоном."""
+    try:
+        enqueue(paths, intent)
+        return True
+    except QueueBusy as busy:
+        log_event(paths, "замок-очереди-занят", intent["key"], why=f"{why}; {busy}",
+                  watcher=intent["watcher"])
+        print(f"отложено {intent['key']}: {busy}")
+        return False
+
+
 def command_raise(paths: Paths, args) -> int:
     key = args.key
     if called_from_session(paths):
@@ -486,18 +536,19 @@ def command_raise(paths: Paths, args) -> int:
     try:
         compact_journal(paths)
         drain(paths)
-    except (yaml.YAMLError, OSError, cards.MapRefused):
+    except (yaml.YAMLError, OSError, cards.MapRefused, QueueBusy):
         pass          # причину назовёт сам зов ниже, тем же отказом
     try:
         outcome = process(paths, intent, float(setting("ALERT_LOCK_WAIT_SEC", "5")), "заведена")
     except cards.LockBusy:
-        enqueue(paths, intent)
-        log_event(paths, "отложено", key, why="лок карты занят", watcher=intent["watcher"])
-        print(f"отложено {key}")
+        if queue_intent(paths, intent, "лок карты занят"):
+            log_event(paths, "отложено", key, why="лок карты занят", watcher=intent["watcher"])
+            print(f"отложено {key}")
         return DEFERRED
     except (yaml.YAMLError, OSError, cards.MapRefused) as error:
-        enqueue(paths, intent)
         why = f"карта не принимает: {error}"
+        if not queue_intent(paths, intent, why):
+            return DEFERRED
         log_event(paths, "отказ", key, why=why, watcher=intent["watcher"])
         note_failure(paths, key, why)
         board_say("тревога-не-заведена", f"{key}: {why}"[:200], 180)
@@ -587,7 +638,12 @@ def retire_alerts(paths: Paths) -> int:
 def command_drain(paths: Paths) -> int:
     compact_journal(paths)
     retired_count = retire_alerts(paths)
-    stats = drain(paths)
+    try:
+        stats = drain(paths)
+    except QueueBusy as busy:
+        log_event(paths, "замок-очереди-занят", "alert-task:drain", why=str(busy))
+        print(f"донос: {busy}")
+        return DEFERRED
     ceiling = f", потолок {stats['ceiling']}" if stats["ceiling"] else ""
     retired_tail = f", сторож снят {retired_count}" if retired_count else ""
     print(f"донос: донесено {stats['added']}, повторов {stats['repeats']}, "

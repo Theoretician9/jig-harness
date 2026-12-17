@@ -463,9 +463,12 @@ def keep_map(text: str, transitions: dict, defaults: dict) -> tuple[str, list]:
 
 
 def open_card_by_source(map_text: str, source: str) -> dict | None:
+    return open_card_in(yaml.safe_load(map_text) or {}, source)
+
+
+def open_card_in(data: dict, source: str) -> dict | None:
     """Открытая (не done/принято) карточка с этим источником либо None. Статус
     беклог — тоже открытая: решать за владельца, что с ней делать, нельзя."""
-    data = yaml.safe_load(map_text) or {}
     for line in data.get("lines") or []:
         for task in line.get("tasks") or []:
             if task.get("источник") == source and task.get("status") not in CLOSED_STATUSES:

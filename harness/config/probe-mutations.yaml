@@ -6101,7 +6101,7 @@
     - 's@    in_session = bool(os.environ.get("CLAUDE_CODE_SESSION_ID")) or @    in_session = False or @'
     - 's@if r.get("сторож") == watcher and r.get("ключ") and r\["ключ"\] != skip@if r.get("ключ") and r["ключ"] != skip@'
     - 's@        if len(opened) >= int(ceiling):@        if len(opened) > int(ceiling):@'
-    - 's@            if green_after(journal_lines(paths), key, str(row.get("ts"))):@            if False:@'
+    - 's@        if green_after(lines, key, str(row.get("ts"))):@        if False:@'
     - 's@== "открыта" or queued:@== "открыта":@'
     - 's@ Разобрать причину и починить. @ Разобрать причину. @'
     - 's@        store_queue(paths, remaining)@        store_queue(paths, [])@'
@@ -6117,7 +6117,7 @@
     - 's@    if state == "зелёное":@    if state != "нет":@'
     - 's@    if cards.key_state(journal_lines(paths), key) == "открыта"@    if True@'
     - 's@        title = cards.без_ключей(intent.get("title") or key).strip()@        title = (intent.get("title") or key).strip()@'
-    - 's@            and cards.open_card_by_source(map_text, cards.ALERT_SOURCE_PREFIX + k))@            )@'
+    - 's@            and cards.open_card_in(data, cards.ALERT_SOURCE_PREFIX + k))@            )@'
     мутация_случай:
     - 'п.1 зов из сессии — код 6'
     - 'п.5 потолок по сторожу, а не общий: чужой сторож заводит'
@@ -6543,8 +6543,8 @@
     - 's@        return refuse_session(paths, key, None)@        pass@'
     - 's@^            found.append(pid)$@            found.append(pid)\n        found.append(pid)@'
     - 's@^            found.append(pid)$@            found.append(pid) if pid == os.getppid() else None@'
-    - 's@            elif outcome.kind == "потолок":@            elif False:@'
-    - 's@^                say_ceiling(outcome)$@                pass@'
+    - 's@        elif outcome.kind == "потолок":@        elif False:@'
+    - 's@^            say_ceiling(outcome)$@            pass@'
     - 's@    ceiling = f", потолок {stats\[.ceiling.\]}" if stats\["ceiling"\] else ""@    ceiling = ""@'
     - 's@    return \[r for r in cards.parse_journal(lines) if isinstance(r.get("key"), str) and r\["key"\]\]@    return cards.parse_journal(lines)@'
     мутация_случай:
