@@ -288,6 +288,40 @@ case_check "10: оборванный ход поверх досуженного 
 past_run "$PD" "$S0" "$S1"
 case_check "10: контроль — досуженный ход зачитывается как прежде" "$S1 бета|гамма|код 0" "$(reuse "$PD" S1)"
 
+echo "── 11. БОЛЬНОЙ 19.12: зелёное очереди на ТОМ ЖЕ дереве и диапазоне не перегоняется ──"
+# Живой случай: поезд 02:00 19.12 (v0.21.35) судил 5fef7970..2514eda6 на runner 2000 с, а очередь
+# в 01:19–01:56 уже судила ровно этот диапазон на том же дереве 6867982c — 85 имён, все 74 прогона
+# поезда среди них, красных нет. Итог очереди — <журнал>/../merge-queue/итоги/*.json, поле «отчёт».
+queue_result() {  # $1=двор $2=sha_до $3=sha_после [$4=итог] [$5=красны_на_master JSON] [$6=возраст, ч]
+    local f="$1/лог/merge-queue/итоги/пачка-1.json"
+    mkdir -p "$(dirname "$f")"; : > "$1/лог/release-train.jsonl"
+    python3 -I - "$f" "$2" "$3" "$(git -C "$1/проект" rev-parse "$3^{tree}")" "${4:-слито}" "${5:-[]}" <<'PY'
+import json, sys
+f, before, after, tree, verdict, red_master = sys.argv[1:]
+report = {"итог": verdict, "sha_до": before, "sha_после": after, "дерево": tree, "красные": [],
+          "красны_на_master": json.loads(red_master), "выбор": ["альфа", "бета", "гамма"]}
+open(f, "w", encoding="utf-8").write(json.dumps({"отчёт": report, "вывод": ""}, ensure_ascii=False))
+PY
+    touch -d "-${6:-0} hours" "$f"
+}
+S2=$(sha "$PD" S2)
+queue_result "$PD" "$S0" "$S2"
+case_check "11: очередь судила S0..S2 — зачтён весь выбор" "$S2 альфа|бета|гамма|код 0" "$(reuse "$PD" S2)"
+train "$PD" S2
+case_check "11: gates.sh не зовётся" "" "$(calls "$PD")"
+case_check "11: запись хода: зачтено=3 выбрано=3" "есть" "$(has 'запись: зачтено=3 выбрано=3')"
+queue_result "$PD" "$S0" "$S2" слито '["гамма"]'
+case_check "11: красная и на master не зачитывается" "$S2 альфа|бета|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S1" "$S2"
+case_check "11: другой sha_до (другой диапазон) — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S1"
+case_check "11: другой sha_после (другое дерево) — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S2" вернули
+case_check "11: итог не «слито» — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+queue_result "$PD" "$S0" "$S2" слито '[]' 25
+case_check "11: итог старше повтор_зелёных_ч — зачёта нет" "|код 0" "$(reuse "$PD" S2)"
+rm -rf "$PD/лог/merge-queue"
+
 [ "$CASES_PATHS" -gt 0 ] || { echo "FAIL: ни одного случая"; exit 1; }
 [ "$CASES_FAILED" -gt 0 ] && printf '%s\n' "$OUT" | tail -5 | sed 's/^/      последний ход: /'
 echo "SELFTEST: $([ "$CASES_FAILED" = 0 ] && echo зелёный || echo КРАСНЫЙ) ($CASES_PATHS проверок, неудач $CASES_FAILED)"

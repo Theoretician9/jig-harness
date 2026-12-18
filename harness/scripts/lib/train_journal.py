@@ -10,6 +10,7 @@ CLI для publish.sh:
     печатает «тег|sha проекта|sha пакета|связь»; код 1 — прошлого выпуска нет
   train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
+    зачитывает и итог очереди (<журнал>/../merge-queue/итоги), слившей ровно <прошлый>..<срез>
 
 CLI среза поезда (release-train.py зовёт cut_slice прямо):
   train_journal.py cut <журнал> <проект> <пакет> [<sha пакета>]
@@ -275,6 +276,26 @@ def gate_verdicts(log: Path) -> tuple[set[str], set[str]]:
     return green, red
 
 
+def queue_green(results: Path, project: Path | str, past: str, cut: str, hours: float) -> set[str]:
+    """Зелёные выбора очереди, слившей ровно past..cut на дереве среза: поезд судил бы то же самое.
+
+    19.12 поезд v0.21.35 гнал 2000 с то, что очередь за 4 мин до среза отсудила на том же дереве и
+    диапазоне. Красные, прощённые как «красны и на master», не зачитываются: у копии карантина нет."""
+    tree = git(project, "rev-parse", f"{cut}^{{tree}}")
+    for path in results.glob("*.json"):
+        try:  # очередь сама убирает итоги: файл может пропасть между glob и чтением
+            if datetime.now().timestamp() - path.stat().st_mtime > hours * 3600:
+                continue
+            report = json.loads(path.read_text(encoding="utf-8"))["отчёт"]
+            if (report["итог"], report["sha_до"], report["sha_после"], report["дерево"]) != ("слито", past, cut, tree):
+                continue
+            red = set(report.get("красные") or []) | set(report.get("красны_на_master") or [])
+            return {str(n) for n in report.get("выбор") or [] if n not in red}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return set()
+
+
 def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
           names: list[str]) -> tuple[str, list[str]] | None:
     """Зелёное прошлых ходов того же прошлого выпуска, не задетое сдвигом: судится прошлым итогом.
@@ -283,8 +304,9 @@ def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
     красные, и журнал его хода уже не несёт прежних зелёных — цепочка повторов иначе стала бы
     полным прогоном. Имя, замеченное (зелёным или красным) в более новом ходе, из старого не берётся.
     Ход без вердикта выбора (оборван, не дошёл) не судит: его «ПЛОХО (код 2)» — обрыв, не красное."""
-    credited: dict[str, str] = {}
-    open_names = list(names)
+    from_queue = queue_green(journal.parent / "merge-queue" / "итоги", root, past, cut, hours)
+    credited: dict[str, str] = {name: cut for name in names if name in from_queue}
+    open_names = [name for name in names if name not in credited]
     for row in reversed(rows(journal)):
         data = row["data"]
         gates = Path(str(data.get("журнал_ворот") or ""))
