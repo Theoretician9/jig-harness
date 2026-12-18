@@ -915,7 +915,7 @@ def unit_queue(tmp: Path):
 
 def unit_plan(queue, names: list):
     """remote_plan на заданном выборе: pick_checks подменён, остальное — как у очереди."""
-    queue.pick_checks = lambda where, spans: list(names)
+    queue.pick_checks = lambda where, spans, direct=False: list(names)
     ctx = types.SimpleNamespace(gates_timeout=60, project=ROOT)
     return queue.remote_plan(ctx, ROOT, ["a..b"], "")
 

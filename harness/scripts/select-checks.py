@@ -50,7 +50,7 @@
 каком режиме; прежний ключ `очередь_без_входов:` (имена проверок) в конфиге копии значит то же.
 
     select-checks.py --диапазон A..B [--диапазон C..D …] [--имена] [--поезд]
-    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--живое] [--читатели-имена]
+    select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--живое] [--читатели-имена] [--прямые]
     select-checks.py --selftest
 
 Код 0 — выбор готов (пустой выбор — пустая строка); при отказе правила 4 в stderr строка
@@ -300,7 +300,19 @@ RULES = (
 )
 
 
-def first_reason(check: Check, files: list, inputs: dict):
+# Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб. «Кто зовёт» и
+# входы механизма сюда не входят — они дают основную массу выбора.
+DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы проб"))
+
+
+def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
+    if direct:
+        # Прямое правило ищется по ВСЕМ файлам: файл с непрямой связью не заслоняет прямую.
+        for label, rule in DIRECT_RULES:
+            for f in files:
+                if rule(check, f, inputs):
+                    return label, f
+        return None
     for f in files:
         narrow = f == GATES and inputs["gates_narrow"]
         for label, rule in (DECLARATION_RULES if narrow else RULES):
@@ -309,7 +321,7 @@ def first_reason(check: Check, files: list, inputs: dict):
     return None
 
 
-def select(checks: list, files: list, always_all: list, inputs: dict, heavy: bool) -> list:
+def select(checks: list, files: list, always_all: list, inputs: dict, heavy: bool, direct: bool = False) -> list:
     """Строки (проверка, правило, файл) в порядке gates.sh."""
     regular = [c for c in checks if heavy or not c.heavy]
     # Пробу, названную в данных судьёй узла, выбрал человек, а не догадка правил: тяжесть её не
@@ -317,7 +329,7 @@ def select(checks: list, files: list, always_all: list, inputs: dict, heavy: boo
     pool = [c for c in checks if c in regular or check_file(c.words) in inputs["probes"]]
     rows = []
     for check in pool:
-        reason = first_reason(check, files, inputs)
+        reason = first_reason(check, files, inputs, direct)
         if reason:
             rows.append((check, *reason))
     return rows
@@ -617,7 +629,8 @@ def off_train_names(train_data: dict, known: set) -> set:
 
 
 def run(root: Path, files: list, heavy: bool, train: bool = False,
-        live: bool = False, spans: list | None = None, name_readers: bool = False) -> list:
+        live: bool = False, spans: list | None = None, name_readers: bool = False,
+        direct: bool = False) -> list:
     train = train or live
     gates_text = (root / GATES).read_text(encoding="utf-8")
     checks = parse_checks(gates_text)
@@ -659,7 +672,7 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     keys_of = {f: changed_keys(root, spans, f) for f in files if f in by_key}
     inputs["read_by"] = reads_of(root, checks, files, inputs["calls"], set(always_all), skip, ceiling, keys_of,
                                  name_readers)
-    rows = select(checks, files, always_all, inputs, heavy and not train)
+    rows = select(checks, files, always_all, inputs, heavy and not train, direct)
     if not train:
         return rows
     quiet = off_train_names(train_data, {c.name for c in checks})
@@ -702,13 +715,14 @@ def cli(argv: list) -> int:
     parser.add_argument("--поезд", dest="train", action="store_true")
     parser.add_argument("--живое", dest="live", action="store_true")
     parser.add_argument("--читатели-имена", dest="name_readers", action="store_true")
+    parser.add_argument("--прямые", dest="direct", action="store_true")
     parser.add_argument("--корень", dest="root", default=str(ROOT))
     args = parser.parse_args(argv)
     root = Path(args.root)
     try:
         files = args.files if args.files is not None else changed_files(root, args.spans)
         rows = run(root, files, args.heavy, args.train, args.live, args.spans,
-                    args.name_readers)
+                    args.name_readers, args.direct)
     except (LookupError, subprocess.CalledProcessError) as err:
         print(f"select-checks: {err}", file=sys.stderr)
         return 2
@@ -910,7 +924,18 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
     graph_table = cli_in(root, "--файлы", "scripts/alpha-deep.sh")
     own_inputs = cli_in(own, "--файлы", "data/alpha-1.json", "--имена")
     own_file = cli_in(own, "--файлы", "scripts/alpha.py", "--имена")
+    direct = cli_in(root, "--файлы", "scripts/alpha_lib.py", "scripts/beta.sh", "data/alpha-1.json",
+                    "scripts/lib/door.py", "--имена", "--прямые")
+    direct_table = cli_in(root, "--файлы", "scripts/alpha_lib.py", "scripts/alpha.py", "--прямые")
     return [
+        # 18.12: пачка из одной ветки шла на runner 55–57 мин — «кто зовёт» и входы механизма
+        # тянули 30–80 проверок. Хакатон судит только пробы своего коммита.
+        ("БОЛЬНОЙ: --прямые — только файл проверки, самотест и входы проб, без «кто зовёт» и входов механизма",
+         direct.returncode == 0 and direct.stdout.strip() == "бета|дельта|тяжёлая проба двери"),
+        ("БОЛЬНОЙ: --прямые — прямое правило ищется по всем файлам: альфа по своему файлу, а не "
+         "«кто зовёт» первого файла",
+         direct_table.returncode == 0
+         and direct_table.stdout.strip() == "альфа ← файл проверки ← scripts/alpha.py"),
         # 21.11.2026: «обновление» и «население кода» выбирались входами scripts/** на каждую
         # подачу очереди — 950–2100 с дважды; без своих файлов их судит ночь.
         ("БОЛЬНОЙ: прежний ключ очередь_без_входов — проверку входы механизма не выбирают",

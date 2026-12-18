@@ -225,6 +225,39 @@ def case_guards(tmp: Path) -> None:
     mq.check("е: соседняя ветка слита", (0, "b-быстро\n"), (res[names[1]][0], s.read("b.txt")))
 
 
+def case_guards_direct(tmp: Path) -> None:
+    """ж1) хакатон, ветка с рычагом — прежний путь, но ворота только по прямым пробам ветки."""
+    # 18.12: пачка из одной ветки шла на runner 55–57 мин — «кто зовёт» и входы механизма тянули
+    # 30–80 проверок; хакатон судит pre-commit и пробы самого коммита.
+    # Поломка: прежний путь зовёт select-checks без --прямые — в выборе и «проба-узла» (кто зовёт
+    # node_lib.py).
+    # Поломка: рычаг ведёт ветку быстрым путём — pre-commit стенда не звана.
+    print("ж1) рычаг хакатона: pre-commit + только прямые пробы ветки")
+    s = stand(tmp, "ж1", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    branch, where = s.tree("gdd1")
+    s.change(where, "harness/config/modes.yaml", "режимы: {}\n")
+    s.change(where, "scripts/node_lib.py", "def verdict():\n    return 0  # правка\n")
+    s.change(where, "scripts/probe_other.py", "print('вторая, правка')\n")
+    res = mq.submit_batch(s, "ж1", [branch])
+    mq.check("ж1: код 0, путь прежний", (0, False), (res[branch][0], path_of(res, branch) == FAST_PATH))
+    mq.check("ж1: pre-commit стенда звана", True, len(s.gate_blocks()) >= 1)
+    mq.check("ж1: gates.sh только с прямой пробой ветки", ["проба-вторая"], only_calls(s))
+
+
+def case_fast_direct_later_file(tmp: Path) -> None:
+    """ж2) быстрый путь: файл с непрямой связью раньше в списке не заслоняет файл своей пробы."""
+    # Поломка: judge_direct берёт выбор без --прямые и фильтрует строки — у «проба-узла» первым
+    # правилом стоит «кто зовёт ← scripts/node_lib.py», и прямая проба выпадает из выбора.
+    print("ж2) быстрый путь: node_lib.py раньше probe_node.py — проба-узла выбрана")
+    s = stand(tmp, "ж2", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    branch, where = s.tree("fdl1")
+    s.change(where, "scripts/node_lib.py", "def verdict():\n    return 0  # правка\n")
+    s.change(where, "scripts/probe_node.py", s.read("scripts/probe_node.py") + "# правка\n")
+    res = mq.submit_batch(s, "ж2", [branch])
+    mq.check("ж2: код 0, путь «хакатон»", (0, FAST_PATH), (res[branch][0], path_of(res, branch)))
+    mq.check("ж2: gates.sh с прямой пробой ветки", ["проба-узла"], only_calls(s))
+
+
 
 FAST_ANCHOR = 'entry.report.fields["путь"] = "хакатон"\n'
 CRASH_MARK = "проба-быстрый-упал"
@@ -399,7 +432,8 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
                  (len(why), any("очередь слияния" in text and branch in text for text in why)))
 
 
-CASES = (case_module, case_fast_green, case_fast_red, case_off, case_product, case_guards,
+CASES = (case_module, case_fast_green, case_fast_red, case_off, case_product, case_guards, case_guards_direct,
+         case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 
 

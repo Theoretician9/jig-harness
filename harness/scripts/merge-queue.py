@@ -754,17 +754,17 @@ def run_pre_commit(where: Path, env: dict, report: Report) -> None:
         raise Stop(3, "ворота красные")
 
 
-def pick_checks(where: Path, spans: list) -> list[str]:
+def pick_checks(where: Path, spans: list, direct: bool = False) -> list[str]:
     """Имена проверок, задетых правками всех диапазонов, — одним вызовом select-checks.py с
     диапазонами: порядок gates.sh выходит сам, а узкие правила (ключи файла ключей, строки
     объявлений gates.sh) видят дифф, которого у списка файлов нет. LookupError — выбор не получен."""
-    names, readers, _ = pick_with_readers(where, spans)
+    names, readers, _ = pick_with_readers(where, spans, direct)
     for line in readers:
         say(line)
     return names
 
 
-def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str], set | None]:
+def pick_with_readers(where: Path, spans: list, direct: bool = False) -> tuple[list[str], list[str], set | None]:
     """Выбор pick_checks, строки «читатели:» — файлы, которые выбор отдал полному прогону, — и
     имена их читателей. None: строки имён к каждому отказу нет (выбор старого вида) — читателей
     не назвать."""
@@ -778,7 +778,8 @@ def pick_with_readers(where: Path, spans: list) -> tuple[list[str], list[str], s
         return [], [], set()
     picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
                              "--имена", "--читатели-имена",
-                             *(arg for span in spans for arg in ("--диапазон", span))],
+                             *(arg for span in spans for arg in ("--диапазон", span)),
+                             *(["--прямые"] if direct else [])],
                             capture_output=True, text=True, errors="replace")
     if picked.returncode:
         raise LookupError(picked.stderr.strip())
@@ -873,12 +874,12 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
 
 def run_selection(where: Path, spans: list, env: dict, report: Report, project: Path,
                   heartbeat=lambda: None, picked: list | None = None,
-                  yield_now=lambda: False, package: Path | None = None) -> None:
+                  yield_now=lambda: False, package: Path | None = None, direct: bool = False) -> None:
     """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве (picked — уже названные
     имена: выбор не считается второй раз).
     Пустой выбор gates.sh не зовёт: `--только ""` боевой gates.sh не принимает."""
     try:
-        names = pick_checks(where, spans) if picked is None else picked
+        names = pick_checks(where, spans, direct) if picked is None else picked
     except LookupError as error:
         report.fields.update(причина="нет выбора", ступень="выбор")
         raise Stop(3, f"выбор проверок не получен: {error}")
@@ -1052,7 +1053,7 @@ def remote_plan(ctx: Context, where: Path, spans: list, same: str) -> Plan | Non
     """Что отправить на runner; None — отправлять нечего или выбор не получен (тогда всё идёт
     нынешним путём, и он сам скажет про выбор на своём месте)."""
     try:
-        names = pick_checks(where, spans)
+        names = pick_checks(where, spans, direct_only(ctx))
         here_names = runner_here_names()
     except LookupError:
         return None
@@ -1315,7 +1316,7 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
     # коммиты иначе попадали бы в выбор ветки.
     try:
         run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,
-                      lambda: release_waits(ctx) or cancelled(), ctx.slot_package)
+                      lambda: release_waits(ctx) or cancelled(), ctx.slot_package, direct_only(ctx))
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
@@ -3197,13 +3198,24 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
             send_back(ctx, entry, info, "хвост")
 
 
+def hackathon_values(ctx: Context) -> dict:
+    """Конфиг, по которому судится режим хакатона для проекта очереди."""
+    machine = config.из_файла(f"{config.корень_машины()}/install.conf").get("PROJECT_DIR", "").rstrip("/")
+    own = bool(machine) and os.path.realpath(ctx.project) == os.path.realpath(machine)
+    return hackathon.machine_values() if own else config.из_файла(config.путь_harness_conf())
+
+
+def direct_only(ctx: Context) -> bool:
+    """Хакатон на всю копию и правило слияния «сразу»: ворота ветки — pre-commit и её прямые пробы."""
+    return (hackathon is not None and hackathon.covers(None, hackathon_values(ctx))
+            and hackathon.rule("слияние") == "сразу")
+
+
 def fast_judge(ctx: Context):
     """Судья быстрого пути: правило слияния «сразу», режим действует на пути, рычагов хакатона нет.
     Проект машины судится по конфигу МАШИНЫ: окружение не включает режим на настоящем master (И-2).
     Иной проект (стенд) — по конфигу, что читает очередь: живой хакатон машины на него не действует."""
-    machine = config.из_файла(f"{config.корень_машины()}/install.conf").get("PROJECT_DIR", "").rstrip("/")
-    own = bool(machine) and os.path.realpath(ctx.project) == os.path.realpath(machine)
-    values = hackathon.machine_values() if own else config.из_файла(config.путь_harness_conf())
+    values = hackathon_values(ctx)
     # Сначала «режим действует»: правила режима (modes.yaml) читаются, только когда он включён —
     # каталог механизма без modes.yaml (стенд runner) без хакатона идёт прежним путём, а не падает.
     return lambda paths: (hackathon.covers(paths, values) and hackathon.rule("слияние") == "сразу"
@@ -3273,7 +3285,7 @@ def judge_direct(ctx: Context, entry: Entry, base: str) -> None:
                 fields.update(причина="не развёрнута", ступень="выбор")
                 raise Stop(3, f"ворота не запущены: ветка не развёрнута: {checkout.stderr.strip()}")
             picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
-                                     "--диапазон", f"{base}..{tip}"],
+                                     "--диапазон", f"{base}..{tip}", "--прямые"],
                                     capture_output=True, text=True, errors="replace")
             if picked.returncode:
                 fields.update(причина="нет выбора", ступень="выбор")

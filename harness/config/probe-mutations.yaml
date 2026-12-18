@@ -14724,7 +14724,7 @@
     доказательство: env MQ_CASES=case_sel_by_key python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@\*(arg for span in spans for arg in ("--диапазон", span))\]@"--файлы", *dict.fromkeys(files)]@'
+    - 's@\*(arg for span in spans for arg in ("--диапазон", span)),$@"--файлы", *dict.fromkeys(files),@'
     мутация_случай:
     - 'Ш3: код 0, выбор — только проба-узла'
   # Память итогов master: не прогнанное на master не записано, итог живёт срок с узнавания.
