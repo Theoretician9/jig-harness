@@ -12,10 +12,12 @@
 #     пишет только диспетчер и только для чата владельца. Голос ложится файлом
 #     ПОСЛЕ расшифровки (mtime позже имени до 163 с) — время сообщения:
 #     max(имя, mtime). Команда боту и ответ панели в inbox.jsonl есть, файла нет.
-#   ответ — строка $LOG_DIR/tg_out.jsonl с iz_sessii=true (пишется ПОСЛЕ
+#   ответ — строка $LOG_DIR/tg_out.jsonl с from_session=true (пишется ПОСЛЕ
 #     доставки) или метка $LOG_DIR/last_report (ставится после доставки текста
 #     И файла из сессии; файл в tg_out.jsonl не попадает). Отказ — строка
-#     tg_failures.log, ответом не считается; строка демона (iz_sessii=false) — тоже.
+#     tg_failures.log, ответом не считается; строка демона (from_session=false) — тоже.
+#     Строки до переименования полей несут iz_sessii — журнал не переписывается
+#     (И-1), поэтому старое имя читается наравне с новым.
 #     Короткая квитанция-обещание («…ответ следом») — тоже не ответ: признаки и
 #     предел длины в harness/config/channel-reply.yaml, путь — CHANNEL_REPLY_MARKERS.
 #   жёлтый режим — ключи harness.conf CHANNEL_REPLY_YELLOW_FROM (ГГГГ-ММ-ДД),
@@ -121,8 +123,11 @@ owner_msg() {
     esac
 }
 
-reply()  { printf '{"ts":"%s","uroven":"","iz_sessii":true,"text":"ответ"}\n'  "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
-daemon() { printf '{"ts":"%s","uroven":"","iz_sessii":false,"text":"тревога"}\n' "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
+reply()  { printf '{"ts":"%s","level":"","from_session":true,"text":"ответ"}\n'  "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
+daemon() { printf '{"ts":"%s","level":"","from_session":false,"text":"тревога"}\n' "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
+# Строки, записанные до переименования полей (uroven, iz_sessii).
+legacy_reply()  { printf '{"ts":"%s","uroven":"","iz_sessii":true,"text":"ответ"}\n'  "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
+legacy_daemon() { printf '{"ts":"%s","uroven":"","iz_sessii":false,"text":"тревога"}\n' "$(iso "$1")" >> "$T/log/tg_out.jsonl"; }
 refused() {
     printf '{"ts":"%s","script":"tg_send","why":"API не подтвердил доставку","api":"","sent_parts":0,"total_parts":1}\n' \
         "$(iso "$1")" >> "$T/log/tg_failures.log"
@@ -161,6 +166,13 @@ reply $((NOW - 200))
 out=$(run_hook)
 verdict "$(is "$(rc)" 0)" "(б) ответ доставлен после сообщения — код 0" "код $(rc), stderr: $out"
 
+# (б4) старая строка журнала (iz_sessii=true, до переименования) — тоже ответ
+new_stand
+owner_msg $((NOW - 300))
+legacy_reply $((NOW - 200))
+out=$(run_hook)
+verdict "$(is "$(rc)" 0)" "(б4) старая строка iz_sessii=true после сообщения — ответ, код 0" "код $(rc), stderr: $out"
+
 # (б2) ответ ФАЙЛОМ: в tg_out.jsonl не пишется, остаётся только last_report
 new_stand
 owner_msg $((NOW - 300))
@@ -187,7 +199,13 @@ new_stand
 owner_msg $((NOW - 300))
 daemon $((NOW - 200))
 out=$(run_hook)
-verdict "$(is "$(rc)" 2)" "(в2) после сообщения только весть демона (iz_sessii=false) — код 2" "код $(rc)"
+verdict "$(is "$(rc)" 2)" "(в2) после сообщения только весть демона (from_session=false) — код 2" "код $(rc)"
+
+new_stand
+owner_msg $((NOW - 300))
+legacy_daemon $((NOW - 200))
+out=$(run_hook)
+verdict "$(is "$(rc)" 2)" "(в3) после сообщения только старая весть демона (iz_sessii=false) — код 2" "код $(rc)"
 
 # ── (г) антиповтор ─────────────────────────────────────────────────────────
 new_stand
@@ -356,7 +374,7 @@ verdict "$(printf '%s' "$mout" | grep -q 'без ответа: 1 из 5' && echo
 # отправила квитанцию ниже, ответ по сути остался в терминале, хук промолчал.
 PROMISE='Принял: проверяю, работает ли прополка карты (последний запуск и результат). Ответ коротко следом.'
 say() {  # $1 = эпоха доставки, $2 = текст исходящего смены
-    python3 -c 'import json, sys; print(json.dumps({"ts": sys.argv[1], "uroven": "", "iz_sessii": True, "text": sys.argv[2]}, ensure_ascii=False))' \
+    python3 -c 'import json, sys; print(json.dumps({"ts": sys.argv[1], "level": "", "from_session": True, "text": sys.argv[2]}, ensure_ascii=False))' \
         "$(iso "$1")" "$2" >> "$T/log/tg_out.jsonl"
 }
 chars() { python3 -c 'import sys; print(len(sys.argv[1]))' "$1"; }

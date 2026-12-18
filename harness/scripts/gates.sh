@@ -731,6 +731,9 @@ done
 проверка "коды двери отправки" bash scripts/test_tg_send_door_codes.sh
 проверка "маршрут двери канала" bash scripts/test_tg_send_route.sh
 проверка "статус словами с картой" bash scripts/test_tg_send_status_text.sh
+проверка "разборщик отчётов" bash scripts/test_report_digest.sh
+проверка "сводка картинкой" python3 scripts/test_digest_picture.py
+проверка "виды канала" python3 scripts/lib/channel_kinds.py --selftest
 проверка "эталон обновления" python3 scripts/test_update_etalon_text.py
 # Пробы боевых путей, которых не звал никто («население кода» 19.11.2026): строка аккаунта,
 # файл истории захода мутаций, судья служебных путей. Все на своих стендах, вместе секунды.

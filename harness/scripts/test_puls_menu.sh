@@ -2,15 +2,20 @@
 #
 # test_puls_menu.sh — проба команды /puls в меню бота.
 #
-# /puls отвечает сообщением с кнопкой web_app «Живая карта». Кнопку собирает ОДИН
-# источник — live_map_button() в status_widget.py (через --live-map-markup);
+# /puls отвечает сводкой картинкой (художник scripts/digest-picture.py --по-запросу,
+# дверь tg_send.sh --photo) с кнопкой web_app «Живая карта» под ней. Кнопку собирает
+# ОДИН источник — live_map_button() в status_widget.py (через --live-map-markup);
 # диспетчер разметку не дублирует. В групповом чате (id с «-») и без https-панели
-# кнопки нет: ответ текстом, что карта открывается только в личке.
+# кнопки нет. Художник не ответил — прежний ответ: текст с кнопкой или слово, что
+# карта открывается только в личке; кнопка «Живая карта» не теряется.
 #
 # Работает НАСТОЯЩИЙ tg-dispatcher.sh на подставном Bot API (образец —
 # test_hackathon_menu.sh): свой HTTP-сервер на localhost, свои конфиги, свой
 # PROJECT_DIR со ссылкой scripts на настоящие скрипты, свой tmux первым в PATH.
-# Сервер пишет исходящие в файл «чат<TAB>текст<TAB>reply_markup».
+# Сервер пишет исходящие в файл «чат<TAB>текст или подпись<TAB>reply_markup<TAB>метод»;
+# форма — urlencoded или multipart (картинка). Художник — настоящий, на стендовом
+# digest.json; путь к нему диспетчер берёт из DIGEST_PICTURE (дверь случая «художника
+# нет»), карточки он пишет подставному писателю (DIGEST_ALERT_TASK).
 #
 #   bash scripts/test_puls_menu.sh
 # Код возврата: 0 — зелёная, 1 — красная.
@@ -81,9 +86,20 @@ import json
 import sys
 import time
 import urllib.parse
+from email.parser import BytesParser
+from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 port, updates, acks, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+
+
+def form_fields(content_type, body):
+    """Поля формы: urlencoded (текст) или multipart (sendPhoto); байты файла не берутся."""
+    if content_type.startswith("multipart/form-data"):
+        msg = BytesParser(policy=HTTP).parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode() + body)
+        return {part.get_param("name", header="content-disposition"): part.get_payload(decode=True).decode("utf-8")
+                for part in msg.iter_parts() if part.get_filename() is None}
+    return {k: v[0] for k, v in urllib.parse.parse_qs(body.decode()).items()}
 
 
 def available(offset):
@@ -103,18 +119,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        form = urllib.parse.parse_qs(self.rfile.read(length).decode())
+        form = form_fields(self.headers.get("Content-Type", ""), self.rfile.read(length))
         if self.path.endswith("/getUpdates"):
-            rows = available(int((form.get("offset") or ["0"])[0]))
+            rows = available(int(form.get("offset") or "0"))
             if not rows:
                 time.sleep(1)
             self.reply({"ok": True, "result": rows})
             return
-        chat = (form.get("chat_id") or [""])[0]
-        text = (form.get("text") or [""])[0].replace("\n", "⏎")
-        markup = (form.get("reply_markup") or [""])[0]
+        method = self.path.rsplit("/", 1)[-1]
+        chat = form.get("chat_id", "")
+        text = (form.get("text") or form.get("caption") or "").replace("\n", "⏎")
+        markup = form.get("reply_markup", "")
         with open(acks, "a", encoding="utf-8") as fh:
-            fh.write(f"{chat}\t{text}\t{markup}\n")
+            fh.write(f"{chat}\t{text}\t{markup}\t{method}\n")
         self.reply({"ok": True, "result": {"message_id": 1}})
 
     do_GET = do_POST
@@ -156,10 +173,28 @@ PANEL_URL="$2"
 CEOF
 }
 
-start_dispatcher() {
-    PATH="$T/bin:$PATH" HARNESS_PANEL_STATE="$S/panel" PANEL_STATE_DIR="$S/panel" \
+# Подставной писатель карточек художника: карточки стенда не идут в карту.
+cat > "$T/bin/alert-task" <<WEOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$S/writer.log"
+WEOF
+chmod +x "$T/bin/alert-task"
+
+# digest.json стенда — свежий (ts сейчас), в формате report-digest.py: старый дал бы
+# карточку «данные на ЧЧ:ММ», а это не предмет пробы меню.
+write_digest() {
+    jq -n --arg ts "$(date -Iseconds)" '{ts: $ts, v: 1, "окно_ч": 24,
+        "сделано": [{id: "hr.proba", title: "Проба меню пульса"}], "идёт": [], "ждёт_владельца": [],
+        "аварии": [], "здоровье": {"диск_проц": null, "нагрузка": 0.5, "лимит": "нет",
+        "ворота": "зелёные", "мёртвых_демонов": 0, "токены_сутки_k": null},
+        "канал": {"в_чат": {}, "под_капот": {}, "квитанции": 0, hidden_alarm: {"найдено": 0, "переслано": 0}},
+        "битых": 0}' > "$S/panel/digest.json"
+}
+
+start_dispatcher() {  # доводы — добавочное окружение диспетчера (имя=значение)
+    env PATH="$T/bin:$PATH" HARNESS_PANEL_STATE="$S/panel" PANEL_STATE_DIR="$S/panel" \
     HARNESS_INSTALL_CONF="$S/install.conf" HARNESS_CONF="$S/harness.conf" LOG_DIR="$S/log" \
-    PANEL_NO_SUDO=1 TG_API_BASE="http://127.0.0.1:$port" \
+    PANEL_NO_SUDO=1 TG_API_BASE="http://127.0.0.1:$port" DIGEST_ALERT_TASK="$T/bin/alert-task" "$@" \
         setsid nohup bash "$DISPATCHER" > "$S/dispatcher.out" 2>&1 < /dev/null &
     PID_DISP=$!
     disown "$PID_DISP"
@@ -188,7 +223,22 @@ show_stand() {
     echo "    --- исходящие (хвост) ---"; tail -4 "$S/acks" 2>/dev/null | cut -c1-200 | sed 's/^/    /'
 }
 
-# ═══ 3. личка + https-панель: кнопка web_app ═══
+# Ответы в чат $1 после последнего send, по методу $2 (sendPhoto / sendMessage).
+answers_by() { answers "$1" | awk -F'\t' -v m="$2" '$4==m'; }
+# Ответ — сообщение или картинка; реакция на слово владельца (setMessageReaction) — не ответ.
+answer_count() { answers "$1" | awk -F'\t' '$4=="sendPhoto" || $4=="sendMessage"' | wc -l | tr -d ' '; }
+photo_has() {  # $1 = чат, $2 = регулярка по строке картинки
+    local got; got=$(answers_by "$1" sendPhoto); [ -n "$got" ] && grep -Eq "$2" <<< "$got"
+}
+photo_without_button() {  # картинка пришла, и ни в одной строке картинки нет web_app
+    local got; got=$(answers_by "$1" sendPhoto); [ -n "$got" ] && ! grep -q 'web_app' <<< "$got"
+}
+# Ответ на /puls уходит в фоне: «одна картинка и ничего больше» судится после паузы.
+settle() { sleep 3; }
+NO_ARTIST="$T/net-hudozhnika.py"
+write_digest
+
+# ═══ 3. личка + https-панель: картинка с кнопкой web_app ═══
 echo "— /puls в личке, панель на https"
 write_conf "$PRIVATE" "$PANEL"
 start_dispatcher
@@ -196,10 +246,14 @@ case_check "условие создано: диспетчер стартовал
     "$(yes_no wait_for "$WAIT_S" journal_has 'старт: слушаю чат')"
 F0=$CASES_FAILED
 send "$PRIVATE" "/puls"
-case_check "ответ несёт web_app на <панель>/puls" да \
-    "$(yes_no wait_for "$WAIT_S" answer_has "$PRIVATE" 'web_app.*panel\.example\.test/puls')"
-case_check "кнопка названа «Живая карта»" да \
-    "$(yes_no answer_has "$PRIVATE" 'Живая карта')"
+case_check "п.1: ответ — картинка (sendPhoto)" да \
+    "$(yes_no wait_for "$WAIT_S" photo_has "$PRIVATE" '.')"
+case_check "п.1: под картинкой web_app на <панель>/puls" да \
+    "$(yes_no photo_has "$PRIVATE" 'web_app.*panel\.example\.test/puls')"
+case_check "п.1: кнопка названа «Живая карта»" да "$(yes_no photo_has "$PRIVATE" 'Живая карта')"
+settle
+case_check "п.1: ответ один, и это картинка — прежнего текста следом нет" "1 1" \
+    "$(answer_count "$PRIVATE") $(answers_by "$PRIVATE" sendPhoto | wc -l | tr -d ' ')"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
 # ═══ 4. личка без https-панели ═══
@@ -207,12 +261,25 @@ echo "— /puls в личке, панель не на https"
 F0=$CASES_FAILED
 write_conf "$PRIVATE" ""
 send "$PRIVATE" "/puls"
-case_check "ответ текстом: карта открывается только в личке" да \
-    "$(yes_no wait_for "$WAIT_S" answer_has "$PRIVATE" 'только в личке')"
-case_check "кнопки в ответе нет" нет "$(yes_no answer_has "$PRIVATE" 'web_app')"
+case_check "картинка пришла, кнопки под ней нет (панель не на https)" да \
+    "$(yes_no wait_for "$WAIT_S" photo_without_button "$PRIVATE")"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
-# ═══ 5. групповой чат ═══
+# ═══ 5. художника нет — прежний ответ с кнопкой ═══
+echo "— /puls в личке, художник недоступен (DIGEST_PICTURE на несуществующий файл)"
+F0=$CASES_FAILED
+stop_dispatcher
+write_conf "$PRIVATE" "$PANEL"
+start_dispatcher DIGEST_PICTURE="$NO_ARTIST"
+case_check "условие создано: диспетчер перезапущен с DIGEST_PICTURE=$NO_ARTIST" да \
+    "$(yes_no wait_for "$WAIT_S" journal_has 'старт: слушаю чат')"
+send "$PRIVATE" "/puls"
+case_check "п.3: прежний ответ текстом несёт web_app на <панель>/puls" да \
+    "$(yes_no wait_for "$WAIT_S" answer_has "$PRIVATE" 'web_app.*panel\.example\.test/puls.*sendMessage$')"
+case_check "п.3: кнопка «Живая карта» не потерялась" да "$(yes_no answer_has "$PRIVATE" 'Живая карта')"
+[ "$CASES_FAILED" != "$F0" ] && show_stand
+
+# ═══ 6. групповой чат ═══
 echo "— /puls в групповом чате, панель на https"
 F0=$CASES_FAILED
 stop_dispatcher
@@ -221,7 +288,19 @@ start_dispatcher
 case_check "условие создано: диспетчер перезапущен на групповом чате" да \
     "$(yes_no wait_for "$WAIT_S" journal_has 'старт: слушаю чат.*-100777000')"
 send "$GROUP" "/puls"
-case_check "ответ текстом: карта открывается только в личке" да \
+case_check "п.2: картинка пришла, кнопки под ней нет (web_app — только в личке)" да \
+    "$(yes_no wait_for "$WAIT_S" photo_without_button "$GROUP")"
+[ "$CASES_FAILED" != "$F0" ] && show_stand
+
+# ═══ 7. групповой чат, художника нет — прежнее слово ═══
+echo "— /puls в групповом чате, художник недоступен"
+F0=$CASES_FAILED
+stop_dispatcher
+start_dispatcher DIGEST_PICTURE="$NO_ARTIST"
+case_check "условие создано: диспетчер перезапущен на групповом чате без художника" да \
+    "$(yes_no wait_for "$WAIT_S" journal_has 'старт: слушаю чат.*-100777000')"
+send "$GROUP" "/puls"
+case_check "прежний ответ текстом: карта открывается только в личке" да \
     "$(yes_no wait_for "$WAIT_S" answer_has "$GROUP" 'только в личке')"
 case_check "кнопки в ответе нет" нет "$(yes_no answer_has "$GROUP" 'web_app')"
 [ "$CASES_FAILED" != "$F0" ] && show_stand

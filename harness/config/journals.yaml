@@ -273,6 +273,12 @@ journals:
     time_kind: tz
     event_from: tg.sent
     min_daily: 1
+  under-hood:
+    file: under-hood.jsonl
+    writers: [scripts/lib/channel_kinds.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   tmp-sweep-incident-journal:
     file: tmp-sweep-incident-journal.jsonl
     writers: none
@@ -640,6 +646,18 @@ journals:
   live-map:
     file: live-map.jsonl
     writers: [scripts/live-map.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
+  report-digest:
+    file: report-digest.jsonl
+    writers: [scripts/report-digest.py]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
+  digest-picture:
+    file: digest-picture.jsonl
+    writers: [scripts/digest-picture.py]
     time_field: ts
     time_kind: tz
     event_from: "field:event"

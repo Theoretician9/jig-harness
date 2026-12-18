@@ -60,8 +60,12 @@ CHAT_STENDA=100500          # не-секрет: выдуманный номер
 python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
 
 # Подставной curl: ответ Bot API, какой ждёт tg_send, и строка в журнал вызовов.
+# Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
+# чем дверь допишет конфиг, printf двери получает SIGPIPE, и под pipefail
+# доставка становится отказом с кодом 1 при уже позванном транспорте.
 cat > "$STAND/bin/curl" <<'CURL'
 #!/usr/bin/env bash
+cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
 printf '{"ok":true,"result":{"message_id":1}}'
 CURL
@@ -237,8 +241,8 @@ case_check "и весть легла в очередь досыла" "1" "$(v_oc
 case_check "в очереди виден её текст" \
     "да" "$(grep -q 'МЁРТВЫХ' "$STAND/zhurnal/панель-недоставленное.jsonl" && echo да || echo нет)"
 
-RC_NE_DOSYLAT=$(otpravit --не-досылать 'Смена работает, но не отчитывается вам 69 минут.')
-case_check "весть, устаревающая после лимита, отвергнута (код 3)" "3" "$RC_NE_DOSYLAT"
+RC_NO_RESEND=$(otpravit --не-досылать 'Смена работает, но не отчитывается вам 69 минут.')
+case_check "весть, устаревающая после лимита, отвергнута (код 3)" "3" "$RC_NO_RESEND"
 case_check "и в очередь досыла она НЕ легла" "1" "$(v_ocheredi)"
 
 RC_DOSYL=$(otpravit --досыл 'Утренняя сводка харнеса: живых 25, МЁРТВЫХ 2.')

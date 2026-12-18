@@ -677,9 +677,9 @@ PYEOF
         printf '%s\n' "${3:-вопрос стенда}" > "$1/log/inbox/обработано/$2.000000000.txt"
         touch -d "@$2" "$1/log/inbox/обработано/$2.000000000.txt"
     }
-    od_reply() {  # $1 = стенд, $2 = iz_sessii, $3 = эпоха
+    od_reply() {  # $1 = стенд, $2 = from_session, $3 = эпоха
         jq -cn --arg ts "$(date -d "@$3" --iso-8601=seconds)" --argjson s "$2" \
-            '{ts:$ts, iz_sessii:$s, text:"ответ по сути: стенд проверил и вот итог"}' >> "$1/log/tg_out.jsonl"
+            '{ts:$ts, from_session:$s, text:"ответ по сути: стенд проверил и вот итог"}' >> "$1/log/tg_out.jsonl"
     }
     od_door() {  # $1 = стенд, $2 = эпоха метки
         echo "стенд: владелец написал «ок»" > "$1/log/reply-not-needed"; touch -d "@$2" "$1/log/reply-not-needed"
@@ -706,7 +706,7 @@ PYEOF
     X=$(od_stand a2-past); od_msg "$X" $(( OD_NOW - 360 )); od_reply "$X" true $(( OD_NOW - 60 ))
     case_check "П-О2: ответ смены до «сейчас» закрывает" 0 "$(od_fn overdue "$X/log" 300 "$OD_NOW" 7200)"
     X=$(od_stand b-daemon); od_msg "$X" $(( OD_NOW - 360 )); od_reply "$X" false $(( OD_NOW - 60 ))
-    case_check "П-О3: весть демона (iz_sessii=false) не ответ — просрочено" 1 "$(od_fn overdue "$X/log" 300 "$OD_NOW" 7200)"
+    case_check "П-О3: весть демона (from_session=false) не ответ — просрочено" 1 "$(od_fn overdue "$X/log" 300 "$OD_NOW" 7200)"
     X=$(od_stand d-door); od_msg "$X" $(( OD_NOW - 360 )); od_door "$X" $(( OD_NOW - 60 ))
     case_check "П-О4: дверь новее сообщения закрывает" 0 "$(od_fn overdue "$X/log" 300 "$OD_NOW" 7200)"
     X=$(od_stand d2-future); od_msg "$X" $(( OD_NOW - 360 )); od_door "$X" $(( OD_NOW + 60 ))

@@ -512,10 +512,10 @@
     доказательство: bash scripts/test_system_sends_seen.sh
     подмена: из-копии
     мутация:
-    - 's@if запись.get("iz_sessii") is False and @if @'
+    - 's@if запись.get("from_session", запись.get("iz_sessii")) is False and @if @'
     - 's@^    записать_метку(метка_файл, @    (метка_файл, @'
     мутация_случай:
-    - реплика самой сессии показана ей повторно — фильтр iz_sessii снят
+    - реплика самой сессии показана ей повторно — фильтр from_session снят
     - метка прочитанного не пишется — весть показана повторно
   scripts/test_board.py:
     механизм: scripts/board.py
@@ -720,9 +720,9 @@
     доказательство: bash scripts/test_limit_silence.sh
     подмена: из-копии
     мутация:
-    - 's@^if \[ "$BEZ_UCHETA_LIMITA" = 0 \] && \[ "$LIFT_AFTER_DELIVERY" = 0 \] \\$@if false \&\& [ "$LIFT_AFTER_DELIVERY" = 0 ] \\@'
-    - 's@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=1; LIMIT_FLAGS+=("$A") ;;@--несмотря-на-лимит) BEZ_UCHETA_LIMITA=0; LIMIT_FLAGS+=("$A") ;;@'
-    - 's@if \[ "$NE_DOSYLAT" = 1 \] || \[ "$JA_DOSYL" = 1 \]; then@if true; then@'
+    - 's@^if \[ "$IGNORE_LIMIT" = 0 \] && \[ "$LIFT_AFTER_DELIVERY" = 0 \] \\$@if false \&\& [ "$LIFT_AFTER_DELIVERY" = 0 ] \\@'
+    - 's@--несмотря-на-лимит) IGNORE_LIMIT=1; LIMIT_FLAGS+=("$A") ;;@--несмотря-на-лимит) IGNORE_LIMIT=0; LIMIT_FLAGS+=("$A") ;;@'
+    - 's@if \[ "$NO_RESEND" = 1 \] || \[ "$IS_RESEND" = 1 \]; then@if true; then@'
     - 's@^    if повод != "limit":$@    if False:@'
     - 's@    return ВЕСТЬ_О_ЛИМИТЕ.format(час=_час(сброс))@    return ВЕСТЬ_О_ЛИМИТЕ_БЕЗ_ЧАСА@'
     - 's@ && \[ "\$SBROS_RAZBUZHEN" != "\$SBROS_STOYASHCHEJ" \]@@'
@@ -3878,7 +3878,7 @@
     подмена: '-'
     мутация:
     - 's@^    ) &$@    )@'
-    - 's@        exec 3<&- 9>&-@        exec 3<\&-@'
+    - 's@^        exec 3<&- 9>&-$@        exec 3<\&-@'
     - 's@^mark_alive() { date +%s > "$ALIVE_FILE" || true; }@mark_alive() { :; }@'
     - 's@retry_net 3 post_reaction "\$1" "\$3"@retry_net 3 post_reaction "$1" 1@'
     мутация_случай:
@@ -4859,7 +4859,7 @@
     доказательство: bash scripts/./././test_warden_subagent_work.sh
     подмена: из-копии
     мутация:
-    - 's/^if \[ "$BEZ_UCHETA_LIMITA" = 0 \] && \[ -n "${CLAUDE_CODE_SESSION_ID:-}" \] \\$/if false \&\& [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \\/'
+    - 's/^if \[ "$IGNORE_LIMIT" = 0 \] && \[ -n "${CLAUDE_CODE_SESSION_ID:-}" \] \\$/if false \&\& [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \\/'
     - 's/^   && $LIMIT_MARK --ответ-после-метки --транскрипт "$CLAUDE_CODE_SESSION_ID" 2>\/dev\/null; then$/   \&\& true; then/'
     - 's/^            set -- "$LIFTED_VEST$/            set -- "/'
     - 's/ --снять --не-удалять --транскрипт/ --снять --транскрипт/'
@@ -6291,8 +6291,8 @@
     подмена: HARNESS_TG_SEND
     мутация:
     - 's@python3 "\$PROJECT_DIR/scripts/alert-task.py" --key "\$TASK_KEY"@true "$PROJECT_DIR/scripts/alert-task.py" --key "$TASK_KEY"@'
-    - 's@        --task|--задача)     ZHDU_KLYUCH=1 ;;@        --task)     ZHDU_KLYUCH=1 ;;@'
-    - 's@\[ "\$ZHDU_KLYUCH" = 0 \] || refuse@[ "$ZHDU_KLYUCH" = 0 ] || true@'
+    - 's@        --task|--задача)     PENDING_KEY=task ;;@        --task)     PENDING_KEY=task ;;@'
+    - 's@    task) refuse "ключ --task без значения@    task) echo "ключ --task без значения@'
     - 's@        2)   refuse "ключ задачи@        2)   echo "ключ задачи@'
     - 's@    TASK_TITLE="\${TASK_TITLE:0:110}"@    TASK_TITLE="${TASK_TITLE:0:300}"@'
     - 's@        TASK_TEXT="\${4:-}"@        TASK_TEXT="${1:-}"@'
@@ -7922,14 +7922,14 @@
     мутация:
     - 's@if within <= now - moment <= horizon@if within < now - moment <= horizon@'
     - 's@and not is_answered(moment, replies, within=now - moment)@and not is_answered(moment, replies)@'
-    - 's@if row.get("iz_sessii") is True and not is_promise(@if not is_promise(@'
+    - 's@if from_session and not is_promise(@if not is_promise(@'
     - 's@^            and not closed_by_door(log_dir, moment, now)\]@            ]@'
     - 's/moment < stamp <= now/moment < stamp/'
     - 's@and not closed_by_door(log_dir, moment, now)\]@and not closed_by_door(log_dir, moment, now, 1800)]@'
     мутация_случай:
     - 'П-О1: ровно N·60 с — просрочено (≥)'
     - 'П-О2: ответ позже «сейчас» не закрывает — просрочено'
-    - 'П-О3: весть демона (iz_sessii=false) не ответ — просрочено'
+    - 'П-О3: весть демона (from_session=false) не ответ — просрочено'
     - 'П-О4: дверь новее сообщения закрывает'
     - 'П-О4: дверь с моментом позже «сейчас» не закрывает'
     - 'П-О4: дверь старше «сейчас» на 31 мин закрывает навсегда'
@@ -8917,10 +8917,25 @@
     - 's@TG_CHAT_ID="\$CHAT" \\@TG_CHAT_ID="" \\@'
     - 's@только в личке с ботом@где-то там с ботом@'
     - 's@^            "puls")@            "pulss")@'
+    - 's@--чат "\$CHAT" >>"\$DISPATCH_LOG" 2>&1 \&\& exit 0@--чат "$CHAT" >>"$DISPATCH_LOG" 2>\&1; exit 0@'
     мутация_случай:
     - 'кнопки в ответе нет'
     - 'ответ текстом: карта открывается только в личке'
     - '«/puls» → /puls'
+    - 'п.3: прежний ответ текстом несёт web_app на <панель>/puls'
+  scripts/test_digest_picture.py:
+    # digest-picture.py: сводка картинкой — четыре блока, расписание, тихие часы, отпечаток.
+    механизм: scripts/digest-picture.py
+    доказательство: python3 scripts/test_digest_picture.py
+    подмена: DIGEST_PICTURE_UNDER_TEST
+    мутация:
+    - 's@enumerate(block_rows(digest))@enumerate(block_rows(digest)[:3])@'
+    - 's@^    if in_quiet(moment, quiet):$@    if False:@'
+    - 's@^    body = {k: v for k, v in digest.items() if k != "ts"}$@    body = digest@'
+    мутация_случай:
+    - '1: в SVG ровно четыре <g class="block">'
+    - '8: QUIET_HOURS=00-08, 03:02 — не слать, код 0'
+    - '7: 21:02, содержимое то же, ts новый — не слать'
   scripts/./test_hackathon_menu.sh:
     # bot-commands.yaml: слова владельца ведут в команды хакатона.
     механизм: harness/config/bot-commands.yaml
@@ -9078,10 +9093,14 @@
     - 's/"\[сторож", //'
     - 's/moment < stamp <= now/stamp <= now/'
     - 's/ and (max_age is None or now - stamp <= max_age)//'
+    - 's@ or row.get("iz_sessii") is True@@'
+    - 's@ or row.get("iz_sessii") is True@ or "iz_sessii" in row@'
     мутация_случай:
     - '(н) ход начат служебным («watchdog_report») при висящем сообщении владельца — код 0'
     - '(о) метка старше сообщения — не дверь (код 2)'
     - '(о) метка старше срока (60 мин > 30) — не дверь (код 2)'
+    - '(б4) старая строка iz_sessii=true после сообщения — ответ, код 0'
+    - '(в3) после сообщения только старая весть демона (iz_sessii=false) — код 2'
   scripts/test_ack_receipts.sh:
     # hr.ack-always-visible: «принял» и на паузе, исход отказа в журнале (ak1 ak2).
     механизм: scripts/tg-dispatcher.sh
@@ -16111,6 +16130,34 @@
     мутация_случай:
     - 'опись только из учтённого в git — разложенный незакоммиченный отправитель не назван и с записью судится «нет в гите»'
     - 'копия, скрытая .gitignore, судится как отправитель'
+  # Четвёртый вопрос гейта отправителей: вид в зове двери (мутации Task 0 плана
+  # docs/plans/2026-11-26-hide-service-f2-senders-gate.md и правила 2 «запас долга»).
+  scripts/check-owner-senders.py#виды:
+    механизм: scripts/check-owner-senders.py
+    доказательство: python3 scripts/check-owner-senders.py --selftest
+    подмена: '-'
+    мутация:
+    - 's@^        зовы = зовы_двери(имя, текст, обёртки.get(имя) or \[\])$@        зовы = []@'
+    - 's@^    for номер, строка in _логические_строки(текст):$@    for номер, строка in enumerate(текст.splitlines(), 1):@'
+    - 's@замечания.append(f"vid_debt_max поднят@pass  # (f"vid_debt_max поднят@'
+    - 's@^        if число > факт_без_вида.get(имя, 0):$@        if False:@'
+    - 's@^        if потолок > счёт\["без_вида"\]:$@        if False:@'
+    - 's@ and not долг.get(имя)$@@'
+    - 's@^            if в not in виды_канала:$@            if False:@'
+    - 's@^            if карточка and в != "авария":$@            if False:@'
+    - 's@^            if not вид and "--статус" not in строка:$@            if not вид:@'
+    - 's@^        if строка.lstrip().startswith("#"):$@        if False:@'
+    мутация_случай:
+    - 'БОЛЬНОЙ СЛУЧАЙ виды 1: судья не видит зовов — зов без вида не назван'
+    - 'виды 6: склейка логической строки снята — вид на строке продолжения не виден'
+    - 'виды 12: сверка vid_debt_max с HEAD снята — потолок растёт молча'
+    - 'виды 13: долг файла выше факта не назван — запас для нового зова без вида'
+    - 'виды 13: vid_debt_max выше факта не назван'
+    - 'виды 11: файл с долгом по виду краснеет за имя отправителя до разметки'
+    - 'виды 4: вида нет в channel-kinds.yaml, а замечания нет'
+    - 'виды 5: зов с ключом карточки не авария — не назван'
+    - 'виды 8: --статус без вида считается долгом'
+    - 'виды 9: комментарий с зовом двери судится зовом'
   # Т15: судья AST отличает чтение хука как текста от вызова (образцы reader/direct/helper/stored).
   scripts/test_session_carrier.sh#judge:
     механизм: scripts/test_session_carrier.sh
@@ -17678,22 +17725,106 @@
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: отказ правил и сбой связи различимы по коду'
     - 'длинная подпись вложения — отказ правил'
+  scripts/./test_tg_send_route.sh:
+    механизм: scripts/lib/channel_kinds.py
+    доказательство: bash scripts/./test_tg_send_route.sh
+    подмена: из-копии
+    мутация:
+    - 's@kind = argv\[1\] or data@kind = "ответ" or data@'
+    - 's@print(f"{kind}\\t{route(kind, data)}")@print(f"{kind}\\tчат")@'
+    мутация_случай:
+    - 'п.3: демон без вида — kind == авария'
+    - 'п.4: --вид чепуха — код 4'
   scripts/test_tg_send_route.sh:
     механизм: scripts/tg_send.sh
     доказательство: bash scripts/test_tg_send_route.sh
     подмена: из-копии
     мутация:
-    - 's@^    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION}" file$@@'
-    - 's@^\(    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION}"\) file$@\1 text@'
-    - 's@^    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION}" file$@    zapisat_ishodyashchee "$CAPTION" file@'
-    - 's@^\(    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION}" file\)$@\1\n\1@'
-    - 's@^    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION}" file$@    zapisat_ishodyashchee "\${CAPTION_TAIL:-\$CAPTION} $FILE" file@'
+    - 's@^    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}" "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)" "\$KIND"$@@'
+    - 's@^\(    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}"\) "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)"\( "\$KIND"\)$@\1 text\2@'
+    - 's@^    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}"\( "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)" "\$KIND"\)$@    record_outgoing "$CAPTION"\1@'
+    - 's@^\(    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}" "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)" "\$KIND"\)$@\1\n\1@'
+    - 's@^    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}"\( "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)" "\$KIND"\)$@    record_outgoing "\${CAPTION_TAIL:-\$CAPTION} $FILE"\1@'
+    - 's@^if \[ "\$ROUTE" = капот \]; then$@if false; then@'
+    - 's@^    KIND=авария; ROUTE=чат$@    KIND=ответ; ROUTE=чат@'
+    - 's@^\[ "\$KIND_RC" != 4 \] || отказ_правил "неизвестный вид «\$KIND»"$@:@'
+    - 's@^if \[ "\$FROM_SHIFT" = 1 \]; then CALLER=сессия; fi$@:@'
+    - 's@^    if write_under_hood "\$HOOD_TEXT" "\$HOOD_METHOD" "\$HOOD_FILE"; then$@    write_under_hood "$HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE"; if true; then@'
+    - 's@^    if write_under_hood @    проверить_правила "\$HOOD_TEXT" || отказ_правил\n    if write_under_hood @'
+    - 's@^\[ "\$KIND" != сводка \] || NO_RESEND=1$@:@'
+    - 's@^{ \[ -n "\${CLAUDE_CODE_SESSION_ID:-}" \] || \[ -n "\${HARNESS_REPORT:-}" \]; } && FROM_SHIFT=1$@[ -n "\${CLAUDE_CODE_SESSION_ID:-}" ] \&\& FROM_SHIFT=1@'
+    - 's@--arg from_session "\$FROM_SHIFT"@--arg from_session "$([ -n "\${CLAUDE_CODE_SESSION_ID:-}" ] \&\& echo 1 || echo 0)"@'
+    - 's@HOOD_SESSION="\$FROM_SHIFT"@HOOD_SESSION="$([ -n "\${CLAUDE_CODE_SESSION_ID:-}" ] \&\& echo 1 || echo 0)"@'
+    - 's@photo) ATTACH_METHOD=sendPhoto ;;@photo) ATTACH_METHOD=sendDocument ;;@'
+    - 's@^    \[ "\${STATUS_DOOR:-0}" = 1 \] || \[ "\${KIND:-}" = сводка \] || return 0$@    [ "${STATUS_DOOR:-0}" = 1 ] || return 0@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'у новой строки method == file'
     - 'text — подпись ЦЕЛИКОМ'
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'имени файла нет во всём журнале исходящих'
+    - 'п.2: БОЛЬНОЙ СЛУЧАЙ: ноль запросов к Bot API'
+    - 'п.3: демон без вида — kind == авария'
+    - 'п.4: --вид чепуха — код 4'
+    - 'п.15: сессия без вида — один sendMessage, kind == ответ'
+    - 'п.5: журнал под капотом не пишется — весть ушла в чат'
+    - 'п.12: длинное служебное — код 0, не 4'
+    - 'п.11: лимит + сводка — код 3, ноль запросов, очередь досыла не выросла'
+    - 'MINOR 3: отчёт без --вид — в чат, kind == ответ (не авария демона)'
+    - 'MINOR 2: отчёт — from_session == true в tg_out'
+    - 'MINOR 2: отчёт --вид служебное — под капот, data.from_session == true'
+    - '(4).1: БОЛЬНОЙ СЛУЧАЙ: ровно один запрос, и это sendPhoto (не sendDocument, хвоста нет)'
+    - '(4).2: БОЛЬНОЙ СЛУЧАЙ: под картинкой кнопка web_app «Живая карта» на <панель>/puls'
+  scripts/test_report_digest.sh:
+    механизм:
+    - scripts/report-digest.py
+    - scripts/lib/channel_kinds.py
+    доказательство: bash scripts/test_report_digest.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    return int(env_or_conf("DIGEST_REPEAT_MAX", REPEAT_MAX_DEFAULT))$@    return 0@'
+    - 's@^    return int(env_or_conf("DIGEST_REPEAT_MAX", REPEAT_MAX_DEFAULT))$@    return 5@'
+    - 's@^    since = now() - dt.timedelta(hours=hours)$@    since = now() - dt.timedelta(hours=hours * 1000)@'
+    - 's@^    write_atomic(offset_file, f"{inode} {position}@    return; write_atomic(offset_file, f"{inode} {position}@'
+    - 's@^            return row\["start"\]$@            return row["end"]@'
+    - 's@^                prefixes.append(key\[:-1\])$@                exact.add(key)@'
+    - 's@^    return key in exact or any(key.startswith(p) for p in prefixes)$@    return True@'
+    - 's@^    return any(sign in low for sign in signs)$@    return False@'
+    - 's@"--вид", "авария",@"--вид", "служебное",@'
+    - 's@f"найдено под капотом ({src}): {text}"@f"{text}"@'
+    - 's@^    signs = (data or load()).get("признаки_беды")$@    signs = ["упал"]@'
+    - 's@^        if obj is None:$@        if obj is None and False:@'
+    - 's@^    if leaked / days <= 1:$@    if leaked / days < 1:@'
+    - 's@^    hours = days \* 24$@    hours = 24 * 3650@'
+    - 's@r"\[^a-z0-9.-\]+"@r"[^a-z0-9._-]+"@'
+    - 's@^        return raise_card(\["--key", key\], f"Под капотом ({src}): {text\[:80\]}", text) in WRITER_DONE$@        raise_card(["--key", key], f"Под капотом ({src}): {text[:80]}", text)@'
+    - 's@^    return re.sub(r"\\d+", "#", text)$@    return text@'
+    - 's@^    if parse_ts(obj\["ts"\]) < now() - dt.timedelta(hours=WINDOW_H):$@    if False:@'
+    - 's@^    if len(text) > FORWARD_TEXT_MAX:$@    if False:@'
+    - 's@^DOOR_DONE = (0, 4)$@DOOR_DONE = (0,)@'
+    - 's@hidden.add(src, forwarded=sent == 0)@hidden.add(src, forwarded=True)@'
+    мутация_случай:
+    - 'п.8: четыре от quiet_demon.sh (< порога) — прогон 0, карточки нет'
+    - 'п.8: порог из harness.conf (DIGEST_REPEAT_MAX=10) — шести мало, карточки нет'
+    - 'п.8: шесть, но старше суток (old_demon.sh) — прогон 0, карточки нет'
+    - 'п.7: БОЛЬНОЙ СЛУЧАЙ: второй прогон — ноль новых карточек и ноль новых зовов'
+    - 'п.4: следующий прогон (писатель здоров) повторил строку — карточка заведена'
+    - 'п.7: heartbeat-watch:dead:backup (префикс card «heartbeat-watch:dead:*») — заведена'
+    - 'п.7: speed-mode:change (у speed_mode.py только owner-only) — прогон 0, писатель не звался'
+    - 'п.14: один sendMessage в Bot API стенда'
+    - 'п.14: один sendMessage в Bot API стенда'
+    - 'п.14: текст несёт «найдено под капотом» и исходный текст'
+    - 'библиотека: channel_kinds.alarm_signs() отдаёт признаки копии таблицы'
+    - 'п.2: прогон с битыми строками — код 0'
+    - 'замер: ровно 1 в сутки — код 0, не утечка, смещение журнала под капотом не тронуто'
+    - 'замер: строка «ответ<TAB>3<TAB>0» (старше 7 сут не в счёт)'
+    - 'п.8: шесть одинаковых от stand_demon.sh — карточка report-digest:repeat:stand-demon'
+    - 'п.14: ...владельцу не переслано (ноль sendMessage) и hidden-alarm не заведён'
+    - 'п.8: тексты, различающиеся только числами, — одна весть: шесть за сутки — карточка report-digest:repeat:stand-num'
+    - 'старое: беда и ключ card старше суток — писатель не звался ни разу'
+    - 'длинное: беда длиннее потолка правил — переслана укороченной, строка за ней разобрана'
+    - 'правила: отказ правил (код 4) — карточка беды есть, строка за ней разобрана, прогон 0'
+    - 'правила: hidden_alarm найдено 1, переслано 0'
   scripts/test_tg_send_status_text.sh:
     механизм: scripts/tg_send.sh
     доказательство: bash scripts/test_tg_send_status_text.sh
@@ -19278,7 +19409,7 @@
     мутация:
     - 's@        \[ "\$n" = "\$TOTAL_PARTS" \] && part_markup="\$markup"@        part_markup="$markup"@'
     - 's@    if \[ -n "\${2:-}" \] && button_refused "\$resp"; then@    if false; then@'
-    - 's@    \[ "\${STATUS_DOOR:-0}" = 1 \] || return 0$@    true@'
+    - 's@    \[ "\${STATUS_DOOR:-0}" = 1 \] || \[ "\${KIND:-}" = сводка \] || return 0$@    true@'
     мутация_случай:
     - 'кнопка на всех частях статуса — «Т-1. Статус на несколько частей → кнопка только у последней»'
     - 'нет повтора без кнопки на 400 BUTTON_TYPE_INVALID — «Т-3»'

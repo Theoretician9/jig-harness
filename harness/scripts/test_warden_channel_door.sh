@@ -32,8 +32,12 @@ python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.t
     "$STAND/klyuch"
 
 # Подставной curl: отвечает так, как ждёт обёртка, и оставляет след вызова.
+# Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
+# чем обёртка допишет конфиг, printf получает SIGPIPE, и под pipefail
+# доставка становится отказом при уже позванном транспорте.
 cat > "$STAND/bin/curl" <<'CURL_EOF'
 #!/usr/bin/env bash
+cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
 printf '{"ok":true,"result":{"message_id":1}}'
 CURL_EOF

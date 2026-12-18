@@ -1732,6 +1732,15 @@ SENDER_DEBT2 = '#!/usr/bin/env bash\nbash "$PROJECT_DIR/scripts/tg_send.sh" "д�
 NOT_SENDER = '#!/usr/bin/env bash\n# зовёт tg_send.sh только в стенде\nbash stand/tg_send.sh x\n'
 
 
+def sender_with_kind(name: str) -> str:
+    """Новый отправитель по правилам четвёртого вопроса: называет себя и вид.
+
+    Долг стенда по виду закоммичен и только убывает — новый файл без вида
+    краснил бы гейт храповиком, а не тем, что судит случай."""
+    return (f'#!/usr/bin/env bash\nexport HARNESS_SENDER={name}\n'
+            'bash "$PROJECT_DIR/scripts/tg_send.sh" "о самом лимите" --вид служебное\n')
+
+
 def senders_data() -> dict:
     live = config_file("owner-senders.yaml")
     data = yaml.safe_load(live.read_text(encoding="utf-8")) if live else {}
@@ -1753,6 +1762,12 @@ def senders_data() -> dict:
     }
     data["not_senders"] = {"scripts/verify-demo.sh": "зовёт дверь в стенде"}
     data["debt_max"] = 1
+    # Четвёртый вопрос гейта (вид в зове двери): каждый файл стенда зовёт дверь
+    # один раз без вида — это долг стенда, а не живого дерева.
+    data["door_wrappers"] = {}
+    data["vid_debt"] = {f"harness/demons/{name}.sh": 1 for name in (
+        "demo-a", "demo-b", "demo-owner", "demo-kick", "demo-board", "demo-debt")}
+    data["vid_debt_max"] = len(data["vid_debt"])
     return data
 
 
@@ -1770,6 +1785,8 @@ class SendersStand:
         shutil.copytree(HERE / "lib", base / "scripts" / "lib",
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(SENDERS_GATE, base / "scripts" / "check-owner-senders.py")
+        # Четвёртый вопрос гейта сверяет виды зовов со списком видов канала.
+        shutil.copy(config_file("channel-kinds.yaml"), base / "harness" / "config" / "channel-kinds.yaml")
         # Гейт судит и не добавленное в git: инструмент стенда — не предмет суда.
         self.write(".gitignore", "scripts/lib/\nscripts/check-owner-senders.py\n")
         door = (f'#!/usr/bin/env bash\n# дверь tg_send.sh стенда\ncurl "{BOT_API}"\n'
@@ -1825,8 +1842,9 @@ def section_senders(tmp: Path) -> None:
 
     st = fresh("count")
     st.extra = ["harness/demons/demo-c.sh"]
-    st.write("harness/demons/demo-c.sh", SENDER_OWNER)
-    st.data["model_task"]["harness/demons/demo-c.sh"] = [{"kind": "owner-only", "why": "ещё один"}]
+    st.write("harness/demons/demo-c.sh", sender_with_kind("harness/demons/demo-c.sh"))
+    st.data["model_task"]["harness/demons/demo-c.sh"] = [
+        {"kind": "owner-only", "vid": ["служебное"], "why": "ещё один"}]
     rc, out = st.judge()
     check("правило 7: девятый отправитель — «файлов 9» (счёт — по файлам, а не по записям)",
           (0, True), (rc, "ОТПРАВИТЕЛИ: файлов 9," in out))
@@ -1841,7 +1859,7 @@ def section_senders(tmp: Path) -> None:
     st.data["not_senders"]["harness/demons/demo-owner.sh"] = "и там, и тут"
     rc, out = st.judge()
     check("файл и в model_task, и в not_senders — красный и назван", (1, True),
-          (rc, "demo-owner.sh" in out))
+          (rc, "demo-owner.sh: стоит и в model_task, и в not_senders" in out))
 
     st = fresh("kind")
     st.data["model_task"]["harness/demons/demo-owner.sh"] = [{"kind": "notify", "why": "вид вне списка"}]
@@ -1861,7 +1879,7 @@ def section_senders(tmp: Path) -> None:
     st.write("harness/demons/new-demon.sh", SENDER_OWNER)
     rc, out = st.judge()
     check("правило 1: новый файл с зовом двери без записи — красный и назван", (1, True),
-          (rc, "new-demon.sh" in out))
+          (rc, "new-demon.sh: зовёт дверь канала, а в model_task и not_senders его нет" in out))
 
     st = fresh("probe")
     st.extra = ["scripts/test_demo.sh"]
@@ -1916,7 +1934,8 @@ def section_senders(tmp: Path) -> None:
     st.extra = ["harness/demons/demo-debt2.sh"]
     st.write("harness/demons/demo-debt2.sh", SENDER_DEBT2)
     rc, out = st.judge()
-    check("правило 5: долг 2 при потолке 1 — красный", 1, rc)
+    # Своё слово правила: зов без вида у нового файла краснит гейт и сам.
+    check("правило 5: долг 2 при потолке 1 — красный", (1, True), (rc, "долг 2 выше потолка 1" in out))
 
     st = fresh("ratchet")
     st.data["model_task"]["harness/demons/demo-debt2.sh"] = [
@@ -1926,7 +1945,8 @@ def section_senders(tmp: Path) -> None:
     st.extra = ["harness/demons/demo-debt2.sh"]
     st.write("harness/demons/demo-debt2.sh", SENDER_DEBT2)
     rc, out = st.judge()
-    check("храповик: поднять debt_max выше закоммиченного — красный (долг только убывает)", 1, rc)
+    check("храповик: поднять debt_max выше закоммиченного — красный (долг только убывает)", (1, True),
+          (rc, "✗ debt_max поднят с 1 до 2" in out))
 
     st = fresh("lower")
     st.data["model_task"]["harness/demons/demo-debt.sh"] = [
@@ -1947,8 +1967,9 @@ def section_senders(tmp: Path) -> None:
     check("debt без id карточки долга — красный", 1, rc)
 
     st = fresh("untracked")
-    st.write("harness/demons/demo-new.sh", SENDER_OWNER)
-    st.data["model_task"]["harness/demons/demo-new.sh"] = [{"kind": "owner-only", "why": "не добавлен в git"}]
+    st.write("harness/demons/demo-new.sh", sender_with_kind("harness/demons/demo-new.sh"))
+    st.data["model_task"]["harness/demons/demo-new.sh"] = [
+        {"kind": "owner-only", "vid": ["служебное"], "why": "не добавлен в git"}]
     st.save()
     want, rc, out = k8_count(st.base, st.base / "scripts" / "check-owner-senders.py")
     check("К-8 неотслеживаемый отправитель: проба и гейт считают одно (9)", (0, 9, True),

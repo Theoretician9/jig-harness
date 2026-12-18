@@ -2,7 +2,7 @@
 """Печатает сессии служебные вести, ушедшие владельцу НЕ от неё.
 
 Вести демонов и поезда идут владельцу через tg_send.sh и ложатся в
-$LOG_DIR/tg_out.jsonl с iz_sessii=false; сессия их текста иначе не видит.
+$LOG_DIR/tg_out.jsonl с from_session=false; сессия их текста иначе не видит.
 Метка $LOG_DIR/system-sends.seen хранит ts последней показанной вести (не
 смещение: журнал ротируется). Зов из `claude -p` молчит и метку не трогает.
 Fail-open: любой сбой — пусто, код 0.
@@ -45,7 +45,8 @@ def непоказанные(журнал: Path, метка: str) -> list[dict]:
             запись = json.loads(строка)
         except ValueError:
             continue
-        if запись.get("iz_sessii") is False and str(запись.get("ts", "")) > метка:
+        # Строки до переименования поля несут iz_sessii; журнал не переписывается.
+        if запись.get("from_session", запись.get("iz_sessii")) is False and str(запись.get("ts", "")) > метка:
             вести.append(запись)
     return вести
 

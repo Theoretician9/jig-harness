@@ -192,7 +192,7 @@ def build_stand(root: Path) -> dict:
         v1(0.7, "scripts/hooks/skill_log.sh", "skill.called", "ok", TASK, "map", {"skill": "tests-before-code"}),
     ])
     write_jsonl(log / "tg_out.jsonl", [
-        {"ts": local(9), "uroven": "простой", "iz_sessii": True, "text": "статус стенда"},
+        {"ts": local(9), "level": "простой", "from_session": True, "text": "статус стенда"},
         v1(0.8, "scripts/tg_send.sh", "tg.sent", "held", TASK, "arg", {"why": "лимит"}),
     ])
     write_jsonl(log / "rotation.jsonl", [

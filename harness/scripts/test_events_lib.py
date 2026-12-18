@@ -333,6 +333,12 @@ SAMPLES = [
     ("log", 'gates-quarantine-watch.jsonl', {"v": 1, "ts": "2026-12-02T00:14:21+05:00", "src": "scripts/gates-quarantine.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"имя": "gates-quarantine-watch"}}, '2026-12-01T19:14:21+00:00'),
     # scripts/update_impact.py → events.emit (формат v1): карточка обновления заведена разбором.
     ("log", 'обновления.jsonl', {"v": 1, "ts": "2026-12-09T13:35:00+05:00", "src": "scripts/update_impact.py", "event": "update.card", "outcome": "ok", "task": "hr.sample", "task_from": "history", "session": None, "data": {"id": "hr.sample", "уже_есть": False}}, '2026-12-09T08:35:00+00:00'),
+    # scripts/lib/channel_kinds.py write_hood_row → events.emit (формат v1): строка служебного под капотом.
+    ("log", 'under-hood.jsonl', {"v": 1, "ts": "2026-12-08T12:10:00+05:00", "src": "scripts/sample.sh", "event": "hood.row", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {"kind": "служебное", "method": "text", "text": "образец"}}, '2026-12-08T07:10:00+00:00'),
+    # scripts/report-digest.py → events.run (формат v1): начало прогона разборщика отчётов.
+    ("log", 'report-digest.jsonl', {"v": 1, "ts": "2026-12-08T12:20:00+05:00", "src": "scripts/report-digest.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {}}, '2026-12-08T07:20:00+00:00'),
+    # scripts/digest-picture.py → events.run (формат v1): начало прогона художника сводки.
+    ("log", 'digest-picture.jsonl', {"v": 1, "ts": "2026-12-08T12:30:00+05:00", "src": "scripts/digest-picture.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {}}, '2026-12-08T07:30:00+00:00'),
 ]
 
 

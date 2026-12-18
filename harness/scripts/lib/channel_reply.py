@@ -8,7 +8,7 @@ inbox/обработано/. Пишет их только диспетчер и 
 момент приёма, а у голоса файл с расшифровкой ложится позже имени, поэтому время
 сообщения — max(имя, mtime): отправка до появления расшифровки на голос не ответ.
 
-Ответ — строка tg_out.jsonl с iz_sessii=true (пишется после доставки) либо метка
+Ответ — строка tg_out.jsonl с from_session=true (пишется после доставки) либо метка
 last_report (ответ файлом в tg_out не попадает). Отказ доставки, весть демона
 и короткая квитанция-обещание («Принял: проверяю… ответ следом») ответом не
 считаются: обещание ответа владельцу ничего не даёт. Признаки и предел длины —
@@ -106,7 +106,10 @@ def reply_times(log_dir):
         for line in fh:
             try:
                 row = json.loads(line)
-                if row.get("iz_sessii") is True and not is_promise(str(row.get("text") or ""), rules):
+                # Строки до переименования поля несут iz_sessii; журнал не переписывается
+                # (И-1), поэтому старая строка сессии — тоже ответ.
+                from_session = row.get("from_session") is True or row.get("iz_sessii") is True
+                if from_session and not is_promise(str(row.get("text") or ""), rules):
                     moments.append(_line_epoch(row["ts"]))
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue

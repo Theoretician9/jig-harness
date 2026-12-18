@@ -42,6 +42,12 @@ INSTALL_CONF="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 # Поймано первым же коммитом после правки, 12.09.2026.
 konf_zagruzit PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD
 
+# Звонок смены: из сессии (CLAUDE_CODE_SESSION_ID) или её отчёт (HARNESS_REPORT). Одно
+# определение на всю дверь: пульс, вид по умолчанию, from_session в обоих журналах и метка
+# хакатона читают его, а не каждый свою проверку — иначе отчёт смены то «сессия», то «демон».
+FROM_SHIFT=0
+{ [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${HARNESS_REPORT:-}" ]; } && FROM_SHIFT=1
+
 # Метка ПУЛЬСА отчётности: по ней сторож сессий видит, что владелец слышал меня
 # в последние полчаса. Владелец 11.09.2026: «мне нужна ёмкая, лаконичная, но
 # регулярная отчетность, как пульс по регулярности».
@@ -53,7 +59,7 @@ konf_zagruzit PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD
 # ставит сама оболочка агента; демону из cron их взять неоткуда. Это код, а не
 # моя память о флаге.
 отметить_отчёт() {
-    if [ -n "${HARNESS_REPORT:-}" ] || [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    if [ "${FROM_SHIFT:-0}" = 1 ]; then
         date +%s > "$LOG_DIR/last_report" 2>/dev/null || true
     fi
 }
@@ -71,14 +77,26 @@ OUT_LOG="$LOG_DIR/tg_out.jsonl"
 # его собирались отправить. Уровень языка кладётся рядом с текстом — иначе
 # следующий замер не отличит «написано сложно при простом уровне» от
 # «написано сложно, когда простого ещё не просили».
-zapisat_ishodyashchee() {  # $1 = текст, $2 = способ доставки (widget|text|file)
+record_outgoing() {  # $1 = текст, $2 = способ доставки (widget|text|file), $3 = вид
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     LANG_LEVEL_NOW=$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")
-    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg uroven "$LANG_LEVEL_NOW" \
-           --arg iz_sessii "$([ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && echo 1 || echo 0)" \
-           --arg method "${2:-text}" \
-           '{ts: $ts, uroven: $uroven, iz_sessii: ($iz_sessii == "1"), method: $method, text: $text}' \
+    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg level "$LANG_LEVEL_NOW" \
+           --arg from_session "$FROM_SHIFT" \
+           --arg method "${2:-text}" --arg kind "${3:-}" \
+           '{ts: $ts, level: $level, kind: $kind, from_session: ($from_session == "1"), method: $method, text: $text}' \
         >> "$OUT_LOG" 2>/dev/null || true
+}
+
+# Журнал ПОД КАПОТОМ: служебное и отчёты не идут владельцу, а ложатся строкой
+# сюда (вид решает таблица channel-kinds.yaml). Пишет channel_kinds.py через
+# events.emit, а не дозапись: нужен исход — легла ли строка, от него зависит,
+# уйдёт ли весть в чат.
+# $1 = текст, $2 = способ (hood|file), $3 = путь файла (только для file).
+write_under_hood() {
+    HOOD_LEVEL="$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")" \
+    HOOD_SESSION="$FROM_SHIFT" \
+    HOOD_TASK_KEY="${TASK_KEY:-}" HOOD_TASK_RC="${TASK_RC:-}" \
+        python3 "$PROJECT_DIR/scripts/lib/channel_kinds.py" --записать "$KIND" "${2:-hood}" "$1" ${3:+"$3"}
 }
 
 # jq проверяется ДО работы: без него ответ API нечем разобрать, и отказ был бы
@@ -178,7 +196,7 @@ verdict() {  # ответ-api, что-отправляли
 # Клавиатура «Живая карта» для статуса текстом: единственный источник — live_map_button()
 # в status_widget.py. Пусто — кнопки нет (не статус, нет https-панели, групповой чат).
 live_map_markup() {
-    [ "${STATUS_DOOR:-0}" = 1 ] || return 0
+    [ "${STATUS_DOOR:-0}" = 1 ] || [ "${KIND:-}" = сводка ] || return 0
     local widget="$PROJECT_DIR/scripts/status_widget.py"
     [ -r "$widget" ] || return 0
     STATUS_WIDGET_PANEL_URL="${PANEL_URL:-}" TG_CHAT_ID="$TG_CHAT_ID" \
@@ -320,6 +338,7 @@ CAPTION_MIN=20
 канон_флаг() {
     case "$1" in
         --файл|--вложение) printf '%s\n' "--file" ;;
+        --фото)            printf '%s\n' "--photo" ;;
         --подпись)         printf '%s\n' "--caption" ;;
         *)                 printf '%s\n' "$1" ;;
     esac
@@ -337,6 +356,10 @@ CAPTION_MIN=20
 # посылать, всегда можно описать одной строкой, а ответ, описанный строкой,
 # и есть текст сообщения. Единственный боевой отправитель файлов
 # (scripts/spec_approval.py) подпись даёт всегда.
+# Вложение: документ (--file, sendDocument) или картинка (--photo, sendPhoto). Позиции те же:
+# путь вторым, --caption третьим.
+attachment_flag() { case "$1" in --file|--photo) return 0 ;; esac; return 1; }
+
 голый_файл() {  # $1 = подпись; 0 — подписи нет или она отписка
     local TIGHT
     TIGHT=$(printf '%s' "${1:-}" | tr -s '[:space:]' ' ')
@@ -402,11 +425,11 @@ if [ "${1:-}" = "--selftest" ]; then
     # иначе тревога sentinel гасила бы пульс, и сторож считал бы, что владелец
     # только что получил статус (находка ревью I-7).
     PULSE_TMP=$(mktemp -d)
-    ( LOG_DIR="$PULSE_TMP" CLAUDE_CODE_SESSION_ID="" HARNESS_REPORT="" \
+    ( LOG_DIR="$PULSE_TMP" FROM_SHIFT=0 \
       bash -c 'source <(sed -n "/^отметить_отчёт()/,/^}/p" '"$0"'); отметить_отчёт' )
     проба "БОЛЬНОЙ СЛУЧАЙ: сообщение демона пульс не двигает" \
           "$([ ! -f "$PULSE_TMP/last_report" ] && echo 1 || echo 0)"
-    ( LOG_DIR="$PULSE_TMP" CLAUDE_CODE_SESSION_ID="проба" \
+    ( LOG_DIR="$PULSE_TMP" FROM_SHIFT=1 \
       bash -c 'source <(sed -n "/^отметить_отчёт()/,/^}/p" '"$0"'); отметить_отчёт' )
     проба "мой отчёт пульс двигает" \
           "$([ -f "$PULSE_TMP/last_report" ] && echo 1 || echo 0)"
@@ -527,33 +550,65 @@ fi
 #   --досыл              зовёт сам досылающий: при лимите просто отказ, без
 #                        повторной записи в очередь (иначе каждый круг досыла
 #                        множил бы строки).
-BEZ_UCHETA_LIMITA=0
-NE_DOSYLAT=0
-JA_DOSYL=0
+IGNORE_LIMIT=0
+NO_RESEND=0
+IS_RESEND=0
 STATUS_DOOR=0
 ARGS=()
 LIMIT_FLAGS=()
 TASK_KEY=""
-ZHDU_KLYUCH=0
+KIND=""
+PENDING_KEY=""
 for A in "$@"; do
-    if [ "$ZHDU_KLYUCH" = 1 ]; then
-        TASK_KEY="$A"; ZHDU_KLYUCH=0; continue
+    if [ -n "$PENDING_KEY" ]; then
+        case "$PENDING_KEY" in
+            task) TASK_KEY="$A" ;;
+            kind) KIND="$A" ;;
+        esac
+        PENDING_KEY=""; continue
     fi
     case "$A" in
-        --несмотря-на-лимит) BEZ_UCHETA_LIMITA=1; LIMIT_FLAGS+=("$A") ;;
-        --не-досылать)       NE_DOSYLAT=1; LIMIT_FLAGS+=("$A") ;;
-        --досыл)             JA_DOSYL=1; LIMIT_FLAGS+=("$A") ;;
+        --несмотря-на-лимит) IGNORE_LIMIT=1; LIMIT_FLAGS+=("$A") ;;
+        --не-досылать)       NO_RESEND=1; LIMIT_FLAGS+=("$A") ;;
+        --досыл)             IS_RESEND=1; LIMIT_FLAGS+=("$A") ;;
         # Статус: без текста его собирает status-report.py (потолок — из harness.conf),
         # с текстом — это статус словами оркестратора (пределы вести). Оба — с «Живой картой».
         --статус)            STATUS_DOOR=1 ;;
-        # Единственный ключ со значением: без флага ожидания ключ задачи ушёл
+        # Ключи со значением (--task, --вид): без флага ожидания значение ушло
         # бы владельцу текстом вести.
-        --task|--задача)     ZHDU_KLYUCH=1 ;;
+        --task|--задача)     PENDING_KEY=task ;;
+        --вид|--kind)        PENDING_KEY=kind ;;
         *)                   ARGS+=("$A") ;;
     esac
 done
-[ "$ZHDU_KLYUCH" = 0 ] || refuse "ключ --task без значения: нужен <демон>:<ключ>"
+case "$PENDING_KEY" in
+    "")   ;;
+    task) refuse "ключ --task без значения: нужен <демон>:<ключ>" ;;
+    kind) refuse "ключ --вид без значения: нужен один из видов канала" ;;
+esac
 [ ${#ARGS[@]} -gt 0 ] && set -- "${ARGS[@]}" || set --
+RULES_REFUSAL_CODE=4
+отказ_правил() {  # $1 = причина (без неё — отказ по тексту)
+    mkdir -p "$LOG_DIR" 2>/dev/null || true
+    jq -cn --arg ts "$(date -Is)" \
+        --arg why "${1:-отказ правил переписки (текст не годится, канал исправен)}" \
+        '{ts:$ts, script:"tg_send", why:$why}' >> "$FAIL_LOG" 2>/dev/null || true
+    exit "$RULES_REFUSAL_CODE"
+}
+# Вид и маршрут решает ОДИН вызов таблицы (не названный вид — умолчание звонящего).
+# Вид, которого нет в таблице, отвергается ДО задачи и ДО развилки --file:
+# опечатка в виде не должна ни завести задачу, ни уйти вложением. Нет данных
+# таблицы (код 2) — весть идёт в чат аварией: лишнее сообщение лучше пропавшей беды.
+CALLER=демон
+if [ "$FROM_SHIFT" = 1 ]; then CALLER=сессия; fi
+KIND_RC=0
+RESOLVED=$(python3 "${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}/scripts/lib/channel_kinds.py" --разрешить "$KIND" "$CALLER" 2>/dev/null) || KIND_RC=$?
+[ "$KIND_RC" != 4 ] || отказ_правил "неизвестный вид «$KIND»"
+if [ "$KIND_RC" = 0 ]; then
+    KIND="${RESOLVED%%$'\t'*}"; ROUTE="${RESOLVED#*$'\t'}"
+else
+    KIND=авария; ROUTE=чат
+fi
 STATUS_WORDS=0
 if [ "$STATUS_DOOR" = 1 ] && [ $# -gt 0 ]; then
     [ $# = 1 ] || refuse "--статус берёт один текст в кавычках: «Сделано: … Делается: … Дальше: …»"
@@ -574,14 +629,17 @@ if [ "$STATUS_DOOR" = 1 ] && [ "$STATUS_WORDS" = 0 ]; then
     set -- "$STATUS_BUILT"
 fi
 
+# Сводка устаревает с лимитом: досылать её нельзя, и решает это дверь, а не звонящий.
+[ "$KIND" != сводка ] || NO_RESEND=1
+
 # Задача модели заводится ДО отправки и независимо от неё: отказ Telegram или
 # придержанная лимитом весть не должны терять работу. Код двери остаётся кодом
 # ДОСТАВКИ, текст вести не меняется ни при каком исходе писателя — дописка могла
 # бы перевалить потолок правил канала, и сторож повторял бы весть залпом.
 if [ -n "$TASK_KEY" ]; then
-    if [ "$(канон_флаг "${1:-}")" = "--file" ] && [ "$(канон_флаг "${3:-}")" = "--caption" ]; then
+    if attachment_flag "$(канон_флаг "${1:-}")" && [ "$(канон_флаг "${3:-}")" = "--caption" ]; then
         TASK_TEXT="${4:-}"
-    elif [ "$(канон_флаг "${1:-}")" = "--file" ]; then
+    elif attachment_flag "$(канон_флаг "${1:-}")"; then
         # Вложение без подписи: заголовка нет, а имя файла в карту не берём —
         # оно бывает ключом доступа. Писатель с «--file» вместо заголовка
         # ответил бы 2, и дверь назвала бы ложную причину.
@@ -618,18 +676,18 @@ fi
 RESEND_QUEUE="$LOG_DIR/панель-недоставленное.jsonl"
 придержать() {  # $1 = что не ушло
     mkdir -p "$LOG_DIR" 2>/dev/null || true
-    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg sbros "${SBROS_CHAS:-}" \
-           --argjson dosyl "$([ "$NE_DOSYLAT" = 1 ] && echo false || echo true)" \
-        '{ts:$ts, script:"tg_send", why:"держится лимит подписки — владельцу молчим до обновления", sbros:$sbros, "досыл":$dosyl, text:$text}' \
+    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg reset_at "${RESET_AT:-}" \
+           --argjson resend "$([ "$NO_RESEND" = 1 ] && echo false || echo true)" \
+        '{ts:$ts, script:"tg_send", why:"держится лимит подписки — владельцу молчим до обновления", sbros:$reset_at, "досыл":$resend, text:$text}' \
         >> "$LOG_DIR/придержано-лимитом.jsonl" 2>/dev/null || true
-    if [ "$NE_DOSYLAT" = 1 ] || [ "$JA_DOSYL" = 1 ]; then
-        echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${SBROS_CHAS:+ (обновится в $SBROS_CHAS)}; досыла не будет (так позвали)." >&2
+    if [ "$NO_RESEND" = 1 ] || [ "$IS_RESEND" = 1 ]; then
+        echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${RESET_AT:+ (обновится в $RESET_AT)}; досыла не будет (так позвали)." >&2
         exit 3
     fi
     jq -cn --arg ts "$(date -Is)" --arg text "$1" '{"ts":$ts, "текст":$text}' \
         >> "$RESEND_QUEUE" 2>/dev/null \
         || { echo "tg_send: ОТКАЗ — придержанное не легло в очередь досыла, сообщение потеряно" >&2; exit 1; }
-    echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${SBROS_CHAS:+ (обновится в $SBROS_CHAS)}; уйдёт досылом после обновления." >&2
+    echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${RESET_AT:+ (обновится в $RESET_AT)}; уйдёт досылом после обновления." >&2
     exit 0
 }
 
@@ -647,11 +705,43 @@ RESEND_QUEUE="$LOG_DIR/панель-недоставленное.jsonl"
 # через неё не проходит вовсе.
 if [ $# -gt 0 ]; then
     FIRST=$(канон_флаг "$1")
-    if [ "$FIRST" = "--file" ] && [ $# -ge 3 ]; then
+    if attachment_flag "$FIRST" && [ $# -ge 3 ]; then
         THIRD=$(канон_флаг "$3")
         set -- "$FIRST" "$2" "$THIRD" "${@:4}"
-    elif [ "$FIRST" = "--file" ]; then
+    elif attachment_flag "$FIRST"; then
         set -- "$FIRST" "${@:2}"
+    fi
+fi
+
+# ── маршрут по виду — ДО правил переписки и ДО лимита ───────────────────────
+# Служебное под капотом не идёт владельцу, поэтому ни потолок правил, ни очередь
+# досыла к нему не относятся. Маршрут уже решён выше.
+if [ "$ROUTE" = капот ]; then
+    HOOD_FILE=""; HOOD_METHOD=hood; HOOD_TEXT="${1:-}"; HOOD_FLAG=""
+    if attachment_flag "${1:-}"; then
+        HOOD_FLAG="$1"; HOOD_FILE="${2:-}"; HOOD_METHOD="${1#--}"; HOOD_TEXT=""
+        [ -n "$HOOD_FILE" ] && [ -f "$HOOD_FILE" ] || refuse "файл не найден: ${HOOD_FILE:-«не задан»}"
+        [ "${3:-}" = "--caption" ] && HOOD_TEXT="${4:-}"
+    fi
+    [ -n "$HOOD_TEXT" ] || refuse "пустой текст — отправлять нечего"
+    if write_under_hood "$HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE"; then
+        отметить_отчёт
+        if [ "$STATUS_DOOR" = 1 ]; then
+            python3 "$STATUS_BUILDER" --отметить "$STATUS_MARK_AT" \
+                || echo "tg_send: метка статуса не записана — сделанное может показаться повторно" >&2
+        fi
+        echo "tg_send: под капот (вид $KIND)"
+        exit 0
+    fi
+    # Журнал не пишется: весть не должна пропасть — идёт в чат аварией с пометкой.
+    KIND=авария
+    HOOD_NOTE="[журнал под капотом не пишется — весть пришла сюда]"
+    if [ -n "$HOOD_FLAG" ]; then
+        set -- "$HOOD_FLAG" "$HOOD_FILE" --caption "$HOOD_NOTE
+$HOOD_TEXT"
+    else
+        set -- "$HOOD_NOTE
+$HOOD_TEXT"
     fi
 fi
 
@@ -663,13 +753,6 @@ fi
 # свой код. 3 занят («придержано лимитом без досыла»). Проверка стоит и до резки
 # на части: разрезанная простыня остаётся простынёй. Пустой текст и подпись
 # судит дальше сама дверь (ошибка вызова, код 1).
-RULES_REFUSAL_CODE=4
-отказ_правил() {
-    mkdir -p "$LOG_DIR" 2>/dev/null || true
-    printf '{"ts":"%s","script":"tg_send","why":"отказ правил переписки (текст не годится, канал исправен)"}\n' \
-        "$(date -Is)" >> "$FAIL_LOG" 2>/dev/null || true
-    exit "$RULES_REFUSAL_CODE"
-}
 # Текст и вложение одним вызовом — два вызова себя: текст первым, затем файл.
 # Улика 08.12 (дважды): разбор смотрел только $1, файл уходил в никуда, а вывод
 # говорил «доставлено». Флаг после текста, кроме файла, — опечатка, не текст.
@@ -684,7 +767,7 @@ if [ $# -gt 1 ] && [ "${1:-}" != "--file" ]; then
     esac
 fi
 RULES_TEXT="${1:-}"
-if [ "${1:-}" = "--file" ]; then
+if attachment_flag "${1:-}"; then
     # Подпись — тот же текст владельцу: вопрос о «да» вложением не обходит сторожа.
     RULES_TEXT=""
     [ "${3:-}" = "--caption" ] && RULES_TEXT="${4:-}"
@@ -711,8 +794,8 @@ LIMIT_MARK="python3 ${PROJECT_DIR:?пуст PROJECT_DIR — не прочита�
 # Метку снимает ДОСТАВКА, а не решение снять: сбой отправки или отказ правил
 # канала иначе теряют весть навсегда (метки нет, второго сказавшего нет).
 LIFT_AFTER_DELIVERY=0
-if [ "$BEZ_UCHETA_LIMITA" = 0 ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \
-   && case "${1:-}" in --file|--файл|--вложение) false ;; *) true ;; esac \
+if [ "$IGNORE_LIMIT" = 0 ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] \
+   && ! attachment_flag "${1:-}" \
    && [ "$($LIMIT_MARK --повод 2>/dev/null)" = limit ] \
    && $LIMIT_MARK --ответ-после-метки --транскрипт "$CLAUDE_CODE_SESSION_ID" 2>/dev/null; then
     LIFTED=$($LIMIT_MARK --снять --не-удалять --транскрипт "$CLAUDE_CODE_SESSION_ID" 2>/dev/null) || LIFTED=""
@@ -734,19 +817,27 @@ ${1:-}" "${@:2}"
         fi
     fi
 fi
-if [ "$BEZ_UCHETA_LIMITA" = 0 ] && [ "$LIFT_AFTER_DELIVERY" = 0 ] \
+if [ "$IGNORE_LIMIT" = 0 ] && [ "$LIFT_AFTER_DELIVERY" = 0 ] \
    && $LIMIT_MARK --лимит-держится 2>/dev/null; then
-    SBROS_CHAS=$(python3 "$PROJECT_DIR/scripts/limit_mark.py" --час-сброса 2>/dev/null) || SBROS_CHAS=""
+    RESET_AT=$(python3 "$PROJECT_DIR/scripts/limit_mark.py" --час-сброса 2>/dev/null) || RESET_AT=""
     # Подпись к файлу и текст — одно и то же для правила: придерживается ВЕСЬ
     # вызов, иначе документ уехал бы владельцу молча, без слов о себе.
-    case "${1:-}" in
-        --file|--файл|--вложение) придержать "вложение ${2:-«без пути»}" ;;
-        *) придержать "${1:-«пустой текст»}" ;;
-    esac
+    if attachment_flag "${1:-}"; then придержать "вложение ${2:-«без пути»}"; else придержать "${1:-«пустой текст»}"; fi
 fi
 
 # ── файл ────────────────────────────────────────────────────────────────────
-if [ "${1:-}" = "--file" ]; then
+post_attachment() {  # $1 = метод, $2 = поле, $3 = файл, $4 = подпись, $5 = reply_markup или пусто
+    printf 'url = "%s/%s"\n' "$API" "$1" \
+        | curl -sS --max-time 120 -K - -X POST \
+        -F "chat_id=$TG_CHAT_ID" -F "$2=@$3" -F "caption=$4" \
+        ${5:+-F "reply_markup=$5"} 2>&1
+}
+if attachment_flag "${1:-}"; then
+    ATTACH="${1#--}"
+    case "$ATTACH" in
+        photo) ATTACH_METHOD=sendPhoto ;;
+        *)     ATTACH_METHOD=sendDocument; ATTACH=document ;;
+    esac
     FILE="${2:-}"
     [ -n "$FILE" ] && [ -f "$FILE" ] || refuse "файл не найден: ${FILE:-«не задан»}"
     CAPTION=""
@@ -760,14 +851,19 @@ if [ "${1:-}" = "--file" ]; then
         CAPTION=$(подпись_под_файл "$CAPTION")
     fi
     # URL с токеном — через stdin (curl -K -), не в argv (виден в ps).
-    RESP=$(printf 'url = "%s/sendDocument"\n' "$API" \
-        | curl -sS --max-time 120 -K - -X POST \
-        -F "chat_id=$TG_CHAT_ID" \
-        -F "document=@$FILE" \
-        -F "caption=$CAPTION" 2>&1) || refuse "curl не дошёл до API (файл)" "$(printf '%.300s' "$RESP")"
+    MARKUP=$(live_map_markup)
+    RESP=$(post_attachment "$ATTACH_METHOD" "$ATTACH" "$FILE" "$CAPTION" "$MARKUP") \
+        || refuse "curl не дошёл до API (файл)" "$(printf '%.300s' "$RESP")"
+    if [ -n "$MARKUP" ] && button_refused "$RESP"; then
+        jq -cn --arg ts "$(date -Is)" --arg why "кнопка «Живая карта» не принята — вложение ушло без неё" \
+            --arg api "$(printf '%.300s' "$RESP")" \
+            '{ts:$ts, script:"tg_send", why:$why, api:$api}' >> "$FAIL_LOG" 2>/dev/null || true
+        RESP=$(post_attachment "$ATTACH_METHOD" "$ATTACH" "$FILE" "$CAPTION" "") \
+            || refuse "curl не дошёл до API (файл)" "$(printf '%.300s' "$RESP")"
+    fi
     verdict "$RESP" "файл $FILE"
     отметить_отчёт
-    zapisat_ishodyashchee "${CAPTION_TAIL:-$CAPTION}" file
+    record_outgoing "${CAPTION_TAIL:-$CAPTION}" "$([ "$ATTACH" = photo ] && echo photo || echo file)" "$KIND"
     echo "tg_send: файл доставлен (message_id подтверждён)"
     if [ -n "$CAPTION_TAIL" ]; then
         отправить_текст_частями "$CAPTION_TAIL"
@@ -820,13 +916,11 @@ fi
 # hackathon.is_hackathon — своей копии правил нет. Метка идёт в журнал исходящих
 # вместе с текстом: журнал пишет то, что ушло.
 HACKATHON_MARK="хакатон · работает, не продакшн"
-IS_SHIFT_REPORT=0
-{ [ -n "${HARNESS_REPORT:-}" ] || [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; } && IS_SHIFT_REPORT=1
 # Выходы блока: 0 — метить, 3 — не метить (ответ), любой другой (traceback даёт 1,
 # нет питона 127) — метку не удалось решить: об этом строка в stderr, отправка идёт.
 MARK_ERR=$(mktemp)
 MARK_RC=0
-python3 - "$PROJECT_DIR" "$IS_SHIFT_REPORT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
+python3 - "$PROJECT_DIR" "$FROM_SHIFT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
 import re, sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -864,7 +958,7 @@ else
 fi
 [ "$LIFT_AFTER_DELIVERY" = 0 ] || $LIMIT_MARK --снять --транскрипт "${CLAUDE_CODE_SESSION_ID:-}" >/dev/null 2>&1 || true
 отметить_отчёт
-zapisat_ishodyashchee "$TEXT" "$DELIVERY_METHOD"
+record_outgoing "$TEXT" "$DELIVERY_METHOD" "$KIND"
 # Метка «сделано показано» — только после подтверждённой доставки: отказ оставляет её на месте.
 # Статус словами сборщик не видел: его метка спрятала бы сделанное из следующего собранного.
 if [ "$STATUS_DOOR" = 1 ] && [ "$STATUS_WORDS" = 0 ]; then

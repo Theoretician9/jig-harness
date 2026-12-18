@@ -1830,13 +1830,21 @@ while true; do
                 # групповой чат он отдаёт пустой разметкой, и тогда ответ — слово.
                 PULS_MARKUP=$(STATUS_WIDGET_PANEL_URL="$(konf_iz_fajla PANEL_URL)" TG_CHAT_ID="$CHAT" \
                     python3 "$HERE/status_widget.py" --live-map-markup 2>/dev/null) || PULS_MARKUP=""
-                if [ -n "$PULS_MARKUP" ]; then
-                    bot_call sendMessage "chat_id=$CHAT" "text=Живая карта работы — по кнопке." \
-                        "reply_markup=$PULS_MARKUP" >/dev/null \
-                        || say "ответ на /puls не ушёл (сеть?) — цикл продолжает"
-                else
-                    ack "$CHAT" "Живая карта открывается только в личке с ботом и при https-панели; здесь кнопки нет."
-                fi
+                # Сводка картинкой — в фоне: цикл не ждёт convert. Художник не ответил —
+                # прежний ответ, и кнопка «Живая карта» не теряется.
+                (
+                    exec 3<&- 9>&-
+                    TG_CHAT_ID="$CHAT" python3 "${DIGEST_PICTURE:-$HERE/digest-picture.py}" --по-запросу \
+                        --чат "$CHAT" >>"$DISPATCH_LOG" 2>&1 && exit 0
+                    say "художник сводки не ответил на /puls — прежний ответ"
+                    if [ -n "$PULS_MARKUP" ]; then
+                        bot_call sendMessage "chat_id=$CHAT" "text=Живая карта работы — по кнопке." \
+                            "reply_markup=$PULS_MARKUP" >/dev/null \
+                            || say "ответ на /puls не ушёл (сеть?) — цикл продолжает"
+                    else
+                        ack "$CHAT" "Живая карта открывается только в личке с ботом и при https-панели; здесь кнопки нет."
+                    fi
+                ) &
                 say "владельцу отдана живая карта по команде"
                 persist_offset "$UPDATE_ID"
                 continue ;;

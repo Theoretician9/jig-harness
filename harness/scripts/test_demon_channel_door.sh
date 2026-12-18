@@ -33,8 +33,12 @@ CHAT_STENDA=100500          # не-секрет: выдуманный номер
 python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" \
     "$STAND/klyuch"
 
+# Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
+# чем обёртка допишет конфиг, printf получает SIGPIPE, и под pipefail
+# доставка становится отказом при уже позванном транспорте.
 cat > "$STAND/bin/curl" <<'CURL_EOF'
 #!/usr/bin/env bash
+cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
 printf '{"ok":true,"result":{"message_id":1}}'
 CURL_EOF

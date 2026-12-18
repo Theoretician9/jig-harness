@@ -60,8 +60,12 @@ python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.t
 printf 'PRODUCT_REPO="%s"\n' "$PRODUCT_TREE" > "$STAND/harness-with-product.conf"
 printf 'PRODUCT_REPO=""\n' > "$STAND/harness-no-product.conf"
 
+# Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
+# чем дверь допишет конфиг, printf получает SIGPIPE, и под pipefail
+# доставка становится отказом при уже позванном транспорте.
 cat > "$STAND/bin/curl" <<'CURL'
 #!/usr/bin/env bash
+cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
 printf '{"ok":true,"result":{"message_id":1}}'
 CURL

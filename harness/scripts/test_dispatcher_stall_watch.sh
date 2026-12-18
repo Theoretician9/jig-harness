@@ -304,9 +304,9 @@ msg() {  # $1 = inbox|done, $2 = возраст, с (от OR_NOW; минус —
     touch -d "@$at" "$dir/$at.000000000.txt"
     echo "$at.000000000.txt"
 }
-reply() {  # $1 = iz_sessii (true|false), $2 = сдвиг от OR_NOW, с
+reply() {  # $1 = from_session (true|false), $2 = сдвиг от OR_NOW, с
     jq -cn --arg ts "$(date -d "@$(( OR_NOW + $2 ))" --iso-8601=seconds)" --argjson s "$1" \
-        '{ts:$ts, iz_sessii:$s, text:"ответ по сути: стенд проверил и вот итог"}' >> "$OR/log/tg_out.jsonl"
+        '{ts:$ts, from_session:$s, text:"ответ по сути: стенд проверил и вот итог"}' >> "$OR/log/tg_out.jsonl"
 }
 door() {  # $1 = сдвиг момента метки «ответ не нужен» от OR_NOW, с
     echo "стенд: владелец написал «ок»" > "$OR/log/reply-not-needed"
@@ -342,7 +342,7 @@ or_stand; msg done 360 >/dev/null; reply true 60; run_or
 case_check "О2: ответ позже «сейчас» не виден — весть" 1 "$(sent)"
 
 or_stand; msg done 360 >/dev/null; reply false -60; run_or
-case_check "О3: весть демона (iz_sessii=false) не ответ — весть" 1 "$(sent)"
+case_check "О3: весть демона (from_session=false) не ответ — весть" 1 "$(sent)"
 
 or_stand; msg done 360 >/dev/null; door -60; run_or
 case_check "О4: дверь «ответ не нужен» новее сообщения — тишина" 0 "$(sent)"
