@@ -192,6 +192,47 @@ def main() -> int:
             итог(вышло.returncode == ждём, f"файл поезда: {имя}",
                  f"код {вышло.returncode}, ждали {ждём}: {вышло.stderr.strip()[:160]}")
 
+    # Словарь копии: копия sample-28 держала свои слова в
+    # файле пакета, и обновление вставало на чистоте пакета. Свои слова копии — в файле ключа
+    # NAME_WORDS_LOCAL вне пакета; гейт и хук читают его вместе со словарём пакета.
+    with tempfile.TemporaryDirectory() as стенд:
+        свой = Path(стенд) / "name-words.local.txt"
+        свой.write_text("# слова копии\nzorvaxq  # своё слово\n", encoding="utf-8")
+        conf = Path(стенд) / "harness.conf"
+        conf.write_text(f'NAME_WORDS_LOCAL="{свой}"\n', encoding="utf-8")
+        пустой = Path(стенд) / "empty.conf"
+        пустой.write_text("", encoding="utf-8")
+        путь_копии = getattr(гейт, "путь_словаря_копии", None)
+        итог(путь_копии is not None and путь_копии(str(conf)) == свой,
+             "ключ NAME_WORDS_LOCAL даёт путь словаря копии",
+             f"путь: {путь_копии and путь_копии(str(conf))}")
+        умолчание = путь_копии(str(пустой)) if путь_копии else None
+        итог(str(умолчание).endswith("/agent/name-words.local.txt"),
+             "нет ключа — словарь копии по умолчанию в каталоге agent корня установки",
+             f"путь: {умолчание}")
+        прежний = гейт.HARNESS_CONF
+        гейт.HARNESS_CONF = str(conf)
+        try:
+            слова = гейт.английские_слова()
+        finally:
+            гейт.HARNESS_CONF = прежний
+        итог("zorvaxq" in слова and "nginx" in слова,
+             "словарь гейта — пакет и копия вместе", f"zorvaxq: {'zorvaxq' in слова}, nginx: {'nginx' in слова}")
+        итог(not гейт.транслитные_имена(["scripts/zorvaxq-run.py"], словарь=слова),
+             "слово из словаря копии снимает находку")
+        итог(bool(гейт.транслитные_имена(["scripts/zorvaxq-run.py"], словарь=словарь)),
+             "контроль: без словаря копии то же имя — находка")
+        нагрузка = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "scripts/zorvaxq-run.py"}})
+        for conf_хука, ждём, имя in ((conf, 0, "хук читает словарь копии по ключу"),
+                                    (пустой, 2, "контроль: хук без словаря копии — отказ")):
+            вышло = subprocess.run([sys.executable, str(ПОДСУДНЫЙ), "--hook"], input=нагрузка,
+                                   capture_output=True, text=True, cwd=стенд, timeout=60,
+                                   env={**os.environ, "HARNESS_CONF": str(conf_хука)})
+            итог(вышло.returncode == ждём, имя,
+                 f"код {вышло.returncode}, ждали {ждём}: {вышло.stderr.strip()[:160]}")
+        итог(str(умолчание) in вышло.stderr, "отказ хука называет путь словаря копии",
+             вышло.stderr.strip()[-200:])
+
     # Находка sample-27 08.12 п.4: без аргументов и без трубы гейт ждал ввода с
     # терминала молча. Терминал стенда — псевдотерминал, а не настоящий.
     import pty

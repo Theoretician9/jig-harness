@@ -58,8 +58,10 @@ PASSPORT = STAND / "install.conf"
 PRODUCT = "mojprodukt"
 # Метка поддельного раскладчика: по ней проба находит его вывод в итоге и отчёте установки.
 LAYOUT_MARK = "метка-раскладчика-упал-7f3"
-(STAND / "harness.conf").write_text(f'BACKUP_DIR="{STAND / "копии"}"\nPRODUCT_ALIASES="{PRODUCT}"\n',
-                                    encoding="utf-8")
+# Свой словарь имён копии (ключ NAME_WORDS_LOCAL): каталога нет — обновлятор заводит его сам.
+WORDS_LOCAL = STAND / "слой-копии" / "name-words.local.txt"
+(STAND / "harness.conf").write_text(f'BACKUP_DIR="{STAND / "копии"}"\nPRODUCT_ALIASES="{PRODUCT}"\n'
+                                    f'NAME_WORDS_LOCAL="{WORDS_LOCAL}"\n', encoding="utf-8")
 FINDINGS = STAND / "находки.log"
 FINDING_DOOR = STAND / "дверь-находки"
 FINDING_DOOR.write_text(
@@ -101,6 +103,8 @@ CARD = "cf.door-move"
 # Свой файл из коммита пакета копии: в описи прежней версии, в проекте не закоммичен (CF 10.12.2026 —
 # её scripts/test_mutprobe_run_tmp.sh; коммит отката взял его и встал на гейте имён).
 OWN_PACKAGE = "harness/own-package-probe.sh"
+# Словарь имён пакета: копия sample-28 дописала в него свои слова, и обновление стояло с 12.12.
+ALLOWLIST = "harness/config/name-words-allowlist.txt"
 BEFORE_EXTRA: dict = {}
 
 cases = Cases()
@@ -545,6 +549,7 @@ def make_package(root: Path) -> tuple:
     git(root, "config", "user.email", "проба@харнес")
     git(root, "config", "user.name", "проба")
     write(root, "harness/правило.txt", "первая\n")
+    write(root, ALLOWLIST, "# словарь пакета\nnginx\n")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "первый")
     old = git(root, "rev-parse", "HEAD").stdout.strip()
@@ -680,6 +685,35 @@ def install_cases() -> None:
     check("П-з) владельцу сказано то же", True, f"{DOOR}:2" in r["сказано"])
     check("П-з) пакет не тронут: стоит на своём коммите", "свой коммит копии",
           git(r["пакет"], "log", "-1", "--format=%s").stdout.strip())
+
+    print("— П-л. грязь — только слова копии в словаре имён пакета: перенесены в её словарь, постановка идёт")
+
+    def own_words(project: Path, package: Path) -> None:
+        WORDS_LOCAL.unlink(missing_ok=True)
+        write(package, ALLOWLIST, f"# словарь пакета\nnginx\n{PRODUCT}\nzorvaxq  # своё слово копии\n")
+    r = install("слова", passing_hook(STAND / "хук-слова"), Counter(), prepare=own_words)
+    local = WORDS_LOCAL.read_text(encoding="utf-8").split() if WORDS_LOCAL.is_file() else []
+    check("П-л) поставлено, отказа по чистоте нет", (True, None),
+          (r["итог"].get("поставлено"), r["итог"].get("беда")))
+    check("П-л) слова копии — в её словаре NAME_WORDS_LOCAL", (True, True),
+          (PRODUCT in local, "zorvaxq" in local))
+    check("П-л) слово пакета в словарь копии не уехало", False, "nginx" in local)
+    check("П-л) в словаре пакета слов копии нет", False,
+          PRODUCT in (r["пакет"] / ALLOWLIST).read_text(encoding="utf-8"))
+    check("П-л) владельцу сказано, куда перенесены слова", True, str(WORDS_LOCAL) in r["сказано"])
+
+    print("— П-м. словарь имён и другая грязь вместе: отказ, подсказка называет словарь копии")
+
+    def mixed(project: Path, package: Path) -> None:
+        WORDS_LOCAL.unlink(missing_ok=True)
+        write(package, ALLOWLIST, f"# словарь пакета\nnginx\n{PRODUCT}\n")
+        write(package, DOOR, f"#!/bin/bash\necho {PRODUCT}\n")
+    r = install("слова-и-грязь", passing_hook(STAND / "хук-слова-и-грязь"), Counter(), prepare=mixed)
+    check("П-м) не поставлено, ворота не запускались", (False, []), (r["итог"].get("поставлено"), r["зовы"]))
+    check("П-м) подсказка: перенеси слова в словарь копии по пути", True,
+          "NAME_WORDS_LOCAL" in str(r["итог"].get("беда")) and str(WORDS_LOCAL) in str(r["итог"].get("беда")))
+    check("П-м) пакет не тронут: слова копии на месте, словарь копии не заведён", (True, False),
+          (PRODUCT in (r["пакет"] / ALLOWLIST).read_text(encoding="utf-8"), WORDS_LOCAL.exists()))
 
     print("— П-е. хук копии отказал: постановка стоит, причина и число названы, находка ушла")
     r = install("отказ", refusing_hook(), Counter())

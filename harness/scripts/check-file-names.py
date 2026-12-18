@@ -62,7 +62,7 @@ from pathlib import Path
                          "harness/config/")
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
-from config import путь_harness_conf  # noqa: E402
+from config import из_файла, корень, путь_harness_conf  # noqa: E402
 
 НЕ_ЛАТИНИЦА = формы.НЕ_ЛАТИНИЦА    # тот же судья, что у переименования
 
@@ -84,21 +84,40 @@ HARNESS_CONF = путь_harness_conf()
 СЛОВАРЬ_ИСКЛЮЧЕНИЙ = Path(__file__).resolve().parent.parent / "harness/config/name-words-allowlist.txt"
 
 
-def английские_слова(словарь=None, исключения=None) -> set:
-    """Словарь + технические исключения. Нет файлов — суда о транслите нет."""
-    слова = set()
+# Свои слова копии (её продукт, её стек) лежат вне пакета: строка копии в словаре пакета
+# нарушает чистоту пакета, и обновление копии вставало (sample-28, 12.12.2026). Тот же вид файла.
+СЛОВАРЬ_КОПИИ_КЛЮЧ = "NAME_WORDS_LOCAL"
+СЛОВАРЬ_КОПИИ_ИМЯ = "agent/name-words.local.txt"
+
+
+def путь_словаря_копии(путь_conf=None) -> Path:
+    """Путь своего словаря копии: ключ harness.conf, нет ключа — каталог agent корня установки.
+    Один для гейта, хука и обновлятора, переносящего слова копии из пакета."""
+    путь = из_файла(путь_conf or HARNESS_CONF).get(СЛОВАРЬ_КОПИИ_КЛЮЧ)
+    return Path(путь or f"{корень()}/{СЛОВАРЬ_КОПИИ_ИМЯ}")
+
+
+def слова_строк(строки) -> list:
+    """Слова списка: одно на строку, строчными; после # — комментарий."""
+    return [с for с in (строка.split("#")[0].strip().lower() for строка in строки) if с]
+
+
+def слова_файла(путь: Path) -> list:
+    try:
+        return слова_строк(путь.read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return []
+
+
+def английские_слова(словарь=None, исключения=None, свои=None) -> set:
+    """Словарь + технические исключения пакета + свои слова копии. Нет словаря — суда о транслите нет."""
     try:
         with gzip.open(словарь or СЛОВАРЬ_АНГЛИЙСКОГО, "rt", encoding="utf-8") as fh:
             слова = {с.strip() for с in fh if с.strip()}
     except OSError:
         return set()
-    try:
-        for строка in (исключения or СЛОВАРЬ_ИСКЛЮЧЕНИЙ).read_text(encoding="utf-8").splitlines():
-            слово = строка.split("#")[0].strip().lower()
-            if слово:
-                слова.add(слово)
-    except OSError:
-        pass
+    слова.update(слова_файла(исключения or СЛОВАРЬ_ИСКЛЮЧЕНИЙ))
+    слова.update(слова_файла(свои or путь_словаря_копии()))
     return слова
 
 
@@ -512,7 +531,8 @@ def режим_хука():
         print(f"Транслит в имени: {путь} — не английские слова: {', '.join(слова)}\n"
               "Владелец 21.09.2026: «чтобы транслита не было и кодом контроль нужен».\n"
               "Переведи слово по смыслу; техническое имя внеси строкой в "
-              "harness/config/name-words-allowlist.txt", file=sys.stderr)
+              "harness/config/name-words-allowlist.txt, слово своего проекта копии — в "
+              f"{путь_словаря_копии()} (ключ {СЛОВАРЬ_КОПИИ_КЛЮЧ})", file=sys.stderr)
         return 2
     return 0
 
@@ -545,6 +565,7 @@ def main():
         print("    Владелец 21.09.2026: «чтобы транслита не было и кодом контроль нужен».")
         print("    Переведи слово по смыслу; техническое имя внеси строкой в")
         print(f"    {СЛОВАРЬ_ИСКЛЮЧЕНИЙ.relative_to(Path(__file__).resolve().parent.parent)}")
+        print(f"    слово своего проекта копии — в {путь_словаря_копии()} (ключ {СЛОВАРЬ_КОПИИ_КЛЮЧ})")
     return 1
 
 

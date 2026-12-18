@@ -25,4 +25,5 @@
   - место: harness.conf установки (/etc/harness/harness.conf)
   - место: файл ключа PROCESS_LIBRARY_LOCAL (свои процессы машины)
   - место: поле «механизмы» файла ключа PROCESS_LIBRARY_LOCAL (паспорта своих механизмов копии)
+  - место: файл ключа NAME_WORDS_LOCAL (свои слова имён файлов)
   - место: продукт, данные и журналы — всё вне описи .layout-manifest

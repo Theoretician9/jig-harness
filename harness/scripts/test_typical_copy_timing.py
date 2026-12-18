@@ -366,6 +366,9 @@ def judge_stand(judge, work: Path, label: str):
          FAKE_JUDGE_GATES.replace("@SEL@", str(SELECTION_SEC)).replace("@S@", str(S_SEC))
          .replace("@TAIL@", str(TAIL_SEC)))
     tool(stand.package / "harness" / "razlozhit-harnes.sh", "#!/bin/bash\ntrue\n")
+    # Канал копии judge судит её же загрузчиком конфига и дверью секретов: поставленный выпуск их несёт.
+    for name in ("config.sh", "secret_read.py"):
+        tool(stand.project / "scripts" / "lib" / name, (HERE / "lib" / name).read_text(encoding="utf-8"))
     return stand
 
 
