@@ -26,6 +26,9 @@
      файл проверки → {реестр, раздел, поле}; значение поля (строка или список) у записи
      раздела — путь, который проверка судит по данным («мутации стоят» сверяет тексты мутаций
      с их файлами-целями). Путь с подстановкой `${…}` — не путь дерева.
+  6. диапазон ДОБАВИЛ или переименовал F (git diff --diff-filter=AR), а файл проверки — в
+     `новые_файлы_судят:` (release-train.yaml): новый файл без паспорта судит сверщик реестра.
+     Правило входит и в `--прямые`; у `--файлы` статуса нет — правило молчит.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -257,6 +260,10 @@ def rule_registry(check: Check, f: str, inputs: dict) -> bool:
     return own is not None and f in inputs["registry"].get(own, ())
 
 
+def rule_added(check: Check, f: str, inputs: dict) -> bool:
+    return f in inputs["added"] and check_file(check.words) in inputs["added_judges"]
+
+
 def rule_called(check: Check, f: str, inputs: dict) -> bool:
     own = check_file(check.words)
     return own is not None and f in inputs["calls"].get(own, ())
@@ -294,15 +301,17 @@ RULES = (
     ("входы механизма", rule_inputs),
     ("входы проб", rule_probe_inputs),
     ("цели реестра", rule_registry),
+    ("новый файл", rule_added),
     ("упомянут в команде", rule_mention),
     ("кто зовёт", rule_called),
     ("читает файл", rule_reads),
 )
 
 
-# Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб. «Кто зовёт» и
-# входы механизма сюда не входят — они дают основную массу выбора.
-DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы проб"))
+# Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб, новый файл
+# (сверщики реестров судят его дёшево). «Кто зовёт» и входы механизма сюда не входят — они дают
+# основную массу выбора.
+DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы проб", "новый файл"))
 
 
 def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
@@ -343,6 +352,16 @@ def changed_files(root: Path, spans: list) -> list:
                              capture_output=True, text=True, check=True).stdout
         found.update(dict.fromkeys(p for p in out.split("\0") if p))
     return list(found)
+
+
+def added_files(root: Path, spans: list | None) -> set:
+    """Файлы, которые диапазоны добавили или переименовали (статус A, R); без диапазона — пусто."""
+    found = set()
+    for span in spans or ():
+        out = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), "diff", "--name-only", "-z",
+                              "--diff-filter=AR", span], capture_output=True, text=True, check=True).stdout
+        found.update(p for p in out.split("\0") if p)
+    return found
 
 
 def changed_lines(root: Path, spans: list, f: str) -> list:
@@ -663,6 +682,11 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     if orphan:
         raise LookupError(f"цели_реестров в {TRAIN}: нет проверки с файлом {', '.join(orphan)}")
     inputs["registry"] = registry_targets(root, registries)
+    inputs["added_judges"] = set(train_data.get("новые_файлы_судят") or ())
+    lost = sorted(inputs["added_judges"] - files_of_checks)
+    if lost:
+        raise LookupError(f"новые_файлы_судят в {TRAIN}: нет проверки с файлом {', '.join(lost)}")
+    inputs["added"] = added_files(root, spans)
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"]}
