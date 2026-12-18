@@ -196,6 +196,7 @@ def clear_alerts(ctx: Context) -> None:
 
 
 def previous_release(ctx: Context) -> dict | None:
+    """Прошлый выпуск: тег называет release_tags.last_release, пару среза — журнал (train_journal)."""
     return train_journal.previous_release(ctx.journal, ctx.project, ctx.build, ctx.remote, ctx.branch)
 
 
@@ -613,8 +614,8 @@ def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
 
 def heads(ctx: Context) -> dict:
     """Срез на момент захода: его везёт ход, по нему судится, сменилось ли что-то с отказа."""
-    return {"срез_проекта": git(ctx.project, "rev-parse", "master"),
-            "срез_пакета": git(ctx.package, "rev-parse", "HEAD")}
+    return (train_journal.cut_slice(ctx.journal, ctx.project, ctx.package)
+            or {"срез_проекта": "", "срез_пакета": ""})
 
 
 def labeled_project(ctx: Context, package_sha: str) -> str:
@@ -696,12 +697,13 @@ def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
 
 
 def journal_cut(ctx: Context, now: dict) -> dict:
-    """Срез, который повезёт publish.sh: проект — из последней записи журнала с этим срезом пакета
-    (его train_journal_find), иначе master. Коммиты проекта мимо пакета (передача, карта) срез не
-    меняют: суд по master гонял ворота на том же срезе каждый заход и держал очередь слияния."""
-    found = [r["data"]["срез_проекта"] for r in train_journal.rows(ctx.journal)
-             if r["data"].get("срез_пакета") == now["срез_пакета"] and r["data"].get("срез_проекта")]
-    return {**now, "срез_проекта": found[-1]} if found else now
+    """Срез, который повезёт publish.sh: тот же выбор, что у него (train_journal.cut_slice). Коммиты
+    проекта мимо пакета (передача, карта) срез не меняют: суд по master гонял ворота на том же срезе
+    каждый заход и держал очередь слияния."""
+    if not train_journal.journal_pair(ctx.journal, now["срез_пакета"]):
+        return now  # пары нет: ход отказал до суда, срез проекта — тот, что дал carried()
+    cut = train_journal.cut_slice(ctx.journal, ctx.project, ctx.package, now["срез_пакета"])
+    return {**now, **cut} if cut else now
 
 
 def after_red(ctx: Context) -> bool:

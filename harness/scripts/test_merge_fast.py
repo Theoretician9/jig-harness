@@ -368,15 +368,18 @@ def install_judge(s: mq.Stand) -> None:
 
 
 def judge_says(s: mq.Stand, **door: str) -> tuple:
-    """(код, вывод) суда стенда о коммите без трейлера с грязной картой в личном индексе."""
+    """(код, вывод) суда стенда о коммите без трейлера: грязная карта и файл работы в личном индексе.
+    Одна карта трейлера не требует (NO_CARD_WORK check-pipeline.py) — суд жив только на работе."""
     message, index = s.base / "msg-no-trailer", s.base / "judge-index"
     message.write_text("правка без трейлера\n", encoding="utf-8")
     env = s.env(GIT_INDEX_FILE=str(index), **door)
-    for args in (["read-tree", "HEAD"], ["add", "--", "dev-map.yaml"]):
+    s.write(s.proj, "judge-work.txt", "работа\n")
+    for args in (["read-tree", "HEAD"], ["add", "--", "dev-map.yaml", "judge-work.txt"]):
         subprocess.run(["git", *args], cwd=s.proj, env=env, check=True, capture_output=True)
     proc = subprocess.run([sys.executable, str(s.proj / "scripts/check-pipeline.py"), "--commit-msg",
                            str(message)], cwd=s.proj, env=env, capture_output=True, text=True)
     index.unlink()
+    (s.proj / "judge-work.txt").unlink()
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -402,11 +405,10 @@ def dirty_hackathon_map(tmp: Path, name: str, **hackathon: str) -> tuple:
 
 def case_dirty_hackathon_map(tmp: Path) -> None:
     """и) грязная карта с карточкой уровня «хакатон» при активном хакатоне — заявка не получает
-    код 4, карта закоммичена, причина обхода в журнале обходов."""
-    # Поломка (Д3): commit_main_files коммитит записи писателей карты без трейлера Dev-Map и без
-    # двери — суд commit-msg (_trailer_present_or_door) отказывает, обёртка не коммитит, заявка —
-    # код 4 «мешают-правки». Поломка: дверь без HARNESS_PIPELINE_WHY — суд её не открывает.
-    # Поломка: причина не названа очередью — в журнале обходов нет «очередь слияния».
+    код 4, карта закоммичена; коммит одной карты законен без двери — обхода в журнале нет."""
+    # Поломка (Д3): суд commit-msg (_trailer_present_or_door) требует трейлер у коммита одной карты
+    # — обёртка не коммитит, заявка — код 4 «мешают-правки», а с дверью очереди в журнале обход.
+    # Поломка: дверь без HARNESS_PIPELINE_WHY — суд её не открывает (проверка «суд стенда жив»).
     for label, extra in (("и1", {}), ("и2", {"HACKATHON_SCOPE": "copy"})):
         lane = "быстрый путь" if extra else "прежний путь"
         print(f"{label}) грязная карта с карточкой хакатона, {lane}")
@@ -428,8 +430,7 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
         mq.check(f"{label}: карта основного чиста", "",
                  mq.git(s.proj, "status", "--porcelain", "--", "dev-map.yaml"))
         why = bypasses(s)
-        mq.check(f"{label}: обход записан один раз, причина — очередь слияния и ветка", (1, True),
-                 (len(why), any("очередь слияния" in text and branch in text for text in why)))
+        mq.check(f"{label}: коммит одной карты прошёл без двери — обходов в журнале 0", [], why)
 
 
 CASES = (case_module, case_fast_green, case_fast_red, case_off, case_product, case_guards, case_guards_direct,

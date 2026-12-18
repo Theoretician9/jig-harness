@@ -2475,7 +2475,7 @@ def _trailer_present_or_door(maps):
     """Коммит без трейлера Dev-Map при активном режиме: пускает только дверь с причиной."""
     mode_cards = [task_id for task_id in dict.fromkeys([*maps[0], *maps[1]])
                   if _is_hackathon_anywhere(task_id, *maps)]
-    if not mode_cards or not hackathon.active() or _memory_only_commit():
+    if not mode_cards or not hackathon.active() or _no_card_work_commit():
         return True
     if дверь_открыта(", ".join(mode_cards), "коммит без трейлера Dev-Map при режиме хакатон"):
         return True
@@ -2487,11 +2487,22 @@ def _trailer_present_or_door(maps):
     return False
 
 
-def _memory_only_commit():
-    """Все пути индекса в память/: запись памяти не работа карточки, и трейлер хакатона
-    ей назвать нечего. Индекс не прочитан — не память: суд трейлера идёт как прежде."""
+# Пути, правка которых не работа карточки: память, передача смены и сама карта с
+# архивом. Трейлер нужен суду хакатона, чтобы знать, чью работу судить; здесь
+# судить нечего, а служебному писателю (devmap-selfheal, передача смены) назвать
+# некого — 18.12.2026 оба шли в отказ или в дверь. Каталог — со слешем на конце.
+# Взятие в работу судит pre-commit по самой карте.
+NO_CARD_WORK = ("память/", "docs/handover/", "dev-map.yaml", "docs/dev-map-archive.yaml")
+
+
+def _no_card_work_commit():
+    """Все пути индекса из NO_CARD_WORK. Индекс не прочитан — работа: суд трейлера
+    идёт как прежде."""
     staged = _модуль_цены()._индекс()
-    return bool(staged) and all(entry["путь"].startswith("память/") for entry in staged)
+    return bool(staged) and all(any(entry["путь"] == prefix or
+                                    (prefix.endswith("/") and entry["путь"].startswith(prefix))
+                                    for prefix in NO_CARD_WORK)
+                                for entry in staged)
 
 
 def main():

@@ -103,7 +103,7 @@ class Yard:
         write(p / "harness/config/public-build.yaml",
               "исключить: []\nзаменить_шаблоном:\n  harness/память/TONE.md: harness/шаблоны-задач/ТОН-заготовка.md\n"
               "обезличить_ключи: [PROJECT_DIR]\nоставить: [harness/CLAUDE.md]\n")
-        write(p / "ЧТО-НОВОГО.md", notes("Выпуск 0.1.0: первый"))
+        write(p / "ЧТО-НОВОГО.md", notes("Выпуск 0.1.1: первый"))
         git(self.d, "init", "-q", "-b", "master", str(p))
         git(p, "add", "-A")
         git(p, "commit", "-qm", "проба")
@@ -111,14 +111,18 @@ class Yard:
         git(p, "remote", "add", "jig", str(self.remote))
 
     def _public_branch(self):
-        # Публичная ветка без тегов: точка отсечки замка 3 — её дата, давняя.
+        # Публичная ветка: точка отсечки замка 3 — её дата, давняя. Прошлый выпуск — коммит с VERSION
+        # и тегом на удалённом (release_tags.last_release): по нему 6г берёт старое дерево, номер
+        # нового выпуска — следующий патч, тег совпадает с записью журнала поезда.
         seed = self.d / "прошлое"
         write(seed / "README.md", "прошлый выпуск\n")
+        write(seed / "VERSION", "0.1.0\n")
         git(self.d, "init", "-q", "-b", "master", str(seed))
         git(seed, "add", "-A")
         old = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00+05:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+05:00"}
         git(seed, "commit", "-qm", "прошлый выпуск", env=old)
-        git(seed, "push", "-q", str(self.remote), "HEAD:master")
+        git(seed, "tag", "v0.1.0")
+        git(seed, "push", "-q", str(self.remote), "HEAD:master", "v0.1.0")
 
     def _project(self):
         p = self.project
@@ -194,16 +198,27 @@ class Yard:
               "print('согласия нет (подставной судья)' if rc else 'предмет: подставной')\nsys.exit(rc)\n")
         for name in ("gates.sh", "tg_send.sh"):
             write(s / name, f'#!/bin/sh\necho "{name} $*" >> "{self.d}/звали"\n')
+        # Метка «6г-после-ворот» двора: вердикт 6г — лишь после строки «ворота зелёные» журнала поезда.
+        # Красная 6г гасит идущие ворота (т2б); случай «ворота зелёные, 6г красна» без метки — гонка,
+        # которую под нагрузкой выигрывает 6г.
+        wait_gates = ("if (d / '6г-после-ворот').exists():\n"
+                      "    import time as _t; _j = pathlib.Path(%r); _end = _t.time() + 120\n"
+                      "    while _t.time() < _end and not (_j.exists() and '\"ворота зелёные\"' in _j.read_text()):\n"
+                      "        _t.sleep(0.2)\n" % str(self.log / "release-train.jsonl"))
         # Типовая копия (6г): код — из файла «типовая-код» двора, сон — из «типовая-сон»; звали — с
-        # доводами; старт и конец полного стенда — эпохой.
+        # доводами; старт и конец полного стенда — эпохой. «--ключ» отвечает сразу, как настоящий судья:
+        # иначе ключ стоил бы полного сна и коду, и вердикт хода по ключу не складывался бы.
         write(s / "check-typical-copy.py",
               "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'звали').open('a').write('типовая ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+              "if '--ключ' in sys.argv:\n"
+              "    import hashlib; print(hashlib.sha256(' '.join(sys.argv[2:]).encode()).hexdigest()); sys.exit(0)\n"
               "if '--повтор-красных' in sys.argv:\n"
               "    rc = int((d / 'повтор-код').read_text()) if (d / 'повтор-код').exists() else 0\n"
               "    print('типовая копия: ещё красная «устройство»' if rc else 'типовая копия: красных прошлого отказа нет')\n"
               "    sys.exit(rc)\n"
               "import time\n(d / 'типовая-старт').write_text(str(time.time()))\n"
+              + wait_gates +
               "time.sleep(float((d / 'типовая-сон').read_text()) if (d / 'типовая-сон').exists() else 0)\n"
               "(d / 'типовая-конец').write_text(str(time.time()))\n"
               "rc = int((d / 'типовая-код').read_text()) if (d / 'типовая-код').exists() else 0\n"
@@ -215,6 +230,7 @@ class Yard:
               "import pathlib, sys, time\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'звали').open('a').write('runner ' + ' '.join(sys.argv[1:]) + '\\n')\n"
               "(d / 'runner-старт').write_text(str(time.time()))\n"
+              + wait_gates +
               "time.sleep(float((d / 'runner-сон').read_text()) if (d / 'runner-сон').exists() else 0)\n"
               "new = sys.argv[sys.argv.index('--новое') + 1]\n"
               "if not pathlib.Path(new).is_dir(): (d / 'сборка-пропала').write_text(new)\n"
@@ -418,7 +434,7 @@ def one_finding(root: Path, spoil: str, *needles: str):
 
 
 def case_notes(root):
-    one_finding(root, "spoil_notes_number", "6в", "0.2.0", "0.1.0")
+    one_finding(root, "spoil_notes_number", "6в", "0.2.0", "0.1.1")
 
 
 def case_secret(root):
@@ -706,6 +722,7 @@ def case_typical_red(root):
     green_core(y)
     y.train_consent()
     y.spoil_typical()
+    write(y.d / "6г-после-ворот", "")
     rc, out, _ = y.run("--поезд")
     assert rc == 1 and "ядро зелёное" in out, f"--поезд с красной типовой: код {rc}:\n{out}"
     assert "библиотека процессов" in out[out.find("замок 6г · конец"):], f"отказ не про 6г с её красной:\n{out}"
@@ -795,8 +812,8 @@ def case_train_stage_push(root):
     git(y.d, "clone", "-q", "-o", "jig", str(y.remote), str(y.build))
     write(y.build / ".публичная-сборка", "")  # метка: сборщик пишет только в свой каталог
     rc, out, _ = y.run("--поезд")
-    assert rc == 0 and "релиз помечен: v0.1.0" in out, f"ход не дошёл до пуша (код {rc}):\n{out}"
-    assert git(y.remote, "tag", "-l") == "v0.1.0", f"тег не в удалённом двора: {git(y.remote, 'tag', '-l')}"
+    assert rc == 0 and "релиз помечен: v0.1.1" in out, f"ход не дошёл до пуша (код {rc}):\n{out}"
+    assert git(y.remote, "tag", "-l") == "v0.1.0\nv0.1.1", f"тег не в удалённом двора: {git(y.remote, 'tag', '-l')}"
     rows = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()
             if '"train.stage"' in l]
     push = [r for r in rows if r["data"]["стадия"] in PUSH_STAGES]
@@ -965,6 +982,7 @@ def case_runner_parallel_typical_red(root):
     git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
     y.runner(kinds="типовая", code=1)
     y.train_consent()
+    write(y.d / "6г-после-ворот", "")
     rc, out, _ = y.run("--поезд")
     assert rc == 1 and "ядро зелёное" in out, f"ворота стенда не зелёные или код {rc}:\n{out}"
     assert "замок 6в" not in out[out.find("замок 6г · конец"):], f"красная 6г не остановила ход:\n{out}"
@@ -1067,7 +1085,7 @@ def case_bare_run_notes_before_button(root):
     y.spoil_notes_number()
     rc, out, _ = y.run()
     assert rc != 0, f"ход без ключей с не тем номером — код {rc}:\n{out}"
-    assert re.search(r"замок 6в .*0\.2\.0.*v0\.1\.0", out), f"отказ не назвал 6в с обоими номерами:\n{out}"
+    assert re.search(r"замок 6в .*0\.2\.0.*v0\.1\.1", out), f"отказ не назвал 6в с обоими номерами:\n{out}"
     assert not (y.d / "согласие-звали").exists(), f"согласие спрошено до суда заметок:\n{out}"
     assert "gates.sh" not in y.called(), f"ход звал ворота при не том номере:\n{y.called()}"
 
@@ -1085,7 +1103,7 @@ def train_yard(root: Path) -> Yard:
     return y
 
 
-NOTES_6V_OK = "замок 6в · заметки выпуска простым языком есть, номер v0.1.0 совпадает"
+NOTES_6V_OK = "замок 6в · заметки выпуска простым языком есть, номер v0.1.1 совпадает"
 
 
 def case_train_notes_file_judged(root):
@@ -1097,16 +1115,16 @@ def case_train_notes_file_judged(root):
     y.spoil_notes_number()
     sha = git(y.package, "rev-parse", "HEAD")
     good = y.d / "заметки-поезда.md"
-    write(good, notes("Выпуск 0.1.0: запись поезда"))
+    write(good, notes("Выпуск 0.1.1: запись поезда"))
     rc, out, _ = y.run("--проверка", "--поезд", sha, "--заметки-поезда", str(good))
-    assert rc == 0 and "ОТКАЗ" not in out, f"пакет 0.2.0, файл поезда 0.1.0 — код {rc}:\n{out}"
+    assert rc == 0 and "ОТКАЗ" not in out, f"пакет 0.2.0, файл поезда 0.1.1 — код {rc}:\n{out}"
     assert out.count(NOTES_6V_OK) == 3, f"6в судил файл поезда не во всех трёх сборках:\n{out}"
     # Обратная сторона: пакет годен, файл поезда с чужим номером — 6в судит файл, а не пакет.
     z = train_yard(root / "обратный")
     bad = z.d / "заметки-поезда.md"
     write(bad, notes("Выпуск 0.3.0: чужой номер"))
     rc, out, _ = z.run("--проверка", "--поезд", git(z.package, "rev-parse", "HEAD"), "--заметки-поезда", str(bad))
-    assert rc == 1 and re.search(r"замок 6в .*0\.3\.0.*v0\.1\.0", out), \
+    assert rc == 1 and re.search(r"замок 6в .*0\.3\.0.*v0\.1\.1", out), \
         f"файл поезда 0.3.0 при годном пакете — 6в не отказал по файлу (код {rc}):\n{out}"
 
 

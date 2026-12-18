@@ -902,8 +902,18 @@ def probe_lock(yard: Yard) -> None:
 
 
 # ── 7. publish.sh: перед пушем пакет и предмет те же ────────────────────────
-def publish_stand(s: Stand) -> dict:
-    """Двор как у самотеста publish.sh: пакет с harness/, заметками и данными сборки."""
+def publish_stand(s: Stand, released: bool = False) -> dict:
+    """Двор как у самотеста publish.sh: пакет с harness/, заметками и данными сборки.
+
+    released — у публичного есть прошлый выпуск: коммит с VERSION 0.1.0 и тегом v0.1.0 у удалённого
+    (release_tags.last_release). Без него замок 6г идёт «прошлого выпуска нет» и судью не зовёт;
+    с ним новый номер — 0.1.1, а чек-лист судит живое по разнице выпусков."""
+    if released:
+        (s.build / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+        commit(s.build, "выпуск 0.1.0", "README.md", "сборка выпуска\n")
+        git("tag", "v0.1.0", cwd=s.build)
+        git("push", "-q", "origin", "HEAD:refs/heads/master", "v0.1.0", cwd=s.build)
+    number = "0.1.1" if released else "0.1.0"
     pkg = s.pkg
     for rel, text in (("harness/CLAUDE.md", "# харнес\n@STATE.md\n"), ("harness/STATE.md", "состояние\n"),
                       ("harness/память/TONE.md", "# ТОН\nзамер речи\n"),
@@ -911,7 +921,7 @@ def publish_stand(s: Stand) -> dict:
                       ("harness/config/public-build.yaml",
                        "исключить: []\nзаменить_шаблоном:\n  harness/память/TONE.md: harness/шаблоны-задач/ТОН-заготовка.md\n"
                        "обезличить_ключи: [PROJECT_DIR]\nоставить: [harness/CLAUDE.md]\n"),
-                      ("ЧТО-НОВОГО.md", "# Что нового\n\n## 2026-11-05 — Выпуск 0.1.0: кнопки на двери\n\n### Исправлено\n\n"
+                      ("ЧТО-НОВОГО.md", f"# Что нового\n\n## 2026-11-05 — Выпуск {number}: кнопки на двери\n\n### Исправлено\n\n"
                        "- Сессия больше не обрывается.\n\n### Что изменилось для вас\n\n- Ничего делать не нужно.\n")):
         path = pkg / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -977,6 +987,10 @@ sys.exit(rc)
 PUBLISH_FN = """set -uo pipefail
 eval "$(awk '/^[^ #=]+\\(\\) *\\{/ { if ($0 ~ /\\}[ \\t]*(#.*)?$/) { print; next } f = 1 }
              f { print } f && /^}/ { f = 0 }' "$1")"
+# Ручки 6г верхнего уровня (каталог вердиктов хода, хвост вывода судьи) функции читают под set -u.
+CLEANUP_DIRS=()
+eval "$(grep -E '^TYPICAL_[A-Z_]+=' "$1")"
+trap 'rm -rf "${CLEANUP_DIRS[@]}"' EXIT
 say() { printf '%s\\n' "$*"; }
 опубликовать_сборку
 """
@@ -1003,7 +1017,7 @@ def probe_before_push(yard: Yard) -> None:
         return rc, out, int(git("rev-list", "--count", "master", cwd=s.public)) - before
 
     s = yard.stand(publish=True)
-    publish_stand(s)
+    publish_stand(s, released=True)
     head = git("rev-parse", "HEAD", cwd=s.pkg)
     rc, out, pushed = run(s, {"PAKET_SHA": head})
     check(f"7а) охранный: PAKET_SHA = HEAD пакета → отправлено [{short(out[-300:])}]", (0, 1), (rc, pushed))
@@ -1014,28 +1028,28 @@ def probe_before_push(yard: Yard) -> None:
     # БОЛЬНОЙ (замок 6г): подставной судья нашёл новую красную — выпуск не уходит. Без этого
     # случая дверь стенда могла бы молча вырезать замок, и зелёные 7а–7в его не заметили бы.
     s = yard.stand(publish=True)
-    publish_stand(s)
+    publish_stand(s, released=True)
     (s.root / "typical-rc").write_text("1", encoding="utf-8")
     rc, out, pushed = run(s, {"PAKET_SHA": git("rev-parse", "HEAD", cwd=s.pkg)})
     check(f"7г) замок 6г: типовая копия с новой красной → отказ, не отправлено [{short(out[-300:])}]",
           (1, True, 0), (rc, "типовая чистая копия не обновилась" in out, pushed))
 
     s = yard.stand(publish=True)
-    publish_stand(s)
+    publish_stand(s, released=True)
     approved = git("rev-parse", "HEAD", cwd=s.pkg)
     rc, out, pushed = run(s, {"PAKET_SHA": approved, "PROBA_LATE_PKG": str(s.pkg)})
     check(f"7б) пакет сдвинут после замков 4-6, перед пушем → «пакет сдвинулся», не отправлено [{short(out[-300:])}]",
           (1, True, 0), (rc, "пакет сдвинулся" in out, pushed))
 
     s = yard.stand(publish=True)
-    publish_stand(s)
+    publish_stand(s, released=True)
     head = git("rev-parse", "HEAD", cwd=s.pkg)
     locked = s.publish_subject()
     rc, out, pushed = run(s, {"PAKET_SHA": head, "PREDMET_ZAMKA": locked})
     check(f"7в0) охранный: предмет замка 2 = пересчёт перед пушем → отправлено [{short(out[-300:])}]",
           (0, 1), (rc, pushed))
     s = yard.stand(publish=True)
-    publish_stand(s)
+    publish_stand(s, released=True)
     head = git("rev-parse", "HEAD", cwd=s.pkg)
     locked = s.publish_subject()
     commit(s.build, "чужой коммит в сборке после замка 2")

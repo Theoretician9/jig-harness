@@ -286,6 +286,8 @@ zamok_vorot() { # $1=каталог журнала [$2=каталог скрип
 # Шаг, заводящий временное, вписывает его сюда, а не ставит свой trap: второй
 # trap на EXIT молча снимает первый.
 CLEANUP_DIRS=()
+# Вердикты 6г этого хода по ключу (typical_verdict): живут и умирают с ходом, между ходами не переходят.
+TYPICAL_RUN_DIR=$(mktemp -d -t publish-typical-run-XXXXXX); CLEANUP_DIRS+=("$TYPICAL_RUN_DIR")
 QUEUE_LOCK_HOLDER=""
 cleanup_on_exit() {
     local rc=$?
@@ -439,36 +441,6 @@ train_sweep_trees() {
     git -C "$PROJECT_DIR" worktree prune > /dev/null 2>&1
 }
 
-# Значение поля из последней строки журнала поезда, где поле_поиска = значение (и состояние, если названо).
-# Строка — событие events.emit: поля хода в data.
-train_journal_find() { # $1=журнал $2=поле $3=значение $4=поле ответа [$5=состояние]
-    # Предел 120 с: нет ответа — пусто, как «записи нет» (путь полных ворот), не отказ.
-    timeout 120 python3 -I - "$@" <<'PY'
-import json, sys
-path, field, value, answer = sys.argv[1:5]
-state = sys.argv[5] if len(sys.argv) > 5 else None
-found = ""
-try:
-    lines = open(path, encoding="utf-8").read().splitlines()
-except OSError:
-    lines = []
-for line in lines:
-    try:
-        row = json.loads(line)
-        data = row["data"]
-    except (ValueError, KeyError, TypeError):
-        continue
-    # Пару среза несут только срез хода (train.cut) и ход publish.sh (train.step). Отказы хода
-    # (train.day, train.skip) и train.cut «без_метки» пишут master и HEAD, прочитанные без замка
-    # очереди: посреди слияния master уже с веткой, а пакет ещё без неё.
-    if (isinstance(data, dict) and row.get("event") in ("train.cut", "train.step")
-            and data.get(field) == value and data.get(answer) and not data.get("без_метки")
-            and state in (None, data.get("состояние"))):
-        found = str(data[answer])
-print(found)
-PY
-}
-
 # Наибольшая длина хода (секунды.всего) среди последних пяти ходов поезда этого скрипта: чем
 # мерить, переживёт ли запись пропуска следующий поезд. Нет журнала или записей — 0.
 train_journal_longest_sec() { # $1=журнал → секунды
@@ -509,23 +481,18 @@ train_pair_in_journal() { # $1=каталог журнала $2=sha пакета
     [ -n "$2" ] || return 1
     local sha
     sha=$(git -C "$PACKAGE_DIR" rev-parse --verify -q "$2^{commit}") || return 1
-    [ -n "$(train_journal_find "$1/$TRAIN_JOURNAL" срез_пакета "$sha" срез_проекта)" ]
+    timeout 120 python3 -I "$SCRIPTS_REAL/lib/train_journal.py" pair "$1/$TRAIN_JOURNAL" "$sha" > /dev/null
 }
 
 # Срез пакета — довод (после кнопки) или HEAD; срез проекта — из записи хода, резавшего этот
-# срез, иначе HEAD master. Влитое после среза едет следующим поездом.
+# срез, иначе HEAD master (выбор один на двоих: train_journal.cut_slice). Влитое после среза
+# едет следующим поездом.
 train_cut_slice() { # $1=каталог журнала $2=sha пакета из довода (пусто — HEAD) → 0, 1 отказ
-    local head after
+    local head after cut
     head=$(git -C "$PACKAGE_DIR" rev-parse --verify -q HEAD) || { say "ОТКАЗ: HEAD пакета $PACKAGE_DIR не прочитан"; return 1; }
-    if ! TRAIN_SLICE_PACKAGE=$(git -C "$PACKAGE_DIR" rev-parse --verify -q "${2:-HEAD}^{commit}") \
-       || ! git -C "$PACKAGE_DIR" merge-base --is-ancestor "$TRAIN_SLICE_PACKAGE" "$head"; then
-        say "ОТКАЗ: среза пакета «$2» нет в истории пакета"; return 1
-    fi
-    [ -n "$2" ] && TRAIN_SLICE_PROJECT=$(train_journal_find "$1/$TRAIN_JOURNAL" срез_пакета "$TRAIN_SLICE_PACKAGE" срез_проекта)
-    if [ -z "$TRAIN_SLICE_PROJECT" ]; then
-        TRAIN_SLICE_PROJECT=$(git -C "$PROJECT_DIR" rev-parse --verify -q master) \
-            || { say "ОТКАЗ: master проекта $PROJECT_DIR не прочитан"; return 1; }
-    fi
+    cut=$(timeout 120 python3 -I "$SCRIPTS_REAL/lib/train_journal.py" cut "$1/$TRAIN_JOURNAL" \
+        "$PROJECT_DIR" "$PACKAGE_DIR" ${2:+"$2"}) || { say "${cut:-ОТКАЗ: срез поезда не выбран}"; return 1; }
+    IFS='|' read -r TRAIN_SLICE_PROJECT TRAIN_SLICE_PACKAGE <<< "$cut"
     say "срез: проект $TRAIN_SLICE_PROJECT, пакет $TRAIN_SLICE_PACKAGE"
     after=$(git -C "$PACKAGE_DIR" rev-list --count "$TRAIN_SLICE_PACKAGE..$head")
     [ "$after" = 0 ] || say "после среза влито $after коммит(ов) в пакет — следующий поезд"
@@ -775,7 +742,7 @@ train_timed() { # $1=стадия $2…=команда → код команды
 next_release_number() { # $1=сборка $2=пакет → X.Y.Z; код 1 — причина вместо номера
     local otvet
     otvet=$(python3 -I "$SCRIPTS_REAL/version.py" --следующая --пакет "$2" --сборка "$1" \
-                    --удалённый "$PUBLIC_REMOTE" 2>&1) || { printf '%s' "$otvet"; return 1; }
+                    --удалённый "$PUBLIC_REMOTE" --ветка "$PUBLIC_BRANCH" 2>&1) || { printf '%s' "$otvet"; return 1; }
     printf '%s' "$otvet" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["следующая"])' 2>/dev/null \
         || { printf 'ответ version.py не разобран: %s' "${otvet:0:120}"; return 1; }
 }
@@ -912,7 +879,7 @@ RELEASE_VERSION=""
 release_version_write() { # $1=сборка $2=пакет → RELEASE_VERSION
     local otvet
     otvet=$(python3 -I "$SCRIPTS_REAL/version.py" --оформить --пакет "$2" --сборка "$1" \
-                    --проект "$PROJECT_DIR" --удалённый "$PUBLIC_REMOTE" 2>&1) || {
+                    --проект "$PROJECT_DIR" --удалённый "$PUBLIC_REMOTE" --ветка "$PUBLIC_BRANCH" 2>&1) || {
         say "ОТКАЗ: версия релиза не посчитана — $otvet"; return 1; }
     RELEASE_VERSION=$(printf '%s' "$otvet" \
         | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["следующая"]); sys.stderr.write(d["почему"])' 2>/dev/null)
@@ -935,7 +902,24 @@ typical_judge() { printf '%s\n' "${TYPICAL_COPY_CHECK:-$SCRIPTS_REAL/check-typic
 # судить здесь, 11 — отказ (перегон здесь удвоил бы стену); RUNNER_SHADOW — судит здешний, runner
 # рядом, пара кодов — в $STATE_DIR/runner/тень-6г/ для сверки перед боем.
 runner_has_typical() { case " $1 " in *" типовая "*) return 0 ;; esac; return 1; }
+# Вердикт 6г один на ключ за ход: фон поезда и сухой бой судят одну сборку, а у клиента runner кэша нет.
+# Берётся годный вердикт (код 0 или 1); 11 — потолок runner, не вердикт. Красный между ходами не
+# переносится: файлы хода умирают с ним (2ad44428d). Ключа нет — судим как обычно.
 typical_verdict() { # $1=старое $2=новое → вывод и код судьи
+    local key memo out rc
+    key=$(typical_key "$1" "$2" 2> /dev/null) || key=""
+    [ -n "$key" ] || { typical_verdict_run "$1" "$2"; return; }
+    memo="$TYPICAL_RUN_DIR/$key"
+    if [ -f "$memo" ]; then
+        say "замок 6г · вердикт этого хода по ключу ${key:0:8} — стенд не строится"
+        tail -n +2 "$memo"; return "$(head -1 "$memo")"
+    fi
+    out=$(typical_verdict_run "$1" "$2"); rc=$?
+    printf '%s\n' "$out"
+    case "$rc" in 0|1) { printf '%s\n' "$rc"; printf '%s\n' "$out"; } > "$memo" ;; esac
+    return "$rc"
+}
+typical_verdict_run() { # $1=старое $2=новое → вывод и код судьи
     local rc runner_pid runner_rc
     if runner_has_typical "${RUNNER_KINDS:-}"; then
         python3 -I "$SCRIPTS_REAL/remote-run.py" типовая --старое "$1" --новое "$2"; rc=$?
@@ -986,15 +970,23 @@ typical_refusal() { # $1=код судьи $2=вывод → строка «ко
 # Строки шагов судьи (секунды, превышение срока) — наружу при любом исходе: срок — сигнал поезду.
 typical_step_lines() { printf '%s\n' "$1" | grep -E '^типовая копия: (шаг «|превышение срока: )' | sed 's/^/замок 6г · /'; }
 
+# Коммит прошлого выпуска сборки (release_tags.last_release): старое дерево 6г — то, что вышло, а не
+# вершина публичной ветки с правками руками. Выпуска нет — код 1.
+release_commit() { # $1=сборка
+    local found
+    found=$(python3 -I "$SCRIPTS_REAL/lib/release_tags.py" last "$1" "${PUBLIC_REMOTE:-}" "${PUBLIC_BRANCH:-}") || return 1
+    found="${found#*|}"; printf '%s\n' "${found%%|*}"
+}
+
 lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
-    local sborka="$1" vyvod proshloe slovo rc live
+    local sborka="$1" vyvod proshloe slovo rc live release
     if slovo=$(proverit_zapis_propuska "${LOG_DIR:-}" 2>/dev/null); then
         printf '%s типовая копия (6г) пропущена по слову владельца «%s»\n' \
             "$(date -Is)" "$slovo" >> "$LOG_DIR/publish.log"
         say "замок 6г · пропущен по слову владельца «$slovo»"
-    elif git -C "$sborka" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" >/dev/null; then
+    elif release=$(release_commit "$sborka"); then
         proshloe=$(mktemp -d -t proba-typical-release-XXXXXX)
-        git -C "$sborka" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
+        git -C "$sborka" archive "$release" | tar -x -C "$proshloe"
         typical_taken "$proshloe" "$sborka" && { rm -rf "$proshloe"; return 0; }
         # Живой вывод судьи — в журнал поезда по мере хода: поезд судит зависание по росту журналов, а
         # вывод отказа остаётся на диске (pipefail отдаёт код судьи, а не tee).
@@ -1016,14 +1008,14 @@ lock_typical_copy() { # $1=сборка → 0 годится, 1 отказ
 # 6г для постоянного прогона (демон master-gates.sh): сборка тем же кодом, что у поезда, ключ — строкой
 # вывода, затем судья (код 11 — потолок runner, не вердикт). Слово владельца о пропуске демона не касается: итог пишется в журнал для поезда.
 typical_for_master() { # $1=sha пакета → код судьи 6г; 1 — сборка или прошлый выпуск не готовы
-    local proshloe key rc
+    local proshloe key rc release
     train_package_view "$1" || return 1
     build_in_scratch --чек-лист > /dev/null || { say "ОТКАЗ: сборка для 6г не собрана"; return 1; }
     [ -d "$CHECKLIST_BUILD" ] || { say "ОТКАЗ: сборка для 6г не осталась"; return 1; }
-    git -C "$CHECKLIST_BUILD" rev-parse --verify --quiet "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}" > /dev/null \
+    release=$(release_commit "$CHECKLIST_BUILD") \
         || { say "ОТКАЗ: прошлого выпуска нет — 6г судить не с чем"; return 1; }
     proshloe=$(mktemp -d -t proba-typical-release-XXXXXX) || return 1
-    git -C "$CHECKLIST_BUILD" archive "$PUBLIC_REMOTE/$PUBLIC_BRANCH" | tar -x -C "$proshloe"
+    git -C "$CHECKLIST_BUILD" archive "$release" | tar -x -C "$proshloe"
     key=$(typical_key "$proshloe" "$CHECKLIST_BUILD") || { rm -rf "$proshloe" "$CHECKLIST_BUILD"; say "ОТКАЗ: ключ 6г не посчитан"; return 1; }
     say "замок 6г · ключ $key"
     typical_verdict "$proshloe" "$CHECKLIST_BUILD"; rc=$?
@@ -1419,12 +1411,13 @@ $(printf '%s\n' "$pending" | sed 's/^/  • /')"
 # выборка, что train_live после ворот. Красное живое держит поезд после 80 минут ворот; здесь оно
 # видно за минуты. Прошлого выпуска нет — судить не по чему, находки нет.
 checklist_live() {
-    local saved_slice="$TRAIN_SLICE_PROJECT" saved_tag="$TRAIN_PREV_TAG" saved_prev="$TRAIN_PREV_PROJECT" \
+    local saved_slice="$TRAIN_SLICE_PROJECT" saved_package="$TRAIN_SLICE_PACKAGE" saved_tag="$TRAIN_PREV_TAG" saved_prev="$TRAIN_PREV_PROJECT" \
           saved_link="$TRAIN_PREV_LINK" saved_red="$TRAIN_LIVE_RED_NAMES" saved_quar="$TRAIN_LIVE_QUARANTINED_NAMES" rc log
     if ! train_previous_release "$LOG_DIR"; then
         say "живое · прошлого выпуска нет — разницу судить не с чем"
+    elif ! train_cut_slice "$LOG_DIR" > /dev/null; then
+        checklist_add "живое" "срез поезда не выбран — разницу «прошлый выпуск..срез» судить не с чем"
     else
-        TRAIN_SLICE_PROJECT=$(git -C "$PROJECT_DIR" rev-parse master)
         log="$LOG_DIR/release-checklist-live-$(date +%Y%m%d-%H%M%S)-$BASHPID.log"
         train_live "$log"; rc=$?
         case "$rc" in
@@ -1433,7 +1426,7 @@ checklist_live() {
             *) checklist_add "живое" "красное живое на машине: ${TRAIN_LIVE_RED_NAMES:-код ворот без имён}; журнал: $log" ;;
         esac
     fi
-    TRAIN_SLICE_PROJECT="$saved_slice" TRAIN_PREV_TAG="$saved_tag" TRAIN_PREV_PROJECT="$saved_prev"
+    TRAIN_SLICE_PROJECT="$saved_slice" TRAIN_SLICE_PACKAGE="$saved_package" TRAIN_PREV_TAG="$saved_tag" TRAIN_PREV_PROJECT="$saved_prev"
     TRAIN_PREV_LINK="$saved_link" TRAIN_LIVE_RED_NAMES="$saved_red" TRAIN_LIVE_QUARANTINED_NAMES="$saved_quar"
 }
 

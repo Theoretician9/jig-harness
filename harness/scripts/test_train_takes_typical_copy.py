@@ -71,7 +71,9 @@ test_master_gates.Stand (дверь MASTER_GATES_UNDER_TEST).
 * цпу 6г (д10): заглушка жжёт 1,5 с, судья стенда — сотые, порог 1,2 с; «цпу 6г прибавлено дважды»
   или «цпу 6г посчитано стеной» оставят д10 зелёным (порог снизу; у счётного цикла стена ≈ цпу);
 * код 11 (ж): судится только путь runner в typical_verdict; иной код не-вердикта check-typical-copy.py
-  пробой не перечислен.
+  пробой не перечислен;
+* вердикт хода, взятый сухим боем по ЧУЖОМУ ключу (сверка памяти хода не по ключу), — ключ заглушки
+  постоянный, у всех сборок хода он один; это судит test_typical_once_per_run.py.
 
 Прогон (только фоном, через пул): bash scripts/heavy-slot.sh -- python3 scripts/test_train_takes_typical_copy.py [префикс случая…]
 Итог: «ПОЕЗД БЕРЁТ 6Г: случаев N, неудач M», код 0/1.
@@ -89,6 +91,7 @@ from test_publish_check_list import git, write  # noqa: E402
 from test_train_takes_master_gates import Stand, now_iso  # noqa: E402
 
 TAKEN = "замок 6г · взят итог постоянного прогона"
+RUN_VERDICT = "замок 6г · вердикт этого хода по ключу"
 KEY = "k1typical"
 
 # Судья 6г двора: как у Yard, плюс --ключ — печатает ключ из файла «типовая-ключ» двора.
@@ -189,9 +192,17 @@ def assert_taken(st: TrainStand, out: str) -> None:
 def assert_judged(st: TrainStand, out: str, why: str) -> None:
     assert TAKEN not in out, f"{why}: итог 6г взят, а строка не годна:\n{out[-3000:]}"
     assert st.full_judge_calls(), f"{why}: стенд 6г не звали (как сейчас должны):\n{st.calls()}\n{out[-2000:]}"
-    judged = {pair(c) for c in st.full_judge_calls() if c.startswith("типовая --старое")}
-    for call in st.key_calls():
-        assert pair(call) in judged, f"{why}: ключ посчитан не от пары, которую судит 6г: {call}\nсудили: {judged}"
+    full = [c for c in st.full_judge_calls() if c.startswith("типовая --старое")]
+    assert len(full) == 1, f"{why}: вердикт 6г один на ключ за ход, а стенд строили {len(full)} раз: {full}\n{out[-2000:]}"
+    # Сухой бой считает ключ своей сборки и берёт вердикт хода по нему: такая пара не судится, но
+    # каждая обязана прийти со строкой взятого вердикта — иначе ключ посчитан мимо судимой пары. Зелёный
+    # 6г выводит наружу лишь последнюю строку судьи: строка вердикта хода — в живом журнале 6г.
+    live = st.y.log / "release-train-typical.log"
+    said = out + (live.read_text(encoding="utf-8") if live.is_file() else "")
+    judged = {pair(c) for c in full}
+    unjudged = {pair(c) for c in st.key_calls()} - judged
+    assert len(unjudged) <= said.count(RUN_VERDICT), \
+        f"{why}: ключ посчитан не от пары, которую судит 6г, и вердикт хода не взят: {unjudged}\nсудили: {judged}"
 
 
 def assert_gates_taken(st: TrainStand, out: str, ts: str) -> None:
@@ -308,10 +319,14 @@ def case_checklist_builds_slice(root):
     write(st.y.stand / "scripts/check-typical-copy.py", PACKAGE_JUDGE % str(st.y.d))
     st.pair_in_journal(st.old_project, st.old_package)
     _, out = st.run(st.old_package)
+    # Чек-лист судит сборку полным зовом, сухой бой — ключом своей сборки и вердиктом хода (одна сборка
+    # среза — один ключ, стенд второй раз не строится); оба зова несут метку пакета своей сборки.
     judged = [c for c in st.calls() if c.startswith("типовая --старое")]
-    assert len(judged) >= 2, f"стенд: 6г чек-листа и сухого хода не звали оба: {st.calls()}\n{out[-3000:]}"
+    builds = {pair(c)[1] for c in st.calls() if "--новое" in c}
+    assert len(judged) == 1 and len(builds) >= 2, \
+        f"стенд: 6г чек-листа и ключ сухого хода — ждали 1 стенд и 2 сборки: {st.calls()}\n{out[-3000:]}"
     # Метка сборки несёт короткий sha пакета: сверка — префиксом, как у typical_taken.
-    built = [c.rsplit(" пакет-сборки ", 1)[-1].strip() for c in judged]
+    built = [c.rsplit(" пакет-сборки ", 1)[-1].strip() for c in st.calls() if "--новое" in c]
     other = [b for b in built if b == "нет" or not st.old_package.startswith(b)]
     assert not other, (f"6г судил сборку не из среза {st.old_package[:8]} (HEAD пакета {st.package_head[:8]}): "
                        f"пакеты сборок {other}\n{out[-3000:]}")

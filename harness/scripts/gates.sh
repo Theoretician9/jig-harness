@@ -459,6 +459,7 @@ done
 проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
 проверка "допуск поезда раз за ход, один сигнал «очередь занята»" python3 scripts/test_train_admission_once.py
+проверка "один источник среза поезда и прошлого выпуска" python3 scripts/test_train_single_source.py
 # Код выпуска «всегда зелёный master»: общий кэш ворот очереди, поезда и постоянного
 # прогона (Ф2) и демон постоянного прогона master (Ф3.3). Свои стенды, ~25 с каждая.
 проверка "общий кэш ворот" python3 scripts/test_gates_shared_cache.py
@@ -897,6 +898,7 @@ done
 # Режим хакатон: пробы задачи идут в полных воротах; в быстрое подмножество
 # (harness/config/gates-hackathon.yaml) они не входят.
 проверка "хакатон" python3 scripts/test_hackathon.py
+проверка "хакатон: коммит карты без трейлера" python3 scripts/test_devmap_commit_no_trailer.py
 проверка "хакатон: карта" bash scripts/test_hackathon_map_gate.sh
 проверка "хакатон: ворота" bash scripts/test_hackathon_gates.sh
 проверка "хакатон: метка" bash scripts/test_hackathon_mark.sh

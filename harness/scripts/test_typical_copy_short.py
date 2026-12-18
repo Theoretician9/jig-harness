@@ -294,7 +294,8 @@ def check_refusal(work: Path) -> None:
     judged.write_text("типовая копия: проверок 2\nтиповая копия: новая красная «метка-6г»: причина\n"
                       "типовая копия: шаг «постановка» — 12 с\n", encoding="utf-8")
     stubs = ('say() { printf "%s\\n" "$*"; }\nproverit_zapis_propuska() { return 1; }\n'
-             'git() { return 0; }\ntar() { cat > /dev/null; }\ntypical_taken() { return 1; }\n'
+             'release_commit() { printf "выпуск\\n"; }\ngit() { return 0; }\ntar() { cat > /dev/null; }\n'
+             'typical_taken() { return 1; }\n'
              'typical_verdict() { cat "$JUDGED"; return 1; }\ntrain_stage() { :; }\n')
     script = (lib + "\n" + publish_function("typical_step_lines") + "\n" + publish_function("lock_typical_copy")
               + "\n" + publish_function("typical_background_join") + "\n" + stubs

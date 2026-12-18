@@ -11,6 +11,11 @@ CLI для publish.sh:
   train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
 
+CLI среза поезда (release-train.py зовёт cut_slice прямо):
+  train_journal.py cut <журнал> <проект> <пакет> [<sha пакета>]
+    печатает «sha проекта|sha пакета»; довод мимо истории пакета — «ОТКАЗ: …», код 1
+  train_journal.py pair <журнал> <полный sha пакета>   срез проекта из записи журнала; записи нет — код 1
+
 CLI для publish.sh (поезд берёт итог постоянного прогона, спека §5.3):
   train_journal.py master-gates <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> <срез проекта> <срез пакета>
     печатает «sha проекта|sha пакета|ts|выбрано|в карантине через ;» годной строки о ТОЧНО этой паре; годной нет — пусто
@@ -50,6 +55,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_tags  # noqa: E402
 
 JOURNAL = "release-train.jsonl"
 TRAIN_SRC = "scripts/release-train.py"
@@ -138,24 +146,51 @@ def previous_release(journal: Path, project: Path | str, build: Path | str | Non
                      remote: str = "", branch: str = "") -> dict | None:
     """Прошлый выпуск: {тег, срез_проекта, срез_пакета, связь} или None.
 
-    Есть сборка с тегом публичной ветки — это ТЕГ выпуска, а пару «проект, пакет» ищет запись
-    «выпущен» с этим тегом; записи нет (выпуск словом, до поезда) — последний master проекта до
-    времени тега. Сборки нет — последняя запись «выпущен» своего журнала."""
+    Есть сборка с выпуском (release_tags.last_release) — это ТЕГ выпуска, а пару «проект, пакет»
+    ищет запись «выпущен» с этим тегом; записи нет (выпуск словом, до поезда) — пакет из заголовка
+    коммита выпуска и последний master проекта до его времени. Сборки нет — последняя запись
+    «выпущен» своего журнала."""
     released = [r["data"] for r in rows(journal)
                 if r["data"].get("состояние") == RELEASED and r["data"].get("срез_проекта")]
-    tag = git(build, "describe", "--tags", "--abbrev=0", f"{remote}/{branch}") if build else ""
-    if not tag:
+    release = release_tags.last_release(build, remote, branch) if build else None
+    if release is None:
         last = released[-1] if released else None
         return None if last is None else {
             "тег": str(last.get("тег") or ""), "срез_проекта": last["срез_проекта"],
             "срез_пакета": str(last.get("срез_пакета") or ""), "связь": LINK_RECORD}
+    tag = release["тег"]
     by_tag = [d for d in released if d.get("тег") == tag]
     if by_tag:
         return {"тег": tag, "срез_проекта": by_tag[-1]["срез_проекта"],
                 "срез_пакета": str(by_tag[-1].get("срез_пакета") or ""), "связь": LINK_RECORD}
-    stamp = git(build, "log", "-1", "--format=%cI", tag)
+    stamp = git(build, "log", "-1", "--format=%cI", release["коммит"])
     sha = git(project, "rev-list", "-1", f"--before={stamp}", "master") if stamp else ""
-    return {"тег": tag, "срез_проекта": sha, "срез_пакета": "", "связь": LINK_TIME} if sha else None
+    return {"тег": tag, "срез_проекта": sha, "срез_пакета": release["пакет"], "связь": LINK_TIME} if sha else None
+
+
+def journal_pair(journal: Path, package_sha: str) -> str:
+    """Срез проекта из последней строки журнала со срезом пакета, или "".
+
+    Пару среза несут только срез хода (train.cut) и ход publish.sh (train.step). Отказы хода
+    (train.day, train.skip) и train.cut «без_метки» пишут master и HEAD, прочитанные без замка
+    очереди: посреди слияния master уже с веткой, а пакет ещё без неё."""
+    found = [str(r["data"]["срез_проекта"]) for r in rows(journal)
+             if r.get("event") in ("train.cut", "train.step") and r["data"].get("срез_пакета") == package_sha
+             and r["data"].get("срез_проекта") and not r["data"].get("без_метки")]
+    return found[-1] if found else ""
+
+
+def cut_slice(journal: Path, project: Path | str, package: Path | str, package_sha: str = "") -> dict | None:
+    """Срез поезда: пакет — довод или HEAD, проект — из записи хода, резавшего этот срез, иначе master.
+
+    Коммиты проекта мимо пакета (передача, карта) срез не меняют: суд по master гонял бы ворота на
+    том же срезе каждый заход. Довод мимо истории пакета и нечитаемый master — None."""
+    head = git(package, "rev-parse", "--verify", "-q", "HEAD")
+    sha = git(package, "rev-parse", "--verify", "-q", f"{package_sha or 'HEAD'}^{{commit}}")
+    in_history = bool(head and sha) and subprocess.run(
+        ["git", "-C", str(package), "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0
+    project_sha = (journal_pair(journal, sha) or git(project, "rev-parse", "--verify", "-q", "master")) if in_history else ""
+    return {"срез_проекта": project_sha, "срез_пакета": sha} if project_sha else None
 
 
 def previous_green(journal: Path, project: Path | str, since: str, window: int) -> dict | None:
@@ -633,6 +668,19 @@ def main(argv: list[str]) -> int:
                                float(argv[12]), float(argv[13]))
         print(f"покрыто {row['покрыто']}, красных {row['красных']}")
         return 0
+    if cmd == "cut" and len(argv) in (5, 6):
+        given = argv[5] if len(argv) == 6 else ""
+        cut = cut_slice(Path(argv[2]), argv[3], argv[4], given)
+        if cut is None:
+            print(f"ОТКАЗ: среза пакета «{given or 'HEAD'}» нет в истории пакета {argv[4]} "
+                  f"или master проекта {argv[3]} не прочитан")
+            return 1
+        print(f"{cut['срез_проекта']}|{cut['срез_пакета']}")
+        return 0
+    if cmd == "pair" and len(argv) == 4:
+        pair = journal_pair(Path(argv[2]), argv[3])
+        print(pair)
+        return 0 if pair else 1
     if len(argv) == 8 and argv[1] == "reuse":
         found = reuse(Path(argv[2]), Path(argv[3]), argv[4], argv[5], float(argv[6]),
                       [n for n in argv[7].split("|") if n])

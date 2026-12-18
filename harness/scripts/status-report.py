@@ -89,6 +89,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+import release_tags  # noqa: E402
 
 LINE_MAX = 80
 MIN_WIDTH = 40
@@ -900,10 +901,7 @@ def local_clock(moment: datetime) -> str:
 
 def release_steps(build_dir: str, since: datetime) -> list:
     """Теги публичной сборки после среза: тег ставит publish.sh только после отправки ветки."""
-    refs = git_output(build_dir, "for-each-ref", "refs/tags", "--sort=creatordate",
-                      "--format=%(refname:short)%09%(creatordate:unix)")
-    fresh = [(name, datetime.fromtimestamp(int(stamp), timezone.utc))
-             for name, _, stamp in (line.partition("\t") for line in refs.splitlines()) if stamp.isdigit()]
+    fresh = release_tags.created_tags(build_dir)
     fresh = [(name, moment) for name, moment in fresh if moment > since]
     if not fresh:
         return []

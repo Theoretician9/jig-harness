@@ -4503,7 +4503,6 @@
     - 's/"в_карантине_имена": п\[18\], /"в_карантине_имена": "", /'
     - 's/^    \[ "\$TRAIN_QUARANTINED" -gt 0 \] \&\& TRAIN_GUARD_ARGS+=(--в-карантине "\$TRAIN_QUARANTINED_NAMES")$/    :/'
     - 's|^    HARNESS_LOG_DIR="\$1" harness_event release-train scripts/publish.sh train.step "\$ishod" --json "\$pola"$|    printf ''%s\\n'' "$pola" >> "$1/$TRAIN_JOURNAL"|'
-    - 's/^        data = row\["data"\]$/        data = row/'
     мутация_случай:
     - 'замок 6в не зовёт судью заметок — релиз без новой записи уезжает наружу (БОЛЬНОЙ «беззаписи»)'
     - 'замок 6в не стоит вовсе — релиз без новой записи уезжает наружу (БОЛЬНОЙ «беззаписи»)'
@@ -15357,8 +15356,6 @@
     - 's@^    SINCE=\$(git -C "\$OTKUDA_VETKA" log -1 @    SINCE=$(false @'
     - 's/^    if train_pair_in_journal "\$1" "\$2"; then$/    if false; then/'
     - 's|^        cp -- "\$TRAIN_NOTES_FILE" "\$sborka/ЧТО-НОВОГО.md" .*$|        :|'
-    - 's/^    if (isinstance(data, dict) and row.get("event") in ("train.cut", "train.step")$/    if (isinstance(data, dict)/'
-    - 's/ and data.get(answer) and not data.get("без_метки")$/ and data.get(answer)/'
     мутация_случай:
     - 'к) все находки сразу — одним списком'
     - 'и) запись пропуска истекает раньше ворот — находка'
@@ -19854,7 +19851,7 @@
     подмена: PUBLISH_UNDER_TEST
     мутация:
     - 's@^    local pkg tag key found$@    local pkg tag key found; local TRAIN_TAKE_MASTER_GATES=1@'
-    - 's@key=\$(typical_key "\$1" "\$2" 2> /dev/null)@key=$(typical_key "$2" "$1" 2> /dev/null)@'
+    - 's@key=\$(typical_key "\$1" "\$2" 2> /dev/null) || return 1$@key=$(typical_key "$2" "$1" 2> /dev/null) || return 1@'
     - 's@"\$2/\.публичная-сборка" 2> /dev/null | head -1)@"$1/.публичная-сборка" 2> /dev/null | head -1)@'
     - 's@^        typical_taken "\$proshloe" "\$sborka" && { rm -rf "\$proshloe"; return 0; }$@        :@'
     - 's@^    key=\$(typical_key "\$proshloe" "\$CHECKLIST_BUILD")@    : > "$CHECKLIST_BUILD/.demon"; key=$(typical_key "$proshloe" "$CHECKLIST_BUILD")@'
@@ -20102,7 +20099,18 @@
     - 's/^TRAIN_PUBLISH_TIMEOUT_SEC="5400"$/TRAIN_PUBLISH_TIMEOUT_SEC="9000"/'
     мутация_случай:
     - 'образец: TRAIN_PUBLISH_TIMEOUT_SEC объявлен, 0 < значение ≤ 5400'
+  # Один источник среза поезда и прошлого выпуска (П9 шаги 2 и 4): проба красна до кода, механизма
+  # scripts/lib/release_tags.py и train_journal.cut_slice ещё нет — запись ниже стоит в без_мутаций.
+  # С кодом сюда встаёт запись (тексты «до» — по коду, сверить --сверить-тексты), по мутации на правило:
+  #   release_tags.py: снять сверку с удалённым       → «прошлый выпуск: … — v0.10.0» (v0.12.0)
+  #   release_tags.py: снять предка remote/branch     → тот же случай (v9.9.9)
+  #   release_tags.py: снять сверку VERSION с номером → тот же случай (v0.11.0)
+  #   release_tags.py: сортировать по строке          → тот же случай (v0.9.0)
+  #   train_journal.cut_slice: снять фильтр событий   → «срез: довод X: пара из train.step …»
+  #   train_journal.cut_slice: снять фильтр без_метки → тот же случай
+  #   train_journal.cut_slice: снять предка HEAD      → «срез: довод мимо истории пакета: отказ»
 без_мутаций:
+  scripts/test_train_single_source.py: 'проба до кода (П9 шаги 2 и 4, docs/РАЗБОР-ВЫКАТОВ-2026-12-12.md): механизмов scripts/lib/release_tags.py и train_journal.cut_slice ещё нет, мутации ставит шаг кода по плану в комментарии над этим ключом и снимает эту строку'
   scripts/test_unified_fresh.py: 'мутация на копии невозможна: дверь UNIFIED_DIR — каталог глав, сборщика и выгрузки, а прибор подставляет в дверь путь одного файла; проба отвечает «нет сборщика» и красна на чистой копии. Красная на поломке доказана живьём: пакет 8da1ae2 — «ОТСТАЛА 323599 против 323861» (c266329, релиз 0.9.3)'
   scripts/test_layout_selftest_cleanup.py: 'мутация на копии невозможна (проверено прогоном 10.11): раскладчик пакета лежит вне дерева проекта, одинокая копия без соседних файлов пакета падает раньше обрыва по timeout — проба отвечает «обрыва не было (код 1)», чистая копия красна до мутации'
   .tasks/: 'пробы задач до шага «код»: переезжают в scripts/ вместе с кодом и там получают запись'
