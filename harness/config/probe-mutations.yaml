@@ -2239,7 +2239,7 @@
     доказательство: python3 scripts/test_release_train.py
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
-    - 's/^    if restart is None and same_slice(last, judged):$/    if False:/'
+    - 's/^    if same_slice(last, now):$/    if False:/'
     - 's/^    return (not queue_lock.busy(ctx.log) or came is None$/    return (True or came is None/'
     - 's/^            or ctx.at - came >= dt.timedelta(minutes=ctx.queue_wait_min))$/            or False)/'
     - 's/int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)/DEFAULT_QUEUE_WAIT_MIN/'
@@ -2746,7 +2746,7 @@
     - 's@^        self.enable_duty()$@        pass@'
     - 's@^    second = stand.deploy()$@    second = first@'
     - 's@return \[f"{TOY_LINE}журнал выката: {line.strip()}" for line in journal@return [f"{TOY_LINE}{line.strip()}" for line in journal@'
-    - 's@name=f"{TOY_NAME}-{os.getpid()}-{work.name\[-8:\].lower()}"@name=TOY_NAME@'
+    - 's@name=f"{TOY_NAME}-{os.getpid()}-{os.urandom(4).hex()}"@name=TOY_NAME@'
     - 's@^    signal.signal(signal.SIGTERM, lambda \*_: sys.exit(143)).*$@    pass@'
     - 's@ and pid_dead(int(m.group(1)))@@'
     - 's@^            reap_dead_stands(stand.env)$@            pass@'
@@ -2809,7 +2809,7 @@
     - 's@timing_lines(stand.wall if to_message is None else to_message, @timing_lines(stand.wall, @'
     - 's@^        self.settle_orders()$@        pass@'
     - 's~^if \[ "\$1" = "@PROJECT@/scripts/tg_send\.sh" \]; then$~if false; then~'
-    - 's@^    if store\.is_file():$@    if False:@'
+    - 's@ if store\.is_file() else {}$@ if False else {}@'
     - 's@\[tree_digest(previous), tree_digest(new, TRAIN_WRITTEN),@[tree_digest(previous),@'
     - 's@^             hashlib\.sha256(Path(__file__)\.resolve()\.read_bytes())\.hexdigest(),$@             "",@'
     - 's@^    if code != 2:$@    if True:@'
@@ -15080,7 +15080,7 @@
     - 's@        return line_extras(\*(t.splitlines() for t in (master, package, tip)))@        return []@'
     - 's@^        size += 2$@        size += 0@'
     - 's@^        size //= 2$@        size -= 1@'
-    - 's@        elif entry in result.guilty or entry in result.blameless:@        elif entry in result.rest or entry in result.blameless:@'
+    - 's@^        elif entry in result.guilty:$@        elif entry in result.rest:@'
     - 's@    last.report.fields.update(ворота_с=@    chain[0].report.fields.update(ворота_с=@'
     - 's@        if (ctx.queue_dir / "итоги" / name).exists():@        if False:@'
     - 's@^ORPHAN_LIMIT = 2$@ORPHAN_LIMIT = 99@'
@@ -15138,16 +15138,16 @@
     мутация_случай:
     - 'П36: снятие по одной с хвоста вместо деления пополам'
     - 'П10: середина с округлением вниз — красная последняя за три прогона'
-  # Размер пачки режет только вина ветки: красное только master'а и отказ не ворот — размер прежний.
+  # Размер пачки режет только вина ветки: красное только master'а не вина, отказ не ворот — размер прежний.
   scripts/test_merge_queue.py#batch-size-blame:
     механизм: scripts/merge-queue.py
     доказательство: env MQ_CASES=case_p37b_size_kept_without_branch_fault python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^    if set(result.guilty) - set(result.blameless):$@    if result.rest:@'
+    - 's@^    if result.guilty:$@    if True:@'
     - 's@^    elif result.green and not result.rest and stop is None:$@    elif not result.rest:@'
     мутация_случай:
-    - 'П37б: красна только по master — код 3, красны_на_master [проба-узла], размер 6'
+    - 'П37б: красна только по master — код 0, красны_на_master [проба-узла], размер 8'
     - 'П37б: пакет разошёлся — код 7, размер 6'
   scripts/test_merge_queue.py:
     механизм: scripts/merge-queue.py
@@ -15401,7 +15401,7 @@
     доказательство: bash scripts/publish.sh --selftest
     подмена: '-'
     мутация:
-    - 's/^    if \[ "\$1" = "поезд" \] && checklist_train_consent; then$/    if false; then/'
+    - 's/^    if \[ "\$1" = "поезд" \]; then checklist_train_status "\$pending"; return; fi$/    :/'
     - 's/^    checklist_status_lock "\$1"$/    checklist_status_lock/'
     мутация_случай:
     - 'поезд целиком: замок 3 в ходе поезда снова находит непроверенное — поезд отказывает до ворот'
@@ -15434,16 +15434,23 @@
     - 'поезд целиком: годное согласие поезда у настоящего судьи — замок 3 оглашает непроверенное'
   # F10, чек-лист поезда: строка замка 3 называет условие согласия поезда, не обещает оглашения.
   # Тормоз 1 поезда 01.12: вердикт замка 3 поезда — до ворот; без согласия поезда — находка.
+  # Поезд 18.12 03:30: сбой вызова судьи — повтор, а не «без согласия»; задачи — в первой строке.
   scripts/test_publish_check_list.py#train_promise:
     механизм: scripts/publish.sh
-    доказательство: python3 scripts/test_publish_check_list.py н) п)
+    доказательство: python3 scripts/test_publish_check_list.py н) п) р2) р3)
     подмена: PUBLISH_UNDER_TEST
     мутация:
     - 's/ — огласятся по согласию поезда; done не ставится"$/ — огласятся; done не ставится"/'
-    - 's/^    if \[ "\$1" = "поезд" \] && checklist_train_consent; then$/    if [ "$1" = "поезд" ]; then/'
+    - 's/^    checklist_train_consent$/    true/'
+    - 's/^CHECKLIST_CONSENT_TRIES=3$/CHECKLIST_CONSENT_TRIES=1/'
+    - 's/^        if \[ "\$rc" -le 1 \] .*$/        if true; then/'
+    - 's/; задачи без проверки владельца \$(pending_brief "\$1")$/; задачи без проверки владельца:/'
     мутация_случай:
     - 'н) --поезд: непроверенное огласится лишь по согласию поезда — не обещано без условия'
-    - 'п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза'
+    - 'п) --поезд: нет согласия поезда — замок 3 находка до среза, задачи в первой строке'
+    - 'р2) --поезд: сбой вызова согласия — повтор, годный ответ открывает'
+    - 'р2) --поезд: сбой вызова согласия — повтор, годный ответ открывает'
+    - 'п) --поезд: нет согласия поезда — замок 3 находка до среза, задачи в первой строке'
   # Тормоза 2, 3, 10 поезда 01.12: живое на машине и типовая копия (6г) — в чек-листе до ворот;
   # запись пропуска годна на оценку длины поезда: история ходов и ожидание замка очереди.
   scripts/test_publish_check_list.py#train_brakes:
@@ -17056,7 +17063,7 @@
     - 's@if v\["sha"\] == anchor and name not in stale})@if v["sha"] == anchor and True})@'
     - 's@^    for match in RED_LINE.finditer(output):$@    for match in ():@'
     мутация_случай:
-    - 'М4-1: вторая подача на том же master — код 3, один вызов gates.sh без соло для проба-узла'
+    - 'М4-1: вторая подача на слитом master — код 0, один вызов gates.sh без соло для проба-узла'
     - 'М4-1з: память — проба-узла зелёна на master'
     - 'М4-1: master тронул файл проверки — память снята, ветка с соло и узнавание заново'
     - 'кр: --json «красные» — проба-первая (один раз), проба-вторая, общий предел'
@@ -17091,17 +17098,16 @@
     - 'ПС(е): пачка 61 мин, у слиятеля свежий живой потомок — работает, гашение, вестей нет'
     - 'ПС(ж): пачка 61 мин, у слиятеля только свежий зомби — стоит, тревога'
     - 'ПС(е): пачка 61 мин, у слиятеля свежий живой потомок — работает, гашение, вестей нет'
-  # Очередь без повторных кругов, 0а: знак выпуска останавливает --убрать (merge_released) и
-  # дежурного (serve_orphans). Строки знака повторены в serve и yield_to_release — флаг g.
+  # Очередь без повторных кругов, 0а: знак выпуска останавливает дежурного (serve_orphans,
+  # merge_released). Строки знака повторены в serve и yield_to_release — флаг g.
   scripts/test_merge_queue.py#nrc-release-sign:
     механизм: scripts/merge-queue.py
-    доказательство: env MQ_CASES=case_tidy_yields_to_release,case_duty_yields_to_release python3 scripts/test_merge_queue.py
+    доказательство: env MQ_CASES=case_duty_yields_to_release python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
     - 's@^        pack = \[\] if release_waits(ctx) else claim_pack(ctx)$@        pack = claim_pack(ctx)@g'
     - 's@^    if release_waits(ctx):$@    if False:@g'
     мутация_случай:
-    - '0а-у: строк mq.возврат ветки 0 (кольца нет)'
     - '0а-д: сирота во взяты/ с «сирота: 0» — замок не брался'
   # Очередь без повторных кругов, 0: причина возврата у каждого из трёх вызовов send_back своя.
   scripts/test_merge_queue.py#nrc-reason:
@@ -17118,26 +17124,6 @@
     - '0-в: у обеих первая строка mq.возврат — причина «выпуск», уступок 1'
     - '0-и: строка mq.возврат — причина «исключение», падений 1'
     - '0-в: причина в строке mq.возврат не из довода reason'
-  # Очередь без повторных кругов, 1а/1б: держимая с той же вершиной и той же красной master —
-  # держится без ворот и при подаче (submit), и у слиятеля (hold_still_red).
-  scripts/test_merge_queue.py#nrc-still-red:
-    механизм: scripts/merge-queue.py
-    доказательство: env MQ_CASES=case_held_resubmit_same_tip_no_gates,case_held_new_tip_goes_round,case_claimed_held_no_gates,case_crash_held_old_reds_goes_round,case_claimed_held_red_names_once,case_held_resubmit_busy_lock python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
-    мутация:
-    - 's@    if not remembered or request.get("sha_ветки") != tip:@    if not remembered:@'
-    - 's@^            if reds:$@            if False:@'
-    - 's@^        pack = hold_still_red(ctx, pack, info)$@        pass@'
-    - 's@               "sha_ветки": entry.orig}@               "sha_ветки": None}@'
-    - 's@        if red is None and entry.request.get("красны_на_master") and@        if True or red is None and entry.request.get("красны_на_master") and@'
-    - 's@reds = \[\] if request.get("причина") == "падение" else still_red(@reds = still_red(@'
-    мутация_случай:
-    - '1а-в: ворота вызваны (pre-commit прибавился) — сверка без вершины ветки'
-    - '1а-з: замок занят — код 3 за 20 с, держится, заявка в держатся/ — сверки в submit нет'
-    - '1б: вызовов выбора и pre-commit не прибавилось — сверки у слиятеля нет'
-    - '1а: sha_ветки — вершина ветки'
-    - '1б-р: выбор с читателями вызван один раз на пачку'
-    - '2-пк: ворота вызваны — держимая по падению судится, а не памятью старых красных'
   # Очередь без повторных кругов, 2: хвост после MERGE_QUEUE_RETURN_LIMIT возвратов судится один.
   scripts/test_merge_queue.py#nrc-tail-limit:
     механизм: scripts/merge-queue.py

@@ -61,6 +61,8 @@ DAY_LOCK = "release-train-day.lock"
 CONFIG = "harness/config/release-train.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
+# Выбор проверок на большом сдвиге шёл ~20 с; дольше — машина занята, судить нечем, повтор идёт.
+SELECT_TIMEOUT_SEC = 300
 DEFAULT_PER_TURN = 20
 # Срок зова publish.sh (ручка TRAIN_PUBLISH_TIMEOUT_SEC) — сигнал, а не обрыв (слово владельца 15.12
 # 21:5x: «если время больше ограниченного, надо понять почему»): за сроком — строка train.overrun
@@ -666,6 +668,33 @@ def same_slice(last: dict, now: dict) -> bool:
         (last.get("срез_проекта"), last.get("срез_пакета")) == (now["срез_проекта"], now["срез_пакета"]))
 
 
+def reds_untouched(ctx: Context, last: dict, now: dict) -> bool:
+    """Прошлый ход не поехал красными, а сдвиг его срез..новый срез проекта не задел ни одной из них
+    (выбор select-checks.py): новый срез дал бы тот же отказ. 17.12 три таких повтора по 20–30 мин
+    кончились «прошлого зелёного среза нет». Нет красных, пары или ответа выбора — судить нечем, идём."""
+    reds = {name for name in (last.get("красные") or "").split(", ") if name}
+    old, new = last.get("срез_проекта"), now.get("срез_проекта")
+    if not (reds and old and new and last.get("решение") == "не поехал" and last.get("состояние") in RED_STATES):
+        return False
+    try:
+        proc = subprocess.run([sys.executable, str(ctx.project / "scripts" / "select-checks.py"),
+                               "--диапазон", f"{old}..{new}", "--имена", "--поезд", "--корень", str(ctx.project)],
+                              cwd=str(ctx.project), capture_output=True, text=True, timeout=SELECT_TIMEOUT_SEC)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    chosen = {name for name in proc.stdout.strip().split("|") if name}
+    return proc.returncode == 0 and not reds & chosen
+
+
+def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
+    """Почему заход пропускает срез now, или None — идти."""
+    if same_slice(last, now):
+        return "пропуск: срез не изменился"
+    if reds_untouched(ctx, last, now):
+        return "пропуск: сдвиг не задел красные"
+    return None
+
+
 def journal_cut(ctx: Context, now: dict) -> dict:
     """Срез, который повезёт publish.sh: проект — из последней записи журнала с этим срезом пакета
     (его train_journal_find), иначе master. Коммиты проекта мимо пакета (передача, карта) срез не
@@ -715,8 +744,9 @@ def depart(ctx: Context) -> int:
     # Повтор после красных везёт HEAD: починка, влитая дальше N-го прицепа, иначе не уехала бы.
     now, cut = carried(ctx, prev, bounded=not red)
     last, judged = last_day(ctx), journal_cut(ctx, now)
-    if restart is None and same_slice(last, judged):
-        record(ctx, "train.skip", {"причина": "пропуск: срез не изменился", "отказ": last.get("причина"),
+    skip = None if restart is not None else held_reason(ctx, last, judged)
+    if skip:
+        record(ctx, "train.skip", {"причина": skip, "отказ": last.get("причина"),
                                    "состояние": last.get("состояние"), **judged})
         return 0
     if prev is None:

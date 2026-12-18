@@ -867,7 +867,8 @@ def toy_product_lines(new: Path, sample_conf: Path, base_image: str) -> list:
     stand = None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # без этого finally (уборка docker) не идёт
     try:
-        stand = Stand(work, sample_conf, name=f"{TOY_NAME}-{os.getpid()}-{work.name[-8:].lower()}")
+        # Хвост mkdtemp бывает с «_» подряд или в конце — такое имя образа docker отвергает.
+        stand = Stand(work, sample_conf, name=f"{TOY_NAME}-{os.getpid()}-{os.urandom(4).hex()}")
         if shutil.which("docker"):
             reap_dead_stands(stand.env)
         stand.enable_duty()
@@ -926,8 +927,10 @@ def main() -> int:
         print(key)
         return 0
     store = Path(config.log_dir()) / VERDICTS_DIR / f"{key}.json"
-    if store.is_file():
-        saved = json.loads(store.read_text(encoding="utf-8"))
+    saved = json.loads(store.read_text(encoding="utf-8")) if store.is_file() else {}
+    # Красный из кэша не берётся: случайная красная держала поезд до смены ключа (17.12 18:08, 18:44).
+    # Пишется он по-прежнему — из него повтор с красных и план классов.
+    if saved and saved["код"] != 1:
         print(f"типовая копия: из кэша, вердикт от {saved['время']} (ключ {key}) — стенд не строился")
         print(saved["вывод"], end="")
         return saved["код"]

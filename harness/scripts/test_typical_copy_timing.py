@@ -501,38 +501,67 @@ def check_cache(work: Path) -> None:
     red = "типовая копия: новая красная «изоляция tmux»: стенд"
     first = call(JUDGE, red, 1)
     again = call(JUDGE, red, 1)
-    # Вердикт отказа кончается планом классов (П26): из кэша — тот же вывод, что дал стенд.
-    report(len(built) == 1 and again[0] == 1 and "из кэша, вердикт от" in again[1] and "ключ" in again[1]
-           and red in again[1] and again[1].split("\n", 1)[1] == first[1].split("\n", 1)[1],
-           "П24 тот же вход — красный вердикт из кэша: стенд не строился, код 1, вывод — тот же вердикт",
-           (len(built), first, again))
+    # Поезд 17.12 18:08, 18:44: случайная красная из кэша держала поезд до смены ключа. Красный вердикт
+    # пишется (повтор с красных и план классов читают его), но заново стенд строится.
+    report(len(built) == 2 and again[0] == 1 and "из кэша" not in again[1] and red in again[1],
+           "П24 тот же вход — красный вердикт не из кэша: стенд строится заново", (len(built), first, again))
     report("ключ кэша" in first[1], "П24 свежий прогон печатает ключ кэша", first[1])
     (new / "harness" / "f.txt").write_text("другая сборка", encoding="utf-8")
     green = call(JUDGE, "типовая копия: встал, новых красных нет", 0)
-    report(len(built) == 2 and green[0] == 0 and "из кэша" not in green[1],
+    report(len(built) == 3 and green[0] == 0 and "из кэша" not in green[1],
            "П24 другая сборка — стенд строится заново", (len(built), green))
-    report(call(JUDGE, "иное", 1)[0] == 0 and len(built) == 2, "П24 зелёный вердикт тоже из кэша", len(built))
+    report(call(JUDGE, "иное", 1)[0] == 0 and len(built) == 3, "П24 зелёный вердикт тоже из кэша", len(built))
     other = work / "судья-иной.py"
     other.write_text(JUDGE.read_text(encoding="utf-8") + "\n# иной судья\n", encoding="utf-8")
     call(other, "типовая копия: встал, новых красных нет", 0)
-    report(len(built) == 3, "П24 изменённый check-typical-copy.py — кэш не годится, стенд строится", len(built))
+    report(len(built) == 4, "П24 изменённый check-typical-copy.py — кэш не годится, стенд строится", len(built))
     (new / "harness" / "f.txt").write_text("третья сборка", encoding="utf-8")
     broken = "типовая копия: стенд не собрался — timeout"
     call(JUDGE, broken, 2)
     call(JUDGE, broken, 2)
-    report(len(built) == 5, "П24 «стенд не собрался» (код 2) не кэшируется: случай машины, не вердикт входа",
+    report(len(built) == 6, "П24 «стенд не собрался» (код 2) не кэшируется: случай машины, не вердикт входа",
            len(built))
     (new / "harness" / "f.txt").write_text("четвёртая сборка", encoding="utf-8")
     unrun = ("типовая копия: итог самопроверки не прочитан — после: выбрано, не прогнано: 1 (хозяин машины)")
     call(JUDGE, unrun, 2)
     cached = call(JUDGE, unrun, 2)
-    report(len(built) == 6 and cached[0] == 2 and "из кэша" in cached[1],
+    report(len(built) == 7 and cached[0] == 2 and "из кэша" in cached[1],
            "П24 код 2 «выбрано, не прогнано» — свойство входа: из кэша", (len(built), cached))
     (new / "harness" / "f.txt").write_text("пятая сборка", encoding="utf-8")
     timed = "типовая копия: итог самопроверки не прочитан — до: итога нет — обрыв; после: выбрано, не прогнано: 1 (А)"
     call(JUDGE, timed, 2)
     call(JUDGE, timed, 2)
-    report(len(built) == 8, "П24 код 2 с «итога нет» хоть с одной стороны — не кэшируется", len(built))
+    report(len(built) == 9, "П24 код 2 с «итога нет» хоть с одной стороны — не кэшируется", len(built))
+
+
+def check_toy_name(work: Path) -> None:
+    """Имя стенда игрушки — имя образа docker: хвост mkdtemp бывает с «_» (подряд или в конце), и docker
+    такое имя отвергает (17.12). Хвост — шестнадцатеричный; уборка чужих стендов узнаёт его по STAND_NAME."""
+    module = load(JUDGE, "typical_toy_name")
+    names = []
+
+    class Caught(Exception):
+        pass
+
+    def fake_stand(base, conf, name=""):
+        names.append(name)
+        raise Caught
+    module.Stand = fake_stand
+    odd = work / "proba-typical-copy-toy-ab__c_"
+    odd.mkdir()
+    real, term = module.tempfile.mkdtemp, module.signal.getsignal(module.signal.SIGTERM)
+    module.tempfile.mkdtemp = lambda prefix="": str(odd)
+    try:
+        module.toy_product_lines(work, work / "нет.conf", "база")
+    except Caught:
+        pass
+    finally:
+        module.tempfile.mkdtemp = real
+        module.signal.signal(module.signal.SIGTERM, term)
+    docker = __import__("re").compile(r"^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$")
+    report(len(names) == 1 and bool(docker.match(names[0])) and bool(module.STAND_NAME.match(names[0]))
+           and module.STAND_NAME.match(names[0]).group(1) == str(os.getpid()),
+           "П27 имя стенда игрушки годно docker и узнаётся уборкой по pid", names)
 
 
 def check_rerun_reds(work: Path) -> None:
@@ -654,10 +683,11 @@ def check_red_classes(work: Path) -> None:
     report(got[0] == 1 and len(plan) == 3 and "«А», «Б»" in plan[0] and "harness/scripts/check-b.py" in plan[0]
            and "файлы не узнаны" in plan[2] and "классов 3" in got[1],
            "П26 отказ стенда печатает план классов: строка на класс и их число", got)
-    cached = call(*tree_args, verdict="не тот", code=1)
-    report("из кэша" in cached[1] and len([l for l in cached[1].splitlines()
-                                           if l.startswith("типовая копия: класс ")]) == 3,
-           "П26 план классов — в кэше вердикта вместе с отказом", cached)
+    # Красный из кэша не берётся (П24), но пишется: план классов лежит в записи вердикта.
+    saved = [json.loads(path.read_text(encoding="utf-8")) for path in (logs / module.VERDICTS_DIR).glob("*.json")]
+    report(len(saved) == 1 and saved[0]["код"] == 1 and len([l for l in saved[0]["вывод"].splitlines()
+                                                             if l.startswith("типовая копия: класс ")]) == 3,
+           "П26 план классов — в записи вердикта вместе с отказом", saved)
     listed = call("--классы", "--новое", str(new))
     try:
         parsed = json.loads(listed[1])
@@ -683,7 +713,8 @@ def main() -> int:
                       lambda: check_orders(judge, work), lambda: check_judge(judge, work),
                       lambda: check_unread(judge), lambda: check_heavy_selection(judge, work),
                       lambda: check_tail_skip(judge, work), lambda: check_cache(work),
-                      lambda: check_rerun_reds(work), lambda: check_red_classes(work)):
+                      lambda: check_rerun_reds(work), lambda: check_red_classes(work),
+                      lambda: check_toy_name(work)):
             try:
                 check()
             except Exception as trouble:  # проба называет сломанное, а не падает на первом

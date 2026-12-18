@@ -18,9 +18,11 @@
 больше не повторялось, чек лист выпуска дополни». Поезда 6–13 теряли по 75–95 минут ворот на
 вердиктах, видных за минуты до них (свод — тормоза-поезда-01-12.md в каталоге задачи):
 
-* п.1 — замок 3 поезда судится ДО ворот окончательно: нет согласия поезда (строка
-  «основание: согласие поезда» у судьи с `--поезд-итог` — итог допуска хода) и нет записи пропуска на срок
-  поезда — находка; согласие поезда есть — не находка, оглашение после ворот.
+* п.1 — замок 3 поезда судится ДО ворот окончательно: нет согласия поезда (строки
+  «основание: согласие поезда» у судьи с `--поезд-итог` — итог допуска хода) — находка с задачами в первой
+  строке; согласие поезда есть — не находка, оглашение после ворот. Запись пропуска поезду не
+  основание (едет без слова владельца, ORDERS 03.12–04.12); сбой вызова судьи — повтор, а не
+  отказ, держится — находка «вызов согласия поезда упал».
 * п.2 — «живое на машине» (выборка `--живое` по разнице прошлый выпуск..master проекта,
   те же проверки, что train_live после ворот) — в чек-листе; красное — находка.
 * п.3 — замок 6г (типовая копия) — в чек-листе; красная типовая — находка, ворота не начаты.
@@ -177,6 +179,12 @@ class Yard:
         write(s / "deploy_guard.py",
               "import pathlib, sys\nd = pathlib.Path(%r)\n" % str(self.d)
               + "(d / 'согласие-звали').open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+              "if '--поезд-итог' in sys.argv and (d / 'сбоев-согласия').exists():\n"
+              "    n = int((d / 'сбоев-согласия').read_text())\n"
+              "    if n > 0:\n"
+              "        (d / 'сбоев-согласия').write_text(str(n - 1))\n"
+              "        print('Traceback (most recent call last):\\nOSError: проба-сбой-вызова', file=sys.stderr)\n"
+              "        sys.exit(1)\n"
               "if '--поезд-итог' in sys.argv and (d / 'согласие-поезда').exists():\n"
               "    print('основание: согласие поезда'); sys.exit(0)\n"
               "if '--поезд-согласие' in sys.argv and (d / 'согласие-поезда').exists():\n"
@@ -291,6 +299,14 @@ class Yard:
 
     def train_consent(self):
         write(self.d / "согласие-поезда", "")
+
+    def consent_call_fails(self, times: int):
+        """Первые times вызовов судьи с --поезд-итог падают исключением (код 1, трасса)."""
+        write(self.d / "сбоев-согласия", f"{times}\n")
+
+    def train_consent_calls(self) -> int:
+        f = self.d / "согласие-звали"
+        return sum("--поезд-итог" in l for l in f.read_text(encoding="utf-8").splitlines()) if f.exists() else 0
 
     def spoil_typical(self):
         write(self.d / "типовая-код", "1\n")
@@ -572,9 +588,18 @@ def case_train_unverified_promise(root):
     assert "согласию поезда" in line, f"строка замка 3 не называет согласие поезда: «{line}»\n{out}"
 
 
+def last_step_findings(y: "Yard") -> list:
+    rows = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()]
+    steps = [r["data"] for r in rows if r.get("event") == "train.step"]
+    return (steps[-1].get("находки") or []) if steps else []
+
+
 def case_train_no_consent_refuses(root):
-    # п.1 (поезд 13): согласия поезда нет, записи пропуска нет — замок 3 откажет после ворот
-    # наверняка; чек-лист называет это находкой до среза, ворота не начаты.
+    # Согласия поезда нет (судья ответил без основания) — замок 3 откажет после ворот наверняка;
+    # чек-лист называет это находкой до среза, ворота не начаты. Поезд едет без слова владельца и
+    # без срока согласия (ORDERS 03.12–04.12): оценки длины поезда и записи пропуска в находке нет.
+    # Задачи — в первой строке находки: её одну несёт train.step и сообщение «Поезд не ушёл»
+    # (18.12 03:40 владелец получил «задачи без проверки владельца:.» — список был второй строкой).
     y = Yard(root)
     y.spoil_status()
     rc, out, _ = y.run("--поезд")
@@ -583,25 +608,61 @@ def case_train_no_consent_refuses(root):
     tail = finding_list(out)
     assert "замок 3" in tail and CARD_TEST in tail, f"находка не про замок 3 с задачей:\n{tail}"
     assert "согласия поезда" in tail, f"находка не называет, что согласия поезда нет:\n{tail}"
+    assert "оценка" not in tail and "пропуска" not in tail, f"поезду — оценка срока и запись пропуска:\n{tail}"
     assert "ворота не начаты" in out, f"отказ не сказал «ворота не начаты»:\n{out}"
     assert "срез: проект" not in out, f"--поезд резал срез при находке замка 3:\n{out}"
     assert "gates.sh" not in y.called(), f"--поезд звал ворота при находке замка 3:\n{y.called()}"
     asked = (y.d / "согласие-звали").read_text(encoding="utf-8") if (y.d / "согласие-звали").exists() else ""
     assert "--поезд-итог" in asked, f"чек-лист не спросил судью об итоге допуска поезда (--поезд-итог):\n{asked}\n{out}"
+    assert y.train_consent_calls() == 1, f"отказ по существу переспрашивался: вызовов {y.train_consent_calls()}\n{out}"
+    got = last_step_findings(y)
+    assert any(g.startswith("замок 3: ") and CARD_TEST in g for g in got), \
+        f"первая строка находки замка 3 без задачи — сообщение владельцу с пустым списком: {got}"
 
 
-def case_train_waiver_covers(root):
-    # п.1: согласия поезда нет, но годная запись пропуска переживёт поезд — замок 3 снят ею
-    # и в поезде; чек-лист называет срок записи. Находка 6в держит ход до среза.
+def case_train_waiver_not_needed(root):
+    # Поезд едет без слова владельца (ORDERS 03.12–04.12): запись пропуска поезду не основание и
+    # не судится — без согласия поезда находка та же, что без записи; срок записи не назван.
+    y = Yard(root)
+    y.spoil_status()
+    y.waiver(5 * 3600)
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна (замок 3):\n{out}"
+    assert "согласия поезда" in finding_list(out), f"находка не про согласие поезда:\n{out}"
+    assert not re.search(r"^замок 3 .*пропущены по слову владельца", out, re.M), \
+        f"поезд судил запись пропуска:\n{out}"
+
+
+def case_train_consent_call_retried(root):
+    # Сбой ВЫЗОВА судьи согласия (исключение, код 1 с трассой) — не «согласия нет»: вызов
+    # повторяется, и годный ответ на повторе открывает замок 3 оглашением. Поезд 18.12 03:30
+    # отказан «без согласия поезда», а тот же вызов в 03:4x дал основание.
     y = Yard(root)
     y.spoil_status()
     y.spoil_notes_number()
-    y.waiver(5 * 3600)
+    y.train_consent()
+    y.consent_call_fails(1)
     rc, out, _ = y.run("--поезд")
     assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна (6в):\n{out}"
-    assert "замок 3" not in finding_list(out), f"годная запись пропуска, а замок 3 — находка:\n{out}"
-    assert re.search(r"^замок 3 .*пропущены по слову владельца.*до \d\d:\d\d", out, re.M), \
-        f"поезд: чек-лист не судил запись пропуска (срок не назван):\n{out}"
+    assert "замок 3" not in finding_list(out), f"сбой вызова согласия принят за отказ:\n{out}"
+    assert y.train_consent_calls() == 2, f"вызов согласия не повторён: вызовов {y.train_consent_calls()}\n{out}"
+    assert re.search(r"^замок 3 · поезд: непроверенных 1", out, re.M), f"непроверенное не оглашено:\n{out}"
+
+
+def case_train_consent_call_keeps_failing(root):
+    # Сбой вызова держится все попытки — находка называет упавший вызов и хвост его вывода,
+    # а не «без согласия поезда»: владелец и разборщик видят причину, а не ложный отказ.
+    y = Yard(root)
+    y.spoil_status()
+    y.train_consent()
+    y.consent_call_fails(9)
+    rc, out, _ = y.run("--поезд")
+    assert rc == 1 and findings(out) == 1, f"--поезд: код {rc}, находок не одна:\n{out}"
+    first = next((g for g in last_step_findings(y) if g.startswith("замок 3: ")), "")
+    assert "вызов согласия поезда упал" in first, f"находка не называет сбой вызова: «{first}»\n{out}"
+    assert "без согласия поезда" not in first, f"сбой вызова назван отсутствием согласия: «{first}»"
+    assert "проба-сбой-вызова" in finding_list(out), f"хвост вывода упавшего вызова не назван:\n{out}"
+    assert y.train_consent_calls() == 3, f"попыток не три: {y.train_consent_calls()}\n{out}"
 
 
 def case_live_red(root):
@@ -671,6 +732,30 @@ def case_train_typical_parallel_local(root):
     assert t6 <= tg < end - 1, f"ворота ждали стенд 6г: 6г {t6}, ворота {tg}, конец стенда {end}:\n{out}"
     assert iso_epoch(out, "замок 6г · конец") >= int(end), f"итог не дождался 6г:\n{out}"
     assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}"
+
+
+def case_train_typical_red_stops_gates(root):
+    # Поезда 17.12 (00:35→00:49, 23:26→23:44): красная 6г ждала конца ворот, отказ приходил на 14–18 мин
+    # позже. Фоновая 6г вышла не с 0 — ворота гаснут всем деревом процессов, ход сразу в отказ 6г.
+    y = Yard(root)
+    write(y.project / "harness/config/release-train.yaml",
+          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n  - { имя: долгое, команда: 'sleep 41.37' }\n")
+    git(y.project, "add", "-A")
+    git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
+    y.train_consent()
+    y.spoil_typical()
+    write(y.d / "типовая-сон", "20\n")  # 6г краснеет, когда ядро ворот уже идёт (до него ~12 с)
+    rc, out, _ = y.run("--поезд")
+    alive = subprocess.run(["pgrep", "-f", "sleep 41.37"], capture_output=True, text=True).stdout.split()
+    for pid in alive:
+        subprocess.run(["kill", pid])
+    took = iso_epoch(out, "ворота поезда · конец") - iso_epoch(out, "ворота поезда · старт")
+    assert rc == 1 and took < 35, f"красная 6г не оборвала ворота: код {rc}, ворота {took:.0f} с:\n{out}"
+    assert not alive, f"ворота остались жить после отказа 6г: {alive}"
+    assert "библиотека процессов" in out[out.find("замок 6г · конец"):], f"отказ не про 6г:\n{out}"
+    last = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()
+            if '"train.step"' in l][-1]
+    assert last["data"]["состояние"] == "чек-лист", f"ход записан не отказом 6г: {last}"
 
 
 def case_train_stage_events(root):
@@ -1092,11 +1177,14 @@ CASES = [
     ("м3) --поезд: train.step несёт «находки» — метка и первая строка каждой", case_train_refusal_finding_lines),
     ("н) --поезд: непроверенное огласится лишь по согласию поезда — не обещано без условия",
      case_train_unverified_promise),
-    ("п) --поезд: нет согласия поезда и записи пропуска — замок 3 находка до среза", case_train_no_consent_refuses),
-    ("р) --поезд: запись пропуска на срок поезда снимает замок 3 и в поезде", case_train_waiver_covers),
+    ("п) --поезд: нет согласия поезда — замок 3 находка до среза, задачи в первой строке", case_train_no_consent_refuses),
+    ("р) --поезд: запись пропуска поезду не нужна и не судится", case_train_waiver_not_needed),
+    ("р2) --поезд: сбой вызова согласия — повтор, годный ответ открывает", case_train_consent_call_retried),
+    ("р3) --поезд: сбой вызова держится — находка «вызов упал» с хвостом", case_train_consent_call_keeps_failing),
     ("с) --поезд: красное живое на машине — находка до среза", case_live_red),
     ("т) --поезд: красная типовая копия (6г) рядом с воротами — ход стоит отказом 6г", case_typical_red),
     ("т2) --поезд без runner: стенд 6г фоном, ворота сразу, итог ждёт обоих", case_train_typical_parallel_local),
+    ("т2б) --поезд: красная 6г гасит ворота и сразу ведёт в отказ 6г", case_train_typical_red_stops_gates),
     ("т3) --поезд: чек-лист и 6г пишут train.stage начала и конца", case_train_stage_events),
     ("т4) голый чек-лист журнал поезда не пишет", case_checklist_no_train_events),
     ("т5) --поезд до пуша: сборка, следы, 6г-бой, отправка ветки и тега — парами по порядку, ts и секунды",

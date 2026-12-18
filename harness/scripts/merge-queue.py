@@ -88,10 +88,7 @@ def code_changed() -> bool:
 SRC = "scripts/merge-queue.py"
 RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызов", 3: "ворота", 4: "мешают-правки",
            5: "грязное-дерево", 6: "master-не-стоит", 7: "пакет-разошёлся",
-           8: "замок-не-взят", 9: "пакет-не-закоммичен", 10: "ключи-не-дописаны",
-           11: "держится"}
-# «Держится» — не отказ: ветка не виновата, красное чужое (красно и на master), чинить в ней нечего.
-HELD_CODE = 11
+           8: "замок-не-взят", 9: "пакет-не-закоммичен", 10: "ключи-не-дописаны"}
 MASTER_RED_FILE = "master-красен.json"
 MASTER_RED_KEY = "merge-queue:master-red"
 MASTER_RED_LONG_KEY = "merge-queue:master-red-long"
@@ -145,8 +142,7 @@ COMMIT_WRAPPER = HERE / "git-commit-locked.sh"
 
 
 def outcome_of(code: int) -> str:
-    """Исход строки итога: держание — skipped, не error, иначе панель числит его отказом."""
-    return "ok" if code == 0 else "skipped" if code == HELD_CODE else "error"
+    return "ok" if code == 0 else "error"
 
 
 class Stop(Exception):
@@ -213,7 +209,6 @@ class Context:
         values = config.конфиг(config.путь_harness_conf())
         self.retries = int(values.get("MERGE_QUEUE_RETRIES") or 3)
         self.batch_max = int(values.get("MERGE_QUEUE_BATCH_MAX") or 12)
-        self.blameless_retries = int(values.get("MERGE_QUEUE_BLAMELESS_RETRIES") or 3)
         # Лок карты держат и демоны (строитель проверок — агента до 15 мин), и писатели на время
         # своей правки; ожидание — то же, что у обёртки коммита за замком дерева.
         self.map_lock_wait = float(values.get("COMMIT_LOCK_WAIT_SEC") or 300)
@@ -359,7 +354,8 @@ def list_trees(ctx: Context) -> list[dict]:
 
 
 def find_tree(ctx: Context, target: str) -> dict:
-    """Дерево помощника по имени ветки или по пути; нет — код 2."""
+    """Дерево помощника по имени ветки или по пути. Ветка есть, а дерева нет — дерево с путём
+    None: его убрала уборка или сам помощник, коммиты лежат в ветке. Нет и ветки — код 2."""
     # Имя ветки не начинается с точки, а «.» — своё дерево подающего: цель разбирает подача,
     # у слиятеля cwd другой.
     here = Path(target).resolve() if "/" in target or target.startswith(".") else None
@@ -368,6 +364,8 @@ def find_tree(ctx: Context, target: str) -> dict:
             continue
         if tree["branch"] == target or (here and tree["path"].resolve() == here):
             return tree
+    if here is None and target != "master" and rev(ctx.project, f"refs/heads/{target}"):
+        return {"path": None, "branch": target, "locked": False}
     raise Stop(2, f"нет ветки или дерева помощника: {target}")
 
 
@@ -378,6 +376,8 @@ def require_main_on_master(ctx: Context) -> None:
 
 
 def require_clean(tree: dict) -> None:
+    if tree["path"] is None:  # дерева нет: незакоммиченному негде лежать
+        return
     # git_out кода возврата не смотрит: у пропавшего каталога пустой stdout сошёл бы за «чисто».
     if not tree["path"].is_dir():
         raise Stop(5, f"дерева {tree['path'].name} нет на месте")
@@ -962,6 +962,20 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
     with STATE_LOCK:
         master_memory_file(ctx).write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
     return [n for n in reds if n in known and known[n]["красна"]]
+
+
+def remember_red_tip(ctx: Context, tip: str, names: list) -> None:
+    """Красные master на вершине ветки «не хуже master» — тот же итог: ветка сливается с ними.
+    Без записи слияние, тронувшее файлы красной, сбрасывало бы память master, и дежурный гасил
+    бы тревогу над всё ещё красным master. Срок — от узнавания, как у переноса."""
+    with STATE_LOCK:
+        try:
+            memory = json.loads(master_memory_file(ctx).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            memory = {}
+        memory.update({name: {"sha": tip, "красна": True,
+                              "когда": (memory.get(name) or {}).get("когда", time.time())} for name in names})
+        master_memory_file(ctx).write_text(json.dumps(memory, ensure_ascii=False), encoding="utf-8")
 
 
 def judge_quarantined(ctx: Context, where: Path, env: dict, report: Report, known: dict) -> None:
@@ -2009,7 +2023,7 @@ def master_red_file(ctx: Context) -> Path:
 
 
 def open_master_red(ctx: Context, names: list) -> None:
-    """Эпизод красного master начинается с первого держания; повторные держания его не сдвигают."""
+    """Эпизод красного master начинается с первого прогона, красного только им; повторные его не сдвигают."""
     if not master_red_file(ctx).exists():
         write_json_atomic(master_red_file(ctx), {"с": time.time(), "красные": sorted(names),
                                                  "карточка_отдана": False, "долго_отдано": False})
@@ -2023,10 +2037,10 @@ def close_master_red(ctx: Context) -> None:
 
 
 def watch_master_red(ctx: Context) -> None:
-    """Дежурный: красный master — стоп линии, и карточка на эпизод одна (иначе красное видели
-    только по отказам веток, 12.12: 114 держимых отказов «ворота»). Дольше порога — одна тревога
-    «долго». Позеленел — обе гасятся. Без держимых и без эпизода master не судим: дерево и выбор
-    стоят секунды, а обход идёт раз в 5 минут."""
+    """Дежурный: красный master — карточка на эпизод одна (иначе красное видели только по
+    отказам веток, 12.12: 114 отказов «ворота» без своей поломки). Эпизод открывает прогон, чьё
+    красное только master'а. Дольше порога — одна тревога «долго». Позеленел — обе гасятся. Без
+    держимых и без эпизода master не судим: дерево и выбор стоят секунды, а обход — раз в 5 минут."""
     alert = ctx.project / "scripts" / "alert-task.py"
     episode = master_red_file(ctx)
     if not alert.is_file() or not (episode.exists() or list_names(ctx.queue_dir / HELD)):
@@ -2041,8 +2055,8 @@ def watch_master_red(ctx: Context) -> None:
     state["красные"] = red
     names = ", ".join(red)
     if not state["карточка_отдана"]:
-        write_alarm(ctx, MASTER_RED_KEY, "Очередь слияния: master красен, ветки держатся",
-                    f"Красны на master: {names}. Ветки без своей поломки держатся (код 11), чинить надо master.")
+        write_alarm(ctx, MASTER_RED_KEY, "Очередь слияния: master красен",
+                    f"Красны на master: {names}. Ветки без своей поломки сливаются, чинить надо master.")
         state["карточка_отдана"] = True
     hours = (time.time() - state["с"]) / HOUR_SECONDS
     if time.time() - state["с"] > ctx.master_red_alarm and not state["долго_отдано"]:
@@ -2164,7 +2178,9 @@ class Entry:
     def __init__(self, ctx: Context, name: str, request: dict):
         self.name, self.request = name, request
         self.branch = request["ветка"]
-        self.tree = {"path": Path(request["дерево"]), "branch": self.branch, "locked": False}
+        # Пустой путь — ветка без дерева; Path("") был бы «.», то есть cwd слиятеля.
+        self.tree = {"path": Path(request["дерево"]) if request["дерево"] else None,
+                     "branch": self.branch, "locked": False}
         self.report = Report(self.branch)
         if ctx.runner_address:
             self.report.fields["машина"] = "локально"
@@ -2241,10 +2257,10 @@ def batch_size(ctx: Context) -> int:
 
 def next_batch_size(size: int, result: "GateResult", stop: "Stop | None", ceiling: int) -> int:
     """Размер по обстановке (владелец 29.11): вина ветки — вдвое меньше; ворота пачки зелёные и
-    слито — на 2 больше; прочее — прежний. Красное только master'а (blameless) и отказы не ворот
-    (выпали при сборке, отказ слияния) о размере ничего не говорят: резать за них — размер сидел
-    на 3. Ключ MERGE_QUEUE_BATCH_MAX — только потолок."""
-    if set(result.guilty) - set(result.blameless):
+    слито — на 2 больше; прочее — прежний. Отказы не ворот (выпали при сборке, отказ слияния) о
+    размере ничего не говорят: резать за них — размер сидел на 3. Ключ MERGE_QUEUE_BATCH_MAX —
+    только потолок."""
+    if result.guilty:
         size //= 2
     elif result.green and not result.rest and stop is None:
         size += 2
@@ -2343,7 +2359,7 @@ def send_back(ctx: Context, entry: Entry, info: dict, reason: str) -> dict:
     target = "заявки"
     if request.get("падений", 0) >= ctx.return_limit:
         # Падение вне шагов ветки на каждом круге — кольцо; возвращает такую только новая подача
-        # или руки по карточке (release_held её не трогает).
+        # или руки по карточке.
         # Метки красной master старой пачки сняты: по ним подача этой же заявки держалась бы без
         # ворот, а лежит она по падению.
         request.update({"причина": "падение", "держится_с": request.get("держится_с") or now_iso(),
@@ -2457,12 +2473,10 @@ class GateResult:
     """Что дала бисекция: зелёный префикс, остальные ветки цепочки (первая из них — виновная),
     число прогонов."""
 
-    def __init__(self, green: list, rest: list, runs: int, blameless: tuple = (), guilty: tuple | None = None):
+    def __init__(self, green: list, rest: list, runs: int, guilty: tuple | None = None):
         self.green, self.rest, self.runs = green, rest, runs
         # Бисекция называет одну виновную (первую в rest); спекулятивная пачка — всех, кого выбросила.
         self.guilty = tuple(rest[:1]) if guilty is None else tuple(guilty)
-        # Ветки красной пачки, чьи красные все красны и на master: виновной среди них нет.
-        self.blameless = blameless
 
 
 def is_ancestor(project: Path, sha: str, of: str) -> bool:
@@ -2484,7 +2498,9 @@ def conflict_owner(chain: list, entry: Entry, top: str, base: str, where: Path) 
 
 def require_own_tree(ctx: Context, entry: Entry) -> None:
     """Путь дерева из заявки — дерево именно этой ветки: заявку пишет любой, кто может писать
-    в LOG_DIR, а слиятель зовёт в этом пути `reset --keep`."""
+    в LOG_DIR, а слиятель зовёт в этом пути `reset --keep`. Без дерева путь не зовётся."""
+    if entry.tree["path"] is None:
+        return
     path = entry.tree["path"].resolve()
     if not any(t["path"].resolve() == path and t["branch"] == entry.branch for t in list_trees(ctx)):
         raise Stop(5, f"{path} — не дерево ветки {entry.branch}")
@@ -2582,7 +2598,12 @@ def run_probe(ctx: Context, base: str, tip: str, shift: tuple = ()) -> GateRun:
         except Stop as stop:
             if stop.code != 3:
                 raise
-            ok = False
+            # Ветка «не хуже master» красных master не умножает и сливается: держание стопорило
+            # и ветку-починку одной из двух красных (18.12). Чинить master зовёт его тревога.
+            ok = blameless(scratch.fields)
+            if ok:
+                remember_red_tip(ctx, tip, scratch.fields["красны_на_master"])
+                open_master_red(ctx, scratch.fields["красны_на_master"])
             say(stop.message)
     return GateRun(0, ok, scratch.fields, buffer.getvalue())
 
@@ -2599,29 +2620,13 @@ def apply_run(run: GateRun, chain: list) -> None:
     if "ворота" in run.fields:
         last.report.fields["ворота"] = run.fields["ворота"]
     for entry in chain:
-        entry.report.fields["выбор"] = run.fields.get("выбор", [])
+        entry.report.fields.update(выбор=run.fields.get("выбор", []),
+                                   красны_на_master=run.fields.get("красны_на_master", []))
     if run.ok:
         # Текст зелёного прогона выбрасывается, а отказ «читатели:» должен остаться в журнале.
         last.out.write("".join(line + "\n" for line in reader_lines(run.text)))
     else:
         last.red_run = run
-
-
-def implicated(ctx: Context, base: str, chain: list, reds: list) -> list:
-    """Ветки пачки, чей собственный выбор задевает красные master: только они держатся. Остальные
-    красной пачки зелены сами по себе (выбор идёт по файлам префикса) — их ждёт следующий круг
-    без чужого красного; держать их значило бы запереть невиновных. Выбор не получен или никто
-    не задет (красные принёс сдвиг master) — держится вся пачка."""
-    picked = []
-    for index, entry in enumerate(chain):
-        start = base if index == 0 else chain[index - 1].tip
-        try:
-            names = pick_checks(ctx.project, [f"{start}..{entry.tip}"])
-        except LookupError:
-            return list(chain)
-        if set(names) & set(reds):
-            picked.append(entry)
-    return picked or list(chain)
 
 
 def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateResult:
@@ -2633,20 +2638,13 @@ def gate_chain(ctx: Context, base: str, chain: list, shift: tuple = ()) -> GateR
     Перепрогонов не больше ⌈log2 len(chain)⌉ — потолка не нужно: пачку ограничивает её размер.
     shift — диапазон сдвига prev_tip..tip в выбор КАЖДОГО прогона: проверка, задетая только
     сдвигом, в выбор ветки не входит, и без него круг слил бы при известной красной.
-    Пачка красна только красными master — бисекции нет: каждый префикс несёт те же красные,
-    виновной не найти (02.12: префиксы 3, 2, 1 по 50–110 мин, очередь стояла 4 ч); держатся ветки,
-    чей выбор задевает красные master, остальные идут в следующий круг (implicated)."""
+    Красное только master'а прогон считает зелёным (run_probe): бисекции по нему нет."""
     if not chain:  # все ветки пачки выпали при сборке (конфликт) — судить нечего
         return GateResult([], [], 0)
     yield_to_release(ctx)
     whole = run_prefix(ctx, base, chain, len(chain), shift)
     if whole.ok:
         return GateResult(chain, [], 1)
-    if blameless(whole.fields):
-        held = implicated(ctx, base, chain, whole.fields["красные"])
-        for entry in held:
-            entry.red_run = whole
-        return GateResult([], held + [e for e in chain if e not in held], 1, tuple(held))
     count, green_size, red_size = 1, 0, len(chain)
     while red_size - green_size > 1:
         middle = (green_size + red_size + 1) // 2
@@ -2775,13 +2773,13 @@ def gate_speculative(ctx: Context, base: str, chain: list, shift: tuple = ()) ->
     Бисекция gate_chain выбрасывает виновную и отдаёт хвост за ней следующей пачкой: полный круг
     ворот заново (44 красные пачки за 7 дней — 49 веток назад). Здесь хвост судится в этой же
     пачке: найдя виновную, цепочка собирается без неё, хвост поверх зелёной головы, а итог цепочки
-    уже мог быть получен догадкой на втором месте. Красная только по красным master — как в gate_chain.
+    уже мог быть получен догадкой на втором месте.
     Итоги ключатся деревом вершины, а не sha: пересборка хвоста даёт те же деревья с новыми sha."""
     if not chain:
         return GateResult([], [], 0)
     by_name = {e.name: e for e in chain}
     results, trees, found = {}, {}, []
-    current, green, red, red_run, runs, first = list(chain), 0, None, None, 0, True
+    current, green, red, red_run, runs = list(chain), 0, None, None, 0
     while current:
         yield_to_release(ctx)
         known = results.get(tree_of(ctx, trees, current[-1].tip))
@@ -2806,14 +2804,7 @@ def gate_speculative(ctx: Context, base: str, chain: list, shift: tuple = ()) ->
             whole = results[tree_of(ctx, trees, current[-1].tip)]
             if whole.ok:
                 break
-            if first and blameless(whole.fields):
-                apply_run(whole, chain)
-                held = implicated(ctx, base, chain, whole.fields["красные"])
-                for entry in held:
-                    entry.red_run = whole
-                return GateResult([], held + [e for e in chain if e not in held], runs, tuple(held))
             red, red_run = len(current), whole
-        first = False
         for number in sorted(n for kind, n in plan if kind == "prefix"):
             run = results.get(tree_of(ctx, trees, current[number - 1].tip))
             if run is None or number <= green or number >= red:
@@ -2827,13 +2818,16 @@ def gate_speculative(ctx: Context, base: str, chain: list, shift: tuple = ()) ->
         apply_run(run, [by_name[name] for name in run.names])
     if current:
         apply_run(results[tree_of(ctx, trees, current[-1].tip)], current)
-    return GateResult(current, [entry for entry, _ in found], runs, (), tuple(e for e, _ in found))
+    return GateResult(current, [entry for entry, _ in found], runs, tuple(e for e, _ in found))
 
 
-def move_branch(entry: Entry, target: str) -> bool:
+def move_branch(ctx: Context, entry: Entry, target: str) -> bool:
     """Ветку помощника — на влитую вершину, если он не коммитил после подачи. reset --keep
-    не трогает незакоммиченное: отказ — работа влита, ветка остаётся как была."""
+    не трогает незакоммиченное: отказ — работа влита, ветка остаётся как была. Без дерева
+    двигается сама ссылка со сверкой вершины подачи."""
     where = entry.tree["path"]
+    if where is None:
+        return git(ctx.project, "update-ref", f"refs/heads/{entry.branch}", target, entry.orig).returncode == 0
     if rev(where, "HEAD") != entry.orig:
         say("коммиты после подачи не влиты")
         return False
@@ -2850,6 +2844,8 @@ def finish_tree(ctx: Context, entry: Entry) -> None:
     try:
         tree = find_tree(ctx, entry.branch)
     except Stop:
+        return
+    if tree["path"] is None:
         return
     left = clean_helper_tree(ctx, tree)
     if left:
@@ -2898,7 +2894,7 @@ def deliver_merged(ctx: Context, entry: Entry) -> int:
     fields.update(sha_до=entry.before, sha_после=entry.tip, файлов=len(entry.changes))
 
     def steps() -> int:
-        moved = move_branch(entry, entry.tip)
+        moved = move_branch(ctx, entry, entry.tip)
         remember_paths(ctx, entry.branch, entry.before, entry.tip, entry.changes)
         if entry.deleted:
             say("удалены в ветке, в пакете остаются (решает человек): " + ", ".join(entry.deleted))
@@ -2925,7 +2921,7 @@ def deliver_settled(ctx: Context, entry: Entry, base: str) -> int:
     entry.report.fields.update(sha_до=base, sha_после=base, файлов=0)
 
     def steps() -> int:
-        if entry.fate != "empty" or move_branch(entry, base):
+        if entry.fate != "empty" or move_branch(ctx, entry, base):
             finish_tree(ctx, entry)
         return 0
 
@@ -3095,7 +3091,7 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
                 stop = Stop(6, f"master уходит из-под слияния: предел повторов {ctx.retries}")
         break
     guilty = result.guilty + held_guilty if ctx.speculative else None
-    result = GateResult(result.green, result.rest + held, result.runs, result.blameless, guilty)
+    result = GateResult(result.green, result.rest + held, result.runs, guilty)
     write_json_atomic(batch_size_file(ctx),
                       {"размер": next_batch_size(batch_size(ctx), result, stop, ctx.batch_max)})
     for entry in pack:
@@ -3123,35 +3119,6 @@ def blameless(fields: dict) -> bool:
 def unheld(branch: str, reason: str) -> None:
     events.emit(SRC, "mq.держание-снято", "skipped", journal=MQ_JOURNAL,
                 data={"ветка": branch, "причина": reason})
-
-
-def hold(ctx: Context, entry: Entry, base: str, no_gates: bool = False) -> None:
-    """Заявка ложится в держатся/ с метками, по которым её вернут: помощник уйдёт, ветку
-    доведёт очередь. «держится_с» не обновляется при повторе: срок — на всё держание.
-    no_gates — держим по памяти красных, ворота не гонялись."""
-    fields = entry.report.fields
-    # Предел повторов исчерпан — не отказ за чужое красное, а держание без автоповтора: вернёт
-    # подача ветки, снимет срок; о долгом красном скажет тревога «долго».
-    stopped = int(entry.request.get("повторов_держания") or 0) >= ctx.blameless_retries
-    open_master_red(ctx, fields["красны_на_master"])
-    request = {**entry.request, "без_автоповтора": stopped, "слиятель": None, "orig_sha": None, "сирота": 0,
-               "держится_с": entry.request.get("держится_с") or now_iso(),
-               "повторов_держания": int(entry.request.get("повторов_держания") or 0),
-               "красны_на_master": fields["красны_на_master"], "sha_master": base,
-               "sha_ветки": entry.orig}
-    write_json_atomic(ctx.queue_dir / HELD / entry.name, request)
-    # Строку «mq.держится» пишет итог ветки (finish): отдельная дала бы две на одно держание.
-    fields.update(держится=True, повторов_держания=request["повторов_держания"], без_ворот=no_gates)
-    entry.out.write("заявка держится до зелёного master\n")
-
-
-def settle_guilty(ctx: Context, entry: Entry, base: str) -> int:
-    """Код виновной. Красная только по master — заявка держится (код 11), иначе отказ 3."""
-    code = blame(entry)
-    if not blameless(entry.report.fields):
-        return code
-    hold(ctx, entry, base)
-    return HELD_CODE
 
 
 def rebased_name(branch: str) -> str:
@@ -3224,8 +3191,8 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
             finish(ctx, entry, entry.stop.code, info)
         elif entry.fate in ("in_master", "empty"):
             finish(ctx, entry, deliver_settled(ctx, entry, base), info)
-        elif entry in result.guilty or entry in result.blameless:
-            finish(ctx, entry, settle_guilty(ctx, entry, base), info)
+        elif entry in result.guilty:
+            finish(ctx, entry, blame(entry), info)
         else:
             send_back(ctx, entry, info, "хвост")
 
@@ -3373,9 +3340,7 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
     info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
     mark_pack(ctx, pack)
     try:
-        pack = hold_still_red(ctx, pack, info)
-        if pack:
-            run_pack(ctx, pack, info)
+        run_pack(ctx, pack, info)
     except MapLockBusy:
         say("лок карты занят и на последнем повторе: пачка не отказана, заявки вернулись в очередь")
         for entry in pack:
@@ -3438,10 +3403,9 @@ def watch_abandoned(ctx: Context) -> None:
     abandoned.watch(ctx.queue_dir, found, lambda argv: call_alert(ctx, argv), emit)
 
 
-def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
-    """Держимая — назад в заявки/ под прежним именем (встанет в голову). again — повторная
-    подача слиятеля, она тратит потолок; подача помощником не тратит. Старый итог 3 снимается:
-    иначе ждущий новой подачи прочёл бы его."""
+def requeue_held(ctx: Context, name: str, request: dict) -> None:
+    """Лежащая по падению — назад в заявки/ под прежним именем (встанет в голову) по подаче
+    ветки. Старый итог снимается: иначе ждущий новой подачи прочёл бы его."""
     # Подача помощника идёт без замка, слиятель — под замком: заявку забирает тот, чей rename
     # успел. Проигравший видит FileNotFoundError и ждёт итог, как при обычной подаче. Временное
     # имя `.tmp-` скрыто от list_names, а файл в держатся/ под прежним именем не пишется.
@@ -3455,8 +3419,6 @@ def requeue_held(ctx: Context, name: str, request: dict, again: bool) -> None:
         request.pop("красны_на_master", None)
         request.pop("sha_ветки", None)
     request["падений"] = 0
-    if again:
-        request["повторов_держания"] = int(request.get("повторов_держания") or 0) + 1
     request["подано"] = now_iso()
     write_json_atomic(claim, request)
     (ctx.queue_dir / "заявки").mkdir(parents=True, exist_ok=True)
@@ -3474,34 +3436,6 @@ def master_red_names(ctx: Context) -> set[str]:
         return {name for name, verdict in master_verdicts(ctx, where).items() if verdict["красна"]}
     finally:
         git(ctx.project, "worktree", "remove", "--force", str(where))
-
-
-def still_red(ctx: Context, request: dict, tip: str, red: set[str] | None = None) -> list[str]:
-    """Красные, которыми держалась заявка и которые master всё ещё числит красными. Пусто, если
-    в ветке новый коммит: она могла чинить красную в себе, и её судят ворота."""
-    remembered = request.get("красны_на_master")
-    if not remembered or request.get("sha_ветки") != tip:
-        return []
-    return sorted((master_red_names(ctx) if red is None else red) & set(remembered))
-
-
-def hold_still_red(ctx: Context, pack: list, info: dict) -> list:
-    """Взятые заявки, у которых красные те же, — назад в держатся/ без ворот: полный круг дал бы
-    тот же отказ. Остальные идут в прогон."""
-    base, rest = rev(ctx.project, "master"), []
-    red = None  # множество одно на master: дерево и выбор (≈9 с) — один раз на пачку, и только если нужно
-    for entry in pack:
-        if red is None and entry.request.get("красны_на_master") and entry.request.get("sha_ветки") == entry.orig:
-            red = master_red_names(ctx)
-        reds = still_red(ctx, entry.request, entry.orig, red)
-        if not reds:
-            rest.append(entry)
-            continue
-        entry.report.fields.update(причина="держится", красные=reds, красны_на_master=reds,
-                                   держится=True, без_ворот=True)
-        hold(ctx, entry, base, no_gates=True)
-        finish(ctx, entry, HELD_CODE, info)
-    return rest
 
 
 QUARANTINE = "harness/config/gates-quarantine.yaml"
@@ -3540,33 +3474,7 @@ def drop_expired(ctx: Context) -> None:
         if request and held_expired(ctx, request):
             (ctx.queue_dir / HELD / name).unlink(missing_ok=True)
             unheld(request["ветка"], "срок")
-            if request.get("без_автоповтора"):
-                branch = request["ветка"]
-                write_alarm(ctx, f"merge-queue:held-expired:{branch}",
-                            f"Очередь слияния: ветка {branch} снята по сроку держания",
-                            f"Ветка {branch} держалась без автоповтора и снята по сроку; подайте заново.")
     renew_quarantine(ctx)  # те же сроки: держания снимаются, записи карантина продлеваются
-
-
-def release_held(ctx: Context) -> int:
-    """Держимые возвращаются, когда master сдвинулся и запомненные итоги больше не числят их
-    красные красными (сдвиг без снятия красной вернул бы заявку на тот же отказ — горячий
-    круг). Возврат — число вернувшихся."""
-    waiting = []
-    for name in list_names(ctx.queue_dir / HELD):
-        request = read_request(ctx, HELD, name)
-        # Держимая по падению красных не имеет: пустое пересечение возвращало бы её на каждом
-        # сдвиге master — снова кольцо. Её возвращает подача ветки или руки.
-        if (request and request.get("причина") != "падение" and not request.get("без_автоповтора")
-                and request.get("sha_master") != rev(ctx.project, "master")):
-            waiting.append((name, request))
-    if not waiting:
-        return 0
-    red = master_red_names(ctx)
-    ready = [(n, r) for n, r in waiting if not red & set(r.get("красны_на_master") or [])]
-    for name, request in ready:
-        requeue_held(ctx, name, request, again=True)
-    return len(ready)
 
 
 def release_due(ctx: Context, own: str) -> bool:
@@ -3592,7 +3500,6 @@ def serve(ctx: Context, own: str) -> None:
     sweep_old_results(ctx)
     resolve_orphans(ctx)
     drop_expired(ctx)
-    release_held(ctx)
     while True:
         try:
             prepare_pack(ctx)
@@ -3611,8 +3518,6 @@ def serve(ctx: Context, own: str) -> None:
             rest = []
         if rest:
             run_pack_safely(ctx, rest)
-        # Слияние могло починить master: держимые смотрятся сразу, не ждут следующей подачи.
-        release_held(ctx)
         # Новый код — замок отпускаем: его вызывающий перезапустится (await_result).
         if release_due(ctx, own) or code_changed():
             break
@@ -3933,18 +3838,10 @@ def submit(ctx: Context, target: str, report: Report, first: bool = False,
     if found:
         name, request = found
         if (ctx.queue_dir / HELD / name).exists():
-            # Лежащую по падению судят ворота: красные master в ней — след прошлой пачки, не причина.
-            reds = [] if request.get("причина") == "падение" else still_red(
-                ctx, request, rev(ctx.project, f"refs/heads/{tree['branch']}"))
-            if reds:
-                raise QueueStop(HELD_CODE, "держится до зелёного master: красны " + ", ".join(reds),
-                                {"причина": "держится", "красные": reds, "красны_на_master": reds,
-                                 "держится": True, "без_ворот": True,
-                                 "повторов_держания": request.get("повторов_держания")})
-            requeue_held(ctx, name, request, again=False)
+            requeue_held(ctx, name, request)
     else:
         name = f"{time.time_ns()}-{os.getpid()}.json"
-        request = {"ветка": tree["branch"], "дерево": str(tree["path"]), "pid": os.getpid(),
+        request = {"ветка": tree["branch"], "дерево": str(tree["path"] or ""), "pid": os.getpid(),
                    "подано": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                    "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
                    "первой": first}
@@ -3964,8 +3861,8 @@ def check_only(ctx: Context, target: str, report: Report) -> None:
 
 
 def merge_released(ctx: Context) -> None:
-    """Вернувшихся держимых ждать некому (--убрать зовёт ночное задание): сливаем сами. Основное
-    не на master — заявки остаются в очереди до следующей подачи."""
+    """Заявки сирот ждать некому (их зовёт дежурный): сливаем сами. Основное не на master —
+    заявки остаются в очереди до следующей подачи."""
     while True:
         try:
             prepare_pack(ctx)
@@ -3978,7 +3875,6 @@ def merge_released(ctx: Context) -> None:
             return
         beat(ctx)
         run_pack_safely(ctx, pack)
-        release_held(ctx)
 
 
 def take_duty(ctx: Context):
@@ -4013,7 +3909,6 @@ def serve_orphans(ctx: Context) -> int:
             beat(ctx)
             resolve_orphans(ctx)
             drop_expired(ctx)
-            release_held(ctx)
             merge_released(ctx)
     finally:
         handle.close()
@@ -4022,8 +3917,6 @@ def serve_orphans(ctx: Context) -> int:
 
 def tidy(ctx: Context, report: Report) -> None:
     drop_expired(ctx)
-    if release_held(ctx):
-        merge_released(ctx)
     found = cleanup(ctx, queued_branches(ctx))
     report.fields["оставлено"] = found["оставлено"]
     say("убрано: " + (", ".join(found["убрано"]) or "ничего"))

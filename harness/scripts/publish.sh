@@ -1323,12 +1323,51 @@ checklist_sborka_locks() { # $1=сборка $2=пакет $3=паспорт
 # Итог берётся у хода (его train.cut в журнале поезда): полного суда здесь нет, пока ход идёт на
 # этом срезе; нет записи хода — судья судит сам. Основание называет только годный допуск — строка
 # судьи, а не код выхода.
-checklist_train_consent() { # → 0 допуск поезда есть
-    local out slice=()
+# Сбой ВЫЗОВА судьи — не «согласия нет»: трасса исключения, код выше 1 или «срез не посчитан»
+# (ls-remote публичного удалённого) проходят повтором. Поезд 18.12 03:30 отказан «без согласия
+# поезда», а тот же вызов в 03:4x дал основание; вывод упавшего вызова тогда не сохранился.
+CHECKLIST_CONSENT_TRIES=3
+CHECKLIST_CONSENT_PAUSE_SEC=3
+CHECKLIST_CONSENT_OUT=""
+checklist_train_consent() { # → 0 допуск поезда есть, 1 нет по существу, 2 вызов упал; ответ — в CHECKLIST_CONSENT_OUT
+    local try rc slice=()
     [ -z "$TRAIN_SLICE_PACKAGE" ] || slice=(--срез "$TRAIN_SLICE_PACKAGE")
-    out=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация \
-          --только-согласие --публикация "$PACKAGE_DIR" --поезд-итог "${slice[@]}" 2>&1) || return 1
-    printf '%s\n' "$out" | grep -qxF 'основание: согласие поезда'
+    for try in $(seq "$CHECKLIST_CONSENT_TRIES"); do
+        [ "$try" = 1 ] || sleep "$CHECKLIST_CONSENT_PAUSE_SEC"
+        CHECKLIST_CONSENT_OUT=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация \
+              --только-согласие --публикация "$PACKAGE_DIR" --поезд-итог "${slice[@]}" 2>&1); rc=$?
+        if [ "$rc" = 0 ] && printf '%s\n' "$CHECKLIST_CONSENT_OUT" | grep -qxF 'основание: согласие поезда'; then
+            return 0
+        fi
+        if [ "$rc" -le 1 ] && ! printf '%s\n' "$CHECKLIST_CONSENT_OUT" | grep -qE '^Traceback|срез не посчитан'; then
+            return 1
+        fi
+    done
+    return 2
+}
+
+# Непроверенные одной строкой «N: id, id»: первую строку находки несут train.step и сообщение
+# владельцу «Поезд не ушёл», а список ниже неё туда не доходит.
+pending_brief() { # $1=строки непроверенных «id (статус …)»
+    printf '%s: %s' "$(printf '%s\n' "$1" | grep -c .)" "$(printf '%s\n' "$1" | awk 'NF {print $1}' | paste -sd, - | sed 's/,/, /g')"
+}
+
+# Замок 3 поезда: поезд едет сам, без слова владельца на выпуск и без срока согласия (ORDERS
+# 03.12–04.12), поэтому запись пропуска ему не основание. Непроверенное он оглашает при согласии
+# поезда (бой — спека поезда §5.2); без него замок 3 боя откажет после ворот — находка сейчас.
+checklist_train_status() { # $1=непроверенные
+    local why
+    checklist_train_consent
+    case $? in
+        0) say "замок 3 · поезд: непроверенных $(printf '%s\n' "$1" | grep -c .) — огласятся по согласию поезда; done не ставится"
+           return ;;
+        1) why=$(printf '%s\n' "$CHECKLIST_CONSENT_OUT" | sed -n 's/^(согласие поезда не годно: \(.*\) — решает кнопка на срез)$/\1/p' | head -1)
+           [ -n "$why" ] || why=$(printf '%s\n' "$CHECKLIST_CONSENT_OUT" | grep -v '^[[:space:]]*$' | grep -v '^предмет: ' | tail -1)
+           checklist_add "замок 3" "поезд без согласия поезда (${why:-судья причины не назвал}) — замок 3 откажет после ворот; задачи без проверки владельца $(pending_brief "$1")
+$(printf '%s\n' "$1" | sed 's/^/  • /')" ;;
+        *) checklist_add "замок 3" "вызов согласия поезда упал (попыток $CHECKLIST_CONSENT_TRIES): $(printf '%s' "$CHECKLIST_CONSENT_OUT" | tail -c 300 | tr '\n' ' ') — задачи без проверки владельца $(pending_brief "$1")
+$(printf '%s\n' "$1" | sed 's/^/  • /')" ;;
+    esac
 }
 
 # Оценка длины поезда: наибольший из недавних ходов (не меньше пола) плюс ожидание замка очереди слияния.
@@ -1341,17 +1380,16 @@ checklist_train_estimate() {
     CHECKLIST_TRAIN_EST_SEC=$(( TRAIN_LENGTH_HISTORY_SEC + TRAIN_LENGTH_QUEUE_SEC ))
 }
 
-# Замок 3: непроверенные задачи диапазона; пропуск по записи слова владельца годен, если
-# переживёт ворота поезда. Не пишет в канал и журнал публикации: пропуск здесь не тратится.
-# Поезду непроверенное не находка лишь при согласии поезда (бой оглашает его, а не останавливает,
-# спека поезда §5.2); без согласия поезд судится записью пропуска на срок всего поезда, как остальные ходы.
+# Замок 3: непроверенные задачи диапазона. Поезд судит checklist_train_status; прочим ходам пропуск
+# по записи слова владельца годен, если переживёт ворота поезда. Не пишет в канал и журнал
+# публикации: пропуск здесь не тратится.
 checklist_status_lock() { # $1=ход: поезд | проверка | список
     local pending until_epoch slovo left
     public_cutoff_point
     if [ -z "$SINCE" ]; then
         checklist_add "замок 3" "публичной ветки «$PUBLIC_BRANCH» ещё нет — точку отсечки называет владелец"; return
     fi
-    pending=$(непроверенные_с "$SINCE")
+    pending=$(непроверенные_с "$SINCE" | sed '/^[[:space:]]*$/d')
     if printf '%s' "$pending" | grep -q "ОТКАЗ-ИСТОРИИ"; then
         checklist_add "замок 3" "историю проекта прочитать не удалось — судить не по чему"; return
     fi
@@ -1359,10 +1397,7 @@ checklist_status_lock() { # $1=ход: поезд | проверка | спис�
         checklist_add "замок 3" "нет PyYAML — статусы задач проверить нечем"; return
     fi
     if [ -z "$pending" ]; then say "замок 3 · все задачи диапазона проверены владельцем"; return; fi
-    if [ "$1" = "поезд" ] && checklist_train_consent; then
-        say "замок 3 · поезд: непроверенных $(printf '%s\n' "$pending" | grep -c .) — огласятся по согласию поезда; done не ставится"
-        return
-    fi
+    if [ "$1" = "поезд" ]; then checklist_train_status "$pending"; return; fi
     checklist_train_estimate
     if slovo=$(proverit_zapis_propuska "$LOG_DIR" 2>/dev/null); then
         until_epoch=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1], encoding="utf-8"))["до"]))' \
@@ -1372,16 +1407,11 @@ checklist_status_lock() { # $1=ход: поезд | проверка | спис�
             say "замок 3 · статусы пропущены по слову владельца «$slovo», запись годна до $(date -d "@$until_epoch" +%H:%M); непроверенных: $(printf '%s\n' "$pending" | grep -c .)"
             return
         fi
-        checklist_add "замок 3" "запись о пропуске ворот истекает в $(date -d "@$until_epoch" +%H:%M) — раньше конца поезда (оценка $(( CHECKLIST_TRAIN_EST_SEC / 60 )) мин, из них ожидание очереди слияния $(( TRAIN_LENGTH_QUEUE_SEC / 60 )) мин); задачи без проверки владельца:
+        checklist_add "замок 3" "запись о пропуске ворот истекает в $(date -d "@$until_epoch" +%H:%M) — раньше конца поезда (оценка $(( CHECKLIST_TRAIN_EST_SEC / 60 )) мин, из них ожидание очереди слияния $(( TRAIN_LENGTH_QUEUE_SEC / 60 )) мин); задачи без проверки владельца $(pending_brief "$pending")
 $(printf '%s\n' "$pending" | sed 's/^/  • /')"
         return
     fi
-    if [ "$1" = "поезд" ]; then
-        checklist_add "замок 3" "поезд без согласия поезда и без записи пропуска на срок поезда (оценка $(( CHECKLIST_TRAIN_EST_SEC / 60 )) мин, из них ожидание очереди слияния $(( TRAIN_LENGTH_QUEUE_SEC / 60 )) мин) — замок 3 откажет после ворот; задачи без проверки владельца:
-$(printf '%s\n' "$pending" | sed 's/^/  • /')"
-        return
-    fi
-    checklist_add "замок 3" "в публичную ветку попали бы задачи, которых владелец не проверял:
+    checklist_add "замок 3" "в публичную ветку попали бы задачи, которых владелец не проверял: $(pending_brief "$pending")
 $(printf '%s\n' "$pending" | sed 's/^/  • /')"
 }
 
@@ -1445,8 +1475,18 @@ typical_background_start() { # $1=сборка
     { lock_typical_copy "$1" > "$TYPICAL_BG_OUT" 2>&1; bg_rc=$?
       # Секунды шагов стенда — в строку конца стадии: журнал поезда видит, где ушло время.
       mapfile -t stage_fields < <(sed -n 's/^замок 6г · типовая копия: шаг «\([^»"]*\)» — \([0-9]*\) с$/шаг \1\n\2/p' "$TYPICAL_BG_OUT")
-      train_stage 6г конец "$bg_rc" "${stage_fields[@]}"; exit "$bg_rc"; } &
+      train_stage 6г конец "$bg_rc" "${stage_fields[@]}"
+      [ "$bg_rc" = 0 ] || typical_red_stops_gates
+      exit "$bg_rc"; } &
     TYPICAL_BG_PID=$!
+}
+# Красная 6г гасит ворота поезда: иначе отказ ждал их конца на 14–18 мин (17.12 00:35→00:49,
+# 23:26→23:44). Ворота — прочие потомки хода ($$), гаснут деревом, как 6г в typical_background_stop.
+typical_red_stops_gates() {
+    local c
+    for c in $(pgrep -P "$$"); do
+        [ "$c" = "$BASHPID" ] || kill $(process_tree "$c") 2>/dev/null
+    done
 }
 typical_background_join() { # → 0 годится или не запускался, 1 отказ
     local rc
@@ -3022,7 +3062,7 @@ if [ "$TRAIN" = 1 ]; then
     train_board "${LOG_DIR:?пуст LOG_DIR — не прочитан паспорт установки}" "$TRAIN_ARG" \
         "$(( ${MERGE_QUEUE_WAIT_MIN:-30} * 60 ))"; TRAIN_RC=$?
     [ -z "$TYPICAL_BG_PID" ] || say "ворота поезда · конец $(date -Is)"
-    typical_background_join || { [ "$TRAIN_RC" = 0 ] && TRAIN_STATE="чек-лист"; TRAIN_RC=1; }
+    typical_background_join || { TRAIN_STATE="чек-лист"; TRAIN_RC=1; }
     [ "$TRAIN_RC" = 0 ] || exit 1
 fi
 # Заметки и номер выпуска — до кнопки и до ворот: правка заметок после «Да» сдвигает

@@ -1892,6 +1892,57 @@ def case_retry_same_slice_no_loop(root: Path) -> None:
     check("повтор-круг: тот же новый срез и та же красная — больше не едет", 2, len(s.published_args()))
 
 
+STUB_SELECT = """import json, pathlib, sys
+log = pathlib.Path({log!r})
+with open(log / "select-calls.jsonl", "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+answer = json.loads((log / "stub-select.json").read_text(encoding="utf-8"))
+print(answer["выбор"])
+sys.exit(answer["код"])
+"""
+
+
+def stub_select(s: Stand, names: str, code: int = 0) -> None:
+    """select-checks.py проекта стенда: печатает names (как `--имена`), выходит кодом code."""
+    (s.proj / "scripts" / "select-checks.py").write_text(STUB_SELECT.format(log=str(s.logs)), encoding="utf-8")
+    s.write_json("stub-select.json", {"выбор": names, "код": code})
+
+
+def select_calls(s: Stand) -> list[list[str]]:
+    path = s.logs / "select-calls.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def case_retry_untouched_reds_held(root: Path) -> None:
+    # 17.12 20:55, 22:25, 23:15: красная «население кода», и каждый новый срез master (правки мимо
+    # неё) гнал повтор 20–30 мин до того же «прошлого зелёного среза нет». Срез «тот же», если сдвиг
+    # прошлый..новый не задел ни одной красной прошлого хода (выбор select-checks.py).
+    # Поломка, которую ловит: повтор при любой смене среза; суд без диапазона прошлого хода;
+    # пропуск, когда сдвиг задел красную; пропуск, когда выбор не ответил.
+    s = red_day(root, "повтор-не-задет")
+    stub_select(s, "другая-проба|ещё-одна")
+    s3, p3 = s.add_slice("hr.unrelated")
+    s.plan({"head": RED, s.p2: RED, p3: RED})
+    s.train("--ход", "--на", at("12:10"))
+    check("повтор-не-задет: сдвиг мимо красной — пропуск, зов один",
+          (1, "пропуск: сдвиг не задел красные"),
+          (len(s.published_args()), (s.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    check("повтор-не-задет: выбор судит диапазон прошлый..новый срез проекта",
+          True, any(f"{s.s2}..{s3}" in call for call in select_calls(s)))
+    stub_select(s, "другая-проба|проба-икс")
+    _, p4 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: RED, p3: RED, p4: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("повтор-не-задет: сдвиг задел красную — едет на P4", (2, 2, p4),
+          (len(s.published_args()), s.day().get("состояние"), s.day().get("срез_пакета")))
+    m = red_day(root, "повтор-выбор-молчит")
+    stub_select(m, "", code=2)
+    _, q3 = m.add_slice("hr.any")
+    m.plan({"head": RED, m.p2: RED, q3: RED})
+    m.train("--ход", "--на", at("12:10"))
+    check("повтор-выбор-молчит: выбор отказал — идёт, как раньше", 2, len(m.published_args()))
+
+
 def case_retry_unrelated_refusal_not_held(root: Path) -> None:
     # 06–07.12: отказ, не зависящий от среза (замок «Что нового», чек-лист), лёг в train.day с парой
     # среза, и каждый заход 20 ч писал «пропуск: срез не изменился». Тот же срез держит только отказ
@@ -3109,7 +3160,7 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
-         case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
+         case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
          case_retry_project_moved_same_cut, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
