@@ -1223,6 +1223,8 @@
     класс: D
   "scripts/test_pane_kick_confirm.sh":
     класс: D
+  "scripts/test_pre_commit_layout_commit.sh":
+    класс: D
   "scripts/test_pre_commit_snapshot.sh":
     класс: D
   "scripts/test_publish_rewrite_door.sh":

@@ -271,6 +271,7 @@ done
 проверка "один замок очереди слияния (queue_lock)" python3 scripts/test_queue_lock_single.py
 проверка "заметки выпуска" python3 scripts/test_release_notes.py
 проверка "карантин ворот" python3 scripts/test_gates_quarantine.py
+проверка "продление карантина" python3 scripts/test_quarantine_renewal.py
 проверка "шарды ворот" python3 scripts/test_check_shards.py
 проверка "флейки ворот" python3 scripts/test_gates_flake_recheck.py
 проверка "флейки тестов продукта" python3 scripts/test_rerun_red_test_files.py
@@ -321,6 +322,7 @@ done
 проверка "установка docker" bash scripts/test_install_docker.sh
 проверка "шаблоны юнитов установщика" bash scripts/test_installer_units.sh
 проверка "пути установщика на обновлении" bash scripts/test_installer_paths.sh
+проверка "установка без root" bash scripts/test_install_user.sh
 проверка "хук копит провалы" bash scripts/test_precommit_accumulates.sh
 проверка "общий индекс после личного коммита" bash scripts/test_post_commit_heal_index.sh
 проверка "контейнеры в отчёте старта" bash scripts/test_session_state_containers.sh
@@ -420,6 +422,7 @@ done
 проверка "ускорение мутаций" python3 scripts/test_mutation_speed.py
 проверка "очередь слияния" python3 scripts/test_merge_queue.py
 проверка "очередь: красный master держит" python3 scripts/test_merge_queue_red_master.py
+проверка "следы в очереди" python3 scripts/test_queue_install_traces.py
 проверка "очередь слияния спекулятивная" python3 scripts/test_merge_queue_speculative.py
 проверка "замер пропускной способности очереди" python3 scripts/test_queue_throughput.py
 проверка "очередь: быстрый путь хакатона" python3 scripts/test_merge_fast.py
@@ -608,6 +611,7 @@ done
 проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py
 проверка "обновление: коммит укладки" python3 scripts/test_update_layout_commit.py
 проверка "обновление: коммит укладки без имени git" python3 scripts/test_layout_commit_identity.py
+проверка "обновление: коммит укладки судит секреты" bash scripts/test_pre_commit_layout_commit.sh
 проверка "обновление: основа по sha" python3 scripts/test_update_base_by_sha.py
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py

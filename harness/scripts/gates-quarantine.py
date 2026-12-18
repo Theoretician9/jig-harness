@@ -32,6 +32,8 @@ SRC = "scripts/gates-quarantine.py"
 # двое суток, чтобы продлить запись с причиной или починить гейт до поезда.
 WATCH_HOURS, ALERT_HOURS = 48, 24  # умолчания: запасы — данные harness.conf
 ROOT = Path(__file__).resolve().parent.parent
+RENEW_KEY = "GATES_QUARANTINE_RENEW_DAYS"
+ENTRY_ANCHOR = re.compile(r"^\s*-\s+гейт:")
 
 
 SHARD_SUFFIX = re.compile(r" \d+/\d+$")
@@ -73,8 +75,14 @@ def load_entries(path: Path) -> list:
     return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("карантин") or []
 
 
+def renew_days() -> int:
+    """На сколько суток продлевается запись: ключ конфига; нет ключа или не число — продлений нет."""
+    value = str(config.из_файла(config.путь_harness_conf()).get(RENEW_KEY) or "").strip()
+    return int(value) if value.isdigit() else 0
+
+
 def defect(entry: dict, today: date, card_ids: set, names: list) -> str:
-    """Почему запись негодна (пусто — годна)."""
+    """Почему запись негодна (пусто — годна). У продлённой записи предел на N суток длиннее."""
     try:
         made = date.fromisoformat(str(entry.get("заведено")))
         due = date.fromisoformat(str(entry.get("срок")))
@@ -82,8 +90,9 @@ def defect(entry: dict, today: date, card_ids: set, names: list) -> str:
         return "дата не разбирается"
     if due < today:
         return f"срок вышел {due}"
-    if (due - made).days > MAX_DAYS:
-        return f"срок {made}..{due} длиннее {MAX_DAYS} дней"
+    limit = MAX_DAYS + (renew_days() if entry.get("продлено") else 0)
+    if (due - made).days > limit:
+        return f"срок {made}..{due} длиннее {limit} дней"
     if not entry.get("карточка"):
         return "нет карточки"
     if str(entry["карточка"]) not in card_ids:
@@ -157,11 +166,12 @@ def judge_gate(args) -> int:
     return 1
 
 
-def deadline_findings(args) -> list:
-    """Находки по срокам: (гейт, карточка, почему) — запись негодна или её срок кончается в ближайшие args.hours.
+def window_entries(args) -> list:
+    """Записи окна: (запись, почему негодна, почему в окне) — по одной на гейт.
 
     Запись годна до полуночи после дня «срок» (defect судит «срок < сегодня»). Ворота поезда идут
-    десятки минут: запись, истёкшая в их середине, сжигает круг, поэтому смотрим вперёд, а не на сейчас."""
+    десятки минут: запись, истёкшая в их середине, сжигает круг, поэтому смотрим вперёд, а не на сейчас.
+    Годная вне окна не попадает в список; негодная — попадает всегда."""
     now = datetime.fromisoformat(args.now) if args.now else datetime.now().astimezone()
     entries = load_entries(Path(args.quarantine))
     devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
@@ -172,16 +182,21 @@ def deadline_findings(args) -> list:
         if gate in seen:
             continue
         seen.add(gate)
-        why = defect(e, now.date(), card_ids, names)
-        dead = bool(why)  # запись уже не действует — стоп; в запасе — только тревога
-        if not why:
+        bad, soon = defect(e, now.date(), card_ids, names), ""
+        if not bad:
             ends = datetime.combine(date.fromisoformat(str(e["срок"])) + timedelta(days=1), time(), now.tzinfo)
             left = (ends - now).total_seconds() / 3600
             if left <= args.hours:
-                why = f"истекает {e['срок']} в 24:00, через {left:.0f} ч"
-        if why:
-            found.append((gate, e.get("карточка"), why, dead))
+                soon = f"истекает {e['срок']} в 24:00, через {left:.0f} ч"
+        if bad or soon:
+            found.append((e, bad, soon))
     return found
+
+
+def deadline_findings(args) -> list:
+    """Находки по срокам: (гейт, карточка, почему, негодна) — запись негодна (стоп) или её срок кончается
+    в ближайшие args.hours (тревога)."""
+    return [(e.get("гейт"), e.get("карточка"), bad or soon, bool(bad)) for e, bad, soon in window_entries(args)]
 
 
 def judge_deadlines(args) -> int:
@@ -197,6 +212,60 @@ def judge_deadlines(args) -> int:
         print("  тревога · писатель задач не принял — смена узнает от сторожа сроков")
     print(f"=== сроки карантина: находок {len(dead)}, тревог {len(soon)}, запас {args.hours:g} ч ===")
     return 1 if dead else 0
+
+
+def renewable(entry: dict, card_ids: set, days: int) -> str:
+    """Почему запись не продлевается (пусто — можно): один раз, на N суток, с владельцем и карточкой."""
+    if days < 1:
+        return f"нет ключа {RENEW_KEY} — продлений нет"
+    if not entry.get("владелец"):
+        return "нет владельца"
+    if str(entry.get("карточка")) not in card_ids:
+        return "карточки нет в карте"
+    if entry.get("продлено"):
+        return "уже продлена один раз"
+    return ""
+
+
+def renew_text(text: str, gate: str, due: date, days: int, today: date) -> str:
+    """Срок записи гейта +N суток и «продлено» под ним — вставкой текста: комментарии файла целы."""
+    lines = text.split("\n")
+    start = next(i for i, line in enumerate(lines) if ENTRY_ANCHOR.match(line)
+                 and (yaml.safe_load(line.strip()[1:]) or {}).get("гейт") == gate)
+    end = next((i for i in range(start + 1, len(lines)) if ENTRY_ANCHOR.match(lines[i])), len(lines))
+    for i in range(start + 1, end):
+        if re.match(r"^\s+срок:", lines[i]):
+            indent = re.match(r"^\s*", lines[i]).group(0)
+            lines[i:i + 1] = [f'{indent}срок: "{due + timedelta(days=days)}"', f'{indent}продлено: "{today}"']
+            return "\n".join(lines)
+    raise ValueError(f"у записи «{gate}» нет строки срок")
+
+
+def renew(args) -> int:
+    """Продлевает записи окна, которым можно; остальным в окне — строка с именем и код 1."""
+    path, days = Path(args.quarantine), renew_days()
+    devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
+    card_ids = cards.task_ids(devmap)
+    today = (datetime.fromisoformat(args.now) if args.now else datetime.now().astimezone()).date()
+    text, refused, renewed = path.read_text(encoding="utf-8"), 0, 0
+    before = len(load_entries(path))
+    for entry, bad, soon in window_entries(args):
+        gate = entry.get("гейт")
+        why = renewable(entry, card_ids, days) if soon and not bad else bad
+        if why:
+            refused += 1
+            print(f"  ПЛОХО · карантин: {gate} — не продлена: {why}")
+            continue
+        text = renew_text(text, gate, date.fromisoformat(str(entry["срок"])), days, today)
+        renewed += 1
+        print(f"  карантин · {gate} — продлена на {days} сут. до {date.fromisoformat(str(entry['срок'])) + timedelta(days=days)}")
+    if renewed:
+        after = (yaml.safe_load(text) or {}).get("карантин") or []
+        if len(after) != before:
+            raise ValueError(f"записей было {before}, стало {len(after)} — файл не тронут")
+        path.write_text(text, encoding="utf-8")
+    print(f"=== продление карантина: продлено {renewed}, отказано {refused} ===")
+    return 1 if refused else 0
 
 
 def gate_label(gate: str) -> str:
@@ -240,6 +309,7 @@ def main() -> int:
     ap.add_argument("--сроки", dest="deadlines", action="store_true")
     ap.add_argument("--сейчас", dest="now")
     ap.add_argument("--сторож", dest="watch", action="store_true")
+    ap.add_argument("--продлить", dest="renew", action="store_true")
     ap.add_argument("--часов", dest="hours", type=float)
     ap.add_argument("--гейт", dest="gate")
     for flag, dest in (("--карантин", "quarantine"), ("--карта", "devmap"), ("--журнал", "journal"),
@@ -247,12 +317,12 @@ def main() -> int:
         ap.add_argument(flag, dest=dest)
     ap.add_argument("--красных", dest="red", type=int)
     args = ap.parse_args()
-    if args.gate is None and args.red is None and not args.deadlines and not args.watch:
-        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени), --сроки или --сторож")
+    if args.gate is None and args.red is None and not (args.deadlines or args.watch or args.renew):
+        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени), --сроки, --сторож или --продлить")
     if args.hours is None:
-        key, default = ("QUARANTINE_WATCH_HOURS", WATCH_HOURS) if args.watch else ("QUARANTINE_ALERT_HOURS", ALERT_HOURS)
+        key, default = ("QUARANTINE_WATCH_HOURS", WATCH_HOURS) if args.watch or args.renew else ("QUARANTINE_ALERT_HOURS", ALERT_HOURS)
         args.hours = float(os.environ.get(key) or config.из_файла(config.путь_harness_conf()).get(key) or default)
-    if args.watch:  # пути по умолчанию — боевые: расписание зовёт сторожа без доводов
+    if args.watch or args.renew:  # пути по умолчанию — боевые: расписание зовёт сторожа без доводов
         args.quarantine = args.quarantine or str(ROOT / "harness/config/gates-quarantine.yaml")
         args.devmap = args.devmap or os.environ.get("HARNESS_DEVMAP") or str(ROOT / "dev-map.yaml")
     try:
@@ -260,6 +330,8 @@ def main() -> int:
             # Под кроном: событие запуска и метка жизни ставит events.run, иначе смерть сторожа не видна.
             return events.run(SRC, lambda: watch(args), journal="gates-quarantine-watch",
                               name="gates-quarantine-watch", heartbeat="gates-quarantine")
+        if args.renew:
+            return renew(args)
         if args.deadlines:
             return judge_deadlines(args)
         return judge_gate(args) if args.gate else judge(args)

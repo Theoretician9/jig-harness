@@ -1478,8 +1478,10 @@ release_checklist() { # $1=ход: поезд | проверка | список
         CHECKLIST_FINDINGS=()
         checklist_build || return 1
     fi
-    checklist_run "карантин" python3 -I "$SCRIPTS_REAL/gates-quarantine.py" --сроки \
-        --карантин "$PROJECT_DIR/harness/config/gates-quarantine.yaml" --карта "$PROJECT_DIR/dev-map.yaml"
+    # Срок карантина держит очередь (П2б): здесь только тревога смене, находкой не бывает.
+    python3 -I "$SCRIPTS_REAL/gates-quarantine.py" --сроки \
+        --карантин "$PROJECT_DIR/harness/config/gates-quarantine.yaml" --карта "$PROJECT_DIR/dev-map.yaml" \
+        || say "  тревога · сроки карантина: суд вернул $? — поезд не держит, срок держит очередь"
     checklist_status_lock "$1"
     checklist_consent_lock "$1"
     # Тяжёлое — последним и только при чистых дешёвых: находка 6в не ждёт часа типовой копии.

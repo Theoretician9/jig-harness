@@ -7,7 +7,7 @@
 за минуты до ворот. Договор — спека задачи (каталог задачи в .tasks, имя — в трейлере Dev-Map коммита):
 
 * `--чек-лист` прогоняет быстрые замки — заметки и номер (6в), секреты (5), чистоту
-  сборки (6) с обезличенным прошлым CHANGELOG, заметки релиза (6б), сроки карантина,
+  сборки (6) с обезличенным прошлым CHANGELOG, заметки релиза (6б),
   непроверенные статусы и запись пропуска (3), согласие (2) — и печатает ВСЕ находки
   одним списком, не останавливаясь на первой; строка итога
   «=== чек-лист выпуска: находок N, секунд S ===», находки — под ней; код 0 — чисто, 1 — находки.
@@ -374,7 +374,7 @@ def case_clean(root: Path):
     y = Yard(root)
     rc, out, sec = y.run("--чек-лист")
     assert rc == 0 and findings(out) == 0, f"чистый двор — находки (код {rc}):\n{out}"
-    for lock in ("замок 6в", "замок 5", "замок 6 ", "замок 6б", "замок 3", "замок 2", "карантин",
+    for lock in ("замок 6в", "замок 5", "замок 6 ", "замок 6б", "замок 3", "замок 2",
                  "замок 6г", "живое судится на машине"):
         assert lock in out, f"«{lock}» не назван:\n{out}"
     assert sec < 120, f"чек-лист шёл {sec:.0f} с — дольше двух минут"
@@ -416,7 +416,14 @@ def case_release_title(root):
 
 
 def case_quarantine(root):
-    one_finding(root, "spoil_quarantine", "карантин", "просроченная", "срок вышел")
+    # Истёкший карантин — не замок поезда (П2): срок держит очередь слияния (продление
+    # gates-quarantine.py --продлить), а не отказ выпуска. Строка или тревога о просрочке
+    # допустима, находка — нет. Зелёным оставит: чек-лист, судящий «срок вышел» находкой, — код 1.
+    y = Yard(root)
+    y.spoil_quarantine()
+    rc, out, _ = y.run("--чек-лист")
+    assert rc == 0 and findings(out) == 0, f"истёкший карантин — находка (код {rc}):\n{out}"
+    assert "просроченная" not in finding_list(out), f"карантин в списке находок:\n{out}"
 
 
 def case_quarantine_due_soon_alerts(root):
@@ -463,15 +470,15 @@ def case_status_waiver_expiring(root):
 def case_all_at_once(root):
     # Все порчи сразу — все находки одним списком: чек-лист не останавливается на первой.
     y = Yard(root)
-    for spoil in ("spoil_notes_number", "spoil_secret", "spoil_trace", "spoil_quarantine", "spoil_status"):
+    for spoil in ("spoil_notes_number", "spoil_secret", "spoil_trace", "spoil_status"):
         getattr(y, spoil)()
     rc, out, _ = y.run("--чек-лист")
     assert rc == 1, f"все порчи — код {rc}:\n{out}"
     n = findings(out)
     tail = finding_list(out)
-    for needle in ("6в", "замок 5", "замок 6", "просроченная", "замок 3"):
+    for needle in ("6в", "замок 5", "замок 6", "замок 3"):
         assert needle in tail, f"в общем списке нет «{needle}» (находок {n}):\n{tail}"
-    assert n >= 5, f"находок {n}, а порч пять:\n{tail}"
+    assert n >= 4, f"находок {n}, а порч четыре:\n{tail}"
     assert_quiet(y, out)
 
 
@@ -480,11 +487,12 @@ def case_check_mode_consent(root):
     # называются все сразу, ворота не зовутся.
     y = Yard(root)
     y.refuse_consent()
-    y.spoil_quarantine()
+    y.spoil_status()
     rc, out, _ = y.run("--проверка")
     assert rc == 1, f"--проверка с находками — код {rc}:\n{out}"
-    assert findings(out) == 2, f"--проверка: находок не две (согласие и карантин):\n{out}"
+    assert findings(out) == 2, f"--проверка: находок не две (согласие и замок 3):\n{out}"
     assert "замок 2" in finding_list(out), f"согласие не в списке находок:\n{out}"
+    assert "замок 3" in finding_list(out), f"непроверенный статус не в списке находок:\n{out}"
     assert "gates.sh" not in y.called(), f"--проверка звала ворота при находках:\n{y.called()}"
 
 
@@ -742,10 +750,10 @@ def case_heavy_last(root):
     rc, out, _ = y.run("--чек-лист")
     assert rc == 0 and findings(out) == 0, f"чистый двор — находки (код {rc}):\n{out}"
     assert y.called().count("типовая --старое") == 1, f"типовая звана не однажды:\n{y.called()}\n{out}"
-    pos = {k: out.find(k) for k in ("замок 6б", "сроки карантина", "замок 3", "замок 2",
+    pos = {k: out.find(k) for k in ("замок 6б", "замок 3", "замок 2",
                                      "живое судится на машине", "замок 6г · типовая копия: новых красных")}
     assert all(v >= 0 for v in pos.values()), f"не все строки названы: {pos}\n{out}"
-    cheap = max(pos[k] for k in ("замок 6б", "сроки карантина", "замок 3", "замок 2"))
+    cheap = max(pos[k] for k in ("замок 6б", "замок 3", "замок 2"))
     assert cheap < pos["живое судится на машине"] < pos["замок 6г · типовая копия: новых красных"], f"тяжёлое не после дешёвого: {pos}\n{out}"
 
 
@@ -1070,7 +1078,7 @@ CASES = [
     ("в) секрет в сборке (5)", case_secret),
     ("г) след установки в сборке (6)", case_trace),
     ("д) след в прошлой секции CHANGELOG (6б)", case_release_title),
-    ("е) карантин: срок вышел — находка", case_quarantine),
+    ("е) истёкший карантин — не находка поезда", case_quarantine),
     ("е2) карантин истекает в ближайшие сутки — тревога, не стоп", case_quarantine_due_soon_alerts),
     ("ж) непроверенный статус без записи пропуска (3)", case_status_no_waiver),
     ("з) годная запись пропуска — срок назван, не находка", case_status_waiver_ok),

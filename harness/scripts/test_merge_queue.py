@@ -233,6 +233,10 @@ def git(where: Path, *args: str, ok: bool = True) -> str:
     return proc.stdout
 
 
+STAND_MAP = ("version: 1\nlines:\n  - id: ln.mq-stand\n    tasks:\n"
+             "      - id: hr.mq-stand-card\n        status: wip\n        title: карточка стенда\n")
+
+
 class Stand:
     def __init__(self, base: Path):
         self.base = base
@@ -244,6 +248,9 @@ class Stand:
         for name in "abcefgho":
             files[f"{name}.txt"] = f"{name}0\n"
         files.update(GRAPH_FILES)
+        # Карта проекта с одной карточкой: суд следов установки в очереди (карточки_проекта)
+        # без карты отказывает, и это верно — стенду нужна своя карта, а не послабление.
+        files["dev-map.yaml"] = STAND_MAP
         for rel, text in files.items():
             self.write(self.proj, rel, text)
         # Файлы стенда выбора тоже лежат в пакете: без них правка ветки читалась бы как
@@ -3454,6 +3461,39 @@ def case_p26_orphan_kills_merger(tmp: Path) -> None:
     check("П26: правки X нет в master", "a0\n", s.read("a.txt"))
 
 
+def case_p26b_orphan_by_reboot(tmp: Path) -> None:
+    """Слиятель, умерший до последней загрузки системы, убит перезагрузкой, а не заявкой:
+    «сирота» не растёт, заявка — назад в заявки/ (17.12: две ветки получили 6 за перезагрузку)."""
+    # Поломка: без сравнения с загрузкой вторая смерть даёт итог 6 и в случае «до загрузки».
+    print("П26б) сирота перезагрузки не копит счётчик, сирота после загрузки — итог 6")
+    import io
+    from types import SimpleNamespace
+    mq = load_queue("merge_queue_reboot")
+    finished = []
+    mq.finish = lambda ctx, entry, code, info: finished.append(code)
+    mq.Entry = lambda ctx, name, request: SimpleNamespace(
+        out=io.StringIO(), report=SimpleNamespace(fields={}))
+    mq.lone_info = lambda entry: {}
+    saved = os.environ.get("MQ_BOOT_TIME")
+    for label, taken_ago, boot_ago in (("до-загрузки", 600, 60), ("после-загрузки", 60, 600)):
+        queue = tmp / "П26б" / label
+        ctx = SimpleNamespace(queue_dir=queue)
+        (queue / "заявки").mkdir(parents=True)
+        now = time.time()
+        os.environ["MQ_BOOT_TIME"] = str(now - boot_ago)
+        mq.write_json_atomic(queue / "взяты" / "1-1.json",
+                             {"ветка": "b", "дерево": str(tmp), "сирота": 1, "слиятель": 5})
+        os.utime(queue / "взяты" / "1-1.json", (now - taken_ago, now - taken_ago))
+        finished.clear()
+        mq.resolve_orphans(ctx)
+        back = queue / "заявки" / "1-1.json"
+        result = (back.is_file(), json.loads(back.read_text()).get("сирота") if back.is_file() else None,
+                  list(finished))
+        expected = (True, 1, []) if label == "до-загрузки" else (False, None, [6])
+        check(f"П26б: {label} — (в заявки/, сирота, итоги)", expected, result)
+    os.environ.pop("MQ_BOOT_TIME") if saved is None else os.environ.update(MQ_BOOT_TIME=saved)
+
+
 def case_p28_reset_keep_refused(tmp: Path) -> None:
     """Отказ reset --keep в дереве помощника (он правил файл, который приносит цепочка) — работа
     всё равно влита: итог 0, причина в выводе и оставлено, дерево с правкой цело (ит.3 §4.2 п.7)."""
@@ -5333,7 +5373,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p19_killed_after_ff, case_p20_killed_submit, case_p21_package_mid_chain,
          case_p27_package_against_master, case_p22_output_to_submitter,
          case_p23_relative_target, case_p24_no_code3_for_returns, case_p25_two_live_submits,
-         case_p26_orphan_kills_merger, case_p28_reset_keep_refused,
+         case_p26_orphan_kills_merger, case_p26b_orphan_by_reboot,
+         case_p28_reset_keep_refused,
          case_p29_cleanup_spares_queued, case_p30_foreign_tree_in_request,
          case_p31_broken_yaml_keeps_package, case_p32_in_master_before_clean,
          case_p33_commits_after_claim, case_p34_conflict_first,

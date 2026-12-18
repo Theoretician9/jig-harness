@@ -270,8 +270,10 @@ class RunnerStand(mq.Stand):
                                                encoding="utf-8")
 
     def env(self, **extra: str) -> dict:
+        # HARNESS_GATES_JOBS внешних ворот — доля их задания на runner во время выпуска: унаследованная,
+        # она уезжала бы в среду задания стенда и (к9) «без выпуска доли нет» краснел бы не по коду.
         env = {k: v for k, v in super().env(**extra).items()
-               if not k.startswith("RUNNER_") and k != "REMOTE_RUNNER"}
+               if not k.startswith("RUNNER_") and k not in ("REMOTE_RUNNER", "HARNESS_GATES_JOBS")}
         env.update(PATH=f"{self.base / 'bin'}:{env.get('PATH', '/usr/bin:/bin')}",
                    HARNESS_DOOR_STAND_HOME=str(self.base), STATE_DIR=str(self.state))
         return env

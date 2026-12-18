@@ -327,14 +327,60 @@ def rollback_commit_refusal(archive: str, staged: list) -> str:
     return ""
 
 
-if __name__ == "__main__":
-    # pre-commit: «layout_journal.py --коммит-отката <архив>» → 0, если коммит — откат укладки.
+def layout_commit_refusal(archive: str, body: dict, staged: list) -> str:
+    """Пусто — коммит целиком из укладки прогона `archive`; иначе — почему не он.
+
+    staged — (статус, blob индекса, путь); body — путь → blob тела описи копии. Путь с
+    содержимым несёт ровно blob описи, удалённый — «снят» журнала архива: правленный
+    копией или чужой путь судят полные гейты, голое имя переменной их не выключает."""
+    name = os.path.basename(archive.rstrip("/"))
+    if not re.fullmatch(ARCHIVE_NAME % ".+", name) or name.endswith("-откат"):
+        return f"{archive!r} — не архив раскладки"
+    journal, reason = read_journal(archive)
+    if journal is None or journal.mode == "откат":
+        return f"журнал укладки в {archive} не прочитан: {reason or 'нет журнала укладки'}"
+    removed = {action.path for action in journal.actions if action.kind == "снят" and action.done}
+    outside = sorted(path for status, blob, path in staged
+                     if not (path in removed if status == "D" else body.get(path) == blob))
+    if not staged or outside:
+        return f"пути коммита не из укладки: {', '.join(outside[:5]) or 'коммит пуст'}"
+    return ""
+
+
+def _git(*args: str) -> str:
     import subprocess
+    return subprocess.run(["git", "-c", "core.quotepath=false", *args],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def _layout_commit_word(archive: str) -> str:
+    """Отказ или пусто по описи копии и индексу; `--raw -z` — «:режимы blob-ы статус\\0путь\\0»."""
     import sys
-    if sys.argv[1:2] != ["--коммит-отката"] or len(sys.argv) != 3:
-        sys.exit("использование: layout_journal.py --коммит-отката <архив отката>")
-    names = subprocess.run(["git", "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"],
-                           capture_output=True, text=True, check=True).stdout
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import layout_manifest
+    manifest = os.path.join(_git("rev-parse", "--show-toplevel").strip(), layout_manifest.MANIFEST_NAME)
+    try:
+        with open(manifest, "rb") as handle:
+            parsed = layout_manifest.parse_bytes(handle.read())
+    except OSError as trouble:
+        return f"опись {manifest} не прочитана: {trouble.strerror or trouble}"
+    if isinstance(parsed, layout_manifest.ManifestBroken):
+        return f"опись {manifest} не прочитана: {parsed.reason}"
+    fields = _git("diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z").split("\0")
+    staged = [(meta.split()[4], meta.split()[3], path) for meta, path in zip(fields[::2], fields[1::2])]
+    return layout_commit_refusal(archive, {path: blob for path, (blob, _) in parsed.body.items()}, staged)
+
+
+if __name__ == "__main__":
+    # pre-commit: «--коммит-отката <архив>» / «--коммит-укладки <архив>» → 0, если коммит — он.
+    import sys
+    if sys.argv[1:2] not in (["--коммит-отката"], ["--коммит-укладки"]) or len(sys.argv) != 3:
+        sys.exit("использование: layout_journal.py --коммит-отката|--коммит-укладки <архив>")
+    if sys.argv[1] == "--коммит-укладки":
+        refusal = _layout_commit_word(sys.argv[2])
+        print(refusal or f"коммит укладки {sys.argv[2]}")
+        sys.exit(1 if refusal else 0)
+    names = _git("diff", "--cached", "--name-only", "-z")
     refusal = rollback_commit_refusal(sys.argv[2], [name for name in names.split("\0") if name])
     print(refusal or f"коммит отката укладки {sys.argv[2]}")
     sys.exit(1 if refusal else 0)

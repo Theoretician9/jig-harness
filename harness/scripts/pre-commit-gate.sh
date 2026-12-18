@@ -346,9 +346,20 @@ if [ "${HARNESS_COMMIT_MAP_ONLY:-}" = 1 ]; then
     [ -n "$map_only_staged" ] && ! printf '%s\n' "$map_only_staged" | grep -qvE "$MAP_ONLY_PATHS" \
         && MAP_ONLY=1
 fi
+# Коммит укладки (HARNESS_LAYOUT_COMMIT = архив прогона от update.py) судит только секреты:
+# обновление со старой версии кладёт ~770 файлов, полный набор на них шёл дольше предела
+# update.py, и укладка оставалась грязной (поезд, шаг 6г, 18.12). Каждый путь — blob описи
+# копии или «снят» журнала архива; чужой или правленный путь снимает режим.
+LAYOUT_COMMIT=0
+if [ -n "${HARNESS_LAYOUT_COMMIT:-}" ]; then
+    layout_word=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/layout_journal.py" \
+        --коммит-укладки "$HARNESS_LAYOUT_COMMIT" 2>&1) || true
+    echo "[pre-commit] $layout_word"
+    [ "$layout_word" = "коммит укладки $HARNESS_LAYOUT_COMMIT" ] && LAYOUT_COMMIT=1
+fi
 
 HEAVY_SLOT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/heavy-slot.sh"
-[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] \
+[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] || [ "$LAYOUT_COMMIT" = 1 ] \
     || exec bash "$HEAVY_SLOT" --не-дольше "${HEAVY_SLOT_COMMIT_WAIT_S:-120}" \
         -- bash "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
 
@@ -802,6 +813,13 @@ if [ "$MAP_ONLY" = 1 ]; then
     подвести
     journal pass ""
     echo "[pre-commit] гейты лёгкого пути пройдены"
+    exit 0
+fi
+if [ "$LAYOUT_COMMIT" = 1 ]; then
+    echo "[pre-commit] коммит укладки: пути — из описи и журнала, судит только дверь секретов"
+    "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
+    подвести
+    journal pass ""
     exit 0
 fi
 

@@ -1554,7 +1554,8 @@ stall_reason() {  # $1=признак лимита(0/1) $2=у приглашен
 }
 
 # Поезд стоит, если ход висит (cron пишет «уже идёт», а событий нет дольше
-# порога) или отказ старше порога так и не сменился новым срезом (train.cut).
+# порога) или отказ старше порога так и не сменился новым срезом (train.cut)
+# или выпуском (train.day с тегом).
 # Смена сама этого не видит: журналы поезда она не читает, пока не скажут.
 train_stall_text() {  # $1=журнал событий $2=текстовый журнал $3=сейчас epoch $4=порог мин $5=pid хода → текст, 0 — толкать
     [ -s "$1" ] || return 1
@@ -1582,12 +1583,22 @@ def name(row):
     when = row["ts"][11:16]
     return f'{row.get("event")} {row.get("outcome")} в {when}' + (f" ({why})" if why else "")
 
+# Отказ с запасным путём ход не останавливает: без заметок модели поезд берёт
+# черновик и едет дальше (живой случай 17.12 — ложное «стоит» после выпуска).
+FALLBACK_REFUSALS = {"train.notes"}
+
+def moved_on(row):
+    """Ход пошёл дальше отказа: новый срез или ход, кончившийся выпуском (тег)."""
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return row.get("event") == "train.cut" or (row.get("event") == "train.day" and bool(data.get("тег")))
+
 last = rows[-1]
-refused = [i for i, r in enumerate(rows) if r.get("outcome") == "refused"]
+refused = [i for i, r in enumerate(rows)
+           if r.get("outcome") == "refused" and r.get("event") not in FALLBACK_REFUSALS]
 look = f"Смотри: pstree -p {pid or '<pid хода>'}; tail {text_log}; tail -3 {path}."
 if "уже идёт" in last_line and age_min(last) >= limit:
     print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
-elif refused and not any(r.get("event") == "train.cut" for r in rows[refused[-1]:]) \
+elif refused and not any(moved_on(r) for r in rows[refused[-1]:]) \
         and age_min(rows[refused[-1]]) >= limit:
     row = rows[refused[-1]]
     print(f"Поезд стоит {age_min(row):.0f} мин: отказ без нового среза — {name(row)}. {look} Почини причину отказа, чтобы следующий заход поехал.")

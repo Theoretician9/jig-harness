@@ -1784,6 +1784,7 @@ LAYOUT_COMMIT_TIMEOUT_SEC = 900
 ADD_INTENT_TRIES, ADD_INTENT_PAUSE_SEC = 5, 1
 _GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
 ROLLBACK_COMMIT_KEY = "HARNESS_LAYOUT_ROLLBACK"
+LAYOUT_COMMIT_KEY = "HARNESS_LAYOUT_COMMIT"
 
 
 def _layout_project() -> tuple:
@@ -1933,11 +1934,13 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
     Отказ — в failure, не исключением: исключение в _разложить_и_проверить = откат,
     а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude.
     Коммит отката называет хуку свой архив: откат возвращает прежнее, гейты чистоты его
-    не блокируют, если журнал архива покрывает весь коммит (pre-commit-gate.sh)."""
+    не блокируют, если журнал архива покрывает весь коммит (pre-commit-gate.sh). Коммит
+    укладки называет свой: пути из описи и журнала хук судит одними секретами — полный
+    набор на сотнях путей шёл дольше LAYOUT_COMMIT_TIMEOUT_SEC."""
     project = Path(project)
-    env = {k: v for k, v in os.environ.items() if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY)}
-    if rollback:
-        env[ROLLBACK_COMMIT_KEY] = str(archive)
+    env = {k: v for k, v in os.environ.items()
+           if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY, LAYOUT_COMMIT_KEY)}
+    env[ROLLBACK_COMMIT_KEY if rollback else LAYOUT_COMMIT_KEY] = str(archive)
     try:
         parsed = layout_manifest.parse_bytes(Path(manifest).read_bytes())
     except OSError as trouble:

@@ -1066,13 +1066,19 @@
     доказательство: bash scripts/test_warden_train_stall.sh
     подмена: HARNESS_SESSION_WARDEN
     мутация:
-    - 's@and not any(r.get("event") == "train.cut" for r in rows\[refused\[-1\]:\])@and True@'
+    - 's@and not any(moved_on(r) for r in rows\[refused\[-1\]:\])@and True@'
+    - 's@ and r.get("event") not in FALLBACK_REFUSALS\]@]@'
+    - 's@ or (row.get("event") == "train.day" and bool(data.get("тег")))@@'
+    - 's@ and bool(data.get("тег"))@@'
     - 's@"уже идёт" in last_line and age_min(last) >= limit@"уже идёт" in last_line@'
     - 's@ && \[ "$TRAIN_KICKED" != 1 \]; then@; then@'
     - 's@^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-20}"$@:@'
     - 's@pstree -p {pid or .<pid хода>.}@pstree -p@'
     мутация_случай:
     - 'после отказа новый train.cut, ход не висит — молчим'
+    - 'отказ заметок — не отказ хода, молчим'
+    - 'отказ, затем train.day с выпуском — отказ снят, молчим'
+    - 'отказ без нового train.cut — толчок'
     - 'ход «уже идёт», но событие 10 мин назад (< 20) — молчим'
     - 'пинок «работы не видно» глушится толчком поезда'
     - 'TRAIN_STALL_MIN берётся ПОСЛЕ konf_zagruzit'
@@ -9085,6 +9091,28 @@
     - 's@^    case "$1" in claude|node) return 0 ;; \*) return 1 ;; esac@    case "$1" in claude) return 0 ;; *) return 1 ;; esac@'
     мутация_случай:
     - 'О14: панель node — агент на месте, весть'
+  scripts/test_pre_commit_layout_commit.sh:
+    # Коммит укладки судит только секреты (поезд, шаг 6г, 18.12.2026): хук.
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: bash scripts/test_pre_commit_layout_commit.sh
+    подмена: PRE_COMMIT_GATE_UNDER_TEST
+    мутация:
+    - 's@^    \[ "$layout_word" = "коммит укладки $HARNESS_LAYOUT_COMMIT" \] && LAYOUT_COMMIT=1$@    LAYOUT_COMMIT=1@'
+    - 's@^if \[ "$LAYOUT_COMMIT" = 1 \]; then$@if false; then@'
+    мутация_случай:
+    - 'режим объявлен всегда — чужой путь вне описи проходит мимо полных гейтов'
+    - 'режим не действует — коммит укладки упирается в предел, код 124'
+  scripts/./test_pre_commit_layout_commit.sh:
+    # Коммит укладки судит только секреты: суд путей коммита по описи и журналу.
+    механизм: scripts/lib/layout_journal.py
+    доказательство: bash scripts/./test_pre_commit_layout_commit.sh
+    подмена: LAYOUT_JOURNAL_UNDER_TEST
+    мутация:
+    - 's@if not (path in removed if status == "D" else body.get(path) == blob))@if False)@'
+    - 's@staged = \[(meta.split()\[4\], meta.split()\[3\], path)@staged = [(meta.split()[4], meta.split()[2], path)@'
+    мутация_случай:
+    - 'пути не судятся — чужой и правленный путь проходят мимо полных гейтов'
+    - 'blob индекса берётся прежний — коммит укладки упирается в предел'
   scripts/test_pre_commit_snapshot.sh:
     # Правки памяти до кода: гейты судят снимок индекса (pc1 pc2 pc3 pc4).
     механизм: scripts/pre-commit-gate.sh
@@ -15221,7 +15249,7 @@
     подмена: из-копии
     мутация:
     - 's@^    if due < today:$@    if False:@'
-    - 's@^    if (due - made).days > MAX_DAYS:$@    if False:@'
+    - 's@^    if (due - made).days > limit:$@    if False:@'
     - 's@^    if str(entry\["карточка"\]) not in card_ids:$@    if False:@'
     - 's@^        refused\[data.get("name")\] = rec.get("outcome") == "refused"$@        refused.setdefault(data.get("name"), rec.get("outcome") == "refused")@'
     - 's@^            if left <= args.hours:$@            if left <= 0:@'
@@ -15243,6 +15271,25 @@
     - 'ч) сторож: за 48 ч до срока — задача смене'
     - 'у2) шарды гасятся записью базового имени, каждый — один красный'
     - 'у2) шарды гасятся записью базового имени, каждый — один красный'
+  # Продление карантина: срок держит сам карантин, а не поезд.
+  scripts/test_quarantine_renewal.py:
+    механизм: scripts/gates-quarantine.py
+    доказательство: python3 scripts/test_quarantine_renewal.py
+    подмена: GATES_QUARANTINE_UNDER_TEST
+    мутация:
+    - 's@^    if entry.get("продлено"):$@    if False:@'
+    - 's@^    return int(value) if value.isdigit() else 0$@    return 3@'
+    - 's@^    limit = MAX_DAYS + (renew_days() if entry.get("продлено") else 0)$@    limit = MAX_DAYS@'
+    - 's@^    if not entry.get("владелец"):$@    if False:@'
+  # Следы установки судятся в очереди слияния, судья — от механизма.
+  scripts/test_queue_install_traces.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_queue_install_traces.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^        \[sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),$@        [sys.executable, str(where / "scripts" / "check-public-clean.py"), "--файлы", str(where),@'
+    - 's@^        judge_traces(ctx, where, base, tip, report)$@        pass@'
+    - 's@^    if judge.returncode:$@    if False:@'
   # Чек-лист выпуска: быстрые замки одним списком до ворот.
   scripts/test_publish_check_list.py:
     механизм: scripts/publish.sh

@@ -84,6 +84,27 @@ J="$T/busyold.jsonl"; L="$T/busyold.log"
 ev 21:00 train.day ok > "$J"; printf '%s\nПоезд ушёл: v0.21.22\n' "$BUSY" > "$L"
 case_check "«уже идёт» не в последней строке — ход закончился, молчим" ";1" "$(run "$J" "$L")"
 
+echo "── ЖИВОЙ СЛУЧАЙ 17.12: train.notes refused (черновик), ход дошёл до выпуска — молчим ──"
+J="$T/notes.jsonl"; L="$T/notes.log"
+{ ev 20:35 train.cut ok
+  ev 20:39 train.notes refused '{"путь": "черновик", "причина": "раздел пуст"}'
+  ev 20:41 train.stage ok
+  ev 21:34 train.step ok '{"состояние": "ворота зелёные", "тег": ""}'
+  ev 21:50 train.step ok '{"состояние": "выпущен", "тег": "v0.21.24"}'
+  ev 21:50 train.day ok '{"решение": "выпуск", "тег": "v0.21.24"}'; } > "$J"
+printf 'Поезд ушёл: v0.21.24\n' > "$L"
+case_check "отказ заметок (есть черновик) и выпуск после — молчим" ";1" "$(run "$J" "$L")"
+J="$T/notesonly.jsonl"; L="$T/notesonly.log"
+{ ev 21:00 train.cut ok
+  ev 21:05 train.notes refused '{"путь": "черновик"}'; } > "$J"
+printf 'замок 6г: шаг постановка\n' > "$L"
+case_check "отказ заметок — не отказ хода, молчим" ";1" "$(run "$J" "$L")"
+J="$T/shipped.jsonl"; L="$T/shipped.log"
+{ ev 21:00 train.step refused '{"состояние": "красный выбор"}'
+  ev 21:40 train.day ok '{"решение": "прошлый зелёный", "тег": "v0.21.21"}'; } > "$J"
+printf 'Поезд ушёл: v0.21.21\n' > "$L"
+case_check "отказ, затем train.day с выпуском — отказ снят, молчим" ";1" "$(run "$J" "$L")"
+
 echo "── ПРОВОДКА: ключ после загрузчика, толчок раньше пинка «работы не видно» ──"
 LOADER=$(grep -n '^konf_zagruzit' "$WARDEN" | head -1 | cut -d: -f1)
 KEY=$(grep -n '^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-' "$WARDEN" | head -1 | cut -d: -f1)

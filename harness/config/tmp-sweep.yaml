@@ -109,6 +109,7 @@
   - "proba-restart-window-"
   - "proba-g3-"
   - "proba-precommit-snapshot-"
+  - "proba-precommit-layout-"
   - "proba-watchers-wave2-"
   # Проба волны 3 сторожей: короткое имя ради пути сокета tmux (scripts/test_watchers_wave3.sh).
   - "w3-"

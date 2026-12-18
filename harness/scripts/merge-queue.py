@@ -1321,6 +1321,26 @@ def judge_in_tree(ctx: Context, where: Path, env: dict, base: str, tip: str, sam
         judge_locally(ctx, where, env, same, spans, report, known)
 
 
+def judge_traces(ctx: Context, where: Path, base: str, tip: str, report: Report) -> None:
+    """Следы установки в файлах, что ветка несёт в пакет: тот же судья, что замок 6 поезда.
+    Судья — от механизма (HERE), не из дерева ветки: ветка не освободит себя своим судьёй.
+    Левее поезда: грязь в пакете иначе отказывала бы выпуску каждый круг."""
+    compare = _load("compare_with_package", HERE / "compare-with-package.py")
+    # «Живые» файлы сверка не несёт, но в пакете они лежат образцом (queue.yaml) — след в них тоже след.
+    carried = [path for status, path in branch_changes(ctx, base, tip)
+               if status != "D" and compare.место_в_пакете(path)]
+    if not carried:
+        return
+    judge = subprocess.run(
+        [sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),
+         "--проект", str(ctx.project), "--пакет", str(ctx.package)],
+        input="\n".join(carried), capture_output=True, text=True, timeout=300)
+    if judge.returncode:
+        report.fields.update(причина="следы установки", ступень="следы")
+        raise Stop(3, "ворота: следы установки в файлах, что едут в пакет:\n"
+                      + (judge.stdout + judge.stderr).strip())
+
+
 def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | None = None) -> None:
     """Ворота на вершине ветки во временном дереве: pre-commit-gate, затем выбор по файлам
     диапазонов spans (по умолчанию — ветки, base..tip). Зелёная запись хука на то же дерево
@@ -1351,6 +1371,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
             report.fields.update(причина="не развёрнута", ступень="pre-commit")
             raise Stop(3, f"ворота не запущены: ветка не развёрнута во временном дереве: "
                           f"{checkout.stderr.strip()}")
+        judge_traces(ctx, where, base, tip, report)
         env["GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
         judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:
@@ -2370,18 +2391,29 @@ def sweep_old_results(ctx: Context) -> None:
                 pass
 
 
+def boot_time() -> float:
+    """Время последней загрузки системы (эпоха). Дверь проб: MQ_BOOT_TIME=<эпоха>."""
+    if os.environ.get("MQ_BOOT_TIME"):
+        return float(os.environ["MQ_BOOT_TIME"])
+    lines = Path("/proc/stat").read_text().splitlines()
+    return float(next(line.split()[1] for line in lines if line.startswith("btime ")))
+
+
 def resolve_orphans(ctx: Context) -> None:
     """Всё во взяты/ при взятии замка — сироты убитого слиятеля, pid не проверяем (он
     переиспользуется). Итог есть — снять; нет — назад в очередь со счётчиком «сирота»;
-    дважды — заявка роняет слиятеля, ей итог 6."""
+    дважды — заявка роняет слиятеля, ей итог 6. Файл во взяты/ последний раз писан до
+    загрузки системы — слиятеля убила перезагрузка, не заявка: счётчик не растёт."""
+    booted = boot_time()
     for name in list_names(ctx.queue_dir / "взяты"):
         if (ctx.queue_dir / "итоги" / name).exists():
             (ctx.queue_dir / "взяты" / name).unlink(missing_ok=True)
             continue
+        by_reboot = (ctx.queue_dir / "взяты" / name).stat().st_mtime < booted
         request = read_request(ctx, "взяты", name)
         if request is None:
             continue
-        request.update(сирота=int(request.get("сирота") or 0) + 1, слиятель=None)
+        request.update(сирота=int(request.get("сирота") or 0) + (0 if by_reboot else 1), слиятель=None)
         write_json_atomic(ctx.queue_dir / "взяты" / name, request)
         if request["сирота"] < ORPHAN_LIMIT:
             os.rename(ctx.queue_dir / "взяты" / name, ctx.queue_dir / "заявки" / name)
@@ -3472,13 +3504,37 @@ def hold_still_red(ctx: Context, pack: list, info: dict) -> list:
     return rest
 
 
+QUARANTINE = "harness/config/gates-quarantine.yaml"
+
+
+def renew_quarantine(ctx: Context) -> None:
+    """Срок карантина держит очередь, а не поезд: записи, чей срок кончается в окне, продлеваются
+    один раз (gates-quarantine.py --продлить); правка файла уходит коммитом очереди."""
+    path = ctx.project / QUARANTINE
+    if not path.is_file():
+        return
+    before = path.read_bytes()
+    done = subprocess.run([sys.executable, str(HERE / "gates-quarantine.py"), "--продлить",
+                           "--карантин", str(path), "--карта", str(ctx.project / MAP)],
+                          capture_output=True, text=True, timeout=120)
+    for line in done.stdout.splitlines():
+        say(f"карантин: {line.strip()}")
+    if path.read_bytes() == before:
+        return
+    problem = commit_main_files(ctx, [QUARANTINE], "продление карантина",
+                                "Карантин ворот: автопродление записей, чей срок кончается в окне\n")
+    if problem:
+        say(problem)
+
+
 def held_expired(ctx: Context, request: dict) -> bool:
     return time.time() - requested_at({"подано": request.get("держится_с")}) > ctx.blameless_ttl
 
 
 def drop_expired(ctx: Context) -> None:
     """Вышедшие по сроку снимаются; ветка и дерево не трогаются. Зовётся в начале слиятеля и
-    уборки, а не после пачки: только что удержанную заявку снимать рано."""
+    уборки, а не после пачки: только что удержанную заявку снимать рано. Следом — продление
+    записей карантина, чей срок кончается в окне."""
     for name in list_names(ctx.queue_dir / HELD):
         request = read_request(ctx, HELD, name)
         if request and held_expired(ctx, request):
@@ -3489,6 +3545,7 @@ def drop_expired(ctx: Context) -> None:
                 write_alarm(ctx, f"merge-queue:held-expired:{branch}",
                             f"Очередь слияния: ветка {branch} снята по сроку держания",
                             f"Ветка {branch} держалась без автоповтора и снята по сроку; подайте заново.")
+    renew_quarantine(ctx)  # те же сроки: держания снимаются, записи карантина продлеваются
 
 
 def release_held(ctx: Context) -> int:
