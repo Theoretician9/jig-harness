@@ -98,6 +98,37 @@ def arrival(journal: Path, gated: bool = False) -> datetime | None:
     return max(ends, default=None)
 
 
+CUT_TTL_SEC = 6 * 3600
+
+
+def open_admission(journal: Path, package_sha: str | None, now: float) -> dict | None:
+    """Допуск идущего хода: поле «допуск» его последней train.cut или None — суд полный.
+
+    Ход идёт, пока после train.cut нет train.day. Срез назван — он обязан сойтись со срезом хода;
+    запись старше CUT_TTL_SEC не верится: оборванный ход не должен годиться вечно. Допуск —
+    годный вердикт с началом окна «Стопа» (число); любое сомнение — None."""
+    cut = None
+    for row in rows(journal):
+        if row.get("src") != TRAIN_SRC:
+            continue
+        if row.get("event") == "train.cut":
+            cut = row["data"]
+        elif row.get("event") == "train.day":
+            cut = None
+    if cut is None or (package_sha and cut.get("срез_пакета") != package_sha):
+        return None
+    admission = cut.get("допуск")
+    try:
+        cut_at = datetime.fromisoformat(cut["на"]).timestamp()
+        since = float(admission["с"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    # Окно хода начинается не позже самого хода (прибытие и перезапуск — до «на»): окно позже
+    # прятало бы от пересчёта «Стоп», сказанный до него.
+    fresh = -60 <= now - cut_at <= CUT_TTL_SEC
+    return admission if fresh and admission.get("годно") is True and 0 <= since <= cut_at else None
+
+
 def git(repo: Path | str, *args: str) -> str:
     done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else ""

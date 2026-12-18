@@ -24,6 +24,7 @@ CLI (только для диспетчера):
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -180,35 +181,78 @@ def arrival_moment(at: float, holder) -> tuple[dt.datetime, float]:
     return day_start, came.timestamp() if came else day_start.timestamp()
 
 
-def _day_refusal(at: float, holder) -> str | None:
-    """«Стоп» владельца или None — пускать.
+@dataclasses.dataclass(frozen=True)
+class Admission:
+    """Суд допуска: вердикт, начало окна «Стопа» (since) и момент годного «перезапусти поезд».
 
-    Поезд ходит по заполнению, не по расписанию: «Стоп» судится от прибытия прошлого поезда, а
-    после слова «перезапусти поезд» — от слова: оно снимает только более ранний «Стоп». Отказ
-    «Стопом» — сам ход поезда: его запись сдвигает прибытие, «Стоп» отменяет один выход."""
-    day_start, came = arrival_moment(at, holder)
-    restart = restart_word(day_start, came, at, holder)
-    return STOP_REASON if stopped(max(came, restart or 0.0), at, holder) else None
+    since — от прибытия прошлого поезда, а после слова «перезапусти поезд» — от слова: оно снимает
+    только более ранний «Стоп». Ход пишет since в train.cut, замок 2 пересчитывает «Стоп» от него."""
+    ok: bool
+    why: str
+    kind: str
+    since: float
+    restart: float | None
+
+
+def _switch_refusal(holder) -> str | None:
+    """Выключатель — ручка носителя RELEASE_TRAIN_AT (пусто — поезд выключен), не окружение процесса."""
+    knob = str(holder.ручки.get("RELEASE_TRAIN_AT") or "").strip()
+    if not knob:
+        return "поезд выключен (RELEASE_TRAIN_AT пуст)"
+    return None if AT_FORMAT.fullmatch(knob) else f"RELEASE_TRAIN_AT=«{knob}» — нужно «ЧЧ:ММ»"
+
+
+def _verdict(holder, since: float, at: float) -> tuple[bool, str, str]:
+    """(пускать ли, причина, вид отказа): выключатель, затем «Стоп» в окне since…at.
+
+    Поезд ходит по заполнению, не по расписанию. Отказ «Стопом» — сам ход поезда: его запись
+    сдвигает прибытие, «Стоп» отменяет один выход."""
+    if (why := _switch_refusal(holder)) is not None:
+        return False, why, NO_CONSENT
+    if stopped(since, at, holder):
+        return False, STOP_REASON, DAY_RULE
+    return True, "поезд едет сам: «Стопа» нет", ""
+
+
+def _unreadable(holder, err: Exception) -> tuple[bool, str, str]:
+    switch = _switch_refusal(holder) if holder is not None else None
+    return False, switch or f"нет в журнале входящих: журнал не прочитан ({err})", NO_CONSENT
+
+
+def admission(at: float, carrier=None) -> Admission:
+    """Полный суд допуска на момент at — один за ход: окно «Стопа», слово перезапуска, вердикт.
+
+    Согласия допуск не спрашивает: поезд едет сам (слово владельца 03.12–04.12), а прежний суд
+    согласия сверял слово пересылкой в Telegram и с запретом пересылки в чат владельца останавливал
+    поезд. Журнал не прочитан — отказ, а не «слова нет»."""
+    holder = None
+    try:
+        holder = owner_word._взять(carrier)
+        day_start, came = arrival_moment(at, holder)
+        restart = restart_word(day_start, came, at, holder)
+        since = max(came, restart or 0.0)
+        return Admission(*_verdict(holder, since, at), since, restart)
+    except owner_word.НетНосителя as err:
+        return Admission(*_unreadable(holder, err), 0.0, None)
+
+
+def recount(since: float, at: float, carrier=None) -> tuple[bool, str, str]:
+    """Допуск на момент at по окну since из записи хода: заново судит выключатель и «Стоп», но не
+    прибытие и не перезапуск — их судил ход. Кто since не знает, зовёт admission."""
+    holder = None
+    try:
+        holder = owner_word._взять(carrier)
+        return _verdict(holder, since, at)
+    except owner_word.НетНосителя as err:
+        return _unreadable(holder, err)
 
 
 def admit(at: float, carrier=None, project: Path | str | None = None) -> tuple[bool, str, str]:
     """(пускать ли публикацию поезда сейчас, причина, вид отказа NO_CONSENT | DAY_RULE | «»).
 
-    Выключатель и «Стоп» — согласия допуск не спрашивает: поезд едет сам (слово владельца 03.12–04.12),
-    а прежний суд согласия сверял слово пересылкой в Telegram и с запретом пересылки в чат
-    владельца останавливал поезд. Выключатель — ручка носителя RELEASE_TRAIN_AT (пусто — поезд
-    выключен), не окружение процесса. project оставлен вызывающим: допуск от проекта не зависит."""
-    try:
-        holder = owner_word._взять(carrier)
-        knob = str(holder.ручки.get("RELEASE_TRAIN_AT") or "").strip()
-        if not knob:
-            return False, "поезд выключен (RELEASE_TRAIN_AT пуст)", NO_CONSENT
-        if not AT_FORMAT.fullmatch(knob):
-            return False, f"RELEASE_TRAIN_AT=«{knob}» — нужно «ЧЧ:ММ»", NO_CONSENT
-        refusal = _day_refusal(at, holder)
-    except owner_word.НетНосителя as err:
-        return False, f"нет в журнале входящих: журнал не прочитан ({err})", NO_CONSENT
-    return (True, "поезд едет сам: «Стопа» нет", "") if refusal is None else (False, refusal, DAY_RULE)
+    project оставлен вызывающим: допуск от проекта не зависит."""
+    done = admission(at, carrier)
+    return done.ok, done.why, done.kind
 
 
 def write(folder: Path, record: dict) -> None:

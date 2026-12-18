@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
 import events  # noqa: E402
 import owner_word  # noqa: E402
+import queue_lock  # noqa: E402
 import release_draft  # noqa: E402
 import release_notes  # noqa: E402
 import train_consent  # noqa: E402
@@ -75,9 +76,6 @@ KILL_GRACE_SEC = 30
 REMOTE_QUERY_SEC = 10
 # Метка, которую очередь слияния ставит в коммит пакета: ветка и вершина проекта — пара прицепа.
 QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$", re.MULTILINE)
-# Каталоги заявок merge-queue.py: поданные, ещё не слитые ветки (поданы, в пачке, держатся до
-# зелёного master). Недописанные «.tmp-*» — тоже подача.
-QUEUE_PENDING = ("заявки", "взяты", "держатся")
 BUSY_WORD = "уже идёт"
 STOP_REASON = train_consent.STOP_REASON
 SHOWN_IDS = 10
@@ -688,16 +686,12 @@ def after_red(ctx: Context) -> bool:
 
 
 def filled(ctx: Context) -> bool:
-    """Новый поезд ждёт правки на последних стадиях (очередь слияния), но не дольше предела
-    с прибытия прошлого поезда — вечно занятая очередь иначе морила бы выпуск."""
+    """Новый поезд ждёт правки на последних стадиях (у замка очереди слияния живой держатель), но
+    не дольше предела с прибытия прошлого поезда — вечно занятая очередь иначе морила бы выпуск.
+    Мёртвый держатель и удержанные заявки очередь не занимают: их никто не двигает."""
     came = train_journal.arrival(ctx.journal, gated=True)
-    return (not merge_queue_busy(ctx) or came is None
+    return (not queue_lock.busy(ctx.log) or came is None
             or ctx.at - came >= dt.timedelta(minutes=ctx.queue_wait_min))
-
-
-def merge_queue_busy(ctx: Context) -> bool:
-    queue = ctx.log / "merge-queue"
-    return any(any((queue / sub).iterdir()) for sub in QUEUE_PENDING if (queue / sub).is_dir())
 
 
 def not_going(ctx: Context, reason: str, now: dict, *, tell: bool = False) -> int:
@@ -710,16 +704,12 @@ def not_going(ctx: Context, reason: str, now: dict, *, tell: bool = False) -> in
     return 0
 
 
-def restart_moment(ctx: Context) -> float | None:
-    """Момент годного слова «перезапусти поезд» (позже прибытия прошлого поезда) или None."""
-    holder = owner_word.носитель()
-    day_start, came = train_consent.arrival_moment(ctx.at.timestamp(), holder)
-    return train_consent.restart_word(day_start, came, ctx.at.timestamp(), holder)
-
-
 def depart(ctx: Context) -> int:
     """Заход под замком: ехать ли сейчас — новый поезд, повтор после красных или перезапуск."""
-    restart = restart_moment(ctx)
+    # Допуск судится один раз за ход: слово «перезапусти поезд» и окно «Стопа» (since) уходят в
+    # train.cut, замок 2 publish.sh пересчитывает от них только «Стоп».
+    admission = train_consent.admission(ctx.at.timestamp())
+    restart = admission.restart
     red = after_red(ctx)
     prev = previous_release(ctx)
     # Повтор после красных везёт HEAD: починка, влитая дальше N-го прицепа, иначе не уехала бы.
@@ -739,11 +729,11 @@ def depart(ctx: Context) -> int:
     overloaded, alarm = overload(ctx, cut["прицепов"])
     if restart is None and not red and not overloaded and not filled(ctx):
         return 0
-    ok, why, _ = train_consent.admit(ctx.at.timestamp(), project=ctx.project)
-    if not ok:
-        return refuse(ctx, why, now)
+    if not admission.ok:
+        return refuse(ctx, admission.why, now)
     again = "перезапуск" if restart is not None else "повтор после красных" if red else ""
-    return run_train(ctx, prev, now, again, cut, (overloaded, alarm))
+    permit = {"годно": True, "с": admission.since, "причина": admission.why}
+    return run_train(ctx, prev, now, again, {**cut, "допуск": permit}, (overloaded, alarm))
 
 
 def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: tuple[bool, bool]) -> int:

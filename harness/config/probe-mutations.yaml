@@ -2202,8 +2202,10 @@
     подмена: DEPLOY_GUARD_UNDER_TEST
     мутация:
     - 's/годно, причина, вид = train_consent.admit(time.time(), project=проект)/годно, причина, _ = train_consent.judge(time.time(), project=проект); вид = ""/'
+    - 's/^    if "--поезд-итог" in ключи and "--только-согласие" not in ключи:$/    if False:/'
     мутация_случай:
     - 'поезд: «Стоп» владельца минуту назад, выпуск сегодня, вне окна расписания — ворота закрыты (судья без допуска их открывает)'
+    - 'поезд: --поезд-итог без --только-согласие — отказ разбора (код 2), замок не открыт'
   # Замок 2 поезда судит согласие на срок допуском, а «поезд» кнопкой не судится нигде:
   # вид вынут из таблицы вид → файл, его держит probe_train_judge (AST).
   scripts/test_consent_button_only.py#train_judge:
@@ -2223,7 +2225,7 @@
     доказательство: python3 scripts/test_deploy_guard_consent.py
     подмена: из-копии
     мутация:
-    - 's/return STOP_REASON if stopped(max(came, restart or 0.0), at, holder) else None/return None/'
+    - 's/^    if stopped(since, at, holder):$/    if False:/'
     - 's/return day_start, came.timestamp() if came else day_start.timestamp()/return day_start, day_start.timestamp()/'
     мутация_случай:
     - 'поезд: «Стоп» владельца минуту назад, оповещения нет → закрыто («стоп владельца»)'
@@ -2238,13 +2240,13 @@
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
     - 's/^    if restart is None and same_slice(last, judged):$/    if False:/'
-    - 's/^    return (not merge_queue_busy(ctx) or came is None$/    return (True or came is None/'
+    - 's/^    return (not queue_lock.busy(ctx.log) or came is None$/    return (True or came is None/'
     - 's/^            or ctx.at - came >= dt.timedelta(minutes=ctx.queue_wait_min))$/            or False)/'
     - 's/int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)/DEFAULT_QUEUE_WAIT_MIN/'
     - 's/^    if restart is None and not red and not overloaded and not filled(ctx):$/    if restart is None and not overloaded and not filled(ctx):/'
     - 's/ for r in own_rows(ctx, "train.day") if r\["data"\].get("состояние") is not None\]/ for r in own_rows(ctx, "train.day")]/'
     - 's/^    if now\["срез_пакета"\] == prev\["срез_пакета"\]:$/    if False:/'
-    - 's/^        return refuse(ctx, why, now)$/        raise RuntimeError(why)/'
+    - 's/^        return refuse(ctx, admission.why, now)$/        raise RuntimeError(admission.why)/'
     - 's/hexdigest()\[:12\]/hexdigest()[:8]/'
     - 's/first, output = publish(ctx, package_head, notes, prev\["тег"\])/first, output = publish(ctx, package_head, None, prev["тег"])/'
     - 's/^    first, output = publish(ctx, package_head, notes, prev\["тег"\])$/    say(ctx, f"Поезд ушёл: {structure}"); first, output = publish(ctx, package_head, notes, prev["тег"])/'
@@ -2314,6 +2316,54 @@
     - 'слово-без-записи: слово согласия позже момента суда (--на) не судится — снято в 12:00, код 1'
     - 'перезапуск-строка владелец: приказ с продолжением на других строках снова не слово'
     - 'перезапуск-строка вопрос/оговорка: строка судится поиском — «перезапусти поезд?» едет'
+  # Допуск поезда раз за ход и один сигнал «очередь занята» (П9 шаги 5–6, РАЗБОР-ВЫКАТОВ §4 П9).
+  # Пробы до кода красны на чистой копии: мутации здесь — на то, что проба судит и до кода
+  # (пересчёт «Стопа» после суда хода, держатель замка виден); мутации нового кода — с кодом.
+  scripts/test_train_admission_once.py:
+    механизм: scripts/lib/train_consent.py
+    доказательство: python3 scripts/test_train_admission_once.py --случай stop_during_gates_recounted
+    подмена: из-копии
+    мутация:
+    - 's/^    if stopped(since, at, holder):$/    if False:/'
+    мутация_случай:
+    - 'стоп-в-воротах: «Стоп» после суда хода закрывает замок 2 (пересчёт, не итог первого)'
+  # Замок 2 берёт окно «Стопа» из train.cut хода (суд допуска один за ход) и пересчитывает от него «Стоп».
+  scripts/test_train_admission_once.py#guard:
+    механизм: scripts/deploy_guard.py
+    доказательство: python3 scripts/test_train_admission_once.py --случай admission_once_per_run
+    подмена: из-копии
+    мутация:
+    - 's/^    допуск = train_journal.open_admission(журнал, СРЕЗ, time.time())$/    допуск = None/'
+    мутация_случай:
+    - 'допуск-раз: ход с выездом судит допуск полностью один раз'
+  # Ход пишет вердикт и начало окна в train.cut, откуда их берёт замок 2.
+  scripts/test_train_admission_once.py#cut:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_train_admission_once.py --случай admission_once_per_run
+    подмена: из-копии
+    мутация:
+    - 's/^    permit = {"годно": True, "с": admission.since, "причина": admission.why}$/    permit = {"годно": False, "с": admission.since, "причина": admission.why}/'
+    мутация_случай:
+    - 'допуск-раз: ход с выездом судит допуск полностью один раз'
+  scripts/test_train_admission_once.py#queue_lock:
+    механизм: scripts/lib/queue_lock.py
+    доказательство: python3 scripts/test_train_admission_once.py --случай busy_readers_agree
+    подмена: из-копии
+    мутация:
+    - 's/^    target = path(log_dir)$/    return []/'
+    - 's/^    return bool(holders(log_dir))$/    return False/'
+    мутация_случай:
+    - 'очередь «живой держатель»: все читатели отвечают «занята»'
+    - 'очередь «живой держатель»: все читатели отвечают «занята»'
+  # Окно «Стопа» из train.cut не начинается позже записи хода: иначе пересчёт замка 2 не видит «Стоп».
+  scripts/test_train_admission_once.py#cut_window:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_train_admission_once.py --случай cut_window_bounded
+    подмена: из-копии
+    мутация:
+    - 's/ and 0 <= since <= cut_at else None$/ and since >= 0 else None/'
+    мутация_случай:
+    - 'окно-хода: окно начинается позже записи хода — суд полный'
   # Образец harness.conf держит поезд выключенным: доустановка дописывает образец в живой конф,
   # время в образце само включило бы задание release-train (если_задан). Включение — слово владельца.
   scripts/test_release_train.py#harness_conf:
@@ -10697,12 +10747,12 @@
     доказательство: python3 scripts/././././test_consent_doors.py --случай замок --случай пуш --случай окно
     подмена: из-копии
     мутация:
-    - 's@--свежесть-на "$POPYTKA_NACHATA" 2>&1); then$@--свежесть-на "$POPYTKA_NACHATA" 2>\&1 || true); then@'
+    - 's@--публикация "$PACKAGE_DIR" --свежесть-на "$POPYTKA_NACHATA" 2>&1); then$@--публикация "$PACKAGE_DIR" --свежесть-на "$POPYTKA_NACHATA" 2>\&1 || true); then@'
     - 's@    if \[ "$(git -C "$paket" rev-parse HEAD 2>/dev/null)" != "$paket_sha" \]; then@    if false; then@'
     - 's@    if \[ -n "${PREDMET_ZAMKA:-}" \] && ! vyvod=@    if false \&\& ! vyvod=@'
-    - 's@        --публикация "$PACKAGE_DIR" "${TRAIN_GUARD_ARGS[^}]*}" --свежесть-на@        --свежесть-на@'
-    - 's@^PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR=@PREFLIGHT_REFUSAL=$(true || HARNESS_LOG_DIR=@'
-    - 's@ --свежесть-на "$POPYTKA_NACHATA"@@'
+    - 's@            --публикация "$PACKAGE_DIR" --свежесть-на@            --свежесть-на@'
+    - 's@^    PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR=@    PREFLIGHT_REFUSAL=$(true || HARNESS_LOG_DIR=@'
+    - 's@--публикация "$PACKAGE_DIR" --свежесть-на "$POPYTKA_NACHATA"@--публикация "$PACKAGE_DIR"@'
     мутация_случай:
     - 'М11 6) код ворот выброшен (|| true): rc 1 «кнопки нет», rc 2 и исключение проходят замок 2'
     - 'М12 7б) сверка PAKET_SHA перед пушем снята — сдвинутый пакет отправлен'
@@ -10841,7 +10891,7 @@
     доказательство: python3 scripts/././test_consent_button_only.py
     подмена: из-копии
     мутация:
-    - 's@^    global ПУШ, ВЫКАТ, ПУБЛИКАЦИЯ, СРЕЗ, В_КАРАНТИНЕ, БАЗА, ПЕРЕПИСЬ, ПРОСИТЬ, МОМЕНТ_СВЕЖЕСТИ, ПОЕЗД_СОГЛАСИЕ$@    if "--вернуть-согласие" in sys.argv:\n        return 0\n&@'
+    - 's@^    global ПУШ, ВЫКАТ, ПУБЛИКАЦИЯ, СРЕЗ, В_КАРАНТИНЕ, БАЗА, ПЕРЕПИСЬ, ПРОСИТЬ, МОМЕНТ_СВЕЖЕСТИ, ПОЕЗД_СОГЛАСИЕ, ПОЕЗД_ИТОГ$@    if "--вернуть-согласие" in sys.argv:\n        return 0\n&@'
     мутация_случай:
     - '21) --вернуть-согласие снова отвечает 0 до суда — без «Да» ворота открыты'
   scripts/./././test_consent_button_only.py:
@@ -14279,7 +14329,7 @@
     доказательство: python3 scripts/././././././././././././././././test_owner_word_carrier.py
     подмена: DOOR_UNDER_TEST
     мутация:
-    - 's@^PREFLIGHT_REFUSAL=\$(HARNESS_LOG_DIR="\$LOG_DIR" python3 -I "\$SCRIPTS_REAL/deploy_guard\.py" --действие публикация --только-согласие \\$@PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \\@'  # стр. 1014: I-publish
+    - 's@^    PREFLIGHT_REFUSAL=\$(HARNESS_LOG_DIR="\$LOG_DIR" python3 -I "\$SCRIPTS_REAL/deploy_guard\.py" --действие публикация --только-согласие \\$@    PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \\@'  # стр. 1014: I-publish
     - 's@^konf_zagruzit_dveri STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW TRAIN_TAKE_MASTER_GATES$@konf_zagruzit STARTER_DIR PUBLIC_BRANCH PUBLIC_REMOTE PUBLIC_BUILD_DIR PUBLIC_COMMIT_EMAIL PUBLIC_PASPORT PAKET_SHA PREDMET_ZAMKA TYPICAL_COPY_CHECK MERGE_QUEUE_WAIT_MIN RUNNER_KINDS RUNNER_SHADOW TRAIN_TAKE_MASTER_GATES@'  # стр. 35: kz-publish
     мутация_случай:
     - "П-12 publish.sh: bash-дверь с PYTHONPATH на чужой sitecustomize → ни одной метки, предмет цел"

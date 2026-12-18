@@ -112,7 +112,7 @@ CONSENT_TS = f"2026-11-10T10:00:00{TZ}"
 OWNER = "4242"
 VERIFY_CHAT = "-1007770001"
 # Подставные Bot API стендов текущего случая: закрываются после случая.
-STUBS: list[BotApi] = []
+STUBS: list = []  # BotApi и QueueHolder: закрываются в конце случая
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -1135,12 +1135,42 @@ def case_stop_before_notice(root: Path) -> None:
     check("стоп-вчера: поезд идёт — на срезе P2", [["--поезд", s.p2]], s.published_args())
 
 
-def busy_queue(s: Stand) -> Path:
-    """Заявка в очереди слияния: правка на последних стадиях."""
-    request = s.logs / "merge-queue" / "заявки" / "1796317661377068996-3140400.json"
-    request.parent.mkdir(parents=True, exist_ok=True)
-    request.write_text('{"ветка": "agent-x"}', encoding="utf-8")
-    return request
+class QueueHolder:
+    """Живой держатель замка очереди слияния — отдельный процесс queue_lock.py hold.
+
+    Очередь занята, только пока замок держит живой процесс (queue_lock.busy): файл заявки без
+    держателя поезд не держит. close() отпускает замок и ждёт выхода держателя."""
+
+    def __init__(self, logs: Path):
+        self.proc = subprocess.Popen([sys.executable, "-I", str(LIB / "queue_lock.py"), "hold", str(logs), "10"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        line = self.proc.stdout.readline().strip()
+        if line != "взят":
+            self.close()
+            raise RuntimeError(f"держатель замка очереди не взял замок: «{line}»")
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self.proc.stdout.close()
+
+
+def busy_queue(s: Stand) -> QueueHolder:
+    """Очередь слияния занята — правка на последних стадиях: у замка живой держатель до конца случая."""
+    holder = QueueHolder(s.logs)
+    STUBS.append(holder)
+    s.queue_holder = holder
+    return holder
+
+
+def free_queue(s: Stand) -> None:
+    """Очередь опустела: держатель отпустил замок."""
+    s.queue_holder.close()
 
 
 def released_then_change(root: Path, name: str, wait_min: int | None = None) -> tuple[Stand, str]:
@@ -1175,8 +1205,7 @@ def case_fill_refusal_not_arrival(root: Path) -> None:
     # стояла час. Слово 04.12: прибытие — выпуск или ход, дошедший до ворот, не отказ до них.
     # Поломка, которую ловит: arrival() считает отказ до ворот (состояние None) прибытием.
     s, p3 = released_then_change(root, "заполнение-отказ")
-    for request in (s.logs / "merge-queue" / "заявки").iterdir():
-        request.unlink()
+    free_queue(s)
     refused = {"состояние": "чек-лист"}
     s.plan({"head": refused, s.p2: RELEASED, p3: refused})
     s.train("--ход", "--на", at("12:40"))
@@ -1193,8 +1222,7 @@ def case_fill_refusal_not_arrival(root: Path) -> None:
 def case_fill_empty_queue_goes(root: Path) -> None:
     # Правка есть, очередь пуста — ближайший заход едет, предела не ждёт.
     s, p3 = released_then_change(root, "заполнение-пусто")
-    for request in (s.logs / "merge-queue" / "заявки").iterdir():
-        request.unlink()
+    free_queue(s)
     s.train("--ход", "--на", at("12:10"))
     check("заполнение-пусто: очередь пуста — едет сразу на P3", [["--поезд", s.p2], ["--поезд", p3]],
           s.published_args())

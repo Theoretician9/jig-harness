@@ -458,6 +458,7 @@ done
 проверка "дверь runner" python3 scripts/test_remote_run.py
 проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
+проверка "допуск поезда раз за ход, один сигнал «очередь занята»" python3 scripts/test_train_admission_once.py
 # Код выпуска «всегда зелёный master»: общий кэш ворот очереди, поезда и постоянного
 # прогона (Ф2) и демон постоянного прогона master (Ф3.3). Свои стенды, ~25 с каждая.
 проверка "общий кэш ворот" python3 scripts/test_gates_shared_cache.py

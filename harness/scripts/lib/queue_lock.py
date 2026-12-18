@@ -81,6 +81,12 @@ def holders(log_dir) -> list:
         return layout_lock.holder_pids(table.read(), layout_lock.lock_key(str(target)))
 
 
+def busy(log_dir) -> bool:
+    """Очередь занята — у замка живой держатель. Мёртвый держатель, одни удержанные заявки и пустая
+    очередь не занимают её: их никто не двигает, а ждать нечего."""
+    return bool(holders(log_dir))
+
+
 def _hold(log_dir: str, limit: float) -> int:
     try:
         handle = _open(log_dir)

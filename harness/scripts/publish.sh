@@ -1319,12 +1319,15 @@ checklist_sborka_locks() { # $1=сборка $2=пакет $3=паспорт
     checklist_run "замок 6б" lock_clean "$1" "$2" "$3" "заметках релиза" --без-истории
 }
 
-# Согласие поезда (замок 2) до ворот: тот же судья и ключ, что у боя, но без кнопки. Основание
-# называет только годное согласие владельца на поезд — строка судьи, а не код выхода.
-checklist_train_consent() { # → 0 согласие поезда есть
-    local out
+# Допуск поезда (замок 2) до ворот: тот же судья и ключ, что у боя, но без кнопки и без среза.
+# Итог берётся у хода (его train.cut в журнале поезда): полного суда здесь нет, пока ход идёт на
+# этом срезе; нет записи хода — судья судит сам. Основание называет только годный допуск — строка
+# судьи, а не код выхода.
+checklist_train_consent() { # → 0 допуск поезда есть
+    local out slice=()
+    [ -z "$TRAIN_SLICE_PACKAGE" ] || slice=(--срез "$TRAIN_SLICE_PACKAGE")
     out=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация \
-          --только-согласие --публикация "$PACKAGE_DIR" --поезд-согласие 2>&1) || return 1
+          --только-согласие --публикация "$PACKAGE_DIR" --поезд-итог "${slice[@]}" 2>&1) || return 1
     printf '%s\n' "$out" | grep -qxF 'основание: согласие поезда'
 }
 
@@ -3035,28 +3038,35 @@ POPYTKA_NACHATA=$(date +%s)
 # Нет кнопки — ворота просят её сами (--просить), но не в проверке: --проверка сеть и владельца не трогает.
 PREFLIGHT_ASK=""
 [ "$CHECK_ONLY" = 1 ] || PREFLIGHT_ASK="--просить"
-TRAIN_GUARD_ARGS=()
-# --поезд-согласие: годное согласие владельца на срок открывает срез без кнопки (замок 2).
-if [ "$TRAIN" = 1 ]; then train_guard_args; TRAIN_GUARD_ARGS+=(--поезд-согласие); fi
-PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
-        --публикация "$PACKAGE_DIR" "${TRAIN_GUARD_ARGS[@]}" $PREFLIGHT_ASK 2>&1) || {
-    say "ОТКАЗ: $PREFLIGHT_REFUSAL"
-    [ "$TRAIN" = 1 ] && say "после кнопки «Да» — тот же срез: bash scripts/publish.sh --поезд $TRAIN_SLICE_PACKAGE${TRAIN_NOTES_FILE:+ --заметки-поезда $TRAIN_NOTES_FILE}"
-    exit 1
-}
-[ "$TRAIN" = 1 ] || zamok_vorot "${LOG_DIR:?пуст LOG_DIR — не прочитан паспорт установки}" || exit 1
-
-# ── Замок 2: согласие владельца ИМЕННО на публикацию ───────────────────────
-# Судит КОД ВОЗВРАТА ворот: 0 — согласие есть, любой другой (1, 2, упавший python) — стоп.
-# Суд по тексту ответа пропускал всякий отказ, сказанный другими словами.
-if [ "$TRAIN" = 0 ]; then
+# Замок 2: согласие владельца ИМЕННО на публикацию. Судит КОД ВОЗВРАТА ворот: 0 — согласие есть,
+# любой другой (1, 2, упавший python) — стоп. Суд по тексту ответа пропускал всякий отказ,
+# сказанный другими словами.
+if [ "$TRAIN" = 1 ]; then
+    # Поезд: ворота уже прошли, а допуск судил ход (его train.cut). Один зов двери: «Стоп» владельца
+    # после начала окна, срез и — при отказе допуска — просьба о кнопке; нового полного суда нет.
+    train_guard_args
+    if ! REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
+            --публикация "$PACKAGE_DIR" "${TRAIN_GUARD_ARGS[@]}" --поезд-согласие $PREFLIGHT_ASK \
+            --свежесть-на "$POPYTKA_NACHATA" 2>&1); then
+        say "ОТКАЗ: $REFUSAL"
+        say "после кнопки «Да» — тот же срез: bash scripts/publish.sh --поезд $TRAIN_SLICE_PACKAGE${TRAIN_NOTES_FILE:+ --заметки-поезда $TRAIN_NOTES_FILE}"
+        exit 1
+    fi
+else
+    # Кнопка просится до ворот (не тратя «да»), а ворота идут 10–40 минут: после них замок судит заново.
+    PREFLIGHT_REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
+            --публикация "$PACKAGE_DIR" $PREFLIGHT_ASK 2>&1) || {
+        say "ОТКАЗ: $PREFLIGHT_REFUSAL"
+        exit 1
+    }
+    zamok_vorot "${LOG_DIR:?пуст LOG_DIR — не прочитан паспорт установки}" || exit 1
     PAKET_SHA=$(git -C "$PACKAGE_DIR" rev-parse HEAD 2>/dev/null) \
         || { say "ОТКАЗ: HEAD пакета $PACKAGE_DIR не прочитан — публиковать нечего"; exit 1; }
-fi
-if ! REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
-        --публикация "$PACKAGE_DIR" "${TRAIN_GUARD_ARGS[@]}" --свежесть-на "$POPYTKA_NACHATA" 2>&1); then
-    say "ОТКАЗ: $REFUSAL"
-    exit 1
+    if ! REFUSAL=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$SCRIPTS_REAL/deploy_guard.py" --действие публикация --только-согласие \
+            --публикация "$PACKAGE_DIR" --свежесть-на "$POPYTKA_NACHATA" 2>&1); then
+        say "ОТКАЗ: $REFUSAL"
+        exit 1
+    fi
 fi
 # Предмет, по которому открыт замок, ворота печатают строкой «предмет: …»; перед пушем он пересчитывается.
 PREDMET_ZAMKA=$(printf '%s\n' "$REFUSAL" | sed -n 's/^предмет: //p' | tail -1)
