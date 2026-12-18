@@ -930,7 +930,11 @@ def publish_stand(s: Stand, released: bool = False) -> dict:
     git("commit", "-q", "-m", "пакет: двор публикации", cwd=pkg)
     passport = s.root / "паспорт.conf"
     passport.write_text(f'PROJECT_DIR="{SCRIPTS.parent}"\nAGENT_USER="подставной"\nLOG_DIR="{s.log}"\n'
-                        f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n', encoding="utf-8")
+                        f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n'
+                        f'RELEASE_SIGNING_KEY_FILE="{s.root / "ключ-выпуска"}"\n', encoding="utf-8")
+    # Тег выпуска подписывается до пуша (П10): у двора свой ключ, ключа машины проба не касается.
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "proba", "-f", str(s.root / "ключ-выпуска")],
+                   check=True, stdin=subprocess.DEVNULL)
     # Сборка — клон публичного с меткой каталога сборки: коммит версии ляжет поверх вершины.
     (s.build / ".публичная-сборка").write_text("", encoding="utf-8")
     return {"passport": passport}

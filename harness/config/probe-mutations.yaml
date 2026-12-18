@@ -13591,6 +13591,48 @@
     мутация_случай:
     - 'U2 «есть новое» на раскрытом пакете'
     - 'U3 полный клон — без беды, «есть новое»'
+  # Подписанный выпуск (П10): копия ставит только тег, подписанный ключом из паспорта машины.
+  scripts/test_release_signature.py:
+    механизм: scripts/lib/release_signature.py
+    доказательство: python3 scripts/test_release_signature.py
+    подмена: из-копии
+    мутация:
+    - 's@^    return None if check.returncode == 0 else "подпись не сошлась"$@    return None@'
+    - 's@^        return "нет подписи"$@        return None@'
+    - 's@"-c", f"gpg.ssh.allowedSignersFile={signers}",@@'
+    - 's@^    return Path(значение) if значение else None$@    return Path(значение) if значение else Path(__file__).resolve().parent.parent.parent / "harness/config/release-signers"@'
+    - 's@^    if tagged != commit:$@    if False:@'
+    - 's@^        if actual.get(path) != declared.get(path):$@        if False:@'
+    - 's@"manifest": {}}$@"manifest": {"x": "y"}}@'
+    - 's@^    text = text.replace(str(key), KEY_MASK)$@    return text@'
+    - 's@^    detail = _masked(_text(made.stderr + made.stdout), key)$@    detail = _text(made.stderr + made.stdout)@'
+    - 's@^        return False, NO_KEY$@        return _git(repo, "tag", "-a", tag, commit, "-m", "x").returncode == 0, ""@'
+    - 's@^        _git(repo, "tag", "-d", tag)$@        pass@'
+    - 's@^    if not Path(signers_file).is_absolute():$@    if False:@'
+    мутация_случай:
+    - 'подпись чужим ключом — отказ'
+    - 'неподписанный тег — отказ'
+    - 'ключ из пакета не берётся — отказ'
+    - 'паспорт без ключа — запасного пути нет'
+    - 'тег верный, ставим другой коммит — отказ'
+    - 'sha256 файла не совпал с манифестом — отказ'
+    - 'тега нет — отказ'
+    - 'И-3: git отверг ключ — его текст без пути ключа'
+    - 'И-3: git отверг ключ — его текст без пути ключа'
+    - 'И-3: ключа нет — отказ без пути ключа в выводе'
+    - 'испорченный ключ — тег без подписи не остаётся'
+    - 'путь подписантов не абсолютный — отказ'
+  # П10: неподписанный выпуск не исполняет свой update.py при перезапуске обновлятора.
+  scripts/test_release_signature.py#перезапуск:
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_release_signature.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if _release_refusal(пакет(), ответ):$@    if False:@'
+    - 's@^        return "выпуск не принят: паспорт машины не читается"$@        подписанты = None@'
+    мутация_случай:
+    - 'неподписанный выпуск — обновлятор из пакета не запускается'
+    - 'паспорт не читается — отказ, не переходный режим'
   # Откат возвращает живой harness.conf (находка копии сети 20.11.2026).
   scripts/test_update_rollback_conf.py:
     механизм: scripts/update.py
@@ -14623,6 +14665,7 @@
     - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& runner_has_gates \&\& .*$//'
     - 's/^        11) say .*return 2 ;;$/        11) ;;/'
     - 's@\[0-9\]+/\[0-9\]+\$##@x##@'
+    - 's/{ s += \$1; n++ }/{ s = $1; n++ }/'
     мутация_случай:
     - 'А3: с --всё — gates.sh получает --всё'
     - 'А2: карточки пересобраны под дерево, питон с -I'
@@ -14634,6 +14677,7 @@
     - 'Ж1: RUNNER_KINDS ∋ ворота — код 0, выбор здесь не гонялся'
     - 'Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется'
     - 'З: красных 1 (правленая), в карантине 1 — шард «очередь слияния 3/4»'
+    - 'И: два итога — красных 1 (двери согласия), не последний итог 0'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
     механизм: scripts/merge-queue.py
@@ -20086,6 +20130,40 @@
     - 's/^        if remote_tag != head:$/        if False:/; s/"push", "--quiet", remote, f"refs/"push", "--quiet", "--force", remote, f"refs/'
     мутация_случай:
     - 'тег-удалённый-стоит: тег у удалённого сдвинут force-пушем'
+  # Судья тега (П10): тег выпуска подписан, неподписанный местный тег не уходит.
+  scripts/test_publish_timeout.py#tag_signed:
+    механизм: scripts/lib/release_tag.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай tag_signed
+    подмена: RELEASE_TAG_UNDER_TEST
+    мутация:
+    - 's@^    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""))$@    done, words = git(build, "tag", "-a", tag, "-m", "x").returncode == 0, ""@'
+    мутация_случай:
+    - 'тег-подписан: судья ставит тег без подписи'
+  scripts/test_publish_timeout.py#tag_unsigned_local:
+    механизм: scripts/lib/release_tag.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай tag_unsigned_local_refused
+    подмена: RELEASE_TAG_UNDER_TEST
+    мутация:
+    - 's@^    if not verdict\["accepted"\]:$@    if False:@'
+    мутация_случай:
+    - 'тег-местный-без-подписи: местный тег на HEAD уходит без проверки подписи'
+  scripts/test_publish_timeout.py#tag_sign_before_branch:
+    механизм: scripts/lib/release_tag.py
+    доказательство: python3 scripts/test_publish_timeout.py --случай tag_sign_before_branch
+    подмена: RELEASE_TAG_UNDER_TEST
+    мутация:
+    - 's@^            signed_on_head(\*argv\[1:\])$@            pass@'
+    мутация_случай:
+    - 'подпись-до-ветки: --подписать не ставит тега'
+  # publish.sh подписывает тег до отправки ветки.
+  scripts/test_publish_timeout.py#publish_sign_order:
+    механизм: scripts/publish.sh
+    доказательство: python3 scripts/test_publish_timeout.py --случай publish_signs_before_branch
+    подмена: PUBLISH_SH_UNDER_TEST
+    мутация:
+    - 's@lib/release_tag.py" --подписать@lib/release_tag.py" --не-подписывать@'
+    мутация_случай:
+    - 'publish.sh: подпись тега до отправки ветки не зовётся'
   # Потолок замка 6г из ключа harness.conf, умолчание ≤ 3600 с.
   scripts/test_publish_timeout.py#typical_ceiling:
     механизм: scripts/check-typical-copy.py
@@ -20103,7 +20181,7 @@
     доказательство: python3 scripts/test_publish_timeout.py --случай publish_uses_tag_judge
     подмена: PUBLISH_SH_UNDER_TEST
     мутация:
-    - 's@lib/release_tag.py@lib/own_tag.py@'
+    - 's@lib/release_tag.py" "$sborka" "$PUBLIC_REMOTE"@lib/own_tag.py" "$sborka" "$PUBLIC_REMOTE"@'
     мутация_случай:
     - 'publish.sh: тег — только через lib/release_tag.py'
   # Ручка предела поезда объявлена в образце.

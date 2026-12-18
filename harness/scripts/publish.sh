@@ -1201,20 +1201,35 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
             return 1
         fi
     fi
+    # Номер берётся из VERSION публикуемого дерева, а не из ответа счётчика: на пути
+    # «коммитить нечего, повторяю отправку» счётчик не звался вовсе, а тег прошлой
+    # попытки всё равно надо дожать.
+    local nomer teg push_rc
+    nomer=$(tr -d '[:space:]' < "$sborka/VERSION" 2>/dev/null || true)
+    # Тег подписывается локально ДО отправки ветки (П10): не вышла подпись — в публичный
+    # репозиторий не уходит ничего, а копия неподписанный выпуск не примет.
+    if [ -n "$nomer" ]; then
+        $ts подпись-тега начало
+        vyvod=$(RELEASE_TAG_MESSAGE="релиз v$nomer, пакет $hesh" \
+                HARNESS_INSTALL_CONF="$pasport" PUBLIC_COMMIT_NAME="${PUBLIC_COMMIT_NAME:-}" PUBLIC_COMMIT_EMAIL="${PUBLIC_COMMIT_EMAIL:-}" \
+                python3 -I "$SCRIPTS_REAL/lib/release_tag.py" --подписать "$sborka" "v$nomer" 2>&1)
+        push_rc=$?
+        $ts подпись-тега конец "$push_rc"
+        if [ "$push_rc" != 0 ]; then
+            say "$vyvod"
+            say "ОТКАЗ: тег v$nomer не подписан — ничего не отправлено"
+            return 1
+        fi
+    fi
     $ts отправка-ветки начало
-    git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" 2>&1; local push_rc=$?
+    git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" 2>&1; push_rc=$?
     $ts отправка-ветки конец "$push_rc"
     if [ "$push_rc" != 0 ]; then
         say "ОТКАЗ: push в $PUBLIC_BRANCH не прошёл — разберись руками"
         return 1
     fi
-    # Тег ставится ПОСЛЕ успешной отправки ветки, и только так: тег на
+    # Тег уходит ПОСЛЕ успешной отправки ветки, и только так: тег на
     # неотправленный коммит — обещание версии, которой нет ни у кого.
-    # Номер берётся из VERSION уже ОПУБЛИКОВАННОГО дерева, а не из ответа
-    # счётчика: на пути «коммитить нечего, повторяю отправку» счётчик не
-    # звался вовсе, а тег прошлой попытки всё равно надо дожать.
-    local nomer teg
-    nomer=$(tr -d '[:space:]' < "$sborka/VERSION" 2>/dev/null || true)
     if [ -z "$nomer" ]; then
         say "ВНИМАНИЕ: в сборке нет VERSION — релиз опубликован без тега"
     else
@@ -1223,7 +1238,7 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
         # чужой тег не двигается, force нет.
         $ts отправка-тега начало
         vyvod=$(RELEASE_TAG_MESSAGE="релиз $teg, пакет $hesh" \
-                PUBLIC_COMMIT_NAME="${PUBLIC_COMMIT_NAME:-}" PUBLIC_COMMIT_EMAIL="${PUBLIC_COMMIT_EMAIL:-}" \
+                HARNESS_INSTALL_CONF="$pasport" PUBLIC_COMMIT_NAME="${PUBLIC_COMMIT_NAME:-}" PUBLIC_COMMIT_EMAIL="${PUBLIC_COMMIT_EMAIL:-}" \
                 python3 -I "$SCRIPTS_REAL/lib/release_tag.py" "$sborka" "$PUBLIC_REMOTE" "$PUBLIC_BRANCH" "$teg" 2>&1)
         push_rc=$?
         $ts отправка-тега конец "$push_rc"
@@ -1849,6 +1864,9 @@ if [ "${1:-}" = "--selftest" ]; then
         git -C "$dvor/пакет" remote add jig "$dvor/удалённый.git"
         printf 'PROJECT_DIR="%s"\nAGENT_USER="подставной"\nLOG_DIR="%s"\nPROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n' \
             "$PROJECT_DIR" "$dvor" > "$dvor/паспорт.conf"
+        # Подпись тега (П10): у двора свой ключ, паспорт его называет; настоящего ключа проба не касается.
+        ssh-keygen -q -t ed25519 -N "" -C proba -f "$dvor/ключ-выпуска" < /dev/null
+        printf 'RELEASE_SIGNING_KEY_FILE="%s"\n' "$dvor/ключ-выпуска" >> "$dvor/паспорт.conf"
         printf 'PUBLIC_REMOTE="jig"\nPUBLIC_BRANCH="master"\nPUBLIC_BUILD_DIR="%s"\nPUBLIC_COMMIT_NAME="проба-харнес"\nPUBLIC_COMMIT_EMAIL="proba@harness.local"\n' \
             "$dvor/сборка" > "$dvor/харнес.conf"
         # Подставной судья типовой копии (замок 6г): код — из файла typical-rc двора,
@@ -1872,6 +1890,7 @@ if [ "${1:-}" = "--selftest" ]; then
             PUBLIC_REMOTE=jig PUBLIC_BRANCH=master \
             PUBLIC_COMMIT_NAME="проба-харнес" PUBLIC_COMMIT_EMAIL="proba@harness.local" \
             PUBLIC_PASPORT="$dvor/паспорт.conf" TYPICAL_COPY_CHECK="$dvor/typical-stub.py" \
+            HARNESS_INSTALL_CONF="$dvor/паспорт.conf" \
             LOG_DIR="$dvor" PROJECT_DIR="$PROJECT_DIR" опубликовать_сборку 2>&1
         )
     }

@@ -465,10 +465,24 @@ def case_h_quarantine_shard(tmp: Path) -> None:
           "1|1|очередь слияния 3/4|правленая", out)
 
 
+def case_i_split_totals(tmp: Path) -> None:
+    # Поломка: счёт красных берётся из ПОСЛЕДНЕГО итога, а выбор, расщеплённый runner.yaml, пишет два
+    # итога — runner и здесь. 18.12 23:52 замок 1 сказал «красных 0» при красных «двери согласия».
+    print("И) выбор на runner и здесь — два итога, счёт красных складывается")
+    log = tmp / "и-журнал"
+    write(log, "  ПЛОХО · двери согласия (код 1) — красная и соло\n"
+               "=== итог: зелёных 44, красных 1, жёлтых 1 (обкатка) ===\n"
+               "=== итог: зелёных 1, красных 0 ===\n")
+    out = subprocess.run(["bash", "-c", 'source "$1"; judge_parse_output "$2" 1 1; '
+                          'printf "%s|%s" "$TRAIN_RED" "$TRAIN_RED_NAMES"',
+                          "_", str(JUDGE), str(log)], capture_output=True, text=True).stdout
+    check("И: два итога — красных 1 (двери согласия), не последний итог 0", "1|двери согласия", out)
+
+
 CASES_PLAIN = (case_a_judge_exists, case_a_publish_delegates, case_e_sample_key)
 CASES_TMP = (case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
-             case_g_train_on_runner, case_h_quarantine_shard)
+             case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals)
 
 
 def main() -> int:

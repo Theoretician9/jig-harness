@@ -22,6 +22,12 @@
     (по ls-remote); существующий тег (удалённый или местный) на другом коммите не двигается —
     отказ; тег уже на HEAD — 0 без изменений; force нет. Код 0 — помечен, 1 — отказ строкой
     «ОТКАЗ: …». publish.sh ставит тег только через него.
+  * Тег выпуска — подписанный (П10): судья ставит его через lib/release_signature.py ключом
+    RELEASE_SIGNING_KEY_FILE паспорта; ключа нет или подпись не вышла — отказ, ничего не
+    отправлено. Местный тег на HEAD без годной подписи не отправляется. Режим
+    `release_tag.py --подписать <сборка> <тег>` ставит подписанный тег ДО отправки ветки и
+    ничего не отправляет: не вышла подпись — ветка не уходит; publish.sh зовёт его раньше
+    отправки ветки.
   * Потолок постановки типовой копии (замок 6г) — ключ harness.conf TYPICAL_COPY_TIMEOUT_SEC,
     не больше 3600 с; check-typical-copy.py читает его функцией update_timeout() -> int.
 
@@ -384,10 +390,43 @@ def tag_repos(yard: Path) -> tuple[Path, Path, Path]:
     return remote, build, other
 
 
-def tag(build: Path, name: str) -> tuple[int, str]:
-    proc = subprocess.run([sys.executable, "-I", str(RELEASE_TAG), str(build), "origin", "main", name],
-                          capture_output=True, text=True, env={**os.environ, **base.GIT_ENV}, timeout=60)
+def stand_passport(yard: Path, *, with_key: bool = True) -> Path:
+    """Паспорт двора: свой ключ подписи и свой файл подписантов; ключа машины проба не касается."""
+    key = yard / "ключ-выпуска"
+    if not key.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "proba", "-f", str(key)],
+                       check=True, stdin=subprocess.DEVNULL, capture_output=True)
+        pub = Path(f"{key}.pub").read_text().split()
+        (yard / "подписанты").write_text(f'harness-release namespaces="git" {pub[0]} {pub[1]}\n')
+    passport = yard / ("паспорт.conf" if with_key else "паспорт-без-ключа.conf")
+    lines = [f'RELEASE_SIGNERS_FILE="{yard / "подписанты"}"', f'LOG_DIR="{yard}"']
+    if with_key:
+        lines.append(f'RELEASE_SIGNING_KEY_FILE="{key}"')
+    passport.write_text("\n".join(lines) + "\n")
+    return passport
+
+
+def tag_env(build: Path, with_key: bool = True) -> dict:
+    env = {**os.environ, **base.GIT_ENV,
+           "HARNESS_INSTALL_CONF": str(stand_passport(build.parent, with_key=with_key))}
+    env.pop("SSH_AUTH_SOCK", None)   # агент подписал бы и без ключа паспорта
+    return env
+
+
+def tag(build: Path, name: str, *args: str, with_key: bool = True) -> tuple[int, str]:
+    doors = [*args, str(build)] + ([name] if args else ["origin", "main", name])
+    proc = subprocess.run([sys.executable, "-I", str(RELEASE_TAG), *doors],
+                          capture_output=True, text=True, env=tag_env(build, with_key), timeout=60)
     return proc.returncode, proc.stdout + proc.stderr
+
+
+def signed_by_stand(build: Path, name: str) -> bool:
+    """Тег у сборки проверяется публичной частью ключа двора — подписью, а не наличием."""
+    head = git(build, "rev-parse", f"refs/tags/{name}^{{commit}}")
+    proc = subprocess.run([sys.executable, "-I", str(RELEASE_TAG.parent / "release_signature.py"),
+                           "--verify", str(build), name, head],
+                          capture_output=True, text=True, env=tag_env(build), timeout=60)
+    return proc.returncode == 0
 
 
 def peeled(remote: Path, name: str) -> str:
@@ -468,11 +507,72 @@ def case_tag_already_same(root: Path) -> None:
     check("тег-уже-стоит: код 0, объект тега тот же", (0, before), (rc, remote_ref(remote, "refs/tags/v0.1.1")))
 
 
+def case_tag_signed(root: Path) -> None:
+    # Поломка: судья ставит тег `tag -a` без подписи — копия такой выпуск не примет.
+    remote, build, _ = tag_repos(root / "тег-подписан")
+    git(build, "push", "-q", "origin", "HEAD:main")
+    rc, out = tag(build, "v0.1.1")
+    check("тег-подписан: код 0, тег у удалённого, подпись сходится с ключом двора", (0, True, True),
+          (rc, bool(peeled(remote, "v0.1.1")), rc == 0 and signed_by_stand(build, "v0.1.1")))
+
+
+def has_local_tag(build: Path, name: str) -> str:
+    return subprocess.run(["git", "-C", str(build), "rev-parse", "-q", "--verify", f"refs/tags/{name}"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def case_tag_no_key_refused(root: Path) -> None:
+    # Поломка: ключа в паспорте нет — тег всё равно ставится и уходит неподписанным.
+    remote, build, _ = tag_repos(root / "тег-без-ключа")
+    git(build, "push", "-q", "origin", "HEAD:main")
+    rc, out = tag(build, "v0.1.1", with_key=False)
+    check("тег-без-ключа: отказ строкой ОТКАЗ, тега нет ни у удалённого, ни в сборке", (1, "", "", True),
+          (rc, peeled(remote, "v0.1.1"), has_local_tag(build, "v0.1.1"), "ОТКАЗ" in out))
+
+
+def case_tag_unsigned_local_refused(root: Path) -> None:
+    # Поломка: местный тег на HEAD отправляется как есть — неподписанный выпуск уходит людям.
+    remote, build, _ = tag_repos(root / "тег-местный-без-подписи")
+    git(build, "tag", "-a", "v0.1.1", "-m", "релиз v0.1.1")
+    git(build, "push", "-q", "origin", "HEAD:main")
+    rc, out = tag(build, "v0.1.1")
+    check("тег-местный-без-подписи: отказ, тега у удалённого нет", (1, ""), (rc, peeled(remote, "v0.1.1")))
+
+
+def case_tag_sign_before_branch(root: Path) -> None:
+    # Порядок П10: подпись до отправки ветки. --подписать ставит подписанный тег и ничего не шлёт;
+    # судья после отправки ветки отправляет тот же объект тега, не переподписывая.
+    remote, build, _ = tag_repos(root / "тег-подпись-до-ветки")
+    before = remote_ref(remote, "refs/heads/main")
+    rc, out = tag(build, "v0.1.1", "--подписать")
+    check("подпись-до-ветки: код 0, местный тег подписан, у удалённого ни ветки, ни тега не прибавилось",
+          (0, True, before, ""), (rc, rc == 0 and signed_by_stand(build, "v0.1.1"),
+                                  remote_ref(remote, "refs/heads/main"), peeled(remote, "v0.1.1")))
+    tag_object = has_local_tag(build, "v0.1.1")
+    git(build, "push", "-q", "origin", "HEAD:main")
+    rc2, _ = tag(build, "v0.1.1")
+    check("подпись-до-ветки: судья отправил тот же объект тега", (0, True),
+          (rc2, bool(tag_object) and remote_ref(remote, "refs/tags/v0.1.1") == tag_object))
+    _, keyless, _ = tag_repos(root / "тег-подпись-до-ветки-без-ключа")
+    rc3, out3 = tag(keyless, "v0.1.1", "--подписать", with_key=False)
+    check("подпись-до-ветки: без ключа отказ строкой ОТКАЗ, тега нет", (1, True, ""),
+          (rc3, "ОТКАЗ" in out3, has_local_tag(keyless, "v0.1.1")))
+
+
+def case_publish_signs_before_branch(root: Path) -> None:
+    # Поломка: publish.sh шлёт ветку, не подписав тег, — подпись не вышла, а выпуск уже у людей.
+    text = PUBLISH_SH.read_text(encoding="utf-8")
+    sign = text.find('release_tag.py" --подписать')
+    branch = text.find('push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"')
+    check("publish.sh: release_tag.py --подписать зовётся раньше отправки ветки (места в тексте)",
+          (True, True), (sign >= 0, sign < branch))
+
+
 def case_publish_uses_tag_judge(root: Path) -> None:
     # Поломка: в publish.sh остался свой тег мимо судьи — правила тега живут в двух местах.
     text = PUBLISH_SH.read_text(encoding="utf-8")
     check("publish.sh: тег — только через lib/release_tag.py, своего `tag -a` нет", (True, []),
-          ("release_tag.py" in text, re.findall(r".*\btag -a\b.*", text)))
+          ('release_tag.py" "$sborka" "$PUBLIC_REMOTE"' in text, re.findall(r".*\btag -a\b.*", text)))
 
 
 # ── потолок 6г ─────────────────────────────────────────────────────────────────
@@ -512,6 +612,8 @@ CASES = (case_hang_group_killed, case_timeout_tag_on_remote, case_timeout_branch
          case_tag_on_public_head, case_tag_ancestor_ok, case_tag_not_ancestor_refused,
          case_tag_version_mismatch_refused, case_tag_remote_existing_not_moved,
          case_tag_local_existing_not_pushed, case_tag_already_same, case_publish_uses_tag_judge,
+         case_tag_signed, case_tag_no_key_refused, case_tag_unsigned_local_refused,
+         case_tag_sign_before_branch, case_publish_signs_before_branch,
          case_typical_ceiling_key)
 
 

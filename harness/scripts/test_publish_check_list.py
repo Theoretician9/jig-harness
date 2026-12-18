@@ -240,10 +240,14 @@ class Yard:
               "elif rc == 11: print('runner: потолок вышел (проба)', file=sys.stderr)\n"
               "else: print('типовая копия: новая красная «на runner»' if rc else 'типовая копия: новых красных нет (runner)')\n"
               "sys.exit(rc)\n")
+        # Подпись тега (П10): у двора свой ключ в паспорте стенда; ключа машины проба не касается.
+        key = self.stand / "ключ-выпуска"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "proba", "-f", str(key)],
+                       check=True, stdin=subprocess.DEVNULL, capture_output=True)
         write(self.stand / "install.conf",
               f'PROJECT_DIR="{self.project}"\nAGENT_USER="подставной"\nLOG_DIR="{self.log}"\n'
               f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n'
-              f'STARTER_DIR="{self.package}"\n')
+              f'STARTER_DIR="{self.package}"\nRELEASE_SIGNING_KEY_FILE="{key}"\n')
         write(self.stand / "harness.conf",
               f'PUBLIC_REMOTE="jig"\nPUBLIC_BRANCH="master"\nPUBLIC_BUILD_DIR="{self.build}"\n'
               'PUBLIC_COMMIT_NAME="проба-харнес"\nPUBLIC_COMMIT_EMAIL="proba@harness.local"\n'

@@ -2,20 +2,31 @@
 """Судья тега выпуска: единственное место, где publish.sh ставит и отправляет тег.
 
   release_tag.py <сборка> <remote> <ветка> <тег>
+  release_tag.py --подписать <сборка> <тег>
 
 Тег годен, только если VERSION на HEAD сборки равен номеру тега, а HEAD — предок ветки
 удалённого (по ls-remote): тег на неотправленный коммит — версия, которой нет ни у кого.
 Тег, уже стоящий на другом коммите (удалённый или местный), не двигается: у склонировавших
-метка версии не должна врать. Force нет. Тег уже на HEAD — код 0 без изменений.
+метка версии не должна врать. Force нет. Тег уже на HEAD у удалённого — код 0 без изменений.
+
+Тег выпуска — подписанный (П10, lib/release_signature.py): ключ — RELEASE_SIGNING_KEY_FILE
+паспорта, в теле тега манифест sha256. Ключа нет или подпись не вышла — отказ; местный тег
+без годной подписи не отправляется. --подписать ставит подписанный тег на HEAD и ничего не
+отправляет: publish.sh зовёт его ДО отправки ветки, чтобы без подписи не ушло ничего.
 Код 0 — помечен, 1 — отказ строкой «ОТКАЗ: …».
 
-Необязательные окружение: RELEASE_TAG_MESSAGE (текст тега), PUBLIC_COMMIT_NAME/PUBLIC_COMMIT_EMAIL.
+Необязательные окружение: RELEASE_TAG_MESSAGE (заголовок тега), PUBLIC_COMMIT_NAME/PUBLIC_COMMIT_EMAIL,
+HARNESS_INSTALL_CONF (паспорт с ключом подписи).
 """
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_signature  # noqa: E402
 
 
 class Refusal(Exception):
@@ -46,21 +57,43 @@ def local_tag_commit(build: str, tag: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def make_tag(build: str, tag: str) -> None:
-    """Единственная точка создания тега: подпись, если появится, встаёт сюда."""
-    ident = []
-    if os.environ.get("PUBLIC_COMMIT_NAME"):
-        ident += ["-c", f"user.name={os.environ['PUBLIC_COMMIT_NAME']}"]
-    if os.environ.get("PUBLIC_COMMIT_EMAIL"):
-        ident += ["-c", f"user.email={os.environ['PUBLIC_COMMIT_EMAIL']}"]
-    git(build, *ident, "tag", "-a", tag, "-m", os.environ.get("RELEASE_TAG_MESSAGE") or f"релиз {tag}")
+def make_tag(build: str, tag: str, head: str) -> None:
+    """Единственная точка создания тега: подписанный тег с манифестом sha256."""
+    # Автор тега — committer ident git: имя публичных коммитов, если задано.
+    for var, ident in (("PUBLIC_COMMIT_NAME", "GIT_COMMITTER_NAME"), ("PUBLIC_COMMIT_EMAIL", "GIT_COMMITTER_EMAIL")):
+        if os.environ.get(var):
+            os.environ[ident] = os.environ[var]
+    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""))
+    if not done:
+        raise Refusal(words)
 
 
-def judge(build: str, remote: str, branch: str, tag: str) -> str:
+def release_head(build: str, tag: str) -> str:
+    """HEAD сборки, если VERSION на нём отвечает номеру тега."""
     head = git(build, "rev-parse", "HEAD").stdout.strip()
     version = git(build, "show", "HEAD:VERSION", check=False).stdout.strip()
     if not version or tag != f"v{version}":
         raise Refusal(f"VERSION на HEAD «{version}» не отвечает тегу {tag}")
+    return head
+
+
+def signed_on_head(build: str, tag: str) -> str:
+    """Местный тег на HEAD с годной подписью: нет — ставится, есть без подписи — отказ."""
+    head = release_head(build, tag)
+    local = local_tag_commit(build, tag)
+    if local and local != head:
+        raise Refusal(f"местный тег {tag} стоит на другом коммите — не двигаю")
+    if not local:
+        make_tag(build, tag, head)
+        return head
+    verdict = release_signature.verify_own(build, tag, head)
+    if not verdict["accepted"]:
+        raise Refusal(f"местный тег {tag} не подписан ключом паспорта ({verdict['reason']}) — не отправляю")
+    return head
+
+
+def judge(build: str, remote: str, branch: str, tag: str) -> str:
+    head = release_head(build, tag)
     branch_sha, remote_tag = remote_state(build, remote, branch, tag)
     if not branch_sha:
         raise Refusal(f"ветки {branch} у удалённого {remote} нет — тегу не на что встать")
@@ -73,11 +106,7 @@ def judge(build: str, remote: str, branch: str, tag: str) -> str:
             raise Refusal(f"тег {tag} у удалённого уже на другом коммите — не двигаю")
         print(f"тег {tag} уже стоит")
         return head
-    local = local_tag_commit(build, tag)
-    if local and local != head:
-        raise Refusal(f"местный тег {tag} стоит на другом коммите — не двигаю")
-    if not local:
-        make_tag(build, tag)
+    signed_on_head(build, tag)
     pushed = git(build, "push", "--quiet", remote, f"refs/tags/{tag}", check=False)
     if pushed.returncode != 0:
         raise Refusal(f"тег {tag} не отправлен: {(pushed.stderr or pushed.stdout).strip()}")
@@ -85,11 +114,14 @@ def judge(build: str, remote: str, branch: str, tag: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
-        print("ОТКАЗ: нужно <сборка> <remote> <ветка> <тег>")
-        return 1
     try:
-        judge(*argv)
+        if len(argv) == 3 and argv[0] == "--подписать":
+            signed_on_head(*argv[1:])
+        elif len(argv) == 4:
+            judge(*argv)
+        else:
+            print("ОТКАЗ: нужно <сборка> <remote> <ветка> <тег> или --подписать <сборка> <тег>")
+            return 1
     except Refusal as why:
         print(f"ОТКАЗ: {why}")
         return 1

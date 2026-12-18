@@ -183,7 +183,9 @@ judge_parse_output() { # $1=журнал $2=первая строка итога
     local rc=$3 itog krasnye karantin neprognano imya held=() fresh=()
     JUDGE_GATES_RC=$rc
     itog=$(tail -n +"$2" "$1")
-    TRAIN_RED=$(printf '%s\n' "$itog" | sed -n 's/^=== итог: зелёных [0-9]*, красных \([0-9]*\).*/\1/p' | tail -1)
+    # Выбор, расщеплённый runner.yaml, пишет два итога (runner и здесь): красные складываются, не последний.
+    TRAIN_RED=$(printf '%s\n' "$itog" | sed -n 's/^=== итог: зелёных [0-9]*, красных \([0-9]*\).*/\1/p' \
+        | awk '{ s += $1; n++ } END { if (n) print s }')
     krasnye=$(printf '%s\n' "$itog" | sed -n 's/^  ПЛОХО · \(.*\) (код [0-9]*).*/\1/p' | sort -u)
     karantin=$(printf '%s\n' "$itog" | sed -n 's/^  карантин · \(.*\) — красный, .*/\1/p' | sort -u)
     # Повтор красной — у обёртки ворот (gates_recheck_reds, один соло): зелёная при повторе — флейк,
