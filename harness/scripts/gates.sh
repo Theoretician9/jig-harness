@@ -529,6 +529,7 @@ done
 # «Dev-Map», то есть видна и та, что прошла мимо ворот.
 проверка "пайплайн-история" python3 scripts/check-pipeline.py --по-истории
 проверка "пайплайн-история: один проход" python3 scripts/test_pipeline_history_one_pass.py
+проверка "пайплайн-история: не судит индекс" python3 scripts/test_pipeline_history_ignores_index.py
 проверка "тесты до кода"  python3 scripts/check-tests-first.py
 # Импорт ведёт в существующий модуль. Перевод имён 11.09 оставил 171 импорт
 # указывать на исчезнувшее имя, и НИ ОДИН сторож этого не увидел: ruff судит
@@ -1166,6 +1167,10 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "фоновая обёртка"  bash scripts/test_run_background.sh
     проверка "режимы харнеса"   python3 scripts/test_harness_modes.py
     проверка "режим на панели"   python3 scripts/test_panel_mode.py
+    проверка "один переключатель режима" python3 scripts/test_one_mode_switch.py
+    проверка "скорость от режима харнеса" python3 scripts/test_speed_mode_by_harness_mode.py
+    проверка "один переключатель на панели" python3 harness/panel/test_one_mode_switch_panel.py
+    проверка "перенос режима на копиях" python3 scripts/test_update_mode_migration.py
     проверка "показ режима процессов"   python3 scripts/test_process_mode_view.py
     проверка "порт после смены" bash scripts/test_shift_leftover_port.sh
     проверка "пинок сторожа"    bash scripts/test_warden_kick.sh

@@ -107,7 +107,7 @@ STAND_DATA = {
         "ultra": {"задач": 10, "имя": "ультра", "живых_потолок": 12},
     },
     "живых_при_аварии": 2,
-    "по_умолчанию": "medium",
+    "потолок_по_режиму": {"хакатон": "ultra", "обычный": "medium", "экономный": "slow"},
     "ступени": [1, 3, 5, 10],
     "открытый_запуск_макс_мин": 240,
     "старт_ждать_с": 120,
@@ -147,7 +147,7 @@ REQUIRED_BLOCKERS = set(STAND_DATA["блокеры"])
 
 # Ключи живого окружения, которые судья или зовомые им модули читают раньше файла:
 # оставленные, они играли бы пробу на живых значениях.
-STRIP_ENV = ("SPEED_MODE", "AGENT_LEVEL", "AUTOMATION_LEVEL", "HARNESS_TASK", "HELPER_HUNG_MIN",
+STRIP_ENV = ("SPEED_MODE", "HARNESS_MODE", "AGENT_LEVEL", "AUTOMATION_LEVEL", "HARNESS_TASK", "HELPER_HUNG_MIN",
              "LOAD_MAX_PER_CPU", "MEM_MIN_FREE_PCT", "SWAP_MAX_PCT", "LIMIT_STALE_MIN",
              "ROTATE_FLAG_STALE_MIN", "CLAUDE_CODE_SESSION_ID", "ACTIVE_LINE", "HARNESS_HOME",
              "HARNESS_JOURNALS", "SPEED_MSG_WINDOW_MIN", "SPEED_TG_SEND")
@@ -230,6 +230,8 @@ class Stand:
             folder.mkdir(parents=True, exist_ok=True)
         self.limits_file = self.panel / "лимиты-подписки.json"
         self.data = copy.deepcopy(STAND_DATA)
+        # Ступень выбирает режим харнеса: стенд ставит нужную ступень потолком режима «обычный».
+        self.data["потолок_по_режиму"]["обычный"] = mode
         for path, value in (data_patch or {}).items():
             node = self.data
             *head, last = path.split(".")
@@ -239,7 +241,7 @@ class Stand:
                 node.pop(last, None)
             else:
                 node[last] = value
-        self.conf = {"SPEED_MODE": mode, "LOAD_MAX_PER_CPU": "2.0", "MEM_MIN_FREE_PCT": "10",
+        self.conf = {"HARNESS_MODE": "обычный", "LOAD_MAX_PER_CPU": "2.0", "MEM_MIN_FREE_PCT": "10",
                      "CPU_BUSY_MAX_PCT": str(CPU_BUSY_MAX), "CPU_BUSY_QUIET_PCT": str(CPU_BUSY_QUIET),
                      "CPU_IOWAIT_MAX_PCT": str(CPU_IOWAIT_MAX),
                      "SWAP_MAX_PCT": "85", "AUTOMATION_LEVEL": "partial",
@@ -269,9 +271,12 @@ class Stand:
             encoding="utf-8")
         self.write_conf()
         self.write_map()
+        self.write_data()
+        self.write_proc()
+
+    def write_data(self) -> None:
         (self.root / "speed-modes.yaml").write_text(
             yaml.safe_dump(self.data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        self.write_proc()
 
     def write_conf(self) -> None:
         (self.root / "harness.conf").write_text(
@@ -294,8 +299,13 @@ class Stand:
             self.finish(f"live-{card}", BASE)
         self.live = wip
 
-    def set_mode(self, mode: str) -> None:
-        self.conf["SPEED_MODE"] = mode
+    def set_mode(self, step: str) -> None:
+        """Владелец переключил режим харнеса: ключ HARNESS_MODE уходит на другой режим, чей потолок — step."""
+        ceilings = self.data["потолок_по_режиму"]
+        new = next(name for name in ceilings if name != self.conf["HARNESS_MODE"])
+        ceilings[new] = step
+        self.write_data()
+        self.conf["HARNESS_MODE"] = new
         self.write_conf()
 
     def set_cards(self, cards) -> None:
@@ -557,11 +567,13 @@ def data_live():
           sorted(guard))
     gap = guard.get("повтор_не_чаще_мин")
     check("окно повтора тех же задач — целое в данных сторожа", isinstance(gap, int) and gap > 0, gap)
-    check("по умолчанию — medium (решение владельца 11.3)", data.get("по_умолчанию") == "medium",
-          data.get("по_умолчанию"))
+    ceilings = data.get("потолок_по_режиму") or {}
+    check("потолок по режиму харнеса: хакатон и обычный — ultra, экономный — slow (решение владельца 18.12)",
+          ceilings == {"хакатон": "ultra", "обычный": "ultra", "экономный": "slow"}, ceilings)
+    check("ручки скорости нет: по_умолчанию в данных нет", "по_умолчанию" not in data, data.get("по_умолчанию"))
     acting = sorted(k for k, v in found.items() if (v or {}).get("действует", "да") != "нет")
-    check("режут только пауза, лимит (429), выкат, ротация (правило владельца 11.11)",
-          acting == sorted(["пауза", "лимит", "выкат", "ротация"]), acting)
+    check("режут пауза, лимит (429), выкат, ротация и мощность (решение владельца 18.12)",
+          acting == sorted(["пауза", "лимит", "выкат", "ротация", "мощность"]), acting)
 
 
 @case
@@ -1000,8 +1012,10 @@ def files_counts_only_warn():
 
 @case
 def unknown_mode():
-    """4.1.7: незнакомый SPEED_MODE — умолчание и mode.decision outcome=error."""
-    with Stand("turbo", cards("p", 5)) as s:
+    """4.1.7: незнакомый HARNESS_MODE — режим «обычный» и mode.decision outcome=error."""
+    with Stand("medium", cards("p", 5)) as s:
+        s.conf["HARNESS_MODE"] = "турбо"
+        s.write_conf()
         st = s.measure(BASE)
         check("выбранный — medium", st.get("выбранный") == "medium", st.get("выбранный"))
         check("эффективный 3", st.get("эффективный") == 3, st.get("эффективный"))
@@ -1547,6 +1561,11 @@ def queued_not_offered():
         check("поданный wip не занимает место — недобор 2", size == 2, (kind, size))
         shown = s.run("--показать", "--коротко", at=BASE).stdout
         check("коротко: «ждут слияния 3» рядом с «В работе 0»", "В работе 0, ждут слияния 3" in shown, shown)
+        first = shown.splitlines()[0] if shown else ""
+        check("коротко: начало «Режим «…»: N » — его разбирает сторож", re.match(r"^Режим «[^»]*»: [0-9]+ ", first),
+              first)
+        check("коротко: ступень названа по режиму харнеса и от нагрузки",
+              "по режиму обычный, ступень от нагрузки" in first, first)
 
 
 def offered(s: Stand) -> tuple[list, list]:

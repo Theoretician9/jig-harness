@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Судья режима скорости: сколько задач карты вести одновременно (hr.speed-modes, Ч2).
 
-Владелец выбирает режим (slow/medium/fast/ultra), судья каждые 2 минуты считает
-ЭФФЕКТИВНЫЙ: выбранный, ограниченный действующими блокерами (пауза, лимит, выкат,
+Режим харнеса (HARNESS_MODE) задаёт ступень-потолок (потолок_по_режиму), судья каждые
+2 минуты считает ЭФФЕКТИВНЫЙ: эту ступень, опущенную действующими блокерами (пауза, лимит, выкат,
 ротация, мощность, авария, мало задач, файлы). Блокер с «действует: нет» в данных
 считается и пишется («не_действуют»), но потолок не режет.
 Сторож и launch-plan читают итог, а не пересчитывают: судья один.
@@ -12,7 +12,7 @@
     speed_mode.py --журнал [--за Nч]            лента событий (только чтение, состояние не нужно)
     speed_mode.py --сторожу --последний-пинок N [--предложено "id …"] [--последнее-лишнее M]
                                                 одна строка для сторожа (только чтение)
-    speed_mode.py --выбран <панель|бот|чат|руки> mode.selected, выбор_ts, полный проход
+    speed_mode.py --выбран <панель|бот|чат|руки> mode.selected (смена режима харнеса), выбор_ts, полный проход
     общий флаг   --на <ISO 8601 с поясом>       подменные часы (пробы)
 
 Коды: 0 — готово; 1 — ошибка данных или аргументов; 2 — замер упал, либо состояния
@@ -181,14 +181,23 @@ def load_data() -> dict:
     return data
 
 
-def resolve_mode(data: dict) -> tuple[str, bool]:
-    """(имя режима, знакомо ли значение). Пусто — умолчание без ошибки."""
-    raw = conf_value("SPEED_MODE").strip()
+DEFAULT_HARNESS_MODE = "обычный"
+
+
+def harness_mode(data: dict) -> tuple[str, bool]:
+    """(режим харнеса, знаком ли он данным). Нет ключа — обычный без ошибки; незнакомое — обычный с ошибкой."""
+    raw = conf_value("HARNESS_MODE").strip()
     if not raw:
-        return data["по_умолчанию"], True
-    if raw in data["режимы"]:
+        return DEFAULT_HARNESS_MODE, True
+    if raw in data["потолок_по_режиму"]:
         return raw, True
-    return data["по_умолчанию"], False
+    return DEFAULT_HARNESS_MODE, False
+
+
+def resolve_mode(data: dict) -> tuple[str, bool]:
+    """(ступень-потолок режима харнеса, знакомо ли значение HARNESS_MODE). Скорость выбирает режим, не ручка."""
+    name, known = harness_mode(data)
+    return data["потолок_по_режиму"][name], known
 
 
 def step_below(steps: list, value: int) -> int:
@@ -629,7 +638,7 @@ def short_reason(name: str, rec: dict) -> str:
 def acts(blocker_cfg: dict) -> bool:
     """Выключатель данными «действует: нет»: признак считается и пишется, потолок не режет.
 
-    Правило владельца 11.11 «включай режим средний и не снижай»: снижают только пауза и 429.
+    Какие блокеры режут — решение владельца, поэтому в данных, а не в коде.
     """
     return blocker_cfg.get("действует", "да") != "нет"
 
@@ -959,6 +968,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
         "зависимостей": snap["deps"], "битые": snap["broken"],
         "блокеры": verdict["block"], "не_действуют": verdict["muted"], "кандидаты": verdict["cand"],
         "поднят_ts": verdict["raised_at"],
+        "режим_харнеса": harness_mode(data)[0],
         "выбор_ts": to_iso(now) if chose else (prev or {}).get("выбор_ts"),
         "добор": quota, "добор_почему": quota_why, "доводить": finish_first(snap["started"], limit),
         "замер": meas["state"], "cpu_прошлый": meas["cpu"], "причина": verdict["reason"],
@@ -990,7 +1000,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
                 "блокеры": {name: rec.get("замер") or rec["причина"] for name, rec in verdict["block"].items()},
                 "не_действуют": {name: rec["причина"] for name, rec in verdict["muted"].items()},
                 "замер": meas["state"], "добор": quota, "причина": verdict["reason"]}
-        record("mode.decision", outcome, body if known else {**body, "ошибка": "незнакомый SPEED_MODE"}, now)
+        record("mode.decision", outcome, body if known else {**body, "ошибка": "незнакомый HARNESS_MODE"}, now)
     return 0
 
 
@@ -1048,7 +1058,9 @@ def show(st: dict, data: dict, short: bool) -> list:
     lines = []
     if short:
         why = "" if st["эффективный"] >= st["выбранный_задач"] else f" — {st['причина']}"
-        lines.append(f"Режим «{name}»: {tasks_word(st['выбранный_задач'])} одновременно. "
+        # Начало «Режим «…»: N » разбирает сторож (session-warden.sh, число задач режима для эскалации).
+        lines.append(f"Режим «{name}»: {tasks_word(st['выбранный_задач'])} одновременно — по режиму "
+                     f"{st.get('режим_харнеса') or DEFAULT_HARNESS_MODE}, ступень от нагрузки. "
                      f"Сейчас могу {st['эффективный']}{why}.")
         queued = st.get("ждут_слияния") or []
         waits = f", ждут слияния {len(queued)}" if queued else ""

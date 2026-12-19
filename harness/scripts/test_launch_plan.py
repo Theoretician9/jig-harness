@@ -1812,9 +1812,9 @@ def case_broken(tmp: Path) -> None:
 HACKATHON_STEPS = ["спека", "ревью_спеки", "контракт", "план", "тесты", "ревью_кода"]
 
 
-def hackathon_lines(stand: Stand, task: str, until: str | None) -> list:
-    """Строка режима и подсказка из текста решения; срок — в harness.conf стенда."""
-    stand.conf.write_text(CONF_TEXT + (f'HACKATHON_UNTIL="{until}"\n' if until else ""),
+def hackathon_lines(stand: Stand, task: str, mode: str | None) -> list:
+    """Строка режима и подсказка из текста решения; режим — HARNESS_MODE в harness.conf стенда."""
+    stand.conf.write_text(CONF_TEXT + (f'HARNESS_MODE="{mode}"\n' if mode else ""),
                           encoding="utf-8")
     _, out, err = stand.run(task)
     return [line for line in (out + err).splitlines()
@@ -1829,26 +1829,21 @@ def case_hackathon_line(tmp: Path) -> None:
     for task in ("T", "H"):
         s.pretask(task, files=[s.file(f"src/{task}.py")])
     s.write()
-    now = dt.datetime.now().astimezone().replace(microsecond=0)
-    future = (now + dt.timedelta(hours=5)).isoformat()
-    past = (now - dt.timedelta(hours=5)).isoformat()
     hint = "hackathon.py --включить-задачу T"
-    check("хакатон: режим выключен — одна строка, шаги уровня",
+    check("хакатон: режим не записан — выключен, одна строка, шаги уровня",
           ["хакатон: режим выключен; уровень задачи обычная; шаги: тесты, ревью_кода"],
           hackathon_lines(s, "T", None))
-    check("хакатон: срок истёк — выключен",
+    check("хакатон: режим обычный — выключен",
           ["хакатон: режим выключен; уровень задачи обычная; шаги: тесты, ревью_кода"],
-          hackathon_lines(s, "T", past))
-    lines = hackathon_lines(s, "T", future)
-    check("хакатон: режим включён — строка со сроком", True,
-          f"хакатон: режим включён до {future}; уровень задачи обычная; шаги: тесты, ревью_кода"
-          in lines)
+          hackathon_lines(s, "T", "обычный"))
+    lines = hackathon_lines(s, "T", "хакатон")
+    check("хакатон: режим хакатон — строка без срока", True,
+          "хакатон: режим включён; уровень задачи обычная; шаги: тесты, ревью_кода" in lines)
     check("хакатон: режим включён, задача не хакатон — подсказка включить задачу",
           True, any(hint in line for line in lines))
-    lines = hackathon_lines(s, "H", future)
+    lines = hackathon_lines(s, "H", "хакатон")
     check("хакатон: уровень хакатон — шаги без мутаций, подсказки нет",
-          [f"хакатон: режим включён до {future}; уровень задачи хакатон; шаги: "
-           + ", ".join(HACKATHON_STEPS)], lines)
+          ["хакатон: режим включён; уровень задачи хакатон; шаги: " + ", ".join(HACKATHON_STEPS)], lines)
 
 
 # ═══════════════ потолок живых от режима скорости (Ч6, спека 10.3.12) ═══════════════
@@ -1858,9 +1853,10 @@ SPEED_DATA = {
                "medium": {"задач": 3, "имя": "средний", "живых_потолок": 5},
                "fast": {"задач": 5, "имя": "быстрый", "живых_потолок": 8},
                "ultra": {"задач": 10, "имя": "ультра", "живых_потолок": 12}},
-    "живых_при_аварии": 2, "по_умолчанию": "medium", "ступени": [1, 3, 5, 10],
+    "живых_при_аварии": 2, "ступени": [1, 3, 5, 10],
     "открытый_запуск_макс_мин": 240, "старт_ждать_с": 120, "спек_ждут_владельца_максимум": 3,
     "блокеры": {"пауза": {"потолок": 0, "говорить": "нет"}, "авария": {"потолок": 1, "говорить": "да"}},
+    "потолок_по_режиму": {"хакатон": "ultra", "обычный": "ultra", "экономный": "slow"},
 }
 SPEED_MODES = {1: "slow", 3: "medium", 5: "fast", 10: "ultra"}
 
@@ -1898,7 +1894,7 @@ def speed_stand(tmp: Path, name: str, eff: int | None, wip: int = 1, age_min: fl
     projects.mkdir()
     env = {"HARNESS_PANEL_STATE": str(panel), "PANEL_STATE_DIR": str(panel),
            "SPEED_MODE_DATA": str(data), "CLAUDE_PROJECTS_DIR": str(projects),
-           "HARNESS_ACTIVE_LINE": "", "SPEED_MODE": ""}
+           "HARNESS_ACTIVE_LINE": "", "HARNESS_MODE": ""}
     return s, env
 
 

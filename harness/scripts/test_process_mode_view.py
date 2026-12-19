@@ -9,10 +9,11 @@ BACKGROUND_PROCESSES. Контракт пробы:
   • в режиме, который гасит процесс (harness_modes.gated(id) не пуст), панель и диспетчер
     показывают его погашенным РЕЖИМОМ с причиной «режим <имя>», а не «погашен
     выключателем» и не «вне выключателя» (служба проверок — тоже);
-  • обязательные задания режима и любой процесс в полном режиме — как сейчас;
-  • BACKGROUND_PROCESSES=off в полном режиме — по-прежнему «погашен выключателем»;
+  • обязательные задания режима и процесс, который режим пускает (хакатон пускает всё,
+    кроме своих «кроме_заданий»), — как сейчас;
+  • BACKGROUND_PROCESSES=off в пускающем режиме — по-прежнему «погашен выключателем»;
     off в гасящем режиме — причина режим: включённый ключ процесс не вернёт;
-  • ключа HARNESS_MODE в конфиге нет (боевой до доустановки) — как полный;
+  • ключа HARNESS_MODE в конфиге нет (боевой до доустановки) — ничего не гасится;
   • правка modes.yaml видна долгоживущей панели без перезапуска (разбор кэшируется по mtime).
 
 Список гасимых — РАЗБОРОМ: записи реестра процессов (класс фоновый, статус «работает»),
@@ -35,7 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "harness" / "config"
-LIGHT, FULL = "лёгкий", "полный"
+LIGHT, HACKATHON = "экономный", "хакатон"
 REASON = f"режим {LIGHT}"
 SWITCH_WORDS = "погашен выключателем"
 
@@ -65,7 +66,7 @@ class Stand:
         (self.logs / "process-runs.jsonl").write_text("", encoding="utf-8")
         self.conf = self.root / "harness.conf"
         (self.root / "install.conf").write_text('PROJECT_NAME="process-mode-probe"\n', encoding="utf-8")
-        self.set(FULL, "on")
+        self.set(HACKATHON, "on")
         os.environ.update({
             "HARNESS_CONF": str(self.conf), "HARNESS_INSTALL_CONF": str(self.root / "install.conf"),
             "LOG_DIR": str(self.logs), "HARNESS_LOG_DIR": str(self.logs),
@@ -102,8 +103,8 @@ def load_module(name: str, path: Path):
 
 
 def gated_ids(modes) -> dict:
-    """{запуск: [id]} записей реестра, которые лёгкий режим гасит, — разбором, не списком пробы.
-    Исключения выключателя не берутся: на них держится контроль «off — как сейчас»."""
+    """{запуск: [id]} записей реестра, которые экономный режим гасит, а хакатон пускает, — разбором,
+    не списком пробы. Исключения выключателя не берутся: на них держится контроль «off — как сейчас»."""
     import yaml
     records = json.loads((CONFIG / "process-library.json").read_text(encoding="utf-8"))["процессы"]
     switch = (yaml.safe_load((CONFIG / "process-library.yaml").read_text(encoding="utf-8")) or {}).get("выключатель")
@@ -112,7 +113,7 @@ def gated_ids(modes) -> dict:
     for record in records:
         if (record.get("класс") == "фоновый" and str(record.get("статус", "")).startswith("работ")
                 and record["id"] not in exempt):
-            if modes.gated(record["id"]):
+            if modes.gated(record["id"]) and not modes.gated(record["id"], HACKATHON):
                 found.setdefault(record["запуск"], []).append(record["id"])
     return found
 
@@ -131,32 +132,32 @@ def panel_cases(stand: Stand, cron: str, checks: str, must: str):
     stand.set(LIGHT, "on")
     cards, library = panel_view(state, vid)
     html_cron, html_checks = cards.get(cron, ({}, ""))[1], cards.get(checks, ({}, ""))[1]
-    check(f"П1 лёгкий: фоновый «{cron}» на карточке погашен режимом с причиной «{REASON}»",
+    check(f"П1 экономный: фоновый «{cron}» на карточке погашен режимом с причиной «{REASON}»",
           REASON in html_cron and SWITCH_WORDS not in html_cron and "идёт" not in html_cron,
           f"карточка: {html_cron[:240]!r}")
-    check(f"П2 лёгкий: служба проверок «{checks}» на карточке погашена режимом, не «вне выключателя»",
+    check(f"П2 экономный: служба проверок «{checks}» на карточке погашена режимом, не «вне выключателя»",
           REASON in html_checks and "вне выключателя" not in html_checks and "ключом не гасится" not in html_checks,
           f"карточка: {html_checks[:240]!r}")
     card_must = cards.get(must, ({}, ""))[0]
-    check(f"П3 лёгкий: обязательное «{must}» — идёт", card_must.get("состояние") == "идёт",
+    check(f"П3 экономный: обязательное «{must}» — идёт", card_must.get("состояние") == "идёт",
           f"состояние {card_must.get('состояние')!r}")
     states = state._process_states(library, {})
     for ident in (cron, checks):
         found = states.get(ident) or {}
-        check(f"П4 лёгкий: состояние «{ident}» — disabled с причиной «{REASON}»",
+        check(f"П4 экономный: состояние «{ident}» — disabled с причиной «{REASON}»",
               found.get("value") == "disabled" and REASON in str(found.get("why") or ""),
               f"value={found.get('value')!r} why={found.get('why')!r}")
-    stand.set(FULL, "on")
+    stand.set(HACKATHON, "on")
     cards, library = panel_view(state, vid)
     html_cron, html_checks = cards.get(cron, ({}, ""))[1], cards.get(checks, ({}, ""))[1]
-    check("П5 полный: тот же фоновый — идёт, режима в карточке нет",
+    check("П5 хакатон: тот же фоновый — идёт, режима в карточке нет",
           cards.get(cron, ({}, ""))[0].get("состояние") == "идёт" and "режим" not in html_cron,
           f"карточка: {html_cron[:200]!r}")
-    check("П6 полный: служба проверок — «вне выключателя», как сейчас", "вне выключателя" in html_checks,
+    check("П6 хакатон: служба проверок — «вне выключателя», как сейчас", "вне выключателя" in html_checks,
           f"карточка: {html_checks[:200]!r}")
-    stand.set(FULL, "off")
+    stand.set(HACKATHON, "off")
     cards, _ = panel_view(state, vid)
-    check("П7 полный + BACKGROUND_PROCESSES=off: фоновый — «погашен выключателем», как сейчас",
+    check("П7 хакатон + BACKGROUND_PROCESSES=off: фоновый — «погашен выключателем», как сейчас",
           SWITCH_WORDS in cards.get(cron, ({}, ""))[1], f"карточка: {cards.get(cron, ({}, ''))[1][:200]!r}")
     stand.set(None, "on")
     cards, library = panel_view(state, vid)
@@ -170,7 +171,7 @@ def panel_cases(stand: Stand, cron: str, checks: str, must: str):
     cards, library = panel_view(state, vid)
     html_cron = cards.get(cron, ({}, ""))[1]
     found = state._process_states(library, {}).get(cron) or {}
-    check("П9 лёгкий + off: причина — режим (ключ включат — процесс всё равно погашен)",
+    check("П9 экономный + off: причина — режим (ключ включат — процесс всё равно погашен)",
           REASON in html_cron and SWITCH_WORDS not in html_cron and REASON in str(found.get("why") or ""),
           f"карточка: {html_cron[:200]!r}; why={found.get('why')!r}")
 
@@ -189,21 +190,21 @@ def dispatcher_cases(stand: Stand, cron: str, checks: str):
     stand.set(LIGHT, "on")
     cells = dispatcher_cells(dispatcher, stand, (cron, checks))
     for ident in (cron, checks):
-        check(f"Д1 лёгкий: «{ident}» — погашен режимом с причиной «{REASON}»",
+        check(f"Д1 экономный: «{ident}» — погашен режимом с причиной «{REASON}»",
               REASON in cells[ident] and SWITCH_WORDS not in cells[ident], f"ячейка {cells[ident]!r}")
-    stand.set(FULL, "on")
+    stand.set(HACKATHON, "on")
     cells = dispatcher_cells(dispatcher, stand, (cron,))
-    check("Д2 полный: тот же фоновый — не погашен", "погашен" not in cells[cron], f"ячейка {cells[cron]!r}")
-    stand.set(FULL, "off")
+    check("Д2 хакатон: тот же фоновый — не погашен", "погашен" not in cells[cron], f"ячейка {cells[cron]!r}")
+    stand.set(HACKATHON, "off")
     cells = dispatcher_cells(dispatcher, stand, (cron,))
-    check("Д3 полный + off: «погашен выключателем», как сейчас", SWITCH_WORDS in cells[cron],
+    check("Д3 хакатон + off: «погашен выключателем», как сейчас", SWITCH_WORDS in cells[cron],
           f"ячейка {cells[cron]!r}")
     stand.set(None, "on")
     cells = dispatcher_cells(dispatcher, stand, (cron,))
     check("Д4 ключа HARNESS_MODE нет: фоновый не погашен", "погашен" not in cells[cron], f"ячейка {cells[cron]!r}")
     stand.set(LIGHT, "off")
     cells = dispatcher_cells(dispatcher, stand, (cron,))
-    check("Д5 лёгкий + off: причина — режим", REASON in cells[cron] and SWITCH_WORDS not in cells[cron],
+    check("Д5 экономный + off: причина — режим", REASON in cells[cron] and SWITCH_WORDS not in cells[cron],
           f"ячейка {cells[cron]!r}")
 
 
@@ -216,13 +217,13 @@ def cache_case(stand: Stand, modes, cron: str):
     path = stand.cfg / "modes.yaml"
     text = path.read_text(encoding="utf-8")
     anchor = "    задания: [resource-report,"
-    # якорь ищется внутри записи лёгкого: такая же строка заданий есть и у соседних режимов
+    # якорь ищется внутри записи экономного: такая же строка заданий есть и у соседних режимов
     start = text.index(f"\n  {LIGHT}:")
     cut = text.index(anchor, start)
     path.write_text(text[:cut] + f"    задания: [{cron}, resource-report," + text[cut + len(anchor):], encoding="utf-8")
     stamp = path.stat().st_mtime_ns + 2_000_000_000
     os.utime(path, ns=(stamp, stamp))
-    check(f"К1 правка modes.yaml (лёгкий пускает «{cron}») видна без перезапуска",
+    check(f"К1 правка modes.yaml (экономный пускает «{cron}») видна без перезапуска",
           text.count(anchor) >= 1 and before == REASON and modes.gated(cron) == "",
           f"якорей {text.count(anchor)}; до {before!r}, после {modes.gated(cron)!r}")
 
@@ -243,7 +244,7 @@ def main() -> int:
         cron = (found.get("крон") or [None])[0]
         checks = (found.get("служба-проверок") or [None])[0]
         must = "backup"
-        check("Г0 разбор: лёгкий гасит хоть один крон и хоть одну службу проверок, backup не гасит",
+        check("Г0 разбор: экономный гасит хоть один крон и хоть одну службу проверок, backup не гасит",
               bool(cron and checks) and not modes.gated(must), f"гасимые по запуску: {found}")
         if cron and checks:
             guarded("П", panel_cases, stand, cron, checks, must)

@@ -241,7 +241,7 @@ def plan_part_count(path, words: list) -> int:
 
 def hackathon_lines(ctx: Ctx, g: dict, task: str) -> list:
     on = hackathon.active(conf_path=ctx.conf_path)
-    mode = f"включён до {hackathon.until_text(ctx.conf_path)}" if on else "выключен"
+    mode = "включён" if on else "выключен"
     steps = ", ".join(pipeline.шаги_уровня(g["pipe_conf"], g["level"]))
     lines = [f"хакатон: режим {mode}; уровень задачи {g['level']}; шаги: {steps}"]
     if on and g["level"] != hackathon.LEVEL:

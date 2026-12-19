@@ -82,9 +82,8 @@ def build_stand():
     (WORK / "install.conf").write_text(f'LOG_DIR="{LOG_DIR}"\n', encoding="utf-8")
     guard_paths = из_текста((SOURCE / "harness" / "config" / "harness.conf")
                             .read_text(encoding="utf-8")).get("GUARD_PATHS", "").strip()
-    until = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).isoformat(timespec="seconds")
     CONF.write_text(f'GUARD_PATHS="{guard_paths}"\nAUTOMATION_LEVEL="full"\n'
-                    f'HACKATHON_UNTIL="{until}"\n', encoding="utf-8")
+                    'HARNESS_MODE="хакатон"\n', encoding="utf-8")
     (REPO / "scripts" / "hooks").mkdir(parents=True)
     for source in [*(SOURCE / "scripts").glob("*.py"), *(SOURCE / "scripts").glob("*.sh")]:
         shutil.copy2(source, REPO / "scripts" / source.name)

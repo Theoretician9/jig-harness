@@ -69,7 +69,7 @@ os.environ.update({
     "GIT_COMMITTER_NAME": "proba", "GIT_COMMITTER_EMAIL": "p@p",
 })
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_PIPELINE_DEV_MAP",
-             "HARNESS_BACKLOG_OWNER_WORD", "HACKATHON_UNTIL", "HARNESS_TASK",
+             "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE", "HARNESS_TASK",
              "HARNESS_COMMIT_LOCK_HELD", "GIT_INDEX_FILE"):
     os.environ.pop(door, None)
 

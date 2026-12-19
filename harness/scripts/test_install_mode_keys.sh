@@ -14,17 +14,17 @@
 #     во временном имени: они разные и в двух прогонах одного установщика.
 #
 # Случаи:
-#   Э  без HARNESS_MODE — строки = эталон плюс блок последнего шага (заголовок и «режим: полный»);
-#   Л  HARNESS_MODE=лёгкий — docker ставится, ПОСЛЕДНЯЯ строка шагов — harness-mode.py лёгкий,
+#   Э  без HARNESS_MODE — строки = эталон плюс блок последнего шага (заголовок и «режим: обычный»);
+#   Л  HARNESS_MODE=экономный — docker ставится, ПОСЛЕДНЯЯ строка шагов — harness-mode.py экономный,
 #      сверх эталона только суд имени (check-name) и последний шаг; ручного сверх эталона нет;
-#   С  суд имени: нет-такого и средний-черновик (modes.yaml стенда) — код ≠ 0, причина,
+#   С  суд имени: нет-такого и обычный-черновик (modes.yaml стенда) — код ≠ 0, причина,
 #      ни одной строки шагов после check-name, check-name — после заголовка шага 2;
 #   В  --resume: режим, выбранный после установки (harness.conf), не откатывается к install.conf;
 #   П  одна правда: после последнего шага (подменный harness-mode.py) konf_iz_fajla = current,
 #      и после нажатия кнопки тоже;
 #   О  вопрос (§6.4, F5): функция спросить_режим из текста установщика с подставным stdin
 #      (pty полного прогона невозможен: без --dry-run нужен root, в --dry-run без конфига
-#      вопросов нет); --dry-run без конфига — строка демо-значений несёт «режим: полный».
+#      вопросов нет); --dry-run без конфига — строка демо-значений несёт «режим: обычный».
 #
 # Ничего не ставит: только `--dry-run` со стендовым HARNESS_INSTALL_CONF под `env -i`, без root.
 # Дверь мутаций: USTANOVIT_UNDER_TEST — установщик, который судит проба.
@@ -45,7 +45,7 @@ broken() { echo "FAIL: $1 (проба сломана)"; echo "итого слу�
 t=$(mktemp -d "${TMPDIR:-/tmp}/harness-mode-install-XXXXXX"); trap 'rm -rf "$t"' EXIT
 user=$(id -un)
 
-# ── стенд: пакет-ферма ссылок, свой modes.yaml (средний — черновик), свои штампы ──
+# ── стенд: пакет-ферма ссылок, свой modes.yaml (обычный — черновик), свои штампы ──
 mkdir -p "$t/pkg/harness/config" "$t/stamps" "$t/etc/secrets" "$t/etc0" "$t/proj" "$t/stub"
 for e in "$pkg/harness"/* "$pkg/harness"/.[!.]*; do
   [ -e "$e" ] || continue
@@ -60,17 +60,17 @@ for u in "$pkg/UNIFIED" "$pkg/sluzhebnoe/UNIFIED"; do
 done
 [ -e "$t/pkg/UNIFIED" ] || broken "UNIFIED рядом с пакетом $pkg не найден"
 ln -s "$t/pkg/harness/scripts" "$t/proj/scripts"
-# Средний — черновик ТОЛЬКО на стенде: правка текстом по якорю, счёт режимов до и после.
+# Обычный — черновик ТОЛЬКО на стенде: правка текстом по якорю, счёт режимов до и после.
 python3 - "$pkg/harness/config/modes.yaml" "$t/pkg/harness/config/modes.yaml" <<'PY' || broken "modes.yaml стенда не собран"
 import sys, yaml
 text = open(sys.argv[1], encoding="utf-8").read()
 before = yaml.safe_load(text)["режимы"]
-if (before.get("средний") or {}).get("статус") != "черновик":
-    anchor = "\n  средний:\n"
-    assert text.count(anchor) == 1, "якорь «  средний:» не найден"
+if (before.get("обычный") or {}).get("статус") != "черновик":
+    anchor = "\n  обычный:\n"
+    assert text.count(anchor) == 1, "якорь «  обычный:» не найден"
     text = text.replace(anchor, anchor + "    статус: черновик\n")
 after = yaml.safe_load(text)["режимы"]
-assert sorted(after) == sorted(before) and after["средний"]["статус"] == "черновик", "режимы стенда не те"
+assert sorted(after) == sorted(before) and after["обычный"]["статус"] == "черновик", "режимы стенда не те"
 open(sys.argv[2], "w", encoding="utf-8").write(text)
 PY
 git -C "$pkg" show "$ETALON_COMMIT:USTANOVIT.sh" > "$t/etalon.sh" 2>/dev/null && [ -s "$t/etalon.sh" ] \
@@ -143,8 +143,8 @@ if mode == "etalon":
     say(at_end and not extra, "Э) сверх эталона — ровно заголовок последнего шага, в конце (перед «ОСТАЛОСЬ РУКАМИ»)"
         + ("" if at_end and not extra else f"; вставлено: {[l for _, l in ins][:4]}"))
     said = block(got, re.escape(heads[0][1].strip("= ").strip())) if len(heads) == 1 else []
-    say(any(re.match(r"^\s*режим: полный\.?\s*$", l) for l in said),
-        "Э) в блоке последнего шага строка «режим: полный»")
+    say(any(re.match(r"^\s*режим: обычный\.?\s*$", l) for l in said),
+        "Э) в блоке последнего шага строка «режим: обычный»")
     say(not [l for l in steps(got) if "harness-mode.py" in l], "Э) строк шагов с harness-mode.py нет")
 
 elif mode == "light":
@@ -152,21 +152,21 @@ elif mode == "light":
     gst = steps(got)
     say(any("install-docker.sh" in l for l in gst), "Л) строка шагов с install-docker.sh есть")
     m = LAST.match(gst[-1]) if gst else None
-    say(bool(m) and m.group(1) == "лёгкий",
-        f"Л) последняя строка шагов — «  + sudo -u {user} python3 <PROJECT_DIR>/scripts/harness-mode.py лёгкий»"
+    say(bool(m) and m.group(1) == "экономный",
+        f"Л) последняя строка шагов — «  + sudo -u {user} python3 <PROJECT_DIR>/scripts/harness-mode.py экономный»"
         + ("" if m else f"; последняя: {gst[-1] if gst else 'нет строк шагов'}"))
     other, ins = inserted(seq(ref), seq(got))
     heads = [l for _, l in ins if HEAD.match(l)]
     extra = [l for _, l in ins if STEP.match(l)]
-    unknown = [l for l in extra if not (LAST.match(l) or re.search(CHECK("лёгкий"), l))]
+    unknown = [l for l in extra if not (LAST.match(l) or re.search(CHECK("экономный"), l))]
     lasts = [l for l in extra if LAST.match(l)]
     say(not other and len(heads) == 1 and not unknown and len(lasts) == 1,
         "Л) сверх эталона — только суд имени и последний шаг (с его заголовком)"
         + ("" if not other and len(heads) == 1 and not unknown and len(lasts) == 1
            else f"; правки {other[:2]}, заголовков {len(heads)}, лишние {unknown[:3]}, последних {len(lasts)}"))
-    h2, cn = first(got, r"^=+ шаг 2 — "), first(got, CHECK("лёгкий"))
+    h2, cn = first(got, r"^=+ шаг 2 — "), first(got, CHECK("экономный"))
     say(h2 is not None and cn is not None and cn > h2,
-        f"Л) суд имени (check-name лёгкий) — после заголовка шага 2 (строки: шаг 2 {h2}, check-name {cn})")
+        f"Л) суд имени (check-name экономный) — после заголовка шага 2 (строки: шаг 2 {h2}, check-name {cn})")
     hand_ref, hand_got = block(ref, "ОСТАЛОСЬ РУКАМИ"), block(got, "ОСТАЛОСЬ РУКАМИ")
     diff = [l for l in difflib.unified_diff(hand_ref, hand_got, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
     say(bool(hand_ref) and not diff,
@@ -185,25 +185,25 @@ elif mode == "refuse":
 
 elif mode == "resume-kept":
     got = load(args[0])
-    say(not [l for l in got if "harness-mode.py лёгкий" in l],
-        "В) --resume, harness.conf «полный», install.conf «лёгкий»: строки harness-mode.py лёгкий нет")
-    say(any("режим: полный — выбран после установки, не трогаю" in l for l in got),
-        "В) --resume: сказано «режим: полный — выбран после установки, не трогаю»")
+    say(not [l for l in got if "harness-mode.py экономный" in l],
+        "В) --resume, harness.conf «обычный», install.conf «экономный»: строки harness-mode.py экономный нет")
+    say(any("режим: обычный — выбран после установки, не трогаю" in l for l in got),
+        "В) --resume: сказано «режим: обычный — выбран после установки, не трогаю»")
 
 elif mode == "resume-first":
     got = load(args[0])
     gst = steps(got)
     m = LAST.match(gst[-1]) if gst else None
-    say(bool(m) and m.group(1) == "лёгкий",
-        "В) --resume, в harness.conf ключа нет (первая установка): последняя строка шагов — harness-mode.py лёгкий")
+    say(bool(m) and m.group(1) == "экономный",
+        "В) --resume, в harness.conf ключа нет (первая установка): последняя строка шагов — harness-mode.py экономный")
 
 elif mode == "demo":
     got = load(args[0])
     i = first(got, r"dry-run: конфига нет")
     j = first(got, r"PROJECT_NAME=", i) if i is not None else None
-    say(j is not None and "режим: полный" in got[j],
-        "О) --dry-run без конфига: строка демо-значений несёт «режим: полный»"
-        + ("" if j is not None and "режим: полный" in got[j] else f"; строка: {got[j] if j is not None else 'нет'}"))
+    say(j is not None and "режим: обычный" in got[j],
+        "О) --dry-run без конфига: строка демо-значений несёт «режим: обычный»"
+        + ("" if j is not None and "режим: обычный" in got[j] else f"; строка: {got[j] if j is not None else 'нет'}"))
 PY
 )
 judge() { # режим судьи и его доводы → ok/FAIL пробы
@@ -224,15 +224,15 @@ dry "$src" "$t/plain.out" "$t/etc"
 [ "$rc" = 0 ] && ok "Э) --dry-run без HARNESS_MODE: код 0" || bad "Э) --dry-run без HARNESS_MODE: код $rc"
 judge etalon "$t/ref-plain.out" "$t/plain.out"
 
-# ── Л: HARNESS_MODE=лёгкий ──
-conf "$t/etc" "HARNESS_MODE=лёгкий"
-dry "$t/etalon.sh" "$t/ref-light.out" "$t/etc"; [ "$rc" = 0 ] || broken "эталон с HARNESS_MODE=лёгкий: код $rc"
+# ── Л: HARNESS_MODE=экономный ──
+conf "$t/etc" "HARNESS_MODE=экономный"
+dry "$t/etalon.sh" "$t/ref-light.out" "$t/etc"; [ "$rc" = 0 ] || broken "эталон с HARNESS_MODE=экономный: код $rc"
 dry "$src" "$t/light.out" "$t/etc"
-[ "$rc" = 0 ] && ok "Л) --dry-run с HARNESS_MODE=лёгкий: код 0" || bad "Л) --dry-run с HARNESS_MODE=лёгкий: код $rc"
+[ "$rc" = 0 ] && ok "Л) --dry-run с HARNESS_MODE=экономный: код 0" || bad "Л) --dry-run с HARNESS_MODE=экономный: код $rc"
 judge light "$t/ref-light.out" "$t/light.out"
 
 # ── С: суд имени ──
-for pair in "нет-такого:нет такого" "средний:черновик"; do
+for pair in "нет-такого:нет такого" "обычный:черновик"; do
   name=${pair%%:*}; word=${pair#*:}
   conf "$t/etc" "HARNESS_MODE=$name"
   dry "$src" "$t/refuse.out" "$t/etc"
@@ -241,8 +241,8 @@ for pair in "нет-такого:нет такого" "средний:черно
 done
 
 # ── В: --resume не откатывает кнопку ──
-conf "$t/etc" "HARNESS_MODE=лёгкий"
-printf 'AGENT_DEAD_MIN=15\nHARNESS_MODE="полный"\n' > "$t/etc/harness.conf"
+conf "$t/etc" "HARNESS_MODE=экономный"
+printf 'AGENT_DEAD_MIN=15\nHARNESS_MODE="обычный"\n' > "$t/etc/harness.conf"
 dry "$src" "$t/resume-kept.out" "$t/etc" --resume
 judge resume-kept "$t/resume-kept.out"
 printf 'AGENT_DEAD_MIN=15\n' > "$t/etc/harness.conf"
@@ -274,9 +274,9 @@ one_truth() { # $1 — подпись; судит konf_iz_fajla HARNESS_MODE = h
 if [ -n "$applied" ]; then
   printf 'AGENT_DEAD_MIN=15\n' > "$t/etc/harness.conf"
   python3 "$t/stub/harness-mode.py" "$t/etc/harness.conf" "$applied"
-  one_truth "после последнего шага установки ($applied)" лёгкий
-  python3 "$t/stub/harness-mode.py" "$t/etc/harness.conf" полный
-  one_truth "после кнопки «полный» (install.conf по-прежнему «лёгкий»)" полный
+  one_truth "после последнего шага установки ($applied)" экономный
+  python3 "$t/stub/harness-mode.py" "$t/etc/harness.conf" обычный
+  one_truth "после кнопки «обычный» (install.conf по-прежнему «экономный»)" обычный
 else
   bad "П) последний шаг не применяет режим (последняя строка шагов: ${last:-нет}) — одну правду судить не на чем"
 fi
@@ -307,26 +307,26 @@ ask() { # $1 — подставной stdin → asked (вывод) и prompts_n 
 conf "$t/etc" ""
 ask '\n'
 case "$asked" in
-  *"ИТОГ_РЕЖИМ=[полный]"*|*"ИТОГ_РЕЖИМ=[]"*) ok "О) ввод «» → полный" ;;
-  *) bad "О) ввод «» → ждали полный: $(tail -1 <<<"$asked")" ;;
+  *"ИТОГ_РЕЖИМ=[обычный]"*|*"ИТОГ_РЕЖИМ=[]"*) ok "О) ввод «» → обычный" ;;
+  *) bad "О) ввод «» → ждали обычный: $(tail -1 <<<"$asked")" ;;
 esac
 hint="$asked
 $(cat "$t/prompts" 2>/dev/null)"
 case "$hint" in
-  *"Pro → лёгкий"*) ok "О) подсказка вопроса содержит «Pro → лёгкий»" ;;
-  *) bad "О) в подсказке вопроса нет «Pro → лёгкий»" ;;
+  *"Pro → экономный"*) ok "О) подсказка вопроса содержит «Pro → экономный»" ;;
+  *) bad "О) в подсказке вопроса нет «Pro → экономный»" ;;
 esac
-ask 'лёгкий\n'
+ask 'экономный\n'
 case "$asked" in
-  *"ИТОГ_РЕЖИМ=[лёгкий]"*) ok "О) ввод «лёгкий» → лёгкий" ;;
-  *) bad "О) ввод «лёгкий» → $(tail -1 <<<"$asked")" ;;
+  *"ИТОГ_РЕЖИМ=[экономный]"*) ok "О) ввод «экономный» → экономный" ;;
+  *) bad "О) ввод «экономный» → $(tail -1 <<<"$asked")" ;;
 esac
-ask 'нет-такого\nлёгкий\n'
+ask 'нет-такого\nэкономный\n'
 case "$asked" in
-  *"ИТОГ_РЕЖИМ=[лёгкий]"*) [ "$prompts_n" -ge 2 ] \
-      && ok "О) ввод «нет-такого» — вопрос повторён (read $prompts_n раз), затем лёгкий" \
+  *"ИТОГ_РЕЖИМ=[экономный]"*) [ "$prompts_n" -ge 2 ] \
+      && ok "О) ввод «нет-такого» — вопрос повторён (read $prompts_n раз), затем экономный" \
       || bad "О) ввод «нет-такого»: вопрос не повторён (read $prompts_n раз)" ;;
-  *) bad "О) ввод «нет-такого», затем «лёгкий» → $(tail -1 <<<"$asked")" ;;
+  *) bad "О) ввод «нет-такого», затем «экономный» → $(tail -1 <<<"$asked")" ;;
 esac
 dry "$src" "$t/demo.out" "$t/etc0"
 judge demo "$t/demo.out"

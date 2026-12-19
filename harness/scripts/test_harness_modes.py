@@ -5,8 +5,8 @@
 Форма записи режима в harness/config/modes.yaml (её держит случай А):
     обязательные_задания: [id, …]
     режимы:
-      полный: {смысл: …}
-      лёгкий:
+      хакатон: {смысл: …, кроме_заданий: [id, …]}   # ключей нет: вход — значения образцов
+      экономный:
         смысл: …
         harness.conf: {КЛЮЧ: "значение"}           # ключи образца harness.conf
         models.yaml:  {"модели.смена": opus, …}     # путь «раздел.ключ» -> значение
@@ -49,14 +49,17 @@ RUN_BG = ROOT / "scripts" / "run-background.sh"
 INSTALL_NEW = ROOT / "scripts" / "install-new.py"
 DISPATCHER = ROOT / "scripts" / "tg-dispatcher.sh"
 
-LIGHT = "лёгкий"
-FULL = "полный"
+LIGHT = "экономный"
+# Запись без ключей: вход в неё — значения образцов пакета, задания — все, кроме своих «кроме_заданий».
+HACKATHON = "хакатон"
+# Пустой HARNESS_MODE — обычный: под этим именем уходит слепок исходного стенда.
+USUAL = "обычный"
 MODELS = {"opus", "sonnet", "haiku", "fable"}
 # Должно жить в любом режиме (спека §2 «во всех режимах», ревью Р-4).
 MUST_LIVE = {"backup", "restore-probe", "memory-commit", "update-watch", "session-warden",
              "sentinel", "limit-watch", "check-login-expiry", "heavy-queue", "claude-mem-fix",
              "process-dispatcher"}
-# Фоновые с моделью и службы проверок: в лёгком погашены (спека §2, ревью Р-3, Р-5).
+# Фоновые с моделью и службы проверок: в экономном погашены (спека §2, ревью Р-3, Р-5).
 LIGHT_OFF = {"check-builder", "checks-stream", "nightly-gates", "nightly-mutations",
              "acceptance-watch", "devmap-selfheal", "task-closer", "build-board",
              "product-health", "project-revision", "ton-watch", "self-prompt-live"}
@@ -183,16 +186,16 @@ class Stand:
 def group_a():
     print("А) данные harness/config/modes.yaml")
     data, why = modes_data()
-    check("А1 modes.yaml читается, есть режимы полный и лёгкий и непустые обязательные_задания",
-          data is not None and {FULL, LIGHT} <= set((data.get("режимы") or {}).keys())
+    check("А1 modes.yaml читается, режимы — ровно хакатон, обычный, экономный, обязательные_задания непусты",
+          data is not None and set((data.get("режимы") or {}).keys()) == {HACKATHON, USUAL, LIGHT}
           and bool(data.get("обязательные_задания")), why or "нет режима или обязательных")
     if data is None:
         for name in ("А2 id списков — из вселенной process-library.yaml + вложенные",
                      "А3 обязательные включают всё, что должно жить",
-                     "А4 лёгкий гасит фоновые с моделью и службы проверок",
-                     "А5 ключи лёгкого есть в образцах, модели из перечня",
-                     "А6 лёгкий НЕ ставит смене sonnet: модели.смена = opus",
-                     "А7 лёгкий: разбор сообщений моделью выкл, помощников 0, ступеней мелкой нет"):
+                     "А4 экономный гасит фоновые с моделью и службы проверок",
+                     "А5 ключи экономного есть в образцах, модели из перечня",
+                     "А6 экономный НЕ ставит смене sonnet: модели.смена = opus",
+                     "А7 экономный: разбор сообщений моделью выкл, помощников 0, ступеней мелкой нет"):
             check(name, False, why)
         return
     light = data["режимы"][LIGHT]
@@ -203,8 +206,8 @@ def group_a():
     missing = sorted(MUST_LIVE - set(data.get("обязательные_задания") or []))
     check("А3 обязательные включают всё, что должно жить", not missing, f"нет: {missing}")
     leaked = sorted(LIGHT_OFF & ids)
-    check("А4 лёгкий гасит фоновые с моделью и службы проверок",
-          not leaked and light.get("службы_проверок") == [], f"в списке лёгкого: {leaked}, "
+    check("А4 экономный гасит фоновые с моделью и службы проверок",
+          not leaked and light.get("службы_проверок") == [], f"в списке экономного: {leaked}, "
           f"службы_проверок={light.get('службы_проверок')!r}")
     sample = conf_values(CONFIG / "harness.conf")
     bad_keys = sorted(k for k in (light.get("harness.conf") or {}) if k not in sample)
@@ -213,20 +216,43 @@ def group_a():
                         if str(v) not in MODELS or dotted(models_cfg, k) is None)
     pipeline_cfg = load_yaml(CONFIG / "pipeline.yaml")
     bad_pipe = sorted(k for k in (light.get("pipeline.yaml") or {}) if dotted(pipeline_cfg, k) is None)
-    check("А5 ключи лёгкого есть в образцах, модели из перечня",
+    check("А5 ключи экономного есть в образцах, модели из перечня",
           bool(light.get("harness.conf")) and bool(light.get("models.yaml"))
           and not bad_keys and not bad_models and not bad_pipe,
           f"harness.conf: {bad_keys}, models.yaml: {bad_models}, pipeline.yaml: {bad_pipe}")
     shift = (light.get("models.yaml") or {}).get("модели.смена")
-    check("А6 лёгкий НЕ ставит смене sonnet: модели.смена = opus", shift == "opus",
+    check("А6 экономный НЕ ставит смене sonnet: модели.смена = opus", shift == "opus",
           f"модели.смена={shift!r} (слово владельца 26.11 17:0x)")
     pipe = light.get("pipeline.yaml") or {}
     helpers = pipe.get("помощники.мелкая") or {}
-    check("А7 лёгкий: разбор сообщений моделью выкл, помощников 0, ступеней мелкой нет",
+    check("А7 экономный: разбор сообщений моделью выкл, помощников 0, ступеней мелкой нет",
           str((light.get("harness.conf") or {}).get("MAP_FROM_MESSAGE_ENABLED")) == "0"
           and helpers.get("всего") == 0 and pipe.get("шаги.мелкая") == [],
           f"MAP_FROM_MESSAGE_ENABLED={(light.get('harness.conf') or {}).get('MAP_FROM_MESSAGE_ENABLED')!r}, "
           f"помощники.мелкая={helpers!r}, шаги.мелкая={pipe.get('шаги.мелкая')!r}")
+    group_a_hackathon(data)
+
+
+def group_a_hackathon(data: dict) -> None:
+    """Хакатон — запись без ключей и без белого списка: гасит только свои «кроме_заданий»."""
+    entry = data["режимы"].get(HACKATHON) or {}
+    denied = set(entry.get("кроме_заданий") or [])
+    keyed = [name for name in SWITCH_FILES if entry.get(name)]
+    check("А8 хакатон: ключей нет, белого списка нет, гасит ночные прогоны и мутации, обязательные не гасит",
+          bool(entry) and not keyed and "задания" not in entry
+          and {"nightly-gates", "nightly-mutations"} <= denied <= universe()
+          and not denied & set(data.get("обязательные_задания") or []),
+          f"ключи у {keyed}; задания={entry.get('задания')!r}; кроме_заданий={sorted(denied)}")
+    sys.path.insert(0, str(LIB))
+    import harness_modes
+    order = list(data["режимы"])
+    answers = {pair: harness_modes.heavier(*pair, data) for pair in
+               ((HACKATHON, LIGHT), (HACKATHON, ""), (USUAL, LIGHT), (LIGHT, HACKATHON), (USUAL, ""), (LIGHT, ""))}
+    check("А9 тяжелее: экономный < обычный < хакатон; пустой текущий — обычный",
+          order == [HACKATHON, USUAL, LIGHT] and answers == {
+              (HACKATHON, LIGHT): True, (HACKATHON, ""): True, (USUAL, LIGHT): True,
+              (LIGHT, HACKATHON): False, (USUAL, ""): False, (LIGHT, ""): False},
+          f"порядок записей {order}; ответы {answers}")
 
 
 # --- Б: переключение harness-mode.py --------------------------------------------------
@@ -252,12 +278,12 @@ def mismatches(stand: Stand, entry: dict) -> list:
 def group_b():
     print("Б) harness-mode.py: запись, слепок, возврат")
     if not MODE_PY.is_file():
-        for name in ("Б1 лёгкий пишет ключи режима и HARNESS_MODE", "Б2 комментарии целы, yaml читается",
-                     "Б3 смена после лёгкого — opus", "Б4 повтор — 0 изменений", "Б5 неизвестный режим — код 2",
-                     "Б6 --показать называет расхождения", "Б7 слепок уходящего полного записан",
-                     "Б8 полный → лёгкий → полный: файлы равны исходным",
-                     "Б9 ручная правка в лёгком переживает лёгкий → полный → лёгкий",
-                     "Б10 полный без слепка — значения образца пакета", "Б11 журнал смены режима",
+        for name in ("Б1 экономный пишет ключи режима и HARNESS_MODE", "Б2 комментарии целы, yaml читается",
+                     "Б3 смена после экономного — opus", "Б4 повтор — 0 изменений", "Б5 неизвестный режим — код 2",
+                     "Б6 --показать называет расхождения", "Б7 слепок уходящего обычного (пустой HARNESS_MODE) записан",
+                     "Б8 обычный → экономный → обычный: файлы равны исходным",
+                     "Б9 ручная правка в экономном переживает экономный → хакатон → экономный",
+                     "Б10 хакатон без слепка — значения образца пакета", "Б11 журнал смены режима",
                      B12, B13):
             check(name, False, f"нет {MODE_PY.relative_to(ROOT)}")
         return
@@ -270,7 +296,7 @@ def group_b():
         run = s.mode(LIGHT)
         entry = light_expected(s)
         bad = mismatches(s, entry)
-        check("Б1 лёгкий пишет ключи режима и HARNESS_MODE",
+        check("Б1 экономный пишет ключи режима и HARNESS_MODE",
               run.returncode == 0 and bool(entry) and not bad
               and conf_values(s.conf).get("HARNESS_MODE") == LIGHT,
               f"rc={run.returncode} {run.stderr.strip()[:200]}; {bad[:5]}; "
@@ -286,42 +312,42 @@ def group_b():
         check("Б2 комментарии целы, yaml читается", loads and after == comments,
               f"комментариев было {comments}, стало {after}")
         shift = dotted(load_yaml(s.cfg / "models.yaml"), "модели.смена")
-        check("Б3 смена после лёгкого — opus", shift == "opus", f"модели.смена={shift!r}")
+        check("Б3 смена после экономного — opus", shift == "opus", f"модели.смена={shift!r}")
         once = s.files()
         again = s.mode(LIGHT)
         check("Б4 повтор — 0 изменений", again.returncode == 0 and s.files() == once,
               f"rc={again.returncode}; изменились: {[n for n in once if once[n] != s.files()[n]]}")
         wrong = s.mode("нет-такого")
         check("Б5 неизвестный режим — код 2", wrong.returncode == 2, f"rc={wrong.returncode}")
-        s.set_conf("SPEED_MODE", "ultra")
+        s.set_conf("CTX_ROTATE_PCT", "77")
         show = s.mode(LIGHT, "--показать")
         check("Б6 --показать называет расхождения",
-              show.returncode == 0 and "SPEED_MODE" in show.stdout and conf_values(s.conf).get("SPEED_MODE") == "ultra",
+              show.returncode == 0 and "CTX_ROTATE_PCT" in show.stdout and conf_values(s.conf).get("CTX_ROTATE_PCT") == "77",
               f"rc={show.returncode}, вывод: {show.stdout.strip()[:200]!r}")
         s.mode(LIGHT)
-        snap = s.root / "panel" / "modes" / f"{FULL}.json"
+        snap = s.root / "panel" / "modes" / f"{USUAL}.json"
         try:
             snap_data = json.loads(snap.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             snap_data = None
-        check("Б7 слепок уходящего полного записан",
-              isinstance(snap_data, dict) and "SPEED_MODE" in json.dumps(snap_data, ensure_ascii=False)
+        check("Б7 слепок уходящего обычного (пустой HARNESS_MODE) записан",
+              isinstance(snap_data, dict) and "CTX_ROTATE_PCT" in json.dumps(snap_data, ensure_ascii=False)
               and "модели.смена" in json.dumps(snap_data, ensure_ascii=False),
               f"{snap}: {str(snap_data)[:160]!r}")
-        back = s.mode(FULL)
+        back = s.mode(USUAL)
         now = s.files()
         diff = [n for n in before if n != "harness.conf" and before[n] != now[n]]
         conf_before = {k: v for k, v in conf_values_text(before["harness.conf"]).items() if k != "HARNESS_MODE"}
         conf_now = {k: v for k, v in conf_values(s.conf).items() if k != "HARNESS_MODE"}
         conf_diff = sorted(k for k in set(conf_before) | set(conf_now) if conf_before.get(k) != conf_now.get(k))
-        check("Б8 полный → лёгкий → полный: файлы равны исходным",
+        check("Б8 обычный → экономный → обычный: файлы равны исходным",
               back.returncode == 0 and not diff and not conf_diff,
               f"rc={back.returncode}; разные файлы {diff}; ключи harness.conf {conf_diff[:6]}")
         s.mode(LIGHT)
         s.set_conf("CTX_ROTATE_PCT", "55")
-        s.mode(FULL)
+        s.mode(HACKATHON)
         s.mode(LIGHT)
-        check("Б9 ручная правка в лёгком переживает лёгкий → полный → лёгкий",
+        check("Б9 ручная правка в экономном переживает экономный → хакатон → экономный",
               conf_values(s.conf).get("CTX_ROTATE_PCT") == "55",
               f"CTX_ROTATE_PCT={conf_values(s.conf).get('CTX_ROTATE_PCT')!r}")
         log = s.root / "log" / "mode-changes.jsonl"
@@ -336,14 +362,14 @@ def group_b():
         shutil.rmtree(s.root / "panel" / "modes", ignore_errors=True)
         shutil.rmtree(s.root / "state" / "modes", ignore_errors=True)
         s.set_conf("HARNESS_MODE", LIGHT)
-        back = s.mode(FULL)
+        back = s.mode(HACKATHON)
         pkg_models = (s.pkg_cfg / "models.yaml").read_bytes()
         pkg_pipe = (s.pkg_cfg / "pipeline.yaml").read_bytes()
         conf_now = conf_values(s.conf)
         pkg_conf = conf_values(s.pkg_cfg / "harness.conf")
         keys = list((light_expected(s).get("harness.conf") or {}).keys())
         wrong = [k for k in keys if conf_now.get(k) != pkg_conf.get(k)]
-        check("Б10 полный без слепка — значения образца пакета",
+        check("Б10 хакатон без слепка — значения образца пакета",
               back.returncode == 0 and (s.cfg / "models.yaml").read_bytes() == pkg_models
               and (s.cfg / "pipeline.yaml").read_bytes() == pkg_pipe and bool(keys) and not wrong,
               f"rc={back.returncode}; ключи не по образцу: {wrong[:6]}")
@@ -364,7 +390,7 @@ def group_b_state_and_dispatcher():
     try:
         state.chmod(0o555)
         run = s.mode(LIGHT)
-        snap = s.root / "panel" / "modes" / f"{FULL}.json"
+        snap = s.root / "panel" / "modes" / f"{USUAL}.json"
         check(B12, run.returncode == 0 and snap.is_file() and not (state / "modes").exists(),
               f"rc={run.returncode} {run.stderr.strip()[-200:]!r}; слепок {snap} есть={snap.is_file()}")
     finally:
@@ -416,11 +442,11 @@ def group_c():
         s.set_conf("HARNESS_MODE", LIGHT)
         off = {pid: allowed(s, pid) for pid in sorted(LIGHT_OFF)}
         lit = [pid for pid, rc in off.items() if rc != 1]
-        check("В1 лёгкий гасит фоновые с моделью (включая службу проверок nightly-gates)",
+        check("В1 экономный гасит фоновые с моделью (включая службу проверок nightly-gates)",
               not lit, f"не погашены (rc≠1): {lit}")
         on = {pid: allowed(s, pid) for pid in must}
         dark = [pid for pid, rc in on.items() if rc != 0]
-        check("В2 лёгкий не гасит обязательные (список разбором modes.yaml)",
+        check("В2 экономный не гасит обязательные (список разбором modes.yaml)",
               bool(must) and not dark, why or (f"погашены: {dark}" if dark else "список пуст"))
         run = subprocess.run(["bash", str(RUN_BG), "check-builder", "--", "true"], env=s.env(),
                              capture_output=True, text=True, timeout=60)
@@ -429,9 +455,12 @@ def group_c():
         check("В3 погашенный режимом запуск — process.skip с причиной режима",
               run.returncode == 0 and "process.skip" in text and LIGHT in text,
               f"rc={run.returncode}; журнал: {text.strip()[-200:]!r}")
-        s.set_conf("HARNESS_MODE", FULL)
-        full = {pid: allowed(s, pid) for pid in ("check-builder", "nightly-gates", "self-prompt-live")}
-        check("В4 полный — как сейчас", set(full.values()) == {0}, f"{full}")
+        s.set_conf("HARNESS_MODE", HACKATHON)
+        full = {pid: allowed(s, pid) for pid in ("check-builder", "nightly-gates", "nightly-mutations",
+                                                  "release-train", "self-prompt-live")}
+        check("В4 хакатон: ночные прогоны и мутации погашены, прочее (поезд, строитель) идёт",
+              full == {"check-builder": 0, "nightly-gates": 1, "nightly-mutations": 1, "release-train": 0,
+                       "self-prompt-live": 0}, f"{full}")
         s.set_conf("HARNESS_MODE", LIGHT)
         s.set_conf("BACKGROUND_PROCESSES", "off")
         check("В5 BACKGROUND_PROCESSES=off по-прежнему гасит не-исключения, исключения живут",
@@ -469,7 +498,7 @@ def group_d():
     print("Г) install-new.py уважает режим")
     data, why = modes_data()
     light = ((data or {}).get("режимы") or {}).get(LIGHT) or {}
-    for mode, expect_applied in ((LIGHT, False), (FULL, True)):
+    for mode, expect_applied in ((LIGHT, False), (HACKATHON, True)):
         s = Stand()
         try:
             s.set_conf("HARNESS_MODE", mode)
@@ -481,11 +510,11 @@ def group_d():
             inserted = dotted(load_yaml(models), "модели.безопасность")
             done = json.loads(journal.read_text(encoding="utf-8")) if journal.is_file() else {}
             if expect_applied:
-                check("Г1 полный: модель-безопасность вписывается и ложится в журнал (как сейчас)",
+                check("Г1 хакатон (ключей моделей нет): модель-безопасность вписывается и ложится в журнал",
                       inserted == "opus" and "модель-безопасность" in done,
                       f"rc={run.returncode} {run.stderr.strip()[-160:]}; безопасность={inserted!r}; журнал={list(done)}")
             else:
-                check("Г2 лёгкий: правка ключа режима пропущена и НЕ ложится в журнал доставленных",
+                check("Г2 экономный: правка ключа режима пропущена и НЕ ложится в журнал доставленных",
                       data is not None and "модели.безопасность" in (light.get("models.yaml") or {})
                       and inserted is None and "модель-безопасность" not in done
                       and "пропущено режимом" in (run.stdout + run.stderr),
@@ -506,7 +535,7 @@ def group_d():
         run = install_new(s, "live", str(s.root), str(journal), "шаг-безопасность-2026-10")
         called = trace.read_text(encoding="utf-8") if trace.is_file() else ""
         done = json.loads(journal.read_text(encoding="utf-8")) if journal.is_file() else {}
-        check("Г3 лёгкий: шаг-безопасность (write-step … включить) не зовётся и не ложится в журнал",
+        check("Г3 экономный: шаг-безопасность (write-step … включить) не зовётся и не ложится в журнал",
               "мелкая" not in called and "шаг-безопасность-2026-10" not in done,
               f"rc={run.returncode}; write-step звали: {called.strip()!r}; журнал={list(done)}")
     finally:
@@ -527,7 +556,7 @@ def group_d():
             out = json.loads(run.stdout)
         except ValueError:
             out = {"names": ["?"], "text": ""}
-        check("Г4 лёгкий: обновить_значения не уводит ключ режима за новым образцом",
+        check("Г4 экономный: обновить_значения не уводит ключ режима за новым образцом",
               bool(key) and key not in out["names"] and f'{key}="{value}"' in out["text"],
               why or f"ключ {key!r}: names={out['names']}; rc={run.returncode} {run.stderr.strip()[-120:]}")
     finally:
@@ -587,7 +616,6 @@ def group_e():
 
 
 # --- ядро режимов (план 2026-12-01-harness-modes-standard, Task 1): Ж … Р ---------------
-MIDDLE = "средний"
 LIB = ROOT / "scripts" / "lib"
 LIBRARY_JSON = CONFIG / "process-library.json"
 # Метка «роли» механизма на стенде: по ней видно, что «зачем» строки взято из механизма.
@@ -694,7 +722,7 @@ def group_zh():
           "фоновых записей нет")
     s = CoreStand()
     try:
-        for mode in (LIGHT, MIDDLE):
+        for mode in (LIGHT, USUAL, HACKATHON):
             s.set_conf("HARNESS_MODE", mode)
             answers, why = s.core("decide", mode, *ids)
             split = sorted(i for i, (gate, ok) in (answers or {}).items() if (gate == "") != bool(ok))
@@ -706,9 +734,11 @@ def group_zh():
                             if answers is None or (rc == 0) != bool((answers.get(pid) or [None, None])[1]))
             check(f"Ж2 {mode}: run-background.sh --разрешён = allowed (check-builder, nightly-gates, backup)",
                   answers is not None and not differ, why or f"расходятся: {differ}; обёртка {wrapper}")
-        pic, why = s.picture(FULL)
-        check("Ж3 полный: picture()['выключено'] == []", pic is not None and pic.get("выключено") == [],
-              why or f"выключено: {str((pic or {}).get('выключено'))[:200]}")
+        pic, why = s.picture(HACKATHON)
+        denied = set((mode_entries().get(HACKATHON) or {}).get("кроме_заданий") or []) & set(ids)
+        check("Ж3 хакатон: picture()['выключено'] — ровно его «кроме_заданий» (ночные прогоны среди них)",
+              pic is not None and {"nightly-gates", "nightly-mutations"} <= denied and off_ids(pic) == denied,
+              why or f"выключено: {sorted(off_ids(pic))[:12]}; кроме_заданий: {sorted(denied)}")
     finally:
         s.cleanup()
 
@@ -754,10 +784,10 @@ def group_z():
     s = CoreStand()
     try:
         s.mode(LIGHT)
-        (s.root / "panel" / "modes" / f"{MIDDLE}.json").unlink(missing_ok=True)
-        run = s.mode(MIDDLE)
-        bad, orphan = target_mismatches(s, MIDDLE)
-        check("З1 лёгкий → средний без слепка: ключи записи — как в записи, прочие — образец пакета",
+        (s.root / "panel" / "modes" / f"{USUAL}.json").unlink(missing_ok=True)
+        run = s.mode(USUAL)
+        bad, orphan = target_mismatches(s, USUAL)
+        check("З1 экономный → обычный без слепка: ключи записи — как в записи, прочие — образец пакета",
               run.returncode == 0 and not bad, f"rc={run.returncode} {run.stderr.strip()[-160:]}; {bad[:6]}")
         check("З2 нет ключей без цели (ни в записи, ни в образце)", run.returncode == 0 and not orphan,
               f"rc={run.returncode}; без цели: {orphan[:8]}")
@@ -789,7 +819,7 @@ def group_i():
         lines = run.stdout.splitlines()
         rows = [l for l in lines[1:] if any(names_word(l, pid) for pid in off)]
         unnamed = [pid for pid in off if not any(names_word(l, pid) for l in lines[1:])]
-        check("И1 первая строка «режим: лёгкий», код 0",
+        check("И1 первая строка «режим: экономный», код 0",
               run.returncode == 0 and lines[:1] == [f"режим: {LIGHT}"],
               f"rc={run.returncode}; {(run.stdout + run.stderr).strip()[-200:]!r}")
         check("И2 строк выключенного = len(picture()['выключено']), каждое id названо",
@@ -809,17 +839,17 @@ def group_k():
         before = allowed(s, "check-builder")
         run = s.mode("--подключить", "check-builder")
         after = allowed(s, "check-builder")
-        check("К1 лёгкий: --подключить check-builder — разрешён (до — погашен)",
+        check("К1 экономный: --подключить check-builder — разрешён (до — погашен)",
               before == 1 and run.returncode == 0 and after == 0,
               f"до rc={before}, после rc={after}; подключить rc={run.returncode} {run.stderr.strip()[-160:]}")
-        s.mode(FULL)
+        s.mode(HACKATHON)
         s.mode(LIGHT)
         again = allowed(s, "check-builder")
-        check("К2 лёгкий → полный → лёгкий: check-builder по-прежнему подключён", after == 0 and again == 0,
+        check("К2 экономный → хакатон → экономный: check-builder по-прежнему подключён", after == 0 and again == 0,
               f"rc={again}, MODE_EXTRA_JOBS={s.conf_key('MODE_EXTRA_JOBS')!r}")
-        (s.root / "panel" / "modes" / f"{MIDDLE}.json").unlink(missing_ok=True)
-        to_middle = s.mode(MIDDLE)
-        check("К3 лёгкий → средний без слепка: MODE_EXTRA_JOBS пуст",
+        (s.root / "panel" / "modes" / f"{USUAL}.json").unlink(missing_ok=True)
+        to_middle = s.mode(USUAL)
+        check("К3 экономный → обычный без слепка: MODE_EXTRA_JOBS пуст",
               after == 0 and to_middle.returncode == 0 and s.conf_key("MODE_EXTRA_JOBS") == "",
               f"rc={to_middle.returncode} {to_middle.stderr.strip()[-120:]}; "
               f"MODE_EXTRA_JOBS={s.conf_key('MODE_EXTRA_JOBS')!r}")
@@ -832,18 +862,18 @@ def group_k():
 
 
 def group_k_old_snapshot():
-    # Слепок, снятый до ключа подключённого: подключённое лёгкого не должно переехать с ним.
+    # Слепок, снятый до ключа подключённого: подключённое экономного не должно переехать с ним.
     s = CoreStand()
     try:
         s.mode(LIGHT)
         joined = s.mode("--подключить", "check-builder")
-        entry = mode_entries(s.cfg / "modes.yaml").get(MIDDLE) or {}
+        entry = mode_entries(s.cfg / "modes.yaml").get(USUAL) or {}
         old = {name: {k: v for k, v in (entry.get(name) or {}).items() if k != "MODE_EXTRA_JOBS"}
                for name in SWITCH_FILES}
-        snap = s.root / "panel" / "modes" / f"{MIDDLE}.json"
+        snap = s.root / "panel" / "modes" / f"{USUAL}.json"
         snap.parent.mkdir(parents=True, exist_ok=True)
         snap.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
-        run = s.mode(MIDDLE)
+        run = s.mode(USUAL)
         check("К5 слепок старого вида без MODE_EXTRA_JOBS: подключённое не переезжает, ключ = \"\"",
               joined.returncode == 0 and run.returncode == 0 and s.conf_key("MODE_EXTRA_JOBS") == "",
               f"подключить rc={joined.returncode}; смена rc={run.returncode} {run.stderr.strip()[-120:]}; "
@@ -863,14 +893,14 @@ def group_l():
     try:
         s.set_conf("LIVE_MAP_ENABLED", "1")
         seen = []
-        for mode in (FULL, LIGHT, FULL):
+        for mode in (HACKATHON, LIGHT, HACKATHON):
             s.drop_snapshots()
             run = s.mode(mode)
             seen.append((mode, run.returncode, s.conf_key("LIVE_MAP_ENABLED")))
-        check("Л2 полный → лёгкий → полный без слепков: LIVE_MAP_ENABLED = \"1\" на каждом шаге",
+        check("Л2 хакатон → экономный → хакатон без слепков: LIVE_MAP_ENABLED = \"1\" на каждом шаге",
               all(rc == 0 and value == "1" for _, rc, value in seen), f"(режим, rc, значение): {seen}")
         rcs = {}
-        for mode in (FULL, LIGHT, MIDDLE):
+        for mode in (HACKATHON, LIGHT, USUAL):
             s.set_conf("HARNESS_MODE", mode)
             rcs[mode] = allowed(s, "live-map")
         check("Л3 --разрешён live-map → 0 в каждом режиме", set(rcs.values()) == {0}, f"{rcs}")
@@ -892,43 +922,47 @@ def group_l_old_snapshot(s: CoreStand) -> None:
     old_snapshot(LIGHT)
     to_light = s.mode(LIGHT)
     kept_light = s.conf_key("LIVE_MAP_ENABLED")
-    old_snapshot(FULL)
-    show = s.mode(FULL, "--показать")
-    to_full = s.mode(FULL)
-    check("Л4 слепок старого вида с LIVE_MAP_ENABLED=\"0\": вход в лёгкий и полный оставляет \"1\", --показать — код 0",
+    old_snapshot(HACKATHON)
+    show = s.mode(HACKATHON, "--показать")
+    to_full = s.mode(HACKATHON)
+    check("Л4 слепок старого вида с LIVE_MAP_ENABLED=\"0\": вход в экономный и хакатон оставляет \"1\", --показать — код 0",
           to_light.returncode == 0 and to_full.returncode == 0 and show.returncode == 0
           and kept_light == "1" and s.conf_key("LIVE_MAP_ENABLED") == "1",
-          f"rc: лёгкий {to_light.returncode}, показать {show.returncode}, полный {to_full.returncode}; "
-          f"значение после лёгкого {kept_light!r}, после полного {s.conf_key('LIVE_MAP_ENABLED')!r}; "
+          f"rc: экономный {to_light.returncode}, показать {show.returncode}, хакатон {to_full.returncode}; "
+          f"значение после экономного {kept_light!r}, после хакатона {s.conf_key('LIVE_MAP_ENABLED')!r}; "
           f"{show.stderr.strip()[-120:]}")
 
 
-# --- М: средний и «зачем» ---------------------------------------------------------------
+# --- М: обычный и «зачем» ---------------------------------------------------------------
 def map_object_ids() -> set:
     return {o.get("id") for o in load_yaml(CONFIG / "live-map.yaml").get("объекты") or []}
 
 
 def group_m():
-    print("М) средний: данные; смена opus; карта_серым; «зачем» правилом панели")
+    print("М) обычный: данные; смена opus; карта_серым; «зачем» правилом панели")
     entries = mode_entries()
-    middle = entries.get(MIDDLE) or {}
-    check("М1 средний есть и не черновик", bool(middle) and middle.get("статус") != "черновик"
-          and bool(middle.get("задания")), f"запись: {str(middle)[:120]!r}")
-    jobs = {j.get("имя") for j in load_yaml(CONFIG / "system-jobs.yaml").get("задания") or []}
-    library = {r.get("id") for r in json.loads(LIBRARY_JSON.read_text(encoding="utf-8"))["процессы"]}
-    names = [str(j).lstrip("+") for j in middle.get("задания") or []]
-    lost = sorted(n for n in names if n not in jobs or n not in library)
-    check("М2 каждое имя заданий среднего — в system-jobs.yaml и process-library.json",
-          bool(names) and not lost, f"нет: {lost}" if lost else "заданий нет")
+    middle = entries.get(USUAL) or {}
+    # Обычный без белого списка (решение управляющего): перенос полный → обычный не гасит на
+    # копиях фоновые, которые полный пускал (release-train, master-gates, merge-queue-duty…).
+    check("М1 обычный есть, не черновик и без белого списка заданий",
+          bool(middle) and middle.get("статус") != "черновик" and "задания" not in middle
+          and not middle.get("кроме_заданий"), f"запись: {str(middle)[:120]!r}")
+    sys.path.insert(0, str(LIB))
+    import harness_modes
+    library = [r.get("id") for r in json.loads(LIBRARY_JSON.read_text(encoding="utf-8"))["процессы"]
+               if r.get("класс") == "фоновый"]
+    shut = sorted(j for j in library if j and not harness_modes.allowed(j, USUAL, load_yaml(MODES), set()))
+    check("М2 обычный пускает каждое фоновое задание библиотеки",
+          bool(library) and not shut, f"погашено: {shut[:8]}" if shut else "фоновых нет")
     sample = conf_values(CONFIG / "harness.conf")
     docs = {n: load_yaml(CONFIG / n) for n in ("models.yaml", "pipeline.yaml")}
     alien = [f"harness.conf:{k}" for k in middle.get("harness.conf") or {} if k not in sample]
     alien += [f"{n}:{k}" for n in docs for k in middle.get(n) or {} if dotted(docs[n], k) is None]
-    check("М3 каждый ключ записи среднего есть в своём образце",
+    check("М3 каждый ключ записи обычного есть в своём образце",
           bool(middle.get("harness.conf")) and not alien, f"нет в образце: {alien[:8]}")
     shifts = {m: ((e or {}).get("models.yaml") or {}).get("модели.смена")
-              for m, e in entries.items() if m != FULL}
-    check("М4 модели.смена = opus в записи каждого не-полного режима",
+              for m, e in entries.items() if m != HACKATHON}
+    check("М4 модели.смена = opus в записи каждого режима с ключами (кроме хакатона)",
           bool(shifts) and set(shifts.values()) == {"opus"}, f"{shifts}")
     ids = map_object_ids()
     grey = {m: list((e or {}).get("карта_серым") or []) for m, e in entries.items()}
@@ -937,9 +971,9 @@ def group_m():
     light_has = "карта_серым" in (entries.get(LIGHT) or {})
     check("М5 карта_серым ⊆ объектов live-map.yaml, «checks» серым нет ни в одном режиме",
           bool(ids) and light_has and not stray and not checks_grey,
-          f"чужие: {stray}; checks у {checks_grey}; у лёгкого поле есть: {light_has}")
-    share = [m for m in (LIGHT, MIDDLE) if not (entries.get(m) or {}).get("доля_недели_pro")]
-    check("М6 доля_недели_pro есть у лёгкого и среднего", not share, f"нет у: {share}")
+          f"чужие: {stray}; checks у {checks_grey}; у экономного поле есть: {light_has}")
+    share = [m for m in (LIGHT, USUAL) if not (entries.get(m) or {}).get("доля_недели_pro")]
+    check("М6 доля_недели_pro есть у экономного и обычного", not share, f"нет у: {share}")
     group_m_why()
 
 
@@ -995,7 +1029,7 @@ def py_literals(path: Path, text: str) -> list:
         tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
     except (tokenize.TokenError, SyntaxError):
         return [f"{path.relative_to(ROOT)}: не разбирается"]
-    kinds = {tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    kinds = {tokenize.STRING, getattr(tokenize, "FSTRING_USUAL", tokenize.STRING)}
     hits = []
     for tok in tokens:
         if tok.type not in kinds:
@@ -1032,7 +1066,7 @@ def code_files() -> list:
 
 
 def drop_light_job(text: str, job: str) -> str:
-    """Задание убрано из списка «задания» лёгкого — текстом, в пределах записи лёгкого."""
+    """Задание убрано из списка «задания» экономного — текстом, в пределах записи экономного."""
     lines = text.splitlines(keepends=True)
     start = next((i for i, l in enumerate(lines) if l.rstrip() == f"  {LIGHT}:"), None)
     if start is None:
@@ -1075,7 +1109,7 @@ def group_n():
                   and job in ((mode_entries().get(LIGHT) or {}).get("задания") or []))
         rc_after = allowed(s, job)
         pic_after, why_after = s.picture(LIGHT)
-        check("Н3 мутация копии modes.yaml (resource-report из лёгкого) меняет обёртку и picture() одинаково",
+        check("Н3 мутация копии modes.yaml (resource-report из экономного) меняет обёртку и picture() одинаково",
               landed and rc_before == 0 and rc_after == 1 and pic_before is not None and pic_after is not None
               and job not in off_ids(pic_before) and job in off_ids(pic_after),
               why_before or why_after or f"мутация легла: {landed}; обёртка {rc_before}→{rc_after}; "
@@ -1110,21 +1144,23 @@ def group_o():
     print("О) весть: одна на смену, ноль на повтор и --показать")
     s = CoreStand()
     try:
-        s.set_conf("HARNESS_MODE", FULL)
+        s.set_conf("HARNESS_MODE", HACKATHON)
         run = s.mode(LIGHT)
         sent = s.messages()
         pic, why = s.picture(LIGHT)
         found = re.search(r"выключилось:\s*(\d+)", sent[0]) if len(sent) == 1 else None
-        count = len(off_ids(pic))
-        check("О1 полный → лёгкий: ровно одно сообщение «Режим: полный → лёгкий.»",
-              run.returncode == 0 and len(sent) == 1 and sent[0].startswith(f"Режим: {FULL} → {LIGHT}."),
+        source, why_source = s.picture(HACKATHON)
+        count = len(off_ids(pic) - off_ids(source))
+        check("О1 хакатон → экономный: ровно одно сообщение «Режим: хакатон → экономный.»",
+              run.returncode == 0 and len(sent) == 1 and sent[0].startswith(f"Режим: {HACKATHON} → {LIGHT}."),
               f"rc={run.returncode}; сообщений {len(sent)}: {[m[:80] for m in sent]}")
-        check("О2 выключилось M = len(picture('лёгкий')['выключено'])",
-              pic is not None and count > 0 and found is not None and int(found.group(1)) == count,
-              why or f"в вести {found.group(1) if found else None}, в картине {count}")
+        check("О2 выключилось M = выключенное экономным минус выключенное хакатоном (картины)",
+              pic is not None and source is not None and count > 0 and found is not None
+              and int(found.group(1)) == count,
+              why or why_source or f"в вести {found.group(1) if found else None}, в картине {count}")
         s.mode(LIGHT)
         s.mode(LIGHT, "--показать")
-        check("О3 повтор лёгкого и --показать — ноль новых сообщений",
+        check("О3 повтор экономного и --показать — ноль новых сообщений",
               len(sent) == 1 and len(s.messages()) == len(sent),
               f"после смены {len(sent)}, после повтора и показа {len(s.messages())}")
     finally:
@@ -1133,14 +1169,14 @@ def group_o():
 
 # --- П: команды установщика (F4) -------------------------------------------------------
 def force_middle_draft(path: Path) -> bool:
-    """Средний на копии — черновик (вставка строки по якорю); True, если так и читается."""
-    if (mode_entries(path).get(MIDDLE) or {}).get("статус") != "черновик":
+    """Обычный на копии — черновик (вставка строки по якорю); True, если так и читается."""
+    if (mode_entries(path).get(USUAL) or {}).get("статус") != "черновик":
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        at = next((i for i, l in enumerate(lines) if l.rstrip() == f"  {MIDDLE}:"), None)
+        at = next((i for i, l in enumerate(lines) if l.rstrip() == f"  {USUAL}:"), None)
         if at is not None:
             lines.insert(at + 1, "    статус: черновик\n")
             path.write_text("".join(lines), encoding="utf-8")
-    return (mode_entries(path).get(MIDDLE) or {}).get("статус") == "черновик"
+    return (mode_entries(path).get(USUAL) or {}).get("статус") == "черновик"
 
 
 def group_p():
@@ -1158,16 +1194,16 @@ def group_p():
             return subprocess.run([sys.executable, "-I", str(lib / "harness_modes.py"), *args],
                                   env=s.env(HARNESS_MODES=str(path)), capture_output=True, text=True,
                                   timeout=60, cwd=str(s.root))
-        runs = {name: call("check-name", name) for name in (LIGHT, "нет-такого", MIDDLE)}
+        runs = {name: call("check-name", name) for name in (LIGHT, "нет-такого", USUAL)}
         codes = {name: run.returncode for name, run in runs.items()}
-        check("П1 check-name: лёгкий → 0, нет-такого → 2, средний-черновик → 3",
-              draft and codes == {LIGHT: 0, "нет-такого": 2, MIDDLE: 3},
+        check("П1 check-name: экономный → 0, нет-такого → 2, обычный-черновик → 3",
+              draft and codes == {LIGHT: 0, "нет-такого": 2, USUAL: 3},
               f"черновик на стенде: {draft}; коды {codes}; {runs[LIGHT].stderr.strip()[-120:]!r}")
         s.drop_conf("HARNESS_MODE")
         empty = call("current")
         s.set_conf("HARNESS_MODE", LIGHT)
         light = call("current")
-        check("П2 current: без ключа — пустая строка, с HARNESS_MODE=\"лёгкий\" — «лёгкий»",
+        check("П2 current: без ключа — пустая строка, с HARNESS_MODE=\"экономный\" — «экономный»",
               empty.returncode == 0 and empty.stdout.strip() == "" and light.returncode == 0
               and light.stdout.strip() == LIGHT,
               f"без ключа rc={empty.returncode} {empty.stdout!r} {empty.stderr.strip()[-100:]!r}; "
@@ -1198,10 +1234,10 @@ def shift_walk(s: CoreStand) -> list:
         run = s.mode(mode)
         seen.append((name, run.returncode, dotted(load_yaml(s.cfg / "models.yaml"), "модели.смена")))
     s.mode(LIGHT)
-    step("лёгкий → полный без слепка", FULL, True)
-    step("полный → средний без слепка", MIDDLE, True)
-    step("средний → лёгкий", LIGHT, False)
-    for mode in (FULL, MIDDLE, LIGHT):
+    step("экономный → хакатон без слепка", HACKATHON, True)
+    step("хакатон → обычный без слепка", USUAL, True)
+    step("обычный → экономный", LIGHT, False)
+    for mode in (HACKATHON, USUAL, LIGHT):
         step(f"вход в {mode} без слепков", mode, True)
     return seen
 
@@ -1216,7 +1252,7 @@ def stand_with_shift(pkg_models: Path, shift: str) -> tuple:
 
 
 def group_r():
-    print("Р) смена — opus в каждом режиме, включая полный без слепка")
+    print("Р) смена — opus в каждом режиме, включая хакатон без слепка")
     pkg = package_dir()
     pkg_models = pkg / "harness" / "config" / "models.yaml"
     sample = dotted(load_yaml(pkg_models), "модели.смена") if pkg_models.is_file() else None
@@ -1240,7 +1276,7 @@ def group_r():
     s, landed = stand_with_shift(pkg_models, "sonnet")
     try:
         seen = shift_walk(s)
-        check("Р4 контроль глаза: образец стенда «смена: sonnet» — после полного без слепка проба видит не-opus",
+        check("Р4 контроль глаза: образец стенда «смена: sonnet» — после хакатона без слепка проба видит не-opus",
               landed and any(shift != "opus" for _, _, shift in seen), f"образец лёг: {landed}; {seen}")
     finally:
         s.cleanup()
@@ -1288,9 +1324,9 @@ def group_s():
         saved = save_samples(s)
         hide_package(s)
         s.drop_snapshots()
-        run = s.mode(MIDDLE)
-        bad, orphan = target_mismatches(s, MIDDLE)
-        check("С1 пакет скрыт, образцы сохранены — лёгкий → средний без слепка: образцы пакета по всем ключам",
+        run = s.mode(USUAL)
+        bad, orphan = target_mismatches(s, USUAL)
+        check("С1 пакет скрыт, образцы сохранены — экономный → обычный без слепка: образцы пакета по всем ключам",
               saved.returncode == 0 and run.returncode == 0 and not bad and not orphan,
               f"save-samples rc={saved.returncode} {saved.stderr.strip()[-120:]}; смена rc={run.returncode} "
               f"{run.stderr.strip()[-200:]}; {bad[:4]} без цели {orphan[:4]}")
@@ -1303,7 +1339,7 @@ def group_s():
         hide_package(s)
         s.drop_snapshots()
         before = s.files()
-        run = s.mode(MIDDLE)
+        run = s.mode(USUAL)
         check("С2 пакет скрыт и образцов нет — отказ с путём к починке, файлы не тронуты",
               run.returncode != 0 and "save-samples" in run.stderr and "Traceback" not in run.stderr
               and s.files() == before,
@@ -1345,7 +1381,7 @@ def group_s():
 def poisoned_switch(s: CoreStand, poison) -> tuple:
     """(rc, stderr, тронуты ли файлы, исполнилась ли подстановка при source конфига)."""
     before = s.files()
-    run = s.mode(FULL)
+    run = s.mode(HACKATHON)
     subprocess.run(["bash", "-c", 'source "$1" >/dev/null 2>&1', "_", str(s.conf)],
                    env=s.env(), capture_output=True, timeout=60, cwd=str(s.root))
     return run.returncode, run.stderr, s.files() != before, poison.exists()
@@ -1353,7 +1389,7 @@ def poisoned_switch(s: CoreStand, poison) -> tuple:
 
 def group_t():
     print("Т) значение ключа из образцов/слепка: форма проверена до записи, подстановка не исполнится")
-    for case, place in (("Т1 слепок modes/полный.json", "слепок"), ("Т2 образцы-режимов.json", "образцы")):
+    for case, place in (("Т1 слепок modes/хакатон.json", "слепок"), ("Т2 образцы-режимов.json", "образцы")):
         s = CoreStand()
         try:
             s.mode(LIGHT)
@@ -1367,7 +1403,7 @@ def group_t():
                 hide_package(s)
                 s.drop_snapshots()
             else:
-                path = s.root / "panel" / "modes" / f"{FULL}.json"
+                path = s.root / "panel" / "modes" / f"{HACKATHON}.json"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
             rc, err, touched, ran = poisoned_switch(s, poison)

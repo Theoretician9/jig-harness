@@ -32,7 +32,7 @@ agent_skill_guard.py, не состоится — его решение спра
 Нет задачи (ни метки с id из карты, ни `wip`: демон, помощник-управляющий) —
 запуски считаются по СЕССИИ под потолком уровня «без-задачи»: иначе при пустой карте потолка нет вовсе
 (замер 29.10: все 20 запусков легли skipped). Потолок со значением «режим_скорости» берёт
-число у выбранного режима скорости (speed-modes.yaml → режимы.<SPEED_MODE>.задач, тем же
+число у ступени режима харнеса (speed-modes.yaml → потолок_по_режиму.<HARNESS_MODE> → режимы.<ступень>.задач, тем же
 судьёй speed_mode.py, что пишет «N задач одновременно») и считает только ЖИВЫХ помощников —
 без строки agent.finish: режим говорит «одновременно», а не «за смену». Потолок или уровень не
 определены — пропуск со следом в журнале (fail-open, как у model_guard.py):
@@ -151,7 +151,7 @@ def door_path() -> Path:
 
 
 def speed_mode_tasks() -> int | None:
-    """Задач одновременно у выбранного режима скорости; None — судья или его данные не читаются."""
+    """Задач одновременно у ступени-потолка режима харнеса; None — судья или его данные не читаются."""
     path = ROOT / "harness" / "demons" / "speed_mode.py"
     try:
         spec = importlib.util.spec_from_file_location("speed_mode", path)
@@ -271,10 +271,6 @@ def note(event: str, task: str, session: str, data: dict) -> None:
                     session=session or None, data=data)
     except Exception:  # noqa: BLE001
         pass
-
-
-def speed_mode_on() -> bool:
-    return bool(config.из_файла(config.путь_harness_conf()).get("SPEED_MODE"))
 
 
 def finished_calls() -> set:
@@ -506,7 +502,7 @@ def judge(payload: dict) -> tuple[int, str]:
             unreadable = {"почему": "карта не читается"} if devmap_tree() is None else {}
             note(UNKNOWN_CARD_EVENT, task, session, {"метка": marked, **data, **unreadable})
         card = find_card(task) if task != NO_TASK else None
-    if not marked and not caller and speed_mode_on():
+    if not marked and not caller:
         note(UNLABELED_EVENT, task, session, data)
 
     depth_reason = too_deep(payload)

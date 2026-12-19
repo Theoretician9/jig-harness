@@ -10,11 +10,12 @@
     уходящего режима, ключами режима и журналом, а не одной строкой HARNESS_MODE=;
   • смена режима даёт ОДНУ весть владельцу копии с именем нового режима; повтор
     того же режима — ни одной, даже если ключи режима пришлось выровнять;
-  • переход в более тяжёлый режим (§6.3) — только вторым нажатием «да»: первое отвечает
-    вопросом с оценкой доли недели Pro и ничего не запускает; в более лёгкий и в равный — сразу;
+  • переход в более тяжёлый режим (§6.3; порядок экономный, обычный, хакатон — спека
+    docs/specs/2026-12-18-one-mode-switch.md) — только вторым нажатием «да»: первое отвечает вопросом с оценкой доли
+    недели Pro и ничего не запускает; вход в хакатон — тоже с «да»; в более лёгкий и в равный — сразу;
   • текущий режим и кнопки готовых режимов видны на главной странице, кнопка текущего выключена;
   • возврат в прежний режим с панели берёт его слепок («вернуть слепок»): ручная
-    правка, сделанная в лёгком, переживает лёгкий → полный → лёгкий, нажатый кнопками;
+    правка, сделанная в экономном, переживает экономный → обычный → экономный, нажатый кнопками;
   • неизвестный режим и режим со «статус: черновик» кнопка не ставит: отказ 422, файлы целы.
 
 Стенд — КОПИЯ дерева во временном каталоге (scripts/write-key.py, scripts/harness-mode.py,
@@ -47,7 +48,7 @@ CONFIG = ROOT / "harness" / "config"
 SWITCHES = CONFIG / "switches.yaml"
 MODES = CONFIG / "modes.yaml"
 KEY = "HARNESS_MODE"
-LIGHT, FULL = "лёгкий", "полный"
+LIGHT, NORMAL, HACKATHON = "экономный", "обычный", "хакатон"
 CHAT = "100000001"
 
 results = []
@@ -201,12 +202,12 @@ def writer_door():
         before = s.conf.read_bytes()
         run = subprocess.run([sys.executable, str(s.root / "scripts" / "write-key.py"), KEY, LIGHT],
                              env=env, capture_output=True, text=True, timeout=120)
-        check("П1 write-key.py HARNESS_MODE лёгкий: код ≠ 0", run.returncode != 0,
+        check("П1 write-key.py HARNESS_MODE экономный: код ≠ 0", run.returncode != 0,
               f"rc={run.returncode} {(run.stderr or run.stdout).strip()[-200:]!r}")
         check("П2 harness.conf после отказа цел, слепка и журнала смены нет",
-              s.conf.read_bytes() == before and not s.snapshot(FULL).exists()
+              s.conf.read_bytes() == before and not s.snapshot(NORMAL).exists()
               and not (s.root / "log" / "mode-changes.jsonl").exists(),
-              f"конфиг изменён={s.conf.read_bytes() != before}; слепок={s.snapshot(FULL).exists()}")
+              f"конфиг изменён={s.conf.read_bytes() != before}; слепок={s.snapshot(NORMAL).exists()}")
     finally:
         s.cleanup()
 
@@ -275,27 +276,27 @@ def panel_button():
         check("К0 условие стенда: вход дал пропуск и знак записи", panel.ready and bool(panel.csrf),
               "пропуск или csrf не получены")
         code, body = panel.press(LIGHT)
-        check("К1 кнопка «лёгкий» — ответ 2xx и HARNESS_MODE=лёгкий",
+        check("К1 кнопка «экономный» — ответ 2xx и HARNESS_MODE=экономный",
               code in (200, 202) and conf_value(s.conf, KEY) == LIGHT,
               f"ответ {code} {body[:160]!r}; {KEY}={conf_value(s.conf, KEY)!r}")
         runs = [c for c in panel.calls if any(a.endswith("harness-mode.py") for a in c) and LIGHT in c]
         check("К2 панель зовёт scripts/harness-mode.py <режим>, а не write-key.py",
               len(runs) == 1 and not any("write-key.py" in " ".join(c) for c in panel.calls),
               f"вызовы панели: {panel.calls[-3:]}")
-        check("К3 смена прошла через harness-mode.py: слепок полного снят", s.snapshot(FULL).is_file(),
-              f"нет {s.snapshot(FULL)}")
+        check("К3 смена прошла через harness-mode.py: слепок обычного снят", s.snapshot(NORMAL).is_file(),
+              f"нет {s.snapshot(NORMAL)}")
         about = [m for m in s.sent() if LIGHT in m]
         check("К4 весть владельцу копии о смене — одна, с именем режима", len(about) == 1,
               f"вестей с «{LIGHT}»: {len(about)}; всё отправленное: {s.sent()[-3:]}")
         shown = panel.page()
-        check("К5 текущий режим виден на главной странице: «Режим: лёгкий»",
+        check("К5 текущий режим виден на главной странице: «Режим: экономный»",
               f"Режим: {LIGHT}" in shown, "подписи текущего режима на странице нет")
         check("К6 главная страница рисует кнопки режима: форма на /rezhim с каждым готовым режимом",
               'action="/rezhim"' in shown and all(f'name="режим" value="{m}"' in shown
                                                   for m in mode_names() if m not in draft_modes()),
               "формы кнопок режима на странице нет")
         current = [m for m in mode_names() if f'value="{m}"><button disabled>' in shown]
-        check("К6б кнопка текущего режима нажатой не бывает: выключена ровно у «лёгкий»",
+        check("К6б кнопка текущего режима нажатой не бывает: выключена ровно у «экономный»",
               current == [LIGHT], f"выключены кнопки: {current}")
         before = len(s.sent())
         code, _ = panel.press(LIGHT)
@@ -326,13 +327,13 @@ def panel_button():
         heavier_cases(s, panel)
         conf_now = s.conf.read_text(encoding="utf-8")
         s.conf.write_text(conf_now.rstrip("\n") + '\nCTX_ROTATE_PCT="55"\n', encoding="utf-8")
-        code_full, _ = panel.press(FULL, yes=True)
+        code_full, _ = panel.press(NORMAL, yes=True)
         code_light, _ = panel.press(LIGHT)
-        check("К9 вернуть слепок кнопками: ручная правка в лёгком переживает лёгкий → полный → лёгкий",
+        check("К9 вернуть слепок кнопками: ручная правка в экономном переживает экономный → обычный → экономный",
               code_full in (200, 202) and code_light in (200, 202) and conf_value(s.conf, "CTX_ROTATE_PCT") == "55"
               and s.snapshot(LIGHT).is_file(),
               f"ответы {code_full}/{code_light}; CTX_ROTATE_PCT={conf_value(s.conf, 'CTX_ROTATE_PCT')!r}; "
-              f"слепок лёгкого есть={s.snapshot(LIGHT).is_file()}")
+              f"слепок экономного есть={s.snapshot(LIGHT).is_file()}")
     except Exception as error:  # noqa: BLE001 — проба называет причину, а не падает
         check("К? служба панели стенда", False, f"{type(error).__name__}: {error}"[:300])
     finally:
@@ -342,28 +343,40 @@ def panel_button():
 
 
 def heavier_cases(s: Stand, panel: Panel) -> None:
-    """§6.3: из лёгкого в полный — сперва вопрос с оценкой, смена только по «да»."""
-    share = (load_yaml(MODES)["режимы"][FULL] or {}).get("доля_недели_pro", "")
+    """§6.3: из экономного в обычный — сперва вопрос с оценкой, смена только по «да»."""
+    share = (load_yaml(MODES)["режимы"][NORMAL] or {}).get("доля_недели_pro", "")
     runs, files = panel.switches(), (s.conf.read_bytes(), (s.cfg / "models.yaml").read_bytes())
-    code, body = panel.press(FULL)
+    code, body = panel.press(NORMAL)
     answer = json.loads(body) if body.startswith("{") else {}
-    check("К10 из лёгкого кнопка «полный» без «да»: 409 с вопросом, смена не запущена, файлы целы",
+    check("К10 из экономного кнопка «обычный» без «да»: 409 с вопросом, смена не запущена, файлы целы",
           code == 409 and answer.get("нужно_да") is True and panel.switches() == runs
           and (s.conf.read_bytes(), (s.cfg / "models.yaml").read_bytes()) == files,
           f"ответ {code} {body[:160]!r}; запусков было {runs}, стало {panel.switches()}")
-    check("К11 вопрос несёт оценку доли недели Pro полного из modes.yaml (непустую)",
+    check("К11 вопрос несёт оценку доли недели Pro обычного из modes.yaml (непустую)",
           bool(share) and answer.get("доля_недели_pro") == share, f"в ответе {answer.get('доля_недели_pro')!r}, в modes.yaml {share!r}")
-    code, page = panel.press(FULL, form=True)
-    check("К12 браузеру — страница с кнопкой «да»: форма на /rezhim с режимом «полный» и да=1, смены нет",
-          code == 409 and 'action="/rezhim"' in page and f'name="режим" value="{FULL}"' in page
+    code, page = panel.press(NORMAL, form=True)
+    check("К12 браузеру — страница с кнопкой «да»: форма на /rezhim с режимом «обычный» и да=1, смены нет",
+          code == 409 and 'action="/rezhim"' in page and f'name="режим" value="{NORMAL}"' in page
           and 'name="да" value="1"' in page and share in page and panel.switches() == runs,
           f"ответ {code}; запусков было {runs}, стало {panel.switches()}; страница {page[:200]!r}")
-    code, _ = panel.press(FULL, yes=True)
-    check("К13 второе нажатие «да» — смена идёт: HARNESS_MODE=полный",
-          code in (200, 202) and conf_value(s.conf, KEY) == FULL and panel.switches() == runs + 1,
+    code, _ = panel.press(NORMAL, yes=True)
+    check("К13 второе нажатие «да» — смена идёт: HARNESS_MODE=обычный",
+          code in (200, 202) and conf_value(s.conf, KEY) == NORMAL and panel.switches() == runs + 1,
           f"ответ {code}; {KEY}={conf_value(s.conf, KEY)!r}")
     code, _ = panel.press(LIGHT)
-    check("К14 из полного в лёгкий — сразу, без «да»", code in (200, 202) and conf_value(s.conf, KEY) == LIGHT,
+    check("К14 из обычного в экономный — сразу, без «да»", code in (200, 202) and conf_value(s.conf, KEY) == LIGHT,
+          f"ответ {code}; {KEY}={conf_value(s.conf, KEY)!r}")
+    runs = panel.switches()
+    code, body = panel.press(HACKATHON)
+    check("К15 вход в хакатон без «да» — 409 с вопросом, смены нет: он тяжелее обычного",
+          code == 409 and body.startswith("{") and json.loads(body).get("нужно_да") is True
+          and panel.switches() == runs and conf_value(s.conf, KEY) == LIGHT,
+          f"ответ {code} {body[:160]!r}; {KEY}={conf_value(s.conf, KEY)!r}")
+    code, _ = panel.press(HACKATHON, yes=True)
+    check("К16 хакатон по «да» — HARNESS_MODE=хакатон", code in (200, 202) and conf_value(s.conf, KEY) == HACKATHON,
+          f"ответ {code}; {KEY}={conf_value(s.conf, KEY)!r}")
+    code, _ = panel.press(LIGHT)
+    check("К17 из хакатона в экономный — сразу, без «да»", code in (200, 202) and conf_value(s.conf, KEY) == LIGHT,
           f"ответ {code}; {KEY}={conf_value(s.conf, KEY)!r}")
 
 

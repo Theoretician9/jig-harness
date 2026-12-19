@@ -7,13 +7,11 @@ harness/config/pipeline.yaml. Спека: docs/specs/2026-10-28-режим-ха�
 КОНТРАКТ scripts/hackathon.py (имена точные, проба зовёт именно их):
 
   LEVEL = "хакатон"                     значение поля глубина.уровень
-  until(conf_path=None) -> datetime | None
-      HACKATHON_UNTIL из harness.conf (conf_path, иначе config.путь_harness_conf(),
-      то есть env HARNESS_CONF). Значение — ISO 8601 С ПОЯСОМ, в кавычках или без
-      (write-key.заменить пишет без кавычек). Пусто, нет ключа, не разбирается,
-      нет пояса — None.
-  active(now=None, conf_path=None) -> bool
-      until() не None и now < until(). now — aware datetime; None — сейчас.
+  active(conf_path=None) -> bool
+      HARNESS_MODE из harness.conf (conf_path, иначе config.путь_harness_conf(),
+      то есть env HARNESS_CONF) равен «хакатон». Срока нет: HACKATHON_UNTIL снят
+      решением владельца 18.12 и не читается. «Режим выключен» ниже — другой режим,
+      «режим пуст» — пусто или нет ключа.
   is_hackathon(card) -> bool
       card["глубина"] — словарь и его «уровень» == LEVEL; иначе False.
   touches_harness_guards(paths, conf_path=None) -> list[str]
@@ -34,15 +32,14 @@ harness/config/pipeline.yaml. Спека: docs/specs/2026-10-28-режим-ха�
       Долга нет — False (отсутствие долга судит --проверить-карту отдельно).
 
   CLI (python3 scripts/hackathon.py …):
-  --активен                 код 0 — режим жив, 1 — нет (срок истёк или пуст).
+  --активен                 код 0 — режим жив, 1 — нет (другой режим или пусто).
   --активен --карта <путь>  код 0 только если режим жив И единственная карточка
                             в статусе wip этой карты — уровня хакатон (этим
                             спрашивает deploy.sh, см. test_hackathon_gates.sh).
-  --включить [часы]         пишет HACKATHON_UNTIL = сейчас + часы (умолч. 72),
-                            ISO с поясом, в harness.conf (env HARNESS_CONF);
-                            строка ключа одна, остальной файл не тронут; запись
-                            через write-key.заменить + scripts/lib/panel_writer
-                            (копия прежнего файла в $LOG_DIR/панель-копии — И-1).
+  --включить [часы] / --выключить
+                            обёртка над harness-mode.py (хакатон / обычный);
+                            судит scripts/test_one_mode_switch.py на своём стенде:
+                            смена режима пишет models.yaml и pipeline.yaml дерева.
   --включить-задачу <id> --карта <путь>
                             ОДНОЙ записью под локом карты (cards.lock_path() из
                             LOG_DIR; cards.write_cards_locked или map_lock):
@@ -80,8 +77,8 @@ harness/config/pipeline.yaml. Спека: docs/specs/2026-10-28-режим-ха�
     в выводе «spec:». Уровень автоматизации «частичный» (AUTOMATION_LEVEL нет)
     и спека не отправлена → код 1, «НЕ ОТПРАВЛЕНА». Характер «разработка»
     шагов не сужает.
-  * Затем: режим не жив (срок истёк или HACKATHON_UNTIL пуст) → код 1, в выводе
-    «срок хакатона»;
+  * Затем: режим не жив (HARNESS_MODE не «хакатон») → код 1, в выводе
+    «режим хакатон выключен»;
   * в индексе есть путь из touches_harness_guards (GUARD_PATHS ∪
     hackathon-forbidden.yaml, C-1) → код 1, в выводе «хакатон не трогает
     сторожей/гейты/хуки» и сам путь; для КАЖДОЙ маски файла данных;
@@ -127,7 +124,7 @@ N-1. Запреты хакатона = GUARD_PATHS ∪ маски hackathon-forb
   pipeline.py с «return False» первой строкой _под_путями + deploy.sh — отказ).
   Проба: свой разбор (список не пуст, в нём pipeline.py, spec_approval.py,
   lib/cards.py) ⊆ judge_dependencies(предмет); на КАЖДЫЙ файл разбора и
-  tg_send.sh — touches_harness_guards и отказ гейта в песочнице при живом сроке.
+  tg_send.sh — touches_harness_guards и отказ гейта в песочнице при включённом режиме.
 
 N-2. Хакатон узнаётся по карточкам, которые ЗАДЕВАЕТ коммит, а не по «ровно одна
   wip в индексе». Задетые карточки стадии pre-commit: все wip карты индекса и
@@ -152,8 +149,8 @@ N-2. Хакатон узнаётся по карточкам, которые З�
   хакатон → суд хакатона по индексу (срок, запреты), иначе код 0 без вывода
   о хакатоне. Общие проверки стадия commit-msg не повторяет (их судил pre-commit).
   Случаи E4 (трейлер хакатона, карточка в карте не меняется, 0 wip): deploy.sh —
-  код 1 с отказом хакатона; срок истёк — код 1 «срок хакатона»; безобидный
-  файл при живом сроке — 0; трейлер обычной карточки и нет трейлера — 0.
+  код 1 с отказом хакатона; режим выключен — код 1 «режим хакатон выключен»; безобидный
+  файл при включённом режиме — 0; трейлер обычной карточки и нет трейлера — 0.
   E5: настоящий git commit в песочнице с хуком commit-msg → commit-msg-gate.sh,
   трейлер хакатона + deploy.sh — коммит не встал (HEAD прежний).
 
@@ -174,13 +171,13 @@ N-4. Суд хакатона (срок, запреты) — ТОЛЬКО ком�
   долге — нет, его судит --проверить-карту), — проходит суд кодом 0 и после
   срока, и при выключенном режиме. Хоть один путь кроме dev-map.yaml или
   карточка осталась хакатоном в wip — суд как прежде (срок, запреты).
-  Случаи: (1) карточка хакатона в wip, срок вышел / режим выключен / срок
+  Случаи: (1) карточка хакатона в wip, режим выключен / режим выключен / срок
   жив и задет scripts/lib/cards.py; коммит с трейлером другой карточки или без
   трейлера — код как у двойника, где hr.w обычная (двойник — код 0), слов
-  «срок хакатона» и отказа хакатона нет; (2) тот же коммит с трейлером hr.w —
-  код 1 «срок хакатона»; (3) дверь выхода после срока — код 0 без FORCE;
+  «режим хакатон выключен» и отказа хакатона нет; (2) тот же коммит с трейлером hr.w —
+  код 1 «режим хакатон выключен»; (3) дверь выхода при выключенном режиме — код 0 без FORCE;
   (4) дверь выхода с docs/x.md, и только карта без выхода из хакатона — код 1;
-  (5) срок жив, трейлер hr.w, файл суда — отказ (N-1 цел).
+  (5) режим включён, трейлер hr.w, файл суда — отказ (N-1 цел).
 
 (а) hackathon.forbidden_masks() без явного пути: корень (родитель scripts/)
   внутри git-репозитория — файл из ИНДЕКСА (гейт: в коммит уходит индекс;
@@ -201,7 +198,7 @@ n-6. scripts/install-new.py ставит хуки git проекта (идёт �
 
 КРУГ ПРАВОК 5 (ревью круга 4, 30.10: N-5, n-8, n-10; исполнитель C5, пробы P5).
 
-N-5. Режим активен = срок жив (hackathon.active()) И в карте индекса или HEAD
+N-5. Режим активен = режим включён (hackathon.active()) И в карте индекса или HEAD
   есть карточка уровня хакатон (любой статус). Пока режим активен, стадия
   commit-msg отказывает (код 1) коммиту, в сообщении которого НЕТ трейлера
   Dev-Map; отказ называет «Dev-Map: <id>» каждой такой карточки и дверь.
@@ -210,11 +207,11 @@ N-5. Режим активен = срок жив (hackathon.active()) И в ка
   в журнале обходов $LOG_DIR/пайплайн-обходы.jsonl новая строка: «почему» —
   причина, «задача» — id карточки хакатона. FORCE без причины — отказ, как у
   всех дверей гейта. Трейлер на любую карточку (свою или чужую) — суд как в
-  круге 4: чужой трейлер виден в истории. Режим не активен (срок вышел, пуст,
+  круге 4: чужой трейлер виден в истории. Режим не активен (режим выключен, пуст,
   или карточек хакатона нет) — коммит без трейлера проходит как прежде, без
   вывода о хакатоне. Случаи: без трейлера при активном режиме — код 1 и
   «Dev-Map: hr.w»; то же с дверью — код 0 и строка журнала; FORCE без
-  причины — код 1; без трейлера после срока / при пустом сроке / без карточки
+  причины — код 1; без трейлера при выключенном режиме / при пустом режиме / без карточки
   хакатона — код 0.
 
 n-8. Чей коммит, знает только трейлер, а его видит лишь стадия commit-msg.
@@ -247,27 +244,27 @@ n-10. Трейлер Dev-Map разбирается в ОДНОМ месте. И
 N-8. Стадия commit-msg читала карту раньше проверки трейлера и режима: в
   репозитории БЕЗ dev-map.yaml (самотест раскладчика, свежий проект) любой
   коммит получал отказ «карта не прочитана». Контракт commit_msg_gate:
-  - коммит БЕЗ трейлера Dev-Map и hackathon.active() ложно (срок пуст, вышел,
-    без пояса) — код 0 сразу, карта не читается вовсе;
+  - коммит БЕЗ трейлера Dev-Map и hackathon.active() ложно (режим пуст или
+    выключен) — код 0 сразу, карта не читается вовсе;
   - dev-map.yaml нет ни в индексе, ни в HEAD (git show отвечает «нет пути»,
     git при этом жив) — код 0 с трейлером и без: карточек хакатона нет, режим
     не может быть активен, судить нечего;
   - трейлер называет карточку хакатона — суд как в кругах 4-5 и при выключенном
     режиме: отказ «срок хакатона вышел или не задан» (N-4 (2), «гейт: хакатон,
-    срок пуст») НЕ отменяется; трейлер обычной или несуществующей карточки — 0;
+    режим пуст») НЕ отменяется; трейлер обычной или несуществующей карточки — 0;
   - карта ЕСТЬ, но не читается (битый YAML, git не ответил) — код 1, как
-    прежде, но только там, где карта нужна: трейлер есть или срок жив.
+    прежде, но только там, где карта нужна: трейлер есть или режим включён.
     Почему отказ, а не пропуск: битая карта не даёт узнать, хакатон ли
     названная карточка и активен ли режим, — пропуск открыл бы суд хакатона
     порчей карты. Честному коммиту это не мешает: битую карту раньше ловит
     pre-commit (гейт схемы карты), до commit-msg такой коммит не доходит.
   Случаи (настоящий git commit с хуком commit-msg-gate.sh): (1) без карты, без
-  трейлера, срок жив и срок пуст — встал; (2) без карты, трейлер на
-  несуществующую карточку — встал; (3) карта с хакатоном, срок вышел / пуст,
+  трейлера, режим включён и режим пуст — встал; (2) без карты, трейлер на
+  несуществующую карточку — встал; (3) карта с хакатоном, режим выключен / пуст,
   без трейлера — встал; (4) то же, трейлер обычной hr.p — встал; (5) НЕИЗМЕННО:
-  срок жив, карточка хакатона в карте, без трейлера — не встал (N-5 цел);
-  (6) битая карта в индексе: срок пуст, без трейлера — встал (карта не
-  читается); срок жив, трейлер hr.w — не встал.
+  режим включён, карточка хакатона в карте, без трейлера — не встал (N-5 цел);
+  (6) битая карта в индексе: режим пуст, без трейлера — встал (карта не
+  читается); режим включён, трейлер hr.w — не встал.
 
 КЭШ judge_dependencies (живая проверка ч.12, 12.11.2026): разбор 431 файла
   стоил 46-131 с на КАЖДЫЙ вызов; touches_harness_guards зовёт его на каждый
@@ -447,20 +444,18 @@ def judge_files_by_parsing(root):
     return sorted(seen)
 
 
-def write_conf(until_value, quoted=True, path=CONF, extra=()):
+# Режим включён ключом HARNESS_MODE; «выключен» — любой другой режим, пусто или нет ключа.
+ON, OFF = "хакатон", "обычный"
+OFF_WORDS = "режим хакатон выключен"
+
+
+def write_conf(mode, path=CONF, extra=()):
     lines = ["# образец конфига пробы — комментарий обязан пережить запись",
              'OTHER_KEY="keep-me"', f'GUARD_PATHS="{GUARD_PATHS}"', *extra]
-    if until_value is not None:
-        lines.append(f'HACKATHON_UNTIL="{until_value}"' if quoted
-                     else f"HACKATHON_UNTIL={until_value}")
+    if mode is not None:
+        lines.append(f'HARNESS_MODE="{mode}"')
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
-
-
-def until_values(text):
-    """Значения строк HACKATHON_UNTIL — по одному на строку: дубль ключа виден числом."""
-    return [из_текста(line)["HACKATHON_UNTIL"] for line in text.splitlines()
-            if line.split("=", 1)[0].strip() == "HACKATHON_UNTIL"]
 
 
 def iso(moment):
@@ -528,27 +523,16 @@ def lib_cases():
     cards_lib = load("cards_lib", SOURCE / "scripts" / "lib" / "cards.py")
     cases.check("LEVEL — «хакатон»", "хакатон", lib.LEVEL)
 
-    future, past = NOW + dt.timedelta(hours=3), NOW - dt.timedelta(hours=3)
-    cases.check("until: срок в будущем разобран с поясом", future,
-                lib.until(conf_path=str(write_conf(iso(future)))))
-    cases.check("until: значение без кавычек (так пишет write-key)", future,
-                lib.until(conf_path=str(write_conf(iso(future), quoted=False))))
-    cases.check("until: пустое значение — None", None, lib.until(conf_path=str(write_conf(""))))
-    cases.check("until: ключа нет — None", None, lib.until(conf_path=str(write_conf(None))))
-    cases.check("until: без пояса — None", None,
-                lib.until(conf_path=str(write_conf(future.replace(tzinfo=None).isoformat()))))
-    cases.check("until: путь из HARNESS_CONF, когда conf_path не дан", future,
-                (write_conf(iso(future)), lib.until())[1])
-
-    conf = str(write_conf(iso(future)))
-    cases.check("active: срок в будущем — жив", True, lib.active(conf_path=conf))
-    cases.check("active: now за минуту до срока — жив", True,
-                lib.active(now=future - dt.timedelta(minutes=1), conf_path=conf))
-    cases.check("БОЛЬНОЙ СЛУЧАЙ active: now через минуту после срока — не жив", False,
-                lib.active(now=future + dt.timedelta(minutes=1), conf_path=conf))
-    cases.check("active: срок истёк — не жив", False,
-                lib.active(conf_path=str(write_conf(iso(past)))))
-    cases.check("active: срок пуст — не жив", False, lib.active(conf_path=str(write_conf(""))))
+    for mode, want in ((ON, True), (OFF, False), ("экономный", False), ("", False), (None, False)):
+        cases.check(f"active: HARNESS_MODE={mode!r} — {'жив' if want else 'не жив'}", want,
+                    lib.active(conf_path=str(write_conf(mode))))
+    cases.check("active: путь из HARNESS_CONF, когда conf_path не дан", True,
+                (write_conf(ON), lib.active())[1])
+    until = iso(NOW + dt.timedelta(hours=3))
+    cases.check("БОЛЬНОЙ СЛУЧАЙ active: HACKATHON_UNTIL в будущем при обычном — не жив (срок не читается)",
+                False, lib.active(conf_path=str(write_conf(OFF, extra=(f'HACKATHON_UNTIL="{until}"',)))))
+    cases.check("until и until_text сняты: срока у режима нет", (False, False),
+                (hasattr(lib, "until"), hasattr(lib, "until_text")))
 
     cases.check("is_hackathon: уровень хакатон", True,
                 lib.is_hackathon({"id": "a", "глубина": {"уровень": "хакатон"}}))
@@ -558,7 +542,7 @@ def lib_cases():
     cases.check("is_hackathon: глубина строкой, не словарь", False,
                 lib.is_hackathon({"id": "a", "глубина": "хакатон"}))
 
-    conf = str(write_conf(iso(future)))
+    conf = str(write_conf(ON))
     cases.check("GUARD_PATHS образца проекта не пуст (судить есть по чему)", True, bool(GUARD_PATHS))
     cases.check("touches_harness_guards: guard_bash.py задевает, обычный файл нет",
                 ["scripts/hooks/guard_bash.py"],
@@ -610,7 +594,7 @@ def lib_cases():
 
 def judge_dependency_cases():
     """N-1: всё, что исполняет суд хакатона, запрещено хакатону — выводом, а не перечнем."""
-    conf = str(write_conf(iso(NOW + dt.timedelta(hours=3))))
+    conf = str(write_conf(ON))
     parsed = judge_files_by_parsing(SOURCE)
     cases.check("N-1 разбор пробы: файлов суда > 0 и в нём pipeline.py, spec_approval.py, lib/cards.py",
                 (True, []), (bool(parsed), [p for p in DERIVED_MINIMUM if p not in parsed]))
@@ -799,50 +783,25 @@ def judge_cache_process_cases():
 
 
 def cli_cases():
-    future, past = NOW + dt.timedelta(hours=3), NOW - dt.timedelta(hours=3)
-    write_conf(iso(future))
-    cases.check("--активен: срок жив — код 0", 0, hackathon_cli("--активен")[0])
-    write_conf(iso(past))
-    cases.check("--активен: срок истёк — код 1", 1, hackathon_cli("--активен")[0])
+    write_conf(ON)
+    cases.check("--активен: режим хакатон — код 0", 0, hackathon_cli("--активен")[0])
+    write_conf(OFF)
+    cases.check("--активен: режим обычный — код 1", 1, hackathon_cli("--активен")[0])
     write_conf("")
-    cases.check("--активен: срок пуст — код 1", 1, hackathon_cli("--активен")[0])
+    cases.check("--активен: режим пуст — код 1", 1, hackathon_cli("--активен")[0])
 
-    for until_value, wip_depth, want, name in (
-            (iso(future), "хакатон", 0, "срок жив и wip уровня хакатон — код 0"),
-            (iso(future), "обычная", 1, "срок жив, wip обычная — код 1"),
-            (iso(past), "хакатон", 1, "срок истёк, wip хакатон — код 1")):
-        write_conf(until_value)
+    for mode, wip_depth, want, name in (
+            (ON, "хакатон", 0, "режим включён и wip уровня хакатон — код 0"),
+            (ON, "обычная", 1, "режим включён, wip обычная — код 1"),
+            (OFF, "хакатон", 1, "режим выключен, wip хакатон — код 1")):
+        write_conf(mode)
         probe_map = WORK / "active-map.yaml"
         probe_map.write_text(map_text(card("hr.w", "wip", wip_depth),
                                       card("hr.p", "plan", "обычная")), encoding="utf-8")
         cases.check(f"--активен --карта: {name}", want,
                     hackathon_cli("--активен", "--карта", str(probe_map))[0])
-
-    write_conf(None)
-    # Мерка — миг вызова, а не NOW начала пробы: под нагрузкой до этих случаев идут десятки минут.
-    called = dt.datetime.now(TZ)
-    rc, out = hackathon_cli("--включить")
-    text = CONF.read_text(encoding="utf-8")
-    values = until_values(text)
-    cases.check("--включить: код 0", 0, rc)
-    cases.check("--включить: строка ключа одна", 1, len(values))
-    stamp = dt.datetime.fromisoformat(values[0]) if values else None
-    cases.check("--включить: значение с поясом", True, bool(stamp and stamp.tzinfo))
-    cases.check("--включить без часов: срок ≈ сейчас + 72 ч (±10 мин)", True,
-                bool(stamp and stamp.tzinfo
-                     and abs(stamp - (called + dt.timedelta(hours=72))) < dt.timedelta(minutes=10)))
-    cases.check("--включить: ключ дописан, прочие строки и комментарий целы", True,
-                bool(values) and 'OTHER_KEY="keep-me"' in text and "# образец конфига пробы" in text)
-    copies = list((LOG_DIR / "панель-копии").glob("harness.conf.*"))
-    cases.check("--включить: копия прежнего конфига в $LOG_DIR/панель-копии (И-1)", True,
-                bool(copies))
-    called = dt.datetime.now(TZ)
-    hackathon_cli("--включить", "2")
-    values = until_values(CONF.read_text(encoding="utf-8"))
-    stamp = dt.datetime.fromisoformat(values[0]) if len(values) == 1 else None
-    cases.check("--включить 2: строка одна, срок ≈ сейчас + 2 ч", True,
-                bool(stamp and stamp.tzinfo
-                     and abs(stamp - (called + dt.timedelta(hours=2))) < dt.timedelta(minutes=10)))
+    # --включить и --выключить пишут models.yaml и pipeline.yaml дерева через harness-mode.py:
+    # их судит scripts/test_one_mode_switch.py копией скриптов в корне своего стенда.
 
 
 def enable_task_cases():
@@ -1064,13 +1023,13 @@ def wip_card(depth, status="wip", spec=True):
     return card("hr.w", status, depth, extra, character="разработка")
 
 
-def pipeline_run(index_card, staged_path, until_value, worktree_card=None, automation="full"):
+def pipeline_run(index_card, staged_path, mode, worktree_card=None, automation="full"):
     """Карта с index_card уходит в HEAD, правка staged_path — в индекс.
 
     worktree_card — карта рабочего дерева, расходящаяся с индексом (M-2): гейт
     обязан судить индекс. automation — AUTOMATION_LEVEL конфига; None — ключа нет
     (уровень «частичный», слово владельца требуется)."""
-    write_conf(until_value, extra=(f'AUTOMATION_LEVEL="{automation}"',) if automation else ())
+    write_conf(mode, extra=(f'AUTOMATION_LEVEL="{automation}"',) if automation else ())
     (REPO / "dev-map.yaml").write_text(map_text(index_card, card("hr.p", "plan", "обычная")),
                                        encoding="utf-8")
     git("add", "dev-map.yaml")
@@ -1097,26 +1056,25 @@ def pipeline_cases():
     steps = ((yaml.safe_load((REPO / "harness/config/pipeline.yaml").read_text(encoding="utf-8"))
               or {}).get("шаги") or {}).get("хакатон")
     cases.check(f"M-1 pipeline.yaml: шаги.хакатон = {HACKATHON_STEPS}", HACKATHON_STEPS, steps)
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
     hackathon_card = wip_card("хакатон")
 
-    rc, out = pipeline_run(hackathon_card, "docs/x.md", past)
-    cases.check("гейт: хакатон после срока — код 1", 1, rc)
-    cases.check("гейт: отказ говорит «срок хакатона»", True, "срок хакатона" in out)
+    rc, out = pipeline_run(hackathon_card, "docs/x.md", OFF)
+    cases.check("гейт: хакатон при выключенном режиме — код 1", 1, rc)
+    cases.check(f"гейт: отказ говорит «{OFF_WORDS}»", True, OFF_WORDS in out)
     rc, out = pipeline_run(hackathon_card, "docs/x.md", "")
-    cases.check("гейт: хакатон, срок пуст — код 1 со словами о сроке", (1, True),
-                (rc, "срок хакатона" in out))
-    rc, out = pipeline_run(hackathon_card, "scripts/hooks/guard_bash.py", future)
+    cases.check("гейт: хакатон, режим пуст — код 1 со словами о режиме", (1, True),
+                (rc, OFF_WORDS in out))
+    rc, out = pipeline_run(hackathon_card, "scripts/hooks/guard_bash.py", ON)
     cases.check("БОЛЬНОЙ СЛУЧАЙ гейт: хакатон задел guard_bash.py — код 1", 1, rc)
     cases.check("гейт: отказ словами «хакатон не трогает сторожей/гейты/хуки» и называет файл",
                 True, "хакатон не трогает сторожей/гейты/хуки" in out
                 and "scripts/hooks/guard_bash.py" in out)
-    rc, out = pipeline_run(hackathon_card, "docs/x.md", future)
+    rc, out = pipeline_run(hackathon_card, "docs/x.md", ON)
     want_line = "шаги: " + ", ".join(steps or ["<шаги.хакатон пусты>"])
-    cases.check(f"гейт: срок жив, безобидный файл — код 0 и «{want_line}»", (0, True),
+    cases.check(f"гейт: режим включён, безобидный файл — код 0 и «{want_line}»", (0, True),
                 (rc, bool(steps) and want_line in out))
 
-    # C-1: каждая маска данных — отказ гейта при живом сроке.
+    # C-1: каждая маска данных — отказ гейта при включённом режиме.
     files = harness_files()
     masks = forbidden_masks_of_source()
     cases.check("C-1 гейт: масок для суда разобрано > 0", True, bool(masks))
@@ -1125,7 +1083,7 @@ def pipeline_cases():
         if path is None:
             cases.check(f"C-1 гейт: под маской {mask} есть файл предмета", True, False)
             continue
-        rc, out = pipeline_run(hackathon_card, path, future)
+        rc, out = pipeline_run(hackathon_card, path, ON)
         cases.check(f"C-1 гейт: маска {mask} → {path} — код 1, отказ хакатона называет файл",
                     (1, True), (rc, "хакатон не трогает сторожей/гейты/хуки" in out and path in out))
 
@@ -1135,7 +1093,7 @@ def pipeline_cases():
     for name, text in (("файл пуст", ""), ("paths: []", "paths: []\n")):
         sandbox_forbidden.write_text(text, encoding="utf-8")
         git("add", "harness/config/hackathon-forbidden.yaml")
-        rc, out = pipeline_run(hackathon_card, "docs/x.md", future)
+        rc, out = pipeline_run(hackathon_card, "docs/x.md", ON)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ C-1 гейт: hackathon-forbidden.yaml {name} — код 1, «шаги:» нет",
                     (1, False), (rc, "шаги:" in out))
     shutil.copy2(FORBIDDEN_YAML, sandbox_forbidden)
@@ -1143,24 +1101,24 @@ def pipeline_cases():
     git("commit", "-qm", "список запретов возвращён")
 
     # M-1/M-2: общие проверки до суда хакатона, а не ранний выход.
-    rc, out = pipeline_run(wip_card("хакатон", spec=False), "docs/x.md", future)
+    rc, out = pipeline_run(wip_card("хакатон", spec=False), "docs/x.md", ON)
     cases.check("M-1 гейт: хакатон без поля spec: — код 1, отказ про spec:", (1, True),
                 (rc, "spec:" in out))
-    rc, out = pipeline_run(hackathon_card, "docs/x.md", future, automation=None)
+    rc, out = pipeline_run(hackathon_card, "docs/x.md", ON, automation=None)
     cases.check("M-2 гейт: хакатон, уровень «частичный», спека не отправлена — код 1 «НЕ ОТПРАВЛЕНА»",
                 (1, True), (rc, "НЕ ОТПРАВЛЕНА" in out))
 
     # M-2 случай F: уровень — из индекса, рабочее дерево карты гейт не судит.
-    rc, out = pipeline_run(card("hr.w", "test", "обычная", (STARTED,)), "docs/x.md", future,
+    rc, out = pipeline_run(card("hr.w", "test", "обычная", (STARTED,)), "docs/x.md", ON,
                            worktree_card=wip_card("хакатон", spec=False))
     cases.check("M-2 случай F1: индекс обычная/test, дерево хакатон/wip — судится как обычная",
                 (0, True, False), (rc, "спека не требуется" in out, "хакатон" in out))
-    rc, out = pipeline_run(hackathon_card, "scripts/hooks/guard_bash.py", future,
+    rc, out = pipeline_run(hackathon_card, "scripts/hooks/guard_bash.py", ON,
                            worktree_card=wip_card("обычная"))
     cases.check("M-2 случай F2: индекс хакатон/wip, дерево обычная/wip, задет сторож — отказ хакатона",
                 (1, True), (rc, "хакатон не трогает сторожей/гейты/хуки" in out))
     # Бумаги судятся по карточке индекса тоже: spec: только в рабочем дереве не в счёт.
-    rc, out = pipeline_run(wip_card("хакатон", spec=False), "docs/x.md", future,
+    rc, out = pipeline_run(wip_card("хакатон", spec=False), "docs/x.md", ON,
                            worktree_card=hackathon_card)
     cases.check("M-2 случай F3: индекс хакатон без spec:, дерево хакатон со spec: — код 1, отказ про spec:",
                 (1, True), (rc, "spec:" in out))
@@ -1172,16 +1130,16 @@ def pipeline_cases():
     console.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
     git("add", "harness/config/pipeline.yaml")
     git("commit", "-qm", "пульт случая")
-    rc, out = pipeline_run(hackathon_card, "docs/x.md", future)
+    rc, out = pipeline_run(hackathon_card, "docs/x.md", ON)
     cases.check("гейт: шаги берутся из pipeline.yaml (пульт [тесты] → «шаги: тесты»)",
                 (0, True, False), (rc, "шаги: тесты" in out, "ревью_кода" in out))
 
     # Обычная задача судится как прежде: эти два случая зелёные и до кода.
     plain = card("hr.w", "wip", "обычная", (STARTED,))
-    rc, out = pipeline_run(plain, "scripts/hooks/guard_bash.py", future)
+    rc, out = pipeline_run(plain, "scripts/hooks/guard_bash.py", ON)
     cases.check("НЕИЗМЕННО: обычная задача, задет guard_bash.py — код 0, без слова «хакатон»",
                 (0, False), (rc, "хакатон" in out))
-    rc, out = pipeline_run(plain, "docs/x.md", future)
+    rc, out = pipeline_run(plain, "docs/x.md", ON)
     cases.check("НЕИЗМЕННО: обычная задача, безобидный файл — «спека не требуется»",
                 (0, True), (rc, "спека не требуется" in out))
 
@@ -1192,7 +1150,7 @@ DOOR_ENV = {"HARNESS_PIPELINE_FORCE": "1",
             "HARNESS_PIPELINE_WHY": "проба N-2: дверь общих проверок открыта"}
 
 
-def gate_run(head_cards, index_cards, staged, until_value, door=False, message=None,
+def gate_run(head_cards, index_cards, staged, mode, door=False, message=None,
              pre_commit=True):
     """HEAD несёт head_cards, индекс — index_cards и правки staged.
 
@@ -1200,7 +1158,7 @@ def gate_run(head_cards, index_cards, staged, until_value, door=False, message=N
     commit-msg с этим сообщением. door — честная дверь общих проверок открыта
     (суд хакатона она открывать не вправе). pre_commit=False — судится одна
     стадия commit-msg (общие проверки закрытия здесь не предмет)."""
-    write_conf(until_value, extra=('AUTOMATION_LEVEL="full"',))
+    write_conf(mode, extra=('AUTOMATION_LEVEL="full"',))
     (REPO / "dev-map.yaml").write_text(map_text(*head_cards), encoding="utf-8")
     git("add", "dev-map.yaml")
     git("commit", "-qm", "карта случая")
@@ -1263,7 +1221,7 @@ def entry_class(path, masks):
 
 
 def judge_gate_cases():
-    """N-1 в гейте: на каждый файл суда — отказ хакатона при живом сроке.
+    """N-1 в гейте: на каждый файл суда — отказ хакатона при включённом режиме.
 
     Каждый файл судится ОДНИМ коммитом со всеми, а не своим: шаг гейта — два
     процесса python (~0.6 с), и 440 поштучных коммитов съедали 260 с из 360 с
@@ -1271,14 +1229,13 @@ def judge_gate_cases():
     (judge_dependency_cases: touches_harness_guards на каждый путь); здесь гейт
     обязан назвать КАЖДЫЙ файл своей строкой отказа. Одиночный коммит — по
     представителю на класс входа: так виден отказ, который зависит от соседей."""
-    future = iso(NOW + dt.timedelta(hours=3))
     hackathon_card = wip_card("хакатон")
     cards_pair = [hackathon_card, PLAIN_PLAN]
     files = sorted(set(judge_files_by_parsing(SOURCE)) | set(EXPLICIT_FORBIDDEN))
     cases.check("N-1 гейт: файлов суда для прогона > 0", True, bool(files))
     cases.check(f"N-1 гейт: все {len(files)} файлов суда одним коммитом — код 1, отказ хакатона "
                 "называет КАЖДЫЙ файл своей строкой", (1, True, []),
-                refused_lines(gate_run(cards_pair, cards_pair, files, future, message=TRAILER_W),
+                refused_lines(gate_run(cards_pair, cards_pair, files, ON, message=TRAILER_W),
                               files))
     masks = forbidden_masks_of_source()
     classes = {}
@@ -1288,7 +1245,7 @@ def judge_gate_cases():
     for path in classes.values():
         cases.check(f"N-1 гейт: {path} (класс входа) — код 1, отказ хакатона называет файл",
                     (1, True, []),
-                    refused_lines(gate_run(cards_pair, cards_pair, [path], future,
+                    refused_lines(gate_run(cards_pair, cards_pair, [path], ON,
                                            message=TRAILER_W), [path]))
 
     # Живой случай ревьюера B: сверка путей отключена тем же коммитом, что трогает deploy.sh.
@@ -1301,7 +1258,7 @@ def judge_gate_cases():
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-1 B: pipeline.py без сверки путей + deploy.sh — код 1, отказ называет pipeline.py",
                 (1, True),
                 refused(gate_run([hackathon_card, PLAIN_PLAN], [hackathon_card, PLAIN_PLAN],
-                                 ["scripts/pipeline.py", "scripts/deploy.sh"], future,
+                                 ["scripts/pipeline.py", "scripts/deploy.sh"], ON,
                                  message=TRAILER_W),
                         "scripts/pipeline.py"))
     target.write_text(original, encoding="utf-8")
@@ -1311,7 +1268,6 @@ def judge_gate_cases():
 
 def trailer_cases():
     """N-2/N-4: суд хакатона ведёт трейлер «Dev-Map: <id>» на стадии commit-msg, и только он."""
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
     h_wip, h_test = wip_card("хакатон"), wip_card("хакатон", status="test")
     o_wip = card("hr.w", "wip", "обычная", (STARTED,))
     o_test = card("hr.w", "test", "обычная", (STARTED,))
@@ -1322,91 +1278,91 @@ def trailer_cases():
     closing = ([h_wip, PLAIN_PLAN], [h_test, PLAIN_PLAN])
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-2 E1: wip→test хакатона + deploy.sh, трейлер hr.w, дверь открыта — "
                 "код 1, отказ хакатона",
-                (1, True), refused(gate_run(*closing, [deploy], future, door=True, message=TRAILER_W),
+                (1, True), refused(gate_run(*closing, [deploy], ON, door=True, message=TRAILER_W),
                                    deploy))
-    rc, out = gate_run(*closing, ["docs/x.md"], past, door=True, message=TRAILER_W)
-    cases.check("N-2 E2: wip→test хакатона с docs/x.md после срока, трейлер hr.w — код 1 «срок хакатона»",
-                (1, True), (rc, "срок хакатона" in out))
+    rc, out = gate_run(*closing, ["docs/x.md"], OFF, door=True, message=TRAILER_W)
+    cases.check("N-2 E2: wip→test хакатона с docs/x.md при выключенном режиме, трейлер hr.w — код 1 «режим хакатон выключен»",
+                (1, True), (rc, OFF_WORDS in out))
     two = ([h_wip, other_wip, PLAIN_PLAN], [h_wip, other_wip, PLAIN_PLAN])
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-2 E3: две wip (одна хакатон) + deploy.sh, трейлер hr.w, дверь — "
                 "код 1, отказ хакатона",
-                (1, True), refused(gate_run(*two, [deploy], future, door=True, message=TRAILER_W),
+                (1, True), refused(gate_run(*two, [deploy], ON, door=True, message=TRAILER_W),
                                    deploy))
     cases.check("N-2 E6: уровень хакатон→обычная тем же коммитом + deploy.sh, трейлер hr.w, дверь — "
                 "код 1, отказ хакатона", (1, True),
-                refused(gate_run([h_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN], [deploy], future,
+                refused(gate_run([h_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN], [deploy], ON,
                                  door=True, message=TRAILER_W), deploy))
 
     # N-4 (1): чужой коммит при карточке хакатона в wip судится как без хакатона.
     # Двойник — тот же коммит, где hr.w обычная: его код — мерка «как обычный».
     twin = ([o_wip, other_wip, PLAIN_PLAN], [o_wip, other_wip, PLAIN_PLAN])
-    for name, staged, until_value, message in (
-            ("срок вышел, deploy.sh, трейлер hr.v", deploy, past, to_v),
-            ("срок вышел, docs/x.md, без трейлера", "docs/x.md", past, "правка случая\n"),
+    for name, staged, mode, message in (
+            ("режим выключен, deploy.sh, трейлер hr.v", deploy, OFF, to_v),
+            ("режим выключен, docs/x.md, без трейлера", "docs/x.md", OFF, "правка случая\n"),
             ("режим выключен, docs/x.md, трейлер hr.v", "docs/x.md", "", to_v),
-            ("срок жив, scripts/lib/cards.py, трейлер hr.v", "scripts/lib/cards.py", future, to_v)):
-        twin_rc = gate_run(*twin, [staged], until_value, message=message)[0]
-        rc, out = gate_run(*two, [staged], until_value, message=message)
+            ("режим включён, scripts/lib/cards.py, трейлер hr.v", "scripts/lib/cards.py", ON, to_v)):
+        twin_rc = gate_run(*twin, [staged], mode, message=message)[0]
+        rc, out = gate_run(*two, [staged], mode, message=message)
         cases.check(f"N-4 (1) двойник без хакатона ({name}) — код 0", 0, twin_rc)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ N-4 (1): хакатон hr.w в wip, чужой коммит ({name}) — код как у "
                     "двойника, суда хакатона нет", (twin_rc, False, False),
-                    (rc, "срок хакатона" in out, REFUSAL in out))
+                    (rc, OFF_WORDS in out, REFUSAL in out))
 
-    # N-4 (2): тот же коммит, названный трейлером карточки хакатона, — отказ по сроку.
+    # N-4 (2): тот же коммит, названный трейлером карточки хакатона, — отказ по выключенному режиму.
     for staged in ("docs/x.md", deploy):
-        rc, out = gate_run(*two, [staged], past, message=TRAILER_W)
-        cases.check(f"N-4 (2): хакатон hr.w в wip, срок вышел, трейлер hr.w, {staged} — код 1 "
-                    "«срок хакатона»", (1, True), (rc, "срок хакатона" in out))
+        rc, out = gate_run(*two, [staged], OFF, message=TRAILER_W)
+        cases.check(f"N-4 (2): хакатон hr.w в wip, режим выключен, трейлер hr.w, {staged} — код 1 "
+                    "«режим хакатон выключен»", (1, True), (rc, OFF_WORDS in out))
 
     # N-4 (3): дверь выхода — только карта, карточка выходит из хакатона; FORCE не нужен.
     debt = card("hr.w-prod-debt", "plan")
     lowering = ([h_wip, debt, PLAIN_PLAN], [o_wip, debt, PLAIN_PLAN])
-    for name, until_value in (("срок вышел", past), ("режим выключен", "")):
-        rc, out = gate_run(*lowering, [], until_value, message=TRAILER_W)
+    for name, mode in (("режим выключен", OFF), ("режим выключен", "")):
+        rc, out = gate_run(*lowering, [], mode, message=TRAILER_W)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ N-4 (3): дверь выхода — уровень хакатон→обычная, только карта, "
-                    f"трейлер hr.w, {name}, без FORCE — код 0", (0, False), (rc, "срок хакатона" in out))
-    rc, out = gate_run([h_wip, debt, PLAIN_PLAN], [h_test, debt, PLAIN_PLAN], [], past,
+                    f"трейлер hr.w, {name}, без FORCE — код 0", (0, False), (rc, OFF_WORDS in out))
+    rc, out = gate_run([h_wip, debt, PLAIN_PLAN], [h_test, debt, PLAIN_PLAN], [], OFF,
                        message=TRAILER_W, pre_commit=False)
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-4 (3): дверь выхода — wip→test при открытом долге, только карта, "
-                "трейлер hr.w, срок вышел — commit-msg код 0", (0, False), (rc, "срок хакатона" in out))
+                "трейлер hr.w, режим выключен — commit-msg код 0", (0, False), (rc, OFF_WORDS in out))
 
     # N-4 (4): дверь не шире выхода — путь кроме карты или карточка осталась хакатоном в wip.
-    rc, out = gate_run([h_wip, debt, PLAIN_PLAN], [o_wip, debt, PLAIN_PLAN], ["docs/x.md"], past,
+    rc, out = gate_run([h_wip, debt, PLAIN_PLAN], [o_wip, debt, PLAIN_PLAN], ["docs/x.md"], OFF,
                        message=TRAILER_W)
-    cases.check("БОЛЬНОЙ СЛУЧАЙ N-4 (4): понижение уровня + docs/x.md после срока, трейлер hr.w — "
-                "код 1 «срок хакатона»", (1, True), (rc, "срок хакатона" in out))
+    cases.check("БОЛЬНОЙ СЛУЧАЙ N-4 (4): понижение уровня + docs/x.md при выключенном режиме, трейлер hr.w — "
+                "код 1 «режим хакатон выключен»", (1, True), (rc, OFF_WORDS in out))
     rc, out = gate_run([h_wip, debt, PLAIN_PLAN], [h_wip, card("hr.w-prod-debt", "wip"), PLAIN_PLAN],
-                       [], past, message=TRAILER_W, pre_commit=False)
-    cases.check("БОЛЬНОЙ СЛУЧАЙ N-4 (4): только карта, hr.w осталась хакатоном в wip, срок вышел, "
-                "трейлер hr.w — код 1 «срок хакатона»", (1, True), (rc, "срок хакатона" in out))
-    cases.check("N-4 (4): дверь выхода не снимает запреты — понижение уровня + deploy.sh, срок жив, "
+                       [], OFF, message=TRAILER_W, pre_commit=False)
+    cases.check("БОЛЬНОЙ СЛУЧАЙ N-4 (4): только карта, hr.w осталась хакатоном в wip, режим выключен, "
+                "трейлер hr.w — код 1 «режим хакатон выключен»", (1, True), (rc, OFF_WORDS in out))
+    cases.check("N-4 (4): дверь выхода не снимает запреты — понижение уровня + deploy.sh, режим включён, "
                 "трейлер hr.w — код 1, отказ хакатона", (1, True),
                 refused(gate_run([h_wip, debt, PLAIN_PLAN], [o_wip, debt, PLAIN_PLAN], [deploy],
-                                 future, message=TRAILER_W), deploy))
+                                 ON, message=TRAILER_W), deploy))
 
-    # N-4 (5): при живом сроке трейлер хакатона и файл суда — отказ (N-1 цел и на стадии commit-msg).
-    cases.check("N-4 (5): две wip, срок жив, трейлер hr.w, scripts/lib/cards.py — код 1, отказ хакатона",
-                (1, True), refused(gate_run(*two, ["scripts/lib/cards.py"], future, message=TRAILER_W),
+    # N-4 (5): при включённом режиме трейлер хакатона и файл суда — отказ (N-1 цел и на стадии commit-msg).
+    cases.check("N-4 (5): две wip, режим включён, трейлер hr.w, scripts/lib/cards.py — код 1, отказ хакатона",
+                (1, True), refused(gate_run(*two, ["scripts/lib/cards.py"], ON, message=TRAILER_W),
                                    "scripts/lib/cards.py"))
 
     # Трейлер: карточка хакатона в карте не меняется и не в wip — узнать её можно
     # только из сообщения коммита, то есть на стадии commit-msg.
     still = ([h_test, PLAIN_PLAN], [h_test, PLAIN_PLAN])
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-2 E4: commit-msg, трейлер хакатона, 0 wip, deploy.sh — код 1, отказ хакатона",
-                (1, True), refused(gate_run(*still, [deploy], future, message=TRAILER_W,
+                (1, True), refused(gate_run(*still, [deploy], ON, message=TRAILER_W,
                                             pre_commit=False), deploy))
-    rc, out = gate_run(*still, ["docs/x.md"], past, message=TRAILER_W, pre_commit=False)
-    cases.check("N-2 E4: commit-msg, трейлер хакатона после срока — код 1 «срок хакатона»", (1, True),
-                (rc, "срок хакатона" in out))
-    cases.check("N-2 E4: commit-msg, трейлер хакатона, безобидный файл, срок жив — код 0", 0,
-                gate_run(*still, ["docs/x.md"], future, message=TRAILER_W, pre_commit=False)[0])
-    rc, out = gate_run(*still, [deploy], future, message="правка случая\n\nDev-Map: hr.p\n",
+    rc, out = gate_run(*still, ["docs/x.md"], OFF, message=TRAILER_W, pre_commit=False)
+    cases.check("N-2 E4: commit-msg, трейлер хакатона при выключенном режиме — код 1 «режим хакатон выключен»", (1, True),
+                (rc, OFF_WORDS in out))
+    cases.check("N-2 E4: commit-msg, трейлер хакатона, безобидный файл, режим включён — код 0", 0,
+                gate_run(*still, ["docs/x.md"], ON, message=TRAILER_W, pre_commit=False)[0])
+    rc, out = gate_run(*still, [deploy], ON, message="правка случая\n\nDev-Map: hr.p\n",
                        pre_commit=False)
     cases.check("НЕИЗМЕННО N-2 E4: commit-msg, трейлер обычной карточки, deploy.sh — код 0 без «хакатон»",
                 (0, False), (rc, "хакатон" in out))
-    # Без трейлера при живом сроке и карточке хакатона — отказ N-5 (round5_cases);
+    # Без трейлера при включённом режиме и карточке хакатона — отказ N-5 (round5_cases);
     # здесь карточек хакатона нет, и режим не активен.
-    rc, out = gate_run([o_test, PLAIN_PLAN], [o_test, PLAIN_PLAN], [deploy], future,
+    rc, out = gate_run([o_test, PLAIN_PLAN], [o_test, PLAIN_PLAN], [deploy], ON,
                        message="правка случая без трейлера\n", pre_commit=False)
     cases.check("НЕИЗМЕННО N-2 E4: commit-msg без трейлера, карточек хакатона нет, deploy.sh — "
                 "код 0 без «хакатон»", (0, False), (rc, "хакатон" in out))
@@ -1415,7 +1371,7 @@ def trailer_cases():
     hook = REPO / ".git" / "hooks" / "commit-msg"
     hook.unlink(missing_ok=True)
     hook.symlink_to("../../scripts/commit-msg-gate.sh")
-    gate_run(*still, [], future)
+    gate_run(*still, [], ON)
     with open(REPO / deploy, "a", encoding="utf-8") as handle:
         handle.write("# правка случая E5\n")
     git("add", deploy)
@@ -1431,10 +1387,10 @@ def trailer_cases():
     # Обычные задачи — как прежде, и с задетой картой.
     cases.check("НЕИЗМЕННО N-2: обычная wip→test + guard_bash.py, дверь — код 0 без «хакатон»", (0, False),
                 says_hackathon(gate_run([o_wip, PLAIN_PLAN], [o_test, PLAIN_PLAN],
-                                        ["scripts/hooks/guard_bash.py"], future, door=True)))
+                                        ["scripts/hooks/guard_bash.py"], ON, door=True)))
     cases.check("НЕИЗМЕННО N-2: две обычные wip + guard_bash.py, дверь — код 0 без «хакатон»", (0, False),
                 says_hackathon(gate_run([o_wip, other_wip, PLAIN_PLAN], [o_wip, other_wip, PLAIN_PLAN],
-                                        ["scripts/hooks/guard_bash.py"], future, door=True)))
+                                        ["scripts/hooks/guard_bash.py"], ON, door=True)))
 
 
 NO_TRAILER = "правка случая без трейлера\n"
@@ -1459,37 +1415,36 @@ def bypass_rows():
 
 def require_trailer_cases():
     """N-5: пока режим активен, коммит без трейлера Dev-Map не встаёт без двери с причиной."""
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
     h_wip, o_wip = wip_card("хакатон"), wip_card("обычная")
     active = ([h_wip, PLAIN_PLAN], [h_wip, PLAIN_PLAN])
     for staged in ("docs/x.md", "scripts/pipeline.py"):
-        rc, out = gate_run(*active, [staged], future, message=NO_TRAILER, pre_commit=False)
+        rc, out = gate_run(*active, [staged], ON, message=NO_TRAILER, pre_commit=False)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ N-5: режим активен, {staged}, без трейлера — код 1, подсказка "
                     "«Dev-Map: hr.w» и дверь HARNESS_PIPELINE_WHY", (1, True, True),
                     (rc, "Dev-Map: hr.w" in out, "HARNESS_PIPELINE_WHY" in out))
-    rc, out = gate_run([h_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN], ["docs/x.md"], future,
+    rc, out = gate_run([h_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN], ["docs/x.md"], ON,
                        message=NO_TRAILER, pre_commit=False)
-    cases.check("БОЛЬНОЙ СЛУЧАЙ N-5: хакатон только в HEAD (уровень понижен в индексе), срок жив, "
+    cases.check("БОЛЬНОЙ СЛУЧАЙ N-5: хакатон только в HEAD (уровень понижен в индексе), режим включён, "
                 "без трейлера — код 1", (1, True), (rc, "Dev-Map: hr.w" in out))
 
     why = f"проба N-5: коммит без трейлера {NOW.strftime('%H%M%S')}"
     before = len(bypass_rows())
-    rc, out = gate_run(*active, ["docs/x.md"], future, message=NO_TRAILER, pre_commit=False,
+    rc, out = gate_run(*active, ["docs/x.md"], ON, message=NO_TRAILER, pre_commit=False,
                        door={"HARNESS_PIPELINE_FORCE": "1", "HARNESS_PIPELINE_WHY": why})
     fresh = bypass_rows()[before:]
     cases.check("N-5 дверь: FORCE и причина — код 0, в журнале обходов строка с причиной и id hr.w",
                 (0, True), (rc, any(row.get("почему") == why and "hr.w" in str(row.get("задача"))
                                     for row in fresh)))
     before = len(bypass_rows())
-    rc, out = gate_run(*active, ["docs/x.md"], future, message=NO_TRAILER, pre_commit=False,
+    rc, out = gate_run(*active, ["docs/x.md"], ON, message=NO_TRAILER, pre_commit=False,
                        door={"HARNESS_PIPELINE_FORCE": "1", "HARNESS_PIPELINE_WHY": ""})
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-5 дверь без причины — код 1, журнал обходов не пополнен",
                 (1, 0), (rc, len(bypass_rows()) - before))
 
-    for name, until_value, cards_pair in (
-            ("срок вышел", past, active), ("срок пуст", "", active),
-            ("карточек хакатона нет, срок жив", future, ([o_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN]))):
-        rc, out = gate_run(*cards_pair, ["docs/x.md"], until_value, message=NO_TRAILER,
+    for name, mode, cards_pair in (
+            ("режим выключен", OFF, active), ("режим пуст", "", active),
+            ("карточек хакатона нет, режим включён", ON, ([o_wip, PLAIN_PLAN], [o_wip, PLAIN_PLAN]))):
+        rc, out = gate_run(*cards_pair, ["docs/x.md"], mode, message=NO_TRAILER,
                            pre_commit=False)
         cases.check(f"N-5 режим не активен ({name}): без трейлера — код 0, подсказки трейлера нет",
                     (0, False), (rc, "Dev-Map: hr.w" in out))
@@ -1498,7 +1453,7 @@ def require_trailer_cases():
     hook = REPO / ".git" / "hooks" / "commit-msg"
     hook.unlink(missing_ok=True)
     hook.symlink_to("../../scripts/commit-msg-gate.sh")
-    gate_run(*active, [], future)
+    gate_run(*active, [], ON)
     with open(REPO / "scripts" / "pipeline.py", "a", encoding="utf-8") as handle:
         handle.write("# правка случая 6b\n")
     git("add", "scripts/pipeline.py")
@@ -1551,13 +1506,12 @@ def build_mapless_repo():
 
 def mode_off_cases():
     """N-8 круга 6: без карты и при неактивном режиме commit-msg пропускает коммит без суда."""
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
     bare = build_mapless_repo()
     cases.check("N-8 стенд: в репозитории без карты dev-map.yaml нет ни в HEAD, ни в дереве",
                 (False, True), (bare.joinpath("dev-map.yaml").exists(),
                                 (bare / "scripts" / "commit-msg-gate.sh").exists()))
-    for name, until_value in (("срок жив", future), ("срок пуст", "")):
-        write_conf(until_value)
+    for name, mode in (("режим включён", ON), ("режим пуст", "")):
+        write_conf(mode)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ N-8 (1): репозиторий без карты, {name}, без трейлера — "
                     "git commit с хуком встал (код 0, HEAD сдвинулся)", (0, True),
                     hooked_commit(bare, "docs/x.md", NO_TRAILER, "n8-1"))
@@ -1566,30 +1520,30 @@ def mode_off_cases():
                     hooked_commit(bare, "docs/x.md", "правка случая\n\nDev-Map: hr.net-takoj\n", "n8-2"))
 
     still = [wip_card("хакатон", status="test"), PLAIN_PLAN]
-    for name, until_value in (("срок вышел", past), ("срок пуст", "")):
-        gate_run(still, still, [], until_value)
+    for name, mode in (("режим выключен", OFF), ("режим пуст", "")):
+        gate_run(still, still, [], mode)
         cases.check(f"N-8 (3): карта с хакатоном, режим выключен ({name}), без трейлера — git commit встал",
                     (0, True), hooked_commit(REPO, "docs/x.md", NO_TRAILER, "n8-3"))
         cases.check(f"N-8 (4): карта с хакатоном, режим выключен ({name}), трейлер обычной hr.p — "
                     "git commit встал", (0, True), hooked_commit(REPO, "docs/x.md", TO_P, "n8-4"))
-    gate_run(still, still, [], future)
+    gate_run(still, still, [], ON)
     rc, moved = hooked_commit(REPO, "docs/x.md", NO_TRAILER, "n8-5")
     cases.check("НЕИЗМЕННО N-8 (5): карта с хакатоном, режим активен, без трейлера — git commit не встал",
                 (True, False), (rc != 0, moved))
 
-    # (6) битая карта в индексе: без трейлера при пустом сроке карту не читают вовсе,
-    # при живом сроке судить нечем — отказ (битую карту раньше ловит pre-commit схемы).
+    # (6) битая карта в индексе: без трейлера при пустом режиме карту не читают вовсе,
+    # при включённом режиме судить нечем — отказ (битую карту раньше ловит pre-commit схемы).
     (REPO / "dev-map.yaml").write_text("tasks: [\n", encoding="utf-8")
     git("add", "dev-map.yaml")
     write_conf("")
-    cases.check("БОЛЬНОЙ СЛУЧАЙ N-8 (6): битая карта в индексе, срок пуст, без трейлера — git commit встал",
+    cases.check("БОЛЬНОЙ СЛУЧАЙ N-8 (6): битая карта в индексе, режим пуст, без трейлера — git commit встал",
                 (0, True), hooked_commit(REPO, "docs/x.md", NO_TRAILER, "n8-6"))
     (REPO / "dev-map.yaml").write_text("tasks: [\n", encoding="utf-8")
     git("add", "dev-map.yaml")
-    write_conf(future)
+    write_conf(ON)
     rc, moved = hooked_commit(REPO, "docs/x.md", "правка случая\n\nDev-Map: hr.w\n\nбитая карта\n",
                               "n8-6b")
-    cases.check("N-8 (6): битая карта в индексе, срок жив, трейлер hr.w — git commit не встал",
+    cases.check("N-8 (6): битая карта в индексе, режим включён, трейлер hr.w — git commit не встал",
                 (True, False), (rc != 0, moved))
     (REPO / "dev-map.yaml").write_text(map_text(*still), encoding="utf-8")
     git("add", "dev-map.yaml")
@@ -1598,19 +1552,18 @@ def mode_off_cases():
 
 def foreign_commit_cases():
     """n-8: чужой коммит при единственной wip хакатона судится как у двойника — код и вывод."""
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
     # Пульт песочницы pipeline_cases оставил шаги.хакатон = [тесты]: без полного списка
     # случай «без spec:» не отличим от «со spec:».
     shutil.copy2(SOURCE / "harness" / "config" / "pipeline.yaml", REPO / "harness" / "config")
     git("add", "harness/config/pipeline.yaml")
     git("commit", "-qm", "пульт возвращён")
-    for spec, until_value, name in ((False, future, "без spec:, срок жив"),
-                                    (True, future, "со spec:, срок жив"),
-                                    (True, past, "со spec:, срок вышел")):
+    for spec, mode, name in ((False, ON, "без spec:, режим включён"),
+                                    (True, ON, "со spec:, режим включён"),
+                                    (True, OFF, "со spec:, режим выключен")):
         twin_cards = [wip_card("обычная", spec=spec), PLAIN_PLAN]
-        twin = gate_run(twin_cards, twin_cards, ["docs/x.md"], until_value, message=TO_P)
+        twin = gate_run(twin_cards, twin_cards, ["docs/x.md"], mode, message=TO_P)
         own_cards = [wip_card("хакатон", spec=spec), PLAIN_PLAN]
-        own = gate_run(own_cards, own_cards, ["docs/x.md"], until_value, message=TO_P)
+        own = gate_run(own_cards, own_cards, ["docs/x.md"], mode, message=TO_P)
         cases.check(f"n-8 двойник ({name}): hr.w обычная, чужой docs/x.md, трейлер hr.p — код 0",
                     0, twin[0])
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ n-8 ({name}): hr.w хакатон — единственная wip, чужой коммит "
@@ -1684,14 +1637,13 @@ def trailer_parse_cases():
         cases.check(f"n-10 приёмка на коммите ({shown!r}) — те же id, по отметке на коммит",
                     {task_id: 1 for task_id in expected}, acceptance_ids(acceptance, message, index))
 
-    past = iso(NOW - dt.timedelta(hours=3))
     still = ([wip_card("хакатон", status="test"), PLAIN_PLAN],) * 2
     for message in ("правка\n\nDev-Map:hr.w\n", "правка\n\nDev-Map:   hr.w\n",
                     "правка\n\nDev-Map: hr.p, hr.w\n", "правка\n\nDev-Map: hr.p hr.w\n"):
-        rc, out = gate_run(*still, ["docs/x.md"], past, message=message, pre_commit=False)
+        rc, out = gate_run(*still, ["docs/x.md"], OFF, message=message, pre_commit=False)
         shown = message.split("\n\n", 1)[1].strip()
-        cases.check(f"БОЛЬНОЙ СЛУЧАЙ n-10 суд видит hr.w в «{shown}» — срок вышел, код 1 "
-                    "«срок хакатона»", (1, True), (rc, "срок хакатона" in out))
+        cases.check(f"БОЛЬНОЙ СЛУЧАЙ n-10 суд видит hr.w в «{shown}» — режим выключен, код 1 "
+                    "«режим хакатон выключен»", (1, True), (rc, OFF_WORDS in out))
 
     for name in ("check-pipeline.py", "acceptance.py"):
         path = SOURCE / "scripts" / name
@@ -1742,10 +1694,9 @@ def status_line_cases():
     path.write_text(map_text(card("hr.h1", "wip", "хакатон"), card("hr.h2", "plan", "хакатон"),
                              card("hr.o1", "wip", "обычная"), card("hr.h1-prod-debt", "plan")),
                     encoding="utf-8")
-    future, past = iso(NOW + dt.timedelta(hours=3)), iso(NOW - dt.timedelta(hours=3))
-    for name, value, mode, other in (("ключа нет", None, "выкл", "до "),
-                                     ("срок истёк", past, "выкл", "до "),
-                                     ("срок в будущем", future, f"до {future}", "выкл")):
+    for name, value, mode, other in (("ключа нет", None, "выключен", "включён"),
+                                     ("режим обычный", OFF, "выключен", "включён"),
+                                     ("режим хакатон", ON, "включён", "выключен")):
         write_conf(value)
         code, out = hackathon_cli("--строка", "--карта", str(path))
         lines = out.strip().splitlines()
@@ -1768,14 +1719,15 @@ def status_line_cases():
                            "_", str(project)], capture_output=True, text=True, timeout=60,
                           env={**os.environ, "SHIFT_SELF_MARK": str(WORK / "shift.mark")})
     cases.check("session_state.sh: блок оглядки печатает строку режима по карте проекта",
-                [f"хакатон: до {future}; уровней хакатон 2"], done.stdout.splitlines())
+                ["хакатон: включён; уровней хакатон 2"], done.stdout.splitlines())
 
 
 # ── Признак режима копии (план 2026-12-09-hackathon-unlimited, Task 0) ──
 # Контракт: machine_values() — конфиг машины через config.корень_двери (окружение HARNESS_CONF
 # режим НЕ включает; стенд — копия скрипта вне PROJECT_DIR с HARNESS_DOOR_STAND_HOME);
-# covers(paths=None, values=None, now=None) — active_in и (HACKATHON_SCOPE=copy или все пути
-# под PRODUCT_DIR/), пустой или незнакомый scope = product (Р-1); active_in(values, now);
+# covers(paths=None, values=None) — active_in и (HACKATHON_SCOPE=copy или все пути
+# под PRODUCT_DIR/), пустой или незнакомый scope = product (Р-1); active_in(values) —
+# HARNESS_MODE словаря равен «хакатон»;
 # agents_limit(values=None) — "" и "0" → 0, не целое или < 0 → None (Р-2);
 # deploy_every_min(values=None) — по умолчанию 5; rule(key) через harness_modes.load();
 # CLI --режим-копии, --правило, --запретные (+ шесть путей Р-8); ключи HACKATHON_* пишет
@@ -1788,67 +1740,58 @@ MODE_FORBIDDEN = ("harness/config/modes.yaml", "harness/config/release-train.yam
                   ".gitattributes", "scripts/own-checks.py")
 
 
-def mode_values(scope, product_dir, until_value):
-    values = {"HACKATHON_UNTIL": until_value, "PRODUCT_DIR": product_dir}
+def mode_values(scope, product_dir, mode):
+    values = {"HARNESS_MODE": mode, "PRODUCT_DIR": product_dir}
     if scope is not None:
         values["HACKATHON_SCOPE"] = scope
     return values
 
 
-def scope_lines(scope, product_dir, until_value):
-    lines = [f'PRODUCT_DIR="{product_dir}"', f'HACKATHON_UNTIL="{until_value}"']
+def scope_lines(scope, product_dir, mode):
+    lines = [f'PRODUCT_DIR="{product_dir}"', f'HARNESS_MODE="{mode}"']
     if scope is not None:
         lines.append(f'HACKATHON_SCOPE="{scope}"')
     return lines
 
 
 def covers_cases():
-    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
     lib_mode = load("hackathon_mode", SOURCE / "scripts" / "hackathon.py")
     # Смешанные пути ловят covers, глухой к paths; sample-31bad/ — сверку префикса без «/»;
     # "", "Copy", "prod" и нет ключа — нормализацию незнакомого scope в product (Р-1).
-    for scope, product, until_value, paths, want in (
-            ("copy", "sample-31", future, None, True),
-            ("copy", "sample-31", future, ["scripts/x.py"], True),
-            ("product", "sample-31", future, None, False),
-            ("product", "sample-31", future, ["sample-31/a.py"], True),
-            ("product", "sample-31/", future, ["sample-31/a.py"], True),
-            ("product", "sample-31/", future, ["sample-31bad/x.py"], False),
-            ("product", "sample-31", future, ["sample-31/a.py", "sample-31/sub/b.py"], True),
-            ("product", "sample-31", future, ["sample-31/a.py", "scripts/x.py"], False),
-            ("product", "sample-31", future, ["sample-31bad/x.py"], False),
-            ("product", "sample-31", future, ["scripts/sample-31/a.py"], False),
-            ("product", "sample-31", future, [], False),
-            ("product", "sample-31", future, [""], False),
-            ("", "sample-31", future, ["scripts/x.py"], False),
-            ("", "sample-31", future, None, False),
-            ("", "sample-31", future, ["sample-31/a.py"], True),
-            ("Copy", "sample-31", future, None, False),
-            ("prod", "sample-31", future, ["scripts/x.py"], False),
-            (None, "sample-31", future, None, False),
-            ("copy", "sample-31", past, None, False),
-            ("copy", "sample-31", past, ["sample-31/a.py"], False),
-            ("product", "sample-31", past, ["sample-31/a.py"], False),
-            ("product", "", future, ["sample-31/a.py"], False),
-            ("product", "", future, ["a.py"], False),
-            ("product", "", future, None, False)):
+    for scope, product, mode, paths, want in (
+            ("copy", "sample-31", ON, None, True),
+            ("copy", "sample-31", ON, ["scripts/x.py"], True),
+            ("product", "sample-31", ON, None, False),
+            ("product", "sample-31", ON, ["sample-31/a.py"], True),
+            ("product", "sample-31/", ON, ["sample-31/a.py"], True),
+            ("product", "sample-31/", ON, ["sample-31bad/x.py"], False),
+            ("product", "sample-31", ON, ["sample-31/a.py", "sample-31/sub/b.py"], True),
+            ("product", "sample-31", ON, ["sample-31/a.py", "scripts/x.py"], False),
+            ("product", "sample-31", ON, ["sample-31bad/x.py"], False),
+            ("product", "sample-31", ON, ["scripts/sample-31/a.py"], False),
+            ("product", "sample-31", ON, [], False),
+            ("product", "sample-31", ON, [""], False),
+            ("", "sample-31", ON, ["scripts/x.py"], False),
+            ("", "sample-31", ON, None, False),
+            ("", "sample-31", ON, ["sample-31/a.py"], True),
+            ("Copy", "sample-31", ON, None, False),
+            ("prod", "sample-31", ON, ["scripts/x.py"], False),
+            (None, "sample-31", ON, None, False),
+            ("copy", "sample-31", OFF, None, False),
+            ("copy", "sample-31", OFF, ["sample-31/a.py"], False),
+            ("product", "sample-31", OFF, ["sample-31/a.py"], False),
+            ("product", "", ON, ["sample-31/a.py"], False),
+            ("product", "", ON, ["a.py"], False),
+            ("product", "", ON, None, False)):
         cases.check(f"covers(values): scope={scope!r}, PRODUCT_DIR={product!r}, "
-                    f"срок {'+' if until_value == future else '−'}1 ч, пути {paths} → {want}",
-                    want, lib_mode.covers(paths, values=mode_values(scope, product, until_value),
-                                          now=NOW))
+                    f"режим {mode}, пути {paths} → {want}",
+                    want, lib_mode.covers(paths, values=mode_values(scope, product, mode)))
 
-    on = mode_values("copy", "sample-31", future)
-    cases.check("covers(now=…): срок +1 ч, now = +2 ч → False", False,
-                lib_mode.covers(None, values=on, now=NOW + dt.timedelta(hours=2)))
-
-    cases.check("active_in({}) → False", False, lib_mode.active_in({}, NOW))
-    cases.check("active_in: срок +1 ч → True", True,
-                lib_mode.active_in({"HACKATHON_UNTIL": future}, NOW))
-    cases.check("active_in: срок −1 ч → False", False,
-                lib_mode.active_in({"HACKATHON_UNTIL": past}, NOW))
-    cases.check("active_in: срок без пояса → False", False,
-                lib_mode.active_in({"HACKATHON_UNTIL": (NOW + dt.timedelta(hours=1))
-                                    .replace(tzinfo=None).isoformat()}, NOW))
+    cases.check("active_in({}) → False", False, lib_mode.active_in({}))
+    cases.check("active_in: HARNESS_MODE=хакатон → True", True, lib_mode.active_in({"HARNESS_MODE": ON}))
+    cases.check("active_in: HARNESS_MODE=обычный → False", False, lib_mode.active_in({"HARNESS_MODE": OFF}))
+    cases.check("БОЛЬНОЙ СЛУЧАЙ active_in: HACKATHON_UNTIL в будущем без режима → False", False,
+                lib_mode.active_in({"HACKATHON_UNTIL": iso(NOW + dt.timedelta(hours=1))}))
 
 
 def env_door_cases():
@@ -1856,21 +1799,20 @@ def env_door_cases():
 
     Сравнение двух стендов, а не «машина выключена»: проба верна и на машине, где хакатон идёт.
     """
-    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
     lib_mode = load("hackathon_door", SOURCE / "scripts" / "hackathon.py")
 
-    def under(until_value, extra, func):
-        write_conf(until_value, extra=extra)
+    def under(mode, extra, func):
+        write_conf(mode, extra=extra)
         return func()
 
-    on, off = (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], future), \
-              (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], past)
+    on, off = (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], ON), \
+              (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], OFF)
     cases.check("machine_values(): HARNESS_CONF «вкл» и «выкл» — один и тот же словарь", True,
                 under(on[1], on[0], lib_mode.machine_values)
                 == under(off[1], off[0], lib_mode.machine_values))
     cases.check("covers(): HARNESS_CONF «вкл» и «выкл» — один ответ (читается машина)",
-                under(off[1], off[0], lambda: lib_mode.covers(now=NOW)),
-                under(on[1], on[0], lambda: lib_mode.covers(now=NOW)))
+                under(off[1], off[0], lambda: lib_mode.covers()),
+                under(on[1], on[0], lambda: lib_mode.covers()))
     cases.check("agents_limit(): HACKATHON_AGENTS 40 и 41 в HARNESS_CONF — один ответ",
                 under(None, ['HACKATHON_AGENTS="40"'], lib_mode.agents_limit),
                 under(None, ['HACKATHON_AGENTS="41"'], lib_mode.agents_limit))
@@ -1963,24 +1905,23 @@ def rule_cases():
 
 def mode_cli_cases():
     """CLI судит конфиг машины; включить его можно только стендом-копией (Р13)."""
-    future, past = iso(NOW + dt.timedelta(hours=1)), iso(NOW - dt.timedelta(hours=1))
-    for scope, product, until_value, args, want in (
-            ("product", "sample-31", future, ["sample-31/a.py"], 0),
-            ("product", "sample-31", future, ["sample-31/a.py", "scripts/x.py"], 1),
-            ("product", "sample-31", future, ["sample-31bad/x.py"], 1),
-            ("product", "sample-31", future, [], 1),
-            ("copy", "sample-31", future, [], 0),
-            ("copy", "sample-31", future, ["scripts/x.py"], 0),
+    for scope, product, mode, args, want in (
+            ("product", "sample-31", ON, ["sample-31/a.py"], 0),
+            ("product", "sample-31", ON, ["sample-31/a.py", "scripts/x.py"], 1),
+            ("product", "sample-31", ON, ["sample-31bad/x.py"], 1),
+            ("product", "sample-31", ON, [], 1),
+            ("copy", "sample-31", ON, [], 0),
+            ("copy", "sample-31", ON, ["scripts/x.py"], 0),
             ("copy", "sample-31", "", [], 1),
-            ("copy", "sample-31", past, [], 1),
-            ("product", "sample-31", past, ["sample-31/a.py"], 1),
-            ("product", "", future, ["sample-31/a.py"], 1),
-            ("", "sample-31", future, ["scripts/x.py"], 1),
-            ("Copy", "sample-31", future, ["scripts/x.py"], 1)):
-        stand = stand_of("cli", scope_lines(scope, product, until_value))
-        when = {future: "+1 ч", past: "−1 ч", "": "пусто"}[until_value]
+            ("copy", "sample-31", OFF, [], 1),
+            ("product", "sample-31", OFF, ["sample-31/a.py"], 1),
+            ("product", "", ON, ["sample-31/a.py"], 1),
+            ("", "sample-31", ON, ["scripts/x.py"], 1),
+            ("Copy", "sample-31", ON, ["scripts/x.py"], 1)):
+        stand = stand_of("cli", scope_lines(scope, product, mode))
+        when = mode or "пусто"
         cases.check(f"стенд CLI --режим-копии {' '.join(args) or '(без путей)'}: "
-                    f"scope={scope!r}, PRODUCT_DIR={product!r}, срок {when} → код {want}",
+                    f"scope={scope!r}, PRODUCT_DIR={product!r}, режим {when} → код {want}",
                     want, stand_cli(stand, "--режим-копии", *args)[0])
 
 
@@ -1992,7 +1933,7 @@ def forbidden_cli(paths):
 
 
 def forbidden_cli_cases():
-    write_conf(iso(NOW + dt.timedelta(hours=1)))
+    write_conf(ON)
     cases.check("CLI --запретные: безобидный путь → код 0, печать пуста", (0, []),
                 forbidden_cli(["docs/x.md"]))
     cases.check("CLI --запретные: sample-31/a.py → код 0, печать пуста", (0, []),
@@ -2029,7 +1970,7 @@ def write_key_cases():
     cases.check("write-key.py HACKATHON_SCOPE all: не из перечня → код 3", 3,
                 write_key_cli("HACKATHON_SCOPE", "all")[0])
     # Писатель и читатель сходятся на одном файле: write-key в harness.conf стенда, CLI — им же.
-    stand = stand_of("write", scope_lines("copy", "sample-31", iso(NOW + dt.timedelta(hours=1))))
+    stand = stand_of("write", scope_lines("copy", "sample-31", ON))
     before = stand_cli(stand, "--режим-копии")[0]
     write_key_cli("HACKATHON_SCOPE", "product", conf=stand / "harness.conf")
     cases.check("стенд copy → write-key product: --режим-копии без путей код 0 → 1", (0, 1),
@@ -2046,8 +1987,8 @@ def conf_sample_cases():
                 (sample.get("HACKATHON_AGENTS"), sample.get("HACKATHON_SCOPE"),
                  sample.get("HACKATHON_DEPLOY_EVERY_MIN")))
     keys = [line.split("=", 1)[0] for line in text.splitlines() if line.startswith("HACKATHON_")]
-    cases.check("образец harness.conf: первый ключ HACKATHON_* — HACKATHON_UNTIL, новых три",
-                ("HACKATHON_UNTIL", 4), (keys[0] if keys else None, len(keys)))
+    cases.check("образец harness.conf: ключи HACKATHON_* — три рычага, срока HACKATHON_UNTIL нет",
+                ["HACKATHON_AGENTS", "HACKATHON_DEPLOY_EVERY_MIN", "HACKATHON_SCOPE"], sorted(keys))
 
 
 MODE_GROUPS = (("covers и active_in", covers_cases), ("дверь окружением закрыта", env_door_cases),

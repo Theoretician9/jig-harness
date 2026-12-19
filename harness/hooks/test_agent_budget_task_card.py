@@ -12,8 +12,8 @@
   `глубина` присутствует). Уровень и потолок — от этой задачи.
 * Метка есть, id в карте нет — задача по-старому (current_task() или «-»),
   строка agent.unknown-card с outcome ok; решение запуска не меняется.
-* Запуск смены (без agent_id) без метки при непустом SPEED_MODE в
-  harness.conf (HARNESS_CONF) — строка agent.unlabeled; без SPEED_MODE — нет.
+* Запуск смены (без agent_id) без метки — строка agent.unlabeled всегда: судья скорости
+  работает при любом режиме харнеса, ручки «скорость включена» больше нет.
 * Помощник без метки — задача по-старому (current_task() или «-»), agent.unlabeled
   не пишет. Задачу родителя хук не ищет: это работа судьи Ч2 (спека, 3.2).
 * Оба пути judge — отказ по глубине и основной — пишут задачу метки.
@@ -97,7 +97,7 @@ def check(name: str, expected, actual) -> None:
 
 
 class Stand:
-    def __init__(self, base: Path, cards: list, speed_mode: str | None = "medium"):
+    def __init__(self, base: Path, cards: list):
         self.base = base
         self.logs = base / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
@@ -108,10 +108,7 @@ class Stand:
             {"id": tid, "status": status, **({"глубина": {"уровень": level}} if level else {})}
             for tid, status, level in cards]}]}, allow_unicode=True), encoding="utf-8")
         self.conf = base / "harness.conf"
-        lines = [f'LOG_DIR="{self.logs}"']
-        if speed_mode is not None:
-            lines.append(f'SPEED_MODE="{speed_mode}"')
-        self.conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.conf.write_text(f'LOG_DIR="{self.logs}"\n', encoding="utf-8")
         self.pipeline = base / "pipeline.yaml"
         self.pipeline.write_text(yaml.safe_dump({"помощники": CEILINGS}, allow_unicode=True),
                                  encoding="utf-8")
@@ -123,7 +120,7 @@ class Stand:
         self.stderr = ""
 
     def env(self, **extra) -> dict:
-        env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_TASK", "SPEED_MODE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_TASK", "HARNESS_MODE")}
         env.update(HARNESS_LOG_DIR=str(self.logs), LOG_DIR=str(self.logs),
                    HARNESS_DEVMAP=str(self.devmap), HARNESS_CONF=str(self.conf),
                    HARNESS_EVENTS_STATE=str(self.base / "state"),
@@ -214,19 +211,14 @@ def case_dir_label(tmp: Path) -> None:
 
 
 def case_unlabeled(tmp: Path) -> None:
-    print("(в) запуск без метки: agent.unlabeled только у смены и только при SPEED_MODE")
-    s = Stand(tmp / "в-режим", TWO_WIP, speed_mode="medium")
+    print("(в) запуск без метки: agent.unlabeled только у смены")
+    s = Stand(tmp / "в-режим", TWO_WIP)
     code, row, other = s.launch("Правь без метки.")
     found = events_of(other, UNLABELED)
-    check("смена без метки при SPEED_MODE: agent.unlabeled одна строка", 1, len(found))
+    check("смена без метки: agent.unlabeled одна строка", 1, len(found))
     check("agent.unlabeled не отказ: код 0, запуск ok", (0, "ok"), (code, row.get("outcome")))
 
-    for name, mode in (("ключа нет", None), ("ключ пуст", "")):
-        s = Stand(tmp / f"в-{name}", TWO_WIP, speed_mode=mode)
-        _, _, other = s.launch("Правь без метки.")
-        check(f"SPEED_MODE {name}: agent.unlabeled нет", 0, len(events_of(other, UNLABELED)))
-
-    s = Stand(tmp / "в-помощник", TWO_WIP, speed_mode="medium")
+    s = Stand(tmp / "в-помощник", TWO_WIP)
     _, parent, _ = s.launch("Часть: hr.x-card#1\nВеди.")
     s.caller("aParent", 1, (parent.get("data") or {}).get("вызов") or "")
     # Задача помощника без метки — по-старому (current_task() или «-»); задачу
@@ -291,7 +283,7 @@ def case_door(tmp: Path) -> None:
 
 def case_signal_write_fails(tmp: Path) -> None:
     print("(ж2) сбой записи agent.unknown-card и agent.unlabeled решения не меняет")
-    s = Stand(tmp / "ж2", TWO_WIP, speed_mode="medium")
+    s = Stand(tmp / "ж2", TWO_WIP)
     for prompt, event in (("Часть: hr.x#1\nПравь.", UNKNOWN), ("Правь без метки.", UNLABELED)):
         code, row, other = s.launch(prompt, broken=(UNKNOWN, UNLABELED))
         # Строки события нет — значит подмена сработала и сбой записи настоящий.
@@ -368,7 +360,7 @@ def case_door_hint(tmp: Path) -> None:
     check("подсказка: HARNESS_TASK=hr.x-card … --door", True,
           "HARNESS_TASK=hr.x-card" in door_line and "--door" in door_line)
 
-    s = Stand(tmp / "и4-без", TWO_WIP, speed_mode=None)
+    s = Stand(tmp / "и4-без", TWO_WIP)
     for n in range(CEILINGS["без-задачи"]["всего"]):
         s.launch("Правь без метки.")
     code, row, _ = s.launch("Правь без метки.")

@@ -1299,6 +1299,9 @@ run_switch() { ( exec 3<&- 9>&-; python3 "$SWITCH_PY" "$@" 2>&1 ); }
 
 last_line() { grep -v '^[[:space:]]*$' <<<"$1" | tail -n1 || true; }
 
+# Отказ писателя владельцу — одной строкой: его «[метка] …», иначе последняя непустая (не трасса).
+refusal_line() { grep -m1 '^\[' <<<"$1" || last_line "$1"; }
+
 harness_switch_off() {  # $1=chat_id
     local out rc=0
     out=$(run_switch --выключить --кто владелец) || rc=$?
@@ -1848,13 +1851,12 @@ while true; do
                 say "владельцу отдана живая карта по команде"
                 persist_offset "$UPDATE_ID"
                 continue ;;
-            # Хакатон: ответ владельца словом — это и есть его действие, второго
-            # «да» не просим. Писатель настроек один (write-key.py), судья
-            # «включён ли» тоже один (hackathon.py).
+            # Режим харнеса словом владельца: его слово — это и есть действие, второго «да»
+            # не просим. Режим меняет один писатель — harness-mode.py (хакатон — через
+            # hackathon.py поверх него), судья «включён ли хакатон» тоже один (hackathon.py).
             "hackathon_on")
-                if HACK_OUT=$(python3 "$HERE/write-key.py" HACKATHON_UNTIL 72 2>&1); then
-                    HACK_UNTIL=$(konf_iz_fajla HACKATHON_UNTIL)
-                    # Одного срока мало: приёмка и план запуска смотрят уровень
+                if MODE_OUT=$(python3 "$HERE/hackathon.py" --включить 2>&1); then
+                    # Одного режима мало: приёмка и план запуска смотрят уровень
                     # карточки. Текущую задачу называет прибор очереди, уровень
                     # ставит hackathon.py — второго писателя карты нет.
                     HACK_TASK=$(python3 "$HERE/work-queue.py" "$PROJECT_DIR/dev-map.yaml" --следующая 2>/dev/null \
@@ -1868,59 +1870,55 @@ while true; do
                             HACK_NOTE="задачу $HACK_TASK на уровень «хакатон» перевести не вышло"
                         fi
                     fi
-                    ack "$CHAT" "Хакатон включён на 72 часа, до ${HACK_UNTIL/T/ }; $HACK_NOTE."
-                    say "владелец включил хакатон до $HACK_UNTIL; $HACK_NOTE"
+                    ack "$CHAT" "Хакатон включён; $HACK_NOTE."
+                    say "владелец включил хакатон; $HACK_NOTE"
                 else
-                    # Владельцу — строка отказа писателя («[запись-ключа] …»), иначе последняя непустая.
-                    HACK_LAST=$(grep -m1 '^\[' <<<"$HACK_OUT" || true)
-                    [ -n "$HACK_LAST" ] || HACK_LAST=$(grep -v '^[[:space:]]*$' <<<"$HACK_OUT" | tail -n1 || true)
-                    ack "$CHAT" "Хакатон не включён: писатель настроек отказал — ${HACK_LAST:-без объяснения}"
-                    say "хакатон не включён: ${HACK_OUT:-писатель отказал}"
+                    MODE_LAST=$(refusal_line "$MODE_OUT")
+                    ack "$CHAT" "Хакатон не включён: ${MODE_LAST:-писатель режима отказал без объяснения}"
+                    say "хакатон не включён: ${MODE_OUT:-писатель режима отказал}"
                 fi
                 persist_offset "$UPDATE_ID"
                 continue ;;
             "hackathon_off")
-                if HACK_OUT=$(python3 "$HERE/write-key.py" HACKATHON_UNTIL 0 2>&1); then
-                    ack "$CHAT" "Хакатон выключен; открытые долги «довести до продакшна» остаются."
+                # Хакатона нет — выключать нечего: ответ текущим режимом, как у статуса.
+                if ! python3 "$HERE/hackathon.py" --активен >/dev/null 2>&1; then
+                    MODE_NOW=$(konf_iz_fajla HARNESS_MODE)
+                    ack "$CHAT" "Хакатон выключен, режим ${MODE_NOW:-обычный}."
+                elif MODE_OUT=$(python3 "$HERE/hackathon.py" --выключить 2>&1); then
+                    ack "$CHAT" "Хакатон выключен, режим обычный; открытые долги «довести до продакшна» остаются."
                     say "владелец выключил хакатон"
                 else
-                    # Владельцу — строка отказа писателя («[запись-ключа] …»), иначе последняя непустая.
-                    HACK_LAST=$(grep -m1 '^\[' <<<"$HACK_OUT" || true)
-                    [ -n "$HACK_LAST" ] || HACK_LAST=$(grep -v '^[[:space:]]*$' <<<"$HACK_OUT" | tail -n1 || true)
-                    ack "$CHAT" "Хакатон не выключен: писатель настроек отказал — ${HACK_LAST:-без объяснения}"
-                    say "хакатон не выключен: ${HACK_OUT:-писатель отказал}"
+                    MODE_LAST=$(refusal_line "$MODE_OUT")
+                    ack "$CHAT" "Хакатон не выключен: ${MODE_LAST:-писатель режима отказал без объяснения}"
+                    say "хакатон не выключен: ${MODE_OUT:-писатель режима отказал}"
                 fi
                 persist_offset "$UPDATE_ID"
                 continue ;;
             "hackathon")
-                # Срок читаем в момент вопроса: переменная, загруженная при
-                # старте, отстала бы от правки через панель.
-                HACK_UNTIL=$(konf_iz_fajla HACKATHON_UNTIL)
                 if python3 "$HERE/hackathon.py" --активен >/dev/null 2>&1; then
-                    ack "$CHAT" "Хакатон включён до ${HACK_UNTIL/T/ }."
-                elif [ -n "$HACK_UNTIL" ]; then
-                    ack "$CHAT" "Хакатон выключен: срок истёк (был до ${HACK_UNTIL/T/ })."
+                    ack "$CHAT" "Хакатон включён."
                 else
-                    ack "$CHAT" "Хакатон выключен."
+                    # Режим читаем в момент вопроса: переменная, загруженная при
+                    # старте, отстала бы от смены через панель.
+                    MODE_NOW=$(konf_iz_fajla HARNESS_MODE)
+                    ack "$CHAT" "Хакатон выключен, режим ${MODE_NOW:-обычный}."
                 fi
                 persist_offset "$UPDATE_ID"
                 continue ;;
-            # Режим скорости: ключ пишет штатный писатель (write-key.py), как у
-            # хакатона; журнал и состояние ведёт судья скорости, второго писателя нет.
-            "speed_slow"|"speed_medium"|"speed_fast"|"speed_ultra")
-                SPEED_VALUE="${CMD#speed_}"
-                if SPEED_OUT=$(python3 "$HERE/write-key.py" SPEED_MODE "$SPEED_VALUE" 2>&1); then
-                    # --выбран сразу пересчитывает состояние: ответ описывает уже новый режим,
-                    # а не прежний из последнего прохода по расписанию.
+            "mode_normal"|"mode_economy")
+                MODE_NAME="обычный"
+                [ "$CMD" = "mode_economy" ] && MODE_NAME="экономный"
+                if MODE_OUT=$(python3 "$HERE/harness-mode.py" "$MODE_NAME" 2>&1); then
+                    # Ступень скорости — от режима: --выбран сразу пересчитывает её, и ответ
+                    # описывает уже новую, а не прежнюю из последнего прохода по расписанию.
                     python3 "$PROJECT_DIR/harness/demons/speed_mode.py" --выбран бот >/dev/null 2>&1 || true
                     SPEED_TEXT=$(python3 "$PROJECT_DIR/harness/demons/speed_mode.py" --показать --коротко || true)
                     ack "$CHAT" "${SPEED_TEXT:-Режим записан; судья скорости пока не ответил, увижу на ближайшей проверке.}"
-                    say "владелец выбрал режим скорости $SPEED_VALUE"
+                    say "владелец выбрал режим $MODE_NAME"
                 else
-                    SPEED_LAST=$(grep -m1 '^\[' <<<"$SPEED_OUT" || true)
-                    [ -n "$SPEED_LAST" ] || SPEED_LAST=$(grep -v '^[[:space:]]*$' <<<"$SPEED_OUT" | tail -n1 || true)
-                    ack "$CHAT" "Режим не изменён: писатель настроек отказал — ${SPEED_LAST:-без объяснения}"
-                    say "режим скорости $SPEED_VALUE не записан: ${SPEED_OUT:-писатель отказал}"
+                    MODE_LAST=$(refusal_line "$MODE_OUT")
+                    ack "$CHAT" "Режим не изменён: ${MODE_LAST:-писатель режима отказал без объяснения}"
+                    say "режим $MODE_NAME не записан: ${MODE_OUT:-писатель режима отказал}"
                 fi
                 persist_offset "$UPDATE_ID"
                 continue ;;

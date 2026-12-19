@@ -5155,7 +5155,7 @@
     мутация:
     - 's/^STEPS_NOT_NARROWED = ("безопасность", "мутации")$/STEPS_NOT_NARROWED = ("мутации",)/'
     - 's/^STEPS_JUDGED_AT_ANY_LEVEL = ("безопасность", "мутации")$/STEPS_JUDGED_AT_ANY_LEVEL = ("мутации",)/'
-    - 's/            беды += security_debts(карточка, корень)/            pass/'
+    - 's/            беды += security_debts(карточка, корень, staged)/            pass/'
     мутация_случай:
     - 'характер «починка» снимает шаг «безопасность» → C14'
     - 'задача ниже «крупной» шаг «безопасность» на закрытии не проходит → D4'
@@ -8552,8 +8552,6 @@
     подмена: из-копии
     мутация:
     - 's/^        if debt_id(task_id) not in cards.task_ids(yaml.safe_load(new_text) or {}):$/        if True:/'
-    - 's/^    return moment if moment.tzinfo else None$/    return moment/'
-    - 's/(now or dt.datetime.now(dt.timezone.utc)) < deadline/(now or dt.datetime.now(dt.timezone.utc)) < deadline + dt.timedelta(hours=1)/'
     - 's/^            return card.get("status") not in cards.CLOSED_STATUSES$/            return True/'
     - 's/^    with cards.map_lock(cards.lock_path()):$/    if True:/'
     - 's/^    return 0 if len(wip) == 1 and is_hackathon(wip\[0\]) else 1$/    return 0/'
@@ -8578,8 +8576,6 @@
     - 's/^    key = f"{full}|{stat.st_mtime_ns}|{stat.st_size}"$/    key = f"{path}|{stat.st_mtime_ns}|{stat.st_size}"/'
     мутация_случай:
     - 'повтор --включить-задачу падает отказом на дубле долга — код 0 и карта байт в байт'
-    - 'срок без пояса принят — until: без пояса — None'
-    - 'режим жив час после срока — active: now через минуту после срока'
     - 'принятый долг считается открытым — debt_open: долг в «принято»'
     - 'запись карты идёт мимо лока — при занятом локе карты запись ждёт'
     - '--активен --карта не смотрит уровень wip — срок жив, wip обычная — код 1'
@@ -8824,88 +8820,23 @@
     - 's@^    "sborka damp migracii peresozdanie" "$(order)"$@    "vorota sborka damp migracii peresozdanie" "$(order)"@'
     мутация_случай:
     - 'ворота харнеса не звались: ожидание с воротами расходится с порядком стенда'
-  # ── hr.hackathon-switch: ручка HACKATHON_UNTIL (вид «срок») в панели и меню бота ──
+  # ── хакатон — режим харнеса: команды меню бота ──
   # Прогнаны живьём 29.10.2026 прибором mutation-probe.sh на копии дерева.
-  scripts/test_hackathon_switch.py:
-    # write-key.py: вид «срок» — часы из перечня, момент считает писатель, «0» — пусто.
-    механизм: scripts/write-key.py
-    доказательство: python3 scripts/test_hackathon_switch.py
-    подмена: из-копии
-    мутация:
-    - 's@^    return f.*isoformat()}.*$@    return end.replace(microsecond=0).isoformat()@'
-    - 's@        return ''""''@        return значение@'
-    - 's@dt.datetime.now(dt.timezone.utc).astimezone() + dt.timedelta(hours=hours)@dt.datetime.now() + dt.timedelta(hours=hours)@'
-    - 's@if строка\["вид"\] in ("выбор", "срок"):@if строка["вид"] == "выбор":@'
-    - 's@    if строка\["вид"\] != "срок":@    if True:@'
-    - 's@end.replace(microsecond=0).isoformat()@end.isoformat()@'
-    мутация_случай:
-    - 'в конфиге строка HACKATHON_UNTIL="<момент>" в кавычках'
-    - 'write-key HACKATHON_UNTIL 0 → код 0 и строка HACKATHON_UNTIL=""'
-    - 'момент — ISO 8601 с поясом, без микросекунд'
-    - 'негодное «48» → код 3, файл цел'
-    - 'в конфиге строка HACKATHON_UNTIL="<момент>" в кавычках'
-    - 'момент — ISO 8601 с поясом, без микросекунд'
-  scripts/./test_hackathon_switch.py:
-    # vid.py: состояние ручки «срок» словами и две кнопки вместо поля числа.
-    механизм: harness/panel/vid.py
-    доказательство: python3 scripts/./test_hackathon_switch.py
-    подмена: из-копии
-    мутация:
-    - 's@    if end <= dt.datetime.now(dt.timezone.utc):@    if False:@'
-    - 's@return f"включён до {end:%d.%m %H:%M}"@return "включён до"@'
-    - 's@if строка\["вид"\] in ("выбор", "срок"):@if строка["вид"] == "выбор":@'
-    - 's@f''{term_state}<div class="кнопки">@f''<div class="кнопки">@'
-    - 's@if end is None or end.tzinfo is None:@if end is None:@'
-    - 's@сейчас = "" if сейчас else "0"@сейчас = "0"@'
-    мутация_случай:
-    - 'вид ручки при «срок прошёл» говорит «срок истёк» вне кнопок'
-    - 'вид ручки при «срок впереди» говорит «включён до» вне кнопок'
-    - 'вид ручки: кнопки «выключен» и «включить на 72 часа», без поля числа'
-    - 'вид ручки при «пусто» говорит «выключен» вне кнопок'
-    - 'вид ручки при «срок без пояса» говорит «выключен» вне кнопок'
-    - 'кнопка «выключен» доступна при истёкшем сроке'
-  scripts/././test_hackathon_switch.py:
-    # check-switches.py: в конфиге у «срок» лежит момент с поясом или пусто.
-    механизм: scripts/check-switches.py
-    доказательство: python3 scripts/././test_hackathon_switch.py
-    подмена: из-копии
-    мутация:
-    - 's@return \[f"{ключ}: вид «срок», но список значений пуст"\]@pass@'
-    - 's@return \[f"{ключ}: в конфиге «{значение}» — не момент ISO 8601 и не пусто"\]@return []@'
-    - 's@    if строка\["вид"\] == "срок":@    if строка["вид"] == "НЕТ-ТАКОГО":@'
-    - 's@^        if значение:$@        if True:@'
-    - 's@if moment.tzinfo is None:@if False:@'
-    мутация_случай:
-    - 'check-switches: вид «срок» с пустым перечнем — беда'
-    - 'check-switches: в конфиге не момент — беда, и не «неизвестный вид»'
-    - 'check-switches: вид «срок», в конфиге момент с поясом — чисто'
-    - 'check-switches: вид «срок», в конфиге пусто — чисто'
-    - 'check-switches: момент без пояса — беда о поясе'
   scripts/test_hackathon_menu.sh:
     # tg-dispatcher.sh: ветки hackathon_on / hackathon_off / hackathon.
     механизм: scripts/tg-dispatcher.sh
     доказательство: bash scripts/test_hackathon_menu.sh
     подмена: из-копии
     мутация:
-    - 's@write-key.py" HACKATHON_UNTIL 0 2>&1@write-key.py" HACKATHON_UNTIL 72 2>\&1@'
-    - 's@write-key.py" HACKATHON_UNTIL 72 2>&1@write-key.py" HACKATHON_UNTIL 0 2>\&1@'
     - 's@if python3 "\$HERE/hackathon.py" --активен >/dev/null 2>&1; then@if [ -n "${HACKATHON_UNTIL:-}" ]; then@'
-    - 's@elif \[ -n "\$HACK_UNTIL" \]; then@elif false; then@'
-    - 's@Хакатон включён на 72 часа, до \${HACK_UNTIL/T/ }.@Хакатон включён на 72 часа.@'
     - 's@открытые долги «довести до продакшна» остаются.@готово.@'
     - 's@if python3 "\$HERE/hackathon.py" --активен >/dev/null 2>&1; then@if true; then@'
-    - 's@                # Срок читаем в момент вопроса: переменная, загруженная при@                python3 "$HERE/write-key.py" HACKATHON_UNTIL 72 >/dev/null 2>\&1 #@'
-    - 's@ack "\$CHAT" "Хакатон не включён: писатель настроек отказал — ${HACK_LAST:-без объяснения}"@:@'
-    - 's@не включён: писатель настроек отказал — ${HACK_LAST@не включён: писатель настроек отказал — ${HACK_OUT@'
+    - 's@ack "\$CHAT" "Хакатон не включён: \${MODE_LAST:-писатель режима отказал без объяснения}"@:@'
+    - 's@Хакатон не включён: \${MODE_LAST@Хакатон не включён: \${MODE_OUT@'
     мутация_случай:
-    - 'конфиг: HACKATHON_UNTIL=""'
-    - 'конфиг получил срок (без дополнительного «да»)'
-    - 'ответ «включён до …» со сроком'
-    - 'ответ «срок истёк»'
-    - 'ответ владельцу называет конец срока'
-    - 'ответ «выключен» и про открытые долги'
-    - 'ответ «выключен»'
-    - 'статус конфиг не тронул'
+    - 'ответ «Хакатон включён.»'
+    - 'ответ «выключен», режим обычный и про открытые долги'
+    - 'ответ «выключен, режим обычный»'
     - 'ответ «не включён»'
     - 'отказ — одна строка, без трассы'
   scripts/test_puls_menu.sh:
@@ -9737,11 +9668,11 @@
     мутация:
     - 's@                    python3 "$PROJECT_DIR/harness/demons/speed_mode.py" --выбран бот >/dev/null 2>&1 || true@                    true@'
     - 's@ack "$CHAT" "${SPEED_TEXT:-Режим записан; судья скорости пока не ответил, увижу на ближайшей проверке.}"@ack "$CHAT" "${SPEED_TEXT}"@'
-    - 's@if SPEED_OUT=$(python3 "$HERE/write-key.py" SPEED_MODE "$SPEED_VALUE" 2>&1); then@if SPEED_OUT=$(python3 "$HERE/write-key.py" SPEED_MODE "$SPEED_VALUE" 2>\&1) || true; then@'
+    - 's@if MODE_OUT=$(python3 "$HERE/harness-mode.py" "$MODE_NAME" 2>&1); then@if MODE_OUT=$(python3 "$HERE/harness-mode.py" "$MODE_NAME" 2>\&1) || true; then@'
     мутация_случай:
     - 'б) судья позван --выбран бот ПОСЛЕ записи ключа (видит ultra)'
     - 'д) владелец получил запасную фразу, одну'
-    - 'е) владелец получил строку отказа писателя'
+    - 'е) владелец получил одну строку отказа писателя режима'
   scripts/test_warden_speed.sh:
     # Ветка 6д сторожа: недобор → пинок, уступка входящим и пинку прохода, лишнее, эскалация, отказ судьи (05.11, режимы скорости Ч4).
     механизм: harness/demons/session-warden.sh
@@ -10286,8 +10217,7 @@
     - 's@card = find_card(marked) if marked else None@card = (find_card(marked) or {}) if marked else None@'
     - 's@^    if card is not None:$@    if card_level(card) is not None:@'
     - 's@note(UNKNOWN_CARD_EVENT, task, session, {"метка": marked, \*\*data, \*\*unreadable})@None@'
-    - 's@if not marked and not caller and speed_mode_on():@if not marked and not caller:@'
-    - 's@if not marked and not caller and speed_mode_on():@if not marked and speed_mode_on():@'
+    - 's@if not marked and not caller:@if not marked:@'
     - 's@record("refused", task, session, {\*\*data, "почему": depth_reason})@record("refused", current_task() or NO_TASK, session, {**data, "почему": depth_reason})@'
     - 's@^    except Exception:  # noqa: BLE001$@    except ZeroDivisionError:  # noqa: BLE001@'
     - 's@^        level = card_level(card)$@        level = card_level(find_card(current_task() or NO_TASK))@'
@@ -10299,7 +10229,6 @@
     - '(б) задача НЕ hr.x: по-старому «-» (две wip)'
     - '(г) task = hr.y-card'
     - '(б) agent.unknown-card: одна строка'
-    - '(в) SPEED_MODE ключа нет: agent.unlabeled нет'
     - '(в) помощник без метки с родителем: agent.unlabeled нет'
     - '(е) отказ по глубине: task = hr.x-card'
     - '(ж2) case_signal_write_fails'
@@ -18079,17 +18008,11 @@
     - 's@^шаг_2б$@true@;s@^шаг_1б$@шаг_1б; шаг_2б@'
     - 's@^  if \[\[ -n "$current" \]\]; then$@  if false; then@'
     - 's@режим_судить "$HARNESS_MODE" || mode_rc=$?@режим_судить "$HARNESS_MODE" || true@'
-    - 's@answer="${answer:-полный}"@answer="${answer:-лёгкий}"@'
-    - 's@ режим: ${HARNESS_MODE:-полный}"$@"@'
-    - 's@^  elif \[\[ -n "$HARNESS_MODE" && "$HARNESS_MODE" != "полный" \]\]; then$@  elif true; then@'
     мутация_случай:
-    - 'Л) последняя строка шагов — harness-mode.py лёгкий (режим не последним шагом)'
-    - 'Л) суд имени (check-name лёгкий) — после заголовка шага 2'
-    - 'В) --resume, harness.conf «полный», install.conf «лёгкий»: строки harness-mode.py лёгкий нет'
+    - 'Л) последняя строка шагов — harness-mode.py экономный (режим не последним шагом)'
+    - 'Л) суд имени (check-name экономный) — после заголовка шага 2'
+    - 'В) --resume, harness.conf «обычный», install.conf «экономный»: строки harness-mode.py экономный нет'
     - 'С) HARNESS_MODE=нет-такого: код ≠ 0'
-    - 'О) ввод «» → полный'
-    - 'О) --dry-run без конфига: строка демо-значений несёт «режим: полный»'
-    - 'Э) строк шагов с harness-mode.py нет'
   scripts/test_start_agent_window.sh:
     # start-agent.sh: окно компакта из CTX_WINDOW_TOKENS ФАЙЛА; ключа нет — без префикса.
     механизм: scripts/start-agent.sh
@@ -18102,20 +18025,20 @@
     - 'окно 200000 из CTX_WINDOW_TOKENS файла (окружение пусто, env -i)'
     - 'без CTX_WINDOW_TOKENS — команда без префикса окна'
   scripts/test_update_mode_line.py:
-    # update.py: весть «Харнес обновлён до …» называет режим из ФАЙЛА; без ключа — «полный».
+    # update.py: весть «Харнес обновлён до …» называет режим из ФАЙЛА; без ключа — «обычный».
     # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
     механизм: scripts/update.py
     доказательство: python3 scripts/test_update_mode_line.py
     подмена: из-копии
     корни: [harness]
     мутация:
-    - 's@f"Режим: {harness_modes.current_mode() or .полный.}.{о_флейках}{хвост}"@f"{о_флейках}{хвост}"@'
-    - 's@{harness_modes.current_mode() or .полный.}@{harness_modes.current_mode()}@'
-    - 's@{harness_modes.current_mode() or .полный.}@{os.environ.get("HARNESS_MODE") or harness_modes.current_mode() or "полный"}@'
+    - 's@f"Режим: {harness_modes.current_mode() or harness_modes.DEFAULT_MODE}.{о_флейках}{хвост}"@f"{о_флейках}{хвост}"@'
+    - 's@{harness_modes.current_mode() or harness_modes.DEFAULT_MODE}@{harness_modes.current_mode()}@'
+    - 's@{harness_modes.current_mode() or harness_modes.DEFAULT_MODE}@{os.environ.get("HARNESS_MODE") or harness_modes.current_mode() or harness_modes.DEFAULT_MODE}@'
     мутация_случай:
-    - 'Р1) в вести «Режим: лёгкий» — из файла, не из окружения'
-    - 'Р2) без ключа — «Режим: полный»'
-    - 'Р2) без ключа — «Режим: полный» (окружению режим не хозяин)'
+    - 'Р1) в вести «Режим: экономный» — из файла, не из окружения'
+    - 'Р2) без ключа — «Режим: обычный», не снятое имя «полный»'
+    - 'Р2) без ключа — «Режим: обычный», не снятое имя «полный»'
   scripts/test_update_retry_red.py:
     # update.py: новая красная «после» гоняется ещё раз ОДИН раз; зелёная при повторе — флейк.
     # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
@@ -19689,10 +19612,10 @@
     доказательство: python3 scripts/test_panel_mode.py кнопка
     подмена: из-копии
     мутация:
-    - 's@^    return {"сейчас": harness_modes.current_mode() or "полный",$@    return {"сейчас": "полный",@'
+    - 's@^    return {"сейчас": harness_modes.current_mode() or harness_modes.DEFAULT_MODE,$@    return {"сейчас": harness_modes.DEFAULT_MODE,@'
     - 's@for имя in harness_modes.ready_modes(данные)\]@for имя in []]@'
     мутация_случай:
-    - 'панель не знает текущего режима — «К5 текущий режим виден на главной странице: «Режим: лёгкий»»'
+    - 'панель не знает текущего режима — «К5 текущий режим виден на главной странице: «Режим: экономный»»'
     - 'готовых режимов нет в снимке — «К6 главная страница рисует кнопки режима»'
   scripts/test_panel_mode.py#panel-vid:
     механизм: harness/panel/vid.py
@@ -19713,9 +19636,9 @@
     доказательство: python3 scripts/test_panel_mode.py кнопка
     подмена: из-копии
     мутация:
-    - 's@return order.index(target) < order.index(current or "полный")@return order.index(target) > order.index(current or "полный")@'
+    - 's@return order.index(target) < order.index(current or DEFAULT_MODE)@return order.index(target) > order.index(current or DEFAULT_MODE)@'
     мутация_случай:
-    - 'порядок тяжести перевёрнут — «К10 из лёгкого кнопка «полный» без «да»», «К14 из полного в лёгкий — сразу»'
+    - 'порядок тяжести перевёрнут — «К10 из экономного кнопка «обычный» без «да»», «К14 из обычного в экономный — сразу»'
   scripts/test_process_mode_view.py#process-state:
     механизм: scripts/lib/process_state.py
     доказательство: python3 scripts/test_process_mode_view.py

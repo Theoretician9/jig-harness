@@ -51,7 +51,7 @@ os.environ.update({
     "GIT_CONFIG_NOSYSTEM": "1",
 })
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_PIPELINE_DEV_MAP",
-             "HARNESS_BACKLOG_OWNER_WORD", "HACKATHON_UNTIL", "GIT_DIR", "GIT_WORK_TREE",
+             "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE", "GIT_DIR", "GIT_WORK_TREE",
              "GIT_INDEX_FILE"):
     os.environ.pop(door, None)
 

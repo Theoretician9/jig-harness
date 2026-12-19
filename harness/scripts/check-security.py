@@ -118,14 +118,16 @@ def parse_added(diff: str) -> dict[str, list[tuple[int, str]]]:
     return lines
 
 
-def added_lines(task_id, root) -> dict[str, list[tuple[int, str]]] | None:
+def added_lines(task_id, root, staged=True) -> dict[str, list[tuple[int, str]]] | None:
     """{путь: [(номер, добавленная строка)]} по коммитам задачи и индексу; None — git молчит.
-    task_id None — только индекс (режим --staged)."""
+    task_id None — только индекс (режим --staged). staged=False — без индекса: суд истории
+    не знает, чей индекс, а в дереве ворот очереди в нём лежит вся ветка."""
     commits = task_commits(task_id, root)
     if commits is None:
         return None
     diffs = [git(root, "show", "-U0", "--format=", "--no-renames", sha) for sha in commits]
-    diffs.append(git(root, "diff", "--cached", "-U0", "--no-renames"))
+    if staged:
+        diffs.append(git(root, "diff", "--cached", "-U0", "--no-renames"))
     if any(d is None for d in diffs):
         return None
     merged: dict[str, list[str]] = {}
@@ -476,8 +478,8 @@ RULES = (
 )
 
 
-def run_rules(task_id, root, checklist) -> tuple[list[dict], dict[str, int]]:
-    lines = added_lines(task_id, root)
+def run_rules(task_id, root, checklist, staged=True) -> tuple[list[dict], dict[str, int]]:
+    lines = added_lines(task_id, root, staged)
     if lines is None:
         raise Unreadable("изменения задачи не прочитаны: git молчит")
     ctx = Ctx(root, effective_lines(lines, checklist), checklist, task_id,
@@ -511,8 +513,9 @@ def task_files(task_id, root, source="index") -> list[str] | None:
 
 
 def blob_of(root, path, source, commits):
-    if source == "history" and commits:
-        out = git(root, "ls-tree", commits[0], "--", path)
+    tree = commits[0] if source == "history" and commits else "HEAD" if source == "head" else ""
+    if tree:
+        out = git(root, "ls-tree", tree, "--", path)
         return (out.split()[2] if out and out.strip() else "-") if out is not None else None
     out = git(root, "ls-files", "-s", "--", path)
     if out is None:
@@ -535,7 +538,8 @@ def own_lines_text(root, path, source, commits) -> str | None:
             return "-"
         args, stdin = ["blame", "--line-porcelain", commits[0], "--", path], None
     else:
-        staged = git(root, "show", f":{path}")
+        # «head» — счёт индекса по HEAD: суду истории индекс не принадлежит.
+        staged = git(root, "show", f"{'HEAD' if source == 'head' else ''}:{path}")
         if staged is None:
             return "-" if blob_of(root, path, source, commits) == "-" else None
         args = ["blame", "--line-porcelain", "--contents", "-", "--", path]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Пробы быстрого пути очереди слияния в режиме хакатона (спека задачи, С3).
 
-Откуда взята. Владелец включил хакатон (HACKATHON_UNTIL, HACKATHON_SCOPE в harness.conf), а
+Откуда взята. Владелец включил хакатон (HARNESS_MODE=хакатон, HACKATHON_SCOPE в harness.conf), а
 scripts/merge-queue.py режима не знает: каждая пачка идёт полным путём — pre-commit ветки,
 выбор select-checks со всеми правилами, бисекция, держание до зелёного master. Спека
 задачи (С3; карточка — трейлер Dev-Map коммита), план
@@ -25,7 +25,7 @@ pre-commit-gate.sh → stub-gate.log и gates.sh → stub-gates-sh.log «тол�
 Режим включает stand.conf (HARNESS_CONF стенда); конфиги машины проба не читает и не правит —
 живой хакатон машины на исход влиять не должен (случай г). Боевые журналы не трогаются.
 Случай и (Д3) судит коммит карты очереди настоящим судом commit-msg: копия check-pipeline.py
-и его модулей в проекте стенда, хакатон включает HACKATHON_UNTIL того же stand.conf.
+и его модулей в проекте стенда, хакатон включает HARNESS_MODE=хакатон того же stand.conf.
 Двери мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ); модуль merge_fast
 берётся из lib/ рядом с механизмом.
 
@@ -33,7 +33,6 @@ pre-commit-gate.sh → stub-gate.log и gates.sh → stub-gates-sh.log «тол�
 """
 from __future__ import annotations
 
-import datetime as dt
 import importlib.util
 import json
 import os
@@ -57,12 +56,6 @@ def load_fast():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def deadline() -> str:
-    """Срок через час, с поясом: без пояса hackathon.until его не признаёт."""
-    moment = dt.datetime.now(dt.timezone.utc).astimezone() + dt.timedelta(hours=1)
-    return moment.isoformat(timespec="seconds")
 
 
 def stand(tmp: Path, name: str, **hackathon: str) -> mq.Stand:
@@ -140,7 +133,7 @@ def case_fast_green(tmp: Path) -> None:
     # Поломка: выбор со всеми правилами — gates.sh видит «проба-узла» (кто зовёт) у node_lib.py.
     # Поломка: ворота зовутся и при пустом выборе — вызовов больше одного / без --только.
     print("б) хакатон: 3 ветки — все слиты быстрым путём")
-    s = stand(tmp, "б", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "б", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     names = branches(s, "fb", [("scripts/probe_other.py", "print('вторая, правка')\n"),
                                ("scripts/node_lib.py", "def verdict():\n    return 0  # правка\n"),
                                ("b.txt", "b-быстро\n")])
@@ -162,7 +155,7 @@ def case_fast_red(tmp: Path) -> None:
     # Поломка: виновная держится до зелёного master — держатся/ не пуст.
     # Поломка: ворота гоняются по пачке целиком — один вызов с двумя именами.
     print("в) хакатон: красна своя проба одной ветки")
-    s = stand(tmp, "в", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "в", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     names = branches(s, "fr", [("scripts/probe_other.py", RED_PROBE),
                                ("scripts/probe_node.py", s.read("scripts/probe_node.py") + "# правка\n"),
                                ("b.txt", "b-быстро\n")])
@@ -200,7 +193,7 @@ def case_product(tmp: Path) -> None:
     # Поломка: covers без путей / scope читается как copy — scripts/… ушла бы быстрым путём.
     # Поломка: product не узнан вовсе — sample-31/a.py шла бы прежним путём.
     print("д) product: scripts/… — прежний путь, sample-31/a.py — быстрый")
-    s = stand(tmp, "д", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="product", PRODUCT_DIR="sample-31")
+    s = stand(tmp, "д", HARNESS_MODE="хакатон", HACKATHON_SCOPE="product", PRODUCT_DIR="sample-31")
     names = branches(s, "pd", [("scripts/probe_other.py", "print('вторая, вне продукта')\n"),
                                ("sample-31/a.py", "print('продукт')\n")])
     res = mq.submit_batch(s, "д", names)
@@ -215,7 +208,7 @@ def case_guards(tmp: Path) -> None:
     """е) ветка правит рычаг хакатона — прежний путь; соседняя в той же пачке — быстрый."""
     # Поломка: touches_harness_guards не спрошен — правка modes.yaml шла бы мимо pre-commit.
     print("е) рычаг хакатона (modes.yaml) — прежний путь")
-    s = stand(tmp, "е", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "е", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     names = branches(s, "gd", [("harness/config/modes.yaml", "режимы: {}\n"),
                                ("b.txt", "b-быстро\n")])
     res = mq.submit_batch(s, "е", names)
@@ -233,7 +226,7 @@ def case_guards_direct(tmp: Path) -> None:
     # node_lib.py).
     # Поломка: рычаг ведёт ветку быстрым путём — pre-commit стенда не звана.
     print("ж1) рычаг хакатона: pre-commit + только прямые пробы ветки")
-    s = stand(tmp, "ж1", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "ж1", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     branch, where = s.tree("gdd1")
     s.change(where, "harness/config/modes.yaml", "режимы: {}\n")
     s.change(where, "scripts/node_lib.py", "def verdict():\n    return 0  # правка\n")
@@ -249,7 +242,7 @@ def case_fast_direct_later_file(tmp: Path) -> None:
     # Поломка: judge_direct берёт выбор без --прямые и фильтрует строки — у «проба-узла» первым
     # правилом стоит «кто зовёт ← scripts/node_lib.py», и прямая проба выпадает из выбора.
     print("ж2) быстрый путь: node_lib.py раньше probe_node.py — проба-узла выбрана")
-    s = stand(tmp, "ж2", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "ж2", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     branch, where = s.tree("fdl1")
     s.change(where, "scripts/node_lib.py", "def verdict():\n    return 0  # правка\n")
     s.change(where, "scripts/probe_node.py", s.read("scripts/probe_node.py") + "# правка\n")
@@ -295,7 +288,7 @@ def case_crash_returns_rest(tmp: Path) -> None:
     # Одна живая подача (быстрая), прежняя заявка положена файлом: второй подачи, которая взяла бы
     # замок и разобрала сирот до проверки, нет.
     print("ж) быстрый путь упал — вся пачка назад, взяты/ пуст")
-    s = stand(tmp, "ж", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "ж", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     queue = queue_crashing_fast(tmp / "ж-копия")
     mq.check("ж: якорь пометки пути в механизме найден ровно раз", True, queue is not None)
     if queue is None:
@@ -318,7 +311,7 @@ def case_fast_yields_to_release(tmp: Path) -> None:
     # Поломка (Д2): release_waits спрошен только внутри run_in_slot — при пустом прямом выборе
     # ворота не зовутся, и ветка уходит в master мимо ждущего выпуска.
     print("з) выпуск ждёт после забора — быстрая ветка с пустым выбором уступает")
-    s = stand(tmp, "з", HACKATHON_UNTIL=deadline(), HACKATHON_SCOPE="copy")
+    s = stand(tmp, "з", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
     branch, wt = s.tree("fy")
     tip = s.change(wt, "b.txt", "b-уступка\n")
     master = s.sha()
@@ -393,7 +386,7 @@ def dirty_hackathon_map(tmp: Path, name: str, **hackathon: str) -> tuple:
     """Стенд: карточка уровня «хакатон» в master, ветка правит b.txt и соседнюю карточку (карта
     ветки — то, из-за чего грязная карта основного мешает ff), писатель карты оставил правку
     карточки хакатона в основном дереве, суд commit-msg — настоящий."""
-    s = stand(tmp, name, HACKATHON_UNTIL=deadline(), **hackathon)
+    s = stand(tmp, name, HARNESS_MODE="хакатон", **hackathon)
     s.change(s.proj, "dev-map.yaml", HK_MAP, "карта")
     branch, where = s.tree(f"hk{name}")
     s.change(where, "b.txt", "b-хакатон\n")

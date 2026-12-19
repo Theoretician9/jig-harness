@@ -26,7 +26,6 @@ MERGE_QUEUE_UNDER_TEST — путь к merge-queue.py (рядом с ним ну
 
     python3 scripts/test_pipeline_trailer_card.py
 """
-import datetime as dt
 import importlib.util
 import os
 import shutil
@@ -60,7 +59,7 @@ os.environ.update({
     "GIT_CONFIG_NOSYSTEM": "1",
 })
 for door in ("HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY", "HARNESS_PIPELINE_DEV_MAP",
-             "HARNESS_BACKLOG_OWNER_WORD", "HACKATHON_UNTIL"):
+             "HARNESS_BACKLOG_OWNER_WORD", "HARNESS_MODE"):
     os.environ.pop(door, None)
 
 cases = Cases()
@@ -190,9 +189,7 @@ def gate_cases():
 def memory_cases():
     """Хакатон активен, трейлера нет: коммит одной памяти (все пути в память/) не встаёт за
     трейлером, любой путь вне память/ — встаёт, как прежде (решение оркестратора 12.12)."""
-    future = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).isoformat(timespec="seconds")
-    CONF.write_text(CONF.read_text(encoding="utf-8") + f'HACKATHON_UNTIL="{future}"\n',
-                    encoding="utf-8")
+    CONF.write_text(CONF.read_text(encoding="utf-8") + 'HARNESS_MODE="хакатон"\n', encoding="utf-8")
     hackathon_wip = card("hr.h").replace("уровень: крупная", "уровень: хакатон")
     (REPO / "dev-map.yaml").write_text(map_text([hackathon_wip, card("hr.p", "plan")]),
                                        encoding="utf-8")

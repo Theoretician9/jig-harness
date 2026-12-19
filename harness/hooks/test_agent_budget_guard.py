@@ -112,7 +112,7 @@ class Stand:
     """Свой каталог журналов, своя карта и своя копия pipeline.yaml."""
 
     def __init__(self, base: Path, ceilings: dict, cards: Path | None = None,
-                 etalon: Path | None = None, speed_mode: str | None = None,
+                 etalon: Path | None = None, harness_mode: str | None = None,
                  speed_data: Path = SPEED_DATA):
         self.base = base
         self.speed_data = speed_data
@@ -121,7 +121,7 @@ class Stand:
         self.logs = base / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
         self.conf = base / "harness.conf"
-        self.conf.write_text(f'SPEED_MODE="{speed_mode}"\n' if speed_mode else "", encoding="utf-8")
+        self.conf.write_text(f'HARNESS_MODE="{harness_mode}"\n' if harness_mode else "", encoding="utf-8")
         self.devmap = base / "dev-map.yaml"
         self.pipeline = base / "pipeline.yaml"
         self.pipeline.write_text(
@@ -140,7 +140,7 @@ class Stand:
 
     def env(self) -> dict:
         env = {k: v for k, v in os.environ.items()
-               if k not in ("HARNESS_TASK", "SPEED_MODE") and k not in SELF_DOORS}
+               if k not in ("HARNESS_TASK", "HARNESS_MODE") and k not in SELF_DOORS}
         env.update(SELF_ETALON_DIR=str(self.etalon), SELF_CARDS_DIR=str(self.cards),
                    SELF_TREE_DIR=str(ROOT))
         env.update(HARNESS_LOG_DIR=str(self.logs), LOG_DIR=str(self.logs),
@@ -408,23 +408,25 @@ def judge_speed_mode(tmp: Path) -> None:
     """Владелец 19.11: потолок «без-задачи» — число режима скорости (одна мера с судьёй),
     и счёт — живые помощники сессии, а не все её запуски: кончившийся место освобождает."""
     modes = (yaml.safe_load(SPEED_DATA.read_text(encoding="utf-8")) or {}).get("режимы") or {}
-    for mode in ("medium", "ultra"):
+    ceilings = (yaml.safe_load(SPEED_DATA.read_text(encoding="utf-8")) or {}).get("потолок_по_режиму") or {}
+    for harness_mode in ("экономный", "обычный"):
+        mode = ceilings[harness_mode]
         n = int(modes[mode]["задач"])
-        stand = Stand(tmp / f"скорость-{mode}", {NO_TASK: {"всего": SPEED_CEILING, "ревью": 2}},
-                      speed_mode=mode)
+        stand = Stand(tmp / f"скорость-{harness_mode}", {NO_TASK: {"всего": SPEED_CEILING, "ревью": 2}},
+                      harness_mode=harness_mode)
         stand.set_map([])
         codes = [stand.launch(call=f"вызов-{i}")[0] for i in range(n)]
-        check(f"{mode}: {n} живых без задачи проходят (задач режима {n})", [0] * n, codes)
+        check(f"{harness_mode}: {n} живых без задачи проходят (задач режима {n})", [0] * n, codes)
         code, text = stand.launch(call="вызов-лишний")
-        check(f"{mode}: {n + 1}-й живой — отказ, назван потолок {n} из {n}",
+        check(f"{harness_mode}: {n + 1}-й живой — отказ, назван потолок {n} из {n}",
               (2, True), (code, f"{n} из {n}" in text))
     stand.journal_event("agent.finish", "вызов-0", FINISH_SRC)
-    check("ultra: один кончился — следующий запуск проходит", 0, stand.launch(call="вызов-ещё")[0])
-    check("ultra: место снова занято — отказ", 2, stand.launch(call="вызов-сверх")[0])
+    check("обычный: один кончился — следующий запуск проходит", 0, stand.launch(call="вызов-ещё")[0])
+    check("обычный: место снова занято — отказ", 2, stand.launch(call="вызов-сверх")[0])
     broken = tmp / "скорость-битые.yaml"
     broken.write_text("режимы: [\n", encoding="utf-8")
     stand = Stand(tmp / "скорость-без-данных", {NO_TASK: {"всего": SPEED_CEILING, "ревью": 2}},
-                  speed_mode="ultra", speed_data=broken)
+                  harness_mode="обычный", speed_data=broken)
     stand.set_map([])
     check("данных режима нет — проход со следом «потолок не определён»", (0, "skipped", "потолок не определён"),
           (stand.launch()[0], (stand.launch_rows() or [{}])[-1].get("outcome"),

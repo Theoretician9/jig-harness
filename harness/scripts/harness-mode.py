@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Переключатель режима харнеса: лёгкий / средний / полный.
+"""Переключатель режима харнеса: хакатон / обычный / экономный.
 
     python3 scripts/harness-mode.py <режим> [--корень P] [--показать]
     python3 scripts/harness-mode.py                       # режим и что он выключает; ничего не пишет
@@ -12,12 +12,13 @@ yaml.dump (он стирает комментарии), через lib/panel_wri
 запись). Под замком $STATE_DIR/live-config.lock — тем же, что держит install-new.py.
 
 Уходя из режима, скрипт сохраняет слепок значений ВСЕХ ключей любого режима в
-$PANEL_STATE_DIR/modes/<режим>.json; входя, берёт значения образцов пакета по ВСЕМ ключам режимов
-(пакета не видно, как службе панели под ProtectHome, — их копию, что обновление кладёт в
-$PANEL_STATE_DIR/образцы-режимов.json)
-и поверх них запись нового режима (у «полного» записи ключей нет — одни образцы), а слепок, если
-он есть, — поверх всего. HARNESS_MODE пишется последним: оборванная смена не выдаёт себя за
-совершённую. После смены владельцу уходит одна весть через <корень>/scripts/tg_send.sh.
+$PANEL_STATE_DIR/modes/<режим>.json; входя, берёт значения образцов пакета по ВСЕМ ключам
+режимов (пакета не видно, как службе панели под ProtectHome, — их копию, что обновление
+кладёт в $PANEL_STATE_DIR/образцы-режимов.json) и поверх них запись нового режима (у
+хакатона ключей нет — одни образцы), а слепок, если он есть, — поверх всего. Пустой
+HARNESS_MODE — обычный: под этим именем снимается слепок. HARNESS_MODE пишется последним:
+оборванная смена не выдаёт себя за совершённую. После смены владельцу уходит одна весть
+через <корень>/scripts/tg_send.sh.
 
 Коды: 0 — готово (или --показать), 1 — не записано, 2 — неизвестный режим или доводы.
 """
@@ -38,7 +39,6 @@ import events                                              # noqa: E402
 import harness_modes                                        # noqa: E402
 import panel_writer as писатель                             # noqa: E402
 
-FULL = "полный"
 YAML_FILES = ("models.yaml", "pipeline.yaml")
 
 
@@ -272,7 +272,7 @@ def announce(root: Path, before: dict, after: dict) -> None:
 
 def print_state() -> int:
     """Режим и строка на каждое выключенное; ничего не пишет."""
-    current = harness_modes.current_mode() or FULL
+    current = harness_modes.current_mode() or harness_modes.DEFAULT_MODE
     picture = harness_modes.picture(current)
     print(f"режим: {current}")
     for row in picture["выключено"]:
@@ -292,7 +292,7 @@ def set_extra_job(job: str, join: bool) -> int:
     text = conf_path.read_text(encoding="utf-8") if conf_path.is_file() else ""
     писатель.снять_копию(conf_path, Path(config.log_dir()))
     писатель.записать_атомарно(conf_path, set_conf_key(text, "MODE_EXTRA_JOBS", value))
-    mode = harness_modes.current_mode() or FULL
+    mode = harness_modes.current_mode() or harness_modes.DEFAULT_MODE
     log_change(mode, mode, ["harness.conf:MODE_EXTRA_JOBS"])
     print(f"{'подключено' if join else 'отключено'}: {job}; MODE_EXTRA_JOBS=«{value}»")
     return 0
@@ -306,7 +306,7 @@ def switch(mode: str, root: Path, show_only: bool) -> int:
     data = harness_modes.load()
     entry = harness_modes.entry_of(data, mode)
     keys = harness_modes.all_keys(data)
-    current_mode = config.из_файла(str(conf_path)).get("HARNESS_MODE") or FULL
+    current_mode = config.из_файла(str(conf_path)).get("HARNESS_MODE") or harness_modes.DEFAULT_MODE
     current_values = read_values(keys, conf_path, cfg_dir)
     snapshot = load_snapshot(state_dir, mode) if current_mode != mode else None
     target = choose_target(mode, current_mode, entry, snapshot, keys)

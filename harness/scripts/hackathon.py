@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Режим «хакатон»: срок, уровень карточки и долг «довести до продакшна».
+"""Режим «хакатон»: признак режима, уровень карточки и долг «довести до продакшна».
 
 Откуда взят. Решение владельца 28-29.10.2026: на хакатоне задача идёт по
 облегчённому пайплайну (спека и ревью спеки остаются, ревью одно), но не
 бесплатно — каждая такая задача заводит карточку долга, и закрыть её (done)
-нельзя, пока долг открыт. Срок режима — 72 часа.
-Спека: docs/specs/2026-10-28-режим-хакатон.md.
+нельзя, пока долг открыт. Режим — значение HARNESS_MODE=хакатон одного
+переключателя (решение владельца 18.12), срока у него нет.
+Спеки: docs/specs/2026-10-28-режим-хакатон.md, docs/specs/2026-12-18-one-mode-switch.md.
 
 Библиотека (зовут check-pipeline.py, launch-plan.py, сторожа запуска, очередь, поезд) и CLI:
 
     python3 scripts/hackathon.py --активен [--карта <путь>]
-    python3 scripts/hackathon.py --включить [часы]
-    python3 scripts/hackathon.py --выключить
+    python3 scripts/hackathon.py --включить [часы]    (часы не действуют: срока нет)
+    python3 scripts/hackathon.py --выключить          (в режим обычный)
     python3 scripts/hackathon.py --включить-задачу <id> --карта <путь>
     python3 scripts/hackathon.py --проверить-карту <путь>
     python3 scripts/hackathon.py --строка [--карта <путь>]   (одна строка для оглядки старта)
@@ -40,8 +41,7 @@ import config                                             # noqa: E402
 import harness_modes                                      # noqa: E402
 
 LEVEL = "хакатон"
-KEY = "HACKATHON_UNTIL"
-DEFAULT_HOURS = 72
+OFF_MODE = "обычный"
 DEBT_SUFFIX = "-prod-debt"
 DEFAULT_DEPLOY_EVERY_MIN = 5
 
@@ -50,33 +50,13 @@ def _conf(conf_path):
     return str(conf_path) if conf_path else config.путь_harness_conf()
 
 
-def until(conf_path=None):
-    """Срок режима или None: пусто, нет ключа, не разобрано и «без пояса» — всё None."""
-    return _deadline_of(config.из_файла(_conf(conf_path)).get(KEY, ""))
+def active_in(values):
+    """Режим включён по словарю конфига. Чистая: судит только переданный словарь."""
+    return values.get("HARNESS_MODE", "") == LEVEL
 
 
-def until_text(conf_path=None):
-    """Срок как записан в конфиге (для показа), если он действителен."""
-    return config.из_файла(_conf(conf_path)).get(KEY, "") if until(conf_path) else None
-
-
-def _deadline_of(raw):
-    """Срок без пояса нельзя сравнить с «сейчас» честно: режим не включается."""
-    try:
-        moment = dt.datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else None
-
-
-def active_in(values, now=None):
-    """Срок в силе по словарю конфига. Чистая: судит только переданный словарь."""
-    deadline = _deadline_of(values.get(KEY, ""))
-    return deadline is not None and (now or dt.datetime.now(dt.timezone.utc)) < deadline
-
-
-def active(now=None, conf_path=None):
-    return active_in(config.из_файла(_conf(conf_path)), now)
+def active(conf_path=None):
+    return active_in(config.из_файла(_conf(conf_path)))
 
 
 def machine_values():
@@ -87,13 +67,13 @@ def machine_values():
     return config.из_файла(config.корень_двери(__file__) + "/harness.conf")
 
 
-def covers(paths=None, values=None, now=None):
+def covers(paths=None, values=None):
     """Режим действует на эти пути; paths=None — на всю копию (истина только при copy).
 
     Пустой или незнакомый HACKATHON_SCOPE — как product: безопасная сторона (Р-1).
     """
     values = machine_values() if values is None else values
-    if not active_in(values, now):
+    if not active_in(values):
         return False
     if values.get("HACKATHON_SCOPE", "") == "copy":
         return True
@@ -371,32 +351,23 @@ def cmd_active(map_path):
 
 
 def cmd_line(map_path):
-    mode = f"до {until_text()}" if active() else "выкл"
+    mode = "включён" if active() else "выключен"
     path = map_path or str(HERE.parent / "dev-map.yaml")
     count = sum(1 for _, task in _tasks(_load(path)) if is_hackathon(task))
     print(f"хакатон: {mode}; уровней хакатон {count}")
     return 0
 
 
+def switch_mode(mode):
+    """Режим пишет один писатель — harness-mode.py рядом: слепок, ключи режима, весть, права."""
+    return subprocess.run([sys.executable, str(HERE / "harness-mode.py"), mode]).returncode
+
+
 def cmd_enable(hours):
-    # write-key.py как CLI не годится (регулярка значений запрещает «:» и «+»),
-    # поэтому берём его замену строки и общий атомарный писатель панели.
-    spec = importlib.util.spec_from_file_location("write_key", HERE / "write-key.py")
-    write_key = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(write_key)
-    writer = write_key.писатель
-    target = Path(config.путь_harness_conf())
-    if writer.надо_поднять_права([target]):
-        return writer.отказ("хакатон", 5, f"нет права записи в {target}")
-    deadline = (dt.datetime.now(dt.timezone.utc).astimezone()
-                + dt.timedelta(hours=hours)).replace(microsecond=0).isoformat()
-    text = target.read_text(encoding="utf-8")
-    copy = writer.снять_копию(target, writer.LOG_DIR)
-    writer.записать_атомарно(target, write_key.заменить(text, KEY, f'"{deadline}"'))
-    writer.записать_журнал("хакатон", {"ключ": KEY, "было": config.из_текста(text).get(KEY),
-                                       "стало": deadline, "файл": target.name}, writer.LOG_DIR)
-    print(f"[хакатон] {KEY} = {deadline}; копия: {copy}")
-    return 0
+    if hours is not None:
+        print(f"[хакатон] часы ({hours}) не действуют: срока у режима нет, выключает --выключить",
+              file=sys.stderr)
+    return switch_mode(LEVEL)
 
 
 def _set_level(block, today):
@@ -475,10 +446,11 @@ def cmd_check_map(map_path):
 
 
 def cmd_disable():
-    # Конфиг пишет только write-key.py (единственный писатель), поэтому
-    # выключение делегируем ему, а не правим файл здесь; долги не трогаем.
-    writer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "write-key.py")
-    return subprocess.run([sys.executable, writer, "HACKATHON_UNTIL", "0"]).returncode
+    # Только из хакатона: иначе «выключить» молча сменило бы экономный на обычный. Долги не трогаем.
+    if not active():
+        print("[хакатон] режим уже выключен")
+        return 0
+    return switch_mode(OFF_MODE)
 
 
 def main(argv):
@@ -507,7 +479,7 @@ def main(argv):
             return 2
         return cmd_enable_task(task_id, map_path)
     if "--включить" in argv:
-        return cmd_enable(float(value_of("--включить") or DEFAULT_HOURS))
+        return cmd_enable(value_of("--включить"))
     if "--выключить" in argv:
         return cmd_disable()
     if "--проверить-карту" in argv:

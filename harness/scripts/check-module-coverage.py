@@ -17,8 +17,8 @@
   • режимы — режим без уровня модуля или с неописанным уровнем; модуль «никогда
     не выключается» выключен; модуль, который `требует` другой модуль не ниже
     уровня, стоит в режиме, где тот ниже;
-  • задания — задание, которое режим `modes.yaml` пускает (полный — вся
-    библиотека фоновых), лежит в модуле с «выкл» или ни в каком модуле;
+  • задания — задание, которое режим `modes.yaml` пускает (без белого списка — вся
+    библиотека фоновых, кроме «кроме_заданий»), лежит в модуле с «выкл» или ни в каком модуле;
     режим `modes.yaml` без записи в модулях;
   • контракты — сторона, писатель или владелец схемы не модуль; владелец схемы
     «*»; статус не «есть»/«план»; журнал не из реестра журналов или его
@@ -37,6 +37,7 @@ from pathlib import Path
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
 import architecture                                     # noqa: E402
+import harness_modes                                    # noqa: E402
 
 УРОВНИ = ("выкл", "минимум", "средний", "максимум")
 СТАТУСЫ = ("есть", "план")
@@ -109,7 +110,7 @@ def requirement_claims(data: dict, ids: list) -> list:
 
 def mode_jobs(modes_config: dict, library: list) -> dict:
     """{режим: задания, которые он пускает}. Без ключа «задания» режим пускает всю
-    библиотеку фоновых — так решает scripts/lib/harness_modes.allowed."""
+    библиотеку фоновых, кроме «кроме_заданий», — так решает scripts/lib/harness_modes.allowed."""
     background = [p["id"] for p in library
                   if p.get("класс") == "фоновый" and not str(p.get("статус", "")).startswith("снят")]
     always = list(modes_config.get("обязательные_задания") or [])
@@ -117,7 +118,7 @@ def mode_jobs(modes_config: dict, library: list) -> dict:
     for mode, entry in (modes_config.get("режимы") or {}).items():
         entry = entry or {}
         if "задания" not in entry:
-            jobs[mode] = background
+            jobs[mode] = [j for j in background if j not in (entry.get("кроме_заданий") or [])]
             continue
         jobs[mode] = always + [str(j) for j in entry.get("задания") or [] if not str(j).startswith("+")]
         jobs[mode] += list(entry.get("службы_проверок") or [])
@@ -195,7 +196,7 @@ def main(argv=None) -> int:
     parser.add_argument("--modules", default=str(КОНФИГ / "modules.yaml"))
     parser.add_argument("--architecture", default=str(КОНФИГ / "architecture.yaml"))
     parser.add_argument("--journals", default=str(КОНФИГ / "journals.yaml"))
-    parser.add_argument("--modes-config", default=str(КОНФИГ / "modes.yaml"))
+    parser.add_argument("--modes-config", default=str(harness_modes.modes_path(КОРЕНЬ)))
     parser.add_argument("--library", default=str(КОНФИГ / "process-library.json"))
     parser.add_argument("--contracts", action="store_true")
     args = parser.parse_args(argv)

@@ -869,7 +869,7 @@ ENV_PROJECT_DIR="${PROJECT_DIR:-}"; ENV_SECRETS_DIR="${SECRETS_DIR:-}"
 ENV_AGENT_USER="${AGENT_USER:-}"; ENV_PRODUCT_PATH="${PRODUCT_PATH:-}"
 PROJECT_NAME=""; PROJECT_DIR=""; SECRETS_DIR=""; TG_CHAT_ID=""; BOT_TOKEN=""
 AGENT_USER="agent"; AUTONOMY="semi"; OWNER_TZ=""; PRODUCT_PATH=""
-# Режим харнеса: ответ владельца (пусто = полный). Применяется ПОСЛЕДНИМ шагом, а
+# Режим харнеса: ответ владельца (пусто = обычный). Применяется ПОСЛЕДНИМ шагом, а
 # источник правды после установки — HARNESS_MODE в harness.conf, не этот ключ.
 HARNESS_MODE=""
 # Места — ОТ КОРНЯ установки, а не зашитыми путями: корень задаётся
@@ -898,15 +898,15 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
 
 спросить_режим() { # 4/4: режим харнеса → HARNESS_MODE; повтор, пока ответ не из списка
   local answer
-  скажи "  4/4 режим харнеса: лёгкий (Pro) / средний (Max) / полный"
-  скажи "      подписка Pro → лёгкий, Max → средний, без ограничений → полный; Enter — полный"
+  скажи "  4/4 режим харнеса: хакатон / обычный (Max) / экономный (Pro)"
+  скажи "      подписка Pro → экономный, Max → обычный, хакатон — самый быстрый, без мутаций; Enter — обычный"
   while :; do
-    read -r -p "  режим харнеса [полный]: " answer
-    answer="${answer:-полный}"
+    read -r -p "  режим харнеса [обычный]: " answer
+    answer="${answer:-обычный}"
     case "$answer" in
-      лёгкий|средний|полный) HARNESS_MODE="$answer"; return 0 ;;
+      хакатон|обычный|экономный) HARNESS_MODE="$answer"; return 0 ;;
     esac
-    скажи "      только: лёгкий, средний, полный"
+    скажи "      только: хакатон, обычный, экономный"
   done
 }
 
@@ -948,7 +948,7 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
     OWNER_TZ="${OWNER_TZ:-Etc/UTC}"
     TG_TOKEN_FILE="$SECRETS_DIR/tg_bot_token"
     скажи "  (dry-run: конфига нет, вопросы не задаю — подставлены демо-значения)"
-    скажи "  PROJECT_NAME=$PROJECT_NAME PROJECT_DIR=$PROJECT_DIR SECRETS_DIR=$SECRETS_DIR TG_CHAT_ID=$TG_CHAT_ID вариант канала=$TG_CHANNEL_VARIANT режим: ${HARNESS_MODE:-полный}"
+    скажи "  PROJECT_NAME=$PROJECT_NAME PROJECT_DIR=$PROJECT_DIR SECRETS_DIR=$SECRETS_DIR TG_CHAT_ID=$TG_CHAT_ID вариант канала=$TG_CHANNEL_VARIANT режим: ${HARNESS_MODE:-обычный}"
     return 0
   fi
   # Ревизия вопросов (указание владельца 13.09.2026: «лишние вопросы… надо
@@ -1033,7 +1033,7 @@ TG_CHAT_ID="$TG_CHAT_ID"           # chat_id владельца
 TG_GROUP_SPEAKERS=""                # необязательно: from.id собеседников группы через запятую (партнёр владельца); пусто — слушаем только владельца
 AUTONOMY="$AUTONOMY"               # semi | full — режим из 00-ВВОДНЫЕ §1.2; данные, не код
 OWNER_TZ="$OWNER_TZ"               # часовой пояс ВЛАДЕЛЬЦА: по нему живёт сервер и расписания демонов
-HARNESS_MODE="$HARNESS_MODE"       # ответ о режиме (лёгкий | средний | полный; пусто — полный); для --resume, источник режима — harness.conf
+HARNESS_MODE="$HARNESS_MODE"       # ответ о режиме (хакатон | обычный | экономный; пусто — обычный); для --resume, источник режима — harness.conf
 STATE_DIR="$STATE_DIR"             # корень состояния: под ним heartbeat, panel-state, secrets
 HEARTBEAT_DIR="$HEARTBEAT_DIR"
 LOG_DIR="$LOG_DIR"
@@ -2325,11 +2325,11 @@ trap 'финал' EXIT
   current="$(HARNESS_CONF="$HARNESS_ROOT/harness.conf" python3 -I "$HARNESS_SRC/scripts/lib/harness_modes.py" current 2>/dev/null || true)"
   if [[ -n "$current" ]]; then
     скажи "режим: $current — выбран после установки, не трогаю"
-  elif [[ -n "$HARNESS_MODE" && "$HARNESS_MODE" != "полный" ]]; then
+  elif [[ -n "$HARNESS_MODE" ]]; then
     делай "sudo -u $AGENT_USER python3 $PROJECT_DIR/scripts/harness-mode.py $HARNESS_MODE"
     DONE_LIST+=("режим харнеса: $HARNESS_MODE (harness-mode.py)")
   else
-    скажи "режим: полный"
+    скажи "режим: обычный"
   fi
 }
 

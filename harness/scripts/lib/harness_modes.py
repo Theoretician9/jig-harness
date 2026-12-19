@@ -20,6 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config                                              # noqa: E402
 
 FILES = ("harness.conf", "models.yaml", "pipeline.yaml")
+# Пустой HARNESS_MODE — обычный (решение владельца 18.12): так его зовут картина, порядок
+# «тяжелее» и писатель режима; гасит по режиму обёртка только при записанном ключе.
+DEFAULT_MODE = "обычный"
 
 
 def modes_path(root=None) -> Path:
@@ -144,11 +147,11 @@ def extra_jobs() -> set:
 
 def allowed(job_id: str, mode: str, data: dict, extra=None) -> bool:
     """Единственное «разрешено ли»: обязательные ∪ задания ∪ службы проверок ∪ подключённые.
-    У записи без ключа «задания» (полный) разрешено всё. extra — уже прочитанные подключённые:
-    чтение harness.conf дорого, а картина спрашивает «разрешено ли» десятки раз."""
+    У записи без ключа «задания» (хакатон) разрешено всё, кроме её «кроме_заданий». extra — уже
+    прочитанные подключённые: чтение harness.conf дорого, а картина спрашивает десятки раз."""
     entry = entry_of(data, mode)
     if "задания" not in entry:
-        return True
+        return job_id not in set(entry.get("кроме_заданий") or [])
     names = set(data.get("обязательные_задания") or [])
     names |= {str(j) for j in entry["задания"] or [] if not str(j).startswith("+")}
     names |= set(entry.get("службы_проверок") or [])
@@ -172,9 +175,9 @@ def ready_modes(data: dict) -> list:
 
 def heavier(target: str, current: str, data: dict) -> bool:
     """Переход в более тяжёлый режим — его подтверждают «да» (спека §6.3). Записи modes.yaml
-    идут от тяжёлого к лёгкому; пустой текущий — полный, как у картины."""
+    идут от тяжёлого к лёгкому; пустой текущий — обычный, как у картины."""
     order = list(data.get("режимы") or {})
-    return order.index(target) < order.index(current or "полный")
+    return order.index(target) < order.index(current or DEFAULT_MODE)
 
 
 def background_records() -> list:
@@ -199,7 +202,7 @@ def picture(mode: str = "") -> dict:
     """Что режим выключает: одна картина для карты, статуса, вести и печати. Подключённое
     по одному (MODE_EXTRA_JOBS) уже разрешено и в «выключено» не попадает."""
     data = load()
-    mode = mode or current_mode() or "полный"
+    mode = mode or current_mode() or DEFAULT_MODE
     entry = entry_of(data, mode)
     extra = extra_jobs()
     import process_library

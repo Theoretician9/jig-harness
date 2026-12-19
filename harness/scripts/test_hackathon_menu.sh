@@ -3,10 +3,11 @@
 # test_hackathon_menu.sh — проба команд хакатона в меню бота (задача hr.hackathon-switch).
 #
 # Слово владельца 29.10.2026: «надо простой способ включения выключения
-# [режима хакатона] в панель и в меню в телеграме». Три команды: hackathon_on
-# (включить на 72 часа), hackathon_off (выключить), hackathon (статус). Пишет
-# ключ единственный писатель настроек write-key.py, судья включённости —
-# scripts/hackathon.py active().
+# [режима хакатона] в панель и в меню в телеграме». Решение 18.12: хакатон —
+# режим харнеса (HARNESS_MODE=хакатон), не срок. Три команды: hackathon_on
+# (включить), hackathon_off (выключить — в режим «обычный»), hackathon (статус).
+# Смену делает scripts/hackathon.py --включить/--выключить поверх единственного
+# писателя режима harness-mode.py; судья включённости — hackathon.py --активен.
 #
 # Работает НАСТОЯЩИЙ tg-dispatcher.sh со своим циклом (образец —
 # test_pane_send_now.sh). Подставлено и названо:
@@ -14,11 +15,13 @@
 #     берёт из файла стенда, исходящие пишет в файл «чат<TAB>текст»;
 #   • паспорт и пороги — свои файлы (HARNESS_INSTALL_CONF, HARNESS_CONF),
 #     PANEL_NO_SUDO=1: писатель настроек правит файл стенда, а не /etc;
-#   • PROJECT_DIR стенда — пустой каталог со ссылкой scripts на настоящие
-#     скрипты: ветка вправе звать писателя и через $HERE, и через $PROJECT_DIR;
+#   • PROJECT_DIR стенда — КОПИЯ scripts и harness/config, диспетчер идёт из
+#     копии: harness-mode.py ищет корень вверх от себя и пишет models.yaml и
+#     pipeline.yaml своего дерева — ссылка на настоящие скрипты отдала бы ему
+#     живое дерево; tg_send.sh копии — подменный, весть смены ложится в файл стенда;
 #   • tmux — свой файл первым в PATH; настоящий tmux проба не зовёт;
-#   • реестр переключателей — копия настоящего (HARNESS_PERECLUCHATELI):
-#     её порча — способ отказа писателя, не зависящий от прав root.
+#   • отказ писателя — запись «хакатон» в modes.yaml копии помечена
+#     черновиком: способ, не зависящий от прав root.
 #
 #   bash scripts/test_hackathon_menu.sh [--диспетчер <путь>]
 # Код возврата: 0 — зелёная, 1 — красная.
@@ -43,7 +46,7 @@ echo $$ > "$T/owner"
 S="$T/stand"
 OWNER=777000
 STRANGER=555111
-WAIT_S=25                       # предел ожидания одного признака
+WAIT_S=60                       # предел ожидания одного признака: смена режима идёт до ~30 с
 QUIET_S=4                       # сколько ждать, что записи НЕ будет
 PID_API=""
 PID_DISP=""
@@ -72,7 +75,7 @@ yes_no() { "$@" && echo да || echo нет; }
 # ═══ 1. данные меню: слова владельца ведут в команды хакатона ══════════════
 echo "— данные меню (bot-commands.yaml и --какая)"
 for pair in "хакатон включить:hackathon_on" "включи хакатон:hackathon_on" \
-            "/hackathon_on:hackathon_on" \
+            "/hackathon_on:hackathon_on" "режим хакатон:hackathon_on" \
             "хакатон выключить:hackathon_off" "выключи хакатон:hackathon_off" \
             "/hackathon_off:hackathon_off" \
             "хакатон:hackathon" "хакатон статус:hackathon" "/hackathon:hackathon"; do
@@ -87,13 +90,21 @@ data = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
 print(next((c.get("описание", "") for c in data.get("команды") or [] if c.get("имя") == sys.argv[2]), ""))
 PYEOF
 }
-case_check "описание hackathon_on" "Хакатон: включить на 72 часа" "$(descr hackathon_on)"
-case_check "описание hackathon_off" "Хакатон: выключить" "$(descr hackathon_off)"
+case_check "описание hackathon_on" "Хакатон: включить режим хакатон" "$(descr hackathon_on)"
+case_check "описание hackathon_off" "Хакатон: выключить, режим обычный" "$(descr hackathon_off)"
 case_check "описание hackathon" "Хакатон: статус" "$(descr hackathon)"
 
 # ═══ 2. стенд диспетчера ═══════════════════════════════════════════════════
-mkdir -p "$T/bin" "$S/log" "$S/project" "$S/panel"
-ln -s "$KOREN/scripts" "$S/project/scripts"
+mkdir -p "$T/bin" "$S/log" "$S/project/harness" "$S/panel" "$S/state"
+cp -r "$KOREN/scripts" "$S/project/scripts"
+cp -r "$KOREN/harness/config" "$S/project/harness/config"
+cp "$DISPATCHER" "$S/project/scripts/tg-dispatcher.sh"
+cat > "$S/project/scripts/tg_send.sh" <<'EOF'
+#!/bin/bash
+# подменный отправитель стенда: весть — строкой в файл, наружу ничего
+printf '%s\n' "$*" | tr '\n' ' ' >> "$(dirname "$0")/../../sent.log"
+printf '\n' >> "$(dirname "$0")/../../sent.log"
+EOF
 : > "$S/updates.jsonl"
 printf '000:СТЕНДОВЫЙ' > "$S/token"   # не-секрет: подставной Bot API стенда
 
@@ -183,17 +194,17 @@ SERVICE_LOCKS_SUBDIR="services"
 PANE_TMUX_TIMEOUT="3"
 PANE_ENTER_DELAY="0.1"
 CTX_ROTATE_PCT=75
-HACKATHON_UNTIL=""
+HARNESS_MODE=""
 EOF
-cp "$KOREN/harness/config/switches.yaml" "$S/switches.yaml"
 
 # Направление карты задаёт стенд («над всем»): иначе прибор очереди брал бы
 # HARNESS_ACTIVE_LINE хозяина и не видел задачу стендовой карты.
 PROBA_DIR="$S" PATH="$T/bin:$PATH" HARNESS_PANEL_STATE="$S/panel" PANEL_STATE_DIR="$S/panel" \
 HARNESS_ACTIVE_LINE="" \
 HARNESS_INSTALL_CONF="$S/install.conf" HARNESS_CONF="$S/harness.conf" LOG_DIR="$S/log" \
-PANEL_NO_SUDO=1 HARNESS_PERECLUCHATELI="$S/switches.yaml" TG_API_BASE="http://127.0.0.1:$port" \
-    setsid nohup bash "$DISPATCHER" > "$S/dispatcher.out" 2>&1 < /dev/null &
+STATE_DIR="$S/state" HARNESS_STARTER="$S/project" \
+PANEL_NO_SUDO=1 TG_API_BASE="http://127.0.0.1:$port" \
+    setsid nohup bash "$S/project/scripts/tg-dispatcher.sh" > "$S/dispatcher.out" 2>&1 < /dev/null &
 PID_DISP=$!
 disown "$PID_DISP"
 
@@ -209,16 +220,10 @@ send() {  # $1 = чат, $2 = текст; запоминает число исх
 answers() { tail -n "+$((ACKS_BEFORE + 1))" "$S/acks" | awk -F'\t' -v c="$OWNER" '$1==c{print $2}' | grep -v '^принял' ; }
 # Без трубы в grep -q: при pipefail ранний выход grep ронял бы писателя трубы.
 answer_has() { local got; got=$(answers); grep -Eq "$1" <<< "$got"; }
-key_line() { grep -E '^HACKATHON_UNTIL=' "$S/harness.conf"; }
-is_active() { python3 -c 'import importlib.util,sys
-s=importlib.util.spec_from_file_location("h", sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
-sys.exit(0 if m.active(conf_path=sys.argv[2]) else 1)' "$KOREN/scripts/hackathon.py" "$S/harness.conf"; }
+mode_now() { sed -n -E 's/^HARNESS_MODE="?([^"]*)"?$/\1/p' "$S/harness.conf"; }
+mode_is() { [ "$(mode_now)" = "$1" ]; }
+set_mode() { sed -i -E "s|^HARNESS_MODE=.*$|HARNESS_MODE=\"$1\"|" "$S/harness.conf"; }
 journal_has() { grep -Eqs "$1" "$S/log/tg-dispatcher.log"; }
-written_until() { key_line | sed -E 's/^HACKATHON_UNTIL="?([^"]*)"?$/\1/'; }
-clock_re() {  # часы:минуты срока в его поясе или в UTC — как ни напечатай
-    python3 -c 'import datetime as d,sys
-m=d.datetime.fromisoformat(sys.argv[1]); print(m.strftime("%H:%M")+"|"+m.astimezone(d.timezone.utc).strftime("%H:%M"))' "$1" 2>/dev/null
-}
 
 show_stand() {
     echo "    --- журнал канала стенда (хвост) ---"
@@ -238,78 +243,89 @@ send "$STRANGER" "/hackathon_on"
 case_check "условие создано: диспетчер увидел чужое входящее" да \
     "$(yes_no wait_for "$WAIT_S" journal_has "чужое входящее: chat=$STRANGER")"
 sleep "$QUIET_S"
-case_check "чужая команда конфиг не тронула" 'HACKATHON_UNTIL=""' "$(key_line)"
+case_check "чужая команда режим не тронула" "" "$(mode_now)"
 case_check "чужому чату ничего не ответили" 0 \
     "$(awk -F'\t' -v c="$STRANGER" '$1==c' "$S/acks" | wc -l | tr -d ' ')"
 
-# ═══ 4. статус при выключенном режиме ══════════════════════════════════════
-echo "— «хакатон», режим выключен"
+# ═══ 4. статус при пустом ключе — режим обычный ════════════════════════════
+echo "— «хакатон», ключ режима пуст"
 F0=$CASES_FAILED
 send "$OWNER" "хакатон"
-case_check "ответ «выключен»" да "$(yes_no wait_for "$WAIT_S" answer_has 'выключен')"
-case_check "статус конфиг не тронул" 'HACKATHON_UNTIL=""' "$(key_line)"
+case_check "ответ «выключен, режим обычный»" да \
+    "$(yes_no wait_for "$WAIT_S" answer_has 'выключен.*режим обычный')"
+case_check "статус режим не тронул" "" "$(mode_now)"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
-# ═══ 5. включить: запись без лишнего «да», ответ с концом срока ════════════
+# ═══ 5. включить: смена режима без лишнего «да», ответ без срока ═══════════
 echo "— «включи хакатон»"
 F0=$CASES_FAILED
 send "$OWNER" "включи хакатон"
-case_check "конфиг получил срок (без дополнительного «да»)" да \
-    "$(yes_no wait_for "$WAIT_S" is_active)"
-UNTIL=$(written_until)
-case_check "срок записан моментом ISO с поясом в кавычках" да \
-    "$(yes_no grep -Eq '^HACKATHON_UNTIL="[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{2}:[0-9]{2}"$' "$S/harness.conf")"
-CLOCK=$(clock_re "$UNTIL")
-case_check "ответ владельцу называет конец срока (${CLOCK:-срока нет})" да \
-    "$(yes_no wait_for "$WAIT_S" answer_has "${CLOCK:-НЕТ-СРОКА}")"
+case_check "HARNESS_MODE=хакатон (без дополнительного «да»)" да \
+    "$(yes_no wait_for "$WAIT_S" mode_is хакатон)"
+case_check "строки HACKATHON_UNTIL в конфиге нет" нет \
+    "$(yes_no grep -q '^HACKATHON_UNTIL=' "$S/harness.conf")"
+case_check "ответ «Хакатон включён; …»" да "$(yes_no wait_for "$WAIT_S" answer_has '^Хакатон включён;')"
+case_check "ответ без срока: ни «до …», ни «72 часа»" нет "$(yes_no answer_has 'включён до|72 час')"
 case_check "без карты ответ честно: задачи в работе нет" да \
     "$(yes_no wait_for "$WAIT_S" answer_has 'задачи в работе нет')"
+case_check "смена прошла через harness-mode.py: слепок обычного снят" да \
+    "$(yes_no test -f "$S/panel/modes/обычный.json")"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
 # ═══ 6. статус при включённом режиме ═══════════════════════════════════════
-echo "— «хакатон статус», режим включён"
+echo "— «хакатон статус», режим хакатон"
 F0=$CASES_FAILED
 send "$OWNER" "хакатон статус"
-case_check "ответ «включён до …» со сроком" да \
-    "$(yes_no wait_for "$WAIT_S" answer_has "включён до.*(${CLOCK:-НЕТ-СРОКА})")"
+case_check "ответ «Хакатон включён.»" да "$(yes_no wait_for "$WAIT_S" answer_has '^Хакатон включён\.$')"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
-# ═══ 7. статус при прошедшем сроке ═════════════════════════════════════════
-echo "— «/hackathon», срок прошёл"
+# ═══ 7. статус в экономном режиме называет режим ══════════════════════════
+echo "— «/hackathon», режим экономный"
 F0=$CASES_FAILED
-PAST=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc).astimezone()-d.timedelta(hours=1)).replace(microsecond=0).isoformat())')
-sed -i -E "s|^HACKATHON_UNTIL=.*$|HACKATHON_UNTIL=\"$PAST\"|" "$S/harness.conf"
+set_mode экономный
 send "$OWNER" "/hackathon"
-case_check "ответ «срок истёк»" да "$(yes_no wait_for "$WAIT_S" answer_has 'срок истёк')"
+case_check "ответ «выключен, режим экономный»" да \
+    "$(yes_no wait_for "$WAIT_S" answer_has 'выключен.*режим экономный')"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
-# ═══ 8. выключить ══════════════════════════════════════════════════════════
+# ═══ 8. выключить — в обычный ══════════════════════════════════════════════
 echo "— «выключи хакатон»"
 F0=$CASES_FAILED
-sed -i -E "s|^HACKATHON_UNTIL=.*$|HACKATHON_UNTIL=\"$UNTIL\"|" "$S/harness.conf"
+set_mode хакатон
 send "$OWNER" "выключи хакатон"
-case_check "конфиг: HACKATHON_UNTIL=\"\"" да \
-    "$(yes_no wait_for "$WAIT_S" grep -qx 'HACKATHON_UNTIL=""' "$S/harness.conf")"
-case_check "режим выключен по судье hackathon.py" нет "$(yes_no is_active)"
-case_check "ответ «выключен» и про открытые долги" да \
-    "$(yes_no wait_for "$WAIT_S" answer_has 'выключен.*долг|долг.*выключен')"
+case_check "HARNESS_MODE=обычный" да "$(yes_no wait_for "$WAIT_S" mode_is обычный)"
+case_check "ответ «выключен», режим обычный и про открытые долги" да \
+    "$(yes_no wait_for "$WAIT_S" answer_has 'выключен.*обычный.*долг')"
+[ "$CASES_FAILED" != "$F0" ] && show_stand
+
+# ═══ 8а. выключить, когда хакатона нет: режим не трогается, ответ — текущий ═══
+echo "— «выключи хакатон», режим экономный"
+F0=$CASES_FAILED
+set_mode экономный
+send "$OWNER" "выключи хакатон"
+case_check "ответ «выключен, режим экономный»" да \
+    "$(yes_no wait_for "$WAIT_S" answer_has 'выключен, режим экономный')"
+case_check "режим не изменился" экономный "$(mode_now)"
+case_check "ответ без долгов: выключать было нечего" нет "$(yes_no answer_has 'долг')"
+set_mode обычный
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
 # ═══ 9. писатель отказал: владелец слышит отказ одной строкой ══════════════
-# Испорченный YAML: писатель отказывает многострочной причиной парсера.
+# Запись «хакатон» — черновик: писатель режима отказывает своей строкой.
 echo "— «включи хакатон», писатель отказывает"
 F0=$CASES_FAILED
-cp "$S/switches.yaml" "$S/switches.yaml.good"
-printf 'переключатели: [\n  - ключ: HACKATHON_UNTIL\n' > "$S/switches.yaml"
-LINE_BEFORE=$(key_line)
+MODES_YAML="$S/project/harness/config/modes.yaml"
+cp "$MODES_YAML" "$MODES_YAML.good"
+sed -i -E 's/^  хакатон:$/  хакатон:\n    статус: черновик/' "$MODES_YAML"
+case_check "условие создано: запись «хакатон» — черновик" 1 "$(grep -c '^    статус: черновик$' "$MODES_YAML")"
 send "$OWNER" "включи хакатон"
 case_check "ответ «не включён»" да "$(yes_no wait_for "$WAIT_S" answer_has 'не включён')"
-case_check "строка ключа не изменилась" "$LINE_BEFORE" "$(key_line)"
+case_check "режим не изменился" обычный "$(mode_now)"
 case_check "отказ — одна строка, без трассы" нет "$(yes_no answer_has '⏎|Traceback')"
-mv "$S/switches.yaml.good" "$S/switches.yaml"
+mv "$MODES_YAML.good" "$MODES_YAML"
 [ "$CASES_FAILED" != "$F0" ] && show_stand
 
-# ═══ 10. кнопка даёт уровень текущей задаче, а не только срок ═══════════════
+# ═══ 10. кнопка даёт уровень текущей задаче, а не только режим ══════════════
 # Карта стенда своя: на боевую карту проба не смотрит. Пока карты нет, ответ
 # честно говорит «задачи в работе нет» (раздел 5 это уже прошёл без карты).
 echo "— «включи хакатон», в карте есть задача в работе"
@@ -333,7 +349,7 @@ lines:
         title: "Другая"
         summary: "Стендовая"
 MAPEOF
-sed -i -E 's|^HACKATHON_UNTIL=.*$|HACKATHON_UNTIL=""|' "$S/harness.conf"
+set_mode обычный
 send "$OWNER" "включи хакатон"
 case_check "ответ называет задачу, получившую уровень" да \
     "$(yes_no wait_for "$WAIT_S" answer_has 'hr\.menu-wip.*хакатон')"

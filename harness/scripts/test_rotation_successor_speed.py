@@ -52,7 +52,7 @@ CHAIN = (HERE / "launch-plan.py", HOOKS / "launch_plan_guard.py", HOOKS / "agent
 FLAG_WORDS = re.compile(r"rotation_flag|rotation-waits-helpers|rotation-request")
 OLD, NEW = "old-shift-0001", "new-shift-0002"
 FLAG_NAME = "rotation-waits-helpers.json"
-STRIP_ENV = ("SPEED_MODE", "CLAUDE_CODE_SESSION_ID", "HELPER_HUNG_MIN", "ROTATE_FLAG_STALE_MIN", "HARNESS_HOME")
+STRIP_ENV = ("SPEED_MODE", "HARNESS_MODE", "CLAUDE_CODE_SESSION_ID", "HELPER_HUNG_MIN", "ROTATE_FLAG_STALE_MIN", "HARNESS_HOME")
 
 CHILD = r"""
 import importlib.util, json, sys, time
@@ -88,7 +88,7 @@ class Stand:
         (self.root / "install.conf").write_text(
             f'LOG_DIR="{self.log}"\nSTATE_DIR="{self.root}"\nPANEL_STATE_DIR="{self.panel}"\n'
             f'HEARTBEAT_DIR="{self.root}/hb"\nPROJECT_DIR="{self.project}"\n', encoding="utf-8")
-        (self.root / "harness.conf").write_text('SPEED_MODE="ultra"\nHELPER_HUNG_MIN="120"\n'
+        (self.root / "harness.conf").write_text('HARNESS_MODE="обычный"\nHELPER_HUNG_MIN="120"\n'
                                                 'ROTATE_FLAG_STALE_MIN="30"\n', encoding="utf-8")
         (self.root / "dev-map.yaml").write_text("lines: []\n", encoding="utf-8")
 

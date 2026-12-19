@@ -15,7 +15,6 @@ pipeline.yaml без двери. Свои harness.conf, install.conf и LOG_DIR 
 Коммит стенда: один новый модуль app/lib/pump.py без теста, одна строка —
 цена 1 (новый файл), уровень «мелкая».
 """
-import datetime
 import os
 import shutil
 import subprocess
@@ -71,12 +70,12 @@ tasks:
 """
 
 
-def stand(pult, card_level=None, hackathon_until=None, prod_paths=""):
+def stand(pult, card_level=None, hackathon=False, prod_paths=""):
     """Репозиторий стенда с пультом `pult` (None — файла нет) и новым модулем без теста в индексе.
 
     prod_paths — PROD_PATHS harness.conf стенда («app/» — код продукта, цена 1 + 3 = «обычная»);
     card_level — уровень wip-карточки в dev-map.yaml стенда (None — карты нет);
-    hackathon_until — срок режима хакатона в harness.conf стенда (None — режим выключен).
+    hackathon — HARNESS_MODE=хакатон в harness.conf стенда (False — ключа нет, режим выключен).
     """
     yard = Path(tempfile.mkdtemp(prefix="proba-testy-vykl-"))
     yards.append(yard)
@@ -95,8 +94,8 @@ def stand(pult, card_level=None, hackathon_until=None, prod_paths=""):
         (repo / "dev-map.yaml").write_text(DEV_MAP.format(level=card_level), encoding="utf-8")
     (yard / "log").mkdir()
     conf = f'MIGRATIONS_GLOB=""\nPROD_PATHS="{prod_paths}"\nGUARD_PATHS=""\n'
-    if hackathon_until:
-        conf += f'HACKATHON_UNTIL="{hackathon_until}"\n'
+    if hackathon:
+        conf += 'HARNESS_MODE="хакатон"\n'
     (yard / "harness.conf").write_text(conf, encoding="utf-8")
     (yard / "install.conf").write_text(f'LOG_DIR="{yard / "log"}"\n', encoding="utf-8")
     git(repo, "init", "-q", "-b", "master")
@@ -167,12 +166,10 @@ judged_not_off("CR-2: БОЛЬНОЙ СЛУЧАЙ: в «шаги» нет уро
 
 # CR-3 (ревью кода 20.11): уровень коммита задачи-хакатона — «хакатон», как у run_checks
 # в check-pipeline (hackathon.is_hackathon(wip-карточка индекса)), а не цена индекса.
-# Режим включён сроком HACKATHON_UNTIL в harness.conf стенда (так судит hackathon.py).
+# Режим включён ключом HARNESS_MODE=хакатон в harness.conf стенда (так судит hackathon.py).
 # Поломка, что оставит зелёным: уровень по одной цене (ловят оба первых случая);
 # «хакатон» при любой wip-карточке без суда её глубины (ловит третий).
-UNTIL = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).isoformat(
-    timespec="seconds")
-HACK = {"card_level": "хакатон", "hackathon_until": UNTIL}
+HACK = {"card_level": "хакатон", "hackathon": True}
 OFF_AT_HACKATHON = {level: (WITHOUT_TESTS if level == "хакатон" else WITH_TESTS) for level in ALL_LEVELS}
 ON_AT_HACKATHON = {level: (WITH_TESTS if level == "хакатон" else WITHOUT_TESTS) for level in ALL_LEVELS}
 code, output = run_gate(OFF_AT_HACKATHON, **HACK)
@@ -181,7 +178,7 @@ check("CR-3: БОЛЬНОЙ СЛУЧАЙ: карточка-хакатон, у «
 code, output = run_gate(ON_AT_HACKATHON, **HACK)
 check("CR-3: БОЛЬНОЙ СЛУЧАЙ: карточка-хакатон, у «хакатон» есть «тесты» (у «мелкая» нет) → 1, модуль назван",
       code == 1 and "app/lib/pump.py" in output, f"код {code} · {output[-240:]!r}")
-code, output = run_gate(OFF_AT_HACKATHON, card_level="мелкая", hackathon_until=UNTIL)
+code, output = run_gate(OFF_AT_HACKATHON, card_level="мелкая", hackathon=True)
 check("CR-3: та же правка, карточка НЕ хакатон (режим включён) → 1: судит «мелкая»",
       code == 1 and "app/lib/pump.py" in output, f"код {code} · {output[-240:]!r}")
 

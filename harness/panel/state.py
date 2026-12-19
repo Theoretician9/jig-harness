@@ -988,7 +988,7 @@ def обновления() -> dict:
 def режим() -> dict:
     """Текущий режим и готовые режимы с подписью «смысл» — из одного разбора modes.yaml."""
     данные = harness_modes.load()
-    return {"сейчас": harness_modes.current_mode() or "полный",
+    return {"сейчас": harness_modes.current_mode() or harness_modes.DEFAULT_MODE,
             "режимы": [{"имя": имя, "смысл": harness_modes.entry_of(данные, имя).get("смысл", "")}
                        for имя in harness_modes.ready_modes(данные)]}
 
