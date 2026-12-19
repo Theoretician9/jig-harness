@@ -55,6 +55,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import re
 import json
@@ -656,6 +657,7 @@ def долг_мутаций(ид: str, корень: Path, отложенные)
     return "; ".join(debts) or None
 
 
+@functools.cache
 def _хакатон():
     import importlib.util
     спец = importlib.util.spec_from_file_location(
@@ -797,12 +799,12 @@ class QueueBusy(Exception):
 QUEUE_BUSY_RC = 75
 
 
-def мутации_задачи(ид: str, корень: Path, прибор: list[str], narrow: bool = True) -> int | None:
+def мутации_задачи(ид: str, корень: Path, прибор: list[str]) -> int | None:
     """Прогнать мутации механизмов задачи в её бумагу. Дыр N; None — механизмов
     нет или история не прочитана (бумага тогда не пишется). Срок захода вышел
     до конца задачи — QueueBusy: прогон не состоялся, его повторят."""
     try:
-        итог = мутации_пачки([ид], корень, прибор, narrow)
+        итог = мутации_пачки([ид], корень, прибор)
     except HistoryUnread:
         return None
     if ид not in итог:
@@ -884,8 +886,7 @@ def batch_plan(по_задаче: dict[str, list[str] | None], оценки: dic
     return порядок
 
 
-def мутации_пачки(ids: list[str], корень: Path, прибор: list[str],
-                  narrow: bool = True) -> dict[str, int | None]:
+def мутации_пачки(ids: list[str], корень: Path, прибор: list[str]) -> dict[str, int | None]:
     """Мутации пачки задач: общий механизм гонится ОДИН раз (по строкам всех её
     задач), бумага каждой задачи — только её механизмы. {id: дыр | None}.
 
@@ -913,9 +914,9 @@ def мутации_пачки(ids: list[str], корень: Path, прибор: 
             print(f"мутации: срок захода вышел — не начато механизмов {len(чьи) - len(прогоны)}",
                   flush=True)
             break
-        # Шаг задачи гоняет мутации ИЗМЕНЁННЫХ задачей строк; полный набор — ночью.
+        # Шаг задачи и проход долга гоняют мутации ИЗМЕНЁННЫХ задачей строк; полный набор — недельный прогон.
         env = dict(os.environ)
-        lines = _batch_lines(owners, корень, файл) if narrow else None
+        lines = _batch_lines(owners, корень, файл)
         if lines:
             env["MUT_ONLY_LINES"] = lines
         else:
@@ -971,22 +972,43 @@ def _write_paper(ид: str, корень: Path, head: str, прогоны: dict)
     return дыр
 
 
-def ночные_мутации(карта: dict, корень: Path, прибор: list[str], писатель) -> list:
-    """Ночь: мутации задач `test` с долгом. Дыр 0 гасит карточку слабой пробы,
-    дыры или их отсутствие заводят её. Отдаёт [(id, дыр | None)]."""
-    import hashlib
-    итог = []
+ДЫРЫ_БУМАГИ = re.compile(r"мутации: .+: дыр \d+")
+
+
+def задачи_с_долгом_мутаций(карта: dict, корень: Path) -> list[str]:
+    """Задачи для прохода долга: `test` с долгом мутаций и родители открытых
+    карточек <id>-prod-debt — у хакатона мутаций другого прохода нет. Долг из
+    одних дыр в бумаге неизменного кода не берётся: прогон того же кода даст
+    те же дыры, а час прибора уйдёт у задач, чей прогон что-то решит."""
+    ids = []
     for з in карточки(карта):
-        if з.get("status") != "test":
-            continue
-        долг = долг_мутаций_задачи(з, корень)
-        if not долг or "не прочитана" in долг:
-            continue
         ид = з.get("id", "?")
-        try:
-            дыр = мутации_задачи(ид, корень, прибор, narrow=False)
-        except QueueBusy:
-            continue  # очередь занята: ночь повторит, а не заводит карточку «слабая проба»
+        if з.get("status") == "test":
+            долг = долг_мутаций_задачи(з, корень)
+        elif (з.get("status") not in разбор_карточки.CLOSED_STATUSES
+              and ид.endswith(_хакатон().DEBT_SUFFIX)):
+            ид = ид[:-len(_хакатон().DEBT_SUFFIX)]
+            долг = долг_мутаций(ид, корень, ["мутации"])
+        else:
+            continue
+        if долг and "не прочитана" not in долг and not all(
+                ДЫРЫ_БУМАГИ.fullmatch(часть) for часть in долг.split("; ")):
+            ids.append(ид)
+    return list(dict.fromkeys(ids))
+
+
+def ночные_мутации(карта: dict, корень: Path, прибор: list[str], писатель) -> list:
+    """Проход долга мутаций одной пачкой: общий механизм гонится раз, дешёвые
+    задачи первыми, строки задачи — как в шаге, который долг отложил. Дыр 0 гасит
+    карточку слабой пробы, дыры или их отсутствие заводят её. Отдаёт [(id, дыр | None)]."""
+    import hashlib
+    ids = задачи_с_долгом_мутаций(карта, корень)
+    try:
+        готово = мутации_пачки(ids, корень, прибор) if ids else {}
+    except (QueueBusy, HistoryUnread):
+        return []  # очередь занята: проход повторят, а не заводят карточку «слабая проба»
+    итог = []
+    for ид, дыр in готово.items():
         ключ = "task-mutations:" + hashlib.sha1(ид.encode()).hexdigest()[:12]
         if дыр == 0:
             писатель(["--resolve", ключ])

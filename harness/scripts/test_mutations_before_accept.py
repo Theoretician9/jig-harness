@@ -259,6 +259,53 @@ def probe_night(acc, root: Path) -> None:
           acc.ночные_мутации(card_map, root, probe, calls.append))
 
 
+RECORDING_PROBE = '''#!/usr/bin/env python3
+import os, sys
+with open(os.environ["STUB_MUT_CALLS"], "a") as fh:
+    fh.write(os.environ.get("MUT_ONLY_LINES", "-") + "\\n")
+holes = 0 if os.environ["STUB_MUT_MODE"] == "clean" else 2
+print("2026-10-29 06:00:00  === мутационная проба: покраснели как надо 3, дыр %d, из кэша 0 ===" % holes)
+sys.exit(holes)
+'''
+
+
+def probe_night_scope(acc, root: Path) -> None:
+    """Проход долга: хакатон с открытым <id>-prod-debt гоняется (иначе его мутации
+    не идут никогда); дыры в бумаге неизменного кода не перегоняются (тот же прогон
+    даст те же дыры); гонятся строки задачи, как в шаге, а не весь механизм."""
+    stand(root)
+    stub = root / "stub-probe.py"
+    stub.write_text(RECORDING_PROBE, encoding="utf-8")
+    calls = root / "calls.txt"
+    os.environ["STUB_MUT_CALLS"] = str(calls)
+    acc.шаги_приёмки_карточки = lambda задача, корень: ["мутации"]
+    probe = [sys.executable, str(stub)]
+
+    def night(tasks: list, mode: str) -> list:
+        calls.write_text("", encoding="utf-8")
+        os.environ["STUB_MUT_MODE"] = mode
+        acc.ночные_мутации({"lines": [{"id": "harness", "tasks": tasks}]}, root, probe,
+                           lambda доводы: None)
+        return calls.read_text(encoding="utf-8").split()
+
+    parent = {"id": TASK, "status": "test", "глубина": {"уровень": "хакатон"}}
+    debt = {"id": TASK + "-prod-debt", "status": "plan"}
+    ran = night([parent, debt], "holes")
+    check("БОЛЬНОЙ: хакатон с открытым -prod-debt — проход гонит его мутации", 1, len(ran))
+    check("проход гонит строки задачи (MUT_ONLY_LINES), а не весь механизм", True,
+          bool(ran) and ran[0] != "-")
+    check("бумага хакатона записана", True, (root / ".tasks" / TASK / "мутации.log").is_file())
+    check("БОЛЬНОЙ: дыры в бумаге неизменного кода повторно не гоняются", [],
+          night([parent, debt], "holes"))
+    check("test-задача с дырами в бумаге того же кода не перегоняется", [],
+          night([{"id": TASK, "status": "test"}], "holes"))
+    commit(root)
+    check("закрытый долг хакатона не гоняется", [],
+          night([parent, {**debt, "status": "done"}], "holes"))
+    check("правка механизма после бумаги — задача гонится снова", 1,
+          len(night([{"id": TASK, "status": "test"}], "clean")))
+
+
 def probe_hackathon(acc, root: Path) -> None:
     """Задача хакатона: мутации — долг карточки <id>-prod-debt, не её приёмки."""
     stand(root)
@@ -370,7 +417,8 @@ def main() -> int:
     # Судья пайплайна берёт acceptance.py под пробой, а не своего соседа.
     cp._SIBLINGS["acceptance"] = acc
     for name, probe in (("долг", probe_debt), ("вердикт", lambda a, r: probe_verdict(a, cp, r)),
-                        ("ночь", probe_night), ("хакатон", probe_hackathon),
+                        ("ночь", probe_night), ("проход долга", probe_night_scope),
+                        ("хакатон", probe_hackathon),
                         ("ключи-пути", probe_keyed_paths), ("якорь-шаг", probe_anchor_step)):
         with tempfile.TemporaryDirectory() as tmp:
             try:

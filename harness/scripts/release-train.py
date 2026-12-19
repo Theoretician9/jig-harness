@@ -61,8 +61,7 @@ DAY_LOCK = "release-train-day.lock"
 CONFIG = "harness/config/release-train.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
-# Выбор проверок на большом сдвиге шёл ~20 с; дольше — машина занята, судить нечем, повтор идёт.
-SELECT_TIMEOUT_SEC = 300
+DEFAULT_RED_HOLD_MIN = 60
 DEFAULT_PER_TURN = 20
 # Срок зова publish.sh (ручка TRAIN_PUBLISH_TIMEOUT_SEC) — сигнал, а не обрыв (слово владельца 15.12
 # 21:5x: «если время больше ограниченного, надо понять почему»): за сроком — строка train.overrun
@@ -102,7 +101,7 @@ RELEASE_DATA = "harness/config/release.yaml"
 # Состояние publish.sh (последняя train.step) → состояние дня §4.2.
 STATE_OF = {"выпущен": 2, "нечего везти": 1, "красный выбор": 3, "красное ядро": 4, "не дошли": 5}
 # Отказ красными ворот (выбор или ядро): после него повтор не копит и не ждёт очередь.
-RED_STATES = (3, 4)
+RED_STATES = train_journal.RED_STATES
 # Отказ чек-листа publish.sh и метки его находок, которые судит одна сборка среза: «замок 6г» —
 # красные прошлого стенда на этой сборке. Тот же срез даст ту же находку; прочие метки (заметки
 # модели, согласие, карантин, живое) зависят от машины и часов — после них заход повторяется.
@@ -134,6 +133,7 @@ class Context:
         self.window = int(conf.get("окно_срезов") or DEFAULT_WINDOW)
         self.queue_wait_min = int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)
         self.per_turn = int(conf.get("прицепов_на_ход") or DEFAULT_PER_TURN)
+        self.red_hold_min = int(conf.get("красное_держит_мин") or DEFAULT_RED_HOLD_MIN)
 
     @property
     def journal(self) -> Path:
@@ -672,23 +672,28 @@ def same_slice(last: dict, now: dict) -> bool:
 def reds_untouched(ctx: Context, last: dict, now: dict) -> bool:
     """Прошлый ход не поехал красными, а сдвиг его срез..новый срез проекта не задел ни одной из них
     (выбор select-checks.py): новый срез дал бы тот же отказ. 17.12 три таких повтора по 20–30 мин
-    кончились «прошлого зелёного среза нет». Нет красных, пары или ответа выбора — судить нечем, идём."""
+    кончились «прошлого зелёного среза нет». Нет красных, пары или ответа выбора — судить нечем, идём;
+    нераскрытый файл сдвига задевает любую (train_journal.reds_touched)."""
     reds = {name for name in (last.get("красные") or "").split(", ") if name}
     old, new = last.get("срез_проекта"), now.get("срез_проекта")
     if not (reds and old and new and last.get("решение") == "не поехал" and last.get("состояние") in RED_STATES):
         return False
-    try:
-        proc = subprocess.run([sys.executable, str(ctx.project / "scripts" / "select-checks.py"),
-                               "--диапазон", f"{old}..{new}", "--имена", "--поезд", "--корень", str(ctx.project)],
-                              cwd=str(ctx.project), capture_output=True, text=True, timeout=SELECT_TIMEOUT_SEC)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    chosen = {name for name in proc.stdout.strip().split("|") if name}
-    return proc.returncode == 0 and not reds & chosen
+    return train_journal.reds_touched(ctx.project, old, new, reds) is False
+
+
+def red_hold_over(ctx: Context, last: dict) -> bool:
+    """Красный отказ прошлого хода держит срез не дольше красное_держит_мин от его конца: 19.12
+    выбор не связал починку с красной, и пропуски держали поезд три часа. Дальше ворота сами
+    перегоняют красные. «Стоп» и замки чек-листа — не красные ворот, предел их не снимает."""
+    ended = last.get("конец") or last.get("на")
+    return (last.get("состояние") in RED_STATES and bool(ended)
+            and ctx.at - dt.datetime.fromisoformat(ended) >= dt.timedelta(minutes=ctx.red_hold_min))
 
 
 def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
     """Почему заход пропускает срез now, или None — идти."""
+    if red_hold_over(ctx, last):
+        return None
     if same_slice(last, now):
         return "пропуск: срез не изменился"
     if reds_untouched(ctx, last, now):

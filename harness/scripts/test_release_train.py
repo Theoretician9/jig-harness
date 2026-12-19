@@ -1261,12 +1261,13 @@ def case_off_schedule(root: Path) -> None:
     s.plan({"head": red, s.p2: red})
     s.go()
     s.plan({"head": RELEASED, s.p2: RELEASED})
-    s.train("--ход", "--на", at("14:00"))
+    # Заходы — в пределе красное_держит_мин (60) от красного хода 12:05: дальше срез идёт сам.
+    s.train("--ход", "--на", at("12:30"))
     check("вне-расписания: без слова владельца второго хода нет", 1, len(s.published_args()))
-    restart(s, "14:02", "901")
+    restart(s, "12:32", "901")
     record = s.consent_record() or {}
     check("вне-расписания: запись согласия цела — id_входящего прежний", CONSENT_ID, record.get("id_входящего"))
-    code, out = s.train("--ход", "--на", at("14:10"))
+    code, out = s.train("--ход", "--на", at("12:40"))
     check("вне-расписания: слово владельца дня — второй ход, ход cron без флага", (0, 2),
           (code, len(s.published_args())))
     bare = Stand(root, "вне-расписания-без-согласия", consent=False)
@@ -1283,7 +1284,8 @@ def case_off_schedule_refusal_not_crash(root: Path) -> None:
     s.plan({"head": red, s.p2: red})
     s.go()
     s.plan({"head": RELEASED, s.p2: RELEASED})
-    for when, over in (("14:00", None), ("14:05", {"id_входящего": "998", "цитата": RESTART_PHRASE})):
+    # В пределе красное_держит_мин (60) от красного хода 12:05: дальше срез идёт сам.
+    for when, over in (("12:30", None), ("12:35", {"id_входящего": "998", "цитата": RESTART_PHRASE})):
         if over:
             s.consent(вне_расписания=over)
         code, out = s.train("--ход", "--на", at(when))
@@ -1898,14 +1900,16 @@ with open(log / "select-calls.jsonl", "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 answer = json.loads((log / "stub-select.json").read_text(encoding="utf-8"))
 print(answer["выбор"])
+print(answer.get("ошибки", ""), end="", file=sys.stderr)
 sys.exit(answer["код"])
 """
 
 
-def stub_select(s: Stand, names: str, code: int = 0) -> None:
-    """select-checks.py проекта стенда: печатает names (как `--имена`), выходит кодом code."""
+def stub_select(s: Stand, names: str, code: int = 0, stderr: str = "") -> None:
+    """select-checks.py проекта стенда: печатает names (как `--имена`), stderr — в поток ошибок,
+    выходит кодом code."""
     (s.proj / "scripts" / "select-checks.py").write_text(STUB_SELECT.format(log=str(s.logs)), encoding="utf-8")
-    s.write_json("stub-select.json", {"выбор": names, "код": code})
+    s.write_json("stub-select.json", {"выбор": names, "код": code, "ошибки": stderr})
 
 
 def select_calls(s: Stand) -> list[list[str]]:
@@ -2008,6 +2012,118 @@ def case_retry_project_moved_same_cut(root: Path) -> None:
     s.train("--ход", "--на", at("12:20"))
     check("повтор-тот-же-срез: новый срез пакета — повтор сразу", [["--поезд", s.p2], ["--поезд", p3]],
           s.published_args())
+
+
+def train_cut(s: Stand) -> str:
+    """Срез, который выберет publish.sh: `train_journal.py cut` — тот же зов, что в train_cut_slice."""
+    proc = subprocess.run([sys.executable, "-I", str(LIB / "train_journal.py"), "cut",
+                           str(s.logs / "release-train.jsonl"), str(s.proj), str(s.pkg)],
+                          env=s.env, capture_output=True, text=True, timeout=60)
+    return proc.stdout.strip()
+
+
+def case_retry_project_fix_unsticks_cut(root: Path) -> None:
+    # Живьём 19.12 13:07–14:01: красная «пайплайн-история» на паре (1661cdef9, d23cd8139), починка —
+    # коммит ТОЛЬКО проекта (dev-map.yaml), пакет стоит. Пара по срезу пакета залипла на старом
+    # срезе проекта, и каждый заход писал «срез не изменился» — красное, чинимое правкой проекта,
+    # не уходило никогда. Поломка, которую ловит: срез проекта липнет после красного отказа, когда
+    # сдвиг мимо пакета задел красную; срез отпущен, когда сдвиг красных не задел.
+    s = red_day(root, "починка-проектом")
+    stub_select(s, "проба-икс|другая-проба")
+    fix = commit(s.proj, "Карта: починка входа красной")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    check("починка-проектом: publish.sh выберет срез проекта master", f"{fix}|{s.p2}", train_cut(s))
+    s.train("--ход", "--на", at("12:10"))
+    check("починка-проектом: заход без «срез не изменился» — второй зов publish.sh", ([], 2),
+          ([r["data"].get("причина") for r in s.rows("train.skip")], len(s.published_args())))
+    check("починка-проектом: срез хода — master проекта", fix,
+          ([r["data"] for r in s.rows("train.cut")] or [{}])[-1].get("срез_проекта"))
+    u = red_day(root, "сдвиг-мимо-красных")
+    stub_select(u, "другая-проба")
+    commit(u.proj, "Передача: смена")
+    check("сдвиг-мимо-красных: срез проекта остаётся прежним", f"{u.s2}|{u.p2}", train_cut(u))
+    u.train("--ход", "--на", at("12:10"))
+    check("сдвиг-мимо-красных: пропуск «срез не изменился», зов один", (1, "пропуск: срез не изменился"),
+          (len(u.published_args()), (u.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+
+
+UNEXPANDED = "читатели: dev-map.yaml — 40 проверок, судит полный прогон\n"
+
+
+def case_retry_unexpanded_touches_reds(root: Path) -> None:
+    # Живьём 19.12 14:46: красная «пайплайн-история» починена коммитом dev-map.yaml, а у него
+    # читателей больше потолка — select-checks его не раскрывает (stderr «читатели: … судит полный
+    # прогон»), и в выборе красной нет. reds_untouched и red_fixed читали «не раскрыт» как «не задет»:
+    # «пропуск: сдвиг не задел красные», красное залипало. Поломка, которую ловит: нераскрытый файл
+    # сдвига не задевает красные; любая строка stderr задевает (пропуск по раскрытому сдвигу пропал).
+    s = red_day(root, "нераскрыт-проект")
+    stub_select(s, "другая-проба", stderr=UNEXPANDED)
+    fix = commit(s.proj, "Карта: починка входа красной")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    check("нераскрыт-проект: publish.sh выберет срез проекта master", f"{fix}|{s.p2}", train_cut(s))
+    s.train("--ход", "--на", at("12:10"))
+    check("нераскрыт-проект: заход без пропуска — второй зов publish.sh", ([], 2),
+          ([r["data"].get("причина") for r in s.rows("train.skip")], len(s.published_args())))
+    p = red_day(root, "нераскрыт-пакет")
+    stub_select(p, "другая-проба", stderr=UNEXPANDED)
+    _, p3 = p.add_slice("hr.unrelated")
+    p.plan({"head": RELEASED, p.p2: RED, p3: RELEASED})
+    p.train("--ход", "--на", at("12:10"))
+    check("нераскрыт-пакет: новый срез с нераскрытым файлом — не пропуск, едет на P3", ([], 2, p3),
+          ([r["data"].get("причина") for r in p.rows("train.skip")], len(p.published_args()),
+           p.day().get("срез_пакета")))
+    k = red_day(root, "раскрыт-мимо")
+    stub_select(k, "другая-проба", stderr="select-checks: предупреждение\n")
+    _, k3 = k.add_slice("hr.unrelated")
+    k.plan({"head": RED, k.p2: RED, k3: RED})
+    k.train("--ход", "--на", at("12:10"))
+    check("раскрыт-мимо: раскрытый сдвиг мимо красной — пропуск остаётся", (1, "пропуск: сдвиг не задел красные"),
+          (len(k.published_args()), (k.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+
+def case_retry_red_hold_expires(root: Path) -> None:
+    # Живьём 19.12 13:23–16:22: красный срез держали «сдвиг не задел красные» (выбор не связал
+    # починку dev-map.yaml с красной) три часа, ручной ход тоже. Удержание красного — не дольше
+    # «красное_держит_мин» (release-train.yaml) от конца прошлого хода; дальше ворота сами
+    # перегоняют красные. Поломка, которую ловит: удержание бессрочно; предел — число в коде, не
+    # ключ данных; предел снимает и молодое удержание; «срез не изменился» держит бессрочно.
+    young = red_day(root, "красное-молодо")
+    stub_select(young, "другая-проба")
+    _, y3 = young.add_slice("hr.unrelated")
+    young.plan({"head": RED, young.p2: RED, y3: RED})
+    young.train("--ход", "--на", at("12:50"))
+    check("красное-молодо: 45 мин с красного хода, сдвиг мимо — пропуск, зов один",
+          (1, "пропуск: сдвиг не задел красные"),
+          (len(young.published_args()), (young.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    old = red_day(root, "красное-старо")
+    stub_select(old, "другая-проба")
+    _, o3 = old.add_slice("hr.unrelated")
+    old.plan({"head": RELEASED, old.p2: RED, o3: RELEASED})
+    old.train("--ход", "--на", at("13:10"))
+    check("красное-старо: 65 мин с красного хода, сдвиг мимо — едет на P3", ([], 2, o3),
+          ([r["data"].get("причина") for r in old.rows("train.skip")], len(old.published_args()),
+           old.day().get("срез_пакета")))
+    same = red_day(root, "красное-тот-же-срез")
+    same.plan({"head": RELEASED, same.p2: RELEASED})
+    same.train("--ход", "--на", at("13:10"))
+    check("красное-тот-же-срез: 65 мин на том же срезе — едет", ([], 2),
+          ([r["data"].get("причина") for r in same.rows("train.skip")], len(same.published_args())))
+    data = red_day(root, "красное-предел-данные")
+    conf = data.proj / "harness" / "config" / "release-train.yaml"
+    conf.write_text(conf.read_text(encoding="utf-8") + "красное_держит_мин: 30\n", encoding="utf-8")
+    stub_select(data, "другая-проба")
+    _, d3 = data.add_slice("hr.unrelated")
+    data.plan({"head": RELEASED, data.p2: RED, d3: RELEASED})
+    data.train("--ход", "--на", at("12:30"))
+    check("красное-предел-данные: предел 30, 25 мин — пропуск", 1, len(data.published_args()))
+    data.train("--ход", "--на", at("12:40"))
+    check("красное-предел-данные: предел 30, 35 мин — едет", 2, len(data.published_args()))
+    typical = {"состояние": "чек-лист", "красные": "замок 6г", "срез_проекта": "", "срез_пакета": ""}
+    lock = Stand(root, "красное-6г-старо")
+    lock.plan({"head": typical, lock.p2: typical})
+    lock.go()
+    lock.plan({"head": RELEASED, lock.p2: RELEASED})
+    lock.train("--ход", "--на", at("13:10"))
+    check("красное-6г-старо: замок чек-листа предел не снимает — 65 мин, пропуск", 1, len(lock.published_args()))
 
 
 def case_retry_stop_holds(root: Path) -> None:
@@ -3161,7 +3277,8 @@ CASES = (case_stand_alive,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
          case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
-         case_retry_project_moved_same_cut, case_retry_stop_holds, case_retry_red_no_wait,
+         case_retry_project_moved_same_cut, case_retry_project_fix_unsticks_cut,
+         case_retry_unexpanded_touches_reds, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,

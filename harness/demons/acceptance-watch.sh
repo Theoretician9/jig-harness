@@ -241,6 +241,7 @@ KARTA
     cat > "$stend/scripts/acceptance.py" <<'HANG'
 import os, runpy, sys, time
 if "--мутации-долга" in sys.argv:
+    open(os.environ["LOG_DIR"] + "/срок-мутаций", "w").write(os.environ.get("MUTATION_DEADLINE_TS", ""))
     time.sleep(120)
     sys.exit(0)
 sys.argv[0] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acceptance-real.py")
@@ -255,6 +256,9 @@ HANG
     if grep -q "acceptance-watch: принято=" "$T/прогон-завис.log" && [ -s "$T/метки-завис/acceptance-watch" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: зависшие мутации не отнимают ни итог, ни метку жизни"
     else echo "  ПЛОХО при зависших мутациях нет итога или метки жизни"; ok=0; fi
+    if [ -s "$T/лог-завис/срок-мутаций" ]; then
+        echo "  ок    проходу долга дан мягкий срок: недогнанное печатается и не теряет тревог"
+    else echo "  ПЛОХО проход долга без мягкого срока — предел обрывает его без итога"; ok=0; fi
     if grep -q "мутации долга: не уложились" "$T/прогон-завис.log" && [ "$hang_duration" -lt 60 ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: мутации оборваны по пределу и названы в журнале (${hang_duration} с)"
     else echo "  ПЛОХО мутации не оборваны по пределу за ${hang_duration} с"; ok=0; fi
@@ -286,7 +290,7 @@ HANG
     if python3 "$PROJECT_DIR/scripts/acceptance.py" --selftest >/dev/null 2>&1; then
         echo "  ок    судья приёмки на месте и зелёный"
     else echo "  ПЛОХО судья приёмки красный или не найден"; ok=0; fi
-    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (20 путей, из них шесть — боевой путь на стенде)"; exit 0; }
+    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (21 путь, из них семь — боевой путь на стенде)"; exit 0; }
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
 
@@ -496,6 +500,8 @@ if ! flock -n 8; then
     exit 0
 fi
 MUT_LIMIT="${ACCEPTANCE_MUTATIONS_TIMEOUT:-14400}"
+# Мягкий срок до предела: новый механизм не начинается, готовое отдаёт итог и тревоги.
+export MUTATION_DEADLINE_TS=$(( $(date +%s) + MUT_LIMIT - ${MUTATION_SOFT_STOP_MIN_BEFORE:-15} * 60 ))
 (cd "$PROJECT_DIR" && timeout -k 30 "$MUT_LIMIT" python3 scripts/acceptance.py --мутации-долга 8>&-)
 MUT_RC=$?
 case "$MUT_RC" in

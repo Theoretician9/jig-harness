@@ -379,7 +379,7 @@ def g08(tmp: Path) -> None:
 
 
 def g09(tmp: Path) -> None:
-    """G-09: ночной --мутации-долга гоняет полный набор (MUT_ONLY_LINES нет в env прибора)."""
+    """G-09: проход --мутации-долга сужает, как шаг, который долг отложил (MUT_ONLY_LINES у прибора)."""
     import importlib.util
     s = TaskStand(tmp, "hr.g09", M1, {"scripts/mech.sh": lines_file("L", 70, zero=(50,))},
                   {"scripts/mech.sh": lines_file("L", 70)})
@@ -399,7 +399,8 @@ def g09(tmp: Path) -> None:
         if saved is not None:
             os.environ["MUT_ONLY_LINES"] = saved
     got = seen.read_text(encoding="utf-8").split() if seen.is_file() else []
-    check("G-09 больной: ночной путь не сужает (MUT_ONLY_LINES нет у прибора)", ["<нет>"], got)
+    check("G-09 больной: проход долга сужает до строк задачи (MUT_ONLY_LINES у прибора)", True,
+          bool(got) and "<нет>" not in got)
 
 
 def data_files(tmp: Path) -> None:

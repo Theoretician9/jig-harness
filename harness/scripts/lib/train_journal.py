@@ -68,6 +68,8 @@ LINK_RECORD = "запись"
 LINK_TIME = "связь по времени"
 TYPICAL_OUT_MAX = 4000
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+# Ход не поехал красными ворот (train.day): 3 — красный выбор, 4 — красное ядро.
+RED_STATES = (3, 4)
 
 
 def rows(journal: Path) -> list[dict]:
@@ -190,8 +192,27 @@ def cut_slice(journal: Path, project: Path | str, package: Path | str, package_s
     sha = git(package, "rev-parse", "--verify", "-q", f"{package_sha or 'HEAD'}^{{commit}}")
     in_history = bool(head and sha) and subprocess.run(
         ["git", "-C", str(package), "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0
-    project_sha = (journal_pair(journal, sha) or git(project, "rev-parse", "--verify", "-q", "master")) if in_history else ""
+    master = git(project, "rev-parse", "--verify", "-q", "master")
+    pinned = journal_pair(journal, sha) if in_history else ""
+    project_sha = (red_fixed(journal, project, pinned, sha, master) or pinned or master) if in_history else ""
     return {"срез_проекта": project_sha, "срез_пакета": sha} if project_sha else None
+
+
+def red_fixed(journal: Path, project: Path | str, pinned: str, package_sha: str, master: str) -> str:
+    """master, если последний ход с воротами не поехал красными на паре (pinned, package_sha), а сдвиг
+    pinned..master задел красную (выбор select-checks, как reds_untouched); иначе "".
+
+    Красное, которое чинит коммит только проекта (карта, проверка), иначе не ушло бы без коммита
+    пакета: пара липла к срезу отказа, и каждый заход писал «срез не изменился» (19.12)."""
+    gated = [r["data"] for r in rows(journal) if r.get("src") == TRAIN_SRC and r.get("event") == "train.day"
+             and r["data"].get("состояние") is not None]
+    last = gated[-1] if gated else {}
+    reds = {name for name in str(last.get("красные") or "").split(", ") if name}
+    if not (reds and pinned and master and master != pinned and last.get("решение") == "не поехал"
+            and last.get("состояние") in RED_STATES
+            and (last.get("срез_проекта"), last.get("срез_пакета")) == (pinned, package_sha)):
+        return ""
+    return master if reds_touched(Path(project), pinned, master, reds) else ""
 
 
 def previous_green(journal: Path, project: Path | str, since: str, window: int) -> dict | None:
@@ -257,12 +278,43 @@ def rules_moved(project: Path | str, past: str, cut: str) -> bool:
     return any(fnmatch.fnmatchcase(path, pattern) for path in shift for group in groups for pattern in group)
 
 
+# Строка stderr select-checks.py о файле, которого правило 4 не раскрыло (читателей сверх потолка).
+UNEXPANDED = re.compile(r"^читатели: .* судит полный прогон$", re.M)
+# Выбор проверок на большом сдвиге шёл ~20 с; дольше — машина занята, судить нечем, повтор идёт.
+SELECT_TIMEOUT_SEC = 300
+
+
+def selection(root: Path, past: str, cut: str) -> tuple[set[str], bool] | None:
+    """(имена выбора поезда по сдвигу past..cut, есть ли в сдвиге нераскрытый файл); None — выбор
+    не получен."""
+    try:
+        done = subprocess.run(["python3", "-I", str(root / "scripts/select-checks.py"), "--корень", str(root),
+                               "--поезд", "--имена", "--диапазон", f"{past}..{cut}"],
+                              cwd=str(root), capture_output=True, text=True, timeout=SELECT_TIMEOUT_SEC)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return set(filter(None, done.stdout.strip().split("|"))), bool(UNEXPANDED.search(done.stderr))
+
+
 def affected(root: Path, past: str, cut: str) -> set[str] | None:
     """Имена, которые выбор поезда берёт по сдвигу past..cut; None — выбор не получен."""
-    done = subprocess.run(["python3", "-I", str(root / "scripts/select-checks.py"), "--корень", str(root),
-                           "--поезд", "--имена", "--диапазон", f"{past}..{cut}"],
-                          capture_output=True, text=True)
-    return set(filter(None, done.stdout.strip().split("|"))) if done.returncode == 0 else None
+    chosen = selection(root, past, cut)
+    return chosen[0] if chosen else None
+
+
+def reds_touched(root: Path, past: str, cut: str, reds: set[str]) -> bool | None:
+    """Задел ли сдвиг past..cut хоть одну из reds; None — выбор не получен.
+
+    Нераскрытый файл (dev-map.yaml: читателей сверх потолка) выбор отдаёт полному прогону —
+    задета может быть любая. 19.12 «не раскрыт» читалось как «не задет», и красная «пайплайн-история»,
+    починенная правкой карты, залипала: «пропуск: сдвиг не задел красные»."""
+    chosen = selection(root, past, cut)
+    if chosen is None:
+        return None
+    names, unexpanded = chosen
+    return unexpanded or bool(reds & names)
 
 
 def gate_verdicts(log: Path) -> tuple[set[str], set[str]]:
