@@ -448,11 +448,14 @@ def covered(history: list[dict], root: Path, prev: str, cut: str,
     """(выбор поезда «прошлый выпуск..cut», покрыт ли он): имя покрыто, если его последний вердикт
     в этом выпуске зелёный и сдвиг от того среза до cut его не задел — иначе нужен пересуд.
 
-    Выбор даёт affected() — тот же select-checks, что у поезда; второй копии нет."""
-    selected = affected(root, prev, cut)
-    if selected is None:
+    Выбор даёт selection() — тот же select-checks, что у поезда; второй копии нет. Нераскрытый
+    файл (судит полный прогон) зачёт снимает: выбор не знает, чьи вердикты он задел."""
+    chosen = selection(root, prev, cut)
+    if chosen is None:
         return None, False
-    names = sorted(selected)
+    names = sorted(chosen[0])
+    if chosen[1]:
+        return names, False
     seen = [r for r in history if r.get("прошлый_sha_проекта") == prev and r.get("код") in MASTER_JUDGE_DONE
             and HEX40.match(str(r.get("sha_проекта") or ""))]
     seen.append({"sha_проекта": cut, "зелёные": now["зелёные"], "красные": now["красные"]})
@@ -464,7 +467,8 @@ def covered(history: list[dict], root: Path, prev: str, cut: str,
             return names, False
         at = newest["sha_проекта"]
         if at not in touched:
-            touched[at] = set() if at == cut else affected(root, at, cut)
+            shift = (set(), False) if at == cut else selection(root, at, cut)
+            touched[at] = None if shift is None or shift[1] else shift[0]
         if touched[at] is None or name in touched[at]:
             return names, False
     return names, True

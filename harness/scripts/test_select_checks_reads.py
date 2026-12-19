@@ -57,6 +57,7 @@ READERS_GATES = """\
 проверка "спека-голая" python3 scripts/check-spec.py
 проверка "спека-а" python3 scripts/check-spec-a.py
 проверка "чужой хвост" python3 scripts/check-other.py
+проверка "корень-голое" python3 scripts/check-root-bare.py
 """
 TWO_SHARED = 'A = ROOT / "harness/config/shared.yaml"\nB = ROOT / "harness/config/three.yaml"\n'
 READERS_FILES = {
@@ -79,6 +80,8 @@ READERS_FILES = {
     "scripts/check-spec.py": 'NAME = "spec.md"\n',
     "scripts/check-spec-a.py": 'PATH = "a/spec.md"\n',
     "scripts/check-other.py": 'PATH = "other/reg.yaml"\n',
+    # Голое имя, путь к корню сегментами — как check-pipeline.py с БУМАГИ / "dev-map.yaml".
+    "scripts/check-root-bare.py": 'MAP = ROOT / "rootmap.yaml"\n',
     # Литерал в хабе всегда_всё: хаб звено-посредник, его тексты не сканируются.
     "scripts/lib/gates_check.sh": '#!/usr/bin/env bash\nproverka() { :; }\ncat "harness/config/hub.yaml"\n',
     "harness/config/reg.yaml": "x: 1\n",
@@ -93,6 +96,8 @@ READERS_FILES = {
     "harness/config/three.yaml": "x: 1\n",
     "a/spec.md": "a\n",
     "b/spec.md": "b\n",
+    "rootmap.yaml": "x: 1\n",
+    "templates/rootmap.yaml": "x: 1\n",
 }
 # Глубина 1 — как боевые данные: литерал на глубине 2 (deep_leaf) вне графа.
 READERS_TRAIN = ("выбор_глубина_вызовов: 1\nвне_выбора:\n  - scripts/check-out.py\n"
@@ -373,6 +378,12 @@ def main() -> int:
               names(root, "--файлы", "b/spec.md"))
         check("10 не репозиторий — единственность не проверить, голое имя выбирает (выбор шире)",
               (0, "спека-голая|спека-а"), names(loose, "--файлы", "a/spec.md"))
+        # Красная поезда 07.12: dev-map.yaml судит «пайплайн-история» голым именем, а в дереве
+        # есть ещё UNIFIED/templates/dev-map.yaml — связь отбрасывалась, у файла 0 читателей.
+        check("10б БОЛЬНОЙ: голое имя неоднозначно, файл в корне — корневой связан",
+              (0, "корень-голое"), names(root, "--файлы", "rootmap.yaml"))
+        check("10б голое имя неоднозначно — подкаталожный тёзка не связан", (0, ""),
+              names(root, "--файлы", "templates/rootmap.yaml"))
         check("11 хвост не совпал: «other/reg.yaml» не читатель harness/config/reg.yaml",
               (0, "реестр"), names(root, "--файлы", "harness/config/reg.yaml"))
         check("12 правка кода (scripts/epsilon.py, голое имя в данных names_data.py) — правило молчит",

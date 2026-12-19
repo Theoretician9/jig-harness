@@ -538,10 +538,12 @@ def readers(root: Path, checks: list, graph: dict, hubs: set, skip: set, marks=l
 
 
 def tail_fits(tail: str, f: str, names: Counter) -> bool:
-    """Хвост литерала — хвост пути F; голое имя — только если такое имя в дереве одно."""
+    """Хвост литерала — хвост пути F; голое имя — если такое имя в дереве одно или F лежит в
+    корне: путь к корню собирают сегментами (БУМАГИ / "dev-map.yaml"), а тёзка в подкаталоге
+    (шаблон) не отнимает у корневого файла его читателей."""
     if f != tail and not f.endswith("/" + tail):
         return False
-    return "/" in tail or names.get(tail, 0) <= 1
+    return "/" in tail or f == tail or names.get(tail, 0) <= 1
 
 
 # Строка файла ключей: КЛЮЧ=значение — формат, который читают и bash source, и мини-парсер.

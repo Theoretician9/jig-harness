@@ -14901,7 +14901,7 @@
     - 's@if len(found) > ceiling:@if len(found) >= ceiling:@'
     - 's@train_data.get("читатели_потолок", DEFAULT_READERS_CEILING)@DEFAULT_READERS_CEILING@'
     - 's@, судит полный прогон", file=sys.stderr)@, судит полный прогон")@'
-    - 's@^    return "/" in tail or names.get(tail, 0) <= 1$@    return True@'
+    - 's@^    return "/" in tail or f == tail or names.get(tail, 0) <= 1$@    return True@'
     - 's@^    if f != tail and not f.endswith("/" + tail):$@    if Path(f).name != Path(tail).name:@'
     - 's@\[f for f in files if f not in population and f not in always_all\]@list(files)@'
     - 's@ if rel not in hubs\]@]@'
@@ -19893,7 +19893,7 @@
     корни: [harness]
     мутация:
     - 's@^        if touched\[at\] is None or name in touched\[at\]:$@        if touched[at] is None:@'
-    - 's@^            touched\[at\] = set() if at == cut else affected(root, at, cut)$@            touched[at] = set()@'
+    - 's@^            shift = (set(), False) if at == cut else selection(root, at, cut)$@            shift = (set(), False)@'
     мутация_случай:
     - 'К5: код 0, покрыто false'
     - 'К5: код 0, покрыто false'

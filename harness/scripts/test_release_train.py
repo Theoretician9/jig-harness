@@ -2080,6 +2080,27 @@ def case_retry_unexpanded_touches_reds(root: Path) -> None:
     check("раскрыт-мимо: раскрытый сдвиг мимо красной — пропуск остаётся", (1, "пропуск: сдвиг не задел красные"),
           (len(k.published_args()), (k.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
 
+def case_covered_unexpanded_not_counted(root: Path) -> None:
+    # Красная 07.12: правку dev-map.yaml выбор не раскрыл (читателей 0 или сверх потолка — «судит
+    # полный прогон»), а зачёт зелёных covered() судил через affected() и нераскрытого не видел:
+    # строка постоянного прогона писала «покрыто», мост брал её итог, красная «пайплайн-история»
+    # уезжала в master. Поломка, которую ловит: нераскрытый файл сдвига не снимает зачёт.
+    sys.path.insert(0, str(LIB))
+    import train_journal  # noqa: E402
+    now = {"зелёные": ["другая-проба"], "красные": []}
+    got = {}
+    for name, stderr in (("нераскрыт", UNEXPANDED), ("раскрыт", "select-checks: предупреждение\n")):
+        proj, logs = root / name, root / f"{name}-logs"
+        (proj / "scripts").mkdir(parents=True)
+        logs.mkdir()
+        (proj / "scripts" / "select-checks.py").write_text(STUB_SELECT.format(log=str(logs)), encoding="utf-8")
+        (logs / "stub-select.json").write_text(json.dumps({"выбор": "другая-проба", "код": 0, "ошибки": stderr},
+                                                          ensure_ascii=False), encoding="utf-8")
+        got[name] = train_journal.covered([], proj, "a" * 40, "b" * 40, now)
+    check("зачёт-нераскрыт: нераскрытый файл сдвига — зачёт снят; раскрытый — зачёт есть",
+          {"нераскрыт": (["другая-проба"], False), "раскрыт": (["другая-проба"], True)}, got)
+
+
 def case_retry_red_hold_expires(root: Path) -> None:
     # Живьём 19.12 13:23–16:22: красный срез держали «сдвиг не задел красные» (выбор не связал
     # починку dev-map.yaml с красной) три часа, ручной ход тоже. Удержание красного — не дольше
@@ -3278,7 +3299,7 @@ CASES = (case_stand_alive,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
          case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
          case_retry_project_moved_same_cut, case_retry_project_fix_unsticks_cut,
-         case_retry_unexpanded_touches_reds, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
+         case_retry_unexpanded_touches_reds, case_covered_unexpanded_not_counted, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
