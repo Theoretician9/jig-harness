@@ -27,6 +27,7 @@ HARNESS_DEVMAP / DEVMAP_ARCHIVE / EVOLUTION_STATE. Боевой клон и бо
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -355,11 +356,11 @@ class Stand:
         env.update(extra)
         return env
 
-    def run(self, *args: str, conf: Path | None = None, **extra) -> Result:
+    def run(self, *args: str, conf: Path | None = None, timeout: int = 300, **extra) -> Result:
         if not SCRIPT.is_file():
             return Result(-1, "", f"скрипта нет: {SCRIPT}")
         done = subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(conf, **extra),
-                              capture_output=True, text=True, timeout=300, cwd=self.root)
+                              capture_output=True, text=True, timeout=timeout, cwd=self.root)
         return Result(done.returncode, done.stdout, done.stderr)
 
     def tick(self, **kw) -> Result:
@@ -2721,6 +2722,43 @@ def stand_commits() -> list:
             for sha in git(st.remote, "rev-list", "--all").split()]
 
 
+def held_map_tick(st: Stand, **extra):
+    """Тик, пока лок карты держит чужой писатель (живой случай 19.12: приёмка
+    держала его часами). Таймаут пробы — свой: зависший тик и есть провал."""
+    lock = st.log / "locks" / "services" / "dev-map.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "a", encoding="utf-8") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        try:
+            return st.run("--читать", timeout=60, HARNESS_MAP_LOCK_WAIT="1", **extra)
+        except subprocess.TimeoutExpired:
+            return None
+
+
+def section_maplock(base: Path, keys: Keys) -> None:
+    st = Stand(base / "maplock", keys)
+    st.tick()
+    path = "находки/HarnessX/2026-11-12-ml-find.md"
+    st.add({path: entry("HarnessX")}, keys.x)
+    r = held_map_tick(st)
+    # ML1 — краснеет, если тик ждёт лок карты без предела: он держит лок тика, и читатель немеет
+    check("ML1 лок карты занят → тик кончился, карточки нет, путь ждёт", (0, 0, True),
+          (r.rc if r else "завис", len(st.cards_for(path)), path in pending_of(st)))
+    r = st.tick()
+    # ML2 — краснеет, если отложенная находка потерялась: лок свободен — карточка заведена
+    check("ML2 лок свободен → карточка заведена", (0, 1), (r.rc, len(st.cards_for(path))))
+
+    own = card_of(st, OWN).get("id", "нет")
+    set_status(st, own, "test")
+    st.add({OWN: appended("HarnessX", "фикс", ADDED)}, keys.x)
+    r = held_map_tick(st)
+    # ML3 — краснеет, если дописка ждёт лок без предела или теряется вместо отложенной
+    check("ML3 дописка при занятом локе → тик кончился, дописка ждёт", (0, False, 1),
+          (r.rc if r else "завис", ADDED in journal(st, own), len(st.read_state().get("additions") or [])))
+    st.tick()
+    check("ML4 лок свободен → строка дописки в журнале", True, ADDED in journal(st, own))
+
+
 def section_read_all(base: Path, keys: Keys) -> None:
     section_read(base, keys)
     section_read_edges(base, keys)
@@ -3447,7 +3485,7 @@ SECTIONS = {"keys": section_keys, "root": section_root, "judge": section_judge,
             "status": section_status, "patch": section_patch,
             "answer": section_answer, "sign": section_sign, "key": section_key,
             "addition": section_addition, "copy": section_copy,
-            "mail": section_mail}
+            "mail": section_mail, "maplock": section_maplock}
 
 
 def main(argv: list[str]) -> int:

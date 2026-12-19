@@ -682,6 +682,13 @@ def sources_known(*texts: str) -> set:
             for t in tasks_of(text) if str(t.get("источник", "")).startswith(prefix)}
 
 
+def map_lock_wait() -> float:
+    """Тик держит свой лок, пока ждёт лок карты: ожидание без предела делало его
+    немым на всё время чужого писателя (19.12 приёмка держала карту 2+ ч, отчёты
+    копий не читались). Занято — запись ждёт следующего тика."""
+    return float(os.environ.get("HARNESS_MAP_LOCK_WAIT") or 30)
+
+
 def write_cards(cfg: Settings, pending: dict, accepted: dict) -> int:
     """Карточки на пути, которых ещё нет ни в карте, ни в архиве. Число заведённых.
     `pending`: путь → [sha коммита, principal принявшего или «?»]."""
@@ -707,7 +714,8 @@ def write_cards(cfg: Settings, pending: dict, accepted: dict) -> int:
         made.extend(result)
         return result
 
-    cards.write_cards_locked(cfg.map, cfg.map_line, build, recheck=lambda text: bool(fresh(text)))
+    cards.write_cards_locked(cfg.map, cfg.map_line, build, recheck=lambda text: bool(fresh(text)),
+                             lock_wait_sec=map_lock_wait())
     return len(made)
 
 
@@ -1088,7 +1096,7 @@ def note_additions(cfg: Settings, fresh: list) -> None:
     cards.lock_path, его берут все писатели), с коммитом из HEAD: журнал вне
     коммита держал бы очередь слияния так же, как грязная карта."""
     archive = cfg.archive.read_text(encoding="utf-8") if cfg.archive.exists() else ""
-    with cards.map_lock(cards.lock_path()):
+    with cards.map_lock(cards.lock_path(), map_lock_wait()):
         text = cfg.map.read_text(encoding="utf-8")
         tasks = tasks_of(text) + tasks_of(archive)
         for record in fresh:
@@ -1154,7 +1162,11 @@ def report_additions(cfg: Settings, state: dict) -> None:
     waiting = state.get("additions") or []
     fresh = [r for r in waiting if r["card"] is None]
     if fresh:
-        note_additions(cfg, fresh)
+        try:
+            note_additions(cfg, fresh)
+        except cards.LockBusy as busy:
+            log_line(cfg, f"дописки ждут следующего тика: лок карты занят ({busy})")
+            return
     if waiting:
         kick_waiting(cfg, state, "additions", "wake_refused", wake_text(waiting), "дописках")
 
@@ -1333,7 +1345,11 @@ def judge_pass(cfg: Settings, trust: str, state: dict, moved: bool = False) -> t
     # Ждущий путь мог уйти из accepted мимо note_cards: догон хозяина судит без очереди.
     waiting = {p: v for p, v in state["pending"].items() if p not in state["carded"] and p in state["accepted"]}
     batch = dict(list(waiting.items())[:cfg.max_cards])
-    made = write_cards(cfg, batch, state["accepted"]) if batch else 0
+    try:
+        made = write_cards(cfg, batch, state["accepted"]) if batch else 0
+    except cards.LockBusy as busy:
+        log_line(cfg, f"карточки ждут следующего тика: лок карты занят ({busy})")
+        made, batch = 0, {}
     state["carded"].update({p: v[0] for p, v in batch.items()})
     state["pending"] = {p: v for p, v in waiting.items() if p not in batch}
     report_additions(cfg, state)
