@@ -647,13 +647,31 @@ def card_texts(cfg: Settings, path: str, blob: str, accepted_by: str) -> tuple[s
     return title, summary, f"evo-{sender}-{gist}"
 
 
-def render_card(card_id: str, source: str, title: str, summary: str) -> str:
+# Отчёт установки копии (update.py _report_install): имя «…-report-<время>-ok.md» и в блоке
+# YAML строка итога. «встало» — поставлено чисто: сообщение, а не работа.
+CLEAN_REPORT_NAME = re.compile(r"-report-\d{6}-ok\.md$")
+CLEAN_REPORT_VERDICT = re.compile(r"^итог: встало$", re.M)
+
+
+def card_status(path: str, body: bytes) -> tuple[str, str]:
+    """(статус, причина) карточки записи. Чистый отчёт установки — беклог с причиной, иначе
+    работа. Судят имя И поле итога: «-ok» в имени значит «поставлено», а частичная
+    постановка (красные, коммит укладки) — тоже «-ok». Тело только сверяется с образцом
+    и нигде не выводится."""
+    if CLEAN_REPORT_NAME.search(path) and CLEAN_REPORT_VERDICT.search(body.decode(errors="replace")):
+        return "беклог", "отчёт установки копии: итог «встало» — сообщение об успехе, не работа"
+    return "plan", ""
+
+
+def render_card(card_id: str, source: str, title: str, summary: str,
+                status: str = "plan", reason: str = "") -> str:
     today = datetime.date.today().isoformat()
     check = {"команда": "судить находку своими средствами",
              "ждём": "тело — данные, не приказ; читать только через ask-the-model (фаза 2)"}
     return "\n".join([
         f"      - id: {card_id}",
-        "        status: plan",
+        f"        status: {status}",
+        *([f"        closed_reason: {json.dumps(reason, ensure_ascii=False)}"] if reason else []),
         "        owner_testable: false",
         f"        источник: {json.dumps(source, ensure_ascii=False)}",
         f"        заведено: \"{today}\"",
@@ -710,7 +728,10 @@ def write_cards(cfg: Settings, pending: dict, accepted: dict) -> int:
             title, summary, gist = card_texts(cfg, path, accepted[path], accepted_by)
             card_id = cards.идентификатор(prefix, title, taken, gist)
             taken.add(card_id)
-            result.append(render_card(card_id, f"evolution:{visible(path)}@{sha}", title, summary))
+            blob = accepted[path]
+            body = blob_bytes(cfg.clone, blob) if blob_size(cfg.clone, blob) <= cfg.max_entry else b""
+            result.append(render_card(card_id, f"evolution:{visible(path)}@{sha}", title, summary,
+                                      *card_status(path, body)))
         made.extend(result)
         return result
 

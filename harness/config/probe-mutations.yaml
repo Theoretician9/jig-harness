@@ -11939,10 +11939,17 @@
     мутация:
     - 's/^    свои.pop("план_работ", None)$/    pass/'
     - 's/^    if план or not путь:$/    if False:/'
-    - 's/^    хвост = len(/    хвост = 0 * len(/'
     - 's/ступень, фаза = (0, "") if слово or провал or ид in тревоги else/ступень, фаза = (0, "") if слово or провал else/'
     - 's/итог.setdefault(ид, (номер, /итог.setdefault(ид, (1, /'
     - 's/^        if фаза:$/        if not фаза:/'
+    - 's/^    подходят += \[(н, ф) for н, ф in фазы if ф.get("входящие")\]$/    pass/'
+    мутация_случай:
+    - 'case_queue_plan_ignored'
+    - 'case_queue_plan_ignored'
+    - 'case_signals_above_plan'
+    - 'case_phase_order'
+    - 'case_closed_not_revived'
+    - 'case_default_phase'
     класс: D
   scripts/test_work_queue_lanes.py:
     # work-queue.py: тревоги проверок — ночная полоса, аварии и неизвестные

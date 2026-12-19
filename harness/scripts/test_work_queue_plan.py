@@ -20,10 +20,18 @@
   7. план не едет в пакет: work-plan.yaml не отображается в пакет, в
      queue.yaml (файл пакета) нет ни раздела плана, ни id карточек карты;
      раздел `план_работ`, оставшийся в queue.yaml копии, порядок не читает;
-  8. живой `work-queue.py dev-map.yaml --порядок` называет фазу плана.
+  8. живой `work-queue.py dev-map.yaml --порядок` называет фазу плана;
+  9. карточка вне списков плана (дефект 19.12: 264 из 563 открытых вне плана,
+     письма серверов вне плана 159 из 214) получает фазу по модулю своего
+     `элемент` (поле `модули` фазы), иначе — фазу «входящие»; хвоста нет;
+ 10. живая карта: каждая открытая (wip/plan) карточка — в фазе плана; в плане
+     нет id, которого нет ни в карте, ни в архиве карты;
+ 11. письмо сети — отчёт установки с итогом «встало» (поле итога И имя «-ok») —
+     заводится беклогом с причиной, а не работой; иной итог — работа.
 
 Модуль берётся из WQ_SCRIPT (дверь для копии под мутацией), по умолчанию —
-соседний `work-queue.py`. Живая карта копируется во временный каталог.
+соседний `work-queue.py`; сеть серверов — из EVO_SCRIPT, по умолчанию
+`evolution-net.py`. Живая карта копируется во временный каталог.
 
 Прогон:
     python3 scripts/test_work_queue_plan.py
@@ -42,13 +50,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
+EVO = Path(os.environ.get("EVO_SCRIPT") or ROOT / "scripts" / "evolution-net.py")
 LINE = "h"
 FIRST_N = 10
 
 
-def load_module():
-    sys.path.insert(0, str(SCRIPT.parent / "lib"))
-    spec = importlib.util.spec_from_file_location("work_queue_plan", SCRIPT)
+def load_module(path: Path = SCRIPT, name: str = "work_queue_plan"):
+    sys.path.insert(0, str(path.parent / "lib"))
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -125,18 +134,23 @@ def case_live_copy():
         наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
         plan = наст.get("план_работ") or []
         assert len(plan) >= 2, f"в work-plan.yaml фаз плана {len(plan)}"
-        phase = {ид: n for n, ф in enumerate(plan, 1) for ид in ф.get("задачи") or []}
+        # Фаза — та же, что ставит порядок: строка плана, модуль, иначе «Входящие».
+        # Карточка, заведённая после раскладки плана, в списке `задачи` не названа,
+        # но в плане стоит (дефект 19.12: проба считала её хвостом и краснела).
+        cards = {t.get("id"): t for line in data.get("lines") or [] for t in line.get("tasks") or []}
+        def phase(ид):
+            return wq.фаза_карточки(cards.get(ид, {"id": ид}), наст)[0]
         places = wq.порядок(data, "", наст, {}, {}, без_потолка=True, внешние={})
         signals = ("внимание владельца", "провалила проверку", "тревога сторожа")
         open_places = [м for м in places if м["ярус"] == wq.ЯРУС_ОТКРЫТОЙ
                        and not any(с in м["почему"] for с in signals)]
         assert open_places, "открытых мест нет"
         first = open_places[:FIRST_N]
-        assert all(phase.get(м["id"]) == 1 for м in first), \
-            [(м["id"], phase.get(м["id"])) for м in first]
-        seq = [phase.get(м["id"], len(plan) + 1) for м in open_places]
+        assert all(phase(м["id"]) == 1 for м in first), \
+            [(м["id"], phase(м["id"])) for м in first]
+        seq = [phase(м["id"]) for м in open_places]
         assert seq == sorted(seq), "номера фаз убывают в порядке"
-        assert seq[-1] == len(plan) + 1, "хвоста после плана нет"
+        assert seq[-1] <= len(plan), "хвост вне плана есть"
     finally:
         shutil.rmtree(stand, ignore_errors=True)
 
@@ -172,15 +186,88 @@ def case_queue_plan_ignored():
 
 
 def case_live_order_names_phase():
-    done = subprocess.run([sys.executable, str(SCRIPT), str(ROOT / "dev-map.yaml"), "--порядок"],
+    # Живой прибор, а не копия двери: копия читает work-plan.yaml рядом с собой, а в
+    # дерево копии мутационного прибора план не кладётся — чистая копия была бы красной.
+    live = ROOT / "scripts" / "work-queue.py"
+    done = subprocess.run([sys.executable, str(live), str(ROOT / "dev-map.yaml"), "--порядок"],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-300:]
     assert "план: П0" in done.stdout, done.stdout[-400:]
 
 
+INBOX_PLAN = [{"фаза": "П0 поезд", "задачи": ["hr.p0"]},
+              {"фаза": "Входящие, разобрать", "входящие": True, "задачи": []},
+              {"фаза": "Ш5+ выпуск", "модули": ["release"], "задачи": []}]
+
+
+def case_default_phase():
+    places = order([{"id": "hr.rel", "status": "plan", "title": "токен", "элемент": "release.deploy"},
+                    {"id": "hr.evo-x", "status": "plan", "title": "токен"},
+                    {"id": "hr.p0", "status": "plan", "title": "поезд"}], INBOX_PLAN)
+    assert ids(places) == ["hr.p0", "hr.evo-x", "hr.rel"], ids(places)
+    why = {м["id"]: м["почему"] for м in places}
+    assert "план: Входящие, разобрать" in why["hr.evo-x"], why["hr.evo-x"]
+    assert "план: Ш5+ выпуск" in why["hr.rel"], why["hr.rel"]
+    наст = settings(INBOX_PLAN)
+    assert wq.фаза_карточки({"id": "hr.n", "элемент": "network"}, наст) == (2, "Входящие, разобрать")
+    assert wq.фаза_карточки({"id": "hr.n"}, settings()) == (1, ""), "без плана — хвост"
+
+
+def plan_ids(plan) -> list:
+    return [ид for ф in plan for ид in ф.get("задачи") or []]
+
+
+def case_live_every_open_card_in_plan():
+    stand = Path(tempfile.mkdtemp(prefix="test-wq-plan-"))
+    try:
+        for name in ("dev-map.yaml", "work-plan.yaml"):
+            shutil.copy2(ROOT / name, stand / name)
+        shutil.copy2(ROOT / "docs" / "dev-map-archive.yaml", stand / "archive.yaml")
+        data = yaml.safe_load((stand / "dev-map.yaml").read_text(encoding="utf-8"))
+        archive = yaml.safe_load((stand / "archive.yaml").read_text(encoding="utf-8")) or {}
+        наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
+        cards = [t for line in data.get("lines") or [] for t in line.get("tasks") or []]
+        opened = [t for t in cards if t.get("status") in ("wip", "plan")]
+        assert len(opened) > 50, f"карта разобрана пустой: открытых {len(opened)}"
+        outside = [t["id"] for t in opened if not wq.фаза_карточки(t, наст)[1]]
+        assert not outside, f"вне плана {len(outside)} из {len(opened)}: {outside[:3]}"
+        known = {t.get("id") for t in cards} | {t.get("id") for line in archive.get("lines") or []
+                                                for t in line.get("tasks") or []}
+        listed = plan_ids(наст.get("план_работ") or [])
+        assert len(listed) > 100, f"план разобран пустым: {len(listed)} id"
+        orphans = [ид for ид in listed if ид not in known]
+        assert not orphans, f"id плана без карточки: {orphans[:3]}"
+    finally:
+        shutil.rmtree(stand, ignore_errors=True)
+
+
+REPORT = "находки/sample-34/2026-12-18-update-c2bcb38-report-055730-ok.md"
+
+
+def install_report(verdict: str) -> bytes:
+    return (f"# Отчёт установки: a → b, {verdict}\n\n```yaml\nотчёт-установки: 1\n"
+            f"итог: {verdict}\nбеда: null\n```\n").encode()
+
+
+def case_clean_install_report_backlog():
+    evo = load_module(EVO, "evolution_net_plan")
+    status, why = evo.card_status(REPORT, install_report("встало"))
+    assert status == "беклог" and why, (status, why)
+    for path, body in ((REPORT, install_report("частично")),
+                       (REPORT.replace("-ok.md", "-rollback.md"), install_report("встало")),
+                       (REPORT.replace("report", "reds"), install_report("встало"))):
+        assert evo.card_status(path, body) == ("plan", ""), (path, evo.card_status(path, body))
+    card = yaml.safe_load("lines:\n  - id: h\n    tasks:\n"
+                          + evo.render_card("hr.evo-x", "evolution:" + REPORT, "? от sample-34: x", "с",
+                                            "беклог", why))
+    task = card["lines"][0]["tasks"][0]
+    assert task["status"] == "беклог" and task["closed_reason"] == why, task
+
+
 CASES = [case_plan_beats_tail, case_phase_order, case_signals_above_plan,
          case_closed_not_revived, case_no_plan_by_weight, case_live_copy,
-         case_plan_not_in_package, case_queue_plan_ignored, case_live_order_names_phase]
+         case_plan_not_in_package, case_queue_plan_ignored, case_live_order_names_phase,
+         case_default_phase, case_live_every_open_card_in_plan, case_clean_install_report_backlog]
 
 
 def main() -> int:
