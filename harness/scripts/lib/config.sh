@@ -223,6 +223,40 @@ komanda_agenta() {  # $1 = AGENT_START_CMD; печатает её же, без �
     printf 'env -u %s %s' "$NOSITEL_CHUZHOGO_VHODA" "$cmd"
 }
 
+# Запасное место состояния агента — под PANEL_STATE_DIR: на копиях STATE_DIR принадлежит
+# root, и запись туда падала Permission denied (находки sample-34, CF, sample-28). panel-state
+# установщик отдаёт агенту на шаге 1. Та же строка — agent_state_dir в config.py.
+agent_state_dir() { printf '%s' "${PANEL_STATE_DIR:?пуст PANEL_STATE_DIR}/agent-state"; }
+
+# panel-state — 2770 agent:harness-panel без sticky: группа панели может подменить agent-state,
+# а от файлов в нём зависят защита сторожа, цель отката и ключ смены. Каталог не агента или
+# открытый группе — отказ с путём; каталога нет — его заведёт писатель.
+check_agent_state_dir() {
+    local dir uid mode
+    dir=$(agent_state_dir)
+    [ -e "$dir" ] || [ -L "$dir" ] || return 0
+    read -r uid mode < <(stat -c '%u %a' "$dir")
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$uid" = "$(id -u)" ] && (( (8#$mode & 8#077) == 0 )) && return 0
+    printf 'каталог состояния агента %s не агента или открыт группе/прочим (владелец uid %s, права %s): отказ\n' \
+        "$dir" "$uid" "$mode" >&2
+    return 1
+}
+
+# Место состояния $1 — каталогом целиком, чтобы файлы одного состояния не расщепились:
+# прежнее $STATE_DIR/$1, если агент туда пишет (каталог — он сам, файл — его родитель);
+# иначе agent-state. Ничего не переносится (И-1). Та же строка — agent_state_path в config.py.
+agent_state_path() {  # $1 = имя; печатает путь; код 1 — agent-state отказан
+    local old probe
+    old="${STATE_DIR:?пуст STATE_DIR}/$1"
+    if [ -d "$old" ]; then probe=$old; else probe=$(dirname "$old"); fi
+    if [ -w "$probe" ] && [ -x "$probe" ]; then printf '%s' "$old"; return 0; fi
+    check_agent_state_dir || return 1
+    printf '%s/%s' "$(agent_state_dir)" "$1"
+}
+
+# Писатель заводит agent-state сам: 0700, группе панели в нём делать нечего.
+make_agent_state_dir() { mkdir -p -m 700 "$(agent_state_dir)" && check_agent_state_dir; }
+
 # Метки запуска демона (спека логирования §5.4): <имя>.start при старте и
 # <имя>.end при выходе. Чистый bash: метки пишут и частые демоны. Каталог тот же,
 # что у events.py state_dir().

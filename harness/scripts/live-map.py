@@ -799,7 +799,7 @@ def evolution_net():
     if not subdir:
         return None
     try:
-        return json.loads((Path(config.конфиг()["STATE_DIR"]) / subdir / EVOLUTION_NET_FILE).read_text())
+        return json.loads((Path(config.agent_state_path(subdir)) / EVOLUTION_NET_FILE).read_text())
     except (OSError, ValueError, KeyError):
         return None
 

@@ -347,6 +347,8 @@ class Stand:
             "HARNESS_DEVMAP": str(self.map), "DEVMAP_ARCHIVE": str(self.archive),
             "EVOLUTION_STATE": str(self.state), "PROJECT_DIR": str(self.project),
             "LOG_DIR": str(self.log), "STATE_DIR": str(self.state_dir),
+            # каталог агента выводится из PANEL_STATE_DIR: унаследованный боевой увёл бы стенд туда
+            "PANEL_STATE_DIR": str(self.state_dir / "panel-state"),
             "PYTHONDONTWRITEBYTECODE": "1", "TMUX_SESSION": self.tmux_session,
             "PATH": f"{self.root / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
             "PANE_ENTER_DELAY": "0",
@@ -1684,6 +1686,10 @@ def section_boot(base: Path, keys: Keys) -> None:
 # в свой подкаталог agent. Подкаталог — ключ конфига EVOLUTION_STATE_SUBDIR (имя
 # под STATE_DIR, как SERVICE_LOCKS_SUBDIR под LOG_DIR/locks); файл —
 # evolution-net.json внутри. EVOLUTION_STATE пробы гасят пустым значением.
+# Находка CF 19.12: установка с --resume не завела подкаталог, и --читать падал
+# Permission denied. Место выбирается каталогом целиком (ревью С1 П-2): прежний
+# $STATE_DIR/<ключ>, если агент в него пишет (нет его — сам STATE_DIR); иначе
+# $PANEL_STATE_DIR/agent-state/<ключ>, каталог 0700 агента (чужой или открытый группе — отказ).
 # Повтор --первый: отказ двери (push не было) не должен запирать хозяина навсегда.
 
 STATE_FILE = "evolution-net.json"
@@ -1711,6 +1717,9 @@ def clone_objects(st: Stand) -> set:
     return set(listed.split())
 
 
+AGENT_HOME = "panel-state/agent-state"
+
+
 def state_files(st: Stand) -> list:
     return sorted(str(p.relative_to(st.state_dir)) for p in st.state_dir.rglob("*") if p.is_file())
 
@@ -1735,11 +1744,56 @@ def section_state(base: Path, keys: Keys) -> None:
     # S1 — краснеет, если путь состояния не из ключа: файл прямо в STATE_DIR (живой
     # PermissionError), имя подкаталога зашито в коде или подкаталог не создан, когда
     # STATE_DIR доступен на запись
-    check("S1 --первый без EVOLUTION_STATE: код 0, состояние = STATE_DIR/<ключ>/evolution-net.json",
+    check("S1 --первый без EVOLUTION_STATE, STATE_DIR агенту открыт: код 0, состояние = STATE_DIR/<ключ>/evolution-net.json",
           (0, True, [f"{subdir}/{STATE_FILE}"]), (r.rc, r.clean, state_files(st)))
 
+    st = keyed_stand(base / "agent", keys, subdir)
+    (st.state_dir / "panel-state").mkdir(parents=True)
+    st.state_dir.chmod(0o555)                      # как /var/lib/harness под root; panel-state — агента
+    try:
+        r = first_anchor_keyed(st, "agent")
+    finally:
+        st.state_dir.chmod(0o755)
+    # S2a — краснеет, если состояние пишется под root-овым STATE_DIR (живой случай CF 19.12:
+    # подкаталога нет, --читать падает Permission denied), а не в каталог агента
+    check("S2a STATE_DIR только на чтение: код 0, состояние в PANEL_STATE_DIR/agent-state/<ключ>",
+          (0, True, [f"{AGENT_HOME}/{subdir}/{STATE_FILE}"]), (r.rc, r.clean, state_files(st)))
+    # S2a — краснеет, если каталог агента открыт группе панели (setgid panel-state даёт 2770)
+    check("S2a каталог agent-state закрыт группе и прочим", 0,
+          (st.state_dir / AGENT_HOME).stat().st_mode & 0o077)
+
+    st = keyed_stand(base / "old", keys, subdir)
+    (st.state_dir / subdir).mkdir(parents=True)
+    (st.state_dir / AGENT_HOME / subdir).mkdir(parents=True)
+    (st.state_dir / AGENT_HOME).chmod(0o700)
+    st.state_dir.chmod(0o555)                      # STATE_DIR root-овый, подкаталог — агента
+    try:
+        r = first_anchor_keyed(st, "old")
+    finally:
+        st.state_dir.chmod(0o755)
+    # S2c — краснеет, если прежний подкаталог $STATE_DIR/<ключ> копии забыт или выбор идёт
+    # по файлу, а не каталогом: состояние (last_seen, доставленные письма) расщепилось бы,
+    # и почта легла бы повторно
+    check("S2c прежний STATE_DIR/<ключ> агенту открыт: состояние пишется туда же, даже при agent-state/<ключ>",
+          (0, True, [f"{subdir}/{STATE_FILE}"]), (r.rc, r.clean, state_files(st)))
+
+    st = keyed_stand(base / "open", keys, subdir)
+    (st.state_dir / AGENT_HOME).mkdir(parents=True)
+    (st.state_dir / AGENT_HOME).chmod(0o770)       # группа панели подменила бы evolution-net.json
+    st.state_dir.chmod(0o555)
+    try:
+        r = first_anchor_keyed(st, "open")
+    finally:
+        st.state_dir.chmod(0o755)
+    # S2d — краснеет, если каталог агента, открытый группе, судится и пишется без отказа
+    check("S2d agent-state открыт группе: код 4 без падения, состояния нет, sha нет",
+          (4, True, [], ""), (r.rc, r.clean, state_files(st), printed_sha(r)))
+    check("S2d отказ называет каталог agent-state", True, r.says(str(st.state_dir / AGENT_HOME)))
+
     st = keyed_stand(base / "ro", keys, subdir)
-    st.state_dir.chmod(0o555)                      # как /var/lib/harness под root
+    (st.state_dir / "panel-state").mkdir(parents=True)
+    (st.state_dir / "panel-state").chmod(0o555)    # и каталог агента не создать
+    st.state_dir.chmod(0o555)
     try:
         # клон заранее догнан: fetch скрипта не добавит объектов, и прибавка — только
         # то, что скрипт сам записал (правки, дерево, подписанный коммит)
@@ -1755,13 +1809,14 @@ def section_state(base: Path, keys: Keys) -> None:
         # S2 — краснеет, если каталог состояния не создать (родитель чужой) и скрипт
         # падает трассировкой PermissionError, а не отказом 4 с путём каталога; или
         # если он успел напечатать подписанный sha, состояния под которым нет
-        check("S2 STATE_DIR без права записи: код 4 без падения, sha нет", (4, True, ""),
+        check("S2 STATE_DIR и каталог агента без права записи: код 4 без падения, sha нет", (4, True, ""),
               (r.rc, r.clean, printed_sha(r)))
-        check("S2 отказ называет каталог состояния", True, r.says(str(st.state_dir / subdir)))
+        check("S2 отказ называет каталог состояния", True, r.says(str(st.state_dir / AGENT_HOME / subdir)))
         check("S2 remote main и ссылка клона прежние", (remote_before, head_before),
               (st.remote_main(), git(st.clone, "rev-parse", "refs/heads/main")))
     finally:
         st.state_dir.chmod(0o755)
+        (st.state_dir / "panel-state").chmod(0o755)
 
     st = boot_stand(base / "retry", keys)
     origin = st.tip

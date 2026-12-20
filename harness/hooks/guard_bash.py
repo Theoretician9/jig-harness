@@ -1307,10 +1307,11 @@ def проба_мимо_места(cmd: str) -> str | None:
 def _образы_был_живым() -> tuple[set[str], set[str]]:
     """(полные id без sha256:, теги «имя:sha12») образов живого выката; нет файла или он битый — пусто."""
     данные = read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH)
-    # STATE_DIR — с умолчанием от корня, как у deploy.sh (config.sh): копия без ключа в install.conf
-    # пишет файл в $корень/state, и сторож обязан смотреть туда же.
-    путь = данные.get("DEPLOY_LIVE_FILE", "") or os.path.join(конф.конфиг()["STATE_DIR"], "deploy-live.json")
+    # Место — то же правило, что у deploy.sh (agent_state_path в config.sh/config.py): разойдись они,
+    # сторож судил бы пустое место, и живой образ остался бы без защиты. Отказ agent-state
+    # (PermissionError) — как нет файла: подложенному группой панели файлу верить нельзя.
     try:
+        путь = данные.get("DEPLOY_LIVE_FILE", "") or конф.agent_state_path("deploy-live.json")
         with open(путь, encoding="utf-8") as fh:
             запись = json.load(fh)
         образы = запись["образы"]
@@ -3378,7 +3379,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
         return deny(
             f"Удаление образа «был живым» ({снесённый}) — снос точки отката (И-1, И-2):\n"
             "на него deploy.sh возвращает прод при мёртвом health, и пересобрать его нечем.\n"
-            "Образ записан в файле «был живым» (DEPLOY_LIVE_FILE, по умолчанию $STATE_DIR/deploy-live.json)\n"
+            "Образ записан в файле «был живым» (DEPLOY_LIVE_FILE, по умолчанию $STATE_DIR или $PANEL_STATE_DIR/agent-state)\n"
             "после зелёного health. Дверь закрыта наглухо: текст владельца необратимое не открывает.\n"
             "Снести образ нарочно владелец может руками на сервере."
         )

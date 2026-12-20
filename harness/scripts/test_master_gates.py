@@ -22,7 +22,8 @@
     стоп-линия не зовётся, тревога master-gates:broken (спека §3.1 п. 6);
   * бюджет: сумма `секунды.цпу` строк за сутки ≥ MASTER_GATES_CPU_H × 3600 — судья не зовётся,
     строка {"отказ": "бюджет"}; метка выпуска жива — не стартует; замок очереди слияния
-    ($LOG_DIR/merge-queue.lock) занят дольше 5 с — пропуск, не ожидание;
+    ($LOG_DIR/merge-queue.lock) занят дольше 5 с — пропуск, не ожидание; но HEAD пакета с меткой
+    очереди о коммите master даёт пару (проект метки, HEAD пакета) без замка (К17);
   * один экземпляр (свой замок); дерево демона уходит после прогона и не сносится
     train_sweep_trees (publish.sh сносит только release-train-*).
 
@@ -466,6 +467,53 @@ def case_queue_lock(tmp: Path) -> None:
     check("К11: демон вышел быстрее 15 с", True, 0 < took < 15)
 
 
+
+def labeled_package(st: Stand, project_sha: str) -> str:
+    """Коммит пакета с меткой очереди слияния о project_sha — как его кладёт merge-queue.py."""
+    write(st.pkg / "README", f"пакет {project_sha[:7]}\n")
+    git(st.pkg, "commit", "-qam", f"правка\n\nОчередь слияния: worktree-agent-x {project_sha[:12]}")
+    return git(st.pkg, "rev-parse", "HEAD")
+
+
+def case_queue_pair_without_lock(tmp: Path) -> None:
+    print("К17) замок очереди занят, HEAD пакета несёт метку очереди — пара из метки, судья позван")
+    # Решение оркестратора 20.12 (f3f4, вариант 2): 68 из 116 ходов демона — пропуск на замке
+    # очереди. Замок нужен был лишь затем, чтобы не прочесть master с веткой при пакете без неё;
+    # метка коммита пакета называет коммит проекта, из которого очередь его сделала, — пара целая.
+    # Поломка, которую ловит: демон ждёт замок и пропускает ход; судит master, а не проект метки
+    # (коммит проекта мимо пакета разорвал бы пару); пакет судьи — не помеченный HEAD.
+    st = Stand(tmp / "К17")
+    c1 = st.commit("scripts/a.sh")
+    pkg = labeled_package(st, c1)
+    st.commit("scripts/b.sh")  # коммит проекта мимо пакета (передача, карта): пары не меняет
+    st.verdicts("  ок · альфа — 0 с\n")
+    holder = subprocess.Popen(["flock", "-x", str(st.log / "merge-queue.lock"), "sleep", "40"])
+    try:
+        time.sleep(0.5)
+        code, out, took = st.run()
+    finally:
+        holder.kill()
+        holder.wait()
+    call, row = last(st.judge_calls()), last(st.rows())
+    check("К17: код 0, судья позван", (0, 1), (code, len(st.judge_calls())))
+    check("К17: дерево — проект метки, --пакет-sha — помеченный HEAD", (c1, pkg),
+          (call.get("дерево_head"), arg(call, "--пакет-sha")))
+    check("К17: строка — пара метки", (c1, pkg), (row.get("sha_проекта"), row.get("sha_пакета")))
+
+    print("К17б) метка о коммите вне master — пары нет, замок занят — пропуск, как К11")
+    st = Stand(tmp / "К17б")
+    st.commit("scripts/a.sh")
+    labeled_package(st, "f" * 40)
+    st.verdicts("  ок · альфа — 0 с\n")
+    holder = subprocess.Popen(["flock", "-x", str(st.log / "merge-queue.lock"), "sleep", "40"])
+    try:
+        time.sleep(0.5)
+        code, out, took = st.run()
+    finally:
+        holder.kill()
+        holder.wait()
+    check("К17б: судья не позван, пропуск на замке", (0, True), (len(st.judge_calls()), "замок очереди слияния занят" in out))
+
 def case_queue_lock_path_failed(tmp: Path) -> None:
     print("К11б) путь замка очереди не получен — своё слово и код 1, не «занят — пропуск»")
     st = Stand(tmp / "К11б")
@@ -590,6 +638,7 @@ def main() -> int:
         case_budget(tmp)
         case_release_mark(tmp)
         case_queue_lock(tmp)
+        case_queue_pair_without_lock(tmp)
         case_queue_lock_path_failed(tmp)
         case_single(tmp)
         case_sweep(tmp)

@@ -10,6 +10,7 @@ HARNESS_INSTALL_CONF — из-за чего самотест журнала пр
 import datetime
 import os
 import re
+import stat
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -282,6 +283,51 @@ def secrets_dir() -> str:
 
 def panel_state_dir() -> str:
     return конфиг()["PANEL_STATE_DIR"]
+
+
+def agent_state_dir() -> str:
+    """Запасное место состояния агента — под PANEL_STATE_DIR: на копиях STATE_DIR
+    принадлежит root, и запись «был живым», сеть эволюции, каталог аккаунтов падали
+    Permission denied (находки sample-34, CF, sample-28). panel-state установщик отдаёт агенту
+    на шаге 1 — новых прав root не нужно. Та же строка — agent_state_dir в config.sh."""
+    return os.path.join(panel_state_dir(), "agent-state")
+
+
+def check_agent_state_dir() -> None:
+    """panel-state — 2770 agent:harness-panel без sticky-бита: пользователь панели может
+    переименовать agent-state и подложить свой. От файлов внутри зависят защита сторожа
+    от rmi живого образа, цель отката и ключ смены — каталог не агента или открытый
+    группе не судим и не пишем. Каталога нет — проверять нечего, его заведёт писатель."""
+    path = agent_state_dir()
+    if not os.path.lexists(path):
+        return
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise PermissionError(f"каталог состояния агента {path} не агента или открыт группе/прочим "
+                              f"(владелец uid {st.st_uid}, права {stat.S_IMODE(st.st_mode):o}): отказ")
+
+
+def agent_state_path(name: str) -> str:
+    """Место состояния `name` выбирается каталогом целиком, чтобы файлы одного состояния
+    (profiles.json и state.json, evolution-net.json и его lock) не расщепились: прежнее
+    $STATE_DIR/name, если агент туда пишет (каталог — он сам, файл — его родитель);
+    иначе agent-state. Ничего не переносится (И-1): когда STATE_DIR копии станет агенту
+    писаемым, выбор сам вернётся на прежнее место. Та же строка — в config.sh."""
+    old = os.path.join(конфиг()["STATE_DIR"], name)
+    probe = old if os.path.isdir(old) else os.path.dirname(old)
+    if os.access(probe, os.W_OK | os.X_OK):
+        return old
+    check_agent_state_dir()
+    return os.path.join(agent_state_dir(), name)
+
+
+def make_agent_state_dir() -> str:
+    """Каталог агента создаёт писатель. 0700: panel-state — setgid-каталог группы панели,
+    а ей ни ключи аккаунтов, ни запись «был живым», по которой откат ставит образ, не нужны."""
+    path = agent_state_dir()
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    check_agent_state_dir()
+    return path
 
 
 def version_file() -> str:

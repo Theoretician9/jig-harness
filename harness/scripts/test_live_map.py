@@ -2354,6 +2354,21 @@ def case_r5_release() -> None:
     check(release.get("состояние") == "quiet" and release.get("число") == 0,
           "шаг без выпуска: снимок собран, quiet, число 0", f"release {r5_dump(release)}")
 
+    # Ревью С1 П-6: карта читает то же место, что пишет evolution-net.py. STATE_DIR копии
+    # root-овый — состояние сети в $PANEL_STATE_DIR/agent-state/<ключ>; читай карта прежнее
+    # место, панель показывала бы «писем не было» при живой сети.
+    stand = release_stand("r5-release-agent-state")
+    home = stand.panel / "agent-state"
+    home.mkdir(mode=0o700, parents=True)
+    (stand.state / "evolution-net").rename(home / "evolution-net")
+    stand.state.chmod(0o555)
+    try:
+        release = r5_shot(stand, "STATE_DIR только на чтение, сеть в agent-state", "release")
+    finally:
+        stand.state.chmod(0o755)
+    check(r5_has_line(release, r".*sample-34.*20\.11.*"), "STATE_DIR только на чтение: сеть копий читается из agent-state",
+          f"release.строки {release.get('строки')!r}")
+
 
 # ═══════════ срез 4: Машина и Топливо ═══════════
 # Нагрузка подаётся дверью LIVE_MAP_LOADAVG (файл в формате /proc/loadavg): живая

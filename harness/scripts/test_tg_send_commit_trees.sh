@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# Проба: хеш, названный словом «коммит», сверяется с деревом харнеса И с
-# деревом продукта (ключ PRODUCT_REPO в harness.conf). Хеш проходит, если он
-# коммит хотя бы в одном; отказ называет оба дерева; пустой ключ — одно дерево.
+# Проба: хеш, названный словом «коммит», сверяется с деревом харнеса, с
+# деревом продукта (ключ PRODUCT_REPO в harness.conf) и с деревом пакета
+# (konf_katalog_paketa: статус-отчёт называет коммит пакета). Хеш проходит,
+# если он коммит хотя бы в одном; отказ называет все деревья; пустой ключ —
+# одно дерево; пакет без .git — не дерево.
 #
-# Стенд свой: паспорт, harness.conf, LOG_DIR, подставной curl, два git-репозитория.
+# Стенд свой: паспорт, harness.conf, LOG_DIR, подставной curl, три git-репозитория.
+# Пакет стенда задан STARTER_DIR в harness.conf стенда, окружение его не несёт:
+# иначе проба судила бы живой пакет машины.
 # Боевой канал не трогается, ключ в паспорте сгенерирован здесь.
 # tg_send.sh берётся из "$HERE": при подмене «из-копии» проба судит копию.
 set -uo pipefail
 export LC_ALL=C.UTF-8
+# Чужой git не наследуется: под pre-commit GIT_DIR и GIT_INDEX_FILE указывают на
+# проект — make_repo коммитил бы стенд в него, а сторож искал бы хеши не в деревьях стенда.
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
@@ -17,7 +25,8 @@ trap 'rm -rf "$STAND"' EXIT
 
 HARNESS_TREE="$STAND/harnes"
 PRODUCT_TREE="$STAND/produkt"
-mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$STAND/zhurnal" "$STAND/bin"
+PACKAGE_TREE="$STAND/paket"
+mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhurnal" "$STAND/bin"
 
 for f in tg_send.sh limit_mark.py check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$HARNESS_TREE/scripts/"
@@ -37,6 +46,10 @@ make_repo() {  # $1 = каталог; печатает короткий хеш �
 }
 HARNESS_HASH=$(make_repo "$HARNESS_TREE")
 PRODUCT_HASH=$(make_repo "$PRODUCT_TREE")
+PACKAGE_HASH=$(make_repo "$PACKAGE_TREE")
+# Пакет-worktree: .git в нём — файл (gitfile), коммиты те же, что у пакета.
+PACKAGE_WORKTREE="$STAND/paket-wt"
+stand_git -C "$PACKAGE_TREE" worktree add -q --detach "$PACKAGE_WORKTREE" HEAD
 
 is_commit_in() {  # $1 = дерево, $2 = хеш
     stand_git -C "$1" cat-file -e "${2}^{commit}" 2>/dev/null
@@ -44,7 +57,8 @@ is_commit_in() {  # $1 = дерево, $2 = хеш
 # Выдуманный хеш: случайный и проверенно чужой обоим деревьям.
 while :; do
     FAKE_HASH=$(python3 -c 'import secrets; print(secrets.token_hex(6))')
-    is_commit_in "$HARNESS_TREE" "$FAKE_HASH" || is_commit_in "$PRODUCT_TREE" "$FAKE_HASH" || break
+    is_commit_in "$HARNESS_TREE" "$FAKE_HASH" || is_commit_in "$PRODUCT_TREE" "$FAKE_HASH" \
+        || is_commit_in "$PACKAGE_TREE" "$FAKE_HASH" || break
 done
 
 {
@@ -57,8 +71,11 @@ done
     printf 'AGENT_START_CMD="true"\n'
 } > "$STAND/install.conf"
 python3 -c "import secrets,io,sys; io.open(sys.argv[1],'w').write('11'+secrets.token_hex(16)+'\n')" "$STAND/klyuch"
-printf 'PRODUCT_REPO="%s"\n' "$PRODUCT_TREE" > "$STAND/harness-with-product.conf"
-printf 'PRODUCT_REPO=""\n' > "$STAND/harness-no-product.conf"
+NO_PACKAGE="$STAND/net-paketa"   # каталога нет: пакет не найден — не дерево
+printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$PACKAGE_TREE" > "$STAND/harness-with-product.conf"
+printf 'PRODUCT_REPO=""\nSTARTER_DIR="%s"\n' "$NO_PACKAGE" > "$STAND/harness-no-product.conf"
+printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$NO_PACKAGE" > "$STAND/harness-no-package.conf"
+printf 'PRODUCT_REPO="%s"\nSTARTER_DIR="%s"\n' "$PRODUCT_TREE" "$PACKAGE_WORKTREE" > "$STAND/harness-package-worktree.conf"
 
 # Stdin вычитывается, как у настоящего «curl -K -»: если заглушка выходит раньше,
 # чем дверь допишет конфиг, printf получает SIGPIPE, и под pipefail
@@ -79,6 +96,7 @@ OUTPUT="$STAND/vyvod.txt"
 stand_env() {  # $1 = harness.conf стенда, дальше команда
     local conf="$1"; shift
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
+        -u HARNESS_STARTER -u STARTER_DIR \
         PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" \
         HARNESS_HOME="$STAND" LOG_DIR="$STAND/zhurnal" PROJECT_DIR="$HARNESS_TREE" \
         HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$conf" \
@@ -109,14 +127,22 @@ refusal_says() {  # $@ = слова; «да», если отказ содерж�
 }
 
 text_for() { printf 'Готово, коммит %s. Проба прошла, 5 случаев.' "$1"; }
+# Строка статус-отчёта (scripts/status-report.py), которую сторож отвергал.
+status_text_for() { printf 'Статус. харнес: коммит %s, обновлён 12.12 06:01.' "$1"; }
 
 echo "── условие стенда: тексты проходят правила переписки, хеши настоящие ──"
-for h in "$HARNESS_HASH" "$PRODUCT_HASH" "$FAKE_HASH"; do
+for h in "$HARNESS_HASH" "$PRODUCT_HASH" "$PACKAGE_HASH" "$FAKE_HASH"; do
     rc=0
     text_for "$h" | stand_env "$STAND/harness-with-product.conf" \
         python3 "$HARNESS_TREE/scripts/check-channel-messages.py" >/dev/null 2>&1 || rc=$?
     case_check "текст с хешем $h проходит check-channel-messages" "0" "$rc"
 done
+rc=0
+status_text_for "$PACKAGE_HASH" | stand_env "$STAND/harness-with-product.conf" \
+    python3 "$HARNESS_TREE/scripts/check-channel-messages.py" >/dev/null 2>&1 || rc=$?
+case_check "строка статуса с хешем пакета проходит check-channel-messages" "0" "$rc"
+case_check "коммит пакета есть только в дереве пакета" "нет-нет-да" \
+    "$(is_commit_in "$HARNESS_TREE" "$PACKAGE_HASH" && echo да || echo нет)-$(is_commit_in "$PRODUCT_TREE" "$PACKAGE_HASH" && echo да || echo нет)-$(is_commit_in "$PACKAGE_TREE" "$PACKAGE_HASH" && echo да || echo нет)"
 case_check "коммит харнеса есть только в дереве харнеса" "да-нет" \
     "$(is_commit_in "$HARNESS_TREE" "$HARNESS_HASH" && echo да || echo нет)-$(is_commit_in "$PRODUCT_TREE" "$HARNESS_HASH" && echo да || echo нет)"
 case_check "коммит продукта есть только в дереве продукта" "нет-да" \
@@ -152,6 +178,32 @@ case_check "код 1" "1" "$(send "$STAND/harness-with-product.conf" "$T")"
 case_check "это отказ правила о коммите («которого нет»)" "да" "$(refusal_says "которого нет")"
 case_check "отказ называет дерево харнеса" "да" "$(refusal_says "$HARNESS_TREE")"
 case_check "отказ называет дерево продукта" "да" "$(refusal_says "$PRODUCT_TREE")"
+
+echo "── (6) БОЛЬНОЙ СЛУЧАЙ: строка статуса «харнес: коммит <хеш пакета>» уходит ──"
+T=$(status_text_for "$PACKAGE_HASH")
+case_check "(6) код 0" "0" "$(send "$STAND/harness-with-product.conf" "$T")"
+case_check "(6) сообщение доставлено (curl позван, строка в tg_out.jsonl)" "да" "$(delivered_text "$T")"
+case_check "(6) отказа «которого нет» не было" "нет" "$(refusal_says "которого нет")"
+
+echo "── (7) пакета нет (STARTER_DIR на несуществующий каталог) — хеш пакета отказ ──"
+T=$(status_text_for "$PACKAGE_HASH")
+case_check "(7) код 1" "1" "$(send "$STAND/harness-no-package.conf" "$T")"
+case_check "(7) отказ говорит «которого нет» и называет хеш" "да" "$(refusal_says "которого нет" "$PACKAGE_HASH")"
+case_check "(7) несуществующий пакет деревом не назван" "нет" "$(refusal_says "$NO_PACKAGE")"
+case_check "(7) транспорт не позван" "0" "$(lines_in "$CURL_LOG")"
+
+echo "── (8) выдуманный хеш при заданном пакете — отказ, пакет назван ──"
+T=$(status_text_for "$FAKE_HASH")
+case_check "(8) код 1" "1" "$(send "$STAND/harness-with-product.conf" "$T")"
+case_check "(8) отказ говорит «которого нет» и называет хеш" "да" "$(refusal_says "которого нет" "$FAKE_HASH")"
+case_check "(8) отказ называет дерево пакета" "да" "$(refusal_says "$PACKAGE_TREE")"
+case_check "(8) транспорт не позван" "0" "$(lines_in "$CURL_LOG")"
+
+echo "── (9) пакет — worktree (.git — файл): строка статуса с хешем пакета уходит ──"
+case_check "(9) условие: .git пакета-worktree — файл" "да" "$([ -f "$PACKAGE_WORKTREE/.git" ] && echo да || echo нет)"
+T=$(status_text_for "$PACKAGE_HASH")
+case_check "(9) код 0" "0" "$(send "$STAND/harness-package-worktree.conf" "$T")"
+case_check "(9) сообщение доставлено" "да" "$(delivered_text "$T")"
 
 if [ "$CASES_FAILED" -eq 0 ]; then
     printf '\nПРОБА ЗЕЛЁНАЯ: случаев %d\n' "$CASES_PATHS"; exit 0

@@ -75,8 +75,6 @@ KILL_GRACE_SEC = 30
 # Вопрос сборке и удалённому после предела: с KILL_GRACE_SEC ход укладывается в предел + 1 мин.
 # 10 с: под нагрузкой сам ход съедает ~14 с, а живой ls-remote отвечает за 1–2 с.
 REMOTE_QUERY_SEC = 10
-# Метка, которую очередь слияния ставит в коммит пакета: ветка и вершина проекта — пара прицепа.
-QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$", re.MULTILINE)
 BUSY_WORD = "уже идёт"
 STOP_REASON = train_consent.STOP_REASON
 SHOWN_IDS = 10
@@ -127,6 +125,7 @@ class Context:
         self.build_dir = str(knobs.get("PUBLIC_BUILD_DIR") or keys.get("PUBLIC_BUILD_DIR") or "")
         self.publish_timeout = int(str(knobs.get("TRAIN_PUBLISH_TIMEOUT_SEC") or DEFAULT_PUBLISH_TIMEOUT_SEC))
         self.publish_hang = int(str(knobs.get("TRAIN_PUBLISH_HANG_SEC") or DEFAULT_PUBLISH_HANG_SEC))
+        self.master_gates_lag = int(str(knobs.get("TRAIN_SLICE_MASTER_GATES_LAG") or 0))
         self.started = time.monotonic()
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
@@ -621,14 +620,27 @@ def heads(ctx: Context) -> dict:
 
 def labeled_project(ctx: Context, package_sha: str) -> str:
     """Коммит проекта, из которого очередь слияния сделала этот коммит пакета, или ""."""
-    label = QUEUE_LABEL.search(git(ctx.package, "log", "-1", "--format=%B", package_sha))
-    return git(ctx.project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
+    return train_journal.labeled_project(ctx.project, ctx.package, package_sha)
+
+
+def master_gates_cut(ctx: Context, prev: dict | None, window: list[str]) -> dict | None:
+    """Пара последней годной зелёной строки постоянного прогона о прицепе окна, или None.
+
+    Срез по метке N-го прицепа почти никогда не совпадает с парой, которую судил демон, — тень моста
+    тогда всегда «неприменим». Ключ TRAIN_SLICE_MASTER_GATES_LAG — предел отставания строки от
+    master, 0 — выкл; ворота хода судят срез всё равно."""
+    if ctx.master_gates_lag <= 0 or prev is None:
+        return None
+    row = train_journal.master_gates_cut(ctx.log / train_journal.MASTER_GATES_JOURNAL, ctx.project, ctx.package,
+                                         ctx.project / CONFIG, prev["срез_проекта"], train_journal.judge_id(HERE),
+                                         ctx.master_gates_lag, set(window))
+    return {"срез_проекта": row["sha_проекта"], "срез_пакета": row["sha_пакета"], "ts": row.get("ts")} if row else None
 
 
 def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
     """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета: его
-    везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара:
-    пакет — последний прицеп окна, проект — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
+    везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара — та,
+    что судил постоянный прогон (master_gates_cut), иначе: пакет — последний прицеп окна, проект — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
     HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
     publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
@@ -636,6 +648,9 @@ def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]
     cars = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
     window = cars[:ctx.per_turn] if bounded else cars
     cut = {"прицепов": len(cars), "без_метки": False}
+    if found := master_gates_cut(ctx, prev, window):
+        pair = {"срез_проекта": found["срез_проекта"], "срез_пакета": found["срез_пакета"]}
+        return pair, {**cut, **pair, "строка_постоянного_прогона": found["ts"]}
     for package_sha in reversed(window):
         if project_sha := labeled_project(ctx, package_sha):
             pair = {"срез_проекта": project_sha, "срез_пакета": window[-1]}

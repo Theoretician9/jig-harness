@@ -2041,6 +2041,17 @@ EOF
   скажи "   (в комплекте «мобильная-разработка»: ставится, когда в задаче появилось приложение)"
 }
 
+положить_корневую_копию() { # $1=источник $2=цель $3=права: ставит, только если содержимое расходится
+  cmp -s "$1" "$2" && return 0
+  делай "install -D -o root -g root -m $3 '$1' '$2'"
+}
+
+корневые_копии_панели() { # root-копии вне дерева агента: шаг 10 ставит, шаг 12 довозит на --resume
+  положить_корневую_копию "$PROJECT_DIR/harness/panel/panel-expose-root.sh" /usr/local/lib/harness/panel-expose-root.sh 0755
+  положить_корневую_копию "$PROJECT_DIR/scripts/lib/config.sh" /usr/local/lib/harness/lib/config.sh 0644
+  положить_корневую_копию "$PROJECT_DIR/harness/panel/nginx-panel.conf.in" /usr/local/lib/harness/nginx-panel.conf.in 0644
+}
+
 шаг_10() { # панель владельца: пользователь, права, служба, вход (01-SPEC §10)
   local step="шаг 10 — панель владельца"; CURRENT_STEP="$step"
   уже_сделан шаг_10 && { скажи "[$step] пропуск (--resume)"; return 0; }
@@ -2109,9 +2120,7 @@ EOF
   # от root файл из каталога, куда агент пишет, равно полным правам (ревью
   # кода 13.09.2026, F-03), поэтому копия кладётся сюда, root:root.
   делай "install -d -o root -g root -m 0755 /usr/local/lib/harness"
-  делай "install -o root -g root -m 0755 '$PROJECT_DIR/harness/panel/panel-expose-root.sh' /usr/local/lib/harness/panel-expose-root.sh"
-  делай "install -D -o root -g root -m 0644 '$PROJECT_DIR/scripts/lib/config.sh' /usr/local/lib/harness/lib/config.sh"
-  делай "install -o root -g root -m 0644 '$PROJECT_DIR/harness/panel/nginx-panel.conf.in' /usr/local/lib/harness/nginx-panel.conf.in"
+  корневые_копии_панели
   проверка "$step" "скрипт вывода наружу лежит вне дерева агента (root:root)" \
     "[ \"\$(stat -c '%U %a' /usr/local/lib/harness/panel-expose-root.sh)\" = 'root 755' ]" \
     "ls -la /usr/local/lib/harness"
@@ -2271,6 +2280,9 @@ trap 'финал' EXIT
   # Права панели растут с выпусками (новые кнопки — новые строки шаблона), а шаг 10 при --resume
   # пропускается по отметке: без этой строки обновление их не довезёт. Шаблон и подстановки — те же, что в шаге 10.
   выдать_sudoers "$step" harness-panel "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$PROJECT_DIR/harness/panel/sudoers-paneli.in'"
+  # Root-скрипты панели читают конфиг копией библиотеки из /usr/local/lib/harness: шаг 10 при --resume
+  # пропускается по отметке, и без этой строки копия оставалась бы версией первой установки.
+  корневые_копии_панели
   # Журнал читается группой, а не sudo. Группа adm не нужна: она открывает auth.log и syslog.
   # Шаг 1 уже выдал её до запуска агента; здесь — для машин, которых этот шаг не видел. Живой агент
   # получает группу только с новым запуском: сам его не перезапускаем (оборвали бы смену).

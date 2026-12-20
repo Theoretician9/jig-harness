@@ -3297,6 +3297,68 @@ def case_cars_master_row_not_cut(root: Path) -> None:
           (cars[4][0], cars[4][1]), (cut.get("срез_проекта"), cut.get("срез_пакета")))
 
 
+
+def master_gates_stand(root: Path, name: str, lag: str, car: int, count: int = 5,
+                       per_turn: int | None = 20, **over) -> tuple[Stand, list]:
+    """Прицепы и одна строка постоянного прогона о прицепе car (1…count); lag — ключ
+    TRAIN_SLICE_MASTER_GATES_LAG в ручках носителя (пусто — ключа нет)."""
+    sys.path.insert(0, str(LIB))
+    import train_journal  # noqa: E402 — судья тот же, что у хода под дверью
+    s, cars = cars_stand(root, name, count, per_turn)
+    if lag:
+        s.knobs["TRAIN_SLICE_MASTER_GATES_LAG"] = lag
+    row = {"ts": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "sha_проекта": cars[car - 1][0], "sha_пакета": cars[car - 1][1], "прошлый_выпуск": "v0.1.0",
+           "прошлый_sha_проекта": s.s0, "судимый_с": s.s0, "судья": train_journal.judge_id(TRAIN.parent),
+           "выбрано": 1, "красных": 0, "красные": [], "в_карантине": [], "покрыто": True, "код": 0, **over}
+    (s.logs / "постоянный-прогон.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    return s, cars
+
+
+def case_cut_at_master_row(root: Path) -> None:
+    # Решение оркестратора 20.12 (f3f4, вариант 1): поезд режет срез по последней годной зелёной
+    # строке постоянного прогона, а не по метке N-го прицепа: иначе пара хода почти никогда не
+    # совпадает со строкой, и тень моста всегда «неприменим».
+    # Поломка, которую ловит: ключ не читается; срез берёт строку, но пакет — HEAD/N-й прицеп,
+    # а не sha пакета строки; publish.sh по журналу поезда находит не тот срез проекта.
+    sys.path.insert(0, str(LIB))
+    import train_journal  # noqa: E402
+    s, cars = master_gates_stand(root, "срез-по-строке", "5", 3)
+    s.go()
+    cut = (cuts(s) or [{}])[-1]
+    check("срез-по-строке: ключ 5, строка о 3-м прицепе — срез хода её пара, publish.sh зовётся с её пакетом",
+          (cars[2][0], cars[2][1], [["--поезд", cars[2][1]]]),
+          (cut.get("срез_проекта"), cut.get("срез_пакета"), s.published_args()[:1]))
+    again = train_journal.cut_slice(s.logs / train_journal.JOURNAL, s.proj, s.pkg, cars[2][1]) or {}
+    check("срез-по-строке: publish.sh по журналу поезда находит ту же пару", (cars[2][0], cars[2][1]),
+          (again.get("срез_проекта"), again.get("срез_пакета")))
+
+
+def case_cut_at_master_row_off(root: Path) -> None:
+    # Откат одним ключом: 0 или нет ключа — срез по метке N-го прицепа, как до варианта 1.
+    for lag in ("0", ""):
+        s, cars = master_gates_stand(root, f"срез-по-строке-выкл{lag or '-нет'}", lag, 3)
+        s.go()
+        cut = (cuts(s) or [{}])[-1]
+        check(f"срез-по-строке-выкл: ключ «{lag}» — пара 5-го прицепа по метке",
+              (cars[4][0], cars[4][1]), (cut.get("срез_проекта"), cut.get("срез_пакета")))
+
+
+def case_cut_at_master_row_unfit(root: Path) -> None:
+    # Строка не годна — срез как раньше. Отставание считается коммитами master от строки: 3-й
+    # прицеп отстаёт на 2. Пакет строки вне окна хода (прицепов_на_ход 2) не берётся: граница
+    # прицепов на ход держится.
+    for name, lag, over, per_turn, want in (
+            ("отставание", "1", {}, 20, 4), ("красная", "5", {"код": 1, "красных": 1}, 20, 4),
+            ("не-покрыта", "5", {"покрыто": False}, 20, 4),
+            ("чужой-выпуск", "5", {"прошлый_sha_проекта": "0" * 40}, 20, 4),
+            ("вне-окна", "5", {}, 2, 1)):
+        s, cars = master_gates_stand(root, f"срез-по-строке-{name}", lag, 3, per_turn=per_turn, **over)
+        s.go()
+        cut = (cuts(s) or [{}])[-1]
+        check(f"срез-по-строке-{name}: строка не годна — пара прицепа {want + 1} по метке",
+              (cars[want][0], cars[want][1]), (cut.get("срез_проекта"), cut.get("срез_пакета")))
+
 CASES = (case_stand_alive,
          case_state1_nothing, case_state2_green, case_departure_message, case_journal_digests_open, case_state3_previous_green,
          case_state3_foreign_green, case_state3_older_than_tag, case_state4_core_red,
@@ -3322,7 +3384,8 @@ CASES = (case_stand_alive,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_always, case_cars_stop_stays_cancelled, case_cars_no_label_named,
-         case_cars_master_row_not_cut,
+         case_cars_master_row_not_cut, case_cut_at_master_row, case_cut_at_master_row_off,
+         case_cut_at_master_row_unfit,
          case_cars_overload_edges,
          case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
          case_notes_history_replaces, case_notes_history_top_released, case_notes_history_absent, case_notes_history_file,

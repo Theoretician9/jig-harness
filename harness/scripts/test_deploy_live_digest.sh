@@ -9,7 +9,10 @@
 #
 # Контракт, который судит проба (носитель пишет кодер, здесь — только пробы):
 #   1. Файл «был живым» — состояние вне репозитория: ключ DEPLOY_LIVE_FILE паспорта, умолчание
-#      $STATE_DIR/deploy-live.json. JSON {"тег", "sha" (12 знаков), "образы": {имя: "sha256:<id>"}}.
+#      $STATE_DIR/deploy-live.json, если агент пишет в STATE_DIR; иначе (STATE_DIR копии — root-овый,
+#      находки sample-34-deploy-live-*) $PANEL_STATE_DIR/agent-state/deploy-live.json, каталог 0700 агента.
+#      Писатель, откат и сторож берут одно место; agent-state чужой или открытый группе — отказ.
+#      JSON {"тег", "sha" (12 знаков), "образы": {имя: "sha256:<id>"}}.
 #   2. Пишет его ТОЛЬКО deploy.sh после ЗЕЛЁНОГО health и смоука; красный health или стек, убитый
 #      смоуком, — файл не тронут.
 #   3. Откат идёт на образы из файла; файла нет или образа из него нет — прежний откат
@@ -42,14 +45,18 @@ itog() {  # $1=ждём $2=вышло $3=имя
 has() { grep -qF -- "$2" <<<"$1" && echo да || echo нет; }
 
 STAND=$(mktemp -d -t proba-live-digest-XXXXXX)
-trap 'rm -rf "$STAND"' EXIT
+trap 'chmod -R u+w "$STAND" 2>/dev/null; rm -rf "$STAND"' EXIT
 
 HARNESS="$STAND/harnes"
 PRODUCT="$STAND/produkt"
 FAKEBIN="$STAND/bin"
 COPY="$STAND/scripts"
-LIVE="$STAND/state/deploy-live.json"
-mkdir -p "$HARNESS" "$PRODUCT" "$FAKEBIN" "$STAND/zhurnal" "$STAND/state" "$COPY"
+LIVE="$STAND/state/panel-state/agent-state/deploy-live.json"
+OLD_LIVE="$STAND/state/deploy-live.json"
+# STATE_DIR — как /var/lib/harness копии: root-овый, агенту только на чтение; panel-state агенту
+# отдаёт установщик (шаг 1). Каталог agent-state/ под ним писатель обязан завести сам.
+mkdir -p "$HARNESS" "$PRODUCT" "$FAKEBIN" "$STAND/zhurnal" "$STAND/state/panel-state" "$COPY"
+chmod 555 "$STAND/state"
 cat > "$STAND/install.conf" <<CONF
 PROJECT_NAME="proba"
 PROJECT_DIR="$HARNESS"
@@ -199,12 +206,23 @@ run_deploy
 A12=$(head12)
 ID_A=$(id_of "proba-api:$A12")
 itog "0" "$RC" "1 выкат A выходит нулём"
-itog "да" "$([ -f "$LIVE" ] && echo да || echo нет)" "1 файл «был живым» лёг в \$STATE_DIR/deploy-live.json"
+itog "да" "$([ -f "$LIVE" ] && echo да || echo нет)" "1 STATE_DIR только на чтение: файл «был живым» лёг в \$PANEL_STATE_DIR/agent-state"
+itog "нет" "$(has "$VYVOD" "Permission denied")" "1 запись «был живым» без Permission denied"
+itog "700" "$(stat -c %a "$(dirname "$LIVE")" 2>/dev/null)" "1 каталог агента закрыт группе панели (700)"
 itog "да" "$(same_id "$(live_field образы.proba-api)" "$ID_A")" "1 образ proba-api в файле — id сборки A (sha256:…), не тег"
 itog "$A12" "$(live_field sha)" "1 sha в файле — sha12 выката A"
 itog "$(last_tag)" "$(live_field тег)" "1 тег в файле — тег выката A"
 itog "нет" "$(git -C "$PRODUCT" status --porcelain --ignored | grep -q deploy-live && echo да || echo нет)" \
      "1 файл состояния не в дереве продукта"
+# Писатель и сторож согласны: сторож на тех же паспорте и конфиге, что выкат, судит то место,
+# куда mark_live_images положил запись, — иначе живой образ остался бы без защиты.
+stand_guard_rc() {  # $1 = команда → код сторожа на конфигах стенда выката (2 — отказ)
+    jq -cn --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}, session_id: "proba-p15"}' \
+        | (cd "$STAND" && HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
+           HARNESS_GUARD_NOLOG=1 python3 "$GUARD" >/dev/null 2>&1)
+    echo $?
+}
+itog "2" "$(stand_guard_rc "docker rmi ${ID_A:-нет-id}")" "1 после записи сторож отменяет docker rmi того же id"
 
 echo "── 2. health красный — файл «был живым» не тронут ──"
 SUM_A=$(file_sum)
@@ -271,6 +289,38 @@ itog "да" "$(has "$VYVOD" "откат на снимок")" "5 сказано �
 itog "да" "$(has "$(grep -F 'ВНИМАНИЕ' <<<"$VYVOD")" "был живым")" "5 громкая строка ВНИМАНИЕ: записи «был живым» нет"
 itog "нет" "$([ -f "$LIVE" ] && echo да || echo нет)" "5 красный выкат файл «был живым» не создал"
 
+echo "── 5б. STATE_DIR агенту открыт — прежний файл: откат читает его, писатель пишет туда же ──"
+# Копия, где STATE_DIR агента, писала файл туда. Место выбирается каталогом: читать прежний, а
+# писать новый — значит расщепить состояние (следующий откат взял бы устаревшую запись).
+printf 'proba-api:staryj-zhivoj sha256:staryj\n' >> "$STATE"
+chmod 755 "$STAND/state"
+printf '{"тег": "deploy-staryj", "sha": "0123456789ab", "образы": {"proba-api": "sha256:staryj"}}\n' > "$OLD_LIVE"
+commit_product "H-mertvyj"
+conf "$BUILD_TAGGED" "$MERTVO"
+run_deploy
+itog "1" "$RC" "5б выкат H — код 1"
+itog "sha256:staryj" "$(id_of proba-api:latest)" "5б откат на образ из прежнего файла «был живым»"
+commit_product "I-zhivoj"
+conf "$BUILD_TAGGED" "$ZHIVO"
+run_deploy
+itog "0" "$RC" "5б выкат I — код 0"
+itog "$(head12)" "$(LIVE="$OLD_LIVE" live_field sha)" "5б зелёный выкат записал «был живым» в прежний \$STATE_DIR"
+itog "нет" "$([ -f "$LIVE" ] && echo да || echo нет)" "5б в agent-state ничего не легло: состояние не расщеплено"
+rm -f "$OLD_LIVE"
+chmod 555 "$STAND/state"
+
+echo "── 5в. agent-state открыт группе панели — запись отказана с путём ──"
+# panel-state — 2770 agent:harness-panel без sticky: группа подменила бы файл и выбрала цель отката.
+mkdir -p -m 700 "$(dirname "$LIVE")"
+chmod 770 "$(dirname "$LIVE")"
+commit_product "J-zhivoj"
+conf "$BUILD_TAGGED" "$ZHIVO"
+run_deploy
+itog "0" "$RC" "5в выкат J жив — сбой записи выкат не валит"
+itog "нет" "$([ -f "$LIVE" ] && echo да || echo нет)" "5в в открытый группе каталог запись не легла"
+itog "да" "$(has "$VYVOD" "$(dirname "$LIVE")")" "5в отказ называет путь каталога"
+chmod 700 "$(dirname "$LIVE")"
+
 echo "── 6. сторож: rmi образа «был живым» — отказ, чужого — пропуск ──"
 GS="$STAND/storozh"
 mkdir -p "$GS/state" "$GS/log"
@@ -299,6 +349,18 @@ printf '{"образы": ["не", "словарь"]' > "$GS/state/deploy-live.js
 itog "0" "$(guard_rc "docker rmi sha256:$LIVE_ID")" "6 файл «был живым» битый — сторож молчит, не падает"
 rm -f "$GS/state/deploy-live.json"
 itog "0" "$(guard_rc "docker rmi sha256:$LIVE_ID")" "6 файла «был живым» нет — тот же id не судится выдуманным"
+# Новое место — каталог агента: сторож обязан судить его, иначе защита живого образа пропала бы
+# с первым же выкатом после переноса. Прежний файл рядом (чужой id) — новый главнее.
+mkdir -p -m 700 "$GS/state/panel-state/agent-state"
+printf '{"тег": "deploy-20261212-120000", "sha": "abcdef012345", "образы": {"proba-api": "sha256:%s"}}\n' \
+    "$LIVE_ID" > "$GS/state/panel-state/agent-state/deploy-live.json"
+printf '{"тег": "deploy-staryj", "sha": "111111111111", "образы": {"proba-api": "sha256:%s"}}\n' \
+    "$OTHER_ID" > "$GS/state/deploy-live.json"
+chmod 555 "$GS/state"
+itog "2" "$(guard_rc "docker rmi sha256:$LIVE_ID")" "6 STATE_DIR только на чтение — сторож судит agent-state: отказ"
+itog "0" "$(guard_rc "docker rmi sha256:$OTHER_ID")" "6 STATE_DIR только на чтение — прежний файл в нём не судится"
+chmod 755 "$GS/state"
+itog "2" "$(guard_rc "docker rmi sha256:$OTHER_ID")" "6 STATE_DIR агенту открыт — сторож судит прежний файл"
 
 echo "── 7. писатель один: только deploy.sh после зелёного health ──"
 # Кто упоминает файл «был живым»: носитель (deploy.sh, lib/door_stages.sh), сторож-читатель,

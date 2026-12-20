@@ -61,7 +61,7 @@ mkdir -p "$HARNESS_ACCOUNT_DIR" "$STATE_DIR"
 # Сторож стенда: каталог аккаунтов судится тем же разбором конфига, что у
 # обёртки. Вне стенда — дальше не играть: любой случай лимита дошёл бы до боевой двери.
 echo "── стенд: каталог аккаунтов обёртки — свой ──"
-AKK_DVOR="$(bash -c 'source "$1/lib/config.sh"; konf_zagruzit; printf %s "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}"' _ "$HERE")"
+AKK_DVOR="$(bash -c 'source "$1/lib/config.sh"; konf_zagruzit; printf %s "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}"' _ "$HERE")"
 AKK_SVOJ="$(case "$AKK_DVOR" in "$STAND"/*) echo да ;; *) echo нет ;; esac)"
 case_check "каталог аккаунтов обёртки лежит в стенде" да "$AKK_SVOJ"
 [ "$AKK_SVOJ" = да ] || { echo "СТЕНД: обёртка дошла бы до боевых аккаунтов — дальше не играю" >&2; exit 1; }

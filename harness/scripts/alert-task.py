@@ -11,6 +11,7 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
     alert-task.py --drain            # донести отложенное и погасить тревоги снятых сторожей
     alert-task.py --is-green K       # приёмка: 0 и «ЗЕЛЁНОЕ K», иначе 1
     alert-task.py --open             # открытые ключи
+    alert-task.py --sweep-orphans    # после отката: погасить тревоги сторожей вне описи раскладки
     alert-task.py --selftest
 Коды: 0 заведена/повтор/зелёное/беклог/донос · 1 отказ (карта нечитаема) ·
 2 кривой вызов · 4 отложено (лок занят) · 5 потолок сторожа · 6 зов из сессии.
@@ -223,6 +224,36 @@ def compact_journal(paths: Paths) -> None:
         os.replace(tmp, paths.journal)
 
 
+def alert_states(lines: list) -> dict:
+    """{ключ: {state, watcher, id, since, repeats}} за один проход журнала.
+
+    Судья библиотеки (cards.state_of) открытой считает тревогу только с рождением
+    в журнале. «Повтор» же пишется лишь тогда, когда карточка с этим источником
+    открыта в карте, — значит, «повтор» без последующего «зелёного» тоже открытая
+    тревога, даже если рождение журнал потерял (находка sample-28: такая карточка не
+    закрывалась никогда — гашение не писало «зелёное»)."""
+    rows = cards.parse_journal(lines)
+    last: dict = {}
+    for row in rows:
+        if row.get("ключ"):
+            last[row["ключ"]] = row
+    states = {}
+    for key, item in cards.fold_journal(rows).items():
+        state = cards.state_of(item)
+        if state == "нет" and item["judged"] == "повтор":
+            state = "открыта"
+        source = item["birth"] or last[key]
+        states[key] = {"state": state, "watcher": watcher_of(key, source.get("сторож")),
+                       "id": source.get("id") or "", "since": source.get("ts"),
+                       "repeats": item["repeats"]}
+    return states
+
+
+def alert_state(lines: list, key: str) -> str:
+    found = alert_states([x for x in lines if key in x]).get(key)
+    return found["state"] if found else "нет"
+
+
 def valid_key(key: str) -> bool:
     return len(key) <= KEY_MAX and ":" in key and bool(KEY_FORM.fullmatch(key))
 
@@ -288,11 +319,12 @@ def open_keys_of(paths: Paths, data: dict, watcher: str, skip: str) -> list:
     Только журнал держал бы место за карточкой, которую уже закрыли руками.
     Карта приходит разобранной: разбор живой карты стоит 15 с, а 16.12 его повторяли
     на каждый открытый ключ каждой строки очереди."""
-    rows = cards.parse_journal(journal_lines(paths))
-    folded = cards.fold_journal(rows)
+    lines = journal_lines(paths)
+    rows = cards.parse_journal(lines)
+    states = alert_states(lines)
     keys = {r["ключ"] for r in rows
             if r.get("сторож") == watcher and r.get("ключ") and r["ключ"] != skip}
-    return sorted(k for k in keys if cards.state_of(folded.get(k)) == "открыта"
+    return sorted(k for k in keys if states[k]["state"] == "открыта"
                   and cards.open_card_in(data, cards.ALERT_SOURCE_PREFIX + k))
 
 
@@ -316,6 +348,13 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
     chosen: dict = {}
 
     def decide(map_text: str) -> bool:
+        # Зелёное судится и здесь, под локом карты: донос проверяет его до лока,
+        # а ждёт лок секунды — «зелёное», легшее за это время, иначе получало
+        # «повтор» поверх себя, и тревога оставалась красной (находка sample-11).
+        if green_after(journal_lines(paths), key, str(intent.get("ts"))):
+            result.kind = "снята-до-записи"
+            log_event(paths, result.kind, key, watcher=watcher)
+            return False
         data = chosen["data"] = yaml.safe_load(map_text) or {}
         found = cards.open_card_in(data, source)
         if found:
@@ -568,7 +607,7 @@ def command_resolve(paths: Paths, key: str) -> int:
     if called_from_session(paths):
         return refuse_session(paths, key, None)
     queued = any(r.get("key") == key for r in queue_rows(paths))
-    if cards.key_state(journal_lines(paths), key) == "открыта" or queued:
+    if alert_state(journal_lines(paths), key) == "открыта" or queued:
         # Отложенное намерение тоже закрывается: иначе донос родил бы карточку
         # на беду, которой уже нет (Р-23).
         log_event(paths, cards.GREEN_EVENT, key)
@@ -577,7 +616,7 @@ def command_resolve(paths: Paths, key: str) -> int:
 
 def command_is_green(paths: Paths, key: str) -> int:
     lines = journal_lines(paths)
-    state = cards.key_state(lines, key)
+    state = alert_state(lines, key)
     if state == "зелёное":
         print(f"ЗЕЛЁНОЕ {key}")
         return 0
@@ -590,11 +629,9 @@ def command_is_green(paths: Paths, key: str) -> int:
 
 
 def command_open(paths: Paths) -> int:
-    rows = cards.parse_journal(journal_lines(paths))
-    for key, item in sorted(cards.fold_journal(rows).items()):
-        if cards.state_of(item) == "открыта":
-            birth = item["birth"]
-            print(f"{key}\t{birth['id']}\tповторов {item['repeats']}\tс {birth.get('ts')}")
+    for key, item in sorted(alert_states(journal_lines(paths)).items()):
+        if item["state"] == "открыта":
+            print(f"{key}\t{item['id']}\tповторов {item['repeats']}\tс {item['since']}")
     return 0
 
 
@@ -616,23 +653,75 @@ def retired_watchers(paths: Paths) -> set:
             and not (paths.project / "scripts" / f"{name}.py").exists()}
 
 
-def retire_alerts(paths: Paths) -> int:
-    """Гасит открытые тревоги и очередь снятых сторожей: снять тревогу может только
-    сторож, а его уже нет. Возвращает число погашенных ключей."""
-    retired = retired_watchers(paths)
+def open_alert_watchers(paths: Paths) -> dict:
+    """{ключ: сторож} открытых тревог и отложенных намерений."""
     lines = journal_lines(paths)
-    found = {}
-    for key, item in cards.fold_journal(cards.parse_journal(lines)).items():
-        if cards.state_of(item) == "открыта":
-            found[key] = watcher_of(key, item["birth"].get("сторож"))
+    found = {key: item["watcher"] for key, item in alert_states(lines).items()
+             if item["state"] == "открыта"}
     for row in queue_rows(paths):
         # Строка очереди, по которой уже есть «зелёное» позже, второго не рождает.
         if not green_after(lines, row["key"], str(row.get("ts"))):
             found.setdefault(row["key"], watcher_of(row["key"], row.get("watcher")))
-    gone = {key: who for key, who in found.items() if who in retired}
+    return found
+
+
+def green_watchers(paths: Paths, gone_watchers, why: str) -> int:
+    """Пишет «зелёное» открытым тревогам сторожей из `gone_watchers`: снять тревогу
+    может только сторож, а его уже нет. История ключа не стирается — гашение
+    дописывается строкой. Возвращает число погашенных ключей."""
+    gone = {key: who for key, who in open_alert_watchers(paths).items() if who in gone_watchers}
     for key, who in gone.items():
-        log_event(paths, cards.GREEN_EVENT, key, why="сторож снят", watcher=who)
+        log_event(paths, cards.GREEN_EVENT, key, why=why, watcher=who)
     return len(gone)
+
+
+def retire_alerts(paths: Paths) -> int:
+    return green_watchers(paths, retired_watchers(paths), "сторож снят")
+
+
+class LayoutText:
+    """Текст файлов описи раскладки (.layout-manifest): `<sha>\\t<род>\\t<путь>`."""
+
+    def __init__(self, paths: Paths) -> None:
+        manifest = paths.project / ".layout-manifest"
+        rows = manifest.read_text(encoding="utf-8").splitlines()   # нет описи — OSError звонящему
+        self.files = [row.split("\t")[2] for row in rows
+                      if not row.startswith("#") and row.count("\t") >= 2]
+        self.stems = {Path(rel).stem for rel in self.files}
+        self.paths = paths
+        self.blob = b""
+
+    def names(self, watcher: str) -> bool:
+        """Сторож в описи: файл его имени или его имя в тексте разложенного файла.
+        Имя сторожа часто не имя файла (merge-queue-duty зовёт merge-queue.py), а
+        ложное снятие живой тревоги хуже лишней красной — поэтому и текст."""
+        if watcher in self.stems:
+            return True
+        if not self.blob:
+            self.blob = b"\0".join(self.read(rel) for rel in self.files)
+        return watcher.encode("utf-8") in self.blob
+
+    def read(self, rel: str) -> bytes:
+        try:
+            return (self.paths.project / rel).read_bytes()
+        except OSError:
+            return b""
+
+
+def command_sweep_orphans(paths: Paths) -> int:
+    """После отката обновления: тревоги сторожей, которых нет в разложенной описи,
+    гасить больше некому — без снятия они красные навсегда (находка sample-34)."""
+    try:
+        layout = LayoutText(paths)
+    except OSError as error:
+        print(f"сироты: опись раскладки не прочитана ({error.strerror}) — ничего не снято",
+              file=sys.stderr)
+        return REFUSED
+    watchers = set(open_alert_watchers(paths).values())
+    orphans = {who for who in watchers if not layout.names(who)}
+    count = green_watchers(paths, orphans, "снято: сирота после отката")
+    print(f"сирот снято {count}" + (f": {', '.join(sorted(orphans))}" if orphans else ""))
+    return 0
 
 
 def command_drain(paths: Paths) -> int:
@@ -669,12 +758,15 @@ def parse_args(argv: list) -> argparse.Namespace:
     parser.add_argument("--is-green", dest="is_green")
     parser.add_argument("--drain", action="store_true")
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--sweep-orphans", dest="sweep_orphans", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     named = [v for v in (args.key, args.resolve, args.is_green) if v is not None]
-    modes = len(named) + sum(1 for f in (args.drain, args.open, args.selftest) if f)
+    flags = (args.drain, args.open, args.sweep_orphans, args.selftest)
+    modes = len(named) + sum(1 for f in flags if f)
     if modes != 1:
-        parser.error("нужен ровно один режим: --key/--resolve/--is-green/--drain/--open/--selftest")
+        parser.error("нужен ровно один режим: "
+                     "--key/--resolve/--is-green/--drain/--open/--sweep-orphans/--selftest")
     for value in named:
         if not valid_key(value):
             parser.error(f"ключ «{value[:30]}» не по форме <сторож>:<род беды> (≤{KEY_MAX} знаков)")
@@ -696,6 +788,8 @@ def main(argv: list) -> int:
         return command_is_green(paths, args.is_green)
     if args.open:
         return command_open(paths)
+    if args.sweep_orphans:
+        return command_sweep_orphans(paths)
     return command_drain(paths)
 
 

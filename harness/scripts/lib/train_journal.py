@@ -16,6 +16,8 @@ CLI среза поезда (release-train.py зовёт cut_slice прямо):
   train_journal.py cut <журнал> <проект> <пакет> [<sha пакета>]
     печатает «sha проекта|sha пакета»; довод мимо истории пакета — «ОТКАЗ: …», код 1
   train_journal.py pair <журнал> <полный sha пакета>   срез проекта из записи журнала; записи нет — код 1
+  train_journal.py queue-pair <проект> <пакет>   «sha проекта sha пакета» по метке очереди на HEAD пакета,
+    без замка очереди; метки нет или её коммит не в master — код 1
 
 CLI для publish.sh (поезд берёт итог постоянного прогона, спека §5.3):
   train_journal.py master-gates <файл строк> <проект> <пакет> <release-train.yaml> <прошлый sha> <судья> <срез проекта> <срез пакета>
@@ -70,6 +72,9 @@ TYPICAL_OUT_MAX = 4000
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 # Ход не поехал красными ворот (train.day): 3 — красный выбор, 4 — красное ядро.
 RED_STATES = (3, 4)
+# Метка, которую очередь слияния ставит в коммит пакета: ветка и вершина проекта — пара прицепа.
+QUEUE_LABEL = re.compile(r"^Очередь слияния: \S+ ([0-9a-f]{12})$", re.MULTILINE)
+MASTER_GATES_JOURNAL = "постоянный-прогон.jsonl"
 
 
 def rows(journal: Path) -> list[dict]:
@@ -196,6 +201,25 @@ def cut_slice(journal: Path, project: Path | str, package: Path | str, package_s
     pinned = journal_pair(journal, sha) if in_history else ""
     project_sha = (red_fixed(journal, project, pinned, sha, master) or pinned or master) if in_history else ""
     return {"срез_проекта": project_sha, "срез_пакета": sha} if project_sha else None
+
+
+def labeled_project(project: Path | str, package: Path | str, package_sha: str) -> str:
+    """Коммит проекта, из которого очередь слияния сделала этот коммит пакета, или ""."""
+    label = QUEUE_LABEL.search(git(package, "log", "-1", "--format=%B", package_sha))
+    return git(project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
+
+
+def queue_pair(project: Path | str, package: Path | str) -> tuple[str, str] | None:
+    """(коммит проекта метки, HEAD пакета) без замка очереди, или None.
+
+    Замок очереди при чтении пары держал одно: не прочесть master уже с веткой, а пакет ещё без
+    неё. Метка же лежит в неизменном коммите пакета, который очередь сделала под своим замком из
+    названного коммита проекта, — пара целая, когда бы её ни читали. Коммиты проекта мимо пакета
+    (передача, карта) пару не меняют, как и срез поезда по метке. Метки нет или её коммит не в
+    master — None: пару даст только замок."""
+    head = git(package, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+    sha = labeled_project(project, package, head) if head else ""
+    return (sha, head) if sha and is_ancestor(project, sha, "master") else None
 
 
 def red_fixed(journal: Path, project: Path | str, pinned: str, package_sha: str, master: str) -> str:
@@ -554,6 +578,26 @@ def take_master_row(journal: Path, project: Path, package: Path, train_yaml: Pat
     return None
 
 
+def master_gates_cut(journal: Path, project: Path, package: Path, train_yaml: Path, past: str,
+                     judge: str, lag: int, packages: set[str]) -> dict | None:
+    """Строка, по паре которой поезд режет срез: последняя годная мосту (master_row_fits) о
+    прицепе этого хода (sha пакета в packages), не дальше lag коммитов от master; иначе None.
+
+    Окно — меньшее из lag и окна моста: строку дальше окна мост не возьмёт, и тень звала бы
+    такой срез «неприменим»."""
+    try:
+        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
+        return None
+    for row in reversed(plain_rows(journal)):
+        pair = (str(row.get("sha_проекта") or ""), str(row.get("sha_пакета") or ""))
+        if pair[1] in packages and master_row_fits(row, project, package, past, judge, hours,
+                                                   min(lag, window), pair):
+            return row
+    return None
+
+
 def shadow_row(journal: Path, project: Path, package: Path, train_yaml: Path, past: str, judge: str,
                pair_project: str, pair_package: str, moment: str) -> tuple[str, str] | None:
     """Что сказал бы мост о ТОЧНОЙ паре хода: («зелёные»|«красные», ts строки) или None.
@@ -754,6 +798,12 @@ def main(argv: list[str]) -> int:
                   f"или master проекта {argv[3]} не прочитан")
             return 1
         print(f"{cut['срез_проекта']}|{cut['срез_пакета']}")
+        return 0
+    if cmd == "queue-pair" and len(argv) == 4:
+        pair = queue_pair(argv[2], argv[3])
+        if pair is None:
+            return 1
+        print(*pair)
         return 0
     if cmd == "pair" and len(argv) == 4:
         pair = journal_pair(Path(argv[2]), argv[3])

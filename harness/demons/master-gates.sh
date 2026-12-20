@@ -10,8 +10,9 @@
 # выпуск..S».
 #
 # Что делает (cron раз в 10 минут, без доводов, MASTER_GATES=1):
-#   метка жизни → метка выпуска жива? выход → бюджет → HEAD master и HEAD пакета под замком
-#   очереди слияния (занят дольше 5 с — пропуск, не ожидание) → дерево
+#   метка жизни → метка выпуска жива? выход → бюджет → пара из метки очереди на HEAD пакета
+#   без замка, а без метки — HEAD master и HEAD пакета под замком очереди слияния (занят дольше
+#   5 с — пропуск, не ожидание) → дерево
 #   .claude/worktrees/master-gates-* на S → судья scripts/judge-slice.sh через пул тяжёлых,
 #   nice 19, GATES_JOBS=MASTER_GATES_JOBS → строка в $LOG_DIR/постоянный-прогон.jsonl →
 #   стоп-линия (источник «постоянный»). Судья не дошёл (код 2) — стоп-линия не зовётся, тревога
@@ -107,14 +108,18 @@ if [ -z "${PREV_TAG:-}" ] || [ -z "${PREV_SHA:-}" ]; then
     exit 0
 fi
 
-# HEAD master и HEAD пакета читаются под замком очереди слияния: между ними очередь не вольёт.
-# Дерево тоже ставится под замком; к судье замок отпущен.
+# Пара S/PKG: метка очереди на HEAD пакета называет коммит проекта, из которого очередь сделала
+# этот пакет, — пара целая без замка (train_journal.queue_pair), а очередь держит замок десятки
+# минут, и демон пропускал ход. Метки нет — HEAD master и HEAD пакета читаются под замком очереди
+# слияния: между ними очередь не вольёт. Дерево тоже ставится под замком; к судье замок отпущен.
+QUEUE_PAIR="$(python3 -I "$TRAIN_JOURNAL_PY" queue-pair "$PROJECT_DIR" "$STARTER" 2> /dev/null)" || QUEUE_PAIR=""
 QUEUE_LOCK="$(python3 -I "$SCRIPTS/lib/queue_lock.py" path "$LOG_DIR" 2>&1)" && [ -n "$QUEUE_LOCK" ] \
     || { say "путь замка очереди не получен: ${QUEUE_LOCK:-пустой ответ}"; exit 1; }
 exec 9>> "$QUEUE_LOCK"
-flock -w 5 9 || { say "замок очереди слияния занят — пропуск"; exit 0; }
-S="$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')" || { say "master не прочитан"; exit 0; }
-PKG="$(git -C "$STARTER" rev-parse --verify -q 'HEAD^{commit}')" || { say "HEAD пакета не прочитан ($STARTER)"; exit 0; }
+[ -n "$QUEUE_PAIR" ] || flock -w 5 9 || { say "замок очереди слияния занят — пропуск"; exit 0; }
+read -r S PKG _ <<< "$QUEUE_PAIR"
+[ -n "${S:-}" ] || S="$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')" || { say "master не прочитан"; exit 0; }
+[ -n "${PKG:-}" ] || PKG="$(git -C "$STARTER" rev-parse --verify -q 'HEAD^{commit}')" || { say "HEAD пакета не прочитан ($STARTER)"; exit 0; }
 S0="$(python3 -I "$TRAIN_JOURNAL_PY" judged-from "$JOURNAL" "$PROJECT_DIR" "$PREV_SHA" "$S")"
 if [ "$S0" = "$S" ]; then
     exit 0
@@ -178,8 +183,11 @@ say "стоп-линия: $(python3 "$STOP_LINE" --источник постоя
 # Замок 6г на том же пакете — заранее: поезд берёт итог из этой же строки и стенд не строит заново.
 # Через пул тяжёлых и nice, как судья; метка жизни бьётся, пока идёт. Красная и непокрытая строки — без 6г.
 TYPICAL="${MASTER_GATES_TYPICAL:-$SCRIPTS/publish.sh}"
-typical_wanted() {  # 6г гнать: master всё ещё S, пакет этого выпуска 6г не судим, выпуска нет
-    [ "$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')" = "$S" ] || { say "замок 6г: master ушёл от $S — пропуск"; return 1; }
+typical_wanted() {  # 6г гнать: срез всё ещё S (пара метки, без метки — master), пакет этого выпуска 6г не судим, выпуска нет
+    local now
+    now="$(python3 -I "$TRAIN_JOURNAL_PY" queue-pair "$PROJECT_DIR" "$STARTER" 2> /dev/null)" && now="${now%% *}" \
+        || now="$(git -C "$PROJECT_DIR" rev-parse --verify -q 'master^{commit}')"
+    [ "$now" = "$S" ] || { say "замок 6г: master ушёл от $S — пропуск"; return 1; }
     if python3 -I "$TRAIN_JOURNAL_PY" typical-judged "$JOURNAL" "$PREV_TAG" "$PKG"; then
         say "замок 6г: пакет $PKG этого выпуска уже судим — пропуск"; return 1
     fi

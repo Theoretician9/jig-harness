@@ -678,7 +678,12 @@ retag_previous() {  # $1 = строка последнего живого вык
 # ── «был живым»: образы последнего выката с зелёным health ──────────────────
 # Файл — состояние, не журнал: журнал итогов не знает выката, который был жив, но не записан
 # (случай sample-34 10.12). Пишет его только mark_live_images, после зелёного health и смоука.
-live_file() { printf '%s' "${DEPLOY_LIVE_FILE:-${STATE_DIR:?пуст STATE_DIR}/deploy-live.json}"; }
+# Место выбирает agent_state_path (config.sh) — то же, что у сторожа: root-овый STATE_DIR копии
+# записи не принимал. Писатель и откат берут одно место. Код 1 — agent-state отказан.
+LIVE_NAME=deploy-live.json
+live_file() {
+    if [ -n "${DEPLOY_LIVE_FILE:-}" ]; then printf '%s' "$DEPLOY_LIVE_FILE"; else agent_state_path "$LIVE_NAME"; fi
+}
 
 # Записать образы выката как «был живым»: id в порядке STACK_IMAGES; tmp рядом + mv — файл
 # целиком старый или целиком новый. Образов нет — писать нечего. Сбой записи не валит выкат:
@@ -686,8 +691,11 @@ live_file() { printf '%s' "${DEPLOY_LIVE_FILE:-${STATE_DIR:?пуст STATE_DIR}/
 mark_live_images() {
     local file tmp="" json
     [ -n "${STACK_IMAGES:-}" ] && [ -n "${IMAGE_IDS:-}" ] || return 0
-    file=$(live_file)
-    mkdir -p "$(dirname "$file")" && tmp=$(mktemp "$file.XXXXXX") \
+    file=$(live_file) || { say "ВНИМАНИЕ: запись «был живым» не легла: каталог $(agent_state_dir) отказан"; return 0; }
+    case "$file" in
+        "$(agent_state_dir)"/*) make_agent_state_dir ;;
+        *) mkdir -p -m 700 "$(dirname "$file")" ;;
+    esac && tmp=$(mktemp "$file.XXXXXX") \
         && json=$(jq -cn --arg tag "$TAG" --arg sha "$IMAGE_SHA12" --arg names "$STACK_IMAGES" --arg ids "$IMAGE_IDS" \
         '[$names | split(" ")[] | select(. != "")] as $n | [$ids | split(" ")[] | select(. != "")] as $i
          | {"тег": $tag, "sha": $sha, "образы": ([range(0; $n | length)] | map({($n[.]): $i[.]}) | add)}') \
@@ -700,7 +708,7 @@ mark_live_images() {
 retag_marked_live() {
     local file tag img ref i
     local -a imgs refs=()
-    file=$(live_file)
+    file=$(live_file) || file=""
     tag=$(jq -r '.["тег"] // empty' "$file" 2>/dev/null) || tag=""
     if [ -z "$tag" ]; then
         say "ВНИМАНИЕ: записи «был живым» нет ($file) — откат прежним путём"

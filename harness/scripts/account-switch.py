@@ -128,7 +128,7 @@ def журнал_двери(код: int) -> None:
 def _каталог_есть():
     if os.path.isdir(accounts.каталог()):
         return None
-    return отказ(f"каталога аккаунтов нет; создать: sudo install -d -o agent -g agent -m 750 {accounts.каталог()}")
+    return отказ(f"каталога аккаунтов нет ({accounts.каталог()}): его заводит первое --профиль-добавить")
 
 
 def _живой_ключ(имя_файла: str, сторож):
@@ -155,8 +155,6 @@ def _предупредить_о_лимите(д: dict) -> None:
 def добавить(арг) -> int:
     if not accounts.ИМЯ.fullmatch(арг.профиль_добавить):
         return отказ("имя профиля — [a-z0-9-], 1-20 знаков")
-    if (r := _каталог_есть()) is not None:
-        return r
     if accounts.профиль(арг.профиль_добавить):
         return отказ(f"профиль {арг.профиль_добавить} уже заведён: имя неизменно")
     if not арг.орг or not арг.подпись:
@@ -177,6 +175,7 @@ def добавить(арг) -> int:
         if any(p.get("имя") == запись["имя"] for p in данные.setdefault("профили", [])):
             raise ValueError("профиль уже заведён")
         данные["профили"].append(запись)
+    accounts.ensure_dir()
     accounts.записать_профили(вставить)
     accounts.записать_состояние(lambda s: s.setdefault("запуск", "login"))
     print(f"профиль {запись['имя']} заведён: отпечаток {запись['отпечаток']}, организация {орг}")
@@ -1154,6 +1153,10 @@ def main() -> int:
     р.add_argument("--окно", choices=("5ч", "7д"))
     р.add_argument("--сброс", type=int)
     арг = р.parse_args()
+    try:
+        accounts.каталог()
+    except PermissionError as беда:  # agent-state подменён или открыт группе панели: отказ с путём
+        return отказ(str(беда))
     if арг.профиль_добавить:
         return добавить(арг)
     if арг.запуск:

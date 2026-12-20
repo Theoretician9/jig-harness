@@ -1,7 +1,7 @@
 """Профили аккаунтов смены: каталог, чтение, файл ключа, запись под замком.
 
-Каталог `$STATE_DIR/account/` (или HARNESS_ACCOUNT_DIR): profiles.json и
-state.json — JSON, пишет только дверь scripts/account-switch.py. Ключ здесь
+Каталог `$STATE_DIR/account/`, если агент в него пишет, иначе `$PANEL_STATE_DIR/agent-state/account/`
+(выбор — config.agent_state_path; или HARNESS_ACCOUNT_DIR): profiles.json и state.json — JSON, пишет только дверь scripts/account-switch.py. Ключ здесь
 никогда не печатается: наружу идут имя, отпечаток и ПУТЬ файла ключа — путь
 получает только обёртка as-account.sh и только в переменную, не в вывод.
 
@@ -18,14 +18,24 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import конфиг  # noqa: E402
+from config import agent_state_dir, agent_state_path, make_agent_state_dir, конфиг  # noqa: E402
 
 ИМЯ = re.compile(r"[a-z0-9-]{1,20}")
 ЛИМИТ_ПЕРЕКЛЮЧЕНИЙ = 20
 
 
 def каталог() -> str:
-    return os.environ.get("HARNESS_ACCOUNT_DIR") or os.path.join(конфиг()["STATE_DIR"], "account")
+    return os.environ.get("HARNESS_ACCOUNT_DIR") or agent_state_path("account")
+
+
+def ensure_dir() -> None:
+    """Каталог заводит первое заведение профиля: установка его могла не завести, а root
+    для него не нужен. В agent-state сначала сам agent-state (0700, с проверкой владельца):
+    makedirs с parents дал бы ему права umask. 0750, как у прежнего от установщика."""
+    путь = каталог()
+    if os.path.dirname(путь) == agent_state_dir():
+        make_agent_state_dir()
+    os.makedirs(путь, mode=0o750, exist_ok=True)
 
 
 def _прочесть(имя_файла: str):

@@ -2176,6 +2176,10 @@ def main(argv: list[str]) -> int:
             except Exception as error:  # a crash of a section is a failure, not a silence
                 check(f"раздел {name} дошёл до конца", "дошёл", f"упал: {type(error).__name__}: {error}")
             check(f"раздел {name}: боевая карта не тронута", live_before, sha1(LIVE_MAP))
+    if "--section" not in argv:
+        # Находки копий (С7-A) живут своим файлом: ворота зовут только этот.
+        done = subprocess.run([sys.executable, str(HERE / "test_alert_task_c7a.py")])
+        check("пробы находок копий С7-A (test_alert_task_c7a.py)", 0, done.returncode)
     print(f"alert-task --selftest: случаев {cases.paths}, падений {cases.failures}")
     return 0 if cases.ok else 1
 

@@ -264,7 +264,7 @@ pechat_otveta() {
 # ВНЕ лока, иначе демоны ждали бы друг друга весь вызов. Код — в AUTO_RC, пусто — не звана.
 avto_perehod() {
     AUTO_RC=""
-    [ -f "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json" ] || return 0
+    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
     local out
     mkdir -p "$LOG_DIR/locks"
     exec 8>>"$LOG_DIR/locks/лимит-демонов.lock"

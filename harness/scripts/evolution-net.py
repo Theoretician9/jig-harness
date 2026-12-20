@@ -73,7 +73,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402
 import events  # noqa: E402
 import owner_word  # noqa: E402
-from config import heartbeat_dir, конфиг, путь_harness_conf  # noqa: E402
+from config import agent_state_dir, agent_state_path, heartbeat_dir, make_agent_state_dir, конфиг, путь_harness_conf  # noqa: E402
 from git_redirect import CLONE_REDIRECT  # noqa: E402
 
 SRC = "scripts/evolution-net.py"
@@ -143,6 +143,15 @@ class Settings(NamedTuple):
     public_build: str
 
 
+def state_home(subdir: str) -> Path:
+    """Каталог состояния — выбор config.agent_state_path: root-овый STATE_DIR копии без
+    подкаталога валил --читать (находка CF 19.12). Отказ agent-state — отказ двери с путём."""
+    try:
+        return Path(agent_state_path(subdir))
+    except PermissionError as err:
+        raise Refusal(NOT_READY, str(err))
+
+
 def load_settings() -> Settings:
     """Значения — из harness.conf и паспорта; умолчаний в коде нет, нет ключа —
     отказ с его именем: значение живёт в одном месте."""
@@ -178,7 +187,7 @@ def load_settings() -> Settings:
         fetch_timeout=number("EVOLUTION_FETCH_TIMEOUT"), fetch_max=number("EVOLUTION_FETCH_MAX_BYTES"),
         map_line=need("EVOLUTION_MAP_LINE"), project=project, project_name=passport["PROJECT_NAME"],
         log_dir=Path(passport["LOG_DIR"]),
-        state=Path(os.environ.get("EVOLUTION_STATE") or Path(passport["STATE_DIR"]) / subdir / "evolution-net.json"),
+        state=Path(os.environ.get("EVOLUTION_STATE") or state_home(subdir) / "evolution-net.json"),
         map=Path(os.environ.get("HARNESS_DEVMAP") or project / "dev-map.yaml"),
         archive=Path(os.environ.get("DEVMAP_ARCHIVE") or project / "docs" / "dev-map-archive.yaml"),
         starter=Path(starter), public_build=(conf.get("PUBLIC_BUILD_DIR") or "").strip())
@@ -551,19 +560,21 @@ def load_state(cfg: Settings) -> dict:
 
 
 def ensure_state_dir(cfg: Settings) -> None:
-    """Каталог состояния создаётся, если родитель доступен на запись (на живой
-    машине STATE_DIR принадлежит root, и подкаталог ставит установщик); иначе
-    отказ с путём — до подписи, чтобы не печатать sha без состояния под ним.
-    Тик зовёт её до доставки писем: каталог, закрытый на запись, иначе узнают
-    после доставки, когда состояние уже не лечь, а письма во входящих лежат."""
+    """Каталог состояния создаётся, если родитель доступен на запись (STATE_DIR, когда
+    он агента, иначе agent-state под PANEL_STATE_DIR — его родителя установщик отдаёт
+    агенту на шаге 1); иначе отказ с путём — до подписи, чтобы не печатать sha без
+    состояния под ним. Тик зовёт её до доставки писем: каталог, закрытый на запись,
+    иначе узнают после доставки, когда состояние уже не лечь, а письма во входящих лежат."""
     try:
+        if cfg.state.parent.parent == Path(agent_state_dir()):
+            make_agent_state_dir()   # 0700 раньше подкаталога: mkdir(parents) дал бы agent-state права umask
         cfg.state.parent.mkdir(parents=True, exist_ok=True)
     except OSError as err:
-        raise Refusal(NOT_READY, f"каталог состояния {cfg.state.parent} не создать ({err.strerror}): "
-                                 "его создаёт установщик (шаг 1) или владелец")
+        raise Refusal(NOT_READY, f"каталог состояния {cfg.state.parent} не создать ({err.strerror or err}): "
+                                 "права на родителя даёт установщик (шаг 1)")
     if not os.access(cfg.state.parent, os.W_OK | os.X_OK):
         raise Refusal(NOT_READY, f"каталог состояния {cfg.state.parent} закрыт на запись: "
-                                 "его права правит установщик (шаг 1) или владелец")
+                                 "права на родителя даёт установщик (шаг 1)")
 
 
 def save_state(cfg: Settings, state: dict) -> None:

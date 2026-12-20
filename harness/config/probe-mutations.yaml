@@ -201,12 +201,12 @@
     подмена: HARNESS_ALERT_TASK
     мутация:
     # M1 обход выключен
-    - 's@^    gone = {key: who for key, who in found.items() if who in retired}$@    gone = {}@'
+    - 's@^    gone = {key: who for key, who in open_alert_watchers(paths).items() if who in gone_watchers}$@    gone = {}@'
     # M2 гаснет всё подряд
-    - 's@ for key, who in found.items() if who in retired}$@ for key, who in found.items()}@'
+    - 's@ for key, who in open_alert_watchers(paths).items() if who in gone_watchers}$@ for key, who in open_alert_watchers(paths).items()}@'
     # M3 снята проверка «открыта»: строка «if» повторена в command_open, поэтому
     # из-под неё выносится тело
-    - 's@^            found\[key\] = watcher_of(key, item\["birth"\].get("сторож"))$@            pass\n        found[key] = watcher_of(key, item["birth"].get("сторож"))@'
+    - 's@^             if item\["state"\] == "открыта"}$@             if True}@'
     # M4 очередь не обходится
     - 's@^    for row in queue_rows(paths):$@    for row in []:@'
     # M5 снят фильтр живого .sh
@@ -214,11 +214,11 @@
     # M6 снят фильтр живого .py
     - 's@^            and not (paths.project / "scripts" / f"{name}.py").exists()}$@            and True}@'
     # M7 только префикс ключа
-    - 's@found\[key\] = watcher_of(key, item\["birth"\].get("сторож"))@found[key] = watcher_of(key)@'
+    - 's@watcher_of(key, source.get("сторож"))@watcher_of(key)@'
     # M8 порядок: донос раньше гашения (второй drain уже пуст)
     - 's@^    retired_count = retire_alerts(paths)$@    stats = drain(paths)\n    retired_count = retire_alerts(paths)@'
     # M9 причина потеряна
-    - 's@why="сторож снят"@why=""@'
+    - 's@, "сторож снят")$@, "")@'
     # M10 не-UTF-8 снова роняет
     - 's@^    except (OSError, ValueError, yaml.YAMLError):$@    except (OSError, yaml.YAMLError):@'
     # M11 не-строка в списке снова роняет
@@ -541,7 +541,7 @@
     # ветки 79 нет: код носителя разобран как обычный отказ (судья, «поток оборван», сообщение владельцу)
     - 's@^    KOD=\${PIPESTATUS\[0\]}$@&\n    [ "$KOD" = 79 ] \&\& KOD=1@'
     # дверь автоперехода зовётся без profiles.json — стенд пробы без аккаунтов её не держит
-    - 's#^    \[ -f "\${HARNESS_ACCOUNT_DIR:-\${STATE_DIR:-}/account}/profiles.json" \] || return 0$#    :#'
+    - 's#^    \[ -f "\${HARNESS_ACCOUNT_DIR:-\$(agent_state_path account)}/profiles.json" \] || return 0$#    :#'
     мутация_случай:
     - на паузе владельца модель всё равно зовётся и владельцу пишут
     - отказ по лимиту отдаётся общим кодом 1 — демон не отличит его от неудачи
@@ -1651,6 +1651,8 @@
     - 's/        held = isinstance(reset, int) and reset > now.timestamp()/        held = isinstance(reset, int)/'
     - 's/    if ready.get("кандидат") and ready\["кандидат"\] != state.get("идёт"):/    if ready.get("кандидат"):/'
     - 's/due = time.time() - last >= mode/due = time.time() - last >= idle/'
+    # карта читает сеть копий только под STATE_DIR — мимо выбора agent_state_path
+    - 's@Path(config.agent_state_path(subdir))@Path(config.конфиг()["STATE_DIR"]) / subdir@'
     мутация_случай:
     - 'К-2: строки журнала разобраны мимо общего разборщика событий — формат журнала читается вторым судьёй'
     - 'К-3: чтение с начала, а не с курсора — каждый снимок пересчитывает старые события'
@@ -1749,6 +1751,7 @@
     - 'срез 10: прошедший сброс лимита считается «в лимите»'
     - 'срез 10: кандидат, равный идущему, показан как переход'
     - 'К-7: частый ритм назван в период_с, а снимки идут с шагом простоя'
+    - 'STATE_DIR только на чтение: сеть копий читается из agent-state'
   scripts/test_build_board.py:
     механизм: [scripts/build-board.py, scripts/acceptance.py]
     доказательство: python3 scripts/test_build_board.py
@@ -1898,11 +1901,37 @@
     доказательство: bash scripts/test_deploy_live_digest.sh
     подмена: GUARD_UNDER_TEST
     мутация:
-    - 's@^    путь = данные.get("DEPLOY_LIVE_FILE", "") or .*$@    путь = "/нет/такого"@'
+    - 's@^        путь = данные.get("DEPLOY_LIVE_FILE", "") or .*$@        путь = "/нет/такого"@'
     - 's@len(хекс) >= 12 and re.fullmatch(r"\[0-9a-f\]+", хекс) and any(i.startswith(хекс) for i in ids)@хекс in ids@'
+    # сторож судит только прежний $STATE_DIR — мимо выбора места, которым пишет mark_live_images
+    - 's@^        путь = данные.get("DEPLOY_LIVE_FILE", "") or конф.agent_state_path("deploy-live.json")$@        путь = данные.get("DEPLOY_LIVE_FILE", "") or os.path.join(конф.конфиг()["STATE_DIR"], "deploy-live.json")@'
     мутация_случай:
     - '6) сторож не читает файл «был живым» — rmi образа живого выката проходит'
     - '6) сторож судит только полный id — короткий id и id без префикса проходят'
+    - '1 после записи сторож отменяет docker rmi того же id'
+  # С1 П-3: agent-state чужой или открытый группе панели — отказ (config.sh, общий для deploy.sh).
+  scripts/test_deploy_live_digest.sh#config_sh:
+    механизм: scripts/lib/config.sh
+    доказательство: bash scripts/test_deploy_live_digest.sh
+    подмена: из-копии
+    мутация:
+    # права группе не судятся: каталог 2770 группы панели принят как свой
+    - 's@ \&\& (( (8#\$mode \& 8#077) == 0 ))@@'
+    мутация_случай:
+    - '5в в открытый группе каталог запись не легла'
+  # С1 П-2/П-3: место состояния сети — каталогом целиком; agent-state открытый группе — отказ.
+  scripts/test_evolution_net.py#config_py:
+    механизм: scripts/lib/config.py
+    доказательство: python3 scripts/test_evolution_net.py --section state
+    подмена: из-копии
+    мутация:
+    # выбор по родителю, а не каталогом: прежний подкаталог агента под root-овым STATE_DIR забыт
+    - 's@^    probe = old if os.path.isdir(old) else os.path.dirname(old)$@    probe = os.path.dirname(old)@'
+    # права группе не судятся: каталог 2770 группы панели принят как свой
+    - 's@ or st.st_uid != os.getuid() or st.st_mode \& 0o077:@ or st.st_uid != os.getuid():@'
+    мутация_случай:
+    - 'S2c прежний STATE_DIR/<ключ> агенту открыт: состояние пишется туда же, даже при agent-state/<ключ>'
+    - 'S2d agent-state открыт группе: код 4 без падения, состояния нет, sha нет'
   scripts/test_deploy_artifact.sh:
     механизм: scripts/lib/door_stages.sh
     доказательство: bash scripts/test_deploy_artifact.sh
@@ -6198,7 +6227,7 @@
     - 's@    if len(body) > room:@    if False:@'
     - 's@        if active and active != line_id:@        if False:@'
     - 's@    if state == "зелёное":@    if state != "нет":@'
-    - 's@    if cards.key_state(journal_lines(paths), key) == "открыта"@    if True@'
+    - 's@    if alert_state(journal_lines(paths), key) == "открыта" or queued:@    if True:@'
     - 's@        title = cards.без_ключей(intent.get("title") or key).strip()@        title = (intent.get("title") or key).strip()@'
     - 's@            and cards.open_card_in(data, cards.ALERT_SOURCE_PREFIX + k))@            )@'
     мутация_случай:
@@ -8228,18 +8257,23 @@
     - 'Б3: второй вызов — вложение с подписью и ключами'
     - 'Б1: код 4 — channel_send возвращает 4'
   scripts/test_tg_send_commit_trees.sh:
-    # tg_send.sh: хеш «коммит …» сверяется с деревом харнеса и деревом PRODUCT_REPO.
+    # tg_send.sh: хеш «коммит …» сверяется с деревом харнеса, деревом PRODUCT_REPO
+    # и деревом пакета (konf_katalog_paketa).
     механизм: scripts/tg_send.sh
     доказательство: bash scripts/test_tg_send_commit_trees.sh
     подмена: из-копии
     мутация:
     - 's@^\[ -n "${PRODUCT_REPO:-}" \] && \[ -d "$PRODUCT_REPO/.git" \] && TREES+=("$PRODUCT_REPO")$@:@'
+    - 's@^\[ -e "$PACKAGE_TREE/.git" \] && TREES+=("$PACKAGE_TREE")$@:@'
     - 's@git -C "$tree" cat-file -e "${HASH}^{commit}" 2>/dev/null && { FOUND=1; break; }@FOUND=1; break@'
     - 's@ (искал в: ${TREES\[\*\]})@@'
+    - 's@\[ -e "$PACKAGE_TREE/.git" \]@[ -d "$PACKAGE_TREE/.git" ]@'
     мутация_случай:
     - '(1) БОЛЬНОЙ: коммит продукта при заданном PRODUCT_REPO уходит — код 0'
+    - '(6) БОЛЬНОЙ СЛУЧАЙ: строка статуса «харнес: коммит <хеш пакета>» уходит — (6) код 0'
     - '(3) выдуманный хеш — отказ правила о коммите — код 1'
     - '(5) отказ при заданном PRODUCT_REPO называет оба дерева'
+    - '(9) пакет — worktree (.git — файл): строка статуса с хешем пакета уходит — (9) код 0'
   scripts/test_nightly_gates_ceiling.sh:
     # nightly-gates.sh: предел времени прогона (ключ NIGHTLY_GATES_MAX_MIN).
     # Дверь NIGHTLY_GATES_UNDER_TEST не годится при --механизм: копия демона
@@ -12646,7 +12680,7 @@
     подмена: из-копии
     мутация:
     # дверь зовётся и без заведённых аккаунтов
-    - 's@^    \[ -f "\${HARNESS_ACCOUNT_DIR:-\${STATE_DIR:-}/account}/profiles.json" \] || return 0$@    :@'
+    - 's@^    \[ -f "\${HARNESS_ACCOUNT_DIR:-\$(agent_state_path account)}/profiles.json" \] || return 0$@    :@'
     # дверь зовётся не от демонов
     - 's@--авто --от демоны 2>&1@--авто --от смена 2>\&1@'
     # демоны хором: дверь без лока
@@ -19867,7 +19901,7 @@
     - 's@^flock -n 8 || exit 0$@true@'
     - 's@exit !(u >= m)@exit 1@'
     - 's@^S0="\$(python3 -I "\$TRAIN_JOURNAL_PY" judged-from .*$@S0="$PREV_SHA"@'
-    - 's@^flock -w 5 9 || {.*$@true@'
+    - 's@^\[ -n "\$QUEUE_PAIR" \] || flock -w 5 9 || {.*$@true@'
     - 's@^JUDGE_PACKAGE_REPO="\$STARTER" GATES_JOBS="\${MASTER_GATES_JOBS:-2}" nice -n 19@JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 0@'
     - 's@--источник постоянный@--источник ночной@'
     - 's@(\$14 + \$15) / t@0 / t@'
@@ -20038,8 +20072,8 @@
     - 's@^    if \[ "\$RC" -le 1 \] && \[ -n "\$KEY" \] \\$@    if [ "$RC" -le 10 ] \&\& [ -n "$KEY" ] \\@'
     - 's@^    if \[ "\$RC" -le 1 \] && \[ -n "\$KEY" \] \\$@    if [ "$RC" -le 1 ] \\@'
     - 's@^if python3 -I "\$TRAIN_JOURNAL_PY" typical-due "\$JOURNAL" "\$S" && typical_wanted; then$@if true; then@'
-    - 's@^    \[ "\$(git -C "\$PROJECT_DIR" rev-parse --verify -q .master^{commit}.)" = "\$S" \] || @    true || @'
-    - 's@rev-parse --verify -q .master^{commit}.)" = "\$S" \] || @rev-parse --verify -q "$S")" = "$S" ] || @'
+    - 's@^    \[ "\$now" = "\$S" \] || @    true || @'
+    - 's@|| now="\$(git -C "\$PROJECT_DIR" rev-parse --verify -q .master^{commit}.)"$@|| now="$S"@'
     - 's@^    if python3 -I "\$TRAIN_JOURNAL_PY" typical-judged @    if false \&\& python3 -I "$TRAIN_JOURNAL_PY" typical-judged @'
     - 's@^    release_mark_owner > /dev/null 2>&1 && { say "замок 6г@    false \&\& { say "замок 6г@'
     - 's@^    python3 -I "\$TRAIN_JOURNAL_PY" add-cpu "\$JOURNAL" "\$S" "\$CPU6"$@    :@'

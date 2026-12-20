@@ -19,7 +19,8 @@
 # ключи, рождённые прогоном. Боевые ключи, state и канал не трогаются.
 #
 # Двери, которые пробы ждут от кода:
-#   HARNESS_ACCOUNT_DIR  каталог profiles.json/state.json/.lock (умолч. $STATE_DIR/account)
+#   HARNESS_ACCOUNT_DIR  каталог profiles.json/state.json/.lock (умолч. $STATE_DIR/account, если агент
+#                        в него пишет; иначе $PANEL_STATE_DIR/agent-state/account — каталог целиком)
 #   SECRETS_DIR          где лежат файлы ключей (поле «ключ» профиля — имя файла)
 #   TG_SEND              чем слать весть владельцу (как у claude-demon.sh)
 #   ANTHROPIC_ORG_URL    адрес живого вызова организация()
@@ -372,6 +373,59 @@ add_refuse "файла ключа нет" eps --подпись e --орг "$ORG_
 add_refuse "ключ вне SECRETS_DIR" eps --подпись e --орг "$ORG_A" --ключ ../outside-secrets
 case_check "П-12 у живой двери ключа нет в profiles.json" "жива|нет" "$ADD_LIVE|$(yes_no grep -qF "$KEY_D" "$S/acc/profiles.json")"
 
+echo "── П-12б: каталога аккаунтов нет, STATE_DIR root-овый — заведение не упирается в права ──"
+# Находка sample-28 (accounts-from-owner-keys): установка каталог не завела, STATE_DIR принадлежит root,
+# и первое заведение профиля кончалось отказом «sudo install -d …» — владельцу лишний шаг.
+RO="$S/st-ro"
+mkdir -p "$RO/panel-state"
+chmod 555 "$RO"
+rc=0; env -u HARNESS_ACCOUNT_DIR STATE_DIR="$RO" PANEL_STATE_DIR="$RO/panel-state" \
+    python3 "$DOOR" --профиль-добавить delta --подпись "Дельта" --орг "$ORG_A" --ключ claude-oauth-delta \
+    > "$S/out/add-agent.log" 2>&1 || rc=$?
+case_check "П-12б профиль лёг в \$PANEL_STATE_DIR/agent-state/account без прав root" "0|да|700" \
+    "$rc|$(yes_no test -f "$RO/panel-state/agent-state/account/profiles.json")|$(stat -c %a "$RO/panel-state/agent-state" 2>/dev/null)"
+
+echo "── П-12г: agent-state открыт группе панели — отказ с путём, ничего не записано ──"
+# panel-state — 2770 agent:harness-panel без sticky: группа подменила бы state.json и выбрала ключ смены.
+chmod 770 "$RO/panel-state/agent-state"
+was=$(sha256sum < "$RO/panel-state/agent-state/account/profiles.json")
+rc=0; env -u HARNESS_ACCOUNT_DIR STATE_DIR="$RO" PANEL_STATE_DIR="$RO/panel-state" \
+    python3 "$DOOR" --профиль-добавить eps --подпись "Эпсилон" --орг "$ORG_A" --ключ claude-oauth-delta \
+    > "$S/out/add-open.log" 2>&1 || rc=$?
+bash_rc=0; env -u HARNESS_ACCOUNT_DIR STATE_DIR="$RO" PANEL_STATE_DIR="$RO/panel-state" bash -c \
+    'source "$1"; agent_state_path account' _ "$LIB" > "$S/out/acc-open-bash.log" 2>&1 || bash_rc=$?
+case_check "П-12г python: отказ без трассировки, путь назван, профили не тронуты" "отказ|путь|нет|тот-же" \
+    "$([ "$rc" != 0 ] && echo отказ || echo принято)|$(grep -qF "$RO/panel-state/agent-state" "$S/out/add-open.log" && echo путь || echo без-пути)|$(yes_no grep -q Traceback "$S/out/add-open.log")|$([ "$was" = "$(sha256sum < "$RO/panel-state/agent-state/account/profiles.json")" ] && echo тот-же || echo изменён)"
+case_check "П-12г bash: agent_state_path отказывает и называет путь" "отказ|путь" \
+    "$([ "$bash_rc" != 0 ] && echo отказ || echo принято)|$(grep -qF "$RO/panel-state/agent-state" "$S/out/acc-open-bash.log" && echo путь || echo без-пути)"
+chmod 700 "$RO/panel-state/agent-state"
+mv "$RO/panel-state/agent-state" "$RO/panel-state/agent-state.svoj"
+ln -s / "$RO/panel-state/agent-state"
+rc=0; env -u HARNESS_ACCOUNT_DIR STATE_DIR="$RO" PANEL_STATE_DIR="$RO/panel-state" python3 -I -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); import accounts; print(accounts.каталог())' "$HERE/lib" \
+    > "$S/out/acc-link.log" 2>&1 || rc=$?
+case_check "П-12г agent-state — ссылка на чужой каталог (root): отказ" отказ "$([ "$rc" != 0 ] && echo отказ || echo принято)"
+chmod 755 "$RO"
+
+echo "── П-12в: место выбирается каталогом целиком — прежний \$STATE_DIR/account, если агент в него пишет ──"
+OLD="$S/st-old"
+mkdir -p "$OLD/account" "$OLD/panel-state/agent-state/account"
+chmod 700 "$OLD/panel-state/agent-state"
+acc_dir() {  # путь каталога аккаунтов у python и у bash-демонов (limit-watch, claude-demon)
+    env -u HARNESS_ACCOUNT_DIR STATE_DIR="$OLD" PANEL_STATE_DIR="$OLD/panel-state" python3 -I -c \
+        'import sys; sys.path.insert(0, sys.argv[1]); import accounts; print(accounts.каталог())' "$HERE/lib"
+    env -u HARNESS_ACCOUNT_DIR STATE_DIR="$OLD" PANEL_STATE_DIR="$OLD/panel-state" bash -c \
+        'source "$1"; agent_state_path account; echo' _ "$LIB"
+}
+# STATE_DIR — root-овый (555), а account в нём агента: так у копий, прошедших шаг 1б после 11.11.
+chmod 555 "$OLD"
+case_check "П-12в прежний account агенту открыт — его судят python и bash, даже при agent-state/account" \
+    "$OLD/account $OLD/account" "$(acc_dir | tr '\n' ' ' | sed 's/ $//')"
+chmod 555 "$OLD/account"
+case_check "П-12в прежний account агенту закрыт — python и bash берут agent-state" \
+    "$OLD/panel-state/agent-state/account $OLD/panel-state/agent-state/account" "$(acc_dir | tr '\n' ' ' | sed 's/ $//')"
+chmod 755 "$OLD" "$OLD/account"
+
 echo "── П-7: сторож входа знает законный профиль ──"
 write_profiles; state alpha
 python3 -I - "$LOGIN_PY" "$KEY_A" "$KEY_FOREIGN" "$ORG_A" "$ORG_B" "$ORG_C" > "$S/out/p7.txt" 2>"$S/out/p7.err" <<'PY'
@@ -492,6 +546,24 @@ run_b() {  # $1 = имя журнала, дальше доводы двери �
     python3 "$DOOR_B" "$@" > "$S/out/b-$name.log" 2>&1 || rc=$?
     echo "$rc"
 }
+
+echo "── П-12д: прежний account с profiles.json, нового нет — переключение пишет туда же ──"
+# Ревью С1 блокер 2: «читать старый, писать новый» клал state.json в новый каталог, profiles.json
+# оставался в старом, и заведено() отвечало «нет» — профили копии пропадали для смены.
+OLDS="$S/st-switch"
+mkdir -p "$OLDS/account" "$OLDS/panel-state"
+write_profiles; state alpha alpha
+cp "$S/acc/profiles.json" "$S/acc/state.json" "$OLDS/account/"
+chmod 555 "$OLDS"
+rc=0; env -u HARNESS_ACCOUNT_DIR STATE_DIR="$OLDS" PANEL_STATE_DIR="$OLDS/panel-state" \
+    python3 "$DOOR_B" --хочу login > "$S/out/old-switch.log" 2>&1 || rc=$?
+ZAV=$(env -u HARNESS_ACCOUNT_DIR STATE_DIR="$OLDS" PANEL_STATE_DIR="$OLDS/panel-state" python3 -I -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); import accounts; print(accounts.заведено())' "$HERE/lib" 2>&1)
+OLD_ZAP=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("запуск",""))' \
+    "$OLDS/account/state.json" 2>/dev/null)
+case_check "П-12д --хочу login → 0; заведено() истинно; state.json прежнего каталога: запуск=login; в agent-state пусто" \
+    "0|True|login|нет" "$rc|$ZAV|$OLD_ZAP|$(yes_no test -e "$OLDS/panel-state/agent-state")"
+chmod 755 "$OLDS"
 
 echo "── 1б-Х: --хочу пишет выбор и будит сторожа, переключает не она ──"
 write_profiles; state alpha alpha; : > "$WARDEN_CALLS"; before=$(tg_count)

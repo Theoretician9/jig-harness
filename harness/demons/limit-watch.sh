@@ -58,7 +58,7 @@ molchu() {  # $1 = причина (постоянный текст без чис
 # Вывод двери режется до одной строки: журнал читает человек, а не разбор.
 auto_perehod() {  # [$@ = доводы перехода заранее: --заранее --процент P --окно W --сброс N]
     AUTO_RC=""
-    [ -f "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json" ] || return 0
+    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
     local out
     AUTO_RC=0
     out=$(python3 "$PROJECT_DIR/scripts/account-switch.py" --авто --от смена "$@" 2>&1) || AUTO_RC=$?
@@ -126,7 +126,7 @@ flock -n 9 || { molchu "лок занят прошлым обходом"; exit 0
 accounts_note() {
     # Каталога account нет у копий, поставленных до 11.11 (обновление шаг 1
     # не повторяет и каталог не заводит): это 0 профилей — весть нужна именно им.
-    local profiles="${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json"
+    local profiles="${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json"
     local mark="$LOG_DIR/limit-watch.аккаунтов" n=0
     [ -f "$profiles" ] && n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("профили") or []))' "$profiles" 2>/dev/null || echo 0)
     if [ "$n" -ge 2 ]; then rm -f "$mark"; return 0; fi
@@ -425,7 +425,7 @@ prepare_ahead() {
     [ -n "$PCT" ] || return 0
     switch_ahead
     [ "$(cat "$PREPARE_MARK" 2>/dev/null || true)" = "$RESET" ] && return 0
-    profiles="${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json"
+    profiles="${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json"
     if [ -f "$profiles" ]; then
         # stdout двери — кандидат; stderr отдельно, только в журнал: предупреждение библиотеки не имя.
         errf=$(mktemp)
@@ -470,7 +470,7 @@ prepare_ahead || true
 # панель отказывает толчку, и пропуск ради неё не вернул бы смену никогда.
 go_home() {
     local mark="$LOG_DIR/limit-watch.домой" now
-    [ -f "${HARNESS_ACCOUNT_DIR:-${STATE_DIR:-}/account}/profiles.json" ] || return 0
+    [ -f "${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json" ] || return 0
     now=$(date +%s)
     [ $(( now - $(stat -c %Y "$mark" 2>/dev/null || echo 0) )) -ge 600 ] || return 0
     echo "$now" >"$mark"

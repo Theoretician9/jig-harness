@@ -292,6 +292,7 @@ done
 # Четыре несущих дефекта живой установки R7 (Д-20…Д-23): каждый ронял код установки или эталон.
 проверка "установщик: эталон на обновлении" bash scripts/test_installer_resume_seal.sh
 проверка "установщик: права панели на повторе" bash scripts/test_installer_panel_rights.sh
+проверка "установщик: root-копии на повторе, chmod раскладки" bash scripts/test_installer_resume_root_copies.sh
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh

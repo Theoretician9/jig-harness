@@ -3240,8 +3240,14 @@ if [[ -n "$MARKS" ]]; then
   echo "возможности доставлены: $(cd "$PROJECT_DIR/harness/vozmozhnosti" && printf '%s ' */ 2>/dev/null)"
 fi
 # Откат возвращает владельцу его файл с его режимом (700, 644): общий +x его испортил бы.
+# Чужой файл (root после ручного акта) chmod не берёт даже с готовым +x, и под set -e отказ
+# валил всю раскладку с откатом обновления. Агент такой файл не починит: с +x он рабочий и
+# молча пропускается, без +x — называется, а остальные идут (отказ отнял бы и их).
 if [[ ${#ROLLBACK_ARGS[@]} -eq 0 ]]; then
-  chmod +x "$PROJECT_DIR"/scripts/*.sh "$PROJECT_DIR"/scripts/hooks/*.sh "$PROJECT_DIR"/harness/demons/*.sh
+  for f in "$PROJECT_DIR"/scripts/*.sh "$PROJECT_DIR"/scripts/hooks/*.sh "$PROJECT_DIR"/harness/demons/*.sh; do
+    chmod +x "$f" 2>/dev/null || [[ -x "$f" ]] \
+      || echo "chmod +x пропущен: $f — владелец $(stat -L -c %U "$f"), без +x; нужен root: chmod +x '$f'"
+  done
 fi
 
 # Корневой CLAUDE.md ложится только после двери: при её отказе проект не тронут.
