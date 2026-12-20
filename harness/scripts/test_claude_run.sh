@@ -68,6 +68,10 @@ COLLECTOR
 cat > "$STAND/bin/alert-task.py" <<'ALERT'
 import importlib.util, os, sys
 args = sys.argv[1:]
+if "--resolve" in args:
+    with open(os.environ["ALERT_LOG"], "a", encoding="utf-8") as log:
+        log.write("снята:" + args[args.index("--resolve") + 1] + "\n")
+    sys.exit(0)
 key = args[args.index("--key") + 1] if "--key" in args else "без-ключа:" + " ".join(args)
 spec = importlib.util.spec_from_file_location("alert_task", os.environ["REAL_ALERT_TASK"])
 real = importlib.util.module_from_spec(spec)
@@ -141,7 +145,9 @@ case_check "след: --append-system-prompt-file <файл> и все дово�
     "$(yes_no cmp -s "$STAND/ждём" "$CLAUDE_TRACE")"
 case_check "носитель сам не добавил --strict-mcp-config (решение П-1)" 0 \
     "$(tr '\0' '\n' < "$CLAUDE_TRACE" 2>/dev/null | grep -cx -- --strict-mcp-config)"
-case_check "сборка 0: сигналов нет" "" "$(alerts)"
+# Успешная сборка гасит обе тревоги носителя: иначе они красны до слова человека.
+case_check "сборка 0: поднятых сигналов нет, обе тревоги носителя сняты" \
+    "снята:claude-run:self-prompt-failed снята:claude-run:self-etalon-missing" "$(alerts)"
 
 reset_stand
 FAKE_MODE=good FAKE_RC=0 run_carrier "$STAND/empty" "$CARRIER" --класс прибор -p x --strict-mcp-config
@@ -167,8 +173,8 @@ reset_stand
 FAKE_MODE=good FAKE_RC=3 run_carrier "$STAND/empty" "$CARRIER" --класс прибор -p x; RC=$?
 case_check "сборщик 3: claude запущен" да "$(yes_no test -s "$CLAUDE_TRACE")"
 case_check "сборщик 3: код claude" 0 "$RC"
-case_check "сборщик 3: сигнал claude-run:self-etalon-missing ровно один, ключ принят боевым valid_key" \
-    claude-run:self-etalon-missing "$(alerts)"
+case_check "сборщик 3: сигнал claude-run:self-etalon-missing ровно один, ключ принят боевым valid_key; self-prompt-failed снята" \
+    "claude-run:self-etalon-missing снята:claude-run:self-prompt-failed" "$(alerts)"
 
 echo "── запуск из пустого каталога: корень по своему пути, настоящий сборщик (Н-6) ──"
 # Приманка в текущем каталоге: носитель, ищущий корень от cwd, взял бы её.
@@ -186,7 +192,8 @@ case_check "файл класса собран настоящим сборщик
     "$(yes_no grep -qE '^Метка сборки: \S+-[0-9a-f]{6}$' <(head -1 "$CLASS_FILE" 2>/dev/null))"
 case_check "claude получил этот файл" да \
     "$(yes_no cmp -s <(printf '%s\0' --append-system-prompt-file "$CLASS_FILE" -p x) "$CLAUDE_TRACE")"
-case_check "эталона нет: сигнал claude-run:self-etalon-missing ровно один" claude-run:self-etalon-missing "$(alerts)"
+case_check "эталона нет: сигнал claude-run:self-etalon-missing ровно один" \
+    "claude-run:self-etalon-missing снята:claude-run:self-prompt-failed" "$(alerts)"
 
 reset_stand
 ln -s "$CARRIER" "$STAND/empty/link.sh"

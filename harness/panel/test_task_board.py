@@ -291,8 +291,8 @@ with tempfile.TemporaryDirectory() as tmp:
     def log_in() -> str | None:
         reset_rates()
         token = server.вход().выдать_токен("100000001")
-        code, body = request(f"{base}/vhod", data={"t": token}, headers=own)
-        return json.loads(body).get("пропуск") if code == 200 else None
+        cookie = raw_post_headers(f"{base}/vhod", {"t": token}).get("Set-Cookie", "")
+        return cookie.split(";", 1)[0].partition("=")[2] or None
 
     def csrf_for(pass_value: str) -> str:
         code, body = request(f"{base}/nastrojki",

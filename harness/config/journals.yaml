@@ -682,3 +682,24 @@ journals:
     time_field: ts
     time_kind: epoch
     event_from: resource.sample
+  "стоп-линия":
+    file: "стоп-линия.jsonl"
+    writers: none
+    why: пишет scripts/stop-line.py дозаписью (self.log / JOURNAL_NAME).open("a") — обход G1 скобочного получателя open не видит; перевод на emit и починка обхода — часть C правки С5 (дефекты копий)
+    time_field: ts
+    time_kind: tz
+    event_from: stop-line.verdict
+  runner-update:
+    file: runner-update.jsonl
+    writers: none
+    why: пишет scripts/runner-update.py дозаписью open(folder / JOURNAL, "a"), имя — константа owner_word.ЖУРНАЛ_ОБНОВЛЕНИЙ_RUNNER другого модуля, обход G1 её не разрешает; починка обхода — часть C правки С5 (дефекты копий)
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
+  "постоянный-прогон":
+    file: "постоянный-прогон.jsonl"
+    writers: none
+    why: пишет scripts/lib/train_journal.py (refusal-row, master-row) по пути из довода, который даёт harness/demons/master-gates.sh; обход G1 путь из довода не разрешает
+    time_field: ts
+    time_kind: tz
+    event_from: master-gates.run

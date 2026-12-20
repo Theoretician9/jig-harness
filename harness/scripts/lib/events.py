@@ -52,6 +52,9 @@ SUBJECT_KEY = "цель"
 
 MAX_LINE_BYTES = 16384
 MAX_VALUE_CHARS = 4000
+# Урезанная строка хранит короткие поля верхнего уровня: по ним итог выката опознают тег, sha
+# и итог, а откат — id образов; длинный список (коммиты диапазона) переполняет строку и уходит.
+KEEP_FIELD_BYTES = 512
 WRITE_DEADLINE_S = 2.0
 LOCK_POLL_S = 0.02
 
@@ -326,9 +329,12 @@ def _emit(src, event, outcome, journal, task, session, n, unit, data, at) -> boo
 
     payload = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8", "replace")
     if len(payload) > MAX_LINE_BYTES and data is not None:
-        row["data"] = {"truncated_bytes": len(payload)}
+        row["data"] = _cut_data(data, len(payload))
         mangled.append("line-cut")
         payload = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8", "replace")
+        if len(payload) > MAX_LINE_BYTES:
+            row["data"] = {"truncated_bytes": row["data"]["truncated_bytes"]}
+            payload = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8", "replace")
     if len(payload) > MAX_LINE_BYTES:
         _record_lost(journal, src, "oversize")
         return False
@@ -340,6 +346,16 @@ def _emit(src, event, outcome, journal, task, session, n, unit, data, at) -> boo
         _record_lost(journal, src, failure)
         return False
     return True
+
+
+def _cut_data(data, size: int) -> dict:
+    """data переросшей строки: короткие поля верхнего уровня и размер урезанного."""
+    kept = {}
+    if isinstance(data, dict):
+        kept = {k: v for k, v in data.items()
+                if len(json.dumps(v, ensure_ascii=False, default=str).encode("utf-8")) <= KEEP_FIELD_BYTES}
+    kept["truncated_bytes"] = size
+    return kept
 
 
 # ───────────────────────── метка запуска Python-демона ─────────────────────────

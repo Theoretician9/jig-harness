@@ -158,6 +158,8 @@
     класс: D
   "harness/panel/test_login.py":
     класс: D
+  "harness/panel/test_panel_security.py":
+    класс: D
   "harness/panel/test_server.py":
     класс: D
   "harness/panel/test_settings.py":

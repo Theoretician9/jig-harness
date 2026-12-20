@@ -42,6 +42,11 @@ PORTSIYA="${STROITEL_BATCH:-5}"
 STROITEL_TIMEOUT="${STROITEL_CLAUDE_TIMEOUT_SEC:-900}"
 
 say() { printf '%s check-builder: %s\n' "$(date -Is)" "$*"; }
+# Писателя тревог может не быть (раскладка неполна) — сторож от этого не падает.
+alert_task() {  # $@ = доводы писателя: --resolve <ключ>
+    [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0
+    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true
+}
 
 # Задачи, которым не хватает способа проверки: `id :: title :: почему`.
 #
@@ -205,7 +210,18 @@ EOF
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: метка НЕ поставлена — сторож меток увидит немоту"
     else echo "  ПЛОХО метка поставлена при отказе: неудача неотличима от работы"; ok=0; fi
 
-    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (10 путей, среди них больной случай 15.09 — отказ агента выглядел здоровым прогоном)"; exit 0; }
+    # Починенная карта без задач в порции: тревога map-damaged гаснет и здесь,
+    # иначе она красна, пока в test не появится задача без проверки.
+    printf 'import sys\nopen(sys.argv[0] + ".log", "a").write(" ".join(sys.argv[1:]) + "\\n")\n' \
+        > "$dvor/scripts/alert-task.py"
+    sed -i 's/status: test/status: plan/' "$dvor/dev-map.yaml"
+    PROJECT_DIR="$dvor" LOG_DIR="$T/лог" HEARTBEAT_DIR="$T/метки" \
+        ACTIVE_LINE=harness HARNESS_ACTIVE_LINE=harness bash "$0" >/dev/null 2>&1
+    if grep -qx -- '--resolve check-builder:map-damaged' "$dvor/scripts/alert-task.py.log" 2>/dev/null; then
+        echo "  ок    строить нечего — тревога check-builder:map-damaged снята"
+    else echo "  ПЛОХО строить нечего, а тревога check-builder:map-damaged не снята"; ok=0; fi
+
+    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (11 путей, среди них больной случай 15.09 — отказ агента выглядел здоровым прогоном)"; exit 0; }
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
 
@@ -239,6 +255,12 @@ fi
 
 if [ -z "$SPISOK" ]; then
     say "у всех задач приёмки есть способ проверки — строить нечего"
+    # Тревога о битой карте гаснет и здесь, но по тому же валидатору, что её
+    # поднимает: судья читает карту мягче (дубль ключа ему не помеха).
+    if ! bash "$PROJECT_DIR/scripts/pre-commit-gate.sh" --devmap-only "$DEVMAP" 2>&1 | grep -qF '✗'; then
+        alert_task --resolve check-builder:map-damaged
+        python3 "$PROJECT_DIR/scripts/board.py" --снять check-builder-map-damaged >/dev/null 2>&1 || true
+    fi
     date -Is > "$HEARTBEAT_DIR/check-builder"
     exit 0
 fi
@@ -347,12 +369,7 @@ fi
 # один уровень глубины не из списка. Отмашку на откат просят фактом, а не
 # страхом; и виноват не всегда тот, кто заметил.
 # Писатель задач при битой карте или занятом локе откладывает карточку, а смене
-# причина нужна сразу, поэтому факт ещё и кладётся на доску. Писателя может не
-# быть (раскладка неполна) — сторож от этого не падает.
-alert_task() {  # $@ = доводы писателя: --resolve <ключ>
-    [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0
-    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true
-}
+# причина нужна сразу, поэтому факт ещё и кладётся на доску.
 map_damaged() {  # $1 = что случилось с картой
     python3 "$PROJECT_DIR/scripts/board.py" --сказать check-builder-map-damaged \
         "Строитель проверок остановлен: $1. Разбор — карточка check-builder:map-damaged." --на 180 \

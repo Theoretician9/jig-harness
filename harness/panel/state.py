@@ -244,6 +244,21 @@ def _paper_roots() -> list[str]:
     return [os.path.realpath(root) for root in roots if root]
 
 
+# Путь бумаги пишет карточка, а карту правит смена, которой панель не доверяет:
+# корень проекта не делает файл бумагой — внутри него лежат и ключи.
+_SECRET_NAME = re.compile(r"^\.env(\..*)?$|\.(pem|key)$")
+
+
+def _secret_paper(real: str) -> bool:
+    secrets_dir = settings.конф.конфиг().get("SECRETS_DIR")
+    if secrets_dir:
+        secrets_dir = os.path.realpath(secrets_dir)
+        if os.path.commonpath([real, secrets_dir]) == secrets_dir:
+            return True
+    parts = Path(real).parts
+    return ".git" in parts or bool(_SECRET_NAME.search(parts[-1]))
+
+
 def read_paper(task: dict, number: str) -> tuple[int, str]:
     """(код, текст или причина). Номер — индекс в шагах снимка, а не путь:
     путь из адреса превратил бы панель в читалку любого файла машины."""
@@ -264,6 +279,8 @@ def read_paper(task: dict, number: str) -> tuple[int, str]:
         real = os.readlink(f"/proc/self/fd/{descriptor}")
         if not any(os.path.commonpath([real, root]) == root for root in _paper_roots()):
             return 403, "бумага лежит вне каталога проекта и продукта — не открываю"
+        if _secret_paper(real):
+            return 403, "это файл секретов или репозитория, а не бумага — не открываю"
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             return 403, "это не обычный файл — не открываю"

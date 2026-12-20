@@ -13,6 +13,8 @@ from __future__ import annotations
 import collections
 import datetime as dt
 import fcntl
+import glob
+import gzip
 import json
 import os
 import re
@@ -796,14 +798,19 @@ def launch_counts(pointers: dict, now: float, hours: float) -> dict:
 
 def token_events(logs, since: float, now: float) -> list:
     """События tokens-YYYY-MM.jsonl с ts ≥ since. Читаются файлы месяцев окна (с запасом в сутки на пояс);
-    символлинк tokens.jsonl не читается: это тот же файл, окно вышло бы вдвое."""
+    символлинк tokens.jsonl не читается: это тот же файл, окно вышло бы вдвое.
+    Сжатие журналов уносит месяц целиком в archive/tokens-<месяц>-<штамп>.jsonl.gz, а окно
+    датчиков глубже срока сжатия — архив месяца читается вместе с живым файлом."""
     months, day = set(), since - 86400
     while day <= now + 86400:
         months.add(dt.date.fromtimestamp(day).strftime("%Y-%m"))
         day += 86400
     events = []
     for month in sorted(months):
-        for event in jsonl_rows(read_text(os.path.join(logs, f"tokens-{month}.jsonl")).splitlines()):
+        archived = sorted(glob.glob(os.path.join(logs, "archive", f"tokens-{month}-*.jsonl.gz")))
+        texts = [gzip.decompress(Path(p).read_bytes()).decode("utf-8", "replace") for p in archived]
+        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")))
+        for event in jsonl_rows("\n".join(texts).splitlines()):
             moment = parse_ts(event.get("ts"))
             if moment is not None and moment >= since:
                 event["_t"] = moment

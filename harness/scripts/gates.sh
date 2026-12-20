@@ -509,6 +509,15 @@ done
 проверка "журналы: реестр"     python3 scripts/check-event-writers.py --registry
 проверка "журналы: диск"       python3 scripts/check-event-writers.py --disk
 проверка "журналы: потери"     python3 scripts/events.py lost --gate
+# Обещание → носитель на ДЕРЕВЕ СБОРКИ (пакет на HEAD, в поезде — на срезе): судьи выше
+# судят master, а копия получает пакет. Виды e и g — предупреждение, не красное: их дыры
+# (проба test_status_widget.py без build-directions.py, harness/CLAUDE.md обещает
+# scripts/rename-identifiers.py) — код, его чинит часть C правки С5 (дефекты копий).
+# Вид c — тоже предупреждение, пока пакет не получил own-text-reads.yaml с записями
+# publish.sh и пробы кнопки runner: ворота судят пакет ДО переноса, а запись приходит
+# в пакет вместе с этой правкой (круг). После переноса вернуть строгость: убрать c.
+проверка "носители обещаний" python3 scripts/check-promise-carriers.py --предупреждать ceg
+проверка "носители обещаний: проба" python3 scripts/test_check_promise_carriers.py
 # Имена НОВЫХ файлов кода — латиницей (задача владельца 11.09). Существующие
 # 601 переводятся отдельной задачей: их переименование трогает прод.
 проверка "имена файлов"   bash -c 'git -c core.quotepath=false diff --cached --name-only --diff-filter=AR | python3 scripts/check-file-names.py'
@@ -588,6 +597,7 @@ done
 # Служба панели: вход через канал и защита от чужих запросов.
 проверка "вход панели"    python3 harness/panel/test_login.py
 проверка "служба панели"  python3 harness/panel/test_server.py
+проверка "безопасность панели" python3 harness/panel/test_panel_security.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py
 # Канбан: снимок доски, её страницы в панели и приём комментариев с карточки.

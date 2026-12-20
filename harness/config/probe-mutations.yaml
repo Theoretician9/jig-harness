@@ -11374,7 +11374,7 @@
     - 's/counted = \[v for i, v in runs.items() if i not in constant\]/counted = list(runs.values())/'
     - 's/^        if alive(pid, started):$/        if True:/'
     - 's/^            tear(ident, pid, started)$/            pass/'
-    - 's/read_text(os.path.join(logs, f"tokens-{month}.jsonl")).splitlines()/(read_text(os.path.join(logs, f"tokens-{month}.jsonl")) + (read_text(os.path.join(logs, "tokens.jsonl")) if month == max(months) else "")).splitlines()/'
+    - 's/^        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")))$/        texts.append(read_text(os.path.join(logs, f"tokens-{month}.jsonl")) + (read_text(os.path.join(logs, "tokens.jsonl")) if month == max(months) else ""))/'
     - 's/^    if path.name.startswith("agent-"):$/    if False:/'
     мутация_случай:
     - '§В.3 п.3 разрешитель отдаёт claude-session до проверки headless (голова демона — в сессию)'
@@ -12302,7 +12302,7 @@
     # первая строка файла не проверяется
     - 's@grep -q .^Метка сборки: .@true@'
     # ключ сигнала без «:» — боевой alert-task его отвергает
-    - 's@claude-run:self-prompt-failed@self-prompt-failed@'
+    - 's@signal claude-run:self-prompt-failed@signal self-prompt-failed@'
     мутация_случай:
     - 'след: --append-system-prompt-file <файл> и все доводы как есть'
     - 'сборщик вернул 0, первая строка не метка: код 79'
@@ -16129,7 +16129,7 @@
     - 's@^{ echo "Метка сборки: оркестратор-000000"; tail -n +2 "\$ORCH"; } > "\$STALE"$@cp "$ORCH" "$STALE"@'
     - 's@^    local root="\$1" pid="\$2" ppid="\$3"; shift 3$@    local root="$1" pid="$2" ppid=1; shift 3@'
     - 's@SESSION_PROC_ROOT="\$1" SESSION_PROC_START="\$2"@SESSION_PROC_ROOT="$1" SESSION_PROC_START=1@'
-    - 's@^    норма|print)$@    норма|print|строка)@'
+    - 's@^    норма|print|вне)$@    норма|print|вне|строка)@'
     - 's@^out=\$(MARK_DOOR="\$DOOR_MARK" run_hook "\$T" 300)$@out=$(run_hook "$T" 300)@'
     мутация_случай:
     - 'Мст1: файл личности смены собран классом «прибор» — Т1, Т8, Т9, Т12 красные'

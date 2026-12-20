@@ -122,6 +122,8 @@ def normalize(text, stand):
     # Зелёный итог подъёма систем sentinel дописывает к докладу и без метки
     # перезагрузки; эталон этой строки не знал. Красный итог не вырезается.
     text = re.sub(r"\nподъём систем \(boot_check, код 0\): [^\n]*", "", text)
+    # Тот же зелёный итог — лишний пункт в подписи вложения.
+    text = re.sub(r"пунктов \d+", "пунктов N", text)
     # Минуты и секунды простоя считаются от часов прогона: эталон и
     # проверяемый идут друг за другом, и «45 мин» у одного — «46 мин» у другого.
     text = re.sub(r"\d+ мин", "N мин", text)
@@ -234,7 +236,13 @@ build_stand() {  # $1 = каталог, $2 = файл сторожа, $3 = им�
 #!/usr/bin/env bash
 # Подставная дверь: пишет свой ряд доводов; на --task K, как настоящая, зовёт
 # писателя ДО отправки. Код — доставки: 0, текст — STAND_DOOR_TEXT_CODE.
-python3 -c 'import json,sys; open(sys.argv[1],"a",encoding="utf-8").write(json.dumps(sys.argv[2:],ensure_ascii=False)+"\n")' \
+# Вложение пишется СОДЕРЖИМЫМ: файл доклада один на сутки и к суду уже
+# перезаписан следующим шагом, а путь без текста сравнил бы одну подпись.
+python3 -c 'import json,sys
+a = sys.argv[2:]
+a = [open(v, encoding="utf-8", errors="replace").read() if i and a[i - 1] == "--file" else v
+     for i, v in enumerate(a)]
+open(sys.argv[1], "a", encoding="utf-8").write(json.dumps(a, ensure_ascii=False) + "\n")' \
     "$STAND_DOOR_LOG" "$@"
 key=""; rest=()
 while [ $# -gt 0 ]; do
@@ -689,9 +697,13 @@ judge_same_as_base() {  # $1 = имя, $2 = вид стенда, $3 = подпи
     for step in $(steps_of "$name"); do
         [ "$(cat "$T/$name-$kind/steps/$step.rc")" = "$(cat "$T/$name-base/steps/$step.rc")" ] \
             || bad="$bad $step:код"
-        [ "$(judge texts "$T/$name-$kind/steps/$step.door" "$T/$name-$kind")" \
-          = "$(judge texts "$T/$name-base/steps/$step.door" "$T/$name-base")" ] \
-            || bad="$bad $step:текст"
+        local got want
+        got=$(judge texts "$T/$name-$kind/steps/$step.door" "$T/$name-$kind")
+        want=$(judge texts "$T/$name-base/steps/$step.door" "$T/$name-base")
+        [ "$got" = "$want" ] && continue
+        bad="$bad $step:текст"
+        # Без самих текстов расхождение не разобрать: стенд стирается на выходе.
+        diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | cut -c1-300 | sed "s/^/    $step: /"
     done
     case_check "$name: $label — коды и вести владельцу как у эталона" "" "${bad# }"
 }

@@ -123,7 +123,7 @@ mark_verdict() {
 mark_tails() { find "$(dirname "$1")" -maxdepth 1 -name "$(basename "$1")?*" 2>/dev/null | wc -l | tr -d ' '; }
 
 # $1 = имя случая, $2 = корень дерева, $3 = начало цепочки,
-# $4 = «норма» | «print» | «строка» [$5 = обязательная часть причины]
+# $4 = «норма» | «print» | «вне» (claude в цепочке нет) | «строка» [$5 = обязательная часть причины]
 judge() {
     local out first
     if [ "$4" = строка ]; then
@@ -135,16 +135,16 @@ judge() {
     first=$(printf '%s\n' "$out" | head -1)
     case_check "$1: писатель сигналов не зван (хук под claude — alert-task откажет)" "0" "$(calls)"
     case "$4" in
-    норма|print)
+    норма|print|вне)
         case_check "$1: строки «без личности» нет" "нет" \
             "$(grep -q 'без личности' <<< "$out" && echo да || echo нет)"
         if [ "$4" = норма ]; then
             case_check "$1: прежняя отметка снята (смена поднята с личностью)" "нет" \
                 "$([ -e "$MARK" ] && echo есть || echo нет)"
         else
-            case_check "$1: claude -p — отметка не тронута" "$OLD_MARK" "$(cat "$MARK" 2>/dev/null || echo 'отметки нет')"
+            case_check "$1: не смена — отметка не тронута" "$OLD_MARK" "$(cat "$MARK" 2>/dev/null || echo 'отметки нет')"
             rm -f "$MARK"; run_hook "$2" "$3" >/dev/null
-            case_check "$1: claude -p — отметка не заведена" "нет" \
+            case_check "$1: не смена — отметка не заведена" "нет" \
                 "$([ -e "$MARK" ] && echo есть || echo нет)"
         fi
         ;;
@@ -193,10 +193,11 @@ T="$S/t6"; proc "$T" 300 200 "${HOOK_SH[@]}"
 proc "$T" 200 1 claude --append-system-prompt-file "$S/empty.md" --model claude-opus-5-5
 judge "Т6 файл личности пуст" "$T" 300 строка
 
-# Т7. В цепочке нет claude вовсе (хук позван руками из оболочки).
+# Т7. В цепочке нет claude вовсе (хук позван из оболочки, ворот, пробы): это не
+# смена, отметку не трогать — иначе ворота ставили ложную «смену без личности».
 T="$S/t7"; proc "$T" 300 200 "${HOOK_SH[@]}"
 proc "$T" 200 100 bash; proc "$T" 100 1 "${TMUX_TOP[@]}"
-judge "Т7 claude в цепочке нет" "$T" 300 строка "родитель не claude"
+judge "Т7 claude в цепочке нет" "$T" 300 вне
 
 # Т8. Приманка: в доводах промежуточной оболочки есть «claude», argv0 — bash.
 # Кто ищет подстроку в cmdline, судит приманку (флага нет) и кричит зря.

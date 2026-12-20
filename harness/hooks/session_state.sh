@@ -54,11 +54,12 @@ nearest_claude_argv() {  # заполняет SHIFT_ARGV; 1 — claude в цеп
     return 1
 }
 
-# Печатает причину, если смена без личности; пусто — порядок. Код 2 — claude -p:
-# не смена, отметку не трогаем ни в какую сторону.
+# Печатает причину, если смена без личности; пусто — порядок. Код 2 — не смена
+# (claude -p или claude в цепочке нет вовсе: хук позвали ворота, проба, оболочка),
+# отметку не трогаем ни в какую сторону.
 shift_without_self_reason() {
     local a prev="" file="" want got asm tmp
-    nearest_claude_argv || { echo "родитель не claude"; return 0; }
+    nearest_claude_argv || return 2
     for a in "${SHIFT_ARGV[@]:1}"; do
         case "$a" in -p|--print) return 2 ;; esac
         [ "$prev" = --append-system-prompt-file ] && file="$a"

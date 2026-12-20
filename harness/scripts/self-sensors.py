@@ -31,6 +31,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import channel_queue  # noqa: E402
 import events  # noqa: E402
 import process_load  # noqa: E402
 from config import конфиг  # noqa: E402
@@ -55,7 +56,10 @@ RATIOS = {
 
 
 def ratio(key: str, window: dict) -> tuple[float, float]:
+    """Счёт None (базы нет) даёт знаменатель 0: значение null по правилу минимума выборки."""
     top, bottom, scale = RATIOS[key]
+    if any(window[f] is None for f in (*top, *bottom)):
+        return 0, 0
     return sum(window[f] for f in top) / scale, sum(window[f] for f in bottom)
 
 
@@ -138,15 +142,18 @@ def owner_words(raw: str, ours: set) -> str:
     return "\n".join(kept).strip()
 
 
-def received_at(file: Path) -> float:
-    """Время приёма: имя `date +%s.%N`; чужой приёмник (`vlad-728.txt`) — по mtime."""
+def received_at(file: Path) -> float | None:
+    """Время приёма из имени `date +%s.%N` — так называет файлы приёмник владельца.
+    Другое имя (`vlad-728.txt`) кладёт чужой приёмник пересылок: это не слова владельца."""
     try:
         return float(file.name.split(".")[0])
     except ValueError:
-        return file.stat().st_mtime
+        return None
 
 
 def message_counts(world: World) -> dict:
+    """Идея побеждает напоминание, если слово идеи стоит вне фразы напоминания: «почему бы
+    не так, надо переделать» — постановка работы, а «не работает» входит в оба списка."""
     marks = world.settings["маркеры"]
     reminder = marker_regex(marks["напоминание"])
     idea = marker_regex(list(CHANNEL.МАРКЕРЫ) + marks["идея"])
@@ -155,12 +162,13 @@ def message_counts(world: World) -> dict:
     for file in sorted((world.log / "inbox" / "обработано").glob("*.txt")):
         window = world.window_of(received_at(file))
         raw = CHANNEL.текст_сообщения(file)
-        if window is None or not raw:
+        if window is None or not raw or channel_queue.письмо_сети(raw):
             continue
         words = owner_words(raw, ours)
+        is_idea = bool(idea.search(reminder.sub(" ", words)))
         counts[window]["сообщения"] += 1
-        counts[window]["напоминания"] += bool(reminder.search(words))
-        counts[window]["идеи"] += bool(not reminder.search(words) and idea.search(words))
+        counts[window]["идеи"] += is_idea
+        counts[window]["напоминания"] += bool(not is_idea and reminder.search(words))
     return counts
 
 
@@ -224,7 +232,8 @@ def closed_counts(world: World) -> tuple[dict, int]:
         for line in data.get("lines") or []:
             for task in line.get("tasks") or []:
                 tasks.setdefault(task.get("id"), task)
-    closed = [t for t in tasks.values() if t.get("status") in rule["статусы"]]
+    closed = [t for t in tasks.values() if t.get("status") in rule["статусы"]
+              and not any(t.get(field) for field in rule["не_работа"])]
     history = closing_moments(world, set(rule["статусы"]))
     counts = {w: 0 for w in world.windows}
     undated = 0
@@ -248,13 +257,15 @@ def token_counts(world: World) -> dict:
     return {w: counts[w] for w in world.windows}
 
 
-def mechanisms_at(world: World, moment: float) -> int:
-    """Записей реестра механизмов в последнем коммите до момента; нет git — 0."""
+def mechanisms_at(world: World, moment: float) -> int | None:
+    """Записей реестра механизмов в последнем коммите до момента. Коммита до момента нет
+    (реестр родился позже, нет git) — None: 0 сделал бы «созданным» весь реестр."""
     git = ["git", "-C", str(world.project)]
     rev = subprocess.run([*git, "rev-list", "-1", f"--before=@{int(moment)}", "HEAD", "--", MECHANISMS],
                          capture_output=True, text=True).stdout.strip()
-    text = subprocess.run([*git, "show", f"{rev}:{MECHANISMS}"],
-                          capture_output=True, text=True).stdout if rev else ""
+    if not rev:
+        return None
+    text = subprocess.run([*git, "show", f"{rev}:{MECHANISMS}"], capture_output=True, text=True).stdout
     return len(re.findall(r"^\s*- файл:", text, re.M))
 
 
@@ -272,8 +283,11 @@ def broken_counts(world: World) -> dict:
 
 def created_counts(world: World) -> dict:
     edges = [mechanisms_at(world, world.end - k * world.span) for k in (0, 1, 2)]
+
     # Зажим max(0, …): убыль реестра — не «создано минус N», а «создано 0».
-    return {"сейчас": max(0, edges[0] - edges[1]), "прошлое": max(0, edges[1] - edges[2])}
+    def grown(new, old):
+        return None if new is None or old is None else max(0, new - old)
+    return {"сейчас": grown(edges[0], edges[1]), "прошлое": grown(edges[1], edges[2])}
 
 
 # ── итог ───────────────────────────────────────────────────────────────────

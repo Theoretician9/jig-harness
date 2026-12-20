@@ -35,9 +35,12 @@ signal() { # $1 ключ, $2 заголовок; сбой сигнала не д
     python3 "$ALERT" --key "$1" --title "$2" --watcher claude-run \
         --text "claude-run.sh, класс «$cls»: $2" >/dev/null 2>&1 || true
 }
+resolve() { # $1 ключ; тревога гаснет по успеху, а не по слову человека
+    python3 "$ALERT" --resolve "$1" --watcher claude-run >/dev/null 2>&1 || true
+}
 refuse() {
     echo "claude-run: личность класса «$cls» не собрана: $1" >&2
-    signal claude-run:self-prompt-failed "личность не собрана, модель не запущена"
+    signal claude-run:self-prompt-failed "личность не собрана ($1), модель не запущена"
     exit 79
 }
 
@@ -54,6 +57,8 @@ case $rc in
 esac
 [ -s "$f" ] || refuse "файл пуст или не создан"
 head -n 1 "$f" | grep -q '^Метка сборки: ' || refuse "в первой строке нет метки сборки"
+resolve claude-run:self-prompt-failed
+[ "$rc" = 0 ] && resolve claude-run:self-etalon-missing
 
 # Демоны идут мимо as-account.sh; без ключа профиля claude берёт /login чужой
 # организации. Вести нет: беду входа видит сторож входа. Ключ — только окружение.

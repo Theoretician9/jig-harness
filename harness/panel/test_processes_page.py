@@ -601,10 +601,7 @@ with tempfile.TemporaryDirectory(prefix="proba-processy-") as tmp:
     base = f"http://127.0.0.1:{port}"
     own = {"Origin": base, "Sec-Fetch-Site": "same-origin"}
     login = server.вход()
-    pass_req = urllib.request.Request(base + "/vhod", data=json.dumps({"t": login.выдать_токен("100000001")}).encode(),
-                                      headers=dict(own, **{"Content-Type": "application/json"}))
-    with urllib.request.urlopen(pass_req, timeout=10) as answer:
-        token = json.loads(answer.read()).get("пропуск")
+    token = login.обменять(login.выдать_токен("100000001"), "127.0.0.1")
     authed = dict(own, Cookie=f"{server.ИМЯ_ПРОПУСКА}={token}")
 
     def page(query=""):

@@ -679,6 +679,30 @@ def case_sizes(base: Path) -> None:
           sum(1 for x in st.lost() if x.get("kind") == "mangled") >= 2)
 
 
+def case_deploy_result_cut(base: Path) -> None:
+    print("── БОЛЬНОЙ: урезанный итог выката хранит тег, sha и итог — откат видит живой выкат ──")
+    st = Stand(base, "deploy-cut")
+    commits = [{"sha": f"{i:040x}"[:12], "тема": "т" * 300} for i in range(150)]
+    data = {"тег": "deploy-proba-000000", "sha": "0123456789ab", "итог": "выкачено", "образы": "app",
+            "sha256": ["ab" * 32], "коммиты": commits}
+    rc, res, err = run_child(emit_body(src=SRC, event="deploy.result", outcome="ok",
+                                       journal="deploy-results", data=data), st.env())
+    lines = st.lines("deploy-results")
+    row = json.loads(lines[0]) if lines else {}
+    kept = row.get("data") or {}
+    check("итог выката: строка ≤ 16384 байт", True, bool(lines) and len(lines[0].encode()) <= 16384)
+    for key in ("тег", "sha", "итог", "образы", "sha256"):
+        check(f"итог выката: поле «{key}» пережило урезание", data[key], kept.get(key))
+    check("итог выката: длинный список коммитов ушёл", None, kept.get("коммиты"))
+    check("итог выката: размер урезанного записан", True, isinstance(kept.get("truncated_bytes"), int))
+    reader = base / "last-live-release.sh"
+    reader.write_text('source "$1"\nlast_live_release\n', encoding="utf-8")
+    p = subprocess.run(["bash", str(reader), str(ROOT / "scripts" / "lib" / "door_stages.sh")],
+                       env=st.env(STACK_IMAGES="app"), capture_output=True, text=True, timeout=30)
+    check("итог выката: откат находит урезанный живой выкат по тегу",
+          f"deploy-proba-000000 0123456789ab sha256:{'ab' * 32}", p.stdout.strip())
+
+
 def case_format(base: Path) -> None:
     print("── формат конверта v1: ключи, время с поясом, разделители по умолчанию ──")
     st = Stand(base, "fmt")
@@ -1134,7 +1158,7 @@ def main() -> int:
     os.chmod(base, 0o755)
     print(f"стенд: {base}; механизм: {LIB}; группа событий: {GROUP_NAME}")
     cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_unwritable, case_short_write, case_never_raises, case_bad_journal_name,
-             case_secrets, case_branch_names, case_train_digests, case_sizes, case_writer_inode, case_format, case_modes, case_other_user,
+             case_secrets, case_branch_names, case_train_digests, case_sizes, case_deploy_result_cut, case_writer_inode, case_format, case_modes, case_other_user,
              case_current_task, case_empty_trailer, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
     try:
         for c in cases:

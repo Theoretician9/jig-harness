@@ -164,14 +164,24 @@ class Частота:
     def __init__(self):
         self.следы: dict[str, deque] = {}
 
-    def можно(self, адрес: str, потолок: int) -> bool:
+    def полно(self, адрес: str, потолок: int) -> bool:
         сейчас = time.time()
-        след = self.следы.setdefault(адрес, deque())
+        # Адрес задаёт заголовок, и каждый запрос может прийти с новым:
+        # отжившие следы уходят, иначе словарь растёт без предела.
+        for ключ in [к for к, с in self.следы.items() if not с or сейчас - с[-1] > 60]:
+            del self.следы[ключ]
+        след = self.следы.get(адрес) or deque()
         while след and сейчас - след[0] > 60:
             след.popleft()
-        if len(след) >= потолок:
+        return len(след) >= потолок
+
+    def отметить(self, адрес: str) -> None:
+        self.следы.setdefault(адрес, deque()).append(time.time())
+
+    def можно(self, адрес: str, потолок: int) -> bool:
+        if self.полно(адрес, потолок):
             return False
-        след.append(сейчас)
+        self.отметить(адрес)
         return True
 
 
@@ -180,6 +190,9 @@ class Частота:
 # Каждый принятый комментарий — пинок агенту: панель не должна стать их насосом.
 COMMENTS_PER_MINUTE = 5
 COMMENT_RATE = Частота()
+# Промахи запасного кода — общим счётом, не по адресу: адрес приходит в
+# заголовке, и новый X-Real-IP на каждую попытку снимал бы потолок подбора.
+ПРОМАХИ_ЗАПАСНОГО = Частота()
 # Знак записи на сессию: сам пропуск в тело запроса не кладём.
 ЗНАКИ: dict[str, str] = {}
 
@@ -368,7 +381,7 @@ class Панель(BaseHTTPRequestHandler):
         """
         источник = (self.headers.get("Origin") or "").strip().lower()
         if источник and источник != "null":
-            if self.headers.get("Host", "").lower() not in источник:
+            if urllib.parse.urlsplit(источник).netloc != self.headers.get("Host", "").lower():
                 записать_в_журнал({"событие": "чужой Origin", "origin": источник,
                                    "адрес": self.адрес})
                 return False
@@ -744,19 +757,23 @@ class Панель(BaseHTTPRequestHandler):
             self.send_header("Location", "/")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self._выдать_пропуск(пропуск)
-        данные = json.dumps({"пропуск": пропуск}, ensure_ascii=False).encode()
+        # Пропуск живёт только в cookie HttpOnly: в теле его прочёл бы любой
+        # скрипт своего источника и журнал прокси.
+        данные = json.dumps({"вошёл": True}, ensure_ascii=False).encode()
         self.send_header("Content-Length", str(len(данные)))
         self.end_headers()
         self.wfile.write(данные)
 
     def _запасной(self, тело: dict):
         """Вход долгим кодом, когда канал молчит: с выдержкой и оглаской."""
-        if not ЧАСТОТА_ВХОДА.можно(self.адрес, ПОПЫТОК_ВХОДА_В_МИНУТУ):
+        if ПРОМАХИ_ЗАПАСНОГО.полно("все", ПОПЫТОК_ВХОДА_В_МИНУТУ) or \
+                not ЧАСТОТА_ВХОДА.можно(self.адрес, ПОПЫТОК_ВХОДА_В_МИНУТУ):
             return self.ответить(429, {"беда": "слишком часто"})
         ответ = вход().войти_запасным(str(тело.get("код", "")), self.адрес)
         записать_в_журнал({"событие": "запасной вход", "адрес": self.адрес,
                            "исход": next(iter(ответ))})
         if ответ.get("беда"):
+            ПРОМАХИ_ЗАПАСНОГО.отметить("все")
             свод = _свод_промахов(self.адрес)
             if свод:
                 сказать_владельцу(свод)

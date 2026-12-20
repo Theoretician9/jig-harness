@@ -120,9 +120,8 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         base = f"http://127.0.0.1:{port}"
         own = {"Origin": base, "Sec-Fetch-Site": "same-origin"}
-        code, body = request(f"{base}/vhod", data={"t": server.вход().выдать_токен(CHAT)}, headers=own)
-        session_pass = json.loads(body).get("пропуск") if code == 200 else None
-        verdict(bool(session_pass), f"условие: вход дал пропуск ({code})")
+        session_pass = server.вход().обменять(server.вход().выдать_токен(CHAT), "127.0.0.1")
+        verdict(bool(session_pass), "условие: вход дал пропуск")
         with_pass = dict(own, Cookie=f"panel={session_pass}")
 
         code, body = request(f"{base}/nastrojki", headers=with_pass)

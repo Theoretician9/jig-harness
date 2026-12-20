@@ -23,6 +23,9 @@ if [ -z "${LOG_DIR:-}" ] || [ -z "${PROJECT_DIR:-}" ]; then
     konf_zagruzit
 fi
 STATE="${SELF_PROMPT_LIVE_STATE:-$LOG_DIR/self-prompt-live.state}"
+# Ответ модели при провале: без него ложную тревогу не проверить. Вопрос о
+# метке сборки — ответ несёт метку, а не ключи.
+LAST="$LOG_DIR/self-prompt-live.last"
 # Ключ сигнала обязан иметь вид <сторож>:<род беды> (alert-task.py), поэтому с двоеточием.
 ALERT_KEY="self-prompt-live:failed"
 
@@ -59,15 +62,20 @@ ask_tool() {
 }
 
 failed=""
+: > "$WORK/last"
 for cls in демон прибор; do
     want=$(label_of "$cls")
     case "$cls" in демон) answer=$(ask_demon) ;; *) answer=$(ask_tool) ;; esac
     if [ -z "$want" ] || ! grep -qiF -- "$want" <<< "$answer"; then
         failed="$failed $cls"
+        flat=$(tr '\n' ' ' <<< "$answer")
+        printf '%s ключ %s класс %s ожидалась «%s» ответ: %s\n' "$(date -Is)" "$KEY" "$cls" "$want" \
+            "${flat:0:300}" >> "$WORK/last"
     fi
 done
 
 if [ -n "$failed" ]; then
+    cp "$WORK/last" "$LAST" 2>/dev/null
     python3 "$ALERT" --key "$ALERT_KEY" --title "Модель не назвала метку личности" \
         --text "Проба по событию (ключ $KEY): метку не назвал класс:$failed. Смена или демон работают без личности." \
         --watcher self-prompt-live </dev/null >/dev/null 2>&1 || true

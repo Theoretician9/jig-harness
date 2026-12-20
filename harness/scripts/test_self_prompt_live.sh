@@ -235,6 +235,10 @@ case_check "Е1: модель метку не назвала — код не 0" 
 case_check "Е2: ключ НЕ записан (состояние прежнее)" "старый-ключ" "$(cat "$STATE" 2>/dev/null)"
 case_check "Е3: ровно один сигнал --key self-prompt-live" "1" \
     "$(grep -v -- '"--resolve"' "$S/signals" | grep -c -- '"self-prompt-live"' | tr -d ' ')"
+# Ответ модели при провале сохранён: без него ложную тревогу не проверить.
+LAST="$S/log/self-prompt-live.last"
+case_check "Е3а: провал сохранил ответ модели и ожидаемую метку по классу демон" "да" \
+    "$(grep -q 'демон' "$LAST" 2>/dev/null && grep -q 'ожидалась' "$LAST" && grep -q 'НЕТ' "$LAST" && echo да || echo нет)"
 : > "$S/signals"
 (cd "$S/empty" && SELF_PROMPT_LIVE_STATE="$STATE" timeout 600 \
     bash "$LIVE" --ключ proba-key-green > "$S/out/live-green.out" 2>&1)

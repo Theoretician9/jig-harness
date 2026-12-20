@@ -81,12 +81,15 @@ print(json.dumps({"задачи": [], "указания": [], "вопросы": 
 PYEOF
 
 # Bot API: getUpdates отдаёт строки файла updates.jsonl от offset; каждый
-# sendMessage — строка в acks.
+# sendMessage — строка в acks, каждая setMessageReaction — message_id в
+# reactions. Квитанция «принял» — реакция на сообщение владельца, текст —
+# только запасной путь при отказе API; стенд, что писал реакцию пустой
+# строкой в acks, судил текст, которого диспетчер больше не шлёт.
 cat > "$T/api.py" <<'PYEOF'
 import json, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-port, updates, acks, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+port, updates, acks, reactions, ready = int(sys.argv[1]), *sys.argv[2:6]
 
 
 def pending(offset):
@@ -114,6 +117,11 @@ class Handler(BaseHTTPRequestHandler):
             if not found:
                 time.sleep(0.5)
             self.reply({"ok": True, "result": found})
+            return
+        if self.path.endswith("/setMessageReaction"):
+            with open(reactions, "a", encoding="utf-8") as fh:
+                fh.write((form.get("message_id") or [""])[0] + "\n")
+            self.reply({"ok": True, "result": True})
             return
         with open(acks, "a", encoding="utf-8") as fh:
             fh.write((form.get("text") or [""])[0].replace("\n", " ") + "\n")
@@ -153,6 +161,16 @@ journal_count() { count "$2" "$1/log/inbox.jsonl"; }
 model_count() { count "$2" "$1/model-calls"; }
 acks_exact() { count -xF "$2" "$1/acks"; }
 acks_starting() { count "^$2" "$1/acks"; }
+# Квитанции на сообщения $2…: реакция на id или запасной текст «принял: …» с меткой $3….
+# Печатает число сообщений с квитанцией.
+receipts() {  # $1 = стенд, дальше пары id:метка
+    local s=$1 pair n=0; shift
+    for pair in "$@"; do
+        grep -qsx "${pair%%:*}" "$s/reactions" || grep -qs "^принял: .*${pair#*:}" "$s/acks" || continue
+        n=$((n + 1))
+    done
+    echo "$n"
+}
 offset_is() { [ "$(cat "$1/log/tg_offset" 2>/dev/null)" = "$2" ]; }
 all_parsed() {  # $1 = стенд, дальше — метки сообщений: каждое разобрано
     local s=$1 n; shift
@@ -169,7 +187,7 @@ start_stand() {  # $1 = имя
     printf '000:СТЕНДОВЫЙ' > "$S/token"   # не-секрет: подставной Bot API стенда
     : > "$S/updates.jsonl"
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-    PROBA_STAND="$T/" python3 "$T/api.py" "$port" "$S/updates.jsonl" "$S/acks" "$S/api.ready" > "$S/api.out" 2>&1 &
+    PROBA_STAND="$T/" python3 "$T/api.py" "$port" "$S/updates.jsonl" "$S/acks" "$S/reactions" "$S/api.ready" > "$S/api.out" 2>&1 &
     PIDS_API+=($!)
     wait_for 10 test -e "$S/api.ready" \
         || { echo "ПРОБА: Bot API стенда $1 не поднялся на порту $port"; cat "$S/api.out"; exit 1; }
@@ -200,6 +218,7 @@ EOF
 show_stand() {
     echo "    --- ответы владельцу ---"
     sed 's/^/    /' "$T/$1/acks" 2>/dev/null | cut -c1-160
+    echo "    реакции на: $(tr '\n' ' ' < "$T/$1/reactions" 2>/dev/null)"
     echo "    --- журнал канала (хвост) ---"
     tail -8 "$T/$1/log/tg-dispatcher.log" 2>/dev/null | cut -c1-160 | sed 's/^/    /'
     echo "    --- вывод диспетчера и разбора (хвост) ---"
@@ -228,9 +247,10 @@ case_check "а) все три в истории inbox.jsonl" "1 1 1" \
 case_check "а) пауза на месте" да "$(yes_no test -e "$S/panel/пауза.json")"
 case_check "б) каждый текст разобран в карту ровно раз" "1 1 1" \
     "$(model_count "$S" заметка-1) $(model_count "$S" заметка-2) $(model_count "$S" заметка-3)"
-case_check "в) БОЛЬНОЙ СЛУЧАЙ: на пачку из трёх — один ответ про очередь, сверх трёх «принял»" "1 из 4" \
-    "$(acks_exact "$S" "$BATCH_ACK") из $(count . "$S/acks")"
-case_check "в) каждое сообщение паузы получило своё «принял: …» (указание 03.11.2026)" 3 "$(acks_starting "$S" 'принял:')"
+case_check "в) БОЛЬНОЙ СЛУЧАЙ: на пачку из трёх — один ответ про очередь, сверх квитанций текстов нет" "1 из 1" \
+    "$(acks_exact "$S" "$BATCH_ACK") из $(( $(count . "$S/acks") - $(acks_starting "$S" 'принял:') ))"
+case_check "в) каждое сообщение паузы получило свою квитанцию (указание 03.11.2026)" 3 \
+    "$(receipts "$S" 201:заметка-1 202:заметка-2 203:заметка-3)"
 case_check "в) ни одного «Стоит пауза — я стою…»" 0 "$(acks_starting "$S" 'Стоит пауза')"
 case_check "д) в сессию ничего не передано (send-keys не звался)" 0 \
     "$(count '^send-keys' "$S/tmux-calls")"
@@ -290,7 +310,7 @@ start_stand free; S="$T/free"
 say_owner "$S" 301 "почини импорт клиентов, заметка-9"
 delivered() { grep -qs '^send-keys .* -l -- Владелец написал: почини импорт клиентов' "$1/tmux-calls"; }
 case_check "е) толчок в сессию со словами владельца" да "$(yes_no wait_for "$WAIT_S" delivered "$S")"
-case_check "е) владелец получил «принял: …»" 1 "$(acks_exact "$S" "принял: почини импорт клиентов, заметка-9")"
+case_check "е) владелец получил квитанцию на своё сообщение" 1 "$(receipts "$S" 301:заметка-9)"
 case_check "е) ответа паузы нет" 0 "$(acks_exact "$S" "$BATCH_ACK")"
 case_check "е) сообщение разобрано в карту" да "$(yes_no wait_for "$WAIT_S" all_parsed "$S" заметка-9)"
 [ "$CASES_FAILED" != "$F0" ] && show_stand free

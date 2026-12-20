@@ -34,6 +34,7 @@ alert-task из сессии claude отвечает 6 (его родослов�
 from __future__ import annotations
 
 import datetime
+import gzip
 import hashlib
 import json
 import os
@@ -357,7 +358,7 @@ def case_classifier(tmp: Path) -> None:
           classify(tmp / "a", "почему не работает"))
     check("«почему панель пустая» (только маркер «почему») → напоминание", "напоминание",
           classify(tmp / "b", "почему панель пустая"))
-    check("«где отчёт» → напоминание", "напоминание", classify(tmp / "c", "где отчёт"))
+    check("«а где отчёт» → напоминание", "напоминание", classify(tmp / "c", "а где отчёт"))
     check("«давай сделаем экспорт отчётов» → идея", "идея",
           classify(tmp / "d", "давай сделаем экспорт отчётов"))
     check("«Да» → прочее", "прочее", classify(tmp / "e", "Да"))
@@ -677,13 +678,110 @@ def case_named_inbox(tmp: Path) -> None:
     os.utime(named, (IN_CURRENT + 60, IN_CURRENT + 60))
     rc, data, why = st.show()
     check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
-    check("оба сообщения в текущем окне: числовое и vlad-728", 2,
+    check("пересланное vlad-728 — не слово владельца: в текущем окне одно сообщение", 1,
           counts(data, "autonomy", "сейчас").get("сообщения"))
+    check("идея из пересланного не засчитана", 0, counts(data, "attention", "сейчас").get("идеи"))
+
+
+def case_token_archive(tmp: Path) -> None:
+    print("── 19. токены месяца, ушедшего в archive/.gz, видны окну ──")
+    # Находка sample-11 13.12: сжатие перенесло tokens-<месяц>.jsonl в
+    # archive/…jsonl.gz, на месте остался пустой файл — прошлое окно потеряло 3 дня.
+    st = Stand(tmp)
+    st.tokens(IN_PAST, 100, 900)
+    month = datetime.date.fromtimestamp(IN_PAST).strftime("%Y-%m")
+    live = st.log / f"tokens-{month}.jsonl"
+    (st.log / "archive").mkdir()
+    (st.log / "archive" / f"tokens-{month}-20261209-0302.jsonl.gz").write_bytes(gzip.compress(live.read_bytes()))
+    live.write_text("", encoding="utf-8")
+    st.tokens(END - 2 * DAY, 3, 4)
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("прошлое окно: 1000 токенов из архива месяца", 1000,
+          counts(data, "efficiency", "прошлое").get("токены"))
+    check("текущее окно: 7 — архив не удваивает живой журнал", 7,
+          counts(data, "efficiency", "сейчас").get("токены"))
+
+
+def commit_mechanisms(st: "Stand", entries: int, moment: float) -> None:
+    """Коммит реестра механизмов стенда с entries записями и датой moment."""
+    path = st.project / "harness" / "config" / "mechanisms.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"- файл: m{i}\n" for i in range(entries)), encoding="utf-8")
+    stamp = f"{int(moment)} +0500"
+    env = {**os.environ, "GIT_AUTHOR_NAME": "stand", "GIT_AUTHOR_EMAIL": "stand@stand",
+           "GIT_COMMITTER_NAME": "stand", "GIT_COMMITTER_EMAIL": "stand@stand",
+           "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+    git = ["git", "-C", str(st.project)]
+    subprocess.run([*git, "add", "-A"], env=env, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "реестр стенда"], env=env, check=True, capture_output=True)
+
+
+def case_creation_first_window(tmp: Path) -> None:
+    print("── 20. реестр родился внутри окна — его прирост не судится ──")
+    # Находка sample-27 01.12: до края прошлого окна коммита нет, mechanisms_at
+    # давал 0, и прошлое окно засчитало весь реестр (665) «созданным».
+    st = Stand(tmp / "born")
+    subprocess.run(["git", "init", "-q", str(st.project)], check=True, capture_output=True)
+    commit_mechanisms(st, 10, IN_PAST)
+    commit_mechanisms(st, 16, IN_CURRENT)
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("прошлое окно созидательности null — базы нет", None,
+          sensor(data, "creation").get("прошлое", "нет поля"))
+    check("вердикт созидательности null", None, sensor(data, "creation").get("вердикт", "нет поля"))
+    old = Stand(tmp / "old")
+    subprocess.run(["git", "init", "-q", str(old.project)], check=True, capture_output=True)
+    commit_mechanisms(old, 10, END - 30 * DAY)
+    commit_mechanisms(old, 16, IN_PAST)
+    commit_mechanisms(old, 20, IN_CURRENT)
+    rc, data, why = old.show()
+    check("реестр старше окон: создано прошлое 6, сейчас 4", [6, 4],
+          [counts(data, "creation", w).get("создано") for w in ("прошлое", "сейчас")])
+
+
+def case_attention_false_reminders(tmp: Path) -> None:
+    print("── 21. ложные напоминания: голое «где», идея со словом работы, письмо сети ──")
+    # Находка sample-27 10.12: 9 из 52 «напоминаний» окна ложные.
+    check("«где контакты встроить» — постановка задачи, не напоминание", True,
+          classify(tmp / "a", "где контакты встроить") != "напоминание")
+    check("«а где ролики» → напоминание", "напоминание", classify(tmp / "b", "а где ролики"))
+    check("«почему бы не так, надо переделать меню» — слово работы вне маркера напоминания → идея",
+          "идея", classify(tmp / "c", "почему бы не так, надо переделать меню"))
+    check("«почему не работает» — «не работает» внутри напоминания идеей не делает",
+          "напоминание", classify(tmp / "d", "почему не работает"))
+    st = Stand(tmp / "e")
+    st.message(IN_CURRENT, "письмо от sample-27\nпочему пусто")
+    rc, data, why = st.show()
+    check("письмо сети — не слово владельца: сообщений 0", 0,
+          counts(data, "autonomy", "сейчас").get("сообщения"))
+
+
+def with_field(block: str, line: str) -> str:
+    return block.replace("        owner_testable:", f"        {line}\n        owner_testable:", 1)
+
+
+def case_weeding_not_closed(tmp: Path) -> None:
+    print("── 22. прополка карты (closed_reason, дубль_из) — не закрытие работы ──")
+    # Находка sample-11 05.12: неделя прополки дала 636 «закрытых» против
+    # 169, и знаменатель автономности мерил уборку карты, а не работу.
+    tasks = (task_block("hr.real-work", "test", tested_at=iso_of(IN_CURRENT))
+             + with_field(task_block("hr.weed-reason", "test", tested_at=iso_of(IN_CURRENT)),
+                          'closed_reason: "дубль"')
+             + with_field(task_block("hr.weed-dup", "test", tested_at=iso_of(IN_CURRENT)),
+                          "дубль_из: hr.other"))
+    st = Stand(tmp, tasks=tasks)
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("закрыто в текущем окне 1 — прополка не в счёте", 1,
+          counts(data, "autonomy", "сейчас").get("закрыто"))
 
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
          case_record_once, case_worse, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
-         case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox)
+         case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox,
+         case_token_archive, case_creation_first_window, case_attention_false_reminders,
+         case_weeding_not_closed)
 
 
 # ── стенд не протёк ────────────────────────────────────────────────────────

@@ -240,8 +240,7 @@ class Panel:
         self.base = f"http://127.0.0.1:{port}"
         own = {"Origin": self.base, "Sec-Fetch-Site": "same-origin"}
         token = self.server.вход().выдать_токен(CHAT)
-        code, body = request(f"{self.base}/vhod", data={"t": token}, headers=own)
-        ticket = json.loads(body).get("пропуск") if code == 200 else None
+        ticket = self.server.вход().обменять(token, "127.0.0.1")
         self.headers = dict(own, Cookie=f"panel={ticket}")
         self.ready = bool(ticket)
         code, body = request(f"{self.base}/nastrojki", headers=self.headers)

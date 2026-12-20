@@ -38,6 +38,10 @@ GREEN_MARKS = ("ок", "флейк")
 # Вердикт — строка с отступом РОВНО в два пробела: вложенный вывод пробы с тем
 # же словом глубже и вердиктом ворот не является.
 VERDICT = re.compile(r"^  (ок|ПЛОХО|флейк|карантин) · (.+?)(?: \(код | — |$)")
+# Имя проверки само бывает с « — » («тень моста — поезд пишет…»): разделитель хвоста
+# вердикта его срезал, и карточка несла имя, которого `gates.sh --только` не знает.
+# Поэтому объявленные имена gates.sh сверяются первыми, длинные раньше коротких.
+DECLARED = re.compile(r'^\s*(?:[A-Z_]+=\S+\s+)*проверка\s+"([^"$`]+)"', re.M)
 SUSPECTS_SHOWN = 5
 
 
@@ -50,7 +54,15 @@ def key_of(name: str) -> str:
     return "master-red:" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:12]
 
 
-def parse_verdicts(text: str) -> dict:
+def declared_names(project: Path) -> list:
+    try:
+        text = (project / "scripts" / "gates.sh").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return sorted(set(DECLARED.findall(text)), key=len, reverse=True)
+
+
+def parse_verdicts(text: str, names: list = ()) -> dict:
     """Одна функция разбора вердиктов; карантинные красные вычитаются из красных."""
     found = {"красные": [], "зелёные": [], "карантин": []}
     for line in text.splitlines():
@@ -58,6 +70,9 @@ def parse_verdicts(text: str) -> dict:
         if not match:
             continue
         mark, name = match.groups()
+        rest = line[match.start(2):]
+        name = next((n for n in names if rest == n or rest.startswith((n + " — ", n + " (код "))),
+                    name)
         group = ("зелёные" if mark in GREEN_MARKS
                  else "карантин" if mark == "карантин" else "красные")
         if name not in found[group]:
@@ -237,13 +252,15 @@ def resolve_greens(writer: Writer, greens: list, reds: list, rows: list, open_ke
     return count
 
 
-def read_verdicts(path: str) -> dict:
-    return parse_verdicts(Path(path).read_text(encoding="utf-8", errors="replace"))
+def read_verdicts(path: str, names: list) -> dict:
+    return parse_verdicts(Path(path).read_text(encoding="utf-8", errors="replace"), names)
 
 
 def run(args: argparse.Namespace) -> int:
-    main_verdicts = read_verdicts(args.journal)
-    live = read_verdicts(args.live_journal) if args.live_journal else None
+    writer = Writer(args.source, args.sha, args.clean == "true")
+    names = declared_names(writer.project)
+    main_verdicts = read_verdicts(args.journal, names)
+    live = read_verdicts(args.live_journal, names) if args.live_journal else None
     if not (main_verdicts["красные"] or main_verdicts["зелёные"] or main_verdicts["карантин"]):
         print(f"стоп-линия: в {args.journal} нет ни одной строки вердикта — разбор немой",
               file=sys.stderr)
@@ -253,7 +270,6 @@ def run(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     live = live or {"красные": [], "зелёные": []}
-    writer = Writer(args.source, args.sha, args.clean == "true")
     reds = main_verdicts["красные"] + [n for n in live["красные"] if n not in main_verdicts["красные"]]
     greens = main_verdicts["зелёные"] + live["зелёные"]
     live_names = set(live["красные"]) | set(live["зелёные"])

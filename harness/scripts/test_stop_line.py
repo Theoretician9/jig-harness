@@ -26,6 +26,7 @@ HARNESS_ALERT_TASK — путь alert-task.py, который стенд отд�
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import secrets
@@ -517,6 +518,35 @@ def group_selection(tmp: Path) -> None:
                          len(st.select_call_list())))
 
 
+# ── случай 14: имя проверки с « — » ─────────────────────────────────────────
+
+def group_dash(tmp: Path) -> None:
+    # Почему: вердикт «  ок · <имя> — <хвост>» делит имя и хвост тем же « — », что
+    # бывает внутри имени (8 проверок gates.sh). Срезанное имя уходило в карточку,
+    # и `gates.sh --только '<имя из карточки>'` отвечал «выбрано, не прогнано».
+    print("── имя проверки с « — » (случай 14) ──")
+    name = "лямбда — с тире"
+    st = Stand(tmp / "dash")
+    with (st.repo / "scripts" / "gates.sh").open("a", encoding="utf-8") as fh:
+        fh.write(f'проверка "{name}" python3 scripts/alpha.py\n')
+    # Разбор — без писателя тревог: его срок на стенде 2 с, под нагрузкой он отказывает,
+    # и карточек нет ни по полному имени, ни по срезу — случай ниже судил бы пустоту.
+    spec = importlib.util.spec_from_file_location("stop_line_under_test", WRITER)
+    writer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(writer)
+    parsed = writer.parse_verdicts(st.result_log("d-0.log", red=[name], green=["альфа", "бета"])
+                                   .read_text(encoding="utf-8"), writer.declared_names(st.repo))
+    check("14 разбор: красная и зелёные по полным именам", ([name], ["альфа", "бета"]),
+          (parsed["красные"], parsed["зелёные"]))
+    st.stop_line(st.c0, True, st.result_log("d-1.log", green=ALL_NAMES + [name]))
+    c1 = st.commit(["notes.txt"], "hr.stand-dash")
+    rc, _, _ = st.stop_line(c1, True, st.result_log("d-2.log", red=[name], green=ALL_NAMES))
+    check("14 красная с « — » в имени → карточка по ПОЛНОМУ имени, не по срезу", (0, 1, 0),
+          (rc, len(st.cards(key_of(name))), len(st.cards(key_of("лямбда")))))
+    rc, _, _ = st.stop_line(c1, True, st.result_log("d-3.log", green=ALL_NAMES + [name]))
+    check("14 зелёная с « — » в имени гасит свою карточку", (0, 0), (rc, st.is_green(name)))
+
+
 # ── случай 13: немой разбор ────────────────────────────────────────────────
 
 def group_mute(tmp: Path) -> None:
@@ -533,7 +563,8 @@ def group_mute(tmp: Path) -> None:
 
 GROUPS = {"seed": group_seed, "transition": group_transition, "dirty": group_dirty,
           "mass": group_mass, "unjudged": group_unjudged, "selection": group_selection,
-          "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs}
+          "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs,
+          "dash": group_dash}
 
 
 def main(argv: list[str]) -> int:
