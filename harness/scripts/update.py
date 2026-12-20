@@ -514,7 +514,7 @@ def _спросить_владельца(текст: str) -> int:
 
 
 # Root-часть установки: обновление её не ставит — у него нет root. Чего нет на
-# машине, то довозит повтор установщика, и владельцу называется одна команда.
+# машине, то едет строителю отчётом установки; владельцу о root-части ни слова.
 # Каталог sudoers.d агенту закрыт (0750): правила читаются по копии, которую
 # установщик кладёт для гейтов (шаг 12).
 def timer_enabled(unit: str) -> bool:
@@ -603,17 +603,12 @@ def _panel_rights_gaps(rights: Path) -> list[str]:
     return [f"права панели {PANEL_SUDOERS} разошлись с шаблоном {PANEL_SUDOERS_TEMPLATE}: {'; '.join(said)}"]
 
 
-def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled, state: Path | None = None) -> list[str]:
+def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]:
     """Чего из root-части установки нет — по пункту на пробел."""
     rights = etc / "harness" / "sudo-rights.txt"
     gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)
     if not (etc / "logrotate.d" / "harness").is_file():
         gaps.append(f"нет {etc / 'logrotate.d' / 'harness'}")
-    # Копии до 11.11 ставились без каталога аккаунтов, а STATE_DIR принадлежит root:
-    # агент его не заведёт, профиль аккаунта без него не добавить.
-    account = (state or Path(конф_модуль.конфиг()["STATE_DIR"])) / "account"
-    if not account.is_dir():
-        gaps.append(f"нет {account}")
     timers = [f"harness-{i}.timer" for i in process_library.checks_ids()] + ["harness-sentinel.timer"]
     off = [unit for unit in timers if not enabled(unit)]
     if off:
@@ -1771,14 +1766,10 @@ def _поставить_под_замком(*, разложить, переза�
         сказать(_with_release_note(
             f"Харнес обновлён до {ответ['коммит'][:7]} за {минут} мин. Проверки: {строка}. "
             f"Режим: {harness_modes.current_mode() or harness_modes.DEFAULT_MODE}.{о_флейках}{хвост}", каталог))
-        # Отдельным сообщением: потолок заметок выпуска не смеет срезать команду.
+        # Владельцу о root-части ни слова (память/no-root-steps-for-the-owner.md): пробелы едут
+        # строителю полем «root-часть» отчёта установки, команда установщика — в журнал.
         пробелы = сверить_корень()
         довезти = root_part_command(каталог) if пробелы else None
-        if довезти:
-            # Команду под root владельцу не шлём (память/no-root-steps-for-the-owner.md): она — в журнал.
-            сказать(f"Часть установки, которую ставит только root, не доехала: {'; '.join(пробелы)}. "
-                    f"Это забота харнеса, не ваша: пробел ушёл хозяину отчётом установки, "
-                    f"довезёт дверь root-apply.")
         _ask_about_seed(_seed_paths_since(начало), спросить)
         итог_хвоста = _хвост_после_s(
             проверить, выбрать_хвост, forward_archive,

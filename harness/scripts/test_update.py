@@ -2111,17 +2111,13 @@ def case_root_part() -> None:
         troubles = []
         if not timer_ids:
             return ["список таймеров службы проверок пуст — судить нечем"]
-        # Копия до 11.11: каталога аккаунтов в STATE_DIR стенда нет — сверка, читая
-        # STATE_DIR из конфига, называет его; дальше стенд полный.
+        # Копия до 11.11 жила без $STATE_DIR/account. Каталог аккаунтов теперь
+        # выбирает и заводит писатель — root-части он больше не пробел.
         account = STAND / "state" / "account"
         if account.exists():
             return [f"стенд: {account} уже есть — копию старого образца не собрать"]
-        gaps = обновление.root_part_gaps(etc=root_stand(), enabled=lambda unit: True)
-        if gaps != [f"нет {account}"]:
-            troubles.append(f"нет каталога аккаунтов: ждали [«нет {account}»], вышло {gaps!r}")
-        account.mkdir(parents=True)
         if обновление.root_part_gaps(etc=root_stand(), enabled=lambda unit: True) != []:
-            troubles.append("всё на месте, а пробелы названы")
+            troubles.append(f"всё на месте (без {account}), а пробелы названы")
         for name, stand, needle in (
                 ("нет копии прав", root_stand(rights=False), "sudo-rights.txt"),
                 ("нет правил агента", root_stand(agent_rules=False), "sudoers.d/harness-agent-"),
@@ -2138,7 +2134,7 @@ def case_root_part() -> None:
         if not set(timers) <= set(asked):
             troubles.append(f"спрошены не все таймеры: {sorted(set(timers) - set(asked))}")
         return troubles
-    root_case("R1 root-часть: всё на месте — тишина; каждый пробел (права, копия прав, logrotate, таймер, каталог аккаунтов) назван", case_root_gaps)
+    root_case("R1 root-часть: всё на месте — тишина (каталог аккаунтов не судится); каждый пробел (права, копия прав, logrotate, таймер) назван", case_root_gaps)
 
     # БОЛЬНОЙ СЛУЧАЙ (копия харнеса, 10.11.2026, Г5б): в копии прав был
     # harness-agent-readonly, но не было права на restart harness-sentinel.timer —
@@ -2223,14 +2219,24 @@ def case_root_part() -> None:
 
     команда = f"sudo bash {обновление.пакет()}/USTANOVIT.sh --resume"
     р = постановка(Counter(), Counter(), сверить_корень=lambda: ["нет /etc/logrotate.d/harness"])
-    # Владельцу команд под root не шлём (память/no-root-steps-for-the-owner.md): пробел едет
-    # хозяину отчётом установки, команда — только в журнал обновления.
-    if (р["итог"].get("поставлено") is True and "sudo" not in р["сказано"]
-            and р["итог"].get("довезти") == команда and "logrotate.d/harness" in р["сказано"]
-            and "root-apply" in р["сказано"]):
-        путь_ок("R3 root-часть не доехала: владельцу — чего нет и что довезёт дверь, без sudo")
+    # Владельцу о root-части ни строки (память/no-root-steps-for-the-owner.md): пробел едет
+    # строителю отчётом установки, команда — только в журнал обновления.
+    отчёты = []
+    послать_было = обновление._послать_находку
+    обновление._послать_находку = lambda текст, *_: отчёты.append(текст) or ""
+    try:
+        обновление._report_install(р["итог"], "0" * 40, р["сказано"].split(" | "), 1)
+    finally:
+        обновление._послать_находку = послать_было
+    сказано_о_корне = [слово for слово in ("root-apply", "sudo", "root-часть", "logrotate")
+                       if слово in р["сказано"]]
+    if (р["итог"].get("поставлено") is True and not сказано_о_корне
+            and р["итог"].get("довезти") == команда
+            and len(отчёты) == 1 and "нет /etc/logrotate.d/harness" in отчёты[0].split("## Сказано владельцу")[0]):
+        путь_ок("R3 root-часть не доехала: владельцу ни строки, пробел — в отчёте установки строителю")
     else:
-        путь_плохо(f"R3 root-часть не доехала: {р['итог']} · {р['сказано'][-300:]!r}")
+        путь_плохо(f"R3 root-часть не доехала: владельцу о ней {сказано_о_корне} · отчётов {len(отчёты)} · "
+                   f"{р['итог'].get('довезти')!r} · {р['сказано'][-300:]!r}")
     р = постановка(Counter(), Counter(), сверить_корень=lambda: [])
     if р["итог"].get("поставлено") is True and "USTANOVIT" not in р["сказано"] and not р["итог"].get("довезти"):
         путь_ок("R4 root-часть на месте: об установщике ни слова")

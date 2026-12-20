@@ -2593,7 +2593,8 @@
     - 's/^    seeded = \[p for p in removed if p in journal.seed_paths\]$/    seeded = removed/'
     - 's/^        хвост += _removed_words(forward_archive) + версия_беда$/        хвост += версия_беда/'
     - 's@^    if off:$@    if False:@'
-    - 's@^        if довезти:$@        if False:@'
+    - 's@^    timers = \[f"harness-{i}.timer" for i in process_library.checks_ids()\] + \["harness-sentinel.timer"\]$@    gaps.append("нет каталога аккаунтов")\n&@'
+    - 's@^        довезти = root_part_command(каталог) if пробелы else None$@&\n        сказать(f"Часть установки, которую ставит только root, не доехала: {пробелы}, довезёт дверь root-apply.")@'
     - 's@^            if итог.get("довезти"):$@            if False:@'
     - 's@if not _ворота_в_журнал(журнал, предел_ворот(), только):@if not _ворота_в_журнал(журнал, 1800, только):@'
     - 's@^        except OSError as беда:$@        except ValueError as беда:@'
@@ -2658,7 +2659,8 @@
     - '«Убрал по истории пакета» по всем «снят», без пометки журнала — снятое по описи сосчитано историей (UZ7)'
     - 'владельцу не сказано, что убрано по истории и по описи (UZ7)'
     - 'R1 root-часть: выключенный таймер не назван пробелом'
-    - 'R3 root-часть не доехала, а владельцу команда установщика не названа'
+    - 'R1 root-часть: каталог аккаунтов снова судится пробелом root-части'
+    - 'R3 root-часть не доехала, а владельцу о ней сказано (root-apply)'
     - 'R5 root-часть: --поставить не печатает команду установщика'
     - 'V3 предел ворот обновления снова зашит, ключ UPDATE_GATES_TIMEOUT_SEC не действует'
     - 'V2 беда записи версии роняет постановку, владелец не извещён'
@@ -14059,11 +14061,9 @@
     мутация:
     - 's@("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders")@("/usr/local/lib/harness/tmp-sweep-holders",)@'
     - 's@ if doorless else \[\])@ if False else [])@'
-    - 's@    if not account.is_dir():@    if False:@'
     мутация_случай:
     - 'обновление не называет пропавшую дверь среза — Г'
     - 'обновление не называет ни одной пропавшей двери — Г'
-    - 'обновление молчит о пропавшем каталоге аккаунтов — Д2'
   scripts/test_devmap_selfheal_installer_commit.sh:
     механизм: ${STARTER_DIR}/harness/config/harness.conf
     доказательство: bash scripts/test_devmap_selfheal_installer_commit.sh

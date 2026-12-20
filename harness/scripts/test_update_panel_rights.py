@@ -65,7 +65,7 @@ def panel_gaps(panel_text) -> list:
     if panel_text is not None:
         text += f"# файл: {PANEL_FILE}\n{panel_text}"
     (etc / "harness" / "sudo-rights.txt").write_text(text, encoding="utf-8")
-    gaps = update.root_part_gaps(etc=etc, enabled=lambda unit: True, state=stand / "state")
+    gaps = update.root_part_gaps(etc=etc, enabled=lambda unit: True)
     return [g for g in gaps if "панел" in g]
 
 
