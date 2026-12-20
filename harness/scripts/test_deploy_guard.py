@@ -54,34 +54,19 @@ def стендовый_install(двор: pathlib.Path, проект: pathlib.Pat
     return свой
 
 
-def ничей_uid() -> int:
-    """uid, которому не принадлежит ни один процесс машины."""
-    занятые = set()
-    for p in pathlib.Path("/proc").iterdir():
-        try:
-            if p.name.isdigit():
-                занятые.add(p.stat().st_uid)
-        except OSError:
-            continue
-    uid = 60000
-    while uid in занятые:
-        uid += 1
-    return uid
-
-
 def ворота(двор: pathlib.Path) -> tuple[int, str]:
     """(код, ответ) ворот. Код судится вместе со словом: незнакомый ключ
     отвечает rc 2, и проба, судившая одно слово, принимала отказ разбора за
     «не блокирует»."""
-    # Случаи судят ЛОК, поэтому занятость процессами машины отрезана: «свой» uid —
-    # ничей, дерево проекта — пустой каталог двора, /proc для подсчёта смен —
+    # Случаи судят ЛОК, поэтому занятость процессами машины отрезана по владению:
+    # дерево проекта — пустой каталог двора, продукта нет, /proc для подсчёта смен —
     # пустой. DEPLOY_BUSY_MIN_SEC=0: помеха ниже, созданная самой пробой, видна
     # сразу — без отреза она и краснит случаи о локе.
     пусто = двор / "пусто"
     пусто.mkdir(exist_ok=True)
     среда = dict(os.environ, HARNESS_LOG_DIR=str(двор), HARNESS_CONF=str(стендовый_конфиг(двор)),
                  HARNESS_INSTALL_CONF=str(стендовый_install(двор, пусто)),
-                 HARNESS_OWN_UID=str(ничей_uid()), AGENT_PROC_ROOT=str(пусто),
+                 AGENT_PROC_ROOT=str(пусто),
                  DEPLOY_BUSY_MIN_SEC="0")
     # Действие — выкат: занятость судит только его (пуш стек не перезапускает).
     готово = subprocess.run([sys.executable, str(ПРИБОР), "--действие", "deploy"],
@@ -143,6 +128,12 @@ with tempfile.TemporaryDirectory() as врем:
     # протухшим. Условие создаётся здесь: /proc/uptime отвечает как lxcfs.
     import importlib.util
     os.environ["HARNESS_LOG_DIR"] = str(двор)
+    # Работа — в дереве проекта стенда: занятость судится по владению, и прогон
+    # вне нашего дерева занятостью не был бы при любом времени.
+    дерево_lxc = двор / "проект-lxc"
+    дерево_lxc.mkdir()
+    os.environ["HARNESS_INSTALL_CONF"] = str(стендовый_install(двор, дерево_lxc))
+    os.environ["HARNESS_CONF"] = str(стендовый_конфиг(двор))
     spec = importlib.util.spec_from_file_location("ворота_под_пробой", ПРИБОР)
     прибор = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(прибор)
@@ -153,7 +144,7 @@ with tempfile.TemporaryDirectory() as врем:
 
     # Та же подмена у долгих работ: возраст выходил отрицательным, и долгий
     # прогон под LXC занятостью не считался. Работа своя, с именем pytest.
-    работа = subprocess.Popen(["bash", "-c", "exec -a pytest sleep 60"], cwd=str(КОРЕНЬ),
+    работа = subprocess.Popen(["bash", "-c", "exec -a pytest sleep 60"], cwd=str(дерево_lxc),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.3)
     прибор.ДОЛГО_СЕК = 0

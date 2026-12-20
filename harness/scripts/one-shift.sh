@@ -4,7 +4,9 @@
 # agent_processes.py) не лишняя: ей сигналов не шлётся и в счёт она не идёт.
 # Юнит harness-agent (KillMode=control-group): сигнал MainPID или серверу tmux
 # юнита снесёт всю группу вместе с живой сменой, поэтому им не шлётся ничего,
-# даже kill -0. Учёт процессов — в scripts/lib/agent_processes.py.
+# даже kill -0. MainPID 0 (агента поднял сторож, не юнит): смену держит агент
+# в панели главной tmux-сессии (ключ TMUX_SESSION), прочие сменные — лишние.
+# Учёт процессов — в scripts/lib/agent_processes.py.
 # Использование: one-shift.sh [--dry-run] [--grace N]
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,13 +45,21 @@ if [ "$count" -le 1 ]; then
     exit 0
 fi
 if [ "${mainpid:-0}" -le 0 ]; then
-    echo "MainPID юнита harness-agent = 0: агент поднят не юнитом (сторожем через cron) — какую смену оставить, не угадываю; сменные агенты:${mains% }; закрыть лишнюю руками: $(for p in $mains; do printf 'kill -TERM %s; ' "$p"; done)" >&2
-    exit 1
-fi
-n_unit=$(wc -w <<<"$unit")
-if [ "$n_unit" -ne 1 ]; then
-    echo "отказ: агентов юнита (потомков MainPID $mainpid) $n_unit, а нужен ровно один; какую смену оставить — неизвестно" >&2
-    exit 1
+    main_tmux="$(lib main-tmux)"
+    unit=" $(lib main-tmux-agent) "
+    n_main=$(wc -w <<<"$unit")
+    if [ "$n_main" -ne 1 ]; then
+        echo "MainPID юнита harness-agent = 0: агент поднят не юнитом (сторожем через cron), а сменных агентов в панели главной tmux-сессии «$main_tmux» $n_main — какую смену оставить, не угадываю; сменные агенты:${mains% }; закрыть лишнюю руками: $(for p in $mains; do printf 'kill -TERM %s; ' "$p"; done)" >&2
+        exit 1
+    fi
+    kept="агента главной tmux-сессии «$main_tmux»:${unit% }"
+else
+    n_unit=$(wc -w <<<"$unit")
+    if [ "$n_unit" -ne 1 ]; then
+        echo "отказ: агентов юнита (потомков MainPID $mainpid) $n_unit, а нужен ровно один; какую смену оставить — неизвестно" >&2
+        exit 1
+    fi
+    kept="агента юнита$unit(MainPID $mainpid)"
 fi
 
 extra=()
@@ -57,7 +67,8 @@ for pid in $mains; do
     case "$unit" in *" $pid "*) continue ;; esac
     extra+=("$pid")
 done
-echo "оставляю агента юнита$unit(MainPID $mainpid); лишние: ${extra[*]}"
+echo "оставляю $kept; лишние: ${extra[*]}"
+lib describe "${extra[@]}"
 [ "$dry" -eq 1 ] && { echo "--dry-run: сигналов не шлю"; exit 0; }
 
 alive() { [ -d "$PROC_ROOT/$1" ]; }

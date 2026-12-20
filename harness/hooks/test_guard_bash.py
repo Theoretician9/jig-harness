@@ -696,6 +696,12 @@ GATE_CASES = [
     (0, "ворота заняты: deploy.sh --selftest-dump — самотест, проходит", "bash scripts/deploy.sh --selftest-dump", True),
     (2, "ворота заняты: --план и выкат в одной строке — выкат отменён", "./scripts/deploy.sh --план && ./scripts/deploy.sh", True),
     (2, "ворота заняты: --планы — не ключ плана, отменён", "./scripts/deploy.sh --планы", True),
+    # С9-B (CF 29.11 п. 3): у самой проверки ворот нет и стек она не трогает (deploy.sh:38).
+    (0, "С9-B: ворота заняты: deploy.sh --проверка ничего не выкатывает — проходит", "./scripts/deploy.sh --проверка", True),
+    (0, "С9-B: ворота заняты: deploy.sh --проверка --ветка x — проходит", "bash scripts/deploy.sh --проверка --ветка c9", True),
+    (2, "С9-B: ворота заняты: --проверка и выкат в одной строке — выкат отменён",
+     "./scripts/deploy.sh --проверка && ./scripts/deploy.sh", True),
+    (2, "С9-B: ворота заняты: --проверки — не ключ проверки, отменён", "./scripts/deploy.sh --проверки", True),
 ]
 
 FAKE_GUARD_BUSY = (
@@ -3352,6 +3358,58 @@ def check_push_subject_hook() -> tuple[int, int]:
     return bad, paths
 
 
+# ── С9-B: «--силой» звена deploy.sh доходит до ворот (sample-34-deploy-force-not-passed-by-hook) ──
+# Отказ хука советовал «--силой», а хук звал ворота без него: путь был мёртв. Довод
+# берётся ТОЛЬКО из звена самого deploy.sh: «deploy.sh; echo --силой» его не даёт.
+def check_deploy_force_hook() -> tuple[int, int]:
+    bad = paths = 0
+    with tempfile.TemporaryDirectory(prefix="проба-сторож-силой-") as tmp:
+        root = pathlib.Path(tmp).resolve()
+        proj = root / "proj"
+        (proj / "scripts").mkdir(parents=True)
+        (proj / "scripts" / "deploy_guard.py").write_text(FAKE_GUARD_ARGV, encoding="utf-8")
+        argv_log = proj / "scripts" / "argv.jsonl"
+        conf = root / "install.conf"
+        conf.write_text(f'PROJECT_DIR="{proj}"\nLOG_DIR="{root}/log"\nAUTONOMY="semi"\n', encoding="utf-8")
+        env = dict(os.environ, HARNESS_INSTALL_CONF=str(conf), HARNESS_GUARD_NOLOG="1")
+        for name, cmd, want in (
+                ("С9-B БОЛЬНОЙ: ./scripts/deploy.sh --силой — довод дошёл до ворот", "./scripts/deploy.sh --силой", True),
+                ("С9-B: bash scripts/deploy.sh --ветка x --силой — дошёл", "bash scripts/deploy.sh --ветка c9 --силой", True),
+                ("С9-B: голый deploy.sh — довода нет", "./scripts/deploy.sh", False),
+                ("С9-B: deploy.sh; echo --силой — довод чужого звена не берётся", "./scripts/deploy.sh; echo --силой", False),
+                ("С9-B: echo --силой && deploy.sh — довод чужого звена", "echo --силой && ./scripts/deploy.sh", False),
+                ("С9-B: два выката, «--силой» у одного — довода нет",
+                 "./scripts/deploy.sh --силой && ./scripts/deploy.sh", False)):
+            paths += 1
+            argv_log.unlink(missing_ok=True)
+            p = subprocess.run(GUARD, input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                               capture_output=True, text=True, env=env, cwd=root, timeout=60)
+            rows = ([json.loads(s) for s in argv_log.read_text(encoding="utf-8").splitlines() if s.strip()]
+                    if argv_log.exists() else [])
+            deploys = [r for r in rows if r[:2] == ["--действие", "deploy"]]
+            got = [("--силой" in r) for r in deploys]
+            if deploys and got == [want] * len(deploys) and len(deploys) == len(rows):
+                print(f"  ок    {name}")
+            else:
+                bad += 1
+                print(f"  ПЛОХО {name}: зовы ворот {rows} (rc сторожа {p.returncode})")
+    return bad, paths
+
+
+def check_gate_cases() -> tuple[int, int]:
+    bad = total = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        envs = {True: gate_env(tmp + "/busy", True), False: gate_env(tmp + "/free", False)}
+        for want, name, cmd, busy in GATE_CASES:
+            total += 1
+            got = run(cmd, env=envs[busy])
+            ok = "ок " if got == want else "ПЛОХО"
+            if got != want:
+                bad += 1
+            print(f"  {ok} ждали={want} получили={got}  {name}")
+    return bad, total
+
+
 def main() -> int:
     bad = 0
     total = 0
@@ -3415,15 +3473,10 @@ def main() -> int:
         else:
             print("  ок  БОЛЬНОЙ СЛУЧАЙ: данных учёта нет — правил учёта нет (fail-open)")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        envs = {True: gate_env(tmp + "/busy", True), False: gate_env(tmp + "/free", False)}
-        for want, name, cmd, busy in GATE_CASES:
-            total += 1
-            got = run(cmd, env=envs[busy])
-            ok = "ок " if got == want else "ПЛОХО"
-            if got != want:
-                bad += 1
-            print(f"  {ok} ждали={want} получили={got}  {name}")
+    for check_gate in (check_gate_cases, check_deploy_force_hook):
+        gate_bad, gate_paths = check_gate()
+        bad += gate_bad
+        total += gate_paths
 
     # не-Bash и битый вход не должны мешать
     total += 1
@@ -3833,34 +3886,36 @@ def прогоны_ворот() -> int:
             rc, out = run_dg(env, "--силой")
             итог("две смены → отказ даже «--силой»",
                  rc == 1 and f"pids {PID_СТЕНДА + 1} {PID_СТЕНДА + 2}" in out, out)
-        # 13-14. Б-1: интерактивный claude в tmux-сессии агента — не занятость
+        # 13-14. Б-1: сменный агент — не занятость; кто он, судит agent_processes
         with tempfile.TemporaryDirectory() as t:
-            env, _ = dg_scenario(t, tmux="нет-такой-сессии-731")
+            env, _ = dg_scenario(t)
+            env["AGENT_PROC_ROOT"] = str(pathlib.Path(t, "нет-такого"))
             rc, out = run_dg(env)
-            # Ожидание — честная строка и живые ворота, а НЕ конкретный код.
-            # Улика 11.08.2026: путь ждал rc==0 и краснел при запуске из
-            # systemd. Причина не в воротах: когда tmux недоступен,
-            # интерактивный claude агента не исключается — и это ровно то
-            # поведение, которое путь проверяет. Из сессии агента тот же
-            # claude отсеивался как предок, и rc был 0. Ожидание, зависящее
-            # от родословной запускающего, — недетерминированный тест.
-            итог("Б-1: tmux недоступен → честная строка, ворота живы",
-                 rc in (0, 1) and "недоступна" in out and "Traceback" not in out, out)
+            # Ожидание — честная строка и живые ворота, а НЕ конкретный код:
+            # занятость машины от родословной запускающего не зависит только так.
+            итог("Б-1: дерево процессов не прочитано → честная строка, ворота живы",
+                 rc in (0, 1) and "не прочитано" in out and "Traceback" not in out, out)
         import importlib.util
         spec = importlib.util.spec_from_file_location("dg_под_тестом", DEPLOY_GUARD)
         dg = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(dg)
-        исходный = dg._tty_процесса
-        try:
-            dg._tty_процесса = lambda pid: "/dev/pts/9"
-            в_сессии = dg._процесс_агента("1", {"/dev/pts/9"})
-            другой_tty = dg._процесс_агента("1", {"/dev/pts/2"})
-            без_tmux = dg._процесс_агента("1", None)
-        finally:
-            dg._tty_процесса = исходный
-        итог("Б-1: claude на tty tmux-сессии исключён; чужой tty и без tmux — нет",
-             в_сессии is True and другой_tty is False and без_tmux is False,
-             f"в_сессии={в_сессии}, другой_tty={другой_tty}, без_tmux={без_tmux}")
+        with tempfile.TemporaryDirectory() as t:
+            env, _ = dg_scenario(t)
+            прежние = {к: os.environ.get(к) for к in ("AGENT_PROC_ROOT", "AGENT_MAINPID", "AGENT_USER")}
+            os.environ.update(AGENT_PROC_ROOT=env["AGENT_PROC_ROOT"], AGENT_MAINPID=env["AGENT_MAINPID"])
+            os.environ.pop("AGENT_USER", None)
+            try:
+                сменные = dg._сменные_агенты(dg.агенты.snapshot())
+                без_дерева = dg._сменные_агенты({})
+            finally:
+                for к, v in прежние.items():
+                    if v is None:
+                        os.environ.pop(к, None)
+                    else:
+                        os.environ[к] = v
+        итог("Б-1: сменный агент дерева исключается; без дерева — никто",
+             сменные == [PID_СТЕНДА + 1] and без_дерева == [],
+             f"сменные={сменные}, без_дерева={без_дерева}")
         # ── след отмены: он живёт вне репозитория, и в него уезжает командная
         # строка. БОЛЬНОЙ СЛУЧАЙ 10.09.2026 — пароль боевой базы уже утекал в
         # логи 257 раз через рецепты make; журнал отмен не должен повторить это.
@@ -3922,6 +3977,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "экран"]:
         плохо, путей = check_escaped_comment()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "выкат"]:
+        плохо, путей = map(sum, zip(check_gate_cases(), check_deploy_force_hook()))
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "13"]:

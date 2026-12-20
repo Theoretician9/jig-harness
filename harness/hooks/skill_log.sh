@@ -185,6 +185,29 @@ MODEL_SWITCH_STAMP="${MODEL_SWITCH_STAMP:-$LOG_DIR/model-switch.последни
     esac
 }
 
+# Выбор владельца держится, пока смену не переключили по сессии. Писателей
+# model-switch.jsonl три (model.sh): владелец {было, стало}, «--только-сессия» и
+# «--демоны». Голая «последняя запись» ломалась бы первой же сменой модели демонов,
+# поэтому судится последняя запись БЕЗ ключа «демоны».
+выбор_владельца() {  # код 0 — модель смены выбрал владелец
+    python3 - "$LOG_DIR/model-switch.jsonl" <<'PY' 2>/dev/null
+import json, sys
+last = None
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and "демоны" not in record:
+                last = record
+except OSError:
+    pass
+sys.exit(0 if last and "стало" in last and not last.get("только_сессия") else 1)
+PY
+}
+
 переключить_модель() {  # имя скила
     local skill="${1:-}" kind model current now last
     kind=$(вид_работы "$skill")
@@ -225,16 +248,20 @@ MODEL_SWITCH_STAMP="${MODEL_SWITCH_STAMP:-$LOG_DIR/model-switch.последни
     # Ключ данных: пока он 0, модель НЕ меняется — только пишется, какой она
     # должна быть. Выключено по ревью кода 12.09.2026: переключение затирало
     # AGENT_START_CMD в системном конфиге, то есть выбор владельца навсегда.
-    local vkl
+    local vkl kept=""
     vkl=$(sed -n 's/^переключать_на_границе_шага:[[:space:]]*\([0-9]\).*/\1/p' \
           "${MODELS_CONF:-$SCRIPTS_DIR/../harness/config/models.yaml}" 2>/dev/null | head -1)
-    if [ "${vkl:-0}" = "1" ]; then
+    if [ "${vkl:-0}" = "1" ] && выбор_владельца; then
+        # Модель смены выбрал владелец: граница шага её не меняет (находка sample-34
+        # 20.12). Модель шага помощникам называется явно, как и раньше.
+        kept=',"не_переключено":"выбор владельца"'
+    elif [ "${vkl:-0}" = "1" ]; then
         # «--только-сессия»: конфиг не трогаем. Запись AGENT_START_CMD — это
         # выбор владельца на все будущие перезапуски, шаг работы его не меняет.
         bash "$SCRIPTS_DIR/model.sh" --только-сессия "$model" >/dev/null 2>&1 || true
     fi
-    printf '{"ts":"%s","hook":"skill_log","скил":"%s","вид":"%s","модель":"%s"}\n' \
-        "$(date -Is)" "$skill" "$kind" "$model" >> "$LOG_DIR/model-po-shagu.jsonl" 2>/dev/null || true
+    printf '{"ts":"%s","hook":"skill_log","скил":"%s","вид":"%s","модель":"%s"%s}\n' \
+        "$(date -Is)" "$skill" "$kind" "$model" "$kept" >> "$LOG_DIR/model-po-shagu.jsonl" 2>/dev/null || true
 }
 
 if [ "${1:-}" = "--selftest" ]; then
@@ -406,9 +433,34 @@ if [ "${1:-}" = "--selftest" ]; then
             echo "  ПЛОХО ключ $want, а вызовов в ловушке: $(cat "$TMPD3/вызовы" 2>/dev/null | wc -l)"; ok=0
         fi
     done
+    # С9-B (sample-34-model-switch-needs-rotation, п. 2): модель, выбранную владельцем,
+    # граница шага в живой смене не меняет. Писателей model-switch.jsonl три:
+    # владелец {было, стало}, «--только-сессия» и «--демоны»; запись демонов выбор
+    # владельца не стирает, переключение по сессии — стирает. Ключ стенда — 1.
+    sed -i "s/^переключать_на_границе_шага:.*/переключать_на_границе_шага: 1/" "$TMPD3/стенд.yaml"
+    OWNER='{"ts":"2026-12-20T10:00:00+05:00","было":"opus","стало":"fable"}'
+    DEMONS='{"ts":"2026-12-20T10:01:00+05:00","демоны":"haiku"}'
+    SESSION_ONLY='{"ts":"2026-12-20T10:01:00+05:00","стало":"sonnet","только_сессия":true}'
+    for kase in "владелец|$OWNER|0" "нет записи владельца||1" \
+                "владелец, за ним демоны|$OWNER\n$DEMONS|0" \
+                "владелец, за ним только сессия|$OWNER\n$SESSION_ONLY|1"; do
+        name=${kase%%|*}; rest=${kase#*|}; records=${rest%|*}; want=${rest##*|}
+        rm -f "$TMPD3/вызовы" "$TMPD3/метка" "$TMPD3/model-switch.jsonl" "$TMPD3/model-po-shagu.jsonl"
+        [ -z "$records" ] || printf '%b\n' "$records" > "$TMPD3/model-switch.jsonl"
+        TMPD3="$TMPD3" SCRIPTS_DIR="$TMPD3" MODELS_CONF="$TMPD3/стенд.yaml" \
+            LOG_DIR="$TMPD3" MODEL_SWITCH_STAMP="$TMPD3/метка" \
+            переключить_модель "spec-review" >/dev/null 2>&1
+        got=$([ -s "$TMPD3/вызовы" ] && echo 1 || echo 0)
+        noted=$(grep -c '"не_переключено":"выбор владельца"' "$TMPD3/model-po-shagu.jsonl" 2>/dev/null)
+        if [ "$got" = "$want" ] && [ "${noted:-0}" = "$(( 1 - want ))" ]; then
+            echo "  ок    С9-B $name: переключение $( [ "$want" = 1 ] && echo "сделано" || echo "не сделано, в журнале «выбор владельца»")"
+        else
+            echo "  ПЛОХО С9-B $name: вызовов в ловушке $got (ждали $want), записей «выбор владельца» ${noted:-0}"; ok=0
+        fi
+    done
     rm -rf "$TMPD3"
     rm -rf "$TMPD"
-    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 17 путей, первым — больной случай"; exit 0; }
+    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 21 путь, первым — больной случай"; exit 0; }
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 

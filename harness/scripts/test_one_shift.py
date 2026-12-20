@@ -20,6 +20,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "one-shift.sh"
@@ -131,6 +132,15 @@ if "{name}" == "systemctl" and "MainPID" in args:
     print(v if "--value" in sys.argv else "MainPID=" + v)
 if "{name}" == "tmux" and "#{{pid}}" in args and os.environ.get("FAKE_TMUX_PID"):
     print(os.environ["FAKE_TMUX_PID"])
+# Панели сессий: FAKE_PANES = «имя:pid,имя:pid»; list-panes -t =имя: — pid панелей
+# сессии, list-panes -a — «pid имя» всех панелей.
+if "{name}" == "tmux" and "list-panes" in sys.argv:
+    panes = [w.split(":", 1) for w in os.environ.get("FAKE_PANES", "").split(",") if ":" in w]
+    for sess, pane in panes:
+        if "-a" in sys.argv:
+            print(pane, sess)
+        elif "=" + sess + ":" in sys.argv:
+            print(pane)
 """
 
 
@@ -143,22 +153,38 @@ def make_stubs(bindir: pathlib.Path) -> None:
         p.chmod(0o755)
 
 
+MAIN_TMUX = "главная"
+
+
 def run(procs: list, mainpid: int, tmux_pid: int, args: list, die_on_term: bool = True,
-        die_delay: float = 0) -> dict:
-    """Прогон команды на своём дереве → код, вывод, сигналы, зовы tmux/systemctl."""
+        die_delay: float = 0, panes: dict | None = None, flag_age_min: int | None = None) -> dict:
+    """Прогон команды на своём дереве → код, вывод, сигналы, зовы tmux/systemctl.
+    `panes` — {сессия tmux: pid корня панели}; `flag_age_min` — флаг «дорабатывает»
+    смены agent-old-3 такого возраста в каталоге панели стенда."""
     with tempfile.TemporaryDirectory() as tmp:
         yard = pathlib.Path(tmp)
         build_proc(yard / "proc", procs)
         (yard / "log").mkdir()
         (yard / "stublog").mkdir()
+        (yard / "panel").mkdir()
         make_stubs(yard / "bin")
+        (yard / "harness.conf").write_text(f'TMUX_SESSION="{MAIN_TMUX}"\nROTATE_FLAG_STALE_MIN=30\n')
+        if flag_age_min is not None:
+            flag = yard / "panel" / "rotation-waits-helpers.json"
+            flag.write_text('{"этап": "дорабатывает", "tmux": "agent-old-3", "сессия": "старая"}')
+            old = time.time() - flag_age_min * 60
+            os.utime(flag, (old, old))
         env = dict(os.environ,
                    PATH=f"{yard / 'bin'}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                    AGENT_PROC_ROOT=str(yard / "proc"), AGENT_MAINPID=str(mainpid),
                    AGENT_UNIT="harness-agent-probe", AGENT_USER=getpass.getuser(),
                    FAKE_TMUX_PID=str(tmux_pid or ""), STUB_LOG_DIR=str(yard / "stublog"),
                    FAKE_DIE_ON_TERM="1" if die_on_term else "0", FAKE_DIE_DELAY=str(die_delay),
-                   HARNESS_LOG_DIR=str(yard / "log"), LOG_DIR=str(yard / "log"))
+                   HARNESS_LOG_DIR=str(yard / "log"), LOG_DIR=str(yard / "log"),
+                   HARNESS_CONF=str(yard / "harness.conf"), HARNESS_PANEL_STATE=str(yard / "panel"),
+                   FAKE_PANES=",".join(f"{k}:{v}" for k, v in (panes or {}).items()))
+        env.pop("ROTATE_SUCCESSOR", None)
+        env.pop("TMUX_SESSION", None)
         if TOOL.is_file():
             done = subprocess.run(["bash", str(TOOL), *args], capture_output=True, text=True,
                                   env=env, check=False, timeout=60)
@@ -265,6 +291,40 @@ judge("MainPID=0: подсказка закрыть руками «kill -TERM <p
       any(f"kill -TERM {p}" in out for p in (AGENT, SECOND_AGENT)), True)
 if res["rc"] != 1 or "kill -TERM" not in out:
     show(res)
+
+# CF harness-defects-29-11 п.1в: MainPID=0 (агент поднят сторожем, не юнитом) — оставить
+# агента, чей предок — панель ГЛАВНОЙ сессии tmux (ключ TMUX_SESSION), прочих закрыть.
+# Главная панель держит то младший pid, то старший: выбор «самого молодого» или
+# «самого старого» вместо главной панели краснит один из двух случаев.
+for keep, extra, main_pane, other_pane in ((AGENT, SECOND_AGENT, UNIT_TMUX + 10, SECOND_TMUX + 10),
+                                           (SECOND_AGENT, AGENT, SECOND_TMUX + 10, UNIT_TMUX + 10)):
+    panes = {MAIN_TMUX: main_pane, "agent-old-3": other_pane}
+    res = run(LAYOUT_A + SECOND, 0, UNIT_TMUX, ["--dry-run"], panes=panes)
+    why = f"MainPID=0, главная панель держит {keep}"
+    judge(f"{why}, --dry-run: rc 0, «оставляю … {keep}; лишние: {extra}», ноль сигналов",
+          (res["rc"], f"{keep}; лишние: {extra}" in res["out"], res["signals"]), (0, True, []))
+    judge(f"{why}: названа tmux-сессия жертвы", f"{extra}: tmux agent-old-3" in res["out"], True)
+    if res["rc"] != 0:
+        show(res)
+res = run(LAYOUT_A + SECOND, 0, UNIT_TMUX, ["--grace", "1"],
+          panes={MAIN_TMUX: UNIT_TMUX + 10, "agent-old-3": SECOND_TMUX + 10})
+judge("MainPID=0 без --dry-run: TERM только лишнему, агент главной панели не тронут",
+      (touched(res, SECOND_AGENT)[:1], touched(res, AGENT)), ([("TERM", str(SECOND_AGENT))], []))
+# Протухший флаг «дорабатывает» — смена лишняя, но причина видна в выводе.
+res = run(LAYOUT_A + SECOND, 0, UNIT_TMUX, ["--dry-run"],
+          panes={MAIN_TMUX: UNIT_TMUX + 10, "agent-old-3": SECOND_TMUX + 10}, flag_age_min=120)
+judge("MainPID=0, у жертвы протухший флаг «дорабатывает»: закрываема, флаг назван протухшим",
+      (f"лишние: {SECOND_AGENT}" in res["out"], "протух" in res["out"]), (True, True))
+# Живой флаг — законная дорабатывающая: не жертва, смена одна.
+res = run(LAYOUT_A + SECOND, 0, UNIT_TMUX, ["--dry-run"],
+          panes={MAIN_TMUX: UNIT_TMUX + 10, "agent-old-3": SECOND_TMUX + 10}, flag_age_min=1)
+judge("MainPID=0, живой флаг agent-old-3: «уже одна смена», ноль сигналов",
+      (res["rc"], "уже одна смена" in res["out"], res["signals"]), (0, True, []))
+# В главной панели агента нет — прежний отказ, не угадывать.
+res = run(LAYOUT_A + SECOND, 0, UNIT_TMUX, ["--dry-run"],
+          panes={"agent-old-2": UNIT_TMUX + 10, "agent-old-3": SECOND_TMUX + 10})
+judge("MainPID=0, в главной панели агента нет: отказ rc 1, ноль сигналов",
+      (res["rc"], res["signals"], "MainPID" in res["out"]), (1, [], True))
 
 # --dry-run печатает, кого закрыл бы, и не шлёт ничего.
 res = run(LAYOUT_A + SECOND, MAINPID, UNIT_TMUX, ["--dry-run"])

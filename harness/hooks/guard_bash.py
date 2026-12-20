@@ -598,13 +598,17 @@ DOCKER_CP_IN = re.compile(
 # Ворота деплоя: git push и запуск deploy.sh сначала спрашивают deploy_guard.py.
 # Флаги между git и push: «git -C /path push» — тот же push (В-2).
 GIT_PUSH = re.compile(_POS + r"git\s+" + _FLAGS + r"push\b", re.MULTILINE)
-# Ключи, которые ничего не выкатывают (план и самотест дампа), ворот не ждут:
-# выкат объявленного продукта проверяется планом ДО согласия владельца.
+# Ключи, которые ничего не выкатывают (план, проверка и самотест дампа), ворот не
+# ждут: выкат объявленного продукта проверяется планом ДО согласия владельца, а у
+# «--проверка» ворот нет в самом deploy.sh — стек она не перезапускает. Судится
+# только первый ключ: «--ветка x --проверка» остаётся под воротами (fail-closed).
 DEPLOY_SH = re.compile(
     _CMD_POS + _PRE + r"(?:(?:bash|sh)\s+)?\S*deploy\.sh\b"
-    r"(?!\s+--(?:план|selftest-dump)(?:\s|$|[;&|)]))",
+    r"(?!\s+--(?:план|проверка|selftest-dump)(?:\s|$|[;&|)]))",
     re.MULTILINE,
 )
+# Звено выката — от имени скрипта до разделителя: его доводы получает deploy.sh.
+DEPLOY_LINK_ARGS = re.compile(r"[^;&|()\n]*")
 
 # Завершение своей сессии мимо ротации. Улика 11.08.2026, 22:51: агент подал
 # себе «/exit» в панель и вышел, а поднять преемника умеет только сторож —
@@ -2226,7 +2230,8 @@ def пуш_одним_звеном(cmd: str) -> tuple[str, str, str] | None:
 ПРЕДЕЛ_ВОРОТ_СЕК = 10
 
 
-def deploy_gate_busy(действие: str = "deploy", пуш: tuple[str, str, str] | None = None) -> str | None:
+def deploy_gate_busy(действие: str = "deploy", пуш: tuple[str, str, str] | None = None,
+                     силой: bool = False) -> str | None:
     """Спросить ворота. Возвращает причину «занято» или None (путь свободен).
 
     `действие` — «push» либо «deploy»: у отправки в репозиторий и у выката
@@ -2235,6 +2240,9 @@ def deploy_gate_busy(действие: str = "deploy", пуш: tuple[str, str, s
     push встал при разрешении, данном словами «на гит отправляй, да».
 
     `пуш` — предмет кнопки (см. пуш_одним_звеном); без него ворот-кнопки нет, и отказ называет команду просьбы.
+
+    `силой` — «--силой» из звена самого deploy.sh (deploy_force): ворота печатают жертв, а
+    согласие владельца и запрет двух смен он не снимает — это судят сами ворота.
 
     FAIL-CLOSED: ворот нет (нет конфига, нет PROJECT_DIR, нет скрипта), они упали или не
     ответили в срок — это ОТКАЗ с причиной «ворота не ответили», а не пропуск: выкат и пуш
@@ -2248,7 +2256,8 @@ def deploy_gate_busy(действие: str = "deploy", пуш: tuple[str, str, s
     if not os.path.isfile(guard):
         return f"ворота не ответили: нет скрипта {guard}"
     try:
-        p = subprocess.run(["python3", guard, "--действие", действие, *(["--пуш", *пуш] if пуш else [])],
+        p = subprocess.run(["python3", guard, "--действие", действие, *(["--пуш", *пуш] if пуш else []),
+                            *(["--силой"] if силой else [])],
                            capture_output=True, text=True, timeout=ПРЕДЕЛ_ВОРОТ_СЕК)
     except Exception as e:
         log_fail_open("сломанные ворота deploy_guard: отказ", repr(e))
@@ -2256,6 +2265,16 @@ def deploy_gate_busy(действие: str = "deploy", пуш: tuple[str, str, s
     if p.returncode != 0:
         return (p.stdout + p.stderr).strip() or "ворота ответили «занято» без пояснения"
     return None
+
+
+def deploy_force(видимое: str) -> bool:
+    """«--силой» стоит в звене КАЖДОГО выката команды.
+
+    Только довод самого deploy.sh: «deploy.sh; echo --силой» его не даёт, а из двух
+    выкатов с «--силой» у одного не получает ни один — ворота зовутся раз на дверь.
+    """
+    звенья = [DEPLOY_LINK_ARGS.match(видимое, m.end()).group(0) for m in DEPLOY_SH.finditer(видимое)]
+    return bool(звенья) and all("--силой" in звено.split() for звено in звенья)
 
 
 # Зов писателя тревог на запись из сессии. Родословная процесса ловит скрипт-
@@ -3688,7 +3707,8 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     # команде судится каждая совпавшая дверь: «да» на выкат пуш не открывает.
     двери = (["push"] if GIT_PUSH.search(видимое) else []) + (["deploy"] if DEPLOY_SH.search(видимое) else [])
     for действие in двери:
-        busy = deploy_gate_busy(действие, пуш_одним_звеном(cmd) if действие == "push" else None)
+        busy = deploy_gate_busy(действие, пуш_одним_звеном(cmd) if действие == "push" else None,
+                                силой=действие == "deploy" and deploy_force(видимое))
         if busy:
             return deny(
                 "Ворота деплоя (scripts/deploy_guard.py) не пропустили —\n"

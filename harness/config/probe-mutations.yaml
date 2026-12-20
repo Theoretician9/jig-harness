@@ -562,27 +562,34 @@
     - причина протухшего лока не названа словом «держатель мёртв»
   scripts/test_deploy_guard.py#isolation:
     # Проба сама ставит помеху (свой «claude» в своём дереве) и отрезает
-    # занятость машины: ничей uid и пустой PROJECT_DIR. Мутация снимает отрез —
-    # случаи о локе обязаны покраснеть от помехи (f63cb51).
+    # занятость машины по владению: пустой PROJECT_DIR, продукта нет. Мутация
+    # снимает отрез — случаи о локе обязаны покраснеть от помехи (f63cb51).
     механизм: scripts/test_deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard.py
     подмена: '-'
     мутация:
-    - 's@HARNESS_OWN_UID=str(ничей_uid()), AGENT_PROC_ROOT@AGENT_PROC_ROOT@'
     - 's@HARNESS_INSTALL_CONF=str(стендовый_install(двор, пусто))@HARNESS_INSTALL_CONF=str(стендовый_install(двор, КОРЕНЬ))@'
     мутация_случай:
-    - '«свой» uid — живой: помеха пробы стала занятостью, случаи о локе судят машину'
     - 'PROJECT_DIR — дерево пробы: помеха под нашим деревом стала занятостью'
   scripts/test_deploy_guard_own_user.py:
     механизм: scripts/deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard_own_user.py
     подмена: из-копии
+    # Занятость по владению (С9-A): uid не признак, копии дерева не наши, сменный агент — не работа.
     мутация:
     - 's@    return _под_нашим_деревом(каталог) or _в_нашем_контейнере(каталог)@    return True@'
     - 's@    return _под_нашим_деревом(каталог) or _в_нашем_контейнере(каталог)@    return _в_нашем_контейнере(каталог)@'
+    - 's@        if int(p.name) in сменные:@        if False:@'
+    - 's@ and not any(_под(цель, к) for к in копии)@@'
+    - 's@    if not дерево:@    if False:@'
+    - 's@    for имя in ("cwd", "exe"):@    for имя in ("cwd",):@'
     мутация_случай:
-    - чужой процесс снова считается нашей занятостью — отправка в гит отменяется вечно
-    - работа чужого пользователя в НАШЕМ дереве не занятость — выкат идёт поверх неё
+    - 'claude того же uid вне нашего дерева не держит ворота (rc 0, не назван)'
+    - 'БОЛЬНОЙ СЛУЧАЙ: headless claude в дереве проекта — занятость (rc 1)'
+    - 'дорабатывающая смена в agent-old-1 (cwd в дереве проекта) — не занятость, выкат открыт'
+    - 'vitest в <PRODUCT_PATH>/.claude/worktrees/x — не занятость'
+    - 'дерево смен не прочитано: агент не исключён, причина названа (fail-closed)'
+    - 'бинарь в живом PROJECT_DIR — занятость (rc 1)'
   # Занятость судит только выкат: пуш стек не перезапускает (15.11.2026, демон claude держал пуш час).
   scripts/test_deploy_guard_own_user.py#push:
     механизм: scripts/deploy_guard.py
@@ -8885,7 +8892,7 @@
     доказательство: bash scripts/./././test_hackathon_gates.sh
     подмена: из-копии
     мутация:
-    - 's/HARNESS_OWN_UID="\$NOBODY_UID"/HARNESS_OWN_UID=/'
+    - 's#^DECOY_DIR="\$STAND/mashina"#DECOY_DIR="$HARNESS"#'
     мутация_случай:
     - 'стенд видит процессы машины — порядок: быстрые ворота --хакатон до сборки; выкат ok, код 0'
   scripts/test_hackathon_gates.sh#режим-без-ворот:
@@ -8981,16 +8988,31 @@
     мутация:
     - 's#deadline=$((SECONDS + grace))#deadline=$SECONDS#'
     - 's#if \[ "${mainpid:-0}" -le 0 ]; then#if false; then#'
+    - 's#^lib describe #: #'
     мутация_случай:
     - 'лишний умер через 0.5 с при --grace 2: TERM один раз, KILL не послан'
     - 'MainPID=0: названы pid обоих основных агентов'
+    - 'MainPID=0, главная панель держит: названа tmux-сессия жертвы'
+  # CF harness-defects-29-11 п.1в: при MainPID 0 смену держит агент панели главной tmux-сессии (С9-A).
+  scripts/test_one_shift.py#agent_processes:
+    механизм: scripts/lib/agent_processes.py
+    доказательство: python3 scripts/test_one_shift.py
+    подмена: из-копии
+    мутация:
+    - 's@    return \[pid for pid in shift_agents(procs) if panes.intersection(ancestors(pid, procs))\]@    return shift_agents(procs)\[-1:\]@'
+    - 's@    return config.из_файла(config.путь_harness_conf()).get("TMUX_SESSION") or "agent"@    return "agent"@'
+    - 's@            flags\[str(data\["tmux"\])\] = kind@            pass@'
+    мутация_случай:
+    - 'MainPID=0, главная панель держит меньший pid: оставлен агент главной панели, не самый молодой'
+    - 'главная tmux-сессия — ключ TMUX_SESSION харнеса, не «agent» по умолчанию'
+    - 'MainPID=0, у жертвы протухший флаг «дорабатывает»: закрываема, флаг назван протухшим'
   # Один судья двух смен: законная дорабатывающая (живой флаг «дорабатывает») не вторая смена.
   scripts/test_finishing_shift_judges.py:
     механизм: scripts/lib/agent_processes.py
     доказательство: python3 scripts/test_finishing_shift_judges.py
     подмена: из-копии
     мутация:
-    - 's@    return \[pid for pid in main_agents(procs) if pid not in finishing\]@    return main_agents(procs)@'
+    - 's@    return \[pid for pid in mains if pid not in finishing\]@    return mains@'
     мутация_случай:
     - 'живой флаг «дорабатывает»: старая смена исключена: two-agents код 0'
   scripts/test_finishing_shift_judges.py#rotation_flag:
@@ -9018,7 +9040,7 @@
     доказательство: python3 scripts/test_finishing_shift_judges.py
     подмена: из-копии
     мутация:
-    - 's@    pids = агенты.shift_agents()@    pids = агенты.main_agents()@'
+    - 's@    pids = агенты.shift_agents(дерево, сменные)@    pids = агенты.main_agents(дерево)@'
     мутация_случай:
     - 'дорабатывающая по флагу не запирает выкат: запрет двух смен нет'
   scripts/test_deploy_guard_two_agents.py:
@@ -9028,7 +9050,7 @@
     подмена: из-копии
     мутация:
     - 's#    if len(pids) < 2:#    if len(pids) < 3:#'
-    - 's#    pids = агенты.shift_agents()#    pids = агенты.claude_pids()#'
+    - 's#    pids = агенты.shift_agents(дерево, сменные)#    pids = агенты.claude_pids(дерево)#'
     мутация_случай:
     - 'два основных агента, «--силой»: выкат запрещён (rc 1)'
     - 'агент и его подагент (claude под claude): запрета двух смен нет'
@@ -10590,6 +10612,36 @@
     - 'М16 13) охранный: git commit … && git push origin <sha>:… — без --пуш'
     - 'М17 13) охранный: X=1 git push … — без --пуш'
     - 'М18 13) охранный: git push origin master — без --пуш'
+  # С9-B: «--силой» звена deploy.sh доходит до ворот; «--проверка» ворот не ждёт.
+  scripts/hooks/test_guard_bash.py#deploy-force:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай выкат
+    подмена: GUARD_UNDER_TEST
+    мутация:
+    - 's@план|проверка|selftest-dump@план|selftest-dump@'
+    - 's@                                силой=действие == "deploy" and deploy_force(видимое))@                                силой=False)@'
+    - 's@    return bool(звенья) and all("--силой" in звено.split() for звено in звенья)@    return "--силой" in видимое.split()@'
+    - 's@all("--силой" in звено.split()@any("--силой" in звено.split()@'
+    мутация_случай:
+    - 'С9-B: ворота заняты: deploy.sh --проверка ничего не выкатывает — проходит'
+    - 'С9-B БОЛЬНОЙ: ./scripts/deploy.sh --силой — довод дошёл до ворот'
+    - 'С9-B: deploy.sh; echo --силой — довод чужого звена не берётся'
+    - 'С9-B: два выката, «--силой» у одного — довода нет'
+  # С9-B: модель, выбранную владельцем, граница шага живой смене не меняет.
+  scripts/hooks/skill_log.sh#owner-choice:
+    механизм: scripts/hooks/skill_log.sh
+    доказательство: bash scripts/hooks/skill_log.sh --selftest
+    подмена: '-'
+    мутация:
+    - 's@    if \[ "${vkl:-0}" = "1" \] && выбор_владельца; then@    if false; then@'
+    - 's@            if isinstance(record, dict) and "демоны" not in record:@            if isinstance(record, dict):@'
+    - 's@ and not last.get("только_сессия") else 1)@ else 1)@'
+    - 's@sys.exit(0 if last and "стало" in last@sys.exit(0 if True or last and "стало" in last@'
+    мутация_случай:
+    - 'С9-B владелец: переключение'
+    - 'С9-B владелец, за ним демоны: переключение'
+    - 'С9-B владелец, за ним только сессия: переключение'
+    - 'С9-B нет записи владельца: переключение'
   scripts/test_consent_ask_signs.py:
     механизм: harness/config/consent-ask-signs.yaml
     доказательство: python3 scripts/test_consent_ask_signs.py

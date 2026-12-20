@@ -112,12 +112,17 @@ def build_proc(root: pathlib.Path, procs: list) -> None:
 
 
 # Заглушка tmux: pid панели по имени сессии «=<имя>» в любом доводе
-# (list-panes и display-message); has-session — код по наличию сессии.
+# (list-panes и display-message); has-session — код по наличию сессии;
+# list-panes -a — все панели.
 TMUX_STUB = r"""#!/usr/bin/env python3
 import json, os, sys
 with open(os.path.join(os.environ["STUB_LOG_DIR"], "tmux.log"), "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\n")
 panes = json.loads(os.environ["FAKE_TMUX_PANES"])
+if "-a" in sys.argv:  # list-panes -a: «pid имя» всех панелей
+    for name, pane in panes.items():
+        print(pane, name)
+    sys.exit(0)
 target = next((a for a in sys.argv[1:] if a.startswith("=")), "")
 name = target[1:].split(":")[0]
 if name not in panes:
@@ -291,6 +296,10 @@ print("3. one-shift.sh")
 def one_shift(procs: list, mainpid: int, flag: dict | None, args: list, age_min: float = 1):
     with tempfile.TemporaryDirectory() as tmp:
         yard = Yard(tmp, procs, mainpid, flag, age_min)
+        # Главную tmux-сессию one-shift берёт из ключа TMUX_SESSION харнеса, не из окружения.
+        conf = yard.root / "harness.conf"
+        conf.write_text('TMUX_SESSION="agent"\n', encoding="utf-8")
+        yard.env["HARNESS_CONF"] = str(conf)
         rc, out = yard.run(["bash", str(ONE_SHIFT), *args])
         return rc, out, yard.stub_log("kill")
 
@@ -317,14 +326,20 @@ judge("юнит + дорабатывающая под ним + посторон�
 if rc != 0:
     print("    вывод: " + out.strip()[-400:])
 
+# MainPID=0: смену держит агент панели главной tmux-сессии (agent), прочие сменные лишние;
+# законная дорабатывающая (живой флаг) не трогается.
 rc, out, kills = one_shift(CRON + STRAY_TREE, 0, FLAG_LIVE, ["--grace", "1"])
-judge("MainPID=0, две сменные + дорабатывающая: отказ rc 1, kill не звался", (rc, kills), (1, []))
-judge("MainPID=0, две сменные + дорабатывающая: ручной kill предложен сменным, не дорабатывающей",
-      (f"kill -TERM {NEW}" in out, f"kill -TERM {STRAY}" in out, f"kill -TERM {OLD}" in out),
-      (True, True, False))
+judge("MainPID=0, две сменные + дорабатывающая: оставлен агент главной панели, TERM только посторонней",
+      (rc, [k for k in kills if k.startswith("-TERM")]), (0, [f"-TERM {STRAY}"]))
+judge("MainPID=0, две сменные + дорабатывающая: агент главной панели и дорабатывающая не тронуты",
+      [k for k in kills if k.split()[-1] in (str(NEW), str(OLD))], [])
 
+# Протухший флаг — старая смена лишняя (как в ветке юнита), причина видна в выводе.
 rc, out, kills = one_shift(CRON, 0, FLAG_LIVE, ["--grace", "1"], age_min=STALE_MIN + 5)
-judge("протухший флаг, MainPID=0: по-прежнему отказ rc 1, kill не звался", (rc, kills), (1, []))
+judge("протухший флаг, MainPID=0: старая смена закрыта, агент главной панели не тронут",
+      (rc, [k for k in kills if k.startswith("-TERM")]), (0, [f"-TERM {OLD}"]))
+judge("протухший флаг, MainPID=0: названы tmux-сессия жертвы и протухший флаг",
+      f"{OLD}: tmux {OLD_TMUX}, флаг «дорабатывает» протух" in out, True)
 
 print(f"ИТОГ: плохих {bad}")
 sys.exit(1 if bad else 0)

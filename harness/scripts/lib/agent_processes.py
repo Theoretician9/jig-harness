@@ -52,6 +52,11 @@ CLI (код возврата — в скобках):
   finishing-tmux          имена tmux-сессий дорабатывающих смен из живых флагов
   finishing-agents        печатает pid основных агентов, чей предок — панель tmux-сессии из поля
                           `tmux` живого флага этапа «дорабатывает» (законная старая смена ротации)
+  main-tmux               имя главной tmux-сессии: ключ TMUX_SESSION в harness.conf (не окружение)
+  main-tmux-agent         печатает pid сменных агентов, чей предок — панель главной tmux-сессии
+                          (кого оставить, когда MainPID юнита 0)
+  describe <pid>…         строка о каждом pid: tmux-сессия его панели и флаг «дорабатывает» этой
+                          сессии (живой, протух или нет)
   session-of-tmux <имя>   печатает sessionId живой сессии Claude в панели tmux-сессии
                           <имя>: реестр $CLAUDE_SESSIONS_DIR/<pid>.json (умолчание
                           /home/$AGENT_USER/.claude/sessions), pid — корень панели
@@ -210,20 +215,68 @@ def _pane_pids(session: str) -> set:
     return {int(w) for w in out.split() if w.isdigit()}
 
 
-def finishing_agents(procs: dict | None = None) -> list:
+def finishing_agents(procs: dict | None = None, mains: list | None = None) -> list:
     """Основные агенты дорабатывающей смены: потомки панели tmux-сессии из живого флага «дорабатывает».
-    Свежесть и этап судит rotation_flag — тот же судья, что у хуков и сторожа."""
+    Свежесть и этап судит rotation_flag — тот же судья, что у хуков и сторожа.
+    `mains` — уже посчитанные основные агенты того же снимка: systemctl не зовётся второй раз."""
     import rotation_flag
     procs = snapshot() if procs is None else procs
+    mains = main_agents(procs) if mains is None else mains
     panes = set().union(*(_pane_pids(s) for s in rotation_flag.finishing_tmux()))
-    return [pid for pid in main_agents(procs) if panes.intersection(ancestors(pid, procs))]
+    return [pid for pid in mains if panes.intersection(ancestors(pid, procs))]
 
 
-def shift_agents(procs: dict | None = None) -> list:
+def shift_agents(procs: dict | None = None, mains: list | None = None) -> list:
     """Основные агенты без законной дорабатывающей смены: по ним считается «две смены»."""
     procs = snapshot() if procs is None else procs
-    finishing = set(finishing_agents(procs))
-    return [pid for pid in main_agents(procs) if pid not in finishing]
+    mains = main_agents(procs) if mains is None else mains
+    finishing = set(finishing_agents(procs, mains))
+    return [pid for pid in mains if pid not in finishing]
+
+
+def main_tmux() -> str:
+    """Главная tmux-сессия — ключ TMUX_SESSION механики. Не окружение: во время ротации
+    сторож подставляет туда имя старой сессии."""
+    import config
+    return config.из_файла(config.путь_harness_conf()).get("TMUX_SESSION") or "agent"
+
+
+def main_tmux_agents(procs: dict | None = None) -> list:
+    """Сменные агенты, чей предок — панель главной tmux-сессии: при MainPID 0 смену держит она."""
+    procs = snapshot() if procs is None else procs
+    panes = _pane_pids(main_tmux())
+    return [pid for pid in shift_agents(procs) if panes.intersection(ancestors(pid, procs))]
+
+
+def _pane_sessions() -> dict:
+    """pid корня панели -> имя её tmux-сессии, по всем сессиям сервера."""
+    try:
+        out = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_pid} #{session_name}"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    pairs = (line.split(" ", 1) for line in out.splitlines())
+    return {int(p[0]): p[1] for p in pairs if len(p) == 2 and p[0].isdigit()}
+
+
+def describe(pids: list, procs: dict | None = None) -> list:
+    """Строка о каждом pid: tmux-сессия его панели и флаг «дорабатывает» этой сессии.
+    Закрыть смену с протухшим флагом законно, но причина должна быть видна в выводе."""
+    import rotation_flag
+    procs = snapshot() if procs is None else procs
+    sessions = _pane_sessions()
+    flags = {}
+    for file in sorted(rotation_flag.folder().glob("rotation-waits-helpers*.json")):
+        kind, data = rotation_flag._read(file)
+        if data.get("этап") == rotation_flag.FINISHING and data.get("tmux"):
+            flags[str(data["tmux"])] = kind
+    lines = []
+    for pid in pids:
+        session = next((sessions[a] for a in ancestors(pid, procs) if a in sessions), "?")
+        flag = flags.get(session)
+        lines.append(f"{pid}: tmux {session}, " + (f"флаг «дорабатывает» {flag}" if flag
+                                                   else "флага «дорабатывает» нет"))
+    return lines
 
 
 def unit_agents(procs: dict | None = None) -> list:
@@ -363,6 +416,13 @@ def cli(argv: list) -> int:
         return 1 if len(agents) >= 2 else 0
     elif cmd == "finishing-agents":
         print(" ".join(map(str, finishing_agents())))
+    elif cmd == "main-tmux":
+        print(main_tmux())
+    elif cmd == "main-tmux-agent":
+        print(" ".join(map(str, main_tmux_agents())))
+    elif cmd == "describe":
+        for line in describe([int(a) for a in args if a.isdigit()]):
+            print(line)
     elif cmd == "finishing-tmux":
         import rotation_flag
         print(" ".join(rotation_flag.finishing_tmux()))
