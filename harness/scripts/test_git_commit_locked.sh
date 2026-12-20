@@ -20,7 +20,9 @@
 #   I  повторный вход по пути своего замка; J  личный индекс без путей, -F -;
 #   K  чужой коммит мимо замка после нашего — не расхождение;
 #   L  замок занят дольше предела или не открывается — коммита нет;
-#   M  замок на дерево: коммиты двух worktree в свои ветки идут разом, одного — по одному.
+#   M  замок на дерево: коммиты двух worktree в свои ветки идут разом, одного — по одному;
+#   N  общий путь файла сообщения и трейлер чужой задачи;
+#   O  HEAD ушёл за время хуков («cannot lock ref 'HEAD'») — код 6, «коммита нет».
 #
 # Дверь мутаций: GIT_COMMIT_LOCKED_UNDER_TEST — путь к копии обёртки.
 # Имена переменных ЛАТИНИЦЕЙ: bash не берёт кириллические идентификаторы.
@@ -345,6 +347,29 @@ printf 'Чужая тема\n\nDev-Map: hr.other\n' > "$shared"
 rc_n2=$?
 case_check "N трейлер Dev-Map чужой задачи: отказ кодом 2 до коммита" "2|Тема первого" \
     "$rc_n2|$(git -C "$repo_n" log -1 --format=%s)"
+
+# O «cannot lock ref 'HEAD'»: писатель мимо замка (демон памяти, голый коммит) сдвинул
+# HEAD за время хуков, git бросил свой коммит. Помощники 19.12 звали обёртку через
+# `2>&1 | tail -n 4`: код съедал tail, а в хвосте была только строка git — «коммит есть»
+# читалось из 0 трубы. Обёртка обязана дать свой код и последней строкой «коммита нет».
+repo_o="$STAND/o"; new_repo "$repo_o" 'true'
+cat > "$repo_o/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+env -u GIT_INDEX_FILE git commit -q --allow-empty -m 'Чужой коммит мимо замка' --no-verify
+HOOK
+chmod +x "$repo_o/.git/hooks/pre-commit"
+# Личный индекс, как у помощника 19.12: общий index.lock свободен, писатель в хуке коммитит.
+echo o > "$repo_o/o.txt"
+GIT_INDEX_FILE="$STAND/o-index" git -C "$repo_o" read-tree HEAD
+GIT_INDEX_FILE="$STAND/o-index" git -C "$repo_o" add o.txt
+printf 'Тема O\n' > "$STAND/msg-o"
+(cd "$repo_o" && GIT_INDEX_FILE="$STAND/o-index" bash "$WRAPPER" -q -F "$STAND/msg-o") >"$STAND/o.out" 2>"$STAND/o.err"
+rc_o=$?
+case_check "O стенд: git бросил коммит — «cannot lock ref», коммита с темой нет" "да|0" \
+    "$(grep -q "cannot lock ref 'HEAD'" "$STAND/o.err" && echo да || echo нет)|$(git -C "$repo_o" log --format=%s | grep -c 'Тема O')"
+case_check "O код обёртки 6 (HEAD ушёл за время хуков)" "6" "$rc_o"
+case_check "O последняя строка stderr — «коммита нет»" "да" \
+    "$(tail -n 1 "$STAND/o.err" | grep -q 'коммита нет' && echo да || echo нет)"
 
 printf '\nКОММИТ-ОБЁРТКА: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

@@ -1022,6 +1022,9 @@ if [ "${1:-}" = "--всё" ]; then
     # Пульс сторожа слышен владельцу (03.11.2026): судья лимита не держит ложную метку,
     # сторож сам шлёт статус, «молчу» пишется в лог с причиной. Своя tmux-сессия — за --всё.
     проверка "пульс сторожа" bash scripts/test_warden_pulse.sh
+    # Пульс не пинает смену, которой нечего сообщить: отпечаток состояния и
+    # тревога метки конца хода. Своя tmux-сессия — за --всё.
+    проверка "пульс без движения" bash scripts/test_warden_pulse_idle.sh
     # Сторож без транскриптов и журнал панели агента: свои tmux-сессии на стенде — за --всё.
     проверка "сторож без транскриптов" bash scripts/test_warden_no_transcripts.sh
     проверка "журнал панели агента" bash scripts/test_agent_pane_log.sh
@@ -1064,6 +1067,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "живость и службы выката" bash scripts/test_deploy_liveness.sh
     проверка "разбор файла проверок продукта" python3 scripts/test_server_checks_lib.py
     проверка "тестовый этап двери" bash scripts/test_door_checks.sh
+    проверка "наборы двери разом и кэш по набору" bash scripts/test_door_checks_parallel.sh
     # Этапы D/I: скан образа до ворот, политика critical-fixable | warn, «скан не прочитан» не зелёное.
     проверка "скан образа при выкате" bash scripts/test_deploy_scan.sh
     проверка "разбор вывода сканера" python3 scripts/test_scan_verdict_lib.py

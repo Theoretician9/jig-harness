@@ -250,6 +250,61 @@ class Notes(Base):
         self.assertEqual(self.found(journal, "script-tests"), "")
 
 
+def suite_note(ts, suites, sha=SHA, file_sha=FILE_SHA, tests="failure"):
+    # suites — [(имя, итог, образ)]; записка целиком может быть красной: кэш — по набору.
+    return json.dumps({"ts": ts, "event": "deploy.checks", "outcome": "error",
+                       "data": {"sha": sha, "branch": "feat/x", "checks_file_sha": file_sha,
+                                "tests": tests, "only": [],
+                                "suites": [{"name": n, "result": r, "passed": 2, "skipped": 0,
+                                            "seconds": 5, "log": f"/l/{n}.log", "image": img}
+                                           for n, r, img in suites]}},
+                      ensure_ascii=False)
+
+
+class SuiteCache(Base):
+    def lookup(self, journal, name, image="", sha=SHA, file_sha=FILE_SHA):
+        proc = run("набор-прошёл", journal, sha, file_sha, name, image)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+    def test_passed_suite_of_same_sha_file_and_image(self):
+        # Почему: упал пятый набор из шести — повтор не должен гнать четыре зелёных;
+        # но зелёный набор чужого sha, другого файла проверок или другого образа о
+        # коде этого прогона ничего не говорит.
+        journal = self.write("deploy-checks.jsonl", "\n".join([
+            suite_note("2026-12-20T10:00:00+05:00", [("api", "passed", "sha256:x1")]),
+            suite_note("2026-12-20T11:00:00+05:00", [("api", "passed", "sha256:x1"),
+                                                     ("batch", "failed", "")]),
+            suite_note("2026-12-20T12:00:00+05:00", [("other", "passed", "")], sha="d" * 40),
+            suite_note("2026-12-20T13:00:00+05:00", [("other", "passed", "")], file_sha="c" * 64),
+        ]) + "\n")
+        got = self.lookup(journal, "api", "sha256:x1")
+        self.assertEqual((got["name"], got["result"], got["cached"], got["passed"], got["skipped"]),
+                         ("api", "passed", "2026-12-20T11:00:00+05:00", 2, 0))
+        self.assertEqual(got["image"], "sha256:x1")
+        self.assertIsNone(self.lookup(journal, "batch"), "failed не кэшируется")
+        self.assertIsNone(self.lookup(journal, "other"), "passed чужого sha и чужого файла — не кэш")
+        self.assertIsNotNone(self.lookup(journal, "other", sha="d" * 40))
+        self.assertEqual(self.lookup(journal, "api", "sha256:x2"), {"image_differs": True})
+        self.assertIsNone(self.lookup(self.tmp / "absent.jsonl", "api"))
+
+    def test_cached_passed_makes_success(self):
+        # Почему: кэш не подделывает записку — success по-прежнему требует каждый
+        # выбранный набор passed, и cached-набор считается своим итогом.
+        payload = {"sha": SHA, "branch": "feat/x", "checks_file_sha": FILE_SHA,
+                   "selected": ["api", "batch"], "only": [],
+                   "suites": [{"name": "api", "result": "passed", "passed": 2, "skipped": 0,
+                               "seconds": 0, "log": "/l/api.log", "cached": "2026-12-20T11:00:00+05:00"},
+                              {"name": "batch", "result": "passed", "passed": 1, "skipped": 0,
+                               "seconds": 3, "log": "/l/batch.log"}],
+                   "mem_min_mb": 9100, "load_max": 0.5, "seconds": 4}
+        proc = run("записка-собрать", stdin=json.dumps(payload))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["tests"], "success")
+        self.assertEqual(data["suites"][0]["cached"], "2026-12-20T11:00:00+05:00")
+
+
 def collect(selected, suites, only=()):
     payload = {"sha": SHA, "branch": "feat/x", "checks_file_sha": FILE_SHA,
                "selected": list(selected), "only": list(only),

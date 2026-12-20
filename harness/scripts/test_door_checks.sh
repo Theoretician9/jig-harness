@@ -49,8 +49,8 @@
 #   STACK_CHECK_UID — отказ ДО первого вызова docker. Пустой STACK_CHECK_UID —
 #   --user <uid>:<gid> пользователя STACK_RUN_AS.
 # Имена (префикс P = «<PROJECT_NAME>-check-», константа): контейнер набора
-#   P<id>-<набор>, сеть стенда P<id>, службы P<id>-pg и P<id>-redis; уборка сирот
-#   трогает только P*-pg, P*-redis и сети P*, кроме своего P<id>. Потолок процессов
+#   P<id>-<набор>, сеть стенда — то же имя P<id>-<набор> (у наборов разом стенды свои), службы
+#   P<id>-<набор>-pg и -redis; уборка сирот трогает только P*-pg, P*-redis и сети P*, кроме своих P<id>-*. Потолок процессов
 #   контейнера набора — --pids-limit 512 без ключа. Копия кода — <корень>/<sha8>-<id>,
 #   лог набора — <каталог логов>/<sha8>-<набор>.log.
 # Двери для проб (окружение):
@@ -744,16 +744,16 @@ done
 echo "── 36. STACK_STAND_PG=user=cfu db=cfd password=cfp → run pg и pg_isready с ней, шаг видит PG_USER/PG_DB/PG_PASSWORD"
 new_stand c36
 branch_with "$(suite pgacc "$INSTALL_OK" 120 'env | grep ^INTEGRATION_TEST_PG_ | sort'; printf '    stand: pg-redis\n')"
-printf '^run (.* )?--name %s(-pg|-redis) \n^exec (.* )?%s-pg pg_isready\n' "$P$RID" "$P$RID" > "$S/docker.ok"
+printf '^run (.* )?--name %s(-pg|-redis) \n^exec (.* )?%s-pg pg_isready\n' "$P$RID-pgacc" "$P$RID-pgacc" > "$S/docker.ok"
 STAND_PG="user=cfu db=cfd password=cfp"
 run_lib door_checks_run "$SHA" x; show
 LOG36="$S/logi/${SHA:0:8}-pgacc.log"
-PG36=$(jrun "$P$RID-pg")
-ISR36=$({ cat "$(DLOG)" 2>/dev/null || true; } | grep -E -- "^exec (.* )?$P$RID-pg pg_isready" | head -n 1)
+PG36=$(jrun "$P$RID-pgacc-pg")
+ISR36=$({ cat "$(DLOG)" 2>/dev/null || true; } | grep -E -- "^exec (.* )?$P$RID-pgacc-pg pg_isready" | head -n 1)
 case_check "учётка из ключа — код 0, pg с ней, pg_isready с ней, шаг видит её окружением" \
     "код 0; pg: да; pg_isready: да; шаг: да да да" \
     "код $(kod); pg: $(has_words "$PG36" "-e POSTGRES_USER=cfu" "-e POSTGRES_PASSWORD=cfp" "-e POSTGRES_DB=cfd"); pg_isready: $(has_words "$ISR36" "-U cfu" "-d cfd"); шаг: $(yes_no grep -qsxF INTEGRATION_TEST_PG_USER=cfu "$LOG36") $(yes_no grep -qsxF INTEGRATION_TEST_PG_DB=cfd "$LOG36") $(yes_no grep -qsxF INTEGRATION_TEST_PG_PASSWORD=cfp "$LOG36")"
-for name in $(docker network ls --format '{{.Name}}' | grep -E "^$P$RID\$"); do docker network rm "$name" >/dev/null 2>&1; done
+for name in $(docker network ls --format '{{.Name}}' | grep -E "^$P$RID-pgacc\$"); do docker network rm "$name" >/dev/null 2>&1; done
 
 # ── 37. пределы контейнера набора ключами (A1, A2) ─────────────────────────
 # Почему: литерал 2g ронял набор копии по памяти, и копия не могла поднять предел без
@@ -877,7 +877,7 @@ fi
 
 # ── стенд pg-redis ─────────────────────────────────────────────────────────
 STAND_CASE_NAMES=(23 24 25 26 27 28 29 30 31 32 33)
-nets() { docker network ls --format '{{.Name}}' | grep -cxF -- "$P$RID"; }
+nets() { docker network ls --format '{{.Name}}' | grep -cxF -- "$P$RID-pgr"; }
 stand_suite() { suite "$1" "$INSTALL_OK" "${4:-120}" "$3"; printf '    stand: %s\n' "$2"; }
 env_in() {
     local want
@@ -915,19 +915,19 @@ case_check "стенд — код 0, tests=success, набор passed, изну�
 # network connect P<id> (сеть стенда --internal) → шаги через exec. Прямой
 # run --network P<id> установку бы лишил сети.
 echo "── 24. журнал случая 23: сеть --internal, pg 512m и redis 128m из ключа, pg_isready, набор: run в bridge → disconnect bridge → connect сети стенда"
-PG=$(jrun "$P$RID-pg"); RD=$(jrun "$P$RID-redis"); ST=$(jrun "$P$RID-pgr")
+PG=$(jrun "$P$RID-pgr-pg"); RD=$(jrun "$P$RID-pgr-redis"); ST=$(jrun "$P$RID-pgr")
 L_RUN=$(jline "^run (.* )?--name $P$RID-pgr( |\$)")
 L_DISC=$(jline "^network disconnect (.* )?bridge $P$RID-pgr( |\$)")
-L_CONN=$(jline "^network connect (.* )?$P$RID $P$RID-pgr( |\$)")
+L_CONN=$(jline "^network connect (.* )?$P$RID-pgr $P$RID-pgr( |\$)")
 case_check "журнал стенда — сеть создана, pg и redis по контракту и из ключа, pg_isready спрошен, набор стартовал в bridge, затем disconnect bridge и connect сети стенда по порядку" \
     "сеть: да; pg: да; redis: да; pg_isready: да; run не в сети стенда и не в none: да; порядок run-disconnect-connect: да" \
-    "сеть: $(yes_no test "$(jcount "^network create (.* )?--internal (.* )?$P$RID\$")" -ge 1); pg: $(has_words "$PG" "$PG_IMG" "--memory 512m" "--network $P$RID" "--network-alias pg" "-e POSTGRES_USER=app_user" "-e POSTGRES_PASSWORD=test" "-e POSTGRES_DB=app_test"); redis: $(has_words "$RD" "$REDIS_IMG" "--memory 128m" "--network $P$RID" "--network-alias stand-kv"); pg_isready: $(yes_no test "$(jcount "^exec (.* )?$P$RID-pg pg_isready")" -ge 1); run не в сети стенда и не в none: $(yes_no test -n "$ST" -a "$(has_words "$ST" '--network none')" = нет -a "$(has_words "$ST" "--network $P$RID")" = нет); порядок run-disconnect-connect: $(yes_no in_order "$L_RUN" "$L_DISC" "$L_CONN")"
+    "сеть: $(yes_no test "$(jcount "^network create (.* )?--internal (.* )?$P$RID-pgr\$")" -ge 1); pg: $(has_words "$PG" "$PG_IMG" "--memory 512m" "--network $P$RID-pgr" "--network-alias pg" "-e POSTGRES_USER=app_user" "-e POSTGRES_PASSWORD=test" "-e POSTGRES_DB=app_test"); redis: $(has_words "$RD" "$REDIS_IMG" "--memory 128m" "--network $P$RID-pgr" "--network-alias stand-kv"); pg_isready: $(yes_no test "$(jcount "^exec (.* )?$P$RID-pgr-pg pg_isready")" -ge 1); run не в сети стенда и не в none: $(yes_no test -n "$ST" -a "$(has_words "$ST" '--network none')" = нет -a "$(has_words "$ST" "--network $P$RID-pgr")" = нет); порядок run-disconnect-connect: $(yes_no in_order "$L_RUN" "$L_DISC" "$L_CONN")"
 
 # ── 25. уборка после зелёного набора со стендом ─────────────────────────────
 echo "── 25. после случая 23: сетей P<id> 0, контейнеров 0, network rm и rm -f служб в журнале"
 case_check "уборка после passed — сетей 0, контейнеров 0, network rm, rm -f pg и redis" \
     "сетей: 0; контейнеров: 0; network rm: да; rm pg: да; rm redis: да" \
-    "сетей: $(nets); контейнеров: $(leftovers); network rm: $(yes_no test "$(jcount "^network rm (.* )?$P$RID( |\$)")" -ge 1); rm pg: $(yes_no test "$(jcount "^rm -f (.* )?$P$RID-pg( |\$)")" -ge 1); rm redis: $(yes_no test "$(jcount "^rm -f (.* )?$P$RID-redis( |\$)")" -ge 1)"
+    "сетей: $(nets); контейнеров: $(leftovers); network rm: $(yes_no test "$(jcount "^network rm (.* )?$P$RID-pgr( |\$)")" -ge 1); rm pg: $(yes_no test "$(jcount "^rm -f (.* )?$P$RID-pgr-pg( |\$)")" -ge 1); rm redis: $(yes_no test "$(jcount "^rm -f (.* )?$P$RID-pgr-redis( |\$)")" -ge 1)"
 
 # ── 26. уборка после красного набора со стендом ─────────────────────────────
 # Почему: уборка только на зелёном пути оставляла бы стенд ровно тогда, когда
@@ -938,7 +938,7 @@ branch_with "$(stand_suite pgr pg-redis 'false')"
 run_lib door_checks_run "$SHA" x; show
 case_check "стенд и failed — код ≠0, tests=failure, набор failed, сеть была, сетей 0, контейнеров 0" \
     "код ≠0; tests: failure; набор: failed; сеть была: да; сетей: 0; контейнеров: 0" \
-    "код $(kod); tests: $(note .data.tests); набор: $(note '.data.suites[0].result'); сеть была: $(yes_no test "$(jcount "^network create (.* )?$P$RID\$")" -ge 1); сетей: $(nets); контейнеров: $(leftovers)"
+    "код $(kod); tests: $(note .data.tests); набор: $(note '.data.suites[0].result'); сеть была: $(yes_no test "$(jcount "^network create (.* )?$P$RID-pgr\$")" -ge 1); сетей: $(nets); контейнеров: $(leftovers)"
 
 # ── 27. сеть стенда не создалась ────────────────────────────────────────────
 echo "── 27. docker network create отказал → error «стенд не поднялся», шаг не запускался, убрано"
@@ -959,16 +959,16 @@ STAND_WAIT=3
 run_lib door_checks_run "$SHA" x; show
 case_check "pg не готов — код ≠0, tests=error, слова, pg был, pg_isready ≥2 раз, ≤60 с, шаг 0, контейнеров 0, сетей 0" \
     "код ≠0; tests: error; слова: да; pg был: да; повтор: да; не дольше 60 с: да; шаг: 0; контейнеров: 0; сетей: 0" \
-    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'стенд не поднялся'); pg был: $(yes_no test -n "$(jrun "$P$RID-pg")"); повтор: $(yes_no test "$(jcount "^exec (.* )?$P$RID-pg pg_isready")" -ge 2); не дольше 60 с: $(yes_no test "$SECS" -le 60); шаг: $(step_runs); контейнеров: $(leftovers); сетей: $(nets)"
+    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'стенд не поднялся'); pg был: $(yes_no test -n "$(jrun "$P$RID-pgr-pg")"); повтор: $(yes_no test "$(jcount "^exec (.* )?$P$RID-pgr-pg pg_isready")" -ge 2); не дольше 60 с: $(yes_no test "$SECS" -le 60); шаг: $(step_runs); контейнеров: $(leftovers); сетей: $(nets)"
 
 # ── 29. готовность Postgres по TCP и swap служб (журнал случая 23) ─────────
 # Почему: временный сервер initdb слушает только сокет — pg_isready без -h даёт
 # ложное «готов»; --memory без --memory-swap даёт службе ещё столько же swap.
 echo "── 29. журнал случая 23: каждый pg_isready с -h 127.0.0.1; --memory-swap = --memory"
 S=$C23_S; RID=$C23_RID
-ALL=$(jcount "^exec (.* )?$P$RID-pg pg_isready( |\$)")
-TCP=$(jcount "^exec (.* )?$P$RID-pg pg_isready (.* )?-h 127\\.0\\.0\\.1( |\$)")
-PG=$(jrun "$P$RID-pg"); RD=$(jrun "$P$RID-redis")
+ALL=$(jcount "^exec (.* )?$P$RID-pgr-pg pg_isready( |\$)")
+TCP=$(jcount "^exec (.* )?$P$RID-pgr-pg pg_isready (.* )?-h 127\\.0\\.0\\.1( |\$)")
+PG=$(jrun "$P$RID-pgr-pg"); RD=$(jrun "$P$RID-pgr-redis")
 case_check "pg_isready по TCP и swap — вызовы были, все с -h 127.0.0.1; pg и redis с --memory-swap" \
     "вызовы: да; все по TCP: да; pg swap: да; redis swap: да" \
     "вызовы: $(yes_no test "$ALL" -ge 1); все по TCP: $(yes_no test "$ALL" -ge 1 -a "$TCP" = "$ALL"); pg swap: $(has_words "$PG" "--memory 512m" "--memory-swap 512m"); redis swap: $(has_words "$RD" "--memory 128m" "--memory-swap 128m")"
@@ -993,7 +993,7 @@ run_lib door_checks_run "$SHA" x; show
 ST=$(jrun "$P$RID-nonet")
 case_check "stand none — код 0, шаг в --network none, network create 0, pg не запускался" \
     "код 0; шаг в none: да; network create: 0; pg: нет" \
-    "код $(kod); шаг в none: $(has_words "$ST" '--network none'); network create: $(jcount '^network create'); pg: $(yes_no test -n "$(jrun "$P$RID-pg")")"
+    "код $(kod); шаг в none: $(has_words "$ST" '--network none'); network create: $(jcount '^network create'); pg: $(yes_no test -n "$(jrun "$P$RID-nonet-pg")")"
 
 # ── 32. адреса стенда мимо предохранителя продукта ──────────────────────────
 # Почему: предохранитель тестов продукта отказывает на адресе с боевой подстрокой
@@ -1024,7 +1024,7 @@ run_lib door_checks_run "$SHA" x; show
 STAND_IMAGES=$STAND_IMAGES_SAVED
 case_check "образ из ключа — код ≠0, tests=error, слова, run pg с образом ключа, контейнеров 0, сетей 0" \
     "код ≠0; tests: error; слова: да; образ ключа: да; контейнеров: 0; сетей: 0" \
-    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'стенд не поднялся'); образ ключа: $(has_words "$(jrun "$P$RID-pg")" "$PNAME-net-takogo:0"); контейнеров: $(leftovers); сетей: $(nets)"
+    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'стенд не поднялся'); образ ключа: $(has_words "$(jrun "$P$RID-pgr-pg")" "$PNAME-net-takogo:0"); контейнеров: $(leftovers); сетей: $(nets)"
 
 fi
 

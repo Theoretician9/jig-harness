@@ -373,7 +373,10 @@ itog "0" "$(prod_steps)" "2 миграций и служб нет"
 
 echo "── 3. «красные» ≠ «не отработали»: разные слова итога ──"
 checks_commit 3 "sleep 30"
-conf "$CHECKS_KEY"
+# Тишина 0 — стена набора его timeout_s: при судимой тишине (умолчание 900 с) стена —
+# STACK_CHECK_WALL_MAX_SEC, и «sleep 30» прошёл бы зелёным.
+conf "$CHECKS_KEY
+STACK_CHECK_STALL_SEC=\"0\""
 TAGS_DO=$(tags_n)
 run_deploy
 itog "1" "$RC" "3 зависший набор: код 1"

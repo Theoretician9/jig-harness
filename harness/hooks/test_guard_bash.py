@@ -1605,9 +1605,9 @@ def check_gates_summary_log_writes() -> tuple[int, int]:
         # Недоказуемый вызов судится по своим доводам: журнал, названный в ДРУГОЙ инструкции,
         # — чтение рядом (живые правки скриптов с subprocess.run), а не запись этим вызовом.
         cases += [
-            (0, "python3 -c: print(строк gates.jsonl) + subprocess.run(['git','status'])",
+            (0, "python3 -c: print(строк gates.jsonl) + запуск git status",
              f"python3 -c \"import subprocess; print(sum(1 for _ in open('{gates}'))); "
-             f"subprocess.run(['git','status'])\""),
+             f"subprocess.run(['git','-c','core.quotepath=false','status'])\""),
             (0, "python3 -c: shutil.copy('/tmp/a','/tmp/b') + чтение gates.jsonl",
              f"python3 -c \"import shutil; shutil.copy('/tmp/a','/tmp/b'); print(open('{gates}').read())\""),
             (2, "python3 -c: p=gates.jsonl; subprocess.run(['tee','-a',p])",

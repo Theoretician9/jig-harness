@@ -600,7 +600,7 @@ def к6():
     с = стенд_выпусков("k6", "1.2.0", "1.2.1", [("1.2.1", "- Removed `--x` from proba-tool")],
                        использование={"вид": "флаги", "команда": "proba-tool"})
     try:
-        файлы = subprocess.run(["git", "-C", str(с.корень), "ls-files"], capture_output=True, text=True).stdout.split()
+        файлы = subprocess.run(["git", "-C", str(с.корень), "-c", "core.quotepath=false", "ls-files"], capture_output=True, text=True).stdout.split()
         проверить(файлы, "условие не создано: в дереве стенда нет файлов под git")
         _, _, разбор = с.разобрать(без_модели=False)
         ч = часть_разбора(разбор, "k6")

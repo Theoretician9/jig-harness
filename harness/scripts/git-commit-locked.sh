@@ -20,7 +20,10 @@
 # правки (--base <sha> — база индекса, без него HEAD до ожидания замка);
 # 3 — расхождение: коммит сделан, сообщение в нём не то, что подано (история не
 # трогается, только хеши и темы в stderr); 4 — замок занят дольше предела, коммита
-# нет; иной код — код git commit как есть.
+# нет; 6 — git не обновил HEAD («cannot lock ref 'HEAD'»: писатель мимо замка сдвинул
+# или держит HEAD за время хуков), коммита нет — пересобрать индекс от HEAD и повторить;
+# иной код — код git commit как есть. При любом ненулевом коде последняя строка
+# stderr — «коммита нет»: вызов через `| tail` теряет код (код трубы — код tail).
 #
 # Дверь мутаций: проба test_git_commit_locked.sh берёт обёртку из
 # GIT_COMMIT_LOCKED_UNDER_TEST.
@@ -192,9 +195,25 @@ fi
 
 before=$(git rev-parse -q --verify HEAD || true)
 
-git commit "${args[@]}" 9>&-
-rc=$?
-[ "$rc" -eq 0 ] || exit "$rc"
+# stderr git — в файл через tee: «cannot lock ref» отличает бросок коммита из-за
+# ушедшего HEAD от красного гейта, а вывод хуков при этом виден как прежде.
+git_err=$(mktemp -t harness-commit-err.XXXXXX)
+trap '[ -n "$tmp_msg" ] && rm -f "$tmp_msg"; rm -f "$git_err"' EXIT
+{ git commit "${args[@]}" 9>&- 2>&1 1>&3 3>&- | tee "$git_err" >&2; } 3>&1
+rc=${PIPESTATUS[0]}
+# Последней строкой: помощники зовут обёртку через `| tail`, и код трубы — код tail
+# (19.12 дважды «коммит есть» при «cannot lock ref»). Хвост обязан сказать сам.
+# Текст судится только при ненулевом коде: git бросает коммит всегда с кодом 128, а
+# та же строка в выводе хука при удачном коммите — не бросок.
+if [ "$rc" -ne 0 ]; then
+    if grep -q "cannot lock ref 'HEAD'" "$git_err"; then
+        printf "git-commit-locked: коммита нет: git не обновил HEAD («cannot lock ref»; был %s, сейчас %s — писатель мимо замка) — пересобери индекс от HEAD и повтори\n" \
+            "${before:-пусто}" "$(git rev-parse -q --verify HEAD || echo пусто)" >&2
+        exit 6
+    fi
+    printf 'git-commit-locked: коммита нет: git commit вернул %s\n' "$rc" >&2
+    exit "$rc"
+fi
 
 # Коммит личным индексом (GIT_INDEX_FILE) не трогает общий индекс дерева: там
 # закоммиченные пути остаются старыми, git status врёт, и следующий коммит общим
@@ -210,7 +229,7 @@ sync_shared_index() { # $1 = свой коммит
     mapfile -d '' committed_paths < <(git -C "$top" diff-tree --root --no-commit-id --no-renames --name-only -r -z "$1")
     [ "${#committed_paths[@]}" -gt 0 ] || return 0
     GIT_LITERAL_PATHSPECS=1 env -u GIT_INDEX_FILE git -C "$top" reset -q HEAD -- "${committed_paths[@]}" \
-        || printf 'git-commit-locked: коммит есть, общий индекс не сведён к HEAD — git status может врать\n' >&2
+        || printf 'git-commit-locked: коммит есть, общий индекс не сведён к HEAD — статус git может врать\n' >&2
 }
 
 # Кандидаты — всё, что легло после запомненного HEAD: мимо замка коммитят демон

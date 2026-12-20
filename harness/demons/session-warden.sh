@@ -1541,6 +1541,26 @@ pulse_verdict() {  # $1=мин с работы $2=мин без отчёта $3=
     fi
 }
 
+# Двинулось ли состояние смены с прошлого пинка пульса. Пустой старый отпечаток
+# (первый пинок эпизода, файл удалён) — двинулось: лучше лишний пинок, чем немой пульс.
+# Судит равенство отпечатков, а не свежесть транскрипта: ответ смены на сам пинок
+# освежает транскрипт, но отпечаток не меняет.
+pulse_moved() {  # $1=старый отпечаток $2=новый → 0 двинулось, 1 нет
+    [ -z "$1" ] || [ "$1" != "$2" ]
+}
+
+# Метка конца хода отстала: ответ главной новее метки дольше порога, а смена
+# при этом не в ходу (в транскрипте нет новой записи дольше порога тишины: долгий
+# инструмент записей не даёт, но результат его пишется). Метку пишет один
+# хук на одном исходе; отказ носителя слепит blocked_idle и возвращает петлю пинков.
+turn_stamp_stale() {  # $1=ответ epoch $2=метка epoch $3=сейчас epoch $4=запись транскрипта epoch → 0 отстала
+    [[ "$1" =~ ^[0-9]+$ ]] || return 1
+    [ "$1" -gt "${2:-0}" ] || return 1
+    [ $(( $3 - ${2:-0} )) -ge $(( ${TURN_STAMP_STALE_MIN:-240} * 60 )) ] || return 1
+    [[ "$4" =~ ^[0-9]+$ ]] || return 1
+    [ $(( $3 - $4 )) -ge $(( ${SILENCE_MAX_MIN:-30} * 60 )) ]
+}
+
 # Повод остановки для метки. Признак лимита старше всего: лимит — факт о том,
 # что смена не может работать, даже если работы и нет.
 stall_reason() {  # $1=признак лимита(0/1) $2=у приглашения(0/1) [$3=отказ доступа(0/1)] → access|limit|blocked|nemota
@@ -2033,6 +2053,20 @@ if [ "${1:-}" = "--selftest" ]; then
         "отчёт свежий — пульс молчит"
     hold_proba молчу "$(SILENCE_MAX_MIN=45 PULSE_MAX_MIN=45 pulse_verdict 50 64 0 2>&1)" \
         "агент молчит дольше порога тишины — пульс не его ветка"
+    hold_proba нет "$(pulse_moved 'h1|a|0|5' 'h1|a|0|5' && echo да || echo нет)" \
+        "пульс: отпечаток тот же — пинок не повторяется"
+    hold_proba да "$(pulse_moved 'h1|a|0|5' 'h2|a|0|5' && echo да || echo нет)" \
+        "пульс: сменился HEAD — пинок"
+    hold_proba да "$(pulse_moved '' 'h1|a|0|5' && echo да || echo нет)" \
+        "пульс: прошлого отпечатка нет — первый пинок идёт"
+    hold_proba да "$(pulse_moved 'h1|a|0|5' 'h1|a|0|9' && echo да || echo нет)" \
+        "пульс: владелец сказал новое слово — пинок"
+    hold_proba да "$(TURN_STAMP_STALE_MIN=240 SILENCE_MAX_MIN=30 turn_stamp_stale 10000 100 20000 10000 && echo да || echo нет)" \
+        "метка отстала: ответ новее метки на 5 ч, смена не в ходу"
+    hold_proba нет "$(TURN_STAMP_STALE_MIN=240 SILENCE_MAX_MIN=30 turn_stamp_stale 10000 9000 20000 10000 && echo да || echo нет)" \
+        "метка не отстала: разница меньше порога"
+    hold_proba нет "$(TURN_STAMP_STALE_MIN=240 SILENCE_MAX_MIN=30 turn_stamp_stale 10000 100 20000 19900 && echo да || echo нет)" \
+        "метка не отстала: смена в ходу (запись в транскрипте свежая)"
     hold_proba blocked "$(stall_reason 0 1 2>&1)" \
         "БОЛЬНОЙ СЛУЧАЙ п.2: немота без признака лимита у приглашения — повод «blocked»"
     hold_proba limit "$(stall_reason 1 1 2>&1)" \
@@ -5647,8 +5681,8 @@ fi
 
 # Карточки в работе (wip) активной линии: id через запятую. Пусто — карты нет или
 # прибор не ответил; текст статуса тогда называет очередь числом.
-wip_cards() {
-    python3 - "$PROJECT_DIR/dev-map.yaml" "$PROJECT_DIR/scripts/work-queue.py" 2>/dev/null <<'PY' || true
+wip_cards() {  # [$1=статусы через запятую, по умолчанию wip]
+    python3 - "$PROJECT_DIR/dev-map.yaml" "$PROJECT_DIR/scripts/work-queue.py" "${1:-wip}" 2>/dev/null <<'PY' || true
 import importlib.util, sys, yaml
 spec = importlib.util.spec_from_file_location("work_queue", sys.argv[2])
 queue = importlib.util.module_from_spec(spec)
@@ -5656,8 +5690,28 @@ spec.loader.exec_module(queue)
 data = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
 line = queue.активное_направление()
 print(", ".join(t["id"] for ln in data.get("lines") or [] if not line or ln.get("id") == line
-                for t in ln.get("tasks") or [] if t.get("status") == "wip"))
+                for t in ln.get("tasks") or [] if t.get("status") in sys.argv[3].split(",")))
 PY
+}
+
+# Отпечаток состояния смены для пульса: HEAD проекта, карточки wip/test активной
+# линии, число живых помощников, время последнего слова владельца. Одна строка.
+pulse_digest() {
+    local ex=() p
+    # Пути-данные (передача, журналы карточек, карта) и то, что пишет сам демон:
+    # коммит передачи в ответ на пинок движением не считается.
+    for p in ${PULSE_DATA_PATHS:-} ${DAEMON_OWNED_PATHS:-}; do ex+=(":(exclude)$p"); done
+    printf '%s|%s|%s|%s|%s\n' \
+        "$(git -C "$PROJECT_DIR" log -1 --format=%H -- . "${ex[@]}" 2>/dev/null || true)" \
+        "$({ git -C "$PROJECT_DIR" diff HEAD -- . "${ex[@]}"; git -C "$PROJECT_DIR" status --porcelain -- . "${ex[@]}"; } 2>/dev/null | sha1sum | cut -c1-12)" \
+        "$(wip_cards wip,test)" "${JUDGE_HELPERS:-0}:$(helpers_stamp)" "$(owner_last_word_epoch)"
+}
+
+# Время последней записи любого помощника смены: идущий помощник двигает
+# транскрипт, пока главная молчит и коммитов нет. Ответ главной сюда не входит.
+helpers_stamp() {
+    local tr="${SHIFT_TRANSCRIPT:-${TRANSCRIPT:-}}"
+    stat -c '%Y' "${tr%.jsonl}"/subagents/*.jsonl 2>/dev/null | sort -n | tail -1 || true
 }
 
 # Статус владельцу от самого сторожа, когда пинок пульса не уходит (смена
@@ -5685,6 +5739,18 @@ owner_status_pass() {  # $1=мин с работы главной $2=мин бе
     say "пульс: статус владельцу — работа ${WORK}, отчёта нет ${report} мин, смена простаивает ${idle} мин"
     jlog "pulse_auto" "${SESSION_ID:-}" "Статус от сторожа: смена молчит — простаивает ${idle} мин. В работе: ${cards:-очередь, задач $WORK}. Помощников: ${JUDGE_HELPERS:-0}. Последний шаг: ${step:-журнала нет}. Отчёта нет ${report} мин."
 }
+
+# Метка конца хода отстала от ответов: видимость отказа носителя метки (хук Stop),
+# а не его починка. Свежая метка или смена в ходу — тревога снимается.
+if [ -f "$TRANSCRIPT" ]; then
+    if turn_stamp_stale "$(last_answer_epoch "$TRANSCRIPT")" "$(epoch_from "$LOG_DIR/turn-end.stamp")" "$(date +%s)" "$(stat -c '%Y' "$TRANSCRIPT" 2>/dev/null)"; then
+        say "метка конца хода отстала от ответов больше ${TURN_STAMP_STALE_MIN:-240} мин — blocked_idle слеп"
+        alert_task --key session-warden:turn-stamp-stale --watcher session-warden --title "Метка конца хода отстала от ответов" \
+            --text "turn-end.stamp старше ответов смены больше ${TURN_STAMP_STALE_MIN:-240} мин, а смена не в ходу: Stop-хук метку не пишет, сторож не отличает простой от работы"
+    else
+        alert_task --resolve session-warden:turn-stamp-stale
+    fi
+fi
 
 # ── 6в. Пульс отчётности: работа идёт, а владелец не слышит ────────────────
 # Владелец 11.09.2026: «мне нужна ёмкая, лаконичная, но регулярная отчетность,
@@ -5737,10 +5803,15 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
                     || say "о неотвеченном запросе статуса владельцу сказать не удалось"
             fi
         fi
-        if подавлен_кулдауном "$KICK_AGE" "$PULSE_MAX_MIN"; then
+        PULSE_DIGEST_MARK="$LOG_DIR/pulse.digest"
+        PULSE_DIGEST_NOW=$(pulse_digest)
+        if ! pulse_moved "$(cat "$PULSE_DIGEST_MARK" 2>/dev/null || true)" "$PULSE_DIGEST_NOW"; then
+            say "пульс: молчу — с прошлого статуса ничего не изменилось"
+        elif подавлен_кулдауном "$KICK_AGE" "$PULSE_MAX_MIN"; then
             say "пульс: отчёта нет ${REPORT_AGE_MIN} мин, но пинок был $KICK_AGE мин назад — жду"
         else
             date +%s > "$PULSE_KICK"
+            printf '%s\n' "$PULSE_DIGEST_NOW" > "$PULSE_DIGEST_MARK"
             say "пульс: работа идёт (${WORK_AGE_MIN} мин), а отчёта владельцу нет ${REPORT_AGE_MIN} мин — прошу статус"
             if helpers_present; then
                 jlog "pulse_kick" "$SESSION_ID" "отчёта нет ${REPORT_AGE_MIN} мин при идущей работе; работают помощники: $JUDGE_HELPERS"

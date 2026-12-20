@@ -285,7 +285,7 @@ def main() -> int:
         parsed = {c.name for c in sc.parse_checks((root / sc.GATES).read_text(encoding="utf-8"))}
         check("стенд: проверки-читатели в разборе gates.sh", True,
               {"реестр", "общий-4", "спека-а", "без входов", "эпсилон"} <= parsed)
-        listed = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
+        listed = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files"], capture_output=True, text=True).stdout.split()
         check("стенд: a/spec.md и b/spec.md в индексе git", True, {"a/spec.md", "b/spec.md"} <= set(listed))
 
         keys_cases(sc, base)

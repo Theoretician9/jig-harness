@@ -77,7 +77,7 @@ def набор_s() -> set:
 def стенд_ворот(корень: Path) -> Path:
     дерево = корень / "tree"
     дерево.mkdir(parents=True)
-    файлы = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+    файлы = subprocess.run(["git", "-c", "core.quotepath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
                             "--", "scripts", "harness", ".gitignore"], cwd=GATES_SRC,
                            capture_output=True, timeout=60)
     # Копия дерева прибора мутаций — не репозиторий: там берутся каталоги целиком.

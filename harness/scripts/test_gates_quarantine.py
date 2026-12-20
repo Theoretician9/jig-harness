@@ -331,7 +331,7 @@ def commit_gate(stand: Path, entries: list[str] | None, name: str):
     runner = scripts / "commit-gate-runner.sh"
     runner.write_text(
         "set -euo pipefail\n"
-        f"LOG_DIR='{stand / 'log'}'\nGATES_LOG=\"$LOG_DIR/gates.jsonl\"\nCHANGED=''\nHEAD_SHA=probe\n"
+        f"LOG_DIR='{stand / 'log'}'\nGATES_LOG=\"$LOG_DIR/gates.jsonl\"\nCHANGED=''\nHEAD_SHA=probe\nRUNNER_JUDGED=0\n"
         + hook_functions()
         + f"\nгейт '{name}' bash -c 'echo сломалось; exit 1'\nподвести\necho ДОШЁЛ_ДО_КОНЦА\n",
         encoding="utf-8")

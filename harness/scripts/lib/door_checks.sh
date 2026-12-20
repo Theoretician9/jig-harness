@@ -42,7 +42,8 @@ STACK_CHECK_NICE 10 int
 STACK_CHECK_STALL_SEC 900 int0
 STACK_CHECK_WALL_MAX_SEC 14400 int
 STACK_CHECK_LOAD_MAX_PER_CPU - number
-STACK_CHECK_LOAD_WAIT_SEC 600 int"
+STACK_CHECK_LOAD_WAIT_SEC 600 int
+STACK_CHECK_PARALLEL 1 int"
 # Рост процессорного времени контейнера за окно опроса (10 с), который считается работой:
 # сам опрос через docker exec тоже тратит процессор контейнера, и любой рост сбрасывал бы тишину.
 DCHK_BUSY_USEC=200000
@@ -56,7 +57,8 @@ DCHK_UID=""
 DCHK_COPY=""
 DCHK_WORK_ROOT=""
 DCHK_LOG_ROOT=""
-DCHK_CONT=""          # контейнер набора, пока он жив
+DCHK_CONT=""          # контейнер набора, пока он жив (своя у подоболочки набора)
+DCHK_RESULTS_DIR=""   # итоги наборов файлами: подоболочки не пишут в глобали родителя
 DCHK_STAND_NET=""     # имя сети стенда, пока он поднят; пусто — стенда нет
 DCHK_MEM_NOW=0
 DCHK_MEM_MIN=""
@@ -68,6 +70,7 @@ DCHK_RESULT=error
 DCHK_PASSED=0
 DCHK_SKIPPED=0
 DCHK_RESULTS="[]"
+DCHK_JOBS=()          # pid подоболочек наборов: уборка гасит их до снятия docker прогона
 DCHK_TESTS=""
 DCHK_PG_USER=app_user
 DCHK_PG_DB=app_test
@@ -157,10 +160,25 @@ dchk_keys_ok() {
     dchk_limits_ok && dchk_uid_resolve && dchk_stand_pg_parse
 }
 
+# Уборка прогона — по имени: наборы идут в подоболочках, и их DCHK_CONT и стенды родителю
+# не видны. Подоболочки сперва гасятся, иначе набор поднял бы стенд после уборки.
 dchk_cleanup() {
-    dchk_cleanup_suite
-    [ -z "$DCHK_COPY" ] || rm -rf "$DCHK_COPY"
+    [ "${#DCHK_JOBS[@]}" = 0 ] || { kill "${DCHK_JOBS[@]}" 2>/dev/null; wait "${DCHK_JOBS[@]}" 2>/dev/null; }
+    DCHK_JOBS=()
+    dchk_remove_run
+    [ -z "$DCHK_COPY" ] || rm -rf "$DCHK_COPY" "$DCHK_RESULTS_DIR"
     DCHK_COPY=""
+}
+
+dchk_remove_run() {
+    local own="$DCHK_PREFIX$DCHK_ID-" name
+    [ -n "$DCHK_ID" ] || return 0
+    while IFS= read -r name; do
+        case "$name" in "$own"*) docker rm -f "$name" >/dev/null 2>&1 </dev/null 6>&- || true ;; esac
+    done < <(docker ps -a --format '{{.Names}}' </dev/null 6>&- 2>/dev/null)
+    while IFS= read -r name; do
+        case "$name" in "$own"*) docker network rm "$name" >/dev/null 2>&1 </dev/null 6>&- || true ;; esac
+    done < <(docker network ls --format '{{.Name}}' </dev/null 6>&- 2>/dev/null)
 }
 
 # Стенд pg-redis: сеть --internal не пускает код ветки наружу, потолки памяти нужны,
@@ -190,7 +208,7 @@ dchk_sweep_orphans() {
     done < <(docker ps -a --format '{{.Names}}' </dev/null 6>&- 2>/dev/null)
     while IFS= read -r name; do
         case "$name" in "$prefix"*) ;; *) continue ;; esac
-        [ "$name" != "$prefix$DCHK_ID" ] || continue
+        case "$name" in "$prefix$DCHK_ID-"*) continue ;; esac
         docker network rm "$name" >/dev/null 2>&1 </dev/null 6>&- && say "убран осиротевший стенд: $name"
     done < <(docker network ls --format '{{.Name}}' </dev/null 6>&- 2>/dev/null)
     return 0
@@ -206,9 +224,10 @@ dchk_stand_image() {  # $1 = pg|redis
 }
 
 # Поднять стенд; при отказе — DCHK_REASON «стенд не поднялся: …», уборка сделана.
-# Срок готовности Postgres: DEPLOY_CHECK_STAND_WAIT_SEC (штатно 120 с).
+# Срок готовности Postgres: DEPLOY_CHECK_STAND_WAIT_SEC (штатно 120 с). Сеть стенда
+# зовётся как контейнер набора: у наборов, идущих разом, стенды свои.
 dchk_stand_up() {  # $1 = лог
-    local net="$DCHK_PREFIX$DCHK_ID" deadline pg_image redis_image
+    local net="$DCHK_CONT" deadline pg_image redis_image
     pg_image=$(dchk_stand_image pg) || { DCHK_REASON="стенд не поднялся: в STACK_STAND_IMAGES нет образа pg"; return 1; }
     redis_image=$(dchk_stand_image redis) || { DCHK_REASON="стенд не поднялся: в STACK_STAND_IMAGES нет образа redis"; return 1; }
     DCHK_STAND_NET="$net"  # сразу: отказ на полпути убирает то, что успело встать
@@ -441,13 +460,13 @@ dchk_suite_body() {  # $1 = JSON набора, $2 = лог, $3 = образ-ар
         *) img=$image; net=none; pull_mode=never ;;
     esac
     dchk_wait_host || return 1
+    DCHK_CONT="$DCHK_PREFIX$DCHK_ID-$name"
     if [ "$(jq -r '.stand // "none"' <<<"$1")" = pg-redis ]; then
         dchk_stand_up "$2" || return 1
         # Готовый образ без установки встаёт сразу в сеть стенда; прочим сеть стенда
         # подключается после установки.
         [ -z "$image" ] || net=$DCHK_STAND_NET
     fi
-    DCHK_CONT="$DCHK_PREFIX$DCHK_ID-$name"
     dchk_start "$DCHK_CONT" "$img" "$net" "$limit" "$2" "$pull_mode" \
         || { DCHK_REASON="контейнер набора не запущен"; return 1; }
     if [ -z "$image" ]; then
@@ -457,23 +476,87 @@ dchk_suite_body() {  # $1 = JSON набора, $2 = лог, $3 = образ-ар
     dchk_steps "$1" "$2" "$4"
 }
 
+# Итог набора — файл в DCHK_RESULTS_DIR (через mv: родитель читает его, пока соседи идут).
 dchk_suite() {  # $1 = JSON набора, $2 = sha8, $3 = образ-артефакт
-    local name log started=$SECONDS
+    local name log image started=$SECONDS
     name=$(jq -r .name <<<"$1")
+    image=$(dchk_suite_image "$1" "$3")
     log="$DCHK_LOG_ROOT/$2-$name.log"
     : > "$log"
     DCHK_RESULT=error; DCHK_PASSED=0; DCHK_SKIPPED=$(jq '.steps | length' <<<"$1"); DCHK_REASON=""
     dchk_suite_body "$1" "$log" "$3" "$started" || true
     dchk_cleanup_suite
-    DCHK_RESULTS=$(jq -c --arg n "$name" --arg r "$DCHK_RESULT" --argjson p "$DCHK_PASSED" \
-        --argjson s "$DCHK_SKIPPED" --argjson t "$((SECONDS - started))" --arg l "$log" \
-        '. + [{name: $n, result: $r, passed: $p, skipped: $s, seconds: $t, log: $l}]' <<<"$DCHK_RESULTS")
+    jq -cn --arg n "$name" --arg r "$DCHK_RESULT" --argjson p "$DCHK_PASSED" \
+        --argjson s "$DCHK_SKIPPED" --argjson t "$((SECONDS - started))" --arg l "$log" --arg i "$image" \
+        --argjson mem "${DCHK_MEM_MIN:-null}" --argjson load "$DCHK_LOAD_MAX" \
+        '{name: $n, result: $r, passed: $p, skipped: $s, seconds: $t, log: $l, image: $i,
+          mem_min_mb: $mem, load_max: $load}' > "$DCHK_RESULTS_DIR/$name.tmp"
+    mv "$DCHK_RESULTS_DIR/$name.tmp" "$DCHK_RESULTS_DIR/$name.json"
     case "$DCHK_RESULT" in
         passed) say "набор $name: passed" ;;
         failed) say "набор $name: failed — лог $log" ;;
         *) say "ОШИБКА: набор $name: ${DCHK_REASON:-не отработал (таймаут или отказ docker)} — лог $log" ;;
     esac
-    [ "$DCHK_RESULT" = passed ]
+}
+
+# id образа, на котором идёт набор: артефакт или свой image; база — пусто (её код — sha).
+# Сборка без кэша даёт артефакту новый id, и кэш набора тогда честно промахивается.
+dchk_suite_image() {  # $1 = JSON набора, $2 = образ-артефакт
+    local image
+    image=$(jq -r '.image // empty' <<<"$1")
+    [ "$image" != артефакт ] || image=$2
+    [ -n "$image" ] || return 0
+    docker image inspect --format '{{.Id}}' "$image" 2>/dev/null </dev/null 6>&-
+}
+
+# Набор, прошедший на этом sha с тем же файлом проверок и тем же образом, не гоняется:
+# его итог — факт о коде, а повтор после красного пятого набора гнал бы и четыре зелёных.
+dchk_suite_cached() {  # $1 = JSON набора, $2 = sha, $3 = образ-артефакт, $4 = хэш файла
+    local name found
+    name=$(jq -r .name <<<"$1")
+    found=$(python3 "$DOOR_CHECKS_PY" набор-прошёл "${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-checks.jsonl" \
+        "$2" "$4" "$name" "$(dchk_suite_image "$1" "$3")") || return 1
+    [ -n "$found" ] || return 1
+    if jq -e .image_differs <<<"$found" >/dev/null; then
+        say "набор $name: на ${2:0:8} он прошёл на другом образе (сборка без кэша даёт новый id) — гоняется заново"
+        return 1
+    fi
+    printf '%s\n' "$found" > "$DCHK_RESULTS_DIR/$name.json"
+    say "набор $name: passed по записке от $(jq -r .cached <<<"$found") — не гоняется заново"
+}
+
+dchk_any_failed() {
+    cat "$DCHK_RESULTS_DIR"/*.json 2>/dev/null | jq -se 'any(.result != "passed")' >/dev/null
+}
+
+# До STACK_CHECK_PARALLEL наборов разом, каждый в своей подоболочке; память и нагрузку
+# каждый ждёт сам до старта (dchk_wait_host). Первый не passed — новые не стартуют,
+# идущие доживают: их итог нужен записке. Список — строкой, не подстановкой процесса:
+# wait -n дождался бы и её.
+dchk_run_suites() {  # $1 = JSON выбранных, $2 = sha, $3 = образ-артефакт, $4 = хэш файла
+    local suites suite running=0
+    suites=$(jq -c '.[]' <<<"$1")
+    while IFS= read -r suite; do
+        dchk_suite_cached "$suite" "$2" "$3" "$4" && continue
+        while [ "$running" -ge "$STACK_CHECK_PARALLEL" ]; do wait -n; running=$((running - 1)); done
+        dchk_any_failed && break
+        dchk_suite "$suite" "${2:0:8}" "$3" &
+        DCHK_JOBS+=("$!")
+        running=$((running + 1))
+    done <<<"$suites"
+    wait
+    DCHK_JOBS=()
+}
+
+# Итоги файлами — в записку, в порядке выбранных; память — минимум, нагрузка — максимум.
+dchk_collect() {  # $1 = JSON имён выбранных
+    local all name
+    all=$(while IFS= read -r name; do
+              cat "$DCHK_RESULTS_DIR/$name.json" 2>/dev/null
+          done < <(jq -r '.[]' <<<"$1") | jq -cs '.')
+    DCHK_RESULTS=$(jq -c 'map(del(.mem_min_mb, .load_max))' <<<"$all")
+    DCHK_MEM_MIN=$(jq '[.[].mem_min_mb // empty] | min // 0' <<<"$all")
+    DCHK_LOAD_MAX=$(jq '[.[].load_max // 0] | max // 0' <<<"$all")
 }
 
 # Контейнер и стенд убираются на любом исходе набора; копия кода живёт до конца прогона.
@@ -496,8 +579,9 @@ dchk_copy() {  # $1 = sha; копия ровно из sha, без неотсле
     local tarball rc=0
     mkdir -p "$DCHK_WORK_ROOT" "$DCHK_LOG_ROOT"
     DCHK_COPY="$DCHK_WORK_ROOT/${1:0:8}-$DCHK_ID"
+    DCHK_RESULTS_DIR="$DCHK_COPY.results"
     tarball="$DCHK_COPY.tar"
-    mkdir "$DCHK_COPY"
+    mkdir "$DCHK_COPY" "$DCHK_RESULTS_DIR"
     # Через файл: конвейер скрыл бы отказ git archive за успехом tar. Уступчиво к
     # процессору и диску: копия большого продукта не должна тормозить боевые службы.
     nice -n "$STACK_CHECK_NICE" ionice -c2 -n7 git -C "$PRODUCT_REPO" archive -o "$tarball" "$1" \
@@ -546,7 +630,7 @@ dchk_lock() {
 }
 
 dchk_run() {  # $1 = sha, $2 = ветка, $3 = образ-артефакт
-    local sha=$1 started=$SECONDS fsha all names total chosen suite
+    local sha=$1 started=$SECONDS fsha all names total chosen
     dchk_keys_ok || return 1
     dchk_lock || return 1
     DCHK_ID="${DEPLOY_CHECK_RUN_ID:-$$-$(date +%s)}"
@@ -564,9 +648,8 @@ dchk_run() {  # $1 = sha, $2 = ветка, $3 = образ-артефакт
         && chosen=$(python3 "$DOOR_CHECKS_PY" наборы "$DCHK_COPY/$STACK_CHECKS_FILE" ${STACK_CHECKS_ONLY:+--только "$STACK_CHECKS_ONLY"}) \
         || { dchk_note_broken "$sha" "$2" "файл проверок не разобран"; return 1; }
     names=$(jq -c '[.[].name]' <<<"$chosen"); total=$(jq length <<<"$all")
-    while IFS= read -r suite; do
-        dchk_suite "$suite" "${sha:0:8}" "${3:-}" || break
-    done < <(jq -c '.[]' <<<"$chosen")
+    dchk_run_suites "$chosen" "$sha" "${3:-}" "$fsha"
+    dchk_collect "$names"
     dchk_note "$sha" "$2" "$fsha" "$names" "$((SECONDS - started))"
     say "тесты ветки $2 по ${sha:0:8}: $DCHK_TESTS (наборов $(jq length <<<"$names") из $total)"
     [ "$DCHK_TESTS" = success ]

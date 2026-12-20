@@ -1026,6 +1026,8 @@
     класс: D
   "scripts/test_door_checks.sh":
     класс: D
+  "scripts/test_door_checks_parallel.sh":
+    класс: D
   "scripts/test_consent_push.py":
     класс: D
   "scripts/test_consent_doors.py":

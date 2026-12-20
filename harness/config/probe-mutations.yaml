@@ -1281,6 +1281,28 @@
     - повод остановки «blocked» не записывается — метка врёт о причине молчания
     - 'после пинка «Работа встала» не объявляется никогда (три случая со stall_kick 6)'
     - 'метка пинка немоты не stall.kick — заготовленный пинок не узнан, «Работа встала» молчит (три случая со stall_kick 6)'
+  scripts/test_warden_pulse_idle.sh:
+    механизм: harness/demons/session-warden.sh
+    доказательство: bash scripts/test_warden_pulse_idle.sh
+    подмена: WARDEN_PULSE_IDLE_UNDER_TEST
+    мутация:
+    - 's/^    \[ -z "$1" \] || \[ "$1" != "$2" \]$/    true/'
+    - 's/log -1 --format=%H/log --max-count=0 --format=%H/'
+    - 's/" "$(owner_last_word_epoch)"$/" ""/'
+    - 's/"${JUDGE_HELPERS:-0}:$(helpers_stamp)"/""/'
+    - 's/ex+=(":(exclude)$p")/:/'
+    - 's/status --porcelain -- \./status --porcelain -- no-such-path/'
+    - 's/TURN_STAMP_STALE_MIN:-240} \* 60 )) \] || return 1/TURN_STAMP_STALE_MIN:-100000} * 60 )) ] || return 1/'
+    - 's/\[ \$(( \$3 - \$4 ))/[ $(( $3 - $1 ))/'
+    мутация_случай:
+    - 'отпечаток всегда «двинулся» — повторный пинок идёт при неизменном состоянии (П1, П2)'
+    - 'отпечаток без HEAD — новый коммит пинка не возвращает (П3)'
+    - 'отпечаток без слова владельца — его слово пинка не возвращает (П4)'
+    - 'отпечаток без записей помощников — работа без коммитов глушит пульс (П6)'
+    - 'пути-данные не исключаются — коммит передачи на пинок считается движением (П2б)'
+    - 'правки рабочего дерева не входят в отпечаток — работа без коммита глушит пульс (П2в)'
+    - 'порог метки конца хода в 100000 мин — тревога turn-stamp-stale не заводится (П5)'
+    - 'тишина меряется по ответу, а не по записи транскрипта — долгий инструмент даёт ложную тревогу (П5в)'
   scripts/test_warden_kick.sh:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_warden_kick.sh
@@ -10673,6 +10695,23 @@
     - '39) любой код 137 назван OOM'
     - '40) нагрузка хоста не ждётся'
     - '40) пустой порог нагрузки — 2.0: копия с занятым хостом ждёт и отказывает'
+  # С10-E: наборы разом и кэш по набору (подставной docker, случаи E1–E4).
+  scripts/test_door_checks_parallel.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_parallel.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    dchk_remove_run$@    dchk_cleanup_suite@'
+    - 's@        dchk_suite "\$suite" "\${2:0:8}" "\$3" &$@        dchk_suite "$suite" "${2:0:8}" "$3"@'
+    - 's@        dchk_suite_cached "\$suite" "\$2" "\$3" "\$4" && continue$@        :@'
+    - 's@"\$2" "\$4" "\$name" "\$(dchk_suite_image "\$1" "\$3")"@"$2" "$4" "$name" ""@'
+    - 's@    local net="\$DCHK_CONT" deadline@    local net="$DCHK_PREFIX$DCHK_ID" deadline@'
+    мутация_случай:
+    - 'E4) уборка по глобали DCHK_CONT: TERM двери оставляет контейнеры и сети наборов'
+    - 'E1) наборы «разом» на деле по одному: стена как у последовательного'
+    - 'E2) кэш по набору выключен: повтор гонит прошедшие наборы'
+    - 'E2в) образ набора не судится: кэш артефакта не берётся никогда'
+    - 'E1) стенд один на прогон: сети стендов у наборов разом общие'
   scripts/test_server_checks_lib.py:
     механизм: scripts/lib/server_checks.py
     доказательство: python3 scripts/test_server_checks_lib.py
@@ -10682,11 +10721,15 @@
     - 's@        suite\["image"\] = raw\["image"\]@        pass@'
     - 's@    if names != sorted(payload\["selected"\]):@    if False:@'
     - 's@    if any(r not in ("passed", "failed") for r in results):@    if False:@'
+    - 's@              and r\["data"\].get("checks_file_sha") == file_sha@              and True@'
+    - 's@              and (r.get("data") or {}).get("sha") == sha@              and bool(r.get("data"))@'
     мутация_случай:
     - 'записка с другим выбором наборов берётся за свою'
     - 'поле image набора не доходит до вывода разбора'
     - 'не все выбранные наборы отработали, а итог success'
     - 'набор со словом skipped или timeout засчитан не как error'
+    - 'С10-E E2б) кэш набора без хэша файла проверок: набор другого файла берётся за свой'
+    - 'С10-E E3) кэш набора принимает passed чужого sha'
   # ── hr.consent-buttons-doors: кнопки «Да / Нет» на выкат, публикацию и одобрение спеки ──
   # Проба берёт механизмы РЯДОМ С СОБОЙ (её каталог scripts/) — «из-копии»; ключ на механизм,
   # вариант пути через «./». М и Н — номера spec.md §6 и ревью-спеки.md.
@@ -16038,9 +16081,9 @@
     подмена: GIT_COMMIT_LOCKED_UNDER_TEST
     мутация:
     - 's@^if ! flock -w "\$wait_s" 9; then$@if false; then@'
-    - 's@^\[ "\$rc" -eq 0 \] || exit "\$rc"$@&; exit 0@'
+    - 's@^rc=\${PIPESTATUS\[0\]}$@&; [ "$rc" -eq 0 ] \&\& exit 0@'
     - 's@committed=\$(git log -1 --format=%B "\$c" | clean_msg)@committed=$(git log -1 --format=%B "$c")@'
-    - 's%^git commit "\${args\[@\]}" 9>&-$%& || true%'
+    - 's@^rc=\${PIPESTATUS\[0\]}$@rc=0@'
     - 's@^    exit 4$@    :@'
     - 's@--path-format=absolute --git-dir) || exit@--path-format=absolute --git-common-dir) || exit@'
     - 's@^    msg_file=\$tmp_msg$@    if [ "$1" = "-" ]; then msg_file=$tmp_msg; else msg_file=$1; fi@'

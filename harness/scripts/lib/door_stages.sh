@@ -458,7 +458,7 @@ need_nocache() {
         else
             for m in $manifests; do specs+=("*$m"); done
             for m in ${STACK_MANIFESTS_BY_SERVICE:-}; do specs+=("${m#*=}"); done
-            changed=$(git diff --name-only "$prev_tag" HEAD -- "${specs[@]}" 2>/dev/null) || changed="?"
+            changed=$(git -c core.quotepath=false diff --name-only "$prev_tag" HEAD -- "${specs[@]}" 2>/dev/null) || changed="?"
             [ -z "$changed" ] || nocache_services_of "$prev_tag" $changed
         fi
     else

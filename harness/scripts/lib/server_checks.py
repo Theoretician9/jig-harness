@@ -6,6 +6,8 @@ CLI (подкоманды — данные, не идентификаторы):
   хэш-образа <файл> <набор> <корень>      -> sha256(install + манифесты)[:12]
   хэш-файла <файл>                        -> sha256 файла
   записка <журнал> <sha> <хэш файла> <только> -> "путь\\tts" или пусто
+  набор-прошёл <журнал> <sha> <хэш файла> <набор> <id образа> -> JSON итога из кэша,
+                                          {"image_differs": true} или пусто
   записка-собрать                         -> stdin JSON, stdout data записки
   службы <файл.sh>...                     -> общий отсортированный список SERVICES
 Любой отказ: код 1, слова в stderr, пустой stdout.
@@ -138,6 +140,27 @@ def cmd_note(args):
         print(f"{journal}\t{found[-1]['ts']}")
 
 
+def cmd_suite_passed(args):
+    # Кэш по набору: прошедший набор — факт о коде этого sha, даже если соседний упал.
+    # Годится только тот же файл проверок и тот же образ: базовый набор — образ "".
+    journal, sha, file_sha, name, image = args
+    passed = [(r["ts"], s) for r in journal_records(journal)
+              if r.get("event") == "deploy.checks"
+              and (r.get("data") or {}).get("sha") == sha
+              and r["data"].get("checks_file_sha") == file_sha
+              for s in r["data"].get("suites") or []
+              if s.get("name") == name and s.get("result") == "passed"]
+    same = [(ts, s) for ts, s in passed if s.get("image", "") == image]
+    if same:
+        ts, suite = same[-1]
+        print(json.dumps({"name": name, "result": "passed", "passed": suite.get("passed", 0),
+                          "skipped": 0, "seconds": 0, "log": suite.get("log", ""),
+                          "image": image, "cached": suite.get("cached") or ts},
+                         ensure_ascii=False))
+    elif passed:
+        print(json.dumps({"image_differs": True}))
+
+
 def verdict(payload):
     # success открывает выкат, поэтому любое слово кроме passed и failed (skipped,
     # timeout, опечатка) — «не отработало»: error важнее failure, о коде судить нельзя.
@@ -184,7 +207,8 @@ def cmd_services(args):
 
 
 COMMANDS = {"наборы": cmd_suites, "хэш-образа": cmd_image_hash, "хэш-файла": cmd_file_hash,
-            "записка": cmd_note, "записка-собрать": cmd_note_collect, "службы": cmd_services}
+            "записка": cmd_note, "набор-прошёл": cmd_suite_passed,
+            "записка-собрать": cmd_note_collect, "службы": cmd_services}
 
 
 def main(argv):
