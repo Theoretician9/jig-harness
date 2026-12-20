@@ -1993,6 +1993,24 @@ def case_retry_typical_reds_held(root: Path) -> None:
     check("отказ-6г-и-6в: среди находок не только 6г — тот же срез заходит снова", 2, len(m.published_args()))
 
 
+def case_retry_traces_held(root: Path) -> None:
+    # 20.12 06:25–07:11: отказ чек-листа «замок 6» (след установки в сборке) — вердикт сборки
+    # среза; тот же срез пакета заходил пять раз по 2–10 мин чек-листа и заметок модели, пока
+    # починка не легла в пакет новым срезом. Поломка, которую ловит: замок 6 не держит срез.
+    traces = {"состояние": "чек-лист", "красные": "замок 6", "срез_проекта": "", "срез_пакета": ""}
+    s = Stand(root, "отказ-следы")
+    s.plan({"head": traces, s.p2: traces})
+    s.go()
+    s.train("--ход", "--на", at("12:10"))
+    check("отказ-следы: тот же срез — пропуск, зов один", (1, "пропуск: срез не изменился"),
+          (len(s.published_args()), (s.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    _, p3 = s.add_slice("hr.fix")
+    s.plan({"head": RELEASED, s.p2: traces, p3: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("отказ-следы: срез с починкой следа — едет сразу на нём", [["--поезд", s.p2], ["--поезд", p3]],
+          [a[:2] for a in s.published_args()])
+
+
 def case_retry_project_moved_same_cut(root: Path) -> None:
     # Живьём 05.12: после красного выбора master проекта двигали коммиты мимо пакета (передача,
     # карта), а срез пакета стоял. publish.sh берёт срез проекта из журнала по срезу пакета —
@@ -3297,7 +3315,7 @@ CASES = (case_stand_alive,
          case_restart_button_consent, case_forged_word, case_stop_after_restart, case_restart_word_forged, case_restart_word_lines,
          case_stop_tells_owner,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
-         case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held,
+         case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held, case_retry_traces_held,
          case_retry_project_moved_same_cut, case_retry_project_fix_unsticks_cut,
          case_retry_unexpanded_touches_reds, case_covered_unexpanded_not_counted, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,

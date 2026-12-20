@@ -1675,6 +1675,143 @@ def claimed_not_offered():
         check("начатые — без заявленной w1", "w1" not in started, started)
 
 
+WORK_QUEUE = Path(os.environ.get("WORK_QUEUE_BIN") or HERE / "work-queue.py")
+
+
+def queue_call(s: Stand, fn: str, *args):
+    """Функция прибора очереди (копия под мутацией — дверь WORK_QUEUE_BIN) в окружении стенда."""
+    done = subprocess.run([sys.executable, "-c", DRIVER, str(WORK_QUEUE), fn, json.dumps(args, ensure_ascii=False)],
+                          env=s.env(), capture_output=True, text=True, timeout=TIMEOUT)
+    if done.returncode != 0:
+        raise ProbeError(f"work-queue {fn}() упал: {done.stderr.strip()[-400:]}")
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@case
+def legacy_blocker_key():
+    """С8 B1 (находка sample-34 speed-guard-offers-deferred-card): смена записала ожидание устаревшим
+    ключом `блокер`. Его читают так же, как `blocked`: и судья, и все читатели прибора очереди."""
+    stand_cards = [{"id": "x1", "status": "plan", "блокер": "отложено владельцем"},
+                   {"id": "w1", "status": "wip", "блокер": "ждёт ответа заказчика"},
+                   {"id": "p1", "status": "plan"}]
+    with Stand("medium", stand_cards, live_wip=False) as s:
+        take, started = offered(s)
+        check("к взятию — только p1 (x1 и w1 с «блокер» ждут)", take == ["p1"], take)
+        check("wip с «блокер» не занимает место", started == [], started)
+        data = yaml.safe_load((s.root / "dev-map.yaml").read_text(encoding="utf-8"))
+        work, waiting = queue_call(s, "разобрать", data, LINE)
+        check("разобрать: x1 и w1 в «ждут» с причиной",
+              {"x1=отложено владельцем", "w1=ждёт ответа заказчика"} <= set(waiting), waiting)
+        owner = queue_call(s, "ждёт_владельца", data, LINE)
+        check("ждёт_владельца: решений 2", owner.get("решений") == 2, owner)
+
+
+@case
+def umbrella_not_started():
+    """С8 B2: зонтик (у него открытые дети — карточки со spec в .tasks/<id зонтика>/) места не
+    занимает и в работу не предлагается: работу ведут дети. Обратные случаи: spec в своей папке —
+    не своя мать; spec в папке, имени которой нет в карте, — обычная карточка; зонтик, чьи дети
+    закрыты, — снова обычная карточка."""
+    stand_cards = [{"id": "u", "status": "wip"},
+                   {"id": "c1", "status": "wip", "spec": ".tasks/u/c1-план.md"},
+                   {"id": "c2", "status": "plan", "spec": ".tasks/u/c2-план.md"},
+                   {"id": "own", "status": "wip", "spec": ".tasks/own/spec.md"},
+                   {"id": "ghost", "status": "wip", "spec": ".tasks/nobody/spec.md"},
+                   {"id": "d", "status": "wip"},
+                   {"id": "dc", "status": "test", "spec": ".tasks/d/spec.md"},
+                   {"id": "pu", "status": "plan"},
+                   {"id": "pc", "status": "plan", "spec": ".tasks/pu/spec.md"}]
+    with Stand("ultra", stand_cards, live_wip=False) as s:
+        take, started = offered(s)
+        check("начатые — дети и обычные (c1 d ghost own), без зонтика u",
+              started == ["c1", "d", "ghost", "own"], started)
+        check("зонтики u и pu не к взятию", not {"u", "pu"} & set(take), take)
+        check("дети и обычные к взятию (c1 c2 d ghost own pc)",
+              {"c1", "c2", "d", "ghost", "own", "pc"} <= set(take), take)
+    with Stand("medium", stand_cards, live_wip=False) as s:
+        s.data["сторож"]["начатых_сверх_режима"] = 0
+        s.write_data()
+        st = s.measure(BASE)
+        check("«доводить» без зонтика", "u" not in (st.get("доводить") or []), st.get("доводить"))
+
+
+def commit_at(s: Stand, minutes: int, ids: str, path: str, branch: str | None = None) -> None:
+    """Коммит в репозитории стенда `minutes` минут назад, трогающий path, с трейлером Dev-Map."""
+    if not (s.project / ".git").exists():
+        git_in(s.project, "init", "-q", "-b", "master")
+        git_in(s.project, "commit", "-q", "--allow-empty", "-m", "начало")
+    if branch:
+        git_in(s.project, "checkout", "-q", "-B", branch)
+    target = s.project / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "a", encoding="utf-8") as fh:
+        fh.write(f"{ids} {minutes}\n")
+    git_in(s.project, "add", "--", path)
+    when = f"@{int(BASE - minutes * MIN)}"
+    subprocess.run(["git", "-C", str(s.project), "commit", "-q", "-m", f"работа\n\nDev-Map: {ids}"], check=True,
+                   capture_output=True, text=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p",
+                        "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "p@p",
+                        "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when})
+    if branch:
+        git_in(s.project, "checkout", "-q", "master")
+
+
+@case
+def recent_commit_busy():
+    """С8 B3 (находка speed-guard-blind-to-coordinator-work): смена сама коммитит задачу без
+    помощника — свежий коммит кода с Dev-Map занимает задачу. Старше FILE_CLAIM_MIN — свободна.
+    B3б: коммит, лишь заводящий карточку (dev-map.yaml, .tasks/), её не прячет. Ветка помощника
+    не HEAD — не в счёт: её видят запуски. Проект без .git — пустой набор."""
+    with Stand("medium", cards("p", 5) + [{"id": "w1", "status": "wip"}], live_wip=False) as s:
+        s.conf["FILE_CLAIM_MIN"] = "60"
+        s.write_conf()
+        take, _ = offered(s)
+        check("без .git — к взятию все (p1…p5 w1)", take == ["p1", "p2", "p3", "p4", "p5", "w1"], take)
+        # По возрастанию времени: log --since обходит историю от HEAD и встаёт на первом старом.
+        commit_at(s, 180, "p2", "src/app.py")
+        commit_at(s, 5, "p1", "src/app.py")
+        commit_at(s, 5, "p3", "dev-map.yaml")
+        commit_at(s, 4, "p3", ".tasks/p3/spec.md")
+        commit_at(s, 5, "p4", "src/side.py", branch="wt-side")
+        commit_at(s, 3, "w1", "scripts/run.sh")
+        take, started = offered(s)
+        check("свежий коммит кода p1 — не к взятию", "p1" not in take, take)
+        check("коммит p2 3 ч назад — к взятию", "p2" in take, take)
+        check("B3б: коммит только карты и .tasks/ — p3 к взятию", "p3" in take, take)
+        check("коммит p4 в ветке, не HEAD — p4 к взятию", "p4" in take, take)
+        check("свежий коммит кода w1 — не к взятию и не в начатых", "w1" not in take and "w1" not in started,
+              (take, started))
+
+
+@case
+def test_card_not_offered():
+    """С8 B4 (дефект STATE.md «сторож предлагает test»): test без провала ждёт владельца и не
+    предлагается; test с провалом проверки — починка за сменой, предлагается."""
+    with Stand("medium", [{"id": "t1", "status": "test"},
+                          {"id": "t2", "status": "test", "провал_проверки": "2026-12-20: не сошлось"}],
+               live_wip=False) as s:
+        take, _ = offered(s)
+        check("к взятию — только t2 (провал проверки)", take == ["t2"], take)
+
+
+@case
+def all_waiting_reason():
+    """С8 B5 (находка cf-stalls-waiting-for-owner): всё ждёт ответа, помощников нет — сторож
+    молчит, но причиной называет ждущих: «ждут N: id — причина», а не «готовых задач нет»."""
+    with Stand("medium", [{"id": "x1", "status": "plan", "blocked": "ждёт владельца"},
+                          {"id": "w1", "status": "wip", "блокер": "отложено"},
+                          {"id": "t1", "status": "test"}], live_wip=False) as s:
+        s.warm_up(BASE)
+        s.measure(BASE)
+        out = s.warden(0, BASE)
+        check("сторож: «молчу» с причиной «ждут 2: …»", out.startswith("молчу\tждут 2: "), out)
+        check("причина называет w1 и x1 с их причинами",
+              "w1 — отложено" in out and "x1 — ждёт владельца" in out, out)
+        fields, text = s.show(BASE)
+        check("--показать: «ждут ответа: 2»", fields.get("ждут ответа", "").startswith("2"), text)
+
+
 @case
 def plan_phase_order():
     """План работ (work-plan.yaml план_работ): задача поздней фазы не предлагается, пока в ранней

@@ -325,6 +325,9 @@ MERGE_WAITING = ("заявки", "взяты", "держатся")
 REBASE_ALERT_SOURCE = "тревога:merge-queue:rebase:"
 REBASED_PREFIX, LEGACY_BRANCH_PREFIX = "rb-", "worktree-agent-"
 PART_TRAILER = re.compile(r"^Часть:\s*([^\s#]+)", re.M)
+SPEC_FOLDER = re.compile(r"\.tasks/([^/]+)/")
+# Причина ожидания в строке сторожа и в --показать: строка одна, длинный текст блокера её топит.
+WAITING_WHY_MAX, WAITING_SHOWN = 60, 5
 
 
 def waiting_branches() -> list:
@@ -387,6 +390,50 @@ def claimed_cards(now: float) -> set:
             and 0 <= now - (parse_ts(r.get("ts")) or 0) <= window}
 
 
+# Пути-данные: коммит, тронувший только их, заводит или описывает задачу, а не ведёт её.
+DATA_PATHS = ("dev-map.yaml", ".tasks", "docs/handover", "STATE.md", "память")
+
+
+def recent_commit_cards(now: float) -> set:
+    """id из трейлеров Dev-Map коммитов HEAD моложе FILE_CLAIM_MIN, тронувших код: смену, что
+    сама ведёт и коммитит задачу без помощника, не видят ни запуски, ни заявки на файлы.
+    Ветки помощников видят запуски, ветки очереди — queued_cards, поэтому только HEAD."""
+    project = config.конфиг().get("PROJECT_DIR") or str(ROOT)
+    if not (Path(project) / ".git").exists():
+        return set()
+    window = conf_float("FILE_CLAIM_MIN", 60) * 60
+    done = subprocess.run(["git", "-C", project, "log", f"--since=@{int(now - window)}", f"--until=@{int(now)}",
+                           "--format=%B", "HEAD", "--", ".", *(f":(exclude){p}" for p in DATA_PATHS)],
+                          capture_output=True, text=True, timeout=30)
+    if done.returncode != 0:
+        raise MeasureError(f"git log свежих коммитов: {done.stderr.strip()[-200:]}")
+    return set(dev_map_ids(done.stdout))
+
+
+def umbrella_cards(cards: list) -> set:
+    """id зонтиков: у карточки есть открытые дети — карточки, чья spec лежит в .tasks/<её id>/.
+    Работу ведут дети; зонтик места не занимает и в работу не предлагается.
+    Правило семьи то же, что status-report.py:family_root (не своя мать, папка — id из карты)."""
+    ids = {card.get("id") for _, card in cards}
+    found = set()
+    for _, card in cards:
+        folder = SPEC_FOLDER.search(str(card.get("spec") or ""))
+        if (folder and card.get("status") in ("plan", "wip") and folder.group(1) != card.get("id")
+                and folder.group(1) in ids):
+            found.add(folder.group(1))
+    return found
+
+
+def waiting_answer(mine: list, queue) -> list:
+    """«id — причина» открытых карточек линии, что ждут ответа: блокер без свободного пункта."""
+    rows = []
+    for card in mine:
+        why = queue.card_blocker(card)
+        if why and card.get("status") in ("plan", "wip") and not queue.свободные_пункты(card):
+            rows.append(f"{card.get('id')} — {str(why)[:WAITING_WHY_MAX]}")
+    return sorted(rows)
+
+
 def later_phase_cards(status: dict) -> set:
     """id фаз план_работ после первой открытой: план идёт фазами, а не весом.
     План читает прибор очереди (одно место чтения work-plan.yaml)."""
@@ -417,22 +464,28 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # и счёт по статусам при 3 живых велел смене при ультра не брать новых.
     work = sorted(launched)
     # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
-    # Поданное, заявленное сменой и поздняя фаза плана — не свободная работа: их не предлагают.
+    # Поданное, заявленное или закоммиченное сменой, поздняя фаза плана и зонтик (работу ведут
+    # дети) — не свободная работа: их не предлагают. Ждущее ответа места не занимает.
+    queue = load_script("work_queue", "work-queue.py")
     queued = queued_cards(cards) & set(status)
-    claimed = claimed_cards(now) & {i for i, st in status.items() if st in ("plan", "wip")}
-    blocked = {card.get("id") for _, card in cards if card.get("blocked")}
+    claimed = (claimed_cards(now) | recent_commit_cards(now)) & {i for i, st in status.items() if st in ("plan", "wip")}
+    blocked = {card.get("id") for _, card in cards if queue.card_blocker(card)}
+    umbrellas = umbrella_cards(cards)
     later = later_phase_cards({card.get("id"): card.get("status") for _, card in cards} | dict.fromkeys(queued, "test"))
-    started = sorted(i for i, st in status.items() if st == "wip" and i not in queued | claimed | blocked | later)
+    own = {i: st for i, st in status.items() if i not in umbrellas}
+    started = sorted(i for i, st in own.items() if st == "wip" and i not in queued | claimed | blocked | later)
     idle_waiting = waiting - launched
     snap = {"in_work": work, "started": started, "launched": launches["tasks"], "phantoms": launches["phantoms"],
             "no_label": sum(1 for i in work if i.startswith("без-метки:")),
             "waiting_count": sum(1 for i in idle_waiting if status.get(i) not in OPEN_STATUSES_OFF),
-            "queued": sorted(queued), "claimed": sorted(claimed), "take": [], "broken": [], "deps": 0, "spec_limit": False}
+            "queued": sorted(queued), "claimed": sorted(claimed), "waiting_answer": waiting_answer(mine, queue),
+            "take": [], "broken": [], "deps": 0, "spec_limit": False}
     if not want_ready:
         return snap
     ready, snap["broken"], snap["deps"] = run_work_queue()
     bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
-    take = [i for i in ready if i not in work and i not in idle_waiting and i not in queued | claimed | later | bound]
+    take = [i for i in ready if i not in umbrellas
+            and i not in work and i not in idle_waiting and i not in queued | claimed | later | bound]
     snap["spec_limit"] = partial and snap["waiting_count"] >= data["спек_ждут_владельца_максимум"]
     if snap["spec_limit"]:
         take = [i for i in take if not (status.get(i) == "plan" and approval.одобрена(i, records) is None)]
@@ -971,6 +1024,7 @@ def judge_pass(now: float, who: str | None, data: dict, path: Path) -> int:
         "режим_харнеса": harness_mode(data)[0],
         "выбор_ts": to_iso(now) if chose else (prev or {}).get("выбор_ts"),
         "добор": quota, "добор_почему": quota_why, "доводить": finish_first(snap["started"], limit),
+        "ждут_ответа": snap["waiting_answer"],
         "замер": meas["state"], "cpu_прошлый": meas["cpu"], "причина": verdict["reason"],
         "сказано": told,
     }
@@ -1070,6 +1124,7 @@ def show(st: dict, data: dict, short: bool) -> list:
               f"эффективный: {st['эффективный']}",
               f"в работе: {len(work)}" + (f" — {' '.join(work)}" if work else ""),
               f"готовых: {st['готовых']}", f"ждут владельца: {st['ждут_владельца']}",
+              *([f"ждут ответа: {waiting_list(st)}"] if st.get("ждут_ответа") else []),
               f"фантомов: {st['фантомов']}",
               f"добор: {st['добор']} — {st['добор_почему']}"]
     lines += [f"блокер {n}: {rec['причина']}" for n, rec in st["блокеры"].items()]
@@ -1086,6 +1141,20 @@ def wait_minutes(name: str, rec: dict, data: dict, st: dict) -> int:
     return max(0, math.ceil(data["блокеры"][name]["держится_мин"] - held / 60))
 
 
+def waiting_list(st: dict) -> str:
+    rows = st.get("ждут_ответа") or []
+    more = ", …" if len(rows) > WAITING_SHOWN else ""
+    return f"{len(rows)}: " + ", ".join(rows[:WAITING_SHOWN]) + more
+
+
+def nothing_to_take(st: dict, otherwise: str) -> str:
+    """Причина молчания, когда взять нечего: ждущих ответа называют — смена видит, кого ждёт,
+    а не «готовых задач нет»."""
+    if st.get("ждут_ответа") and not st["к_взятию"] and not st.get("доводить"):
+        return f"молчу\tждут {waiting_list(st)}"
+    return f"молчу\t{otherwise}"
+
+
 def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: float = 0.0,
                 offered: frozenset = frozenset()) -> str:
     block = st["блокеры"]
@@ -1094,7 +1163,7 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
             return f"молчу\t{block[name]['причина']}"
     work, eff = len(st["в_работе"]), st["эффективный"]
     if eff == 0:
-        return f"молчу\t{st['причина']}"
+        return nothing_to_take(st, st["причина"])
     if work > eff:
         gap = data["сторож"]["лишнее_не_чаще_мин"]
         if last_over > 0 and now - last_over < gap * 60:
@@ -1105,7 +1174,7 @@ def warden_line(st: dict, last_kick: float, now: float, data: dict, last_over: f
     cfg = data["сторож"]
     finish = st.get("доводить") or []
     if not st["к_взятию"] and not finish:
-        return "молчу\tготовых задач нет"
+        return nothing_to_take(st, "готовых задач нет")
     chosen = parse_ts(st.get("выбор_ts"))
     if last_kick > 0 and now - last_kick < cfg["пинок_не_чаще_мин"] * 60 and (chosen is None or last_kick >= chosen):
         return f"молчу\tпинок был {round((now - last_kick) / 60)} мин назад"
