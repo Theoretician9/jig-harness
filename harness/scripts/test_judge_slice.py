@@ -480,7 +480,33 @@ def case_i_split_totals(tmp: Path) -> None:
 
 
 CASES_PLAIN = (case_a_judge_exists, case_a_publish_delegates, case_e_sample_key)
-CASES_TMP = (case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
+def case_j_ceiling_signal(tmp: Path) -> None:
+    # 20.12: постоянный прогон master дважды «не дошёл» — выбор под nice 19 шёл дольше потолка 120 мин
+    # и был оборван, хотя работал. Слово владельца 15.12: превышение срока — сигнал с разбивкой, обрыв —
+    # только зависание. JUDGE_CEILING_SIGNAL=1 — вызывающий держит свой предел зависания.
+    print("Ж5) JUDGE_CEILING_SIGNAL=1: выбор дольше потолка доходит до итога, строка «превышение срока»")
+    base = tmp / "Ж5"
+    proj, view, prev, cut = train_stand(base)
+    write(proj / "harness/config/release-train.yaml",
+          'ядро:\n  - имя: секреты по диапазону\n    команда: "bash scripts/core.sh {прошлый}..{срез}"\n'
+          'ядро_потолок_мин: 1\nвыбор: { потолок_мин: 0.02 }\n')
+    write(proj / "scripts/a.sh", "sleep 3\nexit 0\n")
+    args = ("--дерево", str(proj), "--пакет", str(view), "--диапазон", f"{prev}..{cut}")
+    os.environ["JUDGE_CEILING_SIGNAL"] = "1"
+    try:
+        code, out, _ = run_judge(base, *args, "--журнал", str(base / "лог/ворота.log"))
+    finally:
+        del os.environ["JUDGE_CEILING_SIGNAL"]
+    check("Ж5: дольше потолка — зелёный итог (код 0), не «не дошли»", 0, code)
+    overrun = re.search(r"превышение срока: выбор (\d+) с при сроке (\d+) с; ядро (\d+) с", out)
+    check("Ж5: строка «превышение срока» с секундами выбора, сроком и ядром", True,
+          bool(overrun) and int(overrun.group(1)) >= 3 and overrun.group(2) == "1")
+    # Без ключа потолок по-прежнему обрывает (поезд и очередь не тронуты).
+    code, out, _ = run_judge(base, *args, "--журнал", str(base / "лог/ворота2.log"))
+    check("Ж5: без ключа потолок обрывает — код 2", 2, code)
+
+
+CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
              case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals)
 

@@ -155,12 +155,21 @@ CPU0="$(child_cpu_seconds)"
 ( exec > /dev/null 2>&1 8>&-; while sleep 300; do date -Is > "$HEARTBEAT_DIR/master-gates"; done ) &
 PULSE_PID=$!
 unset HARNESS_RELEASE_PID HEAVY_SLOT_HELD
-JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 19 timeout -k 60 "${MAX_MIN}m" \
-    bash "$HEAVY_SLOT" -- bash "$JUDGE" --дерево "$TREE" --пакет-sha "$PKG" --журнал "$JUDGE_LOG" \
+# Предел MAX_MIN — внутри места пула: очередь за местом его не съедает, ожидание — своей строкой.
+# Предел MAX_MIN и есть предел зависания судьи, поэтому потолок выбора и предел одной проверки
+# ему — сигнал, а не обрыв (слово владельца 15.12; 20.12 оба обрывали работающий прогон под nice 19).
+TAKEN_FILE="$(mktemp)"
+JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" JUDGE_CEILING_SIGNAL=1 GATES_CHECK_TIMEOUT_SEC=0 \
+    nice -n 19 bash "$HEAVY_SLOT" -- bash -c 'date +%s > "$0"; exec "$@"' "$TAKEN_FILE" \
+    timeout -k 60 "${MAX_MIN}m" bash "$JUDGE" --дерево "$TREE" --пакет-sha "$PKG" --журнал "$JUDGE_LOG" \
     --диапазон "$S0..$S" > "$OUT" 2>&1 < /dev/null
 RC=$?
 kill "$PULSE_PID" 2> /dev/null; PULSE_PID=""
-WALL=$(( $(date +%s) - T0 ))
+END=$(date +%s)
+WALL=$(( END - T0 ))
+TAKEN="$(cat "$TAKEN_FILE" 2> /dev/null)"; rm -f "$TAKEN_FILE"
+[ -n "$TAKEN" ] || TAKEN=$END
+say "место пула: ожидание места $(( TAKEN - T0 )) с, работа $(( END - TAKEN )) с"
 CPU="$(awk -v a="$CPU0" -v b="$(child_cpu_seconds)" 'BEGIN { printf "%.1f", b - a }')"
 [ -s "$JUDGE_LOG" ] || cat "$OUT" > "$JUDGE_LOG"
 rm -f "$OUT"

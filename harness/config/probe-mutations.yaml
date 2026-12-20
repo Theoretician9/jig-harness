@@ -20057,7 +20057,8 @@
     - 's@exit !(u >= m)@exit 1@'
     - 's@^S0="\$(python3 -I "\$TRAIN_JOURNAL_PY" judged-from .*$@S0="$PREV_SHA"@'
     - 's@^\[ -n "\$QUEUE_PAIR" \] || flock -w 5 9 || {.*$@true@'
-    - 's@^JUDGE_PACKAGE_REPO="\$STARTER" GATES_JOBS="\${MASTER_GATES_JOBS:-2}" nice -n 19@JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" nice -n 0@'
+    - 's@^    nice -n 19 bash "\$HEAVY_SLOT" -- bash -c@    nice -n 0 bash "$HEAVY_SLOT" -- bash -c@'
+    - 's@ JUDGE_CEILING_SIGNAL=1 GATES_CHECK_TIMEOUT_SEC=0 @ @'
     - 's@--источник постоянный@--источник ночной@'
     - 's@(\$14 + \$15) / t@0 / t@'
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-}"@'
@@ -20075,6 +20076,7 @@
     - 'К15: судья позван'
     - 'К15: судья строит вид из пакета стенда'
     - 'К16: пакет ищется в /home/<AGENT_USER>/starter/STARTER-PACKAGE'
+    - 'К18: судье — потолок выбора как сигнал (JUDGE_CEILING_SIGNAL=1)'
   scripts/test_master_gates.py#coverage:
     механизм: scripts/lib/train_journal.py
     доказательство: python3 scripts/test_master_gates.py

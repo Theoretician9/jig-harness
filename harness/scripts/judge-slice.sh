@@ -114,7 +114,15 @@ train_selection() { # $1=каталог скриптов $2=журнал вор�
     potolok=$(train_ceiling_sec "$(dirname "$1")/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
     [ "${3:---поезд}" = --поезд ] && runner_has_gates && { train_selection_on_runner "$1" "$2" "$imena" "$potolok"; return; }
     # --всё: тяжёлую пробу, названную во входы_проб, выбор берёт, а без флага gates.sh её не гонит.
-    judge_run_named "$1" "$2" "$imena" --всё "$potolok"
+    [ "${JUDGE_CEILING_SIGNAL:-}" = 1 ] || { judge_run_named "$1" "$2" "$imena" --всё "$potolok"; return; }
+    # Слово владельца 15.12: превышение срока — сигнал с разбивкой, обрыв — только зависание. Ключ ставит
+    # вызывающий со своим пределом зависания (master-gates.sh): под nice 19 при load 22–26 выбор шёл
+    # дольше 120 мин и обрывался работающим (20.12, два «не дошёл» подряд).
+    local rc t0=$SECONDS
+    judge_run_named "$1" "$2" "$imena" --всё ""; rc=$?
+    [ $(( SECONDS - t0 )) -le "${potolok%.*}" ] \
+        || say "превышение срока: выбор $(( SECONDS - t0 )) с при сроке ${potolok%.*} с; ядро ${TRAIN_SEC_CORE:-?} с — сигнал, не обрыв"
+    return "$rc"
 }
 
 # Тот же признак, что у очереди (merge-queue.py): RUNNER_KINDS — виды работ, которые уходят на runner.

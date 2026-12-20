@@ -133,7 +133,9 @@ row = {"доводы": args, "дерево_head": head(tree), "вид_head": hea
        "пакет_судьи": pkg_repo, "пакет_судьи_head": head(pkg_repo),
        "GATES_JOBS": os.environ.get("GATES_JOBS", ""),
        "HARNESS_RELEASE_PID": os.environ.get("HARNESS_RELEASE_PID", ""),
-       "HEAVY_SLOT_HELD": os.environ.get("HEAVY_SLOT_HELD", "")}
+       "HEAVY_SLOT_HELD": os.environ.get("HEAVY_SLOT_HELD", ""),
+       "GATES_CHECK_TIMEOUT_SEC": os.environ.get("GATES_CHECK_TIMEOUT_SEC", "нет"),
+       "JUDGE_CEILING_SIGNAL": os.environ.get("JUDGE_CEILING_SIGNAL", "нет")}
 with open(log, "a", encoding="utf-8") as f:
     f.write(json.dumps(row, ensure_ascii=False) + "\n")
 PY
@@ -149,6 +151,8 @@ exit "$(cat "$S/код" 2>/dev/null || echo 0)"
 
 STUB_HEAVY = r'''#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STAND/пул.log"
+# «ждать-места» — секунды очереди за местом до запуска команды (все места заняты).
+[ -f "$STAND/ждать-места" ] && sleep "$(cat "$STAND/ждать-места")"
 [ "${1:-}" = "--" ] || { while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; }
 shift
 export HEAVY_SLOT_HELD=1
@@ -621,6 +625,28 @@ def case_starter_by_convention(tmp: Path) -> None:
           (code, len(st.judge_calls()), len(st.rows())))
 
 
+def case_slot_wait_not_in_limit(tmp: Path) -> None:
+    # 20.12: судья дважды за сутки «код 2» на стене ~2 ч — выбор оборван потолком 120 мин (release-train.yaml),
+    # проверки «обновление i/3» — пределом 3600 с, хотя шли (nice 19 при load 22–26). Слово владельца 15.12:
+    # превышение срока — сигнал с разбивкой по шагам, обрыв — только зависание; предел демона — MAX_MIN.
+    print("К18) ожидание места не съедает MASTER_GATES_MAX_MIN; потолки судьи — сигнал, не обрыв")
+    st = Stand(tmp / "К18")
+    st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    # Поломка: timeout оборачивает пул — 4 с очереди за местом съедают предел 3 с, судья не идёт.
+    write(st.base / "ждать-места", "4")
+    code, out, _ = st.run(MASTER_GATES_MAX_MIN="0.05")
+    rows, call = st.rows(), last(st.judge_calls())
+    check("К18: судья позван и дошёл — код демона 0", (0, 1), (code, len(st.judge_calls())))
+    check("К18: строка с итогом, не «не дошёл»", 0, last(rows).get("код"))
+    wait = re.search(r"ожидание места (\d+) с, работа (\d+) с", st.text("лог/master-gates.log") + out)
+    check("К18: ожидание места — отдельной строкой, ≥ 4 с", True, bool(wait) and int(wait.group(1)) >= 4)
+    # Поломка: потолок выбора и предел проверки обрывают работающий прогон фоновой машины.
+    check("К18: судье — потолок выбора как сигнал (JUDGE_CEILING_SIGNAL=1)", "1", call.get("JUDGE_CEILING_SIGNAL"))
+    check("К18: судье — без предела одной проверки (GATES_CHECK_TIMEOUT_SEC=0)", "0",
+          call.get("GATES_CHECK_TIMEOUT_SEC"))
+
+
 def case_conf() -> None:
     print("К14) ключи в harness.conf: MASTER_GATES=0 (откат), бюджет, места")
     keys = config.из_файла(str(CONF))
@@ -644,6 +670,7 @@ def main() -> int:
         case_sweep(tmp)
         case_starter_from_passport(tmp)
         case_starter_by_convention(tmp)
+        case_slot_wait_not_in_limit(tmp)
         case_conf()
         # Деревья стенда регистрирует git стенда; каталог снимает TemporaryDirectory.
         shutil.rmtree(tmp, ignore_errors=True)
