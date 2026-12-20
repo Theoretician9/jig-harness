@@ -61,10 +61,8 @@ chmod +x "$STAND/tmux-bin/tmux"
 export PATH="$STAND/tmux-bin:$PATH"
 printf '#!/bin/sh\nexit 0\n' > "$STAND/self-prompt-live.sh"
 export SELF_PROMPT_LIVE_SH="$STAND/self-prompt-live.sh"
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$STAND" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$STAND"' EXIT
 
 T="$STAND/a"
@@ -210,8 +208,8 @@ PY
     printf '{"сессия":"%s","этап":"дорабатывает","с":%s,"проверено":%s,"ждали_сек":0,"причина":"стенд П5","помощников":1,"принуждена":0,"сказано":null,"преемник":"%s","tmux":"%s","поручено":%s,"с_доработки":%s}\n' \
         "$flag_sid" "$ordered" "$now" "$SUCCESSOR" "$OLD_NAME" \
         "$ordered" "$((now - finishing_min * 60))" > "$FLAG"
-    tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude >> $T/pane-new.txt")"
-    tmux new-session -d -s "$OLD_NAME" -c "$T/project" "$(pane_cmd "exec -a claude bash $T/old-agent.sh")"
+    tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane-new.txt")"
+    tmux new-session -d -s "$OLD_NAME" -c "$T/project" "$(stand_pane_cmd "exec -a claude bash $T/old-agent.sh")"
     # Панель старой переживает выход агента: закрыть сессию обязан сторож (kill-session).
     tmux set-option -w -t "=$OLD_NAME:" remain-on-exit on >/dev/null \
         || { echo "ПРОБА СЛОМАНА: П5 — remain-on-exit для старой не поставлен"; exit 2; }

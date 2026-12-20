@@ -43,6 +43,7 @@ SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
 sys.path.insert(0, str(LIB))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 import consent_buttons as BUTTONS_LIB  # noqa: E402
 
 ASK = SCRIPTS / "ask-consent.py"
@@ -77,23 +78,18 @@ def now_iso(ago_s: float = 0) -> str:
     return when.isoformat(timespec="seconds")
 
 
-def git(*args: str, cwd: Path) -> str:
-    """Настоящий git: подготовка условия, а не предмет пробы."""
-    done = subprocess.run([REAL_GIT, *args], cwd=cwd, capture_output=True, text=True,
-                          env=dict(os.environ, **GIT_ENV), timeout=30)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()[:200]}")
-    return done.stdout.strip()
+# Настоящий git: подготовка условия, а не предмет пробы.
+git = git_with(exe=REAL_GIT, env=GIT_ENV, timeout=30)
 
 
 def commit(repo: Path, message: str, name: str | None = None, text: str | None = None) -> str:
     if name:
         (repo / name).write_text(text if text is not None else message + "\n", encoding="utf-8")
-        git("add", "-A", cwd=repo)
-        git("commit", "-q", "-m", message, cwd=repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
     else:
-        git("commit", "-q", "--allow-empty", "-m", message, cwd=repo)
-    return git("rev-parse", "HEAD", cwd=repo)
+        git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
 
 
 def envelope(event: str, ts: str, data: dict) -> str:
@@ -166,7 +162,7 @@ class Stand:
         (self.log / "inbox.jsonl").write_text("", encoding="utf-8")
         self.prod = root / "prod"
         self.prod.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.prod)
+        git(self.prod, "init", "-q", "-b", "master")
         commit(self.prod, "база", "app.py", "print('база')\n")
         commit(self.prod, "коммит 1", "app.py", "print('один')\n")
         self.public = root / "public.git"
@@ -200,29 +196,29 @@ class Stand:
 
     def _publish_bench(self) -> None:
         """Пакет с удалённым origin → публичный голый репо; сборка — его клон с одной версией."""
-        git("init", "-q", "--bare", "-b", "master", str(self.public), cwd=self.root)
+        git(self.root, "init", "-q", "--bare", "-b", "master", str(self.public))
         self.pkg.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.pkg)
+        git(self.pkg, "init", "-q", "-b", "master")
         first = commit(self.pkg, "пакет 1", "README.md", "пакет\n")
-        git("remote", "add", "origin", self.url, cwd=self.pkg)
+        git(self.pkg, "remote", "add", "origin", self.url)
         self.build.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.build)
+        git(self.build, "init", "-q", "-b", "master")
         commit(self.build, f"версия от 2026-11-01, пакет {first[:7]}", "README.md", "сборка\n")
-        git("remote", "add", "origin", self.url, cwd=self.build)
-        git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=self.build)
+        git(self.build, "remote", "add", "origin", self.url)
+        git(self.build, "push", "-q", "origin", "HEAD:refs/heads/master")
         commit(self.pkg, "пакет 2: новая дверь", "door.md", "дверь\n")
 
     # ── предметы, посчитанные пробой независимо от механизма ───────────────
     def prod_head(self) -> str:
-        return git("rev-parse", "HEAD", cwd=self.prod)
+        return git(self.prod, "rev-parse", "HEAD")
 
     def deploy_subject(self) -> str:
         return f"{self.prod_head()} {os.path.realpath(self.prod)}"
 
     def publish_subject(self, pkg_sha: str | None = None) -> str:
-        pkg_head = pkg_sha or git("rev-parse", "HEAD", cwd=self.pkg)
-        tip = git("ls-remote", self.url, "refs/heads/master", cwd=self.pkg).split("\t")[0]
-        build_tip = git("rev-parse", "refs/heads/master", cwd=self.build)
+        pkg_head = pkg_sha or git(self.pkg, "rev-parse", "HEAD")
+        tip = git(self.pkg, "ls-remote", self.url, "refs/heads/master").split("\t")[0]
+        build_tip = git(self.build, "rev-parse", "refs/heads/master")
         return " ".join([pkg_head, self.url, "refs/heads/master", tip, build_tip,
                          os.path.realpath(self.pkg), os.path.realpath(self.build)])
 
@@ -344,14 +340,14 @@ def dirty_ways(st: Stand) -> list[tuple[str, callable]]:
     """Три настройки git, прячущие правку от голого `status --porcelain` (Н-2)."""
     def assume(s: Stand) -> None:
         (s.prod / "app.py").write_text("print('спрятано')\n", encoding="utf-8")
-        git("update-index", "--assume-unchanged", "app.py", cwd=s.prod)
+        git(s.prod, "update-index", "--assume-unchanged", "app.py")
 
     def skip(s: Stand) -> None:
-        git("update-index", "--skip-worktree", "app.py", cwd=s.prod)
+        git(s.prod, "update-index", "--skip-worktree", "app.py")
         (s.prod / "app.py").write_text("print('спрятано')\n", encoding="utf-8")
 
     def untracked(s: Stand) -> None:
-        git("config", "status.showUntrackedFiles", "no", cwd=s.prod)
+        git(s.prod, "config", "status.showUntrackedFiles", "no")
         (s.prod / "extra.py").write_text("print('лишнее')\n", encoding="utf-8")
 
     return [("assume-unchanged", assume), ("skip-worktree", skip), ("неотслеженный при showUntrackedFiles=no", untracked)]
@@ -399,12 +395,12 @@ def probe_requests(yard: Yard) -> None:
           got[-1].get("почему") if got else None)
     rc, out, _ = s.ask("--вид", "публикация", "--предмет", "x", "--почему", "проба")
     check(f"1д) --вид публикация --предмет x → rc 2 [{short(out)}]", 2, rc)
-    spoilers = (("pushurl в сборке", lambda b: git("config", "remote.origin.pushurl", b.url, cwd=b.build), "перенаправлен"),
+    spoilers = (("pushurl в сборке", lambda b: git(b.build, "config", "remote.origin.pushurl", b.url), "перенаправлен"),
                 ("url.*.insteadOf в сборке",
-                 lambda b: git("config", "url.file:///proba-nowhere/.insteadOf", "proba-zzz:", cwd=b.build), "перенаправлен"),
+                 lambda b: git(b.build, "config", "url.file:///proba-nowhere/.insteadOf", "proba-zzz:"), "перенаправлен"),
                 ("второй url в сборке",
-                 lambda b: git("config", "--add", "remote.origin.url", "file:///proba-nowhere.git", cwd=b.build), "адресов"),
-                ("pushurl в пакете", lambda b: git("config", "remote.origin.pushurl", b.url, cwd=b.pkg), "перенаправлен"))
+                 lambda b: git(b.build, "config", "--add", "remote.origin.url", "file:///proba-nowhere.git"), "адресов"),
+                ("pushurl в пакете", lambda b: git(b.pkg, "config", "remote.origin.pushurl", b.url), "перенаправлен"))
     for label, spoil, reason in spoilers:
         s = yard.stand(publish=True)
         spoil(s)
@@ -420,7 +416,7 @@ def probe_requests(yard: Yard) -> None:
     was = {"core.json": '{"смысл": "прежний"}\n', "standards.md": "стандарты\n"}
     commit(s.build, "манифест прошлой публикации", "harness/self/MANIFEST.sha256",
            "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {name}\n" for name, text in was.items()))
-    git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=s.build)
+    git(s.build, "push", "-q", "origin", "HEAD:refs/heads/master")
     rc, out, _ = s.ask("--вид", "публикация", "--репо", str(s.pkg), "--почему", "проба слоя 1")
     got = s.requests()
     line = "меняются личность/стандарты: core.json"
@@ -445,7 +441,7 @@ def probe_requests(yard: Yard) -> None:
 def probe_texts(yard: Yard) -> None:
     print("— 2. текст сообщения с кнопками (unsent)")
     s = yard.stand()
-    git("tag", "deploy-20261101-000000", "HEAD~1", cwd=s.prod)
+    git(s.prod, "tag", "deploy-20261101-000000", "HEAD~1")
     commit(s.prod, "коммит 2: правка выката")
     rc, _out, nonce = s.ask("--вид", "выкат", "--почему", "проба выката")
     row = next((r for r in s.unsent() if r.get("nonce") == nonce), {})
@@ -466,8 +462,8 @@ def probe_texts(yard: Yard) -> None:
     rc, _out, nonce = s.ask("--вид", "публикация", "--репо", str(s.pkg), "--почему", "проба публикации")
     row = next((r for r in s.unsent() if r.get("nonce") == nonce), {})
     text = row.get("text", "")
-    pkg_head = git("rev-parse", "HEAD", cwd=s.pkg)
-    tip = git("rev-parse", "HEAD", cwd=s.build)
+    pkg_head = git(s.pkg, "rev-parse", "HEAD")
+    tip = git(s.build, "rev-parse", "HEAD")
     check(f"2б) публикация: short пакета, адрес, ветка, вершина, «С прошлой публикации 1 коммит» [{short(text)}]",
           (True, True, True, True, True),
           (pkg_head[:7] in text, str(s.public) in text, "ветка master" in text, f"сейчас там {tip[:7]}" in text,
@@ -604,13 +600,13 @@ def probe_deploy(yard: Yard) -> None:
     check(f"3н0) --выкат <то же дерево> <тот же sha> → rc 0 [{short(out)}]", 0, rc)
     other = s.root / "other"
     other.mkdir()
-    git("init", "-q", "-b", "master", cwd=other)
+    git(other, "init", "-q", "-b", "master")
     other_sha = commit(other, "чужое дерево")
     rc, out = s.gate_deploy("--выкат", str(other), other_sha)
     check(f"3н) Н-3: --выкат <чужое дерево> <его sha> при «Да» на дерево конфига → rc 1 «не тот» [{short(out)}]",
           (1, True), (rc, "не тот" in out))
     commit(s.prod, "коммит между sha скрипта и воротами")
-    rc, out = s.gate_deploy("--выкат", str(s.prod), git("rev-parse", "HEAD~1", cwd=s.prod))
+    rc, out = s.gate_deploy("--выкат", str(s.prod), git(s.prod, "rev-parse", "HEAD~1"))
     check(f"3н2) Н-3: --выкат с прежним sha, HEAD ушёл вперёд → rc 1 [{short(out)}]", 1, rc)
 
     s = yard.stand()
@@ -648,9 +644,9 @@ def probe_publish(yard: Yard) -> None:
     s = yard.stand(publish=True)
     s.yes("публикация", s.publish_subject())
     other = s.root / "other"
-    git("clone", "-q", s.url, str(other), cwd=s.root)
+    git(s.root, "clone", "-q", s.url, str(other))
     commit(other, "чужая версия на публичном")
-    git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=other)
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/master")
     rc, out = s.gate_publish()
     check(f"4в) вершина публичной ветки сдвинута → rc 1 «нет согласия» [{short(out)}]", (1, True),
           (rc, "нет согласия" in out))
@@ -705,7 +701,7 @@ def probe_publish(yard: Yard) -> None:
 
     s = yard.stand(publish=True)
     s.yes("публикация", s.publish_subject())
-    git("config", "remote.origin.pushurl", s.url, cwd=s.build)
+    git(s.build, "config", "remote.origin.pushurl", s.url)
     rc, out = s.gate_publish()
     check(f"4о) pushurl в сборке после «Да» → rc 1 «перенаправлен» [{short(out)}]", (1, True),
           (rc, "перенаправлен" in out))
@@ -723,7 +719,7 @@ def probe_slice(yard: Yard) -> None:
     print("— 4ср. --срез: HEAD пакета или срез зелёного хода поезда в сроке; строка личности — по срезу")
     refused = "нет зелёного хода поезда"
     s = yard.stand(publish=True)
-    old = git("rev-parse", "HEAD~1", cwd=s.pkg)
+    old = git(s.pkg, "rev-parse", "HEAD~1")
     s.yes("публикация", s.publish_subject(old))
     rc, out = s.gate_publish("--срез", old)
     check(f"4р) БОЛЬНОЙ СЛУЧАЙ: старый коммит пакета, не названный ходом поезда → rc 1 «{refused}» "
@@ -731,14 +727,14 @@ def probe_slice(yard: Yard) -> None:
     s.train_run(old)
     rc, out = s.gate_publish("--срез", old)
     check(f"4р2) тот же коммит — срез зелёного хода поезда → rc 0 [{short(out)}]", 0, rc)
-    s.train_run(git("rev-parse", "HEAD", cwd=s.pkg))
+    s.train_run(git(s.pkg, "rev-parse", "HEAD"))
     rc, out = s.gate_publish("--срез", old)
     check(f"4р3) БОЛЬНОЙ СЛУЧАЙ: кнопка на срез A, затем ход --проверка --поезд на срезе B → A принят "
           f"[{short(out)}]", 0, rc)
     for gates, ago_s, what in (("красный выбор", 0, "у среза только ход с красными воротами"),
                                ("зелёные", 25 * 3600, "зелёный ход среза старше суток")):
         s = yard.stand(publish=True)
-        old = git("rev-parse", "HEAD~1", cwd=s.pkg)
+        old = git(s.pkg, "rev-parse", "HEAD~1")
         s.yes("публикация", s.publish_subject(old))
         s.train_run(old, gates, ago_s)
         rc, out = s.gate_publish("--срез", old)
@@ -746,7 +742,7 @@ def probe_slice(yard: Yard) -> None:
 
     # Журнал поезда не охраняется: запись из будущего не годна бессрочно.
     s = yard.stand(publish=True)
-    old = git("rev-parse", "HEAD~1", cwd=s.pkg)
+    old = git(s.pkg, "rev-parse", "HEAD~1")
     s.yes("публикация", s.publish_subject(old))
     s.train_run(old, "зелёные", -3600)
     rc, out = s.gate_publish("--срез", old)
@@ -755,10 +751,10 @@ def probe_slice(yard: Yard) -> None:
 
     # Срез старше уже опубликованного — откат копий: прошлый выпуск собран из HEAD пакета, срез — его предок.
     s = yard.stand(publish=True)
-    old = git("rev-parse", "HEAD~1", cwd=s.pkg)
-    head = git("rev-parse", "HEAD", cwd=s.pkg)
+    old = git(s.pkg, "rev-parse", "HEAD~1")
+    head = git(s.pkg, "rev-parse", "HEAD")
     commit(s.build, f"версия от 2026-11-02, пакет {head[:7]}", "README.md", "сборка 2\n")
-    git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=s.build)
+    git(s.build, "push", "-q", "origin", "HEAD:refs/heads/master")
     s.train_run(old)
     s.yes("публикация", s.publish_subject(old))
     rc, out = s.gate_publish("--срез", old)
@@ -766,9 +762,9 @@ def probe_slice(yard: Yard) -> None:
           (1, True), (rc, "не потомок прошлого выпуска" in out))
 
     s = yard.stand(publish=True)
-    git("switch", "-q", "-c", "side", cwd=s.pkg)
+    git(s.pkg, "switch", "-q", "-c", "side")
     side = commit(s.pkg, "боковая ветка пакета")
-    git("switch", "-q", "master", cwd=s.pkg)
+    git(s.pkg, "switch", "-q", "master")
     s.train_run(side)
     s.yes("публикация", s.publish_subject(side))
     rc, out = s.gate_publish("--срез", side)
@@ -826,7 +822,7 @@ def probe_verify(yard: Yard) -> None:
 
     s = yard.stand(publish=True)
     locked = s.publish_subject()
-    git("config", "remote.origin.pushurl", s.url, cwd=s.build)
+    git(s.build, "config", "remote.origin.pushurl", s.url)
     rc, out = verify(s, locked)
     check(f"5г) pushurl в сборке после замка 2 → rc 1 «перенаправлен» [{short(out)}]", (1, True),
           (rc, "перенаправлен" in out))
@@ -911,8 +907,8 @@ def publish_stand(s: Stand, released: bool = False) -> dict:
     if released:
         (s.build / "VERSION").write_text("0.1.0\n", encoding="utf-8")
         commit(s.build, "выпуск 0.1.0", "README.md", "сборка выпуска\n")
-        git("tag", "v0.1.0", cwd=s.build)
-        git("push", "-q", "origin", "HEAD:refs/heads/master", "v0.1.0", cwd=s.build)
+        git(s.build, "tag", "v0.1.0")
+        git(s.build, "push", "-q", "origin", "HEAD:refs/heads/master", "v0.1.0")
     number = "0.1.1" if released else "0.1.0"
     pkg = s.pkg
     for rel, text in (("harness/CLAUDE.md", "# харнес\n@STATE.md\n"), ("harness/STATE.md", "состояние\n"),
@@ -926,8 +922,8 @@ def publish_stand(s: Stand, released: bool = False) -> dict:
         path = pkg / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    git("add", "-A", cwd=pkg)
-    git("commit", "-q", "-m", "пакет: двор публикации", cwd=pkg)
+    git(pkg, "add", "-A")
+    git(pkg, "commit", "-q", "-m", "пакет: двор публикации")
     passport = s.root / "паспорт.conf"
     passport.write_text(f'PROJECT_DIR="{SCRIPTS.parent}"\nAGENT_USER="подставной"\nLOG_DIR="{s.log}"\n'
                         f'PROJECT_NAME="Подставной"\nTG_CHAT_ID="100000001"\nPRODUCT_DIR="tovar"\n'
@@ -1016,13 +1012,13 @@ def probe_before_push(yard: Yard) -> None:
                    PACKAGE_DIR=str(s.pkg), PUBLIC_BUILD_DIR=str(s.build),
                    PUBLIC_REMOTE="origin", PUBLIC_BRANCH="master", PUBLIC_COMMIT_NAME="proba",
                    PUBLIC_COMMIT_EMAIL="proba@stand.invalid", PUBLIC_PASPORT=str(s.root / "паспорт.conf"), **extra)
-        before = int(git("rev-list", "--count", "master", cwd=s.public))
+        before = int(git(s.public, "rev-list", "--count", "master"))
         rc, out = s.run(["bash", "-c", PUBLISH_FN, "publish-fn", str(PUBLISH)], env=env, timeout=300)
-        return rc, out, int(git("rev-list", "--count", "master", cwd=s.public)) - before
+        return rc, out, int(git(s.public, "rev-list", "--count", "master")) - before
 
     s = yard.stand(publish=True)
     publish_stand(s, released=True)
-    head = git("rev-parse", "HEAD", cwd=s.pkg)
+    head = git(s.pkg, "rev-parse", "HEAD")
     rc, out, pushed = run(s, {"PAKET_SHA": head})
     check(f"7а) охранный: PAKET_SHA = HEAD пакета → отправлено [{short(out[-300:])}]", (0, 1), (rc, pushed))
     judged = (s.root / "typical-args").read_text(encoding="utf-8") if (s.root / "typical-args").exists() else ""
@@ -1034,27 +1030,27 @@ def probe_before_push(yard: Yard) -> None:
     s = yard.stand(publish=True)
     publish_stand(s, released=True)
     (s.root / "typical-rc").write_text("1", encoding="utf-8")
-    rc, out, pushed = run(s, {"PAKET_SHA": git("rev-parse", "HEAD", cwd=s.pkg)})
+    rc, out, pushed = run(s, {"PAKET_SHA": git(s.pkg, "rev-parse", "HEAD")})
     check(f"7г) замок 6г: типовая копия с новой красной → отказ, не отправлено [{short(out[-300:])}]",
           (1, True, 0), (rc, "типовая чистая копия не обновилась" in out, pushed))
 
     s = yard.stand(publish=True)
     publish_stand(s, released=True)
-    approved = git("rev-parse", "HEAD", cwd=s.pkg)
+    approved = git(s.pkg, "rev-parse", "HEAD")
     rc, out, pushed = run(s, {"PAKET_SHA": approved, "PROBA_LATE_PKG": str(s.pkg)})
     check(f"7б) пакет сдвинут после замков 4-6, перед пушем → «пакет сдвинулся», не отправлено [{short(out[-300:])}]",
           (1, True, 0), (rc, "пакет сдвинулся" in out, pushed))
 
     s = yard.stand(publish=True)
     publish_stand(s, released=True)
-    head = git("rev-parse", "HEAD", cwd=s.pkg)
+    head = git(s.pkg, "rev-parse", "HEAD")
     locked = s.publish_subject()
     rc, out, pushed = run(s, {"PAKET_SHA": head, "PREDMET_ZAMKA": locked})
     check(f"7в0) охранный: предмет замка 2 = пересчёт перед пушем → отправлено [{short(out[-300:])}]",
           (0, 1), (rc, pushed))
     s = yard.stand(publish=True)
     publish_stand(s, released=True)
-    head = git("rev-parse", "HEAD", cwd=s.pkg)
+    head = git(s.pkg, "rev-parse", "HEAD")
     locked = s.publish_subject()
     commit(s.build, "чужой коммит в сборке после замка 2")
     rc, out, pushed = run(s, {"PAKET_SHA": head, "PREDMET_ZAMKA": locked})
@@ -1068,11 +1064,11 @@ def probe_build(yard: Yard) -> None:
     s = yard.stand(publish=True)
     publish_stand(s)
     good = commit(s.pkg, "пакет: честный файл", "harness/dver.md", "good\n")
-    git("checkout", "-q", "-b", "evil", cwd=s.pkg)
+    git(s.pkg, "checkout", "-q", "-b", "evil")
     evil = commit(s.pkg, "пакет: подмена", "harness/dver.md", "EVIL\n")
-    git("checkout", "-q", "master", cwd=s.pkg)
-    git("replace", good, evil, cwd=s.pkg)
-    seen = git("show", "HEAD:harness/dver.md", cwd=s.pkg)
+    git(s.pkg, "checkout", "-q", "master")
+    git(s.pkg, "replace", good, evil)
+    seen = git(s.pkg, "show", "HEAD:harness/dver.md")
     check("8а) контроль стенда: git replace действует — HEAD показывает EVIL", "EVIL", seen)
     for label, extra in (("--коммит <sha>", ["--коммит", good]), ("без --коммит (HEAD)", [])):
         out_dir = s.root / f"build-{len(extra)}"
@@ -1172,33 +1168,33 @@ class QueueSpecStand(SpecStand):
             "lines:\n- id: proba.other\n  title: Чужая задача\n  status: plan\n", encoding="utf-8")
         self.queue = self.s.root / "merge-queue"
         self.env["HARNESS_MERGE_QUEUE_DIR"] = str(self.queue)
-        git("init", "-q", "-b", "master", cwd=self.tree)
-        git("add", "dev-map.yaml", cwd=self.tree)
-        git("commit", "-q", "-m", "master без карточки", cwd=self.tree)
+        git(self.tree, "init", "-q", "-b", "master")
+        git(self.tree, "add", "dev-map.yaml")
+        git(self.tree, "commit", "-q", "-m", "master без карточки")
 
     def branch(self, name: str, text: str | None) -> None:
         """Коммит в ветку name (создаёт от master): карточка + спека с текстом text; None — пустой коммит."""
-        if name in git("branch", "--format=%(refname:short)", cwd=self.tree).split():
-            git("checkout", "-q", name, cwd=self.tree)
+        if name in git(self.tree, "branch", "--format=%(refname:short)").split():
+            git(self.tree, "checkout", "-q", name)
         else:
-            git("checkout", "-q", "-b", name, "master", cwd=self.tree)
+            git(self.tree, "checkout", "-q", "-b", name, "master")
         if text is None:
-            git("commit", "-q", "--allow-empty", "-m", "ветка без спеки", cwd=self.tree)
+            git(self.tree, "commit", "-q", "--allow-empty", "-m", "ветка без спеки")
         else:
             (self.tree / "dev-map.yaml").write_text(self.card_map, encoding="utf-8")
             # Уход на master снёс каталог спеки вместе с файлом: git пустых каталогов не держит.
             self.spec.parent.mkdir(parents=True, exist_ok=True)
             self.spec.write_text(text, encoding="utf-8")
-            git("add", "dev-map.yaml", str(self.spec.relative_to(self.tree)), cwd=self.tree)
-            git("commit", "-q", "-m", f"спека {name}", cwd=self.tree)
-        git("checkout", "-q", "master", cwd=self.tree)
+            git(self.tree, "add", "dev-map.yaml", str(self.spec.relative_to(self.tree)))
+            git(self.tree, "commit", "-q", "-m", f"спека {name}")
+        git(self.tree, "checkout", "-q", "master")
 
     def broken_map(self, name: str) -> None:
         """Ветка, где dev-map.yaml обрезан посреди списка: чужой вход, который кнопка не контролирует."""
-        git("checkout", "-q", "-b", name, "master", cwd=self.tree)
+        git(self.tree, "checkout", "-q", "-b", name, "master")
         (self.tree / "dev-map.yaml").write_text("a: [\n", encoding="utf-8")
-        git("commit", "-q", "-am", "битая карта", cwd=self.tree)
-        git("checkout", "-q", "master", cwd=self.tree)
+        git(self.tree, "commit", "-q", "-am", "битая карта")
+        git(self.tree, "checkout", "-q", "master")
 
     def button_text(self, subject: str) -> str | None:
         """Текст кнопки, которую unsent копии дерева отдал бы на отправку; None — не отдал."""
@@ -1251,7 +1247,7 @@ def probe_spec_queue(yard: Yard) -> None:
     rc, got, out = st.target()
     check(f"9а1а) спека только в ветке заявки → rc 0, цель «<id> <sha256 текста ветки>» [{short(out)}]",
           (0, subject_of(text1)), (rc, got))
-    edited = dt.datetime.fromtimestamp(int(git("log", "-1", "--format=%ct", "feat-a", cwd=st.tree)))
+    edited = dt.datetime.fromtimestamp(int(git(st.tree, "log", "-1", "--format=%ct", "feat-a")))
     text = st.button_text(subject_of(text1)) or ""
     check(f"9а1а3) unsent отдаёт кнопку, «правлена» — время коммита ветки [{short(text)}]",
           True, f"правлена {edited:%Y-%m-%d %H:%M}" in text)
@@ -1287,7 +1283,7 @@ def probe_spec_queue(yard: Yard) -> None:
     third.unlink()
 
     taken.unlink()
-    git("merge", "-q", "--no-ff", "-m", "слияние feat-a", "feat-a", cwd=st.tree)
+    git(st.tree, "merge", "-q", "--no-ff", "-m", "слияние feat-a", "feat-a")
     rc, got, out = st.target()
     check(f"9а1б) тот же текст слит в master, очередь пуста → тот же предмет, что из ветки [{short(out)}]",
           (0, subject_of(text2)), (rc, got))
@@ -1473,9 +1469,9 @@ def window_stand(yard: Yard) -> tuple[Stand, dict]:
     (project / "dev-map.yaml").write_text("version: 1\nmilestones:\n  - id: ms.stand\nlines:\n  - id: ln.stand\n"
                                           "    tasks:\n      - id: hr.stand-card\n        status: done\n"
                                           "        title: карточка стенда\n", encoding="utf-8")
-    git("init", "-q", "-b", "master", cwd=project)
-    git("add", "dev-map.yaml", cwd=project)
-    git("commit", "-q", "-m", "проект стенда: карта", cwd=project)
+    git(project, "init", "-q", "-b", "master")
+    git(project, "add", "dev-map.yaml")
+    git(project, "commit", "-q", "-m", "проект стенда: карта")
     with open(s.root / "harness.conf", "a", encoding="utf-8") as fh:
         fh.write('PUBLIC_COMMIT_EMAIL="proba@stand.invalid"\nPUBLIC_COMMIT_NAME="proba"\n')
     env = dict(s.env, PROJECT_DIR=str(project), STARTER_DIR=str(s.pkg), PROBA_REAL_SCRIPTS=str(SCRIPTS),

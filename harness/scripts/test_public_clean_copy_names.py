@@ -28,12 +28,13 @@ HARNESS_CLEAN_UNDER_TEST — к копии check-harness-clean.py.
 """
 import importlib.util
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ЗДЕСЬ = Path(__file__).resolve().parent
+sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+from stand import git_with  # noqa: E402
 ЗАМОК = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
 ЧИСТОТА = Path(os.environ.get("HARNESS_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-harness-clean.py")
 КОПИЯ = "Соседка-Фабрика"
@@ -49,8 +50,7 @@ def загрузить(путь: Path, имя: str):
     return модуль
 
 
-def git(*доводы):
-    subprocess.run(["git", *доводы], check=True, capture_output=True)
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 def стенд(корень: Path) -> tuple:
@@ -58,20 +58,19 @@ def стенд(корень: Path) -> tuple:
     пакет, проект, сеть = корень / "пакет", корень / "проект", корень / "сеть"
     for к in (пакет, проект, сеть / "серверы"):
         к.mkdir(parents=True)
-    git("-C", str(пакет), "init", "-q", "-b", "master")
+    git(пакет, "init", "-q", "-b", "master")
     (пакет / "файл").write_text("пакет стенда\n", encoding="utf-8")
-    git("-C", str(пакет), "add", "-A")
-    git("-C", str(пакет), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "пакет")
-    git("-C", str(проект), "init", "-q", "-b", "master")
+    git(пакет, "add", "-A")
+    git(пакет, "commit", "-qm", "пакет")
+    git(проект, "init", "-q", "-b", "master")
     (проект / "dev-map.yaml").write_text(
         "version: 1\nlines:\n  - id: harness\n    directions:\n"
         "      - id: hr.stend-proby\n        status: wip\n", encoding="utf-8")
-    git("-C", str(проект), "add", "-A")
-    git("-C", str(проект), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "п")
+    git(проект, "add", "-A")
+    git(проект, "commit", "-qm", "п")
     for имя in ("Источник", КОПИЯ, ВНУТРИ_СЛОВА):
         (сеть / "серверы" / f"{имя}.md").write_text(f"сервер: {имя}\n", encoding="utf-8")
-    хэш = subprocess.run(["git", "-C", str(пакет), "rev-parse", "--short", "HEAD"],
-                         capture_output=True, text=True, check=True).stdout.strip()
+    хэш = git(пакет, "rev-parse", "--short", "HEAD")
     паспорт = {"PROJECT_NAME": "Источник", "PROJECT_DIR": "/srv/источник", "AGENT_USER": "жилец",
                "EVOLUTION_DIR": str(сеть)}
     return паспорт, хэш
@@ -99,8 +98,8 @@ def main() -> int:
         файл = сборка / "harness" / "код.py"
         файл.write_text(f"# находка копии {КОПИЯ} 20.11: порог поднят\nПОРОГ = 15\n",
                         encoding="utf-8")
-        git("-C", str(сборка), "add", "-A")
-        git("-C", str(сборка), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "в")
+        git(сборка, "add", "-A")
+        git(сборка, "commit", "-qm", "в")
 
         # Условие: «харнес чист» копии с её прозвищем на этом файле краснеет.
         у_копии = чистота.находки(["harness/код.py"], [КОПИЯ], сборка)
@@ -112,8 +111,8 @@ def main() -> int:
              код == 1 and any(КОПИЯ in с for с in сказано), (код, сказано[-3:]))
 
         файл.write_text("# находка копии сети 20.11: порог поднят\nПОРОГ = 15\n", encoding="utf-8")
-        git("-C", str(сборка), "add", "-A")
-        git("-C", str(сборка), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ч")
+        git(сборка, "add", "-A")
+        git(сборка, "commit", "-qm", "ч")
         код, сказано = замок._вердикт(сборка, паспорт, корень)
         case(f"сосед: имени копий нет в дереве («{ВНУТРИ_СЛОВА}» лишь внутри «порог») — замок зелёный",
              код == 0 and any("следов установки нет" in с for с in сказано), (код, сказано[-3:]))

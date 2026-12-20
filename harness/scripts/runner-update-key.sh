@@ -4,7 +4,7 @@
 #   bash scripts/runner-update-key.sh --старый-ключ <файл> [--открытая-часть <файл .pub>]
 #                                                              после «Да» на кнопку «ключ-runner»
 #
-# Открытую часть (panel-state/runner-update.pub, иной файл — только доводом) создаёт служба панели.
+# Открытую часть ($PANEL_STATE_DIR/runner-update.pub паспорта, иной файл — только доводом) создаёт служба панели.
 # Она копируется в рабочий каталог ДО всего: отпечаток для кнопки считается по копии, и на runner
 # уезжает ровно она — подмена файла после суда кнопки не проходит. Кнопка «ключ-runner» с предметом
 # «SHA256:<отпечаток>» просится заранее (ask-consent.py --вид ключ-runner --предмет …). Здесь кнопка
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 HERE=$(dirname "$(readlink -f "$0")")
-PUB=/var/lib/harness/panel-state/runner-update.pub
+PUB=""
 OLD_KEY=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -24,6 +24,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -f "$OLD_KEY" ] || { echo "runner-update-key: нужен --старый-ключ <файл>" >&2; exit 2; }
+if [ -z "$PUB" ]; then
+    # Место открытой части — PANEL_STATE_DIR паспорта двери: окружение его не подменяет.
+    # shellcheck source=lib/config.sh
+    source "$HERE/lib/config.sh"
+    konf_zagruzit_dveri
+    PUB="$PANEL_STATE_DIR/runner-update.pub"
+fi
 [ -f "$PUB" ] || { echo "runner-update-key: нет $PUB — служба панели ещё не создала ключ" >&2; exit 2; }
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

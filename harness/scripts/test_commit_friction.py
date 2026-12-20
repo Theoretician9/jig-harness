@@ -34,6 +34,11 @@ os.environ["TZ"] = "Etc/GMT-5"
 time.tzset()
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 FRICTION = Path(os.environ.get("HARNESS_COMMIT_FRICTION") or HERE / "commit-friction.py")
 NOW = dt.datetime.now().astimezone()
 IN, OUT = NOW - dt.timedelta(days=1), NOW - dt.timedelta(days=5)
@@ -67,20 +72,12 @@ class Stand:
         self.logs, self.proj = base / "logs", base / "proj"
         self.logs.mkdir(parents=True)
         self.proj.mkdir()
-        self.git("init", "-q", "-b", "master")
+        git(self.proj, "init", "-q", "-b", "master")
         self.install = base / "install.conf"
         self.install.write_text(f'PROJECT_DIR="{self.proj}"\n', encoding="utf-8")
 
-    def git(self, *args: str, when: dt.datetime | None = None) -> None:
-        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        if when:
-            env.update(GIT_AUTHOR_DATE=iso(when), GIT_COMMITTER_DATE=iso(when))
-        subprocess.run(["git", "-C", str(self.proj), *args], check=True, capture_output=True,
-                       env=env)
-
     def commit(self, when: dt.datetime) -> None:
-        self.git("commit", "-q", "--allow-empty", "-m", f"коммит {iso(when)}", when=when)
+        git(self.proj, "commit", "-q", "--allow-empty", "-m", f"коммит {iso(when)}", date=iso(when))
 
     def run(self, *args: str) -> tuple[int, str]:
         env = {**os.environ, "LOG_DIR": str(self.logs), "HARNESS_LOG_DIR": str(self.logs),
@@ -134,9 +131,9 @@ def fill(s: Stand) -> None:
     s.commit(NOW - dt.timedelta(days=10))
     for hours in (30, 20, 2):
         s.commit(NOW - dt.timedelta(hours=hours))
-    s.git("checkout", "-q", "-b", "чужая")
+    git(s.proj, "checkout", "-q", "-b", "чужая")
     s.commit(NOW - dt.timedelta(hours=1))
-    s.git("checkout", "-q", "master")
+    git(s.proj, "checkout", "-q", "master")
 
 
 def case_numbers(tmp: Path) -> None:

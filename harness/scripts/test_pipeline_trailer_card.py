@@ -39,6 +39,7 @@ SOURCE = HERE.parent
 GATE = Path(os.environ.get("PIPELINE_GATE_UNDER_TEST") or HERE / "check-pipeline.py").resolve()
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_run_with                            # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="pipeline-trailer-probe-"))
 REPO = WORK / "repo"
@@ -67,9 +68,7 @@ TODAY = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).st
 WIP_IDS = ["hr.w1", "hr.w2", "hr.w3", "hr.w4", "hr.w5"]
 
 
-def git(*args, where=REPO):
-    return subprocess.run(["git", "-C", str(where), "-c", "user.name=proba", "-c",
-                           "user.email=p@p", *args], capture_output=True, text=True, timeout=60)
+git = git_run_with(config=("user.name=proba", "user.email=p@p"), check=False, timeout=60)
 
 
 def card(task_id, status="wip", spec=True):
@@ -103,9 +102,9 @@ def build_repo():
     (REPO / "docs" / "spec.md").write_text("спека случая\n", encoding="utf-8")
     (REPO / "docs" / "spec-REVIEW.md").write_text("ревью спеки случая\n", encoding="utf-8")
     (REPO / "dev-map.yaml").write_text(map_text([card("hr.p", "plan")]), encoding="utf-8")
-    git("init", "-q", "-b", "master")
-    git("add", "-A")
-    git("commit", "-qm", "стенд")
+    git(REPO, "init", "-q", "-b", "master")
+    git(REPO, "add", "-A")
+    git(REPO, "commit", "-qm", "стенд")
 
 
 def stage(args, env):
@@ -120,13 +119,13 @@ def run(map_cards, message, extra_env=None, commit_msg=True):
     Стадии как у git: pre-commit, затем commit-msg с message, если pre-commit
     пропустил. Вывод — (код pre-commit, код commit-msg или None, весь вывод)."""
     (REPO / "dev-map.yaml").write_text(map_text(map_cards), encoding="utf-8")
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", "карта случая")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", "карта случая")
     # Каждый случай — свой новый файл: признак «новый файл» входит в цену.
     (REPO / "app").mkdir(exist_ok=True)
     big = REPO / "app" / f"big{len(list((REPO / 'app').iterdir()))}.py"
     big.write_text("".join(f"x{i} = {i}\n" for i in range(350)), encoding="utf-8")
-    git("add", str(big.relative_to(REPO)))
+    git(REPO, "add", str(big.relative_to(REPO)))
     env = {**os.environ, **(extra_env or {})}
     pre, out = stage([], env)
     second = None
@@ -135,7 +134,7 @@ def run(map_cards, message, extra_env=None, commit_msg=True):
         message_file.write_text(message, encoding="utf-8")
         second, more = stage(["--commit-msg", str(message_file)], env)
         out += more
-    git("commit", "-qm", "правка случая")
+    git(REPO, "commit", "-qm", "правка случая")
     return pre, second, out
 
 
@@ -193,8 +192,8 @@ def memory_cases():
     hackathon_wip = card("hr.h").replace("уровень: крупная", "уровень: хакатон")
     (REPO / "dev-map.yaml").write_text(map_text([hackathon_wip, card("hr.p", "plan")]),
                                        encoding="utf-8")
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", "карта хакатона")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", "карта хакатона")
     message_file = WORK / "memory-message.txt"
     message_file.write_text("запись памяти без трейлера\n", encoding="utf-8")
     for name, paths, want in (("только память/", ["память/запись.md"], 0),
@@ -203,12 +202,12 @@ def memory_cases():
         for path in paths:
             (REPO / path).parent.mkdir(exist_ok=True)
             (REPO / path).write_text(f"правка {name}\n", encoding="utf-8")
-            git("add", path)
+            git(REPO, "add", path)
         code, out = stage(["--commit-msg", str(message_file)], dict(os.environ))
         cases.check(f"Т-11 хакатон активен, без трейлера, {name}: код {want}"
                     + ("" if want == 0 else ", подсказка «Dev-Map: hr.h»"),
                     (want, want == 1), (code, "Dev-Map: hr.h" in out))
-        git("commit", "-qm", f"случай {name}")
+        git(REPO, "commit", "-qm", f"случай {name}")
 
 
 def queue_cases():
@@ -218,16 +217,16 @@ def queue_cases():
     spec.loader.exec_module(module)
     where = WORK / "queue"
     where.mkdir()
-    git("init", "-q", "-b", "master", where=where)
+    git(where, "init", "-q", "-b", "master")
     for number, message in enumerate(("база\n\nDev-Map: hr.master-only\n",
                                       "ветка 1\n\nDev-Map: hr.w1\n",
                                       "ветка 2\n\nDev-Map: hr.w2, hr.w1\n")):
         (where / f"f{number}.txt").write_text(str(number), encoding="utf-8")
-        git("add", "-A", where=where)
-        git("commit", "-qm", message, where=where)
+        git(where, "add", "-A")
+        git(where, "commit", "-qm", message)
         if number == 0:
-            git("checkout", "-qb", "work", where=where)
-    tip = git("rev-parse", "work", where=where).stdout.strip()
+            git(where, "checkout", "-qb", "work")
+    tip = git(where, "rev-parse", "work").stdout.strip()
     cases.check("Т-10 merge-queue.branch_trailers: id только коммитов ветки, без повторов",
                 "hr.w2 hr.w1", module.branch_trailers(where, tip))
 

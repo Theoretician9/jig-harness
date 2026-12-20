@@ -8,7 +8,7 @@
 #   PRODUCT_TREE, DEPLOY_SELF, DEPLOY_SHA, TAG, RELEASE_OK, ключи STACK_* (в том числе
 #   STACK_REMOTE, STACK_BRANCH), HARNESS_CONF, TREE_DIRTY и BACKUP_DIR, BACKUP_DBS, DB_ADMIN_USER, DEPLOY_HEALTH_WAIT_SEC.
 # Что ставит ГЛОБАЛЬНО (не local — по ним идут следующие этапы и итоговая строка):
-#   TAG (tag_and_release), ROLLBACK_READY (snapshot_images), NOCACHE (need_nocache),
+#   TAG (tag_and_release), ROLLBACK_READY (snapshot_images), NOCACHE и NOCACHE_SERVICES (need_nocache),
 #   DB_DUMP (dump_before_migrations; его видит name_db_restore), IMAGE_SHA12 (stage_build;
 #   его видит promote_images), IMAGE_IDS (stage_build: id собранных образов, их пишет
 #   record_result), SUBJ_TIP и SUBJ_MAIN (door_subject; SUBJ_MAIN видят door_ff_ok,
@@ -439,11 +439,14 @@ snapshot_images() {
 # Смена манифестов зависимостей → --no-cache. CLAUDE.md §9: после изменения
 # зависимостей — только --no-cache. Сравниваем манифесты с прошлым тегом выката; нет
 # прошлого тега — считаем смену была (ошибиться в сторону --no-cache дешевле, чем
-# собрать со старым кэшем). Ставит NOCACHE.
+# собрать со старым кэшем). Ставит NOCACHE и NOCACHE_SERVICES: службы, чей манифест сменился по
+# карте STACK_MANIFESTS_BY_SERVICE; пусто — без кэша все (карты нет или сменился манифест вне неё).
 need_nocache() {
     local manifests="${STACK_MANIFESTS:-requirements.txt package.json package-lock.json Dockerfile docker-compose.yml}"
-    local prev_tag m
+    local prev_tag m changed
+    local -a specs=()
     NOCACHE=0
+    NOCACHE_SERVICES=""
     if git rev-parse --git-dir >/dev/null 2>&1; then
         # -refname, не -creatordate: у lightweight-тегов creatordate — дата КОММИТА,
         # не выката, и порядок врал; имена deploy-ГГГГММДД-ЧЧММСС датированы —
@@ -453,17 +456,36 @@ need_nocache() {
             NOCACHE=1
             say "прошлого тега выката нет — сборка с --no-cache (первый выкат)"
         else
-            for m in $manifests; do
-                if ! git diff --quiet "$prev_tag" HEAD -- "*$m" 2>/dev/null; then
-                    NOCACHE=1
-                    say "манифест зависимостей изменился с $prev_tag ($m) — сборка с --no-cache"
-                    break
-                fi
-            done
+            for m in $manifests; do specs+=("*$m"); done
+            for m in ${STACK_MANIFESTS_BY_SERVICE:-}; do specs+=("${m#*=}"); done
+            changed=$(git diff --name-only "$prev_tag" HEAD -- "${specs[@]}" 2>/dev/null) || changed="?"
+            [ -z "$changed" ] || nocache_services_of "$prev_tag" $changed
         fi
     else
         NOCACHE=1
     fi
+}
+
+# Сменившиеся манифесты → NOCACHE=1 и службы по карте «служба=путь». Манифест вне карты (Dockerfile
+# в корне, docker-compose.yml) рвёт кэш всем: ошибаться в сторону --no-cache дешевле (§9).
+nocache_services_of() {  # $1 = прошлый тег выката, дальше — пути сменившихся манифестов
+    local prev_tag=$1 path pair hit
+    shift
+    NOCACHE=1
+    for path in "$@"; do
+        hit=""
+        for pair in ${STACK_MANIFESTS_BY_SERVICE:-}; do
+            [ "${pair#*=}" != "$path" ] || hit="$hit ${pair%%=*}"
+        done
+        if [ -z "$hit" ]; then
+            NOCACHE_SERVICES=""
+            say "манифест зависимостей изменился с $prev_tag ($path) — сборка с --no-cache всех служб"
+            return 0
+        fi
+        NOCACHE_SERVICES="$NOCACHE_SERVICES$hit"
+    done
+    NOCACHE_SERVICES=$(printf '%s\n' $NOCACHE_SERVICES | awk '!seen[$0]++' | paste -sd' ')
+    say "манифесты зависимостей изменились с $prev_tag ($*) — --no-cache службам: $NOCACHE_SERVICES"
 }
 
 # Образ выката адресуется sha12: сборка, тесты, продвижение в :latest говорят об одном образе.
@@ -492,15 +514,53 @@ remember_prebuild() {
 # образ под этим тегом, и тот же образ потом проверяется тестами, продвигается в :latest и
 # служит адресом отката (promote_images). Сборка идёт ДО «Да» (§5.1): прод она не трогает —
 # службы поднимает STACK_RELEASE_CMD после миграций (door_preflight отказывает иначе).
+# Службы без кэша получают NOCACHE_SERVICES (пусто — все), затем при частичном списке обычная
+# сборка собирает всё: только что собранные службы берут слои из кэша, а списка «прочих» не нужно.
 build_product() {
+    build_disk_ok
     if [ "$NOCACHE" = 1 ] && [ -n "${STACK_BUILD_NOCACHE_CMD:-}" ]; then
-        say "сборка (--no-cache): $STACK_BUILD_NOCACHE_CMD"
-        door_build "$STACK_BUILD_NOCACHE_CMD" || { say "сборка упала ($DOOR_WHY)"; door_show_out; exit 1; }
+        say "сборка (--no-cache${NOCACHE_SERVICES:+: $NOCACHE_SERVICES}): $STACK_BUILD_NOCACHE_CMD"
+        NOCACHE_SERVICES="$NOCACHE_SERVICES" door_build "$STACK_BUILD_NOCACHE_CMD" || build_failed
+        [ -n "$NOCACHE_SERVICES" ] || return 0
     else
         [ "$NOCACHE" = 1 ] && say "STACK_BUILD_NOCACHE_CMD пуст — иду обычной сборкой (заполни в harness.conf)"
-        say "сборка: $STACK_BUILD_CMD"
-        door_build "$STACK_BUILD_CMD" || { say "сборка упала ($DOOR_WHY)"; door_show_out; exit 1; }
     fi
+    say "сборка: $STACK_BUILD_CMD"
+    door_build "$STACK_BUILD_CMD" || build_failed
+}
+
+# Упавшая сборка могла успеть сдвинуть :latest (compose без ${IMAGE_TAG}): непроверенный образ не
+# должен остаться тем, что поднимет следующий подъём служб.
+build_failed() {
+    local img
+    say "сборка упала ($DOOR_WHY)"
+    door_show_out
+    for img in ${STACK_IMAGES:-}; do
+        if latest_moved "$img"; then
+            say "сборка сдвинула $img:latest — возвращаю прежний"
+            restore_latest "$img"
+        fi
+    done
+    exit 1
+}
+
+# Порог свободного места каталога docker до сборки: сборка, упавшая на ENOSPC посреди слоя,
+# оставляет диск забитым и называет причиной чужую строку.
+build_disk_ok() {
+    local dir free
+    [ -n "${STACK_BUILD_MIN_FREE_MB:-}" ] || return 0
+    dir=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null) || dir=""
+    free=$(df -Pm -- "${dir:-/var/lib/docker}" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    [[ $free =~ ^[0-9]+$ ]] && [ "$free" -ge "$STACK_BUILD_MIN_FREE_MB" ] && return 0
+    say "ОШИБКА: свободно в ${dir:-/var/lib/docker} ${free:-?} МБ, порог STACK_BUILD_MIN_FREE_MB $STACK_BUILD_MIN_FREE_MB — сборка упала бы на ENOSPC, выкат отменён до сборки"
+    exit 1
+}
+
+# :latest сдвинут сборкой: id сейчас не тот, что был до неё (PREBUILD_LATEST).
+latest_moved() {  # $1 = образ
+    local latest
+    latest=$(image_id "$1:latest")
+    [ -n "$latest" ] && [ "$latest" != "${PREBUILD_LATEST[$1]}" ]
 }
 
 # Сверка после сборки: под каждым $img:$sha12 из STACK_IMAGES — образ ЭТОЙ сборки. Compose без
@@ -509,13 +569,11 @@ build_product() {
 # Тег, не тронутый сборкой, и :latest, сдвинутый ею, — именно этот случай, даже если тег занят
 # образом прошлой сборки того же sha. Нет ни того, ни другого — выкат отменён: службы не трогались.
 label_built_images() {
-    local img tagged latest
+    local img tagged
     [ -n "${STACK_IMAGES:-}" ] && [ -n "$IMAGE_SHA12" ] || return 0
     for img in $STACK_IMAGES; do
         tagged=$(image_id "$img:$IMAGE_SHA12")
-        latest=$(image_id "$img:latest")
-        if [ -n "$latest" ] && [ "$latest" != "${PREBUILD_LATEST[$img]}" ] \
-           && [ "$tagged" = "${PREBUILD_TAGGED[$img]}" ]; then
+        if latest_moved "$img" && [ "$tagged" = "${PREBUILD_TAGGED[$img]}" ]; then
             say "ВНИМАНИЕ: compose не знает IMAGE_TAG — сборка положила $img прямо в :latest, помечаю :$IMAGE_SHA12 ретегом; положи образ под \${IMAGE_TAG} в compose продукта"
             docker tag "$img:latest" "$img:$IMAGE_SHA12"
             restore_latest "$img"
@@ -544,6 +602,34 @@ capture_image_ids() {
     [ -n "$IMAGE_SHA12" ] || return 0
     for img in ${STACK_IMAGES:-}; do IMAGE_IDS="$IMAGE_IDS $(image_id "$img:$IMAGE_SHA12")"; done
     IMAGE_IDS=${IMAGE_IDS# }
+}
+
+# Уборка тегов :<sha12> после зелёного выката: их копит каждая сборка, и `--проверка` тоже, а в журнал
+# итогов проверки не попадают — поэтому предмет берётся из docker, а журнал говорит, что оставить:
+# текущий выкат, STACK_KEEP_RELEASE_TAGS прошлых живых и «был живым». Снимается только тег; образ
+# под :latest или :previous остаётся под ними. Журнал итогов пуст или не прочтён — судить нечем,
+# не снимается ничего. Сбой снятия выкат не валит: прод уже жив.
+prune_release_tags() {
+    local keep recent img tag
+    [ -n "${STACK_KEEP_RELEASE_TAGS:-}" ] && [ -n "${STACK_IMAGES:-}" ] && [ -n "$IMAGE_SHA12" ] || return 0
+    recent=$(jq -rR 'fromjson? | .data | select(type == "object" and ((.["итог"] // "") | tostring | startswith("выкачено")))
+                     | .sha // empty | tostring | .[0:12]' "${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-results.jsonl" 2>/dev/null \
+             | tail -n "$STACK_KEEP_RELEASE_TAGS") || recent=""
+    [ -n "$recent" ] || { say "уборка тегов: журнал итогов пуст — теги не тронуты"; return 0; }
+    keep=" $IMAGE_SHA12 $(live_sha) $(printf '%s ' $recent)"
+    for img in $STACK_IMAGES; do
+        for tag in $(docker image ls "$img" --format '{{.Tag}}' 2>/dev/null | grep -xE '[0-9a-f]{12}' || true); do
+            [[ $keep == *" $tag "* ]] && continue
+            docker image rm "$img:$tag" >/dev/null 2>&1 || say "ВНИМАНИЕ: уборка тегов: $img:$tag не снят"
+        done
+    done
+}
+
+# sha12 записи «был живым»; нет записи — пусто.
+live_sha() {
+    local file
+    file=$(live_file) || return 0
+    jq -r '.sha // empty' "$file" 2>/dev/null || true
 }
 
 # Продвижение в прод: образ выката становится :latest — после «Да», дампа и тега, до миграций.
@@ -947,7 +1033,7 @@ door_build_keeps_prod_ok() {
 # выходила «выкачено» кодом 0; «4G» молча ломала порог памяти тестов.
 door_numbers_ok() {
     local key
-    for key in DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB; do
+    for key in DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB STACK_BUILD_MIN_FREE_MB STACK_KEEP_RELEASE_TAGS; do
         [[ ${!key:-0} =~ ^(0|[1-9][0-9]*)$ ]] \
             || { say "ОШИБКА: $key в $HARNESS_CONF — нужно целое число без знака и единиц, а не «${!key}» — выкат отменён до сборки"; return 1; }
     done

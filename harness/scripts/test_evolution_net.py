@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent            # scripts/ (harness/scripts/ �
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 SCRIPT = Path(os.environ.get("HARNESS_EVOLUTION_NET") or HERE / "evolution-net.py")
 # Дверь пробы стража: живость стража доказывается мутантом, пишущим в подставную карту.
@@ -87,17 +88,9 @@ GIT_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8",
            "GIT_TERMINAL_PROMPT": "0", "HOME": tempfile.gettempdir()}
 
 
-def git(repo: Path, *args: str, input: bytes | None = None, index: Path | None = None) -> str:
-    """git стенда: без глобального конфига зовущего (insteadOf, pushurl и автор
-    сессии не должны менять стенд)."""
-    env = dict(GIT_ENV)
-    if index:
-        env["GIT_INDEX_FILE"] = str(index)
-    done = subprocess.run(["git", "-C", str(repo), *args], input=input, env=env,
-                          capture_output=True, timeout=120)
-    if done.returncode:
-        raise RuntimeError(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()[-200:]}")
-    return done.stdout.decode().strip()
+# git стенда: без глобального конфига зовущего (insteadOf, pushurl и автор
+# сессии не должны менять стенд) — поэтому окружение GIT_ENV целиком, не поверх своего.
+git = git_with(env=GIT_ENV, inherit_env=False, timeout=120)
 
 
 def entries(repo: Path, rev: str) -> dict:

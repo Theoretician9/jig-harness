@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
 QUEUE = Path(os.environ.get("WORK_QUEUE_SCRIPT") or HERE / "work-queue.py")
 LINE = "стенд"
 FAILED = time.time() - 3600          # приёмка провалилась час назад
@@ -58,13 +60,8 @@ def card_yaml(ид: str, поля: dict) -> str:
     return "\n".join(строки)
 
 
-def git(root: Path, *args: str, when: float | None = None) -> None:
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
-               GIT_COMMITTER_EMAIL="t@t")
-    if when is not None:
-        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"@{int(when)} +0000"
-    subprocess.run(["git", "-C", str(root), *args], check=True, env=env,
-                   capture_output=True, text=True)
+git = git_with(env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
 
 def envelope(event: str, task: str, data: dict, ts: float) -> str:
@@ -81,14 +78,14 @@ def build(t: Path) -> dict:
     for name in ("test_probe_x.py", "test_untouched.py", "alert-task.py"):
         (root / "scripts" / name).write_text("# v1\n", encoding="utf-8")
     git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "начало", when=FAILED - 600)
+    git(root, "commit", "-q", "-m", "начало", date=f"@{int(FAILED - 600)} +0000")
     (root / "scripts" / "test_probe_x.py").write_text("# v2\n", encoding="utf-8")
     git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "починка пробы", when=FAILED + 600)
+    git(root, "commit", "-q", "-m", "починка пробы", date=f"@{int(FAILED + 600)} +0000")
     (root / "заметка.md").write_text("x\n", encoding="utf-8")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "датчик\n\nDev-Map: hr.retest-trailer\nCo-Authored-By: t",
-        when=FAILED + 900)
+        date=f"@{int(FAILED + 900)} +0000")
     for ид in ("hr.retest-trailer", "hr.retest-path", "hr.realfail"):
         вывод = log / "priyomka" / f"{ид}.вывод"
         вывод.write_text("упало\n", encoding="utf-8")

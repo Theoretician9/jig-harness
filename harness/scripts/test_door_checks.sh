@@ -41,20 +41,24 @@
 # Ключи (спека §5.2): PROJECT_NAME PRODUCT_REPO LOG_DIR STACK_CHECKS_FILE
 #   STACK_CHECKS_ONLY STACK_CHECK_MIN_FREE_MB STACK_CHECK_UID STACK_RUN_AS
 #   STACK_STAND_IMAGES («pg=<образ> redis=<образ>», digest допустим)
-#   STACK_STAND_ENV_PREFIX (проба ставит INTEGRATION_TEST_).
+#   STACK_STAND_ENV_PREFIX (проба ставит INTEGRATION_TEST_). Пределы набора (случаи
+#   37–41): STACK_CHECK_MEMORY CPUS PIDS CPU_SHARES STALL_SEC WALL_MAX_SEC
+#   LOAD_MAX_PER_CPU LOAD_WAIT_SEC; пусто — 2g, 2, 512, 256, тишина 900 с при стене
+#   14400 с, нагрузку не ждать, 600 с. Случай 4 ставит тишину 0 — стена timeout_s.
 #   STACK_CHECK_UID и STACK_RUN_AS пусты, или STACK_RUN_AS=root при пустом
 #   STACK_CHECK_UID — отказ ДО первого вызова docker. Пустой STACK_CHECK_UID —
 #   --user <uid>:<gid> пользователя STACK_RUN_AS.
 # Имена (префикс P = «<PROJECT_NAME>-check-», константа): контейнер набора
 #   P<id>-<набор>, сеть стенда P<id>, службы P<id>-pg и P<id>-redis; уборка сирот
 #   трогает только P*-pg, P*-redis и сети P*, кроме своего P<id>. Потолок процессов
-#   контейнера набора — --pids-limit 512 (константа). Копия кода — <корень>/<sha8>-<id>,
+#   контейнера набора — --pids-limit 512 без ключа. Копия кода — <корень>/<sha8>-<id>,
 #   лог набора — <каталог логов>/<sha8>-<набор>.log.
 # Двери для проб (окружение):
 #   DEPLOY_CHECK_RUN_ID <id>, DEPLOY_CHECK_WORK_ROOT (вместо /var/tmp/door-checks),
 #   DEPLOY_CHECK_LOG_ROOT (вместо /var/log/harness/door-checks), DEPLOY_CHECK_MEMINFO
 #   (вместо /proc/meminfo), DEPLOY_CHECK_MEM_WAIT_SEC (600), DEPLOY_CHECK_STAND_WAIT_SEC
-#   (120), DEPLOY_CHECK_STAND_EXEC_SEC (10); HARNESS_DOOR_CHECKS_LIB — путь к
+#   (120), DEPLOY_CHECK_STAND_EXEC_SEC (10), DEPLOY_CHECK_LOADAVG
+#   (вместо /proc/loadavg); HARNESS_DOOR_CHECKS_LIB — путь к
 #   библиотеке (мутированная копия).
 #
 # Стенд свой во временном каталоге, на каждый случай — новый: work → remote.git
@@ -161,6 +165,15 @@ exec "$REAL_DOCKER" "\$@"
 SH
 chmod +x "$T/bin/docker"
 
+# Обёртка ionice пишет свою уступчивость (nice) и доводы: копия кода снимается ниже боевых служб.
+REAL_IONICE=$(command -v ionice)
+cat > "$T/bin/ionice" <<SH
+#!/usr/bin/env bash
+printf 'nice=%s %s\n' "\$(nice)" "\$*" >> "\${NICE_JOURNAL:-/dev/null}"
+exec "$REAL_IONICE" "\$@"
+SH
+chmod +x "$T/bin/ionice"
+
 GIT_ID=(-c user.email=proba@stend -c user.name=proba)
 
 # meminfo <МБ> <файл>: подставной /proc/meminfo; замена атомарна (mv).
@@ -169,6 +182,9 @@ meminfo() {
         "$(( $1 * 1024 ))" > "$2.tmp"
     mv "$2.tmp" "$2"
 }
+
+# loadavg <нагрузка> <файл>: подставной /proc/loadavg — проба не судит нагрузку живой машины.
+loadavg() { printf '%s %s %s 1/100 1\n' "$1" "$1" "$1" > "$2"; }
 
 new_stand() {  # $1 — имя случая; ставит S, RID и стенд целиком
     S="$T/$1"
@@ -192,6 +208,8 @@ CONF
     git -C "$S/work" remote add origin "$S/remote.git"
     git clone -q "$S/remote.git" "$S/door"
     meminfo 20000 "$S/meminfo"
+    loadavg 0.10 "$S/loadavg"
+    KEYS=()
     MEM_WAIT=600; STAND_WAIT=60; EXEC_WAIT=""; RUN_LIMIT=300
     ONLY=""; CHECK_UID="$(id -u):$(id -g)"; RUN_AS=""; STAND_PG=""
 }
@@ -245,9 +263,10 @@ run_lib() {
           STACK_STAND_IMAGES="$STAND_IMAGES" STACK_STAND_ENV_PREFIX=INTEGRATION_TEST_ \
           STACK_STAND_PG="$STAND_PG" DOCKER_OK="$S/docker.ok" \
           DEPLOY_CHECK_RUN_ID="$RID" DEPLOY_CHECK_WORK_ROOT="$S/kopii" DEPLOY_CHECK_LOG_ROOT="$S/logi" \
-          DEPLOY_CHECK_MEMINFO="$S/meminfo" DEPLOY_CHECK_MEM_WAIT_SEC="$MEM_WAIT" \
+          DEPLOY_CHECK_MEMINFO="$S/meminfo" DEPLOY_CHECK_MEM_WAIT_SEC="$MEM_WAIT" DEPLOY_CHECK_LOADAVG="$S/loadavg" \
           DEPLOY_CHECK_STAND_WAIT_SEC="$STAND_WAIT" DEPLOY_CHECK_STAND_EXEC_SEC="$EXEC_WAIT" \
           DOCKER_JOURNAL="$S/docker.log" DOCKER_FAIL="$S/docker.fail" DOCKER_HANG="$S/docker.hang" \
+          NICE_JOURNAL="$S/nice.log" ${KEYS[@]+"${KEYS[@]}"} \
           timeout "$RUN_LIMIT" bash -c "$DRIVER" door-checks-proba "$LIB" "$@" 2>&1)
     RC=$?
     SECS=$(( $(date +%s) - t0 ))
@@ -257,7 +276,8 @@ run_lib() {
 has() { printf '%s' "$1" | grep -qF -- "$2" && echo да || echo нет; }
 lacks() { printf '%s' "$1" | grep -qF -- "$2" && echo нет || echo да; }
 kod() { [ "$RC" = 0 ] && echo 0 || echo "≠0"; }
-yes_no() { "$@" && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 NOTES() { printf '%s' "$S/zhurnal/deploy-checks.jsonl"; }
 # note <jq-выражение>: поле последней записки; нет записки — «нет записки».
 note() {
@@ -325,7 +345,7 @@ HAS_NET='ls /sys/class/net | grep -qvx lo'
 LIVE_BEFORE=$(stat -c %s "$LIVE_NOTES" 2>/dev/null || echo нет)
 echo "--- тестовый этап двери ($LIB; стенд $T; префикс $P)"
 
-NO_STAND_CASES=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 34 35 36)
+NO_STAND_CASES=(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 34 35 36 37 38 39 40 41)
 if [ -n "$BASE_MISSING" ]; then
     for n in "${NO_STAND_CASES[@]}"; do skip_case "$n" "$BASE_MISSING"; done
 else
@@ -368,9 +388,11 @@ case_check "install exit 7 — код ≠0, tests=error, слова, образ�
 # ── 4. таймаут набора ───────────────────────────────────────────────────────
 # Почему: timeout без --init и -k убивает лишь клиента docker, а контейнер живёт
 # и ест память сервера. Потолок 5 с: error не позже 40 с и ни одного контейнера.
-echo "── 4. sleep 3600 при timeout_s 5 → error не позже 40 с, контейнеров 0"
+# STACK_CHECK_STALL_SEC=0 — тишина не судится, стена набора — его timeout_s.
+echo "── 4. sleep 3600 при timeout_s 5, тишина 0 → error не позже 40 с, контейнеров 0"
 new_stand c04
 branch_with "$(suite slow "$INSTALL_OK" 5 'sleep 3600')"
+KEYS=(STACK_CHECK_STALL_SEC=0)
 run_lib door_checks_run "$SHA" x; show
 case_check "sleep 3600, timeout_s 5 — код ≠0, tests=error, ≤40 с, контейнеров 0" \
     "код ≠0; tests: error; не дольше 40 с: да; контейнеров: 0" \
@@ -732,6 +754,124 @@ case_check "учётка из ключа — код 0, pg с ней, pg_isready 
     "код 0; pg: да; pg_isready: да; шаг: да да да" \
     "код $(kod); pg: $(has_words "$PG36" "-e POSTGRES_USER=cfu" "-e POSTGRES_PASSWORD=cfp" "-e POSTGRES_DB=cfd"); pg_isready: $(has_words "$ISR36" "-U cfu" "-d cfd"); шаг: $(yes_no grep -qsxF INTEGRATION_TEST_PG_USER=cfu "$LOG36") $(yes_no grep -qsxF INTEGRATION_TEST_PG_DB=cfd "$LOG36") $(yes_no grep -qsxF INTEGRATION_TEST_PG_PASSWORD=cfp "$LOG36")"
 for name in $(docker network ls --format '{{.Name}}' | grep -E "^$P$RID\$"); do docker network rm "$name" >/dev/null 2>&1; done
+
+# ── 37. пределы контейнера набора ключами (A1, A2) ─────────────────────────
+# Почему: литерал 2g ронял набор копии по памяти, и копия не могла поднять предел без
+# правки пакета. Судит docker inspect живого контейнера, а не текст команды: ключ,
+# прочитанный, но не отданный docker run, оставил бы текст «верным». Без ключей (A7:
+# конфиг копии новых ключей при обновлении не получает) — прежние 2g, 2 ядра, 512
+# процессов и доля процессора 256 (боевые службы — 1024): умолчания держит код.
+# Копия кода снимается под nice +10 и ionice -c2 -n7 (обёртка ionice пишет уровень).
+echo "── 37. STACK_CHECK_MEMORY=300m CPUS=1 PIDS=77 CPU_SHARES=300 → inspect; без ключей — 2g 2 512 256; копия под nice"
+LIMITS_FMT='{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} {{.HostConfig.CpuShares}}'
+grab_limits() { docker inspect --format "$LIMITS_FMT" "$P$RID-lim" > "$S/limits.tmp" 2>/dev/null && mv "$S/limits.tmp" "$S/limits"; }
+new_stand c37
+branch_with "$(suite lim "$INSTALL_OK" 120 'sleep 4')"
+KEYS=(STACK_CHECK_MEMORY=300m STACK_CHECK_CPUS=1 STACK_CHECK_PIDS=77 STACK_CHECK_CPU_SHARES=300)
+watch_for 120 "$S/seen" grab_limits
+run_lib door_checks_run "$SHA" x; show
+RC1=$(kod); LIM1=$(cat "$S/limits" 2>/dev/null || echo нет)
+WANT_NICE=$(( $(nice) + 10 > 19 ? 19 : $(nice) + 10 ))
+NICE1=$(yes_no grep -qE "^nice=$WANT_NICE -c2 -n7 git (.* )?archive " "$S/nice.log")
+RID=c37b; KEYS=(); rm -f "$S/limits" "$S/seen"
+watch_for 120 "$S/seen" grab_limits
+run_lib door_checks_run "$SHA" x; show
+case_check "пределы ключами — код 0, inspect по ключам; копия под nice и ionice; без ключей — прежние и доля 256" \
+    "код 0; ключи: 314572800 314572800 1000000000 77 300; копия: да; код 0; умолчания: 2147483648 2147483648 2000000000 512 256" \
+    "код $RC1; ключи: $LIM1; копия: $NICE1; код $(kod); умолчания: $(cat "$S/limits" 2>/dev/null || echo нет)"
+
+# ── 38. тишина журнала вместо стены timeout_s (A3) ─────────────────────────
+# Почему: набор, честно печатающий ход, снимался стеной timeout_s, а зависший молча
+# ждал её до конца. При STACK_CHECK_STALL_SEC судит тишина: живой журнал идёт дольше
+# timeout_s (40 с при 20), молчащий снимается за ~10 с с причиной «тишина». Тишина,
+# считанная от старта, а не от последней записи, сняла бы первый. Стена одна на набор:
+# контейнер живёт (довод sleep) не меньше STACK_CHECK_WALL_MAX_SEC (A3б), иначе умер бы
+# сам посреди живого журнала. Шаг, молча жгущий процессор 30 с (буферизованный вывод,
+# длинный тест), не тишина (A3в): судят и журнал, и cpu.stat контейнера.
+echo "── 38. STACK_CHECK_STALL_SEC=8: печать раз в 2 с 40 с при timeout_s 20 → passed, контейнер живёт по стене; молча жжёт ЦП 30 с → passed; молчание 30 с → error «тишина»"
+grab_cmd() { docker inspect --format '{{json .Config.Cmd}}' "$P$RID-talk" > "$S/cmd.tmp" 2>/dev/null && mv "$S/cmd.tmp" "$S/cmd"; }
+new_stand c38
+branch_with "$(suite talk "$INSTALL_OK" 20 'i=0; while [ $i -lt 20 ]; do echo tik$i; sleep 2; i=$((i+1)); done')"
+KEYS=(STACK_CHECK_STALL_SEC=8 STACK_CHECK_WALL_MAX_SEC=7200)
+watch_for 120 "$S/seen" grab_cmd
+run_lib door_checks_run "$SHA" x; show
+RC1=$(kod); RES1=$(note '.data.suites[0].result'); SECS1=$SECS
+LIFE1=$(jq -r '.[1] // 0' "$S/cmd" 2>/dev/null || echo 0)
+new_stand c38c
+branch_with "$(suite burn "$INSTALL_OK" 120 'end=$(($(date +%s) + 30)); while [ $(date +%s) -lt $end ]; do :; done')"
+KEYS=(STACK_CHECK_STALL_SEC=8)
+run_lib door_checks_run "$SHA" x; show
+RC2=$(kod); RES2=$(note '.data.suites[0].result')
+# A3г: тишина считается от последнего хода, а не от старта. Предел 25 с больше окна опроса
+# (10 с): пауза 25 с после 30 с печати даёт не больше двух молчащих окон (тишина ≤ 20 с),
+# а тишина от старта сняла бы набор на первом же молчащем окне (≥ 40 с от старта).
+new_stand c38d
+branch_with "$(suite pause "$INSTALL_OK" 120 'i=0; while [ $i -lt 15 ]; do echo tik$i; sleep 2; i=$((i+1)); done; sleep 25; echo end')"
+KEYS=(STACK_CHECK_STALL_SEC=25)
+run_lib door_checks_run "$SHA" x; show
+RC4=$(kod); RES4=$(note '.data.suites[0].result')
+new_stand c38b
+branch_with "$(suite mute "$INSTALL_OK" 120 'sleep 30')"
+KEYS=(STACK_CHECK_STALL_SEC=8)
+run_lib door_checks_run "$SHA" x; show
+case_check "тишина — живой журнал 40 с passed дольше timeout_s, жизнь контейнера ≥ стены; ЦП без журнала passed; пауза короче тишины passed; молчащий error «тишина» (без снятия sleep 30 дал бы passed), контейнеров 0" \
+    "код 0; набор: passed; дольше 20 с: да; жизнь ≥ 7200: да; ЦП: код 0 passed; пауза: код 0 passed; код ≠0; tests: error; слова: да; контейнеров: 0" \
+    "код $RC1; набор: $RES1; дольше 20 с: $(yes_no test "$SECS1" -gt 20); жизнь ≥ 7200: $(yes_no test "$LIFE1" -ge 7200); ЦП: код $RC2 $RES2; пауза: код $RC4 $RES4; код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'тишина журнала'); контейнеров: $(leftovers)"
+
+# ── 39. код 137: память (OOM) или нет (A4) ──────────────────────────────────
+# Почему: сводка «не отработал (таймаут или отказ docker)» на OOM посылала копию искать
+# не там. Ядро убивает процесс шага под docker exec, а не init контейнера, поэтому
+# судит счётчик oom_kill cgroup. Шаг, убивший себя kill -9 без памяти, — тоже 137, но
+# не «по памяти»: любое 137, названное OOM, этот случай ловит.
+echo "── 39. STACK_CHECK_MEMORY=128m: шаг берёт 400 МБ → «по памяти (OOM)»; kill -9 себя → 137 без слова «память»"
+new_stand c39
+branch_with "$(suite oom "$INSTALL_OK" 120 'x=$(yes | head -c 400000000); echo ${#x}')"
+KEYS=(STACK_CHECK_MEMORY=128m)
+run_lib door_checks_run "$SHA" x; show
+RC1=$(kod); T1=$(note .data.tests); OOM1="$(has "$OUT" 'по памяти (OOM)') $(has "$OUT" '128m')"
+new_stand c39b
+branch_with "$(suite kil "$INSTALL_OK" 120 'kill -9 $$')"
+KEYS=(STACK_CHECK_MEMORY=128m)
+run_lib door_checks_run "$SHA" x; show
+case_check "137 — OOM назван с пределом; kill -9 — error, «код 137», не «по памяти»" \
+    "код ≠0; tests: error; OOM: да да; код ≠0; tests: error; 137: да; не память: да" \
+    "код $RC1; tests: $T1; OOM: $OOM1; код $(kod); tests: $(note .data.tests); 137: $(has "$OUT" 'код 137'); не память: $(lacks "$OUT" 'по памяти')"
+
+# ── 40. нагрузка хоста до набора (A5) ───────────────────────────────────────
+# Почему: на перегруженном хосте набор отнимает процессор у прода и сам падает по
+# времени, ничего не говоря о коде. Порог задан: нагрузка выше него на ядро — набор
+# ждёт, не дождался — error словами, docker run не было (docker ps уборки сирот — был);
+# низкая — набор идёт. Порог пуст — нагрузку не ждут вовсе: у копии с вечно занятым
+# хостом ожидание по умолчанию сделало бы выкат невозможным.
+echo "── 40. порог 2.0, loadavg ×100 на ядро, ожидание 3 с → «хост перегружен» без docker run; 0.10 → passed; порог пуст → passed"
+new_stand c40
+branch_with "$(suite ok "$INSTALL_OK" 120 'true')"
+loadavg "$(( $(nproc) * 100 )).00" "$S/loadavg"
+KEYS=(STACK_CHECK_LOAD_MAX_PER_CPU=2.0 STACK_CHECK_LOAD_WAIT_SEC=3)
+run_lib door_checks_run "$SHA" x; show
+RC1=$(kod); W1="$(has "$OUT" 'хост перегружен') $(yes_no test "$SECS" -ge 3)"; RUN1=$(jcount '^run ')
+RID=c40c; KEYS=(STACK_CHECK_LOAD_WAIT_SEC=3)
+run_lib door_checks_run "$SHA" x; show
+RC3=$(kod); RES3=$(note '.data.suites[0].result')
+RID=c40b; loadavg 0.10 "$S/loadavg"; KEYS=(STACK_CHECK_LOAD_MAX_PER_CPU=2.0 STACK_CHECK_LOAD_WAIT_SEC=3)
+run_lib door_checks_run "$SHA" x; show
+case_check "нагрузка — ждал и отказал словами, docker run 0; порог пуст при той же нагрузке — passed; при 0.10 — passed" \
+    "код ≠0; слова и ждал: да да; run: 0; пуст: код 0 passed; код 0; набор: passed" \
+    "код $RC1; слова и ждал: $W1; run: $RUN1; пуст: код $RC3 $RES3; код $(kod); набор: $(note '.data.suites[0].result')"
+
+# ── 41. опечатка в ключе предела (A6) ───────────────────────────────────────
+# Почему: «2гб» docker отверг бы уже после копии кода, «0» снял бы предел вовсе. Отказ
+# — до первого docker, с именем ключа.
+echo "── 41. STACK_CHECK_MEMORY=2гб, STACK_CHECK_PIDS=0 → отказ до docker с именем ключа"
+for BAD in STACK_CHECK_MEMORY=2гб STACK_CHECK_PIDS=0; do
+    new_stand "c41_${BAD%%=*}"
+    branch_with "$(suite ok "$INSTALL_OK" 120 'true')"
+    KEYS=("$BAD")
+    run_lib door_checks_run "$SHA" x; show
+    case_check "$BAD — код ≠0, ключ назван, вызовов docker 0" \
+        "код ≠0; ключ: да; docker: 0" \
+        "код $(kod); ключ: $(has "$OUT" "${BAD%%=*}"); docker: $(jcount .)"
+done
 
 fi
 

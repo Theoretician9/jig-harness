@@ -78,15 +78,13 @@ stand_of() {  # $1 = префикс, $2 = pid хозяина → каталог 
     done
     return 1
 }
-wait_for() {  # $1 = предел, остальное — условие
-    local end=$(( $(date +%s) + $1 )); shift
-    while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 0.2; done
-    "$@"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+WAIT_FOR_STEP=0.2
 alive() { kill -0 "$1" 2>/dev/null; }
 running() { ps -o stat= -p "$1" 2>/dev/null | grep -qv Z; }  # зомби — уже убит
 dispatcher_up() { [ "$(count "$1" tg-dispatcher.sh)" -gt 0 ]; }
-yes_no() { if "$@"; then echo да; else echo нет; fi; }
 
 # $1 = префикс, $2 = файл пробы, $3 = файл вывода; запускает случай «диспетчер» и
 # ждёт диспетчер стенда. Итог в RUN_PID и RUN_DIR («-» — стенда с диспетчером нет):

@@ -35,7 +35,9 @@ HEARTBEAT_DIR="${HEARTBEAT_DIR:-$LOG_DIR/heartbeat}"
 SERVICE_LOCKS_SUBDIR="${SERVICE_LOCKS_SUBDIR:-services}"
 WATCH_LOG="$LOG_DIR/limit-watch.log"
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$WATCH_LOG"; }
+# shellcheck disable=SC2034,SC1091
+SAY_LOG="$WATCH_LOG"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # Молчащий выход пишет причину в файл КАЖДЫЙ обход (mtime — «сторож шёл»), а в журнал —
 # только при смене причины: «лога нет» не отличает «не шёл» от «шёл и не видел лимита»

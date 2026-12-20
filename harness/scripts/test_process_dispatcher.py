@@ -45,6 +45,9 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 TICK = 100          # USER_HZ ядра Linux: так считает /proc/<pid>/stat
 PAGE = 4096
 SECRET = "ZZSECRET" + uuid.uuid4().hex[:12]  # не-секрет: подставной маркер пробы
@@ -662,9 +665,7 @@ def case_compare():
     package_text = dumps_library(library)
     today = dt.date.today().strftime("%d.%m")
 
-    def git(where, *args):
-        subprocess.run(["git", "-C", str(where), "-c", "user.name=p", "-c", "user.email=p@p", *args],
-                       capture_output=True, check=True)
+    git = git_with(config=("user.name=p", "user.email=p@p"))
 
     def stand(name: str, project_text: str):
         project, package = TMP / f"cmp-{name}-проект", TMP / f"cmp-{name}-пакет"

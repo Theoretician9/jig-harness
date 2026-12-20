@@ -44,10 +44,8 @@ chmod +x "$T/tmux-bin/tmux"
 export PATH="$T/tmux-bin:$PATH"
 printf '#!/bin/sh\nexit 0\n' > "$T/self-prompt-live.sh"
 export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$T" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 trap '"$REAL_TMUX" -L "$PANE" kill-server 2>/dev/null; rm -rf "$T"' EXIT
 
 # ── стенд сторожа: своя панель, свой LOG_DIR, канал-файл ───────────────────
@@ -136,7 +134,7 @@ stand() {  # свежий LOG_DIR, карта с работой, панель с
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.b", "status": "wip"}]}]}' \
         > "$T/project/dev-map.yaml"
     tmux kill-session -t "$PANE" 2>/dev/null
-    tmux new-session -d -x 200 -y 60 -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude >> $T/pane.txt")"
+    tmux new-session -d -x 200 -y 60 -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane.txt")"
     sleep 0.5
     [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
         || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }

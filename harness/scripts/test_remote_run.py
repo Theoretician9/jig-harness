@@ -45,6 +45,7 @@ SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
 sys.path.insert(0, str(LIB))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 import config  # noqa: E402
 
 MECHANISM = Path(os.environ.get("HARNESS_REMOTE_RUN") or SCRIPTS / "remote-run.py")
@@ -198,12 +199,9 @@ def expected_anchor_sha() -> str:
     return module.anchor_sha(RUNNER_FILES)
 
 
-def git(*args: str, cwd: Path) -> str:
-    env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-               GIT_AUTHOR_NAME="proba", GIT_AUTHOR_EMAIL="p@x", GIT_COMMITTER_NAME="proba",
-               GIT_COMMITTER_EMAIL="p@x")
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
-                          text=True).stdout.strip()
+git = git_with(env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "proba", "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "proba",
+                    "GIT_COMMITTER_EMAIL": "p@x"})
 
 
 class Stand:
@@ -236,19 +234,19 @@ class Stand:
             d.mkdir()
         self.project = root / "project"
         (self.project / "harness" / "runner").mkdir(parents=True)
-        git("init", "-q", "-b", "master", cwd=self.project)
+        git(self.project, "init", "-q", "-b", "master")
         for name, body in runner_files.items():
             (self.project / "harness" / "runner" / name).write_bytes(body)
         (self.project / "README").write_text("стенд\n", encoding="utf-8")
-        git("add", "-A", cwd=self.project)
-        git("commit", "-q", "-m", "стенд", cwd=self.project)
+        git(self.project, "add", "-A")
+        git(self.project, "commit", "-q", "-m", "стенд")
         self.package = root / ("package" if package else "нет-пакета")
         if package:
             self.package.mkdir()
-            git("init", "-q", "-b", "master", cwd=self.package)
+            git(self.package, "init", "-q", "-b", "master")
             (self.package / "VERSION").write_text("пакет\n", encoding="utf-8")
-            git("add", "-A", cwd=self.package)
-            git("commit", "-q", "-m", "пакет", cwd=self.package)
+            git(self.package, "add", "-A")
+            git(self.package, "commit", "-q", "-m", "пакет")
         self.known_hosts = self.home / "runner_known_hosts"
         if known_hosts:
             self.known_hosts.write_text("stand.example ssh-ed25519 AAAA\n", encoding="utf-8")
@@ -341,18 +339,18 @@ def with_server(conf_extra: str = "", **kw):
         (server / "code" / name).chmod(0o755)
     shutil.copy2(RUNNER_CONF, server / "conf" / "runner.yaml")
     for name in ("project", "package"):
-        git("init", "-q", "--bare", str(server / "repo" / f"{name}.git"), cwd=root)
+        git(root, "init", "-q", "--bare", str(server / "repo" / f"{name}.git"))
     st.server = server
     serve(st)
     # ../x из временного каталога клиента лёг бы сюда: TMPDIR — внутри корня стенда.
     (root / "tmp").mkdir()
     st.env["TMPDIR"] = str(root / "tmp")
-    st.shas = {"база": git("rev-parse", "HEAD", cwd=st.project)}
+    st.shas = {"база": git(st.project, "rev-parse", "HEAD")}
     for key in ("основа", "предмет"):
         (st.project / f"{key}.txt").write_text(f"{key}\n", encoding="utf-8")
-        git("add", f"{key}.txt", cwd=st.project)
-        git("commit", "-q", "-m", key, cwd=st.project)
-        st.shas[key] = git("rev-parse", "HEAD", cwd=st.project)
+        git(st.project, "add", f"{key}.txt")
+        git(st.project, "commit", "-q", "-m", key)
+        st.shas[key] = git(st.project, "rev-parse", "HEAD")
     return root, st
 
 
@@ -389,8 +387,7 @@ def received(st: Stand, run_id: str) -> dict:
 
 def run_refs(st: Stand, repo: str, run_id: str) -> dict:
     """refs/runs/<id>/* голого репозитория стенда: последнее слово ссылки → sha."""
-    lines = git("for-each-ref", "--format=%(refname) %(objectname)", f"refs/runs/{run_id}/",
-                cwd=st.server / "repo" / f"{repo}.git").splitlines() if run_id else []
+    lines = git(st.server / "repo" / f"{repo}.git", "for-each-ref", "--format=%(refname) %(objectname)", f"refs/runs/{run_id}/").splitlines() if run_id else []
     return {ref.rsplit("/", 1)[1]: sha for ref, sha in (line.split() for line in lines)}
 
 
@@ -456,12 +453,12 @@ class ShadowBench:
         self.body.fetch_summary = lambda d, job: self.summary
         self.door = self.body.Door(ADDRESS, str(st.key), str(st.known_hosts), st.project, st.package,
                                    st.state, {})
-        self.base = git("rev-parse", "HEAD", cwd=st.project)
+        self.base = git(st.project, "rev-parse", "HEAD")
 
     def pair(self, born_ns: int, *, entry: str = "вход-1", rules: str = "правила-1", **extra) -> Path:
         """Пара в форме start_shadow: задание (id — хвост time_ns), здешний вердикт, sha_входа."""
         run_id = f"host-1-{born_ns}"
-        head = git("rev-parse", "HEAD", cwd=self.st.project)
+        head = git(self.st.project, "rev-parse", "HEAD")
         job = {"id": run_id, "основа": head, "предмет": head, "база": self.base,
                "ступени": [{"имя": "выбор", "имена": ["стенд"]}], "паспорт": {"sha": "паспорт-1"}}
         pair = {"задание": job, "локально": {"код": 0, "ступень": "выбор", "красные": [], "выбор": ["стенд"]},
@@ -523,7 +520,7 @@ def shadow_package_cases(check, roots: list[Path]) -> None:
     except bench.body.Unavailable:
         missing = "Unavailable"
     check("(тень-пакет) грязный пакет — sha = HEAD пакета без отказа; пакета нет — Unavailable",
-          (git("rev-parse", "HEAD", cwd=st.package), "Unavailable"), (got, missing))
+          (git(st.package, "rev-parse", "HEAD"), "Unavailable"), (got, missing))
 
 
 def shadow_expired_cases(check, roots: list[Path], now: int) -> None:
@@ -590,8 +587,8 @@ def shadow_solo_output_cases(check, roots: list[Path], now: int) -> None:
     (st.project / "scripts" / "gates.sh").write_text(
         "echo ГОЛОВА-ВЫВОДА\nhead -c 200000 /dev/zero | tr '\\0' 'x'\necho\n"
         "echo ХВОСТ-СТДЕРР >&2\necho ХВОСТ-СТДАУТ\nexit 1\n", encoding="utf-8")
-    git("add", "scripts/gates.sh", cwd=st.project)
-    git("commit", "-q", "-m", "красный gates.sh", cwd=st.project)
+    git(st.project, "add", "scripts/gates.sh")
+    git(st.project, "commit", "-q", "-m", "красный gates.sh")
     bench = ShadowBench(st)
     solo = bench.pair(now - 60 * 10**9, кандидаты={"стенд": f"host-2-{now}"})
     bench.settle(solo)
@@ -812,8 +809,7 @@ def main() -> int:
         # (е) url.X.insteadOf в конфиге проекта стенда — отказ до ssh.
         root, st = with_stand()
         roots.append(root)
-        git("config", "--local", "url.ssh://evil.example/.insteadOf", "ssh://runner@stand.example/",
-            cwd=st.project)
+        git(st.project, "config", "--local", "url.ssh://evil.example/.insteadOf", "ssh://runner@stand.example/")
         line, reason, code = fallback_reason(st, st.run("готов"))
         check("(е) url.X.insteadOf в .git/config стенда — отказ, ssh не звался",
               (True, True, 10, []),
@@ -884,8 +880,8 @@ def main() -> int:
         (st.project / "harness" / "runner" / "sub").mkdir()
         (st.project / "harness" / "runner" / "sub" / "x").write_text("вложенный\n", encoding="utf-8")
         (st.project / "harness" / "runner" / "link").symlink_to("runner-entry")
-        git("add", "-A", cwd=st.project)
-        git("commit", "-q", "-m", "подкаталог и ссылка", cwd=st.project)
+        git(st.project, "add", "-A")
+        git(st.project, "commit", "-q", "-m", "подкаталог и ссылка")
         done = st.run("готов")
         check("(к-ссылки) подкаталог и ссылка в harness/runner/ — sha_якоря как у входа, код 0",
               (0, []), (done.returncode,
@@ -904,12 +900,12 @@ def main() -> int:
         check("(к) ворота: итог runner — код 0, машина runner, исход готов",
               (0, "runner", "готов"), (done.returncode, answer.get("машина"), answer.get("исход")))
         check("(к) push: refs/runs/<id>/{основа,предмет,база,вход} проекта и refs/runs/<id>/пакет пакета",
-              ({**st.shas, "вход": git("rev-parse", "master", cwd=st.project)},
-               {"пакет": git("rev-parse", "HEAD", cwd=st.package)}),
+              ({**st.shas, "вход": git(st.project, "rev-parse", "master")},
+               {"пакет": git(st.package, "rev-parse", "HEAD")}),
               (run_refs(st, "project", rid), run_refs(st, "package", rid)))
         job = received(st, rid)
         check("(к) задание несёт отправленные sha; ssh только на адрес паспорта; push — в project.git",
-              ({**st.shas, "пакет": git("rev-parse", "HEAD", cwd=st.package)}, True, True),
+              ({**st.shas, "пакет": git(st.package, "rev-parse", "HEAD")}, True, True),
               ({key: job.get(key) for key in ("основа", "предмет", "база", "пакет")},
                all(ADDRESS in c for c in st.calls()),
                any(c[-1] == f"git-receive-pack '{PROJECT_REPO}'" for c in st.calls())))
@@ -940,19 +936,19 @@ def main() -> int:
         roots.append(root)
         (st.project / "README").write_text("стенд, правка\n", encoding="utf-8")
         (st.project / ".env").write_text("ENV_PROBE=1\n", encoding="utf-8")
-        before = git("status", "--porcelain", cwd=st.project)
+        before = git(st.project, "status", "--porcelain")
         done = probes(st)
-        after = git("status", "--porcelain", cwd=st.project)
+        after = git(st.project, "status", "--porcelain")
         ids = verb_ids(st, "прогнать")
         job = received(st, ids[-1]) if ids else {}
-        head = git("rev-parse", "HEAD", cwd=st.project)
+        head = git(st.project, "rev-parse", "HEAD")
         subject = job.get("предмет", "")
         bare = st.server / "repo" / "project.git"
-        names = git("ls-tree", "-r", "--name-only", subject, cwd=bare).splitlines() if subject else []
+        names = git(bare, "ls-tree", "-r", "--name-only", subject).splitlines() if subject else []
         check("(л) снимок: основа = HEAD, предмет — новый коммит, README с правкой, .env нет, код 0",
               (head, True, "стенд, правка", False, 0),
               (job.get("основа"), bool(subject) and subject != head,
-               git("show", f"{subject}:README", cwd=bare) if "README" in names else None,
+               git(bare, "show", f"{subject}:README") if "README" in names else None,
                ".env" in names, done.returncode))
         check("(л) git status --porcelain дерева до и после снимка равен (прогон был)",
               (before, True), (after, bool(ids)))
@@ -977,7 +973,7 @@ def main() -> int:
         done, _ = gates(st)
         ids = verb_ids(st, "прогнать")
         rid = ids[-1] if ids else ""
-        head = git("rev-parse", "HEAD", cwd=st.package)
+        head = git(st.package, "rev-parse", "HEAD")
         check("(н) пакет с правкой — код 0, задание и refs/runs/<id>/пакет = HEAD пакета, падений нет",
               (0, head, {"пакет": head}, []),
               (done.returncode, received(st, rid).get("пакет"), run_refs(st, "package", rid),

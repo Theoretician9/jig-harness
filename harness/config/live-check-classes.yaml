@@ -1112,6 +1112,10 @@
     класс: D
   "scripts/lib/stand_sweep.sh":
     класс: C2
+  "scripts/lib/say.sh":
+    класс: C2
+  "scripts/lib/test_helpers.sh":
+    класс: C2
   "scripts/lib/off_session.sh":
     класс: C2
   "scripts/precheck.py":

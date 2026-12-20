@@ -34,6 +34,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 MODULE_PATH = (HERE / "lib" / "layout_history.py").absolute()
 TABLE_NAME = "layout-history-paths.yaml"
 PUBLIC_BUILD_NAME = "public-build.yaml"
@@ -104,13 +107,7 @@ LH = None
 
 # ─────────────────────────────── помощники ───────────────────────────────────
 
-def git(repo: Path, *args: str, data: bytes | None = None) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True,
-                          env=STAND_ENV)
-    if proc.returncode != 0:
-        raise AssertionError(f"стенд: git {' '.join(args)} → {proc.returncode}: "
-                             f"{proc.stderr.decode('utf-8', 'replace').strip()}")
-    return proc.stdout.decode("utf-8", "surrogateescape").strip()
+git = git_with(env=STAND_ENV, errors="surrogateescape")
 
 
 def new_package(root: Path) -> Path:

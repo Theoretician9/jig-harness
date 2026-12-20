@@ -28,7 +28,8 @@
 # Запуск: cron, каждые 5 минут, от имени $AGENT_USER.
 set -euo pipefail
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # ── самотест: больные случаи на своей ручке ─────────────────────────────────
 if [ "${1:-}" = "--selftest" ]; then

@@ -315,6 +315,7 @@ SOURCE = Path(os.environ.get("HACKATHON_PROBE_SRC") or HERE.parent).resolve()
 sys.path.insert(0, str(HERE / "lib"))
 from config import из_текста                              # noqa: E402
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_run_with                            # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="hackathon-probe-"))
 LOG_DIR = WORK / "log"
@@ -985,9 +986,7 @@ def check_map_cases():
 REPO = WORK / "repo"
 
 
-def git(*args):
-    return subprocess.run(["git", "-C", str(REPO), "-c", "user.name=proba", "-c", "user.email=p@p",
-                           *args], capture_output=True, text=True, timeout=60)
+git = git_run_with(config=("user.name=proba", "user.email=p@p"), check=False, timeout=60)
 
 
 def build_repo():
@@ -1008,9 +1007,9 @@ def build_repo():
     (REPO / "docs" / "spec.md").write_text("спека случая\n", encoding="utf-8")
     (REPO / "docs" / "spec-REVIEW.md").write_text("ревью спеки случая\n", encoding="utf-8")
     (REPO / "dev-map.yaml").write_text(map_text(card("hr.p", "plan", "обычная")), encoding="utf-8")
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-qm", "стенд")
+    git(REPO, "init", "-q")
+    git(REPO, "add", "-A")
+    git(REPO, "commit", "-qm", "стенд")
 
 
 STARTED = f"when: {{ started: \"{TODAY}\" }}"
@@ -1032,12 +1031,12 @@ def pipeline_run(index_card, staged_path, mode, worktree_card=None, automation="
     write_conf(mode, extra=(f'AUTOMATION_LEVEL="{automation}"',) if automation else ())
     (REPO / "dev-map.yaml").write_text(map_text(index_card, card("hr.p", "plan", "обычная")),
                                        encoding="utf-8")
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", "карта случая")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", "карта случая")
     (REPO / staged_path).parent.mkdir(parents=True, exist_ok=True)
     with open(REPO / staged_path, "a", encoding="utf-8") as handle:
         handle.write("# правка случая\n")
-    git("add", staged_path)
+    git(REPO, "add", staged_path)
     if worktree_card is not None:
         (REPO / "dev-map.yaml").write_text(map_text(worktree_card, card("hr.p", "plan", "обычная")),
                                            encoding="utf-8")
@@ -1047,7 +1046,7 @@ def pipeline_run(index_card, staged_path, mode, worktree_card=None, automation="
         (WORK / "commit-message.txt").write_text(TRAILER_W, encoding="utf-8")
         rc, more = gate_stage(["--commit-msg", str(WORK / "commit-message.txt")])
         out += more
-    git("commit", "-qm", "правка случая")
+    git(REPO, "commit", "-qm", "правка случая")
     return rc, out
 
 
@@ -1092,13 +1091,13 @@ def pipeline_cases():
     sandbox_forbidden = REPO / "harness" / "config" / "hackathon-forbidden.yaml"
     for name, text in (("файл пуст", ""), ("paths: []", "paths: []\n")):
         sandbox_forbidden.write_text(text, encoding="utf-8")
-        git("add", "harness/config/hackathon-forbidden.yaml")
+        git(REPO, "add", "harness/config/hackathon-forbidden.yaml")
         rc, out = pipeline_run(hackathon_card, "docs/x.md", ON)
         cases.check(f"БОЛЬНОЙ СЛУЧАЙ C-1 гейт: hackathon-forbidden.yaml {name} — код 1, «шаги:» нет",
                     (1, False), (rc, "шаги:" in out))
     shutil.copy2(FORBIDDEN_YAML, sandbox_forbidden)
-    git("add", "harness/config/hackathon-forbidden.yaml")
-    git("commit", "-qm", "список запретов возвращён")
+    git(REPO, "add", "harness/config/hackathon-forbidden.yaml")
+    git(REPO, "commit", "-qm", "список запретов возвращён")
 
     # M-1/M-2: общие проверки до суда хакатона, а не ранний выход.
     rc, out = pipeline_run(wip_card("хакатон", spec=False), "docs/x.md", ON)
@@ -1128,8 +1127,8 @@ def pipeline_cases():
     data = yaml.safe_load(console.read_text(encoding="utf-8")) or {}
     data.setdefault("шаги", {})["хакатон"] = ["тесты"]
     console.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
-    git("add", "harness/config/pipeline.yaml")
-    git("commit", "-qm", "пульт случая")
+    git(REPO, "add", "harness/config/pipeline.yaml")
+    git(REPO, "commit", "-qm", "пульт случая")
     rc, out = pipeline_run(hackathon_card, "docs/x.md", ON)
     cases.check("гейт: шаги берутся из pipeline.yaml (пульт [тесты] → «шаги: тесты»)",
                 (0, True, False), (rc, "шаги: тесты" in out, "ревью_кода" in out))
@@ -1160,15 +1159,15 @@ def gate_run(head_cards, index_cards, staged, mode, door=False, message=None,
     стадия commit-msg (общие проверки закрытия здесь не предмет)."""
     write_conf(mode, extra=('AUTOMATION_LEVEL="full"',))
     (REPO / "dev-map.yaml").write_text(map_text(*head_cards), encoding="utf-8")
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", "карта случая")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", "карта случая")
     (REPO / "dev-map.yaml").write_text(map_text(*index_cards), encoding="utf-8")
-    git("add", "dev-map.yaml")
+    git(REPO, "add", "dev-map.yaml")
     for path in staged:
         (REPO / path).parent.mkdir(parents=True, exist_ok=True)
         with open(REPO / path, "a", encoding="utf-8") as handle:
             handle.write("# правка случая\n")
-        git("add", path)
+        git(REPO, "add", path)
     # door — True (дверь DOOR_ENV) или словарь своей двери (N-5: своя причина, FORCE без причины).
     env = {**os.environ, **(door if isinstance(door, dict) else DOOR_ENV if door else {})}
     rc, out = gate_stage([], env) if pre_commit else (0, "")
@@ -1177,7 +1176,7 @@ def gate_run(head_cards, index_cards, staged, mode, door=False, message=None,
         message_file.write_text(message, encoding="utf-8")
         rc, more = gate_stage(["--commit-msg", str(message_file)], env)
         out += more
-    git("commit", "-qm", "правка случая")
+    git(REPO, "commit", "-qm", "правка случая")
     return rc, out
 
 
@@ -1262,8 +1261,8 @@ def judge_gate_cases():
                                  message=TRAILER_W),
                         "scripts/pipeline.py"))
     target.write_text(original, encoding="utf-8")
-    git("add", "scripts/pipeline.py")
-    git("commit", "-qm", "сверка путей возвращена")
+    git(REPO, "add", "scripts/pipeline.py")
+    git(REPO, "commit", "-qm", "сверка путей возвращена")
 
 
 def trailer_cases():
@@ -1374,15 +1373,15 @@ def trailer_cases():
     gate_run(*still, [], ON)
     with open(REPO / deploy, "a", encoding="utf-8") as handle:
         handle.write("# правка случая E5\n")
-    git("add", deploy)
+    git(REPO, "add", deploy)
     (WORK / "e5-message.txt").write_text(TRAILER_W, encoding="utf-8")
-    before = git("rev-parse", "HEAD").stdout
-    done = git("commit", "-q", "-F", str(WORK / "e5-message.txt"))
+    before = git(REPO, "rev-parse", "HEAD").stdout
+    done = git(REPO, "commit", "-q", "-F", str(WORK / "e5-message.txt"))
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-2 E5: git commit с хуком commit-msg, трейлер хакатона + deploy.sh — "
                 "коммит не встал", (True, True),
-                (done.returncode != 0, git("rev-parse", "HEAD").stdout == before))
+                (done.returncode != 0, git(REPO, "rev-parse", "HEAD").stdout == before))
     hook.unlink()
-    git("commit", "-qm", "уборка E5")
+    git(REPO, "commit", "-qm", "уборка E5")
 
     # Обычные задачи — как прежде, и с задетой картой.
     cases.check("НЕИЗМЕННО N-2: обычная wip→test + guard_bash.py, дверь — код 0 без «хакатон»", (0, False),
@@ -1456,15 +1455,15 @@ def require_trailer_cases():
     gate_run(*active, [], ON)
     with open(REPO / "scripts" / "pipeline.py", "a", encoding="utf-8") as handle:
         handle.write("# правка случая 6b\n")
-    git("add", "scripts/pipeline.py")
+    git(REPO, "add", "scripts/pipeline.py")
     (WORK / "6b-message.txt").write_text(NO_TRAILER, encoding="utf-8")
-    head = git("rev-parse", "HEAD").stdout
-    done = git("commit", "-q", "-F", str(WORK / "6b-message.txt"))
+    head = git(REPO, "rev-parse", "HEAD").stdout
+    done = git(REPO, "commit", "-q", "-F", str(WORK / "6b-message.txt"))
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-5 6b: git commit с хуком, режим активен, pipeline.py без трейлера — "
                 "коммит не встал", (True, True),
-                (done.returncode != 0, git("rev-parse", "HEAD").stdout == head))
+                (done.returncode != 0, git(REPO, "rev-parse", "HEAD").stdout == head))
     hook.unlink()
-    git("commit", "-qm", "уборка 6b")
+    git(REPO, "commit", "-qm", "уборка 6b")
 
 
 def hooked_commit(repo, staged, message, name):
@@ -1534,20 +1533,20 @@ def mode_off_cases():
     # (6) битая карта в индексе: без трейлера при пустом режиме карту не читают вовсе,
     # при включённом режиме судить нечем — отказ (битую карту раньше ловит pre-commit схемы).
     (REPO / "dev-map.yaml").write_text("tasks: [\n", encoding="utf-8")
-    git("add", "dev-map.yaml")
+    git(REPO, "add", "dev-map.yaml")
     write_conf("")
     cases.check("БОЛЬНОЙ СЛУЧАЙ N-8 (6): битая карта в индексе, режим пуст, без трейлера — git commit встал",
                 (0, True), hooked_commit(REPO, "docs/x.md", NO_TRAILER, "n8-6"))
     (REPO / "dev-map.yaml").write_text("tasks: [\n", encoding="utf-8")
-    git("add", "dev-map.yaml")
+    git(REPO, "add", "dev-map.yaml")
     write_conf(ON)
     rc, moved = hooked_commit(REPO, "docs/x.md", "правка случая\n\nDev-Map: hr.w\n\nбитая карта\n",
                               "n8-6b")
     cases.check("N-8 (6): битая карта в индексе, режим включён, трейлер hr.w — git commit не встал",
                 (True, False), (rc != 0, moved))
     (REPO / "dev-map.yaml").write_text(map_text(*still), encoding="utf-8")
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", "карта после битой")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", "карта после битой")
 
 
 def foreign_commit_cases():
@@ -1555,8 +1554,8 @@ def foreign_commit_cases():
     # Пульт песочницы pipeline_cases оставил шаги.хакатон = [тесты]: без полного списка
     # случай «без spec:» не отличим от «со spec:».
     shutil.copy2(SOURCE / "harness" / "config" / "pipeline.yaml", REPO / "harness" / "config")
-    git("add", "harness/config/pipeline.yaml")
-    git("commit", "-qm", "пульт возвращён")
+    git(REPO, "add", "harness/config/pipeline.yaml")
+    git(REPO, "commit", "-qm", "пульт возвращён")
     for spec, mode, name in ((False, ON, "без spec:, режим включён"),
                                     (True, ON, "со spec:, режим включён"),
                                     (True, OFF, "со spec:, режим выключен")):

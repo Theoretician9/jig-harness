@@ -50,7 +50,9 @@ TOLD_FILE="$LOG_DIR/dispatcher-stall.told"
 WATCH_LOG="$LOG_DIR/dispatcher-stall-watch.log"
 LOCKS="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}"
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$WATCH_LOG"; }
+# shellcheck disable=SC2034,SC1091
+SAY_LOG="$WATCH_LOG"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 mkdir -p "$LOCKS"
 exec 9>>"$LOCKS/dispatcher-stall-watch.lock"

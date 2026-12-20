@@ -24,6 +24,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 TMP = Path(tempfile.mkdtemp(prefix="test-git-store-"))
 REPO = TMP / "repo"
 REPO.mkdir()
@@ -40,10 +43,7 @@ def check(condition: bool, good: str, bad: str) -> None:
         print("ПЛОХО · " + bad)
 
 
-def git(*args: str) -> str:
-    done = subprocess.run(["git", "-C", str(REPO), "-c", "user.name=p", "-c", "user.email=p@p", *args],
-                          check=True, capture_output=True, text=True)
-    return done.stdout.strip()
+git = git_with(config=("user.name=p", "user.email=p@p"))
 
 
 def write(name: str, text: str) -> None:
@@ -57,15 +57,15 @@ spec = importlib.util.spec_from_file_location("git_store", STORE_UNDER_TEST)
 store_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(store_module)
 
-git("init", "-q")
+git(REPO, "init", "-q")
 write("a.txt", "один\nдва\n")
 write("b.txt", "соседний\n")
-git("add", "-A")
-git("commit", "-qm", "база")
+git(REPO, "add", "-A")
+git(REPO, "commit", "-qm", "база")
 write("a.txt", "один\nдва\nтри\n")
-git("add", "-A")
-git("commit", "-qm", "правка a")
-FIRST = git("rev-list", "--max-parents=0", "HEAD")
+git(REPO, "add", "-A")
+git(REPO, "commit", "-qm", "правка a")
+FIRST = git(REPO, "rev-list", "--max-parents=0", "HEAD")
 KW = {"capture_output": True, "text": True}
 
 
@@ -131,14 +131,14 @@ def changed(what: str, act, names=tuple(FILE_CALLS), answer_moves=True) -> None:
 
 
 changed("правка файла в рабочем дереве", lambda: write("a.txt", "один\nдва\nтри\nв работе\n"))
-changed("правка попала в индекс", lambda: git("add", "a.txt"), names=("blame",), answer_moves=False)
-changed("новый коммит по файлу", lambda: git("commit", "-qm", "ещё a"), names=("blame", "log -p", "diff SHA^"))
+changed("правка попала в индекс", lambda: git(REPO, "add", "a.txt"), names=("blame",), answer_moves=False)
+changed("новый коммит по файлу", lambda: git(REPO, "commit", "-qm", "ещё a"), names=("blame", "log -p", "diff SHA^"))
 
 print("── чужой файл не сбивает ключ ──")
 before = {name: store().key(args, KW) for name, args in FILE_CALLS.items()}
 write("b.txt", "соседний\nправлен\n")
-git("add", "-A")
-git("commit", "-qm", "правка b")
+git(REPO, "add", "-A")
+git(REPO, "commit", "-qm", "правка b")
 kept = {name: store().key(args, KW) for name, args in FILE_CALLS.items()}
 check(kept == before,
       "коммит по другому файлу ключи a.txt не меняет — хранилище попадает дальше",
@@ -146,7 +146,7 @@ check(kept == before,
 
 print("── что не хранится ──")
 root = ["git", "-C", str(REPO)]
-head = git("rev-parse", "HEAD")
+head = git(REPO, "rev-parse", "HEAD")
 NO_KEY = {
     "относительное время": root + ["log", "--format=%ar", "--", "a.txt"],
     "--since": root + ["log", "--since=1.day", "--", "a.txt"],
@@ -159,8 +159,8 @@ NO_KEY = {
     "иная подкоманда": root + ["status", "--porcelain", "--", "a.txt"],
 }
 write("dir/c.txt", "в каталоге\n")
-git("add", "-A")
-git("commit", "-qm", "каталог")
+git(REPO, "add", "-A")
+git(REPO, "commit", "-qm", "каталог")
 leaked = [name for name, args in NO_KEY.items() if store().key(args, KW) is not None]
 check(not leaked, f"ответы, не определённые ключом, мимо хранилища ({len(NO_KEY)} видов)",
       f"получили ключ: {leaked}")

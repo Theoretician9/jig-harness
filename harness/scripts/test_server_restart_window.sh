@@ -57,10 +57,8 @@ export SELF_PROMPT_LIVE_SH="$STAND/self-prompt-live.sh"
 # когда прогона или каталога стенда не стало. Сервер — по pid из $TMUX панели:
 # сокет к тому мигу может уйти вместе с каталогом. Сторож отвязан двойным
 # fork: потомок claude в панели сторож сессий читал бы как работу агента.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$STAND" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 LOCK_PID=""
 WARDEN_PID=""
 cleanup() {
@@ -110,7 +108,6 @@ BOOT_CHECK="${HARNESS_BOOT_CHECK:-$HERE/boot_check.py}"
 CONF="$HERE/../harness/config/harness.conf"
 [ -f "$CONF" ] || CONF="$HERE/../config/harness.conf"
 
-yes_no() { if "$@"; then echo да; else echo нет; fi; }
 body() { sed -n "/^$1() {/,/^}/p" "$WARDEN"; }
 
 # ── 1. чистая функция решения ──────────────────────────────────────────────
@@ -757,7 +754,7 @@ CONF
     # мёртвая панель иначе остаётся висеть.
     # Агент — в каталоге проекта, как у боевого start-agent.sh: чужой каталог
     # запуска сторож лечит новой сессией и перезагрузку при смене снимает.
-    tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude >> $T/pane.txt")"
+    tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane.txt")"
     sleep 0.5
     [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
         || { echo "ПЛОХО СТЕНД: подставной агент не встал в панель — проверять нечего"; exit 1; }

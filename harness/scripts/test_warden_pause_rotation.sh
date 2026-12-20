@@ -56,10 +56,8 @@ export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
 # когда прогона или каталога стенда не стало. Сервер — по pid из $TMUX панели:
 # сокет к тому мигу может уйти вместе с каталогом. Сторож отвязан двойным
 # fork: потомок claude в панели сторож сессий читал бы как работу агента.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$T" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 cleanup() { "$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -124,7 +122,7 @@ TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
 CONF
 
-tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude 3600")"
+tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude 3600")"
 sleep 1
 [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
     || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }
@@ -265,7 +263,7 @@ GOT="$T/agent-got.txt"
 stand; pause_on
 rm -f "$GOT"
 tmux kill-session -t "$PANE" 2>/dev/null
-tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/py/claude -I -u $T/agent.py $GOT")"
+tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/py/claude -I -u $T/agent.py $GOT")"
 sleep 1
 [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}' 2>/dev/null)" = claude ] \
     || { echo "ПЛОХО СТЕНД: агент-python не встал в панель — проверять нечего"; exit 1; }
@@ -286,7 +284,7 @@ check 1 "$(event rotate_command)" "команда ротации записан�
 check 0 "$(pause_py --идёт-ли; echo $?)" "пауза владельца стоит после смены (сторож её не снял)"
 # Панель стенда — обратно sleep-«claude» для случая 5.
 tmux kill-session -t "$PANE" 2>/dev/null
-tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude 3600")"
+tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude 3600")"
 sleep 1
 
 # ── 5. Новая пауза после снятия — снова одна строка ─────────────────────────

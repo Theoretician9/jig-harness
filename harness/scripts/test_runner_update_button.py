@@ -222,7 +222,7 @@ def case_executor(check, root: Path, repo: Path, anchor: str, commit: str) -> No
              "(3ж) ssh упал — исход «сбой»",
              "(3з) три сбоя на одно «Да» — четвёртый тик «сбой-потолок» без ssh",
              "(3з) новое «Да» на тот же коммит после потолка — снова один ssh",
-             "(4) каталог ключа по умолчанию — panel-state/runner-update",
+             "(4) каталог ключа — PANEL_STATE_DIR паспорта, без ключа panel-state/runner-update от STATE_DIR",
              "(4) код исполнителя не знает /home и migration_ed25519",
              "(3и) «Да» на X, master = X+1 — один ssh, исход «обновлено»",
              "(3и) stdin ssh — ровно git archive X, не master",
@@ -291,7 +291,12 @@ def case_executor(check, root: Path, repo: Path, anchor: str, commit: str) -> No
     check(names[11], ("сбой", 1), calls_after(log))
     (bin_dir / "ssh-fails").unlink()
 
-    check(names[12], KEY_DIR_LIVE, Path(str(getattr(mod, "KEY_DIR", ""))))
+    # Каталог — от паспорта: без PANEL_STATE_DIR место выводится из STATE_DIR нашей машины.
+    named = getattr(mod, "key_dir", None)
+    check(names[12], (KEY_DIR_LIVE, Path("/стенд/панель/runner-update")),
+          (named({"STATE_DIR": "/var/lib/harness"}, "/etc/harness"),
+           named({"PANEL_STATE_DIR": "/стенд/панель", "STATE_DIR": "/var/lib/harness"}, "/etc/harness"))
+          if named else None)
     source = Path(mod.__file__).read_text(encoding="utf-8")
     check(names[13], (False, False, False), ("/home" in source, "migration_ed25519" in source,
                                              any("/home" in a or ".ssh/" in a for a in argv)))

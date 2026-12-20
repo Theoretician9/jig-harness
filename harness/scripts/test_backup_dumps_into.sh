@@ -44,7 +44,7 @@ trap cleanup EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$T/h/scripts/lib/config.sh"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$T/h/scripts/lib/"
 BS="$T/h/harness/demons/backup.sh"
 
 # Свой crontab: живой `crontab -l` положил бы расписание машины в стенд.

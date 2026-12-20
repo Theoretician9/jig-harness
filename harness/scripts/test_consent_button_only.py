@@ -49,6 +49,7 @@ SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
 sys.path.insert(0, str(LIB))
 import config  # noqa: E402
+from stand import git_with  # noqa: E402
 import owner_word  # noqa: E402
 import patterns  # noqa: E402
 
@@ -128,18 +129,13 @@ def next_second() -> None:
         time.sleep(0.1)
 
 
-def git(*args: str, cwd: Path) -> str:
-    done = subprocess.run([REAL_GIT, *args], cwd=cwd, capture_output=True, text=True,
-                          env=dict(os.environ, **GIT_ENV), timeout=30)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()[:200]}")
-    return done.stdout.strip()
+git = git_with(exe=REAL_GIT, env=GIT_ENV, timeout=30)
 
 
 def commit_all(repo: Path, message: str) -> str:
-    git("add", "-A", cwd=repo)
-    git("commit", "-q", "--allow-empty", "-m", message, cwd=repo)
-    return git("rev-parse", "HEAD", cwd=repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return git(repo, "rev-parse", "HEAD")
 
 
 def write(path: Path, text: str, mode: int | None = None) -> Path:
@@ -256,7 +252,7 @@ class Stand:
     def _product(self) -> None:
         self.prod = self.root / "prod"
         self.prod.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.prod)
+        git(self.prod, "init", "-q", "-b", "master")
         write(self.prod / "app.py", "print('база')\n")
         self.prod_old = commit_all(self.prod, "база")
         write(self.prod / "app.py", "print('один')\n")
@@ -264,16 +260,16 @@ class Stand:
 
     def _push_repo(self) -> None:
         self.push_remote = self.root / "push-remote.git"
-        git("init", "-q", "--bare", "-b", "master", str(self.push_remote), cwd=self.root)
+        git(self.root, "init", "-q", "--bare", "-b", "master", str(self.push_remote))
         self.push_url = f"file://{self.push_remote}"
         self.work = self.root / "work"
         self.work.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.work)
+        git(self.work, "init", "-q", "-b", "master")
         write(self.work / "a.txt", "a\n")
         self.push_base = commit_all(self.work, "база пуша")
-        git("remote", "add", "origin", self.push_url, cwd=self.work)
-        git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=self.work)
-        git("fetch", "-q", "origin", cwd=self.work)
+        git(self.work, "remote", "add", "origin", self.push_url)
+        git(self.work, "push", "-q", "origin", "HEAD:refs/heads/master")
+        git(self.work, "fetch", "-q", "origin")
         write(self.work / "a.txt", "b\n")
         self.push_other = commit_all(self.work, "пуш 1")
         write(self.work / "a.txt", "c\n")
@@ -283,7 +279,7 @@ class Stand:
         """Как test_publish_rewrite_door.sh (стенд clean): сборка опубликована, копия — та же
         итоговая дерево с другой историей и теми же тегами, бэкап удалённого — bundle."""
         self.remote = self.root / "remote.git"
-        git("init", "-q", "--bare", "-b", "master", str(self.remote), cwd=self.root)
+        git(self.root, "init", "-q", "--bare", "-b", "master", str(self.remote))
         self.url = f"file://{self.remote}"
         self.pkg = self.root / "pkg"
         for rel, text in (("harness/CLAUDE.md", "# харнес\n@STATE.md\n"), ("harness/STATE.md", "состояние\n"),
@@ -297,9 +293,9 @@ class Stand:
                           ("ЧТО-НОВОГО.md", "# Что нового\n\n## Выпуск 0.2.1 — 2026-11-06 — Кнопки\n\n### Исправлено\n\n"
                            "- Сессия больше не обрывается.\n\n### Что изменилось для вас\n\n- Ничего.\n")):
             write(self.pkg / rel, text)
-        git("init", "-q", "-b", "master", cwd=self.pkg)
+        git(self.pkg, "init", "-q", "-b", "master")
         self.pkg_old = commit_all(self.pkg, "пакет стенда")
-        git("remote", "add", "jig", self.url, cwd=self.pkg)
+        git(self.pkg, "remote", "add", "jig", self.url)
         write(self.pkg / "door.md", "дверь\n")
         pkg_head = commit_all(self.pkg, "пакет 2")
 
@@ -310,32 +306,32 @@ class Stand:
 
         self.build = self.root / "build"
         self.build.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.build)
+        git(self.build, "init", "-q", "-b", "master")
         write(self.build / "README.md", f"старая версия, магазин {FORBIDDEN}\n")
         commit_all(self.build, "версия от 2026-09-12")
-        git("tag", "-a", "v0.1.0", "-m", "релиз", cwd=self.build)
+        git(self.build, "tag", "-a", "v0.1.0", "-m", "релиз")
         final_tree(self.build)
         # Тему «…, пакет <sha>» публикация читает как коммит пакета прошлого выпуска (door_subjects.released_package).
         commit_all(self.build, f"версия от 2026-11-01, пакет {self.pkg_old}")
-        git("tag", "-a", "v0.2.0", "-m", "релиз", cwd=self.build)
-        git("remote", "add", "jig", self.url, cwd=self.build)
-        git("push", "-q", "jig", "refs/heads/master", "refs/tags/*:refs/tags/*", cwd=self.build)
-        git("fetch", "-q", "jig", cwd=self.build)
+        git(self.build, "tag", "-a", "v0.2.0", "-m", "релиз")
+        git(self.build, "remote", "add", "jig", self.url)
+        git(self.build, "push", "-q", "jig", "refs/heads/master", "refs/tags/*:refs/tags/*")
+        git(self.build, "fetch", "-q", "jig")
 
         self.copy = self.root / "copy"
         self.copy.mkdir()
-        git("init", "-q", "-b", "master", cwd=self.copy)
+        git(self.copy, "init", "-q", "-b", "master")
         write(self.copy / "README.md", "первая версия\n")
         commit_all(self.copy, "версия от 2026-09-12 (переписано)")
-        git("tag", "-a", "v0.1.0", "-m", "релиз", cwd=self.copy)
+        git(self.copy, "tag", "-a", "v0.1.0", "-m", "релиз")
         final_tree(self.copy)
         commit_all(self.copy, "версия от 2026-11-01 (переписано)")
-        git("tag", "-a", "v0.2.0", "-m", "релиз", cwd=self.copy)
+        git(self.copy, "tag", "-a", "v0.2.0", "-m", "релиз")
         self.bundle = self.root / "old.bundle"
         self.new_bundle()
 
     def new_bundle(self) -> Path:
-        git("bundle", "create", str(self.bundle), "--all", cwd=self.remote)
+        git(self.remote, "bundle", "create", str(self.bundle), "--all")
         return self.bundle
 
     def _project(self, gate: str) -> None:
@@ -361,7 +357,7 @@ class Stand:
         # отказывает раньше двери согласия. Карточка стенда — id, которого в копии нет.
         write(self.proj / "dev-map.yaml",
               "lines:\n- id: proba.stand-only-card\n  title: карточка стенда\n  status: plan\n")
-        git("init", "-q", "-b", "master", cwd=self.proj)
+        git(self.proj, "init", "-q", "-b", "master")
         commit_all(self.proj, "проект стенда")
 
     def _configs(self) -> None:
@@ -404,12 +400,12 @@ class Stand:
 
     # ── предметы, посчитанные пробой независимо от механизма ───────────────
     def deploy_subject(self, sha: str | None = None) -> str:
-        return f"{sha or git('rev-parse', 'HEAD', cwd=self.prod)} {os.path.realpath(self.prod)}"
+        return f"{sha or git(self.prod, 'rev-parse', 'HEAD')} {os.path.realpath(self.prod)}"
 
     def publish_subject(self, pkg_sha: str | None = None) -> str:
-        tip = git("ls-remote", self.url, "refs/heads/master", cwd=self.pkg).split("\t")[0]
-        return " ".join([pkg_sha or git("rev-parse", "HEAD", cwd=self.pkg), self.url, "refs/heads/master", tip,
-                         git("rev-parse", "refs/heads/master", cwd=self.build),
+        tip = git(self.pkg, "ls-remote", self.url, "refs/heads/master").split("\t")[0]
+        return " ".join([pkg_sha or git(self.pkg, "rev-parse", "HEAD"), self.url, "refs/heads/master", tip,
+                         git(self.build, "rev-parse", "refs/heads/master"),
                          os.path.realpath(self.pkg), os.path.realpath(self.build)])
 
     def push_subject(self, head: str | None = None) -> str:
@@ -417,14 +413,13 @@ class Stand:
                 f"{os.path.realpath(self.work)}")
 
     def remote_refs(self) -> str:
-        return git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags",
-                   cwd=self.remote)
+        return git(self.remote, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
 
     def rewrite_guess(self) -> str:
         """Предмет переписи по §5 — запасной, пока дверь сама не назвала его в запросе."""
         lines = "\n".join(sorted(self.remote_refs().splitlines())) + "\n"
-        tip = git("rev-parse", "refs/heads/master", cwd=self.remote)
-        new = git("rev-parse", "refs/heads/master", cwd=self.copy)
+        tip = git(self.remote, "rev-parse", "refs/heads/master")
+        new = git(self.copy, "rev-parse", "refs/heads/master")
         return f"{self.url} refs/heads/master {tip}..{new} {hashlib.sha256(lines.encode()).hexdigest()[:12]}"
 
     def rewrite_subject(self) -> tuple[str, bool]:
@@ -716,7 +711,7 @@ def probe_door(yard: Yard, door: Door) -> None:
                 f"{tag(door)}",
                 named and re.fullmatch(re.escape(st.url) + r" refs/heads/master [0-9a-f]{40}\.\.[0-9a-f]{40} "
                                        r"[0-9a-f]{12}", door.subject(st) or "") is not None
-                and git("rev-parse", "refs/heads/master", cwd=st.copy) in door.subject(st),
+                and git(st.copy, "rev-parse", "refs/heads/master") in door.subject(st),
                 "дверь не назвала предмет" if not named else "предмет не по форме", door.subject(st)[:120])
 
     # (3) записей нет
@@ -789,8 +784,8 @@ def probe_rewrite_repeat(yard: Yard) -> None:
     subject, named = st.rewrite_subject()
     st.yes("перепись", subject)
     first, out1 = door.call(st)
-    rewritten = st.remote_refs() == git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads",
-                                        "refs/tags", cwd=st.copy)
+    rewritten = st.remote_refs() == git(st.copy, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads",
+                                        "refs/tags")
     st.new_bundle()
     second, out2 = door.call(st)
     verdict(f"8) перепись по «Да» прошла, повтор по тому же «Да» → закрыто{tag(door)}",
@@ -847,7 +842,7 @@ def probe_no_spend_no_ask(yard: Yard) -> None:
     print("— 11) ворота с --не-тратить кнопку не просят (M1)")
     st = yard.stand()
     rc, out, _ = st.gate("--действие", "deploy", "--только-согласие", "--не-тратить",
-                         "--выкат", str(st.prod), git("rev-parse", "HEAD", cwd=st.prod))
+                         "--выкат", str(st.prod), git(st.prod, "rev-parse", "HEAD"))
     got = st.requests("выкат")
     verdict("11) охранный: --не-тратить без согласия → закрыто, запросов 0", rc != 0 and not got,
             f"rc {rc}, запросов {len(got)}", short(out))
@@ -900,7 +895,7 @@ def probe_return_flag(yard: Yard) -> None:
     print("— 21) --вернуть-согласие — пустышка: без «Да» ворота закрыты (ревью M2)")
 
     def keys(st: Stand) -> dict:
-        return {"выкат": ("deploy", ["--выкат", str(st.prod), git("rev-parse", "HEAD", cwd=st.prod)],
+        return {"выкат": ("deploy", ["--выкат", str(st.prod), git(st.prod, "rev-parse", "HEAD")],
                           st.deploy_subject()),
                 "пуш": ("push", ["--пуш", "origin", f"{st.push_head}:refs/heads/master", str(st.work)],
                         st.push_subject()),
@@ -1021,7 +1016,7 @@ def probe_forged_yes(yard: Yard) -> None:
     def judged(setup) -> tuple[int | None, str]:
         st = yard.stand()
         setup(st)
-        return st.gate("--действие", "deploy", "--выкат", str(st.prod), git("rev-parse", "HEAD", cwd=st.prod),
+        return st.gate("--действие", "deploy", "--выкат", str(st.prod), git(st.prod, "rev-parse", "HEAD"),
                        "--только-согласие", "--не-тратить")
 
     rc, out = judged(lambda st: st.yes("выкат", st.deploy_subject()))[:2]

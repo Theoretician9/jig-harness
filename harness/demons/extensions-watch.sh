@@ -19,7 +19,11 @@
 # Запуск: cron, раз в сутки, от имени $AGENT_USER. Служебное: --selftest.
 set -euo pipefail
 
-say() { printf '%s extensions-watch: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# shellcheck disable=SC2034,SC1091
+SAY_TAG=extensions-watch
+# shellcheck disable=SC2034
+SAY_DATE='+%Y-%m-%d %H:%M:%S'
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # ── самотест: больной случай на подменённом каталоге настроек ───────────────
 if [ "${1:-}" = "--selftest" ]; then

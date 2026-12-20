@@ -31,6 +31,7 @@ export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/../../scripts/lib/config.sh"
+source "$HERE/../../scripts/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 # Окружение старше конфига: общий загрузчик вместо голого source (улика
@@ -87,8 +88,6 @@ print(всего)
 }
 
 # ── функции: ВСЕ до первого вызова (гейт check-funkciya-do-opredeleniya) ─────
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 kanal() {  # $1 = текст владельцу; молчание канала не роняет прогон
     bash "$PROJECT_DIR/scripts/tg_send.sh" "$1" >/dev/null 2>&1
@@ -230,7 +229,7 @@ TG
     mkdir -p "$T/proekt/scripts/lib"
     ISTOK="$(cd "$HERE/../.." && pwd)"
     cp "$ISTOK/scripts/claude-demon.sh" "$ISTOK/scripts/limit-in-log.py" "$T/proekt/scripts/"
-    cp "$ISTOK/scripts/lib/config.sh" "$T/proekt/scripts/lib/"
+    cp "$ISTOK/scripts/lib/config.sh" "$ISTOK/scripts/lib/say.sh" "$T/proekt/scripts/lib/"
     # Обёртка зовёт модель через носитель личности; сборка личности самотесту
     # не предмет (её судит test_claude_run.sh), поэтому носитель — прокладка,
     # отдающая вызов подставному claude.

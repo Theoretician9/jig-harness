@@ -107,7 +107,8 @@ run_carrier() {
         bash "$carrier" "$@") > "$STAND/вывод.txt" 2>&1
 }
 
-yes_no() { "$@" && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 alerts() { tr '\n' ' ' < "$ALERT_LOG" | sed 's/ $//'; }
 
 echo "── носитель под пробой ──"

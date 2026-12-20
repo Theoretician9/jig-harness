@@ -11,7 +11,7 @@
 # server_checks.py и events.sh. Ключи: PROJECT_NAME PRODUCT_REPO LOG_DIR
 # STACK_CHECKS_FILE STACK_CHECKS_ONLY STACK_CHECK_MIN_FREE_MB STACK_CHECK_UID
 # STACK_RUN_AS STACK_STAND_IMAGES («pg=<образ> redis=<образ>») STACK_STAND_ENV_PREFIX
-# STACK_STAND_PG («user=<имя> db=<база> password=<пароль>»).
+# STACK_STAND_PG («user=<имя> db=<база> password=<пароль>»); пределы набора — DCHK_LIMITS ниже.
 #
 # Записка tests=success — единственное, чему верит выкат на прод, поэтому «не
 # отработало» (установка, таймаут, память, отказ docker) всегда error, а не failure:
@@ -25,8 +25,27 @@
 
 DCHK_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 DOOR_CHECKS_PY="${HARNESS_SERVER_CHECKS_PY:-$DCHK_DIR/server_checks.py}"
-# Потолок процессов контейнера набора: форк-бомба кода ветки не должна съесть сервер.
-DOOR_CHECKS_PIDS_LIMIT=512
+# Пределы набора — ключи harness.conf: машины копий разные, и вшитый предел ронял
+# набор по памяти или душил прод. Умолчания — здесь, а не в образце конфига: конфиг
+# копии новых ключей при обновлении не получает, и пустой ключ дал бы docker run
+# --memory "". Строка: ключ, значение при пустом ключе («-» — предел выключен), вид.
+# PIDS держит форк-бомбу кода ветки; CPU_SHARES 256 против 1024 боевых служб уступает
+# им процессор. STALL_SEC 0 — тишина не судится, стена набора — его timeout_s.
+# Ожидание нагрузки по умолчанию выключено: у копии с вечно занятым хостом оно
+# превратило бы медленный выкат в отказ.
+DCHK_LIMITS="STACK_CHECK_MEMORY 2g size
+STACK_CHECK_CPUS 2 number
+STACK_CHECK_PIDS 512 int
+STACK_CHECK_CPU_SHARES 256 int
+STACK_CHECK_IO_WEIGHT - int
+STACK_CHECK_NICE 10 int
+STACK_CHECK_STALL_SEC 900 int0
+STACK_CHECK_WALL_MAX_SEC 14400 int
+STACK_CHECK_LOAD_MAX_PER_CPU - number
+STACK_CHECK_LOAD_WAIT_SEC 600 int"
+# Рост процессорного времени контейнера за окно опроса (10 с), который считается работой:
+# сам опрос через docker exec тоже тратит процессор контейнера, и любой рост сбрасывал бы тишину.
+DCHK_BUSY_USEC=200000
 
 # shellcheck disable=SC1091
 source "$DCHK_DIR/events.sh"
@@ -42,6 +61,8 @@ DCHK_STAND_NET=""     # имя сети стенда, пока он поднят
 DCHK_MEM_NOW=0
 DCHK_MEM_MIN=""
 DCHK_LOAD_MAX=0
+DCHK_LOG_SIZE=0       # размер журнала набора и процессорное время контейнера в прошлом окне
+DCHK_CPU_USEC=0
 DCHK_REASON=""
 DCHK_RESULT=error
 DCHK_PASSED=0
@@ -104,13 +125,36 @@ dchk_stand_pg_parse() {
     done
 }
 
+# Пределы набора: пустой ключ берёт значение из DCHK_LIMITS. Опечатку («2гб») docker
+# отверг бы уже после копии кода, а «0» у docker значит «без предела» — отказ до docker.
+dchk_limits_ok() {
+    local key default kind value pattern
+    while read -r key default kind; do
+        value=${!key:-}
+        if [ -z "$value" ]; then
+            [ "$default" != - ] || continue
+            value=$default
+        fi
+        case "$kind" in
+            size) pattern='^[0-9]+[kmg]?$' ;;
+            int|int0) pattern='^[0-9]+$' ;;
+            number) pattern='^[0-9]+(\.[0-9]+)?$' ;;
+        esac
+        if ! [[ $value =~ $pattern ]] || { [ "$kind" != int0 ] && ! awk -v v="${value%[kmg]}" 'BEGIN {exit !(v > 0)}'; }; then
+            say "ОШИБКА: проверки: $key «$value» — нужно число больше 0 (память — с единицей docker: 512m, 2g; тишина — 0 выключает); отказ до docker"
+            return 1
+        fi
+        printf -v "$key" '%s' "$value"
+    done <<<"$DCHK_LIMITS"
+}
+
 dchk_keys_ok() {
     local key missing=""
     for key in PROJECT_NAME PRODUCT_REPO LOG_DIR STACK_CHECKS_FILE STACK_CHECK_MIN_FREE_MB; do
         [ -n "${!key:-}" ] || missing="$missing $key"
     done
     [ -z "$missing" ] || { say "ОШИБКА: проверки: не заданы ключи:$missing — отказ до docker"; return 1; }
-    dchk_uid_resolve && dchk_stand_pg_parse
+    dchk_limits_ok && dchk_uid_resolve && dchk_stand_pg_parse
 }
 
 dchk_cleanup() {
@@ -202,26 +246,63 @@ dchk_sample() {
     DCHK_MEM_NOW=$(awk '/^MemAvailable:/ {printf "%d", $2 / 1024}' "${DEPLOY_CHECK_MEMINFO:-/proc/meminfo}")
     DCHK_MEM_NOW=${DCHK_MEM_NOW:-0}
     if [ -z "$DCHK_MEM_MIN" ] || [ "$DCHK_MEM_NOW" -lt "$DCHK_MEM_MIN" ]; then DCHK_MEM_MIN=$DCHK_MEM_NOW; fi
-    load=$(cut -d' ' -f1 /proc/loadavg)
+    load=$(cut -d' ' -f1 "${DEPLOY_CHECK_LOADAVG:-/proc/loadavg}")
     DCHK_LOAD_MAX=$(awk -v a="$DCHK_LOAD_MAX" -v b="$load" 'BEGIN {print (b > a) ? b : a}')
 }
 
-dchk_wait_mem() {
-    local deadline=$((SECONDS + ${DEPLOY_CHECK_MEM_WAIT_SEC:-600}))
+# Пятиминутная нагрузка на ядро не выше STACK_CHECK_LOAD_MAX_PER_CPU; порог пуст — не
+# судится. Пятиминутная, как LOAD_MAX_PER_CPU сторожа машины: минутную дёргает одна
+# сборка. DCHK_LOAD_NOW — для слов отказа.
+dchk_host_load_ok() {
+    [ -n "${STACK_CHECK_LOAD_MAX_PER_CPU:-}" ] || return 0
+    DCHK_LOAD_NOW=$(cut -d' ' -f2 "${DEPLOY_CHECK_LOADAVG:-/proc/loadavg}")
+    awk -v load5="$DCHK_LOAD_NOW" -v cpus="$(nproc)" -v max="$STACK_CHECK_LOAD_MAX_PER_CPU" \
+        'BEGIN {exit !(load5 / cpus <= max)}'
+}
+
+# Набор ждёт память и нагрузку, каждую своим сроком: на перегруженном хосте он отнял
+# бы процессор у прода и сам упал бы по времени, ничего не сказав о коде.
+dchk_wait_host() {
+    local mem_deadline=$((SECONDS + ${DEPLOY_CHECK_MEM_WAIT_SEC:-600}))
+    local load_deadline=$((SECONDS + STACK_CHECK_LOAD_WAIT_SEC))
     while :; do
         dchk_sample
-        [ "$DCHK_MEM_NOW" -lt "$STACK_CHECK_MIN_FREE_MB" ] || return 0
-        [ "$SECONDS" -lt "$deadline" ] || break
+        if [ "$DCHK_MEM_NOW" -lt "$STACK_CHECK_MIN_FREE_MB" ]; then
+            [ "$SECONDS" -lt "$mem_deadline" ] \
+                || { DCHK_REASON="доступно $DCHK_MEM_NOW МБ, нужно $STACK_CHECK_MIN_FREE_MB"; return 1; }
+        elif ! dchk_host_load_ok; then
+            [ "$SECONDS" -lt "$load_deadline" ] \
+                || { DCHK_REASON="хост перегружен: load5 $DCHK_LOAD_NOW на $(nproc) ядер при пороге $STACK_CHECK_LOAD_MAX_PER_CPU на ядро, ждал $STACK_CHECK_LOAD_WAIT_SEC с"; return 1; }
+        else
+            return 0
+        fi
         sleep 1
     done
-    DCHK_REASON="доступно $DCHK_MEM_NOW МБ, нужно $STACK_CHECK_MIN_FREE_MB"
-    return 1
 }
 
 # Опрос раз в 10 с: порог «до набора» не ловит набор, раздувшийся на ходу.
 # Ниже половины порога контейнер набора снимается — соседям на сервере память нужнее.
-dchk_supervise() {  # $1 = pid клиента docker
-    local ticks=0
+# При STACK_CHECK_STALL_SEC снимается и набор, у которого дольше предела не растут ни
+# журнал, ни процессорное время: буферизованный вывод pytest и go test молчит, работая,
+# а настоящее зависание (взаимоблокировка, мёртвый сокет) не тратит ни того, ни другого.
+# Живой ход долгого набора не обрывается стеной, зависший не ждёт её часами.
+# Шёл ли набор за окно опроса: вырос журнал или процессорное время контейнера. Процессор
+# читается, только когда журнал молчит и тишина судится: docker exec под нагрузкой хоста
+# стоит секунды. Первое чтение (DCHK_CPU_USEC=0) засчитывается ходом — это просто начало.
+dchk_progressed() {  # $1 = лог набора
+    local size cpu grew=1
+    size=$(stat -c %s "$1")
+    if [ "$size" != "$DCHK_LOG_SIZE" ]; then DCHK_LOG_SIZE=$size; return 0; fi
+    [ "$STACK_CHECK_STALL_SEC" != 0 ] || return 1
+    cpu=$(dchk_cpu_usec)
+    [ $((cpu - DCHK_CPU_USEC)) -lt "$DCHK_BUSY_USEC" ] || grew=0
+    DCHK_CPU_USEC=$cpu
+    return "$grew"
+}
+
+dchk_supervise() {  # $1 = pid клиента docker, $2 = лог набора
+    local ticks=0 quiet_since=$SECONDS
+    DCHK_LOG_SIZE=$(stat -c %s "$2"); DCHK_CPU_USEC=0
     while kill -0 "$1" 2>/dev/null; do
         sleep 1
         ticks=$((ticks + 1))
@@ -229,9 +310,14 @@ dchk_supervise() {  # $1 = pid клиента docker
         dchk_sample
         if [ "$DCHK_MEM_NOW" -lt $((STACK_CHECK_MIN_FREE_MB / 2)) ]; then
             DCHK_REASON="снят по памяти: доступно $DCHK_MEM_NOW МБ при пороге $STACK_CHECK_MIN_FREE_MB"
-            docker rm -f "$DCHK_CONT" >/dev/null 2>&1 || true
-            return 0
+        elif dchk_progressed "$2"; then
+            quiet_since=$SECONDS
+        elif [ "$STACK_CHECK_STALL_SEC" != 0 ] && [ $((SECONDS - quiet_since)) -ge "$STACK_CHECK_STALL_SEC" ]; then
+            DCHK_REASON="тишина журнала и процессора $((SECONDS - quiet_since)) с при пределе $STACK_CHECK_STALL_SEC с (ключ STACK_CHECK_STALL_SEC)"
         fi
+        [ -n "$DCHK_REASON" ] || continue
+        docker rm -f "$DCHK_CONT" >/dev/null 2>&1 || true
+        return 0
     done
 }
 
@@ -244,28 +330,49 @@ dchk_step_word() {  # $1 = код
     esac
 }
 
-# docker exec в контейнере набора под потолком времени и присмотром за памятью.
+# Поле $1 файла $2 cgroup контейнера набора; нет файла (cgroup v1) или контейнера — 0.
+dchk_cgroup_field() {
+    timeout 10 docker exec "$DCHK_CONT" cat "/sys/fs/cgroup/$2" 2>/dev/null </dev/null 6>&- \
+        | awk -v f="$1" '$1 == f {n = $2} END {print n + 0}'
+}
+dchk_oom_count() { dchk_cgroup_field oom_kill memory.events; }
+dchk_cpu_usec() { dchk_cgroup_field usage_usec cpu.stat; }
+
+# docker exec в контейнере набора под потолком времени и присмотром за памятью и тишиной.
 # fd 6 (лок) закрыт для docker: пережившее нас дитя не должно держать лок.
+# Код 137 — KILL. Под docker exec ядро по памяти убивает процесс шага, а не init
+# контейнера, и State.OOMKilled молчит; вырос счётчик oom_kill — значит, предел памяти.
 dchk_exec() {  # $1 каталог, $2 команда, $3 секунд, $4 лог, $5.. = -e KEY=VAL
-    local dir=$1 cmd=$2 limit=$3 log=$4 rc=0 pid
+    local dir=$1 cmd=$2 limit=$3 log=$4 rc=0 pid oom_before
     shift 4
+    oom_before=$(dchk_oom_count)
     timeout -k 30 "$limit" docker exec -w "/w/$dir" "$@" "$DCHK_CONT" sh -c "$cmd" >>"$log" 2>&1 </dev/null 6>&- &
     pid=$!
-    dchk_supervise "$pid"
+    dchk_supervise "$pid" "$log"
     wait "$pid" || rc=$?
     [ -z "$DCHK_REASON" ] || return 125
+    if [ "$rc" = 137 ]; then
+        if [ "$(dchk_oom_count)" -gt "$oom_before" ]; then
+            DCHK_REASON="снят ядром по памяти (OOM) при пределе $STACK_CHECK_MEMORY (ключ STACK_CHECK_MEMORY)"
+        else
+            DCHK_REASON="убит сигналом KILL (код 137), счётчик OOM контейнера не вырос"
+        fi
+    fi
     return "$rc"
 }
 
 # Контейнер набора: сеть $3 (пусто — сеть по умолчанию, bridge). Живёт не дольше
 # потолка набора плюс запас: брошенный обрывом двери, он умирает сам.
 dchk_start() {  # $1 имя, $2 образ, $3 сеть, $4 секунд жизни, $5 лог, $6 pull never|пусто
-    local -a net=() pull=()
+    local -a net=() pull=() io=()
     [ -z "$3" ] || net=(--network "$3")
     [ -z "$6" ] || pull=(--pull never)
-    timeout -k 30 "$4" docker run -d --init --name "$1" --memory 2g --memory-swap 2g --cpus 2 \
-        --pids-limit "$DOOR_CHECKS_PIDS_LIMIT" --user "$DCHK_UID" \
-        ${net[@]+"${net[@]}"} ${pull[@]+"${pull[@]}"} \
+    # Пусто — не ставится: на cgroup v2 без планировщика BFQ docker отвергает --blkio-weight.
+    [ -z "${STACK_CHECK_IO_WEIGHT:-}" ] || io=(--blkio-weight "$STACK_CHECK_IO_WEIGHT")
+    timeout -k 30 "$4" docker run -d --init --name "$1" \
+        --memory "$STACK_CHECK_MEMORY" --memory-swap "$STACK_CHECK_MEMORY" --cpus "$STACK_CHECK_CPUS" \
+        --pids-limit "$STACK_CHECK_PIDS" --user "$DCHK_UID" --cpu-shares "$STACK_CHECK_CPU_SHARES" \
+        ${io[@]+"${io[@]}"} ${net[@]+"${net[@]}"} ${pull[@]+"${pull[@]}"} \
         -v "$DCHK_COPY:/w" -w /w "$2" sleep "$(($4 + 120))" >>"$5" 2>&1 </dev/null 6>&-
 }
 
@@ -286,12 +393,19 @@ dchk_switch_net() {  # $1 = лог
         || { DCHK_REASON="стенд не подключён к контейнеру набора"; return 1; }
 }
 
+# Стена набора — одна на жизнь контейнера, установку и шаги: timeout_s, а при судимой
+# тишине — STACK_CHECK_WALL_MAX_SEC. Контейнер, живущий по timeout_s при шагах по стене,
+# умер бы сам посреди живого журнала.
+dchk_wall() {  # $1 = JSON набора
+    if [ "$STACK_CHECK_STALL_SEC" != 0 ]; then echo "$STACK_CHECK_WALL_MAX_SEC"; else jq -r .timeout_s <<<"$1"; fi
+}
+
 # Прогон шагов набора; результат — DCHK_RESULT, DCHK_PASSED, DCHK_SKIPPED.
-# Потолок timeout_s — на набор целиком: каждому шагу достаётся остаток.
+# Стена — на набор целиком: каждому шагу достаётся остаток.
 dchk_steps() {  # $1 = JSON набора, $2 = лог, $3 = начало набора (SECONDS)
     local step rc left ran limit pair
     local -a stand_env=() envs
-    limit=$(jq -r .timeout_s <<<"$1")
+    limit=$(dchk_wall "$1")
     if [ -n "$DCHK_STAND_NET" ]; then
         local pfx=${STACK_STAND_ENV_PREFIX:-STAND_}
         stand_env=(-e "${pfx}PG_HOST=pg" -e "${pfx}PG_PORT=5432" -e "${pfx}PG_USER=$DCHK_PG_USER" -e "${pfx}PG_DB=$DCHK_PG_DB"
@@ -317,7 +431,7 @@ dchk_steps() {  # $1 = JSON набора, $2 = лог, $3 = начало наб�
 # нет с самого run. Без image — база набора, сеть у установки.
 dchk_suite_body() {  # $1 = JSON набора, $2 = лог, $3 = образ-артефакт, $4 = начало
     local name image limit img net pull_mode=""
-    name=$(jq -r .name <<<"$1"); image=$(jq -r '.image // empty' <<<"$1"); limit=$(jq -r .timeout_s <<<"$1")
+    name=$(jq -r .name <<<"$1"); image=$(jq -r '.image // empty' <<<"$1"); limit=$(dchk_wall "$1")
     case "$image" in
         "") img=$(jq -r .base <<<"$1"); net="" ;;
         артефакт)
@@ -326,7 +440,7 @@ dchk_suite_body() {  # $1 = JSON набора, $2 = лог, $3 = образ-ар
             ;;
         *) img=$image; net=none; pull_mode=never ;;
     esac
-    dchk_wait_mem || return 1
+    dchk_wait_host || return 1
     if [ "$(jq -r '.stand // "none"' <<<"$1")" = pg-redis ]; then
         dchk_stand_up "$2" || return 1
         # Готовый образ без установки встаёт сразу в сеть стенда; прочим сеть стенда
@@ -384,8 +498,10 @@ dchk_copy() {  # $1 = sha; копия ровно из sha, без неотсле
     DCHK_COPY="$DCHK_WORK_ROOT/${1:0:8}-$DCHK_ID"
     tarball="$DCHK_COPY.tar"
     mkdir "$DCHK_COPY"
-    # Через файл: конвейер скрыл бы отказ git archive за успехом tar.
-    git -C "$PRODUCT_REPO" archive -o "$tarball" "$1" && tar -x -C "$DCHK_COPY" -f "$tarball" || rc=$?
+    # Через файл: конвейер скрыл бы отказ git archive за успехом tar. Уступчиво к
+    # процессору и диску: копия большого продукта не должна тормозить боевые службы.
+    nice -n "$STACK_CHECK_NICE" ionice -c2 -n7 git -C "$PRODUCT_REPO" archive -o "$tarball" "$1" \
+        && nice -n "$STACK_CHECK_NICE" ionice -c2 -n7 tar -x -C "$DCHK_COPY" -f "$tarball" || rc=$?
     rm -f "$tarball"
     return "$rc"
 }

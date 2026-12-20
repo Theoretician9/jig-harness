@@ -16,14 +16,18 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 
-class GitError(subprocess.CalledProcessError):
-    """Отказ git: текст называет команду стенда и stderr git, а не полный список доводов -c/-C."""
+class GitError(subprocess.CalledProcessError, RuntimeError):
+    """Отказ git: текст называет команду стенда и stderr git, а не полный список доводов -c/-C.
+
+    RuntimeError — потому что личные git() тестов бросали его, и тесты ловят отказ стенда
+    (`except RuntimeError`) как «нет такого объекта», а не как падение пробы."""
 
     def __init__(self, done: subprocess.CompletedProcess, args: tuple) -> None:
         super().__init__(done.returncode, done.args, done.stdout, done.stderr)
@@ -34,17 +38,40 @@ class GitError(subprocess.CalledProcessError):
         return f"git {' '.join(self.git_args)}: {stderr.strip()}"
 
 
+def _text(raw: bytes, errors: str) -> str:
+    """Байты git → текст, как text=True у subprocess: UTF-8 и переводы строк к \\n."""
+    return raw.decode("utf-8", errors).replace("\r\n", "\n").replace("\r", "\n")
+
+
 def git_run(repo, *args: str, config: tuple = (), env: dict | None = None, check: bool = True,
-            timeout: float | None = None, input=None, text: bool = True) -> subprocess.CompletedProcess:
-    """git в каталоге repo (None — в текущем). config — строки для `-c`; env дополняет окружение."""
-    cmd = ["git"]
+            timeout: float | None = None, input=None, text: bool = True, exe: str = "git",
+            date: str | None = None, index=None, inherit_env: bool = True,
+            errors: str = "strict") -> subprocess.CompletedProcess:
+    """git в каталоге repo (None — в текущем). config — строки для `-c`.
+
+    env дополняет окружение, а при inherit_env=False заменяет его целиком (стенд, которому
+    чужие GIT_* и HOME зовущего ломают условие). date — дата автора и коммиттера; index —
+    свой GIT_INDEX_FILE; exe — настоящий git, когда в PATH стенда подставная обёртка.
+    input — str или bytes; text=True отдаёт str (errors — как декодировать), False — bytes."""
+    cmd = [exe]
     for item in config:
         cmd += ["-c", item]
     if repo is not None:
         cmd += ["-C", str(repo)]
     cmd += args
-    done = subprocess.run(cmd, capture_output=True, text=text, input=input, timeout=timeout,
-                          env={**os.environ, **env} if env else None)
+    extra = dict(env or {})
+    if date:
+        extra.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+    if index is not None:
+        extra["GIT_INDEX_FILE"] = str(index)
+    if not inherit_env:
+        full_env = extra
+    else:
+        full_env = {**os.environ, **extra} if extra else None
+    done = subprocess.run(cmd, capture_output=True, timeout=timeout, env=full_env,
+                          input=input.encode("utf-8") if isinstance(input, str) else input)
+    if text:
+        done.stdout, done.stderr = _text(done.stdout, errors), _text(done.stderr, errors)
     if check and done.returncode != 0:
         raise GitError(done, args)
     return done
@@ -111,6 +138,38 @@ def selftest() -> int:
         judge.check("check=False отдаёт код", git_run(root, "no-such-subcommand", check=False).returncode != 0)
         proc = git_run_with(check=False)(root, "no-such-subcommand")
         judge.check("git_run_with отдаёт процесс", proc.returncode != 0 and bool(proc.stderr))
+        try:
+            git(root, "no-such-subcommand")
+            runtime = False
+        except RuntimeError:
+            runtime = True
+        judge.check("отказ git ловится и как RuntimeError", runtime)
+        dated = git_with(config=("user.name=t", "user.email=t@t"))
+        dated(root, "commit", "-q", "--allow-empty", "-m", "d2", date="@200 +0000")
+        judge.check("date= ставит дату коммиттера и автора",
+                    dated(root, "log", "-1", "--format=%ct %at") == "200 200")
+        blob = git(root, "hash-object", "-w", "--stdin", input=b"\xff\r\n")
+        judge.check("bytes на вход, text=False — bytes на выход",
+                    git(root, "cat-file", "blob", blob, text=False) == b"\xff")
+        judge.check("errors=surrogateescape не падает на не-UTF-8",
+                    git(root, "cat-file", "blob", blob, errors="surrogateescape") == "\udcff")
+        judge.check("str на вход кодируется", git(root, "hash-object", "--stdin", input="x\n")
+                    == git(root, "hash-object", "a"))
+        index = root / "own-index"
+        git(root, "read-tree", "HEAD", index=index)
+        judge.check("index= — свой GIT_INDEX_FILE", index.is_file()
+                    and git(root, "ls-files", index=index) == "a")
+        own_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root)}
+        os.environ["GIT_AUTHOR_NAME"] = "caller"
+        try:
+            inherited = ident(root, "var", "GIT_AUTHOR_IDENT", env=own_env)
+            pure = ident(root, "var", "GIT_AUTHOR_IDENT", env=own_env, inherit_env=False)
+        finally:
+            del os.environ["GIT_AUTHOR_NAME"]
+        judge.check("inherit_env=False не берёт окружение зовущего",
+                    inherited.startswith("caller ") and pure.startswith("t <t@t>"), f"{inherited} | {pure}")
+        judge.check("exe= зовёт заданный исполнимый файл",
+                    git(root, "--version", exe=shutil.which("git")).startswith("git version"))
     broken = Judge()
     with contextlib.redirect_stdout(io.StringIO()) as sink:
         broken.check("x", False, "d")

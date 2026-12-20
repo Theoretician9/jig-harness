@@ -173,6 +173,8 @@ case "${1:-}" in
         case "${2:-}" in
             inspect) shift 2; inspect "$@"; exit 0 ;;
             rm) shift 2; for r in "$@"; do [ "${r#-}" != "$r" ] || drop "$r"; done; exit 0 ;;
+            # «image ls <образ> --format '{{.Tag}}'»: теги образа, по строке — как у docker.
+            ls) awk -v p="$3:" 'index($1, p) == 1 { print substr($1, length(p) + 1) }' "$state"; exit 0 ;;
             *) exit 0 ;;
         esac ;;
     inspect) shift; inspect "$@"; exit 0 ;;
@@ -419,6 +421,139 @@ itog "нет" "$(lock_taken)" "4б повтор живого sha: deploy.lock н
 itog "$TAGS_DO" "$(tags_n)" "4б повтор живого sha: нового тега нет"
 itog "0" "$(sborok)" "4б повтор живого sha: сборок 0"
 itog "0" "$(prod_steps)" "4б повтор живого sha: миграций и служб нет"
+
+# ── С10-B: сборка и уборка (план С10, часть B; ревью №5, №6) ──
+dk() { PATH="$FAKEBIN:$PATH" DOCKER_STATE="$STATE" docker "$@"; }
+change() {  # $1 — путь в продукте: новая строка и коммит
+    mkdir -p "$(dirname "$PRODUCT/$1")"
+    printf '# смена %s\n' "$RANDOM" >> "$PRODUCT/$1"
+    g -C "$PRODUCT" add -A
+    g -C "$PRODUCT" commit -qm "смена $1"
+}
+# Порядок сборок по журналу команд: «bez-kesha:<NOCACHE_SERVICES>» и «sborka» — какие команды
+# звались и с чем, а не значение переменной в двери.
+builds() { grep -E '^(bez-kesha:|sborka$)' "$STAND/poryadok" | tr '\n' ';'; }
+B_MAP='STACK_MANIFESTS_BY_SERVICE="api=backend/requirements.txt worker=backend/requirements.txt web=frontend/package.json"'
+B_NOCACHE="STACK_BUILD_NOCACHE_CMD='docker build -t proba-api:\${IMAGE_TAG:-latest} . && echo \"bez-kesha:\$NOCACHE_SERVICES\" >> $STAND/poryadok'"
+
+echo "── С10-B1. сменился манифест бэкенда — без кэша api и worker, затем обычная сборка всего ──"
+change backend/requirements.txt
+conf "$B_NOCACHE
+$B_MAP"
+run_deploy
+remember_live
+itog "0" "$RC" "B1 код 0"
+itog "bez-kesha:api worker;sborka;" "$(builds)" "B1 без кэша «api worker», затем обычная сборка"
+
+echo "── С10-B1б. сменился манифест вне карты (docker-compose.yml) — без кэша все службы ──"
+change docker-compose.yml
+conf "$B_NOCACHE
+$B_MAP"
+run_deploy
+remember_live
+itog "0" "$RC" "B1б код 0"
+itog "bez-kesha:;" "$(builds)" "B1б одна сборка без кэша, NOCACHE_SERVICES пуст (все службы)"
+
+echo "── С10-B1 контроль: манифесты не менялись — обычная сборка ──"
+bump "б1 контроль"
+conf "$B_NOCACHE
+$B_MAP"
+run_deploy
+remember_live
+itog "sborka;" "$(builds)" "B1 контроль: только обычная сборка"
+
+echo "── С10-B2. ключ карты пуст — как прежде: одна сборка без кэша на всё ──"
+change backend/requirements.txt
+conf "$B_NOCACHE"
+run_deploy
+remember_live
+itog "0" "$RC" "B2 код 0"
+itog "bez-kesha:;" "$(builds)" "B2 одна сборка без кэша, NOCACHE_SERVICES пуст"
+
+echo "── С10-B3. сборка упала, сдвинув :latest обоих образов — :latest каждого прежний ──"
+dk build -t proba-web:latest .
+API_DO=$(id_of proba-api:latest)
+WEB_DO=$(id_of proba-web:latest)
+bump "б3"
+conf "STACK_IMAGES=\"proba-api proba-web\"
+STACK_BUILD_CMD='docker build -t proba-api:latest . && docker build -t proba-web:latest . && exit 3'"
+run_deploy
+itog "1" "$RC" "B3 код 1"
+itog "2" "$(grep -cE '^build -t proba-(api|web):latest' "$STAND/docker.log" || true)" \
+     "B3 условие: сборка сдвинула :latest обоих образов"
+itog "$API_DO" "$(id_of proba-api:latest)" "B3 proba-api:latest прежний"
+itog "$WEB_DO" "$(id_of proba-web:latest)" "B3 proba-web:latest прежний"
+itog "нет" "$(gate_called)" "B3 ворота не звались"
+
+echo "── С10-B4. свободно на диске docker ниже STACK_BUILD_MIN_FREE_MB — отказ до сборки ──"
+cat > "$FAKEBIN/df" <<SH
+#!/usr/bin/env bash
+printf 'Filesystem 1M-blocks Used Available Capacity Mounted on\n/dev/proba 9000 8500 %s 95%% /\n' "\$(cat "$STAND/df-free")"
+SH
+chmod +x "$FAKEBIN/df"
+echo 500 > "$STAND/df-free"
+bump "б4"
+conf 'STACK_BUILD_MIN_FREE_MB="1000"'
+run_deploy
+itog "1" "$RC" "B4 код 1"
+itog "да" "$(has "$VYVOD" "ENOSPC")" "B4 отказ словами «ENOSPC»"
+itog "да" "$(has "$VYVOD" "STACK_BUILD_MIN_FREE_MB")" "B4 отказ называет ключ"
+itog "0" "$(sborok)" "B4 сборка не звалась"
+itog "нет" "$(gate_called)" "B4 ворота не звались"
+echo 5000 > "$STAND/df-free"
+run_deploy
+remember_live
+itog "0" "$RC" "B4 контроль: места хватает — код 0"
+itog "1" "$(sborok)" "B4 контроль: сборка одна"
+rm -f "$FAKEBIN/df"
+
+echo "── С10-B5. уборка тегов :<sha12>: N последних выкатов, «был живым», текущий; чужой sha снят ──"
+sha_tags() { awk '$1 ~ /^proba-api:[0-9a-f]+$/ && length($1) == 22 { print substr($1, 11) }' "$STATE" | sort | tr '\n' ' '; }
+B5_SHAS=()
+for n in 1 2 3; do
+    bump "б5 выкат $n"
+    B5_SHAS+=("$(head_sha | cut -c1-12)")
+    conf ""
+    run_deploy
+    remember_live
+done
+itog "0" "$RC" "B5 условие: выкаты без ключа уборки идут"
+SIROTA=0123456789ab
+dk tag proba-api:latest "proba-api:$SIROTA"
+# «Был живым» — старый выкат, а запись нового не ложится (каталог только на чтение): так файл
+# расходится с журналом итогов, и исключение держит только сама уборка.
+LIVE_RO="$STAND/zhivoj-ro"
+mkdir -p "$LIVE_RO"
+printf '{"тег": "deploy-proba", "sha": "%s", "образы": {}}\n' "${B5_SHAS[0]}" > "$LIVE_RO/deploy-live.json"
+chmod 555 "$LIVE_RO"
+TAGS_BEFORE=$(sha_tags | wc -w)
+itog "да" "$([ "$TAGS_BEFORE" -ge 7 ] && echo да || echo нет)" "B5 условие: тегов :<sha12> до уборки ≥ 7 ($TAGS_BEFORE)"
+bump "б5 уборка"
+B5_NOW=$(head_sha | cut -c1-12)
+conf "STACK_KEEP_RELEASE_TAGS=\"2\"
+DEPLOY_LIVE_FILE=\"$LIVE_RO/deploy-live.json\""
+run_deploy
+remember_live
+chmod 755 "$LIVE_RO"
+itog "0" "$RC" "B5 код 0"
+itog "$(printf '%s\n' "${B5_SHAS[@]}" "$B5_NOW" | sort | tr '\n' ' ')" "$(sha_tags)" \
+     "B5 остались: 2 прошлых выката, «был живым» ${B5_SHAS[0]}, текущий"
+itog "" "$(id_of "proba-api:$SIROTA")" "B5б тег sha вне журнала итогов снят"
+itog "да" "$([ -n "$(id_of proba-api:latest)" ] && [ -n "$(id_of proba-api:previous)" ] && echo да || echo нет)" \
+     "B5 :latest и :previous на месте"
+
+echo "── С10-B5 край: журнал итогов пуст — уборка ничего не снимает ──"
+B5_RESULTS="$STAND/zhurnal/deploy-results.jsonl"
+mv "$B5_RESULTS" "$B5_RESULTS.b5"
+TAGS_BEFORE=$(sha_tags | wc -w)
+bump "б5 пустой журнал"
+conf 'STACK_KEEP_RELEASE_TAGS="2"'
+run_deploy
+cat "$B5_RESULTS" >> "$B5_RESULTS.b5"
+mv "$B5_RESULTS.b5" "$B5_RESULTS"
+remember_live
+itog "0" "$RC" "B5 край: код 0"
+itog "$((TAGS_BEFORE + 1))" "$(sha_tags | wc -w)" "B5 край: снято 0, прибавился тег текущего"
 
 echo "── край: STACK_CHECKS_FILE пуст — этап T «пропущен: не задано» вслух, выкат идёт ──"
 bump "край: проверок нет"

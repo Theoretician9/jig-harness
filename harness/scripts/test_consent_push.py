@@ -39,6 +39,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import config  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 OWNER = 777000
 TTL_MIN = 15
@@ -59,13 +60,8 @@ def now_iso(ago_s: float = 0) -> str:
     return when.isoformat(timespec="seconds")
 
 
-def git(*args: str, cwd: Path) -> str:
-    """Настоящий git мимо обёртки стенда: подготовка условия, а не предмет пробы."""
-    done = subprocess.run([REAL_GIT, *args], cwd=cwd, capture_output=True, text=True,
-                          env=dict(os.environ, **GIT_ENV), timeout=30)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()[:200]}")
-    return done.stdout.strip()
+# Настоящий git мимо обёртки стенда: подготовка условия, а не предмет пробы.
+git = git_with(exe=REAL_GIT, env=GIT_ENV, timeout=30)
 
 
 class GitBench:
@@ -77,21 +73,21 @@ class GitBench:
         self.remote = root / "remote.git"
         self.work = root / "work"
         self.url = f"file://{self.remote}"
-        git("init", "-q", "--bare", "-b", "master", str(self.remote), cwd=root)
-        git("clone", "-q", self.url, str(self.work), cwd=root)
-        git("checkout", "-q", "-B", "master", cwd=self.work)
+        git(root, "init", "-q", "--bare", "-b", "master", str(self.remote))
+        git(root, "clone", "-q", self.url, str(self.work))
+        git(self.work, "checkout", "-q", "-B", "master")
         self.commit("база")
-        git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=self.work)
+        git(self.work, "push", "-q", "origin", "HEAD:refs/heads/master")
         self.base = self.head()
         for number in range(1, ahead + 1):
             self.commit(f"коммит {number}")
 
     def commit(self, message: str) -> str:
-        git("commit", "-q", "--allow-empty", "-m", message, cwd=self.work)
+        git(self.work, "commit", "-q", "--allow-empty", "-m", message)
         return self.head()
 
     def head(self) -> str:
-        return git("rev-parse", "HEAD", cwd=self.work)
+        return git(self.work, "rev-parse", "HEAD")
 
     def repo(self) -> str:
         return os.path.realpath(self.work)
@@ -102,7 +98,7 @@ class GitBench:
 
     def other_clone(self, name: str) -> Path:
         path = self.root / name
-        git("clone", "-q", self.url, str(path), cwd=self.root)
+        git(self.root, "clone", "-q", self.url, str(path))
         return path
 
 
@@ -257,12 +253,12 @@ def probe_push(root: Path) -> None:
     s = stand()
     s.yes()
     other = s.bench.other_clone("other")
-    git("commit", "-q", "--allow-empty", "-m", "чужой коммит", cwd=other)
-    git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=other)
+    git(other, "commit", "-q", "--allow-empty", "-m", "чужой коммит")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/master")
     rc, out, _ = s.gate()
     check(f"12г) удалённый сдвинут другим клоном, fetch не делали → rc 0: предмет по локальной ссылке, "
           f"сеть не трогали, git отвергнет не-ff [{short(out)}]", 0, rc)
-    git("fetch", "-q", "origin", cwd=s.bench.work)
+    git(s.bench.work, "fetch", "-q", "origin")
     rc, out, _ = s.gate()
     check(f"12г2) после git fetch вершина удалённого другая → rc 1, отказ советует git fetch/новую кнопку "
           f"[{short(out)}]", (1, True), (rc, "git fetch" in out))
@@ -280,7 +276,7 @@ def probe_push(root: Path) -> None:
 
     s = stand()
     s.yes()
-    git("push", "-q", "origin", f"{s.bench.head()}:refs/heads/master", cwd=s.bench.work)
+    git(s.bench.work, "push", "-q", "origin", f"{s.bench.head()}:refs/heads/master")
     rc, out, _ = s.gate()
     check(f"12ж) после настоящего пуша тот же «Да» → rc 1 [{short(out)}]", 1, rc)
 
@@ -302,7 +298,7 @@ def probe_push(root: Path) -> None:
 
     s = stand()
     s.yes()
-    git("config", "remote.origin.pushurl", s.bench.url, cwd=s.bench.work)
+    git(s.bench.work, "config", "remote.origin.pushurl", s.bench.url)
     rc, out, _ = s.gate()
     check(f"12л) pushurl задан после «Да» (тот же адрес) → rc 1 [{short(out)}]", 1, rc)
     check("12л) причина — «перенаправление»", True, "перенаправлен" in out)
@@ -311,20 +307,20 @@ def probe_push(root: Path) -> None:
     s = stand()
     s.yes()
     twin = s.bench.root / "twin.git"
-    git("clone", "-q", "--bare", s.bench.url, str(twin), cwd=s.bench.root)
-    git("remote", "set-url", "origin", f"file://{twin}", cwd=s.bench.work)
+    git(s.bench.root, "clone", "-q", "--bare", s.bench.url, str(twin))
+    git(s.bench.work, "remote", "set-url", "origin", f"file://{twin}")
     rc, out, _ = s.gate()
     check(f"12л2) адрес удалённого сменён после «Да» (set-url, base тот же) → rc 1 [{short(out)}]", 1, rc)
 
     s = stand()
     s.yes()
-    git("config", "url.file:///proba-nowhere/.pushInsteadOf", "proba-zzz:", cwd=s.bench.work)
+    git(s.bench.work, "config", "url.file:///proba-nowhere/.pushInsteadOf", "proba-zzz:")
     rc, out, _ = s.gate()
     check(f"12м) url.*.pushInsteadOf после «Да» → rc 1 [{short(out)}]", 1, rc)
 
     s = stand()
     s.yes()
-    git("config", "remote.origin.push", "refs/heads/master:refs/heads/master", cwd=s.bench.work)
+    git(s.bench.work, "config", "remote.origin.push", "refs/heads/master:refs/heads/master")
     rc, out, _ = s.gate()
     check(f"12н) remote.origin.push после «Да» → rc 1 [{short(out)}]", 1, rc)
 
@@ -370,9 +366,9 @@ def probe_push(root: Path) -> None:
 
     s = stand()
     other = s.bench.other_clone("other")
-    git("commit", "-q", "--allow-empty", "-m", "ветка-тёзка", cwd=other)
-    git("push", "-q", "origin", "HEAD:refs/heads/feature/master", cwd=other)
-    git("push", "-q", "origin", "HEAD:refs/tags/master", cwd=other)
+    git(other, "commit", "-q", "--allow-empty", "-m", "ветка-тёзка")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/feature/master")
+    git(other, "push", "-q", "origin", "HEAD:refs/tags/master")
     s.yes()
     rc, out, _ = s.gate()
     check(f"12т) на удалённом refs/heads/feature/master и тег master → «Да» → rc 0 [{short(out)}]", 0, rc)
@@ -392,8 +388,8 @@ def probe_push(root: Path) -> None:
         subject = ps.push_subject(bench.repo(), "origin", bench.head(), "master")
         check("12ф) контроль: один адрес — предмет как по договору", bench.subject(), subject)
         second = bench.root / "second.git"
-        git("init", "-q", "--bare", "-b", "master", str(second), cwd=bench.root)
-        git("config", "--add", "remote.origin.url", f"file://{second}", cwd=bench.work)
+        git(bench.root, "init", "-q", "--bare", "-b", "master", str(second))
+        git(bench.work, "config", "--add", "remote.origin.url", f"file://{second}")
         try:
             refused = f"предмет {ps.push_subject(bench.repo(), 'origin', bench.head(), 'master')}"
         except ps.PushSubjectError as err:
@@ -403,8 +399,8 @@ def probe_push(root: Path) -> None:
 
         s = stand()
         bench = s.bench
-        orphan = git("commit-tree", "HEAD^{tree}", "-m", "сирота", cwd=bench.work)
-        git("replace", "--graft", orphan, bench.base, cwd=bench.work)
+        orphan = git(bench.work, "commit-tree", "HEAD^{tree}", "-m", "сирота")
+        git(bench.work, "replace", "--graft", orphan, bench.base)
         try:
             refused = f"предмет {ps.push_subject(bench.repo(), 'origin', orphan, 'master')}"
         except ps.PushSubjectError as err:
@@ -417,8 +413,8 @@ def probe_push(root: Path) -> None:
         s = stand()
         bench = s.bench
         other = bench.other_clone("other")
-        git("commit", "-q", "--allow-empty", "-m", "чужой коммит", cwd=other)
-        git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=other)
+        git(other, "commit", "-q", "--allow-empty", "-m", "чужой коммит")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/master")
         try:
             refused = f"предмет {ps.push_subject(bench.repo(), 'origin', bench.head(), 'master')}"
         except ps.PushSubjectError as err:
@@ -429,9 +425,9 @@ def probe_push(root: Path) -> None:
         s = stand()
         bench = s.bench
         other = bench.other_clone("other")
-        git("commit", "-q", "--allow-empty", "-m", "ветка-тёзка", cwd=other)
-        git("push", "-q", "origin", "HEAD:refs/heads/feature/master", cwd=other)
-        git("push", "-q", "origin", "HEAD:refs/tags/master", cwd=other)
+        git(other, "commit", "-q", "--allow-empty", "-m", "ветка-тёзка")
+        git(other, "push", "-q", "origin", "HEAD:refs/heads/feature/master")
+        git(other, "push", "-q", "origin", "HEAD:refs/tags/master")
         try:
             subject = ps.push_subject(bench.repo(), "origin", bench.head(), "master")
         except ps.PushSubjectError as err:

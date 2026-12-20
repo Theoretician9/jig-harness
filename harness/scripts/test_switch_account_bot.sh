@@ -195,16 +195,12 @@ open(ready, "w").close()
 server.serve_forever()
 PYEOF
 
-wait_for() {  # $1 = предел в секундах, остальное — условие
-    local limit=$1; shift
-    local end=$(( $(date +%s) + limit ))
-    while [ "$(date +%s)" -lt "$end" ]; do
-        "$@" && return 0
-        sleep 0.5
-    done
-    "$@"
-}
-yes_no() { "$@" >/dev/null 2>&1 && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+WAIT_FOR_STEP=0.5
+# shellcheck disable=SC2034
+YES_NO_QUIET=1
 say_owner() {  # $1 = update_id, $2 = текст
     jq -cn --argjson id "$1" --arg t "$2" --argjson o "$OWNER" \
         '{update_id:$id, message:{message_id:$id, date:0, chat:{id:$o}, from:{id:$o}, text:$t}}' >> "$S/updates.jsonl"

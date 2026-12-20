@@ -29,6 +29,7 @@ set -euo pipefail
 # в журнале три подряд «PROJECT_DIR: unbound variable»).
 # shellcheck disable=SC1091
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 CONF="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 # Пороги — из общего загрузчика, а не числом в коде (находка ревью M-09).
 # Окружение СТАРШЕ файла: так проба задаёт свой порог, не трогая боевой.
@@ -51,8 +52,6 @@ HEARTBEAT_DIR="${HEARTBEAT_DIR:-$(znachenie HEARTBEAT_DIR)}"
 HEARTBEAT_DIR="${HEARTBEAT_DIR:-$STATE_DIR/heartbeat}"
 MEMORY_SUBDIR="память"
 
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # «Коммитить нечего» — отдельное РЕШЕНИЕ, и судится оно пробой (находка ревью
 # M-08: инвариант «нечего коммитить — владельцу не писать» был без пробы, и

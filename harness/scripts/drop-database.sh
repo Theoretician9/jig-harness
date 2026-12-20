@@ -34,6 +34,7 @@ set -euo pipefail
 export LC_ALL=C.UTF-8
 
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/say.sh"
 konf_dveri_puti "${BASH_SOURCE[0]}"
 [ -r "$INSTALL_CONF" ] || { echo "убрать-базу: нет $INSTALL_CONF — установка не завершена"; exit 1; }
 # Конфиги грузятся так, чтобы ОКРУЖЕНИЕ было старше файла: иначе проба с
@@ -49,8 +50,6 @@ BACKUP_DIR="${BACKUP_DIR:-/var/backups/harness}"
 DROPPABLE_DB_PREFIX="${DROPPABLE_DB_PREFIX:-}"
 DB_ADMIN_EXEC="${DB_ADMIN_EXEC:-}"
 DB_ADMIN_USER="${DB_ADMIN_USER:-postgres}"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # ── ворота 2: согласие владельца — ЧУЖИМ правилом, не своим ─────────────────
 # Правило ОДНО и живёт в deploy_guard.py (owner_word.судить_кнопкой): предмет согласия,

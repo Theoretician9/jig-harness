@@ -32,7 +32,7 @@ STAND_PROJECT="$STAND/proekt"
 TR_DIR_NAME="${STAND_PROJECT//\//-}"
 mkdir -p "$STAND/proekt/scripts/lib" "$STAND/zhurnal" "$STAND/transkripty/$TR_DIR_NAME"
 cp "$HERE/limit-in-log.py" "$HERE/stall-in-log.py" "$HERE/limit_mark.py" "$STAND/proekt/scripts/"
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$STAND/proekt/scripts/lib/"
+cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$STAND/proekt/scripts/lib/"
 # Подставной канал повторяет разбор доводов БОЕВОЙ двери: ключ
 # «--несмотря-на-лимит» (им помечены сообщения о лимите и о смене сессии) не
 # является текстом. Первая редакция писала «$1» и после появления ключа стала

@@ -51,7 +51,8 @@
 # Запуск: cron, раз в час, от имени $AGENT_USER (01-SPEC §9).
 set -euo pipefail
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # ── самотест: фейковый транскрипт во временном каталоге ─────────────────────
 if [ "${1:-}" = "--selftest" ]; then

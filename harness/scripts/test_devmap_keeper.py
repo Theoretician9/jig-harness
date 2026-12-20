@@ -48,6 +48,9 @@ time.tzset()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 CONFIG = ROOT / "harness" / "config"
 
 
@@ -259,24 +262,18 @@ class Stand:
                     "HARNESS_EVENTS_STATE": str(self.logs / ".events")}
         for key in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "HARNESS_COMMIT_LOCK_HELD"):
             self.env.pop(key, None)
-        self.git("init", "-q")
+        # Окружение стенда целиком: снятые выше GIT_* зовущего не должны вернуться.
+        self.git = git_with(env=self.env, inherit_env=False)
+        self.git(self.repo, "init", "-q")
         for when, text in HISTORY:
             self.map.write_text(text, encoding="utf-8")
-            self.git("add", "dev-map.yaml")
+            self.git(self.repo, "add", "dev-map.yaml")
             stamp = when.replace(" ", "T") + ":00+0000"
-            self.git("commit", "-q", "-m", f"карта {when}",
-                     extra={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+            self.git(self.repo, "commit", "-q", "-m", f"карта {when}", date=stamp)
 
     @property
     def map(self) -> Path:
         return self.repo / "dev-map.yaml"
-
-    def git(self, *args: str, extra: dict | None = None, cwd: Path | None = None) -> str:
-        done = subprocess.run(["git", "-C", str(cwd or self.repo), *args], capture_output=True,
-                              text=True, env={**self.env, **(extra or {})})
-        if done.returncode:
-            raise RuntimeError(f"стенд: git {' '.join(args)}: {done.stderr.strip()}")
-        return done.stdout.strip()
 
     def keeper(self, *args: str, map_path: Path | None = None) -> tuple[int, dict | None, str]:
         if not KEEPER.is_file():
@@ -405,7 +402,7 @@ def history_cases(cards, stand: Stand) -> None:
         # Строка status: переносимой карточки стоит в диффе с обеих сторон с тем же значением.
         moved = stand.base / "moved"
         moved.mkdir()
-        stand.git("init", "-q", cwd=moved)
+        stand.git(moved, "init", "-q")
         # Линия «other» длиннее карточки: так git оставляет её контекстом и двигает карточку.
         card = CARD_B.format(status="wip")
         other = '  - id: other\n' + "".join(f'    note{i}: "{i}"\n' for i in range(8)) + "    tasks:{}\n"
@@ -413,10 +410,9 @@ def history_cases(cards, stand: Stand) -> None:
                            ("2026-11-02 10:00", HEAD.replace("    tasks:\n", "    tasks: []\n")
                             + other.format("") + card)):
             (moved / "dev-map.yaml").write_text(text, encoding="utf-8")
-            stand.git("add", "dev-map.yaml", cwd=moved)
+            stand.git(moved, "add", "dev-map.yaml")
             stamp = when.replace(" ", "T") + ":00+0000"
-            stand.git("commit", "-q", "-m", when, cwd=moved,
-                      extra={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+            stand.git(moved, "commit", "-q", "-m", when, date=stamp)
         got = need(cards, "status_transitions")(moved, "dev-map.yaml")
         return [(None, "wip")], [(o, n) for _, o, n in got.get("t.b", [])]
 
@@ -429,14 +425,14 @@ def history_cases(cards, stand: Stand) -> None:
 
 def keeper_cases(stand: Stand) -> None:
     base_text = stand.map.read_text(encoding="utf-8")
-    base_head = stand.git("rev-parse", "HEAD")
+    base_head = stand.git(stand.repo, "rev-parse", "HEAD")
 
     @case("CLI сухой прогон: список изменённых, файл и HEAD не тронуты")
     def _():
         code, report, tail = stand.keeper()
         return ((0, ["t.a", "t.b", "t.d"], False, base_text, base_head),
                 (code, (report or {}).get("изменено"), (report or {}).get("записано"),
-                 stand.map.read_text(encoding="utf-8"), stand.git("rev-parse", "HEAD")))
+                 stand.map.read_text(encoding="utf-8"), stand.git(stand.repo, "rev-parse", "HEAD")))
 
     @case("CLI лок карты занят: код 0, ничего не записано")
     def _():
@@ -447,7 +443,7 @@ def keeper_cases(stand: Stand) -> None:
             spent = time.monotonic() - started
         return ((0, False, base_text, base_head, True),
                 (code, (report or {}).get("записано"), stand.map.read_text(encoding="utf-8"),
-                 stand.git("rev-parse", "HEAD"), spent < 30))
+                 stand.git(stand.repo, "rev-parse", "HEAD"), spent < 30))
 
     # Чужая незакоммиченная правка карты: на диске остаётся, в коммит не уходит.
     foreign = base_text.replace('summary: "c2"', 'summary: "c-чужая"')
@@ -486,8 +482,8 @@ def keeper_cases(stand: Stand) -> None:
     @case("CLI применить: один коммит из HEAD — чужая правка на диске, не в коммите")
     def _():
         after_apply()
-        head_text = stand.git("show", "HEAD:dev-map.yaml")
-        commits = stand.git("rev-list", "--count", f"{base_head}..HEAD")
+        head_text = stand.git(stand.repo, "show", "HEAD:dev-map.yaml")
+        commits = stand.git(stand.repo, "rev-list", "--count", f"{base_head}..HEAD")
         return (("1", True, False, FACT_A),
                 (commits, "c-чужая" in stand.map.read_text(encoding="utf-8"), "c-чужая" in head_text,
                  short(parsed_tasks(head_text)["t.a"]["when"])))
@@ -500,21 +496,21 @@ def keeper_cases(stand: Stand) -> None:
     @case("CLI повтор: ничего не меняет — файл и HEAD те же")
     def _():
         after_apply()
-        text, head = stand.map.read_text(encoding="utf-8"), stand.git("rev-parse", "HEAD")
+        text, head = stand.map.read_text(encoding="utf-8"), stand.git(stand.repo, "rev-parse", "HEAD")
         code, report, tail = stand.keeper("--применить")
         return ((0, [], False, text, head),
                 (code, (report or {}).get("изменено"), (report or {}).get("записано"),
-                 stand.map.read_text(encoding="utf-8"), stand.git("rev-parse", "HEAD")))
+                 stand.map.read_text(encoding="utf-8"), stand.git(stand.repo, "rev-parse", "HEAD")))
 
     @case("CLI в worktree помощника: отказ кодом 3, карта и ветка не тронуты")
     def _():
         tree = stand.base / "wt"
-        stand.git("worktree", "add", "-q", "-b", "helper", str(tree), base_head)
+        stand.git(stand.repo, "worktree", "add", "-q", "-b", "helper", str(tree), base_head)
         tree_map = tree / "dev-map.yaml"
-        before, head = tree_map.read_text(encoding="utf-8"), stand.git("rev-parse", "HEAD", cwd=tree)
+        before, head = tree_map.read_text(encoding="utf-8"), stand.git(tree, "rev-parse", "HEAD")
         code, report, tail = stand.keeper("--применить", map_path=tree_map)
         return ((3, before, head),
-                (code, tree_map.read_text(encoding="utf-8"), stand.git("rev-parse", "HEAD", cwd=tree)))
+                (code, tree_map.read_text(encoding="utf-8"), stand.git(tree, "rev-parse", "HEAD")))
 
 
 ARCHIVE_CARD = """\

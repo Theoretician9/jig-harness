@@ -12,7 +12,7 @@ harness/runner harness/config/runner.yaml` на stdin; открыт на ком�
 (owner_word._погашено_обновлением), «Да», нажатое раньше последнего обновления, не откатывает runner назад.
 Сбой не гасит, но на одно «Да» — не больше MAX_ATTEMPTS попыток: дальше «сбой-потолок» до нового «Да».
 
-Ключ ищется только в KEY_DIR; служба сама создаёт его при отсутствии, открытая часть ложится рядом
+Ключ ищется только в key_dir() (PANEL_STATE_DIR паспорта); служба сама создаёт его при отсутствии, открытая часть ложится рядом
 (runner-update.pub) — её на runner ставит scripts/runner-update-key.sh по кнопке «ключ-runner».
 
     python3 scripts/runner-update.py            # один тик (как нить службы)
@@ -40,7 +40,7 @@ import owner_word  # noqa: E402
 
 KIND = "обновление-runner"
 KEY_KIND = "ключ-runner"
-KEY_DIR = Path("/var/lib/harness/panel-state/runner-update")
+KEY_SUBDIR = "runner-update"
 ARCHIVE_PATHS = ("harness/runner", "harness/config/runner.yaml")
 SSH_TIMEOUT_SEC = 300
 TAIL_BYTES = 2048
@@ -244,13 +244,20 @@ def outcome_message(code: int, output: str, attempt: int, anchor: str) -> str:
     return ""
 
 
+def key_dir(values: dict, root: str) -> Path:
+    """Каталог ключа: PANEL_STATE_DIR паспорта двери, без ключа — место от его STATE_DIR.
+    Окружению не верим: каталог задаёт паспорт машины, как и адрес runner."""
+    panel = values.get("PANEL_STATE_DIR") or config._места(root, values.get("STATE_DIR", ""))["PANEL_STATE_DIR"]
+    return Path(panel) / KEY_SUBDIR
+
+
 def run_once() -> dict:
-    """Тик нити службы: паспорт машины, носитель машины, ключ из KEY_DIR."""
-    values = {**config.из_файла(f"{config.корень_двери(__file__)}/install.conf"),
-              **config.из_файла(f"{config.корень_двери(__file__)}/harness.conf")}
+    """Тик нити службы: паспорт машины, носитель машины, ключ из key_dir()."""
+    root = config.корень_двери(__file__)
+    values = {**config.из_файла(f"{root}/install.conf"), **config.из_файла(f"{root}/harness.conf")}
     if not values.get("REMOTE_RUNNER") or not values.get("PROJECT_DIR"):
         return {"исход": "нет-кнопки"}
-    return tick(Path(values["PROJECT_DIR"]), KEY_DIR, values, owner_word.носитель())
+    return tick(Path(values["PROJECT_DIR"]), key_dir(values, root), values, owner_word.носитель())
 
 
 def key_button_open(fingerprint_: str) -> int:

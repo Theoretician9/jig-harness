@@ -30,6 +30,7 @@ export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/../../scripts/lib/config.sh"
+source "$HERE/../../scripts/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
@@ -45,8 +46,6 @@ MUT_CMD="${NIGHTLY_MUTATIONS_CMD:-bash $PROJECT_DIR/scripts/mutation-probe.sh}"
 STAMP_BROKEN="${LOG_DIR:-}/nightly-mutations.alert-ts"
 STAMP_RED="${LOG_DIR:-}/nightly-mutations.alert-red-ts"
 STAMP_YELLOW="${LOG_DIR:-}/nightly-mutations.alert-yellow-ts"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # Писателя задач может не быть (раскладка неполна) — сторож от этого не падает.
 alert_task() {  # $@ = доводы писателя: --resolve <ключ>

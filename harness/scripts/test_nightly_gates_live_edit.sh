@@ -33,6 +33,7 @@ has() { grep -q -- "$1" "$2" 2>/dev/null && echo 1 || echo 0; }
 DAEMON="$T/tree/harness/demons/nightly-gates.sh"
 mkdir -p "$T/tree/harness/demons" "$T/tree/scripts/lib" "$T/proekt/scripts" "$T/hb" "$T/log"
 cp "$SRC_CONFIG" "$T/tree/scripts/lib/config.sh"
+cp "$HERE/lib/say.sh" "$T/tree/scripts/lib/say.sh"
 cat > "$T/proekt/scripts/tg_send.sh" <<'TG'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TG_LOG"

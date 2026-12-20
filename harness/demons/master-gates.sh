@@ -38,6 +38,7 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SCRIPTS="$HERE/../../scripts"
 # shellcheck disable=SC1091
 source "$SCRIPTS/lib/config.sh"
+source "$SCRIPTS/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
@@ -59,8 +60,6 @@ JOURNAL="$LOG_DIR/постоянный-прогон.jsonl"
 JUDGE_LOG="$LOG_DIR/master-gates-last.log"
 CPU_SEC=$(( ${MASTER_GATES_CPU_H:-24} * 3600 ))
 MAX_MIN="${MASTER_GATES_MAX_MIN:-360}"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 alert_task() {  # $@ = доводы писателя: --resolve <ключ>
     [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0

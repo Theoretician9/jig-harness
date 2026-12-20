@@ -133,6 +133,7 @@ fi
 # shellcheck disable=SC1091
 HARNESS_SCRIPTS="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts"
 source "$HARNESS_SCRIPTS/lib/config.sh"
+source "$HARNESS_SCRIPTS/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 [ -r "$INSTALL_CONF" ] || { echo "devmap-selfheal: нет $INSTALL_CONF — установка не завершена (01-SPEC §0)"; exit 1; }
@@ -147,7 +148,6 @@ konf_zagruzit
 [ -r "$PROJECT_DIR/scripts/lib/models.sh" ] && source "$PROJECT_DIR/scripts/lib/models.sh"
 : "${PROJECT_DIR:?пуст PROJECT_DIR}" "${LOG_DIR:?пуст LOG_DIR}" "${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}"
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 # Метка жизни — про ПРОГОН: честный отказ с причиной в журнале тоже прогон,
 # иначе сторож метки зовёт мёртвым демона, который жив и сказал, почему не справился.
 alive() { mkdir -p "$HEARTBEAT_DIR" && touch "$HEARTBEAT_DIR/devmap-selfheal"; }

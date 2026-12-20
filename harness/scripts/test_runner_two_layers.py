@@ -48,6 +48,7 @@ sys.path.insert(0, str(SCRIPTS / "lib"))
 sys.path.insert(0, str(SCRIPTS))
 sys.dont_write_bytecode = True
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 RUNNER_DIR = Path(os.environ.get("HARNESS_RUNNER_DIR") or SCRIPTS.parent / "harness" / "runner")
 RUNNER_CONF = SCRIPTS.parent / "harness" / "config" / "runner.yaml"
@@ -71,12 +72,9 @@ def is_hex64(value) -> bool:
     return isinstance(value, str) and bool(HEX64.fullmatch(value))
 
 
-def git(*args: str, cwd: Path) -> str:
-    env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
-               GIT_AUTHOR_NAME="proba", GIT_AUTHOR_EMAIL="p@x", GIT_COMMITTER_NAME="proba",
-               GIT_COMMITTER_EMAIL="p@x")
-    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
-                          text=True).stdout.strip()
+git = git_with(env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "proba", "GIT_AUTHOR_EMAIL": "p@x", "GIT_COMMITTER_NAME": "proba",
+                    "GIT_COMMITTER_EMAIL": "p@x"})
 
 
 def stand_env(stand: Path, **extra: str) -> dict:
@@ -219,18 +217,18 @@ def boot_stand(tmp: Path) -> tuple[Path, str, str]:
     stand = tmp / "srv"
     work = tmp / "work"
     (work / "harness" / "runner").mkdir(parents=True)
-    git("init", "-q", "-b", "master", cwd=work)
+    git(work, "init", "-q", "-b", "master")
     for name in CARGO:
         path = work / "harness" / "runner" / name
         path.write_text(CARGO_BODY, encoding="utf-8")
         path.chmod(0o755)
     # Якорный файл в том же коммите: boot не должен брать ничего, кроме груза.
     (work / "harness" / "runner" / "runner-job").write_text("ЧУЖОЕ\n", encoding="utf-8")
-    git("add", "-A", cwd=work)
-    git("commit", "-q", "-m", "груз", cwd=work)
-    commit = git("rev-parse", "HEAD", cwd=work)
-    git("init", "-q", "--bare", str(stand / "repo" / "project.git"), cwd=tmp)
-    git("push", "-q", str(stand / "repo" / "project.git"), f"HEAD:refs/runs/{RUN_ID}/вход", cwd=work)
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "груз")
+    commit = git(work, "rev-parse", "HEAD")
+    git(tmp, "init", "-q", "--bare", str(stand / "repo" / "project.git"))
+    git(work, "push", "-q", str(stand / "repo" / "project.git"), f"HEAD:refs/runs/{RUN_ID}/вход")
     cargo_sha = ENTRY.entry_sha({name: (work / "harness" / "runner" / name).read_bytes() for name in CARGO})
     run = stand / "run" / RUN_ID
     for name in ("w", "out", "etc-harness"):
@@ -323,9 +321,9 @@ def client_cases(check, roots: list) -> None:
     def shift(st, name: str) -> str:
         path = st.project / "harness" / "runner" / name
         path.write_bytes(path.read_bytes() + b"\n# proba: shift\n")
-        git("add", "-A", cwd=st.project)
-        git("commit", "-q", "-m", f"сдвиг {name}", cwd=st.project)
-        return git("rev-parse", "HEAD", cwd=st.project)
+        git(st.project, "add", "-A")
+        git(st.project, "commit", "-q", "-m", f"сдвиг {name}")
+        return git(st.project, "rev-parse", "HEAD")
 
     def stale_reasons(st) -> list:
         return [e.get("data", {}).get("причина", "") for e in st.events()

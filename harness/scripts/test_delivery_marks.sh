@@ -80,11 +80,8 @@ cleanup() {
 trap cleanup EXIT
 sweep_dead_stands /tmp/proba-delivery-marks-
 
-wait_for() {  # $1 = предел, остальное — условие
-    local end=$(( $(date +%s) + $1 )); shift
-    while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 0.3; done
-    "$@"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 wait_quiet() {  # файл $1 не менялся $2 с (предел $3 с)
     local end=$(( $(date +%s) + $3 )) age
     while [ "$(date +%s)" -lt "$end" ]; do

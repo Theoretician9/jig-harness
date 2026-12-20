@@ -22,6 +22,7 @@ export LC_ALL=C.UTF-8
 
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/channel_send.sh"
 konf_zagruzit
@@ -31,8 +32,6 @@ LOG_DIR="${LOG_DIR:?пуст LOG_DIR}"
 HEARTBEAT_DIR="${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}"
 TOOL="$PROJECT_DIR/scripts/stack_freshness.py"
 IMPACT="$PROJECT_DIR/scripts/update_impact.py"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 if [ "${1:-}" = "--selftest" ]; then
     exec python3 -B "$PROJECT_DIR/scripts/test_stack_watch.py"

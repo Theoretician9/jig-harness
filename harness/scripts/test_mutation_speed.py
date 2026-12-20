@@ -30,11 +30,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 SRC = Path(os.environ.get("HARNESS_MUTATION_SPEED_SRC") or HERE)
 TASK = "hr.проба-скорости"
@@ -87,6 +89,7 @@ class Stand:
     def __init__(self, tmp: Path) -> None:
         self.tmp = tmp
         self.root = tmp / "дерево"
+        self.git = partial(git_with(config=("user.name=probe", "user.email=p@s"), timeout=60), self.root)
         scripts = self.root / "scripts"
         shutil.copytree(SRC / "lib", scripts / "lib", ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("acceptance.py", "mutation-probe.sh", "run-in-checks-slice.sh"):
@@ -136,9 +139,6 @@ class Stand:
                            errors="replace", timeout=300)
         return r.returncode, r.stdout + r.stderr
 
-    def git(self, *args: str) -> None:
-        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=probe", "-c", "user.email=p@s",
-                        *args], check=True, capture_output=True, timeout=60)
 
 
 def probe_clean_once(s: Stand) -> None:

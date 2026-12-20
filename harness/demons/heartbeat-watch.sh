@@ -22,7 +22,8 @@
 # Запуск: cron, раз в сутки 08:00, от имени $AGENT_USER.
 set -euo pipefail
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # ── самотест: больной случай во временном каталоге ──────────────────────────
 if [ "${1:-}" = "--selftest" ]; then

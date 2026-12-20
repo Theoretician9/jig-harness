@@ -27,6 +27,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import git_with  # noqa: E402
+
 DOOR = (Path(__file__).parent / "layout-door.py").absolute()
 DOOR_PRESENT = DOOR.is_file()
 MARKER = "РАСКЛАДКА НЕ НАЧАТА: "
@@ -2662,22 +2665,17 @@ def git_env(index: Path | None = None) -> dict:
     return env
 
 
-def git(root: Path, *args, data: bytes | None = None, index: Path | None = None) -> str:
-    done = subprocess.run([REAL_GIT, "-C", str(root), *args], input=data, capture_output=True,
-                          env=git_env(index), check=False)
-    if done.returncode != 0:
-        raise RuntimeError(f"стенд: git {args[0]} отказал: "
-                           f"{done.stderr.decode('utf-8', 'replace').strip()}")
-    return done.stdout.decode("utf-8").strip()
+# Окружение git_env() целиком: GIT_* зовущего снят, чтобы чужой индекс и каталог не попали в стенд.
+git = git_with(exe=REAL_GIT, env=git_env(), inherit_env=False)
 
 
 def git_commit(root: Path, ref: str, files: dict, parent: str = "") -> str:
     """Коммит ровно с files {путь пакета: текст} на ref; рабочее дерево не трогается."""
     index = root / ".git" / "стенд-индекс"
     index.unlink(missing_ok=True)
-    rows = "".join(f"100644 {git(root, 'hash-object', '-w', '--stdin', data=text.encode('utf-8'))}"
+    rows = "".join(f"100644 {git(root, 'hash-object', '-w', '--stdin', input=text.encode('utf-8'))}"
                    f"\t{path}\n" for path, text in files.items())
-    git(root, "update-index", "--index-info", data=rows.encode("utf-8"), index=index)
+    git(root, "update-index", "--index-info", input=rows.encode("utf-8"), index=index)
     tree = git(root, "write-tree", index=index)
     commit = git(root, "commit-tree", tree, *(("-p", parent) if parent else ()),
                  "-m", f"стенд {ref}")
@@ -2702,8 +2700,7 @@ def seed_stand(s: Stand, branch: dict, old: dict | None = None) -> None:
     table = s.pkg / "harness" / "config" / "layout-history-paths.yaml"
     table.parent.mkdir(parents=True, exist_ok=True)
     table.write_text(HISTORY_TABLE, encoding="utf-8")
-    subprocess.run([REAL_GIT, "init", "-q", "-b", "master", str(s.pkg)], env=git_env(),
-                   capture_output=True, check=True)
+    git(None, "init", "-q", "-b", "master", str(s.pkg))
     base = git_commit(s.pkg, "прежний", {**package_files(s), **old}) if old else ""
     if branch:
         base = git_commit(s.pkg, "ранее", {**package_files(s), **branch}, base)

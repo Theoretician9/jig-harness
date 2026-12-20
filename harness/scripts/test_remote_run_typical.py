@@ -67,15 +67,15 @@ def make_build(root: Path) -> tuple[Path, str]:
     """Git сборки: два выпуска, метка v0.1.0 на первом, ссылка публичной ветки на втором."""
     build = root / "сборка"
     build.mkdir()
-    git("init", "-q", "-b", "master", cwd=build)
+    git(build, "init", "-q", "-b", "master")
     for number in (1, 2):
         (build / "VERSION").write_text(f"0.{number}.0\n", encoding="utf-8")
-        git("add", "-A", cwd=build)
-        git("commit", "-q", "-m", f"выпуск {number}", cwd=build)
+        git(build, "add", "-A")
+        git(build, "commit", "-q", "-m", f"выпуск {number}")
         if number == 1:
-            git("tag", "v0.1.0", cwd=build)
-    head = git("rev-parse", "HEAD", cwd=build)
-    git("update-ref", "refs/remotes/public/main", head, cwd=build)
+            git(build, "tag", "v0.1.0")
+    head = git(build, "rev-parse", "HEAD")
+    git(build, "update-ref", "refs/remotes/public/main", head)
     return build, head
 
 
@@ -101,8 +101,7 @@ def refs_of(st, run_id: str) -> dict:
     if not run_id:
         return {}
     prefix = f"refs/runs/{run_id}/"
-    lines = git("for-each-ref", "--format=%(refname) %(objectname)", prefix,
-                cwd=st.server / "repo" / "project.git").splitlines()
+    lines = git(st.server / "repo" / "project.git", "for-each-ref", "--format=%(refname) %(objectname)", prefix).splitlines()
     return {ref[len(prefix):]: sha for ref, sha in (line.split() for line in lines)}
 
 
@@ -217,7 +216,7 @@ def sandbox_cases(check, roots: list) -> None:
     roots.append(root)
     old, build, pages, head = make_inputs(root)
     repo = root / "repo" / "project.git"
-    git("init", "-q", "--bare", str(repo), cwd=root)
+    git(root, "init", "-q", "--bare", str(repo))
     run_id = "stand-1-1"
     old_commit = _commit_dir(root, old)
     copies = root / "копии-выжимка"
@@ -227,9 +226,9 @@ def sandbox_cases(check, roots: list) -> None:
     for source, refs in ((root / "git-dir", {f"refs/runs/{run_id}/старое": old_commit,
                                              f"refs/runs/{run_id}/копии": copies_commit}),
                          (build, {f"refs/runs/{run_id}/сборка/head": head,
-                                  f"refs/runs/{run_id}/сборка/tags/v0.1.0": git("rev-parse", "v0.1.0", cwd=build),
+                                  f"refs/runs/{run_id}/сборка/tags/v0.1.0": git(build, "rev-parse", "v0.1.0"),
                                   f"refs/runs/{run_id}/сборка/remotes/public/main": head})):
-        git("push", "-q", str(repo), *(f"{sha}:{ref}" for ref, sha in refs.items()), cwd=source)
+        git(source, "push", "-q", str(repo), *(f"{sha}:{ref}" for ref, sha in refs.items()))
     job = root / "задание.json"
     job.write_text(json.dumps({"id": run_id}), encoding="utf-8")
     judge = root / "judge.py"
@@ -251,12 +250,12 @@ def _commit_dir(root: Path, folder: Path) -> str:
     """Коммит из каталога во вспомогательном git стенда (root/git-dir)."""
     gitdir = root / "git-dir"
     if not gitdir.exists():
-        git("init", "-q", "-b", "master", str(gitdir), cwd=root)
+        git(root, "init", "-q", "-b", "master", str(gitdir))
     env_git = ["--git-dir", str(gitdir / ".git"), "--work-tree", str(folder)]
-    git(*env_git, "add", "-A", ".", cwd=folder)
-    tree = git(*env_git, "write-tree", cwd=folder)
-    git(*env_git, "read-tree", "--empty", cwd=folder)
-    return git(*env_git, "commit-tree", tree, "-m", folder.name, cwd=folder)
+    git(folder, *env_git, "add", "-A", ".")
+    tree = git(folder, *env_git, "write-tree")
+    git(folder, *env_git, "read-tree", "--empty")
+    return git(folder, *env_git, "commit-tree", tree, "-m", folder.name)
 
 
 def main() -> int:

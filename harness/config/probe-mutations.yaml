@@ -2175,6 +2175,13 @@
     - 's@^    SERVICES_RELEASED=1$@    :@'
     # Ревью кода, круг 1 (m-2): упавший reload прокси при живом стеке — код 1 вместо оговорки.
     - 's@^                 DEPLOY_CAVEATS="\${DEPLOY_CAVEATS:+\$DEPLOY_CAVEATS, }reload прокси упал"; }$@                 record_result ok "выкачено с оговоркой: reload прокси упал"; exit 1; }@'
+    # С10-B: сборка без кэша по службам, возврат :latest упавшей сборки, порог диска, уборка тегов.
+    - 's/^        \[ -n "\$NOCACHE_SERVICES" \] || return 0$/        return 0/'
+    - 's/^        if latest_moved "\$img"; then$/        if false; then/'
+    - 's/^    keep=" \$IMAGE_SHA12 \$(live_sha) /    keep=" $IMAGE_SHA12 /'
+    - 's/^            for m in \$manifests; do specs+=("\*\$m"); done$/            [ -n "${STACK_MANIFESTS_BY_SERVICE:-}" ] || for m in $manifests; do specs+=("*$m"); done/'
+    - 's/^        for tag in \$(docker image ls "\$img" --format ''{{.Tag}}'' 2>\/dev\/null | grep -xE ''\[0-9a-f\]{12}'' || true); do$/        for tag in $(jq -rR ''fromjson? | .data.sha \/\/ empty | tostring | .[0:12]'' "${HARNESS_LOG_DIR:-$LOG_DIR}\/deploy-results.jsonl" | sort -u); do/'
+    - 's/^    build_disk_ok$/    true/'
     мутация_случай:
     - '5) root или агент в STACK_RUN_AS пропущен — door_run_as_ok всегда 0'
     - '7) смоук упал — выход 1 вместо «выкачено с оговоркой: смоук»'
@@ -2197,6 +2204,12 @@
     - 'И1 оговорка прокси: последний этап M не 0'
     - 'И3 STACK_UP_CMD задан: после пересоздания звался подъём отката'
     - 'В3 proxy=1: reload, снятый потолком, — оговорка §5.3 п. 7, код 0'
+    - 'B1 без кэша «api worker», затем обычная сборка'
+    - 'B3 proba-api:latest прежний'
+    - 'B5 остались: 2 прошлых выката, «был живым», текущий'
+    - 'B1б одна сборка без кэша, NOCACHE_SERVICES пуст (все службы)'
+    - 'B5б тег sha вне журнала итогов снят'
+    - 'B4 код 1'
   scripts/test_deploy_guard_consent.py:
     механизм: scripts/deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard_consent.py
@@ -10609,7 +10622,7 @@
     - 's@"\$prefix"\*-pg|"\$prefix"\*-redis) ;;@*-check-*-pg|*-check-*-redis) ;;@'
     - 's@img=\$3; net=none; pull_mode=never@img=$(jq -r .base <<<"$1"); net=none; pull_mode=never@'
     - 's@python3 "\$DOOR_CHECKS_PY" записка "@true "@'
-    - 's@--pids-limit "\$DOOR_CHECKS_PIDS_LIMIT" --user@--user@'
+    - 's@--pids-limit "\$STACK_CHECK_PIDS" --user@--user@'
     - 's@docker network disconnect bridge@docker network inspect bridge@'
     - 's@    if \[ "\$uid" = 0 \] || \[ "\$user" = root \] || @    if @'
     - 's@flock -n 6 || {@true || {@'
@@ -10618,12 +10631,22 @@
     # Раунд ревью фазы 2 (M8): якорь — имя функции dchk_uid_resolve.
     - 's@^dchk_uid_resolve() {$@dchk_uid_resolve() { if [ -n "${STACK_CHECK_UID:-}" ] \&\& [ "${STACK_CHECK_UID%%:*}" != 0 ]; then DCHK_UID=$STACK_CHECK_UID; return 0; fi@'
     # Учётка pg стенда из STACK_STAND_PG (случаи 35, 36).
-    - 's@    dchk_uid_resolve && dchk_stand_pg_parse$@    dchk_uid_resolve@'
+    - 's@ \&\& dchk_uid_resolve \&\& dchk_stand_pg_parse$@ \&\& dchk_uid_resolve@'
     - 's@            \*) say "ОШИБКА: проверки: STACK_STAND_PG: незнакомое.*$@            *) ;;@'
     - 's@слово «\$name=…»@слово «$word»@'
     - 's@-e "POSTGRES_USER=\$DCHK_PG_USER"@-e "POSTGRES_USER=app_user"@'
     - 's@pg_isready -h 127.0.0.1 -U "\$DCHK_PG_USER"@pg_isready -h 127.0.0.1 -U app_user@'
     - 's@ -e "\${pfx}PG_USER=\$DCHK_PG_USER"@@'
+    # С10-A: пределы, тишина, OOM и нагрузка ключами (случаи 37–40).
+    - 's@--memory "\$STACK_CHECK_MEMORY" --memory-swap "\$STACK_CHECK_MEMORY"@--memory 2g --memory-swap 2g@'
+    - 's@^DCHK_LIMITS="STACK_CHECK_MEMORY 2g size$@DCHK_LIMITS="STACK_CHECK_MEMORY - size@'
+    - 's@nice -n "\$STACK_CHECK_NICE" ionice -c2 -n7 git@git@'
+    - 's@^            quiet_since=\$SECONDS$@            :@'
+    - 's@dchk_start "\$DCHK_CONT" "\$img" "\$net" "\$limit"@dchk_start "$DCHK_CONT" "$img" "$net" "$(jq -r .timeout_s <<<"$1")"@'
+    - 's@ || grew=0$@ || :@'
+    - 's@if \[ "\$(dchk_oom_count)" -gt "\$oom_before" \]; then@if true; then@'
+    - 's@        elif ! dchk_host_load_ok; then@        elif false; then@'
+    - 's@\[ -n "\${STACK_CHECK_LOAD_MAX_PER_CPU:-}" \] || return 0@local STACK_CHECK_LOAD_MAX_PER_CPU=${STACK_CHECK_LOAD_MAX_PER_CPU:-2.0}@'
     мутация_случай:
     - '20) уборка сирот метит чужой префикс: стенд другой установки снесён'
     - '15) набор image: артефакт идёт на базе, а не на переданном образе'
@@ -10641,6 +10664,15 @@
     - '36) pg стенда поднят с вшитой учёткой, а не из ключа'
     - '36) pg_isready спрашивает вшитую учётку'
     - '36) шаг не видит PG_USER учётки стенда'
+    - '37) память контейнера набора — литерал 2g, а не ключ'
+    - '37 A7) умолчание памяти снято: без ключа docker run --memory ""'
+    - '37) копия кода снимается без nice и ionice'
+    - '38 A3г) тишина считается от старта, а не от последнего хода: пауза короче предела снята'
+    - '38 A3б) контейнер живёт по timeout_s, а не по стене набора'
+    - '38 A3в) тишину судит один журнал: молча жгущий процессор шаг снят'
+    - '39) любой код 137 назван OOM'
+    - '40) нагрузка хоста не ждётся'
+    - '40) пустой порог нагрузки — 2.0: копия с занятым хостом ждёт и отказывает'
   scripts/test_server_checks_lib.py:
     механизм: scripts/lib/server_checks.py
     доказательство: python3 scripts/test_server_checks_lib.py
@@ -20312,3 +20344,29 @@
   .tasks/: 'пробы задач до шага «код»: переезжают в scripts/ вместе с кодом и там получают запись'
   UNIFIED/templates/: 'шаблон книги для чужого проекта: механизма в этом дереве у него нет'
   scripts/test_environment.sh: 'проба среды продукта, который уехал с машины 15.10.2026; механизма здесь нет'
+  # Долг мутаций (поезд 20.12 14:38): пробы слиты без записи, пока гейт не попадал в выбор.
+  # Запись встаёт в «пробы:» — строка снимается; счёт долга ведёт карта (задача поезда 20.12).
+  harness/panel/test_one_mode_switch_panel.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  harness/panel/test_panel_security.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_check_architecture_html_coverage.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_check_module_coverage.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_check_promise_carriers.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_devmap_commit_no_trailer.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_dispatcher_side_checks.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_hackathon_switch.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_install_user.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_installer_chat_from_message.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_installer_owner_id_written.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_installer_resume_root_copies.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_merge_fast.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_merge_queue_red_master.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_one_mode_switch.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_pipeline_history_ignores_index.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_runner_update_button.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_set_owner_time_zone.sh: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_speed_mode_by_harness_mode.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_typical_once_per_run.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_update_config_keys.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_update_finding_door.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_update_mode_migration.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
+  scripts/test_alert_task_c7a.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'

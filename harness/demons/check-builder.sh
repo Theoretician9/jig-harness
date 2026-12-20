@@ -41,7 +41,9 @@ DEVMAP="$PROJECT_DIR/dev-map.yaml"
 PORTSIYA="${STROITEL_BATCH:-5}"
 STROITEL_TIMEOUT="${STROITEL_CLAUDE_TIMEOUT_SEC:-900}"
 
-say() { printf '%s check-builder: %s\n' "$(date -Is)" "$*"; }
+# shellcheck disable=SC2034,SC1091
+SAY_TAG=check-builder
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 # Писателя тревог может не быть (раскладка неполна) — сторож от этого не падает.
 alert_task() {  # $@ = доводы писателя: --resolve <ключ>
     [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0

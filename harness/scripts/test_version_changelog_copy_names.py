@@ -34,6 +34,8 @@ import tempfile
 from pathlib import Path
 
 ЗДЕСЬ = Path(__file__).resolve().parent
+sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+from stand import git_with  # noqa: E402
 ВЕРСИЯ = Path(os.environ.get("VERSION_UNDER_TEST") or ЗДЕСЬ / "version.py")
 ЗАМОК = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
 # Имена выдуманные: у копии сети прозвище продукта — имя её каталога
@@ -53,13 +55,12 @@ def загрузить(путь: Path, имя: str):
     return модуль
 
 
-def git(*доводы):
-    subprocess.run(["git", *доводы], check=True, capture_output=True)
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 def закоммитить(репо: Path, текст: str) -> None:
-    git("-C", str(репо), "add", "-A")
-    git("-C", str(репо), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", текст)
+    git(репо, "add", "-A")
+    git(репо, "commit", "-qm", текст)
 
 
 def стенд(корень: Path, замок) -> tuple:
@@ -67,18 +68,17 @@ def стенд(корень: Path, замок) -> tuple:
     пакет, проект, сеть = корень / "пакет", корень / "проект", корень / "сеть"
     for к in (пакет, проект, сеть / "серверы"):
         к.mkdir(parents=True)
-    git("-C", str(пакет), "init", "-q", "-b", "master")
+    git(пакет, "init", "-q", "-b", "master")
     (пакет / "файл").write_text("пакет стенда\n", encoding="utf-8")
     закоммитить(пакет, "пакет стенда")
-    git("-C", str(проект), "init", "-q", "-b", "master")
+    git(проект, "init", "-q", "-b", "master")
     (проект / "dev-map.yaml").write_text(
         "version: 1\nlines:\n  - id: harness\n    directions:\n"
         "      - id: hr.stend-proby\n        status: wip\n", encoding="utf-8")
     закоммитить(проект, "п")
     for имя in ("Источник", *КОПИИ):
         (сеть / "серверы" / f"{имя}.md").write_text(f"сервер: {имя}\n", encoding="utf-8")
-    хэш = subprocess.run(["git", "-C", str(пакет), "rev-parse", "--short", "HEAD"],
-                         capture_output=True, text=True, check=True).stdout.strip()
+    хэш = git(пакет, "rev-parse", "--short", "HEAD")
     паспорт = {"PROJECT_NAME": "Источник", "PROJECT_DIR": str(проект), "AGENT_USER": "жилец",
                "EVOLUTION_DIR": str(сеть)}
     сборка = замок._подставная_сборка(корень, паспорт, хэш)

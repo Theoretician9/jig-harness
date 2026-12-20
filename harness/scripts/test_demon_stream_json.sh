@@ -197,7 +197,8 @@ reset_state() {
     : > "$TG_OUT"
 }
 told() { grep -c . "$TG_OUT"; }
-yes_no() { if "$@"; then echo да; else echo нет; fi; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 SPEND="$LOG_DIR/demon-spend.jsonl"
 # Строки РАСХОДА: строка demon.start пишется до вызова и расходом не является.
 spend_lines() { [ -f "$SPEND" ] || { echo 0; return; }; grep -v '"demon.start"' "$SPEND" | grep -c . || true; }

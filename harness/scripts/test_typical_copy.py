@@ -61,6 +61,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+from stand import git_with  # noqa: E402
 
 JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
 MUTATED = "harness/scripts/check-tmux-isolation.py"
@@ -143,10 +144,7 @@ def pre_relaunch(tree: Path) -> None:
     target.write_text(text, encoding="utf-8")
 
 
-def git(where: Path, *args, date: str = "") -> str:
-    env = {**os.environ, **({"GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date} if date else {})}
-    return subprocess.run(["git", "-C", str(where), "-c", "user.name=proba", "-c", "user.email=proba@stand",
-                           *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+git = git_with(config=("user.name=proba", "user.email=proba@stand"))
 
 
 def fill(repo: Path, tree: Path) -> None:

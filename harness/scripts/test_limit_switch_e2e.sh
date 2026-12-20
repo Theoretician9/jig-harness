@@ -78,10 +78,8 @@ chmod +x "$STAND/tmux-bin/tmux"
 export PATH="$STAND/tmux-bin:$PATH"
 trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$STAND"' EXIT
 # Панель сама гасит свой сервер, когда прогона или каталога стенда не стало.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$STAND" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 
 # ── дерево стенда: копия сторожа, скрипты харнеса ссылками, дверь подставная ──
 # Сторож находит скрипты от СВОЕГО пути (WARDEN_HOME/../../scripts), поэтому
@@ -268,7 +266,7 @@ PY
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "wip"}]}]}' > "$T/project/dev-map.yaml"
     : > "$T/pane-old.txt"; : > "$T/pane-new.txt"; : > "$T/kanal.txt"; : > "$T/door.log"
 
-    tmux new-session -d -s "$pane" -c "$T/project" "$(pane_cmd "exec -a claude bash $T/old-agent.sh")"
+    tmux new-session -d -s "$pane" -c "$T/project" "$(stand_pane_cmd "exec -a claude bash $T/old-agent.sh")"
     sleep 0.5
     [ "$(tmux display-message -p -t "=$pane:" '#{pane_current_command}')" = claude ] \
         || { echo "ПРОБА СЛОМАНА: $name — подставная смена не встала в панель"; exit 2; }

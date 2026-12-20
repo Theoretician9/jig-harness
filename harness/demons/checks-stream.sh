@@ -39,7 +39,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-say() { printf '%s checks-stream: %s\n' "$(date -Is)" "$*"; }
+# shellcheck disable=SC2034,SC1091
+SAY_TAG=checks-stream
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # Нагрузка меряется так же, как у mutations-changed: load5 на ядро.
 overloaded() {  # $1 = load5, $2 = ядер, $3 = предел на ядро; успех, если нагрузка выше предела

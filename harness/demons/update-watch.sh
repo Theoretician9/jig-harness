@@ -22,6 +22,7 @@ export LC_ALL=C.UTF-8
 
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 # Окружение старше конфига: общий загрузчик вместо голого source (улика
@@ -31,8 +32,6 @@ konf_zagruzit
 PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}"
 UPDATE_MODE="${UPDATE_MODE:-auto}"
 YADRO="$PROJECT_DIR/scripts/update.py"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # Что делать при найденном обновлении — РЕШЕНИЕ отдельно от действия: его и
 # проверяет самотест, не трогая ни сети, ни файлов.

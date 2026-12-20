@@ -64,7 +64,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-yes_no() { "$@" >/dev/null 2>&1 && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+YES_NO_QUIET=1
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 
 # ── фиктивные ключи и организации (рождены прогоном, не настоящие) ─────────

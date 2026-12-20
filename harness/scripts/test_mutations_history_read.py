@@ -29,11 +29,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git  # noqa: E402
 
 ACCEPTANCE = Path(os.environ.get("HARNESS_ACCEPTANCE") or HERE / "acceptance.py")
 REAL_GIT = shutil.which("git") or "/usr/bin/git"
@@ -90,6 +92,7 @@ class Stand:
         self.root.mkdir()
         self.git_env = {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
                         "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"}
+        self.git = partial(git, self.root, env=self.git_env)
         self.git("init", "-q")
         config = self.root / "harness" / "config"
         config.mkdir(parents=True)
@@ -116,10 +119,6 @@ class Stand:
         self.fake_bin = fake_bin
         self.install = tmp / "install.conf"
         self.install.write_text(f'PROJECT_DIR="{self.root}"\nLOG_DIR="{self.logs}"\n', encoding="utf-8")
-
-    def git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True,
-                              text=True, env={**os.environ, **self.git_env}).stdout.strip()
 
     def write(self, name: str) -> None:
         path = self.root / name

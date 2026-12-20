@@ -61,16 +61,10 @@ pribrat() {
 trap pribrat EXIT
 sweep_dead_stands /tmp/proba-hackathon-menu-
 
-wait_for() {  # $1 = предел в секундах, остальное — условие
-    local limit=$1; shift
-    local end=$(( $(date +%s) + limit ))
-    while [ "$(date +%s)" -lt "$end" ]; do
-        "$@" && return 0
-        sleep 0.5
-    done
-    "$@"
-}
-yes_no() { "$@" && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+WAIT_FOR_STEP=0.5
 
 # ═══ 1. данные меню: слова владельца ведут в команды хакатона ══════════════
 echo "— данные меню (bot-commands.yaml и --какая)"

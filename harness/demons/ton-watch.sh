@@ -46,7 +46,9 @@ TON_DAILY_RUNS="${TON_DAILY_RUNS:-10}"
 TON_MONTHLY_DAYS="${TON_MONTHLY_DAYS:-30}"
 TON_TIMEOUT="${TON_CLAUDE_TIMEOUT_SEC:-600}"
 
-say() { printf '%s ton-watch: %s\n' "$(date -Is)" "$*"; }
+# shellcheck disable=SC2034,SC1091
+SAY_TAG=ton-watch
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # ── Состояние: сколько прогонов с данными было и когда последний ────────────
 prochitat() {  # ключ, умолчание

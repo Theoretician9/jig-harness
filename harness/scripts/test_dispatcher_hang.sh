@@ -153,17 +153,11 @@ open(ready, "w").close()
 server.serve_forever()
 PYEOF
 
-wait_for() {  # $1 = предел в секундах, остальное — условие
-    local limit=$1; shift
-    local end=$(( $(date +%s) + limit ))
-    while [ "$(date +%s)" -lt "$end" ]; do
-        "$@" && return 0
-        sleep 0.5
-    done
-    "$@"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+WAIT_FOR_STEP=0.5
 
-yes_no() { "$@" && echo да || echo нет; }
 inbox_has() { grep -qs "сообщение $2" "$1"/log/inbox/*.txt; }
 journal_has() { grep -Eqs "$2" "$1/log/tg-dispatcher.log"; }
 offset_is() { [ "$(cat "$1/log/tg_offset" 2>/dev/null)" = "$2" ]; }

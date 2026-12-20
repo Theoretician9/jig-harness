@@ -31,6 +31,7 @@ SOURCE = HERE.parent
 GATE = Path(os.environ.get("PIPELINE_GATE_UNDER_TEST") or HERE / "check-pipeline.py").resolve()
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_run_with                            # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="pipeline-work-tree-probe-"))
 REPO = WORK / "main"
@@ -60,9 +61,7 @@ TODAY = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).st
 PAPERS = {"docs/wt.md": "спека случая\n", "docs/wt-REVIEW.md": "ревью спеки случая\n"}
 
 
-def git(*args, where=REPO):
-    return subprocess.run(["git", "-C", str(where), "-c", "user.name=proba", "-c",
-                           "user.email=p@p", *args], capture_output=True, text=True, timeout=180)
+git = git_run_with(config=("user.name=proba", "user.email=p@p"), check=False, timeout=180)
 
 
 def card(task_id, status="wip"):
@@ -93,9 +92,9 @@ def build_repo():
     (REPO / "harness" / "config").mkdir(parents=True)
     shutil.copy2(SOURCE / "harness" / "config" / "pipeline.yaml", REPO / "harness" / "config")
     (REPO / "dev-map.yaml").write_text(map_text(["hr.wt"]), encoding="utf-8")
-    git("init", "-q", "-b", "master")
-    git("add", "-A")
-    git("commit", "-qm", "стенд")
+    git(REPO, "init", "-q", "-b", "master")
+    git(REPO, "add", "-A")
+    git(REPO, "commit", "-qm", "стенд")
     hooks = REPO / ".git" / "hooks"
     # Как у проекта: хук — симлинк в основное дерево, путь гейта — от реального файла.
     (hooks / "commit-msg").symlink_to("../../scripts/commit-msg-gate.sh")
@@ -117,23 +116,23 @@ def commit_from_work_tree(name, wip_ids, papers_in_work_tree):
     Бумаги лежат либо только в worktree (и идут в коммит), либо только в
     рабочем каталоге основного дерева. Вывод — (коммит прошёл, вывод git)."""
     write(REPO, {"dev-map.yaml": map_text(wip_ids)})
-    git("add", "dev-map.yaml")
-    git("commit", "-qm", f"карта случая {name}", "--no-verify")
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-qm", f"карта случая {name}", "--no-verify")
     tree = WORK / f"wt-{name}"
-    git("worktree", "add", "-q", str(tree), "-b", f"w-{name}")
+    git(REPO, "worktree", "add", "-q", str(tree), "-b", f"w-{name}")
     big = {f"app/big_{name}.py": "".join(f"x{i} = {i}\n" for i in range(350))}
     write(tree, big)
     for path in PAPERS:
         (REPO / path).unlink(missing_ok=True)
     if papers_in_work_tree:
         write(tree, PAPERS)
-        git("add", *big, *PAPERS, where=tree)
+        git(tree, "add", *big, *PAPERS)
     else:
         write(REPO, PAPERS)
-        git("add", *big, where=tree)
-    before = git("rev-parse", "HEAD", where=tree).stdout.strip()
-    done = git("commit", "-q", "-m", f"правка {name}\n\nDev-Map: hr.wt\n", where=tree)
-    after = git("rev-parse", "HEAD", where=tree).stdout.strip()
+        git(tree, "add", *big)
+    before = git(tree, "rev-parse", "HEAD").stdout.strip()
+    done = git(tree, "commit", "-q", "-m", f"правка {name}\n\nDev-Map: hr.wt\n")
+    after = git(tree, "rev-parse", "HEAD").stdout.strip()
     return before != after, done.stdout + done.stderr
 
 
@@ -152,26 +151,25 @@ def commit_merge(name, own_to_test):
     ids = [ours, theirs, keep]
     big = "".join(f"x{i} = {i}\n" for i in range(350))
     write(REPO, {"dev-map.yaml": map_text(ids), f"app/master_{name}.py": big})
-    git("add", "dev-map.yaml", f"app/master_{name}.py")
-    git("commit", "-q", "--no-verify", "-m", f"работа master {name}\n\nDev-Map: {theirs}\n")
+    git(REPO, "add", "dev-map.yaml", f"app/master_{name}.py")
+    git(REPO, "commit", "-q", "--no-verify", "-m", f"работа master {name}\n\nDev-Map: {theirs}\n")
     tree = WORK / f"wt-{name}"
-    git("worktree", "add", "-q", str(tree), "-b", f"w-{name}")
+    git(REPO, "worktree", "add", "-q", str(tree), "-b", f"w-{name}")
     write(tree, {f"app/own_{name}.py": big, **PAPERS})
-    git("add", "-A", where=tree)
-    git("commit", "-q", "--no-verify", "-m", f"работа ветки {name}\n\nDev-Map: {ours}\n",
-        where=tree)
+    git(tree, "add", "-A")
+    git(tree, "commit", "-q", "--no-verify", "-m", f"работа ветки {name}\n\nDev-Map: {ours}\n")
     write(REPO, {"dev-map.yaml": map_text(ids, {theirs: "test"})})
-    git("add", "dev-map.yaml")
-    git("commit", "-q", "--no-verify", "-m", f"master закрыл {theirs}\n\nDev-Map: {theirs}\n")
-    merged = git("merge", "-q", "--no-ff", "--no-commit", "master", where=tree)
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", where=tree).returncode != 0:
+    git(REPO, "add", "dev-map.yaml")
+    git(REPO, "commit", "-q", "--no-verify", "-m", f"master закрыл {theirs}\n\nDev-Map: {theirs}\n")
+    merged = git(tree, "merge", "-q", "--no-ff", "--no-commit", "master")
+    if git(tree, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode != 0:
         raise AssertionError(f"стенд: MERGE_HEAD не создан: {merged.stderr}")
     if own_to_test:
         write(tree, {"dev-map.yaml": map_text(ids, {ours: "test", theirs: "test"})})
-        git("add", "dev-map.yaml", where=tree)
-    before = git("rev-parse", "HEAD", where=tree).stdout.strip()
-    done = git("commit", "-q", "-m", f"слияние master {name}\n\nDev-Map: {ours}\n", where=tree)
-    after = git("rev-parse", "HEAD", where=tree).stdout.strip()
+        git(tree, "add", "dev-map.yaml")
+    before = git(tree, "rev-parse", "HEAD").stdout.strip()
+    done = git(tree, "commit", "-q", "-m", f"слияние master {name}\n\nDev-Map: {ours}\n")
+    after = git(tree, "rev-parse", "HEAD").stdout.strip()
     return before != after, done.stdout + done.stderr
 
 

@@ -32,7 +32,9 @@ konf_zagruzit
 PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}"
 OTCHET_DIR="$PROJECT_DIR/docs/приёмка"
 
-say() { printf '%s acceptance-watch: %s\n' "$(date -Is)" "$*"; }
+# shellcheck disable=SC2034,SC1091
+SAY_TAG=acceptance-watch
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 
 # Числа из вывода приёмки: первая строка — JSON со сводом.
 chisla() {  # вывод приёмки на stdin → «принято=N провал=M нечем=K»

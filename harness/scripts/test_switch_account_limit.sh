@@ -56,7 +56,10 @@ chmod 700 "$S/secrets"
 ACC="$S/state/account"
 DOOR="$S/door"
 
-yes_no() { "$@" >/dev/null 2>&1 && echo да || echo нет; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+# shellcheck disable=SC2034
+YES_NO_QUIET=1
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 rnd() { head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 count() { local n; n=$(grep -c -e "${2:-.}" "$1" 2>/dev/null); echo "${n:-0}"; }

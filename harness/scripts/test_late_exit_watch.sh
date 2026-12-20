@@ -38,10 +38,8 @@ export PATH="$T/tmux-bin:$PATH"
 # когда прогона или каталога стенда не стало. Сервер — по pid из $TMUX панели:
 # сокет к тому мигу может уйти вместе с каталогом. Сторож отвязан двойным
 # fork: потомок claude в панели сторож сессий читал бы как работу агента.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$T" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 # Уборка снимает дозор ГРУППОЙ и только потом сносит каталог: setsid уводит
 # демона в свою сессию, и каталог, вынутый из-под живого процесса, оставляет
 # его писать в никуда до конца прогона ворот (ревью 10.09.2026, ops-18).
@@ -81,7 +79,7 @@ printf '#!/bin/sh\nshift 2\nexec "%s" "$@"\n' "$T/claude" > "$T/project/scripts/
 итог() { if [ "$1" = ок ]; then printf '  ок    %s\n' "$2"; else printf '  ПЛОХО %s\n' "$2"; ok=0; fi; }
 
 # ── условие: живая панель с «агентом», которая сейчас закроется ─────────────
-tmux new-session -d -s "$PANE" "$(pane_cmd "exec $T/claude 600")"
+tmux new-session -d -s "$PANE" "$(stand_pane_cmd "exec $T/claude 600")"
 sleep 1
 [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
     || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }

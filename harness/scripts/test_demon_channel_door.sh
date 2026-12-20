@@ -102,7 +102,7 @@ judge_demon disk-cleanup "$DISK"
 TREE="$STAND/derevo"
 mkdir -p "$TREE/harness/demons" "$TREE/scripts/lib" "$STAND/zhurnal/hb" "$STAND/zhurnal/locks"
 cp "$HYGIENE" "$TREE/harness/demons/server-hygiene.sh"
-cp "$HERE/lib/config.sh" "$HERE/lib/selftest_cases.sh" "$TREE/scripts/lib/"
+cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/selftest_cases.sh" "$TREE/scripts/lib/"
 cat > "$TREE/harness/demons/server_hygiene_check.py" <<'CHECK_EOF'
 import sys
 print("Гигиена: диск 41%, своп 0%, swappiness 10 — в норме")

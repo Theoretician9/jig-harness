@@ -39,6 +39,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
 SCRIPT = Path(os.environ.get("TASK_EFFICIENCY_SCRIPT") or HERE / "task-efficiency.py")
 TMP = Path(tempfile.mkdtemp(prefix="test-task-efficiency-"))
 REPO = TMP / "repo"
@@ -65,13 +67,8 @@ def finish() -> None:
     sys.exit(1 if failures else 0)
 
 
-def git(*args: str, when: int | None = None) -> None:
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
-    if when is not None:
-        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = f"@{when} +0000"
-    subprocess.run(["git", "-C", str(REPO), *args], check=True, env=env,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+git = git_with(env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
 
 def card(task_id: str, status: str, character: str, loc: int, estimated: str = "true") -> str:
@@ -96,9 +93,9 @@ def code(name: str, lines: int) -> None:
 
 
 def commit(day: float, trailer: str, subject: str = "шаг") -> None:
-    git("add", "-A")
+    git(REPO, "add", "-A")
     message = f"{subject}\n\nDev-Map: {trailer}\n" if trailer else subject
-    git("commit", "-q", "-m", message, when=int(T0 + day * DAY))
+    git(REPO, "commit", "-q", "-m", message, date=f"@{int(T0 + day * DAY)} +0000")
 
 
 def state(slow: str, fast: str, moved_line: str, opened: str = "wip", bounce: str = "plan",
@@ -117,7 +114,7 @@ def state(slow: str, fast: str, moved_line: str, opened: str = "wip", bounce: st
 
 
 # --- история стенда ---------------------------------------------------------
-git("init", "-q")
+git(REPO, "init", "-q")
 write_map(state("plan", "plan", "a", opened="plan", quick="plan"))
 commit(0, "", "карта")
 # t.slow: день 0 начат, 3 — test, 5 — возврат в wip, 10 — снова test.

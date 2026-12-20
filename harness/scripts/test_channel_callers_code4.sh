@@ -119,7 +119,7 @@ ph_stand() {  # $1 = имя, $2 = код текста, $3 = код вложен�
     echo "$2" > "$d/rc-text"; echo "$3" > "$d/rc-file"
     mkdir -p "$d/tree/harness/demons" "$d/tree/scripts/lib"
     cp "$PRODUCT_HEALTH" "$d/tree/harness/demons/product-health.sh"
-    cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/events.sh" "$HERE/lib/events.py" "$HERE/lib/patterns.py" \
+    cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$HERE/lib/events.sh" "$HERE/lib/events.py" "$HERE/lib/patterns.py" \
         "$d/tree/scripts/lib/"
     [ ! -f "$LIB" ] || cp "$LIB" "$d/tree/scripts/lib/channel_send.sh"
     cat > "$d/install.conf" <<CONF

@@ -139,7 +139,8 @@ run() {  # $1=имя прогона, остальное — переменные
 }
 first_at() { grep -m1 -E "^[0-9]+ $2" "$STAND/$1.events" | cut -d' ' -f1; }
 count() { grep -cE "^[0-9]+ $2" "$STAND/$1.events" || true; }
-yes_no() { if "$@"; then echo да; else echo нет; fi; }
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 first_key() { grep -m1 -E '^[0-9]+ клавиша' "$STAND/$1.events"; }
 
 echo "── 1. БОЛЬНОЙ СЛУЧАЙ 13.11, 01:38: --rotate-now, «/exit» показал диалог ──"

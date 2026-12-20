@@ -17,12 +17,13 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
 # Дверь PIPELINE_UNDER_TEST — для мутаций КОПИИ гейта: живой файл не мутируется.
 PIPELINE = Path(os.environ.get("PIPELINE_UNDER_TEST") or HERE / "check-pipeline.py")
 SECURITY = HERE / "check-security.py"
@@ -73,17 +74,7 @@ def tmp(prefix="безопасность-стенд-"):
     return path
 
 
-def git(root, *args, date=None):
-    env = dict(os.environ)
-    if date:
-        env["GIT_COMMITTER_DATE"] = date
-        env["GIT_AUTHOR_DATE"] = date
-    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
-                           "-c", "core.quotepath=false", "-C", str(root), *args],
-                          capture_output=True, text=True, env=env)
-    if done.returncode != 0:
-        raise AssertionError(f"git {args}: {done.stderr.strip()}")
-    return done.stdout.strip()
+git = git_with(config=("user.name=t", "user.email=t@t", "core.quotepath=false"))
 
 
 def commit(root, files, task=TASK, date=None):

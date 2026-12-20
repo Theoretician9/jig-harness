@@ -134,7 +134,7 @@ def main() -> int:
               (master[:12] in text, "обновление-runner" in text, "ssh root@" in text,
                "Команда владельцу" in text))
         check("(а) ровно одна просьба кнопки «обновление-runner» на коммит master (якорь выводится из него)",
-              [("обновление-runner", stand_lib.git("rev-parse", "master", cwd=st.project))],
+              [("обновление-runner", stand_lib.git(st.project, "rev-parse", "master"))],
               [(value(a, "--вид"), value(a, "--предмет-двери")) for a in ask_calls(root)])
 
         # (б) свежий вход, тревоги нет — писатель не зовётся вовсе.

@@ -61,6 +61,10 @@ from pathlib import Path
     # Эталон по определению лежит в корне машины — умолчание вписано здесь
     # одной строкой, дверь SELF_ETALON_DIR оставлена для пробы.
     "scripts/self-seal.sh": ("ETALON=",),
+    # Корневая дверь пояса владельца — та же причина, что у эталона: sudo NOPASSWD, паспорт
+    # через source root исполнил бы дописанное агентом, загрузчик дерева ей звать нельзя.
+    # Паспорт машины — по определению под /etc/harness; стенд — дверь SET_OWNER_TZ_STAND_HOME.
+    "scripts/set-owner-time-zone.sh": ('CONF="$STAND',),
     # Тело коробки runner: файл задания юнит монтирует по BindPaths в этот путь
     # ЧУЖОЙ машины (harness/runner/runner-run box_paths), где нет ни install.conf,
     # ни нашего загрузчика. Дверь TYPICAL_SANDBOX_JOB оставлена для стенда.

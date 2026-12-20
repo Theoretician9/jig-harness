@@ -22,6 +22,7 @@ import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -85,9 +86,17 @@ def probe_update() -> None:
     (logs / "locks").mkdir(parents=True)
     passport = stand / "install.conf"
     (stand / "harness.conf").write_text("", encoding="utf-8")
+    # Свой пакет: постановка до копии зовёт git в каталоге пакета, а живой пакет в песочнице
+    # поезда закрыт (PermissionError 20.12) — проба судила бы права машины, а не ключ.
+    package = stand / "пакет"
+    package.mkdir()
+    subprocess.run(["git", "init", "-q", str(package)], check=True)
+    subprocess.run(["git", "-C", str(package), "-c", "user.name=проба", "-c", "user.email=p@p",
+                    "commit", "-q", "--allow-empty", "-m", "пакет стенда"], check=True)
     for key in ("TG_CHAT_ID", "TG_OWNER_ID", KEY, "PROJECT_DIR", "STATE_DIR"):
         os.environ.pop(key, None)
     os.environ.update(HARNESS_INSTALL_CONF=str(passport), HARNESS_CONF=str(stand / "harness.conf"),
+                      HARNESS_STARTER=str(package),
                       LOG_DIR=str(logs), HARNESS_SELFTEST="1", HARNESS_TG_SEND="")
     spec = importlib.util.spec_from_file_location("update_under_probe", HERE / "update.py")
     update = importlib.util.module_from_spec(spec)

@@ -258,7 +258,12 @@ PID_FILE="$LOG_DIR/panel-tunnel.pid"
 DOWN_FILE="$LOG_DIR/panel-tunnel.down-since"   # с какой секунды нет связи с Cloudflare
 HB="$HEARTBEAT_DIR/panel-tunnel"
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# shellcheck disable=SC1091
+if [ -f "$HERE/../../scripts/lib/say.sh" ]; then
+    source "$HERE/../../scripts/lib/say.sh"
+else
+    source "$HERE/../scripts/lib/say.sh"
+fi
 
 mkdir -p "$LOG_DIR/locks" "$HEARTBEAT_DIR"
 exec 9>>"$LOG_DIR/locks/panel-tunnel.lock"

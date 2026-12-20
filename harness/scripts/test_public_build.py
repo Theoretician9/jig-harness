@@ -8,7 +8,6 @@
 
 Прогон: python3 scripts/test_public_build.py
 """
-import os
 import re
 import sys
 from pathlib import Path
@@ -17,7 +16,7 @@ import yaml
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
-from config import из_файла, конфиг, корень_дерева, путь_harness_conf, путь_install_conf  # noqa: E402
+from config import katalog_paketa, из_файла, конфиг, корень_дерева, путь_harness_conf, путь_install_conf  # noqa: E402
 
 ДАННЫЕ = корень_дерева(__file__) / "harness" / "config" / "public-build.yaml"
 путей = неудач = 0
@@ -35,8 +34,9 @@ def путь(ок: bool, текст: str) -> None:
 # боевой путь (ревью кода 12.09.2026, №9).
 паспорт = из_файла(путь_install_conf())
 паспорт.update(из_файла(путь_harness_conf()))
-ПАКЕТ = Path(os.environ.get("HARNESS_STARTER")
-             or f"/home/{паспорт['AGENT_USER']}/starter/STARTER-PACKAGE")
+# Пакет — тот, что назван установке (STARTER_DIR), а не домашний путь: в песочнице поезда
+# пакет лежит в /w/package, домашний закрыт (PermissionError 20.12).
+ПАКЕТ = katalog_paketa()
 
 if not ДАННЫЕ.is_file():
     print(f"  ПЛОХО файла данных нет: {ДАННЫЕ}")

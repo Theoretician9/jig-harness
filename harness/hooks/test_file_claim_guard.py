@@ -57,6 +57,8 @@ HC = "harness/config/harness.conf"
 MECH = "harness/config/mechanisms.yaml"
 LIB_FILES = ("config.py", "events.py", "launch_plan_lib.py", "patterns.py")
 LIB_DIR = HERE.parent / "lib"
+sys.path.insert(0, str(LIB_DIR))
+from stand import git_with  # noqa: E402
 
 checked = failed = 0
 
@@ -310,12 +312,8 @@ class TreeStand(Stand):
     def env(self) -> dict:
         return {**super().env(), "PATH": self.bin_path}
 
-    def git(self, root: Path, *args: str, date: str | None = None) -> None:
-        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        if date:
-            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, env=env)
+    git = staticmethod(git_with(env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}))
 
     def commit(self, root: Path, rel: str, ago_s: float = 0) -> None:
         moment = dt.datetime.now().astimezone() - dt.timedelta(seconds=ago_s)

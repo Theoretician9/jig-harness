@@ -38,7 +38,7 @@ for f in tg_send.sh limit_mark.py limit-in-log.py stall-in-log.py pause.py \
          check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$STAND_PROJECT/scripts/"
 done
-cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
+cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
    "$HERE/lib/channel_queue.py" "$STAND_PROJECT/scripts/lib/" 2>/dev/null || true
 # Дверь в панель подключает дверь журнала событий: без неё source в pane.sh падает.
 cp "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$HERE/lib/events.py" "$STAND_PROJECT/scripts/lib/" 2>/dev/null || true

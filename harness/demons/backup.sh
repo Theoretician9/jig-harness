@@ -35,6 +35,7 @@ umask 077
 
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 [ -r "$INSTALL_CONF" ] || { echo "backup: нет $INSTALL_CONF — установка не завершена (01-SPEC §0)"; exit 1; }
@@ -44,8 +45,6 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
 : "${PROJECT_DIR:?пуст PROJECT_DIR}" "${HEARTBEAT_DIR:?пуст HEARTBEAT_DIR}" "${LOG_DIR:?пуст LOG_DIR}"
 : "${BACKUP_DIR:?пуст BACKUP_DIR}" "${BACKUP_KEEP_DAYS:?пуст BACKUP_KEEP_DAYS}"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # Дамп ДОЧИТАН до конца? Каждый дампер завершает текстовый вывод своей строкой
 # (pg_dump — «PostgreSQL database dump complete», mysqldump — «-- Dump completed

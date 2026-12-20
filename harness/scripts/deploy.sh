@@ -67,7 +67,11 @@ DEPLOY_SELF="$(readlink -f "$0")"
 DEPLOY_LOG="$LOG_DIR/deploy.log"
 mkdir -p "$LOG_DIR" "$LOG_DIR/locks"
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$DEPLOY_LOG"; }
+# shellcheck disable=SC2034,SC1091
+SAY_LOG="$DEPLOY_LOG"
+# shellcheck disable=SC2034
+SAY_TEE=1
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/say.sh"
 
 # Ворота, загрузка ключей и сверка секретов остаются здесь: их судят по тексту этого файла.
 # shellcheck disable=SC1091
@@ -429,6 +433,7 @@ stage_done M
 # «Был живым» — после смоука: упавший смоук ещё может убить стек и увести в откат, а откат
 # обязан найти прошлый живой выкат, не этот.
 mark_live_images
+prune_release_tags
 FINAL_WORDS=$(final_words)
 record_result ok "$FINAL_WORDS"
 # Итоговая строка не приукрашивает: что не прошло — названо (И-4); этапы и наборы — те же, что в записи.

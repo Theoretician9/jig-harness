@@ -54,7 +54,9 @@ KOD_LIMITA=77
 DEMON="${1:?первым доводом — имя демона}"
 shift
 
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$ZHURNAL"; }
+# shellcheck disable=SC2034,SC1091
+SAY_LOG="$ZHURNAL"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/say.sh"
 
 skazat() {  # $1 = текст, $2 = ключ двери (необязателен); отказ канала не роняет демона
     # Код 3 двери канала — ПРИДЕРЖАНО: стоит метка лимита подписки, и о нём

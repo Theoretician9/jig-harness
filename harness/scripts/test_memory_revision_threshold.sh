@@ -35,7 +35,7 @@ build_stand() {  # $1 = каталог стенда
     local s="$1"
     mkdir -p "$s/tree/harness/demons" "$s/tree/scripts/lib" "$s/log" "$s/hb" "$s/home"
     cp "$WATCHER" "$s/tree/harness/demons/memory-revision.sh"
-    cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$s/tree/scripts/lib/"
+    cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$s/tree/scripts/lib/"
     cat > "$s/tree/scripts/check-context-hygiene.py" <<'PY'
 import json, os, sys
 if "--доли" in sys.argv:

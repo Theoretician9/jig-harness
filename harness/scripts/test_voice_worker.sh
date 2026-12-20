@@ -97,11 +97,8 @@ if [ "$LEFT" -gt 0 ]; then
     echo "убрано процессов от прерванных прогонов: $LEFT"
 fi
 
-wait_for() {  # $1 = предел, остальное — условие
-    local end=$(( $(date +%s) + $1 )); shift
-    while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 0.3; done
-    "$@"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 
 # ── подделка tmux ──────────────────────────────────────────────────────────
 mkdir -p "$T/bin" "$T/tmuxsock"

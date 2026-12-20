@@ -293,11 +293,8 @@ rotation_event() {  # $1 = LOG_DIR, $2 = событие, $3 = секунд на�
     jq -cn --arg ts "$(date -Is -d "@$(( $(date +%s) - $3 ))")" --arg e "$2" \
         '{ts:$ts, event:$e, session:"proba", detail:"стенд"}' >> "$1/rotation.jsonl"
 }
-wait_for() {  # $1 = предел, остальное — условие
-    local end=$(( $(date +%s) + $1 )); shift
-    while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 0.3; done
-    "$@"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 # Ждать, пока подделка tmux замолчит на $2 с (предел $3 с): толчки идут фоном.
 wait_quiet() {
     local end=$(( $(date +%s) + $3 )) age

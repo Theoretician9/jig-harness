@@ -52,6 +52,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
 # Дверь мутаций копии. Копии нужен каталог с соседями-ссылками: механизм берёт их от своего
 # HERE — lib/ (LIB_DIR), select-checks.py (выбор ворот), compare-with-package.py (сверка с
 # пакетом), install-new.py (перенос в пакет), git-commit-locked.sh (коммит карты). Голая копия
@@ -225,12 +227,7 @@ def check(name: str, expected, actual) -> None:
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
 
 
-def git(where: Path, *args: str, ok: bool = True) -> str:
-    proc = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True,
-                          env={**os.environ, **GIT_ENV})
-    if ok and proc.returncode:
-        raise RuntimeError(f"git {' '.join(args)}: {proc.stderr.strip()}")
-    return proc.stdout
+git = git_with(env=GIT_ENV, strip=False)
 
 
 STAND_MAP = ("version: 1\nlines:\n  - id: ln.mq-stand\n    tasks:\n"
@@ -308,7 +305,7 @@ class Stand:
         return git(root, "rev-parse", "HEAD").strip()
 
     def sha(self, ref: str = "master", root: Path | None = None) -> str:
-        return git(root or self.proj, "rev-parse", ref, ok=False).strip()
+        return git(root or self.proj, "rev-parse", ref, check=False).strip()
 
     def argv(self, *args: str) -> list:
         return [sys.executable, str(QUEUE), *args]
@@ -752,7 +749,7 @@ def case_n_rollback(tmp: Path) -> None:
     s.change(w1, "o.txt", "o-влито\n")
     s.queue(b1)
     s.write(s.proj, "o.txt", "o0\n")
-    git(s.proj, "commit", "-qm", "чужой коммит старым индексом", "--", "o.txt", ok=False)
+    git(s.proj, "commit", "-qm", "чужой коммит старым индексом", "--", "o.txt", check=False)
     b2, w2 = s.tree("o2")
     s.change(w2, "b.txt", "b-o2\n")
     s.queue(b2)
@@ -1331,7 +1328,7 @@ def case_t3_map_weeded(tmp: Path) -> None:
     check("т3: summary карточки в master не длиннее 500", True,
           bool(summary) and len(summary.group(1)) <= 500)
     check("т3: полный текст в подробностях master", True,
-          LONG_SUMMARY in git(s.proj, "show", f"master:{DETAILS}", ok=False))
+          LONG_SUMMARY in git(s.proj, "show", f"master:{DETAILS}", check=False))
     check("т3: ни одна карточка не потеряна", {"t1", "t2", "t3"},
           map_ids(git(s.proj, "show", "master:dev-map.yaml")))
 
@@ -1510,7 +1507,7 @@ def case_tj_dirty_task_journal(tmp: Path) -> None:
         code, data, out = s.queue(branch, "--json")
         tag = f"тж({'отслеживается' if tracked else 'не отслеживается'})"
         check(f"{tag}: код 0, мешающих нет", (0, []), (code, data.get("мешают", [])))
-        text = git(s.proj, "show", f"master:{TASK_JOURNAL}", ok=False)
+        text = git(s.proj, "show", f"master:{TASK_JOURNAL}", check=False)
         check(f"{tag}: в master обе записи", (True, True),
               ("- запись ветки" in text, "- запись главного" in text))
         check(f"{tag}: журнал главного чист", "",
@@ -4319,7 +4316,7 @@ def case_lq1_built_conflict_rebuilt(tmp: Path) -> None:
           s.read(BUILT_DOC))
     first = git(s.proj, "log", "--format=%H", "--grep=ветка: a1", "master").strip()
     check("lq1-а: и на первом коммите ветки документ пересобран", built_doc("a1", "b1"),
-          git(s.proj, "show", f"{first}:{BUILT_DOC}", ok=False) if first else "нет коммита")
+          git(s.proj, "show", f"{first}:{BUILT_DOC}", check=False) if first else "нет коммита")
     proc = subprocess.run([sys.executable, str(s.proj / BUILD_STUB), "--проверить"],
                           env=s.env(), cwd=s.proj, capture_output=True)
     check("lq1-а: генератор --проверить на master = 0", 0, proc.returncode)

@@ -64,10 +64,8 @@ export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
 # когда прогона или каталога стенда не стало. Сервер — по pid из $TMUX панели:
 # сокет к тому мигу может уйти вместе с каталогом. Сторож отвязан двойным
 # fork: потомок claude в панели сторож сессий читал бы как работу агента.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$T" "$1"
-}
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 cleanup() { "$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -484,7 +482,7 @@ stand_a() {  # свежий LOG_DIR, карта с работой, новая п
     tmux kill-session -t "$PANE" 2>/dev/null
     # Агент — в каталоге проекта, как у боевого start-agent.sh: иначе сторож
     # законно зовёт «запущен не из проекта», и случай судит не ту ветку.
-    tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude >> $T/pane.txt")"
+    tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane.txt")"
     wait_until 5 pane_is_claude \
         || { echo "ПЛОХО: подставной агент не встал в панель за 5 с — проверять нечего"; exit 1; }
 }
@@ -902,7 +900,7 @@ for f in tg_send.sh limit_mark.py limit-in-log.py stall-in-log.py pause.py \
          check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$B_PROJECT/scripts/"
 done
-cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$B_PROJECT/scripts/lib/" 2>/dev/null
+cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$HERE/lib/say.sh" "$B_PROJECT/scripts/lib/" 2>/dev/null
 cp "$WATCHER" "$B_PROJECT/harness/demons/"
 {
     printf 'TG_CHAT_ID="100500"\n'                       # не-секрет: выдуманный чат стенда

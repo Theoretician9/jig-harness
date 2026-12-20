@@ -47,6 +47,7 @@ export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/../../scripts/lib/config.sh"
+source "$HERE/../../scripts/lib/say.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf}}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
@@ -65,8 +66,6 @@ else
     RED_TASK=(--task nightly-gates:red)
 fi
 GATES_CMD="${NIGHTLY_GATES_CMD:-$DEFAULT_CMD}"
-
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # Зелёное гасит задачу модели. Писателя может не быть (раскладка неполна) —
 # сторож от этого не падает, а гасит ли карточка, видно по её журналу.
