@@ -3995,7 +3995,7 @@
     - 's@сменил статус или удалил существующие карточки: $CHANGED — @сменил статус или удалил существующие карточки — @'
     - 's@^            say "коммита нет: агент@            advance; say "коммита нет: агент@'
     - 's@    COMMIT_PATHS+=("$ARCHIVE")@    :@'
-    - 's#commit -q -F - -- "${COMMIT_PATHS\[@\]}"#commit -q -a -F -#'
+    - 's@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" \&\& GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" add -u || rc=1@'
     - 's@for id in до if до\[id\] != после.get(id)@for id in до if id in после and до[id] != после[id]@'
     - 's@^        cp -p "$MAP_BEFORE" "$DEVMAP"$@        :@'
     - 's@^cp -p "$DEVMAP" "$MAP_BEFORE"$@:@'

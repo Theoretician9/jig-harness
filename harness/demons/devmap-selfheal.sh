@@ -531,27 +531,81 @@ if [ "${AGENT_RC:-0}" -ne 0 ]; then
     exit 1
 fi
 
+# Коммит карты — только обёрткой: общий замок коммитов дерева и сверка сообщения.
+# Голый `git commit` проигрывал гонку другому писателю репозитория (index.lock,
+# «cannot lock ref HEAD»), и демон падал, хотя правка верна.
+COMMIT_LOCKED="$PROJECT_DIR/scripts/git-commit-locked.sh"
+
+# Правка «основа → правка» трёхсторонним слиянием на версию пути в коммите $1:
+# что принёс чужой коммит после основы, остаётся; ложится только своя разница.
+merged_blob() { # $1 = коммит, $2 = путь, $3 = файл-основа, $4 = файл-правка
+    local merged rc=0
+    merged=$(mktemp)
+    git -C "$PROJECT_DIR" show "$1:$2" > "$merged" 2>/dev/null || : > "$merged"
+    git merge-file -q "$merged" "$3" "$4" \
+        && git -C "$PROJECT_DIR" hash-object -w --path="$2" "$merged" || rc=1
+    rm -f "$merged"
+    return "$rc"
+}
+
+# Одна попытка: личный индекс от HEAD, на нём слитые пути, коммит обёрткой.
+# --base — HEAD сборки: ушёл до коммита — обёртка откажет (5), а не откатит чужое.
+# Общий индекс к HEAD по путям коммита сводит сама обёртка. Код — обёртки.
+commit_map_once() { # $1 = довод сообщения; далее тройки: путь основа правка
+    local note=$1 base index blob rc=0
+    shift
+    base=$(git -C "$PROJECT_DIR" rev-parse HEAD) || return 1
+    index=$(mktemp -u)
+    GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1
+    while [ "$rc" = 0 ] && [ $# -ge 3 ]; do
+        blob=$(merged_blob "$base" "$1" "$2" "$3") \
+            && GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" update-index --cacheinfo "100644,$blob,$1" \
+            || rc=1
+        shift 3
+    done
+    if [ "$rc" = 0 ]; then
+        (cd "$PROJECT_DIR" && GIT_INDEX_FILE="$index" bash "$COMMIT_LOCKED" --base "$base" -F - \
+            <<< "$(soobshchenie_kommita "$note")") || rc=$?
+    fi
+    rm -f "$index"
+    return "$rc"
+}
+
+# Занятый замок и ушедший HEAD — штатная гонка писателей, не отказ: один повтор
+# с индексом от нового HEAD. Коды обёртки: 4 — замок занят, 5 — HEAD ушёл до
+# коммита, 6 — HEAD ушёл за время хуков («cannot lock ref HEAD»).
+commit_map() {
+    local rc=0
+    commit_map_once "$@" || rc=$?
+    case $rc in
+        4 | 5 | 6)
+            say "коммит карты проиграл гонку (код обёртки $rc) — повтор от нового HEAD"
+            rc=0
+            commit_map_once "$@" || rc=$?
+            ;;
+    esac
+    return "$rc"
+}
+
 # Своя правка без чужой: pre-commit вправе отвергнуть чужую правку дерева
 # (переводы в test, оставленные ждать мутаций), и тогда пропуски модели не
-# уехали бы вовсе. Правка модели — разница «снимок до → карта после»;
-# трёхсторонним слиянием она ложится на карту HEAD и коммитится своим индексом,
-# чужая остаётся в дереве. Конфликт слияния — отказ, как без этой попытки.
+# уехали бы вовсе. Правка модели — разница «снимок до → карта после»; чужая
+# остаётся в дереве. Конфликт слияния — отказ, как без этой попытки.
 commit_own_edit() {
-    local merged index blob rc=0
-    merged=$(mktemp); index=$(mktemp -u)
-    if git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$merged" \
-        && git merge-file -q "$merged" "$MAP_BEFORE" "$DEVMAP" \
-        && blob=$(git -C "$PROJECT_DIR" hash-object -w --path=dev-map.yaml "$merged") \
-        && GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree HEAD \
-        && GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" update-index --cacheinfo "100644,$blob,dev-map.yaml" \
-        && soobshchenie_kommita "" | GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" commit -q -F -; then
-        # Общий индекс держит карту, застёгнутую отвергнутым add: вернуть к HEAD.
-        git -C "$PROJECT_DIR" reset -q -- "${COMMIT_PATHS[@]}" \
-            || say "общий индекс не сброшен к HEAD (git занят) — карта в нём старше коммита"
-    else
-        rc=1
-    fi
-    rm -f "$merged" "$index"
+    commit_map "" dev-map.yaml "$MAP_BEFORE" "$DEVMAP"
+}
+
+# Всё дерево путей коммита: основа — их версия в HEAD сейчас. Пока HEAD на месте,
+# коммит равен дереву; сдвинься он перед повтором — дерево ляжет поверх чужого.
+commit_tree() { # $1 = довод сообщения
+    local path base_file rc=0 args=() bases=()
+    for path in "${COMMIT_PATHS[@]}"; do
+        base_file=$(mktemp); bases+=("$base_file")
+        git -C "$PROJECT_DIR" show "HEAD:$path" > "$base_file" 2>/dev/null || : > "$base_file"
+        args+=("$path" "$base_file" "$PROJECT_DIR/$path")
+    done
+    commit_map "$1" "${args[@]}" || rc=$?
+    rm -f "${bases[@]}"
     return "$rc"
 }
 
@@ -604,11 +658,7 @@ if [ -n "$STALE_MAP" ]; then
     git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"
     say "рабочая карта была старше HEAD — правка модели легла на HEAD, дерево подтянуто к нему"
 elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
-    # add — часть коммита: занятый чужим git index.lock даёт код 128, и под
-    # set -e демон вышел бы без метки жизни и без строки в журнал.
-    if git -C "$PROJECT_DIR" add -- "${COMMIT_PATHS[@]}" \
-        && soobshchenie_kommita "$FOREIGN_EDIT" \
-        | git -C "$PROJECT_DIR" commit -q -F - -- "${COMMIT_PATHS[@]}"; then
+    if commit_tree "$FOREIGN_EDIT"; then
         say "карта закоммичена${FOREIGN_EDIT:+ (вместе с чужой правкой, сказано в сообщении)}"
     elif [ -n "$FOREIGN_EDIT" ] && commit_own_edit; then
         say "карта закоммичена без чужой правки: целиком её отверг pre-commit, чужая осталась в дереве"

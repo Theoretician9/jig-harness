@@ -120,6 +120,8 @@ cp "$STAND_MODEL_MAP" "$PROJECT_DIR/dev-map.yaml"
 SH
     printf 'model_dlya() { printf haiku; }\nmodel_imya_dopustimo() { return 0; }\n' \
         > "$R/scripts/lib/models.sh"
+    # Обёртка коммита — настоящая: демон коммитит карту только через неё.
+    cp "$HERE/git-commit-locked.sh" "$R/scripts/git-commit-locked.sh"
     git -C "$T" init -q -b master repo
     # Имя автора — в конфиге стенда: демон коммитит своей рукой, и без него
     # git отказал бы ДО правила, которое судится (красный от стенда).
@@ -617,16 +619,16 @@ verdict "$(grep -q -- '--resolve' "$T/alerts.txt" 2>/dev/null && echo 0 || echo 
     "сосед: упавший прогон тревогу не снимает" "тревоги: $(tr '\n' '|' 2>/dev/null < "$T/alerts.txt")"
 # БОЛЬНОЙ СЛУЧАЙ 13.11.2026: чужой git держал index.lock, `git add` упал кодом 128
 # под set -e — демон вышел без метки жизни и без строки в журнал, heartbeat-watch
-# объявил его мёртвым на сутки. Отказ add — тот же отказ коммита: метка и код 1.
+# объявил его мёртвым на сутки. Коммит карты собирается личным индексом от HEAD:
+# занятый общий index.lock ему не помеха — коммит, метка жизни, код 0.
 new_stand
 map_text test wip 1 1 0 > "$T/model-map.yaml"
+before=$(head_of "$T")
 touch "$T/repo/.git/index.lock"
 out_lock=$(run_daemon "$T")
-verdict "$([ -e "$T/hb/devmap-selfheal" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
-    "БОЛЬНОЙ: занятый index.lock при git add — метка жизни и код 1, не 128" \
-    "метка: $([ -e "$T/hb/devmap-selfheal" ] && echo есть || echo нет), rc=$(cat "$T/rc")"
-verdict "$(printf '%s' "$out_lock" | grep -q 'НЕ прошёл' && echo 1 || echo 0)" \
-    "БОЛЬНОЙ: отказ add назван в журнале демона"
+verdict "$([ -e "$T/hb/devmap-selfheal" ] && [ "$(cat "$T/rc")" = 0 ] && [ "$before" != "$(head_of "$T")" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ 13.11: занятый общий index.lock — карта закоммичена личным индексом, метка жизни, код 0" \
+    "метка: $([ -e "$T/hb/devmap-selfheal" ] && echo есть || echo нет), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out_lock" | tail -2 | tr '\n' ' ')"
 
 new_stand
 stub_alert_task
@@ -672,6 +674,73 @@ wait "$HOLDER" 2>/dev/null
 verdict "$([ "$before" != "$(head_of "$T")" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ: сосед держал лок карты секунды — демон дождался и закоммитил починку" \
     "hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc")"
+
+# ── БОЛЬНОЙ СЛУЧАЙ 25.11 (sample-34), 03.12 и 05.12 (фабрика): коммит карты мимо замка ──
+# Демон коммитил голым `git commit`, пока другой писатель держал index.lock или
+# двигал HEAD: «cannot lock ref HEAD», код 1, ложное «мёртв». Правило: коммит карты
+# — только обёрткой git-commit-locked.sh (общий замок дерева), а гонка за HEAD —
+# один повтор с индексом от нового HEAD.
+hold_commit_lock() {  # $1 = стенд, $2 = секунд держать; ставит HOLDER
+    local lock="$1/repo/.git/harness-commit.lock" _
+    flock "$lock" sleep "$2" &
+    HOLDER=$!
+    for _ in $(seq 1 50); do flock -n "$lock" true || return 0; sleep 0.1; done
+    echo "ПРОБА СЛОМАНА: холдер не взял $lock"; exit 1
+}
+
+new_stand
+map_text test wip 1 1 0 > "$T/model-map.yaml"
+before=$(head_of "$T")
+hold_commit_lock "$T" 60
+out=$(HARNESS_COMMIT_LOCK_WAIT=1 run_daemon "$T")
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+verdict "$([ "$before" = "$(head_of "$T")" ] && [ "$(cat "$T/rc")" = 1 ] && grep -q -- '- id: hr.n$' "$T/repo/dev-map.yaml" && echo 1 || echo 0)" \
+    "БОЛЬНОЙ 03.12: замок коммитов занят — демон не коммитит мимо него, правка в дереве, код 1" \
+    "HEAD сдвинут: $([ "$before" != "$(head_of "$T")" ] && echo да || echo нет), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+
+new_stand
+map_text test wip 1 1 0 > "$T/model-map.yaml"
+before=$(head_of "$T")
+hold_commit_lock "$T" 3
+run_daemon "$T" >/dev/null
+wait "$HOLDER" 2>/dev/null
+verdict "$([ "$before" != "$(head_of "$T")" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "03.12, сосед: замок держали секунды — демон дождался и закоммитил" \
+    "hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc")"
+
+# Чужой коммит между сборкой индекса и коммитом: шпион на месте обёртки при первом
+# вызове коммитит своим индексом (hr.b wip→test и notes.txt, дерево не трогает — как
+# писатель блобом) и отдаёт вызов настоящей обёртке; та видит ушедший HEAD.
+new_stand
+mv "$T/repo/scripts/git-commit-locked.sh" "$T/real-commit-locked.sh"
+cat > "$T/repo/scripts/git-commit-locked.sh" <<'SH'
+#!/usr/bin/env bash
+stand=$(cd "$(dirname "$0")/../.." && pwd)
+echo call >> "$stand/spy-calls"
+if [ "$(wc -l < "$stand/spy-calls")" = 1 ]; then
+    idx=$(mktemp -u)
+    GIT_INDEX_FILE=$idx git read-tree HEAD
+    m=$(git show HEAD:dev-map.yaml | sed 's/^        status: wip$/        status: test/' | git hash-object -w --stdin --path=dev-map.yaml)
+    n=$(printf 'чужая правка\n' | git hash-object -w --stdin)
+    GIT_INDEX_FILE=$idx git update-index --cacheinfo "100644,$m,dev-map.yaml" --cacheinfo "100644,$n,notes.txt"
+    GIT_INDEX_FILE=$idx git -c user.name=t -c user.email=t@t commit -q -m 'чужой: hr.b в test
+
+Dev-Map: hr.b'
+    git rev-parse HEAD > "$stand/foreign-sha"
+    rm -f "$idx"
+fi
+exec bash "$stand/real-commit-locked.sh" "$@"
+SH
+map_text test wip 1 1 0 > "$T/model-map.yaml"
+out=$(run_daemon "$T")
+foreign=$(cat "$T/foreign-sha" 2>/dev/null || echo нет)
+calls=$(cat "$T/spy-calls" 2>/dev/null | wc -l)
+verdict "$([ "$calls" = 2 ] && [ "$(cat "$T/rc")" = 0 ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ 25.11: HEAD ушёл до коммита — один повтор от нового HEAD, hr.n закоммичена, код 0" \
+    "вызовов обёртки: $calls, hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+verdict "$(git -C "$T/repo" merge-base --is-ancestor "$foreign" HEAD 2>/dev/null && [ "$(status_in_head "$T" hr.b)" = test ] && [ "$(git -C "$T/repo" show HEAD:notes.txt)" = 'чужая правка' ] && echo 1 || echo 0)" \
+    "25.11: чужой коммит не откачен — hr.b test и notes.txt в HEAD" \
+    "чужой: $foreign, hr.b=$(status_in_head "$T" hr.b), notes: $(git -C "$T/repo" show HEAD:notes.txt 2>/dev/null)"
 
 echo
 echo "всего путей: $total, неудач: $bad"
