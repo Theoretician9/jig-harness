@@ -39,6 +39,10 @@ konf_zagruzit
 # Присваивание безусловное — значение окружения не переживёт его.
 PASSPORT_INSTALL_CONF=$(konf_dveri_puti "${BASH_SOURCE[0]}"; printf '%s' "$INSTALL_CONF")
 GATES_LOG="$LOG_DIR/${GATES_LOG_NAME:-gates.jsonl}"
+# Судил ли тяжёлую часть runner (pre-commit-runner.py) и какие гейты тогда идут здесь. Присваивание
+# безусловное: `RUNNER_JUDGED=1 git commit` гейты не выключает.
+RUNNER_JUDGED=0
+RUNNER_HERE=""
 
 # ── Валидатор схемы dev-map.yaml ────────────────────────────────────────────
 # Один текст на боевой гейт и самотест: два экземпляра валидатора разъехались
@@ -358,8 +362,24 @@ if [ -n "${HARNESS_LAYOUT_COMMIT:-}" ]; then
     [ "$layout_word" = "коммит укладки $HARNESS_LAYOUT_COMMIT" ] && LAYOUT_COMMIT=1
 fi
 
+# Машина занята выше PRE_COMMIT_RUNNER_LOAD (нагрузка на ядро, harness.conf) — тяжёлая часть коммита
+# идёт на runner тем же клиентом, что ворота очереди, вместо ожидания места здесь. Зелёный — здесь идут
+# только гейты runner.yaml → здесь_pre_commit и лёгкие проверки без имени гейта; красный — коммит
+# остановлен; иначе — здешний путь, как прежде. Под местом (HEAVY_SLOT_HELD: ворота, очередь) и в
+# коробке (REMOTE_RUNNER пуст) не зовётся.
+PRE_COMMIT_RUNNER="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pre-commit-runner.py"
+if [ $# = 0 ] && [ -z "${HEAVY_SLOT_HELD:-}" ] && [ -n "${PRE_COMMIT_RUNNER_LOAD:-}" ] && [ -n "${REMOTE_RUNNER:-}" ] \
+   && [ "$MAP_ONLY" = 0 ] && [ "$LAYOUT_COMMIT" = 0 ] && [ -f "$PRE_COMMIT_RUNNER" ]; then
+    runner_rc=0
+    python3 "$PRE_COMMIT_RUNNER" --порог "$PRE_COMMIT_RUNNER_LOAD" --потолок "${GATES_RUN_TIMEOUT_SEC:-5400}" \
+        || runner_rc=$?
+    case "$runner_rc" in
+        0) RUNNER_JUDGED=1; RUNNER_HERE=$(python3 "$PRE_COMMIT_RUNNER" --здесь) ;;
+        1) echo "[pre-commit] КОММИТ ОСТАНОВЛЕН: pre-commit на runner красный (вывод выше)" >&2; exit 1 ;;
+    esac
+fi
 HEAVY_SLOT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/heavy-slot.sh"
-[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] || [ "$LAYOUT_COMMIT" = 1 ] \
+[ "$RUNNER_JUDGED" = 1 ] || [ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] || [ "$LAYOUT_COMMIT" = 1 ] \
     || exec bash "$HEAVY_SLOT" --не-дольше "${HEAVY_SLOT_COMMIT_WAIT_S:-120}" \
         -- bash "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
 
@@ -639,6 +659,10 @@ here_only_gates() {  # ключ — только из install.conf паспор�
 гейт() {  # имя, команда... — красный валит коммит, жёлтый только показывает
     local name="$1"; shift
     local out rc=0
+    if [ "$RUNNER_JUDGED" = 1 ] && [[ " $RUNNER_HERE " != *" $name "* ]]; then
+        echo "[pre-commit] гейт $name судил runner"
+        return 0
+    fi
     case " $(here_only_gates) " in
         *" $name "*) echo "[pre-commit] гейт $name судит машина-хозяин (PRE_COMMIT_HERE_ONLY), здесь не идёт"
                      return 0 ;;
@@ -676,6 +700,28 @@ here_only_gates() {  # ключ — только из install.conf паспор�
     fi
     fail "$name"
 }
+
+if [ "${1:-}" = "--selftest-runner" ]; then
+    # Проба test_pre_commit_runner.py зовёт режим с RUNNER_JUDGED=1 в окружении: значение не дожило.
+    [ "$RUNNER_JUDGED" = 0 ] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: RUNNER_JUDGED из окружения дожил до гейтов"; exit 1; }
+    T=$(mktemp -d)
+    trap 'rm -rf "$T"' EXIT
+    GATES_LOG="$T/gates.jsonl"
+    CHANGED=""
+    HEAD_SHA="selftest-runner-$$"
+    RUNNER_JUDGED=1 RUNNER_HERE="проба-здесь"
+    RC_THERE=0
+    ( гейт "проба-там" bash -c 'exit 2' >/dev/null 2>&1; подвести >/dev/null 2>&1 ) || RC_THERE=$?
+    [ "$RC_THERE" = 0 ] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: гейт, который судил runner, перегнан здесь и свалил коммит"; exit 1; }
+    RC_HERE=0
+    ( гейт "проба-здесь" bash -c 'exit 2' >/dev/null 2>&1; подвести >/dev/null 2>&1 ) || RC_HERE=$?
+    [ "$RC_HERE" = 1 ] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: гейт «здесь» после runner не остановил коммит (код $RC_HERE)"; exit 1; }
+    echo "САМОТЕСТ ПРОЙДЕН: 3 пути (окружение не включает runner, судимое runner не перегоняется, «здесь» валит)"
+    exit 0
+fi
 
 if [ "${1:-}" = "--selftest-yellow" ]; then
     # Журналу гейта нужны список staged и SHA — в самотесте их нет. SHA с PID —

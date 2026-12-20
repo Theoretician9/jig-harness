@@ -332,6 +332,7 @@ done
 проверка "порог ротации 200 тыс." python3 scripts/test_rotate_default.py
 проверка "первая задача: путь продукта" bash scripts/test_first_task_product_path.sh
 проверка "пул мест-проба" bash scripts/test_heavy_slot.sh
+проверка "коммит на runner при нагрузке" python3 scripts/test_pre_commit_runner.py
 проверка "известный отказ хоста" bash scripts/test_session_known_failed.sh
 проверка "повтор квитанции" bash scripts/test_ack_retry.sh
 проверка "глубина автоматом" python3 scripts/test_depth_automatic.py

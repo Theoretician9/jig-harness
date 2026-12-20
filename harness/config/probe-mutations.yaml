@@ -17509,6 +17509,34 @@
     - 's@^HEAVY_SLOT="\$(dirname "\$(readlink -f "\${BASH_SOURCE\[0\]}")")/heavy-slot.sh"$@HEAVY_SLOT=/нет/heavy-slot.sh@'
     мутация_случай:
     - '(ж) gates.sh --selftest ждёт место'
+  scripts/test_pre_commit_runner.py:
+    механизм: scripts/pre-commit-runner.py
+    доказательство: python3 scripts/test_pre_commit_runner.py
+    подмена: HARNESS_PRE_COMMIT_RUNNER
+    мутация:
+    - 's@^        return False$@        return True@'
+    - 's@return GREEN if code == 0 else RED@return GREEN@'
+    - 's@tree = git("write-tree")@tree = git("rev-parse", "HEAD^{tree}")@'
+    - 's@if done.returncode != 0:@if done.returncode not in (0, 11):@'
+    - 's@\[{"имя": STAGE, "потолок_с": ceiling}\]@[{"имя": STAGE, "потолок_с": ceiling}, {"имя": "выбор", "имена": [], "потолок_с": 1}]@'
+    мутация_случай:
+    - 'порог пуст: код 10, клиент не зван'
+    - 'красный: код 1 и вывод коробки'
+    - 'предмет: дерево индекса, родитель HEAD'
+    - 'предел runner: код 10 — коммит судится здесь'
+    - 'ступени: одна pre-commit с потолком'
+  scripts/test_pre_commit_runner.py#gate:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: python3 scripts/test_pre_commit_runner.py
+    подмена: HARNESS_PRE_COMMIT_GATE
+    мутация:
+    - 's@^RUNNER_JUDGED=0$@RUNNER_JUDGED=${RUNNER_JUDGED:-0}@'
+    - 's@\[\[ " \$RUNNER_HERE " != @[[ "" != @'
+    - 's@if \[ "\$RUNNER_JUDGED" = 1 \] && \[\[@if [ "$RUNNER_JUDGED" = 2 ] \&\& [[@'
+    мутация_случай:
+    - 'pre-commit-gate.sh --selftest-runner: код 0'
+    - 'pre-commit-gate.sh --selftest-runner: код 0'
+    - 'pre-commit-gate.sh --selftest-runner: код 0'
   scripts/test_heavy_slot.sh#pre-commit:
     механизм: scripts/pre-commit-gate.sh
     доказательство: bash scripts/test_heavy_slot.sh
