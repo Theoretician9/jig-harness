@@ -872,6 +872,19 @@ def heavy_orphan_age_from_take(tmp: Path) -> None:
           (False, 0, 1, 0), (lost(result), len(lost_events(s)), len(s.runs()), result.get("код")))
 
 
+def heavy_orphan_long_run(tmp: Path) -> None:
+    """А(сирота-долгий-заход). Подана 50 ч назад, заход шёл 25 ч и исполнитель умер, не
+    дописав итог. Поломка (sample-34 04.12): возраст сироты — от подачи или от взятия; заход
+    дольше предела закрывается «потеряна» с первой же попыткой, хотя попыток осталось две."""
+    s = Heavy(tmp / "б1д")
+    s.set(rc=0)
+    s.seed(s.request("з1", с=time.time() - 50 * HOUR, взята=time.time() - 25 * HOUR, заход=dead_pid()))
+    s.serve()
+    result = s.result("з1") or {}
+    check("А(сирота-долгий-заход) сирота 25-часового захода не «потеряна», heavy.lost нет, заход дан снова, итог 0",
+          (False, 0, 1, 0), (lost(result), len(lost_events(s)), len(s.runs()), result.get("код")))
+
+
 def heavy_age_after_long_first(tmp: Path) -> None:
     """А(возраст-за-долгим). Вторая заявка ждёт за первой, шедшей «25 ч». Поломка: точка
     отсчёта возраста — подача, без конца чужого захода."""
@@ -988,6 +1001,7 @@ HEAVY_PROBES = (("А тревога при занятом исполнителе
                 ("А старая заявка", heavy_old_request), ("А история", heavy_history_step),
                 ("А выключатель", heavy_switch_off), ("А пустая команда", heavy_empty_command),
                 ("А возраст за 75", heavy_busy_is_not_a_run), ("А возраст сироты", heavy_orphan_age_from_take),
+                ("А сирота долгого захода", heavy_orphan_long_run),
                 ("А возраст за долгим", heavy_age_after_long_first),
                 ("А итог до wait", heavy_result_survives_executor_death), ("А поля потери", heavy_lost_event_fields),
                 ("А взята и 75", heavy_busy_after_take_is_lost), ("А круг с ходом", heavy_progress_rounds_bounded),

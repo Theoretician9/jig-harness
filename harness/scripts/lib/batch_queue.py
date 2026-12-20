@@ -201,10 +201,13 @@ def _close(state: dict, signs: list[str], code: int, lines: list[str]) -> None:
 
 def _give_back(request: dict, attempt: bool, pause: float) -> None:
     request["заход"] = None
-    # След захода остаётся: возраст сироты считается от взятия, а не от подачи. Возврат
-    # без попытки (75) точку не двигает: заявка за вечно занятым срезом теряется.
+    # След захода остаётся: возраст сироты считается от возврата (последний признак жизни
+    # захода), а не от подачи или взятия — заход дольше предела возраста иначе теряется с
+    # первой попыткой. Возврат без попытки (75) точку не двигает: заявка за вечно занятым
+    # срезом теряется; возвраты с попыткой ограничены счётчиком «попыток».
     if attempt:
         request["взята_прежде"] = request["взята"] or request.get("взята_прежде")
+        request["вернулась"] = time.time()
     request["взята"] = None
     request["не_раньше"] = time.time() + pause
     request["попыток"] += 1 if attempt else 0
@@ -235,13 +238,13 @@ def _read_run_result(place: Path) -> dict:
 
 
 def _lost_reason(request: dict, conf: dict, now: float, last_run_end: float) -> str | None:
-    """Возраст — от последнего движения: подачи, взятия сиротой или конца чужого захода.
+    """Возраст — от последнего движения: подачи, возврата с попыткой или конца чужого захода.
     Ожидание за чужой работой не заброшенность; очередь, что не движется, всё же ловится."""
     if request["попыток"] >= int(conf["попыток"]):
         return f"{request['попыток']} попыток без итога"
     if request.get("ходов", 0) >= PROGRESS_ROUNDS:
         return f"{request['ходов']} заходов с ходом без итога"
-    since = max(request["с"], request.get("взята_прежде") or 0, last_run_end)
+    since = max(request["с"], request.get("вернулась") or request.get("взята_прежде") or 0, last_run_end)
     if now - since > float(conf["предел_возраста_ч"]) * 3600:
         return f"возраст больше {conf['предел_возраста_ч']} ч"
     return None

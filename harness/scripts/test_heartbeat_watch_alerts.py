@@ -347,6 +347,43 @@ def case_failing_last_run(tmp: Path) -> None:
     check("S4·сводка: МЁРТВЫХ 3, живых 5", "живых 5, МЁРТВЫХ 3" in out, said)
 
 
+def case_shipped_legal_codes(tmp: Path) -> None:
+    """S6: общие законные коды — из ПОСТАВЛЯЕМОЙ библиотеки, не из выдумки стенда.
+    Лимит подписки (77) и пауза (78) — не падение; код 1 без записи — падение."""
+    print("— S6: поставляемая библиотека: 77 (лимит подписки) и 78 — не падение —")
+    shipped = next((p for p in (ROOT / "harness" / "config" / "process-library.json",
+                                ROOT / "config" / "process-library.json") if p.is_file()), None)
+    check("S6·поставляемая библиотека найдена", shipped is not None, str(ROOT))
+    if shipped is None:
+        return
+    stand = tmp / "s6"
+    stand.mkdir()
+    tree = build_tree(stand, door_code=1)
+    log_dir, hb = stand / "log", stand / "hb"
+    log_dir.mkdir()
+    hb.mkdir()
+    passport(stand / "install.conf", tree, log_dir, hb)
+    names = ("limited", "paused", "crashy")
+    (stand / "harness.conf").write_text(f'HEARTBEAT_PERIODS="{" ".join(n + ":10" for n in names)}"\n',
+                                        encoding="utf-8")
+    for name in (".install-stamp", *names):
+        (hb / name).touch()
+    (log_dir / "process-runs.jsonl").write_text("".join(
+        json.dumps({"event": "process.end", "data": {"id": ident, "pid": 1, "rc": rc}}) + "\n"
+        for ident, rc in (("limited", 77), ("paused", 78), ("crashy", 1))), encoding="utf-8")
+    env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
+                             "HARNESS_CONF": str(stand / "harness.conf"), "HEARTBEAT_DRY_SEND": "1",
+                             "HARNESS_PROCESS_LIBRARY_JSON": str(shipped)}
+    rc, out = run(["bash", str(tree / "harness" / "demons" / "heartbeat-watch.sh")], env)
+    said = f"rc={rc}; вывод: {out[-900:]}"
+
+    def falls(name: str) -> bool:
+        return any(line.startswith(f"• {name} — ПАДАЕТ") for line in out.splitlines())
+    check("S6·crashy (rc=1) — падающий: условие стенда создано", falls("crashy"), said)
+    check("S6·limited (rc=77, лимит подписки) не падающий", not falls("limited"), said)
+    check("S6·paused (rc=78) не падающий", not falls("paused"), said)
+
+
 def case_door_codes(tmp: Path) -> None:
     """S5: вложением сводка уходит только при отказе ПРАВИЛ (код 4), не при сбое связи (1).
 
@@ -389,7 +426,8 @@ def main() -> int:
         os.chmod(tmp, 0o700)
         tmp_path = Path(tmp).resolve()
         for case in (case_selftest_stays_in_stand, case_resolve_names_outside_table,
-                     case_threshold_multiplier, case_failing_last_run, case_door_codes):
+                     case_threshold_multiplier, case_failing_last_run, case_shipped_legal_codes,
+                     case_door_codes):
             try:
                 case(tmp_path)
             except Exception as exc:  # noqa: BLE001 — упавший стенд — неудача пробы, а не зелёный
