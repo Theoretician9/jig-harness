@@ -2077,7 +2077,7 @@ def case_root_part() -> None:
         "harness-panel.service", "harness-sentinel.timer", "harness-dispatcher.service")
 
     def root_stand(rights=True, agent_rules=True, logrotate=True,
-                   readonly_file=True, units_file=True, skip_unit=None) -> Path:
+                   readonly_file=True, units_file=True, skip_unit=None, needrestart=True) -> Path:
         etc = Path(tempfile.mkdtemp(prefix="proba-update-root-"))
         (etc / "harness").mkdir()
         (etc / "logrotate.d").mkdir()
@@ -2105,6 +2105,9 @@ def case_root_part() -> None:
             (etc / "harness" / "sudo-rights.txt").write_text(text, encoding="utf-8")
         if logrotate:
             (etc / "logrotate.d" / "harness").write_text("/var/log/harness/*.log {}\n", encoding="utf-8")
+        if needrestart:
+            (etc / "needrestart" / "conf.d").mkdir(parents=True)
+            (etc / "needrestart" / "conf.d" / "harness.conf").write_text("$nrconf{override_rc}{qr(^harness-.*\\.service$)} = 0;\n", encoding="utf-8")
         return etc
 
     def case_root_gaps():
@@ -2121,7 +2124,10 @@ def case_root_part() -> None:
         for name, stand, needle in (
                 ("нет копии прав", root_stand(rights=False), "sudo-rights.txt"),
                 ("нет правил агента", root_stand(agent_rules=False), "sudoers.d/harness-agent-"),
-                ("нет logrotate", root_stand(logrotate=False), "logrotate.d/harness")):
+                ("нет logrotate", root_stand(logrotate=False), "logrotate.d/harness"),
+                # sample-34: исключение needrestart ставит только установщик; копия без него теряла смену
+                # на каждом unattended-upgrade, а обновление молчало.
+                ("нет исключения needrestart", root_stand(needrestart=False), "needrestart/conf.d/harness.conf")):
             gaps = обновление.root_part_gaps(etc=stand, enabled=lambda unit: True)
             if len(gaps) != 1 or needle not in gaps[0]:
                 troubles.append(f"{name}: ждали один пробел с «{needle}», вышло {gaps!r}")
@@ -2232,8 +2238,11 @@ def case_root_part() -> None:
                        if слово in р["сказано"]]
     if (р["итог"].get("поставлено") is True and not сказано_о_корне
             and р["итог"].get("довезти") == команда
-            and len(отчёты) == 1 and "нет /etc/logrotate.d/harness" in отчёты[0].split("## Сказано владельцу")[0]):
-        путь_ок("R3 root-часть не доехала: владельцу ни строки, пробел — в отчёте установки строителю")
+            and len(отчёты) == 1 and "нет /etc/logrotate.d/harness" in отчёты[0].split("## Сказано владельцу")[0]
+            # Поле — из разобранного YAML: длинную команду safe_dump переносит на строки.
+            and (обновление.yaml.safe_load(отчёты[0].split("```yaml\n")[1].split("```")[0])
+                 .get("root-акт хозяина") == команда)):
+        путь_ок("R3 root-часть не доехала: владельцу ни строки, пробел и root-акт --resume — в отчёте установки строителю")
     else:
         путь_плохо(f"R3 root-часть не доехала: владельцу о ней {сказано_о_корне} · отчётов {len(отчёты)} · "
                    f"{р['итог'].get('довезти')!r} · {р['сказано'][-300:]!r}")

@@ -34,6 +34,7 @@ sys.path.insert(0, str(HERE))
 import yaml  # noqa: E402
 import channel_kinds  # noqa: E402
 import config  # noqa: E402
+import copy_layer  # noqa: E402
 import events  # noqa: E402
 
 WINDOW_H = 24
@@ -188,7 +189,7 @@ def load_tables():
     try:
         kinds = channel_kinds.load()
         signs = [w.lower() for w in channel_kinds.alarm_signs(kinds)]
-        senders = yaml.safe_load(Path(senders_path()).read_text(encoding="utf-8")) or {}
+        senders = copy_layer.load_registry("owner-senders", senders_path())
     except (ValueError, OSError, yaml.YAMLError) as exc:
         raise DataUnreadable(str(exc)) from exc
     return kinds, signs, card_keys(senders)

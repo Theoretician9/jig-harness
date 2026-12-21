@@ -1106,6 +1106,8 @@ $AGENT_USER ALL=(root) NOPASSWD: $checks_rules
 $AGENT_USER ALL=(root) NOPASSWD: /usr/local/sbin/harness-run-in-checks *
 $AGENT_USER ALL=(root) NOPASSWD: /usr/local/lib/harness/self-seal
 $AGENT_USER ALL=(root) NOPASSWD: /usr/local/lib/harness/tmp-sweep-holders --держатели
+Defaults!/usr/local/lib/harness/read-root-logs env_reset
+$AGENT_USER ALL=(root) NOPASSWD: /usr/local/lib/harness/read-root-logs *
 EOF
   # Печать эталона личности: root-скрипт ставится root-владельцем, чтобы агент не мог
   # подменить то, что зовёт sudo. Правило sudoers выше — без доводов и без env_keep.
@@ -1114,6 +1116,10 @@ EOF
   делай "install -d -o root -g root -m 0755 /usr/local/lib/harness"
   делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/self-seal.sh' /usr/local/lib/harness/self-seal"
   делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/tmp-sweep.py' /usr/local/lib/harness/tmp-sweep-holders"
+  # Журналы root:adm (auth.log, nginx, fail2ban) — дверью со своим списком, а не группой adm:
+  # группа открыла бы агенту все журналы машины. Звёздочка правила безопасна: довод дверь
+  # сверяет со списком, путь и команду из него не берёт (sample-34 security-visibility).
+  делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/read-root-logs.py' /usr/local/lib/harness/read-root-logs"
   # Журналы, которые прежняя установка завела root-ом (юнит с StandardOutput=append,
   # tee установщика), агенту закрыты: демон падает «Permission denied». Свой журнал
   # установки (install.log, 640) остаётся root-овым — в нём весь вывод установки.

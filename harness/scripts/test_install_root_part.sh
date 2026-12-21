@@ -255,6 +255,8 @@ def gaps(drop):
     etc = stand / drop.replace("/", "_")
     (etc / "harness").mkdir(parents=True); (etc / "logrotate.d").mkdir()
     (etc / "logrotate.d" / "harness").write_text("x\n", encoding="utf-8")
+    (etc / "needrestart" / "conf.d").mkdir(parents=True)
+    (etc / "needrestart" / "conf.d" / "harness.conf").write_text("x\n", encoding="utf-8")
     kept = "\n".join(line for line in agent_rules.splitlines() if not drop or drop not in line)
     (etc / "harness" / "sudo-rights.txt").write_text(
         "# файл: /etc/sudoers.d/50-agent\n" + kept + "\n"
@@ -262,14 +264,16 @@ def gaps(drop):
         f"# файл: /etc/sudoers.d/harness-agent-units\nagent ALL=(root) NOPASSWD: {units}\n" + panel, encoding="utf-8")
     return m.root_part_gaps(etc=etc, enabled=lambda unit: True)
 print("всё", gaps(""))
-for door in ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders"):
+for door in ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders",
+             "/usr/local/lib/harness/read-root-logs"):
     got = gaps(door)
     print("без", door, "назван" if len(got) == 1 and door in got[0] else f"не назван {got!r}")
 PY
 )
 grep -qx 'всё \[\]' <<<"$gaps_out" && ok "Г: все правила установщика на месте — сверка молчит" \
   || bad "Г: правила установщика на месте, а сверка называет пробелы: $(head -3 <<<"$gaps_out" | tr '\n' ';')"
-for door in /usr/local/sbin/harness-run-in-checks /usr/local/lib/harness/tmp-sweep-holders; do
+for door in /usr/local/sbin/harness-run-in-checks /usr/local/lib/harness/tmp-sweep-holders \
+            /usr/local/lib/harness/read-root-logs; do
   grep -qx "без $door назван" <<<"$gaps_out" \
     && ok "Г: нет правила на $door — сверка называет его" \
     || bad "Г: нет правила на $door — обновление молчит: $(grep "^без $door" <<<"$gaps_out")"

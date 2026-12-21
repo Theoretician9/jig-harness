@@ -147,6 +147,9 @@ def new_stand() -> Path:
 # Самотест publish.sh в стенде шёл 88–96 с при нагрузке 11 на 8 ядрах (13.12), а под нагрузкой
 # 40+ узкая стена 180 с рвала исправный прогон и гасила весь стенд путей. Предел растёт с нагрузкой.
 DOOR_SOLO_S = 180
+# Самотест двери — свой стенд с поездом случаев, не один зов: в воротах «публикация» шла
+# 1900–2900 с, и общий предел зова рвал бы исправный самотест. Предел — тоже страж зависания.
+SELFTEST_SOLO_S = 1800
 
 
 def stand_term(solo_s: float, load: float | None = None) -> int:
@@ -1074,7 +1077,7 @@ class PublishPathStand:
     def run(self, args: list[str], extra: dict | None = None) -> tuple[int, str]:
         done = subprocess.run(["bash", str(self.real / "scripts" / "publish.sh"), *args],
                               capture_output=True, text=True, env={**self.env(), **(extra or {})},
-                              timeout=stand_term(DOOR_SOLO_S),
+                              timeout=stand_term(SELFTEST_SOLO_S if "--selftest" in args else DOOR_SOLO_S),
                               cwd=str(self.root))
         return done.returncode, done.stdout + done.stderr
 
@@ -2201,6 +2204,34 @@ def case_stand_term() -> None:
            calm >= DOOR_SOLO_S and busy >= 5 * calm, f"спокойно {calm} с, под нагрузкой {busy} с")
 
 
+def case_selftest_term() -> None:
+    """Самотест publish.sh стенда путей получает свой предел, а не предел одного зова двери:
+    шпион subprocess.run читает timeout из доводов PublishPathStand.run, нагрузка подставлена нулём."""
+    seen: list[tuple[list[str], float | None]] = []
+    stand = type("SpyStand", (), {"real": Path("/nonexistent"), "root": Path("/nonexistent"),
+                                   "env": lambda self: {}})()
+    real_run, real_load = subprocess.run, os.getloadavg
+
+    def spy(command, *rest, **options):
+        seen.append(([str(w) for w in command], options.get("timeout")))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    subprocess.run, os.getloadavg = spy, lambda: (0.0, 0.0, 0.0)
+    try:
+        PublishPathStand.run(stand, ["--selftest"])
+        PublishPathStand.run(stand, ["--по-слову"])
+    finally:
+        subprocess.run, os.getloadavg = real_run, real_load
+    selftest_s = globals().get("SELFTEST_SOLO_S")
+    terms = {args[-1]: timeout for args, timeout in seen}
+    report("самотест publish.sh в стенде путей: timeout не меньше stand_term(SELFTEST_SOLO_S), "
+           "обычный зов двери — stand_term(DOOR_SOLO_S)",
+           len(seen) == 2 and selftest_s is not None and selftest_s > DOOR_SOLO_S
+           and terms.get("--selftest", 0) >= stand_term(selftest_s, 0.0)
+           and terms.get("--по-слову") == stand_term(DOOR_SOLO_S, 0.0),
+           f"SELFTEST_SOLO_S={selftest_s}, зовов {len(seen)}, пределы {terms}")
+
+
 def main() -> int:
     print(f"судья под пробой: {JUDGE_PATH}; layout-door: {LAYOUT_DOOR_PATH}", flush=True)
     sys.path.insert(0, str(LIB))
@@ -2221,6 +2252,7 @@ def main() -> int:
         case_p6_signatures(ow)
     case_userns()
     case_stand_term()
+    case_selftest_term()
     case_combat_untouched(before)
     bad = sum(1 for verdict, *_ in results if verdict == "ПЛОХО")
     skipped = [name for verdict, name, _ in results if verdict == "НЕ СУДИТСЯ"]

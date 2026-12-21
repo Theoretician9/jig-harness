@@ -22,6 +22,9 @@
 #   С-2  Пересозданная служба осталась без адреса в сети compose, а живость по порту хоста
 #        зелёная (sample-11). Контракт: release_services ставит RELEASE_OK=0 и
 #        называет сеть, если у пересозданной службы нет IP в сети, объявленной в compose.
+#   С10-C* Итог и откат (sample-11 10.12): строка итога укладывается в 16 КБ с id образов;
+#        «стек на прошлой версии» — только когда идущие контейнеры всех образов на id отката,
+#        иначе «откат частичный» и АВАРИЯ; упавшая STACK_ROLLBACK_CMD показывает вывод.
 #   Ш-*  Примеры шаблона harness.conf: curl живости с пределом, миграции не `compose exec`
 #        (старый контейнер), ключи живости и пересоздания — строками KEY="" в шаблоне.
 #
@@ -400,6 +403,89 @@ itog "да" "$(has "$OUT" "RELEASE_OK=1")" "С-6 служба без адрес�
 itog "да" "$(has "$(cat "$STAND/docker.log")" "network connect --alias app-video html_backend cont-app-video")" \
     "С-6 подключение идёт под именем службы (--alias app-video) в сеть html_backend"
 itog "да" "$(has "$OUT" "подключена к сети html_backend заново")" "С-6 подключение названо словами"
+
+# ── С10-C. итог выката и отчёт отката ────────────────────────────────────────
+# Улики sample-11 10.12: строка итога больше 16 КБ резалась писателем, и id образов отката
+# пропадали; отчёт печатал «стек на прошлой версии», когда вернулись 6 служб из 41; вывод
+# упавшей команды отката не был виден.
+echo "── С10-C1. 200 коммитов с кириллицей — строка итога целиком, id образов на месте ──"
+C1_REPO="$STAND/c1-repo"
+C1_LOG="$STAND/c1-log"
+mkdir -p "$C1_LOG"
+git init -q "$C1_REPO"
+C1_TREE=$(git -C "$C1_REPO" mktree </dev/null)
+C1_TIP=""
+C1_SUBJ="правка двери выката: длинная тема коммита кириллицей, чтобы байт было вдвое больше знаков"
+for i in $(seq 1 200); do
+    C1_TIP=$(git -C "$C1_REPO" -c user.email="proba@stend" -c user.name="проба" \
+        commit-tree "$C1_TREE" ${C1_TIP:+-p "$C1_TIP"} -m "$C1_SUBJ $i")
+done
+C1_IMAGES=$(for i in $(seq 1 41); do printf 'sample-11-sluzhba-%02d ' "$i"; done)
+C1_IDS=$(for i in $(seq 1 41); do printf 'sha256:%064d ' "$i"; done)
+lib_run "source '$COPY/lib/events.sh'; source '$COPY/lib/door_stages.sh'; PRODUCT_TREE='$C1_REPO'; \
+    DEPLOY_SHA='$C1_TIP'; TAG=deploy-c1; IMAGE_IDS='$C1_IDS'; record_result error 'ВЫКАТ ПРОВАЛЕН: проба C1'" \
+    HARNESS_LOG_DIR="$C1_LOG" STACK_IMAGES="$C1_IMAGES"
+C1_VERDICT=$(python3 -I - "$C1_LOG/deploy-results.jsonl" <<'PY'
+import json, sys
+line = open(sys.argv[1], "rb").read().splitlines()[-1]
+data = json.loads(line).get("data", {})
+commits = data.get("коммиты") or []
+print("байт", len(line) + 1 <= 16384,
+      "тег", data.get("тег") == "deploy-c1",
+      "id", len(data.get("sha256") or []) == 41,
+      "ещё", bool(commits) and commits[-1].startswith("и ещё "))
+PY
+)
+itog "байт True тег True id True ещё True" "$C1_VERDICT" "С10-C1 строка итога ≤ 16384 байт: тег, 41 id образа и «и ещё N» на месте"
+
+echo "── С10-C2. откат сверяется с идущими контейнерами по id образа ──"
+# Свой docker стенда отката: образы — «ссылка id» в $ROLL_DIR/images, идущие контейнеры
+# проекта — «контейнер образ-из-compose id» в $ROLL_DIR/containers.
+FAKEBIN_ROLL="$STAND/bin-roll"
+ROLL_DIR="$STAND/roll"
+mkdir -p "$FAKEBIN_ROLL" "$ROLL_DIR"
+cat > "$FAKEBIN_ROLL/docker" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${DOCKER_JOURNAL:-/dev/null}"
+case "$*" in
+    compose*" ps -q"*) awk '{ print $1 }' "$ROLL_DIR/containers" ;;
+    "inspect --format {{.Config.Image}} {{.Image}} "*)
+        awk -v c="${*: -1}" '$1 == c { print $2, $3 }' "$ROLL_DIR/containers" ;;
+    "image inspect --format {{.Id}} "*)
+        id=$(awk -v r="${*: -1}" '$1 == r { print $2 }' "$ROLL_DIR/images")
+        [ -n "$id" ] || exit 1
+        printf '%s\n' "$id" ;;
+esac
+exit 0
+SH
+chmod +x "$FAKEBIN_ROLL/docker"
+roll_run() {  # $1 — строки контейнеров; откат шёл на sha256:staryj-api и sha256:staryj-web
+    printf 'proba-api:latest sha256:staryj-api\nproba-web:latest sha256:staryj-web\n' > "$ROLL_DIR/images"
+    printf '%s\n' "$1" > "$ROLL_DIR/containers"
+    lib_run 'RELEASE_OK=0; rollback_flow' PATH="$FAKEBIN_ROLL:$FAKEBIN:$PATH" ROLL_DIR="$ROLL_DIR" \
+        STACK_IMAGES="proba-api proba-web" STACK_HEALTH_CMD=true STACK_UP_CMD=""
+}
+roll_run "c-api proba-api:latest sha256:staryj-api
+c-web proba-web:latest sha256:staryj-web"
+itog "да" "$(has "$OUT" "стек на прошлой версии deploy-proshlyj")" "С10-C2 оба образа вернулись — «стек на прошлой версии»"
+itog "нет" "$(has "$OUT" "АВАРИЯ")" "С10-C2 полный откат не назван аварией"
+# Ретег на тот же тег: контейнер web назван «proba-web:latest», а идёт на новом образе.
+roll_run "c-api proba-api:latest sha256:staryj-api
+c-web proba-web:latest sha256:novyj-web"
+itog "да" "$(has "$OUT" "откат частичный: 1 из 2")" "С10-C2 web на новом образе — «откат частичный: 1 из 2»"
+itog "да" "$(has "$OUT" "не вернулись: proba-web")" "С10-C2 частичный откат называет proba-web"
+itog "да" "$(has "$OUT" "ИТОГ error: АВАРИЯ")" "С10-C2 частичный откат — итог АВАРИЯ"
+itog "нет" "$(has "$OUT" "стек на прошлой версии")" "С10-C2 частичный откат не назван «стек на прошлой версии»"
+
+echo "── С10-C2б. образ без идущего контейнера вне счёта ──"
+roll_run "c-api proba-api:latest sha256:staryj-api"
+itog "да" "$(has "$OUT" "стек на прошлой версии deploy-proshlyj")" "С10-C2б web без контейнера (разовая служба) — «стек на прошлой версии»"
+itog "нет" "$(has "$OUT" "АВАРИЯ")" "С10-C2б образ без контейнера не делает откат аварией"
+
+echo "── С10-C3. упавшая команда отката показывает свой вывод ──"
+# Слово вывода собирается командой: эхо самой команды в строке двери его не содержит.
+lib_run 'rollback_by_product_cmd' STACK_ROLLBACK_CMD="printf 'boom-%s\n' otkata; exit 3"
+itog "да" "$(has "$OUT" "boom-otkata")" "С10-C3 вывод упавшей STACK_ROLLBACK_CMD в выводе двери"
 
 # ── план выката: сверки списков служб ────────────────────────────────────────
 cat > "$STAND/install.conf" <<CONF

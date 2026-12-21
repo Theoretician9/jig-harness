@@ -91,6 +91,12 @@ class Unavailable(Exception):
     """Причина, по которой прогон уходит локально."""
 
 
+class ForeignVersion(Exception):
+    """Версии, которую велено отправить, нет там, откуда клиент её шлёт: ошибка вызывающего (ход поезда
+    в самотесте на двери машины с sha своего двора), а не недоступность runner. Runner не зовётся, и
+    fallback в журнал runner не пишется: журнал мерит, сколько работы ушло с runner, а не ошибки вызова."""
+
+
 class StaleEntry(Unavailable):
     """Вход runner старше master: чинит только установка от root, сам он не обновится."""
 
@@ -364,7 +370,16 @@ def package_head(d: Door, sha: str = "") -> str:
     пакет, не коммитя): отказ по грязи не пускал бы на runner почти никогда."""
     if not (d.package / ".git").exists():
         raise Unavailable(f"пакет не найден: {d.package}")
+    require_commits(d.package, {"пакет": sha})
     return git_out(d.package, "rev-parse", "--verify", f"{sha or 'HEAD'}^{{commit}}")
+
+
+def require_commits(repo: Path, shas: dict[str, str]) -> None:
+    """Каждый названный sha — коммит в repo, откуда его отправят; пустой — снимок или HEAD, они здесь."""
+    for name, sha in shas.items():
+        if sha and subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{sha}^{{commit}}"],
+                                  capture_output=True, env=clean_git_env()).returncode:
+            raise ForeignVersion(f"{name} {sha[:12]} нет в {repo}")
 
 
 def push_refs(d: Door, repo: Path, name: str, refs: dict[str, str]) -> None:
@@ -378,8 +393,10 @@ def push_refs(d: Door, repo: Path, name: str, refs: dict[str, str]) -> None:
     except subprocess.TimeoutExpired:
         raise Unavailable(f"отправка версии в {name}: не уложилась в {PUSH_TIMEOUT_SEC} с") from None
     if done.returncode:
-        last = (done.stderr.strip().splitlines() or ["?"])[-1][:200]
-        raise Unavailable(f"отправка версии в {name}: код {done.returncode}: {last}")
+        # Последняя строка git push — всегда «failed to push some refs»: причина (какая ссылка,
+        # чем отказано) — в строках выше, без них fallback в журнале runner немой.
+        why = " | ".join(line.strip() for line in done.stderr.strip().splitlines()) or "?"
+        raise Unavailable(f"отправка версии в {name}: код {done.returncode}: {why[:600]}")
 
 
 def new_run_id() -> str:
@@ -643,9 +660,11 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     late_stages — ступени, которых пока нет (тень): версии уходят раньше, ступени берутся перед
     заданием; пустые — отправлять нечего, None. extras(run_id) — свои ссылки прогона (вид «типовая»)."""
     tree = req.tree or d.project
+    # Версии сверяются до «готов»: чужой sha не должен стоить ssh на runner и события fallback.
+    require_commits(tree, {"основа": req.base_commit, "предмет": req.subject, "база": req.range_base})
+    package_sha = package_head(d, req.package)
     master = master_entry(d.project)
     answer = ready(d, master)
-    package_sha = package_head(d, req.package)
     subject = req.subject
     if not subject:
         subject = take_snapshot(tree)
@@ -755,6 +774,9 @@ def with_door(action) -> int:
     try:
         cancel_orphans(d)
         return action(d)
+    except ForeignVersion as why:
+        print(f"runner не звался: {why} — прогон локально", file=sys.stderr)
+        return UNAVAILABLE
     except (Unavailable, OSError) as why:
         return fallback(str(why))
 

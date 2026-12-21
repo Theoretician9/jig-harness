@@ -6,7 +6,12 @@
 правило безопасности — отдельный случай scripts/test_docker_sweep.py.
 Не вызываются никогда: system/volume/image/container prune, rm и rmi с -f/-v,
 builder prune — они не различают своё и чужое (кэш сборки общий на машину и хозяина не
-имеет, поэтому класса «кэш сборки» нет).
+имеет, поэтому класса «кэш сборки» нет). Тома снимаются только под отдельным выключателем,
+включать его — решение владельца.
+Опись — `image ls` и `volume ls`, а не `system df -v`: на 230 томах -v считает размер каждого
+тома и не укладывается в предел. `system df` без -v даёт только сводку места для журнала.
+Образ цел, если он среди --хранить-версий новейших своего репозитория, под контейнером
+или в записи «был живым» выката (deploy-live.json); запись нечитаема — образы не снимаются.
 """
 import fcntl
 import json
@@ -18,6 +23,10 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import config  # noqa: E402
 
 HOUR = 3600
 DAY = 86400
@@ -31,6 +40,14 @@ ANONYMOUS_LABEL = "com.docker.volume.anonymous"
 COMPOSE_PROJECT = "com.docker.compose.project"
 UNITS = {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9, "TB": 10**12}
 CLASSES = ("контейнеры", "образы", "тома")
+# Сколько новейших версий своего репозитория остаётся при любом возрасте: текущая и два шага
+# отката — столько же, сколько рекомендовано STACK_KEEP_RELEASE_TAGS.
+KEEP_VERSIONS = 3
+# Предел одного вызова docker, с: опрос, который не уложился, пишется строкой, а не молчит.
+DOCKER_LIMIT_S = 120.0
+LIVE_NAME = "deploy-live.json"
+DF_KINDS = {"Images": "образы", "Containers": "контейнеры", "Local Volumes": "тома",
+            "Build Cache": "кэш сборки"}
 MODES = {"--ночь": "ночь", "--давление": "давление"}
 
 
@@ -76,6 +93,8 @@ class Config:
     protect: re.Pattern | None
     own: re.Pattern | None
     volumes_on: bool
+    keep_versions: int
+    limit: float
 
 
 @dataclass
@@ -103,31 +122,114 @@ class DockerDown(Exception):
     pass
 
 
-def docker(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=300)
+class LiveUnknown(Exception):
+    """Запись «был живым» есть, но не прочитана: какой образ живой — неизвестно."""
 
 
-def docker_json(*args: str):
-    result = docker(*args)
+def bare(ident: str) -> str:
+    return ident.removeprefix("sha256:")
+
+
+def docker(limit: float, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=limit)
+
+
+def docker_out(limit: float, *args: str) -> str:
+    result = docker(limit, *args)
     if result.returncode:
         raise DockerDown((result.stderr.strip().splitlines() or ["код %d" % result.returncode])[0])
-    return json.loads(result.stdout)
+    return result.stdout
+
+
+def docker_json(limit: float, *args: str):
+    return json.loads(docker_out(limit, *args))
+
+
+def docker_lines(limit: float, *args: str) -> list:
+    return [json.loads(line) for line in docker_out(limit, *args).splitlines() if line.strip()]
+
+
+def space_summary(limit: float) -> str:
+    try:
+        result = docker(limit, "system", "df", "--format", "{{json .}}")
+    except subprocess.TimeoutExpired:
+        return f"docker: system df не уложился в {limit:g} с — сводки места нет, уборка идёт по описи образов"
+    if result.returncode:
+        return f"docker: system df отказал: {(result.stderr.strip().splitlines() or ['код %d' % result.returncode])[0]}"
+    parts = []
+    for line in result.stdout.splitlines():
+        if line.strip():
+            row = json.loads(line)
+            parts.append(f"{DF_KINDS.get(row['Type'], row['Type'])} {row['Size']} "
+                         f"(освобождаемо {row['Reclaimable']})")
+    return "docker: место: " + "; ".join(parts)
+
+
+def settings() -> dict:
+    """harness.conf (окружение старше файла) поверх паспорта установки — как у disk-report.py."""
+    return {**config.конфиг(config.путь_harness_conf()), **config.конфиг()}
+
+
+def default_own(values: dict) -> str:
+    # Свои по умолчанию — образы выката копии: точное имя репозитория, без префиксного совпадения.
+    names = values.get("STACK_IMAGES", "").split()
+    return "^(" + "|".join(re.escape(n) for n in names) + ")$" if names else ""
+
+
+def live_image_ids(path: str) -> set:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError as exc:
+        raise LiveUnknown(f"{path}: {exc.strerror}")
+    try:
+        return {bare(i) for i in json.loads(text)["образы"].values()}
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise LiveUnknown(f"{path}: {type(exc).__name__}")
+
+
+def live_path(argv: list) -> str:
+    if "--живые" in argv:
+        return arg_value(argv, "--живые", "")
+    try:
+        return config.agent_state_path(LIVE_NAME)
+    except PermissionError as exc:
+        raise LiveUnknown(str(exc))
 
 
 # --- отбор ----------------------------------------------------------------------
 
-def image_items(inventory: dict, cfg: Config, hours: float, first_seen: dict) -> list:
+def newest_versions(image_rows: list, cfg: Config) -> set:
+    """id новейших по сборке cfg.keep_versions образов каждого своего репозитория."""
+    by_repo: dict = {}
+    for row in image_rows:
+        if row["Repository"] != "<none>" and is_own(cfg, row["Repository"], {}):
+            by_repo.setdefault(row["Repository"], {})[row["ID"]] = parse_image_time(row["CreatedAt"])
+    kept = set()
+    for built in by_repo.values():
+        kept.update(sorted(built, key=built.get, reverse=True)[:cfg.keep_versions])
+    return kept
+
+
+def in_use(rows: list) -> bool:
+    # `image ls` печатает Containers «N/A»: число есть только у `system df -v`, поэтому
+    # занятость судит ещё и ссылка контейнера (held_ids у image_items).
+    return any((r.get("Containers") or "0").isdigit() and int(r["Containers"]) for r in rows)
+
+
+def image_items(image_rows: list, cfg: Config, hours: float, first_seen: dict, held_ids: set) -> list:
+    """held_ids — id (без sha256:) образов под контейнером и из записи «был живым»."""
     groups: dict = {}
-    for row in inventory.get("Images", []):
+    for row in image_rows:
         groups.setdefault(row["ID"], []).append(row)
+    newest = newest_versions(image_rows, cfg)
     items = []
     for ident, rows in groups.items():
         # Висячий образ без имени и чужой репозиторий не свои: демон docker общий для проектов машины.
         refs = [f"{r['Repository']}:{r['Tag']}" for r in rows
                 if r["Repository"] != "<none>" and r["Tag"] != "<none>" and is_own(cfg, r["Repository"], {})]
-        if not refs:
-            continue
-        if any(int(r.get("Containers") or 0) for r in rows):
+        if not refs or ident in newest or bare(ident) in held_ids or in_use(rows):
             continue
         if any(r["Tag"] in PROTECTED_TAGS or ROLLBACK_TAG.match(r["Tag"]) for r in rows):
             continue
@@ -144,12 +246,13 @@ def image_items(inventory: dict, cfg: Config, hours: float, first_seen: dict) ->
     return items
 
 
-def inspect_containers() -> list:
-    result = docker("ps", "-a", "-q", "--no-trunc")
-    if result.returncode:
-        raise DockerDown((result.stderr.strip().splitlines() or ["ps -a"])[0])
-    ids = result.stdout.split()
-    return docker_json("inspect", *ids) if ids else []
+def inspect_containers(limit: float) -> list:
+    ids = docker_out(limit, "ps", "-a", "-q", "--no-trunc").split()
+    return docker_json(limit, "inspect", *ids) if ids else []
+
+
+def used_image_ids(rows: list) -> set:
+    return {bare(r["Image"]) for r in rows if r.get("Image")}
 
 
 def attached_volumes(row: dict) -> list:
@@ -183,14 +286,15 @@ def own_attached(cfg: Config, rows: list) -> set:
             for v in attached_volumes(r)}
 
 
-def volume_candidates(inventory: dict, cfg: Config, own_volumes: set) -> list:
-    rows = [v for v in inventory.get("Volumes", [])
-            if int(v.get("Links") or 0) == 0 and v["Name"] in own_volumes
+def volume_candidates(dangling: list, cfg: Config, own_volumes: set) -> list:
+    """dangling — `volume ls --filter dangling=true`: тома без единой ссылки контейнера."""
+    rows = [v for v in dangling
+            if v["Name"] in own_volumes
             and (ANONYMOUS_LABEL in (v.get("Labels") or "")) and not protected(cfg, v["Name"])]
     if not rows:
         return []
     created = {v["Name"]: parse_iso_time(v["CreatedAt"])
-               for v in docker_json("volume", "inspect", *[r["Name"] for r in rows])}
+               for v in docker_json(cfg.limit, "volume", "inspect", *[r["Name"] for r in rows])}
     return [Item("тома", r["Name"], to_bytes(r.get("Size") or ""), "безымянный без ссылок, старше срока",
                  ["volume", "rm", r["Name"]])
             for r in rows if r["Name"] in created and cfg.now - created[r["Name"]] >= cfg.volume_days * DAY]
@@ -233,11 +337,11 @@ def journal_row(journal, item: Item, now: float, action: str) -> None:
     journal.flush()
 
 
-def execute(items: list, journal, now: float) -> list:
+def execute(items: list, journal, now: float, limit: float) -> list:
     done = []
     for item in items:
         try:
-            result = docker(*item.argv)
+            result = docker(limit, *item.argv)
         except subprocess.TimeoutExpired:
             journal_row(journal, item, now, "отказ: предел времени")
             continue
@@ -304,9 +408,14 @@ def sweep(argv: list) -> int:
         say("docker: боевой ход выключен (DOCKER_SWEEP_ENABLED=0), ничего не убрано")
         return 2
     own = arg_value(argv, "--свои", "")
+    if not own:
+        own = default_own(settings())
+        if own:
+            say(f"docker: список своих пуст — свои по STACK_IMAGES: {own}")
     if not dry and not own:
         # Пустой список своих значил бы «снимай всё чужое»: отказ до первого вызова docker.
-        say("docker: не задан список своих (DOCKER_SWEEP_OWN) — боевой ход отказан, ничего не убрано")
+        say("docker: не задан список своих (DOCKER_SWEEP_OWN, пуст и STACK_IMAGES) — боевой ход отказан, "
+            "ничего не убрано")
         return 2
     if shutil.which("docker") is None:
         say("docker не установлен — уборка пропущена")
@@ -321,7 +430,9 @@ def sweep(argv: list) -> int:
         volume_days=arg_value(argv, "--тома-дней", 14.0),
         protect=re.compile(protect) if protect else None,
         own=re.compile(own) if own else None,
-        volumes_on="--тома" in argv)
+        volumes_on="--тома" in argv,
+        keep_versions=arg_value(argv, "--хранить-версий", KEEP_VERSIONS),
+        limit=arg_value(argv, "--предел-с", DOCKER_LIMIT_S))
     image_hours = arg_value(argv, "--образы-давление-ч", 48.0) if mode == "давление" else cfg.image_hours
     journal_path = arg_value(argv, "--журнал", "docker-sweep.jsonl")
     marks_path = arg_value(argv, "--метки", "docker-sweep-marks.json")
@@ -342,22 +453,35 @@ def sweep(argv: list) -> int:
     plan: dict = {k: [] for k in CLASSES}
     history = read_history(history_path)
     try:
-        inventory = docker_json("system", "df", "-v", "--format", "{{json .}}")
-        rows = inspect_containers()
+        live_ids = live_image_ids(live_path(argv))
+    except LiveUnknown as exc:
+        say(f"docker: запись «был живым» не прочитана ({exc}) — образы не убираются")
+        live_ids = None
+    say(space_summary(cfg.limit))
+    try:
+        image_rows = docker_lines(cfg.limit, "image", "ls", "--no-trunc", "--format", "{{json .}}")
+        rows = inspect_containers(cfg.limit)
         # Первая встреча пишется на каждом боевом ходе независимо от порогов: иначе
         # история копится только когда образ уже подходит под снятие.
-        ids = {r["ID"] for r in inventory.get("Images", [])}
-        history["образы"] = {i: history["образы"].get(i, cfg.now) for i in ids}
+        history["образы"] = {r["ID"]: history["образы"].get(r["ID"], cfg.now) for r in image_rows}
         first_seen = dict(history["образы"])
         plan["контейнеры"] = container_items(cfg, rows)
-        plan["образы"] = image_items(inventory, cfg, image_hours, first_seen)
+        if live_ids is not None:
+            plan["образы"] = image_items(image_rows, cfg, image_hours, first_seen,
+                                         used_image_ids(rows) | live_ids)
+        candidates = []
         if cfg.volumes_on:
-            present = {v["Name"] for v in inventory.get("Volumes", [])}
+            present = {v["Name"] for v in docker_lines(cfg.limit, "volume", "ls", "--format", "{{json .}}")}
             history["тома_свои"] = sorted((set(history["тома_свои"]) | own_attached(cfg, rows)) & present)
-        candidates = volume_candidates(inventory, cfg, set(history["тома_свои"])) if cfg.volumes_on else []
+            dangling = docker_lines(cfg.limit, "volume", "ls", "--filter", "dangling=true",
+                                    "--format", "{{json .}}")
+            candidates = volume_candidates(dangling, cfg, set(history["тома_свои"]))
         kept, ripe = mature_volumes(candidates, read_marks(marks_path), cfg.now)
         plan["тома"] = ripe
-    except (DockerDown, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        say(f"docker: {' '.join(exc.cmd[1:3])} не уложился в {cfg.limit:g} с — уборка не выполнена")
+        return 0
+    except (DockerDown, ValueError, KeyError) as exc:
         say(f"docker не отвечает или ответил непонятно: {exc} — уборка пропущена")
         return 0
 
@@ -368,7 +492,7 @@ def sweep(argv: list) -> int:
     done: dict = {k: [] for k in CLASSES}
     with open_journal(journal_path) as journal:
         for klass in CLASSES:
-            done[klass] = execute(plan[klass], journal, cfg.now)
+            done[klass] = execute(plan[klass], journal, cfg.now, cfg.limit)
     write_marks(history_path, history)
     if cfg.volumes_on:
         gone = {i.ident for i in done["тома"]}

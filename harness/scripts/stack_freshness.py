@@ -43,6 +43,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402 — один читатель паспорта установки на весь харнес
+import copy_layer  # noqa: E402
 
 TIMEOUT_SEC = 20
 RESPONSE_LIMIT = 2 * 1024 * 1024      # nodejs.org 335 КБ, pypi 50 КБ; больше — не тот ответ
@@ -643,7 +644,7 @@ def fill_minor(value, minor):
 
 def load_registry(path):
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        data = copy_layer.load_registry("stack", path)
     except (OSError, yaml.YAMLError) as error:
         return Broken(f"реестр не прочитан: {error}")
     if not isinstance(data, dict) or not isinstance(data.get("части"), list):

@@ -369,7 +369,10 @@ def main() -> int:
         print(f"[отправители] нет данных {ДАННЫЕ.relative_to(КОРЕНЬ)} — "
               f"судить нечем", file=sys.stderr)
         return 2
-    данные = _данные(ДАННЫЕ)
+    # Свои заявки копия держит в слое: раскладка пакета перезаписывает файл данных.
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+    import copy_layer
+    данные = copy_layer.load_registry("owner-senders", ДАННЫЕ)
     if "--опись" in sys.argv:
         for строка in опись(КОРЕНЬ, данные):
             print(строка)

@@ -61,6 +61,10 @@ LANGUAGE_LEVEL = HERE / "language-level.py"
 STAND_PREFIX = "тревога-стенд-"
 STUB_NAMES = ("df", "docker", "npm", "pip", "uv", "pgrep", "sudo", "apt-get", "du", "journalctl")
 DELETE_STUBS = ("rm", "rmdir", "shred", "unlink", "truncate")
+# Приоритет описи: заглушки пишут вызов и исполняют хвост — видно, что du идёт под nice и ionice.
+PRIORITY_STUBS = ("nice", "ionice")
+# Занятое df стенда, КБ на процент: 86 % — 86 ГБ, больше суммы известных мест таблицы du.
+DF_USED_KB_PER_PCT = 1000000
 MAX_PCT = 85
 TRIGGER_PCT = 80
 REPEAT_H = 24
@@ -80,6 +84,8 @@ DU_TABLE = (
     (4300000, "/var/www/site-x"),
     (2900000, "/var/lib"),
     (2900000, "/var/lib/docker"),
+    (1500000, "/var/lib/docker/volumes"),
+    (400000, "/var/lib/docker/buildkit"),
     (1900000, "/var/log"),
     (1800000, "/var/log/journal"),
     (720000, "/var/cache"),
@@ -162,10 +168,12 @@ STUB_BODY = {
     "df": r'''p=$(cat "$S/pct")
 case "$*" in
   *pcent*) printf 'Use%%\n %s%%\n' "$p" ;;
-  *used*)  printf '     Used\n%s\n' "$((p * 1000))" ;;
+  *used*)  printf '     Used\n%s\n' "$((p * 1000000))" ;;
   *)       printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/dev/stand 100000 %s 0 %s%% /\n' "$((p * 1000))" "$p" ;;
 esac''',
-    "du": r'''cat "$S/du-table"''',
+    "du": r'''cat "$S/du-table"
+[ -e "$S/du-slow" ] && exec sleep 30
+exit 0''',
     "sudo": r'''if [ -e "$S/sudo-refuse" ]; then echo "sudo: a password is required" >&2; exit 1; fi
 while [ $# -gt 0 ]; do case "$1" in -u|-g) shift 2 ;; -*) shift ;; *) break ;; esac; done
 exec "$@"''',
@@ -178,7 +186,10 @@ exit 0''',
 esac
 exit 0''',
     "pgrep": "exit 1",
+    "nice": r'''while [ $# -gt 0 ]; do case "$1" in -n|-c) shift 2 ;; -*) shift ;; *) break ;; esac; done
+exec "$@"''',
 }
+STUB_BODY["ionice"] = STUB_BODY["nice"]
 
 
 def write_exec(path: Path, text: str) -> None:
@@ -206,7 +217,7 @@ def make_stand() -> Path:
                "#!/bin/bash\n"
                f"printf 'gates-snapshot\\t%s\\n' \"$*\" >> '{stand}/calls.log'\n"
                "echo 'снимки ворот: убрано 2, 5 МБ; осталось 1 (самый свежий — всегда)'\n")
-    for name in STUB_NAMES + DELETE_STUBS:
+    for name in STUB_NAMES + DELETE_STUBS + PRIORITY_STUBS:
         body = STUB_BODY.get(name, "exit 0")
         write_exec(stand / "bin" / name,
                    "#!/bin/bash\n"
@@ -587,9 +598,8 @@ def case_a7(stand: Path) -> None:
     PROBE.check("A7", f"нет имени записи /tmp «{SECRET_ENTRY}»", SECRET_ENTRY not in run.out + run.err, text)
     PROBE.check("A7", "процент и убранное: «86 %», «0,3 ГБ»",
                 re.search(r"86\s?%", text) is not None and "0,3 ГБ" in text, text)
-    lxd = gb_spellings(du_kb("/var/snap/lxd"))
-    PROBE.check("A7", f"опись: /var/snap/lxd с размером в ГБ ({' | '.join(sorted(lxd))})",
-                "/var/snap/lxd" in text and any(s in text for s in lxd) and "ГБ" in text, text)
+    PROBE.check("A7", "опись: «прочее» (df минус известные места) в ГБ, обхода / нет",
+                re.search(r"прочее[^,.\n]* \d+,\d ГБ", text) is not None and "/var/snap/lxd" not in text, text)
     PROBE.check("A7", "«ждёт/ждут» — что на слово владельца", re.search(r"жд[её]т|ждут", text, re.I) is not None, text)
     PROBE.check("A7", f"обещание повтора «{REPEAT_H} ч»", f"{REPEAT_H} ч" in text, text)
     guard = subprocess.run([sys.executable, "-B", str(CHANNEL_GUARD), "--текст", text],
@@ -615,10 +625,13 @@ def case_a8(stand: Path) -> None:
     PROBE.check("A8", "код 0, строки «класс\\tМБ\\tчьё\\tрешение»", run.rc == 0 and len(rows) >= 4, run)
     ok_rows = all(r[1].isdigit() and re.fullmatch(r"убираю|хозяин \S.*|ждёт слова", r[3]) for r in rows)
     PROBE.check("A8", "МБ — целое, решение ∈ {убираю, хозяин <механизм>, ждёт слова}", ok_rows, rows)
-    want_mb = du_kb("/var/snap/lxd") // 1024
-    lxd = [r for r in rows if "/var/snap/lxd" in r[0]]
-    PROBE.check("A8", f"чужое место названо путём: /var/snap/lxd ≈ {want_mb} МБ, «ждёт слова»",
-                len(lxd) == 1 and abs(int(lxd[0][1]) - want_mb) <= 1 and lxd[0][3] == "ждёт слова", lxd)
+    used_mb = 50 * DF_USED_KB_PER_PCT // 1024
+    rest = [r for r in rows if r[0].startswith("прочее")]
+    known = sum(int(r[1]) for r in rows if not r[0].startswith("прочее") and r[1].isdigit())
+    PROBE.check("A8", f"«прочее» = занятое df ({used_mb} МБ) минус известные места ({known} МБ), «ждёт слова»",
+                len(rest) == 1 and abs(int(rest[0][1]) - (used_mb - known)) <= len(rows)
+                and rest[0][3] == "ждёт слова", rest)
+    PROBE.check("A8", "обхода / нет: /var/snap/lxd не назван", "/var/snap/lxd" not in run.out, run)
     total = re.search(r"^опись: (\d+) классов, (\d+) МБ$", run.out, re.M)
     PROBE.check("A8", "итог «опись: N классов, M МБ» сходится со строками",
                 total is not None and int(total.group(1)) == len(rows)
@@ -776,6 +789,79 @@ def case_a15(stand: Path) -> None:
                 seen)
 
 
+def du_calls(stand: Path) -> list:
+    return [a.split() for n, a, *_ in calls(stand) if n == "du"]
+
+
+def case_a16(stand: Path) -> None:
+    """Опись не обходит / и не вешает сервер: du -s по известным местам, под nice/ionice и пределом."""
+    if not need_module("A16"):
+        return
+    run = report(stand, "--опись")
+    dus = du_calls(stand)
+    PROBE.check("A16", "du зван, каждый раз с -s и без операнда «/»",
+                run.rc == 0 and dus and all("-s" in a and "/" not in a for a in dus), (run, dus))
+    chain = [a for n, a, *_ in calls(stand) if n == "nice"]
+    PROBE.check("A16", "du идёт под nice -n 19 и ionice -c 3",
+                bool(chain) and all(re.search(r"-n 19 ionice -c 3 .*\bdu\b", a) for a in chain)
+                and len(chain) == len(dus), (chain, dus))
+    (stand / "du-slow").write_text("")
+    started = time.monotonic()
+    slow = report(stand, "--опись", "--предел-с", "2")
+    took = time.monotonic() - started
+    PROBE.check("A16", f"du виснет: опись уложилась в предел (2 с, прошло {took:.1f} с), код 0",
+                slow.rc == 0 and took < 20, slow)
+    PROBE.check("A16", "не измеренное названо: «не измерено за 2 с»",
+                re.search(r"не измерено за 2 с", slow.out) is not None, slow)
+
+
+def classes_by_name(run: Run) -> dict:
+    return {r[0]: r for r in (line.split("\t") for line in run.out.splitlines() if line.count("\t") == 3)}
+
+
+def case_a17(stand: Path) -> None:
+    """«Убирается само» — только то, что убирается: выключенная уборка, тома и кэш сборки ждут слова."""
+    if not need_module("A17"):
+        return
+    off = classes_by_name(report(stand, "--опись"))
+    docker_rows = {k: v for k, v in off.items() if "docker" in k}
+    PROBE.check("A17", "выключатели 0: /tmp и образы docker — «ждёт слова»",
+                off.get("/tmp", [""] * 4)[3] == "ждёт слова" and docker_rows
+                and all(v[3] == "ждёт слова" for v in docker_rows.values()), off)
+    set_conf(stand, REPEAT_H, "TMP_SWEEP_ENABLED=1\nDOCKER_SWEEP_ENABLED=1\n")
+    on = classes_by_name(report(stand, "--опись"))
+    vols = [v for k, v in on.items() if "тома docker" in k]
+    cache = [v for k, v in on.items() if "слои сборки" in k]
+    images = [v for k, v in on.items() if "образы docker" in k]
+    PROBE.check("A17", "выключатели 1: /tmp — «убираю», образы docker — «хозяин …»",
+                on.get("/tmp", [""] * 4)[3] == "убираю" and len(images) == 1
+                and images[0][3].startswith("хозяин "), on)
+    PROBE.check("A17", "тома docker и кэш сборки — «ждёт слова» и при выключателе 1 (решение владельца)",
+                len(vols) == 1 and len(cache) == 1 and vols[0][3] == cache[0][3] == "ждёт слова", on)
+    want_images = (du_kb("/var/lib/docker") - du_kb("/var/lib/docker/volumes")
+                   - du_kb("/var/lib/docker/buildkit")) // 1024
+    PROBE.check("A17", f"образы docker без вложенных томов и кэша ≈ {want_images} МБ",
+                len(images) == 1 and abs(int(images[0][1]) - want_images) <= 1, images)
+    set_conf(stand, REPEAT_H)
+    text = alarm(stand, 86).rest
+    own = next((line for line in text.splitlines() if line.startswith("Убирается само")), "")
+    PROBE.check("A17", "весть при выключателях 0: в «Убирается само» нет /tmp и docker",
+                "/tmp" not in own and "docker" not in own, text)
+    module = load_report()
+    creators = {"создатели": [
+        {"имя": "клоны-помощников", "где": "$PROJECT_DIR/.claude/worktrees", "вид": "каталог",
+         "уборщик": "scripts/merge-queue.py: clean_helper_tree"},
+        {"имя": "теги-выката", "где": "docker images", "вид": "тег", "уборщик": "scripts/lib/door_stages.sh: x"},
+        {"имя": "чужое", "где": "$BACKUP_DIR/x", "вид": "каталог", "уборщик": "вне харнеса: кто-то"},
+    ]}
+    places = {c[0]: c for c in module.creator_places(creators, {"PROJECT_DIR": "/p", "BACKUP_DIR": "/b"})}
+    PROBE.check("A17", "реестр создателей retention.yaml: каталог с уборщиком харнеса — «хозяин <уборщик>», "
+                "«docker images» не место, уборщик вне харнеса — «ждёт слова»",
+                set(places) == {"/p/.claude/worktrees", "/b/x"}
+                and places["/p/.claude/worktrees"][3] == "хозяин scripts/merge-queue.py"
+                and places["/b/x"][3] == "ждёт слова", places)
+
+
 CASES = (
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
     ("A2", "граница роста +3 п.п.", case_a2),
@@ -792,6 +878,8 @@ CASES = (
     ("A13", "лимит придержал весть — не повтор", case_a13),
     ("A14", "шаг 10 уборки /tmp по выключателю", case_a14),
     ("A15", "шаг 10в снимков ворот по выключателю", case_a15),
+    ("A16", "опись без обхода / под пределом", case_a16),
+    ("A17", "«убирается само» — только убираемое", case_a17),
 )
 
 

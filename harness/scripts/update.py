@@ -532,8 +532,10 @@ RESTARTED_UNITS = ("harness-panel.service", "harness-sentinel.timer", "harness-d
 RIGHTS_FILES = ("harness-agent-readonly", "harness-agent-units")
 # Root-овые двери шага 1б установщика. Без двери среза прогоны помощников идут
 # мимо потолка harness-checks.slice, без читателя держателей уборка /tmp мертва —
-# и то и другое молча, пока обновление их не назовёт.
-ROOT_DOORS = ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders")
+# и то и другое молча, пока обновление их не назовёт. Без двери журналов агент не видит
+# auth.log и nginx (root:adm) — защита хоста слепа (sample-34 security-visibility).
+ROOT_DOORS = ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders",
+              "/usr/local/lib/harness/read-root-logs")
 
 
 def _rights_gaps(rights: Path) -> list[str]:
@@ -609,6 +611,9 @@ def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]
     gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)
     if not (etc / "logrotate.d" / "harness").is_file():
         gaps.append(f"нет {etc / 'logrotate.d' / 'harness'}")
+    # Без исключения needrestart unattended-upgrade перезапускает harness-agent посреди смены (sample-34).
+    if not (etc / "needrestart" / "conf.d" / "harness.conf").is_file():
+        gaps.append(f"нет {etc / 'needrestart' / 'conf.d' / 'harness.conf'}")
     timers = [f"harness-{i}.timer" for i in process_library.checks_ids()] + ["harness-sentinel.timer"]
     off = [unit for unit in timers if not enabled(unit)]
     if off:
@@ -1034,7 +1039,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "время": datetime.now().astimezone().isoformat(timespec="seconds"), "минут": minutes,
             "итог": verdict, "беда": result.get("беда"), "проверки": result.get("проверки"), "новые красные": new_reds,
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
-            "root-часть": root_gaps, "ключи настроек": result.get("ключи настроек"),
+            "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
+            "ключи настроек": result.get("ключи настроек"),
             "находка": result.get("находка") or None}
     if result.get("раскладка"):
         data["раскладка"] = result["раскладка"]

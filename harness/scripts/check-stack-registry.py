@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+import copy_layer  # noqa: E402
 from stack_freshness import PRESENCE, SOURCES  # noqa: E402 — одно место, где названы источники
 
 REQUIRED = ("имя", "чьё", "критичность", "свежая", "безопасность", "задевает", "риск", "установка")
@@ -212,7 +213,7 @@ def main():
         return selftest()
     path = registry_path()
     try:
-        registry = yaml.safe_load(path.read_text(encoding="utf-8"))
+        registry = copy_layer.load_registry("stack", path)
         assert isinstance(registry, dict) and isinstance(registry.get("части"), list)
     except (OSError, yaml.YAMLError, AssertionError) as error:
         print(f"реестр не прочитан ({path}): {error}")

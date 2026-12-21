@@ -10,7 +10,8 @@
 из эталона (SELF_ETALON_DIR, по умолчанию /etc/harness/self): его держит дверь
 согласия, а не копия харнеса. Слой 2 (instance.yaml, документы копии) — всегда
 из дерева. Набор «текст» — строка самой политики; набор с «нет» при отсутствии
-файла даёт эту строку вместо отказа.
+файла даёт эту строку вместо отказа. Набор с «без_комментариев» — данные YAML без
+комментариев: потолок судит их.
 
 Коды: 0 — собрано из эталона; 3 — эталона нет, слой 1 взят из дерева (файл
 собран); 1 — отказ (файл НЕ создаётся, причина в stderr).
@@ -74,7 +75,60 @@ def source_path(spec: dict, etalon: Path, tree: Path, etalon_present: bool) -> P
     return tree / rel
 
 
+# Значение-блок (| или >) после «ключ:» или «- »: его строки — данные целиком.
+BLOCK_SCALAR = re.compile(r"(?:^|[:-]\s)\s*[|>][-+0-9]*$")
+
+
+def yaml_line_data(line: str) -> str:
+    """Строка YAML без хвостового комментария. Комментарий в YAML — «#» после
+    пробела и только вне кавычек: «#» внутри "…" и '…' — данные."""
+    quote, prev, i = None, " ", 0
+    while i < len(line):
+        ch = line[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if quote:
+            quote = None if ch == quote else quote
+        elif ch in "\"'" and prev in " \t[{,:-":
+            quote = ch
+        elif ch == "#" and prev in " \t":
+            return line[:i].rstrip()
+        prev, i = ch, i + 1
+    return line.rstrip()
+
+
+def yaml_without_comments(text: str, name: str) -> str:
+    """Данные YAML без комментариев. Комментарий — пояснение человеку, а потолок
+    набора судит то, что нужно модели: иначе пояснения съедают место полей
+    (instance.yaml копии sample-11 встал на 908 при потолке 900)."""
+    out, block_indent = [], None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        if block_indent is not None and (not line.strip() or indent > block_indent):
+            out.append(line)
+            continue
+        block_indent = None
+        if line.lstrip().startswith("#"):
+            continue
+        data = yaml_line_data(line)
+        if BLOCK_SCALAR.search(data):
+            block_indent = indent
+        out.append(data)
+    stripped = "\n".join(out).strip("\n") + "\n"
+    # Разбор строк — не полный YAML: расхождение данных — отказ, а не тихая порча личности.
+    try:
+        same = yaml.safe_load(stripped) == yaml.safe_load(text)
+    except yaml.YAMLError as err:
+        raise Refusal(f"набор {name}: YAML не разобран: {err}")
+    if not same:
+        raise Refusal(f"набор {name}: без комментариев данные YAML изменились — поправь файл")
+    return stripped
+
+
 def cut(text: str, spec: dict, name: str) -> str:
+    if spec.get("без_комментариев"):
+        text = yaml_without_comments(text, name)
     if "поля" in spec:
         try:
             data = json.loads(text)

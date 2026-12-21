@@ -251,7 +251,8 @@ def _свой_run_end(механизм: str) -> tuple[dict | None, str]:
     путь_реестра = pathlib.Path(events.registry_path())
     if not путь_реестра.is_file():
         return None, f"реестра журналов {путь_реестра} нет: события run.end искать негде"
-    реестр = yaml.safe_load(путь_реестра.read_text(encoding="utf-8")) or {}
+    # Через events: журнал своего демона копия держит в слое, а не в файле пакета.
+    реестр = events.load_registry()
     запись = next((з for з in (реестр.get("journals") or {}).values()
                    if механизм in (з.get("writers") or [])), None)
     if запись is None:

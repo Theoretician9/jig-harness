@@ -30,8 +30,14 @@
   коды:   гейт по пределу — 124; прогон по общему пределу — 124 (и в файле .rc
           замка, его читают присоединившиеся); вложенный отказ — 75.
 
+Пределы образца (4): каждый предел GATES_CHECK_TIMEOUT_LONG образца harness.conf, разобранный
+обёрткой, не выше предела своего прогона (GATES_RUN_TIMEOUT_SEC; за флагом --всё —
+GATES_RUN_TIMEOUT_ALL_SEC) и называет гейт gates.sh; у «самотест раскладчика» и «публикация» —
+свой предел, равный обычному прогону.
+
 Дверь для мутаций: GATES_CHECK_LIB — путь обёртки (мутировать КОПИЮ); PUBLISH_SH —
-путь publish.sh для случая самотеста публикации.
+путь publish.sh для случая самотеста публикации; GATES_CONF_SAMPLE — образец harness.conf;
+GATES_SH — gates.sh, чей блок --всё и имена гейтов судятся.
 Код возврата: 0 — все случаи зелёные, 1 — есть красный.
 """
 from __future__ import annotations
@@ -52,6 +58,8 @@ from test_gates_parallel_cache import LIB, Stand, stand_processes, tail  # noqa:
 
 ROOT = Path(__file__).resolve().parent.parent
 PUBLISH_SH = Path(os.environ.get("PUBLISH_SH") or ROOT / "scripts/publish.sh")
+CONF_SAMPLE = Path(os.environ.get("GATES_CONF_SAMPLE") or ROOT / "harness/config/harness.conf")
+GATES_SH = Path(os.environ.get("GATES_SH") or ROOT / "scripts/gates.sh")
 NPROC = os.cpu_count() or 1
 NESTED_CODE = 75
 OVERRUN_CODE = 124
@@ -524,6 +532,60 @@ def case_publish_selftest_uses_stand() -> None:
          "в proba_vorota нет вызова zamok_vorot \"$d/лог\" \"$d/проект/scripts\"")
 
 
+# ── (4) пределы образца harness.conf ─────────────────────────────────────────
+
+# Законно долгие гейты, которым общего предела мало (замеры — в образце у ключа).
+SAMPLE_LONG = ("самотест раскладчика", "публикация")
+ALL_BLOCK_START = 'if [ "${1:-}" = "--всё" ]; then'
+LIMITS_SH = r'''set -a; . "$1"; set +a; . "$2"
+IFS="|" read -ra pairs <<< "${GATES_CHECK_TIMEOUT_LONG:-}"
+for p in "${pairs[@]}"; do printf '%s\t%s\n' "${p%%=*}" "$(_gates_check_limit "${p%%=*}")"; done
+'''
+
+
+def sample_limits() -> dict[str, int]:
+    """Предел каждого гейта из GATES_CHECK_TIMEOUT_LONG образца — разбором самой обёртки."""
+    with tempfile.TemporaryDirectory(prefix="gates-bounds-conf-") as tmp:
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tmp, "LOG_DIR": tmp,
+               "GATES_TIMING_DIR": tmp}
+        out = subprocess.run(["bash", "-c", LIMITS_SH, "conf", str(CONF_SAMPLE), LIB], env=env, cwd=tmp,
+                             capture_output=True, text=True, timeout=30).stdout
+    pairs = (line.split("\t") for line in out.splitlines() if "\t" in line)
+    return {name: int(sec) for name, sec in pairs if sec.isdigit()}
+
+
+def conf_value(key: str) -> int:
+    m = re.search(rf'^{key}="(\d+)"', CONF_SAMPLE.read_text(encoding="utf-8"), flags=re.M)
+    return int(m.group(1)) if m else 0
+
+
+def all_only_checks() -> set[str]:
+    """Гейты за флагом --всё: их прогон ограничен GATES_RUN_TIMEOUT_ALL_SEC, а не обычным."""
+    lines = GATES_SH.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == ALL_BLOCK_START), None)
+    if start is None:
+        return set()
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "fi")
+    return set(re.findall(r'проверка "([^"]+)"', "\n".join(lines[start:end])))
+
+
+def case_sample_long_limits() -> None:
+    limits = sample_limits()
+    run_s, all_s = conf_value("GATES_RUN_TIMEOUT_SEC"), conf_value("GATES_RUN_TIMEOUT_ALL_SEC")
+    case("(4) образец harness.conf: пределы GATES_CHECK_TIMEOUT_LONG разобраны обёрткой, прогонов > 0",
+         bool(limits) and run_s > 0 and all_s > 0, f"пределы {limits}, прогон {run_s}, --всё {all_s}")
+    for name in SAMPLE_LONG:
+        case(f"(4) образец: у «{name}» свой предел, равный прогону {run_s} с",
+             limits.get(name) == run_s, f"обёртка дала {limits.get(name)} с")
+    behind_all = all_only_checks()
+    gates_text = GATES_SH.read_text(encoding="utf-8")
+    for name, sec in sorted(limits.items()):
+        bound, key = (all_s, "GATES_RUN_TIMEOUT_ALL_SEC") if name in behind_all else (run_s, "GATES_RUN_TIMEOUT_SEC")
+        listed = f'проверка "{name}"' in gates_text
+        case(f"(4) образец: предел «{name}» не выше {key} и гейт есть в gates.sh",
+             listed and 0 < sec <= bound, f"предел {sec} с, потолок {bound} с, в gates.sh: {listed}")
+
+
 def main() -> int:
     print(f"обёртка: {LIB}")
     print(f"публикация: {PUBLISH_SH}")
@@ -548,7 +610,8 @@ def main() -> int:
             with_stand(checks, body, files)
         except Exception as exc:  # стенд упал — красный случай, а не тихий пропуск
             case(f"стенд {body.__name__}", False, f"{type(exc).__name__}: {exc}")
-    for body in (case_snapshot_joins, case_join_streams, case_publish_selftest_uses_stand):
+    for body in (case_snapshot_joins, case_join_streams, case_publish_selftest_uses_stand,
+                 case_sample_long_limits):
         try:
             body()
         except Exception as exc:

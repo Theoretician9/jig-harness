@@ -2098,6 +2098,13 @@
     - 's/            prod_docker network connect --alias "\$svc" "\$net" "\$id" >\/dev\/null 2>&1$/            :/'
     - 's/network connect --alias "\$svc" "\$net"/network connect "$net"/'
     - 's/DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB/DEPLOY_HEALTH_WAIT_SEC STACK_CHECK_MIN_FREE_MB/'
+    # С10-C (находки CF #12, #13): бюджет коммитов итога в знаках, сверка отката по тегу, M = все
+    # STACK_IMAGES, вывод упавшей команды отката скрыт, частичный откат не авария.
+    - 's/(\$c | utf8bytelength) as \$n/($c | length) as $n/'
+    - 's/\[ "\$image" = "\${target\[\$name\]}" \]/[ "${ref##*:}" = latest ]/'
+    - 's/^        \[ -n "\${state\[\$img\]:-}" \] || continue$/        state[$img]=${state[$img]:-bad}/'
+    - 's/|| { door_show_out; say "ВНИМАНИЕ: откат вернул/|| { say "ВНИМАНИЕ: откат вернул/'
+    - 's/^        if health_ok rollback \&\& words=\$(rollback_words); then$/        if health_ok rollback \&\& { words=$(rollback_words) || true; }; then/'
     мутация_случай:
     - 'Ж-1 висящая команда живости: health_ok вернул 1 сам'
     - 'Ж-2 откат судится фазой rollback: «откат жив»'
@@ -2130,6 +2137,11 @@
     - 'Ж-6 DEPLOY_HEALTH_ONCE_SEC=abc: план отказал и назвал ключ'
     - 'С-6 служба без адреса подключена к сети заново — пересоздание принято'
     - 'С-6 подключение идёт под именем службы (--alias app-video) в сеть html_backend'
+    - 'С10-C1 строка итога ≤ 16384 байт: тег, 41 id образа и «и ещё N» на месте'
+    - 'С10-C2 web на новом образе — «откат частичный: 1 из 2»'
+    - 'С10-C2б web без контейнера (разовая служба) — «стек на прошлой версии»'
+    - 'С10-C3 вывод упавшей STACK_ROLLBACK_CMD в выводе двери'
+    - 'С10-C2 частичный откат — итог АВАРИЯ'
   scripts/test_deploy_liveness.sh#deploy:
     # Ключи P1 в загрузке deploy.sh: ключ вне списка, которого нет в паспорте, дверь взяла бы из окружения.
     механизм: scripts/deploy.sh
@@ -4799,9 +4811,9 @@
     - 's/repeat_h = float(cfg.get("DISK_ALERT_REPEAT_H") or DEFAULT_REPEAT_H)/repeat_h = float(DEFAULT_REPEAT_H)/'
     - 's/^    "нечитаема": Decision("весть", "метка нечитаема"),$/    "нечитаема": Decision("молчу", ""),/'
     - 's/^        print(f"весть: {verdict.reason}")$/        print(f"весть: {verdict.reason}"); write_mark(mark_file, pct)/'
-    - 's/^    if verdict.kind == "молчу":$/    du_sizes()\n    if verdict.kind == "молчу":/'
+    - 's/^    if verdict.kind == "молчу":$/    survey(cfg)\n    if verdict.kind == "молчу":/'
     - 's/^        lines.append(f"Повторю через/        lines.append("docker system df:\\n" + subprocess.run(["docker", "system", "df"], capture_output=True, text=True).stdout)\n        lines.append(f"Повторю через/'
-    - 's/^    inside = lambda p: any(p == c or p.startswith(c.rstrip("\/") + "\/") for c in claimed)  # noqa: E731$/    inside = lambda p: any(p == c for c in claimed)  # noqa: E731/'
+    - 's/^    return int(words\[-1\]) if words and words\[-1\].isdigit() else 0$/    return 0/'
     - 's/(("sudo", "-n"), "")/((), "")/'
     - 's/((), NOT_VISIBLE)):$/((), "")):/'
     - 's/^        mark_file.unlink(missing_ok=True)$/        pass/'
@@ -4815,7 +4827,7 @@
     - 'метка пишется в --тревога, а не в --отправлено — недоставленная весть не повторяется (A5)'
     - 'опись (du) считается и при «молчу» (A9)'
     - 'вывод docker system df вернулся в текст вести (A7)'
-    - 'опись спускается в /tmp — имя записи /tmp в вести и описи (A7, A8)'
+    - 'занятое df не судится — «прочее» пропало из вести и описи (A7, A8)'
     - 'опись зовёт du без sudo -n (A8)'
     - 'отказ sudo не помечен «под правом агента: чужое не видно» (A8)'
     - 'перевзвод не снимает метку (A1)'
@@ -4961,7 +4973,7 @@
     доказательство: python3 scripts/test_docker_sweep.py
     подмена: из-копии
     мутация:
-    - 's/^        if any(int(r.get("Containers") or 0) for r in rows):$/        if False:/'
+    - 's/ or in_use(rows):$/:/'
     - 's/^        if any(r\["Tag"\] in PROTECTED_TAGS or ROLLBACK_TAG.match(r\["Tag"\]) for r in rows):$/        if False:/'
     - 's/^PROTECTED_TAGS = ("latest", "previous")$/PROTECTED_TAGS = ("latest",)/'
     - 's/^ROLLBACK_TAG = re.compile(r"/ROLLBACK_TAG = re.compile(r"NEVER/'
@@ -4969,7 +4981,7 @@
     - 's/^        if protected(cfg, \*refs, ident):$/        if False:/'
     - 's/^        if cfg.now - first_seen.get(ident, cfg.now) < hours \* HOUR:$/        if False:/'
     - 's/^        if cfg.now - first_seen.get(ident, cfg.now) < hours \* HOUR:$/        if any(cfg.now - parse_image_time(r["CreatedAt"]) < hours * HOUR for r in rows):/'
-    - 's/{i: history\["образы"\].get(i, cfg.now) for i in ids}$/{i: cfg.now for i in ids}/'
+    - 's/{r\["ID"\]: history\["образы"\].get(r\["ID"\], cfg.now) for r in image_rows}$/{r["ID"]: cfg.now for r in image_rows}/'
     - 's/^        first_seen = dict(history\["образы"\])$/        first_seen = dict(history["образы"]); history["образы"] = {i: t for i, t in history["образы"].items() if cfg.now - t >= image_hours * HOUR}/'
     - 's/ if mode == "давление" else cfg.image_hours$/ if False else cfg.image_hours/'
     - 's/\["rmi", target\]))$/["rmi", "-f", target]))/'
@@ -4980,14 +4992,14 @@
     - 's/^        if cfg.now - stamp < cfg.stopped_hours \* HOUR:$/        if False:/'
     - 's/"rm", row\["Id"\]\]))$/"rm", "-v", row["Id"]]))/'
     - 's/"rm", row\["Id"\]\]))$/"rm", "-f", row["Id"]]))/'
-    - 's/^            if int(v.get("Links") or 0) == 0 and v\["Name"\] in own_volumes$/            if True and v["Name"] in own_volumes/'
-    - 's/^            if int(v.get("Links") or 0) == 0 and v\["Name"\] in own_volumes$/            if int(v.get("Links") or 0) == 0/'
+    - 's/"volume", "ls", "--filter", "dangling=true",$/"volume", "ls",/'
+    - 's/^            if v\["Name"\] in own_volumes$/            if True/'
     - 's/(set(history\["тома_свои"\]) | own_attached/(set() | own_attached/'
     - 's/^            and (ANONYMOUS_LABEL in (v.get("Labels") or "")) and not protected/            and True and not protected/'
     - 's/ in created and cfg.now - created\[r\["Name"\]\] >= cfg.volume_days \* DAY\]$/ in created]/'
     - 's/^VOLUME_GRACE = 24 \* HOUR$/VOLUME_GRACE = 0/'
     - 's/^    kept = {n: t for n, t in marks.items() if n in names}$/    kept = dict(marks)/'
-    - 's/^        volumes_on="--тома" in argv)$/        volumes_on=True)/'
+    - 's/^        volumes_on="--тома" in argv,$/        volumes_on=True,/'
     - 's/\["volume", "rm", r\["Name"\]\])$/["volume", "prune", "-f"])/'
     - 's/^    if dry:$/    if False:/'
     - 's/^    if not dry and "--разрешено" not in argv:$/    if False:/'
@@ -14252,7 +14264,7 @@
     доказательство: bash scripts/test_install_root_part.sh
     подмена: UPDATE_UNDER_TEST
     мутация:
-    - 's@("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders")@("/usr/local/lib/harness/tmp-sweep-holders",)@'
+    - 's@^ROOT_DOORS = ("/usr/local/sbin/harness-run-in-checks", @ROOT_DOORS = (@'
     - 's@ if doorless else \[\])@ if False else [])@'
     мутация_случай:
     - 'обновление не называет пропавшую дверь среза — Г'
@@ -20580,6 +20592,60 @@
     - 's/^TRAIN_PUBLISH_TIMEOUT_SEC="5400"$/TRAIN_PUBLISH_TIMEOUT_SEC="9000"/'
     мутация_случай:
     - 'образец: TRAIN_PUBLISH_TIMEOUT_SEC объявлен, 0 < значение ≤ 5400'
+  # Мутации установщика (Defaults!дверь env_reset, правило, root-копия) — после наложения заплаты
+  # С1-D-USTANOVIT-root-logs.patch в пакет: до неё текста «до» в пакете нет.
+  scripts/test_root_logs.sh:
+    механизм: scripts/read-root-logs.py
+    доказательство: bash scripts/test_root_logs.sh
+    подмена: ROOT_LOGS_DOOR_UNDER_TEST
+    мутация:
+    - 's@os.O_RDONLY | os.O_NOFOLLOW@os.O_RDONLY@'
+    - 's@if not 1 <= len(argv) <= 2 or argv\[0\] not in LOGS:@if not 1 <= len(argv) <= 2:@'
+    - 's@or int(count) > MAX_LINES:@:@'
+    - 's@    sys.stdout.buffer.write(mask(data))@    sys.stdout.buffer.write(data)@'
+    - 's@    data = QUERY_SECRET.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
+    - 's@    data = BOT_TOKEN.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
+    - 's@    data = SUDO_ARGS.sub(lambda m: m.group(1) + b" " + HIDDEN, data)@    pass@'
+    - 's@    return LOGIN.sub(_login, data)@    return data@'
+    - 's@name if USER_NAME.fullmatch(name) else HIDDEN@HIDDEN@'
+    - 's@os.O_NOFOLLOW | os.O_NONBLOCK@os.O_NOFOLLOW@'
+    - 's@        if not stat.S_ISREG(info.st_mode):@        if False:@'
+    мутация_случай:
+    - 'ссылка на месте журнала разворачивается — А4'
+    - 'имя вне списка не отказано кодом 2 — А3'
+    - 'число строк сверх предела принято — А3 (auth 5001)'
+    - 'вывод без маски — А6'
+    - 'ключи строки запроса не скрыты — А6 (?key=)'
+    - 'токен бота в пути не скрыт — А6 (/bot<id>:<токен>)'
+    - 'доводы sudo не скрыты — А6'
+    - 'пароль в поле логина не скрыт — А6'
+    - 'имя пользователя скрыто — А6 (root, admin)'
+    - 'FIFO вешает дверь на открытии — А7'
+    - 'FIFO читается как журнал — А7'
+  scripts/test_root_logs.sh#reader:
+    механизм: scripts/root_logs.py
+    доказательство: bash scripts/test_root_logs.sh
+    подмена: ROOT_LOGS_UNDER_TEST
+    мутация:
+    - 's@"root-logs:no-right"@"root-logs:no-door"@'
+    - 's@    if allowed.returncode:@    if False:@'
+    - 's@f"код {done.returncode}: {done.stderr.strip()\[-TAIL_CHARS:\]}"@f"код {done.returncode}"@'
+    - 's@        if key != seen.alarm:@        if False:@'
+    - 's@errors="replace")@errors="strict")@'
+    мутация_случай:
+    - 'нет права и нет двери — один ключ — Б4'
+    - 'sudo -n -l не судится, дверь зовётся без права — Б2'
+    - 'отказ двери без хвоста stderr — Б3'
+    - 'удачное чтение не снимает тревоги — Б5'
+    - 'байты не UTF-8 роняют потребителя трассой — Б7'
+  scripts/test_root_logs.sh#update:
+    механизм: scripts/update.py
+    доказательство: bash scripts/test_root_logs.sh
+    подмена: UPDATE_UNDER_TEST
+    мутация:
+    - 's@              "/usr/local/lib/harness/read-root-logs")@              )@'
+    мутация_случай:
+    - 'сверка root-части не знает дверь журналов — Г'
   # Один источник среза поезда и прошлого выпуска (П9 шаги 2 и 4): проба красна до кода, механизма
   # scripts/lib/release_tags.py и train_journal.cut_slice ещё нет — запись ниже стоит в без_мутаций.
   # С кодом сюда встаёт запись (тексты «до» — по коду, сверить --сверить-тексты), по мутации на правило:

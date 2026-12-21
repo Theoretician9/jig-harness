@@ -496,10 +496,9 @@ class Event:
 
 
 def load_registry() -> dict:
-    import yaml
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    with open(registry_path(), encoding="utf-8") as fh:
-        return yaml.load(fh, Loader=loader) or {}
+    # Журналы своих демонов копия держит в слое: файл пакета затирает раскладка.
+    import copy_layer
+    return copy_layer.load_registry("journals", registry_path())
 
 
 def journal_file(entry: dict) -> str:

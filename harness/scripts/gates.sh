@@ -295,6 +295,7 @@ done
 проверка "установщик: эталон на обновлении" bash scripts/test_installer_resume_seal.sh
 проверка "установщик: права панели на повторе" bash scripts/test_installer_panel_rights.sh
 проверка "установщик: root-копии на повторе, chmod раскладки" bash scripts/test_installer_resume_root_copies.sh
+проверка "root-дверь журналов root:adm и её потребитель" bash scripts/test_root_logs.sh
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
@@ -462,6 +463,7 @@ done
 проверка "предел runner" bash -n harness/runner/runner-probe-limit.sh
 проверка "дверь runner" python3 scripts/test_remote_run.py
 проверка "типовая: клиент runner" python3 scripts/test_remote_run_typical.py
+проверка "дверь runner: чужая версия" python3 scripts/test_remote_run_fallback.py
 проверка "поезд выпусков" python3 scripts/test_release_train.py
 проверка "допуск поезда раз за ход, один сигнал «очередь занята»" python3 scripts/test_train_admission_once.py
 проверка "один источник среза поезда и прошлого выпуска" python3 scripts/test_train_single_source.py
@@ -490,6 +492,7 @@ done
 проверка "уборка не гасит окно" bash scripts/test_tmux_isolation.sh
 проверка "дверь данных"   python3 scripts/test_data_delete_door.py
 проверка "слово у двери удаления" python3 scripts/test_protected_delete_word.py
+проверка "дверь удаления каталога" python3 scripts/test_dir_delete_door.py
 проверка "живая проверка" python3 scripts/build-live-check-list.py --проверить
 проверка "живая проверка в pre-commit" bash scripts/test_precommit_live_check.sh
 # Список файлов сверке подаётся ЯВНО. БОЛЬНОЙ СЛУЧАЙ 12.08.2026: без него
@@ -514,6 +517,7 @@ done
 проверка "журналы: реестр"     python3 scripts/check-event-writers.py --registry
 проверка "журналы: диск"       python3 scripts/check-event-writers.py --disk
 проверка "журналы: потери"     python3 scripts/events.py lost --gate
+проверка "журналы: слой копии" python3 scripts/test_copy_layer.py
 # Обещание → носитель на ДЕРЕВЕ СБОРКИ (пакет на HEAD, в поезде — на срезе): судьи выше
 # судят master, а копия получает пакет. Виды e и g — предупреждение, не красное: их дыры
 # (проба test_status_widget.py без build-directions.py, harness/CLAUDE.md обещает

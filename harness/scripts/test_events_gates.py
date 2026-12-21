@@ -125,6 +125,9 @@ def clean_env(**doors: str) -> dict:
            if not k.startswith("HARNESS_") and k not in ("LOG_DIR", "PANEL_STATE_DIR", "EVENTS_GROUP")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["EVENTS_GROUP"] = GROUP_NAME
+    # Реестр журналов читается со слоем копии (copy_layer): без двери стенд на
+    # копии со своим journals.local.yaml получил бы чужие журналы в реестр.
+    env["HARNESS_COPY_LAYER_DIR"] = "/nonexistent/harness-probe/copy-layer"
     env.update(doors)
     return env
 
@@ -985,8 +988,11 @@ def case_g2_disk(tmp: Path) -> None:
     write(d.logs / f"tokens-{today:%Y-%m}.jsonl", "{}\n")
     os.symlink(f"tokens-{next_month}.jsonl", d.logs / "tokens.jsonl")
     write(d.logs / "gates.jsonl", "{}\n", 0o644)
-    green(f"G2·живой реестр: tokens-{next_month}.jsonl (новый месяц) и симлинк tokens.jsonl → зелёный",
-          d.gate("--disk"), r"на диске 3\b")
+    # Копия дерева кода в каталоге журналов (материалы пакета): её .jsonl — фикстуры, не журналы.
+    write(d.logs / "материалы" / "pkg" / "harness" / "scripts" / "fixtures" / "e.jsonl", "{}\n")
+    write(d.logs / "материалы" / "vers" / "01" / "scripts" / "fixtures" / "e.jsonl", "{}\n")
+    green(f"G2·живой реестр: tokens-{next_month}.jsonl (новый месяц), симлинк tokens.jsonl, "
+          "копия дерева кода → зелёный", d.gate("--disk"), r"на диске 3\b")
 
 
 # ───────────────────────── G3: потери и тишина ─────────────────────────

@@ -214,7 +214,7 @@ DF_LINES = (
 )
 
 STUB = r'''#!@PY@
-import json, sys
+import json, sys, time
 from pathlib import Path
 S = Path(@STAND@)
 args = sys.argv[1:]
@@ -235,10 +235,22 @@ def refuse_if_marked(verb, target):
 operands = [a for a in args[1:] if not a.startswith("-")]
 head = args[:2]
 if head[:2] == ["system", "df"]:
+    if (S / "slow-df").exists():
+        time.sleep(30)
     if "-v" in args:
         print(json.dumps(load("dfv.json"), ensure_ascii=False))
     else:
         sys.stdout.write((S / "df.txt").read_text(encoding="utf-8"))
+elif head == ["image", "ls"]:
+    if (S / "slow-images").exists():
+        time.sleep(30)
+    for row in load("dfv.json")["Images"]:
+        print(json.dumps(row, ensure_ascii=False))
+elif head == ["volume", "ls"]:
+    dangling = "dangling=true" in args
+    for row in load("dfv.json")["Volumes"]:
+        if not dangling or int(row.get("Links") or 0) == 0:
+            print(json.dumps({k: v for k, v in row.items() if k not in ("Links", "Size")}, ensure_ascii=False))
 elif args[:1] == ["ps"]:
     sys.stdout.write((S / "stopped.txt").read_text(encoding="utf-8"))
 elif args[:1] == ["inspect"] or head == ["container", "inspect"]:
@@ -360,7 +372,7 @@ def sweep_dead_stands() -> int:
 def make_stand(vols=None) -> Path:
     stand = Path(tempfile.mkdtemp(prefix=STAND_PREFIX, dir="/tmp"))
     (stand / "pid").write_text(str(os.getpid()))
-    for sub in ("bin", "py", "empty"):
+    for sub in ("bin", "py", "empty", "etc"):
         (stand / sub).mkdir()
     (stand / "py" / "python3").symlink_to(sys.executable)
     (stand / "calls.log").write_text("")
@@ -374,8 +386,11 @@ def make_stand(vols=None) -> Path:
 
 def stand_env(stand: Path, with_docker: bool = True) -> dict:
     path = f"{stand}/bin:{stand}/py" if with_docker else f"{stand}/empty:{stand}/py"
+    # Конфиг установки — стенда: умолчания механизма (свои из STACK_IMAGES, файл «был живым»)
+    # иначе читались бы из /etc/harness машины.
     return {"PATH": path, "HOME": str(stand), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
-            "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1"}
+            "TZ": "UTC", "PYTHONDONTWRITEBYTECODE": "1", "HARNESS_HOME": f"{stand}/etc",
+            "HARNESS_CONF": f"{stand}/etc/harness.conf", "HARNESS_INSTALL_CONF": f"{stand}/etc/install.conf"}
 
 
 def docker_seen_as(env: dict) -> str:
@@ -398,13 +413,14 @@ def calls(stand: Path) -> list:
 
 def verb(call: list) -> str:
     if call[:2] in (["volume", "rm"], ["builder", "prune"], ["volume", "inspect"],
-                    ["system", "df"], ["container", "inspect"]):
+                    ["system", "df"], ["container", "inspect"], ["image", "ls"], ["volume", "ls"]):
         return " ".join(call[:2])
     return call[0] if call else ""
 
 
 MUTATING = ("rm", "rmi", "volume rm", "builder prune")
-KNOWN = MUTATING + ("system df", "ps", "inspect", "container inspect", "volume inspect")
+KNOWN = MUTATING + ("system df", "ps", "inspect", "container inspect", "volume inspect", "image ls",
+                    "volume ls")
 
 
 def mutating(stand: Path) -> list:
@@ -423,6 +439,9 @@ def forbidden(all_calls: list) -> list:
         if len(c) >= 2 and c[1] == "prune" and c[0] in ("system", "volume", "image", "container"):
             bad.append(c)
         elif v == "builder prune":
+            bad.append(c)
+        elif v == "system df" and "-v" in c[2:]:
+            # Опись томов с -v на 230 томах не укладывается в предел (находка sample-34-docker-sweep-df-timeout).
             bad.append(c)
         elif v in ("rm", "rmi", "volume rm") and any(
                 a in ("-f", "--force", "-v", "--volumes") or re.fullmatch(r"-[a-z]*[fv][a-z]*", a) for a in c[1:]):
@@ -457,9 +476,12 @@ def marks_path(stand: Path) -> Path:
 
 
 def sweep(stand: Path, *args: str, now: int = NOW, stdout=None, with_docker: bool = True,
-          journal_file: Path | None = None) -> Run:
+          journal_file: Path | None = None, keep: str | None = "0") -> Run:
+    """keep — «--хранить-версий»: прежние случаи судят возраст и защиту, поэтому 0; None — умолчание механизма."""
     env = stand_env(stand, with_docker)
     guard_stand(stand, env, with_docker)
+    if keep is not None and "--хранить-версий" not in args:
+        args = (*args, "--хранить-версий", keep)
     full = [sys.executable, "-B", str(SWEEP), *args, "--сейчас", str(now),
             "--журнал", str(journal_file or journal_path(stand)), "--метки", str(marks_path(stand))]
     proc = subprocess.run(full, cwd=stand, env=env, stdin=subprocess.DEVNULL,
@@ -1117,6 +1139,150 @@ def case_t5(_stand: Path) -> None:
     PROBE.check("T5", "приманка STOPPED_KEEP_H=5 не дошла ни до вызова, ни до вывода", not decoy, decoy)
 
 
+# ─────────────── С12-B: версии, живые образы, предел опроса, свои по умолчанию ───────────────
+
+APP_VERSIONS = tuple(("jig-stand-app", f"v{i}", f"app-v{i}", 400 - 10 * i, "100MB") for i in range(1, 6))
+
+
+def first_seen_then_sweep(stand: Path, *args: str, keep: str | None) -> Run:
+    """Первая встреча за 500 ч до хода (M-1 не держит), затем боевой ход в NOW."""
+    sweep(stand, "--ночь", "--разрешено", *args, now=NOW - 500 * H, keep=keep)
+    return sweep(stand, "--ночь", "--разрешено", *args, keep=keep)
+
+
+def case_v1(stand: Path) -> None:
+    """Хранить N последних версий репозитория: новейшие по сборке N целы, старше — сняты; умолчание 3."""
+    if not need_module("V1"):
+        return
+    for keep, gone in (("2", ("v1", "v2", "v3")), ("0", ("v1", "v2", "v3", "v4", "v5")), (None, ("v1", "v2"))):
+        here = make_stand()
+        try:
+            write_images(here, [image(*spec) for spec in APP_VERSIONS])
+            run = first_seen_then_sweep(here, *KEYS, keep=keep)
+            got = sorted(targets(here, "rmi"))
+            want = sorted(f"jig-stand-app:{v}" for v in gone)
+            PROBE.check("V1", f"--хранить-версий {keep or 'не задан (умолчание)'}: rmi ровно {want}",
+                        run.rc == 0 and got == want, (run, got))
+        finally:
+            shutil.rmtree(here, ignore_errors=True)
+
+
+def live_record(path: Path, ref: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"тег": "deploy-proba", "sha": "abcdef123456",
+                                "образы": {ref.split(":")[0]: next(iter(image_ids_of(ref)))}},
+                               ensure_ascii=False), encoding="utf-8")
+
+
+def case_v2(stand: Path) -> None:
+    """Живые образы целы: из «был живым» (явный путь и место по паспорту), по ссылке контейнера;
+    нечитаемая запись «был живым» — ни одного rmi."""
+    if not need_module("V2"):
+        return
+    image_history(stand)
+    live = stand / "live" / "deploy-live.json"
+    live_record(live, OLD_APP)
+    run = sweep(stand, "--ночь", "--разрешено", *KEYS, "--живые", str(live))
+    got = targets(stand, "rmi")
+    PROBE.check("V2", f"--живые: {OLD_APP} цел, {OLD_WORKER} снят", run.rc == 0 and OLD_APP not in got
+                and OLD_WORKER in got, (run, got))
+    other = make_stand()
+    try:
+        image_history(other)
+        state = other / "state"
+        (other / "etc" / "install.conf").write_text(f'STATE_DIR="{state}"\n', encoding="utf-8")
+        live_record(state / "deploy-live.json", OLD_APP)
+        rows = json.loads((other / "dfv.json").read_text(encoding="utf-8"))["Images"]
+        worker_id = next(iter(image_ids_of(OLD_WORKER)))
+        for row in rows:
+            if row["ID"] == worker_id:
+                row["Containers"] = "N/A"    # как печатает `docker image ls`: счёта контейнеров нет
+        write_images(other, rows)
+        add_container(other, {**container("worker_once", OLD_WORKER, "exited", 1, labels=OWN_LABELS),
+                              "Image": worker_id})
+        run = sweep(other, "--ночь", "--разрешено", *KEYS)
+        got = targets(other, "rmi")
+        PROBE.check("V2", "без --живые: «был живым» найден по STATE_DIR паспорта — "
+                    f"{OLD_APP} цел; {OLD_WORKER} под контейнером (Containers N/A) цел",
+                    run.rc == 0 and OLD_APP not in got and OLD_WORKER not in got, (run, got))
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+    broken = make_stand()
+    try:
+        image_history(broken)
+        bad = broken / "live" / "deploy-live.json"
+        bad.parent.mkdir()
+        bad.write_text("{не json", encoding="utf-8")
+        run = sweep(broken, "--ночь", "--разрешено", *KEYS, "--живые", str(bad))
+        PROBE.check("V2", "запись «был живым» нечитаема: rmi нет, код 0, причина со словом «был живым»",
+                    run.rc == 0 and not targets(broken, "rmi") and "был живым" in run.out, run)
+    finally:
+        shutil.rmtree(broken, ignore_errors=True)
+
+
+def case_v3(stand: Path) -> None:
+    """Опрос docker без -v и под пределом: сводка места есть; медленный df — запись и уборка идёт;
+    медленная опись образов — запись «уборка не выполнена», не молчаливый пропуск."""
+    if not need_module("V3"):
+        return
+    image_history(stand)
+    run = sweep(stand, "--ночь", "--dry-run", *KEYS)
+    dfs = [c for c in calls(stand) if verb(c) == "system df"]
+    PROBE.check("V3", "system df зван, ни разу с -v; строка «docker: место:» с кэшем сборки",
+                bool(dfs) and all("-v" not in c for c in dfs)
+                and re.search(r"^docker: место: .*кэш сборки", run.out, re.M) is not None, (dfs, run))
+    (stand / "slow-df").write_text("")
+    started = time.monotonic()
+    slow = sweep(stand, "--ночь", "--разрешено", *KEYS, "--предел-с", "2")
+    took = time.monotonic() - started
+    PROBE.check("V3", f"df виснет: ход уложился (прошло {took:.1f} с), код 0, строка «не уложился в 2 с»",
+                slow.rc == 0 and took < 25 and re.search(r"system df не уложился в 2 с", slow.out), slow)
+    PROBE.check("V3", f"df виснет: уборка не пропущена — {OLD_APP} снят", OLD_APP in targets(stand, "rmi"),
+                targets(stand, "rmi"))
+    (stand / "slow-df").unlink()
+    (stand / "slow-images").write_text("")
+    before = len(targets(stand, "rmi"))
+    hung = sweep(stand, "--давление", "--разрешено", *KEYS, "--предел-с", "2")
+    PROBE.check("V3", "опись образов виснет: код 0, «не уложился в 2 с» и «уборка не выполнена», rmi нет",
+                hung.rc == 0 and "не уложился в 2 с" in hung.out and "уборка не выполнена" in hung.out
+                and len(targets(stand, "rmi")) == before, hung)
+
+
+def case_v4(stand: Path) -> None:
+    """Список своих пуст: свои — репозитории STACK_IMAGES паспорта (точное имя); пусто и там — отказ."""
+    if not need_module("V4"):
+        return
+    (stand / "etc" / "harness.conf").write_text('STACK_IMAGES="jig-stand-app jig-stand-worker"\n',
+                                                encoding="utf-8")
+    run = first_seen_then_sweep(stand, *PROTECT, keep="0")
+    got = sorted(targets(stand, "rmi"))
+    PROBE.check("V4", f"без --свои при STACK_IMAGES: код 0, rmi ровно {sorted([OLD_APP, OLD_WORKER])}",
+                run.rc == 0 and got == sorted([OLD_APP, OLD_WORKER]), (run, got))
+    PROBE.check("V4", "контейнер чужого по точному имени compose-проекта (jig-stand) цел",
+                not targets(stand, "rm"), targets(stand, "rm"))
+    PROBE.check("V4", "вывод называет источник своих — STACK_IMAGES", "STACK_IMAGES" in run.out, run)
+
+
+def sample_conf() -> Path | None:
+    for candidate in (HERE.parent / "harness/config/harness.conf", HERE.parent / "config/harness.conf"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def case_v5(_stand: Path) -> None:
+    """Образец harness.conf: уборка docker включена (1), тома выключены (0) — решение владельца."""
+    conf = sample_conf()
+    if not PROBE.check("V5", "образец harness.conf найден рядом с пробой", conf is not None, HERE):
+        return
+    spec = importlib.util.spec_from_file_location("harness_config", HERE / "lib" / "config.py")
+    loader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loader)
+    keys = {k: v for k, v in loader.из_файла(str(conf)).items() if k.startswith("DOCKER_SWEEP_")}
+    PROBE.check("V5", "DOCKER_SWEEP_ENABLED=1", keys.get("DOCKER_SWEEP_ENABLED") == "1", keys)
+    PROBE.check("V5", "DOCKER_SWEEP_VOLUMES=0", keys.get("DOCKER_SWEEP_VOLUMES") == "0", keys)
+
+
 CASES = (
     ("D1", "сухой прогон", case_d1),
     ("D2", "без --разрешено — отказ", case_d2),
@@ -1144,6 +1310,11 @@ CASES = (
     ("T4", "демон: голого prune нет", case_t4),
     ("T5", "срок контейнеров — DOCKER_STOPPED_KEEP_H", case_t5),
     ("T6", "замок выката не читается — уборка стоит", case_t6),
+    ("V1", "хранить N последних версий", case_v1),
+    ("V2", "живые образы целы", case_v2),
+    ("V3", "опрос без -v под пределом", case_v3),
+    ("V4", "свои по умолчанию — STACK_IMAGES", case_v4),
+    ("V5", "образец: уборка включена, тома нет", case_v5),
 )
 
 

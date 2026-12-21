@@ -19,10 +19,9 @@ import re
 import sys
 import time
 
-import yaml
-
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 from config import log_dir, конфиг  # noqa: E402 — один парсер конфига на все гейты
+import copy_layer  # noqa: E402
 
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ДАННЫЕ = os.path.join(КОРЕНЬ, "harness", "config", "retention.yaml")
@@ -187,8 +186,7 @@ def самотест() -> int:
 def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
-    with open(ДАННЫЕ, encoding="utf-8") as fh:
-        политики = yaml.safe_load(fh)["пути"]
+    политики = copy_layer.load_registry("retention", ДАННЫЕ)["пути"]
     return проверить(log_dir(), политики, "--подробно" in sys.argv)
 
 

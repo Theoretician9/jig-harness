@@ -321,11 +321,19 @@ stages_words() {
 }
 
 # Коммиты «<sha12> <тема>» диапазона «живой выкат..sha»; диапазона нет — история до sha. Потолок
-# строк: первый выкат на длинной истории не должен раздувать запись журнала.
+# строк: первый выкат на длинной истории не должен раздувать запись журнала. Бюджет — в байтах:
+# строку длиннее 16 КБ писатель (events.py) режет до коротких полей, и с ней пропадают id образов,
+# по которым идёт откат; кириллическая тема — два байта на знак. 8 КБ оставляют место 41 id образа.
+RESULT_COMMITS_MAX_BYTES=8192
 commits_json() {
     [ -n "${DEPLOY_SHA:-}" ] || { printf '[]'; return 0; }
     git -C "$PRODUCT_TREE" log --max-count=200 --abbrev=12 --format='%h %s' \
-        "${RANGE_BASE:+$RANGE_BASE..}$DEPLOY_SHA" 2>/dev/null | jq -Rcn '[inputs]'
+        "${RANGE_BASE:+$RANGE_BASE..}$DEPLOY_SHA" 2>/dev/null \
+        | jq -Rcn --argjson budget "$RESULT_COMMITS_MAX_BYTES" '
+            reduce inputs as $c ({kept: [], bytes: 0, more: 0};
+                ($c | utf8bytelength) as $n
+                | if .more == 0 and .bytes + $n <= $budget then .kept += [$c] | .bytes += $n else .more += 1 end)
+            | .kept + (if .more > 0 then ["и ещё \(.more)"] else [] end)'
 }
 
 result_notes_json() {
@@ -721,7 +729,8 @@ restore_images() {
 # при мёртвой живости выходят нулём, ожил ли стек, решает health.
 rollback_by_product_cmd() {
     say "откат командой STACK_ROLLBACK_CMD (ретег образов не делается): $STACK_ROLLBACK_CMD"
-    door_step rollback "$STACK_ROLLBACK_CMD" || say "ВНИМАНИЕ: откат вернул ${DOOR_WHY%%:*} — не судится, решит health"
+    door_step rollback "$STACK_ROLLBACK_CMD" \
+        || { door_show_out; say "ВНИМАНИЕ: откат вернул ${DOOR_WHY%%:*} — не судится, решит health"; }
 }
 
 # Образы последнего живого выката → :latest, по id из журнала итогов. Код 1 — хотя бы одного
@@ -828,12 +837,53 @@ tagged_refs() {
     local img
     for img in ${STACK_IMAGES:-}; do printf '%s:%s\n' "$img" "$IMAGE_SHA12"; done
 }
+# Откат отвечает фактом: образ STACK_IMAGES вернулся, когда каждый его идущий контейнер прода стоит
+# на id цели отката. По id, не по тегу: ретег :latest контейнер не пересоздаёт, имя образа у него
+# прежнее. Образ без идущего контейнера (STACK_NOT_DEPLOYED, разовая служба) не судится: счёт от всех
+# образов и дал ложное «6 из 41». Цель — :latest после ретега; команда продукта ретега не делает,
+# её цель — снимок :previous. Печатает «N M [не вернувшиеся образы]».
+rolled_back_count() {
+    local id ref image name base img n=0 m=0 missed=""
+    local -A target=() state=()
+    for img in ${STACK_IMAGES:-}; do
+        target[$img]=$(image_id "$img:$([ -n "${STACK_ROLLBACK_CMD:-}" ] && echo previous || echo latest)")
+    done
+    while read -r id; do
+        read -r ref image < <(prod_docker inspect --format '{{.Config.Image}} {{.Image}}' "$id" 2>/dev/null) || continue
+        name=${ref%@*}
+        base=${name##*/}
+        [ "$base" = "${base%:*}" ] || name=${name%:*}
+        [ -n "${target[$name]+x}" ] || continue
+        if [ -n "${target[$name]}" ] && [ "$image" = "${target[$name]}" ]; then
+            state[$name]=${state[$name]:-ok}
+        else
+            state[$name]=bad
+        fi
+    done < <(prod_compose ps -q 2>/dev/null)
+    for img in ${STACK_IMAGES:-}; do
+        [ -n "${state[$img]:-}" ] || continue
+        m=$((m + 1))
+        if [ "${state[$img]}" = ok ]; then n=$((n + 1)); else missed="$missed $img"; fi
+    done
+    printf '%s %s%s' "$n" "$m" "$missed"
+}
+# Где стек после отката — словами для вывода и итога. Код 1 — вернулись не все образы с контейнером.
+rollback_words() {
+    local n m missed
+    read -r n m missed <<<"$(rolled_back_count)"
+    if [ "$n" = "$m" ]; then
+        printf 'стек на прошлой версии %s' "$ROLLED_TO"
+        return 0
+    fi
+    printf 'откат частичный: %s из %s образов на %s, не вернулись: %s' "$n" "$m" "$ROLLED_TO" "$missed"
+    return 1
+}
 # Выход до миграций, когда :latest уже указывает на новые образы: вернуть образы, назвать
 # дамп и команду восстановления, выйти кодом 1. Отсутствие образа для отката выход не
 # обрывает: подсказка восстановления базы нужна именно тогда (иначе set -e прячет её).
 back_out_build() {
     restore_images || true
-    [ -z "$ROLLED_TO" ] || say "ВЫКАТ ПРОВАЛЕН, стек на прошлой версии $ROLLED_TO"
+    [ -z "$ROLLED_TO" ] || say "ВЫКАТ ПРОВАЛЕН, $(rollback_words)"
     name_db_restore
     exit 1
 }
@@ -883,6 +933,7 @@ health_ok() {  # $1 фаза: release (по умолчанию) | rollback | opt
 # прошлый живой выкат и подъём откатанного стека. Всегда кончается `exit 1`: выкат провален, даже
 # если откат ожил.
 rollback_flow() {
+    local words
     [ "$RELEASE_OK" = 0 ] || say "health НЕ поднялся за потолок ${DEPLOY_HEALTH_WAIT_SEC:-60} с"
     if restore_images; then
         if [ -n "${STACK_UP_CMD:-}" ]; then
@@ -891,9 +942,12 @@ rollback_flow() {
             say "STACK_UP_CMD пуст — образы возвращены, но стек не перезапущен; заполни в harness.conf"
         fi
         name_db_restore
-        if health_ok rollback; then
-            say "откат жив (health 200) — ВЫКАТ ПРОВАЛЕН, стек на прошлой версии $ROLLED_TO"
-            record_result error "ВЫКАТ ПРОВАЛЕН: живость не подтверждена, откат жив, стек на прошлой версии $ROLLED_TO"
+        if health_ok rollback && words=$(rollback_words); then
+            say "откат жив (health 200) — ВЫКАТ ПРОВАЛЕН, $words"
+            record_result error "ВЫКАТ ПРОВАЛЕН: живость не подтверждена, откат жив, $words"
+        elif [ -n "${words:-}" ]; then
+            say "откат жив (health 200), но $words — АВАРИЯ"
+            record_result error "АВАРИЯ: живость не подтверждена, $words"
         else
             say "откат НЕ ожил — АВАРИЯ, стек лежит"
             record_result error "АВАРИЯ: живость не подтверждена, откат не ожил, стек лежит"

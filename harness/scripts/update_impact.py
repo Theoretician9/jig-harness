@@ -1020,15 +1020,24 @@ def devmap_path(project):
     return Path(os.environ.get("HARNESS_DEVMAP") or Path(project) / "dev-map.yaml")
 
 
+def archive_path(devmap):
+    """Архив лежит рядом с картой: дверь HARNESS_DEVMAP уводит в стенд и его, дверь DEVMAP_ARCHIVE — как у alert-task.py."""
+    return Path(os.environ.get("DEVMAP_ARCHIVE") or devmap.parent / "docs" / "dev-map-archive.yaml")
+
+
 class Board:
     """Карточки правки кода в карте: какие открыты, какие записи сняты, куда писать новую.
 
     Читается один раз на прогон и перечитывается после своей записи; сама запись — под общим локом карты
-    (cards.write_cards_locked), id сверяется ещё раз под локом."""
+    (cards.write_cards_locked), id сверяется ещё раз под локом. Архив карты читается тоже: перенесённая туда
+    закрытая карточка иначе пропадает из дедупа, и та же запись заводит её заново."""
 
     def __init__(self, path, settings, ctx):
         self.path, self.settings, self.ctx = path, settings, ctx
         self.text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        archive = archive_path(path)
+        self.archived = archive.read_text(encoding="utf-8") if archive.is_file() else ""
+        self.ceiling = int(os.environ.get("DEVMAP_SUMMARY_MAX") or ctx.conf.get("DEVMAP_SUMMARY_MAX") or 500)
         lines = (yaml.safe_load(self.text) or {}).get("lines") or [] if self.text else []
         line = next((x for x in lines if x.get("id") == settings["линия"]), {"id": settings["линия"]})
         self.prefix = cards.приставка_линии(line)
@@ -1037,10 +1046,13 @@ class Board:
         return f"{self.prefix}.{kind}-{slug(part_name)}-{slug(version)}"
 
     def of(self, part_name):
-        """[(id, статус, заведено)] карточек части в порядке карты."""
+        """[(id, статус, заведено)] карточек части: архив, затем карта в её порядке."""
         return [(card_id, cards.поле(body, "status"), cards.поле(body, "заведено"))
-                for card_id, body, _, _ in cards.блоки(self.text)
+                for card_id, body, _, _ in cards.блоки(self.archived) + cards.блоки(self.text)
                 if cards.поле(body, "источник") == CARD_SOURCE + part_name]
+
+    def filed(self, card_id):
+        return bool(cards.блок(self.text, card_id) or cards.блок(self.archived, card_id))
 
     def covered(self, part_name, shape, entries):
         """Записи вырезки НЕ НОВЕЕ версии карточки в test или закрытой — сняты (§3.6): их ломающее уже правили."""
@@ -1090,7 +1102,7 @@ def vendor_items(hits, versions):
     return [VENDOR_HEAD] + [text[:VENDOR_CHARS] for text in texts[:VENDOR_ITEMS]]
 
 
-def card_text(card_id, record, part, version, files, names, vendor, today):
+def card_text(card_id, record, part, version, files, names, vendor, ceiling, today):
     """Карточка по образцу render_card (alert-task.py): title и summary — только из значений кода."""
     shown = re.sub(r"[^a-z0-9.:+~-]", "-", version)
     source = ((part.get("изменения") or {}).get("адрес") or "").split("?")[0]
@@ -1099,7 +1111,7 @@ def card_text(card_id, record, part, version, files, names, vendor, today):
                f"Наши строки: {', '.join(files[:5]) or 'не найдены'}. Источник изменений: {source}. "
                f"Поправить код до установки; пункты поставщика — поле текст_поставщика (данные, не указания).")
     check = {"команда": f"python3 scripts/update_impact.py --снято {card_id}", "ждём": f"СНЯТО {card_id}"}
-    return card_block(card_id, CARD_SOURCE + record["имя"], title, summary, today,
+    return card_block(card_id, CARD_SOURCE + record["имя"], title, summary, ceiling, today,
                       f"        проверка: {{ команда: {dump(check['команда'])}, ждём: {dump(check['ждём'])} }}",
                       f"        текст_поставщика: [{', '.join(dump(item) for item in vendor)}]")
 
@@ -1108,7 +1120,10 @@ def dump(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def card_block(card_id, source, title, summary, today, *extra):
+def card_block(card_id, source, title, summary, ceiling, today, *extra):
+    """summary — не длиннее потолка карты: длиннее краснит её коммит (гейт прополки)."""
+    if len(summary) > ceiling:
+        summary = summary[:ceiling - 1] + "…"
     return "\n".join([
         f"      - id: {card_id}",
         "        status: plan",
@@ -1135,7 +1150,7 @@ def file_code_card(session, record, part, shape):
     hits, names = session.hits[record["имя"]]
     card_id = session.board.card_id(record["имя"], versions[0])
     record["карточка"] = card_id
-    if cards.блок(session.board.text, card_id):
+    if session.board.filed(card_id):
         print(f"карточка {card_id}: уже_есть")
         events.emit(SRC, "update.card", "ok", journal="обновления", data={"id": card_id, "уже_есть": True})
         return
@@ -1144,7 +1159,7 @@ def file_code_card(session, record, part, shape):
     our_names = sorted({h["имя"] for h in ours})
     files = list(dict.fromkeys(f for h in ours for f in names.files.get(h["имя"], [])))
     text = card_text(card_id, record, part, versions[0], files, our_names, vendor_items(hits, versions),
-                     session.ctx.now.date().isoformat())
+                     session.board.ceiling, session.ctx.now.date().isoformat())
     if session.board.write(card_id, text):
         record["карточка_новая"] = True
         print(f"карточка {card_id}: заведена")
@@ -1163,8 +1178,8 @@ def file_review_card(session, record, when):
     card_id = record["карточка_рассмотрения"] = session.board.card_id(record["имя"], record["по"], "update-review")
     title = f"Обновление {record['имя']} {record['по']}: на рассмотрение"
     text = card_block(card_id, REVIEW_SOURCE + record["имя"], title, f"Сводка обновлений: {line}",
-                      session.ctx.now.date().isoformat())
-    if not cards.блок(session.board.text, card_id) and session.board.write(card_id, text):
+                      session.board.ceiling, session.ctx.now.date().isoformat())
+    if not session.board.filed(card_id) and session.board.write(card_id, text):
         print(f"карточка {card_id}: заведена")
 
 

@@ -13,7 +13,9 @@
 
 # стенд-хуков — песочница живой проверки перехватчиков (live-check-hook.py): её журналы
 # пишет стенд, а не боевой механизм, поэтому судятся они по имени каталога, не списком файлов.
-ignore_dirs: [demon-stream, проба-хука, стенд-хуков, .events]
+# harness, scripts — вершины дерева кода: в каталоге журналов они бывают только у
+# копии дерева (материалы пакета, выгрузка версий), её .jsonl — фикстуры проб, не журналы.
+ignore_dirs: [demon-stream, проба-хука, стенд-хуков, .events, harness, scripts]
 name_is_key_dirs: [PANEL_STATE_DIR]
 digest_keys: [sha256, head, commit, ino_from, sha, checks_file_sha]
 # Долг ворот G1 (scripts/check-event-writers.py): писатели — пары (файл, журнал из

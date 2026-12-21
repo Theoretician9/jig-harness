@@ -9,6 +9,12 @@
                                             код 3 — молчим; другой код — поломка
     --отправлено --занято N                 весть ушла: записать метку
     --опись                                 строки «класс<TAB>МБ<TAB>чьё<TAB>решение» и итог
+    --предел-с N                            предел du описи, с (умолчание DU_LIMIT_S)
+
+Опись меряет только известные места — раздел «опись» tmp-sweep.yaml и создатели retention.yaml —
+одним `du -s` под nice/ionice и пределом; всё прочее — одной строкой «прочее»: занятое по df минус
+измеренное. Обход `/` через du вешал слабый сервер (load 52, проверка здоровья без ответа).
+«Убирается само» — только место с уборщиком: выключенный выключатель места даёт «ждёт слова».
 """
 from __future__ import annotations
 
@@ -29,7 +35,10 @@ GROW_PP = 3
 DEFAULT_MAX_PCT = "85"
 DEFAULT_REPEAT_H = "24"
 MARK_NAME = "disk-alert"
-DU_ARGS = ("du", "-x", "-k", "--max-depth=3", "/")
+# Предел du описи, с: сверх него место называется «не измерено», а тревога уходит без него.
+DU_LIMIT_S = 120.0
+PRIORITY = ("nice", "-n", "19", "ionice", "-c", "3")
+OTHER = "прочее (не знаю чьё)"
 # Мягкий потолок канала из TONE.md: сторож принимает и больше, но владелец читает короткое.
 TEXT_LIMIT = 700
 WAITING = "ждёт слова"
@@ -101,44 +110,101 @@ def decide(pct, mark, now, max_pct, repeat_h, grow_pp=GROW_PP) -> Decision:
     return Decision("молчу", "")
 
 
-def du_sizes() -> tuple:
-    """КБ по путям. Под `sudo -n` видно чужое; без права опись честно говорит, что видит меньше."""
+def du_places(places: list, limit: float) -> tuple:
+    """КБ по местам, примечание о праве и места, которые du не успел за limit.
+
+    Под `sudo -n` видно чужое; без права опись честно говорит, что видит меньше. `timeout`
+    стоит внутри sudo, чтобы предел снимал сам du, а не только sudo над ним."""
+    command = (*PRIORITY, "timeout", "-k", "5", f"{limit:g}", "du", "-s", "-x", "-k", *places)
     for prefix, note in ((("sudo", "-n"), ""), ((), NOT_VISIBLE)):
-        out = subprocess.run([*prefix, *DU_ARGS], capture_output=True, text=True, timeout=900).stdout
+        proc = subprocess.run([*prefix, *command], capture_output=True, text=True, timeout=limit + 30)
         sizes = {}
-        for line in out.splitlines():
+        for line in proc.stdout.splitlines():
             kb, _, path = line.partition("\t")
-            if kb.isdigit():
+            if kb.isdigit() and path in places:
                 sizes[path] = int(kb)
-        if sizes:
-            return sizes, note
-    return {}, NOT_VISIBLE
+        timed_out = proc.returncode == 124
+        if sizes or timed_out:
+            return sizes, note, [p for p in places if p not in sizes] if timed_out else []
+    return {}, NOT_VISIBLE, []
+
+
+def df_used_kb() -> int:
+    words = subprocess.run(["df", "-k", "--output=used", "/"], capture_output=True, text=True,
+                           timeout=30).stdout.split()
+    return int(words[-1]) if words and words[-1].isdigit() else 0
+
+
+def substitute(place: str, values: dict) -> str:
+    for key, value in values.items():
+        place = place.replace(f"${key}", value)
+    return place
+
+
+def survey_place(entry: dict, values: dict) -> tuple:
+    """Место раздела «опись»: выключенный выключатель места превращает решение в «ждёт слова»."""
+    switch = entry.get("выключатель")
+    if switch and values.get(switch) != "1":
+        return entry["путь"], entry["класс"], f"{entry['чьё']}; уборка выключена ({switch})", WAITING
+    return entry["путь"], entry["класс"], entry["чьё"], entry["решение"]
+
+
+def creator_places(registry: dict, values: dict) -> list:
+    """Каталоги и файлы создателей retention.yaml: хозяин — уборщик из дерева харнеса, иначе «ждёт слова»."""
+    places = []
+    for entry in registry.get("создатели") or []:
+        where = substitute(entry.get("где", ""), values)
+        if not where.startswith("/") or "$" in where:
+            continue
+        cleaner = entry.get("уборщик", "")
+        outside = cleaner.startswith(("вне харнеса", "нет"))
+        places.append((where, entry["имя"], "вне харнеса" if outside else "харнес",
+                       WAITING if outside else f"хозяин {cleaner.split(':')[0]}"))
+    return places
 
 
 def load_classes(settings: dict) -> list:
-    """Классы описи — данные раздела «опись:»; `$КЛЮЧ` в пути подставляется из настроек."""
-    path = config.корень_дерева() / "harness" / "config" / "tmp-sweep.yaml"
-    entries = yaml.safe_load(path.read_text(encoding="utf-8"))["опись"]
-    classes = []
-    for entry in entries:
-        place = entry["путь"]
-        for key, value in settings.items():
-            place = place.replace(f"${key}", value)
+    """Известные места: раздел «опись» tmp-sweep.yaml и создатели retention.yaml; `$КЛЮЧ` в пути
+    подставляется из настроек, место с пустым ключом пропускается, повтор пути — первый."""
+    tree = config.корень_дерева() / "harness" / "config"
+    survey = yaml.safe_load((tree / "tmp-sweep.yaml").read_text(encoding="utf-8"))["опись"]
+    retention = yaml.safe_load((tree / "retention.yaml").read_text(encoding="utf-8")) or {}
+    classes = {}
+    for place, klass, whose, decision in [survey_place(e, settings) for e in survey] + creator_places(
+            retention, settings):
+        place = substitute(place, settings)
         if "$" not in place:
-            classes.append((place, entry["класс"], entry["чьё"], entry["решение"]))
-    return classes
+            classes.setdefault(place, (place, klass, whose, decision))
+    return list(classes.values())
 
 
-def inventory(sizes: dict, classes: list, top: int) -> list:
-    rows = [Row(klass, sizes[place] // 1024, whose, decision)
-            for place, klass, whose, decision in classes if place in sizes]
-    claimed = [place for place, *_ in classes if place in sizes]
-    inside = lambda p: any(p == c or p.startswith(c.rstrip("/") + "/") for c in claimed)  # noqa: E731
-    has_child = lambda p: any(q.startswith(p.rstrip("/") + "/") for q in sizes)  # noqa: E731
-    leaves = sorted((p for p in sizes if p != "/" and not inside(p) and not has_child(p)),
-                    key=lambda p: -sizes[p])
-    rows += [Row(p, sizes[p] // 1024, "чьё — не знаю", WAITING) for p in leaves[:top]]
+def inside(child: str, parent: str) -> bool:
+    return child != parent and child.startswith(parent.rstrip("/") + "/")
+
+
+def inventory(sizes: dict, classes: list, used_kb: int) -> list:
+    """Строка места — его du без вложенных известных мест; «прочее» — занятое df минус верхние места."""
+    measured = [c for c in classes if c[0] in sizes]
+    places = [c[0] for c in measured]
+    rows = []
+    for place, klass, whose, decision in measured:
+        nested = [p for p in places if inside(p, place) and not any(inside(p, q) and inside(q, place) for q in places)]
+        rows.append(Row(klass, (sizes[place] - sum(sizes[p] for p in nested)) // 1024, whose, decision))
+    top = [p for p in places if not any(inside(p, q) for q in places)]
+    rest_mb = (used_kb - sum(sizes[p] for p in top)) // 1024
+    if rest_mb > 0:
+        rows.append(Row(OTHER, rest_mb, "чьё — не знаю", WAITING))
     return sorted(rows, key=lambda r: -r.mb)
+
+
+def survey(cfg: dict) -> tuple:
+    """(строки описи, примечание о праве, строка о не измеренном или пусто)."""
+    limit = float(argument("--предел-с")) if "--предел-с" in sys.argv else DU_LIMIT_S
+    classes = load_classes(cfg)
+    sizes, note, late = du_places([c[0] for c in classes], limit)
+    names = [klass for place, klass, *_ in classes if place in late]
+    late_line = f"не измерено за {limit:g} с: {', '.join(names)}" if names else ""
+    return inventory(sizes, classes, df_used_kb()), note, late_line
 
 
 def gb(mb: float) -> str:
@@ -197,9 +263,11 @@ def alarm(cfg: dict, mark_file: Path) -> int:
         at = dt.datetime.fromtimestamp(mark.when).strftime("%H:%M")
         print(f"молчу: тревога уже отправлена в {at} при {mark.pct} %")
     elif verdict.kind == "весть":
-        sizes, _ = du_sizes()
+        rows, _, late_line = survey(cfg)
         print(f"весть: {verdict.reason}")
-        print(alert_text(pct, freed, inventory(sizes, load_classes(cfg), top=4), repeat_h))
+        print(alert_text(pct, freed, rows, repeat_h))
+        if late_line:
+            print(late_line[:1].upper() + late_line[1:] + ".")
         return 0
     else:
         print(f"{verdict.kind}: {verdict.reason}" if verdict.reason else verdict.kind)
@@ -207,10 +275,11 @@ def alarm(cfg: dict, mark_file: Path) -> int:
 
 
 def listing(cfg: dict) -> int:
-    sizes, note = du_sizes()
-    rows = inventory(sizes, load_classes(cfg), top=8)
+    rows, note, late_line = survey(cfg)
     if note:
         print(note)
+    if late_line:
+        print(late_line)
     for r in rows:
         print(f"{r.klass}\t{r.mb}\t{r.whose}\t{r.decision}")
     print(f"опись: {len(rows)} классов, {sum(r.mb for r in rows)} МБ")
@@ -227,7 +296,7 @@ def main() -> int:
         return alarm(cfg, mark_file)
     if "--опись" in sys.argv:
         return listing(cfg)
-    print("ключи: --тревога --занято N --освобождено МБ | --отправлено --занято N | --опись",
+    print("ключи: --тревога --занято N --освобождено МБ | --отправлено --занято N | --опись [--предел-с N]",
           file=sys.stderr)
     return EXIT_USAGE
 

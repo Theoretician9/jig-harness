@@ -21,6 +21,7 @@ harness/config/launch-policy.yaml. Сбой здесь опасен тихо: м
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -144,6 +145,13 @@ def check_live_classes(root: Path) -> None:
         cases.check(f"{cls}: эталон есть — файл с меткой", True, is_label(label_of(out)))
 
 
+def collector_module():
+    spec = importlib.util.spec_from_file_location("self_prompt_under_probe", COLLECTOR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def live_piece(spec: dict) -> str:
     """Кусок набора так, как его режет сборщик: файл целиком, поля JSON или раздел."""
     memory = config.конфиг(config.путь_harness_conf()).get("MEMORY_DIR_NAME") or "память"
@@ -151,6 +159,9 @@ def live_piece(spec: dict) -> str:
     if "нет" in spec and not path.exists():
         return spec["нет"]   # документа копии нет — сборщик кладёт строку «нет»
     text = path.read_text(encoding="utf-8")
+    if spec.get("без_комментариев"):
+        # Без комментариев режет сам сборщик: вторая копия разбора YAML здесь разошлась бы с ним.
+        text = collector_module().yaml_without_comments(text, "живой")
     if "поля" in spec:
         data = json.loads(text)
         return json.dumps({k: data[k] for k in spec["поля"]}, ensure_ascii=False, indent=2)
@@ -254,6 +265,50 @@ def check_refusals(root: Path) -> None:
     cases.check("неизвестный класс — файл не создан", False, out.exists())
     known = list(yaml.safe_load(policy.read_text(encoding="utf-8"))["классы"])
     cases.check("неизвестный класс — в stderr список классов", [], [c for c in known if c not in err])
+
+
+# Данные копии — под потолком, комментарии — далеко над ним: потолок судит данные.
+COMMENTED_POLICY = """\
+наборы:
+  копия: {из: harness/self/instance.yaml, слой: 2, потолок: 120, без_комментариев: true}
+классы:
+  копия: [копия]
+"""
+COMMENT_WORDS = " ".join(f"пояснение{i}" for i in range(300))
+COMMENTED_INSTANCE = f"""\
+# {COMMENT_WORDS}
+копия: Стенд            # {COMMENT_WORDS}
+канал: "общий #7"       # кавычки: решётка внутри — данные
+метка: 'один # два'
+цель: >
+  вести # проект
+  до конца
+#   {COMMENT_WORDS}
+"""
+
+
+def check_comments_not_counted(root: Path) -> None:
+    """Находки sample-11: потолок набора «копия» съедали комментарии
+    instance.yaml, поле проект.описание не помещалось. Комментарий — пояснение
+    человеку, модели нужны данные."""
+    print("── набор без комментариев: потолок судит данные ──")
+    tree = root / "tree"
+    write(tree / "harness" / "self" / "instance.yaml", COMMENTED_INSTANCE)
+    policy = root / "policy.yaml"
+    write(policy, COMMENTED_POLICY)
+    cases.check("стенд: файл с комментариями выше потолка", True, tokens(COMMENTED_INSTANCE) > 120)
+    out = root / "out" / "копия.md"
+    rc, err = run("копия", out, root / "нет-эталона", tree, policy)
+    text = out.read_text(encoding="utf-8") if out.exists() else ""
+    cases.check("данные под потолком — собрано (код 3)", (3, ""), (rc, "" if rc == 3 else err.strip()[:200]))
+    cases.check("комментарий целой строкой и хвостовой выброшены", False, "пояснение" in text)
+    body = text.split("\n", 1)[1] if "\n" in text else ""
+    try:
+        data = yaml.safe_load(body)
+    except yaml.YAMLError as e:
+        data = repr(e)
+    cases.check("данные целы: YAML тот же, решётка в кавычках и в блоке сохранена",
+                yaml.safe_load(COMMENTED_INSTANCE), data)
 
 
 def check_label_and_no_cache(root: Path) -> None:
@@ -426,7 +481,7 @@ def main() -> int:
         check_live_ceilings()
         for check in (check_layers, check_cut, check_refusals, check_label_and_no_cache,
                       check_order, check_parallel, check_hygiene_ceiling,
-                      check_passport_expanded, check_live_passport):
+                      check_passport_expanded, check_live_passport, check_comments_not_counted):
             check(root / check.__name__)
     finally:
         shutil.rmtree(root, ignore_errors=True)

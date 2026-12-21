@@ -40,6 +40,7 @@ import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR / "lib"))
+import copy_layer  # noqa: E402
 import process_library  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
@@ -898,7 +899,8 @@ def main(argv: list[str]) -> int:
         return 2 if exc.code else 0
     root = Path(args.root).resolve() if args.root else repo_root()
     registry_file = Path(os.environ.get("HARNESS_JOURNALS") or root / REGISTRY_REL)
-    registry = load_yaml(registry_file)
+    # Журналы своих демонов копия держит в слое: файл пакета затирает раскладка.
+    registry = copy_layer.load_registry("journals", registry_file)
     out, red = [], []
     modes = []
     if not (args.registry or args.disk):
