@@ -91,10 +91,15 @@ printf '#!/usr/bin/env bash\necho "задача стенда, шаг стенд�
 printf '#!/usr/bin/env bash\necho отвязан >> "%s"\n' "$T/detached.txt" > "$T/bin/setsid"
 # Выходя, старая пишет в свой транскрипт (так Claude ставит в очередь уведомление
 # фоновой задачи), если стенд это велит: тогда её файл — свежайший в каталоге.
+# Стенд велит (файл redraw) — панель перерисовывается раз в 2 с строкой фоновых shells,
+# как строка состояния Claude Code: простой панели тогда не набирается никогда.
 cat > "$T/old-agent.sh" <<OLD
+REDRAW=""
+[ -s "$T/redraw" ] && { ( while :; do printf '4 shells still running\\n'; sleep 2; done ) & REDRAW=\$!; }
 while IFS= read -r line; do
     printf '%s\n' "\$line" >> "$T/pane-old.txt"
     if [ "\$line" = /exit ]; then
+        [ -z "\$REDRAW" ] || kill "\$REDRAW"
         [ -s "$T/write-on-exit" ] && printf '%s\n' '{"type":"queue-operation","operation":"enqueue"}' >> "\$(cat "$T/write-on-exit")"
         exit 0
     fi
@@ -139,6 +144,9 @@ LIMIT_STALL_MIN=20
 TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
 CONF
+# Конфиг копии: ключа FINISHING_TURN_END_FROM_TRANSCRIPT у неё нет, порог простоя боевой.
+COPY_CONF="$T/harness-copy.conf"
+grep -v '^FINISHING_TURN_END_FROM_TRANSCRIPT=' "$T/harness.conf" | sed 's/^ROTATE_IDLE_SEC=0$/ROTATE_IDLE_SEC=120/' > "$COPY_CONF"
 
 # $1 = live (помощник старой идёт) | done (уведомил о конце); $2 = минут доработки;
 # $3 = sid во флаге (по умолчанию $SESSION); $4 = sid сессии, живущей в панели
@@ -151,7 +159,7 @@ stand() {
     tmux kill-session -t "=$OLD_NAME" 2>/dev/null
     rm -rf "$T/log" "$T/state" "$TR_DIR" "$T/sessions"
     mkdir -p "$T/log/inbox/обработано" "$PANEL_STATE" "$TR_DIR" "$T/sessions"
-    : > "$T/write-on-exit"
+    : > "$T/write-on-exit"; printf '%s' "${STAND_REDRAW:-}" > "$T/redraw"
     : > "$T/pane-old.txt"; : > "$T/pane-new.txt"; : > "$T/kanal.txt"; : > "$T/log/rotation.jsonl"
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "wip"}]}]}' > "$T/project/dev-map.yaml"
     python3 - "$TR_DIR" "$SUCCESSOR" "$HELPER" "$flag_sid:$kind" "$pane_sid:$pane_kind" <<'PY'
@@ -232,7 +240,7 @@ RUN_N=0
 run() {
     RUN_N=$((RUN_N + 1))
     env -u TMUX -u CLAUDE_CODE_SESSION_ID PATH="$T/bin:$PATH" \
-        HARNESS_CONF="$T/harness.conf" HARNESS_INSTALL_CONF="$T/harness.conf" \
+        HARNESS_CONF="${RUN_CONF:-$T/harness.conf}" HARNESS_INSTALL_CONF="${RUN_CONF:-$T/harness.conf}" \
         HARNESS_ACTIVE_LINE=hr PANE_ENTER_DELAY=0.2 AGENT_WAKE_DELAY=0 \
         HARNESS_PANEL_STATE="$PANEL_STATE" CLAUDE_PROJECTS_DIR="$T/projects" CLAUDE_SESSIONS_DIR="$T/sessions" CLAUDE_DEMON_SH="$T/demon.sh" \
         timeout -k 5 300 bash "$WARDEN" > "$T/log/run.$RUN_N" 2>&1 < /dev/null
@@ -436,6 +444,55 @@ case_check "Ф5 старая закрыта этим прогоном (finishing
 case_check "Ф5 окно и компакты меряны у преемника, не у закрытой" "0" "$(grep -c "сессия $SESSION:" "$T/log/run.$RUN_N")"
 case_check "Ф5 ротации по компактам закрытой нет: флаг не поставлен" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
 case_check "Ф5 событий rotation_flag_set нет" "0" "$(grep -c '"event":"rotation_flag_set"' "$T/log/rotation.jsonl")"
+
+# Ход кончился (turn_duration), а после него в транскрипт легло уведомление фонового shell:
+# метка Stop старше последней записи на 30 с. Панель перерисовывается строкой
+# «4 shells still running». Конфиг копии: ключа чтения turn_duration нет, ROTATE_IDLE_SEC=120.
+shell_tail() {  # $1 = сек назад уведомление shell → хвост $SESSION; метка Stop — 190 с назад
+    python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" "$1" <<'PY11'
+import datetime, json, sys, time
+path, sid, ago = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def rec(kind, back, **extra):
+    ts = datetime.datetime.fromtimestamp(time.time() - back, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dict(type=kind, timestamp=ts, sessionId=sid, entrypoint="cli", cwd="/stand", **extra)
+note = ("<task-notification>\n<task-id>bstand01</task-id>\n<status>completed</status>\n"
+        "<summary>Background command \"sleep 30\" completed (exit code 0)</summary>\n</task-notification>")
+tail = [
+    rec("system", 190, subtype="turn_duration", durationMs=900),
+    rec("user", ago, message={"role": "user", "content": note},
+        origin={"kind": "task-notification", "producer": "session-task"}, queueTranscriptOnly=True),
+]
+with open(path, "a", encoding="utf-8") as f:
+    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in tail)
+PY11
+}
+wait_triple() {  # последняя строка finishing_wait → «помощников|ход закончен|простой набран»
+    jq -r 'select(.event=="finishing_wait") | "\(.data["помощников"])|\(.data["ход_закончен"])|\(.data["простой_набран"])"' \
+        "$T/log/rotation.jsonl" 2>/dev/null | tail -1
+}
+
+echo "Ф10. копия: ход кончен, уведомление shell после метки Stop, панель перерисовывается — «/exit»"
+STAND_REDRAW=1 stand done 30; shell_tail 160
+RUN_CONF="$COPY_CONF" run
+case_check "Ф10 старой смене подан «/exit»: простой — молчание транскрипта, конец хода — turn_duration" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф10 tmux-сессия старой закрыта" "нет" "$(old_alive)"
+case_check "Ф10 rotate_exit_sent называет 4 фоновых shells, которые выход остановит" "1" \
+    "$(grep '"event":"rotate_exit_sent"' "$T/log/rotation.jsonl" | grep -c 'фоновых shells остановит выход: 4')"
+
+echo "Ф10б. то же, но помощник старой идёт — «/exit» не подан; строка finishing_wait одна за два прогона"
+STAND_REDRAW=1 stand live 30; shell_tail 160
+RUN_CONF="$COPY_CONF" run
+case_check "Ф10б «/exit» не подан: помощник идёт" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф10б finishing_wait: помощников 1, ход закончен 1, простой набран 1" "1|1|1" "$(wait_triple)"
+RUN_CONF="$COPY_CONF" run
+case_check "Ф10б второй прогон с той же тройкой — новой строки finishing_wait нет" "1" \
+    "$(grep -c '"event":"finishing_wait"' "$T/log/rotation.jsonl")"
+
+echo "Ф10в. ход кончен, помощников нет, но уведомление shell 30 с назад — простой не набран, ждать"
+stand done 30; shell_tail 30
+RUN_CONF="$COPY_CONF" run
+case_check "Ф10в «/exit» не подан: транскрипт писал 30 с назад" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф10в finishing_wait: помощников 0, ход закончен 1, простой набран 0" "0|1|0" "$(wait_triple)"
 
 # Последним: ротация Ф8 идёт по-настоящему и оставляет на сервере стенда свои сессии.
 echo "Ф8. смена аккаунта при живой дорабатывающей — переход её не ждёт"

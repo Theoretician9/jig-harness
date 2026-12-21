@@ -653,12 +653,13 @@ case_check "С-4в: пинок в панель отдан в час сброса
 # снимок старше неё несёт проценты прежнего ключа (Н-5).
 # $1 = имя, $2 = процент 5ч, $3 = процент 7д, $4 = сек назад ts снимка («нет» — снимка нет),
 # $5 = сек назад первая запись транскрипта смены. Отказа 429 нет, смена отвечала только что.
+# $6 = session_id снимка (умолч. «shift» — sid смены; «-» — поля нет, формат до С9).
 lw_prep_case() {
     local C="$STAND/$1"
     lw_case "$1" "code 1" 60
-    python3 - "$C" "$2" "$3" "$4" "$5" "$C/projects/${LWT//\//-}/shift.jsonl" <<'PY'
+    python3 - "$C" "$2" "$3" "$4" "$5" "$C/projects/${LWT//\//-}/shift.jsonl" "${6:-shift}" <<'PY'
 import datetime, json, os, sys, time
-case, p5, p7, snap_ago, start_ago, path = sys.argv[1:]
+case, p5, p7, snap_ago, start_ago, path, snap_sid = sys.argv[1:]
 now = time.time()
 def ts(ago):
     return datetime.datetime.fromtimestamp(now - ago, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -679,6 +680,8 @@ if snap_ago != "нет":
     snap = {"ts": now - int(snap_ago),
             "rate_limits": {"five_hour": {"used_percentage": float(p5), "resets_at": r5},
                             "seven_day": {"used_percentage": float(p7), "resets_at": r7}}}
+    if snap_sid != "-":
+        snap["session_id"] = snap_sid
     json.dump(snap, open(os.path.join(case, "panel", "лимиты-подписки.json"), "w", encoding="utf-8"))
 PY
 }
@@ -775,6 +778,25 @@ lw_prep_case c11v 95 40 нет 600
 lw_run c11v; lw_run c11v
 case_check "С-11в: толчков 0, «--готовность» не звана" "0|0" "$(kicks c11v)|$(prep_calls c11v)"
 case_check "С-11в: обход дошёл до конца (причина «$NO_429»)" "$NO_429" "$(reason_lw c11v)"
+
+# Снимок пишет любая живая сессия, и дорабатывающая на прежнем аккаунте тоже: её 99 % —
+# не проценты ключа смены. Переход заранее включён (95), чтобы его отсутствие что-то значило.
+echo "── С-12: 99 %, снимок свежий, но session_id чужой (дорабатывающая) — ни толчка, ни перехода ──"
+lw_prep_case c12 99 40 30 600 old-shift
+LW_ENV="LIMIT_SWITCH_AHEAD_PCT=95" lw_run c12
+case_check "С-12: чужой снимок — толчков 0, «--готовность» 0, «--авто» 0" "0|0|0" "$(kicks c12)|$(prep_calls c12)|$(auto_calls c12)"
+case_check "С-12: причина в журнале — «снимок не этой смены»" да \
+    "$(grep -q 'снимок не этой смены' "$STAND/c12/log/limit-watch.log" 2>/dev/null && echo да || echo нет)"
+
+echo "── С-12б: 99 %, снимок свежий, session_id своей смены — толчок и переход заранее есть ──"
+lw_prep_case c12b 99 40 30 600
+LW_ENV="LIMIT_SWITCH_AHEAD_PCT=95" lw_run c12b
+case_check "С-12б: свой снимок — толчок 1, «--авто» звана" "1|да" "$(kicks c12b)|$([ "$(auto_calls c12b)" -ge 1 ] && echo да || echo нет)"
+
+echo "── С-12в: 99 %, снимок свежий без session_id (формат до С9) — не этой смены ──"
+lw_prep_case c12v 99 40 30 600 -
+LW_ENV="LIMIT_SWITCH_AHEAD_PCT=95" lw_run c12v
+case_check "С-12в: снимок без session_id — толчков 0, «--авто» 0" "0|0" "$(kicks c12v)|$(auto_calls c12v)"
 
 # ══ Срез Ф5 (§8.2, §10): доставка в каждую копию ══
 # Копия старого образца: раскладка не перезаписывает её harness.conf, и новых ключей LIMIT_*

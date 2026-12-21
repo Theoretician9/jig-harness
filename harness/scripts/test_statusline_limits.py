@@ -221,6 +221,9 @@ def case_both_windows(case: Case, stand: Stand) -> None:
     check_window(case, data, "five_hour", five, "оба окна")
     check_window(case, data, "seven_day", seven, "оба окна")
     check_fresh(case, data, run, "оба окна")
+    # Снимок принадлежит написавшей сессии: сторож лимита берёт только снимок своей смены.
+    case.check((data or {}).get("session_id") == "проба-ч9",
+               f"оба окна: session_id в файле {(data or {}).get('session_id')!r}, ждём sid входа «проба-ч9»")
     check_mode(case, stand, "оба окна")
     check_no_litter(case, stand, "оба окна")
     case.check(mentions(line, 42) and mentions(line, 18), f"оба окна: в строке нет 42 и 18: {line!r}")

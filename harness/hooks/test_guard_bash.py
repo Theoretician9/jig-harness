@@ -2870,6 +2870,137 @@ def проверить_прогон_в_сессии() -> int:
     return плохо
 
 
+def _судить_c11(случаи: list, env: dict, примета: str, приставка: str) -> int:
+    """(ждём_код, имя, команда): отказ обязан нести `примету` — код 2 от чужого правила не в счёт."""
+    плохо = 0
+    for ждём, имя, cmd in случаи:
+        код, текст = run_вывод(cmd, env=env)
+        верно = код == ждём and (ждём == 0 or примета in текст)
+        if not верно:
+            плохо += 1
+            print(f"  ПЛОХО {приставка}: {имя} — ждали {ждём}, вышло {код}: {' '.join(текст.split())[:160]}")
+        else:
+            print(f"  ок    {приставка}: {имя}")
+    return плохо
+
+
+def проверить_дерево_c11() -> tuple[int, int]:
+    """С11-A1: сторож судит команду деревом звеньев, а не словом в строке.
+
+    Находки копий: sample-34-guard-bash-test-word-false-positive (слово pytest/vitest в шаблоне
+    grep, в echo, в данных отменяло всю команду), sample-27-manual-stack-up-guard (ручной
+    `docker compose up/pull` боевого проекта проходил мимо deploy.sh),
+    sample-11-emergency-door-remote (удалённая команда ssh судится как местная).
+    Продукт стенда — свои harness.conf (PRODUCT_DIR — имя compose, PRODUCT_PATH — каталог)
+    и каталоги во временном дворе: чужой стенд пробы в /tmp со своим -p не задет.
+    """
+    плохо = путей = 0
+    with tempfile.TemporaryDirectory(prefix="proba-c11-") as двор:
+        env = среда_без_ротации(двор)
+        прогоны = [
+            # Слово в данных — не прогон (были отказы с кодом 2).
+            (0, "grep с «; pytest» в шаблоне",
+             'grep -n "PYTEST_CALL = re.compile(_CMD_POS; pytest" scripts/hooks/guard_bash.py | head'),
+            (0, "grep -rn с «; pytest -q» в шаблоне", 'grep -rn "; pytest -q" docs/ | head'),
+            (0, "echo с «&& pytest» в кавычках", 'echo "сначала && pytest tests/" > /dev/null'),
+            (0, "rg с «| npx vitest run» в шаблоне", 'rg "| npx vitest run" frontend/'),
+            (0, "python -c с «; pytest» в строке", "python3 -c 'print(\"x; pytest tests/\")'"),
+            (0, "соло-прогон vitest одного файла", "npx vitest run src/a.test.ts"),
+            (0, "npm test одним файлом после --", "npm test -- src/a.spec.ts"),
+            (0, "pytest --version", "pytest --version"),
+            (0, "make build — не цель прогона", "make -C test build"),
+            # Прежние отказы держатся (стражи).
+            (2, "pytest в позиции команды", "pytest tests/"),
+            (2, "python3 -m pytest scripts/", "python3 -m pytest scripts/"),
+            (2, "python с флагом до -m pytest", "python3 -X dev -m pytest -q"),
+            (2, "make smoke", "make smoke"),
+            (2, "make -C frontend test", "make -C frontend test"),
+            (2, "bash -c \"pytest\"", 'bash -c "pytest"'),
+            (2, "eval с прогоном", 'eval "pytest tests/"'),
+            (2, "ssh с прогоном", "ssh srv pytest tests/"),
+            (2, "env + timeout перед pytest", "env FOO=1 timeout 60 pytest tests/"),
+            (2, "docker compose exec … python -m pytest", "docker compose exec -T backend python -m pytest tests/ -q"),
+            (2, "docker exec … pytest", "docker exec -it app pytest"),
+            (2, "grep, затем ; pytest — звено прогона", "grep pytest x; pytest tests/"),
+            (2, "сезон движка", "python3 collectors/progon_dvizhka.py"),
+            # Бегуны фронта: прогон набора в сессии.
+            (2, "npx vitest run — весь набор", "npx vitest run"),
+            (2, "npm test", "npm test"),
+            (2, "npm run test", "npm run test"),
+        ]
+        плохо += _судить_c11(прогоны, env, ПРИЧИНА_В_СЕССИИ, "прогон деревом")
+        путей += len(прогоны)
+
+        продукт = pathlib.Path(двор, "www", "shopfront")
+        стенд = pathlib.Path(двор, "stand")
+        for д in (продукт / "deploy", стенд):
+            д.mkdir(parents=True)
+        конф = pathlib.Path(двор, "harness.conf")
+        конф.write_text(f'PRODUCT_DIR="shopfront"\nPRODUCT_ALIASES=""\nPRODUCT_PATH="{продукт}"\n',
+                        encoding="utf-8")
+        с_продуктом = dict(env, HARNESS_CONF=str(конф))
+        без_продукта_конф = pathlib.Path(двор, "pusto.conf")
+        без_продукта_конф.write_text("# продукта нет\n", encoding="utf-8")
+        без_продукта = dict(env, HARNESS_CONF=str(без_продукта_конф))
+        подъёмы = [
+            (2, "docker compose -p <продукт> up -d", "docker compose -p shopfront up -d"),
+            (2, "--project-name=<продукт> pull", "docker compose --project-name=shopfront pull"),
+            (2, "docker-compose v1 -p <продукт> up", "docker-compose -p shopfront up -d"),
+            (2, "-f файл в каталоге продукта", f"docker compose -f {продукт}/docker-compose.yml up -d"),
+            (2, "-f файл во вложенном каталоге продукта", f"docker compose -f {продукт}/deploy/compose.yml up -d"),
+            (2, "--project-directory продукта", f"docker-compose --project-directory {продукт} up -d"),
+            (2, "cd в продукт и up", f"cd {продукт} && docker compose up -d"),
+            (2, "cd в продукт и pull службы", f"cd {продукт} && docker compose pull api"),
+            (2, "COMPOSE_PROJECT_NAME=<продукт>", "COMPOSE_PROJECT_NAME=shopfront docker compose up -d"),
+            (2, "sudo docker compose -p <продукт> up", "sudo docker compose -p shopfront up -d"),
+            (2, "docker --context перед compose", "docker --context prod compose -p shopfront up -d"),
+            (2, "bash -c с cd в продукт", f"bash -c 'cd {продукт} && docker compose up -d'"),
+            (2, "ssh с up продукта", "ssh prod 'docker compose -p shopfront up -d'"),
+            (0, "стенд пробы в /tmp со своим -p", f"cd {стенд} && docker compose -p proba-stand up -d"),
+            (0, "стенд в /tmp без -p — имя каталога стенда", f"cd {стенд} && docker compose up -d"),
+            (0, "файл продукта, но свой -p стенда", f"docker compose -f {продукт}/docker-compose.yml -p shopfront-stand up -d"),
+            (0, "подчёркивание — другое имя", "docker compose -p shopfront_x up -d"),
+            (0, "чтение: ps и logs продукта", "docker compose -p shopfront ps && docker compose -p shopfront logs api"),
+            (0, "текст в echo", 'echo "docker compose -p shopfront up -d"'),
+            (0, "grep по документации", 'grep -rn "docker compose up" docs/'),
+        ]
+        плохо += _судить_c11(подъёмы, с_продуктом, "выкат только ./scripts/deploy.sh", "подъём продукта")
+        путей += len(подъёмы)
+        без = [(0, "продукт не объявлен — правило молчит", "docker compose -p shopfront up -d")]
+        плохо += _судить_c11(без, без_продукта, "", "подъём продукта")
+        путей += len(без)
+
+        # Удалённая команда ssh судится как местная: та же пара местный/удалённый.
+        цель = pathlib.Path(двор, "sosed", "chuzhoj-proekt")
+        логи = pathlib.Path(двор, "log")
+        for д in (цель, логи):
+            д.mkdir(parents=True, exist_ok=True)
+        install = pathlib.Path(двор, "install-ssh.conf")
+        install.write_text(f'LOG_DIR="{логи}"\nAUTONOMY="semi"\n' + ПАСПОРТ_ВЛАДЕЛЬЦА, encoding="utf-8")
+        hconf = pathlib.Path(двор, "harness-ssh.conf")
+        hconf.write_text(f'PROTECTED_PATHS="{цель}"\n', encoding="utf-8")
+        защита = dict(os.environ, HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(hconf))
+        удалённые = [
+            (2, "местный rm -rf защищённого", f"rm -rf {цель}"),
+            (2, "ssh 'rm -rf защищённого'", f"ssh srv 'rm -rf {цель}'"),
+        ]
+        for ждём, имя, cmd in удалённые:
+            путей += 1
+            код = run(cmd, env=защита, стенд=True)
+            if код != ждём:
+                плохо += 1
+            print(f"  {'ок ' if код == ждём else 'ПЛОХО'} ждали={ждём} получили={код}  ssh: {имя}")
+        рестарт = [(2, "ssh \"docker compose restart api\"", 'ssh srv "docker compose restart api"')]
+        плохо += _судить_c11(рестарт, env, "docker compose restart", "ssh")
+        путей += len(рестарт)
+        занято = gate_env(двор + "/busy", True)
+        пуши = [(2, "местный git push при занятых воротах", "git push"),
+                (2, "ssh -p 22 -o X=Y srv -- git push", "ssh -p 22 -o X=Y srv -- git push")]
+        плохо += _судить_c11(пуши, занято, "Ворота деплоя", "ssh")
+        путей += len(пуши)
+    return плохо, путей
+
+
 def проверить_гнездо_tmux() -> tuple[int, int]:
     """Дверь (в): гнездо без живого владельца удалять можно, с живым — нет.
 
@@ -3654,6 +3785,9 @@ def main() -> int:
     _плохо_г, _путей_г = проверить_гашение_по_выборке()
     bad += _плохо_г
     total += _путей_г
+    _плохо_c11, _путей_c11 = проверить_дерево_c11()
+    bad += _плохо_c11
+    total += _путей_c11
     _плохо_д, _путей_д = проверить_дверь_previous()
     _плохо_дан, _путей_дан = проверить_дверь_dannyh()
     bad += _плохо_д
@@ -3965,6 +4099,10 @@ if __name__ == "__main__":
     # Только правило коммита мимо обёртки.
     if sys.argv[1:] == ["--случай", "коммит"]:
         плохо, путей = проверить_коммит_мимо_обёртки()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "дерево"]:
+        плохо, путей = проверить_дерево_c11()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "место"]:

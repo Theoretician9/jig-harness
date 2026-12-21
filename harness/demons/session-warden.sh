@@ -4132,7 +4132,7 @@ PY
     [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
     [[ "$ordered" =~ ^[0-9]+$ ]] || ordered=0
     mtime=$(последняя_запись_транскрипта "$3")
-    [ "${FINISHING_TURN_END_FROM_TRANSCRIPT:-0}" = 1 ] && td=$(turn_duration_epoch "$3")
+    [ "${FINISHING_TURN_END_FROM_TRANSCRIPT:-1}" = 1 ] && td=$(turn_duration_epoch "$3")
     if { [ "$stamp" -gt 0 ] && [ "$stamp" -ge "$ordered" ] && [ "$stamp" -ge $(( mtime - 10 )) ]; } \
         || { [ "$td" -gt 0 ] && [ "$td" -ge "$ordered" ]; }; then
         printf '1'
@@ -4302,12 +4302,44 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
     done
 }
 
+# Простой дорабатывающей — молчание её транскрипта, а не панели: строка «N shells still
+# running» и счётчики фоновых задач перерисовывают панель, и простой панели не набирается.
+# Фоновые shells — её собственные ожидания, выход гасит их по правилу шапки. Записи нет — 0:
+# неизвестный простой «/exit» не даёт.
+finishing_transcript_idle() {  # $1=транскрипт → секунд с последней записи
+    local last sec
+    last=$(последняя_запись_транскрипта "$1")
+    [[ "$last" =~ ^[0-9]+$ ]] && [ "$last" -gt 0 ] || { printf '0'; return 0; }
+    sec=$(( $(date +%s) - last ))
+    [ "$sec" -lt 0 ] && sec=0
+    printf '%s' "$sec"
+}
+
+# Сколько фоновых shells остановит «/exit»: строка состояния Claude Code в панели $TMUX_SESSION.
+background_shell_count() {
+    tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null \
+        | grep -oE '[0-9]+ shells? still running' | tail -1 | grep -oE '^[0-9]+' || printf '0'
+}
+
+# Почему «/exit» дорабатывающей не подан, видно по журналу: строка пишется при смене
+# тройки «помощников, ход закончен, простой набран», а не каждый прогон.
+finishing_wait_log() {  # $1=sid $2=помощников $3=ход закончен $4=простой, сек
+    local mark="$LOG_DIR/finishing-wait.last" idle_ok=0 triple
+    [ "$4" -ge "${ROTATE_IDLE_SEC:-120}" ] && idle_ok=1
+    triple="$1|$2|$3|$idle_ok"
+    [ "$(cat "$mark" 2>/dev/null || true)" != "$triple" ] || return 0
+    printf '%s\n' "$triple" > "$mark"
+    jlog_data finishing_wait "$1" "дорабатывающая ждёт «/exit»: помощников $2, ход закончен $3, простой транскрипта $4с (порог ${ROTATE_IDLE_SEC:-120})" \
+        "$(jq -cn --argjson h "$(число_или_null "$2")" --argjson t "$3" --argjson i "$4" --argjson ok "$idle_ok" \
+            '{"помощников":$h, "ход_закончен":$t, "простой_сек":$i, "простой_набран":$ok}')"
+}
+
 # Один шаг ветки доработки для флага ROTATION_FLAG («дорабатывает», спека 14.6).
 # Зовётся через доработка_шаг — в подоболочке: судья помощников здесь меряет ЕЁ
 # транскрипт, и это не должно подменить замер смены у вызывающего. Преемника ветка
 # не трогает никогда: все её команды tmux — с точным именем старой сессии.
 доработка_шаг_тело() {
-    local live_sid old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr
+    local live_sid old_name old_sid ordered since role role_tmux now minutes tr pane helpers killed turn_done idle told successor successor_tr shells
     old_name=$(rotation_flag_read tmux); old_sid=$(rotation_flag_read сессия)
     ordered=$(rotation_flag_read поручено); since=$(rotation_flag_read с_доработки)
     role=$(rotation_flag_read роль); role_tmux=$(rotation_flag_read tmux_роли)
@@ -4359,10 +4391,11 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
             return 0 ;;
     esac
     turn_done=$(ход_завершён_сессии "$old_sid" "$ordered" "$tr")
-    idle=$(простой_панели)
+    idle=$(finishing_transcript_idle "$tr")
     if [ "$helpers" = 0 ] && [ "$turn_done" = 1 ] && [ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" ]; then
-        say "дорабатывающая '$old_name': помощников нет, ход закончен, панель молчит ${idle}с — ввожу «/exit»"
-        jlog "rotate_exit_sent" "$old_sid" "дорабатывающая: помощников 0 (зависших ${JUDGE_HUNG}), простой панели ${idle}с, доработка ${minutes} мин — «/exit» введён в панель"
+        shells=$(background_shell_count)
+        say "дорабатывающая '$old_name': помощников нет, ход закончен, транскрипт молчит ${idle}с — ввожу «/exit»"
+        jlog "rotate_exit_sent" "$old_sid" "дорабатывающая: помощников 0 (зависших ${JUDGE_HUNG}), простой транскрипта ${idle}с, фоновых shells остановит выход: ${shells}, доработка ${minutes} мин — «/exit» введён в панель"
         PANE_REFUSAL=""
         if ! agent_rotation_prompt "/exit"; then
             say "«/exit» дорабатывающей не ушёл (${PANE_REFUSAL:-в панели: $pane}) — повторю на следующем прогоне"
@@ -4375,6 +4408,8 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
         else
             say "дорабатывающая '$old_name' не вышла за ${ROTATE_EXIT_WAIT_SEC:-180}с после «/exit» — повторю на следующем прогоне"
         fi
+    else
+        finishing_wait_log "$old_sid" "$helpers" "$turn_done" "$idle"
     fi
     # Преемник, не названный при подъёме («?»), называется здесь: его транскрипт рождается
     # с первым сообщением, а не при старте (спека 14.3 п. 9).

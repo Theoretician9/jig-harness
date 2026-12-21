@@ -11148,6 +11148,7 @@
     - 's@json.dumps({"ts": now, @json.dumps({"ts": now * 1000, @'
     - 's@if number(reset) and reset <= now:@if False:@'
     - 's@^    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)@    return value is not None@'
+    - 's@"session_id": session_id, @@'
     мутация_случай:
     - 'атомарность: запись поверх файла держит inode — читатель видит полфайла'
     - 'нет_rate_limits: прежний файл затёрт пустым снимком'
@@ -11159,6 +11160,7 @@
     - 'адаптер_читает: ts в миллисекундах — адаптер видит файл из будущего'
     - 'окно_пропало: окно с прошедшим resets_at осталось в файле'
     - 'битый_вход: NaN, строка и true проходят в файл'
+    - 'оба_окна: в снимке нет session_id входа'
   scripts/test_spec_review.py:
     # Одна проба судит место ревью (spec_review.py) и обоих его судей; механизм
     # у ключа один, поэтому судьи — под ключами «scripts/./…» и «scripts/././…».
@@ -12662,6 +12664,20 @@
     - 'С-11: снимок 95 % старше старта смены — толчка нет'
     - 'С-11б: снимок старше 10 мин — толчка нет, «--готовность» не звана'
     - 'С-5: переход не начат — «--авто» не зван, запуск alpha'
+  # limit-watch.sh: снимок лимитов чужой сессии (дорабатывающей на прежнем аккаунте) не
+  # толкает и не переводит смену; снимок без session_id — тоже не свой (С9, часть C).
+  scripts/test_limit_switch_e2e.sh#limit_watch_own_snapshot:
+    механизм: harness/demons/limit-watch.sh
+    доказательство: bash scripts/test_limit_switch_e2e.sh
+    подмена: LIMIT_WATCH_UNDER_TEST
+    мутация:
+    # С-12: проверки «свой снимок» нет — 99 % дорабатывающей толкает и переводит смену
+    - 's@^    if \[ "$OWN" != 1 \]; then$@    if false; then@'
+    # С-12в: session_id сравнивается только при наличии — снимок старого формата проходит
+    - 's@данные.get("session_id") == @данные.get("session_id", os.path.basename(транскрипт).removesuffix(".jsonl")) == @'
+    мутация_случай:
+    - 'С-12: чужой снимок — толчков 0, «--готовность» 0, «--авто» 0'
+    - 'С-12в: снимок без session_id — толчков 0, «--авто» 0'
   # account-switch.py: «/login» на цель во время ожидания перехода — переход завершён,
   # а «/login» на третий аккаунт и отсутствие входа — прежнее поведение (случаи 1в Л).
   scripts/test_switch_account.sh#login_on_target:
@@ -18984,6 +19000,20 @@
     - 's@td=$(turn_duration_epoch "$3")@td=0@'
     - 's@ && \[ "$td" -ge "$ordered" \]@@'
     - 's@ok = rec.get("type") == "system" and rec.get("subtype") == "turn_duration"@ok = True@'
+    # С9 C: простой — по панели, а не по транскрипту (панель перерисовывается строкой shells)
+    - 's@^    idle=$(finishing_transcript_idle "$tr")$@    idle=$(простой_панели)@'
+    # С9 C: простой не меряется — «/exit» при свежей записи транскрипта
+    - 's@^    idle=$(finishing_transcript_idle "$tr")$@    idle=999999@'
+    # С9 C: чтение turn_duration снова выключено умолчанием — копия без ключа ждёт вечно
+    - 's@FINISHING_TURN_END_FROM_TRANSCRIPT:-1}@FINISHING_TURN_END_FROM_TRANSCRIPT:-0}@'
+    # С9 C: «/exit» без проверки помощников
+    - 's@^    if \[ "$helpers" = 0 \] && \[ "$turn_done" = 1 \]@    if [ "$turn_done" = 1 ]@'
+    # С9 C: строки finishing_wait нет — ложное условие по журналу не видно
+    - 's@^        finishing_wait_log "$old_sid" "$helpers" "$turn_done" "$idle"$@        true@'
+    # С9 C: finishing_wait каждый прогон, а не при смене тройки
+    - 's@^    \[ "$(cat "$mark" 2>/dev/null || true)" != "$triple" \] || return 0$@    true@'
+    # С9 C: число фоновых shells не читается с панели
+    - "s@grep -oE '\\[0-9\\]+ shells? still running'@grep -oE 'нет такой строки'@"
     мутация_случай:
     - 'Ф1 старой смене подан «/exit»'
     - 'Ф3 одна строка finishing_long за два прогона (строки нет)'
@@ -18996,6 +19026,13 @@
     - 'Ф9 старой смене подан «/exit»: конец хода по turn_duration'
     - 'Ф9в «/exit» не подан: turn_duration до поручения'
     - 'Ф9г «/exit» не подан: последняя запись не turn_duration'
+    - 'Ф10 старой смене подан «/exit»: простой — молчание транскрипта, конец хода — turn_duration'
+    - 'Ф10в «/exit» не подан: транскрипт писал 30 с назад'
+    - 'Ф10 старой смене подан «/exit»: простой — молчание транскрипта, конец хода — turn_duration'
+    - 'Ф10б «/exit» не подан: помощник идёт'
+    - 'Ф10б finishing_wait: помощников 1, ход закончен 1, простой набран 1'
+    - 'Ф10б второй прогон с той же тройкой — новой строки finishing_wait нет'
+    - 'Ф10 rotate_exit_sent называет 4 фоновых shells, которые выход остановит'
   # Вход runner на втором сервере (runner прогонов, T1): разбор
   # SSH_ORIGINAL_COMMAND — единственная граница ключа runner.
   harness/runner/runner-entry:

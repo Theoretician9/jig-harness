@@ -736,7 +736,7 @@ case_check "Д-7 аккаунты не заведены (нет profiles.json) �
 lw_transcript 30 нет
 L=$(fresh_log lw-home-ahead); door_reset "1"
 mkdir -p "$L/panel"; touch "$DOOR/pane-refuse"
-printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 95, "resets_at": %s}}}\n' \
+printf '{"ts": %s, "session_id": "proba", "rate_limits": {"five_hour": {"used_percentage": 95, "resets_at": %s}}}\n' \
     "$(date +%s)" "$(( $(date +%s) + 7800 ))" > "$L/panel/лимиты-подписки.json"
 export LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT=90 HARNESS_PANEL_STATE="$L/panel"
 lw_run "$L" >/dev/null; lw_run "$L" >/dev/null
@@ -753,7 +753,7 @@ lw_transcript 30 нет
 L=$(fresh_log lw-ahead-after-nudge); door_reset "0" beta
 mkdir -p "$L/panel"
 P1_RESET=$(( $(date +%s) + 7800 ))
-printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 96, "resets_at": %s}}}\n' \
+printf '{"ts": %s, "session_id": "proba", "rate_limits": {"five_hour": {"used_percentage": 96, "resets_at": %s}}}\n' \
     "$(date +%s)" "$P1_RESET" > "$L/panel/лимиты-подписки.json"
 echo "$P1_RESET" > "$L/лимит-подписки.упреждение"
 export LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT=95 HARNESS_PANEL_STATE="$L/panel"
@@ -815,7 +815,7 @@ p3_run() {  # $1 = имя, $2 = сек назад отказ 429 («нет» —
     lw_transcript 30 "$2" "$(( $(date +%s) + 7200 ))"
     L=$(fresh_log "$1"); door_reset "0" beta
     mkdir -p "$L/panel"
-    printf '{"ts": %s, "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": %s}}}\n' \
+    printf '{"ts": %s, "session_id": "proba", "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": %s}}}\n' \
         "$(date +%s)" "$(( $(date +%s) + 7800 ))" > "$L/panel/лимиты-подписки.json"
     LIMIT_PREPARE_PCT=90 LIMIT_SWITCH_AHEAD_PCT="$AHEAD_CONF" HARNESS_PANEL_STATE="$L/panel" lw_run "$L" >/dev/null
 }

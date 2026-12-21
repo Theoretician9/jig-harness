@@ -8,12 +8,13 @@ statusLine в stdin (`rate_limits.five_hour` и `seven_day`: `used_percentage` 0
 снижают только пауза и факт 429.
 
 Формат файла (лимиты-подписки.json в каталоге панели):
-    {"ts": <секунды epoch, часы машины>,
+    {"ts": <секунды epoch, часы машины>, "session_id": <sid сессии из stdin>,
      "rate_limits": {"five_hour": {"used_percentage": 42.0, "resets_at": 1767600000},
                      "seven_day": {...}}}
 Окна, которого нет в stdin или чей срок сброса прошёл, в файле нет: старый процент не держим. Файл пишется только когда в stdin есть
 `rate_limits`: без него (нет подписки, ещё не было ответа API) прежний снимок остаётся и
-стареет сам.
+стареет сам. Снимок принадлежит написавшей сессии: сторож лимита берёт только снимок
+своей смены (sid её транскрипта), а не дорабатывающей на прежнем аккаунте.
 
 Код выхода всегда 0: упавшая строка состояния портит интерфейс сессии.
 """
@@ -64,7 +65,7 @@ def panel_dir() -> str:
     return config.panel_state_dir()
 
 
-def write_snapshot(windows: dict, now: float) -> None:
+def write_snapshot(windows: dict, now: float, session_id) -> None:
     import events
     path = os.path.join(panel_dir(), FILE_NAME)
     tmp = f"{path}.tmp.{os.getpid()}"
@@ -75,7 +76,7 @@ def write_snapshot(windows: dict, now: float) -> None:
             os.fchown(fd, -1, events.events_gid())
         except OSError:
             pass  # агент не в группе панели: остаются права по режиму
-        os.write(fd, json.dumps({"ts": now, "rate_limits": windows}).encode("utf-8"))
+        os.write(fd, json.dumps({"ts": now, "session_id": session_id, "rate_limits": windows}).encode("utf-8"))
     finally:
         os.close(fd)
     try:
@@ -97,7 +98,7 @@ def main() -> None:
     now = time.time()
     windows = live_windows(rates, now)
     try:
-        write_snapshot(windows, now)
+        write_snapshot(windows, now, raw.get("session_id"))
     except Exception:
         pass  # строка важнее снимка: недоступный каталог не должен ломать сессию
     print(status_line(windows))

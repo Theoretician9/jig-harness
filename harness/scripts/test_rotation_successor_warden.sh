@@ -248,6 +248,7 @@ FIN_DIR="$FIN" FIN_SINCE=$(( $(date +%s) - 400 * 60 )) bash -c '
     жив_tmux() { return 0; }; agent_proc() { :; }; pane_cmd() { echo claude; }
     judge_work() { JUDGE_HELPERS=1; JUDGE_HUNG=0; }; helpers_of_kind_in_limit() { echo 0; }
     ход_завершён_сессии() { echo 0; }; простой_панели() { echo 0; }; shift_transcript_in() { :; }
+    finishing_transcript_idle() { echo 0; }; finishing_wait_log() { :; }
     judge_helpers_text() { echo "помощник стенда"; }; rotation_flag_put() { :; }; say() { :; }
     tg_send() { printf "%s\n" "$1" >> "$FIN_DIR/kanal.txt"; }
     jlog() { printf "{\"event\":\"%s\",\"detail\":\"%s\"}\n" "$1" "$3" >> "$FIN_DIR/rotation.jsonl"; }

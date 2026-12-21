@@ -361,16 +361,19 @@ fi
 # дверь заранее выбирает кандидата (--готовность: ни запуска, ни перехода, ни вести).
 # Переход заранее (--авто --заранее) — с LIMIT_SWITCH_AHEAD_PCT; 101 его выключает.
 # Снимок старше десяти минут или старше старта смены несёт проценты прежнего ключа.
+# Снимок чужой сессии — тоже: дорабатывающая на прежнем аккаунте пишет тот же файл.
 PREPARE_MARK="$LOG_DIR/лимит-подписки.упреждение"
 PREPARE_WHY="$LOG_DIR/limit-watch.упреждение-причина"
 
-# Печатает «<ts снимка>\t<старт смены>\t<процент>\t<окно>\t<resets_at>»; процент, окно и сброс
-# пусты, когда ни одно окно не дошло до порога. Нет снимка или он битый — вывода нет.
+# Печатает «<ts снимка>\t<старт смены>\t<свой 1|0>\t<процент>\t<окно>\t<resets_at>»; процент, окно и
+# сброс пусты, когда ни одно окно не дошло до порога. «Свой» — session_id снимка равен sid
+# транскрипта смены; снимок без поля — не свой. Нет снимка или он битый — вывода нет.
 prepare_snapshot() {  # $1 = файл снимка, $2 = транскрипт смены, $3 = порог
     python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
-import datetime, json, sys
+import datetime, json, os, sys
 снимок, транскрипт, порог = sys.argv[1], sys.argv[2], float(sys.argv[3])
 данные = json.load(open(снимок, encoding="utf-8"))
+свой = int(данные.get("session_id") == os.path.basename(транскрипт).removesuffix(".jsonl"))
 окна = []
 for ключ, метка in (("five_hour", "5ч"), ("seven_day", "7д")):
     ячейка = (данные.get("rate_limits") or {}).get(ключ) or {}
@@ -390,7 +393,7 @@ if процент < порог:
     процент, метка, сброс = "", "", ""
 else:
     процент = f"{процент:g}"
-print(int(данные["ts"]), старт, процент, метка, сброс, sep="\t")
+print(int(данные["ts"]), старт, свой, процент, метка, сброс, sep="\t")
 PY
 }
 
@@ -415,12 +418,16 @@ prepare_text() {
 }
 
 prepare_ahead() {
-    local profiles snap line SNAP_TS SHIFT_START PCT WINDOW RESET left out="" rc=none errf
+    local profiles snap line SNAP_TS SHIFT_START OWN PCT WINDOW RESET left out="" rc=none errf
     snap="${HARNESS_PANEL_STATE:-$PANEL_STATE_DIR}/лимиты-подписки.json"
     line=$(prepare_snapshot "$snap" "$TRANSCRIPT" "${LIMIT_PREPARE_PCT:-90}") || line=""
-    IFS=$'\t' read -r SNAP_TS SHIFT_START PCT WINDOW RESET <<<"$line" || true
+    IFS=$'\t' read -r SNAP_TS SHIFT_START OWN PCT WINDOW RESET <<<"$line" || true
     if [ -z "$SNAP_TS" ] || [ $(( $(date +%s) - SNAP_TS )) -gt 600 ] || ! [ "$SNAP_TS" -ge "$SHIFT_START" ]; then
         prepare_why "снимка лимитов нет или он старый"
+        return 0
+    fi
+    if [ "$OWN" != 1 ]; then
+        prepare_why "снимок не этой смены"
         return 0
     fi
     prepare_why ""

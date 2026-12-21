@@ -2565,6 +2565,60 @@ def гашение_по_выборке(cmd: str) -> str | None:
     )
 
 
+def путь_продукта() -> str:
+    """Каталог продукта на машине (PRODUCT_PATH из harness.conf); нет ключа — пусто."""
+    return (read_conf(os.environ.get("HARNESS_CONF") or HARNESS_CONF_PATH).get("PRODUCT_PATH") or "").strip()
+
+
+def _имя_compose(имя: str) -> str:
+    """Имя проекта так, как его нормализует compose: строчные, только [a-z0-9_-]."""
+    return re.sub(r"[^a-z0-9_-]", "", имя.lower())
+
+
+def _проект_compose_боевой(опции: dict[str, list[str]], звено: dict, имена: set[str], путь: str) -> bool:
+    """Явное имя проекта судится только именем: свой стенд из файла продукта зовётся иначе.
+    Без имени compose берёт каталог проекта — он боевой по имени или по месту."""
+    явное = (опции.get("-p") or опции.get("--project-name")
+             or [звено["env"].get("COMPOSE_PROJECT_NAME", "")])[-1]
+    if явное:
+        return _имя_compose(явное) in имена
+    каталог = звено["каталог"]
+    файлы = опции.get("-f", []) + опции.get("--file", []) or \
+        [ф for ф in звено["env"].get("COMPOSE_FILE", "").split(":") if ф]
+    if опции.get("--project-directory"):
+        место = _реальный_путь(опции["--project-directory"][-1], каталог)
+    elif файлы:
+        место = os.path.dirname(_реальный_путь(файлы[0], каталог))
+    else:
+        место = каталог
+    return (_имя_compose(os.path.basename(место)) in имена
+            or bool(путь) and _внутри(место, os.path.realpath(путь)))
+
+
+def подъём_продукта_мимо_двери(cmd: str) -> str | None:
+    """Ручной `docker compose up|pull` боевого проекта — причина отказа или None.
+
+    Подъём и подкачка образа — часть выката: deploy.sh делает их после ворот, с тегом
+    и автооткатом. Ручной up поднимает непроверенное, pull подменяет образ под живой
+    службой, и откатить это некому. Продукт не объявлен — правило молчит.
+    """
+    имена = {_имя_compose(и) for и in имена_продукта()}
+    путь = путь_продукта()
+    if not имена and not путь:
+        return None
+    for звено in _звенья(cmd):
+        разбор = _compose(звено["argv"])
+        if not разбор or разбор[1][:1] not in (["up"], ["pull"]):
+            continue
+        if _проект_compose_боевой(разбор[0], звено, имена, путь):
+            return (
+                f"Ручной «docker compose {разбор[1][0]}» боевого проекта продукта — выкат мимо двери\n"
+                "(И-2): выкат только ./scripts/deploy.sh (ворота, тег, автооткат).\n"
+                "Свой стенд поднимай под своим именем: docker compose -p <имя>-stand …"
+            )
+    return None
+
+
 def pack_bans(cmd: str) -> str | None:
     """Запрет от УСТАНОВЛЕННОЙ возможности или None.
 
@@ -2857,49 +2911,141 @@ def restart_while_helpers(видимое: str, cmd: str) -> str | None:
 # Сборка тестов (--collect-only) — две секунды и не прогон; она стоит первой
 # строкой самих прогонов, запрещать её значит запретить проверку перед ними.
 БЕЗ_ПРОГОНА = re.compile(r"--collect-only|--version|--help\b")
-MAKE_ПРОГОН = re.compile(
-    _CMD_POS + _PRE + _WRAP + _PRE + _BIN + r"make\s+" + _FLAGS +
-    r"(?:smoke|test|прогон-быстрый|прогон-живой|тест-стенд-движок)\b",
-    re.MULTILINE,
-)
-ДОЛГИЙ_КОЛЛЕКТОР = re.compile(
-    _CMD_POS + _PRE + _WRAP + _PRE + r"(?:[\w.~-]*/)*python[\d.]*\s+(?:-\S+\s+)*"
-    r"collectors/progon_dvizhka\.py",
-    re.MULTILINE,
-)
-# Заякорено на позицию команды, как и всё остальное (В-3): имя скрипта в тексте —
-# не запуск. Незаякорённая редакция отменила правку журнала, где этот запуск
-# всего лишь упомянут (23.08.2026, поймано в тот же час).
 # Узкая цель — конкретные файлы набора: соло-прогон упавшего теста идёт секунды
 # и переживает ход, ради него правило не заводилось.
 ФАЙЛ_НАБОРА = re.compile(r"\btests?/[^\s;&|()]+\.py(?:::[^\s;&|()]+)?")
 КАТАЛОГ_НАБОРА = re.compile(r"\btests?/(?=[\s;&|()\"']|$)")
 
 
+# Файл набора фронта: соло-прогон vitest так же короток, как соло-прогон pytest.
+ФАЙЛ_ФРОНТА = re.compile(r"[^\s;&|()]+\.(?:test|spec)\.[cm]?[jt]sx?\b")
+# Прогон узнаётся по ГОЛОВЕ звена, а не по слову в строке: шаблон grep, довод echo и
+# строка python -c несут «pytest», но ничего не запускают, а отказ терял всю составную
+# команду вместе с правками в ней. Нагрузки bash -c, eval, ssh, xargs судит рекурсия
+# check(), данные heredoc _звенья вырезает.
+_БЕГУНЫ = {"pytest", "vitest"}
+_НАБОР = "прогон набора тестов"
+_ЦЕЛЬ_MAKE = re.compile(r"(?:smoke|test|прогон-быстрый|прогон-живой|тест-стенд-движок)\b")
+_MAKE_С_ДОВОДОМ = frozenset({"-C", "-f", "-I", "-o", "-W", "-l", "--directory", "--file",
+                             "--makefile", "--include-dir", "--old-file", "--what-if"})
+_PYTHON_С_ДОВОДОМ = frozenset({"-X", "-W"})
+_DOCKER_С_ДОВОДОМ = frozenset({"-c", "--context", "-H", "--host", "--config", "-l", "--log-level"})
+_COMPOSE_С_ДОВОДОМ = frozenset({"-f", "--file", "-p", "--project-name", "--project-directory",
+                                "--env-file", "--profile", "--ansi", "--progress", "--parallel"})
+_EXEC_С_ДОВОДОМ = frozenset({"-e", "-u", "-w", "--env", "--env-file", "--user", "--workdir",
+                             "--detach-keys", "--index"})
+
+
+def _опции(доводы: list[str], с_доводом: frozenset) -> tuple[dict[str, list[str]], list[str]]:
+    """Ведущие опции до первого слова: ({опция: [значения]}, остаток)."""
+    опции: dict[str, list[str]] = {}
+    i = 0
+    while i < len(доводы) and доводы[i].startswith("-") and доводы[i] != "-":
+        имя, равно, значение = доводы[i].partition("=")
+        if not равно and имя in с_доводом and i + 1 < len(доводы):
+            i += 1
+            значение = доводы[i]
+        опции.setdefault(имя, []).append(значение)
+        i += 1
+    return опции, доводы[i:]
+
+
+def _compose(argv: list[str]) -> tuple[dict[str, list[str]], list[str]] | None:
+    """docker compose / docker-compose: (опции compose, подкоманда с доводами); иначе None."""
+    имя = os.path.basename(argv[0]) if argv else ""
+    if имя == "docker-compose":
+        return _опции(argv[1:], _COMPOSE_С_ДОВОДОМ)
+    if имя != "docker":
+        return None
+    _, хвост = _опции(argv[1:], _DOCKER_С_ДОВОДОМ)
+    return _опции(хвост[1:], _COMPOSE_С_ДОВОДОМ) if хвост[:1] == ["compose"] else None
+
+
+def _внутри_exec(argv: list[str]) -> list[str]:
+    """Команда, которую docker [compose] exec запустит в контейнере; не exec — сам argv."""
+    разбор = _compose(argv)
+    if разбор:
+        доводы = разбор[1]
+    elif argv and os.path.basename(argv[0]) == "docker":
+        доводы = _опции(argv[1:], _DOCKER_С_ДОВОДОМ)[1]
+    else:
+        return argv
+    if доводы[:1] != ["exec"]:
+        return argv
+    return _опции(доводы[1:], _EXEC_С_ДОВОДОМ)[1][1:]     # первое слово — контейнер или служба
+
+
+def _прогон_python(доводы: list[str]) -> tuple[str, list[str]] | None:
+    i = 0
+    while i < len(доводы) and доводы[i].startswith("-"):
+        if доводы[i] == "-c":
+            return None
+        if доводы[i] == "-m":
+            return (_НАБОР, доводы[i + 2:]) if доводы[i + 1:i + 2] == ["pytest"] else None
+        i += 2 if доводы[i] in _PYTHON_С_ДОВОДОМ else 1
+    скрипт = доводы[i] if i < len(доводы) else ""
+    return ("прогон сезона движка (~18 минут)", []) if скрипт.endswith("collectors/progon_dvizhka.py") else None
+
+
+def _прогон_npm(доводы: list[str]) -> tuple[str, list[str]] | None:
+    хвост = _опции(доводы, frozenset({"--prefix", "-w", "--workspace"}))[1]
+    if хвост[:1] in (["test"], ["t"], ["tst"]):
+        return _НАБОР, хвост[1:]
+    if хвост[:2] in (["run", "test"], ["run-script", "test"]):
+        return _НАБОР, хвост[2:]
+    return None
+
+
+def _прогон_make(доводы: list[str]) -> tuple[str, list[str]] | None:
+    цели, i = [], 0
+    while i < len(доводы):
+        слово = доводы[i]
+        i += 2 if слово in _MAKE_С_ДОВОДОМ else 1
+        if not слово.startswith("-") and "=" not in слово:
+            цели.append(слово)
+    return ("цель make с прогоном тестов", []) if any(_ЦЕЛЬ_MAKE.match(ц) for ц in цели) else None
+
+
+def _прогон_звена(argv: list[str]) -> tuple[str, list[str]] | None:
+    """(предмет, доводы бегуна), если звено запускает тесты; иначе None."""
+    argv = _внутри_exec(argv)
+    if not argv:
+        return None
+    имя = os.path.basename(argv[0])
+    if имя in _БЕГУНЫ:
+        return _НАБОР, argv[1:]
+    if re.fullmatch(r"python[\d.]*", имя):
+        return _прогон_python(argv[1:])
+    if имя == "npx":
+        хвост = _опции(argv[1:], frozenset({"-p", "--package"}))[1]
+        return (_НАБОР, хвост[1:]) if хвост[:1] == ["vitest"] else None
+    if имя == "npm":
+        return _прогон_npm(argv[1:])
+    if имя == "make":
+        return _прогон_make(argv[1:])
+    return None
+
+
+def _соло_прогон(предмет: str, доводы: list[str]) -> bool:
+    """Сборка, справка или до трёх файлов набора — секунды, а не прогон."""
+    if предмет != _НАБОР:
+        return False
+    строка = " ".join(доводы)
+    if БЕЗ_ПРОГОНА.search(строка):
+        return True
+    файлы = ФАЙЛ_НАБОРА.findall(строка) + ФАЙЛ_ФРОНТА.findall(строка)
+    return 0 < len(файлы) <= 3 and not КАТАЛОГ_НАБОРА.search(строка)
+
+
 def прогон_в_сессии(cmd: str) -> str | None:
     """Долгий прогон, запущенный НЕ фоном, — причина отказа или None."""
     if ФОНОМ.search(cmd):
         return None
-    предмет = ""
-    if MAKE_ПРОГОН.search(cmd):
-        предмет = "цель make с прогоном тестов"
-    elif ДОЛГИЙ_КОЛЛЕКТОР.search(cmd):
-        предмет = "прогон сезона движка (~18 минут)"
-    else:
-        m = PYTEST_CALL.search(cmd)
-        if not m:
-            return None
-        # От КОНЦА совпадения: начало заякорено на разделитель (`&&`, `;`), и
-        # _statement_around, считая границы от него, отдавал ПУСТОЙ оператор —
-        # аргументы в него не попадали, и законный соло-прогон после `&&`
-        # отменялся как прогон всего набора (поймано 23.08.2026, первым же разбором).
-        стмт = _statement_around(cmd, m.end())
-        if БЕЗ_ПРОГОНА.search(стмт):
-            return None
-        файлы = ФАЙЛ_НАБОРА.findall(стмт)
-        if файлы and len(файлы) <= 3 and not КАТАЛОГ_НАБОРА.search(стмт):
-            return None
-        предмет = "прогон набора тестов"
+    прогон = next((н for н in map(_прогон_звена, (з["argv"] for з in _звенья(cmd)))
+                   if н and not _соло_прогон(*н)), None)
+    if not прогон:
+        return None
+    предмет = прогон[0]
     return (
         f"Внутри сессии запускается {предмет} — так нельзя.\n\n"
         "Ход сессии кончается вместе с ней: ротация, компакт или падение обрывают\n"
@@ -3734,6 +3880,10 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     по_выборке = гашение_по_выборке(cmd)
     if по_выборке:
         return deny(по_выборке)
+
+    подъём = подъём_продукта_мимо_двери(cmd)
+    if подъём:
+        return deny(подъём)
 
     в_сессии = прогон_в_сессии(cmd)
     if в_сессии:
