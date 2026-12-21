@@ -3791,7 +3791,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     # Тела heredoc судятся отдельно: интерпретатору со stdin они — код, остальным — текст.
     чтение_секрета = secret_read.bash_denial(
         heredoc_вырезан(cmd), [тело for _, тело in _heredoc_разобран(cmd)[1]],
-        read_conf().get("SECRETS_DIR", ""), os.getcwd())
+        read_conf().get("SECRETS_DIR", ""), os.getcwd(), lambda: str(конф.katalog_paketa()))
     if чтение_секрета:
         ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>"   # в след отмены — не путь: имя файла бывает ключом
         return deny(чтение_секрета)

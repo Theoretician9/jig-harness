@@ -119,6 +119,11 @@ denied("Bash перенаправление в файл харнеса", bash(f"
 denied("Bash cp поверх файла харнеса", bash("cp /etc/hostname scripts/x.py"))
 denied("Bash cd и mv", bash("cd scripts && mv x.py y.py"))
 denied("Bash python write_text", bash(f"python3 -c \"import pathlib; pathlib.Path('{X}').write_text('y')\""))
+# Опись — указатель второй двери сторожа секретов: её строка вместе с коммитом пакета пускает
+# скрипт к секретам, поэтому копия её не правит; пишет её только дверь укладки.
+MANIFEST_WORDS = (".layout-manifest", "scripts/layout-door.py")
+denied("Write .layout-manifest, текст называет дверь укладки", write(".layout-manifest"), MANIFEST_WORDS)
+denied("Bash echo >> .layout-manifest", bash("echo x >> .layout-manifest"), MANIFEST_WORDS)
 
 print("копия: слой и своё пишутся")
 for rel in ("память/MEMORY.md", "STATE.md", ".tasks/t/a.md", "harness/self/instance.yaml",

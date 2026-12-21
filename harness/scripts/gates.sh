@@ -736,6 +736,7 @@ done
 # и на HEAD, и на копии. Все зелёные, вместе около минуты.
 проверка "сторож записи приказов" python3 scripts/hooks/test_orders_write_guard.py
 проверка "сторож файлов харнеса у копии" python3 scripts/hooks/test_harness_files_guard.py
+проверка "сторож секретов: файл раскладки без коммита" python3 scripts/hooks/test_secret_read_layout_trust.py
 проверка "сторож записи в пакет из копии" python3 scripts/hooks/test_package_write_guard.py
 проверка "манифест эталона-проба" python3 scripts/test_check_self_manifest.py
 проверка "сверка с пакетом-проба" python3 scripts/test_compare_with_package.py

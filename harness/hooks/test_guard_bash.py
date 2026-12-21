@@ -2612,6 +2612,16 @@ def проверить_чтение_секретов() -> tuple[int, int]:
                                                and имя not in текст and значение not in текст))
             плохо += not ok
             print(f"  {'ок ' if ok else 'ПЛОХО'} ждали={ждём} получили={код}  чтение секрета Bash: {описание}")
+        # Вторая дверь через главный вход: раскладка без коммита, blob в описи и в коммите
+        # пакета, пакет сторож берёт из конфига (HARNESS_STARTER) — иначе канал копии стоит.
+        import test_secret_read_layout_trust as layout_stand
+        stand = layout_stand.build_stand(pathlib.Path(двор, "raskladka"))
+        путей += 1
+        код, _ = _зов_хука("Bash", {"command": f"bash {stand.project}/scripts/tg_send.sh {ф}"},
+                           dict(env, HARNESS_STARTER=str(stand.package)))
+        плохо += код != 0
+        print(f"  {'ок ' if код == 0 else 'ПЛОХО'} ждали=0 получили={код}  чтение секрета Bash: "
+              "дверь: файл раскладки без коммита, blob в описи и в коммите пакета")
         инструменты = [
             (2, "Read файла секрета", "Read", {"file_path": ф}, ""),
             (2, "Read файла секрета помощником в worktree", "Read", {"file_path": ф}, "a-worktree"),
@@ -4119,6 +4129,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "выкат"]:
         плохо, путей = map(sum, zip(check_gate_cases(), check_deploy_force_hook()))
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "секреты"]:
+        плохо, путей = проверить_чтение_секретов()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "13"]:

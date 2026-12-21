@@ -43,6 +43,13 @@ DENY = ("{rel} — файл харнеса (положен раскладкой,
         "  python3 scripts/evolution-net.py --находка <файл>    # печатает sha подписанного коммита\n"
         "  python3 scripts/evolution-net.py --отправить <sha>\n"
         "Своё — в слое копии: {places}.")
+# Опись — указатель второй двери сторожа секретов (secret_read.laid_by_package): её строка с
+# коммитом пакета пускает скрипт к секретам. Слой советный: хук открыт при сбое, а признак
+# хозяина — в правимом harness.conf; якорь доверия — коммит пакета, а не этот отказ.
+MANIFEST_DENY = (f"{layout_manifest.MANIFEST_NAME} — опись раскладки: у копии её пишет только "
+                 "дверь укладки scripts/layout-door.py своим процессом. Правка руками ломает "
+                 "следующее обновление и вторую дверь сторожа секретов (файл раскладки без "
+                 "коммита). Расхождение описи — находка строителю харнеса в HarnessEvolution.")
 
 
 def is_host() -> bool:
@@ -70,11 +77,15 @@ def main() -> int:
                                 .read_text(encoding="utf-8"))["места"]
         root_real = os.path.realpath(ROOT)
         laid = harness_files([p["маска"] for p in places if p.get("маска")])
+        laid.add(layout_manifest.MANIFEST_NAME)
         hit = next((rel for rel in (relative(t, root_real) for t in targets) if rel in laid), None)
     except Exception as error:  # noqa: BLE001 — сбой хука не запрещает работу
         print(f"harness_files_guard: пропуск, хук не разобрал вход: {type(error).__name__}: {error}",
               file=sys.stderr)
         return 0
+    if hit == layout_manifest.MANIFEST_NAME:
+        print(MANIFEST_DENY, file=sys.stderr)
+        return 2
     if hit:
         print(DENY.format(rel=hit, places="; ".join(p["место"] for p in places)), file=sys.stderr)
         return 2

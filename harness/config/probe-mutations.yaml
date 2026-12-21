@@ -17747,10 +17747,12 @@
     - 's@^    return config.конфиг(config.путь_harness_conf()).get("EVOLUTION_ROLE") == "host"$@    return False@'
     - 's@ if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}$@}@'
     - 's@"Своё — в слое копии: {places}."@"Своё — в слое."@'
+    - 's@^        laid.add(layout_manifest.MANIFEST_NAME)$@        pass@'
     мутация_случай:
     - 'хозяин пишет как раньше: Write scripts/x.py — проходит'
     - 'копия, проходит: Write harness/self/instance.yaml (в описи, но в слое)'
     - 'копия, отказ: Write scripts/x.py, текст трёх дверей'
+    - 'копия, отказ: Write .layout-manifest, текст называет дверь укладки'
   scripts/hooks/test_orders_write_guard.py:
     механизм: scripts/hooks/orders_write_guard.py
     доказательство: python3 scripts/hooks/test_orders_write_guard.py
@@ -19723,14 +19725,14 @@
     - 's@ or body_to_interpreter(bare, bodies, secrets))@)@'
     - 's@^        if word not in SEPARATORS or word in ("|", "|&"):@        if word not in SEPARATORS:@'
     - 's@^        if ({"<<", "<<-"} & set(pipeline)) and any(@        if any(@'
-    - 's@^        return (git("ls-files", "--error-unmatch", "--", path).returncode == 0@        return (True@'
-    - 's@^                and not git("status", "--porcelain", "--", path).stdout.strip())@                and True)@'
+    - 's@^        if (git("ls-files", "--error-unmatch", "--", path).returncode == 0$@        if (True@'
+    - 's@^                and not git("status", "--porcelain", "--", path).stdout.strip()):$@                and True):@'
     - 's@^    args = without_pattern(argv\[1:\]) if verb in GREP_VERBS else argv\[1:\]@    args = argv[1:]@'
     - 's@ or (hit == "ancestor" and tool == "Grep") else None@ else None@'
-    - 's@^        return not is_mechanism(script, secrets, cwd)@        return True@'
+    - 's@^        return not mechanism(script)$@        return True@'
     - 's@^        whole = piece == token or token.endswith("=" + piece)$@        whole = True@'
     - 's@^        whole = piece == token or token.endswith(.*@        whole = piece == token@'
-    - 's@^    if any(reads(sub, secrets, cwd) for sub in inner):@    if False:@'
+    - 's@^    if any(reads(sub, secrets, cwd, mechanism) for sub in inner):@    if False:@'
     мутация_случай:
     - 'рекурсивный grep по предку'
     - 'тело heredoc интерпретатору'
@@ -19754,12 +19756,53 @@
     - 's@^    if чтение_секрета:@    if False:@'
     - 's@^        ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>" .*@        pass@'
     - 's@^    if прежняя.get("rule", "").startswith(secret_read.DENIAL\[:40\]):@    if False:@'
+    - 's@ os.getcwd(), lambda: str(конф.katalog_paketa()))$@ os.getcwd(), lambda: "")@'
     мутация_случай:
     - 'Grep по каталогу секретов'
     - 'Read файла секрета'
     - 'cat файла секрета'
     - 'в следах отмены нет имени файла'
     - 'в следах отмены нет имени файла'
+    - 'дверь: файл раскладки без коммита, blob в описи и в коммите пакета'
+  # ── Вторая дверь сторожа секретов: файл раскладки без коммита (С4, 20.12) ──
+  # Спека — С4-план.md части С4, таблица «Мутации». Проба находит
+  # судью рядом с собой (scripts/lib), стенд — свои хранилища пакета и проекта.
+  scripts/hooks/test_secret_read_layout_trust.py:
+    механизм: scripts/lib/secret_read.py
+    доказательство: python3 scripts/hooks/test_secret_read_layout_trust.py
+    подмена: из-копии
+    мутация:
+    - 's@^        return laid_by_package(path, os.path.realpath(top), package_dir)$@        return False@'
+    - 's@^    wanted = \[b"blob", blob.encode()\]$@    return git("cat-file", "-e", blob).returncode == 0@'
+    - 's@^    if git("merge-base", "--is-ancestor", commit, "HEAD").returncode != 0:$@    if False:@'
+    - 's@^    row = manifest.body.get(os.path.relpath(path, top))$@    row = {**manifest.body, **manifest.kept}.get(os.path.relpath(path, top))@'
+    - 's@^    if row is None or layout_manifest.git_blob(path) != row\[0\]:$@    if row is None:@'
+    - 's@ and os.path.basename(entry_path) == os.fsencode(name):$@:@'
+    - 's@^        if not top or not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/")$@        if not top or not any(True@'
+    - 's@^    if not package:$@    if False:@'
+    - 's@^    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}$@    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}@'
+    - 's@^    if inside(package, top) or inside(top, package):$@    if False:@'
+    - 's@^    if os.path.islink(git_dir) or not os.path.isdir(git_dir):$@    if False:@'
+    - 's@^    if os.path.exists(os.path.join(git_dir, "objects", "info", "alternates")):$@    if False:@'
+    - 's@\["git", "--no-replace-objects", @["git", @'
+    - 's@^    if os.path.exists(os.path.join(git_dir, "info", "grafts")):$@    if False:@'
+    - 's@^    mechanism = functools.cache(lambda script: @    mechanism = (lambda script: @'
+    мутация_случай:
+    - 'Т1 раскладка без коммита: blob в теле описи и в коммите пакета — пуск'
+    - 'Т3 поддельный blob в хранилище пакета, но не в коммите шапки — отказ'
+    - 'Т3б шапка называет недостижимый коммит с поддельным blob — отказ'
+    - 'Т4 blob только в секции «оставлено» — отказ'
+    - 'Т5 файл правлен после раскладки — отказ'
+    - 'Т9 blob есть в коммите пакета под другим базовым именем — отказ'
+    - 'Т11 файл вне scripts/ и harness/ — отказ'
+    - 'Т12 довод пакета пуст, процесс стоит в клоне пакета — отказ'
+    - 'Т13 GIT_GRAFT_FILE делает поддельный коммит предком HEAD — отказ'
+    - 'Т14 пакет — подкаталог проекта со своим хранилищем — отказ'
+    - 'Т16 пакет — git worktree хранилища с коммитом — отказ'
+    - 'Т16б пакет — клон --shared (alternates) — отказ'
+    - 'Т17 refs/replace пакета делают поддельный коммит предком HEAD — отказ'
+    - 'Т18 info/grafts пакета делает поддельный коммит предком HEAD — отказ'
+    - 'Т19 судья на команду Т1 зовёт git 5 раз, звено судится дважды'
   # Режимы харнеса, срез 1 (план 2026-11-26-harness-modes). Тексты «до» — строки, которые
   # приказ кодеру среза 1 держит ДОСЛОВНО (текст — после кода Task 3–6). Из копии дерева:
   # проба находит механизмы рядом с собой.

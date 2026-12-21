@@ -2,24 +2,33 @@
 
 Сессия с сетью, прочитав файл секрета, может вынести значение в запрос; значение
 оседает и в транскрипте. Поэтому чтение запрещено ВСЕМ сессиям и помощникам, а
-законная дверь одна: ЗАКОММИЧЕННЫЙ неизменённый скрипт scripts/ или harness/,
-которому передан ПУТЬ к файлу, — он читает секрет сам, в свой довод, и в вывод
-сессии значение не попадает.
+законная дверь одна: механизм харнеса — скрипт scripts/ или harness/, которому
+передан ПУТЬ к файлу, — он читает секрет сам, в свой довод, и в вывод сессии
+значение не попадает. Механизм — файл (а) закоммиченный и неизменённый или (б)
+положенный раскладкой пакета без коммита: его blob есть в теле .layout-manifest и в
+дереве коммита из её шапки, а коммит достижим из HEAD отдельного хранилища пакета.
+Без (б) канал и выкат копии стоят всё окно ворот обновления.
 
 Это барьер от случайности и от прямолинейного обхода, а не изоляция: команда,
 строящая путь программой, сюда не видна. Изоляция — другой uid (вопрос владельца).
+Остаточный риск (б): тот, кто пишет в хранилище пакета, кладёт туда свой коммит,
+сдвигает на него HEAD пакета и правит опись (она вне истории проекта). Сдвиг HEAD
+пакета виден: update.py замечает чужой коммит на следующем fetch.
 
-Модуль чистый: каталог секретов и рабочий каталог приходят доводами, чтобы проба
-подсовывала свои. Сам секрет и имена его файлов в отказ не попадают (И-3).
+Модуль чистый: каталог секретов, рабочий каталог и пакет приходят доводами, чтобы
+проба подсовывала свои. Сам секрет и имена его файлов в отказ не попадают (И-3).
 """
+import functools
 import os
 import re
 import shlex
 import subprocess
+from typing import Callable
 
 DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сессии запрещено: значение утекает в запросы "
           "и в транскрипт. Дверь — механизм харнеса: закоммиченный неизменённый скрипт scripts/ "
-          "или harness/, которому передан ПУТЬ к файлу, а не значение. Узнать о файле без "
+          "или harness/ (или положенный раскладкой: blob в теле .layout-manifest и в коммите "
+          "пакета), которому передан ПУТЬ к файлу, а не значение. Узнать о файле без "
           "содержимого можно: ls, stat, test -s.")
 
 # Глаголы, которым путь нужен, но содержимое они не читают и не печатают (mv и rm судит
@@ -168,8 +177,9 @@ def interpreter_script(argv: list[str]) -> str | None:
     return None
 
 
-def is_mechanism(script: str, secrets: str, cwd: str) -> bool:
-    """Закоммиченный и неизменённый файл под scripts/ или harness/ дерева git, не в секретах."""
+def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], str]) -> bool:
+    """Файл под scripts/ или harness/ дерева git, не в секретах: (а) закоммиченный и
+    неизменённый или (б) положенный раскладкой пакета."""
     path = os.path.realpath(script if os.path.isabs(script) else os.path.join(cwd, script))
     if inside(path, secrets) or not os.path.isfile(path):
         return False
@@ -184,10 +194,74 @@ def is_mechanism(script: str, secrets: str, cwd: str) -> bool:
         if not top or not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/")
                               for d in ("scripts", "harness")):
             return False
-        return (git("ls-files", "--error-unmatch", "--", path).returncode == 0
-                and not git("status", "--porcelain", "--", path).stdout.strip())
+        if (git("ls-files", "--error-unmatch", "--", path).returncode == 0
+                and not git("status", "--porcelain", "--", path).stdout.strip()):
+            return True
+        return laid_by_package(path, os.path.realpath(top), package_dir)
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def laid_by_package(path: str, top: str, package_dir: Callable[[], str]) -> bool:
+    """(б): blob файла — в теле описи раскладки и в дереве коммита пакета из её шапки.
+
+    Опись лежит в проекте, и агент её правит, поэтому строка описи — только указатель.
+    Якорь — коммит отдельного хранилища пакета, достижимый из его HEAD: одной строки
+    описи или недостижимого commit-tree мало, нужен видимый сдвиг HEAD пакета.
+    """
+    git_dir = package_git_dir(package_dir(), top)
+    if not git_dir:
+        return False
+    import layout_manifest  # здесь: стенды типовой копии кладут этот модуль без соседей
+    with open(os.path.join(top, layout_manifest.MANIFEST_NAME), "rb") as handle:
+        manifest = layout_manifest.parse_bytes(handle.read())
+    if isinstance(manifest, layout_manifest.ManifestBroken) or manifest.package == "-":
+        return False    # «-»: пакет не хранилище — два вызова git незачем
+    row = manifest.body.get(os.path.relpath(path, top))
+    if row is None or layout_manifest.git_blob(path) != row[0]:
+        return False
+    return package_holds(git_dir, manifest.package, row[0], os.path.basename(path))
+
+
+def package_git_dir(package: str, top: str) -> str:
+    """Каталог .git пакета, если пакет — своё хранилище вне проекта; иначе ''.
+
+    Без своего каталога .git git ищет хранилище вверх по дереву; gitfile (worktree),
+    alternates и grafts делают объекты или историю чужого хранилища историей «пакета».
+    """
+    if not package:
+        return ""       # realpath("") — рабочий каталог процесса, а не пакет
+    package = os.path.realpath(package)
+    git_dir = os.path.join(package, ".git")
+    if inside(package, top) or inside(top, package):
+        return ""
+    if os.path.islink(git_dir) or not os.path.isdir(git_dir):
+        return ""
+    if os.path.exists(os.path.join(git_dir, "objects", "info", "alternates")):
+        return ""
+    if os.path.exists(os.path.join(git_dir, "info", "grafts")):
+        return ""
+    return git_dir
+
+
+def package_holds(git_dir: str, commit: str, blob: str, name: str) -> bool:
+    """Коммит достижим из HEAD пакета, и в его дереве есть blob под тем же базовым именем."""
+    # Снято всё GIT_*: GIT_GRAFT_FILE, GIT_OBJECT_DIRECTORY и GIT_CONFIG_* переписывают
+    # историю или объекты. --no-replace-objects: refs/replace подменили бы родителя HEAD.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "--no-replace-objects", f"--git-dir={git_dir}", *args],
+                              env=env, capture_output=True, timeout=5)
+
+    if git("merge-base", "--is-ancestor", commit, "HEAD").returncode != 0:
+        return False
+    wanted = [b"blob", blob.encode()]
+    for entry in git("ls-tree", "-r", "-z", commit).stdout.split(b"\0"):
+        meta, _, entry_path = entry.partition(b"\t")
+        if meta.split()[1:] == wanted and os.path.basename(entry_path) == os.fsencode(name):
+            return True
+    return False
 
 
 def without_pattern(args: list[str]) -> list[str]:
@@ -217,7 +291,8 @@ def script_names_secrets(script: str, secrets: str, cwd: str) -> bool:
     return mentions_text(text, secrets) or "SECRETS_DIR" in text
 
 
-def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -> bool:
+def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str,
+               mechanism: Callable[[str], bool]) -> bool:
     """Судит одно звено: True — читает секрет, и дверь его не прикрывает."""
     if any(touched(t, secrets, cwd) for t in reads_from):
         return True
@@ -227,7 +302,7 @@ def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -
     script = None if verb in NO_CONTENT_VERBS else launched_script(argv, verb, cwd)
     own_script_reads = (script is not None and not touched(script, secrets, cwd)
                         and script_names_secrets(script, secrets, cwd)
-                        and not is_mechanism(script, secrets, cwd))
+                        and not mechanism(script))
     if own_script_reads:
         return True
     args = without_pattern(argv[1:]) if verb in GREP_VERBS else argv[1:]
@@ -237,18 +312,18 @@ def link_reads(argv: list[str], reads_from: list[str], secrets: str, cwd: str) -
     if "inside" not in hits and verb not in RECURSIVE_VERBS:
         return False        # предок каталога секретов вне рекурсивного чтения — просто путь
     if script is not None and not touched(script, secrets, cwd):
-        return not is_mechanism(script, secrets, cwd)
+        return not mechanism(script)
     return True
 
 
-def reads(text: str, secrets: str, cwd: str) -> bool:
+def reads(text: str, secrets: str, cwd: str, mechanism: Callable[[str], bool]) -> bool:
     outer, inner = split_substitutions(text)
-    if any(reads(sub, secrets, cwd) for sub in inner):
+    if any(reads(sub, secrets, cwd, mechanism) for sub in inner):
         return True
     words = to_words(outer)
     if words is None:
         return mentions_text(text, secrets)     # не разобрали — судим строго, по тексту
-    return any(link_reads(argv, r, secrets, cwd) for argv, r in split_links(words))
+    return any(link_reads(argv, r, secrets, cwd, mechanism) for argv, r in split_links(words))
 
 
 def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
@@ -269,10 +344,17 @@ def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
     return False
 
 
-def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str) -> str | None:
-    """Причина отказа команде Bash или None. bare — команда без тел heredoc, bodies — их тексты."""
+def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str,
+                package_dir: Callable[[], str] = lambda: "") -> str | None:
+    """Причина отказа команде Bash или None. bare — команда без тел heredoc, bodies — их тексты.
+
+    package_dir — вызываемое: каталог пакета нужен только ветке (б), а не каждой команде.
+    """
     secrets = real_secrets_dir(secrets_dir)
-    if secrets and (reads(bare, secrets, cwd) or body_to_interpreter(bare, bodies, secrets)):
+    # Звено «скрипт называет секреты и получает путь в них» судит один файл дважды: без
+    # запоминания на команду окно раскладки стоит вдвое больше вызовов git.
+    mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, package_dir))
+    if secrets and (reads(bare, secrets, cwd, mechanism) or body_to_interpreter(bare, bodies, secrets)):
         return DENIAL
     return None
 
