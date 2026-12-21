@@ -193,6 +193,75 @@ with tempfile.TemporaryDirectory() as каталог_токена:
     else:
         путь_плохо("при отсутствии токена конфиг изменён")
 
+print("── дверь номера бота: каждый прогон обновления, а не только выкаченный выпуск ──")
+# Карта на копиях «просила вход»: TG_BOT_ID пуст, а install-new дописывал его лишь
+# после выкаченного выпуска — свежая копия и копия без нового выпуска стояли без него.
+import subprocess                                          # noqa: E402
+import types                                               # noqa: E402
+with tempfile.TemporaryDirectory() as двор:
+    двор = Path(двор)
+    (двор / "token").write_text("123456:ABC\n", encoding="utf-8")
+    # LOG_DIR — свой: копию прежнего конфига писатель кладёт в каталог журналов.
+    (двор / "install.conf").write_text(f'TG_TOKEN_FILE="{двор / "token"}"\nLOG_DIR="{двор / "журналы"}"\n',
+                                       encoding="utf-8")
+    конф = двор / "harness.conf"
+    конф.write_text('ДРУГОЕ="1"\nTG_BOT_ID=""\n', encoding="utf-8")
+    среда = dict(os.environ, HARNESS_CONF=str(конф), HARNESS_INSTALL_CONF=str(двор / "install.conf"),
+                 PANEL_NO_SUDO="1")
+
+    def дверь_номера() -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / "install-new.py"), "--номер-бота"],
+                              env=среда, capture_output=True, text=True, timeout=60)
+
+    первый = дверь_номера()
+    текст = конф.read_text(encoding="utf-8")
+    if первый.returncode == 0 and 'TG_BOT_ID="123456"' in текст and 'ДРУГОЕ="1"' in текст:
+        путь_ок("install-new.py --номер-бота дописал номер в пустой TG_BOT_ID, прочее цело")
+    else:
+        путь_плохо(f"--номер-бота: код {первый.returncode}, конфиг {текст!r}, вывод {(первый.stdout + первый.stderr)[-300:]!r}")
+    if "123456" not in первый.stdout + первый.stderr:
+        путь_ок("номер бота в вывод двери не попал")
+    else:
+        путь_плохо("дверь напечатала номер бота")
+    второй = дверь_номера()
+    if второй.returncode == 0 and конф.read_text(encoding="utf-8") == текст:
+        путь_ок("повторный прогон двери ничего не меняет (идемпотентно)")
+    else:
+        путь_плохо(f"повторный прогон: код {второй.returncode}, конфиг изменён: {конф.read_text(encoding='utf-8') != текст}")
+    конф.write_text('TG_BOT_ID="777"\n', encoding="utf-8")
+    дверь_номера()
+    if конф.read_text(encoding="utf-8") == 'TG_BOT_ID="777"\n':
+        путь_ок("БОЛЬНОЙ СЛУЧАЙ: дверь не перетирает стоящий номер")
+    else:
+        путь_плохо(f"дверь перетёрла номер: {конф.read_text(encoding='utf-8')!r}")
+
+спец_обн = importlib.util.spec_from_file_location("обновление_проба", КОРЕНЬ / "scripts" / "update.py")
+обновление = importlib.util.module_from_spec(спец_обн)
+спец_обн.loader.exec_module(обновление)
+for режим, заглушки in (
+        (["--сверить"], {"спросить_обновления": lambda: {"есть новое": False, "коммит": "abcdef1"}}),
+        (["--пересобрать-производные"], {"пересобрать_производные": lambda: []})):
+    вызовы = []
+
+    def записать_вызов(команда, **_):
+        вызовы.append([str(часть) for часть in команда])
+        raise OSError("дверь недоступна")   # отказ двери не роняет обновление
+
+    обновление.subprocess = types.SimpleNamespace(run=записать_вызов, SubprocessError=subprocess.SubprocessError,
+                                                  TimeoutExpired=subprocess.TimeoutExpired)
+    обновление.release_signature = types.SimpleNamespace(signers_file=lambda: Path("/нет"))
+    for имя, заглушка in заглушки.items():
+        setattr(обновление, имя, заглушка)
+    try:
+        код = обновление.main(режим)
+    except Exception as беда:
+        код = f"исключение {type(беда).__name__}: {беда}"
+    дверь = any(в[-2:] == [str(КОРЕНЬ / "scripts" / "install-new.py"), "--номер-бота"] for в in вызовы)
+    if дверь and код == 0:
+        путь_ок(f"update.py {режим[0]} зовёт install-new.py --номер-бота; отказ двери не роняет прогон")
+    else:
+        путь_плохо(f"update.py {режим[0]}: дверь позвана {дверь}, код {код!r}, вызовы {вызовы}")
+
 print("── данные читаются ──")
 задания, метки_из_данных, ключи_из_данных, снять_из_данных = доустановка.прочитать_данные(
     КОРЕНЬ / "harness" / "config" / "system-jobs.yaml")

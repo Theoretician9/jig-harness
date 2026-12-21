@@ -308,6 +308,19 @@ def записать_в_журнал(событие: dict) -> None:
         pass
 
 
+# Карта опрашивает снимок каждые секунды: причина, совпавшая с прошлой записанной,
+# в журнал не пишется, иначе отказавшая копия забивает его за минуты.
+_последний_отказ_карты = ""
+
+
+def _записать_отказ_карты(причина: str, адрес: str) -> None:
+    global _последний_отказ_карты
+    if причина == _последний_отказ_карты:
+        return
+    _последний_отказ_карты = причина
+    записать_в_журнал({"событие": "вход карты отклонён", "причина": причина, "адрес": адрес})
+
+
 class Панель(BaseHTTPRequestHandler):
     server_version = "harness-panel"
 
@@ -482,21 +495,27 @@ class Панель(BaseHTTPRequestHandler):
                 return self.ответить(200, vid.live_map_page(), "text/html")
             return self.ответить(401, vid.live_map_login(), "text/html")
         if путь == "/puls/snimok":
-            if not (вход().проверить(self.пропуск) or self._telegram_login()):
-                return self.ответить(401, {"беда": "нужен пропуск"})
+            if not вход().проверить(self.пропуск):
+                отказ = self._telegram_refusal()
+                if отказ is None:
+                    return self.ответить(401, {"беда": "нужен пропуск"})
+                if отказ:
+                    _записать_отказ_карты(отказ, self.адрес)
+                    return self.ответить(401, {"беда": "нужен пропуск", "причина": отказ})
             state.mark_viewer()  # только после входа: чужой не будит сборщик
             снимок = state.live_map()
             return self.ответить(503 if "нет данных" in снимок else 200, снимок)
         return self.ответить(404, {"беда": "нет такой страницы"})
 
-    def _telegram_login(self) -> bool:
-        """Вход мини-приложения: заголовок «Authorization: tma <initData>»."""
+    def _telegram_refusal(self) -> str | None:
+        """Вход мини-приложения по «Authorization: tma <initData>»: None — заголовка нет,
+        "" — принят, иначе причина отказа."""
         схема, _, данные = (self.headers.get("Authorization") or "").partition(" ")
         if схема != "tma":
-            return False
+            return None
         харнес = _чит_конфиг(_конфиги()["harness.conf"])
         установка = _чит_конфиг(_конфиги()["install.conf"])
-        return tg_web_app.verify(
+        return tg_web_app.refusal(
             данные, bot_id=харнес.get("TG_BOT_ID", ""),
             pubkey_hex=харнес.get("TG_WEBAPP_PUBKEY", ""),
             owner_id=установка.get("TG_CHAT_ID", ""),

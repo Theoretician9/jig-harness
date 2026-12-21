@@ -377,6 +377,10 @@ function checkStateText() {
   const said = (response) => safe(lib.stateText, response);
   let got = said({ status: 401, body: { беда: 'нужен пропуск' } });
   judge(got === LOGIN_TEXT, `401 — «${LOGIN_TEXT}»`, `вышло ${JSON.stringify(got)}`);
+  got = said({ status: 401, body: { беда: 'нужен пропуск', причина: 'панель не знает номер бота (TG_BOT_ID пуст)' } });
+  judge(String(got).startsWith(LOGIN_TEXT) && String(got).includes('TG_BOT_ID пуст'),
+    '401 с причиной — «Войдите» и причина службы на экране (копия видит, чего не хватило)',
+    `вышло ${JSON.stringify(got)}`);
   got = said({ status: 401, body: { устарел: true, снято: isoAgo(900) } });
   judge(got === LOGIN_TEXT && !String(got).includes('устарел'),
     'БОЛЬНОЙ: 401 даже при «устарел» в теле — «Войдите», не «устарели» (К-8)', `вышло ${JSON.stringify(got)}`);

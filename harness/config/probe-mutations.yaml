@@ -11627,8 +11627,8 @@
     доказательство: python3 harness/panel/test_tg_web_app.py
     подмена: из-копии
     мутация:
-    - 's/^        if now - int(fields\["auth_date"\]) > max_age_s:$/        if False:/'
-    - 's/^        return json.loads(fields\["user"\])\["id"\] == int(owner_id)$/        return True/'
+    - 's/^    if now - auth_date > max_age_s:$/    if False:/'
+    - 's/^    if user_id != int(owner_id):$/    if False:/'
     - 's/^        key.verify(signature, _signed_string(fields, bot_id))$/        pass/'
     мутация_случай:
     - 'срок auth_date снят: старые данные Telegram пускают навсегда'

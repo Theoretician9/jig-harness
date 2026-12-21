@@ -316,6 +316,36 @@ with tempfile.TemporaryDirectory() as tmp:
         судить(code == 401 and viewer_untouched(),
                f"БОЛЬНОЙ: tma, {имя} — 401, отметка не тронута",
                f"вышло {code}, отметка тронута: {not viewer_untouched()}, тело {body[:80]!r}")
+    # Карта «просит вход» на копии, а почему — не видно ни владельцу, ни агенту копии:
+    # отказ tma обязан назвать причину в ответе и в журнале панели.
+    code, _, body = tma("/puls/snimok", init_data(user_id="100000002"))
+    got = as_json(body) or {}
+    судить(code == 401 and "не владелец" in str(got.get("причина", "")),
+           "БОЛЬНОЙ: tma чужого user.id — в теле 401 причина «не владелец»", f"вышло {code} {body[:160]!r}")
+    conf = root / "harness.conf"
+    conf.write_text(HARNESS_CONF_TEXT.replace(f'TG_BOT_ID="{BOT_ID}"', 'TG_BOT_ID=""'), encoding="utf-8")
+    reset_viewer()
+    code, _, body = tma("/puls/snimok", init_data())
+    conf.write_text(HARNESS_CONF_TEXT, encoding="utf-8")
+    got = as_json(body) or {}
+    судить(code == 401 and "TG_BOT_ID" in str(got.get("причина", "")) and viewer_untouched(),
+           "БОЛЬНОЙ: верная подпись, TG_BOT_ID пуст — 401 с причиной «TG_BOT_ID», отметка не тронута",
+           f"вышло {code} {body[:160]!r}")
+    журнал = panel_state / "панель.jsonl"
+    записи = [json.loads(с) for с in журнал.read_text(encoding="utf-8").splitlines()] if журнал.is_file() else []
+    отказы = [з for з in записи if з.get("событие") == "вход карты отклонён"]
+    судить(any("TG_BOT_ID" in str(з.get("причина", "")) for з in отказы),
+           "отказ tma записан в журнал панели с причиной (агент копии видит её без владельца)",
+           f"записей «вход карты отклонён»: {len(отказы)}")
+    код_до = len(отказы)
+    for _ in range(3):
+        tma("/puls/snimok", init_data(user_id="100000002"))
+    записи = [json.loads(с) for с in журнал.read_text(encoding="utf-8").splitlines()] if журнал.is_file() else []
+    отказы = [з for з in записи if з.get("событие") == "вход карты отклонён"]
+    судить(len(отказы) - код_до <= 1,
+           "опрос карты каждые секунды не забивает журнал: та же причина подряд — одна запись",
+           f"прибавилось {len(отказы) - код_до} записей за 3 одинаковых отказа")
+
     reset_viewer()
     code, _, _ = get("/puls/snimok", {"Authorization": f"Bearer {init_data()}"})
     судить(code == 401 and viewer_untouched(),

@@ -3296,6 +3296,22 @@ def _напечатать_причины(слово: str, причины) -> Non
         print(f"[обновление] {слово} {имя}: {' | '.join(строки) or 'вывода нет'}")
 
 
+def _дописать_номер_бота() -> None:
+    """Номер бота (TG_BOT_ID) нужен панели для входа живой карты. Установщик его не пишет, а
+    полная доустановка идёт лишь после выкаченного выпуска: копия без нового выпуска стояла
+    без номера, и карта просила вход. Дверь идемпотентна; её отказ обновление не роняет."""
+    try:
+        готово = subprocess.run([sys.executable, str(КОРЕНЬ / "scripts" / "install-new.py"), "--номер-бота"],
+                                capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as беда:
+        print(f"[обновление] номер бота не сверен: {беда}", file=sys.stderr)
+        return
+    if готово.stdout.strip():
+        print(готово.stdout.strip())
+    if готово.returncode != 0:
+        print(f"[обновление] номер бота не дописан: {готово.stderr.strip()[-300:]}", file=sys.stderr)
+
+
 def main(argv: list) -> int:
     # Фоном с выводом в файл лог стоял пустым 1 ч 49 мин (копия сети, 14.11.2026):
     # ход постановки обязан быть виден снаружи, пока она идёт. Перехваченный пробой
@@ -3304,6 +3320,7 @@ def main(argv: list) -> int:
         if isinstance(поток, io.TextIOWrapper):
             поток.reconfigure(line_buffering=True)
     argv = _взять_корень(argv)
+    _дописать_номер_бота()
     if "--поставить" in argv:
         _перезапуститься_новой_версией(argv)
         before, said, started = версия_установки().get("коммит", ""), [], time.monotonic()

@@ -9,6 +9,7 @@ import base64
 import json
 import urllib.parse
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
@@ -23,23 +24,42 @@ def _signature(текст: str) -> bytes:
     return base64.urlsafe_b64decode(текст + "=" * (-len(текст) % 4))
 
 
-def verify(init_data: str, *, bot_id: str, pubkey_hex: str, owner_id: str,
-           max_age_s: int, now: float) -> bool:
-    """True, только если подпись верна, данные свежи и пользователь — владелец.
+def refusal(init_data: str, *, bot_id: str, pubkey_hex: str, owner_id: str,
+            max_age_s: int, now: float) -> str:
+    """Почему вход не принят; пустая строка — принят (подпись верна, свежо, владелец).
 
-    Любая ошибка разбора — False: вход не должен падать исключением.
+    Причина называет ключ конфига, а не значение: её видят владелец на странице
+    карты и агент копии в журнале панели — иначе отказ на копии немой.
     """
-    if not bot_id or not pubkey_hex:
-        return False
+    if not bot_id:
+        return "панель не знает номер бота (TG_BOT_ID пуст)"
+    if not pubkey_hex:
+        return "панель не знает ключ Telegram (TG_WEBAPP_PUBKEY пуст)"
+    if not owner_id.lstrip("-").isdigit():
+        return "панель не знает владельца (TG_CHAT_ID не число)"
     try:
         fields = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True,
                                              strict_parsing=True))
         fields.pop("hash", None)  # подпись старой схемы по токену бота: не нужна и не мешает
         signature = _signature(fields.pop("signature"))
+        user_id = json.loads(fields["user"])["id"]
+        auth_date = int(fields["auth_date"])
         key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pubkey_hex))
+    except (ValueError, KeyError, TypeError):
+        return "данные Telegram не разобраны"
+    try:
         key.verify(signature, _signed_string(fields, bot_id))
-        if now - int(fields["auth_date"]) > max_age_s:
-            return False
-        return json.loads(fields["user"])["id"] == int(owner_id)
-    except Exception:
-        return False
+    except InvalidSignature:
+        return "подпись Telegram не сходится (TG_BOT_ID не этого бота?)"
+    if now - auth_date > max_age_s:
+        return "данные Telegram устарели — нажмите кнопку заново"
+    if user_id != int(owner_id):
+        return "открыл не владелец (TG_CHAT_ID)"
+    return ""
+
+
+def verify(init_data: str, *, bot_id: str, pubkey_hex: str, owner_id: str,
+           max_age_s: int, now: float) -> bool:
+    """True, только если подпись верна, данные свежи и пользователь — владелец."""
+    return not refusal(init_data, bot_id=bot_id, pubkey_hex=pubkey_hex, owner_id=owner_id,
+                       max_age_s=max_age_s, now=now)

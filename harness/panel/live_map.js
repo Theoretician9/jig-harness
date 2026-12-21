@@ -100,9 +100,10 @@
   }
 
   function stateText(response) {
-    if (response.status === 401) return LOGIN;
-    if (response.status === 503) return NOT_BUILT;
     const body = response.body || {};
+    // Причина отказа — от службы: без неё «Войдите» на копии не говорит, чего не хватило.
+    if (response.status === 401) return body['причина'] ? `${LOGIN} · ${body['причина']}` : LOGIN;
+    if (response.status === 503) return NOT_BUILT;
     if (body['устарел']) return `данные устарели: ${staleSeconds(body)} с`;
     return null;
   }

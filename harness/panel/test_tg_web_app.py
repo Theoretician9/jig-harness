@@ -184,6 +184,43 @@ def испорченная_подпись(data: str) -> str:
      verify(urllib.parse.urlencode([(k, v) for k, v in urllib.parse.parse_qsl(init_data())
                                     if k != "user"])))
 
+# ── причина отказа: копия, где карта «просит вход», должна назвать, ЧЕГО не хватило ──
+def refusal(data, **меняем):
+    доводы = dict(bot_id=BOT_ID, pubkey_hex=PUBKEY_HEX, owner_id=OWNER_ID,
+                  max_age_s=MAX_AGE_S, now=NOW)
+    доводы.update(меняем)
+    try:
+        return tg_web_app.refusal(data, **доводы)
+    except Exception as беда:
+        return f"исключение {type(беда).__name__}: {беда}"
+
+
+def причина(имя, слово, вышло):
+    if isinstance(вышло, str) and вышло and слово in вышло and not вышло.startswith("исключение"):
+        путь_ок(имя)
+    else:
+        путь_плохо(f"{имя}: ждали причину со словом «{слово}», вышло {вышло!r}")
+
+
+ждём("верная подпись — причины нет (пустая строка)", True, refusal(init_data()) == "")
+причина("пустой bot_id — причина называет TG_BOT_ID", "TG_BOT_ID", refusal(init_data(), bot_id=""))
+причина("пустой pubkey_hex — причина называет TG_WEBAPP_PUBKEY", "TG_WEBAPP_PUBKEY",
+        refusal(init_data(), pubkey_hex=""))
+причина("пустой owner_id — причина называет TG_CHAT_ID", "TG_CHAT_ID",
+        refusal(init_data(), owner_id=""))
+причина("подпись для другого бота — причина про подпись и TG_BOT_ID", "TG_BOT_ID",
+        refusal(init_data(bot_id="999000222")))
+причина("чужой user.id — причина «не владелец»", "не владелец",
+        refusal(init_data(user_id="100000002")))
+причина("старше max_age_s — причина «устарел»", "устарел",
+        refusal(init_data(auth_date=NOW - MAX_AGE_S - 60)))
+причина("мусор вместо данных — причина «не разобраны»", "не разобран", refusal("%%%&&&==;;"))
+for имя_пути, данные_пути, доводы_пути in (
+        ("пустой bot_id", init_data(), {"bot_id": ""}),
+        ("чужой user.id", init_data(user_id="100000002"), {}),
+        ("мусор", "%%%&&&==;;", {})):
+    ждём(f"verify согласован с refusal: {имя_пути} — False", False, verify(данные_пути, **доводы_пути))
+
 # Н-1: у панели нет и не будет токена бота — значит, и HMAC с ним. Модуль,
 # который его вводит, тянет секрет в службу (И-3).
 текст = (MODULE_DIR / "tg_web_app.py").read_text(encoding="utf-8")
