@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -113,6 +114,20 @@ class Judge:
             print(f"  ПЛОХО {name}" + (f": {detail}" if detail else ""))
 
 
+def wait_until(condition, limit: float, step: float = 0.05, what: str = ""):
+    """Значение condition(), как только оно истинно; не наступило за limit секунд — TimeoutError
+    с текстом условия. Порядок в пробах задаёт событие (заявка легла, строка в журнале), а не
+    пауза: пауза под нагрузкой машины не закрывает гонку старта процессов, событие — закрывает."""
+    deadline = time.monotonic() + limit
+    while True:
+        value = condition()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"не дождались за {limit:g} с: {what or getattr(condition, '__name__', condition)}")
+        time.sleep(step)
+
+
 def selftest() -> int:
     judge = Judge()
     with tempfile.TemporaryDirectory() as tmp:
@@ -174,6 +189,18 @@ def selftest() -> int:
     with contextlib.redirect_stdout(io.StringIO()) as sink:
         broken.check("x", False, "d")
     judge.check("Judge считает провал", (broken.paths, broken.failures) == (1, 1) and "ПЛОХО x: d" in sink.getvalue())
+    ready_at = time.monotonic() + 0.3
+    judge.check("wait_until отдаёт значение, когда условие наступило",
+                wait_until(lambda: time.monotonic() >= ready_at and "есть", 5) == "есть")
+    started = time.monotonic()
+    try:
+        wait_until(lambda: False, 1, what="событие, которого нет")
+        raised = ""
+    except TimeoutError as error:
+        raised = str(error)
+    took = time.monotonic() - started
+    judge.check("wait_until: условие не наступило — исключение с текстом условия за предел ±1 с, а не висение",
+                "событие, которого нет" in raised and 1 <= took <= 2, f"{took:.2f} с: {raised!r}")
     print(f"итого: путей {judge.paths}, провалов {judge.failures}")
     return 0 if judge.failures == 0 else 1
 

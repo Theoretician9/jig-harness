@@ -469,6 +469,7 @@ done
 # прогона (Ф2) и демон постоянного прогона master (Ф3.3). Свои стенды, ~25 с каждая.
 проверка "общий кэш ворот" python3 scripts/test_gates_shared_cache.py
 проверка "постоянный прогон master" python3 scripts/test_master_gates.py
+проверка "суд master на runner" python3 scripts/test_master_gates_runner.py
 проверка "слово владельца сверено с Telegram" python3 scripts/test_owner_word_telegram.py
 проверка "трение коммита" python3 scripts/test_commit_friction.py
 проверка "сверка с пакетом: отложенное" python3 scripts/test_compare_package_deferred.py

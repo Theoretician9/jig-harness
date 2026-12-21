@@ -28,10 +28,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import wait_until  # noqa: E402
 
 QUEUE = Path(os.environ.get("HARNESS_BATCH_QUEUE") or HERE / "lib" / "batch_queue.py")
 BUSY_RC = 75
 ORPHAN_LINE = "очередь: исполнитель умер после конца вывода, код захода не получен"
+# Предел ожидания события стенда. Старт процесса — доли секунды, но при load 23 на 8 ядрах
+# (21.12) заход начинался и через 10 с; предел ждёт только поломку, зелёный путь не тянет.
+EVENT_LIMIT = 30
+# Окно сбора там, где пачка должна собраться: вторая заявка подаётся ПОСЛЕ события «первая
+# в очереди», и её собственный старт под нагрузкой (1–3 с) должен уложиться в окно первой.
+WINDOW = 10
 
 cases = Cases()
 check = cases.check
@@ -49,6 +56,11 @@ if marker and not os.path.exists(marker):
     open(marker, "w").close()
     os.kill(os.getppid(), signal.SIGKILL)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+hold = os.environ.get("FAKE_HOLD")  # заход держится до события пробы, предел 60 с
+for _ in range(600 if hold else 0):
+    if os.path.exists(hold):
+        break
+    time.sleep(0.1)
 for i in ids:
     papers = os.path.join(os.environ["FAKE_PAPERS"], i)
     with open(papers, "w", encoding="utf-8") as fh:
@@ -99,6 +111,32 @@ class Stand:
     def paper(self, i: str) -> bool:
         return (self.papers / i).is_file()
 
+    def packs(self) -> list[list[str]]:
+        """Заходы как наборы id: порядок id внутри пачки в договор не входит."""
+        return [sorted(call.split(",")) for call in self.runs()]
+
+    def started(self, i: str) -> bool:
+        return any(i in call.split(",") for call in self.runs())
+
+    def queued(self, i: str) -> bool:
+        """Заявка с id i легла в очередь стенда или её заход уже начат."""
+        try:
+            state = json.loads((self.place / "очередь.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        return any(i in з.get("ids", []) for з in state.get("заявки", [])) or self.started(i)
+
+    def release(self) -> None:
+        """Отпустить заходы, которые держит FAKE_HOLD."""
+        Path(self.env["FAKE_HOLD"]).touch()
+
+    def after(self, prev: str, event: str = "в очереди") -> None:
+        """Порядок подачи — событием, а не паузой: следующий процесс стартует, когда заявка
+        prev уже в очереди («в очереди») или её заход начат («заход»). Пауза 0,3 с под
+        нагрузкой не закрывала гонку старта: заявки ложились в обратном порядке."""
+        happened = self.queued if event == "в очереди" else self.started
+        wait_until(lambda: happened(prev), EVENT_LIMIT, what=f"{event}: {prev}")
+
 
 def finish(proc: subprocess.Popen, timeout: float = 60) -> tuple[int | None, str]:
     try:
@@ -111,11 +149,11 @@ def finish(proc: subprocess.Popen, timeout: float = 60) -> tuple[int | None, str
 
 def probe_window(tmp: Path) -> None:
     s = Stand(tmp)
-    a = s.start("hr.a", window=2)
-    # Исполнитель стартует отдельным процессом за доли секунды: вторая заявка приходит позже
-    # этого старта, но раньше конца окна — иначе без окна пачка собралась бы сама.
-    time.sleep(1.0)
-    b = s.start("hr.b", window=2)
+    a = s.start("hr.a", window=WINDOW)
+    # Вторая заявка приходит, когда первая уже в очереди и исполнитель пущен, но раньше
+    # конца окна — иначе без окна пачка собралась бы сама.
+    s.after("hr.a")
+    b = s.start("hr.b", window=WINDOW)
     (rc_a, out_a), (rc_b, out_b) = finish(a), finish(b)
     check("1 два вызова подряд в окне — один заход с обоими id", ["hr.a,hr.b"], s.runs())
     check("2 бумаги обеим задачам", (True, True), (s.paper("hr.a"), s.paper("hr.b")))
@@ -126,7 +164,7 @@ def probe_window(tmp: Path) -> None:
 def probe_after_window(tmp: Path) -> None:
     s = Stand(tmp, FAKE_SLEEP="3")
     a = s.start("hr.a", window=1)
-    time.sleep(1.8)
+    s.after("hr.a", "заход")
     b = s.start("hr.b", window=1)
     (rc_a, _), (rc_b, _) = finish(a), finish(b)
     check("4 вызов после закрытия окна — новый заход за первым", ["hr.a", "hr.b"], s.runs())
@@ -137,9 +175,9 @@ def probe_after_window(tmp: Path) -> None:
 def probe_failure(tmp: Path) -> None:
     s = Stand(tmp, FAKE_RC="3")
     start = time.monotonic()
-    a = s.start("hr.a", window=1.5)
-    time.sleep(0.3)
-    b = s.start("hr.b", window=1.5)
+    a = s.start("hr.a", window=WINDOW)
+    s.after("hr.a")
+    b = s.start("hr.b", window=WINDOW)
     (rc_a, out_a), (rc_b, out_b) = finish(a, 30), finish(b, 30)
     check("6 падение захода — обе заявки получают отказ с его кодом, а не 0", (3, 3), (rc_a, rc_b))
     check("7 отказ называет код захода", (True, True),
@@ -151,26 +189,30 @@ def probe_runner_killed(tmp: Path) -> None:
     """Исполнитель — отдельный процесс; его смерть посреди захода не отказывает чужим
     заявкам, а возвращает их в очередь: следующий исполнитель гонит заход заново."""
     s = Stand(tmp, FAKE_KILL_ONCE=str(tmp / "убит"), FAKE_SLEEP="1")
-    a = s.start("hr.a", window=1.5)
-    time.sleep(0.3)
-    b = s.start("hr.b", window=1.5, wait=60)
+    a = s.start("hr.a", window=WINDOW)
+    s.after("hr.a")
+    b = s.start("hr.b", window=WINDOW, wait=60)
     start = time.monotonic()
     (rc_a, _), (rc_b, out_b) = finish(a, 60), finish(b, 60)
     check("9 исполнитель убит посреди захода — заявки не отказаны, заход прогнан снова: оба кода 0",
           (0, 0, True), (rc_a, rc_b, time.monotonic() - start < 50))
-    check("10 заход шёл дважды: убитый и довёдший, оба с обоими id", ["hr.a,hr.b", "hr.a,hr.b"], s.runs())
+    check("10 заход шёл дважды: убитый и довёдший, оба с обоими id", [["hr.a", "hr.b"]] * 2, s.packs())
 
 
 def probe_deadline(tmp: Path) -> None:
     """Предел ожидания заявителя заявку не снимает: она остаётся в очереди и её
     дослуживает исполнитель, а не пропадает молча (слово владельца 17.11)."""
-    s = Stand(tmp, FAKE_SLEEP="6")
+    s = Stand(tmp, FAKE_HOLD=str(tmp / "отпустить"))
     a = s.start("hr.a", window=0)
-    time.sleep(1)
-    start = time.monotonic()
+    s.after("hr.a", "заход")
     b = s.start("hr.b", window=0, wait=2)
+    # Срок заявителя считается от подачи, а не от старта интерпретатора: под нагрузкой
+    # старт сам по себе дольше срока. Заход hr.a держится до конца b — событием, не паузой.
+    s.after("hr.b")
+    start = time.monotonic()
     rc_b, out_b = finish(b, 30)
     took = time.monotonic() - start
+    s.release()
     finish(a, 30)
     check("11 предел ожидания: заявка за долгим заходом уходит с отказом 75 в срок",
           (BUSY_RC, True), (rc_b, took < 5))
@@ -186,32 +228,37 @@ def probe_deadline(tmp: Path) -> None:
 def probe_cap(tmp: Path) -> None:
     s = Stand(tmp)
     procs = []
-    for i in ("hr.a", "hr.b", "hr.c"):
-        procs.append(s.start(i, window=2, cap=2))
-        time.sleep(0.3)
+    for prev, i in ((None, "hr.a"), ("hr.a", "hr.b"), ("hr.b", "hr.c")):
+        if prev:
+            s.after(prev)
+        procs.append(s.start(i, window=WINDOW, cap=2))
     codes = [finish(p)[0] for p in procs]
     check("14 потолок пачки 2: три заявки — два захода, первый с двумя id",
-          ["hr.a,hr.b", "hr.c"], s.runs())
+          [["hr.a", "hr.b"], ["hr.c"]], s.packs())
     check("15 все три заявки получили код 0", [0, 0, 0], codes)
 
 
 def probe_stream(tmp: Path) -> None:
     """Ход захода виден, пока он идёт: строка исполнителя доходит до журнала
     запуска и до заход.log в месте очереди сразу, а не в конце (14.11: 4 ч, 0 байт)."""
-    s = Stand(tmp, FAKE_EARLY="1", FAKE_SLEEP="4")
+    s = Stand(tmp, FAKE_EARLY="1", FAKE_HOLD=str(tmp / "отпустить"))
     launch = tmp / "запуск.log"
     with launch.open("w", encoding="utf-8") as out:
         a = subprocess.Popen(
             [sys.executable, str(s.queue), "--место", str(s.place), "--окно", "0",
              "--потолок", "6", "--ждать", "30", "hr.a", "--", sys.executable, str(s.executor)],
             env=s.env, cwd=str(s.tmp), stdout=out, stderr=subprocess.STDOUT, text=True)
-        time.sleep(2)
-        seen = launch.read_text(encoding="utf-8")
+        # Заход держится, пока проба не отпустит: «пока идёт» доказывает a.poll() после чтения.
+        wait_until(lambda: "начат hr.a" in launch.read_text(encoding="utf-8") or a.poll() is not None,
+                   EVENT_LIMIT, what="строка «начат hr.a» в журнале запуска или конец захода")
         run_log = s.place / "заход.log"
+        seen = launch.read_text(encoding="utf-8")
         live = run_log.read_text(encoding="utf-8") if run_log.is_file() else ""
+        running = a.poll() is None
+        s.release()
         rc, _ = finish(a, 30)
     check("16 построчно: строка захода в журнале запуска и в заход.log, пока заход идёт",
-          (True, True), ("начат hr.a" in seen, "начат hr.a" in live))
+          (True, True, True), ("начат hr.a" in seen, "начат hr.a" in live, running))
     check("17 итог после захода дошёл, код 0", (0, True),
           (rc, "итог задачи hr.a" in launch.read_text(encoding="utf-8")))
 
@@ -230,7 +277,7 @@ def probe_own_tree(tmp: Path) -> None:
         [sys.executable, str(s.queue), "--место", str(s.place), "--окно", "1.5", "--потолок", "6",
          "--ждать", "30", "hr.a", "--", sys.executable, str(other_executor)],
         env=s.env, cwd=str(s.tmp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(0.4)
+    s.after("hr.a")
     b = s.start("hr.b", window=1.5)
     (rc_a, _), (rc_b, _) = finish(a), finish(b)
     check("18 заявки двух деревьев — каждая своей командой, не одной пачкой",

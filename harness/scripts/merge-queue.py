@@ -952,9 +952,11 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
     unknown = [n for n in reds if n not in known]
     if unknown:
         git(where, "read-tree", "--reset", "-u", "master")
-        _, output, _ = run_in_slot(where, unknown, {**env, "GATES_NO_RECHECK": "|".join(unknown),
-                                                    "HARNESS_GATE_RANGE": "master..master"}, ctx.project,
-                                lambda: beat(ctx), package=ctx.slot_package)
+        output, rest = master_on_runner(ctx, where, env, unknown)
+        if rest:
+            output += run_in_slot(where, rest, {**env, "GATES_NO_RECHECK": "|".join(rest),
+                                                "HARNESS_GATE_RANGE": "master..master"}, ctx.project,
+                                  lambda: beat(ctx), package=ctx.slot_package)[1]
         master_reds, unrun = red_names(output), unrun_names(output)
         # Не прогнанное на master (имя ему незнакомо) — итога нет: «красна на master» прощала бы
         # его каждой ветке.
@@ -1112,6 +1114,31 @@ def say_unavailable(code: int, stderr: str) -> None:
 def read_log(folder: Path, step: str) -> str:
     path = folder / f"вывод-{step}.log"
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def master_on_runner(ctx: Context, where: Path, env: dict, names: list) -> tuple[str, list]:
+    """Сверка красных на master — на runner, если в RUNNER_KINDS слово «master»: основа, предмет и база —
+    master. Имена «здесь» и отказ клиента остаются здешнему прогону. Возврат — (вывод runner, имена здесь)."""
+    if not (ctx.runner_address and "master" in ctx.runner_kinds):
+        return "", names
+    try:
+        here = set(runner_here_names())
+    except LookupError:
+        return "", names
+    there = [n for n in names if n not in here]
+    if not there:
+        return "", names
+    master = rev(where, "master") or ""
+    stages = [{"имя": "выбор", "имена": there, "потолок_с": int(selection_ceiling(ctx.project) * 60) or 1}]
+    with tempfile.TemporaryDirectory(prefix="mq-runner-master-") as out:
+        call = ClientCall("ворота", "--основа", master, "--предмет", master, "--база", master,
+                          "--ступени", json.dumps(stages, ensure_ascii=False), "--итог-в", out,
+                          env=runner_client_env(ctx, {**env, "HARNESS_GATE_RANGE": f"{master}..{master}"}))
+        code, _, stderr = await_client(ctx, call)
+        if code != 0:
+            say_unavailable(code, stderr)
+            return "", names
+        return read_log(Path(out), "выбор"), [n for n in names if n in here]
 
 
 def runner_pre_commit(report: Report, same: str, steps: dict, folder: Path) -> None:

@@ -74,6 +74,33 @@ printf '%s %s\n' "$start" "$(date +%s.%N)" >> "$MARKS/$name.t"
 exit "$rc"
 """
 
+# Фиктивная проверка по событию, а не по паузе: wait.sh <имя> <событие> [код].
+#   «сбор N»       — точка сбора: ждёт, пока стартуют N проверок (параллельность);
+#   «после <имя>»  — ждёт конца проверки <имя> (порядок окончания);
+#   «-»            — без ожидания.
+# Паузы 1,5/1,2/…/0 с под нагрузкой машины не задавали порядок: старт пула растягивался
+# дольше разницы пауз. Не наступило за предел — проверка всё равно кончается: сломанный
+# пул краснеет по пределу, а не виснет.
+WAIT_SH = r"""#!/usr/bin/env bash
+name="$1"; event="$2"; rc="${3:-0}"
+start=$(date +%s.%N)
+echo run >> "$MARKS/$name"
+touch "$MARKS/$name.start"
+ready() {
+    case "$event" in
+        "сбор "*) set -- "$MARKS"/*.start; [ "$#" -ge "${event#сбор }" ] ;;
+        "после "*) [ -f "$MARKS/${event#после }.t" ] ;;
+        *) true ;;
+    esac
+}
+for _ in $(seq 1 "${WAIT_LIMIT_TICKS:-100}"); do ready && break; sleep 0.1; done
+ready || echo "предел: не дождались «$event»"
+echo "вывод-1 $name"
+echo "вывод-2 $name"
+printf '%s %s\n' "$start" "$(date +%s.%N)" >> "$MARKS/$name.t"
+exit "$rc"
+"""
+
 # Свой файл на каждую кэшируемую проверку: механизм сопоставляется по пути
 # скрипта в команде, и у каждого — свои входы.
 CACHED_SH = r"""#!/usr/bin/env bash
@@ -110,6 +137,8 @@ MECHANISMS = """механизмы:
   входы: [nope/*.txt]
 - файл: chk/run.sh
   имя: общая фиктивная
+- файл: chk/wait.sh
+  имя: фиктивная по событию
 - файл: chk/args.sh
   имя: зелёная с доводами
   входы: [data/in.txt]
@@ -144,6 +173,7 @@ class Stand:
         for d in (self.dir / "chk", self.dir / "data", self.marks, self.log, self.timing):
             d.mkdir(parents=True)
         (self.dir / "chk/run.sh").write_text(RUN_SH, encoding="utf-8")
+        (self.dir / "chk/wait.sh").write_text(WAIT_SH, encoding="utf-8")
         for name, rc in (("green", 0), ("red", 3), ("yellow", 77), ("flaky", 0),
                          ("noinputs", 0), ("missing", 0)):
             (self.dir / f"chk/{name}.sh").write_text(CACHED_SH.replace("__RC__", str(rc)),
@@ -253,12 +283,12 @@ def case_parallel_wall(st: Stand) -> None:
     out, _, _ = st.run(GATES_JOBS="6")
     names = check_lines(out)
     ivs = [iv for i in range(1, 7) for iv in st.intervals(f"п{i}")]
-    case("(а) 6 проверок по 1 с при пуле 6 идут все шесть одновременно",
+    case("(а) 6 проверок при пуле 6 сходятся в точке сбора — идут все шесть одновременно",
          len(ivs) == 6 and max_concurrent(ivs) == 6 and len(names) == 6,
          f"интервалов {len(ivs)}, одновременно {max_concurrent(ivs)}, в выводе {len(names)}; {tail(out)}")
 
 
-PARALLEL_SIX = "".join(f'проверка "п{i}" bash chk/run.sh п{i} 1\n' for i in range(1, 7))
+PARALLEL_SIX = "".join(f'проверка "п{i}" bash chk/wait.sh п{i} "сбор 6"\n' for i in range(1, 7))
 
 
 def case_order_and_counts(st: Stand) -> None:
@@ -289,13 +319,14 @@ def case_pool_limit(st: Stand) -> None:
          f"интервалов {len(ivs)}, одновременно {max_concurrent(ivs)}; {tail(out)}")
 
 
+# Цепочка окончаний: каждая кончается после следующей, п6 — сразу.
 ORDER_SIX = (
-    'проверка "п1" bash chk/run.sh п1 1.5\n'
-    'проверка "п2" bash chk/run.sh п2 1.2\n'
-    'проверка "п3" bash chk/run.sh п3 0.9 3\n'
-    'проверка "п4" bash chk/run.sh п4 0.6\n'
-    'проверка "п5" bash chk/run.sh п5 0.3 77\n'
-    'проверка "п6" bash chk/run.sh п6 0\n'
+    'проверка "п1" bash chk/wait.sh п1 "после п2"\n'
+    'проверка "п2" bash chk/wait.sh п2 "после п3"\n'
+    'проверка "п3" bash chk/wait.sh п3 "после п4" 3\n'
+    'проверка "п4" bash chk/wait.sh п4 "после п5"\n'
+    'проверка "п5" bash chk/wait.sh п5 "после п6" 77\n'
+    'проверка "п6" bash chk/wait.sh п6 -\n'
 )
 
 

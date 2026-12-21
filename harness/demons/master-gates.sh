@@ -147,6 +147,11 @@ git -C "$PROJECT_DIR" worktree add -q --detach "$TREE" "$S" || { say "дерев
 exec 9>&-
 
 say "судья: $S0..$S, пакет $PKG"
+# Судья — отдельный процесс, а konf_zagruzit ключи не экспортирует: без признака в среде judge-slice.sh
+# судит выбор здесь при любом RUNNER_KINDS. Слово «master» даёт ему признак «ворота» — выбор уходит на runner.
+case " ${RUNNER_KINDS:-} " in
+    *" master "*) export RUNNER_KINDS="ворота ${RUNNER_KINDS}"; say "постоянный прогон: выбор среза — на runner" ;;
+esac
 : > "$JUDGE_LOG"
 OUT="$(mktemp)"
 T0=$(date +%s)
@@ -172,6 +177,8 @@ TAKEN="$(cat "$TAKEN_FILE" 2> /dev/null)"; rm -f "$TAKEN_FILE"
 say "место пула: ожидание места $(( TAKEN - T0 )) с, работа $(( END - TAKEN )) с"
 CPU="$(awk -v a="$CPU0" -v b="$(child_cpu_seconds)" 'BEGIN { printf "%.1f", b - a }')"
 [ -s "$JUDGE_LOG" ] || cat "$OUT" > "$JUDGE_LOG"
+# Уход выбора с runner сюда — не молча: причину судья пишет в свой вывод, а он здесь не сохраняется.
+grep -E '^(runner недоступен|выбор среза — здесь|потолок runner)' "$OUT" | while IFS= read -r line; do say "$line"; done
 rm -f "$OUT"
 # Любой код, кроме 0/1, — судья не дошёл (обрыв, предел, нет файла): итога нет.
 case "$RC" in 0|1) CODE="$RC" ;; *) CODE=2 ;; esac

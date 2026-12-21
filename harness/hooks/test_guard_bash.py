@@ -1963,9 +1963,11 @@ def check_escaped_comment() -> tuple[int, int]:
             (0, "К-р1: echo a\\ #b -rf <данные>", f"echo a\\ #b -rf {data}"),
             (0, "К-р1: printf a\\;#b push origin", "printf '%s\\n' a\\;#b push origin master"),
             (0, "К-р1: ls x # rm -rf <данные>", f"ls x # rm -rf {data}"),
-            (0, "К-р1: xargs rm -rf  # чистка data/x", "cat список.txt | xargs rm -rf  # чистка data/x"),
         ]
-        helper_only = []
+        чистка_xargs = "cat список.txt | xargs rm -rf  # чистка data/x"
+        orchestrator_only = [(0, "К-р1: xargs rm -rf  # чистка data/x", чистка_xargs)]
+        # У помощника цели xargs rm приходят со входа и недоказуемы — отказ С11-A2, а не комментарий.
+        helper_only = [(2, "К-р1: xargs rm -rf  # чистка — цели со входа (С11-A2)", чистка_xargs)]
         for form, word in glued.items():
             helper_only += [
                 (2, f"К-р1: deploy_guard [{form}] --просить", f"{dg} {word} --просить"),
@@ -1981,15 +1983,17 @@ def check_escaped_comment() -> tuple[int, int]:
              f"xargs -a /dev/null {dg} a\\\\ #b --просить"),
         ]
         bad, paths = 0, 0
-        прежний = ГВАРД.ПОМОЩНИК
+        прежний, прежнее_место = ГВАРД.ПОМОЩНИК, ГВАРД.МЕСТО_СЕССИИ
+        # Место сессии — во временном: относительная цель «rm a\\ » судится там, а не в cwd прогона.
+        ГВАРД.МЕСТО_СЕССИИ = "/tmp/proba-ekran"
         try:
             for helper, who in ((False, "оркестратор"), (True, "помощник")):
                 ГВАРД.ПОМОЩНИК = helper
-                b, p = _judge_cases(cases + (helper_only if helper else []), env,
+                b, p = _judge_cases(cases + (helper_only if helper else orchestrator_only), env,
                                     f"экран перед «#» ({who})")
                 bad, paths = bad + b, paths + p
         finally:
-            ГВАРД.ПОМОЩНИК = прежний
+            ГВАРД.ПОМОЩНИК, ГВАРД.МЕСТО_СЕССИИ = прежний, прежнее_место
         return bad, paths
 
 
@@ -3011,6 +3015,121 @@ def проверить_дерево_c11() -> tuple[int, int]:
     return плохо, путей
 
 
+def _дерево_пробы(двор: str) -> str:
+    """Своё git-дерево пробы ВНЕ /tmp: иначе пропуск по дереву неотличим от пропуска по /tmp.
+
+    Это дерево, где лежит сама проба; цели в нём только судятся, сторож их не исполняет.
+    Вне git (голая раскладка) — временный репозиторий, случаи дерева тогда слабее.
+    """
+    p = subprocess.run(["git", "-C", str(_BASE), "rev-parse", "--show-toplevel"],
+                       capture_output=True, text=True)
+    if p.returncode == 0 and p.stdout.strip():
+        return p.stdout.strip()
+    запас = pathlib.Path(двор, "derevo")
+    subprocess.run(["git", "init", "-q", str(запас)], check=True)
+    return str(запас)
+
+
+def _зов_помощника(cmd: str, env: dict, место: str, agent_id: str) -> tuple[int, str]:
+    """Сторож процессом, как его зовёт оболочка: agent_id и cwd сессии во входе хука."""
+    вызов = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "proba-c11a2",
+             "cwd": место}
+    if agent_id:
+        вызов["agent_id"] = agent_id
+    p = subprocess.run(GUARD, input=json.dumps(вызов), capture_output=True, text=True,
+                       env=env, cwd=место)
+    return p.returncode, (p.stderr or "") + (p.stdout or "")
+
+
+ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА = "Помощнику удалять это нельзя"
+
+
+def проверить_удаление_помощника() -> tuple[int, int]:
+    """С11-A2: удаление в сессии помощника судится по ЦЕЛИ, отказом, а не вопросом.
+
+    Находки sample-34-helpers-delete-files-past-shell-guard (rm и rm -rf помощников проходили
+    мимо сторожа) и sample-34-background-helper-hangs-on-delete-prompt (недоказуемая цель
+    давала вопрос оболочки, который фоновому помощнику некому нажать — он висел).
+    Код 0 у недоказуемой цели и есть тот вопрос: сторож молчит, оболочка спрашивает.
+    Пропуск — только цель внутри /tmp или своего git-дерева, видная в самой команде.
+    У оркестратора поведение прежнее.
+    """
+    плохо = путей = 0
+    with tempfile.TemporaryDirectory(prefix="proba-c11a2-") as двор:
+        копии, данные, ключи = (pathlib.Path(двор, и) for и in ("kopii", "dannye", "klyuchi"))
+        логи, сбор = pathlib.Path(двор, "log"), pathlib.Path(двор, "sbor")
+        for д in (копии, данные, ключи, логи, сбор / "pusto"):
+            д.mkdir(parents=True)
+        (копии / "baza.dump").write_text("x", encoding="utf-8")
+        (сбор / "a.log").write_text("x", encoding="utf-8")
+        install = pathlib.Path(двор, "install.conf")
+        install.write_text(f'LOG_DIR="{логи}"\nSECRETS_DIR="{ключи}"\nBACKUP_DIR="{копии}"\n'
+                           'AUTONOMY="semi"\n' + ПАСПОРТ_ВЛАДЕЛЬЦА, encoding="utf-8")
+        hconf = pathlib.Path(двор, "harness.conf")
+        hconf.write_text(f'PROTECTED_PATHS="{данные}"\n', encoding="utf-8")
+        env = {к: з for к, з in os.environ.items() if к != "NEIZVESTNO"}
+        env.update(HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(hconf))
+        дерево = _дерево_пробы(двор)
+        чужое = "/var/www/proba-c11a2-produkt"      # вне /tmp и дерева; не создаётся
+        помощник = [
+            (0, "rm -f в /tmp", "rm -f /tmp/proba-c11a2-x"),
+            (0, "rm -rf своего каталога в /tmp", f"rm -rf {сбор}"),
+            (0, "rm -rf \"$WT/build\", WT — своё дерево", f'WT={дерево}; rm -rf "$WT/.proba-c11a2-build"'),
+            (0, "export WT и rm -rf ${WT}/build", f"export WT={дерево} && rm -rf ${{WT}}/.proba-c11a2-build"),
+            (0, "относительная цель в своём дереве", "rm -rf .proba-c11a2-build"),
+            (0, "каталог из mktemp -d", 'D=$(mktemp -d); rm -rf "$D"'),
+            (0, "find -delete в /tmp", f"find {сбор} -name '*.pyc' -delete"),
+            (0, "find -exec rm в /tmp", f"find {сбор} -type f -exec rm -f {{}} +"),
+            (0, "git clean в репозитории под /tmp", f"git -C {сбор} clean -fdx"),
+            (0, "маска полным путём в /tmp", f"rm -f {сбор}/*.log"),
+            # Относительную маску после cd оболочка Claude Code спрашивает Yes/No сама.
+            (2, "относительная маска после cd даже в /tmp", f"cd {сбор} && rm -f *.log"),
+            (0, "rmdir в /tmp", f"rmdir {сбор}/pusto"),
+            (0, "слово rm в тексте", 'echo "rm -rf /" > /dev/null'),
+            (2, "rm -rf каталога копий", f"rm -rf {копии}"),
+            (2, "rm -f файла в копиях", f"rm -f {копии}/baza.dump"),
+            (2, "rm -rf защищённого пути под /tmp", f"rm -rf {данные}"),
+            (2, "rm подстановки $(…)", "rm $(cat list)"),
+            (2, "rm подстановки в обратных кавычках", "rm `cat list`"),
+            (2, "переменная без значения", 'rm -rf "$NEIZVESTNO/build"'),
+            (2, "find продукта -delete", f"find {чужое} -delete"),
+            (2, "find продукта -exec rm", f"find {чужое} -type f -exec rm {{}} +"),
+            (2, "cd в чужой каталог и rm *", f"cd {чужое}-dannye && rm *"),
+            (2, "cd в недоказанный каталог", 'cd "$NEIZVESTNO" && rm -f x.log'),
+            (2, "xargs rm — цели со входа", "ls | xargs rm -f"),
+            (2, "корень своего дерева", f"rm -rf {дерево}"),
+            (2, ".git своего дерева", f"rm -rf {дерево}/.git/proba-c11a2"),
+            (2, "сам /tmp", "rm -rf /tmp"),
+            (2, "маска над деревом через ..", f"rm -rf {дерево}/../*"),
+            (2, "/tmp/.. уводит наружу", f"rm -rf /tmp/..{чужое}"),
+            (2, "unlink вне мест", f"unlink {чужое}/f"),
+            (2, "shred вне мест", f"shred -u {чужое}/f"),
+            (2, "git clean вне мест", f"git -C {чужое} clean -fdx"),
+            (2, "домашний каталог", "rm -rf ~/proba-c11a2"),
+            (2, "bash -c с rm вне мест", f"bash -c 'rm -rf {чужое}'"),
+            (2, "rm после mktemp-присваивания вне мест", f'D=$(mktemp -d); rm -rf {чужое}'),
+        ]
+        for ждём, имя, cmd in помощник:
+            код, текст = _зов_помощника(cmd, env, дерево, "a-proba-c11a2")
+            верно = код == ждём and (ждём == 0 or ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА in текст)
+            плохо += not верно
+            print(f"  {'ок   ' if верно else 'ПЛОХО'} помощник: {имя} — ждали {ждём}, вышло {код}"
+                  + ("" if верно else f": {' '.join(текст.split())[:160]}"))
+        оркестратор = [
+            (0, "rm подстановки $(…)", "rm $(cat list)"),
+            (0, "find продукта -delete", f"find {чужое} -delete"),
+            (0, "rm -f в /tmp", "rm -f /tmp/proba-c11a2-x"),
+            (2, "rm -rf каталога копий — прежняя дверь", f"rm -rf {копии}"),
+        ]
+        for ждём, имя, cmd in оркестратор:
+            код, текст = _зов_помощника(cmd, env, дерево, "")
+            верно = код == ждём and ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА not in текст
+            плохо += not верно
+            print(f"  {'ок   ' if верно else 'ПЛОХО'} оркестратор: {имя} — ждали {ждём}, вышло {код}")
+        путей = len(помощник) + len(оркестратор)
+    return плохо, путей
+
+
 def проверить_гнездо_tmux() -> tuple[int, int]:
     """Дверь (в): гнездо без живого владельца удалять можно, с живым — нет.
 
@@ -3798,6 +3917,9 @@ def main() -> int:
     _плохо_c11, _путей_c11 = проверить_дерево_c11()
     bad += _плохо_c11
     total += _путей_c11
+    _плохо_уд, _путей_уд = проверить_удаление_помощника()
+    bad += _плохо_уд
+    total += _путей_уд
     _плохо_д, _путей_д = проверить_дверь_previous()
     _плохо_дан, _путей_дан = проверить_дверь_dannyh()
     bad += _плохо_д
@@ -4113,6 +4235,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "дерево"]:
         плохо, путей = проверить_дерево_c11()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "удаление"]:
+        плохо, путей = проверить_удаление_помощника()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "место"]:

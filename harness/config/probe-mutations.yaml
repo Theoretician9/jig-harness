@@ -20184,6 +20184,38 @@
     мутация_случай:
     - 'К5: код 0, покрыто false'
     - 'К5: код 0, покрыто false'
+  # Суд master на runner (слово «master» в RUNNER_KINDS): демон постоянного прогона и сверка красных очереди.
+  scripts/test_master_gates_runner.py:
+    механизм: harness/demons/master-gates.sh
+    доказательство: python3 scripts/test_master_gates_runner.py
+    подмена: MASTER_GATES_UNDER_TEST
+    корни: [scripts]
+    мутация:
+    - 's@^    \*" master "\*) export@    *" нет-слова "*) export@'
+    - 's@export RUNNER_KINDS="ворота \${RUNNER_KINDS}"@export RUNNER_KINDS="мутации"@'
+    - 's@ | while IFS= read -r line; do say "\$line"; done$@ > /dev/null@'
+    - 's@say "постоянный прогон: выбор среза — на runner"@true@'
+    мутация_случай:
+    - 'М1: клиент позван один раз видом «ворота»'
+    - 'М1: судья получил признак ворот'
+    - 'М2: строка причины — в журнале демона'
+    - 'М1: в журнале демона — суд на runner'
+  scripts/test_master_gates_runner.py#queue:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_master_gates_runner.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^    if not (ctx.runner_address and "master" in ctx.runner_kinds):$@    if not ctx.runner_address:@'
+    - 's@^        return read_log(Path(out), "выбор"), \[n for n in names if n in here\]$@        return read_log(Path(out), "выбор"), []@'
+    - 's@^        if code != 0:$@        if False:@'
+    - 's@^    master = rev(where, "master") or ""$@    master = rev(where, "HEAD^{tree}") or ""@'
+    - 's@^        output, rest = master_on_runner(ctx, where, env, unknown)$@        output, rest = "", unknown@'
+    мутация_случай:
+    - 'О4: клиент не позван'
+    - 'О2: здесь — бета'
+    - 'О3: здесь — оба имени'
+    - 'О1: основа, предмет и база — master'
+    - 'О1: клиент позван видом «ворота»'
   # Поезд берёт итог постоянного прогона (Ф3.4 поезда всегда зелёного master): приём в publish.sh и отбор строки.
   scripts/test_train_takes_master_gates.py:
     механизм: scripts/publish.sh
