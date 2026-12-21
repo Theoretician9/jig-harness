@@ -630,6 +630,37 @@ STUB
 fi
 
 
+# Годность копии судят СТРОКИ, а не таблицы: схема без данных поднимается
+# целиком, и дамп с пустыми блоками COPY или заливка, потерявшая строки,
+# проходили по счёту таблиц. Ожидание — строки каждого блока COPY дампа.
+строки_в_дампе() { # $1 = дамп → строки «таблица<TAB>строк» по блокам COPY
+    awk '/^COPY .* FROM stdin;$/ { t = $0; sub(/^COPY /, "", t); sub(/ (\(.*\) )?FROM stdin;$/, "", t); n = 0; inb = 1; next }
+         inb && $0 == "\\." { print t "\t" n; inb = 0; next }
+         inb { n++ }' "$1"
+}
+
+запрос_строк() { # $1 = строки дампа → SQL: «таблица|строк» по каждой таблице дампа
+    local t q="'" sql=""
+    while IFS=$'\t' read -r t _; do
+        [ -n "$t" ] || continue
+        sql+="${sql:+ union all }select '${t//$q/$q$q}' || '|' || count(*) from $t"
+    done <<< "$1"
+    printf '%s\n' "$sql"
+}
+
+# Сверка дампа с базой. Ставит ROWS_DUMP, ROWS_DB и SHORTAGE (таблицы с недостачей).
+сверка_строк() { # $1 = строки дампа «таблица<TAB>n», $2 = ответ базы «таблица|n»
+    local t n g; local -A got=()
+    while IFS='|' read -r t n; do [ -n "$t" ] && got[$t]=$n; done <<< "$2"
+    ROWS_DUMP=0; ROWS_DB=0; SHORTAGE=""
+    while IFS=$'\t' read -r t n; do
+        [ -n "$t" ] || continue
+        g=${got[$t]:-0}
+        ROWS_DUMP=$((ROWS_DUMP + n)); ROWS_DB=$((ROWS_DB + g))
+        [ "$g" = "$n" ] || SHORTAGE+="${SHORTAGE:+; }$t: в базе $g из $n"
+    done <<< "$1"
+}
+
 # Самый свежий дамп PostgreSQL: в psql заливается только он. BACKUP_DBS снимает
 # рядом и MySQL, и MariaDB; их дамп свежее, но в psql не льётся, и целую копию
 # проба объявляла невосстановимой. Вид — по той же шапке, что и DUMP_END_MARKERS
@@ -796,8 +827,15 @@ T1=$(date +%s)
 ERRS=$(grep -c '^ERROR' "$LOG_DIR/проба-восстановления.err" 2>/dev/null)
 TABLES=$(docker exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
     "select count(*) from information_schema.tables where table_schema='public'" 2>/dev/null)
-echo "psql rc=$RC, время $((T1 - T0)) с, строк ERROR: ${ERRS:-?}, таблиц поднялось: ${TABLES:-0}"
+DUMP_ROWS=$(строки_в_дампе "$DUMP")
+DB_ROWS=""
+[ -n "$DUMP_ROWS" ] && DB_ROWS=$(docker exec -i "$CONT" psql -U "$USER_DB" -d "$DB" -tAc \
+    "$(запрос_строк "$DUMP_ROWS")" 2>/dev/null </dev/null)
+сверка_строк "$DUMP_ROWS" "$DB_ROWS"
+echo "psql rc=$RC, время $((T1 - T0)) с, строк ERROR: ${ERRS:-?}, таблиц поднялось: ${TABLES:-0}, строк $ROWS_DB из $ROWS_DUMP (по блокам COPY дампа)"
 [ "${ERRS:-1}" != 0 ] && grep '^ERROR' "$LOG_DIR/проба-восстановления.err" | cut -c1-110 | head -3
+[ "$ROWS_DUMP" = 0 ] && echo "в дампе нет ни одной строки данных — копия пуста, восстанавливать из неё нечего"
+[ -n "$SHORTAGE" ] && echo "строк меньше, чем в дампе: $SHORTAGE"
 
 # Дверь ходит в СУБД через DB_ADMIN_EXEC (у нас это контейнер ПРОДА), а база
 # лежит в стенде — команда без указания контейнера не сработала бы вовсе.
@@ -814,8 +852,9 @@ echo "  убрать: DB_ADMIN_EXEC='docker exec -i $CONT' bash scripts/drop-dat
 mkdir -p "${HEARTBEAT_DIR}" 2>/dev/null || true
 : > "${HEARTBEAT_DIR}/restore-probe" 2>/dev/null || true
 
-if [ "$RC" = 0 ] && [ "${ERRS:-1}" = 0 ] && [ "${TABLES:-0}" -gt 0 ]; then
-    echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп восстанавливается (таблиц ${TABLES}, ошибок 0)"
+if [ "$RC" = 0 ] && [ "${ERRS:-1}" = 0 ] && [ "${TABLES:-0}" -gt 0 ] \
+   && [ "$ROWS_DUMP" -gt 0 ] && [ -z "$SHORTAGE" ]; then
+    echo "$(date '+%Y-%m-%d %H:%M:%S')  ПРОБА ЗАВЕРШЕНА: дамп восстанавливается (таблиц ${TABLES}, строк $ROWS_DB из $ROWS_DUMP, ошибок 0)"
     # Зелёное снимает карточку отказа; писателя может не быть — проба от этого не падает.
     if [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
         python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve restore-probe:failed </dev/null >/dev/null 2>&1 || true

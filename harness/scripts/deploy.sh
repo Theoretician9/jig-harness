@@ -54,7 +54,7 @@ konf_dveri_puti "${BASH_SOURCE[0]}"
 # .git/hooks симлинком, и dirname дал бы .git/hooks, где библиотеки нет.
 # Поймано первым же коммитом после правки, 12.09.2026.
 konf_zagruzit_dveri PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD DOCKER_SWEEP_ENABLED BACKUP_DIR BACKUP_DBS DB_ADMIN_USER DEVMAP_AUDIT_DAYS HARNESS_LOG_DIR PRODUCT_DIR PRODUCT_REPO STACK_BUILD_CMD STACK_BUILD_NOCACHE_CMD STACK_CRON_SRC STACK_DB_DUMP_CMD STACK_DB_RESTORE_HINT STACK_HEALTH_CMD STACK_HEALTH_URL STACK_IMAGES STACK_MANIFESTS STACK_MIGRATE_CMD STACK_PROXY_RELOAD_CMD STACK_RELEASE_CMD STACK_UP_CMD PRODUCT_PATH
-konf_zagruzit_dveri STACK_REMOTE STACK_BRANCH DEPLOY_HEALTH_WAIT_SEC PROJECT_NAME STACK_RUN_AS STACK_STEP_TIMEOUTS STACK_CHECKS_FILE STACK_CHECKS_ONLY STACK_CHECK_MIN_FREE_MB STACK_CHECK_UID STACK_STAND_IMAGES STACK_STAND_ENV_PREFIX STACK_STAND_PG STACK_SMOKE_CMD STACK_FRONTEND_CMD STACK_ROLLBACK_CMD STACK_SCAN_CMD STACK_SCAN_POLICY DEPLOY_HEALTH_ONCE_SEC STACK_NOT_DEPLOYED DEPLOY_LIVE_FILE
+konf_zagruzit_dveri STACK_REMOTE STACK_BRANCH DEPLOY_HEALTH_WAIT_SEC PROJECT_NAME STACK_RUN_AS STACK_STEP_TIMEOUTS STACK_CHECKS_FILE STACK_CHECKS_ONLY STACK_CHECK_MIN_FREE_MB STACK_CHECK_UID STACK_STAND_IMAGES STACK_STAND_ENV_PREFIX STACK_STAND_PG STACK_SMOKE_CMD STACK_FRONTEND_CMD STACK_ROLLBACK_CMD STACK_SCAN_CMD STACK_SCAN_POLICY DEPLOY_HEALTH_ONCE_SEC STACK_NOT_DEPLOYED DEPLOY_LIVE_FILE STACK_BUSY_CMD STACK_BUSY_WAIT_SEC
 # harness.conf несёт секцию STACK_*; без него продукт заведомо не задан.
 # HARNESS_ROOT нужен одному месту — предупреждению --план (Г7); предметом выката харнес не служит.
 : "${PROJECT_DIR:?в install.conf пуст PROJECT_DIR}" "${LOG_DIR:?пуст LOG_DIR}"; HARNESS_ROOT=$(readlink -f -- "$PROJECT_DIR")
@@ -304,7 +304,9 @@ fi
 
 # ── 4. B: сборка (одна, :<sha12>); смена манифестов зависимостей → --no-cache ─
 # CLAUDE.md §9: после изменения зависимостей — только --no-cache. Записка success и готовый
-# образ делают сборку лишней (stage_build).
+# образ делают сборку лишней (stage_build). Перегруженный хост сборку не начинает: она отняла бы
+# процессор у прода.
+door_wait_host "$STACK_CHECK_LOAD_WAIT_SEC" || { say "ОШИБКА: $HOST_WHY — сборка не начата, выкат отменён до ворот"; exit 1; }
 stage_build
 
 # ── 4в. Сборка шла минуты: коммит за это время — не тот, что выкатывается ────
@@ -362,6 +364,10 @@ stage_done G
 # ── 1г. Грязь прода: до дампа отказ ничего не оставляет ─────────────────────
 prod_dirt_gate
 
+# ── 1д. Хост и продукт свободны: до тега и дампа отказ не гасит «Да» ────────
+door_wait_host "$STACK_CHECK_LOAD_WAIT_SEC" || { say "ОШИБКА: $HOST_WHY — выкат отменён до тега и дампа, «Да» не погашено"; exit 1; }
+product_busy_gate
+
 # ── 4б. K: дамп базы ПЕРЕД миграциями — точка отката схемы (И-1) ─────────────
 # Ключ пуст = продукт без базы; это штатно и говорится вслух. Ключ задан, а дамп
 # не снялся — выкат останавливается: миграция без точки отката необратима.
@@ -396,6 +402,11 @@ promote_images
 run_migrations
 
 # ── 5б. Пересоздание служб ПОСЛЕ миграций ───────────────────────────────────
+# Миграции прошли — отказывать поздно: высокая нагрузка здесь только оговорка в итог.
+if ! door_wait_host 0; then
+    say "$HOST_WHY — службы пересоздаются под нагрузкой (миграции прошли, отказ поздний)"
+    DEPLOY_CAVEATS="${DEPLOY_CAVEATS:+$DEPLOY_CAVEATS, }хост перегружен при пересоздании служб"
+fi
 release_services
 stage_done P
 

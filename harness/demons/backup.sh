@@ -17,7 +17,8 @@
 #   3. crontab пользователя агента (расписание демонов — 01-SPEC §9);
 #   4. /etc/harness (паспорт установки + пороги механики);
 #   5. базы продукта — по списку BACKUP_DBS из harness.conf; пустой список —
-#      честная строка в лог (продукт ещё не начат), место под дампы готово.
+#      база продукта по данным установки (STACK_DB_DUMP_CMD, compose PRODUCT_PATH),
+#      не нашлась и там — честная строка в лог.
 #
 # Откуда взят: собран для стартового пакета по нормам UNIFIED/08 (мягкий
 # отказ оставляет след; успех — проверенный, не заявленный).
@@ -72,8 +73,18 @@ dump_end_marker() { # $1 = файл дампа → печатает маркер
     printf '%s\n' "$DEFAULT_END_MARKER"
 }
 
+# Двоичный дамп pg_dump -Fc (шапка «PGDMP») текстового маркера конца не несёт.
+# Каждый его блок данных pg_dump закрывает куском нулевой длины — WriteInt(0):
+# байт знака и четыре байта нуля; последний элемент оглавления без данных тоже
+# кончается нулями смещения. Целый файл кончается пятью нулевыми байтами, обрыв
+# посреди куска данных — почти никогда.
+binary_dump_complete() { # $1 = файл дампа -Fc → rc 0, если конец на месте
+    [ "$(tail -c 5 "$1" | od -An -tx1 | tr -d ' \n')" = 0000000000 ]
+}
+
 дамп_дочитан() { # $1 = файл дампа → rc 0, если конец на месте
     [ -s "$1" ] || return 1
+    if [ "$(head -c 5 "$1")" = PGDMP ]; then binary_dump_complete "$1"; return; fi
     # Хвоста довольно: маркер стоит последней строкой, а дамп бывает в гигабайты.
     tail -c 4096 "$1" 2>/dev/null | grep -qF -- "$(dump_end_marker "$1")"
 }
@@ -485,6 +496,38 @@ fi
     done <<< "$BACKUP_DBS"
 }
 
+# База продукта по данным установки, когда BACKUP_DBS пуст. Продукт с базой
+# работает и тогда, когда этот список забыт: команду дампа уже называет ключ
+# STACK_DB_DUMP_CMD (дамп двери выката перед миграциями), а без него — служба
+# postgres в compose каталога PRODUCT_PATH, по той же заготовке
+# scripts/stack-template.py, что предлагает этот ключ при установке.
+# Ставит PRODUCT_DB_ENTRY («product=команда», пусто — базы не найдено) и
+# PRODUCT_DB_SOURCE (откуда команда или почему её нет).
+STACK_TEMPLATE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/stack-template.py"
+база_продукта() {
+    PRODUCT_DB_ENTRY=""
+    if [ -n "${STACK_DB_DUMP_CMD:-}" ]; then
+        PRODUCT_DB_ENTRY="product=$STACK_DB_DUMP_CMD"; PRODUCT_DB_SOURCE="ключ STACK_DB_DUMP_CMD"
+        return
+    fi
+    if [ -z "${PRODUCT_PATH:-}" ]; then
+        PRODUCT_DB_SOURCE="BACKUP_DBS, STACK_DB_DUMP_CMD и PRODUCT_PATH пусты"; return
+    fi
+    local cmd
+    cmd=$(python3 "$STACK_TEMPLATE" "$PRODUCT_PATH" 2>/dev/null | python3 -c '
+import re, sys
+for line in sys.stdin:
+    m = re.match(r"# STACK_DB_DUMP_CMD=\"((?:[^\"\\]|\\.)*)\"", line)
+    if m:
+        print(re.sub(r"\\(.)", r"\1", m.group(1)))
+' || true)
+    if [ -n "$cmd" ]; then
+        PRODUCT_DB_ENTRY="product=$cmd"; PRODUCT_DB_SOURCE="служба postgres в compose $PRODUCT_PATH"
+    else
+        PRODUCT_DB_SOURCE="в compose $PRODUCT_PATH службы postgres нет, BACKUP_DBS и STACK_DB_DUMP_CMD пусты"
+    fi
+}
+
 PRODUCT_POWER_STATE="${PRODUCT_POWER_STATE:-$PANEL_STATE_DIR/product-power.json}"
 
 # Один прогон за раз (Д-10, единый паттерн демонов): cron + ручной запуск не
@@ -600,8 +643,9 @@ fi
 # Формат BACKUP_DBS: одна СТРОКА = один дамп «имя=команда» (разделитель
 # записей — перевод строки, решение Д-9 задокументировано в harness.conf:
 # внутри команды дампа законны и «;», и «|», резать по ним нельзя).
-# Команда пишет дамп в stdout, мы кладём его в файл. Появится продукт
-# с базой — добавьте строку в harness.conf, код не трогается.
+# Команда пишет дамп в stdout, мы кладём его в файл. Список пуст — базу
+# продукта ищет база_продукта() по данным установки: пустой список не значит,
+# что базы нет.
 # Продукт может быть ВЫКЛЮЧЕН НАМЕРЕННО (scripts/product-power.sh): тогда его
 # контейнер с базой не работает, команда дампа падает, и ночной бэкап считал бы
 # это неудачей КАЖДУЮ ночь. Сторож, который кричит всегда, перестаёт быть
@@ -625,11 +669,18 @@ except Exception:
     say "5. базы продукта не копируем: продукт ВЫКЛЮЧЕН владельцем ($KOGDA)."
     say "   Последний дамп: ${POSLEDNIJ:-не найден — это повод разобраться}"
     say "   Включить обратно: bash scripts/product-power.sh on"
-elif [ -n "${BACKUP_DBS:-}" ]; then
+else
+    if [ -z "${BACKUP_DBS:-}" ]; then
+        база_продукта
+        BACKUP_DBS="$PRODUCT_DB_ENTRY"
+        if [ -n "$BACKUP_DBS" ]; then
+            say "5. BACKUP_DBS пуст — база продукта найдена: $PRODUCT_DB_SOURCE"
+        else
+            say "5. базы продукта не найдено ($PRODUCT_DB_SOURCE) — копии базы нет"
+        fi
+    fi
     дампы_баз "$DEST"
     FAILURES=$((FAILURES + DB_FAILURES))
-else
-    say "5. базы не заданы (BACKUP_DBS пуст) — продукт ещё не начат, место под дампы готово"
 fi
 
 # ── ротация ─────────────────────────────────────────────────────────────────

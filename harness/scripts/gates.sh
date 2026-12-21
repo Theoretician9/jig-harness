@@ -1078,6 +1078,8 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "разбор файла проверок продукта" python3 scripts/test_server_checks_lib.py
     проверка "тестовый этап двери" bash scripts/test_door_checks.sh
     проверка "наборы двери разом и кэш по набору" bash scripts/test_door_checks_parallel.sh
+    # С10-D: выкат ждёт свободы продукта (STACK_BUSY_CMD) и хоста до тега и дампа.
+    проверка "занятость продукта и нагрузка хоста у выката" bash scripts/test_deploy_product_busy.sh
     # Этапы D/I: скан образа до ворот, политика critical-fixable | warn, «скан не прочитан» не зелёное.
     проверка "скан образа при выкате" bash scripts/test_deploy_scan.sh
     проверка "разбор вывода сканера" python3 scripts/test_scan_verdict_lib.py
@@ -1086,6 +1088,10 @@ if [ "${1:-}" = "--всё" ]; then
     # заливает в psql только дамп PostgreSQL.
     проверка "дампы баз и права копий" bash scripts/test_backup_dumps_into.sh
     проверка "проба восстановления берёт дамп PostgreSQL" bash scripts/test_restore_probe_pick_dump.sh
+    # База продукта в ночной копии при пустом BACKUP_DBS, двоичный дамп -Fc;
+    # проба восстановления судит строки, а не таблицы.
+    проверка "база продукта в ночной копии" bash scripts/test_backup_product_db.sh
+    проверка "проба восстановления судит строки" bash scripts/test_restore_probe_row_check.sh
     # Пробы правок с соседней установки (18.10.2026): каждая судит свой механизм
     # на стенде, больной случай первым.
     проверка "дверь-демонов"    bash scripts/test_demon_channel_door.sh

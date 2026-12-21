@@ -996,7 +996,7 @@ reload_proxy() {
 # Имена шагов под потолком (STACK_STEP_TIMEOUTS). Ключ с неизвестным именем отказывает: опечатка
 # «biuld=1800» иначе молча оставила бы сборку на потолке по умолчанию. Умолчание одно на все шаги:
 # честная сборка образа укладывается, а зависший шаг с локом в руке не должен висеть часами.
-DOOR_STEP_NAMES="pull build scan migrate release frontend proxy smoke rollback"
+DOOR_STEP_NAMES="pull build scan busy migrate release frontend proxy smoke rollback"
 DOOR_STEP_DEFAULT_SEC=1800
 declare -A DOOR_LIMIT=()
 DOOR_OUT=""        # хвост вывода последнего шага
@@ -1087,7 +1087,7 @@ door_build_keeps_prod_ok() {
 # выходила «выкачено» кодом 0; «4G» молча ломала порог памяти тестов.
 door_numbers_ok() {
     local key
-    for key in DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB STACK_BUILD_MIN_FREE_MB STACK_KEEP_RELEASE_TAGS; do
+    for key in DEPLOY_HEALTH_WAIT_SEC DEPLOY_HEALTH_ONCE_SEC STACK_CHECK_MIN_FREE_MB STACK_BUILD_MIN_FREE_MB STACK_KEEP_RELEASE_TAGS STACK_BUSY_WAIT_SEC; do
         [[ ${!key:-0} =~ ^(0|[1-9][0-9]*)$ ]] \
             || { say "ОШИБКА: $key в $HARNESS_CONF — нужно целое число без знака и единиц, а не «${!key}» — выкат отменён до сборки"; return 1; }
     done
@@ -1282,7 +1282,7 @@ door_services_ok() {
     return 1
 }
 
-door_preflight() { door_numbers_ok && door_build_keeps_prod_ok && door_limits_parse && door_run_as_ok && door_checks_keys_ok && door_scan_policy_ok && door_services_ok; }
+door_preflight() { door_numbers_ok && door_build_keeps_prod_ok && door_limits_parse && door_run_as_ok && door_checks_keys_ok && dchk_load_keys_ok && door_scan_policy_ok && door_services_ok; }
 
 # Шаг под потолком: timeout снимает и зависший шаг, и его детей; дескрипторы локов (6, 7, 8)
 # закрыты, чтобы пережившая нас служба не держала лок. Вывод идёт в файл, а не в конвейер:
@@ -1585,4 +1585,44 @@ final_words() {
     local words="выкачено: health 200"
     [ -z "$DEPLOY_CAVEATS" ] || words="выкачено с оговоркой: $DEPLOY_CAVEATS"
     printf '%s%s%s' "$words" "${TESTS_NOTE:+; $TESTS_NOTE}" "${SCAN_NOTE:+; $SCAN_NOTE}"
+}
+
+# ── Занятость продукта и нагрузка хоста (С10-D) ──
+
+# Пересоздание служб поверх идущей работы продукта (воркер, пересчёт) рвёт её: свободен ли он,
+# знает только сам продукт. Суд стоит до тега и дампа: отказ здесь не гасит «Да» (записи выката
+# нет) и ничего не оставляет. Код не 0 и не 1 — «не ответил»: молчание сломанной команды
+# прочлось бы как «свободен».
+product_busy_gate() {
+    local start=$SECONDS rc what=""
+    [ -n "${STACK_BUSY_CMD:-}" ] || { say "STACK_BUSY_CMD пуст — занятость продукта не судится (шаг пропущен)"; return 0; }
+    while :; do
+        rc=0; door_step busy "$STACK_BUSY_CMD" || rc=$?
+        case "$rc" in
+            0) [ -z "$what" ] || say "продукт освободился: ждал $((SECONDS - start)) с: $what"; return 0 ;;
+            1) what=$(paste -sd' ' <<<"$DOOR_OUT" | cut -c1-200) ;;
+            *) door_show_out
+               say "ОШИБКА: команда занятости продукта не ответила ($DOOR_WHY) — выкат отменён до тега и дампа, «Да» не погашено"
+               exit 1 ;;
+        esac
+        if [ $((SECONDS - start)) -ge "${STACK_BUSY_WAIT_SEC:-900}" ]; then
+            say "ОШИБКА: продукт занят, ждал $((SECONDS - start)) с: $what — не освободился за STACK_BUSY_WAIT_SEC=${STACK_BUSY_WAIT_SEC:-900}; выкат отменён до тега и дампа, «Да» не погашено"
+            exit 1
+        fi
+        sleep "${DEPLOY_WAIT_POLL_SEC:-15}"
+    done
+}
+
+# Сборка и выпуск на перегруженном хосте отнимают процессор у прода; порог и срок — те же, что у
+# наборов (STACK_CHECK_LOAD_*). $1 — сколько ждать, с; не дождался — 1 и слова в HOST_WHY.
+HOST_WHY=""
+door_wait_host() {
+    local start=$SECONDS
+    until dchk_host_load_ok; do
+        if [ $((SECONDS - start)) -ge "$1" ]; then
+            HOST_WHY="хост перегружен: load5 $DCHK_LOAD_NOW на $(nproc) ядер при пороге STACK_CHECK_LOAD_MAX_PER_CPU=$STACK_CHECK_LOAD_MAX_PER_CPU на ядро, ждал $((SECONDS - start)) с"
+            return 1
+        fi
+        sleep "${DEPLOY_WAIT_POLL_SEC:-15}"
+    done
 }

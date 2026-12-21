@@ -41,7 +41,7 @@ cp "$KOREN/scripts/lib/config.sh" "$T/h/scripts/lib/config.sh"
 RP="$T/h/scripts/restore-probe.sh"
 
 # Заглушка docker: своего контейнера «поднимает» сразу, готовность отвечает,
-# таблиц после заливки — 1. Вход заливки (stdin psql с ON_ERROR_STOP) — в $FED.
+# таблиц после заливки — 1, строк в ней — 1. Вход заливки (stdin psql с ON_ERROR_STOP) — в $FED.
 cat > "$T/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
@@ -52,6 +52,8 @@ case "$1" in
         case "$*" in
             *ON_ERROR_STOP*) cat > "$FED" ;;
             *information_schema*) echo 1 ;;
+            # Строки таблицы дампа: в каждом дампе стенда одна таблица и одна строка.
+            *"count(*) from"*) printf '%s\n' "${*: -1}" | sed -n "s/^select '\([^']*\)'.*/\1|1/p" ;;
         esac ;;
 esac
 exit 0
@@ -63,7 +65,7 @@ chmod +x "$T/bin/docker" "$T/bin/sender.sh"
 # проба узнаёт, ЧТО ушло в psql.
 pg_dump_file() { # $1 = путь, $2 = метка
     mkdir -p "$(dirname "$1")"
-    printf -- '--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.4\n-- Dumped by pg_dump version 16.4\n\nCREATE TABLE %s (a int);\n\n--\n-- PostgreSQL database dump complete\n--\n' "$2" > "$1"
+    printf -- '--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.4\n-- Dumped by pg_dump version 16.4\n\nCREATE TABLE %s (a int);\nCOPY %s (a) FROM stdin;\n1\n\\.\n\n--\n-- PostgreSQL database dump complete\n--\n' "$2" "$2" > "$1"
 }
 my_dump_file() { # $1 = путь, $2 = метка, $3 = движок (MySQL|MariaDB)
     mkdir -p "$(dirname "$1")"
