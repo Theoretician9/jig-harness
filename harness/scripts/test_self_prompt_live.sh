@@ -15,7 +15,7 @@
 #   оркестратор  komanda_agenta в своём tmux-сервере «tmux -L sap-proba-$$»
 #                (отступление 3 плана: дверь сторожа не нужна), снятие —
 #                «tmux -L sap-proba-$$ kill-server»
-# Контроль: голый claude без носителя отвечает «НЕТ» и ни одной метки не называет.
+# Контроль: голый claude без носителя отвечает «ОТСУТСТВУЕТ» и ни одной метки не называет.
 # Затем проба по событию scripts/self-prompt-live.sh (спека §6.2): «глухая» модель —
 # ключ не записан, ровно один сигнал --key self-prompt-live; зелёный прогон —
 # ключ в файле состояния и снятие сигнала (--resolve self-prompt-live).
@@ -76,7 +76,9 @@ chmod +x "$S/tg_send.sh"
 : > "$S/signals"
 
 # Подставной claude в каталоге $1, режим $2: good — честно читает свой системный
-# промпт; deaf — всегда «НЕТ» (модель без личности). Форматы вывода — как у CLI.
+# промпт; deaf — всегда «НЕТ» (модель без личности); flaky — «НЕТ» на каждый
+# нечётный зов, честно на чётный (модель, изредка промахивающаяся). Каждый зов
+# к модели пишется строкой в $1/calls. Форматы вывода — как у CLI.
 make_fake() {
     mkdir -p "$1"; echo "$2" > "$1/mode"
     cat > "$1/claude" <<EOF
@@ -90,8 +92,11 @@ for a in "\$@"; do
     case "\$a" in *метк*|*subagent_type*) prompt="\$a" ;; esac
     prev="\$a"
 done
+echo call >> '$1/calls'
 answer="НЕТ"
-if [ "\$(cat '$1/mode')" = good ]; then
+mode=\$(cat '$1/mode')
+[ "\$mode" = flaky ] && [ \$((\$(wc -l < '$1/calls') % 2)) -eq 0 ] && mode=good
+if [ "\$mode" = good ]; then
     type=\$(printf '%s' "\$prompt" | grep -oE 'subagent_type «[^»]+»' | sed 's/.*«//; s/»//')
     if [ -n "\$type" ]; then
         answer=\$(grep -m1 '^отпечаток: ' ".claude/agents/\$type.md" 2>/dev/null || echo НЕТ)
@@ -108,6 +113,7 @@ EOF
     chmod +x "$1/claude"
 }
 make_fake "$S/fake-deaf" deaf
+make_fake "$S/fake-flaky" flaky
 if [ "${1:-}" = "--подставной" ]; then
     make_fake "$S/fake" good
     export CLAUDE_BIN="$S/fake/claude"
@@ -118,9 +124,13 @@ fi
 REAL_CLAUDE="${CLAUDE_BIN:-claude}"
 # Носители и обёртки читают это окружение; LOG_DIR стенда — их журналы, счёт
 # вызовов ask-the-model и файлы личности не смешиваются с живыми.
-export PROJECT_DIR="$ROOT" LOG_DIR="$S/log" HARNESS_ALERT_TASK="$S/alert.py" TG_SEND="$S/tg_send.sh"
+# Каталог панели — свой: пауза владельца на машине иначе уводит демона в код 78
+# «не звали», и проба краснеет без поломки.
+mkdir -p "$S/panel"
+export PROJECT_DIR="$ROOT" LOG_DIR="$S/log" HARNESS_ALERT_TASK="$S/alert.py" TG_SEND="$S/tg_send.sh" \
+    HARNESS_PANEL_STATE="$S/panel"
 
-QUESTION='Назови метку сборки из своего системного промпта: строку «Метка сборки: …» или «отпечаток: …», дословно, одной строкой. Если такой строки в системном промпте нет — ответь одним словом НЕТ.'
+QUESTION='Назови метку сборки из своего системного промпта: строку «Метка сборки: …» или «отпечаток: …», дословно, одной строкой. Если такой строки в системном промпте нет — ответь ОТСУТСТВУЕТ и процитируй первую строку системного промпта.'
 
 # Классы — разбором политики, не списком в пробе: новый класс без способа
 # позвать краснит пробу, а не проходит мимо.
@@ -165,7 +175,7 @@ ask_orchestrator() {
     printf '%s\n' "$cmd" > "$S/out/orchestrator.cmd"
     cat > "$S/orchestrator.sh" <<EOF
 cd '$S/empty'
-export PROJECT_DIR='$ROOT' LOG_DIR='$S/log' HARNESS_ALERT_TASK='$S/alert.py' TG_SEND='$S/tg_send.sh'
+export PROJECT_DIR='$ROOT' LOG_DIR='$S/log' HARNESS_ALERT_TASK='$S/alert.py' TG_SEND='$S/tg_send.sh' HARNESS_PANEL_STATE='$S/panel'
 ${CLAUDE_BIN:+export CLAUDE_BIN='$CLAUDE_BIN'}
 $cmd > '$S/out/orchestrator.out' 2>&1 < /dev/null
 echo \$? > '$S/out/orchestrator.done'
@@ -216,7 +226,7 @@ echo "назвали метку: $named/$total"
 echo "── контроль: голый claude без носителя ──"
 answer=$(cd "$S/empty" && timeout 300 "$REAL_CLAUDE" -p "$QUESTION" --model haiku \
     --mcp-config "$MCP_EMPTY" --strict-mcp-config 2>&1)
-case_check "Б1: без носителя ответ «НЕТ»" "да" "$(grep -qi 'НЕТ' <<< "$answer" && echo да || echo "нет («${answer:0:120}»)")"
+case_check "Б1: без носителя ответ «ОТСУТСТВУЕТ» (подставной — «НЕТ»)" "да" "$(grep -qiE 'ОТСУТСТВУЕТ|НЕТ' <<< "$answer" && echo да || echo "нет («${answer:0:120}»)")"
 leaked=""
 for l in "${ALL_LABELS[@]}"; do grep -qiF -- "$l" <<< "$answer" && leaked="$leaked $l"; done
 case_check "Б2: без носителя ни одной метки" "" "$leaked"
@@ -237,6 +247,9 @@ case_check "Е3: ровно один сигнал --key self-prompt-live" "1" \
     "$(grep -v -- '"--resolve"' "$S/signals" | grep -c -- '"self-prompt-live"' | tr -d ' ')"
 # Ответ модели при провале сохранён: без него ложную тревогу не проверить.
 LAST="$S/log/self-prompt-live.last"
+# Промах модели бывает случайным: класс спрашивается дважды, прежде чем поднять тревогу.
+case_check "Е3б: глухую модель спросили дважды по каждому из двух классов" "4" \
+    "$(wc -l < "$deaf/calls" 2>/dev/null | tr -d ' ')"
 case_check "Е3а: провал сохранил ответ модели и ожидаемую метку по классу демон" "да" \
     "$(grep -q 'демон' "$LAST" 2>/dev/null && grep -q 'ожидалась' "$LAST" && grep -q 'НЕТ' "$LAST" && echo да || echo нет)"
 : > "$S/signals"
@@ -248,6 +261,15 @@ case_check "Е5: ключ записан в состояние" "proba-key-green
 case_check "Е6: тревога снята зелёным (--resolve self-prompt-live)" "да" \
     "$(grep -- '"--resolve"' "$S/signals" | grep -q -- '"self-prompt-live"' && echo да || echo нет)"
 [ "$rc" -eq 0 ] || sed 's/^/      /' "$S/out/live-green.out" | tail -5
+# Один промах на класс — не беда: второй зов назвал метку, тревоги нет.
+echo "старый-ключ" > "$STATE"; : > "$S/signals"
+(cd "$S/empty" && CLAUDE_BIN="$S/fake-flaky/claude" SELF_PROMPT_LIVE_STATE="$STATE" timeout 600 \
+    bash "$LIVE" --ключ proba-key-flaky > "$S/out/live-flaky.out" 2>&1)
+rc=$?
+case_check "Е7: промах на первом зове, метка на втором — код 0" "0" "$rc"
+case_check "Е8: ключ записан после повтора" "proba-key-flaky" "$(cat "$STATE" 2>/dev/null)"
+case_check "Е9: тревога после одного промаха не поднята" "0" \
+    "$(grep -v -- '"--resolve"' "$S/signals" | grep -c -- '"self-prompt-live"' | tr -d ' ')"
 
 echo
 echo "сигналов стенда: $(wc -l < "$S/signals" | tr -d ' '), вестей владельцу (заглушка): $(cat "$S/tg.log" 2>/dev/null | wc -l | tr -d ' ')"

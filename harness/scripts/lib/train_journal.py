@@ -11,6 +11,8 @@ CLI для publish.sh:
   train_journal.py reuse <журнал> <корень среза> <прошлый> <срез> <часы> <имена через |>
     печатает «<sha прошлого среза> <зачтённые через |>»; зачесть нечего — пустой вывод
     зачитывает и итог очереди (<журнал>/../merge-queue/итоги), слившей ровно <прошлый>..<срез>
+  train_journal.py known-reds <журнал> <прошлый> <часы> <имена через |>
+    печатает через | имена, красные и соло в последнем ходе того же прошлого выпуска (им соло не гонится)
 
 CLI среза поезда (release-train.py зовёт cut_slice прямо):
   train_journal.py cut <журнал> <проект> <пакет> [<sha пакета>]
@@ -406,6 +408,26 @@ def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
     if not credited:
         return None
     return next(iter(credited.values())), [n for n in names if n in credited]
+
+
+def known_reds(journal: Path, past: str, hours: float, names: list[str]) -> list[str]:
+    """Имена, чей последний вердикт в ходах того же прошлого выпуска — красный (и соло): их соло
+    в этом ходе только повторил бы известное. Ход берётся тот же, что у reuse; сдвиг не судится:
+    починка позеленит общий прогон, а соло нужно лишь красной."""
+    open_names, red_names = set(names), set()
+    for row in reversed(rows(journal)):
+        data = row["data"]
+        gates = Path(str(data.get("журнал_ворот") or ""))
+        if (row.get("src") != PUBLISHER or data.get("ворота") not in SELECTION_JUDGED
+                or data.get("прошлый_sha_проекта") != past or not open_names
+                or not row_age_ok(row, hours)
+                or not fnmatch.fnmatchcase(gates.name, "release-train-gates-*.log")
+                or gates.parent.resolve() != journal.parent.resolve()):
+            continue
+        green, red = gate_verdicts(gates)
+        red_names |= open_names & red
+        open_names -= green | red
+    return [n for n in names if n in red_names]
 
 
 MASTER_JUDGE_DONE = (0, 1)     # код судьи с итогом; 2 — судья не дошёл, срез не судим
@@ -814,6 +836,9 @@ def main(argv: list[str]) -> int:
                       [n for n in argv[7].split("|") if n])
         if found:
             print(found[0], "|".join(found[1]))
+        return 0
+    if cmd == "known-reds" and len(argv) == 6:
+        print("|".join(known_reds(Path(argv[2]), argv[3], float(argv[4]), [n for n in argv[5].split("|") if n])))
         return 0
     if len(argv) < 4 or argv[1] != "previous":
         print(__doc__)

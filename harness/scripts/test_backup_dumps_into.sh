@@ -42,9 +42,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$T/h/harness/demons" "$T/h/scripts/lib" "$T/bin" "$T/src"
+mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
 cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$T/h/scripts/lib/"
+# Маски дампов выката механизм читает из реестра создателей, а не держит у себя.
+cp "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
+cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
 BS="$T/h/harness/demons/backup.sh"
 
 # Свой crontab: живой `crontab -l` положил бы расписание машины в стенд.
@@ -327,6 +330,42 @@ run_bs "$S"
 case_check "(г): следов нет — отказов 0, журнал называет это словами" \
     "отказов шагов: 0; названо: да" \
     "отказов шагов: $(failures_of); названо: $(est 'printf "%s" "$OUT" | grep -q "следов живой проверки нет"')"
+
+# ── (д) дампы выката обеих раскладок — по реестру создателей ───────────────
+# 17. БОЛЬНОЙ: дверь с STACK_DB_DUMP_CMD кладёт дамп в $BACKUP_DIR/перед-выкатом-<тег>/,
+# мимо каталога перед-выкатом: ротация их не видела, ночь звала чужими, диск копил без предела.
+S=$(stand d17)
+for i in 1 2 3 4 5 6 7; do
+    mkdir -p "$S/backup/перед-выкатом-deploy-2026110$i-120000"
+    : > "$S/backup/перед-выкатом-deploy-2026110$i-120000/база.dump"
+    touch -d "30 days ago" "$S/backup/перед-выкатом-deploy-2026110$i-120000"
+done
+run_bs "$S"
+LEFT=$(find "$S/backup" -mindepth 1 -maxdepth 1 -type d -name 'перед-выкатом-deploy-*' -printf '%f\n' | sort | sed 's/перед-выкатом-deploy-//' | tr '\n' ' ')
+CHUZHIH=$(printf '%s' "$OUT" | sed -n 's/.*чужих каталогов старше [0-9]* дн\. — \([0-9]*\) .*/\1/p' | tail -1)
+case_check "БОЛЬНОЙ (д): дампы двери одной командой — 5 новейших по имени, чужими не названы" \
+    "20261103-120000 20261104-120000 20261105-120000 20261106-120000 20261107-120000 ; чужих: 0" \
+    "$LEFT; чужих: ${CHUZHIH:-0}"
+
+# 18. БОЛЬНОЙ И-1: маска — из реестра. Реестр стенда без строк уборщика: ротация
+# отказывает вслух и не убирает ничего; своя копия маски в механизме убрала бы 2 из 7.
+cp -r "$T/h" "$T/h-bez-reestra"
+python3 - "$T/h-bez-reestra/harness/config/retention.yaml" <<'PY'
+import sys, yaml
+path = sys.argv[1]
+data = yaml.safe_load(open(path, encoding="utf-8"))
+data["создатели"] = [c for c in data.get("создатели") or []
+                     if not str(c.get("уборщик", "")).startswith("harness/demons/backup.sh")]
+open(path, "w", encoding="utf-8").write(yaml.safe_dump(data, allow_unicode=True))
+PY
+BS_MAIN=$BS; BS="$T/h-bez-reestra/harness/demons/backup.sh"
+S=$(stand d18)
+for i in 1 2 3 4 5 6 7; do mkdir -p "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"; done
+run_bs "$S"
+BS=$BS_MAIN
+case_check "БОЛЬНОЙ И-1 (д): в реестре нет масок уборщика — 7 из 7 на месте, реестр назван, код ≠ 0" \
+    "осталось: 7; реестр: да; код ≠0" \
+    "осталось: $(find "$S/backup/$PRE" -mindepth 1 -maxdepth 1 -type d | wc -l); реестр: $(est 'printf "%s" "$OUT" | grep -q retention.yaml'); код $(kod)"
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

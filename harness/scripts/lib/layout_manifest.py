@@ -26,7 +26,10 @@ VERSION_LINE = "# layout-manifest 2"
 PACKAGE_PREFIX = "# пакет "
 KEPT_HEADER = "# оставлено"
 DEFERRED_HEADER = "# отложено"
-KEPT_REASONS = ("правлен здесь", "ссылка", "не файл", "за проектом")
+# «правка копии» — файл плана, который копия правила после прошлой раскладки: дверь его не
+# кладёт, пока диск расходится с этим blob (копия не сдала правку).
+REASON_COPY_EDIT = "правка копии"
+KEPT_REASONS = ("правлен здесь", "ссылка", "не файл", "за проектом", REASON_COPY_EDIT)
 NOT_A_FILE = "не файл"
 REASON_THRESHOLD = "порог"
 REASON_NO_KEY = "ключ не задан"

@@ -323,6 +323,11 @@ def cmd_journals(args) -> Answer:
 
 
 def cmd_lost(args) -> Answer:
+    if args.fold is not None:
+        result = lib.fold_lost(args.fold * 1024 * 1024)
+        if result is None:
+            return Answer(f"lost.jsonl в пределах потолка {args.fold} МБ — не тронут", empty=True)
+        return Answer(f"lost.jsonl свёрнут: строк {result[0]} → {result[1]} (потолок {args.fold} МБ)", empty=True)
     if args.ack is not None:
         lib.lost_ack(args.ack)
         return Answer(f"разбор записан: {args.ack[:80]}; потерь без разбора нет", empty=True)
@@ -427,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("journals", parents=[common], help="какие журналы и в каком виде")
     p = sub.add_parser("lost", parents=[common], help="что потеряно")
     p.add_argument("--ack", default=None, help="записать разбор потерь")
+    p.add_argument("--свернуть", dest="fold", type=int, default=None, metavar="МБ",
+                   help="сверх потолка свернуть повторы mangled (lost и ack — как есть)")
     p.add_argument("--gate", action="store_true", help="ворота G3: код возврата 1 при потере без разбора или тишине")
     p = sub.add_parser("index", parents=[common], help="догон сводки")
     p.add_argument("--rebuild", action="store_true")

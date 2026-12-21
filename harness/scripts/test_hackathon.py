@@ -1230,7 +1230,10 @@ def judge_gate_cases():
     представителю на класс входа: так виден отказ, который зависит от соседей."""
     hackathon_card = wip_card("хакатон")
     cards_pair = [hackathon_card, PLAIN_PLAN]
-    files = sorted(set(judge_files_by_parsing(SOURCE)) | set(EXPLICIT_FORBIDDEN))
+    # Разбор песочницы, а не предмета: гейт судит копию, снятую build_repo, а
+    # предмет — живое дерево, которое слияние может обновить посреди прогона;
+    # новый файл суда тогда виден разбору предмета, но не гейту копии.
+    files = sorted(set(judge_files_by_parsing(REPO)) | set(EXPLICIT_FORBIDDEN))
     cases.check("N-1 гейт: файлов суда для прогона > 0", True, bool(files))
     cases.check(f"N-1 гейт: все {len(files)} файлов суда одним коммитом — код 1, отказ хакатона "
                 "называет КАЖДЫЙ файл своей строкой", (1, True, []),

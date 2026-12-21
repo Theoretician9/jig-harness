@@ -128,7 +128,7 @@ echo "только=$only" >> "$LOG_DIR/stub-gates-sh.log"
 # Ключи после выборки — отдельным журналом: stub-gates-sh.log сверяется построчно (В1).
 echo "ключи=$*" >> "$LOG_DIR/stub-gates-args.log"
 # Чьё дерево судят (первая строка node_lib.py) и каким красным соло не нужен (М4).
-echo "без_соло=${GATES_NO_RECHECK:-}|узел=$(head -1 scripts/node_lib.py)" >> "$LOG_DIR/stub-no-recheck.log"
+echo "без_соло=${HARNESS_GATES_NO_RECHECK:-}|узел=$(head -1 scripts/node_lib.py)" >> "$LOG_DIR/stub-no-recheck.log"
 # Сон — фоном в той же группе, pid в журнал: В3 судит, что потолок убил группу, а не один bash.
 if [ -n "${MQ_STUB_GATES_SLEEP:-}" ]; then
   sleep "$MQ_STUB_GATES_SLEEP" & echo $! > "$LOG_DIR/stub-gates-sleep.pid"; wait $!
@@ -145,7 +145,7 @@ unrun=""
     # MQ_STUB_UNRUN=<имя>: выбрано, но не исполнено — строка и код, как у боевого gates_unrun_report.
     [ "$name" = "${MQ_STUB_UNRUN:-}" ] && { unrun="$name"; return 0; }
     # MQ_STUB_UNRUN_ON_MASTER=<имя>: то же, но только в узнавании на master (там имя ему незнакомо).
-    [ -n "${GATES_NO_RECHECK:-}" ] && [ "$name" = "${MQ_STUB_UNRUN_ON_MASTER:-}" ] && { unrun="$name"; return 0; }
+    [ -n "${HARNESS_GATES_NO_RECHECK:-}" ] && [ "$name" = "${MQ_STUB_UNRUN_ON_MASTER:-}" ] && { unrun="$name"; return 0; }
     local solo=""
     [ "$name" = "${MQ_STUB_SOLO:-}" ] && solo=" — красная и соло"
     # Строка красной — неизменна: test_merge_queue_runner.py вставляет журнал по ней как по якорю.

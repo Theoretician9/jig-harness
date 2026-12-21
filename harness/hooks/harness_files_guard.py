@@ -6,7 +6,8 @@ PreToolUse на Write|Edit|NotebookEdit|Bash. Файл харнеса — пут
 <проект>/.layout-manifest: правка на месте у копии теряется следующим обновлением
 и не доезжает до других копий. Улучшение харнеса идёт только через хозяина —
 находкой в сеть HarnessEvolution (слово владельца 14.11.2026). Отказ называет эту
-дверь и слой копии (harness/config/copy-layer.yaml): места, где копия пишет своё.
+дверь и слой копии (harness/config/copy-layer.yaml): места, где копия пишет своё, —
+сперва ближайшее к файлу: копия упиралась в «только для чтения» и не знала, куда писать.
 
 Хозяин — установка с EVOLUTION_ROLE=host в harness.conf: она и пишет харнес, и
 отвечает на находки. У неё хук молчит. Пути записи Bash разбирает общий разбор
@@ -35,14 +36,14 @@ from orders_write_guard import write_targets  # noqa: E402
 
 # Корень — по месту хука, как у сторожа приказов: CLAUDE_PROJECT_DIR — каталог запуска.
 ROOT = Path(os.environ.get("HARNESS_FILES_GUARD_ROOT") or HERE.parent.parent)
-DENY = ("{rel} — файл харнеса (положен раскладкой, .layout-manifest): у копии только для чтения, "
-        "обновление затрёт правку.\n"
+DENY = ("{rel} — это файл харнеса (положен раскладкой, .layout-manifest): у копии только для чтения.\n"
+        "Своё — в слой: {nearest}. Все места слоя копии: {places}.\n"
+        "Правка самого файла харнеса при обновлении уходит строителю патчем, а раскладка её удержит.\n"
         "Хочешь изменить — находка строителю харнеса в репозиторий HarnessEvolution "
         "(ляжет в находки/<сервер>/<ГГГГ-ММ-ДД>-<суть>.md; формат записи — README сети). "
         "Запиши файл <ГГГГ-ММ-ДД>-<суть>.md вне файлов харнеса, затем:\n"
         "  python3 scripts/evolution-net.py --находка <файл>    # печатает sha подписанного коммита\n"
-        "  python3 scripts/evolution-net.py --отправить <sha>\n"
-        "Своё — в слое копии: {places}.")
+        "  python3 scripts/evolution-net.py --отправить <sha>")
 # Опись — указатель второй двери сторожа секретов (secret_read.laid_by_package): её строка с
 # коммитом пакета пускает скрипт к секретам. Слой советный: хук открыт при сбое, а признак
 # хозяина — в правимом harness.conf; якорь доверия — коммит пакета, а не этот отказ.
@@ -61,6 +62,15 @@ def harness_files(masks: list) -> set:
     if isinstance(manifest, layout_manifest.ManifestBroken):
         raise ValueError(f"опись нечитаема: {manifest.reason}")
     return {rel for rel in manifest.body if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}
+
+
+def nearest_place(rel: str, places: list) -> str:
+    """Место слоя в каталоге файла; нет такого — новый файл рядом: опись его не знает."""
+    folder = os.path.dirname(rel)
+    same = [p["место"] for p in places if p.get("маска") and os.path.dirname(p["маска"]) == folder]
+    if same:
+        return "; ".join(same)
+    return f"новый файл вне описи: {os.path.join(folder, '<своё>')}{os.path.splitext(rel)[1]}"
 
 
 def relative(path: str, root_real: str) -> str | None:
@@ -87,7 +97,8 @@ def main() -> int:
         print(MANIFEST_DENY, file=sys.stderr)
         return 2
     if hit:
-        print(DENY.format(rel=hit, places="; ".join(p["место"] for p in places)), file=sys.stderr)
+        print(DENY.format(rel=hit, nearest=nearest_place(hit, places),
+                          places="; ".join(p["место"] for p in places)), file=sys.stderr)
         return 2
     return 0
 

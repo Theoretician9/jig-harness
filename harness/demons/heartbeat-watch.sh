@@ -20,6 +20,8 @@
 # выход ненулевой и метку себе сторож НЕ ставит.
 #
 # Запуск: cron, раз в сутки 08:00, от имени $AGENT_USER.
+# С `--по-падениям` (`--failures-only`) — частый cron: только новые падения,
+# без них молчит и ставит метку heartbeat-failures.
 set -euo pipefail
 
 # shellcheck disable=SC1091
@@ -27,6 +29,9 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/say.sh
 
 # ── самотест: больной случай во временном каталоге ──────────────────────────
 if [ "${1:-}" = "--selftest" ]; then
+    # Стенд называет свой паспорт через INSTALL_CONF; HARNESS_INSTALL_CONF снаружи
+    # (прибор мутаций ставит его каждой пробе) старше и подменял бы паспорт стенда.
+    unset HARNESS_INSTALL_CONF
     T=$(mktemp -d)
     trap 'rm -rf "$T"' EXIT
     mkdir -p "$T/hb"
@@ -382,6 +387,18 @@ EOF
     exit 0
 fi
 
+# Режим «только падения» — для частого cron (процесс heartbeat-failures):
+# владельцу уходят лишь новые или изменившиеся падения, без них сторож молчит.
+# Незнакомый довод — отказ: сторож, молча пропустивший флаг, шёл суточной
+# веткой и слал полную сводку каждые 15 минут.
+FAILURES_ONLY=0
+case "${1:-}" in
+    '') ;;
+    --по-падениям|--failures-only) FAILURES_ONLY=1 ;;
+    *) echo "heartbeat-watch: незнакомый довод «$1» — знаю --selftest, --по-падениям (--failures-only)" >&2
+       exit 2 ;;
+esac
+
 # ── конфиги ─────────────────────────────────────────────────────────────────
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
@@ -407,7 +424,7 @@ mkdir -p "$HEARTBEAT_DIR"
 STAMP_AGE_MIN=$(( (NOW - $(stat -c '%Y' "$INSTALL_STAMP")) / 60 ))
 
 DEAD=""; FRESH=""; ALIVE_N=0; DEAD_N=0; FRESH_N=0
-ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=()
+ALIVE_NAMES=(); DEAD_NAMES=(); DEAD_LINES=(); DEAD_KEYS=()
 
 # Множитель порога — данные: раздел «запас-порога» system-jobs.yaml (имя метки →
 # множитель). Страховка (копия, проба восстановления) судится строго ×1, гигиена
@@ -551,6 +568,7 @@ for entry in $HEARTBEAT_PERIODS; do
 • $name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})"
             DEAD_N=$((DEAD_N + 1))
             DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})")
+            DEAD_KEYS+=("$name мёртв")
         fi
         continue
     fi
@@ -562,16 +580,76 @@ for entry in $HEARTBEAT_PERIODS; do
 • $name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})"
         DEAD_N=$((DEAD_N + 1))
         DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})")
+        DEAD_KEYS+=("$name мёртв")
     elif bad_rc=$(failing_rc "$name"); then
         DEAD="${DEAD}
 • $name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc} (метка свежая, но это не здоровье)"
         DEAD_N=$((DEAD_N + 1))
         DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — ПАДАЕТ: последний запуск вышел с кодом ${bad_rc}")
+        DEAD_KEYS+=("$name код $bad_rc")
     else
         ALIVE_N=$((ALIVE_N + 1))
         ALIVE_NAMES+=("$name")
     fi
 done
+
+# ── отправка: успех только при ok:true ──────────────────────────────────────
+tg_deliver() {
+    if [ ! -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
+        say "КАНАЛ НЕ НАСТРОЕН: двери $PROJECT_DIR/scripts/tg_send.sh нет — сводке некуда идти"
+        return 1
+    fi
+    # Дверь зовётся БЕЗ ключей: сводка несёт перечень МЁРТВЫХ демонов
+    # (страховка И-1), она редка (суточная или новое падение), и при лимите
+    # обязана уехать досылом, а не пропасть.
+    local rc=0
+    "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" || rc=$?
+    [ "$rc" = 0 ] && return 0
+    # Код 4 — отказ правил переписки, не повод обойти дверь: перечень мёртвых —
+    # документ, он уходит вложением через ту же дверь. Иной код — сбой связи.
+    [ "$rc" = 4 ] || return 1
+    local doc="$LOG_DIR/сводка-$(date +%F).md"
+    printf '%s\n' "$SUMMARY" > "$doc"
+    say "текстом не прошло — шлю вложением $doc"
+    local head="${SUMMARY%%$'\n'*}"
+    "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" --caption "${head%:} — список во вложении"
+}
+
+# ── режим «только падения»: в канал — лишь новое ────────────────────────────
+# Метка состояния — набор ключей последней отправки (имя + вид падения, без
+# возраста: возраст растёт каждый прогон, и одно падение слалось бы вечно).
+# Без падений набор стирается: возврат того же падения — снова новость.
+FAILURES_SENT="$HEARTBEAT_DIR/.failures-sent"
+FAILURES_MARK="$HEARTBEAT_DIR/heartbeat-failures"
+failures_only_run() {
+    local keys
+    if [ "$DEAD_N" = 0 ]; then
+        rm -f "$FAILURES_SENT"
+        say "падений нет — молчу"
+        touch "$FAILURES_MARK"
+        return 0
+    fi
+    keys=$(printf '%s\n' "${DEAD_KEYS[@]}" | sort)
+    if [ "$keys" = "$(cat "$FAILURES_SENT" 2>/dev/null || true)" ]; then
+        say "падения те же, что в прошлой отправке ($DEAD_N) — молчу"
+        touch "$FAILURES_MARK"
+        return 0
+    fi
+    SUMMARY="Падения служб харнеса ($DEAD_N):$DEAD
+Лечение: лог службы в $LOG_DIR/<имя>.log, прогон вручную в env -i (01-SPEC §9)."
+    say "$SUMMARY"
+    if [ "${HEARTBEAT_DRY_SEND:-0}" = 1 ]; then
+        say "(HEARTBEAT_DRY_SEND=1 — отправка пропущена)"
+        return 0
+    fi
+    tg_deliver || { say "падения НЕ доставлены — прогон ПРОВАЛЕН"; return 1; }
+    printf '%s\n' "$keys" > "$FAILURES_SENT"
+    touch "$FAILURES_MARK"
+}
+if [ "$FAILURES_ONLY" = 1 ]; then
+    failures_only_run
+    exit $?
+fi
 
 if [ "$DEAD_N" = 0 ] && [ "$FRESH_N" = 0 ]; then
     SUMMARY="Утренняя сводка харнеса: все службы живы ($ALIVE_N/$ALIVE_N)."
@@ -887,28 +965,6 @@ sync_tasks() {
     done < <(python3 "$PROJECT_DIR/scripts/alert-task.py" --open </dev/null 2>/dev/null || true)
 }
 sync_tasks
-
-# ── отправка: ВСЕГДА, успех только при ok:true ──────────────────────────────
-tg_deliver() {
-    if [ ! -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
-        say "КАНАЛ НЕ НАСТРОЕН: двери $PROJECT_DIR/scripts/tg_send.sh нет — сводке некуда идти"
-        return 1
-    fi
-    # Дверь зовётся БЕЗ ключей: сводка несёт перечень МЁРТВЫХ демонов
-    # (страховка И-1), она за сутки одна, и при лимите обязана уехать
-    # досылом, а не пропасть.
-    local rc=0
-    "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" || rc=$?
-    [ "$rc" = 0 ] && return 0
-    # Код 4 — отказ правил переписки, не повод обойти дверь: перечень мёртвых —
-    # документ, он уходит вложением через ту же дверь. Иной код — сбой связи.
-    [ "$rc" = 4 ] || return 1
-    local doc="$LOG_DIR/сводка-$(date +%F).md"
-    printf '%s\n' "$SUMMARY" > "$doc"
-    say "текстом не прошло — шлю вложением $doc"
-    "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \
-        --caption "Утренняя сводка: МЁРТВЫХ $DEAD_N — список во вложении"
-}
 
 if tg_deliver; then
     say "сводка доставлена (ok:true)"

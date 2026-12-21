@@ -12,16 +12,21 @@
   2. суммарный размер по маске не выше потолка;
   3. файлы старше срока называются числом (это не отказ, а работа для хозяина).
 
+Раздел «создатели» того же файла — артефакты диска вне $LOG_DIR (дампы выката,
+теги образов, клоны помощников, журнал потерь): у создателя и уборщика путь в
+дереве обязан существовать, у строки — все поля. Демоны берут маски отсюда:
+--маски "<уборщик>" печатает строки «где<TAB>маска<TAB>потолок_мб».
+
 Запуск: python3 scripts/check-retention.py [--подробно] [--selftest]
+        python3 scripts/check-retention.py --создатели [--данные <файл>]
+        python3 scripts/check-retention.py --маски "<уборщик>" [--данные <файл>]
 """
 import os
 import re
 import sys
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-from config import log_dir, конфиг  # noqa: E402 — один парсер конфига на все гейты
-import copy_layer  # noqa: E402
+import yaml
 
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ДАННЫЕ = os.path.join(КОРЕНЬ, "harness", "config", "retention.yaml")
@@ -183,11 +188,66 @@ def самотест() -> int:
     return 0 if ok else 1
 
 
+ПОЛЯ_СОЗДАТЕЛЯ = ("имя", "создатель", "где", "маска", "вид", "уборщик", "хранить")
+
+
+def путь_в_дереве(запись: str) -> str | None:
+    """«путь: функция» → путь; «вне харнеса: …» — None (сверять нечего)."""
+    путь = запись.split(":", 1)[0].strip()
+    return None if путь == "вне харнеса" else путь
+
+
+def проверить_создателей(создатели: list) -> list[str]:
+    """Красные строки раздела «создатели»: нет поля, путь создателя или уборщика
+    не найден в дереве. Пустой раздел — тоже красный: судить нечего."""
+    if not создатели:
+        return ["раздел «создатели» пуст или его нет — маски уборщикам взять неоткуда"]
+    красные = []
+    for с in создатели:
+        имя = с.get("имя", "?")
+        красные += [f"{имя}: нет поля «{п}»" for п in ПОЛЯ_СОЗДАТЕЛЯ if not str(с.get(п) or "").strip()]
+        for поле in ("создатель", "уборщик"):
+            путь = путь_в_дереве(str(с.get(поле) or ""))
+            if путь and not os.path.exists(os.path.join(КОРЕНЬ, путь)):
+                красные.append(f"{имя}: {поле} «{путь}» — такого файла в дереве нет")
+    return красные
+
+
+def маски_уборщика(создатели: list, кто: str) -> list[str]:
+    return [f"{с['где']}\t{с['маска']}\t{с.get('потолок_мб', '')}"
+            for с in создатели if с.get("уборщик") == кто]
+
+
+def довод(ключ: str) -> str | None:
+    return sys.argv[sys.argv.index(ключ) + 1] if ключ in sys.argv[:-1] else None
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
-    политики = copy_layer.load_registry("retention", ДАННЫЕ)["пути"]
-    return проверить(log_dir(), политики, "--подробно" in sys.argv)
+    with open(довод("--данные") or ДАННЫЕ, encoding="utf-8") as fh:
+        данные = yaml.safe_load(fh)
+    создатели = данные.get("создатели") or []
+    кто = довод("--маски")
+    if кто is not None:
+        строки = маски_уборщика(создатели, кто)
+        if not строки:
+            print(f"в retention.yaml нет масок уборщика «{кто}»", file=sys.stderr)
+            return 1
+        print("\n".join(строки))
+        return 0
+    красные = проверить_создателей(создатели)
+    for строка in красные:
+        print(f"  [удержание] ✗ создатели: {строка}")
+    if "--создатели" in sys.argv:
+        return 1 if красные else 0
+    # Библиотеки нужны только суду $LOG_DIR: читатель масок идёт и в стенде без них.
+    # «пути» — со слоем копии (copy_layer), «создатели» слой не объявляет.
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+    from config import log_dir
+    import copy_layer
+    политики = copy_layer.load_registry("retention", довод("--данные") or ДАННЫЕ)["пути"]
+    return max(проверить(log_dir(), политики, "--подробно" in sys.argv), 1 if красные else 0)
 
 
 if __name__ == "__main__":

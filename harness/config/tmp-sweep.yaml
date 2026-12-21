@@ -155,6 +155,37 @@
   - "module-coverage-"        # scripts/test_check_module_coverage.py:74
   - "update-config-keys-"     # scripts/test_update_config_keys.py:165
   - "update-finding-door-"    # scripts/test_update_finding_door.py:54
+  # Пробы 12–20.12 без записи (T-R красен на чистом дереве, находка CF о пробах вне
+  # реестра): каждая убирает свой каталог сама, оборванный прогон оставляет отход.
+  - "alert-task-c7a-"                 # scripts/test_alert_task_c7a.py:155
+  - "devmap-commit-probe-"            # scripts/test_devmap_commit_no_trailer.py:34
+  - "mq-abandoned-"                   # scripts/test_merge_queue_abandoned.py:317
+  - "o-update-mode-migrate-"          # scripts/test_update_mode_line.py:162
+  - "o-update-retry-red-"             # scripts/test_update_retry_red.py:47
+  - "o-update-retry-stages-"          # scripts/test_update_retry_red.py:78
+  - "one-mode-panel-probe-"           # harness/panel/test_one_mode_switch_panel.py:47
+  - "p10-sign-"                       # scripts/test_release_signature.py:474
+  - "pipeline-history-index-probe-"   # scripts/test_pipeline_history_ignores_index.py:37
+  - "pipeline-history-probe-"         # scripts/test_pipeline_history_one_pass.py:37
+  - "pipeline-parity-probe-"          # scripts/test_pipeline_queue_parity.py:51
+  - "quarantine-renewal-probe-"       # scripts/test_quarantine_renewal.py:245
+  - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:319
+  - "queue-traces-probe-"             # scripts/test_queue_install_traces.py:116
+  - "rerun-red-"                      # scripts/test_rerun_red_test_files.py:55
+  - "set-owner-tz-"                   # scripts/test_set_owner_time_zone.sh:43
+  - "test-wq-plan-"                   # scripts/test_work_queue_plan.py:128
+  - "train-flake-retry-"              # scripts/test_train_flake_retry.py:156
+  - "train-source-probe-"             # scripts/test_train_single_source.py:472
+  - "typical-once-probe-"             # scripts/test_typical_once_per_run.py:197
+  - "update-mode-migration-probe-"    # scripts/test_update_mode_migration.py:85
+  - "проба-допуска-"                  # scripts/test_train_admission_once.py:393
+  - "проба-п4-"                       # scripts/test_publish_timeout.py:626
+  - "proba-retention-creators-"       # scripts/test_retention_creators.sh
+  - "master-gates-runner-"            # scripts/test_master_gates_runner.py:263
+  - "secret-read-layout-"             # scripts/hooks/test_secret_read_layout_trust.py:286
+  - "проба-сторож-силой-"             # scripts/hooks/test_guard_bash.py:3626
+  - "copy-layer-probe-"               # scripts/test_copy_layer.py:287
+  - "gates-bounds-conf-"              # scripts/test_gates_bounds.py:548
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -401,9 +432,22 @@
   # давлении (2 ч), и держателя-процесса в нём может не быть во время ожидания итога.
   # Убирают сами: TemporaryDirectory клиента; коробка runner одноразовая.
   - "mq-runner-typical-"   # scripts/remote-run.py:1048
+  - "mq-runner-master-"    # scripts/merge-queue.py:1133
   - "typical-sandbox-"     # scripts/typical-sandbox.py:62
   # Файл сообщения обёртки коммита: убирает её trap EXIT, срок отходов не нужен.
   - "harness-commit-msg."
+  # Создатели 12–20.12: механизмы убирают свой каталог сами (TemporaryDirectory,
+  # CLEANUP_DIRS publish.sh, trap обёртки коммита); точка в конце и «qt-» — короткое
+  # слово, срок отходов съел бы чужое.
+  - "digest-picture-"        # scripts/digest-picture.py:233
+  - "mq-map-merge-"          # scripts/merge-queue.py:1660
+  - "mq-presubmit-"          # scripts/merge-queue.py:3701
+  - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
+  - "promise-carriers-"      # scripts/check-promise-carriers.py:240
+  - "publish-typical-run-"   # scripts/publish.sh:290
+  - "harness-commit-err."    # scripts/git-commit-locked.sh:200
+  - "door-checks-parallel."  # scripts/test_door_checks_parallel.sh:35
+  - "qt-"                    # scripts/test_queue_throughput.py:147
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
 "похоже_на_данные":
   - ".sql"

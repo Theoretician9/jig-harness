@@ -45,9 +45,11 @@ FLAKES=0
 # гонит её один раз отдельно. Три полных прогона 14.11.2026 дали по одному новому
 # красному, каждый соло 3/3 зелёный: гонка стенда под нагрузкой пула, не код.
 # Умолчание — 0: самотест ворот и стенды проб читают счёт сразу после вызова.
-# GATES_NO_RECHECK — имена через «|», чья красная соло не повторяется: очередь слияния
-# знает, что они красны на самом master. Среда, а не довод: унаследованная переменная
-# только строже (флейк названной проверки — красный), красного она не прячет.
+# HARNESS_GATES_NO_RECHECK — имена через «|», чья красная соло не повторяется: очередь слияния
+# знает, что они красны на самом master, поезд — что они красны и соло в прошлом ходе того же
+# выпуска. Среда, а не довод: унаследованная переменная только строже (флейк названной
+# проверки — красный), красного она не прячет. Приставка HARNESS_ — чтобы ехать на runner:
+# коробка принимает из задания только среду по белому списку runner.yaml.
 GATES_RECHECK_DIR=""
 
 # Третье состояние гейта — ЖЁЛТОЕ: находки есть, но гейт ещё обкатывается и
@@ -313,7 +315,7 @@ _gates_env_dump() {
     while IFS= read -r -d '' line; do
         var=${line%%=*}
         case "$var" in
-            TMPDIR|OLDPWD|SHLVL|_|GATES_LEAD_PID|GATES_LEAD_ROOT|GATES_NO_RECHECK|GATES_NO_CACHE|INVOCATION_ID) continue ;;
+            TMPDIR|OLDPWD|SHLVL|_|GATES_LEAD_PID|GATES_LEAD_ROOT|HARNESS_GATES_NO_RECHECK|GATES_NO_CACHE|INVOCATION_ID) continue ;;
             JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|TERM|TERM_*|TMUX|TMUX_PANE|SSH_*|DISPLAY) continue ;;
             PROJECT_DIR|HARNESS_STARTER) printf '%s=<дерево>\0' "$var"; continue ;;
         esac
@@ -430,7 +432,7 @@ _gates_print_block() {  # каталог блока
         # Выравнивания колонок нет по той же причине — printf %-22s тоже
         # байтовый, и русские имена разъезжали бы вместо ровного столбца.
         printf '  ок · %s — %s%s\n' "$name" "${last:0:90}" "$note"
-    elif [ "${GATES_RECHECK:-0}" = 1 ] && [ -f "$dir/cmd" ] && _gates_base "$name" && [[ "|${GATES_NO_RECHECK:-}|" != *"|$GATES_BASE|"* ]]; then
+    elif [ "${GATES_RECHECK:-0}" = 1 ] && [ -f "$dir/cmd" ] && _gates_base "$name" && [[ "|${HARNESS_GATES_NO_RECHECK:-}|" != *"|$GATES_BASE|"* ]]; then
         _gates_defer_red "$dir"
         printf '  красная в общем прогоне · %s (код %d) — перепрогон соло в конце\n' "$name" "$rc"
         sed 's/^/       /' "$dir/out"

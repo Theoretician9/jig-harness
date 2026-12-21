@@ -938,6 +938,7 @@ def case_d21() -> None:
     with Stand() as s:
         archive, lines = finished_archive(s, "законченный")
         s.foreign("scripts/deploy.sh", "#!/bin/sh\necho второе правлено\n")
+        record_laid(s, "scripts/deploy.sh")
         before = snapshot(s.proj)
         r = s.run(HARNESS_LAYOUT_ARCHIVE=archive)
         PROBE.check("D21", "заданный архив уже несёт копию: код 3, «копия уже есть в архиве»",
@@ -1046,6 +1047,20 @@ def put_file(s: Stand, rel: str, text: str) -> str:
     return blob_of(path)
 
 
+def record_laid(s: Stand, rel: str) -> None:
+    """Опись стенда записывает за rel blob диска: «прошлая раскладка положила это», правки
+    копии нет — дверь перекрывает. Без этого чужой файл на пути описи — правка копии, и
+    дверь его удерживает (D63)."""
+    path = s.proj / MANIFEST
+    disk = blob_of(s.proj / rel)
+    lines = path.read_text(encoding="utf-8").split("\n")
+    hits = [i for i, line in enumerate(lines) if line.endswith("\t" + rel)]
+    if len(hits) != 1:
+        raise RuntimeError(f"стенд: в описи строк {rel}: {len(hits)}")
+    lines[hits[0]] = disk + lines[hits[0]][40:]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def case_d23() -> None:
     """Первая опись: тело = план стенда без skills, «# пакет -», «опись заведена: N».
     Зелен на поломке? «skills в описи» — нет: FILES несёт skills, тело сравнивается равенством."""
@@ -1112,9 +1127,11 @@ def case_d25() -> None:
                     "по inode прежняя", r.rc == 3 and read_bytes(s.proj / MANIFEST) == was
                     and manifest_stat(s) == ino, r.brief())
     with Stand() as s:
-        was = prior(s)
-        ino = manifest_stat(s)
         s.foreign("scripts/deploy.sh")
+        prior(s)
+        record_laid(s, "scripts/deploy.sh")
+        was = read_bytes(s.proj / MANIFEST)
+        ino = manifest_stat(s)
         r = s.run_patched("spoil-copy")
         PROBE.check("D25", "сбой хода 2 (копия испорчена): код 1, опись побайтно и по inode прежняя",
                     r.rc == 1 and read_bytes(s.proj / MANIFEST) == was and manifest_stat(s) == ino,
@@ -1767,6 +1784,7 @@ def case_d40() -> None:
         s.set_limit("100")
         s.foreign("scripts/deploy.sh")
         blobs = lay_prior(s, {OLD: OLD_TEXT, "scripts/old2.sh": "второй\n"})
+        record_laid(s, "scripts/deploy.sh")
         copy = s.t / "вне-копия.sh"
         copy.write_text(OLD_TEXT, encoding="utf-8")
         r = s.run_patched("link-before-remove", PROBE_SWAP=s.proj / OLD, PROBE_SWAP_TO=copy)
@@ -1826,6 +1844,7 @@ def case_d41() -> None:
         s.set_limit("100")
         s.foreign("scripts/deploy.sh")
         blobs = lay_prior(s, {OLD: OLD_TEXT, "scripts/old2.sh": "второй\n"})
+        record_laid(s, "scripts/deploy.sh")
         r = s.run_patched("edit-before-remove", PROBE_SWAP=s.proj / OLD)
         PROBE.check("D41", "1 правка: подмена встала после первой записи укладки, код 0",
                     "ПОДМЕНА: файл правлен" in r.err and r.rc == 0, r.brief())
@@ -1851,6 +1870,7 @@ def case_d41() -> None:
             s.foreign("scripts/deploy.sh")
             rel = "scripts/sub/old.sh"
             blobs = lay_prior(s, {rel: OLD_TEXT, "scripts/old2.sh": "второй\n"})
+            record_laid(s, "scripts/deploy.sh")
             moved_to = s.t / where / "sub" if where == "вне" else s.t / where
             moved_to.parent.mkdir(parents=True, exist_ok=True)
             was = file_id(s.proj / rel)
@@ -1888,6 +1908,7 @@ def case_d42() -> None:
         pair = put_file(s, "scripts/old2.sh", "второй\n")
         put_prior(s, manifest_text(as_rows(plan_rows(s)) + [(pair, "scripts", "scripts/old2.sh")],
                                    kept=[(row, "правлен здесь", OLD)]))
+        record_laid(s, "scripts/deploy.sh")
         r = s.run_patched("edit-before-remove", PROBE_SWAP=s.proj / OLD)
         PROBE.check("D42", "подмена встала, код 0", "ПОДМЕНА: файл правлен" in r.err and r.rc == 0,
                     r.brief())
@@ -2108,6 +2129,7 @@ def case_d45() -> None:
     with Stand() as s:
         lay_a(s)
         deploy = s.foreign("scripts/deploy.sh")
+        record_laid(s, "scripts/deploy.sh")
         x_blob = blob_of(deploy)
         before = layout_set(s.proj)
         forward_ok(s, plan_b(s, {"scripts/deploy.sh": DEPLOY_B}, {NEW: NEW_TEXT}))
@@ -2158,6 +2180,7 @@ def case_d46() -> None:
     with Stand() as s:
         lay_a(s)
         s.foreign("scripts/deploy.sh")
+        record_laid(s, "scripts/deploy.sh")
         before = layout_set(s.proj)
         r = forward(s, plan_b(s, {"scripts/deploy.sh": DEPLOY_B}, {NEW: NEW_TEXT}),
                     HARNESS_LAYOUT_KILL_AFTER_WRITE="2")
@@ -2455,6 +2478,7 @@ def case_d55() -> None:
     with Stand() as s:
         lay_a(s)
         s.foreign("scripts/deploy.sh")
+        record_laid(s, "scripts/deploy.sh")
         other = put_orphan(s, ORPHAN)
         forward(s, plan_b(s, {"scripts/deploy.sh": DEPLOY_B}, {NEW: NEW_TEXT}),
                 HARNESS_LAYOUT_KILL_AFTER_WRITE="2")
@@ -3286,6 +3310,90 @@ def case_d62() -> None:
                     f"код {r.rc}; {both[-300:]}")
 
 
+def case_d63() -> None:
+    """Правка копии не затирается молча (С3, живой случай: раскладка 1e0bebc затёрла у
+    sample-11 правку heartbeat-watch.sh). Прошлая опись X, диск Y≠X, пакет Z → файл
+    остаётся Y, строка «удержан», опись держит удержание; диск = описи → файл заменён.
+    Ловит: удержание выключено (Y затёрт), опись не помнит удержание (второй прогон затрёт),
+    удержание вечное (сданная правка не заменяется)."""
+    held, swapped = "scripts/tool.py", "scripts/deploy.sh"
+    last_tool, edit = "print('прошлый пакет')\n", "print('правка копии')\n"
+    last_deploy = "#!/bin/sh\necho прошлый пакет\n"
+    with Stand() as s:
+        rows = plan_rows(s)
+        recorded = blob_of_text(last_tool)
+        rows[held] = (recorded, rows[held][1])
+        rows[swapped] = (blob_of_text(last_deploy), rows[swapped][1])
+        put_prior(s, manifest_text(as_rows(rows)))
+        edited = put_file(s, held, edit)
+        put_file(s, swapped, last_deploy)
+        package_tool, package_deploy = blob_of(s.pkg / held), blob_of(s.pkg / swapped)
+        r = s.run()
+        line = f"удержан: {held} (правка копии, blob диска {edited[:8]} ≠ описи {recorded[:8]})"
+        PROBE.check("D63", "диск Y ≠ описи X ≠ пакета Z: код 0, файл остался Y",
+                    r.rc == 0 and blob_of(s.proj / held) == edited, r.brief())
+        PROBE.check("D63", f"строка «{line}»", line in r.out, r.brief())
+        PROBE.check("D63", "итог двери называет «удержано 1»",
+                    "удержано 1" in summary_line_of(r), r.brief())
+        m = read_manifest(s.proj / MANIFEST) or {"body": {}, "kept": {}}
+        PROBE.check("D63", "опись: удержанный — в «оставлено» с причиной «правка копии» и blob X, "
+                    "не в теле", m["kept"].get(held) == (recorded, "правка копии")
+                    and held not in m["body"], f"тело {m['body'].get(held)}, оставлено {m['kept']}")
+        PROBE.check("D63", "контроль: диск = описи → файл заменён пакетом, в теле blob пакета",
+                    blob_of(s.proj / swapped) == package_deploy
+                    and m["body"].get(swapped, ("",))[0] == package_deploy, r.brief())
+        r = s.run()
+        PROBE.check("D63", "второй прогон: правка всё ещё удержана, опись снова держит",
+                    r.rc == 0 and blob_of(s.proj / held) == edited and line in r.out
+                    and (read_manifest(s.proj / MANIFEST) or {"kept": {}})["kept"].get(held)
+                    == (recorded, "правка копии"), r.brief())
+        put_file(s, held, last_tool)
+        r = s.run()
+        m = read_manifest(s.proj / MANIFEST) or {"body": {}, "kept": {}}
+        PROBE.check("D63", "копия сдала правку (диск = X): файл заменён, удержание снято",
+                    r.rc == 0 and blob_of(s.proj / held) == package_tool
+                    and m["body"].get(held, ("",))[0] == package_tool and held not in m["kept"]
+                    and "удержан:" not in r.out, r.brief())
+
+
+LAYERED_TABLE = Path(__file__).resolve().parent.parent / "harness" / "config" / "layout-history-paths.yaml"
+
+
+def case_d64() -> None:
+    """Файл, чьё своё копии раскладчик переносит в слой установки (process-library.json), дверь
+    не удерживает: перенос уже взял правку копии, а удержание оставляло копию без новых записей
+    пакета (поезд 21.12, стенд 6г: «без записи: harness/demons/master-gates.sh»). Путь — из
+    таблицы «слой_установки» (пустая таблица — провал). Контроль: правка рядом, вне таблицы,
+    удержана по-прежнему. Ловит: путь таблицы удержан, таблица не читается, удержание снято со всех."""
+    import yaml
+    layered = (yaml.safe_load(LAYERED_TABLE.read_text(encoding="utf-8")) or {}).get("слой_установки") or []
+    PROBE.check("D64", "таблица «слой_установки» называет пути", bool(layered), str(LAYERED_TABLE))
+    if not layered:
+        return
+    carried, held = layered[0], "scripts/tool.py"
+    last, edit, package = '{"прежний": 1}\n', '{"прежний": 1, "своё копии": 1}\n', '{"новый": 1}\n'
+    with Stand() as s:
+        (s.pkg / carried).parent.mkdir(parents=True, exist_ok=True)
+        (s.pkg / carried).write_text(package, encoding="utf-8")
+        s.plan.append(("config", str(s.pkg / carried), carried))
+        rows = plan_rows(s)
+        rows[carried] = (blob_of_text(last), "config")
+        rows[held] = (blob_of_text("print('прошлый пакет')\n"), rows[held][1])
+        put_prior(s, manifest_text(as_rows(rows)))
+        put_file(s, carried, edit)
+        edited = put_file(s, held, "print('правка копии')\n")
+        r = s.run()
+        PROBE.check("D64", f"{carried}: диск ≠ описи ≠ пакета → лёг пакетный, не «удержан»",
+                    r.rc == 0 and blob_of(s.proj / carried) == blob_of_text(package)
+                    and f"удержан: {carried}" not in r.out, r.brief())
+        PROBE.check("D64", "контроль: правка вне таблицы удержана, итог «удержано 1»",
+                    blob_of(s.proj / held) == edited and "удержано 1" in summary_line_of(r), r.brief())
+
+
+def summary_line_of(r: Result) -> str:
+    return next((l for l in r.out.splitlines() if l.startswith("дверь укладки: перекрыто")), "")
+
+
 CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8, case_d9,
          case_d10, case_d11, case_d12, case_d13, case_d14, case_d15, case_d16, case_d17,
          case_d18, case_d19, case_d20, case_d21, case_d22, case_d23, case_d24, case_d25,
@@ -3293,14 +3401,17 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 
 def main() -> int:
     print(f"дверь: {DOOR}" + ("" if DOOR_PRESENT else " — НЕТ, каждая проверка красная"))
+    wanted = {name.upper() for name in sys.argv[1:]}
     for case in CASES:
         label = case.__name__.removeprefix("case_").upper()
+        if wanted and label not in wanted:
+            continue
         try:
             case()
         except Exception as error:      # a probe bug must show as red, not as a trace

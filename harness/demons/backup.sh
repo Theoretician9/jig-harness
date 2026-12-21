@@ -119,19 +119,32 @@ OWN_COPY_MASK='20[0-9][0-9]-[01][0-9]-[0-3][0-9]_[0-2][0-9][0-5][0-9]'
 # масками retention.yaml: те писаны для файлов LOG_DIR, и «*.log» спрятал бы
 # чужой каталог x.log. Срок его хранения решает владелец (И-1), уборщика нет.
 LAYOUT_COPY_DIR="раскладка"
-# Каталог дампов двери выката (deploy.sh шаг 4б → `--базы-в`): внутри него
-# каталоги вида ГГГГММДД-ЧЧММСС-<sha8>. Ночной ротации по сроку он не подлежит и
-# чужим не считается: его ротирует ротация_перед_выкатом — по числу, не по дням.
+# Каталог дампов двери выката (deploy.sh шаг 4б → `--базы-в`). Ночной ротации по
+# сроку он не подлежит и чужим не считается: его ротирует ротация_перед_выкатом — по
+# числу, не по дням.
 PRE_DEPLOY_DIR="перед-выкатом"
 PRE_DEPLOY_KEEP="${BACKUP_PRE_DEPLOY_KEEP:-5}"
-PRE_DEPLOY_MASK='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+# Маски дампов выката — строки реестра создателей, а не своя копия: создатель кладёт
+# дампы в две раскладки (`--базы-в` в перед-выкатом/ и дамп одной командой рядом), а
+# копия маски расходится с ним молча. Строка: «где<TAB>маска», в «где» — $BACKUP_DIR.
+BACKUP_SH_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+PRE_DEPLOY_REGISTRY="$BACKUP_SH_DIR/../config/retention.yaml"
+PRE_DEPLOY_ROWS=$(python3 "$BACKUP_SH_DIR/../../scripts/check-retention.py" --данные "$PRE_DEPLOY_REGISTRY" \
+                  --маски "harness/demons/backup.sh: ротация_перед_выкатом" 2>/dev/null) || PRE_DEPLOY_ROWS=""
+# Дампы выката, лежащие прямо в каталоге копий, — свои, а не чужие.
+PRE_DEPLOY_SKIP=()
+while IFS=$'\t' read -r gde maska _; do
+    # «$BACKUP_DIR» здесь — текст строки реестра, не подстановка.
+    # shellcheck disable=SC2016
+    if [ "$gde" = '$BACKUP_DIR' ]; then PRE_DEPLOY_SKIP+=(! -name "$maska"); fi
+done <<< "$PRE_DEPLOY_ROWS"
 чужие_каталоги_рядом() { # $1 = каталог копий, $2 = сколько дней хранить
     local skolko obyom
     skolko=$(find "$1" -mindepth 1 -maxdepth 1 -type d -mtime "+$2" \
-             ! -name "$OWN_COPY_MASK" ! -name "$LAYOUT_COPY_DIR" ! -name "$PRE_DEPLOY_DIR" 2>/dev/null | wc -l)
+             ! -name "$OWN_COPY_MASK" ! -name "$LAYOUT_COPY_DIR" "${PRE_DEPLOY_SKIP[@]}" ! -name "$PRE_DEPLOY_DIR" 2>/dev/null | wc -l)
     [ "$skolko" = 0 ] && return 0
     obyom=$(du -sm $(find "$1" -mindepth 1 -maxdepth 1 -type d -mtime "+$2" \
-            ! -name "$OWN_COPY_MASK" ! -name "$LAYOUT_COPY_DIR" ! -name "$PRE_DEPLOY_DIR" 2>/dev/null) 2>/dev/null \
+            ! -name "$OWN_COPY_MASK" ! -name "$LAYOUT_COPY_DIR" "${PRE_DEPLOY_SKIP[@]}" ! -name "$PRE_DEPLOY_DIR" 2>/dev/null) 2>/dev/null \
             | awk '{s+=$1} END {printf "%d МБ", s}')
     printf 'ротация: чужих каталогов старше %s дн. — %s (%s); убрать их может только владелец\n' \
         "$2" "$skolko" "${obyom:-0 МБ}"
@@ -173,28 +186,35 @@ PRE_DEPLOY_MASK='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0
     [ "$ne_smog" = 0 ]
 }
 
-# Каталоги дампов выката: остаются PRE_DEPLOY_KEEP новейших ПО ИМЕНИ (оно
-# датировано; mtime подделывается копированием). Трогаются только каталоги вида
-# ГГГГММДД-ЧЧММСС-<sha8>: файл, положенный сюда руками, — решение владельца (И-1).
+# Каталоги дампов выката: в каждой раскладке остаются PRE_DEPLOY_KEEP новейших ПО
+# ИМЕНИ (оно датировано; mtime подделывается копированием). Трогаются только каталоги
+# по маске создателя из реестра: файл, положенный сюда руками, — решение владельца (И-1).
 ротация_перед_выкатом() { # $1 = каталог копий, $2 = сколько новейших держать
-    local katalog="$1/$PRE_DEPLOY_DIR" lishnij udaleno=0 ne_smog=0
-    [ -d "$katalog" ] || return 0
-    # Счёт идёт в арифметику bash: нечисло там — имя переменной (ноль), а «держать
-    # 0» снесло бы и дамп только что прошедшего выката. Не целое ≥ 1 — отказ (И-1).
-    [[ "$2" =~ ^[1-9][0-9]*$ ]] || {
-        printf 'ротация перед-выкатом: BACKUP_PRE_DEPLOY_KEEP=«%s» не целое ≥ 1 — не убрано ничего\n' "$2"
+    local gde PRE_DEPLOY_MASK katalog lishnij udaleno=0 ne_smog=0
+    [ -n "$PRE_DEPLOY_ROWS" ] || {
+        printf 'ротация перед-выкатом: масок дампов выката нет в реестре %s — не убрано ничего\n' "$PRE_DEPLOY_REGISTRY"
         return 1
     }
-    while IFS= read -r lishnij; do
-        [ -n "$lishnij" ] || continue
-        if rm -rf "$katalog/$lishnij" 2>/dev/null && [ ! -e "$katalog/$lishnij" ]; then
-            udaleno=$((udaleno + 1))
-        else
-            ne_smog=$((ne_smog + 1))
-            printf 'ротация перед-выкатом: НЕ УДАЛОСЬ убрать %s\n' "$katalog/$lishnij"
-        fi
-    done < <(find "$katalog" -mindepth 1 -maxdepth 1 -type d -name "$PRE_DEPLOY_MASK" \
-                 -printf '%f\n' 2>/dev/null | sort -r | tail -n +"$(($2 + 1))")
+    while IFS=$'\t' read -r gde PRE_DEPLOY_MASK _; do
+        katalog=${gde//\$BACKUP_DIR/$1}
+        [ -d "$katalog" ] || continue
+        # Счёт идёт в арифметику bash: нечисло там — имя переменной (ноль), а «держать
+        # 0» снесло бы и дамп только что прошедшего выката. Не целое ≥ 1 — отказ (И-1).
+        [[ "$2" =~ ^[1-9][0-9]*$ ]] || {
+            printf 'ротация перед-выкатом: BACKUP_PRE_DEPLOY_KEEP=«%s» не целое ≥ 1 — не убрано ничего\n' "$2"
+            return 1
+        }
+        while IFS= read -r lishnij; do
+            [ -n "$lishnij" ] || continue
+            if rm -rf "${katalog:?}/$lishnij" 2>/dev/null && [ ! -e "$katalog/$lishnij" ]; then
+                udaleno=$((udaleno + 1))
+            else
+                ne_smog=$((ne_smog + 1))
+                printf 'ротация перед-выкатом: НЕ УДАЛОСЬ убрать %s\n' "$katalog/$lishnij"
+            fi
+        done < <(find "$katalog" -mindepth 1 -maxdepth 1 -type d -name "$PRE_DEPLOY_MASK" \
+                     -printf '%f\n' 2>/dev/null | sort -r | tail -n +"$(($2 + 1))")
+    done <<< "$PRE_DEPLOY_ROWS"
     printf 'ротация перед-выкатом: удалено %s (держим %s новейших)\n' "$udaleno" "$2"
     [ "$ne_smog" = 0 ]
 }

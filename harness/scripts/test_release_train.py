@@ -2401,6 +2401,26 @@ def case_cars_pair_always(root: Path) -> None:
           ([["--поезд", hand]], few[-1][0]), (t.published_args(), t.day().get("срез_проекта")))
 
 
+def case_cars_shipped_not_carried(root: Path) -> None:
+    # 21.12 15:59 v0.23.3 выпустил проект 6f109ec на пакете 88cc5cf (red_fixed поднял проект до
+    # master), а коммит пакета 8dc19da с меткой того же 6f109ec остался «прицепом 1»: ход в 16:05
+    # и 16:10 звал publish.sh, замок 6в отказывал (задач 0), владельцу — «не ушёл» сразу за
+    # «Выпуск». Прицеп, чья метка уже в выпущенном срезе проекта, уже уехал.
+    # Поломка, которую ловит: прицепы считаются от среза пакета, а не от выпущенного проекта —
+    # зов publish.sh и весть владельцу на выпущенном срезе; новый прицеп после него не едет.
+    s, cars = cars_stand(root, "прицепы-уехали", 1)
+    s.journal_row({"состояние": "выпущен", "тег": "v0.2.0", "срез_проекта": cars[0][0],
+                   "срез_пакета": s.p0, "ворота": "зелёные"})
+    s.go()
+    skips = [r for r in s.rows("train.skip") if "нечего везти" in str(r["data"].get("причина"))]
+    check("прицепы-уехали: прицеп выпущенного проекта — ни зова, ни вести, train.skip «нечего везти»",
+          ([], [], 0, True), (s.published_args(), s.said(), len(s.rows("train.day")), bool(skips)))
+    fresh = add_cars(s, 1, 2)
+    s.train("--ход", "--на", at("12:10"))
+    check("прицепы-уехали: новый прицеп после — едет он один (прицепов 1)",
+          ([["--поезд", fresh[0][1]]], 1), (s.published_args(), (cuts(s) or [{}])[-1].get("прицепов")))
+
+
 def case_cars_stop_stays_cancelled(root: Path) -> None:
     # Ревью §6а, находка 2: отказ до зова писал в train.day HEAD, а тот же срез судится по
     # ограниченному срезу — при прицепах > N «тот же срез — не ехать» не срабатывал.
@@ -3383,7 +3403,7 @@ CASES = (case_stand_alive,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
-         case_cars_pair_always, case_cars_stop_stays_cancelled, case_cars_no_label_named,
+         case_cars_pair_always, case_cars_shipped_not_carried, case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_master_row_not_cut, case_cut_at_master_row, case_cut_at_master_row_off,
          case_cut_at_master_row_unfit,
          case_cars_overload_edges,

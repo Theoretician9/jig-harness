@@ -222,6 +222,13 @@ if [ "$BY_PRESSURE" = 1 ]; then
     say "по давлению: занято ${NOW_PCT}% при пороге ${DISK_TRIGGER_PCT}% — убираю"
 fi
 
+# Реестр удержания: сроки путей $LOG_DIR и маски создателей артефактов (шаги 4, 8, 8б, 9).
+RETENTION="$PROJECT_DIR/harness/config/retention.yaml"
+RETENTION_READER="$HERE/../../scripts/check-retention.py"
+maski_uborshchika() {  # $1 = уборщик → строки «где<TAB>маска<TAB>потолок_мб» или пусто
+    python3 "$RETENTION_READER" --данные "$RETENTION" --маски "$1" 2>/dev/null || true
+}
+
 BEFORE_KB=$(used_kb)
 say "=== уборка начата (занято ${BEFORE_KB} КБ, $(pct)%) ==="
 
@@ -258,33 +265,46 @@ fi
 # своих); кеш сборок хозяина не имеет и не убирается вовсе.
 
 # --- 4. Старые теги отката ----------------------------------------------------
-# Теги вида ГГГГММДД_ЧЧММ_хеш ставит scripts/tag-current.sh перед деплоем.
-# Оставляем KEEP_ROLLBACK самых свежих на каждый сервис — этого хватает, чтобы
-# откатиться на пару шагов назад. :latest и :previous не трогаем никогда.
+# Маску тегов берём у создателя через реестр (retention.yaml, раздел «создатели»,
+# уборщик «шаг 4»): своя копия маски расходится с создателем молча. Теги :<sha12>
+# снимает дверь выката (prune_release_tags: она знает живой и «был живым»), здесь они
+# только называются.
+# Оставляем KEEP_ROLLBACK самых свежих на каждый сервис. :latest и :previous не трогаем.
 # Репозиторий отрезается по ПОСЛЕДНЕМУ «:», не первому: у реестра с портом
 # (host:5000/img:tag) первое двоеточие сидит внутри имени, и awk -F: считал
 # репозиторием «host». Сортировка — целыми строками: префикс-репо у строк
 # одинаков, значит сортируются фактически теги.
-stale_tags=$(
-    docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
-      | grep -E ':[0-9]{8}_[0-9]{4}_[0-9a-f]+$' \
-      | sed 's/:[^:]*$//' | sort -u \
-      | while read -r repo; do
-            docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
-              | grep -E ':[0-9]{8}_[0-9]{4}_[0-9a-f]+$' \
-              | while IFS= read -r img; do
-                    [ "${img%:*}" = "$repo" ] && printf '%s\n' "$img"
-                done \
-              | sort -r \
-              | tail -n "+$((KEEP_ROLLBACK + 1))"
-        done
-) || stale_tags=""
-if [ -n "$stale_tags" ]; then
-    count=$(printf '%s\n' "$stale_tags" | wc -l)
-    printf '%s\n' "$stale_tags" | while read -r tag; do run docker rmi "$tag"; done
-    say "4. теги отката: удалено $count устаревших, оставлено по $KEEP_ROLLBACK свежих на сервис"
+TAG_MASKS=$(maski_uborshchika "harness/demons/disk-cleanup.sh: шаг 4" | cut -f2 | paste -sd'|')
+if [ -z "$TAG_MASKS" ]; then
+    say "4. теги отката: маски тегов нет в $RETENTION — шаг пропущен"
 else
-    say "4. теги отката: лишних нет (храним по $KEEP_ROLLBACK на сервис)"
+    TAG_RE=":($TAG_MASKS)\$"
+    stale_tags=$(
+        docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+          | grep -E "$TAG_RE" \
+          | sed 's/:[^:]*$//' | sort -u \
+          | while read -r repo; do
+                docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+                  | grep -E "$TAG_RE" \
+                  | while IFS= read -r img; do
+                        [ "${img%:*}" = "$repo" ] && printf '%s\n' "$img"
+                    done \
+                  | sort -r \
+                  | tail -n "+$((KEEP_ROLLBACK + 1))"
+            done
+    ) || stale_tags=""
+    if [ -n "$stale_tags" ]; then
+        count=$(printf '%s\n' "$stale_tags" | wc -l)
+        printf '%s\n' "$stale_tags" | while read -r tag; do run docker rmi "$tag"; done
+        say "4. теги отката: удалено $count устаревших, оставлено по $KEEP_ROLLBACK свежих на сервис"
+    else
+        say "4. теги отката: лишних нет (храним по $KEEP_ROLLBACK на сервис)"
+    fi
+fi
+DOOR_TAG_MASK=$(maski_uborshchika "scripts/lib/door_stages.sh: prune_release_tags" | cut -f2 | head -1)
+if [ -n "$DOOR_TAG_MASK" ] && [ -z "${STACK_KEEP_RELEASE_TAGS:-}" ]; then
+    n=$(docker images --format '{{.Tag}}' 2>/dev/null | grep -cxE "$DOOR_TAG_MASK" || true)
+    say "4. теги выката :<sha12>: ${n:-0}; снимает их дверь выката, но STACK_KEEP_RELEASE_TAGS пуст — не снимает никто"
 fi
 
 else
@@ -451,7 +471,6 @@ clean_old "$MEM_SESSION_DIR" '*.jsonl' "$MEM_SESSIONS_KEEP_D" "7. стеногр
 # прогонов (33 МБ) не убирал никто, а гейт удержания уже называл этого хозяина
 # по имени — то есть обещал уборку, которой не было. Срок берётся ОТТУДА ЖЕ,
 # из harness/config/retention.yaml: два источника разъехались бы молча.
-RETENTION="$PROJECT_DIR/harness/config/retention.yaml"
 srok_iz_retention() {  # $1 = маска; печатает срок_дней или пусто
     [ -r "$RETENTION" ] || return 0
     python3 -c "
@@ -483,6 +502,19 @@ print('|'.join(sorted(re.escape(n) for n in имена if n)))" "$INV" 2>/dev/nu
         "guard_exceptions.log|install-.*\.log|rotation-forced\.log${KEEP_LOGS:+|$KEEP_LOGS}" 
 else
     say "8. срок хранения логов не прочитался из $RETENTION — шаг пропущен"
+fi
+
+# ── 8б. Журнал потерь ───────────────────────────────────────────────────────
+# lost.jsonl растёт без предела строками mangled: каждое событие с вычищенным значением
+# оставляет строку. Сворачивает его писатель (events.py: lost и ack — как есть, повторы
+# mangled — строкой с числом), потолок — из реестра создателей.
+LOST_CAP=$(maski_uborshchika "harness/demons/disk-cleanup.sh: шаг 8б" | cut -f3 | head -1)
+if [ -z "$LOST_CAP" ]; then
+    say "8б. журнал потерь: потолка нет в $RETENTION — шаг пропущен"
+elif [ "$DRY_RUN" = 1 ]; then
+    say "8б. журнал потерь: [пробный запуск] events.py lost --свернуть $LOST_CAP"
+else
+    say "8б. журнал потерь: $(python3 "$HERE/../../scripts/events.py" lost --свернуть "$LOST_CAP" 2>&1 | head -1)"
 fi
 
 # ── 9. Секреты из канала ────────────────────────────────────────────────────

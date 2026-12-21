@@ -252,11 +252,11 @@ def main() -> int:
 
     # Очередь слияния знает, что проверка красна на самом master (М4 тяжёлых прогонов): её
     # красная ветки соло не повторяется — флейк ветки дал бы ту же красную, что master.
-    # Поломка: GATES_NO_RECHECK не читается (красная гонится дважды); снимает соло всем (флейк красный).
+    # Поломка: HARNESS_GATES_NO_RECHECK не читается (красная гонится дважды); снимает соло всем (флейк красный).
     with tempfile.TemporaryDirectory(prefix="gates-flake-norecheck-") as tmp:
         log_dir = Path(tmp)
-        out = run_stand(log_dir, GATES_NO_RECHECK="другая|красная")
-        case("GATES_NO_RECHECK: названная красная — без соло, флейк — с соло",
+        out = run_stand(log_dir, HARNESS_GATES_NO_RECHECK="другая|красная")
+        case("HARNESS_GATES_NO_RECHECK: названная красная — без соло, флейк — с соло",
              (runs(log_dir, "красная"), runs(log_dir, "флейк"), "СЧЁТ 1 1 1" in out) == (1, 2, True),
              f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
 

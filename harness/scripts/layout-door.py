@@ -89,7 +89,7 @@ class Entry:
 
     @property
     def writes(self) -> bool:
-        return self.state != "same"
+        return self.state not in ("same", "held")
 
 
 class Trouble:
@@ -492,6 +492,7 @@ class Prepared:
         self.verdict = None
         self.removals = Removals([])
         self.rollback: Rollback | None = None
+        self.held: dict = {}                # путь → blob прошлой описи: правка копии удержана
 
 
 class Rollback:
@@ -727,6 +728,59 @@ def judge_seed(ready: Prepared, project: str, history: PackageHistory, selftest:
     return lines + seed_summary(seed, found.shallow), approved
 
 
+def recorded_blob(parsed, rel: str) -> str | None:
+    """blob, который прошлая раскладка записала за путём: тело или прежнее удержание."""
+    if rel in parsed.body:
+        return parsed.body[rel][0]
+    row = parsed.kept.get(rel)
+    return row[0] if row and row[1] == layout_manifest.REASON_COPY_EDIT else None
+
+
+def package_version(history: PackageHistory, rel: str, disk: str) -> bool:
+    """Диск — прежняя версия нашего же файла (оборванная раскладка), а не правка копии."""
+    found = history.get()
+    if isinstance(found, layout_history.NoHistory):
+        return False
+    return layout_history.ours(found, rel, disk) is True
+
+
+def layered_paths() -> frozenset:
+    """Пути таблицы «слой_установки»: своё копии в них раскладчик уже перенёс в слой установки.
+    Таблица лежит рядом с дверью: в пакете — harness/config, в проекте — harness/config от корня."""
+    base = Path(__file__).resolve().parent.parent
+    for folder in (base / "config", base / "harness" / "config"):
+        table = folder.joinpath(*HISTORY_RULES[2:])
+        if table.is_file():
+            return frozenset((yaml.safe_load(table.read_text(encoding="utf-8")) or {}).get("слой_установки") or ())
+    return frozenset()
+
+
+def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory) -> dict:
+    """Файл, чей диск разошёлся и с прошлой описью, и с пакетом, копия правила после прошлой
+    раскладки: молча затереть её правку нельзя. Без описи судить не по чему — кладётся как раньше.
+    Правку пересобираемой группы и путей слоя установки несёт не файл: их не удерживать."""
+    if prior.parsed is None:
+        return {}
+    held, layered = {}, layered_paths()
+    for entry in entries:
+        if entry.state != "differs" or entry.group == REBUILT_GROUP or entry.rel in layered:
+            continue
+        recorded = recorded_blob(prior.parsed, entry.rel)
+        if recorded is None or recorded == entry.blob_old:
+            continue
+        if package_version(history, entry.rel, entry.blob_old):
+            continue
+        entry.state = "held"
+        held[entry.rel] = recorded
+    return held
+
+
+def held_lines(held: dict, entries: list) -> list:
+    disk = {e.rel: e.blob_old for e in entries}
+    return [f"удержан: {rel} (правка копии, blob диска {disk[rel][:8]} ≠ описи {recorded[:8]})"
+            for rel, recorded in sorted(held.items())]
+
+
 def row_blob(parsed, rel: str) -> str:
     """blob строки описи: из тела, а строка «оставлено», ставшая кандидатом, — оттуда."""
     return (parsed.body[rel] if rel in parsed.body else parsed.kept[rel])[0]
@@ -751,11 +805,19 @@ def pass_one(plan_raw: bytes, project: str, selftest: bool, lift: str,
         ready.rollback = judge_rollback(rollback_of, entries, project, troubles, ready.notes)
         if ready.rollback is not None:
             ready.removals = Removals(sorted(ready.rollback.decisions.remove.items()))
+            # Правку копии прямой прогон удержал и в журнал не внёс: укладка A поверх неё
+            # затёрла бы её, и откат не вернул бы проект к «до». Пути журнала судит журнал.
+            journaled = {action.path for action in ready.rollback.journal.actions}
+            ready.held = hold_copy_edits(read_prior(project),
+                                         [e for e in entries if e.rel not in journaled], history)
+            ready.notes.extend(held_lines(ready.held, entries))
         archive_needed = True       # шапка «откат» отличает раскладчика с Ф-г от прежнего
         if history.root != "-":
             ready.seed_lines = ["затравки нет: режим отката"]
     else:
         ready.prior = read_prior(project)
+        ready.held = hold_copy_edits(ready.prior, entries, history)
+        ready.notes.extend(held_lines(ready.held, entries))
         own = history.own() if ready.prior.parsed is not None else frozenset()
         unchecked = own.reason if isinstance(own, layout_history.NoHistory) else ""
         ready.verdict, ready.removals = judge_prior(
@@ -945,8 +1007,10 @@ def pass_two(ready: Prepared, project: str, kill_after: int) -> int:
     overwritten = sum(1 for e in entries if e.needs_copy)
     fresh = sum(1 for e in entries if e.state == "new")
     untouched = sum(1 for e in entries if e.state == "same")
+    held = sum(1 for e in entries if e.state == "held")
     where = f", архив {archive.path}" if archive is not None else ""
-    print(f"дверь укладки: перекрыто {overwritten}, новых {fresh}, не тронуто {untouched}{where}")
+    print(f"дверь укладки: перекрыто {overwritten}, новых {fresh}, не тронуто {untouched}, "
+          f"удержано {held}{where}")
     return 0
 
 
@@ -1016,11 +1080,17 @@ def judge_manifest(ready: Prepared, overwritten: int, package: str):
         return manifest, [f"опись нечитаема ({prior.reason}), копия: {prior.sheltered}",
                           f"опись заведена: {len(plan)} строк; "
                           "лишнее начну считать со следующей раскладки"]
-    verdict, removed = ready.verdict, ready.removals.done
-    manifest = layout_manifest.Manifest(package, verdict.body_after(removed),
-                                        verdict.kept_after(ready.removals.skipped),
-                                        verdict.deferred_after())
-    return manifest, verdict.summary_lines(removed - ready.removals.seeded, overwritten)
+    verdict, removed, held = ready.verdict, ready.removals.done, ready.held
+    # Удержанный уходит из тела в «оставлено» с blob прошлой описи: следующая раскладка снова
+    # сличит диск с ним и удержит, пока копия не сдаст правку.
+    body = {p: row for p, row in verdict.body_after(removed).items() if p not in held}
+    kept = verdict.kept_after(ready.removals.skipped)
+    kept.update({p: (b, layout_manifest.REASON_COPY_EDIT) for p, b in held.items()})
+    manifest = layout_manifest.Manifest(package, body, kept, verdict.deferred_after())
+    lines = verdict.summary_lines(removed - ready.removals.seeded, overwritten)
+    if held:
+        lines.append(f"опись: удержано {len(held)} (правка копии): {', '.join(sorted(held))}")
+    return manifest, lines
 
 
 def write_manifest(project: str, data: bytes) -> None:

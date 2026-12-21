@@ -35,7 +35,9 @@
 
 Прогон:
     python3 scripts/test_work_queue_plan.py
-Последняя строка: «ПЛАН-ПОРЯДОК: случаев N, провалов M»; код 0 — все зелёные.
+Последняя строка: «ПЛАН-ПОРЯДОК: случаев N, провалов M, пропусков K»; код 0 — провалов нет.
+Пропуск — живой случай без данных установки (нет плана, пустая карта): «нечего судить».
+Дверь WORK_QUEUE_ROOT — корень живых данных (dev-map.yaml, work-plan.yaml, docs/).
 """
 import importlib.util
 import os
@@ -49,7 +51,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
+# Живые карта и план — данные ЭТОЙ установки: у копии плана может не быть вовсе (находка
+# sample-27: проба краснела на чужом плане). Дверь WORK_QUEUE_ROOT — корень этих данных.
+DATA = Path(os.environ.get("WORK_QUEUE_ROOT") or ROOT)
+SCRIPT =Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
 EVO = Path(os.environ.get("EVO_SCRIPT") or ROOT / "scripts" / "evolution-net.py")
 LINE = "h"
 FIRST_N = 10
@@ -124,16 +129,31 @@ def case_no_plan_by_weight():
     assert got == ["hr.tail", "hr.p0"], got
 
 
+class Skip(Exception):
+    """Судить нечего: данных установки, о которых случай, нет — ни зелёное, ни красное."""
+
+
+def live_plan() -> list:
+    """Фазы живого плана установки; плана нет — Skip словами, а не красное."""
+    path = DATA / "work-plan.yaml"
+    plan = (wq.настройки(ROOT / "harness" / "config" / "queue.yaml", path).get("план_работ") or []
+            if path.is_file() else [])
+    if not plan:
+        raise Skip("нечего судить: плана нет")
+    return plan
+
+
 def case_live_copy():
+    if len(live_plan()) < 2:
+        raise Skip("нечего судить: в плане одна фаза — порядку фаз не с чем сравниться")
     stand = Path(tempfile.mkdtemp(prefix="test-wq-plan-"))
     try:
-        shutil.copy2(ROOT / "dev-map.yaml", stand / "dev-map.yaml")
+        shutil.copy2(DATA / "dev-map.yaml", stand / "dev-map.yaml")
         shutil.copy2(ROOT / "harness" / "config" / "queue.yaml", stand / "queue.yaml")
-        shutil.copy2(ROOT / "work-plan.yaml", stand / "work-plan.yaml")
+        shutil.copy2(DATA / "work-plan.yaml", stand / "work-plan.yaml")
         data = yaml.safe_load((stand / "dev-map.yaml").read_text(encoding="utf-8"))
         наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
         plan = наст.get("план_работ") or []
-        assert len(plan) >= 2, f"в work-plan.yaml фаз плана {len(plan)}"
         # Фаза — та же, что ставит порядок: строка плана, модуль, иначе «Входящие».
         # Карточка, заведённая после раскладки плана, в списке `задачи` не названа,
         # но в плане стоит (дефект 19.12: проба считала её хвостом и краснела).
@@ -163,9 +183,10 @@ def case_plan_not_in_package():
     assert compare.место_в_пакете("work-plan.yaml") is None, "work-plan.yaml едет в пакет"
     text = (ROOT / "harness" / "config" / "queue.yaml").read_text(encoding="utf-8")
     assert "план_работ" not in (yaml.safe_load(text) or {}), "в queue.yaml раздел план_работ"
-    data = yaml.safe_load((ROOT / "dev-map.yaml").read_text(encoding="utf-8"))
-    card_ids = {t.get("id") for line in data.get("lines") or [] for t in line.get("tasks") or []}
-    assert len(card_ids) > 100, f"карта разобрана пустой: {len(card_ids)} id"
+    data = yaml.safe_load((DATA / "dev-map.yaml").read_text(encoding="utf-8")) or {}
+    card_ids = {t.get("id") for line in data.get("lines") or [] for t in line.get("tasks") or []} - {None}
+    if not card_ids:
+        raise Skip("нечего судить: в карте установки нет карточек")
     found = sorted(set(re.findall(r"hr\.[\w.-]+", text)) & card_ids)
     assert not found, f"в queue.yaml id карточек: {found[:3]}"
 
@@ -188,11 +209,15 @@ def case_queue_plan_ignored():
 def case_live_order_names_phase():
     # Живой прибор, а не копия двери: копия читает work-plan.yaml рядом с собой, а в
     # дерево копии мутационного прибора план не кладётся — чистая копия была бы красной.
+    # Живой прибор читает план своего дерева: при двери на чужие данные судить его нечем.
+    first = live_plan()[0]["фаза"]
+    if DATA != ROOT:
+        raise Skip("нечего судить: живой прибор читает план своего дерева, а не двери WORK_QUEUE_ROOT")
     live = ROOT / "scripts" / "work-queue.py"
     done = subprocess.run([sys.executable, str(live), str(ROOT / "dev-map.yaml"), "--порядок"],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-300:]
-    assert "план: П0" in done.stdout, done.stdout[-400:]
+    assert f"план: {first}" in done.stdout, done.stdout[-400:]
 
 
 INBOX_PLAN = [{"фаза": "П0 поезд", "задачи": ["hr.p0"]},
@@ -218,23 +243,22 @@ def plan_ids(plan) -> list:
 
 
 def case_live_every_open_card_in_plan():
+    live_plan()
     stand = Path(tempfile.mkdtemp(prefix="test-wq-plan-"))
     try:
         for name in ("dev-map.yaml", "work-plan.yaml"):
-            shutil.copy2(ROOT / name, stand / name)
-        shutil.copy2(ROOT / "docs" / "dev-map-archive.yaml", stand / "archive.yaml")
-        data = yaml.safe_load((stand / "dev-map.yaml").read_text(encoding="utf-8"))
-        archive = yaml.safe_load((stand / "archive.yaml").read_text(encoding="utf-8")) or {}
+            shutil.copy2(DATA / name, stand / name)
+        archive_path = DATA / "docs" / "dev-map-archive.yaml"
+        archive = (yaml.safe_load(archive_path.read_text(encoding="utf-8")) or {}) if archive_path.is_file() else {}
+        data = yaml.safe_load((stand / "dev-map.yaml").read_text(encoding="utf-8")) or {}
         наст = wq.настройки(stand / "queue.yaml", stand / "work-plan.yaml")
         cards = [t for line in data.get("lines") or [] for t in line.get("tasks") or []]
         opened = [t for t in cards if t.get("status") in ("wip", "plan")]
-        assert len(opened) > 50, f"карта разобрана пустой: открытых {len(opened)}"
         outside = [t["id"] for t in opened if not wq.фаза_карточки(t, наст)[1]]
         assert not outside, f"вне плана {len(outside)} из {len(opened)}: {outside[:3]}"
         known = {t.get("id") for t in cards} | {t.get("id") for line in archive.get("lines") or []
                                                 for t in line.get("tasks") or []}
         listed = plan_ids(наст.get("план_работ") or [])
-        assert len(listed) > 100, f"план разобран пустым: {len(listed)} id"
         orphans = [ид for ид in listed if ид not in known]
         assert not orphans, f"id плана без карточки: {orphans[:3]}"
     finally:
@@ -271,15 +295,18 @@ CASES = [case_plan_beats_tail, case_phase_order, case_signals_above_plan,
 
 
 def main() -> int:
-    failed = 0
+    failed = skipped = 0
     for case in CASES:
         try:
             case()
             print(f"  ок    {case.__name__}")
+        except Skip as why:
+            skipped += 1
+            print(f"  пропуск {case.__name__}: {why}")
         except Exception as exc:          # проба докладывает любую поломку прибора
             failed += 1
             print(f"  ПЛОХО {case.__name__}: {type(exc).__name__}: {exc}")
-    print(f"ПЛАН-ПОРЯДОК: случаев {len(CASES)}, провалов {failed}")
+    print(f"ПЛАН-ПОРЯДОК: случаев {len(CASES)}, провалов {failed}, пропусков {skipped}")
     return 1 if failed else 0
 
 

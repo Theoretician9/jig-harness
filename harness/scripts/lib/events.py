@@ -969,6 +969,50 @@ def read_lost_rows() -> list[dict]:
     return rows
 
 
+def _folded(lines: list[str]) -> list[str]:
+    """Повторы mangled (журнал, источник, причина) — одной строкой с числом n и сроком
+    первого; lost, ack и нечитаемые строки остаются как есть и в своём порядке: по
+    порядку ack судятся потери без разбора."""
+    groups: dict[tuple, dict] = {}
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            kept.append(line)
+            continue
+        if not isinstance(row, dict) or row.get("kind") != "mangled":
+            kept.append(line)
+            continue
+        key = (row.get("journal"), row.get("src"), row.get("reason"))
+        n = row.get("n") if isinstance(row.get("n"), int) else 1
+        group = groups.setdefault(key, {**row, "n": 0, "since": row.get("since") or row.get("ts")})
+        group["n"] += n
+        group["ts"] = row.get("ts")
+    return [json.dumps(g, ensure_ascii=False) + "\n" for g in groups.values()] + kept
+
+
+def fold_lost(cap_bytes: int) -> tuple[int, int] | None:
+    """Свёртка lost.jsonl сверх потолка; (строк до, строк после) или None — в пределах.
+    Под замком писателя: _append_line после замка сверяет inode и пишет в новый файл."""
+    path = os.path.join(state_dir(), "lost.jsonl")
+    try:
+        if os.path.getsize(path) <= cap_bytes:
+            return None
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with os.fdopen(os.dup(fd), encoding="utf-8", errors="replace") as fh:
+            lines = [line if line.endswith("\n") else line + "\n" for line in fh]
+        folded = _folded(lines)
+        _atomic_write(path, "".join(folded))
+    finally:
+        os.close(fd)
+    return len(lines), len(folded)
+
+
 def lost_rows() -> list[dict]:
     try:
         return read_lost_rows()

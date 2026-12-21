@@ -98,6 +98,27 @@ def git_run_with(**defaults):
     return bound
 
 
+def utf8_locale() -> str:
+    """UTF-8-локаль, которая есть на машине (как _stand_locale в probe_stand.sh); нет — отказ стенда.
+    Без неё кириллица в `git grep -i` и в именах слепнет молча, и проба судит не то."""
+    names = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.split()
+    preferred = sorted(n for n in names if n.lower().replace("-", "") in ("c.utf8", "en_us.utf8"))
+    found = preferred or [n for n in names if n.lower().replace("-", "").endswith(".utf8")]
+    if not found:
+        raise RuntimeError("стенд: на машине нет UTF-8-локали (locale -a)")
+    return found[0]
+
+
+def host_isolated_env(base: dict | None = None) -> dict:
+    """Окружение без машины — python-двойник git- и локальной части stand_init: глобальный и
+    системный конфиг git сняты (цвет, patternType, quotepath машины меняют вывод git grep),
+    автор — стенда, локаль — проверенная UTF-8. base — исходное окружение (по умолчанию своё)."""
+    return {**(os.environ if base is None else base),
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": utf8_locale(),
+            "GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "proba@stend",
+            "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "proba@stend"}
+
+
 class Judge:
     """Счёт проверок «имя, истина, подробность»: печатает «ок»/«ПЛОХО» и считает пути и провалы."""
 
@@ -185,6 +206,15 @@ def selftest() -> int:
                     inherited.startswith("caller ") and pure.startswith("t <t@t>"), f"{inherited} | {pure}")
         judge.check("exe= зовёт заданный исполнимый файл",
                     git(root, "--version", exe=shutil.which("git")).startswith("git version"))
+        (root / ".gitconfig").write_text("[color]\n\tui = always\n[grep]\n\tlineNumber = true\n", encoding="utf-8")
+        host = {**os.environ, "HOME": str(root), "LC_ALL": "C"}
+        machine = git(root, "grep", "x", "HEAD", env=host)
+        isolated_env = host_isolated_env(host)
+        isolated = git(root, "grep", "x", "HEAD", env=isolated_env)
+        judge.check("host_isolated_env: конфиг git машины не читается, локаль — UTF-8",
+                    "\x1b[" in machine and isolated == "HEAD:a:x"
+                    and isolated_env["LC_ALL"].lower().replace("-", "").endswith(".utf8"),
+                    f"{machine!r} | {isolated!r} | {isolated_env['LC_ALL']}")
     broken = Judge()
     with contextlib.redirect_stdout(io.StringIO()) as sink:
         broken.check("x", False, "d")

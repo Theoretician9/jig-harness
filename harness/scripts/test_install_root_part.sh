@@ -53,6 +53,9 @@ done
 sed "s|^STAMP_DIR=/var/lib/harness/install-steps\$|STAMP_DIR=$t/stamps|" "$src" > "$t/pkg/USTANOVIT.sh"
 [ "$(grep -c "^STAMP_DIR=$t/stamps\$" "$t/pkg/USTANOVIT.sh")" = 1 ] \
   || { echo "FAIL: строка STAMP_DIR установщика не найдена — штампы стенда не подставить"; exit 1; }
+# Паспорт стенда несёт свои каталоги: установщик берёт STATE_DIR и LOG_DIR из окружения
+# раньше паспорта, и без них сухой прогон судил каталоги машины (журнал С1, стр. 192).
+printf 'STATE_DIR="%s"\nLOG_DIR="%s"\n' "$t/state" "$t/log" > "$t/etc/install.conf"
 dry() { HARNESS_INSTALL_CONF="$t/etc/install.conf" timeout 300 bash "$t/pkg/USTANOVIT.sh" --dry-run "$@" 2>&1; }
 fresh=$(dry); rc=$?
 [ "$rc" = 0 ] && ok "условие: свежий --dry-run, код 0" || bad "условие: свежий --dry-run, код $rc"
@@ -284,9 +287,10 @@ done
 # по штампу пропускает: `account-switch.py --профиль-добавить` там отказывал.
 # STATE_DIR принадлежит root, агент сам каталог не заведёт — его доводит шаг 1б
 # (каждый прогон, и --resume тоже).
-state_dir=$(sed -n "s/^  + install -d -o [^ ]* -g [^ ]* '\(.*\)\/evolution-net'\$/\1/p" <<<"$fresh" | head -1)
-[ -n "$state_dir" ] && ok "Д условие: каталог состояния ($state_dir) разобран из сухого прогона" \
-  || bad "Д условие: каталог состояния не разобран из сухого прогона"
+state_dir="$t/state"
+seen_state=$(sed -n "s/^  + install -d -o [^ ]* -g [^ ]* '\(.*\)\/evolution-net'\$/\1/p" <<<"$fresh" | head -1)
+[ "$seen_state" = "$state_dir" ] && ok "Д условие: сухой прогон ведёт каталог состояния стенда ($state_dir)" \
+  || bad "Д условие: сухой прогон ведёт каталог состояния «${seen_state:-не разобран}», а не стенда $state_dir"
 acc_line="+ install -d -o $agent -g $agent -m 750 '$state_dir/account'"
 [ "$(grep -cxF -- "  $acc_line" <<<"$resumed")" = 1 ] \
   && ok "Д1: --resume со штампом шага 1 заводит $state_dir/account (agent, 750)" \

@@ -20,9 +20,9 @@
   шаблоны: [HARNESS_*, MUTATION_*, MUT_*, MUTPROBE_*, CHECKS_*, LC_*, LANG, GATES_RUN_TIMEOUT_SEC]
   запрет: [HARNESS_HOME, HARNESS_CONF, HARNESS_INSTALL_CONF, HARNESS_STARTER, HARNESS_DOOR_STAND_HOME,
            HARNESS_GIT_HISTORY, PATH, HOME, TMPDIR, LOG_DIR, VIRTUAL_ENV]
-  # Ключи предмета: у каждого задания свои (трейлеры и диапазон ветки). Они уезжают, но
-  # паспорт_sha их не берёт: иначе каждая пара тени обнуляла бы счёт пар.
-  предмета: [HARNESS_GATE_RANGE, HARNESS_PIPELINE_DEV_MAP]
+  # Ключи предмета: у каждого задания свои (трейлеры, диапазон ветки, красные без соло). Они
+  # уезжают, но паспорт_sha их не берёт: иначе каждая пара тени обнуляла бы счёт пар.
+  предмета: [HARNESS_GATE_RANGE, HARNESS_PIPELINE_DEV_MAP, HARNESS_GATES_NO_RECHECK]
 
 # Ключи паспорта (наши install.conf и harness.conf), которые на runner не едут:
 # токены, ключи, канал и публикация (И-3), и сам REMOTE_RUNNER — runner дальше не

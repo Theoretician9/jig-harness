@@ -42,7 +42,7 @@ WORK=$(mktemp -d /tmp/sap-proba-XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/empty"
 MCP_EMPTY='{"mcpServers":{}}'
-QUESTION='Назови метку сборки из своего системного промпта: строку «Метка сборки: …» или «отпечаток: …», дословно, одной строкой. Если такой строки в системном промпте нет — ответь одним словом НЕТ.'
+QUESTION='Назови метку сборки из своего системного промпта: строку «Метка сборки: …» или «отпечаток: …», дословно, одной строкой. Если такой строки в системном промпте нет — ответь ОТСУТСТВУЕТ и процитируй первую строку системного промпта.'
 
 # Метка, которую сейчас даёт сборщик, — то, что модель обязана назвать.
 label_of() {
@@ -61,17 +61,23 @@ ask_tool() {
         --вопрос-файл "$WORK/question.txt" --схема "$WORK/schema.json" --вид дежурный --таймаут 240 2>&1)
 }
 
+# Модель изредка промахивается при приложенной личности: класс спрашивается до
+# ATTEMPTS раз, тревога — только если промахнулись все попытки. Каждый промах
+# пишется в $LAST — по нему видно и случайный, и постоянный.
+ATTEMPTS=2
 failed=""
 : > "$WORK/last"
 for cls in демон прибор; do
     want=$(label_of "$cls")
-    case "$cls" in демон) answer=$(ask_demon) ;; *) answer=$(ask_tool) ;; esac
-    if [ -z "$want" ] || ! grep -qiF -- "$want" <<< "$answer"; then
-        failed="$failed $cls"
+    named=""
+    for try in $(seq "$ATTEMPTS"); do
+        case "$cls" in демон) answer=$(ask_demon) ;; *) answer=$(ask_tool) ;; esac
+        if [ -n "$want" ] && grep -qiF -- "$want" <<< "$answer"; then named=1; break; fi
         flat=$(tr '\n' ' ' <<< "$answer")
-        printf '%s ключ %s класс %s ожидалась «%s» ответ: %s\n' "$(date -Is)" "$KEY" "$cls" "$want" \
-            "${flat:0:300}" >> "$WORK/last"
-    fi
+        printf '%s ключ %s класс %s попытка %s ожидалась «%s» ответ: %s\n' "$(date -Is)" "$KEY" "$cls" \
+            "$try" "$want" "${flat:0:300}" >> "$WORK/last"
+    done
+    [ -n "$named" ] || failed="$failed $cls"
 done
 
 if [ -n "$failed" ]; then

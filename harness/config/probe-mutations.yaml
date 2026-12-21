@@ -1011,8 +1011,8 @@
     - 's@^    return модуль.ГЛУБОКИЕ.sub(заменить, текст)@    return текст@'
     - 's@^    \[ "$rc" = 0 \] && return 0$@    [ "$rc" = 0 ] \&\& return 0; curl -s -m 20 https://api.telegram.org/sendMessage >/dev/null; return 0@'
     - 's@    say "текстом не прошло — шлю вложением $doc"@    return 1@'
-    - 's@        --caption "Утренняя сводка: МЁРТВЫХ $DEAD_N — список во вложении"@        --caption "Утренняя сводка: МЁРТВЫХ $DEAD_N — список во вложении" || true@'
-    - 's@МЁРТВЫХ $DEAD_N — список во вложении@список во вложении@'
+    - 's@ --caption "${head%:} — список во вложении"$@ --caption "${head%:} — список во вложении" || true@'
+    - 's@--caption "${head%:} — список во вложении"$@--caption "список во вложении"@'
     - 's@ "$SUMMARY" > "$doc"@ "список во вложении" > "$doc"@'
     - 's@say "КАНАЛ НЕ НАСТРОЕН: двери $PROJECT_DIR/scripts/tg_send.sh нет — сводке некуда идти"@return 0@'
     - 's@^    bash "$RUN_BG" --разрешён "$id" >/dev/null 2>&1; rc=$?$@    rc=0@'
@@ -2328,7 +2328,7 @@
     - 's/int(conf.get("ждёт_очередь_мин") or DEFAULT_QUEUE_WAIT_MIN)/DEFAULT_QUEUE_WAIT_MIN/'
     - 's/^    if restart is None and not red and not overloaded and not filled(ctx):$/    if restart is None and not overloaded and not filled(ctx):/'
     - 's/ for r in own_rows(ctx, "train.day") if r\["data"\].get("состояние") is not None\]/ for r in own_rows(ctx, "train.day")]/'
-    - 's/^    if now\["срез_пакета"\] == prev\["срез_пакета"\]:$/    if False:/'
+    - 's/^    if not cut\["прицепов"\]:$/    if False:/'
     - 's/^        return refuse(ctx, admission.why, now)$/        raise RuntimeError(admission.why)/'
     - 's/hexdigest()\[:12\]/hexdigest()[:8]/'
     - 's/first, output = publish(ctx, package_head, notes, prev\["тег"\])/first, output = publish(ctx, package_head, None, prev["тег"])/'
@@ -3067,7 +3067,7 @@
     - 's/^        archive.log("готово", "-", "-", rel)$/        pass/'
     - 's/^        remove_extra(ready.removals, archive, project, kill_after, written)$/        pass/;s/^            write_journal_line(archive.fd, f"итог\\t-\\t-\\t{archive.actions}")$/&\n        remove_extra(ready.removals, archive, project, kill_after, written)/'
     - 's/^    while len(parts) > 1:$/    while parts:/'
-    - 's/verdict.body_after(removed),$/verdict.new_body,/'
+    - 's/verdict.body_after(removed).items() if p not in held}$/verdict.new_body.items() if p not in held}/'
     - 's/^        why = layout_manifest.disk_state(project, project_real, rel, row)$/        why = None/'
     - 's/^        if blob(final) != row:$/        if False:/'
     - 's/^    wanted = \[e.rel for e in overwrites\] + list(removals)$/    wanted = [e.rel for e in overwrites]/'
@@ -3079,10 +3079,10 @@
     - 's/^    lines += \[f"не снято: {rel} — {why}" for rel, why in sorted(removals.skipped.items())\]$/    pass/'
     # Ревью кода Ф-в R1-03, R1-06, R1-07 (D42–D44). Правила живут в модуле описи, дверь их
     # зовёт: мутации ломают ВЫЗОВ, мутации самого модуля — в блоке пробы модуля (M18–M21).
-    - 's/verdict.kept_after(ready.removals.skipped),$/verdict.new_kept,/'
+    - 's/^    kept = verdict.kept_after(ready.removals.skipped)$/    kept = dict(verdict.new_kept)/'
     - 's/lift_only=prior.parsed.deferred, ours=ours,$/lift_only=None, ours=ours,/'
     - 's/verdict.deferred_after())$/())/'
-    - 's/^    return manifest, verdict.summary_lines(removed - ready.removals.seeded, overwritten)$/    return manifest, verdict.summary_lines(removed - ready.removals.seeded, overwritten) + [f"ключ {LIMIT_KEY} не число: {verdict.percent}" for _ in "x" if verdict.percent and not verdict.percent.isdigit()]/'
+    - 's/^    lines = verdict.summary_lines(removed - ready.removals.seeded, overwritten)$/    lines = verdict.summary_lines(removed - ready.removals.seeded, overwritten) + [f"ключ {LIMIT_KEY} не число: {verdict.percent}" for _ in "x" if verdict.percent and not verdict.percent.isdigit()]/'
     # Ф-д, затравка по истории пакета (Task 12): по мутации на случай DS1–DS10 и на
     # ключевые правила (согласие, пометка перед «снят», blob диска Р8, порог, страж LOG_DIR).
     - 's/^    if not unknown:$/    if False:/'
@@ -8413,14 +8413,14 @@
     - 's@ gate.flake ok @ gate.flakeX ok @'
     - 's@\[ "${count:-0}" -ge 2 \]@[ "${count:-0}" -ge 99 ]@'
     - 's@timedelta(days=7)@timedelta(days=30)@'
-    - 's@ && \[\[ "|${GATES_NO_RECHECK:-}|" != \*"|$GATES_BASE|"\* \]\]; then$@; then@'
+    - 's@ && \[\[ "|${HARNESS_GATES_NO_RECHECK:-}|" != \*"|$GATES_BASE|"\* \]\]; then$@; then@'
     мутация_случай:
     - 'последовательно: счёт — зелёных 1, красных 1 (только настоящая), флейков 1'
     - 'последовательно: красная и соло названа «ПЛОХО · красная (код 3)» с выводом'
     - 'последовательно: событие gate.flake с именем проверки — одно, только у флейка'
     - 'второй флейк той же проверки за неделю — «флейк 2 раз за 7 дней — починить»'
     - 'флейк старше 7 дней и флейк другой проверки не в счёт — «1 раз»'
-    - 'GATES_NO_RECHECK: названная красная — без соло, флейк — с соло'
+    - 'HARNESS_GATES_NO_RECHECK: названная красная — без соло, флейк — с соло'
   scripts/test_train_flake_retry.py:
     # Флейк выбора поезда: имя в записи хода и в «замок 1»; повтор — у обёртки (test_gates_flake_recheck).
     механизм: scripts/judge-slice.sh
@@ -9299,6 +9299,25 @@
     мутация_случай:
     - 'после обычного прогона в журнале тревог «зелёное» по sentinel:start-red'
     - 'красное условие — «зелёного» по sentinel:start-red нет'
+  scripts/test_heartbeat_watch_failures.py:
+    # --по-падениям шлёт лишь новое падение, отказ двери не съедает его.
+    механизм: harness/demons/heartbeat-watch.sh
+    доказательство: python3 scripts/test_heartbeat_watch_failures.py
+    подмена: HEARTBEAT_WATCH_SH
+    мутация:
+    - 's@    --по-падениям|--failures-only) FAILURES_ONLY=1 ;;@    --по-падениям) FAILURES_ONLY=1 ;;@'
+    - 's@^       exit 2 ;;$@       ;;@'
+    - 's@    if \[ "$keys" = "$(cat "$FAILURES_SENT" 2>/dev/null || true)" \]; then@    if false; then@'
+    - 's@^        rm -f "$FAILURES_SENT"$@        :@'
+    - 's@        say "падений нет — молчу"@        say "падений нет — молчу"; return 0@'
+    - 's@    tg_deliver || { say "падения НЕ доставлены — прогон ПРОВАЛЕН"; return 1; }@    tg_deliver || true@'
+    мутация_случай:
+    - 'en·F1 падений нет: ничего не отправлено'
+    - 'F7·незнакомый флаг: отказ (rc≠0) без отправки'
+    - 'ru·F3 то же падение второй раз: не отправлено'
+    - 'ru·F5 то же падение после выздоровления: отправлено снова'
+    - 'ru·F1 падений нет: метка heartbeat-failures есть'
+    - 'F9·отказ двери: прогон красный'
   scripts/test_heartbeat_watch_alerts.py:
     # hr.stale-alerts-fix: dead:* вне таблицы гасятся, чужие ключи не трогаются (hb1 hb2).
     механизм: harness/demons/heartbeat-watch.sh
@@ -12478,7 +12497,7 @@
     - 's@^if \[ -n "\$failed" \]; then$@printf ''%s\\n'' "$KEY" > "$STATE"\n&@'
     - 's@python3 "\$ALERT" --key "\$ALERT_KEY"@true "$ALERT" --key "$ALERT_KEY"@'
     - 's@python3 "\$ALERT" --resolve "\$ALERT_KEY"@true "$ALERT" --resolve "$ALERT_KEY"@'
-    - 's@ || ! grep -qiF -- "\$want" <<< "\$answer"@@'
+    - 's@ \&\& grep -qiF -- "\$want" <<< "\$answer"; then named=1@; then named=1@'
     мутация_случай:
     - 'ключ пишется при не названной метке (Е2 красный)'
     - 'красный прогон молчит: сигнала нет (Е3 красный)'
@@ -13598,7 +13617,7 @@
     доказательство: python3 scripts/test_version_changelog_copy_names.py
     подмена: VERSION_UNDER_TEST
     мутация:
-    - 's@^    было = _судья_чистоты()\.обезличить_имена_копий(было, _паспорт())$@    pass@'
+    - 's@^    было = _судья_чистоты()\.обезличить_имена_копий(было, _паспорт(), пакет)$@    pass@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: имён копий сети в собранном журнале нет'
   # Судья чистоты: история одним проходом git grep на вид образца, ответ равен «проходу на образец».
@@ -14830,9 +14849,11 @@
     - 's/^    train_core "\$1" "\$2"; rc=\$?$/    rc=0; TRAIN_CORE=ok/'
     - 's/"\$imena" --всё "\$potolok"/"$imena" "" "$potolok"/'
     - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& runner_has_gates \&\& .*$//'
-    - 's/^        11) say .*return 2 ;;$/        11) ;;/'
+    - 's/^        \*) say "клиент runner вышел .*return 2 ;;$/        *) ;;/'
     - 's@\[0-9\]+/\[0-9\]+\$##@x##@'
     - 's/{ s += \$1; n++ }/{ s = $1; n++ }/'
+    - 's/^    local -x HARNESS_GATES_NO_RECHECK=\$TRAIN_NO_RECHECK$/    local HARNESS_GATES_NO_RECHECK=$TRAIN_NO_RECHECK/'
+    - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& train_known_reds .*$//'
     мутация_случай:
     - 'А3: с --всё — gates.sh получает --всё'
     - 'А2: карточки пересобраны под дерево, питон с -I'
@@ -14845,6 +14866,8 @@
     - 'Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется'
     - 'З: красных 1 (правленая), в карантине 1 — шард «очередь слияния 3/4»'
     - 'И: два итога — красных 1 (двери согласия), не последний итог 0'
+    - 'К1: красная прошлого хода — воротам «без соло» названа она'
+    - 'К1: вслух названо, кому соло не гоняется'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
     механизм: scripts/merge-queue.py
@@ -16706,6 +16729,19 @@
     - 'БОЛЬНОЙ (г): следы живой проверки под $LOG_DIR/живая-проверка — в ночной копии, отказов 0'
     - '(г): корень следов из LIVE_CHECK_TRACE_ROOT — в ночной копии он, а не $LOG_DIR/живая-проверка'
     - '(г): следов нет — отказов 0, журнал называет это словами'
+  # Реестр создателей артефактов диска: шаги 4 и 8б уборки читают маски и потолок из retention.yaml.
+  scripts/test_retention_creators.sh:
+    механизм: harness/demons/disk-cleanup.sh
+    доказательство: bash scripts/test_retention_creators.sh
+    подмена: HARNESS_DISK_CLEANUP
+    мутация:
+    - 's@^if \[ -z "$TAG_MASKS" \]; then$@if false; then@'
+    - 's@^LOST_CAP=.*@LOST_CAP=20@'
+    - 's@^if \[ -n "$DOOR_TAG_MASK" \] \&\& \[ -z "${STACK_KEEP_RELEASE_TAGS:-}" \]; then$@if false; then@'
+    мутация_случай:
+    - 'БОЛЬНОЙ И-1 (в): в реестре нет маски шага 4 — не снято ничего, реестр назван'
+    - 'БОЛЬНОЙ (г): шаг 8б сворачивает журнал потерь с потолком из реестра (7 МБ стенда)'
+    - 'БОЛЬНОЙ (в): теги :sha12 названы — их снимает дверь, а STACK_KEEP_RELEASE_TAGS пуст'
   # Проба восстановления заливает в psql только дамп PostgreSQL (restore-probe.sh).
   scripts/test_restore_probe_pick_dump.sh:
     механизм: scripts/restore-probe.sh
@@ -17310,7 +17346,7 @@
     доказательство: python3 scripts/test_merge_queue.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        env\["GATES_NO_RECHECK"\] = "|".join(n for n, v in known.items() if v\["красна"\])$@        env["GATES_NO_RECHECK"] = ""@'
+    - 's@^        env\["HARNESS_GATES_NO_RECHECK"\] = "|".join(n for n, v in known.items() if v\["красна"\])$@        env["HARNESS_GATES_NO_RECHECK"] = ""@'
     - 's@"красна": n in master_reds,@"красна": True,@'
     - 's@if v\["sha"\] == anchor and name not in stale})@if v["sha"] == anchor and True})@'
     - 's@^    for match in RED_LINE.finditer(output):$@    for match in ():@'
@@ -17758,7 +17794,7 @@
     мутация:
     - 's@^    return config.конфиг(config.путь_harness_conf()).get("EVOLUTION_ROLE") == "host"$@    return False@'
     - 's@ if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}$@}@'
-    - 's@"Своё — в слое копии: {places}."@"Своё — в слое."@'
+    - 's@ Все места слоя копии: {places}.@@'
     - 's@^        laid.add(layout_manifest.MANIFEST_NAME)$@        pass@'
     мутация_случай:
     - 'хозяин пишет как раньше: Write scripts/x.py — проходит'

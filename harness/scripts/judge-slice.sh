@@ -21,7 +21,7 @@ TRAIN_PREV_PROJECT="${TRAIN_PREV_PROJECT:-}" TRAIN_SLICE_PROJECT="${TRAIN_SLICE_
 TRAIN_SLICE_PACKAGE="${TRAIN_SLICE_PACKAGE:-}"
 TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES=""
 TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
-TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0 TRAIN_FLAKE_NAMES=""
+TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0 TRAIN_FLAKE_NAMES="" TRAIN_NO_RECHECK=""
 declare -p CLEANUP_DIRS > /dev/null 2>&1 || CLEANUP_DIRS=()
 declare -F say > /dev/null || say() { printf '%s\n' "$*"; }
 
@@ -82,13 +82,17 @@ PY
 # Повтор поезда не гоняет заново то, что зелёно в прошлых ходах того же выпуска и не задето сдвигом
 # (правила зачёта — train_journal.py reuse). Кладёт выбор МИНУС зачтённое в TRAIN_TO_RUN, число
 # зачтённых — в TRAIN_REUSED; без подстановки вывода: переменные нужны этой же оболочке.
+train_reuse_hours() { # $1=корень среза → часы повтор_зелёных_ч или пусто
+    python3 -I -c 'import sys, yaml
+v = (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("повтор_зелёных_ч")
+print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "")' \
+        "$1/$TRAIN_CONFIG" 2>/dev/null
+}
+
 train_reuse_green() { # $1=каталог скриптов среза $2=журнал ворот $3=выбор через |
     local root hours found credited
     root=$(dirname "$1"); TRAIN_REUSED=0 TRAIN_TO_RUN=$3
-    hours=$(python3 -I -c 'import sys, yaml
-v = (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("повтор_зелёных_ч")
-print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else "")' \
-        "$root/$TRAIN_CONFIG" 2>/dev/null)
+    hours=$(train_reuse_hours "$root")
     [ -n "$hours" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
         "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$3" 2>>"$2")
     [ -n "${found:-}" ] || return 0
@@ -98,19 +102,35 @@ print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v 
     TRAIN_TO_RUN=$(printf '%s' "$3" | tr '|' '\n' | grep -vxFf <(printf '%s' "$credited" | tr '|' '\n') | paste -sd'|' -)
 }
 
+# Красная и соло в прошлом ходе того же выпуска соло не повторяет: её соло на runner шло ~1000 с
+# после общего прогона и каждый ход называло ту же красную (21.12, «обновление 1/3, 2/3»).
+# Окно — тот же повтор_зелёных_ч, что у зачёта зелёных. Кладёт имена в TRAIN_NO_RECHECK.
+train_known_reds() { # $1=каталог скриптов среза $2=журнал ворот $3=имена через |
+    local hours
+    TRAIN_NO_RECHECK=""
+    hours=$(train_reuse_hours "$(dirname "$1")")
+    [ -n "$hours" ] || return 0
+    TRAIN_NO_RECHECK=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" known-reds "$(dirname "$2")/$TRAIN_JOURNAL" \
+        "$TRAIN_PREV_PROJECT" "$hours" "$3" 2>>"$2")
+    [ -z "$TRAIN_NO_RECHECK" ] || say "без соло: ${TRAIN_NO_RECHECK//|/, } — красны и соло в прошлом ходе того же выпуска"
+}
+
 # Выбор — проверки gates.sh, задетые диапазоном (select-checks.py --поезд). Дольше потолка —
 # «не дошли»: молчание ворот не читается успехом. Код ворот не судья: карантин гасит его для
 # старой поломки в дереве, а поезд везёт срез к копиям — красная в диапазоне стоит и в карантине.
 # $3 — ключ выбора: --поезд (срез, без «живого») или --живое (только оно, см. train_live).
 train_selection() { # $1=каталог скриптов $2=журнал ворот [$3=ключ выбора] → 0 зелёный, 1 красный, 2 не дошли
     local imena potolok
-    TRAIN_RED=0
+    TRAIN_RED=0 TRAIN_NO_RECHECK=""
     imena=$(python3 -I "$1/select-checks.py" --корень "$(dirname "$1")" "${3:---поезд}" --имена \
                     --диапазон "$TRAIN_PREV_PROJECT..$TRAIN_SLICE_PROJECT" 2>>"$2") || return 2
     TRAIN_SELECTED=$(printf '%s' "$imena" | tr '|' '\n' | grep -c .)
     TRAIN_SELECTED_NAMES=$(printf '%s' "$imena" | sed 's/|/, /g')
     [ -n "$imena" ] || return 0
     [ "${3:---поезд}" = --поезд ] && { train_reuse_green "$1" "$2" "$imena"; imena=$TRAIN_TO_RUN; [ -n "$imena" ] || return 0; }
+    [ "${3:---поезд}" = --поезд ] && train_known_reds "$1" "$2" "$imena"
+    # Среда, а не довод: её читают gates.sh здесь и клиент runner (белый список HARNESS_*).
+    local -x HARNESS_GATES_NO_RECHECK=$TRAIN_NO_RECHECK
     potolok=$(train_ceiling_sec "$(dirname "$1")/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
     [ "${3:---поезд}" = --поезд ] && runner_has_gates && { train_selection_on_runner "$1" "$2" "$imena" "$potolok"; return; }
     # --всё: тяжёлую пробу, названную во входы_проб, выбор берёт, а без флага gates.sh её не гонит.
@@ -142,7 +162,9 @@ print("|".join(n for n in names if n not in here))' "$1" "$2"
 }
 
 # Выбор среза поезда — на runner клиентом remote-run.py ворота (тот же, что у очереди). Недоступен (10) —
-# выбор здесь, вслух; предел (11) — «не дошли» без перегона здесь: он удвоил бы потолок.
+# выбор здесь, вслух; любой другой код — «не дошли» без перегона здесь: предел (11) удвоил бы потолок,
+# а убитый клиент (143 — красная 6г гасит ворота хода) — это отказ хода, не недоступный runner
+# (21.12: такой выбор шёл здесь 2 ч при load 11–16, поезд ждал его ради уже решённого отказа).
 train_selection_on_runner() { # $1=каталог скриптов $2=журнал $3=имена через | $4=потолок, с → 0/1/2
     local split here there out answer code stage_rc=0 here_rc=0 nachalo stages pkg=()
     split=$(runner_split_names "$(dirname "$1")/harness/config/runner.yaml" "$3") || return 2
@@ -162,10 +184,10 @@ print(json.dumps([{"имя": "выбор", "имена": sys.argv[1].split("|"),
 steps = [s for s in json.load(sys.stdin).get("ступени", []) if s.get("имя") == "выбор"]
 print(steps[0].get("код", 1) if steps else 1)')
            cat "$out/вывод-выбор.log" >> "$2" 2>/dev/null ;;
-        11) say "потолок runner вышел — выбор среза здесь не перегоняется"; return 2 ;;
-        *) say "$(grep -h 'runner недоступен' "$2" | tail -1)"
-           say "выбор среза — здесь"
-           judge_run_named "$1" "$2" "$3" --всё "$4"; return ;;
+        10) say "$(grep -h 'runner недоступен' "$2" | tail -1)"
+            say "выбор среза — здесь"
+            judge_run_named "$1" "$2" "$3" --всё "$4"; return ;;
+        *) say "клиент runner вышел с кодом $code — выбор среза здесь не перегоняется"; return 2 ;;
     esac
     if [ -n "$here" ]; then
         timeout --kill-after=30 "$4" bash "$1/gates.sh" --только "$here" --всё >> "$2" 2>&1 < /dev/null; here_rc=$?

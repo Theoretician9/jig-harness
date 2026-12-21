@@ -548,6 +548,7 @@ def fg_stand() -> None:
     global process_alive, wait_dead, read_pid, gates, forward, adapter, run_update, rolled_back
     global installed, calls_split, journal_text, has_total, plant_orphan, start_case, run_case
     global b_new_only, b_deploy_only, b_deploy_and_new, owner_edits_deploy, generator_stub
+    global owner_edits_unrecorded_deploy
     os.environ["HARNESS_VERSION_FILE"] = str(STAND / "версия-фг")
     stand_backup_dir(STAND_BACKUPS)
     if "stand" in globals():  # собран (или его беда записана) раньше в этом процессе
@@ -822,6 +823,16 @@ def fg_stand() -> None:
     def owner_edits_deploy() -> None:
         deploy = STAND_PROJECT / "scripts" / "deploy.sh"
         deploy.write_text(deploy.read_text(encoding="utf-8") + OWN_EDIT, encoding="utf-8")
+
+    def owner_edits_unrecorded_deploy() -> None:
+        """Свой X без строки описи: так прямой прогон перекрывает его, и откат обязан вернуть X.
+        Со строкой описи правку удерживает дверь (правка копии) — это судит U1х."""
+        owner_edits_deploy()
+        manifest = STAND_PROJECT / layout_manifest.MANIFEST_NAME
+        parsed = layout_manifest.parse_bytes(manifest.read_bytes())
+        if not isinstance(parsed, layout_manifest.Manifest) or not parsed.body.pop("scripts/deploy.sh", None):
+            raise StandBroken(f"в описи стенда нет строки scripts/deploy.sh: {parsed!r}"[:300])
+        manifest.write_text(layout_manifest.render(parsed), encoding="utf-8")
 
     def generator_stub(src: Path, mark: Path, flag: Path | None) -> None:
         """BUILD-SKILLS.py версии: пишет свой pid в метку и спит 120 с (при флаге)."""
@@ -3207,6 +3218,20 @@ def case_derived_builders() -> None:
         путь_плохо(f"R1-08: путь архива {архив_р} не дошёл до журнала обновления: "
                    f"напечатано {напечатано!r}")
 
+    # С3-A: дверь укладки удерживает правку копии строкой «удержан: <путь> (…)»
+    # (layout-door.py: held_lines) — без неё в журнале обновления не видно, какой
+    # файл не обновлён. Текст — тот, что дверь печатает сейчас.
+    удержан = "удержан: scripts/own.sh (правка копии, blob диска 1a2b3c4d ≠ описи 5e6f7a8b)"
+    напечатано = []
+    итог, _ = разложить_со_стендом(0, 0, [], stdout_раскладчика="\n".join([
+        "дверь укладки: перекрыто 0, новых 0, не тронуто 4, удержано 1", удержан,
+        шум[1]]) + "\n", напечатано=напечатано)
+    if итог == (True, []) and f"[обновление] {удержан}" in напечатано:
+        путь_ок("С3-A: «удержан: scripts/own.sh (правка копии…)» — в журнале обновления")
+    else:
+        путь_плохо(f"С3-A: строка «{удержан}» не дошла до журнала обновления: напечатано "
+                   f"{напечатано!r}, итог {итог!r}")
+
     # Ф-в, ревью кода R1-09 (решение смены ж): отказ «идёт другая раскладка» несёт
     # держателя замка до причины, которую update.py отдаёт владельцу. stderr — в той
     # форме, в какой раскладчик пишет его сейчас: держатель строкой ПОСЛЕ маркера.
@@ -4316,7 +4341,7 @@ def case_fg_u1() -> None:
     # deploy.sh во множестве) и «убраны» не из журнала (число 1 в тексте).
     def case_u1() -> list:
         start_case(b_deploy_and_new)
-        owner_edits_deploy()
+        owner_edits_unrecorded_deploy()
         before, _ = project_set()
         calls = []
         result, said = run_update(adapter(calls))
@@ -4340,6 +4365,25 @@ def case_fg_u1() -> None:
     run_case("U1 (1а) откат: множество = «до», свой X возвращён, new.sh в архиве отката", case_u1)
 
 
+def case_fg_u1_held() -> None:
+    fg_stand()
+    # ── U1х: правку копии прямой прогон удержал — откат её тоже не трогает ──
+    # Зелёным оставит: ничего из «откат кладёт A поверх удержанной правки» (краснеет
+    # deploy.sh во множестве: blob правки → blob A) и «удержанное посчитано возвращённым».
+    def case_u1_held() -> list:
+        start_case(b_deploy_and_new)
+        owner_edits_deploy()
+        before, _ = project_set()
+        result, said = run_update(adapter([]))
+        troubles = rolled_back(result) + same_set(before)
+        want = "Файлы новой версии убраны: 1. Свои файлы возвращены: 0."
+        if want not in said:
+            troubles.append(f"нет «{want}» в сказанном: {said[:240]!r}")
+        return troubles
+    run_case("U1х откат после удержания правки копии: множество = «до», удержанное не тронуто",
+             case_u1_held)
+
+
 def case_fg_u2() -> None:
     fg_stand()
     # ── U2 (1б): прямой прогон убит после 2-й записи — откат по журналу без итога ──
@@ -4347,7 +4391,7 @@ def case_fg_u2() -> None:
     # исключено: судится журнал прямого БЕЗ строки «итог».
     def case_u2() -> list:
         start_case(b_deploy_and_new)
-        owner_edits_deploy()
+        owner_edits_unrecorded_deploy()
         before, _ = project_set()
         calls = []
         result, _said = run_update(adapter(
@@ -4393,7 +4437,7 @@ def case_fg_u4() -> None:
     # 2) — это держит проба модуля count_new_version_files, не этот случай.
     def case_u4() -> list:
         start_case(b_deploy_and_new)
-        owner_edits_deploy()
+        owner_edits_unrecorded_deploy()
 
         def full_journal(kw):
             if not forward(kw) and kw.get("archive"):
@@ -5700,6 +5744,7 @@ CASES = [
     case_fd_uz8,
     case_crontab_systemd_rollback,
     case_put_output,
+    case_fg_u1_held,
 ]
 
 

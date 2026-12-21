@@ -907,7 +907,7 @@ def run_selection(where: Path, spans: list, env: dict, report: Report, project: 
 
 
 # Итог проверки на самом master — {имя: {"sha", "красна"}} в LOG_DIR. Красная на master
-# красна у любой ветки: соло-повтор её красной (gates_check.sh, GATES_NO_RECHECK) только
+# красна у любой ветки: соло-повтор её красной (gates_check.sh, HARNESS_GATES_NO_RECHECK) только
 # удваивает прогон. 21.11.2026 master был красен по 5 проверкам с 14:47, и каждая подача
 # гнала общий прогон и соло каждой — выбор_с 3286 с на подачу.
 def master_memory_file(ctx: Context) -> Path:
@@ -954,7 +954,7 @@ def learn_master(ctx: Context, where: Path, env: dict, report: Report, known: di
         git(where, "read-tree", "--reset", "-u", "master")
         output, rest = master_on_runner(ctx, where, env, unknown)
         if rest:
-            output += run_in_slot(where, rest, {**env, "GATES_NO_RECHECK": "|".join(rest),
+            output += run_in_slot(where, rest, {**env, "HARNESS_GATES_NO_RECHECK": "|".join(rest),
                                                 "HARNESS_GATE_RANGE": "master..master"}, ctx.project,
                                   lambda: beat(ctx), package=ctx.slot_package)[1]
         master_reds, unrun = red_names(output), unrun_names(output)
@@ -1414,7 +1414,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
             raise Stop(3, f"ворота не запущены: ветка не развёрнута во временном дереве: "
                           f"{checkout.stderr.strip()}")
         judge_traces(ctx, where, base, tip, report)
-        env["GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
+        env["HARNESS_GATES_NO_RECHECK"] = "|".join(n for n, v in known.items() if v["красна"])
         judge_in_tree(ctx, where, env, base, tip, same, spans or [f"{base}..{tip}"], report, known, shadow)
     finally:
         if shadow:

@@ -637,17 +637,26 @@ def master_gates_cut(ctx: Context, prev: dict | None, window: list[str]) -> dict
     return {"срез_проекта": row["sha_проекта"], "срез_пакета": row["sha_пакета"], "ts": row.get("ts")} if row else None
 
 
+def shipped(ctx: Context, prev: dict, package_sha: str) -> bool:
+    """Коммит пакета уже уехал: метка очереди называет коммит проекта из выпущенного среза. Выпуск
+    берёт проект master (red_fixed), а пакет — со среза хода: 21.12 v0.23.3 выпустил проект
+    6f109ec, а его коммит пакета остался прицепом, и два хода звали publish.sh на выпущенном."""
+    project_sha = labeled_project(ctx, package_sha)
+    return bool(project_sha) and train_journal.is_ancestor(ctx.project, project_sha, prev["срез_проекта"])
+
+
 def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
-    """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета: его
-    везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара — та,
+    """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета, ещё не
+    уехавший с выпущенным проектом (shipped): его везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара — та,
     что судил постоянный прогон (master_gates_cut), иначе: пакет — последний прицеп окна, проект — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
     HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
     publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
     since = prev["срез_пакета"] if prev else ""
-    cars = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
+    after = git(ctx.package, "rev-list", "--reverse", f"{since}..{head['срез_пакета']}").split() if since else []
+    cars = [sha for sha in after if not shipped(ctx, prev, sha)]
     window = cars[:ctx.per_turn] if bounded else cars
-    cut = {"прицепов": len(cars), "без_метки": False}
+    cut = {"прицепов": len(cars), "уехало": len(after) - len(cars), "без_метки": False}
     if found := master_gates_cut(ctx, prev, window):
         pair = {"срез_проекта": found["срез_проекта"], "срез_пакета": found["срез_пакета"]}
         return pair, {**cut, **pair, "строка_постоянного_прогона": found["ts"]}
@@ -774,10 +783,14 @@ def depart(ctx: Context) -> int:
         return 0
     if prev is None:
         return refuse(ctx, "прошлого выпуска нет — первая публикация: publish.sh --первая", now)
-    if now["срез_пакета"] == prev["срез_пакета"]:
-        # Нечего везти — тишина; слово перезапуска гасится записью хода.
+    if not cut["прицепов"]:
+        # Нечего везти — тишина владельцу; слово перезапуска гасится записью хода, уехавшие
+        # коммиты пакета — пропуском: иначе журнал молчит, почему сдвинутый HEAD не повезён.
         if restart is not None:
             record(ctx, "train.day", {"прошлый_тег": prev["тег"], "состояние": 1, "решение": "нечего везти", **now})
+        elif cut["уехало"]:
+            record(ctx, "train.skip", {"причина": "нечего везти: прицепы уехали с выпуском",
+                                       "прошлый_тег": prev["тег"], "уехало": cut["уехало"], **now})
         return 0
     overloaded, alarm = overload(ctx, cut["прицепов"])
     if restart is None and not red and not overloaded and not filled(ctx):
@@ -968,7 +981,7 @@ def dry(ctx: Context) -> int:
         print(f"решение: не ехать — {why}")
     elif prev is None:
         print("решение: не ехать — прошлого выпуска нет")
-    elif package_head == prev["срез_пакета"]:
+    elif not carried(ctx, prev, bounded=True)[1]["прицепов"]:
         print("решение: нечего везти")
     else:
         print("решение: ехать")

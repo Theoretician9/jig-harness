@@ -3,12 +3,14 @@
 """Проба сторожа файлов харнеса у копии (scripts/hooks/harness_files_guard.py).
 
 Стенд (свой mktemp) — проект с описью раскладки .layout-manifest: scripts/x.py,
-scripts/hooks/h.py и harness/self/instance.yaml в описи; слой копии — настоящий
+scripts/hooks/h.py, harness/self/instance.yaml и harness/self/core.json в описи; слой копии — настоящий
 harness/config/copy-layer.yaml, положенный в стенд. Конфиг установки — свой файл
 через HARNESS_CONF; ключ EVOLUTION_ROLE из окружения снят.
 
   копия (EVOLUTION_ROLE=copy): Write scripts/x.py — отказ, в тексте три двери
-    (только для чтения; находка строителю в HarnessEvolution; слой копии);
+    (только для чтения; находка строителю в HarnessEvolution; слой копии — сперва
+    ближайшее место: место слоя в том же каталоге, иначе новый файл рядом вне описи;
+    правка самого файла уходит строителю патчем, раскладка её удерживает);
     Bash: sed -i, перенаправление, cp, mv, python write_text в файл описи — отказ;
     память/, STATE.md, .tasks/, instance.yaml (в описи, но в слое), новый файл
     вне описи, журнал вне проекта, чтение файла харнеса — проходят.
@@ -45,7 +47,7 @@ import layout_manifest  # noqa: E402
 STAND = Path(tempfile.mkdtemp(prefix="harness-files-guard-"))
 atexit.register(shutil.rmtree, STAND, ignore_errors=True)
 ROOT = STAND / "proj"
-LAID = ["scripts/x.py", "scripts/hooks/h.py", "harness/self/instance.yaml"]
+LAID = ["scripts/x.py", "scripts/hooks/h.py", "harness/self/instance.yaml", "harness/self/core.json"]
 for rel in LAID + ["память/MEMORY.md", "STATE.md"]:
     (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
     (ROOT / rel).write_text("x\n", encoding="utf-8")
@@ -62,7 +64,9 @@ LAYER_PLACES = [p["место"] for p in yaml.safe_load(LAYER.read_text(encoding
 DOOR_WORDS = ["только для чтения", "HarnessEvolution", "находки/<сервер>/<ГГГГ-ММ-ДД>-<суть>.md",
               "python3 scripts/evolution-net.py --находка <файл>",
               "python3 scripts/evolution-net.py --отправить <sha>", "README",
-              "слое копии"] + LAYER_PLACES
+              "это файл харнеса", "Своё — в слой: новый файл вне описи: scripts/<своё>.py",
+              "строителю патчем", "раскладка её удержит"] + LAYER_PLACES
+INSTANCE_PLACE = next(p for p in LAYER_PLACES if p.startswith("harness/self/instance.yaml"))
 
 checked = failed = 0
 
@@ -112,6 +116,8 @@ def passed(name: str, payload: dict, role: str = "copy") -> None:
 
 print("копия: файлы описи только для чтения")
 denied("Write scripts/x.py, текст трёх дверей", write("scripts/x.py"), DOOR_WORDS)
+denied("Write harness/self/core.json: ближайшее место слоя — рядом в harness/self/",
+       write("harness/self/core.json"), ["это файл харнеса", f"Своё — в слой: {INSTANCE_PLACE}"])
 denied("Edit scripts/hooks/h.py", tool("Edit", file_path=str(ROOT / "scripts/hooks/h.py"),
                                        old_string="x", new_string="y"))
 denied("Bash sed -i scripts/x.py", bash("sed -i 's/x/y/' scripts/x.py"))

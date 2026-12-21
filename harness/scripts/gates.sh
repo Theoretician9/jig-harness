@@ -631,6 +631,7 @@ done
 # Сверка двусторонняя — механизм без описания и описание без механизма красные.
 проверка "обновление"     python3 scripts/test_update.py
 проверка "обновление: пара файлов" python3 scripts/test_update_kept_file_pair.py
+проверка "обновление: патч правок копии" python3 scripts/test_copy_edit_patch.py
 проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py
 проверка "обновление: коммит укладки" python3 scripts/test_update_layout_commit.py
 проверка "обновление: коммит укладки без имени git" python3 scripts/test_layout_commit_identity.py
@@ -663,6 +664,7 @@ done
 проверка "дубли в карте"  python3 scripts/test_weed_duplicates.py
 проверка "донос тревог sentinel" python3 scripts/test_sentinel_drain.py
 проверка "сторож меток: стенд" python3 scripts/test_heartbeat_watch_alerts.py
+проверка "сторож меток: только падения" python3 scripts/test_heartbeat_watch_failures.py
 проверка "писатель карты lib" python3 scripts/test_cards_lib.py
 # Писатель карты коммитит свои карточки сам: незакоммиченная карта в основном дереве
 # отказывала очереди слияния у всех помощников (код 4).
@@ -735,6 +737,7 @@ done
 проверка "журнал выпусков без имён копий" python3 scripts/test_version_changelog_copy_names.py
 проверка "сборщик: имя копии целым словом" python3 scripts/test_build_public_copy_names_word.py
 проверка "чистота: история одним проходом" python3 scripts/test_public_clean_history_one_pass.py
+проверка "чистота: без конфига git и локали машины" python3 scripts/test_public_clean_host_git.py
 проверка "карточки в коммите" python3 scripts/test_commit_map_ids.py
 проверка "каталог следов из данных" python3 scripts/test_live_check_trace_dir.py
 # Пробы, которых не звал никто: «население кода» 14.11.2026 — 8 без вызывающего
@@ -1087,6 +1090,8 @@ if [ "${1:-}" = "--всё" ]; then
     # backup.sh --базы-в, umask 077, ротация перед-выкатом; проба восстановления
     # заливает в psql только дамп PostgreSQL.
     проверка "дампы баз и права копий" bash scripts/test_backup_dumps_into.sh
+    # Создатель артефакта диска и его уборщик — одна маска из retention.yaml.
+    проверка "реестр создателей артефактов диска" bash scripts/test_retention_creators.sh
     проверка "проба восстановления берёт дамп PostgreSQL" bash scripts/test_restore_probe_pick_dump.sh
     # База продукта в ночной копии при пустом BACKUP_DBS, двоичный дамп -Fc;
     # проба восстановления судит строки, а не таблицы.

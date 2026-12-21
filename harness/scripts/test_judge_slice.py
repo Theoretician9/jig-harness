@@ -26,7 +26,10 @@ test_merge_queue.py), HARNESS_PUBLISH (publish.sh).
 """
 from __future__ import annotations
 
+import datetime as dt
+import fnmatch
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -42,6 +45,10 @@ SAMPLE_CONF = ROOT / "harness/config/harness.conf"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import config  # noqa: E402
+import yaml  # noqa: E402
+
+# Журнал хода поезда — рядом с журналом ворот (judge-slice.sh: TRAIN_JOURNAL).
+TRAIN_JOURNAL_NAME = "release-train.jsonl"
 
 
 def load(name: str, path: Path):
@@ -79,6 +86,7 @@ def write(path: Path, text: str) -> None:
 STAND_GATES = r'''#!/usr/bin/env bash
 echo "gates $*" >> "$D/звали"
 echo "среда PROJECT_DIR=${PROJECT_DIR:-} HARNESS_STARTER=${HARNESS_STARTER:-}" >> "$D/звали"
+echo "без_соло=${HARNESS_GATES_NO_RECHECK:-}" >> "$D/звали"
 ONLY="${2:-}"; GREEN=0; RED=0
 cd "$(dirname "$0")/.." || exit 2
 проверка() {
@@ -358,11 +366,12 @@ def case_e_sample_key() -> None:
 # ── поезд на runner: тот же клиент remote-run.py `ворота`, что у очереди (RUNNER_KINDS ∋ ворота) ──
 # Поддельный клиент лежит рядом с КОПИЕЙ судьи (SCRIPTS_REAL — каталог судьи): код — из файла
 # «runner-код» двора, вывод ступени «выбор» — в --итог-в, красная — файл «runner-красная».
-FAKE_CLIENT = r"""import json, pathlib, sys
+FAKE_CLIENT = r"""import json, os, pathlib, sys
 d = pathlib.Path(%r)
 a = sys.argv[1:]
 with (d / "звали").open("a", encoding="utf-8") as f:
     f.write("runner " + " ".join(a) + "\n")
+    f.write("runner-без-соло=" + os.environ.get("HARNESS_GATES_NO_RECHECK", "") + "\n")
 rc = int((d / "runner-код").read_text()) if (d / "runner-код").exists() else 0
 if rc == 10:
     print("runner недоступен: проба — прогон локально", file=sys.stderr); sys.exit(10)
@@ -438,6 +447,11 @@ def case_g_train_on_runner(tmp: Path) -> None:
     code, out, called = run_runner_judge(base, judge, "ворота", 11, *log(4), *args)
     check("Ж4: потолок runner (11) — «не дошли» (код 2), здесь не перегоняется", (2, []), (code, gates(called)))
 
+    # 21.12 16:54: красная 6г гасила ворота поезда и убила клиента runner (код 143) — судья прочёл это
+    # «runner недоступен» и гнал выбор ЗДЕСЬ 2 ч под нагрузкой 11–16. Здесь — только по коду 10.
+    code, out, called = run_runner_judge(base, judge, "ворота", 143, *log(7), *args)
+    check("Ж7: клиент runner убит (143) — «не дошли» (код 2), выбор здесь не гонится", (2, []), (code, gates(called)))
+
     code, out, called = run_runner_judge(base, judge, "мутации пробы", 0, *log(5), *args)
     check("Ж5: без «ворота» в RUNNER_KINDS — клиент не зовётся, выбор здесь", ([], ["gates --только правленая --всё"]),
           (runner(called), gates(called)))
@@ -506,9 +520,60 @@ def case_j_ceiling_signal(tmp: Path) -> None:
     check("Ж5: без ключа потолок обрывает — код 2", 2, code)
 
 
+def red_turn_row(base: Path, prev: str, name: str) -> None:
+    """Прошлый ход поезда того же прошлого выпуска: выбор красный, «name» красна и соло."""
+    gates_log = base / "лог/release-train-gates-прошлый.log"
+    write(gates_log, f"  ПЛОХО · {name} (код 1) — красная и соло\n=== итог: зелёных 0, красных 1 ===\n")
+    row = {"v": 1, "ts": dt.datetime.now(dt.timezone.utc).isoformat(), "src": "scripts/publish.sh",
+           "event": "train.step", "outcome": "refused",
+           "data": {"состояние": "красный выбор", "ворота": "красный выбор", "прошлый_sha_проекта": prev,
+                    "срез_проекта": "a" * 40, "журнал_ворот": str(gates_log), "красные": name}}
+    write(base / "лог" / TRAIN_JOURNAL_NAME, json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def case_k_known_red_no_solo(tmp: Path) -> None:
+    # 21.12: «обновление 1/3, 2/3» красны в каждом ходе поезда, и каждый ход после общего прогона
+    # (~1780 с) гнал их соло ещё ~1010 с — 4 хода за день, ~70 мин хода на уже названную красную.
+    # Поломка: судья не передаёт воротам красные прошлого хода (соло снова), берёт ход другого
+    # прошлого выпуска, имя среды не едет на runner (белый список runner.yaml — HARNESS_*) или
+    # меняет паспорт задания (счёт пар тени).
+    print("К) красная прошлого хода того же выпуска — без соло, здесь и на runner")
+    base = tmp / "К"
+    proj, view, prev, cut = train_stand(base)
+    write(proj / "harness/config/release-train.yaml",
+          'ядро:\n  - имя: секреты по диапазону\n    команда: "bash scripts/core.sh {прошлый}..{срез}"\n'
+          'ядро_потолок_мин: 1\nвыбор: { потолок_мин: 2 }\nповтор_зелёных_ч: 24\n')
+    args = ("--дерево", str(proj), "--пакет", str(view), "--диапазон", f"{prev}..{cut}")
+
+    code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-0.log"))
+    check("К0: прошлого хода нет — соло у всех (переменная пуста)", True, "без_соло=" in called)
+
+    red_turn_row(base, prev, "правленая")
+    code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-1.log"))
+    check("К1: красная прошлого хода — воротам «без соло» названа она", True, "без_соло=правленая" in called)
+    check("К1: вслух названо, кому соло не гоняется", True, "без соло: правленая" in out)
+
+    red_turn_row(base, "b" * 40, "правленая")
+    code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-2.log"))
+    check("К2: красная хода ДРУГОГО прошлого выпуска не в счёт", True, "без_соло=" in called)
+
+    red_turn_row(base, prev, "правленая")
+    judge = runner_judge(base)
+    (judge.parent / "lib").symlink_to(SCRIPTS / "lib")
+    code, out, called = run_runner_judge(base, judge, "ворота", 0, "--журнал", str(base / "лог/ворота-3.log"), *args)
+    check("К3: на runner — клиент получает ту же переменную", True, "runner-без-соло=правленая" in called)
+
+    rules = yaml.safe_load((ROOT / "harness/config/runner.yaml").read_text(encoding="utf-8"))["среда"]
+    check("К4: имя проходит белый список среды runner.yaml и не в запрете", True,
+          "HARNESS_GATES_NO_RECHECK" not in rules["запрет"]
+          and any(fnmatch.fnmatchcase("HARNESS_GATES_NO_RECHECK", p) for p in rules["шаблоны"]))
+    check("К4: имя — ключ предмета (паспорт задания от него не меняется)", True,
+          "HARNESS_GATES_NO_RECHECK" in rules["предмета"])
+
 CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
-             case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals)
+             case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals,
+             case_k_known_red_no_solo)
 
 
 def main() -> int:
