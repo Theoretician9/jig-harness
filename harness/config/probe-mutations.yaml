@@ -8780,6 +8780,22 @@
     - 'пустой PRODUCT_REPO при заданной сборке выходит нулём — код выхода 1, отказ называет ключ'
     - 'признак продукта снова compose в PROJECT_DIR — ключи пусты, а выкат не говорит «продукта нет»'
     - 'предупреждение о продукте внутри PROJECT_DIR снято — план молчит'
+  # Ограда боевой двери и общий стенд проб (С6-A). Хакатон: в работе мутации не гонялись —
+  # их гоняет ночь (карточка долга С6).
+  scripts/test_probe_stand.sh:
+    механизм: [scripts/lib/config.sh, scripts/deploy.sh, scripts/lib/probe_stand.sh, scripts/heavy-slot.sh]
+    доказательство: bash scripts/test_probe_stand.sh
+    подмена: из-копии
+    мутация:
+    - 's@= "\${HARNESS_DOOR_STAND_HOME:-}" \] && return 0@= "${HARNESS_DOOR_STAND_HOME:-}" ] || [ -n "${LOG_DIR:-}" ] \&\& return 0@'
+    - 's@^konf_dver_ograda$@@;s@^mkdir -p "\$LOG_DIR" "\$LOG_DIR/locks"$@&\nkonf_dver_ograda@'
+    - 's@^    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1$@    :@'
+    - 's@^export HARNESS_PROBE_RUN="\${HARNESS_PROBE_RUN:-heavy-slot}"$@:@'
+    мутация_случай:
+    - 'A1 код 3 — ограда судит LOG_DIR, а не корень паспорта'
+    - 'A4 ограда до первой записи — зов стоит после mkdir LOG_DIR'
+    - 'A5 git --global не видит ~/.gitconfig машины — stand_init без GIT_CONFIG_GLOBAL'
+    - 'A7 heavy-slot.sh -- env: метка есть — метки нет в heavy-slot.sh'
   scripts/./test_deploy_product.sh:
     механизм: scripts/deploy.sh
     доказательство: bash scripts/./test_deploy_product.sh

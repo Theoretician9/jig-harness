@@ -64,6 +64,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # указывал бы в дерево продукта, и перезапуск под sg звал бы несуществующий файл.
 # shellcheck disable=SC2034  # читает ensure_docker из lib/door_stages.sh
 DEPLOY_SELF="$(readlink -f "$0")"
+konf_dver_ograda
 DEPLOY_LOG="$LOG_DIR/deploy.log"
 mkdir -p "$LOG_DIR" "$LOG_DIR/locks"
 

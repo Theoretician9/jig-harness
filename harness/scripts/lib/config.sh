@@ -75,6 +75,19 @@ konf_dveri_puti() {  # $1 = файл двери; ставит INSTALL_CONF, HARN
     INSTALL_CONF="$koren/install.conf"; HARNESS_INSTALL_CONF="$INSTALL_CONF"; HARNESS_CONF="$koren/harness.conf"
 }
 
+# Ограда двери, которая пишет общее машины (deploy.log, замок дерева): под меткой проб
+# (HARNESS_PROBE_RUN — её ставят gates.sh, heavy-slot.sh и stand_init) паспорт обязан быть
+# паспортом стенда. Пробы копий звали живой deploy.sh и писали в боевой журнал (находка
+# sample-11 15.12). Судится корень паспорта, выбранный konf_dveri_puti, а не LOG_DIR
+# окружения: окружение дверь не читает. Звать ДО первой записи в LOG_DIR.
+konf_dver_ograda() {
+    [ -n "${HARNESS_PROBE_RUN:-}" ] || return 0
+    [ "$KONF_DVERI_KOREN" = "${HARNESS_DOOR_STAND_HOME:-}" ] && return 0
+    echo "$(basename "${BASH_SOURCE[1]}"): проба зовёт боевую дверь (паспорт $KONF_DVERI_KOREN," \
+         "метка HARNESS_PROBE_RUN) — отказ; стенд — scripts/lib/probe_stand.sh" >&2
+    exit 3
+}
+
 # Ключи двери — ТОЛЬКО из паспорта: окружение не перекрывает ни один. После законного «Да»
 # дверь иначе исполнила бы чужой DB_ADMIN_EXEC и положила дамп и след в чужие каталоги.
 # Поэтому каждый ключ, который дверь берёт умолчанием `X="${X:-…}"`, передаётся аргументом —

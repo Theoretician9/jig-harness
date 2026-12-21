@@ -9,14 +9,12 @@
 # есть ли продукт. Защиту копии сети 10.11 («продукт объявлен, сборки нет — отказ, а
 # не нуль») граница не ослабляет — её держит случай 3.
 #
-# Стенд свой: паспорт, харнес и продукт в tmp, подставной docker. Ворота —
-# заглушка, которая открывает всегда и пишет, как её звали: проба судит
-# границу, а не кнопку, и отказ по границе обязан стоять ДО ворот. Боевой
-# паспорт машины не читается: дверь идёт копией вне PROJECT_DIR машины,
-# паспорт ей называет HARNESS_DOOR_STAND_HOME. Механизм — deploy.sh и
-# lib/door_*.sh рядом с пробой (мутации — из копии дерева).
+# Стенд — общий (lib/probe_stand.sh): паспорт, харнес и продукт в tmp, копия
+# двери вне PROJECT_DIR машины, подставной docker. Ворота — заглушка, которая
+# открывает всегда и пишет, как её звали: проба судит границу, а не кнопку, и
+# отказ по границе обязан стоять ДО ворот. Механизм — deploy.sh и lib/door_*.sh
+# рядом с пробой (мутации — из копии дерева).
 set -uo pipefail
-export LC_ALL=C.UTF-8
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 paths=0
@@ -29,24 +27,18 @@ itog() {  # $1=ждём $2=вышло $3=имя
 }
 has() { printf '%s' "$1" | grep -qF -- "$2" && echo да || echo нет; }
 
-STAND=$(mktemp -d -t proba-deploy-boundary-XXXXXX)
+# shellcheck disable=SC1091
+. "$HERE/lib/probe_stand.sh"
+stand_init "$(mktemp -d -t proba-deploy-boundary-XXXXXX)" || exit 1
+STAND="$PROBE_STAND"
 trap 'rm -rf "$STAND"' EXIT
+printf 'AUTONOMY="semi"\n' >> "$STAND/install.conf"
 
-HARNESS="$STAND/harnes"
+HARNESS="$STAND/project"
 PRODUCT="$STAND/produkt"
 FAKEBIN="$STAND/bin"
 COPY="$STAND/scripts"
-mkdir -p "$HARNESS" "$PRODUCT" "$FAKEBIN" "$STAND/zhurnal" "$STAND/sekrety" "$COPY"
-cat > "$STAND/install.conf" <<CONF
-PROJECT_NAME="proba"
-PROJECT_DIR="$HARNESS"
-LOG_DIR="$STAND/zhurnal"
-SECRETS_DIR="$STAND/sekrety"
-TMUX_SESSION="net-takoj"
-AGENT_START_CMD="true"
-AUTONOMY="semi"
-HEARTBEAT_DIR="$STAND/zhurnal/hb"
-CONF
+mkdir -p "$PRODUCT"
 
 # compose лежит в харнесе ЗАКОММИЧЕННЫМ: признак Г2 виден, а дерево харнеса чистое —
 # иначе случай 2 отказывал бы «незакоммиченным» раньше тега и судил бы не границу.
@@ -54,8 +46,8 @@ printf 'services: {}\n' > "$HARNESS/docker-compose.yml"
 for repo in "$HARNESS" "$PRODUCT"; do
     printf 'стенд\n' > "$repo/README"
     git -C "$repo" init -q
-    git -C "$repo" -c user.email="proba@stend" -c user.name="проба" add -A
-    git -C "$repo" -c user.email="proba@stend" -c user.name="проба" commit -qm "стенд"
+    git -C "$repo" add -A
+    git -C "$repo" commit -qm "стенд"
 done
 
 cat > "$FAKEBIN/docker" <<'SH'
@@ -64,8 +56,7 @@ exit 0
 SH
 chmod +x "$FAKEBIN/docker"
 
-cp "$HERE/deploy.sh" "$HERE/check-secrets.sh" "$COPY/"
-cp -r "$HERE/lib" "$COPY/"
+stand_copy_door "$HERE/deploy.sh" "$HERE/check-secrets.sh"
 cat > "$COPY/deploy_guard.py" <<'PY'
 # Ворота-заглушка пробы границы: открывают всегда и пишут, как их звали.
 import os, sys
@@ -81,10 +72,7 @@ VYVOD=""
 RC=0
 run_deploy() {  # $@ — ключи deploy.sh
     : > "$STAND/gate-argv"; : > "$STAND/poryadok"
-    VYVOD=$(PATH="$FAKEBIN:$PATH" PROBA_GATE_ARGV="$STAND/gate-argv" HARNESS_DOOR_STAND_HOME="$STAND" \
-            HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
-            HARNESS_LOG_DIR="$STAND/zhurnal" \
-            timeout 120 bash "$COPY/deploy.sh" "$@" 2>&1)
+    VYVOD=$(PROBA_GATE_ARGV="$STAND/gate-argv" timeout 120 bash "$COPY/deploy.sh" "$@" 2>&1)
     RC=$?
     printf '%s\n' "$VYVOD" | sed 's/^/      /' | tail -4
 }
@@ -153,8 +141,8 @@ VNUTRI="$HARNESS/vnutri-produkta"
 mkdir -p "$VNUTRI"
 printf 'продукт\n' > "$VNUTRI/README"
 git -C "$VNUTRI" init -q
-git -C "$VNUTRI" -c user.email="proba@stend" -c user.name="проба" add -A
-git -C "$VNUTRI" -c user.email="proba@stend" -c user.name="проба" commit -qm "стенд"
+git -C "$VNUTRI" add -A
+git -C "$VNUTRI" commit -qm "стенд"
 conf "PRODUCT_DIR=\"proba\"
 PRODUCT_REPO=\"$VNUTRI\"
 STACK_BUILD_CMD=\"echo sborka >> $STAND/poryadok\""
