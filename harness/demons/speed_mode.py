@@ -410,6 +410,34 @@ def recent_commit_cards(now: float) -> set:
     return set(dev_map_ids(done.stdout))
 
 
+def code_commits(project: str, *revisions: str) -> dict:
+    """id карточки → её коммиты кода; ключ — время автора и заголовок: перенос очереди меняет sha, не их."""
+    done = subprocess.run(["git", "-C", project, "log", "--format=%x1e%at %s%x1f%B", *revisions, "--", ".",
+                           *(f":(exclude){p}" for p in DATA_PATHS)], capture_output=True, text=True, timeout=60)
+    if done.returncode != 0:
+        raise MeasureError(f"git log слитого: {done.stderr.strip()[-200:]}")
+    found = {}
+    for row in done.stdout.split("\x1e")[1:]:
+        key, body = row.split("\x1f", 1)
+        for task_id in dev_map_ids(body):
+            found.setdefault(task_id, set()).add(key)
+    return found
+
+
+def merged_idle_cards(cards: list, busy: set) -> set:
+    """id wip, чей код слит в master, а идущей работы не видно: ни помощника (busy), ни неслитого
+    коммита в ветках, ни открытого пункта чек-листа. Слитость не значит «сделано» — часть могла
+    остаться только в прозе, поэтому такая карточка не занимает места, но остаётся к взятию."""
+    idle = {card.get("id") for _, card in cards if card.get("status") == "wip"
+            and all(item.get("done") for item in card.get("checklist") or [])} - busy
+    project = config.конфиг().get("PROJECT_DIR") or str(ROOT)
+    if not idle or not (Path(project) / ".git").exists():
+        return set()
+    merged = code_commits(project, "master")
+    unmerged = code_commits(project, "--branches", "--not", "master")
+    return {i for i in idle & set(merged) if unmerged.get(i, set()) <= merged[i]}
+
+
 def umbrella_cards(cards: list) -> set:
     """id зонтиков: у карточки есть открытые дети — карточки, чья spec лежит в .tasks/<её id>/.
     Работу ведут дети; зонтик места не занимает и в работу не предлагается.
@@ -463,7 +491,7 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     # В работе — то, что ведёт живой помощник: статус wip без помощника — брошенная карточка,
     # и счёт по статусам при 3 живых велел смене при ультра не брать новых.
     work = sorted(launched)
-    # Начатые — все wip активной линии: с помощником или брошенные. Новое берут, только пока их мало.
+    # Начатые — wip активной линии: с помощником или брошенные недоделанными. Новое берут, только пока их мало.
     # Поданное, заявленное или закоммиченное сменой, поздняя фаза плана и зонтик (работу ведут
     # дети) — не свободная работа: их не предлагают. Ждущее ответа места не занимает.
     queue = load_script("work_queue", "work-queue.py")
@@ -482,6 +510,7 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
             "take": [], "broken": [], "deps": 0, "spec_limit": False}
     if not want_ready:
         return snap
+    snap["started"] = sorted(set(started) - merged_idle_cards(cards, launched))
     ready, snap["broken"], snap["deps"] = run_work_queue()
     bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
     take = [i for i in ready if i not in umbrellas

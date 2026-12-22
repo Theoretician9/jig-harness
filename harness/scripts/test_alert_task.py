@@ -43,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -51,6 +52,7 @@ HERE = Path(__file__).resolve().parent            # scripts/ (harness/scripts/ i
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_run  # noqa: E402
 
 WRITER = Path(os.environ.get("HARNESS_ALERT_TASK") or HERE / "alert-task.py")
 CARDS_DIR = Path(os.environ.get("HARNESS_CARDS_LIB") or HERE / "lib")
@@ -1779,6 +1781,7 @@ class SendersStand:
 
     def __init__(self, base: Path):
         self.base = base
+        self.git = partial(git_run, base)
         (base / "scripts").mkdir(parents=True)
         (base / "harness" / "demons").mkdir(parents=True)
         (base / "harness" / "config").mkdir(parents=True)
@@ -1787,6 +1790,8 @@ class SendersStand:
         shutil.copy(SENDERS_GATE, base / "scripts" / "check-owner-senders.py")
         # Четвёртый вопрос гейта сверяет виды зовов со списком видов канала.
         shutil.copy(config_file("channel-kinds.yaml"), base / "harness" / "config" / "channel-kinds.yaml")
+        # Реестр отправителей гейт читает через слой копии: без паспорта слоя он падает.
+        shutil.copy(config_file("copy-layer.yaml"), base / "harness" / "config" / "copy-layer.yaml")
         # Гейт судит и не добавленное в git: инструмент стенда — не предмет суда.
         self.write(".gitignore", "scripts/lib/\nscripts/check-owner-senders.py\n")
         door = (f'#!/usr/bin/env bash\n# дверь tg_send.sh стенда\ncurl "{BOT_API}"\n'
@@ -1801,9 +1806,6 @@ class SendersStand:
         self.git("config", "user.name", "proba")
         self.track()
         self.git("commit", "-qm", "стенд")
-
-    def git(self, *args: str) -> None:
-        subprocess.run(["git", "-C", str(self.base), *args], check=True, capture_output=True)
 
     def track(self) -> None:
         names = list(self.FILES) + ["scripts/tg_send.sh", "harness/config/owner-senders.yaml"]

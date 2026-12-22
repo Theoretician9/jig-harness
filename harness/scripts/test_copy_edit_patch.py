@@ -25,9 +25,13 @@ import pwd
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from stand import git as stand_git  # noqa: E402
+
 STAND = Path(tempfile.mkdtemp(prefix="copy-edit-patch-"))
 LOGS = STAND / "logs"
 DOOR_LOG = STAND / "door.log"
@@ -61,8 +65,7 @@ PACKAGE = STAND / "package"
 PACKAGE.mkdir()
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", "-C", str(PACKAGE), *args], check=True, capture_output=True, text=True).stdout
+git = partial(stand_git, PACKAGE, strip=False)
 
 
 git("init", "-q")

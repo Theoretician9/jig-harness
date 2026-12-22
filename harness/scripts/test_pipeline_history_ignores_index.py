@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -33,6 +34,7 @@ GATE = Path(os.environ.get("PIPELINE_GATE_UNDER_TEST") or HERE / "check-pipeline
 SECURITY = Path(os.environ.get("SECURITY_UNDER_TEST") or HERE / "check-security.py").resolve()
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_with                                 # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="pipeline-history-index-probe-"))
 REPO = WORK / "repo"
@@ -67,11 +69,7 @@ def environment():
     return env
 
 
-def git(*args):
-    done = subprocess.run(["git", "-C", str(REPO), "-c", "user.name=proba", "-c",
-                           "user.email=p@p", *args], capture_output=True, text=True, timeout=120)
-    if done.returncode != 0:
-        raise AssertionError(f"стенд: git {args[0]} упал: {done.stderr}")
+git = partial(git_with(config=("user.name=proba", "user.email=p@p"), timeout=120), REPO)
 
 
 def write(files):

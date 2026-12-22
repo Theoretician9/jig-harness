@@ -17206,6 +17206,16 @@
     - '"прогон" строки итога = run проверок этого прогона в gates-timing.jsonl (вид "<время начала> <pid>") — поля нет'
     - '"прогон" строки итога = run проверок этого прогона в gates-timing.jsonl (вид "<время начала> <pid>") — не тот run'
   # Замок 1 публикации: последняя полная строка итога, код ворот, секреты на пути «по слову».
+  # Повтор push публикации: сетевой обрыв повторяется, rejected — нет.
+  scripts/test_publish_push_retry.sh:
+    механизм: scripts/publish.sh
+    доказательство: bash scripts/test_publish_push_retry.sh
+    подмена: PUBLISH_SH
+    мутация:
+    - 's@for pause in 20 60 ""@for pause in ""@'
+    - 's@grep -qE "$network" <<< "$out"@true@'
+    - 's@for pause in 20 60 ""@for pause in 20 20 ""@'
+    - 's@push_retry "$sborka" --quiet@git -C "$sborka" push --quiet@'
   scripts/test_publish_gates_reuse.sh:
     механизм: scripts/publish.sh
     доказательство: bash scripts/test_publish_gates_reuse.sh
@@ -20638,12 +20648,13 @@
     - 's@os.O_RDONLY | os.O_NOFOLLOW@os.O_RDONLY@'
     - 's@if not 1 <= len(argv) <= 2 or argv\[0\] not in LOGS:@if not 1 <= len(argv) <= 2:@'
     - 's@or int(count) > MAX_LINES:@:@'
-    - 's@    sys.stdout.buffer.write(mask(data))@    sys.stdout.buffer.write(data)@'
-    - 's@    data = QUERY_SECRET.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
-    - 's@    data = BOT_TOKEN.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
-    - 's@    data = SUDO_ARGS.sub(lambda m: m.group(1) + b" " + HIDDEN, data)@    pass@'
-    - 's@    return LOGIN.sub(lambda m: m.group(1) + HIDDEN, data)@    return data@'
-    - 's@Failed password for invalid user|Failed password for|@Failed password for invalid user|@'
+    - 's@    sys.stdout.buffer.write(mask(argv\[0\], data))@    sys.stdout.buffer.write(data)@'
+    - 's@    query = b"?" + HIDDEN if form\["query"\] else b""@    query = form["query"] or b""@'
+    - 's@if not segment or PATH_WORDS.fullmatch(segment) else HIDDEN@if True else HIDDEN@'
+    - 's@    if PUNCTUATION.fullmatch(core):@    if True:@'
+    - 's@    if continued:@    if False:@'
+    - 's@before.partition(b" ; ENV=")@before.partition(b"~~")@'
+    - 's@        return HIDDEN if line else line@        return line@'
     - 's@os.O_NOFOLLOW | os.O_NONBLOCK@os.O_NOFOLLOW@'
     - 's@        if not stat.S_ISREG(info.st_mode):@        if False:@'
     мутация_случай:
@@ -20651,11 +20662,12 @@
     - 'имя вне списка не отказано кодом 2 — А3'
     - 'число строк сверх предела принято — А3 (auth 5001)'
     - 'вывод без маски — А6'
-    - 'ключи строки запроса не скрыты — А6 (?key=)'
-    - 'токен бота в пути не скрыт — А6 (/bot<id>:<токен>)'
-    - 'доводы sudo не скрыты — А6'
-    - 'пароль в поле логина не скрыт — А6'
-    - 'имя пользователя скрыто — А6 (root, admin)'
+    - 'строка запроса не скрыта — А6 (?key=, ?pwd=, ?code=)'
+    - 'ключ в сегменте пути не скрыт — А6 (/reset/<ключ>, бот-токен)'
+    - 'промежуток между формами не скрыт — А6 (логин sshd, polkitd, basic-auth)'
+    - 'перенос команды sudo судится как поля — А6 (USER= в доводе)'
+    - 'значение ENV= судится как поля sudo — А6 (USER= внутри ENV=)'
+    - 'строка без шапки журнала выходит как есть — А6'
     - 'FIFO вешает дверь на открытии — А7'
     - 'FIFO читается как журнал — А7'
   scripts/test_root_logs.sh#reader:

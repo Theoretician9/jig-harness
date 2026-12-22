@@ -74,8 +74,7 @@ STAMPS: list[str] = []
 check = base.check
 
 
-def git(repo: Path, *args: str) -> str:
-    return base.git(repo, *args)
+git = base.git
 
 
 # ── стенд: висящий publish.sh ──────────────────────────────────────────────────
@@ -563,7 +562,7 @@ def case_publish_signs_before_branch(root: Path) -> None:
     # Поломка: publish.sh шлёт ветку, не подписав тег, — подпись не вышла, а выпуск уже у людей.
     text = PUBLISH_SH.read_text(encoding="utf-8")
     sign = text.find('release_tag.py" --подписать')
-    branch = text.find('push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"')
+    branch = text.find('push_retry "$sborka" --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"')
     check("publish.sh: release_tag.py --подписать зовётся раньше отправки ветки (места в тексте)",
           (True, True), (sign >= 0, sign < branch))
 

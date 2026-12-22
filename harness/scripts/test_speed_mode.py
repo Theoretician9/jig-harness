@@ -1785,6 +1785,32 @@ def recent_commit_busy():
 
 
 @case
+def merged_wip_not_started():
+    """wip, чей код слит в master и по которому никто не работает, места не занимает, но остаётся
+    к взятию. Начатой остаётся карточка с идущей работой: живой помощник, неслитый коммит ветки,
+    открытый пункт чек-листа; слитые одни данные — не код."""
+    open_item = [{"label": "часть 1", "done": True}, {"label": "часть 2", "done": False}]
+    stand_cards = cards("m", 7, "wip")
+    next(c for c in stand_cards if c["id"] == "m4")["checklist"] = open_item
+    with Stand("ultra", stand_cards, live_wip=False) as s:
+        commit_at(s, 300, "m3", "src/m3.py", branch="wt-m3")
+        for minutes, task in ((299, "m1"), (298, "m2"), (300, "m3"), (296, "m4"), (295, "m7")):
+            commit_at(s, minutes, task, f"src/{task}.py")
+        commit_at(s, 294, "m5", ".tasks/m5/spec.md")
+        commit_at(s, 200, "m2", "src/m2.py", branch="wt-m2")
+        s.launch("live-m7", LIVE_UNTIL, LIVE_UNTIL, part="m7", quiet_s=0)
+        take, started = offered(s)
+        check("m1: код слит, никто не работает — не в начатых", "m1" not in started, started)
+        check("m3: в ветке осталась копия слитого (перенос очереди) — не в начатых", "m3" not in started, started)
+        check("m1 и m3 не потеряны — к взятию", {"m1", "m3"} <= set(take), take)
+        check("m2: вторая часть в ветке не слита — в начатых", "m2" in started, started)
+        check("m4: открыт пункт чек-листа — в начатых", "m4" in started, started)
+        check("m5: слиты только данные — в начатых", "m5" in started, started)
+        check("m6: коммитов нет — в начатых", "m6" in started, started)
+        check("m7: живой помощник — в начатых", "m7" in started, started)
+
+
+@case
 def test_card_not_offered():
     """С8 B4 (дефект STATE.md «сторож предлагает test»): test без провала ждёт владельца и не
     предлагается; test с провалом проверки — починка за сменой, предлагается."""

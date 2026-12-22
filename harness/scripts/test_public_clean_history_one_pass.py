@@ -21,7 +21,6 @@
 import importlib.util
 import os
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -29,7 +28,7 @@ from pathlib import Path
 ЗДЕСЬ = Path(__file__).resolve().parent
 СУДЬЯ = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
 sys.path.insert(0, str(ЗДЕСЬ / "lib"))
-from stand import host_isolated_env  # noqa: E402
+from stand import git_with, host_isolated_env  # noqa: E402
 
 # Значения следов — ОДИН раз: из них собирается и стенд, и пары образцов. Публичная сборка
 # обезличивает домашний путь в тексте пробы (находка sample-34 19.12: «17 против 17», вида
@@ -51,9 +50,7 @@ def загрузить(путь: Path):
     return модуль
 
 
-def git(репо: Path, *доводы: str) -> None:
-    subprocess.run(["git", "-C", str(репо), "-c", "user.name=t", "-c", "user.email=t@t", *доводы],
-                   check=True, capture_output=True)
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 def стенд(корень: Path) -> Path:

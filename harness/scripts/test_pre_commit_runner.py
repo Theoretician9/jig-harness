@@ -30,6 +30,9 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS / "lib"))
+from stand import git  # noqa: E402
+
 # Дверь пробы мутаций: проверяемая копия помощника вместо живого файла.
 HELPER = Path(os.environ.get("HARNESS_PRE_COMMIT_RUNNER") or SCRIPTS / "pre-commit-runner.py")
 GATE = Path(os.environ.get("HARNESS_PRE_COMMIT_GATE") or SCRIPTS / "pre-commit-gate.sh")
@@ -65,11 +68,6 @@ def check(name: str, expected, actual) -> None:
     else:
         failures.append(name)
         print(f"  ПЛОХО {name}: ждали «{expected}», вышло «{actual}»")
-
-
-def git(repo: Path, *args: str, env: dict | None = None) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                          env={**os.environ, **(env or {})}).stdout.strip()
 
 
 class Stand:

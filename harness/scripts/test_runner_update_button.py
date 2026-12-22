@@ -48,6 +48,7 @@ TREE = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import owner_word  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
+from stand import git_with  # noqa: E402
 
 KIND = "обновление-runner"
 OWNER = "777"
@@ -96,9 +97,7 @@ def load(name: str, door: str, default: Path):
     return module, ""
 
 
-def git(repo: Path, *args: str) -> bytes:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                          env={**os.environ, **GIT_ID}).stdout
+git = git_with(env=GIT_ID, text=False, strip=False)
 
 
 def make_repo(root: Path) -> Path:

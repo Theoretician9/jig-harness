@@ -32,21 +32,156 @@ WINDOW_BYTES = 4 << 20
 USAGE = "довод: --список | <имя> [строк 1..%d]" % MAX_LINES
 
 # Маска секретов — здесь, на root-стороне, до вывода: текст уходит в контекст модели (И-3).
-# auth.log несёт пароль, набранный в поле логина, и доводы sudo; nginx — ключи в строке запроса.
+# Скрыто всё, кроме разрешённого: дверь печатает только формы ниже — постоянный текст программ,
+# адреса, порты, коды, слова пути; промежуток между ними — «[скрыто]», строка без шапки своего
+# журнала — целиком. Перечень секретов был бы дыряв: чужой параметр или запись в него не входит.
+# Повторы в формах ограничены или ничем не продолжены — время линейно по длине строки.
 HIDDEN = "[скрыто]".encode()
-QUERY_SECRET = re.compile(rb"([?&;][\w.-]*?(?:key|token|secret|pass|auth|sig)[\w.-]*=)[^&;\s\"']*", re.I)
-BOT_TOKEN = re.compile(rb"(/bot\d+:)[\w-]+")
-SUDO_ARGS = re.compile(rb"(COMMAND=\S+)[ \t][^\n]*")
-LOGIN = re.compile(rb"((?:Failed password for invalid user|Failed password for|[Ii]nvalid user) ).*?(?=(?: from)? \S+ port \d)")
+IPV4 = rb"(?:\d{1,3}\.){3}\d{1,3}"
+ADDRESS = rb"(?:" + IPV4 + rb"|(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}(?:" + IPV4 + rb"|[0-9a-f]{0,4})(?![\w:]))"
+QUOTED_PATH = (rb'"(?P<method>(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE|PROPFIND) )?'
+               rb'(?P<path>/[^\s"?]*)(?P<query>\?[^\s"]*)?')
+# Сегмент пути виден, когда он из слов: до трёх слов строчными, до 12 букв, с цифрой в конце.
+# Порождённый ключ длиннее 13 знаков без разделителей под это не подходит никогда.
+PATH_WORDS = re.compile(rb"\.?[a-z]{1,12}\d?(?:[-_.][a-z]{1,12}\d?){0,2}")
+PUNCTUATION = re.compile(rb"""[-,;:."'()\[\] ]{0,5}""")
 
 
-def mask(data: bytes) -> bytes:
-    data = QUERY_SECRET.sub(lambda m: m.group(1) + HIDDEN, data)
-    data = BOT_TOKEN.sub(lambda m: m.group(1) + HIDDEN, data)
-    data = SUDO_ARGS.sub(lambda m: m.group(1) + b" " + HIDDEN, data)
-    # Значение поля логина скрыто всегда: пароль, набранный вместо имени, бывает неотличим от
-    # имени (hunter2). Перебор виден по адресу и числу строк.
-    return LOGIN.sub(lambda m: m.group(1) + HIDDEN, data)
+def shown(*forms):
+    return re.compile(rb"(?<!\w)(?:" + b"|".join((*forms, ADDRESS, QUOTED_PATH)) + rb")(?!\w)")
+
+
+SYSLOG_HEAD = re.compile(
+    rb"(?:[A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d|\d{4}-\d\d-\d\dT[\d:.]{8,18}(?:Z|[+-]\d\d:\d\d)) [\w.-]{1,255} "
+    rb"(?P<program>[\w./-]{1,64})(?:\(authority=local\))?(?:\[\d{1,10}\])?:")
+AUTH_FORMS = (
+    rb"(?:Failed|Accepted|Postponed|Partial) (?:password|publickey|none|keyboard-interactive(?:/pam)?|hostbased)"
+    rb" for(?: invalid user)?",
+    rb"[Ii]nvalid user", rb"input_userauth_request", rb"(?:error|fatal):", rb"User",
+    rb"(?:from|by|with) " + ADDRESS, rb"port \d{1,5}(?::\d{1,3})?", rb"ssh2", rb"\[preauth\]",
+    rb"message repeated \d{1,6} times",
+    rb"Connection (?:closed|reset) by(?: (?:invalid|authenticating) user)?", rb"Connection timed out",
+    rb"Connection from", rb"Timeout before authentication for", rb"beginning MaxStartups throttling",
+    rb"(?:Disconnected from|Disconnecting)(?: (?:invalid|authenticating))?(?: user)?", rb"Received disconnect",
+    rb"[Tt]oo many authentication failures", rb"maximum authentication attempts exceeded for(?: invalid user)?",
+    rb"not allowed because (?:not listed in AllowUsers|listed in DenyUsers|account is locked|shell"
+    rb"|none of user's groups are listed in AllowGroups|a group is listed in DenyGroups|not in any group)",
+    rb"ROOT LOGIN REFUSED", rb"Unable to negotiate",
+    rb"no matching (?:key exchange method|host key type|cipher|MAC|compression) found",
+    rb"Did not receive identification string", rb"Bad protocol version identification", rb"invalid format",
+    rb"kex_exchange_identification", rb"banner exchange", rb"Connection closed by remote host",
+    rb"client sent invalid protocol identifier", rb"Server listening on", rb"Received signal \d{1,2}; terminating",
+    rb"reverse mapping checking getaddrinfo for", rb"POSSIBLE BREAK-IN ATTEMPT!",
+    rb"(?:RSA|DSA|ECDSA|ED25519) SHA256:[A-Za-z0-9+/]{43}",
+    rb"pam_[a-z]{1,16}\([\w-]{1,20}:[a-z]{1,10}\)", rb"authentication failure", rb"\d{1,3} more authentication failures?",
+    rb"check pass; user unknown", rb"session (?:opened|closed) for user", rb"rhost=" + ADDRESS, rb"e?uid=\d{1,10}",
+    rb"(?:New|Removed) session \d{1,10}", rb"Executing command",
+    rb"FAILED to authenticate", rb"successfully authenticated", rb"to gain (?:\w{1,10} )?authorization for action org\.[\w.-]{1,128}",
+)
+SUDO_FORMS = (
+    rb"^ *[\w.-]{1,64} :", rb"\d{1,3} incorrect password attempts?", rb"a password is required",
+    rb"user NOT in sudoers", rb"command not allowed", rb"no tty present and no askpass program specified",
+    rb"TTY=(?:pts/\d{1,5}|tty\w{0,6}|console|unknown) ;", rb"PWD=", rb"(?<= ; )USER=[\w.-]{1,64}(?= ;|$)",
+)
+SUDO_CONTINUED = re.compile(rb" *[\w.-]{1,64} : \(command continued\)")
+ACCESS_FORMS = (
+    rb"\[\d\d/[A-Z][a-z]{2}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4}\]", rb"HTTP/\d(?:\.\d)?",
+    rb'(?<=") \d{3} (?:\d{1,15}|-)',
+)
+ERROR_HEAD = re.compile(rb"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[[a-z]{1,8}\] \d{1,10}#\d{1,10}:(?: \*\d{1,20})?")
+ERROR_FORMS = (
+    rb"HTTP/\d(?:\.\d)?", rb"[a-z_]{1,24}\(\)", rb"failed \(\d{1,3}: [A-Z][a-z]{1,15}(?: [a-z]{1,15}){0,6}\)",
+    rb"while (?:reading (?:response header|upstream|client request headers|client request line)"
+    rb"|connecting to upstream|sending (?:request|to client)|SSL handshaking|waiting for request)",
+    rb"(?:from|to) upstream", rb"upstream (?:timed out|prematurely closed connection|sent too big header)",
+    rb"\(\d{1,3}: (?:Connection timed out|Connection refused|Connection reset by peer)\)", rb"no live upstreams",
+    rb"was not found in", rb"password mismatch", rb"no user/password was provided for basic authentication",
+    rb"access forbidden by rule", rb"directory index of", rb"is (?:forbidden|not found)", rb"rewrite or internal redirection cycle",
+    rb"client intended to send too large body", rb"limiting (?:requests|connections)", rb"FastCGI sent in stderr",
+    rb"client:", rb"server: [\w.-]{1,128}", rb"request:",
+    rb'upstream: "[a-z]{3,8}://' + IPV4 + rb":\d{1,5}", rb"upstream:", rb"host:", rb"referrer:",
+)
+FAIL2BAN_HEAD = re.compile(
+    rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} fail2ban[\w.]{0,40} *\[\d{1,10}\]: [A-Z]{1,10}(?: +\[[\w-]{1,64}\])?")
+FAIL2BAN_FORMS = (
+    rb"(?:Found|(?:Restore |Increase )?Ban|Unban)", rb"already banned", rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d",
+    rb"(?:maxRetry|findtime|banTime|maxLines): \d{1,10}", rb"Added logfile", rb"(?:Creating new|Stopping) jail",
+    rb"Jail '[\w-]{1,64}' (?:started|stopped|uses \w{1,16})", rb"Starting Fail2ban v[\d.]{1,12}", rb"Exiting Fail2ban",
+    rb"Failed to (?:execute|start|stop)", rb"Unable to (?:find|read|open)", rb"[Nn]o (?:file|such file)",
+)
+UFW_FORMS = (
+    rb"\[ {0,8}\d{1,9}\.\d{1,9}\]", rb"\[UFW [A-Z ]{3,16}\]", rb"(?:IN|OUT|PHYSIN|PHYSOUT)=[\w.-]{0,15}",
+    rb"MAC=[0-9a-f:]{0,60}", rb"(?:SRC|DST)=" + ADDRESS, rb"PROTO=[A-Za-z0-9]{1,8}",
+    rb"(?:LEN|TOS|PREC|TTL|ID|SPT|DPT|WINDOW|RES|URGP|TYPE|CODE|TC|HOPLIMIT|FLOWLBL)=(?:0x)?[0-9A-F]{1,8}",
+    rb"(?:DF|SYN|ACK|FIN|RST|PSH|URG)",
+)
+SUDO = shown(*SUDO_FORMS, *AUTH_FORMS)
+NO_HEAD = re.compile(b"")  # access.log: шапки нет, адрес и время — сами формы
+VIEWS = {
+    "auth": (SYSLOG_HEAD, shown(*AUTH_FORMS)),
+    "nginx-access": (NO_HEAD, shown(*ACCESS_FORMS)),
+    "nginx-error": (ERROR_HEAD, shown(*ERROR_FORMS)),
+    "fail2ban": (FAIL2BAN_HEAD, shown(*FAIL2BAN_FORMS)),
+    "ufw": (SYSLOG_HEAD, shown(*UFW_FORMS)),
+}
+
+
+def visible_path(path: bytes) -> bytes:
+    segments = []
+    for segment in path.split(b"/"):
+        seen = segment if not segment or PATH_WORDS.fullmatch(segment) else HIDDEN
+        if seen != HIDDEN or segments[-1:] != [HIDDEN]:
+            segments.append(seen)
+    return b"/".join(segments)
+
+
+def visible_gap(gap: bytes) -> bytes:
+    core = gap.strip(b" ")
+    if PUNCTUATION.fullmatch(core):
+        return gap
+    return b" " * gap.startswith(b" ") + HIDDEN + b" " * gap.endswith(b" ")
+
+
+def visible_form(form) -> bytes:
+    if not form["path"]:
+        return form[0]
+    query = b"?" + HIDDEN if form["query"] else b""
+    return b'"' + (form["method"] or b"") + visible_path(form["path"]) + query
+
+
+def reveal(forms, text: bytes) -> bytes:
+    pieces, end = [], 0
+    for form in forms.finditer(text):
+        pieces += visible_gap(text[end:form.start()]), visible_form(form)
+        end = form.end()
+    return b"".join(pieces) + visible_gap(text[end:])
+
+
+def reveal_sudo(body: bytes) -> bytes:
+    """Поля sudo судятся по порядку: ENV= и доводы — чужой текст, в нём бывает и «USER=»."""
+    continued = SUDO_CONTINUED.match(body)
+    if continued:
+        return continued[0] + b" " + HIDDEN
+    before, command_mark, command = body.partition(b" ; COMMAND=")
+    fields, env_mark, _ = before.partition(b" ; ENV=")
+    program, space, _ = command.partition(b" ")
+    return (reveal(SUDO, fields) + env_mark + HIDDEN * bool(env_mark)
+            + command_mark + visible_path(program) + space + HIDDEN * bool(space))
+
+
+def mask_line(name: str, line: bytes) -> bytes:
+    head_form, forms = VIEWS[name]
+    head = head_form.match(line)
+    if not head:
+        return HIDDEN if line else line
+    body = line[head.end():]
+    if name == "auth" and head["program"] == b"sudo":
+        return head[0] + reveal_sudo(body)
+    return head[0] + reveal(forms, body)
+
+
+def mask(name: str, data: bytes) -> bytes:
+    return b"\n".join(mask_line(name, line) for line in data.split(b"\n"))
 
 
 def tail(path: str, lines: int) -> bytes:
@@ -87,7 +222,7 @@ def main(argv) -> int:
     except OSError as error:
         print(f"журнал {argv[0]} не прочитан: {error.strerror}", file=sys.stderr)
         return 4
-    sys.stdout.buffer.write(mask(data))
+    sys.stdout.buffer.write(mask(argv[0], data))
     return 0
 
 

@@ -31,6 +31,9 @@ WARDEN_HOME="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 HARNESS_SCRIPTS="$WARDEN_HOME/../../scripts"
 [ -d "$HARNESS_SCRIPTS" ] || HARNESS_SCRIPTS="$WARDEN_HOME/../scripts"
 
+# Своя, хотя тело то же, что у lib/say.sh: стенды проб кладут демону lib/ поштучно (pane.sh,
+# agent_pane_log.sh, config.sh…), и подключение say.sh уронило бы каждый стенд без него.
+# Переезд на say.sh — вместе с разрезом демона (этап 3 плана чистки кода).
 say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 # ── доставка текста в панель агента ─────────────────────────────────────────
@@ -6056,7 +6059,7 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
                 ACCESS_SWITCH_RC=0
                 ACCESS_SWITCH_TO=$(python3 "$HARNESS_SCRIPTS/account-switch.py" --авто --от смена 2>/dev/null) || ACCESS_SWITCH_RC=$?
                 if [ "$ACCESS_SWITCH_RC" = 0 ]; then
-                    tg_send "Подписка отказала в доступе («${ACCESS_TEXT}») — перехожу на аккаунт ${ACCESS_SWITCH_TO}, передачу сниму слепком." --несмотря-на-лимит \
+                    tg_send "Подписка отказала в доступе («${ACCESS_TEXT}») — перехожу на аккаунт ${ACCESS_SWITCH_TO}, передачу сниму слепком." --несмотря-на-лимит --вид авария \
                         || say "о переходе при отказе доступа сказать не удалось"
                 else
                     say "отказ доступа: автопереход не начат (account-switch.py --авто, код $ACCESS_SWITCH_RC)"

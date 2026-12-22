@@ -30,7 +30,6 @@ import hashlib
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -38,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git_run_with  # noqa: E402
 
 for key in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
             "HARNESS_COMMIT_LOCK_HELD", "PROJECT_DIR", "STATE_DIR", "HARNESS_STARTER",
@@ -77,9 +77,7 @@ cases = Cases()
 check = cases.check
 
 
-def git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", *args],
-                          capture_output=True, text=True, timeout=120)
+git = git_run_with(config=("core.quotepath=false",), check=False, timeout=120)
 
 
 def blob(text: str) -> str:

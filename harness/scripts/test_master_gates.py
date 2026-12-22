@@ -63,9 +63,9 @@ DAEMON = Path(os.environ.get("MASTER_GATES_UNDER_TEST")
               or first_existing(ROOT / "harness/demons/master-gates.sh", ROOT / "demons/master-gates.sh"))
 PUBLISH = Path(os.environ.get("HARNESS_PUBLISH") or HERE / "publish.sh")
 CONF = first_existing(ROOT / "harness/config/harness.conf", ROOT / "config/harness.conf")
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+from stand import git_with  # noqa: E402
 
 JOURNAL = "постоянный-прогон.jsonl"
 
@@ -88,9 +88,7 @@ def write(path: Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True,
-                          check=True).stdout.strip()
+git = git_with(config=("user.name=t", "user.email=t@t"))
 
 
 # ── стенд ─────────────────────────────────────────────────────────────────────────────────────

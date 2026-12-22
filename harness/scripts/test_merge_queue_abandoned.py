@@ -33,15 +33,16 @@ import importlib.util
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_merge_queue as mq  # noqa: E402
+from stand import git_with  # noqa: E402
 
 LIB = Path(os.environ.get("HARNESS_ABANDONED_BRANCHES") or HERE / "lib" / "abandoned_branches.py")
 STATUS = Path(os.environ.get("HARNESS_STATUS_REPORT") or HERE / "status-report.py")
@@ -60,6 +61,11 @@ def load(name: str, path: Path):
 ab = load("abandoned_branches_probe", LIB)
 
 
+def stamp(hours: float) -> str:
+    """Дата git коммита возрастом hours часов от начала пробы."""
+    return f"@{int(NOW - hours * HOUR)} +0500"
+
+
 class Repo:
     """Свой git: master и ветки с коммитами нужного возраста; свои каталоги очереди и карта."""
 
@@ -67,22 +73,17 @@ class Repo:
         self.root, self.queue, self.journal = base / "proj", base / "merge-queue", base / "merge-queue.jsonl"
         self.devmap = base / "dev-map.yaml"
         self.root.mkdir(parents=True)
+        self.git = partial(git_with(env=mq.GIT_ENV, strip=False), self.root, date=stamp(0))
         for sub in ("итоги", *ab.QUEUED_DIRS):
             (self.queue / sub).mkdir(parents=True)
         self.git("init", "-q", "-b", "master")
         self.commit("начало", "a.txt", hours=50)
         self.devmap.write_text("lines: []\n", encoding="utf-8")
 
-    def git(self, *args: str, hours: float = 0) -> str:
-        stamp = f"@{int(NOW - hours * HOUR)} +0500"
-        env = {**os.environ, **mq.GIT_ENV, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
-        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True,
-                              env=env, check=True).stdout
-
     def commit(self, subject: str, name: str, hours: float) -> None:
         (self.root / name).write_text(subject + "\n", encoding="utf-8")
         self.git("add", name)
-        self.git("commit", "-qm", subject, hours=hours)
+        self.git("commit", "-qm", subject, date=stamp(hours))
 
     def branch(self, name: str, subject: str, hours: float = 10) -> None:
         self.git("checkout", "-q", "-b", name, "master")

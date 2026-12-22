@@ -24,11 +24,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git as stand_git  # noqa: E402
 
 ACCEPTANCE = Path(os.environ.get("HARNESS_ACCEPTANCE") or HERE / "acceptance.py")
 CHECK_PIPELINE = Path(os.environ.get("HARNESS_CHECK_PIPELINE") or HERE / "check-pipeline.py")
@@ -88,6 +90,7 @@ class Stand:
         self.root = root
         self.env = {**os.environ, "GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
                     "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"}
+        self.git = partial(stand_git, root, env=self.env, inherit_env=False)
         root.mkdir(parents=True)
         self.git("init", "-q")
         config = root / "harness" / "config"
@@ -98,10 +101,6 @@ class Stand:
             self.write(name)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "стенд")
-
-    def git(self, *args: str) -> str:
-        return subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True,
-                              capture_output=True, text=True).stdout.strip()
 
     def write(self, name: str) -> None:
         path = self.root / name

@@ -20,13 +20,16 @@
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 ЗДЕСЬ = Path(__file__).resolve().parent
 СУДЬЯ = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
+sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+from stand import git_run  # noqa: E402
+
 ЧИСТЫЙ_GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
@@ -45,8 +48,7 @@ def стенд(корень: Path) -> Path:
     среда = {**os.environ, **ЧИСТЫЙ_GIT, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
-    def git(*доводы):
-        subprocess.run(["git", "-C", str(репо), *доводы], check=True, capture_output=True, env=среда)
+    git = partial(git_run, репо, env=среда, inherit_env=False)
 
     git("init", "-q", "-b", "master")
     (репо / "a.txt").write_text("первая\nадрес shop-name.example\n", encoding="utf-8")

@@ -68,6 +68,9 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("HARNESS_TRAIN_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
 SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from stand import git_with  # noqa: E402
+
 TAGS_LIB = SCRIPTS / "lib" / "release_tags.py"
 JOURNAL_LIB = SCRIPTS / "lib" / "train_journal.py"
 PUBLISH = SCRIPTS / "publish.sh"
@@ -206,15 +209,8 @@ def parse_cases() -> None:
 
 # ───────────────────────────── стенд ─────────────────────────────
 
-def git(repo: Path, *args: str, date: str = "") -> str:
-    env = {**os.environ, "GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p", "GIT_COMMITTER_NAME": "проба",
-           "GIT_COMMITTER_EMAIL": "p@p", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    if date:
-        env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {done.stderr.strip()}")
-    return done.stdout.strip()
+git = git_with(env={"GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p", "GIT_COMMITTER_NAME": "проба",
+                    "GIT_COMMITTER_EMAIL": "p@p", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def commit(repo: Path, files: dict[str, str], subject: str, date: str, body: str = "") -> str:

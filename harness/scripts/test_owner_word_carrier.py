@@ -72,6 +72,8 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
+sys.path.insert(0, str(LIB))
+from stand import git_with  # noqa: E402
 JUDGE_PATH = Path(os.environ.get("OWNER_WORD_UNDER_TEST") or LIB / "owner_word.py").resolve()
 LAYOUT_DOOR_PATH = Path(os.environ.get("LAYOUT_DOOR_UNDER_TEST") or SCRIPTS / "layout-door.py").resolve()
 # В проекте хуки и демоны лежат иначе, чем в пакете (scripts/hooks | harness/hooks).
@@ -628,21 +630,15 @@ def guard_path_trouble(text: str, expression: str) -> str:
     return f"${name} присвоена не от readlink -f: {loose[0][:90]}" if loose else ""
 
 
-def git(*args: str, cwd: Path | None = None) -> str:
-    done = subprocess.run(["git", "-c", "user.name=nrp", "-c", "user.email=nrp@stand",
-                           "-c", "init.defaultBranch=main", *args],
-                          cwd=cwd, capture_output=True, text=True, timeout=60)
-    if done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {tail(done.stderr, 200)}")
-    return done.stdout.strip()
+git = git_with(config=("user.name=nrp", "user.email=nrp@stand", "init.defaultBranch=main"), timeout=60)
 
 
 def repo_with_commit(path: Path, branch: str = "main") -> Path:
     path.mkdir(parents=True)
-    git("init", "-q", "-b", branch, str(path))
+    git(None, "init", "-q", "-b", branch, str(path))
     (path / "f.txt").write_text("стенд\n", encoding="utf-8")
-    git("add", "f.txt", cwd=path)
-    git("commit", "-q", "-m", "стенд", cwd=path)
+    git(path, "add", "f.txt")
+    git(path, "commit", "-q", "-m", "стенд")
     return path
 
 
@@ -663,8 +659,8 @@ def buildable_package(package: Path, build: Path) -> None:
     for rel, text in BUILDABLE_FILES:
         (package / rel).parent.mkdir(parents=True, exist_ok=True)
         (package / rel).write_text(text, encoding="utf-8")
-    git("add", "-A", cwd=package)
-    git("commit", "-q", "-m", "стенд: данные сборки", cwd=package)
+    git(package, "add", "-A")
+    git(package, "commit", "-q", "-m", "стенд: данные сборки")
     (build / ".публичная-сборка").write_text("", encoding="utf-8")
 
 
@@ -735,10 +731,10 @@ class BashGateStand:
         (self.log / "inbox.jsonl").write_text("", encoding="utf-8")
         self.package = repo_with_commit(self.root / "pkg", "pubb")
         self.bare = self.root / "pub.git"
-        git("clone", "-q", "--bare", str(self.package), str(self.bare))
-        git("remote", "add", "nrp-stand-pub", str(self.bare), cwd=self.package)
+        git(None, "clone", "-q", "--bare", str(self.package), str(self.bare))
+        git(self.package, "remote", "add", "nrp-stand-pub", str(self.bare))
         self.build = self.root / "build"
-        git("clone", "-q", "-b", "pubb", str(self.bare), str(self.build))
+        git(None, "clone", "-q", "-b", "pubb", str(self.bare), str(self.build))
         buildable_package(self.package, self.build)
         write_conf(self.etc / "install.conf", {
             "LOG_DIR": self.log, "TG_CHAT_ID": OWNER, "PROJECT_DIR": self.fake, "AGENT_USER": "nrp",
@@ -818,10 +814,10 @@ def launch_drop_database(stand: BashGateStand, door: Path) -> tuple[bool, str]:
 
 
 def launch_publish(stand: BashGateStand, door: Path) -> tuple[bool, str]:
-    before = git("for-each-ref", cwd=stand.bare)
+    before = git(stand.bare, "for-each-ref")
     code, out = stand.run(door, ["--проверка"])
     lost = []
-    if git("for-each-ref", cwd=stand.bare) != before:
+    if git(stand.bare, "for-each-ref") != before:
         lost.append("удалённый стенда ИЗМЕНЁН")
     if code == 0:
         lost.append("дверь ответила 0")
@@ -832,16 +828,16 @@ def launch_stop_reminder(stand: BashGateStand, door: Path) -> tuple[bool, str]:
     """Хук Stop судит воротами «можно ли пушить»: в репозитории стенда коммит ждёт отправки."""
     repo = stand.fake
     if not (repo / ".git").exists():
-        git("init", "-q", "-b", "main", str(repo))
+        git(None, "init", "-q", "-b", "main", str(repo))
         (repo / "f.txt").write_text("1\n", encoding="utf-8")
-        git("add", "f.txt", cwd=repo)
-        git("commit", "-q", "-m", "1", cwd=repo)
-        git("clone", "-q", "--bare", str(repo), str(stand.root / "up.git"))
-        git("remote", "add", "origin", str(stand.root / "up.git"), cwd=repo)
-        git("fetch", "-q", "origin", cwd=repo)
-        git("branch", "-q", "--set-upstream-to", "origin/main", cwd=repo)
+        git(repo, "add", "f.txt")
+        git(repo, "commit", "-q", "-m", "1")
+        git(None, "clone", "-q", "--bare", str(repo), str(stand.root / "up.git"))
+        git(repo, "remote", "add", "origin", str(stand.root / "up.git"))
+        git(repo, "fetch", "-q", "origin")
+        git(repo, "branch", "-q", "--set-upstream-to", "origin/main")
         (repo / "f.txt").write_text("2\n", encoding="utf-8")
-        git("commit", "-q", "-am", "2", cwd=repo)
+        git(repo, "commit", "-q", "-am", "2")
     code, out = stand.run(door, [], stdin="{}", cwd=repo)
     called = stand.stub_called()
     if called:
@@ -1025,10 +1021,10 @@ class PublishPathStand:
         self.log.mkdir()
         self.package = repo_with_commit(self.root / "pkg", "pubb")
         self.bare = self.root / "pub.git"
-        git("clone", "-q", "--bare", str(self.package), str(self.bare))
-        git("remote", "add", "nrp-stand-pub", str(self.bare), cwd=self.package)
+        git(None, "clone", "-q", "--bare", str(self.package), str(self.bare))
+        git(self.package, "remote", "add", "nrp-stand-pub", str(self.bare))
         self.build = self.root / "build"
-        git("clone", "-q", "-b", "pubb", str(self.bare), str(self.build))
+        git(None, "clone", "-q", "-b", "pubb", str(self.bare), str(self.build))
         write_conf(self.etc / "install.conf", {"LOG_DIR": self.log, "TG_CHAT_ID": OWNER,
                                                "PROJECT_DIR": self.fake, "AGENT_USER": "nrp"})
         write_conf(self.etc / "harness.conf", {
@@ -1089,12 +1085,12 @@ class PublishPathStand:
     def rewritten_copy(self) -> tuple[Path, Path]:
         """Копия переписанной истории (то же дерево, другой коммит) и бэкап удалённого."""
         copy = self.root / "kopiya"
-        git("clone", "-q", "-b", "pubb", str(self.bare), str(copy))
-        tree = git("rev-parse", "HEAD^{tree}", cwd=copy)
-        fresh = git("commit-tree", tree, "-m", "переписано стендом", cwd=copy)
-        git("update-ref", "refs/heads/pubb", fresh, cwd=copy)
+        git(None, "clone", "-q", "-b", "pubb", str(self.bare), str(copy))
+        tree = git(copy, "rev-parse", "HEAD^{tree}")
+        fresh = git(copy, "commit-tree", tree, "-m", "переписано стендом")
+        git(copy, "update-ref", "refs/heads/pubb", fresh)
         bundle = self.root / "backup.bundle"
-        git("bundle", "create", str(bundle), "--all", cwd=self.bare)
+        git(self.bare, "bundle", "create", str(bundle), "--all")
         return copy, bundle
 
     def waiver(self) -> None:
@@ -1107,8 +1103,8 @@ class PublishPathStand:
         """Зелёный полный итог ворот на предке HEAD паспортного проекта, пропуска нет: замок 1
         зовёт судью служебных отметок (service-only-diff.py), а не сами ворота."""
         (self.log / "publish-gates-waiver.json").unlink(missing_ok=True)
-        sha = git("rev-parse", "HEAD", cwd=self.fake)
-        git("commit", "-q", "--allow-empty", "-m", "служебная отметка стенда", cwd=self.fake)
+        sha = git(self.fake, "rev-parse", "HEAD")
+        git(self.fake, "commit", "-q", "--allow-empty", "-m", "служебная отметка стенда")
         (self.log / "ворота-итог.jsonl").write_text(json.dumps(
             {"режим": "обычный", "sha": sha, "код": 0, "новых": 0, "чисто": True, "ts": "стенд"},
             ensure_ascii=False) + "\n", encoding="utf-8")
@@ -1120,7 +1116,7 @@ class PublishPathStand:
 def repo_with_trailer(path: Path, task: str = STAND_TASK) -> None:
     """Корень проекта стенда: репозиторий с трейлером задачи позже публичной ветки (замку 3 есть что судить)."""
     path.mkdir(parents=True, exist_ok=True)
-    git("init", "-q", "-b", "main", str(path))
+    git(None, "init", "-q", "-b", "main", str(path))
     later = datetime.datetime.now().astimezone() + datetime.timedelta(hours=1)
     when = later.isoformat(timespec="seconds")
     done = subprocess.run(["git", "-c", "user.name=nrp", "-c", "user.email=nrp@stand", "commit", "-q",
@@ -1142,7 +1138,7 @@ def case_publish_exec_paths() -> None:
     stand, runs = None, []
     try:
         stand = PublishPathStand(door, targets)
-        heads_before = git("for-each-ref", cwd=stand.bare)
+        heads_before = git(stand.bare, "for-each-ref")
         copy, bundle = stand.rewritten_copy()
         runs.append(("перепись", *stand.run(["--переписать-историю", str(copy), "--бэкап", str(bundle)])))
         runs.append(("по слову", *stand.run(["--по-слову"])))
@@ -1160,7 +1156,7 @@ def case_publish_exec_paths() -> None:
         calls = stand.calls()
         passport = str(stand.etc / "install.conf")
         pushed = stand.pushes.read_text(encoding="utf-8").count("\n") if stand.pushes.exists() else 0
-        heads_after = git("for-each-ref", cwd=stand.bare)
+        heads_after = git(stand.bare, "for-each-ref")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as trouble:
         report("П-12 publish.sh стенд путей собран", False, f"{type(trouble).__name__}: {trouble}")
         return

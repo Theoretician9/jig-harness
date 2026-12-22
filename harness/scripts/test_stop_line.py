@@ -33,6 +33,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,7 @@ HERE = Path(__file__).resolve().parent            # scripts/ (harness/scripts/ �
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
+from stand import git as stand_git  # noqa: E402
 
 WRITER = Path(os.environ.get("STOP_LINE_UNDER_TEST") or HERE / "stop-line.py")
 ALERT_TASK = Path(os.environ.get("HARNESS_ALERT_TASK") or HERE / "alert-task.py")
@@ -152,16 +154,11 @@ class Stand:
             "".join(f'{k}="{v}"\n' for k, v in passport.items()), encoding="utf-8")
         (base / "harness.conf").write_text(
             "".join(f'{k}="{v}"\n' for k, v in self.settings.items()), encoding="utf-8")
+        self.git = partial(stand_git, self.repo, config=("user.name=proba", "user.email=proba@stand.invalid",
+                                                         "core.hooksPath=/dev/null", "commit.gpgsign=false"))
         self._init_repo()
 
     # ── репозиторий стенда ────────────────────────────────────────────────
-    def git(self, *args: str) -> str:
-        done = subprocess.run(
-            ["git", "-c", "user.name=proba", "-c", "user.email=proba@stand.invalid",
-             "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
-            cwd=str(self.repo), capture_output=True, text=True, check=True)
-        return done.stdout.strip()
-
     def _init_repo(self) -> None:
         self.git("init", "-q", "-b", "master")
         (self.repo / "scripts" / "gates.sh").write_text(stand_gates(), encoding="utf-8")

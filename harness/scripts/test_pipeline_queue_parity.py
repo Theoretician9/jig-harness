@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +48,7 @@ UNDER_TEST = {
 }
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_run_with                             # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="pipeline-parity-probe-"))
 REPO = WORK / "repo"
@@ -78,9 +80,8 @@ TODAY = subprocess.run(["date", "+%Y-%m-%d"], capture_output=True, text=True).st
 WIP_IDS = ["hr.w1", "hr.w2", "hr.w3"]
 
 
-def git(*args, where=REPO):
-    return subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True,
-                          timeout=60)
+run_git = git_run_with(check=False, timeout=60)
+git = partial(run_git, REPO)
 
 
 def card(task_id, status="wip", spec=True):
@@ -206,7 +207,7 @@ def door_trailer_cases():
 def wrapper_cases():
     where = WORK / "wrap"
     where.mkdir()
-    git("init", "-q", "-b", "master", where=where)
+    run_git(where, "init", "-q", "-b", "master")
     hook = where / ".git" / "hooks" / "commit-msg"
     wrapper = REPO / "scripts" / "git-commit-locked.sh"
     for name, line, want in (("Pipeline-Door", "Pipeline-Door: стенд", 0),
@@ -214,7 +215,7 @@ def wrapper_cases():
         hook.write_text(f"#!/bin/sh\nprintf '\\n{line}\\n' >> \"$1\"\n", encoding="utf-8")
         hook.chmod(0o755)
         (where / f"{len(name)}.txt").write_text(name, encoding="utf-8")
-        git("add", "-A", where=where)
+        run_git(where, "add", "-A")
         done = subprocess.run(["bash", str(wrapper), "-m", f"случай {name}"], cwd=where,
                               capture_output=True, text=True, timeout=120)
         cases.check(f"В-3 обёртка, хук дописал «{line}»: код {want}", want, done.returncode)

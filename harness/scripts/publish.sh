@@ -51,6 +51,7 @@ PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан па�
 # Имя агента — из паспорта: вшитое сюда, оно след НАШЕЙ установки.
 PACKAGE_DIR="${STARTER_DIR:-/home/$(konf_iz_fajla AGENT_USER)/starter/STARTER-PACKAGE}"
 
+# Голая строка без времени — иное поведение, чем у lib/say.sh (та ставит время в начало).
 say() { printf '%s\n' "$*"; }
 
 # ── Манифест слоя 1: что в выпуске личность и стандарты ────────────────────
@@ -1045,6 +1046,25 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
 # [--сухо] — прогнать замки 4-6 и выйти, ничего не отправляя;
 # [--заметки] — собрать и судить только замок 6в (до кнопки: замки 5-6г тяжелее)
 # [--чек-лист] — замки 5, 6, 6в, 6б без остановки на первом отказе, находки — в CHECKLIST_FINDINGS
+# Сетевой обрыв — не отказ публикации: 22.12 github оборвал ssh на push после 45 минут
+# пройденных замков, а через минуту тот же push проходил. Отказ по существу (rejected,
+# non-fast-forward, нет прав) повтором не лечится — он уходит наружу с первой попытки.
+push_retry() { # $1=каталог сборки $2…=доводы git push → код последней попытки
+    local dir="$1" out rc try=1 pause
+    local network='hung up|closed by remote host|Connection (reset|refused|timed out|closed)|timed out|Could not resolve host|Network is unreachable|early EOF|unexpected disconnect|Broken pipe'
+    shift
+    for pause in 20 60 ""; do
+        out=$(git -C "$dir" push "$@" 2>&1); rc=$?
+        [ -z "$out" ] || say "$out"
+        say "push: попытка $try — код $rc"
+        [ "$rc" != 0 ] || return 0
+        { [ -n "$pause" ] && grep -qE "$network" <<< "$out"; } || return "$rc"
+        say "push: сетевой отказ — повтор через $pause с"
+        sleep "$pause"
+        try=$((try + 1))
+    done
+}
+
 опубликовать_сборку() {
     local sborka="$PUBLIC_BUILD_DIR" paket="${PACKAGE_VIEW:-$PACKAGE_DIR}" itog hesh suho=0 rezhim="${1:-}"
     [ "$rezhim" = "--сухо" ] && suho=1
@@ -1222,7 +1242,7 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
         fi
     fi
     $ts отправка-ветки начало
-    git -C "$sborka" push --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" 2>&1; push_rc=$?
+    push_retry "$sborka" --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"; push_rc=$?
     $ts отправка-ветки конец "$push_rc"
     if [ "$push_rc" != 0 ]; then
         say "ОТКАЗ: push в $PUBLIC_BRANCH не прошёл — разберись руками"

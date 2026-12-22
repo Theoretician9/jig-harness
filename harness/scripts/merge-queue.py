@@ -94,6 +94,10 @@ MASTER_RED_KEY = "merge-queue:master-red"
 MASTER_RED_LONG_KEY = "merge-queue:master-red-long"
 HUNK_LINES = 200
 STALE_TEMP_SECONDS = 3600
+# Уборка перед пачкой идёт под замком очереди: не больше стольких `git status` за раз, остальные
+# деревья — следующим уборкам. Грязное помнится столько часов (или до сдвига ветки либо индекса).
+SWEEP_LOOKS = 10
+SWEEP_DIRTY_HOURS = 24
 LOCK_RETRY_SECONDS = 2
 LOCK_RETRY_TIMES = 5
 REMEMBERED_PATHS = 500
@@ -336,14 +340,16 @@ def take_lock(ctx: Context):
 # ───────────────────────────── деревья ─────────────────────────────
 
 def list_trees(ctx: Context) -> list[dict]:
-    """Деревья из `worktree list --porcelain`: {path, branch, locked}."""
+    """Деревья из `worktree list --porcelain`: {path, head, branch, locked}."""
     trees: list[dict] = []
     for block in git_out(ctx.project, "worktree", "list", "--porcelain").split("\n\n"):
-        tree: dict = {"path": None, "branch": None, "locked": False}
+        tree: dict = {"path": None, "head": None, "branch": None, "locked": False}
         for line in block.splitlines():
             key, _, value = line.partition(" ")
             if key == "worktree":
                 tree["path"] = Path(value)
+            elif key == "HEAD":
+                tree["head"] = value
             elif key == "branch":
                 tree["branch"] = value.removeprefix("refs/heads/")
             elif key == "locked":
@@ -441,10 +447,60 @@ def clean_helper_tree(ctx: Context, tree: dict) -> str | None:
     return f"{tree['path'].name}: {failure}" if failure else None
 
 
-def cleanup(ctx: Context, skip_branches: frozenset | set = frozenset()) -> dict:
+def tree_mark(tree: dict) -> list | None:
+    """Вершина и mtime индекса — без единого вызова git; None — индекс не прочитан."""
+    try:
+        gitdir = (tree["path"] / ".git").read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+        return [tree["head"], (tree["path"] / gitdir / "index").stat().st_mtime_ns]
+    except OSError:
+        return None
+
+
+class DirtyMemory:
+    """Слитые деревья, где уборка уже видела незакоммиченное: их сотни, и `git status` в каждом
+    перед каждой пачкой держал замок очереди минутами. Ошибка памяти безопасна: дерево лишь
+    остаётся лежать, снимает его только свежий `git status`."""
+
+    def __init__(self, ctx: Context):
+        self.path = ctx.log_dir / "mq-sweep-dirty.json"
+        try:
+            known = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            known = {}
+        self.old = known if isinstance(known, dict) else {}
+        self.kept: dict = {}
+
+    def knows(self, tree: dict) -> bool:
+        name = tree["path"].name
+        seen = self.old.get(name)
+        if not seen or seen["метка"] != tree_mark(tree) or time.time() - seen["с"] > SWEEP_DIRTY_HOURS * HOUR_SECONDS:
+            return False
+        self.kept[name] = seen
+        return True
+
+    def remember(self, tree: dict) -> None:
+        # После status: он сам мог обновить индекс.
+        mark = tree_mark(tree)
+        if mark:
+            self.kept[tree["path"].name] = {"метка": mark, "с": time.time()}
+
+    def save(self) -> None:
+        if self.kept != self.old:
+            write_json_atomic(self.path, self.kept)
+
+
+def sweep_before_pack(ctx: Context) -> None:
+    """Уборка перед пачкой: с памятью о грязных и пределом взглядов. Полная — `--убрать`."""
+    memory = DirtyMemory(ctx)
+    cleanup(ctx, queued_branches(ctx), memory, SWEEP_LOOKS)
+    memory.save()
+
+
+def cleanup(ctx: Context, skip_branches: frozenset | set = frozenset(),
+            memory: DirtyMemory | None = None, looks: float = float("inf")) -> dict:
     """Уборка: слитые agent-* без замка, оборванные mq-* старше часа; неслитое не трогается.
     Ветки заявок очереди пропускаются: слитая ветка, ждущая своей очереди, иначе пришла бы
-    без дерева."""
+    без дерева. memory и looks сокращают только осмотр слитых деревьев помощников."""
     merged = merged_branches(ctx)
     removed, left, unmerged = [], [], []
     for tree in list_trees(ctx):
@@ -460,10 +516,15 @@ def cleanup(ctx: Context, skip_branches: frozenset | set = frozenset()) -> dict:
         elif name.startswith("agent-") and tree["branch"]:
             if tree["branch"] not in merged:
                 unmerged.append(tree["branch"])
+            elif memory and not tree["locked"] and (memory.knows(tree) or looks <= 0):
+                continue
             elif not helper_worked(ctx, tree):
                 left.append(f"{name}: {IDLE_NOTE}")
             else:
+                looks -= not tree["locked"]
                 reason = clean_helper_tree(ctx, tree)
+                if memory and reason and reason.endswith(DIRTY_NOTE):
+                    memory.remember(tree)
                 (left if reason else removed).append(reason or name)
     return {"убрано": removed, "оставлено": left, "неслитых": unmerged}
 
@@ -2473,7 +2534,7 @@ def prepare_pack(ctx: Context) -> None:
     """Шаги на пачку, до забора. Ветки заявок уборка не снимает; report_rollbacks — на пачку,
     а не на ветку: откат одного пути иначе писался бы несколько раз."""
     require_main_on_master(ctx)
-    cleanup(ctx, queued_branches(ctx))
+    sweep_before_pack(ctx)
     report_rollbacks(ctx)
 
 

@@ -20,9 +20,9 @@
 import datetime as dt
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +30,7 @@ SOURCE = Path(os.environ.get("DEVMAP_COMMIT_PROBE_SRC") or HERE.parent).resolve(
 sys.path.insert(0, str(HERE / "lib"))
 from config import из_текста                              # noqa: E402
 from selftest_cases import Cases                          # noqa: E402
+from stand import git_run                                 # noqa: E402
 
 WORK = Path(tempfile.mkdtemp(prefix="devmap-commit-probe-"))
 REPO = WORK / "repo"
@@ -58,9 +59,8 @@ def sandbox_env():
 ENV = sandbox_env()
 
 
-def git(*args):
-    return subprocess.run(["git", "-C", str(REPO), "-c", "user.name=proba", "-c", "user.email=p@p",
-                           *args], capture_output=True, text=True, timeout=120, env=ENV)
+git = partial(git_run, REPO, config=("user.name=proba", "user.email=p@p"), env=ENV, inherit_env=False,
+              check=False, timeout=120)
 
 
 def card(task_id, status, level):

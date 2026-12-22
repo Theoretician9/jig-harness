@@ -54,10 +54,10 @@ else
   for name in "${names[@]}"; do
     path=$("$t/door" --список | awk -v n="$name" '$1 == n {print $2}')
     case $path in "$t"/var/log/*) ;; *) bad "А1: путь $name вне /var/log: $path"; continue ;; esac
-    mkdir -p "$(dirname "$path")"; seq 1 300 | sed "s/^/$name /" > "$path"
+    mkdir -p "$(dirname "$path")"; seq 1 300 | sed "s/.*/Dec 22 09:00:01 host sshd[&]: Connection closed by 10.0.0.1 port 22/" > "$path"
   done
   out=$("$t/door" auth 5); rc=$?
-  [ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" = 5 ] && [ "$(tail -1 <<<"$out")" = "auth 300" ] && [ "$(head -1 <<<"$out")" = "auth 296" ] \
+  [ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | wc -l)" = 5 ] && grep -qF "sshd[300]: Connection closed by 10.0.0.1 port 22" < <(tail -1 <<<"$out") && grep -qF "sshd[296]:" < <(head -1 <<<"$out") \
     && ok "А2: auth 5 — последние пять строк" || bad "А2: auth 5 → rc=$rc «$(head -c 200 <<<"$out")»"
   out=$("$t/door" auth); [ "$(printf '%s\n' "$out" | wc -l)" = 200 ] && ok "А2: без числа — 200 строк" || bad "А2: без числа — $(printf '%s\n' "$out" | wc -l) строк"
   echo "ТАЙНА-СТЕНДА" > "$t/secret/shadow"
@@ -73,50 +73,133 @@ else
   rm -f "$t/var/log/auth.log"
   out=$("$t/door" auth 5 2>&1); rc=$?
   [ "$rc" = 3 ] && ok "А5: журнала нет на машине — код 3" || bad "А5: журнала нет — rc=$rc «$out»"
-  # А6. Секреты журналов маскирует дверь (root-сторона), до вывода (И-3): текст уходит в
-  # контекст модели. Строка — вид секрета | что обязано исчезнуть | что обязано остаться.
-  cat > "$t/var/log/auth.log" <<'EOF'
-sshd[1]: Invalid user Pa ss!w0rdA from 10.0.0.1 port 22
-sshd[1]: Failed password for invalid user hunter2Secret!# from 10.0.0.1 port 22 ssh2
-sshd[1]: Failed password for root from 10.0.0.1 port 22 ssh2
-sshd[1]: Invalid user admin from 10.0.0.1 port 5
-sshd[1]: Invalid user AVeryLongPasswordTypedIntoLoginField123 from 10.0.0.1 port 5
-sshd[1]: Invalid user hunter2 from 10.0.0.2 port 7
-sshd[1]: Failed password for invalid user s3cr3t from 10.0.0.3 port 9 ssh2
-sudo: agent : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql -pSuperSecret1 db
+  # А6. Секреты журналов скрывает дверь (root-сторона), до вывода (И-3): текст уходит в
+  # контекст модели. Случай — журнал | вид секрета | строка | что обязано остаться (через « ~ »).
+  # @S@ — секрет, у каждого случая свой, порождается здесь: hex с цифрой и буквой; @L@ — 20
+  # строчных букв: ключ без цифр. D, A, E в начале строки — шапки syslog, access.log, error.log.
+  # Строка вывода судится против своей строки журнала: секрета в ней нет, польза на месте.
+  cat > "$t/cases" <<'EOF'
+auth|логин с пробелом (Invalid user)|D sshd[1]: Invalid user Pa @S@ from 10.0.0.1 port 22|sshd[1]: Invalid user [скрыто] from 10.0.0.1 port 22
+auth|логин (Failed password for invalid user)|D sshd[1]: Failed password for invalid user @S@ from 10.0.0.1 port 22 ssh2|Failed password for invalid user [скрыто] from 10.0.0.1 port 22 ssh2
+auth|логин строчными буквами|D sshd[1]: Failed password for invalid user @L@ from 10.0.0.1 port 9 ssh2|invalid user [скрыто] from 10.0.0.1 port 9
+auth|существующий пользователь|D sshd[1]: Failed password for @S@ from 10.0.0.1 port 22 ssh2|Failed password for [скрыто] from 10.0.0.1
+auth|invalid user без port|D sshd[1]: Invalid user @S@ from 10.0.0.1|Invalid user [скрыто] from 10.0.0.1
+auth|input_userauth_request|D sshd[1]: input_userauth_request: invalid user @S@ [preauth]|invalid user [скрыто] [preauth]
+auth|Connection closed by invalid user|D sshd[1]: Connection closed by invalid user @S@ 10.0.0.2 port 22 [preauth]|Connection closed by invalid user [скрыто] 10.0.0.2 port 22 [preauth]
+auth|Disconnected from authenticating user|D sshd[1]: Disconnected from authenticating user @S@ 10.0.0.2 port 22 [preauth]|10.0.0.2 port 22 [preauth]
+auth|причина: AllowUsers|D sshd[1]: User @S@ from 10.0.0.2 not allowed because not listed in AllowUsers|from 10.0.0.2 not allowed because not listed in AllowUsers
+auth|причина: предел попыток|D sshd[1]: error: maximum authentication attempts exceeded for invalid user @S@ from 10.0.0.2 port 7 ssh2 [preauth]|maximum authentication attempts exceeded for ~ from 10.0.0.2 port 7
+auth|причина: нет общего алгоритма|D sshd[1]: Unable to negotiate with 10.0.0.2 port 7: no matching key exchange method found. Their offer: @S@ [preauth]|Unable to negotiate with 10.0.0.2 port 7: no matching key exchange method found
+auth|текст клиента при отключении|D sshd[1]: Received disconnect from 10.0.0.2 port 7:11: @S@ [preauth]|Received disconnect from 10.0.0.2 port 7:11
+auth|повтор сообщения|D sshd[1]: message repeated 2 times: [ Failed password for @S@ from 10.0.0.2 port 7 ssh2]|message repeated 2 times: ~ from 10.0.0.2 port 7
+auth|PAM user=|D sshd[1]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=10.0.0.2  user=@S@|pam_unix(sshd:auth): authentication failure ~ rhost=10.0.0.2
+auth|время ISO|2026-12-22T09:00:01.123456+05:00 host sshd-session[1]: Invalid user @S@ from 10.0.0.2 port 7|2026-12-22T09:00:01.123456+05:00 host sshd-session[1]: Invalid user [скрыто] from 10.0.0.2
+auth|sudo: доводы|D sudo:    agent : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql -p@S@ db|agent : TTY=pts/0 ; ~ USER=root ; ~ COMMAND=/usr/bin/mysql [скрыто]
+auth|sudo: ENV=|D sudo:    agent : TTY=pts/0 ; PWD=/ ; USER=root ; ENV=MYSQL_PWD=@S@ ; COMMAND=/usr/bin/mysql db|USER=root ; ~ COMMAND=/usr/bin/mysql
+auth|sudo: ENV= с полем внутри|D sudo:    agent : TTY=pts/0 ; PWD=/ ; USER=root ; ENV=A=1 ; USER=@S@ ; COMMAND=/usr/bin/id|USER=root ; ~ COMMAND=/usr/bin/id
+auth|sudo: перенос команды|D sudo:    agent : (command continued) -p@S@ db|agent : (command continued) [скрыто]
+auth|sudo: перенос с USER= в доводе|D sudo:    agent : (command continued) x ; USER=@S@ ; COMMAND=/@S@|(command continued) [скрыто]
+auth|sudo: отказ с причиной|D sudo:    agent : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/cat @S@|3 incorrect password attempts ; TTY=pts/0 ~ COMMAND=/bin/cat [скрыто]
+auth|polkitd: командная строка|D polkitd(authority=local)[7]: Operator of unix-process:1:2 [mysql -p@S@ db] (owned by unix-user:agent) FAILED to authenticate to gain authorization for action org.freedesktop.systemd1.manage-units|polkitd(authority=local)[7]: ~ FAILED to authenticate to gain authorization for action org.freedesktop.systemd1.manage-units
+auth|pkexec: командная строка|D pkexec[7]: agent: Executing command [USER=root] [TTY=/dev/pts/0] [CWD=/] [COMMAND=/usr/bin/x @S@]|pkexec[7]: ~ Executing command
+auth|незнакомая запись|D tool[7]: something new @S@ here|tool[7]: [скрыто]
+auth|строка без шапки|@S@ tail of a record|[скрыто]
+nginx-access|?key=|A "GET /api?key=@S@&x=1 HTTP/1.1" 200 12 "-" "x"|10.0.0.9 ~ [22/Dec/2026:09:00:00 +0500] "GET /api?[скрыто] HTTP/1.1" 200 12
+nginx-access|?pwd=|A "GET /a?pwd=@S@ HTTP/1.1" 401 12 "-" "x"|"GET /a?[скрыто] HTTP/1.1" 401 12
+nginx-access|?code=|A "GET /cb?code=@S@ HTTP/1.1" 302 0 "-" "x"|"GET /cb?[скрыто] HTTP/1.1" 302 0
+nginx-access|?jwt=|A "GET /a?jwt=@S@.@S@ HTTP/1.1" 200 1 "-" "x"|"GET /a?[скрыто]
+nginx-access|?session= строчными|A "GET /a?session=@L@ HTTP/1.1" 200 1 "-" "x"|"GET /a?[скрыто]
+nginx-access|параметр без имени|A "GET /a?@S@ HTTP/1.1" 200 1 "-" "x"|"GET /a?[скрыто]
+nginx-access|вложенный закодированный адрес|A "GET /login?next=%2Fx%3Ftoken%3D@S@ HTTP/1.1" 200 1 "-" "x"|"GET /login?[скрыто]
+nginx-access|закодированный ? в пути|A "GET /x%3Ftoken%3D@S@ HTTP/1.1" 404 1 "-" "x"|"GET /[скрыто] HTTP/1.1" 404 1
+nginx-access|ключ в пути|A "GET /reset/@S@ HTTP/1.1" 200 1 "-" "x"|"GET /reset/[скрыто] HTTP/1.1" 200
+nginx-access|ключ в пути, строчные буквы|A "GET /reset/@L@/done HTTP/1.1" 200 1 "-" "x"|"GET /reset/[скрыто]/done HTTP/1.1" 200
+nginx-access|имя файла — ключ|A "GET /@S@.html HTTP/1.1" 200 1 "-" "x"|"GET /[скрыто] HTTP/1.1" 200
+nginx-access|бот-токен|A "POST /bot123456:AA-@S@/send HTTP/1.1" 200 1 "-" "x"|"POST /[скрыто]/send HTTP/1.1" 200
+nginx-access|бот-токен с %3A|A "POST /bot123%3A@S@/send HTTP/1.1" 200 1 "-" "x"|"POST /[скрыто]/send HTTP/1.1" 200
+nginx-access|логин basic-auth|10.0.0.9 - @S@ [22/Dec/2026:09:00:00 +0500] "GET /admin HTTP/1.1" 401 1 "-" "x"|10.0.0.9 ~ [22/Dec/2026:09:00:00 +0500] "GET /admin HTTP/1.1" 401 1
+nginx-access|логин basic-auth с пробелом|10.0.0.9 - my @S@ [22/Dec/2026:09:00:00 +0500] "GET /admin HTTP/1.1" 401 1 "-" "x"|"GET /admin HTTP/1.1" 401 1
+nginx-access|referer|A "GET /a HTTP/1.1" 200 1 "https://e.org/cb?code=@S@" "x"|"GET /a HTTP/1.1" 200 1
+nginx-access|user-agent|A "GET /a HTTP/1.1" 200 1 "-" "Bearer @S@"|"GET /a HTTP/1.1" 200 1
+nginx-access|IPv6 и путь разведки|2001:db8::7 - - [22/Dec/2026:09:00:00 +0500] "GET /wp-login.php?a=@S@ HTTP/2.0" 404 1 "-" "x"|2001:db8::7 - - ~ "GET /wp-login.php?[скрыто] HTTP/2.0" 404
+nginx-access|не HTTP|A "\x16\x03@S@" 400 1 "-" "-"|10.0.0.9 ~ 400 1
+nginx-error|user was not found|E user "@S@" was not found in "/etc/nginx/htpasswd", client: 10.0.0.9, server: example.org, request: "GET /admin HTTP/1.1", host: "example.org"|2026/12/22 09:00:00 [error] 8#8: *5 ~ was not found in "/etc/nginx/htpasswd", client: 10.0.0.9, server: example.org, request: "GET /admin HTTP/1.1"
+nginx-error|password mismatch|E user "@S@": password mismatch, client: 10.0.0.9, server: _, request: "GET /admin HTTP/1.1"|password mismatch, client: 10.0.0.9
+nginx-error|файл — ключ|E open() "/usr/share/nginx/html/@S@.html" failed (2: No such file or directory), client: 10.0.0.9, server: _, request: "GET /@S@.html?t=@S@ HTTP/1.1", host: "x", referrer: "https://e.org/?k=@S@"|open() "/usr/share/nginx/html/[скрыто]" failed (2: No such file or directory), client: 10.0.0.9 ~ request: "GET /[скрыто]?[скрыто] HTTP/1.1"
+nginx-error|upstream|E connect() failed (111: Connection refused) while connecting to upstream, client: 10.0.0.9, server: _, request: "GET /api?t=@S@ HTTP/1.1", upstream: "http://127.0.0.1:8000/api?t=@S@", host: "x"|connect() failed (111: Connection refused) while connecting to upstream, client: 10.0.0.9 ~ 127.0.0.1:8000
+nginx-error|вывод приложения|E FastCGI sent in stderr: "PHP message: password @S@" while reading response header from upstream, client: 10.0.0.9|while reading response header from upstream, client: 10.0.0.9
+fail2ban|команда действия с ключом|2026-12-22 09:00:00,123 fail2ban.utils [8]: ERROR 7f00 -- exec: curl -H 'Authorization: Bearer @S@'|2026-12-22 09:00:00,123 fail2ban.utils [8]: ERROR
+fail2ban|найден и забанен|2026-12-22 09:00:00,123 fail2ban.actions        [8]: NOTICE  [sshd] Ban 10.0.0.9|NOTICE  [sshd] Ban 10.0.0.9
+ufw|блок пакета|D kernel: [ 12.5] [UFW BLOCK] IN=eth0 OUT= MAC=00:11 SRC=10.0.0.9 DST=10.0.0.1 LEN=40 TTL=5 ID=1 PROTO=TCP SPT=4 DPT=22 WINDOW=1 RES=0x00 SYN URGP=0|[UFW BLOCK] IN=eth0 OUT= ~ SRC=10.0.0.9 DST=10.0.0.1 ~ PROTO=TCP SPT=4 DPT=22 ~ SYN
+ufw|чужая запись с меткой фильтра|D tool[7]: [UFW BLOCK] pass=@S@|[UFW BLOCK]
 EOF
-  path=$("$t/door" --список | awk '$1 == "nginx-access" {print $2}')
-  cat > "$path" <<'EOF'
-1.2.3.4 - - "GET /api?key=SEKRETKEY1&x=keepme HTTP/1.1" 200
-1.2.3.4 - - "GET /cb?access_token=TOK2secret HTTP/1.1" 200
-1.2.3.4 - - "POST /login?user=bob&password=PW3secret HTTP/1.1" 200
-1.2.3.4 - - "GET /x?sig=SIG4secret&auth=AUTH5secret HTTP/1.1" 200
-1.2.3.4 - - "POST /bot123456:AAH-secretTok6/sendMessage HTTP/1.1" 200
-EOF
-  masked=$("$t/door" auth 50; "$t/door" nginx-access 50)
-  while IFS='|' read -r kind gone kept; do
-    if grep -qF -- "$gone" <<<"$masked"; then bad "А6: $kind — «$gone» в выводе двери"
-    elif ! grep -qF -- "$kept" <<<"$masked"; then bad "А6: $kind — нет «$kept» (маска съела лишнее)"
-    else ok "А6: $kind — скрыто, «$kept» на месте"; fi
-  done <<'EOF'
-пароль в поле логина (invalid user)|Pa ss!w0rdA|Invalid user [скрыто] from 10.0.0.1
-пароль в поле логина (failed password)|hunter2Secret|Failed password for invalid user [скрыто] from
-длинный логин|AVeryLongPasswordTypedIntoLoginField123|Invalid user [скрыто] from 10.0.0.1 port 5
-пароль строчными, похож на имя (invalid user)|hunter2|Invalid user [скрыто] from 10.0.0.2 port 7
-пароль строчными, похож на имя (failed password)|s3cr3t|Failed password for invalid user [скрыто] from 10.0.0.3
-имя существующего пользователя|for root|Failed password for [скрыто] from 10.0.0.1
-имя, похожее на пароль|user admin|Invalid user [скрыто] from 10.0.0.1 port 5
-доводы sudo|SuperSecret1|COMMAND=/usr/bin/mysql [скрыто]
-?key=|SEKRETKEY1|x=keepme
-?access_token=|TOK2secret|access_token=[скрыто]
-&password=|PW3secret|user=bob
-?sig=|SIG4secret|sig=[скрыто]
-&auth=|AUTH5secret|auth=[скрыто]
-/bot<id>:<токен>|AAH-secretTok6|/bot123456:[скрыто]/sendMessage
-EOF
-  # Значение в поле логина скрыто всегда: пароль бывает похож на имя. Видно, откуда и сколько попыток.
-  tries=$(grep -c "from 10.0.0.1 port" <<<"$masked")
-  [ "$tries" = 5 ] && ok "А6: попытки по адресу считаются — 5 с 10.0.0.1" || bad "А6: попыток с 10.0.0.1 — $tries, ждали 5"
+  python3 -I - "$t/door" "$t/cases" > "$t/a6.out" 2>&1 <<'PY'
+import secrets, string, subprocess, sys
+door, cases = sys.argv[1:]
+listed = subprocess.run([door, "--список"], capture_output=True, text=True).stdout.splitlines()
+paths = dict(row.split(" ", 1) for row in listed)
+HEADS = {"D ": "Dec 22 09:00:01 host ", "A ": "10.0.0.9 - - [22/Dec/2026:09:00:00 +0500] ",
+         "E ": "2026/12/22 09:00:00 [error] 8#8: *5 "}
+by_log = {}
+for row in open(cases, encoding="utf-8").read().splitlines():
+    log, kind, line, kept = row.split("|")
+    gone = secrets.token_hex(11) + "a7", "".join(secrets.choice(string.ascii_lowercase) for _ in range(20))
+    if line[:2] in HEADS:
+        line = HEADS[line[:2]] + line[2:]
+    by_log.setdefault(log, []).append((kind, line.replace("@S@", gone[0]).replace("@L@", gone[1]), kept, gone))
+for log, rows in by_log.items():
+    with open(paths[log], "w", encoding="utf-8") as handle:
+        handle.write("".join(line + "\n" for _, line, _, _ in rows))
+    shown = subprocess.run([door, log, "500"], capture_output=True).stdout.decode("utf-8", "replace").splitlines()
+    if len(shown) != len(rows):
+        print(f"FAIL: А6: {log} — строк {len(shown)}, ждали {len(rows)}")
+        continue
+    for (kind, _, kept, gone), out in zip(rows, shown):
+        missing = [part for part in kept.split(" ~ ") if part.strip() not in out]
+        if any(secret in out for secret in gone):
+            print(f"FAIL: А6: {log}, {kind} — секрет в выводе двери")
+        elif missing:
+            print(f"FAIL: А6: {log}, {kind} — нет «{missing[0]}» в «{out}»")
+        else:
+            print(f"ok:   А6: {log}, {kind} — скрыто, польза на месте")
+print("конец")
+PY
+  grep -vx 'конец' "$t/a6.out"
+  if grep -q '^FAIL' "$t/a6.out"; then fail=1; fi
+  grep -qx 'конец' "$t/a6.out" || bad "А6: прогон случаев оборван"
+  # Перебор виден: значение логина скрыто, а попытки по адресу считаются.
+  tries=$("$t/door" auth 500 | grep -c "from 10.0.0.1 port")
+  [ "$tries" = 4 ] && ok "А6: попытки по адресу считаются — 4 с 10.0.0.1" || bad "А6: попыток с 10.0.0.1 — $tries, ждали 4"
+  # А8. Маска линейна: длинную строку пришлёт любой внешний клиент, и сверхлинейный образец
+  # ослепил бы чтение журнала. Судится ПРОЦЕССОРНОЕ время двери, не часы: на 512 КиБ строк по
+  # 8 КиБ — не больше 5 с (окно 4 МиБ — 40 с при пределе потребителя 120 с).
+  python3 -I - "$t/door" > "$t/a8.out" 2>&1 <<'PY'
+import resource, subprocess, sys
+door, LIMIT = sys.argv[1], 5
+listed = subprocess.run([door, "--список"], capture_output=True, text=True).stdout.splitlines()
+paths = dict(row.split(" ", 1) for row in listed)
+AUTH, SUDO = "Dec 22 09:00:01 host sshd[1]: ", "Dec 22 09:00:01 host sudo: agent : "
+ACCESS, ERROR = '10.0.0.9 - - [22/Dec/2026:09:00:00 +0500] "GET /', "2026/12/22 09:00:00 [error] 8#8: *5 "
+SHAPES = [("nginx-access", ACCESS + "?", "key"), ("nginx-access", ACCESS, "a/"), ("nginx-access", ACCESS, "a-"),
+          ("nginx-access", ACCESS, "%3F"), ("nginx-access", "10.0.0.9 - ", '"GET '), ("nginx-access", "", "1:"),
+          ("nginx-error", ERROR, 'user "'), ("nginx-error", ERROR, "failed (2: No "),
+          ("auth", AUTH, "Invalid user "), ("auth", AUTH, "Failed password for "), ("auth", AUTH, "a"), ("auth", "", "a "),
+          ("auth", SUDO, " ; ENV="), ("auth", SUDO, " ; COMMAND="), ("auth", SUDO, " "), ("fail2ban", "", "1"), ("ufw", AUTH, "SRC=")]
+def spent():
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_utime + used.ru_stime
+for log, head, piece in SHAPES:
+    with open(paths[log], "w") as handle:
+        handle.write((head + piece * (8192 // len(piece)) + "\n") * 64)
+    before = spent()
+    code = subprocess.run([door, log, "64"], stdout=subprocess.DEVNULL).returncode
+    cpu = spent() - before
+    print(f"{'ok:  ' if code == 0 and cpu <= LIMIT else 'FAIL:'} А8: {log}, повтор «{piece}» — {cpu:.2f} с CPU, код {code}")
+print("конец")
+PY
+  grep -vx 'конец' "$t/a8.out"
+  if grep -q '^FAIL' "$t/a8.out"; then fail=1; fi
+  grep -qx 'конец' "$t/a8.out" || bad "А8: замер оборван"
   # А7. FIFO на месте журнала вешал root-процесс: дверь отказывает сразу, кодом 4.
   rm -f "$t/var/log/ufw.log"; mkfifo "$t/var/log/ufw.log"
   out=$(timeout 5 "$t/door" ufw 5 2>&1); rc=$?

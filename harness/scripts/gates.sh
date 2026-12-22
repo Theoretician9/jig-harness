@@ -299,6 +299,7 @@ done
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
+проверка "push публикации переживает сетевой обрыв" bash scripts/test_publish_push_retry.sh
 проверка "поезд судит живое на машине" bash scripts/test_publish_live_on_machine.sh
 проверка "повтор поезда гоняет только красные" bash scripts/test_publish_train_rerun_reds.sh
 проверка "поезд берёт зелёный итог постоянного прогона" python3 scripts/test_train_takes_master_gates.py

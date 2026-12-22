@@ -89,6 +89,7 @@ BAZA_IMYA="${PRODUCT_DB_NAME:-$PRODUCT_DIR}"
 SOSTOYANIE="${PRODUCT_POWER_STATE:-$PANEL_STATE_DIR/product-power.json}"
 NGINX_ENABLED="${NGINX_ENABLED_DIR:-/etc/nginx/sites-enabled}"
 
+# Голая строка без времени — иное поведение, чем у lib/say.sh (та ставит время в начало).
 say() { printf '%s\n' "$*"; }
 
 zhivye() {  # печатает имена запущенных контейнеров продукта, по одному в строке

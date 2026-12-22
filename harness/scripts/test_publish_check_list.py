@@ -62,6 +62,10 @@ SUMMARY = re.compile(r"=== чек-лист выпуска: находок (\d+),
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@t"]
 
 
+# Своя, не общий стенд: отказ git здесь — AssertionError, и его ловят как провал случая
+# (`except (AssertionError, …)`) прогоны этой пробы и трёх проб, что берут git отсюда
+# (test_train_bridge_shadow, test_train_takes_master_gates, test_train_takes_typical_copy);
+# отказ стенда — RuntimeError, он ронял бы весь прогон вместо одного случая.
 def git(where: Path, *args: str, env: dict | None = None) -> str:
     proc = subprocess.run(["git", "-C", str(where), *GIT_ID, *args], capture_output=True, text=True,
                           env={**os.environ, **(env or {})}, timeout=60)

@@ -1672,6 +1672,95 @@ def case_x_queued_tree(tmp: Path) -> None:
         check(f"Д(е) {label}: печать считает его «в очереди 1»", True, "в очереди 1" in out)
 
 
+def status_shim(s: Stand) -> tuple[str, Path]:
+    """(PATH с заглушкой git, её журнал): заглушка пишет доводы каждого `git status` и зовёт настоящий git."""
+    shim, log = s.base / "shim", s.base / "status.log"
+    shim.mkdir()
+    log.touch()
+    (shim / "git").write_text(
+        f'#!/bin/bash\ncase " $* " in *" status --porcelain "*) echo "$*" >> "{log}" ;; esac\n'
+        f'exec {shutil.which("git")} "$@"\n', encoding="utf-8")
+    (shim / "git").chmod(0o755)
+    return f"{shim}:{os.environ['PATH']}", log
+
+
+def dirty_trees(s: Stand, count: int) -> list:
+    """Брошенные слитые деревья с неотслеженным черновиком: уборка их не снимает никогда."""
+    trees = [s.tree(f"sw{i:02}") for i in range(count)]
+    for _, where in trees:
+        # Помощник коммитил (журнал ссылок длиннее записи): срок простоя такое дерево не прячет.
+        git(where, "commit", "-q", "--allow-empty", "-m", "работа")
+        git(where, "reset", "-q", "--hard", "HEAD~1")
+        s.write(where, "черновик.txt", "данные\n")
+    return trees
+
+
+def case_sweep_status_calls(tmp: Path) -> None:
+    """Слитые грязные деревья копятся сотнями: уборка перед пачкой не смотрит каждое каждый раз."""
+    print("Д(з) счёт git status уборки перед пачкой")
+    s = idle_stand(tmp, "Дз")
+    trees = dirty_trees(s, 8)
+    path, log = status_shim(s)
+
+    def looked(*args: str) -> tuple[int, list]:
+        log.write_text("", encoding="utf-8")
+        code, _, _ = s.queue(*args, PATH=path)
+        return code, [line for line in log.read_text(encoding="utf-8").splitlines() if "/agent-sw" in line]
+
+    b1, w1 = s.tree("one")
+    s.change(w1, "a.txt", "a-one\n")
+    code, calls = looked(b1)
+    print(f"  счёт: первая подача {len(calls)}")
+    # Поломка: каждая уборка смотрит все деревья — 8 вызовов на каждую подачу.
+    check("Д(з): первая подача влита, грязное дерево смотрено не больше раза", (0, True),
+          (code, len(calls) == len(set(calls)) and len(calls) == 8))
+    b2, w2 = s.tree("two")
+    s.change(w2, "b.txt", "b-two\n")
+    code, calls = looked(b2)
+    print(f"  счёт: вторая подача {len(calls)}")
+    check("Д(з): вторая подача влита, известные грязные не смотрены", (0, 0), (code, len(calls)))
+    # Поломка: память сильнее правды — помощник закоммитил, а дерево судят по старому вердикту.
+    branch, where = trees[0]
+    git(where, "add", "-A")
+    git(where, "commit", "-qm", "черновик")
+    b3, w3 = s.tree("three")
+    s.change(w3, "c.txt", "c-three\n")
+    code, _ = looked(b3)
+    check("Д(з): неслитый коммит помощника — дерево и ветка на месте", (0, True, True),
+          (code, where.exists(), s.branch_exists(branch)))
+    code, _ = looked(branch)
+    check("Д(з): его ветка влита, дерево снято", (0, False), (code, where.exists()))
+    # Поломка: ручная уборка верит памяти — вычищенное дерево лежит дальше.
+    (trees[1][1] / "черновик.txt").unlink()
+    code, calls = looked("--убрать")
+    check("Д(з): --убрать смотрит все 7 и снимает только вычищенное", (0, 7, False, 6),
+          (code, len(calls), trees[1][1].exists(), sum(where.exists() for _, where in trees)))
+
+
+def case_sweep_looks_limit(tmp: Path) -> None:
+    """Предел взглядов одной уборки перед пачкой; остальные деревья — следующим уборкам."""
+    print("Д(и) предел взглядов уборки")
+    s = idle_stand(tmp, "Ди")
+    trees = dirty_trees(s, 15)
+    (trees[14][1] / "черновик.txt").unlink()
+    path, log = status_shim(s)
+    seen = []
+    for name, rel in (("one", "a.txt"), ("two", "b.txt")):
+        branch, where = s.tree(name)
+        s.change(where, rel, f"{name}\n")
+        log.write_text("", encoding="utf-8")
+        code, _, _ = s.queue(branch, PATH=path)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        # Своё дерево ветки смотрят подача и сборка цепочки; между ними — первая уборка.
+        own = [i for i, line in enumerate(lines) if f"/agent-{name}" in line]
+        seen.append((code, sum("/agent-sw" in line for line in lines[own[0]:own[1]])))
+    print(f"  счёт: {seen}")
+    check("Д(и): уборка до сборки цепочки смотрит не больше 10 деревьев", True,
+          all(code == 0 and looks <= 10 for code, looks in seen) and seen[0][1] > 0)
+    check("Д(и): очередь дошла до последнего, чистого — снято; грязные целы", (False, 14),
+          (trees[14][1].exists(), sum(where.exists() for _, where in trees)))
+
+
 def case_y_unified_carried(tmp: Path) -> None:
     # Поломка: главы UNIFIED/ числятся живыми данными сверки — очередь их в пакет не
     # несёт, пакет отстаёт, раскладка отдаёт копиям старые главы (19.11: раздел RFC).
@@ -5050,7 +5139,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          # старый снимок карты писателя откатывал master (2e72b0bac 13.12): красный до кода
          case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
          case_u_broken_map, case_tj_dirty_task_journal,
-         case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree,
+         case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree, case_sweep_status_calls, case_sweep_looks_limit,
          case_y_unified_carried,
          case_sel_graph_red, case_sel_heavy_all, case_sel_doc_only, case_sel_ceiling, case_sel_green,
          case_sel_readers_visible,

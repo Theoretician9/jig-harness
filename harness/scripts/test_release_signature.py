@@ -28,12 +28,15 @@ import sys
 import tempfile
 import time
 import traceback
+from functools import partial
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent / "lib"
 MODULE = LIB / "release_signature.py"
 UPDATER = Path(__file__).resolve().parent / "update.py"
 TRANSITION_STAMP = "release-key-transition-start"
+sys.path.insert(0, str(LIB))
+from stand import git_run  # noqa: E402
 DAY = 86400
 PRINCIPAL = "harness-release"
 
@@ -89,6 +92,7 @@ class Stand:
         self.env["LOG_DIR"] = str(root / "log")
         self.repo = root / "package"
         self.repo.mkdir()
+        self.git = partial(git_run, self.repo, env=self.env, inherit_env=False)
         self.git("init", "-q", "-b", "master")
         self.write("VERSION", "1\n")
         self.write("harness/scripts/a.py", "print('a')\n")
@@ -103,10 +107,6 @@ class Stand:
     def signers_line(self, key: Path) -> str:
         pub = Path(f"{key}.pub").read_text().split()
         return f'{PRINCIPAL} namespaces="git" {pub[0]} {pub[1]}\n'
-
-    def git(self, *args, check=True, stdin: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-C", str(self.repo), *args], env=self.env, text=True,
-                              input=stdin, capture_output=True, check=check)
 
     def write(self, rel: str, text: str) -> None:
         p = self.repo / rel
@@ -132,10 +132,10 @@ class Stand:
     def tag(self, name: str, commit: str, *, key: Path | None, manifest: str | None = None) -> None:
         body = f"релиз {name}\n\nманифест-sha256:\n{manifest if manifest is not None else self.manifest(commit)}"
         if key is None:
-            self.git("tag", "-a", name, commit, "-F", "-", stdin=body)
+            self.git("tag", "-a", name, commit, "-F", "-", input=body)
         else:
             self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
-                     "tag", "-s", name, commit, "-F", "-", stdin=body)
+                     "tag", "-s", name, commit, "-F", "-", input=body)
 
 
 def verdict(mod, st: Stand, tag: str, commit: str, signers=None):
