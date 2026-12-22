@@ -87,7 +87,7 @@ _БУКВА = r"[^\W_]"
 @functools.cache
 def слова_путей_пакета(пакет: str) -> frozenset:
     """Слова путей, закоммиченных в пакете: части имён между «/», «.», «_», «-»."""
-    готово = subprocess.run(["git", "-C", пакет, "ls-files", "-z"],
+    готово = subprocess.run(["git", "-c", "core.quotepath=false", "-C", пакет, "ls-files", "-z"],
                             capture_output=True, text=True, timeout=60)
     return frozenset(с.lower() for путь in готово.stdout.split("\0")
                      for с in re.split(r"[/._-]+", путь) if с)
@@ -213,25 +213,55 @@ def паспорт_прочитан(паспорт: dict) -> bool:
                for к in ("PROJECT_NAME", "PROJECT_DIR", "AGENT_USER"))
 
 
-def найти_в_дереве(сборка: Path, пары: list) -> list:
-    # Образец ищется БЕЗ оглядки на регистр: имя проекта, написанное в
-    # комментарии строчными, — то же имя, что и в паспорте с заглавной
-    # (находка владельца 17.10.2026). Одно написание из двух равно ни одному.
-    узоры = [(совпадение(значение, имя), имя) for значение, имя in пары]
-    находки = []
-    for файл in sorted(сборка.rglob("*")):
-        if not файл.is_file() or ".git" in файл.parts:
-            continue
-        if файл.suffix.lower() in ДВОИЧНЫЕ:
+def tree_texts(build: Path, files: list | None = None):
+    """Пары «путь от корня, текст» судимых файлов. `files` — судить только этот список."""
+    for path in sorted(build.rglob("*")) if files is None else [build / f for f in sorted(files)]:
+        if not path.is_file() or ".git" in path.parts or path.suffix.lower() in ДВОИЧНЫЕ:
             continue
         try:
-            текст = файл.read_text(encoding="utf-8", errors="ignore")
+            yield path.relative_to(build), path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
+
+
+def odd_case_chars(values: str) -> list:
+    """Знаки, которые re.I равняет с буквой значений, а `lower()` — нет («ſ» и «s», «ı» и «i»).
+
+    Список даёт сам re перебором Юникода: переписанная сюда таблица разошлась бы с ним.
+    «Σ» здесь всегда: её `lower()` зависит от соседних букв.
+    """
+    letters = set(values)
+    if not letters:
+        return []
+    any_letter = "[" + "".join(map(re.escape, letters)) + "]"
+    alike = "".join(re.findall(any_letter, "".join(map(chr, range(sys.maxunicode + 1))), re.I))
+    return sorted({char for letter in letters for char in re.findall(re.escape(letter), alike, re.I)
+                   if char.lower() != letter.lower() or char == "Σ"})
+
+
+def найти_в_дереве(сборка: Path, пары: list) -> list:
+    """Строки дерева с образцом; у строки называется первый по порядку пар.
+
+    Образец ищется БЕЗ оглядки на регистр: имя проекта, написанное в комментарии
+    строчными, — то же имя, что и в паспорте с заглавной (находка владельца
+    17.10.2026). Построчно судятся только узоры, найденные в тексте файла целиком:
+    все узоры по каждой строке — почти минута процессора на чистой сборке.
+    """
+    узоры = [(совпадение(значение, имя), имя, значение.lower()) for значение, имя in пары]
+    odd_chars = odd_case_chars("".join(значение for значение, _ in пары))
+    находки = []
+    for путь, текст in tree_texts(сборка):
+        lowered = текст.lower()
+        # Знак особого регистра в файле — подстрока не судья, решает сам узор.
+        odd = any(char in текст for char in odd_chars)
+        present = [(узор, имя) for узор, имя, needle in узоры
+                   if (odd or needle in lowered) and узор.search(текст)]
+        if not present:
+            continue
         for номер, строка in enumerate(текст.splitlines(), 1):
-            for узор, имя in узоры:
+            for узор, имя in present:
                 if узор.search(строка):
-                    находки.append(f"{файл.relative_to(сборка)}:{номер}: образец={имя}")
+                    находки.append(f"{путь}:{номер}: образец={имя}")
                     break
     return находки
 
@@ -267,8 +297,12 @@ def _git(сборка: Path, *аргументы: str, годные: tuple = (0,
     UTF-8, а в кроне и в пустом окружении локали нет — половина истории слепла
     молча (ревью 17.10, F-sec-05). Код возврата вне `годные` — отказ."""
     среда = dict(os.environ, LC_ALL=_локаль_utf8())
-    готово = subprocess.run(["git", "-C", str(сборка), *БЕЗ_КОНФИГА_МАШИНЫ, *аргументы],
-                            capture_output=True, text=True, timeout=предел, env=среда)
+    try:
+        готово = subprocess.run(["git", "-C", str(сборка), *БЕЗ_КОНФИГА_МАШИНЫ, *аргументы],
+                                capture_output=True, text=True, timeout=предел, env=среда)
+    except subprocess.TimeoutExpired:
+        # from None: в исключении вся команда, а в ней значения образцов — в журнал им нельзя.
+        raise ОтказGit(f"git {' '.join(аргументы[:2])}: дольше {предел} с") from None
     if готово.returncode not in годные:
         raise ОтказGit(f"git {' '.join(аргументы[:2])}: код {готово.returncode}, "
                        f"{готово.stderr.strip()[:200]}")
@@ -305,6 +339,46 @@ def найти_в_истории(сборка: Path, пары: list) -> list:
     return находки
 
 
+GREP_BATCH = 2000   # версий файла на один зов git: длину командной строки ограничивает ядро
+
+
+def _commit_files(build: Path, commits: list) -> list:
+    """Тройки «коммит, путь, объект» в порядке git grep; ссылок и подмодулей он не читает."""
+    files = []
+    for commit in commits:
+        for entry in _git(build, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", commit).split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("100"):
+                files.append((commit, path, meta.split()[2]))
+    return files
+
+
+def _history_lines(build: Path, patterns: list, commits: list) -> list:
+    """Пары «коммит:путь, строка» — ответ git grep по всем коммитам, но каждая версия
+    файла читается один раз: между выпусками меняется малая доля файлов.
+
+    Версия зовётся «коммит:путь», а не хэшем объекта: по пути git находит .gitattributes.
+    """
+    files = _commit_files(build, commits)
+    first_seen = {}
+    for commit, path, blob in files:
+        first_seen.setdefault((path, blob), f"{commit}:{path}")
+    names = list(first_seen.values())
+    lines = {}
+    for start in range(0, len(names), GREP_BATCH):
+        output = _git(build, "-c", "core.quotepath=false", "grep", "-I", "-i", "-z", "-F",
+                      *patterns, *names[start:start + GREP_BATCH], "--", годные=(0, 1), предел=300)
+        for line in output.split("\n"):
+            name, _, text = line.partition("\0")
+            if name:
+                lines.setdefault(name, []).append(text)
+    found = [(f"{commit}:{path}", text) for commit, path, blob in files
+             for text in lines.get(first_seen[path, blob], ())]
+    # Имя, которого у git не спрашивали, — всё равно его находка: молча не терять.
+    asked = set(names)
+    return found + [(name, text) for name, texts in lines.items() if name not in asked for text in texts]
+
+
 def _содержимое_истории(сборка: Path, пары: list, узоры: list, коммиты: list) -> list:
     """git grep по всем коммитам — ОДИН буквальный проход на все образцы.
 
@@ -318,16 +392,13 @@ def _содержимое_истории(сборка: Path, пары: list, у�
     бывает двоеточие. Код 1 у grep законен — «не найдено»; прочее — отказ.
     """
     шаблоны = [довод for значение, _ in пары for довод in ("-e", значение)]
-    найдено = _git(сборка, "-c", "core.quotepath=false", "grep", "-I", "-i", "-z", "-F",
-                   *шаблоны, *коммиты, годные=(0, 1), предел=300)
     буквально = [re.compile(re.escape(значение), re.I) for значение, _ in пары]
     файлы = [[] for _ in пары]
     нераспознанные = []
-    for строка in найдено.split("\n"):
-        файл, _, текст = строка.partition("\0")
+    for файл, текст in _history_lines(сборка, шаблоны, коммиты):
         # git строку нашёл, а питон ни одного значения в ней не узнал (разное
         # складывание регистра): молчать нельзя — это след без имени образца.
-        if файл and not any(б.search(текст) for б in буквально) and файл not in нераспознанные:
+        if not any(б.search(текст) for б in буквально) and файл not in нераспознанные:
             нераспознанные.append(файл)
         for н, (узор, _) in enumerate(узоры):
             if узор.search(текст) and файл not in файлы[н] and len(файлы[н]) < 5:
@@ -422,7 +493,8 @@ def _id_карточек(путь: Path) -> set:
         for вложенный in вложенные:
             обойти(вложенный)
 
-    обойти(yaml.safe_load(путь.read_text(encoding="utf-8")))
+    # Разбор на C: типы те же безопасные, а карта в 1200 карточек читается в разы быстрее.
+    обойти(yaml.load(путь.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)))
     return найдены
 
 
@@ -457,6 +529,22 @@ def образец_карточек(карточки: set) -> re.Pattern:
         re.escape(и) for и in sorted(карточки, key=len, reverse=True)) + r")(?![\w-])")
 
 
+def cards_in_text(cards: set, odd_cards: list, text: str) -> set:
+    """Карточки, которые `образец_карточек` может найти в тексте, — одним проходом по словам.
+
+    Узор требует: перед id нет знака слова, точки и дефиса, после — нет знака слова и
+    дефиса. Значит, id — слово целиком или его начало до одной из точек. id с иным
+    знаком внутри (`odd_cards`) словом не бывает: он ищется подстрокой.
+    """
+    found = {card for card in odd_cards if card in text}
+    for word in set(re.findall(r"[\w.-]+", text)):
+        while word:
+            if word in cards:
+                found.add(word)
+            word = word.rpartition(".")[0]
+    return found
+
+
 def найти_карточки_в_дереве(сборка: Path, карточки: set, файлы: list | None = None) -> list:
     """Строки дерева с id карточки проекта; комментарий — тоже находка.
     `файлы` — пути от корня дерева: судится только этот список, а не всё дерево.
@@ -464,19 +552,16 @@ def найти_карточки_в_дереве(сборка: Path, карточ
     Ссылка «спека hr.X» ведёт в .tasks/hr.X/, которого в сборке нет: у копии
     она мертва, а настоящая связь кода с задачей — трейлер Dev-Map в git log.
     """
-    образец = образец_карточек(карточки)
+    odd_cards = [card for card in карточки if not re.fullmatch(r"[\w.-]+", card)]
     находки = []
-    судимые = sorted(сборка.rglob("*")) if файлы is None else [сборка / ф for ф in sorted(файлы)]
-    for файл in судимые:
-        if not файл.is_file() or ".git" in файл.parts or файл.suffix.lower() in ДВОИЧНЫЕ:
+    for путь, текст in tree_texts(сборка, файлы):
+        present = cards_in_text(карточки, odd_cards, текст)
+        if not present:
             continue
-        try:
-            текст = файл.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
+        образец = образец_карточек(present)
         for номер, строка in enumerate(текст.splitlines(), 1):
             for ид in dict.fromkeys(образец.findall(строка)):
-                находки.append(f"{файл.relative_to(сборка)}:{номер}: карточка={ид}")
+                находки.append(f"{путь}:{номер}: карточка={ид}")
     return находки
 
 

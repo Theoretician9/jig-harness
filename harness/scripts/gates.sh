@@ -590,6 +590,7 @@ done
 # спеки панели 11.09: ручка, которую никто не читает, и ручка, обещающая
 # «сразу» при чтении раз в десять минут, — обман владельца, невидимый глазами.
 проверка "прополка указаний" python3 scripts/weed-the-orders.py --selftest
+проверка "метки указаний" python3 scripts/test_orders_markers.py
 проверка "тон панели"     python3 scripts/check-panel-tone.py
 проверка "тон-самотест"   python3 scripts/check-panel-tone.py --selftest
 проверка "переключатели"  python3 scripts/check-switches.py

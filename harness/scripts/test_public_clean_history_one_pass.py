@@ -28,6 +28,7 @@ from pathlib import Path
 ЗДЕСЬ = Path(__file__).resolve().parent
 СУДЬЯ = Path(os.environ.get("PUBLIC_CLEAN_UNDER_TEST") or ЗДЕСЬ / "check-public-clean.py")
 sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+import test_public_clean_one_pass_tree  # noqa: E402
 from stand import git_with, host_isolated_env  # noqa: E402
 
 # Значения следов — ОДИН раз: из них собирается и стенд, и пары образцов. Публичная сборка
@@ -70,9 +71,16 @@ def стенд(корень: Path) -> Path:
                                     encoding="utf-8")
     # Имя копии только внутри чужого слова: git -F строку найдёт, а следом она не будет.
     (репо / "внутри.txt").write_text(f"слово a{КОПИЯ}x без границы\n", encoding="utf-8")
+    # Что читать, решает git по пути: двоичное по .gitattributes пропущено, текст с нулём прочитан,
+    # ссылка не читается. Имена — в своих каталогах: срез «5 на образец» их не вытесняет.
+    (репо / ".gitattributes").write_text("*.dat binary\n*.nul diff\n", encoding="utf-8")
+    (репо / "скрыто.dat").write_text(f"{ПРОДУКТ}\n", encoding="utf-8")
+    (репо / "a.nul").write_bytes(f"x\0y\n{ПРОДУКТ}\n".encode())
+    (репо / "ссылка").symlink_to(ПРОДУКТ)
     git(репо, "add", "-A")
     git(репо, "commit", "-qm", "первый")
     (репо / "старое.py").unlink()
+    (репо / "a.nul").unlink()
     (репо / "dir" / "f6.txt").write_text("уже чисто\n", encoding="utf-8")
     git(репо, "add", "-A")
     git(репо, "commit", "-qm", "второй")
@@ -164,4 +172,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Вторая половина договора — дерево — в своём файле; ворота зовут обе этой строкой.
+    sys.exit(main() or test_public_clean_one_pass_tree.main())

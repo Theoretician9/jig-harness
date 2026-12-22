@@ -28,7 +28,6 @@ import importlib.util
 import os
 import re
 import sys
-from datetime import date
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
@@ -42,6 +41,10 @@ _гигиена = importlib.util.spec_from_file_location(
 _модуль = importlib.util.module_from_spec(_гигиена)
 _гигиена.loader.exec_module(_модуль)
 ПОТОЛОК = _модуль.ORDERS_MAX
+# Архив прополки — общий с orders.py: одно правило у двух писателей ORDERS.md.
+_orders_spec = importlib.util.spec_from_file_location("orders", КОРЕНЬ / "scripts" / "orders.py")
+_orders = importlib.util.module_from_spec(_orders_spec)
+_orders_spec.loader.exec_module(_orders)
 # Прополка начинается ДО потолка: упереться в него — значит покрасить ворота
 # посреди чужой работы. Доля та же, что у предупреждения гигиены.
 НАЧИНАТЬ_С = float(os.environ.get("UKAZANIYA_PROPOLKA_S", "0.9"))
@@ -83,19 +86,6 @@ def дописать_в_запись(запись: Path, цитата: str) -> b
     return True
 
 
-def в_архив(память: Path, прежние: list[str]) -> None:
-    """Прежний абзац целиком — в архив прополки: гейт check-memory-weeding.py
-    считает сокращённую строку потерей, если её нет в память/archive/, и
-    демон памяти без архива не коммитил ничего (07.12: 159 отказов подряд)."""
-    архив = память / "archive" / f"orders-weed-{date.today():%d-%m}.md"
-    архив.parent.mkdir(parents=True, exist_ok=True)
-    шапка = "" if архив.exists() else (
-        f"# Прополка ORDERS.md {date.today():%d.%m} — прежние строки сокращённых "
-        "абзацев (weed-the-orders.py); цитаты целиком — в записях по ссылке\n")
-    with архив.open("a", encoding="utf-8") as файл:
-        файл.write(шапка + "".join(f"\n{абзац.strip()}\n" for абзац in прежние))
-
-
 def прополоть(указания: Path, память: Path, потолок: int = ПОТОЛОК) -> dict:
     """Один проход: сокращает столько абзацев, сколько нужно до порога."""
     текст = указания.read_text(encoding="utf-8")
@@ -127,7 +117,9 @@ def прополоть(указания: Path, память: Path, потоло�
         перенесено.append(ссылка)
     стало_текст = "\n\n".join(куски)
     if перенесено:
-        в_архив(память, ушло)
+        # Прежний абзац целиком — в архив прополки: без него гейт
+        # check-memory-weeding.py считает сокращённую строку потерей.
+        _orders.archive_lines(память, ушло)
         указания.write_text(стало_текст, encoding="utf-8")
     return {"нужно": True, "было": было, "стало": tokens(стало_текст),
             "перенесено": перенесено}

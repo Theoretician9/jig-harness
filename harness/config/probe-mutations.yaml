@@ -13666,7 +13666,7 @@
     - 's@"grep", "-I", "-i", "-z", "-F",@"grep", "-I", "-z", "-F",@'
     - 's@if узор\.search(текст) and файл not in@if файл not in@'
     - 's@for н, (узор, _) in enumerate(узоры):@for н, узор in enumerate(буквально):@'
-    - 's@if файл and not any(б\.search(текст) for б in буквально) and файл not in нераспознанные:@if False:@'
+    - 's@if not any(б\.search(текст) for б in буквально) and файл not in нераспознанные:@if False:@'
     мутация_случай:
     - 'находки по содержимому равны прежнему способу'
     - 'находки по содержимому равны прежнему способу'
@@ -13674,6 +13674,31 @@
     - 'находки по содержимому равны прежнему способу'
     - 'находки по содержимому равны прежнему способу'
     - 'строка git без узнанного значения — находка «не распознан»'
+  # Дерево одним проходом по файлу: отсев обязан пропускать к узорам всё, что узор нашёл бы сам.
+  scripts/test_public_clean_one_pass_tree.py:
+    механизм: scripts/check-public-clean.py
+    доказательство: python3 scripts/test_public_clean_one_pass_tree.py
+    подмена: PUBLIC_CLEAN_UNDER_TEST
+    мутация:
+    - 's@if (odd or needle in lowered) and узор\.search(текст)\]$@if True]@'
+    - 's@^        present = cards_in_text(карточки, odd_cards, текст)$@        present = карточки@'
+    - 's@if (odd or needle in lowered) and@if needle in lowered and@'
+    - 's@^            word = word\.rpartition("\.")\[0\]$@            word = ""@'
+    - 's@^    found = {card for card in odd_cards if card in text}$@    found = set()@'
+    - 's@ or char == "Σ"})$@})@'
+    - 's@^        first_seen\.setdefault((path, blob), @        first_seen.setdefault((path, blob, commit), @; s@first_seen\[path, blob\]@first_seen[path, blob, commit]@'
+    - 's@^    except subprocess\.TimeoutExpired:$@    except ZeroDivisionError:@'
+    - 's@^    for commit, path, blob in files:$@    for commit, path, blob in files[:2]:@; s@^    found = \[(f"{commit}:{path}", text) for commit, path, blob in files$@    found = [(f"{commit}:{path}", text) for commit, path, blob in files[:2]@'
+    мутация_случай:
+    - 'БОЛЬНОЙ СЛУЧАЙ: чистые строки узорами не судятся'
+    - 'БОЛЬНОЙ СЛУЧАЙ: чистые строки узорами не судятся'
+    - 'след «имя/чужой-регистр.md»'
+    - 'след «id/с-расширением.md»'
+    - 'след «id/знак.md»'
+    - 'след «имя/сигма.md»'
+    - 'БОЛЬНОЙ СЛУЧАЙ: версия файла в истории читается один раз'
+    - 'предел времени git — «судить нечем» без значений образцов'
+    - 'след в неизменном файле назван в каждом из 4 коммитов'
   # Сборщик подменяет имя копии целым словом, путь — первым и целым. Из копии дерева: build-public.py
   # грузит шаблон_слов судьи РЯДОМ С СОБОЙ, дверь BUILD_PUBLIC_UNDER_TEST мутацию судьи не довезла бы.
   scripts/test_build_public_copy_names_word.py:
