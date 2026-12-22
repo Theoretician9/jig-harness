@@ -519,7 +519,7 @@ else:
 # Перечни видов: ровно то, что знает читатель (ревью двери write-key, MAJOR 2).
 # Тень сверяет только «ворота» (merge-queue.py); RUNNER_KINDS ещё несёт боевую
 # строку «мутации пробы» — без неё панель не покажет текущее состояние.
-for ключ, ждём in (("RUNNER_SHADOW", ["", "ворота"]), ("RUNNER_KINDS", ["", "ворота", "ворота мутации пробы", "мутации пробы"])):
+for ключ, ждём in (("RUNNER_SHADOW", ["", "ворота"]), ("RUNNER_KINDS", ["", "ворота", "ворота мутации пробы", "ворота мутации пробы master", "мутации пробы"])):
     значения = [str(з.get("значение")) for з in ((строки.get(ключ) or {}).get("значения") or [])]
     if sorted(значения) == ждём:
         путь_ок(f"боевой реестр: перечень {ключ} = ровно {ждём}")
@@ -533,6 +533,7 @@ for ключ, ждём in (("RUNNER_SHADOW", ["", "ворота"]), ("RUNNER_KIN
     ("RUNNER_KNOWN_HOSTS", "/home/user/.ssh/runner_known_hosts", 0),
     ("RUNNER_SHADOW", "ворота", 0),
     ("RUNNER_KINDS", "ворота", 0),
+    ("RUNNER_KINDS", "ворота мутации пробы master", 0),
     ("REMOTE_RUNNER", "", 0),
     ("REMOTE_RUNNER", "runner@evil.com; rm", 3),
     ("REMOTE_RUNNER", "runner@evil.com", 3),

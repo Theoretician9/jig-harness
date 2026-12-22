@@ -38,6 +38,7 @@ import owner_word  # noqa: E402
 import accounts  # noqa: E402
 import agent_processes  # noqa: E402
 import account_status  # noqa: E402
+import account_usage  # noqa: E402
 
 # Через CSafeLoader: mechanisms.yaml около 900 КБ, чистый Python разбирает его
 # секундами, а старт обязан уложиться в три.
@@ -1258,7 +1259,8 @@ def publish_accounts():
     """Сводка аккаунтов для коннектора виджета (harness/panel/mcp_connector.py) — раз в жизнь
     демона, то есть раз в минуту: панель каталог аккаунтов не читает, пишет агент."""
     try:
-        account_status.publish()
+        path = account_status.publish()
+        account_usage.start_if_due(json.loads(Path(path).read_text(encoding="utf-8")))
     except Exception as err:  # noqa: BLE001 — сводка аккаунтов не роняет живую карту
         events.emit("scripts/live-map.py", "account-status.publish", "error", journal=OWN_JOURNAL,
                     data={"ошибка": f"{type(err).__name__}: {err}"[:300]})

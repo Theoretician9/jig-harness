@@ -62,6 +62,7 @@ def batch_keys(text: str) -> dict:
     queue.start_shadow = stop_at_shadow
     queue.beat = lambda *_: None
     queue.checked_tree = lambda *_: ""
+    queue.package_view = lambda *_: ""
     queue.rev = lambda *_: ""
     queue.gate_env = lambda *_: {}
     queue.git = lambda *a, **k: type("P", (), {"returncode": 0, "stderr": ""})()

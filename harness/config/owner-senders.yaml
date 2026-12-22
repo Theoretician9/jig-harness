@@ -126,6 +126,8 @@ model_task:
   harness/demons/server-hygiene.sh:
     - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1"}
     - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1"}
+  scripts/lib/account_usage.py:
+    - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
   scripts/merge-queue.py:
     - {kind: card, key: "merge-queue:pack-stall", why: "пачка стоит дольше MERGE_QUEUE_STALL_MIN без слияния — карточка на разбор; весть владельцу раз на эпизод, чтобы простой не прошёл незамеченным"}
   scripts/report-digest.py:

@@ -105,6 +105,38 @@ J="$T/shipped.jsonl"; L="$T/shipped.log"
 printf 'Поезд ушёл: v0.21.21\n' > "$L"
 case_check "отказ, затем train.day с выпуском — отказ снят, молчим" ";1" "$(run "$J" "$L")"
 
+echo "── ЖИВОЙ СЛУЧАЙ 22.12: внутри стадии событий нет — судим по её обычной длине ──"
+stage_end() { ev "$1" train.stage ok "{\"стадия\": \"$2\", \"фаза\": \"конец\", \"код\": $3, \"секунды\": $4}"; }
+stage_start() { ev "$1" train.stage ok "{\"стадия\": \"$2\", \"фаза\": \"начало\"}"; }
+L="$T/stage.log"; printf '%s\n' "$BUSY" > "$L"
+J="$T/stage-usual.jsonl"
+{ stage_end 17:28 6г 0 1520; stage_end 21:49 чек-лист 0 772; stage_start 21:50 6г; } > "$J"
+case_check "6г идёт 21 мин при прежних 1520 с — молчим" ";1" "$(run "$J" "$L")"
+J="$T/stage-hung.jsonl"
+{ stage_end 17:28 6г 0 1520; stage_start 21:11 6г; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "6г идёт 60 мин при прежних 1520 с — толчок" "0" "${OUT##*;}"
+case_check "текст называет стадию, обычную длину и сколько идёт" "да" \
+    "$(has "$OUT" "стадия «6г» идёт 60 мин, обычно до 25 мин")"
+J="$T/stage-new.jsonl"
+{ stage_end 17:28 6г 0 1520; stage_start 21:50 следы; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "у стадии нет истории — общий порог, толчок на 21-й минуте" "0" "${OUT##*;}"
+case_check "без истории текст говорит об этом" "да" "$(has "$OUT" "стадия «следы» идёт 21 мин, обычная длина неизвестна")"
+J="$T/stage-red.jsonl"
+{ stage_end 17:28 6г 1 1520; stage_start 21:50 6г; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "красный конец стадии — не история, общий порог" "0" "${OUT##*;}"
+J="$T/stage-short.jsonl"
+{ stage_end 17:28 следы 0 60; stage_start 21:55 следы; } > "$J"
+case_check "короткая стадия идёт 16 мин — порог не ниже общего, молчим" ";1" "$(run "$J" "$L")"
+J="$T/stage-old.jsonl"
+{ stage_end 10:00 6г 0 9000
+  for h in 10 11 12 13 14 15 16 17 18 19; do stage_end "$h:30" 6г 0 600; done
+  stage_start 21:11 6г; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "длина старше последних 10 концов порог не держит — толчок" "0" "${OUT##*;}"
+
 echo "── ПРОВОДКА: ключ после загрузчика, толчок раньше пинка «работы не видно» ──"
 LOADER=$(grep -n '^konf_zagruzit' "$WARDEN" | head -1 | cut -d: -f1)
 KEY=$(grep -n '^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-' "$WARDEN" | head -1 | cut -d: -f1)

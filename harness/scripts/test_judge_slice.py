@@ -259,7 +259,6 @@ def case_b_queue_default_slice(tmp: Path) -> None:
     tmpdir = queue_tmp(s.base)
     branch, wt = s.tree("b1")
     s.change(wt, "scripts/probe_other.py", "print('вторая')\n# правка ветки\n")
-    # Пакет до слияния: после него очередь переносит в пакет файлы ветки, и HEAD уходит.
     package_head = s.sha(root=s.pkg)
     code, data, out = s.queue(branch, "--json", TMPDIR=str(tmpdir))
     check("Б: код 0, выбор [проба-вторая]", (0, ["проба-вторая"]), (code, data.get("выбор")))
@@ -270,7 +269,19 @@ def case_b_queue_default_slice(tmp: Path) -> None:
           ("/mq-" in row.get("PROJECT_DIR", ""), row.get("PROJECT_DIR") == row.get("PWD")))
     check("Б: HARNESS_STARTER — вид пакета, не живой пакет", True,
           bool(row.get("HARNESS_STARTER")) and row.get("HARNESS_STARTER") != str(s.pkg))
-    check("Б: вид пакета стоит на HEAD пакета до слияния", package_head, row.get("пакет_head"))
+    # Поломка: вид стоит на HEAD пакета до слияния — «обновление» проверяет прежнюю дверь укладки,
+    # а новую первым видит поезд (21.12.2026: очередь зелёная, поезд красный).
+    view = row.get("пакет_head") or "нет"
+    check("Б: вид пакета — коммит поверх HEAD пакета до слияния", package_head, s.sha(f"{view}~1", s.pkg))
+    check("Б: файл ветки в виде пакета — как в вершине ветки", s.read("scripts/probe_other.py"),
+          mq.git(s.pkg, "show", f"{view}:harness/scripts/probe_other.py", check=False))
+    check("Б: вид пакета равен тому, что положил перенос", s.sha("HEAD^{tree}", s.pkg), s.sha(f"{view}^{{tree}}", s.pkg))
+    check("Б: sha судимого пакета — в итоге и в журнале, расхождения нет", (view, view, []),
+          (data.get("пакет_судили"), s.last_data().get("пакет_судили"), data.get("пакет_разошёлся")))
+    check("Б: ни одна ссылка пакета на вид не указывает", "",
+          mq.git(s.pkg, "for-each-ref", "--contains", view, check=False).strip())
+    mq.git(s.pkg, "gc", "-q")
+    check("Б: сборка мусора пакета вид не сняла", view, s.sha(f"{view}^{{commit}}", s.pkg))
     check("Б: вид пакета убран после ворот", False,
           bool(row.get("HARNESS_STARTER")) and Path(row["HARNESS_STARTER"]).exists())
     check("Б: во временном каталоге ничего не осталось", [], sorted(p.name for p in tmpdir.iterdir()))
@@ -282,6 +293,46 @@ def case_b_queue_default_slice(tmp: Path) -> None:
           (code, data.get("красные")))
     row = env_lines(s)[-1] if env_lines(s) else {}
     check("Б: красная судилась в дереве очереди", True, "/mq-" in row.get("PROJECT_DIR", ""))
+
+
+def case_l_queue_new_door(tmp: Path) -> None:
+    # Поломка: ворота судят пакет до слияния — сломанная веткой дверь укладки зелёная.
+    print("К) ветка ломает дверь, которую проверка берёт из пакета: ворота видят новую")
+    s = queue_stand(tmp, "К")
+    door = "scripts/layout-door.py"
+    s.change(s.proj, door, "целая\n")
+    s.change(s.pkg, f"harness/{door}", "целая\n")
+    reads_door = ("import os, sys\n"
+                  f"text = open(os.environ['HARNESS_STARTER'] + '/harness/{door}').read()\n"
+                  "sys.exit('сломана' in text)\n")
+    s.change(s.proj, "scripts/probe_other.py", reads_door)
+    s.change(s.pkg, "harness/scripts/probe_other.py", reads_door)
+    branch, wt = s.tree("l1")
+    s.change(wt, door, "сломана\n")
+    s.change(wt, "scripts/probe_other.py", reads_door + "# правка ветки\n")
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json")
+    check("К: код 3, красная — читатель двери, master на месте", (3, ["проба-вторая"], master),
+          (code, data.get("красные"), s.sha()))
+    check("К: на master та же проверка зелёная (там дверь прежняя)", [], data.get("красны_на_master"))
+    check("К: отказ называет судимый пакет", True, bool(data.get("пакет_судили")))
+
+
+def case_m_queue_no_package_files(tmp: Path) -> None:
+    # Поломка: вид собирается и тогда, когда ветка в пакет ничего не несёт.
+    print("Л) ветка без файлов пакета: судится HEAD пакета, лишних объектов нет")
+    s = queue_stand(tmp, "Л")
+    s.change(s.proj, "harness/config/release-train.yaml",
+             s.read("harness/config/release-train.yaml") + "входы_проб:\n  scripts/probe_other.py: [вход.txt]\n")
+    branch, wt = s.tree("m1")
+    s.change(wt, "вход.txt", "правка\n")
+    head, objects = s.sha(root=s.pkg), mq.git(s.pkg, "count-objects")
+    code, data, _ = s.queue(branch, "--json")
+    rows = env_lines(s)
+    check("Л: код 0, выбор [проба-вторая]", (0, ["проба-вторая"]), (code, data.get("выбор")))
+    check("Л: судили HEAD пакета, он же в итоге", (head, head),
+          (rows[-1].get("пакет_head") if rows else None, data.get("пакет_судили")))
+    check("Л: объектов в пакете не прибавилось", objects, mq.git(s.pkg, "count-objects"))
 
 
 def case_c_queue_legacy(tmp: Path) -> None:
@@ -571,7 +622,7 @@ def case_k_known_red_no_solo(tmp: Path) -> None:
           "HARNESS_GATES_NO_RECHECK" in rules["предмета"])
 
 CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
-             case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
+             case_l_queue_new_door, case_m_queue_no_package_files, case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
              case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals,
              case_k_known_red_no_solo)
 

@@ -25,10 +25,17 @@ SERVER_INFO = {"name": "harness-accounts", "title": "Аккаунты харне
 TOOL = {
     "name": "accounts_status",
     "title": "Состояние аккаунтов",
-    "description": ("Состояние каждого аккаунта Claude, на которых работает харнес: проценты окон 5 часов "
-                    "и 7 дней (used_pct, null — замера нет), время сброса окон (resets_at, ISO), статус "
-                    "(active — на нём работают, limited — упёрся в лимит, payment_error — ошибка оплаты, "
-                    "login_expired — вход истёк, free — свободен), кто на нём сейчас (sessions), дата оплаты "
+    "description": ("Состояние каждого аккаунта Claude, на которых работает харнес, в одной форме: рисовать "
+                    "все одинаково, действующий не выделять. Окна "
+                    "five_hour (5 часов) и seven_day (7 дней): used_pct — процент, null — окно есть, но замера "
+                    "нет; resets_at — сброс, measured_at — момент замера (ISO), age_min — его возраст "
+                    "в минутах, показывать рядом с процентом. last_try — последняя попытка замера: at — когда, "
+                    "error — почему сорвалась (null — удалась); цифры при этом остаются от прошлого замера. У части аккаунтов 5-часового "
+                    "окна нет вовсе: нет поля five_hour — строку «5 часов» не рисовать. Статус "
+                    "(active — на нём работают, limited — упёрся в лимит, payment_error — не оплачен, "
+                    "login_expired — вход истёк: при этих двух вместо окон показать status_text и status_checked_at — "
+                    "когда проверено; free — свободен по свежему замеру, "
+                    "unmeasured — свежего замера нет, свободен ли — неизвестно), кто на нём сейчас (sessions), дата оплаты "
                     "(payment_date, null — не задана). generated_at — момент сводки, stale — сводка старше 5 минут."),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "annotations": {"readOnlyHint": True, "openWorldHint": False},

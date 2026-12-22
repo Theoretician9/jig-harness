@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -195,11 +196,19 @@ class Report:
                        "повторов": 0, "повторов_без_ворот": 0, "повторов_без_выбора": 0,
                        "повторы_с": 0.0, "выбор": [], "выбор_с": None, "тяжёлых_с": None, "дерево": "", "конфликт": [], "пересоберёт": [], "мешают": [], "оставлено": [], "красные": [],
                        "красны_на_master": [],
-                       "ключи_машины": [], "пересобрано": []}
+                       # Коммит пакета, с которым судили ворота, и файлы, которыми пакет разошёлся с ним после слияния.
+                       "пакет_судили": "", "пакет_разошёлся": [],
+                       "ключи_машины": [], "пересобрано": [], "не_перенесено": []}
 
     def finish(self, code: int) -> dict:
         self.fields.update(код=code, итог=self.success if code == 0 else RESULTS[code])
         return self.fields
+
+
+class PackageAt(NamedTuple):
+    """Пакет, который видит судья среза: репозиторий и коммит (пусто — его HEAD)."""
+    repo: Path
+    sha: str = ""
 
 
 class Context:
@@ -245,7 +254,9 @@ class Context:
         # судится поверх зелёной головы в той же пачке. Только локальные ворота: на runner — по-старому.
         self.speculative_key = values.get("MQ_SPECULATIVE") == "1"
         self.heavy_slots = int(values.get("HEAVY_SLOTS") or 4)
-        self.slot_package = self.package if self.judge == "slice" else None
+        self.slot_package = PackageAt(self.package) if self.judge == "slice" else None
+        # {дерево: пакет, с которым его судили} — с ним пакет сверяется после слияния.
+        self.judged_packages: dict[str, str] = {}
         # Коммиты записей писателей, сделанные самой очередью: сдвиг master только ими — не
         # «master уходит», повтор пачки не тратится (17.12: три коммита карты съели 8 повторов).
         self.own_commits: set[str] = set()
@@ -862,9 +873,9 @@ def heavy_flag(heavy: set, names: list) -> str:
     return flag
 
 
-def slot_command(where: Path, names: list, marker: Path, log: Path, package: Path | None) -> tuple[list, dict]:
+def slot_command(where: Path, names: list, marker: Path, log: Path, package: PackageAt | None) -> tuple[list, dict]:
     """Что исполнить в месте пула и добавка к среде. Без package — прежний вызов gates.sh (legacy).
-    С package — judge-slice.sh: дерево ветки и вид пакета на HEAD пакета, как у поезда; проверки из
+    С package — judge-slice.sh: дерево ветки и вид пакета на названном коммите, как у поезда; проверки из
     `живое:` (gates-live.yaml) судят машину и в дереве среза краснели бы ложно — они идут вторым
     вызовом gates.sh в живом окружении, как train_live у поезда."""
     gates_text = (where / "scripts/gates.sh").read_text(encoding="utf-8")
@@ -878,7 +889,7 @@ def slot_command(where: Path, names: list, marker: Path, log: Path, package: Pat
         raise Stop(3, f"живое не разобрано: {error}")
     sliced = [n for n in names if n not in live]
     living = [n for n in names if n in live]
-    sha = rev(package, "HEAD")
+    sha = package.sha or rev(package.repo, "HEAD")
     if sha is None:
         raise Stop(3, "у пакета нет HEAD — вид пакета для судьи среза не собрать")
     script = ('rc=0; : > "$0"\n'
@@ -888,12 +899,12 @@ def slot_command(where: Path, names: list, marker: Path, log: Path, package: Pat
     command = ["bash", "-c", script, str(marker), "|".join(sliced),
                heavy_flag(heavy, sliced), "|".join(living), heavy_flag(heavy, living),
                str(HERE / "judge-slice.sh"), sha, str(log.with_name("журнал-ворот"))]
-    return command, {"JUDGE_PACKAGE_REPO": str(package), "JUDGE_VIEW_PARENT": str(log.parent)}
+    return command, {"JUDGE_PACKAGE_REPO": str(package.repo), "JUDGE_VIEW_PARENT": str(log.parent)}
 
 
 def run_in_slot(where: Path, names: list, env: dict, project: Path,
                 heartbeat=lambda: None, yield_now=lambda: False,
-                package: Path | None = None) -> tuple[int, str, float]:
+                package: PackageAt | None = None) -> tuple[int, str, float]:
     """`gates.sh --только <имена>` (или судья среза, если назван package) в месте очереди пула.
     Возврат: код, вывод, секунды от получения места (ожидание места — не прогон). yield_now — знак
     «выпуск ждёт»: пачка в выборе или в ожидании места иначе держала бы поезд 12–40 мин."""
@@ -935,7 +946,7 @@ def run_in_slot(where: Path, names: list, env: dict, project: Path,
 
 def run_selection(where: Path, spans: list, env: dict, report: Report, project: Path,
                   heartbeat=lambda: None, picked: list | None = None,
-                  yield_now=lambda: False, package: Path | None = None, direct: bool = False) -> None:
+                  yield_now=lambda: False, package: PackageAt | None = None, direct: bool = False) -> None:
     """Проверки gates.sh, задетые файлами диапазонов spans, в том же дереве (picked — уже названные
     имена: выбор не считается второй раз).
     Пустой выбор gates.sh не зовёт: `--только ""` боевой gates.sh не принимает."""
@@ -1129,9 +1140,16 @@ def remote_plan(ctx: Context, where: Path, spans: list, same: str) -> Plan | Non
     return Plan(names, here, stages) if stages else None
 
 
-def gates_args(where: Path, base: str, tip: str) -> list:
-    """Доводы `remote-run.py ворота`: основа — HEAD временного дерева, предмет — вершина ветки."""
-    return ["ворота", "--основа", rev(where, "HEAD") or "", "--предмет", tip, "--база", base]
+def gates_args(where: Path, base: str, tip: str, package_sha: str) -> list:
+    """Доводы `remote-run.py ворота`: основа — HEAD временного дерева, предмет — вершина ветки,
+    пакет — каким он станет после слияния (package_view)."""
+    return ["ворота", "--основа", rev(where, "HEAD") or "", "--предмет", tip, "--база", base,
+            "--пакет", package_sha]
+
+
+def judged_slot(ctx: Context, report: Report) -> PackageAt | None:
+    """Пакет для судьи среза — тот, что назван в отчёте прогона; None — судья «legacy»."""
+    return ctx.slot_package and ctx.slot_package._replace(sha=report.fields["пакет_судили"])
 
 
 def await_client(ctx: Context, call: ClientCall, yield_now=lambda: False) -> tuple[int, str, str]:
@@ -1242,14 +1260,15 @@ def runner_selection(report: Report, plan: Plan, steps: dict, folder: Path, here
     report.fields["под_карантином"] = list(dict.fromkeys(held))
 
 
-def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan, yield_now) -> tuple:
+def run_here_part(ctx: Context, where: Path, env: dict, spans: list, plan: Plan, yield_now,
+                  package: PackageAt | None) -> tuple:
     """Имена «здесь» гонятся локально, пока runner считает остальное. Возврат — (отчёт части, Stop|None)."""
     scratch = Report("-")
     if not plan.here:
         return scratch, None
     try:
         run_selection(where, spans, env, scratch, ctx.project, lambda: beat(ctx), plan.here,
-                      yield_now, ctx.slot_package)
+                      yield_now, package)
     except Stop as stop:
         return scratch, stop
     return scratch, None
@@ -1277,12 +1296,12 @@ def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, s
     """Вердикт — с runner (RUNNER_KINDS). Недоступен — здешний путь; предел (код 11) — «не дошли»
     без здешнего перегона: он удвоил бы потолок."""
     with tempfile.TemporaryDirectory(prefix="mq-runner-out-") as out:
-        call = ClientCall(*gates_args(where, base, tip), "--ступени",
+        call = ClientCall(*gates_args(where, base, tip, report.fields["пакет_судили"]), "--ступени",
                           json.dumps(plan.stages, ensure_ascii=False), "--итог-в", out,
                           env=runner_client_env(ctx, env))
         yield_now = lambda: release_waits(ctx) or cancelled()  # noqa: E731
         try:
-            here = run_here_part(ctx, where, env, spans, plan, yield_now)
+            here = run_here_part(ctx, where, env, spans, plan, yield_now, judged_slot(ctx, report))
         except ReleaseWaits:
             stop_client(call)
             raise
@@ -1343,13 +1362,14 @@ def wait_shadow(call: ClientCall) -> None:
         say_unavailable(code, stderr)
 
 
-def start_shadow(ctx: Context, where: Path, base: str, tip: str, env: dict) -> ClientCall | None:
+def start_shadow(ctx: Context, where: Path, base: str, tip: str, env: dict,
+                 package_sha: str) -> ClientCall | None:
     """Клиент тени стартует как можно раньше: отправка версий идёт, пока ворота считаются здесь.
     env — среда здешних ворот: из неё задание берёт трейлеры и диапазон, иначе pre-commit
     коробки судит другой предмет."""
     if not (ctx.runner_address and "ворота" in ctx.runner_shadow and "ворота" not in ctx.runner_kinds):
         return None
-    return ClientCall(*gates_args(where, base, tip), "--тень", stdin=True, env=env)
+    return ClientCall(*gates_args(where, base, tip, package_sha), "--тень", stdin=True, env=env)
 
 
 def abandon_shadow(call: ClientCall) -> None:
@@ -1404,7 +1424,7 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
     # коммиты иначе попадали бы в выбор ветки.
     try:
         run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,
-                      lambda: release_waits(ctx) or cancelled(), ctx.slot_package, direct_only(ctx))
+                      lambda: release_waits(ctx) or cancelled(), judged_slot(ctx, report), direct_only(ctx))
     except Stop:
         report.fields["красны_на_master"] = learn_master(ctx, where, env, report, known)
         raise
@@ -1452,6 +1472,10 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     beat(ctx)
     same = checked_tree(ctx, tip)
     report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""
+    if ctx.slot_package or ctx.runner_address:
+        report.fields["пакет_судили"] = package_view(ctx, base, tip)
+        with STATE_LOCK:
+            ctx.judged_packages[report.fields["дерево"]] = report.fields["пакет_судили"]
     if ctx.runner_address:
         report.fields["машина"] = "локально"
     with STATE_LOCK:
@@ -1466,7 +1490,7 @@ def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | N
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
     env.update(gate_env(ctx.project, base, tip))
-    shadow = start_shadow(ctx, where, base, tip, env)
+    shadow = start_shadow(ctx, where, base, tip, env, report.fields["пакет_судили"])
     try:
         known = master_verdicts(ctx, where)
         checkout = git(where, "read-tree", "--reset", "-u", tip)
@@ -1498,22 +1522,26 @@ def contents_equal(compare, path: str, left: bytes | None, right: bytes | None) 
     return compare.сравнимое(path, left) == compare.сравнимое(path, right)
 
 
+def package_targets(ctx: Context, changes: list[tuple[str, str]]) -> list[tuple[str, str, Path]]:
+    """[(статус, путь, цель)] изменений, у которых есть место в пакете и которые не живые."""
+    compare = _load("compare_with_package", HERE / "compare-with-package.py")
+    skills = compare.скилы_наборов(ctx.package) if ctx.package.is_dir() else set()
+    placed = ((status, path, compare.место_в_пакете(path)) for status, path in changes)
+    return [(status, path, ctx.package / inside) for status, path, inside in placed
+            if inside is not None and not compare.живой(path, skills)]
+
+
 def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]]) -> tuple[list, list]:
     """Сверка ДО слияния: (файлы ветки для пакета [(путь, цель)], удалённые в ветке).
     Правка рабочего файла пакета к master обязана входить в правку вершины — иначе код 7.
     Файл, уже равный вершине, тоже несётся: его положили в пакет руками, и без коммита
     очереди он лежал бы там незакоммиченным."""
     compare = _load("compare_with_package", HERE / "compare-with-package.py")
-    skills = compare.скилы_наборов(ctx.package) if ctx.package.is_dir() else set()
     write, deleted, diverged = [], [], []
-    for status, path in changes:
-        inside = compare.место_в_пакете(path)
-        if inside is None or compare.живой(path, skills):
-            continue
+    for status, path, target in package_targets(ctx, changes):
         if status == "D":
             deleted.append(path)
             continue
-        target = ctx.package / inside
         current = target.read_bytes() if target.exists() else None
         wanted = blob(ctx.project, tip, path)
         versions = (blob(ctx.project, "master", path), current, wanted)
@@ -1526,6 +1554,15 @@ def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]]) -> tupl
     if diverged:
         raise Stop(7, diverged_report(diverged))
     return write, deleted
+
+
+def not_carried(ctx: Context, changes: list[tuple[str, str]]) -> list[str]:
+    """«путь: причина» файлов харнеса ветки, которые в пакет не едут. Молчание очереди о них
+    читалось бы как «перенесено»: правка стандартов 11 дней не доходила до копий."""
+    compare = _load("compare_with_package", HERE / "compare-with-package.py")
+    skills = compare.скилы_наборов(ctx.package) if ctx.package.is_dir() else set()
+    reasons = ((path, compare.почему_не_едет(path, skills)) for _, path in changes)
+    return [f"{path}: {reason}" for path, reason in reasons if reason]
 
 
 def package_extras(path: str, master: bytes, package: bytes, tip: bytes) -> list[str]:
@@ -1870,23 +1907,107 @@ def live_keys_carry(ctx: Context, compare, tip: str) -> list[tuple[Path, bytes]]
     return out
 
 
-def sync_package(ctx: Context, carry: list, branch: str, before: str, tip: str) -> tuple[int, str | None]:
-    """Записать файлы ветки в пакет и закоммитить изменённые одним коммитом.
-    (файлов в коммите, None — готово, иначе команда доделки)."""
+LAYER1_DIR = "harness/self/"
+LAYER1_MANIFEST = f"{LAYER1_DIR}MANIFEST.sha256"
+
+
+def layer1_manifest(package: Path, files: dict) -> bytes:
+    """Манифест слоя 1 пакета, поверх которого легли files. Печать эталона (self-seal) откажет,
+    если он не сходится со слоем 1; считает его тот же код, что у сборки."""
+    with tempfile.TemporaryDirectory(prefix="mq-layer1-") as tmp:
+        if (package / LAYER1_DIR).is_dir():
+            shutil.copytree(package / LAYER1_DIR, Path(tmp, LAYER1_DIR))
+        for inside, (_, data) in files.items():
+            if inside.startswith(LAYER1_DIR):
+                Path(tmp, inside).parent.mkdir(parents=True, exist_ok=True)
+                Path(tmp, inside).write_bytes(data)
+        _load("build_public", HERE / "build-public.py").записать_манифест_слоя1(Path(tmp))
+        return Path(tmp, LAYER1_MANIFEST).read_bytes()
+
+
+def package_files(ctx: Context, carry: list, tip: str) -> dict[str, tuple[bool, bytes]]:
+    """{путь в пакете: (исполняемый, содержимое)} — всё, что кладёт в пакет слияние вершины tip:
+    файлы ветки, недостающие ключи живых настроек, манифест слоя 1. Состав решается только здесь:
+    его пишет sync_package, и по нему же до слияния собран вид пакета для ворот (package_view)."""
     compare = _load("compare_with_package", HERE / "compare-with-package.py")
-    live = live_keys_carry(ctx, compare, tip)
-    if not carry and not live:
-        return 0, None
+    files = {}
     for path, target in carry:
         mode = git(ctx.project, "ls-tree", tip, "--", path).stdout.split(" ", 1)[0]
         # Пакет держит сравнимый вид: числа замера process-library.json — серверу, не копиям.
         data = compare.сравнимое(path, blob(ctx.project, tip, path) or b"")
+        # Файл с тем же содержимым перенос не переписывает — права остаются пакетные.
+        same = target.exists() and target.read_bytes() == data
+        files[str(target.relative_to(ctx.package))] = (os.access(target, os.X_OK) if same else mode == "100755", data)
+    for target, data in live_keys_carry(ctx, compare, tip):
+        files[str(target.relative_to(ctx.package))] = (os.access(target, os.X_OK), data)
+    if any(path.startswith(LAYER1_DIR) for path in files):
+        files[LAYER1_MANIFEST] = (False, layer1_manifest(ctx.package, files))
+    return files
+
+
+def package_view(ctx: Context, base: str, tip: str) -> str:
+    """Пакет, каким он станет после слияния base..tip, — коммит поверх его HEAD; нести нечего — сам
+    HEAD. Проверки, что берут дверь из пакета («обновление» — раскладчик), иначе судили бы прежнюю
+    дверь, а новую первым видел бы поезд (21.12.2026).
+
+    Пишутся только объекты: ссылок, индекса и файлов пакета вид не трогает. Коммит без ссылки
+    доживает до конца ворот: сборка мусора git щадит объекты моложе двух недель."""
+    head = rev(ctx.package, "HEAD")
+    if head is None:
+        raise Stop(3, "у пакета нет HEAD — вид пакета для ворот не собрать")
+    carry = [(path, target) for status, path, target in package_targets(ctx, branch_changes(ctx, base, tip))
+             if status != "D"]
+    with capture(io.StringIO()):  # «дописаны ключи» скажет сам перенос
+        files = package_files(ctx, carry, tip)
+    return package_commit(ctx.package, head, files) if files else head
+
+
+def package_commit(package: Path, head: str, files: dict) -> str:
+    """sha коммита «head + files» объектами git; files уже в head — сам head."""
+    def run(*args: str) -> str:
+        proc = git(package, *args, extra_env=env)
+        if proc.returncode:
+            raise Stop(6, f"вид пакета не собран: git {args[0]}: {proc.stderr.strip()}")
+        return proc.stdout.strip()
+
+    with tempfile.TemporaryDirectory(prefix="mq-package-") as tmp:
+        env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        for role in ("AUTHOR", "COMMITTER"):
+            env.update({f"GIT_{role}_NAME": "merge-queue", f"GIT_{role}_EMAIL": "merge-queue@localhost"})
+        entries = []
+        for inside, (executable, data) in files.items():
+            Path(tmp, "data").write_bytes(data)
+            oid = run("hash-object", "-w", f"--path={inside}", f"{tmp}/data")
+            entries += ["--cacheinfo", f"{'100755' if executable else '100644'},{oid},{inside}"]
+        run("read-tree", head)
+        run("update-index", "--add", "--replace", *entries)
+        tree = run("write-tree")
+        if tree == rev(package, f"{head}^{{tree}}"):
+            return head
+        return run("commit-tree", tree, "-p", head, "-m", "вид пакета для ворот очереди")
+
+
+def name_package_drift(ctx: Context, entry: Entry, judged: str) -> None:
+    """Пакет после слияния обязан быть тем, что судили ворота; иной (чужой коммит в пакете за время
+    ворот, перенос не закоммичен) назван в отчёте: зелёное относится не к нему."""
+    proc = git(ctx.package, "diff", "--name-only", "--no-renames", "-z", judged, "HEAD")
+    drift = [p for p in proc.stdout.split("\0") if p] if proc.returncode == 0 else [proc.stderr.strip()]
+    if drift:
+        entry.report.fields["пакет_разошёлся"] = drift
+        say(f"пакет после слияния — не тот, с которым судили ворота ({judged[:12]}):\n  " + "\n  ".join(drift))
+
+
+def sync_package(ctx: Context, carry: list, branch: str, before: str, tip: str) -> tuple[int, str | None]:
+    """Записать файлы слияния (package_files) в пакет и закоммитить изменённые одним коммитом.
+    (файлов в коммите, None — готово, иначе команда доделки)."""
+    files = package_files(ctx, carry, tip)
+    if not files:
+        return 0, None
+    for inside, (executable, data) in files.items():
+        target = ctx.package / inside
         if not target.exists() or target.read_bytes() != data:
-            write_atomic(target, data, mode == "100755")
-    for target, data in live:
-        write_atomic(target, data, os.access(target, os.X_OK))
-    paths = [str(target.relative_to(ctx.package)) for _, target in carry]
-    paths += [str(target.relative_to(ctx.package)) for target, _ in live]
+            write_atomic(target, data, executable)
+    paths = list(files)
     message = package_message(ctx, branch, before, tip)
     added = git(ctx.package, "add", "--", *paths)
     staged = git(ctx.package, "diff", "--cached", "--name-only", "-z", "--", *paths).stdout
@@ -2298,7 +2419,7 @@ class Entry:
         self.tip = self.before = ""
         self.changes, self.carry, self.deleted = [], [], []
         self.report.fields.update(sha_до=base, sha_после=base, файлов=0, ворота_с=None, выбор=[],
-                                  выбор_с=None, тяжёлых_с=None, дерево="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
+                                  выбор_с=None, тяжёлых_с=None, дерево="", пакет_судили="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
         self.report.fields.pop("ворота", None)
         self.out.seek(0)
         self.out.truncate()
@@ -2673,7 +2794,8 @@ def run_prefix(ctx: Context, base: str, chain: list, count: int, shift: tuple = 
     # Строка на каждый прогон: без неё виновную красной пачки не видно до выхода слиятеля (17.12).
     events.emit(SRC, "mq.префикс", "ok" if run.ok else "error", journal=MQ_JOURNAL, data={
         "пачка": pack_id(chain[0].name), "ветки": [e.branch for e in chain[:count]],
-        "итог": "зелёный" if run.ok else "красный", "красные": run.fields.get("красные") or []})
+        "итог": "зелёный" if run.ok else "красный", "красные": run.fields.get("красные") or [],
+        "пакет_судили": run.fields.get("пакет_судили", "")})
     return run
 
 
@@ -2977,8 +3099,9 @@ def restart_panel_if_touched(entry: Entry) -> None:
         entry.report.fields["оставлено"].append(text)
 
 
-def deliver_merged(ctx: Context, entry: Entry) -> int:
-    """Ветка влита ff: пакет, ключи, дерево. Код итога."""
+def deliver_merged(ctx: Context, entry: Entry, judged: str = "") -> int:
+    """Ветка влита ff: пакет, ключи, дерево. Код итога. judged — у последней ветки слияния: пакет,
+    с которым судили ворота, — после неё пакет обязан быть ему равен."""
     fields = entry.report.fields
     fields.update(sha_до=entry.before, sha_после=entry.tip, файлов=len(entry.changes))
 
@@ -2987,8 +3110,13 @@ def deliver_merged(ctx: Context, entry: Entry) -> int:
         remember_paths(ctx, entry.branch, entry.before, entry.tip, entry.changes)
         if entry.deleted:
             say("удалены в ветке, в пакете остаются (решает человек): " + ", ".join(entry.deleted))
+        fields["не_перенесено"] = not_carried(ctx, entry.changes)
+        if fields["не_перенесено"]:
+            say("в пакет не перенесено:\n  " + "\n  ".join(fields["не_перенесено"]))
         fields["пакет_файлов"], failed_command = sync_package(
             ctx, entry.carry, entry.branch, entry.before, entry.tip)
+        if judged:
+            name_package_drift(ctx, entry, judged)
         keys_refusal = deliver_new_keys(ctx, entry.before, entry.tip, entry.report)
         restart_panel_if_touched(entry)
         if moved:
@@ -3029,7 +3157,8 @@ def reject_green(entry: Entry, stop: Stop) -> int:
 def blame(entry: Entry) -> int:
     """Виновная: поля и хвост ворот того прогона, где она последняя."""
     run = entry.red_run
-    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master", "код_ступени", "хвост")
+    keys = ("причина", "красные", "не_прогнано", "ступень", "красны_на_master", "код_ступени", "хвост",
+            "пакет_судили")
     entry.report.fields.update({k: run.fields[k] for k in keys if k in run.fields})
     entry.out.write(run.text)
     return 3
@@ -3124,6 +3253,13 @@ def moved_only_by_queue(ctx: Context, base: str) -> bool:
     return bool(moved) and set(moved) <= ctx.own_commits
 
 
+def judged_package(ctx: Context, result: GateResult, judged_tip: str) -> str:
+    """Пакет, с которым судили зелёное. Ключ — дерево: сборка цепочки заново даёт то же дерево с новым
+    sha. Прогонов не было (сдвиг только картой) — судили прошлую вершину, а не слитую."""
+    tip = result.green[-1].tip if result.runs else judged_tip
+    return ctx.judged_packages.get(rev(ctx.project, f"{tip}^{{tree}}") or "", "")
+
+
 def run_pack(ctx: Context, pack: list, info: dict) -> None:
     # judged — кого судит круг; held — виновные и хвосты прошлых кругов: их вердикт уже есть.
     retries, last, judged, held, held_guilty = 0, None, pack, [], ()
@@ -3187,8 +3323,11 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
         entry.report.fields["повторов"] = retries
     if result.green and stop is None:
         pause(ctx, "после_ff")
+    judged_sha = judged_package(ctx, result, judged_tip) if result.green else ""
     for entry in result.green:
-        finish(ctx, entry, deliver_merged(ctx, entry) if stop is None else reject_green(entry, stop), info)
+        entry.report.fields["пакет_судили"] = judged_sha
+        after = judged_sha if entry is result.green[-1] else ""
+        finish(ctx, entry, deliver_merged(ctx, entry, after) if stop is None else reject_green(entry, stop), info)
     settle_rest(ctx, pack, result, base, info)
 
 
@@ -3348,7 +3487,8 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
                         continue
                     code = 6
             entry.report.fields["повторов"] = retries
-            finish(ctx, entry, deliver_merged(ctx, entry) if code is None else code, info)
+            finish(ctx, entry, deliver_merged(ctx, entry, entry.report.fields["пакет_судили"])
+                   if code is None else code, info)
             break
 
 
@@ -3382,8 +3522,10 @@ def judge_direct(ctx: Context, entry: Entry, base: str) -> None:
             fields["выбор"] = names
             if not names:
                 return
+            if ctx.slot_package:
+                fields["пакет_судили"] = package_view(ctx, base, tip)
             code, output, fields["выбор_с"] = run_in_slot(where, names, env, ctx.project, lambda: beat(ctx),
-                                                        lambda: release_waits(ctx), ctx.slot_package)
+                                                        lambda: release_waits(ctx), judged_slot(ctx, entry.report))
             fields["тяжёлых_с"] = heavy_seconds(output)
             if code:
                 say("\n".join(output.splitlines()[-40:]))

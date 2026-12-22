@@ -212,6 +212,12 @@ def cases(tmp: Path) -> list:
     other_path = stand.run(train, stand.view("вид-поезда-2"))
     out.append(("(в) тот же sha пакета по другому пути вида: все зелёные — из кэша",
                 not set(GREEN) & other_path.ran() and other_path.hits() == len(GREEN)))
+    # Вид пакета очереди — свой коммит, а не HEAD пакета: решает дерево, не sha коммита.
+    twin = out_of(stand.package, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree",
+                  f"{stand.package_sha}^{{tree}}", "-p", stand.package_sha, "-m", "то же дерево")
+    same_tree = stand.run(train, stand.view("вид-поезда-2б", twin))
+    out.append(("(в) другой коммит пакета с тем же деревом: все зелёные — из кэша",
+                not set(GREEN) & same_tree.ran() and same_tree.hits() == len(GREEN)))
     write(stand.package, {"VERSION": "2\n"})
     git(stand.package, "commit", "-qam", "два")
     new_sha = stand.run(train, stand.view("вид-поезда-3", out_of(stand.package, "rev-parse", "HEAD")))

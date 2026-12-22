@@ -322,7 +322,7 @@ class Request(NamedTuple):
     range_base: str
     stages: list
     out_dir: Path | None  # None — итог не распаковывается (тень, соло-перегон)
-    package: str = ""     # sha пакета; "" — HEAD пакета (очередь), поезд судит свой срез
+    package: str = ""     # sha пакета: вид после слияния (очередь), свой срез (поезд); "" — HEAD
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -365,7 +365,7 @@ def check_secrets(*args: str, cwd: Path | None = None) -> bool:
 
 
 def package_head(d: Door, sha: str = "") -> str:
-    """HEAD пакета без проверки чистоты. Здешний судья (slot_command) судит вид пакета на HEAD, а грязь
+    """Названный коммит пакета, без имени — HEAD; без проверки чистоты: судится коммит, а грязь
     в пакете — чужие неслитые правки, которые по порядку работы лежат там всегда (sync_package пишет
     пакет, не коммитя): отказ по грязи не пускал бы на runner почти никогда."""
     if not (d.package / ".git").exists():

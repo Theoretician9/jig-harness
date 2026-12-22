@@ -1591,7 +1591,7 @@ stall_reason() {  # $1=признак лимита(0/1) $2=у приглашен
 }
 
 # Поезд стоит, если ход висит (cron пишет «уже идёт», а событий нет дольше
-# порога) или отказ старше порога так и не сменился новым срезом (train.cut)
+# порога, внутри стадии — дольше её обычной длины) или отказ старше порога так и не сменился новым срезом (train.cut)
 # или выпуском (train.day с тегом).
 # Смена сама этого не видит: журналы поезда она не читает, пока не скажут.
 train_stall_text() {  # $1=журнал событий $2=текстовый журнал $3=сейчас epoch $4=порог мин $5=pid хода → текст, 0 — толкать
@@ -1629,12 +1629,29 @@ def moved_on(row):
     data = row.get("data") if isinstance(row.get("data"), dict) else {}
     return row.get("event") == "train.cut" or (row.get("event") == "train.day" and bool(data.get("тег")))
 
+def stage_of(row):
+    """Имя стадии и поля события train.stage; у прочих событий имени нет."""
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return (data.get("стадия") if row.get("event") == "train.stage" else None), data
+
+def hang_limit(last):
+    """Порог висяка и слова о стадии. Внутри стадии событий нет, поэтому молчание
+    судим по её же обычной длине: полуторная наибольшая из 10 последних удачных."""
+    stage, data = stage_of(last)
+    if not stage or data.get("фаза") != "начало":
+        return limit, ""
+    ends = [d["секунды"] for s, d in map(stage_of, rows)
+            if s == stage and d.get("фаза") == "конец" and d.get("код") == 0 and "секунды" in d][-10:]
+    usual = f"обычно до {max(ends) // 60} мин" if ends else "обычная длина неизвестна"
+    return max(limit, 1.5 * max(ends, default=0) / 60), f"; стадия «{stage}» идёт {age_min(last):.0f} мин, {usual}"
+
 last = rows[-1]
+hang_min, stage_note = hang_limit(last)
 refused = [i for i, r in enumerate(rows)
            if r.get("outcome") == "refused" and r.get("event") not in FALLBACK_REFUSALS]
 look = f"Смотри: pstree -p {pid or '<pid хода>'}; tail {text_log}; tail -3 {path}."
-if "уже идёт" in last_line and age_min(last) >= limit:
-    print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
+if "уже идёт" in last_line and age_min(last) >= hang_min:
+    print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}{stage_note}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
 elif refused and not any(moved_on(r) for r in rows[refused[-1]:]) \
         and age_min(rows[refused[-1]]) >= limit:
     row = rows[refused[-1]]

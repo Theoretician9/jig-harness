@@ -40,6 +40,7 @@ merge-queue.jsonl и --json несут `выбор` (имена), `выбор_с
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -1780,6 +1781,130 @@ def case_y_unified_carried(tmp: Path) -> None:
           git(s.pkg, "-c", "core.quotepath=false", "show", "--format=", "--name-only",
               "HEAD").split() if s.sha("HEAD", s.pkg) != head else [])
     check("y: пакет_файлов 1", 1, data.get("пакет_файлов"))
+
+
+def layer1_stand(base: Path) -> Stand:
+    """Стенд со слоем 1 в проекте и пакете: одинаковые стандарты и роль, разные instance.yaml."""
+    s = Stand(base)
+    for rel, text in {"core.json": "{}\n", "standards.md": "# Стандарты\n",
+                      "roles/worker.md": "# Роль\n"}.items():
+        for root in (s.proj, s.pkg):
+            s.write(root, f"harness/self/{rel}", text)
+    s.write(s.proj, "harness/self/instance.yaml", "копия: стенд\n")
+    s.write(s.pkg, "harness/self/instance.yaml", "копия: шаблон\n")
+    s.write(s.pkg, "harness/self/MANIFEST.sha256", layer1_sums(s.pkg))
+    for root in (s.proj, s.pkg):
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "слой 1")
+    return s
+
+
+def layer1_sums(package: Path) -> str:
+    """Манифест своим счётом пробы: сверка с тем же кодом очереди не увидела бы его ошибки."""
+    names = ("core.json", "roles/worker.md", "standards.md")
+    return "".join(f"{hashlib.sha256((package / 'harness/self' / n).read_bytes()).hexdigest()}  {n}\n"
+                   for n in names)
+
+
+def case_layer1_carried(tmp: Path) -> None:
+    # Поломка: у harness/self/ нет пары — правка стандартов слита, а пакет, эталон и копии её не
+    # видят (04b0eff87 — 11 дней); перенос без манифеста — печать эталона отказывает.
+    print("л1) стандарты и роль уходят в пакет вместе с манифестом")
+    s = layer1_stand(tmp / "layer1")
+    branch, wt = s.tree("layer1")
+    s.change(wt, "harness/self/standards.md", "# Стандарты\n\nновое\n")
+    s.change(wt, "harness/self/roles/worker.md", "# Роль\n\nновое\n")
+    head = s.sha("HEAD", s.pkg)
+    code, data, _ = s.queue(branch, "--json")
+    check("л1: код 0", 0, code)
+    check("л1: стандарты и роль в пакете — как в ветке", ("# Стандарты\n\nновое\n", "# Роль\n\nновое\n"),
+          (s.read("harness/self/standards.md", s.pkg), s.read("harness/self/roles/worker.md", s.pkg)))
+    check("л1: манифест пакета сходится с файлами", layer1_sums(s.pkg),
+          s.read("harness/self/MANIFEST.sha256", s.pkg))
+    check("л1: файлы и манифест — одним коммитом пакета, грязи нет",
+          (["harness/self/MANIFEST.sha256", "harness/self/roles/worker.md", "harness/self/standards.md"], head, ""),
+          (sorted(git(s.pkg, "show", "--format=", "--name-only", "HEAD").split()),
+           s.sha("HEAD~1", s.pkg), git(s.pkg, "status", "--porcelain").strip()))
+    check("л1: непереносимого нет", [], data.get("не_перенесено"))
+
+
+def case_layer1_left_named(tmp: Path) -> None:
+    # Поломка: instance.yaml (слой 2) или core.json (слова владельца) уехали в пакет; не уехали,
+    # но отчёт об этом молчит.
+    print("л2) слой 2 и ядро в пакет не едут и названы в отчёте")
+    s = layer1_stand(tmp / "layer1-left")
+    branch, wt = s.tree("layer1-left")
+    s.change(wt, "harness/self/instance.yaml", "копия: стенд\nроль: новая\n")
+    s.change(wt, "harness/self/core.json", '{"смысл": 1}\n')
+    s.change(wt, "harness/нет-пары.txt", "x\n")
+    s.change(wt, "a.txt", "a1\n")
+    head = s.sha("HEAD", s.pkg)
+    code, data, out = s.queue(branch, "--json")
+    check("л2: код 0, пакет не тронут", (0, head, "копия: шаблон\n", "{}\n"),
+          (code, s.sha("HEAD", s.pkg), s.read("harness/self/instance.yaml", s.pkg),
+           s.read("harness/self/core.json", s.pkg)))
+    left = data.get("не_перенесено") or []
+    check("л2: в отчёте названы все три файла харнеса и только они",
+          ["harness/self/core.json", "harness/self/instance.yaml", "harness/нет-пары.txt"],
+          sorted(line.split(": ", 1)[0] for line in left))
+    check("л2: они же названы в выводе", True, "в пакет не перенесено" in out)
+
+
+def case_package_view_equals_transfer(tmp: Path) -> None:
+    # Поломка: вид пакета для ворот собран не тем кодом, что перенос, — судили одно, лежит другое:
+    # забыт манифест слоя 1, ключ живых настроек, исполняемость, вычищенный вид, файл соседа по пачке.
+    print("вп1) вид пакета, с которым судили пачку, равен пакету после слияния")
+    s = layer1_stand(tmp / "view")
+    pipeline, library = "harness/config/pipeline.yaml", "harness/config/process-library.json"
+
+    def library_text(measure, note) -> str:
+        return json.dumps({"процессы": [{"имя": "x", "доля_нагрузки": {"замер": measure, "приписка": note}}]},
+                          indent=2, ensure_ascii=False) + "\n"
+
+    s.change(s.proj, pipeline, "шаги: хозяин\n")
+    s.change(s.pkg, pipeline, "шаги: пакет\n")
+    s.change(s.proj, library, library_text(1, "п"))
+    s.change(s.pkg, library, library_text("не измерено", "п"))
+    first, wt1 = s.tree("view1")
+    s.change(wt1, "harness/self/standards.md", "# Стандарты\n\nновое\n")
+    s.change(wt1, library, library_text(7, "п2"))
+    second, wt2 = s.tree("view2")
+    s.change(wt2, pipeline, "шаги: хозяин\nчитатели: [а]\n")
+    s.write(wt2, "scripts/новый.sh", "#!/bin/sh\n")
+    (wt2 / "scripts/новый.sh").chmod(0o755)
+    git(wt2, "add", "-A")
+    git(wt2, "commit", "-qm", "исполняемый")
+    s.change(wt2, "scripts/probe_other.py", "print('вторая, правка')\n")
+    s.write(s.pkg, "harness/scripts/tool2.py", "чужая незакоммиченная\n")
+    head = s.sha("HEAD", s.pkg)
+    res = submit_batch(s, "вп1", [first, second])
+    fields = res[second][1]
+    view = fields.get("пакет_судили") or "нет"
+    check("вп1: обе влиты одной пачкой", (0, 0, [first, second]),
+          (res[first][0], res[second][0], (fields.get("пачка") or {}).get("ветки")))
+    check("вп1: вид — коммит поверх пакета до слияния, один на пачку", (head, view),
+          (s.sha(f"{view}~1", s.pkg), res[first][1].get("пакет_судили")))
+    names = ["harness/config/pipeline.yaml", library, "harness/scripts/probe_other.py", "harness/scripts/новый.sh",
+             "harness/self/MANIFEST.sha256", "harness/self/standards.md"]
+    check("вп1: в виде ровно файлы пачки, ключ живых настроек и манифест", sorted(names),
+          sorted(git(s.pkg, "-c", "core.quotepath=false", "diff", "--name-only", head, view, check=False).split()))
+    check("вп1: дерево вида равно дереву пакета после переноса", s.sha("HEAD^{tree}", s.pkg),
+          s.sha(f"{view}^{{tree}}", s.pkg))
+    check("вп1: расхождения нет, чужая правка пакета цела", ([], "чужая незакоммиченная\n"),
+          (fields.get("пакет_разошёлся"), s.read("harness/scripts/tool2.py", s.pkg)))
+
+
+def case_package_drift_named(tmp: Path) -> None:
+    # Поломка: за время ворот пакет ушёл чужим коммитом, а отчёт зелёный молча: судили не то, что лежит.
+    print("вп2) пакет ушёл за время ворот — расхождение с судимым названо")
+    s = Stand(tmp / "drift")
+    branch, wt = s.tree("drift")
+    s.change(wt, "scripts/tool.py", "новый\n")
+    code, data, out = s.queue(branch, "--json", MQ_STUB_MOVE_ROOT=str(s.pkg),
+                              MQ_STUB_MOVE_FILE="harness/scripts/tool2.py")
+    check("вп2: код 0, назван ровно чужой файл", (0, ["harness/scripts/tool2.py"]),
+          (code, data.get("пакет_разошёлся")))
+    check("вп2: он же — в выводе", True, "не тот, с которым судили ворота" in out)
 
 
 def case_sel_graph_red(tmp: Path) -> None:
@@ -5140,7 +5265,8 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
          case_u_broken_map, case_tj_dirty_task_journal,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree, case_sweep_status_calls, case_sweep_looks_limit,
-         case_y_unified_carried,
+         case_y_unified_carried, case_layer1_carried, case_layer1_left_named,
+         case_package_view_equals_transfer, case_package_drift_named,
          case_sel_graph_red, case_sel_heavy_all, case_sel_doc_only, case_sel_ceiling, case_sel_green,
          case_sel_readers_visible,
          case_sel_shared_node, case_sel_same_tree, case_sel_slot_wait,

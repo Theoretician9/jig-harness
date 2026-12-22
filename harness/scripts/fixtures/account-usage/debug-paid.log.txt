@@ -1,0 +1,3 @@
+2026-12-22T08:20:27.898Z [DEBUG] Remote settings: No settings found (404)
+2026-12-22T08:20:28.400Z [DEBUG] [Bootstrap] Skipped: 403 for OAuth token without profile scope
+2026-12-22T08:20:29.269Z [DEBUG] [API REQUEST] /v1/messages x-client-request-id=<скрыто> source=quota_check

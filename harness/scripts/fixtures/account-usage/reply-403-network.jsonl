@@ -1,0 +1,1 @@
+{"type": "assistant", "error": "authentication_failed", "is_api_error_message": true, "api_error_status": 403, "api_error": "request_forbidden", "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 403 Forbidden"}]}}

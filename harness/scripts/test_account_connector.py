@@ -177,10 +177,11 @@ def lib_cases(lib):
     alone = lib.build(PROFILES[:1], {"идёт": "p1"}, None, {}, [], {}, NOW)
     case("без данных окна — null, не ноль", alone["accounts"][0]["seven_day"]["used_pct"] is None,
          alone["accounts"][0]["seven_day"])
-    case("без сессий и упоров — свободен", alone["accounts"][0]["status"] == "free", alone["accounts"][0]["status"])
+    case("без замера — unmeasured, а не свободен", alone["accounts"][0]["status"] == "unmeasured",
+         alone["accounts"][0]["status"])
     old_hit = {"p1": {"сброс": int(NOW + 86400), "окно": "seven_day", "когда": iso(NOW - 3 * 86400)}}
     stale = lib.build(PROFILES[:1], {"лимиты": old_hit}, None, {}, [], {}, NOW)
-    case("упор трёхдневной давности без других улик — не «в лимите»", stale["accounts"][0]["status"] == "free",
+    case("упор трёхдневной давности без других улик — не «в лимите»", stale["accounts"][0]["status"] == "unmeasured",
          stale["accounts"][0]["status"])
     other = lib.build(PROFILES[:2], {"идёт": "p2"}, SNAPSHOT, {}, [{"role": "смена", "account": "p2"}], {}, NOW)
     case("строка состояния приписана аккаунту смены, не первому профилю",
@@ -293,6 +294,12 @@ def mcp_cases(token, panel):
     names = [t.get("name") for t in tools]
     case("tools/list: инструмент accounts_status со схемой входа",
          "accounts_status" in names and all(t.get("inputSchema", {}).get("type") == "object" for t in tools), body)
+    about = " ".join(t.get("description", "") for t in tools)
+    case("описание велит виджету: нет поля five_hour — строку «5 часов» не рисовать",
+         "нет поля five_hour" in about and "не рисовать" in about, about)
+    case("описание называет возраст замера и сорванную попытку", "age_min" in about and "last_try" in about, about)
+    case("описание велит рисовать все аккаунты одинаково, действующий не выделять", "не выделять" in about, about)
+    case("описание называет статус unmeasured", "unmeasured" in about, about)
     code, body, _ = rpc(url, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                               "params": {"name": "accounts_status", "arguments": {}}})
     result = (body or {}).get("result") or {}
@@ -357,7 +364,8 @@ def live_show(token, panel, real):
     data = body["result"]["structuredContent"]
     print("tools/call", code, "stale", data["stale"], "generated_at", data["generated_at"])
     for row in data["accounts"]:
-        print(f"  {row['label']}: 5ч {row['five_hour']['used_pct']} до {row['five_hour']['resets_at']}, "
+        five = row.get("five_hour")
+        print(f"  {row['label']}: 5ч {f'{five['used_pct']} до {five['resets_at']}' if five else 'окна нет'}, "
               f"7д {row['seven_day']['used_pct']} до {row['seven_day']['resets_at']}, {row['status_text']}, "
               f"на нём {[s['role'] for s in row['sessions']]}, оплата {row['payment_date']}")
     print("пример:", json.dumps(data["accounts"][0], ensure_ascii=False))

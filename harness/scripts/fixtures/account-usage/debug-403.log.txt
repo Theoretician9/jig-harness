@@ -1,0 +1,4 @@
+2026-12-22T08:20:01.971Z [DEBUG] Policy limits: fetch failed (auth 403) from api.anthropic.com — Request failed with status code 403
+2026-12-22T08:20:01.972Z [DEBUG] Remote settings: Fetch attempt failed (http_403)
+2026-12-22T08:20:02.782Z [DEBUG] [Bootstrap] Skipped: 403 for OAuth token without profile scope
+2026-12-22T08:20:03.698Z [DEBUG] [API REQUEST] /v1/messages x-client-request-id=<скрыто> source=quota_check

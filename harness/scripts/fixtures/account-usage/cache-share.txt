@@ -1,0 +1,23 @@
+  Settings  Status   Config   Usage   Stats
+
+  Current session
+  █████████████████████                              42% used
+  Resets 8:18pm (Asia/Qostanay)
+
+  Current week (all models)
+  █████▌                                             11% used
+  Resets Dec 26, 12:08am (Asia/Qostanay)
+
+  Other limits and usage credits aren't shown for this sign-in.
+  To see your usage, open https://claude.ai/settings/usage
+
+  Session
+  Estimated cost:         $0.0047
+  Total duration (API):   0s
+  Total duration (wall):  18s
+  Total code changes:     0 lines added, 0 lines removed
+  Usage by model:
+  claude-sonnet-5-6:      12 input, 3 output, 9.0k cache read, 1.5k cache write ($0.0047)
+  Prompt cache (main):    1 request · 86% of input tokens from cache · no misses · warm (1h TTL, last activity 10s ago)
+
+  ←/→ to switch · esc to close

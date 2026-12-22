@@ -382,6 +382,7 @@ done
 проверка "вход: организация без прямого запроса" python3 scripts/test_login_organization_without_api.py
 проверка "аккаунт: лимит из потока CLI" python3 scripts/test_limit_from_stream.py
 проверка "аккаунт: коннектор виджета (сводка и MCP)" python3 scripts/test_account_connector.py
+проверка "аккаунт: замер окон экраном /usage" python3 scripts/test_account_usage.py
 # Пробы без вызывающего (паспорт обещал ворота или «по вызову», строки не было) —
 # «кто зовёт» и «население кода» краснели на master 11.12.
 проверка "аккаунт: автопереход — живой ответ" python3 scripts/test_account_auto_live_limit.py

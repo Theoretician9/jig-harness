@@ -12,9 +12,18 @@ Cowork через MCP-коннектор панели, harness/panel/mcp_connect
   - поток демонов ($LOG_DIR/demon-stream/*.jsonl): метка harness_account перед
     каждым вызовом, затем rate_limit_event и ошибки API этого вызова — окна и
     последняя беда КАЖДОГО ключа, на котором шёл демон;
+  - экран /usage самого CLI под ключом профиля (account_usage.py) — окна каждого
+    аккаунта и отказ в доступе (не оплачен, вход истёк); выключен, пока ACCOUNT_USAGE_MEASURE не 1;
   - state.json «лимиты» — запись последнего упора; доказательство лишь свежее
     суток и с будущим сбросом (то же правило, что у account-switch.py);
   - оплата.json в каталоге аккаунтов — даты оплаты, которые назвал владелец.
+
+Два состояния окна 5 часов: у плана его нет — поля five_hour в строке нет (владелец
+22.12.2026: «чтобы 5 часовые не показывались в виджете там где их нет»); окно есть,
+но не измерено — поле есть, used_pct null.
+
+Возраст цифр виден (age_min у окна), сорванный замер тоже (last_try): прежние
+цифры он не стирает, и без этой отметки они выглядели бы свежими.
 
 Наружу идут имя и подпись профиля; отпечаток, организация и файл ключа — нет (И-3).
 """
@@ -28,6 +37,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import account_usage  # noqa: E402
 import accounts  # noqa: E402
 import config  # noqa: E402
 
@@ -37,15 +47,20 @@ TOKEN_HASH_NAME = "account-connector.sha256"  # не-секрет: имя фай
 PAYMENTS_NAME = "оплата.json"
 LIMITS_NAME = "лимиты-подписки.json"
 WINDOWS = ("five_hour", "seven_day")
+SHIFT_LINE = "строка состояния смены"
+# Имена окон в записи упора: сторож лимита пишет «5ч» и «7д», ответ сервера — имя целиком.
+RECORD_WINDOWS = {"5ч": "five_hour", "7д": "seven_day"}
 RECORD_FRESH_S = 24 * 3600
-PAYMENT_ERRORS = {"oauth_org_not_allowed", "billing_error"}
-LOGIN_ERRORS = {"authentication_failed", "oauth_token_revoked", "invalid_api_key"}
+PAYMENT_ERRORS = {"oauth_org_not_allowed", "billing_error", account_usage.UNPAID}
+LOGIN_ERRORS = {"authentication_failed", "oauth_token_revoked", "invalid_api_key",
+                account_usage.LOGIN_REFUSED}
 STATUS_TEXT = {
-    "payment_error": "ошибка оплаты",
+    "payment_error": "не оплачен",
     "login_expired": "вход истёк",
     "limited": "упёрся в лимит",
     "active": "активен",
     "free": "свободен",
+    "unmeasured": "нет свежего замера",
 }
 
 
@@ -79,7 +94,7 @@ def read_stream_calls_from_text(text, file_mtime):
         kind = event.get("type")
         if kind == "harness_account":
             current = {"fp": event.get("отпечаток"), "ts": event.get("ts"), "windows": {},
-                       "status": "", "reset": None, "error": None}
+                       "status": "", "reset": None, "limit": "", "error": None}
             order.append(current)
         elif current is None:
             continue
@@ -87,6 +102,7 @@ def read_stream_calls_from_text(text, file_mtime):
             info = event.get("rate_limit_info") or {}
             current["status"] = str(info.get("status") or "")
             current["reset"] = info.get("resetsAt")
+            current["limit"] = str(info.get("rateLimitType") or "")
             for key, cell in (info.get("unifiedWindows") or {}).items():
                 if key in WINDOWS and isinstance(cell.get("utilization"), (int, float)):
                     current["windows"][key] = (round(cell["utilization"] * 100), cell.get("resetsAt"))
@@ -120,18 +136,32 @@ def window_cell(measures, key, now):
     """Окно из самого свежего замера, где оно есть; сброс в прошлом — процента нет."""
     best = max((m for m in measures if key in m["windows"]), key=lambda m: m["ts"] or 0, default=None)
     if best is None:
-        return {"used_pct": None, "resets_at": None, "measured_at": None, "source": None}
+        return {"used_pct": None, "resets_at": None, "measured_at": None, "age_min": None, "source": None}
     used, reset = best["windows"][key]
     if reset and reset <= now:
         used, reset = None, None
-    return {"used_pct": used, "resets_at": iso(reset), "measured_at": iso(best["ts"]), "source": best["source"]}
+    age = max(0, int((now - best["ts"]) // 60)) if best["ts"] else None
+    return {"used_pct": used, "resets_at": iso(reset), "measured_at": iso(best["ts"]), "age_min": age,
+            "source": best["source"]}
+
+
+def without_five_hour(measures):
+    """У аккаунта нет 5-часового окна: последний ответ сервера назвал неделю, а 5 часов — нет.
+
+    Строка состояния не судит: окно с прошедшим сбросом она выбрасывает, и его
+    отсутствие там ничего не значит."""
+    answers = [m for m in measures if m["windows"] and m["source"] != SHIFT_LINE]
+    newest = max(answers, key=lambda m: m["ts"] or 0, default=None)
+    if newest is None or "five_hour" in newest["windows"] or "seven_day" not in newest["windows"]:
+        return False
+    return not any("five_hour" in m["windows"] and (m["ts"] or 0) > (newest["ts"] or 0) for m in measures)
 
 
 def snapshot_measure(snapshot):
     rates = (snapshot or {}).get("rate_limits") or {}
     windows = {k: (v["used_percentage"], v.get("resets_at")) for k, v in rates.items()
                if k in WINDOWS and isinstance(v, dict) and isinstance(v.get("used_percentage"), (int, float))}
-    return {"ts": snapshot.get("ts"), "windows": windows, "source": "строка состояния смены"} if windows else None
+    return {"ts": snapshot.get("ts"), "windows": windows, "source": SHIFT_LINE} if windows else None
 
 
 def limit_reset(record, call, cells, now):
@@ -146,7 +176,19 @@ def limit_reset(record, call, cells, now):
     return max(full, default=None)
 
 
-def account_status(call, reset, sessions):
+def is_fresh(cells, now, fresh_s):
+    return fresh_s is None or any(c["used_pct"] is not None and now - (parse_iso(c["measured_at"]) or 0) <= fresh_s
+               for c in cells.values())
+
+
+def outdated(ts, limit, measured):
+    """Снимает ли удачный /usage прежнюю беду: он новее и сам показывает окно того лимита.
+
+    limit — имя окна; None — беда не о лимите (оплата, вход)."""
+    return (ts or 0) <= measured["ts"] and (limit is None or RECORD_WINDOWS.get(limit, limit) in measured["windows"])
+
+
+def account_status(call, reset, sessions, fresh):
     error = (call or {}).get("error")
     if error in PAYMENT_ERRORS:
         return "payment_error"
@@ -154,28 +196,50 @@ def account_status(call, reset, sessions):
         return "login_expired"
     if reset:
         return "limited"
+    if not fresh:
+        return "unmeasured"
     return "active" if sessions else "free"
 
 
-def build(profiles, state, snapshot, calls, sessions, payments, now):
-    """Сводка по профилям в их порядке. Строку состояния пишет смена — она и её аккаунт."""
-    shift = next((s["account"] for s in sessions if s["role"] == "смена"), None) or state.get("идёт")
+def build(profiles, state, snapshot, calls, sessions, payments, now, usage=None,
+          fresh_s=2 * account_usage.DEFAULT_PERIOD_MIN * 60):
+    """Сводка по профилям в их порядке. Строку состояния пишет смена — она и её аккаунт.
+
+    Удачный замер /usage (usage) отменяет более старые беды: отказ вызова и запись упора, если
+    окно того лимита есть на экране. fresh_s None — замер выключен."""
+    shift = account_usage.acting_account(sessions, state)
     from_snapshot = snapshot_measure(snapshot)
     rows = []
     for profile in profiles:
         name = profile.get("имя")
         call = calls.get(profile.get("отпечаток"))
+        record = (state.get("лимиты") or {}).get(name)
+        measured = (usage or {}).get(name) or {}
+        refused = measured.get("refused") and measured["ts"] >= ((call or {}).get("ts") or 0)
+        if refused:
+            call = {"ts": measured["ts"], "windows": {}, "status": "", "reset": None, "error": measured["refused"]}
         measures = [dict(call, source="поток демонов")] if call else []
-        if from_snapshot and name == shift:
+        if measured.get("windows"):
+            measures.append(dict(measured, source="экран /usage"))
+            limited = call and (call["status"] == "rejected" or call["error"] == "rate_limit")
+            if call and outdated(call["ts"], call.get("limit", "") if limited else None, measured):
+                call = None
+            if record and outdated(parse_iso(record.get("когда")), record.get("окно") or "", measured):
+                record = None
+        if from_snapshot and name == shift and not refused:
             measures.append(from_snapshot)
-        cells = {key: window_cell(measures, key, now) for key in WINDOWS}
+        keys = WINDOWS[1:] if without_five_hour(measures) else WINDOWS
+        cells = {key: window_cell(measures, key, now) for key in keys}
         on_it = [{"role": s["role"]} for s in sessions if s["account"] == name]
-        reset = limit_reset((state.get("лимиты") or {}).get(name), call, cells, now)
-        status = account_status(call, reset, on_it)
+        reset = limit_reset(record, call, cells, now)
+        status = account_status(call, reset, on_it, is_fresh(cells, now, fresh_s))
+        denied = status in ("payment_error", "login_expired")
         rows.append({"name": name, "label": profile.get("подпись") or name, **cells,
                      "status": status, "status_text": STATUS_TEXT[status],
                      "limit_resets_at": iso(reset) if status == "limited" else None,
-                     "last_error": (call or {}).get("error") if status in ("payment_error", "login_expired") else None,
+                     "status_checked_at": iso(call["ts"]) if denied else None,
+                     "last_error": call["error"] if denied else None,
+                     "last_try": {"at": iso(measured.get("tried_at")), "error": measured.get("error") or None},
                      "sessions": on_it, "payment_date": payments.get(name)})
     return {"v": 1, "generated_at": iso(now), "accounts": rows}
 
@@ -225,9 +289,12 @@ def collect(now=None):
     profiles = accounts.профили()
     state = accounts.состояние() or {}
     snapshot = read_json(os.path.join(config.panel_state_dir(), LIMITS_NAME))
+    fresh_s = account_usage.fresh_seconds()
+    measures = account_usage.load_measures() if fresh_s else {}
     calls = read_stream_calls(os.path.join(config.log_dir(), "demon-stream"))
     payments = read_json(os.path.join(accounts.каталог(), PAYMENTS_NAME)) or {}
-    return build(profiles, state, snapshot, calls, live_sessions(state, profiles), payments, now)
+    return build(profiles, state, snapshot, calls, live_sessions(state, profiles), payments, now,
+                 measures, fresh_s)
 
 
 def write_atomic(path, text, mode=0o640):

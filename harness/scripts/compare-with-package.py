@@ -102,9 +102,32 @@ def _журнал_пробы(корень):
     ".claude/settings.json": "harness/hooks/project-settings.json",
     "harness/BUILD-SKILLS.py": "harness/BUILD-SKILLS.py",
     "harness/README-ПЛАГИН.md": "harness/README-ПЛАГИН.md",
+    # Слой 1 личности — поштучно, а не каталогом harness/self/: рядом лежат файлы,
+    # которым в пакет нельзя (НЕ_ЕДУТ).
+    "harness/self/standards.md": "harness/self/standards.md",
+    "harness/self/roles/": "harness/self/roles/",
     # Главы единого описания — содержимое пакета, не данные сервера.
     "UNIFIED/": "UNIFIED/",
 }
+
+
+# Файлы харнеса без пары намеренно: путь → почему. Очередь слияния называет их в отчёте.
+НЕ_ЕДУТ = {
+    "harness/self/instance.yaml": "слой 2, личность этой установки: в пакете лежит шаблон",
+    "harness/self/core.json": "ядро — слова владельца: в пакет переносит смена по его решению, "
+                              "с пересчётом манифеста (check-self-manifest.py)",
+}
+
+
+def почему_не_едет(путь: str, скилы: set[str] = frozenset()) -> str | None:
+    """Причина, по которой файл харнеса не едет в пакет; None — едет или не файл харнеса."""
+    if not путь.startswith("harness/"):
+        return None
+    if живой(путь, скилы):
+        return "данные и настройки этой установки"
+    if место_в_пакете(путь) is None:
+        return НЕ_ЕДУТ.get(путь, "нет пары в СООТВЕТСТВИЯ (scripts/compare-with-package.py)")
+    return None
 
 
 def найти_пакет() -> tuple[Path | None, str]:
@@ -586,6 +609,16 @@ def селфтест() -> int:
           место_в_пакете("harness/CLAUDE.md"))
     проба("живой CLAUDE.md проекта не сверяется", None, место_в_пакете("CLAUDE.md"))
     проба("чужой файл — не наше дело", None, место_в_пакете("README.md"))
+    проба("стандарты и роли едут в пакет",
+          ["harness/self/standards.md", "harness/self/roles/worker.md"],
+          [место_в_пакете(п) for п in ("harness/self/standards.md", "harness/self/roles/worker.md")])
+    проба("слой 2 и ядро в пакет не едут, причина своя", [(None, True)] * 2,
+          [(место_в_пакете(п), почему_не_едет(п) == НЕ_ЕДУТ[п])
+           for п in ("harness/self/instance.yaml", "harness/self/core.json")])
+    проба("файл харнеса без пары и живая настройка названы, свои и чужие — нет",
+          [True, True, False, False],
+          [почему_не_едет(п) is not None for п in ("harness/новое.txt", "harness/config/pipeline.yaml",
+                                                   "scripts/deploy.sh", "README.md")])
     проба("живые данные распознаются", True, живой("память/MEMORY.md"))
     проба("код живым не считается", False, живой("scripts/deploy.sh"))
 

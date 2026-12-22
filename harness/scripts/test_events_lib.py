@@ -644,7 +644,7 @@ def case_train_digests(base: Path) -> None:
         return
     # Краснеет, если ключ выпал из DIGEST_KEYS: журнал поезда теряет срез и прошлый выпуск,
     # а дверь согласия и диапазон выбора читают их из него.
-    keys = ("срез_проекта", "срез_пакета", "прошлый_sha_проекта")
+    keys = ("срез_проекта", "срез_пакета", "прошлый_sha_проекта", "пакет_судили")
     st = Stand(base, "train")
     rc, res, err = run_child(emit_body(src=SRC, event="train.step", outcome="ok", journal="train",
                                        data={**{k: commit for k in keys}, "чужой_срез": commit}), st.env())

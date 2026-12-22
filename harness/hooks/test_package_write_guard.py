@@ -8,23 +8,26 @@
 
   ключ 1, дерево помощника: Write/Edit файла пакета, у которого есть пара в проекте
     (harness/scripts/…, harness/config/probe-mutations.yaml, harness/agents/…,
-    harness/hooks/project-settings.json) — отказ, текст называет дверь «очередь слияния»;
+    harness/hooks/project-settings.json, harness/self/roles/…) — отказ, текст называет дверь «очередь слияния»;
     Bash: перенаправление, sed -i, cp, tee, cd + mv, python write_text — отказ.
   ключ 1, дерево помощника, проходит: файл пакета без пары в проекте (раскладчик,
-    слой 1 harness/self/, CLAUDE.md пакета), живой путь (pipeline.yaml), запись в своё
+    ядро harness/self/core.json, CLAUDE.md пакета), живой путь (pipeline.yaml), запись в своё
     дерево, чтение пакета, путь-соседка «STARTER-PACKAGE-x».
   ключ 1, основная сессия — проходит; ключ 0 (и без ключа) в дереве помощника — проходит.
   сбой разбора входа — пропуск (код 0) со строкой в stderr.
+  образцы сверены с раскладкой (compare-with-package.py): получил файл пару — краснеет
+    «образец без пары» и называет её, а не сторож, который отказал верно.
 
 Какая поломка оставит пробу зелёной? «Дерево не узнаётся по cwd» — краснеют отказы.
 «Ключ не читается, всегда 1» — краснеет ключ 0. «Сравнение по префиксу строки» — краснеет
-соседка. «Отказ всему пакету» — краснеют раскладчик и слой 1. «Отказ без двери» — краснеет
+соседка. «Отказ всему пакету» — краснеют раскладчик и ядро. «Отказ без двери» — краснеет
 текст. Дверь мутаций: PACKAGE_WRITE_GUARD_UNDER_TEST (копия хука).
 Итог: «итог: N случаев, плохо M», код 0/1.
 """
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -105,12 +108,32 @@ def passed(name: str, payload, key: str = "1") -> None:
     check(f"проходит: {name}", rc == 0, f"код {rc}: {err}")
 
 
+def load_compare():
+    spec = importlib.util.spec_from_file_location("compare_with_package",
+                                                  HERE.parent / "compare-with-package.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def passed_unpaired(rel: str) -> None:
+    """Запись файла пакета без пары законна. Пара появилась — образец устарел, сторож ни при чём."""
+    pair = COMPARE.место_в_проекте(rel)
+    check(f"образец без пары: {rel}", pair is None,
+          f"раскладка дала ему пару {pair}: перенеси в случаи отказа, сюда возьми файл без пары")
+    if pair is None:
+        passed(f"Write {rel}", write(str(PKG / rel)))
+
+
+COMPARE = load_compare()
+
 print("ключ 1, дерево помощника: файл пакета с парой в проекте — отказ")
 denied("Write harness/scripts/tool.py, текст двери", write(TOOL), DOOR_WORDS)
 denied("Edit probe-mutations.yaml", tool("Edit", file_path=REGISTRY, old_string="a", new_string="b"))
 denied("Write подкаталог cwd-дерева", write(TOOL, TREE / "scripts"))
 denied("Write harness/agents/harness-worker.md", write(str(PKG / "harness/agents/harness-worker.md")))
 denied("Write project-settings.json", write(str(PKG / "harness/hooks/project-settings.json")))
+denied("Write harness/self/roles/worker.md", write(str(PKG / "harness/self/roles/worker.md")))
 denied("Bash перенаправление", bash(f"echo y >> {REGISTRY}"))
 denied("Bash sed -i", bash(f"sed -i 's/a/b/' {TOOL}"))
 denied("Bash cp из дерева в пакет", bash(f"cp scripts/tool.py {TOOL}"))
@@ -155,9 +178,9 @@ passed("python скрипт проекта с путём пакета довод
     f"python3 scripts/compare-with-package.py --starter {PKG}"))
 
 print("ключ 1, дерево помощника: пакет без пары, своё дерево, чтение — проходят")
-for rel in ("harness/razlozhit-harnes.sh", "harness/self/roles/worker.md", "CLAUDE.md",
-            "harness/config/pipeline.yaml"):
-    passed(f"Write {rel}", write(str(PKG / rel)))
+for rel in ("harness/razlozhit-harnes.sh", "harness/self/core.json", "CLAUDE.md"):
+    passed_unpaired(rel)
+passed("Write harness/config/pipeline.yaml", write(str(PKG / "harness/config/pipeline.yaml")))
 passed("Write в своё дерево", write(str(TREE / "scripts" / "tool.py")))
 passed("Bash чтение пакета", bash(f"cat {TOOL} | grep x; git -C {PKG} status --short"))
 passed("Write соседка STARTER-PACKAGE-x", write(str(STAND / "STARTER-PACKAGE-x/harness/scripts/t.py")))

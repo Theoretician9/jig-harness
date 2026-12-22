@@ -1077,7 +1077,7 @@
     - 's@ and r.get("event") not in FALLBACK_REFUSALS\]@]@'
     - 's@ or (row.get("event") == "train.day" and bool(data.get("тег")))@@'
     - 's@ and bool(data.get("тег"))@@'
-    - 's@"уже идёт" in last_line and age_min(last) >= limit@"уже идёт" in last_line@'
+    - 's@"уже идёт" in last_line and age_min(last) >= hang_min@"уже идёт" in last_line@'
     - 's@ && \[ "$TRAIN_KICKED" != 1 \]; then@; then@'
     - 's@^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-20}"$@:@'
     - 's@pstree -p {pid or .<pid хода>.}@pstree -p@'
@@ -3516,7 +3516,7 @@
     - 's|^    образец: ''.*@.*''$|    образец: ''^[a-z_]+@[0-9.]+$''|'
     мутация_случай:
     - 'боевой реестр: перечень RUNNER_SHADOW = ровно ['''', ''ворота''] · боевая строка RUNNER_SHADOW=''мутации'' → код 3'
-    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
+    - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''ворота мутации пробы master'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
     - 'боевая строка RUNNER_KNOWN_HOSTS=''/home/user/x'' → код 3 — путь вне .ssh'
     - 'боевая строка REMOTE_RUNNER=''root@999.1.1.1'' → код 3 — октет больше 255'
   scripts/./test_write_key.py:
@@ -11178,6 +11178,41 @@
     мутация_случай:
     - '1) дверь не спрашивает судью — текст владельца удаляет файл'
     - '4) удаление не оставило следа — то же «Да» удаляет воссозданный файл'
+  # ── замер окон экраном /usage и статус без замера ──
+  scripts/test_account_usage.py:
+    механизм: scripts/lib/account_usage.py
+    доказательство: python3 scripts/test_account_usage.py
+    подмена: ACCOUNT_USAGE_UNDER_TEST
+    мутация:
+    - 's@if not used or not reset or reset - now > .*@if not used or not reset:@'
+    - 's@if moment.timestamp() < now - SLACK_S:@if False:@'
+    - 's@"Current week (all models)": "seven_day"@"Current week": "seven_day"@'
+    - 's@^    if not enabled:@    if False:@'
+    - 's@terminal = Terminal(accounts.ключ(path), folder)@terminal = Terminal("", folder)@'
+    - 's@^                terminal.close()@                pass@'
+    - 's@if now - tried.get(name, 0) >=@if now >=@'
+    мутация_случай:
+    - 'сброс дальше длины окна — не узнан'
+    - 'время без даты после полуночи — завтра'
+    - 'неделя одной модели не выдана за общую'
+    - 'ключ 0: сроков нет'
+    - 'вызваны p1, p2 и p3 своими ключами; p4 без ключа не вызван'
+    - 'tmux на своём сокете и погашен'
+    - 'раньше периода не повторяется, и неудача тоже'
+  scripts/test_account_usage.py#status:
+    механизм: scripts/lib/account_status.py
+    доказательство: python3 scripts/test_account_usage.py
+    подмена: ACCOUNT_STATUS_UNDER_TEST
+    мутация:
+    - 's@^    if not fresh:@    if False:@'
+    - 's@ if m\["windows"\] and m\["source"\] != SHIFT_LINE\]@ if m["windows"]]@'
+    - 's@keys = WINDOWS\[1:\] if without_five_hour(measures) else WINDOWS@keys = WINDOWS@'
+    - 's@^    return not any("five_hour" in m.*@    return True@'
+    мутация_случай:
+    - 'без замера — unmeasured, не free'
+    - 'строка состояния без 5 часов отсутствия окна не доказывает: поле есть, процент null'
+    - 'успешный замер: неделя есть, 5 часов нет — поля five_hour нет'
+    - 'окно 5 часов появилось в строке состояния — поле вернулось'
   # ── hr.speed-modes Ч9: строка состояния пишет файл лимитов подписки ──
   # Дверь STATUSLINE_LIMITS_BIN несёт копию скрипта; случаи пробы — каждый на своём стенде.
   scripts/test_statusline_limits.py:
@@ -15238,6 +15273,27 @@
     мутация_случай:
     - 'y: UNIFIED/ без места в пакете — глава в пакете стенда — как в ветке'
     - 'y: UNIFIED/ снова живые данные — глава в пакете стенда — как в ветке'
+  # Слой 1 личности едет в пакет с манифестом, слой 2 и ядро — нет, и это названо в отчёте.
+  scripts/test_merge_queue.py#layer1-pairs:
+    механизм: scripts/compare-with-package.py
+    доказательство: env MQ_CASES=case_layer1_carried,case_layer1_left_named python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^    "harness/self/standards.md": "harness/self/standards.md",$@@'
+    - 's@^    "harness/self/roles/": "harness/self/roles/",$@    "harness/self/": "harness/self/",@'
+    мутация_случай:
+    - 'л1: стандарты и роль в пакете — как в ветке'
+    - 'л2: код 0, пакет не тронут'
+  scripts/test_merge_queue.py#layer1-manifest:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_layer1_carried,case_layer1_left_named python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if any(path.startswith(LAYER1_DIR) for path in files):$@    if False:@'
+    - 's@^        fields\["не_перенесено"\] = not_carried(ctx, entry.changes)$@        fields["не_перенесено"] = []@'
+    мутация_случай:
+    - 'л1: манифест пакета сходится с файлами'
+    - 'л2: в отчёте названы все три файла харнеса и только они'
   # Пути конфликта читаемы в выводе и журнале, список разобран по NUL (спека пропускной
   # способности очереди §0, П0).
   scripts/test_merge_queue.py#utf8-path:

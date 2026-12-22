@@ -1,0 +1,4 @@
+2026-12-22T08:21:57.722Z [DEBUG] Remote settings: Fetch attempt failed (http_401)
+2026-12-22T08:21:57.732Z [DEBUG] Policy limits: fetch failed (auth 401) from api.anthropic.com — Request failed with status code 401
+2026-12-22T08:21:59.860Z [DEBUG] [Bootstrap] Fetch failed: 401
+2026-12-22T08:21:59.869Z [DEBUG] [API REQUEST] /v1/messages x-client-request-id=<скрыто> source=quota_check

@@ -454,6 +454,9 @@ def case_shadow_not_waiting(tmp: Path) -> None:
     check("(т) задание дошло до runner (прогнать с id пары)", True,
           bool(run_id) and any(j.get("id") == run_id for j in s.received()))
     gate_env(s, "т", next((j for j in s.received() if j.get("id") == run_id), {}), tip)
+    # Поломка: тень судит HEAD пакета, а здешние ворота — вид после слияния: пара сверяет разное.
+    check("(т) пакет задания тени — тот же, что у здешних ворот", (True, data.get("пакет_судили")),
+          (bool(job.get("пакет")), job.get("пакет")))
     done = s.client("тень-сверить")
     check("(т) тень-сверить, пока runner «идёт»: код 0, событий нет, пара осталась",
           (0, [], [run_id] if run_id else ["<пары нет>"]),
@@ -660,6 +663,7 @@ def case_kinds_here_split(tmp: Path) -> None:
     s = RunnerStand(tmp / "к3", kinds="ворота")
     branch, tip = branch_with(s, "k3", {"scripts/node_lib.py": GREEN_CHANGE.format("к3"),
                                         "scripts/probe_other.py": "print('вторая, правка')\n"})
+    package_head = s.sha("HEAD", s.pkg)
     code, data, _ = s.queue(branch, "--json")
     check("(к3) стенд: выбор назвал обе пробы", True,
           {THERE_NAME, HERE_NAME} <= set(data.get("выбор") or []))
@@ -668,6 +672,14 @@ def case_kinds_here_split(tmp: Path) -> None:
     check("(к3) задание: ступени pre-commit и выбор, имена выбора без «здесь»",
           (["pre-commit", "выбор"], [THERE_NAME]),
           ([st.get("имя") for st in steps], next((st.get("имена") for st in steps if st.get("имя") == "выбор"), None)))
+    # Поломка: задание уходит с HEAD пакета до слияния — дверь укладки ветки runner не видит.
+    view = (jobs[0].get("пакет") if jobs else "") or "нет"
+    check("(к3) пакет задания — HEAD до слияния плюс файлы ветки, и он же в итоге",
+          (package_head, s.read("scripts/node_lib.py"), view),
+          (s.sha(f"{view}~1", s.pkg),
+           mq.git(s.pkg, "show", f"{view}:harness/scripts/node_lib.py", check=False), data.get("пакет_судили")))
+    check("(к3) вид пакета доехал до runner и равен пакету после переноса", s.sha("HEAD^{tree}", s.pkg),
+          s.sha(f"{view}^{{tree}}", s.server / "repo" / "package.git"))
     check("(к3) здесь гонится только имя «здесь»; pre-commit локально не шёл",
           ([f"только={HERE_NAME}", f"проверка={HERE_NAME}"], []), (s.gates_sh_log(), s.gate_blocks()))
     check("(к3) влито: код 0, master == вершина, машина runner", (0, tip, "runner"),
