@@ -8,6 +8,7 @@
 
 CLI:
   release_tags.py last <сборка> <удалённый> <ветка>   печатает «тег|коммит|пакет»; выпуска нет — код 1
+  release_tags.py unpushed <сборка> <удалённый> <опубликованный коммит>   местные теги-следы, по строке
 """
 from __future__ import annotations
 
@@ -83,10 +84,24 @@ def created_tags(build: Path | str) -> list[tuple[str, datetime]]:
             for name, _, stamp in (line.partition("\t") for line in refs.splitlines()) if stamp.isdigit()]
 
 
+def unpushed_tags(build: Path | str, remote: str, published: str) -> list[str]:
+    """Местные теги v* вне опубликованного коммита и без пары у удалённого — след оборванной
+    отправки. Удалённый молчит — пусто: судить, уехал ли тег, не с чем."""
+    listed = _remote_tags(build, remote)
+    if listed is None or listed.returncode != 0:
+        return []
+    there = {line.partition("\t")[2].removeprefix("refs/tags/") for line in listed.stdout.splitlines()}
+    local = _git(build, "tag", "--list", "v*", "--no-merged", published).stdout.split()
+    return [name for name in local if name not in there]
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 5 or argv[1] != "last":
+    if len(argv) != 5 or argv[1] not in ("last", "unpushed"):
         print(__doc__)
         return 2
+    if argv[1] == "unpushed":
+        print("\n".join(unpushed_tags(argv[2], argv[3], argv[4])))
+        return 0
     release = last_release(argv[2], argv[3], argv[4])
     if release is None:
         return 1

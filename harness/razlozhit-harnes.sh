@@ -83,6 +83,25 @@ EOF
     env HARNESS_SELFTEST=1 HARNESS_INSTALL_CONF="$1" HARNESS_CONF="$2" BACKUP_DIR= LOG_DIR= \
       LAYOUT_LOCK_WAIT_SEC= HARNESS_PROCESS_LIBRARY_LOCAL="$T/слой-процессов.json" "${@:3}" bash "$0"
   }
+  # Файл проекта — прежняя версия пакета: опись помнит ровно те байты, что на диске, и дверь
+  # вправе его перекрыть. Без этого подмена после описи — правка копии, дверь её удерживает
+  # (hold_copy_edits); удержание судит случай а2.
+  as_previous_release() {  # $1=проект $2=путь; описи нет — перекрытию ничего не мешает
+    [[ -f "$1/.layout-manifest" ]] || return 0
+    python3 - "$1" "$2" <<'PY' || { echo "SELFTEST: в описи стенда нет строки $2 — прежняя версия не воспроизведена"; exit 1; }
+import hashlib, sys
+from pathlib import Path
+project, rel = Path(sys.argv[1]), sys.argv[2]
+data, manifest = (project / rel).read_bytes(), project / ".layout-manifest"
+rows = manifest.read_text(encoding="utf-8").split("\n")
+found = [i for i, row in enumerate(rows) if row.split("\t")[2:] == [rel]]
+if len(found) != 1:
+    sys.exit(1)
+_, middle, path = rows[found[0]].split("\t")
+rows[found[0]] = "\t".join((hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), middle, path))
+manifest.write_text("\n".join(rows), encoding="utf-8")
+PY
+  }
   run_stand "$T/install.conf" "$T/harness.conf" || { echo "SELFTEST: раскладка упала"; exit 1; }
   ok_flag=1
   for f in "$T/proj/scripts/hooks/guard_bash.py" "$T/proj/scripts/deploy.sh" \
@@ -169,7 +188,8 @@ PY
   TARGET_FILE="$T/proj/scripts/hooks/guard_bash.py"
   # Файл ИЗМЕНИЛСЯ — перезапись обязана дать новый inode. Портим копию в
   # проекте: иначе раскладка законно ничего не трогает (см. пробу ниже).
-  echo "# правка на сервере" >> "$TARGET_FILE"
+  echo "# прежняя версия пакета" >> "$TARGET_FILE"
+  as_previous_release "$T/proj" scripts/hooks/guard_bash.py
   INODE_BEFORE=$(stat -c %i "$TARGET_FILE" 2>/dev/null || echo нет)
   # Случай м): перекрытый файл обязан лечь копией в архив стенда — blob правки.
   archived_copy_check() {  # $1=метка случая, $2=путь в проекте, $3=blob прежнего файла
@@ -254,6 +274,7 @@ PY
  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "product-own-hook.sh"}]}],
            "MyEvent": [{"hooks": [{"type": "command", "command": "product-event.sh"}]}]}}
 JSON
+  as_previous_release "$T/proj" .claude/settings.json
   run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
   run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
   merge_verdict=$(python3 -B - "$T/proj" <<'PY'
@@ -330,6 +351,7 @@ PY
     fi
     mkdir -p "$(dirname "$SAMPLE_PROJ")"
     { echo "# образец прежней версии харнеса"; sed '$d' "$SAMPLE_PKG"; } > "$SAMPLE_PROJ"
+    as_previous_release "$T/proj" harness/config/harness.conf
     SAMPLE_WAS=$(git hash-object "$SAMPLE_PROJ")
     run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
     if cmp -s "$SAMPLE_PKG" "$SAMPLE_PROJ"; then
@@ -364,6 +386,7 @@ PY
       echo "  ПЛОХО после раскладки $ART_PROJ не равен файлу пакета ($( [[ -f "$ART_PROJ" ]] && echo отличается || echo нет файла ))"; ok_flag=0
     fi
     { echo "# маски прежней версии харнеса"; sed '$d' "$ART_PKG"; } > "$ART_PROJ"
+    as_previous_release "$T/proj" harness/config/model-artifacts.yaml
     ART_WAS=$(git hash-object "$ART_PROJ")
     run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
     if cmp -s "$ART_PKG" "$ART_PROJ"; then
@@ -511,9 +534,13 @@ PY
     return 0
   }
   PKG_DEPLOY_BLOB=$(git hash-object "$HERE/scripts/deploy.sh")
-  foreign_deploy() {  # $1=проект: чужой scripts/deploy.sh, режим 700
+  edited_deploy() {  # $1=проект: scripts/deploy.sh подменён после описи, режим 700
     printf '#!/bin/sh\n# свой deploy.sh этой установки — его теряет перезапись без копии\n' > "$1/scripts/deploy.sh"
     chmod 700 "$1/scripts/deploy.sh"
+  }
+  foreign_deploy() {  # $1=проект: тот же чужой deploy.sh, но опись его знает — дверь перекрывает
+    edited_deploy "$1"
+    as_previous_release "$1" scripts/deploy.sh
   }
 
   mkdir -p "$T/base" "$T/cases"
@@ -555,6 +582,32 @@ PY
     fi
   fi
   case_result "а)" "чужой scripts/deploy.sh (700) перекрыт пакетным, прежний — копией в архиве с blob и режимом, журнал полный" ${bad[@]+"${bad[@]}"}
+
+  # а2) тот же файл подменён ПОСЛЕ описи — правка копии: удержан, а не перекрыт, и на втором
+  #    прогоне тоже. Ловит: удержание выключено (правка затёрта); опись его не помнит.
+  C=$(new_case a2); P="$C/proj"; bad=()
+  edited_deploy "$P"
+  was=$(git hash-object "$P/scripts/deploy.sh")
+  for pass in 1 2; do
+    rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" 2>&1) || rc=$?
+    [[ $rc -eq 0 ]] || bad+=("прогон $pass: код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
+    [[ "$(git hash-object "$P/scripts/deploy.sh")" == "$was" ]] || bad+=("прогон $pass: правка копии затёрта")
+    collect < <(expect_texts "$out" "удержан: scripts/deploy.sh (правка копии" "удержано 1")
+  done
+  [[ "$(count_archives "$C/копии/раскладка")" == 0 ]] || bad+=("удержание сняло копию в архив — перекрывать было нечего")
+  case_result "а2)" "scripts/deploy.sh подменён после описи → удержан два прогона подряд, архива нет" ${bad[@]+"${bad[@]}"}
+
+  # а3) описи нет (установка старше её): судить правку не по чему — перекрыт, прежний в архиве.
+  C=$(new_case a3); P="$C/proj"; bad=()
+  edited_deploy "$P"
+  rm -f "$P/.layout-manifest"
+  was=$(git hash-object "$P/scripts/deploy.sh")
+  rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" 2>&1) || rc=$?
+  [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
+  [[ "$(git hash-object "$P/scripts/deploy.sh")" == "$PKG_DEPLOY_BLOB" ]] || bad+=("в проекте не пакетный scripts/deploy.sh")
+  copy=$(find "$C/копии/раскладка" -path '*/files/scripts/deploy.sh' -type f 2>/dev/null | head -1 || true)
+  [[ -n "$copy" && "$(git hash-object "$copy")" == "$was" ]] || bad+=("прежний scripts/deploy.sh не лёг копией в архив")
+  case_result "а3)" "описи нет → чужой scripts/deploy.sh перекрыт, прежний — копией в архиве" ${bad[@]+"${bad[@]}"}
 
   # б) архив недоступен — всё или ничего. В проекте один изменённый и два
   #    удалённых файла пакета (полуразложить ЕСТЬ что) и метка .установлено.
@@ -872,6 +925,7 @@ PY
   mkdir -p "$P/harness/self"
   printf 'МОЙ\n' > "$P/harness/self/instance.yaml"
   printf '\nиспорчено\n' >> "$P/harness/self/core.json"
+  as_previous_release "$P" harness/self/core.json
   rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
   cmp -s "$P/harness/self/core.json" "$SELF_CORE" || bad+=("core.json не равен пакетному байт в байт")

@@ -328,7 +328,7 @@ NOTES_DEV_MAP = """lines:
       - {id: hr.fix, status: test, title: "Панель не теряет кнопку режима", глубина: {характер: починка},
          summary: "Кнопка режима пропадала с панели после перезагрузки страницы"}
       - {id: hr.feat, status: test, title: "Поезд сам пишет запись о выпуске", глубина: {характер: разработка}}
-      - {id: hr.evo-sample-34-x, status: plan, title: "? от sample-34: x", завёл: scripts/evolution-net.py, глубина: {характер: разработка}}
+      - {id: hr.evo-sample-34-x, status: test, title: "? от sample-34: x", завёл: scripts/evolution-net.py, глубина: {характер: разработка}}
       - {id: hr.jargon, status: test, title: "Гейт карты читает dev-map.yaml", глубина: {характер: починка}}
 """
 
@@ -336,18 +336,24 @@ checked = 0
 failed = 0
 
 
-def settled_lines(path: Path, quiet: float = 0.5, cap: float = 5.0) -> list[list[str]]:
-    """Строки лога заглушки alert-task: поезд зовёт её отсоединённо и не ждёт, поэтому лог
-    дописывается после конца хода — читаем, когда он затих на quiet секунд (не дольше cap)."""
-    started, last, seen_at = time.monotonic(), None, time.monotonic()
+# Предел одного хода на стенде — страховка от зависания, а не мера скорости: 22.12 при нагрузке 30–40 на
+# 8 ядрах исправный ход не укладывался в 60 с, и проба краснела на пустом выводе.
+RUN_CAP_SEC = 240
+
+
+def settled_lines(path: Path, calls: int = 0, quiet: float = 1.5, cap: float = 20.0) -> list[list[str]]:
+    """Строки лога заглушки alert-task: поезд зовёт её отсоединённо и не ждёт, под нагрузкой она
+    пишет заметно позже конца хода. Ждём calls строк (не дольше cap), затем тишины quiet секунд —
+    лишний зов тоже успевает попасть в ответ. calls=0 — зова быть не должно: ждём только тишины."""
+    started, last, seen_at = time.monotonic(), "", time.monotonic()
     while time.monotonic() - started < cap:
         text = path.read_text(encoding="utf-8") if path.exists() else ""
         if text != last:
             last, seen_at = text, time.monotonic()
-        elif time.monotonic() - seen_at >= quiet:
+        elif last.count("\n") >= calls and time.monotonic() - seen_at >= quiet:
             break
         time.sleep(0.1)
-    return [json.loads(line) for line in (last or "").splitlines() if line.strip()]
+    return [json.loads(line) for line in last.splitlines() if line.strip()]
 
 
 def check(name: str, want, got) -> None:
@@ -372,7 +378,7 @@ class Stand:
 
     def __init__(self, root: Path, name: str, *, train_at: str = "12:00",
                  package_after: bool = True, released: bool = True,
-                 consent: dict | None | bool = True, notes: str | None = None):
+                 consent: dict | None | bool = True, notes: str | None = None, dev_map: str = DEV_MAP):
         self.yard = root / name
         self.logs = self.yard / "log"
         self.api = BotApi()
@@ -383,7 +389,7 @@ class Stand:
             d.mkdir(parents=True)
         git(self.proj, "init", "-q", "-b", "master")
         git(self.pkg, "init", "-q", "-b", "master")
-        (self.proj / "dev-map.yaml").write_text(DEV_MAP, encoding="utf-8")
+        (self.proj / "dev-map.yaml").write_text(dev_map, encoding="utf-8")
         (self.proj / "harness" / "config" / "release-train.yaml").write_text(
             RELEASE_TRAIN_YAML.format(), encoding="utf-8")
         (self.proj / "scripts" / "stub_publish.py").write_text(STUB_PUBLISH_PY, encoding="utf-8")
@@ -471,7 +477,7 @@ class Stand:
         spec = {"lib": str(LIB), "bot_api": self.api.url,
                 "argv": [str(LIB / "train_consent.py"), "inbox", str(self.logs), message_id]}
         proc = subprocess.run([sys.executable, "-I", "-c", ON_INBOX_RUNNER, json.dumps(spec, ensure_ascii=False)],
-                              cwd=str(self.yard), env=self.env, capture_output=True, text=True, timeout=60)
+                              cwd=str(self.yard), env=self.env, capture_output=True, text=True, timeout=RUN_CAP_SEC)
         return proc.returncode, proc.stdout + proc.stderr
 
     def consent_record(self) -> dict | None:
@@ -493,8 +499,15 @@ class Stand:
             rows.append(envelope(after[1], after[0], {"from_id": "4242"}))
         (self.logs / "consent-buttons.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
+    def finished_cards(self, ids: list[str]) -> None:
+        """Карточки ids закончены: дописаны в карту и лежат в следующем коммите проекта."""
+        with open(self.proj / "dev-map.yaml", "a", encoding="utf-8") as fh:
+            fh.writelines(f"      - {{id: {task}, status: test, title: задача {task[3:]}}}\n" for task in ids)
+        git(self.proj, "add", "dev-map.yaml")
+
     def add_slice(self, task: str) -> tuple[str, str]:
-        """Ещё один срез проекта и пакета — новая правка в master."""
+        """Ещё один срез проекта и пакета — новая правка в master; карта рабочего дерева — в срезе."""
+        git(self.proj, "add", "-A")
         proj = commit(self.proj, f"правка {task}\n\nDev-Map: {task}")
         pkg = commit(self.pkg, f"пакет {task}")
         slices = json.loads((self.logs / "stub-slices.json").read_text(encoding="utf-8"))
@@ -519,7 +532,7 @@ class Stand:
         (case_checklist_one_message), и прошедшая весть не прячется за фильтром."""
         return self.messages()[self.mark:]
 
-    def train(self, *args: str, timeout: int = 60) -> tuple[int, str]:
+    def train(self, *args: str, timeout: int = RUN_CAP_SEC) -> tuple[int, str]:
         spec = {"lib": str(LIB), "папка": str(self.logs), "паспорт": self.passport, "граница": str(self.yard),
                 "ручки": self.knobs, "bot_api": self.api.url, "argv": [str(TRAIN), *args]}
         try:
@@ -527,6 +540,7 @@ class Stand:
                                   cwd=str(self.yard), env=self.env, capture_output=True, text=True,
                                   timeout=timeout)
         except subprocess.TimeoutExpired:
+            print(f"    [{' '.join(args)}] ход снят: предел {timeout} с")
             return -9, "предел времени"
         if os.environ.get("PROBE_VERBOSE"):
             print(f"    [{' '.join(args)}] код {proc.returncode}: {(proc.stdout + proc.stderr)[-600:]}")
@@ -568,8 +582,8 @@ class Stand:
         path = self.logs / "stub-tg.log"
         return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.exists() else []
 
-    def alerts(self) -> list[list[str]]:
-        return settled_lines(self.logs / "stub-alert.log")
+    def alerts(self, calls: int = 0) -> list[list[str]]:
+        return settled_lines(self.logs / "stub-alert.log", calls)
 
     def day(self) -> dict:
         """data последней строки train.day — или {}."""
@@ -596,7 +610,7 @@ class GuardStand(Stand):
                                          "bot_api": self.api.url})
         self.write_json("stub-clock.json", {"сейчас": dt.datetime.fromisoformat(at("12:05")).timestamp()})
 
-    def train(self, *args: str, timeout: int = 60) -> tuple[int, str]:
+    def train(self, *args: str, timeout: int = RUN_CAP_SEC) -> tuple[int, str]:
         if "--на" in args:
             moment = dt.datetime.fromisoformat(args[args.index("--на") + 1]).timestamp()
             self.write_json("stub-clock.json", {"сейчас": moment})
@@ -728,7 +742,7 @@ def case_state3_previous_green(root: Path) -> None:
     check("сост3: владельцу одно сообщение", 1, len(msgs))
     check("сост3: сообщение — «прошл…» срез и имя красной", True,
           bool(msgs) and has(msgs[0], "прошл", "проба-икс"))
-    keys = [a[a.index("--key") + 1] for a in s.alerts() if "--key" in a]
+    keys = [a[a.index("--key") + 1] for a in s.alerts(1) if "--key" in a]
     check("сост3: карточка на красную проверку — ключ release-train:red-<sha1 имени>",
           [red_key("проба-икс")], keys)
 
@@ -776,7 +790,7 @@ def case_state4_core_red(root: Path) -> None:
     check("сост4: состояние 4, без тега", (4, ""), (day.get("состояние"), day.get("тег") or ""))
     msgs = s.said()
     check("сост4: владельцу одно сообщение с причиной «ядро»", True, len(msgs) == 1 and "ядр" in msgs[0])
-    check("сост4: карточка уровня «починка»", True, any("починка" in " ".join(a) for a in s.alerts()))
+    check("сост4: карточка уровня «починка»", True, any("починка" in " ".join(a) for a in s.alerts(1)))
 
 
 def case_state5_not_finished(root: Path) -> None:
@@ -790,7 +804,7 @@ def case_state5_not_finished(root: Path) -> None:
     msgs = s.said()
     check("сост5: одно сообщение «не дошли», не «красн…»", True,
           len(msgs) == 1 and "не дошли" in msgs[0] and "красн" not in msgs[0])
-    check("сост5: карточка уровня «починка»", True, any("починка" in " ".join(a) for a in s.alerts()))
+    check("сост5: карточка уровня «починка»", True, any("починка" in " ".join(a) for a in s.alerts(1)))
 
 
 def case_no_previous_release(root: Path) -> None:
@@ -818,8 +832,10 @@ def case_departure_message(root: Path) -> None:
     check("весть-выхода: ни вопроса, ни просьбы ответить", False,
           any(word in m for m in msgs for word in ("ответь", "?", "перезапусти", "Стоп")))
     long = Stand(root, "весть-длинная")
-    for n in range(55):
-        commit(long.proj, f"правка {n}\n\nDev-Map: hr.very-long-task-identifier-for-channel-limit-{n:02d}")
+    ids = [f"hr.very-long-task-identifier-for-channel-limit-{n:02d}" for n in range(55)]
+    long.finished_cards(ids)
+    for task in ids:
+        commit(long.proj, f"правка {task}\n\nDev-Map: {task}")
     long.plan({"head": RELEASED, long.p2: RELEASED})
     long.go()
     first = long.messages()[:1]
@@ -920,7 +936,7 @@ def case_lock_two_trains(root: Path) -> None:
     second = s.start("--ход", "--на", at("12:06"))
     for proc in (first, second):
         try:
-            proc.communicate(timeout=60)
+            proc.communicate(timeout=RUN_CAP_SEC)
         except subprocess.TimeoutExpired:
             proc.kill()
     check("замок-два: выпуск один", 1, len(s.published_args()))
@@ -1558,7 +1574,7 @@ def case_red_check_card_key(root: Path) -> None:
     red = {"состояние": "красный выбор", "красные": ", ".join(names)}
     s.plan({"head": red, s.p2: red})
     s.go()
-    calls = sorted(settled_lines(log), key=lambda c: names.index(next(n for n in names if n in " ".join(c))))
+    calls = sorted(settled_lines(log, len(names)), key=lambda c: names.index(next(n for n in names if n in " ".join(c))))
     keys = [c[c.index("--key") + 1] if "--key" in c else "" for c in calls]
     titles = [c[c.index("--title") + 1] if "--title" in c else "" for c in calls]
     texts = [c[c.index("--text") + 1] if "--text" in c else "" for c in calls]
@@ -1576,7 +1592,7 @@ def case_red_check_card_key(root: Path) -> None:
 
 SLOW_ALERT = """#!/usr/bin/env python3
 import json, sys, time
-time.sleep(30)
+time.sleep(150)
 with open({log!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 """
@@ -1585,7 +1601,7 @@ with open({log!r}, "a", encoding="utf-8") as fh:
 def case_red_card_not_awaited(root: Path) -> None:
     # 16.12: после отказа 21:31 ход поезда 40 мин стоял на дочернем alert-task.py — тот ждал замок
     # очереди ~99 тревог, а cron-заходы писали «ход поезда уже идёт». Тревога уходит отсоединённо:
-    # ход кончается, не дожидаясь её. Поломка: subprocess.run (ход ≥30 с) — красная.
+    # ход кончается, не дожидаясь её. Поломка: subprocess.run (ход ≥150 с) — красная.
     s = Stand(root, "тревога-не-ждём")
     log = s.yard / "slow-alert.log"
     (s.proj / "scripts" / "alert-task.py").write_text(SLOW_ALERT.format(log=str(log)), encoding="utf-8")
@@ -1594,7 +1610,7 @@ def case_red_card_not_awaited(root: Path) -> None:
     started = time.monotonic()
     s.go()
     took = time.monotonic() - started
-    check("тревога не ждём: ход кончился раньше сна заглушки alert-task (30 с)", True, took < 20)
+    check("тревога не ждём: ход кончился раньше сна заглушки alert-task (150 с)", True, took < 140)
     check("тревога не ждём: заглушка alert-task ещё не дописала лог к концу хода", False, log.exists())
 
 
@@ -1621,7 +1637,7 @@ def case_release_resolves_train_alerts(root: Path) -> None:
         (s.proj / "scripts" / "alert-task.py").write_text(OPEN_ALERT.format(log=str(log)), encoding="utf-8")
         s.plan({"head": plan, s.p2: plan})
         s.go()
-        calls = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        calls = settled_lines(log, 1)
         check(f"снятие-{tag}: --resolve ровно на ключи поезда из --open", want,
               [c[1] for c in calls if c[:1] == ["--resolve"]])
 
@@ -1745,7 +1761,7 @@ def case_publish_refusal_tells(root: Path) -> None:
         s.go()
         msgs = s.said()
         check(f"отказ {tag}: владельцу одно сообщение", 1, len(msgs))
-        alerts = s.alerts()
+        alerts = s.alerts(1)
         keys = [a[a.index("--key") + 1] for a in alerts if "--key" in a]
         check(f"отказ {tag}: одна карточка уровня «починка», ключ release-train:… по КЛЮЧ_ТРЕВОГИ", True,
               len(alerts) == 1 and "починка" in " ".join(alerts[0]) and len(keys) == 1
@@ -1810,7 +1826,7 @@ def case_on_refused_in_battle(root: Path) -> None:
     s = Stand(root, "на-в-бою")
     s.plan({"head": {"состояние": "выпущен", "тег": "v0.2.0"}})
     proc = subprocess.run([sys.executable, str(TRAIN), "--ход", "--на", at("12:05")], cwd=str(s.yard),
-                          env=s.env, capture_output=True, text=True, timeout=60)
+                          env=s.env, capture_output=True, text=True, timeout=RUN_CAP_SEC)
     out = proc.stdout + proc.stderr
     check("на-в-бою: --ход --на из командной строки — отказ, код ≠ 0", True, proc.returncode != 0)
     check("на-в-бою: отказ правилом, называет «--на», без трассировки", (True, False),
@@ -1818,7 +1834,7 @@ def case_on_refused_in_battle(root: Path) -> None:
     check("на-в-бою: ни publish.sh, ни train.day, ни train.notice", ([], [], []),
           (s.published_args(), s.rows("train.day"), s.rows("train.notice")))
     dry = subprocess.run([sys.executable, str(TRAIN), "--сухо", "--на", at("12:05")], cwd=str(s.yard),
-                         env=s.env, capture_output=True, text=True, timeout=60)
+                         env=s.env, capture_output=True, text=True, timeout=RUN_CAP_SEC)
     check("на-в-бою: --сухо --на принят (код 0, «решение:»)", (0, True),
           (dry.returncode, "решение:" in dry.stdout))
 
@@ -1842,7 +1858,7 @@ def case_alert_refused_single_call(root: Path) -> None:
         (s.proj / "scripts" / "alert-task.py").write_text(FAILING_ALERT.format(log=str(log)), encoding="utf-8")
         s.plan({"head": plan, s.p2: plan})
         s.go()
-        calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        calls = settled_lines(log, 1)
         check(f"карточка-отказ {tag}: alert-task отвечает 1 — зов ровно один, ключ {key}", [key],
               [c[c.index("--key") + 1] for c in calls if "--key" in c])
 
@@ -2036,7 +2052,7 @@ def train_cut(s: Stand) -> str:
     """Срез, который выберет publish.sh: `train_journal.py cut` — тот же зов, что в train_cut_slice."""
     proc = subprocess.run([sys.executable, "-I", str(LIB / "train_journal.py"), "cut",
                            str(s.logs / "release-train.jsonl"), str(s.proj), str(s.pkg)],
-                          env=s.env, capture_output=True, text=True, timeout=60)
+                          env=s.env, capture_output=True, text=True, timeout=RUN_CAP_SEC)
     return proc.stdout.strip()
 
 
@@ -2231,6 +2247,7 @@ def add_cars(s: Stand, count: int, first: int) -> list[tuple[str, str]]:
     идут: срез проекта заглушка, как боевой publish.sh, берёт из журнала поезда. Каждый прицеп
     выпускается своим тегом."""
     cars = []
+    s.finished_cards([f"hr.car{i:03d}" for i in range(first, first + count)])
     for i in range(first, first + count):
         proj = commit(s.proj, f"прицеп {i}\n\nDev-Map: hr.car{i:03d}")
         pkg = commit(s.pkg, f"прицеп {i}\n\nОчередь слияния: worktree-agent-car{i:03d} {proj[:12]}")
@@ -2362,7 +2379,7 @@ def case_cars_live_code(root: Path) -> None:
     for path in code.rglob("*.py"):
         path.write_text('raise SystemExit("ход прочёл живой файл поезда")\n', encoding="utf-8")
     try:
-        out = proc.communicate(timeout=60)[0]
+        out = proc.communicate(timeout=RUN_CAP_SEC)[0]
     except subprocess.TimeoutExpired:
         proc.kill()
         out = "предел времени"
@@ -2476,11 +2493,15 @@ def case_cars_overload_edges(root: Path) -> None:
 # коммитил в пакет под замком очереди слияния, а очередь при ~20 заявках не пустеет — ход
 # отказывал «очередь слияния занята» каждые 5 минут. Запись едет файлом в доводе publish.sh
 # (--заметки-поезда), пакет поезд не трогает и замка очереди не берёт.
-def notes_stand(root: Path, name: str, **kw) -> Stand:
+NOTES_TASKS = ("hr.fix", "hr.feat", "hr.evo-sample-34-x", "hr.jargon")
+
+
+def notes_stand(root: Path, name: str, dev_map: str = NOTES_DEV_MAP, tasks: tuple[str, ...] = NOTES_TASKS,
+                **kw) -> Stand:
     """Прошлый выпуск v0.1.0 с записью «Выпуск 0.1.0» в срезе P0; за ним четыре задачи карты."""
     s = Stand(root, name, package_after=False, notes=kw.pop("notes", RELEASED_NOTES), **kw)
-    (s.proj / "dev-map.yaml").write_text(NOTES_DEV_MAP, encoding="utf-8")
-    for task in ("hr.fix", "hr.feat", "hr.evo-sample-34-x", "hr.jargon"):
+    (s.proj / "dev-map.yaml").write_text(dev_map, encoding="utf-8")
+    for task in tasks:
         s.add_slice(task)
     return s
 
@@ -2595,11 +2616,10 @@ def case_release_message_green_slice(root: Path) -> None:
     # Ревью П1: выпуск на ПРОШЛОМ зелёном срезе называл в «Ждут твоей проверки» задачи СВЕЖЕГО
     # (красного) среза — состав считался по prev..голова, а уехал зелёный срез. Поломка, которую
     # ловит: хвост проверки по свежему срезу; хвост без задачи, которая уехала зелёным срезом.
-    s = Stand(root, "весть-зелёный")
-    (s.proj / "dev-map.yaml").write_text(
+    s = Stand(root, "весть-зелёный", dev_map=(
         "lines:\n  - id: harness\n    tasks:\n"
         "      - {id: hr.a, status: test, title: задача зелёного среза}\n"
-        "      - {id: hr.b, status: test, title: задача красного среза}\n", encoding="utf-8")
+        "      - {id: hr.b, status: test, title: задача красного среза}\n"))
     s.green_slice(s.p1, s.s1)
     s.plan({"head": {"состояние": "красный выбор", "красные": "проба-икс"},
             s.p2: {"состояние": "красный выбор", "красные": "проба-икс"},
@@ -2611,6 +2631,75 @@ def case_release_message_green_slice(root: Path) -> None:
           (s.published_args(), len(msgs)))
     check("весть-зелёный: ждёт проверки задача зелёного среза, задачи красного среза в вести нет",
           (True, False), ("Ждут твоей проверки: 1 — задача зелёного среза" in text, "задача красного среза" in text))
+
+
+# Дефект 22.12: v0.23.11 назвал владельцу «Исправлено» карточку в plan — её метка стояла на коммите
+# с одной правкой передачи, кода в выпуске не было. Новость — карточка, законченная на СРЕЗЕ.
+UNFINISHED_DEV_MAP = NOTES_DEV_MAP + """      - {id: hr.doc-only, status: plan, title: "Лимиты мерить живьём", глубина: {характер: починка}}
+      - {id: hr.half, status: wip, title: "Половина кода уехала", глубина: {характер: разработка}}
+"""
+
+
+def doc_slice(s: Stand, task: str) -> None:
+    """Срез, где метка карточки стоит на коммите только с документом."""
+    (s.proj / "handover.md").write_text(f"передача: {task}\n", encoding="utf-8")
+    s.add_slice(task)
+
+
+def case_news_only_finished(root: Path) -> None:
+    # Поломка, которую ловит: состав берётся из меток, статус не смотрится — plan и wip в «Что
+    # нового», в «Ждут твоей проверки» или в счёте служебных; статус читается из рабочего файла, а
+    # не со среза (карточка закрыта после среза — выпуск её не вёз); метка со списком id через
+    # запятую теряет законченную карточку.
+    s = Stand(root, "новость-законченное", package_after=False, notes=RELEASED_NOTES)
+    live = s.proj / "dev-map.yaml"
+    live.write_text(UNFINISHED_DEV_MAP, encoding="utf-8")
+    doc_slice(s, "hr.doc-only")
+    s.add_slice("hr.half")
+    s.add_slice("hr.fix, hr.feat")
+    live.write_text(UNFINISHED_DEV_MAP.replace("status: plan", "status: test").replace("status: wip", "status: test"),
+                    encoding="utf-8")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    notes, text = sent_notes(s), (s.said() or [""])[0]
+    check("новость-законченное: законченные названы и в записи, и в вести", (True, True),
+          tuple(has(t, "Панель не теряет кнопку режима", "Поезд сам пишет запись о выпуске") for t in (notes, text)))
+    check("новость-законченное: plan и wip не названы ни в записи, ни в вести", [],
+          [w for w in ("Лимиты мерить живьём", "Половина кода уехала") for t in (notes, text) if w in t])
+    check("новость-законченное: и не сосчитаны — служебных нет, ждут проверки 2, в вести 2 задач", (False, True, True),
+          ("служебн" in notes + text, "Ждут твоей проверки: 2 — " in text, "Выпуск v0.2.0: 2 задач" in text))
+
+
+def case_news_nothing_finished(root: Path) -> None:
+    # Поломка, которую ловит: законченных карточек нет — запись пустая, замок 6в отказывает и поезд
+    # стоит; или модель всё равно пишет новость по заголовкам незаконченной работы.
+    s = model_stand(root, "новость-пусто", {"ответ": GOOD_ANSWER}, UNFINISHED_DEV_MAP, ("hr.doc-only",), "hr.half")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    notes, text = sent_notes(s), (s.said() or [""])[0]
+    check("новость-пусто: замок 6в запись пускает, она новая", ([], "2026-11-18 — Выпуск 0.1.1"),
+          (judged(notes, RELEASED_NOTES), (headings(notes) or [""])[0]))
+    check("новость-пусто: выпуск ушёл, проверки ничего не ждёт", (1, True, False),
+          (len(notes_calls(s)), "Выпуск v0.2.0" in text, "Ждут твоей проверки" in text))
+    check("новость-пусто: ни названия незаконченного, ни зова модели", ([], 0),
+          ([w for w in ("Лимиты мерить живьём", "Половина кода уехала") if w in notes + text], len(model_calls(s))))
+
+
+def case_news_shift_unfinished(root: Path) -> None:
+    # Поломка, которую ловит: к записи смены дописывается слитое позже без суда статуса.
+    s = Stand(root, "новость-смена", package_after=False, notes=RELEASED_NOTES)
+    (s.proj / "dev-map.yaml").write_text(UNFINISHED_DEV_MAP, encoding="utf-8")
+    entry = ("## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n### Исправлено\n\n- Своими словами\n\n"
+             "### Что изменилось для вас\n\n- Ничего делать не нужно\n\n")
+    (s.pkg / NOTES).write_text(RELEASED_NOTES.replace("## 2026-11-17", entry + "## 2026-11-17", 1), encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    commit(s.pkg, "Что нового: запись смены")
+    later_slice(s, "hr.doc-only", 1)
+    later_slice(s, "hr.fix", 2)
+    s.go()
+    notes = sent_notes(s)
+    check("новость-смена: дописано законченное, незаконченного нет", (True, False),
+          ("Панель не теряет кнопку режима" in notes, "Лимиты мерить живьём" in notes))
 
 
 def case_waiting_same_titles(root: Path) -> None:
@@ -3122,14 +3211,15 @@ GOOD_ANSWER = {"главное": "кнопка режима на месте, з�
                "при_обновлении": ["Ничего делать не нужно."]}
 
 
-def model_stand(root: Path, name: str, plan: dict) -> Stand:
+def model_stand(root: Path, name: str, plan: dict, dev_map: str = NOTES_DEV_MAP,
+                tasks: tuple[str, ...] = NOTES_TASKS, last: str = "hr.feat") -> Stand:
     """Стенд заметок с заглушкой модели в scripts проекта и новым файлом в пакете."""
-    s = notes_stand(root, name)
+    s = notes_stand(root, name, dev_map, tasks)
     (s.proj / "scripts" / "ask-the-model.py").write_text(STUB_MODEL_PY.format(log=str(s.logs)), encoding="utf-8")
     s.write_json("stub-model.json", plan)
     (s.pkg / "новый-механизм.md").write_text("новое\n", encoding="utf-8")
     git(s.pkg, "add", "-A")
-    proj, pkg = commit(s.proj, "правка hr.feat2\n\nDev-Map: hr.feat"), commit(s.pkg, "пакет: новый механизм")
+    proj, pkg = commit(s.proj, f"правка вторая\n\nDev-Map: {last}"), commit(s.pkg, "пакет: новый механизм")
     slices = json.loads((s.logs / "stub-slices.json").read_text(encoding="utf-8"))
     s.write_json("stub-slices.json", {**slices, pkg: proj})
     return s
@@ -3407,7 +3497,8 @@ CASES = (case_stand_alive,
          case_cars_master_row_not_cut, case_cut_at_master_row, case_cut_at_master_row_off,
          case_cut_at_master_row_unfit,
          case_cars_overload_edges,
-         case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
+         case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_news_only_finished, case_news_nothing_finished, case_news_shift_unfinished,
+         case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
          case_notes_history_replaces, case_notes_history_top_released, case_notes_history_absent, case_notes_history_file,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,

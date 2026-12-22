@@ -1070,10 +1070,9 @@ drop_unpushed_trail() { # $1=сборка (после fetch) → 0; 1 — сле
 # отказала бы «тег стоит на другом коммите». Тег, который есть у удалённого, не трогается;
 # удалённый молчит — не снимается ничего (отправка тогда всё равно не пройдёт).
 drop_unpushed_tags() { # $1=сборка $2=опубликованный коммит → 0; 1 — тег не снят
-    local sborka="$1" opubl="$2" tam teg
-    tam=$(git -C "$sborka" ls-remote --tags "$PUBLIC_REMOTE" 2>/dev/null) || return 0
-    for teg in $(git -C "$sborka" tag --list 'v*' --no-merged "$opubl"); do
-        grep -q "refs/tags/$teg$" <<< "$tam" && continue
+    local sborka="$1" opubl="$2" sled teg
+    sled=$(python3 -I "$SCRIPTS_REAL/lib/release_tags.py" unpushed "$sborka" "$PUBLIC_REMOTE" "$opubl") || return 1
+    for teg in $sled; do
         say "  неотправленный тег $teg ($(git -C "$sborka" rev-parse "$teg")) снят — след оборванной отправки"
         git -C "$sborka" tag -d "$teg" >/dev/null || return 1
     done

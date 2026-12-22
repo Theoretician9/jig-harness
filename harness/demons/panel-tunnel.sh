@@ -25,9 +25,14 @@
 # порта обязан быть нашим процессом cloudflared, а адрес — строго
 # https://<слова>.trycloudflare.com.
 #
-# Молчит (только метка), если PANEL_TUNNEL=0 или PANEL_URL — свой домен
-# (https://имя без пути): панель тогда выведена через nginx. PANEL_URL иной
-# формы — прогон красный без метки, чтобы сторож меток назвал демона.
+# Панель закрыта, пока владелец её не открыл: PANEL_TUNNEL=1 — его слово (ручка
+# панели или scripts/write-key.py PANEL_TUNNEL 1). При 0 туннель к панели снимается, а
+# его адрес убирается из PANEL_URL. Ключа нет — открыто, только если в PANEL_URL уже
+# стоит адрес туннеля: владелец им пользуется, и обновление не закроет панель молча.
+#
+# Молчит (только метка), если PANEL_URL — свой домен (https://имя без пути):
+# панель тогда выведена через nginx. PANEL_URL иной формы — прогон красный без
+# метки, чтобы сторож меток назвал демона.
 #
 # Известное ограничение: за туннелем все посетители панели видны как
 # 127.0.0.1, поэтому лимит частоты входа у них общий.
@@ -114,6 +119,15 @@ PY
         rm -f "$T/log/panel-tunnel.pid"; sleep 0.3
     }
 
+    wait_port() {  # подставной слушатель поднялся: под нагрузкой это дольше доли секунды
+        local i
+        for i in $(seq 100); do
+            (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && return 0
+            sleep 0.1
+        done
+        bad "подставной слушатель порта $PORT не поднялся"
+    }
+
     # 1. Туннеля нет → поднят, адрес записан.
     echo "alpha-one.trycloudflare.com" > "$T/hostname"; echo 1 > "$T/ready"
     conf 1 ""
@@ -188,7 +202,7 @@ PY
     # 7. Порт метрик слушает не наш cloudflared с вредным адресом → конфиг не тронут.
     stop_tunnel
     printf '%s\n' 'x$(touch '"$T"'/PWNED).evil.example' > "$T/hostname"
-    "$T/stranger" --metrics "127.0.0.1:$PORT" & STRAY+=("$!"); sleep 0.5
+    "$T/stranger" --metrics "127.0.0.1:$PORT" & STRAY+=("$!"); wait_port
     cp "$T/agent/harness.conf" "$T/conf.before"
     if run; then bad "чужой слушатель порта метрик: прогон зелёный"; fi
     if cmp -s "$T/agent/harness.conf" "$T/conf.before" && [ -z "$(tunnel_pid)" ] && ! hb; then
@@ -223,6 +237,37 @@ PY
     if [ -z "$(tunnel_pid)" ] && [ -z "$(url_now)" ]; then good "PANEL_TUNNEL=0 — туннель не поднят"
     else bad "PANEL_TUNNEL=0, а туннель поднят"; fi
 
+    # 11а. Ключа нет, адреса нет (новая установка) → панель закрыта.
+    printf 'PANEL_URL=""\n' > "$T/agent/harness.conf"
+    run || bad "прогон без ключа упал: $(tail -3 "$T/run.log")"
+    if [ -z "$(tunnel_pid)" ] && [ -z "$(url_now)" ] && hb; then
+        good "БОЛЬНОЙ СЛУЧАЙ: ключа нет, адреса нет — панель в интернет не выведена"
+    else bad "без ключа панель выведена: pid «$(tunnel_pid)», PANEL_URL=«$(url_now)»"; fi
+
+    # 11б. Ключа нет, а адрес туннеля стоит: владелец панелью пользуется → туннель держится.
+    printf 'PANEL_URL="https://beta-two.trycloudflare.com"\n' > "$T/agent/harness.conf"
+    run || bad "прогон «ключа нет, адрес туннеля» упал: $(tail -3 "$T/run.log")"
+    PID=$(tunnel_pid)
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        good "БОЛЬНОЙ СЛУЧАЙ: ключа нет, адрес туннеля стоит — панель владельца не закрыта молча"
+    else bad "ключа нет, адрес туннеля стоит: туннель не держится"; fi
+
+    # 11в. Ключ выключили при живом туннеле → туннель снят, мёртвый адрес убран.
+    conf 0 "https://beta-two.trycloudflare.com"
+    run || bad "прогон «выключили живой туннель» упал: $(tail -3 "$T/run.log")"
+    sleep 0.3
+    if [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null && [ -z "$(tunnel_pid)" ] && [ -z "$(url_now)" ] && hb; then
+        good "БОЛЬНОЙ СЛУЧАЙ: ключ выключили — живой туннель снят, адрес убран"
+    else bad "ключ выключили: туннель $(kill -0 "$PID" 2>/dev/null && echo ЖИВ || echo снят), PANEL_URL=«$(url_now)»"; fi
+    stop_tunnel
+
+    # 11г. Ключ выключен, тот же cloudflared ведёт на другой порт → не панель, не тронут.
+    "$T/fake-cloudflared" tunnel --metrics "127.0.0.1:$PORT" --url "http://127.0.0.1:1" & STRAY+=("$!"); wait_port
+    run || bad "прогон «чужой туннель агента» упал: $(tail -3 "$T/run.log")"
+    if kill -0 "${STRAY[-1]}" 2>/dev/null; then good "БОЛЬНОЙ СЛУЧАЙ: ключ выключен — туннель не к панели не снят"
+    else bad "снят туннель, который ведёт не к панели"; fi
+    kill "${STRAY[-1]}" 2>/dev/null || true; sleep 0.3
+
     # 12. Бинаря нет, скачанное не совпало по sha256 → не поставлено, прогон красный.
     conf 1 ""
     echo "подделка" > "$T/not-cloudflared"
@@ -231,7 +276,7 @@ PY
     elif [ -e "$T/bin/cloudflared" ]; then bad "бинарь с чужим sha256 поставлен"
     else good "БОЛЬНОЙ СЛУЧАЙ: sha256 не совпал — бинарь не поставлен, прогон красный"; fi
 
-    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (19 проверок, тринадцать больных)"; exit 0; }
+    [ "$ok" = 1 ] && { echo "SELFTEST: зелёный (23 проверки, семнадцать больных)"; exit 0; }
     echo "--- журнал стенда"; cat "$T/run.log"; tail -5 "$T/log/panel-tunnel.log" 2>/dev/null
     echo "SELFTEST: КРАСНЫЙ"; exit 1
 fi
@@ -245,8 +290,11 @@ fi
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
 
-PANEL_TUNNEL="${PANEL_TUNNEL:-1}"
 PANEL_URL="${PANEL_URL:-}"
+is_tunnel_url() { [[ "$1" =~ ^https://(.+)$ && "${BASH_REMATCH[1]}" =~ $TUNNEL_HOST_RE ]]; }
+if [ -z "${PANEL_TUNNEL:-}" ]; then
+    if is_tunnel_url "$PANEL_URL"; then PANEL_TUNNEL=1; else PANEL_TUNNEL=0; fi
+fi
 # 20241 — первый адрес метрик, который cloudflared берёт сам: так туннель,
 # поднятый руками без --metrics, тоже находится.
 PANEL_TUNNEL_METRICS="${PANEL_TUNNEL_METRICS:-127.0.0.1:20241}"
@@ -268,15 +316,6 @@ fi
 mkdir -p "$LOG_DIR/locks" "$HEARTBEAT_DIR"
 exec 9>>"$LOG_DIR/locks/panel-tunnel.lock"
 flock -n 9 || exit 0
-
-[ "$PANEL_TUNNEL" = 1 ] || { touch "$HB"; exit 0; }
-if [ -n "$PANEL_URL" ] && ! [[ "$PANEL_URL" =~ ^https://(.+)$ && "${BASH_REMATCH[1]}" =~ $TUNNEL_HOST_RE ]]; then
-    if [[ "$PANEL_URL" =~ ^https://[a-z0-9.-]+$ ]]; then
-        touch "$HB"; exit 0          # свой домен: панель выведена nginx
-    fi
-    say "PANEL_URL=«$PANEL_URL» — ни свой домен (https://имя), ни туннель; не трогаю"
-    exit 1
-fi
 
 # Pid процесса, слушающего порт метрик, если он виден этой учётке; «foreign» —
 # порт слушают, но процесс чужой; пусто — порт свободен.
@@ -375,6 +414,34 @@ write_url() {  # $1 = значение PANEL_URL, уже проверенное 
     printf '{"ts":"%s","ключ":"PANEL_URL","стало":"%s","кто":"panel-tunnel"}\n' \
         "$(date -Is)" "$1" >> "$LOG_DIR/панель.jsonl"
 }
+
+leads_to_panel() {  # $1 = pid: туннель ведёт на порт панели, а не к другой службе
+    tr '\0' '\n' < "/proc/$1/cmdline" 2>/dev/null | grep -qxF "http://127.0.0.1:$(panel_port)"
+}
+
+close_tunnel() {  # снять туннель к панели и убрать его адрес, ставший мёртвым
+    local pid
+    for pid in "$(listener_pid)" "$(cat "$PID_FILE" 2>/dev/null || true)"; do
+        if is_our_tunnel "$pid" && leads_to_panel "$pid"; then
+            kill "$pid" 2>/dev/null || true
+            say "PANEL_TUNNEL=0 — туннель pid $pid снят"
+        fi
+    done
+    rm -f "$PID_FILE" "$DOWN_FILE"
+    if is_tunnel_url "$PANEL_URL"; then write_url ""; fi
+}
+
+if [ "$PANEL_TUNNEL" != 1 ]; then
+    close_tunnel
+    touch "$HB"; exit 0
+fi
+if [ -n "$PANEL_URL" ] && ! is_tunnel_url "$PANEL_URL"; then
+    if [[ "$PANEL_URL" =~ ^https://[a-z0-9.-]+$ ]]; then
+        touch "$HB"; exit 0          # свой домен: панель выведена nginx
+    fi
+    say "PANEL_URL=«$PANEL_URL» — ни свой домен (https://имя), ни туннель; не трогаю"
+    exit 1
+fi
 
 LISTENER=$(listener_pid)
 if [ -n "$LISTENER" ] && ! is_our_tunnel "$LISTENER"; then

@@ -15,6 +15,8 @@ import release_notes
 import yaml
 
 SERVICE_ORIGIN = "evolution-net.py"
+# Работа закончена: ждёт проверки владельцем, проверена им или доказана машиной (приёмка).
+FINISHED = frozenset({"test", "done", "принято"})
 
 
 def top_title(text: str) -> str | None:
@@ -43,8 +45,20 @@ def needs_draft(text: str, released_text: str) -> bool:
     return top_title(text) is None or top_title(text) in released
 
 
-def tasks_by_id(*maps: Path) -> dict:
-    """{id: карточка} из карты и её архива: id и title лежат в словарях любой вложенности."""
+def task_ids(body: str) -> list[str]:
+    """id карточек из меток Dev-Map текста коммитов; в одной метке их бывает несколько через запятую."""
+    return sorted({task_id for line in re.findall(r"^Dev-Map: *(.+)$", body, re.MULTILINE)
+                   for task_id in re.findall(r"[^\s,]+", line)})
+
+
+def finished(ids: list[str], tasks: dict) -> list[str]:
+    """Единственное место, где решается, что новость: карточка, законченная в карте среза. Метка
+    коммита этого не говорит — она стоит и на правке документа, и на половине работы."""
+    return [task_id for task_id in ids if (tasks.get(task_id) or {}).get("status") in FINISHED]
+
+
+def tasks_by_id(*maps: str) -> dict:
+    """{id: карточка} из текста карты и её архива: id и title лежат в словарях любой вложенности."""
     found: dict = {}
 
     def walk(node) -> None:
@@ -57,10 +71,10 @@ def tasks_by_id(*maps: Path) -> dict:
             for item in node:
                 walk(item)
 
-    for path in maps:
+    for text in maps:
         try:
-            walk(yaml.safe_load(path.read_text(encoding="utf-8")))
-        except (OSError, yaml.YAMLError):
+            walk(yaml.safe_load(text))
+        except yaml.YAMLError:
             continue
     return found
 
@@ -98,15 +112,19 @@ def waiting(ids: list[str], tasks: dict, shown: int) -> str:
 
 def entry(date: str, version: str, fixed: list[str], added: list[str], service: int) -> str:
     """Текст записи: три подраздела; общая фраза «для вас» — по числу правок, строка служебных
-    считает свои правки, а не себя одну."""
+    считает свои правки, а не себя одну. Новостей нет — запись говорит это прямо: пустую замок 6в не пустит."""
     count = len(fixed) + len(added) + service
     if service:
         added = [*added, f"Ещё служебных правок: {service} (внутренняя работа и письма копий)."]
+    summary = f"Выпуск собран поездом: {count} правок, перечисленных выше."
+    if not count:
+        added = ["Внутренняя работа: законченных новинок в этом выпуске нет."]
+        summary = "Ничего делать не нужно."
     parts = [f"## {date} — Выпуск {version}", ""]
     for name, items in (("Исправлено", fixed), ("Добавлено", added)):
         if items:
             parts += [f"### {name}", "", *[f"- {item}" for item in items], ""]
-    parts += [f"### {release_notes.ДЛЯ_ВАС}", "", f"- Выпуск собран поездом: {count} правок, перечисленных выше.", ""]
+    parts += [f"### {release_notes.ДЛЯ_ВАС}", "", f"- {summary}", ""]
     return "\n".join(parts)
 
 
@@ -150,7 +168,7 @@ def merged_after(log: str, since: int) -> list[str]:
     first: dict[str, int] = {}
     for chunk in log.split("\x1e"):
         stamp, _, body = chunk.strip().partition("\n")
-        for task_id in re.findall(r"^Dev-Map: *(\S+)", body, re.MULTILINE):
+        for task_id in task_ids(body):
             first[task_id] = min(first.get(task_id, int(stamp)), int(stamp))
     return sorted(task_id for task_id, stamp in first.items() if stamp > since)
 
@@ -199,7 +217,8 @@ def main(argv: list[str]) -> int:
         print(main.__doc__)
         return 2
     ids = [line.split()[0] for line in sys.stdin.read().splitlines() if line.strip()]
-    print(waiting(ids, tasks_by_id(Path(argv[2]), Path(argv[3])), int(argv[4])))
+    maps = [path.read_text(encoding="utf-8") for path in map(Path, argv[2:4]) if path.is_file()]
+    print(waiting(ids, tasks_by_id(*maps), int(argv[4])))
     return 0
 
 

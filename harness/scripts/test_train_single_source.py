@@ -449,6 +449,26 @@ print("ОТКАЗ" if cut is None else f"{cut['срез_проекта']}|{cut['
     return answers
 
 
+def unpushed_cases(tmp: Path) -> None:
+    """След оборванной отправки: publish.sh снимает только местный тег вне опубликованной ветки
+    без пары у удалённого; удалённый молчит — не снимается ничего."""
+    build = release_stand(tmp)["build"]
+    ahead = commit(build, {"ВЫПУСК": "R3\n"}, "не отправлен", "2026-12-05T10:00:00+00:00")
+    tag(build, "v0.13.0", ahead, "2026-12-05T10:01:00+00:00")
+    published = git(build, "rev-parse", f"{REMOTE}/{BRANCH}")
+    before = set(git(build, "tag", "--list").split())
+
+    def drop(remote: str) -> tuple[int, set]:
+        rc, _ = publish_call({"PUBLIC_REMOTE": remote, "PUBLIC_BRANCH": BRANCH},
+                             f'drop_unpushed_tags "{build}" "{published}"; echo "=> $?"', ["drop_unpushed_tags"])
+        return rc, before - set(git(build, "tag", "--list").split())
+    rc, gone = drop("нет-такого")
+    check("неотправленный тег: удалённый молчит — не снято ничего", (rc, gone) == (0, set()), f"код {rc}, снято {gone}")
+    rc, gone = drop(REMOTE)
+    check("неотправленный тег: снят только v0.13.0 — v9.9.9 есть у удалённого, v0.12.0 на опубликованной ветке",
+          (rc, gone) == (0, {"v0.13.0"}), f"код {rc}, снято {gone}")
+
+
 def slice_cases(tmp: Path) -> None:
     stand = slice_stand(tmp)
     cases = [("довод X: пара из train.step, а не из train.cut «без_метки», train.day и train.skip",
@@ -468,8 +488,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="train-source-probe-") as tmp:
         (Path(tmp) / "выпуск").mkdir()
         (Path(tmp) / "срез").mkdir()
+        (Path(tmp) / "след").mkdir()
         release_cases(Path(tmp) / "выпуск")
         slice_cases(Path(tmp) / "срез")
+        unpushed_cases(Path(tmp) / "след")
     print(f"итог: {checked - failed} из {checked} зелёные, красных {failed}")
     return 1 if failed else 0
 

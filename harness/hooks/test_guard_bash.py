@@ -124,6 +124,15 @@ os.environ["HARNESS_PRODUCT_CONF"] = _КОНФ_УЧЁТА
 # Признак стенда: без него сторож путь из окружения НЕ берёт (иначе переменная
 # в чужом профиле снимала бы правила учёта молча).
 os.environ["HARNESS_PRODUCT_CONF_STEND"] = "1"
+# Список процессов — свой: «прогон тестов уже идёт» сторож судит по `ps`, и чужой pytest машины
+# краснил случай «pytest --version» (откат обновления sample-34 22.12). Подставной ps стоит первым в
+# PATH и печатает файл PROBE_PS_LIST; по умолчанию процессов нет. Настоящий — в _PATH_МАШИНЫ.
+_PATH_МАШИНЫ = os.environ.get("PATH", "/usr/bin:/bin")
+_ДВОР_PS = pathlib.Path(_ДВОР_УЧЁТА, "bin")
+_ДВОР_PS.mkdir()
+(_ДВОР_PS / "ps").write_text('#!/bin/sh\nexec cat "$PROBE_PS_LIST"\n', encoding="utf-8")
+(_ДВОР_PS / "ps").chmod(0o755)
+os.environ.update(PATH=f"{_ДВОР_PS}:{_PATH_МАШИНЫ}", PROBE_PS_LIST="/dev/null")
 
 # Базовые случаи: не зависят от конфига, гоняются с окружением по умолчанию.
 CASES = [
@@ -3015,19 +3024,20 @@ def проверить_дерево_c11() -> tuple[int, int]:
     return плохо, путей
 
 
-def _дерево_пробы(двор: str) -> str:
+def _дерево_пробы(запас: str) -> str:
     """Своё git-дерево пробы ВНЕ /tmp: иначе пропуск по дереву неотличим от пропуска по /tmp.
 
     Это дерево, где лежит сама проба; цели в нём только судятся, сторож их не исполняет.
-    Вне git (голая раскладка) — временный репозиторий, случаи дерева тогда слабее.
+    Проба вне git или в копии под временным каталогом (стенд быстрых ворот) — репозиторий в `запас`.
     """
     p = subprocess.run(["git", "-C", str(_BASE), "rev-parse", "--show-toplevel"],
                        capture_output=True, text=True)
-    if p.returncode == 0 and p.stdout.strip():
-        return p.stdout.strip()
-    запас = pathlib.Path(двор, "derevo")
-    subprocess.run(["git", "init", "-q", str(запас)], check=True)
-    return str(запас)
+    дерево = os.path.realpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else ""
+    временные = {os.path.realpath(к) for к in ("/tmp", tempfile.gettempdir())}
+    if дерево and not any(дерево.startswith(к + os.sep) for к in временные):
+        return дерево
+    subprocess.run(["git", "init", "-q", запас], check=True)
+    return запас
 
 
 def _зов_помощника(cmd: str, env: dict, место: str, agent_id: str) -> tuple[int, str]:
@@ -3055,7 +3065,9 @@ def проверить_удаление_помощника() -> tuple[int, int]:
     У оркестратора поведение прежнее.
     """
     плохо = путей = 0
-    with tempfile.TemporaryDirectory(prefix="proba-c11a2-") as двор:
+    # Запас — в /var/tmp: сторож пропускает всё внутри /tmp и $TMPDIR.
+    with (tempfile.TemporaryDirectory(prefix="proba-c11a2-") as двор,
+          tempfile.TemporaryDirectory(prefix="proba-c11a2-", dir="/var/tmp") as запас):
         копии, данные, ключи = (pathlib.Path(двор, и) for и in ("kopii", "dannye", "klyuchi"))
         логи, сбор = pathlib.Path(двор, "log"), pathlib.Path(двор, "sbor")
         for д in (копии, данные, ключи, логи, сбор / "pusto"):
@@ -3069,7 +3081,7 @@ def проверить_удаление_помощника() -> tuple[int, int]:
         hconf.write_text(f'PROTECTED_PATHS="{данные}"\n', encoding="utf-8")
         env = {к: з for к, з in os.environ.items() if к != "NEIZVESTNO"}
         env.update(HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(hconf))
-        дерево = _дерево_пробы(двор)
+        дерево = _дерево_пробы(запас)
         чужое = "/var/www/proba-c11a2-produkt"      # вне /tmp и дерева; не создаётся
         помощник = [
             (0, "rm -f в /tmp", "rm -f /tmp/proba-c11a2-x"),
@@ -3682,15 +3694,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         env_чисто = среда_без_ротации(tmp)
-        занято = живая_занятость()
         for want, name, cmd in CASES:
             total += 1
             got = run(cmd, env=env_чисто)
-            # «когда другого нет» — условие о МАШИНЕ: при живом чужом прогоне
-            # сторож обязан запретить второй, и путь непроверяем (улика 18.08).
-            if got != want and занято and "когда другого нет" in name:
-                print(f"  ПРОПУЩЕН ждали={want} получили={got}  {name} — машина занята")
-                continue
             ok = "ок " if got == want else "ПЛОХО"
             if got != want:
                 bad += 1
@@ -3855,7 +3861,9 @@ def main() -> int:
 
     # В-3 живьём: при РАБОТАЮЩЕМ pytest настоящая команда блокируется,
     # а grep по слову pytest — нет (паттерн заякорен на позицию команды).
+    # Здесь ps настоящий: условие создано самой пробой, чужой прогон рядом его не портит.
     fake = subprocess.Popen(["bash", "-c", "exec -a pytest sleep 60"])
+    живая_среда = dict(os.environ, PATH=_PATH_МАШИНЫ)
     try:
         time.sleep(0.5)  # ps должен успеть увидеть процесс
         total += 1
@@ -3864,7 +3872,7 @@ def main() -> int:
         p2 = subprocess.run(
             GUARD,
             input=json.dumps({"tool_name": "Bash", "tool_input": {"command": второй}}),
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=живая_среда,
         )
         if p2.returncode == 2 and "уже идёт" in p2.stderr:
             print("  ок  живой pytest: настоящий второй прогон блокируется")
@@ -3872,7 +3880,7 @@ def main() -> int:
             print("  ПЛОХО  живой pytest: второй прогон должен блокироваться своей причиной,"
                   f" вышло код={p2.returncode}"); bad += 1
         total += 1
-        if run("grep -rn pytest docs/") == 0:
+        if run("grep -rn pytest docs/", env=живая_среда) == 0:
             print("  ок  живой pytest: grep по слову pytest проходит")
         else:
             print("  ПЛОХО  живой pytest: grep по слову pytest не должен блокироваться"); bad += 1

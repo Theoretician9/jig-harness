@@ -201,9 +201,11 @@ def previous_release(ctx: Context) -> dict | None:
 
 
 def composition(ctx: Context, since: str, slice_sha: str) -> tuple[list[str], list[str]]:
-    """(все задачи диапазона, не проверенные владельцем) — трейлеры Dev-Map и разбор замка 3."""
+    """(законченные на срезе задачи диапазона, из них не проверенные владельцем) — трейлеры Dev-Map,
+    карта среза и разбор замка 3."""
     body = git(ctx.project, "log", "--format=%B", f"{since}..{slice_sha}") if since else ""
-    ids = sorted(set(re.findall(r"^Dev-Map: *(\S+)", body, re.MULTILINE)))
+    tagged = release_draft.task_ids(body)
+    ids = release_draft.finished(tagged, tasks_of(ctx.project, slice_sha)) if tagged else []
     if not ids:
         return [], []
     env = {**os.environ, "DEVMAP": str(ctx.project / "dev-map.yaml"),
@@ -240,9 +242,11 @@ def traces_of(ctx: Context):
 
 
 @functools.cache
-def tasks_of(project: Path) -> dict:
-    """Карта и архив: живой разбор стоит ~11 с, поэтому только по нужде и один раз за ход."""
-    return release_draft.tasks_by_id(project / "dev-map.yaml", project / "docs" / "dev-map-archive.yaml")
+def tasks_of(project: Path, slice_sha: str) -> dict:
+    """Карта и архив СРЕЗА: рабочий файл уже знает то, чего выпуск не везёт. Разбор стоит ~11 с,
+    поэтому только по нужде и один раз на срез."""
+    return release_draft.tasks_by_id(*(git(project, "show", f"{slice_sha}:{path}")
+                                       for path in ("dev-map.yaml", "docs/dev-map-archive.yaml")))
 
 
 def shift_started(ctx: Context, prev: dict, package_sha: str) -> int:
@@ -262,8 +266,11 @@ def shift_unlisted(ctx: Context, prev: dict, cut: dict) -> tuple[list[str], list
     if not since or not prev["срез_проекта"]:
         return [], []
     log = git(ctx.project, "log", "--format=%x1e%ct%n%B", f"{prev['срез_проекта']}..{cut['срез_проекта']}")
-    ids = release_draft.merged_after(log, since)
-    return release_draft.sections(ids, tasks_of(ctx.project), traces_of(ctx))[:2] if ids else ([], [])
+    late = release_draft.merged_after(log, since)
+    if not late:
+        return [], []
+    tasks = tasks_of(ctx.project, cut["срез_проекта"])
+    return release_draft.sections(release_draft.finished(late, tasks), tasks, traces_of(ctx))[:2]
 
 
 def published_notes(ctx: Context, prev: dict) -> str | None:
@@ -298,8 +305,9 @@ def top_entry(text: str) -> str:
 
 
 def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tuple[str, str]:
-    """(новая верхняя запись или "", отказ). Запись смены — её текст под номером поезда и с
-    пунктами слитого после неё; иначе запись по составу выпуска (пусто — везти нечего)."""
+    """(новая верхняя запись, отказ). Запись смены — её текст под номером поезда и с пунктами
+    слитого после неё; иначе запись по составу выпуска. Законченного нет — модель не зовётся: по
+    заголовкам правок она объявила бы незаконченное."""
     number = next_version(ctx, prev)
     if shifted:
         new = release_draft.renumber_top(text, number)
@@ -307,10 +315,8 @@ def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tu
             return "", f"верхняя запись {NOTES_FILE} без «Выпуск X.Y.Z» в заголовке: номер {number} не поставить"
         return top_entry(release_draft.append_top(new, *shift_unlisted(ctx, prev, cut))), ""
     ids, _ = composition(ctx, prev["срез_проекта"], cut["срез_проекта"])
-    if not ids:
-        return "", ""
-    tasks = tasks_of(ctx.project)
-    written, why = written_by_model(ctx, prev, cut, number, ids, tasks)
+    tasks = tasks_of(ctx.project, cut["срез_проекта"])
+    written, why = written_by_model(ctx, prev, cut, number, ids, tasks) if ids else ("", "законченных задач нет")
     record(ctx, "train.notes", {"путь": "модель" if written else "черновик", "причина": why},
            "ok" if written else "refused")
     return written or release_draft.entry(ctx.at.date().isoformat(), number,
@@ -326,10 +332,12 @@ def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: d
     return ("Напиши запись «Что нового» для пользователей выпуска. Язык — обычные слова человека, "
             "который пользуется системой: без цитат, без id карточек, без жаргона разработки. "
             "Каждый пункт — одна понятная фраза о том, что изменилось для пользователя. "
+            "Новость — только то, что есть в списке «Что закончено»: заголовки правок и новые файлы лишь "
+            "поясняют его, правку вне списка не называй — та работа ещё не закончена. "
             "Не переноси в запись слова карточек в кавычках. "
             "Не поручай человеку ничего проверять или делать руками (проверить файл, добавить "
             "параметр, запустить команду): это делает система — пиши, что она делает сама.\n\n"
-            f"Заголовки правок пакета:\n{titles}\n\nЧто делали (карточки):\n{summaries}\n\n"
+            f"Заголовки правок пакета:\n{titles}\n\nЧто закончено (карточки):\n{summaries}\n\n"
             f"Новые файлы пакета:\n{added}\n")
 
 
@@ -395,8 +403,6 @@ def train_notes(ctx: Context, prev: dict, cut: dict) -> tuple[str | None, str]:
     entry, why = new_top(ctx, prev, cut, text, shifted)
     if why:
         return None, why
-    if not entry:
-        return (published if published is not None else text), ""
     if published is not None:
         base = published
     elif shifted:
@@ -420,12 +426,12 @@ def composition_text(ids: list[str], unverified: list[str]) -> str:
     return f"{len(ids)} задач, не проверено тобой {len(unverified)}{tail}"
 
 
-def release_news(ctx: Context, notes: str | None, unverified: list[str], room: int) -> str:
+def release_news(ctx: Context, slice_sha: str, notes: str | None, unverified: list[str], room: int) -> str:
     """Хвост вести о выпуске, не длиннее room знаков: «Ждут твоей проверки» — названиями, а не
     номерами карточек (владельцу номер ничего не говорит) — идёт целиком, потому что непроверенное
     нельзя терять (И-4); «Что нового» урезается пунктами до остатка с припиской «и ещё K»."""
     waiting = (f"\n\nЖдут твоей проверки: "
-               f"{release_draft.waiting(unverified, tasks_of(ctx.project), SHOWN_IDS)}.") if unverified else ""
+               f"{release_draft.waiting(unverified, tasks_of(ctx.project, slice_sha), SHOWN_IDS)}.") if unverified else ""
     entries = release_notes.записи(notes or "")
     points = [(name, point) for name, items in (entries[0][1] if entries else {}).items() for point in items]
     for kept in range(len(points), 0, -1):
@@ -444,10 +450,10 @@ def news_text(points: list[tuple[str, str]], hidden: int) -> str:
     return "\n\nЧто нового:\n" + "\n".join(lines) + (f" и ещё {hidden}" if hidden else "")
 
 
-def announce(ctx: Context, tag: str, lead: str, notes: str | None, unverified: list[str]) -> None:
+def announce(ctx: Context, tag: str, slice_sha: str, lead: str, notes: str | None, unverified: list[str]) -> None:
     """Единственная весть владельцу о выпуске: сторож канала не пропускает длиннее предела,
     поэтому «Что нового» подгоняется под остаток."""
-    news = release_news(ctx, notes, unverified, CHANNEL_LIMIT - len(f"Выпуск {tag}: {lead}"))
+    news = release_news(ctx, slice_sha, notes, unverified, CHANNEL_LIMIT - len(f"Выпуск {tag}: {lead}"))
     say(ctx, f"Выпуск {tag}: {lead}{news}")
 
 
@@ -857,7 +863,7 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
     if state == 2:
         day_row(ctx, base, 2, "выпуск", first)
         clear_alerts(ctx)
-        announce(ctx, first.get("тег"), structure_of(prefix, content[0]), notes, content[1])
+        announce(ctx, first.get("тег"), first["срез_проекта"], structure_of(prefix, content[0]), notes, content[1])
         return 0
     if state == 1:
         day_row(ctx, base, 1, "нечего везти", first)
@@ -908,7 +914,7 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
         day_row(ctx, base, 3, "прошлый зелёный", second, красные_свежего=", ".join(reds))
         # Уехал зелёный срез: состав и непроверенное — его, а не свежего красного.
         ids, unverified = composition(ctx, prev["срез_проекта"], green["срез_проекта"])
-        announce(ctx, second.get("тег"), f"на прошлом зелёном срезе: свежий срез красный "
+        announce(ctx, second.get("тег"), green["срез_проекта"], f"на прошлом зелёном срезе: свежий срез красный "
                  f"({', '.join(reds) or first.get('ядро') or 'ядро'}). {structure_of(prefix, ids)}",
                  notes, unverified)
         return 0
