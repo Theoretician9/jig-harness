@@ -2,7 +2,9 @@
 """Кнопки выбора аккаунта на стороне диспетчера: что слать владельцу и как судить нажатие.
 
 Нажатие владельца на аккаунт и есть выбор: второго «Да» не просим, потому что
-переход обратим (откат в account-switch.py --итог). Решения («слать ли»,
+переход обратим (откат в account-switch.py --итог). Вторая кнопка у аккаунта —
+«Аварийно»: тот же выбор, но сессия меняется, не дожидаясь передачи дел (смена
+может висеть на вопросе или стоять без оплаты). Решения («слать ли»,
 «принять ли нажатие») принимает этот модуль, а не jq-цепочка диспетчера.
 
 account-buttons.jsonl пишет только этот модуль, по вызову диспетчера и через events.emit.
@@ -11,7 +13,7 @@ account-buttons.jsonl пишет только этот модуль, по выз
 Вызовы (каталог журналов — первый аргумент):
   menu  <log>                    → одна строка JSON {nonce, text, reply_markup, names}
   sent  <log> <nonce> <names>    → ответ sendMessage на stdin; строка «меню» только при ok:true
-  judge <log> <chat_id> [<owner_id>] → callback_query на stdin → JSON {answer, log, edit?, target?};
+  judge <log> <chat_id> [<owner_id>] → callback_query на stdin → JSON {answer, log, edit?, target?, emergency?};
                                    принятое нажатие пишет строкой «выбор»; chat.id = канал,
                                    from.id = владелец (пусто — равен каналу, как в личке)
 """
@@ -33,7 +35,9 @@ import events  # noqa: E402
 JOURNAL = "account-buttons.jsonl"
 EVENT_OF = {"меню": "account.menu", "выбор": "account.choice"}
 NAME_OF = {event: name for name, event in EVENT_OF.items()}
-CALLBACK_RE = re.compile(r"^a:([A-Za-z0-9_-]{22}):([a-z0-9-]{1,20})$")
+CALLBACK_RE = re.compile(r"^a:([A-Za-z0-9_-]{22}):(!?)([a-z0-9-]{1,20})$")
+EMERGENCY_MARK = "!"
+EMERGENCY_LABEL = "Аварийно"
 LOGIN = "login"
 LOGIN_LABEL = "Вход /login"
 MENU_TTL_MIN = 10
@@ -119,8 +123,10 @@ def menu() -> dict:
     rows = []
     for name in names:
         label = label_of(name) + (" — сейчас" if name == current else "") + limit_note(limits, name)
-        rows.append([{"text": label, "callback_data": f"a:{nonce}:{name}"}])
-    return {"nonce": nonce, "text": MENU_HEADER + "\nАккаунты. Нажми тот, на который перейти:",
+        rows.append([{"text": label, "callback_data": f"a:{nonce}:{name}"},
+                     {"text": EMERGENCY_LABEL, "callback_data": f"a:{nonce}:{EMERGENCY_MARK}{name}"}])
+    return {"nonce": nonce, "text": MENU_HEADER + "\nАккаунты. Нажми тот, на который перейти; «"
+            + EMERGENCY_LABEL + "» — сразу, не дожидаясь передачи дел:",
             "reply_markup": json.dumps({"inline_keyboard": rows}, ensure_ascii=False),
             "names": ",".join(names)}
 
@@ -156,7 +162,8 @@ def judge(log: Path, chat_id: str, callback: dict, owner_id: str = "") -> dict:
     found = CALLBACK_RE.match(str(callback.get("data") or ""))
     if not found:
         return reject("Не понял нажатие", "callback_data не по шаблону")
-    nonce, name = found.groups()
+    nonce, mark, name = found.groups()
+    emergency = mark == EMERGENCY_MARK
     rows = read_rows(log)
     menus = [r for r in rows if r.get("событие") == "меню"]
     last = menus[-1] if menus else None
@@ -172,8 +179,13 @@ def judge(log: Path, chat_id: str, callback: dict, owner_id: str = "") -> dict:
                 "edit": "Меню устарело, выбор не записан."}
     if name not in (last.get("имена") or []):
         return reject("Нет такого аккаунта", f"имени {name} нет в меню {nonce[:8]}")
-    append_row(log, {"событие": "выбор", "nonce": nonce, "имя": name,
+    append_row(log, {"событие": "выбор", "nonce": nonce, "имя": name, **({"аварийно": True} if emergency else {}),
                      "message_id": message.get("message_id"), "from_id": sender})
+    if emergency:
+        return {"answer": "Принято", "log": f"аварийно выбран {name}, меню {nonce[:8]}", "target": name,
+                "emergency": True,
+                "edit": f"Аварийно выбран {label_of(name)}: передачу не жду — сниму слепок смены, "
+                        "закрою висящий вопрос и подниму новую сессию"}
     return {"answer": "Принято", "log": f"выбран {name}, меню {nonce[:8]}", "target": name,
             "edit": f"Выбран {label_of(name)}: перейду, когда помощники закончат и смена напишет передачу"}
 

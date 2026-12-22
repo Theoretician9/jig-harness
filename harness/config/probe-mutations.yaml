@@ -13273,7 +13273,7 @@
     подмена: ACCOUNT_SWITCH_UNDER_TEST
     мутация:
     # отказавший подозреваемый не выбирается: судит всегда последний (файл входа)
-    - 's@^    имя, д = next((з for з in замеры if з\[1\]\["статус"\] == "rejected"), замеры\[-1\])$@    имя, д = замеры[-1]@'
+    - 's@^    имя, д = next((з for з in замеры if _не_может_работать(з\[1\])), замеры\[-1\])$@    имя, д = замеры[-1]@'
     # файл входа не становится вторым подозреваемым
     - 's@^            подозреваемые.append((None, вход))$@            pass@'
     # запись «лимиты» любого возраста — доказательство
@@ -16403,7 +16403,7 @@
     - 's@^    if any(r.get("событие") == "выбор" and r.get("nonce") == nonce for r in rows):$@    if False:@'
     - 's@total_seconds() > MENU_TTL_MIN \* 60:$@total_seconds() > MENU_TTL_MIN * 120:@'
     - 's@^    if name not in (last.get("имена") or \[\]):$@    if False:@'
-    - 's@"target": name,@"target": LOGIN,@'
+    - 's@"log": f"выбран {name}, меню {nonce\[:8\]}", "target": name,@"log": f"выбран {name}, меню {nonce[:8]}", "target": LOGIN,@'
     - 's@ + (" — сейчас" if name == current else "")@@'
     - 's@str((profile or {}).get("подпись") or name) if@name if@'
     # группа (копии сети 19.11): владелец снова = канал; канал снова сверяется с владельцем
@@ -16430,7 +16430,7 @@
     мутация:
     - 's@^        a:\*) verdict=@        a-x:*) verdict=@'
     - 's@^    if \[ -n "\$target" \]; then$@    if false; then@'
-    - 's@--хочу "\$target"@--хочу "login"@'
+    - 's@"\$choice" "\$target"@"$choice" "login"@'
     - 's@^    if \[ -n "\$edit_text" \]; then$@    if false; then@'
     - 's@^            "account")$@            "account-x")@'
     - 's@^                if \[ -z "\$ACC_MARKUP" \]; then$@                if true; then@'

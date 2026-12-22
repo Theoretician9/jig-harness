@@ -1062,7 +1062,7 @@ consent_send_pending() {
 # цикл после): сбой между ними даёт повтор нажатия, а не потерянное решение.
 # Любой сбой вызовов — в лог; возврат всегда 0, иначе set -e уронит канал.
 handle_callback() {  # $1 = update
-    local cb cb_id verdict edit_text chat message_id resp kick target speaker speaker_no out
+    local cb cb_id verdict edit_text chat message_id resp kick target choice speaker speaker_no out
     cb=$(printf '%s' "$1" | jq -c '.callback_query')
     cb_id=$(printf '%s' "$cb" | jq -r '.id // empty')
     # Префикс a: — выбор аккаунта (свой судья и свой журнал), остальное — согласие.
@@ -1108,11 +1108,14 @@ handle_callback() {  # $1 = update
     fi
     # Выбор аккаунта уже записан судьёй; переключает дверь фоном и ждать её нельзя:
     # она ждёт, пока помощники закончат. Без дескрипторов 3 и 9 потомок не держит лок диспетчера.
+    # Аварийная кнопка — та же дверь с «--аварийно»: сторож сменит сессию без передачи дел.
     target=$(printf '%s' "$verdict" | jq -r '.target // empty')
     if [ -n "$target" ]; then
-        ( exec 3<&- 9>&-; setsid nohup python3 "$PROJECT_DIR/scripts/account-switch.py" --хочу "$target" \
+        choice=--хочу
+        [ "$(printf '%s' "$verdict" | jq -r '.emergency // false')" != true ] || choice=--аварийно
+        ( exec 3<&- 9>&-; setsid nohup python3 "$PROJECT_DIR/scripts/account-switch.py" "$choice" "$target" \
             >> "$LOG_DIR/account-switch.out" 2>&1 < /dev/null & )
-        say "выбран аккаунт $target — дверь переключения позвана"
+        say "выбран аккаунт $target ($choice) — дверь переключения позвана"
     fi
     return 0
 }

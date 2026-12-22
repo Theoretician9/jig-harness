@@ -355,6 +355,18 @@ case_check "Б-5 c:<nonce>:y без запроса — ответ судьи с�
     "$(calls_of answerCallbackQuery | tail -n1 | jq -r '.form.text' 2>/dev/null)"
 case_check "Б-5 нажатие согласия дверь переключения не зовёт" "жива|2" "$PRESS_LIVE|$(switch_lines)"
 
+echo "── Б-9: аварийная кнопка — дверь «--аварийно», переход без передачи дел ──"
+say_owner 512 "/account"
+wait_for "$WAIT_S" menus_at_least 3 >/dev/null
+MENU3="$(menu_n 3)"; MID3="${MENU3%%$'\t'*}"
+EMERG_DATA="$(printf '%s' "${MENU3#*$'\t'}" | jq -r '.inline_keyboard[][] | .callback_data | select(endswith(":!beta"))' 2>/dev/null)"
+case_check "Б-9 у аккаунта beta есть аварийная кнопка a:<nonce>:!beta с подписью «Аварийно»" "да|да" \
+    "$([ -n "$EMERG_DATA" ] && echo да || echo нет)|$(printf '%s' "${MENU3#*$'\t'}" | jq -e '[.inline_keyboard[][] | select(.callback_data | endswith(":!beta")) | .text] | .[0] | test("Аварийно")' >/dev/null 2>&1 && echo да || echo нет)"
+press 513 "$OWNER" "$OWNER" "${MID3:-0}" "${EMERG_DATA:-a:none:!beta}"
+wait_for "$WAIT_S" switch_at_least 3 >/dev/null
+case_check "Б-9 нажатие аварийной кнопки — дверь позвана «--аварийно beta»" "--аварийно beta" \
+    "$(sed -n 3p "$S/switch-calls" 2>/dev/null)"
+
 echo "── Б-6: срок меню — нажатие старше 10 мин выбора не пишет ──"
 # Судья напрямую, со сдвинутыми часами: ждать 10 минут живьём проба не может.
 ttl_press() {  # $1 = минут с отправки меню → «ответ|выборов в журнале»

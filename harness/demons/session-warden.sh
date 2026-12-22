@@ -939,18 +939,32 @@ rotation_helpers_verdict() {
 # снялся — зачин говорит об этом словами, преемник поднимается всё равно.
 # $1 — что сторож делает вместо поручения.
 снять_слепок() {
-    local old_sid="${SHIFT_SESSION_ID:-$SESSION_ID}" snapshot_path snapshot_error errfile
+    local old_sid="${SHIFT_SESSION_ID:-$SESSION_ID}" snapshot_path snapshot_error errfile why="упёрлась в лимит или осталась без доступа"
+    [ "${ACCOUNT_EMERGENCY:-0}" != 1 ] || why="закрыта аварийно по слову владельца"
     errfile=$(mktemp)
     if snapshot_path=$(timeout 30 python3 "${SHIFT_SNAPSHOT_UNDER_TEST:-$HARNESS_SCRIPTS/shift-snapshot.py}" --reason "$REASON" --sid "$old_sid" --role "${ROTATE_ROLE:-оркестратор}" --tmux "$TMUX_SESSION" --transcripts "$PROJECT_TRANSCRIPTS" 2>"$errfile"); then
-        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена упёрлась в лимит и передачу не написала. Слепок её состояния: $snapshot_path. Начни с него, затем STATE.md и inbox."
-        say "аккаунт в лимите: поручение старой смене не подаю, снят слепок $snapshot_path, $1"
+        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена $why и передачу не написала. Слепок её состояния: $snapshot_path. Начни с него, затем STATE.md и inbox."
+        say "смена $why: поручение не подаю, снят слепок $snapshot_path, $1"
     else
         snapshot_error=$(tail -n 1 "$errfile")
         jlog "snapshot_failed" "$old_sid" "${snapshot_error:-слепок не снят без причины}"
-        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена упёрлась в лимит и передачу не написала, слепок не снят: $snapshot_error. Опирайся на STATE.md и последний handover."
-        say "аккаунт в лимите: поручение старой смене не подаю, слепок не снят ($snapshot_error), $1"
+        HANDOVER_STUB_NOTE="[сторож сессий] Переход на аккаунт ${ACCOUNT_TARGET}: прошлая смена $why и передачу не написала, слепок не снят: $snapshot_error. Опирайся на STATE.md и последний handover."
+        say "смена $why: поручение не подаю, слепок не снят ($snapshot_error), $1"
     fi
     rm -f "$errfile"
+}
+
+# Аварийный переход: смена могла застрять на вопросе Claude Code (разрешение команды,
+# «Yes/No») — пока он открыт, ни «/exit», ни весть дорабатывающей не пройдут. Escape
+# отвечает «нет» и возвращает ввод; без вопроса в панели он ничего не делает.
+снять_вопрос_аварийно() {
+    [ "${ACCOUNT_EMERGENCY:-0}" = 1 ] || return 0
+    if pane_command keys Escape; then
+        say "аварийный переход: Escape в панель '$TMUX_SESSION' — висящий вопрос снят"
+        sleep "${PANE_ENTER_DELAY:-0.7}"
+    else
+        say "аварийный переход: Escape в панель '$TMUX_SESSION' не ушёл"
+    fi
 }
 
 # Ключ смены в лимите по живому ответу ключа (не по транскрипту): ход после
@@ -2800,7 +2814,7 @@ PYEOF
     DVER_T=$(mktemp -d)
     printf 'import os, sys\nopen(os.path.join(os.path.dirname(__file__), "asked"), "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(int(os.environ["DVER_VL"]))\n' \
         > "$DVER_T/account-switch.py"
-    dver_live() { # $1=ждём код $2=ACCOUNT_ROTATION $3=JUDGE_WORK_MIN $4=ответ «--в-лимите» $5=имя случая
+    dver_live() { # $1=ждём код $2=ACCOUNT_ROTATION $3=JUDGE_WORK_MIN $4=ответ «--в-лимите» $5=имя случая [$6=аварийно 1|0]
         local rc=0 asked
         : > "$DVER_T/asked"
         ( eval "$DVER_BODY"
@@ -2812,7 +2826,7 @@ PYEOF
           export DVER_VL="$4"
           ACCOUNT_ROTATION="$2" JUDGE_WORK_MIN="$3" LIMIT_SAY_MIN=3 ACCOUNT_ROLLBACK=0 \
               ACCOUNT_TARGET=beta LOG_DIR="$DVER_T" HARNESS_SCRIPTS="$DVER_T" SESSION_ID=proba \
-              ROTATE_WITHOUT_HANDOVER=0 ROTATE_WITHOUT_HANDOVER_WHY="" JUDGE_HELPERS=0
+              ROTATE_WITHOUT_HANDOVER=0 ROTATE_WITHOUT_HANDOVER_WHY="" JUDGE_HELPERS=0 ACCOUNT_EMERGENCY="${6:-0}"
           door_under_test 0 ) >/dev/null 2>&1 || rc=$?
         asked=$(grep -c -- '--в-лимите' "$DVER_T/asked" 2>/dev/null || true)
         if [ -n "$DVER_BODY" ] && [ "$rc" = "$1" ]; then
@@ -2827,6 +2841,8 @@ PYEOF
     dver_live 0 1 10 0 "смена молчит 10 мин, живой --в-лимите = 0 — дверь открыта"
     dver_live 2 1 0  1 "живой --в-лимите = 1 (ключ свободен), передачи нет — дверь закрыта"
     dver_live 2 0 10 0 "не смена аккаунта — живой ответ не открывает дверь без передачи"
+    dver_live 0 1 0  1 "АВАРИЙНАЯ РУЧКА: ключ смены свободен, передачи нет, владелец велел аварийно — дверь открыта" 1
+    dver_live 2 0 0  1 "аварийная пометка без смены аккаунта дверь не открывает" 1
     rm -rf "$DVER_T"
 
     # ── передача при ротации: поручение модели или механический слепок (§4.2) ──
@@ -3201,6 +3217,7 @@ rotate_now_gate() {  # 0 — отвязывать можно; 1 — смена �
 }
 FORCE_ROTATE=0
 ACCOUNT_ROTATION=0
+ACCOUNT_EMERGENCY=0
 ROTATION_ACCOUNT_LIMITED=0
 # ── `--account-switch`: владелец выбрал аккаунт в боте (account-switch.py --хочу) ─
 # Только толчок: отвязаться и пройти плановый разбор. Без ворот на входе и без
@@ -4554,6 +4571,7 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
     дверь_ротации 0 || return $?
     handover=$(handover_on_rotation "${ACCOUNT_ROTATION:-0}" "${ROTATION_ACCOUNT_LIMITED:-0}" "$FORCE_ROTATE")
     [ "$handover" != слепок ] || снять_слепок "преемника поднимаю сразу"
+    снять_вопрос_аварийно
     if [ "$handover" = модель ]; then
         PROMPT="[сторож сессий, автоматическая ротация — это не сообщение владельца] Пора менять сессию: $REASON. Заверши работу по регламенту: перезапиши STATE.md (что верно сейчас), допиши docs/handover/SESSION-HANDOFF-$(date +%Y-%m-%d).md, закоммить и отчитайся владельцу в канал. Помощников не запускай — коммить и пиши передачу сам. Выходить не нужно и НЕ вызывай session-warden.sh --rotate-now: как только панель замолчит, подниму преемника — он возьмёт канал и задачи; ты молча доведёшь своих помощников и закроешься по моему «/exit»."
     fi
@@ -4801,6 +4819,15 @@ case "$(выбор_по_ждёт "$ACCOUNT_WAIT_RC")" in
         ACCOUNT_WHY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import accounts; п = (accounts.состояние() or {}).get("переключение") or {}; print("автопереход: " + п.get("причина", "") if п.get("авто") else "")' \
             "$HARNESS_SCRIPTS/lib" 2>/dev/null) || ACCOUNT_WHY=""
         [ "$NEED_ROTATE" = 1 ] || { NEED_ROTATE=1; REASON="${ACCOUNT_WHY:-владелец выбрал аккаунт $ACCOUNT_TARGET}"; }
+        # Аварийная ручка владельца (account-switch.py --аварийно): смена может висеть на вопросе
+        # Claude Code или стоять без оплаты — передачи от неё не дождаться. Слово владельца, как
+        # у `--rotate-now --owner`: мимо паузы, антиповтора и ворот помощников; передачу снимает слепок.
+        ACCOUNT_EMERGENCY=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import accounts; print(1 if ((accounts.состояние() or {}).get("переключение") or {}).get("аварийно") else 0)' \
+            "$HARNESS_SCRIPTS/lib" 2>/dev/null) || ACCOUNT_EMERGENCY=0
+        if [ "$ACCOUNT_EMERGENCY" = 1 ]; then
+            FORCE_ROTATE=1; ROTATE_OWNER_OVERRIDE=1
+            REASON="аварийный переход владельца на $ACCOUNT_TARGET — без передачи дел, передача снята слепком"
+        fi
         # Ключ входа читается только при старте процесса: причина — аккаунт, чем бы ни совпала ротация.
         ROTATE_CAUSE=аккаунт ;;
     итог)
@@ -5064,15 +5091,19 @@ ${HANDOVER_NOTE:+$HANDOVER_NOTE
         forced=1; forced_why="$rollback_why"
     fi
     # Лимит по транскрипту — не факт (бывает чужим, держит отказы после «/login»);
-    # ротацию без передачи открывает только живая проверка ключа смены.
-    # Результат читает вызывающий (handover_on_rotation): живой ответ ключа, не транскрипт.
+    # ротацию без передачи открывает живая проверка ключа смены (лимит или отказ доступа)
+    # либо аварийная ручка владельца. Результат читает вызывающий (handover_on_rotation).
     local account_limited=0
     ROTATION_ACCOUNT_LIMITED=0
-    if [ "${ACCOUNT_ROTATION:-0}" = 1 ] \
+    if [ "${ACCOUNT_ROTATION:-0}" = 1 ] && [ "${ACCOUNT_EMERGENCY:-0}" = 1 ]; then
+        ROTATION_ACCOUNT_LIMITED=1
+        account_limited=1; forced=1
+        forced_why="аварийный переход владельца на ${ACCOUNT_TARGET:-другой аккаунт}: передачу не жду"
+    elif [ "${ACCOUNT_ROTATION:-0}" = 1 ] \
        && python3 "$HARNESS_SCRIPTS/account-switch.py" --в-лимите >/dev/null 2>&1; then
         ROTATION_ACCOUNT_LIMITED=1
         account_limited=1; forced=1
-        forced_why="аккаунт в лимите, переход на ${ACCOUNT_TARGET:-другой аккаунт}: передачу написать нечем"
+        forced_why="аккаунт в лимите или без доступа, переход на ${ACCOUNT_TARGET:-другой аккаунт}: передачу написать нечем"
     fi
     verdict=$(ротация_разрешена "$(передача_после "$mig")" "$limit" "$forced" "$forced_why" "$account_limited") || rc=$?
     if [ "${verdict%%:*}" = "да" ]; then
@@ -5207,6 +5238,7 @@ rotate_full() {
     handover=$(handover_on_rotation "${ACCOUNT_ROTATION:-0}" "${ROTATION_ACCOUNT_LIMITED:-0}" "$FORCE_ROTATE")
     [ "$handover" = модель ] || direct_exit=1
     [ "$handover" != слепок ] || снять_слепок "сразу «/exit»"
+    снять_вопрос_аварийно
     # Запросивший ротацию агент регламент уже отработал — ему нужен выход, а не
     # поручение закрываться: второе поручение он начал бы выполнять заново.
     # Имя файла передачи — строго docs/handover/SESSION-HANDOFF-<дата>.md (С-6):
@@ -6019,8 +6051,18 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
                 say "тишина ${STALL_MIN} мин: работы нет, смена у приглашения — метка «blocked», владельцу не пишу"
             elif [ "$POVOD" = access ]; then
                 jlog "access_refused" "$SESSION_ID" "подписка отказала в доступе: ${ACCESS_TEXT}; немота ${STALL_MIN} мин"
-                tg_send "Стою: подписка отказала в доступе — нужен вход (/login) или оплата. Ответ подписки: «${ACCESS_TEXT}». Смена и помощники стоят; как только доступ вернётся, подниму работу сам." --несмотря-на-лимит \
-                    || say "об отказе доступа сказать не удалось"
+                # Аккаунт без доступа (неоплата) работать не будет до руки человека — тот же
+                # автопереход, что при лимите; дверь разбудит сторожа, ротация пойдёт слепком.
+                ACCESS_SWITCH_RC=0
+                ACCESS_SWITCH_TO=$(python3 "$HARNESS_SCRIPTS/account-switch.py" --авто --от смена 2>/dev/null) || ACCESS_SWITCH_RC=$?
+                if [ "$ACCESS_SWITCH_RC" = 0 ]; then
+                    tg_send "Подписка отказала в доступе («${ACCESS_TEXT}») — перехожу на аккаунт ${ACCESS_SWITCH_TO}, передачу сниму слепком." --несмотря-на-лимит \
+                        || say "о переходе при отказе доступа сказать не удалось"
+                else
+                    say "отказ доступа: автопереход не начат (account-switch.py --авто, код $ACCESS_SWITCH_RC)"
+                    tg_send "Стою: подписка отказала в доступе — нужен вход (/login) или оплата. Ответ подписки: «${ACCESS_TEXT}». Перейти на другой аккаунт не вышло (код $ACCESS_SWITCH_RC); выбрать вручную — /account, кнопка «Аварийно». Как только доступ вернётся, подниму работу сам." --несмотря-на-лимит \
+                        || say "об отказе доступа сказать не удалось"
+                fi
             elif [ "$LIMIT_SEEN" = 1 ]; then
                 jlog "limit_reached" "$SESSION_ID" "панель: $(строка_лимита_в "$PANE_NOW"); немота ${STALL_MIN} мин; сброс: ${LIMIT_RESET:-неизвестен}"
                 # Время сброса ищется в панели, а если её строка его не
