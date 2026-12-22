@@ -271,7 +271,8 @@ def verify_publish(locked: str, package: str, build: str, remote: str, branch: s
 
     Вершина сборки к этому часу уже сдвинута своим же коммитом версии, поэтому она
     сверяется не строкой, а родством: у HEAD сборки родитель — одобренная вершина
-    (или HEAD и есть она — повтор упавшей отправки).
+    (или HEAD и есть она — повтор упавшей отправки), либо опубликованная вершина: publish.sh
+    снимает неотправленный след оборванной отправки, и уезжает лишь свой коммит поверх вышедшего.
     """
     was, now = parse_publish_subject(locked), parse_publish_subject(
         publish_subject(package, build, remote, branch, commit, train_journal))
@@ -282,7 +283,7 @@ def verify_publish(locked: str, package: str, build: str, remote: str, branch: s
     head = _out(work, "rev-parse", "--verify", "HEAD")
     parent = _git(work, "rev-parse", "--verify", "-q", "HEAD^")
     parent_sha = parent.stdout.strip() if parent.returncode == 0 else NO_TIP
-    if was["build_tip"] not in (head, parent_sha):
+    if was["build_tip"] not in (head, parent_sha) and parent_sha != was["remote_tip"]:
         raise SubjectError("в сборке есть коммиты, которых владелец не одобрял")
 
 

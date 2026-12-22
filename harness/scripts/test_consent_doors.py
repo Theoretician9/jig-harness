@@ -804,6 +804,16 @@ def probe_verify(yard: Yard) -> None:
     locked = s.publish_subject()
     rc, out = verify(s, locked)
     check(f"5а2) повтор упавшей отправки: HEAD сборки = одобренная вершина → rc 0 [{short(out)}]", 0, rc)
+    # Согласие взято, когда в сборке висел неотправленный след оборванной отправки; publish.sh
+    # ставит сборку на опубликованное и коммитит поверх него — уезжает лишь свой коммит.
+    s = yard.stand(publish=True)
+    published = git(s.build, "rev-parse", "HEAD")
+    commit(s.build, "версия от 2026-11-04, пакет обрыв", "VERSION", "1\n")
+    locked = s.publish_subject()
+    git(s.build, "reset", "-q", "--soft", published)
+    commit(s.build, "версия от 2026-11-05, пакет свой", "VERSION", "2\n")
+    rc, out = verify(s, locked)
+    check(f"5а3) след оборванной отправки снят, свой коммит поверх опубликованного → rc 0 [{short(out)}]", 0, rc)
 
     s = yard.stand(publish=True)
     locked = s.publish_subject()

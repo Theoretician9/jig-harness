@@ -10843,7 +10843,7 @@
     - 's@ref, tips\[0\]\[0\], build_tip@ref, "0" * 40, build_tip@'
     - 's@    repos = \[pack\] + (\[work\] if@    repos = [pack] + ([] if@'
     - 's@        if was\[key\] != now\[key\]:@        if False:@'
-    - 's@    if was\["build_tip"\] not in (head, parent_sha):@    if False:@'
+    - 's@    if was\["build_tip"\] not in (head, parent_sha) and parent_sha != was\["remote_tip"\]:@    if False:@'
     - 's@hashlib.sha256(spec_source(task_id, root)\[0\]).hexdigest()@hashlib.sha256(spec_source(task_id, root)[0] and task_id.encode()).hexdigest()@'
     - 's/^            step = record\["data"\]$/            step = record/'
     мутация_случай:

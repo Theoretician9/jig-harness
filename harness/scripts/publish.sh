@@ -1039,6 +1039,46 @@ lock_typical_reds() { # $1=сборка → 0 повторять нечего и
     say "замок 6г · ${vyvod##*$'\n'}"
 }
 
+# «Вышедшее» — опубликованное. Оборванная отправка оставляет в сборке неотправленный след:
+# коммит впереди публичной ветки, подписанный тег на нём и на диске CHANGELOG с его секцией
+# (сборщик его не сносит). След судился бы как прошлый выпуск: 6в отказывал «запись уже
+# выходила», подпись — «тег стоит на другом коммите», журнал оставлял бы секцию старого среза.
+# Сборка встаёт на опубликованный коммит — все судьи ниже читают HEAD, и HEAD = вышедшее.
+# Тег следа судится отдельно от HEAD: вернувший HEAD руками тег оставляет.
+drop_unpushed_trail() { # $1=сборка (после fetch) → 0; 1 — след не снят
+    local sborka="$1" opubl golova odobr
+    opubl=$(git -C "$sborka" rev-parse --verify -q "$PUBLIC_REMOTE/$PUBLIC_BRANCH^{commit}") || return 0
+    drop_unpushed_tags "$sborka" "$opubl" || return 1
+    golova=$(git -C "$sborka" rev-parse --verify -q HEAD) || return 0
+    [ "$golova" != "$opubl" ] || return 0
+    # Расхождение — не след, его судит отказ «только вперёд» перед отправкой.
+    git -C "$sborka" merge-base --is-ancestor "$opubl" "$golova" || return 0
+    # След — то, что было в сборке при согласии (5-е поле предмета, вершина сборки). Коммит,
+    # появившийся позже, — чужой: не снимается, сверка перед отправкой откажет на нём.
+    if [ -n "${PREDMET_ZAMKA:-}" ]; then
+        read -r _ _ _ _ odobr _ <<< "$PREDMET_ZAMKA"
+        [ "$golova" = "$odobr" ] || return 0
+    fi
+    say "след оборванной отправки: HEAD сборки ${golova:0:12} впереди опубликованного ${opubl:0:12} — сборка встаёт на опубликованное"
+    git -C "$sborka" reset -q --soft "$opubl" || return 1
+    if git -C "$sborka" cat-file -e "$opubl:CHANGELOG.md" 2>/dev/null; then
+        git -C "$sborka" show "$opubl:CHANGELOG.md" > "$sborka/CHANGELOG.md" || return 1
+    fi
+}
+
+# Местный тег выпуска вне опубликованной ветки и без пары у удалённого — след: подпись
+# отказала бы «тег стоит на другом коммите». Тег, который есть у удалённого, не трогается;
+# удалённый молчит — не снимается ничего (отправка тогда всё равно не пройдёт).
+drop_unpushed_tags() { # $1=сборка $2=опубликованный коммит → 0; 1 — тег не снят
+    local sborka="$1" opubl="$2" tam teg
+    tam=$(git -C "$sborka" ls-remote --tags "$PUBLIC_REMOTE" 2>/dev/null) || return 0
+    for teg in $(git -C "$sborka" tag --list 'v*' --no-merged "$opubl"); do
+        grep -q "refs/tags/$teg$" <<< "$tam" && continue
+        say "  неотправленный тег $teg ($(git -C "$sborka" rev-parse "$teg")) снят — след оборванной отправки"
+        git -C "$sborka" tag -d "$teg" >/dev/null || return 1
+    done
+}
+
 # ── Замки 4-6 и публикация собранного дерева ────────────────────────────────
 # Наружу уезжает не пакет, а СБОРКА: инструмент без нашей мастерской. Порядок
 # замков — единственное, что здесь своё; сборка, поиск секретов и поиск следов
@@ -1126,6 +1166,7 @@ push_retry() { # $1=каталог сборки $2…=доводы git push → 
         git -C "$sborka" remote set-url "$PUBLIC_REMOTE" "$adres"
     fi
     git -C "$sborka" fetch --quiet "$PUBLIC_REMOTE" 2>/dev/null || true
+    drop_unpushed_trail "$sborka" || { say "ОТКАЗ: след оборванной отправки не снят"; return 1; }
     git -C "$sborka" add -A
     [ "$rezhim" = "--заметки" ] && { judge_release_notes "$sborka" "$paket"; return; }
 
@@ -2279,6 +2320,58 @@ PY
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: релиз без новой записи простым языком — отказ, наружу не уехало"
     else
         echo "  ПЛОХО релиз без записи не остановлен: код $RC, коммитов было $BYLO, ${OUT:0:120}"; ok=0
+    fi
+
+    # БОЛЬНОЙ: отправка выпуска оборвалась (22.12, v0.23.8): в сборке остались неотправленные
+    # коммит, подписанный тег и секция CHANGELOG. Следующий ход с той же записью — не повтор:
+    # «вышедшее» — опубликованное, запись не выходила, выпуск уезжает тем же номером одним
+    # коммитом поверх опубликованного, и журнал называет и новое изменение пакета.
+    proba_dvor "$T/оборвано"
+    proba_publ "$T/оборвано" >/dev/null 2>&1
+    printf 'ещё\n' > "$T/оборвано/пакет/новое.txt"
+    proba_zapis "$T/оборвано" "Выпуск 0.1.1: второй"
+    git -C "$T/оборвано/пакет" add -A
+    git -C "$T/оборвано/пакет" -c user.name=t -c user.email=t@t commit -qm 'первое-до-обрыва'
+    chmod -R a-w "$T/оборвано/удалённый.git"
+    proba_publ "$T/оборвано" >/dev/null 2>&1
+    chmod -R u+w "$T/оборвано/удалённый.git"
+    SLED=$(git -C "$T/оборвано/сборка" rev-list --count master)
+    printf 'ещё два\n' > "$T/оборвано/пакет/второе.txt"
+    git -C "$T/оборвано/пакет" add -A
+    git -C "$T/оборвано/пакет" -c user.name=t -c user.email=t@t commit -qm 'второе-после-обрыва'
+    OUT=$(proba_publ "$T/оборвано"); RC=$?
+    if [ "$RC" = 0 ] && [ "$SLED" = 2 ] && [ "$(kommitov "$T/оборвано/удалённый.git")" = 2 ] \
+       && [ "$(git -C "$T/оборвано/удалённый.git" show master:VERSION 2>/dev/null)" = 0.1.1 ] \
+       && [ "$(git -C "$T/оборвано/удалённый.git" rev-parse -q --verify 'v0.1.1^{commit}')" \
+            = "$(git -C "$T/оборвано/удалённый.git" rev-parse master)" ] \
+       && git -C "$T/оборвано/удалённый.git" show master:CHANGELOG.md | grep -q 'второе-после-обрыва'; then
+        echo "  ок    БОЛЬНОЙ СЛУЧАЙ: след оборванной отправки снят — выпуск v0.1.1 уехал одним коммитом, тег на нём, журнал полный"
+    else
+        echo "  ПЛОХО оборванная отправка заперла выпуск: код $RC, след $SLED, коммитов $(kommitov "$T/оборвано/удалённый.git"), $(printf '%s' "$OUT" | grep -m2 'ОТКАЗ' | tr '\n' ' ')"; ok=0
+    fi
+    # Тот же обрыв, но HEAD сборки уже возвращён на опубликованное руками (22.12): остался лишь
+    # местный тег v0.1.1, которого нет у удалённого. Он — след, а не выпуск: снимается, выпуск
+    # уезжает. Опубликованный тег v0.1.0 остаётся на месте.
+    proba_dvor "$T/тег"
+    proba_publ "$T/тег" >/dev/null 2>&1
+    V010=$(git -C "$T/тег/сборка" rev-parse v0.1.0)
+    printf 'ещё\n' > "$T/тег/пакет/новое.txt"
+    proba_zapis "$T/тег" "Выпуск 0.1.1: второй"
+    git -C "$T/тег/пакет" add -A
+    git -C "$T/тег/пакет" -c user.name=t -c user.email=t@t commit -qm 'первое-до-обрыва'
+    chmod -R a-w "$T/тег/удалённый.git"
+    proba_publ "$T/тег" >/dev/null 2>&1
+    chmod -R u+w "$T/тег/удалённый.git"
+    git -C "$T/тег/сборка" reset -q --soft jig/master
+    MESTNYJ=$(git -C "$T/тег/сборка" tag -l v0.1.1)
+    OUT=$(proba_publ "$T/тег"); RC=$?
+    if [ "$RC" = 0 ] && [ "$MESTNYJ" = v0.1.1 ] \
+       && [ "$(git -C "$T/тег/удалённый.git" rev-parse -q --verify 'v0.1.1^{commit}')" \
+            = "$(git -C "$T/тег/удалённый.git" rev-parse master)" ] \
+       && [ "$(git -C "$T/тег/сборка" rev-parse v0.1.0)" = "$V010" ]; then
+        echo "  ок    БОЛЬНОЙ СЛУЧАЙ: местный неотправленный тег при HEAD на опубликованном — снят, выпуск v0.1.1 уехал, v0.1.0 цел"
+    else
+        echo "  ПЛОХО местный неотправленный тег запер выпуск: код $RC, тег «$MESTNYJ», $(printf '%s' "$OUT" | grep -m2 'ОТКАЗ\|тег' | tr '\n' ' ')"; ok=0
     fi
 
     # ЗАМОК 6в В «--проверка»: заметки и номер выпуска судятся ДО кнопки — правка заметок
