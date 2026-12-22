@@ -52,6 +52,7 @@ import settings  # noqa: E402
 import login  # noqa: E402
 import tg_web_app  # noqa: E402
 import harness_modes  # noqa: E402
+import mcp_connector  # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
 РЕЕСТР = Path(os.environ.get("HARNESS_PERECLUCHATELI")
@@ -410,6 +411,8 @@ class Панель(BaseHTTPRequestHandler):
         путь = self.path.split("?")[0].rstrip("/") or "/"
         if not ЧАСТОТА_ЧТЕНИЯ.можно(self.адрес, ЗАПРОСОВ_В_МИНУТУ):
             return self.ответить(429, {"беда": "слишком часто"})
+        if путь == "/mcp" or путь.startswith("/mcp/"):
+            return self._mcp(путь)
         if путь == "/vhod":
             токен = self.path.partition("t=")[2].split("&")[0]
             # Предпросмотру — страница, человеку — сама панель. Владелец
@@ -563,6 +566,10 @@ class Панель(BaseHTTPRequestHandler):
 
     def do_POST(self):
         путь = self.path.split("?")[0].rstrip("/") or "/"
+        if путь == "/mcp" or путь.startswith("/mcp/"):
+            if not ЧАСТОТА_ЧТЕНИЯ.можно(self.адрес, ЗАПРОСОВ_В_МИНУТУ):
+                return self.ответить(429, {"беда": "слишком часто"})
+            return self._mcp(путь)
         if путь.startswith("/vnutr/"):
             if not self.внутренний():
                 return self.ответить(404, {"беда": "нет такой страницы"})
@@ -597,6 +604,20 @@ class Панель(BaseHTTPRequestHandler):
                 return self._вернуть_на_панель(f"Не вышло: {беда}", 403)
             return self.ответить(403, {"беда": беда})
         return getattr(self, имя_обработчика)(тело)
+
+    def _mcp(self, путь: str):
+        """Коннектор виджета (mcp_connector.py): свой секрет вместо пропуска и знака записи —
+        клиент MCP не браузер, cookie и формы у него нет."""
+        длина = int(self.headers.get("Content-Length") or 0)
+        тело = self.rfile.read(длина) if длина else b""
+        код, ответ = mcp_connector.handle(self.command, путь, self.headers, тело, состояние_дир(), time.time())
+        if код == 404:
+            записать_в_журнал({"событие": "mcp: чужой секрет", "адрес": self.адрес})
+        if ответ is not None:
+            return self.ответить(код, ответ)
+        self.send_response(код)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _выйти(self, тело: dict):
         """Закрыть все сессии панели. Тело не нужно — принимает его ради

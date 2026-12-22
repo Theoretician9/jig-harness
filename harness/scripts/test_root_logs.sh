@@ -81,6 +81,8 @@ sshd[1]: Failed password for invalid user hunter2Secret!# from 10.0.0.1 port 22 
 sshd[1]: Failed password for root from 10.0.0.1 port 22 ssh2
 sshd[1]: Invalid user admin from 10.0.0.1 port 5
 sshd[1]: Invalid user AVeryLongPasswordTypedIntoLoginField123 from 10.0.0.1 port 5
+sshd[1]: Invalid user hunter2 from 10.0.0.2 port 7
+sshd[1]: Failed password for invalid user s3cr3t from 10.0.0.3 port 9 ssh2
 sudo: agent : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/mysql -pSuperSecret1 db
 EOF
   path=$("$t/door" --список | awk '$1 == "nginx-access" {print $2}')
@@ -100,6 +102,10 @@ EOF
 пароль в поле логина (invalid user)|Pa ss!w0rdA|Invalid user [скрыто] from 10.0.0.1
 пароль в поле логина (failed password)|hunter2Secret|Failed password for invalid user [скрыто] from
 длинный логин|AVeryLongPasswordTypedIntoLoginField123|Invalid user [скрыто] from 10.0.0.1 port 5
+пароль строчными, похож на имя (invalid user)|hunter2|Invalid user [скрыто] from 10.0.0.2 port 7
+пароль строчными, похож на имя (failed password)|s3cr3t|Failed password for invalid user [скрыто] from 10.0.0.3
+имя существующего пользователя|for root|Failed password for [скрыто] from 10.0.0.1
+имя, похожее на пароль|user admin|Invalid user [скрыто] from 10.0.0.1 port 5
 доводы sudo|SuperSecret1|COMMAND=/usr/bin/mysql [скрыто]
 ?key=|SEKRETKEY1|x=keepme
 ?access_token=|TOK2secret|access_token=[скрыто]
@@ -108,8 +114,9 @@ EOF
 &auth=|AUTH5secret|auth=[скрыто]
 /bot<id>:<токен>|AAH-secretTok6|/bot123456:[скрыто]/sendMessage
 EOF
-  grep -qF "Failed password for root from" <<<"$masked" && grep -qF "Invalid user admin from" <<<"$masked" \
-    && ok "А6: имя пользователя (root, admin) не скрыто" || bad "А6: маска скрыла имя пользователя"
+  # Значение в поле логина скрыто всегда: пароль бывает похож на имя. Видно, откуда и сколько попыток.
+  tries=$(grep -c "from 10.0.0.1 port" <<<"$masked")
+  [ "$tries" = 5 ] && ok "А6: попытки по адресу считаются — 5 с 10.0.0.1" || bad "А6: попыток с 10.0.0.1 — $tries, ждали 5"
   # А7. FIFO на месте журнала вешал root-процесс: дверь отказывает сразу, кодом 4.
   rm -f "$t/var/log/ufw.log"; mkfifo "$t/var/log/ufw.log"
   out=$(timeout 5 "$t/door" ufw 5 2>&1); rc=$?

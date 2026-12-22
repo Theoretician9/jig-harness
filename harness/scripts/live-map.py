@@ -37,6 +37,7 @@ import events  # noqa: E402
 import owner_word  # noqa: E402
 import accounts  # noqa: E402
 import agent_processes  # noqa: E402
+import account_status  # noqa: E402
 
 # Через CSafeLoader: mechanisms.yaml около 900 КБ, чистый Python разбирает его
 # секундами, а старт обязан уложиться в три.
@@ -1253,12 +1254,23 @@ def life_end(start):
     return start + int(limit) if limit else start - (start % 60) + 58
 
 
+def publish_accounts():
+    """Сводка аккаунтов для коннектора виджета (harness/panel/mcp_connector.py) — раз в жизнь
+    демона, то есть раз в минуту: панель каталог аккаунтов не читает, пишет агент."""
+    try:
+        account_status.publish()
+    except Exception as err:  # noqa: BLE001 — сводка аккаунтов не роняет живую карту
+        events.emit("scripts/live-map.py", "account-status.publish", "error", journal=OWN_JOURNAL,
+                    data={"ошибка": f"{type(err).__name__}: {err}"[:300]})
+
+
 def daemon():
     lock = open(own_state_dir() / "live-map.lock", "a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0       # живой сборщик уже есть
+    publish_accounts()
     end = life_end(time.time())
     collector = Collector()
     viewer = Path(config.конфиг()["PANEL_STATE_DIR"]) / "live-map.viewer"

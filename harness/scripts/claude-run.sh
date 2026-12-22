@@ -67,11 +67,13 @@ resolve claude-run:self-prompt-failed
 # ключ, а лимит работающего аккаунта читают из потока (лимит_из_потока в
 # check-login-expiry.py) вместо прямого запроса к API. Отпечаток — тот же, что
 # у профиля (sha256, 8 знаков); ключ уходит в sha256sum через stdin, не в доводы.
+# ts — момент вызова: файл потока копит вызовы неделями, а mtime знает лишь последний
+# (сводка аккаунтов scripts/lib/account_status.py судит по нему свежесть окон).
 case " $* " in
     *" stream-json "*)
         mark=login
         [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] \
             && mark="$(printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | sha256sum | cut -c1-8)"
-        printf '{"type": "harness_account", "отпечаток": "%s"}\n' "$mark" ;;
+        printf '{"type": "harness_account", "отпечаток": "%s", "ts": %s}\n' "$mark" "$(date +%s)" ;;
 esac
 exec "${CLAUDE_BIN:-claude}" --append-system-prompt-file "$f" "$@"

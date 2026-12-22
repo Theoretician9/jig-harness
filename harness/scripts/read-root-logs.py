@@ -34,24 +34,19 @@ USAGE = "довод: --список | <имя> [строк 1..%d]" % MAX_LINES
 # Маска секретов — здесь, на root-стороне, до вывода: текст уходит в контекст модели (И-3).
 # auth.log несёт пароль, набранный в поле логина, и доводы sudo; nginx — ключи в строке запроса.
 HIDDEN = "[скрыто]".encode()
-USER_NAME = re.compile(rb"[a-z0-9._-]{1,32}")
 QUERY_SECRET = re.compile(rb"([?&;][\w.-]*?(?:key|token|secret|pass|auth|sig)[\w.-]*=)[^&;\s\"']*", re.I)
 BOT_TOKEN = re.compile(rb"(/bot\d+:)[\w-]+")
 SUDO_ARGS = re.compile(rb"(COMMAND=\S+)[ \t][^\n]*")
-LOGIN = re.compile(rb"((?:Failed password for invalid user|Failed password for|[Ii]nvalid user) )(.*?)(?=(?: from)? \S+ port \d)")
-
-
-def _login(match) -> bytes:
-    # Имя, похожее на имя пользователя, оставить: без него не видно, кого перебирают.
-    name = match.group(2)
-    return match.group(1) + (name if USER_NAME.fullmatch(name) else HIDDEN)
+LOGIN = re.compile(rb"((?:Failed password for invalid user|Failed password for|[Ii]nvalid user) ).*?(?=(?: from)? \S+ port \d)")
 
 
 def mask(data: bytes) -> bytes:
     data = QUERY_SECRET.sub(lambda m: m.group(1) + HIDDEN, data)
     data = BOT_TOKEN.sub(lambda m: m.group(1) + HIDDEN, data)
     data = SUDO_ARGS.sub(lambda m: m.group(1) + b" " + HIDDEN, data)
-    return LOGIN.sub(_login, data)
+    # Значение поля логина скрыто всегда: пароль, набранный вместо имени, бывает неотличим от
+    # имени (hunter2). Перебор виден по адресу и числу строк.
+    return LOGIN.sub(lambda m: m.group(1) + HIDDEN, data)
 
 
 def tail(path: str, lines: int) -> bytes:

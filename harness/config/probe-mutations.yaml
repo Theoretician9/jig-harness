@@ -20642,8 +20642,8 @@
     - 's@    data = QUERY_SECRET.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
     - 's@    data = BOT_TOKEN.sub(lambda m: m.group(1) + HIDDEN, data)@    pass@'
     - 's@    data = SUDO_ARGS.sub(lambda m: m.group(1) + b" " + HIDDEN, data)@    pass@'
-    - 's@    return LOGIN.sub(_login, data)@    return data@'
-    - 's@name if USER_NAME.fullmatch(name) else HIDDEN@HIDDEN@'
+    - 's@    return LOGIN.sub(lambda m: m.group(1) + HIDDEN, data)@    return data@'
+    - 's@Failed password for invalid user|Failed password for|@Failed password for invalid user|@'
     - 's@os.O_NOFOLLOW | os.O_NONBLOCK@os.O_NOFOLLOW@'
     - 's@        if not stat.S_ISREG(info.st_mode):@        if False:@'
     мутация_случай:
