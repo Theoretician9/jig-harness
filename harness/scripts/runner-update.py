@@ -93,9 +93,13 @@ def journal_rows(folder: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+# Исход формата событий: без него lib/events.py считает строку битой, и сводка обновлений не видит.
+OUTCOMES = {"сбой": "error", "отказ": "refused"}
+
+
 def record(folder: Path, state: str, data: dict) -> None:
-    row = {"v": 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": "runner.update",
-           "data": {"состояние": state, **data}}
+    row = {"v": 1, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "src": "scripts/runner-update.py",
+           "event": "runner.update", "outcome": OUTCOMES.get(state, "ok"), "data": {"состояние": state, **data}}
     with open(folder / JOURNAL, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 

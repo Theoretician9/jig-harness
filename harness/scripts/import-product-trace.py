@@ -51,6 +51,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from cards import write_map  # noqa: E402
 from config import из_файла, конфиг, корень_дерева, путь_harness_conf  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
@@ -270,16 +271,6 @@ def prepare(before_text: str, label: str, entries: list[dict], line_id: str, boa
     return after_text
 
 
-def replace_file(path: Path, text: str) -> None:
-    """Полуфайла не бывает: временный файл рядом и атомарная замена."""
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
-                                     prefix=f".{path.name}.", delete=False) as out:
-        out.write(text)
-    if path.exists():
-        os.chmod(out.name, path.stat().st_mode & 0o7777)
-    os.replace(out.name, path)
-
-
 def run(trace: Path, map_path: Path, archive: Path, lock: Path, line_id: str,
         show: bool, today: str) -> dict:
     """Импорт целиком. Возвращает счёт для отчёта."""
@@ -310,7 +301,7 @@ def run(trace: Path, map_path: Path, archive: Path, lock: Path, line_id: str,
                 before = archive.read_text(encoding="utf-8") if archive.exists() else ARCHIVE_SKELETON
                 writes.append((archive, prepare(before, archive.name, to_archive, line_id, board=False)))
             for path, new_text in writes:
-                replace_file(path, new_text)
+                write_map(path, new_text)
     by_status: dict[str, int] = {}
     for entry in to_map:
         by_status[entry["status"]] = by_status.get(entry["status"], 0) + 1

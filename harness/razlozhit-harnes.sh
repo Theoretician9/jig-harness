@@ -3429,8 +3429,13 @@ python3 "$PROJECT_DIR/scripts/update.py" --пересобрать-произво
 # внешних вызовов краснеет, и с ним — каждый коммит. Кого перезапускать,
 # решает тот же гейт (второго счёта свежести не заводим); право на рестарт —
 # строка sudoers из USTANOVIT.sh. Нет права — называем команду вслух.
+# Свою службу раскладка не трогает: systemd гасит всю её cgroup (KillMode=control-group),
+# и перезапуск диспетчера убивал бы раскладку вместе с обновлением, запущенным из канала.
+own_cgroup=$(sed 's|$|/|' /proc/self/cgroup 2>/dev/null || true)
 while read -r unit; do
-  if sudo -n systemctl restart "$unit" 2>/dev/null; then
+  if [[ "$own_cgroup" == *"/$unit/"* ]]; then
+    echo "ВНИМАНИЕ: $unit работает на старом коде, раскладка запущена из неё и сама её не перезапускает — это сделает обновлятор последним шагом; при ручной раскладке выполните: sudo systemctl restart $unit"
+  elif sudo -n systemctl restart "$unit" 2>/dev/null; then
     echo "перезапущена служба на старом коде: $unit"
   else
     echo "ВНИМАНИЕ: $unit работает на старом коде, прав на рестарт нет — выполните: sudo systemctl restart $unit"

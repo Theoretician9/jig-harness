@@ -12,6 +12,8 @@
 #   S2 сосед коммитит до вызова, --base <старый HEAD> — отказ кодом 5 (S2б — --base=);
 #   S3 форма `-i -- <свой путь>` с индексом от старого HEAD — отказ кодом 5;
 #   S4 --base не коммит — отказ кодом 2, коммита нет;
+#   S5 сосед коммитит за время pre-commit (код 6), и ту же команду повторяют без --base:
+#      отказ кодом 5, пока индекс не пересобран;
 #   C1 индекс от текущего HEAD — коммит идёт;
 #   C2 индекс от старого HEAD, форма `-- <свой путь>` — коммит идёт, правка соседа цела;
 #   C3 индекс от старого HEAD, но путь соседа в нём уже версии соседа — коммит идёт;
@@ -145,6 +147,27 @@ idx4=$(own_index "$repo4")
 case_check "S4 отказ кодом 2" "2" "$?"
 case_check "S4 коммита нет (HEAD тот же)" "$head4" "$(git -C "$repo4" rev-parse HEAD)"
 case_check "S4 отказ говорит «не коммит»" "да" "$(grep -q 'не коммит' "$STAND/s4.out" && echo да || echo нет)"
+
+echo "== S5: HEAD ушёл за время pre-commit, повтор той же команды без --base"
+repo5="$STAND/s5"; new_repo "$repo5"
+idx5=$(own_index "$repo5")
+cat > "$repo5/.git/hooks/pre-commit" <<'HOOK'
+#!/bin/sh
+unset GIT_INDEX_FILE
+echo o-neighbour > o.txt
+git commit -q --no-verify -m сосед -- o.txt
+HOOK
+chmod +x "$repo5/.git/hooks/pre-commit"
+(cd "$repo5" && GIT_INDEX_FILE=$idx5 bash "$WRAPPER" -q -F "$STAND/msg") > "$STAND/s5.out" 2>&1
+case_check "S5 стенд: первая попытка — код 6" "6" "$?"
+rm -f "$repo5/.git/hooks/pre-commit"
+for attempt in 2 3; do
+    (cd "$repo5" && GIT_INDEX_FILE=$idx5 bash "$WRAPPER" -q -F "$STAND/msg") > "$STAND/s5.out" 2>&1
+    case_check "S5 попытка $attempt с тем же индексом: отказ кодом 5, правка соседа цела" "5|o-neighbour" "$?|$(blob_of "$repo5" o.txt)"
+done
+idx5=$(own_index "$repo5")
+(cd "$repo5" && GIT_INDEX_FILE=$idx5 bash "$WRAPPER" -q -F "$STAND/msg") > "$STAND/s5.out" 2>&1
+case_check "S5 индекс пересобран от HEAD: коммит идёт, обе правки на месте" "0|a-own|o-neighbour" "$?|$(blob_of "$repo5" a.txt)|$(blob_of "$repo5" o.txt)"
 
 echo "== C1: индекс от текущего HEAD"
 repoc1="$STAND/c1"; new_repo "$repoc1"

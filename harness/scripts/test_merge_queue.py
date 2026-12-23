@@ -49,7 +49,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1258,6 +1260,84 @@ def case_t6_map_lock_busy_long(tmp: Path) -> None:
     reasons = [(r.get("data") or {}).get("причина_возврата") for r in rows_of(s, branch, "mq.возврат")]
     check("т6: исчерпав повторы, пачка вернулась в очередь (причина «лок-карты»)", True,
           "лок-карты" in reasons)
+
+
+def case_t7_merge_waits_map_writer(tmp: Path) -> None:
+    # Поломка: git merge основного дерева идёт мимо лока карты — писатель, прочитавший карту до
+    # слияния, кладёт старый снимок после, карточка ветки исчезает с диска (22.12, 23:02).
+    print("т7) слияние попало между чтением и записью писателя карты — целы обе карточки")
+    mq = load_queue("merge_queue_map_race")
+    repo, lock = tmp / "т7", tmp / "т7.lock"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "master")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "user.email", "t@t")
+    board = repo / "dev-map.yaml"
+    card = lambda i: [f"      - id: {i}\n", "        status: plan\n"]      # noqa: E731
+    board.write_text("lines:\n  - id: harness\n    tasks:\n" + "".join(card("t.old")), encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "карта")
+    git(repo, "checkout", "-qb", "br")
+    board.write_text(mq.cards.insert_cards(board.read_text(encoding="utf-8"), "harness", [card("t.ветки")]),
+                     encoding="utf-8")
+    git(repo, "commit", "-qam", "ветка")
+    git(repo, "checkout", "-q", "master")
+    mq.cards.lock_path = lambda: lock
+    mq.cards.commit_cards = lambda *a: None
+    read, merged = threading.Event(), threading.Event()
+
+    def slow_card(text: str) -> list:
+        read.set()
+        merged.wait(3)                      # писатель считает, слияние пробует пройти
+        return [card("t.писателя")]
+
+    writer = threading.Thread(target=mq.cards.write_cards_locked, args=(board, "harness", slow_card))
+    writer.start()
+    read.wait(20)
+    ctx = types.SimpleNamespace(project=repo, map_lock_wait=20, own_commits=set())
+    mq.commit_dirty_map = lambda *a: None   # запись писателя коммитит настоящая очередь — случай «т»
+    first = mq.fast_forward(ctx, "br")
+    merged.set()
+    writer.join()
+    on_disk = board.read_text(encoding="utf-8")
+    in_head = git(repo, "show", "HEAD:dev-map.yaml")
+    check("т7: карточка писателя на диске", True, "t.писателя" in on_disk)
+    check("т7: карта грязна — слияния нет, новый круг", (False, False), (first, "t.ветки" in in_head))
+    git(repo, "commit", "-qam", "запись писателя")
+    git(repo, "checkout", "-q", "br")
+    git(repo, "commit", "--allow-empty", "-qm", "лок свободен")
+    git(repo, "checkout", "-q", "master")
+    with mq.cards.map_lock(lock):
+        ctx.map_lock_wait = 0.3
+        try:
+            mq.fast_forward(ctx, "br")
+            busy = False
+        except mq.cards.LockBusy:
+            busy = True
+    check("т7: лок занят дольше срока — LockBusy, а не слияние мимо", True, busy)
+
+
+def case_t8_fast_lane_map_lock_busy(tmp: Path) -> None:
+    # Поломка: LockBusy быстрой дорожки не ловится — слиятель падает кодом 6 «упал вне шагов».
+    print("т8) быстрая дорожка: лок карты занят на всех повторах — заявка назад в очередь, rest идёт")
+    mq = load_queue("merge_queue_fast_lock")
+    sent, tries = [], []
+
+    def busy(ctx, tip):
+        tries.append(tip)
+        raise mq.cards.LockBusy("стенд")
+
+    mq.fast_forward = mq.commit_dirty_map = busy
+    mq.rev = lambda *a: "base"
+    mq.send_back = lambda ctx, entry, info, why: sent.append((entry.name, why))
+    for name in ("mark_pack", "yield_to_release", "build_chain", "judge_direct", "pause"):
+        setattr(mq, name, lambda *a, **k: None)
+    entry = types.SimpleNamespace(name="e", branch="b", tip="tip", fate="green", stop=None, done=False,
+                                  report=types.SimpleNamespace(fields={}), begin_attempt=lambda base: None)
+    ok = mq.fast_lane_safely(types.SimpleNamespace(project=tmp, retries=1), [entry], [])
+    check("т8: заявка вернулась с причиной «лок-карты», остальным путь открыт", ([("e", "лок-карты")], True),
+          (sent, ok))
+    check("т8: слияние пробовали дважды (повтор 1)", 2, tries.count("tip"))
 
 
 ARCHIVE ="docs/dev-map-archive.yaml"
@@ -5275,6 +5355,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_t3_map_weeded,
          # старый снимок карты писателя откатывал master (2e72b0bac 13.12): красный до кода
          case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
+         case_t7_merge_waits_map_writer, case_t8_fast_lane_map_lock_busy,
          case_u_broken_map, case_tj_dirty_task_journal,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree, case_sweep_status_calls, case_sweep_looks_limit,
          case_y_unified_carried, case_layer1_carried, case_layer1_left_named,

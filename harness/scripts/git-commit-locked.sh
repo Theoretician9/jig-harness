@@ -130,10 +130,22 @@ parse_args() {
     done
 }
 
+# База индекса, чей коммит сорвал ушедший HEAD: повтор той же команды без --base взял бы
+# базой новый HEAD и откатил бы чужое. Метка верна, пока индекс не пересобран.
+index_file=$(git rev-parse --path-format=absolute --git-path index)
+index_sum() { sha256sum < "$index_file" 2>/dev/null; }
+mark_stale_index() { [ -n "$base_given" ] || printf '%s\n%s\n' "$(index_sum)" "$base" > "$index_file.base"; }
+stale_index_base() {
+    [ -r "$index_file.base" ] && [ "$(sed -n 1p "$index_file.base")" = "$(index_sum)" ] \
+        && sed -n 2p "$index_file.base"
+}
+
 base=""; paths=0; include=0
 parse_args "$@"
+base_given=$base   # назвал базу сам — назовёт и при повторе, метка не нужна
 if [ -n "$base" ]; then
     base=$(git rev-parse -q --verify "$base^{commit}") || refuse "--base $base" "не коммит"
+elif base=$(stale_index_base); then :
 else
     base=$(git rev-parse -q --verify HEAD || true)
 fi
@@ -179,6 +191,7 @@ if [ -n "$base" ] && [ "$head_now" != "$base" ] && { [ "$paths" = 0 ] || [ "$inc
     lost=$(comm -12 <(git -c core.quotepath=false diff --no-renames --name-only "$base" "$head_now" | sort) <(git -c core.quotepath=false diff --cached --no-renames --name-only "$head_now" | sort))
     if [ -n "$lost" ]; then
         printf 'git-commit-locked: отказ: индекс собран на %s, HEAD ушёл на %s; коммит откатил бы: %s — пересобери индекс от HEAD\n' "$base" "$head_now" "$(echo $lost)" >&2
+        mark_stale_index
         exit 5
     fi
 fi
@@ -209,6 +222,7 @@ if [ "$rc" -ne 0 ]; then
     if grep -q "cannot lock ref 'HEAD'" "$git_err"; then
         printf "git-commit-locked: коммита нет: git не обновил HEAD («cannot lock ref»; был %s, сейчас %s — писатель мимо замка) — пересобери индекс от HEAD и повтори\n" \
             "${before:-пусто}" "$(git rev-parse -q --verify HEAD || echo пусто)" >&2
+        [ "$paths" = 1 ] && [ "$include" = 0 ] || mark_stale_index
         exit 6
     fi
     printf 'git-commit-locked: коммита нет: git commit вернул %s\n' "$rc" >&2

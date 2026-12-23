@@ -14,7 +14,13 @@ remote-run.py с sha своего двора. Двор не проект маш�
   (в) runner отказал в push (хук стенда) — причина в fallback несёт строку отказа, а не только
       «failed to push some refs»;
   (г) самотест publish.sh гасит RUNNER_KINDS до хода поезда в своём процессе;
-  (д) контроль: годные sha — прогон на runner, код 0.
+  (д) контроль: годные sha — прогон на runner, код 0;
+  (е) первая постановка упала (код 1 runner-job или ssh 255 до входа), вторая прошла — итог с runner,
+      локального прогона нет;
+  (ж) ssh оборвался ПОСЛЕ постановки — клиент видит свой прогон и берёт его итог, постановка одна;
+  (з) отказ по существу (код 2) и «нет места» (код 3) — без повтора;
+  (и) временный отказ каждый раз — попыток ровно START_ATTEMPTS, затем локально; идут/<id> снят, если
+      runner-job ответил, и оставлен сироте, если связь оборвалась.
 
 Механизм — из двери HARNESS_REMOTE_RUN (путь копии под мутацией), иначе рядом с пробой.
 
@@ -133,6 +139,87 @@ def case_control(check, roots: list) -> None:
           (0, 0), (done.returncode, len(fallbacks(st))))
 
 
+# Обёртка подставного ssh: очередной «прогнать» берёт шаг плана (последний шаг — навсегда).
+# «до» — ответить кодом, не дойдя до входа; «после» — поставить задание по-настоящему и оборваться.
+PLANNED_SSH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+stand = os.path.dirname(here)
+real = [sys.executable, os.path.join(here, "ssh-real"), *sys.argv[1:]]
+if not sys.argv[-1].startswith("прогнать "):
+    os.execv(sys.executable, real)
+path = os.path.join(stand, "put-plan.json")
+with open(path, encoding="utf-8") as fh:
+    plan = json.load(fh)
+step = plan[0]
+if len(plan) > 1:
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(plan[1:], fh)
+if step["когда"] == "до":
+    with open(os.path.join(stand, "ssh-calls.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+    sys.stdin.buffer.read()
+else:
+    code = subprocess.run(real).returncode
+    if not step["код"]:
+        sys.exit(code)
+sys.stderr.write(step.get("stderr", ""))
+sys.exit(step["код"])
+'''
+PASS = {"когда": "после", "код": 0}
+CRASH = {"когда": "до", "код": 1, "stderr": "Traceback (most recent call last):\nStopIteration\n"}
+NO_LINK = {"когда": "до", "код": 255, "stderr": "ssh: connect to host stand.example: timed out\n"}
+CUT_AFTER = {"когда": "после", "код": 255, "stderr": "Connection closed by remote host\n"}
+
+
+def planned_run(roots: list, *plan: dict):
+    """Прогон ворот на стенде, где постановки идут по плану: (стенд, итог клиента, id всех «прогнать»)."""
+    root, st = trr.with_server()
+    roots.append(root)
+    (root / "bin" / "ssh").rename(root / "bin" / "ssh-real")
+    (root / "bin" / "ssh").write_text(PLANNED_SSH, encoding="utf-8")
+    (root / "bin" / "ssh").chmod(0o755)
+    (root / "put-plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    done = gates_run(st)
+    return st, done, trr.verb_ids(st, "прогнать")
+
+
+def case_transient_then_placed(check, roots: list) -> None:
+    # Поломка: первая же неудача постановки уводит прогон на здешнюю машину.
+    for name, failure in (("код 1 runner-job", CRASH), ("ssh 255 до входа", NO_LINK)):
+        st, done, ids = planned_run(roots, failure, PASS)
+        check(f"(е) {name}, затем постановка прошла — код 0, fallback 0, постановок 2 с одним id",
+              (0, [], 2, 1), (done.returncode, fallbacks(st), len(ids), len(set(ids))))
+
+
+def case_cut_after_placed(check, roots: list) -> None:
+    # Поломка: повтор вслепую после обрыва ставит задание дважды или уходит здесь при живом прогоне там.
+    st, done, ids = planned_run(roots, CUT_AFTER, PASS)
+    results = [p.name for p in (st.server / "results").iterdir()] if (st.server / "results").is_dir() else []
+    check("(ж) обрыв после постановки — код 0, fallback 0, постановка одна, итог на runner один и её",
+          (0, [], 1, ids), (done.returncode, fallbacks(st), len(ids), results))
+
+
+def case_refusal_not_repeated(check, roots: list) -> None:
+    # Поломка: повтор на любой ненулевой код — годное «нет» runner клиент переспрашивает зря.
+    for code, words in ((2, "runner-job: отказ — ступени — непустой список"), (3, "runner-job: нет места за 600 с")):
+        st, done, ids = planned_run(roots, {"когда": "до", "код": code, "stderr": words + "\n"}, PASS)
+        check(f"(з) код {code} — без повтора: постановка одна, код 10, причина названа, идут/ пуст",
+              (1, 10, [f"прогнать: код {code}: {words}"], []),
+              (len(ids), done.returncode, fallbacks(st), trr.running(st)))
+
+
+def case_attempts_run_out(check, roots: list) -> None:
+    # Поломка: повтор без предела; снятый после обрыва идут/<id> прячет от сирот возможный живой прогон.
+    for name, failure, reason, kept in (("код 1", CRASH, "прогнать: код 1: StopIteration", False),
+                                        ("ssh 255", NO_LINK, "прогнать: ssh не ответил", True)):
+        st, done, ids = planned_run(roots, failure)
+        check(f"(и) {name} каждый раз — три постановки, код 10, причина одна, идут/<id> "
+              f"{'оставлен' if kept else 'снят'}",
+              (3, 10, [reason], ids[:1] if kept else []),
+              (len(ids), done.returncode, fallbacks(st), trr.running(st)))
+
+
 def main() -> int:
     cases = Cases()
     roots: list = []
@@ -143,6 +230,10 @@ def main() -> int:
         case_push_refused_reason(cases.check, roots)
         case_publish_selftest_blanks_kinds(cases.check)
         case_control(cases.check, roots)
+        case_transient_then_placed(cases.check, roots)
+        case_cut_after_placed(cases.check, roots)
+        case_refusal_not_repeated(cases.check, roots)
+        case_attempts_run_out(cases.check, roots)
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

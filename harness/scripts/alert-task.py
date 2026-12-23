@@ -355,7 +355,7 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
             result.kind = "снята-до-записи"
             log_event(paths, result.kind, key, watcher=watcher)
             return False
-        data = chosen["data"] = yaml.safe_load(map_text) or {}
+        data = chosen["data"] = cards.parse_map(map_text)
         found = cards.open_card_in(data, source)
         if found:
             result.kind = "беклог" if found.get("status") == "беклог" else "повтор"

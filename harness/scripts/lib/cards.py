@@ -13,6 +13,7 @@
 
     python3 scripts/lib/cards.py --selftest
     python3 scripts/lib/cards.py --границы <id> <файл>   # для bash-писателей
+    … | python3 scripts/lib/cards.py --записать-карту <карта>  # запись карты из bash, текст со stdin
 """
 from __future__ import annotations
 
@@ -201,6 +202,32 @@ def insert_cards(text: str, line_id: str, cards: list) -> str:
     return new_text
 
 
+def write_map(path, content) -> None:
+    """Единственная дверь записи карты и её архива: временный файл рядом и замена.
+
+    Читатели карты лок не берут, и запись на месте показывает им половину файла
+    (ScannerError в live-map.log, 21.12.2026). Права и владелец остаются прежними,
+    ссылка остаётся ссылкой. От гонки писателей дверь не спасает: лок карты берёт
+    вызывающий. Прямую запись мимо неё не пускает scripts/check-map-writers.py."""
+    target = os.path.realpath(path)
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    if not data.strip():        # упавший источник (`git show … |`), а не пустая карта
+        raise MapRefused(f"ОТКАЗ: текст пуст — {path} не тронут")
+    was = os.stat(target) if os.path.exists(target) else None
+    fd, temp = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".dev-map-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            mine = os.fstat(handle.fileno())
+            if was and (was.st_uid, was.st_gid) != (mine.st_uid, mine.st_gid):
+                os.fchown(handle.fileno(), was.st_uid, was.st_gid)
+            os.fchmod(handle.fileno(), was.st_mode & 0o7777 if was else 0o644)
+        os.replace(temp, target)
+    except BaseException:
+        os.unlink(temp)
+        raise
+
+
 def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=None,
                        lock_file=None, committed=None) -> bool:
     """Пишет карточки в карту под общим локом. False — писать уже нечего.
@@ -217,7 +244,7 @@ def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=
         if recheck is not None and not recheck(text):
             return False
         chosen = cards(text) if callable(cards) else cards
-        map_path.write_text(insert_cards(text, line_id, chosen), encoding="utf-8")
+        write_map(map_path, insert_cards(text, line_id, chosen))
         commit_cards(map_path, line_id, chosen)
         if committed is not None:
             committed()
@@ -775,6 +802,9 @@ def главная(argv: list[str]) -> int:
         первая = текст[:начало].count("\n") + 1
         последняя = первая + тело.rstrip("\n").count("\n")
         print(f"{первая} {последняя}")
+        return 0
+    if "--записать-карту" in argv:
+        write_map(argv[argv.index("--записать-карту") + 1], sys.stdin.buffer.read())
         return 0
     print(__doc__)
     return 0

@@ -622,11 +622,22 @@ def printable(line: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", lambda m: ascii(m[0])[1:-1], line)
 
 
+def replaced_in_build(root: Path) -> set:
+    """Пути, вместо которых build-public кладёт заготовку (заменить_шаблоном): наружу они не едут.
+    Данные сборки не прочитаны или ключа нет — пусто: судится всё."""
+    try:
+        data = yaml.safe_load((root / "harness" / "config" / "public-build.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return set()
+    replaced = data.get("заменить_шаблоном") if isinstance(data, dict) else None
+    return set(replaced) if isinstance(replaced, dict) else set()
+
+
 def судить_файлы() -> int:
     """Режим `--файлы <корень>`: список путей от корня — на stdin; без метки сборки и истории.
 
     Судит СЫРЫЕ файлы проекта, поэтому только то, что build-public не подменяет: id карточек
-    проекта. Образцы паспорта сборщик обезличивает сам — в сыром файле они законны.
+    проекта, и не в файлах из заменить_шаблоном. Образцы паспорта сборщик обезличивает сам — в сыром файле они законны.
     Паспорт — из путь_install_conf(), пакет — STARTER_DIR; путей этой машины нет."""
     корень = Path(довод("--файлы"))
     паспорт = из_файла(довод("--паспорт", ПАСПОРТ))
@@ -642,7 +653,8 @@ def судить_файлы() -> int:
     except ОтказКарты as отказ:
         print(f"[чистота] {отказ} — судить нечем", file=sys.stderr)
         return 2
-    файлы = [л.strip() for л in sys.stdin.read().splitlines() if л.strip()]
+    подменяемые = replaced_in_build(корень)
+    файлы = [л.strip() for л in sys.stdin.read().splitlines() if л.strip() and л.strip() not in подменяемые]
     находки = найти_карточки_в_дереве(корень, карточки, файлы) if карточки else []
     for строка in находки[:50]:
         print(f"  {printable(строка)}")

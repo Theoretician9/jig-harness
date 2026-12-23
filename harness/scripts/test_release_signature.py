@@ -30,8 +30,10 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 LIB = Path(__file__).resolve().parent / "lib"
 MODULE = LIB / "release_signature.py"
@@ -318,17 +320,23 @@ def load_updater():
     return upd
 
 
+def on_date(year: int, month: int, day: int):
+    """Часы обновлятора стоят на полудне UTC этой даты."""
+    return mock.patch("time.time", return_value=datetime(year, month, day, 12, tzinfo=timezone.utc).timestamp())
+
+
 def unpin(st: Stand) -> None:
     st.passport.write_text(st.passport.read_text().replace("RELEASE_SIGNERS_FILE", "#RELEASE_SIGNERS_FILE"))
 
 
 def case_transition_window(mod, st: Stand) -> None:
-    # Спека, Р2-б: без ключа в паспорте — переходный режим не дольше 14 суток, потом строго.
+    # Спека, Р2-б: без ключа в паспорте — переходный режим 14 суток, но не меньше чем по
+    # 31.01.2027, потом строго. Часы стоят после этой даты: здесь судится длина от метки.
     # Отсчёт — с первой встречи копии с переходным режимом, число в метке, а не mtime.
     unpin(st)
     stamp = st.root / "log" / TRANSITION_STAMP
     answer = {"коммит": st.commit, "тег": ""}
-    with stand_env(st):
+    with stand_env(st), on_date(2027, 3, 1):
         upd = load_updater()
         first = upd._release_refusal(st.repo, answer)
         check("переходный режим: первая встреча — ставит как раньше и заводит отсчёт",
@@ -344,6 +352,44 @@ def case_transition_window(mod, st: Stand) -> None:
         stamp.write_text("не число\n")
         junk = upd._release_refusal(st.repo, answer)
         check("метка срока испорчена — отказ, а не новый срок", bool(junk), f"вышло {junk!r}")
+
+
+def case_transition_floor(mod, st: Stand) -> None:
+    # Копии встретили переходный режим 18.12.2026: 14 суток вышли бы 01.01.2027, раньше доставки
+    # ключа. Значение 14 в настройках копии срок не укорачивает.
+    pinned = st.passport.read_text()
+    unpin(st)
+    conf = st.machine / "harness.conf"
+    conf.write_text("RELEASE_TRANSITION_DAYS=14\n")
+    st.env["HARNESS_CONF"] = str(conf)
+    st.passport.write_text(st.passport.read_text() + "RELEASE_TRANSITION_DAYS=14\n")
+    stamp = st.root / "log" / TRANSITION_STAMP
+    met = int(datetime(2026, 12, 18, 12, tzinfo=timezone.utc).timestamp())
+    st.tag("v-alien", st.commit, key=st.alien)
+
+    def verdicts(tag: str) -> list:
+        got = []
+        for day in ((2027, 1, 2), (2027, 1, 31), (2027, 2, 1)):
+            with on_date(*day):
+                got.append(upd._release_refusal(st.repo, {"коммит": st.commit, "тег": tag}))
+        return got
+
+    with stand_env(st):
+        upd = load_updater()
+        stamp.write_text(f"{met}\n")
+        early, last, over = verdicts("")
+        check("без ключа, метка 18.12, в настройках 14: 02.01.2027 и 31.01.2027 — ставит",
+              early is None and last is None, f"вышло {early!r}, {last!r}")
+        check("без ключа, метка 18.12: 01.02.2027 — отказ", over == upd.KEY_TERM_OVER, f"вышло {over!r}")
+        stamp.write_text("не число\n")
+        early, last, over = verdicts("")
+        check("метка испорчена: по 31.01.2027 ставит, 01.02.2027 — отказ",
+              early is None and last is None and bool(over), f"вышло {early!r}, {last!r}, {over!r}")
+        st.passport.write_text(pinned)
+        stamp.write_text(f"{met}\n")
+        alien = verdicts("v-alien")
+        check("ключ есть, подпись чужая — отказ в любую дату",
+              all(got and "подпись" in got for got in alien), f"вышло {alien!r}")
 
 
 def case_pinned_broken_strict(mod, st: Stand) -> None:
@@ -482,8 +528,8 @@ def case_no_key_owner_silent(mod, st: Stand) -> None:
               code == upd.КОД_ЕСТЬ_НОВОЕ and not said and "ключ" not in out.getvalue().lower(),
               f"код {code}, сказано {said!r}, вывод {out.getvalue()!r}")
         said.clear()
-        (st.root / "log" / TRANSITION_STAMP).write_text(f"{int(time.time()) - 15 * DAY}\n")
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        (st.root / "log" / TRANSITION_STAMP).write_text("0\n")
+        with on_date(2027, 3, 1), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = upd.main(["--поставить"])
     check("срок без ключа истёк: владельцу ничего, отказ — в отчёте хозяину",
           code == 1 and not said and len(reports) == 1 and "ключ проверки не закреплён" in reports[0],
@@ -492,7 +538,7 @@ def case_no_key_owner_silent(mod, st: Stand) -> None:
 
 CASES = [case_manifest_format, case_accept, case_unsigned, case_alien, case_no_tag,
          case_tag_elsewhere, case_tampered_file, case_package_key_ignored, case_no_pinned_key,
-         case_secret_quiet, case_passphrase_no_agent, case_transition_window, case_pinned_broken_strict,
+         case_secret_quiet, case_passphrase_no_agent, case_transition_window, case_transition_floor, case_pinned_broken_strict,
          case_passport_unreadable_strict, case_signers_path_absolute,
          case_relaunch_needs_signature, case_install_checks_first, case_no_key_owner_silent]
 

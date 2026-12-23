@@ -333,8 +333,10 @@ PY
 # (карточка в одну строку, удалённая), остаётся как было — повторная сверка
 # это увидит и откажет целиком.
 revert_statuses() {  # $1 — вердикт сторожа «id(было->стало) …»
-    python3 - "$DEVMAP" "$1" <<'PY'
+    python3 - "$DEVMAP" "$1" "$HARNESS_SCRIPTS/lib" <<'PY'
 import re, sys
+sys.path.insert(0, sys.argv[3])
+import cards
 path, verdict = sys.argv[1], sys.argv[2]
 wanted = dict(re.findall(r"(\S+?)\((\S+?)->\S+?\)", verdict))
 lines = open(path, encoding="utf-8").read().split("\n")
@@ -347,7 +349,7 @@ for i, line in enumerate(lines):
     status_line = re.match(r"(\s*)status: \S+", line)
     if status_line and card in wanted:
         lines[i] = status_line.group(1) + "status: " + wanted.pop(card) + line[status_line.end():]
-open(path, "w", encoding="utf-8").write("\n".join(lines))
+cards.write_map(path, "\n".join(lines))
 PY
 }
 
@@ -637,7 +639,7 @@ if [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
         CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
     fi
     if [ -n "$CHANGED" ]; then
-        cp -p "$MAP_BEFORE" "$DEVMAP"
+        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"
         if [ "$CHANGED" = MAP_UNREADABLE ]; then
             say "карта после модели не читается — возвращена к снимку до модели, отвергнутая лежит в $REJECTED, водораздел на месте"
         else
@@ -655,7 +657,7 @@ if [ -n "$STALE_MAP" ]; then
         alive
         exit 1
     fi
-    git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"
+    git -C "$PROJECT_DIR" show HEAD:dev-map.yaml | python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP"
     say "рабочая карта была старше HEAD — правка модели легла на HEAD, дерево подтянуто к нему"
 elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
     if commit_tree "$FOREIGN_EDIT"; then

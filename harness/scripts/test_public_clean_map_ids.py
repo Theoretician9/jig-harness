@@ -15,7 +15,9 @@
   * id в любой строке дерева (комментарий тоже) → код 1, строка
     «<файл>:<строка>: карточка=<id>»;
   * id — целым словом: более длинный id, которого в карте нет, — не находка;
-  * карты проекта нет → код 2 «судить нечем», а не «чисто».
+  * карты проекта нет → код 2 «судить нечем», а не «чисто»;
+  * режим `--файлы` не судит пути из заменить_шаблоном (public-build.yaml судимого дерева):
+    наружу вместо них едет заготовка.
 
 Стенд — свой mkdtemp: подставная сборка с меткой, подставной проект с картой и
 архивом, паспорт стенда. Живые /etc/harness, проект и пакет не читаются.
@@ -85,6 +87,41 @@ def gate(build: Path, project: Path, passport: Path, package: Path) -> tuple[int
     return done.returncode, done.stdout + done.stderr
 
 
+def judge_files(tree: Path, project: Path, passport: Path, package: Path, *files: str) -> tuple[int, str]:
+    """Режим `--файлы` (очередь слияния): список путей на stdin, судится сырое дерево."""
+    done = subprocess.run(
+        [sys.executable, str(GATE), "--файлы", str(tree), "--паспорт", str(passport),
+         "--конфиг", str(passport), "--пакет", str(package), "--проект", str(project)],
+        input="\n".join(files), capture_output=True, text=True, timeout=120,
+        env=dict(os.environ, HARNESS_INSTALL_CONF=str(passport), HARNESS_CONF=str(passport)))
+    return done.returncode, done.stdout + done.stderr
+
+
+def files_mode_cases(tree: Path, project: Path, passport: Path, package: Path) -> None:
+    """Файл, который сборщик подменяет заготовкой, наружу не едет — в `--файлы` он не судится."""
+    replaced, neighbour = "harness/config/zapisi.yaml", "harness/config/sosed.yaml"
+    data = tree / "harness" / "config" / "public-build.yaml"
+    data.parent.mkdir(parents=True, exist_ok=True)
+    for rel in (replaced, neighbour):
+        write(tree, rel, f"записи:\n  - карточка: {MAP_ID}\n")
+    data.write_text(f"заменить_шаблоном:\n  {replaced}: harness/zagotovka.yaml\n", encoding="utf-8")
+
+    code, out = judge_files(tree, project, passport, package, replaced)
+    check(code == 0, "--файлы: id в файле, что сборка подменяет заготовкой, — не след, код 0",
+          f"код {code}: {out.strip()[-300:]}")
+    code, out = judge_files(tree, project, passport, package, replaced, neighbour)
+    check(code == 1 and f"{neighbour}:2: карточка={MAP_ID}" in out and f"{replaced}:" not in out,
+          "--файлы: id в соседнем файле — отказ, назван только сосед", f"код {code}: {out.strip()[-300:]}")
+
+    # Данных сборки нет, они битые или без ключа — судится всё.
+    for name, text in (("без ключа", "исключить: []\n"), ("битый", "заменить_шаблоном: [\n"),
+                       ("не словарь", "- строка\n"), ("файла нет", None)):
+        data.unlink() if text is None else data.write_text(text, encoding="utf-8")
+        code, out = judge_files(tree, project, passport, package, replaced)
+        check(code == 1 and f"{replaced}:2: карточка={MAP_ID}" in out,
+              f"--файлы: public-build.yaml {name} — судится всё, код 1", f"код {code}: {out.strip()[-300:]}")
+
+
 def write(build: Path, rel: str, text: str) -> None:
     (build / rel).write_text(text, encoding="utf-8")
 
@@ -131,6 +168,8 @@ def main() -> int:
         write(build, "harness/scripts/code.py", "LIMIT = 15\n")
         code, out = gate(build, project, passport, package)
         check(code == 0, "id убран — код 0", f"код {code}: {out.strip()[-300:]}")
+
+        files_mode_cases(build, project, passport, package)
 
         # Карты нет — «судить нечем», а не «чисто».
         (project / "dev-map.yaml").rename(project / "dev-map.yaml.нет")

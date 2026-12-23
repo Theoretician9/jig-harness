@@ -442,7 +442,7 @@ def attach_in_map(ctx: Ctx, chapters: dict) -> None:
                 raise lib.DataError(f"задача уже в главе: {', '.join(busy)}")
             after = lib.insert_chapters(before, chapters)
             lib.verify_chapters(before, after, chapters)
-            ctx.devmap.write_text(after, encoding="utf-8")
+            cards.write_map(ctx.devmap, after)
     except cards.LockBusy:
         raise lib.DataError(f"лок карты занят: {ctx.lock}")
 

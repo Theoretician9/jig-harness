@@ -28,7 +28,9 @@ service_flags: [LATE_WATCH]
 # стали основой. Писатель тот же (harness_event gates-timing), своего ключа нет.
 # runner/ — тот же журнал для строк gate.check, что пришли с runner: remote-run.py пишет
 # их через emit с подменой каталога журнала (скорости машин не смешиваются, спека runner §5.2).
-disk_families: ["tokens-[0-9][0-9][0-9][0-9]-[0-9][0-9].jsonl", "update-gates-timing/gates-timing.jsonl", "runner/gates-timing.jsonl"]
+# install-demon-probe-runs/ — журнал process-runs прогонов установщика (шаг 13, HARNESS_RUNS_DIR):
+# в общем журнале сторож меток принял бы их падения до входа владельца за рабочие.
+disk_families: ["tokens-[0-9][0-9][0-9][0-9]-[0-9][0-9].jsonl", "update-gates-timing/gates-timing.jsonl", "runner/gates-timing.jsonl", "install-demon-probe-runs/process-runs.jsonl"]
 legacy_writers:
   - {file: harness/demons/evolution-collector.sh, card: hr.harness-detailed-logging, journals: [evo-summary]}
   - {file: harness/demons/memory-revision.sh, card: hr.harness-detailed-logging, journals: ["предложения"]}

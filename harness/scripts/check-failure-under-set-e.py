@@ -15,12 +15,23 @@
 исход часто стоит на следующей строке, и без склейки гейт краснел бы на
 здоровом коде — а краснящий зря гейт отключают.
 
+Вторая беда того же рода — ложный ответ: `printf "$текст" | grep -q слово` под pipefail. grep
+выходит на первом совпадении, писатель получает SIGPIPE, труба отдаёт 141 — «нет» там, где
+слово есть. Форма без трубы: `grep -q слово <<< "$текст"` (в пробах — text_has из
+lib/selftest_cases.sh). Старые места сочтены по файлам в harness/config/pipe-grep-q.yaml:
+счёт файла только убывает, новое место — красное.
+
 Прогон: python3 scripts/check-failure-under-set-e.py [--selftest]
 """
 import io
 import os
 import re
 import sys
+
+import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import layout_manifest  # noqa: E402
 
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 КАТАЛОГИ = ('harness/demons', 'scripts', 'scripts/hooks')
@@ -35,6 +46,10 @@ import sys
 # это законные места, их не трогаем.
 ГОЛАЯ_КОМАНДА = re.compile(r'^\s*(git\s+grep|grep|pgrep|fuser)\b')
 ЧИТАЮТ_КОД = re.compile(r'^\s*(if|while|until|elif|!)\b|&&|\|\||\|\s*$')
+
+PIPEFAIL = re.compile(r'^\s*set\s.*\bpipefail\b', re.M)
+PIPED_GREP_Q = re.compile(r'(?<!\|)\|\s*grep\s+(?:--?[A-Za-z][\w-]*(?:=\S+)?\s+)*?(?:-[A-Za-z]*q[A-Za-z]*|--quiet)(?=\s)')
+PIPED_BASELINE = os.path.join(КОРЕНЬ, 'harness', 'config', 'pipe-grep-q.yaml')
 
 
 def склеить_продолжения(текст):
@@ -75,6 +90,35 @@ def находки_в(текст):
             continue
         плохие.append((номер, строка.strip()[:160]))
     return плохие
+
+
+def piped_quiet_greps(text):
+    """[(номер строки, строка)] — поиск `… | grep -q` в файле с pipefail, по одному на вхождение."""
+    if not PIPEFAIL.search(text):
+        return []
+    return [(number, line.strip()[:160]) for number, line in склеить_продолжения(text)
+            if not line.lstrip().startswith('#') for _ in PIPED_GREP_Q.findall(line)]
+
+
+def judge_piped(found, allowed, laid):
+    """Красные строки: в файле больше мест, чем в базовом списке. `laid` — файлы, что положила
+    раскладка (None — описи нет): свой сценарий копии в списке пакета стоять не может."""
+    red = []
+    for path, places in sorted(found.items()):
+        if len(places) > allowed.get(path, 0) and (laid is None or path in allowed or path in laid):
+            red.append('%s: мест %d, в базовом списке %d — строки %s' % (
+                path, len(places), allowed.get(path, 0), ', '.join(str(n) for n, _ in places)))
+    return red
+
+
+def laid_files():
+    """Пути описи раскладки или None — описи нет (дерево строителя) или она не разобрана."""
+    try:
+        with open(os.path.join(КОРЕНЬ, layout_manifest.MANIFEST_NAME), 'rb') as fh:
+            manifest = layout_manifest.parse_bytes(fh.read())
+    except OSError:
+        return None
+    return set(manifest.body) if isinstance(manifest, layout_manifest.Manifest) else None
 
 
 def самотест():
@@ -120,8 +164,32 @@ def самотест():
         if было != ждём:
             ok = False
         print('  %s %s (находок %d, ждали %d)' % (знак, зачем, было, ждём))
+    piped = [
+        ("set -uo pipefail\nprintf '%s' \"$t\" | grep -qF -- x && echo да\n", 1, "БОЛЬНОЙ СЛУЧАЙ 5: printf | grep -q под pipefail"),
+        ("set -o pipefail\nx | grep -E -q a; y | grep --quiet b\n", 2, "флаги врозь и --quiet, два места в строке"),
+        ("printf x | grep -q x\n", 0, "без pipefail код трубы — код grep"),
+        ("set -uo pipefail\ngrep -q x <<< \"$t\"\n", 0, "here-string — здоров"),
+        ("set -uo pipefail\ntrue || grep -q x f\n", 0, "«||» — не труба"),
+        ("set -uo pipefail\nprintf x | grep -c x; printf x | grep -- -q\n", 0, "grep без -q читает вход до конца"),
+        ("set -uo pipefail\n# printf x | grep -q x\n", 0, "комментарий — не код"),
+    ]
+    for text, want, why in piped:
+        got = len(piped_quiet_greps(text))
+        ok = ok and got == want
+        print('  %s %s (находок %d, ждали %d)' % ('ок   ' if got == want else 'ПЛОХО', why, got, want))
+    found = {'scripts/a.sh': [(1, ''), (2, '')]}
+    ratchet = [
+        (judge_piped(found, {'scripts/a.sh': 2}, None), 0, "мест сколько в списке — чисто"),
+        (judge_piped(found, {'scripts/a.sh': 1}, None), 1, "место прибавилось — красный"),
+        (judge_piped(found, {}, None), 1, "файла в списке нет — красный"),
+        (judge_piped(found, {}, {'scripts/b.sh'}), 0, "свой сценарий копии вне описи — не судится"),
+        (judge_piped(found, {}, {'scripts/a.sh'}), 1, "файл из описи раскладки — судится"),
+    ]
+    for red, want, why in ratchet:
+        ok = ok and len(red) == want
+        print('  %s %s (красных %d, ждали %d)' % ('ок   ' if len(red) == want else 'ПЛОХО', why, len(red), want))
     print('САМОТЕСТ %s: %d путей, первым — больной случай'
-          % ('ПРОЙДЕН' if ok else 'ПРОВАЛЕН', len(случаи)))
+          % ('ПРОЙДЕН' if ok else 'ПРОВАЛЕН', len(случаи) + len(piped) + len(ratchet)))
     return 0 if ok else 1
 
 
@@ -129,6 +197,7 @@ def main():
     if '--selftest' in sys.argv:
         return самотест()
     всего = 0
+    piped = {}
     for каталог in КАТАЛОГИ:
         d = os.path.join(КОРЕНЬ, каталог)
         if not os.path.isdir(d):
@@ -138,14 +207,27 @@ def main():
                 continue
             путь = os.path.join(d, имя)
             текст = io.open(путь, encoding='utf-8', errors='replace').read()
+            places = piped_quiet_greps(текст)
+            if places:
+                piped[os.path.relpath(путь, КОРЕНЬ)] = places
             for номер, строка in находки_в(текст):
                 всего += 1
                 print('%s:%d  %s' % (os.path.relpath(путь, КОРЕНЬ), номер, строка))
+    with open(PIPED_BASELINE, encoding='utf-8') as fh:
+        allowed = yaml.safe_load(fh)['мест_по_файлам']
+    red = judge_piped(piped, allowed, laid_files())
+    for line in red:
+        print(line)
+    if red:
+        print('[труба-в-grep-q] КРАСНЫЙ: `… | grep -q` под pipefail отдаёт 141 на совпадении — '
+              'ищите через here-string: grep -q слово <<< "$текст"')
     if всего:
         print('[падение-под-set-e] КРАСНЫЙ: %d присваивани(й) без запасного исхода — '
               'пустой grep уронит скрипт молча; допишите «|| true» и разберите пустой случай явно' % всего)
+    if всего or red:
         return 1
-    print('[падение-под-set-e] чисто: присваиваний из grep без запасного исхода нет')
+    print('[падение-под-set-e] чисто: присваиваний из grep без запасного исхода нет; '
+          'мест `| grep -q` под pipefail %d, новых нет' % sum(map(len, piped.values())))
     return 0
 
 

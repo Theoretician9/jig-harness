@@ -45,7 +45,7 @@ import time
 import yaml
 from collections import Counter, namedtuple
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -215,27 +215,31 @@ def спросить_обновления() -> dict:
             "беда": None}
 
 
-NO_KEY_GAP = "ключа выпуска в паспорте нет (RELEASE_SIGNERS_FILE), подпись выпуска не проверена"
+NO_KEY_GAP = "не закреплён: в паспорте нет RELEASE_SIGNERS_FILE, подпись выпуска не проверена"
 
 
-def _release_key_gaps() -> list[str]:
-    """Ключа в паспорте нет — пробел для хозяина харнеса: журнал постановки и поле «root-часть»
-    отчёта установки. Владельцу о ключе ни слова, поэтому и сверка (`--сверить`) о нём молчит:
-    её вывод update-watch вкладывает в сообщение владельцу."""
+def _release_key_gap() -> str | None:
+    """Ключа в паспорте нет — пробел для хозяина харнеса: журнал постановки и поле «ключ выпуска»
+    отчёта установки. Поле своё: пробел root-части делает итог «частично», а ключа пока нет ни у
+    одной копии, и каждый отчёт стал бы работой. Владельцу о ключе ни слова, поэтому и сверка
+    (`--сверить`) о нём молчит: её вывод update-watch вкладывает в сообщение владельцу."""
     try:
-        return [NO_KEY_GAP] if release_signature.signers_file() is None else []
+        return NO_KEY_GAP if release_signature.signers_file() is None else None
     except OSError:
-        return []   # паспорт не читается: постановку уже остановил _release_refusal
+        return None   # паспорт не читается: постановку уже остановил _release_refusal
 
 
 RELEASE_TRANSITION_STAMP = "release-key-transition-start"
 RELEASE_TRANSITION_DAYS = 14
-KEY_TERM_OVER = "выпуск не принят: ключ проверки не закреплён в паспорте, переходный срок 14 суток истёк"
+# По 31.01.2027 включительно (UTC) отсутствие ключа не отказ, какой бы старой ни была метка:
+# закрепить ключ копиям пока нечем, его доставка ещё не выпущена.
+RELEASE_TRANSITION_FLOOR = datetime(2027, 2, 1, tzinfo=timezone.utc).timestamp()
+KEY_TERM_OVER = "выпуск не принят: ключ проверки не закреплён в паспорте, переходный срок истёк"
 
 
 def _transition_left() -> bool:
     """Идёт ли переходный срок без ключа. Начало — в файле метки (не в mtime: касание его
-    не продлевает); метка испорчена — срок вышел."""
+    не продлевает); метка испорчена — остаётся только общий срок RELEASE_TRANSITION_FLOOR."""
     метка = Path(конф_модуль.log_dir()) / RELEASE_TRANSITION_STAMP
     try:
         if not метка.exists():
@@ -244,14 +248,14 @@ def _transition_left() -> bool:
             return True
         начало = int(метка.read_text().strip())
     except (OSError, ValueError):
-        return False
-    return time.time() - начало < RELEASE_TRANSITION_DAYS * 86400
+        начало = 0
+    return time.time() < max(начало + RELEASE_TRANSITION_DAYS * 86400, RELEASE_TRANSITION_FLOOR)
 
 
 def _release_refusal(каталог: Path, ответ: dict) -> str | None:
     """Причина отказа, если выпуск не подписан верно; None — можно ставить.
     Ключа нет в паспорте — переходный режим: обновление идёт как раньше, без освобождений
-    от суда; пробел называет `_release_key_gaps`."""
+    от суда; пробел называет `_release_key_gap`."""
     try:
         подписанты = release_signature.signers_file()
     except OSError:
@@ -1041,6 +1045,8 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
             "ключи настроек": result.get("ключи настроек"),
             "находка": result.get("находка") or None}
+    if result.get("ключ выпуска"):
+        data["ключ выпуска"] = result["ключ выпуска"]
     if result.get("раскладка"):
         data["раскладка"] = result["раскладка"]
     text = (f"# Отчёт установки: {data['до']} → {data['после'] or '—'}, {verdict}\n\n```yaml\n"
@@ -1578,9 +1584,9 @@ def _поставить_под_замком(*, разложить, переза�
         return {"поставлено": False, "беда": беда_подписи}   # хозяину — отчётом установки, владельцу ни слова
     if беда_подписи:
         return отказ(беда_подписи)
-    пробелы_ключа = _release_key_gaps()
-    for пробел in пробелы_ключа:
-        print(f"[обновление] {пробел}")
+    пробел_ключа = _release_key_gap()
+    if пробел_ключа:
+        print(f"[обновление] ключ выпуска {пробел_ключа}")
     if _занят_выкат():
         return отказ("идёт выкат — обновление подождёт")
     замок = замок_раскладки()
@@ -1787,7 +1793,7 @@ def _поставить_под_замком(*, разложить, переза�
             основа=Красные(выбор.reds) if выбор.reds is not None and выбор.service else None,
             главные=главные, набор_s=check_set_s(), коммит=ответ["коммит"], прежний=прежний, сказать=сказать)
         return {"поставлено": True, "коммит": ответ["коммит"], "проверки": строка, "довезти": довезти,
-                "root-часть": пробелы + пробелы_ключа, "флейки": флейки,
+                "root-часть": пробелы, "ключ выпуска": пробел_ключа, "флейки": флейки,
                 "версия записана": not версия_беда,
                 "копия": str(копия), "расхождения": не_тронуто, "мусор прогона": мусор,
                 "правки копии": свой_код, "находка правок": находка_правок,

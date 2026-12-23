@@ -699,7 +699,7 @@ def render_card(card_id: str, source: str, title: str, summary: str,
 
 
 def tasks_of(text: str) -> list:
-    data = yaml.safe_load(text) or {}
+    data = cards.parse_map(text)
     return [t for line in data.get("lines") or [] for t in line.get("tasks") or []]
 
 
@@ -729,8 +729,8 @@ def write_cards(cfg: Settings, pending: dict, accepted: dict) -> int:
         return {p: s for p, s in pending.items() if visible(p) not in known}
 
     def build(map_text: str) -> list:
-        data = yaml.safe_load(map_text) or {}
-        taken = cards.task_ids(data) | cards.task_ids(yaml.safe_load(archive) or {})
+        data = cards.parse_map(map_text)
+        taken = cards.task_ids(data) | cards.task_ids(cards.parse_map(archive))
         line = next((x for x in data.get("lines") or [] if x.get("id") == cfg.map_line), None)
         if line is None:
             raise cards.MapRefused(f"ОТКАЗ: в карте нет линии «{cfg.map_line}»")
@@ -1139,7 +1139,7 @@ def note_additions(cfg: Settings, fresh: list) -> None:
             old = path.read_text(encoding="utf-8") if path.exists() else journal_head(path.parent.name)
             path.write_text(old + chunk, encoding="utf-8")
         if new_text != text:
-            cfg.map.write_text(new_text, encoding="utf-8")
+            cards.write_map(cfg.map, new_text)
         ids = sorted({r["card"] for r in fresh if r["card"]})
         if ids:
             cards.commit_from_head(cfg.map, lambda head, name: head_edits(head, name, archive, fresh), ids,

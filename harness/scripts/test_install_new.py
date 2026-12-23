@@ -1262,11 +1262,15 @@ def стенд_проекта(models_text=МОДЕЛИ_СТЕНД):
     return корень
 
 
-def применить(правки, корень):
+def применить(правки, корень, текст_конфига=""):
     import os
     # Заглушка crontab стенда первой в PATH, PROJECT_DIR снят: правка не дотянется
     # ни до живого crontab, ни до строк настоящего проекта.
-    было = {имя: os.environ.get(имя) for имя in ("LOG_DIR", "PATH", "PROJECT_DIR")}
+    # Конфиг — стенда: режим машины (HARNESS_MODE) закрывает правки, чьи ключи он задаёт.
+    было = {имя: os.environ.get(имя) for имя in ("LOG_DIR", "PATH", "PROJECT_DIR", "HARNESS_CONF")}
+    конфиг_стенда = корень / "harness-стенда.conf"
+    конфиг_стенда.write_text(текст_конфига, encoding="utf-8")
+    os.environ["HARNESS_CONF"] = str(конфиг_стенда)
     os.environ["LOG_DIR"] = str(корень / "логи")
     os.environ["PATH"] = f"{корень / 'bin'}:{было['PATH'] or ''}"
     os.environ.pop("PROJECT_DIR", None)
@@ -1397,18 +1401,16 @@ def доставить_из_данных(корень, строка_ключа):
     """Правки из НАСТОЯЩИХ данных на стенд при harness.conf стенда."""
     import grp
     import os
-    конфиг = корень / "harness.conf"
-    конфиг.write_text(f"LOG_DIR=\"{корень / 'логи'}\"\n{строка_ключа}", encoding="utf-8")
-    имена = ("HARNESS_CONF", "SECURITY_STEP_LIVE", "HARNESS_PAJPLAJN", "EVENTS_GROUP")
+    имена = ("SECURITY_STEP_LIVE", "HARNESS_PAJPLAJN", "EVENTS_GROUP")
     было = {имя: os.environ.get(имя) for имя in имена}
-    os.environ["HARNESS_CONF"] = str(конфиг)
     # Группа событий стенда — своя: шаг зовёт events.py install, а chown на группу
     # машины (harness-panel), в которой пользователь не состоит, — EPERM (runner, 04.12).
     os.environ["EVENTS_GROUP"] = grp.getgrgid(os.getgid()).gr_name
     os.environ.pop("SECURITY_STEP_LIVE", None)
     os.environ.pop("HARNESS_PAJPLAJN", None)
     try:
-        return применить(доустановка.прочитать_живые_правки(), корень)
+        return применить(доустановка.прочитать_живые_правки(), корень,
+                         f"LOG_DIR=\"{корень / 'логи'}\"\n{строка_ключа}")
     finally:
         for имя, значение in было.items():
             if значение is None:

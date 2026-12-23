@@ -78,7 +78,7 @@ def keep(args: argparse.Namespace, defaults: dict) -> tuple[list, str | None, st
     if not changed:
         return [], None, None
     # Вызван под cards.map_lock — это общий dev-map.lock, который берут task-closer и devmap-selfheal.
-    args.map.write_text(new_text, encoding="utf-8")
+    cards.write_map(args.map, new_text)
     before = git(repo, "rev-parse", "HEAD")
     # Коммит строится из HEAD, а не с диска: чужая незакоммиченная правка карты остаётся у автора.
     cards.commit_from_head(args.map, lambda head, name: {name: cards.keep_map(head(name), transitions, defaults)[0]},

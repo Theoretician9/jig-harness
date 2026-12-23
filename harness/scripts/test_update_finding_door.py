@@ -108,6 +108,24 @@ def main() -> int:
                (data.get("коммит укладки") or {}).get("незакоммичено"), len(data.get("root-часть") or [])))
         check("4 строки для человека — сказанное владельцу", True, said[0] in body)
 
+        # 4б. Удачная постановка без ключа выпуска: поле хозяину есть, а карточка — не работа.
+        # Судит настоящий читатель сети (card_status) по телу, дошедшему до удалённого.
+        before = set(sent_files(st))
+        module._report_install({"поставлено": True, "коммит": SHA, "root-часть": [],
+                                "ключ выпуска": module.NO_KEY_GAP}, "1" * 40, said[:1], 10)
+        new = [n for n in sent_files(st) if n not in before]
+        path = f"находки/{ev.COPY_NAME}/{new[0]}" if new else ""
+        body = subprocess.run(["git", "-C", str(st.remote), "show", f"main:{path}"],
+                              env=ev.GIT_ENV, capture_output=True).stdout
+        data = yaml.safe_load(re.search(r"```yaml\n(.*?)```", body.decode(), re.S)[1])
+        spec = importlib.util.spec_from_file_location("evolution_net_reader", HERE / "evolution-net.py")
+        reader = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = reader
+        spec.loader.exec_module(reader)
+        check("4б без ключа выпуска: итог «встало», поле ключа есть, рабочей карточки нет",
+              ("встало", module.NO_KEY_GAP, "беклог"),
+              (data["итог"], data.get("ключ выпуска"), reader.card_status(path, body)[0]))
+
         # 5. Постановка CLI шлёт отчёт сама, и при отказе тоже: итог «не поставлено».
         before = set(sent_files(st))
         module._перезапуститься_новой_версией = lambda argv: None

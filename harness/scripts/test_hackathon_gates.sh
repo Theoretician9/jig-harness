@@ -54,6 +54,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$(cd "${HACKATHON_PROBE_SRC:-$HERE/..}" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/lib/selftest_cases.sh"
+. "$HERE/lib/probe_stand.sh"
 
 STAND=$(mktemp -d -t proba-hackathon-gates-XXXXXX)
 DECOY=""
@@ -133,14 +134,18 @@ ran_names() {  # имена проверок из строк вывода, по 
     printf '%s\n' "$GATES_OUT" | python3 -c '
 import re, sys
 for line in sys.stdin:
-    hit = re.match(r"^  (ок|ПЛОХО|жёлтый) · (.+?)(?: — .*| \(код \d+\)| \(обкатка.*)?$", line.rstrip("\n"))
+    hit = re.match(r"^  (ок|ПЛОХО|жёлтый) · (.+?)(?: \(код \d+\))?(?: — .*| \(обкатка.*)?$", line.rstrip("\n"))
     if hit:
         print(hit.group(2))'
 }
 status_of() { printf '%s\n' "$GATES_OUT" | grep -E "^  (ок|ПЛОХО|жёлтый) · $1( |$)" | awk '{print $1}' | head -1; }
 says_no_changes() {  # строка «ок · <имя> — …» несёт «изменений нет»?
-    printf '%s\n' "$GATES_OUT" | grep -E "^  ок · $1 — " | grep -qF 'изменений нет' && echo да || echo нет
+    text_has "$GATES_OUT" -E "^  ок · $1 — .*изменений нет" && echo да || echo нет
 }
+
+echo "── 1а. разбор строк отчёта: имя без кода и хвоста ──"
+GATES_OUT=$'  ок · секреты — чисто\n  ПЛОХО · синтаксис (код 1) — scripts/x.py\n  ПЛОХО · имена файлов (код 1)\n  жёлтый · схема карты'
+case_check "ran_names: имя без «(код 1)» и без хвоста" "секреты|синтаксис|имена файлов|схема карты|" "$(ran_names | tr '\n' '|')"
 
 echo "── 2. чистое дерево: идут ровно проверки yaml, зелёные, ≤ 180 с ──"
 run_gates
@@ -181,7 +186,7 @@ case_check "код ненулевой, секреты — красная" "да-
     "$([ "$GATES_RC" != 0 ] && echo да || echo нет)-$(status_of 'секреты')"
 case_check "синтаксис — красная (битые .py и .sh)" "ПЛОХО" "$(status_of 'синтаксис')"
 case_check "синтаксис называет оба битых файла" "да" \
-    "$(printf '%s' "$GATES_OUT" | grep -qF seeded_broken.py && printf '%s' "$GATES_OUT" | grep -qF seeded_broken.sh && echo да || echo нет)"
+    "$(text_has "$GATES_OUT" -F seeded_broken.py && text_has "$GATES_OUT" -F seeded_broken.sh && echo да || echo нет)"
 case_check "имена файлов — красная (кириллица в имени кода)" "ПЛОХО" "$(status_of 'имена файлов')"
 # Итог в журнале обязан нести тех же красных, что и код выхода: «0» там прячет провал.
 case_check "итог в ворота-итог.jsonl: красных = коду выхода (> 0)" "да" \
@@ -203,7 +208,7 @@ for variant in "пустой список|checks: []" "нет ключа checks|
     before=$(wc -l < "$STAND/log/ворота-итог.jsonl" 2>/dev/null || echo 0)
     run_gates
     case_check "$label: код ≠ 0, проверок 0, слово «отказ»" "да|0|да" \
-        "$([ "$GATES_RC" != 0 ] && echo да || echo нет)|$(ran_names | grep -c .)|$(printf '%s' "$GATES_OUT" | grep -qF 'отказ' && echo да || echo нет)"
+        "$([ "$GATES_RC" != 0 ] && echo да || echo нет)|$(ran_names | grep -c .)|$(text_has "$GATES_OUT" -F 'отказ' && echo да || echo нет)"
     case_check "$label: итог «красных 0» в журнал не лёг" "да" \
         "$(tail -n +"$((before + 1))" "$STAND/log/ворота-итог.jsonl" 2>/dev/null | python3 -c '
 import json, sys
@@ -247,7 +252,9 @@ exit 0
 SH
 chmod +x "$FAKEBIN/docker"
 
-cp "$SRC/scripts/deploy.sh" "$SRC/scripts/deploy_guard.py" "$SRC/scripts/check-secrets.sh" "$COPY/"
+cp "$SRC/scripts/deploy.sh" "$SRC/scripts/check-secrets.sh" "$COPY/"
+cp "$SRC/scripts/deploy_guard.py" "$COPY/deploy_guard_real.py"
+stand_gate "$COPY/deploy_guard.py" "$COPY/deploy_guard_real.py" "$STAND/install.conf" "$STAND/harness.conf"
 cp -r "$SRC/scripts/lib" "$COPY/"
 printf 'import sys\nsys.exit(0)\n' > "$COPY/fix-claude-mem-project.py"
 # Заглушки: режим и ворота отвечают тем, что велела проба, и пишут, как их звали.
@@ -288,30 +295,14 @@ STACK_RELEASE_CMD="echo peresozdanie >> $STAND/poryadok"
 STACK_UP_CMD="echo otkat >> $STAND/poryadok"
 STACK_IMAGES="proba-api"
 DEVMAP_AUDIT_DAYS=0
+DEPLOY_NEEDS_OWNER=0
 $1
 CONF
-}
-fresh_yes() {  # свежее «да» владельца на выкат (как в test_deploy_product.sh)
-    python3 - "$STAND" <<'PY'
-import json, sys, time
-stand = sys.argv[1]
-ts = time.strftime("%Y-%m-%dT%H:%M:%S+05:00")
-with open(f"{stand}/zhurnal/confirmations.jsonl", "w", encoding="utf-8") as fh:
-    fh.write(json.dumps({"ts": ts, "text": "да", "message_id": "1", "kind": "any"},
-                        ensure_ascii=False) + "\n")
-# Голое «да» засчитывается только НОВЕЕ вопроса ворот (решение смены 04.11:
-# «да» до вопроса или в ту же секунду не считается). Метка «да» усечена до
-# секунды, поэтому вопрос кладётся минутой раньше — как в жизни, где ответ
-# владельца всегда приходит после вопроса.
-with open(f"{stand}/zhurnal/согласие.json", "w", encoding="utf-8") as fh:
-    json.dump({"ожидание": {"действие": "deploy", "ts": time.time() - 60}}, fh, ensure_ascii=False)
-PY
 }
 VYVOD=""
 RC=0
 deploy() {  # $1 — код заглушки режима, $2 — код заглушки ворот
     : > "$STAND/poryadok"; : > "$STAND/mode.log"; : > "$STAND/docker.log"
-    fresh_yes
     # Свой sha на каждый выкат: повтор живого sha кончается «уже выкачено» (§5.3 п. 2) до сборки.
     git -C "$PRODUCT" -c user.email="proba@stend" -c user.name="проба" commit -q --allow-empty -m "выкат"
     sleep 1   # тег выката именуется по секунде
@@ -326,7 +317,15 @@ deploy() {  # $1 — код заглушки режима, $2 — код заг�
     printf '%s\n' "$VYVOD" | sed 's/^/      /' | tail -3
 }
 order() { tr '\n' ' ' < "$STAND/poryadok" | sed 's/ $//'; }
-has() { printf '%s' "$VYVOD" | grep -qF -- "$1" && echo да || echo нет; }
+has() { text_has "$VYVOD" -F -- "$1" && echo да || echo нет; }
+
+echo "── 3б. согласие судят ручки стенда, а не машины ──"
+# Без --просить: ворота только отвечают, кнопку владельцу не шлют.
+consent_rc() { HARNESS_LOG_DIR="$STAND/zhurnal" AGENT_PROC_ROOT="$STAND/proc-pusto" timeout 60 python3 "$COPY/deploy_guard.py" --только-согласие > /dev/null 2>&1; echo $?; }
+conf 'DEPLOY_NEEDS_OWNER=1'
+case_check "ручка стенда «спрашивать» — без кнопки отказ" "1" "$(consent_rc)"
+conf 'DEPLOY_NEEDS_OWNER=0'
+case_check "ручка стенда «не спрашивать» — пропуск" "0" "$(consent_rc)"
 
 echo "── 4. режим включён: выкат продукта не зовёт ни hackathon.py, ни gates.sh — выкат ok ──"
 conf 'STACK_HEALTH_CMD="true"'
@@ -336,7 +335,7 @@ conf 'STACK_HEALTH_CMD="true"'
 case_check "приманка «claude … демон.md» видна суду занятости без отреза" "да" \
     "$(HARNESS_INSTALL_CONF="$STAND/install-mashina.conf" HARNESS_CONF="$STAND/harness.conf" \
        HARNESS_LOG_DIR="$STAND/zhurnal" DEPLOY_BUSY_MIN_SEC=0 \
-       python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import deploy_guard as g
+       python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import deploy_guard_real as g
 print("да" if any(f"процесс {sys.argv[2]}:" in z for z in g.долгие_процессы()) else "нет")' \
        "$COPY" "$DECOY" 2>/dev/null | tail -1)"
 deploy 0 0

@@ -37,7 +37,7 @@ from pathlib import Path
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
-import cards as карточки                            # noqa: E402
+import cards                                             # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 КАРТА = КОРЕНЬ / "dev-map.yaml"
@@ -46,7 +46,7 @@ import cards as карточки                            # noqa: E402
 
 # Границы карточки — общий разбор (scripts/lib/cards.py): своя копия
 # регулярки здесь была буквальным дублем архиваторной.
-НАЧАЛО = карточки.НАЧАЛО
+НАЧАЛО = cards.НАЧАЛО
 СТРОКА_SUMMARY = re.compile(r'^(\s*)summary:\s*"(.*)"\s*$')
 
 
@@ -343,7 +343,7 @@ def main() -> int:
 
     ПОДРОБНОСТИ.parent.mkdir(parents=True, exist_ok=True)
     ПОДРОБНОСТИ.write_text(записать_подробности(вынесено), encoding="utf-8")
-    КАРТА.write_text(новый, encoding="utf-8")
+    cards.write_map(КАРТА, новый)
     print(f"[прополка карты] вынесено карточек: {len(вынесено)}; "
           f"карта {len(текст)} → {len(новый)} знаков")
     return 0

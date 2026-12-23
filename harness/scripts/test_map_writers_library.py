@@ -8,7 +8,10 @@ scripts/lib/cards.py writes the path it RECEIVES, and alert-task.py writes
 through it: lose the lock in the library, or let the new writer write the map
 by itself, and today's gate stays silent.
 
-Three groups of cases:
+Groups of cases:
+  * the door `cards.write_map`: a reader looping next to
+    a writer never sees half a map; every real writer, found by parsing the tree,
+    turns red once its door call becomes a direct write;
   * samples: a library writing the map by argument without dev-map.lock is
     red; the same with the lock is clean; a library writing a NON-map file by
     argument stays clean (the gate on the whole tree must not redden healthy code);
@@ -28,11 +31,15 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE =Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
 
@@ -98,6 +105,189 @@ def save_report(report_path, text):
 '''
 
 
+READER = r"""
+import os, sys
+path, stop = sys.argv[1], sys.argv[2]
+print("готов", flush=True)
+reads = broken = 0
+while not os.path.exists(stop):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    reads += 1
+    broken += not data.endswith(b"# END\n")
+print(reads, broken)
+"""
+BIG_MAP = "lines:\n" + "  - id: x  # строка карты\n" * 60000 + "# END\n"
+
+
+def broken_reads(folder: Path, write, seconds: float) -> tuple[int, int]:
+    """(чтений, битых) у читателя в цикле, пока `write(карта, текст)` переписывает карту."""
+    folder.mkdir()
+    board, stop = folder / "dev-map.yaml", folder / "stop"
+    board.write_text(BIG_MAP, encoding="utf-8")
+    reader = subprocess.Popen([sys.executable, "-c", READER, str(board), str(stop)],
+                              stdout=subprocess.PIPE, text=True)
+    reader.stdout.readline()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        write(board, BIG_MAP)
+    stop.touch()
+    reads, broken = reader.communicate(timeout=60)[0].split()
+    return int(reads), int(broken)
+
+
+def door_probes(cards_lib, root: Path) -> None:
+    write_map = getattr(cards_lib, "write_map", None)
+    check("дверь записи карты есть: cards.write_map", True, callable(write_map))
+    if write_map is None:
+        return
+    reads, broken = broken_reads(root / "in-place", lambda p, t: p.write_text(t, encoding="utf-8"), 4)
+    check("контроль: при записи на месте читатель ловит битую карту", True, broken > 0)
+    print(f"        на месте: чтений {reads}, битых {broken}")
+    reads, broken = broken_reads(root / "door", write_map, 6)
+    check("читатель в цикле при пишущем через дверь: битых чтений 0", (True, 0), (reads > 20, broken))
+    print(f"        через дверь: чтений {reads}, битых {broken}")
+
+    folder = root / "attrs"
+    folder.mkdir()
+    board, link = folder / "dev-map.yaml", folder / "link.yaml"
+    board.write_text("a: 1\n", encoding="utf-8")
+    board.chmod(0o640)
+    link.symlink_to(board)
+    owner = (board.stat().st_uid, board.stat().st_gid)
+    write_map(link, "a: 2\n")
+    after = board.stat()
+    check("права, владелец и ссылка прежние, текст новый", (0o640, owner, True, "a: 2\n"),
+          (stat.S_IMODE(after.st_mode), (after.st_uid, after.st_gid), link.is_symlink(),
+           board.read_text(encoding="utf-8")))
+
+    def failing_replace(*_):
+        raise OSError("стенд")
+
+    try:
+        write_map(board, " \n")
+        empty = "записан"
+    except SystemExit:
+        empty = "отказ"
+    check("БОЛЬНОЙ: пустой текст из python — отказ, карта прежняя", ("отказ", "a: 2\n"),
+          (empty, board.read_text(encoding="utf-8")))
+
+    real_replace, os.replace = os.replace, failing_replace
+    try:
+        write_map(board, "a: 3\n")
+        failed = False
+    except OSError:
+        failed = True
+    finally:
+        os.replace = real_replace
+    check("сбой записи: ошибка наружу, карта прежняя, временных файлов нет",
+          (True, "a: 2\n", ["dev-map.yaml", "link.yaml"]),
+          (failed, board.read_text(encoding="utf-8"), sorted(os.listdir(folder))))
+
+    command = [sys.executable, str(CARDS), "--записать-карту", str(board)]
+    done = subprocess.run(command, input="a: 4\n", capture_output=True, text=True)
+    check("команда для bash пишет stdin", (0, "a: 4\n"),
+          (done.returncode, board.read_text(encoding="utf-8")))
+    done = subprocess.run(command, input="", capture_output=True, text=True)
+    check("БОЛЬНОЙ: пустой stdin (упавший git show) — отказ, карта прежняя", (1, "a: 4\n"),
+          (done.returncode, board.read_text(encoding="utf-8")))
+
+
+PY_DOOR = re.compile(r"\b\w+\.write_map\(([\w.]+), (.+)\)$", re.M)
+SH_DOOR = re.compile(r'python3 "(?:[^"]*/lib/cards\.py|\$CARDS)" --записать-карту ("[^"]*/dev-map\.yaml"|"\$DEVMAP")( < )?')
+
+
+def bypassing_door(text: str) -> list[str]:
+    """Копии текста писателя: в каждой один зов двери карты стал прямой записью."""
+    # Архив карты пишется той же дверью, но он не карта — гейт его не судит.
+    out = [text[:m.start()] + f"{m[1]}.write_text({m[2]})" + text[m.end():]
+           for m in PY_DOOR.finditer(text) if "архив" not in m[1]]
+    return out + [text[:m.start()] + (f"cp /dev/stdin {m[1]} < " if m[2] else f"cat > {m[1]}")
+                  + text[m.end():] for m in SH_DOOR.finditer(text)]
+
+
+GATE_SAMPLES = (
+    ("БОЛЬНОЙ: лок взят, запись на месте", HEALTHY_LIBRARY, "scripts/lib/s.py", 1),
+    ("БОЛЬНОЙ: своя замена мимо двери", SICK_LIBRARY_REPLACE, "scripts/lib/s.py", 1),
+    ("БОЛЬНОЙ: open(карта, 'w')", SICK_LIBRARY_OPEN, "scripts/lib/s.py", 1),
+    ("отчёт рядом с картой — здоров", REPORT_LIBRARY, "scripts/lib/s.py", 0),
+    ("БОЛЬНОЙ: карта приходит в функцию доводом с чужим именем",
+     'from pathlib import Path\nM = Path("x") / "dev-map.yaml"\n'
+     'def put(where, t):\n    where.write_text(t)\nput(M, "")\n', "scripts/s.py", 1),
+    ("карта стенда во временном каталоге — здорова",
+     'import tempfile\nfrom pathlib import Path\ndef f():\n'
+     '    with tempfile.TemporaryDirectory() as d:\n'
+     '        карта = Path(d) / "dev-map.yaml"\n        карта.write_text("")\n', "scripts/s.py", 0),
+    ("БОЛЬНОЙ: оболочка, cp поверх карты",
+     'DEVMAP="$PROJECT_DIR/dev-map.yaml"\ncp -p "$OLD" "$DEVMAP"\n', "scripts/s.sh", 1),
+    ("БОЛЬНОЙ: оболочка, sed -i по прямому пути",
+     'sed -i s/a/b/ "$PROJECT_DIR/dev-map.yaml"\n', "scripts/s.sh", 1),
+    ("оболочка, копия карты наружу — здорова",
+     'DEVMAP="$PROJECT_DIR/dev-map.yaml"\ncp -p "$DEVMAP" "$OLD"\n', "scripts/s.sh", 0),
+    ("БОЛЬНОЙ: python внутри bash пишет карту из sys.argv",
+     'DEVMAP="$PROJECT_DIR/dev-map.yaml"\npython3 - "$DEVMAP" x <<\'PY\'\nimport sys\n'
+     'path, x = sys.argv[1], sys.argv[2]\nopen(path, "w").write(x)\nPY\n', "scripts/s.sh", 1),
+)
+
+
+# Карта приходит писателю доводом командной строки, а называет её только bash рядом.
+FLAG_SCRIPT = ('import sys\nfrom pathlib import Path\n'
+               'def arg(name):\n    return sys.argv[sys.argv.index(name) + 1]\n'
+               'def main():\n    out, old = Path(arg("--после")), Path(arg("--до"))\n    out.write_text("")\nmain()\n')
+ARGPARSE_SCRIPT = ('import argparse\nap = argparse.ArgumentParser()\nap.add_argument("--out-file")\n'
+                   'args = ap.parse_args()\nopen(args.out_file, "w").write("")\n')
+
+
+def argument_probes(gate) -> None:
+    caller = 'DEVMAP="$PROJECT_DIR/dev-map.yaml"\nX=$(python3 "$S/flag.py" --до "$OLD" \\\n  --после "$DEVMAP" --n 1)\n' \
+             'python3 "$S/argp.py" --out-file "$DEVMAP"\npython3 "$S/read.py" --до "$DEVMAP"\n'
+    passed = gate.passed_maps([caller])
+    for name, script, text, want in (
+            ("БОЛЬНОЙ: bash отдаёт карту доводом --после, python пишет её", "flag.py", FLAG_SCRIPT, 1),
+            ("БОЛЬНОЙ: то же через argparse", "argp.py", ARGPARSE_SCRIPT, 1),
+            ("карту отдают доводом --до, а пишут в --после — здоров", "read.py", FLAG_SCRIPT, 0)):
+        check(name, want, len(gate.direct_writes(text, f"scripts/{script}", passed.get(script, frozenset()))))
+
+
+def gate_probes(gate, root: Path) -> None:
+    direct = getattr(gate, "direct_writes", None)
+    check("гейт судит прямую запись карты: direct_writes", True, callable(direct))
+    if direct is None:
+        return
+    for name, text, path, want in GATE_SAMPLES:
+        check(name, want, len(direct(text, path)))
+
+    argument_probes(gate)
+    passed = gate.passed_maps(p.read_text(encoding="utf-8", errors="replace")
+                              for p in (HERE.parent / "harness").rglob("*.sh"))
+    writers = 0
+    for path in sorted(p for folder in ("scripts", "harness") for p in (HERE.parent / folder).rglob("*")
+                       if p.suffix in (".py", ".sh") and not p.name.startswith("test_")
+                       and p.name != "check-map-writers.py"):      # зов двери там — образец в строке
+        text = path.read_text(encoding="utf-8", errors="replace")
+        copies = bypassing_door(text)
+        if not copies:
+            continue
+        writers += 1
+        rel = path.relative_to(HERE.parent).as_posix()
+        known = passed.get(path.name, frozenset())
+        clean = len(direct(text, rel, known))
+        check(f"{rel}: дверь → прямая запись, копий {len(copies)}: каждая красна",
+              [True] * len(copies), [len(direct(c, rel, known)) > clean for c in copies])
+    check("писатели найдены разбором дерева", True, writers >= 10)
+
+    tree = root / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    shutil.copy(SUBJECT, tree / "scripts" / "check-map-writers.py")
+    (tree / "scripts" / "sick.sh").write_text(
+        'DEVMAP="$PROJECT_DIR/dev-map.yaml"\nexec 9>"$L/dev-map.lock"\ncat x > "$DEVMAP"\n',
+        encoding="utf-8")
+    done = subprocess.run([sys.executable, str(tree / "scripts" / "check-map-writers.py")],
+                          capture_output=True, text=True, timeout=120)
+    check("БОЛЬНОЙ: прямая запись под локом — код 1, названы файл и дверь", (1, True, True),
+          (done.returncode, "scripts/sick.sh" in done.stdout, "write_map" in done.stdout))
+
+
 def load(path: Path):
     spec = importlib.util.spec_from_file_location("map_writers_under_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -147,9 +337,15 @@ def main() -> int:
     check("БОЛЬНОЙ: alert-task.py пишет карту сам, мимо общего писателя — красный", True,
           findings(gate, mutated, "scripts/alert-task.py") >= 1)
 
+    with tempfile.TemporaryDirectory(prefix="map-door-") as tmp:
+        print("── дверь записи карты ──")
+        door_probes(load(CARDS), Path(tmp))
+        print("── гейт: запись мимо двери ──")
+        gate_probes(gate, Path(tmp))
+
     print("── живое дерево и самотест гейта ──")
     done = subprocess.run([sys.executable, str(SUBJECT)], capture_output=True, text=True,
-                          cwd=str(HERE.parent), timeout=120)
+                          cwd=str(HERE.parent), timeout=600)
     check("гейт по живому дереву: код 0, «чисто»", (0, True),
           (done.returncode, "чисто" in done.stdout))
     done = subprocess.run([sys.executable, str(SUBJECT), "--selftest"], capture_output=True,

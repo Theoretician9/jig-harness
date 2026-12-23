@@ -401,6 +401,8 @@ scenario_memory-commit() {
     local s="$1" p="$1/tree"
     cp "$HERE/board.py" "$HERE/pause.py" "$HERE/git-commit-locked.sh" "$p/scripts/"
     mkdir -p "$p/память"
+    # Настройки git учётки (шаблон хуков, подпись) стенд не касаются.
+    local -x GIT_CONFIG_GLOBAL=/dev/null
     git -C "$p" init -q
     git -C "$p" config user.email "proba@stend"; git -C "$p" config user.name "проба"
     printf 'начало\n' > "$p/README.md"; printf 'первая редакция\n' > "$p/память/запись.md"

@@ -31,6 +31,7 @@ konf_zagruzit
 
 PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}"
 OTCHET_DIR="$PROJECT_DIR/docs/приёмка"
+CARDS="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/cards.py"
 
 # shellcheck disable=SC2034,SC1091
 SAY_TAG=acceptance-watch
@@ -387,8 +388,10 @@ if [ "$REZHIM" = "--применить" ]; then
             printf '%s\n' "$KARTA_VYVOD"
             KARTA_HVOST=$(printf '%s\n' "$KARTA_VYVOD" | tail -8)
             if [ "$KARTA_DO_RC" -eq 0 ]; then
-                [ -f "$KOPII/dev-map.yaml" ] && cp -p "$KOPII/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"
-                [ -f "$KOPII/dev-map-archive.yaml" ] && cp -p "$KOPII/dev-map-archive.yaml" "$PROJECT_DIR/docs/dev-map-archive.yaml"
+                [ -f "$KOPII/dev-map.yaml" ] \
+                    && python3 "$CARDS" --записать-карту "$PROJECT_DIR/dev-map.yaml" < "$KOPII/dev-map.yaml"
+                [ -f "$KOPII/dev-map-archive.yaml" ] \
+                    && python3 "$CARDS" --записать-карту "$PROJECT_DIR/docs/dev-map-archive.yaml" < "$KOPII/dev-map-archive.yaml"
                 say "перенос откачен: карта и архив возвращены из копий"
                 TEKST="Приёмка убрала закрытые задачи в архив, и карта перестала проходить проверку — перенос откачен, карта и архив как были. Работа остановлена — нужен разбор. Причина:
 $KARTA_HVOST"

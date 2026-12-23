@@ -2699,7 +2699,7 @@
     - 's@^    timers = \[f"harness-{i}.timer" for i in process_library.checks_ids()\] + \["harness-sentinel.timer"\]$@    gaps.append("нет каталога аккаунтов")\n&@'
     - 's@^        довезти = root_part_command(каталог) if пробелы else None$@&\n        сказать(f"Часть установки, которую ставит только root, не доехала: {пробелы}, довезёт дверь root-apply.")@'
     - 's@^            if итог.get("довезти"):$@            if False:@'
-    - 's@"root-часть": пробелы + пробелы_ключа,@"root-часть": пробелы,@'
+    - 's@"root-часть": пробелы, "ключ выпуска": пробел_ключа,@"root-часть": пробелы + [пробел_ключа],@'
     - 's@if not _ворота_в_журнал(журнал, предел_ворот(), только):@if not _ворота_в_журнал(журнал, 1800, только):@'
     - 's@^        except OSError as беда:$@        except ValueError as беда:@'
     - 's/            if строка.strip() and not ЗЕЛЁНАЯ_СТРОКА.match(строка.strip()):/            if строка.strip():/'
@@ -2766,7 +2766,7 @@
     - 'R1 root-часть: каталог аккаунтов снова судится пробелом root-части'
     - 'R3 root-часть не доехала, а владельцу о ней сказано (root-apply)'
     - 'R5 root-часть: --поставить не печатает команду установщика'
-    - 'R4 ключа выпуска нет, а в отчёте установки хозяину пробела нет'
+    - 'R4 ключа выпуска нет — пробел снова в root-части, итог отчёта «частично»'
     - 'V3 предел ворот обновления снова зашит, ключ UPDATE_GATES_TIMEOUT_SEC не действует'
     - 'V2 беда записи версии роняет постановку, владелец не извещён'
     - 'зелёные строки пробы («ок ·») идут в причину красной (копии сети 15.11)'
@@ -4104,9 +4104,9 @@
     - 's@    COMMIT_PATHS+=("$ARCHIVE")@    :@'
     - 's@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" \&\& GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" add -u || rc=1@'
     - 's@for id in до if до\[id\] != после.get(id)@for id in до if id in после and до[id] != после[id]@'
-    - 's@^        cp -p "$MAP_BEFORE" "$DEVMAP"$@        :@'
+    - 's@^        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"$@        :@'
     - 's@^cp -p "$DEVMAP" "$MAP_BEFORE"$@:@'
-    - 's@^        cp -p "$MAP_BEFORE" "$DEVMAP"$@        git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"@'
+    - 's@^        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"$@        git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"@'
     # 17.11: законная смена снова одна plan→test — plan→wip с SHA отвергается
     - 's@после.get(id) in ("wip", "test")@после.get(id) == "test"@'
     # 17.11: промт снова зовёт менять статус без границы сторожа
@@ -6653,21 +6653,25 @@
     доказательство: python3 scripts/test_map_writers_library.py
     подмена: HARNESS_MAP_WRITERS
     мутация:
-    - 's@        or пишет_карту_по_аргументу(текст, путь)@        or []@'
-    - "s@    if os.path.basename(путь).startswith('test_'):@    if True:@"
-    - 's@(?:стенд|stand|tmp)@(?:НИКОГДА)@'
-    - "s@ПРИЁМНИК_КАРТЫ + r'\\\\.write_text\\\\(@ПРИЁМНИК_КАРТЫ + r'\\\\.NEVER_write\\\\(@"
-    - "s@,\\\\s\\*' + ПРИЁМНИК_КАРТЫ + r'\\\\s\\*\\\\)'@,NEVER' + ПРИЁМНИК_КАРТЫ + r'\\\\s*\\\\)'@"
-    - "s@open\\\\(\\\\s\\*' + ПРИЁМНИК_КАРТЫ@open\\\\(NEVER' + ПРИЁМНИК_КАРТЫ@"
-    - 's@    if ОБЩИЙ_ЛОК.search(текст):@    if False:@'
+    - 's@direct_writes(текст, путь, passed) or door_calls(текст, путь)@door_calls(текст, путь)@'
+    - "s@    if os.path.basename(путь).startswith('test_'):@    if False:@"
+    - 's@ in TEMP_SOURCES@ in ()@'
+    - "s@if name in ('write_text', 'write_bytes'):@if name == 'NEVER':@"
+    - 's@^REPLACERS = .*@REPLACERS = set()@'
+    - "s@if name == 'open':@if name == 'NEVER':@"
+    - 's@    if any(знак in текст for знак in ОБЩИЙ_ЛОК):@    if False:@'
+    - 's@self.argv_maps = set(argv_maps)@self.argv_maps = set()@'
+    - 's@^    if мимо_двери or без_лока:$@    if без_лока:@'
     мутация_случай:
     - 'БОЛЬНОЙ: библиотека пишет карту по аргументу write_text без лока'
     - 'гейт по живому дереву: код 0 (пробы test_* пишут свой стенд)'
-    - 'гейт по живому дереву: код 0 (приёмник стенда — не карта)'
+    - 'карта стенда во временном каталоге — здорова'
     - 'БОЛЬНОЙ: библиотека пишет карту по аргументу write_text без лока'
     - 'БОЛЬНОЙ: та же через os.replace без лока'
     - 'БОЛЬНОЙ: та же через open(…, "w") без лока'
     - 'та же библиотека с общим dev-map.lock — здорова'
+    - 'БОЛЬНОЙ: python внутри bash пишет карту из sys.argv'
+    - 'БОЛЬНОЙ: прямая запись под локом — код 1, названы файл и дверь'
   scripts/test_sentinel_drain.py:
     # sentinel.sh: донос отложенных тревог (п.9, Р-1). Проба находит sentinel
     # рядом с собой; ключ в scripts/ везёт в копию корень scripts/ (config.sh).
@@ -8670,13 +8674,13 @@
     доказательство: python3 scripts/test_hackathon.py
     подмена: из-копии
     мутация:
-    - 's/^        if debt_id(task_id) not in cards.task_ids(yaml.safe_load(new_text) or {}):$/        if True:/'
+    - 's/^        if debt_id(task_id) not in cards.task_ids(cards.parse_map(new_text)):$/        if True:/'
     - 's/^            return card.get("status") not in cards.CLOSED_STATUSES$/            return True/'
     - 's/^    with cards.map_lock(cards.lock_path()):$/    if True:/'
     - 's/^    return 0 if len(wip) == 1 and is_hackathon(wip\[0\]) else 1$/    return 0/'
     - 's/^        elif card.get("status") in cards.CLOSED_STATUSES and debt_open(card_list, task_id):$/        elif False:/'
     - 's/^        raise RuntimeError(f"список запретов хакатона пуст или негоден/        return []  # (f"список запретов хакатона пуст или негоден/'
-    - 's/^        _write_atomic(path, new_text)$/        path.write_text(new_text, encoding="utf-8")/'
+    - 's/^        cards.write_map(path, new_text)$/        path.write_text(new_text, encoding="utf-8")/'
     - 's/^    return sorted(seen)$/    return []/'
     - 's/^            names += \[alias.name.split(".")\[0\] + ".py" for alias in node.names\]$/            pass/'
     - 's/            if path in judge or pipeline._под_путями(path, guard)/            if pipeline._под_путями(path, guard)/'
@@ -13652,11 +13656,17 @@
     - 's@^                ид -= _id_карточек(заготовка)$@                pass@'
     - 's@ + r")(?!\[\\w-\])")$@ + r")")@'
     - 's@^        raise ОтказКарты(f"карта проекта не прочитана ({отказ})") from отказ$@        return set()@'
+    - 's@ and л\.strip() not in подменяемые\]$@]@'
+    - 's@^    находки = найти_карточки_в_дереве(корень, карточки, файлы) if карточки else \[\]$@    находки = []@'
+    - 's@^    except (OSError, ValueError, yaml\.YAMLError):$@    except ZeroDivisionError:@'
     мутация_случай:
     - 'id карты в данных — отказ, код 1'
     - 'чистая сборка (только id заготовки карты) — код 0'
     - 'длиннее id карты (нет в карте) — не находка, код 0'
     - 'карты проекта нет — код 2 (судить нечем)'
+    - '--файлы: id в файле, что сборка подменяет заготовкой, — не след, код 0'
+    - '--файлы: id в соседнем файле — отказ, назван только сосед'
+    - '--файлы: public-build.yaml битый — судится всё, код 1'
   # Замок сборки: имена копий сети (серверы/*.md каталога EVOLUTION_DIR) — след, судятся целым словом.
   scripts/test_public_clean_copy_names.py:
     механизм: scripts/check-public-clean.py
@@ -13920,11 +13930,15 @@
     - 's@^        return "выпуск не принят: паспорт машины не читается"$@        подписанты = None@'
     - 's@^    if ответ\["есть новое"\]:$@    _спросить_владельца(NO_KEY_GAP)\n&@'
     - 's@^    if беда_подписи == KEY_TERM_OVER:$@    if False:@'
+    - 's@RELEASE_TRANSITION_DAYS \* 86400, RELEASE_TRANSITION_FLOOR)$@RELEASE_TRANSITION_DAYS * 86400, 0)@'
+    - 's@^    return time.time() < max(начало + .*$@    return True@'
     мутация_случай:
     - 'неподписанный выпуск — обновлятор из пакета не запускается'
     - 'паспорт не читается — отказ, не переходный режим'
     - 'сверка без ключа: владельцу ничего, в выводе о ключе ни слова'
     - 'срок без ключа истёк: владельцу ничего, отказ — в отчёте хозяину'
+    - 'без ключа, метка 18.12, в настройках 14: 02.01.2027 и 31.01.2027 — ставит'
+    - 'без ключа, метка 18.12: 01.02.2027 — отказ'
   # Откат возвращает живой harness.conf (находка копии сети 20.11.2026).
   scripts/test_update_rollback_conf.py:
     механизм: scripts/update.py
@@ -15564,7 +15578,7 @@
     - 's@appended, keys, _ = install_new.дополнить_из_образца(text, brought)@appended, keys, _ = brought, list(new), []@'
     - 's@            return commit_map_locked(ctx, branch, dirty)@            return None@'
     - 's@with cards.map_lock(cards.lock_path(), ctx.map_lock_wait):@if True:@'
-    - 's@            yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))@            pass@'
+    - 's@            cards.parse_map((ctx.project / path).read_text(encoding="utf-8"))@            pass@'
     - 's@report.fields\["мешают"\] = stop.files@pass@'
     - 's@        git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")@        pass@'
     - 's@^            refusal = commit_dirty_map(ctx, pack\[0\].branch)$@            refusal = None@'
@@ -19518,6 +19532,21 @@
     - '(тень-ждать-потолок) строка превышения на каждом опросе за потолком'
     - '(тень-ждать-потолок) превышение без тревоги'
     - '(тень-ждать-потеря) молчание опроса за потолком не обрывает'
+  # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
+  scripts/test_remote_run_fallback.py:
+    механизм: scripts/remote-run.py
+    доказательство: python3 scripts/test_remote_run_fallback.py
+    подмена: HARNESS_REMOTE_RUN
+    мутация:
+    - 's@^START_ATTEMPTS = 3$@START_ATTEMPTS = 1@'
+    - 's@^            if state in ("идёт", "готов"):$@            if False:@'
+    - 's@^                if done.returncode != JOB_CRASHED and not (.*$@                if False:@'
+    - 's@^    if not link_lost:$@    if True:@'
+    мутация_случай:
+    - '(е) код 1 runner-job, затем постановка прошла — первая неудача уводит прогон сюда'
+    - '(ж) обрыв после постановки — поставленный прогон не узнан'
+    - '(з) код 2 — отказ по существу повторён'
+    - '(и) ssh 255 каждый раз — идут/<id> снят, сирота не найдётся'
   # Вид «типовая» клиента runner: выжимка копий (И-3), ссылки сборки, задание «пробы», код судьи — код клиента.
   scripts/test_remote_run_typical.py:
     механизм: scripts/remote-run.py
@@ -20597,6 +20626,17 @@
     - 'х6 modules.yaml не разобрать → проход со строкой сбоя, не трасса'
   # Пачка очереди — только ветки с непересекающимися файлами (П3): пересекающаяся ждёт следующую
   # пачку, собранные документы и карта не в счёт.
+  # Слияние основного дерева — писатель карты: лок карты и занятый лок на быстрой дорожке (22.12).
+  scripts/test_merge_queue.py#map-lock-on-merge:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_t7_merge_waits_map_writer,case_t8_fast_lane_map_lock_busy python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^        with map_lock:$@        if True:@'
+    - 's@^                    if map_busy:$@                    if False:@'
+    мутация_случай:
+    - 'т7: карта грязна — слияния нет, новый круг'
+    - 'т8: заявка вернулась с причиной «лок-карты», остальным путь открыт'
   scripts/test_merge_queue.py#pack-disjoint:
     механизм: scripts/merge-queue.py
     доказательство: env MQ_CASES=case_pack_disjoint_files python3 scripts/test_merge_queue.py

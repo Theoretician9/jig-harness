@@ -27,7 +27,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -401,30 +400,22 @@ def _card_text(card):
             f"        title: {quote(card['title'])}\n", f"        summary: {quote(card['summary'])}\n"]
 
 
-def _write_atomic(path, text):
-    """Карта — главные данные: пишем рядом и подменяем, оборванная запись её не режет."""
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    tmp.write_text(text, encoding="utf-8")
-    shutil.copymode(path, tmp)
-    os.replace(tmp, path)
-
-
 def cmd_enable_task(task_id, map_path):
     today = dt.date.today().isoformat()
     with cards.map_lock(cards.lock_path()):
         path = Path(map_path)
         text = path.read_text(encoding="utf-8")
-        owners = [line for line, task in _tasks(yaml.safe_load(text) or {}) if task.get("id") == task_id]
+        owners = [line for line, task in _tasks(cards.parse_map(text)) if task.get("id") == task_id]
         found = cards.блок(text, task_id)
         if not owners or found is None:
             print(f"[хакатон] отказ: в карте {map_path} нет задачи {task_id}", file=sys.stderr)
             return 2
         block, start, end = found
         new_text = text[:start] + _set_level(block, today) + text[end:]
-        if debt_id(task_id) not in cards.task_ids(yaml.safe_load(new_text) or {}):
+        if debt_id(task_id) not in cards.task_ids(cards.parse_map(new_text)):
             new_text = cards.insert_cards(new_text, owners[0],
                                           [_card_text(make_debt_card(task_id, today))])
-        _write_atomic(path, new_text)
+        cards.write_map(path, new_text)
     print(f"[хакатон] {task_id}: уровень «{LEVEL}», долг {debt_id(task_id)}")
     return 0
 

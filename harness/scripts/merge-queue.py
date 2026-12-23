@@ -1664,10 +1664,24 @@ def diverged_report(diverged: list) -> str:
     return "\n".join(lines)
 
 
+def merge_under_map_lock(ctx: Context, branch: str) -> subprocess.CompletedProcess:
+    """git merge меняет карту основного дерева, значит он её писатель: мимо лока карты другой
+    писатель, прочитавший её до слияния, клал поверх старый снимок (22.12, карточка исчезла).
+    Чистоту карты под локом сверяет сам git: грязную он не тронет («would be overwritten»)."""
+    map_lock = cards.map_lock(cards.lock_path(), ctx.map_lock_wait)
+    try:
+        with map_lock:
+            return git(ctx.project, "merge", "--ff-only", branch)
+    except cards.LockBusy:
+        say(f"слияние отложено: лок карты занят дольше {ctx.map_lock_wait:g} с")
+        raise
+
+
 def fast_forward(ctx: Context, branch: str) -> bool:
-    """True — слито; False — master ушёл (круг заново). Занятый index.lock — повторы."""
+    """True — слито; False — master ушёл (круг заново). Занятый index.lock — повторы.
+    Лок карты к commit_dirty_map уже отпущен: он берёт тот же лок сам."""
     for attempt in range(LOCK_RETRY_TIMES + 1):
-        proc = git(ctx.project, "merge", "--ff-only", branch)
+        proc = merge_under_map_lock(ctx, branch)
         text = proc.stdout + proc.stderr
         if proc.returncode == 0:
             return True
@@ -1772,7 +1786,7 @@ def commit_map_locked(ctx: Context, branch: str, files: list[str]) -> str | None
         if refusal:
             return refusal
         try:
-            yaml.safe_load((ctx.project / path).read_text(encoding="utf-8"))
+            cards.parse_map((ctx.project / path).read_text(encoding="utf-8"))
         except yaml.YAMLError as error:
             return f"{path} невалидна (yaml.safe_load), не коммичу: {error}"
     return commit_main_files(ctx, branch, files, "карта", (
@@ -1804,20 +1818,20 @@ def onto_head(project: Path, path: str) -> str | None:
     base = writer_base(project, path)
     if base is None:
         return None
-    target = project / path
+    map_file = project / path
     with tempfile.TemporaryDirectory(prefix="mq-map-merge-") as tmp:
         ours, old = Path(tmp) / "head", Path(tmp) / "base"
         ours.write_bytes(blob(project, "HEAD", path) or b"")
         old.write_bytes(blob(project, base, path) or b"")
         merged = git(project, "merge-file", "-p", "-L", "HEAD", "-L", "база", "-L", "писатель",
-                     str(ours), str(old), str(target), binary=True)
+                     str(ours), str(old), str(map_file), binary=True)
     if merged.returncode < 0 or merged.returncode > 127:
         return f"{path}: слияние с HEAD не удалось (git merge-file, код {merged.returncode})"
     if merged.returncode:
         disputed = conflict_cards(merged.stdout.decode("utf-8", "replace"))
         return (f"карта не закоммичена: {path} писателя спорит с HEAD в карточках "
                 f"{', '.join(disputed) or '?'} (база {base[:12]}) — откатила бы master")
-    write_atomic(target, merged.stdout, False)
+    cards.write_map(map_file, merged.stdout)
     say(f"{path}: разница писателей от {base[:12]} положена поверх HEAD")
     return None
 
@@ -3486,7 +3500,10 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
         entry.report.fields["путь"] = "хакатон"
         retries, judged = 0, None
         while True:
-            refusal = commit_dirty_map(ctx, entry.branch)
+            try:
+                refusal = commit_dirty_map(ctx, entry.branch)
+            except cards.LockBusy:
+                refusal = None              # мешает ли грязная карта, решит слияние
             if refusal:
                 say(refusal)
             base = rev(ctx.project, "master")
@@ -3497,12 +3514,14 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
                 judge_direct(ctx, entry, base, gated)
                 judged = judged if gated else entry.tip     # сдвиги копятся от судимой вершины
             info["прогонов"] += 1
-            code = entry.stop.code if entry.fate == "dropped" else None
+            code, map_busy = entry.stop.code if entry.fate == "dropped" else None, False
             if code is None:
                 try:
                     merged = fast_forward(ctx, entry.tip)
                 except Stop as refused:
                     code, merged = reject_green(entry, refused), False
+                except cards.LockBusy:
+                    merged, map_busy = False, True
                 if merged:
                     code = None
                 elif code is None:
@@ -3510,6 +3529,8 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
                     if retries < ctx.retries:
                         retries += 1
                         continue
+                    if map_busy:
+                        raise MapLockBusy()
                     code = 6
             entry.report.fields["повторов"] = retries
             finish(ctx, entry, deliver_merged(ctx, entry, entry.report.fields["пакет_судили"])
@@ -3599,6 +3620,11 @@ def fast_lane_safely(ctx: Context, pack: list, rest: list) -> bool:
     mark_pack(ctx, pack)
     try:
         fast_lane(ctx, pack, info)
+    except MapLockBusy:
+        say("лок карты занят и на последнем повторе: быстрые заявки вернулись в очередь")
+        for entry in pack:
+            if not entry.done:
+                send_back(ctx, entry, info, "лок-карты")
     except ReleaseWaits:
         say("выпуск ждёт замок: быстрый путь прекращён, заявки вернулись в очередь")
         for entry in pack + rest:

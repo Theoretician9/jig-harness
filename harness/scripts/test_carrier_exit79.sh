@@ -143,7 +143,7 @@ judge() {  # $1 = стенд, $2 = имя демона в вызове обёр�
         "$(grep -qx -- "$name" "$d/calls" && echo да || echo нет)"
     text=$(cat "$d/run.out"; find "$d/log" -type f -exec cat {} + 2>/dev/null)
     case_check "$who: в журнале демона «личность не собрана»" да \
-        "$(printf '%s\n' "$text" | grep -q 'личность не собрана' && echo да || echo нет)"
+        "$(text_has "$text" 'личность не собрана' && echo да || echo нет)"
     case_check "$who: в журнале нет «провал…», «не удалась», «упал», «ДОСТУП НЕ РАБОТАЕТ»" "" \
         "$(printf '%s\n' "$text" | grep -E -- "$BAD_LOG" | head -3 | tr '\n' ' ')"
     case_check "$who: владельцу и на доску — ни тревоги (--key), ни провала, ни кода 79" "" \

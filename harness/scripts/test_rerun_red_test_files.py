@@ -101,7 +101,7 @@ def seed_modes(seed: Path) -> tuple[int, str, list[str]]:
     """Семя в своём репозитории с правкой фронта; (код, вывод, строки «прогон режим»)."""
     tmp = Path(tempfile.mkdtemp(prefix="rerun-red-"))
     repo, fakebin = tmp / "repo", tmp / "bin"
-    for folder in (repo / "scripts", repo / "frontend", fakebin):
+    for folder in (repo / "scripts", repo / "frontend", fakebin, tmp / "log"):
         folder.mkdir(parents=True)
     (repo / "scripts/check-context-hygiene.py").write_text("", encoding="utf-8")
     (repo / "scripts/rerun-red-test-files.py").symlink_to(WRAPPER)

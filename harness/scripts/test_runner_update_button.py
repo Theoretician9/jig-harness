@@ -46,6 +46,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 TREE = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import events  # noqa: E402
 import owner_word  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 from stand import git_with  # noqa: E402
@@ -209,6 +210,17 @@ def case_ask(check, commit: str, repo: Path) -> None:
           (repr((KIND, "")), True), (parse(None), "предмет считает код" in parse("f" * 64)))
 
 
+def outcomes(log: Path) -> list[str]:
+    """Исходы строк журнала глазами lib/events.py; непринятая строка — «битая»."""
+    found = []
+    for line in (log / "runner-update.jsonl").read_text(encoding="utf-8").splitlines():
+        try:
+            found.append(events.adapt_row("runner-update", {}, json.loads(line)).outcome)
+        except (ValueError, KeyError):
+            found.append("битая")
+    return found
+
+
 def case_executor(check, root: Path, repo: Path, anchor: str, commit: str) -> None:
     """(3, 4) исполнитель обновления: суд кнопки, ключ панели, ровно tar на stdin, погашение."""
     mod, why = load("runner_update", "HARNESS_RUNNER_UPDATE", SCRIPTS / "runner-update.py")
@@ -275,12 +287,14 @@ def case_executor(check, root: Path, repo: Path, anchor: str, commit: str) -> No
     check(names[6], True, sent.exists() and sent.read_bytes() == want)
     check(names[7], True, (log / "runner-update.jsonl").is_file()
           and anchor in (log / "runner-update.jsonl").read_text(encoding="utf-8"))
+    check("(3д) строки журнала читает общая читалка событий: исход ok", ["ok", "ok"], outcomes(log))
     check(names[8], 0, calls_after(log)[1])
 
     log = root / "log-f"
     press(log, KIND, commit, OWNER, "f" * 22)
     (bin_dir / "ssh-fails").touch()
     check(names[9], ("сбой", 1), calls_after(log))
+    check("(3ж) сбой в журнале — исход error", ["ok", "error"], outcomes(log))
     # Пауза между повторами снята: судится только потолок попыток на одно «Да».
     mod.RETRY_AFTER_FAILURE_SEC = 0
     tries = [calls_after(log) for _ in range(3)]

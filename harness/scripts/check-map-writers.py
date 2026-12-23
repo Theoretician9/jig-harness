@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Гейт: кто пишет карту разработки — берёт ОБЩИЙ лок карты.
+"""Гейт: кто пишет карту разработки — берёт ОБЩИЙ лок карты и пишет одной дверью.
 
 Откуда взят. Замер 12.09.2026 (ревью спеки ежемесячной ревизии, I-10):
 `dev-map.yaml` пишут пять сторон — живой агент, `devmap-selfheal`, приёмка,
@@ -9,14 +9,21 @@
 и замена стёрла её целиком. `devmap-selfheal` брал СВОЙ лок, то есть защищался
 только от второго себя, а карту коммитил такой, какой застанет.
 
-Что ловим. Скрипт, который пишет в `dev-map.yaml` (перенаправление, mkstemp с
-последующим rename, `Edit`-правка агентом), но не берёт `dev-map.lock`.
+Что ловим. Две беды, каждая сама по себе:
+  * скрипт пишет в `dev-map.yaml` (сам или дверью), но не берёт `dev-map.lock`;
+  * скрипт пишет карту мимо двери `cards.write_map` (`cards.py --записать-карту` в bash):
+    читатели лок не берут и видят половину файла, записанного на месте
+    (ScannerError в live-map.log, 21.12.2026).
+Писателей называет разбор кода (ast у python, в том числе внутри bash), а не список.
+Правка карты инструментом агента (`Edit`) и самим git отсюда не видна.
 
 Чего НЕ ловим: чтение карты (гейты, приборы, дашборд) — читателям лок не нужен,
 их десятки, и требовать лок от них значило бы красить здоровый код.
 
 Прогон: python3 scripts/check-map-writers.py [--selftest]
 """
+import ast
+import functools
 import io
 import os
 import re
@@ -27,83 +34,307 @@ import sys
 # Сам гейт, архиватор и прополка зовутся ЧЕЛОВЕКОМ или другим скриптом под
 # локом; демоны и службы — те, кто пишет карту сам по себе.
 ПИШУТ_ПО_КОМАНДЕ = ('scripts/archive-map.py', 'scripts/weed-the-map.py',
-                    'scripts/check-map-writers.py', 'scripts/acceptance.py')
+                    'scripts/check-map-writers.py', 'scripts/acceptance.py',
+                    'scripts/revision-findings.py')
 
-# Переменная, которой присвоен путь карты: `DEVMAP="$PROJECT_DIR/dev-map.yaml"`,
-# `КАРТА = КОРЕНЬ / "dev-map.yaml"`. Судить по признаку «пишет любой файл и
-# где-то упоминает карту» нельзя: первая редакция дала девять находок, и все
-# девять были ложными — гейты, которые пишут СВОЙ временный файл.
-ПУТЬ_КАРТЫ = re.compile(r'^\s*(?:local\s+|export\s+)?([A-Za-zА-Яа-я_][\w]*)\s*=\s*(.*dev-map\.yaml.*)$')
-ЧИТАЕТ_КАРТУ = re.compile(r'dev-map\.yaml|DEVMAP')
-ОБЩИЙ_ЛОК = re.compile(r'dev-map\.lock')
+# Лок берут сами или библиотекой: `cards.map_lock(cards.lock_path())`.
+ОБЩИЙ_ЛОК = ('dev-map.lock', '.map_lock(')
+MAP_NAME = 'dev-map.yaml'
+# Сама дверь: единственное место, где карта заменяется.
+DOOR_FILE, DOOR_NAME = 'scripts/lib/cards.py', 'write_map'
+DOOR_SIGNS = ('write_map(', '--записать-карту ')
+
+# ── python ──────────────────────────────────────────────────────────────────
+
+# Имя, которое само называет карту: `map_path`, `cfg.map`, `devmap`, `КАРТА`.
+MAP_WORD = re.compile(r'^(?:dev)?map$|^карт[аыуе]$|^karta$', re.IGNORECASE)
+TEMP_SOURCES = {'TemporaryDirectory', 'mkdtemp', 'mkstemp', 'NamedTemporaryFile', 'gettempdir'}
+# Обёртки пути: сам путь — последний довод (`Path(root, "dev-map.yaml")`).
+PATH_CALLS = {'Path', 'str', 'realpath', 'abspath', 'fspath', 'join'}
+PATH_METHODS = {'resolve', 'absolute', 'expanduser'}
+REPLACERS = {'replace', 'rename', 'move', 'copy', 'copy2', 'copyfile'}
 
 
-# Карта проекта, а не её копия: путь ведёт от PROJECT_DIR или от корня
-# репозитория. Временные копии (`> "$STAGE_TMP/dev-map.yaml"` в pre-commit,
-# образец карты в самотесте хука) — не карта, и лок им не нужен.
-БОЕВОЙ_ПУТЬ = re.compile(r'PROJECT_DIR|КОРЕНЬ|^"?dev-map\.yaml')
+# Листья дерева: внутри нет ни присвоений, ни вызовов (половина узлов модуля).
+LEAVES = (ast.Name, ast.Constant, ast.expr_context, ast.operator, ast.cmpop, ast.boolop, ast.unaryop,
+          ast.arg, ast.alias, ast.Pass, ast.Import, ast.ImportFrom)
 
 
-def пишет_карту(текст):
-    """Строки, где записывается БОЕВАЯ карта, а не её временная копия."""
-    держат = set()
-    for строка in текст.split('\n'):
-        совпало = ПУТЬ_КАРТЫ.match(строка)
-        if совпало and БОЕВОЙ_ПУТЬ.search(совпало.group(2).strip()):
-            держат.add(совпало.group(1))
-    if not держат:
-        return []
-    формы = []
-    for имя in держат:
-        формы += [
-            re.compile(r'>\s*"?\$\{?' + имя + r'\}?'),          # > "$DEVMAP"
-            re.compile(re.escape(имя) + r'\.write_text\('),      # КАРТА.write_text(
-            re.compile(r'os\.replace\([^)]*' + re.escape(имя)),  # атомарная замена
-            re.compile(r'open\(\s*' + re.escape(имя) + r'\s*,\s*["\']w'),
-        ]
-    найдено = []
-    for номер, строка in enumerate(текст.split('\n'), 1):
-        if строка.lstrip().startswith('#'):
+def names_map(name):
+    return any(MAP_WORD.match(word) for word in name.split('_'))
+
+
+def call_name(call):
+    return getattr(call.func, 'attr', None) or getattr(call.func, 'id', '')
+
+
+class PythonWriters:
+    """Прямые записи карты в одном модуле.
+
+    Путь прослеживается через присвоения и доводы функций этого модуля: писатель,
+    которому карту передают под именем `путь`, виден по месту вызова. Карта,
+    родившаяся во временном каталоге, — стенд самотеста, а не карта.
+    """
+
+    def __init__(self, tree, argv_maps=()):
+        self.argv_maps = set(argv_maps)     # доводы запуска с картой: номер или имя флага
+        self.flag_names = {str(flag).lstrip('-').replace('-', '_') for flag in argv_maps}
+        self.values = {}      # (область, имя) → [(область значения, выражение)]
+        self.calls = []       # (область, вызов)
+        self.functions = {}   # имя → функция
+        self.stands = {}      # (область, имя) → стенд ли; круг присвоений — не стенд
+        self.collect(tree, None)
+        for scope, call in self.calls:
+            self.bind_arguments(scope, call)
+
+    def collect(self, node, scope):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, LEAVES):
+                continue
+            inner = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.functions[child.name] = child
+                inner = child
+            elif isinstance(child, ast.Assign):
+                for target in child.targets:
+                    self.bind(scope, target, child.value)
+            elif isinstance(child, (ast.AnnAssign, ast.NamedExpr)) and child.value:
+                self.bind(scope, child.target, child.value)
+            elif isinstance(child, ast.withitem) and child.optional_vars:
+                self.bind(scope, child.optional_vars, child.context_expr)
+            elif isinstance(child, ast.For):
+                self.bind(scope, child.target, child.iter)
+            elif isinstance(child, ast.Call):
+                self.calls.append((scope, child))
+            self.collect(child, inner)
+
+    def bind(self, scope, target, value):
+        if isinstance(target, ast.Name):
+            self.values.setdefault((scope, target.id), []).append((scope, value))
+        elif isinstance(target, ast.Tuple):
+            paired = isinstance(value, ast.Tuple) and len(value.elts) == len(target.elts)
+            for number, part in enumerate(target.elts):
+                self.bind(scope, part, value.elts[number] if paired else value)
+
+    def bind_arguments(self, scope, call):
+        function = self.functions.get(getattr(call.func, 'id', ''))
+        if function is None:
+            return
+        named = [(p.arg, a) for p, a in zip(function.args.args, call.args)]
+        named += [(k.arg, k.value) for k in call.keywords if k.arg]
+        for name, argument in named:
+            self.values.setdefault((function, name), []).append((scope, argument))
+
+    def origins(self, scope, name):
+        return self.values.get((scope, name)) or self.values.get((None, name)) or []
+
+    def is_stand(self, scope, node):
+        """Путь ведёт во временный каталог, откуда бы имя ни пришло."""
+        return any(isinstance(part, ast.Call) and call_name(part) in TEMP_SOURCES
+                   or isinstance(part, ast.Name) and self.stand_name(scope, part.id)
+                   for part in ast.walk(node))
+
+    def stand_name(self, scope, name):
+        key = (scope, name)
+        if key not in self.stands:
+            self.stands[key] = False
+            origins = self.origins(scope, name)
+            self.stands[key] = bool(origins) and all(self.is_stand(s, v) for s, v in origins)
+        return self.stands[key]
+
+    def is_map(self, scope, node, seen=frozenset()):
+        """Выражение — путь боевой карты."""
+        def again(part, where=scope, known=seen):
+            return self.is_map(where, part, known)
+
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, str) and node.value.endswith(MAP_NAME)
+        if isinstance(node, ast.Name):
+            if (scope, node.id) in seen:
+                return names_map(node.id)
+            origins = [(s, v) for s, v in self.origins(scope, node.id) if not self.is_stand(s, v)]
+            if self.origins(scope, node.id) and not origins:
+                return False
+            deeper = seen | {(scope, node.id)}
+            return names_map(node.id) or any(again(v, s, deeper) for s, v in origins)
+        if isinstance(node, ast.Attribute):
+            return names_map(node.attr) or node.attr in self.flag_names      # argparse: args.<флаг>
+        if isinstance(node, ast.Subscript):
+            return ast.unparse(node.value) == 'sys.argv' and self.names_argument(node.slice)
+        if isinstance(node, ast.BinOp):
+            return again(node.right)
+        if isinstance(node, ast.JoinedStr):
+            return bool(node.values) and again(node.values[-1])
+        if isinstance(node, ast.FormattedValue):
+            return again(node.value)
+        if isinstance(node, ast.BoolOp):
+            return any(again(v) for v in node.values)
+        if isinstance(node, ast.IfExp):
+            return again(node.body) or again(node.orelse)
+        if isinstance(node, ast.Call):
+            if call_name(node) in PATH_METHODS:
+                return again(node.func.value)
+            # Свой разбор доводов: `_довод("--после")` — путь, который bash отдал картой.
+            if any(isinstance(a, ast.Constant) and self.names_argument(a) for a in node.args):
+                return True
+            return call_name(node) in PATH_CALLS and bool(node.args) and again(node.args[-1])
+        return False
+
+    def names_argument(self, node):
+        return any(isinstance(part, ast.Constant) and part.value in self.argv_maps
+                   for part in ast.walk(node))
+
+    @staticmethod
+    def target(call):
+        """Куда пишет вызов: выражение пути или None."""
+        name = call_name(call)
+        receiver = getattr(call.func, 'value', None)
+        if name in ('write_text', 'write_bytes'):
+            return receiver
+        if name == 'open':
+            builtin = receiver is None or ast.unparse(receiver) in ('io', 'os')
+            modes = call.args[1:] if builtin else call.args
+            modes = modes[:1] + [k.value for k in call.keywords if k.arg == 'mode']
+            writes = any(isinstance(m, ast.Constant) and set(str(m.value)) & set('wax+') for m in modes)
+            return (call.args[0] if builtin and call.args else receiver) if writes else None
+        if name in REPLACERS:
+            if len(call.args) == 2 and receiver is not None and ast.unparse(receiver) in ('os', 'shutil'):
+                return call.args[1]
+            # Path.replace(куда): у str.replace доводов два.
+            return call.args[0] if len(call.args) == 1 else None
+        return None
+
+    def writes(self, skip=''):
+        for scope, call in self.calls:
+            target = self.target(call)
+            if target is None or (skip and getattr(scope, 'name', '') == skip):
+                continue
+            if self.is_map(scope, target) and not self.is_stand(scope, target):
+                yield call.lineno
+
+
+def python_writes(text, argv_maps=(), skip=''):
+    return sorted(set(PythonWriters(ast.parse(text), argv_maps).writes(skip)))
+
+
+# ── оболочка ────────────────────────────────────────────────────────────────
+
+# Карта проекта, а не её копия: путь ведёт от PROJECT_DIR или корня репозитория.
+# Временные копии (`> "$STAGE_TMP/dev-map.yaml"` в pre-commit) лок и дверь не касаются.
+SHELL_ROOT = r'\$\{?(?:PROJECT_DIR|ROOT|KOREN)\}?'
+SHELL_MAP_VARIABLE = re.compile(
+    r'^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)="?' + SHELL_ROOT + r'/dev-map\.yaml"?\s*(?:#.*)?$', re.M)
+HEREDOC = re.compile(r"<<-?\s*[\"']?([A-Za-z_]\w*)[\"']?")
+PYTHON_STDIN = re.compile(r'\bpython3?\s+-\s+([^<|;]*)')
+
+
+def shell_map_target(text):
+    """Регулярка «путь боевой карты» с переменными этого скрипта."""
+    paths = [SHELL_ROOT + r'/dev-map\.yaml']
+    paths += [r'\$\{?' + name + r'\}?' for name in set(SHELL_MAP_VARIABLE.findall(text))]
+    return r'"?(?:' + '|'.join(paths) + r')"?(?![\w./])'
+
+
+def shell_commands(text):
+    """(номер первой строки, номер следующей, команда) — строки с `\\` в конце склеены."""
+    lines, number = text.split('\n'), 0
+    while number < len(lines):
+        first, command = number + 1, lines[number]
+        while command.endswith('\\') and number + 1 < len(lines):
+            number += 1
+            command = command[:-1] + ' ' + lines[number].lstrip()
+        number += 1
+        if not command.lstrip().startswith('#'):
+            yield first, number, command
+
+
+SCRIPT_CALL = re.compile(r'([\w-]+\.py)"?\s+([^;|&<>]*)')
+
+
+def passed_maps(shell_texts):
+    """{имя python-скрипта: доводы, которыми bash отдаёт ему карту} — номер или имя флага.
+
+    Писатель, который знает карту только как `--после <файл>`, иначе не виден:
+    revision-findings.py писал живую карту на месте (ревью 23.12.2026)."""
+    found = {}
+    for text in shell_texts:
+        if MAP_NAME not in text:
             continue
-        for форма in формы:
-            if форма.search(строка):
-                найдено.append((номер, строка.strip()[:80]))
-                break
-    return найдено
+        whole = re.compile('^' + shell_map_target(text) + '$')
+        for _, _, command in shell_commands(text):
+            for script, tail in SCRIPT_CALL.findall(command):
+                arguments = re.findall(r'"[^"]*"|\S+', tail)
+                for number, argument in enumerate(arguments):
+                    if whole.match(argument):
+                        before = arguments[number - 1] if number else ''
+                        found.setdefault(script, set()).add(before if before.startswith('--') else number + 1)
+    return {script: frozenset(arguments) for script, arguments in found.items()}
 
 
-# Писатель, которому путь карты ПЕРЕДАЮТ (`map_path`, `paths.map`): присвоения
-# пути в файле нет, и `пишет_карту` его не видит. Судим по имени приёмника
-# записи — слово map/карт в последнем звене.
-ПРИЁМНИК_КАРТЫ = r'(?<![\w.])(?![\w.]*(?:стенд|stand|tmp))[\w.]*(?:map|карт)\w*'
-ФОРМЫ_ПО_АРГУМЕНТУ = (
-    re.compile(r'\b' + ПРИЁМНИК_КАРТЫ + r'\.write_text\(', re.IGNORECASE),
-    re.compile(r'os\.replace\([^)]*,\s*' + ПРИЁМНИК_КАРТЫ + r'\s*\)', re.IGNORECASE),
-    re.compile(r'open\(\s*' + ПРИЁМНИК_КАРТЫ + r'\s*,\s*["\']w', re.IGNORECASE),
-)
+def shell_writes(text):
+    target = shell_map_target(text)
+    whole = re.compile('^' + target + '$')
+    forms = [re.compile(form) for form in (
+        r'>\|?\s*' + target,                                                   # > "$DEVMAP", >>
+        r'\b(?:cp|mv|install|ln|rsync)\s[^;&|<>]*\s' + target + r'\s*(?:$|[;&|<>)}])',   # последний довод
+        r'\btee\s[^;&|]*' + target,
+        r'\bsed\s[^;&|]*-\w*i[^;&|]*\s' + target,
+    )]
+    found, lines, body_end = [], text.split('\n'), 0
+    for first, number, command in shell_commands(text):
+        if first <= body_end:           # тело python-heredoc уже разобрано как python
+            continue
+        if any(form.search(command) for form in forms):
+            found.append(first)
+        called, heredoc = PYTHON_STDIN.search(command), HEREDOC.search(command)
+        if not (called and heredoc):
+            continue
+        end = next((n for n in range(number, len(lines)) if lines[n].strip() == heredoc.group(1)), len(lines))
+        arguments = re.findall(r'"[^"]*"|\S+', called.group(1))
+        maps = [n for n, argument in enumerate(arguments, 1) if whole.match(argument)]
+        try:
+            found += [number + line for line in python_writes('\n'.join(lines[number:end]), maps)]
+        except SyntaxError:
+            pass            # heredoc без кавычек: тело собирает оболочка, это не python
+        body_end = end
+    return found
 
 
-def пишет_карту_по_аргументу(текст, путь=''):
-    # Пробы пишут карту СВОЕГО стенда, и лок им не нужен.
+# Разбирается только модуль, который называет файл карты или пишет в имя, похожее на
+# карту: разбор всего дерева — 20 с на прогон ворот.
+WRITES_NAMED_MAP = re.compile(r'(?:map|карт[аыуе]|КАРТА|DEVMAP)\w*\.(?:write_text|write_bytes|open)\('
+                              r'|(?:open|replace|rename|move|copy\w*)\([^)\n]*(?:map|карт|КАРТ|DEVMAP)')
+
+
+@functools.lru_cache(maxsize=4)
+def direct_writes(текст, путь='', passed=frozenset()):
+    """[(номер, строка)] — записи боевой карты мимо двери."""
+    # Пробы пишут карту СВОЕГО стенда: ни лок, ни дверь им не нужны.
     if os.path.basename(путь).startswith('test_'):
         return []
-    найдено = []
-    for номер, строка in enumerate(текст.split('\n'), 1):
-        if строка.lstrip().startswith('#'):
-            continue
-        if any(форма.search(строка) for форма in ФОРМЫ_ПО_АРГУМЕНТУ):
-            найдено.append((номер, строка.strip()[:80]))
-    return найдено
-
-
-def находки_в(текст, путь=''):
-    """['причина'] — пишет карту, но общего лока не берёт."""
-    if ОБЩИЙ_ЛОК.search(текст):
+    if not passed and MAP_NAME not in текст and not WRITES_NAMED_MAP.search(текст):
         return []
-    # Библиотека, которой путь карты передают, может не называть файл вовсе —
-    # поэтому вторая форма не требует упоминания dev-map.yaml.
-    пишет = (пишет_карту(текст) if ЧИТАЕТ_КАРТУ.search(текст) else []) \
-        or пишет_карту_по_аргументу(текст, путь)
+    try:
+        numbers = shell_writes(текст) if путь.endswith('.sh') else python_writes(
+            текст, passed, skip=DOOR_NAME if путь == DOOR_FILE else '')
+    except SyntaxError:
+        numbers = shell_writes(текст)
+    строки = текст.split('\n')
+    return [(номер, строки[номер - 1].strip()[:80]) for номер in numbers]
+
+
+def door_calls(текст, путь=''):
+    if os.path.basename(путь).startswith('test_') or not any(sign in текст for sign in DOOR_SIGNS):
+        return []
+    return [(номер, строка.strip()[:80]) for номер, строка in enumerate(текст.split('\n'), 1)
+            if any(sign in строка for sign in DOOR_SIGNS) and not строка.lstrip().startswith(('#', 'def '))]
+
+
+def находки_в(текст, путь='', passed=frozenset()):
+    """['причина'] — пишет карту, но общего лока не берёт."""
+    if any(знак in текст for знак in ОБЩИЙ_ЛОК):
+        return []
+    пишет = direct_writes(текст, путь, passed) or door_calls(текст, путь)
     if not пишет:
         return []
     номер, строка = пишет[0]
@@ -147,30 +378,50 @@ def самотест():
         if было != ждём:
             ok = False
         print('  %s %s (находок %d, ждали %d)' % ('ок   ' if было == ждём else 'ПЛОХО', зачем, было, ждём))
-    print('САМОТЕСТ %s: %d путей, четыре из них больные случаи'
-          % ('ПРОЙДЕН' if ok else 'ПРОВАЛЕН', len(случаи)))
+    под_локом = 'DEVMAP="$PROJECT_DIR/dev-map.yaml"\nexec 9>"$LOG/dev-map.lock"\n'
+    мимо_двери = [
+        (под_локом + 'cat x > "$DEVMAP"\n', 1, 'БОЛЬНОЙ СЛУЧАЙ 5: лок взят, но карта пишется на месте'),
+        (под_локом + 'python3 "$S/lib/cards.py" --записать-карту "$DEVMAP" < x\n', 0, 'тот же писатель через дверь — здоров'),
+    ]
+    for текст, ждём, зачем in мимо_двери:
+        было = len(direct_writes(текст))
+        ok = ok and было == ждём
+        print('  %s %s (находок %d, ждали %d)' % ('ок   ' if было == ждём else 'ПЛОХО', зачем, было, ждём))
+    print('САМОТЕСТ %s: %d путей, пять из них больные случаи'
+          % ('ПРОЙДЕН' if ok else 'ПРОВАЛЕН', len(случаи) + len(мимо_двери)))
     return 0 if ok else 1
 
 
 def main():
     if '--selftest' in sys.argv:
         return самотест()
-    всего = 0
-    for путь in файлы_репозитория():
-        относительный = os.path.relpath(путь, КОРЕНЬ)
+    без_лока = мимо_двери = 0
+    тексты = {os.path.relpath(путь, КОРЕНЬ): io.open(путь, encoding='utf-8', errors='replace').read()
+              for путь in файлы_репозитория()}
+    passed_all = passed_maps(текст for путь, текст in тексты.items()
+                             if путь.endswith('.sh') and not os.path.basename(путь).startswith('test_'))
+    for относительный, текст in тексты.items():
+        passed = passed_all.get(os.path.basename(относительный), frozenset())
+        for номер, строка in direct_writes(текст, относительный, passed):
+            мимо_двери += 1
+            print('%s: строка %d пишет карту мимо двери (%s)' % (относительный, номер, строка))
         if относительный in ПИШУТ_ПО_КОМАНДЕ:
             continue
-        текст = io.open(путь, encoding='utf-8', errors='replace').read()
-        for причина in находки_в(текст, относительный):
-            всего += 1
+        for причина in находки_в(текст, относительный, passed):
+            без_лока += 1
             print('%s: %s' % (относительный, причина))
-    if всего:
+    if мимо_двери:
+        print('[писатели карты] КРАСНЫЙ: %d запис(ей) карты мимо двери — читатель увидит '
+              'половину файла. Дверь: cards.write_map(карта, текст), в bash — '
+              'python3 scripts/lib/cards.py --записать-карту <карта> < текст' % мимо_двери)
+    if без_лока:
         print('[писатели карты] КРАСНЫЙ: %d писател(ей) карты без общего лока — '
               'пока один читает и заменяет файл, другой дописывает карточку, и она '
               'исчезает молча. Лок: $LOG_DIR/locks/services/dev-map.lock, '
-              'дескриптор закрывать у потомков (9>&-)' % всего)
+              'дескриптор закрывать у потомков (9>&-)' % без_лока)
+    if мимо_двери or без_лока:
         return 1
-    print('[писатели карты] чисто: каждый писатель карты берёт общий лок')
+    print('[писатели карты] чисто: каждый писатель карты берёт общий лок и пишет дверью cards.write_map')
     return 0
 
 

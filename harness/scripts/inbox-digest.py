@@ -28,6 +28,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import cards  # noqa: E402
 from config import конфиг, корень_дерева  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
@@ -153,7 +154,7 @@ def прицепить_деталь(ид_сообщения: str, родител
     with open(лок, "a", encoding="utf-8") as замок:
         fcntl.flock(замок, fcntl.LOCK_EX)
         было_текст = карта.read_text(encoding="utf-8")
-        было = yaml.safe_load(было_текст) or {}
+        было = cards.parse_map(было_текст)
         задачи_было = {з.get("id") for л in было.get("lines") or []
                        for з in л.get("tasks") or []}
         if родитель not in задачи_было:
@@ -196,14 +197,14 @@ def прицепить_деталь(ид_сообщения: str, родител
             return 1
         строки[куда:куда] = [пункт]
         стало_текст = "".join(строки)
-        стало = yaml.safe_load(стало_текст) or {}
+        стало = cards.parse_map(стало_текст)
         задачи_стало = {з.get("id") for л in стало.get("lines") or []
                         for з in л.get("tasks") or []}
         if задачи_стало != задачи_было:
             print(f"ОТКАЗ: правка изменила состав задач "
                   f"({len(задачи_было)} → {len(задачи_стало)}) — карта не тронута")
             return 1
-        карта.write_text(стало_текст, encoding="utf-8")
+        cards.write_map(карта, стало_текст)
     print(f"деталь прицеплена к «{родитель}»: пункт в чеклисте, карточка не заведена")
     return 0
 

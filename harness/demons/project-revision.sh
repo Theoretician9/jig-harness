@@ -94,7 +94,7 @@ kanal() {  # $1 = текст владельцу; молчание канала �
 }
 
 vernut_kartu() {
-    [ -s "${KOPIYA:-}" ] && cp -f "$KOPIYA" "$DEVMAP"
+    [ -s "${KOPIYA:-}" ] && python3 "$SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$KOPIYA"
 }
 
 otkaz() {  # $1 = причина; карта уже возвращена вызывающим

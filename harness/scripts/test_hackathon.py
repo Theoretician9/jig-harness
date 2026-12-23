@@ -1181,8 +1181,9 @@ def gate_run(head_cards, index_cards, staged, mode, door=False, message=None,
 
 
 def gate_stage(args, env=None):
+    # Предел — от зависания, а не суд скорости: под нагрузкой машины гейт шёл дольше минуты.
     done = subprocess.run([sys.executable, str(REPO / "scripts" / "check-pipeline.py"), *args],
-                          capture_output=True, text=True, timeout=120, cwd=REPO,
+                          capture_output=True, text=True, timeout=600, cwd=REPO,
                           env=env or dict(os.environ))
     return done.returncode, done.stdout + done.stderr
 

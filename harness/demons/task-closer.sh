@@ -169,7 +169,7 @@ fi
 LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib"
 [ -d "$LIB_DIR" ] || LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib"
 CLOSED=$(python3 - "$DEVMAP" "$TASK_STALL_HOURS" "$LIB_DIR" 9>&- <<'PY'
-import sys, os, re, datetime, tempfile
+import sys, re, datetime
 
 # Каталог библиотек приходит ТРЕТЬИМ доводом: его знает оболочка — по месту
 # самого демона, а не по месту карты. В самотесте карта лежит во временном
@@ -305,10 +305,7 @@ if closed:
     except yaml.YAMLError as e:
         print(f"после правки YAML сломался ({e}) — карта не тронута", file=sys.stderr)
         sys.exit(4)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".dev-map-")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(new_text)
-    os.replace(tmp, path)
+    cards.write_map(path, new_text)
 
 for tid, reason in closed:
     print(f"{tid}\t{reason}")

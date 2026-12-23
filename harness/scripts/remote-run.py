@@ -640,19 +640,53 @@ def receive_result(d: Door, sent: dict, out_dir: Path) -> dict:
     return summary
 
 
+START_ATTEMPTS = 3
+START_PAUSE_SEC = 2
+JOB_CRASHED = 1  # runner-job упал или не запустил юнит; 2 — отказ по существу, 3 — нет места: их не повторяют
+
+
 def start_run(d: Door, job: dict) -> None:
-    """«прогнать» после записи идут/<id>: ssh молчит или 255 — прогон мог стартовать, файл остаётся сироте."""
-    pending = pending_dir(d) / job["id"]
+    """«прогнать» после записи идут/<id>; временный отказ — до START_ATTEMPTS попыток с тем же id.
+
+    После обрыва ssh прогон мог стартовать: повтору предшествует «состояние», и свой прогон там —
+    удача, а не второе задание. Не ясно и после попыток — файл идут/<id> остаётся сироте.
+    Новая попытка — только в пределах срока первой: ssh, молчавший весь срок ожидания места, уже
+    отстоял очередь, и второе такое ожидание дольше здешнего прогона."""
+    run_id = job["id"]
+    pending = pending_dir(d) / run_id
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text("", encoding="utf-8")
-    done = ssh_call(d, f"прогнать {job['id']}", data=json.dumps(job, ensure_ascii=False),
-                    timeout=job["ждать_места_с"] + number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10))
-    if done is None or done.returncode == 255:
-        raise Unavailable("прогнать: ssh не ответил")
-    if done.returncode:
+    body = json.dumps(job, ensure_ascii=False)
+    limit = job["ждать_места_с"] + number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10)
+    deadline = time.monotonic() + limit
+    link_lost = False
+    state = "нет такого"
+    for attempt in range(1, START_ATTEMPTS + 1):
+        if state == "нет такого":
+            done = ssh_call(d, f"прогнать {run_id}", data=body, timeout=limit)
+            if done is not None and done.returncode == 0:
+                return
+            if done is None or done.returncode == 255:
+                link_lost = True
+                why = "прогнать: ssh не ответил"
+            else:
+                last = (done.stderr.strip().splitlines() or ["?"])[-1][:200]
+                why = f"прогнать: код {done.returncode}: {last}"
+                # После обрыва отказ «прогон уже был» значит «поставлен»: судит состояние ниже.
+                if done.returncode != JOB_CRASHED and not (link_lost and "уже был" in last):
+                    break
+        if link_lost:
+            time.sleep(START_PAUSE_SEC)
+            state = run_state(d, run_id)
+            if state in ("идёт", "готов"):
+                return
+        elif attempt < START_ATTEMPTS:
+            time.sleep(START_PAUSE_SEC)
+        if time.monotonic() >= deadline:
+            break
+    if not link_lost:
         pending.unlink(missing_ok=True)
-        last = (done.stderr.strip().splitlines() or ["?"])[-1][:200]
-        raise Unavailable(f"прогнать: код {done.returncode}: {last}")
+    raise Unavailable(why)
 
 
 def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[dict, dict] | None:

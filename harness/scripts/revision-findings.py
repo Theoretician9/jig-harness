@@ -30,6 +30,9 @@ import sys
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+import cards  # noqa: E402
+
 _спец = importlib.util.spec_from_file_location("архив", КОРЕНЬ / "scripts" / "archive-map.py")
 _архив = importlib.util.module_from_spec(_спец)
 _спец.loader.exec_module(_архив)
@@ -174,7 +177,7 @@ def main() -> int:
     if итог["пропавшие"]:
         return 3
     if "--применить" in sys.argv:
-        после.write_text(текст, encoding="utf-8")
+        cards.write_map(после, текст)       # лок карты держит project-revision.sh
     return 0
 
 

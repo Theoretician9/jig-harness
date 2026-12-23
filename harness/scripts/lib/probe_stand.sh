@@ -87,3 +87,55 @@ stand_wait() {  # $1 = предел, секунд; дальше — команд
         sleep 0.1
     done
 }
+
+# Ворота deploy_guard.py с носителем стенда. Согласие владельца они судят только по паспорту и
+# ручкам машины (окружение не слушают), и выкат стенда решала бы машина: на свежей установке
+# DEPLOY_NEEDS_OWNER=1 — «нет согласия владельца». Обёртка исполняет настоящие ворота в своём
+# процессе, отдав их судье носитель стенда.
+stand_gate() {  # $1=файл обёртки $2=настоящие ворота $3=паспорт стенда $4=ручки стенда
+    # Путь обёртки бывает ссылкой на настоящие ворота (проект стенда из ссылок): открыть его
+    # на запись значило бы переписать сами ворота, поэтому ссылка снимается до записи.
+    rm -f "$1"
+    python3 - "$1" "$(readlink -f "$2")" "$3" "$4" <<'PY'
+import sys
+out, real, passport, handles = sys.argv[1:5]
+head = f"REAL, PASSPORT, HANDLES = {real!r}, {passport!r}, {handles!r}\n"
+body = r'''
+import dataclasses, importlib.util, pathlib, sys
+
+def number(value, default):
+    text = str(value or "").strip()
+    return int(text) if text.isdigit() else default
+
+def stand_carrier(judge, config):
+    cls = getattr(judge, "Носитель", None)
+    if cls is None or not dataclasses.is_dataclass(cls):
+        raise LookupError("в судье нет dataclass Носитель")
+    values, keys = config.из_файла(PASSPORT), config.из_файла(HANDLES)
+    folder = pathlib.Path(values.get("LOG_DIR") or PASSPORT)
+    known = {"папка": folder, "uid": None, "паспорт": values, "граница": folder,
+             "окно_мин": number(keys.get("CONFIRM_MAX_AGE_MIN"), 60),
+             "срок_кнопки_мин": number(keys.get("CONSENT_BUTTON_TTL_MIN"), None), "ручки": keys}
+    fields = dataclasses.fields(cls)
+    unknown = [f.name for f in fields if f.name not in known
+               and f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING]
+    if unknown:
+        raise LookupError(f"у Носитель обязательные поля, которых проба не знает: {unknown}")
+    return cls(**{f.name: known[f.name] for f in fields if f.name in known})
+
+sys.argv[0] = REAL
+spec = importlib.util.spec_from_file_location("deploy_guard", REAL)
+door = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(door)
+try:
+    carrier = stand_carrier(door.слово_вл, door.конф)
+except LookupError as trouble:
+    print(f"ОБЁРТКА ПРОБЫ: {trouble}")
+    sys.exit(3)
+door.слово_вл.носитель = lambda: carrier
+sys.exit(door.main())
+'''
+with open(out, "w", encoding="utf-8") as fh:
+    fh.write("# Обёртка пробы (носитель стенда): сгенерирована пробой, не править.\n" + head + body)
+PY
+}
