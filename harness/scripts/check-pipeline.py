@@ -24,6 +24,7 @@
     python3 scripts/check-pipeline.py --selftest
 Код возврата: 0 — чисто, 1 — нарушение, 77 — жёлтый (обкатка, коммит идёт).
 """
+import contextlib
 import functools
 import hashlib
 import json
@@ -623,7 +624,7 @@ def security_debts(карточка, корень=БУМАГИ, staged=True) -> 
     # Правила идут ДО решения «бумага не нужна»: находка правила задевает свой
     # класс, и пустой список затронутых без них терял бы находки молча.
     try:
-        находки_кода, _ = sec.run_rules(id_задачи, корень, чек_лист, staged)
+        находки_кода, _ = sec.run_rules(id_задачи, корень, чек_лист, staged, строки)
     except sec.Unreadable as err:
         return [f"правила кода не прочитаны: {err}"]
     затронутые = sec.touched_classes(строки, чек_лист, находки_кода)
@@ -2160,6 +2161,16 @@ def долг_задачи(карточка, цена, настройки, ком
     return значение, беды
 
 
+@contextlib.contextmanager
+def память_прогона():
+    """Дерево и история за суд истории не меняются: скан секретов, коммиты задач и
+    таблица мутаций от задачи не зависят и считаются один раз на прогон."""
+    with (_sibling("check_security", "check-security.py").run_cache_scope(),
+          _sibling("acceptance", "acceptance.py").table_cache_scope()):
+        yield
+
+
+@память_прогона()
 def по_истории() -> int:
     """Судит по всей истории КАЖДУЮ незакрытую задачу, а не одну.
 

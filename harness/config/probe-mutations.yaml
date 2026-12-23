@@ -679,6 +679,26 @@
     - 's@^    признаки = (цена.признаки_задачи(id_задачи) if коммиты_задачи is None$@    признаки = (цена.признаки_задачи(id_задачи) if True@'
     мутация_случай:
     - 'долг_задачи читает историю задачи сам, а не из общей истории'
+  scripts/test_pipeline_history_scan_once.py:
+    механизм: scripts/check-security.py
+    доказательство: python3 scripts/test_pipeline_history_scan_once.py
+    подмена: SECURITY_UNDER_TEST
+    мутация:
+    - 's@^        _run_cache\[key\] = answer$@        return answer@'
+    - 's@once_per_run(("secrets", str(ctx.root), mode)@once_per_run(("secrets", mode)@'
+    - 's@^        _run_cache = before$@        pass@'
+    мутация_случай:
+    - 'ответ не запоминается: скан дерева идёт на каждую задачу'
+    - 'корень выпал из ключа: второй корень получает находки первого'
+    - 'память переживает область прогона: повторный суд читает старое дерево'
+  scripts/test_pipeline_history_scan_once.py#gate:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_pipeline_history_scan_once.py
+    подмена: PIPELINE_GATE_UNDER_TEST
+    мутация:
+    - 's@^\@память_прогона()$@@'
+    мутация_случай:
+    - 'суд истории идёт без области прогона: скан на каждую задачу'
   scripts/test_depth_automatic.py:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/test_depth_automatic.py
@@ -2679,6 +2699,7 @@
     - 's@^    timers = \[f"harness-{i}.timer" for i in process_library.checks_ids()\] + \["harness-sentinel.timer"\]$@    gaps.append("нет каталога аккаунтов")\n&@'
     - 's@^        довезти = root_part_command(каталог) if пробелы else None$@&\n        сказать(f"Часть установки, которую ставит только root, не доехала: {пробелы}, довезёт дверь root-apply.")@'
     - 's@^            if итог.get("довезти"):$@            if False:@'
+    - 's@"root-часть": пробелы + пробелы_ключа,@"root-часть": пробелы,@'
     - 's@if not _ворота_в_журнал(журнал, предел_ворот(), только):@if not _ворота_в_журнал(журнал, 1800, только):@'
     - 's@^        except OSError as беда:$@        except ValueError as беда:@'
     - 's/            if строка.strip() and not ЗЕЛЁНАЯ_СТРОКА.match(строка.strip()):/            if строка.strip():/'
@@ -2745,6 +2766,7 @@
     - 'R1 root-часть: каталог аккаунтов снова судится пробелом root-части'
     - 'R3 root-часть не доехала, а владельцу о ней сказано (root-apply)'
     - 'R5 root-часть: --поставить не печатает команду установщика'
+    - 'R4 ключа выпуска нет, а в отчёте установки хозяину пробела нет'
     - 'V3 предел ворот обновления снова зашит, ключ UPDATE_GATES_TIMEOUT_SEC не действует'
     - 'V2 беда записи версии роняет постановку, владелец не извещён'
     - 'зелёные строки пробы («ок ·») идут в причину красной (копии сети 15.11)'
@@ -5115,7 +5137,7 @@
     - 's/"rules_judged": judged, /"judged": judged, /'
     - s/judged\[cls\] = judged.get(cls, 0) + 1/pass/
     - 's/^        hits += \[f"правило:{f\[.rule.\]}@{f\[.file.\]}" for f in findings if f\["class"\] == cls\]$/        pass/'
-    - 's/^    mode = \["--staged"\] if ctx.task_id is None else \[\]$/    mode = ["--staged"]/'
+    - 's/^    mode = ("--staged",) if ctx.task_id is None else ()$/    mode = ("--staged",)/'
     - 's/^            number = int(hunk.group(1)) if hunk else 0$/            number = len(lines.get(current) or []) + 1/'
     - 's/^    return {path: \[(n, r) for n, r in numbered(rows) if not is_comment(r)\]$/    return {path: [(i, r) for i, (n, r) in enumerate([x for x in numbered(rows) if not is_comment(x[1])], 1)]/'
     - 's/^        elif row.startswith("\\t") and sha in own:$/        elif row.startswith("\\t"):/'
@@ -5252,7 +5274,7 @@
     подмена: из-копии
     мутация:
     - 's/^        hits += \[f"правило:{f\[.rule.\]}@{f\[.file.\]}" for f in findings if f\["class"\] == cls\]$/        pass/'
-    - 's/^    mode = \["--staged"\] if ctx.task_id is None else \[\]$/    mode = ["--staged"]/'
+    - 's/^    mode = ("--staged",) if ctx.task_id is None else ()$/    mode = ("--staged",)/'
     мутация_случай:
     - 'C1 r2: находка правила не задевает класс — гейт не требует бумаги → C16, C17'
     - 'M2 r2: секрет в коммите задачи не виден правилу — гейт не требует бумаги → C17'
@@ -13896,9 +13918,13 @@
     мутация:
     - 's@^    if _release_refusal(пакет(), ответ):$@    if False:@'
     - 's@^        return "выпуск не принят: паспорт машины не читается"$@        подписанты = None@'
+    - 's@^    if ответ\["есть новое"\]:$@    _спросить_владельца(NO_KEY_GAP)\n&@'
+    - 's@^    if беда_подписи == KEY_TERM_OVER:$@    if False:@'
     мутация_случай:
     - 'неподписанный выпуск — обновлятор из пакета не запускается'
     - 'паспорт не читается — отказ, не переходный режим'
+    - 'сверка без ключа: владельцу ничего, в выводе о ключе ни слова'
+    - 'срок без ключа истёк: владельцу ничего, отказ — в отчёте хозяину'
   # Откат возвращает живой harness.conf (находка копии сети 20.11.2026).
   scripts/test_update_rollback_conf.py:
     механизм: scripts/update.py

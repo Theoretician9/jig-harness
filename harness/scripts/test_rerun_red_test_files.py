@@ -15,12 +15,16 @@
     перегонять нечего, правом обхода флейк не становится;
   * отчёт прошлого прогона не судит новый: удаляется до общего прогона.
 
+Семя ворот продукта (pre-commit-gate.sh) зовёт обёртку в режиме тестов под нагрузку:
+VITEST_TRAIN=1 видят и общий прогон, и соло (находка sample-34 17.12: без него четыре отказа подряд).
+
 Сцена — поддельный прогонщик в своём каталоге rerun-red-*; продукт и журналы машины
 не трогаются. Дверь мутаций: RERUN_RED_TEST_FILES (путь обёртки).
 Код возврата: 0 — все случаи зелёные, 1 — есть красный.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -71,6 +75,57 @@ def stage(env_extra: dict, stale_report: dict | None = None) -> tuple[int, str, 
     return proc.returncode, proc.stdout + proc.stderr, solo, events
 
 
+def seed_gate() -> Path | None:
+    """Семя ворот продукта; где лежит каталог семян, знает check-seed-templates.py."""
+    spec = importlib.util.spec_from_file_location("seeds", ROOT / "scripts/check-seed-templates.py")
+    seeds = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seeds)
+    home = seeds.дом_семян(ROOT)
+    return home / "pre-commit-gate.sh" if home else None
+
+
+# Поддельный npx: общий прогон vitest роняет один файл, соло его проходит; режим каждого — в журнал.
+FAKE_NPX = r'''import json, os, sys
+kind = "solo" if sys.argv[-1] == "a.test" else "общий"
+if sys.argv[1:3] == ["vitest", "run"]:
+    with open(os.environ["NPX_LOG"], "a") as log:
+        log.write(f"{kind} {os.environ.get('VITEST_TRAIN', '-')}\n")
+    if kind == "общий":
+        out = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--outputFile="))
+        json.dump({"testResults": [{"name": "a.test", "status": "failed"}]}, open(out, "w"))
+        sys.exit(1)
+'''
+
+
+def seed_modes(seed: Path) -> tuple[int, str, list[str]]:
+    """Семя в своём репозитории с правкой фронта; (код, вывод, строки «прогон режим»)."""
+    tmp = Path(tempfile.mkdtemp(prefix="rerun-red-"))
+    repo, fakebin = tmp / "repo", tmp / "bin"
+    for folder in (repo / "scripts", repo / "frontend", fakebin):
+        folder.mkdir(parents=True)
+    (repo / "scripts/check-context-hygiene.py").write_text("", encoding="utf-8")
+    (repo / "scripts/rerun-red-test-files.py").symlink_to(WRAPPER)
+    (repo / "scripts/lib").symlink_to(ROOT / "scripts/lib")
+    (repo / "frontend/a.ts").write_text("", encoding="utf-8")
+    npx = fakebin / "npx"
+    npx.write_text(f"#!{sys.executable}\n{FAKE_NPX}", encoding="utf-8")
+    npx.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}", "NPX_LOG": str(tmp / "npx.log"),
+           "TIER": "T2", "HARNESS_LOG_DIR": str(tmp / "log"), "HARNESS_EVENTS_STATE": str(tmp / "ev"),
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    # Режим и репозиторий вызывающего (ворота коммита) пробу не касаются.
+    for key in ("VITEST_TRAIN", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
+        env.pop(key, None)
+    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "add", "frontend"], cwd=repo, env=env, check=True)
+    # Предел — от зависания, а не суд скорости: под нагрузкой 50 семя шло дольше минуты.
+    proc = subprocess.run(["bash", str(seed)], cwd=repo, env=env, capture_output=True, text=True, timeout=600)
+    log = tmp / "npx.log"
+    modes = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    shutil.rmtree(tmp, ignore_errors=True)
+    return proc.returncode, proc.stdout + proc.stderr, modes
+
+
 def main() -> int:
     failures: list[str] = []
 
@@ -107,6 +162,14 @@ def main() -> int:
                               stale_report={"testResults": [{"name": "old.test", "status": "failed"}]})
     check("отчёт прошлого прогона не судит новый: код не 0, old.test соло не гонялся",
           rc != 0 and "old.test" not in solo, out)
+
+    seed = seed_gate()
+    if seed is None:
+        print("  нечего судить: каталога семян в этой установке нет")
+    else:
+        rc, out, modes = seed_modes(seed)
+        check("семя: VITEST_TRAIN=1 у общего прогона и у соло, коммит пропущен",
+              rc == 0 and modes == ["общий 1", "solo 1"], f"код {rc}, прогоны {modes}\n{out}")
 
     print(f"итог: {'красных ' + str(len(failures)) if failures else 'все зелёные'}")
     return 1 if failures else 0

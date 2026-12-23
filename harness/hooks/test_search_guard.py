@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GUARD = Path(os.environ.get("HARNESS_SEARCH_GUARD") or HERE / "search_guard.py")
 CONF = HERE.parent.parent / "harness" / "config" / "search-guard.yaml"
+# Случаи написаны под порог 4; число живых данных судит отдельный случай.
+CONF_TEXT = re.sub(r"(?m)^порог: \d+$", "порог: 4", CONF.read_text(encoding="utf-8"))
 CODE = "/var/www/project/scripts/account-switch.py"
 NO_GUARD = -1
 
@@ -56,7 +59,7 @@ class Stand:
         self.logs = root / name / "logs"
         self.logs.mkdir(parents=True)
         self.conf = root / name / "search-guard.yaml"
-        self.conf.write_text(conf_text if conf_text is not None else CONF.read_text(encoding="utf-8"),
+        self.conf.write_text(conf_text if conf_text is not None else CONF_TEXT,
                              encoding="utf-8")
 
     def env(self) -> dict:
@@ -125,11 +128,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check("пять cat кода — пятый отказ", [0, 0, 0, 0, 2], s.codes([bash(f"cat {CODE}")] * 5))
 
     print("больной: порог из данных")
-    s = Stand(root, "sick-two", CONF.read_text(encoding="utf-8").replace("порог: 4", "порог: 2"))
+    s = Stand(root, "sick-two", CONF_TEXT.replace("порог: 4", "порог: 2"))
     check("порог 2 — третье чтение отказ", [0, 0, 2], s.codes([read()] * 3))
-    no_key = "\n".join(x for x in CONF.read_text(encoding="utf-8").splitlines() if not x.startswith("порог:"))
+    no_key = "\n".join(x for x in CONF_TEXT.splitlines() if not x.startswith("порог:"))
     s = Stand(root, "sick-default", no_key + "\n")
     check("без ключа порог 4", [0, 0, 0, 0, 2], s.codes([read()] * 5))
+
+    print("живые данные: порог 12")
+    s = Stand(root, "live", CONF.read_text(encoding="utf-8"))
+    check("двенадцать чтений пропущены, тринадцатое — отказ", [0] * 12 + [2], s.codes([read()] * 13))
 
     print("здоровый: N чтений")
     s = Stand(root, "four")

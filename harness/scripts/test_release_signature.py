@@ -8,7 +8,8 @@
     отказ — manifest пуст (освобождения от суда нет);
   * signers_file() -> Path | None — только ключ паспорта RELEASE_SIGNERS_FILE;
   * CLI `--sign <repo> <tag> <commit>` — ключ из паспорта RELEASE_SIGNING_KEY_FILE,
-    путь и тело ключа не печатаются (И-3).
+    путь и тело ключа не печатаются (И-3);
+  * update.py: ключа в паспорте нет — владельцу ни слова, пробел и отказ едут хозяину харнеса.
 
 Стенд — свой каталог (mktemp): git-репозиторий, ssh-ключи, паспорт (HARNESS_INSTALL_CONF),
 HOME и глобальный конфиг git — свои. Модуль берётся РЯДОМ с пробой (`lib/`): из копии
@@ -21,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -454,11 +456,45 @@ def case_install_checks_first(mod, st: Stand) -> None:
           and len(said) == 1, f"вышло {got!r}, сказано {said!r}")
 
 
+def case_no_key_owner_silent(mod, st: Stand) -> None:
+    # Ключа в паспорте нет: владельцу об этом не пишут никогда — ни сверка, ни отказ постановки
+    # по истёкшему сроку; хозяин харнеса видит отказ в отчёте установки. Пробел в отчёте удачной
+    # постановки судит test_update.py (R4): там стенд полной постановки.
+    unpin(st)
+    said, reports = [], []
+    answer = {"есть новое": True, "коммит": st.commit, "свой коммит": st.commit,
+              "тег": "", "дата": "", "беда": None}
+    with stand_env(st):
+        upd = load_updater()
+        upd._дописать_номер_бота = lambda: None
+        upd._перезапуститься_новой_версией = lambda argv: None
+        upd.спросить_обновления = lambda: answer
+        upd.пакет = lambda: st.repo
+        upd.версия_установки = lambda: {"коммит": st.commit}
+        upd._сказать_владельцу = said.append
+        upd._спросить_владельца = lambda text: said.append(text) or 0
+        upd._послать_находку = lambda text, *_: reports.append(text) or ""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = upd.main(["--сверить"])
+        # Вывод сверки update-watch вкладывает в сообщение владельцу (режимы ask и manual).
+        check("сверка без ключа: владельцу ничего, в выводе о ключе ни слова",
+              code == upd.КОД_ЕСТЬ_НОВОЕ and not said and "ключ" not in out.getvalue().lower(),
+              f"код {code}, сказано {said!r}, вывод {out.getvalue()!r}")
+        said.clear()
+        (st.root / "log" / TRANSITION_STAMP).write_text(f"{int(time.time()) - 15 * DAY}\n")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = upd.main(["--поставить"])
+    check("срок без ключа истёк: владельцу ничего, отказ — в отчёте хозяину",
+          code == 1 and not said and len(reports) == 1 and "ключ проверки не закреплён" in reports[0],
+          f"код {code}, сказано {said!r}, отчёты {reports!r}")
+
+
 CASES = [case_manifest_format, case_accept, case_unsigned, case_alien, case_no_tag,
          case_tag_elsewhere, case_tampered_file, case_package_key_ignored, case_no_pinned_key,
          case_secret_quiet, case_passphrase_no_agent, case_transition_window, case_pinned_broken_strict,
          case_passport_unreadable_strict, case_signers_path_absolute,
-         case_relaunch_needs_signature, case_install_checks_first]
+         case_relaunch_needs_signature, case_install_checks_first, case_no_key_owner_silent]
 
 
 def main() -> int:

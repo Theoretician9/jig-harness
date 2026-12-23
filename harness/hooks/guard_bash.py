@@ -568,7 +568,9 @@ PYTEST_CALL = re.compile(
 
 # И-1: уничтожение данных. dropdb — команда сама по себе; drop database/schema/table —
 # только вместе с клиентом БД в позиции команды, иначе ловили бы текст про SQL.
-DROPDB_CMD = re.compile(_CMD_POS + _PRE + _WRAP + _PRE + _BIN + r"dropdb\b", re.MULTILINE)
+# Справку и версию dropdb печатает и выходит, только если ключ стоит первым и один.
+DROPDB_CMD = re.compile(_CMD_POS + _PRE + _WRAP + _PRE + _BIN
+                        + r"dropdb\b(?![ \t]+--(?:help|version)[ \t]*(?:$|[;&|)]))", re.MULTILINE)
 DB_CLIENT = re.compile(
     _CMD_POS + _PRE + _WRAP + _PRE + _BIN + r"(?:psql|mysql|mariadb|mongosh?)\b", re.MULTILINE
 )
@@ -1203,6 +1205,11 @@ _ИНТЕРПРЕТАТОР = re.compile(r"python[\d.]*|bash|sh")
 ПОМОЩНИК: bool = False      # во входе хука непустой agent_id: зовёт помощник, не оркестратор
 
 
+def _только_синтаксис(флаги: list[str]) -> bool:
+    """`bash -n`: скрипт читается, но не идёт. С -i оболочка -n не слушает, +n его снимает."""
+    return all(re.fullmatch(r"-[nvxeu]+", ф) for ф in флаги) and any("n" in ф for ф in флаги)
+
+
 def _дверь_звена(argv: list[str]) -> tuple[str, list[str]] | None:
     """Дверь-скрипт, которую зовёт звено: (имя, аргументы) или None.
 
@@ -1218,7 +1225,7 @@ def _дверь_звена(argv: list[str]) -> tuple[str, list[str]] | None:
         return None
     # Флаги интерпретатора (python3 -u, bash -x) скрипт не сдвигают: он первый .py/.sh.
     at = next((i for i, а in enumerate(argv) if i and а.endswith((".py", ".sh"))), None)
-    if not at:
+    if not at or (имя in ("bash", "sh") and _только_синтаксис(argv[1:at])):
         return None
     скрипт, доводы = os.path.basename(argv[at]), argv[at + 1:]
     return (скрипт, доводы) if скрипт in ДВЕРИ_СКРИПТЫ else None

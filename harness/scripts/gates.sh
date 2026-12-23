@@ -551,6 +551,7 @@ done
 # «Dev-Map», то есть видна и та, что прошла мимо ворот.
 проверка "пайплайн-история" python3 scripts/check-pipeline.py --по-истории
 проверка "пайплайн-история: один проход" python3 scripts/test_pipeline_history_one_pass.py
+проверка "пайплайн-история: один скан секретов" python3 scripts/test_pipeline_history_scan_once.py
 проверка "пайплайн-история: не судит индекс" python3 scripts/test_pipeline_history_ignores_index.py
 проверка "тесты до кода"  python3 scripts/check-tests-first.py
 # Импорт ведёт в существующий модуль. Перевод имён 11.09 оставил 171 импорт

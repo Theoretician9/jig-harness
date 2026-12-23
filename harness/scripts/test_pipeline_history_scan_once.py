@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Проба: `check-pipeline.py --по-истории` сканирует секреты дерева один раз за прогон.
+
+Факт 23.12.2026: проверка ворот «пайплайн-история» шла час и держала очередь слияния.
+Правило секретов шага «безопасность» звало check-secrets.sh по ВСЕМУ дереву на каждую
+крупную задачу, хотя вход у вызовов один и тот же: дерево за прогон не меняется.
+
+Контракт (настоящий `--по-истории` на стенде соседней пробы):
+  * запусков check-secrets.sh — один и при двух судимых задачах, и при шести;
+  * находка достаётся той задаче, чей коммит внёс строку, и только ей;
+  * другой корень — другой вход: сканируется сам; вне области прогона память не живёт;
+  * коммиты задачи из одного прохода истории — те же, что у `git log --grep`.
+
+Двери мутаций — у соседней пробы: PIPELINE_GATE_UNDER_TEST, SECURITY_UNDER_TEST.
+
+    python3 scripts/test_pipeline_history_scan_once.py
+"""
+import importlib.util
+import secrets
+import shutil
+import subprocess
+import sys
+
+import test_pipeline_history_ignores_index as stand
+
+BIN = stand.WORK / "bin"
+CALLS = stand.WORK / "bash-calls.txt"
+REAL_BASH = shutil.which("bash")
+MORE_TASKS = [f"hr.more-{n}" for n in range(4)]
+LEAKY = "hr.more-2"
+LEAKY_FILE = f"app/{LEAKY}.py"
+
+cases = stand.cases
+
+
+def counting_bash():
+    BIN.mkdir()
+    wrapper = BIN / "bash"
+    wrapper.write_text(f'#!{REAL_BASH}\nprintf "%s\\n" "$*" >> "{CALLS}"\nexec "{REAL_BASH}" "$@"\n',
+                       encoding="utf-8")
+    wrapper.chmod(0o755)
+
+
+def judge(env):
+    """(вывод суда истории, число запусков скана секретов)."""
+    CALLS.write_text("", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(stand.REPO / "scripts" / "check-pipeline.py"),
+                           "--по-истории"], cwd=stand.REPO, capture_output=True, text=True,
+                          env={**env, "PATH": f"{BIN}:{env['PATH']}"}, timeout=600)
+    calls = CALLS.read_text(encoding="utf-8").splitlines()
+    return done.stdout + done.stderr, sum("check-secrets.sh" in call for call in calls)
+
+
+def add_tasks():
+    card_map = stand.REPO / "dev-map.yaml"
+    stand.commit({"dev-map.yaml": card_map.read_text(encoding="utf-8")
+                  + "".join(map(stand.card, MORE_TASKS))}, "карточки")
+    code = "".join(f"y{i} = {i}\n" for i in range(350))
+    # Значение собирается здесь: литерал в пробе сам был бы находкой скана.
+    leak = f'{"tok" + "en"} = "{secrets.token_hex(12)}"\n'
+    for task_id in MORE_TASKS:
+        stand.commit({f"app/{task_id}.py": code + (leak if task_id == LEAKY else "")},
+                     f"крупная\n\nDev-Map: {task_id}\n")
+
+
+def security_module():
+    spec = importlib.util.spec_from_file_location("security_once",
+                                                  stand.REPO / "scripts" / "check-security.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def judge_in_process():
+    security = security_module()
+    checklist = security.load_checklist()
+    scans = []
+    real_run = subprocess.run
+
+    def counted(command, *args, **kwargs):
+        if "check-secrets.sh" in " ".join(map(str, command)):
+            scans.append(command)
+        return real_run(command, *args, **kwargs)
+
+    def leaks(task_id, root=stand.REPO):
+        found, _ = security.run_rules(task_id, root, checklist, staged=False)
+        return [f["file"] for f in found if f["rule"] == "secrets"]
+
+    other = stand.WORK / "other"
+    stand.git("clone", "-q", str(stand.REPO), str(other))
+    plain = {task_id: security.task_commits(task_id, stand.REPO) for task_id in MORE_TASKS}
+    security.subprocess.run = counted
+    try:
+        with security.run_cache_scope():
+            cases.check("находка секрета — у задачи, внёсшей строку", [LEAKY_FILE], leaks(LEAKY))
+            cases.check("чужая находка соседней задаче не достаётся", [], leaks(MORE_TASKS[0]))
+            cases.check("один корень — один скан", 1, len(scans))
+            cases.check("находка есть и в другом корне", [LEAKY_FILE], leaks(LEAKY, other))
+            cases.check("другой корень сканируется сам", 2, len(scans))
+            cases.check("коммиты задач из одного прохода те же, что у git log --grep", plain,
+                        {i: security.task_commits(i, stand.REPO) for i in MORE_TASKS})
+        leaks(LEAKY)
+        cases.check("вне области прогона скан идёт заново", 3, len(scans))
+    finally:
+        security.subprocess.run = real_run
+
+
+def main():
+    try:
+        env = stand.environment()
+        stand.build_repo()
+        counting_bash()
+        out, scans = judge(env)
+        cases.check("стенд: судимы две задачи", True, "из 2 судимых" in out)
+        cases.check("две задачи — один скан дерева", 1, scans)
+        add_tasks()
+        out, scans = judge(env)
+        cases.check("стенд: судимы шесть задач", True, "из 6 судимых" in out)
+        cases.check("шесть задач — тот же один скан", 1, scans)
+        cases.check("долг «безопасность» — у задачи с секретом", True,
+                    stand.NO_PAPER in stand.task_block(out, LEAKY))
+        cases.check("у соседней чистой задачи долга «безопасность» нет", False,
+                    stand.NO_PAPER in stand.task_block(out, MORE_TASKS[0]))
+        if not cases.ok:
+            print(out)
+        judge_in_process()
+    finally:
+        shutil.rmtree(stand.WORK, ignore_errors=True)
+    print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")
+    return 0 if cases.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1925,6 +1925,54 @@ def check_train_doors_wrapped() -> tuple[int, int]:
         return bad, paths
 
 
+def check_code_brakes() -> tuple[int, int]:
+    """Законная работа, которой сторож отказывал (указания владельца 08.12 и 22.12), и рядом
+    опасное той же формы: смягчён разбор, а не запрет. Журнал и двери стенда — свои."""
+    with tempfile.TemporaryDirectory(prefix="проба-тормозов-") as yard:
+        logs = pathlib.Path(yard, "log")
+        logs.mkdir()
+        install = pathlib.Path(yard, "install.conf")
+        install.write_text(f'LOG_DIR="{logs}"\nAUTONOMY="semi"\n', encoding="utf-8")
+        harness = pathlib.Path(yard, "harness.conf")
+        harness.write_text("", encoding="utf-8")
+        env = dict(os.environ, HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(harness))
+        pub = "bash scripts/publish.sh"
+        cases = [
+            # bash -n читает синтаксис, скрипт не идёт.
+            (0, "bash -n publish.sh", "bash -n scripts/publish.sh"),
+            (0, "bash -n publish.sh под bash -c", "bash -c 'bash -n scripts/publish.sh && echo ок'"),
+            (2, "bash publish.sh", pub),
+            (2, "bash -x publish.sh", "bash -x scripts/publish.sh"),
+            (2, "bash publish.sh -n — довод скрипта", f"{pub} -n"),
+            (2, "bash -in publish.sh — у интерактивной -n не действует", "bash -in scripts/publish.sh"),
+            (2, "bash -n +n publish.sh", "bash -n +n scripts/publish.sh"),
+            (2, "bash -n publish.sh && bash publish.sh", f"bash -n scripts/publish.sh && {pub}"),
+            # Справка dropdb базы не трогает.
+            (0, "dropdb --help", "dropdb --help"),
+            (0, "dropdb --version | head", "dropdb --version | head -1"),
+            (2, "dropdb базы", "dropdb prod"),
+            (2, "dropdb базы с --help в хвосте", "dropdb prod --help"),
+            (2, "dropdb --help и база", "dropdb --help prod"),
+            (2, "dropdb --help; dropdb базы", "dropdb --help; dropdb prod"),
+            # Необратимое не тронуто: те же формы рядом со смягчёнными.
+            (2, "bash -n рядом с git push --force",
+             "bash -n scripts/publish.sh; git push --force origin master"),
+            # Формы из ревью: -n снят, скрипт приходит иначе, база названа рядом со справкой.
+            (2, "bash -n +o noexec publish.sh", "bash -n +o noexec scripts/publish.sh"),
+            (2, "bash -nc publish.sh", "bash -nc scripts/publish.sh"),
+            (2, "bash -n другого; bash publish.sh с новой строки", f"bash -n x.sh\n{pub}"),
+            (2, "dropdb --help с переносом и базой", "dropdb --help\\\n prod"),
+            (2, "dropdb --help и база новой строкой", "dropdb --help\ndropdb prod"),
+            (2, "dropdb --version --force база", "dropdb --version --force prod"),
+        ]
+        прежний = ГВАРД.ПОМОЩНИК
+        try:
+            ГВАРД.ПОМОЩНИК = True
+            return _judge_cases(cases, env, "тормоза")
+        finally:
+            ГВАРД.ПОМОЩНИК = прежний
+
+
 def check_escaped_comment() -> tuple[int, int]:
     """К-р1 ревью раунда 2 правок поезда: срез комментариев оболочки стоит в `_звенья` до ВСЕХ
     правил по звеньям. Экранированный символ bash всегда кладёт в слово: `a\\ #b` — одно слово
@@ -3937,7 +3985,7 @@ def main() -> int:
     for check_holes in (check_protected_paths, check_delete_door_targets,
                         check_consent_log_writes, check_gates_summary_log_writes,
                         check_train_log_writes, check_train_consent_writer,
-                        check_train_doors_wrapped, check_escaped_comment,
+                        check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
                         check_events_door_consent_logs):
         holes_bad, holes_paths = check_holes()
         bad += holes_bad
@@ -4255,6 +4303,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "поезд"]:
         плохо, путей = check_train_doors_wrapped()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "тормоза"]:
+        плохо, путей = check_code_brakes()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "экран"]:

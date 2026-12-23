@@ -2114,6 +2114,64 @@ def case_retry_unexpanded_touches_reds(root: Path) -> None:
     check("раскрыт-мимо: раскрытый сдвиг мимо красной — пропуск остаётся", (1, "пропуск: сдвиг не задел красные"),
           (len(k.published_args()), (k.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
 
+def quarantine(s: Stand, *entries: tuple[str, str], note: str = "проба") -> str:
+    """Коммит проекта с карантином из пар (гейт, срок)."""
+    path = s.proj / "harness" / "config" / "gates-quarantine.yaml"
+    path.write_text("карантин:\n" + "".join(
+        f'  - гейт: "{gate}"\n    срок: "{due}"\n    причина: "{note}"\n' for gate, due in entries), encoding="utf-8")
+    git(s.proj, "add", "--", str(path))
+    return commit(s.proj, "Карантин ворот")
+
+
+def case_retry_quarantined_red_releases_cut(root: Path) -> None:
+    # Живьём 23.12 09:20: обе красные хода внесены в карантин коммитом проекта, а выбор не связывает
+    # запись карантина с гейтом: «пропуск: сдвиг не задел красные». Поломка, которую ловит: новая
+    # запись не отпускает срез; отпускает чужая, частичная или прежняя запись; продление — не новая.
+    def retry(s: Stand, when: str) -> tuple[list, int]:
+        s.train("--ход", "--на", at(when))
+        return [r["data"].get("причина") for r in s.rows("train.skip")], len(s.published_args())
+
+    held = (["пропуск: срез не изменился"], 1)
+    s = red_day(root, "карантин-красной")
+    stub_select(s, "другая-проба")
+    fix = quarantine(s, ("проба-икс", "2026-12-26"))
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    check("карантин-красной: publish.sh выберет срез проекта master", f"{fix}|{s.p2}", train_cut(s))
+    check("карантин-красной: пропуска нет, второй зов publish.sh", ([], 2), retry(s, "12:10"))
+    check("карантин-красной: срез хода — master проекта", fix,
+          ([r["data"] for r in s.rows("train.cut")] or [{}])[-1].get("срез_проекта"))
+    p = red_day(root, "карантин-и-пакет")
+    stub_select(p, "другая-проба")
+    quarantine(p, ("проба-икс", "2026-12-26"))
+    _, p3 = p.add_slice("hr.unrelated")
+    p.plan({"head": RELEASED, p.p2: RED, p3: RELEASED})
+    check("карантин-и-пакет: новый срез пакета — тоже едет", ([], 2), retry(p, "12:10"))
+    f = red_day(root, "карантин-чужой")
+    stub_select(f, "другая-проба")
+    quarantine(f, ("чужая-проба", "2026-12-26"))
+    check("карантин-чужой: пропуск остаётся, зов один", held, retry(f, "12:10"))
+    two = {**RED, "красные": "проба-икс, проба-игрек"}
+    h = Stand(root, "карантин-одной-из-двух")
+    h.plan({"head": two, h.p2: two})
+    h.go()
+    stub_select(h, "другая-проба")
+    quarantine(h, ("проба-икс", "2026-12-26"))
+    check("карантин-одной-из-двух: пропуск остаётся, зов один", held, retry(h, "12:10"))
+    b = Stand(root, "карантин-прежний")
+    quarantine(b, ("проба-икс", "2026-12-20"))
+    s3, b3 = b.add_slice("hr.c")
+    b.plan({"head": RED, b.p2: RED, b3: RED})
+    b.go()
+    check("карантин-прежний: запись была в срезе красного хода", (s3, b3),
+          (b.day().get("срез_проекта"), b.day().get("срез_пакета")))
+    stub_select(b, "другая-проба")
+    quarantine(b, ("проба-икс", "2026-12-20"), note="правка причины")
+    check("карантин-прежний: срез не отпущен, зов один", held, retry(b, "12:10"))
+    quarantine(b, ("проба-икс", "2026-12-26"))
+    b.plan({"head": RELEASED, b.p2: RED, b3: RELEASED})
+    check("карантин-продлён: новый срок отпускает — второй зов", (held[0], 2), retry(b, "12:15"))
+
+
 def case_covered_unexpanded_not_counted(root: Path) -> None:
     # Красная 07.12: правку dev-map.yaml выбор не раскрыл (читателей 0 или сверх потолка — «судит
     # полный прогон»), а зачёт зелёных covered() судил через affected() и нераскрытого не видел:
@@ -3489,7 +3547,8 @@ CASES = (case_stand_alive,
          case_switch_one_source, case_retry_after_fixed_red, case_retry_same_slice_no_loop,
          case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held, case_retry_traces_held,
          case_retry_project_moved_same_cut, case_retry_project_fix_unsticks_cut,
-         case_retry_unexpanded_touches_reds, case_covered_unexpanded_not_counted, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
+         case_retry_unexpanded_touches_reds, case_retry_quarantined_red_releases_cut,
+         case_covered_unexpanded_not_counted, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,

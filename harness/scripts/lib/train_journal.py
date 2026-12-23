@@ -266,6 +266,7 @@ PUBLISHER = "scripts/publish.sh"
 # пусто — ход оборван до суда, «не дошли»/«красное ядро»/«отказ» — выбор не судился.
 SELECTION_JUDGED = (GREEN_GATES, "красный выбор", "красное живое")
 TRAIN_YAML = "harness/config/release-train.yaml"
+QUARANTINE_YAML = "harness/config/gates-quarantine.yaml"
 
 
 def row_stamp(ts) -> datetime | None:
@@ -330,12 +331,27 @@ def affected(root: Path, past: str, cut: str) -> set[str] | None:
     return chosen[0] if chosen else None
 
 
+def quarantine_terms(project: Path | str, ref: str) -> set[tuple[str, str]]:
+    """Пары (гейт, срок) карантина ворот в ref; пусто — файла нет или он не разобран."""
+    try:
+        listed = yaml.safe_load(git(project, "show", f"{ref}:{QUARANTINE_YAML}"))["карантин"]
+        return {(str(entry["гейт"]), str(entry["срок"])) for entry in listed}
+    except (yaml.YAMLError, KeyError, TypeError):
+        return set()
+
+
 def reds_touched(root: Path, past: str, cut: str, reds: set[str]) -> bool | None:
     """Задел ли сдвиг past..cut хоть одну из reds; None — выбор не получен.
 
     Нераскрытый файл (dev-map.yaml: читателей сверх потолка) выбор отдаёт полному прогону —
     задета может быть любая. 19.12 «не раскрыт» читалось как «не задет», и красная «пайплайн-история»,
-    починенная правкой карты, залипала: «пропуск: сдвиг не задел красные»."""
+    починенная правкой карты, залипала: «пропуск: сдвиг не задел красные».
+
+    Красная, внесённая сдвигом в карантин (или продлённая: срок другой), ход уже не роняет, а выбор
+    запись с гейтом не связывает. Судятся остальные: пока хоть одна не прикрыта и не задета, ход красен."""
+    reds = reds - {gate for gate, _ in quarantine_terms(root, cut) - quarantine_terms(root, past)}
+    if not reds:
+        return True
     chosen = selection(root, past, cut)
     if chosen is None:
         return None

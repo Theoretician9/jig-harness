@@ -21,6 +21,7 @@ npm). Пустое значение двери значит «не задано�
 """
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
@@ -87,9 +88,55 @@ def git(root, *args) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+# Память одного прогона (run_cache_scope): вход → ответ. None — области нет, всё читается заново.
+_run_cache: dict | None = None
+
+
+@contextlib.contextmanager
+def run_cache_scope():
+    """Суд истории: сотни задач над одним деревом и одной историей, за прогон они не
+    меняются. Внутри области не зависящее от задачи считается один раз: 23.12.2026
+    скан секретов всего дерева шёл заново на каждую крупную задачу, ступень — час."""
+    global _run_cache
+    before, _run_cache = _run_cache, {}
+    try:
+        yield
+    finally:
+        _run_cache = before
+
+
+def once_per_run(key, compute):
+    """Ответ из памяти прогона. «Не прочитано» (None, исключение) не запоминается: одно
+    молчание git или таймаут скана иначе стало бы бедой всех задач."""
+    if _run_cache is None:
+        return compute()
+    if key not in _run_cache:
+        answer = compute()
+        if answer is None:
+            return None
+        _run_cache[key] = answer
+    return _run_cache[key]
+
+
+def commits_by_task(root) -> dict[str, list[str]] | None:
+    """id → коммиты, новее первыми, одним проходом истории; None — git молчит."""
+    out = git(root, "log", "--format=%x1e%H%x1f%B")
+    if out is None:
+        return None
+    commits: dict[str, list[str]] = {}
+    for record in out.split("\x1e")[1:]:
+        sha, _, body = record.partition("\x1f")
+        for task_id in dict.fromkeys(re.findall(r"^Dev-Map: (.*)$", body, re.M)):
+            commits.setdefault(task_id, []).append(sha)
+    return commits
+
+
 def task_commits(task_id, root) -> list[str] | None:
     if not task_id:
         return []
+    if _run_cache is not None:
+        by_task = once_per_run(("commits", str(root)), lambda: commits_by_task(root))
+        return None if by_task is None else by_task.get(str(task_id), [])
     pattern = "^Dev-Map: " + str(task_id).replace(".", r"\.") + "$"
     out = git(root, "log", "--format=%H", "--extended-regexp", f"--grep={pattern}")
     return None if out is None else out.split()
@@ -262,22 +309,27 @@ def marker_findings(ctx: Ctx):
     return found
 
 
-def rule_secrets(ctx: Ctx):
-    """Индекс судится режимом --staged. Коммиты задачи индексу не принадлежат
-    (--task требует пустой индекс), поэтому там скан всего репо, а находка
-    берётся, только если её строку добавила задача: сверка по (путь, номер),
-    потому что check-secrets.sh не печатает текст строки (И-3)."""
-    script = HERE / "check-secrets.sh"
-    mode = ["--staged"] if ctx.task_id is None else []
+def scan_secrets(root, mode) -> str:
+    """Вывод check-secrets.sh по репозиторию root."""
     try:
-        done = subprocess.run(["bash", str(script), *mode, str(ctx.root)],
+        done = subprocess.run(["bash", str(HERE / "check-secrets.sh"), *mode, str(root)],
                               capture_output=True, text=True, timeout=SERVICE_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         raise Unreadable("check-secrets.sh не запустился")
     if done.returncode not in (0, 1):
         raise Unreadable(f"check-secrets.sh вернул {done.returncode}")
+    return done.stdout
+
+
+def rule_secrets(ctx: Ctx):
+    """Индекс судится режимом --staged. Коммиты задачи индексу не принадлежат
+    (--task требует пустой индекс), поэтому там скан всего репо, а находка
+    берётся, только если её строку добавила задача: сверка по (путь, номер),
+    потому что check-secrets.sh не печатает текст строки (И-3)."""
+    mode = ("--staged",) if ctx.task_id is None else ()
+    out = once_per_run(("secrets", str(ctx.root), mode), lambda: scan_secrets(ctx.root, mode))
     found = []
-    for row in done.stdout.splitlines():
+    for row in out.splitlines():
         if row.startswith("СЕКРЕТ? "):
             path, _, rest = row[len("СЕКРЕТ? "):].partition(":")
             number, _, kind = rest.partition(":")
@@ -478,8 +530,10 @@ RULES = (
 )
 
 
-def run_rules(task_id, root, checklist, staged=True) -> tuple[list[dict], dict[str, int]]:
-    lines = added_lines(task_id, root, staged)
+def run_rules(task_id, root, checklist, staged=True, lines=None) -> tuple[list[dict], dict[str, int]]:
+    """lines — уже прочитанные added_lines той же задачи; None — прочесть здесь."""
+    if lines is None:
+        lines = added_lines(task_id, root, staged)
     if lines is None:
         raise Unreadable("изменения задачи не прочитаны: git молчит")
     ctx = Ctx(root, effective_lines(lines, checklist), checklist, task_id,
