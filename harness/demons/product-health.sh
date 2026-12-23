@@ -287,7 +287,7 @@ SEND_RC=1
 if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
     SEND_RC=0
     channel_send_doc harness/demons/product-health.sh "$LOG_DIR/product-health-весть.md" \
-        "Служба продукта: весть о состоянии во вложении" "$MESSAGE" "${DOOR_ARGS[@]}" || SEND_RC=$?
+        "Служба продукта: весть о состоянии во вложении" "$MESSAGE" --вид авария "${DOOR_ARGS[@]}" || SEND_RC=$?
 fi
 if [ "$SEND_RC" = 0 ]; then
     say "сообщение доставлено"

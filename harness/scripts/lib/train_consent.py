@@ -298,7 +298,8 @@ def _inbox_row(folder: Path, message_id: str) -> dict | None:
 def _tell_owner(text: str, project: Path | str | None) -> None:
     """Итог слова владельца — ему в канал: он не видит терминала и иначе не знает, принято ли слово."""
     root = Path(project) if project else Path(config.конфиг().get("PROJECT_DIR") or ".")
-    subprocess.run(["bash", str(root / "scripts" / "tg_send.sh"), f"Поезд выпусков: {text}"], check=False)
+    subprocess.run(["bash", str(root / "scripts" / "tg_send.sh"), f"Поезд выпусков: {text}", "--вид", "ответ"],
+                   env={**os.environ, "HARNESS_SENDER": "scripts/lib/train_consent.py"}, check=False)
 
 
 def _acknowledge_restart(folder: Path, message_id: str, project: Path | str | None) -> str:

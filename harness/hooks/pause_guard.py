@@ -101,14 +101,14 @@ def _телеграмом(текст: str) -> bool:
         return False
     import subprocess                                     # noqa: PLC0415
     отправщик = Path(__file__).resolve().parent.parent / "tg_send.sh"
-    среда = dict(os.environ)
+    среда = {**os.environ, "HARNESS_SENDER": "scripts/hooks/pause_guard.py"}
     # Сообщение хука — НЕ мой отчёт: пульс отчётности двигает только он, иначе
     # сторож считает, что владелец только что получил статус (находка I-7,
     # MINOR-1 ревью 26.09.2026).
     среда.pop("CLAUDE_CODE_SESSION_ID", None)
     среда.pop("HARNESS_REPORT", None)
     try:
-        готово = subprocess.run(["bash", str(отправщик), текст],
+        готово = subprocess.run(["bash", str(отправщик), текст, "--вид", "ответ"],
                                 capture_output=True, text=True, env=среда,
                                 stdin=subprocess.DEVNULL, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):

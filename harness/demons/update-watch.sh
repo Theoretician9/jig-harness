@@ -150,11 +150,11 @@ case "$(reshenie_po_rezhimu "$UPDATE_MODE" "$HAS_NEW")" in
     молчать)
         : ;;
     сказать)
-        "$PROJECT_DIR/scripts/tg_send.sh" "Вышла новая версия харнеса. $ANSWER
-Поставить: напиши «обновить». Сейчас стоит режим «только сказать мне»." >/dev/null || true ;;
+        HARNESS_SENDER=harness/demons/update-watch.sh "$PROJECT_DIR/scripts/tg_send.sh" "Вышла новая версия харнеса. $ANSWER
+Поставить: напиши «обновить». Сейчас стоит режим «только сказать мне»." --вид вопрос >/dev/null || true ;;
     спросить)
-        "$PROJECT_DIR/scripts/tg_send.sh" "Вышла новая версия харнеса. $ANSWER
-Поставить? Ответь «обновить» — поставлю и проверю; если новая версия окажется сломанной, вернусь на прежнюю сам." >/dev/null || true ;;
+        HARNESS_SENDER=harness/demons/update-watch.sh "$PROJECT_DIR/scripts/tg_send.sh" "Вышла новая версия харнеса. $ANSWER
+Поставить? Ответь «обновить» — поставлю и проверю; если новая версия окажется сломанной, вернусь на прежнюю сам." --вид вопрос >/dev/null || true ;;
     ставить)
         say "режим auto: ставлю"
         python3 "$YADRO" --поставить 2>&1 | while IFS= read -r stroka; do say "$stroka"; done ;;

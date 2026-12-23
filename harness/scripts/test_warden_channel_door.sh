@@ -116,8 +116,9 @@ for arg in "$@"; do   # «--file» узнаётся в любом месте р�
     fi
     prev="$arg"
 done
-last="${!#}"
-if [ "${#last}" -gt 1400 ]; then printf 'tekst-otkaz\n' >> "$STAND_DOOR_LOG"; exit 4; fi
+for arg in "$@"; do   # текст — в любом месте ряда ключей, как у настоящей двери
+    if [ "${#arg}" -gt 1400 ]; then printf 'tekst-otkaz\n' >> "$STAND_DOOR_LOG"; exit 4; fi
+done
 printf 'tekst\n' >> "$STAND_DOOR_LOG"
 exit 0
 DOOR_EOF

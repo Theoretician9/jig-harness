@@ -75,6 +75,18 @@ merge_fast = _load("merge_fast_lib", LIB_DIR / "merge_fast.py")
 # Режима хакатона в проекте может не быть (старая раскладка, стенд пробы): тогда быстрого пути нет.
 hackathon = _load("hackathon_lib", HERE / "hackathon.py") if (HERE / "hackathon.py").exists() else None
 
+
+def _load_beside(name: str, path: Path):
+    """Модуль шагов после сдвига master: грузится при старте, иначе пропавший файл рвёт их между
+    «master сдвинут» и «пакет догнан» (23.12). None — у стенда пробы этого соседа нет."""
+    return _load(name, path) if path.exists() else None
+
+
+compare = _load_beside("compare_with_package", HERE / "compare-with-package.py")
+live_settings = _load_beside("live_settings", LIB_DIR / "live_settings.py")
+build_public = _load_beside("build_public", HERE / "build-public.py")
+install_new = _load_beside("install_new", HERE / "install-new.py")
+
 # Python читает код один раз, а слиятель и ждущий живут часами: правка очереди на диске
 # не действовала бы до их конца. Сверяем mtime своего файла и загруженных модулей проекта.
 CODE_FILES = sorted({Path(__file__)} | {
@@ -84,7 +96,8 @@ CODE_MTIME = max(path.stat().st_mtime for path in CODE_FILES)
 
 
 def code_changed() -> bool:
-    return max(path.stat().st_mtime for path in CODE_FILES) > CODE_MTIME
+    # Пропавший файл — не новый код: перезапускаться не из чего, а загруженное доведёт пачку.
+    return max((path.stat().st_mtime for path in CODE_FILES if path.exists()), default=0.0) > CODE_MTIME
 
 SRC = "scripts/merge-queue.py"
 RESULTS = {0: "слито", 1: "конфликт", 2: "неверный-вызов", 3: "ворота", 4: "мешают-правки",
@@ -1471,7 +1484,6 @@ def judge_traces(ctx: Context, where: Path, base: str, tip: str, report: Report)
     """Следы установки в файлах, что ветка несёт в пакет: тот же судья, что замок 6 поезда.
     Судья — от механизма (HERE), не из дерева ветки: ветка не освободит себя своим судьёй.
     Левее поезда: грязь в пакете иначе отказывала бы выпуску каждый круг."""
-    compare = _load("compare_with_package", HERE / "compare-with-package.py")
     # «Живые» файлы сверка не несёт, но в пакете они лежат образцом (queue.yaml) — след в них тоже след.
     carried = [path for status, path in branch_changes(ctx, base, tip)
                if status != "D" and compare.место_в_пакете(path)]
@@ -1547,19 +1559,19 @@ def contents_equal(compare, path: str, left: bytes | None, right: bytes | None) 
 
 def package_targets(ctx: Context, changes: list[tuple[str, str]]) -> list[tuple[str, str, Path]]:
     """[(статус, путь, цель)] изменений, у которых есть место в пакете и которые не живые."""
-    compare = _load("compare_with_package", HERE / "compare-with-package.py")
     skills = compare.скилы_наборов(ctx.package) if ctx.package.is_dir() else set()
     placed = ((status, path, compare.место_в_пакете(path)) for status, path in changes)
     return [(status, path, ctx.package / inside) for status, path, inside in placed
             if inside is not None and not compare.живой(path, skills)]
 
 
-def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]]) -> tuple[list, list]:
+def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]],
+                 onto: str = "master") -> tuple[list, list]:
     """Сверка ДО слияния: (файлы ветки для пакета [(путь, цель)], удалённые в ветке).
-    Правка рабочего файла пакета к master обязана входить в правку вершины — иначе код 7.
+    Правка рабочего файла пакета к onto (состоянию до слияния) обязана входить в правку вершины —
+    иначе код 7.
     Файл, уже равный вершине, тоже несётся: его положили в пакет руками, и без коммита
     очереди он лежал бы там незакоммиченным."""
-    compare = _load("compare_with_package", HERE / "compare-with-package.py")
     write, deleted, diverged = [], [], []
     for status, path, target in package_targets(ctx, changes):
         if status == "D":
@@ -1567,7 +1579,7 @@ def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]]) -> tupl
             continue
         current = target.read_bytes() if target.exists() else None
         wanted = blob(ctx.project, tip, path)
-        versions = (blob(ctx.project, "master", path), current, wanted)
+        versions = (blob(ctx.project, onto, path), current, wanted)
         extras = [] if contents_equal(compare, path, current, wanted) else \
             package_extras(path, *(compare.сравнимое(path, v or b"") for v in versions))
         if extras:
@@ -1582,7 +1594,6 @@ def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]]) -> tupl
 def not_carried(ctx: Context, changes: list[tuple[str, str]]) -> list[str]:
     """«путь: причина» файлов харнеса ветки, которые в пакет не едут. Молчание очереди о них
     читалось бы как «перенесено»: правка стандартов 11 дней не доходила до копий."""
-    compare = _load("compare_with_package", HERE / "compare-with-package.py")
     skills = compare.скилы_наборов(ctx.package) if ctx.package.is_dir() else set()
     reasons = ((path, compare.почему_не_едет(path, skills)) for _, path in changes)
     return [f"{path}: {reason}" for path, reason in reasons if reason]
@@ -1922,7 +1933,6 @@ def live_keys_carry(ctx: Context, compare, tip: str) -> list[tuple[Path, bytes]]
     заведённый лишь у хозяина, копиям не приходит никогда, а код пакета его читает
     (копия sample-27 на 0.15.0: нет «зависимости_шагов» и «читатели_шагов»). Поэтому
     в пакет дописываются только недостающие верхние ключи, значения пакета целы."""
-    live_settings = _load("live_settings", LIB_DIR / "live_settings.py")
     out = []
     for path in compare.ЖИВЫЕ:
         if not (path.startswith("harness/config/") and path.endswith(".yaml")) \
@@ -1958,7 +1968,7 @@ def layer1_manifest(package: Path, files: dict) -> bytes:
             if inside.startswith(LAYER1_DIR):
                 Path(tmp, inside).parent.mkdir(parents=True, exist_ok=True)
                 Path(tmp, inside).write_bytes(data)
-        _load("build_public", HERE / "build-public.py").записать_манифест_слоя1(Path(tmp))
+        build_public.записать_манифест_слоя1(Path(tmp))
         return Path(tmp, LAYER1_MANIFEST).read_bytes()
 
 
@@ -1966,7 +1976,6 @@ def package_files(ctx: Context, carry: list, tip: str) -> dict[str, tuple[bool, 
     """{путь в пакете: (исполняемый, содержимое)} — всё, что кладёт в пакет слияние вершины tip:
     файлы ветки, недостающие ключи живых настроек, манифест слоя 1. Состав решается только здесь:
     его пишет sync_package, и по нему же до слияния собран вид пакета для ворот (package_view)."""
-    compare = _load("compare_with_package", HERE / "compare-with-package.py")
     files = {}
     for path, target in carry:
         mode = git(ctx.project, "ls-tree", tip, "--", path).stdout.split(" ", 1)[0]
@@ -2063,6 +2072,96 @@ def sync_package(ctx: Context, carry: list, branch: str, before: str, tip: str) 
                           f"-m {shlex.quote(message.splitlines()[0])} -- {quoted}")
 
 
+# ───────────────────────────── пакет, отставший от master ─────────────────────────────
+# Сбой между сдвигом master и коммитом пакета (убитый слиятель, исключение, код 9) прежде доделывал
+# человек: ветка уже в master, её заявка получает итог без пакета, а пакет без её правки читался как
+# «пакет удалил строки» — код 7 всем следующим веткам с тем же файлом.
+
+PACKAGE_LAG_KEY = "merge-queue:package-lag"
+
+
+def lag_file(ctx: Context) -> Path:
+    return ctx.queue_dir / "пакет-не-догнан.json"
+
+
+def lagging(ctx: Context) -> list[dict]:
+    """[{ветка, до, после}] слияний, чей пакет не закоммичен, в порядке слияния."""
+    try:
+        return json.loads(lag_file(ctx).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+
+
+def expect_package(ctx: Context, entries: list) -> None:
+    """До сдвига master: после него записать может быть уже некому. Не состоявшийся сдвиг снимет
+    catch_up_package — вершины нет в master."""
+    write_json_atomic(lag_file(ctx), lagging(ctx) + [
+        {"ветка": e.branch, "до": e.before, "после": e.tip} for e in entries])
+
+
+def package_settled(ctx: Context, tip: str) -> None:
+    left = [mark for mark in lagging(ctx) if mark["после"] != tip]
+    if left:
+        write_json_atomic(lag_file(ctx), left)
+    else:
+        lag_file(ctx).unlink(missing_ok=True)
+
+
+def lag_note(ctx: Context) -> str:
+    # Метка без вершины в master — не состоявшийся сдвиг, а не отставший пакет.
+    names = ", ".join(mark["ветка"] for mark in lagging(ctx) if is_ancestor(ctx.project, mark["после"], "master"))
+    return f"\nпакет не догнан после слияния: {names} — сперва снять чужую правку пакета" if names else ""
+
+
+def package_ahead(ctx: Context, tip: str, path: str) -> bool:
+    """В пакете уже версия более позднего коммита master: перенос tip вернул бы прежнюю."""
+    inside = compare.место_в_пакете(path)
+    if inside is None:
+        return False
+    target = ctx.package / inside
+    current = target.read_bytes() if target.exists() else None
+    later = git_out(ctx.project, "rev-list", f"{tip}..master", "--", path).split()
+    return any(contents_equal(compare, path, current, blob(ctx.project, sha, path)) for sha in later)
+
+
+def carry_lagging(ctx: Context, mark: dict) -> str | None:
+    """Перенос одного отставшего слияния; None — догнан, иначе почему нет. Сверка — та же, что до
+    слияния, от состояния до него: при чужой правке не тронут ни один файл."""
+    branch, before, tip = mark["ветка"], mark["до"], mark["после"]
+    try:
+        changes = [(status, path) for status, path in branch_changes(ctx, before, tip)
+                   if not package_ahead(ctx, tip, path)]
+        count, failed_command = sync_package(ctx, package_plan(ctx, tip, changes, before)[0], branch, before, tip)
+    except Stop as stop:
+        return stop.message
+    except Exception:  # noqa: BLE001 — доделка прошлой пачки не роняет нынешнюю
+        return crash_text()
+    if failed_command:
+        return "пакет не закоммичен; доделать:\n" + failed_command
+    events.emit(SRC, "mq.пакет-догнан", "ok", journal=MQ_JOURNAL,
+                data={"ветка": branch, "sha_после": tip, "пакет_файлов": count})
+    say(f"пакет догнан после слияния {branch} {tip[:12]}: файлов {count}")
+    return None
+
+
+def catch_up_package(ctx: Context) -> None:
+    """Под замком очереди, до новой пачки. Первый отказ останавливает доделку: следующие слияния
+    ложатся поверх него. Очередь идёт дальше — ветку, задевшую отставший файл, остановит её сверка."""
+    marks = lagging(ctx)
+    for mark in marks:
+        if is_ancestor(ctx.project, mark["после"], "master"):
+            refusal = carry_lagging(ctx, mark)
+            if refusal:
+                text = (f"Пакет не догнан после слияния {mark['ветка']} "
+                        f"({mark['до'][:12]}..{mark['после'][:12]}): {refusal}")
+                say(text)
+                write_alarm(ctx, PACKAGE_LAG_KEY, "Пакет отстал от master, очередь не догнала его сама", text)
+                return
+        package_settled(ctx, mark["после"])
+    if marks:
+        alarm_file(ctx, PACKAGE_LAG_KEY).unlink(missing_ok=True)
+
+
 # ───────────────────────────── ключи машинного конфига ─────────────────────────────
 
 def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str | None:
@@ -2077,7 +2176,6 @@ def deliver_new_keys(ctx: Context, before: str, tip: str, report: Report) -> str
     (install-new обновить_периоды, обновить_значения): меняются, только если на машине
     стоял прежний срок/значение образца и владелец не выбрал своё в панели.
     None — готово, иначе отказ."""
-    install_new = _load("install_new", HERE / "install-new.py")
     sample_before = (blob(ctx.project, before, SAMPLE_CONF) or b"").decode()
     sample_tip = (blob(ctx.project, tip, SAMPLE_CONF) or b"").decode()
     old = install_new.ключи_образца(sample_before)
@@ -2194,8 +2292,8 @@ def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
     waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
     text = (f"Очередь слияния: {minutes:.0f} мин без движения, пачка {', '.join(mark['ветки'])}, "
             f"заявок {waiting}")
-    sent = subprocess.run(["bash", str(door), text[:300]], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL)
+    sent = subprocess.run(["bash", str(door), text[:300], "--вид", "авария"], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env={**os.environ, "HARNESS_SENDER": "scripts/merge-queue.py"})
     if sent.returncode == 0:
         told.write_text(mark["пачка"], encoding="utf-8")
 
@@ -2694,6 +2792,7 @@ def prepare_pack(ctx: Context) -> None:
     require_main_on_master(ctx)
     sweep_before_pack(ctx)
     report_rollbacks(ctx)
+    catch_up_package(ctx)
 
 
 def reject_own(ctx: Context, own: str, stop: Stop) -> None:
@@ -2784,7 +2883,11 @@ def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, w
     changes = branch_changes(ctx, top, tip)
     if check_map and any(path == MAP for _, path in changes):
         check_branch_map(where)
-    entry.carry, entry.deleted = package_plan(ctx, tip, changes)
+    try:
+        entry.carry, entry.deleted = package_plan(ctx, tip, changes)
+    except Stop as stop:
+        stop.message += lag_note(ctx)
+        raise
     entry.before, entry.tip, entry.changes = top, tip, changes
     entry.report.fields["дерево"] = rev(ctx.project, f"{tip}^{{tree}}") or ""
     chain.append(entry)
@@ -3154,6 +3257,8 @@ def deliver_merged(ctx: Context, entry: Entry, judged: str = "") -> int:
             say("в пакет не перенесено:\n  " + "\n  ".join(fields["не_перенесено"]))
         fields["пакет_файлов"], failed_command = sync_package(
             ctx, entry.carry, entry.branch, entry.before, entry.tip)
+        if failed_command is None:
+            package_settled(ctx, entry.tip)
         if judged:
             name_package_drift(ctx, entry, judged)
         keys_refusal = deliver_new_keys(ctx, entry.before, entry.tip, entry.report)
@@ -3327,6 +3432,7 @@ def run_pack(ctx: Context, pack: list, info: dict) -> None:
         info["прогонов"] += result.runs
         stop, map_busy = None, False
         if result.green:
+            expect_package(ctx, result.green)
             try:
                 merged = fast_forward(ctx, result.green[-1].tip)
             except Stop as refused:
@@ -3522,6 +3628,7 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
             info["прогонов"] += 1
             code, map_busy = entry.stop.code if entry.fate == "dropped" else None, False
             if code is None:
+                expect_package(ctx, [entry])
                 try:
                     merged = fast_forward(ctx, entry.tip)
                 except Stop as refused:
@@ -3683,12 +3790,14 @@ def run_pack_safely(ctx: Context, pack: list) -> None:
         mark_pack(ctx, None)
 
 
+def alarm_file(ctx: Context, key: str) -> Path:
+    return ctx.queue_dir / "тревоги" / f"{key.replace(':', '_')}.json"
+
+
 def write_alarm(ctx: Context, key: str, title: str, text: str) -> None:
     """Метка тревоги: карточку заводит дежурный (watch_queue_alarms) — alert-task.py отказывает
     зову из сессии, а слиятель чаще всего потомок сессии помощника."""
-    marks = ctx.queue_dir / "тревоги"
-    marks.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(marks / f"{key.replace(':', '_')}.json", {"ключ": key, "заголовок": title, "текст": text})
+    write_json_atomic(alarm_file(ctx, key), {"ключ": key, "заголовок": title, "текст": text})
 
 
 def watch_queue_alarms(ctx: Context) -> None:
@@ -4219,6 +4328,7 @@ def serve_orphans(ctx: Context) -> int:
     if handle is None:
         return 0
     try:
+        catch_up_package(ctx)
         if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")):
             beat(ctx)
             resolve_orphans(ctx)
@@ -4276,15 +4386,21 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+def hand_to_main_copy(argv: list[str]) -> None:
+    """Слияние ведёт копия основного дерева. Копию из дерева помощника или пакета под слиятелем
+    снимают вместе с модулями (23.12), и правила она несёт не те, что в master. У проекта без своей
+    очереди (стенд пробы) ведёт запущенная."""
+    own = Path(config.конфиг().get("PROJECT_DIR", "")) / SRC
+    if own.is_file() and own.resolve() != Path(__file__).resolve():
+        os.execv(sys.executable, [sys.executable, str(own), *argv])
+
+
 def main(argv: list[str]) -> int:
     global OUT
+    hand_to_main_copy(argv)
     args = parse(argv)
     OUT = sys.stderr if args.as_json else sys.stdout
     ctx = Context()
-    if HERE.is_relative_to(ctx.mq_dir):
-        # Копия из дерева помощника сняла бы под собой свои модули — итог упал бы без
-        # JSON; слияние ведёт копия основного дерева.
-        os.execv(sys.executable, [sys.executable, str(ctx.project / SRC), *argv])
     if args.duty:
         duty = take_duty(ctx)
         if duty is None:

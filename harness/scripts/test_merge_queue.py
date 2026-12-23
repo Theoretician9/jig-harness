@@ -1332,9 +1332,10 @@ def case_t8_fast_lane_map_lock_busy(tmp: Path) -> None:
     mq.send_back = lambda ctx, entry, info, why: sent.append((entry.name, why))
     for name in ("mark_pack", "yield_to_release", "build_chain", "judge_direct", "pause"):
         setattr(mq, name, lambda *a, **k: None)
-    entry = types.SimpleNamespace(name="e", branch="b", tip="tip", fate="green", stop=None, done=False,
-                                  report=types.SimpleNamespace(fields={}), begin_attempt=lambda base: None)
-    ok = mq.fast_lane_safely(types.SimpleNamespace(project=tmp, retries=1), [entry], [])
+    entry = types.SimpleNamespace(name="e", branch="b", before="base", tip="tip", fate="green", stop=None,
+                                  done=False, report=types.SimpleNamespace(fields={}), begin_attempt=lambda base: None)
+    ctx = types.SimpleNamespace(project=tmp, retries=1, queue_dir=tmp / "т8")
+    ok = mq.fast_lane_safely(ctx, [entry], [])
     check("т8: заявка вернулась с причиной «лок-карты», остальным путь открыт", ([("e", "лок-карты")], True),
           (sent, ok))
     check("т8: слияние пробовали дважды (повтор 1)", 2, tries.count("tip"))
@@ -1622,11 +1623,9 @@ def case_tj_dirty_task_journal(tmp: Path) -> None:
           (code, data.get("мешают"), s.sha(), s.read(".tasks/t1/приказ.md")))
 
 
-def case_v_called_from_tree(tmp: Path) -> None:
-    # Поломка: очередь из дерева помощника грузит модули и держит cwd в дереве, которое
-    # сама снимает, — итог падает ModuleNotFoundError/getcwd, JSON не печатается.
-    print("в2) вызов из своего дерева: дерево снято, JSON «слито» пришёл")
-    s = Stand(tmp / "в2")
+def stand_with_queue(base: Path) -> Stand:
+    """Стенд, чей проект несёт свою очередь с соседями: основная копия для перезапуска."""
+    s = Stand(base)
     for rel in ("lib", "compare-with-package.py", "install-new.py", "git-commit-locked.sh",
                 "select-checks.py", "gates_cache.py", "check-who-calls.py"):
         source = HERE / rel
@@ -1634,6 +1633,14 @@ def case_v_called_from_tree(tmp: Path) -> None:
     shutil.copy2(QUEUE, s.proj / "scripts/merge-queue.py")
     git(s.proj, "add", "-A")
     git(s.proj, "commit", "-qm", "очередь в проекте")
+    return s
+
+
+def case_v_called_from_tree(tmp: Path) -> None:
+    # Поломка: очередь из дерева помощника грузит модули и держит cwd в дереве, которое
+    # сама снимает, — итог падает ModuleNotFoundError/getcwd, JSON не печатается.
+    print("в2) вызов из своего дерева: дерево снято, JSON «слито» пришёл")
+    s = stand_with_queue(tmp / "в2")
     branch, wt = s.tree("v")
     tip = s.change(wt, "a.txt", "a1\n")
     proc = subprocess.run([sys.executable, "scripts/merge-queue.py", branch, "--json"],
@@ -1646,6 +1653,158 @@ def case_v_called_from_tree(tmp: Path) -> None:
     check("в2: без ModuleNotFoundError и getcwd", "", "\n".join(
         line for line in proc.stderr.splitlines() if "ModuleNotFound" in line or "getcwd" in line))
     check("в2: master == вершина, дерево снято", (tip, False), (s.sha(), wt.exists()))
+
+
+def case_main_copy_serves(tmp: Path) -> None:
+    # Поломка: перезапуск только из .claude/worktrees — очередь из дерева вне него или из пакета
+    # ведёт сама, и снятое дерево роняет её после сдвига master (23.12 20:29).
+    print("ок) чужая копия очереди передаёт работу основной")
+    s = stand_with_queue(tmp / "ок")
+    own = s.read("scripts/merge-queue.py")
+    foreign = own.replace('0: "слито"', '0: "слито чужой копией"')
+    check("ок: чужая копия отличима", True, own != foreign)
+    side = s.base / "дерево вне проекта"
+    git(s.proj, "worktree", "add", "-q", "-b", "side", str(side), "master")
+    s.change(side, "scripts/merge-queue.py", foreign, "ветка правит саму очередь")
+    shutil.copytree(s.proj / "scripts", s.pkg / "harness/scripts", dirs_exist_ok=True)
+    s.write(s.pkg, "harness/scripts/merge-queue.py", foreign)
+    starts = {"дерево ветки": side / "scripts", "пакет": s.pkg / "harness/scripts",
+              "основная": s.proj / "scripts"}
+    for index, (label, scripts) in enumerate(starts.items(), 1):
+        branch, wt = s.tree(f"ok{index}")
+        tip = s.change(wt, f"{'abc'[index - 1]}.txt", "правка\n")
+        code, data, _ = collect(spawn_copy(s, scripts / "merge-queue.py", branch, "--json"))
+        check(f"ок: {label} — слила основная копия", (0, "слито", tip), (code, data.get("итог"), s.sha()))
+
+
+FF_WAIT = 300      # до ff — целый круг ворот: под нагрузкой машины он длиннее MARK_WAIT
+
+
+def own_tool(folder: Path) -> Path:
+    """Каталог механизма, который проба вправе удалить: очередь копией, соседи и lib/ — ссылками."""
+    (folder / "lib").mkdir(parents=True)
+    for source, target in ((HERE, folder), (HERE / "lib", folder / "lib")):
+        for entry in source.iterdir():
+            if entry.name not in ("merge-queue.py", "lib", "__pycache__"):
+                (target / entry.name).symlink_to(entry)
+    shutil.copy2(QUEUE, folder / "merge-queue.py")
+    return folder
+
+
+def case_tool_gone_after_ff(tmp: Path) -> None:
+    # Поломка: модуль грузится после сдвига master — каталог механизма убрали, итог 6, пакет не
+    # догнан (С14, 23.12 20:29). layer1 — потому что манифест считает build-public.py.
+    print("мп) каталог механизма пропал после сдвига master")
+    s = layer1_stand(tmp / "мп")
+    tool = own_tool(s.base / "механизм")
+    branch, wt = s.tree("mp")
+    s.change(wt, "harness/self/standards.md", "# Стандарты\n\nновое\n")
+    tip = s.change(wt, "scripts/tool.py", "новый\n")
+    proc = subprocess.Popen([sys.executable, str(tool / "merge-queue.py"), branch, "--json"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=s.base,
+                            env=s.env(MQ_TEST_PAUSE="после_ff:5"))
+    check("мп: слиятель встал после ff", True, wait_for(pause_mark(s, "после_ff").exists, FF_WAIT, (proc,)))
+    for entry in [*(tool / "lib").iterdir(), *tool.iterdir()]:
+        if not entry.is_dir() or entry.is_symlink():
+            entry.unlink()
+    code, data, err = collect(proc)
+    check("мп: код 0, master на вершине", (0, tip), (code, s.sha()))
+    check("мп: пакет догнан с манифестом", ("новый\n", layer1_sums(s.pkg), ""),
+          (s.read("harness/scripts/tool.py", s.pkg), s.read("harness/self/MANIFEST.sha256", s.pkg),
+           git(s.pkg, "status", "--porcelain").strip()))
+
+
+LAG = "пакет-не-догнан.json"
+
+
+def killed_after_ff(s: Stand, label: str) -> str:
+    """Ветка с правкой scripts/tool.py влита, слиятель убит до пакета. Возврат — вершина."""
+    branch, wt = s.tree(label)
+    tip = s.change(wt, "scripts/tool.py", "новый\n", "правка инструмента")
+    proc = spawn(s, branch, "--json", MQ_TEST_PAUSE="после_ff:30")
+    check(f"{label}: слиятель встал после ff", True,
+          wait_for(pause_mark(s, "после_ff").exists, FF_WAIT, (proc,)))
+    kill_hard(proc)
+    check(f"{label}: master сдвинут, пакет отстал", (tip, "исходный\n"),
+          (s.sha(), s.read("harness/scripts/tool.py", s.pkg)))
+    return tip
+
+
+def submit_file(s: Stand, label: str, rel: str, text: str) -> tuple:
+    branch, wt = s.tree(label)
+    s.change(wt, rel, text)
+    return s.queue(branch)
+
+
+def case_lag_caught_up(tmp: Path) -> None:
+    # Поломка: ветка уже в master — итог 0 без пакета, и следующая правка того же файла получает 7.
+    print("дг) пакет, не догнанный после сдвига master, догоняет следующий круг")
+    s = Stand(tmp / "дг")
+    tip = killed_after_ff(s, "dg1")
+    code, _, out = submit_file(s, "dg2", "scripts/tool.py", "новый\nещё\n")
+    check("дг: следующая правка того же файла — код 0", (0, "новый\nещё\n"),
+          (code, s.read("harness/scripts/tool.py", s.pkg)))
+    bodies = git(s.pkg, "log", "--format=%B", "-2")
+    check("дг: у догнанной ветки свой коммит пакета", True,
+          "правка инструмента" in bodies and f"worktree-agent-dg1 {tip[:12]}" in bodies)
+    check("дг: пакет чист, метки нет", ("", False),
+          (git(s.pkg, "status", "--porcelain").strip(), mq_dir(s, LAG).exists()))
+
+
+def case_lag_duty(tmp: Path) -> None:
+    # Поломка: дежурный выходит при пустой очереди раньше доделки — пакет ждёт человека.
+    print("дд) дежурный догоняет пакет при пустой очереди")
+    s = Stand(tmp / "дд")
+    branch, wt = s.tree("dd")
+    s.change(wt, "scripts/tool.py", "новый\n")
+    lock = s.pkg / ".git/index.lock"
+    lock.touch()
+    code, _, _ = s.queue(branch)
+    check("дд: пакет не закоммичен — код 9, очередь пуста", (9, [], []),
+          (code, mq_names(s, "заявки"), mq_names(s, "взяты")))
+    lock.unlink()
+    beats = s.base / "метки"
+    beats.mkdir()
+    code, _, _ = s.queue("--дослужить", HEARTBEAT_DIR=str(beats))
+    check("дд: дежурный закоммитил пакет, метки нет", (0, "", True, False),
+          (code, git(s.pkg, "status", "--porcelain").strip(),
+           "Очередь слияния" in git(s.pkg, "log", "-1", "--format=%B"), mq_dir(s, LAG).exists()))
+
+
+def case_lag_foreign_edit(tmp: Path) -> None:
+    # Поломка: доделка пишет поверх чужой правки пакета; отказ не говорит, чего ждёт пакет;
+    # отставший пакет держит ветки, которым он не мешает.
+    print("дч) чужая правка в отставшем пакете — стоп с текстом")
+    s = Stand(tmp / "дч")
+    killed_after_ff(s, "dch1")
+    s.write(s.pkg, "harness/scripts/tool.py", "чужое\n")
+    head = s.sha("HEAD", s.pkg)
+    code, _, _ = submit_file(s, "dch2", "b.txt", "b1\n")
+    check("дч: ветка мимо файла слита, чужая правка и HEAD пакета целы", (0, "чужое\n", head),
+          (code, s.read("harness/scripts/tool.py", s.pkg), s.sha("HEAD", s.pkg)))
+    alarms = "".join(p.read_text(encoding="utf-8") for p in mq_dir(s, "тревоги").glob("*.json"))
+    check("дч: тревога называет ветку и файл", True,
+          "worktree-agent-dch1" in alarms and "scripts/tool.py" in alarms)
+    code, _, out = submit_file(s, "dch3", "scripts/tool.py", "новый\nещё\n")
+    check("дч: правка того же файла — код 7, отказ называет отставшее слияние", (7, True),
+          (code, "не догнан после слияния: worktree-agent-dch1" in out))
+    s.write(s.pkg, "harness/scripts/tool.py", "исходный\n")
+    code, _, _ = submit_file(s, "dch4", "c.txt", "c1\n")
+    check("дч: чужая правка снята — пакет догнан, тревога снята", (0, "новый\n", False, []),
+          (code, s.read("harness/scripts/tool.py", s.pkg), mq_dir(s, LAG).exists(), mq_names(s, "тревоги")))
+
+
+def case_lag_already_ahead(tmp: Path) -> None:
+    # Поломка: пакет догнали руками, и он ушёл дальше — доделка вернула бы прежнюю версию.
+    print("дв) пакет уже новее отставшего слияния")
+    s = Stand(tmp / "дв")
+    killed_after_ff(s, "dv1")
+    s.change(s.proj, "scripts/tool.py", "новее\n")
+    s.change(s.pkg, "harness/scripts/tool.py", "новее\n")
+    head = s.sha("HEAD", s.pkg)
+    code, _, _ = submit_file(s, "dv2", "b.txt", "b1\n")
+    check("дв: пакет не тронут, метки нет", (0, "новее\n", head, False),
+          (code, s.read("harness/scripts/tool.py", s.pkg), s.sha("HEAD", s.pkg), mq_dir(s, LAG).exists()))
 
 
 # ─── Д: уборка деревьев помощников (спека тяжёлых прогонов §Д, ревью-3 п.10–11) ───
@@ -5357,6 +5516,9 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
          case_t7_merge_waits_map_writer, case_t8_fast_lane_map_lock_busy,
          case_u_broken_map, case_tj_dirty_task_journal,
+         # сбой после сдвига master (С14, 23.12): красные до кода
+         case_main_copy_serves, case_tool_gone_after_ff, case_lag_caught_up, case_lag_duty,
+         case_lag_foreign_edit, case_lag_already_ahead,
          case_v_called_from_tree, case_w_idle_trees, case_x_queued_tree, case_sweep_status_calls, case_sweep_looks_limit,
          case_y_unified_carried, case_layer1_carried, case_layer1_left_named,
          case_package_view_equals_transfer, case_package_drift_named,

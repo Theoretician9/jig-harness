@@ -67,6 +67,7 @@
       - ключ: model_task
       - ключ: not_senders
       - ключ: door_wrappers
+      - ключ: hood_calls
   - имя: mechanisms
     разделы:
       - ключ: механизмы

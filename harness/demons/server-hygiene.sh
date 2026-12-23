@@ -45,6 +45,7 @@ alert_task() {  # $@ = доводы писателя: --resolve <ключ>
 }
 
 tg_send() {  # $1 = текст, $2 $3 = --task <ключ задачи модели>; успех только при ok:true (норма 01-SPEC §7)
+    local -x HARNESS_SENDER=harness/demons/server-hygiene.sh
     local text="$1"; shift
     if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
         # Дверь зовётся БЕЗ ключей: при лимите она кладёт весть в очередь
@@ -59,7 +60,7 @@ tg_send() {  # $1 = текст, $2 $3 = --task <ключ задачи модел
         printf '%s\n' "$text" > "$doc"
         say "текстом не прошло — шлю вложением $doc"
         "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \
-            --caption "Гигиена сервера: отчёт во вложении" && return 0
+            --caption "Гигиена сервера: отчёт во вложении" --вид авария && return 0
         say "tg_send.sh отказал — сообщение не доставлено"
         return 1
     fi
@@ -127,7 +128,7 @@ case "$RC" in
     1)
         say "нарушения найдены — шлю владельцу"
         if tg_send "Гигиена сервера: есть нарушения.
-$REPORT" --task server-hygiene:violations; then
+$REPORT" --вид авария --task server-hygiene:violations; then
             say "доставлено (ok:true)"
         else
             # Д-2: без этой строки утренняя сводка назвала бы демона мёртвым,
@@ -146,7 +147,7 @@ $REPORT" --task server-hygiene:violations; then
         # пока проверка лежит, нарушения гигиены не ловит никто.
         say "проверка сама сломана (код $RC) — метку не ставлю, зову владельца"
         if tg_send "Гигиена сервера: проверка СЛОМАНА (код $RC), нарушения сейчас никто не ловит.
-Traceback — в $LOG_DIR/server-hygiene.log; чинить: harness/demons/server_hygiene_check.py" --task server-hygiene:check-broken; then
+Traceback — в $LOG_DIR/server-hygiene.log; чинить: harness/demons/server_hygiene_check.py" --вид авария --task server-hygiene:check-broken; then
             say "сигнал о поломке доставлен (ok:true)"
         else
             say "сигнал о поломке НЕ доставлен — виден только в логе"

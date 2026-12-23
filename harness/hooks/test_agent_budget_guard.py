@@ -534,6 +534,15 @@ def judge_lead(tmp: Path) -> None:
           (2, True), (code, "параллельно" in text))
     check("живые чужого управляющего не мешают", 0,
           stand.launch(lead="Л2", subagent_type=LIGHT_TYPE)[0])
+    # Владелец 08.12: помощников сколько угодно — потолок снят данными, а не кодом.
+    live_data = yaml.safe_load((ROOT / "harness" / "config" / "helper-roles.yaml").read_text(encoding="utf-8"))
+    stand = Stand(tmp / "параллельно-без-потолка", {LEAD_LEVEL: {"всего": 0}})
+    stand.set_map([])
+    stand.roles.write_text(yaml.safe_dump(live_data, allow_unicode=True), encoding="utf-8")
+    for number in range(20):
+        stand.child("Л1", f"живой{number}", idle_s=5)
+    check("живые данные ролей: при 20 живых исполнителях управляющий запускает следующего", 0,
+          stand.launch(lead="Л1", subagent_type=LIGHT_TYPE)[0])
     stand = Stand(tmp / "параллельно-стар", {LEAD_LEVEL: {"всего": 0}})
     stand.set_map([])
     for number in range(LEAD_PARALLEL + 2):

@@ -23,7 +23,7 @@ channel_send() {
     local src="$1" err rc=0 reason
     shift
     err=$(mktemp)
-    ${CHANNEL_SEND_TIMEOUT:+timeout "$CHANNEL_SEND_TIMEOUT"} \
+    HARNESS_SENDER="$src" ${CHANNEL_SEND_TIMEOUT:+timeout "$CHANNEL_SEND_TIMEOUT"} \
         bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>"$err" || rc=$?
     if [ "$rc" = "$CHANNEL_RULES_REFUSED" ]; then
         # Замечания сторожа стоят до строки «tg_send: ОТКАЗ»; дальше — общий совет двери.

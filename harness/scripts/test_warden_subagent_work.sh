@@ -432,6 +432,7 @@ done
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$T/project/scripts/lib/"
 cat > "$T/project/scripts/tg_send.sh" <<CHANNEL
 #!/usr/bin/env bash
+printf '%s ' "\$*" | tr '\n' ' ' >> "$T/channel-args.txt"; echo >> "$T/channel-args.txt"
 for A in "\$@"; do
     case "\$A" in --*) continue ;; esac
     printf '%s\n' "\$A" | tr '\n' ' ' >> "$T/channel.txt"
@@ -469,7 +470,7 @@ TG_TOKEN_FILE="/nonexistent"
 CONF
 
 stand_a() {  # свежий LOG_DIR, карта с работой, новая панель
-    rm -rf "$T/log" "$T/state" "$T/channel.txt" "$T/pane.txt"
+    rm -rf "$T/log" "$T/state" "$T/channel.txt" "$T/channel-args.txt" "$T/pane.txt"
     mkdir -p "$T/log/inbox/обработано" "$T/state/panel-state" "$T/proc"
     # Суточная сверка меню бота сегодня уже прошла: без отметки стенд без bot-commands.py и
     # Telegram шлёт владельцу весть об отказе меню, и случаи «владельцу 0 вестей» краснеют.
@@ -753,6 +754,9 @@ stamp_ago pulse.kick 360
 report_ago 2220
 run_warden
 case_check "Б8 обход 2: статуса нет 6 мин — «не ответила на запрос статуса» одно" "1" "$(said 'не ответила на запрос статуса')"
+# Шум 23.12 07:12: весть ушла владельцу аварией при идущей работе.
+case_check "Б8 обход 2: весть под капот (--вид служебное), не аварией" "1" \
+    "$(grep 'не ответила на запрос статуса' "$T/channel-args.txt" | grep -c -- '--вид служебное')"
 case_check "Б8 обход 2: в сообщении число помощников" "1" "$(said 'Работают помощники: 1')"
 case_check "Б8 обход 2: в сообщении описание помощника" "1" "$(said "$DESC1")"
 case_check "Б8 обход 2: в сообщении «Работа не стоит»" "1" "$(said 'Работа не стоит')"

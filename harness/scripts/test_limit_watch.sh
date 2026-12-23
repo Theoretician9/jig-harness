@@ -39,6 +39,7 @@ cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$STAND/proekt
 # записывать в канал сам ключ — проба читала текст и перестала его видеть.
 cat > "$STAND/proekt/scripts/tg_send.sh" <<'KANAL'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LOG_DIR/kanal-args.txt"
 for A in "$@"; do
     # Весть об аккаунтах судит test_limit_switch_e2e.sh (Ф5); здесь — только весть о лимите.
     case "$A" in "Автопереход при лимите выключен"*) exit 0 ;; esac
@@ -138,6 +139,8 @@ case_check "метка снята" \
 # Проба считала СООБЩЕНИЯ и текста не читала, поэтому дефект жил.
 case_check "весть о возобновлении называет ЛИМИТ, а не «признака не было»" \
     "да" "$(grep -q 'Лимит обновился' "$STAND/zhurnal/kanal.txt" && echo да || echo нет)"
+case_check "весть о возобновлении после лимита — под капот" \
+    "да" "$(grep -q 'Лимит обновился.*--вид служебное' "$STAND/zhurnal/kanal-args.txt" && echo да || echo нет)"
 case_check "и не опровергает сама себя" \
     "нет" "$(grep -q 'Признака лимита не было' "$STAND/zhurnal/kanal.txt" && echo да || echo нет)"
 

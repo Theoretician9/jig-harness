@@ -274,14 +274,16 @@ tg_deliver() {
     # длине — не повод обойти сторожа: ревизия уходит вложением, как он велит.
     # Прямой curl ниже — только когда tg_send.sh нет вовсе.
     if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
-        local door_args=()
+        local door_args=() kind=отчёт
+        local -x HARNESS_SENDER=harness/demons/memory-revision.sh
+        [ -z "$FINDINGS" ] || kind=авария
         [ -z "$FINDINGS" ] || door_args=(--task memory-revision:findings)
-        "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" "${door_args[@]}" && return 0
+        "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" --вид "$kind" "${door_args[@]}" && return 0
         local doc="$LOG_DIR/memory-revision-$(date +%F).txt"
         printf '%s\n' "$SUMMARY" > "$doc"
         say "текстом не прошло — шлю вложением $doc"
         "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \
-            --caption "Ежемесячная ревизия памяти и правил: находок $(grep -c '^•' "$doc")"
+            --caption "Ежемесячная ревизия памяти и правил: находок $(grep -c '^•' "$doc")" --вид "$kind"
         return
     fi
     if [ -z "${TG_CHAT_ID:-}" ] || [ ! -s "${TG_TOKEN_FILE:-/nonexistent}" ]; then

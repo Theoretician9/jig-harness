@@ -169,7 +169,8 @@ def record(ctx: Context, event: str, data: dict, outcome: str = "ok") -> None:
 def say(ctx: Context, text: str) -> bool:
     """Доставлено ли: сторож канала отказывает кодом tg_send.sh, а не исключением."""
     print(text)
-    return subprocess.run(["bash", str(ctx.project / "scripts" / "tg_send.sh"), text]).returncode == 0
+    return subprocess.run(["bash", str(ctx.project / "scripts" / "tg_send.sh"), text, "--вид", "ответ"],
+                          env={**os.environ, "HARNESS_SENDER": SRC}).returncode == 0
 
 
 def red_key(name: str) -> str:

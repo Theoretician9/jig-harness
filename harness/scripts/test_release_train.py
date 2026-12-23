@@ -285,7 +285,8 @@ print(f"заглушка publish.sh: выпущен {step.get('тег')}")
 """
 
 STUB_TG = """#!/usr/bin/env bash
-printf '%s' "$*" | tr '\\n' ' ' >> "{log}/stub-tg.log"; echo >> "{log}/stub-tg.log"
+text=(); while [ $# -gt 0 ]; do case "$1" in --вид) shift ;; *) text+=("$1") ;; esac; shift; done
+printf '%s' "${{text[*]}}" | tr '\\n' ' ' >> "{log}/stub-tg.log"; echo >> "{log}/stub-tg.log"
 """
 STUB_ALERT = """#!/usr/bin/env python3
 import json, sys

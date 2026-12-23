@@ -380,9 +380,11 @@ map_damaged() {  # $1 = что случилось с картой
 PRICHINA=$(bash "$PROJECT_DIR/scripts/pre-commit-gate.sh" --devmap-only "$DEVMAP" 2>&1)
 if [ -n "$(printf '%s' "$PRICHINA" | grep -F '✗' || true)" ]; then
     say "ОТКАЗ: карта не прошла валидатор: $(printf '%s' "$PRICHINA" | grep -F '✗' | head -1)"
-    bash "$PROJECT_DIR/scripts/tg_send.sh" \
-        "Карта разработки не прошла проверку, работа строителя остановлена. Причина: $(printf '%s' "$PRICHINA" | grep -F '✗' | head -1 | cut -c1-300). Данные целы, это ошибка в одной карточке — чиню сам, откат не нужен." \
-        --task check-builder:map-damaged >/dev/null 2>&1 || true
+    # Под капот: данные целы, чинит модель по карточке, владельцу решать нечего.
+    # Карточка — прямо писателю: ключ --task дверь берёт только у аварии.
+    MAP_REFUSED="Карта разработки не прошла проверку, работа строителя остановлена. Причина: $(printf '%s' "$PRICHINA" | grep -F '✗' | head -1 | cut -c1-300). Данные целы, это ошибка в одной карточке — чиню сам, откат не нужен."
+    alert_task --key check-builder:map-damaged --title "${MAP_REFUSED:0:110}" --text "$MAP_REFUSED"
+    HARNESS_SENDER=harness/demons/check-builder.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$MAP_REFUSED" --вид служебное >/dev/null 2>&1 || true
     map_damaged "карта не прошла валидатор"
     exit 1
 fi
@@ -390,9 +392,9 @@ fi
 ZADACH_POSLE=$(grep -c '^\s*- id:' "$DEVMAP" || echo 0)
 if [ "$ZADACH_POSLE" -lt "$ZADACH_DO" ]; then
     say "ТРЕВОГА: задач в карте было $ZADACH_DO, стало $ZADACH_POSLE — агент их удалил"
-    bash "$PROJECT_DIR/scripts/tg_send.sh" \
+    HARNESS_SENDER=harness/demons/check-builder.sh bash "$PROJECT_DIR/scripts/tg_send.sh" \
         "Строитель проверок удалил задачи из карты: было $ZADACH_DO, стало $ZADACH_POSLE. Работа остановлена, карту надо вернуть из гита." \
-        --task check-builder:map-damaged >/dev/null 2>&1 || true
+        --вид авария --task check-builder:map-damaged >/dev/null 2>&1 || true
     map_damaged "агент удалил задачи из карты"
     exit 1
 fi

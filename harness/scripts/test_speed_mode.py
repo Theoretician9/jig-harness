@@ -2345,11 +2345,11 @@ def msg_window():
         eff_pass(s, t1 + 30 * MIN)
         sent = s.calls()
         check("30-я минута окна — итог вторым сообщением", len(sent) == 2, sent)
-        last = sent[-1][-1] if len(sent) == 2 else ""
+        last = sent[-1][0] if len(sent) == 2 else ""
         check("итог — про нынешнее (по 2 задачи вместо 10) и число смен за окно",
               "работаю по 2 задачи вместо 10" in last and "менялся 2 раза" in last, last)
-        check("первое — про 3 задачи и почему", sent and "работаю по 3 задачи вместо 10" in sent[0][-1]
-              and "готово только 3" in sent[0][-1], sent[:1])
+        check("первое — про 3 задачи и почему", sent and "работаю по 3 задачи вместо 10" in sent[0][0]
+              and "готово только 3" in sent[0][0], sent[:1])
         told = [r for r in s.events("owner.told")]
         check("owner.told — две строки ok", [r.get("outcome") for r in told] == ["ok", "ok"],
               [r.get("outcome") for r in told])
@@ -2496,7 +2496,7 @@ def msg_resend_after_failure():
         eff_pass(s, BASE + 4 * MIN)
         sent = s.calls()
         check("следующий проход без смены — перепосылка того же", len(sent) == 2
-              and sent[0][-1] == sent[1][-1], sent)
+              and sent[0][0] == sent[1][0], sent)
         check("теперь сказано: эфф 3", (s.state().get("сказано") or {}).get("эфф") == 3,
               s.state().get("сказано"))
         eff_pass(s, BASE + 6 * MIN)

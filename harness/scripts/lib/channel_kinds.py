@@ -2,7 +2,7 @@
 
 Таблица — данные harness/config/channel-kinds.yaml. Читателей два: дверь канала
 (скрипт двери, через CLI: --разрешить, --записать) и разборщик отчётов (импортом:
-load, alarm_signs), — поэтому модуль, а не копия словаря у каждого.
+load, alarm_judge), — поэтому модуль, а не копия словаря у каждого.
 
 CLI:
   --разрешить <вид|""> сессия|демон  печать «<вид>\t<маршрут>»; пустой вид — умолчание
@@ -12,6 +12,7 @@ CLI:
   --selftest
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -59,7 +60,27 @@ def alarm_signs(data: dict | None = None) -> list[str]:
     return signs
 
 
-def route(kind: str, data: dict | None = None) -> str:
+def alarm_judge(data: dict | None = None):
+    """Судья «весть под капотом — беда»: текст → bool. ValueError — данные судьи негодны.
+
+    Спокойные обороты («красных 0», «не потеряна») вырезаются, признак ищется в остатке:
+    одно слово беды без его нуля или отрицания — уже беда."""
+    data = data or load()
+    signs = [sign.lower() for sign in alarm_signs(data)]
+    try:
+        calm = [re.compile(phrase, re.IGNORECASE) for phrase in data.get("спокойные_обороты") or []]
+    except (re.error, TypeError) as exc:
+        raise ValueError(f"{default_path()}: «спокойные_обороты» — {exc}") from exc
+
+    def is_alarm(text: str) -> bool:
+        for phrase in calm:
+            text = phrase.sub(" ", text)
+        low = text.lower()
+        return any(sign in low for sign in signs)
+    return is_alarm
+
+
+def route(kind: str,data: dict | None = None) -> str:
     """KeyError — вида нет в таблице."""
     return (data or load())["виды"][kind]["маршрут"]
 
@@ -156,6 +177,22 @@ def selftest() -> int:
         except ValueError:
             refused = True
         cases.check("БОЛЬНОЙ СЛУЧАЙ: признаки_беды не списком — ValueError", True, refused)
+        broken.write_text(good.read_text(encoding="utf-8") + "признаки_беды: [упал]\nспокойные_обороты: ['(']\n",
+                          encoding="utf-8")
+        try:
+            alarm_judge(load(str(broken)))
+            refused = False
+        except ValueError:
+            refused = True
+        cases.check("спокойный оборот не регулярное выражение — ValueError", True, refused)
+        is_alarm = alarm_judge(real)
+        cases.check("БОЛЬНОЙ СЛУЧАЙ: слово беды при нуле или отрицании — не беда", [],
+                    [t for t in ("пунктов 12, красных 0", "0 красных", "работа не потеряна", "МЁРТВЫХ нет",
+                                 "мёртвых: 0", "чиню сам, откат не нужен") if is_alarm(t)])
+        cases.check("боевые данные: беда рядом со спокойным оборотом — беда", [],
+                    [t for t in ("красных 0, но диспетчер упал", "красных 10", "красные: 2", "МЁРТВЫХ 2",
+                                 "данные потеряны", "откат не помог", "не потеряна ли копия",
+                                 "работа не потеряна, канал не работает") if not is_alarm(t)])
         cases.check("боевые данные: умолчание демона — авария, сессии — ответ",
                     ("авария", "ответ"), (real["умолчание"]["демон"], real["умолчание"]["сессия"]))
     print(f"channel_kinds --selftest: случаев {cases.paths}, неудач {cases.failures}")

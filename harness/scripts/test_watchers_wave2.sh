@@ -17,6 +17,7 @@
 #     задач в сборку не уходит, и у копии проба краснела без предмета.
 #     Имя `<сторож>.sh.txt`: эталон — данные, гейты кода (изоляция tmux,
 #     писатели журналов, устройство) судят живые .sh и не должны судить его;
+#   * вид каждой вести по шагам (таблица KINDS): беда, ушедшая под капот, пропала бы молча;
 #   * писателя нет или он отказал — сторож не падает: код и вести как у эталона;
 #   * боевая карта не тронута (sha1 до и после).
 #
@@ -126,12 +127,16 @@ def main(cmd, *a):
                 if skip:
                     skip = False
                     continue
-                if arg in ("--task", "--задача"):
+                # Вида эталон не знал: с ним сверяется текст, сам вид судит команда kinds.
+                if arg in ("--task", "--задача", "--вид", "--kind"):
                     skip = True
                     continue
                 rest.append(arg)
-            text = "\x1f".join(rest).replace(a[1], "<СТЕНД>")
+            text ="\x1f".join(rest).replace(a[1], "<СТЕНД>")
             print(json.dumps(re.sub(r"метка \d+ мин", "метка N мин", text), ensure_ascii=False))
+    elif cmd == "kinds":       # door → виды вестей шага; зов без вида назван, а не пропущен
+        print(" ".join(sorted({(after(argv, ("--вид", "--kind")) or ["без-вида"])[-1]
+                               for argv in calls(a[0])})))
     elif cmd == "file-with-task":
         print(sum(1 for argv in calls(a[0]) if "--file" in argv
                   and ("--task" in argv or "--задача" in argv)))
@@ -227,6 +232,7 @@ key=""; rest=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --task|--задача) key="${2:-}"; shift 2; continue ;;
+        --вид|--kind) shift 2; continue ;;
         *) rest+=("$1") ;;
     esac
     shift
@@ -564,6 +570,26 @@ declare -A RED_STEP=([nightly-gates]=n1-red [disk-cleanup]=d1-full
 declare -A BASE_RC=([nightly-gates]="0 0 1 0" [disk-cleanup]="0 0 0 0 0 0"
     [heartbeat-watch]="0 0 0 0 0 0" [memory-commit]="1 1 1 0 1" [server-hygiene]="0 0 3 0 0")
 base_rcs() { local st; for st in $(steps_of "$1"); do cat "$T/$1-base/steps/$st.rc"; done | paste -sd' ' -; }
+# Вид вестей по шагам: беда — авария, «повторю сам» и спокойный итог — под капот.
+# Шаг, которого здесь нет, дверь не зовёт.
+declare -A KINDS=(
+    [nightly-gates/n1-red]=авария [nightly-gates/n2-red-again]=авария [nightly-gates/n3-broken]=авария
+    [disk-cleanup/d1-full]=авария [disk-cleanup/d2-full-again]=авария [disk-cleanup/d3-report-broken]=авария
+    [disk-cleanup/d5-full-pressure]=авария
+    [heartbeat-watch/h1-one-dead]=авария [heartbeat-watch/h2-one-dead-again]=авария
+    [heartbeat-watch/h3-all-alive]=отчёт [heartbeat-watch/h4-mass]=авария
+    [heartbeat-watch/h5-mass-again]=авария [heartbeat-watch/h6-mass-alive]=отчёт
+    [memory-commit/m1-first-fail]=служебное [memory-commit/m3-max-fail]=авария
+    [memory-commit/m5-fail-again]=служебное
+    [server-hygiene/y1-violations]=авария [server-hygiene/y2-violations-again]=авария
+    [server-hygiene/y3-check-broken]=авария [server-hygiene/y5-violations-attachment]=авария)
+expect_kinds() {  # $1 = имя: вид каждой вести каждого шага
+    local step
+    for step in $(steps_of "$1"); do
+        case_check "$1 $step: вид вестей «${KINDS[$1/$step]:-}»" "${KINDS[$1/$step]:-}" \
+            "$(judge kinds "$T/$1-cur/steps/$step.door")"
+    done
+}
 for name in nightly-gates disk-cleanup heartbeat-watch memory-commit server-hygiene; do
     want "$name" || continue
     echo "── $name ──"
@@ -576,6 +602,7 @@ for name in nightly-gates disk-cleanup heartbeat-watch memory-commit server-hygi
     judge_same_as_base "$name" absent "писателя НЕТ"
     judge_same_as_base "$name" refuse "писатель отказал (код 1)"
     no_self_resolve "$name"
+    expect_kinds "$name"
 done
 
 if want nightly-gates; then

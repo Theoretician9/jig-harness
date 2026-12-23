@@ -89,8 +89,8 @@ print(всего)
 
 # ── функции: ВСЕ до первого вызова (гейт check-funkciya-do-opredeleniya) ─────
 
-kanal() {  # $1 = текст владельцу; молчание канала не роняет прогон
-    bash "$PROJECT_DIR/scripts/tg_send.sh" "$1" >/dev/null 2>&1
+kanal() {  # $1 = текст владельцу, дальше ключи двери; молчание канала не роняет прогон
+    HARNESS_SENDER=harness/demons/project-revision.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1
 }
 
 vernut_kartu() {
@@ -99,7 +99,7 @@ vernut_kartu() {
 
 otkaz() {  # $1 = причина; карта уже возвращена вызывающим
     say "ОТКАЗ: $1"
-    kanal "Ревизия проекта остановлена: $1"
+    kanal "Ревизия проекта остановлена: $1" --вид авария
     exit 1
 }
 
@@ -349,8 +349,14 @@ CONF
           "$(grep -q -- '--model opus' "$T/claude.calls" && echo да || echo нет)"
     proba "здоровый: канал получил отчёт" "да" \
           "$(grep -qi 'ревизия' "$T/tg.log" && echo да || echo нет)"
+    proba "БОЛЬНОЙ: итог по кнопке владельца — вид ответ" "1" \
+          "$(grep -c -- '--вид ответ' "$T/tg.log")"
     proba "здоровый: находка легла в карту" "1" \
           "$(grep -c 'источник: ревизия:проба:scripts/a.sh:новое' "$T/proekt/dev-map.yaml")"
+
+    # 4а. Прогон по расписанию: итог — отчёт под капот, находки уже карточками.
+    progon zdorovyj ""
+    proba "по расписанию — вид отчёт" "1" "$(grep -c -- '--вид отчёт' "$T/tg.log")"
 
     # 5. Агент удалил чужую карточку — карта возвращается из копии.
     progon udalit-id "--сейчас"
@@ -425,7 +431,7 @@ CONF4
     proba "прочитанная область отчитывается знаками и находками" "1" \
           "$(grep -cE 'проба: [0-9]+k знаков, находок [0-9]+' "$T/tg.log")"
 
-    [ "$ok_flag" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 16 путей, из них 13 больных (подставной claude)"; exit 0; }
+    [ "$ok_flag" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 18 путей, из них 14 больных (подставной claude)"; exit 0; }
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 
@@ -444,7 +450,7 @@ if [ "$REVIZIA_ENABLED" != "1" ]; then
     if [ -n "$SEJCHAS" ]; then
         # Кнопка нажата, а ревизия выключена: молчать нельзя — владелец не
         # узнает, почему ничего не произошло (ревью спеки, M-18).
-        kanal "Ревизия выключена на панели (REVIZIA_ENABLED=0). Включи ручку и нажми снова."
+        kanal "Ревизия выключена на панели (REVIZIA_ENABLED=0). Включи ручку и нажми снова." --вид ответ
     else
         mkdir -p "$HEARTBEAT_DIR"; date -Is > "$HEARTBEAT_DIR/project-revision"
     fi
@@ -461,7 +467,7 @@ if [ -z "$REVIZIA_MODEL" ] || [ "$REVIZIA_MODEL" = "$UMOLCHANIE" ]; then
     # Молчаливое умолчание таблицы уже случалось: опечатка в имени вида дала
     # haiku вместо opus, и никто не заметил (ревью спеки, I-15).
     say "ОТКАЗ: REVIZIA_MODEL=«$REVIZIA_MODEL» — это умолчание таблицы, ревизия так не идёт"
-    kanal "Ревизия не запущена: выбрана модель по умолчанию («$UMOLCHANIE»). Поставь на панели opus или fable."
+    kanal "Ревизия не запущена: выбрана модель по умолчанию («$UMOLCHANIE»). Поставь на панели opus или fable." --вид авария
     exit 1
 fi
 
@@ -589,7 +595,7 @@ while IFS= read -r PUT; do
         say "ТРЕВОГА: агент создал чужой файл $PUT — удалил"
     fi
 done < <(chuzhie_puti "$DO" "$POSLE" "$DOK")
-[ "$CHUZHIH" -gt 0 ] && kanal "Ревизия: помощник тронул $CHUZHIH чужих файлов — вернул как было."
+[ "$CHUZHIH" -gt 0 ] && kanal "Ревизия: помощник тронул $CHUZHIH чужих файлов — вернул как было." --вид авария
 
 # ── секреты: по ВРЕМЕННОМУ индексу, рабочий новых файлов не видит ───────────
 if ! GIT_INDEX_FILE="$T/posle" bash "$SCRIPTS/check-secrets.sh" --staged "$PROJECT_DIR" >/dev/null 2>&1; then
@@ -673,7 +679,10 @@ $PO_OBLASTYAM${NE_PROSHLO:+
 $NE_PROSHLO — их текст в разборе}
 $GLAVNOE
 Разбор: $DOK"
-if kanal "$SOOBSHENIE"; then
+# Кнопку нажал владелец — итог ему ответом; по расписанию находки уже лежат карточками.
+ITOG_KIND=отчёт
+[ -z "$SEJCHAS" ] || ITOG_KIND=ответ
+if kanal "$SOOBSHENIE" --вид "$ITOG_KIND"; then
     say "канал: отправлено"
 else
     say "канал: НЕ отправлено"

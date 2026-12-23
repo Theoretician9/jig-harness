@@ -1133,6 +1133,8 @@
     класс: C2
   "scripts/lib/say.sh":
     класс: C2
+  "scripts/lib/repeat_alarm.sh":
+    класс: C2
   "scripts/lib/test_helpers.sh":
     класс: C2
   "scripts/lib/off_session.sh":

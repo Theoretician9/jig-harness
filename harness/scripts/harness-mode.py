@@ -262,7 +262,8 @@ def announce(root: Path, before: dict, after: dict) -> None:
     sender = root / "scripts" / "tg_send.sh"
     try:
         # 30 с: смена с вестью обязана уложиться в 60 с подъёма прав (panel_writer.поднять_права).
-        done = subprocess.run(["bash", str(sender), text], capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", str(sender), text, "--вид", "ответ"], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "HARNESS_SENDER": "scripts/harness-mode.py"})
     except subprocess.TimeoutExpired:
         print("весть о смене не ушла (tg_send.sh завис)", file=sys.stderr)
         return

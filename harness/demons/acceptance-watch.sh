@@ -358,9 +358,9 @@ if [ "$SUDYA_RC" -gt 1 ]; then
     say "ОТКАЗ: приёмка упала (код $SUDYA_RC) — метку не ставлю, зову владельца"
     printf '%s\n' "$VYVOD" | tail -5
     [ -n "$REZHIM" ] || exit "$SUDYA_RC"   # весть об аварии заводит карточку
-    bash "$PROJECT_DIR/scripts/tg_send.sh" \
+    HARNESS_SENDER=harness/demons/acceptance-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" \
         "Приёмка задач упала и не отработала. Метка присмотра не обновлена — сторож это увидит." \
-        --task acceptance-watch:crash >/dev/null 2>&1 || true
+        --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true
     exit "$SUDYA_RC"
 fi
 ITOG=$(printf '%s\n' "$VYVOD" | chisla)
@@ -425,8 +425,8 @@ $KARTA_HVOST"
 $KARTA_HVOST"
             fi
             exec 7>&-   # карточку аварии писатель заводит под тем же локом
-            bash "$PROJECT_DIR/scripts/tg_send.sh" "$TEKST" \
-                --task acceptance-watch:crash >/dev/null 2>&1 || true
+            HARNESS_SENDER=harness/demons/acceptance-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$TEKST" \
+                --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true
             rm -rf "$KOPII"
             exit 1
         fi
@@ -498,8 +498,12 @@ if [ "$DVIZHENIE" = 1 ] || [ "$OCHERED_NOVA" = 1 ]; then
     # чинит ([[api-failures-counted-as-work]], находка G-02 ревью 27.09.2026).
     # Отказ правил канала (4) — дефект текста: тот же состав следующим прогоном
     # получил бы тот же отказ, поэтому он запоминается, как и доставка.
+    # Провал — авария, новая очередь ждёт владельца — вопрос; «принято» без них — под капот.
+    ITOG_KIND=отчёт
+    [ "$OCHERED_NOVA" = 0 ] || ITOG_KIND=вопрос
+    [ "$PROVAL" = 0 ] || ITOG_KIND=авария
     SEND_RC=0
-    channel_send harness/demons/acceptance-watch.sh "Приёмка: $ITOG. $HVOST Отчёт в docs/приёмка/." || SEND_RC=$?
+    channel_send harness/demons/acceptance-watch.sh "Приёмка: $ITOG. $HVOST Отчёт в docs/приёмка/." --вид "$ITOG_KIND" || SEND_RC=$?
     case "$SEND_RC" in
         0) remember_queue ;;
         "$CHANNEL_RULES_REFUSED")
@@ -522,8 +526,8 @@ if [ "$DVIZHENIE" = 1 ] || [ "$OCHERED_NOVA" = 1 ]; then
         SPISOK_FILE="$OTCHET_DIR/очередь-владельца.md"
         if [ -s "$SPISOK_FILE" ] \
            && [ "$(stat -c %Y "$SPISOK_FILE" 2>/dev/null || echo 0)" -ge "$NACHALO_PROGONA" ]; then
-            bash "$PROJECT_DIR/scripts/tg_send.sh" --file "$SPISOK_FILE" \
-                --caption "Список того, что проверить вам: $VLADELCU задач, у каждой написано как" \
+            HARNESS_SENDER=harness/demons/acceptance-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" --file "$SPISOK_FILE" \
+                --caption "Список того, что проверить вам: $VLADELCU задач, у каждой написано как" --вид вопрос \
                 >/dev/null 2>&1 || true
         else
             say "ОТКАЗ: список очереди владельца не собран прогоном (файл пуст или старее отчёта) — владельцу не шлю"

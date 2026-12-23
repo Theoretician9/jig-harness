@@ -242,6 +242,16 @@ def alarm_waits(s):
     return ((0, 0, [ALARM]), 1, []), (muted, sum("97" in body for body in BotApi.sent), queue(s))
 
 
+@case("вопрос и ответ живой копии ждут установки так же, как авария; служебное остаётся под капотом")
+def chat_kinds_wait(s):
+    was_live(s)
+    s.mark()
+    texts = {kind: f"Поезд не ушёл: {kind}" for kind in ("вопрос", "ответ", "служебное")}
+    codes = [s.background("bash", HERE / "tg_send.sh", text, "--вид", kind).returncode
+             for kind, text in texts.items()]
+    return ([0, 0, 0], [texts["вопрос"], texts["ответ"]]), (codes, queue(s))
+
+
 @case("авария живой копии, которую просили не досылать: код 3, сказанной не считается")
 def alarm_no_resend(s):
     was_live(s)

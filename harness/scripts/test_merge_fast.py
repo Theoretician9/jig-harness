@@ -150,6 +150,25 @@ def case_fast_green(tmp: Path) -> None:
     mq.check("б: держатся/ пусто", [], held(s))
 
 
+def case_fast_lag_caught_up(tmp: Path) -> None:
+    """б2) быстрый путь слил, пакет не закоммичен — дежурный догоняет его при пустой очереди."""
+    # Поломка: метка отставшего пакета ставится только прежним путём.
+    print("б2) хакатон: пакет, отставший после быстрого слияния, догоняет дежурный")
+    s = stand(tmp, "б2", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+    [branch] = branches(s, "fl", [("scripts/tool.py", "новый\n")])
+    lock = s.pkg / ".git/index.lock"
+    lock.touch()
+    code, data, _ = s.queue(branch, "--json")
+    mq.check("б2: слито быстрым путём, пакет не закоммичен", (9, FAST_PATH), (code, data.get("путь")))
+    lock.unlink()
+    beats = s.base / "метки"
+    beats.mkdir()
+    code, _, _ = s.queue("--дослужить", HEARTBEAT_DIR=str(beats))
+    mq.check("б2: дежурный закоммитил пакет", (0, "", "новый\n"),
+             (code, mq.git(s.pkg, "status", "--porcelain").strip(),
+              mq.git(s.pkg, "show", "HEAD:harness/scripts/tool.py")))
+
+
 def case_fast_red(tmp: Path) -> None:
     """в) своя проба ветки красна — код 3 ей одной, остальные слиты, ни бисекции, ни держания."""
     # Поломка: красная пачка уходит в бисекцию — вызовов ворот больше двух, pre-commit больше трёх.
@@ -458,7 +477,7 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
         mq.check(f"{label}: коммит одной карты прошёл без двери — обходов в журнале 0", [], why)
 
 
-CASES = (case_module, case_fast_green, case_fast_red, case_fast_red_gate, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
+CASES = (case_module, case_fast_green, case_fast_lag_caught_up, case_fast_red, case_fast_red_gate, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
          case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 

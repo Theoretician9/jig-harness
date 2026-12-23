@@ -92,6 +92,8 @@ limit_until_text() { echo "лимит"; }
 subscription_holds() { return 1; }  # подписка смену не держит: судится сам пинок
 сохранить_снимок() { echo "$T/снимок"; }
 helpers_present() { [ "\${JUDGE_HELPERS:-0}" != 0 ]; }
+subscription_holds() { return 1; }   # лимита нет — иначе вместо пинка стоит его ветка
+TRAIN_KICKED=0
 pane_cmd() { tmux display-message -p -t "\$TMUX_SESSION" '#{pane_current_command}'; }
 pane_kick_service() { tmux send-keys -t "\$TMUX_SESSION" -l -- "\$1"; }
 PROJECT_DIR="$T/project" LOG_DIR="$T/log" TMUX_SESSION="proba-stend-kick"

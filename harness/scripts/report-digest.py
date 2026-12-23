@@ -189,11 +189,11 @@ def load_tables():
     """(таблица видов, признаки беды, ключи-карточки). DataUnreadable — данные негодны."""
     try:
         kinds = channel_kinds.load()
-        signs = [w.lower() for w in channel_kinds.alarm_signs(kinds)]
+        is_alarm = channel_kinds.alarm_judge(kinds)
         senders = copy_layer.load_registry("owner-senders", senders_path())
     except (ValueError, OSError, yaml.YAMLError) as exc:
         raise DataUnreadable(str(exc)) from exc
-    return kinds, signs, card_keys(senders)
+    return kinds, is_alarm, card_keys(senders)
 
 
 # ───────────────────────── зовы: писатель тревог и дверь ─────────────────────────
@@ -220,11 +220,6 @@ def src_slug(src):
     """harness/demons/speed_mode.py → speed-mode. Ключ тревоги не знает «/» и «_»."""
     base = Path(src).stem.lower() if src and src != "?" else ""
     return re.sub(r"[^a-z0-9.-]+", "-", base).strip("-") or "unknown"
-
-
-def is_alarm(text, signs):
-    low = text.lower()
-    return any(sign in low for sign in signs)
 
 
 def forward_alarm(src, text):
@@ -278,7 +273,7 @@ def handle_alarm(src, text, hidden):
 
 def handle_row(obj, tables, hidden):
     """True — строка обработана; False — отказ писателя или двери, проход встаёт на ней."""
-    _kinds, signs, (exact, prefixes) = tables
+    _kinds, is_alarm, (exact, prefixes) = tables
     if parse_ts(obj["ts"]) < now() - dt.timedelta(hours=WINDOW_H):
         # Дверь звала писателя ещё при отправке. Первый проход после включения (журнал копился
         # неделями) иначе переслал бы владельцу все старые беды и поднял бы снятые карточки.
@@ -288,7 +283,7 @@ def handle_row(obj, tables, hidden):
     if key and is_card_key(key, exact, prefixes):
         # Звонящий уже разметил весть как работу модели: владельцу её не пересылаем.
         return raise_card(["--key", key], f"Под капотом ({src}): {text[:80]}", text) in WRITER_DONE
-    if is_alarm(text, signs):
+    if is_alarm(text):
         return handle_alarm(src, text, hidden)
     return True
 

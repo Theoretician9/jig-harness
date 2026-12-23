@@ -83,55 +83,54 @@ probe_mask: '(^|/)test_|selftest'
 
 model_task:
   harness/demons/acceptance-watch.sh:
-    - {kind: card, key: "acceptance-watch:crash", why: "аварии приёмки (упала, карта не прошла валидатор после архива) — работа модели; волна 3"}
+    - {kind: card, key: "acceptance-watch:crash", why: "аварии приёмки (упала, карта не прошла валидатор после архива) — работа модели; волна 3", vid: [авария]}
     - {kind: card, key: "acceptance-watch:owner-queue", why: "очередь личной проверки выше OWNER_QUEUE_MAX — работа строителя проверок; владельцу в этом прогоне не уходит ничего"}
-    - {kind: owner-only, why: "итог приёмки (принято / провал) — смена статусов в карте уже сама работа"}
+    - {kind: owner-only, why: "итог приёмки (принято / провал) — смена статусов в карте уже сама работа", vid: [авария, вопрос, отчёт]}
   harness/demons/checks-stream.sh:
-    - {kind: owner-only, why: "итог потока проверок не чаще раза в сутки и только при неудаче (ключ красный и после отдыха, лимит, сбой агента, битая карта) — работа по тревогам уже лежит карточками, новой задачи весть не создаёт"}
+    - {kind: owner-only, why: "итог потока проверок не чаще раза в сутки и только при неудаче (ключ красный и после отдыха, лимит, сбой агента, битая карта) — работа по тревогам уже лежит карточками, новой задачи весть не создаёт", vid: [авария, служебное]}
   harness/demons/check-builder.sh:
-    - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3"}
+    - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3", vid: [авария, служебное]}
   harness/demons/disk-cleanup.sh:
-    - {kind: card, key: "disk-cleanup:full", why: "диск занят после уборки — работа модели; волна 1"}
-  # harness/demons/dispatcher-stall-watch.sh (owner-only: весть о его же сообщении
-  # без ответа) шлёт через scripts/lib/channel_send.sh, а судья ищет зов по слову
-  # tg_send — запись здесь краснила бы «зова нет». Вернуть, когда ЗОВ_ДВЕРИ судьи
-  # узнает channel_send (это правка кода судьи).
+    - {kind: card, key: "disk-cleanup:full", why: "диск занят после уборки — работа модели; волна 1", vid: [авария]}
+  harness/demons/dispatcher-stall-watch.sh:
+    - {kind: owner-only, why: "сообщение владельца осталось без ответа — весть, чтобы он не ждал молча; тракт приёма чинит этот же сторож", vid: [авария]}
   harness/demons/extensions-watch.sh:
-    - {kind: card, key: "extensions-watch:failed", why: "сбой расширения (RC != 0) — фраза «смотрю» обещает работу, которой ни у кого нет; волна 3"}
+    - {kind: card, key: "extensions-watch:failed", why: "сбой расширения (RC != 0) — фраза «смотрю» обещает работу, которой ни у кого нет; волна 3", vid: [авария, служебное]}
   harness/demons/heartbeat-watch.sh:
-    - {kind: card, key: "heartbeat-watch:dead:*", why: "мёртвый демон поимённо — работа модели; волна 1"}
-    - {kind: card, key: "heartbeat-watch:mass", why: "много мёртвых разом — одна причина, одна карточка; волна 1"}
-    - {kind: owner-only, why: "зелёная суточная сводка меток — пульс для сведения"}
+    - {kind: card, key: "heartbeat-watch:dead:*", why: "мёртвый демон поимённо — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "heartbeat-watch:mass", why: "много мёртвых разом — одна причина, одна карточка; волна 1", vid: [авария]}
+    - {kind: owner-only, why: "зелёная суточная сводка меток — пульс для сведения", vid: [отчёт]}
   harness/demons/limit-watch.sh:
-    - {kind: owner-only, why: "о самом лимите подписки: ждать нечего, лечится сама (слово 17.10); при снятии лимита смену будит pane_kick"}
+    - {kind: owner-only, why: "о самом лимите подписки: ждать нечего, лечится сама (слово 17.10); при снятии лимита смену будит pane_kick", vid: [авария, служебное]}
   harness/demons/memory-commit.sh:
-    - {kind: card, key: "memory-commit:blocked", why: "правка памяти с панели не уходит в гит — работа модели; на 6-м обходе есть доска, но её читают только на старте смены; волна 1"}
+    - {kind: card, key: "memory-commit:blocked", why: "правка памяти с панели не уходит в гит — работа модели; на 6-м обходе есть доска, но её читают только на старте смены; волна 1", vid: [авария, служебное]}
   harness/demons/memory-revision.sh:
-    - {kind: card, key: "memory-revision:findings", why: "находки ежемесячной ревизии памяти должны стать карточками по образцу project-revision; волна 3"}
+    - {kind: card, key: "memory-revision:findings", why: "находки ежемесячной ревизии памяти должны стать карточками по образцу project-revision; волна 3", vid: [авария, отчёт]}
   harness/demons/nightly-gates.sh:
-    - {kind: card, key: "nightly-gates:red", why: "красный итог ночных ворот — работа модели; волна 1"}
-    - {kind: card, key: "nightly-gates:broken", why: "обрыв ночного прогона — работа модели; волна 1"}
+    - {kind: card, key: "nightly-gates:red", why: "красный итог ночных ворот — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "nightly-gates:broken", why: "обрыв ночного прогона — работа модели; волна 1", vid: [авария]}
   harness/demons/master-gates.sh:
-    - {kind: card, key: "master-gates:broken", why: "судья постоянного прогона не дошёл до итога — поломка прибора, работа модели; красное master несёт стоп-линия"}
+    - {kind: card, key: "master-gates:broken", why: "судья постоянного прогона не дошёл до итога — поломка прибора, работа модели; красное master несёт стоп-линия", vid: [авария]}
   harness/demons/nightly-mutations.sh:
-    - {kind: card, key: "nightly-mutations:red", why: "дыры полного прогона мутаций — проверка не видит поломки, работа модели"}
-    - {kind: card, key: "nightly-mutations:broken", why: "прогон мутаций без итога, упёрся в предел или выронил записи — поломка прибора, работа модели"}
-    - {kind: owner-only, why: "жёлтое «прогнано K из N, дыр нет» — сведение, остаток добьёт следующий прогон через кэш"}
+    - {kind: card, key: "nightly-mutations:red", why: "дыры полного прогона мутаций — проверка не видит поломки, работа модели", vid: [авария]}
+    - {kind: card, key: "nightly-mutations:broken", why: "прогон мутаций без итога, упёрся в предел или выронил записи — поломка прибора, работа модели", vid: [авария]}
+    - {kind: owner-only, why: "жёлтое «прогнано K из N, дыр нет» — сведение, остаток добьёт следующий прогон через кэш", vid: [отчёт]}
   harness/demons/product-health.sh:
-    - {kind: card, key: "product-health:trouble", why: "служба продукта сообщает о беде (линия продукта); волна 3"}
+    - {kind: card, key: "product-health:trouble", why: "служба продукта сообщает о беде (линия продукта); волна 3", vid: [авария]}
   harness/demons/project-revision.sh:
-    - {kind: card, own_writer: "модель по промпту ревизии добавляет карточки (источник ревизия:…), до трёх", why: "ЭТАЛОН: находки ревизии проекта становятся карточками"}
+    - {kind: card, own_writer: "модель по промпту ревизии добавляет карточки (источник ревизия:…), до трёх", why: "ЭТАЛОН: находки ревизии проекта становятся карточками", vid: [отчёт, авария, ответ]}
   harness/demons/sentinel.sh:
-    - {kind: card, key: "sentinel:start-red", why: "красная проверка при старте — работа модели; волна 3"}
-    - {kind: owner-only, why: "стартовый доклад «всё поднято» — для сведения"}
+    - {kind: card, key: "sentinel:start-red", why: "красная проверка при старте — работа модели; волна 3", vid: [авария]}
+    - {kind: card, key: "sentinel:unit-flapping:*", why: "юнит за сутки поднимали DIGEST_REPEAT_MAX раз — перезапуск причину не лечит, её ищет модель; карточка снимается, когда повторы за сутки ниже порога", vid: [авария]}
+    - {kind: owner-only, why: "стартовый доклад «всё поднято»: после плановой перезагрузки — под капот, после внезапной — в чат", vid: [служебное, авария]}
   harness/demons/server-hygiene.sh:
-    - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1"}
-    - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1"}
-    - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации"}
+    - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1", vid: [авария]}
+    - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации", vid: [авария]}
   scripts/lib/account_usage.py:
     - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
   scripts/merge-queue.py:
-    - {kind: card, key: "merge-queue:pack-stall", why: "пачка стоит дольше MERGE_QUEUE_STALL_MIN без слияния — карточка на разбор; весть владельцу раз на эпизод, чтобы простой не прошёл незамеченным"}
+    - {kind: card, key: "merge-queue:pack-stall", why: "пачка стоит дольше MERGE_QUEUE_STALL_MIN без слияния — карточка на разбор; весть владельцу раз на эпизод, чтобы простой не прошёл незамеченным", vid: [авария]}
   scripts/report-digest.py:
     - {kind: card, vid: [авария], key: "report-digest:hidden-alarm:*", why: "беда, размеченная служебным и найденная под капотом, — работа модели; владельцу уходит отдельной аварией «найдено под капотом»"}
     - {kind: card, vid: [авария], key: "report-digest:repeat:*", why: "одно и то же служебное от одного источника не меньше DIGEST_REPEAT_MAX раз за сутки — шум или сбой источника, работа модели"}
@@ -142,55 +141,56 @@ model_task:
     - {kind: card, key: "digest-picture:render", vid: [сводка], why: "картинка не нарисована (convert нет или упал) или digest.json нет/битый — сводка ушла текстом или не ушла, работа модели; карточку заводит художник писателем напрямую, не через дверь"}
     - {kind: card, key: "digest-picture:stale", vid: [сводка], why: "digest.json старше DIGEST_STALE_MIN — разборщик report-digest.py стоит, сводка идёт на старых данных, работа модели; снимается сама, когда digest.json свежий"}
   scripts/restore-probe.sh:
-    - {kind: card, key: "restore-probe:failed", why: "дамп не восстановился или проба не проведена — копии нельзя считать годными, разбор причины — работа модели"}
+    - {kind: card, key: "restore-probe:failed", why: "дамп не восстановился или проба не проведена — копии нельзя считать годными, разбор причины — работа модели", vid: [авария]}
   harness/demons/resource-report.sh:
-    - {kind: owner-only, why: "суточная сводка ресурсов — для сведения, работы для модели нет"}
+    - {kind: owner-only, why: "суточная сводка ресурсов — для сведения, работы для модели нет", vid: [отчёт]}
   harness/demons/session-warden.sh:
-    - {kind: kick, why: "agent_prompt рядом с вестью при живом агенте: пульс, простой, inbox, ротация"}
-    - {kind: card, key: "session-warden:no-agent", why: "ветки «агента нет / поднять не удалось / ротация не закрылась / пинок не дошёл» — причину аварии новая смена иначе не узнает; волна 3"}
-    - {kind: card, key: "session-warden:inbox-stuck", why: "сообщение владельца отдано сессии трижды и всё лежит во входящих — сессия его не берёт; работа модели; волна 3"}
-    - {kind: card, key: "session-warden:two-agents", why: "два основных агента сразу, одно и то же устоявшееся время — две смены пишут в одно дерево; работа модели (one-shift.sh); карточка снимается, когда агент один"}
+    - {kind: kick, why: "agent_prompt рядом с вестью при живом агенте: пульс, простой, inbox, ротация", vid: [авария, вопрос, служебное]}
+    - {kind: card, key: "session-warden:no-agent", why: "ветки «агента нет / поднять не удалось / ротация не закрылась / пинок не дошёл» — причину аварии новая смена иначе не узнает; волна 3", vid: [авария, служебное]}
+    - {kind: card, key: "session-warden:inbox-stuck", why: "сообщение владельца отдано сессии трижды и всё лежит во входящих — сессия его не берёт; работа модели; волна 3", vid: [авария]}
+    - {kind: card, key: "session-warden:two-agents", why: "два основных агента сразу, одно и то же устоявшееся время — две смены пишут в одно дерево; работа модели (one-shift.sh); карточка снимается, когда агент один", vid: [авария]}
     - {kind: card, key: "session-warden:speed-unanswered", why: "несколько пинков «возьми задачи» подряд, а в работе не прибавилось — смена не берёт задачи сама; работа модели — разобраться почему; карточку сторож заводит сам через alert-task.py (alert_task_rc), владельцу весть не идёт — строка speed_unanswered в журнале сторожа"}
-    - {kind: card, key: "session-warden:early-exit", why: "агент вышел вскоре после запуска — смена не держится в панели, причину по хвосту панели ищет модель; карточка снимается, когда агент снова на месте"}
+    - {kind: card, key: "session-warden:early-exit", why: "агент вышел вскоре после запуска — смена не держится в панели, причину по хвосту панели ищет модель; карточка снимается, когда агент снова на месте", vid: [авария]}
+    - {kind: card, key: "session-warden:agent-flapping", why: "агента за сутки поднимали DIGEST_REPEAT_MAX раз — смена работает урывками, причину падений ищет модель; карточка снимается, когда подъёмов за сутки ниже порога", vid: [авария]}
     - {kind: card, key: "session-warden:turn-stamp-stale", why: "метка конца хода отстала от ответов смены, а смена не в ходу — Stop-хук метку не пишет, сторож слеп к простою (blocked_idle); починка хука — работа модели; карточка снимается, когда метка снова свежая"}
     - {kind: owner-only, vid: [авария], why: "подписка отказала в доступе, сторож сам переходит на другой аккаунт — вход и оплата прежнего только в руках владельца, работы для модели нет"}
   harness/demons/speed_mode.py:
-    - {kind: owner-only, why: "весть о смене числа задач одновременно (режим урезан блокером или вернулся) и о лимите — сведение, режим вернётся сам; работы для модели за ней нет"}
+    - {kind: owner-only, why: "весть о смене числа задач одновременно (режим урезан блокером или вернулся) и о лимите — сведение, режим вернётся сам; работы для модели за ней нет", vid: [служебное]}
   harness/demons/stack-watch.sh:
-    - {kind: owner-only, why: "недельная сводка свежести стека — сведение; работу по ней ведёт карточка монитора свежести стека"}
+    - {kind: owner-only, why: "недельная сводка свежести стека — сведение; работу по ней ведёт карточка монитора свежести стека", vid: [вопрос, ответ]}
   harness/demons/update-watch.sh:
-    - {kind: owner-only, why: "вопрос «поставить новую версию?»; ответ исполняет код scripts/update.py"}
+    - {kind: owner-only, why: "вопрос «поставить новую версию?»; ответ исполняет код scripts/update.py", vid: [вопрос]}
   harness/panel/confirmation.py:
-    - {kind: owner-only, why: "ответ на нажатие владельца в панели — код подтверждения и исход переключения"}
+    - {kind: owner-only, why: "ответ на нажатие владельца в панели — код подтверждения и исход переключения", vid: [ответ]}
   harness/panel/server.py:
-    - {kind: owner-only, why: "вход запасным кодом и промахи входа — ответ на его действие"}
+    - {kind: owner-only, why: "вход запасным кодом и промахи входа — ответ на его действие", vid: [ответ]}
   scripts/as-account.sh:
-    - {kind: card, key: "as-account:not-profile", why: "смена поднята на входе /login, а не на профиле аккаунта (нет state.json, профиля, файла ключа) — причину чинит модель; карточку снимает первый подъём на профиле"}
+    - {kind: card, key: "as-account:not-profile", why: "смена поднята на входе /login, а не на профиле аккаунта (нет state.json, профиля, файла ключа) — причину чинит модель; карточку снимает первый подъём на профиле", vid: [авария]}
   scripts/harness-mode.py:
-    - {kind: owner-only, why: "одна весть о смене режима харнеса (что включилось и выключилось) — итог переключения, которое заказал он сам; работы для модели за ней нет"}
+    - {kind: owner-only, why: "одна весть о смене режима харнеса (что включилось и выключилось) — итог переключения, которое заказал он сам; работы для модели за ней нет", vid: [ответ]}
   scripts/account-switch.py:
-    - {kind: owner-only, why: "ответ на его нажатие в меню аккаунтов и весть о переходе — работы для модели за ней нет"}
+    - {kind: owner-only, why: "ответ на его нажатие в меню аккаунтов и весть о переходе — работы для модели за ней нет", vid: [ответ]}
   scripts/claude-demon.sh:
-    - {kind: owner-only, why: "«демоны не получают ответ модели» — лимит, лечится сам при снятии лимита, ждать нечего"}
+    - {kind: owner-only, why: "«демоны не получают ответ модели» — лимит, лечится сам при снятии лимита, ждать нечего", vid: [авария, служебное]}
   scripts/emergency-send.sh:
     - {kind: owner-only, why: "аварийный канал на случай сломанного харнеса, зовётся руками"}
   scripts/hooks/pause_guard.py:
-    - {kind: owner-only, why: "ответ «стою» на его же команду паузы"}
+    - {kind: owner-only, why: "ответ «стою» на его же команду паузы", vid: [ответ]}
   scripts/publish.sh:
-    - {kind: owner-only, why: "информирование о публикации по его слову: задача уже была словом владельца"}
+    - {kind: owner-only, why: "информирование о публикации по его слову: задача уже была словом владельца", vid: [ответ]}
   scripts/release-train.py:
     - {kind: card, own_writer: "card() того же файла зовёт scripts/alert-task.py --key release-train:… (красная проверка в поезде — ключ red-<хеш имени>; отказ дня — refused, not-finished, core, no-notice); ключ передан переменной списка, поэтому гейт не видит его литералом", why: "поезд не ушёл по поломке — починка, работа модели"}
-    - {kind: owner-only, why: "оповещение о составе выпуска с правом сказать «Стоп», итог выпуска с тегом, отмена по его же слову — сведение и ответ на его слово"}
+    - {kind: owner-only, why: "оповещение о составе выпуска с правом сказать «Стоп», итог выпуска с тегом, отмена по его же слову — сведение и ответ на его слово", vid: [ответ]}
   scripts/lib/train_consent.py:
-    - {kind: owner-only, why: "ответ на его слово о поезде: согласие записано или снято, перезапуск принят — иначе он не знает, принято ли слово"}
+    - {kind: owner-only, why: "ответ на его слово о поезде: согласие записано или снято, перезапуск принят — иначе он не знает, принято ли слово", vid: [ответ]}
   scripts/spec_approval.py:
-    - {kind: owner-only, why: "вопрос «спека, жду да»; ответ исполняет код scripts/spec_approval.py"}
+    - {kind: owner-only, why: "вопрос «спека, жду да»; ответ исполняет код scripts/spec_approval.py", vid: [вопрос]}
   scripts/tg-dispatcher.sh:
-    - {kind: owner-only, why: "ответы владельцу на его команды и нажатия; сам читатель входящих"}
+    - {kind: owner-only, why: "ответы владельцу на его команды и нажатия; сам читатель входящих", vid: [ответ]}
   scripts/tg_send.sh:
     - {kind: owner-only, why: "сама дверь канала: ключ --task зовёт писателя, но весть не от неё"}
   scripts/update.py:
-    - {kind: owner-only, why: "итог обновления или откат — сведение; вопрос исполняет код этого же файла"}
+    - {kind: owner-only, why: "итог обновления или откат — сведение; вопрос исполняет код этого же файла", vid: [ответ, вопрос]}
 
 # Упоминают дверь канала, но владельцу сами не пишут.
 not_senders:
@@ -218,49 +218,37 @@ not_senders:
 debt_max: 0
 
 # Зовы двери без --вид: долг файла и общий потолок только убывают (опись: check-owner-senders.py --опись).
-vid_debt:
-  harness/demons/acceptance-watch.sh: 4
-  harness/demons/check-builder.sh: 2
-  harness/demons/checks-stream.sh: 1
-  harness/demons/disk-cleanup.sh: 3
-  harness/demons/extensions-watch.sh: 1
-  harness/demons/heartbeat-watch.sh: 3
-  harness/demons/limit-watch.sh: 3
-  harness/demons/memory-commit.sh: 3
-  harness/demons/memory-revision.sh: 2
-  harness/demons/nightly-gates.sh: 4
-  harness/demons/nightly-mutations.sh: 6
-  harness/demons/product-health.sh: 1
-  harness/demons/project-revision.sh: 1
-  harness/demons/resource-report.sh: 1
-  harness/demons/sentinel.sh: 4
-  harness/demons/server-hygiene.sh: 3
-  harness/demons/session-warden.sh: 44
-  harness/demons/speed_mode.py: 1
-  harness/demons/stack-watch.sh: 2
-  harness/demons/update-watch.sh: 2
-  harness/panel/confirmation.py: 1
-  harness/panel/server.py: 1
-  scripts/account-switch.py: 1
-  scripts/as-account.sh: 1
-  scripts/claude-demon.sh: 1
-  scripts/harness-mode.py: 1
-  scripts/hooks/pause_guard.py: 1
-  scripts/lib/train_consent.py: 1
-  scripts/merge-queue.py: 1
-  scripts/publish.sh: 2
-  scripts/release-train.py: 1
-  scripts/restore-probe.sh: 1
-  scripts/spec_approval.py: 1
-  scripts/update.py: 1
-vid_debt_max: 106
+vid_debt: {}
+vid_debt_max: 0
+
+# Что уходит под капот: по одному куску текста на каждый зов с видом служебное или отчёт.
+# Кусок обязан попасть ровно в один такой зов — авария, переписанная в служебное, красит гейт.
+# Вид из переменной (`--вид "$kind"`) гейт не судит: его держат пробы самого сторожа.
+hood_calls:
+  harness/demons/check-builder.sh: ['"$MAP_REFUSED"']
+  harness/demons/heartbeat-watch.sh: ["Расход токенов за прошедшие сутки"]
+  harness/demons/memory-commit.sh: ['"$FIRST_FAIL"']
+  harness/demons/nightly-mutations.sh: ["остальное добьёт следующий запуск"]
+  harness/demons/resource-report.sh: ['"$TEXT" --вид отчёт']
+  harness/demons/sentinel.sh: ["перезапустил сам"]
+  harness/demons/session-warden.sh:
+    - "Лок пересоздан, сторож снова работает"
+    - 'tg_send "$text" --не-досылать --вид служебное'   # смена ждёт ротацию: идут помощники
+    - 'tg_send "$1" --вид служебное'                    # report_revival: агент поднят, порог повторов не достигнут
+    - "Меню бота в Telegram не совпадает с данными"
+    - "Смену сессии отменил"
+    - "Смена не ответила на запрос статуса"
+  harness/demons/speed_mode.py: ['"служебное"']
+  scripts/claude-demon.sh: ["Лимит снят", "Лимит подписки: фоновый демон"]
 
 # Обёртки двери в файле: судья четвёртого вопроса считает их зов зовом двери.
 door_wrappers:
+  harness/demons/master-gates.sh: [kanal]
   harness/demons/nightly-gates.sh: [kanal]
-  harness/demons/sentinel.sh: [tg_send]
+  harness/demons/sentinel.sh: [tg_send, сказать_раз]
   harness/demons/server-hygiene.sh: [tg_send]
   harness/demons/session-warden.sh: [tg_send]
   harness/demons/nightly-mutations.sh: [kanal, notify]
-  scripts/claude-demon.sh: ['"$TG_SEND"']
+  harness/demons/project-revision.sh: [kanal]
+  scripts/claude-demon.sh: [skazat]
   scripts/restore-probe.sh: ['"$sender"']

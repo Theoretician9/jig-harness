@@ -1035,8 +1035,8 @@
     - 's@^    return модуль.ГЛУБОКИЕ.sub(заменить, текст)@    return текст@'
     - 's@^    \[ "$rc" = 0 \] && return 0$@    [ "$rc" = 0 ] \&\& return 0; curl -s -m 20 https://api.telegram.org/sendMessage >/dev/null; return 0@'
     - 's@    say "текстом не прошло — шлю вложением $doc"@    return 1@'
-    - 's@ --caption "${head%:} — список во вложении"$@ --caption "${head%:} — список во вложении" || true@'
-    - 's@--caption "${head%:} — список во вложении"$@--caption "список во вложении"@'
+    - 's@ --caption "${head%:} — список во вложении" --вид "$kind"$@& || true@'
+    - 's@--caption "${head%:} — список во вложении" --вид@--caption "список во вложении" --вид@'
     - 's@ "$SUMMARY" > "$doc"@ "список во вложении" > "$doc"@'
     - 's@say "КАНАЛ НЕ НАСТРОЕН: двери $PROJECT_DIR/scripts/tg_send.sh нет — сводке некуда идти"@return 0@'
     - 's@^    bash "$RUN_BG" --разрешён "$id" >/dev/null 2>&1; rc=$?$@    rc=0@'
@@ -1159,7 +1159,7 @@
     - 's@^    if \[ -z "${TG_CHAT_ID:-}" \] || \[ ! -s "${TG_TOKEN_FILE:-/nonexistent}" \]; then@    if true; then@'
     - 's@^        "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \\$@        false \\@'
     - 's@^        printf .%s\\n. "$text" > "$doc"$@        : > "$doc"@'
-    - 's@--caption "Гигиена сервера: отчёт во вложении" && return 0@--caption "Гигиена сервера: отчёт во вложении"; return 1@'
+    - 's@--caption "Гигиена сервера: отчёт во вложении" --вид авария && return 0@--caption "Гигиена сервера: отчёт во вложении" --вид авария; return 1@'
     мутация_случай:
     - отказ сторожа канала обходится прямым curl мимо него
     - двери нет, а обёртка отвечает недоставкой, и владелец не слышит гигиену вовсе
@@ -4367,9 +4367,19 @@
     мутация:
     - 's@мёртвые_api, мёртвые_ключи = мёртвые_заявки(КОРЕНЬ, данные)@мёртвые_api, мёртвые_ключи = [], []@'
     - 's@^    if not (чужие_api or чужие_ключи or мёртвые_api or мёртвые_ключи or замечания):@    if not (чужие_api or чужие_ключи or замечания):@'
+    - 's@^            if not any(mark in line for mark in marks):$@            if False:@'
+    - 's@^    return (python_calls(текст) or \[(строки\[0\], текст)\]) if строки else \[\]$@    return [(строки[0], текст)] if строки else []@'
+    - 's@^            if not _кавычка_открыта(line) or is_call(tail):$@            if not _кавычка_открыта(line):@'
+    - 's@^            if function not in known:$@            if False:@'
+    - 's/ or DOOR_AS_ARGUMENT.search(line))$/)/'
     мутация_случай:
     - 'main() не зовёт судью мёртвых заявок — гейт зелен на мёртвой строке храповика'
     - 'мёртвые заявки найдены, но приговор «чисто» печатается и rc 0'
+    - 'БОЛЬНОЙ дерево: одна авария сторожа сессий стала служебным'
+    - 'БОЛЬНОЙ дерево: у вопроса update.py снят вид'
+    - 'БОЛЬНОЙ виды: зов без вида с чужой кавычкой не берёт вид у следующего зова'
+    - 'БОЛЬНОЙ дерево: обёртка master-gates не названа в данных'
+    - 'БОЛЬНОЙ дерево: вид снят у итога «панель наружу» (дверь доводом bash -c)'
   scripts/test_sample_config_keys.py:
     механизм: scripts/check-sample-config-keys.py
     доказательство: python3 scripts/test_sample_config_keys.py
@@ -5930,7 +5940,7 @@
     - 's@ || \[ "$hours" -lt "$gap" \]; then$@; then@'
     - 's@    if \[ "$last_failed" = 1 \]; then$@    if false; then@'
     - 's@if \[ "$sent_rc" != 0 \] || \[ "${TG_SEND_HELD:-0}" != 0 \]; then@if false; then@'
-    - 's@tg_send "$text" --несмотря-на-лимит --не-досылать || sent_rc@tg_send "$text" --несмотря-на-лимит || sent_rc@'
+    - 's@tg_send "$text" --несмотря-на-лимит --не-досылать --вид авария || sent_rc@tg_send "$text" --несмотря-на-лимит --вид авария || sent_rc@'
     - 's@    if \[ "$flag_session" != "$shift_id" \] || \[ "$flag_stage" != идёт \]; then why=@    if false; then why=@'
     - 's@    elif \[ "$pause_rc" = 0 \]; then why="пауза владельца"@    elif false; then why="пауза владельца"@'
     - 's@    elif ! rotation_helpers_gate; then why="помощники"@    elif false; then why="помощники"@'
@@ -6127,7 +6137,7 @@
     подмена: HARNESS_SENTINEL
     мутация:
     - 's@        if \[ "$BOOT_RC" -ne 5 \]; then$@        if true; then@'
-    - 's@    tg_send "$text" --несмотря-на-лимит || RC=1@    tg_send "$text" || RC=1@'
+    - 's@    tg_send "$text" --несмотря-на-лимит --вид "$kind" || RC=1@    tg_send "$text" --вид "$kind" || RC=1@'
     - 's@    \[ "$BOOT_RC" -ne 0 \] && { red=1; RC=1; }@    true@'
     - 's@^if \[ -f "$REBOOT_MARK" \]; then$@if false; then@'
     - 's@HARNESS_LIVE_CHECK_TRACE_DIR="$BOOT_CHECK_TRACE_DIR" @@'
@@ -6138,6 +6148,11 @@
     - 's@запомнить_доклад_по_метке() { время_метки >@запомнить_доклад_по_метке() { true >@'
     - 's@.get("с", ""))'' "$REBOOT_MARK"@.get("нет", ""))'' "$REBOOT_MARK"@'
     - 's@    if \[ -f "$REBOOT_MARK" \] && ! метка_уже_доложена; then@    if [ -f "$REBOOT_MARK" ]; then@'
+    - 's@^    local text first red="$1" kind=служебное$@    local text first red="$1" kind=авария@'
+    - 's@^        kind=авария$@        :@'
+    - 's@^GREEN_KIND=авария$@GREEN_KIND=служебное@'
+    - 's@^    local verdict; verdict=$(repeat_verdict "unit-$1")$@    local verdict="тихо 1"@'
+    - 's@ --task "sentinel:unit-flapping:$1" \&\& repeat_told "unit-$1" ;;$@ --task "sentinel:unit-flapping:$1" ;;@'
     мутация_случай:
     - 'свежая загрузка — плановый прогон молчит (доклад за --boot)'
     - 'весть с ключом --несмотря-на-лимит (B-18)'
@@ -6151,6 +6166,11 @@
     - 'В-4 помета пишется пустой — весть каждые 5 мин'
     - 'В-4 время_метки читает не то поле — весть каждые 5 мин'
     - 'В-4 плановый прогон не спрашивает помету — весть каждые 5 мин'
+    - 'зелёный итог — под капот: --вид служебное'
+    - 'красный итог — в чат: --вид авария'
+    - 'весть дошла до владельца: вид авария, маршрут — чат'
+    - 'третий подъём за сутки — ровно одна весть в чат'
+    - 'четвёртый подъём — та же беда, второй вести нет'
   scripts/test_stack_watch.py:
     # Свежесть стека Ф2: срок и ключ недели, ответы владельца, отложено, вне очереди, пояс, текст сводки.
     механизм: scripts/stack_freshness.py
@@ -6281,7 +6301,7 @@
     - 's/if \[ \"${UPDATE_IMPACT:-0}\" = 0 \]; then/if false; then/'
     - 's/^    impact$/    :/'
     - 's/if \[ \"${STACK_WEEKLY_SUMMARY:-1}\" = 0 \]; then/if false; then/'
-    - 's/ deliver \"${out#\*$''\\n''}\" || rc=$?$/ rc=0/'
+    - 's/ deliver \"${out#\*$''\\n''}\" вопрос || rc=$?$/ rc=0/'
     мутация_случай:
     - 'tg_send без --не-досылать (Б6, Б13б)'
     - 'код 3 tg_send = доставлено (Б13б)'
@@ -7016,10 +7036,12 @@
     - 's@^    rotation_flag_put "$(rotation_flag_read этап)" "$JUDGE_HELPERS" "$ROTATION_WAITED_SEC"$@    :@'
     - 's@^            rotation_flag_put идёт "$JUDGE_HELPERS" "$ROTATION_WAITED_SEC" "$FORCE_ROTATE"$@            :@'
     - 's@^        \[ "$NEED_ROTATE" = 1 \] || { NEED_ROTATE=1; REASON="$(rotation_flag_read причина)@        false \&\& { NEED_ROTATE=1; REASON="$(rotation_flag_read причина)@'
+    - 's@^    if tg_send "$text" --не-досылать --вид служебное; then$@    if tg_send "$text" --не-досылать --вид вопрос; then@'
     мутация_случай:
     - 'С10 на паузе метка живости флага свежая (моложе 60 с)'
     - 'W9 событие rotation_flag_set с этапом «идёт» в rotation.jsonl'
     - 'С9 флаг своей смены без помощников — дверь ротации зовётся'
+    - 'С12 строка о ждущей ротации одна, вид — служебное'
   scripts/test_warden_pane_flag.sh:
     # CLI флага ротации rotation_flag.py --set/--clear: проверка --helpers, перенос полей, снятие метки (hr.rotation-flag-cli).
     механизм: scripts/lib/rotation_flag.py
@@ -7201,12 +7223,12 @@
     подмена: HARNESS_NIGHTLY_GATES
     мутация:
     - 's@^\( *\)RED_TASK=(--task nightly-gates:red)$@\1RED_TASK=()@'
-    - 's@итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --task nightly-gates:broken$@итоговой строки нет. Журнал: $(basename "$ZHURNAL")"@'
+    - 's@итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken$@итоговой строки нет. Журнал: $(basename "$ZHURNAL")"@'
     - 's@^    alert_task --resolve nightly-gates:red$@    :@'
     - 's@^alert_task --resolve nightly-gates:broken$@:@'
     - 's@RED_TASK=(--task nightly-gates:red)$@RED_TASK=(--task "nightly-gates:$KRASNYH")@'
     - 's@^    IMENA="$(grep@    alert_task --resolve nightly-gates:red; IMENA="$(grep@'
-    - 's|^Журнал: $(basename "$ZHURNAL")" "${RED_TASK\[@\]}"$|Журнал: $(basename "$ZHURNAL") (задача заведена)" "${RED_TASK[@]}"|'
+    - 's|^Журнал: $(basename "$ZHURNAL")" --вид авария "${RED_TASK\[@\]}"$|Журнал: $(basename "$ZHURNAL") (задача заведена)" --вид авария "${RED_TASK[@]}"|'
     мутация_случай:
     - 'nightly-gates n1-red: беда зовёт дверь с ключом «nightly-gates:red»'
     - 'nightly-gates n3-broken: беда зовёт дверь с ключом «nightly-gates:broken»'
@@ -7221,7 +7243,7 @@
     доказательство: bash scripts/test_watchers_wave2.sh --сторож disk-cleanup
     подмена: HARNESS_DISK_CLEANUP
     мутация:
-    - 's@ "$text" --task disk-cleanup:full >/dev/null@ "$text" >/dev/null@'
+    - 's@ "$text" --task disk-cleanup:full --вид авария >/dev/null@ "$text" --вид авария >/dev/null@'
     - 's@^                tg_send "Автоуборка отработала@                "$PROJECT_DIR/scripts/tg_send.sh" "Автоуборка отработала@'
     - 's@^        pogasit_disk$@        :@'
     - 's@перевзведена"; pogasit_disk ;;$@перевзведена" ;;@'
@@ -7267,13 +7289,15 @@
     доказательство: bash scripts/test_watchers_wave2.sh --сторож memory-commit
     подмена: HARNESS_MEMORY_COMMIT
     мутация:
-    - 's@" --task memory-commit:blocked >@" >@'
+    - 's@ --key memory-commit:blocked --title @ --net-takogo --title @'
+    - 's@"$FIRST_FAIL" --вид служебное@"$FIRST_FAIL" --вид авария@'
     - 's%^    python3 "$PROJECT_DIR/scripts/board.py" --снять память-не-коммитится >/dev/null 2>&1 || true$%&; python3() { [ "$1" = "$PROJECT_DIR/scripts/alert-task.py" ] \&\& return 0; command python3 "$@"; }%'
     - 's%^    python3 "$PROJECT_DIR/scripts/board.py" --снять память-не-коммитится >/dev/null 2>&1 || true$%&; python3() { if [ "$1" = "$PROJECT_DIR/scripts/alert-task.py" ]; then command python3 "$@" --net-takogo; else command python3 "$@"; fi; }%'
     - 's%^    python3 "$PROJECT_DIR/scripts/board.py" --снять память-не-коммитится >/dev/null 2>&1 || true$%&; python3() { if [ "$1" = "$PROJECT_DIR/scripts/alert-task.py" ]; then command python3 "$@" || exit $?; else command python3 "$@"; fi; }%'
     - 's%^    zabyt_neudachi        # не отказ гейта — счёт начинается заново (M-02)$%    zabyt_neudachi; python3() { [ "$1" = "$PROJECT_DIR/scripts/alert-task.py" ] \&\& return 0; command python3 "$@"; }%'
     мутация_случай:
     - 'memory-commit m1-first-fail: беда зовёт дверь с ключом «memory-commit:blocked»'
+    - 'memory-commit m1-first-fail: вид вестей «служебное»'
     - 'memory-commit m4-committed: зелёное гасит «memory-commit:blocked»'
     - 'memory-commit m4: сразу после гашения --is-green memory-commit:blocked — 0'
     - 'memory-commit: писатель отказал (код 1) — коды и вести владельцу как у эталона'
@@ -7284,13 +7308,13 @@
     доказательство: bash scripts/test_watchers_wave2.sh --сторож server-hygiene
     подмена: HARNESS_SERVER_HYGIENE
     мутация:
-    - 's@^$REPORT" --task server-hygiene:violations; then@$REPORT"; then@'
-    - 's@server_hygiene_check.py" --task server-hygiene:check-broken; then@server_hygiene_check.py"; then@'
+    - 's@^$REPORT" --вид авария --task server-hygiene:violations; then@$REPORT"; then@'
+    - 's@server_hygiene_check.py" --вид авария --task server-hygiene:check-broken; then@server_hygiene_check.py"; then@'
     - 's@^        alert_task --resolve server-hygiene:violations$@        :@'
     - 's@^        alert_task --resolve server-hygiene:check-broken$@        :@'
     - 's#^        "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \\$#        "$PROJECT_DIR/scripts/tg_send.sh" "$@" --file "$doc" \\#'
     - 's#^    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true$#    python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>\&1#'
-    - 's@чинить: harness/demons/server_hygiene_check.py" --task@чинить: harness/demons/server_hygiene_check.py (задача заведена)" --task@'
+    - 's@чинить: harness/demons/server_hygiene_check.py" --вид@чинить: harness/demons/server_hygiene_check.py (задача заведена)" --вид@'
     мутация_случай:
     - 'server-hygiene y1-violations: беда зовёт дверь с ключом «server-hygiene:violations»'
     - 'server-hygiene y3-check-broken: беда зовёт дверь с ключом «server-hygiene:check-broken»'
@@ -7353,10 +7377,10 @@
     доказательство: bash scripts/test_watchers_wave3.sh --сторож acceptance-watch
     подмена: HARNESS_ACCEPTANCE_WATCH
     мутация:
-    - 's@^        --task acceptance-watch:crash >/dev/null 2>&1 || true$@        >/dev/null 2>\&1 || true@'
-    - 's@^                --task acceptance-watch:crash >/dev/null 2>&1 || true$@                >/dev/null 2>\&1 || true@'
+    - 's@^        --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true$@        >/dev/null 2>\&1 || true@'
+    - 's@^                --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true$@                >/dev/null 2>\&1 || true@'
     - 's@^alert_task --resolve acceptance-watch:crash$@:@'
-    - 's@Отчёт в docs/приёмка/." || SEND_RC=$?$@Отчёт в docs/приёмка/." --task acceptance-watch:crash || SEND_RC=$?@'
+    - 's@Отчёт в docs/приёмка/." --вид "$ITOG_KIND" || SEND_RC=$?$@Отчёт в docs/приёмка/." --вид "$ITOG_KIND" --task acceptance-watch:crash || SEND_RC=$?@'
     - 's@перенос не откатывался. Работа остановлена — нужен разбор. Ошибки проверки:$@перенос не откатывался. Работа остановлена — нужен разбор (задача заведена). Ошибки проверки:@'
     мутация_случай:
     - 'acceptance-watch a1-crash: беда зовёт с ключом «acceptance-watch:crash»'
@@ -7370,12 +7394,14 @@
     доказательство: bash scripts/test_watchers_wave3.sh --сторож check-builder
     подмена: HARNESS_CHECK_BUILDER
     мутация:
-    - 's@чиню сам, откат не нужен." \\$@чиню сам, откат не нужен." >/dev/null 2>\&1; : \\@'
+    - 's@^    alert_task --key check-builder:map-damaged --title .*$@    :@'
+    - 's@"$MAP_REFUSED" --вид служебное@"$MAP_REFUSED" --вид авария@'
     - 's@карту надо вернуть из гита." \\$@карту надо вернуть из гита." >/dev/null 2>\&1; : \\@'
     - 's@^alert_task --resolve check-builder:map-damaged$@:@'
     - 's@карточка check-builder:map-damaged." --на 180 \\$@карточка check-builder:map-damaged." \\@'
     мутация_случай:
     - 'check-builder c1-map-bad: беда зовёт с ключом «check-builder:map-damaged»'
+    - 'check-builder c1-map-bad: вид вестей «служебное»'
     - 'check-builder c3-tasks-deleted: беда зовёт с ключом «check-builder:map-damaged»'
     - 'check-builder c4-green: зелёное гасит «check-builder:map-damaged»'
     - 'check-builder c1: порча карты кладёт факт на доску «--на 180»'
@@ -7448,16 +7474,20 @@
     подмена: HARNESS_SESSION_WARDEN
     мутация:
     - 's@ --несмотря-на-лимит --task session-warden:no-agent \\$@ --несмотря-на-лимит \\@'
-    - 's@--task session-warden:no-agent && date +%s > "\$DEAD_STAMP" || say "сигнал о поднятой@\&\& date +%s > "$DEAD_STAMP" || say "сигнал о поднятой@'
+    - 's@alert_task --key session-warden:no-agent --watcher session-warden --title "Сессии@: "Сессии@'
     - 's@-H tmux attach -t \$TMUX_SESSION" \\$@-H tmux attach -t $TMUX_SESSION" || say "и сигнал не ушёл"; : \\@'
     - 's@^                alert_task --resolve session-warden:no-agent$@                :@'
     - 's@^                alert_task --resolve session-warden:no-agent$@                alert_task --key session-warden:no-agent --title x --text x@'
+    - 's@^    local verdict; verdict=$(repeat_verdict agent-revived)$@    local verdict="тихо 1"@'
+    - 's@^                repeat_told agent-revived$@                :@'
     мутация_случай:
     - 'session-warden w1-no-session-start-fails: весть «поднять её командой» зовёт с ключом «session-warden:no-agent»'
-    - 'session-warden w2-no-session-revived: весть «поднял заново» зовёт с ключом «session-warden:no-agent»'
+    - 'session-warden w2-no-session-revived: карточка «поднята заново» заведена прямо писателем'
     - 'session-warden w4-shell-start-fails: беда зовёт с ключом «session-warden:no-agent»'
     - 'session-warden w3-agent-present: зелёное гасит «session-warden:no-agent»'
     - 'session-warden w3-agent-present: беда зовёт с ключом «»'
+    - 'круг l3: порог суток — авария владельцу'
+    - 'круг l4: та же беда — второй вести владельцу нет'
   scripts/test_watchers_wave3.sh#senders:
     # owner-senders.yaml: записи волны 3 — card.
     механизм: harness/config/owner-senders.yaml
@@ -8518,7 +8548,7 @@
     - 's@^if \[ -z "$ITOG" \] && { \[ "$RC" = 124 \] || \[ "$RC" = 137 \]; }; then$@if false; then@'
     - 's@^if \[ -z "$ITOG" \] && { \[ "$RC" = 124 \]@if { [ "$RC" = 124 ]@'
     - 's@timeout -k 60 "${NIGHTLY_GATES_MAX_MIN}m"@timeout -k 60 "0.05m"@'
-    - 's@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --task nightly-gates:broken$@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")"@'
+    - 's@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken$@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")"@'
     мутация_случай:
     - '1 БОЛЬНОЙ: висящий прогон обрезан пределом (<20 с)'
     - '1 БОЛЬНОЙ: журнал демона «упёрся в предел»'
@@ -9504,9 +9534,11 @@
     мутация:
     - 's@        \[\[ "$known" == \*" $key "\* \]\] || alert_task --resolve "$key"@        :@'
     - 's@        case "$key" in heartbeat-watch:dead:\*) ;; \*) continue ;; esac@        :@'
+    - 's@^    WARNED=1$@    :@'
     мутация_случай:
     - 'S2·открытая heartbeat-watch:dead:ghost (имени нет в HEARTBEAT_PERIODS) погашена'
     - 'S2·тревога чужого сторожа other-watch:dead:ghost не тронута'
+    - 'S7·диспетчер не active: --вид авария'
   scripts/test_heartbeat_held_line.py:
     # hr.priderzhannoe-ne-vidno-v-svodke: окно 24 ч, верхняя граница, «без досыла» только при досыл=false.
     механизм: harness/demons/heartbeat-watch.sh
@@ -12745,7 +12777,7 @@
     # трассировка печатает присваивание ключа в журнал подъёма
     - 's@^export LC_ALL=C.UTF-8$@&\nset -x@'
     # весть о беде уходит без ключа карточки: работа модели не заводится
-    - 's@^        --task as-account:not-profile >/dev/null 2>&1$@        >/dev/null 2>\&1@'
+    - 's@^        --вид авария --task as-account:not-profile >/dev/null 2>&1$@        >/dev/null 2>\&1@'
     # удача снимает чужой ключ: карточка беды висит вечно
     - 's@^        --resolve as-account:not-profile </dev/null >/dev/null 2>&1$@        --resolve as-account:other </dev/null >/dev/null 2>\&1@'
     мутация_случай:
@@ -12988,7 +13020,7 @@
     # второй профиль метку не снимает — после его ухода весть молчит
     - 's@if \[ "\$n" -ge 2 \]; then rm -f "\$mark"; return 0; fi@if [ "\$n" -ge 2 ]; then :; return 0; fi@'
     # метка пишется и при отказе канала — весть не повторится до доставки
-    - 's@другом)" >/dev/null 2>&1; then@другом)" >/dev/null 2>\&1 \|\| true; then@'
+    - 's@другом)" --вид авария >/dev/null 2>&1; then@другом)" --вид авария >/dev/null 2>\&1 \|\| true; then@'
     мутация_случай:
     - 'Ф5г: один профиль, три обхода — ровно 1 весть'
     - 'Ф5г: второй профиль убран — весть снова (всего 2)'
@@ -14738,7 +14770,7 @@
     - 's@^    otvet=\$(python3 -I "\$SCRIPTS_REAL/version\.py" --оформить @    otvet=$(python3 -I "$PROJECT_DIR/scripts/version.py" --оформить @'  # release_version_write: version.py
     - 's@^    if \[ -n "\${PREDMET_ZAMKA:-}" \] && ! vyvod=\$(python3 -I "\$SCRIPTS_REAL/lib/door_subjects\.py" \\$@    if [ -n "${PREDMET_ZAMKA:-}" ] \&\& ! vyvod=$(python3 -I "$PROJECT_DIR/scripts/lib/door_subjects.py" \\@'  # стр. 355: lib/door_subjects.py
     - 's@^    otvet=\$(HARNESS_LOG_DIR="\$LOG_DIR" python3 -I "\$SCRIPTS_REAL/deploy_guard\.py" --действие перепись \\$@    otvet=$(HARNESS_LOG_DIR="$LOG_DIR" python3 -I "$PROJECT_DIR/scripts/deploy_guard.py" --действие перепись \\@'  # стр. 487: deploy_guard.py
-    - 's@^    bash "\$SCRIPTS_REAL/tg_send\.sh" "Публикую по твоему слову\. В публичную ветку уезжает непроверенное тобой: \$SPISOK" >/dev/null 2>&1 || true$@    bash "$PROJECT_DIR/scripts/tg_send.sh" "Публикую по твоему слову. В публичную ветку уезжает непроверенное тобой: $SPISOK" >/dev/null 2>\&1 || true@'  # стр. 1083: tg_send.sh
+    - 's@^    HARNESS_SENDER=scripts/publish.sh bash "\$SCRIPTS_REAL/tg_send\.sh" "Публикую по твоему слову\. В публичную ветку уезжает непроверенное тобой: \$SPISOK" --вид ответ >/dev/null 2>&1 || true$@    bash "$PROJECT_DIR/scripts/tg_send.sh" "Публикую по твоему слову. В публичную ветку уезжает непроверенное тобой: $SPISOK" >/dev/null 2>\&1 || true@'  # стр. 1083: tg_send.sh
     мутация_случай:
     - "П-12 publish.sh: gates.sh — от места скрипта, подложный PROJECT_DIR: заглушка подлога не вызвана"
     - "П-12 publish.sh: gates.sh — от места скрипта, подложный PROJECT_DIR: заглушка подлога не вызвана"
@@ -15286,6 +15318,22 @@
     - '(к8) код 3, master на месте, ступень выбор, красные [проба-узла], машина runner'
     - '(к8) код 3, master на месте, ступень выбор, красные [проба-узла], машина runner'
   # Очередь коммитит карту вместе с архивом: перенос приёмки иначе отвергает гейт пропажи задач.
+  scripts/test_merge_queue.py#package-lag:
+    механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_main_copy_serves,case_lag_caught_up,case_lag_duty,case_lag_foreign_edit,case_lag_already_ahead python3 scripts/test_merge_queue.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@^    hand_to_main_copy(argv)$@    pass@'
+    - 's@^            expect_package(ctx, result.green)$@            pass@'
+    - 's@^        catch_up_package(ctx)$@        pass@'
+    - 's@^        if extras:$@        if extras and onto == "master":@'
+    - 's@^                   if not package_ahead(ctx, tip, path)\]$@                   ]@'
+    мутация_случай:
+    - 'ок: дерево ветки — слила основная копия'
+    - 'дг: следующая правка того же файла — код 0'
+    - 'дд: дежурный закоммитил пакет, метки нет'
+    - 'дч: ветка мимо файла слита, чужая правка и HEAD пакета целы'
+    - 'дв: пакет не тронут, метки нет'
   scripts/test_merge_queue.py#map-with-archive:
     механизм: scripts/merge-queue.py
     доказательство: env MQ_CASES=case_t2_map_with_archive python3 scripts/test_merge_queue.py
@@ -15756,7 +15804,7 @@
     - 's@report.fields\["мешают"\] = stop.files@pass@'
     - 's@        git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")@        pass@'
     - 's@^            refusal = commit_dirty_map(ctx, pack\[0\].branch)$@            refusal = None@'
-    - 's@    if HERE.is_relative_to(ctx.mq_dir):@    if False:@'
+    - 's@^    if own.is_file() and own.resolve() != Path(__file__).resolve():$@    if False:@'
     мутация_случай:
     - 'и: без flock очереди не ждут друг друга'
     - 'в: забытый rebase --abort'
@@ -16631,7 +16679,7 @@
     подмена: '-'
     мутация:
     - 's@^        зовы = зовы_двери(имя, текст, обёртки.get(имя) or \[\])$@        зовы = []@'
-    - 's@^    for номер, строка in _логические_строки(текст):$@    for номер, строка in enumerate(текст.splitlines(), 1):@'
+    - 's@for n, line in _joined_lines(text) if@for n, line in enumerate(text.splitlines(), 1) if@'
     - 's@замечания.append(f"vid_debt_max поднят@pass  # (f"vid_debt_max поднят@'
     - 's@^        if число > факт_без_вида.get(имя, 0):$@        if False:@'
     - 's@^        if потолок > счёт\["без_вида"\]:$@        if False:@'
@@ -16639,7 +16687,7 @@
     - 's@^            if в not in виды_канала:$@            if False:@'
     - 's@^            if карточка and в != "авария":$@            if False:@'
     - 's@^            if not вид and "--статус" not in строка:$@            if not вид:@'
-    - 's@^        if строка.lstrip().startswith("#"):$@        if False:@'
+    - 's@ if not line.lstrip().startswith("#")\]$@]@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ виды 1: судья не видит зовов — зов без вида не назван'
     - 'виды 6: склейка логической строки снята — вид на строке продолжения не виден'
@@ -18294,7 +18342,8 @@
     - 's@^    record_outgoing "\${CAPTION_TAIL:-\$CAPTION}"\( "\$(\[ "\$ATTACH" = photo \] && echo photo || echo file)" "\$KIND"\)$@    record_outgoing "\${CAPTION_TAIL:-\$CAPTION} $FILE"\1@'
     - 's@^if \[ "\$ROUTE" = капот \]; then$@if false; then@'
     - 's@^    KIND=авария; ROUTE=чат$@    KIND=ответ; ROUTE=чат@'
-    - 's@^\[ "\$KIND_RC" != 4 \] || отказ_правил "неизвестный вид «\$KIND»"$@:@'
+    - 's@^if \[ "\$KIND_RC" = 4 \]; then$@if false; then@'
+    - 's@^    echo "tg_send: неизвестный вид .*$@    :@'
     - 's@^if \[ "\$FROM_SHIFT" = 1 \]; then CALLER=сессия; fi$@:@'
     - 's@^    if write_under_hood "\$HOOD_TEXT" "\$HOOD_METHOD" "\$HOOD_FILE"; then$@    write_under_hood "$HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE"; if true; then@'
     - 's@^    if write_under_hood @    проверить_правила "\$HOOD_TEXT" || отказ_правил\n    if write_under_hood @'
@@ -18313,6 +18362,7 @@
     - 'п.2: БОЛЬНОЙ СЛУЧАЙ: ноль запросов к Bot API'
     - 'п.3: демон без вида — kind == авария'
     - 'п.4: --вид чепуха — код 4'
+    - 'п.4: --вид чепуха — причина видна на экране, а не только в журнале'
     - 'п.15: сессия без вида — один sendMessage, kind == ответ'
     - 'п.5: журнал под капотом не пишется — весть ушла в чат'
     - 'п.12: длинное служебное — код 0, не 4'
@@ -18336,7 +18386,8 @@
     - 's@^            return row\["start"\]$@            return row["end"]@'
     - 's@^                prefixes.append(key\[:-1\])$@                exact.add(key)@'
     - 's@^    return key in exact or any(key.startswith(p) for p in prefixes)$@    return True@'
-    - 's@^    return any(sign in low for sign in signs)$@    return False@'
+    - 's@^        return any(sign in low for sign in signs)$@        return False@'
+    - 's@^            text = phrase.sub(" ", text)$@            pass@'
     - 's@"--вид", "авария",@"--вид", "служебное",@'
     - 's@f"найдено под капотом ({src}): {text}"@f"{text}"@'
     - 's@^    signs = (data or load()).get("признаки_беды")$@    signs = ["упал"]@'
@@ -18359,6 +18410,7 @@
     - 'п.7: heartbeat-watch:dead:backup (префикс card «heartbeat-watch:dead:*») — заведена'
     - 'п.7: speed-mode:change (у speed_mode.py только owner-only) — прогон 0, писатель не звался'
     - 'п.14: один sendMessage в Bot API стенда'
+    - 'смысл: четыре спокойные вести — код 0, ноль пересылок, ноль карточек'
     - 'п.14: один sendMessage в Bot API стенда'
     - 'п.14: текст несёт «найдено под капотом» и исходный текст'
     - 'библиотека: channel_kinds.alarm_signs() отдаёт признаки копии таблицы'
@@ -20582,6 +20634,7 @@
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-}"@'
     - 's@^JUDGE_PACKAGE_REPO="\$STARTER" @@'
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-${STARTER_DIR:-}}"@'
+    - 's@^        --вид авария --task master-gates:broken$@        --task master-gates:broken@'
     мутация_случай:
     - 'К8: стоп-линия не позвана'
     - 'К12: судья позван один раз на два запуска'
@@ -20595,6 +20648,7 @@
     - 'К15: судья строит вид из пакета стенда'
     - 'К16: пакет ищется в /home/<AGENT_USER>/starter/STARTER-PACKAGE'
     - 'К18: судье — потолок выбора как сигнал (JUDGE_CEILING_SIGNAL=1)'
+    - 'К8: весть владельцу — вид авария'
   scripts/test_master_gates.py#coverage:
     механизм: scripts/lib/train_journal.py
     доказательство: python3 scripts/test_master_gates.py

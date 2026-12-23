@@ -52,6 +52,7 @@ declare -A EXCLUDED=(
     [check-daemon-calls-model.py]="гейт: ищет вызовы модели мимо обёртки, код 79 не разбирает"
     [limit-in-log.py]="судья лимита: зовётся самой обёрткой, кода модели не получает"
     [check-login-expiry.py]="разбирает код 79 сам, его случай — scripts/test_login_expiry_exit79.py (K19)"
+    [test_owner_senders.py]="проба гейта отправителей: имя обёртки — ключ записи hood_calls, код 79 не разбирает"
     [test_process_dispatcher_v2.py]="проба: обёртку называет в тексте стенда"
     [test_process_state.py]="проба разборщика состояний: свой claude-demon.sh с другим кодом лимита, код 79 не разбирает"
 )

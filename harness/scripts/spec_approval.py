@@ -766,17 +766,18 @@ def отправить(id_задачи: str) -> int:
         return 1
     название = карточка.get("title") or id_задачи
     tg_send = ["bash", str(КОРЕНЬ / "scripts" / "tg_send.sh")]
+    среда = {**os.environ, "HARNESS_SENDER": "scripts/spec_approval.py"}
     сообщение = _текст_сообщения(название, блок)
     with tempfile.TemporaryDirectory() as врем:
         # Сначала СЛОВА, потом документ. Суть не ушла (сторож канала, сеть) — не
         # шлём и файл: голая спека без сути — ровно то, что отменило слово 07.11.
         if len(сообщение) <= _лимит_канала():
-            суть = tg_send + [сообщение]
+            суть = tg_send + [сообщение, "--вид", "вопрос"]
         else:
             файл_блока = Path(врем) / "для-человека.md"
             файл_блока.write_text(блок + "\n", encoding="utf-8")
-            суть = tg_send + ["--file", str(файл_блока), "--caption", f"Суть спеки «{название}»"]
-        ушла = subprocess.run(суть, capture_output=True, text=True, errors="replace", timeout=180)
+            суть = tg_send + ["--file", str(файл_блока), "--caption", f"Суть спеки «{название}»", "--вид", "вопрос"]
+        ушла = subprocess.run(суть, env=среда, capture_output=True, text=True, errors="replace", timeout=180)
         if ушла.returncode != 0:
             print((ушла.stderr or "").strip() or (ушла.stdout or "").strip())
             print(f"{id_задачи}: спека НЕ отправлена — суть не ушла (tg_send вернул "
@@ -786,7 +787,8 @@ def отправить(id_задачи: str) -> int:
         снимок.write_bytes(байты)
         готово = subprocess.run(
             ["bash", str(КОРЕНЬ / "scripts" / "tg_send.sh"), "--file", str(снимок),
-             "--caption", f"Спека задачи {id_задачи} целиком"],
+             "--caption", f"Спека задачи {id_задачи} целиком", "--вид", "вопрос"],
+            env=среда,
             capture_output=True, text=True, errors="replace", timeout=180)
     print((готово.stdout or "").strip() or (готово.stderr or "").strip())
     if готово.returncode != 0:

@@ -136,6 +136,8 @@ fi
 
 # shellcheck disable=SC1091
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/config.sh"
+# shellcheck disable=SC1091
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib/repeat_alarm.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 [ -r "$INSTALL_CONF" ] || { say "нет $INSTALL_CONF — установка не завершена, присматривать не за чем"; exit 1; }
@@ -164,7 +166,8 @@ BOOT_WAIT_SEC="${BOOT_WAIT_SEC:-180}"
 SENTINEL_COOLDOWN_MIN="${SENTINEL_COOLDOWN_MIN:-120}"
 UNITS="${SENTINEL_UNITS:-harness-agent harness-dispatcher}"
 
-tg_send() {  # $1 = текст владельцу, дальше доводы двери (--task <ключ>)
+tg_send() {  # $1 = текст владельцу, дальше доводы двери (--вид, --task <ключ>)
+    local -x HARNESS_SENDER=harness/demons/sentinel.sh
     if [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
         "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null && return 0
     fi
@@ -173,13 +176,14 @@ tg_send() {  # $1 = текст владельцу, дальше доводы д�
 }
 
 # Сигнал с кулдауном по виду беды: чинить можно каждые 5 минут, говорить — нет.
-сказать_раз() { # $1=ключ беды  $2=текст
+# Ключ «поднял сам» свой: строка под капотом не вправе заглушить аварию той же беды.
+сказать_раз() { # $1=ключ беды  $2=текст  дальше — ключи двери
     local stamp="$LOG_DIR/sentinel.$1.told" age
     if [ -f "$stamp" ]; then
         age=$(( ( $(date +%s) - $(stat -c '%Y' "$stamp") ) / 60 ))
         [ "$age" -lt "$SENTINEL_COOLDOWN_MIN" ] && return 0
     fi
-    tg_send "$2" && date +%s > "$stamp"
+    tg_send "$2" "${@:3}" && date +%s > "$stamp"
 }
 
 возраст_метки() { # $1=имя демона → минуты, или -1
@@ -305,7 +309,7 @@ REBOOT_TOLD_STAMP="$LOG_DIR/sentinel.reboot-mark.told"
 # Красное — карточка с дверями; весть уходит без --task, иначе карточка
 # получила бы текст без дверей.
 доложить_перезагрузку() {
-    local text first red="$1"
+    local text first red="$1" kind=служебное
     text=$(весть_о_перезагрузке)
     first=${text%%$'\n'*}
     [ -n "$2" ] && text="$text
@@ -313,6 +317,7 @@ $2"
     [ "$BOOT_RC" -ne 0 ] && { red=1; RC=1; }
     say "boot_check (код $BOOT_RC): $BOOT_OUT"
     if [ "$red" = 1 ]; then
+        kind=авария
         if [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
             python3 "$PROJECT_DIR/scripts/alert-task.py" --key sentinel:start-red --title "$first" \
                 --text "$BOOT_OUT; след: $BOOT_TRACE" </dev/null >/dev/null 2>&1 || say "карточка sentinel:start-red: код $?"
@@ -320,24 +325,40 @@ $2"
     elif [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
         python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve sentinel:start-red </dev/null >/dev/null 2>&1 || true
     fi
-    tg_send "$text" --несмотря-на-лимит || RC=1
+    # Зелёный итог — под капот: весть о перезагрузке обещает владельцу только красное.
+    tg_send "$text" --несмотря-на-лимит --вид "$kind" || RC=1
 }
 
 mkdir -p "$LOG_DIR" "$HEARTBEAT_DIR"
 RC=0
 
 # ── 1. Юниты: упавший поднять, о падении сказать ────────────────────────────
+# Подъём удался, но юнит падает снова и снова — перезапуск беду не лечит: порог за
+# сутки идёт владельцу и карточкой, до порога — строка под капот.
+доложить_подъём() { # $1 = юнит  $2 = прежнее состояние
+    local verdict; verdict=$(repeat_verdict "unit-$1")
+    say "$1 перезапущен (повторы за сутки: $verdict)"
+    case "$verdict" in
+        тихо*)
+            сказать_раз "$1.поднят" "Юнит $1 был в состоянии «$2» — перезапустил сам." --вид служебное ;;
+        тревога*)
+            tg_send "Юнит $1 падает по кругу: за сутки поднимал его ${verdict#* } раз, сейчас он был в состоянии «$2». Перезапуск не помогает, ищу причину." \
+                --вид авария --task "sentinel:unit-flapping:$1" && repeat_told "unit-$1" ;;
+    esac
+}
 for unit in $UNITS; do
     state=$(состояние_юнита "$unit")
     [ -z "$state" ] && continue          # юнита нет в этой установке — не наша беда
+    if repeat_over "unit-$unit" && [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
+        python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve "sentinel:unit-flapping:$unit" </dev/null >/dev/null 2>&1 || true
+    fi
     if [ "$(решение_по_юниту "$state")" = "поднять" ]; then
         say "юнит $unit в состоянии '$state' — поднимаю"
         if sudo -n systemctl restart "$unit" 2>/dev/null || systemctl restart "$unit" 2>/dev/null; then
-            say "$unit перезапущен"
-            сказать_раз "$unit" "Юнит $unit был в состоянии «$state» — перезапустил сам. Проверь, если это повторится."
+            доложить_подъём "$unit" "$state"
         else
             say "$unit поднять НЕ удалось (нет прав или ошибка юнита)"
-            сказать_раз "$unit" "Юнит $unit в состоянии «$state», перезапустить не смог. Нужны твои руки: sudo systemctl restart $unit"
+            сказать_раз "$unit" "Юнит $unit в состоянии «$state», перезапустить не смог. Нужны твои руки: sudo systemctl restart $unit" --вид авария
             RC=1
         fi
     fi
@@ -371,7 +392,7 @@ if [ "$(решение_по_метке "$age" "$CRON_STALE_MIN" "$(окно_cron
         SENTINEL_RESCUE=1 "$PROJECT_DIR/scripts/run-background.sh" session-warden -- "$PROJECT_DIR/harness/demons/session-warden.sh" >> "$LOG_DIR/session-warden.log" 2>&1 || true
         ACTIONS="${ACTIONS:+$ACTIONS, }запустил сторожа сессий сам"
     fi
-    сказать_раз cron "Демоны присмотра стояли: метка сторожа сессий была ${age} мин при пороге ${CRON_STALE_MIN} (служба cron: ${cron_state:-нет}). Сделал: ${ACTIONS:-ничего, чинить было нечем}. Если повторится — смотри $LOG_DIR/sentinel.log."
+    сказать_раз cron "Демоны присмотра стояли: метка сторожа сессий была ${age} мин при пороге ${CRON_STALE_MIN} (служба cron: ${cron_state:-нет}). Сделал: ${ACTIONS:-ничего, чинить было нечем}. Если повторится — смотри $LOG_DIR/sentinel.log." --вид авария
     RC=1
 fi
 
@@ -389,7 +410,7 @@ if [ "$(решение_по_метке "$stuck" "$WARDEN_STUCK_MIN" "$(окно_
     holder=$(fuser "$lock" 2>/dev/null | tr -s ' ' '\n' | grep -m1 '[0-9]' || true)
     holder_cmd=$([ -n "$holder" ] && ps -o comm= -p "$holder" 2>/dev/null || echo "")
     say "лок $lock держит: ${holder:-никто}${holder_cmd:+ ($holder_cmd)}"
-    сказать_раз warden_stuck "Сторож сессий не доводит прогон до конца: последний удачный был ${stuck} мин назад при пороге ${WARDEN_STUCK_MIN}. Лок держит ${holder:-никто}${holder_cmd:+ ($holder_cmd)}. Ротация сессий может не сработать — смотри $LOG_DIR/session-warden.log."
+    сказать_раз warden_stuck "Сторож сессий не доводит прогон до конца: последний удачный был ${stuck} мин назад при пороге ${WARDEN_STUCK_MIN}. Лок держит ${holder:-никто}${holder_cmd:+ ($holder_cmd)}. Ротация сессий может не сработать — смотри $LOG_DIR/session-warden.log." --вид авария
     RC=1
 fi
 
@@ -404,7 +425,7 @@ if [ -n "$UNIT_NOTES" ]; then
     say "$UNIT_NOTES"
     сказать_раз verify "systemd забраковал строку в юните харнеса — она молча не работает:
 $UNIT_NOTES
-Чинить: поправить файл, затем systemctl daemon-reload. Подробности в $LOG_DIR/sentinel.log."
+Чинить: поправить файл, затем systemctl daemon-reload. Подробности в $LOG_DIR/sentinel.log." --вид авария
     RC=1
 fi
 
@@ -424,7 +445,8 @@ if [ -s "$QUEUE" ]; then
         # Придержанное останется в очереди и уедет после обновления.
         if [ -n "$msg" ] && [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
             rc=0
-            "$PROJECT_DIR/scripts/tg_send.sh" --досыл "$msg" >/dev/null || rc=$?
+            # В очередь ложится только шедшее в чат: служебное дверь пишет под капот раньше лимита.
+            HARNESS_SENDER=harness/demons/sentinel.sh "$PROJECT_DIR/scripts/tg_send.sh" --досыл "$msg" --вид авария >/dev/null || rc=$?
             # 0 — доставлено или придержано с досылом; 4 — отказ правил переписки:
             # повтор дал бы тот же отказ, строку снимаем; прочее — держим в очереди.
             case "$rc" in
@@ -509,7 +531,12 @@ esac
 
 BOOT_MARKED=0
 BOOT_LINE=""
+# Плановую перезагрузку владельцу объявили заранее, и её зелёный итог — под капот.
+# Метки нет — сервер упал сам (питание, ядро, хостер): об этом владелец узнаёт только
+# отсюда, поэтому и при зелёном итоге — авария.
+GREEN_KIND=авария
 if [ -f "$REBOOT_MARK" ]; then
+    GREEN_KIND=служебное
     проверка_после_перезагрузки
     [ "$BOOT_RC" -eq 5 ] || BOOT_MARKED=1
 else
@@ -586,8 +613,10 @@ fi
 # Красное в докладе — работа модели. Проверки считаются в подоболочках, и их
 # RC до сюда не доходит, поэтому красный вердикт ищется и в самом тексте.
 # Писателя может не быть (раскладка неполна) — сторож от этого не падает.
+KIND="$GREEN_KIND"
 DOOR_ARGS=()
 if [ "$RC" -ne 0 ] || [[ "$REPORT" == *КРАСНЫЙ* ]]; then
+    KIND=авария
     DOOR_ARGS=(--task sentinel:start-red)
 elif [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
     python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve sentinel:start-red </dev/null >/dev/null 2>&1 || true
@@ -614,6 +643,6 @@ if [ "${#RED_NAMES[@]}" -gt 0 ]; then
     [ "$left" -gt 0 ] && CAPTION="$CAPTION… и ещё $left"
 fi
 CAPTION="${CAPTION:0:$CEILING}"
-tg_send --file "$REPORT_FILE" --caption "$CAPTION" "${DOOR_ARGS[@]}" || RC=1
+tg_send --file "$REPORT_FILE" --caption "$CAPTION" --вид "$KIND" "${DOOR_ARGS[@]}" || RC=1
 touch "$HEARTBEAT_DIR/sentinel"
 exit "$RC"

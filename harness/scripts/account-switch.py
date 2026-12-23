@@ -336,7 +336,8 @@ def весть(текст: str) -> None:
     """
     отправка = os.environ.get("TG_SEND") or os.path.join(HERE, "tg_send.sh")
     try:
-        subprocess.run(["bash", отправка, "--несмотря-на-лимит", текст], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["bash", отправка, "--несмотря-на-лимит", текст, "--вид", "ответ"], check=True,
+                       stdout=subprocess.DEVNULL, env={**os.environ, "HARNESS_SENDER": "scripts/account-switch.py"})
     except (subprocess.CalledProcessError, OSError) as беда:
         print(f"весть не ушла: {беда}", file=sys.stderr)
 

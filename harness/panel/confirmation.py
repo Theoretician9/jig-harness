@@ -90,7 +90,8 @@ def _сказать(текст: str) -> None:
         # подтверждения, исход переключения), а не весть демона. Дверь канала
         # при держащемся лимите молчит всем, и его собственный вопрос остался бы
         # без ответа до обновления.
-        subprocess.run(["bash", str(ОТПРАВКА), "--несмотря-на-лимит", текст],
+        subprocess.run(["bash", str(ОТПРАВКА), "--несмотря-на-лимит", текст, "--вид", "ответ"],
+                       env={**os.environ, "HARNESS_SENDER": "harness/panel/confirmation.py"},
                        timeout=30, capture_output=True)
     except (OSError, subprocess.SubprocessError):
         pass

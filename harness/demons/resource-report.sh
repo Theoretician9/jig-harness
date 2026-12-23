@@ -91,7 +91,7 @@ python3 "$PROJECT_DIR/scripts/process-dispatcher.py" --в-библиотеку |
 
 # Дверь канала зовётся без ключей: при лимите она ставит весть в очередь
 # досыла и отвечает нулём; обхода двери нет — сведение не срочное.
-if "$PROJECT_DIR/scripts/tg_send.sh" "$TEXT"; then
+if HARNESS_SENDER=harness/demons/resource-report.sh "$PROJECT_DIR/scripts/tg_send.sh" "$TEXT" --вид отчёт; then
     say "доставлено (ok:true)"
     printf '%s\n' "$TODAY" > "$SENT_FILE"
     touch_mark

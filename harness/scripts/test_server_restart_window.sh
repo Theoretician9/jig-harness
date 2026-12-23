@@ -460,7 +460,7 @@ COND=$(line_of 'if [ "$exit_sent" = 0 ] && [ "$FORCE_ROTATE" = 0 ]')
 COND_END=""
 [ -n "$COND" ] && COND_END=$(awk -v from="$COND" -v ind="$(sed -n "${COND}p" "$BODY" | sed -E 's/^([[:space:]]*).*/\1/')" \
     'NR > from && $0 == ind "fi" { print NR; exit }' "$BODY")
-DOOR=$(line_of 'дверь_ротации "$ordered_at"')
+DOOR=$(line_of 'дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}"')
 GATE=$(line_of 'rotation_helpers_gate' "${DOOR:-0}")
 PAUSE=$(line_of 'работа_на_паузе' "${DOOR:-0}")
 TASKS=$(line_of 'фоновые_задачи_живы' "${DOOR:-0}")
@@ -615,7 +615,7 @@ for f in work-queue.py limit_mark.py limit-in-log.py stall-in-log.py pause.py; d
 done
 [ -f "$BOOT_CHECK" ] && cp "$BOOT_CHECK" "$T/project/scripts/boot_check.py"
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$HERE/lib/agent_pane_log.sh" \
-    "$HERE/lib/release_mark.sh" "$T/project/scripts/lib/"
+    "$HERE/lib/release_mark.sh" "$HERE/lib/repeat_alarm.sh" "$T/project/scripts/lib/"
 # Сторож вычисляет каталог скриптов от СВОЕГО пути: запущенный с места он судил
 # бы живые pause.py/stack_freshness.py, а не заглушки стенда. Копия — в раскладке
 # стенда, с двери мутаций.
@@ -800,6 +800,9 @@ case_check "С1 заглушка REBOOT_CMD звана один раз" "1" "$(s
 case_check "С1 «/exit» в панель не подан (машина гаснет сама)" "нет" "$(exit_sent)"
 case_check "С1 весть владельцу ушла с --несмотря-на-лимит" "да" \
     "$(yes_no grep -q -- '--несмотря-на-лимит' "$T/kanal.jsonl")"
+case_check "С1 весть о перезагрузке — в чат: --вид авария" "да" \
+    "$(yes_no grep -q -- '"--вид", "авария"' "$T/kanal.jsonl")"
+case_check "С1 весть не обещает зелёной проверки" "нет" "$(yes_no grep -q 'пришлю проверку' "$T/kanal.jsonl")"
 case_check "С1 событие reboot_started" "1" "$(event reboot_started)"
 
 echo "С2. «принудительно» (срок вышел, агент в ходу) — обычный «/exit»"

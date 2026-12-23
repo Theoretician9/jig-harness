@@ -1767,6 +1767,7 @@ def senders_data() -> dict:
     # Четвёртый вопрос гейта (вид в зове двери): каждый файл стенда зовёт дверь
     # один раз без вида — это долг стенда, а не живого дерева.
     data["door_wrappers"] = {}
+    data["hood_calls"] = {}
     data["vid_debt"] = {f"harness/demons/{name}.sh": 1 for name in (
         "demo-a", "demo-b", "demo-owner", "demo-kick", "demo-board", "demo-debt")}
     data["vid_debt_max"] = len(data["vid_debt"])
@@ -1847,6 +1848,7 @@ def section_senders(tmp: Path) -> None:
     st.write("harness/demons/demo-c.sh", sender_with_kind("harness/demons/demo-c.sh"))
     st.data["model_task"]["harness/demons/demo-c.sh"] = [
         {"kind": "owner-only", "vid": ["служебное"], "why": "ещё один"}]
+    st.data["hood_calls"] = {"harness/demons/demo-c.sh": ["--вид служебное"]}
     rc, out = st.judge()
     check("правило 7: девятый отправитель — «файлов 9» (счёт — по файлам, а не по записям)",
           (0, True), (rc, "ОТПРАВИТЕЛИ: файлов 9," in out))
@@ -1972,6 +1974,7 @@ def section_senders(tmp: Path) -> None:
     st.write("harness/demons/demo-new.sh", sender_with_kind("harness/demons/demo-new.sh"))
     st.data["model_task"]["harness/demons/demo-new.sh"] = [
         {"kind": "owner-only", "vid": ["служебное"], "why": "не добавлен в git"}]
+    st.data["hood_calls"] = {"harness/demons/demo-new.sh": ["--вид служебное"]}
     st.save()
     want, rc, out = k8_count(st.base, st.base / "scripts" / "check-owner-senders.py")
     check("К-8 неотслеживаемый отправитель: проба и гейт считают одно (9)", (0, 9, True),
@@ -1996,7 +1999,7 @@ def k8_count(root: Path, gate: Path) -> tuple[int, int, str]:
     spec.loader.exec_module(module)
     code = [str(p.relative_to(root)) for p in module.файлы_кода(root)]
     senders = [n for n in code
-               if "tg_send" in (root / n).read_text(encoding="utf-8", errors="replace")
+               if module.ЗОВ_ДВЕРИ.search((root / n).read_text(encoding="utf-8", errors="replace"))
                and not re.search(r"(^|/)test_|selftest", n)]
     done = subprocess.run([sys.executable, str(gate)], capture_output=True, text=True,
                           env=clean_env(), timeout=120)

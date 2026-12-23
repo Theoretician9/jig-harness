@@ -281,7 +281,8 @@ def сказать_владельцу(текст: str) -> None:
             # «--несмотря-на-лимит»: панель говорит о ДЕЙСТВИИ владельца —
             # вход запасным кодом, промахи входа. Такое сообщение обязано дойти
             # сразу: придержанное до обновления лимита, оно опоздает на часы.
-            ушло = subprocess.run(["bash", str(отправка), "--несмотря-на-лимит", текст],
+            ушло = subprocess.run(["bash", str(отправка), "--несмотря-на-лимит", текст, "--вид", "ответ"],
+                                  env={**os.environ, "HARNESS_SENDER": "harness/panel/server.py"},
                                   timeout=30, capture_output=True).returncode == 0
         except (OSError, subprocess.SubprocessError):
             ушло = False

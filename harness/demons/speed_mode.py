@@ -940,7 +940,8 @@ def deliver(text: str) -> tuple[str, bool]:
         return "skipped", True
     command = ["bash", door or str(ROOT / "scripts" / "tg_send.sh")]
     try:
-        done = subprocess.run(command + [text], capture_output=True, text=True, timeout=SEND_TIMEOUT_S)
+        done = subprocess.run(command + [text, "--вид", "служебное"], capture_output=True, text=True, timeout=SEND_TIMEOUT_S,
+                              env={**os.environ, "HARNESS_SENDER": "harness/demons/speed_mode.py"})
     except (OSError, subprocess.SubprocessError):
         return "error", False
     return ("ok", True) if done.returncode == 0 else ("error", False)

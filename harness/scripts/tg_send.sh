@@ -612,16 +612,19 @@ CALLER=демон
 if [ "$FROM_SHIFT" = 1 ]; then CALLER=сессия; fi
 KIND_RC=0
 RESOLVED=$(python3 "${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}/scripts/lib/channel_kinds.py" --разрешить "$KIND" "$CALLER" 2>/dev/null) || KIND_RC=$?
-[ "$KIND_RC" != 4 ] || отказ_правил "неизвестный вид «$KIND»"
+if [ "$KIND_RC" = 4 ]; then
+    echo "tg_send: неизвестный вид «$KIND» — сообщение НЕ ушло; виды — harness/config/channel-kinds.yaml" >&2
+    отказ_правил "неизвестный вид «$KIND»"
+fi
 if [ "$KIND_RC" = 0 ]; then
     KIND="${RESOLVED%%$'\t'*}"; ROUTE="${RESOLVED#*$'\t'}"
 else
     KIND=авария; ROUTE=чат
 fi
 # Канал заглушён: идёт установка (run-background.sh) или зовёт прибор (claude-run.sh).
-# Весть ложится под капот, задача модели не заводится. Авария живой копии сверх того ждёт
-# конца установки в очереди досыла, и задача по ней заводится сразу; прибору это не
-# положено: его слова владельцу не предназначены.
+# Весть ложится под капот, задача модели не заводится. Весть живой копии, шедшая в чат
+# (авария, вопрос, ответ), сверх того ждёт конца установки в очереди досыла, и задача по
+# ней заводится сразу; прибору это не положено: его слова владельцу не предназначены.
 MUTE="${HARNESS_CHANNEL_MUTE:-}"
 MUTE_WAITS=0
 if [ -n "$MUTE" ]; then
@@ -629,7 +632,7 @@ if [ -n "$MUTE" ]; then
         echo "tg_send: канал заглушён ($MUTE) — строка остаётся в очереди досыла" >&2
         exit 3
     fi
-    if [ "$KIND" = авария ] && [ "$MUTE" = "идёт установка" ]; then
+    if [ "$ROUTE" = чат ] && [ "$MUTE" = "идёт установка" ]; then
         # shellcheck source=lib/install_mark.sh
         source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/install_mark.sh"
         if install_over_live "$STATE_DIR" "$OUT_LOG"; then MUTE_WAITS=1; fi

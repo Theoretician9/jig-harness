@@ -59,7 +59,7 @@ class Стенд2(Ф1.Стенд):
     def заглушки(self):
         tg = self.скрипты / "tg_send.sh"
         tg.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{self.корень}/tg.argv"\n'
-                      f'for a in "$@"; do case "$a" in --*) ;; *) printf "%s\\n---\\n" "$a" >> "{self.канал}";; esac; done\n'
+                      f'v=; for a in "$@"; do [ -z "$v" ] || {{ v=; continue; }}; case "$a" in --вид) v=1 ;; --*) ;; *) printf "%s\\n---\\n" "$a" >> "{self.канал}";; esac; done\n'
                       f'exit $(cat "{self.корень}/tg.rc")\n', encoding="utf-8")
         tg.chmod(0o755)
         for имя, файл in (("pause.py", "pause.rc"), ("limit_mark.py", "limit.rc")):
@@ -78,7 +78,7 @@ class Стенд2(Ф1.Стенд):
             (line or "<!-- потолки: мягкий=700 жёсткий=1400 -->") + "\n", encoding="utf-8")
         tg = self.скрипты / "tg_send.sh"
         tg.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{self.корень}/tg.argv"\n'
-                      f'for a in "$@"; do case "$a" in --*) ;; *)\n'
+                      f'v=; for a in "$@"; do [ -z "$v" ] || {{ v=; continue; }}; case "$a" in --вид) v=1 ;; --*) ;; *)\n'
                       f'  printf "%s" "$a" | PROJECT_DIR="{self.корень}" python3 "{ПРОВЕРКА_КАНАЛА}" >/dev/null 2>&1 '
                       f'|| {{ printf "%s\\n---\\n" "$a" >> "{self.корень}/отказано.txt"; exit 1; }}\n'
                       f'  printf "%s\\n---\\n" "$a" >> "{self.канал}";; esac; done\n'

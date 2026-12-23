@@ -155,6 +155,15 @@ denied("python -c shutil.copyfile в пакет", bash(
 denied("python в cd пакета: скрипт из scratchpad, запись в нём", bash(
     f"cd {PKG} && python3 {AD_HOC} harness/scripts/tool.py"), PY_DOOR)
 denied("python: скрипт из scratchpad пишет пакет, путь только в скрипте", bash(f"python3 {AD_HOC_PKG}"), PY_DOOR)
+# Путь пакета лишь в тексте правки: цель записи из текста не доказать, поэтому отказ остаётся,
+# но называет ход, которым та же правка проходит (Edit/Write судятся по цели, а не по тексту).
+MENTION = f"PKG = '{TOOL}'"
+denied("python пишет своё дерево, пакет упомянут в тексте: отказ называет Edit и Write", bash(
+    f"python3 - <<'PY'\nopen('scripts/tool.py', 'w').write(\"{MENTION}\")\nPY"), ["Edit или Write"])
+passed("та же правка через Write: пакет в тексте, цель — своё дерево",
+       tool("Write", file_path=str(TREE / "scripts" / "tool.py"), content=MENTION))
+passed("та же правка через Edit", tool("Edit", file_path=str(TREE / "scripts" / "tool.py"),
+                                       old_string="a", new_string=MENTION))
 denied("patch файла пакета через переменную", bash(f"P={PKG} && patch $P/harness/scripts/tool.py t.diff"),
        PY_DOOR)
 denied("patch -R по пути пакета", bash(f"patch -R {TOOL} t.diff"), PY_DOOR)

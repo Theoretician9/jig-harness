@@ -83,7 +83,7 @@ kanal() {  # $1 = текст владельцу, дальше --task <ключ �
         say "канал: отправителя нет ($PROJECT_DIR/scripts/tg_send.sh) — владелец НЕ извещён"
         return 1
     fi
-    if bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1; then
+    if HARNESS_SENDER=harness/demons/nightly-gates.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1; then
         say "канал: отправлено владельцу"
         return 0
     fi
@@ -127,7 +127,7 @@ PYC
 report_no_summary() {  # $1 = код выхода демона
     [ -n "$VERDICT" ] && return 0
     say "ОТКАЗ: прогон закончился без итога (код демона $1), журнал $ZHURNAL"
-    kanal "Ночной прогон ворот оборвался — итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --task nightly-gates:broken
+    kanal "Ночной прогон ворот оборвался — итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken
 }
 
 # ── самотест ────────────────────────────────────────────────────────────────
@@ -238,7 +238,7 @@ if [ -z "$ITOG" ] && { [ "$RC" = 124 ] || [ "$RC" = 137 ]; }; then
     LAST_GATE="$(grep -E '^  (ок|ПЛОХО|жёлтый) · ' "$ZHURNAL" | tail -1 | sed -E 's/^  (ок|ПЛОХО|жёлтый) · //; s/ (—|\(код).*//')"
     VERDICT=limit
     say "ОТКАЗ: прогон упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин, последний гейт: ${LAST_GATE:-нет}"
-    kanal "Ночной прогон ворот упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --task nightly-gates:broken
+    kanal "Ночной прогон ворот упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken
     exit 1
 fi
 
@@ -259,7 +259,7 @@ if [ -n "$LIVE_NAMES" ]; then
     LIVE_ARGS=(--живой-журнал "$LIVE_ZHURNAL")
     LIVE_LOGS=("$LIVE_ZHURNAL")
     if [ -z "$(itog_stroka "$LIVE_ZHURNAL")" ]; then
-        kanal "Живая выборка ночных ворот без итога. Журнал: $(basename "$LIVE_ZHURNAL")" --task nightly-gates:broken
+        kanal "Живая выборка ночных ворот без итога. Журнал: $(basename "$LIVE_ZHURNAL")" --вид авария --task nightly-gates:broken
     fi
 fi
 [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ] && alert_task --resolve nightly-gates:red
@@ -306,7 +306,7 @@ if [ "${KRASNYH:-0}" -gt 0 ]; then
         | paste -sd', ' -)"
     kanal "Ночной прогон ворот: $SVODKA
 Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA
-Журнал: $(basename "$ZHURNAL")" "${RED_TASK[@]}"
+Журнал: $(basename "$ZHURNAL")" --вид авария "${RED_TASK[@]}"
 else
     say "красных нет — владельца не беспокою"
     alert_task --resolve nightly-gates:red

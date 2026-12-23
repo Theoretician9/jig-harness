@@ -342,8 +342,8 @@ else
                 "правка памяти не уходит в гит: индекс занят ${LOCK_ROW} обходов подряд" \
                 >/dev/null 2>&1 || say "доска не приняла запись о долге"
             if [ "$LOCK_ROW" = "$LOCK_MAX" ] && [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
-                bash "$PROJECT_DIR/scripts/tg_send.sh" \
-                    "Файлы памяти (${LJUDSKI:-записи}) не сохраняются в git: git занят другим процессом ${LOCK_ROW} обходов подряд. Долг записан смене на доску." >/dev/null 2>&1 || true
+                HARNESS_SENDER=harness/demons/memory-commit.sh bash "$PROJECT_DIR/scripts/tg_send.sh" \
+                    "Файлы памяти (${LJUDSKI:-записи}) не сохраняются в git: git занят другим процессом ${LOCK_ROW} обходов подряд. Долг записан смене на доску." --вид авария >/dev/null 2>&1 || true
             fi
         fi
         mkdir -p "$HEARTBEAT_DIR" && : > "$HEARTBEAT_DIR/memory-commit"
@@ -388,9 +388,15 @@ else
     fi
     GATES_LIST="$(paste -sd, "$GATES_FILE" 2>/dev/null | sed 's/,/, /g' || true)"
 
-    if [ "$FAILS_ROW" = 1 ] && [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
-        bash "$PROJECT_DIR/scripts/tg_send.sh" \
-            "Не сохранил в git файлы памяти: ${LJUDSKI:-записи} — их не пропустила проверка перед коммитом. Файлы целы, повторю сам на следующем обходе — делать ничего не нужно." --task memory-commit:blocked >/dev/null 2>&1 || true
+    # Первый отказ — под капот: повтор уже назначен, владельцу решать нечего. Карточка —
+    # прямо писателю: ключ --task дверь берёт только у аварии.
+    if [ "$FAILS_ROW" = 1 ]; then
+        FIRST_FAIL="Не сохранил в git файлы памяти: ${LJUDSKI:-записи} — их не пропустила проверка перед коммитом. Файлы целы, повторю сам на следующем обходе — делать ничего не нужно."
+        [ ! -f "$PROJECT_DIR/scripts/alert-task.py" ] \
+            || python3 "$PROJECT_DIR/scripts/alert-task.py" --key memory-commit:blocked --title "${FIRST_FAIL:0:110}" \
+                --text "$FIRST_FAIL" </dev/null >/dev/null 2>&1 || say "карточка memory-commit:blocked: код $?"
+        [ ! -x "$PROJECT_DIR/scripts/tg_send.sh" ] \
+            || HARNESS_SENDER=harness/demons/memory-commit.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$FIRST_FAIL" --вид служебное >/dev/null 2>&1 || true
     fi
 
     if [ "$FAILS_ROW" -ge "$FAILS_MAX" ]; then
@@ -400,8 +406,8 @@ else
             "правка памяти не уходит в гит ${FAILS_ROW} обходов подряд, красный гейт${GATES_LIST:+ «$GATES_LIST»}" \
             >/dev/null 2>&1 || say "доска не приняла запись о долге"
         if [ "$FAILS_ROW" = "$FAILS_MAX" ] && [ -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
-            bash "$PROJECT_DIR/scripts/tg_send.sh" \
-                "Файлы памяти (${LJUDSKI:-записи}) не сохраняются в git уже ${FAILS_ROW} обходов подряд: проверка перед коммитом их не пропускает и сама не чинится. Долг записан смене на доску." >/dev/null 2>&1 || true
+            HARNESS_SENDER=harness/demons/memory-commit.sh bash "$PROJECT_DIR/scripts/tg_send.sh" \
+                "Файлы памяти (${LJUDSKI:-записи}) не сохраняются в git уже ${FAILS_ROW} обходов подряд: проверка перед коммитом их не пропускает и сама не чинится. Долг записан смене на доску." --вид авария >/dev/null 2>&1 || true
         fi
     fi
     # Метка — про ПРОГОН, а не про удачу (M-05): обход состоялся и решение

@@ -31,8 +31,8 @@ if [ -z "$trouble" ]; then
 elif [ "$(cat "$MARK" 2>/dev/null)" != "$trouble" ]; then
     mkdir -p "$(dirname "$MARK")" 2>/dev/null
     printf '%s' "$trouble" > "$MARK" 2>/dev/null
-    bash "${TG_SEND:-$HERE/tg_send.sh}" \
+    HARNESS_SENDER=scripts/as-account.sh bash "${TG_SEND:-$HERE/tg_send.sh}" \
         "Смена поднята на входе /login, а не на профиле аккаунта: ${trouble#ОТКАЗ }" \
-        --task as-account:not-profile >/dev/null 2>&1
+        --вид авария --task as-account:not-profile >/dev/null 2>&1
 fi
 exec "$@"

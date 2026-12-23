@@ -32,6 +32,9 @@ debt), и сверяется с кодом в обе стороны. Долг (`
 дверь шлёт демона аварией в чат. Зовы без вида — долг по файлам (`vid_debt`,
 `vid_debt_max`), он равен факту и только убывает. Опись: `--опись`.
 
+Пятый вопрос: что уходит под капот. Каждый такой зов назван в `hood_calls` куском
+своего текста: авария, переписанная в служебное, иначе прошла бы молча.
+
 Прогон:
     python3 scripts/check-owner-senders.py            # 1 — есть незаявленный
     python3 scripts/check-owner-senders.py --selftest
@@ -55,7 +58,7 @@ import sys
 РАСШИРЕНИЯ = (".py", ".sh")
 
 # Зов двери канала: по нему файл считается отправителем владельцу.
-ЗОВ_ДВЕРИ = re.compile(r"tg_send")
+ЗОВ_ДВЕРИ = re.compile(r"tg_send|channel_send")
 # Ключ тревоги, заведённый (--task/--задача/--key) и снятый (--resolve) в коде.
 # Литерал кончается там, где кончается класс знаков ключа: «dead:$NAME» даёт
 # префикс «dead:», и он сверяется с записью вида «dead:*».
@@ -230,8 +233,10 @@ def закоммиченный_потолок_долга(корень: pathlib.P
 
 # ── Четвёртый вопрос: вид в зове двери (спека «служебное под капот», §7 п. 2) ──
 ОБЩИЕ_ОБЁРТКИ = ("channel_send", "channel_send_doc")
-НАЧАЛО_КОМАНДЫ = r"(?:^|[;&|!(]|\$\(|\b(?:bash|exec|if|then|do|else|nohup|setsid|timeout(?:[ \t]+\S+)?))[ \t]*"
-ВИД_В_ЗОВЕ = re.compile(r"--(?:вид|kind)[\"']?(?:[ \t]+|[ \t]*,[ \t]*)[\"']?([^\s\"',)]+)")
+НАЧАЛО_КОМАНДЫ = r"(?:^|[;&|!()]|\$\(|\b(?:bash|exec|if|elif|then|do|else|nohup|setsid|timeout(?:[ \t]+\S+)?))[ \t]*"
+# Окружение одной команды перед дверью: HARNESS_SENDER=… "$P/scripts/tg_send.sh" — тот же зов.
+ОКРУЖЕНИЕ = r"(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|[^\s\"]*)[ \t]+)*"
+ВИД_В_ЗОВЕ = re.compile(r"--(?:вид|kind)[\"']?(?:[ \t]+|[ \t]*,[ \t]*)[\"']?([^\s\"',;)]+)")
 КАРТОЧКА_В_ЗОВЕ = re.compile(r"--(?:task|задача)[\"']?(?:[ \t]+|[ \t]*,[ \t]*)[\"']?([^\s\"',)]+)")
 
 
@@ -250,40 +255,147 @@ def _кавычка_открыта(строка: str) -> bool:
     return False
 
 
-def _логические_строки(текст: str):
-    номер, куски, начало = 0, [], 0
-    for номер, строка in enumerate(текст.splitlines(), 1):
-        if not куски:
-            начало = номер
-        if строка.rstrip().endswith("\\"):
-            куски.append(строка.rstrip()[:-1])
+def _joined_lines(text: str):
+    """(номер начала, строка) — продолжения «\\» склеены. Кавычки здесь не склеивают: одна
+    незакрытая для shlex кавычка в чужой строке прятала от судьи зовы на сотни строк ниже."""
+    parts, start = [], 0
+    for number, line in enumerate(text.splitlines(), 1):
+        if not parts:
+            start = number
+        if line.rstrip().endswith("\\"):
+            parts.append(line.rstrip()[:-1])
             continue
-        куски.append(строка)
-        if _кавычка_открыта(" ".join(куски)):
+        yield start, " ".join([*parts, line])
+        parts = []
+    if parts:
+        yield start, " ".join(parts)
+
+
+# Дверь доводом `bash -c '…' _ "$P/scripts/tg_send.sh"`: внутри она «$3», и образец зова её не видит.
+DOOR_AS_ARGUMENT = re.compile(r"\bbash[ \t]+-c\b.*tg_send\.sh")
+BASH_FUNCTION = re.compile(r"^[ \t]*([^\s()\"'$;&|=]+)[ \t]*\(\)[ \t]*\{?")
+
+
+def bash_calls(text: str, wrappers) -> tuple[list, list]:
+    """(зовы, безымянные обёртки): [(строка, текст)] и [(строка, функция)].
+
+    Тело обёртки («$@» уходит в дверь) не судится — вид ставит её звонящий; но зовы
+    обёртки, которой нет в данных, судья не увидел бы вовсе, поэтому её он называет."""
+    known = (*wrappers, *ОБЩИЕ_ОБЁРТКИ)
+    names = "|".join(re.escape(name) for name in known)
+    door = re.compile(НАЧАЛО_КОМАНДЫ + ОКРУЖЕНИЕ
+                      + r"(?:[\"']?[^\s\"';|&]*tg_send\.sh\}?[\"']?|(?:" + names + r"))(?=\s|$)")
+
+    def is_call(line: str) -> bool:
+        return bool(door.search(line) or DOOR_AS_ARGUMENT.search(line))
+
+    lines = [(n, line) for n, line in _joined_lines(text) if not line.lstrip().startswith("#")]
+    calls, unnamed, function = [], [], ""
+    for i, (number, line) in enumerate(lines):
+        declared = BASH_FUNCTION.match(line)
+        if declared:
+            function = declared.group(1)
+            line = line[declared.end():]
+        if not is_call(line):
             continue
-        yield начало, " ".join(куски)
-        куски = []
-    if куски:
-        yield начало, " ".join(куски)
+        # Текст вести в кавычках на несколько строк; следующий зов — уже не её хвост.
+        for _, tail in lines[i + 1:]:
+            if not _кавычка_открыта(line) or is_call(tail):
+                break
+            line += " " + tail
+        if "--selftest" in line:
+            continue
+        if '"$@"' in line or '"${@' in line:
+            if function not in known:
+                unnamed.append((number, function))
+            continue
+        calls.append((number, line))
+    return calls, unnamed
+
+
+SUBPROCESS_LAUNCH = ("run", "Popen", "call", "check_call", "check_output")
+
+
+def python_calls(text: str) -> list:
+    """Каждый запуск двери — свой зов: [(строка, доводы)]; довод-переменная печатается «$».
+
+    Переменная-дверь присвоена из выражения с tg_send или из другой такой переменной.
+    Команда, собранная заранее (`суть = tg_send + […]`), судится у каждого присвоения."""
+    import ast
+    tree = ast.parse(text)
+    doors: set = set()
+
+    def holds_door(node) -> bool:
+        return any((isinstance(n, ast.Constant) and isinstance(n.value, str) and "tg_send" in n.value)
+                   or (isinstance(n, ast.Name) and n.id in doors) for n in ast.walk(node))
+
+    def is_launch(node) -> bool:
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in SUBPROCESS_LAUNCH and bool(node.args))
+
+    assigned = [(name.id, node.value) for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                and not any(is_launch(n) for n in ast.walk(node.value))
+                for target in node.targets for name in ast.walk(target) if isinstance(name, ast.Name)]
+    while found := {name for name, value in assigned if name not in doors and holds_door(value)}:
+        doors |= found
+
+    def words(node) -> list[str]:
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [word for item in node.elts for word in words(item)]
+        if isinstance(node, ast.BinOp):
+            return words(node.left) + words(node.right)
+        if isinstance(node, ast.Constant):
+            return [f'"{node.value}"']
+        if isinstance(node, ast.JoinedStr):
+            return ['"' + "".join(str(part.value) if isinstance(part, ast.Constant) else "$"
+                                  for part in node.values) + '"']
+        return ["$"]
+
+    calls = []
+    for node in ast.walk(tree):
+        if not (is_launch(node) and holds_door(node.args[0])):
+            continue
+        command = node.args[0]
+        prepared = [value for name, value in assigned if isinstance(command, ast.Name)
+                    and name == command.id and isinstance(value, (ast.List, ast.BinOp))]
+        calls += [(c.lineno, " ".join(words(c))) for c in prepared or [command]]
+    return sorted(calls)
 
 
 def зовы_двери(имя: str, текст: str, обёртки) -> list:
-    if имя.endswith(".py"):
-        строки = [н for н, с in enumerate(текст.splitlines(), 1) if ЗОВ_ДВЕРИ.search(с)]
-        return [(строки[0], текст)] if строки else []
-    имена = "|".join(re.escape(о) for о in (*обёртки, *ОБЩИЕ_ОБЁРТКИ))
-    зов = re.compile(НАЧАЛО_КОМАНДЫ + r"(?:[\"']?[^\s\"';|&]*tg_send\.sh\}?[\"']?|(?:" + имена + r"))(?=\s|$)")
-    зовы = []
-    for номер, строка in _логические_строки(текст):
-        if строка.lstrip().startswith("#"):
-            continue
-        if "--selftest" in строка or '"$@"' in строка or '"${@' in строка:
-            continue
-        if re.search(r"\b(?:" + имена + r")[ \t]*\(\)", строка):
-            continue
-        if зов.search(строка):
-            зовы.append((номер, строка))
-    return зовы
+    if not имя.endswith(".py"):
+        return bash_calls(текст, обёртки)[0]
+    строки = [н for н, с in enumerate(текст.splitlines(), 1) if ЗОВ_ДВЕРИ.search(с)]
+    # Дверь названа, а запуска не видно — судится файл целиком: незнакомая форма зова не чиста.
+    return (python_calls(текст) or [(строки[0], текст)]) if строки else []
+
+
+def judge_hood(тексты: dict[str, str], данные: dict) -> list[str]:
+    """Каждый зов, чей вид уводит весть под капот, назван в hood_calls своим куском текста.
+
+    Вида из списка файла мало: у файла с аварией и служебным авария, ставшая служебным,
+    в списке остаётся своей, а владелец беды не увидит. Кусок сверяется в обе стороны."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+    import channel_kinds
+    table = channel_kinds.load()
+    hidden = {kind for kind in table["виды"] if channel_kinds.route(kind, table) == "капот"}
+    declared = данные.get("hood_calls") or {}
+    senders = данные.get("model_task") or {}
+    remarks = []
+    for name in sorted(set(senders) | set(declared)):
+        calls = зовы_двери(name, тексты.get(name, ""), (данные.get("door_wrappers") or {}).get(name) or [])
+        under = [(number, line) for number, line in calls
+                 if (kind := ВИД_В_ЗОВЕ.search(line)) and kind.group(1) in hidden]
+        marks = declared.get(name) or []
+        for number, line in under:
+            if not any(mark in line for mark in marks):
+                remarks.append(f"{name}:{number}: весть уходит под капот, а в hood_calls её нет — "
+                               f"тревога, отказ, вопрос и ответ под капот не уходят")
+        for mark in marks:
+            matched = sum(mark in line for _, line in under)
+            if matched != 1:
+                remarks.append(f"{name}: hood_calls «{mark}» — зовов под капот с этим куском {matched}, ждали один")
+    return remarks
 
 
 def судить_виды(тексты: dict[str, str], данные: dict, закоммиченный_потолок) -> tuple[list[str], dict]:
@@ -301,6 +413,10 @@ def судить_виды(тексты: dict[str, str], данные: dict, за
             continue
         текст = тексты[имя]
         зовы = зовы_двери(имя, текст, обёртки.get(имя) or [])
+        if not имя.endswith(".py"):
+            for номер, функция in bash_calls(текст, обёртки.get(имя) or [])[1]:
+                замечания.append(f"{имя}:{номер}: обёртка двери «{функция}» не названа в door_wrappers — "
+                                 f"её зовов судья не видит")
         # Пока у файла есть долг по виду, отправителя он называет вместе с видом
         # (разметка идёт файл за файлом); без долга имя обязательно.
         if (зовы and имя in записи and not долг.get(имя)
@@ -393,7 +509,7 @@ def main() -> int:
               f"card {счёт['card']}, kick {счёт['kick']}, board {счёт['board']}, "
               f"owner-only {счёт['owner-only']}, долг {счёт['debt']} (потолок {счёт['потолок']})")
     вз, вс = судить_виды(тексты, данные, закоммиченный_потолок_долга(КОРЕНЬ, "vid_debt_max"))
-    замечания = замечания + вз
+    замечания = замечания + вз + judge_hood(тексты, данные)
     печать += (f"\nВИДЫ: зовов {вс['зовов']}, с видом {вс['с_видом']}, "
                f"без вида {вс['без_вида']} (потолок {вс['потолок']})")
     if not (чужие_api or чужие_ключи or мёртвые_api or мёртвые_ключи or замечания):

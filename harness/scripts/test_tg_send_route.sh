@@ -272,6 +272,8 @@ case_check "п.3: демон без вида — kind == авария" "авар
 FAIL_BEFORE=$(lines_in "$FAILS"); HOOD_BEFORE=$(lines_in "$HOOD")
 case_check "п.4: --вид чепуха — код 4" "4" "$(send --вид чепуха "$T")"
 case_check "п.4: --вид чепуха — ноль запросов" "0" "$(all_calls)"
+case_check "п.4: --вид чепуха — причина видна на экране, а не только в журнале" "да" \
+    "$(out_says "неизвестный вид «чепуха»")"
 case_check "п.4: отказ записан в tg_failures.log" "да" \
     "$([ "$(lines_in "$FAILS")" -gt "$FAIL_BEFORE" ] && echo да || echo нет)"
 case_check "п.4: --вид чепуха с --file — тоже код 4" "4" \
@@ -585,6 +587,83 @@ case_check "(4).7: подпись-отписка «ответ» — тот же 
 
 case_check "(4).8: --вид чепуха с --photo — код 4, ноль запросов" "4 0" \
     "$(send --вид чепуха --photo "$PNG" --caption "$CAP1") $(all_calls)"
+
+echo "── (5) звонящие: служебное сторожа — под капот, авария — в чат ──"
+# Код звонящих — вырезкой из живых файлов: судится сам зов с его ключами, дверь настоящая.
+# HARNESS_CALLERS_ROOT — другое дерево звонящих (красный прогон на прежней редакции).
+CALLERS="${HARNESS_CALLERS_ROOT:-$KOREN}"
+WARDEN="$CALLERS/harness/demons/session-warden.sh"
+SENTINEL="$CALLERS/harness/demons/sentinel.sh"
+STREAM="$CALLERS/harness/demons/checks-stream.sh"
+CALL_LOG="$STAND/zvonok"
+mkdir -p "$CALL_LOG"
+fn_of() { awk -v head="$2() {" 'index($0, head) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1"; }
+hood_src() { tail -n 1 "$HOOD" 2>/dev/null | jq -r '.src' 2>/dev/null; }
+call() {  # $1 = код звонящего; LOG_DIR двери — стенда, метки звонящего — в CALL_LOG
+    : > "$API_LOG"; : > "$API_JSON"
+    printf '%s\n' 'say() { :; }; jlog() { :; }; alert_task() { printf "%s\n" "$*" >> "$CALL_LOG/kartochki"; }' \
+        "source \"$HERE/lib/repeat_alarm.sh\"" "$1" > "$STAND/zvonok.sh"
+    env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
+        -u HARNESS_LOG_DIR -u HARNESS_SENDER -u TG_CHAT_ID -u PANEL_URL -u STATUS_WIDGET_PANEL_URL \
+        TG_API_BASE="$API_BASE" HARNESS_HOME="$STAND" LOG_DIR="$LOG" CALL_LOG="$CALL_LOG" PROJECT_DIR="$STAND_PROJECT" \
+        HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
+        HEARTBEAT_DIR="$LOG/heartbeat" CLAUDE_PROJECTS_DIR="$STAND/net" \
+        bash "$STAND/zvonok.sh" > "$OUTPUT" 2>&1 || true
+}
+verdict() { printf '%s %s' "$(all_calls)" "$(( $(lines_in "$HOOD") - HOOD_BEFORE ))"; }  # «в чат под капот»
+
+REVIVED=$(awk '/jlog "agent_revived".*сессии не было/ { on = 1; next } on && /^        else$/ { exit } on { print }' "$WARDEN")
+case_check "(5) условие: вырезки звонящих не пусты" "да" \
+    "$([ -n "$REVIVED" ] && [ -n "$(fn_of "$WARDEN" tg_send)" ] && [ -n "$(fn_of "$SENTINEL" сказать_раз)" ] \
+       && [ -n "$(fn_of "$WARDEN" report_revival)" ] && [ -n "$(fn_of "$SENTINEL" доложить_подъём)" ] \
+       && [ -n "$(fn_of "$STREAM" tell_owner_once)" ] && echo да || echo нет)"
+HOOD_BEFORE=$(lines_in "$HOOD")
+call "$(fn_of "$WARDEN" tg_send)
+$(fn_of "$WARDEN" report_revival)
+подхватить_работу() { :; }
+DEAD_STAMP=\"\$CALL_LOG/agent-pane.told\"; AGENT_DEAD_COOLDOWN_MIN=120; AGENT_START_CMD='claude $STAMP'
+$REVIVED"
+case_check "БОЛЬНОЙ СЛУЧАЙ (5).1: сторож «поднял заново» — ноль запросов, строка под капотом" "0 1" "$(verdict)"
+case_check "(5).1: отправитель строки назван" "harness/demons/session-warden.sh" "$(hood_src)"
+case_check "(5).1: карточка заведена, метка аварии «агента нет» не занята" "да нет" \
+    "$(grep -q -- '--key session-warden:no-agent' "$CALL_LOG/kartochki" 2>/dev/null && echo да || echo нет) $([ -e "$CALL_LOG/agent-pane.told" ] && echo да || echo нет)"
+
+HOOD_BEFORE=$(lines_in "$HOOD")
+call "$(fn_of "$WARDEN" tg_send)
+$(fn_of "$WARDEN" подавлен_кулдауном)
+$(fn_of "$WARDEN" сказать_владельцу_о_молчании)
+PULSE_OWNER_MIN=60; TRANSCRIPT=
+сказать_владельцу_о_молчании 200 5"
+case_check "(5).2: авария сторожа «смена не отчитывается» — в чат, под капотом ничего" "1 0" "$(verdict)"
+case_check "(5).2: вид в журнале исходящих — авария" "авария" "$(field "$(last_out)" kind)"
+
+UNIT_LOOP=$(awk '/^for unit in \$UNITS; do/ { on = 1 } on { print } on && /^done$/ { exit }' "$SENTINEL")
+unit_call() {  # $1 = код systemctl restart
+    HOOD_BEFORE=$(lines_in "$HOOD")
+    call "$(fn_of "$SENTINEL" tg_send)
+$(fn_of "$SENTINEL" сказать_раз)
+$(fn_of "$SENTINEL" доложить_подъём)
+состояние_юнита() { echo failed; }; решение_по_юниту() { echo поднять; }
+sudo() { return $1; }; systemctl() { return $1; }
+SENTINEL_COOLDOWN_MIN=120; RC=0; UNITS=harness-dispatcher
+$UNIT_LOOP"
+}
+unit_call 0
+case_check "(5).3: юнит перезапущен сам — под капот" "0 1" "$(verdict)"
+unit_call 1
+case_check "(5).3: тот же юнит следом НЕ поднялся — авария в чат, строка капота её не глушит" "1 0" "$(verdict)"
+
+stream_call() {  # $1 = текст, $2 = вид
+    HOOD_BEFORE=$(lines_in "$HOOD")
+    call "source \"\$PROJECT_DIR/scripts/lib/channel_send.sh\"
+$(fn_of "$STREAM" tell_owner_once)
+tell_owner_once '$1' $2"
+}
+stream_call "Поток проверок не шёл: лимит подписки, метка $STAMP." служебное
+case_check "(5).4: поток проверок, лимит — под капот" "0 1" "$(verdict)"
+case_check "(5).4: channel_send называет отправителя" "harness/demons/checks-stream.sh" "$(hood_src)"
+stream_call "Поток проверок упал, код 1, метка $STAMP." авария
+case_check "(5).4: падение в те же сутки — в чат, служебное его места не заняло" "1 0" "$(verdict)"
 
 echo "── стенд не тронул боевой журнал ──"
 # Не mtime: боевой журнал пишут живые демоны во время прогона. Судим по метке стенда.

@@ -779,6 +779,7 @@ done
 проверка "разборщик отчётов" bash scripts/test_report_digest.sh
 проверка "сводка картинкой" python3 scripts/test_digest_picture.py
 проверка "виды канала" python3 scripts/lib/channel_kinds.py --selftest
+проверка "счёт повторов починки" bash scripts/lib/repeat_alarm.sh --selftest
 проверка "эталон обновления" python3 scripts/test_update_etalon_text.py
 # Пробы боевых путей, которых не звал никто («население кода» 19.11.2026): строка аккаунта,
 # файл истории захода мутаций, судья служебных путей. Все на своих стендах, вместе секунды.

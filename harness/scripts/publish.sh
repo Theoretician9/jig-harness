@@ -175,7 +175,7 @@ propustit_statusy_po_slovu() {
     say "замок 3 · статусы пропущены по слову владельца «$slovo»; уезжает непроверенное — $(printf '%s\n' "$spisok" | grep -c .) задач(и):"
     printf '%s\n' "$spisok" | sed 's/^/  • /'
     [ "$CHECK_ONLY" = 1 ] && return 0
-    bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову «$slovo». В публичную ветку уезжает непроверенное тобой: $(printf '%s\n' "$spisok" | nazvaniya_neproverennyh)" >/dev/null 2>&1 || true
+    HARNESS_SENDER=scripts/publish.sh bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову «$slovo». В публичную ветку уезжает непроверенное тобой: $(printf '%s\n' "$spisok" | nazvaniya_neproverennyh)" --вид ответ >/dev/null 2>&1 || true
 }
 
 # Полные ворота идут десятки минут; если последняя ПОЛНАЯ строка итога (режим
@@ -3282,7 +3282,7 @@ if [ -n "$PENDING" ] && [ "$PO_SLOVU" = 1 ]; then
     say "ПО СЛОВУ ВЛАДЕЛЬЦА: уезжает непроверенное им — $(printf '%s\n' "$PENDING" | grep -c .) задач(и):"
     printf '%s\n' "$PENDING" | sed 's/^/  • /'
     SPISOK=$(printf '%s\n' "$PENDING" | nazvaniya_neproverennyh)
-    bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову. В публичную ветку уезжает непроверенное тобой: $SPISOK" >/dev/null 2>&1 || true
+    HARNESS_SENDER=scripts/publish.sh bash "$SCRIPTS_REAL/tg_send.sh" "Публикую по твоему слову. В публичную ветку уезжает непроверенное тобой: $SPISOK" --вид ответ >/dev/null 2>&1 || true
     PENDING=""
 fi
 # Поезд: согласие владельца (замок 2) уже дано, и непроверенное им едет названным (спека поезда

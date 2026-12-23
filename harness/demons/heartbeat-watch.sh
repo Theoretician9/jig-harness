@@ -593,6 +593,15 @@ for entry in $HEARTBEAT_PERIODS; do
     fi
 done
 
+# Беда вне меток демонов: строка «⚠» и признак для вида вести ставятся одной рукой,
+# иначе тревога уехала бы отчётом под капот.
+WARNED=0
+summary_warn() { # $1 = текст беды
+    WARNED=1
+    SUMMARY="$SUMMARY
+⚠ $1"
+}
+
 # ── отправка: успех только при ok:true ──────────────────────────────────────
 tg_deliver() {
     if [ ! -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
@@ -602,8 +611,11 @@ tg_deliver() {
     # Дверь зовётся БЕЗ ключей: сводка несёт перечень МЁРТВЫХ демонов
     # (страховка И-1), она редка (суточная или новое падение), и при лимите
     # обязана уехать досылом, а не пропасть.
-    local rc=0
-    "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" || rc=$?
+    # Мёртвый демон и любая строка «⚠» — авария; «все живы» — отчёт, он ложится под капот.
+    local rc=0 kind=отчёт
+    local -x HARNESS_SENDER=harness/demons/heartbeat-watch.sh
+    [ "$DEAD_N" = 0 ] && [ "$WARNED" = 0 ] || kind=авария
+    "$PROJECT_DIR/scripts/tg_send.sh" "$SUMMARY" --вид "$kind" || rc=$?
     [ "$rc" = 0 ] && return 0
     # Код 4 — отказ правил переписки, не повод обойти дверь: перечень мёртвых —
     # документ, он уходит вложением через ту же дверь. Иной код — сбой связи.
@@ -612,7 +624,7 @@ tg_deliver() {
     printf '%s\n' "$SUMMARY" > "$doc"
     say "текстом не прошло — шлю вложением $doc"
     local head="${SUMMARY%%$'\n'*}"
-    "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" --caption "${head%:} — список во вложении"
+    "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" --caption "${head%:} — список во вложении" --вид "$kind"
 }
 
 # ── режим «только падения»: в канал — лишь новое ────────────────────────────
@@ -679,8 +691,7 @@ if [ -f "$GUARD_LOG" ]; then
     cur=$(stat -c '%s' "$GUARD_LOG")
     if [ "$cur" -gt "$prev" ]; then
         n=$(tail -c +"$((prev + 1))" "$GUARD_LOG" | wc -l)
-        SUMMARY="$SUMMARY
-⚠ сторож команд падал $n раз с прошлой сводки — смотреть guard_exceptions.log"
+        summary_warn "сторож команд падал $n раз с прошлой сводки — смотреть guard_exceptions.log"
     fi
     GUARD_NEWSIZE="$cur"
 fi
@@ -710,8 +721,7 @@ elif command -v systemctl >/dev/null 2>&1; then
         SUMMARY="$SUMMARY
 диспетчер канала: юнит $DISPATCHER_UNIT active"
     else
-        SUMMARY="$SUMMARY
-⚠ диспетчер канала: юнит $DISPATCHER_UNIT НЕ active (${UNIT_STATE:-нет ответа}) — входящие владельца не читаются"
+        summary_warn "диспетчер канала: юнит $DISPATCHER_UNIT НЕ active (${UNIT_STATE:-нет ответа}) — входящие владельца не читаются"
     fi
 else
     SUMMARY="$SUMMARY
@@ -969,8 +979,8 @@ sync_tasks
 if tg_deliver; then
     say "сводка доставлена (ok:true)"
     if [ -n "$TOKENS_FILE" ]; then
-        "$PROJECT_DIR/scripts/tg_send.sh" --file "$TOKENS_FILE" \
-            --caption "Расход токенов за прошедшие сутки — подробный отчёт" \
+        HARNESS_SENDER=harness/demons/heartbeat-watch.sh "$PROJECT_DIR/scripts/tg_send.sh" --file "$TOKENS_FILE" \
+            --caption "Расход токенов за прошедшие сутки — подробный отчёт" --вид отчёт \
             || say "отчёт расхода вложением НЕ доставлен — сводка ушла без него"
     fi
     remember_guard_size

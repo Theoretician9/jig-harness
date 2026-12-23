@@ -104,6 +104,7 @@ def yard_with(base: pathlib.Path) -> pathlib.Path:
 HEALTHY = ("model_task:\n  scripts/tiho.sh:\n    - {kind: owner-only, vid: [отчёт], why: стенд}\n"
            "debt_max: 0\n"
            "vid_debt: {}\nvid_debt_max: 0\n"
+           "hood_calls:\n  scripts/tiho.sh: [весть]\n"
            "pryamoj_api:\n  scripts/tg_send.sh: дверь\n"
            "nesmotrya_na_limit:\n  scripts/tg_send.sh: дверь\n")
 
@@ -187,10 +188,91 @@ def kinds_ratchet() -> None:
               and not named(out, "scripts/tiho.sh", "без вида"),
               f"rc {rc}: {out.strip()[:300]}")
 
+        # Зов, которого судья не видит, — зов без вида мимо потолка.
+        for shape, call in (("elif", "if false; then :\nelif bash scripts/tg_send.sh \"весть\"; then :; fi"),
+                            ("окружение перед дверью", 'HARNESS_SENDER=x "$P/scripts/tg_send.sh" "весть"'),
+                            ("окружение перед channel_send", 'T=60 channel_send scripts/dolg.sh "весть"')):
+            (yard / "scripts" / "novyj.sh").write_text(f"# HARNESS_SENDER\n{call}\n", encoding="utf-8")
+            rc, out = run_main(yard, with_newcomer)
+            check(f"БОЛЬНОЙ виды: зов без вида виден судье — {shape}",
+                  rc == 1 and named(out, "scripts/novyj.sh:", "без вида"), f"rc {rc}: {out.strip()[:300]}")
+
+
+def lifted_shift_is_hidden() -> None:
+    """Живой сторож сессий: «поднял заново» и «поднял сам» идут через счёт повторов (report_revival):
+    до порога — под капот, на пороге — владельцу; само поведение судит test_watchers_wave3.sh."""
+    text = (ROOT / "harness/demons/session-warden.sh").read_text(encoding="utf-8")
+    for phrase in ("поднял заново командой", "поднял сам командой"):
+        found = [line.strip() for line in text.splitlines() if phrase in line]
+        check(f"сторож сессий: «{phrase}…» — одна весть, через счёт повторов",
+              len(found) == 1 and found[0].startswith("report_revival "), str(found)[:300])
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WARDEN = "harness/demons/session-warden.sh"
+
+
+def live_tree_breakages() -> None:
+    """Поломки разметки живого дерева: правится текст в памяти, файлы не трогаются.
+
+    Каждая прошла бы молча у судьи, который сверяет вид со списком файла, судит .py целиком
+    или склеивает строки по чужой незакрытой кавычке (ревью ф2, п. 6 и В4)."""
+    gate = load_gate()
+    texts = gate._тексты(ROOT)
+    data = gate._данные(ROOT / DATA)
+    hood = getattr(gate, "judge_hood", lambda *_: [])
+
+    def remarks(path: str = "", change=None, senders: dict = data) -> list[str]:
+        spoiled = dict(texts)
+        if change:
+            spoiled[path] = change(texts[path])
+            if spoiled[path] == texts[path]:
+                return ["условие не создано: поломка текста не изменила"]
+        return gate.судить_виды(spoiled, senders, None)[0] + hood(spoiled, senders)
+
+    def red(name: str, path: str, found: list[str]) -> None:
+        check(f"БОЛЬНОЙ дерево: {name}", any(path in r for r in found), str(found)[:300])
+
+    def drop_after(marker: str, piece: str):
+        """Снять piece в строке, где стоит marker."""
+        return lambda text: "\n".join(line.replace(piece, "") if marker in line else line
+                                      for line in text.split("\n"))
+
+    glued = {"scripts/tiho.sh": "export HARNESS_SENDER=scripts/tiho.sh\n"
+                                "bash scripts/tg_send.sh \"итог: $(tr -d '\"' < x)\"\n"
+                                "bash scripts/tg_send.sh \"весть\" --вид отчёт\n"}
+    found = gate.судить_виды(glued, {"model_task": {"scripts/tiho.sh": [
+        {"kind": "owner-only", "vid": ["отчёт"], "why": "стенд"}]}, "vid_debt_max": 0}, None)[0]
+    check("БОЛЬНОЙ виды: зов без вида с чужой кавычкой не берёт вид у следующего зова",
+          any("scripts/tiho.sh:2" in r and "без вида" in r for r in found), str(found)[:300])
+
+    check("дерево: живая разметка чиста", remarks() == [], str(remarks())[:300])
+    red("аварии сторожа сессий без --task стали служебным", WARDEN, remarks(WARDEN, lambda text: "\n".join(
+        line if "--task" in line else line.replace("--вид авария", "--вид служебное")
+        for line in text.split("\n"))))
+    red("одна авария сторожа сессий стала служебным", WARDEN, remarks(
+        WARDEN, lambda text: text.replace("--вид авария", "--вид служебное", 1)))
+    red("у вопроса update.py снят вид", "scripts/update.py", remarks(
+        "scripts/update.py", lambda text: text.replace(', "--вид", "вопрос"', "")))
+    red("вид снят у зова за незакрытой кавычкой (лок пересоздан)", WARDEN, remarks(
+        WARDEN, drop_after("Лок пересоздан, сторож снова работает", " --вид служебное")))
+    red("вид снят у вести master-gates", "harness/demons/master-gates.sh", remarks(
+        "harness/demons/master-gates.sh", lambda text: text.replace("--вид авария ", "")))
+    red("обёртка master-gates не названа в данных", "harness/demons/master-gates.sh", remarks(
+        senders={**data, "door_wrappers": {k: v for k, v in data["door_wrappers"].items()
+                                           if k != "harness/demons/master-gates.sh"}}))
+    red("вид снят у итога «панель наружу» (дверь доводом bash -c)", "scripts/tg-dispatcher.sh", remarks(
+        "scripts/tg-dispatcher.sh", drop_after("панель наружу: $OUT", " --вид ответ")))
+    red("кусок hood_calls без зова — мёртвая запись", "scripts/claude-demon.sh", remarks(
+        senders={**data, "hood_calls": {**(data.get("hood_calls") or {}),
+                                        "scripts/claude-demon.sh": ["Лимит снят", "Лимит подписки", "нет такого"]}}))
+
 
 def main() -> int:
     print("[стенд: гейт целиком]")
     cases()
+    lifted_shift_is_hidden()
+    live_tree_breakages()
     if failures:
         print(f"SELFTEST: КРАСНЫЙ ({failures} из {paths} путей)")
         return 1

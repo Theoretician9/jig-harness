@@ -134,7 +134,7 @@ accounts_note() {
     if [ "$n" -ge 2 ]; then rm -f "$mark"; return 0; fi
     [ "$(cat "$mark" 2>/dev/null)" = "$n" ] && return 0
     # Висящий канал (curl у tg_send ждёт до 30 с) не должен откладывать суд о лимите ниже.
-    if timeout 10 bash "$PROJECT_DIR/scripts/tg_send.sh" "Автопереход при лимите выключен: заведено аккаунтов — $n (нужно 2, чтобы при лимите работа шла на другом)" >/dev/null 2>&1; then
+    if HARNESS_SENDER=harness/demons/limit-watch.sh timeout 10 bash "$PROJECT_DIR/scripts/tg_send.sh" "Автопереход при лимите выключен: заведено аккаунтов — $n (нужно 2, чтобы при лимите работа шла на другом)" --вид авария >/dev/null 2>&1; then
         echo "$n" >"$mark"
     else
         say "о числе аккаунтов сказать не удалось"
@@ -284,8 +284,12 @@ if $MARK --стоит-ли && [ "$WORK_AGE_MIN" -lt "$LIMIT_SAY_MIN" ] \
         exit 0
     fi
     say "работа пошла снова (простой ${DOWN_MIN:-?} мин, повод ${POVOD:-неизвестен}) — говорю владельцу"
-    bash "$PROJECT_DIR/scripts/tg_send.sh" --несмотря-на-лимит \
-        "$VEST Продолжаю с того места, где остановился." \
+    # Снятие лимита весть о нём уже обещала — под капот; о немоте и отказе доступа
+    # владельцу била тревога, и отбой обязан дойти туда же.
+    VEST_KIND=авария
+    [ "$POVOD" != limit ] || VEST_KIND=служебное
+    HARNESS_SENDER=harness/demons/limit-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" --несмотря-на-лимит \
+        "$VEST Продолжаю с того места, где остановился." --вид "$VEST_KIND" \
         >/dev/null 2>&1 || say "о возобновлении сказать не удалось"
     exit 0
 fi
@@ -532,6 +536,6 @@ say "лимит доказан: отказ 429 ${LIMIT_MIN:-давно} мин �
 # Ключ «--несмотря-на-лимит» обязателен: метка уже стоит, и дверь канала
 # придержала бы ровно то единственное сообщение, которое владелец ждёт.
 VEST_O_LIMITE=$(python3 "$PROJECT_DIR/scripts/limit_mark.py" --весть-о-лимите 2>/dev/null) \
-    || VEST_O_LIMITE="Упёрся в лимит подписки. Скажу, как только работа пойдёт."
-bash "$PROJECT_DIR/scripts/tg_send.sh" --несмотря-на-лимит "$VEST_O_LIMITE" \
+    || VEST_O_LIMITE="Упёрся в лимит подписки. Продолжу сам, как только он обновится."
+HARNESS_SENDER=harness/demons/limit-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" --несмотря-на-лимит "$VEST_O_LIMITE" --вид авария \
     >/dev/null 2>&1 || say "о лимите сказать не удалось"

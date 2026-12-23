@@ -1954,7 +1954,7 @@ while true; do
                 # принимает от владельца НИЧЕГО — бот выглядит мёртвым (ревью
                 # кода 13.09.2026, F-16). Итог в канал шлёт сам фоновый прогон.
                 ack "$CHAT" "принял, вывожу панель наружу — apt и сертификат занимают несколько минут, отчитаюсь итогом"
-                setsid nohup bash -c 'OUT=$(bash "$1" ${2:+"$2"} 2>&1 | tail -3); bash "$3" "панель наружу: $OUT"' \
+                setsid nohup bash -c 'OUT=$(bash "$1" ${2:+"$2"} 2>&1 | tail -3); HARNESS_SENDER=scripts/tg-dispatcher.sh bash "$3" "панель наружу: $OUT" --вид ответ' \
                     _ "$PROJECT_DIR/scripts/panel-expose.sh" "$NARUZHU_ARG" \
                     "$PROJECT_DIR/scripts/tg_send.sh" \
                     >>"$LOG_DIR/panel-naruzhu.log" 2>&1 < /dev/null &

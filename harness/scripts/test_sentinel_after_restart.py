@@ -57,6 +57,7 @@ def stub_guard(value: str) -> None:
 
 stub_guard(os.environ["REBOOT_CMD"])
 
+import channel_kinds  # noqa: E402
 import yaml  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
@@ -87,6 +88,7 @@ case "$1" in
         if grep -qx "$2" "$STUB/inactive" 2>/dev/null; then echo inactive; exit 3; fi
         echo active ;;
     show) : ;;
+    restart) [ -f "$STUB/restart-ok" ] ;;
     *) exit 1 ;;
 esac
 """
@@ -261,6 +263,15 @@ def text_of(message: list[str]) -> str:
     return next((arg for arg in message if not arg.startswith("--")), "")
 
 
+def kind_of(message: list[str]) -> str:
+    return message[message.index("--вид") + 1] if "--вид" in message else ""
+
+
+def in_chat(messages: list[list[str]]) -> list[list[str]]:
+    """Вести, которые дверь отдаёт в чат: маршрут вида — по боевой таблице, а не по списку пробы."""
+    return [m for m in messages if channel_kinds.route(kind_of(m) or "авария") == "чат"]
+
+
 def attached(message: list[str]) -> str:
     """Содержимое вложенного файла; нет вложения — пусто."""
     if "--file" not in message:
@@ -294,7 +305,8 @@ def section_green(tmp: Path) -> None:
     st.put_marker()
     st.sentinel()
     sent = st.sent()
-    check("владельцу ровно одна весть", 1, len(sent))
+    check("у двери ровно одна весть", 1, len(sent))
+    check("плановая с зелёным итогом: в чат — ничего, владелец предупреждён заранее", 0, len(in_chat(sent)))
     text = text_of(sent[0]) if sent else ""
     first = text.splitlines()[0] if text else ""
     check("первая строка — итог «перезагружен при смене сессии»", True, "перезагружен при смене сессии" in first)
@@ -303,6 +315,7 @@ def section_green(tmp: Path) -> None:
     owner_words(text)
     check("весть с ключом --несмотря-на-лимит (досыл после лимита — молчание, B-18)", True,
           bool(sent) and "--несмотря-на-лимит" in sent[0])
+    check("зелёный итог — под капот: --вид служебное", "служебное", kind_of(sent[0]) if sent else "")
     trace = st.trace_text()
     check("стойкий след live-check в каталоге задачи стенда", True, "поднялся: ок" in trace)
     check("след называет механизм boot_check.py", True, "boot_check.py" in trace)
@@ -328,6 +341,7 @@ def section_red(tmp: Path) -> None:
     (st.stub / "inactive").write_text("proba-panel\n", encoding="utf-8")
     rc = st.sentinel()
     sent = st.sent()
+    check("красный итог — в чат: --вид авария", "авария", kind_of(sent[0]) if sent else "")
     check("владельцу ровно одна весть", 1, len(sent))
     text = text_of(sent[0]) if sent else ""
     check("весть называет неподнявшееся по имени", True, "проба-панель" in text)
@@ -410,11 +424,13 @@ def section_stuck_marker(tmp: Path) -> None:
 
 
 def section_no_marker(tmp: Path) -> None:
-    print("── ОБЫЧНАЯ ЗАГРУЗКА (метки нет): доклад прежний ──")
+    print("── ВНЕЗАПНАЯ ПЕРЕЗАГРУЗКА (метки нет), ВСЁ ПОДНЯЛОСЬ: доклад прежний, и он в чате ──")
     st = Stand(tmp / "plain")
     st.sentinel()
     sent = st.sent()
-    check("владельцу ровно одна весть", 1, len(sent))
+    check("у двери ровно одна весть", 1, len(sent))
+    check("весть дошла до владельца: вид авария, маршрут — чат", ("авария", 1),
+          (kind_of(sent[0]) if sent else "", len(in_chat(sent))))
     text = text_of(sent[0]) if sent else ""
     check("весть — прежний доклад о загрузке", True, "Сервер загрузился" in text)
     check("о перезагрузке в окне не говорит", False, "при смене сессии" in text)
@@ -433,6 +449,43 @@ def section_no_marker(tmp: Path) -> None:
     check("весть названа с ключом карточки sentinel:start-red", True,
           any("sentinel:start-red" in m for m in red.sent()))
     check("метки нет — reboot-last.json не записан", False, red.last.exists())
+
+
+def section_flapping_unit(tmp: Path) -> None:
+    print("── ЮНИТ ПОДНИМАЮТ СНОВА И СНОВА: первый раз — под капот, порог за сутки — в чат и карточкой ──")
+    st = Stand(tmp / "flapping")
+    with open(st.base / "harness.conf", "a", encoding="utf-8") as conf:
+        conf.write("DIGEST_REPEAT_MAX=3\n")
+    (st.stub / "restart-ok").touch()
+    down = st.stub / "inactive"
+    down.write_text("harness-agent\n", encoding="utf-8")
+    key = "sentinel:unit-flapping:harness-agent"
+
+    def unit_news() -> list[list[str]]:
+        return [m for m in st.sent() if "harness-agent" in text_of(m)]
+
+    st.sentinel(boot=False)
+    check("первый подъём — служебное, в чат ничего", (["служебное"], 0),
+          ([kind_of(m) for m in unit_news()], len(in_chat(unit_news()))))
+    st.sentinel(boot=False)
+    check("второй подъём (порог 3) — в чат ничего", 0, len(in_chat(unit_news())))
+    st.sentinel(boot=False)
+    alarms = in_chat(unit_news())
+    check("третий подъём за сутки — ровно одна весть в чат", 1, len(alarms))
+    check("весть — авария с карточкой по ключу юнита", True,
+          bool(alarms) and kind_of(alarms[0]) == "авария" and key in alarms[0])
+    check("весть называет, сколько раз поднимали", True, bool(alarms) and "3 раз" in text_of(alarms[0]))
+    st.sentinel(boot=False)
+    check("четвёртый подъём — та же беда, второй вести нет", 1, len(in_chat(unit_news())))
+
+    down.write_text("", encoding="utf-8")
+    st.sentinel(boot=False)
+    resolved = lambda: ["--resolve", key] in st.recorded("cards")  # noqa: E731
+    check("юнит жив, но подъёмы ещё в сутках — карточка не гаснет", False, resolved())
+    for log in (st.log / "повторы").glob("*.times"):
+        log.write_text(f"{int(time.time()) - 90000}\n", encoding="utf-8")
+    st.sentinel(boot=False)
+    check("сутки без повторов — карточка погашена", True, resolved())
 
 
 def set_ceiling(st: Stand, hard: int) -> None:
@@ -539,7 +592,7 @@ def main() -> int:
     check(f"носитель проверки на месте: {BOOT_CHECK.name}", True, BOOT_CHECK.is_file())
     with tempfile.TemporaryDirectory(prefix="sentinel-restart-probe-") as tmp:
         for section in (section_green, section_red, section_planned, section_stuck_marker, section_no_marker,
-                        section_long_report, section_switch):
+                        section_long_report, section_switch, section_flapping_unit):
             try:
                 section(Path(tmp))
             except Exception as error:  # упавший раздел — неудача, а не тишина

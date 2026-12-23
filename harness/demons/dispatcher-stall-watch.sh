@@ -206,7 +206,7 @@ or_start_episode() {  # $1=сейчас, $2=строки прибора
         told)
             text_out=$(or_text "$name" "${hms:0:5}" "$age" "$text" "$count")
             CHANNEL_SEND_TIMEOUT=60 channel_send harness/demons/dispatcher-stall-watch.sh \
-                --не-досылать "$text_out" || rc=$?
+                --не-досылать "$text_out" --вид авария || rc=$?
             case "$rc" in
                 0) or_event owner_reply.told ok "$name" "$age" "смена жива, ответа нет, дверь открыта" ;;
                 3) decision="silent:лимит"

@@ -142,7 +142,7 @@ def main(cmd, *a):
         print(" ".join(sorted(got)))
     elif cmd == "key-of":      # door фраза → ключи тех зовов, чей текст несёт фразу
         print(" ".join(sorted({k for argv in calls(a[0]) if any(a[1] in arg for arg in argv)
-                               for k in after(argv, ("--task", "--задача"))})))
+                               for k in after(argv, ("--task", "--задача", "--key"))})))
     elif cmd == "resolved":
         print(" ".join(sorted({k for argv in calls(a[0]) for k in after(argv, ("--resolve",))})))
     elif cmd == "minus":
@@ -156,11 +156,17 @@ def main(cmd, *a):
                 if skip:
                     skip = False
                     continue
-                if arg in ("--task", "--задача"):
+                # Вида эталон не знал: с ним сверяется текст, сам вид судит команда kinds.
+                if arg in ("--task", "--задача", "--вид", "--kind"):
                     skip = True
                     continue
                 rest.append(arg)
+            # Дверь читает ключи в любом месте ряда: порядок «ключ, текст» — не расхождение с эталоном.
+            rest.sort(key=lambda arg: arg.startswith("--") and arg not in ("--file", "--caption"))
             print(json.dumps(normalize("\x1f".join(rest), a[1]), ensure_ascii=False))
+    elif cmd == "kinds":       # door → виды вестей шага; зов без вида назван, а не пропущен
+        print(" ".join(sorted({(after(argv, ("--вид", "--kind")) or ["без-вида"])[-1]
+                               for argv in calls(a[0])})))
     elif cmd == "file-with-task":
         print(sum(1 for argv in calls(a[0]) if "--file" in argv
                   and ("--task" in argv or "--задача" in argv)))
@@ -230,7 +236,7 @@ build_stand() {  # $1 = каталог, $2 = файл сторожа, $3 = им�
     printf '%s\n' "$mode" > "$s/mode"
     cp "$src" "$s/tree/harness/demons/$name.sh"
     cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$HERE/lib/config.py" "$HERE/lib/channel_send.sh" "$HERE/lib/events.sh" "$HERE/lib/events.py" "$HERE/lib/patterns.py" \
-       "$s/tree/scripts/lib/"
+       "$HERE/lib/repeat_alarm.sh" "$s/tree/scripts/lib/"
 
     cat > "$s/tree/scripts/tg_send.sh" <<'DOOR'
 #!/usr/bin/env bash
@@ -248,6 +254,7 @@ key=""; rest=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --task|--задача) key="${2:-}"; shift 2; continue ;;
+        --вид|--kind) shift 2; continue ;;
         --*) [ "$1" = --file ] || [ "$1" = --caption ] && rest+=("$1") ;;
         *) rest+=("$1") ;;
     esac
@@ -784,6 +791,33 @@ declare -A BASE_RC=([acceptance-watch]="3 3 1 0" [check-builder]="1 1 1 0 0"
 # sentinel: красная проверка считается в подоболочке, и её RC до выхода не
 # доходит — эталон выходит с 0 и на красном докладе.
 base_rcs() { local st; for st in $(steps_of "$1"); do cat "$T/$1-base/steps/$st.rc"; done | paste -sd' ' -; }
+# Вид вестей по шагам: беда — авария, «починил сам» и спокойный итог — под капот.
+# Шаг, которого здесь нет, дверь не зовёт. b3: метки плановой перезагрузки на стенде
+# нет — перезагрузка внезапная, и зелёный итог владелец обязан увидеть.
+declare -A KINDS=(
+    [acceptance-watch/a1-crash]=авария [acceptance-watch/a2-crash-again]=авария
+    [acceptance-watch/a3-map-broken]=авария [acceptance-watch/a4-green]=отчёт
+    [check-builder/c1-map-bad]=служебное [check-builder/c2-map-bad-again]=служебное
+    [check-builder/c3-tasks-deleted]=авария
+    [extensions-watch/x1-fail]=авария [extensions-watch/x2-fail-again]=авария
+    [extensions-watch/x3-changed]=служебное
+    [memory-revision/r1-findings]=авария [memory-revision/r2-findings-again]=авария
+    [memory-revision/r3-clean]=отчёт [memory-revision/r5-findings-attachment]=авария
+    # p2 — состояние прежнее, дверь молчит; p3 и p5 — отбой тревоги, владелец её видел.
+    [product-health/p1-bad]=авария [product-health/p3-ok]=авария
+    [product-health/p4-dead]=авария [product-health/p5-ok]=авария
+    [sentinel/b1-boot-red]=авария [sentinel/b2-boot-red-again]=авария [sentinel/b3-boot-green]=авария
+    [session-warden/w1-no-session-start-fails]=авария
+    [session-warden/w3-agent-present]=авария   # метки отчёта на стенде нет: «смена не отчитывается»
+    [session-warden/w4-shell-start-fails]=авария)
+KINDS[session-warden/w2-no-session-revived]="авария служебное"  # w1 не закрыт: очередь ждёт агента
+expect_kinds() {  # $1 = имя: вид каждой вести каждого шага
+    local step
+    for step in $(steps_of "$1"); do
+        case_check "$1 $step: вид вестей «${KINDS[$1/$step]:-}»" "${KINDS[$1/$step]:-}" \
+            "$(judge kinds "$T/$1-cur/steps/$step.door")"
+    done
+}
 for name in $WATCHERS; do
     want "$name" || continue
     echo "── $name ──"
@@ -796,6 +830,7 @@ for name in $WATCHERS; do
     judge_same_as_base "$name" absent "писателя НЕТ"
     judge_same_as_base "$name" refuse "писатель отказал (код 1)"
     no_self_resolve "$name"
+    expect_kinds "$name"
 done
 
 if want acceptance-watch; then
@@ -879,10 +914,14 @@ fi
 
 if want session-warden; then
 echo "── session-warden: ключи ──"
-expect_raised session-warden w1-no-session-start-fails "session-warden:no-agent"
+# Хука Stop на стенде нет, метка конца хода не пишется — сторож честно называет и её.
+expect_raised session-warden w1-no-session-start-fails "session-warden:no-agent session-warden:turn-stamp-stale"
 expect_raised_by session-warden w1-no-session-start-fails "поднять её командой" "session-warden:no-agent"
-expect_raised session-warden w2-no-session-revived "session-warden:no-agent"
-expect_raised_by session-warden w2-no-session-revived "поднял заново" "session-warden:no-agent"
+expect_raised session-warden w2-no-session-revived "session-warden:no-agent session-warden:turn-stamp-stale"
+# Весть о подъёме — под капот, поэтому карточку сторож заводит прямо писателем, а не дверью.
+case_check "session-warden w2-no-session-revived: карточка «поднята заново» заведена прямо писателем" \
+    "session-warden:no-agent" \
+    "$(judge key-of "$T/session-warden-cur/steps/w2-no-session-revived.alert" "поднята заново")"
 expect_raised session-warden w3-agent-present ""
 expect_resolved session-warden w3-agent-present "session-warden:no-agent"
 case_check "session-warden: сразу после w3 --is-green no-agent — 0" "0" \
@@ -894,6 +933,27 @@ for kind in base cur absent refuse; do
         "$(cat "$T/session-warden-$kind/steps/w4.shell" 2>/dev/null || echo нет-замера)"
 done
 expect_card session-warden session-warden:no-agent
+
+# Агент, падающий по кругу: каждый подъём удачен, и поодиночке это служебное, — но
+# порог подъёмов за сутки обязан дойти до владельца и до задачи без разборщика отчётов.
+echo "── session-warden: агент падает по кругу ──"
+S="$T/warden-loop"
+build_stand "$S" "${SRC[session-warden]}" session-warden real
+printf 'DIGEST_REPEAT_MAX="3"\n' >> "$S/harness.conf"
+transcript "$S" 1
+for step in l1 l2 l3 l4; do
+    run_step "$S" "$step" STAND_START=ok --
+    stand_tmux "$S" kill-server 2>/dev/null
+    for _ in $(seq 1 50); do [ -S "$S/tmux/tmux-$(id -u)/default" ] || break; sleep 0.1; done
+done
+loop_kinds() { judge kinds "$S/steps/$1.door"; }
+loop_key() { judge key-of "$S/steps/$1.door" "по кругу"; }
+case_check "круг l1, l2: подъём до порога — под капот" "служебное служебное" "$(loop_kinds l1) $(loop_kinds l2)"
+case_check "круг l3: порог суток — авария владельцу" "авария" "$(loop_kinds l3)"
+case_check "круг l3: весть несёт карточку session-warden:agent-flapping" "session-warden:agent-flapping" "$(loop_key l3)"
+case_check "круг l4: та же беда — второй вести владельцу нет" "" "$(loop_kinds l4)"
+case_check "круг: карточка одна" "1" \
+    "$(judge cards "$S/tree/dev-map.yaml" session-warden:agent-flapping 2>/dev/null || echo ошибка)"
 fi
 
 if want senders; then

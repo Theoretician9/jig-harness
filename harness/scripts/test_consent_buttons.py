@@ -664,14 +664,19 @@ def probe_request(st: Stand) -> None:
     inner.write_text("x", encoding="utf-8")
     os.utime(inner, (long_ago, long_ago))
     for label, bad in (("симлинк", str(link)), ("несуществующий", str(st.secrets / "net-takogo")),
-                       ("каталог", str(folder)), ("вне секретов и копий", str(outside)),
+                       ("вне секретов и копий", str(outside)),
                        ("относительный путь", name),
-                       ("свежая копия (дверь не примет, решение 3)", str(fresh)),
                        ("файл внутри ежесуточной копии", str(inner))):
         lines = line_count(st.requests)
         rc_bad, out_bad, _ = st.ask(bad)
         check(f"1и) ask-consent отказывает: {label} — код 2, строки нет", (2, lines),
               (rc_bad, line_count(st.requests)))
+    # Каталог и свежую копию дверь удаляет по прямому слову владельца — кнопка на них просится.
+    for label, good in (("каталог секретов", str(folder)), ("свежая копия", str(fresh))):
+        lines = line_count(st.requests)
+        rc_good, _, _ = st.ask(good)
+        check(f"1и) ask-consent просит кнопку: {label} — код 0, строка одна", (0, lines + 1),
+              (rc_good, line_count(st.requests)))
 
 
 # ── 2. «Да» владельца ───────────────────────────────────────────────────────
@@ -1903,7 +1908,7 @@ def probe_kind_request(st: Stand) -> None:
           f"git -C {b.repo()} push origin {sha}:refs/heads/master" in out)
     form = sent_form(st, nonce)
     text = form.get("text", "")
-    hashes = git("log", "--format=%h", f"{b.base}..{sha}", cwd=b.work).split()
+    hashes = git(b.work, "log", "--format=%h", f"{b.base}..{sha}").split()
     check("в1г) условие: в диапазоне три коммита", 3, len(hashes))
     check("в1г) владельцу: «3 коммита»", True, "3 коммита" in text)
     check("в1г) три хэша списка в тексте", [True] * len(hashes), [h in text for h in hashes])
@@ -1916,7 +1921,7 @@ def probe_kind_request(st: Stand) -> None:
     s = GitBench(st.yard.root / "v1-ssh")
     user = f"tok-{secrets.token_hex(4)}"
     ssh = script(st.yard.root / "v1-bin" / "ssh", FAKE_SSH)
-    git("remote", "set-url", "origin", f"ssh://{user}@stand.invalid{s.remote}", cwd=s.work)
+    git(s.work, "remote", "set-url", "origin", f"ssh://{user}@stand.invalid{s.remote}")
     rc, out, nonce_s, _ = ask_raw(st.carrier, dict(st.env, GIT_SSH_COMMAND=str(ssh)), push_args(s), st.dir)
     check(f"в1е) ssh-адрес с учёткой: запрос принят [{out[-160:]}]", 0, rc)
     target = str(request_of(st.requests, nonce_s).get("цель", user))
@@ -1930,11 +1935,11 @@ def probe_kind_replace(st: Stand) -> None:
     b = GitBench(st.yard.root / "v2", ahead=0)
     b.commit("evil 1")
     head = b.commit("evil 2")
-    tree = git("rev-parse", f"{head}^{{tree}}", cwd=b.work)
-    benign = git("commit-tree", tree, "-p", b.base, "-m", "benign", cwd=b.work)
-    git("replace", head, benign, cwd=b.work)
+    tree = git(b.work, "rev-parse", f"{head}^{{tree}}")
+    benign = git(b.work, "commit-tree", tree, "-p", b.base, "-m", "benign")
+    git(b.work, "replace", head, benign)
     check("в2) условие: с подменой git log показывает «benign»", "benign",
-          git("log", "-1", "--format=%s", head, cwd=b.work))
+          git(b.work, "log", "-1", "--format=%s", head))
     rc, out, nonce, _ = ask_raw(st.carrier, st.env, push_args(b), st.dir)
     check(f"в2а) запрос принят [{out[-160:]}]", 0, rc)
     text = sent_form(st, nonce).get("text", "")
@@ -1974,22 +1979,22 @@ def probe_kind_refusals(yard: Yard) -> None:
     refused("в3в) удалённого нет", push_args(bench(), remote="proba-nowhere"))
     b = bench()
     other = b.other_clone("other")
-    git("commit", "-q", "--allow-empty", "-m", "чужой", cwd=other)
-    git("push", "-q", "origin", "HEAD:refs/heads/master", cwd=other)
+    git(other, "commit", "-q", "--allow-empty", "-m", "чужой")
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/master")
     refused("в3г) не потомок (удалённый ушёл вперёд другим клоном)", push_args(b))
     b = bench()
-    git("branch", "proba-new", cwd=b.work)
+    git(b.work, "branch", "proba-new")
     refused("в3д) новая ветка (0 строк ls-remote)", push_args(b, branch="proba-new"))
     for letter, key, value in (("е", "remote.origin.pushurl", None),
                                ("ж", "url.file:///proba-nowhere/.insteadOf", "proba-zzz:"),
                                ("з", "url.file:///proba-nowhere/.pushInsteadOf", "proba-zzz:"),
                                ("и", "remote.origin.push", "refs/heads/master:refs/heads/master")):
         b = bench()
-        git("config", key, value or b.url, cwd=b.work)
+        git(b.work, "config", key, value or b.url)
         refused(f"в3{letter}) {key.split('.')[0]}…{key.rsplit('.', 1)[1]} задан (Н-2)", push_args(b),
                 reason="перенаправлен")
     b = bench()
-    git("remote", "set-url", "origin", f"ssh://stand.invalid{b.remote}", cwd=b.work)
+    git(b.work, "remote", "set-url", "origin", f"ssh://stand.invalid{b.remote}")
     refused("в3к) ls-remote висит", push_args(b), extra_env={"GIT_SSH_COMMAND": str(hang)}, limit=HANG_LIMIT_SEC)
     refused("в3л) --вид выкат", ["--вид", "выкат", "--предмет", "x", "--почему", "проба"], parsed=False)
     secret = d.file("v3.txt")

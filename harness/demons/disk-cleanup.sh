@@ -528,12 +528,13 @@ fi
 # ключ в работе. Удаление остаётся — второй экземпляр секрета хуже повторной
 # присылки.
 skazat_vladeltsu() {  # текст
+    local -x HARNESS_SENDER=harness/demons/disk-cleanup.sh
     if [ "$DRY_RUN" = 1 ]; then say "  [пробный запуск] владельцу: $1"; return 0; fi
     if [ -x "${PROJECT_DIR:-/nonexistent}/scripts/tg_send.sh" ] \
-       && "$PROJECT_DIR/scripts/tg_send.sh" "$1" >/dev/null 2>&1; then
+       && "$PROJECT_DIR/scripts/tg_send.sh" "$1" --вид авария >/dev/null 2>&1; then
         say "  владельцу сказано (tg_send.sh)"
     else
-        say "  владельцу НЕ сказано (tg_send.sh недоступен или отказал): $1"
+        say "  владельцу НЕ сказано: дверь tg_send.sh недоступна или отказала: $1"
     fi
 }
 ubrat_sekrety_kanala() {  # каталог, дни
@@ -623,9 +624,10 @@ say "=== уборка завершена: освобождено ${FREED_MB} М�
 # двери (правила сторожа канала или сбой транспорта) — недоставка, а не повод её
 # обойти: прямой путь ниже — только когда двери нет вовсе.
 tg_send() {
+    local -x HARNESS_SENDER=harness/demons/disk-cleanup.sh
     local text="$1"
     if [ -x "${PROJECT_DIR:-/nonexistent}/scripts/tg_send.sh" ]; then
-        "$PROJECT_DIR/scripts/tg_send.sh" "$text" --task disk-cleanup:full >/dev/null && return 0
+        "$PROJECT_DIR/scripts/tg_send.sh" "$text" --task disk-cleanup:full --вид авария >/dev/null && return 0
         say "tg_send.sh отказал — оповещение не доставлено"
         return 1
     fi

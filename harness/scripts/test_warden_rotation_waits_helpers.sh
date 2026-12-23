@@ -293,6 +293,7 @@ done
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$T/project/scripts/lib/"
 cat > "$T/project/scripts/tg_send.sh" <<KANAL
 #!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/kanal-args.txt"
 for A in "\$@"; do
     case "\$A" in --*) continue ;; esac
     printf '%s\n' "\$A" >> "$T/kanal.txt"
@@ -397,7 +398,7 @@ if kind in ("live", "done"):
 PY
 }
 stand() {  # $1 = сцена помощника
-    rm -rf "$T/log" "$T/state" "$T/kanal.txt" "$T/pane.txt" "$T/detached.txt"
+    rm -rf "$T/log" "$T/state" "$T/kanal.txt" "$T/kanal-args.txt" "$T/pane.txt" "$T/detached.txt"
     mkdir -p "$T/log/inbox/обработано" "$PANEL_STATE"
     : > "$T/kanal.txt"; : > "$T/pane.txt"
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "wip"}]}]}' \
@@ -434,9 +435,9 @@ event() { local n; n=$(grep -c "\"event\":\"$1\"" "$T/log/rotation.jsonl" 2>/dev
 door_called() { echo $(( $(in_log 'дверь ротации:') + $(in_log 'ротация ОТМЕНЕНА') + $(event rotate_refused) )); }
 pane_count() { local n; n=$(grep -c -- "$1" "$T/pane.txt" 2>/dev/null); echo "${n:-0}"; }
 flag_field() { jq -r --arg k "$1" '.[$k] // empty' "$FLAG" 2>/dev/null || echo "нет флага"; }
-put_flag() {  # $1 = сессия, $2 = возраст метки, сек
-    printf '{"сессия":"%s","этап":"ждёт","с":%s,"проверено":%s,"ждали_сек":0,"причина":"стенд","помощников":1,"принуждена":0,"сказано":null}\n' \
-        "$1" "$(( $(date +%s) - $2 ))" "$(( $(date +%s) - $2 ))" > "$FLAG"
+put_flag() {  # $1 = сессия, $2 = возраст метки, сек [$3 = уже ждали, сек]
+    printf '{"сессия":"%s","этап":"ждёт","с":%s,"проверено":%s,"ждали_сек":%s,"причина":"стенд","помощников":1,"принуждена":0,"сказано":null}\n' \
+        "$1" "$(( $(date +%s) - $2 ))" "$(( $(date +%s) - $2 ))" "${3:-0}" > "$FLAG"
     touch -d "@$(( $(date +%s) - $2 ))" "$FLAG"
 }
 
@@ -534,6 +535,12 @@ case_check "С11 --account-switch при идущем помощнике — к�
     "0 есть" "$(cat "$T/rc") $([ -s "$T/detached.txt" ] && echo есть || echo нет)"
 case_check "С11 сказано «сторож запущен отдельным процессом»" \
     "да" "$(yes_no grep -q 'сторож запущен отдельным процессом' "$T/log/run.$RUN_N")"
+
+echo "С12. срок ожидания вышел — строка под капот, вопроса владельцу нет"
+stand live; put_flag "$SESSION" 60 3600; run; reached
+case_check "С12 строка о ждущей ротации одна, вид — служебное" "1 1" \
+    "$(grep -c 'Смена ждёт ротацию' "$T/kanal-args.txt" 2>/dev/null) $(grep 'Смена ждёт ротацию' "$T/kanal-args.txt" 2>/dev/null | grep -c -- '--вид служебное')"
+case_check "С12 владельца не просят решать («напишите»)" "0" "$(grep -c 'напишите' "$T/kanal-args.txt" 2>/dev/null)"
 
 printf '\nРОТАЦИЯ ЖДЁТ ПОМОЩНИКОВ: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

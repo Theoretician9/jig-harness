@@ -538,8 +538,8 @@ def _сказать_владельцу(текст: str) -> None:
     if not отправка.exists() or os.environ.get("HARNESS_TG_SEND") == "":
         return
     try:
-        subprocess.run(["bash", str(отправка), текст], timeout=60,
-                       capture_output=True)
+        subprocess.run(["bash", str(отправка), текст, "--вид", "ответ"], timeout=60,
+                       env={**os.environ, "HARNESS_SENDER": "scripts/update.py"}, capture_output=True)
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -552,8 +552,8 @@ def _спросить_владельца(текст: str) -> int:
     if not отправка.exists() or os.environ.get("HARNESS_TG_SEND") == "":
         return 1
     try:
-        return subprocess.run(["bash", str(отправка), текст], timeout=60,
-                              capture_output=True).returncode
+        return subprocess.run(["bash", str(отправка), текст, "--вид", "вопрос"], timeout=60,
+                              env={**os.environ, "HARNESS_SENDER": "scripts/update.py"}, capture_output=True).returncode
     except (OSError, subprocess.SubprocessError):
         return 1
 

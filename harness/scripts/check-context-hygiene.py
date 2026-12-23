@@ -24,6 +24,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -789,6 +791,27 @@ def самотест() -> int:
               "блок", оценить(repo))
         os.environ["HARNESS_STARTER"] = НЕТ_ПАКЕТА
 
+    # Без --repo судится дерево самого скрипта: PROJECT_DIR — основное дерево, и ветка
+    # помощника получала бы отказ за чужие файлы (и «чисто» за свои больные).
+    for own_sick in (False, True):
+        with tempfile.TemporaryDirectory() as own_tmp, tempfile.TemporaryDirectory() as main_tmp:
+            own, main_tree = стенд(own_tmp), стенд(main_tmp)
+            shutil.copytree(Path(__file__).resolve().parent / "lib", own / "scripts" / "lib")
+            shutil.copy2(__file__, own / "scripts" / "check-context-hygiene.py")
+            ((own if own_sick else main_tree) / "STATE.md").write_text(
+                текст_ценой(STATE_MAX + 100), encoding="utf-8")
+            conf = Path(main_tmp) / "install.conf"
+            conf.write_text(f'PROJECT_DIR="{main_tree}"\n', encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, "-B", str(own / "scripts" / "check-context-hygiene.py")],
+                env={**os.environ, "HARNESS_INSTALL_CONF": str(conf), "HARNESS_CONF": str(conf)},
+                cwd=main_tmp, capture_output=True, text=True)
+            verdict = Report()
+            if done.returncode:
+                verdict.block((done.stderr or done.stdout)[-300:])
+            sick = "своё дерево больное, PROJECT_DIR здоров" if own_sick else "PROJECT_DIR больной, своё дерево здорово"
+            проба(f"без --repo судится дерево скрипта: {sick}", "блок" if own_sick else "чисто", verdict)
+
     print(f"SELFTEST: зелёный ({путей} путей, среди них больные: потолок STATE, @-путь, раздутая запись карты, запись памяти без указателя, прополка без владельца, ссылка без дословного)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
@@ -798,7 +821,8 @@ def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
     ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", default=CONF.get("PROJECT_DIR") or str(Path.cwd()))
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent),
+                    help="судимое дерево; без ключа — то, где лежит сам скрипт")
     ap.add_argument("--доли", action="store_true",
                     help="заполнение постоянных файлов машинно (JSON)")
     ap.add_argument("--переполнены", type=float, metavar="ПОРОГ",

@@ -258,7 +258,7 @@ alert_owner() { # те же доводы, что у alert_message
         return 0
     fi
     # --task: за вестью есть работа модели (разобрать причину), карточка по ключу.
-    "$sender" "$msg" --task restore-probe:failed >/dev/null 2>&1 && return 0
+    HARNESS_SENDER=scripts/restore-probe.sh "$sender" "$msg" --вид авария --task restore-probe:failed >/dev/null 2>&1 && return 0
     echo "проба: тревога владельцу не ушла — дверь отказала"
     return 1
 }

@@ -59,12 +59,14 @@ load_per_core() {  # печатает «load5 ядер»; load5 — второе
 # сутки, и без этой границы каждая неудача становилась бы шумом.
 # Отказ правил канала (4) тоже закрывает сутки: тот же текст следующим проходом
 # получил бы тот же отказ.
-tell_owner_once() {  # $1 = текст
-    local today rc=0; today=$(date +%F)
-    [ "$(cat "$LOG_DIR/checks-stream.сказано" 2>/dev/null)" = "$today" ] && return 0
-    channel_send harness/demons/checks-stream.sh "$1" || rc=$?
+tell_owner_once() {  # $1 = текст, $2 = вид
+    local today rc=0 mark="$LOG_DIR/checks-stream.сказано"; today=$(date +%F)
+    # Служебное под капотом не занимает суточное место аварии.
+    [ "$2" = авария ] || mark="$mark.$2"
+    [ "$(cat "$mark" 2>/dev/null)" = "$today" ] && return 0
+    channel_send harness/demons/checks-stream.sh "$1" --вид "$2" || rc=$?
     case "$rc" in
-        0|"$CHANNEL_RULES_REFUSED") printf '%s\n' "$today" > "$LOG_DIR/checks-stream.сказано" ;;
+        0|"$CHANNEL_RULES_REFUSED") printf '%s\n' "$today" > "$mark" ;;
     esac
     return 0
 }
@@ -477,7 +479,7 @@ PRICHINA=$(bash "$PROJECT_DIR/scripts/pre-commit-gate.sh" --devmap-only "$DEVMAP
 if printf '%s' "$PRICHINA" | grep -qF '✗'; then
     BAD=$(printf '%s' "$PRICHINA" | grep -F '✗' | head -1 | cut -c1-300)
     say "ОТКАЗ: карта не прошла валидатор после агента: $BAD"
-    tell_owner_once "Поток проверок оставил карту непрошедшей проверку: $BAD"
+    tell_owner_once "Поток проверок оставил карту непрошедшей проверку: $BAD" авария
     exit 1
 fi
 
@@ -513,13 +515,13 @@ for key in "${OPEN[@]}"; do
 done
 
 if [ "$AGENT_RC" = 77 ]; then
-    tell_owner_once "Поток проверок не шёл: лимит подписки. Тревог проверок открыто $COUNT, повторю на следующем проходе."
+    tell_owner_once "Поток проверок не шёл: лимит подписки. Тревог проверок открыто $COUNT, повторю на следующем проходе." служебное
 elif [ "$AGENT_RC" = 79 ]; then
     say "пропуск: личность не собрана — поток без модели, ключи на отдых не ушли (сигнал дал носитель)"
 elif [ "$AGENT_RC" != 0 ]; then
-    tell_owner_once "Поток проверок упал (код $AGENT_RC). Тревог проверок открыто $COUNT, журнал checks-stream.log."
+    tell_owner_once "Поток проверок упал (код $AGENT_RC). Тревог проверок открыто $COUNT, журнал checks-stream.log." авария
 elif [ "${#STILL[@]}" -gt 0 ]; then
-    tell_owner_once "Поток проверок: после отдыха и второго взятия остались красными ${STILL[*]}."
+    tell_owner_once "Поток проверок: после отдыха и второго взятия остались красными ${STILL[*]}." авария
 fi
 
 # Метка говорит «работа была»: упавший или остановленный лимитом агент работы не сделал.

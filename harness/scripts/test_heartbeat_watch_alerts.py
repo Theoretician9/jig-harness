@@ -18,7 +18,8 @@
        backup ×1 мёртв через 25 ч, nightly-gates ×2 жив через 25 ч и мёртв
        через 49 ч, нечитаемый файл множителей — громкий отказ;
   S5 — сводка уходит вложением только при отказе правил двери (код 4),
-       при сбое связи (код 1) — нет.
+       при сбое связи (код 1) — нет;
+  S7 — «⚠» в сводке при живых метках (диспетчер, сторож команд) — вид авария.
 
 Стенд — временный каталог: копия демона в раскладке проекта
 (harness/demons + scripts/lib), писатель-заглушка scripts/alert-task.py и
@@ -417,6 +418,42 @@ def case_door_codes(tmp: Path) -> None:
         check(f"S5·код {code}: недоставка — прогон проваленный (rc≠0)", rc != 0, said)
 
 
+def case_summary_kind(tmp: Path) -> None:
+    """S7: вид сводки судит вся сводка: «⚠» при живых демонах — авария, а не отчёт под капот."""
+    print("— S7: беда в сводке при живых метках уходит аварией, спокойная — отчётом —")
+    for name, unit_state, guard_log, want, phrase in (
+            ("спокойная", "active", False, "отчёт", "НЕ active"),
+            ("диспетчер не active", "failed", False, "авария", "НЕ active"),
+            ("сторож команд падал", "active", True, "авария", "сторож команд падал 2")):
+        stand = tmp / ("s7-" + name.replace(" ", "-"))
+        stand.mkdir()
+        tree = build_tree(stand, door_code=0)
+        log_dir, hb, tools = stand / "log", stand / "hb", stand / "bin"
+        for folder in (log_dir, hb, tools):
+            folder.mkdir()
+        passport(stand / "install.conf", tree, log_dir, hb)
+        with open(stand / "install.conf", "a", encoding="utf-8") as fh:
+            fh.write('TG_CHANNEL_VARIANT="B"\n')
+        (stand / "harness.conf").write_text('HEARTBEAT_PERIODS="alpha:10"\n', encoding="utf-8")
+        for mark in (".install-stamp", "alpha"):
+            (hb / mark).touch()
+        systemctl = tools / "systemctl"
+        systemctl.write_text(f"#!/bin/sh\necho {unit_state}\n", encoding="utf-8")
+        systemctl.chmod(0o755)
+        if guard_log:
+            (log_dir / "guard_exceptions.log").write_text("сбой 1\nсбой 2\n", encoding="utf-8")
+        env = base_env(stand) | {"HARNESS_INSTALL_CONF": str(stand / "install.conf"),
+                                 "HARNESS_CONF": str(stand / "harness.conf")}
+        env["PATH"] = f"{tools}:{env['PATH']}"
+        rc, out = run(["bash", str(tree / "harness" / "demons" / "heartbeat-watch.sh")], env)
+        door = stand / "door-calls.log"
+        said = door.read_text(encoding="utf-8") if door.is_file() else ""
+        detail = f"rc={rc}; дверь: {said[:500]}; вывод: {out[-300:]}"
+        check(f"S7·{name}: условие создано — «{phrase}» {'нет' if want == 'отчёт' else 'есть'} в вести",
+              "Утренняя сводка" in said and (phrase in said) == (want == "авария"), detail)
+        check(f"S7·{name}: --вид {want}", said.count("--вид ") == 1 and f"--вид {want}" in said, detail)
+
+
 def main() -> int:
     print(f"демон: {DEMON}")
     if not DEMON.is_file():
@@ -427,7 +464,7 @@ def main() -> int:
         tmp_path = Path(tmp).resolve()
         for case in (case_selftest_stays_in_stand, case_resolve_names_outside_table,
                      case_threshold_multiplier, case_failing_last_run, case_shipped_legal_codes,
-                     case_door_codes):
+                     case_door_codes, case_summary_kind):
             try:
                 case(tmp_path)
             except Exception as exc:  # noqa: BLE001 — упавший стенд — неудача пробы, а не зелёный
