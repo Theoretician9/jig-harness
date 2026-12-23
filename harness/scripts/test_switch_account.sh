@@ -1502,6 +1502,8 @@ echo "── 1в Д: основной аккаунт ACCOUNT_PRIMARY и возв
 unset ACCOUNT_PRIMARY
 primary_on() { sed -i '/^ACCOUNT_PRIMARY=/d' "$HARNESS_CONF"; printf 'ACCOUNT_PRIMARY="gamma"\n' >> "$HARNESS_CONF"; }
 primary_off() { sed -i '/^ACCOUNT_PRIMARY=/d' "$HARNESS_CONF"; }
+# Последняя строка журнала двери: исход, вход и причина.
+home_row() { tail -n1 "$JOURNAL" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read()); print(r["outcome"], r["data"].get("вход"), r["data"].get("причина") or "без-причины", sep="|")'; }
 home_case() {  # $1 = процесс смены на профиле, $2 = выражение state.json (state_v.py)
     write_profiles_v; reset_v; raise_on "$1"; sv "$2"
 }
@@ -1534,6 +1536,10 @@ for kind in rej wrn; do
     case_check "Д-2 --домой, основной по живому вызову $kind → 1, переключения нет, запуск beta, сторож не зван, вестей 0, основной спрошен" \
         "жива|1|нет|beta|0|0|спрошен" \
         "$D3_LIVE|$(run_v "d2$kind" --домой)|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))|$([ "$(calls "$KEY_G")" -gt "$bg" ] && echo спрошен || echo не-спрошен)"
+    [ "$kind" = rej ] && why="лимит, статус rejected" || why="ок, статус allowed_warning"
+    # Краснеет, если настоящий отказ не называет причину
+    case_check "Д-2ж --домой, основной по живому вызову $kind → в журнале отказ с причиной" \
+        "refused|домой|основной не прошёл проверку: $why" "$(home_row)"
 done
 home_case beta "dict(запуск='beta', идёт='beta', лимиты=лим(gamma=$R1), переключения=[])"
 api_set "{\"G\":$(api_alw 0.1 0.1)}"
@@ -1541,12 +1547,14 @@ before=$(tg_count); bg=$(calls "$KEY_G")
 case_check "Д-2в --домой, известный сброс основного впереди → 1 без живого вызова, переключения нет, сторож не зван, вестей 0" \
     "жива|1|0|нет|0|0" \
     "$D3_LIVE|$(run_v d2v --домой)|$(( $(calls "$KEY_G") - bg ))|$(sw_field куда)|$(warden_calls)|$(( $(tg_count) - before ))"
+case_check "Д-2вж основной в лимите по записи → в журнале отказ с причиной" "refused|домой|основной в лимите" "$(home_row)"
 home_case beta "dict(запуск='alpha', идёт='beta', переключение=руч('beta','alpha'), переключения=[])"
 api_set "{\"G\":$(api_alw 0.1 0.1)}"
 before=$(tg_count); bg=$(calls "$KEY_G")
 case_check "Д-2г --домой, переход уже идёт (beta>alpha) → 1 без живого вызова основного, переход не тронут, сторож не зван, вестей 0" \
     "жива|1|0|alpha|alpha|0|0" \
     "$D3_LIVE|$(run_v d2g --домой)|$(( $(calls "$KEY_G") - bg ))|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))"
+case_check "Д-2гж переход уже идёт → в журнале не отказ" "skipped|домой|переход уже идёт" "$(home_row)"
 
 home_case gamma "dict(запуск='gamma', идёт='beta', переключения=[])"
 api_set "{\"G\":$(api_alw 0.1 0.1)}"
@@ -1554,6 +1562,11 @@ before=$(tg_count)
 case_check "Д-4 --домой: идёт=beta в state.json, но ПРОЦЕСС смены и демоны на основном → 1, ротации нет, сторож не зван, вестей 0" \
     "жива|1|нет|gamma|0|0" \
     "$D3_LIVE|$(run_v d4 --домой)|$(sw_field куда)|$(state_field запуск)|$(warden_calls)|$(( $(tg_count) - before ))"
+# Краснеет, если «делать нечего» снова пишется отказом и прячет настоящий
+case_check "Д-4ж смена уже дома → в журнале не отказ" "skipped|домой|смена уже на основном" "$(home_row)"
+home_case gamma "dict(запуск='gamma', идёт='gamma', лимиты=лим(gamma=$R1), переключения=[])"
+case_check "Д-4л смена дома, основной в лимите по записи → 1, в журнале не отказ" "1|skipped|домой|смена уже на основном" \
+    "$(run_v d4l --домой)|$(home_row)"
 
 home_case gamma "dict(запуск='beta', идёт='gamma', переключения=[])"
 api_set "{\"G\":$(api_alw 0.1 0.1)}"
@@ -1582,6 +1595,7 @@ was=$(state_sha); before=$(tg_count); bg=$(calls "$KEY_G")
 case_check "Д-6 --домой без ACCOUNT_PRIMARY → 1, state байт в байт, сторож не зван, вестей 0, живых вызовов 0" \
     "жива|1|тот-же|0|0|0" \
     "$D3_LIVE|$(run_v d6 --домой)|$(same_state "$was")|$(warden_calls)|$(( $(tg_count) - before ))|$(( $(calls "$KEY_G") - bg ))"
+case_check "Д-6ж основной не задан → в журнале не отказ" "skipped|домой|основной не задан" "$(home_row)"
 
 # Умолчание ключа — только в загрузчике конфига: образец harness/config/harness.conf
 # объявляет ключ, код не держит своего значения (литерал основного в коде сделал бы

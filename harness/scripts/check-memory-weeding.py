@@ -10,6 +10,9 @@
 
 Строка — это текст без хвостовых пробелов; пустые строки не считаются, порядок тоже.
 Сокращённая строка — это уход прежнего текста: без архива он потерян.
+Метка `<!-- inbox:<id> -->`, чей id лежит в спутнике память/.orders-processed, — не
+потеря: её снимает orders.py. Само правило — lost_lines в scripts/lib/patterns.py, одно
+на гейт и на писателя.
 
     python3 scripts/check-memory-weeding.py     0 — потерь нет; 1 — потеря, строки в выводе
     python3 scripts/check-memory-weeding.py --staged   то же для pre-commit: HEAD против индекса
@@ -31,6 +34,9 @@ import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import patterns as forms  # noqa: E402
 
 ROOT = Path(os.environ.get("MEMORY_WEEDING_ROOT") or Path(__file__).resolve().parent.parent)
 LAYERS = Path(os.environ.get("MEMORY_LAYERS") or ROOT / "harness" / "config" / "memory-layers.yaml")
@@ -62,11 +68,11 @@ def index_text(name: str) -> str:
     return done.stdout.decode("utf-8", errors="replace") if done.returncode == 0 else ""
 
 
-def tree_lines(name: str) -> set[str]:
+def current_text(name: str) -> str:
     if STAGED:
-        return lines_of(index_text(name))
+        return index_text(name)
     path = ROOT / name
-    return lines_of(path.read_text(encoding="utf-8")) if path.is_file() else set()
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 def archived_lines(archive: str) -> set[str]:
@@ -84,12 +90,11 @@ def archived_lines(archive: str) -> set[str]:
 def lost_lines(layers: dict) -> list[tuple[str, str]]:
     patterns = [str(p) for p in layers.get("без_потерь") or []]
     archived = archived_lines(str(layers.get("архив_прополки") or "память/archive/"))
+    processed = forms.satellite_ids(current_text(forms.INBOX_SATELLITE))
     lost = []
     for name in base_files(patterns):
-        kept = tree_lines(name) | archived
-        for line in base_text(name).splitlines():
-            if line.strip() and line.rstrip() not in kept and (name, line.rstrip()) not in lost:
-                lost.append((name, line.rstrip()))
+        kept = lines_of(current_text(name)) | archived
+        lost += [(name, line) for line in forms.lost_lines(base_text(name), kept, processed)]
     return lost
 
 
@@ -111,6 +116,8 @@ def main() -> int:
     for name, line in lost[:SHOWN_LIMIT]:
         print(f"  {name}: {line}")
     print("  Перенеси ушедшие строки в архив прополки (тот же коммит) или верни их.")
+    if any(forms.inbox_ids(line) for _, line in lost):
+        print(f"  Снятой метке inbox нужен её id в {forms.INBOX_SATELLITE} — в том же коммите.")
     return 1
 
 

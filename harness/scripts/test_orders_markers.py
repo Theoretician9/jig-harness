@@ -9,9 +9,21 @@ sample-11 17.12): `orders.py` снимает метку `<!-- inbox:<id> -->` и
 22.11: склеенная метка `<!-- inbox:A inbox:B -->` писателем не разбиралась вовсе.
 sample-34 21.11: потолок ORDERS_MAX зашит в код, копия не может его задать данными.
 
+sample-27 23.12 и harness 23.12: метки сняты ДО обновления, в архиве их нет — копия
+остаётся красной навсегда, хотя id лежат в спутнике.
+
+Правило одно на писателя и гейт (scripts/lib/patterns.py, lost_lines): метка, чей id
+лежит в спутнике, — не потеря; строка указания, ушедшая без архива, — потеря.
+
 Что судится (каждый случай — свой стенд во временном каталоге):
-  - orders.py снял метку → гейт прополки --staged зелёный, прежняя строка в архиве;
-  - склеенная метка из двух id → оба id в спутнике и в архиве, в ORDERS.md меток нет;
+  - orders.py снял метку → гейт прополки --staged зелёный, архив не растёт;
+  - склеенная метка из двух id → оба id в спутнике, в ORDERS.md меток нет;
+  - копия уже красная (метки сняты прежним писателем, архива нет) → гейт зелёный в
+    обоих режимах: две метки подряд, метка внутри строки указания;
+  - настоящая строка ушла рядом со снятой меткой → красный, и названа только она;
+  - метки нет ни в файле, ни в спутнике (или спутник не в индексе) → красный;
+  - текст внутри комментария-метки — не бухгалтерия: писатель кладёт строку в архив;
+  - id, который лишь часть чужого id спутника, занесённым не считается;
   - ORDERS_MAX берётся ключом из harness.conf (умолчание 3900) — и гигиеной,
     и прополкой указаний.
 
@@ -65,10 +77,10 @@ def make_repo(name: str, orders_text: str) -> Path:
     return repo
 
 
-def judge(repo: Path) -> tuple[int, str]:
+def judge(repo: Path, *mode: str) -> tuple[int, str]:
     env = dict(os.environ, MEMORY_WEEDING_ROOT=str(repo),
                MEMORY_LAYERS=str(repo / "harness/config/memory-layers.yaml"))
-    done = subprocess.run([sys.executable, str(ROOT / "scripts/check-memory-weeding.py"), "--staged"],
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/check-memory-weeding.py"), *(mode or ("--staged",))],
                           capture_output=True, text=True, timeout=60, cwd=str(repo), env=env)
     return done.returncode, (done.stdout + done.stderr).strip()
 
@@ -88,7 +100,8 @@ def case_single_marker() -> None:
     check("orders.py снял метку → гейт прополки зелёный", rc == 0, out[-300:])
     check("снятая метка ушла из ORDERS.md",
           "inbox:" not in (repo / "память/ORDERS.md").read_text(encoding="utf-8"))
-    check("прежняя строка с меткой — в архиве", line in archive_text(repo), archive_text(repo)[-300:])
+    check("снятая метка в архив не пишется: её id — в спутнике", archive_text(repo) == "",
+          archive_text(repo)[-300:])
 
 
 def case_glued_marker() -> None:
@@ -102,11 +115,85 @@ def case_glued_marker() -> None:
     check("склеенная метка снята целиком", "inbox:" not in text and "<!--" not in text, text)
     check("оба id склеенной метки — в спутнике",
           "501.1" in satellite and "502.2" in satellite, satellite)
-    check("оба id склеенной метки — в архиве",
-          "inbox:501.1" in archive_text(repo) and "inbox:502.2" in archive_text(repo),
-          archive_text(repo)[-300:])
     rc, out = judge(repo)
     check("склеенная метка снята → гейт прополки зелёный", rc == 0, out[-300:])
+
+
+ORDER = "- 05.11 правило: искать дома по карте"
+OTHER = "- 06.11 правило: выкат только через ворота"
+
+
+def already_stripped(name: str, before: str, after: str, satellite: str) -> Path:
+    """Копия, где метки снял прежний писатель: архива нет, в индексе — итог его работы."""
+    repo = make_repo(name, before)
+    (repo / "память/ORDERS.md").write_text(after, encoding="utf-8")
+    if satellite:
+        (repo / orders.СПУТНИК).write_text(satellite, encoding="utf-8")
+    git(repo, "add", "-A")
+    return repo
+
+
+def case_red_copy_heals() -> None:
+    two = "<!-- inbox:1796384408.1 inbox:1796386591.2 -->\n<!-- inbox:1797933043.3 -->\n"
+    ids = "1796384408.1\n1796386591.2\n1797933043.3\n"
+    shapes = {
+        "две метки подряд": (f"# указания\n{ORDER}\n{two}", f"# указания\n{ORDER}\n", ids),
+        "метка внутри строки указания": (f"{ORDER} <!-- inbox:7.1 --> всегда\n",
+                                         f"{ORDER} всегда\n", "7.1\n"),
+    }
+    for number, (shape, (before, after, satellite)) in enumerate(shapes.items()):
+        repo = already_stripped(f"red-copy-{number}", before, after, satellite)
+        rc, out = judge(repo)
+        check(f"красная копия, {shape}: id в спутнике → гейт зелёный", rc == 0, out[-300:])
+        git(repo, "commit", "-q", "-m", "память")
+        rc, out = judge(repo, "--tree")
+        check(f"то же после коммита, {shape}: ворота зелёные", rc == 0, out[-300:])
+
+
+def case_real_loss_stays_red() -> None:
+    before = f"{ORDER} <!-- inbox:7.1 -->\n{OTHER} <!-- inbox:8.1 -->\n<!-- inbox:9.1 -->\n"
+    repo = already_stripped("real-loss", before, f"{ORDER}\n", "7.1\n8.1\n9.1\n")
+    rc, out = judge(repo)
+    check("строка указания ушла вместе с меткой → красный, названа только она",
+          rc == 1 and OTHER in out and ORDER not in out and "inbox:9.1" not in out, out[-300:])
+    repo = already_stripped("no-proof", f"{ORDER}\n<!-- inbox:9.1 -->\n", f"{ORDER}\n", "")
+    rc, out = judge(repo)
+    check("метка ушла, в спутнике её нет → красный", rc == 1 and "inbox:9.1" in out, out[-300:])
+    repo = already_stripped("substring", f"{ORDER}\n<!-- inbox:9.1 -->\n", f"{ORDER}\n", "19.12\n")
+    rc, out = judge(repo)
+    check("id — лишь часть чужого id спутника → красный", rc == 1 and "inbox:9.1" in out, out[-300:])
+    repo = make_repo("satellite-unstaged", f"{ORDER}\n<!-- inbox:9.1 -->\n")
+    orders.перенести_маркеры(repo)
+    git(repo, "add", "память/ORDERS.md")
+    rc, out = judge(repo)
+    check("спутник не вошёл в коммит → красный", rc == 1 and "inbox:9.1" in out, out[-300:])
+
+
+def case_writer_agrees_with_gate() -> None:
+    line = "  - вложенная строка <!-- inbox:5.1 слова владельца: только по карте -->"
+    repo = make_repo("comment-text", f"{ORDER}\n{line}\n")
+    orders.перенести_маркеры(repo)
+    git(repo, "add", "-A")
+    rc, out = judge(repo)
+    check("текст внутри метки ушёл в архив дословно (с отступом) → гейт зелёный",
+          rc == 0 and line in archive_text(repo).splitlines(), out[-300:] + archive_text(repo)[-300:])
+    repo = make_repo("near-id", f"{ORDER} <!-- inbox:9.1 -->\n")
+    (repo / orders.СПУТНИК).write_text("19.12\n", encoding="utf-8")
+    orders.перенести_маркеры(repo)
+    check("писатель заносит id, даже если он часть чужого id",
+          "9.1" in (repo / orders.СПУТНИК).read_text(encoding="utf-8").splitlines())
+    repo = make_repo("mark-added", f"{ORDER}\n")
+    (repo / "память/ORDERS.md").write_text(f"{ORDER} <!-- inbox:5.1 -->\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    rc, out = judge(repo)
+    check("к строке дописана метка → строка на месте, гейт зелёный", rc == 0, out[-300:])
+    repo = make_repo("strip-then-weed", f"{ORDER} <!-- inbox:5.1 -->\n")
+    orders.перенести_маркеры(repo)
+    orders.archive_lines(repo / "память", [ORDER])
+    (repo / "память/ORDERS.md").write_text("- 05.11 правило: по карте\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    rc, out = judge(repo)
+    check("метка снята, затем строка сокращена и легла в архив без метки → зелёный", rc == 0, out[-300:])
 
 
 def orders_max(conf_text: str | None) -> str:
@@ -134,6 +221,9 @@ def case_orders_max_key() -> None:
 def main() -> int:
     case_single_marker()
     case_glued_marker()
+    case_red_copy_heals()
+    case_real_loss_stays_red()
+    case_writer_agrees_with_gate()
     case_orders_max_key()
     print(f"ИТОГ test_orders_markers: неудач {failures}")
     return 1 if failures else 0

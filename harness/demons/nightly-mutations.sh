@@ -35,7 +35,7 @@ INSTALL_CONF="${HARNESS_INSTALL_CONF:-${INSTALL_CONF:-$(konf_koren)/install.conf
 HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
 
-NIGHTLY_MUTATIONS_MAX_MIN="${NIGHTLY_MUTATIONS_MAX_MIN:-1140}"
+NIGHTLY_MUTATIONS_MAX_MIN="${NIGHTLY_MUTATIONS_MAX_MIN:-2580}"
 NIGHTLY_MUTATIONS_ALERT_GAP_H="${NIGHTLY_MUTATIONS_ALERT_GAP_H:-24}"
 # Прибор должен кончить сам за столько минут до жёсткого предела: убитый
 # пределом прибор не печатает итога, и прогон выглядит обрывом.

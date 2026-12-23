@@ -41,7 +41,7 @@ UPDATER = HERE / "update.py"
 LIB = HERE / "lib"
 # Конфиги лежат иначе в проекте (harness/config) и в пакете (config рядом со scripts).
 CONFIG = next(p for p in (HERE.parent / "harness" / "config", HERE.parent / "config") if p.is_dir())
-CONFIG_FILES = ("process-library.json", "process-library.yaml", "system-jobs.yaml")
+CONFIG_FILES = ("process-library.json", "process-library.yaml", "system-jobs.yaml", "copy-layer.yaml")
 NEW_MARK = "[обновление] ворота идут ("
 B_MARK = "[обновление] ворота идут [версия Б] ("
 RELAUNCH_LINE = "постановку ведёт обновлятор новой версии"

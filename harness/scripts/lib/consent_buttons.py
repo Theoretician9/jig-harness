@@ -343,8 +343,19 @@ TEXT = {"удаление": delete_text, "пуш": push_text, "выкат": depl
         "поезд": train_text, "обновление-runner": runner_update_text, "ключ-runner": runner_key_text}
 
 
+def product_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    """Дверь продукта копии: слово «продукт» стоит всегда, чтобы вид копии не читался видом
+    харнеса; предмет — целиком или никак: на обрезанный владелец нажал бы вслепую."""
+    kind, goal = owner_word.вид_копии(request["вид"]), str(request["цель"])
+    if kind is None or len(goal) > VALUE_LIMIT:
+        raise ReadError("вида нет в слое копии" if kind is None else f"предмет длиннее {VALUE_LIMIT} знаков")
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    return (f"Действие продукта «{request['вид']}»: {kind['описание'][:VALUE_LIMIT]}?\n"
+            f"Предмет: {goal}\n{why}\nКнопка действует {ttl_phrase(ttl)}.")
+
+
 def message_text(request: dict, secrets_dir: str, ttl: int) -> str:
-    return TEXT[request.get("вид", owner_word.ВИД_ПО_УМОЛЧАНИЮ)](request, secrets_dir, ttl)
+    return TEXT.get(request.get("вид", owner_word.ВИД_ПО_УМОЛЧАНИЮ), product_text)(request, secrets_dir, ttl)
 
 
 def keyboard(nonce: str) -> str:
@@ -369,7 +380,7 @@ def unsent(log: Path, secrets_dir: str) -> list[dict]:
         ttl = owner_word.срок_кнопки_мин(kind)
         if age > ttl:
             continue
-        if kind not in owner_word.ВИДЫ_СОГЛАСИЯ:
+        if not owner_word.вид_известен(kind):
             print(f"запрос {nonce[:8]}: незнакомый вид «{kind}» — не отправлен", file=sys.stderr)
             continue
         try:
@@ -398,8 +409,8 @@ def record_sent(log: Path, nonce: str, target: str, response: str) -> str | None
     запись «отправлено» хранит именно то, что увидел владелец.
     """
     kind, goal = split_target(target)
-    if kind not in owner_word.ВИДЫ_СОГЛАСИЯ or not goal:
-        return f"target не разобран: вид «{kind}» не из ВИДЫ_СОГЛАСИЯ"
+    if not goal or not owner_word.вид_известен(kind):
+        return f"target не разобран: вид «{kind}» не из ВИДЫ_СОГЛАСИЯ и не из слоя копии"
     try:
         body = json.loads(response)
         message_id = body["result"]["message_id"]

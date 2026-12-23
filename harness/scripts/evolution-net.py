@@ -29,6 +29,8 @@
 свежем origin/main и меняет только находки/<эта копия>/<ГГГГ-ММ-ДД>-<суть>.md (A или M)
 или добавляет письмо почта/<адресат>/<ГГГГ-ММ-ДД>-<эта копия>-<суть>.md в чужой ящик (A).
 Страницу сервера и чужие пути копия не шлёт: суд хозяина остаётся у хозяина.
+Собранное --находка и --письмо ждёт отправки ссылкой refs/evolution/unsent/*: один
+--отправить шлёт названный коммит и за ним всё ждущее, отставшее от main — пересобрав.
 
 Читатель копии (--читать) судит новые коммиты тем же `judge` и своим состоянием, карточек
 и вопросов о ключах не заводит. Принятое письмо в ящик этой копии (почта/<эта копия>/) и
@@ -1927,7 +1929,33 @@ def one_file_commit(cfg: Settings, target: str, data: bytes, message: str) -> st
         entry = f"100644 {blob}\t{target}\0".encode()
         git(cfg.clone, "update-index", "-z", "--add", "--index-info", input=entry, index=index)
         tree = git_text(cfg.clone, "write-tree", index=index)
-    return signed_commit(cfg, tree, message)
+    sha = signed_commit(cfg, tree, message)
+    git(cfg.clone, "update-ref", UNSENT + hashlib.sha1(target.encode()).hexdigest(), sha)
+    return sha
+
+
+# Собранные подряд коммиты — соседи на origin/main, а не цепочка: без ссылки прежний теряется
+# молча. Ссылка одна на путь: новая сборка того же файла заменяет прежнюю.
+UNSENT = "refs/evolution/unsent/"
+
+
+def unsent(cfg: Settings) -> list:
+    return git_text(cfg.clone, "for-each-ref", "--sort=creatordate", "--format=%(objectname)",
+                    "--no-merged=refs/remotes/origin/main", UNSENT).splitlines()
+
+
+def on_fresh_main(cfg: Settings, sha: str) -> str:
+    """Чем слать `sha` на свежий origin/main: им самим, пересобранным неотправленным или ничем
+    ('') — его файлы уже в сети. Чужой отставший коммит не трогаем: ему откажет дверь."""
+    if git_run(cfg.clone, "cat-file", "-e", f"{sha}^").returncode:
+        return sha
+    changes, tree = raw_changes(cfg.clone, f"{sha}^", sha), tree_blobs(cfg.clone, "refs/remotes/origin/main")
+    if changes and all(tree.get(change.path) == change.new_blob for change in changes):
+        return ""
+    if sha not in unsent(cfg) or is_ancestor(cfg.clone, "refs/remotes/origin/main", sha):
+        return sha
+    return one_file_commit(cfg, changes[0].path, blob_bytes(cfg.clone, changes[0].new_blob),
+                           git_text(cfg.clone, "log", "-1", "--format=%B", sha))
 
 
 def finding_command(cfg: Settings, file: str) -> int:
@@ -1989,8 +2017,31 @@ def letter_command(cfg: Settings, to: str, file: str) -> int:
 
 
 def send_command(cfg: Settings, sha: str) -> int:
+    """Названный коммит, у копии за ним — всё неотправленное. Отказ названному останавливает,
+    отказ соседу — нет: он назван, ссылка цела, остальные уходят."""
     require_ready(cfg, ("host", "copy"))
+    sent = push_commit(cfg, sha)
+    waiting = [kept for kept in unsent(cfg) if kept != sent] if cfg.role == "copy" else []
+    code = OK
+    for kept in waiting:
+        try:
+            push_commit(cfg, kept)
+        except Refusal as refusal:
+            subject = visible(git_text(cfg.clone, "log", "-1", "--format=%s", kept))[:TEXT_MAX]
+            print(f"не отправлено, ждёт следующего --отправить: {subject}: {refusal.text}", file=sys.stderr)
+            code = refusal.code
+    return code
+
+
+def push_commit(cfg: Settings, sha: str) -> str:
+    """Одна отправка через дверь; sha, с которым коммит ушёл."""
     problem = clone_refusal(cfg) or fetch_problem(cfg)
+    if not problem and cfg.role == "copy":
+        fresh = on_fresh_main(cfg, sha)
+        if not fresh:
+            print(f"evolution-net --отправить: {sha} уже в сети")
+            return sha
+        sha = fresh
     if not problem:
         problem = commit_refusal(cfg, sha) if cfg.role == "host" else copy_commit_refusal(cfg, sha)
     if problem:
@@ -2004,7 +2055,7 @@ def send_command(cfg: Settings, sha: str) -> int:
     if cfg.role == "copy" and not network_knows(cfg):
         print(UNKNOWN_COPY.format(name=cfg.project_name))
     print(f"evolution-net --отправить: main = {sha}")
-    return OK
+    return sha
 
 
 # ── вход ────────────────────────────────────────────────────────────────────

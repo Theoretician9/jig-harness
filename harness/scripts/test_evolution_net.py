@@ -3077,7 +3077,66 @@ def copy_refusals(base: Path, keys: Keys) -> None:
           (r.rc, r.clean, r.says("только у хозяина")))
 
 
+def copy_row(base: Path, keys: Keys) -> None:
+    """Несколько собранных подряд и один --отправить: каждый коммит стоит на origin/main,
+    соседи не цепочка — без учёта неотправленного доходил только названный."""
+    st, a, _b = mail_stand(base, keys, "copy-row")
+    st.tick()
+
+    def built(gist: str, body: str = MAIL_BODY) -> tuple:
+        find = a.letter(MAIL_B, gist, body=body)
+        return f"находки/{MAIL_A}/{find.name}", printed_sha(a.run("--находка", str(find)))
+
+    def on_main(*paths: str) -> list:
+        tree = entries(st.remote, "main")
+        return [path in tree for path in paths]
+
+    one, first = built("row-one")
+    two, second = built("row-two")
+    r = a.run("--отправить", second or "0" * 40)
+    # CR1 — краснеет, если собранное раньше теряется молча
+    check("CR1 две находки подряд, --отправить последней → в origin/main обе", (0, True, [True, True]),
+          (r.rc, r.clean, on_main(one, two)))
+    tip = st.remote_main()
+    r = a.run("--отправить", first or "0" * 40)
+    # CR2 — краснеет, если ушедшее попутно отказывает агенту «родитель не равен»
+    check("CR2 --отправить уже ушедшей → код 0, main прежний", (0, tip, True),
+          (r.rc, st.remote_main(), r.says("уже в сети")))
+    three, third = built("row-three")
+    letter = printed_sha(a.run("--письмо", MAIL_B, str(a.letter(MAIL_B, "row"))))
+    hook = st.remote / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    r = a.run("--отправить", letter or "0" * 40)
+    check("CR3 push отвергнут → код 1, main прежний", (1, True, tip), (r.rc, r.clean, st.remote_main()))
+    hook.unlink()
+    st.tip = tip
+    other = "находки/HarnessY/2026-11-23-between.md"
+    git(st.writer, "fetch", "-q", st.url, "main")
+    st.add({other: entry(MAIL_B)}, keys.w)
+    r = a.run("--отправить", letter or "0" * 40)
+    # CR4 — краснеет, если отказ push теряет неотправленное или повтор требует собирать заново
+    check("CR4 повтор после отказа и чужого коммита → находка, письмо и чужое на месте", (0, [True] * 3),
+          (r.rc, on_main(three, mail_path(MAIL_A, MAIL_B, "row"), other)))
+    four, _sha = built("row-four")
+    st.tip = st.remote_main()
+    git(st.writer, "fetch", "-q", st.url, "main")
+    st.add({four: entry(MAIL_A, body="Другое тело.")}, keys.x)
+    five, _sha = built("row-five")
+    six, last = built("row-six")
+    r = a.run("--отправить", last or "0" * 40)
+    # CR5 — краснеет, если непринятая дверью соседка держит остальных или молчит
+    check("CR5 соседка не прошла дверь → остальные ушли, код 2, названа", (2, True, [True, True], True),
+          (r.rc, r.clean, on_main(five, six), r.says("row-four")))
+    r = st.tick()
+    # CR6 — краснеет, если пересобранное дверью хозяин не принимает
+    check("CR6 хозяин принял всё, отправленное очередью", (0, []),
+          (r.rc, [w for w in (one, two, three, five, six) if w not in st.read_state()["accepted"]]))
+
+
 def section_copy(base: Path, keys: Keys) -> None:
+    copy_row(base, keys)
     copy_send(base, keys)
     copy_refusals(base, keys)
     copy_traces(base, keys)

@@ -474,11 +474,7 @@ clean_old "$MEM_SESSION_DIR" '*.jsonl' "$MEM_SESSIONS_KEEP_D" "7. стеногр
 # из harness/config/retention.yaml: два источника разъехались бы молча.
 srok_iz_retention() {  # $1 = маска; печатает срок_дней или пусто
     [ -r "$RETENTION" ] || return 0
-    python3 -c "
-import yaml, io, sys
-d = yaml.safe_load(io.open(sys.argv[1], encoding='utf-8'))
-print(next((p['срок_дней'] for p in d['пути'] if p['маска'] == sys.argv[2]), ''))" \
-        "$RETENTION" "$1" 2>/dev/null || true
+    python3 "$RETENTION_READER" --данные "$RETENTION" --срок "$1" 2>/dev/null || true
 }
 LOG_KEEP=$(srok_iz_retention '*.log')
 if [ -n "$LOG_KEEP" ] && [ "$LOG_KEEP" -gt 0 ] 2>/dev/null; then

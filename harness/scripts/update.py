@@ -59,6 +59,7 @@ import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
 import release_signature                                  # noqa: E402
 import panel_writer as писатель                           # noqa: E402
+import copy_layer                                        # noqa: E402
 import config_backfill                                   # noqa: E402
 import copy_edit_patch                                   # noqa: E402
 
@@ -439,6 +440,53 @@ def move_name_words_to_local(каталог: Path, база: str) -> tuple:
     except OSError as беда:
         return свой, новые, str(беда)
     return свой, новые, ""
+
+
+def _carry_registries(folder: Path, base_text) -> list:
+    """Свои записи копии из реестров folder/harness/config → в слой копии (copy_layer.carry) →
+    пути, где копия ничего кроме своих записей не меняла. base_text(путь) — прежняя сборка
+    файла или None. Слой не записан — файл остаётся за копией, обновление идёт."""
+    whole = []
+    for name in copy_layer.registry_names():
+        rel = f"harness/config/{name}.yaml"
+        base = base_text(rel)
+        if base is None or not (folder / rel).is_file():
+            continue
+        own_text = (folder / rel).read_text(encoding="utf-8")
+        if own_text == base:
+            continue
+        try:
+            ids, complete = copy_layer.carry(name, own_text, base)
+        except copy_layer.CopyLayerError as error:
+            print(f"[обновление] {rel}: свои записи копии в слой не перенесены: {error}")
+            continue
+        if ids:
+            print(f"[обновление] {rel}: свои записи копии — в слое {copy_layer.layer_path(name)}: "
+                  f"{', '.join(map(str, ids))}")
+        if complete:
+            whole.append(rel)
+    return whole
+
+
+def carry_package_records(каталог: Path, база: str) -> list:
+    """Записи, которые копия внесла в хранилище пакета: его обновление кладёт поверх."""
+    return _carry_registries(каталог, lambda rel: _содержимое(база, rel, каталог))
+
+
+def carry_project_records(project: Path) -> list:
+    """Записи, которые копия внесла в проект. Прежняя сборка — blob из описи раскладки."""
+    try:
+        manifest = layout_manifest.parse_bytes((project / layout_manifest.MANIFEST_NAME).read_bytes())
+    except OSError:
+        return []
+    if isinstance(manifest, layout_manifest.ManifestBroken):
+        return []
+
+    def laid(rel: str):
+        row = manifest.body.get(rel) or manifest.kept.get(rel)
+        done = _гит("cat-file", "blob", row[0], где=пакет()) if row else None
+        return done.stdout if done is not None and done.returncode == 0 else None
+    return _carry_registries(project, laid)
 
 
 def разбор(эталон: str, новый: str) -> dict:
@@ -1601,7 +1649,16 @@ def _поставить_под_замком(*, разложить, переза�
     # Секунды до часа ворот: эти строки уронят коммит укладки, и прогон кончится откатом.
     база = _гит("merge-base", "HEAD", ответ["коммит"], где=каталог).stdout.strip() or "HEAD"
     _patch_to_builder(каталог, база)
+    перенесены = carry_package_records(каталог, база)
     грязь = copy_edits_dirt(каталог, база, _layout_project()[0])
+    прочая = [с for с in грязь if с.split(":", 1)[0] not in перенесены]
+    if len(прочая) < len(грязь) and (not прочая or name_words_only(прочая)):
+        # Файл пакета — как в базе: свои записи из него уже в слое, а имя продукта валит чистоту.
+        for путь in перенесены:
+            (каталог / путь).write_text(_содержимое(база, путь, каталог), encoding="utf-8")
+        сказать(f"Свои записи копии из реестров пакета перенесены в её слой {copy_layer.layer_dir()}: "
+                f"{', '.join(перенесены)}")
+        грязь = прочая
     if name_words_only(грязь):
         свой, слова, беда = move_name_words_to_local(каталог, база)
         if беда:
@@ -2572,9 +2629,11 @@ def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
     command = ["bash", str(пакет() / "harness" / "razlozhit-harnes.sh")]
     if rollback_of is not None:
         command += ["--откат", str(rollback_of)]
-    env = {k: v for k, v in os.environ.items() if k != "HARNESS_LAYOUT_ARCHIVE"}
+    env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_LAYOUT_ARCHIVE", "HARNESS_LAYOUT_CARRIED")}
     if archive is not None:
         env["HARNESS_LAYOUT_ARCHIVE"] = str(archive)
+    if rollback_of is None:
+        env["HARNESS_LAYOUT_CARRIED"] = "\n".join(carry_project_records(_layout_project()[0]))
     done = _run_layout(command, env, timeout)
     if getattr(done, "timed_out", False):
         return LayoutTimedOut()

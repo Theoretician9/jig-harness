@@ -95,6 +95,17 @@ def обезврежен(шаблон: str) -> str:
     return f"[{голый[0]}]{голый[1:]}"
 
 
+def own_secret_dirs() -> tuple:
+    """Каталоги продукта, чьи закоммиченные скрипты читают секрет (слой копии, secret-doors.yaml).
+    Не прочитались — своих каталогов нет: сторож строже, а не слабее."""
+    try:
+        import copy_layer
+        return tuple(row.get("путь") for row in copy_layer.load_registry("secret-doors")["каталоги"])
+    except Exception as беда:
+        print(f"сторож секретов: каталоги продукта не прочитаны ({type(беда).__name__}: {беда})", file=sys.stderr)
+        return ()
+
+
 def read_conf(path: str | None = None) -> dict:
     """Простой парсер shell-конфига вида KEY="value" (или KEY=value).
 
@@ -4004,7 +4015,8 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     # Тела heredoc судятся отдельно: интерпретатору со stdin они — код, остальным — текст.
     чтение_секрета = secret_read.bash_denial(
         heredoc_вырезан(cmd), [тело for _, тело in _heredoc_разобран(cmd)[1]],
-        read_conf().get("SECRETS_DIR", ""), os.getcwd(), lambda: str(конф.katalog_paketa()))
+        read_conf().get("SECRETS_DIR", ""), os.getcwd(), lambda: str(конф.katalog_paketa()),
+        own_secret_dirs)
     if чтение_секрета:
         ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>"   # в след отмены — не путь: имя файла бывает ключом
         return deny(чтение_секрета)

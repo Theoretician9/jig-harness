@@ -20,6 +20,7 @@
 Запуск: python3 scripts/check-retention.py [--подробно] [--selftest]
         python3 scripts/check-retention.py --создатели [--данные <файл>]
         python3 scripts/check-retention.py --маски "<уборщик>" [--данные <файл>]
+        python3 scripts/check-retention.py --срок "<маска>" [--данные <файл>]   # срок_дней или пусто
 """
 import os
 import re
@@ -222,6 +223,16 @@ def довод(ключ: str) -> str | None:
     return sys.argv[sys.argv.index(ключ) + 1] if ключ in sys.argv[:-1] else None
 
 
+def политики_путей(данные: dict) -> list:
+    """Раздел «пути» со слоем копии; в стенде демона без библиотек слоя нет."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+    try:
+        import copy_layer
+    except ImportError:
+        return данные["пути"]
+    return copy_layer.with_layer("retention", данные)["пути"]
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return самотест()
@@ -236,6 +247,10 @@ def main() -> int:
             return 1
         print("\n".join(строки))
         return 0
+    маска = довод("--срок")
+    if маска is not None:
+        print(next((п["срок_дней"] for п in политики_путей(данные) if п["маска"] == маска), ""))
+        return 0
     красные = проверить_создателей(создатели)
     for строка in красные:
         print(f"  [удержание] ✗ создатели: {строка}")
@@ -243,10 +258,8 @@ def main() -> int:
         return 1 if красные else 0
     # Библиотеки нужны только суду $LOG_DIR: читатель масок идёт и в стенде без них.
     # «пути» — со слоем копии (copy_layer), «создатели» слой не объявляет.
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+    политики = политики_путей(данные)
     from config import log_dir
-    import copy_layer
-    политики = copy_layer.load_registry("retention", довод("--данные") or ДАННЫЕ)["пути"]
     return max(проверить(log_dir(), политики, "--подробно" in sys.argv), 1 if красные else 0)
 
 

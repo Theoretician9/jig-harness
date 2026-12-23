@@ -282,6 +282,44 @@ def вердикт_согласия(строка: str) -> str:
 # Источник задачи в карте: «inbox:<метка времени файла>».
 ИСТОЧНИК_INBOX = re.compile(r"inbox:([0-9.]+)")
 
+# Метка источника в тексте — ЛЮБОЙ комментарий, где есть inbox:<id>: отвечая на серию
+# сообщений, агент склеивает метку `<!-- inbox:A inbox:B -->`. Пробел перед ней уходит с ней.
+INBOX_MARK = re.compile(
+    r"[ \t]?<!--(?:(?!-->).)*?" + ИСТОЧНИК_INBOX.pattern + r"(?:(?!-->).)*?-->")
+# Метка без своего текста: в ней только id, и терять в ней нечего.
+_BARE_MARK = re.compile(r"[ \t]?<!--[\s,;]*(?:" + ИСТОЧНИК_INBOX.pattern + r"[\s,;]*)+-->")
+# Спутник указаний: что уже занесено, по id на строку.
+INBOX_SATELLITE = "память/.orders-processed"
+
+
+def inbox_ids(text: str) -> list[str]:
+    """Все id из всех меток текста — и одиночных, и склеенных."""
+    return [found for mark in INBOX_MARK.finditer(text)
+            for found in ИСТОЧНИК_INBOX.findall(mark.group(0))]
+
+
+def satellite_ids(text: str) -> set[str]:
+    """id спутника: первое слово строки, дальше может идти причина."""
+    return {line.split()[0] for line in text.splitlines() if line.strip()}
+
+
+def lost_lines(before: str, kept: set[str], processed: set[str]) -> list[str]:
+    """Строки before, которых нет среди kept, — потеря. Одно правило у писателя и гейта.
+
+    Метка, чей id лежит в спутнике (processed), — не потеря: сверяется текст без неё.
+    Не занесённая метка и метка с текстом внутри остаются частью строки.
+    """
+    def without_processed(mark: re.Match) -> str:
+        return "" if set(ИСТОЧНИК_INBOX.findall(mark.group(0))) <= processed else mark.group(0)
+
+    bare_kept = kept | {_BARE_MARK.sub("", line).rstrip() for line in kept}
+    lost = []
+    for line in map(str.rstrip, before.splitlines()):
+        text = _BARE_MARK.sub(without_processed, line).rstrip()
+        if text.strip() and line not in kept and text not in bare_kept and line not in lost:
+            lost.append(line)
+    return lost
+
 # Договор с publish.sh: ПЕРВАЯ строка релизного коммита.
 ЗАГОЛОВОК_РЕЛИЗА = re.compile(r"версия от \d{4}-\d{2}-\d{2}, пакет ([0-9a-f]{7,40})")
 
@@ -511,6 +549,14 @@ def _selftest() -> int:
           ИСТОЧНИК_INBOX.findall("inbox:1790535297.864288768"))
     проба("два источника у одной задачи", 2,
           len(ИСТОЧНИК_INBOX.findall("inbox:1.1 и inbox:2.2")))
+
+    проба("метка занесена в спутник — не потеря, строка без неё на месте", [],
+          lost_lines("правило <!-- inbox:1.1 -->\n<!-- inbox:2.2 inbox:3.3 -->", {"правило"},
+                     satellite_ids("1.1\n2.2 указания нет\n3.3\n")))
+    проба("метка не занесена — потеря", ["<!-- inbox:1.1 -->"],
+          lost_lines("<!-- inbox:1.1 -->", set(), satellite_ids("11.1\n")))
+    проба("текст строки ушёл вместе с меткой — потеря", ["правило <!-- inbox:1.1 -->"],
+          lost_lines("правило <!-- inbox:1.1 -->", {"другое"}, {"1.1"}))
 
     проба("заголовок релиза разобран", "abc1234",
           (ЗАГОЛОВОК_РЕЛИЗА.fullmatch("версия от 2026-09-28, пакет abc1234")

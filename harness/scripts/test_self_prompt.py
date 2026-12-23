@@ -188,6 +188,7 @@ HYGIENE_POLICY = """\
   большой: {из: harness/self/big.md, слой: 1, потолок: 50}
   малый:   {из: harness/self/one.md, слой: 1, потолок: 200}
   выборка: {из: harness/self/core.json, поля: [сущность], слой: 1, потолок: 1}
+  копия:   {из: harness/self/instance.yaml, слой: 2, потолок: 50, без_комментариев: true}
 """
 
 
@@ -200,6 +201,9 @@ def check_hygiene_ceiling(root: Path) -> None:
     synth_layer1(root / "harness" / "self", "ГИГИЕНА")
     write(root / "harness" / "self" / "core.json",
           json.dumps({"сущность": " ".join(f"с{i}" for i in range(2000))}, ensure_ascii=False))
+    # Файл копии выше потолка комментариями, данные — ниже: сборщик режет комментарии.
+    write(root / "harness" / "self" / "instance.yaml",
+          "".join(f"# пример {i} для копии на проекте\n" for i in range(200)) + "копия: ГИГИЕНА\n")
     write(root / "harness" / "config" / "launch-policy.yaml", HYGIENE_POLICY)
     done = subprocess.run([sys.executable, str(HYGIENE), "--repo", str(root)],
                           capture_output=True, text=True, timeout=120)
@@ -209,6 +213,8 @@ def check_hygiene_ceiling(root: Path) -> None:
     cases.check("гигиена: код 1 при разросшемся файле", 1, done.returncode)
     cases.check("гигиена: файл в пределах потолка не назван", False, "one.md разросся" in said)
     cases.check("гигиена: набор-выборка (поля) гейтом не судится", False, "core.json разросся" in said)
+    cases.check("гигиена: набор без_комментариев (данные ниже потолка) гейтом не судится", False,
+                "instance.yaml разросся" in said)
 
 
 def check_layers(root: Path) -> None:

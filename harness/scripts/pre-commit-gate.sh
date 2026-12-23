@@ -808,10 +808,12 @@ lines:
     tasks:
       - { id: t.one, status: plan, title: "Первая", summary: "стенд" }
 EOF
+    # HARNESS_DOOR_STAND_HOME: PRE_COMMIT_HERE_ONLY гейт берёт из паспорта двери, а не из
+    # HARNESS_INSTALL_CONF; без стенда это паспорт машины, и в коробке runner он глушит пайплайн.
     clean() {  # команда… — без окружения вызывающего, с паспортом стенда
         env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u HEAVY_SLOT_HELD -u HARNESS_COMMIT_MAP_ONLY \
             -u HARNESS_LAYOUT_COMMIT -u HARNESS_LAYOUT_ROLLBACK -u PROJECT_DIR -u LOG_DIR -u STATE_DIR \
-            HARNESS_INSTALL_CONF="$T/install.conf" "$@"
+            HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_DOOR_STAND_HOME="$T" "$@"
     }
     sg() {  # каталог, довод git… — git стенда
         local where="$1"; shift
@@ -878,7 +880,7 @@ EOF
         "$([ -e "$T/pipeline" ] && grep -q "GATE FAIL: пайплайн" <<< "$OUT"; echo $?)"
     rm -f "$T/pipeline"
     printf 'PRE_COMMIT_HERE_ONLY="%s"\n' "$(python3 "$W/scripts/pre-commit-runner.py" --здесь)" >> "$T/install.conf"
-    OUT=$(cd "$W" && clean env HARNESS_DOOR_STAND_HOME="$T" HEAVY_SLOT_HELD=1 bash scripts/pre-commit-gate.sh 2>&1) || true
+    OUT=$(cd "$W" && clean env HEAVY_SLOT_HELD=1 bash scripts/pre-commit-gate.sh 2>&1) || true
     verdict "коробка runner: гейт пайплайн не идёт" \
         "$([ ! -e "$T/pipeline" ] && grep -q "гейт пайплайн судит машина-хозяин" <<< "$OUT"; echo $?)"
 

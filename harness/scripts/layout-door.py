@@ -744,6 +744,13 @@ def package_version(history: PackageHistory, rel: str, disk: str) -> bool:
     return layout_history.ours(found, rel, disk) is True
 
 
+def carried_registries() -> frozenset:
+    """Реестры, чьи свои записи обновление ТОЛЬКО ЧТО перенесло в слой копии (update.py,
+    carry_project_records). Прочие пути переменная не отпускает: удержание правки копии ей не снять."""
+    named = os.environ.get("HARNESS_LAYOUT_CARRIED", "").split("\n")
+    return frozenset(p for p in named if re.fullmatch(r"harness/config/[a-z0-9-]+\.yaml", p))
+
+
 def layered_paths() -> frozenset:
     """Пути таблицы «слой_установки»: своё копии в них раскладчик уже перенёс в слой установки.
     Таблица лежит рядом с дверью: в пакете — harness/config, в проекте — harness/config от корня."""
@@ -751,7 +758,8 @@ def layered_paths() -> frozenset:
     for folder in (base / "config", base / "harness" / "config"):
         table = folder.joinpath(*HISTORY_RULES[2:])
         if table.is_file():
-            return frozenset((yaml.safe_load(table.read_text(encoding="utf-8")) or {}).get("слой_установки") or ())
+            listed = (yaml.safe_load(table.read_text(encoding="utf-8")) or {}).get("слой_установки") or ()
+            return frozenset(listed) | carried_registries()
     return frozenset()
 
 

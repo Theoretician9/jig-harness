@@ -12703,6 +12703,9 @@
     - 's@^            s\["запуск"\] = имя$@            pass@'
     # БОЛЬНОЙ 25.11: смена отвечает, а запуск всё равно уведён на ближайший
     - 's@^        elif имя and not работает:@        elif имя:@'
+    # 23.12: --домой, «делать нечего» — не отказ, отказ — с причиной
+    - 's@^        return _не_домой("смена уже на основном", "skipped")$@        return _не_домой("смена уже на основном")@'
+    - 's@^    _отметить(причина=причина, исход=исход)$@    _отметить(исход=исход)@'
     мутация_случай:
     - 'А-2 B allowed_warning 99 %, C allowed 55 % → 0, цель gamma, авто, сторож раз «--account-switch», вестей 0'
     - 'А-2 B allowed_warning 99 %, C allowed 55 % → 0, цель gamma, авто, сторож раз «--account-switch», вестей 0'
@@ -12738,6 +12741,8 @@
     - 'М-5 оба в пределе (коды 5/6), в tg_out ровно одна весть «остановил автопереход»'
     - 'А-4 все rejected → 4, лимиты с часами, запуск = ближайший сброс (beta), метка limit со сбросом ближайшего, весть одна'
     - 'БОЛЬНОЙ 25.11: все в лимите, смена ответила минуту назад → метки нет, вести «Все аккаунты в лимите» нет, запуск не тронут'
+    - 'Д-4ж смена уже дома → в журнале не отказ'
+    - 'Д-2ж --домой, основной по живому вызову rej → в журнале отказ с причиной'
   # account-switch.py --готовность: кандидат заранее, текущий не вызывается, перехода нет
   # (спека перехода при лимите без модели §7.2а, Ф4 плана 2026-11-26).
   scripts/test_switch_account.sh#account_switch_prepare:
@@ -13457,12 +13462,12 @@
     доказательство: python3 scripts/test_memory_weeding.py
     подмена: MEMORY_WEEDING_PY
     мутация:
-    - 's@^            if line.strip() and line.rstrip() not in kept and (name, line.rstrip()) not in lost:$@            if False:@'
+    - 's@^        lost += \[(name, line) for line in forms.lost_lines(base_text(name), kept, processed)\]$@        pass@'
     - 's@archived_lines(str(layers.get("архив_прополки") or "память/archive/"))@archived_lines("память")@'
     - 's@^BASE = "HEAD" if STAGED else "HEAD~"$@BASE = "HEAD"@'
     - 's@^    patterns = \[str(p) for p in layers.get("без_потерь") or \[\]\]$@    patterns = ["память/ORDERS.md", "память/owner-orders-*-verbatim.md"]@'
     - 's@^BASE = "HEAD" if STAGED else "HEAD~"$@BASE = "HEAD~"@'
-    - 's@^        return lines_of(index_text(name))$@        pass@'
+    - 's@^        return index_text(name)$@        pass@'
     - 's@^        return set().union(\*(lines_of(index_text(n)) for n in names if n))$@        pass@'
     мутация_случай:
     - 'строка ORDERS удалена без переноса (в индексе) — rc 1, строка в выводе'
@@ -14187,7 +14192,7 @@
     подмена: CONTEXT_HYGIENE_PY
     мутация:
     - 's@^        if size > набор\["потолок"\]:$@        if False:@'
-    - 's@^        if "потолок" not in набор or "поля" in набор or "раздел" in набор:$@        if "потолок" not in набор:@'
+    - 's@^        if "потолок" not in набор or "поля" in набор or "раздел" in набор or набор.get("без_комментариев"):$@        if "потолок" not in набор or набор.get("без_комментариев"):@'
     - 's@^ПОЛИТИКА_ЗАПУСКА = Path("harness") / "config" / "launch-policy.yaml"$@ПОЛИТИКА_ЗАПУСКА = Path("нет") / "launch-policy.yaml"@'
     мутация_случай:
     - 'гигиена: файл набора выше потолка — блок «big.md разросся»'
@@ -16149,6 +16154,11 @@
     - 's@^    if not os.access(cfg.state.parent, os.W_OK | os.X_OK):$@    if False:@'
     - 's@ if (r\["sha"\], r\["path"\]) not in seen\]$@]@'
     - 's@^                      "путь": record\["path"\]})$@                      })@'
+    # 23.12: собранное подряд ждёт ссылкой и уходит одним --отправить
+    - 's@^    git(cfg.clone, "update-ref", UNSENT + .*$@    pass@'
+    - 's@^    if sha not in unsent(cfg) or is_ancestor(.*$@    if True:@'
+    - 's@^    if changes and all(tree.get(change.path) == change.new_blob for change in changes):$@    if False:@'
+    - 's@^            code = refusal.code$@            return refusal.code@'
     мутация_случай:
     - 'M1 Task 0: умолчание адреса в коде вместо отказа — «K1 пустой EVOLUTION_REMOTE_URL: код 4 без падения»'
     - 'Task 2: == "G" → != "B" — «J3 без подписи → отказ: N» (U судит своя ветка выше)'
@@ -16284,6 +16294,10 @@
     - 'lcf2 Д3: каталог состояния не судится на запись — «MX2 каталог состояния закрыт на запись → код 4 до доставки, входящих 0»'
     - 'lcf2 Д3: доставленное не сверяется с журналом — «MX4 состояние потеряно, тик с якоря → код 0, входящих по-прежнему 1, строк журнала 1»'
     - 'lcf2 Д3: журнал доставки без пути письма — сверке нечем судить, «MX4 состояние потеряно, тик с якоря → код 0, входящих по-прежнему 1, строк журнала 1»'
+    - 'неотправленное 23.12: собранный коммит не держит ссылка — «CR1 две находки подряд, --отправить последней → в origin/main обе», CR4'
+    - 'неотправленное 23.12: отставший сосед не пересобирается — «CR1 две находки подряд, --отправить последней → в origin/main обе», CR4'
+    - 'неотправленное 23.12: ушедшее попутно отказывает — «CR2 --отправить уже ушедшей → код 0, main прежний»'
+    - 'неотправленное 23.12: отказ соседу держит остальных — «CR5 соседка не прошла дверь → остальные ушли, код 2, названа»'
   # Опрос сети раз в минуту: fetch только при сдвиге sha, замок без ожидания и на первом тике.
   scripts/test_evolution_net_poll.py:
     механизм: scripts/evolution-net.py
@@ -19968,7 +19982,7 @@
     - 's@^    if чтение_секрета:@    if False:@'
     - 's@^        ПРОВЕРЯЕМАЯ = "<Bash: чтение секрета>" .*@        pass@'
     - 's@^    if прежняя.get("rule", "").startswith(secret_read.DENIAL\[:40\]):@    if False:@'
-    - 's@ os.getcwd(), lambda: str(конф.katalog_paketa()))$@ os.getcwd(), lambda: "")@'
+    - 's@ os.getcwd(), lambda: str(конф.katalog_paketa()),$@ os.getcwd(), lambda: "",@'
     мутация_случай:
     - 'Grep по каталогу секретов'
     - 'Read файла секрета'
@@ -19984,13 +19998,13 @@
     доказательство: python3 scripts/hooks/test_secret_read_layout_trust.py
     подмена: из-копии
     мутация:
-    - 's@^        return laid_by_package(path, os.path.realpath(top), package_dir)$@        return False@'
+    - 's@^        return laid_by_package(path, top, package_dir)$@        return False@'
     - 's@^    wanted = \[b"blob", blob.encode()\]$@    return git("cat-file", "-e", blob).returncode == 0@'
     - 's@^    if git("merge-base", "--is-ancestor", commit, "HEAD").returncode != 0:$@    if False:@'
     - 's@^    row = manifest.body.get(os.path.relpath(path, top))$@    row = {**manifest.body, **manifest.kept}.get(os.path.relpath(path, top))@'
     - 's@^    if row is None or layout_manifest.git_blob(path) != row\[0\]:$@    if row is None:@'
     - 's@ and os.path.basename(entry_path) == os.fsencode(name):$@:@'
-    - 's@^        if not top or not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/")$@        if not top or not any(True@'
+    - 's@^        if (not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/") for d in ("scripts", "harness"))$@        if (not any(True for d in ("scripts", "harness"))@'
     - 's@^    if not package:$@    if False:@'
     - 's@^    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}$@    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}@'
     - 's@^    if inside(package, top) or inside(top, package):$@    if False:@'

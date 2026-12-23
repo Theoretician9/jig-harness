@@ -2,9 +2,9 @@
 
 Сессия с сетью, прочитав файл секрета, может вынести значение в запрос; значение
 оседает и в транскрипте. Поэтому чтение запрещено ВСЕМ сессиям и помощникам, а
-законная дверь одна: механизм харнеса — скрипт scripts/ или harness/, которому
-передан ПУТЬ к файлу, — он читает секрет сам, в свой довод, и в вывод сессии
-значение не попадает. Механизм — файл (а) закоммиченный и неизменённый или (б)
+законная дверь одна: механизм — скрипт scripts/, harness/ или каталога продукта из слоя
+копии (secret-doors.yaml), которому передан ПУТЬ к файлу, — он читает секрет сам, в свой
+довод, и в вывод сессии значение не попадает. Механизм — файл (а) закоммиченный и неизменённый или (б)
 положенный раскладкой пакета без коммита: его blob есть в теле .layout-manifest и в
 дереве коммита из её шапки, а коммит достижим из HEAD отдельного хранилища пакета.
 Без (б) канал и выкат копии стоят всё окно ворот обновления.
@@ -29,7 +29,8 @@ DENIAL = ("Чтение файла секрета (SECRETS_DIR) из сесси�
           "и в транскрипт. Дверь — механизм харнеса: закоммиченный неизменённый скрипт scripts/ "
           "или harness/ (или положенный раскладкой: blob в теле .layout-manifest и в коммите "
           "пакета), которому передан ПУТЬ к файлу, а не значение. Узнать о файле без "
-          "содержимого можно: ls, stat, test -s.")
+          "содержимого можно: ls, stat, test -s. Каталог скриптов своего продукта копия объявляет в "
+          "secret-doors.local.yaml каталога COPY_LAYER_DIR; пускают оттуда только закоммиченное.")
 
 # Глаголы, которым путь нужен, но содержимое они не читают и не печатают (mv и rm судит
 # защита путей И-1: «унести секрет» там называет свою причину).
@@ -177,9 +178,19 @@ def interpreter_script(argv: list[str]) -> str | None:
     return None
 
 
-def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], str]) -> bool:
-    """Файл под scripts/ или harness/ дерева git, не в секретах: (а) закоммиченный и
-    неизменённый или (б) положенный раскладкой пакета."""
+def product_dir(name, top: str) -> str:
+    """Каталог продукта из слоя копии внутри дерева git; негодный путь — пустая строка.
+    Скрытые каталоги не годятся: в .tasks и .claude сессия пишет черновики."""
+    if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]*(/[\w-][\w.-]*)*/?", name):
+        return ""
+    path = os.path.realpath(os.path.join(top, name))
+    return path if path.startswith(top + "/") else ""
+
+
+def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], str],
+                 own_dirs: Callable[[], tuple] = tuple) -> bool:
+    """Файл под scripts/, harness/ или каталогом продукта (own_dirs) дерева git, не в секретах:
+    (а) закоммиченный и неизменённый или (б) положенный раскладкой пакета."""
     path = os.path.realpath(script if os.path.isabs(script) else os.path.join(cwd, script))
     if inside(path, secrets) or not os.path.isfile(path):
         return False
@@ -191,13 +202,17 @@ def is_mechanism(script: str, secrets: str, cwd: str, package_dir: Callable[[], 
 
     try:
         top = git("rev-parse", "--show-toplevel").stdout.strip()
-        if not top or not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/")
-                              for d in ("scripts", "harness")):
+        if not top:
+            return False
+        top = os.path.realpath(top)
+        # Каталоги слоя читаются, только когда своих не хватило: это лишний разбор YAML на команду.
+        if (not any(path.startswith(os.path.realpath(os.path.join(top, d)) + "/") for d in ("scripts", "harness"))
+                and not any(d and path.startswith(d + "/") for d in (product_dir(n, top) for n in own_dirs()))):
             return False
         if (git("ls-files", "--error-unmatch", "--", path).returncode == 0
                 and not git("status", "--porcelain", "--", path).stdout.strip()):
             return True
-        return laid_by_package(path, os.path.realpath(top), package_dir)
+        return laid_by_package(path, top, package_dir)
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -345,15 +360,17 @@ def body_to_interpreter(bare: str, bodies: list[str], secrets: str) -> bool:
 
 
 def bash_denial(bare: str, bodies: list[str], secrets_dir: str, cwd: str,
-                package_dir: Callable[[], str] = lambda: "") -> str | None:
+                package_dir: Callable[[], str] = lambda: "",
+                own_dirs: Callable[[], tuple] = tuple) -> str | None:
     """Причина отказа команде Bash или None. bare — команда без тел heredoc, bodies — их тексты.
 
-    package_dir — вызываемое: каталог пакета нужен только ветке (б), а не каждой команде.
+    package_dir и own_dirs — вызываемые: каталог пакета нужен только ветке (б), каталоги
+    продукта — только скрипту вне scripts/ и harness/, а не каждой команде.
     """
     secrets = real_secrets_dir(secrets_dir)
     # Звено «скрипт называет секреты и получает путь в них» судит один файл дважды: без
     # запоминания на команду окно раскладки стоит вдвое больше вызовов git.
-    mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, package_dir))
+    mechanism = functools.cache(lambda script: is_mechanism(script, secrets, cwd, package_dir, own_dirs))
     if secrets and (reads(bare, secrets, cwd, mechanism) or body_to_interpreter(bare, bodies, secrets)):
         return DENIAL
     return None
