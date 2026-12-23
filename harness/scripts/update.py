@@ -17,8 +17,10 @@
 
 Прогон:
     python3 scripts/update.py --сверить      # что нового в публичной ветке
+    python3 scripts/update.py --оборвана     # то же про незаконченную постановку, без сети
     python3 scripts/update.py --версия       # на чём стоит эта установка
-Код возврата --сверить: 0 — стоит последняя, 3 (КОД_ЕСТЬ_НОВОЕ) — вышла
+Код возврата --сверить: 4 — прошлая постановка оборвана, 5 — постановка идёт сейчас;
+0 — стоит последняя, 3 (КОД_ЕСТЬ_НОВОЕ) — вышла
 новая, 2 — спросить не удалось.
 """
 import atexit
@@ -42,6 +44,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import yaml
 from collections import Counter, namedtuple
 from dataclasses import dataclass
@@ -1393,6 +1396,12 @@ def поставить(*, разложить=None, перезапустить=No
             причина = "уже идёт другая постановка обновления"
             сказать(f"Обновление не поставлено: {причина}")
             return {"поставлено": False, "беда": причина}
+        if _последняя_постановка()[1].get(UNFINISHED):
+            # Новую — следующим запуском: откат кладёт на диск прежний код обновлятора,
+            # и постановка тем же процессом смешала бы его с кодом в памяти.
+            откат = _rollback_guarded(разложить or _разложить_пакет,
+                                      перезапустить or _перезапустить_службы, сказать)
+            return {"поставлено": False, "беда": откат.get("беда") or "прошлая постановка была оборвана и откачена"}
         return _поставить_под_замком(разложить=разложить, перезапустить=перезапустить,
                                      проверить=проверить, сказать=сказать, спросить=спросить,
                                      reset_own=reset_own, host=host,
@@ -1400,33 +1409,80 @@ def поставить(*, разложить=None, перезапустить=No
                                      выбрать_хвост=выбрать_хвост or select_tail)
 
 
-def _записать_постановку(архив: Path, прежний: str, коммит: str, красные: dict, по_слову: bool) -> None:
-    """`постановка.json` в архиве прямого прогона: по нему откатывает команда отката.
+UNFINISHED = "не закончена"
+RECORD_NAME = "постановка.json"
+UNFINISHED_SUFFIX = ".не-закончена.json"
+UNREADABLE_SUFFIX = ".не-читается"
+HIDDEN_CGROUP = "cgroup скрыта"
+HIDDEN_CGROUP_WORDS = (" Вероятная причина обрыва: обновление не видит, из какой службы запущен его процесс "
+                       "(cgroup скрыта), и перезапуск диспетчера оборвал его. Из канала так будет каждый раз; "
+                       "по расписанию или из терминала обновление встаёт.")
 
-    Не записана — обновление уже стоит, весть об этом не смеет стать исключением."""
-    запись = {"прежний": прежний, "коммит": коммит,
-              "причина": "по слову владельца" if по_слову else "проверки",
-              "новые красные": красные}
+
+def _unfinished_file(архив: Path) -> Path:
+    """Рядом с архивом, а не в нём: каталог архива создаёт только дверь укладки."""
+    return архив.with_name(архив.name + UNFINISHED_SUFFIX)
+
+
+def _записать_постановку(архив: Path, запись: dict) -> str:
+    """Запись, по которой откатывает команда отката. → беда или пусто.
+
+    С меткой UNFINISHED ложится рядом с архивом до первого изменения пакета: обрыв в любом месте
+    оставляет её, `--сверить` его видит, откат возвращает. Итоговая — `постановка.json` в архиве; она
+    закрывает незаконченную и тогда, когда не легла сама: постановка дошла до конца, и старт
+    диспетчера не должен откатить вставшую версию."""
+    файл = _unfinished_file(архив) if запись.get(UNFINISHED) else архив / RECORD_NAME
     try:
-        архив.mkdir(parents=True, exist_ok=True)
-        (архив / "постановка.json").write_text(
-            json.dumps(запись, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        файл.parent.mkdir(parents=True, exist_ok=True)
+        черновик = файл.with_name(f"{файл.name}.tmp")
+        with open(черновик, "w", encoding="utf-8") as поток:
+            поток.write(json.dumps(запись, ensure_ascii=False, indent=2) + "\n")
+            поток.flush()
+            os.fsync(поток.fileno())   # перезагрузка посреди постановки оставила бы пустой файл
+        os.replace(черновик, файл)
+        неудача = ""
     except OSError as беда:
-        print(f"[обновление] постановка.json не записана: {беда}")
+        print(f"[обновление] {файл.name} не записана: {беда}")
+        неудача = str(беда)
+    if not запись.get(UNFINISHED):
+        _close_record(архив)
+    return неудача
+
+
+def _close_record(архив: Path) -> None:
+    """Постановка дошла до итога или откачена: незаконченной записи больше нет."""
+    _unfinished_file(архив).unlink(missing_ok=True)
 
 
 def _последняя_постановка() -> tuple:
-    """(архив, запись) последней постановки по времени файла; нет — (None, None)."""
+    """(архив, запись) последней постановки по времени файла; нет — (None, {}).
+
+    Незаконченная, которую не прочесть, — запись с одной меткой, без версий: пропуск выдал бы
+    оборванную установку за последнюю версию."""
     лучшая = None
-    for файл in _layout_root().glob("*/постановка.json"):
+    try:
+        архивы = _layout_root()
+    except LookupError:   # каталог копий не задан: постановка без копии не начинается, записи быть не может
+        return None, {}
+    for файл in (*архивы.glob(f"*/{RECORD_NAME}"), *архивы.glob(f"*{UNFINISHED_SUFFIX}")):
         try:
             метка = файл.stat().st_mtime_ns
-            запись = json.loads(файл.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:   # закрыта между списком и чтением
             continue
-        if isinstance(запись, dict) and (лучшая is None or метка > лучшая[0]):
-            лучшая = (метка, файл.parent, запись)
-    return (лучшая[1], лучшая[2]) if лучшая else (None, None)
+        try:
+            запись = json.loads(файл.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            запись = None
+        if not isinstance(запись, dict):
+            if not файл.name.endswith(UNFINISHED_SUFFIX):
+                continue
+            запись = {UNFINISHED: True}
+        if лучшая is None or метка > лучшая[0]:
+            архив = файл.parent if файл.name == RECORD_NAME else файл.with_name(файл.name.removesuffix(UNFINISHED_SUFFIX))
+            лучшая = (метка, архив, запись)
+    return (лучшая[1], лучшая[2]) if лучшая else (None, {})
 
 
 def откатить_последнюю(*, разложить=None, перезапустить=None, сказать=None) -> dict:
@@ -1438,8 +1494,54 @@ def откатить_последнюю(*, разложить=None, переза
     with _замок_постановки() as взят:
         if not взят:
             return _отказ_отката("уже идёт другая постановка обновления", сказать)
-        return _откатить_под_замком(разложить or _разложить_пакет,
-                                    перезапустить or _перезапустить_службы, сказать)
+        return _rollback_guarded(разложить or _разложить_пакет,
+                                 перезапустить or _перезапустить_службы, сказать)
+
+
+def roll_back_interrupted(say) -> dict | None:
+    """Откат по зову сторожа → итог; None — оборванной уже нет. Метка перечитывается под замком: между ответом
+    «оборвана» и этим зовом другой процесс мог откатить сам, и последней стала исправная версия."""
+    with _замок_постановки() as free:
+        if not free or not _последняя_постановка()[1].get(UNFINISHED):
+            print("[обновление] оборванной постановки уже нет — откатывать нечего")
+            return None
+        return _rollback_guarded(_разложить_пакет, _перезапустить_службы, say)
+
+
+def _rollback_guarded(lay, restart, say) -> dict:
+    """Откат, чьё исключение доходит до владельца. Запись остаётся: пакет мог не вернуться."""
+    try:
+        return _откатить_под_замком(lay, restart, say)
+    except Exception as trouble:
+        traceback.print_exc()
+        return _отказ_отката(f"исключение {type(trouble).__name__}: {trouble}", say)
+
+
+def _lay_previous(lay, archive: Path, forward: Path) -> tuple:
+    """Раскладка отката → (исход, слова владельцу о прерванной). Исключение — неудача раскладки: оно не смеет оставить
+    откат без записи, вести и перезапуска."""
+    try:
+        return lay(archive=archive, rollback_of=forward)[0], ""
+    except Exception as trouble:
+        words = f"раскладка отката прервана: {type(trouble).__name__}: {trouble}"
+        print(f"[обновление] {words}", file=sys.stderr)
+        return False, f" Внимание: {words}."
+
+
+def _paths_laid(record: dict, previous: str, new: str) -> list:
+    """Пути коммита укладки оборванной постановки. Обрыв между коммитом и записью путей
+    узнаётся по теме HEAD проекта; коммита не было — пусто."""
+    project = _layout_project()[0]
+    if "уложено" in record:
+        return record["уложено"]
+    if _гит("log", "-1", "--format=%s", где=project).stdout.strip() != _layout_subject(previous, new):
+        return []
+    named = _гит("show", "--name-only", "--no-renames", "--format=", "-z", "HEAD", где=project).stdout
+    return [path for path in named.split("\0") if path]
+
+
+def _layout_subject(previous: str, new: str) -> str:
+    return f"Укладка харнеса {previous[:7]} → {new[:7]}"
 
 
 def _отказ_отката(причина: str, сказать) -> dict:
@@ -1455,9 +1557,26 @@ def _откатить_под_замком(разложить, перезапус
     прежний, коммит = str(запись.get("прежний") or ""), str(запись.get("коммит") or "")
     стоит = _гит("rev-parse", "HEAD", где=каталог).stdout.strip()
     откатный = архив.with_name(архив.name + ROLLBACK_SUFFIX)
+    оборвана = bool(запись.get(UNFINISHED))
+    if оборвана and not (прежний and коммит):
+        файл = _unfinished_file(архив)
+        отложена = файл.with_name(файл.name + UNREADABLE_SUFFIX)
+        os.replace(файл, отложена)   # на месте она заперла бы обновления навсегда
+        return _отказ_отката("обновление оборвалось на середине, а его запись не читается: какая версия была "
+                             f"прежней, неизвестно. Пакет на {стоит[:7]}, проект мог остаться между версиями — "
+                             f"раскладку надо повторить. Запись отложена: {отложена}", сказать)
     if not прежний or not коммит:
         return _отказ_отката(f"запись постановки {архив.name} без версий", сказать)
-    if стоит != коммит or os.path.lexists(откатный):
+    if оборвана:
+        # Обрыв возможен и между сбросом пакета и слиянием, и посреди самого отката.
+        на_месте = стоит == прежний or _гит("merge-base", "--is-ancestor", стоит, коммит, где=каталог).returncode == 0
+        if os.path.lexists(откатный):
+            откатный = _layout_archives()[1]
+    else:
+        на_месте = стоит == коммит and not os.path.lexists(откатный)
+    if not на_месте:
+        if оборвана:   # пакет увели руками: запись иначе держала бы `--сверить` на коде 4 навсегда
+            _close_record(архив)
         return _отказ_отката(f"последняя постановка ({коммит[:7]}) уже не стоит: пакет на {стоит[:7]}", сказать)
     if _занят_выкат():
         return _отказ_отката("идёт выкат — откат подождёт", сказать)
@@ -1469,12 +1588,29 @@ def _откатить_под_замком(разложить, перезапус
         return _отказ_отката(f"пакет не вернулся на {прежний[:7]}: "
                              f"{(сброшен.stderr or сброшен.stdout).strip()}", сказать)
     записать_версию(прежний)
-    откат_разложен, _ = разложить(archive=откатный, rollback_of=архив)
-    перезапустить()
+    начало = f"Обновление {коммит[:7]} откачено"
+    уложено = None
+    if оборвана:
+        начало = f"Обновление {коммит[:7]} оборвалось на середине и откачено"
+        уложено = _paths_laid(запись, прежний, коммит)
+        _вернуть_из_копии(Path(запись["копия"]), каталог, запись["вернуть"])
+        if layout_journal.read_journal(архив) == (None, None):
+            _close_record(архив)
+            сказать(f"{начало}: пакет возвращён на {прежний[:7]}, проект не тронут. Копия до отката: {копия}.")
+            return {"откат удался": True, "откат": прежний, "откачено": коммит, "копия": str(копия)}
+    откат_разложен, прервана = _lay_previous(разложить, откатный, архив)
     слова, исход = _rollback_report(архив, откатный, откат_разложен)
-    слова += _commit_rollback(коммит, прежний, откатный)
-    сказать(f"Обновление {коммит[:7]} откачено: откат на {прежний[:7]}. Копия до отката: {копия}."
+    слова += прервана + _commit_rollback(коммит, прежний, откатный, laid=уложено)
+    if оборвана:
+        слова += HIDDEN_CGROUP_WORDS if запись.get(HIDDEN_CGROUP) else ""
+        clear_rotation_request()
+        # Запись — до перезапуска и при любом итоге раскладки: диспетчер при старте ищет оборванную,
+        # и незакрытая пустила бы откат по кругу. Неудача названа владельцу словами.
+        _close_record(архив)
+    сказать(f"{начало}: откат на {прежний[:7]}. Копия до отката: {копия}."
             f"{слова}{_слова_о_снятом_crontab(откатный)}{_слова_о_снятом_конфиге(откатный)}{_слова_о_снятых_юнитах(откатный)}")
+    # После вести: своя служба, не узнанная по cgroup, убивает откат здесь.
+    перезапустить()
     return {"откат удался": True, "откат": прежний, "откачено": коммит, "копия": str(копия),
             "архив отката": str(откатный), "откат разложен": bool(откат_разложен),
             "откат по журналу": исход}
@@ -1753,11 +1889,18 @@ def _поставить_под_замком(*, разложить, переза�
     вернуть_при_отказе = сберечь + мусор
     сберечь = [п for п in сберечь if п not in свой_код]
 
+    запись = {"прежний": прежний, "коммит": ответ["коммит"], UNFINISHED: True,
+              "копия": str(копия), "вернуть": вернуть_при_отказе, HIDDEN_CGROUP: _cgroup_hidden()}
+    беда_записи = _записать_постановку(forward_archive, запись)
+    if беда_записи:
+        return отказ(f"запись постановки не легла ({беда_записи}) — пакет не тронут")
+
     branch_text, branch_info = "", {}
     safety_branch, own, reset_failure = _save_own_and_reset(
         каталог, прежний, ответ["коммит"], host)
     if reset_failure:
         _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
+        _close_record(forward_archive)
         return отказ(f"{reset_failure}; пакет остался на своём коммите",
                      **({"ветка-страховка": safety_branch} if safety_branch else {}))
     if own:
@@ -1772,6 +1915,7 @@ def _поставить_под_замком(*, разложить, переза�
     if вперёд.returncode != 0:
         причина = (вперёд.stderr or вперёд.stdout).strip().splitlines()
         _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
+        _close_record(forward_archive)
         return отказ(f"пакет разошёлся с публичной веткой: "
                      f"{причина[0] if причина else '?'}.{_own_commits_words(каталог, ответ['коммит'])}")
     _вернуть_из_копии(копия, каталог, сберечь)
@@ -1781,7 +1925,10 @@ def _поставить_под_замком(*, разложить, переза�
 
     def закоммитить(archive):
         укладка["итог"] = commit_layout(проект, опись, archive,
-                                        f"Укладка харнеса {прежний[:7]} → {ответ['коммит'][:7]}")
+                                        _layout_subject(прежний, ответ["коммит"]))
+        if укладка["итог"] is not None and укладка["итог"].ok:
+            запись["уложено"] = укладка["итог"].paths
+            _записать_постановку(archive, запись)
     флейки = []
     раскладка_ок, упавшие, причина, новые, прочие = _разложить_и_проверить(
         разложить, перезапустить, проверить, красные_до, forward_archive, despite_reds,
@@ -1827,7 +1974,12 @@ def _поставить_под_замком(*, разложить, переза�
         if по_слову:
             о_прочих = (f" Поставлено по слову владельца, несмотря на новые красные: {слова_о_причинах(прочие)}. "
                         f"Вернуть прежнюю версию: «{СЛОВА_ОТКАТА}».")
-        _записать_постановку(forward_archive, прежний, ответ["коммит"], прочие, bool(по_слову))
+        беда_итога = _записать_постановку(forward_archive, {
+            "прежний": прежний, "коммит": ответ["коммит"],
+            "причина": "по слову владельца" if по_слову else "проверки", "новые красные": прочие})
+        if беда_итога:
+            хвост += (f" Запись постановки не легла ({беда_итога}): команда «{СЛОВА_ОТКАТА}» "
+                      f"эту версию не вернёт.")
         if прочие:
             карточки, беды = _в_карантин_копии(прочие, ответ["коммит"])
             о_прочих += (f" В карантине копии на {СРОК_КАРАНТИНА_ДНЕЙ} дней: "
@@ -1877,12 +2029,14 @@ def _поставить_под_замком(*, разложить, переза�
     # Раскладка читает пакет: правки владельца должны лежать в нём до неё.
     _вернуть_из_копии(копия, каталог, вернуть_при_отказе)
     if isinstance(раскладка_ок, LayoutNotStarted):
+        if not rollback_failure:
+            _close_record(forward_archive)
         # Проект не тронут: раскладывать прежнюю версию незачем, а перезапуск
         # диспетчера рвёт канал с владельцем (C4).
         return _отказ_раскладки_не_начата(
             раскладка_ок.reason, прежний, rollback_failure, branch_text, branch_info, сказать,
             copy=копия, copy_before_rollback=копия_до_отката, archive=forward_archive)
-    откат_разложен, _ = разложить(archive=rollback_archive, rollback_of=forward_archive)
+    откат_разложен, прервана = _lay_previous(разложить, rollback_archive, forward_archive)
     перезапустить()
     уложено = укладка.get("итог")
     откат_коммит_слова = _commit_rollback(ответ["коммит"], прежний, rollback_archive,
@@ -1891,7 +2045,9 @@ def _поставить_под_замком(*, разложить, переза�
     где_копия = (f"Копия до отката: {копия_до_отката}" if копия_до_отката
                  else "Второй копии нет — снять не удалось")
     rollback_words, rollback_outcome = _rollback_report(forward_archive, rollback_archive, откат_разложен)
-    rollback_words += откат_коммит_слова
+    rollback_words += прервана + откат_коммит_слова
+    if not rollback_failure:   # неудача откатной раскладки названа владельцу; следующая постановка ляжет поверх
+        _close_record(forward_archive)
     orphans_text, orphans = _orphan_report((forward_archive, rollback_archive))
     слова_о_crontab = (_слова_о_снятом_crontab(rollback_archive) + _слова_о_снятом_конфиге(rollback_archive)
                        + _слова_о_снятых_юнитах(rollback_archive))
@@ -2141,7 +2297,8 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
             paths = [path for path in paths if path in only]
         if not paths:
             return LayoutCommit(True, [], edited, "")
-        done = _run_layout_commit(project, paths, dirty, message, env)
+        with _systemctl_without_units(env) if rollback else contextlib.nullcontext(env) as commit_env:
+            done = _run_layout_commit(project, paths, dirty, message, commit_env)
     except (OSError, subprocess.SubprocessError) as trouble:
         return LayoutCommit(False, [], [], f"коммит не запущен: {trouble}")
     if done.returncode in (0, 3):   # 3 — коммит в истории, сообщение не то: историю не правим
@@ -2286,6 +2443,10 @@ def _хвост_после_s(проверить, выбрать_хвост, ар
     Основы нет — только строка в журнал, судит ночной прогон."""
     if главные is None:
         return {"исход": "нет хвоста: файла главных проверок нет, S — весь прогон"}
+    if _own_units:
+        # Служба-родитель ещё на старом коде: хвост держал бы её так до часа и краснел бы на ней.
+        print(f"[обновление] хвост: {', '.join(_own_units)} ждёт перезапуска — судит ночной прогон")
+        return {"исход": "ждёт перезапуска службы"}
     try:
         выбор = [имя for имя in выбрать_хвост(release_files(архив)) if имя not in набор_s]
     except LookupError as беда:
@@ -2620,6 +2781,33 @@ def _removed_words(archive) -> str:
     return words
 
 
+@contextlib.contextmanager
+def _command_answered(env: dict, command: str, calls: list, code: int):
+    """Окружение, где `command` на эти зовы (доводы строкой) молча отвечает кодом `code`, а
+    прочие передаёт настоящей команде."""
+    with tempfile.TemporaryDirectory(prefix=f"harness-rollback-{command}-") as folder:
+        door = Path(folder) / command
+        answered = "|".join(shlex.quote(call) for call in calls)
+        door.write_text(f'#!/bin/sh\ncase "$*" in {answered}) exit {code} ;; esac\n'
+                        f'exec {shlex.quote(shutil.which(command) or f"/usr/bin/{command}")} "$@"\n', encoding="utf-8")
+        door.chmod(0o755)
+        yield {**env, "PATH": f"{folder}:{env.get('PATH', os.defpath)}"}
+
+
+def _sudo_without_restarts(env: dict):
+    """Раскладка отката: `sudo` отказывает в перезапуске служб, которые обновлятор перезапустит
+    сам. Откат раскладывает прежний пакет его же раскладчиком, а тот перезапускал диспетчер из
+    середины раскладки и гиб вместе с ним; отказ он переживает и идёт дальше."""
+    return _command_answered(env, "sudo", [f"-n systemctl restart {unit}" for unit in RESTARTED_UNITS], 1)
+
+
+def _systemctl_without_units(env: dict):
+    """Коммит отката: гейт «внешние_вызовы» не видит служб. Они ещё на снятом коде — их перезапуск
+    идёт после коммита и вести, — и гейт отвергал бы каждый откат. Расписания он судит как обычно.
+    Послабление здесь, а не в гейте: хук на диске уже прежней версии."""
+    return _command_answered(env, "systemctl", ["list-units --type=service --all --no-legend harness-*"], 0)
+
+
 def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
     """Только раскладчик → True | LayoutFailed | LayoutNotStarted | LayoutTimedOut.
 
@@ -2634,7 +2822,8 @@ def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
         env["HARNESS_LAYOUT_ARCHIVE"] = str(archive)
     if rollback_of is None:
         env["HARNESS_LAYOUT_CARRIED"] = "\n".join(carry_project_records(_layout_project()[0]))
-    done = _run_layout(command, env, timeout)
+    with _sudo_without_restarts(env) if rollback_of is not None else contextlib.nullcontext(env) as layout_env:
+        done = _run_layout(command, layout_env, timeout)
     if getattr(done, "timed_out", False):
         return LayoutTimedOut()
     if done.returncode == КОД_РАСКЛАДКА_НЕ_НАЧАТА:
@@ -3184,6 +3373,8 @@ def _rollback_words(outcome: dict) -> str:
 
 def _occupied_words(outcome: dict) -> str:
     busy = [path for why, path in outcome["оставлено"] if why == "занято"]
+    if not busy:
+        return _rollback_words(outcome)
     return (f"{_rollback_words(outcome)} Есть занятые пути, не возвращены ({len(busy)}): "
             f"{', '.join(busy[:5])}. Производные пересобраны.")
 
@@ -3213,14 +3404,62 @@ def _archive_line(result: dict) -> str | None:
             f"новых {kinds['положен-новый']}, снято {kinds['снят']}")
 
 
+CGROUP_FILE = Path("/proc/self/cgroup")
+_own_units: list = []   # службы, чей перезапуск убьёт этот процесс: ждут его конца
+
+
+def _inside_unit(unit: str) -> bool:
+    """Процесс живёт в cgroup этой службы? `setsid` и `nohup` из неё не выводят."""
+    try:
+        return any(unit in line.strip().split("/") for line in CGROUP_FILE.read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return False
+
+
+RESTART_TIMEOUT_SEC = 120
+
+
+def _cgroup_hidden() -> bool:
+    """В cgroup процесса нет ни одного имени (`0::/`): свою службу по ней не узнать."""
+    try:
+        lines = CGROUP_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return True
+    return not any(line.split(":", 2)[-1].strip("/") for line in lines)
+
+
+def _restart_unit(unit: str) -> bool:
+    try:
+        done = subprocess.run(["sudo", "-n", "systemctl", "restart", unit],
+                              capture_output=True, timeout=RESTART_TIMEOUT_SEC).returncode == 0
+        trouble = "" if done else "не перезапущена и работает на прежнем коде"
+    # PermissionError — тот же предел: sudo — процесс root, и снять его по пределу ядро не даёт.
+    except (subprocess.TimeoutExpired, PermissionError):
+        done, trouble = False, (f"не подтвердила перезапуск за {RESTART_TIMEOUT_SEC} с и может работать "
+                                f"на прежнем коде")
+    if trouble:
+        print(f"[обновление] {unit} {trouble}. Перезапустить: sudo systemctl restart {unit}", file=sys.stderr)
+    # Отказ в чужой службе — нехватка прав, её везёт строителю отчёт установки (root-часть).
+    if trouble and (unit in _own_units or "не подтвердила" in trouble):
+        _сказать_владельцу(f"Служба {unit} {trouble}.")
+    return done
+
+
 def _перезапустить_службы() -> bool:
-    """Носители обновлённого кода — RESTARTED_UNITS, диспетчер последним."""
-    ок = True
-    for служба in RESTARTED_UNITS:
-        готово = subprocess.run(["sudo", "-n", "systemctl", "restart", служба],
-                                capture_output=True, timeout=120)
-        ок = ок and готово.returncode == 0
-    return ок
+    """Носители обновлённого кода — RESTARTED_UNITS, диспетчер последним.
+
+    Службу, из которой запущен сам обновлятор, systemd гасит вместе с ним (KillMode=control-group,
+    находка копии сети 23.12.2026): её перезапуск откладывается до конца процесса. Выйти из cgroup
+    самому нельзя: у агента копии нет ни root на systemd-run, ни своей шины systemd --user."""
+    _own_units[:] = [unit for unit in RESTARTED_UNITS if _inside_unit(unit)]
+    return all([_restart_unit(unit) for unit in RESTARTED_UNITS if unit not in _own_units])
+
+
+def _restart_own_units() -> None:
+    """Последнее действие процесса: на удавшемся перезапуске он здесь и кончается."""
+    for unit in _own_units:
+        print(f"[обновление] последним шагом перезапускаю {unit}: обновлятор запущен из неё")
+        _restart_unit(unit)
 
 
 # Постановку ведёт обновлятор НОВОЙ версии. Находка копии сети
@@ -3327,6 +3566,24 @@ def _взять_корень(argv: list) -> list:
 # Договор сверки с update-watch — КОД возврата, а не фраза вывода: текст
 # остаётся для человека и меняется свободно.
 КОД_ЕСТЬ_НОВОЕ = 3
+UNFINISHED_CODE = 4   # постановка оборвана: сторож зовёт --откатить-оборванную
+RUNNING_CODE = 5      # постановка идёт: её замок занят
+UNREADABLE_CODE = 6   # оборвана, а запись не читается: тот же зов отложит её и скажет владельцу
+
+
+def _unfinished_code() -> int:
+    """Код незаконченной постановки со словами в вывод; 0 — такой нет. Жив ли обновлятор, судит
+    замок: ядро снимает его со смертью процесса, а pid в записи мог бы достаться чужому."""
+    запись = _последняя_постановка()[1]
+    if not запись.get(UNFINISHED):
+        return 0
+    with _замок_постановки() as свободен:
+        слово = "оборвана на середине" if свободен else "идёт сейчас"
+        коммит = запись.get("коммит")
+        print(f"[обновление] постановка {str(коммит)[:7] if коммит else '(запись не читается)'} не закончена: {слово}")
+        if not свободен:
+            return RUNNING_CODE
+        return UNFINISHED_CODE if коммит else UNREADABLE_CODE
 
 
 def _seed_command(ask: bool) -> int:
@@ -3378,6 +3635,8 @@ def main(argv: list) -> int:
     for поток in (sys.stdout, sys.stderr):
         if isinstance(поток, io.TextIOWrapper):
             поток.reconfigure(line_buffering=True)
+    # До _взять_корень: atexit идёт с конца, и извлечение убирается раньше последнего перезапуска.
+    atexit.register(_restart_own_units)
     argv = _взять_корень(argv)
     _дописать_номер_бота()
     if "--поставить" in argv:
@@ -3413,8 +3672,11 @@ def main(argv: list) -> int:
         _напечатать_причины("новая красная", итог.get("причины новых красных"))
         _напечатать_причины("прочая новая красная", итог.get("прочие новые красные"))
         return 1
-    if "--откатить" in argv:
-        итог = откатить_последнюю(сказать=_сказать_владельцу)
+    if "--откатить" in argv or "--откатить-оборванную" in argv:
+        итог = (откатить_последнюю(сказать=_сказать_владельцу) if "--откатить" in argv
+                else roll_back_interrupted(_сказать_владельцу))
+        if итог is None:
+            return 0
         if not итог.get("откат удался"):
             print(f"[обновление] не откачено: {итог.get('беда')}", file=sys.stderr)
             return 1
@@ -3428,11 +3690,16 @@ def main(argv: list) -> int:
         return 1 if не_собрано else 0
     if "--затравка" in argv or "--затравка-спросить" in argv:
         return _seed_command("--затравка-спросить" in argv)
+    if "--оборвана" in argv:   # только состояние записи, без сети: спрашивает старт диспетчера
+        return _unfinished_code()
     if "--версия" in argv:
         версия = версия_установки()
         print(json.dumps(версия or {"нет данных": "версия ещё не записана"},
                          ensure_ascii=False))
         return 0
+    код = _unfinished_code()
+    if код:
+        return код
     ответ = спросить_обновления()
     if ответ.get("беда"):
         print(f"[обновление] спросить не удалось: {ответ['беда']}", file=sys.stderr)

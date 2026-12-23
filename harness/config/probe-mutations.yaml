@@ -1103,10 +1103,13 @@
     - 's@ and r.get("event") not in FALLBACK_REFUSALS\]@]@'
     - 's@ or (row.get("event") == "train.day" and bool(data.get("тег")))@@'
     - 's@ and bool(data.get("тег"))@@'
-    - 's@"уже идёт" in last_line and age_min(last) >= hang_min@"уже идёт" in last_line@'
+    - 's@"уже идёт" in last_line and hung@"уже идёт" in last_line@'
     - 's@ && \[ "$TRAIN_KICKED" != 1 \]; then@; then@'
     - 's@^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-20}"$@:@'
     - 's@pstree -p {pid or .<pid хода>.}@pstree -p@'
+    - 's@if finished or row.get("event") == "train.cut":@if finished:@'
+    - 's@if finished or row.get("event") == "train.cut":@if row.get("event") == "train.cut":@'
+    - 's@ and data.get("код") is not None$@@'
     мутация_случай:
     - 'после отказа новый train.cut, ход не висит — молчим'
     - 'отказ заметок — не отказ хода, молчим'
@@ -1116,6 +1119,9 @@
     - 'пинок «работы не видно» глушится толчком поезда'
     - 'TRAIN_STALL_MIN берётся ПОСЛЕ konf_zagruzit'
     - 'текст даёт команду на pid хода'
+    - 'стадия оборванного хода новому срезу порог не держит — толчок'
+    - 'ход снят посреди ворот, итог записан — стадия закрыта, толчок'
+    - '«ворота зелёные» — не конец хода: 6г ещё идёт, молчим'
   # server_hygiene_check.py: основа образа базы по Config.Env (PG_MAJOR/MYSQL_MAJOR/MARIADB_MAJOR).
   # Ключ через scripts/: копия демона ищет scripts/lib/config.py вверх по дереву,
   # и «из-копии» тогда кладёт рядом scripts/ вместе с harness/. «./» перед именем — чтобы путь
@@ -2663,7 +2669,7 @@
     - s/раскладка_ок, упавшие = разложить(archive=archive, rollback_of=None)/раскладка_ок, упавшие = разложить(archive=archive, rollback_of=None); раскладка_ок = раскладка_ок and not упавшие/
     - 's/^    except Exception as беда:$/    except ZeroDivisionError as беда:/'
     - s/if not раскладка_ок:/if False:/
-    - s/откат_разложен, _ = разложить(archive=rollback_archive, rollback_of=forward_archive)/откат_разложен = True; разложить(archive=rollback_archive, rollback_of=forward_archive)/
+    - 's/откат_разложен, прервана = _lay_previous(разложить, rollback_archive, forward_archive)/_lay_previous(разложить, rollback_archive, forward_archive); откат_разложен, прервана = True, ""/'
     - s/except (subprocess.TimeoutExpired, OSError) as беда:/except ZeroDivisionError as беда:/
     - s/упавшие = пересобрать_производные()/упавшие = []/
     - s/created = _гит("branch", name, прежний, где=каталог)/_гит("reset", "--hard", public, где=каталог); created = _гит("branch", name, прежний, где=каталог)/
@@ -3413,9 +3419,13 @@
     мутация:
     - 's/ ! -name "$LAYOUT_COPY_DIR"//g'
     - 's/^LAYOUT_COPY_DIR="раскладка"$/LAYOUT_COPY_DIR="раскладк*"/'
+    - 's@grep -qE "$head_re" <<< "$head_txt"@printf ''%s'' "$head_txt" | grep -qE "$head_re"@'
+    - 's@\[\[ "$tail_txt" == \*"$(dump_end_marker "$1")"\* \]\]@tail -c 4096 "$1" | grep -qF -- "$(dump_end_marker "$1")"@'
     мутация_случай:
     - 'каталог раскладка/ не исключён — ночной прогон зовёт архивы раскладки чужими (раскладка не чужой, R1-09)'
     - 'имя раскладка узнаётся маской, а не точно — похожий чужой каталог прячется (раскладка не чужой, пара — 4)'
+    - 'шапка дампа ищется трубой в grep -q — SIGPIPE писателя прячет вид дампа (целый дамп при медленном писателе)'
+    - 'маркер конца ищется трубой в grep -q — SIGPIPE писателя объявляет обрыв (целый дамп при медленном писателе)'
   scripts/lib/config.py:
     механизм: scripts/lib/config.py
     доказательство: python3 scripts/lib/config.py --selftest
@@ -15440,6 +15450,23 @@
     - '1 БОЛЬНОЙ: --прямые, ветка добавила файл'
     - '2 --прямые, ветка переименовала файл'
     - '5 ключ без проверки'
+  # Правило «сходимость»: весь список на файл пакета, тяжёлые тоже, и в --прямые; не при --поезд.
+  scripts/test_select_checks_converge.py:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/test_select_checks_converge.py
+    подмена: SELECT_CHECKS
+    мутация:
+    - 's@ or c.name in inputs\["converge"\]\]$@]@'
+    - 's@"новый файл")) + (CONVERGE_RULE,)$@"новый файл"))@'
+    - 's@ and f in inputs\["package_files"\]$@@'
+    - 's@set() if train else convergence_names(root)$@convergence_names(root)@'
+    - 's@^    if unlisted:$@    if False:@'
+    мутация_случай:
+    - '1 БОЛЬНОЙ: правка файла пакета'
+    - '2 --прямые (хакатон)'
+    - '3 правка вне пакета'
+    - '5 --поезд'
+    - '6 имя вне gates.sh'
   # Правило «цели реестра»: цель записи реестра (строка и список), второй реестр, сам реестр,
   # путь с подстановкой не берётся, ключ без проверки и нечитаемый реестр — код 2.
   scripts/test_select_checks_registry.py:
@@ -18353,12 +18380,14 @@
     - 's@^    \[ \$# = 1 \] || refuse@    false \&\& refuse@'
     - 's@^    STATUS_WORDS=1$@    :@'
     - 's@^    \[ "\${STATUS_DOOR:-0}" = 1 \] && \[ "\${STATUS_WORDS:-0}" = 0 \] && GUARD_ARGS=(--статус)$@    [ "${STATUS_DOOR:-0}" = 1 ] \&\& GUARD_ARGS=(--статус)@'
-    - 's@^        printf .%s. "\$1" | grep -qE "\$part" || return 1$@        :@'
+    - 's@^        grep -qE "\$part" <<< "\$1" || return 1$@        :@'
+    - 's@^        grep -qE "\$part" <<< "\$1" || return 1$@        printf "%s" "$1" | grep -qE "$part" || return 1@'
     мутация_случай:
     - 'два текста после --статус — отказ вызова'
     - 'сборщик статуса не позван (ни сборкой, ни меткой)'
     - 'БОЛЬНОЙ СЛУЧАЙ 03.11: ручной текст с заголовками судится потолком вести 1800 — отказ'
     - 'статус без трёх частей — отказ'
+    - 'БОЛЬНОЙ СЛУЧАЙ 23.12: статус тремя строками при медленном писателе доставлен, код 0'
   scripts/test_update_self_seal.py:
     механизм: scripts/update.py
     доказательство: python3 scripts/test_update_self_seal.py
@@ -18630,6 +18659,28 @@
     - 'Р1) в вести «Режим: экономный» — из файла, не из окружения'
     - 'Р2) без ключа — «Режим: обычный», не снятое имя «полный»'
     - 'Р2) без ключа — «Режим: обычный», не снятое имя «полный»'
+  scripts/test_update_interrupted.py:
+    # update.py: своя служба — последним шагом; запись «не закончена» до слияния; обрыв виден и откатывается.
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_update_interrupted.py
+    подмена: из-копии
+    корни: [harness]
+    мутация:
+    - 's@_own_units\[:\] = \[unit for unit in RESTARTED_UNITS if _inside_unit(unit)\]@_own_units[:] = []@'
+    - 's@^    atexit.register(_restart_own_units)$@    pass@'
+    - 's@"коммит": ответ\["коммит"\], UNFINISHED: True,@"коммит": ответ["коммит"],@'
+    - 's@^            return RUNNING_CODE$@            return UNFINISHED_CODE@'
+    - 's@return UNFINISHED_CODE if коммит else UNREADABLE_CODE@return UNFINISHED_CODE@'
+    - 's@if rollback_of is not None else contextlib.nullcontext(env) as layout_env@if False else contextlib.nullcontext(env) as layout_env@'
+    - 's@_systemctl_without_units(env) if rollback else@_systemctl_without_units(env) if False else@'
+    - 's@^    except (subprocess.TimeoutExpired, PermissionError):$@    except subprocess.TimeoutExpired:@'
+    - 's@HIDDEN_CGROUP: _cgroup_hidden()}@HIDDEN_CGROUP: False}@'
+    - 's@if not free or not _последняя_постановка()\[1\].get(UNFINISHED):@if not free:@'
+    - 's@^            os.fsync(поток.fileno()).*$@            pass@'
+    - 's@!= _layout_subject(previous, new):@!= "":@'
+    - 's@^    _unfinished_file(архив).unlink(missing_ok=True)$@    pass@'
+    - 's@^            откатный = _layout_archives()\[1\]$@            pass@'
+    - 's@^        _вернуть_из_копии(Path(запись\["копия"\]), каталог, запись\["вернуть"\])$@        pass@'
   scripts/test_update_retry_red.py:
     # update.py: новая красная «после» гоняется ещё раз ОДИН раз; зелёная при повторе — флейк.
     # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
@@ -19055,7 +19106,7 @@
     - 's@^            after_layout(archive)$@            проверить = (lambda f, g: lambda: (f(), g(archive))[0])(проверить, after_layout)@'
     - 's@^    project = Path(project)$@    raise RuntimeError("мутант: commit_layout бросает")@'
     - 's@n{commit.failure}@n@'
-    - 's@^    слова += _commit_rollback(коммит, прежний, откатный)$@    pass@'
+    - 's@^    слова += прервана + _commit_rollback(коммит, прежний, откатный, laid=уложено)$@    слова += прервана@'
     - 's@^    откат_коммит_слова = _commit_rollback(ответ\["коммит"\], прежний, rollback_archive,$@    откат_коммит_слова = "" if True else _commit_rollback(ответ["коммит"], прежний, rollback_archive,@'
     - 's@range(ADD_INTENT_TRIES if new else 0)@range(0)@'
     - 's@return f" Правлены здесь и не закоммичены: {_named(edited)}." if edited else ""@return ""@'

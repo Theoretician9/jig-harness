@@ -226,7 +226,7 @@ def lay_rollback(project: Path, archive: Path, forward: Path) -> None:
     archive.mkdir(parents=True, exist_ok=True)
     write(project, "harness/a.txt", "a v1\n")
     write(project, "harness/old.txt", "old v1\n")
-    (project / "harness" / "new.txt").unlink()
+    (project / "harness" / "new.txt").unlink(missing_ok=True)   # повтор оборванного отката
     write(project, ".layout-manifest", manifest_before())
     (archive / "journal.tsv").write_text(
         f"# прогон 102 откат план=3 перекрыть=0 по={forward}\n"

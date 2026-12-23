@@ -431,6 +431,8 @@ close_tunnel() {  # снять туннель к панели и убрать е
     if is_tunnel_url "$PANEL_URL"; then write_url ""; fi
 }
 
+# Идёт установка: туннель не поднимаем и не снимаем — конфиг ещё пишется.
+[ "${HARNESS_INSTALLING:-0}" != 1 ] || { touch "$HB"; exit 0; }
 if [ "$PANEL_TUNNEL" != 1 ]; then
     close_tunnel
     touch "$HB"; exit 0

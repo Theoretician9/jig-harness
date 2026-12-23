@@ -39,7 +39,7 @@
     признак: "дамп завершён"
     срок_дней: 2
     мутация:
-      - "s#^    tail -c 4096 \"$1\" 2>/dev/null | grep -qF -- \"$(dump_end_marker \"$1\")\"$#    true#"
+      - "s#^    \\[\\[ \"$tail_txt\" == \\*\"$(dump_end_marker \"$1\")\"\\* \\]\\]$#    true#"
       - "s#^    \\[ \"$ne_smog\" = 0 \\] || printf 'ротация: НЕ убрано каталогов .*$#&; ne_smog=0#"
       - "s#^if \\[ \"${ROT_OTKAZ:-0}\" != 0 \\] || #if false || #"
       - "s#^             -name \"$OWN_COPY_MASK\" 2>/dev/null)$#             2>/dev/null)#"

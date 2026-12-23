@@ -677,7 +677,7 @@ train_board() { # $1=каталог журнала $2=sha пакета из до
     train_take_master_gates "$1"
     PAKET_SHA="$TRAIN_SLICE_PACKAGE"
     train_package_view "$PAKET_SHA" || return 1
-    train_gates "$1" || return 1
+    train_timed ворота train_gates "$1" || return 1
     TRAIN_STATE="ворота зелёные"
     train_record "$1" ""
     TRAIN_STATE=""

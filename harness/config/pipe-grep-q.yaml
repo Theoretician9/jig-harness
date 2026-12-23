@@ -3,7 +3,7 @@
 # получает SIGPIPE, труба отдаёт 141 — ложное «нет». Число только убывает: перевёл место на
 # here-string — уменьши или сними строку. Новый файл сюда не вносится: он сразу пишется без трубы.
 мест_по_файлам:
-  harness/demons/backup.sh: 18
+  harness/demons/backup.sh: 16
   harness/demons/check-builder.sh: 8
   harness/demons/checks-stream.sh: 3
   harness/demons/devmap-selfheal.sh: 8
@@ -18,7 +18,6 @@
   harness/demons/task-closer.sh: 4
   harness/demons/tokens-collector.sh: 3
   scripts/check-secrets.sh: 36
-  scripts/drop-database.sh: 2
   scripts/firewall-docker-ports.sh: 5
   scripts/gates.sh: 1
   scripts/hooks/skill_log.sh: 10
@@ -26,7 +25,6 @@
   scripts/hooks/test_stop_reminder.sh: 30
   scripts/install-docker.sh: 3
   scripts/install-probe.sh: 11
-  scripts/model.sh: 3
   scripts/mutation-probe.sh: 9
   scripts/panel-unit.sh: 2
   scripts/pre-commit-gate.sh: 21
@@ -104,4 +102,3 @@
   scripts/test_watchers_wave2.sh: 3
   scripts/test_watchers_wave3.sh: 2
   scripts/tg-dispatcher.sh: 4
-  scripts/tg_send.sh: 2

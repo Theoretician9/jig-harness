@@ -14,6 +14,8 @@ master не починят руками. Красные master такая вет
   * красный master — одна карточка на эпизод: метка тревоги merge-queue:master-red, дежурный
     отдаёт её alert-task.py один раз, сколько бы веток ни слилось и обходов ни прошло;
     master позеленел — дежурный гасит её (--resolve=merge-queue:master-red);
+  * ветка с файлом пакета судится всем списком «сходимость» и в хакатоне: её красная — отказ 3,
+    красная и на master — слияние и карточка; карточку даёт и отказ, где красны обе;
   * master красен дольше MERGE_QUEUE_MASTER_RED_ALARM_H (по умолчанию 2 ч) — одна строка
     mq.master-красен-долго в журнале очереди и одна тревога merge-queue:master-red-long за
     эпизод, а не на каждом обходе дежурного (раз в 5 мин).
@@ -149,6 +151,41 @@ def case_own_red_refused(tmp: Path) -> None:
              (3, "ворота", None, [], False),
              (code, data.get("итог"), data.get("держится"), mq.held_names(s),
               mq.in_master(s, s.sha(branch))))
+    # Поломка: эпизод открывает только слитая ветка — красный master виден лишь по отказам.
+    duty(s)
+    mq.check("п6-г: смесь — карточка красного master отдана", 1, raised(s, CARD_KEY))
+
+
+# Судья отправителей в малом: дверь канала в любом scripts/*.sh, не названном в списке.
+SENDERS_JUDGE = ("import sys\nfrom pathlib import Path\n"
+                 "known = Path('senders.txt').read_text().split()\n"
+                 "sys.exit(any('tg_send.sh' in p.read_text() and p.name not in known "
+                 "for p in Path('scripts').glob('new-*.sh')))\n")
+CONVERGE_LIST = "harness/config/copy-subject-checks.yaml"
+SENDER = "#!/usr/bin/env bash\n# канал глушит tg_send.sh\n"
+
+
+def case_converge_new_sender(tmp: Path) -> None:
+    """п6-ж: больной случай 23.12 — ветка с новым незаявленным отправителем в хакатоне: правка судью
+    не задевает, судит её список «сходимость». Красен судья и на master — ветка слита, есть карточка."""
+    # Поломка: выбор берёт только прямые пробы — ветка сливается, красную находит поезд.
+    print("п6-ж) новый незаявленный отправитель — отказ очереди, а не поезда")
+    for label, on_master in (("новая", False), ("и на master", True)):
+        s = mq.Stand(tmp / f"п6ж-{on_master}")
+        stub_doors(s)
+        mq.set_conf(s, HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+        mq.master_change(s, "scripts/probe_other.py", SENDERS_JUDGE, "судья отправителей")
+        s.change(s.proj, "senders.txt", "")
+        s.change(s.proj, CONVERGE_LIST, 'сходимость:\n  - имя: "проба-вторая"\n')
+        if on_master:
+            mq.master_change(s, "scripts/new-old.sh", SENDER, "master красный: отправитель")
+        branch, wt = s.tree(f"sender{int(on_master)}")
+        s.change(wt, "scripts/new-run.sh", "#!/usr/bin/env bash\n" if on_master else SENDER)
+        code, data, _ = s.queue(branch, "--json")
+        duty(s)
+        mq.check(f"п6-ж: {label} — выбор взял судью", ["проба-вторая"], data.get("выбор"))
+        mq.check(f"п6-ж: {label} — код и карточка", (0, 1) if on_master else (3, 0),
+                 (code, raised(s, CARD_KEY)))
 
 
 def case_red_master_card_once(tmp: Path) -> None:
@@ -195,7 +232,7 @@ def case_red_master_long_alarm_once(tmp: Path) -> None:
 
 
 CASES = [case_fix_one_of_two_reds_merged, case_green_master_card_resolved, case_own_red_refused,
-         case_red_master_card_once, case_red_master_long_alarm_once]
+         case_converge_new_sender, case_red_master_card_once, case_red_master_long_alarm_once]
 
 
 def main() -> int:

@@ -1080,6 +1080,12 @@
     причина: "пишет profiles.json и state.json: меняет аккаунт следующей смены"
   "scripts/lib/accounts.py":
     класс: C2
+  "scripts/lib/install_mark.sh":
+    класс: C2
+  "scripts/lib/claude_consent.py":
+    класс: C2
+  "scripts/test_clean_install_quiet.py":
+    класс: D
   "scripts/lib/account_key.sh":
     класс: C2
   "scripts/test_switch_account.sh":

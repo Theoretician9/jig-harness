@@ -2851,6 +2851,8 @@ def run_probe(ctx: Context, base: str, tip: str, shift: tuple = ()) -> GateRun:
             ok = blameless(scratch.fields)
             if ok:
                 remember_red_tip(ctx, tip, scratch.fields["красны_на_master"])
+            # И при своей поломке ветки: красный master поезд встретит раньше следующей пачки.
+            if scratch.fields["красны_на_master"]:
                 open_master_red(ctx, scratch.fields["красны_на_master"])
             say(stop.message)
     return GateRun(0, ok, scratch.fields, buffer.getvalue())
@@ -3482,8 +3484,12 @@ def fast_judge(ctx: Context):
     values = hackathon_values(ctx)
     # Сначала «режим действует»: правила режима (modes.yaml) читаются, только когда он включён —
     # каталог механизма без modes.yaml (стенд runner) без хакатона идёт прежним путём, а не падает.
+    # Файлы пакета — прежним путём: их судит список «сходимость», а красную master от своей
+    # отличает только он (learn_master), и только он гонит проверки на runner.
+    converge = select_checks.convergence_names(ctx.project)
     return lambda paths: (hackathon.covers(paths, values) and hackathon.rule("слияние") == "сразу"
-                          and not hackathon.touches_harness_guards(paths))
+                          and not hackathon.touches_harness_guards(paths)
+                          and not (converge and select_checks.package_files(paths)))
 
 
 def branch_paths(ctx: Context, entry: Entry) -> list[str]:

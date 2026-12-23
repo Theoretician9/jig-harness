@@ -61,7 +61,7 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
         [ "$name" = "$a" ] && return 0
     done
     # Полное имя: claude-fable-5, claude-haiku-4-5-20251001 и т.п.
-    if printf '%s' "$name" | grep -Eq '^claude-[a-z0-9][a-z0-9.-]*$'; then
+    if grep -Eq '^claude-[a-z0-9][a-z0-9.-]*$' <<< "$name"; then
         return 0
     fi
     return 1
@@ -69,7 +69,7 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
 
 новая_команда() {  # старая команда, имя модели → новая команда
     local cmd="${1:-}" name="${2:-}"
-    if printf '%s' "$cmd" | grep -q -- '--model'; then
+    if [[ "$cmd" == *--model* ]]; then
         printf '%s' "$cmd" | sed "s/--model[= ]\+[^ ]\+/--model $name/"
     else
         # Ключ идёт сразу за именем команды: claude … — так же, как его пишут руками.
@@ -249,7 +249,7 @@ model_seq_locked() {
     pane_command_locked text "/model $1" || return 1
     local i=0
     while [ "$i" -lt 20 ]; do
-        if tmux capture-pane -p -t "$2" 2>/dev/null | grep -qi "switch model"; then
+        if grep -qi "switch model" <<< "$(tmux capture-pane -p -t "$2" 2>/dev/null)"; then
             pane_command_locked keys Enter || return 1; break
         fi
         sleep 0.5; i=$((i + 1))

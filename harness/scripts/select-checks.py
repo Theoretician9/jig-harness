@@ -8,7 +8,7 @@
 Проверка задета файлом F, если любое из правил:
   1. F — файл проверки (первый довод её команды) или его самотест `test_<имя>`;
   2. F входит во `входы:` механизма этого файла в mechanisms.yaml (так же читает кэш ворот)
-     или во `входы_проб:` этого файла в release-train.yaml (их кэш не читает);
+     или во `входы_проб:` этого файла в release-train.yaml (имена и шаблоны путей);
   3. граф «кто зовёт» (check-who-calls.py): F — файл, который файл проверки зовёт сам или
      через звено (глубина ≤ 2: импорт, исполнитель, строка-путь; комментарий не вызов);
   4. файл проверки или код, который она зовёт (граф правила 3), читает F: строковый литерал
@@ -29,6 +29,9 @@
   6. диапазон ДОБАВИЛ или переименовал F (git diff --diff-filter=AR), а файл проверки — в
      `новые_файлы_судят:` (release-train.yaml): новый файл без паспорта судит сверщик реестра.
      Правило входит и в `--прямые`; у `--файлы` статуса нет — правило молчит.
+  7. F едет в пакет (compare-with-package.py) — берётся весь список `сходимость:`
+     (copy-subject-checks.yaml), и тяжёлые его проверки, и в `--прямые`: тем же списком замок 6г
+     судит выпуск, и красную иначе находил бы поезд. При `--поезд` молчит — список гонит сам замок.
 Исключение — gates.sh при `--диапазон`, если все его изменённые строки — комментарии и
 объявления верхнего уровня (нулевой отступ, вне раздела флага, хвост — простая команда): его
 судят объявленная проверка и `объявления_читают:` (release-train.yaml), одни комментарии —
@@ -84,6 +87,7 @@ GATES = "scripts/gates.sh"
 MECHANISMS = "harness/config/mechanisms.yaml"
 TRAIN = "harness/config/release-train.yaml"
 LIVE = "harness/config/gates-live.yaml"
+CONVERGE = "harness/config/copy-subject-checks.yaml"
 
 INTERPRETERS = {"python3", "python", "bash", "sh"}
 # Имя в кавычках без подстановки: `проверка "$NAME"` — динамическое имя, его в разборе нет.
@@ -207,11 +211,15 @@ def mechanism_inputs(root: Path) -> dict:
     for mech in load_yaml(root / MECHANISMS).get("механизмы") or []:
         if not mech.get("файл"):
             continue
-        found = set()
-        for pattern in mech.get("входы") or []:
-            found.update(os.path.relpath(p, root) for p in gates_cache.expand(str(pattern), str(root)))
-        result[mech["файл"]] = found
+        result[mech["файл"]] = gates_cache.expand_inputs(mech.get("входы"), str(root))
     return result
+
+
+def probe_inputs(root: Path, spec: dict) -> dict:
+    """Файл проверки → её входы_проб: имя — как есть (правка могла удалить файл), шаблон — по дереву."""
+    import gates_cache  # noqa: PLC0415 — путь добавил mechanism_inputs
+    return {own: {str(p) for p in paths or ()} | gates_cache.expand_inputs(paths, str(root))
+            for own, paths in spec.items()}
 
 
 def registry_targets(root: Path, spec: dict) -> dict:
@@ -277,7 +285,12 @@ def rule_reads(check: Check, f: str, inputs: dict) -> bool:
     return check.name in inputs["read_by"].get(f, ())
 
 
+def rule_converge(check: Check, f: str, inputs: dict) -> bool:
+    return check.name in inputs["converge"] and f in inputs["package_files"]
+
+
 DECLARED_LABEL, READS_LABEL = "объявление ворот", "читает объявления"
+CONVERGE_RULE = ("сходимость", rule_converge)
 
 
 def rule_declared(check: Check, f: str, inputs: dict) -> bool:
@@ -293,6 +306,7 @@ def rule_reads_declarations(check: Check, f: str, inputs: dict) -> bool:
 DECLARATION_RULES = (
     (DECLARED_LABEL, rule_declared),
     (READS_LABEL, rule_reads_declarations),
+    CONVERGE_RULE,
 )
 
 RULES = (
@@ -305,13 +319,14 @@ RULES = (
     ("упомянут в команде", rule_mention),
     ("кто зовёт", rule_called),
     ("читает файл", rule_reads),
+    CONVERGE_RULE,
 )
 
 
 # Правила, где проверка названа самой правкой: файл пробы, её самотест, входы проб, новый файл
 # (сверщики реестров судят его дёшево). «Кто зовёт» и входы механизма сюда не входят — они дают
 # основную массу выбора.
-DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы проб", "новый файл"))
+DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы проб", "новый файл")) + (CONVERGE_RULE,)
 
 
 def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
@@ -332,7 +347,7 @@ def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):
 
 def select(checks: list, files: list, always_all: list, inputs: dict, heavy: bool, direct: bool = False) -> list:
     """Строки (проверка, правило, файл) в порядке gates.sh."""
-    regular = [c for c in checks if heavy or not c.heavy]
+    regular = [c for c in checks if heavy or not c.heavy or c.name in inputs["converge"]]
     # Пробу, названную в данных судьёй узла, выбрал человек, а не догадка правил: тяжесть её не
     # снимает, иначе правку двери согласия в поезде не судил бы никто.
     pool = [c for c in checks if c in regular or check_file(c.words) in inputs["probes"]]
@@ -635,6 +650,22 @@ def live_release_names(root: Path) -> set:
     return set(doors)
 
 
+def convergence_names(root: Path) -> set:
+    """Имена списка «сходимость»; нет файла или раздела (стенд, старая раскладка) — пусто."""
+    path = root / CONVERGE
+    listed = load_yaml(path).get("сходимость") if path.is_file() else None
+    return {entry["имя"] for entry in listed or ()}
+
+
+def package_files(files: list) -> set:
+    """Файлы, что едут в пакет: судит та же карта соответствий, что и сверка с пакетом."""
+    spec = importlib.util.spec_from_file_location(
+        "compare_with_package", Path(__file__).resolve().parent / "compare-with-package.py")
+    compare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    return {f for f in files if compare.место_в_пакете(f)}
+
+
 def off_train_names(train_data: dict, known: set) -> set:
     """Имена из `вне_поезда:` — поезд их не гонит, очередь и полный прогон гонят. Имя вне
     gates.sh или пустая причина — LookupError: опечатка молча вернула бы шум в поезд."""
@@ -660,7 +691,7 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     train_data = load_yaml(root / TRAIN)
     always_all = train_data.get("всегда_всё") or []
     legacy = set(train_data.get("очередь_без_входов") or ())  # прежний ключ в конфигах копий
-    inputs = {"mechanism": mechanism_inputs(root), "probes": train_data.get("входы_проб") or {},
+    inputs = {"mechanism": mechanism_inputs(root), "probes": probe_inputs(root, train_data.get("входы_проб") or {}),
               "outside": set(train_data.get("вне_выбора") or ()) | {
                   check_file(c.words) for c in checks if c.name in legacy and check_file(c.words)}}
     list_readers = list(train_data.get("объявления_читают") or [])
@@ -689,6 +720,11 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     if lost:
         raise LookupError(f"новые_файлы_судят в {TRAIN}: нет проверки с файлом {', '.join(lost)}")
     inputs["added"] = added_files(root, spans)
+    inputs["converge"] = set() if train else convergence_names(root)
+    unlisted = sorted(inputs["converge"] - {c.name for c in checks})
+    if unlisted:
+        raise LookupError(f"сходимость в {CONVERGE}: нет проверки {', '.join(unlisted)} в {GATES}")
+    inputs["package_files"] = package_files(files) if inputs["converge"] else set()
     depth = train_data.get("выбор_глубина_вызовов", DEFAULT_CALL_DEPTH)
     inputs["calls"] = call_graph(root, files_of_checks - {None}, depth, set(always_all))
     skip = {c.name for c in checks if check_file(c.words) in inputs["outside"]}
@@ -809,6 +845,7 @@ STAND_TRAIN = """\
   scripts/beta.sh: [scripts/lib/door.py]
   scripts/check-delta.py: [scripts/lib/door.py]
   scripts/test_door.py: [scripts/lib/door.py]
+  scripts/check-eta.sh: ["data/eta-*.json"]
 """
 # Граф «кто зовёт» (правило 3): цепочка от файла альфы. Глубина 1 — импорт, 2 — исполнитель
 # в строке-пути, 3 — дальше предела; последнее звено зовёт файл альфы обратно (цикл не
@@ -890,7 +927,7 @@ def make_files(root: Path, files: dict) -> None:
 
 def make_stand(root: Path, gates: str = STAND_GATES, train: str = STAND_TRAIN) -> None:
     for rel, text in ((GATES, gates), (MECHANISMS, STAND_MECHANISMS), (TRAIN, train),
-                      ("data/alpha-1.json", "{}"), ("docs/readme.md", "x"), *STAND_CALLS.items()):
+                      ("data/alpha-1.json", "{}"), ("data/eta-1.json", "{}"), ("docs/readme.md", "x"), *STAND_CALLS.items()):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -1007,6 +1044,8 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
         ("БОЛЬНОЙ: --поезд, правка библиотеки двери — пробы, названные в входы_проб",
          n(["scripts/lib/door.py"], train=True) == ["бета", "дельта", "тяжёлая проба двери"]),
         ("входы_проб и без --поезд", n(["scripts/lib/door.py"]) == ["бета", "дельта", "тяжёлая проба двери"]),
+        ("БОЛЬНОЙ: входы_проб шаблоном — файл, который проверка берёт обходом каталога, выбирает её",
+         n(["data/eta-1.json"]) == ["эта"]),
         ("таблица: входы_проб названы своим правилом",
          probe_table.stdout.strip() == "бета ← входы проб ← scripts/lib/door.py\nдельта ← входы проб ← scripts/lib/door.py"
                                        "\nтяжёлая проба двери ← входы проб ← scripts/lib/door.py"),

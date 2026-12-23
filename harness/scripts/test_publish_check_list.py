@@ -208,7 +208,12 @@ class Yard:
         wait_gates = ("if (d / '6г-после-ворот').exists():\n"
                       "    import time as _t; _j = pathlib.Path(%r); _end = _t.time() + 120\n"
                       "    while _t.time() < _end and not (_j.exists() and '\"ворота зелёные\"' in _j.read_text()):\n"
-                      "        _t.sleep(0.2)\n" % str(self.log / "release-train.jsonl"))
+                      "        _t.sleep(0.2)\n" % str(self.log / "release-train.jsonl")
+                      # Метка «6г-после-ядра»: вердикт 6г — когда команда ядра ворот уже пошла (файл «ядро-идёт»).
+                      + "if (d / '6г-после-ядра').exists():\n"
+                      "    import time as _t; _end = _t.time() + 300\n"
+                      "    while _t.time() < _end and not (d / 'ядро-идёт').exists():\n"
+                      "        _t.sleep(0.2)\n")
         # Типовая копия (6г): код — из файла «типовая-код» двора, сон — из «типовая-сон»; звали — с
         # доводами; старт и конец полного стенда — эпохой. «--ключ» отвечает сразу, как настоящий судья:
         # иначе ключ стоил бы полного сна и коду, и вердикт хода по ключу не складывался бы.
@@ -764,18 +769,20 @@ def case_train_typical_red_stops_gates(root):
     # позже. Фоновая 6г вышла не с 0 — ворота гаснут всем деревом процессов, ход сразу в отказ 6г.
     y = Yard(root)
     write(y.project / "harness/config/release-train.yaml",
-          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n  - { имя: долгое, команда: 'sleep 41.37' }\n")
+          "ядро_потолок_мин: 1\nвыбор: { потолок_мин: 1 }\nядро:\n"
+          f"  - {{ имя: долгое, команда: 'touch \"{y.d}/ядро-идёт\"; sleep 41.37' }}\n")
     git(y.project, "add", "-A")
     git(y.project, "commit", "-qm", f"ядро\n\nDev-Map: {CARD_DONE}")
     y.train_consent()
     y.spoil_typical()
-    write(y.d / "типовая-сон", "20\n")  # 6г краснеет, когда ядро ворот уже идёт (до него ~12 с)
+    write(y.d / "6г-после-ядра", "")  # не секунды: под нагрузкой ядро начиналось через 43 с, гасить было нечего
     rc, out, _ = y.run("--поезд")
     alive = subprocess.run(["pgrep", "-f", "sleep 41.37"], capture_output=True, text=True).stdout.split()
     for pid in alive:
         subprocess.run(["kill", pid])
-    took = iso_epoch(out, "ворота поезда · конец") - iso_epoch(out, "ворота поезда · старт")
-    assert rc == 1 and took < 35, f"красная 6г не оборвала ворота: код {rc}, ворота {took:.0f} с:\n{out}"
+    assert (y.d / "ядро-идёт").exists(), f"ядро ворот не начиналось — гасить было нечего:\n{out}"
+    took = iso_epoch(out, "ворота поезда · конец") - (y.d / "ядро-идёт").stat().st_mtime
+    assert rc == 1 and took < 35, f"красная 6г не оборвала ворота: код {rc}, от старта ядра {took:.0f} с:\n{out}"
     assert not alive, f"ворота остались жить после отказа 6г: {alive}"
     assert "библиотека процессов" in out[out.find("замок 6г · конец"):], f"отказ не про 6г:\n{out}"
     last = [json.loads(l) for l in (y.log / "release-train.jsonl").read_text(encoding="utf-8").splitlines()
@@ -798,6 +805,10 @@ def case_train_stage_events(root):
     battle = [(s, f) for s, f, _, _ in stages if s in ("очередь", "заметки", "сборка")]
     assert battle == [("очередь", "начало"), ("очередь", "конец"), ("заметки", "начало"), ("заметки", "конец"),
                       ("сборка", "начало"), ("сборка", "конец")], f"стадии боя не те или не по порядку: {battle}"
+    # Простой 23.12: ворота поезда шли после конца 6г без записей, и сторож сессий звал ход висящим.
+    gates = [(s, f) for s, f, _, _ in stages if s in ("очередь", "ворота", "заметки")]
+    assert gates[2:4] == [("ворота", "начало"), ("ворота", "конец")], \
+        f"ворота — не парой между очередью и заметками: {gates}"
     ends = {s: (o, d) for s, f, o, d in stages if f == "конец"}
     assert ends["чек-лист"][0] == "ok" and ends["чек-лист"][1].get("находок") == 0, f"конец чек-листа: {ends}"
     assert ends["6г"][0] == "ok" and ends["6г"][1].get("код") == 0, f"конец 6г: {ends}"
@@ -1153,11 +1164,14 @@ def case_train_pair_no_queue_lock(root):
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     with open(y.log / "merge-queue.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        rc, out, sec = y.run("--проверка", "--поезд", sha)
+        rc, out, _ = y.run("--проверка", "--поезд", sha)
+    # Судит признак, не секунды: замок держим до конца хода, а стадию «очередь» поезд пишет до ожидания.
+    stages = [s for s, *_ in train_stages(y)]
+    assert "чек-лист" in stages and "очередь" not in stages, f"поезд ждал замок очереди: {stages}\n{out}"
     assert "очередь слияния занята" not in out and "замок очереди слияния взят" not in out, \
         f"пара в журнале, а поезд брал замок очереди:\n{out}"
     assert f"срез: проект {pair}, пакет {sha}" in out, f"срез не пара журнала:\n{out}"
-    assert rc == 0 and sec < 45, f"код {rc}, {sec:.0f} с:\n{out}"
+    assert rc == 0, f"код {rc}:\n{out}"
     assert not (y.log / "merge-queue" / "выпуск-ждёт").exists(), "знак «выпуск ждёт» положен без замка"
 
 

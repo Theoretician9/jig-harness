@@ -22,6 +22,9 @@ from config import agent_state_dir, agent_state_path, make_agent_state_dir, ко
 
 ИМЯ = re.compile(r"[a-z0-9-]{1,20}")
 ЛИМИТ_ПЕРЕКЛЮЧЕНИЙ = 20
+# Причины путь_ключа, при которых ключа под именем нет: терять нечего, место свободно.
+КЛЮЧА_НЕТ = "файла ключа нет"
+КЛЮЧ_ПУСТ = "файл ключа пуст"
 
 
 def каталог() -> str:
@@ -84,12 +87,12 @@ def путь_ключа(имя_файла) -> tuple:
     if os.path.dirname(путь) != корень:
         return "", "файл ключа вне каталога секретов"
     if not os.path.isfile(путь):
-        return "", "файла ключа нет"
+        return "", КЛЮЧА_НЕТ
     try:
         пусто = not open(путь, encoding="utf-8").read().strip()
     except (OSError, UnicodeDecodeError):
         return "", "файл ключа не прочесть"
-    return ("", "файл ключа пуст") if пусто else (путь, "")
+    return ("", КЛЮЧ_ПУСТ) if пусто else (путь, "")
 
 
 def файл_ключа(проф: dict) -> tuple:

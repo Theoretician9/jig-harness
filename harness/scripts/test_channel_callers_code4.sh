@@ -177,9 +177,21 @@ for name in acceptance-watch checks-stream stack-watch dispatcher-stall-watch; d
         "$(grep -qE '^[^#]*\bchannel_send(_doc)? ' "$f" && echo да || echo нет)"
 done
 # Код 4 у приёмки обязан запомнить состав очереди, как и доставка.
+rules_branch=$(awk '/channel_send .*Приёмка: /,/esac/' "${CALLERS[acceptance-watch]}" \
+    | awk '/"\$CHANNEL_RULES_REFUSED"\)/,/;;/')
 case_check "С: acceptance-watch на коде 4 запоминает состав очереди" да \
-    "$(awk '/channel_send .*Приёмка: /,/esac/' "${CALLERS[acceptance-watch]}" \
-        | grep -A1 'CHANNEL_RULES_REFUSED' | grep -q 'SOSTAV.*SLED' && echo да || echo нет)"
+    "$(grep -qE '^[^#]*\bremember_queue\b' <<< "$rules_branch" && echo да || echo нет)"
+# Запись исполняется, а не ищется строкой: функция вынута из демона и звана на своём файле.
+remember_body=$(sed -n '/^remember_queue() {$/,/^}$/p' "${CALLERS[acceptance-watch]}")
+remember_run() {  # $1 = режим прогона демона; печатает, что осталось в файле состава
+    printf 'прежний' > "$T/queue-mark"
+    env -i PATH="$PATH" REZHIM="$1" SOSTAV=новый SLED="$T/queue-mark" \
+        bash -c "$remember_body"$'\nremember_queue' > /dev/null 2>&1
+    cat "$T/queue-mark"
+}
+case_check "С: remember_queue вынута из acceptance-watch" да "$([ -n "$remember_body" ] && echo да || echo нет)"
+case_check "С: remember_queue в боевом прогоне пишет состав" новый "$(remember_run --применить)"
+case_check "С: remember_queue в сухом прогоне состав не трогает" прежний "$(remember_run '')"
 
 echo
 if [ "$CASES_FAILED" = 0 ]; then

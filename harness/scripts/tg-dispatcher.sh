@@ -1373,6 +1373,13 @@ if harness_off_now; then
         || say "повтор выключения при старте вернул код $?"
 fi
 
+# Обновление, которое погибло вместе с прежним диспетчером, откатывается сразу, а не раз в
+# сутки: дерево между версиями запрещает помощников. Фоном — откат идёт минуты.
+if ! harness_off_now && [ -f "$PROJECT_DIR/harness/demons/update-watch.sh" ]; then
+    ( exec 3<&- 9>&-; setsid nohup bash "$PROJECT_DIR/harness/demons/update-watch.sh" --оборвана \
+        >> "$LOG_DIR/update-watch.log" 2>&1 < /dev/null & )
+fi
+
 # Меню бота в Telegram сверяется с данными при каждом старте: диспетчер при выкате
 # не перезапускается, а меню живёт на стороне Telegram. Фоном — getMyCommands
 # отвечает до 20 с, и первый getUpdates её не ждёт; отказ Telegram канал не роняет.

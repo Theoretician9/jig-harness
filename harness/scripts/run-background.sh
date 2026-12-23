@@ -22,6 +22,8 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$HERE/lib/config.sh"
 # shellcheck disable=SC1091
 source "$HERE/lib/events.sh"
+# shellcheck disable=SC1091
+source "$HERE/lib/install_mark.sh"
 konf_zagruzit
 
 # --разрешён <id>: только ответ «пойдёт ли запуск» (rc 0 — да, 1 — погашен), без записи.
@@ -131,6 +133,12 @@ if owned_by_triggers; then
 fi
 
 [ "$probe_only" -eq 0 ] || exit 0
+
+# Идёт установка: владелец ещё ничего не выбрал. Канал заглушён (tg_send.sh,
+# emergency-send.sh), остальное решает сам процесс по HARNESS_INSTALLING.
+if install_running "$STATE_DIR"; then
+    export HARNESS_INSTALLING=1 HARNESS_CHANNEL_MUTE="идёт установка"
+fi
 
 # Ребёнок идёт ФОНОМ с ожиданием: ловушку bash исполняет только после конца
 # переднего ребёнка, и TERM обёртке дошёл бы до ребёнка уже после его смерти.

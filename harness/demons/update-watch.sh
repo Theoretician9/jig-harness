@@ -12,11 +12,16 @@
 #   ask    — спросить в боте, поставить по ответу;
 #   auto   — поставить сразу и отчитаться (умолчание).
 #
+# Пока идёт установка (HARNESS_INSTALLING от run-background.sh) — только сверка:
+# режима владелец ещё не выбирал, а обновление подменило бы пакет под установщиком.
+#
 # Чем проверяется: --selftest (решение по режиму — чистой функцией; демон
 # целиком на стенде через настоящее ядро) плюс проверка ядра
 # scripts/test_update.py.
 #
 # Запуск: cron, раз в сутки; метка heartbeat — update-watch.
+#   --оборвана — только оборванная постановка: без сети и без новой версии. Так зовёт
+#   диспетчер при старте: обновлятор чаще всего гибнет вместе с ним.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 
@@ -31,6 +36,7 @@ konf_zagruzit
 
 PROJECT_DIR="${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}"
 UPDATE_MODE="${UPDATE_MODE:-auto}"
+[ "${HARNESS_INSTALLING:-0}" != 1 ] || UPDATE_MODE=manual
 YADRO="$PROJECT_DIR/scripts/update.py"
 
 # Что делать при найденном обновлении — РЕШЕНИЕ отдельно от действия: его и
@@ -102,6 +108,19 @@ fi
 
 [ -f "$YADRO" ] || { say "ядра обновления нет: $YADRO"; exit 1; }
 
+# Обновлятор убит посреди постановки (находка копии сети 23.12.2026): дерево между версиями
+# не проверено, поэтому откат; владельцу итог говорит ядро.
+roll_back_interrupted() {
+    say "$ANSWER — откатываю"
+    python3 "$YADRO" --откатить-оборванную 2>&1 | while IFS= read -r stroka; do say "$stroka"; done
+}
+
+if [ "${1:-}" = "--оборвана" ]; then
+    ANSWER=$(python3 "$YADRO" --оборвана 2>&1)
+    case $? in 4 | 6) roll_back_interrupted ;; esac
+    exit 0
+fi
+
 ANSWER=$(python3 "$YADRO" --сверить 2>&1)
 RC=$?
 # Исход — по коду возврата ядра (КОД_ЕСТЬ_НОВОЕ в update.py), а не по словам
@@ -110,6 +129,14 @@ RC=$?
 case "$RC" in
     0) HAS_NEW=0 ;;
     3) HAS_NEW=1 ;;
+    4 | 6)
+        roll_back_interrupted   # новую — следующим запуском
+        touch "$HEARTBEAT_DIR/update-watch"
+        exit 0 ;;
+    5)
+        say "$ANSWER"
+        touch "$HEARTBEAT_DIR/update-watch"
+        exit 0 ;;
     *)
         # Недоступное хранилище — не повод будить владельца каждые сутки: пишем в
         # журнал, метку ставим (демон жив), молчим.

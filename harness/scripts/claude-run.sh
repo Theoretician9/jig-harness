@@ -10,6 +10,9 @@
 # код 0 без личности, и сбой сборки не виден ни по коду, ни по выводу.
 # --strict-mcp-config носитель не добавляет: смена стартует без него, и флаг
 # снял бы с неё плагины с MCP; вызывающий кладёт его в доводы сам.
+# Класс «прибор» — вопрос к модели, а не смена: из каталога харнеса claude прочёл бы
+# CLAUDE.md и хуки смены и заговорил бы с владельцем. Поэтому оттуда он уходит в пустой
+# каталог, а канал для него заглушён всегда.
 # Двери проб: CLAUDE_BIN, SELF_PROMPT_PY, HARNESS_ALERT_TASK.
 set -u
 export LC_ALL=C.UTF-8
@@ -76,4 +79,18 @@ case " $* " in
             && mark="$(printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | sha256sum | cut -c1-8)"
         printf '{"type": "harness_account", "отпечаток": "%s", "ts": %s}\n' "$mark" "$(date +%s)" ;;
 esac
+# Смену, поднятую сторожем посреди установки, глушение канала не касается: окружение
+# сервера tmux пережило бы установку.
+[ "$cls" != оркестратор ] || unset HARNESS_CHANNEL_MUTE HARNESS_INSTALLING
+if [ "$cls" = прибор ]; then
+    export HARNESS_CHANNEL_MUTE="класс прибор"
+    here_now="$(pwd -P)/"
+    for tree in "$(dirname "$HERE")" "${PROJECT_DIR:-}"; do
+        [ -n "$tree" ] || continue
+        [[ "$here_now" == "$(readlink -f "$tree")/"* ]] || continue
+        mkdir -p "$LOG_DIR/self-prompt/empty" && cd "$LOG_DIR/self-prompt/empty" \
+            || refuse "пустой каталог для прибора не создан"
+        break
+    done
+fi
 exec "${CLAUDE_BIN:-claude}" --append-system-prompt-file "$f" "$@"

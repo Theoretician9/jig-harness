@@ -20,7 +20,7 @@ model_imya_dopustimo() {  # имя → 0 годится, 1 нет
         [ "$name" = "$a" ] && return 0
     done
     # Полное имя: claude-fable-5-1, claude-haiku-4-5-20251001 и подобные.
-    printf '%s' "$name" | grep -Eq '^claude-[a-z0-9][a-z0-9.-]*$'
+    grep -Eq '^claude-[a-z0-9][a-z0-9.-]*$' <<< "$name"
 }
 
 # Алиас и полное имя — одна и та же модель: «opus» и «claude-opus-5» сравнивать

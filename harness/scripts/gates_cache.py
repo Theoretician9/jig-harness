@@ -84,6 +84,11 @@ def expand(pattern: str, root: str) -> list[str]:
                   and not p.endswith(".pyc"))
 
 
+def expand_inputs(patterns, root: str) -> set[str]:
+    """Пути от корня по списку входов (имена и шаблоны) — один разбор у выбора и у ключа кэша."""
+    return {os.path.relpath(p, root) for pattern in patterns or () for p in expand(str(pattern), root)}
+
+
 class Hasher:
     """Хеш содержимого файла считается раз за прогон: входы механизмов пересекаются."""
 
@@ -364,7 +369,7 @@ def auto_lines(root: Path, sc, checks: list):
         else:
             closure = [own, *sorted(graph.get(own, ()))]
             files = set(closure) | {s for s in sc.selftest_names(own) if (root / s).is_file()}
-            files |= {str(p) for p in probes.get(own) or ()}
+            files |= expand_inputs(probes.get(own), str(root))
             wide = False
             for rel in closure:
                 tails, reads_unnamed = index.scan(rel)

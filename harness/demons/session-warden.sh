@@ -1634,23 +1634,39 @@ def stage_of(row):
     data = row.get("data") if isinstance(row.get("data"), dict) else {}
     return (data.get("стадия") if row.get("event") == "train.stage" else None), data
 
-def hang_limit(last):
-    """Порог висяка и слова о стадии. Внутри стадии событий нет, поэтому молчание
-    судим по её же обычной длине: полуторная наибольшая из 10 последних удачных."""
-    stage, data = stage_of(last)
-    if not stage or data.get("фаза") != "начало":
-        return limit, ""
+def open_stages():
+    """Начала стадий хода без конца. 6г и ворота идут рядом: последней строкой бывает конец
+    одной, пока идёт другая. Снятый сигналом ход концов стадий не пишет: их закрывает его итог
+    (train.step с кодом выхода; у «ворота зелёные» кода нет), а убитого без итога — новый срез."""
+    opened = {}
+    for row in rows:
+        stage, data = stage_of(row)
+        finished = row.get("event") == "train.step" and data.get("код") is not None
+        if finished or row.get("event") == "train.cut":
+            opened.clear()
+        elif stage and data.get("фаза") == "начало":
+            opened[stage] = row
+        elif stage:
+            opened.pop(stage, None)
+    return opened
+
+def stage_left(stage, start):
+    """(сколько минут стадии ещё можно идти, слова о ней). Внутри стадии событий нет, поэтому
+    молчание судим по её же обычной длине: полуторная наибольшая из 10 последних удачных."""
     ends = [d["секунды"] for s, d in map(stage_of, rows)
             if s == stage and d.get("фаза") == "конец" and d.get("код") == 0 and "секунды" in d][-10:]
     usual = f"обычно до {max(ends) // 60} мин" if ends else "обычная длина неизвестна"
-    return max(limit, 1.5 * max(ends, default=0) / 60), f"; стадия «{stage}» идёт {age_min(last):.0f} мин, {usual}"
+    return (max(limit, 1.5 * max(ends, default=0) / 60) - age_min(start),
+            f"; стадия «{stage}» идёт {age_min(start):.0f} мин, {usual}")
 
 last = rows[-1]
-hang_min, stage_note = hang_limit(last)
+# Ход жив, пока хоть одна его стадия в своём сроке; вне стадий молчание меряет общий порог.
+stage_min, stage_note = max((stage_left(s, r) for s, r in open_stages().items()), default=(0, ""))
+hung = age_min(last) >= limit and stage_min <= 0
 refused = [i for i, r in enumerate(rows)
            if r.get("outcome") == "refused" and r.get("event") not in FALLBACK_REFUSALS]
 look = f"Смотри: pstree -p {pid or '<pid хода>'}; tail {text_log}; tail -3 {path}."
-if "уже идёт" in last_line and age_min(last) >= hang_min:
+if "уже идёт" in last_line and hung:
     print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}{stage_note}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
 elif refused and not any(moved_on(r) for r in rows[refused[-1]:]) \
         and age_min(rows[refused[-1]]) >= limit:
@@ -3371,7 +3387,7 @@ tg_send() {
         # Код 3 — дверь придержала весть БЕЗ досыла (так позвали). Это
         # исполнение правила, а не сбой доставки: ни прямого curl, ни тревоги,
         # иначе обход двери сделал бы правило пустым.
-        [ "$rc" = 3 ] && { TG_SEND_HELD=1; say "придержано дверью канала: держится лимит подписки"; return 0; }
+        [ "$rc" = 3 ] && { TG_SEND_HELD=1; say "придержано дверью канала: ${HARNESS_CHANNEL_MUTE:-держится лимит подписки}"; return 0; }
         # Код 4 — отказ правил переписки (текст не годится, канал исправен): весть
         # уходит вложением через ту же дверь, в обход двери не ходим. Любой иной
         # код — сбой связи, вложение не поможет. Прямой путь ниже — только когда

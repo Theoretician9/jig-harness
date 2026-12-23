@@ -59,6 +59,7 @@ mkdir -p "$pkg/config" "$pkg/scripts/lib"
 printf 'BACKUP_DIR="/var/backups/harness"\n' > "$pkg/config/harness.conf"
 echo 'jobs: []' > "$pkg/config/system-jobs.yaml"
 cp "$here/scripts/lib/config.sh" "$pkg/scripts/lib/config.sh"   # загрузчик конфига — настоящий
+cp "$here/scripts/lib/install_mark.sh" "$here/scripts/lib/claude_consent.py" "$pkg/scripts/lib/"
 cat > "$pkg/scripts/lib/process_library.py" <<'EOF'
 import sys
 if sys.argv[1] == "cron-lines":
@@ -112,6 +113,8 @@ check "А: секреты 700, токен 600" '( . "$H/.harness/install.conf"; 
 check "А: токен не напечатан" '! grep -q "123:abc" "$O"'
 check "А: проект разложен под HOME" '( . "$H/.harness/install.conf"; [ -x "$PROJECT_DIR/scripts/start-agent.sh" ] )'
 check "А: crontab пользователя несёт демонов и HARNESS_HOME" 'grep -q "demo.sh" "$T/linger/crontab" && grep -q "^HARNESS_HOME=$H/.harness" "$T/linger/crontab"'
+check "А: доверие Claude Code — только каталогу проекта" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(list(d[\"projects\"]) != [sys.argv[2]])" "$H/.claude.json" "$(. "$H/.harness/install.conf"; readlink -f "$PROJECT_DIR")"'
+check "А: метка «идёт установка» записана" '[ -s "$H/.harness/state/install-running" ]'
 check "А: user-юнит агента" 'grep -q "start-agent.sh" "$H/.config/systemd/user/harness-agent.service" 2>/dev/null'
 check "А: linger просился у loginctl" 'grep -q "enable-linger proba" "$T/linger/calls/loginctl"'
 check "А: итог списком в конце" 'tail -n 30 "$O" | grep -q "без root:"'

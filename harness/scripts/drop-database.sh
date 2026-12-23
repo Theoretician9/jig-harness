@@ -112,8 +112,9 @@ drop_db() {
     printf 'DROP DATABASE "%s";\n' "$db" | $DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -v ON_ERROR_STOP=1 -q
     # Проверяем ФАКТ, а не код возврата: «команда прошла» и «базы больше нет» —
     # разные утверждения, и владельцу мы отчитываемся вторым.
-    if $DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -tAc \
-        "select 1 from pg_database where datname = '$db'" | grep -q 1; then
+    # Без трубы в grep -q: под pipefail SIGPIPE писателя читался бы как «базы больше нет».
+    if grep -q 1 <<< "$($DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -tAc \
+        "select 1 from pg_database where datname = '$db'")"; then
         echo "убрать-базу: база «$db» на месте после удаления — считать сделанным нельзя"
         return 1
     fi
@@ -204,8 +205,8 @@ STAND_PY
             "$ts" "$1" "$nonce" "$2" >> "$T/consent-buttons.jsonl"
     }
     db_still_there() {
-        $DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -tAc \
-            "select 1 from pg_database where datname = '$PROBE'" | grep -q 1
+        [[ "$($DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -tAc \
+            "select 1 from pg_database where datname = '$PROBE'")" == *1* ]]
     }
 
     $DB_ADMIN_EXEC psql -U "$DB_ADMIN_USER" -d postgres -q -c "CREATE DATABASE \"$PROBE\"" \

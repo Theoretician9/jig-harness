@@ -82,7 +82,10 @@ FILES = {
     "флаг.txt": "ок\n",
     "scripts/check-live.py": MARK_PY.format(name="живая") + 'print("живая ок")\n',
     "harness/config/gates-live.yaml": 'живое:\n  - проверка: "живая"\n    почему: проба — судит машину\n',
-    "harness/config/release-train.yaml": "выбор_глубина_вызовов: 1\nвсегда_всё: []\nвходы_проб: {}\n",
+    # Имени data/beta-1.json в коде беты нет — его называет только шаблон.
+    "harness/config/release-train.yaml": ('выбор_глубина_вызовов: 1\nвсегда_всё: []\n'
+                                          'входы_проб:\n  scripts/check-beta.sh: ["data/beta-*.json"]\n'),
+    "data/beta-1.json": "{}\n",
     "harness/config/mechanisms.yaml": "механизмы: []\n",
 }
 CACHEABLE = ["альфа", "бета", "обход", "срез"]
@@ -203,6 +206,11 @@ def cases(tmp: Path) -> list:
     data = bench.run()
     out.append(("правка читаемого файла (литерал в вызываемом): альфа пересужена, бета из кэша",
                 "альфа" in data.ran() and "бета" not in data.ran()))
+    # Файл, который называет только шаблон входов_проб.
+    (stand / "data/beta-1.json").write_text('{"b": 1}\n', encoding="utf-8")
+    globbed = bench.run()
+    out.append(("БОЛЬНОЙ: правка файла из шаблона входы_проб — бета пересужена, альфа из кэша",
+                "бета" in globbed.ran() and "альфа" not in globbed.ran()))
     # Окружение среза: паспорт установки.
     (bench.home / "harness.conf").write_text('GATES_CHECK_TIMEOUT_SEC="61"\n', encoding="utf-8")
     conf = bench.run()

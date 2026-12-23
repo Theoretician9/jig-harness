@@ -200,14 +200,33 @@ tg_send() {  # $1 = текст владельцу, дальше доводы д�
 # пересоздавался сегодня же, тогда как харнес стоит с 11.08. Окно по правкам
 # конфига обнулялось бы при каждой из них и глушило настоящую тревогу на
 # CRON_STALE_MIN минут — сторож, который выключается редактированием.
-# Нет btime (файловая система без него) — окно равно аптайму, как раньше.
+# Нет btime (файловая система без него) — это слагаемое пропускается.
+#
+# Каталог установки рождается в её начале, а crontab и таймер sentinel — в конце, и
+# установка дольше CRON_STALE_MIN сама выглядела стоящим cron. Поэтому окно не больше
+# возраста включения таймера, а пока установка идёт, оно нулевое.
 окно_cron_мин() {
-    local up born inst
-    up=$(аптайм_мин)
+    local window born age
+    [ "${HARNESS_INSTALLING:-0}" != 1 ] || { echo 0; return 0; }
+    window=$(аптайм_мин)
     born=$(stat -c '%W' "$(dirname "$INSTALL_CONF")" 2>/dev/null || echo 0)
-    [[ "$born" =~ ^[0-9]+$ ]] && [ "$born" -gt 0 ] || { printf '%s\n' "$up"; return 0; }
-    inst=$(( ( $(date +%s) - born ) / 60 ))
-    [ "$inst" -lt "$up" ] && printf '%s\n' "$inst" || printf '%s\n' "$up"
+    if [[ "$born" =~ ^[0-9]+$ ]] && [ "$born" -gt 0 ]; then
+        age=$(( ( $(date +%s) - born ) / 60 ))
+        [ "$age" -ge "$window" ] || window=$age
+    fi
+    age=$(таймер_включён_мин)
+    [ -z "$age" ] || [ "$age" -ge "$window" ] || window=$age
+    printf '%s\n' "$window"
+}
+
+# Сколько минут включён таймер этого сторожа; пусто — таймера нет или он не включён.
+# Имя берётся от своей службы: у установки с другим префиксом юнит зовётся иначе.
+таймер_включён_мин() {
+    local timer since
+    timer=$(sed -n 's|.*/\([^/]*-sentinel\)\.service$|\1.timer|p' /proc/self/cgroup 2>/dev/null | head -1)
+    since=$(systemctl show "${timer:-harness-sentinel.timer}" -p ActiveEnterTimestampMonotonic --value 2>/dev/null || true)
+    [[ "$since" =~ ^[0-9]+$ ]] && [ "$since" -gt 0 ] || return 0
+    awk -v since="$since" '{print int(($1 - since / 1000000) / 60)}' /proc/uptime
 }
 
 состояние_юнита() { systemctl is-active "$1" 2>/dev/null || true; }

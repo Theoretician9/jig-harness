@@ -110,6 +110,11 @@ EOF
 сделано "install.conf и harness.conf в $HARNESS_HOME; журналы, состояние, секреты — каталоги 700"
 выключено "часовой пояс сервера (timedatectl, /etc/localtime) — демоны живут по времени машины, пояс владельца: $OWNER_TZ"
 
+# Пока этот процесс жив, фоновые процессы идут тихо (scripts/lib/install_mark.sh).
+# shellcheck source=lib/install_mark.sh
+source "$HERE/lib/install_mark.sh"
+install_mark_set "$STATE_DIR" "$$" "$PROJECT_DIR" || не_вышло "метка «идёт установка» в $STATE_DIR — демоны могут написать владельцу раньше конца"
+
 # ── г) раскладка харнеса в проект ────────────────────────────────────────────
 шаг "раскладка харнеса в $PROJECT_DIR"
 mkdir -p "$PROJECT_DIR"
@@ -144,6 +149,14 @@ if [[ -s "$TG_TOKEN_FILE" && -n "$TG_CHAT_ID" ]]; then
   MANUAL+=("проверить канал: написать боту в Telegram и дождаться ответа")
 else
   не_вышло "канал Telegram: нет токена (BOT_TOKEN) или TG_CHAT_ID — задайте их и повторите с --resume"
+fi
+
+# Окна «Trust this folder?» и «Bypass Permissions» по умолчанию отвечают «No, exit».
+шаг "согласия Claude Code для $PROJECT_DIR"
+if python3 -I "$HERE/lib/claude_consent.py" --дом "$HOME" --проект "$PROJECT_DIR"; then
+  сделано "доверие каталогу проекта и режим Bypass Permissions — смена не встанет на окнах"
+else
+  не_вышло "согласия Claude Code: первая смена встанет на окне — ответьте в нём сами"
 fi
 
 # ── ж) автостарт: user-юнит при linger, иначе tmux и @reboot ──────────────────

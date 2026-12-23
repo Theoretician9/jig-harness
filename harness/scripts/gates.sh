@@ -276,6 +276,7 @@ done
 проверка "выбор: читает файл" python3 scripts/test_select_checks_reads.py
 проверка "выбор: цели реестра"      python3 scripts/test_select_checks_registry.py
 проверка "выбор: новый файл"      python3 scripts/test_select_checks_added.py
+проверка "выбор: сходимость"      python3 scripts/test_select_checks_converge.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
@@ -390,6 +391,7 @@ done
 проверка "зов модели: приборы"        python3 scripts/test_instrument_carrier.py
 проверка "зов модели: код 79 у фоновых служб" bash scripts/test_carrier_exit79.sh
 проверка "зов модели: код 79 у входа" python3 scripts/test_login_expiry_exit79.py
+проверка "установка: идёт тихо, без решений за владельца" python3 scripts/test_clean_install_quiet.py
 проверка "вход: тот же аккаунт после старта" python3 scripts/test_login_after_start_same_account.py
 проверка "вход: организация без прямого запроса" python3 scripts/test_login_organization_without_api.py
 проверка "аккаунт: лимит из потока CLI" python3 scripts/test_limit_from_stream.py
@@ -1246,6 +1248,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "выключатель модуля" python3 scripts/test_module_switch.py
     проверка "хранилище ответов git" python3 scripts/test_git_store.py
     проверка "режим в вести обновления" python3 scripts/test_update_mode_line.py
+    проверка "обновление: обрыв постановки" python3 scripts/test_update_interrupted.py
     проверка "обновление: повтор красного" python3 scripts/test_update_retry_red.py
     проверка "секреты: значение, не имя" bash scripts/test_check_secrets_letters.sh
     проверка "секреты в логах: все env" python3 scripts/test_secret_in_logs_env_sources.py

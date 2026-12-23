@@ -208,6 +208,7 @@ not_senders:
   scripts/hooks/guard_bash.py: tg_send.sh — образец поиска вызова двери в правиле ротации с преемником (старая смена не пишет в канал); сам владельцу не пишет
   scripts/install-probe.sh: tg_send в шаблоне поиска утечек стенда установки
   scripts/mutation-probe.sh: слово tg_send в комментарии о причинах ложных «дыр» прибора
+  scripts/run-background.sh: tg_send.sh в комментарии о тихой установке — обёртка только глушит канал процессу (HARNESS_CHANNEL_MUTE); дверь не зовёт
   scripts/select-checks.py: tg_send.sh в комментарии о глубине графа зависимостей (узел-хаб); дверь не зовёт
   scripts/stack_freshness.py: пишет отметки после отправки; сам дверь не зовёт
   scripts/status-report.py: собирает текст и JSON статуса; tg_send.sh — в докстроке и комментарии о том, кто его зовёт; шлёт дверь, не он

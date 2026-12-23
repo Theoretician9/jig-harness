@@ -137,6 +137,32 @@ J="$T/stage-old.jsonl"
 OUT=$(run "$J" "$L")
 case_check "длина старше последних 10 концов порог не держит — толчок" "0" "${OUT##*;}"
 
+echo "── ЖИВОЙ СЛУЧАЙ 23.12: 6г и ворота идут рядом, 6г кончилась первой ──"
+J="$T/stage-beside.jsonl"
+{ stage_end 15:00 ворота 0 4200; stage_start 21:10 6г; stage_start 21:11 ворота; stage_end 21:47 6г 0 2200; } > "$J"
+case_check "после конца 6г ворота идут 60 мин при прежних 4200 с — молчим" ";1" "$(run "$J" "$L")"
+J="$T/stage-beside-hung.jsonl"
+{ stage_end 15:00 ворота 0 1200; stage_start 21:10 6г; stage_start 21:11 ворота; stage_end 21:47 6г 0 2200; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "ворота дольше полуторной обычной длины — толчок" "0" "${OUT##*;}"
+case_check "текст называет открытую стадию, а не кончившуюся" "да" \
+    "$(has "$OUT" "стадия «ворота» идёт 60 мин, обычно до 20 мин")"
+J="$T/stage-dead.jsonl"
+{ stage_end 15:00 ворота 0 4200; stage_start 21:11 ворота; ev 21:20 train.cut ok; ev 21:21 train.notes ok; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "стадия оборванного хода новому срезу порог не держит — толчок" "0" "${OUT##*;}"
+J="$T/stage-term.jsonl"
+{ stage_end 15:00 ворота 0 4200; stage_start 21:11 ворота; ev 21:31 train.step ok '{"состояние": "отказ", "код": 0}'; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "ход снят посреди ворот, итог записан — стадия закрыта, толчок" "0" "${OUT##*;}"
+J="$T/stage-gates-green.jsonl"
+{ stage_end 15:00 6г 0 4200; stage_start 21:11 6г; ev 21:41 train.step ok '{"состояние": "ворота зелёные", "код": null}'; } > "$J"
+case_check "«ворота зелёные» — не конец хода: 6г ещё идёт, молчим" ";1" "$(run "$J" "$L")"
+J="$T/stage-killed.jsonl"
+{ stage_end 15:00 ворота 0 1200; stage_start 21:11 ворота; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "процесс умер в стадии без итога — после её срока толчок" "0" "${OUT##*;}"
+
 echo "── ПРОВОДКА: ключ после загрузчика, толчок раньше пинка «работы не видно» ──"
 LOADER=$(grep -n '^konf_zagruzit' "$WARDEN" | head -1 | cut -d: -f1)
 KEY=$(grep -n '^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-' "$WARDEN" | head -1 | cut -d: -f1)

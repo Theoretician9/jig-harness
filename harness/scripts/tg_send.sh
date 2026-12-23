@@ -14,7 +14,7 @@
 #   tg_send.sh --несмотря-на-лимит "текст"   # о лимите, об обновлении, о смене сессии
 #
 # Коды возврата: 0 — доставлено; 1 — сбой связи/API, неподтверждённая доставка
-# или ошибка вызова; 3 — придержано лимитом без досыла; 4 — отказ правил
+# или ошибка вызова; 3 — придержано лимитом или глушением без досыла; 4 — отказ правил
 # переписки (текст не годится). Звонящий должен отличить «перепиши текст» от
 # «канал лёг, повтори»; отказ правил пишет строку и в tg_failures.log.
 #
@@ -67,6 +67,13 @@ FROM_SHIFT=0
 FAIL_LOG="$LOG_DIR/tg_failures.log"
 OUT_LOG="$LOG_DIR/tg_out.jsonl"
 
+# Запасной код панели — вход без канала: в журналах он стоит маской. Вид кода задаёт
+# завести_запасной_код (harness/panel/login.py): пять групп по пять знаков; вход
+# принимает его и строчными.
+mask_panel_code() {  # $1 = текст → текст с маской
+    printf '%s' "$1" | sed -E 's/[A-HJ-NP-Za-hj-np-z2-9]{5}(-[A-HJ-NP-Za-hj-np-z2-9]{5}){4}/•••••/g'
+}
+
 # Журнал ИСХОДЯЩИХ. Заведён 29.09.2026 по слову владельца: «я поменял стиль
 # твоего текста в панели на самый простой, но не вижу, что чтото изменилось».
 # Разбор показал, что проверить это было НЕЧЕМ: входящие диспетчер пишет в
@@ -80,7 +87,7 @@ OUT_LOG="$LOG_DIR/tg_out.jsonl"
 record_outgoing() {  # $1 = текст, $2 = способ доставки (widget|text|file), $3 = вид
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     LANG_LEVEL_NOW=$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")
-    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg level "$LANG_LEVEL_NOW" \
+    jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" --arg level "$LANG_LEVEL_NOW" \
            --arg from_session "$FROM_SHIFT" \
            --arg method "${2:-text}" --arg kind "${3:-}" \
            '{ts: $ts, level: $level, kind: $kind, from_session: ($from_session == "1"), method: $method, text: $text}' \
@@ -96,7 +103,7 @@ write_under_hood() {
     HOOD_LEVEL="$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")" \
     HOOD_SESSION="$FROM_SHIFT" \
     HOOD_TASK_KEY="${TASK_KEY:-}" HOOD_TASK_RC="${TASK_RC:-}" \
-        python3 "$PROJECT_DIR/scripts/lib/channel_kinds.py" --записать "$KIND" "${2:-hood}" "$1" ${3:+"$3"}
+        python3 "$PROJECT_DIR/scripts/lib/channel_kinds.py" --записать "$KIND" "${2:-hood}" "$(mask_panel_code "$1")" ${3:+"$3"}
 }
 
 # jq проверяется ДО работы: без него ответ API нечем разобрать, и отказ был бы
@@ -187,9 +194,11 @@ verdict() {  # ответ-api, что-отправляли
 # Статус словами (владелец 13.12) несёт три части, иначе это не статус, а весть с кнопкой.
 статус_словами_полон() {  # $1 = текст
     # Чередование, а не [Сс] и не grep -i: сторож и демоны зовут дверь и под локалью C.
+    # Без трубы в grep -q: printf пишет построчно, и под pipefail SIGPIPE отвергал бы
+    # верный многострочный статус.
     local part
     for part in '(С|с)делано|СДЕЛАНО' '(Д|д)елается|ДЕЛАЕТСЯ' '(Д|д)альше|ДАЛЬШЕ'; do
-        printf '%s' "$1" | grep -qE "$part" || return 1
+        grep -qE "$part" <<< "$1" || return 1
     done
 }
 
@@ -490,7 +499,7 @@ if [ "${1:-}" = "--selftest" ]; then
     GOLYJ_OUT=$(HARNESS_INSTALL_CONF="$GOLYJ_TMP/install.conf" \
                 bash "$0" --файл "$GOLYJ_TMP/ответ.txt" 2>&1) && GOLYJ_RC=0 || GOLYJ_RC=$?
     проба "БОЕВОЙ ПУТЬ: «--файл» без подписи отказывает, и причина названа" \
-          "$([ "$GOLYJ_RC" != 0 ] && printf '%s' "$GOLYJ_OUT" | grep -q "без внятной подписи" && echo 1 || echo 0)"
+          "$([ "$GOLYJ_RC" != 0 ] && grep -q "без внятной подписи" <<< "$GOLYJ_OUT" && echo 1 || echo 0)"
     # БОЛЬНОЙ СЛУЧАЙ: проба не имеет права трогать боевой журнал недоставленного.
     проба "отказ стенда записан в стендовый журнал, а не в боевой" \
           "$([ -f "$GOLYJ_TMP/tg_failures.log" ] && echo 1 || echo 0)"
@@ -609,6 +618,25 @@ if [ "$KIND_RC" = 0 ]; then
 else
     KIND=авария; ROUTE=чат
 fi
+# Канал заглушён: идёт установка (run-background.sh) или зовёт прибор (claude-run.sh).
+# Весть ложится под капот, задача модели не заводится. Авария живой копии сверх того ждёт
+# конца установки в очереди досыла, и задача по ней заводится сразу; прибору это не
+# положено: его слова владельцу не предназначены.
+MUTE="${HARNESS_CHANNEL_MUTE:-}"
+MUTE_WAITS=0
+if [ -n "$MUTE" ]; then
+    if [ "$IS_RESEND" = 1 ]; then
+        echo "tg_send: канал заглушён ($MUTE) — строка остаётся в очереди досыла" >&2
+        exit 3
+    fi
+    if [ "$KIND" = авария ] && [ "$MUTE" = "идёт установка" ]; then
+        # shellcheck source=lib/install_mark.sh
+        source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/install_mark.sh"
+        if install_over_live "$STATE_DIR" "$OUT_LOG"; then MUTE_WAITS=1; fi
+    fi
+    ROUTE=капот
+    [ "$MUTE_WAITS" = 1 ] || TASK_KEY=""
+fi
 STATUS_WORDS=0
 if [ "$STATUS_DOOR" = 1 ] && [ $# -gt 0 ]; then
     [ $# = 1 ] || refuse "--статус берёт один текст в кавычках: «Сделано: … Делается: … Дальше: …»"
@@ -674,9 +702,14 @@ fi
 # ОЧЕРЕДЬ ДОСЫЛА — та же, что у панели: её обходит sentinel раз в пять минут и
 # снимает строку ТОЛЬКО при доставке.
 RESEND_QUEUE="$LOG_DIR/панель-недоставленное.jsonl"
+в_очередь_досыла() {  # $1 = текст владельцу
+    jq -cn --arg ts "$(date -Is)" --arg text "$1" '{"ts":$ts, "текст":$text}' \
+        >> "$RESEND_QUEUE" 2>/dev/null \
+        || { echo "tg_send: ОТКАЗ — придержанное не легло в очередь досыла, сообщение потеряно" >&2; exit 1; }
+}
 придержать() {  # $1 = что не ушло
     mkdir -p "$LOG_DIR" 2>/dev/null || true
-    jq -cn --arg ts "$(date -Is)" --arg text "$1" --arg reset_at "${RESET_AT:-}" \
+    jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" --arg reset_at "${RESET_AT:-}" \
            --argjson resend "$([ "$NO_RESEND" = 1 ] && echo false || echo true)" \
         '{ts:$ts, script:"tg_send", why:"держится лимит подписки — владельцу молчим до обновления", sbros:$reset_at, "досыл":$resend, text:$text}' \
         >> "$LOG_DIR/придержано-лимитом.jsonl" 2>/dev/null || true
@@ -684,9 +717,7 @@ RESEND_QUEUE="$LOG_DIR/панель-недоставленное.jsonl"
         echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${RESET_AT:+ (обновится в $RESET_AT)}; досыла не будет (так позвали)." >&2
         exit 3
     fi
-    jq -cn --arg ts "$(date -Is)" --arg text "$1" '{"ts":$ts, "текст":$text}' \
-        >> "$RESEND_QUEUE" 2>/dev/null \
-        || { echo "tg_send: ОТКАЗ — придержанное не легло в очередь досыла, сообщение потеряно" >&2; exit 1; }
+    в_очередь_досыла "$1"
     echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${RESET_AT:+ (обновится в $RESET_AT)}; уйдёт досылом после обновления." >&2
     exit 0
 }
@@ -724,6 +755,26 @@ if [ "$ROUTE" = капот ]; then
         [ "${3:-}" = "--caption" ] && HOOD_TEXT="${4:-}"
     fi
     [ -n "$HOOD_TEXT" ] || refuse "пустой текст — отправлять нечего"
+    if [ -n "$MUTE" ]; then
+        # Негодный правилам текст досыл снял бы с очереди молча: отказ получает звонящий.
+        [ "$MUTE_WAITS" = 0 ] || проверить_правила "$HOOD_TEXT" || отказ_правил
+        write_under_hood "[канал заглушён: $MUTE] $HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE" \
+            || echo "tg_send: журнал под капотом не пишется — весть только здесь: $(mask_panel_code "$HOOD_TEXT")" >&2
+        # «Не досылать» зовёт тот, кому 0 — разрешение действовать (перезагрузка сервера).
+        if [ "$NO_RESEND" = 1 ]; then
+            echo "tg_send: канал заглушён ($MUTE) — не отправлено, досыла не будет (так позвали)" >&2
+            exit 3
+        fi
+        if [ "$MUTE_WAITS" = 1 ]; then
+            [ -z "$HOOD_FILE" ] || HOOD_TEXT="$HOOD_TEXT
+Вложение осталось на сервере: $HOOD_FILE"
+            в_очередь_досыла "$HOOD_TEXT"
+            echo "tg_send: канал заглушён ($MUTE) — уйдёт досылом после установки"
+            exit 0
+        fi
+        echo "tg_send: канал заглушён ($MUTE) — владельцу не отправлено"
+        exit 0
+    fi
     if write_under_hood "$HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE"; then
         отметить_отчёт
         if [ "$STATUS_DOOR" = 1 ]; then

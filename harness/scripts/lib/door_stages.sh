@@ -76,7 +76,7 @@ sh_quote() { printf "'%s' " "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 ensure_docker() {
     if [ -n "${STACK_IMAGES:-}${STACK_CHECKS_FILE:-}" ] && ! docker version >/dev/null 2>&1; then
         if [ -z "${DEPLOY_UNDER_SG:-}" ] && command -v sg >/dev/null 2>&1 \
-           && getent group docker | cut -d: -f4 | tr ',' '\n' | grep -qx "$(id -un)"; then
+           && [[ ",$(getent group docker | cut -d: -f4)," == *",$(id -un),"* ]]; then
             say "docker не виден этой сессии, а в группе docker пользователь есть — перезапуск под sg docker"
             export DEPLOY_UNDER_SG=1
             local sg_cmd="" arg
@@ -247,8 +247,9 @@ tag_and_release() {
     local release_log="${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-releases.jsonl"
     HARNESS_TASK=- HARNESS_LOG_DIR="${HARNESS_LOG_DIR:-$LOG_DIR}" harness_event deploy-releases scripts/deploy.sh \
         deploy.release ok "цель=$DEPLOY_SHA $(readlink -f "$PRODUCT_TREE")" "тег=$TAG"
-    # harness_event всегда код 0: что запись легла, видно только по самой строке
-    tail -n 1 "$release_log" 2>/dev/null | grep -qF "\"$TAG\"" \
+    # harness_event всегда код 0: что запись легла, видно только по самой строке. Без трубы
+    # в grep -q: под pipefail SIGPIPE писателя отменял бы выкат при записи на месте.
+    [[ "$(tail -n 1 "$release_log" 2>/dev/null)" == *"\"$TAG\""* ]] \
         || { say "ОШИБКА: запись в журнал выкатов не сделана — выкат отменён до продвижения в прод"; exit 1; }
     say "тег: $TAG"
     # С этой минуты у выката есть адрес, и любой выход без записанного итога — провал (door_on_exit).

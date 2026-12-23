@@ -210,7 +210,7 @@ or_start_episode() {  # $1=сейчас, $2=строки прибора
             case "$rc" in
                 0) or_event owner_reply.told ok "$name" "$age" "смена жива, ответа нет, дверь открыта" ;;
                 3) decision="silent:лимит"
-                   or_event owner_reply.silent skipped "$name" "$age" "лимит начался до отправки" ;;
+                   or_event owner_reply.silent skipped "$name" "$age" "${HARNESS_CHANNEL_MUTE:-лимит начался до отправки}" ;;
                 # Тот же текст на следующей минуте получил бы тот же отказ: эпизод закрыт.
                 "$CHANNEL_RULES_REFUSED") decision="silent:отказ-правил"
                    or_event owner_reply.silent skipped "$name" "$age" "правила канала отвергли текст вести" ;;

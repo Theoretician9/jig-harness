@@ -182,6 +182,9 @@
   scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, scripts/lib/train_journal.py]
   # Пары пакета и проекта судит и сторож записи: без строки хакатон (`--прямые`) его пробу не брал.
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
+  # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
+  # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh"]
 
 # Проверки, которые судят файлы, названные в ДАННЫХ реестра (select-checks.py, правило 5): цель
 # записи не видна ни графом вызовов, ни литералом. Ветка ab7aa3b правила scripts/update.py, выбор
