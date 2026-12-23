@@ -299,6 +299,7 @@ class Stand:
         write(self.pkg / "door.md", "дверь\n")
         pkg_head = commit_all(self.pkg, "пакет 2")
 
+        # Тег — выпуск, только если VERSION помеченного коммита называет его номер (lib/release_tags.py).
         def final_tree(d: Path) -> None:
             write(d / "README.md", "# jig-harness\nСтавится куда угодно.\n")
             write(d / "harness" / "kod.py", "ПОРОГ = 15\n")
@@ -308,9 +309,11 @@ class Stand:
         self.build.mkdir()
         git(self.build, "init", "-q", "-b", "master")
         write(self.build / "README.md", f"старая версия, магазин {FORBIDDEN}\n")
+        write(self.build / "VERSION", "0.1.0\n")
         commit_all(self.build, "версия от 2026-09-12")
         git(self.build, "tag", "-a", "v0.1.0", "-m", "релиз")
         final_tree(self.build)
+        write(self.build / "VERSION", "0.2.0\n")
         # Тему «…, пакет <sha>» публикация читает как коммит пакета прошлого выпуска (door_subjects.released_package).
         commit_all(self.build, f"версия от 2026-11-01, пакет {self.pkg_old}")
         git(self.build, "tag", "-a", "v0.2.0", "-m", "релиз")
@@ -322,9 +325,11 @@ class Stand:
         self.copy.mkdir()
         git(self.copy, "init", "-q", "-b", "master")
         write(self.copy / "README.md", "первая версия\n")
+        write(self.copy / "VERSION", "0.1.0\n")
         commit_all(self.copy, "версия от 2026-09-12 (переписано)")
         git(self.copy, "tag", "-a", "v0.1.0", "-m", "релиз")
         final_tree(self.copy)
+        write(self.copy / "VERSION", "0.2.0\n")
         commit_all(self.copy, "версия от 2026-11-01 (переписано)")
         git(self.copy, "tag", "-a", "v0.2.0", "-m", "релиз")
         self.bundle = self.root / "old.bundle"

@@ -242,8 +242,10 @@ commit_product "C-sborka-padaet"
 conf "$BUILD_LATEST_FAILS" "$ZHIVO"
 run_deploy
 itog "1" "$RC" "3 условие: выкат C упал на сборке"
+itog "да" "$(same_id "$(id_of proba-api:latest)" "$ID_A")" "3 упавшая сборка сдвинула :latest — дверь вернула прежний (A)"
+printf 'proba-api:latest sha256:gryaz3\n' >> "$STATE"   # :latest загрязнён мимо двери (сборка руками)
 ID_DIRTY=$(id_of proba-api:latest)
-itog "нет" "$(same_id "$ID_DIRTY" "$ID_A")" "3 условие: упавшая сборка оставила в :latest чужой образ (не A)"
+itog "нет" "$(same_id "$ID_DIRTY" "$ID_A")" "3 условие: в :latest чужой образ (не A)"
 commit_product "D-mertvyj"
 conf "$BUILD_TAGGED" "$MERTVO"
 run_deploy
@@ -363,7 +365,7 @@ chmod 755 "$GS/state"
 itog "2" "$(guard_rc "docker rmi sha256:$OTHER_ID")" "6 STATE_DIR агенту открыт — сторож судит прежний файл"
 
 echo "── 7. писатель один: только deploy.sh после зелёного health ──"
-# Кто упоминает файл «был живым»: носитель (deploy.sh, lib/door_stages.sh), сторож-читатель,
+# Кто упоминает файл «был живым»: носитель (deploy.sh, lib/door_stages.sh), читатели — сторож и уборка docker,
 # паспорт; пробы, документы и карточки — не код. Пустой список — провал: нечего судить.
 # Судятся файлы кода: реестры проб и механизмов называют имена законно, __pycache__ — не исходник.
 not_code='(^|/)test_[^/]*$|\.md$|^harness/config/(probe-mutations|mechanisms)\.yaml$'
@@ -373,7 +375,7 @@ itog "да" "$([ "${#mentions[@]}" -gt 0 ] && echo да || echo нет)" "7 но
 stray=()
 for f in ${mentions[@]+"${mentions[@]}"}; do
     case "$f" in
-        scripts/deploy.sh|scripts/lib/door_stages.sh|scripts/hooks/guard_bash.py|harness/config/harness.conf) ;;
+        scripts/deploy.sh|scripts/lib/door_stages.sh|scripts/hooks/guard_bash.py|scripts/docker-sweep.py|harness/config/harness.conf) ;;
         *) stray+=("$f") ;;
     esac
 done

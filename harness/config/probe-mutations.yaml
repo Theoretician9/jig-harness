@@ -13667,6 +13667,15 @@
     - 's@if узор\.search(текст) and файл not in@if файл not in@'
     - 's@for н, (узор, _) in enumerate(узоры):@for н, узор in enumerate(буквально):@'
     - 's@if not any(б\.search(текст) for б in буквально) and файл not in нераспознанные:@if False:@'
+    - 's@^    described = .*$@    described = set()@'
+    - 's@^    return готово\.stdout\.decode("utf-8", "surrogateescape")$@    return готово.stdout.decode("utf-8", "surrogateescape").replace("\\r", "\\n")@'
+    - 's@^    if всего != str(len(коммиты)):$@    if False:@'
+    - 's@^    if not set(коммиты) <= set(сообщения\.splitlines()):$@    if False:@'
+    - 's@^        if not listing and .*$@        if False:@'
+    - 's@^        if GREP_RECORD\.sub("", output):$@        if False:@'
+    - 's@^        if _in_repo(directory):$@        if False:@'
+    - 's@\.replace(str(сборка), "<каталог>")$@@'
+    - 's@ lambda m: ascii(m\[0\])\[1:-1\], line)@ lambda m: m[0], line)@'
     мутация_случай:
     - 'находки по содержимому равны прежнему способу'
     - 'находки по содержимому равны прежнему способу'
@@ -13674,6 +13683,15 @@
     - 'находки по содержимому равны прежнему способу'
     - 'находки по содержимому равны прежнему способу'
     - 'строка git без узнанного значения — находка «не распознан»'
+    - 'имя — хвост «-g<хэш>»'
+    - 'одиночный возврат каретки в строке: значения в находках нет'
+    - 'пустой ответ git rev-list при непустой истории — отказ'
+    - 'пустой ответ git log при непустой истории — отказ'
+    - 'пустой ответ git ls-tree при непустой истории — отказ'
+    - 'неразобранный ответ git grep — отказ'
+    - 'git remote отказал при сборе образцов — отказ'
+    - 'git log отказал при сборе образцов — отказ без пути проекта'
+    - 'находка печатается одной строкой'
   # Дерево одним проходом по файлу: отсев обязан пропускать к узорам всё, что узор нашёл бы сам.
   scripts/test_public_clean_one_pass_tree.py:
     механизм: scripts/check-public-clean.py

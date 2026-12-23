@@ -36,8 +36,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 UPDATER = Path(os.environ.get("PROBE_UPDATER") or HERE / "update.py")
 
-ДО = 'PROJECT_NAME="стенд"\nHEARTBEAT_PERIODS="backup:1440 own-job:5"\n'
-ПОСЛЕ = ('PROJECT_NAME="стенд"\n'
+# HARNESS_MODE задан: без него перенос режима дописал бы строку, и конфиг менялся бы не доустановкой.
+ДО = 'PROJECT_NAME="стенд"\nHARNESS_MODE="обычный"\nHEARTBEAT_PERIODS="backup:1440 own-job:5"\n'
+ПОСЛЕ = ('PROJECT_NAME="стенд"\nHARNESS_MODE="обычный"\n'
          'HEARTBEAT_PERIODS="backup:1440 own-job:5 batch_queue:30 claude-mem-fix:1440"\n'
          'BATCH_QUEUE_MAX="4"\n')
 СВОЯ_СТРОКА = 'OWNER_KEY="1"\n'

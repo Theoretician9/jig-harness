@@ -33,10 +33,11 @@ extract() { awk -v f="$1" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ 
 {
   echo 'set -euo pipefail'
   echo 'LOG_DIR="$1"'
-  grep -E '^GATES_[A-Z0-9_]*=' "$src"
+  grep -E '^(GATES_[A-Z0-9_]*|RUNNER_JUDGED|RUNNER_HERE)=' "$src"
   echo 'GATES_LOG="$1/gates.jsonl"; HEAD_SHA=probe; CHANGED="b.txt"; YELLOW_CODE=77'
+  echo 'PASSPORT_INSTALL_CONF=/dev/null'  # паспорт машины гейтов стенда не выключает
   grep -m1 '^GATE_FAILURES=' "$src"
-  for f in journal fail подвести гейт; do
+  for f in journal fail подвести here_only_gates гейт; do
     body=$(extract "$f"); [ -n "$body" ] || { echo "FAIL: функция $f не найдена в хуке" >&2; exit 1; }
     echo "$body"
   done

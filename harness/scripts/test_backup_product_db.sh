@@ -33,10 +33,12 @@ source "$KOREN/scripts/lib/selftest_cases.sh"
 T=$(mktemp -d -t proba-backup-product-db-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
-mkdir -p "$T/h/harness/demons" "$T/h/scripts/lib" "$T/bin" "$T/src"
+mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
 cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$T/h/scripts/lib/"
-cp "$KOREN/scripts/stack-template.py" "$T/h/scripts/"
+cp "$KOREN/scripts/stack-template.py" "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
+# Маски дампов выката backup.sh берёт из реестра: без него прогон неудачен.
+cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
 BS="$T/h/harness/demons/backup.sh"
 
 printf '#!/usr/bin/env bash\necho "# расписание стенда"\n' > "$T/bin/crontab"

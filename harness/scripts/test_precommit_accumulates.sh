@@ -16,8 +16,11 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 {
   echo 'set -euo pipefail'
   echo 'LOG_DIR="$1"; GATES_LOG="$1/gates.jsonl"; HEAD_SHA=probe; CHANGED="a"; YELLOW_CODE=77'
+  # Гейты судятся здесь, а не runner-ом, и паспорт машины их не выключает.
+  echo 'PASSPORT_INSTALL_CONF=/dev/null'
+  grep -E '^(RUNNER_JUDGED|RUNNER_HERE)=' "$src"
   grep -m1 '^GATE_FAILURES=' "$src"
-  for f in journal fail подвести гейт; do
+  for f in journal fail подвести here_only_gates гейт; do
     body=$(extract "$f"); [ -n "$body" ] || { echo "FAIL: функция $f не найдена в хуке" >&2; exit 1; }
     echo "$body"
   done

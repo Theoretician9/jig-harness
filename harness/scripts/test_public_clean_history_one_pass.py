@@ -11,7 +11,12 @@
    образцовый ответ) на стенде: перекрытые образцы в одной строке, кириллица в
    другом регистре, имя копии целым словом и внутри чужого слова, двоеточие в
    пути, больше пяти файлов на образец, след только в старом коммите;
-3. строка, которую git нашёл, а питон не узнал, — находка «не распознан», не тишина.
+3. строка, которую git нашёл, а питон не узнал, — находка «не распознан», не тишина;
+4. имя файла находку не прячет: хвост «-g<хэш>» (git читает его как описание коммита),
+   возврат каретки, перевод строки, байты не в UTF-8;
+5. значение образца не печатается и там, где строку рвёт одиночный возврат каретки;
+6. пустой ответ git при непустой истории и отказ git при сборе образцов — «судить нечем»;
+   каталог без git и репозиторий без коммитов — законно пусты.
 
 Дверь мутаций: PUBLIC_CLEAN_UNDER_TEST — путь к копии check-public-clean.py.
 
@@ -21,6 +26,8 @@
 import importlib.util
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -106,6 +113,100 @@ def прежний_ответ(судья, сборка: Path, пары: list) ->
     return находки
 
 
+def lost_names_repo(root: Path) -> tuple:
+    """Репозиторий, где следы лежали в файлах с трудными именами и удалены; и сами имена."""
+    repo = root / "имена"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "master")
+    (repo / "a").write_text("чисто\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "первый")
+    first = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=7", "HEAD"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    names = {f"выпуск-g{first}": "хвост «-g<хэш>»", "c\rr.txt": "возврат каретки",
+             "n\nl.txt": "перевод строки", os.fsdecode(b"b\xff.txt"): "байт не в UTF-8"}
+    for name in names:
+        (repo / name).write_text(f"{ЗАПРЕТНОЕ}\n", encoding="utf-8")
+    (repo / "cr.txt").write_bytes(f"x {ДОМ}\r{ДОМ} ".encode() + b"\xff\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "второй")
+    git(repo, "rm", "-q", "cr.txt", *names)
+    git(repo, "commit", "-qm", "третий")
+    return repo, names
+
+
+def refusal(judge, action) -> str:
+    """Текст отказа «судить нечем»; иной исход назван своим видом."""
+    try:
+        return f"без отказа: {action()}"
+    except judge.ОтказGit as error:
+        return f"ОтказGit: {error}"
+    except Exception as error:   # noqa: BLE001 — судится вид отказа
+        return type(error).__name__
+
+
+def lost_names(judge, case) -> None:
+    """Случаи 4–6 договора."""
+    pairs = [(ЗАПРЕТНОЕ, "запретное слово"), (ДОМ, "домашний каталог агента")]
+    real = judge._git
+
+    def answered(command: str, answer: str, repo: Path) -> str:
+        """Исход суда истории, когда на `command` git ответил `answer` с кодом 0."""
+        judge._git = lambda where, *a, **k: answer if command in a else real(where, *a, **k)
+        try:
+            return refusal(judge, lambda: judge.найти_в_истории(repo, pairs))
+        finally:
+            judge._git = real
+
+    with tempfile.TemporaryDirectory(prefix="proba-history-names-") as tmp:
+        root = Path(tmp)
+        repo, names = lost_names_repo(root)
+        try:
+            found = judge.найти_в_истории(repo, pairs)
+        except Exception as error:   # noqa: BLE001 — упавший судья — красный случай, а не обрыв пробы
+            found = [type(error).__name__]
+        for name, kind in names.items():
+            case(any(f.endswith(f", содержимое {name}: образец=запретное слово") for f in found),
+                 f"след в удалённом файле назван, имя — {kind}")
+        case(any(f.endswith("содержимое cr.txt: образец=домашний каталог агента") for f in found)
+             and not any(ДОМ in f or "не распознан" in f for f in found),
+             f"одиночный возврат каретки в строке: значения в находках нет ({len(found)})")
+        shown = "".join(map(judge.printable, found)) if hasattr(judge, "printable") else "\r"
+        case(shown.isprintable(), "находка печатается одной строкой без управляющих и битых знаков")
+
+        for command in ("log", "rev-list", "ls-tree"):
+            told = answered(command, "", repo)
+            case(told.startswith("ОтказGit"), f"пустой ответ git {command} при непустой истории — отказ: {told[:60]}")
+        told = answered("grep", "мусор без имени\n", repo)
+        case(told.startswith("ОтказGit") and "мусор" not in told, f"неразобранный ответ git grep — отказ: {told[:60]}")
+
+        empty = root / "пустой"
+        empty.mkdir()
+        case(judge.образцы({}, empty, empty) == judge.образцы({}, root / "нет", root / "нет"),
+             "каталог без git: образцов из него нет, отказа нет")
+        git(empty, "init", "-q", "-b", "master")
+        told = refusal(judge, lambda: judge.найти_в_истории(empty, pairs) + judge.образцы({}, empty, empty)[:0])
+        case(told == "без отказа: []", f"репозиторий без коммитов: законно пуст ({told[:60]})")
+        git(empty, "commit", "-q", "--allow-empty", "-m", "без файлов")
+        told = refusal(judge, lambda: judge.найти_в_истории(empty, pairs))
+        case(told == "без отказа: []", f"коммит без файлов: законно пуст ({told[:60]})")
+
+        bin_dir, path = root / "bin", os.environ["PATH"]
+        bin_dir.mkdir()
+        for command in ("remote", "log"):
+            (bin_dir / "git").write_text(
+                f'#!/bin/sh\nfor a in "$@"; do [ "$a" = {command} ] && {{ echo "fatal: {repo}" >&2; exit 128; }}; done\n'
+                f'exec "{shutil.which("git", path=path)}" "$@"\n', encoding="utf-8")
+            (bin_dir / "git").chmod(0o755)
+            os.environ["PATH"] = f"{bin_dir}:{path}"
+            try:
+                told = refusal(judge, lambda: len(judge.образцы({}, repo, repo)))
+            finally:
+                os.environ["PATH"] = path
+            case(told.startswith("ОтказGit") and str(repo) not in told,
+                 f"git {command} отказал при сборе образцов — отказ без пути проекта: {told[:60]}")
+
+
 def main() -> int:
     судья = загрузить(СУДЬЯ)
     # git стенда и судьи — без конфига git машины и с проверенной UTF-8-локалью: цвет или
@@ -163,6 +264,7 @@ def main() -> int:
             судья._git = настоящий
         случай(any(н == "история 01234567, содержимое чужое.txt: образец=(не распознан)" for н in ответ),
                "строка git без узнанного значения — находка «не распознан», не тишина")
+    lost_names(судья, случай)
 
     if неудач:
         print(f"ПРОБА ПРОВАЛЕНА: неудач {неудач}")

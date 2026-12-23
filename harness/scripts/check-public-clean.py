@@ -87,9 +87,8 @@ _БУКВА = r"[^\W_]"
 @functools.cache
 def слова_путей_пакета(пакет: str) -> frozenset:
     """Слова путей, закоммиченных в пакете: части имён между «/», «.», «_», «-»."""
-    готово = subprocess.run(["git", "-c", "core.quotepath=false", "-C", пакет, "ls-files", "-z"],
-                            capture_output=True, text=True, timeout=60)
-    return frozenset(с.lower() for путь in готово.stdout.split("\0")
+    вывод = _git_or_no_repo(Path(пакет), "-c", "core.quotepath=false", "ls-files", "-z", предел=60)
+    return frozenset(с.lower() for путь in вывод.split("\0")
                      for с in re.split(r"[/._-]+", путь) if с)
 
 
@@ -143,11 +142,23 @@ def обезличить_имена_копий(текст: str, паспорт: 
     return шаблон.sub(НЕЙТРАЛЬНАЯ_КОПИЯ, текст) if шаблон else текст
 
 
+def author_emails(project: Path) -> set:
+    """Почты авторов проекта; вне репозитория и без коммитов их законно нет."""
+    count = _git_or_no_repo(project, "rev-list", "--all", "--count", предел=60).strip()
+    if count == "0" or not count and not _in_repo(project):
+        return set()
+    emails = _git(project, "log", "--format=%ae", предел=60)
+    if not emails:
+        raise ОтказGit("git log: пусто при непустой истории")
+    return set(emails.split())
+
+
 def образцы(паспорт: dict, пакет: Path, проект: Path) -> list:
     """Пары «значение → имя образца». Пустые значения пропускаются.
 
     Пустое значение — не «совпало со всем», а «ключ не заполнен»: PRODUCT_DIR
     на свежей установке пуст, и поиск пустой строки нашёл бы каждый файл.
+    git не ответил — ОтказGit: список без части образцов судил бы «чисто».
     """
     пары = []
     for ключ in ОБРАЗЦЫ_ПАСПОРТА:
@@ -162,16 +173,12 @@ def образцы(паспорт: dict, пакет: Path, проект: Path) -
         пары.append((f"/home/{пользователь}", "домашний каталог агента"))
 
     for каталог, имя in ((пакет, "адрес хранилища пакета"), (проект, "адрес хранилища проекта")):
-        готово = subprocess.run(["git", "-C", str(каталог), "remote", "-v"],
-                                capture_output=True, text=True, timeout=30)
-        for строка in готово.stdout.splitlines():
+        for строка in _git_or_no_repo(каталог, "remote", "-v", предел=30).splitlines():
             части = строка.split()
             if len(части) >= 2 and части[1]:
                 пары.append((части[1], имя))
 
-    почты = subprocess.run(["git", "-C", str(проект), "log", "--format=%ae"],
-                           capture_output=True, text=True, timeout=60)
-    for почта in sorted(set(почты.stdout.split())):
+    for почта in sorted(author_emails(проект)):
         # noreply-адреса не след установки: они одинаковы у всех и стоят в
         # публичной истории любого проекта.
         if почта and "noreply" not in почта:
@@ -295,18 +302,38 @@ def _git(сборка: Path, *аргументы: str, годные: tuple = (0,
          предел: int = 120) -> str:
     """Вывод git. Локаль задаётся ЯВНО: `git grep -i` гнёт не-ASCII только под
     UTF-8, а в кроне и в пустом окружении локали нет — половина истории слепла
-    молча (ревью 17.10, F-sec-05). Код возврата вне `годные` — отказ."""
+    молча (ревью 17.10, F-sec-05). Код возврата вне `годные` — отказ.
+
+    Вывод читается байтами: text=True меняет одиночный возврат каретки на перевод
+    строки (хвост строки со значением печатался как имя файла), а на байте не в
+    UTF-8 падает. surrogateescape возвращает такой путь git теми же байтами."""
     среда = dict(os.environ, LC_ALL=_локаль_utf8())
     try:
         готово = subprocess.run(["git", "-C", str(сборка), *БЕЗ_КОНФИГА_МАШИНЫ, *аргументы],
-                                capture_output=True, text=True, timeout=предел, env=среда)
+                                capture_output=True, timeout=предел, env=среда)
     except subprocess.TimeoutExpired:
         # from None: в исключении вся команда, а в ней значения образцов — в журнал им нельзя.
         raise ОтказGit(f"git {' '.join(аргументы[:2])}: дольше {предел} с") from None
     if готово.returncode not in годные:
-        raise ОтказGit(f"git {' '.join(аргументы[:2])}: код {готово.returncode}, "
-                       f"{готово.stderr.strip()[:200]}")
-    return готово.stdout
+        # Путь проекта — сам образец, а git называет его в отказе «dubious ownership».
+        беда = готово.stderr.decode("utf-8", "replace").strip().replace(str(сборка), "<каталог>")
+        raise ОтказGit(f"git {' '.join(аргументы[:2])}: код {готово.returncode}, {беда[:200]}")
+    return готово.stdout.decode("utf-8", "surrogateescape")
+
+
+def _in_repo(directory: Path) -> bool:
+    place = directory.resolve()
+    return any((parent / ".git").exists() for parent in (place, *place.parents))
+
+
+def _git_or_no_repo(directory: Path, *args: str, предел: int) -> str:
+    """Вывод git; каталог вне репозитория — пусто. Отказ git внутри репозитория — ОтказGit."""
+    try:
+        return _git(directory, *args, предел=предел)
+    except ОтказGit:
+        if _in_repo(directory):
+            raise
+        return ""
 
 
 def найти_в_истории(сборка: Path, пары: list) -> list:
@@ -322,7 +349,17 @@ def найти_в_истории(сборка: Path, пары: list) -> list:
     находки = []
     узоры = [(совпадение(значение, имя), имя) for значение, имя in пары]
 
+    коммиты = _git(сборка, "rev-list", "--all").split()
+    # Число называет сам git: пустой ответ и пустая история — разные факты.
+    всего = _git(сборка, "rev-list", "--all", "--count").strip()
+    if всего != str(len(коммиты)):
+        raise ОтказGit(f"git rev-list: коммитов прочитано {len(коммиты)}, git насчитал {всего or 'пусто'}")
+    if not коммиты:
+        return []
+
     сообщения = _git(сборка, "log", "--all", "--format=%H%n%B")
+    if not set(коммиты) <= set(сообщения.splitlines()):
+        raise ОтказGit("git log: названы не все коммиты истории")
     коммит = "?"
     for строка in сообщения.splitlines():
         if len(строка) == 40 and all(з in "0123456789abcdef" for з in строка):
@@ -333,20 +370,25 @@ def найти_в_истории(сборка: Path, пары: list) -> list:
                 находки.append(f"история {коммит}, сообщение: образец={имя}")
                 break
 
-    коммиты = _git(сборка, "rev-list", "--all").split()
-    if коммиты:
-        находки += _содержимое_истории(сборка, пары, узоры, коммиты)
-    return находки
+    return находки + _содержимое_истории(сборка, пары, узоры, коммиты)
 
 
 GREP_BATCH = 2000   # версий файла на один зов git: длину командной строки ограничивает ядро
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # хэш дерева без файлов, один у всех
+# Имя с таким хвостом git читает как описание коммита (`v1.0-3-g1a2b3c4`), а не как «коммит:путь».
+DESCRIBE_TAIL = re.compile(r"-g[0-9a-fA-F]+\Z")
+# Запись `git grep -z`: в имени файла бывает перевод строки, в тексте строки — нулевой байт.
+GREP_RECORD = re.compile(r"([^\0]*)\0([^\n]*)(?:\n|\Z)")
 
 
 def _commit_files(build: Path, commits: list) -> list:
     """Тройки «коммит, путь, объект» в порядке git grep; ссылок и подмодулей он не читает."""
     files = []
     for commit in commits:
-        for entry in _git(build, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", commit).split("\0"):
+        listing = _git(build, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", commit)
+        if not listing and _git(build, "rev-parse", f"{commit}^{{tree}}").strip() != EMPTY_TREE:
+            raise ОтказGit(f"git ls-tree: пусто на непустом коммите {commit[:8]}")
+        for entry in listing.split("\0"):
             meta, _, path = entry.partition("\t")
             if meta.startswith("100"):
                 files.append((commit, path, meta.split()[2]))
@@ -363,19 +405,23 @@ def _history_lines(build: Path, patterns: list, commits: list) -> list:
     first_seen = {}
     for commit, path, blob in files:
         first_seen.setdefault((path, blob), f"{commit}:{path}")
-    names = list(first_seen.values())
+    asked = set(first_seen.values())
+    described = {name for name in asked if DESCRIBE_TAIL.search(name)}
+    names = [name for name in first_seen.values() if name not in described]
+    calls = [[*names[start:start + GREP_BATCH], "--"] for start in range(0, len(names), GREP_BATCH)]
+    for commit, _, path in (name.partition(":") for name in sorted(described)):
+        calls.append([commit, "--", f":(top,literal){path}"])
     lines = {}
-    for start in range(0, len(names), GREP_BATCH):
+    for call in calls:
         output = _git(build, "-c", "core.quotepath=false", "grep", "-I", "-i", "-z", "-F",
-                      *patterns, *names[start:start + GREP_BATCH], "--", годные=(0, 1), предел=300)
-        for line in output.split("\n"):
-            name, _, text = line.partition("\0")
-            if name:
-                lines.setdefault(name, []).append(text)
+                      *patterns, *call, годные=(0, 1), предел=300)
+        if GREP_RECORD.sub("", output):
+            raise ОтказGit("git grep: ответ не разобран")
+        for name, text in GREP_RECORD.findall(output):
+            lines.setdefault(name, []).append(text)
     found = [(f"{commit}:{path}", text) for commit, path, blob in files
              for text in lines.get(first_seen[path, blob], ())]
     # Имя, которого у git не спрашивали, — всё равно его находка: молча не терять.
-    asked = set(names)
     return found + [(name, text) for name, texts in lines.items() if name not in asked for text in texts]
 
 
@@ -571,6 +617,11 @@ def проверить(сборка: Path, пары: list, карточки: fro
             + (найти_в_истории(сборка, пары) if с_историей else []))
 
 
+def printable(line: str) -> str:
+    """Находка одной строкой: управляющие и битые знаки из имени файла — кодом."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]", lambda m: ascii(m[0])[1:-1], line)
+
+
 def судить_файлы() -> int:
     """Режим `--файлы <корень>`: список путей от корня — на stdin; без метки сборки и истории.
 
@@ -594,7 +645,7 @@ def судить_файлы() -> int:
     файлы = [л.strip() for л in sys.stdin.read().splitlines() if л.strip()]
     находки = найти_карточки_в_дереве(корень, карточки, файлы) if карточки else []
     for строка in находки[:50]:
-        print(f"  {строка}")
+        print(f"  {printable(строка)}")
     print(f"[чистота] файлов судимо {len(файлы)}, следов установки {len(находки)}")
     return 1 if находки else 0
 
@@ -629,7 +680,11 @@ def main() -> int:
 
 
     проект = Path(довод("--проект") or паспорт.get("PROJECT_DIR") or str(КОРЕНЬ))
-    пары = образцы(паспорт, пакет, проект)
+    try:
+        пары = образцы(паспорт, пакет, проект)
+    except ОтказGit as отказ:
+        print(f"[чистота] образцы не собраны — {отказ}; судить нечем", file=sys.stderr)
+        return 2
     if "--без-имён-копий" in sys.argv:
         пары = [п for п in пары if not п[1].startswith(ОБРАЗЕЦ_КОПИИ)]
     try:
@@ -658,14 +713,14 @@ def main() -> int:
     в_истории = [с for с in находки if с.startswith("история ")]
     if в_дереве:
         for строка in в_дереве[:50]:
-            print(f"  {строка}")
+            print(f"  {printable(строка)}")
         if len(в_дереве) > 50:
             print(f"  … и ещё {len(в_дереве) - 50}")
         print(f"[чистота] в публичной сборке следы установки: {len(в_дереве)}")
         return 1
     if в_истории:
         for строка in в_истории[:10]:
-            print(f"  ⚠ {строка}")
+            print(f"  ⚠ {printable(строка)}")
         print(f"[чистота] дерево чистое, а в УЖЕ ОПУБЛИКОВАННОЙ истории следов "
               f"{len(в_истории)} — их убирает только перезапись публичной ветки, "
               f"и это решение владельца")
