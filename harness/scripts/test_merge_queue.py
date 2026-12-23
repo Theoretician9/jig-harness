@@ -73,6 +73,13 @@ if [ "${1:-}" = "--devmap-only" ]; then
   [ -z "${MQ_STUB_DEVMAP_RED:-}" ] || { echo "[dev-map] ✗ стенд: карта красная"; exit 1; }
   exit 0
 fi
+# Гейты, которые runner не судит (--здесь), — тоже своя строка; краснеют по GATE_RED_HERE.
+if [ "${1:-}" = "--здесь" ]; then
+  echo "== $PWD" >> "$LOG_DIR/stub-here.log"
+  if [ -n "${MQ_STUB_HERE_SLEEP:-}" ]; then sleep "$MQ_STUB_HERE_SLEEP"; fi
+  if [ -f GATE_RED_HERE ]; then cat GATE_RED_HERE; exit 1; fi
+  exit 0
+fi
 {
   echo "== $PWD"
   for f in a.txt b.txt; do [ -f "$f" ] && echo "$f: $(cat "$f")"; done
@@ -320,6 +327,11 @@ class Stand:
         except ValueError:
             data = {}
         return proc.returncode, data, proc.stdout + proc.stderr
+
+    def here_calls(self) -> int:
+        """Сколько раз заглушка ворот звана за гейтами, которые runner не судит (--здесь)."""
+        path = self.logs / "stub-here.log"
+        return len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
 
     def gate_blocks(self) -> list:
         """Блоки заглушки ворот: [{дерево, a.txt, b.txt}]."""

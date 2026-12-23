@@ -83,13 +83,17 @@ def _путь(ключ: str, *куски: str) -> pathlib.Path:
 КЛАССЫ_С_ПРИЧИНОЙ = ("C3",)
 
 
+# Реестр и состояние — мегабайты: libyaml читает их за 0,8 с процессора, питоновский разбор — за 6.
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
 def механизмы() -> list[dict]:
-    данные = yaml.safe_load(РЕЕСТР.read_text())
+    данные = yaml.load(РЕЕСТР.read_text(), Loader=YAML_LOADER)
     return данные if isinstance(данные, list) else данные.get("механизмы", [])
 
 
 def состояние() -> dict:
-    данные = yaml.safe_load(СОСТОЯНИЕ.read_text()) or {}
+    данные = yaml.load(СОСТОЯНИЕ.read_text(), Loader=YAML_LOADER) or {}
     return данные.get("проверено") or {}
 
 

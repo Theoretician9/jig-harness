@@ -75,7 +75,8 @@ def _mapping(loader, node, deep=False):
     return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
 
 
-class Лоадер(yaml.SafeLoader):
+# Разбор libyaml: чистый питоновский на карте 1,6 МБ стоил две минуты под нагрузкой (22.12).
+class Лоадер(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     construct_mapping = _mapping
 
 
@@ -339,17 +340,31 @@ fi
 # карты выше идёт мимо: её зовут демоны, и она дешевле очереди. Ждём не дольше
 # HEAVY_SLOT_COMMIT_WAIT_S: хук идёт под замком коммита своего дерева и под index.lock.
 # Стенд пробы, куда скопирован один хук без обёртки, идёт как прежде.
-# Лёгкий путь — коммит одних записей писателей карты очередью слияния (HARNESS_COMMIT_MAP_ONLY=1):
-# полный набор шёл 8–10 мин, писатели за это время снова пачкали карту, и пачка 17.12 трижды
-# коммитила карту и сгорела по повторам. Ключ без индекса из одних этих файлов не действует:
+# Какой путь у коммита: карта, черновик (оба лёгкие) или полный.
+# Карта — коммит одних записей писателей карты (HARNESS_COMMIT_MAP_ONLY=1: очередь слияния и
+# lib/cards.py): полный набор шёл 8–10 мин, писатели за это время снова пачкали карту, и пачка 17.12
+# трижды коммитила карту и сгорела по повторам. Ключ без индекса из одних этих файлов не действует:
 # код им гейты не обходит. Удалённые пути тоже судятся — фильтра d здесь нет.
+# Черновик — ветка worktree-agent-* в своём дереве помощника: ту же ветку до слияния целиком судит
+# очередь (этот же файл на её вершине), а полный набор на каждом коммите стоил 80 минут на 12
+# коммитов (22.12). Основное дерево, HEAD без ветки (дерево очереди) и иные имена — полный путь.
 MAP_ONLY_PATHS='^(dev-map\.yaml|docs/dev-map-archive\.yaml|docs/dev-map-подробности\.yaml|\.tasks/[^/]+/журнал\.md)$'
-MAP_ONLY=0
-if [ "${HARNESS_COMMIT_MAP_ONLY:-}" = 1 ]; then
-    map_only_staged=$(git -c core.quotepath=false diff --cached --name-only)
-    [ -n "$map_only_staged" ] && ! printf '%s\n' "$map_only_staged" | grep -qvE "$MAP_ONLY_PATHS" \
-        && MAP_ONLY=1
-fi
+commit_path() {
+    local staged branch
+    if [ "${HARNESS_COMMIT_MAP_ONLY:-}" = 1 ]; then
+        staged=$(git -c core.quotepath=false diff --cached --name-only)
+        if [ -n "$staged" ] && ! printf '%s\n' "$staged" | grep -qvE "$MAP_ONLY_PATHS"; then
+            echo карта; return
+        fi
+    fi
+    branch=$(git symbolic-ref -q --short HEAD 2>/dev/null) || true
+    if [[ "$branch" == worktree-agent-* ]] && [ "$(git rev-parse --path-format=absolute --git-dir)" \
+            != "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+        echo черновик; return
+    fi
+    echo полный
+}
+COMMIT_PATH=$(commit_path)
 # Коммит укладки (HARNESS_LAYOUT_COMMIT = архив прогона от update.py) судит только секреты:
 # обновление со старой версии кладёт ~770 файлов, полный набор на них шёл дольше предела
 # update.py, и укладка оставалась грязной (поезд, шаг 6г, 18.12). Каждый путь — blob описи
@@ -368,8 +383,13 @@ fi
 # остановлен; иначе — здешний путь, как прежде. Под местом (HEAVY_SLOT_HELD: ворота, очередь) и в
 # коробке (REMOTE_RUNNER пуст) не зовётся.
 PRE_COMMIT_RUNNER="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pre-commit-runner.py"
+# --здесь — зов очереди слияния, чей pre-commit судит runner: только гейты, которых коробка не гонит.
+if [ "${1:-}" = "--здесь" ]; then
+    COMMIT_PATH=здесь
+    RUNNER_JUDGED=1; RUNNER_HERE=$(python3 "$PRE_COMMIT_RUNNER" --здесь)
+fi
 if [ $# = 0 ] && [ -z "${HEAVY_SLOT_HELD:-}" ] && [ -n "${PRE_COMMIT_RUNNER_LOAD:-}" ] && [ -n "${REMOTE_RUNNER:-}" ] \
-   && [ "$MAP_ONLY" = 0 ] && [ "$LAYOUT_COMMIT" = 0 ] && [ -f "$PRE_COMMIT_RUNNER" ]; then
+   && [ "$COMMIT_PATH" = полный ] && [ "$LAYOUT_COMMIT" = 0 ] && [ -f "$PRE_COMMIT_RUNNER" ]; then
     runner_rc=0
     python3 "$PRE_COMMIT_RUNNER" --порог "$PRE_COMMIT_RUNNER_LOAD" --потолок "${GATES_RUN_TIMEOUT_SEC:-5400}" \
         || runner_rc=$?
@@ -379,7 +399,7 @@ if [ $# = 0 ] && [ -z "${HEAVY_SLOT_HELD:-}" ] && [ -n "${PRE_COMMIT_RUNNER_LOAD
     esac
 fi
 HEAVY_SLOT="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/heavy-slot.sh"
-[ "$RUNNER_JUDGED" = 1 ] || [ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$MAP_ONLY" = 1 ] || [ "$LAYOUT_COMMIT" = 1 ] \
+[ "$RUNNER_JUDGED" = 1 ] || [ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -f "$HEAVY_SLOT" ] || [ "$COMMIT_PATH" != полный ] || [ "$LAYOUT_COMMIT" = 1 ] \
     || exec bash "$HEAVY_SLOT" --не-дольше "${HEAVY_SLOT_COMMIT_WAIT_S:-120}" \
         -- bash "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
 
@@ -586,12 +606,15 @@ fi
 # secs — стена хука (SECONDS его оболочки); tree — дерево индекса, который он судил
 # (с учётом GIT_INDEX_FILE): очередь слияния по нему узнаёт уже проверенное дерево.
 # base — полный HEAD, против которого судили: пара (tree, base = master) у очереди —
-# тот же предмет, что у неё самой (в дереве очереди HEAD = master).
+# тот же предмет, что у неё самой (в дереве очереди HEAD = master). Неполный путь дерева не
+# называет: его зелёная строка иначе сняла бы суд очереди с гейтов, которых никто не гнал.
 journal() {  # вердикт, имя-гейта
+    local tree=""
+    [ "${COMMIT_PATH:-полный}" != полный ] || tree=$(git write-tree 2>/dev/null || true)
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     jq -cn --arg ts "$(date -Is)" --arg sha "$HEAD_SHA" --arg v "$1" --arg g "${2:-}" \
         --arg n "$(printf '%s' "$CHANGED" | grep -c . || true)" \
-        --argjson secs "$SECONDS" --arg tree "$(git write-tree 2>/dev/null || true)" \
+        --argjson secs "$SECONDS" --arg tree "$tree" \
         --arg base "$(git rev-parse HEAD 2>/dev/null || true)" \
         '{ts:$ts, gate:"pre-commit", head:$sha, staged:($n|tonumber), verdict:$v, failed:$g, secs:$secs, tree:$tree, base:$base}' \
         >> "$GATES_LOG" 2>/dev/null || echo "[pre-commit] журнал $GATES_LOG недоступен (гейт не затронут)"
@@ -634,6 +657,39 @@ map_gates() {  # 3в и 4: пропажа задач и схема карты и
             || fail "index_read:docs/dev-map-archive.yaml"
         devmap_check "$STAGE_TMP/dev-map-archive.yaml" --архив || fail "devmap_archive_schema"
     fi
+}
+
+syntax_gate() {  # 3: синтаксис staged-скриптов по содержимому индекса (К-4)
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        case "$f" in
+            *.sh)
+                SC=$(staged_copy "$f") || { fail "index_read:$f"; continue; }
+                if command -v shellcheck >/dev/null 2>&1; then
+                    shellcheck -S error "$SC" || fail "shellcheck:$f"
+                else
+                    # Честно вслух: bash -n ловит только синтаксис, не стиль.
+                    echo "[pre-commit] shellcheck не установлен — только bash -n для $f"
+                    bash -n "$SC" || fail "bash_syntax:$f"
+                fi
+                ;;
+            *.py)
+                SC=$(staged_copy "$f") || { fail "index_read:$f"; continue; }
+                python3 -m py_compile "$SC" || fail "py_syntax:$f"
+                ;;
+        esac
+    done <<< "$CHANGED"
+}
+
+file_names_gate() {  # 3в: имена НОВЫХ файлов кода — латиницей (задача владельца 11.09)
+    # Судятся только добавляемые файлы: перевод 601 существующего трогает прод и
+    # идёт отдельной задачей hr.имена-файлов-латиницей. Здесь — стоп росту.
+    # Статусы A и R: git mv отдаёт R, и без него переименование в латиницу или
+    # ОБРАТНО в кириллицу прошло бы мимо гейта (находка I-3 ревью спеки 11.09).
+    local added
+    added=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=AR)
+    гейт "имена_файлов" bash -c 'python3 "$0" <<< "$1"' \
+        "$SCRIPT_DIR/check-file-names.py" "$added"
 }
 
 подвести() {  # печатает все провалы прогона, ненулевой код при хотя бы одном
@@ -720,6 +776,114 @@ if [ "${1:-}" = "--selftest-runner" ]; then
     [ "$RC_HERE" = 1 ] \
         || { echo "САМОТЕСТ ПРОВАЛЕН: гейт «здесь» после runner не остановил коммит (код $RC_HERE)"; exit 1; }
     echo "САМОТЕСТ ПРОЙДЕН: 3 пути (окружение не включает runner, судимое runner не перегоняется, «здесь» валит)"
+    exit 0
+fi
+
+# Самотест пути коммита. Стенд — свой репозиторий с этим хуком; обёртка тяжёлого места в нём
+# подменена заглушкой, которая оставляет метку и отказывает: метка есть — коммит пошёл полным
+# путём и встал в очередь тяжёлых, метки нет — лёгким.
+if [ "${1:-}" = "--selftest-draft" ]; then
+    ROOT_SRC="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
+    T=$(mktemp -d)
+    trap 'rm -rf "$T"' EXIT
+    R="$T/repo" W="$T/tree" MARK="$T/heavy" cases=0 bad=0
+    mkdir -p "$T/log/inbox" "$T/state" "$R/scripts" "$R/harness"
+    printf 'PROJECT_DIR="%s"\nLOG_DIR="%s"\nSTATE_DIR="%s"\n' "$R" "$T/log" "$T/state" > "$T/install.conf"
+    cp -r "$ROOT_SRC/scripts/lib" "$R/scripts/lib"
+    cp -r "$ROOT_SRC/harness/config" "$R/harness/config"
+    for f in pre-commit-gate.sh check-secrets.sh check-file-names.py weed-the-map.py \
+             check-map-keeps-tasks.py hackathon.py; do
+        cp "$ROOT_SRC/scripts/$f" "$R/scripts/$f"
+    done
+    printf 'echo x >> "%s"\nexit 9\n' "$MARK" > "$R/scripts/heavy-slot.sh"
+    cat > "$R/dev-map.yaml" <<'EOF'
+version: 1
+queue: []
+layers:
+  - { id: infra, label: "Инфра", color: "#5aa06a" }
+lines:
+  - id: core
+    layer: infra
+    name: "Ядро"
+    tasks:
+      - { id: t.one, status: plan, title: "Первая", summary: "стенд" }
+EOF
+    clean() {  # команда… — без окружения вызывающего, с паспортом стенда
+        env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u HEAVY_SLOT_HELD -u HARNESS_COMMIT_MAP_ONLY \
+            -u HARNESS_LAYOUT_COMMIT -u HARNESS_LAYOUT_ROLLBACK -u PROJECT_DIR -u LOG_DIR -u STATE_DIR \
+            HARNESS_INSTALL_CONF="$T/install.conf" "$@"
+    }
+    sg() {  # каталог, довод git… — git стенда
+        local where="$1"; shift
+        clean git -C "$where" -c user.name=proba -c user.email=proba@stend "$@"
+    }
+    verdict() {  # имя, код — ноль значит прошло
+        cases=$((cases + 1))
+        [ "$2" = 0 ] && return 0
+        bad=$((bad + 1)); echo "  ПЛОХО $1"; tail -5 <<< "$OUT" | sed 's/^/    /'
+    }
+    attempt() {  # каталог, файл, текст — коммит одного файла; OUT, RC и метка — свои на попытку
+        rm -f "$MARK"; RC=0
+        printf '%s' "$3" > "$1/$2"
+        sg "$1" add -- "$2"
+        OUT=$(sg "$1" commit -m "$2" 2>&1) || RC=$?
+        sg "$1" reset -q; [ "$RC" = 0 ] || rm -f "$1/$2"
+    }
+    light() { [ ! -e "$MARK" ] && grep -q "лёгкий путь" <<< "$OUT"; }
+    refused() { [ "$RC" != 0 ] && light && grep -q "GATE FAIL: $1" <<< "$OUT"; }
+    full() { [ "$RC" != 0 ] && [ -e "$MARK" ]; }
+
+    sg "$R" init -q -b master
+    sg "$R" add -A
+    sg "$R" commit -q -m "стенд"
+    ln -s ../../scripts/pre-commit-gate.sh "$R/.git/hooks/pre-commit"
+    sg "$R" worktree add -q -b worktree-agent-proba "$W" master
+
+    started=$SECONDS
+    attempt "$W" good.py $'print("ок")\n'
+    took=$((SECONDS - started))
+    verdict "ветка помощника: коммит кода лёг лёгким путём (код $RC)" "$([ "$RC" = 0 ] && light; echo $?)"
+    verdict "ветка помощника: меньше минуты ($took с)" "$([ "$RC" = 0 ] && [ "$took" -lt 60 ]; echo $?)"
+    # Очередь пропускает свой pre-commit по дереву зелёной строки: лёгкий путь дерева не называет.
+    ROW=$(tail -1 "$T/log/gates.jsonl" 2>/dev/null || true)
+    verdict "строка журнала: pass без дерева" \
+        "$(jq -e '.verdict == "pass" and .tree == ""' <<< "${ROW:-null}" >/dev/null 2>&1; echo $?)"
+    attempt "$W" conf.py $'DSN = "postgresql://admin:Zq8vLm2pXr7tKw4n@db.internal:5432/main"\n'  # не-секрет: выдумка стенда
+    verdict "ветка помощника: секрет — отказ" "$(refused secrets; echo $?)"
+    attempt "$W" файл.py $'print("имя")\n'
+    verdict "ветка помощника: нелатинское имя файла кода — отказ" "$(refused имена_файлов; echo $?)"
+    attempt "$W" broken.py $'def (:\n'
+    verdict "ветка помощника: битый синтаксис — отказ" "$(refused py_syntax; echo $?)"
+    attempt "$W" dev-map.yaml "$(sed 's/status: plan/status: done/' "$R/dev-map.yaml")"
+    verdict "ветка помощника: битая карта — отказ" "$(refused devmap_schema; echo $?)"
+    sg "$W" checkout -q HEAD -- dev-map.yaml
+
+    attempt "$R" good.py $'print("ок")\n'
+    verdict "master — полный путь" "$(full; echo $?)"
+    sg "$R" checkout -q -b worktree-agent-main
+    attempt "$R" good.py $'print("ок")\n'
+    verdict "основное дерево на ветке с именем помощника — полный путь" "$(full; echo $?)"
+    sg "$W" checkout -q -b other
+    attempt "$W" more.py $'print("ок")\n'
+    verdict "иное имя ветки в своём дереве — полный путь" "$(full; echo $?)"
+    sg "$W" checkout -q --detach
+    attempt "$W" more.py $'print("ок")\n'
+    verdict "дерево без ветки (так судит очередь) — полный путь" "$(full; echo $?)"
+
+    # Пайплайн судит по журналам этой машины: очередь гонит его здесь (--здесь), коробка — нет.
+    cp "$ROOT_SRC/scripts/pre-commit-runner.py" "$W/scripts/"
+    printf 'open("%s", "w")\nraise SystemExit(1)\n' "$T/pipeline" > "$W/scripts/check-pipeline.py"
+    OUT=$(cd "$W" && clean bash scripts/pre-commit-gate.sh --здесь 2>&1) || true
+    verdict "--здесь: гейт пайплайн судит эта машина" \
+        "$([ -e "$T/pipeline" ] && grep -q "GATE FAIL: пайплайн" <<< "$OUT"; echo $?)"
+    rm -f "$T/pipeline"
+    printf 'PRE_COMMIT_HERE_ONLY="%s"\n' "$(python3 "$W/scripts/pre-commit-runner.py" --здесь)" >> "$T/install.conf"
+    OUT=$(cd "$W" && clean env HARNESS_DOOR_STAND_HOME="$T" HEAVY_SLOT_HELD=1 bash scripts/pre-commit-gate.sh 2>&1) || true
+    verdict "коробка runner: гейт пайплайн не идёт" \
+        "$([ ! -e "$T/pipeline" ] && grep -q "гейт пайплайн судит машина-хозяин" <<< "$OUT"; echo $?)"
+
+    [ "$bad" = 0 ] || { echo "САМОТЕСТ ПРОВАЛЕН: проверок $cases, неудач $bad"; exit 1; }
+    echo "САМОТЕСТ ПРОЙДЕН: проверок $cases, коммит ветки помощника $took с"
     exit 0
 fi
 
@@ -836,9 +1000,11 @@ staged_copy() {  # staged-файл → печатает путь копии со
 # исполнителей, и чужой неиндексированный файл не должен краснить мой коммит.
 # checkout-index берёт $GIT_INDEX_FILE — при `commit -o` это временный индекс.
 SNAP_DIR="$STAGE_TMP/snapshot"
-mkdir -p "$SNAP_DIR"
-git checkout-index -a --prefix="$SNAP_DIR/" \
-    || { fail "снимок_индекса"; подвести; }   # без снимка остальные гейты судили бы пустоту
+take_snapshot() {
+    mkdir -p "$SNAP_DIR"
+    git checkout-index -a --prefix="$SNAP_DIR/" \
+        || { fail "снимок_индекса"; подвести; }   # без снимка остальные гейты судили бы пустоту
+}
 SNAP_GIT_DIR="$(git rev-parse --absolute-git-dir)"
 # GIT_DIR нужен реестру журналов: базу долга он читает из HEAD, а снимок — не репозиторий.
 # GIT_INDEX_FILE хук получает ОТНОСИТЕЛЬНЫМ (.git/index): из каталога снимка он
@@ -851,10 +1017,15 @@ SNAP_INDEX="$(realpath "${GIT_INDEX_FILE:-$SNAP_GIT_DIR/index}")"
 echo "[pre-commit] staged:"
 echo "$CHANGED" | sed 's/^/  /'
 
-if [ "$MAP_ONLY" = 1 ]; then
-    echo "[pre-commit] лёгкий путь: в коммите только записи писателей карты (HARNESS_COMMIT_MAP_ONLY)"
+if [ "$COMMIT_PATH" = карта ] || [ "$COMMIT_PATH" = черновик ]; then
+    echo "[pre-commit] лёгкий путь ($COMMIT_PATH): секреты, имена, синтаксис, форма карты; прочее судит очередь слияния"
     "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
-    гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
+    syntax_gate
+    file_names_gate
+    if printf '%s\n' "$CHANGED" | grep -qx "dev-map.yaml"; then
+        take_snapshot
+        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
+    fi
     map_gates
     подвести
     journal pass ""
@@ -868,7 +1039,7 @@ if [ "$LAYOUT_COMMIT" = 1 ]; then
     journal pass ""
     exit 0
 fi
-
+take_snapshot
 
 # ── 1. Секреты по staged-содержимому ────────────────────────────────────────
 "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
@@ -939,26 +1110,7 @@ if printf '%s\n' "$CHANGED" | grep -qE '^(dev-map\.yaml|harness/config/(architec
         ARCHITECTURE_BASE_DEVMAP="$MAP_BASE" python3 "$SNAP_DIR/scripts/check-architecture.py"
 fi
 
-# ── 3. Синтаксис staged-скриптов — по содержимому индекса (К-4) ─────────────
-while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    case "$f" in
-        *.sh)
-            SC=$(staged_copy "$f") || { fail "index_read:$f"; continue; }
-            if command -v shellcheck >/dev/null 2>&1; then
-                shellcheck -S error "$SC" || fail "shellcheck:$f"
-            else
-                # Честно вслух: bash -n ловит только синтаксис, не стиль.
-                echo "[pre-commit] shellcheck не установлен — только bash -n для $f"
-                bash -n "$SC" || fail "bash_syntax:$f"
-            fi
-            ;;
-        *.py)
-            SC=$(staged_copy "$f") || { fail "index_read:$f"; continue; }
-            python3 -m py_compile "$SC" || fail "py_syntax:$f"
-            ;;
-    esac
-done <<< "$CHANGED"
+syntax_gate
 
 # ── 3б. Кириллические имена переменных в staged-скриптах ────────────────────
 # bash такие имена НЕ берёт и печатает в ошибку САМО ЗНАЧЕНИЕ. Сторож команд
@@ -967,14 +1119,7 @@ done <<< "$CHANGED"
 # раз в лог уехала строка подключения с паролем. Гейт закрывает второй путь.
 python3 "$SCRIPT_DIR/check-cyrillic-in-names.py" <<< "$CHANGED" || fail "кириллица_в_именах"
 
-# ── 3в. Имена НОВЫХ файлов кода — латиницей (задача владельца 11.09) ────────
-# Судятся только добавляемые файлы: перевод 601 существующего трогает прод и
-# идёт отдельной задачей hr.имена-файлов-латиницей. Здесь — стоп росту.
-# Статусы A и R: git mv отдаёт R, и без него переименование в латиницу или
-# ОБРАТНО в кириллицу прошло бы мимо гейта (находка I-3 ревью спеки 11.09).
-ADDED=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=AR)
-гейт "имена_файлов" bash -c 'python3 "$0" <<< "$1"' \
-    "$SCRIPT_DIR/check-file-names.py" "$ADDED"
+file_names_gate
 
 # ── 3г. Середина пайплайна: у крупной задачи есть спека и ревью спеки ───────
 # Первый пункт владельца 11.09: «Задачу крупного тира не коммитить без файла

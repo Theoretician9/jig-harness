@@ -610,6 +610,34 @@ def case_kinds_red_precommit(tmp: Path) -> None:
     s.finish()
 
 
+def case_kinds_red_here_precommit(tmp: Path) -> None:
+    # Поломка: гейты runner.yaml→здесь_pre_commit не судит никто — коммит помощника их оставил
+    # очереди (лёгкий путь), коробка их пропускает, и ветка с красным гейтом вливается.
+    print("(к1б) RUNNER_KINDS=ворота: runner зелёный, красен гейт pre-commit «здесь»")
+    s = RunnerStand(tmp / "к1б", kinds="ворота")
+    branch, _ = branch_with(s, "k1b", {"GATE_RED_HERE": "[pre-commit] GATE FAIL: гейт-здесь\n"})
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json")
+    check("(к1б) код 3, master на месте, ступень pre-commit, красные [гейт-здесь]",
+          (3, master, "pre-commit", ["гейт-здесь"]),
+          (code, s.sha(), data.get("ступень"), data.get("красные")))
+    s.finish()
+
+
+def case_kinds_here_limit(tmp: Path) -> None:
+    # Поломка: у --здесь нет предела — зависший гейт держит очередь без конца.
+    print("(к1в) RUNNER_KINDS=ворота: гейты «здесь» дольше предела")
+    s = RunnerStand(tmp / "к1в", kinds="ворота")
+    mq.set_conf(s, GATES_RUN_TIMEOUT_SEC="5")
+    branch, _ = branch_with(s, "k1v", {"scripts/node_lib.py": GREEN_CHANGE.format("к1в")})
+    master = s.sha()
+    code, data, _ = s.queue(branch, "--json", MQ_STUB_HERE_SLEEP="600")
+    check("(к1в) код 3, master на месте, причина «не дошли», ступень pre-commit",
+          (3, master, "не дошли", "pre-commit"),
+          (code, s.sha(), data.get("причина"), data.get("ступень")))
+    s.finish()
+
+
 def case_kinds_red_selection(tmp: Path) -> None:
     # Поломка: красный выбор runner читается как pre-commit или как зелёный.
     print("(к2) RUNNER_KINDS=ворота: красный выбор на runner")
@@ -680,8 +708,9 @@ def case_kinds_here_split(tmp: Path) -> None:
            mq.git(s.pkg, "show", f"{view}:harness/scripts/node_lib.py", check=False), data.get("пакет_судили")))
     check("(к3) вид пакета доехал до runner и равен пакету после переноса", s.sha("HEAD^{tree}", s.pkg),
           s.sha(f"{view}^{{tree}}", s.server / "repo" / "package.git"))
-    check("(к3) здесь гонится только имя «здесь»; pre-commit локально не шёл",
+    check("(к3) здесь гонится только имя «здесь»; полный pre-commit локально не шёл",
           ([f"только={HERE_NAME}", f"проверка={HERE_NAME}"], []), (s.gates_sh_log(), s.gate_blocks()))
+    check("(к3) гейты pre-commit, которые runner не судит, прогнаны здесь один раз", 1, s.here_calls())
     check("(к3) влито: код 0, master == вершина, машина runner", (0, tip, "runner"),
           (code, s.sha(), data.get("машина")))
     there = s.logs / "runner" / "gates-timing.jsonl"
@@ -1037,7 +1066,7 @@ def case_kinds_gates_no_shadow(tmp: Path) -> None:
 
 CASES = (case_stand_reaches_runner, case_closed_door, case_shadow_not_waiting, case_shadow_match_and_count,
          case_shadow_late_old_pair, case_shadow_flake,
-         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
+         case_shadow_diverge, case_kinds_red_precommit, case_kinds_red_here_precommit, case_kinds_here_limit, case_kinds_red_selection, case_kinds_selection_fails_unnamed,
          case_kinds_quarantine_new_red,
          case_kinds_here_split,
          case_kinds_unavailable, case_kinds_incomplete_result, case_kinds_limit, case_kinds_pulse, case_kinds_release_yield,

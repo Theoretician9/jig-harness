@@ -241,7 +241,36 @@ def section_fast_parse(tmp: Path) -> None:
           "CSafeLoader и только им", ["CSafeLoader"] * 5, loaders)
 
 
+def section_light_commit(tmp: Path) -> None:
+    """Коммит одной карты идёт лёгким путём хука: полный набор держал замки коммита и очереди
+    276–543 с (22.12). Настоящий commit_from_head и обёртка коммита, хук стенда пишет ключ."""
+    print("── коммит карты лёгким путём ──")
+    repo, seen = tmp / "light-repo", tmp / "light-seen"
+    (tmp / "light-logs").mkdir()
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "HARNESS_COMMIT"))}
+    env.update(LOG_DIR=str(tmp / "light-logs"), HARNESS_LOG_DIR=str(tmp / "light-logs"),
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    (repo / "dev-map.yaml").write_text("карта\n", encoding="utf-8")
+    for args in (["init", "-q", "-b", "master"], ["add", "-A"], ["commit", "-qm", "начало"]):
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+    hook = repo / ".git/hooks/pre-commit"
+    hook.write_text(f'#!/bin/sh\necho "ключ=${{HARNESS_COMMIT_MAP_ONLY:-}}" >> "{seen}"\n', encoding="utf-8")
+    hook.chmod(0o755)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import cards; "
+            "cards.commit_from_head(sys.argv[2], lambda head, name: {name: head(name) + 'запись\\n'}, "
+            "['t.one'], 'запись')")
+    done = subprocess.run([sys.executable, "-c", code, str(CARDS_DIR), str(repo / "dev-map.yaml")],
+                          env=env, capture_output=True, text=True)
+    subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=repo, env=env,
+                             capture_output=True, text=True).stdout
+    check(f"коммит карты лёг ({done.stderr.strip()})", True, subject.startswith("Карта: t.one"))
+    check("хук получил ключ лёгкого пути", ["ключ=1"],
+          seen.read_text(encoding="utf-8").splitlines() if seen.exists() else [])
+
+
 SECTIONS = (section_lock, section_recheck, section_counts, section_open_card, section_fast_parse,
+            section_light_commit,
             section_wiring)
 
 

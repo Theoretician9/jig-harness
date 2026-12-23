@@ -47,7 +47,27 @@
 # ждущего; пул берёт только голова среди живых билетов (мёртвый билет ядро отпустило — его
 # убирают). Мимо очереди — место очереди слияния (своё место) и потомки выпуска (голова под
 # меткой выпуска места не возьмёт, а выпуск ждал бы её).
+#
+# Места опрашивает только голова, раз в секунду; прочие спят на flock билета перед собой и почти
+# ничего не стоят (22.12: 81 ждущий опрашивал места дважды в секунду, load 88 на 8 ядрах).
+#
+# Раньше проб — выпуск, очередь слияния и коммит (--не-дольше: ждут, держа общий замок): время
+# в их билете сдвинуто на FORESTALL_S назад. Порядок по-прежнему один — по имени билета, поэтому
+# проба, прождавшая дольше сдвига, стоит впереди новых срочных: голодания нет. Обёртки прежней
+# версии (копии в деревьях помощников) читают то же имя и тот же замок — порядок у них общий.
+#
+# Процессор — тоже выпуску и очереди слияния: они идут без понижения, проверки из деревьев
+# помощников (worktrees/agent-*) — nice 19, прочие — nice 10. Понижается сама обёртка, до билета:
+# ждущий уступает так же, как идущий (22.12 слияние 35 минут получало четверть ядра).
+#
+# Обычных ждущих у одного хозяина (рабочее дерево; в основном — сессия, у демона — его юнит) не
+# больше OWNER_WAITERS: лишнему отказ, код REFUSED, событие heavy.slot-refused, команда не идёт.
 set -u
+# 8: за неделю до 22.12 ждущих у ВСЕХ хозяев вместе было не больше 8 в 99 % времени.
+OWNER_WAITERS=8
+REFUSED=76
+# Полчаса: самое долгое обычное ожидание 22.12 — 1726 с.
+FORESTALL_S=1800
 MAX_WAIT=""
 QUEUE_PLACE=""
 STATUS=""
@@ -93,7 +113,7 @@ QDIR="$DIR/queue"
 mkdir -p "$QDIR"
 
 show_state() {
-    local k pid since cmd t live=0 oldest="" now; now=$(date +%s)
+    local k pid since cmd t came live=0 oldest="" now; now=$(date +%s)
     echo "мест $SLOTS, предел прогона $LIMIT с"
     for k in $(seq 1 "$SLOTS") mq; do
         if flock -n "$DIR/$k.lock" true 2>/dev/null; then echo "место $k: свободно"; continue; fi
@@ -103,30 +123,99 @@ show_state() {
     for t in "$QDIR"/*; do
         [ -e "$t" ] || continue
         flock -n "$t" true 2>/dev/null && continue
-        live=$((live + 1)); oldest=${oldest:-${t##*/}}
+        came=$(stat -c %Y "$t" 2>/dev/null) || continue  # время в имени у срочных сдвинуто
+        live=$((live + 1))
+        [ "${oldest:-$came}" -lt "$came" ] || oldest=$came
     done
-    echo "ждут: $live${oldest:+, дольше всех $(( (now - ${oldest%%.*} / 1000000000) / 60 )) мин}"
+    echo "ждут: $live${oldest:+, дольше всех $(( (now - oldest) / 60 )) мин}"
 }
 [ -z "$STATUS" ] || { show_state; exit 0; }
 
+by_release() { [ "$(release_mark_owner)" = "${HARNESS_RELEASE_PID:-нет}" ]; }
+
+yield_cpu() {
+    local level=10
+    [ -z "$QUEUE_PLACE" ] && ! by_release || return 0
+    case "$(pwd -P)/ $HERE/" in */worktrees/agent-*) level=19 ;; esac
+    renice -n "$level" -p $$ >/dev/null 2>&1  # вызывающий уже ниже — поднять нельзя, остаётся как есть
+}
+yield_cpu
+
 CMDLINE=$(printf '%s ' "$@" | cut -c1-300)
-exec {TFD}>"$QDIR/.$$"
-flock "$TFD"
-TICKET="$QDIR/$(date +%s%N).$$"
-mv "$QDIR/.$$" "$TICKET"
+
+urgent() { [ -n "$QUEUE_PLACE$MAX_WAIT" ] || by_release; }
+
+owner_id() {  # чей это ждущий: дерево вызывающего (вне репозитория — дерево обёртки), в основном — ещё и сессия
+    local tree
+    tree=$(git rev-parse --show-toplevel 2>/dev/null) || tree=$(dirname "$HERE")
+    [ -f "$tree/.git" ] || tree="$tree ${CLAUDE_CODE_SESSION_ID:-$(cat /proc/self/cgroup)}"
+    cksum <<< "$tree" | cut -d' ' -f1
+}
+
+owner_waiting() {  # сколько живых обычных билетов у хозяина $1
+    local t live=0
+    for t in "$QDIR"/*."$1"; do
+        [ -e "$t" ] && ! flock -n "$t" true 2>/dev/null && live=$((live + 1))
+    done
+    echo "$live"
+}
+
+refuse() {
+    exec {JFD}>&-
+    echo "heavy-slot: ОТКАЗ (код $REFUSED) — у тебя уже ждут места $OWNER_WAITERS прогонов, это предел. Дождись своих $OWNER_WAITERS и запусти снова. Команда НЕ шла: $CMDLINE" >&2
+    harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-refused refused "ждут=$OWNER_WAITERS" \
+        "команда=$CMDLINE" "мест=$SLOTS"
+    exit "$REFUSED"
+}
+
+put_ticket() {  # $1 = на сколько секунд раньше встать, $2 = хвост имени; ставит TFD и TICKET
+    exec {TFD}>"$QDIR/.$$"
+    flock "$TFD"
+    TICKET="$QDIR/$(( $(date +%s%N) - $1 * 1000000000 )).$$$2"
+    mv "$QDIR/.$$" "$TICKET"
+}
+
+if urgent; then
+    put_ticket "$FORESTALL_S" ""
+else
+    QUEUE_OWNER=$(owner_id)
+    # Счёт и билет — под одним замком: иначе залп одного хозяина сосчитал бы себя до билетов.
+    exec {JFD}>"$DIR/join.lock"
+    flock "$JFD"
+    [ "$(owner_waiting "$QUEUE_OWNER")" -lt "$OWNER_WAITERS" ] || refuse
+    put_ticket 0 ".$QUEUE_OWNER"
+    exec {JFD}>&-
+fi
 drop_ticket() { rm -f "$TICKET"; exec {TFD}>&-; }
 
-queue_first() {  # код 0 — впереди нет живых билетов; мёртвые по пути убирает
-    local t
+queue_first() {  # код 0 — впереди нет живых билетов; иначе AHEAD — ближайший из них. Мёртвые убирает
+    local t i before=()
+    AHEAD=""
     for t in "$QDIR"/*; do
-        [ "$t" = "$TICKET" ] && return 0
-        flock -n "$t" true 2>/dev/null && { rm -f "$t"; continue; }
+        [[ "$t" < "$TICKET" ]] && before+=("$t")
+    done
+    for (( i = ${#before[@]} - 1; i >= 0; i-- )); do
+        flock -n "${before[i]}" true 2>/dev/null && { rm -f "${before[i]}"; continue; }
+        AHEAD=${before[i]}
         return 1
     done
 }
 
+wait_turn() {  # голова и те, кому открыто место мимо очереди, опрашивают места; прочие спят на билете впереди
+    local limit=60
+    if [ -z "$AHEAD" ] || [ -n "$QUEUE_PLACE" ]; then
+        sleep 1 {TFD}>&-
+        return
+    fi
+    [ -z "$MAX_WAIT" ] || limit=$(( started + MAX_WAIT - $(date +%s) ))
+    [ "$limit" -gt 0 ] || return
+    # Билет и вывод ребёнку не отдаются: убитый ждущий оставил бы сироту с живым билетом и открытой трубой.
+    flock -w "$limit" "$AHEAD" true {TFD}>&- </dev/null >/dev/null 2>&1
+}
+
 take_slot() {  # ставит FD и SLOT на открытый и взятый замок; код 1 — мест нет (заняты или их держит доля выпуска)
     local k pool open
+    AHEAD=""
     RELEASE=$(release_mark_owner) && [ "$RELEASE" != "${HARNESS_RELEASE_PID:-}" ] || RELEASE=""
     # Потомок выпуска идёт мимо очереди и берёт сперва свою долю. Прочим при выпуске — только общие
     # места: доля выпуска (верхние места) ждёт его. Место очереди метка не закрывает вовсе.
@@ -160,9 +249,9 @@ until take_slot; do
             "команда=$CMDLINE" "мест=$SLOTS"
         drop_ticket
         export HEAVY_SLOT_HELD=1
-        exec nice -n 10 "$@"
+        exec "$@"
     fi
-    sleep 0.5
+    wait_turn
 done
 taken=$(date +%s)
 waited=$(( taken - started ))
@@ -183,7 +272,7 @@ fi
 export HEAVY_SLOT_HELD=1
 # Сигнал обёртке (timeout, kill вызывающего) доходит до команды: без пересылки
 # убитая обёртка отпустила бы место, а команда шла бы дальше мимо счёта.
-timeout -k 10 "$LIMIT" nice -n 10 "$@" {FD}>&- <&0 &
+timeout -k 10 "$LIMIT" "$@" {FD}>&- <&0 &
 child=$!
 trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
 rc=0

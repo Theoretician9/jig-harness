@@ -129,7 +129,8 @@ def case_module(tmp: Path) -> None:
 
 def case_fast_green(tmp: Path) -> None:
     """б) хакатон включён, 3 ветки правят разные файлы — все слиты быстрым путём."""
-    # Поломка: быстрый путь не включён — pre-commit звана, путь не «хакатон».
+    # Поломка: быстрый путь не включён — путь не «хакатон».
+    # Поломка: ветку никто не судил — коммит помощника лёгкий, а быстрый путь pre-commit не зовёт.
     # Поломка: выбор со всеми правилами — gates.sh видит «проба-узла» (кто зовёт) у node_lib.py.
     # Поломка: ворота зовутся и при пустом выборе — вызовов больше одного / без --только.
     print("б) хакатон: 3 ветки — все слиты быстрым путём")
@@ -141,7 +142,7 @@ def case_fast_green(tmp: Path) -> None:
     mq.check("б: коды 0 × 3", [0, 0, 0], [res[b][0] for b in names])
     mq.check("б: итог «слито» × 3", ["слито"] * 3, [res[b][1].get("итог") for b in names])
     mq.check("б: путь «хакатон» × 3", [FAST_PATH] * 3, [path_of(res, b) for b in names])
-    mq.check("б: pre-commit стенда не звана ни разу", 0, len(s.gate_blocks()))
+    mq.check("б: pre-commit стенда — по разу на ветку", 3, len(s.gate_blocks()))
     mq.check("б: gates.sh звана один раз, только с прямым именем ветки пробы",
              ["проба-вторая"], only_calls(s))
     mq.check("б: правки всех веток в master", ("print('вторая, правка')\n", "b-быстро\n"),
@@ -151,7 +152,7 @@ def case_fast_green(tmp: Path) -> None:
 
 def case_fast_red(tmp: Path) -> None:
     """в) своя проба ветки красна — код 3 ей одной, остальные слиты, ни бисекции, ни держания."""
-    # Поломка: красная пачка уходит в бисекцию — вызовов ворот больше двух, pre-commit звана.
+    # Поломка: красная пачка уходит в бисекцию — вызовов ворот больше двух, pre-commit больше трёх.
     # Поломка: виновная держится до зелёного master — держатся/ не пуст.
     # Поломка: ворота гоняются по пачке целиком — один вызов с двумя именами.
     print("в) хакатон: красна своя проба одной ветки")
@@ -168,11 +169,42 @@ def case_fast_red(tmp: Path) -> None:
     mq.check("в: ворот вызвано по числу веток с непустым выбором — 2", 2, len(calls))
     mq.check("в: каждая ветка судится своими именами",
              ["проба-вторая", "проба-узла"], sorted(calls))
-    mq.check("в: pre-commit стенда не звана ни разу (бисекции нет)", 0, len(s.gate_blocks()))
+    mq.check("в: pre-commit стенда — по разу на ветку (бисекции нет)", 3, len(s.gate_blocks()))
     mq.check("в: красная не в master, прочие в master", (False, True, True),
              (s.read("scripts/probe_other.py") == RED_PROBE, s.read("scripts/probe_node.py").endswith("# правка\n"),
               s.read("b.txt") == "b-быстро\n"))
     mq.check("в: master ушёл вперёд", True, s.sha() != master)
+
+
+def case_fast_red_gate(tmp: Path) -> None:
+    """в2) гейт pre-commit ветки красен — код 3 ей одной, соседняя слита."""
+    # Поломка: быстрый путь судит только прямые пробы — красный гейт едет в master.
+    print("в2) хакатон: красен pre-commit одной ветки")
+    s = stand(tmp, "в2", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+    names = branches(s, "fg", [("GATE_RED", "[pre-commit] GATE FAIL: гейт-икс\n"), ("b.txt", "b-быстро\n")])
+    res = mq.submit_batch(s, "в2", names)
+    mq.check("в2: коды 3, 0", [3, 0], [res[b][0] for b in names])
+    mq.check("в2: ступень pre-commit, красные [гейт-икс]", ("pre-commit", ["гейт-икс"]),
+             (res[names[0]][1].get("ступень"), res[names[0]][1].get("красные")))
+    mq.check("в2: красная не в master, соседняя в master", (False, "b-быстро\n"),
+             ((s.proj / "GATE_RED").exists(), s.read("b.txt")))
+
+
+def case_fast_master_moved(tmp: Path) -> None:
+    """в3) master ушёл за время pre-commit: чужой файл — прогон в силе, файл ветки или правила — заново."""
+    # Поломка: полный pre-commit на каждом повторе (до 8 раз по минутам) или пропуск, когда
+    # сдвиг задел файл ветки или правила выбора.
+    print("в3) хакатон: master ушёл во время pre-commit")
+    train = "harness/config/release-train.yaml"
+    for label, moved, runs in (("чужой файл", "b.txt", 1), ("файл ветки", mq.JOURNAL, 2),
+                               ("правила выбора", "scripts/gates.sh", 2)):
+        s = stand(tmp, f"в3-{runs}-{Path(moved).stem}", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+        s.change(s.proj, train, s.read(train) + "выбор_входы:\n  - scripts/gates.sh\n")
+        branch, where = s.tree("fmm")
+        s.change(where, mq.JOURNAL, s.read(mq.JOURNAL) + "| ветка | правка |\n")
+        code, data, _ = s.queue(branch, "--json", MQ_STUB_MOVE_ONCE=f"{s.proj}:{moved}")
+        mq.check(f"в3: сдвинут {label} — код 0, повтор 1, pre-commit × {runs}", (0, 1, runs),
+                 (code, data.get("повторов"), len(s.gate_blocks())))
 
 
 def case_off(tmp: Path) -> None:
@@ -426,7 +458,7 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
         mq.check(f"{label}: коммит одной карты прошёл без двери — обходов в журнале 0", [], why)
 
 
-CASES = (case_module, case_fast_green, case_fast_red, case_off, case_product, case_guards, case_guards_direct,
+CASES = (case_module, case_fast_green, case_fast_red, case_fast_red_gate, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
          case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 

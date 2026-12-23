@@ -9246,7 +9246,7 @@
     доказательство: bash scripts/test_pre_commit_snapshot.sh
     подмена: PRE_COMMIT_GATE_UNDER_TEST
     мутация:
-    - 's@^    || { fail "снимок_индекса"; подвести; }@    || true@'
+    - 's@^        || { fail "снимок_индекса"; подвести; }@        || true@'
     - 's#^    GIT_DIR="$SNAP_GIT_DIR" GIT_INDEX_FILE="$SNAP_INDEX" "$@"$#    GIT_INDEX_FILE="$SNAP_INDEX" "$@"#'
     - 's@^гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
     - 's@^гейт "импорты" на_снимке python3 "$SNAP_DIR/scripts/check-imports.py"@гейт "импорты" python3 "$SNAP_DIR/scripts/check-imports.py"@'
@@ -17741,7 +17741,7 @@
     подмена: HEAVY_SLOT_SH
     мутация:
     - 's@        flock -n "\$FD" && { SLOT=\$k; return 0; }@        SLOT=$k; return 0@'
-    - 's#^timeout -k 10 "\$LIMIT" nice -n 10 "\$@" {FD}>&- <&0 &$#timeout -k 10 "$LIMIT" nice -n 10 "$@" <\&0 \&#'
+    - 's#^timeout -k 10 "\$LIMIT" "\$@" {FD}>&- <&0 &$#timeout -k 10 "$LIMIT" "$@" <\&0 \&#'
     - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
     - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
     - 's@grep -q .harness-checks\\\.slice. "\${HARNESS_CHECKS_SLICE_CGROUP_FILE@grep -q НЕТ-ТАКОГО "${HARNESS_CHECKS_SLICE_CGROUP_FILE@'
@@ -17757,7 +17757,7 @@
     - 's@ && \[ "\$RELEASE" != "\${HARNESS_RELEASE_PID:-}" \] || RELEASE=""$@ || RELEASE=""@'
     - 's@идёт выпуск (pid \$RELEASE)@все места заняты@'
     - 's@for k in \${QUEUE_PLACE:+mq} \$pool; do@for k in $pool; do@'
-    - 's@^timeout -k 10 "\$LIMIT" nice -n 10 @nice -n 10 @'
+    - 's@^timeout -k 10 "\$LIMIT" @@'
     - 's@^        \[ -z "\$RELEASE" \] || open=\$COMMON$@        [ -z "$RELEASE" ] || open=0@'
     - 's@^        \[ -z "\$RELEASE" \] || open=\$COMMON$@        :@'
     - 's@^        pool="\$(seq "\$((COMMON + 1))" "\$SLOTS") \$(seq 1 "\$COMMON")"$@        pool=$(seq 1 "$SLOTS")@'

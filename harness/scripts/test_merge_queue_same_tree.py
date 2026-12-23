@@ -265,10 +265,23 @@ def case_hook_writes_base(tmp: Path) -> None:
     mq.check(f"т12: самотест хука --selftest-base зелёный ({tail})", 0, proc.returncode)
 
 
+def case_light_commit(tmp: Path) -> None:
+    # Поломка: зелёная строка лёгкого пути (коммит в ветке помощника) снимает суд очереди. Хук
+    # пишет её без дерева: самотест pre-commit-gate.sh --selftest-draft держит вторую половину.
+    print("т13) строка лёгкого коммита (дерево пусто) → ворота гоняются, красная ветка не слита")
+    s = mq.Stand(tmp / "т13")
+    branch, wt = s.tree("t13")
+    s.change(wt, "GATE_RED", "красная заглушка\n")
+    record(s, "")
+    master = s.sha()
+    code, data, out = s.queue(branch, "--json")
+    mq.check("т13: код 3, ворота шли, master на месте", (3, 1, master), (code, len(s.gate_blocks()), s.sha()))
+
+
 CASES = (case_same_tree_green, case_no_record, case_red_record, case_other_tree,
          case_master_moved, case_two_commits, case_red_after_green, case_other_gate,
          case_two_commits_master_base, case_old_master_base, case_no_base,
-         case_hook_writes_base)
+         case_hook_writes_base, case_light_commit)
 
 
 def main() -> int:

@@ -287,7 +287,8 @@ def commit_from_head(map_path: Path, edit, ids: list, what: str) -> None:
         return
     with tempfile.TemporaryDirectory(prefix="map-commit-") as tmp:
         index = os.path.join(tmp, "index")
-        env = {**os.environ, "GIT_INDEX_FILE": index}
+        # Лёгкий путь pre-commit: полный набор держал замки коммита и очереди 276–543 с (22.12).
+        env = {**os.environ, "GIT_INDEX_FILE": index, "HARNESS_COMMIT_MAP_ONLY": "1"}
         try:
             files = edit(head, name)
         except MapRefused as error:

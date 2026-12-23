@@ -24,6 +24,7 @@
     python3 scripts/check-pipeline.py --selftest
 Код возврата: 0 — чисто, 1 — нарушение, 77 — жёлтый (обкатка, коммит идёт).
 """
+import functools
 import hashlib
 import json
 import os
@@ -821,6 +822,14 @@ def проверить(карточка, корень=БУМАГИ, шаги=Non
     return беды
 
 
+@functools.lru_cache(maxsize=4)
+def _разбор_карты(текст):
+    """Один текст карты — один разбор: стадия commit-msg читает её пять раз, и чистый
+    питоновский разбор 1,6 МБ стоил ей пять минут под нагрузкой (22.12)."""
+    import yaml
+    return yaml.load(текст, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+
+
 def _карта_из(ревизия):
     """dev-map.yaml из индекса (':') или из HEAD — чтобы увидеть СМЕНУ статуса.
 
@@ -838,7 +847,7 @@ def _карта_из(ревизия):
     if готово.returncode != 0:
         return None
     try:
-        return yaml.safe_load(готово.stdout) or {}
+        return _разбор_карты(готово.stdout)
     except (ValueError, yaml.YAMLError):
         return None
 

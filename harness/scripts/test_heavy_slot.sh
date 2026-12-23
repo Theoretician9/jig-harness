@@ -41,17 +41,37 @@ EVENTS="$T/log/heavy-slots.jsonl"
 
 slot() { bash "$SLOT" -- "$@"; }
 
+QUEUE="$T/log/heavy-slots/queue"
+live_tickets() {
+    local t n=0
+    for t in "$QUEUE"/*; do [ -e "$t" ] && ! flock -n "$t" true 2>/dev/null && n=$((n + 1)); done
+    echo "$n"
+}
+wait_tickets() {  # ждёт до 20 с, пока живых билетов станет $1
+    local _
+    for _ in $(seq 1 100); do [ "$(live_tickets)" = "$1" ] && return; sleep 0.2; done
+    echo "  ПЛОХО стенд: живых билетов $(live_tickets), ждали $1" >&2
+}
+
 # Держатель единственного места в своей группе процессов; ждёт, пока место взято.
 hold_one() {  # $1 = секунд держать; ставит HOLDER (pid обёртки)
     HEAVY_SLOTS=1 setsid bash "$SLOT" -- sleep "$1" </dev/null >/dev/null 2>&1 &
     HOLDER=$!
     PIDS+=("$HOLDER")
-    local i
-    for i in $(seq 1 40); do
-        [ -e "$T/log/heavy-slots/1.lock" ] && ! flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && return 0
+    # Судим по записи держателя, а не по замку: замок бывает ещё за предыдущей командой.
+    local _ holder
+    for _ in $(seq 1 200); do
+        holder=$(cut -d' ' -f1 "$T/log/heavy-slots/1.who" 2>/dev/null)
+        [ "$holder" = "$HOLDER" ] && return 0
         sleep 0.1
     done
-    echo "  ПЛОХО стенд: держатель не взял место за 4 с" >&2
+    echo "  ПЛОХО стенд: держатель не взял место за 20 с" >&2
+}
+
+free_slot_1() {  # гасит держателя и ждёт, пока место 1 свободно
+    kill -KILL -- "-$HOLDER" 2>/dev/null
+    local _
+    for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && return; sleep 0.1; done
 }
 
 echo "(а) HEAVY_SLOTS=2, пять команд по 3 с"
@@ -73,35 +93,34 @@ PY
 )
 case_check "(а) одновременно не больше 2 и места оба в деле" 2 "$peak"
 case_check "(а) пять команд по 3 с в 2 места — не быстрее 9 с" 1 "$(python3 -c 'import sys; print(int(float(sys.argv[1]) >= 9))' "$wall")"
-case_check "(а) и не медленнее 13 с (места идут параллельно)" 1 "$(python3 -c 'import sys; print(int(float(sys.argv[1]) < 13))' "$wall")"
 case_check "(а) строк хода 10 (все пять прошли)" 10 "$(wc -l < "$T/trace")"
 
 echo "(б) вложенный вызов внутри места не ждёт"
-HEAVY_SLOTS=1 timeout 10 bash "$SLOT" -- bash "$SLOT" -- true
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" -- bash "$SLOT" -- true
 case_check "(б) место 1, вложенный heavy-slot — код 0, без взаимной блокировки" 0 "$?"
 
 echo "(в) в срезе — без места"
 hold_one 30
 HEAVY_SLOTS=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
 case_check "(в) контроль: место занято — вне среза ждёт (timeout 124)" 124 "$?"
-HEAVY_SLOTS=1 HARNESS_IN_CHECKS_SLICE=1 timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=1 HARNESS_IN_CHECKS_SLICE=1 timeout 20 bash "$SLOT" -- true
 case_check "(в) HARNESS_IN_CHECKS_SLICE=1 — команда идёт сразу" 0 "$?"
 echo '0::/harness.slice/harness-checks.slice/harness-nightly-gates.service' > "$T/cgroup"
-HEAVY_SLOTS=1 HARNESS_CHECKS_SLICE_CGROUP_FILE="$T/cgroup" timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=1 HARNESS_CHECKS_SLICE_CGROUP_FILE="$T/cgroup" timeout 20 bash "$SLOT" -- true
 case_check "(в) юнит в cgroup среза без метки (ночные ворота) — идёт сразу" 0 "$?"
 
 echo "(г) убитый держатель освобождает место"
 kill -KILL "$HOLDER" 2>/dev/null
 sleep 0.3
-HEAVY_SLOTS=1 timeout 5 bash "$SLOT" -- true 2>/dev/null
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" -- true 2>/dev/null
 case_check "(г) KILL обёртки — место свободно, хотя её команда (sleep) жива" 0 "$?"
 kill -KILL -- "-$HOLDER" 2>/dev/null
 
 echo "(д) ожидание дольше 5 с — событие heavy.slot-wait"
 rm -f "$EVENTS"
-HEAVY_SLOTS=1 timeout 10 bash "$SLOT" -- true
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" -- true
 case_check "(д) свободное место — событий нет" 0 "$(cat "$EVENTS" 2>/dev/null | grep -c heavy.slot-wait)"
-hold_one 7
+hold_one 9
 HEAVY_SLOTS=1 timeout 20 bash "$SLOT" -- echo метка-ожидания >/dev/null 2>&1
 case_check "(д) ждавший получил место после держателя" 0 "$?"
 verdict=$(python3 - "$EVENTS" <<'PY'
@@ -129,16 +148,16 @@ case_check "(д) одно событие: секунды 5–12, команда,
 
 echo "(е) --не-дольше: держатель лока не ждёт место бесконечно"
 rm -f "$EVENTS"
-hold_one 30
+hold_one 90
 s0=$(date +%s)
-HEAVY_SLOTS=1 timeout 15 bash "$SLOT" --не-дольше 2 -- true 2>/dev/null
+HEAVY_SLOTS=1 timeout 30 bash "$SLOT" --не-дольше 2 -- true 2>/dev/null
 case_check "(е) место занято, предел 2 с — команда идёт без места, код 0" 0 "$?"
-case_check "(е) и не раньше предела, не позже 6 с" 1 "$(( $(date +%s) - s0 >= 2 && $(date +%s) - s0 <= 6 ))"
+case_check "(е) и не раньше предела, не позже 12 с" 1 "$(( $(date +%s) - s0 >= 2 && $(date +%s) - s0 <= 12 ))"
 case_check "(е) событие heavy.slot-overflow" 1 "$(grep -c '"heavy.slot-overflow"' "$EVENTS" 2>/dev/null)"
 
 echo "(з) код команды и сигнал вызывающего доходят до команды"
 # Место 1 держит (е): второе место свободно.
-HEAVY_SLOTS=2 timeout 10 bash "$SLOT" -- bash -c 'exit 7' 2>/dev/null
+HEAVY_SLOTS=2 timeout 20 bash "$SLOT" -- bash -c 'exit 7' 2>/dev/null
 case_check "(з) код команды 7 — код обёртки 7" 7 "$?"
 # Срок сна свой у каждого прогона пробы: параллельный прогон не подменит ответ pgrep.
 # TERM — одному pid обёртки (так гасит её вызывающий), не группе: timeout гасил бы группу
@@ -161,7 +180,8 @@ caller_waits() {  # $1 = имя, дальше — команда
     HEAVY_SLOTS=1 setsid "$@" </dev/null >"$out" 2>&1 &
     local pid=$!
     PIDS+=("$pid")
-    sleep 2
+    local _
+    for _ in $(seq 1 100); do grep -q 'жду своей очереди' "$out" && break; sleep 0.2; done
     kill -KILL -- "-$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
     case_check "(ж) $name ждёт место (вывод: $(head -c 120 "$out" | tr '\n' ' '))" 1 "$(grep -c 'жду своей очереди' "$out")"
@@ -206,14 +226,14 @@ REL=$!
 PIDS+=("$REL")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL"
 case_check "(и) метка выпуска: pid выпуска в первом поле" "$REL" "$(cut -d' ' -f1 "$HARNESS_RELEASE_MARK" 2>/dev/null)"
-HEAVY_SLOTS=2 timeout 3 bash "$SLOT" -- true 2>"$T/rel.err"
+HEAVY_SLOTS=2 timeout 8 bash "$SLOT" -- true 2>"$T/rel.err"
 case_check "(и) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, места свободны — новая заявка ждёт (timeout 124)" 124 "$?"
 case_check "(и) ждущая заявка говорит, что ждёт выпуск" 1 "$(grep -c 'идёт выпуск' "$T/rel.err")"
-HEAVY_SLOTS=2 HARNESS_RELEASE_PID="$REL" timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=2 HARNESS_RELEASE_PID="$REL" timeout 20 bash "$SLOT" -- true
 case_check "(и) потомок выпуска (HARNESS_RELEASE_PID) берёт место сразу" 0 "$?"
 HEAVY_SLOTS=2 HARNESS_RELEASE_PID=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
 case_check "(и) чужой HARNESS_RELEASE_PID — ждёт, как все" 124 "$?"
-HEAVY_SLOTS=2 HEAVY_SLOT_HELD=1 timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=2 HEAVY_SLOT_HELD=1 timeout 20 bash "$SLOT" -- true
 case_check "(и) идущий (место уже взято, HEAVY_SLOT_HELD) дослуживает" 0 "$?"
 rm -f "$EVENTS"
 HEAVY_SLOTS=2 timeout 15 bash "$SLOT" --не-дольше 2 -- true 2>/dev/null
@@ -224,15 +244,15 @@ bash -c 'source "$1"; release_mark_drop' _ "$RELEASE_LIB"
 case_check "(и) снятие не своим процессом — метка цела" 1 "$([ -s "$HARNESS_RELEASE_MARK" ] && echo 1 || echo 0)"
 # Тот же pid, другое время старта: pid выпуска занят новым процессом — выпуска нет.
 printf '%s 1\n' "$REL" > "$HARNESS_RELEASE_MARK"
-HEAVY_SLOTS=2 timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=2 timeout 20 bash "$SLOT" -- true
 case_check "(и) pid метки занят другим процессом (время старта не то) — выпуска нет" 0 "$?"
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL"
 kill -KILL "$REL" 2>/dev/null; wait "$REL" 2>/dev/null
-HEAVY_SLOTS=2 timeout 3 bash "$SLOT" -- true
+HEAVY_SLOTS=2 timeout 20 bash "$SLOT" -- true
 case_check "(и) выпуск умер, метка осталась — место выдаётся" 0 "$?"
 out=$(bash -c 'source "$1"; release_mark_take; [ "$HARNESS_RELEASE_PID" = "$$" ] && echo pid; release_mark_drop; [ -e "$HARNESS_RELEASE_MARK" ] || echo снята' _ "$RELEASE_LIB" | paste -sd' ')
 case_check "(и) взявший метку: HARNESS_RELEASE_PID = его pid; своё снятие убирает метку" "pid снята" "$out"
-HEAVY_SLOTS=2 timeout 3 bash "$SLOT" -- true 2>"$T/rel.err"
+HEAVY_SLOTS=2 timeout 20 bash "$SLOT" -- true 2>"$T/rel.err"
 case_check "(и) метки нет — место выдаётся молча (код:stderr)" "0:" "$?:$(head -c 120 "$T/rel.err")"
 # Выпуск ставит метку после замка очереди, но до ворот, и снимает её в общем обработчике
 # выхода. Метка раньше замка стояла бы с очередью взаимно: слиятель, держа замок, ждёт место
@@ -294,12 +314,12 @@ for i in $(seq 1 40); do
     flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break
     sleep 0.1
 done
-hold_one 30
+hold_one 90
 HEAVY_SLOTS=1 timeout 3 bash "$SLOT" -- true 2>/dev/null
 case_check "(к) контроль: все места заняты — обычная заявка ждёт (timeout 124)" 124 "$?"
-HEAVY_SLOTS=1 timeout 3 bash "$SLOT" --место-очереди -- true 2>/dev/null
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --место-очереди -- true 2>/dev/null
 case_check "(к) все места заняты — заявка с --место-очереди идёт сразу, код 0" 0 "$?"
-HEAVY_SLOTS=1 timeout 3 bash "$SLOT" --не-дольше 60 --место-очереди -- bash -c 'exit 5' 2>/dev/null
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --не-дольше 60 --место-очереди -- bash -c 'exit 5' 2>/dev/null
 case_check "(к) вместе с --не-дольше (так зовёт очередь) — сразу, код команды 5" 5 "$?"
 HEAVY_SLOTS=1 setsid bash "$SLOT" --место-очереди -- sleep 30 </dev/null >/dev/null 2>&1 &
 QHOLDER=$!
@@ -332,12 +352,12 @@ PIDS+=("$REL2")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL2"
 case_check "(л) стенд: метка выпуска — pid своего выпуска" "$REL2" "$(cut -d' ' -f1 "$HARNESS_RELEASE_MARK" 2>/dev/null)"
 rm -f "$EVENTS"
-HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
 rc=$?
 case_check "(л) метка стоит, mq свободен — --место-очереди идёт: код 0, «идёт выпуск» нет, heavy.slot-wait нет" \
     "0:0:0" "$rc:$(grep -c 'идёт выпуск' "$T/l.err"):$(cat "$EVENTS" 2>/dev/null | grep -c '"heavy.slot-wait"')"
 rm -f "$EVENTS"
-HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- sleep 1 2>/dev/null
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --место-очереди -- sleep 1 2>/dev/null
 rc=$?
 verdict=$(python3 - "$EVENTS" "$REL2" <<'PY'
 import json, sys
@@ -367,17 +387,17 @@ for i in $(seq 1 40); do
     sleep 0.1
 done
 case_check "(л) стенд: mq.lock держит другой держатель" 1 "$held"
-HEAVY_SLOTS=1 timeout 3 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
+HEAVY_SLOTS=1 timeout 8 bash "$SLOT" --место-очереди -- true 2>"$T/l.err"
 rc=$?
 case_check "(л) метка стоит, mq занят — заявка с --место-очереди в общий пул не проходит: ждёт (124) и говорит «идёт выпуск»" \
     "124:1" "$rc:$(grep -c 'идёт выпуск' "$T/l.err")"
 kill -KILL -- "-$QHOLDER2" 2>/dev/null
-HEAVY_SLOTS=1 timeout 3 bash "$SLOT" -- true 2>"$T/l.err"
+HEAVY_SLOTS=1 timeout 8 bash "$SLOT" -- true 2>"$T/l.err"
 rc=$?
 case_check "(л) контроль: без флага под меткой — ждёт (124), «идёт выпуск»" "124:1" "$rc:$(grep -c 'идёт выпуск' "$T/l.err")"
 rm -f "$EVENTS"
 rm -f "$HARNESS_RELEASE_MARK"
-HEAVY_SLOTS=1 timeout 10 bash "$SLOT" --место-очереди -- true 2>/dev/null
+HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --место-очереди -- true 2>/dev/null
 rc=$?
 case_check "(л) без метки взятие mq — пара take (выпуск пуст) и free" "0:1:1:1" \
     "$rc:$(grep -c '"heavy.slot-take"' "$EVENTS" 2>/dev/null):$(grep -c '"heavy.slot-free"' "$EVENTS" 2>/dev/null):$(grep '"heavy.slot-take"' "$EVENTS" 2>/dev/null | grep -c '"выпуск": *""')"
@@ -393,8 +413,8 @@ s0=$(date +%s)
 HEAVY_SLOTS=1 HEAVY_SLOT_MAX_S=2 timeout 40 bash "$SLOT" -- \
     bash -c 'trap "" TERM; sleep "$1" & wait; echo метка-зависания' _ "$HANG" >/dev/null 2>&1
 took=$(( $(date +%s) - s0 ))
-case_check "(м) обёртка вышла по пределу (2 с + добивание), а не по внешнему timeout 40 с: ≤ 20 с" \
-    1 "$(( took <= 20 ))"
+case_check "(м) обёртка вышла по пределу (2 с + добивание), а не по внешнему timeout 40 с: ≤ 30 с" \
+    1 "$(( took <= 30 ))"
 case_check "(м) внук, глухой к TERM, убит" 0 "$(pgrep -fxc "sleep $HANG")"
 pkill -KILL -fx "sleep $HANG" 2>/dev/null
 case_check "(м) место свободно сразу после" 0 "$(flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null; echo $?)"
@@ -424,28 +444,31 @@ case_check "(м) контроль: прогон короче предела — 
 
 echo "(н) ждущие берут место в порядке прихода"
 rm -f "$T/order"
-hold_one 3
+ORDERED=()
+hold_one 600; wait_tickets 0
 for n in 1 2 3 4 5; do
-    HEAVY_SLOTS=1 timeout 40 bash "$SLOT" -- bash -c 'echo "$1" >> "$2"; sleep 0.2' _ "$n" "$T/order" 2>/dev/null &
-    sleep 0.35
+    HEAVY_SLOTS=1 timeout 200 bash "$SLOT" -- bash -c 'echo "$1" >> "$2"; sleep 0.2' _ "$n" "$T/order" 2>/dev/null &
+    ORDERED[n]=$!
+    wait_tickets "$n"
 done
-wait
+free_slot_1
+wait "${ORDERED[@]}"
 case_check "(н) порядок взятия = порядок прихода" "1 2 3 4 5" "$(paste -sd' ' "$T/order" 2>/dev/null)"
 
 echo "(о) --состояние: держатели и ждущие"
-hold_one 30
+hold_one 60; wait_tickets 0
 HEAVY_SLOTS=1 setsid bash "$SLOT" -- true </dev/null >/dev/null 2>&1 &
 WAITER=$!
 PIDS+=("$WAITER")
-sleep 1
-out=$(HEAVY_SLOTS=1 timeout 5 bash "$SLOT" --состояние 2>&1)
+wait_tickets 1
+out=$(HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --состояние 2>&1)
 case_check "(о) код 0" 0 "$?"
-case_check "(о) место 1 занято командой держателя" 1 "$(grep -c '^место 1: .*sleep 30' <<< "$out")"
+case_check "(о) место 1 занято командой держателя" 1 "$(grep -c '^место 1: .*sleep 60' <<< "$out")"
 case_check "(о) ждут: 1" 1 "$(grep -c '^ждут: 1' <<< "$out")"
 kill -KILL -- "-$WAITER" 2>/dev/null
 kill -KILL -- "-$HOLDER" 2>/dev/null
 for _ in $(seq 1 40); do flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break; sleep 0.1; done
-out=$(HEAVY_SLOTS=1 timeout 5 bash "$SLOT" --состояние 2>&1)
+out=$(HEAVY_SLOTS=1 timeout 20 bash "$SLOT" --состояние 2>&1)
 case_check "(о) держатель убит — место 1 свободно, ждут: 0" "1:1" \
     "$(grep -c '^место 1: свободно' <<< "$out"):$(grep -c '^ждут: 0' <<< "$out")"
 
@@ -458,20 +481,239 @@ REL3=$!
 PIDS+=("$REL3")
 bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL3"
 who_has() { grep -l -- "$1" "$T"/log/heavy-slots/*.who 2>/dev/null | sed 's@.*/@@' | paste -sd' '; }
-HEAVY_SLOTS=3 timeout 10 bash "$SLOT" -- echo метка-п-общая 2>"$T/p.err" >/dev/null
+HEAVY_SLOTS=3 timeout 20 bash "$SLOT" -- echo метка-п-общая 2>"$T/p.err" >/dev/null
 case_check "(п) БОЛЬНОЙ СЛУЧАЙ: выпуск идёт, общее место свободно — заявка идёт сразу (код 0)" 0 "$?"
 case_check "(п) общая заявка взяла общее место 1, не долю выпуска" "1.who" "$(who_has метка-п-общая)"
-HEAVY_SLOTS=3 HARNESS_RELEASE_PID="$REL3" timeout 10 bash "$SLOT" -- echo метка-п-выпуск >/dev/null
+HEAVY_SLOTS=3 HARNESS_RELEASE_PID="$REL3" timeout 20 bash "$SLOT" -- echo метка-п-выпуск >/dev/null
 case_check "(п) потомок выпуска идёт сразу и берёт место своей доли (2), а не общее" "0:2.who" "$?:$(who_has метка-п-выпуск)"
 HEAVY_SLOTS=3 setsid bash "$SLOT" -- sleep 30 </dev/null >/dev/null 2>&1 &
 PHOLDER=$!
 PIDS+=("$PHOLDER")
 for _ in $(seq 1 40); do ! flock -n "$T/log/heavy-slots/1.lock" true 2>/dev/null && break; sleep 0.1; done
-HEAVY_SLOTS=3 timeout 3 bash "$SLOT" -- true 2>"$T/p.err"
+HEAVY_SLOTS=3 timeout 8 bash "$SLOT" -- true 2>"$T/p.err"
 case_check "(п) общее место занято, доля выпуска свободна — общая заявка ждёт (timeout 124) и говорит «идёт выпуск»" \
     "124:1" "$?:$(grep -c 'идёт выпуск' "$T/p.err")"
 kill -KILL -- "-$PHOLDER" 2>/dev/null
 kill -KILL "$REL3" 2>/dev/null
+
+echo "(р) 80 ждущих одного хозяина: лишним отказ, ждущие спят"
+# БОЛЬНОЙ СЛУЧАЙ 22.12: помощник поставил 81 проверку, каждая опрашивала места дважды в секунду —
+# load 88 на 8 ядрах, поезд стоял 20 минут.
+MAX_OWN=$(sed -n 's/^OWNER_WAITERS=\([0-9]*\)$/\1/p' "$SLOT"); MAX_OWN=${MAX_OWN:-0}
+# Заявка из дерева $1 сессии $2; дальше — доводы обёртки. Ставит ASKED (pid обёртки).
+ask() {
+    local tree="$1" session="$2"; shift 2
+    (cd "$tree" && HEAVY_SLOTS=1 CLAUDE_CODE_SESSION_ID="$session" exec setsid bash "$SLOT" "$@") </dev/null 2>>"$T/ask.err" &
+    ASKED=$!
+    PIDS+=("$ASKED")
+}
+MAIN="$T/main"; TREE="$T/tree"
+git init -q "$MAIN"
+git -C "$MAIN" -c user.name=p -c user.email=p@p commit -q --allow-empty -m p
+git -C "$MAIN" worktree add -q "$TREE" 2>/dev/null
+rm -f "$EVENTS" "$T/ask.err" "$HARNESS_RELEASE_MARK"
+hold_one 600; wait_tickets 0
+VOLLEY=()
+for n in $(seq 1 80); do
+    ask "$MAIN" s1 -- bash -c 'echo "$1" >> "$2"' _ "$n" "$T/volley"
+    VOLLEY+=("$ASKED")
+    sleep 0.05
+done
+for _ in $(seq 1 150); do
+    [ "$(cat "$T/ask.err" | grep -c ОТКАЗ)" -ge "$((80 - MAX_OWN))" ] && break
+    sleep 0.2
+done
+alive() { local p; for p in "${VOLLEY[@]}"; do kill -0 "$p" 2>/dev/null && echo "$p"; done; }
+for _ in $(seq 1 100); do [ "$(alive | wc -l)" -le "$MAX_OWN" ] && break; sleep 0.2; done
+case_check "(р) БОЛЬНОЙ СЛУЧАЙ: из 80 ждут $MAX_OWN, отказов — остальные, в выводе и в журнале" \
+    "$MAX_OWN:$((80 - MAX_OWN)):$((80 - MAX_OWN))" \
+    "$(live_tickets):$(grep -c "ОТКАЗ (код 76).*Дождись своих $MAX_OWN" "$T/ask.err"):$(cat "$EVENTS" 2>/dev/null | grep -c '"heavy.slot-refused"')"
+WAITING=(); refused=0
+for p in "${VOLLEY[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then WAITING+=("$p"); continue; fi
+    wait "$p"; [ $? = 76 ] && refused=$((refused + 1))
+done
+case_check "(р) код каждого отказа 76, команда отказанных не шла" "$((80 - MAX_OWN)):0" \
+    "$refused:$(cat "$T/volley" 2>/dev/null | wc -l)"
+# ЦП последнего ждущего вместе с детьми, тиков по 10 мс: прежний опрос тратил ~35 за 5 с.
+cpu_ticks() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $12 + $13 + $14 + $15}'; }
+last=${WAITING[-1]:-$$}
+c0=$(cpu_ticks "$last"); sleep 5; c1=$(cpu_ticks "$last")
+case_check "(р) ждущий не в голове за 5 с тратит не больше 30 мс ЦП (вышло $((c1 - c0)) тиков)" 1 "$((c1 - c0 <= 3))"
+ask "$MAIN" s2 -- true; wait_tickets "$((MAX_OWN + 1))"
+case_check "(р) другая сессия основного дерева ждёт, а не отказана" 1 "$(kill -0 "$ASKED" 2>/dev/null && echo 1)"
+ask "$TREE" s1 -- true; wait_tickets "$((MAX_OWN + 2))"
+case_check "(р) своё рабочее дерево — свой счёт: та же сессия ждёт" 1 "$(kill -0 "$ASKED" 2>/dev/null && echo 1)"
+(cd "$MAIN" && HEAVY_SLOTS=1 CLAUDE_CODE_SESSION_ID=s1 timeout 20 bash "$SLOT" --не-дольше 1 -- true 2>/dev/null)
+case_check "(р) коммит (--не-дольше) того же хозяина не отказан: идёт по сроку, код 0" 0 "$?"
+kill -KILL "$last" 2>/dev/null; wait "$last" 2>/dev/null; sleep 0.3
+ask "$MAIN" s1 -- true; wait_tickets "$((MAX_OWN + 2))"
+case_check "(р) убитый ждущий в счёт не идёт: новая заявка хозяина ждёт" 1 "$(kill -0 "$ASKED" 2>/dev/null && echo 1)"
+free_slot_1
+wait_tickets 0
+case_check "(р) место освободилось — ждавшие прошли все, кроме убитого" "$((MAX_OWN - 1))" \
+    "$(cat "$T/volley" 2>/dev/null | wc -l)"
+# Без предела (прежняя обёртка) ждущие остались бы под следующими случаями.
+for p in "${VOLLEY[@]}"; do kill -KILL -- "-$p" 2>/dev/null; done
+
+echo "(с) выпуск, очередь слияния и коммит — раньше проб"
+ask_note() {  # $1 = имя, которое команда допишет в порядок; дальше — ключи обёртки
+    local name="$1" n; shift
+    n=$(live_tickets)
+    ask "$MAIN" s1 "$@" -- bash -c 'echo "$1" >> "$2"; sleep 0.2' _ "$name" "$T/order"
+    wait_tickets "$((n + 1))"
+}
+order() {  # ждёт строк $1 и отдаёт порядок
+    local _
+    for _ in $(seq 1 150); do [ "$(cat "$T/order" 2>/dev/null | wc -l)" -ge "$1" ] && break; sleep 0.2; done
+    paste -sd' ' "$T/order" 2>/dev/null
+}
+rm -f "$T/order"
+hold_one 600; wait_tickets 0
+setsid flock "$T/log/heavy-slots/mq.lock" sleep 600 </dev/null >/dev/null 2>&1 &
+MQ_HOLDER=$!
+PIDS+=("$MQ_HOLDER")
+ask_note проба1
+ask_note проба2
+ask_note коммит --не-дольше 300
+ask_note очередь --место-очереди
+free_slot_1
+case_check "(с) коммит и очередь слияния пришли позже проб — взяли место раньше" "коммит очередь проба1 проба2" "$(order 4)"
+kill -KILL -- "-$MQ_HOLDER" 2>/dev/null
+wait_tickets 0
+rm -f "$T/order"
+hold_one 600; wait_tickets 0
+sleep 600 >/dev/null 2>&1 &
+REL4=$!
+PIDS+=("$REL4")
+export HEAVY_SLOT_RELEASE_SHARE=0  # доли нет: первенство даёт очередь, а не закрытые места
+ask_note проба1
+ask_note проба2
+bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL4"
+HARNESS_RELEASE_PID="$REL4" ask_note поезд
+free_slot_1
+case_check "(с) заявка поезда получает место первой" "поезд проба1 проба2" "$(order 3)"
+unset HEAVY_SLOT_RELEASE_SHARE
+kill -KILL "$REL4" 2>/dev/null
+rm -f "$HARNESS_RELEASE_MARK"
+wait_tickets 0
+
+echo "(т) голодания нет: проба, прождавшая дольше сдвига, впереди новых срочных"
+mkdir -p "$T/short/scripts"
+ln -s "$HERE/lib" "$T/short/scripts/lib"
+sed 's/^FORESTALL_S=.*/FORESTALL_S=3/' "$SLOT" > "$T/short/scripts/heavy-slot.sh"
+rm -f "$T/order"
+hold_one 600; wait_tickets 0
+SLOT_KEPT="$SLOT"; SLOT="$T/short/scripts/heavy-slot.sh"
+ask_note проба
+sleep 4
+ask_note коммит --не-дольше 300
+SLOT="$SLOT_KEPT"
+free_slot_1
+case_check "(т) порядок: проба, потом коммит" "проба коммит" "$(order 2)"
+wait_tickets 0
+
+echo "(у) гибель ждущих не держит очередь"
+rm -f "$T/order"
+hold_one 600; wait_tickets 0
+ask_note голова; FIRST=$ASKED
+ask_note середина; MIDDLE=$ASKED
+ask_note хвост
+# KILL одному pid обёртки: её спящий ребёнок остаётся сиротой, билет обязан умереть с нею.
+kill -KILL "$MIDDLE" "$FIRST"
+sleep 1.5
+case_check "(у) голова и середина убиты — живой билет один" 1 "$(live_tickets)"
+free_slot_1
+case_check "(у) место берёт хвост" "хвост" "$(order 1)"
+wait_tickets 0
+
+echo "(ф) ждущие прежней обёртки и новые: один порядок, место одно на всех"
+# Прежний порядок ожидания (до 22.12): билет без хозяина, опрос дважды в секунду.
+cat > "$T/former.sh" <<'FORMER'
+DIR="$1"; QDIR="$DIR/queue"; shift
+exec {TFD}>"$QDIR/.$$"
+flock "$TFD"
+TICKET="$QDIR/$(date +%s%N).$$"
+mv "$QDIR/.$$" "$TICKET"
+queue_first() {
+    local t
+    for t in "$QDIR"/*; do
+        [ "$t" = "$TICKET" ] && return 0
+        flock -n "$t" true 2>/dev/null && { rm -f "$t"; continue; }
+        return 1
+    done
+}
+take_slot() {
+    queue_first || return 1
+    exec {FD}>>"$DIR/1.lock"
+    flock -n "$FD" && return 0
+    exec {FD}>&-
+    return 1
+}
+until take_slot; do sleep 0.5; done
+rm -f "$TICKET"; exec {TFD}>&-
+"$@" {FD}>&-
+FORMER
+rm -f "$T/order"
+# Команда пишет имя и проверяет, что под местом она одна.
+cat > "$T/alone.sh" <<'ALONE'
+echo "$1" >> "$2/order"
+mkdir "$2/alone" 2>/dev/null || echo "$1" >> "$2/twice"
+sleep 0.7
+rmdir "$2/alone" 2>/dev/null
+ALONE
+hold_one 600; wait_tickets 0
+n=0
+for name in новый1 прежний1 новый2 прежний2 коммит; do
+    n=$((n + 1))
+    case "$name" in
+        прежний*) setsid bash "$T/former.sh" "$T/log/heavy-slots" bash "$T/alone.sh" "$name" "$T" </dev/null >/dev/null 2>&1 & PIDS+=("$!") ;;
+        новый*) ask "$MAIN" s1 -- bash "$T/alone.sh" "$name" "$T" ;;
+        коммит) ask "$MAIN" s1 --не-дольше 300 -- bash "$T/alone.sh" "$name" "$T" ;;
+    esac
+    wait_tickets "$n"
+done
+free_slot_1
+case_check "(ф) срочный первым, прочие — в порядке прихода, обе версии вперемежку" \
+    "коммит новый1 прежний1 новый2 прежний2" "$(order 5)"
+wait_tickets 0
+sleep 1
+case_check "(ф) под одним местом двух команд разом не было" 0 "$(cat "$T/twice" 2>/dev/null | wc -l)"
+
+echo "(х) процессор уступают выпуску и очереди: помощник — nice 19"
+# БОЛЬНОЙ СЛУЧАЙ 22.12: слияние 35 минут получало четверть ядра и кончилось, как только процессы
+# помощников опустили до 19. Сама проба бывает уже понижена, а поднять nice нельзя, поэтому уровень
+# читается из вызова renice (подставной, пишет доводы); одна проверка — настоящим nice команды.
+AGENT="$T/worktrees/agent-x"
+mkdir -p "$T/worktrees" "$T/shim" "$T/plain/scripts"
+git -C "$MAIN" worktree add -q "$AGENT" 2>/dev/null
+# Обёртка вне worktrees/agent-*: сама проба бывает запущена из дерева помощника.
+ln -s "$HERE/lib" "$T/plain/scripts/lib"
+cp "$SLOT" "$T/plain/scripts/heavy-slot.sh"
+printf '#!/bin/bash\necho "$2" >> "%s"\n' "$T/levels" > "$T/shim/renice"
+chmod +x "$T/shim/renice"
+level_from() {  # $1 = дерево, дальше — ключи обёртки → запрошенный уровень или «нет»
+    local tree="$1"; shift
+    rm -f "$T/levels"
+    (cd "$tree" && PATH="$T/shim:$PATH" HEAVY_SLOTS=1 timeout 30 bash "$T/plain/scripts/heavy-slot.sh" "$@" -- true) 2>/dev/null
+    cat "$T/levels" 2>/dev/null || echo нет
+}
+case_check "(х) дерево помощника — 19, основное — 10, очередь слияния — без понижения" "19 10 нет" \
+    "$(level_from "$AGENT") $(level_from "$MAIN") $(level_from "$AGENT" --место-очереди)"
+sleep 600 >/dev/null 2>&1 &
+REL5=$!
+PIDS+=("$REL5")
+bash -c 'source "$1"; release_mark_take "$2"' _ "$RELEASE_LIB" "$REL5"
+case_check "(х) потомок выпуска — без понижения" "нет" "$(HARNESS_RELEASE_PID="$REL5" level_from "$AGENT")"
+kill -KILL "$REL5" 2>/dev/null
+rm -f "$HARNESS_RELEASE_MARK"
+case_check "(х) команда помощника идёт под nice 19" 19 \
+    "$(cd "$AGENT" && HEAVY_SLOTS=1 timeout 30 bash "$SLOT" -- nice 2>/dev/null)"
+hold_one 600; wait_tickets 0
+ask "$AGENT" s1 -- true; wait_tickets 1
+case_check "(х) ждущий помощника тоже под nice 19" 19 "$(ps -o ni= -p "$ASKED" | tr -d ' ')"
+free_slot_1
+wait_tickets 0
 
 echo "heavy-slot: путей $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

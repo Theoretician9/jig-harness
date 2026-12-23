@@ -35,6 +35,8 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+# Карта — 1,6 МБ: чистый питоновский разбор стоит полминуты, разбор libyaml — секунды.
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 sys.path.insert(0, str(HERE / "lib"))
 import cards                                              # noqa: E402
 import config                                             # noqa: E402
@@ -152,7 +154,7 @@ def index_wip_card():
     if done.returncode != 0:
         return None
     try:
-        return single_wip(yaml.safe_load(done.stdout))[1]
+        return single_wip(yaml.load(done.stdout, Loader=YAML_LOADER))[1]
     except yaml.YAMLError:
         return None
 
@@ -338,7 +340,7 @@ def _tasks(data):
 
 
 def _load(map_path):
-    return yaml.safe_load(Path(map_path).read_text(encoding="utf-8")) or {}
+    return yaml.load(Path(map_path).read_text(encoding="utf-8"), Loader=YAML_LOADER) or {}
 
 
 def cmd_active(map_path):

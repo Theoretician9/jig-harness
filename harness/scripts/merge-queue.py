@@ -814,15 +814,34 @@ def refusal(code: int, output: str, reds: list) -> dict:
             "хвост": output.splitlines()[-REFUSAL_TAIL_LINES:]}
 
 
-def run_pre_commit(where: Path, env: dict, report: Report) -> None:
-    started = time.monotonic()
-    gate = subprocess.run(["bash", "scripts/pre-commit-gate.sh"], cwd=where, env=env,
-                          capture_output=True, text=True, errors="replace")
+def run_pre_commit(ctx: Context, where: Path, env: dict, report: Report, *mode: str,
+                   yield_now=lambda: False) -> None:
+    """Полный pre-commit на дереве ветки; mode «--здесь» — только гейты, которых не судит runner.
+    Пульс очереди бьётся всё время прогона, предел — тот же, что у ступени pre-commit на runner."""
+    started = last_beat = time.monotonic()
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        gate = subprocess.Popen(["bash", "scripts/pre-commit-gate.sh", *mode], cwd=where, env=env,
+                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        while gate.poll() is None:
+            now = time.monotonic()
+            if now - last_beat >= SELECTION_BEAT_SECONDS:
+                beat(ctx)
+                last_beat = now
+            late = now - started > ctx.gates_timeout
+            if late or yield_now():
+                os.killpg(gate.pid, signal.SIGKILL)
+                gate.wait()
+                if not late:
+                    raise ReleaseWaits()
+                report.fields.update(причина="не дошли", ступень="pre-commit", красные=[])
+                raise Stop(3, f"pre-commit не дошёл: дольше предела {ctx.gates_timeout} с")
+            time.sleep(0.2)
+        out.seek(0)
+        output = out.read()
     report.fields["ворота_с"] = round(time.monotonic() - started, 1)
     if gate.returncode:
-        report.fields.update(причина="красные", ступень="pre-commit",
-                             красные=red_names(gate.stdout + gate.stderr))
-        say("\n".join((gate.stdout + gate.stderr).splitlines()[-40:]))
+        report.fields.update(причина="красные", ступень="pre-commit", красные=red_names(output))
+        say("\n".join(output.splitlines()[-40:]))
         raise Stop(3, "ворота красные")
 
 
@@ -1301,8 +1320,12 @@ def judge_on_runner(ctx: Context, where: Path, env: dict, base: str, tip: str, s
                           env=runner_client_env(ctx, env))
         yield_now = lambda: release_waits(ctx) or cancelled()  # noqa: E731
         try:
+            # Гейты runner.yaml → здесь_pre_commit коробка пропускает, а коммит в ветке помощника их
+            # не гонит (лёгкий путь pre-commit-gate.sh): их единственный судья — этот зов.
+            if not same:
+                run_pre_commit(ctx, where, env, report, "--здесь", yield_now=yield_now)
             here = run_here_part(ctx, where, env, spans, plan, yield_now, judged_slot(ctx, report))
-        except ReleaseWaits:
+        except (ReleaseWaits, Stop):
             stop_client(call)
             raise
         code, stdout, stderr = await_client(ctx, call, yield_now)
@@ -1419,7 +1442,7 @@ def judge_locally(ctx: Context, where: Path, env: dict, same: str, spans: list, 
         report.fields["ворота_с"] = 0
         report.fields["ворота"] = f"то же дерево {same[:8]}"
     else:
-        run_pre_commit(where, env, report)
+        run_pre_commit(ctx, where, env, report)
     # Диапазон от master, на который сделан rebase: master идёт вперёд за время ворот, и чужие
     # коммиты иначе попадали бы в выбор ветки.
     try:
@@ -3455,13 +3478,13 @@ def branch_paths(ctx: Context, entry: Entry) -> list[str]:
 
 
 def fast_lane(ctx: Context, pack: list, info: dict) -> None:
-    """Хакатон (спека С3): ветка проходит только свои прямые пробы и сразу сливается. Хук на каждом
-    коммите держит И-1…И-3, поэтому pre-commit на слиянии не повторяется; красная master ветку
+    """Хакатон (спека С3): ветка проходит pre-commit и свои прямые пробы и сразу сливается. Коммит
+    помощника идёт лёгким путём хука, полный pre-commit ветки — только здесь; красная master ветку
     не держит — виновная получает код 3 без бисекции и держания."""
     for entry in pack:
         yield_to_release(ctx)
         entry.report.fields["путь"] = "хакатон"
-        retries = 0
+        retries, judged = 0, None
         while True:
             refusal = commit_dirty_map(ctx, entry.branch)
             if refusal:
@@ -3470,7 +3493,9 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
             entry.begin_attempt(base)
             build_chain(ctx, [entry], base, check_map=True)
             if entry.fate != "dropped":
-                judge_direct(ctx, entry, base)
+                gated = gated_before(ctx, entry, base, judged)
+                judge_direct(ctx, entry, base, gated)
+                judged = judged if gated else entry.tip     # сдвиги копятся от судимой вершины
             info["прогонов"] += 1
             code = entry.stop.code if entry.fate == "dropped" else None
             if code is None:
@@ -3492,8 +3517,20 @@ def fast_lane(ctx: Context, pack: list, info: dict) -> None:
             break
 
 
-def judge_direct(ctx: Context, entry: Entry, base: str) -> None:
-    """Прямые пробы ветки во временном дереве; красная — entry.fate «dropped» с кодом 3."""
+def gated_before(ctx: Context, entry: Entry, base: str, judged: str | None) -> bool:
+    """Pre-commit ветки в силе после ухода master: сдвиг от судимой вершины не задел ни файлов
+    ветки, ни правил выбора. Карта и журналы задач не в счёт — карту сверил build_chain."""
+    shift = shift_paths(ctx.project, judged, entry.tip) if judged else None
+    if shift is None or rules_moved(ctx.project, (base, judged), shift):
+        return False
+    own = {path for _, path in entry.changes if path not in cards.MAP_FILES
+           and path != WEED_DETAILS and not task_journal(path)}
+    return not own & set(shift)
+
+
+def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> None:
+    """Pre-commit (gated — уже зелёный) и прямые пробы ветки во временном дереве; красная —
+    entry.fate «dropped» с кодом 3."""
     tip, fields = entry.tip, entry.report.fields
     with STATE_LOCK:
         number = next(_tree_numbers)
@@ -3504,14 +3541,17 @@ def judge_direct(ctx: Context, entry: Entry, base: str) -> None:
         raise Stop(6, f"временное дерево не создано: {proc.stderr.strip()}")
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
-    env["HARNESS_PIPELINE_DEV_MAP"] = branch_trailers(ctx.project, tip, base)
-    env["HARNESS_GATE_RANGE"] = f"{base}..{tip}"
+    env.update(gate_env(ctx.project, base, tip))
     try:
         with capture(entry.out):
             checkout = git(where, "read-tree", "--reset", "-u", tip)
             if checkout.returncode:
                 fields.update(причина="не развёрнута", ступень="выбор")
                 raise Stop(3, f"ворота не запущены: ветка не развёрнута: {checkout.stderr.strip()}")
+            if gated or checked_tree(ctx, tip):
+                fields["ворота_с"] = 0
+            else:
+                run_pre_commit(ctx, where, env, entry.report)
             picked = subprocess.run([sys.executable, str(HERE / "select-checks.py"), "--корень", str(where),
                                      "--диапазон", f"{base}..{tip}", "--прямые"],
                                     capture_output=True, text=True, errors="replace")
