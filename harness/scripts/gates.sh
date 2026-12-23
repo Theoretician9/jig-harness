@@ -225,6 +225,16 @@ for item in checks:
         "$(date -Is)" "$REZHIM" "$GREEN" "$RED" "$FLAKES" "$GATES_SHA" "$(gates_clean_at_end)" "$HK_RC" "$GATES_RUN" >> "$ITOG_LOG" 2>/dev/null || true
     exit "$HK_RC"
 fi
+# Красную под действующим карантином соло не гоняем: суд карантина ниже гасит её и без соло, а
+# просроченную запись и новую красную решает соло. У быстрых ворот суда карантина нет — и вопроса нет.
+# Имени нет в файле — судью не зовём: он читает всю карту.
+gates_quarantine_held() { # $1=имя проверки → 0 под действующим карантином
+    local quarantine="$ROOT/harness/config/gates-quarantine.yaml"
+    grep -qsF -- "$1" "$quarantine" || return 1
+    python3 "$ROOT/scripts/gates-quarantine.py" --гейт "$1" \
+        --карантин "$quarantine" --карта "$ROOT/dev-map.yaml" > /dev/null 2>&1 < /dev/null
+}
+GATES_HELD_CHECK=gates_quarantine_held
 # Производные документы на свежей установке не лежат: раскладчик их не кладёт,
 # собирает их только update.py. Без этого первые же ночные ворота краснеют на
 # «документ разошёлся с реестром», хотя расходиться нечему — документа просто
@@ -333,6 +343,7 @@ done
 проверка "общий индекс после личного коммита" bash scripts/test_post_commit_heal_index.sh
 проверка "контейнеры в отчёте старта" bash scripts/test_session_state_containers.sh
 проверка "поезд в отчёте старта" bash scripts/test_session_state_train.sh
+проверка "прежняя смена в отчёте старта" bash scripts/test_session_state_delegations.sh
 проверка "порог ротации 200 тыс." python3 scripts/test_rotate_default.py
 проверка "первая задача: путь продукта" bash scripts/test_first_task_product_path.sh
 проверка "пул мест-проба" bash scripts/test_heavy_slot.sh
@@ -515,6 +526,7 @@ done
 проверка "кириллица"      bash -c 'find . -name "*.sh" '"$SKIP_ARGS"' -print0 | xargs -0 python3 scripts/check-cyrillic-in-names.py'
 проверка "секрет в логах" python3 scripts/check-secret-in-logs.py
 проверка "секрет в логах: ключи" python3 scripts/test_secret_in_logs_keys.py
+проверка "секрет в логах: значение и транскрипты" python3 scripts/test_secret_in_logs_c11.py
 # Журналы харнеса: писатели и демоны (G1), реестр ↔ код (G2), диск → реестр (G2),
 # потеря без разбора и тишина при работе сессии (G3).
 проверка "журналы: писатели"   python3 scripts/check-event-writers.py
@@ -664,6 +676,7 @@ done
 проверка "форма --is-green" python3 scripts/test_acceptance_is_green.py
 проверка "приёмка одной карточки" python3 scripts/test_acceptance_one_task.py
 проверка "приёмка: перенос в архив" python3 scripts/test_acceptance_watch_transfer.py
+проверка "приёмка и лок карты" python3 scripts/test_acceptance_map_lock.py
 проверка "мутации до принятия" python3 scripts/test_mutations_before_accept.py
 проверка "писатели карты в библиотеке" python3 scripts/test_map_writers_library.py
 проверка "снятие из карты"  python3 scripts/test_archive_map.py
@@ -1127,6 +1140,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "пределы-мутаций"  bash scripts/test_mutation_probe_limits.sh
     проверка "тревога-диска"    python3 scripts/test_disk_report.py
     проверка "уборка /tmp"      python3 scripts/test_tmp_sweep.py
+    проверка "уборка /var/tmp"  python3 scripts/test_persistent_tmp_sweep.py
     проверка "коммит карты"     bash scripts/test_devmap_selfheal.sh
     проверка "stop-хук"         bash scripts/hooks/test_stop_reminder.sh
     проверка "ответ в канал"    bash scripts/hooks/test_channel_reply_guard.sh
@@ -1160,6 +1174,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "преемник: стоп юнита" bash scripts/test_rotation_successor_unit_stop.sh
     проверка "преемник: guard_bash" python3 scripts/test_rotation_successor_guard_bash.py
     проверка "преемник: очередь" python3 scripts/test_rotation_successor_queue.py
+    проверка "преемник: поручения прежних" python3 scripts/test_delegations.py
     проверка "преемник: скорость" python3 scripts/test_rotation_successor_speed.py
     проверка "преемник: обновление" python3 scripts/test_rotation_successor_update.py
     проверка "виджет статуса" python3 scripts/test_status_widget.py

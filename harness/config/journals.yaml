@@ -588,6 +588,13 @@ journals:
     time_field: ts
     time_kind: tz
     event_from: "field:event"
+  "уборка-var-tmp":
+    file: "уборка-var-tmp.jsonl"
+    writers: none
+    why: пишет scripts/persistent-tmp-sweep.py функцией journal_write из tmp-sweep.py; имя собрано из константы, обход его не видит
+    time_field: когда
+    time_kind: tz
+    event_from: var-tmp.sweep
   "уборка-docker":
     file: "уборка-docker.jsonl"
     writers: none

@@ -82,7 +82,7 @@ def обход(узел):
         for v in узел:
             yield from обход(v)
 with open(sys.argv[1], encoding="utf-8") as fh:
-    задачи = list(обход(yaml.safe_load(fh)))
+    задачи = list(обход(yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))))
 print(задачи[0] if len(задачи) == 1 else "")
 PYEOF
 ) || true

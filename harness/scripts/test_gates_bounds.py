@@ -625,4 +625,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # SIGTERM питон обрывает без finally: стенды в /tmp и /var/tmp оставались бы лежать.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     sys.exit(main())

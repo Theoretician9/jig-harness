@@ -22,6 +22,10 @@ tg_send.sh, канал молчал ~10 ч): после постановки с�
 Обновлятор, что оставил tg_send.sh правленным вне коммита, или нечитаемый токен — красная 6г
 «канал копии после обновления: …».
 
+Сходимость (правка С5 находок копий): проверка из списка «сходимость» того же реестра, красная и до
+постановки, и после, — отказ 6г. Прежде замок судил только «новую против до», и выпуск, красный сам
+с собой, уходил копиям (sample-11 19.12: 12 красных ворот на v0.21.36).
+
 Какая поломка оставит пробу зелёной: та, что видна только настоящему update.py и gates.sh (здесь
 поддельные), — их судит прогон стенда 6г.
 Двери живости: TYPICAL_COPY_JUDGE — судья, PUBLISH_SH — publish.sh, RELEASE_TRAIN_PY — release-train.py
@@ -42,6 +46,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
@@ -56,7 +62,7 @@ paths = failures = 0
 
 # Ворота копии: печатают доводы и одну красную «поддельная», итог читается.
 FAKE_GATES = ('#!/bin/bash\necho "доводы: $*" | tee -a "$HARNESS_DOOR_STAND_HOME/доводы-ворот.txt"\n'
-              'echo "  ПЛОХО · поддельная — код 1"\necho "=== итог: 0 зелёных, 1 красных ==="\n')
+              'echo "  ПЛОХО · поддельная — код 1"\n[ -z "${FAKE_SELF_RED:-}" ] || echo "  ПЛОХО · $FAKE_SELF_RED — код 1"\necho "=== итог: 0 зелёных, 1 красных ==="\n')
 FAKE_LAYOUT = '#!/bin/bash\necho "раскладка: $*" >> "$HARNESS_DOOR_STAND_HOME/раскладки.txt"\n'
 # Обновлятор копии: ворота до (полный зов), раскладка, ворота после (набор S), откат раскладкой.
 FAKE_UPDATER = """import os, subprocess, time
@@ -89,6 +95,7 @@ def report(ok: bool, text: str, detail="") -> None:
 def load(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclass модуля ищет его в sys.modules
     spec.loader.exec_module(module)
     return module
 
@@ -110,11 +117,16 @@ def release_tree(work: Path) -> Path:
     config = tree / "harness" / "config"
     config.mkdir(parents=True)
     (config / "copy-subject-checks.yaml").write_text(
-        "проверки:\n  - имя: изоляция tmux\n    предмет: машина\n  - имя: указания\n    предмет: данные\n",
-        encoding="utf-8")
+        "проверки:\n  - имя: изоляция tmux\n    предмет: машина\n  - имя: указания\n    предмет: данные\n"
+        "сходимость:\n  - имя: корень установки\n    находки: [layout-three-red-gates]\n", encoding="utf-8")
     (config / "update-rollback.yaml").write_text("главные:\n  - имя: сторож команд\n", encoding="utf-8")
     (work / "карантин.yaml").write_text("карантин:\n  - гейт: признаки\n", encoding="utf-8")
     return tree
+
+
+def replace_convergence(tree: Path, text: str) -> None:
+    registry = tree / "harness" / "config" / "copy-subject-checks.yaml"
+    registry.write_text(registry.read_text(encoding="utf-8").split("сходимость:")[0] + text, encoding="utf-8")
 
 
 def check_depth(judge, work: Path) -> None:
@@ -167,18 +179,28 @@ def lay_channel(stand) -> None:
     subprocess.run([*project, "commit", "-q", "-m", "канал копии"], check=True, capture_output=True)
 
 
-def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0, dirty: bool = False):
+def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0, dirty: bool = False,
+              self_red: str = "", previous: str = "со списком", listed: str | None = None):
+    """previous — сборка прошлого выпуска «со списком» сходимости или «без списка»; listed — текст
+    списка в новой сборке вместо обычного («» — ключа нет)."""
     stand = judge_stand(judge, work, label)
     stand.env["FAKE_SLOW"] = str(slow)
+    stand.env["FAKE_SELF_RED"] = self_red
     if dirty:
         stand.env["FAKE_DIRTY"] = "1"
     tree = release_tree(work / f"дерево-{label}")
+    if listed is not None:
+        replace_convergence(tree, listed)
+    older = tree
+    if previous == "без списка":
+        older = release_tree(work / f"прежнее-{label}")
+        replace_convergence(older, "")
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_short_update")
     judge.toy_product_lines = lambda *args: []
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = judge.judge_timed(tree, tree, work / f"дерево-{label}" / "карантин.yaml", None,
+        code = judge.judge_timed(older, tree, work / f"дерево-{label}" / "карантин.yaml", None,
                                  work / f"база-{label}", "нет", depth)
     args = (stand.base / "доводы-ворот.txt").read_text(encoding="utf-8") if (stand.base / "доводы-ворот.txt").is_file() else ""
     layouts = (stand.base / "раскладки.txt").read_text(encoding="utf-8") if (stand.base / "раскладки.txt").is_file() else ""
@@ -196,6 +218,54 @@ def check_judge_short(judge, work: Path) -> None:
     report(CHANNEL_LINE not in said, "К4 канал копии после чистой постановки жив — строки отказа нет", said)
     code, said, args, layouts = run_judge(judge, work, "полный", "полный")
     report("сторож приёма" in args and "сторож команд" in args, "К5 полный: зовы обновлятора идут как есть", args)
+
+
+def check_convergence(judge, work: Path) -> None:
+    code, said, args, _ = run_judge(judge, work, "сходимость-красная", "короткий", self_red="корень установки")
+    report(code == 1 and "новая красная «корень установки»: красна на сборке сама с собой" in said,
+           "К17 БОЛЬНОЙ СЛУЧАЙ CF 19.12: проверка сходимости красна и до, и после — 6г красная", (code, said))
+    calls = [line for line in args.splitlines() if "корень установки" in line]
+    report(calls == ["доводы: --только изоляция tmux|указания|корень установки"],
+           "К17 сходимость идёт одним зовом с выборкой стенда, постановку не удлиняет", args)
+    code, said, _, _ = run_judge(judge, work, "сходимость-зелёная", "короткий")
+    report(code == 0 and "проверок сходимости 1" in said, "К17 сходимость зелёная — выпуск идёт, число названо", (code, said))
+    for label, listed in (("нет-ключа", ""), ("пустой", "сходимость: []\n")):
+        code, said, args, _ = run_judge(judge, work, f"список-{label}", "короткий", listed=listed)
+        report(code == 2 and "стенд не собрался — " in said and "«сходимость»" in said and not args,
+               f"К17 новая сборка без списка ({label}) — отказ кодом 2, стенд не гоняется", (code, said))
+    code, said, _, _ = run_judge(judge, work, "прежнее-без-списка", "короткий", previous="без списка")
+    report(code == 0 and "проверок сходимости 1" in said,
+           "К17 прежняя сборка старше списка — обновление с неё судится как обычно", (code, said))
+
+
+def skipped_on_copy(names: list, dev_registry: Path) -> list:
+    """Имена, которые ворота копии пропустят: проверки разработки без HARNESS_DEV_GATES=1 не идут,
+    и «не прогнано» о них не печатается."""
+    data = yaml.safe_load(dev_registry.read_text(encoding="utf-8")) or {}
+    return sorted(set(names) & {entry["имя"] for entry in data.get("проверки") or []})
+
+
+def check_registry(work: Path) -> None:
+    """Имя списка, которого нет в gates.sh, стенд прочёл бы «выбрано, не прогнано» уже в поезде."""
+    data = yaml.safe_load((SAMPLE_CONF.parent / "copy-subject-checks.yaml").read_text(encoding="utf-8"))
+    converge = [entry["имя"] for entry in data.get("сходимость") or []]
+    picker = load(HERE / "select-checks.py", "typical_short_select")
+    known = {check.name for check in picker.parse_checks((HERE / "gates.sh").read_text(encoding="utf-8"))}
+    report(bool(converge) and set(converge) <= known, "К18 каждая проверка сходимости есть в gates.sh",
+           sorted(set(converge) - known) or "список пуст")
+    subject = {entry["имя"] for entry in data["проверки"]}
+    report(len(converge) == len(set(converge)) and not subject & set(converge),
+           "К18 имя не повторяется и не числится предметом копии", sorted(subject & set(converge)))
+    report(all(entry.get("находки") for entry in data.get("сходимость") or []),
+           "К18 у каждой проверки сходимости названа находка копии")
+    dev_registry = SAMPLE_CONF.parent / "gates-harness-dev.yaml"
+    skipped = skipped_on_copy(converge, dev_registry)
+    report(not skipped, "К18 ни одна проверка сходимости не числится проверкой разработки", skipped)
+    sick = work / "проверки-разработки.yaml"
+    sick.write_text(dev_registry.read_text(encoding="utf-8") + f'  - имя: "{converge[0]}"\n    почему: проба\n',
+                    encoding="utf-8")
+    report(skipped_on_copy(converge, sick) == [converge[0]],
+           "К18 БОЛЬНОЙ СЛУЧАЙ: имя списка внесено в проверки разработки — названо", skipped_on_copy(converge, sick))
 
 
 def check_channel(judge, work: Path) -> None:
@@ -342,6 +412,7 @@ def main() -> int:
         judge = load(JUDGE, "typical_copy_judge_short")
         for check in (lambda: check_depth(judge, work), lambda: check_narrow(judge, work),
                       lambda: check_judge_short(judge, work), lambda: check_channel(judge, work),
+                      lambda: check_convergence(judge, work), lambda: check_registry(work),
                       lambda: check_hang(judge, work),
                       lambda: check_overrun(judge, work), lambda: check_refusal(work),
                       lambda: check_train(work)):

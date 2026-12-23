@@ -239,6 +239,8 @@
     класс: A1
   "scripts/build-claude-md.py":
     класс: C2
+  "scripts/build-architecture-page.py":
+    класс: C2
   "scripts/build-live-check-list.py":
     класс: C2
   "scripts/build-public.py":
@@ -773,6 +775,13 @@
   "scripts/tmp-sweep.py":
     класс: C3
     причина: "удаляет файлы из /tmp (И-1): боевой ход только на стенде со своим TMPDIR"
+  "scripts/persistent-tmp-sweep.py":
+    класс: C3
+    причина: "удаляет файлы из /var/tmp (И-1): боевой ход только на стенде пробы"
+  "scripts/lib/retention_rules.py":
+    класс: C2
+  "scripts/test_persistent_tmp_sweep.py":
+    класс: D
   "scripts/test_resource_report.py":
     класс: D
   "scripts/test_tmp_sweep.py":
@@ -899,6 +908,8 @@
   "scripts/lib/events.py":
     класс: C2
   "scripts/lib/events.sh":
+    класс: C2
+  "scripts/lib/yaml_fast.py":
     класс: C2
   "scripts/lib/token_estimate.py":
     класс: C2

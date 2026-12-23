@@ -85,6 +85,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config                                            # noqa: E402
 import events                                            # noqa: E402
 import launch_plan_lib                                   # noqa: E402
+import yaml_fast                                         # noqa: E402
 from launch_plan_lib import meta_path, tool_use_id_of    # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,7 +137,7 @@ def roles_path() -> Path:
 def lead_parallel_max() -> int:
     """Потолок одновременных исполнителей управляющего; 0 — не определён, без потолка."""
     try:
-        data = yaml.safe_load(roles_path().read_text(encoding="utf-8")) or {}
+        data = yaml_fast.load(roles_path().read_text(encoding="utf-8")) or {}
         return int(data["роли"][LEAD_TYPE]["параллельно_максимум"])
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return 0
@@ -170,7 +171,7 @@ def ceilings() -> dict:
     """Потолки по уровням; «режим_скорости» заменён числом режима и пометкой «одновременно»,
     а без данных режима уровень не определён (пропуск со следом)."""
     try:
-        data = yaml.safe_load(pipeline_path().read_text(encoding="utf-8")) or {}
+        data = yaml_fast.load(pipeline_path().read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return {}
     found = dict(data.get("помощники") or {})
@@ -189,10 +190,8 @@ def current_task() -> str | None:
 @functools.lru_cache(maxsize=1)
 def devmap_tree():
     """Разобранная карта или None, если не читается; один разбор на запуск хука."""
-    # Карта ~370 КБ: чистый питоновский разбор — 1,2 с на каждый запуск, C — 0,14 с.
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        return yaml.load(Path(events.devmap_path()).read_text(encoding="utf-8"), Loader=loader)
+        return yaml_fast.load(Path(events.devmap_path()).read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):    # ValueError — и битая кодировка
         return None
 

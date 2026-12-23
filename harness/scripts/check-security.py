@@ -172,7 +172,9 @@ def added_lines(task_id, root, staged=True) -> dict[str, list[tuple[int, str]]] 
     commits = task_commits(task_id, root)
     if commits is None:
         return None
-    diffs = [git(root, "show", "-U0", "--format=", "--no-renames", sha) for sha in commits]
+    # Один вызов на все коммиты: git не поднимается заново и помнит базы дельт больших файлов.
+    # Без коммитов не зовётся: «git show» без доводов показал бы HEAD.
+    diffs = [git(root, "show", "-U0", "--format=", "--no-renames", *commits)] if commits else []
     if staged:
         diffs.append(git(root, "diff", "--cached", "-U0", "--no-renames"))
     if any(d is None for d in diffs):

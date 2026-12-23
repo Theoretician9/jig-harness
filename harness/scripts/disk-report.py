@@ -12,7 +12,7 @@
     --предел-с N                            предел du описи, с (умолчание DU_LIMIT_S)
 
 Опись меряет только известные места — раздел «опись» tmp-sweep.yaml и создатели retention.yaml —
-одним `du -s` под nice/ionice и пределом; всё прочее — одной строкой «прочее»: занятое по df минус
+`du -s` под nice/ionice и общим пределом; всё прочее — одной строкой «прочее»: занятое по df минус
 измеренное. Обход `/` через du вешал слабый сервер (load 52, проверка здоровья без ответа).
 «Убирается само» — только место с уборщиком: выключенный выключатель места даёт «ждёт слова».
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -38,6 +39,9 @@ MARK_NAME = "disk-alert"
 # Предел du описи, с: сверх него место называется «не измерено», а тревога уходит без него.
 DU_LIMIT_S = 120.0
 PRIORITY = ("nice", "-n", "19", "ionice", "-c", "3")
+STAND_CLASS = "стенды харнеса в /var/tmp"
+STAND_SWITCH = "VAR_TMP_SWEEP_ENABLED"
+TOP_ROWS = 3
 OTHER = "прочее (не знаю чьё)"
 # Мягкий потолок канала из TONE.md: сторож принимает и больше, но владелец читает короткое.
 TEXT_LIMIT = 700
@@ -113,20 +117,33 @@ def decide(pct, mark, now, max_pct, repeat_h, grow_pp=GROW_PP) -> Decision:
 def du_places(places: list, limit: float) -> tuple:
     """КБ по местам, примечание о праве и места, которые du не успел за limit.
 
-    Под `sudo -n` видно чужое; без права опись честно говорит, что видит меньше. `timeout`
-    стоит внутри sudo, чтобы предел снимал сам du, а не только sudo над ним."""
-    command = (*PRIORITY, "timeout", "-k", "5", f"{limit:g}", "du", "-s", "-x", "-k", *places)
-    for prefix, note in ((("sudo", "-n"), ""), ((), NOT_VISIBLE)):
-        proc = subprocess.run([*prefix, *command], capture_output=True, text=True, timeout=limit + 30)
-        sizes = {}
+    Место — отдельный du не дольше трети предела: одно огромное иначе уносит с собой измеренное, а
+    вложенное в уже названное du вовсе не печатает — тома docker считались бы образами. Под
+    `sudo -n` видно чужое; без права опись честно говорит, что видит меньше. `timeout` стоит внутри
+    sudo, чтобы предел снимал сам du, а не только sudo над ним."""
+    deadline = time.monotonic() + limit
+    prefix, note, sizes, late = ("sudo", "-n"), "", {}, []
+
+    def measure(place: str) -> subprocess.CompletedProcess:
+        share = max(0.1, min(deadline - time.monotonic(), limit / 3))
+        return subprocess.run([*prefix, *PRIORITY, "timeout", "-k", "5", f"{share:g}", "du", "-s", "-x", "-k", place],
+                              capture_output=True, text=True, timeout=share + 30)
+
+    for place in places:
+        if time.monotonic() >= deadline:
+            late.append(place)
+            continue
+        proc = measure(place)
+        if prefix and proc.returncode and proc.stderr.startswith("sudo:"):
+            prefix, note = (), NOT_VISIBLE
+            proc = measure(place)
         for line in proc.stdout.splitlines():
             kb, _, path = line.partition("\t")
-            if kb.isdigit() and path in places:
-                sizes[path] = int(kb)
-        timed_out = proc.returncode == 124
-        if sizes or timed_out:
-            return sizes, note, [p for p in places if p not in sizes] if timed_out else []
-    return {}, NOT_VISIBLE, []
+            if kb.isdigit() and path == place:
+                sizes[place] = int(kb)
+        if proc.returncode == 124 and place not in sizes:
+            late.append(place)
+    return sizes, note, late
 
 
 def df_used_kb() -> int:
@@ -149,17 +166,35 @@ def survey_place(entry: dict, values: dict) -> tuple:
     return entry["путь"], entry["класс"], entry["чьё"], entry["решение"]
 
 
+def stand_places(entry: dict, values: dict) -> list:
+    """Объявленные стенды /var/tmp, что лежат сейчас: по месту на каждый, класс общий."""
+    enabled = (values.get(STAND_SWITCH) or "1") == "1"
+    whose = "харнес" if enabled else f"харнес; уборка выключена ({STAND_SWITCH})"
+    decision = f"хозяин {entry['уборщик'].split(':')[0]}" if enabled else WAITING
+    try:
+        names = sorted(os.listdir(entry["где"]))
+    except OSError:
+        return []
+    return [(f"{entry['где']}/{name}", STAND_CLASS, whose, decision)
+            for name in names if re.fullmatch(entry["маска"], name)]
+
+
 def creator_places(registry: dict, values: dict) -> list:
     """Каталоги и файлы создателей retention.yaml: хозяин — уборщик из дерева харнеса, иначе «ждёт слова»."""
     places = []
     for entry in registry.get("создатели") or []:
+        if not isinstance(entry, dict):     # негодную запись называет гейт, опись идёт дальше
+            continue
+        if entry.get("вид") == "стенд":
+            places += stand_places(entry, values)
+            continue
         where = substitute(entry.get("где", ""), values)
         if not where.startswith("/") or "$" in where:
             continue
         cleaner = entry.get("уборщик", "")
         outside = cleaner.startswith(("вне харнеса", "нет"))
         places.append((where, entry["имя"], "вне харнеса" if outside else "харнес",
-                       WAITING if outside else f"хозяин {cleaner.split(':')[0]}"))
+                       entry.get("решение") or (WAITING if outside else f"хозяин {cleaner.split(':')[0]}")))
     return places
 
 
@@ -175,11 +210,22 @@ def load_classes(settings: dict) -> list:
         place = substitute(place, settings)
         if "$" not in place:
             classes.setdefault(place, (place, klass, whose, decision))
-    return list(classes.values())
+    # «Ждёт слова» — последним: клоны помощников и чужое в /var/tmp тянут минуты, и предел
+    # кончается на них, а не на том, что уберётся само.
+    return sorted(classes.values(), key=lambda c: c[3] == WAITING)
 
 
 def inside(child: str, parent: str) -> bool:
     return child != parent and child.startswith(parent.rstrip("/") + "/")
+
+
+def merge_classes(rows: list) -> list:
+    """Один класс — одна строка: стендов в /var/tmp бывают сотни."""
+    merged = {}
+    for row in rows:
+        key = (row.klass, row.whose, row.decision)
+        merged[key] = merged.get(key, 0) + row.mb
+    return [Row(klass, mb, whose, decision) for (klass, whose, decision), mb in merged.items()]
 
 
 def inventory(sizes: dict, classes: list, used_kb: int) -> list:
@@ -190,6 +236,7 @@ def inventory(sizes: dict, classes: list, used_kb: int) -> list:
     for place, klass, whose, decision in measured:
         nested = [p for p in places if inside(p, place) and not any(inside(p, q) and inside(q, place) for q in places)]
         rows.append(Row(klass, (sizes[place] - sum(sizes[p] for p in nested)) // 1024, whose, decision))
+    rows = merge_classes(rows)
     top = [p for p in places if not any(inside(p, q) for q in places)]
     rest_mb = (used_kb - sum(sizes[p] for p in top)) // 1024
     if rest_mb > 0:
@@ -202,7 +249,7 @@ def survey(cfg: dict) -> tuple:
     limit = float(argument("--предел-с")) if "--предел-с" in sys.argv else DU_LIMIT_S
     classes = load_classes(cfg)
     sizes, note, late = du_places([c[0] for c in classes], limit)
-    names = [klass for place, klass, *_ in classes if place in late]
+    names = dict.fromkeys(klass for place, klass, *_ in classes if place in late)
     late_line = f"не измерено за {limit:g} с: {', '.join(names)}" if names else ""
     return inventory(sizes, classes, df_used_kb()), note, late_line
 
@@ -215,17 +262,26 @@ def _listing(rows) -> str:
     return ", ".join(f"{r.klass} {gb(r.mb)} ГБ" for r in rows)
 
 
+def _fate(row) -> str:
+    return "ждёт слова" if row.decision == WAITING else "уберётся само"
+
+
 def alert_text(pct, freed_mb, rows, repeat_h=24) -> str:
     rows = list(rows)
 
     def compose() -> str:
-        own = [r for r in rows if r.decision != WAITING]
-        waiting = [r for r in rows if r.decision == WAITING]
+        top = sorted(rows, key=lambda r: -r.mb)[:TOP_ROWS]
+        rest = [r for r in rows if r not in top]
+        own = [r for r in rest if r.decision != WAITING]
+        waiting = [r for r in rest if r.decision == WAITING]
         lines = [f"Диск занят на {pct} %. Уборка убрала {gb(freed_mb)} ГБ."]
+        if top:
+            eaters = "; ".join(f"{r.klass} {gb(r.mb)} ГБ — {_fate(r)}" for r in top)
+            lines.append(f"Больше всего занимают: {eaters}.")
         if own:
-            lines.append(f"Убирается само: {_listing(own)}.")
+            lines.append(f"Ещё убирается само: {_listing(own)}.")
         if waiting:
-            lines.append(f"Ждут твоего слова: {_listing(waiting)}.")
+            lines.append(f"Ещё ждут твоего слова: {_listing(waiting)}.")
         lines.append(f"Повторю через {repeat_h:g} ч, раньше — если вырастет на {GROW_PP} %.")
         return "\n".join(lines)
 

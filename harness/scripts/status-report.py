@@ -354,26 +354,39 @@ def parse_launches(rows, session: str, cut: Cut, lost_after: timedelta) -> dict:
     return launches
 
 
-def transcript_heard(project: str, silent: list) -> dict:
-    """Вызов → последняя запись транскрипта помощника (mtime jsonl рядом с meta по toolUseId).
-    Долгий прогон помощника молчит в журнале вызовов часами, а транскрипт пишется, пока он жив."""
-    if not project or not silent:
-        return {}
+def project_folders(project: str) -> set:
+    """Каталоги транскриптов проекта: то же кодирование пути, что у сторожей (stall-in-log.py project_transcripts)."""
     base = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
-    # То же кодирование пути проекта, что у сторожей (stall-in-log.py project_transcripts).
-    folders = {base / project.replace("/", "-"), base / re.sub(r"[^a-zA-Z0-9]", "-", project)}
-    wanted = {n.call for n in silent}
-    heard = {}
-    for folder in folders:
-        for session in {n.session for n in silent if n.session}:
+    return {base / project.replace("/", "-"), base / re.sub(r"[^a-zA-Z0-9]", "-", project)}
+
+
+def helper_transcripts(project: str, launches: list) -> dict:
+    """Вызов → транскрипт помощника (jsonl рядом с meta, чей toolUseId — этот вызов)."""
+    if not project or not launches:
+        return {}
+    wanted = {n.call for n in launches}
+    found = {}
+    for folder in project_folders(project):
+        for session in {n.session for n in launches if n.session}:
             for meta in (folder / session / "subagents").glob("agent-*.meta.json"):
                 try:
                     call = json.loads(meta.read_text(encoding="utf-8")).get("toolUseId")
-                    body = meta.with_name(meta.name.replace(".meta.json", ".jsonl"))
-                    if call in wanted:
-                        heard[call] = datetime.fromtimestamp(body.stat().st_mtime, timezone.utc)
                 except (OSError, ValueError, AttributeError):
                     continue
+                if call in wanted:
+                    found[call] = meta.with_name(meta.name.replace(".meta.json", ".jsonl"))
+    return found
+
+
+def transcript_heard(project: str, silent: list) -> dict:
+    """Вызов → последняя запись транскрипта помощника (mtime jsonl рядом с meta по toolUseId).
+    Долгий прогон помощника молчит в журнале вызовов часами, а транскрипт пишется, пока он жив."""
+    heard = {}
+    for call, body in helper_transcripts(project, silent).items():
+        try:
+            heard[call] = datetime.fromtimestamp(body.stat().st_mtime, timezone.utc)
+        except OSError:
+            continue
     return heard
 
 
@@ -382,8 +395,7 @@ def orchestrator_alive(project: str, sessions: set, lost_after: timedelta) -> bo
     транскрипт его сессии моложе порога потери."""
     if not project:
         return False
-    base = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
-    folders = {base / project.replace("/", "-"), base / re.sub(r"[^a-zA-Z0-9]", "-", project)}
+    folders = project_folders(project)
     now = datetime.now(timezone.utc)
     for folder in folders:
         for session in sessions:

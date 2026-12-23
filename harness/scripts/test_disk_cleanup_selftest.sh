@@ -68,6 +68,7 @@ MEM_LOG_DIR="$STAND/mem-logs"
 MEM_SESSION_DIR="$STAND/mem-sessions"
 TMP_SWEEP_ENABLED="0"
 DOCKER_SWEEP_ENABLED="0"
+VAR_TMP_SWEEP_ENABLED="0"
 CONF
 
 # Отходы, которые настоящий прогон удалил бы, и метки свежести — все старые.

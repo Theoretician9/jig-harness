@@ -263,11 +263,14 @@ printf 'Тема L\n' > "$STAND/msg-l"
 ( exec 8>> "$lock_l"; flock 8; exec sleep 60 ) &
 holder=$!
 for _ in $(seq 100); do flock -n "$lock_l" true || break; sleep 0.05; done
+echo "77 2026-12-22 12:00:00 /дерево/соседа сессия prev-ses" > "$lock_l.who"
 (cd "$repo_l" && HARNESS_COMMIT_LOCK_WAIT=1 bash "$WRAPPER" -q -F "$STAND/msg-l" -- l.txt) >"$STAND/l.out" 2>&1
 rc_l=$?
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 case_check "L замок занят дольше предела: код 4" "4" "$rc_l"
 case_check "L замок занят: текст «занят»" "да" "$(grep -q 'занят' "$STAND/l.out" && echo да || echo нет)"
+case_check "L ожидание названо сразу: кто взял замок, какой сессии" "да" \
+    "$(grep -q 'жду до 1 с.*сессия prev-ses' <<< "$(head -n 1 "$STAND/l.out")" && echo да || echo нет)"
 case_check "L замок занят: коммита нет (HEAD тот же)" "да" \
     "$([ "$(git -C "$repo_l" rev-parse HEAD)" = "$head_before" ] && echo да || echo нет)"
 # Файл замка не открыть (на его месте каталог): flock не взят — коммита тоже нет.
@@ -369,7 +372,7 @@ case_check "O стенд: git бросил коммит — «cannot lock ref»,
     "$(grep -q "cannot lock ref 'HEAD'" "$STAND/o.err" && echo да || echo нет)|$(git -C "$repo_o" log --format=%s | grep -c 'Тема O')"
 case_check "O код обёртки 6 (HEAD ушёл за время хуков)" "6" "$rc_o"
 case_check "O последняя строка stderr — «коммита нет»" "да" \
-    "$(tail -n 1 "$STAND/o.err" | grep -q 'коммита нет' && echo да || echo нет)"
+    "$(grep -q 'коммита нет' <<< "$(tail -n 1 "$STAND/o.err")" && echo да || echo нет)"
 
 printf '\nКОММИТ-ОБЁРТКА: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

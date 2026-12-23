@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from stand import git_with  # noqa: E402
 
-STAND = Path(tempfile.mkdtemp(prefix="orders-markers-"))
+STAND = Path(tempfile.mkdtemp(prefix="proba-orders-markers-"))
 atexit.register(shutil.rmtree, STAND, ignore_errors=True)
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="проба", GIT_AUTHOR_EMAIL="p@stand.invalid",
                GIT_COMMITTER_NAME="проба", GIT_COMMITTER_EMAIL="p@stand.invalid",

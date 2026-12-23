@@ -274,6 +274,7 @@ def stand_env(stand: Path) -> dict:
         "HEARTBEAT_DIR": f"{stand}/heartbeat",
         "TMP_SWEEP_SCRIPT": f"{stand}/project/scripts/tmp-sweep.py",
         "GATES_SNAPSHOT_SCRIPT": f"{stand}/project/scripts/gates-snapshot.sh",
+        "VAR_TMP_SWEEP_ENABLED": "0",   # иначе демон стенда пошёл бы по настоящему /var/tmp
     }
 
 
@@ -844,8 +845,9 @@ def case_a17(stand: Path) -> None:
                 len(images) == 1 and abs(int(images[0][1]) - want_images) <= 1, images)
     set_conf(stand, REPEAT_H)
     text = alarm(stand, 86).rest
-    own = next((line for line in text.splitlines() if line.startswith("Убирается само")), "")
-    PROBE.check("A17", "весть при выключателях 0: в «Убирается само» нет /tmp и docker",
+    own = " ".join([*(line for line in text.splitlines() if line.startswith("Ещё убирается само")),
+                    *re.findall(r"[^:;]* — уберётся само", text)])
+    PROBE.check("A17", "весть при выключателях 0: среди «уберётся само» нет /tmp и docker",
                 "/tmp" not in own and "docker" not in own, text)
     module = load_report()
     creators = {"создатели": [
@@ -862,7 +864,45 @@ def case_a17(stand: Path) -> None:
                 and places["/b/x"][3] == "ждёт слова", places)
 
 
+def case_a18(stand: Path) -> None:
+    """Весть называет трёх едоков и судьбу каждого; /var/tmp делится на объявленное и чужое."""
+    if not need_module("A18"):
+        return
+    module = load_report()
+    rows = [module.Row("малое", 1024, "харнес", "убираю"), module.Row("чужое", 9 * 1024, "x", "ждёт слова"),
+            module.Row("среднее", 5 * 1024, "харнес", "хозяин y"), module.Row("большое", 20 * 1024, "харнес", "хозяин z")]
+    text = module.alert_text(90, 0, rows)
+    PROBE.check("A18", "топ-3 по размеру с судьбой каждого", "Больше всего занимают: большое 20,0 ГБ — уберётся само; "
+                "чужое 9,0 ГБ — ждёт слова; среднее 5,0 ГБ — уберётся само." in text, text)
+    PROBE.check("A18", "четвёртый — ниже, без повтора первых трёх",
+                "Ещё убирается само: малое 1,0 ГБ." in text and text.count("большое") == 1, text)
+    var_tmp = stand / "var-tmp"
+    for name in ("proba-c11a2-aaaaaaaa", "proba-c11a2-bbbbbbbb", "klon-pomoshchnika", "proba-c11a2-otchet"):
+        (var_tmp / name).mkdir(parents=True)
+    stands = {"создатели": [{"имя": "с", "где": str(var_tmp), "вид": "стенд", "маска": "proba-c11a2-[a-z0-9_]{8}",
+                             "уборщик": "scripts/persistent-tmp-sweep.py: sweep"}]}
+    places = module.creator_places(stands, {})
+    PROBE.check("A18", "местом стали только два объявленных стенда, решение — уборщик",
+                [Path(p[0]).name for p in places] == ["proba-c11a2-aaaaaaaa", "proba-c11a2-bbbbbbbb"]
+                and {p[3] for p in places} == {"хозяин scripts/persistent-tmp-sweep.py"}, places)
+    off = module.creator_places(stands, {"VAR_TMP_SWEEP_ENABLED": "0"})
+    PROBE.check("A18", "уборка выключена — «ждёт слова»", {p[3] for p in off} == {"ждёт слова"}, off)
+    if len(places) == 2:
+        classes = [(str(var_tmp), "/var/tmp, не объявлено", "x", "ждёт слова"), *places]
+        sizes = {str(var_tmp): 10 * 1024, places[0][0]: 3 * 1024, places[1][0]: 2 * 1024}
+        got = [r.mb for r in module.inventory(sizes, classes, 10 * 1024)]
+        PROBE.check("A18", "стенды — одной строкой (5 МБ), необъявленное без них (5 МБ)", got == [5, 5], got)
+    clones = module.creator_places({"создатели": [{"имя": "клоны", "где": "/k", "вид": "каталог",
+                                                   "решение": "ждёт слова", "уборщик": "scripts/merge-queue.py: x"}]}, {})
+    PROBE.check("A18", "«решение» строки реестра главнее уборщика", clones[0][3] == "ждёт слова", clones)
+    report(stand, "--опись")
+    operands = [[a for a in args if a.startswith("/")] for args in du_calls(stand)]
+    PROBE.check("A18", "место — отдельный du: вложенное в уже названное du не печатает, огромное не уносит прочие",
+                len(operands) > 5 and all(len(o) == 1 for o in operands), operands[:3])
+
+
 CASES = (
+    ("A18", "три едока и судьба каждого", case_a18),
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
     ("A2", "граница роста +3 п.п.", case_a2),
     ("A3", "граница повтора DISK_ALERT_REPEAT_H", case_a3),

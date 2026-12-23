@@ -20,7 +20,10 @@ set -uo pipefail
 # `cat` без предела ЖДЁТ ВЕЧНО, когда stdin — открытая труба без данных: так
 # хук, позванный из смены руками, провисел 19 минут 15.10.2026, а сторож считал
 # это работой. Хук Claude Code подаёт JSON сразу, поэтому двух секунд довольно.
-hook_source=$(timeout 2 cat 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("source") or "")' 2>/dev/null || echo "")
+hook_input=$(timeout 2 cat 2>/dev/null)
+hook_field() { printf '%s' "$hook_input" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1" 2>/dev/null; }
+hook_source=$(hook_field source)
+hook_session=$(hook_field session_id)
 if [ "$hook_source" = "compact" ]; then
   echo "=== после компакта ==="
   echo "Контекст только что пережат — решения могли потеряться. Сверься с памятью"
@@ -163,7 +166,7 @@ if [ -n "$project_dir" ]; then
 import sys, yaml
 path, product, name = sys.argv[1], sys.argv[2].strip(), sys.argv[3].strip()
 try:
-    data = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    data = yaml.load(open(path, encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
 except OSError:
     sys.exit(0)
 empty = [k for k in ("копия", "роль", "цель") if not str(data.get(k) or "").strip()]
@@ -242,6 +245,23 @@ except (FileNotFoundError, IndexError):
     reason = (refused[-1].get("data") or {}).get("причина") or "?"
 print(f"⚠ ПОЕЗД СТОИТ: последний выпуск {last}, отказов {len(refused)}, причина: {reason}")
 PY
+fi
+
+# --- ПРЕЖНЯЯ СМЕНА И ЕЁ ПОРУЧЕНИЯ: что осталось от ротации (С9, часть D) ---
+# Поручение принадлежит задаче, а не сессии: помощника доводит запустившая смена,
+# а преемник видит, что она ещё жива и что из её поручений не закончено или
+# закончилось, когда она уже не читала.
+state_lib="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib"
+for old_tmux in $(python3 "$state_lib/agent_processes.py" finishing-tmux 2>/dev/null); do
+  echo "прежняя смена жива: tmux $old_tmux, помощников $(python3 "$state_lib/delegations.py" --помощников "$old_tmux" 2>/dev/null || echo '?') — дорабатывает"
+done
+if [ -n "$log_dir" ]; then
+  if delegated=$(PROJECT_DIR="$project_dir" timeout "${DELEGATIONS_WAIT_SEC:-15}" python3 "$state_lib/delegations.py" \
+    --сессия "${hook_session:-${CLAUDE_CODE_SESSION_ID:-}}" --журнал-вызовов "$log_dir/вызовы-агентов.jsonl" 2>/dev/null); then
+    [ -z "$delegated" ] || printf '%s\n' "$delegated" | head -5
+  else
+    echo "⚠ поручения прежних смен: список не успел собраться (код $?) — собери сам: python3 $state_lib/delegations.py"
+  fi
 fi
 
 # --- НАМЕЧЕННОЕ: то, что смена должна доделать, пережившее лимит и ротацию ---
@@ -372,8 +392,9 @@ if command -v systemctl >/dev/null 2>&1; then
   known_units=$(python3 - "$project_dir/harness/config/boot-check.yaml" <<'PY' 2>/dev/null
 import sys, yaml
 try:
-    for юнит in (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("известный_отказ") or []:
-        print(юнит)
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    for unit in (yaml.load(open(sys.argv[1], encoding="utf-8"), Loader=loader) or {}).get("известный_отказ") or []:
+        print(unit)
 except OSError:
     pass
 PY

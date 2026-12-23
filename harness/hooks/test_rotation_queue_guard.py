@@ -21,7 +21,9 @@ pause.py, свой LOG_DIR, конфиг установки — пустой):
     двух последних — след в журнале;
   * управляющий (harness-lead): новый запуск — отказ и очередь, SendMessage своему
     исполнителю — пропуск со следом; иной помощник — в очередь (R-16, находка копии сети 12.11);
-  * служебное «[ротация] доведи и остановись» смены помощнику — пропуск, одно на помощника;
+  * служебное «[ротация] доведи и остановись» помощнику — пропуск, одно на помощника; повтор
+    отказан и преемнику не уходит;
+  * дорабатывает дольше ROTATE_FINISHING_MAX_MIN — новые запуски управляющего в очередь;
   * SendMessage — в очередь (R-6); чужой инструмент — пропуск;
   * --release печатает и НЕ помечает, --mark помечает, после — пусто (R-13);
   * восемь параллельных запусков при выпуске — восемь строк (R-17);
@@ -237,6 +239,8 @@ def main() -> int:
     # Смена ждала ротацию 69+ мин: управляющий проходил хук и запускал новых
     # исполнителей, «идущих помощников» всегда было ≥ 1. Новые запуски при флаге
     # отказаны и ему; идущих он доводит (SendMessage своему исполнителю проходит).
+    # Это путь без преемника: ротация там ждёт помощников (ROTATE_SUCCESSOR=0).
+    st["env"]["ROTATE_SUCCESSOR"] = "0"
     before = len(queue(st))
     got = run(st, launch("исполнитель-управляющего", agent_id="a0c57aae0ddba1100"))
     check("БОЛЬНОЙ СЛУЧАЙ: запуск из управляющего при флаге — отказ кодом 2", 2, got.returncode)
@@ -281,8 +285,12 @@ def main() -> int:
     check("служебное сообщение оставило след rotation_stop_message", True,
           traced(st10, "rotation_stop_message", "ok"))
     got = run(st10, send_message("lead-abc", "[ротация] доведи и остановись — и ещё вот это сделай"))
-    check("второе служебное тому же помощнику — отказ и строка (дверь одна на помощника)",
-          (2, queued + 2), (got.returncode, len(queue(st10))))
+    check("второе служебное тому же помощнику — отказ без строки очереди (дверь одна на помощника)",
+          (2, queued + 1), (got.returncode, len(queue(st10))))
+    check("отказ повторному служебному не говорит «задача в очереди»", (True, False),
+          ("уже отправлено" in got.stderr, "Задача в очереди" in got.stderr))
+    check("отказ повторному служебному оставил след rotation_stop_repeat", True,
+          traced(st10, "rotation_stop_repeat", "refused"))
     got = run(st10, send_message("lead-def", "[ротация] доведи и остановись"))
     check("служебное другому помощнику — пропуск", 0, got.returncode)
     got = run(st10, send_message("lead-xyz", "Пожалуйста: [ротация] доведи и остановись"))
@@ -400,6 +408,114 @@ def main() -> int:
         held = match.group(0) if match else ""
     check("тело pauza_derzhit в диспетчере найдено", True, bool(held))
     check("диспетчер спрашивает --holds-inbox, а не только паузу", True, "--holds-inbox" in held)
+
+    print("── С9-D: дорабатывающая доводит СВОЕГО помощника; чужой id и новый запуск — в очередь ──")
+    # Находка sample-34-rotation-queue-resume-undeliverable: SendMessage дорабатывающей своему
+    # помощнику ложился в очередь преемника, а преемник id не знает («No transcript found»).
+    st11 = stand()
+    st11["env"]["ROTATE_SUCCESSOR"] = "1"
+    put_flag(st11)
+    flag = json.loads((st11["state"] / FLAG).read_text(encoding="utf-8"))
+    (st11["state"] / FLAG).write_text(json.dumps({**flag, "этап": "дорабатывает", "tmux": "agent-old-1"},
+                                                 ensure_ascii=False), encoding="utf-8")
+    transcript = st11["root"] / "projects" / f"{SID}.jsonl"
+    (transcript.parent / SID / "subagents").mkdir(parents=True)
+    transcript.write_text("", encoding="utf-8")
+    (transcript.parent / SID / "subagents" / "agent-a0wnhe1per0001.meta.json").write_text(
+        json.dumps({"toolUseId": "toolu_own"}), encoding="utf-8")
+
+    def own(to: str) -> dict:
+        return {**send_message(to, "Продолжай: допиши пробу"), "transcript_path": str(transcript)}
+
+    got = run(st11, own("a0wnhe1per0001"))
+    check("дорабатывающая → свой помощник (meta в её каталоге): код 0, очередь пуста",
+          (0, 0), (got.returncode, len(queue(st11))))
+    check("пропуск своему помощнику оставил след rotation_queue_own_helper «ok»", True,
+          traced(st11, "rotation_queue_own_helper", "ok"))
+    got = run(st11, own("a0therhe1per0002"))
+    check("дорабатывающая → чужой id (meta нет): отказ и строка очереди", (2, 1),
+          (got.returncode, len(queue(st11))))
+    got = run(st11, {**launch("новый-из-дорабатывающей"), "transcript_path": str(transcript)})
+    check("Agent из дорабатывающей — по-прежнему отказ и строка очереди", (2, 2),
+          (got.returncode, len(queue(st11))))
+    got = run(st11, own("uds:/tmp/claude-peer.sock"))
+    check("адрес uds: в очередь не кладётся: код 0, очередь не растёт", (0, 2),
+          (got.returncode, len(queue(st11))))
+    st12 = stand()
+    st12["env"]["ROTATE_SUCCESSOR"] = "0"
+    put_flag(st12)
+    (st12["state"] / FLAG).write_text(json.dumps({**flag, "этап": "ждёт"}, ensure_ascii=False), encoding="utf-8")
+    got = run(st12, own("a0wnhe1per0001"))
+    check("этап «ждёт»: новое поручение своему помощнику — по-прежнему очередь (R-6)", (2, 1),
+          (got.returncode, len(queue(st12))))
+
+    print("── ротация с преемником помощников не ждёт: их работа идёт на любом этапе ──")
+    # 18–21.12: 15 запусков управляющих легли в очередь, смена перезапускала их руками, а
+    # управляющий оставался без исполнителя. Преемнику чужой исполнитель не нужен.
+    for stage in ("идёт", "дорабатывает"):
+        st13 = stand()
+        st13["env"]["ROTATE_SUCCESSOR"] = "1"
+        put_flag(st13)
+        (st13["state"] / FLAG).write_text(json.dumps({**flag, "этап": stage}, ensure_ascii=False), encoding="utf-8")
+        got = run(st13, launch("исполнитель", agent_id="a0c57aae0ddba1100"))
+        check(f"этап «{stage}»: управляющий запускает исполнителя — код 0, очередь пуста", (0, 0),
+              (got.returncode, len(queue(st13))))
+        got = run(st13, own("a0wnhe1per0001"))
+        check(f"этап «{stage}»: слово своему помощнику — код 0, очередь пуста", (0, 0),
+              (got.returncode, len(queue(st13))))
+        got = run(st13, launch("новая задача смены"))
+        check(f"этап «{stage}»: новый запуск самой смены — отказ и строка очереди", (2, 1),
+              (got.returncode, len(queue(st13))))
+
+    print("── срок доработки: после ROTATE_FINISHING_MAX_MIN управляющий новых не запускает ──")
+    # Живой случай: 694 минуты доработки, следующая ротация ждала её закрытия, окно
+    # преемника доросло до 82 %.
+    def finishing_stand(minutes: int, **fields) -> dict:
+        made = stand()
+        made["env"] |= {"ROTATE_SUCCESSOR": "1", "ROTATE_FINISHING_MAX_MIN": "360"}
+        put_flag(made)
+        since = int(time.time()) - minutes * 60
+        (made["state"] / FLAG).write_text(json.dumps(
+            {**flag, "этап": "дорабатывает", "с_доработки": since, **fields}, ensure_ascii=False), encoding="utf-8")
+        return made
+
+    lead_launch = launch("исполнитель", agent_id="a0c57aae0ddba1100")
+    st14 = finishing_stand(350)
+    got = run(st14, lead_launch)
+    check("дорабатывает 350 мин из 360: управляющий запускает — код 0, очередь пуста", (0, 0),
+          (got.returncode, len(queue(st14))))
+    st15 = finishing_stand(361)
+    got = run(st15, lead_launch)
+    check("дорабатывает 361 мин из 360: запуск управляющего — отказ и строка очереди", (2, 1),
+          (got.returncode, len(queue(st15))))
+    check("отказ по сроку называет срок и велит довести идущих", True,
+          "360 мин" in got.stderr and "доведи" in got.stderr)
+    got = run(st15, {**send_message("a77e0c0de0000001", "продолжай с шага 3"),
+                     "agent_id": "a0c57aae0ddba1100", "agent_type": "harness-lead"})
+    check("после срока слово управляющего идущему исполнителю проходит", (0, 1),
+          (got.returncode, len(queue(st15))))
+    st16 = finishing_stand(361, этап="идёт")
+    got = run(st16, lead_launch)
+    check("срок судит только этап «дорабатывает»", (0, 0), (got.returncode, len(queue(st16))))
+
+    print("── стоп-приказ старой смены преемнику не уходит ни в одном случае ──")
+    stop = "[ротация] доведи и остановись"
+    for name, target, successor, stage in (
+            ("помощник по имени", "lead-abc", "1", "дорабатывает"),
+            ("чужой id", "a0therhe1per0002", "1", "дорабатывает"),
+            ("ROTATE_SUCCESSOR=0", "a0wnhe1per0001", "0", "ждёт")):
+        made = finishing_stand(5, этап=stage)
+        made["env"]["ROTATE_SUCCESSOR"] = successor
+        codes = [run(made, own(target) | {"tool_input": {"to": target, "message": text}}).returncode
+                 for text in (stop, f"{stop}: повтор")]
+        check(f"{name}: первый стоп проходит, второй отказан, преемнику — ничего", ([0, 2], ""),
+              (codes, run(made, None, "--release").stdout.strip()))
+    made = finishing_stand(5)
+    worker_stop = {**send_message("a77e0c0de0000003", stop), "agent_id": "a1511aa2c0ffee001",
+                   "agent_type": "harness-worker"}
+    codes = [run(made, worker_stop).returncode for _ in range(2)]
+    check("стоп от помощника старой смены: первый проходит, второй отказан, преемнику — ничего", ([0, 2], ""),
+          (codes, run(made, None, "--release").stdout.strip()))
 
     print("── регистрация хука ──")
     blocks = []

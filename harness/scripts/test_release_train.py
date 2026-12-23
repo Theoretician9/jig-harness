@@ -2496,6 +2496,91 @@ def case_cars_shipped_not_carried(root: Path) -> None:
           ([["--поезд", fresh[0][1]]], 1), (s.published_args(), (cuts(s) or [{}])[-1].get("прицепов")))
 
 
+def queue_report(s: Stand, sha: str, package_files: int = 0, left: tuple = ()) -> None:
+    """Итог слияния, как его кладёт очередь: merge-queue/итоги/<заявка>.json."""
+    folder = s.logs / "merge-queue" / "итоги"
+    folder.mkdir(parents=True, exist_ok=True)
+    report = {"итог": "слито", "sha_после": sha, "пакет_файлов": package_files, "не_перенесено": list(left)}
+    (folder / f"{sha}.json").write_text(json.dumps({"отчёт": report}, ensure_ascii=False), encoding="utf-8")
+
+
+def last_pair(s: Stand) -> tuple:
+    cut = (cuts(s) or [{}])[-1]
+    return cut.get("срез_проекта"), cut.get("срез_пакета")
+
+
+def case_cut_takes_project_only_merge(root: Path) -> None:
+    # 23.12 17:22: починка красной страницы (ec198dfca) слита очередью без файлов пакета, метки
+    # в пакете не дала, и ход снова взял срез до неё. Поломка, которую ловит: срез проекта стоит на
+    # метке последнего прицепа; или едет дальше согласованной пары — прямой коммит, неслитая
+    # ветка, проект прицепа, которого в срезе пакета нет.
+    s, cars = cars_stand(root, "срез-только-проект", 2)
+    fix = commit(s.proj, "починка только проекта")
+    queue_report(s, fix)
+    commit(s.proj, "прямой коммит мимо очереди")
+    loose = git(s.proj, "commit-tree", f"{fix}^{{tree}}", "-p", fix, "-m", "неслитая ветка").strip()
+    queue_report(s, loose)
+    s.go()
+    check("срез-только-проект: проект — слияние очереди, без прямого коммита и неслитой ветки; пакет прежний",
+          (fix, cars[-1][1]), last_pair(s))
+    s.train("--ход", "--на", at("12:10"))
+    after = commit(s.proj, "ещё одна правка проекта")
+    queue_report(s, after)
+    s.train("--ход", "--на", at("12:20"))
+    check("срез-только-проект: выпущено, дальше только проект — пустого выпуска нет", 1, len(s.published_args()))
+
+    t, pair = cars_stand(root, "срез-пара", 2, per_turn=1)
+    queue_report(t, commit(t.proj, "правка проекта поверх второго прицепа"))
+    t.go()
+    check("срез-пара: второй прицеп не в срезе пакета — проект до него", pair[0], last_pair(t))
+
+    u, one = cars_stand(root, "срез-недонесён", 1)
+    queue_report(u, commit(u.proj, "файлы пакета не перенесены"), left=("scripts/x.py",))
+    queue_report(u, commit(u.proj, "правка проекта поверх"))
+    u.go()
+    check("срез-недонесён: слияние, чьих файлов в пакете нет, срез не берёт", one[0], last_pair(u))
+
+
+def case_cut_project_only_after_red(root: Path) -> None:
+    # Поломка, которую ловит: после красного отказа слияние только проекта судится прежней парой
+    # журнала («срез не изменился»), хотя повезли бы новую; без слияния пропуск пропал.
+    s, cars = cars_stand(root, "красный-проект", 1)
+    s.plan({cars[0][1]: RED})
+    s.go()
+    s.train("--ход", "--на", at("12:10"))
+    check("красный-проект: слияний нет — пропуск «срез не изменился», зов один", (1, "пропуск: срез не изменился"),
+          (len(s.published_args()), (s.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    stub_select(s, "другая-проба")
+    queue_report(s, commit(s.proj, "правка мимо красной"))
+    s.train("--ход", "--на", at("12:15"))
+    check("красный-проект: слияние мимо красной — пропуск «сдвиг не задел красные»",
+          (1, "пропуск: сдвиг не задел красные"),
+          (len(s.published_args()), (s.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
+    stub_select(s, "проба-икс|другая-проба")
+    fix = commit(s.proj, "починка красной")
+    queue_report(s, fix)
+    s.plan({cars[0][1]: RELEASED})
+    s.train("--ход", "--на", at("12:20"))
+    check("красный-проект: слияние задело красную — едет с ним", (2, (fix, cars[0][1])),
+          (len(s.published_args()), last_pair(s)))
+
+
+def case_cut_judged_is_carried(root: Path) -> None:
+    # Поломка, которую ловит: заход судит один срез, а везёт другой — красную чинит прямой коммит
+    # после слияния только проекта, суд пускает ход по master, а в train.cut ложится слияние без починки.
+    s, cars = cars_stand(root, "суд-и-ход", 1)
+    s.plan({cars[0][1]: RED})
+    s.go()
+    stub_select(s, "проба-икс|другая-проба")
+    queue_report(s, commit(s.proj, "слияние только проекта"))
+    fix = commit(s.proj, "починка красной прямым коммитом")
+    check("суд-и-ход: publish.sh после красных выберет master с починкой", f"{fix}|{cars[0][1]}", train_cut(s))
+    s.plan({cars[0][1]: RELEASED})
+    s.train("--ход", "--на", at("12:10"))
+    check("суд-и-ход: ход везёт тот же срез, по которому пущен", (2, (fix, cars[0][1])),
+          (len(s.published_args()), last_pair(s)))
+
+
 def case_cars_stop_stays_cancelled(root: Path) -> None:
     # Ревью §6а, находка 2: отказ до зова писал в train.day HEAD, а тот же срез судится по
     # ограниченному срезу — при прицепах > N «тот же срез — не ехать» не срабатывал.
@@ -3552,7 +3637,9 @@ CASES = (case_stand_alive,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
-         case_cars_pair_always, case_cars_shipped_not_carried, case_cars_stop_stays_cancelled, case_cars_no_label_named,
+         case_cars_pair_always, case_cars_shipped_not_carried,
+         case_cut_takes_project_only_merge, case_cut_project_only_after_red, case_cut_judged_is_carried,
+         case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_master_row_not_cut, case_cut_at_master_row, case_cut_at_master_row_off,
          case_cut_at_master_row_unfit,
          case_cars_overload_edges,

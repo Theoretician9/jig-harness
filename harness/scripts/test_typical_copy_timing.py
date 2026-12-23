@@ -380,6 +380,7 @@ def run_judge(judge, work: Path, mode: str, send: bool = False):
     if send:
         stand.env["FAKE_SEND"] = "1"
     judge.checks_of = lambda tree, quarantine, *depth: (["А", "Б"], set())
+    judge.convergence_checks = lambda tree: ["А"]
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_timing_update_judge")
     judge.toy_product_lines = lambda *args: []

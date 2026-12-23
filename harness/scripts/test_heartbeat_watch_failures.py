@@ -180,7 +180,7 @@ def case_daily(tmp: Path) -> None:
 
 def main() -> int:
     print(f"демон: {stand_kit.DEMON}")
-    with tempfile.TemporaryDirectory(prefix="heartbeat-failures-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="proba-heartbeat-failures-") as tmp:
         os.chmod(tmp, 0o700)
         tmp_path = Path(tmp).resolve()
         cases = ((case_failures_only, ("--по-падениям", "ru")),

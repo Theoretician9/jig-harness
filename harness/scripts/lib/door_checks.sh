@@ -233,6 +233,9 @@ dchk_stand_up() {  # $1 = лог
     DCHK_STAND_NET="$net"  # сразу: отказ на полпути убирает то, что успело встать
     if ! docker network create --internal "$net" >>"$1" 2>&1 </dev/null 6>&-; then
         DCHK_REASON="стенд не поднялся: сеть не создана"
+        if grep -q "address pool" "$1" 2>/dev/null; then
+            DCHK_REASON="стенд не поднялся: у docker кончились адреса сетей (сетей $(docker network ls -q 2>/dev/null </dev/null 6>&- | wc -l)), пустые — docker network ls"
+        fi
     elif ! docker run -d --name "$net-pg" --memory 512m --memory-swap 512m --network "$net" --network-alias pg \
             -e "POSTGRES_USER=$DCHK_PG_USER" -e "POSTGRES_PASSWORD=$DCHK_PG_PASSWORD" -e "POSTGRES_DB=$DCHK_PG_DB" \
             "$pg_image" >>"$1" 2>&1 </dev/null 6>&-; then

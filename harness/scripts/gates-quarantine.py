@@ -19,12 +19,11 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
+import yaml_fast  # noqa: E402
 
 MAX_DAYS = 7
 SRC = "scripts/gates-quarantine.py"
@@ -72,7 +71,7 @@ def load_entries(path: Path) -> list:
     """Записи карантина; файла нет — пусто."""
     if not path.is_file():
         return []
-    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("карантин") or []
+    return (yaml_fast.load(path.read_text(encoding="utf-8")) or {}).get("карантин") or []
 
 
 def renew_days() -> int:
@@ -108,7 +107,7 @@ def judge(args) -> int:
         return min(args.red, 255)
     today = date.fromisoformat(args.today) if args.today else date.today()
     red, green = red_gates(Path(args.journal), args.run)
-    devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
+    devmap = yaml_fast.load(Path(args.devmap).read_text(encoding="utf-8")) or {}
     card_ids, names = cards.task_ids(devmap), [e.get("гейт") for e in entries]
     covered, bad, seen = 0, 0, set()
     for e in entries:
@@ -153,7 +152,7 @@ def judge_gate(args) -> int:
     """pre-commit копии: прикрыт ли карантином один гейт (имя через «_» — пробелы имени ворот)."""
     entries = load_entries(Path(args.quarantine))
     today = date.fromisoformat(args.today) if args.today else date.today()
-    devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
+    devmap = yaml_fast.load(Path(args.devmap).read_text(encoding="utf-8")) or {}
     card_ids, names = cards.task_ids(devmap), [e.get("гейт") for e in entries]
     wanted = {args.gate, args.gate.replace("_", " ")}
     for e in entries:
@@ -166,16 +165,18 @@ def judge_gate(args) -> int:
     return 1
 
 
-def window_entries(args) -> list:
+def window_entries(args, card_ids: set | None = None) -> list:
     """Записи окна: (запись, почему негодна, почему в окне) — по одной на гейт.
 
     Запись годна до полуночи после дня «срок» (defect судит «срок < сегодня»). Ворота поезда идут
     десятки минут: запись, истёкшая в их середине, сжигает круг, поэтому смотрим вперёд, а не на сейчас.
-    Годная вне окна не попадает в список; негодная — попадает всегда."""
+    Годная вне окна не попадает в список; негодная — попадает всегда.
+    `card_ids` — id карты, если вызывающий её уже разобрал."""
     now = datetime.fromisoformat(args.now) if args.now else datetime.now().astimezone()
     entries = load_entries(Path(args.quarantine))
-    devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
-    card_ids, names = cards.task_ids(devmap), [e.get("гейт") for e in entries]
+    if card_ids is None:
+        card_ids = cards.task_ids(yaml_fast.load(Path(args.devmap).read_text(encoding="utf-8")) or {})
+    names = [e.get("гейт") for e in entries]
     found, seen = [], set()
     for e in entries:
         gate = e.get("гейт")
@@ -231,7 +232,7 @@ def renew_text(text: str, gate: str, due: date, days: int, today: date) -> str:
     """Срок записи гейта +N суток и «продлено» под ним — вставкой текста: комментарии файла целы."""
     lines = text.split("\n")
     start = next(i for i, line in enumerate(lines) if ENTRY_ANCHOR.match(line)
-                 and (yaml.safe_load(line.strip()[1:]) or {}).get("гейт") == gate)
+                 and (yaml_fast.load(line.strip()[1:]) or {}).get("гейт") == gate)
     end = next((i for i in range(start + 1, len(lines)) if ENTRY_ANCHOR.match(lines[i])), len(lines))
     for i in range(start + 1, end):
         if re.match(r"^\s+срок:", lines[i]):
@@ -244,12 +245,12 @@ def renew_text(text: str, gate: str, due: date, days: int, today: date) -> str:
 def renew(args) -> int:
     """Продлевает записи окна, которым можно; остальным в окне — строка с именем и код 1."""
     path, days = Path(args.quarantine), renew_days()
-    devmap = yaml.safe_load(Path(args.devmap).read_text(encoding="utf-8")) or {}
+    devmap = yaml_fast.load(Path(args.devmap).read_text(encoding="utf-8")) or {}
     card_ids = cards.task_ids(devmap)
     today = (datetime.fromisoformat(args.now) if args.now else datetime.now().astimezone()).date()
     text, refused, renewed = path.read_text(encoding="utf-8"), 0, 0
     before = len(load_entries(path))
-    for entry, bad, soon in window_entries(args):
+    for entry, bad, soon in window_entries(args, card_ids):
         gate = entry.get("гейт")
         why = renewable(entry, card_ids, days) if soon and not bad else bad
         if why:
@@ -260,7 +261,7 @@ def renew(args) -> int:
         renewed += 1
         print(f"  карантин · {gate} — продлена на {days} сут. до {date.fromisoformat(str(entry['срок'])) + timedelta(days=days)}")
     if renewed:
-        after = (yaml.safe_load(text) or {}).get("карантин") or []
+        after = (yaml_fast.load(text) or {}).get("карантин") or []
         if len(after) != before:
             raise ValueError(f"записей было {before}, стало {len(after)} — файл не тронут")
         path.write_text(text, encoding="utf-8")

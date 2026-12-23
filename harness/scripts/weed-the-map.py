@@ -38,6 +38,7 @@ import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
 import cards                                             # noqa: E402
+import yaml_fast                                         # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 КАРТА = КОРЕНЬ / "dev-map.yaml"
@@ -150,8 +151,7 @@ def записать_подробности(вынесено: dict[str, str]) ->
     """Файл подробностей: id → полный текст, дописывается, не перезаписывается."""
     было = {}
     if ПОДРОБНОСТИ.exists():
-        import yaml
-        было = yaml.safe_load(ПОДРОБНОСТИ.read_text(encoding="utf-8")) or {}
+        было = yaml_fast.load(ПОДРОБНОСТИ.read_text(encoding="utf-8")) or {}
     было.update(вынесено)
     строки = ["# Полные summary карточек, вынесенные из dev-map.yaml.\n",
               "#\n",
@@ -233,8 +233,7 @@ def пары_дублей(живые: list[dict]) -> list[tuple[str, str, str]]:
 
 
 def отчёт_о_дублях(текст: str) -> int:
-    import yaml
-    все = все_карточки(yaml.safe_load(текст) or {})
+    все = все_карточки(yaml_fast.load(текст) or {})
     # Беклог владелец не трогает — не просматривается, но как цель ссылки существует.
     живые = [т for т in все if т.get("status") != "беклог"]
     print(f"[дубли карты] просмотрено карточек: {len(живые)}")
@@ -287,7 +286,7 @@ def самотест() -> int:
 
     import yaml
     try:
-        разобрано = yaml.safe_load(новый)
+        разобрано = yaml_fast.load(новый)
         проба("итог остаётся валидным YAML", isinstance(разобрано, dict), True)
     except yaml.YAMLError as e:
         проба("итог остаётся валидным YAML", f"разбор упал: {e}", True)
@@ -336,7 +335,7 @@ def main() -> int:
         return 1
     import yaml
     try:
-        yaml.safe_load(новый)
+        yaml_fast.load(новый)
     except yaml.YAMLError as e:
         print(f"[прополка карты] ОТКАЗ: итог не разбирается как YAML — ничего не записано: {e}")
         return 1

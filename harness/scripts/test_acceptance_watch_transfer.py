@@ -69,7 +69,8 @@ def стенд(двор: Path) -> Path:
     проект = двор / "проект"
     s = проект / "scripts"
     записать(s / "acceptance.py",
-             '#!/usr/bin/env python3\nprint(\'{"итог": {"доказано": 1}}\')\n', True)
+             '#!/usr/bin/env python3\nprint(\'{"итог": {"доказано": 1}}\')\n'
+             'print("записано в карту: принято 1, вернулось в работу 0")\n', True)
     записать(s / "archive-map.py",
              "#!/usr/bin/env python3\n"
              "from pathlib import Path\n"

@@ -14,8 +14,17 @@ scripts/lib/rotation_flag.py); пока флаг живой и принадле�
 Без флага выход сразу: хук стоит на КАЖДОМ запуске помощника.
 Пропуски со следом: флаг другой сессии, флаг протухший (сторож давно его не
 освежал), SendMessage управляющего harness-lead своему исполнителю — доведение
-идущей задачи, служебное «[ротация] доведи и остановись» смены идущему помощнику
-(одно на помощника). Новый запуск управляющего — отказ и очередь, как у смены.
+идущей задачи, служебное «[ротация] доведи и остановись» идущему помощнику (одно на
+помощника; повтор отказан и в очередь не ложится: преемнику чужой стоп-приказ не нужен).
+Адрес `uds:` — сокет другой сессии, не помощник: преемнику его не отдать, в очередь он
+не ложится.
+Ротация с преемником (ROTATE_SUCCESSOR≠0) помощников не ждёт, поэтому на любом
+этапе идут и работа управляющего (новые исполнители его задачи), и SendMessage
+смены СВОЕМУ помощнику — тому, чей `subagents/agent-<to>.meta.json` лежит в
+каталоге её транскрипта: у преемника этого id нет. Новых исполнителей управляющий
+запускает, пока доработка не дольше ROTATE_FINISHING_MAX_MIN: следующая ротация ждёт
+закрытия старой смены. Без преемника смена ждёт конца
+помощников, и то и другое — отказ и очередь.
 
 Ключи:
     --where           печатает каталог флага и очереди
@@ -61,11 +70,14 @@ FINISHING_REFUSAL = (
 # Управляющий, начатый до ротации, запускал новых исполнителей, и «идущих помощников»
 # всегда было ≥ 1: смена ждала ротацию 69+ мин (находка копии сети 12.11.2026).
 LEAD_REFUSAL = (
-    "Запуск исполнителя отложен: смена ждёт ротации. Поручение в очереди преемника. "
+    "Запуск исполнителя отложен: {why}. Поручение в очереди преемника. "
     "Новых не запускай — доведи уже идущих исполнителей, отчитайся смене и остановись.")
 # Служебная дверь смены к идущему помощнику: сказать «доведи и остановись» смена
 # иначе не могла — её SendMessage держит этот же хук. Одна на помощника за ожидание.
 STOP_PREFIX = "[ротация] доведи и остановись"
+STOP_REPEAT_REFUSAL = (
+    "Служебное слово «{stop}» этому помощнику уже отправлено; повтор не нужен и преемнику не уходит. "
+    "Новое поручение пошли отдельно, без этих слов.")
 
 
 def log_event(event: str, outcome: str, session: str, detail: str) -> None:
@@ -186,12 +198,17 @@ def hook(payload: dict) -> int:
     if flag.get("сессия") and flag["сессия"] != session:
         log_event("rotation_flag_foreign", "skipped", session, f"флаг сессии {flag['сессия']}")
         return 0
-    if payload.get("agent_id") and payload.get("agent_type") == LEAD_TYPE:
-        return lead_hook(payload, session)
-    row = queue_row(payload)
-    if is_stop_message(payload) and Queue().pass_stop(row, flag.get("с")):
-        log_event("rotation_stop_message", "ok", session, f"SendMessage {row['to']}: служебное «{STOP_PREFIX}»")
+    if is_peer_address(payload):
+        log_event("rotation_queue_peer_pass", "ok", session, f"SendMessage {payload['tool_input']['to']}")
         return 0
+    if payload.get("agent_id") and payload.get("agent_type") == LEAD_TYPE:
+        return lead_hook(payload, session, flag)
+    if rotation_flag.successor_enabled() and is_own_helper(payload):
+        log_event("rotation_queue_own_helper", "ok", session, f"SendMessage {payload['tool_input']['to']}")
+        return 0
+    row = queue_row(payload)
+    if is_stop_message(payload):
+        return stop_hook(row, session, flag.get("с"))
     Queue().add(row)
     log_event("rotation_queued", "refused", session, f"{payload.get('tool_name')}: {row.get('часть') or '—'}")
     if rotation_flag.finishing_flag(session):
@@ -202,23 +219,59 @@ def hook(payload: dict) -> int:
 
 
 def is_stop_message(payload: dict) -> bool:
-    """Служебное слово смены идущему помощнику: SendMessage из главной, начатое STOP_PREFIX."""
+    """Служебное слово идущему помощнику: SendMessage, начатое STOP_PREFIX."""
     message = str((payload.get("tool_input") or {}).get("message") or "")
-    return payload.get("tool_name") == "SendMessage" and not payload.get("agent_id") \
-        and message.startswith(STOP_PREFIX)
+    return payload.get("tool_name") == "SendMessage" and message.startswith(STOP_PREFIX)
 
 
-def lead_hook(payload: dict, session: str) -> int:
-    """Управляющий доводит идущих исполнителей (SendMessage проходит), новых не запускает."""
-    agent = payload["agent_id"]
-    if payload.get("tool_name") == "SendMessage":
-        target = (payload.get("tool_input") or {}).get("to") or ""
-        log_event("rotation_queue_lead_pass", "ok", session, f"{agent}: SendMessage {target}")
+def stop_hook(row: dict, session: str, since) -> int:
+    """Первое служебное слово помощнику проходит, повтор отказан; невыпущенной строки нет ни там, ни там."""
+    if Queue().pass_stop(row, since):
+        log_event("rotation_stop_message", "ok", session, f"SendMessage {row['to']}: служебное «{STOP_PREFIX}»")
+        return 0
+    log_event("rotation_stop_repeat", "refused", session, f"SendMessage {row['to']}: повтор «{STOP_PREFIX}»")
+    print(STOP_REPEAT_REFUSAL.format(stop=STOP_PREFIX), file=sys.stderr)
+    return 2
+
+
+def is_peer_address(payload: dict) -> bool:
+    target = str((payload.get("tool_input") or {}).get("to") or "")
+    return payload.get("tool_name") == "SendMessage" and target.startswith("uds:")
+
+
+def is_own_helper(payload: dict) -> bool:
+    """SendMessage помощнику этой сессии: его meta.json лежит в каталоге её транскрипта
+    (тот же путь, по которому agent_finish_log.py находит вызов помощника)."""
+    target = str((payload.get("tool_input") or {}).get("to") or "")
+    if payload.get("tool_name") != "SendMessage" or not target:
+        return False
+    folder = Path(str(payload.get("transcript_path") or "")).parent / str(payload.get("session_id") or "")
+    return (folder / "subagents" / f"agent-{target}.meta.json").is_file()
+
+
+def finishing_overdue(flag: dict) -> bool:
+    """Доработка дольше ROTATE_FINISHING_MAX_MIN. Начало не записано — срок считается вышедшим."""
+    since = flag.get("с_доработки") or flag.get("с") or 0
+    return flag.get("этап") == rotation_flag.FINISHING \
+        and time.time() - since >= rotation_flag.finishing_max_min() * 60
+
+
+def lead_hook(payload: dict, session: str, flag: dict) -> int:
+    """Управляющий доводит идущих исполнителей (SendMessage проходит); новых запускает, только
+    если ротация помощников не ждёт и срок доработки не вышел."""
+    agent, tool = payload["agent_id"], payload.get("tool_name")
+    overdue = finishing_overdue(flag)
+    if tool == "SendMessage" or (rotation_flag.successor_enabled() and not overdue):
+        tool_input = payload.get("tool_input") or {}
+        log_event("rotation_queue_lead_pass", "ok", session,
+                  f"{agent}: {tool} {tool_input.get('to') or tool_input.get('description') or ''}")
         return 0
     row = {**queue_row(payload), "от": agent}
     Queue().add(row)
     log_event("rotation_queue_lead_refused", "refused", session, f"{agent}: {row.get('часть') or '—'}")
-    print(LEAD_REFUSAL, file=sys.stderr)
+    why = f"старая смена дорабатывает дольше {rotation_flag.finishing_max_min()} мин" if overdue \
+        else "смена ждёт ротации"
+    print(LEAD_REFUSAL.format(why=why), file=sys.stderr)
     return 2
 
 

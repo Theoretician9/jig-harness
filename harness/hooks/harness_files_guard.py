@@ -25,13 +25,12 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
-
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "lib"))
 import config  # noqa: E402
 import layout_manifest  # noqa: E402
+import yaml_fast  # noqa: E402
 from orders_write_guard import write_targets  # noqa: E402
 
 # Корень — по месту хука, как у сторожа приказов: CLAUDE_PROJECT_DIR — каталог запуска.
@@ -83,7 +82,7 @@ def main() -> int:
         targets = write_targets(json.loads(sys.stdin.read()))
         if not targets or is_host() or not (ROOT / layout_manifest.MANIFEST_NAME).is_file():
             return 0
-        places = yaml.safe_load((ROOT / "harness" / "config" / "copy-layer.yaml")
+        places = yaml_fast.load((ROOT / "harness" / "config" / "copy-layer.yaml")
                                 .read_text(encoding="utf-8"))["места"]
         root_real = os.path.realpath(ROOT)
         laid = harness_files([p["маска"] for p in places if p.get("маска")])

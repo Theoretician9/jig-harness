@@ -320,6 +320,7 @@ DEVMAP_SUMMARY_MAX="500"
 SERVICE_LOCKS_SUBDIR="services"
 TMP_SWEEP_ENABLED="0"
 DOCKER_SWEEP_ENABLED="0"
+VAR_TMP_SWEEP_ENABLED="0"
 DISK_MAX_PCT="85"
 DISK_TRIGGER_PCT="80"
 MEMORY_COMMIT_FAILS_MAX="3"
@@ -660,13 +661,13 @@ fi
 
 # Данные отправителей: каждая запись ключа, который сторож волны поднимает,
 # — card, а не долг. Ключи берутся РАЗБОРОМ файлов сторожей (регуляркой ворот),
-# не списком в пробе; «записей 8» не даёт пустому набору пройти.
+# не списком в пробе; «записей 9» не даёт пустому набору пройти.
 if want senders; then
 echo "── owner-senders: волна 1 — card ──"
 SENDERS_OUT="$(judge senders "$SENDERS_DATA" "$ROOT/scripts/check-owner-senders.py" "$ROOT" \
     "$DEMONS/nightly-gates.sh" "$DEMONS/disk-cleanup.sh" "$DEMONS/heartbeat-watch.sh" \
     "$DEMONS/memory-commit.sh" "$DEMONS/server-hygiene.sh" 2>&1)"
-case_check "owner-senders: ключи пяти сторожей — восемь записей, все card" "записей 8, не card: -" \
+case_check "owner-senders: ключи пяти сторожей — девять записей, все card" "записей 9, не card: -" \
     "$(sed -n 1p <<< "$SENDERS_OUT")"
 case_check "owner-senders: долг по записям не выше debt_max" "долг не выше потолка" \
     "$(sed -n 2p <<< "$SENDERS_OUT")"

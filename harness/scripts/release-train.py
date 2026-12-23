@@ -654,7 +654,9 @@ def shipped(ctx: Context, prev: dict, package_sha: str) -> bool:
 def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]:
     """(срез хода, строка train.cut). Прицеп — коммит пакета после выпущенного среза пакета, ещё не
     уехавший с выпущенным проектом (shipped): его везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара — та,
-    что судил постоянный прогон (master_gates_cut), иначе: пакет — последний прицеп окна, проект — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна. Меток нет —
+    что судил постоянный прогон (master_gates_cut), иначе: пакет — последний прицеп окна, проект — из записанной пары
+    этого пакета (journal_cut), без неё — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна,
+    и дальше по слияниям очереди без файлов пакета (project_only_tip); прицепом они не считаются. Меток нет —
     HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
     publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
@@ -668,7 +670,10 @@ def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]
         return pair, {**cut, **pair, "строка_постоянного_прогона": found["ts"]}
     for package_sha in reversed(window):
         if project_sha := labeled_project(ctx, package_sha):
-            pair = {"срез_проекта": project_sha, "срез_пакета": window[-1]}
+            pair = journal_cut(ctx, {"срез_проекта": project_sha, "срез_пакета": window[-1]})
+            tip = train_journal.project_only_tip(ctx.log / "merge-queue" / "итоги", ctx.project, ctx.package,
+                                                 pair["срез_проекта"], window[-1])
+            pair = {**pair, "срез_проекта": tip}
             return pair, {**cut, **pair}
     return head, {**cut, **head, "без_метки": True}
 
@@ -733,11 +738,11 @@ def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
 
 
 def journal_cut(ctx: Context, now: dict) -> dict:
-    """Срез, который повезёт publish.sh: тот же выбор, что у него (train_journal.cut_slice). Коммиты
-    проекта мимо пакета (передача, карта) срез не меняют: суд по master гонял ворота на том же срезе
-    каждый заход и держал очередь слияния."""
+    """Записанная пара пакета now — тот же выбор, что у publish.sh (train_journal.cut_slice). Коммиты
+    проекта мимо пакета (передача, карта) её не меняют: суд по master гонял ворота на том же срезе
+    каждый заход и держал очередь слияния. Дальше записанной пары срез двигает только carried()."""
     if not train_journal.journal_pair(ctx.journal, now["срез_пакета"]):
-        return now  # пары нет: ход отказал до суда, срез проекта — тот, что дал carried()
+        return now  # пары нет: ход отказал до суда, срез проекта — тот, что дал вызывающий
     cut = train_journal.cut_slice(ctx.journal, ctx.project, ctx.package, now["срез_пакета"])
     return {**now, **cut} if cut else now
 
@@ -781,11 +786,11 @@ def depart(ctx: Context) -> int:
     prev = previous_release(ctx)
     # Повтор после красных везёт HEAD: починка, влитая дальше N-го прицепа, иначе не уехала бы.
     now, cut = carried(ctx, prev, bounded=not red)
-    last, judged = last_day(ctx), journal_cut(ctx, now)
-    skip = None if restart is not None else held_reason(ctx, last, judged)
+    last = last_day(ctx)
+    skip = None if restart is not None else held_reason(ctx, last, now)
     if skip:
         record(ctx, "train.skip", {"причина": skip, "отказ": last.get("причина"),
-                                   "состояние": last.get("состояние"), **judged})
+                                   "состояние": last.get("состояние"), **now})
         return 0
     if prev is None:
         return refuse(ctx, "прошлого выпуска нет — первая публикация: publish.sh --первая", now)

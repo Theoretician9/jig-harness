@@ -86,9 +86,36 @@ if [ "${1:-}" = "--selftest" ]; then
 fi
 [ -f "$CHECK" ] || { say "нет $CHECK — раскладка харнеса неполна"; exit 2; }
 
+# Полный проход по транскриптам — здесь, а не в воротах: их гигабайты, и ворота
+# судят только новое с прошлой заметки. В карточку идёт счёт, а не вывод: имена
+# ключей и строки остаются в журнале прохода.
+# Предел мягкий: гейт сам кончает на нём, отдаёт найденное и пишет заметку, и
+# следующая ночь продолжает. Обрыв снаружи — только для зависшего прохода; оба
+# умещаются в предел_мин этого демона из process-library.yaml.
+TRANSCRIPTS_LIMIT_S=200
+judge_transcripts() {
+    local gate="$PROJECT_DIR/scripts/check-secret-in-logs.py" out rc=0 count
+    [ -f "$gate" ] || return 0
+    out=$(nice -n 19 timeout -k 10 "$((TRANSCRIPTS_LIMIT_S * 5 / 4))" \
+        python3 "$gate" --транскрипты --предел "$TRANSCRIPTS_LIMIT_S" 2>&1) || rc=$?
+    printf '%s\n' "$out"
+    case "$rc" in
+        0) alert_task --resolve server-hygiene:transcript-secrets ;;
+        1)
+            count=$(printf '%s\n' "$out" | sed -n 's/.*В ТРАНСКРИПТАХ: \([0-9]\+\).*/\1/p')
+            alert_task --key server-hygiene:transcript-secrets \
+                --title "Секрет продукта в транскриптах сессий" \
+                --text "Полный проход нашёл строк с секретом: ${count:-число не разобрано}. Имена ключей и строки: python3 scripts/check-secret-in-logs.py --транскрипты. Ничего не удалять; ротация ключа — решение владельца." \
+                --watcher server-hygiene
+            ;;
+        *) say "транскрипты досмотрены не все (код $rc) — это не «чисто»" ;;
+    esac
+}
+
 RC=0
 REPORT=$(INSTALL_CONF="$INSTALL_CONF" HARNESS_CONF="$HARNESS_CONF" python3 "$CHECK" 2>&1) || RC=$?
 printf '%s\n' "$REPORT"
+judge_transcripts
 
 case "$RC" in
     0)

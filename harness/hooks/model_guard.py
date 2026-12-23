@@ -69,8 +69,8 @@ def журнал(запись: dict) -> None:
 
 def данные() -> dict:
     try:
-        import yaml
-        return yaml.safe_load(ТАБЛИЦА.read_text(encoding="utf-8")) or {}
+        import yaml_fast
+        return yaml_fast.load(ТАБЛИЦА.read_text(encoding="utf-8")) or {}
     except Exception:
         return {}
 
@@ -79,8 +79,8 @@ def маски_артефактов() -> dict | None:
     """Маски «путь → (вид, кто)» из model-artifacts.yaml; None — не прочитан.
     models.yaml для масок не читается: там они устарели."""
     try:
-        import yaml
-        карта = (yaml.safe_load(АРТЕФАКТЫ.read_text(encoding="utf-8")) or {}).get("артефакты")
+        import yaml_fast
+        карта = (yaml_fast.load(АРТЕФАКТЫ.read_text(encoding="utf-8")) or {}).get("артефакты")
     except Exception:
         return None
     return карта if isinstance(карта, dict) and карта else None

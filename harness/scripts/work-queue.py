@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф                                    # noqa: E402
 import cards as карточки_общие                           # noqa: E402
+import yaml_fast                                         # noqa: E402
 
 
 # Статусы, которые прибор НЕ считает работой. «беклог» завёл владелец
@@ -258,7 +259,7 @@ def активное_направление() -> str:
 def план_работ(путь: str | Path | None = None) -> list:
     """Фазы плана из work-plan.yaml. Нет файла — плана нет: у копии свой или никакого."""
     try:
-        данные = yaml.safe_load(Path(путь or ПЛАН_РАБОТ).read_text(encoding="utf-8")) or {}
+        данные = yaml_fast.load(Path(путь or ПЛАН_РАБОТ).read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return []
     return данные.get("план_работ") or []
@@ -277,7 +278,7 @@ def настройки(путь: str | Path | None = None, план: str | Path 
     if план or not путь:
         итог["план_работ"] = план_работ(план)
     try:
-        свои = yaml.safe_load(файл.read_text(encoding="utf-8")) or {}
+        свои = yaml_fast.load(файл.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return итог
     свои.pop("план_работ", None)
@@ -369,7 +370,7 @@ def держат_поезд(data: dict, наст: dict) -> dict[str, int]:
         return {}
     корень = Path(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
     try:
-        карантин = yaml.safe_load((корень / правило["карантин"]).read_text(encoding="utf-8")) or {}
+        карантин = yaml_fast.load((корень / правило["карантин"]).read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         карантин = {}
     ид = {з.get("карточка") for з in карантин.get("карантин") or []}
@@ -885,7 +886,7 @@ def настройки_пачки(путь: str | Path | None = None) -> dict:
     файл = Path(путь) if путь else (Path(__file__).resolve().parent.parent
                                     / "harness" / "config" / "pipeline.yaml")
     try:
-        блок = (yaml.safe_load(файл.read_text(encoding="utf-8")) or {}).get("пачка")
+        блок = (yaml_fast.load(файл.read_text(encoding="utf-8")) or {}).get("пачка")
     except (OSError, yaml.YAMLError):
         блок = None
     return {**ПАЧКА_ПО_УМОЛЧАНИЮ, **(блок or {})}
@@ -1792,7 +1793,7 @@ if __name__ == "__main__":
         print("нужен путь к dev-map.yaml", file=sys.stderr)
         sys.exit(2)
     with open(sys.argv[1], encoding="utf-8") as f:
-        data = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+        data = yaml_fast.load(f) or {}
     if "--владельцу" in sys.argv[1:]:
         print("\n".join(для_владельца(data)))
         sys.exit(0)

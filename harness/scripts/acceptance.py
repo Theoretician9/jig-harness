@@ -50,7 +50,10 @@
     python3 scripts/acceptance.py --мутации-задачи <id1>,<id2>  # пачка: один заход в срез
     python3 scripts/acceptance.py --история <id1>,<id2> --в <файл>  # чтения истории для захода в срезе (зовёт очередь)
     python3 scripts/acceptance.py --кандидаты  # «сделано, но не заявлено»: только список
-Код возврата: 0 — прогон состоялся, 1 — есть провалы.
+Код возврата: 0 — прогон состоялся, 1 — есть провалы, 75 — лок карты занят, исходы не записаны
+(с --задача — 2), 3 — судья упал: итогу и записи верить нельзя.
+
+Проверки идут по снимку карты без лока; лок берётся только на запись исходов.
 """
 from __future__ import annotations
 
@@ -63,6 +66,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -2266,6 +2270,44 @@ queue: []
     return 0
 
 
+# По этим полям вынесен вердикт: сменилось любое — он о другой карточке.
+JUDGED_FIELDS = ("status", "проверка", "проверить_владельцу", "глубина")
+# Дольше самого долгого держателя лока: строитель проверок держит его до 15 минут.
+MAP_LOCK_WAIT_SEC = 1200
+# Необработанное исключение python отдаёт кодом 1, а 1 здесь — «есть провалы».
+CRASH_RC = 3
+
+
+def changed_since_judged(judged: dict, block: str | None) -> str | None:
+    """Чем свежая карточка отличается от той, по которой судили; None — ничем."""
+    if block is None:
+        return "карточки в карте уже нет"
+    import yaml
+    try:
+        fresh = разбор_карточки.parse_map(block)[0]
+    except yaml.YAMLError:
+        return "карточка не читается"
+    changed = [поле for поле in JUDGED_FIELDS if fresh.get(поле) != judged.get(поле)]
+    return f"сменилось за время прогона: {', '.join(changed)}" if changed else None
+
+
+def записать_исходы(вердикты: list[dict], карта: dict, путь: Path, wait_sec: float) -> tuple[int, int]:
+    """Исходы прогона — в СВЕЖУЮ карту под локом. `карта` — снимок, по которому судили:
+    прогон идёт десятки минут, и карточку за это время мог поправить другой писатель."""
+    judged = {з["id"]: з for з in карточки(карта)}
+    писать = [в for в in вердикты if в["исход"] == "доказано" or в["исход"] in ПОМЕТКА_ИСХОДА]
+    with разбор_карточки.map_lock(разбор_карточки.lock_path(), wait_sec):
+        blocks = {ид: тело for ид, тело, _, _ in разбор_карточки.блоки(путь.read_text(encoding="utf-8"))}
+        свежие = []
+        for в in писать:
+            почему = changed_since_judged(judged[в["id"]], blocks.get(в["id"]))
+            if почему:
+                print(f"пропущено: {в['id']} — {почему}, исход «{в['исход']}» не записан")
+            else:
+                свежие.append(в)
+        return применить(свежие, путь) if свежие else (0, 0)
+
+
 def применить(вердикты: list[dict], путь: Path) -> tuple[int, int]:
     """Записать исходы в карту. Правится РОВНО две вещи: статус и дата приёмки.
 
@@ -2627,22 +2669,21 @@ def main() -> int:
         СПИСОК_ВЛАДЕЛЬЦУ.write_text(
             документ_очереди(ждут, карточки(карта)), encoding="utf-8")
     if "--применить" in sys.argv:
-        if только is None:
-            закрыто, вернулось = применить(вердикты, КАРТА)
-        else:
-            # Лок — только в режиме одной карточки: acceptance-watch держит его
-            # на fd 9 при целом прогоне, и второй flock там повис бы.
-            try:
-                with разбор_карточки.map_lock(
-                        разбор_карточки.lock_path(),
-                        float(os.environ.get("HARNESS_MAP_LOCK_WAIT") or 30)):
-                    закрыто, вернулось = применить(вердикты, КАРТА)
-            except разбор_карточки.LockBusy as занят:
-                print(f"--задача: лок карты занят ({занят}), исходы не записаны", file=sys.stderr)
-                return 2
+        # Одну карточку ждёт человек или помощник, целый прогон — никто.
+        wait_sec = float(os.environ.get("HARNESS_MAP_LOCK_WAIT")
+                         or (MAP_LOCK_WAIT_SEC if только is None else 30))
+        try:
+            закрыто, вернулось = записать_исходы(вердикты, карта, КАРТА, wait_sec)
+        except разбор_карточки.LockBusy as занят:
+            print(f"приёмка: лок карты занят ({занят}), исходы не записаны", file=sys.stderr)
+            return QUEUE_BUSY_RC if только is None else 2
         print(f"записано в карту: принято {закрыто}, вернулось в работу {вернулось}")
     return 1 if итог.get("провал") else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(CRASH_RC)

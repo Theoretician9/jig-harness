@@ -84,7 +84,9 @@ printf '#!/usr/bin/env bash\necho "передача стенда: написан
 printf '#!/usr/bin/env bash\necho "задача стенда, шаг стенда"\n' > "$T/demon.sh"
 printf '#!/usr/bin/env bash\necho отвязан >> "%s"\n' "$T/detached.txt" > "$T/bin/setsid"
 # Старая смена: на поручение ротации — конец хода (метки хука Stop), на «/exit» — выход.
+# Панель перерисовывается каждую секунду, как счётчики идущих помощников: простой панели 0.
 cat > "$T/old-agent.sh" <<OLD
+( while kill -0 \$\$ 2>/dev/null; do printf '\033[s\033[1;60H%s\033[u' "\$SECONDS"; sleep 1; done ) &
 while IFS= read -r line; do
     printf '%s\n' "\$line" >> "$T/pane-old.txt"
     case "\$line" in
@@ -130,7 +132,7 @@ CTX_WINDOW_TOKENS=400000  # не-секрет: размер окна модел�
 MAX_COMPACTS=$MAX_COMPACTS_STAND
 ROTATE_NEEDS_OWNER=0
 ROTATE_WITHOUT_HANDOVER=0
-ROTATE_IDLE_SEC=0
+ROTATE_IDLE_SEC=20
 ROTATE_FINISH_TIMEOUT_SEC=120
 ROTATE_EXIT_WAIT_SEC=30
 ROTATE_FLAG_STALE_MIN=30
@@ -217,6 +219,9 @@ case_check "в старой сессии тот же процесс смены (
 case_check "старой смене «/exit» не подан" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
 case_check "старая смена получила поручение передачи" "да" \
     "$(grep -q 'Пора менять' "$T/pane-old.txt" && echo да || echo нет)"
+# С 19.12 14 ротаций из 20 стояли весь срок 900 с при законченном ходе: простой мерили по панели.
+case_check "преемник поднят по концу хода, а не по сроку передачи" "да" \
+    "$(grep -q 'агент закончил ход после поручения' "$T/log/run.1" && ! grep -q 'срок 120с вышел' "$T/log/run.1" && echo да || echo нет)"
 case_check "сессия с именем TMUX_SESSION поднята заново (другой процесс)" "да" \
     "$([ -n "$NEW_PID" ] && [ "$NEW_PID" != "$OLD_PID" ] && echo да || echo нет)"
 case_check "в новой сессии — агент (claude)" "claude" \

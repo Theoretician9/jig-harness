@@ -117,6 +117,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# kill -9 прошлого прогона пробы пропускает cleanup: его контейнеры держат сеть вечно, и уборка
+# её не снимет. Имя несёт pid и секунды запуска. Снимаем при мёртвом pid и возрасте от 6 ч: из
+# контейнера с общим docker pid живого соседа не виден, а прогон длится минуты.
+reap_dead_runs() {
+    local name pid started
+    while read -r name; do
+        read -r pid started < <(printf '%s\n' "$name" \
+            | sed -nE 's/^(dc|other-check-)([0-9]+)t([0-9]{10})-.*/\2 \3/p') || continue
+        [ ! -d "/proc/$pid" ] && [ $(($(date +%s) - started)) -ge 21600 ] || continue
+        # Оба вида подряд: «rm -f» несуществующего контейнера у новых docker — код 0.
+        docker rm -f "$name" >/dev/null 2>&1
+        docker network rm "$name" >/dev/null 2>&1
+    done < <(docker ps -a --format '{{.Names}}'; docker network ls --format '{{.Name}}')
+}
+reap_dead_runs
+
 # missing_image <образ…>: печатает через пробел образы, которых нет локально.
 missing_image() {
     local img out=""

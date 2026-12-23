@@ -4352,6 +4352,16 @@ finishing_transcript_idle() {  # $1=транскрипт → секунд с п�
     printf '%s' "$sec"
 }
 
+# Простой смены в ожидании передачи: молчит панель ИЛИ транскрипт. Счётчики идущих
+# помощников перерисовывают панель, и по ней одной ротация стояла весь срок 900 с при
+# законченном ходе, а запуски помощников уходили в очередь.
+handover_idle() {
+    local panel transcript
+    panel=$(простой_панели)
+    transcript=$(finishing_transcript_idle "${SHIFT_TRANSCRIPT:-$TRANSCRIPT}")
+    printf '%s' "$(( transcript > panel ? transcript : panel ))"
+}
+
 # Сколько фоновых shells остановит «/exit»: строка состояния Claude Code в панели $TMUX_SESSION.
 background_shell_count() {
     tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null \
@@ -4616,11 +4626,13 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
                 say "ключ смены в лимите (живой --в-лимите = 0) — хода не будет, ожидание прекращаю"
                 break
             fi
-            idle=$(простой_панели)
-            turn_done=$(ход_завершён_после "$ordered_at")
+            idle=$(handover_idle)
+            # Метка ЭТОЙ сессии против последней записи её транскрипта: простой по транскрипту
+            # набирает и молчащий инструмент, а общая метка осталась бы от прежнего хода.
+            turn_done=$(ход_завершён_сессии "$SHIFT_SESSION_ID" "$ordered_at" "${SHIFT_TRANSCRIPT:-$TRANSCRIPT}")
             act=$(выход_из_ротации "ждём" "$idle" 0 "$waited" "${ROTATE_FINISH_TIMEOUT_SEC:-900}" "$turn_done" 0 0)
             case "$act" in
-                выход) say "агент закончил ход после поручения и панель молчит ${idle}с — передача готова, поднимаю преемника"; break ;;
+                выход) say "агент закончил ход после поручения и молчит ${idle}с — передача готова, поднимаю преемника"; break ;;
                 принудительно) say "срок ${ROTATE_FINISH_TIMEOUT_SEC:-900}с вышел, а агент ещё в ходу (ход завершён: ${turn_done}, простой ${idle}с) — поднимаю преемника всё равно"; break ;;
             esac
         done

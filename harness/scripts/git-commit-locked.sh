@@ -179,13 +179,18 @@ export HARNESS_COMMIT_LOCK_HELD=$lock
 
 wait_s=${HARNESS_COMMIT_LOCK_WAIT:-300}
 exec 9>> "$lock"
+# Держателя называем до ожидания: замок может держать помощник прежней смены, и молчащая
+# очередь на пять минут читалась как зависший коммит.
+flock -n 9 || printf 'git-commit-locked: замок коммита занят, жду до %s с; взял: %s\n' \
+    "$wait_s" "$(cat "$lock.who" 2>/dev/null || echo 'не записан')" >&2
 if ! flock -w "$wait_s" 9; then
     printf 'git-commit-locked: замок коммита занят %s с, коммита нет.\n' "$wait_s" >&2
     # Файл не очищается после снятия замка: в нём последний взявший, не обязательно держащий.
     [ -r "$lock.who" ] && printf 'последний взявший замок (мог уже отпустить): %s\n' "$(cat "$lock.who")" >&2
     exit 4
 fi
-printf '%s %s %s\n' "$$" "$(date '+%F %T')" "$PWD" > "$lock.who"
+session=${CLAUDE_CODE_SESSION_ID:-нет}
+printf '%s %s %s сессия %s\n' "$$" "$(date '+%F %T')" "$PWD" "${session:0:8}" > "$lock.who"
 head_now=$(git rev-parse -q --verify HEAD || true)
 if [ -n "$base" ] && [ "$head_now" != "$base" ] && { [ "$paths" = 0 ] || [ "$include" = 1 ]; }; then
     lost=$(comm -12 <(git -c core.quotepath=false diff --no-renames --name-only "$base" "$head_now" | sort) <(git -c core.quotepath=false diff --cached --no-renames --name-only "$head_now" | sort))

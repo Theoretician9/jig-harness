@@ -9,6 +9,8 @@
   * запусков check-secrets.sh — один и при двух судимых задачах, и при шести;
   * находка достаётся той задаче, чей коммит внёс строку, и только ей;
   * другой корень — другой вход: сканируется сам; вне области прогона память не живёт;
+  * правки задачи читает один `git show` на все её коммиты (23.12.2026: 672 вызова, 148 с):
+    строки обоих коммитов на месте, а у задачи без коммитов правок нет;
   * коммиты задачи из одного прохода истории — те же, что у `git log --grep`.
 
 Двери мутаций — у соседней пробы: PIPELINE_GATE_UNDER_TEST, SECURITY_UNDER_TEST.
@@ -29,6 +31,7 @@ REAL_BASH = shutil.which("bash")
 MORE_TASKS = [f"hr.more-{n}" for n in range(4)]
 LEAKY = "hr.more-2"
 LEAKY_FILE = f"app/{LEAKY}.py"
+TWICE = "hr.twice"
 
 cases = stand.cases
 
@@ -103,6 +106,30 @@ def judge_in_process():
         cases.check("вне области прогона скан идёт заново", 3, len(scans))
     finally:
         security.subprocess.run = real_run
+    judge_added_lines(security)
+
+
+def judge_added_lines(security):
+    for n in (1, 2):
+        stand.commit({"app/twice.py": f"a = {n}\n", f"app/twice-{n}.py": f"b = {n}\n"},
+                     f"правка {n}\n\nDev-Map: {TWICE}\n")
+    calls, real_git = [], security.git
+
+    def counted(root, *args):
+        calls.append(args[0])
+        return real_git(root, *args)
+
+    security.git = counted
+    try:
+        lines = security.added_lines(TWICE, stand.REPO, staged=False)
+        cases.check("два коммита задачи — один git show", 1, calls.count("show"))
+        cases.check("строки обоих коммитов, новее первыми",
+                    {"app/twice.py": [(1, "a = 2"), (1, "a = 1")], "app/twice-1.py": [(1, "b = 1")],
+                     "app/twice-2.py": [(1, "b = 2")]}, lines)
+        cases.check("у задачи без коммитов правок нет", {},
+                    security.added_lines("hr.no-commits", stand.REPO, staged=False))
+    finally:
+        security.git = real_git
 
 
 def main():

@@ -25,11 +25,10 @@ import sys
 import time
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import events                                            # noqa: E402
+import yaml_fast                                         # noqa: E402
 
 SRC = "scripts/hooks/search_guard.py"
 AGENT_TOOLS = ("Agent", "Task")
@@ -42,7 +41,7 @@ COMMAND_SPLIT = re.compile(r"&&|\|\||[;|&\n()]")
 
 def conf() -> dict:
     path = os.environ.get("HARNESS_SEARCH_GUARD_CONF") or ROOT / "harness" / "config" / "search-guard.yaml"
-    return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return yaml_fast.load(Path(path).read_text(encoding="utf-8")) or {}
 
 
 def state_dir() -> Path:

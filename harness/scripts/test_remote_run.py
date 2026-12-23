@@ -1217,12 +1217,16 @@ def main() -> int:
         # коробка его не гонит: здешняя красная по нему — не расхождение, и выбор, который здесь не
         # шёл, не сравнивается (иначе каждое его имя «разное», и пара уходит в соло). Зелёной
         # оставит: здешние красные pre-commit судятся целиком — (ч) даёт diverge; сравнение без
-        # pre-commit вовсе — (ч-сюда) и (ч-там) дают shadow.
+        # pre-commit вовсе — (ч-сюда) и (ч-там) дают shadow. Гейт для (ч-сюда) — первый, которого в
+        # списке нет: имя, вписанное сюда, краснеет ложно, как только гейт уходит в список.
         here_pre = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["здесь_pre_commit"]
+        gate_names = re.findall(r'^\s*гейт "([^"]+)"',
+                                (SCRIPTS / "pre-commit-gate.sh").read_text(encoding="utf-8"), re.M)
+        judged_both = next(name for name in gate_names if name not in here_pre)
         fail_line = "[pre-commit] GATE FAIL: {}\n"
         for label, there, local_reds, want in (
                 ("ч", {}, [here_pre[0]], (["runner.shadow"], [])),
-                ("ч-сюда", {}, ["пайплайн"], (["runner.diverge"], ["пайплайн"])),
+                ("ч-сюда", {}, [judged_both], (["runner.diverge"], [judged_both])),
                 ("ч-там", {"код": 1, "вывод": fail_line.format(here_pre[0])}, [],
                  (["runner.diverge"], [here_pre[0]]))):
             root, st = with_server()

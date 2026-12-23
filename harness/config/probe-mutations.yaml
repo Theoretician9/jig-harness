@@ -899,6 +899,8 @@
     - 's@event = REMIND_EVENT if not others else REPEAT_EVENT if earlier else WARN_EVENT@event = REMIND_EVENT if not others else WARN_EVENT@'
     - 's@^    who = holder_of(payload)$@    who = {**holder_of(payload), "task": events.current_task()[0] or "-"}@'
     - 's@event = REMIND_EVENT if not others else REPEAT_EVENT if earlier else WARN_EVENT@event = WARN_EVENT if not others else REPEAT_EVENT if earlier else WARN_EVENT@'
+    - 's@^    others = \[owner for owner in touched_trees(payload, paths) if owner != agent\]$@    others = []@'
+    - 's@^    others = \[owner for owner in touched_trees(payload, paths) if owner != agent\]$@    others = touched_trees(payload, paths)@'
     мутация_случай:
     - 'заявка не пишется: чужая запись в занятый путь проходит молча'
     - 'чужая заявка не замечается: предупреждения нет'
@@ -931,6 +933,8 @@
     - 'в) три правки подряд — file.claim.warn ровно один'
     - 'д) задача в file.claim — из метки «Часть:», не из единственной wip карты'
     - 'ж) общий файл, первая запись без держателя: напоминание есть, file.claim.warn нет'
+    - 'смена коммитит в дереве живого помощника — предупреждение, код 0'
+    - 'хозяин дерева в своём — молча'
   scripts/hooks/test_model_guard.py:
     механизм: scripts/hooks/model_guard.py
     доказательство: python3 scripts/hooks/test_model_guard.py
@@ -943,7 +947,7 @@
     - 's@    if not помощник:@    if True:@'
     - 's@            / f"agent-{помощник}.jsonl")@            / max((смена.parent / str(payload.get("session_id") or "") / "subagents").glob("agent-*.jsonl"), key=lambda п: п.stat().st_mtime).name)@'
     - 's@    return not payload.get("agent_id")@    return not payload.get("agent_type")@'
-    - 's@yaml.safe_load(АРТЕФАКТЫ.read_text@yaml.safe_load(ТАБЛИЦА.read_text@'
+    - 's@yaml_fast.load(АРТЕФАКТЫ.read_text@yaml_fast.load(ТАБЛИЦА.read_text@'
     # Ф0 логирования (§0.1 спеки 2026-10-27): ts ставится ОТДЕЛЬНОЙ строкой выше
     # записи, строка fh.write(...) остаётся как есть — иначе три мутации «не встало».
     - 's@fh.write(json.dumps(запись, ensure_ascii=False)@fh.write(json.dumps({к: з for к, з in запись.items() if к != "ts"}, ensure_ascii=False)@'
@@ -1081,6 +1085,7 @@
     - 's@    ROTATION_ORDERED_AT="$ordered_at"@    :@'
     - 's@дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}"@дверь_ротации "$ordered_at"@'
     - 's@дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}"@дверь_ротации "${ROTATION_ORDERED_AT:-0}"@'
+    - 's@^            turn_done=$(ход_завершён_сессии "$SHIFT_SESSION_ID" .*$@            turn_done=$(ход_завершён_после "$ordered_at")@'
     мутация_случай:
     - под держащимся лимитом и без передачи сессия меняется — передачу писать было нечем
     - принуждение без названной причины открывает дверь — запрет обходится молча
@@ -1088,6 +1093,7 @@
     - 'БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт'
     - 'БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт'
     - 'тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение'
+    - 'ход возобновился после метки, инструмент молчит, панель живая — ждём, решает срок'
   scripts/test_warden_train_stall.sh:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_warden_train_stall.sh
@@ -2794,7 +2800,7 @@
     - 's/^        stand.owner_says_during_update(\*OWNER_LATE)$/        pass/'
     - 's/^        (self.project \/ OWN_PRODUCT).write_text(OWN_PRODUCT_TEXT, encoding="utf-8")$/        (self.project \/ OWN_PRODUCT).write_text("", encoding="utf-8")/'
     - 's/ + \[entry\["гейт"\] for entry in held\]//'
-    - 's/fresh = sorted(name for name in after - before if name not in data_checks)/fresh = sorted(after - before)/'
+    - 's/{name for name in after - before if name not in data_checks} |/set(after - before) |/'
     - 's/^        stand.add_toy_product(base_image)$/        pass/'
     - 's/^    candidates = \[(f"версии копии.*$/    candidates = []/'
     - 's/for _, copy, commit in sorted(known)\]/for _, copy, commit in sorted(known, reverse=True)]/'
@@ -2973,6 +2979,9 @@
     - 's/ or fresh or gaps or channel or any(/ or fresh or gaps or any(/'
     - 's/^        if door.returncode != 0 or door.stdout.strip():$/        if door.returncode != 0:/'
     - 's/^        gaps = \[\] if start.returncode == 0 else \[$/        gaps = [] if True else [/'
+    - 's/ | set(after) & set(converge))$/)/'
+    - 's/\[\*checks, \*converge\]/checks/'
+    - 's/^    if not listed:$/    if False:/;s/ for entry in listed\]$/ for entry in listed or []]/'
     мутация_случай:
     - 'ключа TYPICAL_COPY_DEPTH нет — режим полный, стенд снова повторяет ворота поезда'
     - 'короткий режим берёт в выборку главные проверки отката и карантин'
@@ -2986,6 +2995,9 @@
     - 'мёртвый канал копии назван, но 6г зелёная'
     - 'отказ двери секретов копии tg_send.sh не считается мёртвым каналом'
     - 'нечитаемый секрет канала на старте диспетчера не считается мёртвым каналом'
+    - 'проверка сходимости, красная и до, и после постановки, не отказывает выпуску'
+    - 'список сходимости не входит в ворота стенда после постановки'
+    - 'новая сборка без списка сходимости судится по-старому и проходит'
   scripts/test_typical_copy_short.py#publish:
     механизм: scripts/publish.sh
     доказательство: python3 scripts/test_typical_copy_short.py
@@ -4702,7 +4714,7 @@
     - 's/^            if len(parts) == 8 and parts\[7\].startswith(b"\/"):$/            if False:/'
     - 's/^            facts.socket_node = True$/            pass/'
     - 's/^                report.decisions\[name\] = UNKNOWN$/                self.judge(name, "отходы", report, dry_run, chosen)/'
-    - 's/^                        elif named\[item\] in ("отходы", "стенды"):$/                        else:/'
+    - 's/^                        elif named\[item\]\[0\] in ("отходы", "стенды"):$/                        else:/'
     - 's/^        return Decision(klass, "похоже на данные", "карантин")$/        return Decision(klass, "похоже на данные", "удалить")/'
     - 's/^            facts.data_like |= node.endswith(data_suffixes)$/            pass/'
     - 's/^    if os.path.lexists(dst):$/    if False:/'
@@ -4836,8 +4848,8 @@
     - 's/^    if verdict.kind == "молчу":$/    survey(cfg)\n    if verdict.kind == "молчу":/'
     - 's/^        lines.append(f"Повторю через/        lines.append("docker system df:\\n" + subprocess.run(["docker", "system", "df"], capture_output=True, text=True).stdout)\n        lines.append(f"Повторю через/'
     - 's/^    return int(words\[-1\]) if words and words\[-1\].isdigit() else 0$/    return 0/'
-    - 's/(("sudo", "-n"), "")/((), "")/'
-    - 's/((), NOT_VISIBLE)):$/((), "")):/'
+    - 's/^    prefix, note, sizes, late = ("sudo", "-n"), ""/    prefix, note, sizes, late = (), ""/'
+    - 's/^            prefix, note = (), NOT_VISIBLE$/            prefix, note = (), ""/'
     - 's/^        mark_file.unlink(missing_ok=True)$/        pass/'
     - 's/now = dt.datetime.now(dt.timezone.utc).astimezone().isoformat(timespec="seconds")/now = dt.datetime.now().isoformat(timespec="seconds")/'
     мутация_случай:
@@ -4894,7 +4906,7 @@
     - 's/^            if record.get("type") != "assistant" or record.get("isApiErrorMessage") or record.get("error"):$/            if path != main_path or record.get("type") != "assistant" or record.get("isApiErrorMessage") or record.get("error"):/'
     - 's/^        if unknown:$/        if False:/'
     - 's/^        at = _epoch(rest\[1\])$/        pass/'
-    - 's/^    sources = \[main_path, \*_helper_files(main_path)\]$/    sources = [main_path]/'
+    - 's/^    sources = \[main_path, \*(_helper_files(main_path) if agents is None else _bodies_of(main_path, agents))\]$/    sources = [main_path]/'
     - 's/^        if _is_fresh_work(answered, refused, at, fresh_sec):$/        if silent_sec < fresh_sec: ages.append(silent_sec)\n        if False:/'
     мутация_случай:
     - 'отказ помощника свежее ответа не судится — помощник в 429 считается работой (Б3)'
@@ -5012,8 +5024,8 @@
     - 's/cfg.own.search(labels.get(COMPOSE_PROJECT, "")) or cfg.own.search(name))$/cfg.own.search(name))/'
     - 's/^        if attached_volumes(row):$/        if False:/'
     - 's/^        if cfg.now - stamp < cfg.stopped_hours \* HOUR:$/        if False:/'
-    - 's/"rm", row\["Id"\]\]))$/"rm", "-v", row["Id"]]))/'
-    - 's/"rm", row\["Id"\]\]))$/"rm", "-f", row["Id"]]))/'
+    - 's/\["rm", row\["Id"\]\]))$/["rm", "-v", row["Id"]]))/'
+    - 's/\["rm", row\["Id"\]\]))$/["rm", "-f", row["Id"]]))/'
     - 's/"volume", "ls", "--filter", "dangling=true",$/"volume", "ls",/'
     - 's/^            if v\["Name"\] in own_volumes$/            if True/'
     - 's/(set(history\["тома_свои"\]) | own_attached/(set() | own_attached/'
@@ -5077,14 +5089,14 @@
     подмена: из-копии
     мутация:
     - 's/^if \[ "$DOCKER_SWEEP_ENABLED" = 1 \] || \[ "$DRY_RUN" = 1 \]; then$/if true; then/'
-    - 's/^DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-0}"$/DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-1}"/'
+    - 's/^DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-1}"$/DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-0}"/'
     - 's|^        DOCKER_SWEEP="${DOCKER_SWEEP_SCRIPT:-$HERE/../../scripts/docker-sweep.py}"$|        DOCKER_SWEEP="$HERE/../../scripts/docker-sweep.py"|'
     - 's/^        \[ "$BY_PRESSURE" = 1 \] && DOCKER_MODE="--давление"$/        :/'
     - 's/^        if \[ "$DRY_RUN" = 1 \]; then DOCKER_ARGS+=(--dry-run); else DOCKER_ARGS+=(--разрешено); fi$/        DOCKER_ARGS+=(--разрешено)/'
     - 's/ --свои "$DOCKER_SWEEP_OWN"$//'
     мутация_случай:
     - 'демон зовёт боевую уборку docker при выключателе 0 (D12)'
-    - 'умолчание выключателя в коде 1 — без ключа уборка боевая (D12)'
+    - 'умолчание выключателя в коде 0 — копия со старым конфигом не убирает docker (D12)'
     - 'дверь DOCKER_SWEEP_SCRIPT не читается — проба гнала бы настоящую уборку (D12)'
     - 'по давлению зовётся ночной режим (D12)'
     - '--dry-run демона даёт боевой ход (D12)'
@@ -6501,6 +6513,66 @@
     - 'форма из карточки тревоги разрешена'
     - 'запрещена: ключ с «/»'
     - 'в ФОРМЫ_СЛОВАМИ ровно одна строка с --is-green'
+  # Проверки идут без лока карты, исход пишется в свежую карту; выше потолка владельцу — ничего (23.12, sample-11).
+  scripts/test_acceptance_map_lock.py:
+    механизм: scripts/acceptance.py
+    доказательство: python3 scripts/test_acceptance_map_lock.py
+    подмена: HARNESS_ACCEPTANCE
+    мутация:
+    - 's@^            if почему:$@            if False:@'
+    - 's@^JUDGED_FIELDS = ("status", "проверка", @JUDGED_FIELDS = ("status", @'
+    - 's@^    with разбор_карточки.map_lock(разбор_карточки.lock_path(), wait_sec):$@    if True:@'
+    - 's@return QUEUE_BUSY_RC if только is None else 2$@return 2@'
+    - 's@^    if block is None:$@    if False:@'
+    - 's@^\(JUDGED_FIELDS = .*\), "глубина")$@\1)@'
+    - 's@^        sys.exit(CRASH_RC)$@        sys.exit(1)@'
+    мутация_случай:
+    - 'прибор: сменилась проверка — вердикт по старой не записан'
+    - 'прибор: сменилась проверка — вердикт по старой не записан'
+    - 'лок занят: карта не тронута'
+    - 'лок занят: демон вышел честно, кодом 0'
+    - 'прибор: прогон завершён кодом 0'
+    - 'прибор: сменилась глубина — исход не записан'
+    - 'сухой: судья упал — код аварии, карточку никто не заводит'
+  scripts/test_acceptance_map_lock.py#демон:
+    механизм: harness/demons/acceptance-watch.sh
+    доказательство: python3 scripts/test_acceptance_map_lock.py
+    подмена: PROBE_ACCEPTANCE_WATCH
+    корни: [scripts]
+    мутация:
+    - 's@^exec 9>"$LOCKS/acceptance-watch.lock"$@exec 9>"$LOK"@'
+    - 's@^if \[ "$VLADELCU" -gt "$POTOLOK" \]; then$@if false; then@'
+    - 's@^    OCHERED_NOVA=0$@    :@'
+    - 's@^    alert_task --key acceptance-watch:owner-queue \\$@    : \\@'
+    - 's@^    alert_task --resolve acceptance-watch:owner-queue$@    :@'
+    - 's@^if \[ "$SUDYA_RC" -eq 75 \]; then$@if false; then@'
+    - 's@^    exec 7>"$LOK"$@    exec 7>"$LOK.x"@'
+    - 's@^    SUDYA_RC=3$@    :@'
+    - 's@^\[ -z "$ZAPISANO" \] || ITOG=.*$@:@'
+    - 's@^    \[ -n "$REZHIM" \] || return 0$@    :@'
+    - 's@^    \[ -n "$REZHIM" \] || exit "$SUDYA_RC" .*$@    :@'
+    - 's@^    \[ -z "$REZHIM" \] || printf@    printf@'
+    мутация_случай:
+    - 'демон: сосед взял лок и записал карту'
+    - 'выше потолка, первый прогон: владельцу ноль сообщений и файлов'
+    - 'выше потолка, первый прогон: владельцу ноль сообщений и файлов'
+    - 'выше потолка, первый прогон: карточка строителю ровно одна'
+    - 'ровно потолок: тревога строителю погашена'
+    - 'лок занят: демон вышел честно, кодом 0'
+    - 'демон: во время переноса в архив лок карты занят'
+    - 'судья не назвал записанное: код аварии, а не «есть провалы»'
+    - 'демон: владельцу ушло число записанного, а не доказанного'
+    - 'сухой: тревоги не заведены и не погашены'
+    - 'сухой: судья упал — код аварии, карточку никто не заводит'
+    - 'сухой: состав очереди не запомнен, боевой шлёт список'
+  scripts/test_acceptance_map_lock.py#разбор:
+    механизм: scripts/lib/cards.py
+    доказательство: python3 scripts/test_acceptance_map_lock.py
+    подмена: HARNESS_CARDS
+    мутация:
+    - 's@finditer(текст, совпало.end(), конец)@finditer(текст, совпало.end())@'
+    мутация_случай:
+    - 'разбор: карта вчетверо больше — не дольше чем в 8 раз'
   # acceptance.py --задача: приёмка названных карточек под локом карты, список владельца не трогается (15.11, сторож скорости).
   scripts/test_acceptance_one_task.py:
     механизм: scripts/acceptance.py
@@ -6514,10 +6586,10 @@
     - 's@^        if not названные:$@        if False:@'
     - 's@^        if нет:$@        if False:@'
     - 's@^    if "--применить" in sys.argv and только is None:$@    if "--применить" in sys.argv:@'
-    - 's@^        if только is None:$@        if True:@'
+    - 's@return QUEUE_BUSY_RC if только is None else 2$@return QUEUE_BUSY_RC@'
     - 's@исходы не записаны", file=sys.stderr)$@исходы не записаны", file=sys.stderr); return 0@'
-    - 's@--задача: лок карты занят@--задача: карта занята@'
-    - 's@^                    закрыто, вернулось = применить(вердикты, КАРТА)$@                    закрыто, вернулось = 0, 0@'
+    - 's@приёмка: лок карты занят@приёмка: карта занята@'
+    - 's@^            закрыто, вернулось = записать_исходы(вердикты, карта, КАРТА, wait_sec)$@            закрыто, вернулось = 0, 0@'
     мутация_случай:
     - 'сухой --задача: судит одну карточку'
     - 'вся карта: судит обе'
@@ -6808,11 +6880,22 @@
     - 's@^SRC = "scripts/hooks/rotation_queue_guard.py"$@SRC = "scripts/hooks/guard_bash.py"@'
     - 's@^        log_fail_open("флаг ожидания ротации протух@        0 and log_fail_open("флаг ожидания ротации протух@'
     # Находка копии сети 12.11: управляющий не запускает новых, служебная дверь смены.
-    - 's@^        return lead_hook(payload, session)$@        return 0@'
-    - 's@^    if is_stop_message(payload) and Queue().pass_stop(row, flag.get("с")):$@    if False:@'
+    - 's@^        return lead_hook(payload, session, flag)$@        return 0@'
+    - 's@^    if is_stop_message(payload):$@    if False:@'
     - 's@            if any(r.get("служебное") and r.get("to") == row\["to"\] and r.get("с_флага") == since for r in rows):@            if False:@'
-    - 's@        and message.startswith(STOP_PREFIX)@        and STOP_PREFIX in message@'
+    - 's@ and message.startswith(STOP_PREFIX)$@ and STOP_PREFIX in message@'
     - 's@"с_флага": since, "выпущено": int(time.time()),@"с_флага": since, "выпущено": None,@'
+    # С9-D: дорабатывающая доводит своего помощника; uds: не в очередь.
+    - 's@^    if rotation_flag.successor_enabled() and is_own_helper(payload):$@    if is_own_helper(payload):@'
+    - 's@^    if rotation_flag.successor_enabled() and is_own_helper(payload):$@    if rotation_flag.successor_enabled():@'
+    - 's@    return (folder / "subagents" / f"agent-{target}.meta.json").is_file()@    return True@'
+    - 's@^    if is_peer_address(payload):$@    if False:@'
+    - 's@log_event("rotation_queue_own_helper", "ok"@log_event("rotation_queue_own_helper", "error"@'
+    - 's@^    if tool == "SendMessage" or (rotation_flag.successor_enabled() and not overdue):$@    if tool == "SendMessage":@'
+    - 's@(rotation_flag.successor_enabled() and not overdue):$@rotation_flag.successor_enabled():@'
+    - 's@^    return flag.get("этап") == rotation_flag.FINISHING \\$@    return True \\@'
+    - 's@^    log_event("rotation_stop_repeat", "refused"@    Queue().add({**row, "служебное": None}); log_event("rotation_stop_repeat", "refused"@'
+    - 's@^    if is_stop_message(payload):$@    if is_stop_message(payload) and not payload.get("agent_id"):@'
     мутация_случай:
     - 'протухший флаг — пропуск, очереди нет'
     - 'флаг чужой сессии — пропуск, очереди нет'
@@ -6827,9 +6910,66 @@
     - 'протухший флаг записан в guard_exceptions.log (log_fail_open)'
     - 'БОЛЬНОЙ СЛУЧАЙ: запуск из управляющего при флаге — отказ кодом 2'
     - 'служебное «[ротация] доведи и остановись» помощнику — пропуск'
-    - 'второе служебное тому же помощнику — отказ и строка (дверь одна на помощника)'
+    - 'второе служебное тому же помощнику — отказ без строки очереди (дверь одна на помощника)'
     - 'слова двери не в начале сообщения — не служебное, отказ'
     - 'служебное сообщение не лежит невыпущенным в очереди преемника'
+    - 'этап «ждёт»: новое поручение своему помощнику — по-прежнему очередь (R-6)'
+    - 'Agent из дорабатывающей — по-прежнему отказ и строка очереди'
+    - 'дорабатывающая → чужой id (meta нет): отказ и строка очереди'
+    - 'адрес uds: в очередь не кладётся: код 0, очередь не растёт'
+    - 'пропуск своему помощнику оставил след rotation_queue_own_helper «ok»'
+    - 'этап «идёт»: управляющий запускает исполнителя — код 0, очередь пуста'
+    - 'дорабатывает 361 мин из 360: запуск управляющего — отказ и строка очереди'
+    - 'срок судит только этап «дорабатывает»'
+    - 'ROTATE_SUCCESSOR=0: первый стоп проходит, второй отказан, преемнику — ничего'
+    - 'стоп от помощника старой смены: первый проходит, второй отказан, преемнику — ничего'
+  # С9-D: поручения прежних смен переживают ротацию.
+  scripts/test_delegations.py:
+    механизм: scripts/lib/delegations.py
+    доказательство: python3 scripts/test_delegations.py
+    подмена: HARNESS_DELEGATIONS
+    мутация:
+    - 's@        if end is None or launch.finished_at > end:@        if True:@'
+    - 's@        owner = resumed_by.get(launch.call, launch.session)@        owner = launch.session@'
+    - 's@        if launch.parent or owner == own_session or@        if owner == own_session or@'
+    - 's@ or owner == own_session or launch.ts < now - WINDOW:@ or launch.ts < now - WINDOW:@'
+    - 's@ or launch.ts < now - WINDOW:$@:@'
+    - 's@        if end is None or launch.finished_at > end:@        if end is not None and launch.finished_at > end:@'
+    - 's@; {where}; {body}")@; {where}")@'
+    - 's@^SHOWN_MAX = 4 @SHOWN_MAX = 8 @'
+    - 's@        if entry is not None and entry.notified_at is not None:@        if False:@'
+    - 's@ RUNNING if owner in finishing else NOT_FINISHED@ NOT_FINISHED@'
+    - 's@stall.helper_ledger(main, agents=agents)@stall.helper_ledger(main)@'
+    - 's@^    oldest = (now - WINDOW - timedelta(days=1))@    oldest = (now + timedelta(days=2))@'
+    мутация_случай:
+    - 'finish раньше конца хода прежней — не в списке (итог прочтён)'
+    - 'возобновлённый текущей после finish — не «итог потерян»'
+    - 'вложенный запуск — не отдельной строкой'
+    - 'поручение текущей сессии — не в списке'
+    - 'старше суток — не в списке'
+    - 'launch без finish прежней сессии — в списке'
+    - 'у незаконченного — путь транскрипта помощника'
+    - 'строк поручений 4 — с заголовком пять строк отчёта о старте'
+    - 'итог дошёл до смены уведомлением — не в списке'
+    - 'прежняя смена дорабатывает — «ведёт прежняя смена», не «перезапусти»'
+    - 'транскрипт ненужного помощника не открывается'
+    - 'launch без finish прежней сессии — в списке'
+  scripts/test_session_state_delegations.sh:
+    механизм: scripts/hooks/session_state.sh
+    доказательство: bash scripts/test_session_state_delegations.sh
+    подмена: SESSION_STATE_SH
+    мутация:
+    - 's@agent_processes.py" finishing-tmux 2>/dev/null); do@agent_processes.py" finishing-agents 2>/dev/null); do@'
+    - 's@--помощников "$old_tmux"@--помощников "нет"@'
+    - 's@^hook_session=$(hook_field session_id)$@hook_session=@'
+    - 's@  --сессия "${hook_session:-${CLAUDE_CODE_SESSION_ID:-}}" --журнал-вызовов "$log_dir/вызовы-агентов.jsonl"@  --сессия "$hook_session" --журнал-вызовов "$log_dir/нет.jsonl"@'
+    - 's@^    echo "⚠ поручения прежних смен: список не успел собраться.*$@    :@'
+    мутация_случай:
+    - 'флаг «дорабатывает» — строка о прежней смене с tmux и числом помощников'
+    - 'флаг «дорабатывает» — строка о прежней смене с tmux и числом помощников'
+    - 'сессия из нагрузки хука: своё поручение не в списке прежних'
+    - 'незаконченные поручения прежней — список с ⚠'
+    - 'срок вышел — сказано «список не успел собраться», а не молчание'
   scripts/hooks/test_guard_bash_restart_helpers.py:
     # guard_bash.py: правило «перезапуск при помощниках» (hr.block-restart-with-active-helpers).
     механизм: scripts/hooks/guard_bash.py
@@ -7159,7 +7299,7 @@
     мутация_случай:
     - 'nightly-gates: summary карточки nightly-gates:red несёт перезапуск сторожа'
   scripts/test_watchers_wave2.sh#senders:
-    # owner-senders.yaml: восемь записей волны 1 — card, долг не выше debt_max.
+    # owner-senders.yaml: девять записей волны 1 — card, долг не выше debt_max.
     механизм: harness/config/owner-senders.yaml
     доказательство: bash scripts/test_watchers_wave2.sh --сторож senders
     подмена: HARNESS_OWNER_SENDERS
@@ -7172,15 +7312,17 @@
     - 's@{kind: card, key: "memory-commit:blocked", why:@{kind: debt, key: "memory-commit:blocked", card: hr.watchers-report-must-create-model-task, why:@'
     - 's@{kind: card, key: "server-hygiene:violations", why:@{kind: debt, key: "server-hygiene:violations", card: hr.watchers-report-must-create-model-task, why:@'
     - 's@{kind: card, key: "server-hygiene:check-broken", why:@{kind: debt, key: "server-hygiene:check-broken", card: hr.watchers-report-must-create-model-task, why:@'
+    - 's@{kind: card, key: "server-hygiene:transcript-secrets", why:@{kind: debt, key: "server-hygiene:transcript-secrets", card: hr.watchers-report-must-create-model-task, why:@'
     мутация_случай:
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
-    - 'owner-senders: ключи пяти сторожей — восемь записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
 
   scripts/test_tmux_isolation.sh:
     механизм: scripts/test_watchers_wave3.sh
@@ -9274,13 +9416,13 @@
     мутация:
     - 's@^        || { fail "снимок_индекса"; подвести; }@        || true@'
     - 's#^    GIT_DIR="$SNAP_GIT_DIR" GIT_INDEX_FILE="$SNAP_INDEX" "$@"$#    GIT_INDEX_FILE="$SNAP_INDEX" "$@"#'
-    - 's@^гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
+    - 's@^        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить@        гейт "прополка_карты" python3 "$PWD/scripts/weed-the-map.py" --проверить@'
     - 's@^гейт "импорты" на_снимке python3 "$SNAP_DIR/scripts/check-imports.py"@гейт "импорты" python3 "$SNAP_DIR/scripts/check-imports.py"@'
     - 's@^    гейт "ожидания_владельца" python3 .*@    true@'
     мутация_случай:
     - 'снимок не снят целиком — GATE FAIL: снимок_индекса'
     - 'писатель и строка долга в индексе — GATE FAIL: писатели_журналов'
-    - 'длинный summary в неиндексированной dev-map.yaml, commit -o — проходит'
+    - 'чистая карта в индексе, длинный summary только на диске — проходит'
     - 'битый импорт в индексе, на диске чисто — GATE FAIL: импорты'
     - 'ожидание без основания в индексе, на диске чисто — GATE FAIL: ожидания_владельца'
   scripts/hooks/test_guard_bash.py#protected-paths:
@@ -12182,7 +12324,7 @@
     подмена: из-копии
     мутация:
     - 's/^            if ключи_секрет:$/            if True:/'
-    - 's/файлы = {ф: True for ф in sorted(каталог.rglob("\*")) if ф.is_file()}/файлы = {ф: False for ф in sorted(каталог.rglob("*")) if ф.is_file()}/'
+    - 's/^    файлы = {ф: True for ф in sorted(каталог.rglob("\*"))$/    файлы = {ф: False for ф in sorted(каталог.rglob("*"))/'
     - 's/файлы.setdefault(путь, False)/файлы.setdefault(путь, True)/'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ 05.11: имя поля учётки в копии кода — не находка'
@@ -16536,7 +16678,8 @@
     доказательство: python3 scripts/test_events_lib.py
     подмена: из-копии
     мутация:
-    - 's@^    time_field: когда$@    time_field: ts@'
+    # Поле «когда» есть и у других журналов: правится запись docker, повторный ключ YAML — последний.
+    - 's@^    event_from: docker\.sweep$@&\n    time_field: ts@'
     - 's@^    time_field: доставлено$@    time_field: ts@'
     мутация_случай:
     - 'Мд3: поле времени уборка-docker не «когда» — «образец log/уборка-docker.jsonl: время»'
@@ -16836,10 +16979,10 @@
     доказательство: python3 scripts/test_secret_in_logs_env_sources.py
     подмена: из-копии
     мутация:
-    - 's@((СЕКРЕТНОЕ_ИМЯ.search(ключ) and len(значение) >= МИН_ДЛИНА)@ключ.strip() in ("POSTGRES_PASSWORD", "TELEGRAM_TOKEN", "BOT_TOKEN", "SECRET_KEY") and len(значение) >= МИН_ДЛИНА and ((True)@'
+    - 's@по_имени = имя_секретно and len(значение) >= МИН_ДЛИНА@по_имени = имя in ("POSTGRES_PASSWORD", "TELEGRAM_TOKEN", "BOT_TOKEN", "SECRET_KEY")@;s@if not (по_имени or формы.это_секрет(значение)):@if not по_имени:@'
     - 's@файлы.append((compose.parent / путь).resolve())@pass@'
-    - 's@or формы.это_секрет(значение)):@or False):@'
-    - 's@return найдено, len(файлы), слепые@return найдено, len(файлы), []@'
+    - 's@if not (по_имени or формы.это_секрет(значение)):@if not по_имени:@'
+    - 's@return найдено, файлы, слепые, @return найдено, файлы, [], @'
     - 's@if строка.startswith("#"):@if False:@'
     мутация_случай:
     - 'БОЛЬНОЙ: ключ STRIPE_API_KEY (не из четырёх) в журнале — находка'
@@ -19100,9 +19243,11 @@
     мутация:
     - 's@^        FLAG_FOR_SESSION="$old_sid" rotation_flag_put_extra дорабатывает "$JUDGE_HELPERS" 0 \\$@        FLAG_FOR_SESSION="$old_sid" rotation_flag_put_extra идёт "$JUDGE_HELPERS" 0 \\@'
     - 's@^        old_name="$TMUX_SESSION-old-$(date +%s)"$@        old_name="$TMUX_SESSION-prev-$(date +%s)"@'
+    - 's@^            idle=$(handover_idle)$@            idle=$(простой_панели)@'
     мутация_случай:
     - 'флаг ротации: этап «дорабатывает»'
     - 'старая сессия переименована в <панель>-old-<epoch>'
+    - 'преемник поднят по концу хода, а не по сроку передачи'
   # Переход при лимите аккаунта без хода модели (спека §4.2, §9: С-1, С-6, С-9, С-10).
   scripts/test_limit_switch_e2e.sh:
     механизм: harness/demons/session-warden.sh

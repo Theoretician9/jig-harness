@@ -182,9 +182,10 @@ KARTA
         echo "  ок    список говорит владельцу, ЧТО открыть и что увидеть"
     else echo "  ПЛОХО список собран без шагов для владельца"; ok=0; fi
 
-    # Второй прогон тем же составом: повтора быть не должно.
+    # Второй прогон тем же составом: повтора быть не должно. Прогоны боевые:
+    # сухой состава не запоминает.
     : > "$OTPRAVLENO"
-    stend_progon
+    stend_progon_boevoj
     if [ ! -s "$OTPRAVLENO" ]; then
         echo "  ок    тот же состав очереди второй раз не шлётся"
     else echo "  ПЛОХО повтор: «$(cat "$OTPRAVLENO")»"; ok=0; fi
@@ -193,7 +194,7 @@ KARTA
     # длине очереди этого не замечала, и новая задача входила молча.
     sed -i 's/t.вторая-владельцу/t.третья-владельцу/' "$stend/dev-map.yaml"
     : > "$OTPRAVLENO"
-    stend_progon
+    stend_progon_boevoj
     if grep -q "владельцу=2" "$OTPRAVLENO"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: подмена задачи при том же числе замечена"
     else echo "  ПЛОХО смена состава очереди прошла молча"; ok=0; fi
@@ -202,10 +203,10 @@ KARTA
     # молчание навсегда при живой очереди.
     sed -i 's/t.третья-владельцу/t.четвёртая-владельцу/' "$stend/dev-map.yaml"
     : > "$OTPRAVLENO"
-    stend_progon 1
-    metka_posle_otkaza=$(cat "$T/лог/priyomka.последняя-очередь-владельцу" 2>/dev/null || echo "нет")
+    KANAL_OTKAZ=1 stend_progon_boevoj
+    metka_posle_otkaza=$(cat "$T/лог-боевой/priyomka.последняя-очередь-владельцу" 2>/dev/null || echo "нет")
     : > "$OTPRAVLENO"
-    stend_progon
+    stend_progon_boevoj
     if grep -q "владельцу=2" "$OTPRAVLENO"; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: после отказа канала весть повторяется"
     else echo "  ПЛОХО отказ канала запомнился как сказанное: метка «$metka_posle_otkaza»"; ok=0; fi
@@ -301,30 +302,29 @@ fi
 # быть неотличим от демона, которого не запускали.
 say "старт"
 
-# Карту пишут ПЯТЬ сторон: живой агент, devmap-selfheal, проверщик, строитель
-# и панель. Лок общий на карту, а не на демона: два писателя наперегонки
-# затирают правки друг друга целиком (находка C4 ревью кода 11.09.2026).
-LOK="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/dev-map.lock"
-mkdir -p "$(dirname "$LOK")"
-exec 9>"$LOK"
-# Дескриптор 9 закрывается у КАЖДОГО потомка: иначе агент (он живёт до 15
-# минут) наследует его и держит лок после нашего выхода — следующий прогон
-# видит «карту правит кто-то другой» и уходит ни с чем. Улика 12.09.2026:
-# цикл отработал шестнадцать кругов подряд за одну секунду, все впустую.
-# Это те же грабли, что [[lock-leaked-into-a-child]].
+# Лока два. Свой (fd 9) — от второго такого же прогона. Общий лок карты берётся
+# только на запись: исходы под ним пишет сам судья, перенос в архив — раздел ниже.
+# Держать его весь прогон нельзя: проверки идут десятки минут, и всё это время
+# карту не мог бы поправить никто (23.12.2026 — 47 минут).
+LOCKS="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}"
+LOK="$LOCKS/dev-map.lock"
+mkdir -p "$LOCKS"
+exec 9>"$LOCKS/acceptance-watch.lock"
 mkdir -p "$LOG_DIR" "$HEARTBEAT_DIR" "$OTCHET_DIR"
 if ! flock -n 9; then
     # Честный отказ — демон жив и сказал почему, поэтому метка ставится:
     # иначе сторож метки поднимет тревогу «демон умер» на живого.
-    say "карту сейчас правит кто-то другой (лок $LOK) — выхожу, повторю по расписанию"
+    say "прошлый прогон приёмки ещё идёт — выхожу, повторю по расписанию"
     date -Is > "$HEARTBEAT_DIR/acceptance-watch"
     exit 0
 fi
 
 # Зелёное гасит задачу модели. Писателя может не быть (раскладка неполна) —
-# сторож от этого не падает. Лок карты здесь занят нами же, поэтому писатель
-# законно откладывает намерение, а донос делает sentinel.
-alert_task() {  # $@ = доводы писателя: --resolve <ключ>
+# сторож от этого не падает. Лок карты занят другим — писатель законно
+# откладывает намерение, а донос делает sentinel.
+# Сухой прогон тревог не заводит и не гасит: карточка — это запись в карту.
+alert_task() {  # $@ = доводы писателя: --key … --title … --text … | --resolve <ключ>
+    [ -n "$REZHIM" ] || return 0
     [ -f "$PROJECT_DIR/scripts/alert-task.py" ] || return 0
     python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" </dev/null >/dev/null 2>&1 || true
 }
@@ -335,6 +335,21 @@ REZHIM="--применить"
 NACHALO_PROGONA=$(date +%s)
 VYVOD=$(cd "$PROJECT_DIR" && python3 scripts/acceptance.py $REZHIM 2>&1)
 SUDYA_RC=$?
+printf '%s\n' "$VYVOD" | grep '^пропущено: ' | while IFS= read -r stroka; do say "$stroka"; done
+# 75 — проверки прошли, а лок карты за отведённое время не освободился. Демон жив
+# и сказал почему, поэтому метка ставится, а «упала» владельцу не идёт.
+if [ "$SUDYA_RC" -eq 75 ]; then
+    say "лок карты занят другим писателем ($LOK) — исходы не записаны, повторю по расписанию"
+    date -Is > "$HEARTBEAT_DIR/acceptance-watch"
+    exit 0
+fi
+# Записанное судья называет сам: вердикт — ещё не запись. Нет этой строки в
+# боевом прогоне — исходы до карты не дошли, какой бы код он ни вернул.
+ZAPISANO=$(printf '%s\n' "$VYVOD" | sed -n 's/^записано в карту: принято \([0-9]*\),.*/\1/p' | tail -1)
+if [ -n "$REZHIM" ] && [ -z "$ZAPISANO" ] && [ "$SUDYA_RC" -le 1 ]; then
+    say "судья не назвал записанное в карту (код $SUDYA_RC)"
+    SUDYA_RC=3
+fi
 # Код 1 у судьи — это «есть провалы», работа состоялась. Всё, что больше, —
 # сам судья упал: битая карта, нет yaml, любая беда. Тогда метку присмотра
 # писать НЕЛЬЗЯ: сломанный механизм со свежей меткой неотличим от здорового и
@@ -342,12 +357,14 @@ SUDYA_RC=$?
 if [ "$SUDYA_RC" -gt 1 ]; then
     say "ОТКАЗ: приёмка упала (код $SUDYA_RC) — метку не ставлю, зову владельца"
     printf '%s\n' "$VYVOD" | tail -5
+    [ -n "$REZHIM" ] || exit "$SUDYA_RC"   # весть об аварии заводит карточку
     bash "$PROJECT_DIR/scripts/tg_send.sh" \
         "Приёмка задач упала и не отработала. Метка присмотра не обновлена — сторож это увидит." \
         --task acceptance-watch:crash >/dev/null 2>&1 || true
     exit "$SUDYA_RC"
 fi
 ITOG=$(printf '%s\n' "$VYVOD" | chisla)
+[ -z "$ZAPISANO" ] || ITOG=$(printf '%s' "$ITOG" | sed "s/принято=[0-9]*/принято=$ZAPISANO/")
 
 OTCHET="$OTCHET_DIR/$(date +%Y-%m-%d).md"
 {
@@ -364,10 +381,18 @@ OTCHET="$OTCHET_DIR/$(date +%Y-%m-%d).md"
 # не может по логике чистить?» — может и должен: чистка это второй шаг того же
 # действия, а не чужая работа. Карта и архив пишутся вместе (И-1).
 UBRANO=0
+REZHIM_ARHIVA="$REZHIM"
 KARTA_GATE() {
     bash "$PROJECT_DIR/scripts/pre-commit-gate.sh" --devmap-only "$PROJECT_DIR/dev-map.yaml" 2>&1
 }
 if [ "$REZHIM" = "--применить" ]; then
+    exec 7>"$LOK"
+    if ! flock -w "${HARNESS_MAP_LOCK_WAIT:-1200}" 7; then
+        say "лок карты занят другим писателем ($LOK) — перенос в архив сделает следующий прогон"
+        REZHIM_ARHIVA=""
+    fi
+fi
+if [ "$REZHIM_ARHIVA" = "--применить" ]; then
     # Копии карты и архива и вердикт валидатора берутся ДО переноса: после него
     # «карта красная» без этого не отличить от «перенос сломал здоровую карту»
     # (20.11.2026, копия сети: вывод валидатора ушёл в /dev/null, карта и
@@ -399,6 +424,7 @@ $KARTA_HVOST"
                 TEKST="Карта красная до переноса (проверка не проходила и до приёмки), перенос не откатывался. Работа остановлена — нужен разбор. Ошибки проверки:
 $KARTA_HVOST"
             fi
+            exec 7>&-   # карточку аварии писатель заводит под тем же локом
             bash "$PROJECT_DIR/scripts/tg_send.sh" "$TEKST" \
                 --task acceptance-watch:crash >/dev/null 2>&1 || true
             rm -rf "$KOPII"
@@ -407,6 +433,7 @@ $KARTA_HVOST"
     fi
     rm -rf "$KOPII"
 fi
+exec 7>&-
 
 say "$ITOG убрано-в-архив=$UBRANO · отчёт: $OTCHET"
 
@@ -434,18 +461,33 @@ DVIZHENIE=0
 # (находка G-03 ревью 27.09.2026). Состав берётся из строк отчёта судьи.
 SOSTAV=$(printf '%s\n' "$VYVOD" | awk '/^  ждёт-владельца/{print $2}' \
          | sort | sha1sum | cut -c1-12)
+# Сухой прогон состав не запоминает: списка он не шлёт, и боевой счёл бы очередь
+# старой и тоже не послал бы.
+remember_queue() {
+    [ -z "$REZHIM" ] || printf '%s' "$SOSTAV" > "$SLED"
+}
 OCHERED_NOVA=0
 { [ "$VLADELCU" != "0" ] && [ "$SOSTAV" != "$BYLO" ]; } && OCHERED_NOVA=1
 
+# Выше потолка очередь — работа строителя проверок, и владельцу не уходит ничего:
+# ни числа, ни списка (23.12.2026: «владельцу 880» при потолке 5 и файл вдогонку).
+POTOLOK="${OWNER_QUEUE_MAX:-5}"
+if [ "$VLADELCU" -gt "$POTOLOK" ]; then
+    say "очередь владельца: $VLADELCU выше потолка $POTOLOK — владельцу не пишу, карточка строителю проверок"
+    alert_task --key acceptance-watch:owner-queue \
+        --title "Очередь личной проверки владельца выше потолка — построить машинные проверки" \
+        --text "Ждут владельца: $VLADELCU, потолок $POTOLOK. Список: docs/приёмка/очередь-владельца.md. Дать поле «проверка» всему, что доказывает машина."
+    DVIZHENIE=0
+    OCHERED_NOVA=0
+else
+    alert_task --resolve acceptance-watch:owner-queue
+fi
+
 if [ "$DVIZHENIE" = 1 ] || [ "$OCHERED_NOVA" = 1 ]; then
-    POTOLOK="${OWNER_QUEUE_MAX:-5}"
     # Сигнал обязан называть РАБОТУ, а не задавать владельцу вопрос: «нечем» —
     # это порция строителю проверок, и решать тут нечего
     # ([[early-signal-must-name-the-work]]).
     HVOST="Твоя очередь: $VLADELCU (доказать может только человек)."
-    if [ "$VLADELCU" -gt "$POTOLOK" ]; then
-        HVOST="$HVOST Это выше потолка $POTOLOK — сокращает её строитель проверок, не ты."
-    fi
     [ "$NECHEM" != "0" ] && HVOST="$HVOST Без способа проверки: $NECHEM — работа строителя."
     # «Врёт» — команда прошла, а обещанного в выводе нет: механизм здоров,
     # неверно обещание. Владельцу тут решать нечего, это порция строителю.
@@ -459,9 +501,9 @@ if [ "$DVIZHENIE" = 1 ] || [ "$OCHERED_NOVA" = 1 ]; then
     SEND_RC=0
     channel_send harness/demons/acceptance-watch.sh "Приёмка: $ITOG. $HVOST Отчёт в docs/приёмка/." || SEND_RC=$?
     case "$SEND_RC" in
-        0) printf '%s' "$SOSTAV" > "$SLED" ;;
+        0) remember_queue ;;
         "$CHANNEL_RULES_REFUSED")
-           printf '%s' "$SOSTAV" > "$SLED"
+           remember_queue
            say "ОТКАЗ правил канала: текст не годится, состав запомнен, отказ записан событием" ;;
         *) say "ОТКАЗ канала: состав очереди не запоминаю, скажу в следующий прогон" ;;
     esac
@@ -497,7 +539,7 @@ date -Is > "$HEARTBEAT_DIR/acceptance-watch"
 # приёмку от отчёта и метки жизни. Недоделанное не теряется: задача, чьи мутации не прошли, остаётся с долгом и
 # берётся следующей ночью.
 [ "$REZHIM" = "--применить" ] || exit 0
-exec 9>&-   # карта освобождена: мутации её не правят, а лок держать часами нельзя
+exec 9>&-   # у мутаций свой лок: следующая приёмка не ждёт их часами
 MUT_LOK="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/acceptance-mutations.lock"
 exec 8>"$MUT_LOK"
 if ! flock -n 8; then

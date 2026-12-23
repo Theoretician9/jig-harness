@@ -89,13 +89,14 @@ say() { printf '%s\n' "\$*" >> "$T/say.txt"; }
 jlog() { printf '%s\n' "\$*" >> "$T/jlog.txt"; }
 tg_send() { printf '%s\n' "\$*" >> "$T/kanal.txt"; }
 limit_until_text() { echo "лимит"; }
+subscription_holds() { return 1; }  # подписка смену не держит: судится сам пинок
 сохранить_снимок() { echo "$T/снимок"; }
 helpers_present() { [ "\${JUDGE_HELPERS:-0}" != 0 ]; }
 pane_cmd() { tmux display-message -p -t "\$TMUX_SESSION" '#{pane_current_command}'; }
 pane_kick_service() { tmux send-keys -t "\$TMUX_SESSION" -l -- "\$1"; }
 PROJECT_DIR="$T/project" LOG_DIR="$T/log" TMUX_SESSION="proba-stend-kick"
 WORK_PAUSED=0 JUDGE_WORK_MIN=45 SILENCE_MAX_MIN=30 JUDGE_HELPERS=0 LIMIT_ACTIVE=0
-SESSION_ID=proba WARDEN_RC=0 TRANSCRIPT="$T/net.jsonl"
+SESSION_ID=proba WARDEN_RC=0 TRAIN_KICKED=0 TRANSCRIPT="$T/net.jsonl"
 source "$T/agent_prompt.sh"
 source "$T/section6.sh"
 RUN

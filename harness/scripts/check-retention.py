@@ -203,10 +203,20 @@ def проверить_создателей(создатели: list) -> list[st
     не найден в дереве. Пустой раздел — тоже красный: судить нечего."""
     if not создатели:
         return ["раздел «создатели» пуст или его нет — маски уборщикам взять неоткуда"]
-    красные = []
+    # Здесь, а не вверху файла: читатель масок (--маски) идёт и в стенде без библиотек.
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+    import retention_rules
+    красные = [f"{имя}: имя повторено в другой записи" for имя in sorted(retention_rules.repeated_names(создатели))]
     for с in создатели:
+        if not isinstance(с, dict):
+            красные.append(f"запись «{с}» — не словарь")
+            continue
         имя = с.get("имя", "?")
         красные += [f"{имя}: нет поля «{п}»" for п in ПОЛЯ_СОЗДАТЕЛЯ if not str(с.get(п) or "").strip()]
+        # По этим записям УДАЛЯЮТ: судит тот же код, что и у самих уборщиков.
+        сеть = с.get("вид") == "сеть" or с.get("уборщик") == retention_rules.NETWORK_CLEANER
+        if сеть or с.get("вид") == "стенд" or с.get("уборщик") == retention_rules.VAR_TMP_CLEANER:
+            красные += [f"{имя}: {б}" for б in retention_rules.row_problems(с, network=сеть)]
         for поле in ("создатель", "уборщик"):
             путь = путь_в_дереве(str(с.get(поле) or ""))
             if путь and not os.path.exists(os.path.join(КОРЕНЬ, путь)):
@@ -216,7 +226,7 @@ def проверить_создателей(создатели: list) -> list[st
 
 def маски_уборщика(создатели: list, кто: str) -> list[str]:
     return [f"{с['где']}\t{с['маска']}\t{с.get('потолок_мб', '')}"
-            for с in создатели if с.get("уборщик") == кто]
+            for с in создатели if isinstance(с, dict) and с.get("уборщик") == кто]
 
 
 def довод(ключ: str) -> str | None:

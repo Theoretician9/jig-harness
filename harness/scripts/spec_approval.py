@@ -596,7 +596,8 @@ def карточка_задачи(id_задачи: str, корень=None) -> di
     import yaml
     корень = корень or КОРЕНЬ
     try:
-        данные = yaml.safe_load((Path(корень) / "dev-map.yaml").read_text(encoding="utf-8"))
+        данные = yaml.load((Path(корень) / "dev-map.yaml").read_text(encoding="utf-8"),
+                           Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (OSError, ValueError):
         return None
 
@@ -679,7 +680,8 @@ def стандарты_по_карте(корень=None) -> int:
     """Прогон правила по всем спекам карты: 0 — у новых разработок раздел есть."""
     import yaml
     корень = корень or КОРЕНЬ
-    данные = yaml.safe_load((Path(корень) / "dev-map.yaml").read_text(encoding="utf-8")) or {}
+    данные = yaml.load((Path(корень) / "dev-map.yaml").read_text(encoding="utf-8"),
+                       Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
 
     def обход(узел):
         if isinstance(узел, dict):

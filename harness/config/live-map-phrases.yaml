@@ -102,6 +102,7 @@
   rotation_flag_cleared: пометка смены снята
   rotation_flag_foreign: чужая пометка смены
   rotation_stop_message: смене отправлен стоп
+  rotation_stop_repeat: повторный стоп смене не отправлен
   rotation_queued: замена смены в очереди
   rotation_check: проверка, пора ли сменяться
   shift_leftover_sweep: убраны хвосты прошлой смены

@@ -55,6 +55,7 @@ import config as конф                                     # noqa: E402
 FLAG_NAME = "rotation-waits-helpers.json"
 REQUEST_NAME = "rotation-request.json"
 STALE_DEFAULT_MIN = 30
+FINISHING_MAX_DEFAULT_MIN = 360
 FINISHING = "дорабатывает"
 # Поля, которые переходят из прежнего флага, если их не задали: сторож меняет
 # этап и счётчики, а «когда началось», «кто преемник» помнит файл.
@@ -91,6 +92,11 @@ def _setting(key: str) -> str:
 def stale_min() -> int:
     value = _setting("ROTATE_FLAG_STALE_MIN")
     return int(value) if value.strip().isdigit() else STALE_DEFAULT_MIN
+
+
+def finishing_max_min() -> int:
+    value = _setting("ROTATE_FINISHING_MAX_MIN")
+    return int(value) if value.strip().isdigit() else FINISHING_MAX_DEFAULT_MIN
 
 
 def successor_enabled() -> bool:

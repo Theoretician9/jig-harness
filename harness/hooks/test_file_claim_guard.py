@@ -39,6 +39,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -846,6 +847,51 @@ def judge_lock_who_writes(tmp: Path) -> None:
     check("who-writes --count считает путь без заявки", "1", stand.who("--count")[1].strip())
 
 
+def judge_tree_of_live_helper(tmp: Path) -> None:
+    print("── дерево живого помощника: преемник видит, что оно занято (22.12, три столкновения) ──")
+    holder, other = "a" + "3" * 16, "a" + "4" * 16
+    st = Stand(tmp / "tree")
+    tree = st.pkg / ".claude" / "worktrees" / f"agent-{holder}"
+    tree.mkdir(parents=True)
+    folder = st.base / "projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(st.pkg))
+    sub = folder / "prev-sess" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / f"agent-{holder}.meta.json").write_text(json.dumps(
+        {"toolUseId": "toolu_h", "description": "дело-прежней", "worktreePath": str(tree)}), encoding="utf-8")
+    (sub / f"agent-{holder}.jsonl").write_text("{}\n", encoding="utf-8")
+    main_body = folder / "prev-sess.jsonl"
+    stamp = lambda ago: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=ago)).isoformat()
+    main_body.write_text(json.dumps({"type": "user", "timestamp": stamp(30), "toolUseResult": {
+        "status": "async_launched", "agentId": holder}}) + "\n", encoding="utf-8")
+    install = st.base / "install.conf"
+    install.write_text(f'PROJECT_DIR="{st.pkg}"\nLOG_DIR="{st.logs}"\n', encoding="utf-8")
+    env = {**st.env(), "HARNESS_INSTALL_CONF": str(install), "CLAUDE_PROJECTS_DIR": str(st.base / "projects")}
+    st.env = lambda: env
+
+    def bash(command: str, agent: str = "", cwd: Path | None = None) -> tuple[int, str]:
+        return st.hook({"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "cur-sess",
+                        "cwd": str(cwd or st.pkg), **({"agent_id": agent} if agent else {})})
+
+    commit = f"cd {tree} && bash scripts/git-commit-locked.sh -F /tmp/m -- a.py"
+    code, text = bash(commit)
+    check("смена коммитит в дереве живого помощника — предупреждение, код 0", (0, True, True),
+          (code, holder in text, "дело-прежней" in text))
+    check("предупреждение называет смену держателя", True, "prev-ses" in text)
+    check("чужой помощник пишет там же — предупреждение", True, holder in bash(commit, other)[1])
+    check("git add из cwd чужого дерева — предупреждение", True, holder in bash("git add a.py", other, tree)[1])
+    code, text = st.hook({"tool_name": "Edit", "tool_input": {"file_path": str(tree / "a.py")},
+                          "session_id": "cur-sess", "cwd": str(st.pkg)})
+    check("Edit смены в чужом дереве — предупреждение", (0, True), (code, holder in text))
+    check("хозяин дерева в своём — молча", "", bash(commit, holder)[1])
+    check("чтение чужого дерева — молча", "", bash(f"git -C {tree} log --oneline -3 && cat {tree}/a.py")[1])
+    check("своё дерево без помощника — молча", "",
+          bash(f"git -C {st.pkg}/.claude/worktrees/agent-{other} add a.py")[1])
+    with main_body.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "queue-operation", "timestamp": stamp(0),
+                             "content": f"<task-notification><task-id>{holder}</task-id>"}) + "\n")
+    check("помощник закончил — дерево свободно, молча", "", bash(commit)[1])
+
+
 def main() -> int:
     for name, path in (("механизма", GUARD), ("команды who-writes", WHO)):
         if not path.exists():
@@ -867,7 +913,7 @@ def main() -> int:
                       judge_lock_not_exclusive, judge_lock_worktree_path,
                       judge_lock_never_breaks,
                       judge_lock_no_package, judge_lock_cost, judge_lock_who_writes,
-                      judge_real_intersection):
+                      judge_real_intersection, judge_tree_of_live_helper):
             judge(tmp)
     print(f"SELFTEST: {'зелёный' if not failed else 'КРАСНЫЙ'} ({checked} случаев, неудач {failed})")
     return 1 if failed else 0

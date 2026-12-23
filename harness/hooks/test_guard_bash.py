@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -4283,6 +4284,8 @@ def прогоны_ворот() -> int:
 
 
 if __name__ == "__main__":
+    # SIGTERM питон обрывает без finally: стенды в /tmp и /var/tmp оставались бы лежать.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     # Одна проба 13 отдельно: весь прогон сторожа долог для приёмки одной задачи.
     # Только правило коммита мимо обёртки.
     if sys.argv[1:] == ["--случай", "коммит"]:

@@ -63,6 +63,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_tags  # noqa: E402
+import yaml_fast  # noqa: E402
 
 JOURNAL = "release-train.jsonl"
 TRAIN_SRC = "scripts/release-train.py"
@@ -211,6 +212,42 @@ def labeled_project(project: Path | str, package: Path | str, package_sha: str) 
     return git(project, "rev-parse", "--verify", "-q", f"{label.group(1)}^{{commit}}") if label else ""
 
 
+def queue_merges(results: Path) -> list[dict]:
+    """Отчёты слитых заявок очереди из merge-queue/итоги."""
+    reports = []
+    for path in results.glob("*.json"):
+        try:  # очередь сама убирает итоги: файл может пропасть между glob и чтением
+            report = json.loads(path.read_text(encoding="utf-8"))["отчёт"]
+            if report["итог"] == "слито" and HEX40.match(report["sha_после"]):
+                reports.append(report)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return reports
+
+
+def project_only_tip(results: Path, project: Path | str, package: Path | str, project_sha: str,
+                     package_sha: str) -> str:
+    """Последнее слияние очереди после пары, всё содержимое которого в срезе пакета есть, или project_sha.
+
+    Слияние без файлов пакета метки в пакете не даёт: 23.12 починка только проекта ждала чужого
+    слияния с пакетом, а ход вёз прежний срез. Дальше слияния, чьи файлы пакет получил после
+    package_sha или не получил вовсе, срез не идёт — пара разошлась бы. Прямой коммит master
+    вершиной среза не бывает: ворот очереди он не проходил."""
+    merges = [r for r in queue_merges(results) if r["sha_после"] != project_sha
+              and is_ancestor(project, project_sha, r["sha_после"]) and is_ancestor(project, r["sha_после"], "master")]
+    if not merges:
+        return project_sha
+    later = git(package, "rev-list", f"{package_sha}..HEAD").split()
+    barriers = {labeled_project(project, package, sha) for sha in later} - {""}
+    barriers |= {r["sha_после"] for r in merges if r.get("пакет_файлов") != 0 or r.get("не_перенесено")}
+    barriers = {sha for sha in barriers if not is_ancestor(project, sha, project_sha)}
+    tip = project_sha
+    for sha in (r["sha_после"] for r in merges):
+        if is_ancestor(project, tip, sha) and not any(is_ancestor(project, b, sha) for b in barriers):
+            tip = sha
+    return tip
+
+
 def queue_pair(project: Path | str, package: Path | str) -> tuple[str, str] | None:
     """(коммит проекта метки, HEAD пакета) без замка очереди, или None.
 
@@ -287,7 +324,7 @@ def selection_inputs(project: Path | str, ref: str) -> list[str]:
     """Шаблоны `выбор_входы:` release-train.yaml в ref; пусто — ключа нет или файл не разобран."""
     raw = git(project, "show", f"{ref}:{TRAIN_YAML}")
     try:
-        listed = (yaml.safe_load(raw) or {}).get("выбор_входы") if raw else None
+        listed = (yaml_fast.load(raw) or {}).get("выбор_входы") if raw else None
     except (yaml.YAMLError, AttributeError):
         return []
     return [str(p) for p in listed] if isinstance(listed, list) else []
@@ -334,7 +371,7 @@ def affected(root: Path, past: str, cut: str) -> set[str] | None:
 def quarantine_terms(project: Path | str, ref: str) -> set[tuple[str, str]]:
     """Пары (гейт, срок) карантина ворот в ref; пусто — файла нет или он не разобран."""
     try:
-        listed = yaml.safe_load(git(project, "show", f"{ref}:{QUARANTINE_YAML}"))["карантин"]
+        listed = yaml_fast.load(git(project, "show", f"{ref}:{QUARANTINE_YAML}"))["карантин"]
         return {(str(entry["гейт"]), str(entry["срок"])) for entry in listed}
     except (yaml.YAMLError, KeyError, TypeError):
         return set()
@@ -569,7 +606,7 @@ def quarantine_covers(project: Path, names: list[str]) -> bool:
     spec.loader.exec_module(module)
     entries = module.load_entries(project / "harness/config/gates-quarantine.yaml")
     try:
-        devmap = yaml.safe_load((project / "dev-map.yaml").read_text(encoding="utf-8")) or {}
+        devmap = yaml_fast.load((project / "dev-map.yaml").read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
         return False
     card_ids = module.cards.task_ids(devmap)
@@ -606,7 +643,7 @@ def take_master_row(journal: Path, project: Path, package: Path, train_yaml: Pat
                     judge: str, pair: tuple[str, str]) -> dict | None:
     """Последняя годная строка постоянного прогона для поезда или None. Битые строки и отказы пропускаются."""
     try:
-        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        agree = yaml_fast.load(train_yaml.read_text(encoding="utf-8")) or {}
         hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
@@ -624,7 +661,7 @@ def master_gates_cut(journal: Path, project: Path, package: Path, train_yaml: Pa
     Окно — меньшее из lag и окна моста: строку дальше окна мост не возьмёт, и тень звала бы
     такой срез «неприменим»."""
     try:
-        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        agree = yaml_fast.load(train_yaml.read_text(encoding="utf-8")) or {}
         hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
@@ -642,7 +679,7 @@ def shadow_row(journal: Path, project: Path, package: Path, train_yaml: Path, pa
     Пара сравнивается полными sha: короткий префикс совпал бы с чужой строкой. moment — ISO-время,
     когда мост решал бы (до своих ворот): строка, дописанная позже, мосту не видна."""
     try:
-        agree = yaml.safe_load(train_yaml.read_text(encoding="utf-8")) or {}
+        agree = yaml_fast.load(train_yaml.read_text(encoding="utf-8")) or {}
         hours, window = float(agree["согласие"]["срок_среза_ч"]), int(agree["окно_срезов"])
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
@@ -744,7 +781,7 @@ def add_cpu(journal: Path, cut: str, cpu: float) -> bool:
 def take_typical(journal: Path, train_yaml: Path, pkg_short: str, prev_tag: str, key: str) -> dict | None:
     """Последняя строка с зелёным итогом 6г того же пакета, прошлого выпуска и ключа, не старше среза."""
     try:
-        hours = float(yaml.safe_load(train_yaml.read_text(encoding="utf-8"))["согласие"]["срок_среза_ч"])
+        hours = float(yaml_fast.load(train_yaml.read_text(encoding="utf-8"))["согласие"]["срок_среза_ч"])
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError):
         return None
     if not pkg_short or not prev_tag or not key:

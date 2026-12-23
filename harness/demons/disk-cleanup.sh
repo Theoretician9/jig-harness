@@ -68,6 +68,7 @@ MEM_LOG_DIR="$T/mem-logs"
 MEM_SESSION_DIR="$T/mem-sessions"
 TMP_SWEEP_ENABLED="0"
 DOCKER_SWEEP_ENABLED="0"
+VAR_TMP_SWEEP_ENABLED="0"
 CONF
     cat > "$T/bin/df" <<'DF'
 #!/usr/bin/env bash
@@ -139,9 +140,14 @@ DISK_MAX_PCT="${DISK_MAX_PCT:-85}"
 DISK_TRIGGER_PCT="${DISK_TRIGGER_PCT:-80}"
 # Удаление в /tmp включается только данными: умолчание в коде тоже 0.
 TMP_SWEEP_ENABLED="${TMP_SWEEP_ENABLED:-0}"
-# Удаление в docker (scripts/docker-sweep.py) включается только данными: умолчание в коде тоже 0.
+# Уборка docker и /var/tmp включена и без ключа: копия, чей конфиг старше ключа, иначе не
+# убирала бы ничего. Обе снимают только своё — по списку своих и маскам создателей
+# retention.yaml; нет списка или реестра — не снимается ничего.
 # Тома — отдельный выключатель: том может хранить данные, образ и кэш пересобираются.
-DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-0}"
+DOCKER_SWEEP_ENABLED="${DOCKER_SWEEP_ENABLED:-1}"
+VAR_TMP_SWEEP_ENABLED="${VAR_TMP_SWEEP_ENABLED:-1}"
+# Сети харнеса — отдельный выключатель внутри уборки docker: 0 оставляет образы и контейнеры.
+DOCKER_SWEEP_NETWORKS="${DOCKER_SWEEP_NETWORKS:-1}"
 DOCKER_SWEEP_VOLUMES="${DOCKER_SWEEP_VOLUMES:-0}"
 DOCKER_SWEEP_PROTECT="${DOCKER_SWEEP_PROTECT:-}"
 # Список СВОИХ (регулярка по compose-проекту или имени): пустой — боевой ход отказывает.
@@ -571,6 +577,19 @@ else
     say "10. уборка /tmp выключена (TMP_SWEEP_ENABLED=0)"
 fi
 
+# ── 10а. Уборка /var/tmp ────────────────────────────────────────────────────
+# Только имена, объявленные создателями в retention.yaml (scripts/persistent-tmp-sweep.py).
+# Дверь VAR_TMP_SWEEP_SCRIPT — для стенда проб.
+if [ "$VAR_TMP_SWEEP_ENABLED" = 1 ] || [ "$DRY_RUN" = 1 ]; then
+    VAR_TMP_ARGS=(--ночь)
+    [ "$BY_PRESSURE" = 1 ] && VAR_TMP_ARGS=(--давление)
+    if [ "$DRY_RUN" = 1 ]; then VAR_TMP_ARGS+=(--dry-run); else VAR_TMP_ARGS+=(--разрешено); fi
+    python3 "${VAR_TMP_SWEEP_SCRIPT:-$HERE/../../scripts/persistent-tmp-sweep.py}" "${VAR_TMP_ARGS[@]}" \
+        --реестр "$RETENTION" || say "10а. уборка /var/tmp отказала (код $?)"
+else
+    say "10а. уборка /var/tmp выключена (VAR_TMP_SWEEP_ENABLED=0)"
+fi
+
 # ── 10б. Уборка docker ──────────────────────────────────────────────────────
 # Свой ход со своим журналом (scripts/docker-sweep.py). Дверь DOCKER_SWEEP_SCRIPT — для
 # стенда проб: без неё проба гнала бы боевую уборку по боевому docker. Под выключателем 0
@@ -585,6 +604,7 @@ if [ "$DOCKER_SWEEP_ENABLED" = 1 ] || [ "$DRY_RUN" = 1 ]; then
                      --контейнеры-ч "$DOCKER_STOPPED_KEEP_H"
                      --тома-дней "$DOCKER_VOLUME_KEEP_DAYS" --свои "$DOCKER_SWEEP_OWN"
                      --журнал "$LOG_DIR/уборка-docker.jsonl" --метки "$LOG_DIR/уборка-docker-метки.json")
+        [ "$DOCKER_SWEEP_NETWORKS" = 1 ] && DOCKER_ARGS+=(--реестр "$RETENTION")
         [ -n "$DOCKER_SWEEP_PROTECT" ] && DOCKER_ARGS+=(--защита "$DOCKER_SWEEP_PROTECT")
         [ "$DOCKER_SWEEP_VOLUMES" = 1 ] && DOCKER_ARGS+=(--тома)
         if [ "$DRY_RUN" = 1 ]; then DOCKER_ARGS+=(--dry-run); else DOCKER_ARGS+=(--разрешено); fi

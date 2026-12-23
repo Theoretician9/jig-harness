@@ -25,10 +25,9 @@ import sys
 import time
 from pathlib import Path
 
-import yaml
-
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import cards  # noqa: E402
+import yaml_fast  # noqa: E402
 from config import конфиг, корень_дерева  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
@@ -103,7 +102,7 @@ def родитель_кандидат(текст: str, карта: Path, отк�
     """
     if not карта.exists():
         return "", 0
-    данные = yaml.safe_load(карта.read_text(encoding="utf-8")) or {}
+    данные = yaml_fast.load(карта.read_text(encoding="utf-8")) or {}
     слова = _значимые(текст)
     лучший, счёт, лучший_wip = "", 0, False
     for линия in данные.get("lines") or []:
@@ -224,7 +223,7 @@ def места(карта: Path) -> dict:
     if not карта.exists():
         return {}
     очередь = модуль("work-queue")
-    данные = yaml.safe_load(карта.read_text(encoding="utf-8")) or {}
+    данные = yaml_fast.load(карта.read_text(encoding="utf-8")) or {}
     наст = очередь.настройки()
     внимание = очередь.внимание_владельца(суток=наст.get("внимание_суток", 3))
     порядок = очередь.порядок(данные, настройки=наст, внимание=внимание)
@@ -336,9 +335,9 @@ def _selftest() -> int:
                                 карта2, отказы={"hr.большая"}) == ("", 0))
 
         (инбокс / "400.0.txt").write_text("деталь большой работы", encoding="utf-8")
-        до = yaml.safe_load(карта2.read_text(encoding="utf-8"))
+        до = yaml_fast.load(карта2.read_text(encoding="utf-8"))
         код = прицепить_деталь("400.0", "hr.большая", "деталь большой работы", карта2, т)
-        после = yaml.safe_load(карта2.read_text(encoding="utf-8"))
+        после = yaml_fast.load(карта2.read_text(encoding="utf-8"))
         задач = lambda д: sum(len(л.get("tasks") or []) for л in д["lines"])
         пункты = [з.get("checklist") or [] for л in после["lines"]
                   for з in л["tasks"] if з["id"] == "hr.большая"][0]
@@ -359,7 +358,7 @@ def _selftest() -> int:
             "      - id: hr.последняя\n        status: wip\n        title: Л\n        summary: с\n",
             encoding="utf-8")
         код3 = прицепить_деталь("500.0", "hr.последняя", "деталь в хвосте", карта3, т)
-        после3 = yaml.safe_load(карта3.read_text(encoding="utf-8"))
+        после3 = yaml_fast.load(карта3.read_text(encoding="utf-8"))
         хвост = [з.get("checklist") or [] for л in после3["lines"]
                  for з in л["tasks"] if з["id"] == "hr.последняя"][0]
         проба("БОЛЬНОЙ СЛУЧАЙ: родитель — последняя карточка без чеклиста",
@@ -369,7 +368,7 @@ def _selftest() -> int:
         # YAML необработанным исключением — путь Windows или регулярка.
         код4 = прицепить_деталь("600.0", "hr.первая",
                                 "путь C:\\users\\test и regex \\s+", карта3, т)
-        после4 = yaml.safe_load(карта3.read_text(encoding="utf-8"))
+        после4 = yaml_fast.load(карта3.read_text(encoding="utf-8"))
         первая = [з.get("checklist") or [] for л in после4["lines"]
                   for з in л["tasks"] if з["id"] == "hr.первая"][0]
         проба("БОЛЬНОЙ СЛУЧАЙ: обратный слэш в тексте не роняет разбор",

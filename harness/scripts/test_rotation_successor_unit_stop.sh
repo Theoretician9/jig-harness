@@ -24,8 +24,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
 TREE="$(cd "$HERE/.." && pwd)"   # каталог, где лежит scripts/start-agent.sh: проект или harness/ пакета
 
+# Каталог пакета — из паспорта установки: у копии он свой.
+# shellcheck disable=SC1091
+source "$HERE/lib/config.sh"
 INSTALLER="${HARNESS_INSTALLER:-}"
-for c in "$HERE/../../USTANOVIT.sh" /home/user/starter/STARTER-PACKAGE/USTANOVIT.sh; do
+for c in "$HERE/../../USTANOVIT.sh" "$(konf_katalog_paketa)/USTANOVIT.sh"; do
     [ -n "$INSTALLER" ] || { [ -f "$c" ] && INSTALLER="$c"; }
 done
 [ -f "$INSTALLER" ] || { echo "ПРОБА СЛОМАНА: П7 — установщика USTANOVIT.sh нет"; exit 2; }
@@ -35,6 +38,7 @@ REAL_TMUX="$(command -v tmux)"
 SOCK_NAME="проба-$$"
 unset TMUX TMUX_PANE
 export TMUX_TMPDIR="$STAND/tmux"
+export SHELL=/bin/sh  # tmux без SHELL берёт оболочку из passwd: у служебного пользователя там nologin
 mkdir -p "$STAND/tmux-bin" "$TMUX_TMPDIR" "$STAND/log"
 printf '#!/bin/sh\nexec "%s" -L "%s" "$@"\n' "$REAL_TMUX" "$SOCK_NAME" > "$STAND/tmux-bin/tmux"
 chmod +x "$STAND/tmux-bin/tmux"

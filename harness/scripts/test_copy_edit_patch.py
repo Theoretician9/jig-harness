@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from stand import git as stand_git  # noqa: E402
 
-STAND = Path(tempfile.mkdtemp(prefix="copy-edit-patch-"))
+STAND = Path(tempfile.mkdtemp(prefix="proba-copy-edit-patch-"))
 LOGS = STAND / "logs"
 DOOR_LOG = STAND / "door.log"
 SENT = STAND / "sent"

@@ -433,7 +433,7 @@ class Sweep:
         return journal_row(path, facts, decision, self.now, action, **extra)
 
     def quarantine_classes(self) -> dict:
-        """{хеш12: класс} по строкам «в карантин <хеш12>»: запись без строки не удаляется."""
+        """{хеш12: (класс, прежний путь)} по строкам «в карантин <хеш12>»: запись без строки не удаляется."""
         marker = "в карантин ".encode()
         named = {}
         try:
@@ -446,8 +446,8 @@ class Sweep:
                     except ValueError:
                         continue
                     action = str(row.get("действие", ""))
-                    if action.startswith("в карантин "):
-                        named[action.split()[-1]] = row.get("класс")
+                    if action.startswith("в карантин ") and row.get("путь"):
+                        named[action.split()[-1]] = (row.get("класс"), row["путь"])
         except OSError:
             pass
         return named
@@ -468,16 +468,17 @@ class Sweep:
                     for item in os.listdir(day_fd):
                         if item not in named:
                             report.nameless += 1
-                        elif named[item] in ("отходы", "стенды"):
+                        elif named[item][0] in ("отходы", "стенды"):
                             self._expire(day_fd, f"{self.root}/{QUARANTINE}/{day}/{item}", item,
-                                         report)
+                                         named[item][1], report)
                 finally:
                     os.close(day_fd)
         finally:
             os.close(q_fd)
 
-    def _expire(self, day_fd, path, item, report):
+    def _expire(self, day_fd, path, item, old_path, report):
         facts = self.facts(day_fd, item, path)
+        facts.held |= self.path_held(old_path)
         if facts.vanished or (self.now - facts.newest) / 3600 < self.cfg["сроки_ч"]["карантин"]:
             return
         decision = Decision("карантин", "срок карантина", "удалить")
@@ -564,8 +565,12 @@ class Sweep:
             moved.append((name, rel, facts, decision))
         return moved
 
-    def recheck(self, rel, decision, again):
-        """Причина вернуть запись или None. Держатель мог появиться между судом и rename."""
+    def path_held(self, path) -> bool:
+        return any(place == path or place.startswith(path + "/") for place in self.holders.paths)
+
+    def recheck(self, name, rel, decision, again):
+        """Причина вернуть запись или None. Держатель мог появиться между судом и rename: docker и
+        доводы команд называют прежний путь, а не место в карантине."""
         if isinstance(again, NoRight):
             return "нет права видеть чужие процессы"
         self.holders = again
@@ -575,12 +580,13 @@ class Sweep:
         limit_h = self.cfg["сроки_ч"][f"{decision.klass}_{self.mode}"]
         if (self.now - fresh.newest) / 3600 < limit_h:
             return "посвежела"
+        fresh.held |= self.path_held(f"{self.root}/{name}")
         return first_refusal(fresh, RECHECK)
 
     def finish(self, moved, again, report):
         for name, rel, facts, decision in moved:
             path = f"{self.root}/{name}"
-            reason = self.recheck(rel, decision, again)
+            reason = self.recheck(name, rel, decision, again)
             if reason == GONE:
                 journal_write(self.journal, self.row(path, facts, decision,
                                                      "исчезла после переноса"))

@@ -307,6 +307,8 @@ SAMPLES = [
     ("log", 'deploy-releases.jsonl', {"v": 1, "ts": "2026-11-14T10:20:31+05:00", "src": "scripts/deploy.sh", "event": "deploy.release", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"note": "цель=abc1234 /srv/sample", "тег": "sample"}}, '2026-11-14T05:20:31+00:00'),
     # scripts/docker-sweep.py journal_row: время — «когда», UTC isoformat.
     ("log", 'уборка-docker.jsonl', {"когда": "2026-11-14T05:20:31+00:00", "класс": "образ", "идентификатор": "sha256:sample", "мб": 12.5, "правило": "sample", "действие": "удалено"}, '2026-11-14T05:20:31+00:00'),
+    # scripts/persistent-tmp-sweep.py: строки пишет journal_row из tmp-sweep.py, «когда» с поясом.
+    ("log", 'уборка-var-tmp.jsonl', {"когда": "2026-12-23T03:00:12+0500", "действие": "удалено"}, '2026-12-22T22:00:12+00:00'),
     # Два писателя очереди досыла: панель (server.py, ts — epoch) и tg_send.sh (ts — date -Is).
     ("log", 'панель-недоставленное.jsonl', {"ts": 1794634831.25, "текст": "образец"}, '2026-11-14T05:40:31+00:00'),
     ("log", 'панель-недоставленное.jsonl', {"ts": "2026-11-14T10:20:31+05:00", "текст": "образец"}, '2026-11-14T05:20:31+00:00'),

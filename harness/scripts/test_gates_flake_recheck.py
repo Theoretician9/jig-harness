@@ -46,6 +46,7 @@ LOG_DIR="$1"
 . "$2"
 GATES_RECHECK="$3"
 GATES_JOBS="$4"
+if [ -n "${STAND_HELD:-}" ]; then held() { [ "$1" = "$STAND_HELD" ]; }; GATES_HELD_CHECK=held; fi
 rm -f "$1/был"
 проверка "зелёная" bash -c 'echo x >> "$0/зелёная.runs"; echo всё хорошо' "$1"
 проверка "флейк" bash -c 'echo x >> "$0/флейк.runs"; if [ -f "$0/был" ]; then echo второй раз прошла; else : > "$0/был"; echo упала в общем; exit 1; fi' "$1"
@@ -217,6 +218,45 @@ def judge_parallel_solo() -> None:
              order == ["соло1", "соло2", "соло3"] and "СЧЁТ 0 3 0" in out, f"порядок {order}\n{out[-600:]}")
 
 
+QUARANTINE_ROW = """карантин:
+  - гейт: "{gate}"
+    карточка: hr.stand
+    заведено: "{made}"
+    срок: "{due}"
+"""
+
+
+def judge_quarantine_held() -> None:
+    """Функция gates.sh «под действующим карантином?» на своём карантине и своей карте; судья — настоящий.
+    Поломки: просроченная запись или запись без карточки снимает соло; действующая не снимает."""
+    gates = Path(GATES_SH).read_text(encoding="utf-8")
+    body = re.search(r"^gates_quarantine_held\(\) \{.*?^\}", gates, re.M | re.S)
+    today, gate = datetime.now().date(), "флейки ворот"
+    stands = {
+        "действует": (gate, 2, "hr.stand", True), "просрочен": (gate, -1, "hr.stand", False),
+        "карточки нет в карте": (gate, 2, "hr.other", False),
+        "запись о другой проверке": ("карта", 2, "hr.stand", False)}
+    for label, (row_gate, days, card, held) in stands.items():
+        with tempfile.TemporaryDirectory(prefix="gates-held-") as tmp:
+            root = Path(tmp)
+            (root / "harness/config").mkdir(parents=True)
+            (root / "scripts").symlink_to(ROOT / "scripts")
+            (root / "harness/config/gates-quarantine.yaml").write_text(QUARANTINE_ROW.format(
+                gate=row_gate, made=today - timedelta(days=3), due=today + timedelta(days=days)), encoding="utf-8")
+            (root / "dev-map.yaml").write_text(
+                f"lines:\n  - id: core\n    tasks:\n      - id: {card}\n        status: wip\n", encoding="utf-8")
+            done = subprocess.run(
+                ["bash", "-c", f'{body.group(0) if body else ""}\ngates_quarantine_held "$1"', "held", gate],
+                capture_output=True, text=True, timeout=120, env={**os.environ, "ROOT": tmp})
+            case(f"gates.sh, карантин «{label}»: {'без соло' if held else 'соло идёт'}",
+                 body is not None and (done.returncode == 0) == held,
+                 f"код {done.returncode}: {(done.stdout + done.stderr)[-300:]}")
+    hackathon_end = gates.find('exit "$HK_RC"')
+    case("gates.sh: о карантине спрашивают ворота с судом карантина, а не быстрые",
+         gates.find("\nGATES_HELD_CHECK=gates_quarantine_held\n") > hackathon_end > 0,
+         "строки нет или она до конца ветки --хакатон")
+
+
 def main() -> int:
     judge_pass("последовательно", "1")
     judge_pass("пул 3", "3")
@@ -260,6 +300,17 @@ def main() -> int:
              (runs(log_dir, "красная"), runs(log_dir, "флейк"), "СЧЁТ 1 1 1" in out) == (1, 2, True),
              f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
 
+    # Простой поезда 23.12: красная под действующим карантином выпуск не держит, а её соло шло 8 мин.
+    # Поломка: GATES_HELD_CHECK не спрашивается (красная гонится дважды); снимает соло всем (флейк красный).
+    with tempfile.TemporaryDirectory(prefix="gates-flake-held-") as tmp:
+        log_dir = Path(tmp)
+        out = run_stand(log_dir, STAND_HELD="красная")
+        case("красная под карантином — без соло и названа «ПЛОХО», новая красная — с соло",
+             (runs(log_dir, "красная"), runs(log_dir, "флейк"), "СЧЁТ 1 1 1" in out,
+              "ПЛОХО · красная (код 3)" in out) == (1, 2, True, True),
+             f"запусков красной {runs(log_dir, 'красная')}, флейка {runs(log_dir, 'флейк')}\n{out[-600:]}")
+
+    judge_quarantine_held()
     judge_load_wait()
     judge_parallel_solo()
 

@@ -58,7 +58,6 @@
   scripts/test_door_checks.sh: 7
   scripts/test_gates_snapshot.sh: 8
   scripts/test_gates_unrun.sh: 3
-  scripts/test_git_commit_locked.sh: 1
   scripts/test_hackathon_gates.sh: 2
   scripts/test_hackathon_map_gate.sh: 1
   scripts/test_install_docker.sh: 11

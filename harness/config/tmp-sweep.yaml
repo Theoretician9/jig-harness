@@ -181,6 +181,11 @@
   - "проба-допуска-"                  # scripts/test_train_admission_once.py:393
   - "проба-п4-"                       # scripts/test_publish_timeout.py:626
   - "proba-retention-creators-"       # scripts/test_retention_creators.sh
+  - "proba-var-tmp-"       # scripts/test_persistent_tmp_sweep.py
+  - "acc-conn-"       # scripts/test_account_connector.py
+  - "acc-usage-"       # scripts/test_account_usage.py
+  - "mq-layer1-"       # scripts/merge-queue.py: layer1_manifest, живёт один вызов
+  - "mq-package-"       # scripts/merge-queue.py: package_commit, живёт один вызов
   - "master-gates-runner-"            # scripts/test_master_gates_runner.py:263
   - "secret-read-layout-"             # scripts/hooks/test_secret_read_layout_trust.py:286
   - "проба-сторож-силой-"             # scripts/hooks/test_guard_bash.py:3626
@@ -463,6 +468,8 @@
 # сборки docker уборка не трогает (решение владельца), поэтому у них свои строки.
 "опись":
   - {"путь": "/tmp", "класс": "/tmp", "чьё": "пробы и сессии", "решение": "убираю", "выключатель": "TMP_SWEEP_ENABLED"}
+  # Стенды харнеса (retention.yaml, вид «стенд») идут отдельной строкой и отсюда вычитаются.
+  - {"путь": "/var/tmp", "класс": "/var/tmp, не объявлено", "чьё": "помощники и люди", "решение": "ждёт слова"}
   - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "убираю"}
   - {"путь": "/var/lib/docker", "класс": "образы docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
   - {"путь": "/var/lib/docker/volumes", "класс": "тома docker", "чьё": "docker", "решение": "ждёт слова"}

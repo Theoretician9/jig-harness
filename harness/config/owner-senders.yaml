@@ -84,6 +84,7 @@ probe_mask: '(^|/)test_|selftest'
 model_task:
   harness/demons/acceptance-watch.sh:
     - {kind: card, key: "acceptance-watch:crash", why: "аварии приёмки (упала, карта не прошла валидатор после архива) — работа модели; волна 3"}
+    - {kind: card, key: "acceptance-watch:owner-queue", why: "очередь личной проверки выше OWNER_QUEUE_MAX — работа строителя проверок; владельцу в этом прогоне не уходит ничего"}
     - {kind: owner-only, why: "итог приёмки (принято / провал) — смена статусов в карте уже сама работа"}
   harness/demons/checks-stream.sh:
     - {kind: owner-only, why: "итог потока проверок не чаще раза в сутки и только при неудаче (ключ красный и после отдыха, лимит, сбой агента, битая карта) — работа по тревогам уже лежит карточками, новой задачи весть не создаёт"}
@@ -126,6 +127,7 @@ model_task:
   harness/demons/server-hygiene.sh:
     - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1"}
     - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1"}
+    - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации"}
   scripts/lib/account_usage.py:
     - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
   scripts/merge-queue.py:

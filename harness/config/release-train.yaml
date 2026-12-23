@@ -167,10 +167,16 @@
 # mechanisms.yaml: по ним кэш ворот пропускает пробу при тех же входах, а пробы зависят и от
 # другого. Тяжёлую пробу отсюда выбор берёт и в поезде.
 входы_проб:
+  # Проба читает из runner.yaml, что судит только эта машина. Читателей у него больше потолка, и без
+  # строки правка списка до пробы не доходила: красную видел только поезд.
+  scripts/test_remote_run.py: [harness/config/runner.yaml]
   scripts/test_deploy_guard_consent.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py]
   scripts/test_deploy_guard.py: [scripts/deploy_guard.py]
   scripts/test_consent_doors.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
   scripts/test_owner_word_carrier.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
+  # Судит всех читателей среза и прошлого выпуска: без строки хакатон (`--прямые`) её не брал,
+  # второй выбор среза в release-train.py слился зелёным, и красную нашёл поезд 23.12.
+  scripts/test_train_single_source.py: [scripts/release-train.py, scripts/lib/train_journal.py, scripts/lib/release_tags.py, scripts/publish.sh, scripts/version.py]
   scripts/test_publish_live_on_machine.sh: [scripts/publish.sh]
   scripts/test_gates_unrun.sh: [scripts/lib/gates_check.sh]
   scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, scripts/lib/train_journal.py]
@@ -188,6 +194,8 @@
 # Проверки, которые выбор берёт, когда диапазон ДОБАВИЛ или переименовал файл (select-checks.py,
 # правило 6) — и в хакатоне (`--прямые`). Ветка П9 добавила три файла без паспорта, хакатон гнал
 # только прямые пробы, «устройство» не выбрал никто, и красную нашёл поезд выпуска 17.12.
-# Сверка реестра одна — 17 с (замер 18.12).
+# Сверка реестра одна — 17 с (замер 18.12). Проба носителя (Т15) судит КАЖДУЮ пробу рядом с собой:
+# новая test_yaml_fast.py назвала путь хука, `--прямые` её судью не взял, и красную нашёл поезд 23.12.
 новые_файлы_судят:
   - scripts/check-registry.py
+  - scripts/test_session_carrier.sh

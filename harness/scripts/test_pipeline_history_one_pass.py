@@ -7,8 +7,10 @@
 `git show --numstat`. Число проходов по истории росло с картой и историей сразу.
 
 Контракт, который судится (настоящий `--по-истории` на стенде):
-  * вызовов git за прогон — не больше двух (`rev-parse --git-dir` и ОДИН `log`),
-    сколько бы задач и коммитов ни было;
+  * вызовов git за прогон — не больше трёх (`rev-parse --git-dir`, `log` тел и `log` счёта
+    строк), сколько бы задач и коммитов ни было;
+  * счёт строк коммита (23.12.2026: 233 из 590 с) помнится между прогонами в LOG_DIR: второй
+    прогон считает только новые коммиты, вердикт тот же; битая память — счёт заново;
   * вердикт прежний: крупная задача без спеки названа с ценой 6; три карточки
     коммита пачки делят его объём и долга не получают; задача без коммитов
     молчит; итог — «задач с долгом: 1 из 4 судимых», код 1.
@@ -20,11 +22,13 @@ PIPELINE_PRICE_UNDER_TEST (pipeline.py) — пути к судимым копи�
 
     python3 scripts/test_pipeline_history_one_pass.py
 """
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -134,9 +138,9 @@ def main():
     try:
         env = build_repo(environment())
         code, out, calls = run(env)
-        cases.check(f"вызовов git за прогон не больше двух (было {len(calls)})", True,
-                    len(calls) <= 2)
-        if len(calls) > 2:
+        cases.check(f"вызовов git за прогон не больше трёх (было {len(calls)})", True,
+                    len(calls) <= 3)
+        if len(calls) > 3:
             print("\n".join(calls[:8]))
         cases.check("вердикт: код 1 — долг крупной задачи", 1, code)
         cases.check("крупная без спеки названа с ценой 6", True,
@@ -148,6 +152,30 @@ def main():
         cases.check("никто не «немой»: история прочитана", False, "СУДИТЬ НЕ УДАЛОСЬ" in out)
         if code != 1 or "(цена 6)" not in out:
             print(out)
+        again = run(env)
+        cases.check("второй прогон: код и вывод те же", (code, out), again[:2])
+        cases.check("второй прогон: строки прежних коммитов не считаются", [],
+                    [call for call in again[2] if "--numstat" in call])
+        commit({"app/new.py": "".join(f"y{i} = {i}\n" for i in range(350))},
+               "новая крупная\n\nDev-Map: hr.silent\n")
+        fresh = run(env)
+        cases.check("новый коммит посчитан: его задача крупная", True,
+                    "hr.silent: крупная по всей истории" in fresh[1])
+        memory = LOG_DIR / "pipeline-numstat.json"
+        good = memory.read_text(encoding="utf-8") if memory.exists() else "{}"
+        alien = json.dumps(dict.fromkeys(json.loads(good), 5))
+        for label, text in (("битая", "{битый"), ("чужая: список", "[1, 2]"), ("чужая: не строки", alien)):
+            memory.write_text(text, encoding="utf-8")
+            cases.check(f"память {label} — счёт заново, вывод тот же", fresh[:2], run(env)[:2])
+            cases.check(f"память {label} — переписана целой", json.loads(good),
+                        json.loads(memory.read_text(encoding="utf-8")))
+        memory.unlink()
+        with ThreadPoolExecutor(4) as pool:
+            together = list(pool.map(lambda _: run(env)[:2], range(4)))
+        cases.check("четыре прогона разом без памяти: у всех тот же вывод", [fresh[:2]] * 4, together)
+        cases.check("после них память цела, черновиков нет", (json.loads(good), [memory.name]),
+                    (json.loads(memory.read_text(encoding="utf-8")),
+                     [p.name for p in LOG_DIR.glob("pipeline-numstat*")]))
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

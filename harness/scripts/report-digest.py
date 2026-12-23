@@ -36,6 +36,7 @@ import channel_kinds  # noqa: E402
 import config  # noqa: E402
 import copy_layer  # noqa: E402
 import events  # noqa: E402
+import yaml_fast  # noqa: E402
 
 WINDOW_H = 24
 REPEAT_MAX_DEFAULT = 5          # запас на случай копии, чьему harness.conf ключ ещё не доехал
@@ -443,7 +444,7 @@ def channel_counts(kinds, hood_rows, hidden):
 
 
 def build_digest(kinds, hood_rows, hidden, broken):
-    done, going, asking = work_picture(yaml.safe_load(devmap_path().read_text(encoding="utf-8")) or {})
+    done, going, asking = work_picture(yaml_fast.load(devmap_path().read_text(encoding="utf-8")) or {})
     alerts = open_alerts()
     return {
         "ts": now().isoformat(timespec="seconds"), "v": 1, "окно_ч": WINDOW_H,

@@ -269,18 +269,26 @@ def _helper_files(main_path):
     return sorted(helpers_dir(main_path).glob("agent-*.jsonl"))
 
 
-def helper_ledger(main_path, at: float | None = None) -> dict:
+def _bodies_of(main_path, agents) -> list:
+    """Транскрипты названных помощников и их родителей."""
+    folder = helpers_dir(main_path)
+    parents = {str(_meta(folder / f"agent-{agent}.jsonl").get("parentAgentId") or "") for agent in agents}
+    return [folder / f"agent-{agent}.jsonl" for agent in sorted({*agents, *parents} - {""})]
+
+
+def helper_ledger(main_path, at: float | None = None, agents=None) -> dict:
     """Реестр помощников сессии: id → LedgerEntry.
 
     Старты и возобновления берутся и из транскриптов самих помощников: запуск
     помощника второго уровня лежит в транскрипте РОДИТЕЛЯ, в главной от него
     только уведомление. Читается весь файл — запуск трёхчасовой давности лежит
-    глубже хвоста.
+    глубже хвоста. agents — судить только этих помощников: читаются главная, они и
+    их родители (все транскрипты смены — сотни мегабайт, хук старта столько не ждёт).
     """
     at = float("inf") if at is None else at
     starts, resumes, notes = {}, {}, {}
     sends, refused_calls = [], set()
-    sources = [main_path, *_helper_files(main_path)]
+    sources = [main_path, *(_helper_files(main_path) if agents is None else _bodies_of(main_path, agents))]
     for path in sources:
         for record in _lines(path, LEDGER_NEEDLES):
             for kind, agent_id, moment, call_id in _ledger_events(record):
@@ -306,6 +314,32 @@ def helper_ledger(main_path, at: float | None = None) -> dict:
         entry.notified_at = min(after) if after else None
         ledger[agent_id] = entry
     return ledger
+
+
+def helper_running(main_path, agent_id: str, at: float) -> bool:
+    """Идёт ли ОДИН помощник сессии: запущен или возобновлён позже своего последнего уведомления,
+    и его транскрипт с тех пор пишется, не молча дольше порога «завис».
+
+    Дешёвый вопрос для хука: реестр (helper_ledger) читает транскрипты всех помощников, здесь —
+    главная и родитель. Отказанное возобновление транскрипта не тронуло — помощник не идёт.
+    """
+    body = helpers_dir(main_path) / f"agent-{agent_id}.jsonl"
+    written = _mtime(body)
+    if written is None or at - written >= hung_minutes() * 60:
+        return False
+    parent = _meta(body).get("parentAgentId")
+    sources = [main_path] + ([helpers_dir(main_path) / f"agent-{parent}.jsonl"] if parent else [])
+    activated = notified = 0.0
+    for path in sources:
+        for record in _lines(path, (agent_id,)):
+            for kind, who, moment, _ in _ledger_events(record):
+                if who != agent_id:
+                    continue
+                if kind == "notify":
+                    notified = max(notified, moment)
+                else:
+                    activated = max(activated, moment)
+    return activated > notified and written >= int(activated)
 
 
 def last_answer(path, at: float | None = None):

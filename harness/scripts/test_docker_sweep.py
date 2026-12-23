@@ -261,6 +261,12 @@ elif args[:1] == ["inspect"] or head == ["container", "inspect"]:
     if len(found) < len(ids):
         sys.stderr.write("Error: No such object\n")
         sys.exit(1)
+elif head == ["network", "ls"]:
+    print("\n".join(r["Id"] for r in load("networks.json")))
+elif head == ["network", "inspect"]:
+    print(json.dumps([r for r in load("networks.json") if r["Id"] in operands]))
+elif head == ["network", "rm"]:
+    save("networks.json", [r for r in load("networks.json") if r["Id"] not in operands[1:]])
 elif head == ["volume", "inspect"]:
     names = operands[1:]
     found = [r for r in load("volinspect.json") if r["Name"] in names]
@@ -413,14 +419,15 @@ def calls(stand: Path) -> list:
 
 def verb(call: list) -> str:
     if call[:2] in (["volume", "rm"], ["builder", "prune"], ["volume", "inspect"],
-                    ["system", "df"], ["container", "inspect"], ["image", "ls"], ["volume", "ls"]):
+                    ["system", "df"], ["container", "inspect"], ["image", "ls"], ["volume", "ls"],
+                    ["network", "ls"], ["network", "inspect"], ["network", "rm"]):
         return " ".join(call[:2])
     return call[0] if call else ""
 
 
-MUTATING = ("rm", "rmi", "volume rm", "builder prune")
+MUTATING = ("rm", "rmi", "volume rm", "builder prune", "network rm")
 KNOWN = MUTATING + ("system df", "ps", "inspect", "container inspect", "volume inspect", "image ls",
-                    "volume ls")
+                    "volume ls", "network ls", "network inspect")
 
 
 def mutating(stand: Path) -> list:
@@ -947,7 +954,7 @@ def run_daemon(disk, script: Path, label: str, conf: str, args: tuple = (), pct:
 
 
 def case_d12(_stand: Path) -> None:
-    """Демон: дверь DOCKER_SWEEP_SCRIPT, выключатель DOCKER_SWEEP_ENABLED (умолчание 0), ключи по режиму."""
+    """Демон: дверь DOCKER_SWEEP_SCRIPT, выключатель DOCKER_SWEEP_ENABLED (умолчание 1), ключи по режиму."""
     disk, script = daemon_script("D12")
     if disk is None:
         return
@@ -955,14 +962,22 @@ def case_d12(_stand: Path) -> None:
     for label, conf, args, pct in (("нет ключа", "", (), "50"),
                                    ("ключ 0", "DOCKER_SWEEP_ENABLED=0\n", (), "50"),
                                    ("ключ 1", "DOCKER_SWEEP_ENABLED=1\nDOCKER_SWEEP_OWN=^jig-stand\n", (), "50"),
+                                   ("сети 0", "DOCKER_SWEEP_NETWORKS=0\n", (), "50"),
                                    ("ключ 1 --dry-run", "DOCKER_SWEEP_ENABLED=1\n", ("--dry-run",), "50"),
                                    ("ключ 1 --по-давлению", "DOCKER_SWEEP_ENABLED=1\n", ("--по-давлению",), "86")):
         seen[label] = run_daemon(disk, script, "D12", conf, args, pct)[:3]
     off_line = lambda out: any("выключена" in l and re.search(r"docker|DOCKER_SWEEP", l) for l in out.splitlines())
-    for label in ("нет ключа", "ключ 0"):
-        rc, sweeps, out = seen[label]
-        PROBE.check("D12", f"{label}: код 0, строка «… docker … выключена», заглушка не звана",
-                    rc == 0 and not sweeps and off_line(out), (rc, sweeps, out[-500:]))
+    rc, sweeps, out = seen["ключ 0"]
+    PROBE.check("D12", "ключ 0: код 0, строка «… docker … выключена», заглушка не звана",
+                rc == 0 and not sweeps and off_line(out), (rc, sweeps, out[-500:]))
+    rc, sweeps, out = seen["нет ключа"]
+    PROBE.check("D12", "нет ключа (конфиг копии старше ключа): уборка включена, --разрешено и реестр сетей",
+                rc == 0 and len(sweeps) == 1 and {"--разрешено", "--реестр"} <= set(sweeps[0]),
+                (rc, sweeps, out[-500:]))
+    rc, sweeps, out = seen["сети 0"]
+    PROBE.check("D12", "DOCKER_SWEEP_NETWORKS=0: ход зван, но без реестра сетей",
+                rc == 0 and len(sweeps) == 1 and "--разрешено" in sweeps[0] and "--реестр" not in sweeps[0],
+                (rc, sweeps, out[-500:]))
     rc, sweeps, out = seen["ключ 1"]
     PROBE.check("D12", "ключ 1: заглушка звана 1 раз с --ночь и --разрешено",
                 rc == 0 and len(sweeps) == 1 and {"--ночь", "--разрешено"} <= set(sweeps[0])
@@ -1114,7 +1129,7 @@ def case_t4(_stand: Path) -> None:
         rc, sweeps, out, docker_calls = run_daemon(disk, script, "T4", conf)
         PROBE.check("T4", f"{conf.strip() or 'нет ключа'}: ни одного docker … prune",
                     rc == 0 and not daemon_prunes(docker_calls), (rc, daemon_prunes(docker_calls), out[-300:]))
-        want = 1 if "ENABLED=1" in conf else 0
+        want = 0 if "ENABLED=0" in conf else 1
         PROBE.check("T4", f"{conf.strip() or 'нет ключа'}: docker-sweep.py зван {want} раз",
                     len(sweeps) == want, sweeps)
 
@@ -1280,10 +1295,88 @@ def case_v5(_stand: Path) -> None:
     spec.loader.exec_module(loader)
     keys = {k: v for k, v in loader.из_файла(str(conf)).items() if k.startswith("DOCKER_SWEEP_")}
     PROBE.check("V5", "DOCKER_SWEEP_ENABLED=1", keys.get("DOCKER_SWEEP_ENABLED") == "1", keys)
+    PROBE.check("V5", "DOCKER_SWEEP_NETWORKS=1", keys.get("DOCKER_SWEEP_NETWORKS") == "1", keys)
     PROBE.check("V5", "DOCKER_SWEEP_VOLUMES=0", keys.get("DOCKER_SWEEP_VOLUMES") == "0", keys)
 
 
+def network(name: str, age_h: float, busy: bool = False) -> dict:
+    return {"Name": name, "Id": hexid("сеть" + name), "Created": iso_nano(NOW - int(age_h * H)),
+            "Labels": {}, "Containers": {hexid("c"): {"Name": "c"}} if busy else {}}
+
+
+NET_REGISTRY = HERE.parent / "harness/config/retention.yaml"
+DEAD_NET = "shop-check-4242-1797764560-api"
+DEAD_TOY = "typical-toy-4242-0a1b2c3d_default"
+
+
+def case_n1(stand: Path) -> None:
+    """Пустые сети: снимаются только созданные харнесом, без контейнеров и старше срока; список
+    своих пуст — образы не трогаются, а сети всё равно убираются."""
+    stopped = network("shop-check-4243-1797764560-web", 100)
+    keep = [network("bridge", 9999), network("host", 9999), network("none", 9999),
+            network("shop_default", 9999), network("klon-pomoshchnika_default", 9999),
+            network("shop-check", 9999), network("shop-check-4242-1797764560", 9999),
+            network("typical-toy-moe_default", 9999), stopped,
+            network("shop-check-4244-1797764560-young", 5), network("shop-check-4245-1797764560-busy", 100, busy=True)]
+    rows = [*keep, network(DEAD_NET, 7), network(DEAD_TOY, 7)]
+    (stand / "networks.json").write_text(json.dumps(rows), encoding="utf-8")
+    row = container("ostanovlen", "jig-stand-app:v1", "exited", 1)
+    row["NetworkSettings"] = {"Networks": {stopped["Name"]: {"NetworkID": stopped["Id"]}}}
+    add_container(stand, row)
+    dry = sweep(stand, "--ночь", "--dry-run", "--реестр", str(NET_REGISTRY))
+    PROBE.check("N1", "сухой ход: обе названы, ничего не снято", not mutating(stand)
+                and DEAD_NET in dry.out and DEAD_TOY in dry.out and "сетей харнеса убрал бы 2" in dry.out, dry)
+    bare = sweep(stand, "--ночь", "--реестр", str(NET_REGISTRY))
+    PROBE.check("N1", "без --разрешено сети не снимаются", not mutating(stand), bare)
+    run = sweep(stand, "--ночь", "--разрешено", "--реестр", str(NET_REGISTRY))
+    PROBE.check("N1", "сняты ровно две мёртвые сети харнеса", targets(stand, "network rm")
+                == [hexid("сеть" + DEAD_NET), hexid("сеть" + DEAD_TOY)], run)
+    left = {r["Name"] for r in json.loads((stand / "networks.json").read_text(encoding="utf-8"))}
+    PROBE.check("N1", "системные, продукта, клонов, молодая, занятая, с остановленным контейнером целы",
+                left == {r["Name"] for r in keep}, left)
+    PROBE.check("N1", "пустые чужие названы числом (5)", "пустых не наших 5" in run.out, run)
+    PROBE.check("N1", "удаление в журнале", [r["идентификатор"] for r in journal(stand)] == [DEAD_NET, DEAD_TOY],
+                journal(stand))
+
+
+def case_n2(stand: Path) -> None:
+    """Негодные записи реестра: по ним не снята ни одна сеть, годная рядом работает, образы убираются."""
+    import yaml
+    good = {"имя": "годная", "где": "docker networks", "маска": "typical-toy-[0-9]+-[0-9a-f]{8}_default",
+            "вид": "сеть", "срок_ч": 6, "уборщик": "scripts/docker-sweep.py: сети"}
+    young = network("typical-toy-4343-0a1b2c3d_default", 1)
+    bad = {"строка": "просто строка", "широкая": good | {"маска": r"\S+"}, "короткая": good | {"маска": "shop.+"},
+           "nan": good | {"срок_ч": float("nan")}, "ноль": good | {"срок_ч": 0},
+           "не то место": good | {"где": "/var/tmp"}, "меньше часа": good | {"срок_ч": 1e-9},
+           "место списком": good | {"где": ["docker networks"], "маска": "shop[a-z_]+"},
+           "не компилируется": good | {"маска": "typical-toy-(?<=a+)[a-z]+"}, "тёзка": good | {"срок_ч": 1}}
+    for label, row in bad.items():
+        # Негодный срок судится один: рядом с годной строкой действовал бы больший из двух.
+        rows = [row] if label in ("nan", "ноль", "меньше часа") else [row, good]
+        if label == "тёзка":
+            rows = [good | {"маска": "shop_default_[a-z]+"}, good]
+        elif isinstance(row, dict):
+            rows[0] = row | {"имя": label}
+        registry = stand / "реестр.yaml"
+        registry.write_text(yaml.safe_dump({"создатели": rows}, allow_unicode=True), encoding="utf-8")
+        (stand / "networks.json").write_text(
+            json.dumps([network("shop_default", 9999), young, network(DEAD_TOY, 7)]), encoding="utf-8")
+        run = sweep(stand, "--ночь", "--разрешено", "--свои", "^jig-stand", "--реестр", str(registry))
+        left = {r["Name"] for r in json.loads((stand / "networks.json").read_text(encoding="utf-8"))}
+        fair = len(rows) == 2 and label != "тёзка"
+        want = {"shop_default", young["Name"]} | (set() if fair else {DEAD_TOY})
+        PROBE.check("N2", f"{label}: снято только по годной записи", left == want, (left, run))
+        PROBE.check("N2", f"{label}: названа в журнале",
+                    sum("негодная запись" in r["действие"] for r in journal(stand)) == (2 if label == "тёзка" else 1),
+                    journal(stand))
+        PROBE.check("N2", f"{label}: уборка образов дошла до итога", run.rc == 0 and "docker: убрано" in run.out, run)
+        for path in stand.glob("*.jsonl"):
+            path.unlink()
+
+
 CASES = (
+    ("N1", "пустые сети харнеса", case_n1),
+    ("N2", "негодные записи реестра сетей", case_n2),
     ("D1", "сухой прогон", case_d1),
     ("D2", "без --разрешено — отказ", case_d2),
     ("D3", "правила образов", case_d3),

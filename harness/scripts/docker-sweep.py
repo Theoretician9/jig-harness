@@ -10,6 +10,8 @@ builder prune — они не различают своё и чужое (кэш 
 включать его — решение владельца.
 Опись — `image ls` и `volume ls`, а не `system df -v`: на 230 томах -v считает размер каждого
 тома и не укладывается в предел. `system df` без -v даёт только сводку места для журнала.
+Сети (--реестр) — отдельный ход, список своих ему не нужен: снимаются только сети, чьё имя целиком
+подходит под маску создателя из retention.yaml, без контейнеров и старше срока.
 Образ цел, если он среди --хранить-версий новейших своего репозитория, под контейнером
 или в записи «был живым» выката (deploy-live.json); запись нечитаема — образы не снимаются.
 """
@@ -45,6 +47,7 @@ CLASSES = ("контейнеры", "образы", "тома")
 KEEP_VERSIONS = 3
 # Предел одного вызова docker, с: опрос, который не уложился, пишется строкой, а не молчит.
 DOCKER_LIMIT_S = 120.0
+SYSTEM_NETWORKS = ("bridge", "host", "none")
 LIVE_NAME = "deploy-live.json"
 DF_KINDS = {"Images": "образы", "Containers": "контейнеры", "Local Volumes": "тома",
             "Build Cache": "кэш сборки"}
@@ -300,6 +303,50 @@ def volume_candidates(dangling: list, cfg: Config, own_volumes: set) -> list:
             for r in rows if r["Name"] in created and cfg.now - created[r["Name"]] >= cfg.volume_days * DAY]
 
 
+def network_rules(registry: str) -> tuple:
+    """([(маска имени, срок в часах)] годных создателей сетей, [(имя, где, причина)] негодных)."""
+    import retention_rules      # тянет yaml: без него встают только сети, а не вся уборка docker
+    rows, bad = retention_rules.split_rows(retention_rules.read_creators(registry), retention_rules.NETWORK_CLEANER)
+    return [(re.compile(row["маска"]), row["срок_ч"]) for row in rows], bad
+
+
+def tell_bad_rows(bad: list, journal_path: str, now: float, dry: bool) -> None:
+    for name, _, reason in bad:
+        say(f"docker: {name}: негодная запись реестра ({reason}) — по ней сети не убираю")
+    if bad and not dry:
+        with open_journal(journal_path) as journal:
+            for name, _, reason in bad:
+                journal_row(journal, Item("сети", name, 0, reason, []), now, "отказ: негодная запись реестра")
+
+
+def held_networks(containers: list) -> set:
+    """Имена и id сетей всех контейнеров: `network inspect` показывает только работающие, а
+    остановленный без своей сети больше не запустится."""
+    held = set()
+    for row in containers:
+        held.add((row.get("HostConfig") or {}).get("NetworkMode"))
+        for name, link in ((row.get("NetworkSettings") or {}).get("Networks") or {}).items():
+            held |= {name, (link or {}).get("NetworkID")}
+    return held
+
+
+def network_items(networks: list, containers: list, rules: list, now: float, protect) -> tuple:
+    """(к снятию, сколько пустых не наших)."""
+    held = held_networks(containers)
+    items, foreign = [], 0
+    for row in networks:
+        name = row["Name"]
+        if name in SYSTEM_NETWORKS or row.get("Containers") or {name, row["Id"]} & held:
+            continue
+        terms = [hours for mask, hours in rules if mask.fullmatch(name)]
+        if not terms or (protect and protect.search(name)):
+            foreign += 1
+        elif now - parse_iso_time(row["Created"]) >= max(terms) * HOUR:
+            items.append(Item("сети", name, 0, "сеть харнеса без контейнеров, старше срока",
+                              ["network", "rm", row["Id"]]))
+    return items, foreign
+
+
 # --- метки томов и журнал --------------------------------------------------------
 
 def read_marks(path: str) -> dict:
@@ -398,6 +445,51 @@ def deploy_running(journal_path: str) -> bool:
     return False
 
 
+def take_lock(journal_path: str):
+    lock = open(journal_path + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    return lock
+
+
+def sweep_networks(argv: list) -> None:
+    dry = "--dry-run" in argv
+    journal_path = arg_value(argv, "--журнал", "docker-sweep.jsonl")
+    if (not dry and "--разрешено" not in argv) or shutil.which("docker") is None or deploy_running(journal_path):
+        return      # причину называет sweep(): у него те же условия
+    lock = take_lock(journal_path)
+    if lock is None:
+        return
+    limit = arg_value(argv, "--предел-с", DOCKER_LIMIT_S)
+    now = float(arg_value(argv, "--сейчас", time.time()))
+    protect = arg_value(argv, "--защита", "")
+    with lock:
+        try:
+            rules, bad = network_rules(argv[argv.index("--реестр") + 1])
+            tell_bad_rows(bad, journal_path, now, dry)
+            if not rules:
+                return
+            ids = docker_out(limit, "network", "ls", "-q", "--no-trunc").split()
+            networks = docker_json(limit, "network", "inspect", *ids) if ids else []
+            items, foreign = network_items(networks, inspect_containers(limit), rules, now,
+                                           re.compile(protect) if protect else None)
+        except subprocess.TimeoutExpired:
+            say(f"docker: опись сетей не уложилась в {limit:g} с — сети не убираются")
+            return
+        except (DockerDown, ImportError, OSError, ValueError, KeyError, TypeError, re.error) as exc:
+            say(f"docker: сети не описаны ({exc}) — сети не убираются")
+            return
+        if not dry:
+            with open_journal(journal_path) as journal:
+                items = execute(items, journal, now, limit)
+    names = f": {', '.join(i.ident for i in items)}" if items else ""
+    say(f"docker: сетей харнеса {'убрал бы' if dry else 'убрано'} {len(items)}{names}; "
+        f"пустых не наших {foreign} — не трогаю")
+
+
 def sweep(argv: list) -> int:
     modes = [m for m in MODES if m in argv]
     dry = "--dry-run" in argv
@@ -443,10 +535,8 @@ def sweep(argv: list) -> int:
         say("docker: идёт выкат (занят deploy.lock) — ничего не убрано")
         return 0
 
-    lock = open(journal_path + ".lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    lock = take_lock(journal_path)
+    if lock is None:
         say("docker: другой ход уже идёт — выхожу")
         return 0
 
@@ -502,4 +592,6 @@ def sweep(argv: list) -> int:
 
 
 if __name__ == "__main__":
+    if "--реестр" in sys.argv[1:-1]:
+        sweep_networks(sys.argv[1:])
     sys.exit(sweep(sys.argv[1:]))

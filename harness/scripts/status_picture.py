@@ -30,6 +30,7 @@ from xml.sax.saxutils import escape
 import yaml
 
 HERE = Path(__file__).resolve().parent
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 ROWS_MAX = 12
 WINDOW = timedelta(hours=24)
 FINISHED = ("test", "done", "принято")
@@ -239,7 +240,7 @@ def main() -> int:
     now = datetime.fromisoformat(args.now) if args.now else datetime.now()
     now = now.astimezone()
     try:
-        dev_map = yaml.safe_load(Path(args.map).read_text(encoding="utf-8")) or {}
+        dev_map = yaml.load(Path(args.map).read_text(encoding="utf-8"), Loader=YAML_LOADER) or {}
     except (OSError, yaml.YAMLError) as error:
         print(f"status_picture: карта не читается ({type(error).__name__})", file=sys.stderr)
         return 2

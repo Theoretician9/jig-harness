@@ -549,6 +549,12 @@ def case_z_only_gates_of_gates_sh(stand):
         assert f"карантин не действует на {hook_name}" in out, f"хук не показал отказ:\n{out}"
 
 
+def case_map_read_fast_and_once(stand):
+    # Чтение карты судом и общим загрузчиком — своя проба, ворота зовут её отсюда.
+    proc = subprocess.run([sys.executable, str(HERE / "test_yaml_fast.py")],
+                          capture_output=True, text=True, timeout=600)
+    assert proc.returncode == 0, f"проба чтения YAML красная:\n{proc.stdout + proc.stderr}"
+
 
 
 CASES = [
@@ -579,6 +585,7 @@ CASES = [
     ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
     ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),
     ("э) карантин гасит только гейты ворот", case_z_only_gates_of_gates_sh),
+    ("ю) карта читается быстро и один раз", case_map_read_fast_and_once),
 ]
 
 

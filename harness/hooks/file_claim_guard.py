@@ -22,6 +22,11 @@ Bash заявляет то, что видно в тексте команды: п
 write_bytes, open(…, 'w'|'a'), .write(, yaml.dump, json.dump, shutil.copy,
 os.replace); чтение (cat, grep, yaml.safe_load, read_text) записью не считается.
 
+Дерево помощника (`.claude/worktrees/agent-<id>`) занято, пока он идёт: запись в него или
+меняющая команда git от смены либо другого помощника получает предупреждение с именем
+хозяина и его смены. После ротации преемник прежних помощников не знает (22.12 он трижды
+столкнулся с одним из них на дереве и замке коммита); судья — scripts/lib/delegations.py.
+
 Хук не роняет запись никогда: любая своя ошибка — код 0 и строка skipped.
 Заявлять имеет смысл только пути дерева проекта и пакета: черновики в /tmp
 журнал не засоряют.
@@ -68,6 +73,7 @@ SHARED_KEY = "FILE_CLAIM_SHARED"
 EXCLUSIVE_KEY = "FILE_CLAIM_EXCLUSIVE"
 REFUSED_EVENT = "file.claim.refused"
 DOOR_EVENT = "file.claim.door"
+TREE_EVENT = "file.claim.tree"
 DOOR_NAME = "file-claim.door"
 LOCK_NAME = "file-claim.lock"
 DOOR_TTL_S = 15 * 60
@@ -81,6 +87,9 @@ GIT_TIMEOUT_S = 3
 # месяц читать на каждой записи дорого.
 TAIL_BYTES = 1 << 20
 PATH_FIELD = {"Write": "file_path", "Edit": "file_path", "NotebookEdit": "notebook_path"}
+HELPER_TREE = re.compile(r"\.claude/worktrees/agent-(?P<agent>a[0-9a-f]+)")
+GIT_CHANGE = re.compile(r"git-commit-locked\.sh|\bgit\b[^|;&\n]*\s(?:add|am|apply|checkout|cherry-pick|clean|commit"
+                        r"|merge|mv|rebase|reset|restore|revert|rm|stash|switch|worktree\s+remove)(?![-\w])")
 REDIRECTS = (">", ">>", ">|", "&>", "&>>")
 OPERATOR_CHARS = set("();<>|&")
 UNEXPANDED = set("$`*?~")
@@ -326,6 +335,39 @@ def warn_others(paths: list, payload: dict) -> str:
     return "\n\n".join(texts)
 
 
+def touched_trees(payload: dict, paths: list) -> list:
+    """id хозяев деревьев, которые вызов меняет: пути записи и меняющий git (дерево названо в
+    команде, иначе — рабочий каталог)."""
+    places = list(paths)
+    if payload.get("tool_name") == "Bash":
+        command = strip_heredocs(str((payload.get("tool_input") or {}).get("command") or ""))
+        if GIT_CHANGE.search(command):
+            places.append(command if HELPER_TREE.search(command) else str(payload.get("cwd") or ""))
+    return sorted({m["agent"] for place in places for m in HELPER_TREE.finditer(place)})
+
+
+def warn_live_trees(paths: list, payload: dict) -> str:
+    """Предупреждения о деревьях, где сейчас работает другой помощник."""
+    agent, session = str(payload.get("agent_id") or ""), str(payload.get("session_id") or "")
+    others = [owner for owner in touched_trees(payload, paths) if owner != agent]
+    if not others:
+        return ""
+    import delegations                  # судья грузит разбор транскриптов — только при чужом дереве
+    texts = []
+    for owner in others:
+        holder = delegations.tree_holder(f"agent-{owner}")
+        if holder is None:
+            continue
+        shift = "этой смены" if holder["сессия"] == session else f"другой смены ({holder['сессия'][:8]})"
+        record(TREE_EVENT, "ok", session, {"дерево": f"agent-{owner}", "агент": agent or NO_AGENT,
+                                           "держатель": holder["сессия"]})
+        texts.append(f"Дерево .claude/worktrees/agent-{owner} занято: в нём сейчас работает помощник {owner} "
+                     f"{shift} — «{holder['описание']}». Не отказ, но правки и коммит здесь столкнутся с его "
+                     f"правками и замком коммита: дождись его конца или возьми своё дерево. Проверить: "
+                     f"python3 scripts/lib/delegations.py --дерево .claude/worktrees/agent-{owner}")
+    return "\n\n".join(texts)
+
+
 # ───────────────────────── исключительный замок ─────────────────────────
 
 @functools.lru_cache(maxsize=1)
@@ -540,6 +582,7 @@ def decide(payload: dict) -> tuple[str, int]:
                 texts.append(text)
     if agent and plain:
         texts.append(warn_others(plain, payload))
+    texts.append(warn_live_trees(paths, payload))
     return "\n\n".join(t for t in texts if t), 0
 
 

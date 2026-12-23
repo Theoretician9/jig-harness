@@ -49,6 +49,11 @@ update.py звал бы НАШИ службы), канал владельца н
 строкой, а не отказом. Свой код копии (коммит проекта, строка crontab, свои .sh) после
 постановки обязан быть цел.
 
+Сходимость (список «сходимость» copy-subject-checks.yaml нового выпуска): быстрые проверки самого харнеса,
+которые копии называли красными после укладки. Они идут только в воротах стенда после постановки, одним
+зовом с выборкой, и красная отказывает и тогда, когда она красна до постановки: «новая против до» выпуска,
+красного сам с собой, не видит, а копия видит его ночью.
+
 Глубина (ключ TYPICAL_COPY_DEPTH harness.conf): «короткий» (умолчание) — в выборке только проверки
 предмета копии, зовы ворот обновлятора с `--только X` сужаются до X ∩ выборка: прочее этот же коммит
 прошёл в воротах поезда. Установка, постановка, раскладка, откат, свой код и игрушка — как в
@@ -688,6 +693,16 @@ def checks_of(tree: Path, quarantine: Path, depth: str = "полный") -> tupl
     return list(dict.fromkeys(names)), data_checks
 
 
+def convergence_checks(tree: Path) -> list:
+    """Проверки «пакет сходится сам с собой» нового выпуска. Судят всегда новую сборку, поэтому
+    список обязан быть: без него выпуск, красный сам с собой, прошёл бы молча."""
+    registry = tree / "harness" / "config" / "copy-subject-checks.yaml"
+    listed = (yaml.safe_load(registry.read_text(encoding="utf-8")) or {}).get("сходимость")
+    if not listed:
+        raise ValueError(f"в новой сборке нет списка «сходимость» или он пуст ({registry.name})")
+    return [entry["имя"] for entry in listed]
+
+
 def default_servers() -> Path | None:
     """Страницы копий сети эволюции: EVOLUTION_DIR/серверы этой установки; ключа нет — None."""
     root = config.конфиг(config.путь_harness_conf()).get("EVOLUTION_DIR", "")
@@ -1153,7 +1168,9 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
           base_mode: str = "нет", depth: str = "полный") -> int:
     try:
         checks, data_checks = checks_of(new, quarantine, depth)
+        converge = convergence_checks(new)
         print(f"типовая копия: режим 6г: {depth}; проверок {len(checks)}: {' | '.join(checks)}")
+        print(f"типовая копия: проверок сходимости {len(converge)}: {' | '.join(converge)}")
         with step("установка прошлого выпуска"):
             stand, old, source = installed_stand(previous, new, servers, base)
         if stand is None:
@@ -1178,7 +1195,7 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         installed, reason, update_lines = update_verdict(done)
         if installed:  # выборка с карантином хозяина — вне стены: замок судит карантин, а не набор S обновлятора
             with step("ворота стенда после"):
-                stand.own_after = stand.run_selection(checks)
+                stand.own_after = stand.run_selection(list(dict.fromkeys([*checks, *converge])))
         before, after = stand.before_after(updater.красные_из_вывода)
         gaps = stand.own_code_gaps()
         with step("канал копии"):
@@ -1203,9 +1220,11 @@ def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, bas
         for name in sorted(name for name in after if name in data_checks):
             print(f"типовая копия: красная в данных копии «{name}» (откат её не снимает — обновление встанет и "
                   f"назовёт): {' | '.join(after.причины.get(name, [])) or 'вывода нет'}")
-        fresh = sorted(name for name in after - before if name not in data_checks)
+        fresh = sorted({name for name in after - before if name not in data_checks} | set(after) & set(converge))
         for name in fresh:
-            print(f"типовая копия: новая красная «{name}»: {' | '.join(after.причины.get(name, [])) or 'вывода нет'}")
+            origin = "красна на сборке сама с собой: " if name in converge else ""
+            print(f"типовая копия: новая красная «{name}»: {origin}"
+                  f"{' | '.join(after.причины.get(name, [])) or 'вывода нет'}")
     for gap in channel:
         print(CHANNEL_LINE + gap)
     if gaps:

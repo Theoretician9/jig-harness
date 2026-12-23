@@ -631,7 +631,13 @@ fail() {
     return 0
 }
 
-map_gates() {  # 3в и 4: пропажа задач и схема карты и архива — в полном и лёгком пути
+map_gates() {  # прополка, 3в и 4: пропажа задач и схема карты и архива — в полном и лёгком пути
+    # Карта грузится в контекст каждой сессии; длинный summary читают один раз при
+    # разборе задачи, а платят за него на каждом шаге. Строка гейта одна: precheck.py
+    # берёт команду из хука и на двух строках отказывается работать.
+    if grep -qx "dev-map.yaml" <<< "$CHANGED"; then
+        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
+    fi
     # ── 3в. Задача не исчезает из карты молча ───────────────────────────────
     # 09.09.2026 жадное регулярное выражение при сжатии поля progress съело 88
     # задач. YAML остался валидным, все ворота — зелёными, пропажу поймала
@@ -806,7 +812,10 @@ lines:
     layer: infra
     name: "Ядро"
     tasks:
-      - { id: t.one, status: plan, title: "Первая", summary: "стенд" }
+      - id: t.one
+        status: plan
+        title: "Первая"
+        summary: "стенд"
 EOF
     # HARNESS_DOOR_STAND_HOME: PRE_COMMIT_HERE_ONLY гейт берёт из паспорта двери, а не из
     # HARNESS_INSTALL_CONF; без стенда это паспорт машины, и в коробке runner он глушит пайплайн.
@@ -859,6 +868,12 @@ EOF
     attempt "$W" dev-map.yaml "$(sed 's/status: plan/status: done/' "$R/dev-map.yaml")"
     verdict "ветка помощника: битая карта — отказ" "$(refused devmap_schema; echo $?)"
     sg "$W" checkout -q HEAD -- dev-map.yaml
+    LONG=$(printf 'я%.0s' {1..3000})
+    attempt "$W" dev-map.yaml "$(sed "s/summary: \"стенд\"/summary: \"$LONG\"/" "$R/dev-map.yaml")"
+    verdict "ветка помощника: summary сверх потолка — отказ прополки" "$(refused прополка_карты; echo $?)"
+    sg "$W" checkout -q HEAD -- dev-map.yaml
+    attempt "$W" dev-map.yaml "$(sed 's/Первая/Первая правка/' "$R/dev-map.yaml")"
+    verdict "ветка помощника: здоровая карта легла лёгким путём (код $RC)" "$([ "$RC" = 0 ] && light; echo $?)"
 
     attempt "$R" good.py $'print("ок")\n'
     verdict "master — полный путь" "$(full; echo $?)"
@@ -1025,8 +1040,7 @@ if [ "$COMMIT_PATH" = карта ] || [ "$COMMIT_PATH" = черновик ]; the
     syntax_gate
     file_names_gate
     if printf '%s\n' "$CHANGED" | grep -qx "dev-map.yaml"; then
-        take_snapshot
-        гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
+        take_snapshot   # прополка в map_gates судит снимок индекса
     fi
     map_gates
     подвести
@@ -1055,11 +1069,6 @@ python3 "$SNAP_DIR/scripts/check-context-hygiene.py" --repo "$SNAP_DIR" || fail 
 if printf '%s\n' "$CHANGED" | grep -qE '^(STATE\.md|docs/handover/SESSION-HANDOFF-[^/]*\.md)$'; then
     гейт "ожидания_владельца" python3 "$SNAP_DIR/scripts/check-owner-waits.py" --repo "$SNAP_DIR"
 fi
-
-# ── 2б. Подробности карточки не раздувают карту ─────────────────────────────
-# Карта грузится в контекст каждой сессии; длинный summary читают один раз при
-# разборе задачи, а платят за него на каждом шаге.
-гейт "прополка_карты" python3 "$SNAP_DIR/scripts/weed-the-map.py" --проверить
 
 # ── 2в. Писатель карты берёт общий лок ──────────────────────────────────────
 гейт "писатели_карты" python3 "$SNAP_DIR/scripts/check-map-writers.py"

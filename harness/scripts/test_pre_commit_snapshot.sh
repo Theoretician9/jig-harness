@@ -341,7 +341,10 @@ g show HEAD:harness/config/journals.yaml > "$S/harness/config/journals.yaml"
 # коммитится индекс, и он обязан краснить.
 
 echo "── 5. прополка_карты судит карту из коммита"
-# Карточка длиннее потолка summary — только на диске, в индексе карта чистая.
+# Карточка длиннее потолка summary — только на диске; в индексе — чистая правка карты:
+# без карты в коммите гейт не зовётся вовсе.
+echo "# правка карты пробой" >> "$S/dev-map.yaml"
+g add dev-map.yaml
 python3 - "$S" <<'PY'
 import importlib.util, re, sys
 root = sys.argv[1]
@@ -355,8 +358,8 @@ block, k = re.subn(r'^(\s*summary:\s*")', lambda m: m.group(1) + "я" * 1300 + "
 assert k == 1, "у первой карточки нет summary в кавычках"
 open(path, "w", encoding="utf-8").write(text[:start] + block + text[end:])
 PY
-commit_note -o
-check "длинный summary в неиндексированной dev-map.yaml, commit -o — проходит" "$(passed; echo $?)"
+commit_note
+check "чистая карта в индексе, длинный summary только на диске — проходит" "$(passed; echo $?)"
 g add dev-map.yaml
 commit_note
 check "длинный summary в индексе — GATE FAIL: прополка_карты" "$(failed_on прополка_карты; echo $?)"

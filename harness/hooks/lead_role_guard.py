@@ -26,12 +26,11 @@ import shlex
 import sys
 from pathlib import Path, PurePosixPath
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config                                            # noqa: E402
 import events                                            # noqa: E402
+import yaml_fast                                         # noqa: E402
 
 SRC = "scripts/hooks/lead_role_guard.py"
 EVENT = "role.decision"
@@ -327,7 +326,7 @@ def decide(payload: dict) -> tuple:
     """(код выхода, текст отказа)."""
     kind = str(payload.get("agent_type") or "")
     tool = str(payload.get("tool_name") or "")
-    table = yaml.safe_load(roles_path().read_text(encoding="utf-8")) or {}
+    table = yaml_fast.load(roles_path().read_text(encoding="utf-8")) or {}
     role = (table.get("роли") or {}).get(kind)
     if role is None:
         return 0, ""
