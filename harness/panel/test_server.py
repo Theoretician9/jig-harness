@@ -54,6 +54,8 @@ except ImportError as беда:
     print(f"СЛУЖБА-ПАНЕЛИ: путей {путей}, неудач {неудач}")
     sys.exit(1)
 
+# Сторож зависания, а не мера скорости: на занятой машине панель отвечает дольше 10 с.
+REQUEST_TIMEOUT_SEC = 60
 КОНФИГ = """PUSH_NEEDS_OWNER=0
 CTX_ROTATE_PCT=75
 SILENCE_MAX_MIN=45
@@ -88,7 +90,7 @@ def запрос(url, данные=None, заголовки=None, метод=Non
     elif тело is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as ответ:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as ответ:
             return ответ.status, ответ.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as беда:
         return беда.code, беда.read().decode("utf-8", "replace")
@@ -109,7 +111,7 @@ def get_сырой(url, заголовки=None) -> tuple:
     req = urllib.request.Request(url, headers=заголовки or {})
     открыватель = urllib.request.build_opener(_БезПереходов)
     try:
-        with открыватель.open(req, timeout=10) as ответ:
+        with открыватель.open(req, timeout=REQUEST_TIMEOUT_SEC) as ответ:
             return ответ.status, dict(ответ.headers)
     except urllib.error.HTTPError as беда:
         return беда.code, dict(беда.headers)
@@ -122,7 +124,7 @@ def запрос_сырой(url, форма=None, заголовки=None) -> di
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
     открыватель = urllib.request.build_opener(_БезПереходов)
     try:
-        with открыватель.open(req, timeout=10) as ответ:
+        with открыватель.open(req, timeout=REQUEST_TIMEOUT_SEC) as ответ:
             return dict(ответ.headers)
     except urllib.error.HTTPError as беда:
         return dict(беда.headers)

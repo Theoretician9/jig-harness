@@ -84,6 +84,8 @@ except Exception as беда:   # служба не поднимается — �
     путь_плохо(f"службы панели нет в {SERVER_DIR}: {беда}")
     итог_и_выход()
 
+# Сторож зависания, а не мера скорости: на занятой машине панель отвечает дольше 10 с.
+REQUEST_TIMEOUT_SEC = 60
 OWNER_ID = "100000001"
 BOT_ID = "777000111"
 # Порог входа меньше боевых 12 ч НАРОЧНО: путь «возраст 2 ч — 401» краснеет,
@@ -193,7 +195,7 @@ with tempfile.TemporaryDirectory() as tmp:
         судятся сами. Лимит частоты сбрасывается: проба быстрее человека."""
         server.ЧАСТОТА_ЧТЕНИЯ.следы.clear()
         server.ЧАСТОТА_ВХОДА.следы.clear()
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REQUEST_TIMEOUT_SEC)
         try:
             conn.request("GET", path, headers=headers or {})
             response = conn.getresponse()

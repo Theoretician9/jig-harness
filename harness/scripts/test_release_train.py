@@ -132,6 +132,16 @@ carrier = owner_word.Носитель(папка=pathlib.Path(spec["папка"]
                               срок_кнопки_мин=15, ручки=spec["ручки"], **extra)
 owner_word.носитель = lambda: carrier
 sys.argv = spec["argv"]
+if spec.get("постоянные"):
+    # Час ожидания пробе не нужен: постоянные поезда (период, а не поведение) стенд ставит свои.
+    import importlib.util
+    found = importlib.util.spec_from_file_location("release_train", spec["argv"][0])
+    train = importlib.util.module_from_spec(found)
+    found.loader.exec_module(train)
+    for name, value in spec["постоянные"].items():
+        getattr(train, name)  # нет такой постоянной — проба падает, а не судит прежнюю
+        setattr(train, name, value)
+    sys.exit(train.main(sys.argv[1:]))
 runpy.run_path(spec["argv"][0], run_name="__main__")
 """
 
@@ -440,6 +450,7 @@ class Stand:
         self.install.write_text("".join(f'{k}="{v}"\n' for k, v in install.items()), encoding="utf-8")
         self.harness.write_text("".join(f'{k}="{v}"\n' for k, v in harness.items()), encoding="utf-8")
         self.passport, self.knobs = install, harness
+        self.constants: dict = {}
         self.mark = 0
         # Пояс стенда — пояс его времён (+05:00): admit режет сутки и AT по местному поясу
         # процесса, и на машине в другом поясе «12:05+05:00» был бы до выхода.
@@ -536,7 +547,8 @@ class Stand:
 
     def train(self, *args: str, timeout: int = RUN_CAP_SEC) -> tuple[int, str]:
         spec = {"lib": str(LIB), "папка": str(self.logs), "паспорт": self.passport, "граница": str(self.yard),
-                "ручки": self.knobs, "bot_api": self.api.url, "argv": [str(TRAIN), *args]}
+                "ручки": self.knobs, "bot_api": self.api.url, "argv": [str(TRAIN), *args],
+                "постоянные": self.constants}
         try:
             proc = subprocess.run([sys.executable, "-I", "-c", RUNNER, json.dumps(spec, ensure_ascii=False)],
                                   cwd=str(self.yard), env=self.env, capture_output=True, text=True,
@@ -2293,6 +2305,448 @@ def case_retry_red_hold_expires(root: Path) -> None:
     check("красное-6г-старо: замок чек-листа предел не снимает — 65 мин, пропуск", 1, len(lock.published_args()))
 
 
+# gates.sh среза: красные, карантин и сон — из stub-gates.json; зов — строкой с деревом и видом пакета.
+STUB_GATES = """import json, os, pathlib, subprocess, sys, time
+log = pathlib.Path({log!r})
+plan = json.loads((log / "stub-gates.json").read_text(encoding="utf-8"))
+
+
+def head(where):
+    return subprocess.run(["git", "-C", os.environ[where], "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+names = sys.argv[sys.argv.index("--только") + 1].split("|")
+(log / "gates-env.json").write_text(json.dumps({{"pid": os.getpid(), **{{key: os.environ.get(key) for key in (
+    "RUNNER_KINDS", "HARNESS_GATES_NO_RECHECK")}}}}, ensure_ascii=False), encoding="utf-8")
+with open(log / "gates-calls.jsonl", "a", encoding="utf-8") as fh:
+    fh.write(json.dumps([names, head("PROJECT_DIR"), head("HARNESS_STARTER")], ensure_ascii=False) + "\\n")
+time.sleep(plan.get("сон", 0))
+known = [n for n in names if n not in plan.get("нет", [])]
+red = [n for n in known if n in plan["красные"]]
+held = [n for n in red if n in plan.get("карантин", [])]
+for n in known:
+    print(f"  ПЛОХО · {{n}} (код 1)" if n in red else f"  ок · {{n}} — цел")
+for n in held:
+    print(f"  карантин · {{n}} — красный, карточка hr.x, срок 2026-12-30")
+print(f"=== итог: зелёных {{len(known) - len(red)}}, красных {{len(red)}} ===")
+sys.exit(len(red) - len(held) + len(names) - len(known))
+"""
+
+
+def stub_gates(s: Stand, red: tuple[str, ...], **plan) -> None:
+    """Настоящий судья среза в проекте стенда и заглушка gates.sh, которую он зовёт в дереве среза."""
+    judge = s.proj / "scripts" / "judge-slice.sh"
+    if not judge.exists():
+        judge.symlink_to(HERE / "judge-slice.sh")
+        (s.proj / "scripts" / "gates.sh").write_text(
+            f"#!/usr/bin/env bash\nexec python3 '{s.logs}/stub-gates.py' \"$@\"\n", encoding="utf-8")
+        (s.logs / "stub-gates.py").write_text(STUB_GATES.format(log=str(s.logs)), encoding="utf-8")
+    s.write_json("stub-gates.json", {"красные": list(red), **plan})
+
+
+def gates_calls(s: Stand) -> list[list]:
+    path = s.logs / "gates-calls.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+STILL_RED = "пропуск: красные прошлого хода ещё красны"
+
+
+def reds_retry(root: Path, name: str, red: tuple[str, ...], first: dict = RED, then: dict = RELEASED,
+               **plan) -> tuple[Stand, str, str]:
+    """Красный ход 12:05, затем новый срез S3/P3, чей сдвиг красную задел; red — красные на S3."""
+    s = Stand(root, name)
+    s.plan({"head": first, s.p2: first})
+    s.go()
+    stub_select(s, "проба-икс|другая-проба")
+    stub_gates(s, red, **plan)
+    s3, p3 = s.add_slice("hr.fix")
+    s.plan({"head": then, s.p2: first, p3: then})
+    s.mark_said()
+    return s, s3, p3
+
+
+def skips(s: Stand) -> list[dict]:
+    return [r["data"] for r in s.rows("train.skip")]
+
+
+def case_reds_first_still_red(root: Path) -> None:
+    # 19–24.12: 13 ходов на той же красной заняли 694 минуты и прислали 13 вестей. Повтор сначала
+    # гонит красные прошлого хода на новом срезе. Поломка, которую ловит: полный ход при живой
+    # красной; весть о ней второй раз; суд не того дерева или пакета; проверка каждые 5 минут на том
+    # же срезе; срез залип на проверенном, и починка только проекта не едет.
+    s, s3, p3 = reds_retry(root, "красные-сперва", ("проба-икс",))
+    s.train("--ход", "--на", at("12:10"))
+    check("красные-сперва: ещё красна — publish.sh не зван, хода и вестей нет", (1, 1, []),
+          (len(s.published_args()), len(s.rows("train.cut")), s.said()))
+    check("красные-сперва: судилась только прошлая красная — на срезе S3 и пакете P3",
+          [[["проба-икс"], s3, p3]], gates_calls(s))
+    last = (skips(s) or [{}])[-1]
+    check("красные-сперва: пропуск назван с именем красной и срезом", (STILL_RED, "проба-икс", s3, p3),
+          (last.get("причина"), last.get("красные"), last.get("срез_проекта"), last.get("срез_пакета")))
+    check("красные-сперва: дерево проверки снято", 1, len(git(s.proj, "worktree", "list").splitlines()))
+    s.train("--ход", "--на", at("12:15"))
+    check("красные-сперва: тот же срез второй раз не проверяется", (1, "пропуск: срез не изменился"),
+          (len(gates_calls(s)), (skips(s) or [{}])[-1].get("причина")))
+    stub_gates(s, ())
+    fix = commit(s.proj, "Карта: починка входа красной")
+    s.train("--ход", "--на", at("12:20"))
+    check("красные-сперва: позеленела — обычный ход на срезе починки", (2, 2, fix),
+          (len(s.published_args()), s.day().get("состояние"),
+           ([r["data"] for r in s.rows("train.cut")] or [{}])[-1].get("срез_проекта")))
+
+
+def case_reds_first_partial(root: Path) -> None:
+    # Из двух красных одна починена: держит вторая, и назван только её имя. Красная под карантином
+    # ход не держит — ворота её простят. Поломка, которую ловит: хватает одной зелёной; карантин держит.
+    two = {**RED, "красные": "проба-икс, проба-игрек"}
+    s, _, _ = reds_retry(root, "красные-частью", ("проба-игрек",), first=two)
+    s.train("--ход", "--на", at("12:10"))
+    last = (skips(s) or [{}])[-1]
+    check("красные-частью: держит оставшаяся красная", (1, STILL_RED, "проба-игрек"),
+          (len(s.published_args()), last.get("причина"), last.get("красные")))
+    q, _, _ = reds_retry(root, "красные-карантин", ("проба-икс",), карантин=["проба-икс"])
+    q.train("--ход", "--на", at("12:10"))
+    check("красные-карантин: прощённая карантином ход не держит", (2, 1),
+          (len(q.published_args()), len(gates_calls(q))))
+
+
+def case_reds_first_limit(root: Path) -> None:
+    # Поезд не стоит вечно: через «красное_держит_мин» от конца красного хода — полный ход, без
+    # проверки прошлых красных; она и сама идёт не дольше остатка предела. Не прогналась — обычный ход.
+    # Поломка, которую ловит: пропуски без предела; пропуск двигает предел; «не дошла» = «красна».
+    s, _, _ = reds_retry(root, "красные-предел", ("проба-икс",), then=RED)
+    s.train("--ход", "--на", at("12:50"))
+    s.train("--ход", "--на", at("13:10"))
+    check("красные-предел: 45 мин — пропуск, 65 мин — полный ход без проверки", ([STILL_RED], 2, 1),
+          ([d.get("причина") for d in skips(s)], len(s.published_args()), len(gates_calls(s))))
+    check("красные-предел: проверка видела её красной — полный ход красен на ней же, вести нет", [], s.said())
+    t, _, _ = reds_retry(root, "красные-долго", ("проба-икс",), сон=300)
+    # Остаток предела — секунды, что шёл красный ход; под нагрузкой их больше, но до сна далеко.
+    t.train("--ход", "--на", at("13:05"))
+    check("красные-долго: проверка снята на остатке предела — обычный ход", ([], 2),
+          (skips(t), len(t.published_args())))
+    n, _, _ = reds_retry(root, "красные-нет-проверки", ("проба-икс",), нет=["проба-икс"])
+    n.train("--ход", "--на", at("12:10"))
+    check("красные-нет-проверки: ворота имени не знают — обычный ход", ([], 2, 1),
+          (skips(n), len(n.published_args()), len(gates_calls(n))))
+
+
+def case_red_news_once(root: Path) -> None:
+    # Весть о красной — при первой поломке, при ДРУГОЙ красной и при новой причине; та же красная
+    # полного хода после предела — запись и карточка без вести. Недоставленная весть — не сказанная.
+    # Поломка, которую ловит: весть каждым ходом; новая красная молчит; первая весть потеряна.
+    def second(name: str, then: dict, delivered: bool = True, green: bool = False) -> list[str]:
+        s = Stand(root, name)
+        sender = s.proj / "scripts" / "tg_send.sh"
+        works = sender.read_text(encoding="utf-8")
+        if not delivered:
+            sender.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        s.plan({"head": RED, s.p2: RED})
+        s.go()
+        check(f"{name}: первая весть о поломке", int(delivered), len(s.said()))
+        sender.write_text(works, encoding="utf-8")
+        s.plan({"head": then, s.p2: then, s.p1: {"состояние": "нечего везти"}})
+        if green:
+            s.green_slice(s.p1, s.s1)
+        s.mark_said()
+        s.train("--ход", "--на", at("13:10"))
+        check(f"{name}: полный ход после предела был", 2 + green, len(s.published_args()))
+        return [m[:len("Поезд не ушёл")] for m in s.said()]
+
+    told = ["Поезд не ушёл"]
+    check("весть-та-же: та же красная — вести нет", [], second("весть-та-же", RED))
+    check("весть-другая: добавилась другая красная — весть", told,
+          second("весть-другая", {**RED, "красные": "проба-икс, проба-игрек"}))
+    check("весть-новая-причина: та же красная, но причина отказа другая — весть", told,
+          second("весть-новая-причина", RED, green=True))
+    check("весть-недоставленная: первую канал не принял — вторая уходит", told,
+          second("весть-недоставленная", RED, delivered=False))
+
+
+def red_ended(s: Stand, moment: str) -> None:
+    """Конец красного хода — ровно moment: остаток предела не зависит от того, сколько шёл ход стенда."""
+    path = s.logs / "release-train.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    last = [r for r in rows if r["event"] == "train.day"][-1]
+    last["data"]["конец"] = moment
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+
+def check_stages(s: Stand, phase: str) -> list[dict]:
+    """Строки train.stage проверки прошлых красных — строки publish.sh сюда не входят."""
+    return [r for r in s.rows("train.stage") if r["data"].get("фаза") == phase]
+
+
+def alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def case_red_news_after_green(root: Path) -> None:
+    # Быстрая проверка видела красную зелёной, полный ход снова красен на ней: это новая поломка.
+    # Поломка, которую ловит: весть судится только по именам прошлого хода и молчит; зелёная из
+    # пропуска (её увидел прошлый заход) забыта; после вести молчание о той же красной не вернулось.
+    s, _, _ = reds_retry(root, "весть-позеленела", (), then=RED)
+    s.train("--ход", "--на", at("12:10"))
+    check("весть-позеленела: проверка зелёная, полный ход красен на той же — весть", (1, 2, 1),
+          (len(gates_calls(s)), len(s.published_args()), len(s.said())))
+    s.train("--ход", "--на", at("13:20"))
+    check("весть-позеленела: та же красная следующего хода — вести нет", (3, 1),
+          (len(s.published_args()), len(s.said())))
+    two = {**RED, "красные": "проба-икс, проба-игрек"}
+    t, _, _ = reds_retry(root, "весть-позеленела-раньше", ("проба-игрек",), first=two)
+    t.train("--ход", "--на", at("12:10"))
+    stub_gates(t, ())
+    stub_select(t, "проба-игрек")
+    _, p4 = t.add_slice("hr.fix2")
+    t.plan({"head": RED, p4: RED})
+    t.train("--ход", "--на", at("12:15"))
+    check("весть-позеленела-раньше: зелёной её видел прошлый заход — весть", ([STILL_RED], 2, 1),
+          ([d.get("причина") for d in skips(t)], len(t.published_args()), len(t.said())))
+
+
+def case_reds_limit_bounds(root: Path) -> None:
+    # Остаток предела — от нуля до красное_держит_мин. Поломка, которую ловит: конец красного хода в
+    # будущем (часы назад) даёт проверке 4 часа вместо часа; вышедший остаток всё равно строит дерево.
+    s, _, _ = reds_retry(root, "предел-часы-назад", ("проба-икс",))
+    red_ended(s, at("15:10"))
+    s.train("--ход", "--на", at("12:10"))
+    check("предел-часы-назад: проверке дано не больше красное_держит_мин", [3600],
+          [r["data"].get("предел_с") for r in check_stages(s, "начало")])
+    t, _, _ = reds_retry(root, "предел-вышел", ("проба-икс",))
+    red_ended(t, at("12:05"))
+    t.train("--ход", "--на", f"{DAY}T13:04:59.990{TZ}")
+    check("предел-вышел: остатка нет — обычный ход без проверки", (2, 0, []),
+          (len(t.published_args()), len(gates_calls(t)), check_stages(t, "начало")))
+
+
+def case_reds_tree_fails(root: Path) -> None:
+    # Упавший на выкладке `git worktree add` снимает каталог сам. Поломка, которую ловит: уборка
+    # падает на снятом каталоге, и заход роняется каждые 5 минут до конца предела.
+    s, _, _ = reds_retry(root, "дерево-упало", ("проба-икс",))
+    git(s.proj, "config", "filter.broken.smudge", "false")
+    git(s.proj, "config", "filter.broken.required", "true")
+    (s.proj / ".git" / "info" / "attributes").write_text("* filter=broken\n", encoding="utf-8")
+    code, _ = s.train("--ход", "--на", at("12:10"))
+    check("дерево-упало: заход жив, обычный ход прошёл", (0, 2, 2, 0),
+          (code, len(s.published_args()), s.day().get("состояние"), len(gates_calls(s))))
+    check("дерево-упало: деревьев и каталогов проверки не осталось", (1, []),
+          (len(git(s.proj, "worktree", "list").splitlines()),
+           [p.name for p in (s.proj / ".claude" / "worktrees").iterdir()]))
+
+
+def warden_says(s: Stand, rows: list[dict], now: dt.datetime) -> str:
+    """Слово сторожа (train_stall_text живого session-warden.sh) по журналу rows при занятом замке хода."""
+    warden = (HERE.parent / "harness" / "demons" / "session-warden.sh").read_text(encoding="utf-8")
+    body = re.search(r"^train_stall_text\(\) \{.*?^\}$", warden, re.M | re.S).group(0)
+    journal, text = s.logs / "stall.jsonl", s.logs / "stall.log"
+    journal.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    text.write_text("ход поезда уже идёт — этот заход ничего не делает\n", encoding="utf-8")
+    return subprocess.run(["bash", "-c", body + '\ntrain_stall_text "$@"', "сторож", str(journal), str(text),
+                           str(int(now.timestamp())), "20", "1"], capture_output=True, text=True).stdout
+
+
+def case_reds_check_not_hung(root: Path) -> None:
+    # Проверка дольше TRAIN_STALL_MIN — работа, а не «ход висит». Поломка, которую ловит: журнал
+    # поезда молчит всю проверку; одно начало без отметок спасает только первые 20 минут.
+    s, _, _ = reds_retry(root, "проверка-видна", ("проба-икс",), сон=6)
+    s.constants = {"CHECK_PULSE_SEC": 1}
+    s.train("--ход", "--на", at("12:10"))
+    ends = check_stages(s, "конец")
+    check("проверка-видна: одно начало и один конец с кодом стадии и секундами", (1, [("ok", 0, 1, True)]),
+          (len(check_stages(s, "начало")),
+           [(r["outcome"], r["data"].get("код"), r["data"].get("судья"), r["data"].get("секунды", 0) >= 6)
+            for r in ends]))
+    # Отметки разведены на 10 минут, как шли бы у долгой проверки; сейчас — 35-я минута.
+    begun = dt.datetime.fromisoformat(at("12:10"))
+    spread = [{**r, "ts": (begun + dt.timedelta(minutes=10 * i)).isoformat()}
+              for i, r in enumerate((check_stages(s, "начало") + check_stages(s, "идёт"))[:4])]
+    now = begun + dt.timedelta(minutes=35)
+    check("проверка-видна: без отметок сторож сказал бы «ход висит», с ними — нет", (True, False),
+          ("ход висит" in warden_says(s, spread[:1], now), "ход висит" in warden_says(s, spread, now)))
+
+
+def case_reds_judge_call(root: Path) -> None:
+    # Поломка, которую ловит: виды работ runner не переданы — проверка молча идёт здесь, а не на втором
+    # сервере; соло не снято — красная гонится дважды; предел гасит клиента, а ворота живут сиротой.
+    # Вида «ворота» стенд не называет: с ним судья пошёл бы на настоящий второй сервер.
+    shard = {**RED, "красные": "проба-икс 1/3"}
+    s, _, _ = reds_retry(root, "судья-среда", ("проба-икс 1/3",), first=shard)
+    stub_select(s, "проба-икс 1/3")
+    s.knobs["RUNNER_KINDS"] = "вид-стенда"
+    s.train("--ход", "--на", at("12:10"))
+    seen = json.loads((s.logs / "gates-env.json").read_text(encoding="utf-8"))
+    check("судья-среда: воротам переданы RUNNER_KINDS и имя без шарда в HARNESS_GATES_NO_RECHECK",
+          ("вид-стенда", "проба-икс"), (seen["RUNNER_KINDS"], seen["HARNESS_GATES_NO_RECHECK"]))
+    t, _, _ = reds_retry(root, "судья-снят", ("проба-икс",), сон=300)
+    red_ended(t, at("12:05"))
+    t.train("--ход", "--на", f"{DAY}T13:04:35{TZ}")
+    # Файла нет — ворота не начались за 25 с, снимать было нечего: проба краснеет, а не молчит.
+    started = t.logs / "gates-env.json"
+    pid = json.loads(started.read_text(encoding="utf-8"))["pid"] if started.exists() else 0
+    orphan = bool(pid) and alive(pid)
+    check("судья-снят: на пределе ворота начаты и сняты, ход обычный", (True, False, 2),
+          (bool(pid), orphan, len(t.published_args())))
+    if orphan:
+        os.kill(pid, 9)
+
+
+def case_reds_check_falls(root: Path) -> None:
+    # Поломка, которую ловит: падение внутри проверки оставляет в журнале стадию без конца.
+    s, _, _ = reds_retry(root, "проверка-упала", ("проба-икс",))
+    (s.proj / ".claude").mkdir()
+    (s.proj / ".claude" / "worktrees").write_text("не каталог", encoding="utf-8")
+    s.train("--ход", "--на", at("12:10"))
+    check("проверка-упала: у начатой стадии есть конец, код — не дошла", (1, [2]),
+          (len(check_stages(s, "начало")), [r["data"].get("код") for r in check_stages(s, "конец")]))
+
+
+def case_reds_check_terminated(root: Path) -> None:
+    # Поломка, которую ловит: SIGTERM поезду убивает его одного — ворота проверки живут сиротой,
+    # дерево среза и открытая стадия остаются; снятый заход продолжает ход.
+    s, _, _ = reds_retry(root, "проверка-снята", ("проба-икс",), сон=300)
+    train = s.start("--ход", "--на", at("12:10"))
+    started, waited = s.logs / "gates-calls.jsonl", time.monotonic()
+    while not started.exists() and train.poll() is None and time.monotonic() - waited < 120:
+        time.sleep(0.1)
+    pid = json.loads((s.logs / "gates-env.json").read_text(encoding="utf-8"))["pid"]
+    before = alive(pid)
+    train.terminate()
+    train.communicate(timeout=60)
+    orphan = alive(pid)
+    check("проверка-снята: ворота шли и сняты вместе с поездом, код — SIGTERM", (True, False, 143),
+          (before, orphan, train.returncode))
+    check("проверка-снята: стадия закрыта, дерева нет, хода не было", (1, 1, 1),
+          (len(check_stages(s, "конец")), len(git(s.proj, "worktree", "list").splitlines()),
+           len(s.published_args())))
+    if orphan:
+        os.kill(pid, 9)
+
+
+# gates.sh среза на НАСТОЯЩЕЙ обёртке ворот (соло красной, флейк). «проба-икс»: файл «сломана» — красна
+# везде; «сломана-в-ходе» — в ходе и соло после него, но не в быстрой проверке; иначе красна только в
+# общем прогоне хода. Быстрая проверка узнаётся по каталогу её дерева.
+REAL_GATES = """#!/usr/bin/env bash
+set -uo pipefail
+export LC_ALL=C.UTF-8
+cd "$(dirname "$0")/.."
+export LOG_DIR='{log}/ворота' ONCE; ONCE=$(mktemp -d -p '{log}'); mkdir -p "$LOG_DIR"
+ONLY_CHECKS="$2" GATES_AUTO_INPUTS=0 GATES_JOBS=1
+. '{lib}/gates_check.sh'
+GATES_RECHECK=1
+проверка "проба-икс" bash -c '
+    [ ! -e "{log}/сломана" ] || exit 1
+    case "$PWD" in *train-reds-*) exit 0 ;; esac
+    [ ! -e "{log}/сломана-в-ходе" ] || exit 1
+    [ -e "$ONCE/был" ] || {{ : > "$ONCE/был"; exit 1; }}'
+проверка "другая-проба" true
+gates_wait_all
+gates_recheck_reds
+echo "=== итог: зелёных $GREEN, красных $RED ==="
+[ "$RED" = 0 ]
+"""
+
+# publish.sh, чей вердикт — настоящий судья среза (judge-slice.sh --диапазон) по журналу ворот хода.
+JUDGE_PUBLISH_PY = r"""
+import datetime, json, os, pathlib, re, subprocess, sys
+LOG, PKG, PROJ, SCRIPTS = map(pathlib.Path, sys.argv[1:5])
+pkg = sys.argv[6]
+cut = json.loads((LOG / "stub-slices.json").read_text(encoding="utf-8"))[pkg]
+journal = LOG / "release-train.jsonl"
+past = [r["data"] for r in map(json.loads, journal.read_text(encoding="utf-8").splitlines())
+        if r["event"] == "train.step" and r["data"]["состояние"] == "выпущен"][-1]
+turn = len(list(LOG.glob("release-train-gates-*.log"))) + 1
+gates, tree = LOG / f"release-train-gates-{turn}.log", LOG / f"дерево-{turn}"
+git = ["git", "-C", str(PROJ), "worktree"]
+subprocess.run([*git, "add", "-q", "--detach", str(tree), cut], check=True)
+code = subprocess.run(["bash", str(SCRIPTS / "judge-slice.sh"), "--дерево", str(tree), "--пакет-sha", pkg,
+                       "--журнал", str(gates), "--диапазон", past["срез_проекта"] + ".." + cut],
+                      env={**os.environ, "SCRIPTS_REAL": str(SCRIPTS), "JUDGE_PACKAGE_REPO": str(PKG),
+                           "RUNNER_KINDS": ""}).returncode
+subprocess.run([*git, "remove", "--force", str(tree)], check=True)
+red = re.findall(r"^  ПЛОХО · (.+?) \(код", gates.read_text(encoding="utf-8"), re.M)
+state = {0: "выпущен", 1: "красный выбор"}.get(code, "не дошли")
+data = {"состояние": state, "тег": f"v0.{turn + 1}.0" if code == 0 else "", "красные": ", ".join(red),
+        "ворота": "зелёные" if code == 0 else state, "журнал_ворот": str(gates), "срез_проекта": cut,
+        "срез_пакета": pkg, "прошлый_тег": past["тег"], "прошлый_sha_проекта": past["срез_проекта"]}
+row = {"v": 1, "ts": datetime.datetime.now().astimezone().isoformat(), "src": "scripts/publish.sh",
+       "event": "train.step", "outcome": "ok" if code == 0 else "refused", "data": data}
+with open(journal, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+sys.exit(code)
+"""
+
+
+def case_red_only_in_turn(root: Path) -> None:
+    # Быстрая проверка и ход — через настоящие judge-slice.sh, gates_check.sh и known-reds. Красная
+    # только в общем прогоне хода — флейк: её снимает соло. Поломка, которую ловит: ворота считают
+    # позеленевшую «красной и соло» и соло не гонят — каждый ход отказ и весть; соло прощает и настоящую.
+    s = Stand(root, "красна-только-в-ходе")
+    scripts = s.proj / "scripts"
+    stub_select(s, "проба-икс|другая-проба")
+    (scripts / "judge-slice.sh").symlink_to(TRAIN.parent / "judge-slice.sh")
+    (scripts / "gates.sh").write_text(REAL_GATES.format(log=s.logs, lib=LIB), encoding="utf-8")
+    (scripts / "judge_publish.py").write_text(JUDGE_PUBLISH_PY, encoding="utf-8")
+    (scripts / "publish.sh").write_text(
+        f"#!/usr/bin/env bash\nexec python3 '{scripts}/judge_publish.py' '{s.logs}' '{s.pkg}' '{s.proj}' "
+        f"'{TRAIN.parent}' \"$@\"\n", encoding="utf-8")
+    with open(s.proj / "harness" / "config" / "release-train.yaml", "a", encoding="utf-8") as fh:
+        fh.write("повтор_зелёных_ч: 24\n")
+
+    def turn(minute: int, *broken: str) -> tuple:
+        """Новый срез и заход; → (состояние хода, красные, вестей об отказе)."""
+        for flag in ("сломана", "сломана-в-ходе"):
+            (s.logs / flag).unlink(missing_ok=True)
+        for flag in broken:
+            (s.logs / flag).touch()
+        s.add_slice(f"hr.turn{minute}")
+        s.mark_said()
+        s.train("--ход", "--на", at(f"12:{minute:02d}"))
+        return s.day().get("состояние"), s.day().get("красные"), sum("Поезд не ушёл" in m for m in s.said())
+
+    for n in range(3):
+        check(f"красна-в-ходе {n + 1}: сломана — отказ и весть", (3, "проба-икс", 1), turn(5 + 10 * n, "сломана"))
+        check(f"красна-в-ходе {n + 1}: проверка зелёная, в ходе красная, соло зелёная — выпуск без вести об отказе",
+              (2, "", 0), turn(10 + 10 * n))
+    turn(40, "сломана")
+    check("красна-в-ходе: проверка зелёная, в ходе и соло красная — новая поломка, весть", (3, "проба-икс", 1),
+          turn(45, "сломана-в-ходе"))
+    check("красна-в-ходе: быстрых проверок было четыре", 4, len(check_stages(s, "конец")))
+
+
+def case_reds_judge_not_finished(root: Path) -> None:
+    # Код 2 судьи — «не дошли»: красная, напечатанная до обрыва, ход не держит, её судят ворота хода.
+    # Поломка, которую ловит: держит любой ненулевой код.
+    s, _, _ = reds_retry(root, "судья-не-дошёл", ("проба-икс",))
+    judge = s.proj / "scripts" / "judge-slice.sh"
+    judge.unlink()
+    judge.write_text("#!/usr/bin/env bash\nwhile [ \"$1\" != --журнал ]; do shift; done\n"
+                     "echo '  ПЛОХО · проба-икс (код 1)' >> \"$2\"\nexit 2\n", encoding="utf-8")
+    s.train("--ход", "--на", at("12:10"))
+    check("судья-не-дошёл: код 2 с частичным «ПЛОХО» — обычный ход", ([], 2, [2]),
+          (skips(s), len(s.published_args()), [r["data"].get("судья") for r in check_stages(s, "конец")]))
+
+
+def case_refusal_news_limit(root: Path) -> None:
+    # Отказ и превышение срока — одна весть, пока влезают в предел канала; длиннее — две, и каждая
+    # в пределе. Поломка, которую ловит: длинную общую весть сторож канала отменяет целиком.
+    def news(name: str, steps: int) -> list[tuple[bool, bool, bool]]:
+        s = Stand(root, name)
+        slow = {**RED, "печать": f"замок 6г · типовая копия: превышение срока: {'шаг ' * steps}"}
+        s.plan({"head": slow, s.p2: slow})
+        s.go()
+        return [("Поезд не ушёл" in m, "превышение срока" in m, len(m) <= 1200) for m in s.said()]
+
+    check("весть-предел: короткое превышение — одна весть с отказом", [(True, True, True)],
+          news("весть-срок-короткая", 5))
+    check("весть-предел: вместе длиннее 1200 — две вести, каждая в пределе",
+          [(True, False, True), (False, True, True)], news("весть-срок-длинная", 272))
+
+
 def case_retry_stop_holds(root: Path) -> None:
     # «Стоп» владельца после отказа держит день и тогда, когда красная починена.
     s = red_day(root, "повтор-стоп")
@@ -3563,6 +4017,29 @@ def case_notes_model_errand(root: Path) -> None:
           "Не поручай человеку" in question)
 
 
+def case_notes_model_nothing_to_do(root: Path) -> None:
+    # 19–24.12: 34 из 57 отказов заметок — «раздел пуст»: запрос не говорил о поле ни слова, и
+    # модель честно отвечала пустым списком. Пустой список — ответ «ничего»; пропущенное поле —
+    # не ответ: модель могла забыть нужное действие. Поломка, которую ловит: пустой список —
+    # отказ; пропуск поля печатает «ничего»; запрос не требует явного ответа.
+    silent = {key: value for key, value in GOOD_ANSWER.items() if key != "при_обновлении"}
+    for name, answer, want in (("пустой-список", {**silent, "при_обновлении": []}, ("модель", True)),
+                               ("поля-нет", silent, ("черновик", False)),
+                               ("пустая-строка", {**silent, "при_обновлении": [" "]}, ("черновик", False))):
+        s = model_stand(root, f"заметки-{name}", {"ответ": answer})
+        s.go()
+        text, rows = sent_notes(s), notes_rows(s)
+        check(f"заметки-{name}: путь и пункты модели в выпуске", want,
+              (rows[-1].get("путь") if rows else None, GOOD_ANSWER["исправлено"][0] in text))
+        if want[1]:
+            top = text.split("\n## ")[1] if "\n## " in text else ""
+            check(f"заметки-{name}: раздел «для вас» говорит, что делать нечего", True,
+                  "### Что изменилось для вас\n\n- Ничего делать не нужно.\n" in top + "\n")
+            question = (model_calls(s) or [{}])[0].get("вопрос", "")
+            check("заметки: запрос требует явного ответа в при_обновлении", (True, True),
+                  ("при_обновлении" in question, "пустой список" in question))
+
+
 def case_notes_model_down(root: Path) -> None:
     # Поломка, которую ловит: модель недоступна — поезд встаёт или везёт пакет без записи.
     s = model_stand(root, "заметки-модель-упала", {"код": 2, "ошибка": "отказ: модель недоступна"})
@@ -3688,7 +4165,12 @@ CASES = (case_stand_alive,
          case_retry_untouched_reds_held, case_retry_unrelated_refusal_not_held, case_retry_typical_reds_held, case_retry_traces_held,
          case_retry_project_moved_same_cut, case_retry_project_fix_unsticks_cut,
          case_retry_unexpanded_touches_reds, case_retry_quarantined_red_releases_cut,
-         case_covered_unexpanded_not_counted, case_retry_red_hold_expires, case_retry_stop_holds, case_retry_red_no_wait,
+         case_covered_unexpanded_not_counted, case_retry_red_hold_expires,
+         case_reds_first_still_red, case_reds_first_partial, case_reds_first_limit, case_red_news_once,
+         case_red_news_after_green, case_reds_limit_bounds, case_reds_tree_fails, case_reds_check_not_hung,
+         case_reds_judge_call, case_reds_check_falls, case_reds_check_terminated, case_red_only_in_turn,
+         case_reds_judge_not_finished, case_refusal_news_limit,
+         case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
@@ -3705,7 +4187,7 @@ CASES = (case_stand_alive,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
          case_notes_model_writes, case_notes_model_judged, case_notes_draft_trace, case_notes_model_title_ok,
-         case_notes_model_down, case_notes_errand_words, case_notes_model_errand,
+         case_notes_model_down, case_notes_model_nothing_to_do, case_notes_errand_words, case_notes_model_errand,
          case_notes_no_file_untouched)
 
 

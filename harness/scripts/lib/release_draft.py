@@ -17,6 +17,7 @@ import yaml
 SERVICE_ORIGIN = "evolution-net.py"
 # Работа закончена: ждёт проверки владельцем, проверена им или доказана машиной (приёмка).
 FINISHED = frozenset({"test", "done", "принято"})
+NOTHING_TO_DO = "Ничего делать не нужно."
 
 
 def top_title(text: str) -> str | None:
@@ -119,7 +120,7 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
     summary = f"Выпуск собран поездом: {count} правок, перечисленных выше."
     if not count:
         added = ["Внутренняя работа: законченных новинок в этом выпуске нет."]
-        summary = "Ничего делать не нужно."
+        summary = NOTHING_TO_DO
     parts = [f"## {date} — Выпуск {version}", ""]
     for name, items in (("Исправлено", fixed), ("Добавлено", added)):
         if items:
@@ -129,7 +130,12 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
 
 
 def written_entry(date: str, version: str, answer: dict) -> str:
-    """Запись по ответу модели: заголовок и разделы ставит код, текст пунктов — из ответа."""
+    """Запись по ответу модели: заголовок и разделы ставит код, текст пунктов — из ответа. Пустой
+    список при_обновлении — ответ «делать нечего»; нет поля — не ответ, раздел не печатается, и
+    запись отвергнет замок 6в: модель могла забыть нужное действие."""
+    if answer.get("при_обновлении") == []:
+        answer = {**answer, "при_обновлении": [NOTHING_TO_DO]}
+
     def items(key: str) -> list[str]:
         return [str(item).strip() for item in answer.get(key) or [] if str(item).strip()]
 

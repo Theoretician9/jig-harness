@@ -288,7 +288,8 @@ rm "$b3/cloud-init"; mkdir -p "$tmp/b4"; ln -sf "$(command -v timeout)" "$tmp/b4
 PATH="$tmp/b4" /bin/bash -c ". '$tmp/lib.sh'; дождаться_cloud_init" && echo "ok:   нет cloud-init — без ожидания, rc 0" || { echo "FAIL: без cloud-init функция упала"; fail=1; }
 # 2. chat_id: функция разбирается bash'ем, на stdout ТОЛЬКО число
 printf '#!/bin/sh\ncat "%s/tg.reply"\n' "$tmp" > "$b3/curl"; printf '#!/bin/sh\nexit 0\n' > "$b3/sleep"; chmod +x "$b3/curl" "$b3/sleep"
-printf '{"ok":true,"result":[{"message":{"chat":{"id":424242}}}]}' > "$tmp/tg.reply"
+printf '{"ok":true,"result":[{"update_id":5,"message":{"chat":{"id":424242}}}]}' > "$tmp/tg.reply"
+export ROOT_LOG_DIR="$tmp"   # сюда функция пишет номер сообщения, давшего chat_id
 got=$(runq "узнать_chat_id tok 2>/dev/null"); [ "$got" = 424242 ] && echo "ok:   chat_id: на stdout только число" || { echo "FAIL: chat_id на stdout: «$got»"; fail=1; }
 err=$(runq "узнать_chat_id tok 2>&1 >/dev/null"); grep -q 'chat_id получен' <<<"$err" && echo "ok:   chat_id: подсказки ушли в stderr" || { echo "FAIL: подсказки не в stderr"; fail=1; }
 printf '{"ok":true,"result":[]}' > "$tmp/tg.reply"

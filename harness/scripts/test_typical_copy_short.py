@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 import yaml
@@ -466,17 +467,17 @@ def check_train(work: Path) -> None:
     report(train.refusal_reason({"состояние": "чек-лист"}) == "publish.sh: чек-лист",
            "К11 без находок — причина как раньше", train.refusal_reason({"состояние": "чек-лист"}))
     sent, cards = [], []
-    train.say = lambda ctx, text: sent.append(text) or True
+    turn = types.SimpleNamespace(overruns=sent)  # весть ждёт конца хода: с отказом она одна
     train.card = lambda ctx, key, title, text: cards.append((key, text))
     output = ("замок 6г · типовая копия: шаг «постановка» — 3700 с\n"
               "замок 6г · типовая копия: превышение срока: всего 3832 с при сроке 3600 с "
               "(ключ TYPICAL_COPY_TIMEOUT_SEC); дольше всех — шаг «постановка» 3700 с\n")
-    train.warn_typical_overrun(object(), output)
+    train.warn_typical_overrun(turn, output)
     report(len(sent) == 1 and "превышение срока: всего 3832 с" in sent[0] and "шаг «постановка» — 3700 с" in sent[0]
            and cards and cards[0][0].startswith("release-train:"),
            "К12 превышение срока 6г — тревога поезда в канал с разбивкой по шагам и карточка", (sent, cards))
     sent.clear()
-    train.warn_typical_overrun(object(), "замок 6г · типовая копия: шаг «постановка» — 30 с\n")
+    train.warn_typical_overrun(turn, "замок 6г · типовая копия: шаг «постановка» — 30 с\n")
     report(not sent, "К12 без превышения тревоги нет", sent)
 
 

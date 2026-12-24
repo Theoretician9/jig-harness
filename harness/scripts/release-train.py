@@ -17,7 +17,9 @@
     прибытия прошлого поезда (конец его хода, train.day «конец») прошло `ждёт_очередь_мин`
     release-train.yaml: правки на последних стадиях дожидаются, но не дольше;
   * повтор после красных (прошлый ход отказал красными ворот, состояние 3–4) — не ждёт ни
-    очереди, ни часа: первый заход с новым срезом master везёт HEAD; короткий путь (зачёт
+    очереди, ни часа: первый заход с новым срезом master прогоняет на нём красные прошлого хода
+    (still_red). Ещё красны — пропуск без хода и вести, но не дольше `красное_держит_мин` от конца
+    красного хода; позеленели или не прогнались — везёт HEAD; короткий путь (зачёт
     зелёного прошлых ходов, повтор типовой копии с красных) — внутри publish.sh --поезд.
 Тот же срез после отказа не гоняется по кругу. Слово «перезапусти поезд» (позже прибытия) —
 ускоритель: не ждёт очередь и везёт HEAD и без нового среза. «Стоп» судит admit от прибытия.
@@ -27,6 +29,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import functools
@@ -34,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -101,6 +105,15 @@ RELEASE_DATA = "harness/config/release.yaml"
 STATE_OF = {"выпущен": 2, "нечего везти": 1, "красный выбор": 3, "красное ядро": 4, "не дошли": 5}
 # Отказ красными ворот (выбор или ядро): после него повтор не копит и не ждёт очередь.
 RED_STATES = train_journal.RED_STATES
+# Пропуск повтора: красные прошлого хода прогнаны на новом срезе и ещё красны.
+STILL_RED = "пропуск: красные прошлого хода ещё красны"
+# Дерево среза для этой проверки. Не release-train-*: те publish.sh под своим замком снимает как сирот.
+REDS_TREE = "train-reds-"
+REDS_LOG = "release-train-reds.log"
+# Стадия этой проверки в журнале поезда. Начало, отметки и конец: сторож (train_stall_text) зовёт
+# «ход висит» по молчанию журнала дольше TRAIN_STALL_MIN (20 мин), а «обновление i/3» идёт и дольше.
+REDS_STAGE = "красные прошлого хода"
+CHECK_PULSE_SEC = 300
 # Отказ чек-листа publish.sh и метки его находок, которые судит одна сборка среза: «замок 6» —
 # следы установки в сборке и истории, «замок 6г» — красные прошлого стенда на этой сборке. Тот же
 # срез даст ту же находку; прочие метки (заметки модели, согласие, карантин, живое) зависят от
@@ -127,8 +140,10 @@ class Context:
         self.publish_timeout = int(str(knobs.get("TRAIN_PUBLISH_TIMEOUT_SEC") or DEFAULT_PUBLISH_TIMEOUT_SEC))
         self.publish_hang = int(str(knobs.get("TRAIN_PUBLISH_HANG_SEC") or DEFAULT_PUBLISH_HANG_SEC))
         self.master_gates_lag = int(str(knobs.get("TRAIN_SLICE_MASTER_GATES_LAG") or 0))
+        self.runner_kinds = str(knobs.get("RUNNER_KINDS") or keys.get("RUNNER_KINDS") or "")
         self.started = time.monotonic()
         self.raised: set[str] = set()     # ключи тревог, поднятых этим ходом
+        self.overruns: list[str] = []     # вести о превышении срока, ещё не сказанные владельцу
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
         conf = _read_yaml(self.project / CONFIG)
@@ -173,6 +188,24 @@ def say(ctx: Context, text: str) -> bool:
     print(text)
     return subprocess.run(["bash", str(ctx.project / "scripts" / "tg_send.sh"), text, "--вид", "ответ"],
                           env={**os.environ, "HARNESS_SENDER": SRC}).returncode == 0
+
+
+def say_refusal(ctx: Context, text: str) -> bool:
+    """Отказ хода и превышение срока этим же ходом — одна весть. Не влезло в предел канала или не
+    доставлено — о сроке скажет конец хода (say_overruns)."""
+    whole = "\n".join([text, *ctx.overruns])
+    if len(whole) > CHANNEL_LIMIT:
+        return say(ctx, text)
+    delivered = say(ctx, whole)
+    if delivered:
+        ctx.overruns.clear()
+    return delivered
+
+
+def say_overruns(ctx: Context) -> None:
+    """Превышения, о которых отказ хода не сказал: выпуск вышел, везти нечего или весть отказа — повтор."""
+    while ctx.overruns:
+        say(ctx, ctx.overruns.pop(0))
 
 
 RED_PREFIX = "release-train:red-"
@@ -361,7 +394,12 @@ def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: d
             "поясняют его, правку вне списка не называй — та работа ещё не закончена. "
             "Не переноси в запись слова карточек в кавычках. "
             "Не поручай человеку ничего проверять или делать руками (проверить файл, добавить "
-            "параметр, запустить команду): это делает система — пиши, что она делает сама.\n\n"
+            "параметр, запустить команду): это делает система — пиши, что она делает сама. "
+            "Поле «при_обновлении» — раздел «Что изменилось для вас»: что после обновления станет для человека "
+            "иначе в привычной работе и чего оно от него потребует; называй это фактом, а не приказом. Ответь "
+            "по нему явно, просмотрев все пункты «Что закончено»: есть хоть одно такое — назови каждое; "
+            "нет ни одного — верни пустой список [], и в записи будет «Ничего делать не нужно.». "
+            "Не уверен — назови пункт, а не пустой список. Пропускать поле нельзя.\n\n"
             f"Заголовки правок пакета:\n{titles}\n\nЧто закончено (карточки):\n{summaries}\n\n"
             f"Новые файлы пакета:\n{added}\n")
 
@@ -598,14 +636,15 @@ def stage_seconds(rows: list) -> dict:
 
 
 def warn_publish_overrun(ctx: Context, wall: float, stages: dict) -> None:
-    """publish.sh шёл дольше срока: строка train.overrun в журнал поезда и тревога с разбивкой по стадиям."""
+    """publish.sh шёл дольше срока: строка train.overrun в журнал поезда, карточка и весть с разбивкой
+    по стадиям — вместе с отказом хода, если он будет."""
     split = "; ".join(f"{name} {sec} с" for name, sec in stages["конец"]) or "стадий в журнале нет"
     open_part = f"; не кончилась: {stages['открыта']}" if stages["открыта"] else ""
     record(ctx, "train.overrun", {"секунды": round(wall), "срок": ctx.publish_timeout,
                                   "стадии": dict(stages["конец"]), "открыта": stages["открыта"]})
     text = (f"Поезд: publish.sh шёл {round(wall)} с при сроке {ctx.publish_timeout} с "
             f"(TRAIN_PUBLISH_TIMEOUT_SEC) — по стадиям: {split}{open_part}")
-    say(ctx, text)
+    ctx.overruns.append(text)
     card(ctx, "release-train:publish-overrun", "publish.sh шёл дольше срока", text + ". Уровень: разбор времени.")
 
 
@@ -712,6 +751,26 @@ def overload(ctx: Context, lag: int) -> tuple[bool, bool]:
     return over, over and not was
 
 
+def red_names(data: dict) -> list[str]:
+    return [name for name in (data.get("красные") or "").split(", ") if name]
+
+
+def last_refusal(ctx: Context) -> dict:
+    """Последний ход, чьи красные стоят на срезе их последней проверки (STILL_RED): тот же срез
+    второй раз не проверяется, сдвиг судится от него. «Конец» — самого хода: проверка предел
+    красное_держит_мин не двигает."""
+    last: dict = {}
+    for row in train_journal.rows(ctx.journal):
+        if row.get("src") != SRC:
+            continue
+        data = row["data"]
+        if row.get("event") == "train.day":
+            last = data
+        elif row.get("event") == "train.skip" and data.get("причина") == STILL_RED:
+            last = {**last, **{key: data.get(key) for key in ("срез_проекта", "срез_пакета", "красные")}}
+    return last
+
+
 def last_day(ctx: Context) -> dict:
     """data последнего хода поезда (train.day) или {} — поезда ещё не было."""
     days = own_rows(ctx, "train.day")
@@ -723,7 +782,7 @@ def same_slice(last: dict, now: dict) -> bool:
     Отказ не от среза (замок, чек-лист, очередь) держал срез 20 ч — после него заход; чек-лист
     только находками сборки (SLICE_BOUND_LOCKS) — от среза. «Стоп» — слово владельца: держит срез
     до новой правки, иначе каждый заход слал бы «отменён»."""
-    reds = {name for name in (last.get("красные") or "").split(", ") if name}
+    reds = set(red_names(last))
     held = (last.get("состояние") in RED_STATES or last.get("причина") == STOP_REASON
             or ((last.get("причина") or "").startswith(CHECKLIST_REASON) and bool(reds) and reds <= SLICE_BOUND_LOCKS))
     return held and last.get("решение") == "не поехал" and (
@@ -735,7 +794,7 @@ def reds_untouched(ctx: Context, last: dict, now: dict) -> bool:
     (выбор select-checks.py): новый срез дал бы тот же отказ. 17.12 три таких повтора по 20–30 мин
     кончились «прошлого зелёного среза нет». Нет красных, пары или ответа выбора — судить нечем, идём;
     нераскрытый файл сдвига задевает любую (train_journal.reds_touched)."""
-    reds = {name for name in (last.get("красные") or "").split(", ") if name}
+    reds = set(red_names(last))
     old, new = last.get("срез_проекта"), now.get("срез_проекта")
     if not (reds and old and new and last.get("решение") == "не поехал" and last.get("состояние") in RED_STATES):
         return False
@@ -749,6 +808,116 @@ def red_hold_over(ctx: Context, last: dict) -> bool:
     ended = last.get("конец") or last.get("на")
     return (last.get("состояние") in RED_STATES and bool(ended)
             and ctx.at - dt.datetime.fromisoformat(ended) >= dt.timedelta(minutes=ctx.red_hold_min))
+
+
+def slice_tree(ctx: Context, sha: str) -> Path | None:
+    """Дерево проекта на sha для проверки красных; оставшееся от убитого хода снимается: под замком
+    хода другого живого нет."""
+    where = ctx.project / ".claude" / "worktrees"
+    where.mkdir(parents=True, exist_ok=True)
+    for stale in where.glob(REDS_TREE + "*"):
+        git(ctx.project, "worktree", "remove", "--force", str(stale))
+    tree = Path(tempfile.mkdtemp(prefix=REDS_TREE, dir=where))
+    added = subprocess.run(["git", "-C", str(ctx.project), "worktree", "add", "-q", "--detach", str(tree), sha],
+                           capture_output=True, text=True)
+    if added.returncode == 0:
+        return tree
+    print(f"дерево для проверки красных не собрано: {added.stderr.strip()[-300:]}")
+    # Упав на выкладке файлов, git каталог снимает сам, упав раньше — оставляет.
+    shutil.rmtree(tree, ignore_errors=True)
+    return None
+
+
+@contextlib.contextmanager
+def sigterm_unwinds():
+    """SIGTERM внутри — выход с кодом 143 через finally: по умолчанию он убил бы один поезд, а ворота в
+    своём сеансе остались бы сиротой. Второй SIGTERM уборку не обрывает."""
+    def leave(signum: int, _frame) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        sys.exit(128 + signum)
+
+    before = signal.signal(signal.SIGTERM, leave)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def wait_marked(ctx: Context, proc: subprocess.Popen, limit: float) -> int | None:
+    """Код proc или None — вышел limit, с; раз в CHECK_PULSE_SEC отметка стадии в журнал поезда."""
+    deadline = time.monotonic() + limit
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            return proc.wait(timeout=min(left, CHECK_PULSE_SEC))
+        except subprocess.TimeoutExpired:
+            record(ctx, "train.stage", {"стадия": REDS_STAGE, "фаза": "идёт"})
+    return None
+
+
+def judge_names(ctx: Context, prev: dict, now: dict, names: list[str], limit: float) -> tuple[int | None, Path]:
+    """(код судьи среза judge-slice.sh по названным проверкам, его журнал); None — не прогнаны: нет судьи
+    или дерева, вышел предел. Окружение, runner и вид пакета — те же, что у ворот хода."""
+    log, judge = ctx.log / REDS_LOG, ctx.project / "scripts" / "judge-slice.sh"
+    log.write_text("", encoding="utf-8")
+    tree = slice_tree(ctx, now["срез_проекта"]) if judge.is_file() else None
+    if tree is None:
+        return None, log
+    # Соло после общего прогона здесь — та же проверка второй раз.
+    alone = "|".join(sorted({re.sub(r" \d+/\d+$", "", name) for name in names}))
+    with tempfile.TemporaryDirectory(prefix="train-reds-") as views:
+        env = {**os.environ, "JUDGE_PACKAGE_REPO": str(ctx.package), "JUDGE_VIEW_PARENT": views,
+               "RUNNER_KINDS": ctx.runner_kinds, "HARNESS_GATES_NO_RECHECK": alone}
+        proc = subprocess.Popen(
+            ["bash", str(judge), "--дерево", str(tree), "--пакет-sha", now["срез_пакета"], "--журнал", str(log),
+             "--диапазон", f"{prev['срез_проекта']}..{now['срез_проекта']}", "--имена", "|".join(names), "--всё"],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            return wait_marked(ctx, proc, limit), log
+        finally:
+            if proc.poll() is None:
+                kill_session(proc)
+            git(ctx.project, "worktree", "remove", "--force", str(tree))
+
+
+def check_reds(ctx: Context, prev: dict, now: dict, names: list[str], limit: float) -> tuple[int | None, Path]:
+    """judge_names стадией журнала поезда. «код» — дошла ли проверка до вердикта (по нему сторож мерит обычную
+    длину стадии), «судья» — сам вердикт, «позеленели» читают red_known и known_reds (train_journal.py)."""
+    record(ctx, "train.stage", {"стадия": REDS_STAGE, "фаза": "начало", "предел_с": round(limit)})
+    started, code = time.monotonic(), None
+    try:
+        with sigterm_unwinds():
+            code, log = judge_names(ctx, prev, now, names, limit)
+        return code, log
+    finally:
+        green, red = train_journal.gate_verdicts(ctx.log / REDS_LOG)
+        record(ctx, "train.stage", {"стадия": REDS_STAGE, "фаза": "конец", "код": 0 if code in (0, 1) else 2,
+                                    "судья": code, "секунды": round(time.monotonic() - started),
+                                    "позеленели": ", ".join(name for name in names if name in green - red)})
+
+
+def still_red(ctx: Context, prev: dict, last: dict, now: dict) -> list[str]:
+    """Красные прошлого хода, красные и на срезе now, — не дольше остатка красное_держит_мин. Пусто —
+    позеленели, прощены карантином, не определены или не прогнались: идёт обычный ход, срез судят его
+    ворота."""
+    names = [name for name in red_names(last) if not name.endswith("(не прогнано)")]
+    ended = last.get("конец") or last.get("на")
+    if not (names and ended and last.get("состояние") in RED_STATES):
+        return []
+    hold = dt.timedelta(minutes=ctx.red_hold_min)
+    # Не больше самого предела: часы, переведённые назад, оставили конец хода в будущем.
+    left = min(hold, hold - (ctx.now() - dt.datetime.fromisoformat(ended)))
+    if left <= dt.timedelta():
+        return []
+    code, log = check_reds(ctx, prev, now, names, left.total_seconds())
+    if code != 1:
+        print(f"красные прошлого хода ({', '.join(names)}): код судьи {code} — обычный ход")
+        return []
+    text = log.read_text(encoding="utf-8", errors="replace")
+    forgiven = set(re.findall(r"^  карантин · (.+) — красный, ", text, re.M))
+    red = {name for name in train_journal.gate_verdicts(log)[1]
+           if re.sub(r" \d+/\d+$", "", name) not in forgiven}
+    return [name for name in names if name in red]
 
 
 def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
@@ -797,7 +966,7 @@ def not_going(ctx: Context, reason: str, now: dict, *, tell: bool = False) -> in
            "refused")
     print(f"поезд не поехал: {reason}")
     if tell:
-        say(ctx, f"Поезд выпусков не пойдёт: {reason}")
+        say_refusal(ctx, f"Поезд выпусков не пойдёт: {reason}")
     return 0
 
 
@@ -811,7 +980,7 @@ def depart(ctx: Context) -> int:
     prev = previous_release(ctx)
     # Повтор после красных везёт HEAD: починка, влитая дальше N-го прицепа, иначе не уехала бы.
     now, cut = carried(ctx, prev, bounded=not red)
-    last = last_day(ctx)
+    last = last_refusal(ctx)
     skip = None if restart is not None else held_reason(ctx, last, now)
     if skip:
         record(ctx, "train.skip", {"причина": skip, "отказ": last.get("причина"),
@@ -833,9 +1002,18 @@ def depart(ctx: Context) -> int:
         return 0
     if not admission.ok:
         return refuse(ctx, admission.why, now)
+    if restart is None and red and (reds := still_red(ctx, prev, last, now)):
+        # Пропуск, а не ход: ни train.cut (пара среза залипла бы на нём), ни заметок модели, ни вести.
+        record(ctx, "train.skip", {"причина": STILL_RED, "красные": ", ".join(reds), "отказ": last.get("причина"),
+                                   "состояние": last.get("состояние"), **now})
+        print(f"{STILL_RED}: {', '.join(reds)}")
+        return 0
     again = "перезапуск" if restart is not None else "повтор после красных" if red else ""
     permit = {"годно": True, "с": admission.since, "причина": admission.why}
-    return run_train(ctx, prev, now, again, {**cut, "допуск": permit}, (overloaded, alarm))
+    try:
+        return run_train(ctx, prev, now, again, {**cut, "допуск": permit}, (overloaded, alarm))
+    finally:
+        say_overruns(ctx)
 
 
 def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: tuple[bool, bool]) -> int:
@@ -925,13 +1103,13 @@ def warn_typical_overrun(ctx: Context, output: str) -> None:
         return
     text = "Поезд: стенд 6г шёл дольше срока — " + "; ".join(
         [overrun[-1], *(line for line in lines if line not in overrun)])
-    say(ctx, text)
+    ctx.overruns.append(text)
     card(ctx, "release-train:typical-overrun", "стенд 6г шёл дольше срока", text + ". Уровень: разбор времени.")
 
 
 def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> int:
     """Красно на свежем срезе: прошлый зелёный срез, повтор ядра только на нём (§4.2 п. 3–4)."""
-    reds = [name for name in (first.get("красные") or "").split(", ") if name]
+    reds = red_names(first)
     for name in reds:
         card(ctx, red_key(name), f"красная проверка в поезде: {name}",
              f"Срез поезда не поехал: красная проверка «{name}». Починить.")
@@ -959,9 +1137,34 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
         return stop_day(ctx, base, 4, first, f"красное ядро — {first.get('ядро')}", "release-train:core")
     why = notes_why or ("прошлого зелёного среза нет" if second is None
                         else f"прошлый зелёный срез: {second.get('состояние')}")
-    day_row(ctx, base, 3, "не поехал", {**first, "тег": ""}, причина=why)
-    say(ctx, f"Поезд не ушёл: {'красные ' + ', '.join(reds) + '; ' if reds else ''}{why}.")
+    # Записать «владелец знает» можно только после отправки: недоставленная весть повторится.
+    known = red_known(ctx, why, reds) or say_refusal(
+        ctx, f"Поезд не ушёл: {'красные ' + ', '.join(reds) + '; ' if reds else ''}{why}.")
+    day_row(ctx, base, 3, "не поехал", {**first, "тег": ""}, причина=why, владелец_знает=known)
     return 0
+
+
+def turned_green(ctx: Context) -> set[str]:
+    """Красные прошлого хода, которые проверка (check_reds) после него видела зелёными, — этим заходом или прежним."""
+    names: set[str] = set()
+    for row in train_journal.rows(ctx.journal):
+        if row.get("src") != SRC:
+            continue
+        if row.get("event") == "train.day":
+            names.clear()
+        elif row.get("event") == "train.stage":
+            names.update((row["data"].get("позеленели") or "").split(", "))
+    return names
+
+
+def red_known(ctx: Context, why: str, reds: list[str]) -> bool:
+    """Владельцу уже сказано ровно это: прошлый ход встал по той же причине, и новых красных нет.
+    Позеленевшая с тех пор и снова красная — новая поломка.
+    Строки без поля «владелец_знает» — прежние: тогда весть уходила каждым ходом."""
+    last = last_day(ctx)
+    return (bool(reds) and last.get("решение") == "не поехал" and last.get("состояние") == 3
+            and last.get("причина") == why and set(reds) <= set(red_names(last)) - turned_green(ctx)
+            and last.get("владелец_знает", True))
 
 
 def stop_day(ctx: Context, base: dict, state: int | None, step: dict, why: str, key: str) -> int:
@@ -969,7 +1172,7 @@ def stop_day(ctx: Context, base: dict, state: int | None, step: dict, why: str, 
     news = is_news(ctx, why)
     day_row(ctx, base, state, "не поехал", {**step, "тег": ""}, причина=why)
     if news:
-        say(ctx, f"Поезд не ушёл: {why}.")
+        say_refusal(ctx, f"Поезд не ушёл: {why}.")
     else:
         print(f"поезд не поехал: {why} (повтор — владельцу не шлётся)")
     card(ctx, key, f"поезд выпусков не ушёл: {why}", f"Выпуск остановлен: {why}. Уровень: починка.")
@@ -987,7 +1190,7 @@ def cancelled(ctx: Context, now: dict) -> int:
     держит выход до новой правки: тот же срез после отказа не гоняется."""
     record(ctx, "train.day", {"состояние": None, "решение": "не поехал", "причина": STOP_REASON, **now},
            "refused")
-    say(ctx, "Поезд отменён по твоему слову.")
+    say_refusal(ctx, "Поезд отменён по твоему слову.")
     return 0
 
 

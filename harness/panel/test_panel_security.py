@@ -56,6 +56,8 @@ except Exception as error:   # служба не поднимается — эт
     judge(False, f"службы панели нет: {error}")
     summary_and_exit()
 
+# Сторож зависания, а не мера скорости: на занятой машине панель отвечает дольше 10 с.
+REQUEST_TIMEOUT_SEC = 60
 SECRET = "ПРОБА-СЕКРЕТ-НЕ-НАСТОЯЩИЙ"  # не-секрет: образец текста бумаги
 DETAIL_ID = "hr.proba"
 
@@ -78,7 +80,7 @@ def call(port, method, path, headers=None, form=None, data=None):
     elif data is not None:
         body = json.dumps(data).encode()
         headers["Content-Type"] = "application/json"
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REQUEST_TIMEOUT_SEC)
     try:
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()

@@ -466,10 +466,12 @@ def reuse(journal: Path, root: Path, past: str, cut: str, hours: float,
 def known_reds(journal: Path, past: str, hours: float, names: list[str]) -> list[str]:
     """Имена, чей последний вердикт в ходах того же прошлого выпуска — красный (и соло): их соло
     в этом ходе только повторил бы известное. Ход берётся тот же, что у reuse; сдвиг не судится:
-    починка позеленит общий прогон, а соло нужно лишь красной."""
+    починка позеленит общий прогон, а соло нужно лишь красной. Позеленевшая с тех пор в проверке
+    поезда (release-train.py check_reds) соло получает: снова красная в общем прогоне — может быть флейк."""
     open_names, red_names = set(names), set()
     for row in reversed(rows(journal)):
         data = row["data"]
+        open_names -= set((data.get("позеленели") or "").split(", "))
         gates = Path(str(data.get("журнал_ворот") or ""))
         if (row.get("src") != PUBLISHER or data.get("ворота") not in SELECTION_JUDGED
                 or data.get("прошлый_sha_проекта") != past or not open_names

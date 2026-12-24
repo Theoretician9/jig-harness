@@ -364,8 +364,24 @@ def case_slow_talker_not_killed(root: Path) -> None:
     check("медленный-говорит: train.overrun — секунды больше срока и стадия 6г с секундами", True,
           bool(over) and over[-1]["data"].get("секунды", 0) > LIMIT
           and over[-1]["data"].get("стадии", {}).get("6г") == 7)
-    check("медленный-говорит: тревога в канал с разбивкой по стадиям", True,
-          any("при сроке" in m and "6г 7 с" in m for m in s.said()))
+    check("медленный-говорит: отказ и превышение — одна весть с разбивкой по стадиям", [True],
+          [m.startswith("Поезд не ушёл") and "при сроке" in m and "6г 7 с" in m for m in s.said()])
+
+
+def case_slow_release_keeps_news(root: Path) -> None:
+    # Поломка: превышение срока при вышедшем выпуске молчит или теряет разбивку по стадиям.
+    s, _, _, marks = hang_stand(root, "медленный-выпуск")
+    step = {"v": 1, "ts": "2026-12-16T00:00:00+05:00", "src": "scripts/publish.sh", "event": "train.step",
+            "outcome": "ok", "data": {"состояние": "выпущен", "тег": "v0.2.0", "срез_проекта": s.s2,
+                                      "срез_пакета": s.p2, "ворота": "зелёные"}}
+    (marks / "строка-стадии").write_text(STAGE_ROW + json.dumps(step, ensure_ascii=False) + "\n", encoding="utf-8")
+    (s.proj / "scripts" / "publish.sh").write_text(
+        SLOW_TALKER.format(marks=marks, journal=s.logs / "release-train.jsonl", ticks=4 * LIMIT), encoding="utf-8")
+    go_timed(s)
+    said = s.said()
+    check("медленный-выпуск: весть о выпуске и весть о сроке с разбивкой", (2, 1, 1),
+          (len(said), sum(m.startswith("Выпуск v0.2.0") for m in said),
+           sum("при сроке" in m and "6г 7 с" in m for m in said)))
 
 
 def case_template_train_key(root: Path) -> None:
@@ -606,7 +622,7 @@ def case_typical_ceiling_key(root: Path) -> None:
 
 CASES = (case_hang_group_killed, case_timeout_tag_on_remote, case_timeout_branch_without_tag,
          case_timeout_push_not_landed, case_timeout_old_tag_not_release, case_timeout_remote_hangs,
-         case_escaped_pipe_holder, case_slow_talker_not_killed,
+         case_escaped_pipe_holder, case_slow_talker_not_killed, case_slow_release_keeps_news,
          case_template_train_key,
          case_tag_on_public_head, case_tag_ancestor_ok, case_tag_not_ancestor_refused,
          case_tag_version_mismatch_refused, case_tag_remote_existing_not_moved,

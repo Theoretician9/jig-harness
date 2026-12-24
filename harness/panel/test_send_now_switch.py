@@ -28,6 +28,8 @@ sys.path.insert(0, str(ПАНЕЛЬ))
 
 import yaml  # noqa: E402
 
+# Сторож зависания, а не мера скорости: на занятой машине панель отвечает дольше 10 с.
+REQUEST_TIMEOUT_SEC = 60
 КЛЮЧ = "PANE_SEND_NOW"
 путей = 0
 неудач = 0
@@ -55,7 +57,7 @@ def запрос(url, данные=None, заголовки=None):
     if тело is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as ответ:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as ответ:
             return ответ.status, ответ.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as беда:
         return беда.code, беда.read().decode("utf-8", "replace")

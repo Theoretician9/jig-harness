@@ -131,7 +131,7 @@ ROOT_LOG_DIR=/usr/local/lib/harness/log
   # Человек всё равно должен написать боту, чтобы канал заработал. Раз так —
   # пусть пишет один раз, а число возьмёт код: переписанный руками chat_id
   # это лишний вопрос и целый класс ошибок (указание владельца 13.09.2026).
-  local token="$1" tick id
+  local token="$1" tick id update
   # Функцию зовут в $(…): всё, что не chat_id, обязано идти в stderr, иначе подсказки
   # попадут в значение TG_CHAT_ID. Кириллица в имени переменной bash 5.2 не принимает.
   скажи "" >&2
@@ -148,9 +148,11 @@ except Exception:
 for о in reversed(д.get("result") or []):
     ч = (о.get("message") or о.get("edited_message") or {}).get("chat") or {}
     if ч.get("id"):
-        print(ч["id"]); break
+        print(ч["id"], о["update_id"]); break
 ' 2>/dev/null)
+    read -r id update <<<"$id" || true
     if [[ "$id" =~ ^-?[0-9]+$ ]]; then
+      printf '%s\n' "$update" > "$ROOT_LOG_DIR/сообщение-chat-id" || true
       скажи "  chat_id получен из вашего сообщения: $id" >&2
       printf '%s\n' "$id"
       return 0
@@ -187,6 +189,67 @@ try:
 except Exception:
     pass
 ' 2>/dev/null || true
+}
+
+диспетчер_жил() { # на этой машине диспетчер уже стартовал: очередь бота — его
+  compgen -G "$LOG_DIR/tg-dispatcher.log*" >/dev/null || [[ -e "$LOG_DIR/tg_offset" ]] \
+    || systemctl is-active --quiet harness-dispatcher
+}
+
+отметить_начало() { # начало ПЕРВОЙ установки — один раз; «нет» — неизвестно, старые сообщения не трогаем
+  # Часы — Telegram: по ним же стоит date у сообщений, а часы новой машины могут спешить.
+  local file="$ROOT_LOG_DIR/начало-установки" header stamp=нет
+  if (( DRY )) || [[ -e "$file" ]]; then return 0; fi
+  if ! compgen -G "$STAMP_DIR/*.done" >/dev/null && [[ ! -e "$HARNESS_ROOT/harness.conf" ]] && ! диспетчер_жил; then
+    header=$(curl -s --max-time 10 -o /dev/null -D - "${TG_API_BASE:-https://api.telegram.org}/" 2>/dev/null \
+      | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | tail -n 1) || header=""
+    [[ -z "$header" ]] || stamp=$(date -d "$header" +%s 2>/dev/null) || stamp=нет
+  fi
+  mkdir -p "$ROOT_LOG_DIR"
+  printf '%s\n' "$stamp" > "$file"
+}
+
+спросить_бота() { # $1 = метод Bot API → ответ на stdout; rc 1 — нет токена, сети или ok:true (409 — токен занят)
+  local token out
+  token="$(read_saved_token)" || return 1
+  out=$(printf 'url = "%s/bot%s/%s"\n' "${TG_API_BASE:-https://api.telegram.org}" "$token" "$1" \
+    | curl -s --max-time 15 -K - 2>/dev/null) || return 1
+  jq -e '.ok == true' >/dev/null 2>&1 <<<"$out" || return 1
+  printf '%s\n' "$out"
+}
+
+забыть_старые_сообщения() { # до первого запуска диспетчера: /start, отправленный до установки, агенту не пересылается
+  # Отмечается только начало очереди: сообщения старше установки и то, что дало chat_id. На первом
+  # ином — стоп: лишний /start лучше потерянного слова владельца. offset=-1 не годится — забывает всю очередь.
+  local start chat menu queue last count
+  [[ "${INSTALL_CHANNEL_CHECK:-1}" != "0" ]] || return 0
+  start="$(cat "$ROOT_LOG_DIR/начало-установки" 2>/dev/null)" || return 0
+  [[ "$start" =~ ^[0-9]+$ ]] || return 0
+  if диспетчер_жил; then return 0; fi
+  chat="$(cat "$ROOT_LOG_DIR/сообщение-chat-id" 2>/dev/null)" || chat=""
+  if menu="$(спросить_бота getMyCommands)"; then
+    # Меню боту ставит диспетчер при старте: есть меню — бот служил копии на другой машине.
+    jq -e '.result == []' >/dev/null 2>&1 <<<"$menu" || return 0
+    if queue="$(спросить_бота getUpdates)"; then
+      read -r last count < <(python3 -c '
+import json, sys
+начало, чат = int(sys.argv[1]), sys.argv[2]
+последнее, число = "", 0
+for о in json.load(sys.stdin)["result"]:
+    даты = [т.get("edit_date") or т["date"] for т in о.values() if isinstance(т, dict) and "date" in т]
+    if str(о["update_id"]) != чат and not (даты and max(даты) < начало):
+        break
+    последнее, число = о["update_id"], число + 1
+print(последнее, число)
+' "$start" "$chat" <<<"$queue") || true
+      [[ "$last" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 0   # старых нет: python напечатал одно число
+      if спросить_бота "getUpdates?offset=$((last + 1))&limit=1" >/dev/null; then
+        скажи "  старые сообщения боту отмечены прочитанными: $count"
+        return 0
+      fi
+    fi
+  fi
+  скажи "  ВНИМАНИЕ: бот не ответил (нет сети или токен занят другим потребителем) — агент может получить старый /start"
 }
 
 спросить_токен() { # читает токен в BOT_TOKEN, пока Telegram его не примет (нет связи — берём как есть)
@@ -276,6 +339,20 @@ MANUAL_LIST=()
 
 заголовок() { printf '\n==================== %s ====================\n' "$*"; }
 скажи()     { printf '%s\n' "$*"; }
+
+на_выходе() { # последняя строка вывода — одна на любой исход: её ждёт тот, кто запустил установку фоном
+  local rc=$?
+  trap '' TERM INT   # второй сигнал не должен отнять строку
+  (( SELFTEST )) && return 0
+  (( rc == 0 || ${#FAILED_LIST[@]} )) || FAILED_LIST+=("установка прервана: код $rc, место — «$CURRENT_STEP»")
+  if declare -F финал >/dev/null; then финал || true; fi   # до опроса сводить нечего
+  скажи ""
+  скажи "ИТОГ ПРОГОНА УСТАНОВЩИКА: код $rc, отказов ${#FAILED_LIST[@]}"
+}
+# Без ловушек сигнала `$?` на выходе — код прошлой удачной команды, и оборванная установка назвалась бы успешной.
+trap 'на_выходе' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 стоп() { # стоп "имя шага" "что не так" "команда диагностики"
   printf '\nСТОП на шаге «%s»: %s\n' "$1" "$2" >&2
@@ -588,7 +665,8 @@ pin_release_key_on_resume() { # живая копия: этот же прого�
   local file name temp out rc number=0 door="$PROJECT_DIR/scripts/account-switch.py"
   READY_KEYS=0
   # Обрыв посреди живого вызова не оставляет ключа во временном файле. HUP установщик глушит раньше.
-  trap 'запуск_от_агента "$AGENT_USER" rm -f -- "$SECRETS_DIR"/.account-key-*.new; exit 1' TERM INT
+  trap 'запуск_от_агента "$AGENT_USER" rm -f -- "$SECRETS_DIR"/.account-key-*.new; exit 143' TERM
+  trap 'запуск_от_агента "$AGENT_USER" rm -f -- "$SECRETS_DIR"/.account-key-*.new; exit 130' INT
   for file in ${ACCOUNT_KEY_FILES:-}; do
     number=$((number + 1)); name="key-$number"; temp=".account-key-$number.new"
     скажи "  + готовый ключ $number → профиль $name (account-switch.py --профиль-добавить --орг-владельца)"
@@ -615,7 +693,8 @@ pin_release_key_on_resume() { # живая копия: этот же прого�
       FAILED_LIST+=("готовый ключ $number не принят: $out")
     fi
   done
-  trap - TERM INT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
 }
 
 # ── первый коммит каркаса и заготовка журнала пакета ────────────────────────
@@ -1947,6 +2026,7 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
     проверить_юнит "$step" /etc/systemd/system/harness-dispatcher.service
+    забыть_старые_сообщения
     делай "systemctl daemon-reload && systemctl enable --now harness-dispatcher"
     проверка "$step" "harness-dispatcher активен" \
       "[ \"\$(systemctl is-active harness-dispatcher)\" = active ]" \
@@ -2525,6 +2605,7 @@ EOF
 
 (( DRY )) && заголовок "РЕЖИМ --dry-run: команды печатаются, НИЧЕГО не исполняется"
 [[ -n "${TMUX:-}${STY:-}" ]] || скажи "Совет: запускайте установку в tmux или screen — обрыв SSH не убьёт её посреди apt."
+отметить_начало
 проверить_ос_установки
 опрос
 
@@ -2543,7 +2624,8 @@ if (( ! DRY )); then
   mkdir -p "$ROOT_LOG_DIR"
   INSTALL_LOG="$ROOT_LOG_DIR/install.log"
   touch "$INSTALL_LOG"; chmod 640 "$INSTALL_LOG"
-  exec > >(tee -a "$INSTALL_LOG") 2>&1
+  # Ctrl+C приходит всей группе: без ловушки tee умер бы раньше итоговой строки.
+  exec > >(trap '' TERM INT; exec tee -a "$INSTALL_LOG") 2>&1
   скажи "полный вывод установки пишется в $INSTALL_LOG"
   дождаться_cloud_init
 fi
@@ -2569,7 +2651,6 @@ MANUAL_FILE="$ROOT_LOG_DIR/ОСТАЛОСЬ-РУКАМИ.txt"
   сводка
 }
 FINAL_DONE=0
-trap 'финал' EXIT
 
 выдать_sudoers() { # $1=шаг $2=имя файла в sudoers.d $3=команда, печатающая содержимое
   # Файл сперва собирается и проверяется во временном месте: битый файл в

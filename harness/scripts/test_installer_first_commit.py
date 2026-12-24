@@ -17,6 +17,11 @@ USTANOVIT.sh вышел кодом 0. Отказ ушёл строкой в «У
 Случаи:
   1) гейт отвергает первый коммит → код установщика ≠ 0, коммита нет;
   2) гейт пропускает → код 0, коммит есть (проба отличает успех от отказа).
+  3) упавшая команда шага → код установщика тот же (7);
+  4) SIGTERM и SIGINT всей группе посреди шага → 143 и 130;
+  5) отказ до шагов (пакет без harness/) — настоящий установщик целиком, --dry-run → код 1.
+Во всех последняя строка вывода — «ИТОГ ПРОГОНА УСТАНОВЩИКА» с тем же кодом, и она одна; отказов в ней ноль только при коде 0:
+копия CRM Эрист 21.12 ждала конца по слову «УПАЛ», а оно печатается и посреди прогона.
 Условие проба создаёт сама: свой каталог harness-run-* под TMPDIR.
 
 Дверь мутаций: USTANOVIT_UNDER_TEST — установщик, который судит проба.
@@ -25,15 +30,19 @@ USTANOVIT.sh вышел кодом 0. Отказ ушёл строкой в «У
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FUNC_START = re.compile(r"^([^\s#(){}=]+)\(\)\s*\{")
 STUBBED = ("зафиксировать_пакет", "осталось_руками")
 KEEP_STEP = "шаг_11"
+BODY_STEP = "шаг_12"      # на её место случай ставит свою беду
+FINAL = re.compile(r"^ИТОГ ПРОГОНА УСТАНОВЩИКА: код (\d+), отказов (\d+)$")
 
 
 def installer() -> Path:
@@ -80,7 +89,7 @@ def run_tail(lines: list[str]) -> str:
     return "\n".join(lines[start:]) if start is not None else ""
 
 
-def build_mini(src: Path, stand: Path) -> tuple[str, str]:
+def build_mini(src: Path, stand: Path, body_step: str = ":") -> tuple[str, str]:
     """Малый установщик; вторым — беда разбора (пусто, если всё найдено)."""
     lines = src.read_text(encoding="utf-8").splitlines()
     funcs, trap, tail = functions(lines), err_trap(lines), run_tail(lines)
@@ -90,8 +99,10 @@ def build_mini(src: Path, stand: Path) -> tuple[str, str]:
     if missing or not trap or not tail or KEEP_STEP not in steps:
         return "", (f"разбор установщика пуст: функций {len(funcs)}, нет {missing}, "
                     f"ловушка ERR {'есть' if trap else 'нет'}, хвост {'есть' if tail else 'нет'}, шагов {len(steps)}")
-    stubs = [f"{n}() {{ :; }}" for n in steps if n != KEEP_STEP]
-    stubs += ["зафиксировать_пакет() { return 0; }", "осталось_руками() { :; }", "идёт_установка() { :; }"]
+    stubs = [f"{n}() {{ {body_step if n == BODY_STEP else ':'}; }}" for n in steps if n != KEEP_STEP]
+    stubs += ["зафиксировать_пакет() { return 0; }", "осталось_руками() { :; }", "идёт_установка() { :; }",
+              "отметить_начало() { :; }", "pin_release_key_on_resume() { :; }", "pin_release_key() { :; }"]
+    traps = [line for line in lines if re.match(r"trap '(на_выходе|финал|exit \d+)' [A-Z]+$", line)]
     body = [
         "set -Eeuo pipefail",
         trap,
@@ -106,7 +117,7 @@ def build_mini(src: Path, stand: Path) -> tuple[str, str]:
         *[v for k, v in funcs.items() if k not in STUBBED],
         *stubs,
         "FINAL_DONE=0",
-        "trap 'финал' EXIT",
+        *traps,
         tail,
     ]
     return "\n".join(body) + "\n", ""
@@ -134,36 +145,79 @@ def has_commit(proj: Path) -> bool:
                           capture_output=True, env=clean_env()).returncode == 0
 
 
+def final_line(out: str, code: int) -> str:
+    """Беда последней строки вывода; пусто — она одна, на месте и называет настоящий код."""
+    lines = out.strip().splitlines() or [""]
+    said = [m for line in lines if (m := FINAL.match(line))]
+    if len(said) != 1 or not FINAL.match(lines[-1]):
+        return f"итоговых строк {len(said)}, последняя «{lines[-1]}»"
+    named, refused = map(int, said[0].groups())
+    return "" if named == code and (refused == 0) == (code == 0) else f"код {code}, а строка — «{lines[-1]}»"
+
+
+def run_mini(stand: Path, sig: int | None) -> tuple[int, str]:
+    env = {**clean_env(), "TMPDIR": str(stand)}
+    with subprocess.Popen(["bash", str(stand / "mini.sh")], cwd=stand, env=env, text=True, start_new_session=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        if sig:
+            deadline = time.time() + 60
+            while not (stand / "in-step").exists() and time.time() < deadline:
+                time.sleep(0.1)
+            time.sleep(0.3)
+            os.killpg(proc.pid, sig)
+        out, _ = proc.communicate(timeout=120)
+    return proc.returncode, out
+
+
+def early_refusal(src: Path, stand: Path) -> tuple[int, str]:
+    """Настоящий установщик целиком, рядом нет harness/: отказ до первого шага."""
+    stand.mkdir()
+    shutil.copy(src, stand / "USTANOVIT.sh")
+    done = subprocess.run(["bash", str(stand / "USTANOVIT.sh"), "--dry-run"], stdin=subprocess.DEVNULL, text=True,
+                          env={**clean_env(), "HARNESS_INSTALL_CONF": str(stand / "none.conf")},
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    return done.returncode, done.stdout
+
+
 def main() -> int:
     src = installer()
     if not src.is_file():
         print(f"ПЕРВЫЙ-КОММИТ: нет установщика {src}")
         return 1
     root = Path(tempfile.mkdtemp(prefix="harness-run-first-commit-"))
+    wait = 'touch "$PROJECT_DIR/../in-step"; sleep 20'
+    # имя, код гейта, тело шага, сигнал, ожидаемый код, есть ли коммит
+    cases = [("1) гейт отверг первый коммит", 1, ":", None, 1, False),
+             ("2) гейт пропустил", 0, ":", None, 0, True),
+             ("3) команда шага упала с кодом 7", 0, "(exit 7)", None, 7, True),
+             ("4) SIGTERM посреди шага", 0, wait, signal.SIGTERM, 143, True),
+             ("4) SIGINT посреди шага", 0, wait, signal.SIGINT, 130, True)]
     failed = 0
     try:
-        cases = [("1) гейт отверг первый коммит → код ≠ 0, коммита нет", 1, False),
-                 ("2) гейт пропустил → код 0, коммит есть", 0, True)]
-        for n, (name, gate_rc, want_ok) in enumerate(cases):
+        for n, (name, gate_rc, body, sig, want, want_commit) in enumerate(cases):
             stand = root / f"c{n}"
             (stand / "log").mkdir(parents=True)
-            mini, why = build_mini(src, stand)
+            mini, why = build_mini(src, stand, body)
             if why:
                 print(f"ПЕРВЫЙ-КОММИТ: {why} — судить нечего")
                 return 1
             make_project(stand / "proj", gate_rc)
             (stand / "mini.sh").write_text(mini, encoding="utf-8")
-            env = {**clean_env(), "TMPDIR": str(stand)}
-            r = subprocess.run(["bash", str(stand / "mini.sh")], cwd=stand, env=env,
-                               capture_output=True, text=True, timeout=120)
+            code, out = run_mini(stand, sig)
             committed = has_commit(stand / "proj")
-            ok = (r.returncode == 0) == want_ok and committed == want_ok
+            trouble = final_line(out, code)
+            ok = code == want and committed == want_commit and not trouble
             failed += not ok
-            print(f"{'ok  ' if ok else 'FAIL'} {name}: код {r.returncode}, коммит {'есть' if committed else 'нет'}"
-                  + ("" if ok else f"; хвост вывода: {(r.stdout + r.stderr).strip()[-300:]!r}"))
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: код {code} (ждали {want}), коммит {'есть' if committed else 'нет'}"
+                  + (f"; {trouble}" if trouble else "") + ("" if ok else f"; хвост вывода: {out.strip()[-300:]!r}"))
+        code, out = early_refusal(src, root / "early")
+        trouble = final_line(out, code)
+        ok = code == 1 and "нет каталога harness/" in out and not trouble
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} 5) отказ до шагов: код {code}" + (f"; {trouble}" if trouble else ""))
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    print(f"ПЕРВЫЙ-КОММИТ: случаев 2, упало {failed}")
+    print(f"ПЕРВЫЙ-КОММИТ: случаев {len(cases) + 1}, упало {failed}")
     return 1 if failed else 0
 
 

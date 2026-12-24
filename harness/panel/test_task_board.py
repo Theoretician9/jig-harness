@@ -64,6 +64,8 @@ except Exception as error:   # служба не поднимается — эт
     path_bad(f"службы панели нет: {error}")
     summary_and_exit()
 
+# Сторож зависания, а не мера скорости: на занятой машине панель отвечает дольше 10 с.
+REQUEST_TIMEOUT_SEC = 60
 HARNESS_CONF_TEXT = """PUSH_NEEDS_OWNER=0
 DEPLOY_NEEDS_OWNER=1
 PUBLISH_NEEDS_OWNER=1
@@ -108,7 +110,7 @@ def request(url, data=None, headers=None, method=None, form=None):
     elif body is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode("utf-8", "replace")
@@ -119,7 +121,7 @@ def request(url, data=None, headers=None, method=None, form=None):
 def raw_get(port, path, headers=None):
     """GET с путём КАК ЕСТЬ: клиент не вправе «починить» `..` или `%2F` за нас,
     иначе проба обхода каталога проверяла бы клиента, а не службу."""
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=REQUEST_TIMEOUT_SEC)
     try:
         conn.request("GET", path, headers=headers or {})
         response = conn.getresponse()
@@ -142,7 +144,7 @@ def raw_post_headers(url, form):
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
     opener = urllib.request.build_opener(_NoRedirects)
     try:
-        with opener.open(req, timeout=10) as response:
+        with opener.open(req, timeout=REQUEST_TIMEOUT_SEC) as response:
             return dict(response.headers)
     except urllib.error.HTTPError as error:
         return dict(error.headers)

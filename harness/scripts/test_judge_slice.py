@@ -623,6 +623,22 @@ def case_k_known_red_no_solo(tmp: Path) -> None:
     check("К1: красная прошлого хода — воротам «без соло» названа она", True, "без_соло=правленая" in called)
     check("К1: вслух названо, кому соло не гоняется", True, "без соло: правленая" in out)
 
+    def reds_check(green: str) -> None:
+        """Быстрая проверка поезда (release-train.py check_reds) после хода: green — позеленевшие."""
+        row = {"v": 1, "ts": dt.datetime.now(dt.timezone.utc).isoformat(), "src": "scripts/release-train.py",
+               "event": "train.stage", "outcome": "ok", "data": {"фаза": "конец", "позеленели": green}}
+        with open(base / "лог" / TRAIN_JOURNAL_NAME, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    # Поломка: позеленевшая после красного хода остаётся «красной и соло» — её флейк держит выпуск.
+    reds_check("правленая")
+    code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-1а.log"))
+    check("К1а: после красного хода проверена зелёной — соло снова у неё", True, "без_соло=" in called)
+    red_turn_row(base, prev, "правленая")
+    reds_check("другая")
+    code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-1б.log"))
+    check("К1б: позеленела другая — эта по-прежнему без соло", True, "без_соло=правленая" in called)
+
     red_turn_row(base, "b" * 40, "правленая")
     code, out, called = run_judge(base, *args, "--журнал", str(base / "лог/ворота-2.log"))
     check("К2: красная хода ДРУГОГО прошлого выпуска не в счёт", True, "без_соло=" in called)

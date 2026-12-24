@@ -28,6 +28,7 @@
   б13 дежурный не гасит тревоги и метки за окном; карта не разобралась — гашения нет;
   б14 настоящий alert-task.py: рядом с неслитой веткой появилась rb-ветка (прежняя цела или
      снята) — тревога прежнего имени открыта, пока rb-ветка не слита;
+  б16 каталога очереди ещё нет (свежая копия): дежурный пишет снимок, а не падает;
   б15 настоящий alert-task.py: карта пуста, без lines, не словарь или её нет — тревога открыта.
 
 Двери мутаций: HARNESS_ABANDONED_BRANCHES — путь библиотеки (мутировать КОПИЮ);
@@ -502,10 +503,21 @@ def case_empty_map_keeps_alarm(tmp: Path) -> None:
     check("б15: карта цела, тревожных карточек в ней нет — гашение работает", [], writer.open_keys())
 
 
+def case_no_queue_dir(tmp: Path) -> None:
+    # Поломка: на свежей копии (CRM Эрист 21.12) снимок писался в каталог, которого нет, — дежурный rc 1.
+    print("б16) каталога очереди нет — снимок ложится")
+    queue = tmp / "b16" / "merge-queue"
+    try:
+        ab.watch(queue, [], lambda argv: 0, lambda item: None)
+    except FileNotFoundError as exc:
+        print(f"    {exc}")
+    check("б16: снимок записан", True, (queue / ab.SNAPSHOT).is_file())
+
+
 CASES = (case_refused_abandoned, case_queued_not_abandoned, case_merged_last, case_rebased_into_master,
          case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty,
          case_rebase_alarms, case_alarm_outlives_window, case_duty_keeps_old_alarms, case_rebased_twin_keeps_alarm,
-         case_empty_map_keeps_alarm)
+         case_empty_map_keeps_alarm, case_no_queue_dir)
 
 
 def main() -> int:
