@@ -145,6 +145,9 @@ def заменить(текст: str, ключ: str, значение: str) -> s
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--pin-release-key"]:   # ключ выпуска — не настройка: реестра он не касается
+        import release_key_pin
+        return release_key_pin.main(argv[1:], КОРЕНЬ / "harness" / "config" / "release-signers")
     argv = [а for а in argv if а != "--под-sudo"]
     if len(argv) != 2:
         return отказ(2, "нужно ровно два довода: <ключ> <значение>")

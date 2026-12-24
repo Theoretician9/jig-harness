@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1292,6 +1293,9 @@ def двери_только_оркестратору(cmd: str, видимое: s
         if any(_код_зовёт_дверь_поезда(код) for код in _код_python_c(cmd)):
             return ("необратимые двери — только сессия оркестратора (И-2): "
                     "помощник зовёт дверь поезда из python -c")
+        if GIT_PUSH.search(видимое) or any(_git_push_звено(звено) for звено in _звенья(cmd)):
+            return ("git push — только сессия оркестратора (И-2): помощник оставляет коммит в своей ветке\n"
+                    "и называет её в отчёте")
     if КЛЮЧ_СТЕНДА_В_КОМАНДЕ.search(видимое) and ДВЕРЬ_ПО_ИМЕНИ.search(видимое):
         return (f"ключ стенда {КЛЮЧ_СТЕНДА_ПРАВИЛА} у двери — только внутри пробы: из команды он "
                 "подменил бы журнал кнопок и открыл необратимое без владельца")
@@ -1316,7 +1320,8 @@ def _запуск_пробы(argv: list[str]) -> str | None:
         if any(ф in ("-c", "-m", "-n") or (ф[1:2] != "-" and "c" in ф[1:]) for ф in флаги):
             return None
         at = next((i for i, а in enumerate(доводы) if not а.startswith("-")), None)
-        if at is None:
+        # «python3 - <файл>»: программа приходит со входа, файл — её довод. У bash «-» скрипт не отменяет.
+        if at is None or ("-" in доводы[:at] and os.path.basename(скрипт).startswith("python")):
             return None
         скрипт, доводы = доводы[at], доводы[at + 1:]
     elif "/" not in скрипт:
@@ -1328,6 +1333,21 @@ def _запуск_пробы(argv: list[str]) -> str | None:
     return None
 
 
+def _только_список(звено: dict) -> bool:
+    """`--список` у пробы, которая сама его разбирает: печатает имена случаев и выходит.
+
+    Проба, которая довода не знает, пошла бы целиком, поэтому судит текст файла.
+    """
+    argv = звено["argv"]
+    if "--список" not in argv or any(а.startswith("--selftest") for а in argv):
+        return False
+    try:
+        with open(os.path.join(звено["каталог"], _запуск_пробы(argv)), encoding="utf-8") as файл:
+            return bool(re.search(r'if "--список" in (?:sys\.)?argv:', файл.read()))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def проба_мимо_места(cmd: str) -> str | None:
     """Причина отказа: помощник запускает пробу не через общий пул тяжёлых прогонов.
 
@@ -1336,12 +1356,16 @@ def проба_мимо_места(cmd: str) -> str | None:
     if not ПОМОЩНИК:
         return None
     for звено in _звенья(cmd):
-        if _запуск_пробы(звено["argv"]):
+        if _запуск_пробы(звено["argv"]) and not _только_список(звено):
             команда = " ".join(shlex.quote(а) for а in звено["argv"])
+            ступени = json.dumps([{"имя": "пробы", "команда": звено["argv"], "потолок_с": 1800}], ensure_ascii=False)
             return ("Помощник запускает пробу мимо общего пула тяжёлых прогонов: при 13 помощниках\n"
                     "пробы разом съедают машину (load 21,9 на 8 ядрах 19.11), и канал владельца ждёт.\n"
                     f"оберни: bash scripts/heavy-slot.sh -- {команда}\n"
-                    "Фоном так же: setsid nohup bash scripts/heavy-slot.sh -- <команда> > <журнал> 2>&1 < /dev/null &")
+                    "Фоном так же: setsid nohup bash scripts/heavy-slot.sh -- <команда> > <журнал> 2>&1 < /dev/null &\n"
+                    "Мест нет или идёт выпуск — на втором сервере (уходят отслеживаемые файлы дерева; код 10 —\n"
+                    "сервер недоступен, тогда через обёртку):\n"
+                    f"python3 scripts/remote-run.py пробы --дерево . --ступени {shlex.quote(ступени)} --итог-в /tmp/проба-итог")
     return None
 
 
@@ -2822,9 +2846,9 @@ TG_SEND_CALL = re.compile(
     _CMD_POS + _PRE + r"(?:(?:bash|sh|source|\.)\s+(?:-\S+\s+)*)?[\"']?(?:[^\s;&|<>\"']*/)?tg_send\.sh(?![\w.-])",
     re.MULTILINE)
 # Входящие и запись STATE.md — по «видимому»: слово в кавычках рассказ, а не путь.
+_ВХОДЯЩИЕ = r"(?<![\w.-])inbox(?:/|(?![\w.-]))"
 INBOX_OR_STATE_WRITE = re.compile(
-    r"(?<![\w.-])inbox(?:/|(?![\w.-]))"
-    r"|>>?\s*" + _STATE_FILE +
+    _ВХОДЯЩИЕ + r"|>>?\s*" + _STATE_FILE +
     r"|(?<![\w.-])tee\b[^;&|\n]*\s" + _STATE_FILE +
     r"|(?<![\w.-])sed\b[^;&|\n]*\s-[A-Za-z]*i[^;&|\n]*\s" + _STATE_FILE +
     r"|(?<![\w.-])(?:cp|mv)\b[^;&|\n]*\s" + _STATE_FILE + r"\s*(?=$|[;&|)])",
@@ -3160,8 +3184,20 @@ def _совпал_литерал(инструмент: str, совет: str, с�
     )
 
 
-def ожидание_ловит_себя(cmd: str) -> str | None:
-    """`pgrep -f`, чей шаблон совпадает с самой командой, — причина отказа."""
+# Что повторяет вызов или пускает его вывод в дело: цикл, функция, гашение, подстановка. Слово
+# ищется во всём тексте, и в кавычках: ошибка в эту сторону оставляет прежний отказ.
+_PGREP_НЕ_РАЗОВЫЙ = re.compile(
+    r"\b(?:until|while|for|function|xargs|p?kill)\b|--pid\b|[$<>]\(|\(\s*\)")
+
+
+def ожидание_ловит_себя(cmd: str, вложенная: bool = False) -> str | None:
+    """`pgrep -f`, чей шаблон совпадает с самой командой, — причина отказа.
+
+    Разовый вызов проходит: ждать себя ему негде. Вложенный судится строго: повторять его
+    может внешняя команда, а её текста здесь нет.
+    """
+    if not вложенная and not _PGREP_НЕ_РАЗОВЫЙ.search(cmd):
+        return None
     for m in PGREP_CALL.finditer(cmd):
         разбор = _pgrep_шаблон(m.group(2))
         if not разбор:
@@ -3643,6 +3679,7 @@ def _отказ_удаления_помощника(почему: str) -> str:
 
 
 def deny(reason: str) -> int:
+    _снять_срок()           # отказ решён: срок, вышедший на записи в журнал, его не отменяет
     log_deny(reason, ПРОВЕРЯЕМАЯ)
     print(
         f"Команда остановлена хуком.\n\n{reason}\n\n"
@@ -3921,7 +3958,9 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "Дописка в журнал согласия или входящих (по имени журнала в команде) — инвариант\n"
             "И-1/И-3: судья верит этим файлам как слову владельца, а из оболочки сессии\n"
             "запись можно только подделать. Писать туда вправе диспетчер канала и ask-consent.\n"
-            "Читать (cat, grep, tail) можно свободно."
+            "Читать (cat, grep, tail) можно свободно.\n"
+            "Имя журнала — лишь текст в твоём файле (проба, документ, сообщение коммита)? Пиши этот\n"
+            "файл инструментом Write или Edit: они судят, куда пишут, а не о чём."
         )
 
     if запись_в_журнал_согласий_через_дверь_событий(cmd):
@@ -4123,7 +4162,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     if бессрочное:
         return deny(бессрочное)
 
-    самоловка = ожидание_ловит_себя(cmd)
+    самоловка = ожидание_ловит_себя(cmd, вложенная)
     if самоловка:
         return deny(самоловка)
 
@@ -4138,6 +4177,96 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             )
 
     return 0
+
+
+# Хук, не ответивший за предел из .claude/settings.json (15 с), харнес снимает, а команду выполняет:
+# с 17.12 по 24.12 так прошло 452 вызова. Свой срок короче — остаток на разбор по словам и отказ.
+СРОК_СУДА_СЕК = 10
+
+
+class СрокВышел(BaseException):
+    """Не Exception: перехват сбоев внутри правил не должен проглотить срок."""
+
+
+def _срок_вышел(*_) -> None:
+    raise СрокВышел
+
+
+def _снять_срок() -> None:
+    signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def _секунд_с_запуска() -> float:
+    """Возраст процесса: под нагрузкой заметная часть предела уходит на старт python и импорт."""
+    with open("/proc/self/stat", encoding="utf-8", errors="replace") as файл:
+        старт = int(файл.read().rpartition(")")[2].split()[19]) / os.sysconf("SC_CLK_TCK")
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - старт
+
+
+def _взвести_срок() -> None:
+    """Сигнал прерывает и долгую регулярку: движок re сам проверяет сигналы."""
+    остаток = СРОК_СУДА_СЕК - _секунд_с_запуска()
+    if остаток <= 0:
+        raise СрокВышел
+    signal.signal(signal.SIGALRM, _срок_вышел)
+    signal.setitimer(signal.ITIMER_REAL, остаток)
+
+
+# Признаки необратимого по словам во всём тексте, без разбора оболочки: разбор и не уложился в срок.
+# Лишний отказ здесь лечится короткой командой, пропуск — ничем.
+_СТИРАЕТ_НА_ВИД = re.compile(r"\b(?:rm|mv|shred|unlink|truncate|rmtree|rsync|dd|clean)\b|-delete\b")
+_ДАННЫЕ_НА_ВИД = re.compile(r"(?<![\w-])(?:data|backups?|secrets)(?![\w-])|(?:DATA|BACKUP|SECRETS)_DIR\b")
+_НЕОБРАТИМОЕ_НА_ВИД = re.compile(r"\bdropdb\b|\bdrop\s+(?:database|schema|table)\b|:previous\b", re.IGNORECASE)
+# Обрыв смены с помощниками: правило ждёт прибор до 10 с, без признака срок пропускал бы его всегда.
+_ОБРЫВ_СМЕНЫ_НА_ВИД = re.compile(
+    r"\b(?:reboot|poweroff|halt|kexec|shutdown|pkill|killall|send-keys|kill-(?:session|server|window|pane))\b"
+    rf"|--rotate-now\b|\b{AGENT_UNIT}\b")
+
+# Согласия и входящие: имена — из полных правил, здесь лишь «в команде есть чем писать».
+_СОГЛАСИЯ_НА_ВИД = re.compile(_КУСОК_ЖУРНАЛА + "|" + _ВХОДЯЩИЕ)
+_ПИШЕТ_НА_ВИД = re.compile(r">(?!>|&[\d-]|\s*/dev/null)|\b(?:tee|cp|install|ln|sed)\b")
+_СОБЫТИЕ_НА_ВИД = re.compile(r"(?:\bharness_event|\bevents\.py['\"]?\s+emit)\s+['\"]?([^\s'\"]+)")
+
+
+def _секрет_на_вид(cmd: str) -> bool:
+    секреты = secret_read.real_secrets_dir(read_conf().get("SECRETS_DIR", ""))
+    return bool(секреты) and (secret_read.mentions_text(cmd, секреты) or secret_read.reads(
+        heredoc_вырезан(cmd), секреты, os.getcwd(), lambda _: False))
+
+
+def _согласие_на_вид(cmd: str) -> bool:
+    return bool(_СОГЛАСИЯ_НА_ВИД.search(cmd) and (
+                    _ПИШЕТ_НА_ВИД.search(cmd) or _СТИРАЕТ_НА_ВИД.search(cmd) or _ПРИЗНАК_ЗАПИСИ.search(cmd))
+                or any(_журнал_согласий_ли(имя) for имя in _СОБЫТИЕ_НА_ВИД.findall(cmd))
+                or _ИМПОРТ_СОБЫТИЙ.search(cmd) and _ВЫЗОВ_ДВЕРИ.search(cmd)
+                or _ПИСАТЕЛЬ_КНОПОК.search(cmd) or _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd))
+
+
+def _необратимое_на_вид(cmd: str) -> bool:
+    текст = f"{cmd}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}"
+    return bool(re.search(r"\bgit\b", cmd) and re.search(r"\b(?:push|send-pack)\b", cmd)
+                or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ_НА_ВИД.search(cmd)
+                or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or _согласие_на_вид(cmd) or _секрет_на_вид(cmd)
+                or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
+                or any(корень in текст for корень in _защищённые_корни()))
+
+
+def _не_успел(cmd: str) -> int:
+    global ПРОВЕРЯЕМАЯ
+    ПРОВЕРЯЕМАЯ = cmd
+    log_fail_open("сторож не успел", f"срок {СРОК_СУДА_СЕК} с, знаков {len(cmd)}; команда: {без_тайн(cmd[:200])}")
+    try:
+        необратимо = _необратимое_на_вид(cmd)
+    except Exception:
+        необратимо = True
+    if not необратимо:
+        return 0
+    return deny(
+        f"Сторож не успел рассудить команду за {СРОК_СУДА_СЕК} с, а в её тексте есть слова необратимого\n"
+        "(push, выкат, снос данных, копий или секретов, чтение секрета, запись согласий, обрыв\n"
+        "смены). Запрета самой команде это не значит.\n"
+        "Повтори необратимое отдельной короткой командой, а текст файлов клади инструментом Write или Edit."
+    )
 
 
 def main() -> int:
@@ -4171,6 +4300,15 @@ def main() -> int:
         return 0
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     try:
+        _взвести_срок()
+        return судить(cmd)
+    except СрокВышел:
+        return _не_успел(cmd)
+
+
+def судить(cmd: str) -> int:
+    """Вердикт команде: 2 — отказ, 0 — пропуск; упавший сторож необратимое не пропускает."""
+    try:
         код = check(cmd)
     except Exception as e:
         # Упал сам сторож. Обратимое проходит (fail-open), падение видно в логе — через ту же
@@ -4183,6 +4321,7 @@ def main() -> int:
             необратимо = True
         return deny(f"сторож упал на необратимом: {e!r}") if необратимо else 0
     if код == 0:
+        _снять_срок()
         # След пропуска rm — ДО ответа «пропустить»: не записан — отказ, иначе «Да» не гасилось бы.
         беда = _след_пропуска()
         if беда:

@@ -544,6 +544,28 @@ pin_release_key() { # ключ проверки выпусков — root-ом �
   fi
   RELEASE_SIGNERS_FILE="$key"
 }
+pin_release_key_on_resume() { # живая копия: этот же прогон закроет право панели, и ключ класть станет нечем
+  # Паспорт дописывает не шаг 0: на --resume он пропущен по отметке. Строка — только когда лежащий ключ
+  # прочёл и сверил агент: с нечитаемым или чужим ключом копия отвергла бы все выпуски.
+  local sample="$HARNESS_SRC/config/release-signers" key="$HARNESS_ROOT/release-signers" lib="$HARNESS_SRC/scripts/lib"
+  local finger tag commit step signers
+  (( RESUME )) && [[ -z "$RELEASE_SIGNERS_FILE" && -f "$sample" ]] || return 0
+  # Под root-act файл не кладётся: выпуск уже сверен лежащим, а оборваться могла лишь строка паспорта.
+  [[ -z "${HARNESS_ROOT_ACT:-}" || -f "$key" ]] || return 0
+  finger="$(python3 -I "$lib/release_key_pin.py" --fingerprint "$sample")" || return 0
+  tag="v$(cat "$SCRIPT_DIR/VERSION" 2>/dev/null)" || true
+  commit="$(запуск_от_агента "$AGENT_USER" git -C "$SCRIPT_DIR" rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null)" || commit=""
+  for step in key passport; do
+    signers="$sample"; [[ "$step" = key ]] || signers="$key"
+    if [[ -n "${HARNESS_ROOT_ACT:-}" ]]; then   # репозитория рядом нет, подпись сверил root-act: агенту осталось прочесть ключ
+      [[ "$step" = key ]] || запуск_от_агента "$AGENT_USER" test -r "$key"
+    else
+      запуск_от_агента "$AGENT_USER" python3 -I "$lib/release_signature.py" --verify "$SCRIPT_DIR" "$tag" "$commit" "$signers"
+    fi || { скажи "  ключ выпуска не закреплён: агент не сверил $signers с выпуском $tag"; return 0; }
+    делай "python3 -I '$lib/release_key_pin.py' $step '$finger'" || { скажи "  ключ выпуска не закреплён"; return 0; }
+  done
+  RELEASE_SIGNERS_FILE="$key"
+}
 уже_сделан() { (( RESUME )) && [[ -f "$STAMP_DIR/$1.done" ]]; }
 
 идёт_установка() { # метка для run-background.sh: пока этот процесс жив, демоны не пишут владельцу и не обновляют харнес
@@ -2648,6 +2670,7 @@ trap 'финал' EXIT
 
 # Повтор: перезапуск агента, назначенный прошлым прогоном, ждёт метку — ставим её до шагов.
 if [[ -d "$STATE_DIR" ]] && id -u "$AGENT_USER" >/dev/null 2>&1; then идёт_установка; fi
+pin_release_key_on_resume   # до шага 0 и до замены прав панели
 pin_release_key   # до шага 0: он пишет путь ключа в паспорт
 шаг_0
 шаг_1

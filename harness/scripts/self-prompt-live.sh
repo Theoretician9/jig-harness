@@ -52,7 +52,7 @@ label_of() {
 
 ask_demon() {
     (cd "$WORK/empty" && timeout 300 bash "$HERE/claude-demon.sh" проба-личности -p "$QUESTION" \
-        --model haiku --mcp-config "$MCP_EMPTY" --strict-mcp-config 2>&1)
+        --model haiku --permission-mode manual --mcp-config "$MCP_EMPTY" --strict-mcp-config 2>&1)
 }
 ask_tool() {
     printf '%s\n' "$QUESTION" > "$WORK/question.txt"

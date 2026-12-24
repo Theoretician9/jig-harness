@@ -7,11 +7,12 @@
 тот, кто подделал пакет.
 
     release_signature.py --sign   <репозиторий> <тег> <коммит>
-    release_signature.py --verify <репозиторий> <тег> <коммит>
+    release_signature.py --verify <репозиторий> <тег> <коммит> [<файл ключа вместо паспорта>]
 """
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -117,10 +118,15 @@ def _signature_refusal(repo, tag: str, signers: Path) -> str | None:
 
 def verify_release(repo, tag: str, commit: str, signers_file) -> dict:
     """Первый провал — отказ без манифеста: освобождения от суда файлов нет."""
-    if not signers_file or not Path(signers_file).is_file():
+    if not signers_file:
         return _refuse("ключ проверки не закреплён в паспорте")
     if not Path(signers_file).is_absolute():
         return _refuse("путь файла подписантов в паспорте не абсолютный")
+    if not Path(signers_file).is_file():
+        return _refuse(f"нет файла ключа, который называет паспорт: {signers_file}")
+    # ssh-keygen на нечитаемом файле отвечает так же, как на чужой подписи.
+    if not os.access(signers_file, os.R_OK):
+        return _refuse(f"файл ключа не читается: {signers_file}")
     if not tag or _git(repo, "rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode != 0:
         return _refuse("нет тега")
     refusal = _signature_refusal(repo, tag, Path(signers_file))
@@ -203,7 +209,7 @@ def sign(repo, tag: str, commit: str, title: str = "") -> tuple[bool, str]:
 
 
 def main(argv: list) -> int:
-    if len(argv) != 5 or argv[1] not in ("--sign", "--verify"):
+    if len(argv) != 5 and not (len(argv) == 6 and argv[1] == "--verify") or argv[1] not in ("--sign", "--verify"):
         print(__doc__, file=sys.stderr)
         return 2
     repo, tag, commit = argv[2:5]
@@ -211,7 +217,7 @@ def main(argv: list) -> int:
         done, words = sign(repo, tag, commit)
         print(words, file=sys.stdout if done else sys.stderr)
         return 0 if done else 1
-    verdict = verify_release(repo, tag, commit, signers_file())
+    verdict = verify_release(repo, tag, commit, argv[5] if len(argv) == 6 else signers_file())
     print("принят" if verdict["accepted"] else f"отказ: {verdict['reason']}")
     return 0 if verdict["accepted"] else 1
 

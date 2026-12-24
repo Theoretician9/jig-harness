@@ -93,6 +93,7 @@ for a in "\$@"; do
     prev="\$a"
 done
 echo call >> '$1/calls'
+printf '%s ' "\$@" | tr '\n' ' ' >> '$1/args'; echo "cwd=\$PWD" >> '$1/args'
 answer="НЕТ"
 mode=\$(cat '$1/mode')
 [ "\$mode" = flaky ] && [ \$((\$(wc -l < '$1/calls') % 2)) -eq 0 ] && mode=good
@@ -252,6 +253,9 @@ case_check "Е3б: глухую модель спросили дважды по 
     "$(wc -l < "$deaf/calls" 2>/dev/null | tr -d ' ')"
 case_check "Е3а: провал сохранил ответ модели и ожидаемую метку по классу демон" "да" \
     "$(grep -q 'демон' "$LAST" 2>/dev/null && grep -q 'ожидалась' "$LAST" && grep -q 'НЕТ' "$LAST" && echo да || echo нет)"
+# Вызов без замка наследует bypassPermissions машины: у модели открыта оболочка.
+case_check "Е3в: в каждом зове оболочка закрыта, MCP закрыт, каталог не проекта" "4" \
+    "$(grep -- '--permission-mode manual' "$deaf/args" | grep -- '--strict-mcp-config' | grep -vcF "cwd=$ROOT" | tr -d ' ')"
 : > "$S/signals"
 (cd "$S/empty" && SELF_PROMPT_LIVE_STATE="$STATE" timeout 600 \
     bash "$LIVE" --ключ proba-key-green > "$S/out/live-green.out" 2>&1)

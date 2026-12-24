@@ -667,6 +667,8 @@ done
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py
 проверка "подписанный выпуск" python3 scripts/test_release_signature.py
+проверка "ключ выпуска встаёт на копию" python3 scripts/test_release_key_pin.py
+проверка "запертая ключом копия отпирается" python3 scripts/test_release_key_locked_copy.py
 проверка "обновление новой версией" python3 scripts/test_update_relaunch.py
 проверка "разбор обновлений сервера" python3 scripts/test_update_impact.py
 проверка "откат: harness.conf" python3 scripts/test_update_rollback_conf.py

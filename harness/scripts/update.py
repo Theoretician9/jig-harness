@@ -60,6 +60,7 @@ import harness_modes                                      # noqa: E402
 import layout_history                                     # noqa: E402
 import release_notes                                      # noqa: E402
 import process_library                                    # noqa: E402
+import release_key_delivery                               # noqa: E402
 import release_signature                                  # noqa: E402
 import panel_writer as писатель                           # noqa: E402
 import copy_layer                                        # noqa: E402
@@ -231,6 +232,19 @@ def _release_key_gap() -> str | None:
         return NO_KEY_GAP if release_signature.signers_file() is None else None
     except OSError:
         return None   # паспорт не читается: постановку уже остановил _release_refusal
+
+
+def _pin_release_key() -> str | None:
+    """Доставка ключа по записи версии, а не по HEAD пакета: тот бывает слиянием со своими коммитами."""
+    try:
+        return release_key_delivery.deliver(КОРЕНЬ, пакет(), версия_установки().get("коммит", ""))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as беда:
+        return f"отказ: {беда}"
+
+
+def _with_key_gap(слово: str | None) -> str | None:
+    """Зовётся после доставки: она пробел и закрывает."""
+    return "; ".join(filter(None, (_release_key_gap(), слово))) or None
 
 
 RELEASE_TRANSITION_STAMP = "release-key-transition-start"
@@ -3695,7 +3709,13 @@ def main(argv: list) -> int:
     atexit.register(_restart_own_units)
     argv = _взять_корень(argv)
     _дописать_номер_бота()
+    if "--pin-release-key" in argv:
+        слово = _with_key_gap(_pin_release_key() or "ключа в выпуске нет")
+        print(f"[обновление] ключ выпуска: {слово}")
+        return 0 if слово.startswith("закреплён") else 1
     if "--поставить" in argv:
+        if release_key_delivery.is_unusable():   # иначе суд подписи откажет, и чинить будет некому
+            print(f"[обновление] ключ выпуска: {_pin_release_key()}")
         _перезапуститься_новой_версией(argv)
         before, said, started = версия_установки().get("коммит", ""), [], time.monotonic()
 
@@ -3708,6 +3728,7 @@ def main(argv: list) -> int:
         if итог.get("поставлено"):   # новые ключи образца — забота обновления, не человека (слово владельца 10.12)
             итог["ключи настроек"] = config_backfill.after_install(КОРЕНЬ, итог.get("архив раскладки"),
                                                                    _позвать_писателя_тревог)
+            итог["ключ выпуска"] = _with_key_gap(_pin_release_key())
         report = _report_install(итог, before, said, math.ceil((time.monotonic() - started) / 60))
         print(f"[обновление] отчёт установки хозяину: {report or 'отправлен'}")
         archive_line = _archive_line(итог)

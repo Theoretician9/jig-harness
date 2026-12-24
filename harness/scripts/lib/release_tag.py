@@ -23,10 +23,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_signature  # noqa: E402
+
+
+SHIPPED_KEY = "harness/config/release-signers"
 
 
 class Refusal(Exception):
@@ -85,11 +89,26 @@ def signed_on_head(build: str, tag: str) -> str:
         raise Refusal(f"местный тег {tag} стоит на другом коммите — не двигаю")
     if not local:
         make_tag(build, tag, head)
-        return head
-    verdict = release_signature.verify_own(build, tag, head)
-    if not verdict["accepted"]:
-        raise Refusal(f"местный тег {tag} не подписан ключом паспорта ({verdict['reason']}) — не отправляю")
+    else:
+        verdict = release_signature.verify_own(build, tag, head)
+        if not verdict["accepted"]:
+            raise Refusal(f"местный тег {tag} не подписан ключом паспорта ({verdict['reason']}) — не отправляю")
+    require_shipped_key(build, tag, head)
     return head
+
+
+def require_shipped_key(build: str, tag: str, head: str) -> None:
+    """Ключ, который выпуск везёт копиям, обязан открывать сам этот выпуск: закрепив иной,
+    копия отвергла бы все следующие."""
+    shipped = git(build, "show", f"{head}:{SHIPPED_KEY}", check=False)
+    if shipped.returncode != 0:
+        return
+    with tempfile.NamedTemporaryFile("w", prefix="release-signers-") as signers:
+        signers.write(shipped.stdout)
+        signers.flush()
+        verdict = release_signature.verify_release(build, tag, head, signers.name)
+    if not verdict["accepted"]:
+        raise Refusal(f"{SHIPPED_KEY} не открывает тег {tag} ({verdict['reason']}) — не отправляю")
 
 
 def judge(build: str, remote: str, branch: str, tag: str) -> str:

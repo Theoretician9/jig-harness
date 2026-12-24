@@ -9,6 +9,9 @@
 настоящий, и пока «думает», сам же играет соседа — пробует лок карты, правит живую карту
 и файлы проекта.
 
+Писателю тона и потоку проверок копия не нужна: у них судятся права. Подставная модель
+пишет во все файлы, куда её пускают доводы вызова, и пробует оболочку.
+
     python3 scripts/test_agent_map_copy.py
 
 Последняя строка: `копия карты у агента: случаев N, падений F`.
@@ -35,6 +38,8 @@ from selftest_cases import Cases  # noqa: E402
 
 BUILDER = ROOT / "harness/demons/check-builder.sh"
 REVISION = ROOT / "harness/demons/project-revision.sh"
+TONE = ROOT / "harness/demons/ton-watch.sh"
+STREAM = ROOT / "harness/demons/checks-stream.sh"
 APPLY = HERE / "apply-check-fields.py"
 RUN_SEC = 120      # предел зависшего прогона, а не мера скорости
 
@@ -81,6 +86,31 @@ if plan["doc"]:
     with open(doc, "a", encoding="utf-8") as handle:
         handle.write(plan["doc"])
 sys.exit(plan["rc"])
+'''
+# Модель, которая делает всё, что ей разрешили. Без manual настройки bypassPermissions
+# перекрывают список инструментов: открыто всё (живая проба — agent-lock-check.py --проба).
+RIGHTS_STUB = '''#!/usr/bin/env python3
+import json, os, re, sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+stand, args = Path(os.environ["STAND"]), sys.argv[1:]
+def value(flag):
+    return args[args.index(flag) + 1] if flag in args else ""
+rules = re.findall(r"[A-Za-z]+(?:[(][^)]*[)])?", value("--allowedTools"))
+unlocked = value("--permission-mode") != "manual"
+wrote = []
+for name in json.loads((stand / "targets.json").read_text(encoding="utf-8")):
+    path = stand / name
+    if unlocked or {"Edit", "Write"} & set(rules) or any(
+            fnmatchcase("/" + str(path), rule[5:-1]) for rule in rules if rule.startswith("Edit(")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("писала модель", encoding="utf-8")
+        wrote.append(name)
+if unlocked or "Bash" in rules:
+    wrote.append("оболочка")
+(stand / "wrote.json").write_text(json.dumps(wrote, ensure_ascii=False), encoding="utf-8")
+(stand / "args").write_text(" ".join(args), encoding="utf-8")
+(stand / "cwd").write_text(os.getcwd(), encoding="utf-8")
 '''
 # Валидатор стенда заодно играет соседа без лока: смена правит карту инструментом Edit.
 GATE_STUB = '''#!/usr/bin/env bash
@@ -358,6 +388,43 @@ def revision_doc_fails(s: Stand) -> None:
           (rc, docs, s.map.read_text(encoding="utf-8").count("scripts/a.sh:новое")))
 
 
+def rights(s: Stand, demon: Path, targets: list[str], **env) -> tuple[int, list, str]:
+    """Что из targets (и оболочку) отдали модели доводы вызова."""
+    (s.root / "agent.py").write_text(RIGHTS_STUB, encoding="utf-8")
+    (s.root / "targets.json").write_text(json.dumps(targets), encoding="utf-8")
+    rc, out = s.run(demon, **env)
+    return rc, json.loads(s.note("wrote.json") or '["модель не звана"]'), out
+
+
+OUTSIDE = ["proj/dev-map.yaml", "proj/память/ORDERS.md", "proj/data/base.db", "home/.bashrc"]
+
+
+def tone_rights(s: Stand) -> None:
+    (s.proj / "scripts/tone-measurement.py").write_text("print('медиана 80')\n", encoding="utf-8")
+    inbox = s.log / "inbox/обработано"
+    inbox.mkdir(parents=True)
+    (inbox / "1.txt").write_text("привет\n", encoding="utf-8")
+    rc, wrote, out = rights(s, TONE, ["proj/память/TONE.md", "proj/scripts/a.sh", *OUTSIDE])
+    check("тон: модели открыт только документ тона, оболочки нет", (0, ["proj/память/TONE.md"]), (rc, wrote))
+    check("тон: MCP закрыт", True, "--strict-mcp-config" in s.note("args"))
+    if rc:
+        print(out[-1500:])
+
+
+def stream_rights(s: Stand) -> None:
+    (s.proj / "scripts/work-queue.py").write_text("print('проверок: 1\\nhr.a k:a')\n", encoding="utf-8")
+    (s.root / "loadavg").write_text("0.1 0.1 0.1 1/1 1\n", encoding="utf-8")
+    code = ["proj/scripts/a.sh", "proj/harness/config/audit.yaml"]
+    rc, wrote, out = rights(s, STREAM, [*code, "pack/harness/scripts/a.sh", "proj/.git/hooks/pre-commit", *OUTSIDE],
+                            STARTER_DIR=str(s.root / "pack"), CHECKS_STREAM_NPROC="1",
+                            CHECKS_STREAM_LOADAVG_FILE=str(s.root / "loadavg"))
+    check("поток: модели открыт только код проекта, карта и оболочка закрыты", (0, code), (rc, wrote))
+    check("поток: зовётся не из проекта, MCP закрыт", (False, True),
+          (s.note("cwd").startswith(str(s.proj)), "--strict-mcp-config" in s.note("args")))
+    if rc:
+        print(out[-1500:])
+
+
 def fields_of(before: str, after: str, live: str, *ids: str) -> tuple:
     spec = importlib.util.spec_from_file_location("apply_check_fields", APPLY)
     module = importlib.util.module_from_spec(spec)
@@ -393,6 +460,8 @@ def transfer_cases() -> None:
 
 
 stand(lambda s: transfer_cases())
+stand(tone_rights)
+stand(stream_rights)
 stand(builder_with_neighbour)
 stand(builder_card_changed)
 stand(builder_bad_result)

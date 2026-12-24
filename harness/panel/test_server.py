@@ -16,6 +16,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -523,6 +524,42 @@ with tempfile.TemporaryDirectory() as tmp:
         путь_ок("БОЛЬНОЙ СЛУЧАЙ: чужой внутренний ключ не пускает")
     else:
         путь_плохо(f"чужой ключ пустил: {код_ч}")
+
+    # ── ключ выпуска: маршрут без ключа закрыт, с ключом доводы доходят до писателя под root ──
+    стенд_sudo = Path(tempfile.mkdtemp(prefix="panel-pin-"))
+    (стенд_sudo / "sudo").write_text(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{стенд_sudo}/calls"\n'
+                                     'echo "ключ положен"\n[ "${@: -2:1}" = key ]\n', encoding="utf-8")
+    (стенд_sudo / "sudo").chmod(0o755)
+    прежний_path = os.environ["PATH"]
+    os.environ["PATH"] = f"{стенд_sudo}:{прежний_path}"
+    отпечаток = "SHA256:" + "a" * 43
+    try:
+        def шаг_ключа(step, finger, с_ключом=True):
+            (стенд_sudo / "calls").unlink(missing_ok=True)
+            код, тело = запрос(f"{корень}/vnutr/pin-release-key", данные={"step": step, "finger": finger},
+                               заголовки={"X-Panel-Key": ключ} if с_ключом else {})
+            звали = (стенд_sudo / "calls").read_text().splitlines() if (стенд_sudo / "calls").exists() else []
+            return код, тело, звали
+        ждали = [f"-n /usr/bin/python3 {server.ПИСАТЕЛЬ} --pin-release-key key {отпечаток}"]
+        код_з, тело_з, звали = шаг_ключа("key", отпечаток)
+        if код_з == 200 and "ключ положен" in тело_з and звали == ждали:
+            путь_ок("ключ выпуска: доводы дошли до писателя под root, слова вернулись")
+        else:
+            путь_плохо(f"ключ выпуска: {код_з} {тело_з[:120]}, звали {звали}")
+        код_з, _, звали = шаг_ключа("passport", отпечаток)
+        if код_з == 422 and len(звали) == 1:
+            путь_ок("ключ выпуска: отказ писателя — 422, а не успех")
+        else:
+            путь_плохо(f"ключ выпуска, отказ писателя: {код_з}, звали {звали}")
+        мимо = [шаг_ключа("key", отпечаток, с_ключом=False), шаг_ключа("rm", отпечаток),
+                шаг_ключа("key", отпечаток + " --x"), шаг_ключа("key", "/etc/shadow")]
+        if [код for код, _, _ in мимо] == [404, 422, 422, 422] and not any(звали for _, _, звали in мимо):
+            путь_ок("БОЛЬНОЙ СЛУЧАЙ: без ключа и с кривыми доводами писатель не зван")
+        else:
+            путь_плохо(f"ключ выпуска, мимо правил: {[(код, звали) for код, _, звали in мимо]}")
+    finally:
+        os.environ["PATH"] = прежний_path
+        shutil.rmtree(стенд_sudo)
 
     # ── F-sec-03: запасной сессии запрещено ВСЁ опасное, а не только /kljuch ──
     if запасной_пропуск:

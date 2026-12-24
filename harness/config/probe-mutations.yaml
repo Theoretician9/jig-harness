@@ -2735,6 +2735,27 @@
     - 'ревизия: круг 2 после неё зовёт агента и пишет находку'
     - 'ревизия: разбор после обрыва не задвоен'
     - 'ревизия, агент дочитал: лок занят — отказ, курсор не сдвинут'
+  # Права модели: запись только в свои файлы, оболочка закрыта.
+  scripts/test_agent_map_copy.py#тон:
+    механизм: harness/demons/ton-watch.sh
+    доказательство: python3 scripts/test_agent_map_copy.py
+    подмена: из-копии
+    мутация:
+    - 's@Edit(/$TON)@Edit,Write@'
+    - 's@^  --permission-mode manual @  --permission-mode default @'
+    мутация_случай:
+    - 'тон: модели открыт только документ тона, оболочки нет'
+    - 'тон: модели открыт только документ тона, оболочки нет'
+  scripts/test_agent_map_copy.py#поток:
+    механизм: harness/demons/checks-stream.sh
+    доказательство: python3 scripts/test_agent_map_copy.py
+    подмена: из-копии
+    мутация:
+    - 's@Edit(/$PROJECT_DIR/scripts/\*\*)@Edit(/$PROJECT_DIR/**)@'
+    - 's@^  --permission-mode manual @  --permission-mode default @'
+    мутация_случай:
+    - 'поток: модели открыт только код проекта, карта и оболочка закрыты'
+    - 'поток: модели открыт только код проекта, карта и оболочка закрыты'
   # cards.update_map: карта, сменённая без лока, пока шёл валидатор (ревью 24.12).
   scripts/test_agent_map_copy.py#замена:
     механизм: scripts/lib/cards.py
@@ -13141,11 +13162,13 @@
     - 's@python3 "\$ALERT" --key "\$ALERT_KEY"@true "$ALERT" --key "$ALERT_KEY"@'
     - 's@python3 "\$ALERT" --resolve "\$ALERT_KEY"@true "$ALERT" --resolve "$ALERT_KEY"@'
     - 's@ \&\& grep -qiF -- "\$want" <<< "\$answer"; then named=1@; then named=1@'
+    - 's@ --permission-mode manual@@'
     мутация_случай:
     - 'ключ пишется при не названной метке (Е2 красный)'
     - 'красный прогон молчит: сигнала нет (Е3 красный)'
     - 'зелёный прогон не снимает тревогу (Е6 красный)'
     - 'метка в ответе не сверяется: глухая модель проходит (Е1, Е2, Е3 красные)'
+    - 'зов демоном идёт без замка оболочки (Е3в красный)'
   # claude-run.sh: 79 без запуска модели на любом сбое сборки, файл в доводах, exec.
   scripts/test_claude_run.sh:
     механизм: scripts/claude-run.sh
@@ -14476,6 +14499,55 @@
     мутация_случай:
     - 'U2 «есть новое» на раскрытом пакете'
     - 'U3 полный клон — без беды, «есть новое»'
+  # Ключ выпуска на живой копии: root-часть кладёт, но не заменяет; паспорт — последним.
+  scripts/test_release_key_pin.py:
+    механизм: scripts/lib/release_key_pin.py
+    доказательство: python3 scripts/test_release_key_pin.py
+    подмена: из-копии
+    мутация:
+    - 's@^            os.fchmod(out.fileno(), mode)$@            pass@'
+    - 's@^                os.link(ready, place.key) .*$@                os.replace(ready, place.key)@'
+    - 's@^    if laid != finger:$@    if False:@'
+    - 's@^        if given != finger:$@        if False:@'
+    - 's@ | os.O_NOFOLLOW@@'
+    - 's@^    if stat.S_IMODE(info.st_mode) != KEY_MODE:$@    if False:@'
+    - 's@^    if any(value not in .*$@    if False:@'
+    мутация_случай:
+    - 'ключа нет — лёг, 0644 и при umask 077, паспорт не тронут'
+    - 'ключ появился перед записью — не затёрт, временных файлов нет'
+    - 'другой ключ на месте ключа — отказ, файлы байт в байт прежние'
+    - 'источник подменён после сверки — отпечаток не тот, отказ'
+    - 'источник — ссылка: отказ, хоть за ней и годный ключ'
+    - 'наш ключ 0600 — права возвращены'
+    - 'паспорт: другой путь — отказ, не тронут'
+  scripts/test_release_key_pin.py#доставка:
+    механизм: scripts/lib/release_key_delivery.py
+    доказательство: python3 scripts/test_release_key_pin.py
+    подмена: из-копии
+    мутация:
+    - 's@^    if named is None and not is_allowed(source):$@    if False:@'
+    - 's@^        if not verdict\["accepted"\]:$@        if False:@'
+    - 's@("passport", target(), @("passport", source, @'
+    мутация_случай:
+    - 'список: чужой хеш — придержан'
+    - 'выпуск подписан другим ключом — панель не звана'
+    - 'записанный ключ агенту не читается — второго вызова нет, паспорт без строки'
+  scripts/test_release_key_pin.py#отчёт:
+    механизм: scripts/update.py
+    доказательство: python3 scripts/test_release_key_pin.py
+    подмена: из-копии
+    мутация:
+    - 's@filter(None, (_release_key_gap(), слово))@filter(None, (слово,))@'
+    мутация_случай:
+    - 'отчёт: придержан — и подпись не проверена'
+  scripts/test_release_key_locked_copy.py:
+    механизм: scripts/lib/release_key_delivery.py
+    доказательство: python3 scripts/test_release_key_locked_copy.py
+    подмена: из-копии
+    мутация:
+    - 's@^    return path is not None and not os.access(path, os.R_OK)$@    return False@'
+    мутация_случай:
+    - 'ключ не читается — постановка вернула права и взяла выпуск'
   # Подписанный выпуск (П10): копия ставит только тег, подписанный ключом из паспорта машины.
   scripts/test_release_signature.py:
     механизм: scripts/lib/release_signature.py
@@ -18607,6 +18679,103 @@
     - '--selftest-devmap — отказ'
     - 'процесс сторожа, помощник, текст отказа называет обёртку'
     - 'голый python3 scripts/test_x.py — отказ'
+  # Свой срок сторожа команд: по сроку необратимое — отказ, прочее — пропуск.
+  scripts/hooks/test_guard_bash.py#deadline:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай срок
+    подмена: GUARD_UNDER_TEST
+    мутация:
+    - 's@^        _взвести_срок()$@        pass@'
+    - 's@^class СрокВышел(BaseException):@class СрокВышел(Exception):@'
+    - 's@остаток = СРОК_СУДА_СЕК - _секунд_с_запуска()@остаток = СРОК_СУДА_СЕК@'
+    - 's@^    _снять_срок() .*@    pass@'
+    - 's@^        _снять_срок()$@        pass@'
+    - 's@необратимо = _необратимое_на_вид(cmd)@необратимо = False@'
+    - 's@необратимо = _необратимое_на_вид(cmd)@необратимо = True@'
+    - 's@^        необратимо = True$@        необратимо = False@'
+    - 's@(?:push|send-pack)\\b", cmd)$@(?:send-pack)\\b", cmd)@'
+    - 's@(?:push|send-pack)\\b", cmd)$@(?:push)\\b", cmd)@'
+    - 's@or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ@or _НЕОБРАТИМОЕ@'
+    - 's@r"\\bdropdb\\b|\\bdrop\\s@r"\\bdrop\\s@'
+    - 's@\\bdropdb\\b|\\bdrop\\s+(?:database|schema|table)\\b|:prev@\\bdropdb\\b|:prev@'
+    - 's@|:previous\\b", re.IGNORECASE)@", re.IGNORECASE)@'
+    - 's@(?:data|backups?|secrets)(?!\[\\w-\])|(?:DATA@(?:DATA@'
+    - 's@|dd|clean)\\b|-delete\\b@|dd|clean)\\b@'
+    - 's@or any(корень in текст for корень in _защищённые_корни())@or False@'
+    - 's@^СРОК_СУДА_СЕК = 10$@СРОК_СУДА_СЕК = 14@'
+    - 's@or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or@or@'
+    - 's@(?:reboot|poweroff|halt|kexec@(?:poweroff|halt|kexec@'
+    - 's@|shutdown|pkill|@|shutdown|@'
+    - 's@|killall|send-keys|@|killall|@'
+    - 's@|kill-(?:session|server|window|pane))\\b\"$@)\\b\"@'
+    - 's@rf"|--rotate-now\\b|@rf"|@'
+    - 's@|\\b{AGENT_UNIT}\\b")@")@'
+    - 's@|\\b{AGENT_UNIT}\\b")@|systemctl")@'
+    - 's@ or _секрет_на_вид(cmd)$@@'
+    - 's@^        heredoc_вырезан(cmd), секреты, os.getcwd(), lambda _: False))@        '''', секреты, ''/'', bool))@'
+    - 's@ or _согласие_на_вид(cmd) or@ or@'
+    - 's@^_СОГЛАСИЯ_НА_ВИД = .*@_СОГЛАСИЯ_НА_ВИД = re.compile(_ВХОДЯЩИЕ)@'
+    - 's@^_СОГЛАСИЯ_НА_ВИД = .*@_СОГЛАСИЯ_НА_ВИД = re.compile(_КУСОК_ЖУРНАЛА)@'
+    - 's@^_ПИШЕТ_НА_ВИД = re.compile(r">.*@_ПИШЕТ_НА_ВИД = re.compile(r"\\b(?:tee|cp|install|ln|sed)\\b")@'
+    - 's@^_ПИШЕТ_НА_ВИД = re.compile(r">.*@_ПИШЕТ_НА_ВИД = re.compile(r">|\\b(?:tee|cp|install|ln|sed)\\b")@'
+    - 's@|\\b(?:tee|cp|install|ln|sed)\\b")@")@'
+    - 's@_ПИШЕТ_НА_ВИД.search(cmd) or _СТИРАЕТ_НА_ВИД.search(cmd) or@_ПИШЕТ_НА_ВИД.search(cmd) or@'
+    - 's@ or _ПРИЗНАК_ЗАПИСИ.search(cmd))$@)@'
+    - 's@(?:\\bharness_event|\\bevents@(?:\\bevents@'
+    - 's@(?:\\bharness_event|\\bevents.*+emit)@(?:\\bharness_event)@'
+    - 's@or any(_журнал_согласий_ли(имя) for имя in@or any(True for имя in@'
+    - 's@^                or _ИМПОРТ_СОБЫТИЙ.search(cmd) and _ВЫЗОВ_ДВЕРИ.search(cmd)$@@'
+    - 's@or _ПИСАТЕЛЬ_КНОПОК.search(cmd) or _ПИСАТЕЛЬ@or _ПИСАТЕЛЬ@'
+    - 's@ or _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd))$@)@'
+    - 's@|(?:DATA|BACKUP|SECRETS)_DIR\\b")$@")@'
+    - 's@(secret_read.mentions_text(cmd, секреты) or secret_read.reads(@(secret_read.reads(@'
+    - 's@^    log_fail_open("сторож не успел"@    (lambda *а: None)("сторож не успел"@'
+    мутация_случай:
+    - 'сон: ''git push origin main'''
+    - 'сон: ''git push origin main'''
+    - 'сон: ''git push origin main'''
+    - 'долгая запись отказа: ''docker compose restart api'''
+    - 'долгий след пропуска: ''git push origin main'''
+    - 'сон: ''git push origin main'''
+    - 'сон: ''git status'''
+    - 'сломанный признак: ''git status'''
+    - 'сон: ''git push origin main'''
+    - 'сон: ''git -C /opt/app send-pack origin main'''
+    - 'сон: ''/x/scripts/deploy.sh'''
+    - 'сон: ''dropdb prod'''
+    - 'сон: "psql -c ''drop table x''"'
+    - 'сон: ''docker rmi app:previous'''
+    - 'сон: ''D=/opt/app/backups; rm -rf "$D"'''
+    - 'сон: ''find /opt/app/data -delete'''
+    - 'сон: ''cat /dev/null > {yard}/store/key'''
+    - 'срок сторожа короче предела хука'
+    - 'сон: ''systemctl restart harness-agent'''
+    - 'сон: ''sudo reboot'''
+    - 'сон: ''pkill claude'''
+    - 'сон: ''tmux send-keys -t agent /exit Enter'''
+    - 'сон: ''tmux kill-server'''
+    - 'сон: ''scripts/session-warden.sh --rotate-now --owner'''
+    - 'сон: ''systemctl restart harness-agent'''
+    - 'сон: ''systemctl status nginx'''
+    - 'сон: ''cat "$SECRETS_DIR"/key'''
+    - 'сон: ''cat {yard}/./vault/key'''
+    - 'сон: ''echo да >> /x/confirmations.jsonl'''
+    - 'сон: ''echo да >> /x/confirmations.jsonl'''
+    - 'сон: ''mv /x/1.txt /x/inbox/1.txt'''
+    - 'сон: ''echo да >> /x/confirmations.jsonl'''
+    - 'сон: ''tail -5 /x/confirmations.jsonl 2>/dev/null; ls /x/inbox 2>&1'''
+    - 'сон: ''tee -a /x/inbox.jsonl'''
+    - 'сон: ''mv /x/1.txt /x/inbox/1.txt'''
+    - 'сон: python open журнала'
+    - 'сон: ''harness_event confirmations да'''
+    - 'сон: ''python3 x/events.py emit gates да'''
+    - 'сон: ''harness_event deploy да > /x/1.log'''
+    - 'сон: import events, emit'
+    - 'сон: ''python3 x/consent_buttons.py sent'''
+    - 'сон: ''python3 x/train_consent.py write'''
+    - 'сон: ''rm -rf "$BACKUP_DIR"/x'''
+    - 'сон: bash, секрет в теле heredoc'
+    - 'сон: ''git push origin main'' — нет следа'
   # Пробы без записи мутаций (ворота «пробы без мутаций», 19.11): по 2–3 мутации на больные случаи.
   scripts/hooks/test_harness_files_guard.py:
     механизм: scripts/hooks/harness_files_guard.py

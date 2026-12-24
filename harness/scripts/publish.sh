@@ -1284,14 +1284,14 @@ push_retry() { # $1=каталог сборки $2…=доводы git push → 
         fi
     fi
     $ts отправка-ветки начало
-    push_retry "$sborka" --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"; push_rc=$?
+    # Ветка и тег — одной отправкой: копия с ключом, пришедшая между двумя, увидела бы выпуск без тега.
+    push_retry "$sborka" --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH" ${nomer:+--atomic "refs/tags/v$nomer"}; push_rc=$?
     $ts отправка-ветки конец "$push_rc"
     if [ "$push_rc" != 0 ]; then
         say "ОТКАЗ: push в $PUBLIC_BRANCH не прошёл — разберись руками"
         return 1
     fi
-    # Тег уходит ПОСЛЕ успешной отправки ветки, и только так: тег на
-    # неотправленный коммит — обещание версии, которой нет ни у кого.
+    # Судья тега у самого удалённого: HEAD — предок ветки, тег на том же коммите.
     if [ -z "$nomer" ]; then
         say "ВНИМАНИЕ: в сборке нет VERSION — релиз опубликован без тега"
     else

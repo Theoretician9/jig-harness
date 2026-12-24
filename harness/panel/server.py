@@ -52,6 +52,7 @@ import settings  # noqa: E402
 import login  # noqa: E402
 import tg_web_app  # noqa: E402
 import harness_modes  # noqa: E402
+import release_key_pin  # noqa: E402
 import mcp_connector  # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
@@ -779,7 +780,24 @@ class Панель(BaseHTTPRequestHandler):
             итог = confirmation.ответ(str(тело.get("текст", "")))
             return self.ответить(200, {"итог": {True: "применено", False: "отказ",
                                                 None: "не ответ панели"}[итог]})
+        if путь == "/vnutr/pin-release-key":
+            return self._pin_release_key(str(тело.get("step", "")), str(тело.get("finger", "")))
         return self.ответить(404, {"беда": "нет такой страницы"})
+
+    def _pin_release_key(self, step: str, finger: str):
+        """Ключ выпуска кладёт писатель под root; служба проверяет только вид доводов. Root назван
+        прямо: от агента, как прочие писатели после смены прав, в /etc/harness не записать."""
+        if step not in ("key", "passport") or not release_key_pin.FINGERPRINT.fullmatch(finger):
+            return self.ответить(422, {"беда": "нужно: key или passport и отпечаток SHA256:…"})
+        try:
+            готово = subprocess.run(["sudo", "-n", "/usr/bin/python3", str(ПИСАТЕЛЬ), "--pin-release-key", step, finger],
+                                    capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            код, слова = готово.returncode, (готово.stdout.strip() or готово.stderr.strip())[-300:]
+        except (OSError, subprocess.SubprocessError) as беда:
+            код, слова = 1, str(беда)
+        записать_в_журнал({"событие": "ключ выпуска", "шаг": step, "отпечаток": finger, "код": код, "итог": слова,
+                           "адрес": self.адрес})
+        return self.ответить(200 if код == 0 else 422, {"итог" if код == 0 else "беда": слова})
 
     # ── действия ────────────────────────────────────────────────────────────
     def _обмен(self):

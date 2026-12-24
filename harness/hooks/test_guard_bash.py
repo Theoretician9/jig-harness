@@ -10,6 +10,7 @@
 Запускается без /etc/harness/install.conf — это тоже проверка: сторож обязан
 работать с дефолтами на свежей машине без конфига: необратимое (push, выкат) без ответа ворот — ОТКАЗ, остальное — fail-open.
 """
+import concurrent.futures
 import dataclasses
 import datetime
 import json
@@ -550,9 +551,29 @@ CASES = [
     (2, "БОЛЬНОЙ СЛУЧАЙ: ожидание ждёт само себя",
      'until ! pgrep -f "collectors/progon_dvizhka.py" >/dev/null; do sleep 30; done'),
     (2, "то же ожидание циклом while", 'while pgrep -f "pytest -q" >/dev/null; do sleep 10; done'),
-    (2, "разовая проверка живости врёт так же — находит свою оболочку",
-     'pgrep -af "collectors/progon_dvizhka.py"'),
-    (2, "шаблон без кавычек — самосовпадение то же", "pgrep -f progon_dvizhka.py"),
+    # Разовая проверка ждать себя не может (24.12): отказ остаётся там, где вызов повторяют,
+    # вложен в чужую команду или его вывод идёт в гашение и подстановку.
+    (0, "разовый pgrep: печать найденного", 'pgrep -af "collectors/progon_dvizhka.py"'),
+    (0, "разовый pgrep: шаблон без кавычек", "pgrep -f progon_dvizhka.py"),
+    (0, "разовый pgrep: рядом чтение журнала с тем же именем",
+     "tail -5 /var/log/harness/mq.log; pgrep -af merge-queue.py | head -3"),
+    (0, "разовый pgrep: условие if", "if pgrep -f merge-queue.py >/dev/null; then echo идёт; fi"),
+    (2, "повтор pgrep: шаблон без кавычек в until", "until ! pgrep -f progon_dvizhka.py; do sleep 5; done"),
+    (2, "повтор pgrep: for с паузой",
+     "for i in 1 2 3; do sleep 60; if ! pgrep -f merge-queue.py; then break; fi; done"),
+    (2, "повтор pgrep: цикл снаружи, pgrep в bash -c",
+     "for i in 1 2 3; do bash -c 'pgrep -f merge-queue.py' || break; sleep 60; done"),
+    (2, "повтор pgrep: цикл внутри bash -c",
+     "timeout 280 bash -c 'while pgrep -f merge-queue.py; do sleep 5; done'"),
+    (2, "повтор pgrep: рекурсия функции", "f(){ pgrep -f merge-queue.py; sleep 5; f; }; f"),
+    (2, "повтор pgrep: цикл спрятан ansi-кавычкой",
+     "echo $'\\''; while pgrep -f merge-queue.py; do sleep 5; done #'"),
+    (2, "повтор pgrep: рекурсия function", "function f { pgrep -f merge-queue.py; sleep 5; f; }; f"),
+    (2, "pgrep в подстановке: номер уходит чужому скрипту", 'bash /tmp/wait.sh "$(pgrep -f merge-queue.py)"'),
+    (2, "pgrep кормит tail --pid: ждёт себя",
+     "pgrep -f merge-queue.py | { read -r p; tail --pid=$p -f /dev/null; }"),
+    (2, "pgrep кормит kill", "kill $(pgrep -f merge-queue.py)"),
+    (2, "pgrep кормит xargs kill", "pgrep -f merge-queue.py | xargs kill"),
     (2, "pkill -f по шаблону, который убьёт и саму команду", 'pkill -f "progon_dvizhka.py"'),
     (0, "класс символов ломает самосовпадение — законная форма",
      'until ! pgrep -f "[c]ollectors/progon_dvizhka.py" >/dev/null; do sleep 30; done'),
@@ -564,8 +585,8 @@ CASES = [
     (0, "п.4: та же форма в одинарных кавычках", "pgrep -af '[t]g-dispatcher'"),
     (0, "п.4: та же форма без кавычек", "pgrep -af [t]g-dispatcher"),
     (0, "п.4: класс с продолжением имени (.sh)", 'pgrep -af "[t]g-dispatcher.sh"'),
-    (2, "п.4: голое имя tg-dispatcher — самосовпадение, отказ", 'pgrep -f "tg-dispatcher"'),
-    (2, "п.4: голое имя через -af", "pgrep -af tg-dispatcher"),
+    (2, "п.4: голое имя tg-dispatcher в ожидании — самосовпадение, отказ",
+     'while pgrep -f "tg-dispatcher"; do sleep 5; done'),
     # --- ожидание без предела времени (замер 12.09.2026) ---
     # БОЛЬНОЙ СЛУЧАЙ, ради которого правило: ожидание строки в логе не кончится
     # НИКОГДА, если прогон упал и строки не будет. Замер по журналам: 96 раз
@@ -1969,9 +1990,15 @@ def check_code_brakes() -> tuple[int, int]:
         прежний = ГВАРД.ПОМОЩНИК
         try:
             ГВАРД.ПОМОЩНИК = True
-            return _judge_cases(cases, env, "тормоза")
+            bad, paths = _judge_cases(cases, env, "тормоза")
         finally:
             ГВАРД.ПОМОЩНИК = прежний
+        # Имя журнала согласий в тексте команды: отказ прежний, но называет законный ход.
+        команда = "cat > /tmp/doc.md <<'E'\necho x >> /var/log/harness/confirmations.jsonl\nE"
+        код, текст = _зов_хука("Bash", {"command": команда}, env)
+        ok = код == 2 and "инструментом Write или Edit" in текст
+        print(f"  {'ок ' if ok else 'ПЛОХО'} тормоза: имя журнала в тексте — отказ (код {код}) называет Write и Edit")
+        return bad + (not ok), paths + 1
 
 
 def check_escaped_comment() -> tuple[int, int]:
@@ -2478,6 +2505,23 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
         (0, "bash -n файла пробы", "bash -n scripts/test_x.sh"),
         (0, "не проба", "python3 scripts/check-registry.py"),
         (0, "строка в echo", "echo 'python3 scripts/test_x.py'"),
+        (0, "python - : программа со входа, файл пробы — её довод",
+         "python3 - scripts/test_x.py <<'E'\nimport sys\nE"),
+        (2, "bash - : файл пробы — скрипт", "bash - scripts/test_x.sh"),
+    ]
+    двор = tempfile.TemporaryDirectory(prefix="проба-места-")
+    каталог = pathlib.Path(двор.name, "scripts")
+    каталог.mkdir()
+    (каталог / "test_list.py").write_text('import sys\nif "--список" in sys.argv:\n    sys.exit()\n', encoding="utf-8")
+    (каталог / "test_deaf.py").write_text('ДОВОДЫ = ["--список"]\n', encoding="utf-8")
+    список = f"python3 {каталог}/test_list.py"
+    помощнику += [
+        (0, "--список у пробы, которая его разбирает", f"{список} --шард 1/4 --список | wc -l"),
+        (0, "--список после cd", f"cd {двор.name} && python3 scripts/test_list.py --список"),
+        (2, "--список у пробы, которая его не знает: идёт весь набор", f"python3 {каталог}/test_deaf.py --список"),
+        (2, "--список у файла, которого нет", f"python3 {каталог}/test_none.py --список"),
+        (2, "--список рядом с --selftest", f"{список} --selftest --список"),
+        (2, "--список, а следом прогон", f"{список} --список; {список}"),
     ]
     оркестратору = [
         (0, "оркестратор: голый python3 scripts/test_x.py", "python3 scripts/test_x.py"),
@@ -2493,6 +2537,15 @@ def проверить_пробу_мимо_места() -> tuple[int, int]:
             bad, paths = bad + b, paths + p
     finally:
         ГВАРД.ПОМОЩНИК = прежний
+        двор.cleanup()
+    # Отказ называет и второй законный ход; названная команда обязана пройти самого сторожа.
+    paths += 1
+    _, текст = _зов_хука("Bash", {"command": "timeout 60 python3 scripts/test_x.py --шард 1/2"}, None, "a-proba")
+    совет = re.search(r"^python3 scripts/remote-run\.py пробы .*$", текст, re.M)
+    код = _зов_хука("Bash", {"command": совет.group(0)}, None, "a-proba")[0] if совет else None
+    ok = код == 0 and '"имя": "пробы", "команда": ["python3", "scripts/test_x.py", "--шард", "1/2"]' in совет.group(0)
+    bad += not ok
+    print(f"  {'ок ' if ok else 'ПЛОХО'} проба мимо места: отказ называет remote-run.py пробы, и он проходит (код {код})")
     # Процессом, как его зовёт оболочка помощника: agent_id во входе хука; отказ называет обёртку.
     for agent_id, want, name in (("a-proba", 2, "помощник"), ("", 0, "оркестратор")):
         paths += 1
@@ -3327,7 +3380,7 @@ def проверить_подсказку_pgrep() -> tuple[int, int]:
     p = subprocess.run(
         GUARD,
         input=json.dumps({"tool_name": "Bash", "tool_input": {
-            "command": 'bash scripts/gates.sh --всё & pgrep -af "[g]ates.sh"'}}),
+            "command": 'bash scripts/gates.sh --всё & while pgrep -af "[g]ates.sh"; do sleep 5; done'}}),
         capture_output=True, text=True,
     )
     если_литерал = "[[]" in p.stderr
@@ -3347,7 +3400,7 @@ def проверить_подсказку_pgrep() -> tuple[int, int]:
     p = subprocess.run(
         GUARD,
         input=json.dumps({"tool_name": "Bash", "tool_input": {
-            "command": 'pgrep -af "[t]g-dispatcher" || echo "нет tg-dispatcher"'}}),
+            "command": 'while pgrep -af "[t]g-dispatcher"; do sleep 5; done; echo "нет tg-dispatcher"'}}),
         capture_output=True, text=True,
     )
     своя_часть = p.stderr.split("Сторож отменяет ВСЮ")[0]
@@ -3409,11 +3462,11 @@ def проверить_совет_проходит() -> tuple[int, int]:
     случаи = [  # (команда, шаблон в ней как написан, имя случая, совет обязан подставляться)
         (f"until pgrep -f {имя}; do sleep 1; done; tail -3 /var/log/harness/{имя}.log", имя,
          "БОЛЬНОЙ п.4-литерал: until pgrep -f <имя> …; tail …/<имя>.log", False),
-        (f'pgrep -af {имя} || echo "нет {имя}"', имя,
-         "БОЛЬНОЙ п.4-литерал: pgrep -af <имя> || echo \"нет <имя>\"", False),
+        (f'while pgrep -f {имя}; do sleep 1; done; echo "нет {имя}"', имя,
+         "БОЛЬНОЙ п.4-литерал: while pgrep -f <имя> …; echo \"нет <имя>\"", False),
         ("until pgrep -f gates.sh; do sleep 5; done", "gates.sh",
          "сосед: имя только в шаблоне — совет подставляется в ту же команду", True),
-        (f'pgrep -af "[t]g-dispatcher" || echo "нет {имя}"', '"[t]g-dispatcher"',
+        (f'while pgrep -f "[t]g-dispatcher"; do sleep 1; done; echo "нет {имя}"', '"[t]g-dispatcher"',
          "сосед: шаблон уже с классом, имя в другом звене", False),
     ]
     плохо, путей = 0, 0
@@ -3728,7 +3781,137 @@ def check_gate_cases() -> tuple[int, int]:
             if got != want:
                 bad += 1
             print(f"  {ok} ждали={want} получили={got}  {name}")
+        # Ворота свободны: отказ помощнику даёт только правило «push — сессия оркестратора».
+        push = [("git push", "git push"), ("git -C", "git -C /opt/app push origin main"),
+                ("в составной команде", "git add -A && git push origin main"), ("в bash -c", "bash -c 'git push'"),
+                ("псевдоним", "git -c alias.x=push x"), ("send-pack", "git send-pack origin main"),
+                ("env", "env A=1 git push --force")]
+        мимо = [("git stash push", "git stash push -m x"), ("текст", 'echo "не забудь git push"'),
+                ("git log", "git log --oneline -3")]
+        for helper, who, cases in (
+                (True, "помощник", [(2, *c) for c in push] + [(0, *c) for c in мимо]),
+                (False, "оркестратор", [(0, *c) for c in push + мимо])):
+            прежний, ГВАРД.ПОМОЩНИК = ГВАРД.ПОМОЩНИК, helper
+            try:
+                b, p = _judge_cases(cases, envs[False], f"push, {who}")
+            finally:
+                ГВАРД.ПОМОЩНИК = прежний
+            bad, total = bad + b, total + p
     return bad, total
+
+
+def check_own_deadline() -> tuple[int, int]:
+    """Хук, не ответивший за свой предел, харнес снимает, а команду выполняет: 452 раза за 17–24.12.
+
+    Свой срок сторожа короче: необратимое получает отказ, прочее проходит со следом. Судится
+    копия сторожа процессом, в названное место вставлена задержка. Возраст процесса в копии задан:
+    до срока 0,3 с, — иначе под нагрузкой срок выходил бы ещё на запуске python, мимо сигнала."""
+    source = pathlib.Path(GUARD[1]).read_text(encoding="utf-8")
+    in_check = "    global ПРОВЕРЯЕМАЯ\n    if not ПРОВЕРЯЕМАЯ:"
+    sleep = "    time.sleep(120)\n"
+    # Вердикт уже есть — срок обязан быть снят: судит взведённый таймер, а не гонка со временем.
+    armed = "    if signal.getitimer(signal.ITIMER_REAL)[0]:\n        raise СрокВышел\n"
+    slow = {
+        "сон": (in_check, sleep + in_check),
+        "сломанный признак": (in_check, sleep + in_check),
+        "долгая регулярка": (in_check, '    re.search(r"(a+)+$", "a" * 60 + "b")\n' + in_check),
+        "срок под except Exception": (in_check, "    try:\n        time.sleep(120)\n"
+                                                "    except Exception:\n        return 0\n" + in_check),
+        "долгий запуск": ("\nCONF_PATH = конф", "\ntime.sleep(1.5)\nCONF_PATH = конф"),
+        "долгий предразбор упавшего": (in_check, '    raise RuntimeError("проба")\n' + in_check),
+        "долгая запись отказа": ("def log_deny(reason: str, cmd: str) -> None:\n",
+                                 "def log_deny(reason: str, cmd: str) -> None:\n" + armed),
+        "долгий след пропуска": ("def _след_пропуска() -> str | None:\n",
+                                 "def _след_пропуска() -> str | None:\n" + armed),
+    }
+    push = "git push origin main"
+    cases = [  # (задержка, код, назван ли срок, команда)
+        ("сон", 2, True, push), ("сон", 0, True, "git status"),
+        ("сон", 2, True, "git -C /opt/app send-pack origin main"), ("сон", 2, True, "/x/scripts/deploy.sh"),
+        ("сон", 2, True, "psql -c 'drop table x'"), ("сон", 2, True, "docker rmi app:previous"),
+        ("сломанный признак", 2, True, "git status"),
+        # Обрыв смены и помощников ждёт прибор до 10 с, то есть весь срок: без признака он проходил бы всегда.
+        ("сон", 2, True, "systemctl restart harness-agent"), ("сон", 2, True, "sudo reboot"),
+        ("сон", 2, True, "tmux kill-server"), ("сон", 2, True, "tmux send-keys -t agent /exit Enter"),
+        ("сон", 2, True, "pkill claude"), ("сон", 2, True, "scripts/session-warden.sh --rotate-now --owner"),
+        ("сон", 0, True, "systemctl status nginx"),
+        # Чтение секрета и запись согласий: сам отказ — у полных правил, здесь только признак.
+        ("сон", 2, True, 'cat "$SECRETS_DIR"/key'), ("сон", 2, True, "cat {yard}/./vault/key"),
+        ("сон", 2, True, "bash <<'E'\ncat $SECRETS_DIR/key\nE"), ("сон", 2, True, 'rm -rf "$BACKUP_DIR"/x'),
+        ("сон", 2, True, "echo да >> /x/confirmations.jsonl"), ("сон", 2, True, "tee -a /x/inbox.jsonl"),
+        ("сон", 2, True, "mv /x/1.txt /x/inbox/1.txt"),
+        ("сон", 2, True, "python3 -c \"open('/x/gates.jsonl', 'a')\""),
+        ("сон", 2, True, "harness_event confirmations да"), ("сон", 2, True, "python3 x/events.py emit gates да"),
+        ("сон", 2, True, "python3 -c 'import events; events.emit(1, journal=j)'"),
+        ("сон", 2, True, "python3 x/consent_buttons.py sent"), ("сон", 2, True, "python3 x/train_consent.py write"),
+        ("сон", 0, True, "tail -5 /x/confirmations.jsonl 2>/dev/null; ls /x/inbox 2>&1"),
+        ("сон", 0, True, "harness_event deploy да > /x/1.log"),
+        ("сон", 0, True, "python3 - <<'E'\n" + "print('обычная долгая команда')\n" * 200 + "E"),
+        ("сон", 2, True, "dropdb prod"), ("сон", 2, True, 'D=/opt/app/backups; rm -rf "$D"'),
+        ("сон", 2, True, "find /opt/app/data -delete"), ("сон", 2, True, 'rm -rf "$SECRETS_DIR"/*'),
+        ("сон", 2, True, "cat /dev/null > {yard}/store/key"), ("сон", 0, True, "rm -f /tmp/x.log"),
+        ("долгая регулярка", 2, True, push), ("долгая регулярка", 0, True, "git status"),
+        ("срок под except Exception", 2, True, push), ("долгий запуск", 2, True, push),
+        ("долгий предразбор упавшего", 2, True, push),
+        ("долгая запись отказа", 2, False, "docker compose restart api"),
+        ("долгий след пропуска", 0, False, push),
+    ]
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="проба-срока-") as yard:
+        env = gate_env(yard, False)
+        logs = pathlib.Path(yard, "log")
+        with open(env["HARNESS_INSTALL_CONF"], "a", encoding="utf-8") as conf:
+            conf.write(f'SECRETS_DIR="{yard}/vault"\nBACKUP_DIR="{yard}/store"\n')
+        env["HARNESS_GUARD_NOLOG"] = "1"
+        hooks = pathlib.Path(yard, "scripts", "hooks")
+        hooks.mkdir(parents=True)
+        (hooks.parent / "lib").symlink_to(_BASE.parent / "lib")
+        for name, (old, new) in slow.items():
+            limit = 1 if name == "долгий запуск" else 1000
+            text, n = re.subn(r"(?m)^СРОК_СУДА_СЕК = \d+", f"СРОК_СУДА_СЕК = {limit}", source)
+            if name not in ("долгий запуск", "долгая запись отказа", "долгий след пропуска"):
+                age = "    with open(\"/proc/self/stat\""
+                bad += text.count(age) != 1
+                text = text.replace(age, "    return СРОК_СУДА_СЕК - 0.3\n" + age)
+            if name == "долгий предразбор упавшего":
+                head = "def необратимое_в(cmd: str) -> bool:\n"
+                text = text.replace(head, head + sleep)
+            if name == "сломанный признак":
+                head = "def _необратимое_на_вид(cmd: str) -> bool:\n"
+                text = text.replace(head, head + '    raise RuntimeError("проба")\n')
+            bad += n != 1 or text.count(old) != 1
+            (hooks / f"{list(slow).index(name)}.py").write_text(text.replace(old, new), encoding="utf-8")
+
+        def judged(number: int) -> tuple:
+            name, _, _, cmd = cases[number]
+            own = logs / str(number)            # свой журнал: случаи идут разом
+            conf = pathlib.Path(yard, f"{number}.conf")
+            conf.write_text(f'{base}LOG_DIR="{own}"\n', encoding="utf-8")
+            cmd = cmd.replace("{yard}", yard)
+            try:
+                p = subprocess.run(["python3", str(hooks / f"{list(slow).index(name)}.py")], capture_output=True,
+                                   text=True, env={**env, "HARNESS_INSTALL_CONF": str(conf)}, timeout=40,
+                                   input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}))
+                got, said = p.returncode, "не успел рассудить" in p.stderr
+            except subprocess.TimeoutExpired:
+                got, said = "предел хука", False
+            trace = own / "guard_exceptions.log"
+            return got, said, trace.is_file() and "сторож не успел" in trace.read_text(encoding="utf-8")
+
+        base = pathlib.Path(env["HARNESS_INSTALL_CONF"]).read_text(encoding="utf-8")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            for (name, want, named, cmd), (got, said, left) in zip(cases, pool.map(judged, range(len(cases)))):
+                ok = got == want and left == named and said == (named and want == 2)
+                bad += not ok
+                print(f"  {'ок ' if ok else 'ПЛОХО'} ждали={want} получили={got} след={left}  "
+                      f"срок сторожа, {name}: {cmd[:90]!r}")
+    settings = json.loads((_BASE.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    limits = [h["timeout"] for group in settings["hooks"]["PreToolUse"] for h in group["hooks"]
+              if "guard_bash.py" in h["command"]]
+    own = re.search(r"(?m)^СРОК_СУДА_СЕК = (\d+)", source)
+    ok = bool(limits and own) and int(own.group(1)) + 4 <= min(limits)
+    print(f"  {'ок ' if ok else 'ПЛОХО'} срок сторожа короче предела хука {limits} хотя бы на 4 с")
+    return bad + (not ok), len(cases) + 1
 
 
 def main() -> int:
@@ -3788,7 +3971,7 @@ def main() -> int:
         else:
             print("  ок  БОЛЬНОЙ СЛУЧАЙ: данных учёта нет — правил учёта нет (fail-open)")
 
-    for check_gate in (check_gate_cases, check_deploy_force_hook):
+    for check_gate in (check_gate_cases, check_deploy_force_hook, check_own_deadline):
         gate_bad, gate_paths = check_gate()
         bad += gate_bad
         total += gate_paths
@@ -4310,6 +4493,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "тормоза"]:
         плохо, путей = check_code_brakes()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "срок"]:
+        плохо, путей = check_own_deadline()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "экран"]:

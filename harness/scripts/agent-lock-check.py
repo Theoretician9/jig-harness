@@ -32,7 +32,7 @@ from pathlib import Path
 ВЫЗОВ = re.compile(r"^\s*claude\s+(?:-p|--print)\b"
                    r"|(?<=claude-demon\.sh)[}\"]*(?P<после>)\s+[\w-]+\s+(?:-p|--print)\b", re.M)
 # Долг: открыты, а чинятся вместе со своими файлами. Новый файл сюда не вписывают.
-ОТКРЫТЫ_ДО_ГЕЙТА = ("harness/demons/session-warden.sh", "scripts/self-prompt-live.sh")
+ОТКРЫТЫ_ДО_ГЕЙТА = ("harness/demons/session-warden.sh",)
 
 
 def вызовы(текст: str) -> list[str]:

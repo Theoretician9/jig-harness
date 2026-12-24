@@ -15,6 +15,9 @@
     client.py --ссылка <chat_id>      → ссылка входа или причина отказа
     client.py --выйти <chat_id>       → отозвать все пропуска
     client.py --ответ "да 7391"       → отдать службе ответ владельца
+    client.py --pin-release-key key|passport <отпечаток>
+                                      → шаг доставки ключа выпуска; код 3 — у службы нет маршрута,
+                                        4 — служба не ответила
 """
 import json
 import os
@@ -51,7 +54,7 @@ def внутренний_ключ() -> tuple[str, str]:
         return "", f"ключ панели не прочитан: {файл_ключа} — {беда}"
 
 
-def позвать(путь: str, данные: dict) -> tuple[int, dict]:
+def позвать(путь: str, данные: dict, срок: int = 10) -> tuple[int, dict]:
     ключ, причина = внутренний_ключ()
     if not ключ:
         # В службу не идём вовсе: без ключа она ответит 404, и владелец
@@ -62,7 +65,7 @@ def позвать(путь: str, данные: dict) -> tuple[int, dict]:
         headers={"Content-Type": "application/json",
                  "X-Panel-Key": ключ}, method="POST")
     try:
-        with urllib.request.urlopen(запрос, timeout=10) as ответ:
+        with urllib.request.urlopen(запрос, timeout=срок) as ответ:
             return ответ.status, json.loads(ответ.read().decode("utf-8"))
     except urllib.error.HTTPError as беда:
         try:
@@ -89,6 +92,10 @@ def main(argv: list[str]) -> int:
         # пойти своим обычным путём, а не пропасть.
         print(ответ.get("итог", "не ответ панели") if код == 200 else "не ответ панели")
         return 0
+    if argv[:1] == ["--pin-release-key"] and len(argv) == 3:
+        код, ответ = позвать("/vnutr/pin-release-key", {"step": argv[1], "finger": argv[2]}, срок=90)
+        print(ответ.get("итог") or ответ.get("беда") or "панель не ответила")
+        return {200: 0, 404: 3, 0: 4}.get(код, 1)
     print(__doc__)
     return 0
 

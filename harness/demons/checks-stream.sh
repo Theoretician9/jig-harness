@@ -430,6 +430,7 @@ done <<< "$TAKEN"
 # проекта, поэтому звать ТОЛЬКО из пустого каталога, пути в промпте абсолютные.
 # Замок оболочки — --permission-mode manual (одного --allowedTools мало); Bash
 # разрешён узкими шаблонами: проба одного механизма, самотесты, судья тревоги.
+# Запись — только каталоги кода харнеса: карту правят под её замком, а не этим агентом.
 # Дескрипторы замков агенту закрыты: пережив демона, он держал бы их.
 AGENT_RC=0
 (
@@ -450,10 +451,8 @@ $TAKEN
 Для каждой тревоги:
 1. Найди карточку по id в $DEVMAP и прочитай её поля; журнал тревоги и
    выводы проб лежат под $LOG_DIR.
-2. Пойми причину, поправь файл. Правка харнеса делается в ДВУХ местах:
-   в проекте $PROJECT_DIR и в пакете ${STARTER_DIR:-$HOME/starter/STARTER-PACKAGE}
-   (скрипты проекта scripts/X лежат там как harness/scripts/X; harness/demons и
-   harness/config — тот же путь). После правки пара файлов обязана совпасть.
+2. Пойми причину, поправь файл — только в проекте $PROJECT_DIR:
+   в пакет харнеса правку переносит очередь слияния.
 3. Докажи правку: прогони пробу или самотест (тесты и ворота целиком не
    запускай), для механизма — bash $PROJECT_DIR/scripts/mutation-probe.sh
    --механизм <путь>. Проверь тревогу: python3 $PROJECT_DIR/scripts/alert-task.py
@@ -462,12 +461,14 @@ $TAKEN
 
 Требования:
 - Не коммить, не пушь, не деплой, не перезапускай контейнеры.
-- Статусы карточек в $DEVMAP не меняй и карточки не удаляй.
+- Править можно только scripts/ и harness/ проекта: прав на другие файлы,
+  в том числе на карту $DEVMAP, у тебя нет. Причина в другом файле — назови его
+  и нужную правку в ответе.
 - Файлы из data, backups, secrets не удалять; ключей и токенов не печатать.
 - Сомневаешься — оставь тревогу как есть и напиши почему.
 - В конце напиши ОДНУ строку итога: сколько тревог причина убрана, сколько нет." \
   --permission-mode manual \
-  --allowedTools "Read,Edit,Write,Grep,Glob,Bash(python3 $PROJECT_DIR/scripts/alert-task.py --is-green:*),Bash(bash $PROJECT_DIR/scripts/mutation-probe.sh:*),Bash(bash $PROJECT_DIR/scripts/test_*),Bash(python3 $PROJECT_DIR/scripts/test_*)" \
+  --allowedTools "Read,Grep,Glob,Edit(/$PROJECT_DIR/scripts/**),Edit(/$PROJECT_DIR/harness/**),Bash(python3 $PROJECT_DIR/scripts/alert-task.py --is-green:*),Bash(bash $PROJECT_DIR/scripts/mutation-probe.sh:*),Bash(bash $PROJECT_DIR/scripts/test_*),Bash(python3 $PROJECT_DIR/scripts/test_*)" \
   --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
   --output-format text
 ) 9>&- 8>&- 7>&- > "$AGENT_OUT" 2>&1 || AGENT_RC=$?
