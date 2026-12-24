@@ -143,6 +143,9 @@
 вне_выбора:
   - scripts/check-who-calls.py
   - scripts/test_update.py
+  - scripts/test_update_own_commits.py
+  - scripts/test_update_layout_rollback.py
+  - scripts/test_update_stale_question.py
 
 # Проверки, которые `select-checks.py --поезд` не берёт в выбор; очередь слияния и полный прогон
 # их гонят. Слово владельца 16.12 «меньше шума больше пользы»: за 14 дней эти краснели в поезде
@@ -187,10 +190,15 @@
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
   scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh"]
+  # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
+  scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]
+  scripts/test_update_own_commits.py: [scripts/update.py, scripts/lib/update_stand.py]
+  scripts/test_update_layout_rollback.py: [scripts/update.py, scripts/lib/update_stand.py]
+  scripts/test_update_stale_question.py: [scripts/update.py, scripts/lib/update_stand.py]
 
 # Те же входы, но только для очереди слияния (`--прямые` и обычный выбор): выбор поезда ими не растёт. Собственные
-# пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без «обновление»
-# (test_update.py, 43 мин на три шарда) и тяжёлых дольше 60 с или без замера.
+# пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без четырёх
+# проб стенда update_stand.py (они уже в `входы_проб`) и тяжёлых дольше 60 с или без замера.
 входы_проб_очереди:
   scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py]
   scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py]

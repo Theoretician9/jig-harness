@@ -654,6 +654,9 @@ done
 # Описание устройства стареет быстрее всего: механизмы заводятся каждую смену.
 # Сверка двусторонняя — механизм без описания и описание без механизма красные.
 проверка "обновление"     python3 scripts/test_update.py
+проверка "обновление: свои коммиты" python3 scripts/test_update_own_commits.py
+проверка "обновление: откат укладки" python3 scripts/test_update_layout_rollback.py
+проверка "обновление: вопрос о прежних файлах" python3 scripts/test_update_stale_question.py
 проверка "обновление: пара файлов" python3 scripts/test_update_kept_file_pair.py
 проверка "обновление: патч правок копии" python3 scripts/test_copy_edit_patch.py
 проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Проба шардов ворот: долгий набор делится по случаям без потерь и пересечений (Ф4.1).
 
-Зачем. «Обновление» (scripts/test_update.py) идёт ~1564 с, «очередь слияния»
-(scripts/test_merge_queue.py) ~705 с — стена ворот упирается в них. Шарды режут стену,
+Зачем. Пробы обновления с настоящим раскладчиком (scripts/test_update_layout_rollback.py,
+scripts/test_update_stale_question.py) и «очередь слияния» (scripts/test_merge_queue.py) идут
+десятки минут — стена ворот упирается в них. Шарды режут стену,
 но шард, потерявший случай, молча сужает ворота, а два шарда с одним случаем — молча
 удлиняют. Имя и число шардов — ДАННЫЕ (harness/config/check-shards.yaml), не код.
 
@@ -36,8 +37,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "harness/config/check-shards.yaml"
+ROLLBACK = "обновление: откат укладки"
+QUESTION = "обновление: вопрос о прежних файлах"
 SUITES = {
-    "обновление": os.environ.get("SHARDS_SUITE_UPDATE") or str(ROOT / "scripts/test_update.py"),
+    ROLLBACK: os.environ.get("SHARDS_SUITE_UPDATE") or str(ROOT / "scripts/test_update_layout_rollback.py"),
+    QUESTION: str(ROOT / "scripts/test_update_stale_question.py"),
     "очередь слияния": os.environ.get("SHARDS_SUITE_QUEUE") or str(ROOT / "scripts/test_merge_queue.py"),
 }
 SELECT = os.environ.get("SHARDS_SELECT") or str(ROOT / "scripts/select-checks.py")
@@ -116,7 +120,8 @@ def write_data(tmp: Path, data: dict, count: int) -> Path:
 
 
 def judge_selection(data: dict, tmp: Path) -> None:
-    files = {"обновление": "scripts/test_update.py", "очередь слияния": "scripts/test_merge_queue.py"}
+    files = {ROLLBACK: "scripts/test_update_layout_rollback.py", QUESTION: "scripts/test_update_stale_question.py",
+             "очередь слияния": "scripts/test_merge_queue.py"}
     for count in (4, 3):
         data_path = write_data(tmp, data, count)
         for check, path in files.items():
@@ -125,9 +130,9 @@ def judge_selection(data: dict, tmp: Path) -> None:
             case(f"выбор: {path} при числе {count} — все {count} шарда «{check}», целого имени нет",
                  all(n in chosen for n in want) and check not in chosen, f"выбрано {chosen}")
     one = write_data(tmp, data, 1)
-    chosen = select([files["обновление"]], one)
-    case("выбор: число 1 — прежнее целое имя «обновление» (откат)",
-         "обновление" in chosen and not any(n.startswith("обновление ") and "/" in n for n in chosen),
+    chosen = select([files[ROLLBACK]], one)
+    case(f"выбор: число 1 — прежнее целое имя «{ROLLBACK}» (откат)",
+         ROLLBACK in chosen and not any(n.startswith(f"{ROLLBACK} ") and "/" in n for n in chosen),
          f"выбрано {chosen}")
 
 
@@ -138,7 +143,7 @@ export LC_ALL=C.UTF-8
 LOG_DIR="$1"
 . "$2"
 GATES_JOBS=1
-проверка "обновление" python3 "$3" "$1/runs"
+проверка "обновление: откат укладки" python3 "$3" "$1/runs"
 проверка "соседняя" python3 "$3" "$1/runs"
 gates_wait_all
 printf 'СЧЁТ %s %s\n' "$GREEN" "$RED"
@@ -170,26 +175,26 @@ def judge_gates(data: dict, tmp: Path) -> None:
     four = write_data(tmp, data, 4)
     out, runs = run_gates_stand(tmp, four, None)
     want = sorted([f"--шард {i}/4" for i in range(1, 5)] + ["целиком"])
-    case("ворота: «обновление» идёт 4 шардами с --шард i/4, соседняя — целиком",
+    case(f"ворота: «{ROLLBACK}» идёт 4 шардами с --шард i/4, соседняя — целиком",
          sorted(runs) == want, f"запуски {runs}\n{out[-400:]}")
-    names = shard_names(data, "обновление", 4)
+    names = shard_names(data, ROLLBACK, 4)
     case("ворота: в выводе имена всех 4 шардов из данных", all(n in out for n in names), out[-600:])
     case("ворота: счёт — 5 зелёных, 0 красных", "СЧЁТ 5 0" in out, out[-400:])
-    _, runs = run_gates_stand(tmp, four, "обновление")
+    _, runs = run_gates_stand(tmp, four, ROLLBACK)
     case("ворота: --только целым именем — все 4 шарда",
          sorted(runs) == sorted(f"--шард {i}/4" for i in range(1, 5)), f"запуски {runs}")
     _, runs = run_gates_stand(tmp, four, names[1])
     case(f"ворота: --только «{names[1]}» — один шард 2/4", runs == ["--шард 2/4"], f"запуски {runs}")
     _, runs = run_gates_stand(tmp, write_data(tmp, data, 1), None)
-    case("ворота: число 1 — «обновление» целиком, без --шард (откат)", runs == ["целиком", "целиком"],
+    case(f"ворота: число 1 — «{ROLLBACK}» целиком, без --шард (откат)", runs == ["целиком", "целиком"],
          f"запуски {runs}")
 
 
 def main() -> int:
     data = yaml.safe_load(DATA.read_text(encoding="utf-8")) or {}
     entries = {s.get("проверка"): s.get("число") for s in data.get("шарды") or []}
-    case("данные: «обновление» 3, «очередь слияния» 4, образец имени есть",
-         entries.get("обновление") == 3 and entries.get("очередь слияния") == 4
+    want = {ROLLBACK: 5, QUESTION: 2, "очередь слияния": 4}
+    case(f"данные: шарды {want}, образец имени есть", entries == want
          and "{i}" in str(data.get("имя", "")) and "{проверка}" in str(data.get("имя", "")),
          f"{DATA}: {data}")
     if failed:
