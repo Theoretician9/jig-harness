@@ -37,8 +37,8 @@ if [[ "${1:-}" == "--selftest" ]]; then
   # timeout шлёт TERM дважды (ребёнку и группе): второй сигнал в разгар уборки прервал бы
   # её на полпути, поэтому уборка сначала глушит TERM/INT.
   # chmod: стенд содержит каталоги без права записи, rm без него отказывает.
-  trap 'trap "" TERM INT; chmod -R u+w "$T" ${OUTSIDE:+"$OUTSIDE"} 2>/dev/null || true; rm -rf "$T" ${OUTSIDE:+"$OUTSIDE"}' EXIT
-  trap 'exit 143' TERM INT
+  trap 'trap "" TERM INT; ! declare -F parts_stop >/dev/null || parts_stop; trap "" TERM INT; chmod -R u+w "$T" ${OUTSIDE:+"$OUTSIDE"} 2>/dev/null || true; rm -rf "$T" ${OUTSIDE:+"$OUTSIDE"}' EXIT
+  trap 'trap "" TERM INT; exit 143' TERM INT
   # временный конфиг — больной случай: раскладка не должна требовать sudo и сети
   cat > "$T/install.conf" <<EOF
 PROJECT_DIR="$T/proj"
@@ -81,7 +81,7 @@ EOF
   # Слой библиотеки процессов — свой у стенда: образец harness.conf называет слой живой машины.
   run_stand() {  # $1=install.conf $2=harness.conf, дальше VAR=знач
     env HARNESS_SELFTEST=1 HARNESS_INSTALL_CONF="$1" HARNESS_CONF="$2" BACKUP_DIR= LOG_DIR= \
-      LAYOUT_LOCK_WAIT_SEC= HARNESS_PROCESS_LIBRARY_LOCAL="$T/слой-процессов.json" "${@:3}" bash "$0"
+      LAYOUT_LOCK_WAIT_SEC= HARNESS_PROCESS_LIBRARY_LOCAL="$(dirname "$1")/слой-процессов.json" "${@:3}" bash "$0"
   }
   # Файл проекта — прежняя версия пакета: опись помнит ровно те байты, что на диске, и дверь
   # вправе его перекрыть. Без этого подмена после описи — правка копии, дверь её удерживает
@@ -102,6 +102,41 @@ rows[found[0]] = "\t".join((hashlib.sha1(b"blob %d\0" % len(data) + data).hexdig
 manifest.write_text("\n".join(rows), encoding="utf-8")
 PY
   }
+  # Случаи идут частями рядом: каждый раскладывает свой стенд, подряд это 45 минут, а установщик
+  # ждёт их на шаге 7-а. Часть — подоболочка: её вывод печатается в конце по порядку, её ok_flag —
+  # в файле итога; нет итога — часть оборвалась, это красное. Переменные части наружу не выходят.
+  # Байткод в пакете чистит каждая раскладка: рядом с копией пакета он ронял бы cp — не заводим его.
+  export PYTHONDONTWRITEBYTECODE=1
+  find "$HERE" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+  PARTS="${HARNESS_SELFTEST_PARTS:-$(nproc 2>/dev/null || echo 2)}"
+  [[ "$PARTS" =~ ^[1-9][0-9]*$ ]] || PARTS=2
+  PART_N=0; ok_flag=1
+  mkdir -p "$T/parts"
+  part_slot() {  # ждёт места и называет файл вывода следующей части
+    while (( $(jobs -rp | wc -l) >= PARTS )); do wait -n || true; done
+    PART_N=$((PART_N + 1)); PART_OUT="$T/parts/$(printf '%03d' "$PART_N")"
+  }
+  parts_stop() {  # обрыв: части не должны дописывать стенд, который убирает ловушка
+    local pid
+    for pid in $(jobs -p); do
+      pkill -TERM -P "$pid" 2>/dev/null || true
+      kill "$pid" 2>/dev/null || true
+    done
+    wait
+  }
+  part_end() { printf '%s\n' "$ok_flag" > "$PART_OUT.итог"; }
+  parts_collect() {
+    local n file verdict
+    wait
+    for ((n = 1; n <= PART_N; n++)); do
+      file="$T/parts/$(printf '%03d' "$n")"
+      cat "$file"
+      verdict=$(cat "$file.итог" 2>/dev/null || echo нет)
+      [[ "$verdict" == 1 ]] || ok_flag=0
+      [[ "$verdict" != нет ]] || echo "  ПЛОХО часть $n самотеста оборвалась: $(tail -1 "$file")"
+    done
+  }
+  part_slot; ( ok_flag=1
   run_stand "$T/install.conf" "$T/harness.conf" || { echo "SELFTEST: раскладка упала"; exit 1; }
   ok_flag=1
   for f in "$T/proj/scripts/hooks/guard_bash.py" "$T/proj/scripts/deploy.sh" \
@@ -154,6 +189,7 @@ PY
   run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
   python3 -B "$T/proj/scripts/build-live-check-list.py" --проверить >/dev/null 2>&1 \
     || { echo "SELFTEST: после раскладки производный документ не сошёлся с --проверить"; ok_flag=0; }
+  export HARNESS_LAYOUT_DERIVED=0   # дальше в этой части судят не производные
   lib_verdict=$(python3 -B - "$LIB" "$HERE/config/process-library.json" "$T/слой-процессов.json" <<'PY'
 import json, os, sys
 new = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -267,14 +303,14 @@ PY
     || { echo "SELFTEST: эталон harness/CLAUDE.md не доставлен"; ok_flag=0; }
   # Продукт со своим CLAUDE.md и своим settings.json: после двух раскладок импортов
   # личности нет (её даёт носитель), @STATE.md один, свои ключи и хук продукта на месте, хуки харнеса есть.
-  # Больной вид: импорта нет (личность не грузится) или settings продукта заменён.
+  # Больной вид: импорта нет (личность не грузится) или settings продукта заменён. Файл подменён
+  # после описи, как у живой копии: дверь его не удерживает, иначе новые хуки харнеса не доедут.
   printf 'правила продукта без перевода строки' > "$T/proj/CLAUDE.md"
   cat > "$T/proj/.claude/settings.json" <<'JSON'
 {"myKey": {"a": 1}, "permissions": {"allow": ["Bash(ls)"]},
  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "product-own-hook.sh"}]}],
            "MyEvent": [{"hooks": [{"type": "command", "command": "product-event.sh"}]}]}}
 JSON
-  as_previous_release "$T/proj" .claude/settings.json
   run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
   run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
   merge_verdict=$(python3 -B - "$T/proj" <<'PY'
@@ -439,6 +475,7 @@ EOF
       printf '  ПЛОХО п) %s\n' "${rights_bad[@]}"; ok_flag=0
     fi
   fi
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ Ф-а: нет копии — нет перезаписи; одна дверь укладки; всё или ничего ══
   # (hr.layout-manifest-removes-stale, случаи а–м). Каждый случай — свой стенд
@@ -549,8 +586,12 @@ PY
   run_stand "$T/base/install.conf" "$T/base/harness.conf" >/dev/null 2>&1 \
     || { echo "SELFTEST: раскладка проекта-основы для случаев а–л упала — случаи не судимы"; exit 1; }
 
+  # Пересборку производных судят начало самотеста и случай е) (повтор пуст); остальным она не нужна.
+  export HARNESS_LAYOUT_DERIVED=0
+
   # а) перекрытие с копией. Ловит: копия не снимается; копия без режима
   #    (644/755 вместо 700); журнал без шапки, без «готово» или без «итог».
+  part_slot; ( ok_flag=1
   C=$(new_case a); P="$C/proj"; bad=()
   foreign_deploy "$P"
   was=$(git hash-object "$P/scripts/deploy.sh")
@@ -582,9 +623,11 @@ PY
     fi
   fi
   case_result "а)" "чужой scripts/deploy.sh (700) перекрыт пакетным, прежний — копией в архиве с blob и режимом, журнал полный" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # а2) тот же файл подменён ПОСЛЕ описи — правка копии: удержан, а не перекрыт, и на втором
   #    прогоне тоже. Ловит: удержание выключено (правка затёрта); опись его не помнит.
+  part_slot; ( ok_flag=1
   C=$(new_case a2); P="$C/proj"; bad=()
   edited_deploy "$P"
   was=$(git hash-object "$P/scripts/deploy.sh")
@@ -596,8 +639,10 @@ PY
   done
   [[ "$(count_archives "$C/копии/раскладка")" == 0 ]] || bad+=("удержание сняло копию в архив — перекрывать было нечего")
   case_result "а2)" "scripts/deploy.sh подменён после описи → удержан два прогона подряд, архива нет" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # а3) описи нет (установка старше её): судить правку не по чему — перекрыт, прежний в архиве.
+  part_slot; ( ok_flag=1
   C=$(new_case a3); P="$C/proj"; bad=()
   edited_deploy "$P"
   rm -f "$P/.layout-manifest"
@@ -608,11 +653,13 @@ PY
   copy=$(find "$C/копии/раскладка" -path '*/files/scripts/deploy.sh' -type f 2>/dev/null | head -1 || true)
   [[ -n "$copy" && "$(git hash-object "$copy")" == "$was" ]] || bad+=("прежний scripts/deploy.sh не лёг копией в архив")
   case_result "а3)" "описи нет → чужой scripts/deploy.sh перекрыт, прежний — копией в архиве" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # б) архив недоступен — всё или ничего. В проекте один изменённый и два
   #    удалённых файла пакета (полуразложить ЕСТЬ что) и метка .установлено.
   #    Ловит: новые файлы легли раньше первой беды; метка «снята» переносом и
   #    не вернулась; отказ кодом 1; строка «раскладка завершена» при отказе.
+  part_slot; ( ok_flag=1
   C=$(new_case b); P="$C/proj"; bad=()
   : > "$C/файл"
   make_stand_conf "$C/harness.conf" "$C/файл/копии"
@@ -630,9 +677,11 @@ PY
   rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("пара с годным BACKUP_DIR: код $rc (ждали 0)")
   case_result "б)" "BACKUP_DIR внутри обычного файла → код 3, проект не тронут; пара с годным ключом — код 0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # в) нет места: журнал архива — ссылка на /dev/full. Ловит: ошибка записи
   #    журнала проглочена; журнал открыт с O_NOFOLLOW (чужая причина — ELOOP).
+  part_slot; ( ok_flag=1
   C=$(new_case v); P="$C/proj"; bad=()
   foreign_deploy "$P"
   mkdir -p "$C/копии/раскладка/в"
@@ -647,10 +696,12 @@ PY
   rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" HARNESS_LAYOUT_ARCHIVE="$C/копии/раскладка/в2" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("пара без ссылки на /dev/full: код $rc (ждали 0)")
   case_result "в)" "журнал на /dev/full → код 3, «журнал не записан», проект не тронут; пара — код 0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # г) короткая запись журнала живёт в пробе двери (её случай D4): python под
   #    RLIMIT_FSIZE получает «записано 100 из 200» без исключения. Ловит: число
   #    записанных байт не сверяется.
+  part_slot; ( ok_flag=1
   bad=()
   door_probe="$HERE/scripts/test_layout_door.py"
   if [[ -f "$door_probe" ]]; then
@@ -661,10 +712,12 @@ PY
     bad+=("пробы двери $door_probe нет")
   fi
   case_result "г)" "короткая запись журнала — случай D4 пробы двери зелёный" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # д) обрыв на середине: SIGKILL после второй записи в проект. Ловит: строка
   #    журнала после os.replace (изменённый путь вне журнала); «положен-новый»
   #    не пишется при заданном архиве (R2-08).
+  part_slot; ( ok_flag=1
   C=$(new_case d); P="$C/proj"; bad=()
   foreign_deploy "$P"
   rm -f "$P/scripts/hooks/guard_bash.py" "$P/harness/demons/heartbeat-watch.sh"
@@ -714,12 +767,15 @@ for r in overlapped:
 PY
 )
   case_result "д)" "обрыв после 2-й записи: итога нет, каждый изменённый путь в журнале, копия перекрытого с blob-было" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # е) повтор той же версии: ни один файл не переписан. План берётся у двери
   #    (HARNESS_LAYOUT_PLAN_OUT); пустой план — провал. Кроме файлов плана
   #    судится всё дерево вне harness/skills/ (его пересобирает генератор):
   #    укладка мимо двери (cp -rf UNIFIED, scripts/lib) ставит новый mtime
   #    файлам, которых в плане нет вовсе.
+  part_slot; ( ok_flag=1
+  unset HARNESS_LAYOUT_DERIVED
   C=$(new_case e); P="$C/proj"; bad=()
   mtime_snapshot() {  # $1=проект → путь inode mtime_ns обычных файлов
     python3 - "$1" <<'PY'
@@ -789,12 +845,14 @@ if moved:
 PY
 )
   case_result "е)" "повтор той же версии: mtime и inode прежние у файлов плана и всего дерева вне skills, архив +0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ж) самотест целится в живое: каталог копий — второй mktemp вне $T. Ловит:
   #    снято правило стенда — самотест пишет архив вне стенда (на машине — в
   #    живой каталог копий). Живой каталог НЕ подставляется: признак тот же.
   C=$(new_case zh); P="$C/proj"; bad=()
   OUTSIDE=$(mktemp -d -t proba-razlozhit-outside-XXXXXX)
+  part_slot; ( ok_flag=1
   make_stand_conf "$C/harness.conf" "$OUTSIDE"
   foreign_deploy "$P"
   project_snapshot "$P" > "$C/до"
@@ -807,9 +865,11 @@ PY
   [[ "$outside_left" == 0 ]] || bad+=("в каталоге вне стенда после прогона объектов: $outside_left (ждали 0)")
   rm -rf "$OUTSIDE"
   case_result "ж)" "BACKUP_DIR вне стенда → код 3, проект не тронут, каталог вне стенда пуст" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # з) нет ключа. Ловит: умолчание пути (вторая дверь); ключ читается всегда —
   #    тогда пара (тот же конфиг БЕЗ ключа, пустой проект) отказывает.
+  part_slot; ( ok_flag=1
   C=$(new_case z); P="$C/proj"; bad=()
   make_stand_conf "$C/harness.conf" --no-key
   foreign_deploy "$P"
@@ -827,11 +887,13 @@ PY
   stray=$(find "$C" \( -name копии -o -name раскладка \) 2>/dev/null | head -3 || true)
   [[ -z "$stray" ]] || bad+=("пара: архив создан, хотя перекрывать нечего: $stray")
   case_result "з)" "без ключа BACKUP_DIR → код 3 с путём конфига; пустой проект на том же конфиге — код 0, архива нет" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # и) группа skills: её пересобирает генератор, копия не снимается. Ловит:
   #    skills с копией — архив на каждой раскладке (R2-17). Зелёный и до кода;
   #    живость даёт мутация «skills с копией». Равенство пакету судится, потому
   #    что замер 19.10: вывод BUILD-SKILLS.py побайтно равен harness/skills пакета.
+  part_slot; ( ok_flag=1
   C=$(new_case i); P="$C/proj"; bad=()
   skill="$P/harness/skills/task-intake/SKILL.md"
   echo "# правка скила на сервере" >> "$skill"
@@ -844,9 +906,11 @@ PY
   archives_after=$(count_archives "$C/копии/раскладка")
   [[ "$archives_after" == "$archives_before" ]] || bad+=("архивов прибавилось $((archives_after - archives_before)) (ждали 0)")
   case_result "и)" "правленый harness/skills/task-intake/SKILL.md перекрыт без копии, архив +0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # к) остаток оборванной раскладки рядом с изменённым файлом — перезаписан
   #    своим временным и исчезает, и назван. Ловит: остаток не судится; убран rm.
+  part_slot; ( ok_flag=1
   C=$(new_case k); P="$C/proj"; bad=()
   foreign_deploy "$P"
   echo "обрывок прошлой раскладки" > "$P/scripts/.deploy.sh.layout-tmp"
@@ -855,9 +919,11 @@ PY
   [[ ! -e "$P/scripts/.deploy.sh.layout-tmp" ]] || bad+=("остаток scripts/.deploy.sh.layout-tmp пережил раскладку")
   collect < <(expect_texts "$out" "остаток оборванной раскладки" "scripts/.deploy.sh.layout-tmp")
   case_result "к)" "остаток .deploy.sh.layout-tmp у изменённого файла назван и исчез" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # л) каталог на месте файла плана. Ловит: тип назначения не судится —
   #    нынешний mv -f молча кладёт файл ВНУТРЬ каталога с кодом 0 (замер 19.10).
+  part_slot; ( ok_flag=1
   C=$(new_case l); P="$C/proj"; bad=()
   rm -f "$P/scripts/deploy.sh"
   mkdir "$P/scripts/deploy.sh"
@@ -869,11 +935,13 @@ PY
   collect < <(forbid_texts "$out" "раскладка завершена")
   collect < <(snapshot_diff "$C/до" "$C/после")
   case_result "л)" "каталог scripts/deploy.sh/ на месте файла → код 3, путь назван, проект не тронут" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # н) чистая установка без своего CLAUDE.md, дверь отказывает: шаги мимо двери
   #    идут только после её успеха (спека §3.4). Ловит: «один раз»-укладка
   #    корневого CLAUDE.md во время сбора плана — «проект не тронут» лжёт.
   #    Случай б) этого не видит: его проект-основа уже несёт CLAUDE.md.
+  part_slot; ( ok_flag=1
   C=$(new_case n); P="$C/proj"; bad=()
   rm -f "$P/CLAUDE.md"
   : > "$C/файл"
@@ -888,11 +956,13 @@ PY
   collect < <(forbid_texts "$out" "CLAUDE.md создан")
   collect < <(snapshot_diff "$C/до" "$C/после")
   case_result "н)" "проект без CLAUDE.md, дверь отказала → код 3, CLAUDE.md не создан, проект не тронут" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # о) пакет без каталога, который раскладка кладёт безусловно (skills-src):
   #    раскладка останавливается до двери, проект не тронут. Ловит: ошибка find
   #    в `< <(find …)` под set -e не видна — пустая группа и код 0, а пересборка
   #    скилов на сервере падает позже «нет файла пакета skills-src/…».
+  part_slot; ( ok_flag=1
   C=$(new_case o); P="$C/proj"; bad=()
   mkdir -p "$C/пакет"
   cp -a "$HERE" "$C/пакет/harness"
@@ -908,6 +978,7 @@ PY
   collect < <(forbid_texts "$out" "дверь укладки:" "раскладка завершена")
   collect < <(snapshot_diff "$C/до" "$C/после")
   case_result "о)" "в пакете нет skills-src → раскладка остановлена до двери, путь назван, проект не тронут" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ self: личность агента harness/self/ — случаи self-а…self-г ═════════════
   # core.json — общее ядро, затирается всегда; instance.yaml — роль этой копии,
@@ -920,6 +991,7 @@ PY
 
   # self-а) живой instance не затёрт. Ловит: instance.yaml кладётся безусловно;
   #   группа self не раскладывается (core.json остаётся испорченным).
+  part_slot; ( ok_flag=1
   C=$(new_case self-a); P="$C/proj"; bad=()
   # mkdir: без группы self у основы каталога нет — подготовка не должна ронять самотест
   mkdir -p "$P/harness/self"
@@ -932,9 +1004,11 @@ PY
   [[ "$(cat "$P/harness/self/instance.yaml" 2>/dev/null || echo нет файла)" == "МОЙ" ]] \
     || bad+=("instance.yaml не «МОЙ»: $(head -c 80 "$P/harness/self/instance.yaml" 2>/dev/null | tr '\n' ' ' || echo нет файла)")
   case_result "self-а)" "живой instance.yaml «МОЙ» цел, испорченный core.json заменён пакетным" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # self-б) цель без harness/self/: оба файла появляются, равны пакетным.
   #   Ловит: группа self не раскладывается; instance.yaml не кладётся новой цели.
+  part_slot; ( ok_flag=1
   C=$(new_case self-b); P="$C/proj"; bad=()
   rm -rf "$P/harness/self"
   rc=0; out=$(run_stand "$C/install.conf" "$C/harness.conf" 2>&1) || rc=$?
@@ -942,11 +1016,13 @@ PY
   cmp -s "$P/harness/self/core.json" "$SELF_CORE" || bad+=("core.json нет или не равен пакетному")
   cmp -s "$P/harness/self/instance.yaml" "$SELF_INSTANCE" || bad+=("instance.yaml нет или не равен шаблону пакета")
   case_result "self-б)" "цель без harness/self/ → core.json и instance.yaml появились, равны пакетным" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # self-в) нетронутая копия шаблона instance.yaml переживает две повторные
   #   раскладки подряд. Ловит: существующий instance.yaml выпал из плана — опись
   #   видит прежнюю запись с тем же blob и снимает его («снято 1»), а следующая
   #   раскладка кладёт шаблон заново (потому и две подряд, и проверка после каждой).
+  part_slot; ( ok_flag=1
   C=$(new_case self-c); P="$C/proj"; bad=()
   cmp -s "$P/harness/self/instance.yaml" "$SELF_INSTANCE" \
     || bad+=("у проекта-основы instance.yaml не равен шаблону — нетронутая копия не воспроизведена")
@@ -960,10 +1036,12 @@ PY
       || bad+=("раскладка $pass: instance.yaml $( [[ -f "$P/harness/self/instance.yaml" ]] && echo изменён || echo снят )")
   done
   case_result "self-в)" "нетронутый шаблон instance.yaml: две раскладки подряд — «снято 0», файл на месте" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # self-г) источник = цель (instance.yaml есть): байты, размер и права прежние,
   #   временных файлов рядом нет. Ловит: дверь пишет прямо в цель (усечение
   #   источника), теряет режим или бросает .layout-tmp.
+  part_slot; ( ok_flag=1
   C=$(new_case self-d); P="$C/proj"; bad=()
   inst="$P/harness/self/instance.yaml"
   mkdir -p "$P/harness/self"
@@ -978,11 +1056,13 @@ PY
   temps=$(self_temps "$P")
   [[ -z "$temps" ]] || bad+=("временные файлы в harness/self/: $(tr '\n' ' ' <<<"$temps")")
   case_result "self-г)" "источник = цель: instance.yaml побайтно и по правам прежний, временных рядом нет" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # self-д) старый образец пакета на другом проекте → шаблон и .old-*; своя
   #   заполненная личность (в т.ч. с пробелами в имени) и имя установки — цел.
   #   Ловит: чужая личность остаётся навсегда; отложенный файл удаляется;
   #   заполненная личность отодвигается на каждой раскладке.
+  part_slot; ( ok_flag=1
   C=$(new_case self-e); P="$C/proj"; bad=()
   mkdir -p "$P/harness/self"
   for sample in project project; do
@@ -1000,6 +1080,7 @@ PY
     [[ "$(sed -n 2p "$P/harness/self/instance.yaml")" == "роль: своя" ]] || bad+=("«$own»: заполненная личность затронута")
   done
   case_result "self-д)" "старый образец на другом проекте → шаблон и .old-*; своя личность → файл цел" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ Ф-б: опись раскладки <проект>/.layout-manifest — случаи фб-а…фб-и ══════
   # Опись судится здесь своим разбором байт, не модулем описи: самотест не верит
@@ -1112,6 +1193,7 @@ PY
   #   пишется; skills или живые настройки в описи; лишняя/потерянная строка.
   #   Зелёным оставит: blob описи взят из ПРОЕКТА, а не из пакета (на первой
   #   раскладке они равны) — это судит M3/D23.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-a); P="$C/proj"; bad=()
   rc=0; out=$(run_pkg "$HERE" "$C" HARNESS_LAYOUT_PLAN_OUT="$C/план.tsv" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
@@ -1150,6 +1232,7 @@ PY
   [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0)")
   [[ "$st1" == "$st2" ]] || bad+=("inode/mtime описи: $st1 → $st2")
   case_result "фб-б)" "повтор той же версии: inode и mtime описи прежние" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # Проект после раскладки пакетом A — образец для фб-г, фб-д, фб-е, фб-з.
   A1=$(fb_stand fb-A1)
@@ -1164,6 +1247,7 @@ PY
   #   в Ф-в он снят. Ловит: снято не то или больше одного пути; снятая строка
   #   осталась в теле описи (следующая раскладка назовёт её «уже не было»).
   #   Зелёным оставит: снятие без копии в архив — судит фв-а).
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-v); P="$C/proj"; bad=()
   rc=0; out=$(run_pkg "$FB/A/harness" "$C" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("прогон 1 (пакет A): код $rc")
@@ -1181,11 +1265,13 @@ PY
   manifest_body "$P" > "$C/тело-после"
   if grep -q "^scripts/old.sh"$'\t' "$C/тело-после"; then bad+=("снятый scripts/old.sh остался в теле описи"); fi
   case_result "фб-в)" "A → B: «снято 1: scripts/old.sh», old.sh снят и вне тела, проект кроме old.sh, new.sh и описи не тронут" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-г) A → пакет без глав рядом: строки UNIFIED/ не «снято», остаются в
   #   теле. Ловит: «источник не найден» читается как «убрали» (массовое
   #   снятие 43 глав). Зелёным оставит: ветки panel/vozmozhnosti/README/plugin
   #   без источника — копия пакета несёт их всегда (Р15).
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-g "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   manifest_body "$P" | grep '^UNIFIED/' > "$C/главы-до" || true
   n_u=$(wc -l < "$C/главы-до")
@@ -1198,6 +1284,7 @@ PY
   manifest_body "$P" | grep '^UNIFIED/' > "$C/главы-после" || true
   cmp -s "$C/главы-до" "$C/главы-после" || bad+=("строки UNIFIED/ в теле изменились: было $n_u, стало $(wc -l < "$C/главы-после")")
   case_result "фб-г)" "пакет без UNIFIED: снято 0, $n_u строк UNIFIED/ в теле, группа названа" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # Порог стенда — половина доли 5 снимаемых файлов в описи: 5 из N это 500/N %,
   # а целый «1 %» перестаёт быть меньше доли, когда тело описи дорастает до 500.
@@ -1212,6 +1299,7 @@ PY
   C=$(fb_stand fb-d "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   five=("scripts/old.sh")
   for f in "${FB_DEMONS[@]}"; do five+=("harness/demons/$f"); done
+  part_slot; ( ok_flag=1
   manifest_body "$P" > "$C/тело-до"
   n_prior=$(wc -l < "$C/тело-до")
   pct=$(half_share_percent "$n_prior")
@@ -1230,6 +1318,7 @@ PY
   done < "$C/пять-до"
   for rel in "${five[@]}"; do [[ -f "$P/$rel" ]] || bad+=("$rel снят с диска — снятия в Ф-б нет"); done
   case_result "фб-д)" "порог $pct % при 5 из $n_prior: снято 0, порог назван, 5 строк в теле" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-е) запретный список в прежней описи: ярус 1 (STATE.md, память/x.md,
   #   harness/config/pipeline.yaml) — «из описи вынут (не дело раскладки), файл не
@@ -1238,6 +1327,7 @@ PY
   #   (scripts/hooks/guard_bash.py, убран из пакета Ag) — «не снимается», в теле.
   #   Ловит: запретное попадает в «снято». Зелёным оставит: .claude/settings.json
   #   вне плана — его источник безусловен, без него раскладка даёт код 3; судит M8.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-e "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   mkdir -p "$P/память"; echo "запись памяти этой установки" > "$P/память/x.md"
   tier1=(STATE.md память/x.md harness/config/pipeline.yaml)
@@ -1259,6 +1349,7 @@ PY
   done
   grep -q '^scripts/hooks/guard_bash.py'$'\t' "$C/тело-после" || bad+=("ярус 2 scripts/hooks/guard_bash.py выпал из тела")
   case_result "фб-е)" "ярус 1 назван «из описи вынут…файл не тронут», на диске и вне тела, ярус 2 «не снимается» и в теле, снято 0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-ж) проект — worktree: строка /.layout-manifest ровно одна в exclude общего
   #   .git после двух раскладок, git status описи не видит. Пара — проект-подкаталог
@@ -1270,6 +1361,7 @@ PY
     env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=стенд GIT_AUTHOR_EMAIL=stand@example.invalid \
         GIT_COMMITTER_NAME=стенд GIT_COMMITTER_EMAIL=stand@example.invalid git "$@"
   }
+  part_slot; ( ok_flag=1
   { stand_git init -q "$C/main" && stand_git -C "$C/main" commit -q --allow-empty -m стенд \
       && stand_git -C "$C/main" worktree add -q "$C/wt"; } >/dev/null 2>&1 || bad+=("стенд: worktree не собран")
   make_stand_install "$C" "$C/wt"
@@ -1298,12 +1390,14 @@ PY
   [[ "$(sha256sum < "$ex_outer")" == "$sum_before" ]] || bad+=("пара: exclude чужого репозитория изменён")
   collect < <(expect_texts "$out" "info/exclude не тронут: проект не корень репозитория")
   case_result "фб-ж)" "worktree: одна строка в общем exclude, status описи не видит; подкаталог чужого репо — exclude не тронут" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-з) harness.conf стенда без строки ключа, лишнее есть: код 0, снятие
   #   отложено (решение Ф-в 3), old.sh на месте, «не задан». Ловит: нет ключа —
   #   раскладка падает, молчит о лишнем или снимает без порога. Зелёным оставит:
   #   ключ из окружения при отсутствии в файле — по правилу config.py окружение
   #   старше только ключа, стоящего в файле.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-z "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   sed -i '/^LAYOUT_REMOVE_MAX_PERCENT=/d' "$C/harness.conf"
   n_key=$(grep -c 'LAYOUT_REMOVE_MAX_PERCENT' "$C/harness.conf" || true)
@@ -1315,11 +1409,13 @@ PY
     || bad+=("нет «опись: в описи N; снято 0; … отложено 1»: $(summary_line "$out" | cut -c1-300)")
   [[ "$(git hash-object "$P/scripts/old.sh" 2>/dev/null || true)" == "$OLD_BLOB" ]] || bad+=("scripts/old.sh снят без ключа порога")
   case_result "фб-з)" "без ключа порога: код 0, снято 0, отложено 1, old.sh на месте, «не задан — отложено 1»" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-и) запретный список модуля описи ↔ LIVE_SETTINGS раскладчика, в обе
   #   стороны. Ловит: новое имя в LIVE_SETTINGS без яруса 1 (ляжет в опись и
   #   станет «снято»). Зелёным оставит: маска fnmatch на harness/config/* —
   #   именами она не считается; судит M12.
+  part_slot; ( ok_flag=1
   bad=()
   collect < <(python3 -B - "$HERE/scripts/lib/layout_manifest.py" "$LIVE_NAMES" <<'PY'
 import importlib.util, sys
@@ -1362,12 +1458,14 @@ for name in sorted(names - live):
 PY
 )
   case_result "фб-и)" "FORBIDDEN_NOT_LISTED (harness/config/*) == LIVE_SETTINGS, оба непусты" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-к) info/exclude записать нельзя (ревью кода Ф-б R1-01): файлы уже легли,
   #   поэтому раскладка обязана дойти до конца кодом 0 и назвать отказ словом.
   #   Ловит: отказ записи под set -e роняет раскладчик кодом 1 (update.py
   #   откатывает обновление из-за строки игнора), шаги после двери не идут.
   #   Зелёным оставит: отказ git rev-parse — судит пара фб-ж.
+  part_slot; ( ok_flag=1
   C="$T/cases/fb-k"; mkdir -p "$C"; bad=()
   stand_git init -q "$C/proj" >/dev/null 2>&1 || bad+=("стенд: репозиторий не собран")
   ex_k="$C/proj/.git/info/exclude"
@@ -1389,12 +1487,14 @@ PY
   [[ "$(sha256sum < "$ex_k" 2>/dev/null || echo нет)" == "$sum_k" ]] || bad+=("exclude без права записи изменён")
   chmod u+w "$ex_k" 2>/dev/null || true
   case_result "фб-к)" "info/exclude не записать: код 0, «info/exclude не тронут», раскладка завершена" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-к2) хуки commit-msg (n-6 хакатона) и post-commit: без первого суд
   #   хакатона по трейлеру Dev-Map в проекте не действует, без второго общий
   #   индекс отстаёт после коммита личным индексом. Ловит: строка ln пропала,
   #   цель не та, цель неисполняема, хук роняет обычный коммит. pre-commit-гейт стенда не
   #   предмет и снимается со стенда перед коммитом.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-k2); P="$C/proj"; bad=()
   stand_git init -q "$P" >/dev/null 2>&1 || bad+=("стенд: репозиторий не собран")
   rc=0; out=$(run_pkg "$HERE" "$C" 2>&1) || rc=$?
@@ -1412,6 +1512,7 @@ PY
     stand_git -C "$P" commit -q -m "обычный коммит" 2>&1) || rc=$?
   [[ $rc -eq 0 && "$link" != нет ]] || bad+=("обычный коммит через хук commit-msg: код $rc $(tail -2 <<<"$out" | tr '\n' ' ')")
   case_result "фб-к2)" "хуки commit-msg и post-commit — симлинки на свои скрипты, цели исполняемы, обычный коммит проходит" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-л) пакет без panel/, vozmozhnosti/, README-ПЛАГИН.md и .claude-plugin/
   #   (ревью кода Ф-б R1-04): строки четырёх групп «источник не найден», в теле,
@@ -1419,6 +1520,7 @@ PY
   #   совпадение вместо префикса — 20 файлов возможностей в «снято», порог 25 %
   #   их пропустит), ветка без plan_absent. Зелёным оставит: группа без строк в
   #   описи — стенд требует строк каждой группы больше нуля.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-l "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   NOX="$FB/NoX"; mkdir -p "$NOX"
   cp -a "$FB/A/harness" "$NOX/harness"
@@ -1439,6 +1541,7 @@ PY
     grep -qxF "$row" "$C/тело-после" || bad+=("строка группы без источника выпала из тела: ${row%%$'\t'*}")
   done < <(grep -E '^(harness/panel/|harness/vozmozhnosti/|harness/README-ПЛАГИН\.md'$'\t''|harness/\.claude-plugin/)' "$C/тело-до" || true)
   case_result "фб-л)" "пакет без panel, vozmozhnosti, README-ПЛАГИН.md, .claude-plugin: снято 0, строки в теле, группы названы" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фб-м) коммит пакета в шапке описи (ревью кода Ф-б R1-07): копия пакета — свой
   #   репозиторий с коммитом → «# пакет <его sha>»; пара — копия внутри чужого
@@ -1446,6 +1549,7 @@ PY
   #   довод --package-commit не передан, взят sha чужого репозитория (сверка
   #   toplevel снята). Зелёным оставит: HEAD пакета с незакоммиченной правкой —
   #   шапка называет коммит, не дерево (так и задумано).
+  part_slot; ( ok_flag=1
   C=$(fb_stand fb-m); P="$C/proj"; bad=()
   G="$FB/G"; mkdir -p "$G"; cp -a "$HERE" "$G/harness"
   # Главы рядом, как у пакета A: без них пустой проект не соберёт скилы (код 1 стенда).
@@ -1468,6 +1572,7 @@ PY
   line2=$(sed -n 2p "$C2/proj/.layout-manifest" 2>/dev/null || true)
   [[ "$line2" == "# пакет -" ]] || bad+=("пара: пакет внутри чужого репозитория — вторая строка «$line2», ждали «# пакет -» (чужой sha ${sha_o:0:12})")
   case_result "фб-м)" "коммит пакета: свой репозиторий — «# пакет <sha>», внутри чужого — «# пакет -»" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ Ф-в: снятие по описи, журнал «снят», замок на весь прогон — фв-а…фв-и ══
   # Стенд каждого случая — копия проекта после пакета A ($A1) со своим
@@ -1612,6 +1717,7 @@ PY
   #   scripts/own-local.sh вне описи цел. Ловит: mv → rm (копии нет); «снят»
   #   после переноса; снятие вне итога; снят файл вне описи. Зелёным оставит:
   #   обрыв между строкой «снят» и переносом — судит фв-г′).
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-a "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   printf '#!/bin/sh\n# свой скрипт этой установки, вне описи\n' > "$P/scripts/own-local.sh"
@@ -1639,6 +1745,7 @@ PY
   fi
   collect < <(expect_texts "$out" "снято 1: scripts/old.sh")
   case_result "фв-а)" "A → B: old.sh в files/ архива (blob, режим), в проекте нет, «снят» до «готово», итог с ним; чужой файл цел" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-б) остальные состояния пути из «лишнего» — по стенду на каждое («снят» —
   #   фв-а, «правлен здесь» — фв-в).
@@ -1647,6 +1754,7 @@ PY
   #   снят суд realpath родителя (перенос sub/x.sh унёс бы файл вне проекта);
   #   «внутри проекта» вместо «равен» (перенос sub2/x.sh унёс бы scripts/real/x.sh).
   #   Зелёным оставит: fifo/каталог на месте пути описи — судят M и D40.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-b1 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   printf 'цель вне проекта\n' > "$C/цель-вне"
@@ -1679,10 +1787,12 @@ PY
   archived=$(find "$C/копии/раскладка" -path '*/files/scripts/*' \( -name ln.sh -o -path '*/files/scripts/sub*' -o -path '*/files/scripts/real/*' \) 2>/dev/null | head -3 || true)
   [[ -z "$archived" ]] || bad+=("в архиве путь ссылки или её цели: $(tr '\n' ' ' <<<"$archived")")
   case_result "фв-б)" "1 ссылки: ln.sh, sub (вне), sub2 (внутри) не тронуты, цели побайтно прежние, «оставлено 3» в сводке и описи" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # б2) уже нет: old.sh удалён из проекта до раскладки B. Ловит: исчезнувший
   #   путь выбывает молча (нет числа «уже не было» в сводке); засчитан в «снято».
   #   Зелёным оставит: путь, исчезнувший МЕЖДУ ходом 1 и переносом, — решение (д), D40.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-b2 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   rm -f "$P/scripts/old.sh"
@@ -1694,10 +1804,12 @@ PY
     || bad+=("нет «опись: … снято 0; … уже не было 1»: $(cut -c1-300 <<<"$line")")
   if grep -q "^scripts/old.sh"$'\t' <(manifest_body "$P"); then bad+=("исчезнувший scripts/old.sh остался в теле описи"); fi
   case_result "фв-б)" "2 уже нет: «уже не было: scripts/old.sh», в сводке «уже не было 1», снято 0, вне тела" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # б3) не снимается: scripts/hooks/guard_bash.py убран из пакета (Ag), ярус 2
   #   запретного. Ловит: запретное снимается переносом. Зелёным оставит: ярус 1
   #   (STATE.md, память/) — его строки вон из тела ещё в Ф-б, судит фб-е и M8.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-b3 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   g_blob=$(git hash-object "$P/scripts/hooks/guard_bash.py" 2>/dev/null || echo нет)
@@ -1708,12 +1820,14 @@ PY
   [[ "$(git hash-object "$P/scripts/hooks/guard_bash.py" 2>/dev/null || true)" == "$g_blob" ]] || bad+=("scripts/hooks/guard_bash.py снят или изменён")
   [[ -z "$(find "$C/копии/раскладка" -path '*/files/scripts/hooks/guard_bash.py' 2>/dev/null || true)" ]] || bad+=("guard_bash.py лёг в архив — снятие было")
   case_result "фв-б)" "3 не снимается: guard_bash.py убран из пакета — назван, на месте, снято 0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-в) old.sh правлен здесь на 1 байт → на месте, «оставлено 1: scripts/old.sh»
   #   в сводке и в секции описи; вторая раскладка B снова его называет. Ловит:
   #   сверка blob выкинута (правленое снято); «оставлено» не пишется в опись —
   #   вторая сводка молчит. Зелёным оставит: правка, откаченная к blob описи, —
   #   судит M17 (R1-11).
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-v "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   printf 'x' >> "$P/scripts/old.sh"
@@ -1728,12 +1842,14 @@ PY
     probe_tool kept "$P" | grep -qF scripts/old.sh || bad+=("прогон $n: scripts/old.sh нет в секции «# оставлено» описи")
   done
   case_result "фв-в)" "правка old.sh на 1 байт: на месте, «оставлено 1: scripts/old.sh» в сводке и описи, дважды" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-г) нет места: R (A без old.sh), журнал архива → /dev/full → код 3,
   #   «No space left on device», old.sh на месте, опись побайтно прежняя; пара —
   #   тот же стенд с годным архивом снимает old.sh. Ловит: снятие без журнала
   #   (архив не открывается ради снятия); беда журнала проглочена. Зелёным
   #   оставит: короткая запись журнала — судит D4 двери.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-g "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   mkdir -p "$C/копии/раскладка/г"
@@ -1753,12 +1869,14 @@ PY
   [[ ! -e "$P/scripts/old.sh" && -f "$C/копии/раскладка/г2/files/scripts/old.sh" ]] \
     || bad+=("пара с годным архивом: old.sh не перенесён в г2/files/ — случай судил бы пустое")
   case_result "фв-г)" "журнал на /dev/full при снятии → код 3, ENOSPC назван, old.sh и опись прежние; пара снимает" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-г′) обрыв: B5 снимает 5, HARNESS_LAYOUT_KILL_AFTER_WRITE=1 — укладывать
   #   нечего, первая запись — первое снятие. Каждый исчезнувший путь назван «снят»
   #   и лежит в files/ с прежним blob; исчез ровно один. Ловит: строка «снят»
   #   после переноса; перенос до открытия журнала. Зелёным оставит: убийство
   #   между os.replace и unlink при разных ФС — судит D35.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-g2 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   project_snapshot "$P" > "$C/до"
@@ -1803,12 +1921,14 @@ if any(r[0] == "итог" for r in rows):
 PY
 )
   case_result "фв-г′)" "обрыв на первом снятии: исчез один путь, у него «снят» и копия в files/ с прежним blob" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-д) BACKUP_DIR внутри обычного файла, R снимает old.sh → код 3, «архив
   #   недоступен» с причиной ОС, проект прежний; пара — годный каталог копий
   #   снимает. Ловит: снятие без архива; беда архива ради снятия не в ходе 1
   #   (половина укладки до отказа). Зелёным оставит: архив пропал между ходом 1
   #   и переносом — окно секунд, D34.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-d "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   : > "$C/файл"
   make_stand_conf "$C/harness.conf" "$C/файл/копии"
@@ -1824,12 +1944,14 @@ PY
   rc=0; out=$(run_pkg "$FB/R/harness" "$C" 2>&1) || rc=$?
   [[ $rc -eq 0 && ! -e "$P/scripts/old.sh" ]] || bad+=("пара с годным каталогом копий: код $rc, old.sh $([[ -e "$P/scripts/old.sh" ]] && echo на месте || echo снят) (ждали 0 и снят)")
   case_result "фв-д)" "BACKUP_DIR внутри файла при снятии → код 3, «архив недоступен: … Not a directory», проект прежний; пара снимает" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-е) порождённые: файлы корней укладки ВНЕ описи (скилы генератора,
   #   .установлено, *.lock) до и после раскладки B — то же множество (путь, blob),
   #   и оно непусто; снятие при этом было. Ловит: снятие по «нет в плане» вместо
   #   «есть в описи»; rmdir/перенос задевает соседей. Зелёным оставит: порождённый
   #   файл, чей путь совпал со строкой описи, — такой путь опись не отличит.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-e "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   : > "$P/harness/vozmozhnosti/mobilnaya-razrabotka/.установлено"
@@ -1850,6 +1972,7 @@ PY
   n_diff=$(diff "$C/вне-до" "$C/вне-после" | grep -c '^[<>]' || true)
   (( n_diff == 0 )) || bad+=("множество вне описи изменилось ($n_diff строк): $(diff "$C/вне-до" "$C/вне-после" | grep '^[<>]' | head -3 | cut -f1 | tr '\n' ' ' || true)")
   case_result "фв-е)" "порождённые вне описи ($(wc -l < "$C/вне-до") файлов: скилы, .установлено, state.lock) до и после снятия равны" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-ж) замок на весь прогон и пропуск update.lock. Стенды — свой LOG_DIR
   #   (<стенд>/log из install.conf стенда), ключ ожидания строкой harness.conf.
@@ -1860,6 +1983,7 @@ PY
   #   бы живой locks/); замок с -o или утёкший в долгоживущее; проверка
   #   update.lock открывает с O_CREAT. Зелёным оставит: утечка в процесс, который
   #   переживает раскладку на секунды (не насовсем), — судит часть 5.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-zh4 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 5)
   rc=0; out=$(LOG_DIR="$C/чужой-log" LAYOUT_LOCK_WAIT_SEC=abc run_pkg "$FB/A/harness" "$C" 2>&1) || rc=$?
@@ -1880,59 +2004,15 @@ PY
   [[ ! -e "$C2/чужой-log" ]] || bad+=("run_stand: LOG_DIR вызывающего дошёл до стенда")
   [[ -f "$C2/log/locks/layout.lock" ]] || bad+=("run_stand: замка $C2/log/locks/layout.lock нет")
   case_result "фв-ж)" "4: свой LOG_DIR стенда (окружение не доходит), layout.lock свободен после раскладки, update.lock не создан" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
-  # 1. Проба держит layout.lock сама → с ключом "2" раскладка ждёт ≥ 2 с и
-  #   отказывает «идёт другая раскладка (ждал 2 с)», называет замок и pid
-  #   держателя (решение ж); без строки ключа — отказ сразу, ключ назван. Проект
-  #   и опись прежние. Ловит: замок не берётся; flock -w → -n (отказ < 2 с);
-  #   умолчание-число без ключа; держатель не в строке маркера (update.py берёт
-  #   только её, R1-09); свой дескриптор не закрыт до расспроса — назван и сам
-  #   раскладчик (R1-10). Зелёным оставит: держатель назван по
-  #   /proc/locks — у держателя-генератора (часть 5) там pid уже мёртвого flock.
-  C=$(fb_stand fv-zh1 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
-  collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
-  collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 2)
-  lockf="$C/log/locks/layout.lock"
-  probe_tool holder "$lockf" "$C/держу" "$C/отпусти" > "$C/держатель.out" 2>&1 & holder_job=$!
-  if wait_file "$C/держу" 100; then
-    hpid=$(cat "$C/держу")
-    project_snapshot "$P" > "$C/до"
-    t0=$(date +%s.%N); rc=0; out=$(run_pkg "$FB/B/harness" "$C" 2>&1) || rc=$?; waited=$(seconds_since "$t0")
-    [[ $rc -eq 3 ]] || bad+=("ключ 2: код $rc (ждали 3)")
-    awk -v w="$waited" 'BEGIN { exit !(w >= 2) }' || bad+=("ключ 2: отказ через $waited с (ждали ≥ 2)")
-    collect < <(expect_texts "$out" "РАСКЛАДКА НЕ НАЧАТА: идёт другая раскладка (ждал 2 с" "$lockf")
-    collect < <(holder_in_marker "$out" "$hpid")
-    # «Сразу» судится против базы — тот же отказ с ключом 0 до и после: время до замка
-    # (bash, config.sh, konf_zagruzit) растёт с нагрузкой машины, а абсолютный порог
-    # мигал под прогоном ворот. Умолчание-число без ключа (≥ 1 с) база не прячет.
-    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 0)
-    t0=$(date +%s.%N); rc=0; run_pkg "$FB/B/harness" "$C" > /dev/null 2>&1 || rc=$?; base1=$(seconds_since "$t0")
-    [[ $rc -eq 3 ]] || bad+=("база (ключ 0): код $rc (ждали 3)")
-    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC --drop)
-    t0=$(date +%s.%N); rc=0; out=$(run_pkg "$FB/B/harness" "$C" 2>&1) || rc=$?; waited=$(seconds_since "$t0")
-    nokey_rc=$rc
-    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 0)
-    t0=$(date +%s.%N); rc=0; run_pkg "$FB/B/harness" "$C" > /dev/null 2>&1 || rc=$?; base2=$(seconds_since "$t0")
-    [[ $rc -eq 3 ]] || bad+=("база (ключ 0) после: код $rc (ждали 3)")
-    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC --drop)
-    project_snapshot "$P" > "$C/после"
-    [[ $nokey_rc -eq 3 ]] || bad+=("без ключа: код $nokey_rc (ждали 3)")
-    echo "  замер фв-ж 1: без ключа $waited с, база (ключ 0) $base1 и $base2 с"
-    awk -v w="$waited" -v a="$base1" -v b="$base2" 'BEGIN { m = a > b ? a : b; exit !(w - m < 1) }' \
-      || bad+=("без ключа: отказ через $waited с при базе $base1/$base2 с (ждали разницу < 1 с)")
-    collect < <(expect_texts "$out" "ключ LAYOUT_LOCK_WAIT_SEC не задан — без ожидания" "идёт другая раскладка")
-    collect < <(snapshot_diff "$C/до" "$C/после")
-  else
-    bad+=("стенд: держатель layout.lock не встал за 10 с: $(tail -1 "$C/держатель.out" 2>/dev/null || true)")
-  fi
-  : > "$C/отпусти"; wait "$holder_job" || true
-  case_result "фв-ж)" "1: layout.lock держит проба → ключ 2: ждал ≥ 2 с, код 3, в строке маркера держатель — он один; без ключа — сразу (против базы ключа 0), ключ назван; проект прежний" ${bad[@]+"${bad[@]}"}
 
   # 2. Держатель update.lock — предок: НЕИЗМЕНЁННЫЙ update.py пакета импортирован
   #   как есть, внутри его _замок_постановки() две раскладки subprocess.run
   #   (как _разложить_пакет) → обе код 0, каждая называет предка-держателя. Ловит:
   #   отказ любому держателю; пропуск по переменной окружения. Зелёным оставит:
   #   держатель в другом пространстве pid (контейнер) — «не найден», L7.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-zh2 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   out=$(env HARNESS_INSTALL_CONF="$C/install.conf" HARNESS_CONF="$C/harness.conf" LOG_DIR="$C/log" \
           BACKUP_DIR= LAYOUT_LOCK_WAIT_SEC= LAYOUT_REMOVE_MAX_PERCENT= \
@@ -1982,6 +2062,7 @@ PY
   fi
   : > "$C/отпусти-обн"; wait "$holder_job" || true
   case_result "фв-ж)" "3: update.lock держит не предок → код 3, «идёт обновление харнеса», держатель назван, проект прежний" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # 5. Убийство держателя (R2-10): копия пакета, где BUILD-SKILLS.py — заглушка
   #   (метка «начал <pid> <ppid>», ждёт «отпусти» ≤ 30 с). SIGKILL bash
@@ -1991,6 +2072,7 @@ PY
   #   Ловит: замок с -o / дескриптор закрыт для генератора ({fd}>&-); pid
   #   держателя из /proc/locks (там pid мёртвого flock). Зелёным оставит:
   #   генератор, запущенный через sudo (closefrom), — у нас его нет.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-zh5 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 2)
   K="$FB/K"; mkdir -p "$K" "$C/заглушка"
@@ -2048,11 +2130,13 @@ PY
   fi
   wait "$layout_job" 2>/dev/null || true
   case_result "фв-ж)" "5: SIGKILL bash раскладчика → замок держит живой генератор (в строке маркера второй раскладки — он один), после его выхода свободен" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-з) A → B → A: второй A снимает ровно scripts/new.sh (files/ его архива —
   #   один путь), множество (путь, blob) корней укладки равно множеству после
   #   первого A. Ловит: снятое не возвращается укладкой; снято лишнее на обратном
   #   ходе. Зелёным оставит: режим файла (множество — пары путь/blob) — судит фв-а.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-z "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   probe_tool pairs "$P" > "$C/пары-A"
@@ -2075,6 +2159,7 @@ PY
   n_diff=$(diff "$C/пары-A" "$C/пары-A2" | grep -c '^[<>]' || true)
   (( n_diff == 0 )) || bad+=("пары после A → B → A ≠ после A ($n_diff строк): $(diff "$C/пары-A" "$C/пары-A2" | grep '^[<>]' | head -3 | cut -f1 | tr '\n' ' ' || true)")
   case_result "фв-з)" "A → B → A: второй A снял только scripts/new.sh, пары корней укладки равны первому A" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-и) порог — половина доли 5 из N, B5 убирает 5 → снято 0, отложено 5 (порог 5), файлы на месте;
   #   повтор с --снять-сверх-порога проба снимает РОВНО эти 5 (files/ его архива),
@@ -2082,6 +2167,7 @@ PY
   #   Ловит: отложенные выпадают из тела (повтор снимать нечего); довод не
   #   передан двери; нет ключа = снимать. Зелёным оставит: «>» вместо «>=» на
   #   границе порога — судит M6.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-i "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   n_prior=$(manifest_body "$P" | wc -l)
   pct=$(half_share_percent "$n_prior")
@@ -2113,12 +2199,14 @@ PY
   grep -qE '^опись: в описи [0-9]+; снято 0;.*; отложено 5' <<<"$(summary_line "$out")" || bad+=("без ключа: нет «снято 0 … отложено 5»: $(summary_line "$out" | cut -c1-300)")
   for rel in "${five[@]}"; do [[ -f "$P2/$rel" ]] || bad+=("без ключа: $rel снят"); done
   case_result "фв-и)" "порог $pct %: отложено 5, файлы на месте; --снять-сверх-порога снял ровно 5; без ключа — отложено 5, код 0" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фв-и) довод: --снять-сверх-порога без значения, с пустым и с переводом
   #   строки → код 3, проект прежний; первые два — до замка (layout.lock не
   #   создан). Ловит: $2 под set -u (код 1, update.py откатывает); довод молча
   #   выпадает (dict(zip)); причина с \n ломает строку журнала. Зелёным оставит:
   #   причина с \t — тот же суд двери, D36.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fv-i3 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   project_snapshot "$P" > "$C/до"
@@ -2139,6 +2227,7 @@ PY
   project_snapshot "$P" > "$C/после"
   collect < <(snapshot_diff "$C/до" "$C/после")
   case_result "фв-и)" "довод --снять-сверх-порога без значения / пустой / с переводом строки → код 3, проект прежний" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ Ф-г: откат по журналу прямого прогона (--откат <архив>) — фг-а…фг-д ══
   # Архивы называет проба, как update.py: прямой «стенд-<дата>-<время>-<pid>»,
@@ -2217,6 +2306,7 @@ PY
   #   но X потерян); возврат без режима; снятое ушло не в архив отката.
   #   Зелёным оставит: возврат, пишущий поверх правки после обновления, — здесь
   #   правки нет, судит D-случай двери.
+  part_slot; ( ok_flag=1
   C=$(fg_stand fg-a); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   FWD="$C/копии/раскладка/стенд-20261024-000000-1"; RB="$FWD-откат"
@@ -2236,6 +2326,7 @@ PY
   [[ "$line" == *"$(basename "$FWD")"* ]] || bad+=("строка «откат по журналу» не называет архив прямого: «${line:-строки нет}»")
   collect < <(expect_texts "$line" "снято 1, возвращено 1, оставлено 0" "строк без «готово» 0")
   case_result "фг-а)" "1: A → B → A --откат: множество = до обновления (свой deploy.sh с режимом), new.sh в архиве отката, шапка «откат», «снято 1, возвращено 1»" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # 2. Остаток .new.sh.layout-tmp (обрыв между записью временного и replace у
   #   файла ∉ A — его не перекроет укладка A) → откат его называет, содержимое не
@@ -2243,6 +2334,7 @@ PY
   #   множество без остатков = до обновления. Ловит: откат не судит остатки вне
   #   плана A (остаток живёт вечно, никто не назовёт); остаток стёрт rm.
   #   Зелёным оставит: остаток у файла плана A — его судит Ф-а к).
+  part_slot; ( ok_flag=1
   C=$(fg_stand fg-a2); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   FWD="$C/копии/раскладка/стенд-20261024-000000-2"; RB="$FWD-откат"
@@ -2262,6 +2354,7 @@ PY
   fg_set "$P" > "$C/множество-после"
   collect < <(fg_set_diff "$C/множество-до" "$C/множество-после" "без остатков: до обновления против после отката")
   case_result "фг-а)" "2: остаток .new.sh.layout-tmp вне плана A — откат называет его, содержимое цело, множество = до обновления" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фг-б) доводы отката: --откат без пути и с пустым → код 3 «довод --откат без
   #   пути» ДО замка (layout.lock не создан); --откат <архив> вместе с
@@ -2270,6 +2363,7 @@ PY
   #   Ловит: $2 под set -u (код 1 → update.py откатывает откат); довод молча
   #   выпадает и идёт обычная раскладка; порог действует в откате. Зелёным
   #   оставит: отказ комбинации не тем словом — текст отказа договором не задан.
+  part_slot; ( ok_flag=1
   C=$(fg_stand fg-b); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   FWD="$C/копии/раскладка/стенд-20261024-000000-3"; RB="$FWD-откат"
@@ -2301,6 +2395,7 @@ PY
   [[ $rc -eq 0 ]] || bad+=("пара (--откат без порога): код $rc (ждали 0)")
   collect < <(rollback_header "$RB" "$FWD")
   case_result "фг-б)" "--откат без пути / пустой → код 3 до замка; с --снять-сверх-порога → код 3, ничего не тронуто; пара без порога — откат" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фг-в) читатель оборванных через раскладчик: в копии/раскладка стенда журнал
   #   «стенд-20200101-000000-1» без «итог» (одно действие без «готово») и чужой
@@ -2310,6 +2405,7 @@ PY
   #   (дверь не зовёт его вне отката); имя маской «стенд-*»; «разобран» не
   #   дописан (называет каждый прогон). Зелёным оставит: «разобран» при коде 3 —
   #   судит D-случай двери.
+  part_slot; ( ok_flag=1
   C=$(fb_stand fg-v "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   ORPH="$C/копии/раскладка/стенд-20200101-000000-1"; ALIEN="$C/копии/раскладка/стенд-x-20200101-000000-1"
   mkdir -p "$ORPH" "$ALIEN"
@@ -2329,6 +2425,7 @@ PY
   [[ $rc -eq 0 ]] || bad+=("раскладка 3: код $rc (ждали 0)")
   collect < <(forbid_texts "$out" "оборванная раскладка")
   case_result "фг-в)" "журнал без «итог» назван раскладкой 2 и разобран, раскладкой 3 — нет; чужое имя «стенд-x-…» не тронуто" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фг-г) фиксация ПРЕЖНЕГО раскладчика (пакет Ф-в, коммит 11d7deb, из истории
   #   пакета): --откат X он молча выбрасывает → код 0, «откат по журналу» нет,
@@ -2337,6 +2434,7 @@ PY
   #   зелёный по построению — судит СТАРЫЙ код, не новый. Зелёным оставит:
   #   всё — это фиксация, а не проверка.
   OLD_COMMIT=11d7deb
+  part_slot; ( ok_flag=1
   if git -C "$HERE/.." cat-file -e "$OLD_COMMIT^{commit}" 2>/dev/null; then
     C=$(fg_stand fg-g); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
     collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
@@ -2357,11 +2455,13 @@ PY
   else
     echo "  ПРОПУЩЕН фг-г) коммита Ф-в $OLD_COMMIT нет в истории рядом с пакетом ($HERE/..) — прежний раскладчик не собрать (фиксация, не проверка)"
   fi
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фг-д) 1. Незнакомый довод «--откатт X» → код 3 «незнакомый довод» до замка,
   #   проект прежний (R1-15 Ф-в, решение (и2)). Ловит: «*) shift» — опечатка
   #   даёт обычную раскладку, update.py увидит это лишь по шапке. Зелёным
   #   оставит: незнакомое ЗНАЧЕНИЕ знакомого довода — судят фг-б и D-случаи.
+  part_slot; ( ok_flag=1
   C=$(fg_stand fg-d1); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   project_snapshot "$P" > "$C/до"
@@ -2372,6 +2472,7 @@ PY
   [[ ! -e "$C/log/locks/layout.lock" ]] || bad+=("layout.lock создан — отказ не до замка")
   collect < <(snapshot_diff "$C/до" "$C/после")
   case_result "фг-д)" "1: незнакомый довод «--откатт» → код 3 до замка, довод назван, проект прежний" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # 2. Замок держится и в откате: layout.lock держит проба → откат (ключ
   #   ожидания 1) → код 3 «идёт другая раскладка», проект, журнал прямого
@@ -2379,6 +2480,7 @@ PY
   #   шапка «откат». Ловит: откат читает/пишет журнал прямого (разобран) до
   #   замка; откат обходит замок. Зелёным оставит: окно между отпуском замка и
   #   чтением журнала — судить нечем без шпиона.
+  part_slot; ( ok_flag=1
   C=$(fg_stand fg-d2); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 1)
@@ -2405,6 +2507,7 @@ PY
   [[ $rc -eq 0 ]] || bad+=("откат после отпуска замка: код $rc (ждали 0)")
   collect < <(rollback_header "$RB" "$FWD")
   case_result "фг-д)" "2: layout.lock держит проба → откат код 3, журнал прямого и проект прежние, архива отката нет; после отпуска — откат с шапкой «откат»" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # ══ Ф-д: затравка по истории пакета — фд-а…фд-и ══
   # Стенд-пакет H — копия пакета с главами рядом и СВОИМ git: master — пакет
@@ -2510,6 +2613,7 @@ EOF
   # 2. Пара: X только в ветке «страховка» и refs/remotes/x/master → «снял бы» нет,
   #   путь истории не знает — «чужих вне описи N». Ловит: --all или --branches
   #   вместо HEAD --tags (своё копии сочтено историей пакета).
+  part_slot; ( ok_flag=1
   C=$(fd_stand fd-a2 x); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
   rc=0; out=$(run_pkg "$H2/harness" "$C" 2>&1) || rc=$?
   [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
@@ -2518,11 +2622,13 @@ EOF
   [[ "$(fd_blob "$P/harness/ОПИСЬ.md")" == "$FD_X" ]] || bad+=("harness/ОПИСЬ.md снят или изменён")
   [[ ! -e "$C/отправлено" ]] || bad+=("раскладка звала tg_send.sh")
   case_result "фд-а)" "2: X только в ветке и refs/remotes → «снял бы» нет, «чужих вне описи» есть" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-б) 1б: тот же файл + 1 байт → «не наш по содержимому: harness/ОПИСЬ.md», в
   #   «снял бы» его нет, файл на месте. Ловит: «наш» по пути без сверки blob.
   #   Зелёным оставит: правку, вернувшую blob к одному из blob истории, — это и
   #   есть «наш» по договору.
+  part_slot; ( ok_flag=1
   C=$(fd_stand fd-b x); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
   printf 'x' >> "$P/harness/ОПИСЬ.md"; fd_b_blob=$(fd_blob "$P/harness/ОПИСЬ.md")
   rc=0; out=$(run_pkg "$H/harness" "$C" 2>&1) || rc=$?
@@ -2532,12 +2638,14 @@ EOF
   [[ "$line" != *ОПИСЬ* ]] || bad+=("правленый harness/ОПИСЬ.md назван в «снял бы»: $line")
   [[ "$(fd_blob "$P/harness/ОПИСЬ.md")" == "$fd_b_blob" ]] || bad+=("правленый harness/ОПИСЬ.md снят или изменён")
   case_result "фд-б)" "X + 1 байт → «не наш по содержимому: harness/ОПИСЬ.md», не в «снял бы», на месте" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-в) 1в: пустой harness/ПУСТО.md, пустой blob в истории пакета по этому
   #   пути → путь не назван ни одной строкой (ни «снял бы», ни «не наш»), счёт
   #   «пустых вне описи N» есть (решение (д)). Ловит: пустой blob признан нашим;
   #   пустой — «не наш». Зелёным оставит: пустой, посчитанный «чужим», при другом
   #   пустом файле в проекте стенда — счёт «пустых» здесь не точный.
+  part_slot; ( ok_flag=1
   C=$(fd_stand fd-v); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
   : > "$P/harness/ПУСТО.md"
   rc=0; out=$(run_pkg "$H/harness" "$C" 2>&1) || rc=$?
@@ -2546,6 +2654,7 @@ EOF
   collect < <(forbid_texts "$out" "ПУСТО.md")
   [[ -f "$P/harness/ПУСТО.md" && ! -s "$P/harness/ПУСТО.md" ]] || bad+=("harness/ПУСТО.md снят или изменён")
   case_result "фд-в)" "пустой файл с пустым blob в истории → не назван, «пустых вне описи» есть, на месте" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-г) 1г: устаревшая опись. Стенд-пакет Hg: коммит 1 — scripts/f.sh = Fa,
   #   коммит 2 — Fb (пакет B), коммит 3 — без f.sh (пакет C). Проект: раскладка B
@@ -2558,6 +2667,7 @@ EOF
   #   Пара 2 (расх. 11): f.sh уже в секции «оставлено», диск снова Fa → снят.
   #   Зелёным оставит: снятие «правленого здесь» по blob ДРУГОГО пути истории —
   #   судят H5/DS9.
+  part_slot; ( ok_flag=1
   Hg="$FB/Hg"; mkdir -p "$Hg"; cp -a "$H/harness" "$Hg/harness"
   if [[ -d "$H/UNIFIED" ]]; then cp -a "$H/UNIFIED" "$Hg/UNIFIED"; fi
   fd_f="$Hg/harness/scripts/f.sh"
@@ -2620,6 +2730,7 @@ EOF
   [[ $rc -eq 0 ]] || bad+=("код $rc (ждали 0): $(tail -2 <<<"$out" | tr '\n' ' ')")
   collect < <(fd_g_removed "$C" "$out" "$before")
   case_result "фд-г)" "3: путь в секции «оставлено», диск снова Fa → снят по истории, архив Fa, «снят <Fa>» с пометкой" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-д) 1д: вопрос в журнале стенда называет harness/ОПИСЬ.md; согласие —
   #   1) «да, убрать» ПОСЛЕ вопроса → снят в архив (пометка, «снят X», «готово»);
@@ -2629,6 +2740,7 @@ EOF
   #   оставит: согласие старше 7 суток — судит H8.
   fd_q=$(date -Is -d '-2 hours'); fd_q_show=$(date -d "$fd_q" '+%Y-%m-%d %H:%M')
   fd_after=$(date -Is -d '-1 hours'); fd_before=$(date -Is -d '-3 hours')
+  part_slot; ( ok_flag=1
   C=$(fd_stand fd-d1 x); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
   fd_question "$C" "$fd_q" harness/ОПИСЬ.md; fd_consent "$C" "$fd_after" "да, убрать"
   before=$(archive_list "$C")
@@ -2645,6 +2757,8 @@ EOF
     collect < <(fd_marked "$arch/journal.tsv" harness/ОПИСЬ.md "$FD_X")
   fi
   case_result "фд-д)" "1: «да, убрать» после вопроса → снят в архив с blob X, пометка и «снят» в журнале" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
+  part_slot; ( ok_flag=1
   for variant in да до; do
     C=$(fd_stand "fd-d-$variant" x); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
     fd_question "$C" "$fd_q" harness/ОПИСЬ.md
@@ -2661,11 +2775,13 @@ EOF
       case_result "фд-д)" "3: «да, убрать» ДО вопроса → только назван, файл на месте" ${bad[@]+"${bad[@]}"}
     fi
   done
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-е) пакет без .git (копия без истории) + неизвестный файл → «затравки нет:
   #   пакет без истории», код 0, «раскладка завершена», файл на месте. Ловит:
   #   отказ git роняет раскладку (set -e, код 1 → update.py откатит). Зелёным
   #   оставит: PKG_ROOT всегда $HERE/.. — здесь git всё равно откажет (К13).
+  part_slot; ( ok_flag=1
   NG="$FB/NoGit"; mkdir -p "$NG"; cp -a "$H/harness" "$NG/harness"
   if [[ -d "$H/UNIFIED" ]]; then cp -a "$H/UNIFIED" "$NG/UNIFIED"; fi
   C=$(fd_stand fd-e x); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
@@ -2675,6 +2791,7 @@ EOF
   collect < <(expect_texts "$out" "затравки нет: пакет без истории" "раскладка завершена")
   [[ "$(fd_blob "$P/harness/ОПИСЬ.md")" == "$FD_X" ]] || bad+=("harness/ОПИСЬ.md снят или изменён")
   case_result "фд-е)" "пакет без .git → «затравки нет: пакет без истории», код 0, раскладка завершена, файл на месте" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-ж) расх. 6: вторая раскладка (фд-а): живые настройки (LIVE_SETTINGS) лежат
   #   побайтно равными blob истории и вне плана → ни одна не названа строкой
@@ -2701,6 +2818,7 @@ EOF
   #   есть) → «затравки нет: режим отката», файл на месте. Ловит: затравка
   #   считается и снимает в откате. Зелёным оставит: откат, вернувший снятое по
   #   затравке прямым прогоном, — судит UZ5.
+  part_slot; ( ok_flag=1
   C=$(fd_stand fd-z); P="$C/proj"; bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
   collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
   FWD="$C/копии/раскладка/стенд-20261024-000000-7"; RB="$FWD-откат"
@@ -2716,6 +2834,7 @@ EOF
   collect < <(forbid_texts "$out" "снято по истории пакета" "по истории пакета снял бы")
   [[ "$(fd_blob "$P/harness/ОПИСЬ.md")" == "$FD_X" ]] || bad+=("harness/ОПИСЬ.md снят в откате")
   case_result "фд-з)" "откат пакетом с историей + согласие → «затравки нет: режим отката», файл на месте" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
 
   # фд-и) таблица ⊇ правила раскладки: для КАЖДОЙ записи плана двери (план
   #   первой раскладки H и раскладки Hs — публичная сборка, главы в
@@ -2757,6 +2876,7 @@ for plan, root in zip(sys.argv[2::2], sys.argv[3::2]):
     if wrong:
         print(f"план {plan}: расхождений {len(wrong)} из {len(records)}: " + "; ".join(wrong[:4]))
 PY
+  part_slot; ( ok_flag=1
   Hs="$FB/Hs"; mkdir -p "$Hs/sluzhebnoe"; cp -a "$H/harness" "$Hs/harness"
   if [[ -d "$H/UNIFIED" ]]; then cp -a "$H/UNIFIED" "$Hs/sluzhebnoe/UNIFIED"; fi
   C=$(fd_stand fd-i); bad=(${FD_BAD[@]+"${FD_BAD[@]}"})
@@ -2766,6 +2886,57 @@ PY
   (( n_sl > 0 )) || bad+=("стенд: в плане публичной сборки нет источников sluzhebnoe/UNIFIED/ — перенос глав не судится")
   collect < <(PYTHONDONTWRITEBYTECODE=1 python3 -B "$FB/fd_table.py" "$HERE" "$FD1/план.tsv" "$H" "$C/план.tsv" "$Hs")
   case_result "фд-и)" "таблица перевода ⊇ плана раскладки (пакет и публичная сборка, глав sluzhebnoe $n_sl)" ${bad[@]+"${bad[@]}"}
+  part_end ) > "$PART_OUT" 2>&1 &
+
+  parts_collect
+
+  # фв-ж) 1 — после остальных: он сравнивает времена отказа с точностью до секунды.
+  # 1. Проба держит layout.lock сама → с ключом "2" раскладка ждёт ≥ 2 с и
+  #   отказывает «идёт другая раскладка (ждал 2 с)», называет замок и pid
+  #   держателя (решение ж); без строки ключа — отказ сразу, ключ назван. Проект
+  #   и опись прежние. Ловит: замок не берётся; flock -w → -n (отказ < 2 с);
+  #   умолчание-число без ключа; держатель не в строке маркера (update.py берёт
+  #   только её, R1-09); свой дескриптор не закрыт до расспроса — назван и сам
+  #   раскладчик (R1-10). Зелёным оставит: держатель назван по
+  #   /proc/locks — у держателя-генератора (часть 5) там pid уже мёртвого flock.
+  C=$(fb_stand fv-zh1 "$A1/proj"); P="$C/proj"; bad=(${A1_BAD[@]+"${A1_BAD[@]}"})
+  collect < <(set_conf_key "$C/harness.conf" LAYOUT_REMOVE_MAX_PERCENT 100)
+  collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 2)
+  lockf="$C/log/locks/layout.lock"
+  probe_tool holder "$lockf" "$C/держу" "$C/отпусти" > "$C/держатель.out" 2>&1 & holder_job=$!
+  if wait_file "$C/держу" 100; then
+    hpid=$(cat "$C/держу")
+    project_snapshot "$P" > "$C/до"
+    t0=$(date +%s.%N); rc=0; out=$(run_pkg "$FB/B/harness" "$C" 2>&1) || rc=$?; waited=$(seconds_since "$t0")
+    [[ $rc -eq 3 ]] || bad+=("ключ 2: код $rc (ждали 3)")
+    awk -v w="$waited" 'BEGIN { exit !(w >= 2) }' || bad+=("ключ 2: отказ через $waited с (ждали ≥ 2)")
+    collect < <(expect_texts "$out" "РАСКЛАДКА НЕ НАЧАТА: идёт другая раскладка (ждал 2 с" "$lockf")
+    collect < <(holder_in_marker "$out" "$hpid")
+    # «Сразу» судится против базы — тот же отказ с ключом 0 до и после: время до замка
+    # (bash, config.sh, konf_zagruzit) растёт с нагрузкой машины, а абсолютный порог
+    # мигал под прогоном ворот. Умолчание-число без ключа (≥ 1 с) база не прячет.
+    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 0)
+    t0=$(date +%s.%N); rc=0; run_pkg "$FB/B/harness" "$C" > /dev/null 2>&1 || rc=$?; base1=$(seconds_since "$t0")
+    [[ $rc -eq 3 ]] || bad+=("база (ключ 0): код $rc (ждали 3)")
+    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC --drop)
+    t0=$(date +%s.%N); rc=0; out=$(run_pkg "$FB/B/harness" "$C" 2>&1) || rc=$?; waited=$(seconds_since "$t0")
+    nokey_rc=$rc
+    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC 0)
+    t0=$(date +%s.%N); rc=0; run_pkg "$FB/B/harness" "$C" > /dev/null 2>&1 || rc=$?; base2=$(seconds_since "$t0")
+    [[ $rc -eq 3 ]] || bad+=("база (ключ 0) после: код $rc (ждали 3)")
+    collect < <(set_conf_key "$C/harness.conf" LAYOUT_LOCK_WAIT_SEC --drop)
+    project_snapshot "$P" > "$C/после"
+    [[ $nokey_rc -eq 3 ]] || bad+=("без ключа: код $nokey_rc (ждали 3)")
+    echo "  замер фв-ж 1: без ключа $waited с, база (ключ 0) $base1 и $base2 с"
+    awk -v w="$waited" -v a="$base1" -v b="$base2" 'BEGIN { m = a > b ? a : b; exit !(w - m < 1) }' \
+      || bad+=("без ключа: отказ через $waited с при базе $base1/$base2 с (ждали разницу < 1 с)")
+    collect < <(expect_texts "$out" "ключ LAYOUT_LOCK_WAIT_SEC не задан — без ожидания" "идёт другая раскладка")
+    collect < <(snapshot_diff "$C/до" "$C/после")
+  else
+    bad+=("стенд: держатель layout.lock не встал за 10 с: $(tail -1 "$C/держатель.out" 2>/dev/null || true)")
+  fi
+  : > "$C/отпусти"; wait "$holder_job" || true
+  case_result "фв-ж)" "1: layout.lock держит проба → ключ 2: ждал ≥ 2 с, код 3, в строке маркера держатель — он один; без ключа — сразу (против базы ключа 0), ключ назван; проект прежний" ${bad[@]+"${bad[@]}"}
 
   chmod -R u+w "$T" 2>/dev/null || true
   rm -rf "$T"
@@ -2963,7 +3134,7 @@ polozhit_v() {  # $1=группа  $2=каталог назначения, да�
   shift 2
   for f in "$@"; do
     [[ -f "$f" ]] || continue
-    plan_add "$group" "$f" "$dst/$(basename "$f")"
+    plan_add "$group" "$f" "$dst/${f##*/}"
   done
 }
 
@@ -2999,7 +3170,7 @@ LIVE_SETTINGS="pipeline.yaml queue.yaml models.yaml audit.yaml live-check-state.
 # пустую заготовку, а свой карантин копии не трогается.
 for f in "$HERE"/config/*; do
   [[ -f "$f" ]] || continue
-  name="$(basename "$f")"
+  name="${f##*/}"
   not_laid "config/$name" && continue
   if [[ " $LIVE_SETTINGS " == *" $name "* ]] && [[ -f "$PROJECT_DIR/harness/config/$name" ]]; then
     # Живой файл сверяется с историей пакета: не правленный заменяется, правленному
@@ -3048,7 +3219,7 @@ done
 # код — всегда обновляется
 HOOK_FILES=()
 for f in "$HERE"/hooks/*; do
-  not_laid "hooks/$(basename "$f")" || HOOK_FILES+=("$f")
+  not_laid "hooks/${f##*/}" || HOOK_FILES+=("$f")
 done
 polozhit_v hooks "$PROJECT_DIR/scripts/hooks" ${HOOK_FILES[@]+"${HOOK_FILES[@]}"}
 # settings.json продукта — не наш файл: слияние вместо замены. Хуки харнеса
@@ -3299,7 +3470,7 @@ fi
 # молча пропускается, без +x — называется, а остальные идут (отказ отнял бы и их).
 if [[ ${#ROLLBACK_ARGS[@]} -eq 0 ]]; then
   for f in "$PROJECT_DIR"/scripts/*.sh "$PROJECT_DIR"/scripts/hooks/*.sh "$PROJECT_DIR"/harness/demons/*.sh; do
-    chmod +x "$f" 2>/dev/null || [[ -x "$f" ]] \
+    [[ -x "$f" ]] || chmod +x "$f" 2>/dev/null \
       || echo "chmod +x пропущен: $f — владелец $(stat -L -c %U "$f"), без +x; нужен root: chmod +x '$f'"
   done
 fi
@@ -3422,7 +3593,11 @@ fi
 # Производные документы (устройство, список живых проверок) собираются из
 # реестра, и голая раскладка без пересборки оставляет их от прежней версии:
 # гейт реестра краснеет побайтно. Зовём ту же пересборку, что и обновление.
-python3 "$PROJECT_DIR/scripts/update.py" --пересобрать-производные \
+# Дверь самотеста HARNESS_LAYOUT_DERIVED=0 снимает пересборку и сверку служб: они — больше половины
+# времени раскладки, а большинство случаев судит укладку. Вне самотеста не действует.
+derived=1
+[[ "${HARNESS_SELFTEST:-0}" != 1 || "${HARNESS_LAYOUT_DERIVED:-1}" != 0 ]] || derived=0
+(( ! derived )) || python3 "$PROJECT_DIR/scripts/update.py" --пересобрать-производные \
   || echo "ВНИМАНИЕ: производные документы не пересобраны — python3 $PROJECT_DIR/scripts/update.py --пересобрать-производные"
 
 # Служба, чей код раскладка только что обновила, работает на старом: гейт
@@ -3440,7 +3615,7 @@ while read -r unit; do
   else
     echo "ВНИМАНИЕ: $unit работает на старом коде, прав на рестарт нет — выполните: sudo systemctl restart $unit"
   fi
-done < <(python3 "$PROJECT_DIR/scripts/check-external-callers.py" 2>/dev/null \
+done < <((( ! derived )) || python3 "$PROJECT_DIR/scripts/check-external-callers.py" 2>/dev/null \
   | sed -n 's/.*Перезапустить: sudo systemctl restart \([^ ]*\).*/\1/p' | sort -u)
 
 # Меню бота живёт на стороне Telegram и ставится по данным (bot-commands.yaml).

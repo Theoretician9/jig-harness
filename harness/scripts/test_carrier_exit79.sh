@@ -50,6 +50,7 @@ trap 'rm -rf "$STAND"' EXIT
 RUNNERS="check-builder.sh project-revision.sh session-warden.sh checks-stream.sh ton-watch.sh devmap-selfheal.sh"
 declare -A EXCLUDED=(
     [check-daemon-calls-model.py]="гейт: ищет вызовы модели мимо обёртки, код 79 не разбирает"
+    [agent-lock-check.py]="гейт: ищет вызовы обёртки в тексте демонов, сам модель через неё не зовёт"
     [limit-in-log.py]="судья лимита: зовётся самой обёрткой, кода модели не получает"
     [check-login-expiry.py]="разбирает код 79 сам, его случай — scripts/test_login_expiry_exit79.py (K19)"
     [test_owner_senders.py]="проба гейта отправителей: имя обёртки — ключ записи hood_calls, код 79 не разбирает"

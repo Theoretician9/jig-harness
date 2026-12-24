@@ -112,7 +112,7 @@ TWO_WORKS = ("Надо сделать выгрузку отчёта в CSV дл�
 
 
 def answer(elements, tasks=("выгрузка отчёта в CSV",), layer="harness") -> dict:
-    names = ["report-csv-export", "voice-notes-channel", "third-task"][:len(tasks)]
+    names = ["report-csv-export", "voice-notes-channel", "third-task", "fourth-task"][:len(tasks)]
     reply = {"исход": "новая", "карточка": "", "задачи": list(tasks), "имена": names,
              "слои": [layer] * len(tasks), "указания": [], "вопросы": [], "ответы": []}
     if elements is not None:
@@ -441,18 +441,42 @@ def silent_model(tmp: Path) -> None:
          repr(place_lines(block or [])))
 
 
-def short_elements(tmp: Path) -> None:
-    # Случай 8. Поломка: индекс за краем списка роняет разбор, или место первой
-    # задачи размножено на остальные.
-    name = "элементы короче задач → у лишних поля нет"
-    s = Stand(tmp / "8-короче", TWO_WORKS,
-              answer(["talk.send"], tasks=("выгрузка отчёта в CSV", "голосовые заметки в канал"))
-              ).run()
-    new = s.new_cards()
-    case(f"перехват: {name}: код 0, заведено две карточки",
-         s.result.returncode == 0 and len(new) == 2, f"код {s.result.returncode}, {s.tail()}")
-    places = [c.get("элемент") for c in new]
-    case(f"перехват: {name}", places == ["talk.send", None], repr(places))
+def several_tasks(tmp: Path) -> None:
+    # Случай 8. Поломка: требование с придаточными стало тремя карточками, и на каждую звали
+    # помощника; либо обратное — чужая по месту задача спряталась пунктом в первой карточке.
+    # Место не названо — слить не с чем: своя карточка, а не потерянный пункт.
+    csv, voice, disk, menu = "выгрузка отчёта в CSV", "голосовые заметки в канал", "чистка диска", "меню"
+    sick = (
+        ("одна часть — одна карточка с пунктами", ["talk.send", "новый: talk: Голос"], (csv, voice),
+         [(csv, "talk.send", [csv, voice])]),
+        ("разные части — свои карточки со своим местом", ["talk.send", "новый: host: Диск"], (csv, disk),
+         [(csv, "talk.send", []), (disk, "host", [])]),
+        ("место второй не названо — своя карточка", ["talk.send"], (csv, voice),
+         [(csv, "talk.send", []), (voice, None, [])]),
+        ("мест нет ни у кого — по карточке на задачу", None, (csv, voice), [(csv, None, []), (voice, None, [])]),
+        ("часть вперемежку, задач больше трёх — ни одна не потеряна",
+         ["talk.send", "новый: host: Диск", "talk.send", "talk.nope"], (csv, disk, voice, menu),
+         [(csv, "talk.send", [csv, voice]), (disk, "host", []), (menu, None, [])]),
+    )
+    for number, (name, elements, tasks, want) in enumerate(sick, 1):
+        s = Stand(tmp / f"8-{number}", TWO_WORKS, answer(elements, tasks=tasks)).run()
+        new = s.new_cards()
+        seen = [(c["title"], c.get("элемент"), [p["label"] for p in c.get("checklist") or []]) for c in new]
+        case(f"перехват: {name}", s.result.returncode == 0 and seen == want,
+             f"код {s.result.returncode}, {seen}, {s.tail()}")
+        case(f"перехват: {name}: источник и статус у каждой свои",
+             {(c.get("источник"), c.get("status")) for c in new} == {(f"inbox:{s.message_id}", "plan")}
+             and len({c["id"] for c in new}) == len(want), repr([c["id"] for c in new]))
+
+
+def unjudged_line_one_card(tmp: Path) -> None:
+    # Случай 8а (sample-34, 22.11: экран продукта). Поломка: места в линии не судят, у задач его нет,
+    # и одно требование с придаточными снова даёт по карточке на фразу.
+    name = "линия без суда места — одно сообщение, одна карточка"
+    tasks = ("удобный экран", "видна каждая деталь", "видны связи", "меню")
+    s = Stand(tmp / "8а", TWO_WORKS, answer(None, tasks=tasks, layer="product"), line_arg="prod").run()
+    seen = [(c["title"], c["линия"], [p["label"] for p in c.get("checklist") or []]) for c in s.new_cards()]
+    case(f"перехват: {name}", seen == [(tasks[0], "prod", list(tasks))], f"{seen}, {s.tail()}")
 
 
 def schema_gate(gate_map: Path) -> subprocess.CompletedProcess:
@@ -511,7 +535,7 @@ def intercept(tmp: Path) -> None:
         except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
             case(f"перехват: {probe.__name__}: исключение", False, f"{type(exc).__name__}: {exc}")
     for probe in (unknown_element, registry_missing, line_not_judged, no_judged_line,
-                  silent_model, short_elements):
+                  silent_model, several_tasks, unjudged_line_one_card):
         try:
             probe(tmp)
         except Exception as exc:  # noqa: BLE001

@@ -119,6 +119,7 @@ model_task:
     - {kind: card, key: "product-health:trouble", why: "служба продукта сообщает о беде (линия продукта); волна 3", vid: [авария]}
   harness/demons/project-revision.sh:
     - {kind: card, own_writer: "модель по промпту ревизии добавляет карточки (источник ревизия:…), до трёх", why: "ЭТАЛОН: находки ревизии проекта становятся карточками", vid: [отчёт, авария, ответ]}
+    - {kind: card, key: "project-revision:findings-rejected", why: "находки ревизии в карту не вставляются — работа модели: разобрать отложенное; снимает следующий записанный круг"}
   harness/demons/sentinel.sh:
     - {kind: card, key: "sentinel:start-red", why: "красная проверка при старте — работа модели; волна 3", vid: [авария]}
     - {kind: card, key: "sentinel:unit-flapping:*", why: "юнит за сутки поднимали DIGEST_REPEAT_MAX раз — перезапуск причину не лечит, её ищет модель; карточка снимается, когда повторы за сутки ниже порога", vid: [авария]}

@@ -172,7 +172,7 @@
     уборщик: "find $LOG_DIR -maxdepth 1 -name 'digest-*.json' -mtime +90 -delete"
     потолок_мб: 5
     срок_дней: 90
-  - маска: "evo/*|devmap/*|указания/*|mobile/*|revizia/*"
+  - маска: "evo/*|devmap/*|указания/*|mobile/*|revizia/*|check-builder/*"
     хозяин: "механизмы харнеса: журналы и курсоры"
     уборщик: "нет"
     потолок_мб: 20

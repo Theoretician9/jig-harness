@@ -384,6 +384,7 @@ def run_judge(judge, work: Path, mode: str, send: bool = False):
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_timing_update_judge")
     judge.toy_product_lines = lambda *args: []
+    judge.layout_selftest = lambda *args: ""  # судит test_typical_copy_short.py; здесь мера времени постановки
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = judge.judge(work, work, work / "нет-карантина", None, work / f"база-{label}", mode)

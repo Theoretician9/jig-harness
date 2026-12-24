@@ -331,12 +331,12 @@ def unpin(st: Stand) -> None:
 
 def case_transition_window(mod, st: Stand) -> None:
     # Спека, Р2-б: без ключа в паспорте — переходный режим 14 суток, но не меньше чем по
-    # 31.01.2027, потом строго. Часы стоят после этой даты: здесь судится длина от метки.
+    # 31.03.2027, потом строго. Часы стоят после этой даты: здесь судится длина от метки.
     # Отсчёт — с первой встречи копии с переходным режимом, число в метке, а не mtime.
     unpin(st)
     stamp = st.root / "log" / TRANSITION_STAMP
     answer = {"коммит": st.commit, "тег": ""}
-    with stand_env(st), on_date(2027, 3, 1):
+    with stand_env(st), on_date(2027, 5, 1):
         upd = load_updater()
         first = upd._release_refusal(st.repo, answer)
         check("переходный режим: первая встреча — ставит как раньше и заводит отсчёт",
@@ -369,7 +369,7 @@ def case_transition_floor(mod, st: Stand) -> None:
 
     def verdicts(tag: str) -> list:
         got = []
-        for day in ((2027, 1, 2), (2027, 1, 31), (2027, 2, 1)):
+        for day in ((2027, 1, 2), (2027, 3, 31), (2027, 4, 1)):
             with on_date(*day):
                 got.append(upd._release_refusal(st.repo, {"коммит": st.commit, "тег": tag}))
         return got
@@ -378,12 +378,12 @@ def case_transition_floor(mod, st: Stand) -> None:
         upd = load_updater()
         stamp.write_text(f"{met}\n")
         early, last, over = verdicts("")
-        check("без ключа, метка 18.12, в настройках 14: 02.01.2027 и 31.01.2027 — ставит",
+        check("без ключа, метка 18.12, в настройках 14: 02.01.2027 и 31.03.2027 — ставит",
               early is None and last is None, f"вышло {early!r}, {last!r}")
-        check("без ключа, метка 18.12: 01.02.2027 — отказ", over == upd.KEY_TERM_OVER, f"вышло {over!r}")
+        check("без ключа, метка 18.12: 01.04.2027 — отказ", over == upd.KEY_TERM_OVER, f"вышло {over!r}")
         stamp.write_text("не число\n")
         early, last, over = verdicts("")
-        check("метка испорчена: по 31.01.2027 ставит, 01.02.2027 — отказ",
+        check("метка испорчена: по 31.03.2027 ставит, 01.04.2027 — отказ",
               early is None and last is None and bool(over), f"вышло {early!r}, {last!r}, {over!r}")
         st.passport.write_text(pinned)
         stamp.write_text(f"{met}\n")
@@ -529,7 +529,7 @@ def case_no_key_owner_silent(mod, st: Stand) -> None:
               f"код {code}, сказано {said!r}, вывод {out.getvalue()!r}")
         said.clear()
         (st.root / "log" / TRANSITION_STAMP).write_text("0\n")
-        with on_date(2027, 3, 1), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with on_date(2027, 5, 1), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = upd.main(["--поставить"])
     check("срок без ключа истёк: владельцу ничего, отказ — в отчёте хозяину",
           code == 1 and not said and len(reports) == 1 and "ключ проверки не закреплён" in reports[0],

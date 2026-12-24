@@ -21,6 +21,9 @@ from pathlib import Path
 
 import yaml
 
+# libyaml: шесть живых настроек читаются на каждой раскладке, записи живой проверки — сотни КБ.
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 
 def package_blobs(package: Path) -> set:
@@ -84,7 +87,7 @@ def append_missing(live_text: str, package_text: str, missing: list) -> str:
 def verify_appended(new_text: str, live: dict, package: dict, missing: list) -> str:
     """Причина отказа или пустая строка: результат читается и значения не разошлись."""
     try:
-        merged = yaml.safe_load(new_text)
+        merged = yaml.load(new_text, Loader=LOADER)
     except yaml.YAMLError as error:
         return f"вставка не читается как YAML ({type(error).__name__})"
     if not isinstance(merged, dict):
@@ -103,8 +106,8 @@ def keys_appended(receiver_text: str, source_text: str) -> tuple:
     настройки разделы, которые хозяин завёл у себя, — иначе раскладка не донесёт
     их копиям, а код пакета их читает. Значения получателя не трогаются.
     Не сошлось — ValueError с причиной."""
-    receiver = yaml.safe_load(receiver_text) or {}
-    source = yaml.safe_load(source_text) or {}
+    receiver = yaml.load(receiver_text, Loader=LOADER) or {}
+    source = yaml.load(source_text, Loader=LOADER) or {}
     missing = [key for key in source if key not in receiver]
     if not missing:
         return receiver_text, []
@@ -136,8 +139,8 @@ def settle(live: Path, package: Path, known_blobs: set, records: bool = False) -
         write_atomically(live, package_bytes)
         return [head + "заменён (не правился)"]
     try:
-        live_data = yaml.safe_load(live_bytes)
-        package_data = yaml.safe_load(package_bytes)
+        live_data = yaml.load(live_bytes, Loader=LOADER)
+        package_data = yaml.load(package_bytes, Loader=LOADER)
     except yaml.YAMLError as error:
         return [head + f"не тронут: не читается YAML ({type(error).__name__})"]
     if not isinstance(live_data, dict) or not isinstance(package_data, dict):
@@ -150,7 +153,7 @@ def settle(live: Path, package: Path, known_blobs: set, records: bool = False) -
     elif missing:
         lines.append(add_missing(live, live_data, package_bytes.decode("utf-8"), package_data, missing))
         if live.read_bytes() != live_bytes:
-            live_data = yaml.safe_load(live.read_bytes())
+            live_data = yaml.load(live.read_bytes(), Loader=LOADER)
     nested = nested_missing(package_data, live_data)
     if nested:
         lines.append(head + f"вложенные без ключа: {', '.join(nested)}")

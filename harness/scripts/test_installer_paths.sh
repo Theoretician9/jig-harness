@@ -63,6 +63,111 @@ rm -rf "$tmp/d"; cp -a "$tmp/s" "$tmp/d"; echo 3 > "$tmp/s/f"; g "$tmp/s" commit
 bash -c ". '$tmp/lib.sh'; положить_пакет '$tmp/s' '$tmp/d' T6" >/dev/null 2>&1
 [ -e "$tmp/d.bak-T6" ] && [ "$(cat "$tmp/d/f")" = 3 ] && ok "источник новее копии: копия заменена" || bad "источник новее копии не принят"
 
+# ── прерванная попытка: копия новее источника, а раскладка не дошла до конца (sample-11 22.12) ──
+: > "$tmp/lay.sh"
+for f in раскладка_была версия_копии отложить_прерванную; do
+  body=$(extract "$f"); [ -n "$body" ] || { echo "FAIL: функция $f не найдена в установщике"; exit 1; }
+  printf '%s\n' "$body" >> "$tmp/lay.sh"
+done
+mkdir -p "$tmp/pr" "$tmp/etc" "$tmp/stamps"
+stand_pair() { # источник (3) старше копии (4); у копии образец harness.conf, он же лежит живым
+  rm -rf "$tmp/d" "$tmp"/d.bak-* "$tmp"/stamps/* "$tmp/pr/.layout-manifest"; cp -a "$tmp/s" "$tmp/d"; echo 4 > "$tmp/d/f"
+  mkdir -p "$tmp/d/harness/config"; echo 'KEY="4"' > "$tmp/d/harness/config/harness.conf"
+  g "$tmp/d" add -A; g "$tmp/d" commit -qm 4; echo "${1:-KEY=\"4\"}" > "$tmp/etc/harness.conf"
+}
+lay_attempt() { # $1=метка: оба действия шага 7-а подряд
+  AS_AGENT= AGENT_USER="$(id -un)" bash -c "set -Eeuo pipefail; . '$tmp/lib.sh'; . '$tmp/lay.sh'; скажи() { printf '%s\n' \"\$*\"; }
+    PROJECT_DIR='$tmp/pr' STAMP_DIR='$tmp/stamps' CONF='$tmp/etc/install.conf'
+    отложить_прерванную '$tmp/s' '$tmp/d' $1; положить_пакет '$tmp/s' '$tmp/d' $1" 2>&1
+}
+stand_pair; out=$(lay_attempt P1)
+s_sha=$(git -C "$tmp/s" rev-parse --short=8 HEAD); d_sha=$(git -C "$tmp/d.bak-P1" rev-parse --short=8 HEAD 2>/dev/null)
+[ "$(cat "$tmp/d/f")" = 3 ] && [ -e "$tmp/d.bak-P1/f" ] && ok "прерванная попытка: стоит запущенный источник, прежняя копия в .bak" || bad "прерванная попытка: судится чужая версия: $out"
+[ ! -e "$tmp/etc/harness.conf" ] && ok "прерванная попытка: нетронутый образец harness.conf снят" || bad "прерванная попытка: образец чужой версии остался живым"
+[ -n "$d_sha" ] && grep "запущен" <<<"$out" | grep "$s_sha" | grep -q "стоит.*$d_sha" && ok "прерванная попытка: названы обе версии" || bad "версии «запущен X, стоит Y» не названы: $out"
+stand_pair 'KEY="правлен"'; lay_attempt P2 >/dev/null
+[ -e "$tmp/etc/harness.conf" ] && ok "прерванная попытка: правленый harness.conf цел" || bad "прерванная попытка: правленый harness.conf потерян"
+stand_pair; : > "$tmp/pr/.layout-manifest"; out=$(lay_attempt P3)
+[ "$(cat "$tmp/d/f")" = 4 ] && [ -e "$tmp/etc/harness.conf" ] && ok "раскладка уже была: более новая копия и harness.conf не тронуты" || bad "живая установка откачена старым источником"
+grep "запущен" <<<"$out" | grep -q "$s_sha" && ok "раскладка уже была: версии тоже названы" || bad "раскладка уже была, а версии не названы: $out"
+stand_pair; : > "$tmp/stamps/шаг_7а.done"; lay_attempt P4 >/dev/null
+[ "$(cat "$tmp/d/f")" = 4 ] && ok "шаг 7-а отмечен (установка старше описи): копия не тронута" || bad "установка старше описи откачена"
+# опись пишется раньше конца раскладки: обрыв между ними — всё ещё прерванная попытка
+stand_pair; : > "$tmp/pr/.layout-manifest"; : > "$tmp/stamps/шаг_7а.начат"; lay_attempt P5 >/dev/null
+[ "$(cat "$tmp/d/f")" = 3 ] && ok "обрыв после описи: ставится запущенный источник" || bad "обрыв после описи: принят за законченную раскладку"
+stand_pair; : > "$tmp/pr/.layout-manifest"; : > "$tmp/stamps/шаг_7а.начат"; : > "$tmp/stamps/шаг_7а.done"; lay_attempt P6 >/dev/null
+[ "$(cat "$tmp/d/f")" = 4 ] && ok "шаг 7-а дошёл до конца: след начала копию не откатывает" || bad "законченная установка откачена по следу начала"
+# сам шаг: прерванную откладывает до укладки, след начала ставит до раскладчика
+line_of() { grep -nF -- "$1" <<<"$body7" | head -1 | cut -d: -f1; }
+n_put=$(line_of 'отложить_прерванную '); n_lay=$(line_of 'положить_пакет '); n_mark=$(line_of 'шаг_7а.начат'); n_run=$(line_of "bash '\$rollout' |")
+[ -n "$n_put" ] && [ -n "$n_run" ] && [ "$n_put" -lt "$n_lay" ] && [ "${n_mark:-99999}" -lt "$n_run" ] \
+  && ok "шаг 7-а: порядок «отложить, положить, след начала, раскладка»" || bad "шаг 7-а: порядок неверен (${n_put:-нет} ${n_lay:-нет} ${n_mark:-нет} ${n_run:-нет})"
+grep -q "запуск_от_агента.*mkdir -p '\$LOG_DIR/inbox/обработано'" <<<"$body7" \
+  && ok "п. 12: каталог обработано/ ставит шаг 7-а — и там, где диспетчер выключен" || bad "п. 12: в варианте А каталог обработано/ не создаёт никто"
+
+# ── проверка шага: причина провала и пульс ──
+: > "$tmp/check.sh"
+for f in проверка вывод_провала стоп пульс_старт пульс_стоп рисует_svg кодер_svg поставить_рисование; do
+  body=$(extract "$f"); [ -n "$body" ] || { echo "FAIL: функция $f не найдена в установщике"; exit 1; }
+  printf '%s\n' "$body" >> "$tmp/check.sh"
+done
+check_run() { # $1=команда проверки → вывод и код
+  STEP_PULSE_SEC=1 bash -c "set -Eeuo pipefail; . '$tmp/check.sh'; DRY=0 CURRENT_STEP=шаг PULSE_PID='' SELF=x STEP_PULSE_SEC=1
+    CHECKED_LIST=(); FAILED_LIST=(); проверка 'шаг' 'самопроверка' \"\$1\" 'диагностика'; echo \"дальше \${#CHECKED_LIST[@]}\"" _ "$1" 2>&1
+}
+long_key="1234567890:$(printf 'A%.0s' {1..35})"   # вид токена бота, собран на месте
+rc=0; out=$(check_run "echo '  ПЛОХО а) случай'; seq 1 30; echo 'хвост $long_key'; exit_code() { return 1; }; exit_code") || rc=$?
+[ "$rc" = 1 ] && grep -q 'ПЛОХО а) случай' <<<"$out" && grep -q 'хвост' <<<"$out" && grep -q 'СТОП на шаге' <<<"$out" \
+  && ok "провал проверки: строка «ПЛОХО», хвост и СТОП" || bad "провал проверки без причины (код $rc): $out"
+grep -v 'проверка:' <<<"$out" | grep -qF "$long_key" && bad "токен из вывода проверки напечатан" || ok "длинный ключ в выводе проверки скрыт"
+rc=0; out=$(check_run "echo шум; sleep 3") || rc=$?
+[ "$rc" = 0 ] && grep -q 'идёт «самопроверка»' <<<"$out" && grep -q 'дальше 1' <<<"$out" && ! grep -q '^ *шум$' <<<"$out" \
+  && ok "долгая проверка: пульс есть, вывод зелёной не печатается" || bad "долгая проверка молчит или шумит (код $rc): $out"
+
+# самопроверка сторожа — той же проверкой: команда берётся из шага 7-а как есть
+sentinel_check=$(awk '/решения сторожа систем доказаны/ {on=3} on-- > 0' <<<"$body7")
+[ -n "$sentinel_check" ] || { echo "FAIL: проверка сторожа в шаге 7-а не найдена"; exit 1; }
+mkdir -p "$tmp/sp/harness/demons"
+sentinel_run() { # $1=тело сторожа стенда
+  printf '%s\n' "$1" > "$tmp/sp/harness/demons/sentinel.sh"
+  bash -c "set -Eeuo pipefail; . '$tmp/check.sh'; sudo() { shift 2; \"\$@\"; }; step=шаг AGENT_USER=x PROJECT_DIR='$tmp/sp'
+    DRY=0 CURRENT_STEP=шаг PULSE_PID='' SELF=x STEP_PULSE_SEC=60 CHECKED_LIST=() FAILED_LIST=()
+    $sentinel_check
+    echo 'дальше'" 2>&1
+}
+rc=0; out=$(sentinel_run 'echo "  ПЛОХО порог метки"; echo "SELFTEST: КРАСНЫЙ"; exit 1') || rc=$?
+[ "$rc" = 1 ] && grep -v 'проверка:' <<<"$out" | grep -q 'ПЛОХО порог метки' && ok "красный сторож: причина видна" || bad "красный сторож молчит (код $rc): $out"
+rc=0; out=$(sentinel_run 'echo "SELFTEST: зелёный (7 путей)"') || rc=$?
+[ "$rc" = 0 ] && grep -q '^дальше' <<<"$out" && ok "зелёный сторож принят" || bad "зелёный сторож не принят (код $rc): $out"
+
+# ── картинка сводки: convert без кодера SVG не годится ──
+draw_run() { # $1=что умеет convert до, $2=после установки, $3=код apt, $4=вызов
+  AS_AGENT= bash -c "set -Eeuo pipefail; . '$tmp/check.sh'; DRY=0 APT_UPDATE=: DONE_LIST=() MANUAL_LIST=(); have='$1'
+    convert() { [ \"\$have\" != нет ] || return 127; echo \"\$have\"; }
+    command() { if [ \"\$1\" = -v ] && [ \"\$2\" = convert ]; then [ \"\$have\" != нет ]; else builtin command \"\$@\"; fi; }
+    apt-cache() { case \"\$2\" in imagemagick) echo '  Depends: imagemagick-6.q16' ;; imagemagick-6.q16) printf '  Depends: libc6\n  Recommends: libmagickcore-6.q16-7-extra\n' ;; esac; }
+    apt_поставить() { echo \"+ \$*\"; [ ${3:-0} = 0 ] || return ${3:-0}; have='$2'; }
+    делай() { eval \"\$1\"; }; уже_сделан() { return 0; }; скажи() { :; }
+    ${4:-поставить_рисование}; echo \"готово \${#DONE_LIST[@]} руками \${#MANUAL_LIST[@]}\"; echo \"совет \${MANUAL_LIST[*]:-}\"" 2>&1
+}
+out=$(draw_run "PNG" "MSVG SVG")
+grep -q '^+ .*--install-recommends imagemagick' <<<"$out" && grep -q 'готово 1 руками 0' <<<"$out" && ok "convert без MSVG: кодер ставится" || bad "convert без кодера принят за годный: $out"
+# рекомендации уже стоящего пакета apt не доставляет — кодер назван своим именем
+grep -q '^+ .* libmagickcore-6.q16-7-extra' <<<"$out" && ok "convert уже стоит без кодера: кодер назван именем этого выпуска" || bad "стоящему convert кодер не приедет: $out"
+if [ -n "$(apt-cache policy imagemagick 2>/dev/null | grep -v 'none' | grep -E 'Candidate|Кандидат')" ]; then
+  names=$(grep '^+' <<<"$out" | tr ' ' '\n' | grep '^[a-z]' | grep -v -- '-extra$'; extract поставить_рисование | grep -oE '[a-z0-9.-]+-extra' | sort -u)
+  none=""; for n in $names; do apt-cache policy "$n" 2>/dev/null | grep -E 'Candidate|Кандидат' | grep -qv none || none+=" $n"; done
+  [ -n "$names" ] && [ -z "$none" ] && ok "имена пакетов есть у apt этой машины" || bad "у apt нет пакета:$none"
+else
+  echo "пропуск: у apt нет списков пакетов — имена не сверены"
+fi
+out=$(draw_run "MSVG" "MSVG"); grep -q '^+' <<<"$out" && bad "годный convert ставится заново: $out" || ok "годный convert: apt не зовётся"
+out=$(draw_run нет нет); grep -q 'готово 0 руками 1' <<<"$out" && ok "кодер не встал: строка владельцу, установка идёт" || bad "отказ кодера не назван: $out"
+out=$(draw_run нет нет 100); grep -q 'готово 0 руками 1' <<<"$out" && grep -q 'совет .*--install-recommends imagemagick' <<<"$out" \
+  && ok "отказ apt: установка идёт, совет той же рабочей командой" || bad "отказ apt рвёт установку или совет негоден: $out"
+extract шаг_2 >> "$tmp/check.sh"
+out=$(draw_run PNG MSVG 0 шаг_2); grep -q '^+' <<<"$out" && ok "--resume: шаг 2 пропущен, кодер всё равно ставится" || bad "--resume: кодер не приедет: $out"
+
 # ── Д-11: шаг 12 сам ставит iproute2, если нет ss ──
 run12() { # $1 = код «command -v ss»; печатает команды, которые шаг велел исполнить
   FAKE_SS_RC=$1 bash -c "

@@ -349,12 +349,32 @@ default_product_aliases() {
 проверка() { # проверка "имя шага" "описание" "команда-проверка" "команда диагностики"
   printf '  проверка: %s\n' "$3"
   if (( DRY )); then return 0; fi
-  if eval "$3" >/dev/null 2>&1; then
+  # Проверка идёт и минуты (самопроверка раскладчика): без пульса она неотличима от зависшей, а
+  # провал без вывода заставлял гонять её заново, чтобы узнать причину.
+  local out rc=0; out="$(mktemp)"
+  пульс_старт "$2"
+  eval "$3" >"$out" 2>&1 </dev/null || rc=$?
+  пульс_стоп
+  if (( rc == 0 )); then
+    rm -f "$out"
     printf '  OK: %s\n' "$2"
     CHECKED_LIST+=("$1: $2")
   else
+    вывод_провала "$out" >&2
+    rm -f "$out"
     стоп "$1" "провалена проверка: $2" "$4"
   fi
+}
+
+вывод_провала() { # $1=файл вывода: строки «ПЛОХО», затем хвост; длинные ключи скрыты — журнал установки читают
+  local hide='s/[A-Za-z0-9_:-]{32,}/<скрыто>/g'
+  [[ -s "$1" ]] || { printf '  вывода у проверки нет\n'; return 0; }
+  if grep -q 'ПЛОХО' "$1"; then
+    printf '  строк «ПЛОХО»: %s\n' "$(grep -c 'ПЛОХО' "$1")"
+    grep -m 40 'ПЛОХО' "$1" | sed -E "$hide; s/^ */    /"
+  fi
+  printf '  конец вывода:\n'
+  tail -n 15 "$1" | sed -E "$hide; s/^/    /"
 }
 
 записать_sudoers() { # записать_sudoers путь  (содержимое — stdin): через временный файл и visudo -cf
@@ -508,6 +528,35 @@ os.replace(tmp, f)' "$3" "$commit"
   fi
   запуск_от_агента "$1" git -C "$2" diff --cached --quiet \
     || запуск_от_агента "$1" git -C "$2" commit -q -m "Пакет как установлен (установщик)"
+}
+
+раскладка_была() { # дошла ли раскладка до конца; опись пишется раньше, след «начат» отличает обрыв после неё
+  [[ -f "$STAMP_DIR/шаг_7а.done" ]] || { [[ -f "$PROJECT_DIR/.layout-manifest" && ! -f "$STAMP_DIR/шаг_7а.начат" ]]; }
+}
+
+версия_копии() { # $1=каталог пакета, дальше — чем запускать git: «0.19.9 (0123abcd)»
+  local dir="$1" name sha; shift
+  name="$(grep -m1 -oE 'Выпуск [0-9.]+[0-9]' "$dir/ЧТО-НОВОГО.md" 2>/dev/null || true)"
+  sha="$("$@" git -C "$dir" rev-parse --short=8 HEAD 2>/dev/null || true)"
+  printf '%s (%s)' "${name:-версия без номера}" "${sha:-без git}"
+}
+
+отложить_прерванную() { # $1=запущенный пакет, $2=копия агента, $3=метка: чужую версию от прерванной попытки — в .bak
+  local src="$1" dst="$2" stamp="$3" running standing conf
+  # Запуск из самой копии и root-акт обновления (копию ведёт оно) версию не выбирают.
+  [[ -z "${HARNESS_ROOT_ACT:-}" && "$(cd "$src" && pwd)" != "$dst" && -n "$(ls -A "$dst" 2>/dev/null)" ]] || return 0
+  running="$(версия_копии "$src")"; standing="$(версия_копии "$dst" запуск_от_агента "$AGENT_USER")"
+  [[ "$running" != "$standing" ]] || return 0
+  скажи "  запущен пакет: $running, стоит копия: $standing"
+  if раскладка_была; then return 0; fi
+  # Откатывать нечего: первая раскладка не завершалась, и судить надо запущенную версию.
+  # Каталог копий прерванная попытка могла оставить за root — двигает его агент.
+  chown -h "$AGENT_USER" "$(dirname "$dst")"
+  запуск_от_агента "$AGENT_USER" mv -T "$dst" "$dst.bak-$stamp" || return 1
+  скажи "  прошлая установка не дошла до конца — ставлю запущенный, прежняя копия в $dst.bak-$stamp"
+  # Образец harness.conf от той же попытки, никем не правленный: свой положит шаг 7-а.
+  conf="$(dirname "$CONF")/harness.conf"
+  if запуск_от_агента "$AGENT_USER" cmp -s "$conf" "$dst.bak-$stamp/harness/config/harness.conf"; then rm -f "$conf"; fi
 }
 
 журнал_пакета_заготовка() { # печатает заготовку docs/ИЗМЕНЕНИЯ-ПАКЕТА.md с записью за сегодня
@@ -713,6 +762,19 @@ for з in (д.get("задания") or []):
 ' "$@" 2>/dev/null | sort -u
 }
 
+выключенные_демоны() { # $1=system-jobs.yaml, $2=harness.conf → имена скриптов, у которых все задания выключены своим ключом
+  # Решает job_gated_off — та же функция, что у доустановки и сторожа меток.
+  python3 -I -c '
+import sys, yaml
+sys.path.insert(0, sys.argv[3])
+import config
+values = config.из_файла(sys.argv[2])
+state = {}
+for job in (yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}).get("задания") or []:
+    state.setdefault(config.job_mark(job), []).append(config.job_gated_off(job, values))
+print("\n".join(name for name, off in state.items() if all(off)))
+' "$1" "$2" "$(dirname "$1")/../scripts/lib"
+}
 команда_скрипта() { # $1 = реестр, $2 = имя скрипта → его команда целиком (путь от корня проекта + аргументы)
   # Команда целиком, а не одно первое слово: демон с обязательным доводом
   # (speed_mode.py --замер) без него выходит 1, и проверка запускаемости
@@ -1176,9 +1238,32 @@ EOF
   отметить шаг_1
 }
 
+рисует_svg() { # печатает ли convert картинку из SVG: сводка и статус владельцу
+  command -v convert >/dev/null 2>&1 || return 1
+  local formats; formats="$(convert -list format 2>/dev/null)" || return 1
+  grep -q 'MSVG' <<<"$formats"
+}
+
+кодер_svg() { # имя пакета с кодером SVG в этом выпуске ОС — из рекомендаций самого imagemagick
+  local bin; bin="$(LC_ALL=C apt-cache depends imagemagick 2>/dev/null | sed -n 's/.*Depends: \(imagemagick-[^ ]*\)$/\1/p' | head -n 1)" || true
+  [[ -z "$bin" ]] || LC_ALL=C apt-cache depends "$bin" 2>/dev/null | sed -n 's/.*Recommends: \(libmagickcore-[^ ]*-extra\)$/\1/p' | head -n 1 || true
+}
+
+поставить_рисование() { # не каркас: без него сводка уходит текстом, поэтому отказ установку не рвёт
+  if (( ! DRY )) && рисует_svg; then return 0; fi
+  # Рисует SVG кодер из рекомендаций imagemagick. Там, где imagemagick уже стоит без них,
+  # apt их не доставляет — поэтому кодер назван ещё и своим именем.
+  делай "$APT_UPDATE && apt_поставить --install-recommends imagemagick \$(кодер_svg)" || true
+  if (( DRY )) || рисует_svg; then
+    DONE_LIST+=("imagemagick с кодером SVG: сводка и статус картинкой")
+  else
+    MANUAL_LIST+=("картинка сводки: convert не рисует SVG — sudo apt-get install --install-recommends imagemagick $(кодер_svg)")
+  fi
+}
+
 шаг_2() { # базовые пакеты + node (01-SPEC §2)
   local step="шаг 2 — apt-пакеты и node"; CURRENT_STEP="$step"
-  уже_сделан шаг_2 && { скажи "[$step] пропуск (--resume)"; return 0; }
+  уже_сделан шаг_2 && { поставить_рисование; скажи "[$step] пропуск (--resume)"; return 0; }
   заголовок "$step"
   делай "$APT_UPDATE"
   делай "apt_поставить git tmux curl jq python3 python3-pip python3-venv python3-yaml python3-cryptography shellcheck ripgrep unzip logrotate iproute2"
@@ -1187,6 +1272,7 @@ EOF
   # его системные библиотеки (libatk, libgbm, libasound…) — только root: без
   # них chromium не стартует, и живой смоук фронта агенту недоступен.
   делай "npx -y playwright install-deps chromium"
+  поставить_рисование
   # ldconfig -p в переменную один раз: «ldconfig | grep -q» под pipefail
   # изредка даёт 141 (grep вышел раньше, ldconfig получил SIGPIPE) — ложный СТОП.
   проверка "$step" "все инструменты отвечают версией, node >= 20, библиотеки браузера на месте" \
@@ -1452,6 +1538,7 @@ EOF
   # Пропуска по отметке у шага нет: раскладка идемпотентна и идёт на каждом прогоне, иначе
   # `--resume` поверх отметок 0.9.x оставлял бы старый каркас.
   заголовок "$step"
+  делай "отложить_прерванную '$SCRIPT_DIR' '/home/$AGENT_USER/starter/STARTER-PACKAGE' '$(date +%Y%m%d-%H%M%S)-прервана'"
   local starter="/home/$AGENT_USER/starter"
   local pkg_dst="$starter/STARTER-PACKAGE"
   if [[ "$(cd "$SCRIPT_DIR" && pwd)" != "$pkg_dst" ]]; then
@@ -1476,8 +1563,9 @@ EOF
   # через bash, но селфтест раскладчика перезапускает себя, и бит нужен живым).
   делай "chmod +x '$rollout'"
   проверка "$step" "самопроверка раскладчика зелёная" \
-    "sudo -u $AGENT_USER bash '$rollout' --selftest | grep -q 'SELFTEST: зелёный'" \
+    "sudo -u $AGENT_USER bash '$rollout' --selftest" \
     "sudo -u $AGENT_USER bash '$rollout' --selftest"
+  делай "раскладка_была || { mkdir -p '$STAMP_DIR' && touch '$STAMP_DIR/шаг_7а.начат'; }"
   # Репозиторий нужен ДО раскладки: она подключает pre-commit симлинком только
   # когда .git уже есть, и без этого агенту оставался ручной git init.
   делай "[ -d '$PROJECT_DIR/.git' ] || sudo -u $AGENT_USER git -C '$PROJECT_DIR' init -q"
@@ -1495,6 +1583,8 @@ EOF
   проверка "$step" "каркас на месте: хуки, скрипты, демоны, скилы" \
     "[ -f '$PROJECT_DIR/scripts/hooks/guard_bash.py' ] && [ -f '$PROJECT_DIR/scripts/tg_send.sh' ] && [ -f '$PROJECT_DIR/harness/demons/heartbeat-watch.sh' ] && [ -d '$PROJECT_DIR/harness/skills' ]" \
     "ls '$PROJECT_DIR/scripts' '$PROJECT_DIR/harness/demons'"
+  # Диспетчер заводит этот каталог сам, но в варианте А он выключен.
+  делай "запуск_от_агента $AGENT_USER mkdir -p '$LOG_DIR/inbox/обработано'"
   # harness.conf пишет агент сам (решение владельца 13.10.2026): ключи при
   # обновлениях, эталон аккаунта, переименования меток — без root-шага руками.
   # Файл живёт в каталоге агента, а в /etc/harness — root-овая ссылка на него:
@@ -1574,7 +1664,7 @@ EOF
   # Самотест сторожа систем — здесь, где его файл уже разложен (шаг 4 ставит
   # юниты, но судить о коде до раскладки нечем).
   проверка "$step" "решения сторожа систем доказаны больными случаями" \
-    "sudo -u $AGENT_USER bash $PROJECT_DIR/harness/demons/sentinel.sh --selftest | tail -1 | grep -q зелёный" \
+    "sudo -u $AGENT_USER bash $PROJECT_DIR/harness/demons/sentinel.sh --selftest" \
     "sudo -u $AGENT_USER bash $PROJECT_DIR/harness/demons/sentinel.sh --selftest"
   делай "systemctl start harness-agent || true"
   проверка "$step" "harness-agent активен" \
@@ -1799,13 +1889,16 @@ EOF
   # модель по всем областям харнеса и держит лок карты десятки минут (установка
   # первая установка 13.10.2026 встала на нём). Полный прогон — по расписанию.
   local -a LIGHT_RUN=("nightly-gates=NIGHTLY_GATES_PROBE_ONLY=1" "nightly-mutations=NIGHTLY_MUTATIONS_PROBE_ONLY=1" "project-revision=REVIZIA_ENABLED=0")
-  local d rc light pair
+  local d rc light pair off="" failed_before=${#FAILED_LIST[@]}
+  (( DRY )) || off="$(выключенные_демоны "$spec_md" "$HARNESS_ROOT/harness.conf")" \
+    || стоп "$step" "не прочитано, какие задания выключены своим ключом" "python3 -c 'import yaml'; ls -l '$spec_md' '$HARNESS_ROOT/harness.conf'"
   # Демоны здесь идут до входа владельца, и их rc≠0 в рабочем журнале запусков
   # сторож меток принял бы за падение (ложные карточки на копии sample-34 10.11.2026).
   local runs_dir="$LOG_DIR/install-demon-probe-runs"
   делай "install -d -o $AGENT_USER -g $AGENT_USER '$runs_dir'"
   журнал_агента "$LOG_DIR/install-demon-probe.log"
   for d in "${demons[@]}"; do
+    if grep -qxF -- "$d" <<<"$off"; then скажи "  $d: выключено своим ключом в harness.conf — не проверяется"; continue; fi
     light=""
     for pair in "${LIGHT_RUN[@]}"; do
       [[ "${pair%%=*}" = "$d" ]] && light="${pair#*=}"
@@ -1839,7 +1932,8 @@ EOF
   done
   скажи "  (метки heartbeat: ls -l $HEARTBEAT_DIR — успешные демоны обновили свои; полная сверка — после первых суток)"
   DONE_LIST+=("${#demons[@]} демонов прогнаны в env -i (после первого коммита каркаса)")
-  отметить шаг_13
+  # Отметка — только без отказов: иначе --resume пропустил бы шаг и ответил «упавших шагов нет».
+  if (( ${#FAILED_LIST[@]} == failed_before )); then отметить шаг_13; fi
 }
 
 шаг_9б() { # служба потока проверок: срез с потолком, пары service+timer, таймеры включены (спека hr.process-dispatcher §Г.1)

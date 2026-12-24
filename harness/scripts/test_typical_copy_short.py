@@ -85,6 +85,15 @@ print("[обновление] поставлено: 9.9.9", flush=True)
 """
 
 
+# Раскладчик сборки: зелёный, пока рядом нет файла «красный»; зовёт scripts/layout-door.py.
+LAYOUT_SELFTEST = """#!/bin/bash
+[ "$1" = --selftest ] || exit 9
+: python3 "$HERE/scripts/layout-door.py"
+[ -e "$(dirname "$0")/красный" ] || { echo "SELFTEST: зелёный"; exit 0; }
+echo "  ок    первый случай"; echo "  ПЛОХО а) чужой deploy.sh перекрыт: не пакетный"; exit 1
+"""
+
+
 def report(ok: bool, text: str, detail="") -> None:
     global paths, failures
     paths += 1
@@ -121,6 +130,7 @@ def release_tree(work: Path) -> Path:
         "сходимость:\n  - имя: корень установки\n    находки: [layout-three-red-gates]\n", encoding="utf-8")
     (config / "update-rollback.yaml").write_text("главные:\n  - имя: сторож команд\n", encoding="utf-8")
     (work / "карантин.yaml").write_text("карантин:\n  - гейт: признаки\n", encoding="utf-8")
+    tool(tree / "harness" / "razlozhit-harnes.sh", LAYOUT_SELFTEST)
     return tree
 
 
@@ -180,7 +190,8 @@ def lay_channel(stand) -> None:
 
 
 def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0, dirty: bool = False,
-              self_red: str = "", previous: str = "со списком", listed: str | None = None):
+              self_red: str = "", previous: str = "со списком", listed: str | None = None,
+              red_layout: bool = False):
     """previous — сборка прошлого выпуска «со списком» сходимости или «без списка»; listed — текст
     списка в новой сборке вместо обычного («» — ключа нет)."""
     stand = judge_stand(judge, work, label)
@@ -195,6 +206,10 @@ def run_judge(judge, work: Path, label: str, depth: str, slow: int = 0, dirty: b
     if previous == "без списка":
         older = release_tree(work / f"прежнее-{label}")
         replace_convergence(older, "")
+    # Свой LOG_DIR: зелёная прошлого прогона сняла бы самопроверку, а запись легла бы в живой журнал.
+    judge.config.log_dir = lambda: str(work / f"журналы-{label}")
+    if red_layout:
+        (tree / "harness" / "красный").touch()
     judge.installed_stand = lambda previous, build, servers, base: (stand, work, "прошлого выпуска")
     judge.new_updater = lambda tree: load(UPDATER, "typical_short_update")
     judge.toy_product_lines = lambda *args: []
@@ -266,6 +281,65 @@ def check_registry(work: Path) -> None:
                     encoding="utf-8")
     report(skipped_on_copy(converge, sick) == [converge[0]],
            "К18 БОЛЬНОЙ СЛУЧАЙ: имя списка внесено в проверки разработки — названо", skipped_on_copy(converge, sick))
+
+
+def layout_modules(tree: Path) -> None:
+    for rel, text in (("scripts/layout-door.py", "import layout_table\n"), ("scripts/other.py", "x = 1\n"),
+                      ("scripts/lib/layout_table.py", 'NAME = "layout-table.yaml"\n'),
+                      ("config/layout-table.yaml", "пути: []\n")):
+        (tree / "harness" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree / "harness" / rel).write_text(text, encoding="utf-8")
+
+
+def check_layout_inputs(judge, work: Path) -> None:
+    (work / "входы").mkdir()
+    tree = release_tree(work / "входы")
+    layout_modules(tree)
+    judge.config.log_dir = lambda: str(work / "журналы-входов")
+    judge.judge_update = lambda *args: 0
+    ran = []
+    judge.layout_selftest = lambda *args: ran.append(1) or ""
+
+    def judged() -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            judge.judge(tree, tree, work / "к", None, work / "б")
+        return out.getvalue()
+
+    root = tree / "harness"
+    inputs = judge.layout_inputs(root)
+    report(inputs == ["config/layout-table.yaml", "razlozhit-harnes.sh", "scripts/layout-door.py",
+                      "scripts/lib/layout_table.py"],
+           "К16 входы — разбором: раскладчик, что он зовёт, модули и таблица", inputs)
+    (tree / "VERSION").write_text("0.9.9\n", encoding="utf-8")
+    judged()
+    (root / "scripts" / "other.py").write_text("x = 2\n", encoding="utf-8")
+    said = judged()
+    report(len(ran) == 1 and "входы прежние, зелёная выпуска 0.9.9" in said,
+           "К16 правка мимо входов — самопроверка не гонится, назван выпуск зелёной", (ran, said))
+    for number, rel in enumerate(inputs, 2):
+        with (root / rel).open("a", encoding="utf-8") as handle:
+            handle.write("# правка\n")
+        judged()
+        report(len(ran) == number, f"К16 правка входа {rel} — самопроверка гонится", ran)
+    (root / "config" / "новый").mkdir()
+    judged()
+    report(len(ran) == 6, "К16 новый каталог пакета — самопроверка гонится", ran)
+    judge.layout_selftest = lambda *args: ran.append(1) or "код 1"
+    (root / "razlozhit-harnes.sh").write_text("красный\n", encoding="utf-8")
+    judged()
+    judged()
+    report(len(ran) == 8, "К16 красная не запоминается: следующий ход гонит снова", ran)
+
+
+def check_layout(judge, work: Path) -> None:
+    code, said, _, _ = run_judge(judge, work, "раскладчик-зелёный", "короткий")
+    report(code == 0 and "самопроверка раскладчика сборки зелёная" in said,
+           "К15 самопроверка раскладчика сборки прогнана и названа", (code, said))
+    code, said, _, _ = run_judge(judge, work, "раскладчик-красный", "короткий", red_layout=True)
+    report(code == 1 and "новая красная «самотест раскладчика»" in said and "ПЛОХО а) чужой deploy.sh" in said,
+           "К15 БОЛЬНОЙ СЛУЧАЙ 0.23.11: обновление зелёное, самопроверка раскладчика красная — 6г отказ "
+           "со строкой «ПЛОХО»", (code, said))
 
 
 def check_channel(judge, work: Path) -> None:
@@ -413,6 +487,8 @@ def main() -> int:
         for check in (lambda: check_depth(judge, work), lambda: check_narrow(judge, work),
                       lambda: check_judge_short(judge, work), lambda: check_channel(judge, work),
                       lambda: check_convergence(judge, work), lambda: check_registry(work),
+                      lambda: check_layout(judge, work),
+                      lambda: check_layout_inputs(load(JUDGE, "typical_copy_judge_inputs"), work),
                       lambda: check_hang(judge, work),
                       lambda: check_overrun(judge, work), lambda: check_refusal(work),
                       lambda: check_train(work)):

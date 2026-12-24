@@ -924,7 +924,9 @@ PROCESSING_FILE="$LOG_DIR/tg_processing"
 # ворота deploy_guard смотрят только $LOG_DIR/locks/ и не должны считать
 # вечно живой лок диспетчера «зависшей операцией».
 LOCK_FILE="$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR/tg-dispatcher.lock"
-mkdir -p "$INBOX" "$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR"
+# обработано/ — сразу: на новой копии первое же «перенести прочитанное» не находило каталога, и
+# сообщение владельца оставалось неразобранным.
+mkdir -p "$INBOX/обработано" "$LOG_DIR/locks/$SERVICE_LOCKS_SUBDIR"
 
 
 # ── лок: один потребитель getUpdates, второй — внятный отказ ────────────────

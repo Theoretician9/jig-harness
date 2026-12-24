@@ -20,6 +20,10 @@ from pathlib import Path
 
 import yaml
 
+# mechanisms.yaml — больше мегабайта: чистый Python разбирает его 5 с, libyaml — полсекунды,
+# а раскладка собирает документы на каждом прогоне.
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 РЕЕСТР = КОРЕНЬ / "harness" / "config" / "mechanisms.yaml"
 ДОКУМЕНТ = КОРЕНЬ / "docs" / "УСТРОЙСТВО-ХАРНЕСА.md"
@@ -224,7 +228,7 @@ def собрать(записи: list, задания: list) -> str:
 
 
 def main() -> int:
-    записи = yaml.safe_load(РЕЕСТР.read_text(encoding="utf-8"))["механизмы"]
+    записи = yaml.load(РЕЕСТР.read_text(encoding="utf-8"), Loader=LOADER)["механизмы"]
     задания = yaml.safe_load(ЗАДАНИЯ.read_text(encoding="utf-8"))["задания"]
     текст = собрать(записи, задания)
     if "--печать" in sys.argv:

@@ -9,6 +9,9 @@
 # Д-21: check-login-expiry до OAuth-входа выходит с кодом 2 («входа ещё нет»), а
 #   шаг 13 идёт ДО входа (пункт «а» ОСТАЛОСЬ РУКАМИ) — ожидание записано отказом,
 #   и установка выходит с кодом 1 всегда.
+# sample-11 22.12: шаг судил и задания, выключенные своим ключом (`если_задан`),
+#   и писал их падение в «УПАЛО»; а упавший шаг отмечался сделанным, и --resume
+#   отвечал «упавших шагов нет», ничего не прогнав.
 #
 # Условие проба создаёт сама. Шаг 13 — настоящая функция установщика (извлечена
 # разбором; пустое извлечение — провал), список демонов — из реестра пакета.
@@ -40,7 +43,7 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/harness-run-XXXXXX"); trap 'rm -rf "$t"' EXIT
 
 extract() { awk -v f="$1" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src"; }
 : > "$t/lib.sh"
-for f in шаг_13 демоны_из_спеки команда_скрипта; do
+for f in шаг_13 демоны_из_спеки выключенные_демоны команда_скрипта; do
   body=$(extract "$f")
   [ -n "$body" ] || { echo "FAIL: функция $f не найдена в установщике"; exit 1; }
   printf '%s\n' "$body" >> "$t/lib.sh"
@@ -77,7 +80,7 @@ case "\$id" in
     echo "[срок-входа] срок входа прочитать нечем: нет файла входа или в нём нет полей срока — проверить вручную"
     echo "[аккаунт] входить нечем: ни переменной, ни ключа подписки в файле входа"
     exit "\$(cat "$t/login.rc")" ;;
-  *) exit 0 ;;
+  *) [ "\$id" != "\$(cat "$t/broken")" ] || exit 1; exit 0 ;;
 esac
 RB
 chmod +x "$P/scripts/tg_send.sh" "$P/scripts/run-background.sh"
@@ -86,17 +89,20 @@ cat > "$t/run13.sh" <<'RUN'
 # $1 = lib, $2 = каталог стенда; печатает свод шага: строки FAILED/MANUAL/CHECKED
 . "$1"; T=$2
 заголовок() { :; }; скажи() { printf '%s\n' "$*"; }
-уже_сделан() { return 1; }; отметить() { :; }
+уже_сделан() { [ -f "$T/$1.done" ]; }; отметить() { : > "$T/$1.done"; }
 sudo() { [ "$1" = -u ] && shift 2; "$@"; }
 DRY=0; PROJECT_DIR="$T/proekt"; LOG_DIR="$T/instlog"; HEARTBEAT_DIR="$T/hb"
-AGENT_USER="harness-probe-nouser-$$"; SCRIPT_DIR="$SCRIPT_DIR_PKG"
+AGENT_USER="harness-probe-nouser-$$"; SCRIPT_DIR="$SCRIPT_DIR_PKG"; HARNESS_ROOT="$T/etc"
+стоп() { echo "СТОП: $2"; exit 1; }
 DONE_LIST=(); CHECKED_LIST=(); FAILED_LIST=(); MANUAL_LIST=()
 шаг_13 > "$T/step13.out" 2>&1
 for x in ${FAILED_LIST[@]+"${FAILED_LIST[@]}"}; do printf 'FAILED %s\n' "$x"; done
 for x in ${MANUAL_LIST[@]+"${MANUAL_LIST[@]}"}; do printf 'MANUAL %s\n' "$x"; done
 for x in ${CHECKED_LIST[@]+"${CHECKED_LIST[@]}"}; do printf 'CHECKED %s\n' "$x"; done
 RUN
-run13() {  # $1 = код check-login-expiry стенда
+run13() {  # $1 = код check-login-expiry стенда, $2 = демон, который падает, $3 = resume — отметку прошлого прогона не снимать
+  [ "${3:-}" = resume ] || rm -f "$t/шаг_13.done"
+  printf '%s\n' "${2:-}" > "$t/broken"
   printf '%s\n' "$1" > "$t/login.rc"
   : > "$t/tg.log"; : > "$t/alert.log"; : > "$t/ran.log"
   rm -rf "$t/log" "$t/hb" "$t/events"; mkdir -p "$t/log" "$t/hb" "$t/events"
@@ -143,6 +149,35 @@ svod=$(run13 1)
 failed_for check-login-expiry "$svod" \
   && ok "контроль: check-login-expiry с кодом 1 — отказ шага" \
   || bad "контроль: check-login-expiry с кодом 1 не записан в «УПАЛО» — шаг глотает настоящий отказ"
+
+# ── задания, выключенные ключом: не гоняются и не судятся ──
+gated=$(python3 - "$spec" <<'PY'
+import re, sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["задания"]
+print("\n".join(sorted({re.sub(r"\.(sh|py)$", "", j["команда"].split()[0].rsplit("/", 1)[-1]) for j in jobs if j.get("если_задан")})))
+PY
+)
+[ "$(grep -c . <<<"$gated")" -ge 5 ] && ok "условие: заданий со своим ключом $(grep -c . <<<"$gated")" || bad "условие: задания со своим ключом не разобраны"
+svod=$(run13 2)
+extra=$(grep -Fxf <(printf '%s\n' "$gated") "$t/ran.log" | tr '\n' ' ')
+[ -z "$extra" ] && ok "ключи пусты: выключенные задания не запускались" || bad "ключи пусты, а шаг гоняет: $extra"
+grep -q 'digest-picture.*выключено' "$t/step13.out" && ok "выключенное названо в выводе" || bad "о выключенном digest-picture шаг молчит"
+printf 'DIGEST_ENABLED="1"\nMASTER_GATES="0"\n' > "$t/etc/harness.conf"
+run13 2 >/dev/null
+grep -qx digest-picture "$t/ran.log" && ! grep -qx master-gates "$t/ran.log" \
+  && ok "ключ включён — задание гоняется; явный «0» при «равно» — нет" || bad "ключ не управляет прогоном: $(tr '\n' ' ' < "$t/ran.log")"
+: > "$t/etc/harness.conf"
+
+# ── упавший шаг не отмечается, и повтор гоняет его снова ──
+svod=$(run13 2 disk-cleanup)
+failed_for disk-cleanup "$svod" && ok "условие: disk-cleanup упал" || bad "условие: отказ disk-cleanup не записан"
+[ ! -e "$t/шаг_13.done" ] && ok "упавший шаг 13 отметки не получил" || bad "шаг 13 с упавшим демоном отмечен сделанным"
+svod=$(run13 2 disk-cleanup resume)
+failed_for disk-cleanup "$svod" && ok "--resume прогнал шаг снова и назвал отказ" || bad "--resume: «упавших шагов нет» при упавшем демоне"
+run13 2 "" resume >/dev/null
+[ -e "$t/шаг_13.done" ] && ok "починенный демон: шаг отмечен" || bad "зелёный шаг 13 не отмечен"
+run13 2 "" resume >/dev/null
+[ ! -s "$t/ran.log" ] && ok "отмеченный шаг на --resume пропущен" || bad "отмеченный шаг гоняется заново"
 
 echo "итого случаев $total, неудач $fail"
 [ "$fail" = 0 ]

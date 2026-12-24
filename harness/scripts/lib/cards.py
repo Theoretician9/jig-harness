@@ -126,6 +126,14 @@ class MapRefused(SystemExit):
     """Сверка под локом не сошлась. SystemExit, чтобы прежние писатели не изменились."""
 
 
+class MapInvalid(MapRefused):
+    """Готовую карту отверг валидатор; текст — его строка с причиной."""
+
+
+class MapChanged(MapRefused):
+    """Карту сменили между чтением и заменой: сменивший лока не брал."""
+
+
 def lock_path() -> Path:
     """Путь лока карты — из конфига, а не из аргумента вызывающего: забытый или
     чужой путь лока оставил бы запись без общего замка."""
@@ -205,13 +213,16 @@ def insert_cards(text: str, line_id: str, cards: list) -> str:
     return new_text
 
 
-def write_map(path, content) -> None:
+def write_map(path, content, expected: str | None = None) -> None:
     """Единственная дверь записи карты и её архива: временный файл рядом и замена.
 
     Читатели карты лок не берут, и запись на месте показывает им половину файла
     (ScannerError в live-map.log, 21.12.2026). Права и владелец остаются прежними,
     ссылка остаётся ссылкой. От гонки писателей дверь не спасает: лок карты берёт
-    вызывающий. Прямую запись мимо неё не пускает scripts/check-map-writers.py."""
+    вызывающий. Прямую запись мимо неё не пускает scripts/check-map-writers.py.
+
+    `expected` — текст, из которого собран `content`: смена правит карту инструментом Edit,
+    а он лока не берёт. Сверка стоит вплотную к замене; карта другая — MapChanged."""
     target = os.path.realpath(path)
     data = content.encode("utf-8") if isinstance(content, str) else content
     if not data.strip():        # упавший источник (`git show … |`), а не пустая карта
@@ -225,10 +236,48 @@ def write_map(path, content) -> None:
             if was and (was.st_uid, was.st_gid) != (mine.st_uid, mine.st_gid):
                 os.fchown(handle.fileno(), was.st_uid, was.st_gid)
             os.fchmod(handle.fileno(), was.st_mode & 0o7777 if was else 0o644)
+        if expected is not None and Path(target).read_bytes() != expected.encode("utf-8"):
+            raise MapChanged(f"ОТКАЗ: {path} сменилась после чтения")
         os.replace(temp, target)
     except BaseException:
         os.unlink(temp)
         raise
+
+
+UPDATE_ATTEMPTS = 5
+
+
+def update_map(path, build, gate=None) -> None:
+    """Правка карты без потери чужой: `build(свежий текст)` → валидатор `gate` → замена,
+    если карта за это время не сменилась; сменилась — всё заново от новой.
+
+    Лок карты держит вызывающий, но смена его не берёт, а валидатор идёт до полминуты."""
+    path = Path(path)
+    for _ in range(UPDATE_ATTEMPTS):
+        text = path.read_text(encoding="utf-8")
+        new_text = build(text)
+        if gate is not None:
+            validate_map(new_text, gate)
+        if new_text == text:
+            return
+        try:
+            write_map(path, new_text, expected=text)
+            return
+        except MapChanged:
+            continue
+    raise MapChanged(f"ОТКАЗ: карта менялась при каждой из {UPDATE_ATTEMPTS} попыток записи — не тронута")
+
+
+def validate_map(text: str, gate) -> None:
+    """Тот же валидатор, что у коммита (`pre-commit-gate.sh --devmap-only`): yaml берёт дубль
+    ключа молча последним, а коммиты на таком встают все."""
+    with tempfile.TemporaryDirectory(prefix="map-gate-") as tmp:
+        candidate = Path(tmp) / "dev-map.yaml"
+        candidate.write_text(text, encoding="utf-8")
+        done = subprocess.run(["bash", str(gate), "--devmap-only", str(candidate)], capture_output=True, text=True)
+    if done.returncode:
+        lines = (done.stdout + done.stderr).strip().splitlines() or [f"код {done.returncode}"]
+        raise MapInvalid(next((line for line in lines if "✗" in line), lines[-1]))
 
 
 def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=None,

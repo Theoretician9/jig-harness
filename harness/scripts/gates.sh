@@ -679,6 +679,7 @@ done
 проверка "приёмка одной карточки" python3 scripts/test_acceptance_one_task.py
 проверка "приёмка: перенос в архив" python3 scripts/test_acceptance_watch_transfer.py
 проверка "приёмка и лок карты" python3 scripts/test_acceptance_map_lock.py
+проверка "копия карты у агента" python3 scripts/test_agent_map_copy.py
 проверка "мутации до принятия" python3 scripts/test_mutations_before_accept.py
 проверка "писатели карты в библиотеке" python3 scripts/test_map_writers_library.py
 проверка "снятие из карты"  python3 scripts/test_archive_map.py

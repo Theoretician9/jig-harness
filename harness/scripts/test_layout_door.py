@@ -374,6 +374,14 @@ elif patch in ("exdev", "exdev-spoil", "order-spy", "edit-in-move", "link-before
             return out
         shutil.copyfile = spoiling_copyfile
     atexit.register(lambda: print(f"ПОДМЕНА {patch}: срабатываний {len(fired)}", file=sys.stderr))
+elif patch == "fsync-spy":
+    import atexit
+    real_fsync, synced = os.fsync, []
+    def counted_fsync(fd):
+        synced.append(fd)
+        real_fsync(fd)
+    os.fsync = counted_fsync
+    atexit.register(lambda: print(f"FSYNC {len(synced)}", file=sys.stderr))
 sys.exit(door_module.main(sys.argv[4:]))
 '''
 
@@ -3360,8 +3368,8 @@ LAYERED_TABLE = Path(__file__).resolve().parent.parent / "harness" / "config" / 
 
 
 def case_d64() -> None:
-    """Файл, чьё своё копии раскладчик переносит в слой установки (process-library.json), дверь
-    не удерживает: перенос уже взял правку копии, а удержание оставляло копию без новых записей
+    """Файл, чьё своё копии раскладчик сам переносит (process-library.json) или сливает
+    (.claude/settings.json), дверь не удерживает: перенос уже взял правку копии, а удержание оставляло копию без новых записей
     пакета (поезд 21.12, стенд 6г: «без записи: harness/demons/master-gates.sh»). Путь — из
     таблицы «слой_установки» (пустая таблица — провал). Контроль: правка рядом, вне таблицы,
     удержана по-прежнему. Ловит: путь таблицы удержан, таблица не читается, удержание снято со всех."""
@@ -3370,7 +3378,12 @@ def case_d64() -> None:
     PROBE.check("D64", "таблица «слой_установки» называет пути", bool(layered), str(LAYERED_TABLE))
     if not layered:
         return
-    carried, held = layered[0], "scripts/tool.py"
+    for carried in layered:
+        layered_path_is_laid(carried)
+
+
+def layered_path_is_laid(carried: str) -> None:
+    held = "scripts/tool.py"
     last, edit, package = '{"прежний": 1}\n', '{"прежний": 1, "своё копии": 1}\n', '{"новый": 1}\n'
     with Stand() as s:
         (s.pkg / carried).parent.mkdir(parents=True, exist_ok=True)
@@ -3390,6 +3403,27 @@ def case_d64() -> None:
                     blob_of(s.proj / held) == edited and "удержано 1" in summary_line_of(r), r.brief())
 
 
+def case_d65() -> None:
+    """Самотест не ждёт диска, боевая раскладка ждёт: один прогон с перекрытием под шпионом
+    os.fsync. Ловит: стенд платит ~2100 fsync за раскладку (самотест раскладчика убит по пределу);
+    обратная беда — долговечность снята и у боевой раскладки."""
+    def synced(**env) -> tuple[int, Result]:
+        with Stand() as s:
+            s.foreign("scripts/deploy.sh")
+            (s.proj / "scripts/tool.py").unlink()
+            r = s.run_patched("fsync-spy", **env)
+            found = re.search(r"^FSYNC (\d+)$", r.err, re.M)
+            laid = blob_of(s.proj / "scripts/deploy.sh") == blob_of(s.pkg / "scripts/deploy.sh")
+            return (int(found.group(1)) if found and r.rc == 0 and laid else -1), r
+    count, r = synced()
+    PROBE.check("D65", "самотест: раскладка легла, fsync 0", count == 0, f"fsync {count}; {r.brief()}")
+    for value in (None, "0"):
+        count, r = synced(HARNESS_SELFTEST=value)
+        # Записаны 2 файла: временный файл и строка журнала у каждого, копия перекрытого, опись.
+        PROBE.check("D65", f"боевая (HARNESS_SELFTEST={value}): fsync не меньше 6", count >= 6,
+                    f"fsync {count}; {r.brief()}")
+
+
 def summary_line_of(r: Result) -> str:
     return next((l for l in r.out.splitlines() if l.startswith("дверь укладки: перекрыто")), "")
 
@@ -3401,7 +3435,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

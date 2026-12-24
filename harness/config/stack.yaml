@@ -229,7 +229,8 @@
     установка: { дверь: нет, причина: "ставится в venv голоса, после согласия владельца" }
 
 # Пакеты установщика, судимые одной общей строкой «обычные обновления ОС».
-в_общей_строке_ОС: [python3, python3-pip, python3-venv, shellcheck, ripgrep, unzip, logrotate, iproute2, tzdata, docker-compose-v2]
+в_общей_строке_ОС: [python3, python3-pip, python3-venv, shellcheck, ripgrep, unzip, logrotate, iproute2, tzdata, docker-compose-v2,
+                      imagemagick]
 
 # Строки установщика, у которых нет части, и почему.
 не_судим:

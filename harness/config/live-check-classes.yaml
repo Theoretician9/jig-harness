@@ -531,6 +531,8 @@
     почему: "отвечает, что читать сейчас — порядок областей ревизии"
   "scripts/revision-findings.py":
     класс: C2
+  "scripts/apply-check-fields.py":
+    класс: C2
   "scripts/secret-intake.py":
     класс: B2
   "scripts/spec_approval.py":
@@ -665,6 +667,8 @@
   "scripts/test_revision_config.py":
     класс: D
   "scripts/test_revision_findings.py":
+    класс: D
+  "scripts/test_agent_map_copy.py":
     класс: D
   "scripts/test_selftest_cases.sh":
     класс: D

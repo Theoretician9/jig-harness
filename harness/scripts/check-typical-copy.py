@@ -68,6 +68,10 @@ update.py звал бы НАШИ службы), канал владельца н
 самотест, путь из причины) — один класс, без общих — разные, их чинят исполнители параллельно; красные
 без узнанных файлов — один класс «файлы не узнаны». Повтор стенда ждёт закрытия всех: замок 6г
 сперва гонит красные прошлого отказа (`--повтор-красных`).
+Самопроверка раскладчика новой сборки (`razlozhit-harnes.sh --selftest`) идёт рядом со стендом: её
+зелёной требует установщик на шаге 7-а, иначе чистая установка встаёт (0.23.4–0.23.11, 22.12.2026).
+Ворота её по правке двери укладки не выбирают: зов — `bash -c` без файла проверки. Входы самопроверки
+(раскладчик, что он зовёт, их модули — разбором) те же, что у прошлой зелёной, — не гонится.
 Вторая типовая копия — с продуктом-игрушкой (эталонный выкат §6.1): Dockerfile на alpine:3.20,
 файл проверок с одним набором `image: артефакт`, ручка здоровья командой. Её deploy.sh идёт на
 новом выпуске: `--план` — выход 0 и названная цепочка; `--проверка` — если docker и образ базы
@@ -78,6 +82,7 @@ harness/config/gates-quarantine.yaml. Коды: 0 — новых красных 
 1 — есть или update.py не поставил (названы), 2 — стенд не собрался.
 """
 import argparse
+import concurrent.futures
 import contextlib
 import datetime
 import hashlib
@@ -1164,8 +1169,117 @@ def update_verdict(done: subprocess.CompletedProcess) -> tuple:
     return installed, reason, lines[-RELAYED_LINES:]
 
 
+LAYOUT_RED = "самотест раскладчика"  # имя проверки ворот: по нему повтор красных гонит её на новой сборке
+LAYOUT_GREEN = "SELFTEST: зелёный"  # это же слово ждёт USTANOVIT.sh, шаг 7-а
+LAYOUT_BAD = ("ПЛОХО", "SELFTEST:")
+
+
+LAYOUT_GREENS = "layout-selftest-green.map"  # отпечаток входов → выпуск и время зелёной самопроверки
+LAYOUT_CALL = re.compile(r"\$\{?(?:HERE|PROJECT_DIR|T/proj)\}?\"?/((?:harness/)?[\w./-]+\.\w+)")
+MODULE_IMPORT = re.compile(r"^\s*(?:from|import) (\w+)", re.M)
+DATA_NAME = re.compile(r"[\"']([\w-]+\.(?:yaml|json))[\"']")
+
+
+def layout_inputs(root: Path) -> list:
+    """Файлы пакета (от harness/), от которых зависит самопроверка: раскладчик, файлы, что он и его
+    shell-модули называют путём, модули Python, что те импортируют, и таблицы модулей раскладки.
+    Реестры, которые читает update.py, не входы: они меняются каждым выпуском, а укладку не решают."""
+    queue, found = ["razlozhit-harnes.sh"], set()
+    while queue:
+        rel = queue.pop()
+        if rel in found or not (root / rel).is_file():
+            continue
+        found.add(rel)
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        if rel.endswith(".sh"):
+            queue += [name.removeprefix("harness/") for name in LAYOUT_CALL.findall(text)]
+        if rel.endswith(".py"):
+            queue += [f"{folder}/{name}.py" for name in MODULE_IMPORT.findall(text)
+                      for folder in ("scripts/lib", Path(rel).parent.as_posix())]
+        if Path(rel).name.startswith("layout"):
+            queue += [f"config/{name}" for name in DATA_NAME.findall(text)]
+    return sorted(found)
+
+
+def layout_digest(new: Path) -> str:
+    """Отпечаток входов и состава каталогов: файлы раскладчик берёт масками, а новый каталог — нет."""
+    root = new / "harness"
+    total = hashlib.sha256()
+    for rel in layout_inputs(root):
+        total.update(f"{rel}\0{hashlib.sha256((root / rel).read_bytes()).hexdigest()}\n".encode())
+    folders = sorted(path.relative_to(root).as_posix() for path in root.rglob("*")
+                     if path.is_dir() and not path.is_symlink() and path.name != "__pycache__")
+    total.update("\n".join(folders).encode())
+    return total.hexdigest()
+
+
+def layout_greens() -> tuple:
+    """(файл зелёных, его содержимое); не прочитан — пусто: без сведений самопроверка гонится.
+    Расширение не .json: *.json этого каталога — вердикты стенда, их берут повтор красных и классы."""
+    path = Path(config.log_dir()) / VERDICTS_DIR / LAYOUT_GREENS
+    try:
+        known = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    return path, known if isinstance(known, dict) else {}
+
+
+def remember_layout_green(digest: str, new: Path) -> None:
+    path, known = layout_greens()
+    version = new / "VERSION"
+    known[digest] = {"выпуск": version.read_text(encoding="utf-8").strip() if version.is_file() else "без номера",
+                     "время": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}")
+    temp.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def layout_selftest(new: Path, base: Path) -> str:
+    """Самопроверка раскладчика сборки, как её зовёт установщик, → причина красной; пусто — зелёная.
+    Судится копия: самопроверка не смеет оставить следов в сборке, которую опубликуют."""
+    tree, home = base / "сборка-раскладчика", base / "дом-раскладчика"
+    shutil.copytree(new, tree, symlinks=True)
+    home.mkdir()
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    done = run(["bash", str(tree / "harness" / "razlozhit-harnes.sh"), "--selftest"], env)
+    said = (done.stdout + done.stderr).splitlines()
+    if done.returncode == 0 and any(LAYOUT_GREEN in line for line in said):
+        return ""
+    bad = [line.strip() for line in said if line.strip().startswith(LAYOUT_BAD)]
+    return f"код {done.returncode}, строк «ПЛОХО» {sum('ПЛОХО' in line for line in bad)}: " \
+           + " | ".join((bad or said)[:5])
+
+
 def judge(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
           base_mode: str = "нет", depth: str = "полный") -> int:
+    """Стенд обновления и рядом — самопроверка раскладчика: красная любого — отказ."""
+    digest = layout_digest(new)
+    green = layout_greens()[1].get(digest)
+    if green:
+        print(f"типовая копия: самопроверка раскладчика: входы прежние, зелёная выпуска {green['выпуск']} "
+              f"от {green['время']} — не гонится")
+        return judge_update(previous, new, quarantine, servers, base, base_mode, depth)
+    with concurrent.futures.ThreadPoolExecutor(1) as beside:
+        layout = beside.submit(layout_selftest, new, base)
+        code = judge_update(previous, new, quarantine, servers, base, base_mode, depth)
+        try:
+            with step("самопроверка раскладчика (остаток после стенда)"):
+                reason = layout.result()
+        except (OSError, subprocess.SubprocessError, shutil.Error) as trouble:
+            print(f"типовая копия: самопроверка раскладчика не дошла до итога — {trouble}")
+            return code or 2
+    if reason:
+        print(f"типовая копия: новая красная «{LAYOUT_RED}»: {reason}")
+        return 1
+    remember_layout_green(digest, new)
+    print("типовая копия: самопроверка раскладчика сборки зелёная")
+    return code
+
+
+def judge_update(previous: Path, new: Path, quarantine: Path, servers: Path | None, base: Path,
+                 base_mode: str, depth: str) -> int:
     try:
         checks, data_checks = checks_of(new, quarantine, depth)
         converge = convergence_checks(new)

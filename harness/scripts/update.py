@@ -235,9 +235,9 @@ def _release_key_gap() -> str | None:
 
 RELEASE_TRANSITION_STAMP = "release-key-transition-start"
 RELEASE_TRANSITION_DAYS = 14
-# По 31.01.2027 включительно (UTC) отсутствие ключа не отказ, какой бы старой ни была метка:
+# По 31.03.2027 включительно (UTC) отсутствие ключа не отказ, какой бы старой ни была метка:
 # закрепить ключ копиям пока нечем, его доставка ещё не выпущена.
-RELEASE_TRANSITION_FLOOR = datetime(2027, 2, 1, tzinfo=timezone.utc).timestamp()
+RELEASE_TRANSITION_FLOOR = datetime(2027, 4, 1, tzinfo=timezone.utc).timestamp()
 KEY_TERM_OVER = "выпуск не принят: ключ проверки не закреплён в паспорте, переходный срок истёк"
 
 
@@ -2518,7 +2518,8 @@ def пересобрать_производные(реестр=None, запус�
     if реестр is None:
         with open(КОРЕНЬ / "harness" / "config" / "mechanisms.yaml",
                   encoding="utf-8") as файл:
-            реестр = yaml.safe_load(файл)
+            # libyaml: реестр больше мегабайта, чистый Python разбирает его 5 с
+            реестр = yaml.load(файл, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     запустить = запустить or _запустить_сборщик
     упавшие = []
     for сборщик in сборщики_производных(реестр):

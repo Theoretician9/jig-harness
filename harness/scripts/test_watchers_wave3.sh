@@ -435,6 +435,9 @@ SH
 stubs_check-builder() {
     local p="$1/tree"
     printf 'model_dlya() { echo sonnet; }\n' > "$p/scripts/lib/models.sh"
+    # Поля переносит и карту пишет настоящий код: подставной судил бы сам себя.
+    cp "$HERE/apply-check-fields.py" "$p/scripts/"
+    cp "$HERE"/lib/*.py "$p/scripts/lib/"
     cat > "$p/scripts/acceptance.py" <<'PY'
 import os, sys
 if "--формы" in sys.argv:
@@ -447,16 +450,6 @@ sys.exit(0)
 PY
     cat > "$p/scripts/claude-demon.sh" <<'SH'
 #!/usr/bin/env bash
-# Агент строителя стенда: удаляет образец из карты, если велено.
-if [ "${STAND_AGENT:-ok}" = delete ]; then
-    python3 - "$STAND_DIR/tree/dev-map.yaml" <<'PY'
-import re, sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-t = re.sub(r"\n      - id: hr\.sample-one\n(?:        .*\n)+", "\n", t)
-open(p, "w", encoding="utf-8").write(t)
-PY
-fi
 echo "проверок построено: 1"
 exit "${STAND_AGENT_RC:-0}"
 SH
@@ -604,7 +597,7 @@ scenario_acceptance-watch() {
 scenario_check-builder() {
     local s="$1" st
     for st in "c1-map-bad STAND_GATE_RC=1" "c2-map-bad-again STAND_GATE_RC=1" \
-              "c3-tasks-deleted STAND_AGENT=delete" "c4-green STAND_GATE_RC=0" \
+              "c4-green STAND_GATE_RC=0" \
               "c5-nothing-to-build STAND_DOLG=0"; do
         # shellcheck disable=SC2086
         run_step "$s" $st --
@@ -785,7 +778,7 @@ case_check "контроль: донос после лока завёл карт
 declare -A RED_STEP=([acceptance-watch]=a1-crash [check-builder]=c1-map-bad
     [extensions-watch]=x1-fail [memory-revision]=r1-findings [product-health]=p1-bad
     [sentinel]=b1-boot-red [session-warden]=w1-no-session-start-fails)
-declare -A BASE_RC=([acceptance-watch]="3 3 1 0" [check-builder]="1 1 1 0 0"
+declare -A BASE_RC=([acceptance-watch]="3 3 1 0" [check-builder]="1 1 0 0"
     [extensions-watch]="1 1 0 0" [memory-revision]="0 0 0 0 0" [product-health]="0 0 0 0 0"
     [sentinel]="0 0 0 0" [session-warden]="1 1 0 1")
 # sentinel: красная проверка считается в подоболочке, и её RC до выхода не
@@ -848,7 +841,6 @@ if want check-builder; then
 echo "── check-builder: ключи ──"
 expect_raised check-builder c1-map-bad "check-builder:map-damaged"
 expect_raised check-builder c2-map-bad-again "check-builder:map-damaged"
-expect_raised check-builder c3-tasks-deleted "check-builder:map-damaged"
 expect_raised check-builder c4-green ""
 expect_resolved check-builder c4-green "check-builder:map-damaged"
 expect_card check-builder check-builder:map-damaged
