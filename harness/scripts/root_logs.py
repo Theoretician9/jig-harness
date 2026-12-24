@@ -75,7 +75,7 @@ def report(seen: Seen, name: str) -> None:
     if seen.alarm:
         _alert(["--key", seen.alarm, "--watcher", "root-logs",
                 "--title", f"Журнал {name} не прочитан root-дверью ({seen.alarm.split(':')[1]})",
-                "--text", f"{seen.reason}. Агент видит меньше: журналы root:adm закрыты без двери {DOOR}."])
+                "--text", f"{seen.reason}. Агент видит меньше: журналы root:adm закрыты без двери {door()}."])
     for key in KEYS:
         if key != seen.alarm:
             _alert(["--resolve", key])

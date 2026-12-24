@@ -513,7 +513,9 @@ def gather(now: float, data: dict, want_ready: bool = True) -> dict:
     snap["started"] = sorted(set(started) - merged_idle_cards(cards, launched))
     ready, snap["broken"], snap["deps"] = run_work_queue()
     bound = busy_batches(cards, launched | claimed | {i for i, st in status.items() if st == "wip"})
-    take = [i for i in ready if i not in umbrellas
+    # Код харнеса у копии чинит строитель харнеса (alert-task.py for_builder): смене копии брать нечего.
+    foreign = {card.get("id") for _, card in cards if card.get("исполнитель") == "строитель"}
+    take = [i for i in ready if i not in umbrellas and i not in foreign
             and i not in work and i not in idle_waiting and i not in queued | claimed | later | bound]
     snap["spec_limit"] = partial and snap["waiting_count"] >= data["спек_ждут_владельца_максимум"]
     if snap["spec_limit"]:

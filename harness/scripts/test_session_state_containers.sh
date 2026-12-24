@@ -48,5 +48,33 @@ judge "exited(1) — сбой, назван по имени" yes "html-job-1(exi
 printf 'html-app-migrate-1 Exited (0) 2 hours ago\n' > "$STAND/exited"
 printf 'html-web-1(restarting)\n' > "$STAND/restarting"
 judge "restarting — сбой" yes "html-web-1(restarting)"
+
+# Метки демонов: снятый демон (нет ни в реестре, ни в HEARTBEAT_PERIODS) — «осиротела», а не
+# вечно стареющая метка, похожая на мёртвого демона (находка sample-11 21.11).
+mkdir -p "$STAND/beats" "$STAND/proj/harness/config"
+printf 'метки:\n  # пояснение\n  backup: 1440\n\nдругое:\n  gone-daemon: 5\n' > "$STAND/proj/harness/config/system-jobs.yaml"
+printf 'PROJECT_DIR="%s"\nHEARTBEAT_DIR="%s"\nLOG_DIR="%s"\n' "$STAND/proj" "$STAND/beats" "$STAND" > "$STAND/install.conf"
+printf 'HEARTBEAT_PERIODS="own-job:5"\n' > "$STAND/harness.conf"
+touch "$STAND/beats/backup" "$STAND/beats/own-job" "$STAND/beats/gone-daemon"
+marks() {
+    (cd "$STAND/proj" && STAND_DIR="$STAND" PATH="$STAND/bin:/usr/bin:/bin" PROJECT_DIR="$STAND/proj" \
+        CLAUDE_PROJECT_DIR="$STAND/proj" HOME="$STAND" SHIFT_SELF_MARK="$STAND"/shift.mark LOG_DIR="$STAND" \
+        HEARTBEAT_DIR="$STAND/beats" HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
+        bash "$HOOK" 2>/dev/null </dev/null) | grep '^метка ' | sed 's/ [0-9]* мин назад//'
+}
+judge_marks() {  # $1 = имя случая; $2 = ждали
+    local got; got=$(marks)
+    if [ "$got" = "$2" ]; then echo "ок  · $1"; passed=$((passed + 1))
+    else echo "ПЛОХО · $1: вышло «$got»"; failed=$((failed + 1)); fi
+}
+judge_marks "метка снятого демона — осиротела, своя и реестровая — с возрастом" \
+"метка backup: обновлена
+метка gone-daemon: осиротела — такого демона нет в реестре, это не поломка
+метка own-job: обновлена"
+rm "$STAND/proj/harness/config/system-jobs.yaml"
+judge_marks "реестра нет — судить нечем, все с возрастом" \
+"метка backup: обновлена
+метка gone-daemon: обновлена
+метка own-job: обновлена"
 echo "итого путей $((passed + failed)), неудач $failed"
 [ "$failed" = 0 ] && [ "$passed" -gt 0 ]

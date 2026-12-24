@@ -206,6 +206,7 @@ if "без_строки" in step:
     print(step.get("вывод") or "ОТКАЗ")
     sys.exit(int(step["без_строки"]))
 time.sleep(float(step.pop("сон", 0)))
+print(step.pop("печать", ""))
 state = step["состояние"]
 green = state in ("выпущен", "ворота зелёные", "нечего везти")
 step.setdefault("ворота", "зелёные" if green else state)
@@ -1575,7 +1576,9 @@ def case_red_check_card_key(root: Path) -> None:
     red = {"состояние": "красный выбор", "красные": ", ".join(names)}
     s.plan({"head": red, s.p2: red})
     s.go()
-    calls = sorted(settled_lines(log, len(names)), key=lambda c: names.index(next(n for n in names if n in " ".join(c))))
+    # Гашение прочих красных («--settle») судит case_release_resolves_train_alerts: его строка — третья.
+    raised = [c for c in settled_lines(log, len(names) + 1) if "--settle" not in c]
+    calls = sorted(raised, key=lambda c: names.index(next(n for n in names if n in " ".join(c))))
     keys = [c[c.index("--key") + 1] if "--key" in c else "" for c in calls]
     titles = [c[c.index("--title") + 1] if "--title" in c else "" for c in calls]
     texts = [c[c.index("--text") + 1] if "--text" in c else "" for c in calls]
@@ -1619,28 +1622,78 @@ OPEN_ALERT = """#!/usr/bin/env python3
 import json, sys
 with open({log!r}, "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
-if sys.argv[1:] == ["--open"]:
-    print("release-train:red-306eea4f2f02\\thr.x\\tповторов 0\\tс 2026-12-04")
-    print("release-train:refused\\thr.y\\tповторов 9\\tс 2026-12-03")
-    print("nightly-gates:red\\thr.z\\tповторов 1\\tс 2026-12-03")
 """
 
 
 def case_release_resolves_train_alerts(root: Path) -> None:
     # 06.12: v0.18.1 вышел без красных, а карточка «переключатели» (red-306eea4f2f02) с 04.12
     # оставалась красной — поезд ключи заводил, но не гасил ни одного. Выпуск свежего среза
-    # опровергает все тревоги поезда; чужие ключи не его. Поломка, которую ловит: снятие
-    # не зовётся, зовётся на чужой ключ или при красном срезе.
-    for tag, plan, want in (("выпуск", RELEASED, ["release-train:red-306eea4f2f02", "release-train:refused"]),
-                            ("красный", {"состояние": "красный выбор", "красные": "переключатели"}, [])):
+    # опровергает все тревоги поезда; чужие ключи не его. 22.12: проверку починили, следующий срез
+    # назвал красной другую, а тревога первой ждала выпуска — красный срез гасит не названные им.
+    # Поломка, которую ловит: снятие не зовётся, зовётся на чужую приставку, красный срез гасит
+    # своё красное или прочие тревоги поезда; красное ядро без списка гасит все красные.
+    for tag, plan, want in (
+            ("выпуск", RELEASED, [["--settle", "release-train:", "--red"]]),
+            # Карантин пускает выпуск, но проверку не чинит: её тревога не гаснет.
+            ("выпуск-карантин", {**RELEASED, "в_карантине_имена": "старая красная, ещё одна"},
+             [["--settle", "release-train:", "--red", *sorted(map(red_key, ("старая красная", "ещё одна")))]]),
+            ("красный-карантин", {"состояние": "красный выбор", "красные": "переключатели",
+                                  "в_карантине_имена": "старая красная"},
+             [["--settle", "release-train:red-", "--red",
+               *sorted(map(red_key, ("переключатели", "старая красная")))]]),
+            # Тревога, поднятая этим же ходом, им же не гасится.
+            ("выпуск-превышение", {**RELEASED, "печать": "замок 6г · типовая копия: превышение срока: 900 с"},
+             [["--settle", "release-train:", "--red", "release-train:typical-overrun"]]),
+            ("красный", {"состояние": "красный выбор", "красные": "переключатели"},
+             [["--settle", "release-train:red-", "--red", red_key("переключатели")]]),
+            ("ядро", {"состояние": "красное ядро", "ядро": "проба"}, [])):
         s = Stand(root, f"снятие-{tag}")
         log = s.yard / "open-alert.log"
         (s.proj / "scripts" / "alert-task.py").write_text(OPEN_ALERT.format(log=str(log)), encoding="utf-8")
         s.plan({"head": plan, s.p2: plan})
         s.go()
-        calls = settled_lines(log, 1)
-        check(f"снятие-{tag}: --resolve ровно на ключи поезда из --open", want,
-              [c[1] for c in calls if c[:1] == ["--resolve"]])
+        # Ход с тревогой (красный срез, превышение) зовёт писателя дважды: тревога и гашение.
+        raised = tag not in ("выпуск", "выпуск-карантин")
+        calls = [c for c in settled_lines(log, len(want) + raised) if c[:1] == ["--settle"]]
+        check(f"снятие-{tag}: гашение писателем — приставка и названные красными", want, calls)
+
+
+def case_release_keeps_quarantined_alert(root: Path) -> None:
+    # 23.12: «пайплайн-история» под карантином, выбор v0.23.19 её не взял, и поезд погасил её тревогу
+    # через 20 с после выпуска. Писатель тревог — настоящий. Поломка, которую ловит: выпуск или
+    # красный срез гасит карантинную, которой нет среди прогнанных; карантин назван проверкой, а
+    # тревога — её шардом; нечитаемый карантин читается как «карантинных нет».
+    sys.path.insert(0, str(HERE))
+    import test_alert_task as alert_writer
+    writer = alert_writer.Stand(root / "карантин-писатель", per_watcher="9", lock_wait="30")
+
+    def ride(tag: str, plan: dict, entries: str | None, calls: int) -> set[str]:
+        s = Stand(root, f"карантин-{tag}")
+        log = s.yard / "alert-door.log"
+        writer.write_door(s.proj / "scripts" / "alert-task.py", log)
+        if entries is not None:
+            (s.proj / "harness" / "config" / "gates-quarantine.yaml").write_text(entries, encoding="utf-8")
+        s.plan({"head": plan, s.p2: plan})
+        s.go()
+        settled_lines(log, calls, cap=90)
+        writer.run("--drain")
+        return set(writer.open_keys())
+
+    def red(*names: str) -> dict:
+        return {"состояние": "красный выбор", "красные": ", ".join(names)}
+
+    held = "карантин:\n" + "".join(f'  - гейт: "{gate}"\n    срок: "2099-01-01"\n' for gate in ("старая", "шардовая"))
+    kept = {red_key("старая"), red_key("шардовая")}
+    check("карантин стенд: три красные — три тревоги", kept | {red_key("починенная")},
+          ride("красный", red("старая", "починенная", "шардовая 2/3"), None, 4))
+    check("карантин: выпуск без карантинных в выборе — их тревоги открыты, починенная погашена", kept,
+          ride("выпуск", RELEASED, held, 1))
+    check("карантин: красный срез с другой красной карантинных не гасит", kept | {red_key("третья")},
+          ride("другая", red("третья"), held, 2))
+    check("карантин: файл оборван — не гаснет ничего", kept | {red_key("третья")},
+          ride("обрыв", RELEASED, "карантин: [\n", 0))
+    check("карантин: файл пуст — не гаснет ничего", kept | {red_key("третья")}, ride("пусто", RELEASED, "", 0))
+    check("карантин: записей нет — выпуск гасит всё", set(), ride("снят", RELEASED, "карантин: []\n", 1))
 
 
 # ── раунд 1 правок по ревью и безопасности (20.11) ───────────────────────────────────────
@@ -3624,6 +3677,7 @@ CASES = (case_stand_alive,
          case_consent_withdrawn, case_consent_broken, case_stop_holds_slice, case_stop_before_notice,
          case_fill_waits_queue, case_fill_refusal_not_arrival, case_fill_empty_queue_goes, case_fill_nothing_to_carry, case_fill_wait_from_data,
          case_off_schedule, case_off_schedule_refusal_not_crash, case_red_check_card_key, case_red_card_not_awaited, case_release_resolves_train_alerts,
+         case_release_keeps_quarantined_alert,
          case_judge_text_is_grant, case_grant_word, case_button_consent,
          case_publish_refusal_tells, case_refusal_line_is_reason, case_no_consent_said_once, case_red_core_then_red_choice,
          case_on_refused_in_battle, case_alert_refused_single_call,

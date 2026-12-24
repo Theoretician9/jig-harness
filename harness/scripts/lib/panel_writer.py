@@ -90,6 +90,14 @@ def надо_поднять_права(цели: list[Path]) -> bool:
     return any(not os.access(ц if ц.exists() else ц.parent, os.W_OK) for ц in настоящие)
 
 
+def _с_правом(команда: list[str]) -> list[str]:
+    """Команда под sudo от агента: скрипты проекта правит агент, под root они были бы его кодом.
+    Новое правило ставит root-акт, а код приезжает раньше: пока его нет, работает прежнее."""
+    агент = ["sudo", "-n", "-u", конф.конфиг().get("AGENT_USER") or "agent"]
+    есть = subprocess.run([*агент[:2], "-l", *агент[2:], *команда], capture_output=True, timeout=30)
+    return [*(агент if есть.returncode == 0 else ["sudo", "-n"]), *команда]
+
+
 def поднять_права(скрипт: Path, доводы: list[str], вход: str | None = None) -> int:
     """Переисполниться под sudo по своей строке sudoers; отдаёт код.
 
@@ -99,7 +107,7 @@ def поднять_права(скрипт: Path, доводы: list[str], вх�
     (улика 11.09.2026).
     """
     готово = subprocess.run(
-        ["sudo", "-n", "/usr/bin/python3", str(скрипт), *доводы, "--под-sudo"],
+        _с_правом(["/usr/bin/python3", str(скрипт), *доводы, "--под-sudo"]),
         input=вход, capture_output=True, text=True, timeout=60)
     sys.stdout.write(готово.stdout)
     sys.stderr.write(готово.stderr)
@@ -274,6 +282,27 @@ def _selftest() -> int:
               надо_поднять_права([закрытый / "нет-файла"]))
         os.environ.pop("PANEL_NO_SUDO", None)
         os.chmod(закрытый, 0o700)
+
+        # Скрипт под sudo правит агент: от root он исполнялся бы кодом агента. Стенд sudo
+        # пускает только форму из файла rule — новую (от агента) или прежнюю (от root).
+        агент = конф.конфиг().get("AGENT_USER") or "agent"
+        (дом / "bin").mkdir()
+        (дом / "bin/sudo").write_text(
+            '#!/bin/bash\nhome=$(cd "$(dirname "$0")/.." && pwd); shift\n'
+            '[ "$1" = -l ] && { shift; probe=1; }\nas=root; [ "$1" = -u ] && { as=$2; shift 2; }\n'
+            '[ "$as" = "$(cat "$home/rule")" ] || exit 1\n[ -n "${probe:-}" ] && exit 0\n'
+            'echo "$as $*" > "$home/ran"\n', encoding="utf-8")
+        os.chmod(дом / "bin/sudo", 0o755)
+        прежний_путь = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{дом / 'bin'}{os.pathsep}{прежний_путь}"
+        for правило, что in ((агент, "правило от агента — писатель идёт от агента"),
+                             ("root", "стоит прежнее правило — писатель работает по нему")):
+            (дом / "rule").write_text(правило, encoding="utf-8")
+            (дом / "ran").unlink(missing_ok=True)
+            поднять_права(Path("/x/write-key.py"), ["K", "1"])
+            было = (дом / "ran").read_text(encoding="utf-8") if (дом / "ran").exists() else "не запущен"
+            проба(что, f"{правило} /usr/bin/python3 /x/write-key.py K 1 --под-sudo\n", было)
+        os.environ["PATH"] = прежний_путь
 
     print(f"SELFTEST: {'зелёный' if случаи.ok else 'КРАСНЫЙ'} ({случаи.paths} путей; "
           "среди них больной случай «запись не удалась — прежнее цело»)")

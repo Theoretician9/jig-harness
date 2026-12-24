@@ -23,6 +23,8 @@
 #                             каждый их вызов — новая сессия, применится со следующего)
 #   model.sh --selftest      самотест на временном конфиге, без ротации
 #
+# Код 3 — в окне открыт чужой вопрос: ничего не сменено и не записано, повторить позже.
+#
 set -euo pipefail
 
 # shellcheck disable=SC1091
@@ -108,6 +110,19 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
         echo "модель уже $name — ротацию не заказываю."
         return 0
     fi
+    # Окно — раньше записи: отказ из-за открытого вопроса не должен оставить в конфиге новую
+    # модель, иначе повтор ответил бы «модель уже такая» и в окно не пошёл.
+    local session="${TMUX_SESSION:-agent}" pane rc=0
+    pane=$(tmux display-message -p -t "$session" '#{pane_current_command}' 2>/dev/null) || pane=""
+    case "$pane" in
+        claude|node)
+            echo "подаю «/model $name» в панель — сессия не перезапускается."
+            send_model "$name" "$session" || rc=$? ;;
+    esac
+    if [ "$rc" = 3 ]; then
+        echo "модель НЕ переключена: $PANE_REFUSAL. Повторить, когда на вопрос ответят."
+        return 3
+    fi
     local new_cmd; new_cmd=$(новая_команда "$old_cmd" "$name")
     записать_команду "$HARNESS_CONF" "$new_cmd"
     # Проверяем ФАКТ записи, а не то, что sed не ругнулся: конфиг мог быть
@@ -132,23 +147,11 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
     # Запись в harness.conf выше при этом обязательна: по ней поднимется
     # ПОЛНЫЙ перезапуск, когда он всё-таки случится (правка хуков, обновление
     # CLI, суточная чистка памяти).
-    local session="${TMUX_SESSION:-agent}"
-    if ! tmux has-session -t "$session" 2>/dev/null; then
-        echo "модель записана в конфиг, но tmux-сессии «$session» нет — применится при следующем запуске агента."
-        return 0
-    fi
-    case "$(tmux display-message -p -t "$session" '#{pane_current_command}' 2>/dev/null)" in
-        claude|node) ;;
-        *) echo "модель записана, но в панели «$session» не агент — команду не шлю, применится при запуске."; return 0 ;;
+    [ "$rc" = 0 ] || { echo "команда в панель не ушла: ${PANE_REFUSAL:-причина не названа}"; return 1; }
+    case "$pane" in
+        claude|node) echo "команда подана; модель сменится со следующего ответа агента." ;;
+        *) echo "в панели «$session» нет агента — модель применится при следующем запуске." ;;
     esac
-    echo "подаю «/model $name» в панель — сессия не перезапускается."
-    TMUX_SESSION="$session"
-    pane_command text "/model $name" || { echo "команда в панель не ушла: ${PANE_REFUSAL:-причина не названа}"; return 1; }
-    # «/model» переспрашивает: «Switch model?» с подсвеченным пунктом «Yes».
-    # Замер 11.09.2026 — без ответа диалог висит и модель не меняется.
-    sleep 3
-    pane_command keys Enter || { echo "подтверждение в панель не ушло: ${PANE_REFUSAL:-причина не названа}"; return 1; }
-    echo "команда подана; модель сменится со следующего ответа агента."
 }
 
 записать_ключ() {  # конфиг, ключ, значение — заменить строку или дописать ключ
@@ -243,17 +246,39 @@ selftest() {
     echo "SELFTEST: КРАСНЫЙ"; return 1
 }
 
+# Экран на stdin; 0 — открыт вопрос «Switch model?». Судится весь блок под последней линейкой:
+# заголовок, оба пункта, подсказка. Под цитатой вопроса стоит линейка строки ввода.
+screen_asks_model() {
+    LC_ALL=C awk '
+        /^ *(▔▔▔|───)(▔|─)* *$/ { n = 0; next }
+        NF { line[++n] = $0 }
+        END {
+            exit !(n > 3 && line[1] ~ /^ *Switch model[?] *$/ && line[n-2] ~ /^ *❯ 1[.] Yes/ \
+                && line[n-1] ~ /^ *2[.] No/ && line[n] ~ /^ *[Ee]nter to confirm/)
+        }'
+}
+
 # Весь ввод /model под одним локом двери: между текстом и Enter диалога не
-# должен встать чужой толчок. Диалог ждём по факту на экране, до 10 с.
+# должен встать чужой толчок. Диалог ждём по факту на экране, до 10 с; его может
+# и не быть — без накопленного кэша модель меняется сразу.
 model_seq_locked() {
     pane_command_locked text "/model $1" || return 1
-    local i=0
-    while [ "$i" -lt 20 ]; do
-        if grep -qi "switch model" <<< "$(tmux capture-pane -p -t "$2" 2>/dev/null)"; then
+    local deadline=$((SECONDS + 10))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        pane_tmux capture-pane -p -t "$TMUX_SESSION" 2>/dev/null || PANE_OUT=""
+        if screen_asks_model <<< "$PANE_OUT"; then
             pane_command_locked keys Enter || return 1; break
         fi
-        sleep 0.5; i=$((i + 1))
+        if pane_screen_asks <<< "$PANE_OUT" && ! pane_no_question; then PANE_REFUSAL="$PANE_HUNG"; return 1; fi
+        sleep 0.5
     done
+}
+
+send_model() {  # имя, сессия → 0 подано · 3 открыт чужой вопрос, повторить позже · 1 иной отказ
+    TMUX_SESSION="$2"
+    pane_lock_run model_seq_locked "$1" && return 0
+    case "${PANE_REFUSAL:-}" in "вопрос на экране"*) return 3 ;; esac
+    return 1
 }
 
 # Шаговое переключение (хук вызова скила) меняет модель ТОЛЬКО В СЕССИИ и не
@@ -269,8 +294,9 @@ model_seq_locked() {
         claude|node) ;;
         *) echo "в панели «$session» не агент — команду не шлю"; return 0 ;;
     esac
-    TMUX_SESSION="$session"
-    pane_lock_run model_seq_locked "$name" "$session" || { echo "команда в панель не ушла: ${PANE_REFUSAL:-причина не названа}"; return 1; }
+    local rc=0
+    send_model "$name" "$session" || rc=$?
+    [ "$rc" = 0 ] || { echo "модель НЕ переключена, команда в панель не ушла: ${PANE_REFUSAL:-причина не названа}"; return "$rc"; }
     echo "{\"ts\":\"$(date -Is)\",\"стало\":\"$name\",\"только_сессия\":true}" \
         >> "$LOG_DIR/model-switch.jsonl" 2>/dev/null || true
     echo "модель сессии: $name (конфиг не тронут)"

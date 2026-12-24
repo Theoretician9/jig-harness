@@ -24,7 +24,10 @@ for f in положить_пакет записать_версию_пакета 
   [ -n "$body" ] || { echo "FAIL: функция $f не найдена в установщике"; exit 1; }
   fns+="$body"$'\n'
 done
+# С заплатой С1 пакет кладёт агент (send_to_agent); стенд — сам себе агент, без sudo.
+fns+="$(extract send_to_agent)"$'\n'"$(extract agent_dir)"$'\n'"$(extract only_root_above)"
 printf '%s\n' "$fns" > "$tmp/lib.sh"
+export AS_AGENT= AGENT_USER="$(id -un)"
 
 new="$tmp/new"; dst="$tmp/home/STARTER-PACKAGE"
 mkdir -p "$new/harness" "$dst/scripts"

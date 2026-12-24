@@ -48,6 +48,8 @@ else
   sed "s|/var/log/|$t/var/log/|g" "$door_src" > "$t/door"; chmod 755 "$t/door"
   if grep -q 'environ' "$door_src"; then bad "А0: root-дверь читает окружение — дверь в root-коде"
   else ok "А0: root-дверь окружения не читает"; fi
+  [ "$(head -1 "$door_src")" = '#!/usr/bin/python3 -I' ] && ok "А0: интерпретатор под -I — PYTHON* вызвавшего не действуют" \
+    || bad "А0: шебанг двери без -I: $(head -1 "$door_src")"
   mapfile -t names < <("$t/door" --список 2>/dev/null | awk '{print $1}')
   [ "${#names[@]}" -gt 0 ] && ok "А1: список журналов разобран: ${names[*]}" || bad "А1: --список пуст или дверь не запускается"
   grep -q '^auth$' < <(printf '%s\n' "${names[@]}") && ok "А1: в списке есть auth (находка sample-34)" || bad "А1: auth.log не в списке"
@@ -245,6 +247,8 @@ else
   declare -A key
   read_case "$t/b/no-such-door" 0
   key[door]=$(raised)
+  grep -qF "без двери $t/b/no-such-door" "$t/alert.log" && ok "Б1: тревога называет ту дверь, которую звали" \
+    || bad "Б1: в тревоге другая дверь: $(head -c 300 "$t/alert.log" 2>/dev/null)"
   [ "$(cat "$t/rc")" = 0 ] && grep -q "видно меньше" "$t/out" && [ -n "${key[door]}" ] && [ ! -s "$t/sudo.log" ] \
     && ok "Б1: нет двери — «видно меньше», код 0, тревога ${key[door]}, sudo не зван" \
     || bad "Б1: нет двери — rc=$(cat "$t/rc") тревога «${key[door]}» sudo «$(cat "$t/sudo.log" 2>/dev/null)» «$(head -c 200 "$t/out")»"

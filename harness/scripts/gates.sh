@@ -277,6 +277,7 @@ done
 проверка "выбор: цели реестра"      python3 scripts/test_select_checks_registry.py
 проверка "выбор: новый файл"      python3 scripts/test_select_checks_added.py
 проверка "выбор: сходимость"      python3 scripts/test_select_checks_converge.py
+проверка "выбор: предмет двери"   python3 scripts/test_select_checks_doors.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
@@ -307,6 +308,8 @@ done
 проверка "установщик: права панели на повторе" bash scripts/test_installer_panel_rights.sh
 проверка "установщик: root-копии на повторе, chmod раскладки" bash scripts/test_installer_resume_root_copies.sh
 проверка "root-дверь журналов root:adm и её потребитель" bash scripts/test_root_logs.sh
+проверка "root-акт из подписанного выпуска" python3 scripts/test_root_act.py
+проверка "установщик: root не доверяет путям агента" python3 scripts/test_installer_agent_paths.py
 проверка "установщик: шаг 13 до входа" bash scripts/test_installer_demon_probe.sh
 проверка "итог ворот называет sha и чистоту дерева" bash scripts/test_gates_summary_sha.sh
 проверка "публикация берёт итог ворот того же sha" bash scripts/test_publish_gates_reuse.sh
@@ -1196,6 +1199,8 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "карта из сообщения" python3 scripts/test_map_from_message_chapter.py
     проверка "ночь сломана: гашение" bash scripts/test_nightly_gates_broken_resolve.sh
     проверка "пинок окна"       bash scripts/test_pane_kick_confirm.sh
+    проверка "пинок в открытый вопрос" bash scripts/test_pane_question_guard.sh
+    проверка "подтверждение модели" bash scripts/test_model_switch_question.sh
     проверка "лимит одним числом" bash scripts/test_warden_limit_one_number.sh
     # Паспорта этих проб обещают ворота: без строки здесь обещание пусто. Секунды
     # соло — от 1 до 180 (кнопка согласия), поэтому только за флагом --всё.

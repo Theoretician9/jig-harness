@@ -1,0 +1,24 @@
+ │ echo stroka 17 > /srv/c8c-net &&
+ │ echo stroka 18 > /srv/c8c-net &&
+ │ echo stroka 19 > /srv/c8c-net &&
+ │ echo stroka 20 > /srv/c8c-net &&
+ │ echo stroka 21 > /srv/c8c-net &&
+ │ echo stroka 22 > /srv/c8c-net &&
+ │ echo stroka 23 > /srv/c8c-net &&
+ │ echo stroka 24 > /srv/c8c-net &&
+ │ echo stroka 25 > /srv/c8c-net &&
+ │ echo stroka 26 > /srv/c8c-net &&
+ │ echo stroka 27 > /srv/c8c-net &&
+ │ echo stroka 28 > /srv/c8c-net &&
+ │ echo stroka 29 > /srv/c8c-net &&
+ │ echo stroka 30 > /srv/c8c-net &&
+ │ true
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for echo NACHALO and echo stroka * commands in
+      /srv/stand/work
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ ↑ 21 more lines
+ tab to amend · esc to cancel

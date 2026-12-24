@@ -171,6 +171,12 @@
     обязательно: нет
     пишет: [scripts/map-from-message.py, scripts/alert-task.py, scripts/evolution-net.py, harness/demons/project-revision.sh, scripts/import-product-trace.py, сессия]
     карточек: { карта: 312, архив: 904 }
+  исполнитель:
+    смысл: "строитель — код харнеса чинит тот, кто его строит; смене копии карточку не предлагают"
+    тип: строка
+    обязательно: нет
+    пишет: [scripts/alert-task.py]
+    карточек: { карта: 0, архив: 0 }
   глава:
     смысл: "место задачи в плане: <план>/<подглава>; шаг «план» check-pipeline.py берёт docs/plans/<план>.md раньше .tasks/<id>/план.md"
     тип: строка

@@ -6,13 +6,16 @@
 # «делать что угодно от root» — она получает право звать четыре названных
 # скрипта, которые сами судят, что им разрешено записать.
 #
+# Исполняются они от агента, не от root: файлы проекта правит агент, и под root
+# это был бы его код. Всё, что они пишут (harness.conf, пульт, память), — его же.
+#
 # Ставится только через `visudo -c -f`: битый файл в /etc/sudoers.d ломает
 # sudo на машине целиком, и чинить его будет некому — владелец терминала не
 # видит.
-harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-key.py *
-harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-step.py *
-harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-memory.py *
-harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/harness-mode.py *
+harness-panel ALL=(@AGENT_USER@) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-key.py *
+harness-panel ALL=(@AGENT_USER@) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-step.py *
+harness-panel ALL=(@AGENT_USER@) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-memory.py *
+harness-panel ALL=(@AGENT_USER@) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/harness-mode.py *
 
 # Право АГЕНТА (под ним работает диспетчер) ровно одно: запустить скрипт
 # вывода панели наружу. Ревью кода 13.09.2026 показало, почему список из

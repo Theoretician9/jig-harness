@@ -112,7 +112,8 @@ while want:
     want += [m for m in bodies if m != n and re.search(r"(^|\s)" + re.escape(m) + r"(\s|$)", bodies[n].split("\n", 1)[1])]
 print("\n\n".join(bodies[n] for n in seen))
 EOF
-  mkdir -p "$tmp/bin" "$tmp/proj/scripts/lib" "$tmp/proj/harness/panel"
+  mkdir -p "$tmp/bin" "$tmp/proj/scripts/lib" "$tmp/proj/harness"
+  mkdir "$tmp/proj/panel"; ln -s ../panel "$tmp/proj/harness/panel"
   # install и cmp стенда: /usr/local/… — в корень стенда; доводы install — в журнал.
   cat > "$tmp/bin/install" <<'EOF'
 #!/bin/bash
@@ -132,7 +133,7 @@ EOF
   run_helper() {
     rm -f "$tmp/install.log"
     STAND="$tmp" PATH="$tmp/bin:/usr/bin:/bin" bash -c '
-      DRY=0; PROJECT_DIR="$1"
+      DRY=0; PROJECT_DIR="$1"; HARNESS_SRC="$1"  # источник root-копий: проект, а с заплатой root-act — пакет
       скажи() { printf "%s\n" "$*"; }
       делай() { eval "$1"; }
       eval "$2"

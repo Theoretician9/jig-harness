@@ -23,6 +23,8 @@ process-library.yaml, таймер ПОРОЖДАЕТСЯ из него: тай�
   2б срез из образца harness.conf: CPUWeight=idle (ночь берёт свободные ядра и
     уступает их днём — решение владельца, шаг 2 М3.2) и все четыре значения —
     из образца;
+  2в потолок памяти не выше доли ОЗУ машины (CRM Эрист 21.12.2026: 8G при 7,1 ГБ не
+    срабатывал никогда); большая машина и меньшее значение копии не меняются;
   3 cron_lines (функция и CLI установщика) не выдаёт ни одного id с признаком,
     а прочие задания выдаёт;
   4 run-background.sh при off: запись с признаком идёт (след-файл) и пишет
@@ -611,9 +613,38 @@ def judge_sample(stand: Path, yaml_path: Path, json_path: Path, project: Path, l
     s = unit_keys((out / SLICE).read_text(encoding="utf-8") if (out / SLICE).is_file() else "")
     report(done.returncode == 0 and s.get("CPUWeight") == ["idle"], "2б срез образца — CPUWeight=idle",
            [f"rc={done.returncode}, CPUWeight={s.get('CPUWeight')}"])
+    # Память образца на малой машине срезается по ОЗУ — её судит 2в на заданных размерах.
+    small = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") < 12 * 1024 ** 3
     wrong = [f"{CEILING_UNIT[k]}={s.get(CEILING_UNIT[k])} (в образце {v})" for k, v in ceilings.items()
-             if s.get(CEILING_UNIT[k]) != [v]]
+             if s.get(CEILING_UNIT[k]) != [v] and not (small and "MEMORY" in k)]
     report(bool(ceilings) and not wrong, "2б потолки среза — значения образца", wrong)
+
+
+def judge_memory_cap(env: dict) -> None:
+    print("── 2в. потолок памяти по ОЗУ машины ──")
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import process_library as p; "
+            "print(p.checks_units('/p', '/l', 'agent', json.loads(sys.argv[2]), int(sys.argv[3]))[p.CHECKS_SLICE])")
+    base = {"CHECKS_CPU_WEIGHT": "idle", "CHECKS_CPU_QUOTA": "600%"}
+    small, large = 7270, 23500    # МБ: машина CRM Эрист и машина, под которую писан образец
+    for label, high, top, mem_mb, want in (
+            ("7,1 ГБ, 6G/8G образца — 70 и 85 % ОЗУ", "6G", "8G", small, ("5089M", "6179M")),
+            ("23 ГБ, 6G/8G образца — без изменений", "6G", "8G", large, ("6G", "8G")),
+            ("7,1 ГБ, меньшее значение копии — без изменений", "1536M", "2G", small, ("1536M", "2G")),
+            ("7,1 ГБ, infinity — доля ОЗУ", "infinity", "infinity", small, ("5089M", "6179M")),
+            ("7,1 ГБ, дробные 20.5G — доля ОЗУ", "6.5G", "20.5G", small, ("5089M", "6179M")),
+            ("7,1 ГБ, дробное меньше доли — без изменений", "1.5G", "2.5G", small, ("1.5G", "2.5G")),
+            ("7,1 ГБ, проценты systemd — без изменений", "50%", "60%", small, ("50%", "60%"))):
+        conf = {**base, "CHECKS_MEMORY_HIGH": high, "CHECKS_MEMORY_MAX": top}
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(PL.parent), json.dumps(conf), str(mem_mb)],
+                              capture_output=True, text=True, timeout=60, env=env)
+        s = unit_keys(done.stdout)
+        got = tuple((s.get(key) or [None])[0] for key in ("MemoryHigh", "MemoryMax"))
+        report(got == want, f"2в {label}", [f"ждали {want}, вышло {got} {done.stderr.strip()[-160:]}"])
+    conf = {**base, "CHECKS_MEMORY_HIGH": "6G", "CHECKS_MEMORY_MAX": "восемь"}
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(PL.parent), json.dumps(conf), str(small)],
+                          capture_output=True, text=True, timeout=60, env=env)
+    report(done.returncode != 0 and "CHECKS_MEMORY_MAX" in done.stderr and "«восемь»" in done.stderr,
+           "2в размер не разобран — отказ называет ключ и значение", [f"rc={done.returncode} {done.stderr[-160:]}"])
 
 
 def judge_min_python() -> None:
@@ -689,6 +720,7 @@ def main() -> int:
         judge_units("А", stand / "units-a", ids, base_yaml, records, CEILINGS_A, project, logs, user, done)
         judge_cron("А", env_a, ids, project, logs)
         judge_sample(stand, yaml_a, json_a, project, logs, user)
+        judge_memory_cap(env_a)
 
         # Проход Б: другие расписания, признак у чужой записи, другие потолки.
         extra = next((name for name, entry in processes.items()

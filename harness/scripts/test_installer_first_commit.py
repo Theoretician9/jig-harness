@@ -91,7 +91,7 @@ def build_mini(src: Path, stand: Path) -> tuple[str, str]:
         return "", (f"разбор установщика пуст: функций {len(funcs)}, нет {missing}, "
                     f"ловушка ERR {'есть' if trap else 'нет'}, хвост {'есть' if tail else 'нет'}, шагов {len(steps)}")
     stubs = [f"{n}() {{ :; }}" for n in steps if n != KEEP_STEP]
-    stubs += ["зафиксировать_пакет() { return 0; }", "осталось_руками() { :; }"]
+    stubs += ["зафиксировать_пакет() { return 0; }", "осталось_руками() { :; }", "идёт_установка() { :; }"]
     body = [
         "set -Eeuo pipefail",
         trap,

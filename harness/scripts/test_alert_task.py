@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from functools import partial
 from pathlib import Path
@@ -159,6 +160,15 @@ def manual_card(card_id: str, status: str, source: str) -> str:
             f"        when: {{ started: null, done: null, tested: null, estimated: true }}\n")
 
 
+WRITER_DOOR = """#!/usr/bin/env python3
+import json, subprocess, sys
+code = subprocess.run([sys.executable, {writer!r}, *sys.argv[1:]], env={env!r}).returncode
+with open({log!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+sys.exit(code)
+"""
+
+
 class Stand:
     """Own world of one case group."""
 
@@ -232,6 +242,14 @@ class Stand:
         return subprocess.Popen([sys.executable, str(WRITER), *args], env=self.env(**extra),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 cwd=str(self.base))
+
+    def write_door(self, path: Path, log: Path) -> None:
+        """A stub `alert-task.py` of another stand that runs the REAL writer in this world and then
+        logs its arguments: callers do not wait for the writer, a probe waits for the log line."""
+        path.write_text(WRITER_DOOR.format(writer=str(WRITER), env=self.env(), log=str(log)), encoding="utf-8")
+
+    def open_keys(self) -> list[str]:
+        return [line.split("\t")[0] for line in self.run("--open")[1].splitlines()]
 
     def raise_alert(self, key: str, title: str = "Беда сторожа", text: str = "", **extra):
         return self.run("--key", key, "--title", title, "--text", text or f"{title}. Подробности.",
@@ -908,13 +926,28 @@ def section_queue_lock(tmp: Path) -> None:
          "title": "Очередь не перенесла ветку", "text": "конфликт", "line": "harness",
          "watcher": "mq"}, ensure_ascii=False) + "\n" for n in range(6)), encoding="utf-8")
     lock = st.log / "locks" / "тревоги-ждут.lock"
-    started = time.monotonic()
-    drainer = st.popen("--drain")
-    longest = busy_spans(lock, drainer)
-    out, _ = drainer.communicate(timeout=600)
-    spent = time.monotonic() - started
+    # Суд над строкой удлиняет сама проба: держит замок карты ещё 3 с после начала доноса. Вес карты
+    # длины не даёт — на быстрой машине весь донос короче порога, и суд под замком прошёл бы зелёным.
+    # Начало видно по файлу замка доноса; брать сам замок нельзя — донос, увидев его занятым, уйдёт.
+    drain_mark = st.log / "locks" / "тревоги-донос.lock"
+    drain_mark.unlink(missing_ok=True)
+    map_holder = st.hold_lock(600)
+    try:
+        drainer = st.popen("--drain", ALERT_LOCK_WAIT_SEC="60")
+        while drainer.poll() is None and not drain_mark.exists():
+            time.sleep(0.02)
+        started = time.monotonic()
+        release = threading.Timer(3, map_holder.kill)
+        release.start()
+        longest = busy_spans(lock, drainer)
+        spent = time.monotonic() - started
+        out, _ = drainer.communicate(timeout=600)
+        release.cancel()
+    finally:
+        map_holder.kill()
+        map_holder.wait()
     print(f"  замок очереди держался подряд {longest:.1f} с из {spent:.1f} с доноса")
-    check("стенд: донос шести строк у потолка идёт дольше 2 с (тяжёлая карта)", True, spent > 2)
+    check("стенд: донос ждал замок карты дольше 2 с", True, spent > 2)
     check("16.12 замок очереди не держится всё время доноса (≤ 1 с подряд)", True, longest <= 1.0)
     check("16.12 донос у потолка снял все шесть строк", (0, True),
           (len(st.queue_rows()), "потолок 6" in out))
@@ -1291,7 +1324,7 @@ def section_weights(tmp: Path) -> None:
              journal_line(t2, "k:x", "потолок"), journal_line(t3, "k:x", "отложено")]
     check("key_state: «потолок»/«отложено» состояние не меняют", "открыта",
           lib.key_state(lines, "k:x"))
-    check("key_state: повтор без рождённой карточки → нет", "нет",
+    check("key_state: повтор без id карточки → нет", "нет",
           lib.key_state([journal_line(t1, "k:x", "повтор")], "k:x"))
 
     tmp.mkdir(parents=True, exist_ok=True)
@@ -2185,6 +2218,8 @@ def main(argv: list[str]) -> int:
         # Находки копий (С7-A) живут своим файлом: ворота зовут только этот.
         done = subprocess.run([sys.executable, str(HERE / "test_alert_task_c7a.py")])
         check("пробы находок копий С7-A (test_alert_task_c7a.py)", 0, done.returncode)
+        done = subprocess.run([sys.executable, str(HERE / "test_alert_settle.py")])
+        check("пробы гашения и цены зова (test_alert_settle.py)", 0, done.returncode)
     print(f"alert-task --selftest: случаев {cases.paths}, падений {cases.failures}")
     return 0 if cases.ok else 1
 

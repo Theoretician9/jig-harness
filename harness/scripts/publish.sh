@@ -688,10 +688,12 @@ train_board() { # $1=каталог журнала $2=sha пакета из до
 train_record() { # $1=каталог журнала $2=код хода
     local seichas pola ishod=refused; seichas=$(date +%s)
     case "$2" in ""|0) ishod=ok ;; esac
+    # Живая красная под карантином — в том же списке имён: по нему поезд не гасит её тревогу.
+    local quarantined="$TRAIN_QUARANTINED_NAMES${TRAIN_QUARANTINED_NAMES:+${TRAIN_LIVE_QUARANTINED_NAMES:+, }}$TRAIN_LIVE_QUARANTINED_NAMES"
     pola=$(python3 -I - "${TRAIN_STATE:-отказ}" "$2" "$TRAIN_SLICE_PROJECT" \
         "$TRAIN_SLICE_PACKAGE" "$TRAIN_PREV_TAG" "$TRAIN_PREV_PROJECT" "$TRAIN_PREV_LINK" "$RELEASE_TAG" \
         "$TRAIN_SELECTED" "$TRAIN_RED" "$TRAIN_CORE" "$TRAIN_SEC_CORE" "$TRAIN_SEC_SELECTION" \
-        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$TRAIN_QUARANTINED_NAMES" "${TRAIN_REUSED:-0}" "${TRAIN_FINDINGS:-}" "${TRAIN_FLAKE_NAMES:-}" \
+        "$(( TRAIN_STARTED > 0 ? seichas - TRAIN_STARTED : 0 ))" "$TRAIN_GATES" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_GATES_LOG" "$quarantined" "${TRAIN_REUSED:-0}" "${TRAIN_FINDINGS:-}" "${TRAIN_FLAKE_NAMES:-}" \
         <<'PY'
 import json, sys
 п = sys.argv[1:]
@@ -2892,6 +2894,7 @@ PY
     ( CLEANUP_DIRS=(); TRAIN=1; LOG_DIR="$T/журнал-хода"; TRAIN_STATE="красное ядро"
       TRAIN_SLICE_PROJECT="$S2"; TRAIN_SLICE_PACKAGE="$SREZ"; TRAIN_PREV_TAG="v0.1.0"; TRAIN_PREV_PROJECT="$S0"
       TRAIN_GATES="красный выбор"; TRAIN_RED=1; TRAIN_RED_NAMES="новая красная"; TRAIN_QUARANTINED=1; TRAIN_QUARANTINED_NAMES="старая красная"
+      TRAIN_LIVE_QUARANTINED_NAMES="живая красная"
       trap cleanup_on_exit EXIT; exit 1 ) > /dev/null 2>&1
     python3 -I - "$T/журнал-хода/release-train.jsonl" "$S2" "$SREZ" "$S0" <<'PY'
 import json, sys
@@ -2907,7 +2910,7 @@ except (OSError, ValueError, IndexError, KeyError, TypeError):
          and з.get("прошлый_sha_проекта") == sys.argv[4] and "секунды" in з
          and з.get("ворота") == "красный выбор" and з.get("красных") == 1
          and з.get("красные") == "новая красная" and з.get("в_карантине") == 1
-         and з.get("в_карантине_имена") == "старая красная")
+         and з.get("в_карантине_имена") == "старая красная, живая красная")
 sys.exit(0 if годна else 1)
 PY
     if [ $? = 0 ]; then

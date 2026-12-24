@@ -1,0 +1,24 @@
+
+● Writing a note
+  ⎿  $ echo NACHALO && cat > /tmp/c8c-n.md <<EOF
+     ────────────────────────────────────────
+     otchet
+     EOF
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Write a note
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ echo NACHALO && cat > /tmp/c8c-n.md <<EOF
+ │ ────────────────────────────────────────
+ │ otchet
+ │ EOF
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Parser did not consume trailing input
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and switch to auto mode · auto mode handles these prompts for you
+   3. No
+
+ tab to amend · esc to cancel

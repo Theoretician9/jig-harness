@@ -31,6 +31,8 @@ if [ ! -f "$INSTALLER" ]; then
   printf 'ПЛОХО установщика нет ни рядом, ни в пакете: судить шаг установки нечем (искали «%s»)\n' "$INSTALLER"
   exit 1
 fi
+# Метка «идёт установка» и конфиг берутся у проекта: у копии-мутанта рядом библиотеки нет.
+export INSTALL_DOCKER_LIB_DIR="${INSTALL_DOCKER_LIB_DIR:-$HERE/lib}"
 AGENT=stendagent
 DOCKER_GID=999
 SERVER_PID=4242
@@ -89,8 +91,11 @@ case "\$*" in
   "enable --now docker") [ -n "\${STUB_DOCKER_DEAD:-}" ] || touch "$T/state/active" ;;
   *is-enabled*" docker"|*is-active*" docker") [ -f "$T/state/active" ] ;;
   *is-active*harness-agent*) [ -f "$T/state/agent-active" ] ;;
+  "stop harness-agent-docker-group.service")
+    [ ! -f "$T/state/unit-pid" ] || { kill -- "-\$(cat "$T/state/unit-pid")" 2>/dev/null; rm -f "$T/state/unit-pid"; } ;;
   "stop harness-agent.service") [ -n "\${STUB_SERVER_OUTSIDE_CGROUP:-}" ] || rm -f "$T/state/server-groups" ;;
   "start harness-agent.service")
+    [ -z "\${STUB_START_FAIL:-}" ] || { rm -f "$T/state/agent-active"; exit 1; }
     [ -f "$T/state/server-groups" ] && exit 0
     if grep -qx docker "$T/state/groups" && [ -z "\${STUB_NEW_SERVER_NO_GROUP:-}" ]; then
       echo "1001 $DOCKER_GID"; else echo 1001; fi > "$T/state/server-groups" ;;
@@ -121,7 +126,9 @@ case "\$1" in
   compose) echo "Docker Compose version v2.24.6"; exit 0 ;;
   info)
     [ -f "$T/state/active" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-    if [ -n "\${STUB_AS_USER:-}" ] && ! grep -qx docker "$T/state/groups"; then
+    # STUB_DOCKER_DENIED: отказ только после перезапуска — до него шаг обязан пройти.
+    if [ -n "\${STUB_AS_USER:-}" ] && { ! grep -qx docker "$T/state/groups" \
+         || { [ -n "\${STUB_DOCKER_DENIED:-}" ] && grep -q '^start harness-agent' "$T/state/systemctl-calls"; }; }; then
       echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1
     fi
     echo "Server Version: 24.0.7"; exit 0 ;;
@@ -212,18 +219,118 @@ check "БОЛЬНОЙ: юнит неактивен, сервер старый �
 rm -rf "$T"
 
 # ── 3д. БОЛЬНОЙ: установщик запущен из tmux агента (в cgroup его юнита) ──
-# stop убил бы сам установщик: без сводки и с остановленным агентом.
-T=$(mktemp -d); stand "$T"; ready_machine "$T"; touch "$T/state/agent-active"
-echo 1001 > "$T/state/server-groups"
-printf '0::/system.slice/harness-agent.service\n' > "$T/proc/self/cgroup"
-OUT=$(run_step "$T"); RC=$?
-check "БОЛЬНОЙ: изнутри агента — rc 1 (шаг не OK)" "1" "$RC"
-check "БОЛЬНОЙ: изнутри агента — stop не звали" "нет" \
-      "$(grep -q '^stop harness-agent' "$T/state/systemctl-calls" 2>/dev/null && echo да || echo нет)"
-check "БОЛЬНОЙ: изнутри агента — kill-server не звали" "нет" "$(has_line "$T/state/tmux-calls" "kill-server")"
-check "БОЛЬНОЙ: изнутри агента — в итоге «перезапусти агента вне его tmux»" "да" \
-      "$(grep -q '^перезапусти агента вне его tmux: sudo systemctl restart harness-agent.service' "$T/summary" 2>/dev/null && echo да || echo нет)"
+# stop убил бы сам установщик: без сводки и с остановленным агентом. Docker при этом
+# поставлен, поэтому перезапуск назначается отдельным юнитом (CRM Эрист 21.12.2026: свод
+# писал «docker не поставлен» и слал человека перезапускать). Юнит ждёт, пока не идёт НИКАКАЯ
+# установка: повтор (--resume) шаг docker пропускает по отметке и ожидания не снял бы (ревью Б1).
+# Подставной systemd-run исполняет задание сразу и, как настоящий, второй юнит с тем же
+# именем не заводит; sleep укорочен: пауза перед перезапуском — секунда, опрос — 0,1 с.
+inside_agent() {  # $1 = каталог стенда
+    stand "$1"; ready_machine "$1"; touch "$1/state/agent-active"
+    echo 1001 > "$1/state/server-groups"
+    printf '0::/system.slice/harness-agent.service\n' > "$1/proc/self/cgroup"
+    mkdir -p "$1/var" "$1/log" "$1/run" "$1/project/scripts"
+    printf 'PROJECT_DIR="%s/project"\nSTATE_DIR="%s/var"\nLOG_DIR="%s/log"\n' "$1" "$1" "$1" > "$1/install.conf"
+    : > "$1/harness.conf"
+    cat > "$1/project/scripts/alert-task.py" <<EOF
+import sys
+open("$1/state/alerts", "a", encoding="utf-8").write(" ".join(sys.argv[1:]) + "\\n")
+EOF
+    cat > "$1/bin/systemd-run" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$1/state/systemd-run-calls"
+[ -z "\${STUB_SYSTEMD_RUN_RC:-}" ] || exit "\$STUB_SYSTEMD_RUN_RC"
+[ ! -f "$1/state/unit-pid" ] || { echo "Unit was already loaded" >&2; exit 1; }
+while [ "\${1#-}" != "\$1" ]; do shift; done
+setsid "\$@" >> "$1/state/deferred.log" 2>&1 < /dev/null &
+echo \$! > "$1/state/unit-pid"
+EOF
+    printf '#!/usr/bin/env bash\nif [ "$1" = 60 ]; then exec /usr/bin/sleep 1; fi\nexec /usr/bin/sleep 0.1\n' > "$1/bin/sleep"
+    chmod +x "$1/bin/systemd-run" "$1/bin/sleep"
+}
+# Установщик стенда: ставит настоящую метку «идёт установка», зовёт шаг ($3=шаг) или, как
+# повтор, пропускает его ($3=без), живёт $4 с и пишет, трогали ли за это время агента.
+installer() {  # $1 = каталог стенда, $2 = имя, $3 = шаг|без|без-метки, $4 = секунд
+    PATH="$1/bin:/usr/bin:/bin" INSTALL_DOCKER_PROC_DIR="$1/proc" INSTALL_DOCKER_RUN_DIR="$1/run" \
+    HARNESS_HOME="$1" HARNESS_INSTALL_CONF="$1/install.conf" HARNESS_CONF="$1/harness.conf" bash -c '
+        . "$INSTALL_DOCKER_LIB_DIR/install_mark.sh"
+        [ "$3" = без-метки ] || install_mark_set "$1/var" "$$" "$1/project"
+        rc=-
+        [ "$3" = без ] || { bash "$5" "$6" "$1/summary" > "$1/out" 2>&1; rc=$?; }
+        before=$(grep -c "^stop harness-agent.service" "$1/state/systemctl-calls")
+        /usr/bin/sleep "$4"
+        after=$(grep -c "^stop harness-agent.service" "$1/state/systemctl-calls")
+        echo "$rc $before $after" > "$1/state/installer-$2"' _ "$1" "$2" "$3" "$4" "$SCRIPT" "$AGENT"
+}
+wait_for() {  # $1 = файл, $2 = слово: до 15 с
+    for _ in $(seq 150); do grep -q -- "$2" "$1" 2>/dev/null && return 0; /usr/bin/sleep 0.1; done
+    return 1
+}
+said() { [ -f "$1" ] || { echo 0; return; }; grep -c -- "$2" "$1" || true; }
+
+T=$(mktemp -d); inside_agent "$T"
+installer "$T" first шаг 1
+check "БОЛЬНОЙ: изнутри агента — rc 0, пока установщик жив, stop не звали" "0 0 0" "$(cat "$T/state/installer-first")"
+check "БОЛЬНОЙ: изнутри агента — свод честен: docker стоит, перезапуск назначен" "1" \
+      "$(said "$T/summary" '^docker стоит, перезапуск агента назначен')"
+wait_for "$T/state/alerts" '--resolve'
+check "БОЛЬНОЙ: изнутри агента — после конца установки у нового сервера группа docker" "да" \
+      "$(grep -qw "$DOCKER_GID" "$T/state/server-groups" 2>/dev/null && echo да || echo нет)"
+check "БОЛЬНОЙ: изнутри агента — перезапуск проверен, тревога погашена" "1 0" \
+      "$(said "$T/state/alerts" '--resolve install-docker:agent-restart') $(said "$T/state/alerts" '--key')"
 rm -rf "$T"
+
+# Б1 ревью: повтор начался в минуту паузы, шаг docker пропустил по отметке — его не трогать.
+T=$(mktemp -d); inside_agent "$T"
+installer "$T" first шаг 0
+/usr/bin/sleep 0.4
+installer "$T" resume без 3
+check "БОЛЬНОЙ: повтор без шага docker — пока он идёт, агента не трогают" "- 0 0" "$(cat "$T/state/installer-resume")"
+wait_for "$T/state/alerts" '--resolve'
+check "БОЛЬНОЙ: повтор без шага docker — перезапуск после его конца" "1" \
+      "$(said "$T/state/systemctl-calls" '^stop harness-agent.service')"
+rm -rf "$T"
+
+# Повтор, который шаг проходит заново: прежнее ожидание снято, назначено одно новое (ревью В3).
+T=$(mktemp -d); inside_agent "$T"
+installer "$T" first шаг 0
+installer "$T" second шаг 1
+wait_for "$T/state/alerts" '--resolve'
+check "БОЛЬНОЙ: шаг прошёл дважды — второй раз rc 0, перезапуск один" "0 0 0 1" \
+      "$(cat "$T/state/installer-second") $(said "$T/state/systemctl-calls" '^stop harness-agent.service')"
+rm -rf "$T"
+
+# Установка не кончается: ожидание имеет предел, и отказ слышен — журнал юнита и карточка.
+T=$(mktemp -d); inside_agent "$T"
+INSTALL_DOCKER_WAIT_SEC=1 installer "$T" first шаг 5
+check "БОЛЬНОЙ: предел ожидания — агента не трогали" "0 0 0" "$(cat "$T/state/installer-first")"
+check "БОЛЬНОЙ: предел ожидания — слова в журнале и карточка" "1 1" \
+      "$(said "$T/state/deferred.log" 'ОТКАЗ docker: установка идёт дольше') $(said "$T/state/alerts" '--key install-docker:agent-restart')"
+check "БОЛЬНОЙ: предел ожидания — карточка называет команду, которая доделает и погасит её" "1" \
+      "$(said "$T/state/alerts" "sudo systemd-run /bin/bash $T/run/harness-agent-docker-group.sh")"
+rm -rf "$T"
+
+# Перезапуск назначен, но не удался — карточка, а не тишина (ревью В1).
+for sick in STUB_START_FAIL STUB_NEW_SERVER_NO_GROUP STUB_DOCKER_DENIED; do
+    T=$(mktemp -d); inside_agent "$T"
+    export "$sick=1"; installer "$T" first шаг 0; unset "$sick"
+    wait_for "$T/state/alerts" 'install-docker:agent-restart'
+    check "БОЛЬНОЙ: перезапуск не удался ($sick) — карточка, не погашение" "1 0" \
+          "$(said "$T/state/alerts" '--key install-docker:agent-restart') $(said "$T/state/alerts" '--resolve')"
+    rm -rf "$T"
+done
+
+# Назначить нельзя — прежний громкий отказ с командой, а не тихое «сделано». Без метки
+# «идёт установка» (старый установщик) юнит не узнал бы о повторе и оборвал бы его.
+for how in systemd-run без-метки; do
+    T=$(mktemp -d); inside_agent "$T"
+    if [ "$how" = systemd-run ]; then STUB_SYSTEMD_RUN_RC=1 installer "$T" first шаг 0
+    else installer "$T" first без-метки 0; fi
+    check "БОЛЬНОЙ: назначить нельзя ($how) — rc 1, stop не звали" "1 0 0" "$(cat "$T/state/installer-first")"
+    check "БОЛЬНОЙ: назначить нельзя ($how) — в итоге «перезапусти агента вне его tmux»" "1" \
+          "$(said "$T/summary" '^перезапусти агента вне его tmux: sudo systemctl restart harness-agent.service')"
+    rm -rf "$T"
+done
 
 # ── 3е. БОЛЬНОЙ: перезапустили, а у нового сервера группы всё равно нет ──
 T=$(mktemp -d); stand "$T"; ready_machine "$T"; touch "$T/state/agent-active"
@@ -310,8 +417,8 @@ printf 'FAILED=%s\n' "${#FAILED_LIST[@]}"; printf 'F: %s\n' "${FAILED_LIST[@]}"
 printf 'D: %s\n' "${DONE_LIST[@]}"
 EOF
     } > "$T/step.sh"
-    # HARNESS_MODE установщик объявляет до шагов; без него set -u роняет шаг.
-    DRY=0 RESUME=1 SELF=USTANOVIT.sh HARNESS_MODE= HARNESS_SRC="$T/pkg" STAMP_DIR="$T/stamps" AGENT_USER="$AGENT" \
+    # HARNESS_MODE и RESUME_CMD установщик объявляет до шагов; без них set -u роняет шаг.
+    DRY=0 RESUME=1 SELF=USTANOVIT.sh RESUME_CMD="sudo bash USTANOVIT.sh --resume" HARNESS_MODE= HARNESS_SRC="$T/pkg" STAMP_DIR="$T/stamps" AGENT_USER="$AGENT" \
         bash -c 'set -Eeuo pipefail; source "$0"' "$T/step.sh" 2>&1
 }
 check "установщик: шаг docker в последовательности прогона" "1" "$(grep -cx 'шаг_2б' "$INSTALLER")"

@@ -133,10 +133,12 @@ row = {"доводы": args, "дерево_head": head(tree), "вид_head": hea
        "HARNESS_RELEASE_PID": os.environ.get("HARNESS_RELEASE_PID", ""),
        "HEAVY_SLOT_HELD": os.environ.get("HEAVY_SLOT_HELD", ""),
        "GATES_CHECK_TIMEOUT_SEC": os.environ.get("GATES_CHECK_TIMEOUT_SEC", "нет"),
-       "JUDGE_CEILING_SIGNAL": os.environ.get("JUDGE_CEILING_SIGNAL", "нет")}
+       "JUDGE_CEILING_SIGNAL": os.environ.get("JUDGE_CEILING_SIGNAL", "нет"),
+       "HARNESS_GATES_JOBS": os.environ.get("HARNESS_GATES_JOBS", "нет")}
 with open(log, "a", encoding="utf-8") as f:
     f.write(json.dumps(row, ensure_ascii=False) + "\n")
 PY
+[ -f "$S/выпуск-во-время-суда" ] && cp "$S/выпуск-во-время-суда" "$S/метка-выпуска"
 [ -f "$S/спать" ] && sleep "$(cat "$S/спать")"
 [ -f "$S/жечь" ] && python3 -I -c 'import time
 t = time.process_time()
@@ -646,6 +648,58 @@ def case_slot_wait_not_in_limit(tmp: Path) -> None:
           call.get("GATES_CHECK_TIMEOUT_SEC"))
 
 
+def case_heavy_stage(tmp: Path) -> None:
+    print("К19) тяжёлые пробы задетых предметов — ступень после обычных; выпуск и обрыв список не теряют")
+    st = Stand(tmp / "К19")
+    with (st.proj / "scripts/gates.sh").open("a", encoding="utf-8") as f:
+        f.write('if [ "${1:-}" = "--всё" ]; then\n    проверка "тяж-а" bash scripts/heavy-a.sh\n'
+                '    проверка "тяж-б" bash scripts/heavy-b.sh\nfi\n')
+    write(st.proj / "scripts/heavy-a.sh", 'D="${X_DOOR:-$HERE/a.sh}"\n')
+    write(st.proj / "scripts/heavy-b.sh", 'D="${X_DOOR:-$HERE/b.sh}"\n')
+    git(st.proj, "add", "-A")
+    git(st.proj, "commit", "-qm", "тяжёлые")
+    prev = f"v0.1.0 {git(st.proj, 'rev-parse', 'HEAD')}"
+    pending = st.log / "master-gates-тяжёлые.txt"
+    waiting = lambda: pending.read_text(encoding="utf-8").split() if pending.exists() else []  # noqa: E731
+
+    st.verdicts("  ок · альфа — 0 с\n")
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        # Поломка: метка сверяется только на старте — тяжёлые идут поверх начавшегося выпуска.
+        write(st.base / "выпуск-во-время-суда", f"{holder.pid} {proc_start(holder.pid)}\n")
+        st.commit("scripts/a.sh")
+        _, out, _ = st.run(MASTER_GATES_PREV=prev)
+    finally:
+        holder.kill()
+        holder.wait()
+    (st.base / "выпуск-во-время-суда").unlink()
+    (st.base / "метка-выпуска").unlink(missing_ok=True)
+    check("К19: выпуск начался во время суда — тяжёлые не гонятся", 1, len(st.judge_calls()))
+    check("К19: список отложен", ["тяж-а"], waiting())
+
+    cut = st.commit("scripts/b.sh")
+    st.run(MASTER_GATES_PREV=prev)
+    calls = st.judge_calls()
+    check("К19: следующий прогон — обычные, потом отложенные и новые тяжёлые одной ступенью",
+          ["нет довода", "тяж-а|тяж-б"], [arg(c, "--имена") for c in calls[1:]])
+    check("К19: ступень с диапазоном, --всё и долей потоков runner", (True, True, "2"),
+          (arg(last(calls), "--диапазон").endswith(cut), "--всё" in last(calls).get("доводы", []),
+           last(calls).get("HARNESS_GATES_JOBS")))
+    check("К19: стоп-линия — своим источником", "тяжёлые", arg(last(st.stop_calls()), "--источник"))
+    check("К19: дошедшая ступень список снимает", [], waiting())
+    check("К19: строка прогона одна на срез, тяжёлые её вердикт не меняют", (2, ["альфа"]),
+          (len(st.rows()), last(st.rows()).get("зелёные")))
+
+    # Поломка: недошедшая ступень снимает список — тяжёлые не прогонит никто.
+    st.commit("scripts/a.sh")
+    st.verdicts("", 2)
+    stub = st.base / "stub/judge-slice.sh"
+    stub.write_text(stub.read_text(encoding="utf-8").replace(
+        'exit "$(cat "$S/код"', 'case "$*" in *--имена*) ;; *) exit 0 ;; esac\nexit "$(cat "$S/код"'), encoding="utf-8")
+    st.run(MASTER_GATES_PREV=prev)
+    check("К19: ступень не дошла (код 2) — список остаётся", ["тяж-а"], waiting())
+
+
 def case_conf() -> None:
     print("К14) ключи в harness.conf: MASTER_GATES=0 (откат), бюджет, места")
     keys = config.из_файла(str(CONF))
@@ -670,6 +724,7 @@ def main() -> int:
         case_starter_from_passport(tmp)
         case_starter_by_convention(tmp)
         case_slot_wait_not_in_limit(tmp)
+        case_heavy_stage(tmp)
         case_conf()
         # Деревья стенда регистрирует git стенда; каталог снимает TemporaryDirectory.
         shutil.rmtree(tmp, ignore_errors=True)

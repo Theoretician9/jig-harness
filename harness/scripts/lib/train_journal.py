@@ -42,7 +42,7 @@ CLI для harness/demons/master-gates.sh (постоянный прогон mas
   train_journal.py typical-due <журнал> <S>        код 0, если последняя строка S зелёная, покрытая и без типовая_копия
   train_journal.py typical-row <журнал> <S> <код> <ключ> <вывод>   дописывает типовая_копия в ту же строку
   train_journal.py typical-judged <журнал> <прошлый тег> <sha пакета>   код 0, если 6г этой пары уже записан
-  train_journal.py add-cpu <журнал> <S> <цпу-с>   прибавляет цпу 6г к последней строке среза
+  train_journal.py add-cpu <журнал> <S> <цпу-с> [<поле>]   прибавляет цпу 6г (или ступени <поле>) к последней строке среза
   train_journal.py typical-take <журнал> <release-train.yaml> <sha пакета (можно короткий)> <прошлый тег> <ключ>
     печатает «sha проекта|ts» строки с годным итогом 6г (код 0, тот же ключ); годной нет — код 1
 """
@@ -760,8 +760,8 @@ def typical_judged(journal: Path, prev_tag: str, package: str) -> bool:
     return False
 
 
-def add_cpu(journal: Path, cut: str, cpu: float) -> bool:
-    """Прибавляет цпу-секунды 6г к последней строке среза cut; файл подменяется целиком (tmp + replace)."""
+def add_cpu(journal: Path, cut: str, cpu: float, field: str = "цпу_6г") -> bool:
+    """Прибавляет цпу-секунды ступени (6г, тяжёлые пробы) к последней строке среза cut; файл подменяется целиком (tmp + replace)."""
     lines = journal.read_text(encoding="utf-8").splitlines()
     found = last_cut_index(lines, cut)
     if found is None:
@@ -769,7 +769,7 @@ def add_cpu(journal: Path, cut: str, cpu: float) -> bool:
     number, row = found
     seconds = row.setdefault("секунды", {})
     seconds["цпу"] = round(float(seconds.get("цпу") or 0) + cpu, 1)
-    seconds["цпу_6г"] = round(cpu, 1)
+    seconds[field] = round(cpu, 1)
     new_line = json.dumps(row, ensure_ascii=False)
     lines[number] = new_line
     tmp = journal.with_name(journal.name + ".tmp")
@@ -840,8 +840,8 @@ def main(argv: list[str]) -> int:
         return 0 if typical_row(Path(argv[2]), argv[3], int(argv[4]), argv[5], argv[6]) else 1
     if cmd == "typical-judged" and len(argv) == 5:
         return 0 if typical_judged(Path(argv[2]), argv[3], argv[4]) else 1
-    if cmd == "add-cpu" and len(argv) == 5:
-        return 0 if add_cpu(Path(argv[2]), argv[3], float(argv[4])) else 1
+    if cmd == "add-cpu" and len(argv) in (5, 6):
+        return 0 if add_cpu(Path(argv[2]), argv[3], float(argv[4]), *argv[5:]) else 1
     if cmd == "typical-take" and len(argv) == 7:
         row = take_typical(Path(argv[2]), Path(argv[3]), argv[4], argv[5], argv[6])
         if row is None:

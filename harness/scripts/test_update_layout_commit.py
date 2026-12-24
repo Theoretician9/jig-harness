@@ -35,6 +35,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -506,6 +507,100 @@ def busy_index_git(fails: int) -> dict:
     return {**os.environ, "PATH": f"{door}:{os.environ['PATH']}"}
 
 
+def cards_and_lock_cases() -> None:
+    """Письма копий 22.12: карточки помощников оставались грязными, index.lock соседа ронял коммит."""
+    print("— Ф1-п. карточки помощников, пересобранные после раскладки, — в коммите укладки")
+    project = STAND / "проект-карточки"
+    make_project(project, passing_hook(STAND / "хук-карточки"))
+    card, own_card = ".claude/agents/harness-worker.md", ".claude/agents/own-agent.md"
+    for rel in (card, own_card):
+        write(project, rel, "прежняя\n")
+    git(project, "add", "-A", ".claude")
+    git(project, "commit", "-q", "-m", "карточки")
+    archive = STAND / "архив-карточки"
+    lay_forward(project, archive)
+    # Карточка харнеса — строка группы agents описи; каталога harness/agents/ в проекте копии нет.
+    manifest = project / ".layout-manifest"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "# оставлено\n", f"{blob('из пакета' + chr(10))}\tagents\t{card}\n# оставлено\n", 1), encoding="utf-8")
+    for rel in (card, own_card):
+        write(project, rel, "пересобранная\n")
+    ok, paths, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка с карточками")
+    check("п) карточка харнеса в коммите, своя карточка копии — нет", (True, "", sorted([*SELECTED, card])),
+          (ok, failure, head_paths(project)))
+
+    print("— Ф1-р. index.lock соседа: коммит укладки повторяется, а не отказывает")
+    project = STAND / "проект-замок"
+    make_project(project, passing_hook(STAND / "хук-замок"))
+    archive = STAND / "архив-замок"
+    lay_forward(project, archive)
+    # Обёртка стенда отказывает словами git, пока сосед «держит» индекс: два раза.
+    wrapper = project / "scripts" / "git-commit-locked.sh"
+    real = project / ".git" / "real-wrapper.sh"
+    shutil.copy2(wrapper, real)
+    git(project, "update-index", "--assume-unchanged", "scripts/git-commit-locked.sh")
+    wrapper.write_text(f'n=$(cat "{STAND}/замок-счёт" 2>/dev/null || echo 0)\n'
+                       f'if [ "$n" -lt 2 ]; then echo $((n+1)) > "{STAND}/замок-счёт"; '
+                       "echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2; exit 128; fi\n"
+                       f'exec bash "{real}" "$@"\n', encoding="utf-8")
+    ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка под замком")
+    check("р) замок отпущен — коммит лёг", (True, ""), (ok, failure))
+
+    print("— Ф1-с. настоящий index.lock соседа держится 8 с: add -N ждёт, чужой замок цел до соседа")
+    project = STAND / "проект-замок-долгий"
+    make_project(project, passing_hook(STAND / "хук-замок-долгий"))
+    archive = STAND / "архив-замок-долгий"
+    lay_forward(project, archive)
+    lock = project / ".git" / "index.lock"
+    lock.touch()
+    started, freed = time.monotonic(), []
+
+    def release() -> None:
+        freed.append(lock.exists())
+        lock.unlink(missing_ok=True)
+
+    neighbour = threading.Timer(8, release)
+    neighbour.start()
+    ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка под долгим замком")
+    waited = time.monotonic() - started
+    neighbour.join()
+    check("с) коммит лёг после соседа", (True, ""), (ok, failure))
+    check("с) чужой замок не снят: дожил до своего хозяина", ([True], True), (freed, waited >= 8))
+    check("с) новый файл выпуска в коммите", True, "harness/new.txt" in head_paths(project))
+
+
+    for tag, freed_after in (("отпущен после срока", 14), ("не отпущен", None)):
+        print(f"— Ф1-т. index.lock встал после add -N и пережил срок коммита: {tag}")
+        project = STAND / f"проект-замок-после-{freed_after}"
+        start = make_project(project, passing_hook(STAND / f"хук-замок-после-{freed_after}"))
+        archive = STAND / f"архив-замок-после-{freed_after}"
+        lay_forward(project, archive)
+        wrapper = project / "scripts" / "git-commit-locked.sh"
+        git(project, "update-index", "--assume-unchanged", "scripts/git-commit-locked.sh")
+        lock = project / ".git" / "index.lock"
+        wrapper.write_text(f'touch "{lock}"\n'
+                           "echo \"fatal: Unable to create '.git/index.lock': File exists.\" >&2; exit 128\n",
+                           encoding="utf-8")
+        limit, update.INDEX_LOCK_WAIT_SEC = update.INDEX_LOCK_WAIT_SEC, 10 if freed_after else 2
+        neighbour = threading.Timer(freed_after or 0, lambda: lock.unlink(missing_ok=True))
+        if freed_after:
+            neighbour.start()
+        try:
+            ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive, "Укладка под замком")
+        finally:
+            update.INDEX_LOCK_WAIT_SEC = limit
+            neighbour.cancel()
+        check(f"т) {tag}: отказ, HEAD прежний, файл цел", (False, start, "new v2\n"),
+              (ok, git(project, "rev-parse", "HEAD").stdout.strip(),
+               (project / "harness/new.txt").read_text(encoding="utf-8")))
+        staged = git(project, "ls-files", "--stage", "--", "harness/new.txt").stdout.strip()
+        if freed_after:
+            check("т) отпущен: пустой заготовки в индексе нет", "", staged)
+        else:
+            check("т) не отпущен: чужой замок цел, отказ называет оставшуюся заготовку", (True, True, True),
+                  (lock.exists(), bool(staged), "заготовк" in failure and "harness/new.txt" in failure))
+
+
 def busy_index_cases() -> None:
     print("— Ф1-н. общий индекс занят мигом: новый файл выпуска всё равно в коммите")
     project = STAND / "проект-индекс-занят"
@@ -529,10 +624,13 @@ def busy_index_cases() -> None:
     archive = STAND / "архив-занят-всегда"
     lay_forward(project, archive)
     os.environ.update(busy_index_git(99))
+    limit = getattr(update, "INDEX_LOCK_WAIT_SEC", 0)
+    update.INDEX_LOCK_WAIT_SEC = 3
     try:
         ok, _, _, failure = commit_layout(project, project / ".layout-manifest", archive,
                                           "Укладка харнеса aaaaaaa → bbbbbbb")
     finally:
+        update.INDEX_LOCK_WAIT_SEC = limit
         os.environ.clear()
         os.environ.update(saved)
     check("о) отказ — ok False, HEAD прежний", (False, start),
@@ -853,13 +951,12 @@ def peer_letter_cases() -> None:
 
 
 def main() -> int:
+    groups = (function_cases, refusal_cases, review_minor_cases, busy_index_cases, cards_and_lock_cases,
+              install_cases, peer_letter_cases)
     try:
-        function_cases()
-        refusal_cases()
-        review_minor_cases()
-        busy_index_cases()
-        install_cases()
-        peer_letter_cases()
+        for group in groups:
+            if not sys.argv[1:] or group.__name__ in sys.argv[1:]:
+                group()
     finally:
         shutil.rmtree(STAND, ignore_errors=True)
     if cases.ok:

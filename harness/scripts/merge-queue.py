@@ -136,6 +136,10 @@ GENERATOR_TIMEOUT_SECONDS = 300
 # Реестры, чьи конфликты очередь снимает объединением сторон: записи в них только добавляются.
 UNION_REGISTRIES = ("dev-map.yaml", "harness/config/mechanisms.yaml", "harness/config/probe-mutations.yaml")
 REBASED_PREFIX = "rb-"
+# Свой сторож у тревог переноса: их бывает десятки, и под общим потолком merge-queue-duty
+# они не пускали в карту тревогу о красном master.
+REBASE_KEY_PREFIX, REBASE_WATCHER = abandoned.REBASE_KEY_PREFIX, "merge-queue-rebase"
+ALERT_CEILING = 5   # код alert-task.py: у сторожа открыто карточек по потолок
 LEGACY_BRANCH_PREFIX = "worktree-agent-"
 # Итог и отмена живут дольше любого ожидания: оно ограничено пульсом слиятеля.
 RESULT_TTL_SECONDS = 86400
@@ -888,15 +892,17 @@ def pick_with_readers(where: Path, spans: list, direct: bool = False) -> tuple[l
     if picked.returncode:
         raise LookupError(picked.stderr.strip())
     refusals = reader_lines(picked.stderr)
+    unread = [line for line in refusals if line.startswith("читатели:")]
     named = [line for line in picked.stderr.splitlines() if line.startswith("читатели-имена:")]
-    readers = None if len(named) < len(refusals) else {
+    readers = None if len(named) < len(unread) else {
         n for line in named for n in line.split(" — ", 1)[1].split("|") if n}
     return [n for n in picked.stdout.strip().split("|") if n], refusals, readers
 
 
 def reader_lines(text: str) -> list[str]:
-    """Строки «читатели:» — отказ правила «читает файл»; остальной stderr выбора — шум."""
-    return [line for line in text.splitlines() if line.startswith("читатели:")]
+    """Чего выбор не взял: «читатели:» — отказ правила «читает файл», «не прогнано, тяжёлые» — пробы
+    задетого предмета, которых очередь не гонит. Остальной stderr выбора — шум."""
+    return [line for line in text.splitlines() if line.startswith(("читатели:", select_checks.UNRUN_HEAVY))]
 
 
 def heavy_flag(heavy: set, names: list) -> str:
@@ -3546,7 +3552,7 @@ def rebase_refused_conflict(ctx: Context, entry: Entry) -> None:
         return
     files = entry.stop.files or refusal[1:]
     say("перенос не удался: " + refusal[0])
-    write_alarm(ctx, f"merge-queue:rebase:{entry.branch}",
+    write_alarm(ctx, REBASE_KEY_PREFIX + entry.branch,
                 f"Очередь не перенесла ветку {entry.branch} после конфликта",
                 f"{refusal[0]}. Ветка: {entry.branch}. Файлы конфликта: {', '.join(files) or 'не названы'}. "
                 "Перенос руками: rebase на master в rb-ветку и подача.")
@@ -3692,6 +3698,9 @@ def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> 
             if picked.returncode:
                 fields.update(причина="нет выбора", ступень="выбор")
                 raise Stop(3, f"выбор проверок не получен: {picked.stderr.strip()}")
+            with capture(entry.out):
+                for line in reader_lines(picked.stderr):
+                    say(line)
             names = merge_fast.direct_names(picked.stdout)
             fields["выбор"] = names
             if not names:
@@ -3802,28 +3811,72 @@ def write_alarm(ctx: Context, key: str, title: str, text: str) -> None:
 
 def watch_queue_alarms(ctx: Context) -> None:
     """Дежурный: метки тревог слиятеля — в карточки alert-task.py; принятую метку снимаем. Повтор
-    того же ключа alert-task.py считает повтором, а не новой карточкой."""
+    того же ключа alert-task.py считает повтором, а не новой карточкой. Отказ потолка кончает
+    заход этого сторожа: 22.12 сорок меток переноса звали писателя по кругу каждые 10 минут."""
     alert = ctx.project / "scripts" / "alert-task.py"
     if not alert.is_file():
         return
+    full = set()
     for name in list_names(ctx.queue_dir / "тревоги"):
         try:
             mark = json.loads((ctx.queue_dir / "тревоги" / name).read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
-        code = call_alert(ctx, [f"--key={mark['ключ']}", "--watcher", "merge-queue-duty",
+        watcher = REBASE_WATCHER if mark["ключ"].startswith(REBASE_KEY_PREFIX) else "merge-queue-duty"
+        if watcher in full:
+            continue
+        code = call_alert(ctx, [f"--key={mark['ключ']}", "--watcher", watcher,
                                 "--title", mark["заголовок"], "--text", mark["текст"]])
         if code == 0:
             (ctx.queue_dir / "тревоги" / name).unlink(missing_ok=True)
+        elif code == ALERT_CEILING:
+            full.add(watcher)
 
 
-def watch_abandoned(ctx: Context) -> None:
+def rebase_marks(ctx: Context) -> dict[str, Path]:
+    """Ключ → метка тревоги переноса, которую карта ещё не приняла."""
+    found = {}
+    for name in list_names(ctx.queue_dir / "тревоги"):
+        path = ctx.queue_dir / "тревоги" / name
+        try:
+            key = json.loads(path.read_text(encoding="utf-8"))["ключ"]
+        except FileNotFoundError:
+            continue
+        if key.startswith(REBASE_KEY_PREFIX):
+            found[key] = path
+    return found
+
+
+def rejected_branches(ctx: Context) -> list[dict] | None:
+    """Ветки, что отказаны или выпали из очереди, — без срока: срок брошенной судит watch_abandoned.
+    None — карта не разобралась: открытых тревог не видно, и гасить по такому суду нельзя."""
+    try:
+        return abandoned.find(ctx.queue_dir, ctx.project, ctx.log_dir / f"{MQ_JOURNAL}.jsonl",
+                              ctx.project / "dev-map.yaml", 0, ctx.abandoned_window,
+                              marks=set(rebase_marks(ctx)))
+    except abandoned.yaml.YAMLError:
+        say("карта не разобрана: суд отказанных веток ждёт следующего захода")
+        return None
+
+
+def settle_rebase_alarms(ctx: Context, rejected: list[dict]) -> None:
+    """Дежурный: тревога «очередь не перенесла ветку» держится, пока ветка отказана. Слита, снята
+    или подана снова — метка снимается, тревога гаснет: гасить её было некому."""
+    if not (ctx.project / "scripts" / "alert-task.py").is_file():
+        return
+    red = {REBASE_KEY_PREFIX + name for item in rejected for name in item["имена"]}
+    for key, path in rebase_marks(ctx).items():
+        if key not in red:
+            path.unlink(missing_ok=True)
+    call_alert(ctx, ["--settle", REBASE_KEY_PREFIX, "--red", *sorted(red)])
+
+
+def watch_abandoned(ctx: Context, rejected: list[dict]) -> None:
     """Дежурный: ветки, отказанные или выпавшие из очереди и не поданные снова, — тревога-карточка
     на каждую, событие и снимок для статуса. Переподачи нет: отказ воротами требует починки."""
-    found = abandoned.find(ctx.queue_dir, ctx.project, ctx.log_dir / f"{MQ_JOURNAL}.jsonl",
-                           ctx.project / "dev-map.yaml", ctx.abandoned_hours, ctx.abandoned_window)
+    found = [item for item in rejected if time.time() - item["ждёт_с"] > ctx.abandoned_hours * 3600]
     emit = lambda item: events.emit(SRC, "mq.брошена", "error", journal="merge-queue-duty", data=item)  # noqa: E731
-    abandoned.watch(ctx.queue_dir, found, lambda argv: call_alert(ctx, argv), emit)
+    abandoned.watch(ctx.queue_dir, found, lambda argv: call_alert(ctx, argv), emit, rejected)
 
 
 def requeue_held(ctx: Context, name: str, request: dict) -> None:
@@ -4320,8 +4373,11 @@ def serve_orphans(ctx: Context) -> int:
     # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
     watch_pack_stall(ctx)
     watch_master_red(ctx)
+    rejected = rejected_branches(ctx)
+    if rejected is not None:
+        settle_rebase_alarms(ctx, rejected)
+        watch_abandoned(ctx, rejected)
     watch_queue_alarms(ctx)
-    watch_abandoned(ctx)
     if release_waits(ctx):
         return 0
     handle = try_lock(ctx)

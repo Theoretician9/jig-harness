@@ -43,9 +43,36 @@ pane_tmux() {  # подкоманда tmux и её доводы
 send_to_pane() {  # текст
     local flat="${1//$'\n'/ }"
     flat="${flat//$'\r'/ }"
+    pane_no_question || return 1
     pane_tmux send-keys -t "${TMUX_SESSION:-}" -l -- "$flat" || return 1
     sleep "${PANE_ENTER_DELAY:-0.7}"
+    pane_no_question || return 1  # вопрос мог открыться, пока текст набирался
     pane_tmux send-keys -t "${TMUX_SESSION:-}" Enter || return 1
+}
+
+# Открытый вопрос Claude Code (запрос разрешения, выбор варианта): Enter ответил бы на него
+# «Yes» за владельца. Признак — место, а не слова: вопрос стоит вместо строки ввода, и экран
+# кончается подсказкой клавиш, а у входа (/login) — пунктом с номером. Под цитатой вопроса
+# всегда есть строка ввода и строка состояния.
+pane_screen_asks() {  # экран на stdin; 0 — вопрос открыт
+    LC_ALL=C awk '
+        /^ *(❯|>|▶) +[0-9]+[.] / { choice = 1 }
+        NF { prev = last; last = $0 }
+        END {
+            hint = tolower(prev " " last) ~ /esc to cancel|enter to (confirm|select|continue|save)/
+            exit !(hint || choice && last ~ /^ *((❯|>|▶) +)?[0-9]+[.] /)
+        }'
+}
+
+# 0 — вводить можно. 1 — открыт вопрос (след в журнале доставки) или tmux завис на снимке:
+# ввод вис бы так же и держал звонящего второй предел. Снимок просто не удался — ввод идёт.
+pane_no_question() {
+    pane_tmux capture-pane -p -t "${TMUX_SESSION:-}" 2>/dev/null || { [ -z "${PANE_HUNG:-}" ]; return; }
+    pane_screen_asks <<< "$PANE_OUT" || return 0
+    PANE_HUNG="вопрос на экране: ввод не подан, Enter ответил бы на него за владельца"
+    [ -z "${LOG_DIR:-}" ] || HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/lib/pane.sh \
+        delivery.question_open held "окно=${TMUX_SESSION:-}" "когда=$(date +%s.%N)"
+    return 1
 }
 
 # Отдать очередь модели сразу: аккорд Ctrl+X Ctrl+S (chat:sendNow). Клавиши идут

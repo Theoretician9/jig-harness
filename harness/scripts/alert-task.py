@@ -8,7 +8,9 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
 
     alert-task.py --key K --title T --text X [--watcher W] [--line L]
     alert-task.py --resolve K        # сторож видит зелёное
-    alert-task.py --drain            # донести отложенное и погасить тревоги снятых сторожей
+    alert-task.py --settle P --red K…  # красны сейчас только K: прочие ключи под приставкой P зеленеют
+    alert-task.py --drain            # донести отложенное, погасить тревоги снятых сторожей,
+                                     # карточки погашенных тревог — из plan в «принято»
     alert-task.py --is-green K       # приёмка: 0 и «ЗЕЛЁНОЕ K», иначе 1
     alert-task.py --open             # открытые ключи
     alert-task.py --sweep-orphans    # после отката: погасить тревоги сторожей вне описи раскладки
@@ -27,6 +29,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import fcntl
+import functools
 import json
 import os
 import re
@@ -217,40 +220,33 @@ def compact_journal(paths: Paths) -> None:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        rows = cards.compact_rows(cards.parse_journal(journal_lines(paths)), time.time())
+        lines = journal_lines(paths)
+        rows = cards.compact_rows(cards.parse_journal(lines), time.time())
+        if len(rows) == len(lines):
+            return          # всё свежее: запись того же файла — лишняя работа каждого зова
         body = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
         tmp = paths.journal.with_suffix(".tmp")
         tmp.write_text(body, encoding="utf-8")
         os.replace(tmp, paths.journal)
 
 
-def alert_states(lines: list) -> dict:
-    """{ключ: {state, watcher, id, since, repeats}} за один проход журнала.
-
-    Судья библиотеки (cards.state_of) открытой считает тревогу только с рождением
-    в журнале. «Повтор» же пишется лишь тогда, когда карточка с этим источником
-    открыта в карте, — значит, «повтор» без последующего «зелёного» тоже открытая
-    тревога, даже если рождение журнал потерял (находка sample-28: такая карточка не
-    закрывалась никогда — гашение не писало «зелёное»)."""
-    rows = cards.parse_journal(lines)
+def alert_states(rows: list) -> dict:
+    """{ключ: {state, watcher, id, since, repeats}} за один проход журнала."""
     last: dict = {}
     for row in rows:
         if row.get("ключ"):
             last[row["ключ"]] = row
     states = {}
     for key, item in cards.fold_journal(rows).items():
-        state = cards.state_of(item)
-        if state == "нет" and item["judged"] == "повтор":
-            state = "открыта"
         source = item["birth"] or last[key]
-        states[key] = {"state": state, "watcher": watcher_of(key, source.get("сторож")),
+        states[key] = {"state": cards.state_of(item), "watcher": watcher_of(key, source.get("сторож")),
                        "id": source.get("id") or "", "since": source.get("ts"),
                        "repeats": item["repeats"]}
     return states
 
 
 def alert_state(lines: list, key: str) -> str:
-    found = alert_states([x for x in lines if key in x]).get(key)
+    found = alert_states(cards.parse_journal(x for x in lines if key in x)).get(key)
     return found["state"] if found else "нет"
 
 
@@ -260,9 +256,16 @@ def valid_key(key: str) -> bool:
 
 def archive_ids(paths: Paths) -> set:
     try:
-        return cards.task_ids(yaml.safe_load(paths.archive.read_text(encoding="utf-8")) or {})
+        return cards.task_ids(cards.parse_map(paths.archive.read_text(encoding="utf-8")))
     except OSError:
         return set()
+
+
+@functools.lru_cache(maxsize=1)
+def parsed_map(text: str) -> dict:
+    """Разбор одного текста карты — один на процесс: донос судит строки очереди по одной,
+    а карта между ними обычно та же. Результат общий, менять его нельзя."""
+    return cards.parse_map(text)
 
 
 # ── карточка ────────────────────────────────────────────────────────────────
@@ -289,7 +292,19 @@ def build_summary(paths: Paths, watcher: str, text: str) -> str:
     return (head + body + tail)[:ceiling]
 
 
-def render_card(card_id: str, key: str, title: str, summary: str, watcher: str) -> str:
+def for_builder(paths: Paths, key: str) -> bool:
+    """Тревога о коде харнеса у копии: чинит её тот, кто строит харнес, а не смена копии."""
+    if setting("EVOLUTION_ROLE", "") != "copy":
+        return False
+    try:
+        data = yaml.safe_load((paths.project / "harness" / "config" / "queue.yaml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    prefixes = (data or {}).get("тревоги_строителя") or []
+    return key.startswith(tuple(prefixes))
+
+
+def render_card(card_id: str, key: str, title: str, summary: str, builder: bool) -> str:
     today = datetime.date.today().isoformat()
     check = {"команда": f"python3 scripts/alert-task.py --is-green {key}",
              "ждём": f"ЗЕЛЁНОЕ {key}"}
@@ -301,6 +316,7 @@ def render_card(card_id: str, key: str, title: str, summary: str, watcher: str) 
         f"        источник: {cards.ALERT_SOURCE_PREFIX}{key}",
         f"        заведено: \"{today}\"",
         "        завёл: scripts/alert-task.py",
+        *(["        исполнитель: строитель"] if builder else []),
         f"        глубина: {depth}",
         f"        title: {json.dumps(title, ensure_ascii=False)}",
         f"        summary: {json.dumps(summary, ensure_ascii=False)}",
@@ -314,14 +330,12 @@ def render_card(card_id: str, key: str, title: str, summary: str, watcher: str) 
 
 # ── зов: решение под локом ──────────────────────────────────────────────────
 
-def open_keys_of(paths: Paths, data: dict, watcher: str, skip: str) -> list:
+def open_keys_of(rows: list, data: dict, watcher: str, skip: str) -> list:
     """Открытые ключи сторожа: журнал говорит «открыта» И карточка ещё открыта.
     Только журнал держал бы место за карточкой, которую уже закрыли руками.
     Карта приходит разобранной: разбор живой карты стоит 15 с, а 16.12 его повторяли
     на каждый открытый ключ каждой строки очереди."""
-    lines = journal_lines(paths)
-    rows = cards.parse_journal(lines)
-    states = alert_states(lines)
+    states = alert_states(rows)
     keys = {r["ключ"] for r in rows
             if r.get("сторож") == watcher and r.get("ключ") and r["ключ"] != skip}
     return sorted(k for k in keys if states[k]["state"] == "открыта"
@@ -351,24 +365,26 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
         # Зелёное судится и здесь, под локом карты: донос проверяет его до лока,
         # а ждёт лок секунды — «зелёное», легшее за это время, иначе получало
         # «повтор» поверх себя, и тревога оставалась красной (находка sample-11).
-        if green_after(journal_lines(paths), key, str(intent.get("ts"))):
+        lines = journal_lines(paths)
+        if green_after(lines, key, str(intent.get("ts"))):
             result.kind = "снята-до-записи"
             log_event(paths, result.kind, key, watcher=watcher)
             return False
-        data = chosen["data"] = cards.parse_map(map_text)
+        data = chosen["data"] = parsed_map(map_text)
         found = cards.open_card_in(data, source)
         if found:
             result.kind = "беклог" if found.get("status") == "беклог" else "повтор"
             result.card_id = found["id"]
             log_event(paths, result.kind, key, found["id"], watcher=watcher)
             return False
-        opened = open_keys_of(paths, data, watcher, key)
+        rows = cards.parse_journal(lines)
+        opened = open_keys_of(rows, data, watcher, key)
         ceiling = setting(f"ALERT_TASKS_PER_WATCHER_{watcher.upper().replace('-', '_')}",
                           setting("ALERT_TASKS_PER_WATCHER", "3"))
         if len(opened) >= int(ceiling):
             result.kind = "потолок"
             result.open_count = len(opened)
-            refused = {r["ключ"] for r in cards.parse_journal(journal_lines(paths))
+            refused = {r["ключ"] for r in rows
                        if r.get("событие") == "потолок" and r.get("сторож") == watcher}
             result.refused_count = len(refused | {key})
             log_event(paths, "потолок", key, why=f"открыто {len(opened)}", watcher=watcher)
@@ -387,7 +403,7 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
         prefix = cards.приставка_линии(chosen["line"])
         chosen["id"] = cards.идентификатор(prefix, title, taken, "alert-" + key.replace(":", "-"))
         chosen["title"], chosen["summary"] = title, summary
-        return [render_card(chosen["id"], key, title, summary, watcher)]
+        return [render_card(chosen["id"], key, title, summary, for_builder(paths, key))]
 
     def committed() -> None:
         active = активная_линия()
@@ -398,6 +414,8 @@ def process(paths: Paths, intent: dict, wait: float, born_event: str) -> Outcome
         log_event(paths, born_event, key, chosen["id"], why, watcher=watcher)
         result.kind, result.card_id = born_event, chosen["id"]
 
+    # Разбор — до лока: под ним его ждали бы все писатели карты, а текст там обычно тот же.
+    parsed_map(paths.map.read_text(encoding="utf-8"))
     cards.write_cards_locked(paths.map, line_id, build, recheck=decide,
                              lock_wait_sec=wait, committed=committed)
     return result
@@ -459,8 +477,9 @@ def enqueue(paths: Paths, intent: dict) -> None:
 
 
 def green_after(lines: list, key: str, stamp: str) -> bool:
+    # Разбираются только строки ключа: журнал — тысячи строк, а спрашивают на каждую строку очереди.
     return any(r.get("ключ") == key and r.get("событие") == cards.GREEN_EVENT
-               and cards.epoch(r.get("ts")) > cards.epoch(stamp) for r in cards.parse_journal(lines))
+               and cards.epoch(r.get("ts")) > cards.epoch(stamp) for r in cards.parse_journal(x for x in lines if key in x))
 
 
 def drain(paths: Paths) -> dict:
@@ -493,7 +512,7 @@ def drain_held(paths: Paths, stats: dict) -> dict:
         print(f"alert-task: в очереди {broken} строк без ключа пропущено", file=sys.stderr)
     wait = float(setting("ALERT_LOCK_WAIT_SEC", "5"))
     lines = journal_lines(paths)
-    handled = set()
+    handled, ceilings = set(), {}
     for row in rows:
         key = row["key"]
         if green_after(lines, key, str(row.get("ts"))):
@@ -516,9 +535,11 @@ def drain_held(paths: Paths, stats: dict) -> dict:
             stats["repeats"] += 1
         elif outcome.kind == "потолок":
             stats["ceiling"] += 1
-            say_ceiling(outcome)
+            ceilings[outcome.watcher] = outcome
         else:
             stats["dropped"] += 1
+    for outcome in ceilings.values():       # доска — раз на сторожа, числа последней строки
+        say_ceiling(outcome)
     # Строки, легшие за время суда, и новое намерение того же ключа (свежее ts) остаются.
     with QueueLock(paths):
         remaining = [r for r in queue_rows(paths) if row_id(r) not in handled]
@@ -614,6 +635,20 @@ def command_resolve(paths: Paths, key: str) -> int:
     return 0
 
 
+def command_settle(paths: Paths, prefix: str, red: list) -> int:
+    """Сторож назвал красное сейчас — прочие его открытые ключи под приставкой зеленеют.
+    Суд по состоянию, а не по переходу: гашение, пришедшее раньше запоздалого зова,
+    повторит следующий прогон сторожа."""
+    if called_from_session(paths):
+        return refuse_session(paths, prefix, None)
+    gone = {key: who for key, who in open_alert_watchers(paths).items()
+            if key.startswith(prefix) and key not in red}
+    for key, who in gone.items():
+        log_event(paths, cards.GREEN_EVENT, key, why="сторож не назвал красным", watcher=who)
+    print(f"погашено {len(gone)}")
+    return 0
+
+
 def command_is_green(paths: Paths, key: str) -> int:
     lines = journal_lines(paths)
     state = alert_state(lines, key)
@@ -629,7 +664,7 @@ def command_is_green(paths: Paths, key: str) -> int:
 
 
 def command_open(paths: Paths) -> int:
-    for key, item in sorted(alert_states(journal_lines(paths)).items()):
+    for key, item in sorted(alert_states(cards.parse_journal(journal_lines(paths))).items()):
         if item["state"] == "открыта":
             print(f"{key}\t{item['id']}\tповторов {item['repeats']}\tс {item['since']}")
     return 0
@@ -656,7 +691,7 @@ def retired_watchers(paths: Paths) -> set:
 def open_alert_watchers(paths: Paths) -> dict:
     """{ключ: сторож} открытых тревог и отложенных намерений."""
     lines = journal_lines(paths)
-    found = {key: item["watcher"] for key, item in alert_states(lines).items()
+    found = {key: item["watcher"] for key, item in alert_states(cards.parse_journal(lines)).items()
              if item["state"] == "открыта"}
     for row in queue_rows(paths):
         # Строка очереди, по которой уже есть «зелёное» позже, второго не рождает.
@@ -724,6 +759,59 @@ def command_sweep_orphans(paths: Paths) -> int:
     return 0
 
 
+def accept_card(text: str, card_id: str) -> str:
+    """Текст карты с карточкой в «принято» — как пишет acceptance.py; карточки нет — текст прежний."""
+    found = cards.блок(text, card_id)
+    if not found:
+        return text
+    body, start, end = found
+    # Второе принято_когда YAML взял бы молча: прежняя дата снимается.
+    body = re.sub(r"(?m)^\s+принято_когда:.*\n", "", body)
+    accepted = rf'\g<1>\g<2>принято\g<1>принято_когда: "{datetime.date.today().isoformat()}"'
+    return text[:start] + re.sub(r"(\n\s+)(status: )plan", accepted, body, count=1) + text[end:]
+
+
+def green_plan_cards(paths: Paths, text: str) -> list:
+    """id карточек в plan, чья тревога зелёная, а проверка — та самая --is-green. Взятая в работу,
+    беклог и чужая проверка — не наши: их ведёт исполнитель, отложил владелец, судит приёмка.
+    Отложенное намерение новее зелёного — беда вернулась, а журнал о ней ещё не знает."""
+    lines = journal_lines(paths)
+    returned = {row["key"] for row in queue_rows(paths)
+                if not green_after(lines, row["key"], str(row.get("ts")))}
+    green = {item["id"]: cards.ALERT_SOURCE_PREFIX + key
+             for key, item in alert_states(cards.parse_journal(lines)).items()
+             if item["state"] == "зелёное" and key not in returned}
+    return [card_id for card_id, body, _, _ in cards.блоки(text)
+            if card_id in green and cards.поле(body, "status") == "plan"
+            and cards.поле(body, "источник") == green[card_id]
+            and f"--is-green {green[card_id].removeprefix(cards.ALERT_SOURCE_PREFIX)}\"" in body]
+
+
+def accept_green_cards(paths: Paths) -> int:
+    """Карточки погашенных тревог — из plan в «принято»: их проверка (--is-green) уже зелёная, а
+    приёмка судит только test, куда карточку без работы никто не переводит. 22.12 таких висела 21.
+    Не в test: коммит с plan → test гейт пайплайна не пускает без глубины, подписанной сменой.
+    Тревога покраснеет снова — писатель заведёт новую карточку. Занятый лок — до следующего доноса."""
+    if not green_plan_cards(paths, paths.map.read_text(encoding="utf-8")):
+        return 0
+
+    def closed(text: str, ids: list) -> str:
+        new_text = functools.reduce(accept_card, ids, text)
+        if cards.task_ids(cards.parse_map(new_text)) != cards.task_ids(cards.parse_map(text)):
+            raise cards.MapRefused("ОТКАЗ: правка статуса изменила список задач")
+        return new_text
+
+    with cards.map_lock(cards.lock_path(), float(setting("ALERT_LOCK_WAIT_SEC", "5"))):
+        text = paths.map.read_text(encoding="utf-8")
+        ids = green_plan_cards(paths, text)
+        if not ids:
+            return 0
+        cards.write_map(paths.map, closed(text, ids))
+        cards.commit_from_head(paths.map, lambda head, name: {name: closed(head(name), ids)}, ids,
+                               "тревога погашена,")
+    return len(ids)
+
+
 def command_drain(paths: Paths) -> int:
     compact_journal(paths)
     retired_count = retire_alerts(paths)
@@ -739,6 +827,13 @@ def command_drain(paths: Paths) -> int:
           f"снято {stats['dropped']}, осталось {stats['left']}{ceiling}{retired_tail}")
     if stats["left"]:
         print(f"в очереди {stats['left']}: {stats['reason']}")
+    try:
+        accepted = accept_green_cards(paths)
+    except (cards.LockBusy, yaml.YAMLError, OSError, cards.MapRefused) as error:
+        print(f"карточки погашенных тревог ждут следующего доноса: {error}", file=sys.stderr)
+        return 0
+    if accepted:
+        print(f"карточек погашенных тревог принято: {accepted}")
     return 0
 
 
@@ -755,6 +850,8 @@ def parse_args(argv: list) -> argparse.Namespace:
     parser.add_argument("--watcher")
     parser.add_argument("--line")
     parser.add_argument("--resolve")
+    parser.add_argument("--settle", metavar="ПРИСТАВКА")
+    parser.add_argument("--red", nargs="*", default=[], metavar="КЛЮЧ")
     parser.add_argument("--is-green", dest="is_green")
     parser.add_argument("--drain", action="store_true")
     parser.add_argument("--open", action="store_true")
@@ -763,13 +860,15 @@ def parse_args(argv: list) -> argparse.Namespace:
     args = parser.parse_args(argv)
     named = [v for v in (args.key, args.resolve, args.is_green) if v is not None]
     flags = (args.drain, args.open, args.sweep_orphans, args.selftest)
-    modes = len(named) + sum(1 for f in flags if f)
+    modes = len(named) + sum(1 for f in flags if f) + (args.settle is not None)
     if modes != 1:
         parser.error("нужен ровно один режим: "
-                     "--key/--resolve/--is-green/--drain/--open/--sweep-orphans/--selftest")
+                     "--key/--resolve/--settle/--is-green/--drain/--open/--sweep-orphans/--selftest")
     for value in named:
         if not valid_key(value):
             parser.error(f"ключ «{value[:30]}» не по форме <сторож>:<род беды> (≤{KEY_MAX} знаков)")
+    if args.settle is not None and not valid_key(args.settle):
+        parser.error(f"приставка «{args.settle[:30]}» не начинается со «<сторож>:»")
     if args.key is not None and not args.title:
         parser.error("--key требует --title")
     return args
@@ -784,6 +883,8 @@ def main(argv: list) -> int:
         return command_raise(paths, args)
     if args.resolve is not None:
         return command_resolve(paths, args.resolve)
+    if args.settle is not None:
+        return command_settle(paths, args.settle, args.red)
     if args.is_green is not None:
         return command_is_green(paths, args.is_green)
     if args.open:

@@ -578,8 +578,10 @@ def parse_journal(lines) -> list:
 def fold_journal(rows: list) -> dict:
     """{ключ: состояние} за ОДИН проход журнала.
 
-    Состояние: judged — последнее судимое событие, has_card — рождалась ли
-    карточка, birth — последнее рождение, repeats — повторов после него.
+    Состояние: judged — последнее судимое событие, has_card — есть ли у ключа
+    карточка, birth — последнее рождение, repeats — повторов после него. «Повтор»
+    пишется, только когда карточка открыта в карте: рождения журнал не помнит —
+    им считается первый повтор с id (находка sample-28: такую тревогу не гасил никто).
     Разбор журнала на каждый ключ отдельно растёт как ключи × строки, а осмотр
     очереди зовёт это на каждом вызове."""
     folded: dict = {}
@@ -598,6 +600,8 @@ def fold_journal(rows: list) -> dict:
             item["repeats"] = 0
         elif event == "повтор":
             item["repeats"] += int(row.get("число") or 1)
+            if item["birth"] is None and row.get("id"):
+                item["has_card"], item["birth"] = True, row
     return folded
 
 
@@ -616,21 +620,26 @@ def key_state(lines, key: str) -> str:
 
 
 COMPACT_AGE_SEC = 86400
+# События, которые состояния ключа не меняют: их серия сливается, хоть они и чередуются.
+STATELESS_EVENTS = ("потолок", "отложено")
 
 
 def compact_rows(rows: list, now: float) -> list:
     """Подряд идущие повторы одного ключа старше суток сливаются в одну строку
     с полем «число». Порядок событий ключа и его состояние не меняются: сливается
-    только серия повторов без рождений и зелёных между ними. Свежие повторы
-    остаются дословно — «200 зовов = 200 строк» верно за последние сутки."""
+    только серия повторов без рождений и зелёных между ними. «Потолок» и «отложено»
+    состояния не меняют — у ключа по одной старой строке каждого (22.12 их было
+    33 тыс. из 35, журнал — 7,8 МБ на каждый зов). Свежие строки остаются дословно —
+    «200 зовов = 200 строк» верно за последние сутки."""
     out: list = []
     last_of: dict = {}
     for row in rows:
-        key = row.get("ключ")
+        event = row.get("событие")
+        key = row.get("ключ") and (row["ключ"], event if event in STATELESS_EVENTS else "")
         old = epoch(row.get("ts")) < now - COMPACT_AGE_SEC
         prev = last_of.get(key)
-        if (key and row.get("событие") == "повтор" and old and prev is not None
-                and prev.get("событие") == "повтор" and prev.get("_old")):
+        if (key and event in ("повтор", *STATELESS_EVENTS) and old and prev is not None
+                and prev.get("событие") == event and prev.get("_old")):
             prev["число"] = int(prev.get("число") or 1) + int(row.get("число") or 1)
             prev["ts"] = row.get("ts")
             continue
@@ -657,8 +666,15 @@ def alert_weights(journal_path: str, data: dict) -> dict:
         lines = Path(journal_path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return {}
-    folded = fold_journal(parse_journal(lines))
     tasks = {t.get("id"): t for line in data.get("lines") or [] for t in line.get("tasks") or []}
+    # Вес бывает только у ключа с карточкой: прочие строки не разбираем — их на шторме десятки тысяч,
+    # а осмотр очереди читает журнал на каждом шаге.
+    carded = {str(t.get("источник")).removeprefix(ALERT_SOURCE_PREFIX) for t in tasks.values()
+              if str(t.get("источник")).startswith(ALERT_SOURCE_PREFIX) and t.get("status") not in NOT_WEIGHTED_STATUSES}
+    if not carded:
+        return {}
+    named = re.compile("|".join(map(re.escape, carded)))
+    folded = fold_journal(parse_journal(line for line in lines if named.search(line)))
     found = {}
     for key, item in folded.items():
         if state_of(item) != "открыта":

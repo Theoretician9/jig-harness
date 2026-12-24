@@ -72,9 +72,11 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 
-konf_zagruzit
-PROEKT="$(konf_iz_fajla PROJECT_DIR)"
-SHABLON="$PROEKT/harness/panel/$UNIT_NAME.in"
+# harness.conf пишет агент, а скрипт зовут под root: его не исполняют и путь из него не берут —
+# только из install.conf, файла root.
+PROEKT="$(HARNESS_CONF=/dev/null konf_iz_fajla PROJECT_DIR)"
+# Установщик зовёт под root и даёт шаблон из своего пакета: шаблон проекта правит агент.
+SHABLON="${PANEL_UNIT_TEMPLATE:-$PROEKT/harness/panel/$UNIT_NAME.in}"
 [ -f "$SHABLON" ] || SHABLON="$ZDES/../панель/$UNIT_NAME.in"
 
 if [ "${1:-}" = "--показать" ]; then

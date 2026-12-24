@@ -1,0 +1,50 @@
+   Esc to cancel · Tab to amend
+
+  Это цитата.
+
+✻ Cooked for 0s · done 5:16 PM
+
+❯ CASE:agent
+
+● 10 background agents launched (↓ to manage)
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   ├ Уборка стенда
+   └ Уборка стенда
+
+● Agent "Уборка стенда" finished · 5s
+
+● Готово.
+
+✻ Waiting for 9 background agents to finish
+
+● Agent "Уборка стенда" finished · 5s
+
+● Готово.
+
+✻ Waiting for 8 background agents to finish
+
+● Agent "Уборка стенда" finished · 6s
+
+● Готово.
+
+✻ Waiting for 7 background agents to finish
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · /tasks to see subagents · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Уборка стенда                                                                    6s · ↓ 15 tokens
+  ◯ general-purpose  Уборка стенда                                                                    6s · ↓ 15 tokens
+  ◯ general-purpose  Уборка стенда                                                                    5s · ↓ 15 tokens
+  ◯ general-purpose  Уборка стенда                                                                    4s · ↓ 15 tokens
+  ◯ general-purpose  Уборка стенда                                                                    3s · ↓ 15 tokens
+  ↓ 2 more

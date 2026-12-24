@@ -130,15 +130,18 @@ def render_svg(digest) -> str:
     return "".join(parts)
 
 
-def to_png(svg_path, png_path) -> bool:
+def to_png(svg_path, png_path) -> str:
+    """Пусто — картинка есть; иначе причина словами."""
     if shutil.which("convert") is None:
-        return False
+        return "convert не стоит: пакет imagemagick"
     try:
         done = subprocess.run(["convert", str(svg_path), str(png_path)], capture_output=True,
                               timeout=CONVERT_TIMEOUT_S, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return False
-    return done.returncode == 0 and Path(png_path).is_file() and Path(png_path).stat().st_size > 0
+        return f"convert не уложился в {CONVERT_TIMEOUT_S} с"
+    if done.returncode == 0 and Path(png_path).is_file() and Path(png_path).stat().st_size > 0:
+        return ""
+    return f"convert, код {done.returncode}: {done.stderr.decode(errors='replace').strip()[-300:]}"
 
 
 def caption(digest, stale_at) -> str:
@@ -172,14 +175,26 @@ def in_quiet(moment, quiet) -> bool:
     return start <= hour < end if start <= end else hour >= start or hour < end
 
 
+def laid_out_at():
+    """«ГГГГ-ММ-ДД ЧЧ:ММ» последней раскладки харнеса (опись .layout-manifest); описи нет — пусто."""
+    try:
+        stamp = (Path(config.конфиг()["PROJECT_DIR"]) / ".layout-manifest").stat().st_mtime
+    except (OSError, KeyError):
+        return ""
+    return dt.datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
+
+
 def due(moment, times, quiet, state):
-    """Слот «ГГГГ-ММ-ДД ЧЧ:ММ» — последний наступивший сегодня и ещё не отправленный; иначе None."""
+    """Слот «ГГГГ-ММ-ДД ЧЧ:ММ» — последний наступивший сегодня и ещё не отправленный; иначе None.
+    Копия, не славшая сводку ни разу, слоты до своей раскладки не пропускала: их ещё не было."""
     if in_quiet(moment, quiet):
         return None
     passed = sorted(t for t in times.split() if t <= moment.strftime("%H:%M"))
     if not passed:
         return None
     slot = f"{moment.date().isoformat()} {passed[-1]}"
+    if not state.get("слот") and slot < laid_out_at():
+        return None
     return None if state.get("слот") == slot else slot
 
 
@@ -233,11 +248,12 @@ def deliver(digest, on_request, chat) -> int:
     with tempfile.TemporaryDirectory(prefix="digest-picture-") as tmp:
         svg, png = Path(tmp) / "svodka.svg", Path(tmp) / "svodka.png"
         svg.write_text(render_svg(digest), encoding="utf-8")
-        if to_png(svg, png):
+        trouble = to_png(svg, png)
+        if not trouble:
             writer(*"--resolve digest-picture:render".split())
             return send(["--photo", str(png), "--caption", caption(digest, stale_at)], on_request, chat)
     writer(*"--key digest-picture:render".split(), "--title", "Сводка ушла текстом: картинка не нарисована",
-           "--text", "convert недоступен или упал")
+           "--text", trouble)
     ceiling = config.status_ceiling(config.из_файла(config.путь_harness_conf()))
     return send([text_summary(digest, stale_at, ceiling)], on_request, chat)
 
@@ -258,16 +274,21 @@ def main(argv) -> int:
     if "--по-запросу" not in argv and "--по-расписанию" not in argv:
         print("нужен --по-расписанию или --по-запросу [--чат ID]", file=sys.stderr)
         return 2
+    if "--по-запросу" in argv:
+        digest = read_digest()
+        chat = argv[argv.index("--чат") + 1] if "--чат" in argv else None
+        return 1 if digest is None else deliver(digest, True, chat)
+    # Срок — раньше чтения: у новой копии digest.json ещё не писали, а карточку снимает только
+    # отрисовка. Цена: поломка digest.json видна к слоту, а не через пять минут.
+    state = load_state()
+    slot = due(now(), env_or_conf("DIGEST_TIMES", "09:00 21:00"), env_or_conf("QUIET_HOURS", "00-08"), state)
+    if slot is None:
+        return 0
     digest = read_digest()
     if digest is None:
         return 1
-    if "--по-запросу" in argv:
-        chat = argv[argv.index("--чат") + 1] if "--чат" in argv else None
-        return deliver(digest, True, chat)
-    state = load_state()
-    slot = due(now(), env_or_conf("DIGEST_TIMES", "09:00 21:00"), env_or_conf("QUIET_HOURS", "00-08"), state)
     fp = fingerprint(digest)
-    if slot is None or state.get("отпечаток") == fp:
+    if state.get("отпечаток") == fp:
         return 0
     if deliver(digest, False, None) == 0:
         save_state(slot, fp)

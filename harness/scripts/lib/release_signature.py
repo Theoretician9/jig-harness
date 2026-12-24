@@ -18,7 +18,6 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import config as конф  # noqa: E402
 
 PRINCIPAL = "harness-release"
 MANIFEST_HEADER = "манифест-sha256:"
@@ -74,6 +73,8 @@ def build_manifest(repo, commit: str) -> str:
 def _passport() -> dict:
     """Паспорта нет — пустой словарь; есть, но не читается — OSError наверх: это не
     «ключа нет», и переходный режим без ключа из такого паспорта начинаться не должен."""
+    # Импорт здесь: root-копия (root-act.py) судит подпись без паспорта и без кода проекта.
+    import config as конф
     путь = Path(конф.путь_install_conf())
     if not путь.exists():
         return {}
@@ -145,6 +146,7 @@ def _signing_key() -> Path | None:
         return None
     path = Path(name)
     if not path.is_absolute():
+        import config as конф
         path = Path(конф.конфиг()["SECRETS_DIR"]) / name
     return path if path.is_file() else None
 

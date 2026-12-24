@@ -1157,6 +1157,16 @@ def warden_offered():
               (offered(take), take))
 
 
+@case
+def builder_cards_not_offered():
+    """Карточка с `исполнитель: строитель` — не недобор копии: её чинит тот, кто строит харнес."""
+    mine = cards("p", 2)
+    foreign = [{**card, "исполнитель": "строитель"} for card in cards("b", 3)]
+    with Stand("medium", foreign + mine) as s:
+        take = s.measure(BASE).get("к_взятию")
+        check("строитель: к взятию только своё", sorted(take or []) == ["p1", "p2"], take)
+
+
 # ═══════════════════════════ ждёт владельца и мало задач ══════════════════════
 
 def waiting_map():

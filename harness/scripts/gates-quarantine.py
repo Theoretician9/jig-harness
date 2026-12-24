@@ -269,9 +269,12 @@ def renew(args) -> int:
     return 1 if refused else 0
 
 
-def gate_label(gate: str) -> str:
-    """Стабильная латинская метка гейта: имя кириллическое, а ключ тревоги — [a-z0-9:._-]."""
-    return hashlib.sha1(str(gate).encode("utf-8")).hexdigest()[:10]
+KEY_PREFIX = "gates-quarantine:"
+
+
+def alert_key(gate: str) -> str:
+    """Стабильный латинский ключ гейта: имя кириллическое, а ключ тревоги — [a-z0-9:._-]."""
+    return KEY_PREFIX + hashlib.sha1(str(gate).encode("utf-8")).hexdigest()[:10]
 
 
 def alert_command() -> list:
@@ -281,10 +284,20 @@ def alert_command() -> list:
 
 
 def watch(args) -> int:
-    """Сторож: по задаче смене на каждую запись, что истекает в запас или негодна."""
-    if not Path(args.quarantine).is_file():
-        return 0
-    return 1 if alert(deadline_findings(args)) else 0
+    """Сторож: по задаче смене на каждую запись, что истекает в запас или негодна; тревоги гейтов,
+    чьей записи больше нет или она продлена, гаснут здесь же — снять их больше некому."""
+    found = deadline_findings(args) if Path(args.quarantine).is_file() else []
+    failed = alert(found)
+    settled = call_writer(["--settle", KEY_PREFIX, "--red", *(alert_key(gate) for gate, *_ in found)])
+    return 1 if failed or not settled else 0
+
+
+def call_writer(arguments: list) -> bool:
+    try:
+        return subprocess.run(alert_command() + arguments, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def alert(found: list) -> int:
@@ -292,16 +305,11 @@ def alert(found: list) -> int:
     же ключа (чек-лист и сторож) — не новая задача."""
     failed = 0
     for gate, card, why, _ in found:
-        command = alert_command() + [
-            "--key", f"gates-quarantine:{gate_label(gate)}", "--watcher", "gates-quarantine",
+        failed += not call_writer([
+            "--key", alert_key(gate), "--watcher", "gates-quarantine",
             "--title", f"Карантин ворот «{gate}»: срок записи — {why}",
             "--text", f"Запись карантина гейта «{gate}» (карточка {card}): {why}. Срок кончится до "
-                      "поезда — продлить с причиной или починить гейт, пока выпуск не встал."]
-        try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-            failed += done.returncode != 0
-        except (OSError, subprocess.SubprocessError):
-            failed += 1
+                      "поезда — продлить с причиной или починить гейт, пока выпуск не встал."])
     return failed
 
 

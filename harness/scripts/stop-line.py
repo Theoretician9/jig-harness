@@ -281,6 +281,11 @@ def run(args: argparse.Namespace) -> int:
     # иначе десятки заводятся поштучно, по полторы минуты каждая.
     moved = (transitions_of(reds, rows, held) if rows
              else [n for n in reds if n not in held and n not in live_names])
+    # Имя без истории перехода не даёт, но поток заводит так же: прогон, впервые судящий десяток
+    # проб, — одна массовая карточка, а не десять своих.
+    unseen = [n for n in reds if rows and n not in held and n not in live_names and history_of(n, rows)[0] is None]
+    if len(moved) + len(unseen) > writer.max_red:
+        moved = moved + unseen
     mass = None
     if len(moved) > writer.max_red:
         mass = {"ключ": f"master-red:mass-{args.sha[:8]}", "имена": moved}

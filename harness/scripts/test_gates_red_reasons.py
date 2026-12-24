@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import re
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,8 @@ rm -f "$1/был"
 проверка "зелёная" bash -c 'echo всё хорошо'
 if [ "$5" = 1 ]; then
     проверка "флейк" bash -c 'if [ -f "$0/был" ]; then echo второй раз прошла; else : > "$0/был"; echo упала в общем; exit 1; fi' "$1"
+    проверка "шумная" bash -c 'for n in 1 2 3 4 5 6 7; do echo "── шаг $n"; done; echo "  ок · не ПЛОХО"; echo "  ПЛОХО · НАСТОЯЩАЯ причина"; echo "итог"; exit 1'
+    проверка "битая" bash -c 'for n in 1 2 3 4 5 6 7; do echo "── шаг $n"; done; printf "  ПЛОХО · причина с обрезанной букво\\xd0\\n"; exit 1'
     проверка "секреты" bash -c 'echo "ПРИЧИНА app/settings.py:2 пароль в адресе базы"; echo вторая строка; exit 3'
 fi
 gates_wait_all
@@ -70,14 +73,18 @@ def case(name: str, ok: bool, detail: str = "") -> None:
 
 def run_stand(log_dir: Path, recheck: str, jobs: str, with_reds: str = "1") -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HARNESS_LOG_DIR", "GATES_"))}
+    calm = log_dir / "loadavg"      # нагрузка стенда своя: соло «не дошедшей» ждёт её спада до 30 мин
+    calm.write_text("0.00 0.00 0.00 1/1 1\n", encoding="utf-8")
+    env["GATES_LOADAVG_FILE"] = str(calm)
+    env["GATES_AUTO_INPUTS"] = "0"  # входы проверок для кэша здесь не судятся, а считаются минуту под нагрузкой
     proc = subprocess.run(["bash", "-c", STAND, "stand", str(log_dir), LIB, recheck, jobs, with_reds],
-                          capture_output=True, text=True, timeout=120, env=env)
+                          capture_output=True, text=True, errors="replace", timeout=120, env=env)
     return proc.stdout + proc.stderr
 
 
 def reasons(log_dir: Path) -> str:
     path = log_dir / REASONS
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
 def main() -> int:
@@ -95,7 +102,13 @@ def main() -> int:
             flake_red = recheck == "0"
             case(f"{mode}: зелёная не в файле, флейк — только как красная без перепрогона",
                  "зелёная" not in text and (("флейк" in text) == flake_red), text[-300:] or "пусто")
-            logs = {f.name: f.read_text(encoding="utf-8") for f in (log_dir / RED_LOGS).glob("*.log")} \
+            noisy = text.partition("шумная (код 1)")[2].splitlines()[1:6]
+            case(f"{mode}: причина — строка ПЛОХО первой, а не шапка вывода",
+                 len(noisy) == 5 and "НАСТОЯЩАЯ причина" in noisy[0] and "шаг 1" in noisy[1], str(noisy))
+            broken = text.partition("битая (код 1)")[2].splitlines()[1:6]
+            case(f"{mode}: битый байт в строке ПЛОХО не прячет её",
+                 len(broken) == 5 and "с обрезанной букво" in broken[0] and "шаг 1" in broken[1], str(broken))
+            logs = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in (log_dir / RED_LOGS).glob("*.log")} \
                 if (log_dir / RED_LOGS).is_dir() else {}
             secrets = [t for n, t in logs.items() if "секреты" in n]
             flake = [t for n, t in logs.items() if "флейк" in n]
@@ -111,6 +124,14 @@ def main() -> int:
             text = reasons(log_dir)
             case(f"{mode}: прогон без красных переписал файл «красных нет»",
                  "красных нет" in text and "секреты" not in text, text[-300:] or "пусто")
+    # Тот же отбор у обновлятора: sample-34 откатил выпуск 67fcc8b, а причиной назвал пять строк шапки.
+    spec = importlib.util.spec_from_file_location("updater", ROOT / "scripts" / "update.py")
+    updater = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(updater)
+    block = "".join(f"       ── шаг {n}\n" for n in range(1, 8)) + "       ПЛОХО · НАСТОЯЩАЯ причина\n"
+    found = updater.причины_красных(f"  ПЛОХО · шумная (код 1)\n{block}=== итог: 1 ===\n").get("шумная")
+    case("update.py: причина — строка ПЛОХО первой, дальше начало вывода",
+         found == ["ПЛОХО · НАСТОЯЩАЯ причина", "── шаг 1", "── шаг 2", "── шаг 3", "── шаг 4"], str(found))
     gates = Path(GATES_SH).read_text(encoding="utf-8")
     totals = len(re.findall(r'^\s*echo "=== итог:', gates, re.M))
     lines = gates.splitlines()

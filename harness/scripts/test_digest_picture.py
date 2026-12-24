@@ -433,6 +433,9 @@ def case_5_no_convert(stand: Stand):
                     "Сделано" in text and "Аварии" in text)
         cases.check(f"5 ({name}): заведена карточка digest-picture:render", True,
                     "digest-picture:render" in writer_keys(writer, "--key"))
+        if name == "convert упал":
+            cases.check("5 (convert упал): причина convert — в карточке", True,
+                        "стенд: упал нарочно" in json.dumps(writer, ensure_ascii=False))
 
 
 def case_6_schedule(stand: Stand):
@@ -535,11 +538,60 @@ def case_10_door_call(stand: Stand):
                 len(value_of(call, "--caption") or "") >= 20)
 
 
+def case_11_no_digest(stand: Stand):
+    print("— 11. новая копия: слот до установки не пропущен, слот после неё — пропущен")
+    stand.conf(times="09:00 21:00", quiet="00-08")
+    stand.state.unlink(missing_ok=True)
+    (stand.panel / "digest.json").unlink(missing_ok=True)
+    layout = stand.root / "project" / ".layout-manifest"
+    layout.write_text("# layout-manifest 2\n", encoding="utf-8")
+    born = dt.datetime.fromisoformat("2026-12-08T17:30:00").timestamp()
+    os.utime(layout, (born, born))
+    for clock in ("17:30", "17:50"):
+        rc, door, writer, err = stand.run("--по-расписанию", now=f"2026-12-08T{clock}:00")
+        cases.check(f"11: установка в 17:30, {clock}, digest.json нет — тихо, код 0", "0 0 0",
+                    f"{rc} {len(door)} {len(writer)}")
+    rc, door, writer, err = stand.run("--по-расписанию", now="2026-12-08T21:02:00")
+    cases.check("11: слот 21:00 после установки пропущен — карточка, код 1", "1 0 True",
+                f"{rc} {len(door)} {'digest-picture:render' in writer_keys(writer, '--key')}")
+    # Обновление перекладывает опись: копия, которая сводку уже слала, судится по своему слоту.
+    stand.state.write_text(json.dumps({"слот": "2026-12-07 21:00", "отпечаток": "x"}), encoding="utf-8")
+    rc, door, writer, err = stand.run("--по-расписанию", now="2026-12-08T17:50:00")
+    cases.check("11: у жившей копии слот 09:00 пропущен и после обновления в 17:30 — карточка", "1 True",
+                f"{rc} {'digest-picture:render' in writer_keys(writer, '--key')}")
+    layout.unlink()
+    stand.state.unlink(missing_ok=True)
+
+
+def case_12_convert_reasons(stand: Stand):
+    print("— 12. отказ convert называет причину; таймаут — не успех")
+    slow = stand.root / "bin-convert-visit"
+    slow.mkdir()
+    # Картинка на месте, а convert не закончил: успехом это считать нельзя.
+    (slow / "convert").write_text("#!/bin/sh\necho x > \"$2\"\nexec sleep 20\n", encoding="utf-8")
+    (slow / "convert").chmod(0o755)
+    source = stand.root / "a.svg"
+    source.write_text("<svg/>", encoding="utf-8")
+    before = os.environ.get("PATH", "/usr/bin:/bin")
+    try:
+        artist = load_artist()
+        artist.CONVERT_TIMEOUT_S = 1
+        os.environ["PATH"] = f"{slow}:{before}"
+        cases.check("12: таймаут convert — причина «не уложился»", True,
+                    "не уложился" in str(artist.to_png(source, stand.root / "a.png")))
+        os.environ["PATH"] = stand.path_without_convert()
+        cases.check("12: convert нет — причина называет пакет imagemagick", True,
+                    "imagemagick" in str(artist.to_png(source, stand.root / "b.png")))
+    finally:
+        os.environ["PATH"] = before
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="proba-digest-picture-") as tmp:
         stand = Stand(Path(tmp))
         for case in (case_1_picture, case_2_no_alarms, case_3_all_empty, case_4_stale, case_5_no_convert,
-                     case_6_schedule, case_7_fingerprint, case_8_quiet, case_9_on_request, case_10_door_call):
+                     case_6_schedule, case_7_fingerprint, case_8_quiet, case_9_on_request, case_10_door_call,
+                     case_11_no_digest, case_12_convert_reasons):
             case(stand)
     if cases.ok:
         print(f"\nПРОБА ЗЕЛЁНАЯ: случаев {cases.paths}, падений 0")

@@ -456,15 +456,32 @@ else
 fi
 
 # --- возраст меток heartbeat ---
+# Метка демона, которого в реестре больше нет (снят, откачено обновление), стареет вечно и
+# читалась как мёртвый демон (находка sample-11). Свои демоны копии стоят только в
+# HEARTBEAT_PERIODS. Нет реестра — судить нечем, строка прежняя.
+known_marks() {
+  [ -r "$project_dir/harness/config/system-jobs.yaml" ] || return 0
+  for entry in ${HEARTBEAT_PERIODS:-}; do echo "${entry%%:*}"; done
+  awk '/^метки:/ {inside=1; next} /^[^ #]/ {inside=0}
+       inside && match($0, /^  [^ #:]+:/) {print substr($0, 3, RLENGTH-3)}' \
+      "$project_dir/harness/config/system-jobs.yaml"
+}
+
 if [ -d "$heartbeat_dir" ]; then
   now_ts=$(date +%s)
+  known=$(known_marks)
   found=0
   for f in "$heartbeat_dir"/*; do
     [ -e "$f" ] || continue
     found=1
     mtime=$(stat -c %Y "$f" 2>/dev/null || echo "$now_ts")
     age_min=$(( (now_ts - mtime) / 60 ))
-    echo "метка $(basename "$f"): обновлена $age_min мин назад"
+    name=$(basename "$f")
+    if [ -n "$known" ] && ! grep -qxF -- "$name" <<< "$known"; then
+      echo "метка $name: осиротела — такого демона нет в реестре, это не поломка"
+      continue
+    fi
+    echo "метка $name: обновлена $age_min мин назад"
   done
   [ "$found" -eq 0 ] && echo "⚠ каталог меток $heartbeat_dir пуст — фоновые контуры не отмечаются"
 else

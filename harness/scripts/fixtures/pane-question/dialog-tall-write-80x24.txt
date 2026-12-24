@@ -1,0 +1,24 @@
+  25 stroka 25
+  26 stroka 26
+  27 stroka 27
+  28 stroka 28
+  29 stroka 29
+  30 stroka 30
+  31 stroka 31
+  32 stroka 32
+  33 stroka 33
+  34 stroka 34
+  35 stroka 35
+  36 stroka 36
+  37 stroka 37
+  38 stroka 38
+  39 stroka 39
+  40 stroka 40
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create new.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+ ↑ 28 more lines
+ tab to amend · esc to cancel

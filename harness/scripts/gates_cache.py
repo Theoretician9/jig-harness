@@ -404,8 +404,8 @@ DURATIONS_TAIL_BYTES = 4 * 1024 * 1024
 DURATIONS_LAST = 3
 
 
-def durations(lines) -> dict[str, float]:
-    """Секунды проверки — среднее последних ходов; строки из кэша и соло — не ход в общем пуле."""
+def pool_seconds(lines) -> dict[str, list[float]]:
+    """Проверка → секунды её ходов по порядку журнала; строки из кэша и соло — не ход в общем пуле."""
     seen: dict[str, list[float]] = {}
     for line in lines:
         if '"gate.check"' not in line:
@@ -418,6 +418,12 @@ def durations(lines) -> dict[str, float]:
         if data.get("cached") or data.get("solo"):
             continue
         seen.setdefault(name, []).append(secs)
+    return seen
+
+
+def durations(lines) -> dict[str, float]:
+    """Секунды проверки — среднее последних ходов."""
+    seen = pool_seconds(lines)
     return {name: sum(v[-DURATIONS_LAST:]) / len(v[-DURATIONS_LAST:]) for name, v in seen.items()}
 
 

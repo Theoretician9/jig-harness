@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /srv/stand/work
+
+
+❯ CASE:rmvar
+
+  Ran 1 shell command · 1 failed
+
+● Готово.
+
+✻ Cooked for 1s · done 5:15 PM
+
+❯ CASE:ask
+
+● Declined to answer Claude's questions:
+  ⎿  · Какой вариант взять? (Первый / Второй)
+
+❯ CASE:askmulti
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Набор   Срок   Submit
+
+  Что включить?
+  ❯ 1. [ ] Пробы
+           да
+    2. [ ] Гейты
+           да
+    3. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

@@ -2441,6 +2441,7 @@ if __name__ == "__main__":
     print("проба-узла")
     print("шум выбора: не для журнала", file=sys.stderr)
     print("читатели: x — 9 проверок", file=sys.stderr)
+    print("не прогнано, тяжёлые: окно перезагрузки", file=sys.stderr)
     sys.exit(0)
 # Как модуль (merge-queue грузит heavy_names) — настоящий выбор.
 globals().update(runpy.run_path({real!r}))
@@ -2480,6 +2481,8 @@ def case_sel_readers_visible(tmp: Path) -> None:
            if called.exists() else []))
     check("В5: строка «читатели: x — 9 проверок» в выводе очереди", True,
           "читатели: x — 9 проверок" in out.splitlines())
+    check("В5: строка «не прогнано, тяжёлые: …» в выводе очереди", True,
+          "не прогнано, тяжёлые: окно перезагрузки" in out.splitlines())
     check("В5: шум stderr выбора в вывод не ушёл", False, "шум выбора" in out)
 
 
@@ -3517,8 +3520,8 @@ def case_duty_alert_stuck(tmp: Path) -> None:
     Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT_STUCK)
     marks = mq_dir(s) / "тревоги"
     marks.mkdir(parents=True, exist_ok=True)
-    (marks / "merge-queue_rebase_rb-x.json").write_text(json.dumps(
-        {"ключ": "merge-queue:rebase:rb-x", "заголовок": "Очередь не перенесла ветку rb-x",
+    (marks / "merge-queue_crash_x.json").write_text(json.dumps(
+        {"ключ": "merge-queue:crash:x", "заголовок": "Очередь слияния: слиятель падает",
          "текст": "конфликт"}, ensure_ascii=False), encoding="utf-8")
     with s.conf.open("a", encoding="utf-8") as conf:
         conf.write('MERGE_QUEUE_ALERT_WAIT_SEC="2"\n')
@@ -3541,10 +3544,10 @@ def case_duty_alert_stuck(tmp: Path) -> None:
             alive.append(pid)
         except ProcessLookupError:
             pass
-    # Зовов два: гашение pack-stall и метка тревоги, каждый встаёт до предела.
+    # Зовы — гашения и метка тревоги, каждый встаёт до предела.
     check("ПТ(а): дежурный за зависшими зовами выходит сам (код 0), зовы живы — не оборваны, метка цела",
           (0, True, True), (code, bool(called) and alive == called,
-                            (marks / "merge-queue_rebase_rb-x.json").exists()))
+                            (marks / "merge-queue_crash_x.json").exists()))
     duty_rows = (s.logs / "merge-queue-duty.jsonl")
     check("ПТ(а): событие mq.тревога-без-итога записано", True,
           duty_rows.exists() and "mq.тревога-без-итога" in duty_rows.read_text(encoding="utf-8"))
@@ -3588,7 +3591,8 @@ def case_duty_pack_stall(tmp: Path) -> None:
         with HeldLock(s):
             code, _, _ = collect(spawn(s, "--дослужить"), timeout=30)
         lines = calls_log.read_text(encoding="utf-8").splitlines() if calls_log.exists() else []
-        return code, [json.loads(x) for x in lines]
+        # Гашение по списку («--settle») судят пробы брошенных и перенесённых веток.
+        return code, [x for x in map(json.loads, lines) if x[0] != "--settle"]
 
     check("ПС: дверь канала в проекте стенда — заглушка, не живой tg_send.sh",
           True, (s.proj / "scripts/tg_send.sh").read_text(encoding="utf-8") == STUB_TG)

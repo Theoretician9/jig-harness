@@ -32,6 +32,8 @@ patchf=${PANEL_RIGHTS_PATCH-$default_patch}
 # Шаблон — из пакета установщика ($here): в пакете $root — уже каталог harness, и
 # $root/harness/panel там нет.
 template=$here/panel/sudoers-paneli.in
+# В проекте судится шаблон проекта: пакет получает его позже, очередью слияния.
+[ -f "$root/harness/panel/sudoers-paneli.in" ] && template=$root/harness/panel/sudoers-paneli.in
 [ -f "$template" ] || { echo "FAIL: шаблона $template нет"; exit 1; }
 fail=0
 ok() { echo "ok:   $1"; }
@@ -51,10 +53,11 @@ else
 fi
 extract() { awk -v f="$1" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$inst"; }
 
-line=$(grep -m1 -E "$want_re" "$inst")
+# С заплатой С1 строк две: шаг 10 (по отметке) и шаг 12 (каждый прогон) — судится последняя.
+line=$(grep -E "$want_re" "$inst" | tail -1)
 [ -n "$line" ] || { echo "FAIL: строки «выдать_sudoers ... harness-panel» в установщике нет"; echo "ЕСТЬ КРАСНЫЕ"; exit 1; }
 ok "права панели ставит выдать_sudoers"
-fname=$(awk '/^[^ #][^ ]*\(\) \{/ {fn=$0} /^[[:space:]]*выдать_sudoers "\$step" harness-panel / {print fn; exit}' "$inst")
+fname=$(awk '/^[^ #][^ ]*\(\) \{/ {fn=$0} /^[[:space:]]*выдать_sudoers "\$step" harness-panel / {last=fn} END {print last}' "$inst")
 fname=${fname%%()*}
 body=$(extract "$fname")
 [ -n "$body" ] || { echo "FAIL: тело шага «$fname» не извлечено"; echo "ЕСТЬ КРАСНЫЕ"; exit 1; }
@@ -88,7 +91,7 @@ run() { # $1 — код visudo стенда, если настоящего не�
   rm -rf "$tmp/install.log" "$tmp/root"
   STAND="$tmp" REAL_VISUDO="$real_visudo" STAND_VISUDO="$1" TMPDIR="$tmp/t" \
   PATH="$tmp/bin:/usr/bin:/bin" bash -c '
-    DRY=0; PROJECT_DIR="$1"; AGENT_USER="$2"; step="шаг стенда"
+    DRY=0; PROJECT_DIR="$1"; HARNESS_SRC="$1/harness"; AGENT_USER="$2"; step="шаг стенда"
     скажи() { printf "%s\n" "$*"; }
     делай() { eval "$1"; }
     проверка() { eval "$3" >/dev/null 2>&1 || { echo "СТОП [$1]: $2"; exit 3; }; }
@@ -105,8 +108,12 @@ if [ "$(cat "$tmp/rc")" = 0 ] && [ -f "$installed" ]; then ok "прогон ша
 else bad "файл панели не поставлен: rc=$(cat "$tmp/rc") «$(head -c 300 <<<"$out")»"; fi
 if [ "$(cat "$installed" 2>/dev/null)" = "$want" ]; then ok "поставлен шаблон с подстановкой паспорта"
 else bad "поставлен не шаблон с подстановкой: $(head -c 300 "$installed" 2>/dev/null)"; fi
-grep -qxF "harness-panel ALL=(root) NOPASSWD: /usr/bin/python3 $tmp/proj/scripts/harness-mode.py *" "$installed" 2>/dev/null \
-  && ok "право harness-panel на harness-mode.py есть" || bad "права harness-panel на harness-mode.py нет"
+grep -qxF "harness-panel ALL=($agent) NOPASSWD: /usr/bin/python3 $tmp/proj/scripts/harness-mode.py *" "$installed" 2>/dev/null \
+  && ok "право harness-panel на harness-mode.py есть, от агента" || bad "права harness-panel на harness-mode.py от агента нет"
+# Скрипты проекта правит агент: под root они были бы его кодом с правами root.
+grep -E '^[^#]*ALL=\((root|ALL)' "$installed" 2>/dev/null | grep -qF "$tmp/proj/" \
+  && bad "файл проекта исполняется под root: $(grep -E '^[^#]*ALL=\((root|ALL)' "$installed" | grep -F "$tmp/proj/" | head -1)" \
+  || ok "под root файлов проекта в правах нет"
 grep -qE "^$agent ALL=\(root\) NOPASSWD: " "$installed" 2>/dev/null \
   && ok "право агента записано на пользователя паспорта ($agent)" || bad "право агента не на пользователя паспорта"
 grep -q '@PROJECT_DIR@\|@AGENT_USER@' "$installed" 2>/dev/null && bad "подстановка не сделана"
@@ -121,7 +128,7 @@ else
 fi
 
 # Битый шаблон: visudo обязан отказать до установки, файл не ставится, отказ назван.
-sed 's|^harness-panel ALL=(root) |harness-panel ALL=(root |' "$template" > "$tmp/proj/harness/panel/sudoers-paneli.in"
+sed 's|^harness-panel ALL=(@AGENT_USER@) |harness-panel ALL=(@AGENT_USER@ |' "$template" > "$tmp/proj/harness/panel/sudoers-paneli.in"
 out=$(run 1)
 if [ -e "$installed" ]; then bad "visudo отказал, а файл поставлен"; else ok "отказ visudo — файл не ставится"; fi
 if [ "$(cat "$tmp/rc")" != 0 ] && grep -q 'harness-panel' <<<"$out"; then ok "отказ visudo назван (стоп с именем файла)"

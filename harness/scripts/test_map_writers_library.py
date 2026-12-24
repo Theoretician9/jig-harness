@@ -334,8 +334,10 @@ def main() -> int:
     check("alert-task.py как есть — чист", 0, findings(gate, writer_text, "scripts/alert-task.py"))
     mutated, replaced = writing_by_itself(writer_text)
     check("мутация встала: зов write_cards_locked в копии alert-task.py заменён", 1, replaced)
+    # Лок модуль берёт и сам (accept_green_cards), поэтому копию ловит суд записи мимо двери.
+    check("alert-task.py как есть — мимо двери не пишет", [], gate.direct_writes(writer_text, "scripts/alert-task.py"))
     check("БОЛЬНОЙ: alert-task.py пишет карту сам, мимо общего писателя — красный", True,
-          findings(gate, mutated, "scripts/alert-task.py") >= 1)
+          len(gate.direct_writes(mutated, "scripts/alert-task.py")) >= 1)
 
     with tempfile.TemporaryDirectory(prefix="map-door-") as tmp:
         print("── дверь записи карты ──")

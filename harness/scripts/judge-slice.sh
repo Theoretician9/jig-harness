@@ -287,7 +287,13 @@ judge_cards() { # $1=дерево проекта $2=журнал ворот
 # (она гасит прогон сама). Код судят сами ворота: карантин гасит его для старой поломки в дереве.
 judge_names() { # $1=дерево проекта $2=журнал ворот $3=имена через | $4=«--всё» или пусто → 0 зелёный, 1 красный
     local -x PROJECT_DIR="$1" HARNESS_STARTER="$PACKAGE_VIEW"
+    local potolok
     judge_cards "$1" "$2"
+    # Названные проверки с диапазоном — ступень прогона master: на runner, как выбор среза.
+    if [ -n "$TRAIN_SLICE_PROJECT" ] && runner_has_gates; then
+        potolok=$(train_ceiling_sec "$1/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
+        train_selection_on_runner "$1/scripts" "$2" "$3" "$potolok"; return
+    fi
     judge_run_named "$1/scripts" "$2" "$3" "$4" ""
     [ "$JUDGE_GATES_RC" = 0 ]
 }
@@ -320,11 +326,11 @@ judge_main() {
     PACKAGE_VIEW=$view
     : >> "$log"
     local before; before=$(wc -l < "$log")
+    [ -z "$range" ] || TRAIN_PREV_PROJECT=${range%%..*} TRAIN_SLICE_PROJECT=${range##*..}
     if [ "$have_names" = 1 ]; then
         judge_names "$tree" "$log" "$names" "$all"; rc=$?
-        rc=$(( rc == 0 ? 0 : 1 ))
+        rc=$(( rc == 0 || rc == 2 ? rc : 1 ))
     else
-        TRAIN_PREV_PROJECT=${range%%..*} TRAIN_SLICE_PROJECT=${range##*..}
         train_judge_slice "$tree" "$log"; rc=$?
         [ "$rc" = 0 ] || { [ "$TRAIN_STATE" = "не дошли" ] && rc=2 || rc=1; }
     fi

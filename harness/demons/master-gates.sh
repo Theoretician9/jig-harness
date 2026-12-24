@@ -147,6 +147,12 @@ git -C "$PROJECT_DIR" worktree add -q --detach "$TREE" "$S" || { say "дерев
 exec 9>&-
 
 say "судья: $S0..$S, пакет $PKG"
+# Тяжёлые пробы задетых предметов (очередь их только называет, поезд не гонит) — имена в файл ДО суда:
+# обрыв, предел или выпуск список не теряют, его снимает только дошедшая ступень (heavy_stage).
+HEAVY_LIST="$LOG_DIR/master-gates-тяжёлые.txt"
+FOUND="$(python3 -I "$TREE/scripts/select-checks.py" --корень "$TREE" --поезд --тяжёлые-предметы --имена \
+    --диапазон "$S0..$S" 2> /dev/null)" || { FOUND=""; say "тяжёлые: выбор не получен"; }
+[ -z "$FOUND" ] || { touch "$HEAVY_LIST"; tr '|' '\n' <<< "$FOUND" | sort -u -o "$HEAVY_LIST" - "$HEAVY_LIST"; }
 # Судья — отдельный процесс, а konf_zagruzit ключи не экспортирует: без признака в среде judge-slice.sh
 # судит выбор здесь при любом RUNNER_KINDS. Слово «master» даёт ему признак «ворота» — выбор уходит на runner.
 case " ${RUNNER_KINDS:-} " in
@@ -232,5 +238,28 @@ if python3 -I "$TRAIN_JOURNAL_PY" typical-due "$JOURNAL" "$S" && typical_wanted;
     rm -f "$OUT"
     date -Is > "$HEARTBEAT_DIR/master-gates"
 fi
+
+heavy_stage() {  # тяжёлые пробы из HEAVY_LIST — после всего обычного; выпуск идёт — до следующего прогона
+    local names log="$LOG_DIR/master-gates-heavy-last.log" rc
+    names="$(paste -sd'|' "$HEAVY_LIST" 2> /dev/null)"
+    [ -n "$names" ] || return 0
+    release_mark_owner > /dev/null 2>&1 && { say "тяжёлые: идёт выпуск — отложены до следующего прогона: $names"; return 0; }
+    ( exec > /dev/null 2>&1 8>&-; while sleep 300; do date -Is > "$HEARTBEAT_DIR/master-gates"; done ) &
+    PULSE_PID=$!
+    : > "$log"
+    CPU0="$(child_cpu_seconds)"
+    # HARNESS_GATES_JOBS доходит до коробки runner: начавшийся позже выпуск делит её с малым числом потоков.
+    JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" HARNESS_GATES_JOBS="${MASTER_GATES_JOBS:-2}" \
+        nice -n 19 bash "$HEAVY_SLOT" -- timeout -k 60 "${MAX_MIN}m" bash "$JUDGE" --дерево "$TREE" \
+        --пакет-sha "$PKG" --журнал "$log" --диапазон "$S0..$S" --имена "$names" --всё > /dev/null 2>&1 < /dev/null
+    rc=$?
+    kill "$PULSE_PID" 2> /dev/null; PULSE_PID=""
+    python3 -I "$TRAIN_JOURNAL_PY" add-cpu "$JOURNAL" "$S" \
+        "$(awk -v a="$CPU0" -v b="$(child_cpu_seconds)" 'BEGIN { printf "%.1f", b - a }')" цпу_тяжёлых
+    case "$rc" in 0|1) ;; *) say "тяжёлые: судья не дошёл (код $rc) — список остаётся: $names"; return 0 ;; esac
+    rm -f "$HEAVY_LIST"
+    say "тяжёлые: код $rc; $(python3 "$STOP_LINE" --источник тяжёлые --sha "$S" --чисто true --журнал "$log" 2>&1 | tail -1)"
+}
+heavy_stage
 exit 0
 }

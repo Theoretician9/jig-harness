@@ -68,8 +68,9 @@ resumed=$(dry --resume); rc=$?
 # его строки — почти всё, что осталось, поэтому судится весь вывод.
 # Правила 50-agent — строки файла после «записать файл /etc/sudoers.d/50-agent».
 agent_sudoers() { awk 'index($0, "записать файл /etc/sudoers.d/50-agent")>0 {on=1; next} on && !/^    \| / {exit} on {sub(/^    \| /, ""); print}' <<<"$1"; }
-log_dir=$(sed -n "s/^  + mkdir -p '\([^']*\)' .*/\1/p" <<<"$fresh" | head -1)
-agent=$(sed -n 's/^  + chown -R \([^:]*\):.*/\1/p' <<<"$fresh" | head -1)
+# «agent_dir» и «chown -hR» — установщик с заплатой С1, «mkdir -p» и «chown -R» — без неё.
+log_dir=$(sed -nE "s/^  \+ (mkdir -p|agent_dir) '([^']*)'.*/\2/p" <<<"$fresh" | head -1)
+agent=$(sed -n 's/^  + chown -h\{0,1\}R \([^:]*\):.*/\1/p' <<<"$fresh" | head -1)
 [ -n "$log_dir" ] && [ -n "$agent" ] && ok "условие: каталог журналов ($log_dir) и агент ($agent) разобраны" \
   || bad "условие: каталог журналов или пользователь агента не разобраны из сухого прогона"
 first_line() { grep -nF -- "$1" <<<"$2" | head -1 | cut -d: -f1; }
@@ -135,10 +136,12 @@ if [ "$(grep -c . <<<"$runs_dirs")" = 1 ] && [ -n "$runs_dirs" ] && [ "$runs_dir
 else
   bad "А2: демоны шага 13 пишут запуски в рабочий журнал (HARNESS_RUNS_DIR: «$(tr '\n' ' ' <<<"$runs_dirs")»)"
 fi
-grep -qF -- "install -d -o harness-probe-nouser -g harness-probe-nouser '$runs_dirs'" "$t/did.log" \
+# Вторая форма каждой строки — с заплатой С1: каталог и журнал агента заводит он сам.
+grep -qF -e "install -d -o harness-probe-nouser -g harness-probe-nouser '$runs_dirs'" -e "agent_dir '$runs_dirs'" "$t/did.log" \
   && ok "А2: каталог журнала запусков пробы заводится агентом" \
   || bad "А2: каталог $runs_dirs не заводится агентом до прогона (install -d -o …)"
-grep -qF -- "touch '$t/instlog/install-demon-probe.log' && chown harness-probe-nouser:harness-probe-nouser '$t/instlog/install-demon-probe.log'" "$t/did.log" \
+grep -qF -e "touch '$t/instlog/install-demon-probe.log' && chown harness-probe-nouser:harness-probe-nouser '$t/instlog/install-demon-probe.log'" \
+     -e "sudo -u harness-probe-nouser touch '$t/instlog/install-demon-probe.log'" "$t/did.log" \
   && ok "Б2: журнал прогона демонов заводится агентом до записи" \
   || bad "Б2: install-demon-probe.log пишет root, не заведя его агентом"
 
@@ -197,13 +200,16 @@ grep -qE '^(не открыт|нет ExecStart|подстановка) ' <<<"$un
 
 # ── Б2: журналы установщика — агентские; прежние root-овые возвращаются агенту ──
 want="touch '$log_dir/install-rollout.log' && chown $agent:$agent '$log_dir/install-rollout.log'"
-l_own=$(first_line "$want" "$fresh"); l_tee=$(first_line "tee '$log_dir/install-rollout.log'" "$fresh")
+l_own=$(first_line "$want" "$fresh")
+[ -n "$l_own" ] || l_own=$(first_line "sudo -u $agent touch '$log_dir/install-rollout.log'" "$fresh")
+l_tee=$(first_line "tee '$log_dir/install-rollout.log'" "$fresh")
 [ -n "$l_own" ] && [ -n "$l_tee" ] && [ "$l_own" -lt "$l_tee" ] \
   && ok "Б2: журнал раскладки заводится агентом до записи root-ом" \
   || bad "Б2: install-rollout.log пишет root (tee), не заведя его агентом (строки: агент ${l_own:-нет}, tee ${l_tee:-нет})"
 repair="find '$log_dir' -maxdepth 1 -name '*.log' ! -name install.log -user root -exec chown $agent:$agent {} +"
 for mode in fresh resumed; do
-  grep -qF -- "$repair" <<<"${!mode}" \
+  # chown -h: каталог журналов агента, по его ссылке владельца не меняют (заплата root-act).
+  grep -qF -e "$repair" -e "${repair/chown /chown -h }" <<<"${!mode}" \
     && ok "Б2 ($mode): шаг 1б возвращает агенту root-овые журналы" \
     || bad "Б2 ($mode): шаг 1б не возвращает агенту журналы, которые прежняя установка завела root-ом"
 done
@@ -254,8 +260,10 @@ units = ", ".join(f"/usr/bin/systemctl {a} {u}" for u in m.RESTARTED_UNITS for a
 pas = m.конф_модуль.конфиг()
 panel = "# файл: /etc/sudoers.d/harness-panel\n" + (Path(os.environ["PANEL_TEMPLATE"]).read_text(encoding="utf-8")
     .replace("@PROJECT_DIR@", pas.get("PROJECT_DIR") or str(m.КОРЕНЬ)).replace("@AGENT_USER@", pas.get("AGENT_USER") or "agent"))
+(stand / "usr/local/lib/harness").mkdir(parents=True, exist_ok=True)
+(stand / "usr/local/lib/harness/root-act").touch()
 def gaps(drop):
-    etc = stand / drop.replace("/", "_")
+    etc = stand / (drop.replace("/", "_") or "all")
     (etc / "harness").mkdir(parents=True); (etc / "logrotate.d").mkdir()
     (etc / "logrotate.d" / "harness").write_text("x\n", encoding="utf-8")
     (etc / "needrestart" / "conf.d").mkdir(parents=True)
@@ -288,14 +296,14 @@ done
 # STATE_DIR принадлежит root, агент сам каталог не заведёт — его доводит шаг 1б
 # (каждый прогон, и --resume тоже).
 state_dir="$t/state"
-seen_state=$(sed -n "s/^  + install -d -o [^ ]* -g [^ ]* '\(.*\)\/evolution-net'\$/\1/p" <<<"$fresh" | head -1)
+seen_state=$(sed -nE "s/^  \+ (install -d -o [^ ]* -g [^ ]*|agent_dir) '(.*)\/evolution-net'\$/\2/p" <<<"$fresh" | head -1)
 [ "$seen_state" = "$state_dir" ] && ok "Д условие: сухой прогон ведёт каталог состояния стенда ($state_dir)" \
   || bad "Д условие: сухой прогон ведёт каталог состояния «${seen_state:-не разобран}», а не стенда $state_dir"
 acc_line="+ install -d -o $agent -g $agent -m 750 '$state_dir/account'"
-[ "$(grep -cxF -- "  $acc_line" <<<"$resumed")" = 1 ] \
+[ "$(grep -cxF -e "  $acc_line" -e "  + agent_dir '$state_dir/account' 750" <<<"$resumed")" = 1 ] \
   && ok "Д1: --resume со штампом шага 1 заводит $state_dir/account (agent, 750)" \
   || bad "Д1: --resume со штампами не заводит каталог аккаунтов: копия до 11.11 без профилей навсегда"
-[ "$(grep -c -- "/account'" <<<"$fresh")" = 1 ] && [ "$(grep -cxF -- "  $acc_line" <<<"$fresh")" = 1 ] \
+[ "$(grep -c -- "/account'" <<<"$fresh")" = 1 ] && [ "$(grep -cxF -e "  $acc_line" -e "  + agent_dir '$state_dir/account' 750" <<<"$fresh")" = 1 ] \
   && ok "Д1: свежая установка заводит каталог аккаунтов ровно одной строкой" \
   || bad "Д1: свежая установка трогает каталог аккаунтов не одной строкой: $(grep -c -- "/account'" <<<"$fresh")"
 

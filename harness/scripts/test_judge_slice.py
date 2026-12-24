@@ -571,6 +571,25 @@ def case_j_ceiling_signal(tmp: Path) -> None:
     check("Ж5: без ключа потолок обрывает — код 2", 2, code)
 
 
+def case_n_named_on_runner(tmp: Path) -> None:
+    # Поломка: названные проверки с диапазоном (ступень тяжёлых прогона master) идут здесь, а не на runner,
+    # или их «не дошли» читается красной — список тяжёлых снялся бы непрогнанным.
+    print("Н) --имена с --диапазоном: ступень на runner; «не дошли» — код 2; без диапазона — здесь")
+    base = tmp / "Н"
+    proj, view, prev, cut = train_stand(base)
+    judge = runner_judge(base)
+    args = ("--дерево", str(proj), "--пакет", str(view), "--имена", "правленая", "--всё")
+    log = lambda n: ("--журнал", str(base / f"лог/ворота-{n}.log"))  # noqa: E731
+    kinds = lambda called: [x.split(" ")[0] for x in called if x.startswith(("gates ", "runner ", "ядро "))]  # noqa: E731
+    span = ("--диапазон", f"{prev}..{cut}")
+    code, _, called = run_runner_judge(base, judge, "ворота", 0, *log(1), *args, *span)
+    check("Н: с диапазоном — на runner, без ядра", (0, ["runner"]), (code, kinds(called)))
+    code, _, called = run_runner_judge(base, judge, "ворота", 11, *log(2), *args, *span)
+    check("Н: потолок runner — код 2", (2, ["runner"]), (code, kinds(called)))
+    code, _, called = run_runner_judge(base, judge, "ворота", 0, *log(3), *args)
+    check("Н: без диапазона (очередь) — здесь", (0, ["gates"]), (code, kinds(called)))
+
+
 def red_turn_row(base: Path, prev: str, name: str) -> None:
     """Прошлый ход поезда того же прошлого выпуска: выбор красный, «name» красна и соло."""
     gates_log = base / "лог/release-train-gates-прошлый.log"
@@ -624,7 +643,7 @@ def case_k_known_red_no_solo(tmp: Path) -> None:
 CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_l_queue_new_door, case_m_queue_no_package_files, case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
              case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals,
-             case_k_known_red_no_solo)
+             case_k_known_red_no_solo, case_n_named_on_runner)
 
 
 def main() -> int:

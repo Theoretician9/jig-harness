@@ -5,8 +5,9 @@
 доустановка (install-new.py), и установщик пакета, и живая правка
 wrap-crontab. Три копии формата отстали бы друг от друга молча.
 
-CLI:
-  process_library.py exempt <id>   rc 0 — процесс исключён из выключателя, 1 — нет
+CLI (первым доводом любой команды — --package-only: слой установки и замер, файлы агента,
+не читаются; с ним зовёт root, у которого id становятся правилами sudo и юнитами):
+  process_library.py exempt <id>  rc 0 — процесс исключён из выключателя, 1 — нет
   process_library.py cron-lines <system-jobs.yaml> <проект> <журналы>
       строки crontab всех заданий реестра, по одной в строке (для USTANOVIT.sh)
   process_library.py checks-service <id>   rc 0 — запись идёт службой потока проверок
@@ -15,7 +16,8 @@ CLI:
       (исключение или запись службы проверок): один старт python на вопрос обёртки
   process_library.py checks-units <каталог> <проект> <журналы> <пользователь>
       пишет harness-checks.slice и пары harness-<id>.service/.timer; потолки —
-      из $HARNESS_CONF (CHECKS_CPU_WEIGHT, CHECKS_CPU_QUOTA, CHECKS_MEMORY_HIGH, CHECKS_MEMORY_MAX)
+      из $HARNESS_CONF (CHECKS_CPU_WEIGHT, CHECKS_CPU_QUOTA, CHECKS_MEMORY_HIGH, CHECKS_MEMORY_MAX),
+      память — не выше доли ОЗУ машины (_MEMORY_SHARE)
   process_library.py wrap-crontab [--вход <файл>] [--выход <файл>]
       переписывает СВОИ необёрнутые строки crontab в обёрнутые; без --вход
       читает и пишет живой crontab (копия до правки — в $LOG_DIR или /tmp).
@@ -56,6 +58,12 @@ _CHECKS_CEILINGS = {
     "MemoryHigh": "CHECKS_MEMORY_HIGH",
     "MemoryMax": "CHECKS_MEMORY_MAX",
 }
+# harness.conf пишет агент, а срез — юнит root: в него идёт только число с единицей или слово systemd.
+_CEILING_VALUE = re.compile(r"[0-9]+(\.[0-9]+)?[%KMGT]?|idle|infinity")
+PACKAGE_ONLY = False   # ставит довод --package-only
+# Верх потолка памяти — доля ОЗУ: образец писан под 23 ГБ, и на машине в 7 ГБ его 8G не
+# срабатывал никогда — раньше приходили своп и OOM-убийца.
+_MEMORY_SHARE = {"MemoryHigh": 0.70, "MemoryMax": 0.85}
 _DOW_NAMES = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
@@ -251,7 +259,8 @@ def registry(path=None) -> dict:
     # Свойства процессов (класс, запуск, механизмы, доля нагрузки) живут в JSON, расписание — в YAML.
     import json
     путь = path or os.environ.get("HARNESS_PROCESS_LIBRARY_JSON") or _каталог_конфигов() / "process-library.json"
-    return with_measure(with_local_layer(json.loads(Path(путь).read_text(encoding="utf-8"))))
+    package = json.loads(Path(путь).read_text(encoding="utf-8"))
+    return package if PACKAGE_ONLY else with_measure(with_local_layer(package))
 
 
 def mechanisms_by_file() -> dict:
@@ -399,7 +408,26 @@ def _checks_conf() -> dict:
     return config.из_файла(config.путь_harness_conf())
 
 
-def checks_units(project: str, logs: str, user: str, conf=None) -> dict:
+def _total_memory_mb() -> int:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 1024 ** 2
+
+
+def _ceiling(directive: str, value: str, memory_mb: int) -> str:
+    """Значение директивы среза. Память больше доли ОЗУ (infinity — тоже) срезается до доли;
+    меньшее значение и проценты systemd остаются как в конфиге. Неразобранный размер — отказ:
+    молча пропущенный, он обошёл бы долю."""
+    share = _MEMORY_SHARE.get(directive)
+    if share is None or re.fullmatch(r"\d+(\.\d+)?%", value):
+        return value
+    size = re.fullmatch(r"(\d+(?:\.\d+)?)([KMGT]?)", value)
+    if not (size or value == "infinity"):
+        raise ValueError(f"{_CHECKS_CEILINGS[directive]}=«{value}»: нужен размер (6G, 20.5G), проценты или infinity")
+    limit = int(memory_mb * share)
+    asked = float(size[1]) * 1024 ** " KMGT".index(size[2] or " ") if size else float("inf")
+    return value if asked <= limit * 1024 ** 2 else f"{limit}M"
+
+
+def checks_units(project: str, logs: str, user: str, conf=None, memory_mb=None) -> dict:
     """{имя файла: текст} среза и пар service+timer. Расписание и команда — из
     библиотеки, потолки — из harness.conf; ключа нет — ошибка, а не молчаливое
     умолчание: потолок, выбранный тут, разошёлся бы с конфигом."""
@@ -407,7 +435,12 @@ def checks_units(project: str, logs: str, user: str, conf=None) -> dict:
     нет = [ключ for ключ in _CHECKS_CEILINGS.values() if not conf.get(ключ)]
     if нет:
         raise KeyError(f"в harness.conf нет ключей потолка: {', '.join(нет)}")
-    ceilings = "".join(f"{директива}={conf[ключ]}\n" for директива, ключ in _CHECKS_CEILINGS.items())
+    odd = [f"{key}=«{conf[key]}»" for key in _CHECKS_CEILINGS.values() if not _CEILING_VALUE.fullmatch(conf[key])]
+    if odd:
+        raise ValueError(f"в harness.conf потолок — не число с единицей: {', '.join(odd)}")
+    memory_mb = _total_memory_mb() if memory_mb is None else memory_mb
+    ceilings = "".join(f"{директива}={_ceiling(директива, conf[ключ], memory_mb)}\n"
+                       for директива, ключ in _CHECKS_CEILINGS.items())
     units = {CHECKS_SLICE: ("[Unit]\nDescription=Поток проверок харнеса: общий потолок ядер и памяти\n\n"
                             f"[Slice]\n{ceilings}")}
     processes = load().get("процессы") or {}
@@ -542,6 +575,9 @@ def _cli_wrap(argv: list) -> int:
 
 
 def main(argv: list) -> int:
+    global PACKAGE_ONLY
+    if argv[:1] == ["--package-only"]:
+        PACKAGE_ONLY, argv = True, argv[1:]
     if len(argv) == 2 and argv[0] == "exempt":
         return 0 if is_exempt(argv[1]) else 1
     if len(argv) == 4 and argv[0] == "cron-lines":
@@ -564,7 +600,7 @@ def main(argv: list) -> int:
         return _cli_wrap(argv[1:])
     if len(argv) == 4 and argv[0] == "carry-own":
         return _cli_carry_own(*argv[1:])
-    print("process_library.py exempt <id> | cron-lines <реестр> <проект> <журналы> | checks-service <id> | "
+    print("process_library.py [--package-only] exempt <id> | cron-lines <реестр> <проект> <журналы> | checks-service <id> | "
           "checks-ids | checks-units <каталог> <проект> <журналы> <пользователь> | wrap-crontab [--вход Ф] [--выход Ф] | "
           "carry-own <прежний> <пакет> <прежняя сборка|-> | runs-when-off <id>",
           file=sys.stderr)

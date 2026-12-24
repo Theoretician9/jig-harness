@@ -2089,8 +2089,11 @@ def case_root_part() -> None:
 
     def root_stand(rights=True, agent_rules=True, logrotate=True,
                    readonly_file=True, units_file=True, skip_unit=None, needrestart=True) -> Path:
-        etc = Path(tempfile.mkdtemp(prefix="proba-update-root-"))
-        (etc / "harness").mkdir()
+        etc = Path(tempfile.mkdtemp(prefix="proba-update-root-")) / "etc"
+        (etc / "harness").mkdir(parents=True)
+        root_act = etc.parent / "usr/local/lib/harness/root-act"
+        root_act.parent.mkdir(parents=True)
+        root_act.touch()
         (etc / "logrotate.d").mkdir()
         if rights:
             if not agent_rules:

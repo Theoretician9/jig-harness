@@ -10,6 +10,7 @@
 #
 # Идемпотентен: стоит — apt не зовётся, агент в группе — usermod не зовётся,
 # живой tmux-сервер агента уже с группой — агент не перезапускается.
+# Установка идёт изнутри агента — перезапуск назначается своим юнитом systemd (restart_later).
 # Проверка шага — от имени агента (`docker compose version`, `docker info`) и
 # по группам ЖИВОГО tmux-сервера агента: группы процесс берёт при старте, и
 # `sudo -u` зеленел бы при агенте, у которого docker отвечает permission denied.
@@ -47,6 +48,87 @@ server_has_docker_group() {
     gid=$(getent group docker | cut -d: -f3)
     [ -n "$gid" ] || return 1
     grep '^Groups:' "$PROC_DIR/$pid/status" 2>/dev/null | tr ' \t' '\n\n' | grep -qx "$gid"
+}
+
+# Новый tmux-сервер агента, уже с группой docker. Причина отказа — в RESTART_WHY.
+# Остановка юнита убивает сервер в его cgroup; сервер вне её — только kill-server.
+restart_agent() {
+    systemctl stop "$AGENT_UNIT" || { RESTART_WHY="systemctl stop $AGENT_UNIT не прошёл"; return 1; }
+    sudo -u "$AGENT_USER" tmux kill-server 2>/dev/null || true
+    systemctl start "$AGENT_UNIT" || { RESTART_WHY="systemctl start $AGENT_UNIT не прошёл: journalctl -u $AGENT_UNIT -n 30"; return 1; }
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        server_has_docker_group && return 0
+        sleep 3
+    done
+    RESTART_WHY="агент перезапущен, а у его нового tmux-сервера группы docker нет: tmux display-message -p '#{pid}'; grep Groups /proc/<pid>/status"
+    return 1
+}
+
+# ── Перезапуск, назначенный изнутри агента ──────────────────────────────────
+ALERT_KEY=install-docker:agent-restart
+restart_alert() {
+    sudo -u "$AGENT_USER" python3 "$PROJECT_DIR/scripts/alert-task.py" "$@" \
+        || echo "карточка не записана (код $?): alert-task.py $1" >&2
+}
+restart_refused() {
+    printf 'ОТКАЗ docker: %s\n' "$1" >&2
+    restart_alert --key "$ALERT_KEY" --watcher install-docker \
+        --title "Агент не получил группу docker: назначенный перезапуск не удался" \
+        --text "$1. После починки: sudo systemd-run /bin/bash $0 — перезапустит агента, проверит и погасит тревогу"
+    exit 1
+}
+
+# Тело юнита. Установкой считается ЛЮБАЯ с живой меткой install_mark.sh: повтор (--resume) шаг docker
+# пропускает по отметке и ожидания не снял бы. Минута тишины — агенту прочесть свод; за неё
+# установка могла начаться снова, поэтому метка судится ещё раз прямо перед действием.
+restart_when_idle() {
+    local since=$SECONDS
+    while :; do
+        while install_running "$STATE_DIR"; do
+            [ $((SECONDS - since)) -lt "$WAIT_MAX_SEC" ] \
+                || restart_refused "установка идёт дольше $WAIT_MAX_SEC с, агент не перезапущен"
+            sleep 10
+        done
+        sleep 60
+        install_running "$STATE_DIR" || break
+    done
+    restart_agent || restart_refused "$RESTART_WHY"
+    systemctl is-active --quiet "$AGENT_UNIT" || restart_refused "$AGENT_UNIT после перезапуска не active"
+    sudo -u "$AGENT_USER" docker info >/dev/null 2>&1 \
+        || restart_refused "после перезапуска docker info от имени $AGENT_USER не отвечает"
+    restart_alert --resolve "$ALERT_KEY"
+    echo "OK: агент перезапущен, active, docker ему отвечает"
+}
+
+# Юнит — вне cgroup агента, иначе stop убил бы и его. Тело — файлом в каталоге root, а не ссылкой
+# на пакет: пакет правит агент, и root исполнил бы его правку. Прежнее ожидание снимается —
+# второй юнит с тем же именем systemd не заведёт. rc 1 — назначить нельзя, причина в RESTART_WHY.
+restart_later() {
+    local unit=harness-agent-docker-group dir="${INSTALL_DOCKER_RUN_DIR:-/run}" lib STATE_DIR="" PROJECT_DIR="" name
+    lib="${INSTALL_DOCKER_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib}"
+    # shellcheck source=lib/config.sh
+    source "$lib/config.sh"
+    # shellcheck source=lib/install_mark.sh
+    source "$lib/install_mark.sh"
+    STATE_DIR=$(konf_iz_fajla STATE_DIR); PROJECT_DIR=$(konf_iz_fajla PROJECT_DIR)
+    # Установщик без метки: юнит не узнал бы о повторе и оборвал бы его.
+    install_running "$STATE_DIR" || { RESTART_WHY="метки «идёт установка» в $STATE_DIR нет"; return 1; }
+    # shellcheck disable=SC2034  # уходит в файл юнита именем, ниже
+    # Глушение каналов имеет свой предел в минутах; ожидание перезапуска судит WAIT_MAX_SEC.
+    local INSTALL_QUIET_MAX_MIN=999999 WAIT_MAX_SEC="${INSTALL_DOCKER_WAIT_SEC:-21600}"
+    systemctl stop "$unit.service" 2>/dev/null || true
+    {
+        echo 'set -uo pipefail'
+        for name in AGENT_USER AGENT_UNIT PROC_DIR STATE_DIR PROJECT_DIR ALERT_KEY WAIT_MAX_SEC \
+                    INSTALL_MARK_NAME INSTALL_QUIET_DEFAULT_MIN INSTALL_QUIET_MAX_MIN; do
+            printf '%s=%q\n' "$name" "${!name}"
+        done
+        declare -f install_proc install_running server_has_docker_group restart_agent \
+            restart_alert restart_refused restart_when_idle
+        echo 'restart_when_idle'
+    } > "$dir/$unit.sh" || { RESTART_WHY="не записан $dir/$unit.sh"; return 1; }
+    systemd-run --quiet --collect --unit="$unit" /bin/bash "$dir/$unit.sh" \
+        || { RESTART_WHY="systemd-run отказал"; return 1; }
 }
 
 # Замок apt на свежем VPS держат cloud-init и unattended-upgrades: ждём его, а не падаем.
@@ -96,18 +178,13 @@ case "$rc" in
         # Установщик, запущенный из tmux агента, сидит в cgroup его юнита:
         # stop убил бы и его — без сводки и с остановленным агентом.
         if grep -q "$AGENT_UNIT" "$PROC_DIR/self/cgroup" 2>/dev/null; then
-            fail "перезапусти агента вне его tmux: sudo systemctl restart $AGENT_UNIT (установка запущена изнутри агента — перезапуск оборвал бы её саму)"
+            restart_later || fail "перезапусти агента вне его tmux: sudo systemctl restart $AGENT_UNIT (установка запущена изнутри агента — перезапуск оборвал бы её саму, а назначить его нельзя: $RESTART_WHY)"
+            echo "  OK: docker стоит; перезапуск агента назначен на минуту после конца установки"
+            echo "docker стоит, перезапуск агента назначен: через минуту после конца установки, прервёт его работу. Не удастся — придёт карточка, подробности: journalctl -u harness-agent-docker-group" >> "$SUMMARY_FILE"
+            exit 0
         fi
         echo "  + systemctl stop $AGENT_UNIT; tmux kill-server от $AGENT_USER; systemctl start $AGENT_UNIT"
-        systemctl stop "$AGENT_UNIT" || fail "systemctl stop $AGENT_UNIT не прошёл"
-        sudo -u "$AGENT_USER" tmux kill-server 2>/dev/null || true
-        systemctl start "$AGENT_UNIT" || fail "systemctl start $AGENT_UNIT не прошёл: journalctl -u $AGENT_UNIT -n 30"
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            server_has_docker_group && break
-            sleep 3
-        done
-        server_has_docker_group \
-            || fail "агент перезапущен, а у его нового tmux-сервера группы docker нет: tmux display-message -p '#{pid}'; grep Groups /proc/<pid>/status"
+        restart_agent || fail "$RESTART_WHY"
         echo "  OK: агент перезапущен, у нового tmux-сервера группа docker"
         echo "агент перезапущен, чтобы получить группу docker" >> "$SUMMARY_FILE"
         ;;

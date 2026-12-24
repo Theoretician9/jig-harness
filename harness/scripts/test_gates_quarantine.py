@@ -373,9 +373,13 @@ def alert_door(stand: Path) -> tuple[Path, Path]:
     return fake, calls
 
 
+def door_lines(calls: Path) -> list[list[str]]:
+    return [json.loads(l) for l in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+
+
 def door_calls(calls: Path) -> list[dict]:
-    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
-    return [call_args(json.loads(l)) for l in lines]
+    """Зовы, которые заводят задачу; гашение («--settle») судит свой случай."""
+    return [call_args(argv) for argv in door_lines(calls) if "--key" in argv]
 
 
 def deadlines(stand: Path, entries: list[str] | None, now: str, env: dict | None = None):
@@ -509,6 +513,24 @@ def case_x_watch_key_per_gate(stand):
     assert rc == 0 and not calls, f"файла карантина нет: код {rc}, вызовы {calls}\n{out}"
 
 
+def case_x2_watch_settles_gone(stand):
+    # 22.12: три карточки gates-quarantine:* висели красными при пустом карантине — сторож
+    # заводил тревоги и не гасил ни одной. Каждый прогон называет красное сейчас, остальное
+    # гасит писатель. Зелёным оставит: гашение без списка красных — гаснет и живая запись.
+    now = f"{TODAY.isoformat()}T18:00:00+05:00"
+    soon = entry("скоро истечёт", made=day(-5), due=day(1))
+    rc, out, calls = watch(stand, [soon, entry("не скоро", made=day(-2), due=day(4))], now)
+    settle = [argv for argv in door_lines(stand / "alert-calls.jsonl") if "--key" not in argv]
+    assert settle == [["--settle", WATCH_KEY_PREFIX, "--red", calls[0]["--key"]]], \
+        f"гашение не назвало красной ровно близкую запись: {settle}\n{out}"
+    for name, entries in (("пусто", []), ("без-файла", None)):
+        (stand / name).mkdir()
+        rc, out, _ = watch(stand / name, entries, now)
+        settle = door_lines(stand / name / "alert-calls.jsonl")
+        assert rc == 0 and settle == [["--settle", WATCH_KEY_PREFIX, "--red"]], \
+            f"карантин {name}: тревоги не гаснут (код {rc}): {settle}\n{out}"
+
+
 def case_y_watch_registered_as_job(stand):
     # Сторож без строки расписания мёртв и незаметен: задание «gates-quarantine.py --сторож»
     # обязано стоять в system-jobs.yaml (его ставит install-new.py; блок порождён из
@@ -583,6 +605,7 @@ CASES = [
     ("ц) сроки для чек-листа: запас — тревога, стоп — только истёкшая", case_v_deadlines_for_release_checklist),
     ("ч) сторож: за 48 ч до срока — задача смене", case_w_watch_48h_task_for_shift),
     ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
+    ("ш2) сторож гасит тревоги записей, которых больше нет", case_x2_watch_settles_gone),
     ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),
     ("э) карантин гасит только гейты ворот", case_z_only_gates_of_gates_sh),
     ("ю) карта читается быстро и один раз", case_map_read_fast_and_once),

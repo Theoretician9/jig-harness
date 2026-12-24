@@ -53,8 +53,8 @@ CURRENT_CMD=""
 trap 'rc=$?;
   cmd="$BASH_COMMAND"
   case "$cmd" in eval*) cmd="${CURRENT_CMD:-$cmd}" ;; esac
-  printf "\nОШИБКА на шаге «%s» (код %s), упавшая команда:\n  %s\nПочини причину и запусти с --resume: sudo bash %s --resume\n" \
-    "$CURRENT_STEP" "$rc" "$cmd" "$SELF" >&2
+  printf "\nОШИБКА на шаге «%s» (код %s), упавшая команда:\n  %s\nПочини причину и запусти снова: %s\n" \
+    "$CURRENT_STEP" "$rc" "$cmd" "${RESUME_CMD:-sudo bash USTANOVIT.sh --resume}" >&2
   FAILED_LIST+=("ОШИБКА на шаге «$CURRENT_STEP» (код $rc): $cmd — установка прервана, дальше не шла")' ERR
 
 DRY=0
@@ -71,6 +71,8 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
+# Чем повторить прогон: root-акт передаёт свою команду, его каталог с установщиком временный.
+RESUME_CMD="${HARNESS_ROOT_ACT:-sudo bash $SELF --resume}"
 # Установщик лежит в /root/starter/..., агент этот каталог не читает, а git и
 # python агента при старте смотрят на текущий каталог («failed to stat …
 # Permission denied» ронял самопроверку раскладчика). Все команды от агента
@@ -79,6 +81,9 @@ cd /
 HARNESS_SRC="$SCRIPT_DIR/harness"
 CONF="${HARNESS_INSTALL_CONF:-/etc/harness/install.conf}"
 STAMP_DIR=/var/lib/harness/install-steps
+# Журналы, которые пишет сам root: LOG_DIR принадлежит агенту, и ссылка на месте журнала
+# увела бы запись root в чужой файл.
+ROOT_LOG_DIR=/usr/local/lib/harness/log
 
 # ── Проверка ответов-путей: значение проверяется ТАМ, ГДЕ ВХОДИТ ─────────────
 # Улика 11.08.2026, живая установка: на вопрос «каталог кода» пришло
@@ -241,7 +246,7 @@ except Exception:
   if (( DRY )); then printf '  + systemd-analyze verify %s\n' "$unit"; return 0; fi
   if ! command -v systemd-analyze >/dev/null 2>&1; then
     printf '  ПРОПУСК: systemd-analyze нет — юнит не выверен до включения\n'
-    printf '     адрес: apt-get install -y systemd; затем %s --resume\n' "$SELF"
+    printf '     адрес: apt-get install -y systemd; затем %s\n' "$RESUME_CMD"
     return 0
   fi
   printf '  проверка: systemd-analyze verify %s\n' "$unit"
@@ -275,7 +280,7 @@ MANUAL_LIST=()
 стоп() { # стоп "имя шага" "что не так" "команда диагностики"
   printf '\nСТОП на шаге «%s»: %s\n' "$1" "$2" >&2
   printf 'Диагностика: %s\n' "$3" >&2
-  printf 'После починки перезапустите: sudo bash %s --resume\n' "$SELF" >&2
+  printf 'После починки перезапустите: %s\n' "$RESUME_CMD" >&2
   # Сводка идёт ловушкой EXIT и без этой строки печатала «Упавших шагов нет»
   # после стопа (первая установка 13.10.2026: шаг 9 встал, владелец увидел «всё хорошо»).
   FAILED_LIST+=("СТОП на шаге «$1»: $2 — установка прервана, дальше не шла")
@@ -419,6 +424,13 @@ with open(путь, "w", encoding="utf-8") as f:
 PY
 }
 
+add_quality_exports() { # $1=профиль оболочки: дописать переменные качества, которых в нём нет
+  local v
+  for v in CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=800000 DISABLE_AUTOUPDATER=1; do
+    grep -q "${v%%=*}" "$1" 2>/dev/null || echo "export $v" >> "$1"
+  done
+}
+
 ос_поддерживается() { # $1=файл os-release → rc 0 для Ubuntu 22.04 и 24.04
   ( # подоболочка: os-release кладёт в окружение свои ID и VERSION_ID
     # shellcheck source=/dev/null
@@ -442,10 +454,10 @@ PY
   exit 1
 }
 
-журнал_агента() { # $1 = журнал, в который пишет root: заранее файл агента
-  # Root дописывает в чужой файл, не меняя владельца; файл, заведённый root-ом,
-  # агенту закрыт — ротация (su agent) и демоны падают на «Permission denied».
-  делай "touch '$1' && chown $AGENT_USER:$AGENT_USER '$1'"
+журнал_агента() { # $1 = журнал в каталоге агента: заводит и пишет его агент
+  # Файл, заведённый root-ом, агенту закрыт — ротация (su agent) и демоны падают на
+  # «Permission denied»; прежние root-овые возвращает шаг 1б.
+  делай "sudo -u $AGENT_USER touch '$1'"
 }
 
 записать_файл() { # записать_файл путь права владелец  (содержимое — stdin)
@@ -462,7 +474,127 @@ PY
 }
 
 отметить() { (( DRY )) || { mkdir -p "$STAMP_DIR"; touch "$STAMP_DIR/$1.done"; }; }
+
+# ── root и пути агента ──────────────────────────────────────────────────────
+# Имя в своём каталоге агент подменит ссылкой в любой миг между проверкой и действием,
+# поэтому root там не пишет и прав не меняет: действует агент. Судит это перебором
+# scripts/test_installer_agent_paths.py.
+
+only_root_above() { # $1=путь: ни один каталог над ним агенту не принадлежит и не доступен на запись
+  local start step
+  for start in "$(dirname "$1")" "$(readlink -m "$(dirname "$1")")"; do
+    step="$start"
+    while :; do
+      if [[ -e "$step" || -L "$step" ]]; then
+        [[ "$(stat -c %U "$step")" != "$AGENT_USER" ]] || return 1
+        ! запуск_от_агента "$AGENT_USER" test -w "$step" || return 1
+      fi
+      [[ "$step" != / ]] || break
+      step="$(dirname "$step")"
+    done
+  done
+}
+
+agent_dir() { # $1=каталог агента, $2=права (пусто — не менять), $3=группа (пусто — своя)
+  local dir="$1" mode="${2:-}" group="${3:-$AGENT_USER}"
+  запуск_от_агента "$AGENT_USER" sh -c 'mkdir -p "$1" && [ -O "$1" ] && chgrp "$3" "$1" && { [ -z "$2" ] || chmod "$2" "$1"; }' \
+    _ "$dir" "$mode" "$group" 2>/dev/null && return 0
+  only_root_above "$dir" || { скажи "  ОТКАЗ: $dir — не каталог агента, а имя в каталоге агента: root по нему не идёт" >&2; return 1; }
+  # Имя держит каталог root, подменить его агент не может. Права без $2 остаются прежними.
+  mkdir -p "$dir" && chown -h "$AGENT_USER:$group" "$dir" && { [[ -z "$mode" ]] || chmod "$mode" "$dir"; }
+}
+
+send_to_agent() { # $1=каталог, который читает root, $2=каталог агента: читает root, пишет агент
+  запуск_от_агента "$AGENT_USER" mkdir -p "$2" \
+    && tar -C "$1" -cf - . | запуск_от_агента "$AGENT_USER" tar -C "$2" -xpf -
+}
+
+place_harness_conf() { # $1=образец, $2=harness.conf: живой не затирается
+  local sample="$1" conf="$2"
+  if [[ -L "$conf" ]]; then # ссылка ведёт в каталог агента: пропавший файл возвращает он сам
+    запуск_от_агента "$AGENT_USER" sh -c '[ -e "$1" ] || { umask 022; cat > "$1"; }' _ "$conf" < "$sample"
+  elif [[ -f "$conf" ]]; then
+    скажи "harness.conf уже живой — не трогаю"
+  else
+    install -m 0644 "$sample" "$conf"
+  fi
+}
+
+read_saved_token() { # токен из файла → stdout; rc 1 — файла нет или в нём не токен
+  # Файл пишет агент, а curl -K читает настройки: лишняя строка стала бы его ключом output под root.
+  local token
+  if id -u "$AGENT_USER" >/dev/null 2>&1; then
+    token="$(запуск_от_агента "$AGENT_USER" cat "$TG_TOKEN_FILE" 2>/dev/null)" || return 1
+  else
+    token="$(cat "$TG_TOKEN_FILE" 2>/dev/null)" || return 1
+  fi
+  [[ "$token" =~ ^[A-Za-z0-9:_-]+$ ]] || return 1
+  printf '%s' "$token"
+}
+
+pin_release_key() { # ключ проверки выпусков — root-ом и только при чистой установке
+  # Живой копии ключ из пакета не ставится: пакет там правит агент, и доверие к ключу
+  # равнялось бы доверию к агенту.
+  local sample="$HARNESS_SRC/config/release-signers" key="$HARNESS_ROOT/release-signers"
+  [[ -z "${HARNESS_ROOT_ACT:-}" && -z "$RELEASE_SIGNERS_FILE" && ! -e "$HARNESS_ROOT/harness.conf" && ! -L "$HARNESS_ROOT/harness.conf" ]] || return 0
+  ! compgen -G "$STAMP_DIR/*.done" >/dev/null || return 0
+  if [[ ! -f "$key" ]]; then
+    [[ -f "$sample" ]] || { скажи "  в пакете нет ключа выпуска ($sample) — подпись обновлений проверяться не будет"; return 0; }
+    делай "install -D -o root -g root -m 0644 '$sample' '$key'"
+  fi
+  RELEASE_SIGNERS_FILE="$key"
+}
 уже_сделан() { (( RESUME )) && [[ -f "$STAMP_DIR/$1.done" ]]; }
+
+идёт_установка() { # метка для run-background.sh: пока этот процесс жив, демоны не пишут владельцу и не обновляют харнес
+  скажи "  + метка «идёт установка» в $STATE_DIR (pid $$): фоновые процессы идут тихо"
+  (( DRY )) && return 0
+  # shellcheck source=/dev/null
+  source "$HARNESS_SRC/scripts/lib/install_mark.sh"
+  # STATE_DIR на части машин — каталог агента: метку там ставит он сам, root — только в каталоге root.
+  # Без метки установка идёт дальше: ссылкой на её месте агент не должен останавливать root-акт.
+  { if only_root_above "$STATE_DIR/$INSTALL_MARK_NAME"; then install_mark_set "$STATE_DIR" "$$" "$PROJECT_DIR"
+    else запуск_от_агента "$AGENT_USER" bash -c "$(declare -f install_proc install_mark_set); INSTALL_MARK_NAME='$INSTALL_MARK_NAME'; install_mark_set \"\$@\"" _ "$STATE_DIR" "$$" "$PROJECT_DIR"
+    fi; } || скажи "  метка не поставлена — демоны могут написать владельцу посреди установки"
+}
+
+завести_готовые_ключи() { # ACCOUNT_KEY_FILES: файлы с ключами `claude setup-token` через пробел; пусто — владелец войдёт сам
+  # Ключ даёт владелец при установке, поэтому организация дописывается в эталон сразу; её
+  # называет живой вызов. Путь к ключу не печатается: имя файла само бывает секретом.
+  # Новый ключ ждёт проверки во временном файле: на место его ставит дверь, прежний не затирается.
+  # Каталог секретов принадлежит агенту: root читает только файл владельца, пишет и удаляет агент.
+  local file name temp out rc number=0 door="$PROJECT_DIR/scripts/account-switch.py"
+  READY_KEYS=0
+  # Обрыв посреди живого вызова не оставляет ключа во временном файле. HUP установщик глушит раньше.
+  trap 'запуск_от_агента "$AGENT_USER" rm -f -- "$SECRETS_DIR"/.account-key-*.new; exit 1' TERM INT
+  for file in ${ACCOUNT_KEY_FILES:-}; do
+    number=$((number + 1)); name="key-$number"; temp=".account-key-$number.new"
+    скажи "  + готовый ключ $number → профиль $name (account-switch.py --профиль-добавить --орг-владельца)"
+    (( DRY )) && continue
+    if ! запуск_от_агента "$AGENT_USER" sh -c 'umask 077; rm -f -- "$1"; cat > "$1" || { rm -f -- "$1"; exit 1; }' \
+           _ "$SECRETS_DIR/$temp" 2>/dev/null < "$file"; then
+      FAILED_LIST+=("готовый ключ $number: файл не прочитан — проверьте ACCOUNT_KEY_FILES"); continue
+    fi
+    rc=0
+    out=$(sudo -H -u "$AGENT_USER" python3 "$door" --профиль-добавить "$name" --подпись "Ключ $number" \
+            --ключ "account-key-$number" --ключ-из "$temp" --орг-владельца 2>&1) || rc=$?
+    запуск_от_агента "$AGENT_USER" rm -f -- "$SECRETS_DIR/$temp"
+    if (( rc == 0 )) && [[ "$out" == *"ключ возвращён"* ]]; then
+      READY_KEYS=1; DONE_LIST+=("профиль $name: пропавший ключ возвращён")
+    elif (( rc == 0 )); then
+      (( READY_KEYS )) || sudo -H -u "$AGENT_USER" python3 "$door" --запуск "$name" >/dev/null 2>&1 \
+        || { FAILED_LIST+=("профиль $name заведён, но запуском не стал: account-switch.py --запуск $name"); continue; }
+      READY_KEYS=1; DONE_LIST+=("аккаунт по готовому ключу: профиль $name")
+    elif [[ "$out" == *"уже заведён"* ]]; then
+      READY_KEYS=1
+      [[ "$out" != *"с другим ключом"* ]] \
+        || FAILED_LIST+=("готовый ключ $number не принят: профиль $name уже заведён с другим ключом, прежний не тронут; новый передайте в списке после прежнего")
+    else
+      FAILED_LIST+=("готовый ключ $number не принят: $out")
+    fi
+  done
+  trap - TERM INT
+}
 
 # ── первый коммит каркаса и заготовка журнала пакета ────────────────────────
 # Без репозитория и первого коммита три гейта красны, а ручной первый коммит на
@@ -482,20 +614,30 @@ apt_поставить() { # пакеты шага 2 и зависимости �
   # останавливал первый коммит. Старое не удаляется: оно уходит рядом в .bak-<метка>.
   local src="$1" dst="$2" stamp="$3" s_head d_head
   # Источник старше копии агента: откат версии хуже, чем ничего не делать.
-  s_head="$(git -C "$src" rev-parse HEAD 2>/dev/null)" && d_head="$(git -C "$dst" rev-parse HEAD 2>/dev/null)" \
-    && [ "$s_head" != "$d_head" ] && git -C "$dst" merge-base --is-ancestor "$s_head" "$d_head" 2>/dev/null \
+  s_head="$(git -C "$src" rev-parse HEAD 2>/dev/null)" \
+    && d_head="$(запуск_от_агента "$AGENT_USER" git -C "$dst" rev-parse HEAD 2>/dev/null)" && [ "$s_head" != "$d_head" ] \
+    && запуск_от_агента "$AGENT_USER" git -C "$dst" merge-base --is-ancestor "$s_head" "$d_head" 2>/dev/null \
     && { скажи "  копия агента новее источника — не трогаю: $dst"; return 0; }
+  # Источник читает root (/root агенту закрыт), остальное в своём каталоге делает агент.
+  send_to_agent "$src" "$dst.new-$stamp" || return 1
   # __pycache__ и *.pyc рождаются при каждом запуске и не считаются отличием.
-  if [ -n "$(ls -A "$dst" 2>/dev/null)" ] && ! diff -rq -x .git -x __pycache__ -x '*.pyc' "$src" "$dst" >/dev/null 2>&1; then
-    mv "$dst" "$dst.bak-$stamp"
-  fi
-  mkdir -p "$dst" && cp -a "$src/." "$dst/"
+  запуск_от_агента "$AGENT_USER" bash -c '
+    set -e
+    dst="$1"; new="$2"; old="$3"
+    if [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then
+      if diff -rq -x .git -x __pycache__ -x "*.pyc" "$new" "$dst" >/dev/null 2>&1; then
+        cp -a "$new/." "$dst/"; rm -rf "$new"; exit 0
+      fi
+      mv -T "$dst" "$old"
+    fi
+    mv -T "$new" "$dst"' _ "$dst" "$dst.new-$stamp" "$dst.bak-$stamp"
 }
 
 записать_версию_пакета() { # $1=пользователь агента, $2=каталог пакета, $3=файл версии (как у update.py)
   # Формат тот же, что у update.py:записать_версию; без git-коммита писать нечего.
   local commit
-  commit="$(git -C "$2" rev-parse HEAD 2>/dev/null)" || { скажи "  пакет без git — версия не записана"; return 0; }
+  # git от агента: под root он исполнил бы команды из .git/config, который пишет агент.
+  commit="$(запуск_от_агента "$1" git -C "$2" rev-parse HEAD 2>/dev/null)" || { скажи "  пакет без git — версия не записана"; return 0; }
   запуск_от_агента "$1" python3 -I -c '
 import json, os, sys, time
 f, c = sys.argv[1], sys.argv[2]
@@ -507,6 +649,26 @@ os.replace(tmp, f)' "$3" "$commit"
 запуск_от_агента() { # $1=пользователь агента, дальше команда
   local user="$1"; shift
   if [[ -v AS_AGENT ]]; then ${AS_AGENT:+$AS_AGENT} "$@"; else sudo -u "$user" "$@"; fi
+}
+
+от_агента() { # $1=функция этого файла, дальше доводы: исполняет её пользователь агента
+  # Файлы агента правит он сам: root пошёл бы по его ссылке и переписал чужой файл.
+  запуск_от_агента "$AGENT_USER" bash -c "$(declare -f "$1"); \"\$@\"" _ "$@"
+}
+
+append_login_org() { # $1=harness.conf, $2=uuid организации: дописать к списку, если его там нет
+  local conf="$1" org="$2" old
+  old="$(sed -n 's|^LOGIN_EXPECTED_ORG="\(.*\)"$|\1|p' "$conf" | tail -1)"
+  case " $old " in *" $org "*) return 0 ;; esac
+  if grep -q '^LOGIN_EXPECTED_ORG=' "$conf"; then
+    sed -i --follow-symlinks "s|^LOGIN_EXPECTED_ORG=.*|LOGIN_EXPECTED_ORG=\"${old:+$old }$org\"|" "$conf"
+  else
+    printf 'LOGIN_EXPECTED_ORG="%s"\n' "$org" >> "$conf"
+  fi
+}
+
+set_product_path() { # $1=harness.conf, $2=путь продукта
+  sed -i --follow-symlinks "s|^PRODUCT_PATH=\"\"\$|PRODUCT_PATH=\"$2\"|" "$1"
 }
 
 личность_коммитов() { # $1=пользователь, $2=каталог репозитория: имя и почта, если не заданы
@@ -626,6 +788,17 @@ JOURNAL_LENGTHS=(50 200)
 # Всё ниже — функции без побочных эффектов на /etc (печатают правила на stdout
 # или работают с тем, что им передали), чтобы стенд без root мог их судить.
 
+package_check_ids() { # id службы потока проверок, по одному в строке; rc 1 — списка нет или в нём не id
+  # Эти id становятся правилами sudo, юнитами root и командами шагов: запятая дала бы агенту ALL,
+  # точка с запятой — команду root. Слой установки пишет агент, поэтому только библиотека пакета.
+  local ids
+  # Точка в конце: иначе $(…) срезал бы хвостовые переводы строк, и пустой id прошёл бы невидимым.
+  ids="$(python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" --package-only checks-ids && echo .)" || return 1
+  ids="${ids%$'\n.'}"
+  ! LC_ALL=C grep -qvxE '[a-z0-9][a-z0-9-]*' <<<"$ids" || { echo "в списке службы проверок не id: ${ids@Q}" >&2; return 1; }
+  printf '%s\n' "$ids"
+}
+
 свои_юниты() { # $1=установщик $2=каталог harness пакета, дальше id службы проверок → имена юнитов по одному
   # Список собирается из пакета, а не пишется звёздочкой: «harness-*» в sudoers
   # отдал бы агенту и чужой юнит с таким же началом имени.
@@ -731,12 +904,12 @@ JOURNAL_LENGTHS=(50 200)
   # Форма строки (обёртка run-background.sh, перенаправление) живёт в одном месте —
   # scripts/lib/process_library.py: её же пишет доустановка. Библиотека лежит
   # рядом с реестром: harness/config → harness/scripts/lib.
-  python3 -I "$(dirname "$1")/../scripts/lib/process_library.py" cron-lines "$1" "$2" "$3"
+  python3 -I "$(dirname "$1")/../scripts/lib/process_library.py" --package-only cron-lines "$1" "$2" "$3"
 }
 
 службы_проверок() { # $1 = реестр → id заданий, которые гонит служба systemd, а не крон
   # Те же id, по которым cron-lines не пишет им строк: сверка crontab не вправе их ждать.
-  python3 -I "$(dirname "$1")/../scripts/lib/process_library.py" checks-ids
+  python3 -I "$(dirname "$1")/../scripts/lib/process_library.py" --package-only checks-ids
 }
 
 демоны_из_спеки() { # путь к system-jobs.yaml [имена заданий, которых не считать] → имена демонов, по одному в строке
@@ -930,7 +1103,7 @@ done
 ENV_PROJECT_DIR="${PROJECT_DIR:-}"; ENV_SECRETS_DIR="${SECRETS_DIR:-}"
 ENV_AGENT_USER="${AGENT_USER:-}"; ENV_PRODUCT_PATH="${PRODUCT_PATH:-}"
 PROJECT_NAME=""; PROJECT_DIR=""; SECRETS_DIR=""; TG_CHAT_ID=""; BOT_TOKEN=""
-AGENT_USER="agent"; AUTONOMY="semi"; OWNER_TZ=""; PRODUCT_PATH=""
+AGENT_USER="agent"; AUTONOMY="semi"; OWNER_TZ=""; PRODUCT_PATH=""; RELEASE_SIGNERS_FILE=""
 # Режим харнеса: ответ владельца (пусто = обычный). Применяется ПОСЛЕДНИМ шагом, а
 # источник правды после установки — HARNESS_MODE в harness.conf, не этот ключ.
 HARNESS_MODE=""
@@ -988,7 +1161,8 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
     elif (( ! DRY )) && [[ "${INSTALL_CHANNEL_CHECK:-1}" != "0" ]]; then
       # --resume с неверным токеном в файле: переспросить, а не отправлять править секрет руками.
       local saved_rc=0
-      проверить_токен "$(cat "$TG_TOKEN_FILE")" || saved_rc=$?
+      local saved_token
+      { saved_token="$(read_saved_token)" && проверить_токен "$saved_token"; } || saved_rc=$?
       if (( saved_rc == 1 )); then
         скажи "  Telegram отверг токен из $TG_TOKEN_FILE (getMe)."
         [[ -t 0 ]] || { скажи "  вопрос задать некому (ввод не терминал): запишите верный токен в $TG_TOKEN_FILE и повторите"; exit 1; }
@@ -997,7 +1171,7 @@ AGENT_USER="${ENV_AGENT_USER:-$AGENT_USER}"; PRODUCT_PATH="${ENV_PRODUCT_PATH:-$
       fi
     fi
     if (( ! DRY )); then
-      предупредить_о_вебхуке "${BOT_TOKEN:-$(cat "$TG_TOKEN_FILE" 2>/dev/null || true)}"
+      предупредить_о_вебхуке "${BOT_TOKEN:-$(read_saved_token || true)}"
     fi
     return 0
   fi
@@ -1099,6 +1273,7 @@ HARNESS_MODE="$HARNESS_MODE"       # ответ о режиме (хакатон 
 STATE_DIR="$STATE_DIR"             # корень состояния: под ним heartbeat, panel-state, secrets
 HEARTBEAT_DIR="$HEARTBEAT_DIR"
 LOG_DIR="$LOG_DIR"
+RELEASE_SIGNERS_FILE="$RELEASE_SIGNERS_FILE"  # ключ проверки подписи выпусков, файл root; пусто — подпись не проверяется
 TG_CHANNEL_VARIANT="$TG_CHANNEL_VARIANT"  # A — telegram-плагин | B — свой диспетчер (01-SPEC §7)
 EOF
   # Проверка смотрит на СВОЙСТВО, а не только на факт «непусто»: пустой и
@@ -1149,8 +1324,8 @@ EOF
   # apt-get update ждал бы замок и ронял шаг.
   делай "python3 -c 'import yaml' 2>/dev/null || { apt-get update && apt-get install -y python3 python3-yaml; }"
   local checks_ids checks_id checks_action checks_rules="/usr/bin/systemctl daemon-reload"
-  checks_ids="$(python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" checks-ids)" \
-    || стоп "$step" "не прочитан список службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' checks-ids"
+  checks_ids="$(package_check_ids)" \
+    || стоп "$step" "нет годного списка службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-ids"
   for checks_id in $checks_ids; do
     for checks_action in enable disable start stop "enable --now" "disable --now"; do
       checks_rules+=", /usr/bin/systemctl $checks_action harness-$checks_id.timer"
@@ -1178,6 +1353,10 @@ EOF
   делай "install -d -o root -g root -m 0755 /usr/local/lib/harness"
   делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/self-seal.sh' /usr/local/lib/harness/self-seal"
   делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/tmp-sweep.py' /usr/local/lib/harness/tmp-sweep-holders"
+  # Следующий root-акт идёт через эту дверь: она сверяет подпись выпуска до того, как root
+  # исполнит хоть строку из него. Правила sudoers на неё нет: зовёт её хозяин, не агент.
+  делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/root-act.py' /usr/local/lib/harness/root-act"
+  делай "install -D -o root -g root -m 0644 '$HARNESS_SRC/scripts/lib/release_signature.py' /usr/local/lib/harness/lib/release_signature.py"
   # Журналы root:adm (auth.log, nginx, fail2ban) — дверью со своим списком, а не группой adm:
   # группа открыла бы агенту все журналы машины. Звёздочка правила безопасна: довод дверь
   # сверяет со списком, путь и команду из него не берёт (sample-34 security-visibility).
@@ -1185,11 +1364,11 @@ EOF
   # Журналы, которые прежняя установка завела root-ом (юнит с StandardOutput=append,
   # tee установщика), агенту закрыты: демон падает «Permission denied». Свой журнал
   # установки (install.log, 640) остаётся root-овым — в нём весь вывод установки.
-  делай "[ ! -d '$LOG_DIR' ] || find '$LOG_DIR' -maxdepth 1 -name '*.log' ! -name install.log -user root -exec chown $AGENT_USER:$AGENT_USER {} +"
+  делай "[ ! -d '$LOG_DIR' ] || find '$LOG_DIR' -maxdepth 1 -name '*.log' ! -name install.log -user root -exec chown -h $AGENT_USER:$AGENT_USER {} +"
   # Каталог аккаунтов смены живёт здесь, а не в шаге 1: копии до 11.11 ставились без
   # него, шаг 1 при --resume пропускается по штампу, а STATE_DIR принадлежит root —
   # агент сам каталог не заведёт, и профиль аккаунта не добавить.
-  делай "install -d -o $AGENT_USER -g $AGENT_USER -m 750 '$STATE_DIR/account'"
+  делай "agent_dir '$STATE_DIR/account' 750"
   проверка "$step" "sudoers корректен (visudo -cf)" \
     "visudo -cf /etc/sudoers.d/50-agent" \
     "visudo -cf /etc/sudoers.d/50-agent"
@@ -1211,15 +1390,16 @@ EOF
   # PROJECT_DIR может быть живым репозиторием продукта: рекурсивный chown на каждом
   # прогоне менял владельца bind-томов compose (postgres, www-data) и ронял базу.
   # Владелец назначается только самому каталогу и только когда мы его создали.
-  делай "[ -d '$PROJECT_DIR' ] || { mkdir -p '$PROJECT_DIR' && chown $AGENT_USER:$AGENT_USER '$PROJECT_DIR'; }"
-  делай "mkdir -p '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' /var/backups/harness"
-  делай "chown -R $AGENT_USER:$AGENT_USER '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' /var/backups/harness"
+  делай "[ -d '$PROJECT_DIR' ] || agent_dir '$PROJECT_DIR'"
+  local own_dir
+  for own_dir in "$LOG_DIR" "$HEARTBEAT_DIR" "$STATE_DIR/panel-state" /var/backups/harness; do делай "agent_dir '$own_dir'"; done
+  делай "chown -hR $AGENT_USER:$AGENT_USER '$LOG_DIR' '$HEARTBEAT_DIR' '$STATE_DIR/panel-state' /var/backups/harness"
   # Подкаталог состояния сети эволюции: STATE_DIR принадлежит root, а agent пишет
   # только в свой подкаталог. Имя — ключ образца harness.conf (на шаге 1 живой
   # конфиг ещё не разложен, образец лежит в пакете).
   local evo_sub; evo_sub=$(sed -n 's/^EVOLUTION_STATE_SUBDIR="\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$SCRIPT_DIR/harness/config/harness.conf")
   [[ -n "$evo_sub" ]] || { echo "нет EVOLUTION_STATE_SUBDIR в образце harness.conf" >&2; return 1; }
-  делай "install -d -o $AGENT_USER -g $AGENT_USER '$STATE_DIR/$evo_sub'"
+  делай "agent_dir '$STATE_DIR/$evo_sub'"
   проверка "$step" "пользователь агента отвечает" \
     "[ \"\$(sudo -u $AGENT_USER whoami)\" = '$AGENT_USER' ]" \
     "sudo -u $AGENT_USER whoami; id $AGENT_USER"
@@ -1322,7 +1502,7 @@ EOF
   else
     while IFS= read -r line; do FAILED_LIST+=("docker: $line"); done < "$summary"
     rm -f "$summary"
-    FAILED_LIST+=("docker не поставлен (причина — строка «ОТКАЗ docker» выше): продукт на compose не поднимется; после починки — sudo bash $SELF --resume")
+    FAILED_LIST+=("docker не поставлен (причина — строка «ОТКАЗ docker» выше): продукт на compose не поднимется; после починки — $RESUME_CMD")
   fi
 }
 
@@ -1341,14 +1521,14 @@ EOF
   local venv="$STATE_DIR/voice/venv"
   # STATE_DIR создан root (шаг 2 отдаёт агенту только panel-state): без этой
   # строки venv агента не может создать voice/.
-  if делай "install -d -o '$AGENT_USER' -g '$AGENT_USER' '$STATE_DIR/voice'" \
+  if делай "agent_dir '$STATE_DIR/voice'" \
      && делай "sudo -u '$AGENT_USER' python3 -m venv '$venv'" \
      && делай "sudo -u '$AGENT_USER' '$venv/bin/pip' install --only-binary=av faster-whisper 'av<15'" \
      && делай "sudo -u '$AGENT_USER' -H '$venv/bin/python' -c 'from faster_whisper import download_model; download_model(\"small\")'"; then
     DONE_LIST+=("голосовые: venv с faster-whisper и моделью small в $venv от имени $AGENT_USER")
     отметить шаг_2в
   else
-    FAILED_LIST+=("голосовые: не вышло создать venv $venv, поставить в него faster-whisper через pip или скачать модель whisper — проверьте сеть, доступ к pypi и huggingface.co и пакет python3-venv; первое голосовое владельца не расшифруется; после починки — sudo bash $SELF --resume")
+    FAILED_LIST+=("голосовые: не вышло создать venv $venv, поставить в него faster-whisper через pip или скачать модель whisper — проверьте сеть, доступ к pypi и huggingface.co и пакет python3-venv; первое голосовое владельца не расшифруется; после починки — $RESUME_CMD")
   fi
 }
 
@@ -1488,13 +1668,13 @@ EOF
   fi
   уже_сделан шаг_5 && { скажи "[$step] пропуск (--resume)"; return 0; }
   заголовок "$step"
-  делай "mkdir -p '$SECRETS_DIR' && chown $AGENT_USER:$AGENT_USER '$SECRETS_DIR' && chmod 700 '$SECRETS_DIR'"
+  делай "agent_dir '$SECRETS_DIR' 700"
   if [[ -n "$BOT_TOKEN" ]]; then
-    делай_тихо "printf '%s' 'токен-из-опроса (значение скрыто)' > $TG_TOKEN_FILE && chown $AGENT_USER:$AGENT_USER $TG_TOKEN_FILE && chmod 600 $TG_TOKEN_FILE" \
-      "printf '%s' \"\$BOT_TOKEN\" > \"$TG_TOKEN_FILE\" && chown $AGENT_USER:$AGENT_USER \"$TG_TOKEN_FILE\" && chmod 600 \"$TG_TOKEN_FILE\""
+    делай_тихо "токен из опроса пишет агент в $TG_TOKEN_FILE, права 600 (значение скрыто)" \
+      "{ [ ! -e '$TG_TOKEN_FILE' ] || chown -h $AGENT_USER:$AGENT_USER '$TG_TOKEN_FILE'; } && printf '%s' \"\$BOT_TOKEN\" | запуск_от_агента $AGENT_USER sh -c 'umask 077; cat > \"\$1\" && chmod 600 \"\$1\"' _ '$TG_TOKEN_FILE'"
   else
     скажи "  + токен не вводился — используется уже лежащий $TG_TOKEN_FILE"
-    делай "chown $AGENT_USER:$AGENT_USER '$TG_TOKEN_FILE' && chmod 600 '$TG_TOKEN_FILE'"
+    делай "chown -h $AGENT_USER:$AGENT_USER '$TG_TOKEN_FILE' && запуск_от_агента $AGENT_USER chmod 600 '$TG_TOKEN_FILE'"
   fi
   проверка "$step" "каталог секретов 700 $AGENT_USER" \
     "[ \"\$(stat -c '%a %U' '$SECRETS_DIR')\" = '700 $AGENT_USER' ]" \
@@ -1511,14 +1691,15 @@ EOF
   local step="шаг 6 — settings.json и переменные качества"; CURRENT_STEP="$step"
   уже_сделан шаг_6 && { скажи "[$step] пропуск (--resume)"; return 0; }
   заголовок "$step"
-  делай "mkdir -p /home/$AGENT_USER/.claude"
-  делай "дополнить_settings_json '/home/$AGENT_USER/.claude/settings.json'"
-  делай "chown -R $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.claude"
+  # Дом правит агент; прежние прогоны и «sudo claude» могли оставить там root-ово — сперва вернуть.
+  делай "sudo -u $AGENT_USER mkdir -p /home/$AGENT_USER/.claude && chown -hR $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.claude"
+  делай "от_агента дополнить_settings_json '/home/$AGENT_USER/.claude/settings.json'"
   # Каждая переменная дописывается ОТДЕЛЬНО и только если её ещё нет: общий
   # guard по первой из них на уже установленной машине либо дублировал все
   # три, либо молча пропускал новую (так DISABLE_AUTOUPDATER и не приехал бы
   # к тем, у кого харнес стоял до 11.08).
-  делай "for v in 'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1' 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=800000' 'DISABLE_AUTOUPDATER=1'; do grep -q \"\${v%%=*}\" /home/$AGENT_USER/.profile 2>/dev/null || echo \"export \$v\" >> /home/$AGENT_USER/.profile; done; chown $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.profile"
+  делай "[ ! -e /home/$AGENT_USER/.profile ] || chown -h $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.profile"
+  делай "от_агента add_quality_exports /home/$AGENT_USER/.profile"
   проверка "$step" "settings.json — валидный JSON с bypassPermissions" \
     "python3 -c \"import json;d=json.load(open('/home/$AGENT_USER/.claude/settings.json'));assert d['permissions']['defaultMode']=='bypassPermissions'\"" \
     "cat /home/$AGENT_USER/.claude/settings.json"
@@ -1541,12 +1722,14 @@ EOF
   делай "отложить_прерванную '$SCRIPT_DIR' '/home/$AGENT_USER/starter/STARTER-PACKAGE' '$(date +%Y%m%d-%H%M%S)-прервана'"
   local starter="/home/$AGENT_USER/starter"
   local pkg_dst="$starter/STARTER-PACKAGE"
-  if [[ "$(cd "$SCRIPT_DIR" && pwd)" != "$pkg_dst" ]]; then
+  if [[ -n "${HARNESS_ROOT_ACT:-}" ]]; then
+    # Выпуск выложен root-актом из этого же пакета: пакет с его git ведёт обновление копии.
+    скажи "  + пакет $pkg_dst ведёт обновление — копирование пропущено"
+  elif [[ "$(cd "$SCRIPT_DIR" && pwd)" != "$pkg_dst" ]]; then
     # Правки агента в его копии пакета не теряются: перед затиранием копия рядом.
+    делай "[ ! -e '$starter' ] || chown -hR $AGENT_USER:$AGENT_USER '$starter'"
     делай "положить_пакет '$SCRIPT_DIR' '$pkg_dst' '$(date +%Y%m%d-%H%M%S)'"
-    делай "mkdir -p '$starter/UNIFIED'"
-    делай "cp -a '$UNIFIED_SRC/.' '$starter/UNIFIED/'"
-    делай "chown -R $AGENT_USER:$AGENT_USER '$starter'"
+    делай "send_to_agent '$UNIFIED_SRC' '$starter/UNIFIED'"
   else
     скажи "  + пакет уже лежит в $pkg_dst — копирование пропущено"
   fi
@@ -1554,14 +1737,14 @@ EOF
   # harness.conf — раскладчик от agent не имеет прав на /etc; докладываем под root, живой не затираем.
   # Стоит ДО самотеста раскладчика: раскладка поверх живого проекта берёт каталог
   # копий из ключа BACKUP_DIR, и без живого конфига самотест целится в пустоту.
-  делай "[ -f /etc/harness/harness.conf ] && echo 'harness.conf уже живой — не трогаю' || { cp '$pkg_dst/harness/config/harness.conf' /etc/harness/harness.conf && chmod 644 /etc/harness/harness.conf; }"
+  делай "place_harness_conf '$HARNESS_SRC/config/harness.conf' /etc/harness/harness.conf"
   проверка "$step" "/etc/harness/harness.conf существует и читается" \
-    "[ -f /etc/harness/harness.conf ] && bash -n /etc/harness/harness.conf" \
+    "sudo -u $AGENT_USER bash -n /etc/harness/harness.conf" \
     "ls -l /etc/harness/; bash -n /etc/harness/harness.conf"
   local rollout="$pkg_dst/harness/razlozhit-harnes.sh"
   # scp с Windows теряет exec-бит — возвращаем его до вызова (сам вызов идёт
   # через bash, но селфтест раскладчика перезапускает себя, и бит нужен живым).
-  делай "chmod +x '$rollout'"
+  делай "sudo -u $AGENT_USER chmod +x '$rollout'"
   проверка "$step" "самопроверка раскладчика зелёная" \
     "sudo -u $AGENT_USER bash '$rollout' --selftest" \
     "sudo -u $AGENT_USER bash '$rollout' --selftest"
@@ -1569,9 +1752,9 @@ EOF
   # Репозиторий нужен ДО раскладки: она подключает pre-commit симлинком только
   # когда .git уже есть, и без этого агенту оставался ручной git init.
   делай "[ -d '$PROJECT_DIR/.git' ] || sudo -u $AGENT_USER git -C '$PROJECT_DIR' init -q"
-  делай "mkdir -p '$LOG_DIR'"
+  делай "agent_dir '$LOG_DIR'"
   журнал_агента "$LOG_DIR/install-rollout.log"
-  делай "sudo -u $AGENT_USER bash '$rollout' | tee '$LOG_DIR/install-rollout.log'"
+  делай "sudo -u $AGENT_USER bash '$rollout' | sudo -u $AGENT_USER tee '$LOG_DIR/install-rollout.log'"
   # Раскладчик говорит «эталон не напечатан» только в свой журнал; без этой строки
   # в сводке владелец узнал бы о пропавшем правиле sudo лишь из журнала.
   if (( ! DRY )) && grep -q 'эталон личности не напечатан' "$LOG_DIR/install-rollout.log" 2>/dev/null; then
@@ -1590,20 +1773,22 @@ EOF
   # Файл живёт в каталоге агента, а в /etc/harness — root-овая ссылка на него:
   # каталог /etc/harness агенту не отдаётся, иначе он мог бы подменить и
   # install.conf с AUTONOMY.
-  делай "mkdir -p /etc/harness/agent && chown $AGENT_USER:$AGENT_USER /etc/harness/agent && chmod 755 /etc/harness/agent; [ -L /etc/harness/harness.conf ] || { mv /etc/harness/harness.conf /etc/harness/agent/harness.conf && ln -s agent/harness.conf /etc/harness/harness.conf; }; chown $AGENT_USER:$AGENT_USER /etc/harness/agent/harness.conf"
-  [[ -z "$PRODUCT_PATH" ]] || делай "default_product_aliases /etc/harness/harness.conf '$(basename "$PRODUCT_PATH")'"
+  делай "install -d -o $AGENT_USER -g $AGENT_USER -m 755 /etc/harness/agent"
+  делай "[ -L /etc/harness/harness.conf ] || { mv -T /etc/harness/harness.conf /etc/harness/agent/harness.conf && ln -s agent/harness.conf /etc/harness/harness.conf; }"
+  делай "chown -h $AGENT_USER:$AGENT_USER /etc/harness/agent/harness.conf"
+  [[ -z "$PRODUCT_PATH" ]] || делай "от_агента default_product_aliases /etc/harness/harness.conf '$(basename "$PRODUCT_PATH")'"
   проверка "$step" "harness.conf принадлежит агенту, /etc/harness — root" \
     "[ -L /etc/harness/harness.conf ] && sudo -u $AGENT_USER test -w /etc/harness/agent/harness.conf && [ \"\$(stat -c %U /etc/harness /etc/harness/install.conf | sort -u)\" = root ]" \
     "ls -la /etc/harness /etc/harness/agent"
-  [[ -z "$PRODUCT_PATH" ]] || делай "sed -i --follow-symlinks 's|^PRODUCT_PATH=\"\"\$|PRODUCT_PATH=\"$PRODUCT_PATH\"|' /etc/harness/harness.conf"
+  [[ -z "$PRODUCT_PATH" ]] || делай "от_агента set_product_path /etc/harness/harness.conf '$PRODUCT_PATH'"
   # Заготовка STACK_* из compose продукта — закомментированная: первый выкат не
   # начинается с пустой секции, а включает её тот, кто сверил (находка копии sample-34).
-  [[ -z "$PRODUCT_PATH" ]] || делай "python3 -I '$pkg_dst/harness/scripts/stack-template.py' '$PRODUCT_PATH' --в /etc/harness/harness.conf || true"
+  [[ -z "$PRODUCT_PATH" ]] || делай "sudo -u $AGENT_USER python3 -I '$pkg_dst/harness/scripts/stack-template.py' '$PRODUCT_PATH' --в /etc/harness/harness.conf || true"
   # Раскладчик идёт от agent, и в /etc/logrotate.d и /etc/sysctl.d ему не
   # писать: эти две строки владелец первой установки 13.10.2026 получил отдельным
   # root-скриптом («мне как пользователю лишние действия»). Установщик — root,
   # он и кладёт.
-  делай "cp '$pkg_dst/harness/config/logrotate-harness' /etc/logrotate.d/harness && chmod 644 /etc/logrotate.d/harness"
+  делай "cp '$HARNESS_SRC/config/logrotate-harness' /etc/logrotate.d/harness && chmod 644 /etc/logrotate.d/harness"
   проверка "$step" "ротация логов харнеса принята logrotate" \
     "logrotate -d /etc/logrotate.d/harness >/dev/null 2>&1" \
     "logrotate -d /etc/logrotate.d/harness"
@@ -1640,7 +1825,14 @@ EOF
   # снятая ложная тревога вернулась бы на новом сервере (ревью кода 13.10.2026,
   # критическое). Повтор установки список тоже не портит: уже названный аккаунт
   # второй раз не дописывается.
-  делай "ORG=\$(sudo -u $AGENT_USER python3 '$PROJECT_DIR/scripts/check-login-expiry.py' --аккаунт-подписки 2>/dev/null || true); if [ -n \"\$ORG\" ]; then OLD=\$(sed -n 's|^LOGIN_EXPECTED_ORG=\\\"\\(.*\\)\\\"\$|\\1|p' /etc/harness/harness.conf | tail -1); case \" \$OLD \" in *\" \$ORG \"*) NEW=\"\$OLD\" ;; *) NEW=\$(printf '%s %s' \"\$OLD\" \"\$ORG\" | sed 's|^ *||') ;; esac; if grep -q '^LOGIN_EXPECTED_ORG=' /etc/harness/harness.conf; then sed -i --follow-symlinks \"s|^LOGIN_EXPECTED_ORG=.*|LOGIN_EXPECTED_ORG=\\\"\$NEW\\\"|\" /etc/harness/harness.conf; else printf 'LOGIN_EXPECTED_ORG=\"%s\"\\n' \"\$NEW\" >> /etc/harness/harness.conf; fi; echo \"эталон аккаунта записан замером: \$NEW\"; else echo 'входа в модель ещё нет — эталон аккаунта запишется после входа (строка в блоке ОСТАЛОСЬ РУКАМИ)'; fi"
+  # Вывод даёт скрипт, который правит агент: дальше идёт только uuid, остальное — «входа нет».
+  local org uuid='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+  org="$( (( DRY )) || sudo -u "$AGENT_USER" python3 "$PROJECT_DIR/scripts/check-login-expiry.py" --аккаунт-подписки 2>/dev/null || true)"
+  if [[ "$org" =~ ^$uuid$ ]]; then
+    делай "от_агента append_login_org /etc/harness/harness.conf '$org'"
+  else
+    скажи "  входа в модель ещё нет — эталон аккаунта запишется после входа (строка в блоке ОСТАЛОСЬ РУКАМИ)"
+  fi
   # Проверка судит ДВА законных исхода, а не один: аккаунт записан ЗАМЕРОМ, либо
   # входа нет вовсе. Третьего («записан рукой») она по-прежнему не принимает.
   # Ключ хранит СПИСОК: шаг выше дописывает к нему каждый новый аккаунт, а у
@@ -1666,6 +1858,11 @@ EOF
   проверка "$step" "решения сторожа систем доказаны больными случаями" \
     "sudo -u $AGENT_USER bash $PROJECT_DIR/harness/demons/sentinel.sh --selftest" \
     "sudo -u $AGENT_USER bash $PROJECT_DIR/harness/demons/sentinel.sh --selftest"
+  завести_готовые_ключи
+  # Окна «Trust this folder?» и «Bypass Permissions» по умолчанию отвечают «No, exit», и первая
+  # смена стояла бы на них: согласие — запуск этой установки. Только каталог проекта.
+  local onboarded=""; (( READY_KEYS )) && onboarded=" --знаком"
+  делай "sudo -H -u $AGENT_USER python3 -I '$PROJECT_DIR/scripts/lib/claude_consent.py' --дом '/home/$AGENT_USER' --проект '$PROJECT_DIR'$onboarded"
   делай "systemctl start harness-agent || true"
   проверка "$step" "harness-agent активен" \
     "[ \"\$(systemctl is-active harness-agent)\" = active ]" \
@@ -1687,13 +1884,12 @@ EOF
     скажи "  вариант А (ЭКСПЕРИМЕНТ, механика подтверждений слабее — поддерживается только Б):"
     скажи "  официальный telegram-плагин; getUpdates владеет ТОЛЬКО плагин."
     делай "[ -x /usr/local/bin/bun ] && echo 'bun уже стоит' || { curl -fsSL https://bun.sh/install | sudo -u $AGENT_USER bash; ln -sf /home/$AGENT_USER/.bun/bin/bun /usr/local/bin/bun; }"
-    делай "mkdir -p /home/$AGENT_USER/.claude/channels/telegram"
-    делай_тихо "printf 'TELEGRAM_BOT_TOKEN=%s\n' 'содержимое $TG_TOKEN_FILE (скрыто)' > /home/$AGENT_USER/.claude/channels/telegram/.env" \
-      "printf 'TELEGRAM_BOT_TOKEN=%s\n' \"\$(cat '$TG_TOKEN_FILE')\" > /home/$AGENT_USER/.claude/channels/telegram/.env"
-    делай "chown -R $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.claude/channels && chmod 600 /home/$AGENT_USER/.claude/channels/telegram/.env"
+    делай "chown -hR $AGENT_USER:$AGENT_USER /home/$AGENT_USER/.claude && sudo -u $AGENT_USER mkdir -p /home/$AGENT_USER/.claude/channels/telegram"
+    делай_тихо "TELEGRAM_BOT_TOKEN из $TG_TOKEN_FILE пишет агент в /home/$AGENT_USER/.claude/channels/telegram/.env, права 600 (значение скрыто)" \
+      "read_saved_token | запуск_от_агента $AGENT_USER sh -c 'umask 077; { printf TELEGRAM_BOT_TOKEN=; cat; echo; } > \"\$1\" && chmod 600 \"\$1\"' _ /home/$AGENT_USER/.claude/channels/telegram/.env"
     делай "systemctl disable --now harness-dispatcher 2>/dev/null || true  # при варианте А юнит диспетчера НЕ работает"
     проверка "$step" "bun доступен по /usr/local/bin (плагины не читают ~/.bashrc)" \
-      "/usr/local/bin/bun --version" \
+      "sudo -u $AGENT_USER /usr/local/bin/bun --version" \
       "ls -l /usr/local/bin/bun; sudo -u $AGENT_USER /home/$AGENT_USER/.bun/bin/bun --version"
     проверка "$step" ".env плагина: формат TELEGRAM_BOT_TOKEN=..., права 600" \
       "grep -q '^TELEGRAM_BOT_TOKEN=.' /home/$AGENT_USER/.claude/channels/telegram/.env && [ \"\$(stat -c '%a' /home/$AGENT_USER/.claude/channels/telegram/.env)\" = '600' ]" \
@@ -1752,7 +1948,7 @@ EOF
   скажи "  + проба отправки: curl sendMessage (токен в команде скрыт), успех только при ok:true и message_id"
   if (( ! DRY )); then
     local token sent_id otvet
-    token="$(cat "$TG_TOKEN_FILE")"
+    token="$(read_saved_token)" || стоп "$step" "в $TG_TOKEN_FILE нет токена бота" "stat -c '%a %U %s' $TG_TOKEN_FILE"
     # URL с токеном уходит через stdin (curl -K -), а не в argv: argv виден в ps.
     otvet=$(printf 'url = "%s/bot%s/sendMessage"\n' "$TG_API" "$token" \
       | curl -s --max-time 20 -K - \
@@ -1762,7 +1958,7 @@ EOF
     # стопом, и шаги 8–10 — расписание сторожей и панель — не выполнились вовсе.
     if ! sent_id=$(jq -e '.result.message_id' <<< "$otvet"); then
       if jq -e '.description | test("chat not found")' <<< "$otvet" >/dev/null 2>&1; then
-        MANUAL_LIST=("ПЕРВЫМ: открой своего бота в Telegram и нажми Start — пока этого нет, бот не может написать первым; затем: sudo bash $SELF --resume (перепроверит канал)" "${MANUAL_LIST[@]}")
+        MANUAL_LIST=("ПЕРВЫМ: открой своего бота в Telegram и нажми Start — пока этого нет, бот не может написать первым; затем: $RESUME_CMD (перепроверит канал)" "${MANUAL_LIST[@]}")
         скажи "  бот ещё не может писать: владелец не нажал Start (chat not found) — иду дальше, канал перепроверит --resume"
         return 0
       fi
@@ -1819,7 +2015,8 @@ EOF
   проверка "$step" "демоны разложены (иначе cron — тихий отказ)" \
     "[ -d '$D' ]" \
     "ls '$PROJECT_DIR/harness' 2>/dev/null || echo 'раскладка не выполнена (шаг 7-а)'"
-  local cron_file="/tmp/harness-crontab.$$"
+  local cron_file=/tmp/harness-crontab
+  (( DRY )) || cron_file="$(mktemp)"
   local spec_zadanij="$SCRIPT_DIR/harness/config/system-jobs.yaml"
   local cron_body; cron_body=$(стройки_crontab "$spec_zadanij" "$PROJECT_DIR" "$LOG_DIR")
   [ -n "$cron_body" ] || стоп "$step" "реестр системных заданий не дал ни строки: $spec_zadanij"
@@ -1895,7 +2092,7 @@ EOF
   # Демоны здесь идут до входа владельца, и их rc≠0 в рабочем журнале запусков
   # сторож меток принял бы за падение (ложные карточки на копии sample-34 10.11.2026).
   local runs_dir="$LOG_DIR/install-demon-probe-runs"
-  делай "install -d -o $AGENT_USER -g $AGENT_USER '$runs_dir'"
+  делай "agent_dir '$runs_dir'"
   журнал_агента "$LOG_DIR/install-demon-probe.log"
   for d in "${demons[@]}"; do
     if grep -qxF -- "$d" <<<"$off"; then скажи "  $d: выключено своим ключом в harness.conf — не проверяется"; continue; fi
@@ -1911,7 +2108,7 @@ EOF
       rc=0
       sudo -u "$AGENT_USER" env -i HOME="/home/$AGENT_USER" PATH=/usr/local/bin:/usr/bin:/bin \
         HARNESS_RUNS_DIR="$runs_dir" ${light:+"$light"} \
-        /bin/sh -c "$script" >>"$LOG_DIR/install-demon-probe.log" 2>&1 || rc=$?
+        /bin/sh -c 'exec >>"$1" 2>&1; exec /bin/sh -c "$2"' _ "$LOG_DIR/install-demon-probe.log" "$script" || rc=$?
       [[ -n "$light" ]] && скажи "    (проверка запускаемости: $light — полный прогон этого демона идёт по расписанию)"
       if (( rc == 0 )); then
         скажи "    exit=0 — $d зелёный"
@@ -1924,7 +2121,7 @@ EOF
         скажи "    exit=$rc — $d УПАЛ (не прерываемся, свод в конце; лог: $LOG_DIR/install-demon-probe.log)"
         # Причина — в отчёт, а не только в журнал: на стенде журнал остаётся
         # внутри контейнера, и читать его нечем (замер 14.10.2026).
-        tail -3 "$LOG_DIR/install-demon-probe.log" 2>/dev/null \
+        sudo -u "$AGENT_USER" tail -3 "$LOG_DIR/install-demon-probe.log" 2>/dev/null \
             | sed 's/^/      причина: /' || true
         FAILED_LIST+=("демон $d: exit=$rc в env -i — смотреть $LOG_DIR/install-demon-probe.log и $script")
       fi
@@ -1950,12 +2147,16 @@ EOF
     conf="$HARNESS_SRC/config/harness.conf"
     grep -qs '^CHECKS_CPU_QUOTA=' /etc/harness/harness.conf && conf=/etc/harness/harness.conf
   fi
+  # Имена юнитов — из тех же id: список судится до того, как первый юнит ляжет в /etc.
+  local checks_ids
+  checks_ids="$(package_check_ids)" \
+    || стоп "$step" "нет годного списка службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-ids"
   local units_dir unit unit_files=()
   units_dir="$(mktemp -d)"
-  HARNESS_CONF="$conf" python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" checks-units \
+  HARNESS_CONF="$conf" python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" --package-only checks-units \
       "$units_dir" "$PROJECT_DIR" "$LOG_DIR" "$AGENT_USER" \
     || стоп "$step" "юниты службы потока проверок не порождены" \
-         "HARNESS_CONF='$conf' python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' checks-units /tmp/x '$PROJECT_DIR' '$LOG_DIR' '$AGENT_USER'"
+         "HARNESS_CONF='$conf' python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-units /tmp/x '$PROJECT_DIR' '$LOG_DIR' '$AGENT_USER'"
   for unit in "$units_dir"/*; do
     записать_файл "/etc/systemd/system/$(basename "$unit")" 644 root:root < "$unit"
     unit_files+=("/etc/systemd/system/$(basename "$unit")")
@@ -1980,9 +2181,7 @@ EOF
   проверить_юнит "$step" /etc/systemd/system/harness-sentinel.timer
   делай "systemctl daemon-reload"
   # Лежащие выключенными таймеры после перезагрузки не запускались ни разу: включает установщик.
-  local checks_ids checks_id timer_units=()
-  checks_ids="$(python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" checks-ids)" \
-    || стоп "$step" "не прочитан список службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' checks-ids"
+  local checks_id timer_units=()
   for checks_id in $checks_ids; do timer_units+=("harness-$checks_id.timer"); done
   timer_units+=(harness-sentinel.timer)
   делай "включить_таймеры ${timer_units[*]}"
@@ -2019,7 +2218,7 @@ EOF
     AGENT_DEAD_HINT="${AGENT_DEAD_HINT:-15}"
   fi
   скажи ""
-  скажи "ЭТОТ БЛОК СОХРАНЁН ФАЙЛОМ: $LOG_DIR/ОСТАЛОСЬ-РУКАМИ.txt — закрыли"
+  скажи "ЭТОТ БЛОК СОХРАНЁН ФАЙЛОМ: $ROOT_LOG_DIR/ОСТАЛОСЬ-РУКАМИ.txt — закрыли"
   скажи "терминал, потеряли прокрутку: откройте файл, там ровно этот текст."
   скажи ""
   скажи "ГДЕ ВВОДИТЬ. Всё ниже — команды ВАШЕЙ оболочки, кроме отмеченного"
@@ -2041,7 +2240,9 @@ EOF
   скажи "   # Только так: голый claude стартует без личности (ядро, стандарты, роль)."
   скажи ""
   скажи "   Появится ссылка — откройте её В БРАУЗЕРЕ НА СВОЁМ КОМПЬЮТЕРЕ, войдите в"
-  скажи "   аккаунт и вставьте код обратно. Вопрос о доверии к каталогу — Y."
+  скажи "   аккаунт и вставьте код обратно."
+  скажи "   Есть готовый ключ (claude setup-token) — вместо входа повторите установку с ним:"
+  скажи "   sudo ACCOUNT_KEY_FILES=/путь/к/файлу-с-ключом bash $SELF --resume"
   скажи "   Подключайтесь НОРМАЛЬНЫМ SSH-клиентом, НЕ браузерным терминалом:"
   скажи "   браузерные ломают длинную строку кода переносами → «OAuth error: Invalid code»."
   скажи "   Вход сохраняется в /home/$AGENT_USER/.claude/ — повторно не потребуется."
@@ -2147,9 +2348,11 @@ EOF
 }
 
 корневые_копии_панели() { # root-копии вне дерева агента: шаг 10 ставит, шаг 12 довозит на --resume
-  положить_корневую_копию "$PROJECT_DIR/harness/panel/panel-expose-root.sh" /usr/local/lib/harness/panel-expose-root.sh 0755
-  положить_корневую_копию "$PROJECT_DIR/scripts/lib/config.sh" /usr/local/lib/harness/lib/config.sh 0644
-  положить_корневую_копию "$PROJECT_DIR/harness/panel/nginx-panel.conf.in" /usr/local/lib/harness/nginx-panel.conf.in 0644
+  # Источник — пакет, а не проект: проект правит агент, и подмена стала бы root-кодом даже
+  # тогда, когда сам пакет сверен с подписью (root-act).
+  положить_корневую_копию "$HARNESS_SRC/panel/panel-expose-root.sh" /usr/local/lib/harness/panel-expose-root.sh 0755
+  положить_корневую_копию "$HARNESS_SRC/scripts/lib/config.sh" /usr/local/lib/harness/lib/config.sh 0644
+  положить_корневую_копию "$HARNESS_SRC/panel/nginx-panel.conf.in" /usr/local/lib/harness/nginx-panel.conf.in 0644
 }
 
 шаг_10() { # панель владельца: пользователь, права, служба, вход (01-SPEC §10)
@@ -2162,8 +2365,7 @@ EOF
   # возникало вовсе. Панель — единственное окно владельца в харнес кроме
   # канала, и «поставит потом» тут значит «не поставит никто».
   local PANEL_STATE="/var/lib/harness/panel-state"
-  local SUDOERS_SHABLON="$PROJECT_DIR/harness/panel/sudoers-paneli.in"
-  local SUDOERS_FILE="/etc/sudoers.d/harness-panel"
+  local SUDOERS_SHABLON="$HARNESS_SRC/panel/sudoers-paneli.in"
 
   # 1. Группа ОТДЕЛЬНО от пользователя: `useradd --system` заводит группу лишь
   # при USERGROUPS_ENAB yes, а юнит вшито требует Group=harness-panel и падает
@@ -2196,7 +2398,7 @@ EOF
 
   # 3. Общий каталог состояния: setgid, чтобы файлы двух писателей (служба и
   # диспетчер) наследовали одну группу.
-  делай "install -d -o $AGENT_USER -g harness-panel -m 2770 '$PANEL_STATE'"
+  делай "agent_dir '$PANEL_STATE' 2770 harness-panel"
   проверка "$step" "каталог состояния 2770 $AGENT_USER:harness-panel" \
     "[ \"\$(stat -c '%a %U %G' '$PANEL_STATE')\" = '2770 $AGENT_USER harness-panel' ]" \
     "stat -c '%a %U %G' '$PANEL_STATE'"
@@ -2205,13 +2407,8 @@ EOF
   # (S-08), а права файла — обязательны: sudo молча игнорирует файл в
   # sudoers.d, если он не 0440 root:root, и visudo этого не видит (S-09).
   проверка "$step" "шаблон прав панели на месте" \
-    "[ -f '$SUDOERS_SHABLON' ]" "ls -la '$PROJECT_DIR/harness/panel'"
-  делай "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$SUDOERS_SHABLON' > /tmp/harness-panel.sudoers"
-  проверка "$step" "правила sudoers синтаксически верны (visudo -c)" \
-    "visudo -c -f /tmp/harness-panel.sudoers" \
-    "visudo -c -f /tmp/harness-panel.sudoers; cat /tmp/harness-panel.sudoers"
-  делай "install -o root -g root -m 0440 /tmp/harness-panel.sudoers '$SUDOERS_FILE'"
-  делай "rm -f /tmp/harness-panel.sudoers"
+    "[ -f '$SUDOERS_SHABLON' ]" "ls -la '$HARNESS_SRC/panel'"
+  выдать_sudoers "$step" harness-panel "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$SUDOERS_SHABLON'"
   проверка "$step" "право выдано ПО СМЫСЛУ: три скрипта видны в sudo -l" \
     "sudo -n -l -U harness-panel | grep -q '$PROJECT_DIR/scripts/write-key.py'" \
     "sudo -n -l -U harness-panel"
@@ -2229,7 +2426,7 @@ EOF
   # Restart=always крутится в отказе — проверка «панель отвечает» зеленела бы
   # при мёртвой панели (S-03).
   local PANEL_PORT
-  PANEL_PORT=$(grep -o -- '--порт [0-9]\+' "$PROJECT_DIR/harness/panel/harness-panel.service.in" | grep -o '[0-9]\+' | head -1 || true)
+  PANEL_PORT=$(grep -o -- '--порт [0-9]\+' "$HARNESS_SRC/panel/harness-panel.service.in" | grep -o '[0-9]\+' | head -1 || true)
   PANEL_PORT="${PANEL_PORT:-8787}"
   # Проверка питоном, а не `ss`: iproute2 на чистой машине нет (живая проба в
   # контейнере 13.09.2026), а python3 ставится шагом 2 и есть всегда. Порт,
@@ -2244,7 +2441,8 @@ EOF
   # ПОД ROOT, а не от имени агента: сборщик внутри зовёт `sudo install` и
   # `systemctl daemon-reload`, а у агента на чистой машине прав NOPASSWD на
   # них нет — живая проба в контейнере 13.09.2026 встала именно здесь.
-  делай "bash '$PROJECT_DIR/scripts/panel-unit.sh'"
+  # HARNESS_CONF пуст намеренно: harness.conf пишет агент, и под root его строк быть не должно.
+  делай "HARNESS_CONF=/dev/null PANEL_UNIT_TEMPLATE='$HARNESS_SRC/panel/harness-panel.service.in' bash '$HARNESS_SRC/scripts/panel-unit.sh'"
   делай "systemctl enable harness-panel"
   делай "systemctl restart harness-panel"
   проверка "$step" "служба harness-panel активна" \
@@ -2296,6 +2494,8 @@ EOF
     "sudo -u $AGENT_USER python3 '$PROJECT_DIR/harness/panel/client.py' --ссылка '$TG_CHAT_ID'; journalctl -u harness-panel -n 30 --no-pager"
 
   DONE_LIST+=("панель владельца: служба harness-panel, каталог состояния, права, запасной код")
+  grep -q '^PANEL_TUNNEL="\?1' /etc/harness/harness.conf 2>/dev/null \
+    || MANUAL_LIST+=("Панель закрыта из интернета. Открыть адресом trycloudflare — попросите агента в Telegram или: sudo -u $AGENT_USER python3 $PROJECT_DIR/scripts/write-key.py PANEL_TUNNEL 1; закрыть — то же с 0")
   отметить шаг_10
 }
 
@@ -2318,10 +2518,11 @@ fi
 # закрытое окно не стирает ответ на «что произошло».
 if (( ! DRY )); then
   trap '' HUP
-  mkdir -p "$LOG_DIR"
-  touch "$LOG_DIR/install.log"; chmod 640 "$LOG_DIR/install.log"
-  exec > >(tee -a "$LOG_DIR/install.log") 2>&1
-  скажи "полный вывод установки пишется в $LOG_DIR/install.log"
+  mkdir -p "$ROOT_LOG_DIR"
+  INSTALL_LOG="$ROOT_LOG_DIR/install.log"
+  touch "$INSTALL_LOG"; chmod 640 "$INSTALL_LOG"
+  exec > >(tee -a "$INSTALL_LOG") 2>&1
+  скажи "полный вывод установки пишется в $INSTALL_LOG"
   дождаться_cloud_init
 fi
 # Блок «ОСТАЛОСЬ РУКАМИ» — единственная в установке инструкция ЧЕЛОВЕКУ, и до
@@ -2329,7 +2530,7 @@ fi
 # tee кладёт её файлом; путь назван внутри самого блока (иначе владелец не
 # узнает, что файл есть). Отказ записи не валит установку, но и не молчит:
 # pipefail сделал бы упавший tee провалом всего прогона на последнем шаге.
-MANUAL_FILE="$LOG_DIR/ОСТАЛОСЬ-РУКАМИ.txt"
+MANUAL_FILE="$ROOT_LOG_DIR/ОСТАЛОСЬ-РУКАМИ.txt"
 финал() {
   # Идёт и при СТОПЕ на шаге. Провал проверки звал `стоп` → exit, и владелец
   # оставался без файла подсказок и без сводки — то есть без ответа на вопрос
@@ -2371,15 +2572,15 @@ trap 'финал' EXIT
   local checks_ids own_units=()
   # Шаг 2 при --resume пропускается, а правила чтения требуют ss: зависимость ставится здесь.
   command -v ss >/dev/null 2>&1 || делай "$APT_UPDATE && apt_поставить iproute2"
-  checks_ids="$(python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" checks-ids)" \
-    || стоп "$step" "не прочитан список службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' checks-ids"
+  checks_ids="$(package_check_ids)" \
+    || стоп "$step" "нет годного списка службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-ids"
   mapfile -t own_units < <(свои_юниты "$SCRIPT_DIR/USTANOVIT.sh" "$HARNESS_SRC" $checks_ids)
   (( ${#own_units[@]} )) || стоп "$step" "не собран список своих юнитов харнеса" "ls '$HARNESS_SRC/panel'"
   выдать_sudoers "$step" harness-agent-readonly "правила_чтения_sudoers '$AGENT_USER'"
   выдать_sudoers "$step" harness-agent-units "правила_юнитов_sudoers '$AGENT_USER' ${own_units[*]}"
   # Права панели растут с выпусками (новые кнопки — новые строки шаблона), а шаг 10 при --resume
   # пропускается по отметке: без этой строки обновление их не довезёт. Шаблон и подстановки — те же, что в шаге 10.
-  выдать_sudoers "$step" harness-panel "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$PROJECT_DIR/harness/panel/sudoers-paneli.in'"
+  выдать_sudoers "$step" harness-panel "sed -e 's|@PROJECT_DIR@|$PROJECT_DIR|g' -e 's|@AGENT_USER@|$AGENT_USER|g' '$HARNESS_SRC/panel/sudoers-paneli.in'"
   # Root-скрипты панели читают конфиг копией библиотеки из /usr/local/lib/harness: шаг 10 при --resume
   # пропускается по отметке, и без этой строки копия оставалась бы версией первой установки.
   корневые_копии_панели
@@ -2398,8 +2599,8 @@ trap 'финал' EXIT
     закрыть_ssh_из_docker || ssh_rc=$?
     case $ssh_rc in
       0) DONE_LIST+=("22/tcp закрыт для подсетей docker-сетей (ufw)") ;;
-      2) MANUAL_LIST+=("22/tcp из docker-сетей не закрыт: ufw не установлен или не включён. Когда включите ufw (сперва убедитесь, что правило для SSH есть, иначе потеряете доступ) — повторите: sudo bash $SELF --resume; шаг 12 закроет порт") ;;
-      3) MANUAL_LIST+=("22/tcp из docker-сетей не закрыт: docker не установлен или не отвечает (закрывать нечего). После установки docker и появления его сетей — повторите: sudo bash $SELF --resume; шаг 12 закроет порт") ;;
+      2) MANUAL_LIST+=("22/tcp из docker-сетей не закрыт: ufw не установлен или не включён. Когда включите ufw (сперва убедитесь, что правило для SSH есть, иначе потеряете доступ) — повторите: $RESUME_CMD; шаг 12 закроет порт") ;;
+      3) MANUAL_LIST+=("22/tcp из docker-сетей не закрыт: docker не установлен или не отвечает (закрывать нечего). После установки docker и появления его сетей — повторите: $RESUME_CMD; шаг 12 закроет порт") ;;
       *) стоп "$step" "ufw не принял правило закрытия 22/tcp для подсетей docker" "ufw status numbered" ;;
     esac
   fi
@@ -2445,8 +2646,10 @@ trap 'финал' EXIT
   fi
 }
 
+pin_release_key   # до шага 0: он пишет путь ключа в паспорт
 шаг_0
 шаг_1
+идёт_установка
 шаг_1б
 шаг_2
 шаг_2б

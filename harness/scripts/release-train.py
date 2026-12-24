@@ -59,6 +59,7 @@ import version  # noqa: E402
 SRC = "scripts/release-train.py"
 DAY_LOCK = "release-train-day.lock"
 CONFIG = "harness/config/release-train.yaml"
+QUARANTINE = "harness/config/gates-quarantine.yaml"
 DEFAULT_WINDOW = 20
 DEFAULT_QUEUE_WAIT_MIN = 60
 DEFAULT_RED_HOLD_MIN = 60
@@ -127,6 +128,7 @@ class Context:
         self.publish_hang = int(str(knobs.get("TRAIN_PUBLISH_HANG_SEC") or DEFAULT_PUBLISH_HANG_SEC))
         self.master_gates_lag = int(str(knobs.get("TRAIN_SLICE_MASTER_GATES_LAG") or 0))
         self.started = time.monotonic()
+        self.raised: set[str] = set()     # ключи тревог, поднятых этим ходом
         self.at = (dt.datetime.fromisoformat(argv[argv.index("--на") + 1]) if "--на" in argv
                    else dt.datetime.now().astimezone())
         conf = _read_yaml(self.project / CONFIG)
@@ -173,27 +175,49 @@ def say(ctx: Context, text: str) -> bool:
                           env={**os.environ, "HARNESS_SENDER": SRC}).returncode == 0
 
 
+RED_PREFIX = "release-train:red-"
+
+
 def red_key(name: str) -> str:
-    return "release-train:red-" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:12]
+    """Ключ проверки, а не её шарда «имя i/N»: карантин назван проверкой, и шард свою тревогу не нашёл бы."""
+    return RED_PREFIX + hashlib.sha1(re.sub(r" \d+/\d+$", "", name).encode("utf-8")).hexdigest()[:12]
+
+
+def quarantined_gates(ctx: Context) -> set[str] | None:
+    """Гейты под карантином; None — файл не разобрался, и кого он прикрывает, не видно."""
+    path = ctx.project / QUARANTINE
+    if not path.is_file():
+        return set()
+    data = _read_yaml(path)
+    return {str(entry.get("гейт")) for entry in data["карантин"] or []} if "карантин" in data else None
 
 
 def card(ctx: Context, key: str, title: str, text: str) -> None:
     """Карточка по alert-task.py. Ключ тревоги — латиница (patterns.КЛЮЧ_ТРЕВОГИ), русское имя
     проверки — в заголовке и тексте. Отсоединённо и без ожидания: 16.12 ход 40 мин стоял на
     alert-task.py, ждавшем замок очереди ~99 тревог, и cron-заходы писали «ход поезда уже идёт»."""
+    ctx.raised.add(key)
     tool = [sys.executable, str(ctx.project / "scripts" / "alert-task.py")]
     subprocess.Popen([*tool, "--key", key, "--title", title, "--text", text], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def clear_alerts(ctx: Context) -> None:
-    """Выпуск свежего среза опровергает все тревоги поезда: снять их некому, кроме поезда,
-    а имя красной проверки в ключе — sha1, поэтому открытые ключи берутся у писателя."""
-    tool = [sys.executable, str(ctx.project / "scripts" / "alert-task.py")]
-    listed = subprocess.run([*tool, "--open"], capture_output=True, text=True).stdout
-    for key in [line.split("\t")[0] for line in listed.splitlines()]:
-        if key.startswith("release-train:"):
-            subprocess.run([*tool, "--resolve", key])
+def settle_alerts(ctx: Context, prefix: str, step: dict) -> None:
+    """Гасит тревоги поезда под `prefix`: снять их некому, кроме поезда, а имя красной проверки в ключе —
+    sha1. Не гаснут поднятые этим же ходом и красные под карантином: карантин пускает выпуск, но проверку
+    не чинит. Карантин — весь файл, а не прогнанные этим ходом: 23.12 выбор «пайплайн-историю» не взял,
+    и выпуск погасил её тревогу. Отложенные намерения писатель гасит тоже: 22.12 тревога, отложенная под
+    занятым локом карты, родилась карточкой уже после починки. Зов не ждём, как и в card()."""
+    listed = quarantined_gates(ctx)
+    if listed is None:
+        print(f"{QUARANTINE} не разобран: тревоги поезда не гашу")
+        return
+    judged = {name for name in (step.get("в_карантине_имена") or "").split(", ") if name}
+    quarantined = {red_key(name) for name in listed | judged}
+    still_red = sorted(key for key in ctx.raised | quarantined if key.startswith(prefix))
+    subprocess.Popen([sys.executable, str(ctx.project / "scripts" / "alert-task.py"), "--settle", prefix,
+                      "--red", *still_red], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def previous_release(ctx: Context) -> dict | None:
@@ -868,7 +892,7 @@ def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
     state = STATE_OF.get(first.get("состояние"))
     if state == 2:
         day_row(ctx, base, 2, "выпуск", first)
-        clear_alerts(ctx)
+        settle_alerts(ctx, "release-train:", first)
         announce(ctx, first.get("тег"), first["срез_проекта"], structure_of(prefix, content[0]), notes, content[1])
         return 0
     if state == 1:
@@ -911,6 +935,9 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
     for name in reds:
         card(ctx, red_key(name), f"красная проверка в поезде: {name}",
              f"Срез поезда не поехал: красная проверка «{name}». Починить.")
+    # Пустой список красных — красное ядро: выбор не судился, и гасить нечем.
+    if reds:
+        settle_alerts(ctx, RED_PREFIX, first)
     green = train_journal.previous_green(ctx.journal, ctx.project, prev["срез_проекта"], ctx.window)
     second, notes_why = None, ""
     if green:

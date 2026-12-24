@@ -150,14 +150,15 @@ run_step() {  # $1 = каталог стенда, $2 = RESUME; окружени�
     {
         # делай зовёт пульс долгой команды: без пары функций шаг падал на 127 до venv.
         # Пульс в секунду: снятый пульс оставляет свой sleep, и тот держит вывод шага.
-        for f in скажи заголовок пульс_старт пульс_стоп делай проверка стоп отметить уже_сделан шаг_2в; do extract_fn "$f"; done
+        for f in скажи заголовок пульс_старт пульс_стоп делай проверка стоп отметить уже_сделан запуск_от_агента agent_dir шаг_2в; do extract_fn "$f"; done
+        echo 'only_root_above() { :; }'   # каталоги над voice в стенде изображают root-овые
         cat <<'EOF'
 DONE_LIST=(); CHECKED_LIST=(); FAILED_LIST=(); PULSE_PID=""; STEP_PULSE_SEC=1
 шаг_2в
 printf 'FAILED=%s\n' "${#FAILED_LIST[@]}"; printf 'F: %s\n' "${FAILED_LIST[@]}"
 EOF
     } > "$T/step.sh"
-    PATH="$T/bin:$PATH" DRY=0 RESUME="$2" SELF=USTANOVIT.sh HARNESS_SRC="$T/pkg" STAMP_DIR="$T/stamps" \
+    PATH="$T/bin:$PATH" DRY=0 RESUME="$2" SELF=USTANOVIT.sh RESUME_CMD="sudo bash USTANOVIT.sh --resume" HARNESS_SRC="$T/pkg" STAMP_DIR="$T/stamps" \
         AGENT_USER="$AGENT" STATE_DIR="$T/var/voice-root" \
         bash -c 'set -Eeuo pipefail; source "$0"' "$T/step.sh" 2>&1
 }
@@ -203,7 +204,7 @@ if [ "$STEP_PRESENT" = да ]; then
     OUT=$(STUB_PIP_RC=0 run_step "$T" 0); RC=$?
     chmod 755 "$T/var/voice-root"
     VENV="$T/var/voice-root/voice/venv"
-    give=$(grep -nE -- "^-u root (install .*-o ?$AGENT .*$T/var/voice-root/voice/?\$|chown (-R )?$AGENT(:$AGENT)? $T/var/voice-root/voice/?\$)" "$T/state/calls" | head -1 | cut -d: -f1)
+    give=$(grep -nE -- "^-u root (install .*-o ?$AGENT .*$T/var/voice-root/voice/?\$|chown (-h?R? )?$AGENT(:$AGENT)? $T/var/voice-root/voice/?\$)" "$T/state/calls" | head -1 | cut -d: -f1)
     venv_at=$(grep -nx -- "-u $AGENT python3 -m venv $VENV" "$T/state/calls" | head -1 | cut -d: -f1)
     check "БОЛЬНОЙ VG-08: STATE_DIR от root — шаг отдаёт voice/ агенту (install -o или chown) ДО venv" "да" \
           "$( [ -n "$give" ] && [ -n "$venv_at" ] && [ "$give" -lt "$venv_at" ] && echo да || echo нет)"

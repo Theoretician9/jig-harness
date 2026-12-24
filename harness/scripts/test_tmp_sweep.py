@@ -1141,8 +1141,11 @@ CREATOR_PATTERNS = (
     # `-p <каталог>`: каталог переменный (вид пакета у судьи среза), имя — литерал.
     re.compile(r"mktemp\s+(?:-d\s+)?-p\s+(?:\"[^\"]*\"|\S+)\s+[\"']?([^\"'\s/$]+?)X{3,}"),
 )
+# Префикс именем константы: значение — из строки `ИМЯ = "…"` того же файла.
+NAMED_PREFIX = re.compile(r"(?:mkdtemp|mkstemp|TemporaryDirectory|NamedTemporaryFile)"
+                          r"\([^()]*?\bprefix\s*=\s*(\w+)\s*[,)]")
 # Пары «проект | пакет»: хуки и панель в пакете лежат иначе, чем в проекте.
-CREATOR_DIRS = ((HERE,), (HERE / "hooks", HERE.parent / "hooks"),
+CREATOR_DIRS = ((HERE,), (HERE / "lib",), (HERE / "hooks", HERE.parent / "hooks"),
                 (HERE.parent / "harness" / "panel", HERE.parent / "panel"))
 
 
@@ -1170,6 +1173,11 @@ def tree_creators() -> dict[str, list[str]]:
             for found in pattern.finditer(text):
                 line = text.count("\n", 0, found.start()) + 1
                 creators.setdefault(found[1], []).append(f"{source}:{line}")
+        for found in NAMED_PREFIX.finditer(text):
+            value = re.search(rf"^{found[1]}\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+            if value:
+                line = text.count("\n", 0, found.start()) + 1
+                creators.setdefault(value[1], []).append(f"{source}:{line}")
     return creators
 
 

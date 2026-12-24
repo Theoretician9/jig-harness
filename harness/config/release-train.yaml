@@ -19,7 +19,9 @@
 ядро_потолок_мин: 10
 
 # Дольше потолка выбор считается «не дошёл», а не «зелёный»: молчание ворот нельзя читать как успех.
-выбор: { потолок_мин: 120 }   # 21.11: при нагрузке 8/8 ядер ≈34 с на проверку, широкий выбор (165) не влезал в 30
+# тяжёлая_до_с — тяжёлую пробу задетого предмета (select-checks.py, правило 8) очередь гонит, если медиана
+# её замеров не больше; дольше и без замера — постоянный прогон master.
+выбор: { потолок_мин: 120, тяжёлая_до_с: 60 }   # 21.11: при нагрузке 8/8 ядер ≈34 с на проверку, широкий выбор (165) не влезал в 30
 
 # Срез, на который просили кнопку, годен для согласия, пока у него есть ход поезда с зелёными
 # воротами не старше срока: дольше — код и окружение ушли, ворота надо гнать заново.
@@ -185,6 +187,34 @@
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
   scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh"]
+
+# Те же входы, но только для очереди слияния (`--прямые` и обычный выбор): выбор поезда ими не растёт. Собственные
+# пробы трёх узлов: путь к ним собран в Python сегментами, и ни одно правило его не видит. Без «обновление»
+# (test_update.py, 43 мин на три шарда) и тяжёлых дольше 60 с или без замера.
+входы_проб_очереди:
+  scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py]
+  scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py]
+  scripts/test_update_self_seal.py: [scripts/update.py]
+  scripts/test_update_owner_id.py: [scripts/update.py]
+  scripts/test_update_panel_rights.py: [scripts/update.py]
+  scripts/test_update_kept_file_pair.py: [scripts/update.py]
+  scripts/test_copy_edit_patch.py: [scripts/update.py]
+  scripts/test_update_run_litter.py: [scripts/update.py]
+  scripts/test_update_layout_commit.py: [scripts/update.py]
+  scripts/test_update_base_by_sha.py: [scripts/update.py]
+  scripts/test_update_after_s_tail.py: [scripts/update.py]
+  scripts/test_update_shallow_history.py: [scripts/update.py]
+  scripts/test_update_relaunch.py: [scripts/update.py]
+  scripts/test_update_rollback_conf.py: [scripts/update.py]
+  scripts/test_update_set_s_from_updater.py: [scripts/update.py]
+  scripts/test_update_watch.py: [scripts/update.py]
+  scripts/test_update_etalon_text.py: [scripts/update.py]
+  scripts/test_update_finding_door.py: [scripts/update.py]
+  scripts/test_update_config_keys.py: [scripts/update.py]
+  scripts/test_tg_send_door_codes.sh: [scripts/tg_send.sh]
+  scripts/test_tg_send_route.sh: [scripts/tg_send.sh]
+  scripts/test_tg_send_status_text.sh: [scripts/tg_send.sh]
+  scripts/test_tg_send_commit_trees.sh: [scripts/tg_send.sh]
 
 # Проверки, которые судят файлы, названные в ДАННЫХ реестра (select-checks.py, правило 5): цель
 # записи не видна ни графом вызовов, ни литералом. Ветка ab7aa3b правила scripts/update.py, выбор

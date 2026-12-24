@@ -317,7 +317,7 @@ out=$(PROJECT_DIR=/srv/custom SECRETS_DIR=/srv/sec AGENT_USER=bob PRODUCT_PATH=/
 check "$out" "PROJECT_DIR=/srv/custom SECRETS_DIR=/srv/sec" "окружение: PROJECT_DIR и SECRETS_DIR не обнулены"
 check "$out" 'AGENT_USER="bob"' "окружение: AGENT_USER не обнулён"
 check "$out" 'PRODUCT_PATH="/srv/prod"' "install.conf получает PRODUCT_PATH"
-check "$out" "\[ -d '/srv/custom' \] \|\| \{ mkdir -p '/srv/custom' && chown bob:bob '/srv/custom'; \}" "chown только самого каталога и только при создании"
+check "$out" "\[ -d '/srv/custom' \] \|\| (\{ mkdir -p '/srv/custom' && chown bob:bob '/srv/custom'; \}|agent_dir '/srv/custom')" "chown только самого каталога и только при создании"
 if grep -qE "chown -R [^']*'/srv/custom'" <<<"$out"; then echo "FAIL: рекурсивный chown PROJECT_DIR остался"; fail=1; else echo "ok:   рекурсивного chown PROJECT_DIR нет"; fi
 out=$(HARNESS_INSTALL_CONF="$tmp/none2/install.conf" bash "$src" --dry-run 2>&1); [ $? = 0 ] && check "$out" "PROJECT_DIR=/opt/myproject" "без окружения — прежние умолчания" || { echo "FAIL: --dry-run без окружения"; fail=1; }
 # 5. шаги: перезапуск по смене группы, раскладка без пропуска, шаг 8 мягкий
@@ -364,7 +364,7 @@ fi
 printf 'agent ALL=(root) NOPASSWD: /bin/true\n' | DRY=1 runv "записать_sudoers '$tmp/dry.sudoers'" >/dev/null 2>&1
 [ ! -e "$tmp/dry.sudoers" ] && echo "ok:   sudoers в --dry-run не пишется" || { echo "FAIL: dry-run записал sudoers"; fail=1; }
 check "$(grep -n "записать_sudoers /etc/sudoers.d/50-agent" "$src")" "50-agent" "50-agent пишется через записать_sudoers"
-first_step=$(grep -n '^шаг_0$' "$src" | cut -d: -f1); hup=$(grep -n "^  trap '' HUP" "$src" | cut -d: -f1); teel=$(grep -n 'tee -a "\$LOG_DIR/install.log"' "$src" | cut -d: -f1)
+first_step=$(grep -n '^шаг_0$' "$src" | cut -d: -f1); hup=$(grep -n "^  trap '' HUP" "$src" | cut -d: -f1); teel=$(grep -nE 'tee -a "\$(LOG_DIR/install\.log|INSTALL_LOG)"' "$src" | cut -d: -f1)
 [ -n "$hup" ] && [ -n "$teel" ] && [ "$hup" -lt "$first_step" ] && [ "$teel" -lt "$first_step" ] && echo "ok:   trap '' HUP и лог установки — до первого шага" || { echo "FAIL: нет HUP/лога до шагов"; fail=1; }
 check "$(grep -n 'tmux или screen' "$src")" "tmux" "подсказка про tmux/screen в начале"
 check "$(grep -n -- '--max-time 20' "$src")" "max-time 20" "sendMessage с --max-time 20"

@@ -23,6 +23,13 @@
   б10 дежурный очереди (merge-queue.py --дослужить) на стенде test_merge_queue: тревога,
      событие mq.брошена в журнале дежурного и снимок.
 
+  б11 тревоги переноса: метка слитой снята, отказанной — ждёт места;
+  б12 открытая тревога держит суд ветки и за окном;
+  б13 дежурный не гасит тревоги и метки за окном; карта не разобралась — гашения нет;
+  б14 настоящий alert-task.py: рядом с неслитой веткой появилась rb-ветка (прежняя цела или
+     снята) — тревога прежнего имени открыта, пока rb-ветка не слита;
+  б15 настоящий alert-task.py: карта пуста, без lines, не словарь или её нет — тревога открыта.
+
 Двери мутаций: HARNESS_ABANDONED_BRANCHES — путь библиотеки (мутировать КОПИЮ);
 HARNESS_STATUS_REPORT — путь status-report.py; HARNESS_MERGE_QUEUE — очереди (б10).
 Прогон: python3 scripts/test_merge_queue_abandoned.py
@@ -41,6 +48,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import test_alert_task as alert_writer  # noqa: E402
 import test_merge_queue as mq  # noqa: E402
 from stand import git_with  # noqa: E402
 
@@ -220,21 +228,23 @@ def case_watch(tmp: Path) -> None:
     # Поломка: тревога на каждом прогоне; событие повторяется; отказ потолка не повторяется;
     # вернувшаяся ветка не гасит тревогу; снимок не пишется.
     print("б8) watch: тревога, событие, гашение, снимок")
-    queue = tmp / "b8"
-    queue.mkdir()
+    queue = tmp / "b8"      # каталога нет: у свежей копии очередь ещё не ходила
     calls, events = [], []
     codes = {"worktree-agent-a8": 0, "worktree-agent-b8": 5}
 
     def alert(argv):
         calls.append(argv)
-        key = argv[0].split("=", 1)[1]
+        key = argv[0].partition("=")[2]
         return next((code for b, code in codes.items() if key.endswith(b)), 0)
 
-    item = lambda b, hours=5.0: {"ветка": b, "причина": "итог «ворота»: пайплайн", "часов": hours,  # noqa: E731
+    item = lambda b, hours=5.0: {"ветка": b, "имена": [b], "причина": "итог «ворота»: пайплайн", "часов": hours,  # noqa: E731
                                  "карточки": [], "команда": f"python3 scripts/merge-queue.py {b}"}
     three = [item("worktree-agent-c8", 9.0), item("worktree-agent-b8", 6.0), item("worktree-agent-a8")]
     ab.watch(queue, three, alert, events.append)
-    keys = [a[0] for a in calls]
+    red_three = [f"merge-queue:abandoned:worktree-agent-{b}" for b in ("a8", "b8", "c8")]
+    check("б8: гашение — последним зовом, брошенные названы красными",
+          ["--settle", "merge-queue:abandoned:", "--red", *red_three], calls[-1])
+    keys = [a[0] for a in calls[:-1]]
     check("б8: первый прогон — свежая первой, отказ потолка кончает заход",
           ["--key=merge-queue:abandoned:worktree-agent-a8", "--key=merge-queue:abandoned:worktree-agent-b8"], keys)
     check("б8: тревога — свой сторож и команда в тексте", True,
@@ -246,11 +256,19 @@ def case_watch(tmp: Path) -> None:
     ab.watch(queue, three, alert, events.append)
     check("б8: повтор — тревоги только не заведённым", ["--key=merge-queue:abandoned:worktree-agent-b8",
                                                         "--key=merge-queue:abandoned:worktree-agent-c8"],
-          [a[0] for a in calls])
+          [a[0] for a in calls[:-1]])
     check("б8: повтор — событий нет", [], events)
     calls.clear()
     ab.watch(queue, [item("worktree-agent-b8"), item("worktree-agent-c8")], alert, events.append)
-    check("б8: вернувшаяся — тревога гасится", [["--resolve=merge-queue:abandoned:worktree-agent-a8"]], calls)
+    check("б8: вернувшаяся — тревога гасится", 
+          [["--settle", "merge-queue:abandoned:", "--red", *red_three[1:]]], calls)
+    # Поломка: гашение по переходу — зов, дошедший после него, рождал карточку навсегда.
+    calls.clear()
+    ab.watch(queue, [], alert, events.append)
+    ab.watch(queue, [], alert, events.append)
+    check("б8: брошенных нет — гашение на каждом прогоне",
+          [["--settle", "merge-queue:abandoned:", "--red"]] * 2, calls)
+    ab.watch(queue, [item("worktree-agent-b8"), item("worktree-agent-c8")], alert, events.append)
     snap = json.loads((queue / ab.SNAPSHOT).read_text(encoding="utf-8"))
     check("б8: снимок — две ветки, обе заведены", (["worktree-agent-b8", "worktree-agent-c8"],
                                                    ["worktree-agent-b8", "worktree-agent-c8"]),
@@ -310,16 +328,193 @@ def case_duty(tmp: Path) -> None:
         print(out[-2000:])
 
 
+def case_rebase_alarms(tmp: Path) -> None:
+    # Поломка: метка переноса слитой ветки живёт вечно и зовёт писателя каждые 10 минут; тревоги
+    # переноса под общим сторожем не пускают в карту «master красен»; отказ потолка не кончает заход.
+    print("б11) тревоги переноса: слитая — метка снята, отказанная — держится, потолок кончает заход")
+    s = mq.Stand(tmp / "b11")
+    mq.commit_files(s.proj, {"scripts/alert-task.py": FAKE_ALERT + "sys.exit(5 if 'rebase' in sys.argv[1] else 0)\n"},
+                    "заглушка писателя тревог")
+    queue = s.logs / "merge-queue"
+    for folder in ("итоги", "тревоги"):
+        (queue / folder).mkdir(parents=True)
+    keys = ["merge-queue:master-red", "merge-queue:rebase:worktree-agent-gone"]
+    live = []
+    for name in ("ab11", "ab12"):
+        branch, wt = s.tree(name)
+        s.change(wt, f"{name}.txt", "помощник\n", f"работа {name}")
+        (queue / "итоги" / f"{name}.json").write_text(json.dumps(
+            {"отчёт": {"ветка": branch, "итог": "конфликт", "красные": [], "конфликт": ["a.txt"]}},
+            ensure_ascii=False), encoding="utf-8")
+        live.append(f"merge-queue:rebase:{branch}")
+    for key in keys + live:
+        (queue / "тревоги" / f"{key.replace(':', '_')}.json").write_text(json.dumps(
+            {"ключ": key, "заголовок": "беда", "текст": "беда"}, ensure_ascii=False), encoding="utf-8")
+    (s.base / "beats").mkdir()
+    code, _, out = s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"))
+    check("б11: дежурный — код 0", 0, code)
+    path = s.logs / "alert-calls.jsonl"
+    calls = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    check("б11: писатель гасит всё, кроме отказанных", [["--settle", "merge-queue:rebase:", "--red", *sorted(live)]],
+          [c for c in calls if c[:2] == ["--settle", "merge-queue:rebase:"]])
+    left = {json.loads(p.read_text(encoding="utf-8"))["ключ"] for p in (queue / "тревоги").glob("*.json")}
+    check("б11: метка ветки, которой нет, снята; отказанные ждут места", set(live), left)
+    raised = [c for c in calls if c[0].startswith("--key=merge-queue:rebase:")]
+    check("б11: отказ потолка — второй зов сторожа переноса в этом заходе не идёт", 1, len(raised))
+    check("б11: у переноса свой сторож", True, bool(raised) and "merge-queue-rebase" in raised[0])
+    check("б11: красный master позван своим сторожем", 1,
+          len([c for c in calls if c[0] == "--key=merge-queue:master-red" and "merge-queue-duty" in c]))
+    if mq.failed:
+        print(out[-2000:])
+
+
+def alarm_card(kind: str, branch: str, status: str) -> str:
+    return (f"  - id: hr.alert-{kind}-{branch}\n    status: {status}\n"
+            f"    источник: тревога:merge-queue:{kind}:{branch}\n")
+
+
+def case_alarm_outlives_window(tmp: Path) -> None:
+    # Поломка: отказ старше окна выпадает из суда, тревога гаснет, а карточка уходит в «принято»
+    # при неслитой ветке (22.12: a1fab98dd1efbc47a, a214f813efa4017b7, a539d3c0eebafba47).
+    print("б12) открытая тревога держит суд ветки и за окном")
+    r = Repo(tmp / "b12")
+    names = ("open12", "rebase12", "closed12", "merged12", "queued12", "bare12")
+    for name in names:
+        r.branch(name, f"работа {name}", hours=100)
+        r.outcome(name, "ворота", 90, красные=["пайплайн"])
+    r.commit("работа merged12", "merged.txt", 1)
+    r.request("заявки", "queued12")
+    r.devmap.write_text("lines:\n- id: hr\n  tasks:\n" + alarm_card("abandoned", "open12", "plan")
+                        + alarm_card("rebase", "rebase12", "plan") + alarm_card("abandoned", "closed12", "принято")
+                        + "".join(alarm_card("abandoned", n, "plan") for n in ("merged12", "queued12", "gone12")),
+                        encoding="utf-8")
+    check("б12: за окном судятся только ветки с открытой тревогой; слитая, поданная, снятая — нет",
+          ["open12", "rebase12"], sorted(r.find()))
+
+
+def case_duty_keeps_old_alarms(tmp: Path) -> None:
+    # Поломка: дежурный гасит тревогу или снимает метку ветки, которую перестал судить по окну;
+    # на битой карте открытых тревог не видно, и гаснет всё.
+    print("б13) дежурный: тревоги и метки за окном держатся, битая карта гашения не даёт")
+    s = mq.Stand(tmp / "b13")
+    mq.commit_files(s.proj, {"scripts/alert-task.py": FAKE_ALERT + "sys.exit(5)\n"}, "заглушка писателя тревог")
+    queue = s.logs / "merge-queue"
+    for folder in ("итоги", "тревоги"):
+        (queue / folder).mkdir(parents=True)
+    branches = []
+    for name in ("ab13", "ac13"):
+        branch, wt = s.tree(name)
+        s.change(wt, f"{name}.txt", "помощник\n", f"работа {name}")
+        path = queue / "итоги" / f"{name}.json"
+        path.write_text(json.dumps({"отчёт": {"ветка": branch, "итог": "конфликт", "красные": [],
+                                              "конфликт": ["a.txt"]}}, ensure_ascii=False), encoding="utf-8")
+        os.utime(path, (NOW - 90 * HOUR,) * 2)
+        branches.append(branch)
+    carded, marked = branches
+    mark = queue / "тревоги" / f"merge-queue_rebase_{marked}.json"
+    mark.write_text(json.dumps({"ключ": f"merge-queue:rebase:{marked}", "заголовок": "беда", "текст": "беда"},
+                               ensure_ascii=False), encoding="utf-8")
+    devmap = s.proj / "dev-map.yaml"
+    devmap.write_text("version: 1\nlines:\n- id: hr\n  tasks:\n" + alarm_card("rebase", carded, "plan")
+                      + alarm_card("abandoned", carded, "plan"), encoding="utf-8")
+    (s.base / "beats").mkdir()
+    path = s.logs / "alert-calls.jsonl"
+
+    def settles() -> dict:
+        path.unlink(missing_ok=True)
+        code, _, out = s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"))
+        check("б13: дежурный — код 0", 0, code)
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return {c[1]: c[3:] for c in map(json.loads, lines) if c[0] == "--settle"}
+
+    calls = settles()
+    check("б13: переносы за окном — красные", sorted(f"merge-queue:rebase:{b}" for b in branches),
+          calls.get("merge-queue:rebase:"))
+    check("б13: брошенная за окном — красная", True,
+          f"merge-queue:abandoned:{carded}" in calls.get("merge-queue:abandoned:", []))
+    check("б13: непринятая метка неслитой ветки цела", True, mark.exists())
+    devmap.write_text("lines: [\n", encoding="utf-8")
+    check("б13: карта не разобралась — гашения нет", {}, settles())
+    check("б13: и метка цела", True, mark.exists())
+
+
+def case_rebased_twin_keeps_alarm(tmp: Path) -> None:
+    # Поломка: рядом с x1 сделана и не подана rb-x1, красным назван один rb-ключ — тревога x1
+    # гаснет, карточка уходит в «принято», а у rb-x1 тревоги нет (сверка 23.12, Б1).
+    print("б14) rb-ветка рядом с неслитой тревогу прежнего имени не гасит")
+    old, moved = "worktree-agent-ab14", "rb-ab14"
+    for tag, removed in (("прежняя цела", False), ("прежняя снята", True)):
+        r = Repo(tmp / f"b14-{removed}")
+        writer = alert_writer.Stand(tmp / f"b14-writer-{removed}", per_watcher="9", lock_wait="30")
+        r.devmap = writer.map
+        r.branch(old, "работа ab14", hours=100)
+        r.outcome(old, "ворота", 100, красные=["пайплайн"])
+        key = ab.alert_key(old)
+        code, _, _ = writer.raise_alert(key)
+        check(f"б14: {tag}: стенд — тревога заведена", (0, [key]), (code, writer.open_keys()))
+        r.branch(moved, "работа ab14", hours=1)
+        if removed:
+            r.git("branch", "-qD", old)
+
+        def duty() -> tuple[list, list]:
+            rejected = list(r.find(hours=0).values())
+            found = [item for item in rejected if NOW - item["ждёт_с"] > 3 * HOUR]
+            ab.watch(r.queue, found, lambda argv: writer.run(*argv)[0], lambda _item: None, rejected)
+            writer.run("--drain")
+            return writer.open_keys(), [card["status"] for card in writer.by_source(key)]
+
+        check(f"б14: {tag}: rb-ветка не слита — тревога открыта, карточка в plan", ([key], ["plan"]), duty())
+        r.commit("работа ab14", "merged.txt", 0)
+        check(f"б14: {tag}: rb-ветка слита — тревога гаснет, карточка принята", ([], ["принято"]), duty())
+
+
+def case_empty_map_keeps_alarm(tmp: Path) -> None:
+    # Поломка: пустая карта читается как «открытых тревог нет», отказ старше окна выпадает из суда,
+    # и тревога неслитой ветки гаснет (сверка 23.12, З2); карта-список роняет дежурного.
+    print("б15) пустая карта, как и оборванная, тревогу не гасит")
+    s = mq.Stand(tmp / "b15")
+    writer = alert_writer.Stand(tmp / "b15-writer", per_watcher="9", lock_wait="30")
+    door = s.proj / "scripts" / "alert-task.py"
+    writer.write_door(door, s.logs / "alert-calls.jsonl")
+    mq.commit_files(s.proj, {"scripts/alert-task.py": door.read_text(encoding="utf-8")}, "дверь к писателю тревог")
+    branch, wt = s.tree("ab15")
+    s.change(wt, "a.txt", "помощник\n", "работа помощника")
+    outcome = s.logs / "merge-queue" / "итоги" / "1-1.json"
+    outcome.parent.mkdir(parents=True)
+    outcome.write_text(json.dumps({"отчёт": {"ветка": branch, "итог": "ворота", "красные": ["пайплайн"],
+                                             "конфликт": []}}, ensure_ascii=False), encoding="utf-8")
+    os.utime(outcome, (NOW - 90 * HOUR,) * 2)
+    keys = [ab.alert_key(branch), f"merge-queue:rebase:{branch}"]
+    for key in keys:
+        writer.raise_alert(key)
+    (s.base / "beats").mkdir()
+    devmap = s.proj / "dev-map.yaml"
+    for tag, text in (("пустая", ""), ("без lines", "version: 1\n"), ("список", "- hr\n"), ("нет файла", None)):
+        devmap.unlink(missing_ok=True)
+        if text is not None:
+            devmap.write_text(text, encoding="utf-8")
+        code, _, _ = s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"))
+        check(f"б15: карта {tag}: дежурный — код 0, обе тревоги открыты", (0, keys), (code, writer.open_keys()))
+        for key in set(keys) - set(writer.open_keys()):
+            writer.raise_alert(key)
+    devmap.write_text("version: 1\nlines: []\n", encoding="utf-8")
+    s.queue("--дослужить", HEARTBEAT_DIR=str(s.base / "beats"))
+    check("б15: карта цела, тревожных карточек в ней нет — гашение работает", [], writer.open_keys())
+
+
 CASES = (case_refused_abandoned, case_queued_not_abandoned, case_merged_last, case_rebased_into_master,
-         case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty)
+         case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty,
+         case_rebase_alarms, case_alarm_outlives_window, case_duty_keeps_old_alarms, case_rebased_twin_keeps_alarm,
+         case_empty_map_keeps_alarm)
 
 
 def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="mq-abandoned-"))
     print(f"стенд: {base}; механизм: {LIB}")
     try:
-        for case in CASES:
-            case(base)
+        for case in CASES:      # доводы — имена случаев без приставки case_; без доводов — все
+            if not sys.argv[1:] or case.__name__.removeprefix("case_") in sys.argv[1:]:
+                case(base)
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"проверок {mq.checked}, провалов {mq.failed}")

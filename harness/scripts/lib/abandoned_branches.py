@@ -32,6 +32,9 @@ CARD_WAITS = "слияни"
 SNAPSHOT = "брошены.json"
 # Свой сторож у тревог: у merge-queue-duty потолок карточек занят тревогами переноса.
 WATCHER = "merge-queue-abandoned"
+KEY_PREFIX, REBASE_KEY_PREFIX = "merge-queue:abandoned:", "merge-queue:rebase:"
+# Источник карточки тревоги и закрытые статусы — как в cards.py.
+ALERT_SOURCE, CLOSED = "тревога:", ("done", "принято")
 
 
 def git(project: Path, *args: str, check: bool = True) -> str:
@@ -90,22 +93,37 @@ def outcomes(queue_dir: Path, journal: Path) -> dict[str, dict]:
     return last
 
 
-def card_claims(devmap: Path) -> dict[str, list[str]]:
+def map_tasks(devmap: Path) -> list[dict]:
+    """Карточки карты. Карты нет, она пуста, без lines или не разобралась — yaml.YAMLError звонящему:
+    открытых тревог не видно, и суд погасил бы их все."""
+    text = devmap.read_text(encoding="utf-8") if devmap.is_file() else ""
+    data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if not isinstance(data, dict) or "lines" not in data:
+        raise yaml.YAMLError(f"в карте {devmap} нет lines")
+    return [task for line in data["lines"] or [] for task in line.get("tasks") or []]
+
+
+def card_claims(tasks: list[dict]) -> dict[str, list[str]]:
     """Слова незакрытых карточек, чьё blocked ждёт слияния → id карточек. Какие слова — ветки,
     решает список веток (у карточек нет поля ветки, имя стоит в тексте)."""
-    try:
-        data = yaml.load(devmap.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-    except (OSError, yaml.YAMLError):
-        return {}
     claims: dict[str, list[str]] = {}
-    for line in (data or {}).get("lines") or []:
-        for task in line.get("tasks") or []:
-            text = task.get("blocked")
-            if task.get("status") == "done" or not isinstance(text, str) or CARD_WAITS not in text:
-                continue
-            for word in set(re.findall(r"[\w./-]+", text)):
-                claims.setdefault(word, []).append(task.get("id"))
+    for task in tasks:
+        text = task.get("blocked")
+        if task.get("status") == "done" or not isinstance(text, str) or CARD_WAITS not in text:
+            continue
+        for word in set(re.findall(r"[\w./-]+", text)):
+            claims.setdefault(word, []).append(task.get("id"))
     return claims
+
+
+def alarmed_branches(tasks: list[dict], marks: set[str], tips: dict) -> set[str]:
+    """Ветки с открытой карточкой тревоги или меткой, которую карта ещё не приняла. Прежнее имя
+    rb-ветки судим и без самой ветки: снятая после переноса, она не слита, пока не слита rb-ветка."""
+    keys = marks | {str(task.get("источник")).removeprefix(ALERT_SOURCE) for task in tasks
+                    if task.get("status") not in CLOSED}
+    moved = {prefix + tip.removeprefix(REBASED_PREFIX) for tip in tips if tip.startswith(REBASED_PREFIX)
+             for prefix in ("", LEGACY_BRANCH_PREFIX)}
+    return {branch for branch in moved | set(tips) if {alert_key(branch), REBASE_KEY_PREFIX + branch} & keys}
 
 
 def branch_tips(project: Path) -> dict[str, int]:
@@ -125,40 +143,45 @@ def resubmit_command(branch: str) -> str:
 
 def reason(row: dict | None) -> str:
     if row is None:
-        return "итога нет: карточка ждёт слияния, заявки нет"
+        return "итога нет: карточка или тревога держит ветку, заявки нет"
     detail = ", ".join(row["красные"] or row["конфликт"])
     return f"итог «{row['итог']}»" + (f": {detail}" if detail else "")
 
 
-def suspects(last: dict, claims: dict, tips: dict, window_h: float, now: float) -> dict[str, list[str]]:
+def suspects(last: dict, held: set[str], tips: dict, window_h: float, now: float) -> dict[str, list[str]]:
     """Кого судить → кто его назвал. Ветка, перенесённая в rb-ветку, судится по rb-ветке. Отказ
     старше окна не судим: сотни веток прошлых недель давно заменены другими подачами (13.12 их
-    228), а карточка, ждущая слияния, — живое намерение, её судим всегда."""
+    228). `held` — карточка ждёт слияния или тревога открыта: судим всегда, иначе «вышла из окна»
+    гасило бы тревогу, а с ней закрывалась карточка неслитой ветки."""
     fresh = {b for b, row in last.items() if row["итог"] != MERGED and now - row["ts"] <= window_h * 3600}
     named: dict[str, list[str]] = {}
-    for branch in fresh | set(claims):
+    for branch in fresh | held:
         moved = rebased_name(branch)
         named.setdefault(moved if moved in tips else branch, []).append(branch)
     return {target: names for target, names in named.items() if target in tips}
 
 
 def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: float,
-         window_h: float, now: float | None = None) -> list[dict]:
+         window_h: float, now: float | None = None, marks: set[str] = frozenset()) -> list[dict]:
+    """`marks` — ключи тревог, которые очередь записала, а карта ещё не приняла."""
     now = time.time() if now is None else now
     tips = branch_tips(project)
     last = outcomes(queue_dir, journal)
-    claims = {b: ids for b, ids in card_claims(devmap).items() if b in tips}
+    tasks = map_tasks(devmap)
+    claims = {b: ids for b, ids in card_claims(tasks).items() if b in tips}
+    held = set(claims) | alarmed_branches(tasks, marks, tips)
     waiting = queued(queue_dir)
     master = set(git(project, "log", "--format=%s", "master").splitlines())
     found = []
-    for target, names in sorted(suspects(last, claims, tips, window_h, now).items()):
+    for target, names in sorted(suspects(last, held, tips, window_h, now).items()):
         rows = [last[b] for b in {target, *names} if b in last]
         row = max(rows, key=lambda r: r["ts"]) if rows else None
         since = max(tips[target], row["ts"] if row else 0)
         if ({target, *names} & waiting or now - since <= hours * 3600
                 or not unmerged_subjects(project, target, master)):
             continue
-        found.append({"ветка": target, "причина": reason(row), "часов": round((now - since) / 3600, 1),
+        found.append({"ветка": target, "имена": sorted({target, *names}), "причина": reason(row), "ждёт_с": since,
+                      "часов": round((now - since) / 3600, 1),
                       "карточки": sorted({i for b in {target, *names} for i in claims.get(b, [])}),
                       "команда": resubmit_command(target)})
     return found
@@ -166,7 +189,7 @@ def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: flo
 
 def alert_key(branch: str) -> str:
     """Ключ тревоги — строчная латиница: имя ветки чужого вида (заглавные, «/») приводится."""
-    return "merge-queue:abandoned:" + re.sub(r"[^a-z0-9._-]+", "-", branch.lower())
+    return KEY_PREFIX + re.sub(r"[^a-z0-9._-]+", "-", branch.lower())
 
 
 def alert_text(item: dict) -> str:
@@ -187,14 +210,18 @@ def settings(values: dict) -> tuple[float, float]:
 
 
 def write_snapshot(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)     # у свежей копии очередь ещё не ходила
     temp = path.with_name(f".tmp-{path.name}-{os.getpid()}")
     temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(temp, path)
 
 
-def watch(queue_dir: Path, found: list[dict], alert, emit) -> None:
+def watch(queue_dir: Path, found: list[dict], alert, emit, rejected: list[dict] = ()) -> None:
     """Дежурный: новой брошенной — событие; брошенной без принятой тревоги — тревога-карточка
     (потолок сторожа отказывает — повторим следующим прогоном); вернувшейся — тревога гасится.
+    Гасим по нынешнему списку, а не по переходу: зов, дошедший после гашения, рождал карточку,
+    которую снять было уже некому. `rejected` — отказанные моложе порога: новой тревоги им рано, но и
+    открытая не гаснет — свежий коммит в ветке не слияние.
     Снимок — для строки статуса. alert(argv) → код alert-task.py, emit(item) пишет событие."""
     path = queue_dir / SNAPSHOT
     try:
@@ -213,8 +240,9 @@ def watch(queue_dir: Path, found: list[dict], alert, emit) -> None:
         if alert(alert_argv(item)) != 0:
             break
         raised.add(item["ветка"])
-    for branch in sorted((seen | raised) - now):
-        alert([f"--resolve={alert_key(branch)}"])
+    # Все имена записи: тревога, открытая до rb-ветки, стоит на прежнем имени.
+    red = {alert_key(name) for item in (*found, *rejected) for name in item["имена"]}
+    alert(["--settle", KEY_PREFIX, "--red", *sorted(red)])
     write_snapshot(path, {"ts": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                           "ветки": found, "заведены": sorted(raised & now)})
 

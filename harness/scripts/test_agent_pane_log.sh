@@ -225,5 +225,13 @@ case_check "БОЛЬНОЙ СЛУЧАЙ: хук из подкаталога пр
     "$(grep -q 'СЕССИЯ ЗАПУЩЕНА НЕ ИЗ' <<<"$OUT_SUB" && echo да || echo нет)"
 case_check "сигналов не слали: боевой tmux не тронут" "" "$(cat "$STAND/kill.log" 2>/dev/null)"
 
+
+# Хвост с буквой, разрезанной пределом байт, — не UTF-8: Telegram отвечал 400, и тревога терялась.
+UTF_DIR="$STAND/utf"; mkdir -p "$UTF_DIR"
+python3 -c 'print("я" * 15000); print("z" + "ж ы" * 200)' > "$UTF_DIR/agent-pane.log"
+UTF_TAIL=$(source "$HERE/lib/agent_pane_log.sh"; pane_log_tail "$UTF_DIR" 15 | base64 -w0)
+case_check "БОЛЬНОЙ СЛУЧАЙ: хвост панели — целый UTF-8 и не пуст" "да" \
+    "$(base64 -d <<<"$UTF_TAIL" | python3 -c 'import sys; print("да" if "ж ы" in sys.stdin.buffer.read().decode("utf-8") else "пуст")' 2>/dev/null || echo нет)"
+
 printf '\nЖУРНАЛ ПАНЕЛИ И КАТАЛОГ ЗАПУСКА: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

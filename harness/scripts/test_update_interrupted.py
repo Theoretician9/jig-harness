@@ -207,8 +207,8 @@ def child(plan_file: str, argv: list) -> int:
     update.CGROUP_FILE = root / "cgroup"
     update.спросить_обновления = ask_updates
     update._разложить_пакет = lay
-    # Правка соседней задачи оборачивает раскладку этим именем: стенд держит оба.
-    update._lay_out_and_sweep = lay
+    # Обёртка `_lay_out_and_sweep` настоящая: откат мимо неё не гасит тревоги снятых сторожей.
+    update._sweep_orphan_alerts = lambda: note("сироты", "погашены")
     update._ВоротаЭтапов = type("StandGates", (update._ВоротаЭтапов,), {"__call__": staticmethod(gates)})
     update._сказать_владельцу = lambda text: note("канал", text)
     update._спросить_владельца = lambda *_a, **_k: 1
@@ -693,6 +693,7 @@ def rollback_commit_cases() -> None:
     print("— Б1. коммит отката при службах на старом коде: гейт внешних вызовов настоящий")
     for name, die, first, second in (
             ("оборванная", "ворота после", "--поставить", "--откатить-оборванную"),
+            ("поверх-оборванной", "ворота после", "--поставить", "--поставить"),
             ("по-слову", "", "--поставить", "--откатить"),
             ("по-красным", "красная", "--поставить", None)):
         s = Stand(f"коммит-{name}", die=die)
@@ -700,6 +701,8 @@ def rollback_commit_cases() -> None:
         if second:
             s.plan("")
             s.run(second)
+        # Четыре дороги отката; любая мимо `_lay_out_and_sweep` оставляет тревоги снятых сторожей.
+        check(f"Б1) {name}: откат погасил тревоги-сироты, постановка — нет", "погашены\n", read(s.root / "сироты"))
         check(f"Б1) {name}: коммит отката есть, пути чисты, отказа не сказано",
               (f"Откат укладки {s.new[:7]} → {s.old[:7]}", [], False),
               (lc.head_subject(s.project), lc.dirty(s.project, lc.ROLLBACK_PATHS),

@@ -1,0 +1,50 @@
+
+ ▐▛███▛█   Claude Code v2.1.354
+▝▜██████▀  Opus 5.6 · API Usage Billing
+ ▝▝   ▝▝   /srv/stand/work
+
+
+❯ CASE:quote
+
+● Разбор случая. На экране стояло:
+
+   Switch model?
+
+   ❯ 1. Yes, switch
+     2. No, go back
+
+   Enter to confirm · Esc to cancel
+
+  Это цитата про switch model.
+
+✻ Cogitated for 0s · done 6:09 AM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Switch model?
+  Your next response will be slower and use more tokens
+
+  This conversation is cached for the current model. Switching to Sonnet 5.6 means the full history gets re-read.
+
+  ❯ 1. Yes, switch to Sonnet 5.6
+    2. No, go back
+
+  enter to confirm · esc to cancel

@@ -158,6 +158,7 @@
   # Пробы 12–20.12 без записи (T-R красен на чистом дереве, находка CF о пробах вне
   # реестра): каждая убирает свой каталог сама, оборванный прогон оставляет отход.
   - "alert-task-c7a-"                 # scripts/test_alert_task_c7a.py:155
+  - "alert-settle-"                   # scripts/test_alert_settle.py:241
   - "devmap-commit-probe-"            # scripts/test_devmap_commit_no_trailer.py:34
   - "mq-abandoned-"                   # scripts/test_merge_queue_abandoned.py:317
   - "o-update-mode-migrate-"          # scripts/test_update_mode_line.py:162
@@ -191,6 +192,19 @@
   - "проба-сторож-силой-"             # scripts/hooks/test_guard_bash.py:3626
   - "copy-layer-probe-"               # scripts/test_copy_layer.py:287
   - "gates-bounds-conf-"              # scripts/test_gates_bounds.py:548
+  # Пробы 22–23.12 без записи (T-R красен на чистом master): каждая убирает свой каталог
+  # сама (TemporaryDirectory, rmtree), оборванный прогон оставляет отход.
+  - "acceptance-map-lock-"            # scripts/test_acceptance_map_lock.py:324
+  - "delegations-"                    # scripts/test_delegations.py:68, rmtree :239
+  - "gates-held-"                     # scripts/test_gates_flake_recheck.py:240
+  - "map-door-"                       # scripts/test_map_writers_library.py:340
+  - "проба-тормозов-"                 # scripts/hooks/test_guard_bash.py:1932
+  # Механизмы scripts/lib: каталог живёт один вызов и убирается сам (TemporaryDirectory),
+  # убитый вызов оставляет отход.
+  - "map-gate-"                       # scripts/lib/cards.py: validate_map
+  - "map-commit-"                     # scripts/lib/cards.py: индекс коммита карты
+  - "release-signers-"                # scripts/lib/release_signature.py: открытый ключ
+  - "harness-usage-"                  # scripts/lib/account_usage.py: PREFIX
 # Стенды по префиксу харнеса: семья имён, а не один создатель (заказ владельца 07.11:
 # «если тмп само не убирается, значит надо улучшить механизм»). Срок — ключ
 # TMP_SWEEP_STALE_H в harness.conf (умолчание 24 ч), живость — те же держатели, что у
@@ -234,6 +248,9 @@
   - "warden-speed."
   - "pd-isolated-"
   - "git-"                    # scripts/test_update_layout_commit.py:493, dir=STAND
+  - "."                       # scripts/lib/git_store.py: временный файл рядом с целью, dir=
+  - "release-"                # scripts/root-act.py: act, dir=/usr/local/lib/harness; убирает сам, после kill -9 остаётся
+  - "уборка-стенд-дом-"       # scripts/test_tmp_sweep.py: HOME_PREFIX, в /var/tmp, убирает проба
   # Слово или точка в конце: префикс реестра отходов — имя пробы с дефисом, слово съело бы чужое.
   - "след-"
   - "доска-"
@@ -379,7 +396,6 @@
   - "evolution-net-poll-"
   - "limit-switch-e2e-"
   - "map-element-"
-  - "map-gate-"
   - "map-intake-"
   - "modes-probe-"
   - "mq-runner-"

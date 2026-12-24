@@ -155,13 +155,13 @@ case "${1:-}" in
                          *activity*)             date +%s ;;
                          *)                      echo "" ;;
                      esac ;;
-    # Диалог «Switch model?»: виден, когда с текста «/model» прошло
-    # PROBA_MODEL_DIALOG секунд (у живого Claude Code он рисуется не сразу).
+    # Диалог «Switch model?»: виден через PROBA_MODEL_DIALOG секунд после Enter, отправившего
+    # «/model» (у живого Claude Code он рисуется не сразу), и до следующего Enter — ответа.
     capture-pane)
         if [ -n "${PROBA_MODEL_DIALOG:-}" ]; then
-            t=$(grep -F -- ' -l -- /model' "$log" | tail -1 | cut -d' ' -f1)
-            [ -n "$t" ] && awk -v t="$t" -v d="$PROBA_MODEL_DIALOG" -v now="$(date +%s.%N)" \
-                'BEGIN { exit !(now - t >= d) }' && echo "Switch model? 1. Yes 2. No"
+            entered=$(sed -n '/ -l -- \/model/,$p' "$log" | grep ' Enter$' | cut -d' ' -f1)
+            [ "$(grep -c . <<< "$entered")" = 1 ] && awk -v t="$entered" -v d="$PROBA_MODEL_DIALOG" -v now="$(date +%s.%N)" \
+                'BEGIN { exit !(now - t >= d) }' && cat "$PROBA_MODEL_SCREEN"
         fi ;;
     send-keys)
         [ -n "${PROBA_TMUX_DELAY:-}" ] && sleep "$PROBA_TMUX_DELAY"
@@ -817,7 +817,7 @@ if want код; then
     cat > "$T/code.py" <<'PYEOF'
 import re, sys
 WRITER = re.compile(r"(^|[\s;&|({!])(tmux\s+send-keys|send_to_pane|pane_send_now|pane_tmux\s+send-keys)\b")
-DOOR = re.compile(r"\b(pane_kick_owner|pane_kick_service|pane_command)\b")
+DOOR = re.compile(r"\b(pane_kick_owner|pane_kick_service|pane_command(?:_locked)?)\b")
 def body(path):
     lines = open(path, encoding="utf-8").read().splitlines()
     out, skip = [], False
@@ -902,7 +902,7 @@ if want модель; then
         echo "модель opus" > "$M/log/inbox/$MTS.txt"
         m_env() {
             stand_env PROBA_TMUX_LOG="$M/tmux-calls" PROBA_PANE_LOCK="$M/log/locks/services/pane.lock" \
-                PROBA_MODEL_DIALOG=1.0 TMUX_SESSION="$STAMP-model" LOG_DIR="$M/log" \
+                PROBA_MODEL_DIALOG=1.0 PROBA_MODEL_SCREEN="$KOREN/scripts/fixtures/model-question/model-switch.txt" TMUX_SESSION="$STAMP-model" LOG_DIR="$M/log" \
                 SERVICE_LOCKS_SUBDIR=services HARNESS_CONF="$M/harness.conf" HARNESS_INSTALL_CONF="$M/harness.conf" \
                 HARNESS_PANEL_STATE="$M/panel" PANE_ENTER_DELAY=0.3 PANE_TMUX_TIMEOUT=5 PANE_SEND_NOW=0 "$@"
         }

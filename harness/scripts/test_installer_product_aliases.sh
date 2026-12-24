@@ -99,10 +99,14 @@ if [ -n "$call" ] && [ -n "$body" ]; then
   check "вызов одной строкой, одно место" 1 "$(printf '%s\n' "$call" | wc -l)"
   check "вызов после шага ссылки harness.conf (строка $call_no > $link_line)" yes \
     "$([ -n "$link_line" ] && [ "$call_no" -gt "$link_line" ] && echo yes || echo no)"
-  # Строка исполняется как есть: делай подменяет живой путь путём стенда.
+  # Строка исполняется как есть: делай подменяет живой путь путём стенда. Конфиг правит агент:
+  # обёртки запуска от него — из установщика, пустой AS_AGENT значит «без sudo».
+  for wrapper in запуск_от_агента от_агента; do
+    awk -v f="$wrapper() {" 'index($0, f)==1 {on=1} on {print} on && /^}$/ {exit}' "$src" >> "$t/lib.sh"
+  done
   run_call() { # $1 = PRODUCT_PATH
     rm -rf "$t/etc2"; mkdir -p "$t/etc2"; sample 'PRODUCT_ALIASES=""' > "$t/etc2/harness.conf"
-    PRODUCT_PATH="$1" STAND="$t/etc2/harness.conf" LIB="$t/lib.sh" CALL="$call_text" bash -c '
+    PRODUCT_PATH="$1" STAND="$t/etc2/harness.conf" LIB="$t/lib.sh" CALL="$call_text" AS_AGENT="" AGENT_USER=stand bash -c '
       . "$LIB"
       делай() { local c="${1//\/etc\/harness\/harness.conf/$STAND}"; eval "$c"; }
       eval "$CALL"' >/dev/null 2>&1

@@ -9,7 +9,7 @@ docs/plans/2026-12-09-hackathon-unlimited.md (Task 3, урезанная пер�
 
 Контракт, который судится:
   * scripts/lib/merge_fast.py — чистые функции: DIRECT_LABELS («файл проверки», «самотест»,
-    «входы проб»); direct_names(вывод select-checks без --имена) — имена строк
+    «входы проб», «предмет двери»); direct_names(вывод select-checks без --имена) — имена строк
     `<имя> ← <правило> ← <файл>` с прямым правилом, порядок первого появления, без дублей;
     split_pack(pack, paths_of, judge) → (fast, rest);
   * merge-queue.py serve: заявка быстрая, если пути ветки (master...<ветка>) непусты, правило
@@ -94,7 +94,7 @@ def case_module(tmp: Path) -> None:
     # Поломка: без дублей не убраны — альфа дважды; порядок по алфавиту, а не появления.
     print("а) модуль merge_fast")
     fast = load_fast()
-    mq.check("а: DIRECT_LABELS", ("файл проверки", "самотест", "входы проб"), tuple(fast.DIRECT_LABELS))
+    mq.check("а: DIRECT_LABELS", ("файл проверки", "самотест", "входы проб", "предмет двери"), tuple(fast.DIRECT_LABELS))
     table = "\n".join([
         "эпсилон ← входы проб ← scripts/lib/door.py",
         "бета ← кто зовёт ← scripts/lib/x.py",

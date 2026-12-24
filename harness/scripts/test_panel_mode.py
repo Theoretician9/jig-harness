@@ -29,6 +29,7 @@ scripts/tg_send.sh — подменный отправитель стенда: �
 import importlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -416,9 +417,10 @@ def elevation():
         code, body = panel.press(LIGHT)
         log = s.root / "sudo.log"
         lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
-        want = f"-n /usr/bin/python3 {s.root / 'scripts' / 'harness-mode.py'} {LIGHT} --под-sudo"
-        check("С1 harness.conf без права записи: harness-mode.py поднимается `sudo -n` своей строкой",
-              lines == [want], f"вызовы sudo: {lines}; ждали [{want!r}]")
+        script = f"/usr/bin/python3 {s.root / 'scripts' / 'harness-mode.py'} {LIGHT} --под-sudo"
+        check("С1 harness.conf без права записи: сперва спрошено право от агента, без него — прежнее правило",
+              len(lines) == 2 and re.fullmatch(rf"-n -l -u \S+ {re.escape(script)}", lines[0]) is not None
+              and lines[1] == f"-n {script}", f"вызовы sudo: {lines}")
         check("С2 sudo отказал — панель отвечает отказом с причиной, а не «включается»",
               code >= 400 and "password is required" in body and s.conf.read_bytes() == before,
               f"ответ {code} {body[:200]!r}")

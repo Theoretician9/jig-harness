@@ -659,6 +659,10 @@ def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]
     # Без исключения needrestart unattended-upgrade перезапускает harness-agent посреди смены (sample-34).
     if not (etc / "needrestart" / "conf.d" / "harness.conf").is_file():
         gaps.append(f"нет {etc / 'needrestart' / 'conf.d' / 'harness.conf'}")
+    # Без неё следующий root-акт снова исполнит под root файлы агента.
+    root_act = etc.parent / ROOT_ACT.relative_to("/")
+    if not root_act.is_file():
+        gaps.append(f"нет двери {root_act}")
     timers = [f"harness-{i}.timer" for i in process_library.checks_ids()] + ["harness-sentinel.timer"]
     off = [unit for unit in timers if not enabled(unit)]
     if off:
@@ -686,7 +690,16 @@ def _schedule_gaps(etc: Path) -> list[str]:
     return [f"расписание таймеров разошлось с библиотекой процессов: {', '.join(drifted)}"] if drifted else []
 
 
+ROOT_ACT = Path("/usr/local/lib/harness/root-act")
+ROOT_ACT_SIGNERS = Path("/etc/harness/release-signers")
+
+
 def root_part_command(каталог: Path) -> str:
+    """Дверь root-act сверяет подпись выпуска до запуска установщика; без неё, без ключа у root
+    или без номера выпуска остаётся прежний акт — он исполняет под root файлы агента."""
+    версия = каталог / "VERSION"
+    if ROOT_ACT.is_file() and ROOT_ACT_SIGNERS.is_file() and версия.is_file():
+        return f"sudo {ROOT_ACT} {каталог} v{версия.read_text(encoding='utf-8').strip()}"
     return f"sudo bash {каталог}/USTANOVIT.sh --resume"
 
 
@@ -819,9 +832,14 @@ def красные_из_вывода(текст: str) -> Counter | None:
 ЗЕЛЁНАЯ_СТРОКА = re.compile(r"^(ок|ok)\b", re.IGNORECASE)
 
 
+# Тот же отбор — scripts/lib/gates_check.sh, GATES_FAIL_MARK.
+ПРОВАЛ_В_СТРОКЕ = re.compile(r"ПЛОХО|НЕУДАЧА|ПАДЕНИЕ|КРАСНАЯ|Traceback|Error:|FAIL|✗")
+
+
 def причины_красных(текст: str) -> dict:
-    """Имя красной → до пяти первых строк её блока (строки глубже двух пробелов),
-    без зелёных строк пробы: гейт сперва называет находку, итог — в хвосте.
+    """Имя красной → до пяти строк её блока (строки глубже двух пробелов) без зелёных строк
+    пробы: сперва названные провалом, затем начало вывода. По одним первым строкам sample-34
+    откатил 67fcc8b, а причиной прислал шапку пробы.
 
     Находка копии сети 14.11.2026: вывод назвал пять имён и ни одной причины —
     чинится ли это данными копии или нужен пакет, судить было нечем."""
@@ -834,7 +852,8 @@ def причины_красных(текст: str) -> dict:
                 блок.append(строка.strip())
         else:
             блок = None
-    return {имя: строки[:СТРОК_ПРИЧИНЫ] for имя, строки in причины.items()}
+    return {имя: sorted(строки, key=lambda с: not ПРОВАЛ_В_СТРОКЕ.search(с))[:СТРОК_ПРИЧИНЫ]
+            for имя, строки in причины.items()}
 
 
 # Главные проверки — данные установки: только их новая красная откатывает обновление.
@@ -1399,7 +1418,7 @@ def поставить(*, разложить=None, перезапустить=No
         if _последняя_постановка()[1].get(UNFINISHED):
             # Новую — следующим запуском: откат кладёт на диск прежний код обновлятора,
             # и постановка тем же процессом смешала бы его с кодом в памяти.
-            откат = _rollback_guarded(разложить or _разложить_пакет,
+            откат = _rollback_guarded(разложить or _lay_out_and_sweep,
                                       перезапустить or _перезапустить_службы, сказать)
             return {"поставлено": False, "беда": откат.get("беда") or "прошлая постановка была оборвана и откачена"}
         return _поставить_под_замком(разложить=разложить, перезапустить=перезапустить,
@@ -1494,7 +1513,7 @@ def откатить_последнюю(*, разложить=None, переза
     with _замок_постановки() as взят:
         if not взят:
             return _отказ_отката("уже идёт другая постановка обновления", сказать)
-        return _rollback_guarded(разложить or _разложить_пакет,
+        return _rollback_guarded(разложить or _lay_out_and_sweep,
                                  перезапустить or _перезапустить_службы, сказать)
 
 
@@ -1505,7 +1524,7 @@ def roll_back_interrupted(say) -> dict | None:
         if not free or not _последняя_постановка()[1].get(UNFINISHED):
             print("[обновление] оборванной постановки уже нет — откатывать нечего")
             return None
-        return _rollback_guarded(_разложить_пакет, _перезапустить_службы, say)
+        return _rollback_guarded(_lay_out_and_sweep, _перезапустить_службы, say)
 
 
 def _rollback_guarded(lay, restart, say) -> dict:
@@ -1742,7 +1761,7 @@ def _поставить_под_замком(*, разложить, переза�
     словами. Внешние действия приходят доводами: так их подменяет проверка, а
     живая установка получает умолчания.
     """
-    разложить = разложить or _разложить_пакет
+    разложить = разложить or _lay_out_and_sweep
     перезапустить = перезапустить or _перезапустить_службы
     проверить = проверить or _ВоротаЭтапов()
     спросить = спросить or _спросить_владельца
@@ -2122,7 +2141,9 @@ def clear_rotation_request() -> None:
 LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
 # Замок обёртки ждёт до 300 с, остальное — хуки копии.
 LAYOUT_COMMIT_TIMEOUT_SEC = 900
-ADD_INTENT_TRIES, ADD_INTENT_PAUSE_SEC = 5, 1
+# Чужой index.lock (git status сессии копии, её коммит) ждём, но не снимаем; срок общий на заготовки
+# и коммит. Вышел — отказ назван владельцу, а пути догонит коммит следующей укладки.
+INDEX_LOCK_WAIT_SEC, INDEX_LOCK_PAUSE_SEC = 300, 1
 _GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
 ROLLBACK_COMMIT_KEY = "HARNESS_LAYOUT_ROLLBACK"
 LAYOUT_COMMIT_KEY = "HARNESS_LAYOUT_COMMIT"
@@ -2171,6 +2192,9 @@ def _head_blobs(project: Path, paths: list, env: dict) -> dict:
     return {path: meta.split()[2] for meta, path in entries}
 
 
+AGENT_CARDS_GROUP = "agents"      # группа описи раскладки
+
+
 def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env: dict) -> tuple:
     """Что коммитить: тела описи с blob описи и снятые журналом; остальное описи — правлено копией."""
     real = os.path.realpath(str(project))
@@ -2187,6 +2211,10 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
                if p in dirty and layout_manifest.project_blob(str(project), real, p) is None}
     head = _head_blobs(project, sorted(earlier), env)
     chosen |= {p for p, blob in earlier.items() if head.get(p) == blob}
+    # Карточки помощников пересобраны после раскладки: их blob не из описи, но это укладка, а не
+    # правка копии; вне коммита они оставались грязными после каждого обновления.
+    chosen |= {p for p, (_, group) in parsed.body.items()
+               if group == AGENT_CARDS_GROUP and p in dirty and (project / p).is_file()}
     edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
     return sorted(chosen), edited
 
@@ -2196,28 +2224,33 @@ def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, en
     их не знает), при отказе заготовки снимаются: пустой blob в индексе краснит ворота по снимку
     на каждом коммите копии (письмо sample-34 05.12)."""
     new = [p for p in paths if dirty[p] == "??"]
-    added = _add_intent(project, new, env)
-    if added.returncode != 0:
-        return subprocess.CompletedProcess(added.args, added.returncode, "",
-                                           f"git add -N: {added.stderr.strip()}")
-    done = _commit_through_door(project, paths, message, env)
+    deadline = time.monotonic() + INDEX_LOCK_WAIT_SEC
+    if new:
+        # Молчаливый отказ add -N выходил ложным «pathspec … did not match» (снимок sample-34 09.12).
+        added = _past_index_lock(deadline, lambda: subprocess.run(
+            ["git", "add", "-N", "--", *new], cwd=str(project), env=env,
+            capture_output=True, text=True, errors="replace", timeout=120))
+        if added.returncode != 0:
+            return subprocess.CompletedProcess(added.args, added.returncode, "",
+                                               f"git add -N: {added.stderr.strip()}")
+    done = _past_index_lock(deadline, lambda: _commit_through_door(project, paths, message, env))
     if new and done.returncode not in (0, 3):
-        subprocess.run(["git", "rm", "--cached", "-q", "--", *new], cwd=str(project), env=env,
-                       capture_output=True, text=True, errors="replace", timeout=120)
+        # Свой срок: замок, из-за которого отказал коммит, отказал бы и снятию.
+        dropped = _past_index_lock(time.monotonic() + INDEX_LOCK_WAIT_SEC, lambda: subprocess.run(
+            ["git", "rm", "--cached", "-q", "--", *new], cwd=str(project), env=env,
+            capture_output=True, text=True, errors="replace", timeout=120))
+        if dropped.returncode != 0:
+            done.stderr = f"{done.stderr or done.stdout}\nв индексе остались пустые заготовки: {', '.join(new)}"
     return done
 
 
-def _add_intent(project: Path, new: list, env: dict):
-    """Заготовки новых путей с повтором: общий index.lock мигом держит git status сессии копии,
-    и молчаливый отказ `add -N` выходил ложным «pathspec … did not match» (снимок sample-34 09.12)."""
-    done = subprocess.CompletedProcess([], 0, "", "")
-    for _ in range(ADD_INTENT_TRIES if new else 0):
-        done = subprocess.run(["git", "add", "-N", "--", *new], cwd=str(project), env=env,
-                              capture_output=True, text=True, errors="replace", timeout=120)
-        if done.returncode == 0:
-            break
-        time.sleep(ADD_INTENT_PAUSE_SEC)
-    return done
+def _past_index_lock(deadline: float, step):
+    """Итог шага git; отказ из-за чужого index.lock повторяется до срока, прочий отдаётся сразу."""
+    while True:
+        done = step()
+        if done.returncode == 0 or "index.lock" not in (done.stderr or "") or time.monotonic() >= deadline:
+            return done
+        time.sleep(INDEX_LOCK_PAUSE_SEC)
 
 
 def _fallback_identity(project: Path, env: dict) -> dict:
@@ -2944,6 +2977,28 @@ def _разложить_пакет(archive=None, rollback_of=None) -> tuple:
     if launched and archive is not None and rollback_of is None:
         _записать_шаги_после_двери(archive)
     return bool(launched) and доставлено.returncode == 0, упавшие
+
+
+def _sweep_orphan_alerts() -> None:
+    """Тревоги сторожей, которых откат убрал из раскладки, гасить больше некому (находка sample-34).
+    Прежняя версия писателя довода может не знать — откат от этого не хуже."""
+    writer = _layout_project()[0] / "scripts" / "alert-task.py"
+    if not writer.is_file():
+        return
+    try:
+        done = subprocess.run([sys.executable, str(writer), "--sweep-orphans"], capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+        print(f"[обновление] {_first_line(done.stdout or done.stderr)}")
+    except (OSError, subprocess.SubprocessError) as беда:
+        print(f"[обновление] тревоги снятых сторожей не погашены: {беда}", file=sys.stderr)
+
+
+def _lay_out_and_sweep(archive=None, rollback_of=None) -> tuple:
+    """Боевая раскладка: `_разложить_пакет`, а после отката — гашение тревог-сирот."""
+    outcome = _разложить_пакет(archive=archive, rollback_of=rollback_of)
+    if rollback_of is not None:
+        _sweep_orphan_alerts()
+    return outcome
 
 
 # Один переключатель режима (решение владельца 18.12): «полный» дублировал средний,

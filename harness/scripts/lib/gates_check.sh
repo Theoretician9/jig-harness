@@ -471,9 +471,21 @@ _gates_red_out_line() {  # каталог блока
 # Старый update.py копии держит вывод ворот в памяти и называет только имена (копия сети
 # 16.11.2026): причину оставляют ворота сами, файлом в LOG_DIR (gates_save_reds).
 GATES_REDS_LINES=5
+# Причина — строки, которые проба сама назвала провалом, потом начало вывода: по пяти первым
+# строкам sample-34 откатил 67fcc8b, а в них была шапка. Тот же отбор — update.py, ПРОВАЛ_В_СТРОКЕ.
+GATES_FAIL_MARK='ПЛОХО|НЕУДАЧА|ПАДЕНИЕ|КРАСНАЯ|Traceback|Error:|FAIL|✗'
+_gates_reason_lines() {  # вывод — stdin
+    local out marked green='^[[:space:]]*(ок|ok)([^[:alnum:]_]|$)'
+    # -a: строку с битым байтом (буква обрезана по байту) grep иначе считает двоичной и теряет.
+    out=$(grep -av '^[[:space:]]*$')
+    [ -n "$out" ] || return 0
+    marked=$(grep -aE "$GATES_FAIL_MARK" <<< "$out" | grep -avE "$green")
+    { [ -z "$marked" ] || printf '%s\n' "$marked"
+      grep -avE "$GATES_FAIL_MARK" <<< "$out"; } | head -n "$GATES_REDS_LINES"
+}
 _gates_note_red() {  # имя, код; вывод — stdin
     if [ -z "${GATES_REDS_FILE:-}" ]; then cat > /dev/null; return 0; fi
-    { printf 'ПЛОХО · %s (код %d)\n' "$1" "$2"; grep -v '^[[:space:]]*$' | head -n "$GATES_REDS_LINES" | sed 's/^/    /'; } \
+    { printf 'ПЛОХО · %s (код %d)\n' "$1" "$2"; _gates_reason_lines | sed 's/^/    /'; } \
         >> "$GATES_REDS_FILE"
 }
 

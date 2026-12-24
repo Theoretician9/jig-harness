@@ -433,6 +433,19 @@ def group_mass(tmp: Path) -> None:
                       len(st.master_red_cards())))
 
 
+def group_mass_unseen(tmp: Path) -> None:
+    print("── массовое: красные имена, которых журнал не видел (случай 16) ──")
+    st = Stand(tmp / "unseen", max_red=8)
+    st.stop_line(st.c0, True, st.result_log("us-1.log", green=ALL_NAMES))
+    red = [f"новая-{i:02d}" for i in range(12)]
+    rc, _, _ = st.stop_line(st.commit(["notes.txt"], "hr.stand-us"), True,
+                            st.result_log("us-2.log", red=red, green=ALL_NAMES))
+    cards = st.master_red_cards()
+    check("16 БОЛЬНОЙ: 12 красных без истории > 8 → одна карточка mass- со всеми именами", (0, 1, True, []),
+          (rc, len(cards), str(cards[0].get("источник")).startswith("тревога:master-red:mass-") if cards else False,
+           [n for n in red if not cards or n not in str(cards[0].get("summary"))]))
+
+
 # ── случаи 14, 15: массовое на пустом журнале, писатель тревог висит ───────
 
 def group_first_mass(tmp: Path) -> None:
@@ -561,7 +574,7 @@ def group_mute(tmp: Path) -> None:
 GROUPS = {"seed": group_seed, "transition": group_transition, "dirty": group_dirty,
           "mass": group_mass, "unjudged": group_unjudged, "selection": group_selection,
           "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs,
-          "dash": group_dash}
+          "dash": group_dash, "mass_unseen": group_mass_unseen}
 
 
 def main(argv: list[str]) -> int:
