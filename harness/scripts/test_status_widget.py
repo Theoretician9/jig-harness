@@ -35,7 +35,8 @@ REPORT = Path(os.environ.get("HARNESS_STATUS_REPORT_UNDER_TEST") or HERE / "stat
 WIDGET = HERE / "status_widget.py"
 TG_SEND = HERE / "tg_send.sh"
 DIRECTIONS = HERE / "build-directions.py"
-TG_SEND_FILES = ("tg_send.sh", "limit_mark.py", "check-channel-messages.py", "language-level.py")
+# Без check-secret-in-logs.py дверь прячет в журнале и причину отказа API.
+TG_SEND_FILES = ("tg_send.sh", "check-secret-in-logs.py", "limit_mark.py", "check-channel-messages.py", "language-level.py")
 CARD_ID = re.compile(r"\b(?:hr|pr)\.[\w.-]*\w")
 FORBIDDEN_TAGS = re.compile(r"<(script|img|input|progress|meter|iframe|link|meta)\b", re.IGNORECASE)
 COLOR_LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(")
@@ -330,12 +331,13 @@ class TgStand(Stand):
         builder.write_text(BUILDER_STUB, encoding="utf-8")
         builder.chmod(0o755)
         self.token = "11" + os.urandom(16).hex()
+        (self.root / "sekrety").mkdir()
         key = self.root / "klyuch"
         key.write_text(self.token + "\n", encoding="utf-8")
         (self.root / "install.conf").write_text(
             f'TG_CHAT_ID="{CHAT_ID}"\n'                    # не-секрет: выдуманный чат стенда
             f'TG_TOKEN_FILE="{key}"\n'                     # не-секрет: путь в стенде
-            f'PROJECT_DIR="{self.tree}"\nLOG_DIR="{self.log}"\nSECRETS_DIR="{self.root}"\n'
+            f'PROJECT_DIR="{self.tree}"\nLOG_DIR="{self.log}"\nSECRETS_DIR="{self.root / "sekrety"}"\n'
             'TMUX_SESSION="proba-vidzheta"\nAGENT_START_CMD="true"\n', encoding="utf-8")
 
     def send(self, stub: StubApi, **extra):

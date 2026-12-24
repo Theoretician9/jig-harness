@@ -84,14 +84,35 @@ mask_panel_code() {  # $1 = текст → текст с маской
 # его собирались отправить. Уровень языка кладётся рядом с текстом — иначе
 # следующий замер не отличит «написано сложно при простом уровне» от
 # «написано сложно, когда простого ещё не просили».
+#
+# Секретов в журналах нет: значения хранилищ и ключи в адресах прячет mask_row, владельцу
+# уходит полный текст. Новый файл журнала — 0600, живому права не меняются.
 record_outgoing() {  # $1 = текст, $2 = способ доставки (widget|text|file), $3 = вид
     mkdir -p "$LOG_DIR" 2>/dev/null || true
+    [ -e "$OUT_LOG" ] || ( umask 077; : >> "$OUT_LOG" ) 2>/dev/null || true
     LANG_LEVEL_NOW=$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")
     jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" --arg level "$LANG_LEVEL_NOW" \
            --arg from_session "$FROM_SHIFT" \
            --arg method "${2:-text}" --arg kind "${3:-}" \
            '{ts: $ts, level: $level, kind: $kind, from_session: ($from_session == "1"), method: $method, text: $text}' \
-        >> "$OUT_LOG" 2>/dev/null || true
+        | mask_row >> "$OUT_LOG" 2>/dev/null || true
+}
+
+# JSON-строка журнала со stdin → она же без секретов. Что секрет, решает гейт секретов в
+# логах: он знает хранилища. Не ответил (хранилище закрыто, гейта нет) — прячется каждое
+# слово от 8 знаков, где латиницы и цифр шесть (в причине отказа — от 20 знаков: она из слов кода).
+mask_row() {
+    local row masked
+    row=$(cat)
+    masked=$(LOG_DIR="$LOG_DIR" timeout 20 python3 \
+        "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/check-secret-in-logs.py" --маска <<< "$row" 2>/dev/null) || masked=""
+    [ -n "$masked" ] || masked=$(jq -c '
+        def hide: if test("([A-Za-z0-9][^A-Za-z0-9]*){6}") then "<СКРЫТО>" else . end;
+        with_entries(if (.value | type) != "string" then .
+            elif .key == "text" or .key == "api" then .value |= gsub("(?<w>\\S{8,})"; .w | hide)
+            elif .key == "why" then .value |= gsub("(?<w>\\S{20,})"; .w | hide)
+            else . end)' <<< "$row")
+    printf '%s\n' "$masked"
 }
 
 # Журнал ПОД КАПОТОМ: служебное и отчёты не идут владельцу, а ложатся строкой
@@ -100,6 +121,7 @@ record_outgoing() {  # $1 = текст, $2 = способ доставки (widg
 # уйдёт ли весть в чат.
 # $1 = текст, $2 = способ (hood|file), $3 = путь файла (только для file).
 write_under_hood() {
+    set -- "$(jq -cn --arg text "$1" '{text: $text}' | mask_row | jq -r .text)" "${@:2}"
     HOOD_LEVEL="$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")" \
     HOOD_SESSION="$FROM_SHIFT" \
     HOOD_TASK_KEY="${TASK_KEY:-}" HOOD_TASK_RC="${TASK_RC:-}" \
@@ -129,7 +151,7 @@ refuse() {  # причина, хвост-ответа-api
     jq -cn --arg ts "$(date -Is)" --arg why "$1" --arg api "${2:-}" \
         --argjson sent "${SENT_PARTS:-0}" --argjson total "${TOTAL_PARTS:-1}" \
         '{ts:$ts, script:"tg_send", why:$why, api:$api, sent_parts:$sent, total_parts:$total}' \
-        >> "$FAIL_LOG" 2>/dev/null \
+        | mask_row >> "$FAIL_LOG" 2>/dev/null \
         || echo "tg_send: даже $FAIL_LOG недоступен" >&2
     echo "tg_send: ОТКАЗ — $1 (частей уже ушло: ${SENT_PARTS:-0} из ${TOTAL_PARTS:-1})" >&2
     exit 1
@@ -234,7 +256,7 @@ send_text() {  # кусок текста [, reply_markup]
     if [ -n "${2:-}" ] && button_refused "$resp"; then
         jq -cn --arg ts "$(date -Is)" --arg why "кнопка «Живая карта» не принята — часть ушла без неё" \
             --arg api "$(printf '%.300s' "$resp")" \
-            '{ts:$ts, script:"tg_send", why:$why, api:$api}' >> "$FAIL_LOG" 2>/dev/null || true
+            '{ts:$ts, script:"tg_send", why:$why, api:$api}' | mask_row >> "$FAIL_LOG" 2>/dev/null || true
         resp=$(post_message "$1" "") || refuse "curl не дошёл до API" "$(printf '%.300s' "$resp")"
     fi
     verdict "$resp" "текст ${#1} зн."
@@ -252,7 +274,7 @@ send_text() {  # кусок текста [, reply_markup]
     [ "$rc" = 0 ] && return 0
     jq -cn --arg ts "$(date -Is)" --arg why "виджет не принят — статус ушёл текстом" \
         --arg api "$(printf '%.300s' "$why")" --argjson code "$rc" \
-        '{ts:$ts, script:"tg_send", why:$why, api:$api, widget_code:$code}' >> "$FAIL_LOG" 2>/dev/null || true
+        '{ts:$ts, script:"tg_send", why:$why, api:$api, widget_code:$code}' | mask_row >>"$FAIL_LOG" 2>/dev/null || true
     return 1
 }
 
@@ -279,7 +301,7 @@ send_text() {  # кусок текста [, reply_markup]
     [ "$rc" = 0 ] && return 0
     jq -cn --arg ts "$(date -Is)" --arg why "картинка не принята — статус пробует виджет" \
         --arg api "$(printf '%.300s' "$why")" --argjson code "$rc" \
-        '{ts:$ts, script:"tg_send", why:$why, api:$api, picture_code:$code}' >> "$FAIL_LOG" 2>/dev/null || true
+        '{ts:$ts, script:"tg_send", why:$why, api:$api, picture_code:$code}' | mask_row >>"$FAIL_LOG" 2>/dev/null || true
     return 1
 }
 
@@ -601,7 +623,7 @@ RULES_REFUSAL_CODE=4
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     jq -cn --arg ts "$(date -Is)" \
         --arg why "${1:-отказ правил переписки (текст не годится, канал исправен)}" \
-        '{ts:$ts, script:"tg_send", why:$why}' >> "$FAIL_LOG" 2>/dev/null || true
+        '{ts:$ts, script:"tg_send", why:$why}' | mask_row >> "$FAIL_LOG" 2>/dev/null || true
     exit "$RULES_REFUSAL_CODE"
 }
 # Вид и маршрут решает ОДИН вызов таблицы (не названный вид — умолчание звонящего).
@@ -715,7 +737,7 @@ RESEND_QUEUE="$LOG_DIR/панель-недоставленное.jsonl"
     jq -cn --arg ts "$(date -Is)" --arg text "$(mask_panel_code "$1")" --arg reset_at "${RESET_AT:-}" \
            --argjson resend "$([ "$NO_RESEND" = 1 ] && echo false || echo true)" \
         '{ts:$ts, script:"tg_send", why:"держится лимит подписки — владельцу молчим до обновления", sbros:$reset_at, "досыл":$resend, text:$text}' \
-        >> "$LOG_DIR/придержано-лимитом.jsonl" 2>/dev/null || true
+        | mask_row >> "$LOG_DIR/придержано-лимитом.jsonl" 2>/dev/null || true
     if [ "$NO_RESEND" = 1 ] || [ "$IS_RESEND" = 1 ]; then
         echo "tg_send: ПРИДЕРЖАНО — держится лимит подписки${RESET_AT:+ (обновится в $RESET_AT)}; досыла не будет (так позвали)." >&2
         exit 3
@@ -911,7 +933,7 @@ if attachment_flag "${1:-}"; then
     if [ -n "$MARKUP" ] && button_refused "$RESP"; then
         jq -cn --arg ts "$(date -Is)" --arg why "кнопка «Живая карта» не принята — вложение ушло без неё" \
             --arg api "$(printf '%.300s' "$RESP")" \
-            '{ts:$ts, script:"tg_send", why:$why, api:$api}' >> "$FAIL_LOG" 2>/dev/null || true
+            '{ts:$ts, script:"tg_send", why:$why, api:$api}' | mask_row >> "$FAIL_LOG" 2>/dev/null || true
         RESP=$(post_attachment "$ATTACH_METHOD" "$ATTACH" "$FILE" "$CAPTION" "") \
             || refuse "curl не дошёл до API (файл)" "$(printf '%.300s' "$RESP")"
     fi

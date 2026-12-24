@@ -26,9 +26,10 @@ trap 'rm -rf "$STAND"' EXIT
 HARNESS_TREE="$STAND/harnes"
 PRODUCT_TREE="$STAND/produkt"
 PACKAGE_TREE="$STAND/paket"
-mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhurnal" "$STAND/bin"
+mkdir -p "$HARNESS_TREE/scripts/lib" "$PRODUCT_TREE" "$PACKAGE_TREE" "$STAND/zhurnal" "$STAND/bin" "$STAND/sekrety"
 
-for f in tg_send.sh limit_mark.py check-channel-messages.py language-level.py; do
+# Без check-secret-in-logs.py дверь прячет в журнале и хеши: чужая маска стенду не предмет.
+for f in tg_send.sh check-secret-in-logs.py limit_mark.py check-channel-messages.py language-level.py; do
     cp "$HERE/$f" "$HARNESS_TREE/scripts/"
 done
 cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
@@ -66,7 +67,7 @@ done
     printf 'TG_TOKEN_FILE="%s"\n' "$STAND/klyuch"        # не-секрет: путь, а не значение
     printf 'PROJECT_DIR="%s"\n' "$HARNESS_TREE"
     printf 'LOG_DIR="%s"\n' "$STAND/zhurnal"
-    printf 'SECRETS_DIR="%s"\n' "$STAND"
+    printf 'SECRETS_DIR="%s"\n' "$STAND/sekrety"
     printf 'TMUX_SESSION="proba-kommitov"\n'
     printf 'AGENT_START_CMD="true"\n'
 } > "$STAND/install.conf"

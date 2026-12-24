@@ -529,6 +529,7 @@ done
 проверка "секрет в логах" python3 scripts/check-secret-in-logs.py
 проверка "секрет в логах: ключи" python3 scripts/test_secret_in_logs_keys.py
 проверка "секрет в логах: значение и транскрипты" python3 scripts/test_secret_in_logs_c11.py
+проверка "маска журналов канала" python3 scripts/test_tg_journal_mask.py
 # Журналы харнеса: писатели и демоны (G1), реестр ↔ код (G2), диск → реестр (G2),
 # потеря без разбора и тишина при работе сессии (G3).
 проверка "журналы: писатели"   python3 scripts/check-event-writers.py
