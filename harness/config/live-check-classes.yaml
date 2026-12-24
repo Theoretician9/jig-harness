@@ -919,6 +919,10 @@
     класс: C2
   "scripts/lib/yaml_fast.py":
     класс: C2
+  "scripts/lib/parallel_tasks.py":
+    класс: C2
+  "scripts/test_work_queue_disjoint.py":
+    класс: D
   "scripts/lib/token_estimate.py":
     класс: C2
   "scripts/events.py":

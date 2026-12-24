@@ -19393,6 +19393,53 @@
     - 'отказ: ровно один сигнал с ключом update:self-seal-refused'
     - 'успех: ровно один вызов писателя — --resolve update:self-seal-refused, без --key'
     - 'сбой карточек и упавший сборщик производных: в упавших оба'
+  # parallel_tasks.py: задачи без общих файлов для параллельных помощников (work-queue.py --запустить).
+  scripts/test_work_queue_disjoint.py:
+    механизм: scripts/lib/parallel_tasks.py
+    доказательство: python3 scripts/test_work_queue_disjoint.py
+    подмена: PARALLEL_TASKS_LIB
+    мутация:
+    - 's@^        held.update(dict.fromkeys(named.paths, card\["id"\]))$@        pass@'
+    - 's@if started\[call\] > finished.get(call, 0)}@if call not in finished}@'
+    - 's@^        for path in (listed or "").splitlines():$@        for path in ():@'
+    - 's@^            silent.append((task_id, holder))$@            pass@'
+    - 's@^            if commit.subject in merged:$@            if False:@'
+    - 's@^    return \[r for r in refusals if r.steps == 1 and r.kind in ONE_STEP\]$@    return [r for r in refusals if r.kind in ONE_STEP]@'
+    - 's@AUTHOR_NOTE.sub("", " ".join(\(.*\)))$@" ".join(\1)@'
+    - 's@^UNMERGED_DAYS = 3$@UNMERGED_DAYS = 30@'
+    - 's@^UNMERGED_DAYS = 3$@UNMERGED_DAYS = 1@'
+    - 's@^            held.setdefault(path, f"неслитая ветка {branch}")$@            pass@'
+    - 's@(("ветка по ней в очереди слияния", speed.queued_cards(cards)),@(("ветка по ней в очереди слияния", ()),@'
+    - 's@^    changed = git(tree, "diff", "--name-only", "--merge-base", "master")$@    changed = git(tree, "diff", "--name-only")@'
+    - 's@^        by_id = matches(.*$@        by_id = False@'
+    - 's@ and any(sign in text for sign in signs)$@@'
+    - 's@^    for card in sorted(ordered, key=lambda card: card\["id"\] in files.unmerged):$@    for card in ordered:@'
+    - 's@^        return TRIAGE, "письмо копии никто не разобрал"$@        return None@'
+    - 's@^        return (CLOSING, "; ".join(said)) if .*$@        return None@'
+    - 's@^    if all(closing_only(part, files.cards) for part in left):$@    if False:@'
+    - 's@^            paths.setdefault(data.get("агент"), set()).add(.*$@            pass@'
+    - 's@ != "alive":$@ == "phantom":@'
+    мутация_случай:
+    - 't.shared-2 не предложена: пересекается, t.shared-1, scripts/shared.py'
+    - 't.on-resumed не предложена: пересекается, помощник «возобновлённый»'
+    - 't.on-queued не предложена: пересекается, ветка очереди queued-branch'
+    - 't.on-silent не предложена: пересекается, помощник «молчащий»'
+    - 'ветка, слитая другим sha, не держит'
+    - 'у кого не хватает двух шагов или кого уже ведут — не названы'
+    - 't.author не предложена: файлы не известны, одну'
+    - 'старая ветка названа с возрастом'
+    - 't.unmerged-2d не предложена: уже ведётся, неслитая ветка ripe-branch'
+    - 't.on-fresh не предложена: пересекается, неслитая ветка fresh-branch, scripts/fresh.py'
+    - 't.queued-card не предложена: уже ведётся, в очереди слияния'
+    - 't.on-committed не предложена: пересекается, помощник «закоммитивший», scripts/committed.py'
+    - 't.frozen не предложена: отложена владельцем, пауза по имени'
+    - 'долг без признака мутаций предложен'
+    - 'задача со старой веткой — ниже прочих'
+    - 't.raw не предложена: сперва разбор'
+    - 't.close-rest не предложена: осталось закрыть'
+    - 't.close-idle не предложена: осталось закрыть'
+    - 't.on-claimed не предложена: пересекается, помощник «закоммитивший», scripts/claimed.py'
+    - 'файл зависшего помощника свободен'
   scripts/test_work_queue_batches.py:
     механизм: scripts/work-queue.py
     доказательство: python3 scripts/test_work_queue_batches.py

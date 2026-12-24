@@ -138,6 +138,44 @@ def test_hot_readers() -> None:
         "scripts/hooks/session_state.sh"))
 
 
+def test_map_in_parts(yaml_fast) -> None:
+    """load_map: карточки разбирают процессы, а данные те же, что у обычного разбора."""
+    cards = "".join(f"""      - id: t.{n}
+        title: "Карточка {n}: # не комментарий"
+        summary: |
+          строка
+
+            - id: внутри текста
+        checklist:
+          - {{ label: "шаг", done: true, done_at: 2026-12-{n % 28 + 1:02d} }}
+
+      # пометка между карточками
+""" for n in range(yaml_fast.SMALL_MAP + 7))
+    text = f"version: 1\nqueue: [t.1]\nlines:\n  - id: a\n    tasks:\n{cards}  - id: b\n    tasks:\n  - id: c\n    tasks: []\n"
+    # Подменяется yaml внутри модуля, а не load: load уходит процессам по имени.
+    calls, plain = [], lambda source: yaml.load(source, Loader=yaml_fast.LOADER)
+    yaml_fast.yaml = SimpleNamespace(YAMLError=yaml.YAMLError, load=lambda source, Loader: (
+        calls.append(source) or yaml.load(source, Loader=Loader)))
+    try:
+        check("карта по частям — те же данные", plain(text), yaml_fast.load_map(text))
+        check("целиком карта при этом не разбиралась", True, max(map(len, calls)) < len(text) // 2)
+        aliased = text.replace("title: \"Карточка 0:", "глубина: &d {к: 1}\n        title: \"Карточка 0:").replace(
+            "title: \"Карточка 1:", "глубина: *d\n        title: \"Карточка 1:")
+        check("якорь между карточками — обычный разбор, данные те же", plain(aliased), yaml_fast.load_map(aliased))
+        with tempfile.TemporaryDirectory() as folder:
+            memory = Path(folder) / "cards" / "map.json"
+            check("с пустой памятью — те же данные", plain(text), yaml_fast.load_map(text, memory))
+            edited = text.replace("Карточка 5:", "Правка 5:")
+            calls.clear()
+            check("правка одной карточки поверх памяти — те же данные", plain(edited), yaml_fast.load_map(edited, memory))
+            check("разобрана одна карточка, а не карта", True, sum("title" in source for source in calls) == 1
+                  and sum(source.count("title") for source in calls) == 1)
+            memory.write_text('{"битая', encoding="utf-8")
+            check("битая память — те же данные", plain(text), yaml_fast.load_map(text, memory))
+    finally:
+        yaml_fast.yaml = yaml
+
+
 def main() -> int:
     test_hot_readers()
     test_renew_reads_map_once()
@@ -146,6 +184,7 @@ def main() -> int:
         test_edges(yaml_fast)
         test_loader_choice(yaml_fast)
         test_equal(yaml_fast)
+        test_map_in_parts(yaml_fast)
     else:
         check("scripts/lib/yaml_fast.py есть", True, False)
     print(f"ЧТЕНИЕ YAML: случаев {cases}, неудач {failures}")

@@ -24,6 +24,9 @@ watchdog при этом выключен: замолкни агент поср�
 Код возврата 0 всегда, когда карта прочиталась: это прибор, а не гейт.
 `--пачки` — группы готовых задач: общие правимые файлы, иначе однотипные (ключ,
 потолок из pipeline.yaml → пачка).
+`--запустить [N] [--все]` — до N задач, которые можно отдать помощникам сейчас: они не
+пересекаются файлами между собой, с живыми помощниками и с ветками очереди слияния; рядом —
+почему остальные не готовы. Отбор — lib/parallel_tasks.py; `приоритет` и `пауза` — work-plan.yaml.
 """
 from pathlib import Path
 import datetime
@@ -31,6 +34,7 @@ import json
 import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 
@@ -40,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import patterns as формы                          # noqa: E402
 import config as конф                                    # noqa: E402
 import cards as карточки_общие                           # noqa: E402
+import parallel_tasks                                    # noqa: E402
 import yaml_fast                                         # noqa: E402
 
 
@@ -256,13 +261,17 @@ def активное_направление() -> str:
 ПЛАН_РАБОТ = Path(__file__).resolve().parent.parent / "work-plan.yaml"
 
 
-def план_работ(путь: str | Path | None = None) -> list:
-    """Фазы плана из work-plan.yaml. Нет файла — плана нет: у копии свой или никакого."""
+def work_plan(путь: str | Path | None = None) -> dict:
+    """work-plan.yaml целиком. Нет файла — плана нет: у копии свой или никакого."""
     try:
-        данные = yaml_fast.load(Path(путь or ПЛАН_РАБОТ).read_text(encoding="utf-8")) or {}
+        return yaml_fast.load(Path(путь or ПЛАН_РАБОТ).read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
-        return []
-    return данные.get("план_работ") or []
+        return {}
+
+
+def план_работ(путь: str | Path | None = None) -> list:
+    """Фазы плана из work-plan.yaml."""
+    return work_plan(путь).get("план_работ") or []
 
 
 def настройки(путь: str | Path | None = None, план: str | Path | None = None) -> dict:
@@ -405,18 +414,23 @@ def _git_после(корень: str, после: float, *доводы: str) ->
     return вышло.stdout.split("\x02") if вышло.returncode == 0 else []
 
 
-def повтор_приёмки(задача: dict, журналы: Path, корень: str) -> str | None:
+def повтор_приёмки(задача: dict, журналы: Path, корень: str, history=None) -> str | None:
     """Провал приёмки, после которого карточку или её пробу правили коммитом.
 
     Починка уже сделана — нужна новая приёмка, а не помощник. Время провала —
-    у файла вывода, который приёмка пишет при провале.
+    у файла вывода, который приёмка пишет при провале. history (parallel_tasks.TaskFiles) —
+    уже прочитанные коммиты: с ними git не зовётся.
     """
     ид = задача.get("id")
     try:
         провал = (журналы / "priyomka" / f"{ид}.вывод").stat().st_mtime
     except OSError:
         return None
-    for тело in _git_после(корень, провал, "--format=%h%x01%B%x02"):
+    if history is not None:
+        команда = str((задача.get("проверка") or {}).get("команда") or "")
+        found = history.changed_after(ид, ПУТЬ_В_КОМАНДЕ.findall(команда), провал)
+        return found and f"повтор приёмки: после провала коммит {found} — помощник не нужен"
+    for тело in _git_после(корень, провал, "--fixed-strings", f"--grep={ид}", "--format=%h%x01%B%x02"):
         sha, _, текст = тело.strip().partition("\x01")
         if any(с.startswith("Dev-Map:") and ид in с for с in текст.splitlines()):
             return f"повтор приёмки: после провала коммит {sha} по карточке — помощник не нужен"
@@ -500,18 +514,18 @@ def ждут_мутаций(журналы: Path) -> dict[str, str]:
             for заявка in очередь.get("заявки") or [] for ид in заявка.get("ids") or []}
 
 
-def внешние_ожидания(data: dict) -> dict[str, str]:
+def внешние_ожидания(data: dict, history=None) -> dict[str, str]:
     """{id: причина} карточек, которые ждут внешнего: повтор приёмки, кнопку
     владельца, идущий выпуск, очередь мутаций."""
     журналы = Path(конф.log_dir())
     корень = str(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
     итог = {**ждут_мутаций(журналы), **ждут_кнопки(журналы)}
-    for line in data.get("lines") or []:
-        for задача in line.get("tasks") or []:
-            if задача.get("status") == "test" and задача.get("провал_проверки"):
-                причина = повтор_приёмки(задача, журналы, корень)
-                if причина:
-                    итог[задача.get("id")] = причина
+    провалы = [задача for line in data.get("lines") or [] for задача in line.get("tasks") or []
+               if задача.get("status") == "test" and задача.get("провал_проверки")]
+    # На карточку до двух `git log`: подряд они стоили 8–16 с на нагруженной машине.
+    with ThreadPoolExecutor(8) as пул:
+        причины = пул.map(lambda задача: повтор_приёмки(задача, журналы, корень, history), провалы)
+        итог.update({з.get("id"): п for з, п in zip(провалы, причины) if п})
     return итог
 
 
@@ -714,8 +728,6 @@ def порядок(data: dict, направление: str | None = None, нас
         elif метка:
             м["вес"] += шаг
     места.sort(key=lambda м: (м["ярус"], м["ступень"], -м["вес"]))
-    for м in места:
-        del м["ступень"]
     return места if напр or без_потолка else места[:наст["потолок_строк"]]
 
 
@@ -1209,6 +1221,50 @@ def напечатать_проверки(data: dict) -> None:
     print(f"проверок: {len(места)}")
     for м in места:
         print(f"{м['id']} {тревога_проверки(карточки[м['id']], наст)}")
+
+
+def waiting_reasons(card: dict, unmet: dict, external: dict, cfg: dict) -> list[tuple[str, str]]:
+    """[(вид, почему)] для открытой карточки, которую прибор не называет работой."""
+    task_id, waits = card.get("id"), parallel_tasks.WAITS
+    found = [(waits, f"{before} ({status})") for before, status in unmet.get(task_id, [])]
+    if task_id in external:
+        found.append((waits, external[task_id]))
+    if card_blocker(card):
+        found.append((waits, card_blocker(card)))
+    if тревога_проверки(card, cfg):
+        found.append((parallel_tasks.TAKEN, "тревога проверки: её берёт поток проверок"))
+    return found or [(waits, "прибор очереди не считает её работой")]
+
+
+def print_launchable(map_path: str, limit: int | None, full: bool) -> None:
+    """`--запустить`: места порядка и причины ожидания отдаёт прибор, отбирает parallel_tasks."""
+    cfg, line = настройки(), активное_направление()
+    rules = {**parallel_tasks.DEFAULTS, **(cfg.get("запуск") or {})}
+    root = Path(__file__).resolve().parent.parent
+    project = Path(конф.конфиг().get("PROJECT_DIR") or root)
+    letters = Path(конф.из_файла(конф.путь_harness_conf()).get("EVOLUTION_DIR") or project).expanduser()
+    memory = Path(конф.log_dir())
+    # Предел ответа — 10 с, а git под нагрузкой медлен: история читается, пока разбирается карта.
+    files = parallel_tasks.TaskFiles(project, rules["общие_файлы"], letters, memory / parallel_tasks.MEMORY)
+    data = yaml_fast.load_map(Path(map_path).read_text(encoding="utf-8"), memory / parallel_tasks.CARDS_MEMORY) or {}
+    cards = [(part.get("id"), card) for part in data.get("lines") or [] for card in part.get("tasks") or []]
+    opened = [card for line_id, card in cards if (not line or line_id == line)
+              and (card.get("status") in parallel_tasks.OPEN or card.get("провал_проверки"))]
+    with ThreadPoolExecutor(1) as pool:
+        busy = pool.submit(parallel_tasks.occupied, root, project, cards, rules["общие_файлы"])
+        files.read({card["id"]: card for _, card in cards})
+        external = внешние_ожидания(data, files)
+        busy = busy.result()
+    places = работа_из_порядка(порядок(
+        data, направление=line, настройки=cfg, внимание=внимание_владельца(суток=cfg["внимание_суток"]),
+        тревоги=тревоги_сторожей(data), без_потолка=True, внешние=external))
+    ready, unmet, phases, waits = {p["id"] for p in places}, невыполненные(data), фазы_плана(cfg), {}
+    for card in opened:
+        if card["id"] not in ready:
+            waits[card["id"]] = waiting_reasons(card, unmet, external, cfg)
+            places.append({"id": card["id"], "ярус": ЯРУС_ОТКРЫТОЙ, "почему": "",
+                           "ступень": фаза_карточки(card, cfg, phases)[0]})
+    print("\n".join(parallel_tasks.launchable(places, waits, busy, files, rules, work_plan(), limit, full)))
 
 
 def напечатать(data: dict, с_порядком: bool = False) -> None:
@@ -1792,6 +1848,10 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("нужен путь к dev-map.yaml", file=sys.stderr)
         sys.exit(2)
+    if "--запустить" in sys.argv[1:]:
+        rest = sys.argv[sys.argv.index("--запустить") + 1:]
+        print_launchable(sys.argv[1], int(rest[0]) if rest and rest[0].isdigit() else None, "--все" in sys.argv)
+        sys.exit(0)
     with open(sys.argv[1], encoding="utf-8") as f:
         data = yaml_fast.load(f) or {}
     if "--владельцу" in sys.argv[1:]:

@@ -1235,6 +1235,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "признаки просьбы" python3 scripts/test_consent_ask_signs.py
     проверка "полосы очереди"   python3 scripts/test_work_queue_lanes.py
     проверка "пачки очереди"    python3 scripts/test_work_queue_batches.py
+    проверка "запас без общих файлов" python3 scripts/test_work_queue_disjoint.py
     проверка "страница процессов" python3 harness/panel/test_processes_page.py
     проверка "состояние процессов" python3 scripts/test_process_state.py
     проверка "сводка сторожа меток" python3 scripts/test_heartbeat_held_line.py
