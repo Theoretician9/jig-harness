@@ -159,6 +159,16 @@ def _под_путями_любой(имена, список):
     return any(_под_путями(имя, список) for имя in имена)
 
 
+def база_ветки(главная="master", корень=None):
+    """sha merge-base с главной; пусто — главной нет, None — git не запустился."""
+    try:
+        ответ = subprocess.run(["git", "-C", str(корень or КОРЕНЬ), "merge-base", "HEAD", главная],
+                               capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ответ.stdout.strip() if ответ.returncode == 0 else ""
+
+
 def признаки_ветки(главная="master", корень=None):
     """Признаки ветки от merge-base с главной вместе с индексом — мерка ворот очереди.
 
@@ -166,12 +176,9 @@ def признаки_ветки(главная="master", корень=None):
     своего диффа проходил локально и краснел в очереди через часы (13.12:
     4 ветки из 14). Главной нет (новый репозиторий) — мерка коммита.
     """
-    try:
-        ответ = subprocess.run(["git", "-C", str(корень or КОРЕНЬ), "merge-base", "HEAD", главная],
-                               capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
+    база = база_ветки(главная, корень)
+    if база is None:
         return None
-    база = ответ.stdout.strip() if ответ.returncode == 0 else None
     staged = _индекс(корень, база)
     return None if staged is None else признаки_коммита(staged)
 
@@ -206,15 +213,8 @@ def _индекс(корень=None, база=None):
         return None
     numstat = считано.stdout
     новые = set(добавленные.stdout.split("\n"))
-    записи = []
-    for строка in numstat.splitlines():
-        части = строка.split("\t")
-        if len(части) != 3:
-            continue
-        добавлено = int(части[0]) if части[0].isdigit() else 0
-        записи.append({"путь": части[2], "добавлено": добавлено,
-                       "новый": части[2] in новые})
-    return записи
+    return [{"путь": путь, "добавлено": добавлено, "новый": путь in новые}
+            for путь, добавлено in записи_счёта(numstat)]
 
 
 СОСТОЯНИЕ = Path(конф.log_dir()) / "пайплайн-состояние.json"
@@ -280,6 +280,12 @@ def _git_log(корень, *доводы, вход=None):
     if ответ.returncode != 0:
         return None
     return [кусок.split("\x1f") for кусок in ответ.stdout.split("\x1e")[1:]]
+
+
+def записи_счёта(numstat):
+    """[(путь, добавлено)] из вывода git --numstat; двоичный файл — 0 строк."""
+    части = (строка.split("\t") for строка in numstat.splitlines())
+    return [(ч[2], int(ч[0]) if ч[0].isdigit() else 0) for ч in части if len(ч) == 3]
 
 
 def счёт_строк(корень, коммиты):
@@ -392,13 +398,8 @@ def признаки_задачи(id_задачи, корень=None, комми
         # Коммит пачки несёт несколько трейлеров: его объём — общий, и каждой
         # карточке достаётся доля, иначе мелкая карточка пачки выходит крупной.
         доля = 1 / max(1, len(re.findall(r"^Dev-Map: \S+\s*$", тело, re.MULTILINE)))
-        for строка in numstat.splitlines():
-            части = строка.split("\t")
-            if len(части) != 3:
-                continue
-            записи.append({"путь": части[2],
-                           "добавлено": int(части[0]) if части[0].isdigit() else 0,
-                           "новый": False, "доля": доля})
+        записи += [{"путь": путь, "добавлено": добавлено, "новый": False, "доля": доля}
+                   for путь, добавлено in записи_счёта(numstat)]
     признаки = признаки_коммита(staged=записи)
     признаки["коммитов"] = len(коммиты)
     return признаки

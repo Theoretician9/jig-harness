@@ -252,7 +252,7 @@ def решение_без_названной_задачи(named=None, data=None)
     оставалась зелёной — то есть проба не видела ровно ту дыру, ради закрытия
     которой всё и делалось.
     """
-    if дверь_открыта("", "крупная работа без названной задачи"):
+    if дверь_открыта("", "крупная работа без названной задачи", named):
         return 0
     строки = (отказ_названным_не_в_работе(named, data) if названные_не_в_работе(named, data)
               else отказ_без_названной_задачи())
@@ -1967,14 +1967,24 @@ def шаги_приёмки_задачи(карточка, корень=None):
     return шаги_закрытия(цена, настройки, признаки, карточка, корень)[2]
 
 
-def дверь_открыта(id_задачи: str, повод: str = "") -> bool:
+def дверь_открыта(id_задачи: str, повод: str = "", чьё=None) -> bool:
     """Честная дверь: обход с НАЗВАННОЙ причиной, записанной в журнал.
 
     Дверь общая для всех отказов гейта. Пока она стояла у одной ветки из двух,
     закрытие задачи ниже порога «крупная» обойти было нечем, и оставался лишь
     --no-verify, после которого следа не остаётся вовсе (13.09.2026).
+
+    HARNESS_PIPELINE_DOOR_CARDS — карточки, чей коммит открыл дверь: в пачке она не
+    пускает соседей. чьё — карточки, которым отказывают (по умолчанию id_задачи);
+    отказ, у которого карточки нет, такая дверь не снимает. Переменной нет — дверь общая.
     """
     if not os.environ.get("HARNESS_PIPELINE_FORCE"):
+        return False
+    door_cards = (os.environ.get("HARNESS_PIPELINE_DOOR_CARDS") or "").split()
+    refused = set([id_задачи] if чьё is None else чьё) or {""}
+    if door_cards and not refused <= set(door_cards):
+        чужие = ", ".join(sorted(refused - set(door_cards) - {""})) or "работы без карточки"
+        print(f"[пайплайн] дверь открыта карточкам {', '.join(door_cards)}, но не для {чужие}")
         return False
     причина = (os.environ.get("HARNESS_PIPELINE_WHY") or "").strip()
     if not причина:
@@ -2459,6 +2469,97 @@ def commit_msg_gate(message_path):
     return judge_hackathon(", ".join(named), price)
 
 
+def rename_sides(path):
+    """(прежнее имя, имя после) пути numstat: «a/{b => c}/d», «b => c»; без переименования — оба одно."""
+    if " => " not in path:
+        return path, path
+    head, brace, rest = path.partition("{")
+    if not brace:
+        return tuple(path.split(" => ", 1))
+    middle, _, tail = rest.partition("}")
+    return tuple((head + side + tail).replace("//", "/") for side in middle.split(" => ", 1))
+
+
+def follow_renames(commits):
+    """[(ids, {путь: добавлено})] под последними именами файлов: строки, дописанные до
+    переименования, числятся за новым именем — под ним их показывает индекс."""
+    followed = []
+    for ids, entries in commits:
+        for before, after in (rename_sides(path) for path, _lines in entries):
+            for _ids, added in followed:
+                if before != after and before in added:
+                    added[after] = added.get(after, 0) + added.pop(before)
+        followed.append((ids, {rename_sides(path)[1]: lines for path, lines in entries}))
+    return followed
+
+
+def commits_of_range(price, git_range):
+    """[(id карточек трейлеров, [(путь, добавлено)])] коммитов диапазона, старые первыми;
+    None — git диапазон не прочитал. id, которого нет в карте индекса, — не карточка:
+    иначе выдуманные трейлеры дробили бы крупную работу на мелкие доли."""
+    history = price.история_задач(None, git_range)
+    if history is None:
+        return None
+    known = _статусы(_карта_из(":") or {})
+    return [([task_id for task_id in cards.dev_map_ids(body) if task_id in known], price.записи_счёта(numstat))
+            for _sha, _date, body, numstat in reversed(history)]
+
+
+def card_shares(price, staged, commits, named):
+    """{id: признаки} — объём каждой названной карточки в общем индексе пачки.
+
+    Карточке принадлежат коммиты с её трейлером: коммит с двумя трейлерами — каждой
+    целиком (делить объём — занижать цену обеих). Ничьё — коммиты без карточки и строки
+    индекса, которых нет ни в одном коммите, — вменено каждой карточке: иначе работа
+    уходила бы из суда вместе с трейлером. Мерка — итог в индексе: переписанный заново
+    файл строк не прибавляет, и карточка, одна в диапазоне, стоит ровно свой индекс."""
+    shares = {task_id: [] for task_id in named}
+    commits = follow_renames(commits)
+    for entry in staged:
+        path = rename_sides(entry["путь"])[1]
+        touching = [(ids, added[path]) for ids, added in commits if path in added]
+        unseen = entry["добавлено"] - sum(lines for _ids, lines in touching)
+        if unseen > 0 or not touching:
+            touching.append(([], unseen))
+        # Создатель — первый, кто вписал строки: пустой файл чужой рукой цены не снимает.
+        creators = next((ids for ids, lines in touching if lines), touching[0][0])
+        for task_id, entries in shares.items():
+            own = [lines for ids, lines in touching if not ids or task_id in ids]
+            if own:
+                entries.append({"путь": entry["путь"], "добавлено": min(sum(own), entry["добавлено"]),
+                                "новый": entry["новый"] and (not creators or task_id in creators)})
+    return {task_id: price.признаки_коммита(entries) for task_id, entries in shares.items()}
+
+
+def shares_of_batch(price, named):
+    """Доли карточек пачки, когда ворота судят диапазон (HARNESS_GATE_RANGE ставит очередь
+    слияния). None — диапазона нет или он не прочитан: судится весь индекс целиком."""
+    git_range = os.environ.get("HARNESS_GATE_RANGE")
+    if not git_range or not named:
+        return None
+    commits, staged = commits_of_range(price, git_range), price._индекс()
+    if commits is None or staged is None:
+        print(f"[пайплайн] диапазон {git_range} не прочитан — каждой карточке вменён весь индекс")
+        return None
+    orphans = sum(not ids for ids, _added in commits)
+    if orphans:
+        print(f"[пайплайн] коммитов без трейлера Dev-Map на карточку карты: {orphans} — "
+              f"вменены каждой карточке: {', '.join(named)}")
+    return card_shares(price, staged, commits, named)
+
+
+def shares_of_branch(price, ids):
+    """То же на commit-msg: коммиты ветки от merge-base с master и сам коммит из индекса."""
+    base = price.база_ветки()
+    if not base or not ids:
+        return None
+    commits, staged, own = commits_of_range(price, f"{base}..HEAD"), price._индекс(None, base), price._индекс()
+    if commits is None or staged is None or own is None:
+        return None
+    commits.append((ids, [(entry["путь"], entry["добавлено"]) for entry in own]))
+    return card_shares(price, staged, commits, ids)
+
+
 def judge_by_trailer(ids):
     """Суд крупной работы на commit-msg — меркой ворот очереди: вся ветка от merge-base
     с master вместе с индексом, задача — по трейлеру (он есть лишь здесь).
@@ -2480,7 +2581,7 @@ def judge_by_trailer(ids):
         return 0
     if len(_wip_cards(карта)) < 2 and крупная(price.признаки_коммита() or {}):
         return 0
-    return run_checks(price, False, ids, признаки)
+    return run_checks(price, False, ids, признаки, shares_of_branch(price, ids))
 
 
 def подсказать_перевод_в_wip(путь):
@@ -2584,12 +2685,14 @@ def main():
     # Очередь слияний стадии commit-msg не гонит: трейлеры коммитов ветки она
     # передаёт сюда переменной (пустая — трейлеров у ветки нет).
     named = os.environ.get("HARNESS_PIPELINE_DEV_MAP")
-    return run_checks(price, False, None if named is None else named.split())
+    named = None if named is None else named.split()
+    return run_checks(price, False, named, shares=shares_of_batch(price, named))
 
 
-def run_checks(price, is_hackathon, named=None, признаки=None):
+def run_checks(price, is_hackathon, named=None, признаки=None, shares=None):
     """Общий суд коммита. named — id трейлеров Dev-Map; None — трейлер ещё неизвестен (pre-commit).
-    признаки — мерка работы; по умолчанию индекс против HEAD."""
+    признаки — мерка работы; по умолчанию индекс против HEAD. shares — доли карточек
+    (card_shares): в общей пачке каждая судится по своей цене, а не по цене всей пачки."""
     настройки = price.конфиг()
     признаки = признаки or price.признаки_коммита()
     if признаки is None:
@@ -2650,13 +2753,31 @@ def run_checks(price, is_hackathon, named=None, признаки=None):
             return 1
         print(печать + " — разрыв в один уровень, это бывает; глубину уточни в карточке")
 
+    # Что судить: [(названные, признаки, цена)] — вся работа разом или каждая карточка отдельно.
+    subjects = [(named, признаки, значение)]
+    if shares and level_name == "крупная":
+        priced = [([task_id], share, price.цена(share, настройки["веса"]))
+                  for task_id, share in shares.items()]
+        for (task_id,), _share, card_price in priced:
+            print(f"[пайплайн] {task_id}: в пачке {price.уровень(card_price, настройки['пороги'])} "
+                  f"(цена {card_price})")
+        значение = max(card_price for *_, card_price in priced)
+        level_name = price.уровень(значение, настройки["пороги"])
+        subjects = [subject for subject in priced
+                    if price.уровень(subject[2], настройки["пороги"]) == "крупная"]
+        if not subjects:
+            print("[пайплайн] ПРЕДУПРЕЖДЕНИЕ: вместе работа крупная, а ни одна карточка не крупная — "
+                  "спеку не спросит никто: "
+                  + ", ".join(f"{task_id} (цена {card_price})" for (task_id,), _share, card_price in priced))
+
     if level_name not in ("крупная", hackathon.LEVEL):
-        беды = [текст for _, текст in проверить_закрытие(price, настройки)]
+        пары = проверить_закрытие(price, настройки)
+        беды = [текст for _, текст in пары]
         if not беды:
             print(f"[пайплайн] задача {level_name} (цена {значение}) — спека не требуется")
             снять_закрытое_намеченное(price, настройки)
             return 0
-        if дверь_открыта(id_сверки, "закрытие задачи"):
+        if дверь_открыта(id_сверки, "закрытие задачи", [чья for чья, _ in пары]):
             return 0
         print("[пайплайн] закрытие задачи без пройденной середины пайплайна:")
         for беда in беды:
@@ -2667,6 +2788,15 @@ def run_checks(price, is_hackathon, named=None, признаки=None):
     # Карточка из индекса, как и уровень: спека, вписанная только в рабочее
     # дерево, в коммит не уйдёт.
     карта_индекса = _карта_из(":")
+    for named, признаки, значение in subjects:
+        код = judge_subject(price, настройки, признаки, значение, level_name, named, карта_индекса)
+        if код:
+            return код
+    return 0
+
+
+def judge_subject(price, настройки, признаки, значение, level_name, named, карта_индекса):
+    """Суд крупной работы по карточкам, которые её назвали (named — как у run_checks)."""
     задачи = tasks_to_judge(named, карта_индекса)
     if not задачи:
         wip = len(_wip_cards(карта_индекса))
@@ -2732,7 +2862,7 @@ def judge_task(price, настройки, признаки, значение, le
     # «Лимит не должен сбрасывать намеченные планы»).
     наметить(пары[0][0] or id_задачи, беды[0])
 
-    if дверь_открыта(id_задачи):
+    if дверь_открыта(id_задачи, чьё=[чья for чья, _ in пары]):
         return 0
 
     print(f"[пайплайн] {id_задачи}: задача крупная (цена {значение}: "
