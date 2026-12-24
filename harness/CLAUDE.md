@@ -199,7 +199,7 @@ Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
 ## What is watching (built from the registry)
 
 <!-- AUTO:mechanisms -->
-972 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 876, daemons — 46, skills — 19, hooks — 31). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
+986 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 890, daemons — 46, skills — 19, hooks — 31). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
 <!-- /AUTO -->
 
 ---

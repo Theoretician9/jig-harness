@@ -296,4 +296,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--help"]:
+        print(__doc__)
+        sys.exit(0)
     sys.exit(main(sys.argv[1:]))

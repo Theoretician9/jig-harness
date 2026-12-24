@@ -170,9 +170,10 @@ case_check "БОЛЬНОЙ СЛУЧАЙ: claude из подкаталога пр
 own_tmux kill-server 2>/dev/null
 
 # Перезагрузка сервера причиной «чужой каталог» не оправдана.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 FUNCS="$STAND/warden-funcs.sh"
 awk '/^[^[:space:]#()=]+\(\) *\{/{on=1; if ($0 ~ /\}[[:space:]]*$/) {print; on=0; next}}
-     on{print} on&&/^\}[[:space:]]*$/{on=0}' "$WARDEN" > "$FUNCS"
+     on{print} on&&/^\}[[:space:]]*$/{on=0}' <(warden_text "$WARDEN") > "$FUNCS"
 sw() { ( export "$@"; bash -c 'source "$0"; reboot_switch' "$FUNCS" 2>/dev/null ); }
 case_check "БОЛЬНОЙ СЛУЧАЙ: чужой каталог — перезагрузка при смене выключена даже при AUTO_REBOOT_IN_ROTATION=1" "0" \
     "$(sw CWD_ROTATION=1 AUTO_REBOOT_IN_ROTATION=1)"

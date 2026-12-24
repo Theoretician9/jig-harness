@@ -22,6 +22,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
+
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 ДЕМОНЫ = КОРЕНЬ / "harness" / "demons"
 ОБЁРТКА = "claude-demon.sh"
@@ -46,7 +49,9 @@ def находки(текст: str) -> list[int]:
 
 def проверить(каталог: Path = ДЕМОНЫ) -> int:
     беды = []
-    файлы = sorted(каталог.glob("*.sh"))
+    демоны = sorted(каталог.glob("*.sh"))
+    # Часть демона в scripts/lib — тот же демон: вызов мимо обёртки в ней так же молчит о лимите.
+    файлы = демоны + (demon_parts.all_parts(КОРЕНЬ) if каталог == ДЕМОНЫ else [])
     for файл in файлы:
         for номер in находки(файл.read_text(encoding="utf-8")):
             беды.append(f"{файл.relative_to(КОРЕНЬ)}:{номер}")
@@ -57,7 +62,7 @@ def проверить(каталог: Path = ДЕМОНЫ) -> int:
         print(f"  Починка: bash {ОБЁРТКА} <имя-демона> -p … — она распознаёт "
               "отказ по лимиту и говорит владельцу один раз на период")
         return 1
-    print(f"[вызов модели демоном] чисто: демонов {len(файлы)}, "
+    print(f"[вызов модели демоном] чисто: демонов {len(демоны)}, "
           "модель зовут только через обёртку")
     return 0
 

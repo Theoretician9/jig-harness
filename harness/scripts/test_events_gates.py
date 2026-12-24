@@ -363,6 +363,31 @@ HEREDOC_OFFERS = ("#!/bin/bash\nset -euo pipefail\n"
                   "}\n"
                   "write_offers \"• x\"\n")
 
+def case_demon_parts(tmp: Path) -> None:
+    """Демон разрезан: журнал назван в точке входа, а пишет в него часть."""
+    print("— G1/G2: части разрезанного демона —")
+    entry, part = "harness/demons/session-warden.sh", "scripts/lib/warden_probe.sh"
+    files = {**BASE_FILES,
+             entry: ("#!/bin/bash\nsource \"$HARNESS_SCRIPTS/lib/warden_probe.sh\"\n"
+                     "ROTATION_LOG=\"$LOG_DIR/rotation.jsonl\"\njlog x\n"),
+             part: "#!/bin/bash\njlog() {\n    printf '%s\\n' \"$1\" >> \"$ROTATION_LOG\"\n}\n"}
+    journals = {**base_registry()["journals"],
+                "rotation": {"file": "rotation.jsonl", "writers": [entry], "time_field": "ts", "time_kind": "tz"}}
+    legacy = base_registry()["legacy_writers"]
+    red_naming("БОЛЬНОЙ G1·запись в части демона мимо реестра долга → красный с файлом и строкой части",
+               Tree(tmp, files=files, registry=with_registry(journals=journals)).gate(), f"{part}:3")
+    moved = with_registry(journals=journals, legacy_writers=[*legacy, debt(part, "rotation")])
+    before = with_registry(journals=journals, legacy_writers=[*legacy, debt(entry, "rotation")])
+    green("G1·долг переехал из точки входа в её часть — не новый писатель",
+          Tree(tmp, files=files, registry=moved, head=before).gate(), r"долг найден 2 из 2")
+    red_naming("G1·долг части, которого у точки входа не было, — рост долга",
+               Tree(tmp, files=files, registry=moved, head=with_registry(journals=journals)).gate(), part, "вырос")
+    green("G2·писателем назван демон, пишет его часть", Tree(tmp, files=files, registry=moved).gate("--registry"))
+    silent = {**files, part: "#!/bin/bash\njlog() { :; }\n"}
+    red_naming("G2·ни точка входа, ни часть не пишут → красный",
+               Tree(tmp, files=silent, registry=moved).gate("--registry"), entry, "rotation")
+
+
 LIVE_HEREDOC_WRITERS = {
     "harness/demons/tokens-collector.sh": 'open(events_path, "a"',
     "harness/demons/memory-revision.sh": 'open(путь, "a"',
@@ -1197,7 +1222,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="events-gates-") as tmp:
         os.chmod(tmp, 0o700)
         tmp_path = Path(tmp)
-        for case in (case_g1_debt_pairs, case_g1_heredoc, case_g1_py_target, case_g2_writer_target,
+        for case in (case_g1_debt_pairs, case_demon_parts, case_g1_heredoc, case_g1_py_target, case_g2_writer_target,
                      case_g3_unreadable, case_g3_local_day,
                      case_g1_writers, case_g1_daemons, case_g2_registry, case_g2_disk, case_g3,
                      case_no_writes, case_g4):

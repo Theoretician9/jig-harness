@@ -11,7 +11,8 @@
 
 Правило: `цели_реестров:` (release-train.yaml) — файл проверки → список {реестр, раздел, поле};
 проверка задета файлом F, если F — значение поля (строка или список) хоть одной записи раздела
-или сам реестр. Путь с подстановкой (`${STARTER_DIR}/…`) — не путь дерева, его не берут.
+или сам реестр. Путь от пакета (`${STARTER_DIR}/harness/scripts/…`) — это его пара в дереве проекта;
+предмет без пары (USTANOVIT.sh живёт только в пакете) ветка тронуть не может, его не берут.
 Ключ без проверки с таким файлом и нечитаемый реестр — код 2: «не прочитали» не равно «пусто».
 
 Стенд — make_stand модуля плюс своя проверка-сверщик и два своих реестра. Выбор зовётся так
@@ -44,10 +45,13 @@ REGISTRY_FILES = {
         "  scripts/test_two.py:\n"
         "    механизм:\n"
         "    - scripts/target_two.py\n"
-        "    - ${STARTER_DIR}/harness/scripts/target_pkg.py\n"),
+        "    - ${STARTER_DIR}/harness/scripts/target_pkg.py\n"
+        "  scripts/test_three.py:\n"
+        "    механизм: ${STARTER_DIR}/USTANOVIT.sh\n"),
     "harness/config/invs.yaml": "инварианты:\n- id: И-1\n  файл: harness/demons/inv_target.sh\n",
     "scripts/target_one.py": "X = 1\n",
     "scripts/target_two.py": "X = 2\n",
+    "scripts/target_pkg.py": "X = 4\n",
     "harness/demons/inv_target.sh": "exit 0\n",
     "scripts/unrelated.py": "X = 3\n",
 }
@@ -137,8 +141,9 @@ def main() -> int:
               picked(root, "harness/demons/inv_target.sh"))
         check("4 сам реестр — выбрана", True, picked(root, "harness/config/muts.yaml"))
         check("5 файл вне реестров — не выбрана", False, picked(root, "scripts/unrelated.py"))
-        check("6 путь с подстановкой ${STARTER_DIR} — не путь дерева, не выбрана", False,
-              picked(root, "${STARTER_DIR}/harness/scripts/target_pkg.py"))
+        check("6 цель названа от пакета, ветка правит её пару в проекте — выбрана", True,
+              picked(root, "scripts/target_pkg.py"))
+        check("6а предмет без пары в проекте выбор не роняет и не берётся", False, picked(root, "USTANOVIT.sh"))
         code, _, err = queue_pick(stale, "scripts/target_one.py")
         check("7 ключ без проверки с таким файлом — код 2 и имя", (2, True),
               (code, "scripts/no-such-check.sh" in err))

@@ -24,8 +24,13 @@
 # Метку выпуска демон НЕ ставит и своих ворот не зовёт: судья один (judge-slice.sh), второй копии
 # «окружения поезда» нет.
 #
+# Начавшийся ход поезда везёт срез, в котором S уже есть, — судья снимается: поезд судит весь
+# прирост сам. Уход master вперёд суд НЕ снимает: master уходит чаще, чем суд кончается, и прирост
+# не был бы судим никогда; ушедшее вперёд судит следующий прогон, от S.
+#
 # Двери стенда (scripts/test_master_gates.py): MASTER_GATES_JUDGE, MASTER_GATES_HEAVY_SLOT,
-# MASTER_GATES_STOP_LINE, MASTER_GATES_PREV="<тег> <sha проекта>".
+# MASTER_GATES_STOP_LINE, MASTER_GATES_RUNNER_CLIENT, MASTER_GATES_POLL_SEC,
+# MASTER_GATES_PREV="<тег> <sha проекта>".
 # Метка присмотра: master-gates (срок — HEARTBEAT_PERIODS в harness.conf).
 #
 # Весь скрипт — одна группа { … }: bash разбирает её целиком до исполнения, правка файла во
@@ -77,6 +82,26 @@ kanal() {  # $1 = текст владельцу, дальше --task <ключ>;
     fi
     say "канал: ОТКАЗ отправки — владелец НЕ извещён (причина в $LOG_DIR/tg_failures.log)"
     return 1
+}
+
+train_covers() {  # идёт выпуск, и срез незаконченного хода поезда содержит S
+    local cut
+    release_mark_owner > /dev/null 2>&1 || return 1
+    cut="$(grep -E '"event": "train\.(cut|day)"' "$LOG_DIR/release-train.jsonl" 2> /dev/null | tail -1 \
+        | sed -nE '/"train\.cut"/s/.*"срез_проекта": "([0-9a-f]{40})".*/\1/p')"
+    [ -n "$cut" ] && git -C "$PROJECT_DIR" merge-base --is-ancestor "$S" "$cut" 2> /dev/null
+}
+
+cancel_runner_run() {  # снять на runner прогон убитого клиента; код — последней уборки
+    # Код 3 — прогон ещё ждёт места, снимать там нечего: повторять, пока место не взято или ожидание не вышло.
+    local rc deadline=$(( SECONDS + ${RUNNER_WAIT_SEC:-120} + 2 * ${MASTER_GATES_POLL_SEC:-60} ))
+    while :; do
+        python3 -I "${MASTER_GATES_RUNNER_CLIENT:-$SCRIPTS/remote-run.py}" сироты > /dev/null 2>&1 < /dev/null
+        rc=$?
+        [ "$rc" = 3 ] && [ "$SECONDS" -lt "$deadline" ] || return "$rc"
+        date -Is > "$HEARTBEAT_DIR/master-gates"
+        sleep "${MASTER_GATES_POLL_SEC:-60}"
+    done
 }
 
 child_cpu_seconds() {  # процессорное время ЗАВЕРШЁННЫХ детей этой оболочки (cutime + cstime)
@@ -162,23 +187,39 @@ esac
 OUT="$(mktemp)"
 T0=$(date +%s)
 CPU0="$(child_cpu_seconds)"
-# Судья идёт дольше срока метки: пока он жив, метка жизни обновляется раз в 5 минут.
-( exec > /dev/null 2>&1 8>&-; while sleep 300; do date -Is > "$HEARTBEAT_DIR/master-gates"; done ) &
+TAKEN_FILE="$(mktemp)"
+# Судья идёт дольше срока метки: пока он жив, метка жизни обновляется. Тот же круг снимает судью, чей
+# прирост взял поезд: сигнал — его timeout (pid в TAKEN_FILE), тот гасит всю группу.
+( exec > /dev/null 2>&1 8>&-
+  while sleep "${MASTER_GATES_POLL_SEC:-60}"; do
+      date -Is > "$HEARTBEAT_DIR/master-gates"
+      read -r _ judge_pid < "$TAKEN_FILE" && train_covers && { touch "$TAKEN_FILE.поезд"; kill -TERM "$judge_pid"; exit; }
+  done ) &
 PULSE_PID=$!
 unset HARNESS_RELEASE_PID HEAVY_SLOT_HELD
 # Предел MAX_MIN — внутри места пула: очередь за местом его не съедает, ожидание — своей строкой.
 # Предел MAX_MIN и есть предел зависания судьи, поэтому потолок выбора и предел одной проверки
 # ему — сигнал, а не обрыв (слово владельца 15.12; 20.12 оба обрывали работающий прогон под nice 19).
-TAKEN_FILE="$(mktemp)"
 JUDGE_PACKAGE_REPO="$STARTER" GATES_JOBS="${MASTER_GATES_JOBS:-2}" JUDGE_CEILING_SIGNAL=1 GATES_CHECK_TIMEOUT_SEC=0 \
-    nice -n 19 bash "$HEAVY_SLOT" -- bash -c 'date +%s > "$0"; exec "$@"' "$TAKEN_FILE" \
+    nice -n 19 bash "$HEAVY_SLOT" -- bash -c 'echo "$(date +%s) $$" > "$0"; exec "$@"' "$TAKEN_FILE" \
     timeout -k 60 "${MAX_MIN}m" bash "$JUDGE" --дерево "$TREE" --пакет-sha "$PKG" --журнал "$JUDGE_LOG" \
     --диапазон "$S0..$S" > "$OUT" 2>&1 < /dev/null
 RC=$?
 kill "$PULSE_PID" 2> /dev/null; PULSE_PID=""
 END=$(date +%s)
 WALL=$(( END - T0 ))
-TAKEN="$(cat "$TAKEN_FILE" 2> /dev/null)"; rm -f "$TAKEN_FILE"
+read -r TAKEN _ < "$TAKEN_FILE"; rm -f "$TAKEN_FILE"
+CUT_BY_TRAIN=""
+[ -e "$TAKEN_FILE.поезд" ] && { rm -f "$TAKEN_FILE.поезд"; CUT_BY_TRAIN=1; }
+# Код 0 или 1 — судья кончил раньше сигнала: готовый вердикт идёт в строку, как обычно.
+if [ -n "$CUT_BY_TRAIN" ] && [ "$RC" -gt 1 ]; then
+    rm -f "$OUT"
+    say "судья снят через ${WALL} с: поезд везёт срез, в котором $S уже есть"
+    # Убитый клиент оставил свой прогон на runner сиротой — снять сейчас, ради этого судья и снят.
+    cancel_runner_run
+    say "прогон на runner: отмена — код $?"
+    exit 0
+fi
 [ -n "$TAKEN" ] || TAKEN=$END
 say "место пула: ожидание места $(( TAKEN - T0 )) с, работа $(( END - TAKEN )) с"
 CPU="$(awk -v a="$CPU0" -v b="$(child_cpu_seconds)" 'BEGIN { printf "%.1f", b - a }')"

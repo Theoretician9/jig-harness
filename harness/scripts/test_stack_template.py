@@ -102,6 +102,23 @@ def sourced(conf: Path, key: str) -> str:
     return out.stdout
 
 
+def compose_calls(cmd: str) -> list[str]:
+    """Вызовы команды по разделителям оболочки (&&, ;, ||): каждый судится отдельно."""
+    return [c.strip() for c in re.split(r"&&|\|\||;", cmd or "") if c.strip()]
+
+
+def up_services(call: str) -> list[str]:
+    """Службы одного вызова `… up …`: слова после up, кроме флагов. Нет up — пусто."""
+    words = call.split()
+    if "up" not in words:
+        return []
+    return [w for w in words[words.index("up") + 1:] if not w.startswith("-")]
+
+
+def release_services(cmd: str) -> list[str]:
+    return [s for c in compose_calls(cmd) for s in up_services(c)]
+
+
 def block_of(text: str) -> str:
     start = text.find(MARK)
     return text[start:] if start >= 0 else ""
@@ -123,9 +140,10 @@ def tool_cases(cases: Cases, tmp: Path) -> None:
                 f"{dc} build backend worker web", v.get("STACK_BUILD_CMD"))
     cases.check("2 сборка --no-cache тех же служб",
                 f"{dc} build --no-cache backend worker web", v.get("STACK_BUILD_NOCACHE_CMD"))
-    cases.check("2 пересоздание служб после миграций",
-                f"{dc} up -d --force-recreate backend worker web", v.get("STACK_RELEASE_CMD"))
-    cases.check("2 подъём при откате без сборки", f"{dc} up -d --no-build", v.get("STACK_UP_CMD"))
+    cases.check("2 пересоздание служб после миграций: все службы со сборкой, через compose этого файла",
+                (["backend", "web", "worker"], True),
+                (sorted(release_services(v.get("STACK_RELEASE_CMD", ""))),
+                 all(c.startswith(dc + " ") for c in compose_calls(v.get("STACK_RELEASE_CMD", "")))))
     cases.check("3 образы: имя проекта-служба, а заданный image — без тега latest",
                 "shopxyz-backend shopxyz-worker registry.local/shop-web", v.get("STACK_IMAGES"))
     cases.check("4 живость: первый порт наружу службы со сборкой (вид ip:хост:контейнер)",
@@ -162,7 +180,63 @@ def tool_cases(cases: Cases, tmp: Path) -> None:
     rc, out, err = run_tool(str(broken))
     cases.check("10 compose не разбирается — rc 1, заготовки нет", (1, ""), (rc, block_of(out)))
 
+    release_cases(cases, tmp)
     conf_cases(cases, tmp, product)
+
+
+# Х-3/Х-5 находки sample-34 21.11.2026 (часть 1): одна команда `up --force-recreate` всех служб
+# держит API без ответа, пока compose гасит воркеры (≈26 с окна 502 на каждом выкате), а без
+# --no-deps тянет в операцию базу. Служба с портом наружу (HTTP) — отдельным вызовом; откат
+# поднимает те же службы, что выкат, а не весь compose; миграции — в НОВОМ образе (run), не в
+# старом контейнере (exec).
+RELEASE_COMPOSE = """\
+services:
+  backend:
+    build: ./backend
+    ports: ["127.0.0.1:8010:8000"]
+  worker:
+    build: ./backend
+  db:
+    image: postgres:16
+"""
+
+
+def release_cases(cases: Cases, tmp: Path) -> None:
+    product = make_product(tmp, "vykat", RELEASE_COMPOSE)
+    rc, out, _ = run_tool(str(product))
+    v = proposal(out)
+    release, up = v.get("STACK_RELEASE_CMD", ""), v.get("STACK_UP_CMD", "")
+    calls = [c for c in compose_calls(release) if up_services(c)]
+    cases.check("Х3 условие: заготовка выката снята, вызовы up в STACK_RELEASE_CMD найдены",
+                (0, True), (rc, bool(calls)))
+    cases.check("Х3 каждый вызов выката несёт --no-deps и --no-build",
+                [], [c for c in calls if "--no-deps" not in c.split() or "--no-build" not in c.split()])
+    cases.check("Х3 backend (порт наружу) не в одном вызове с worker",
+                [], [c for c in calls if {"backend", "worker"} <= set(up_services(c))])
+    cases.check("Х3 выкат пересоздаёт ровно службы со сборкой: backend и worker",
+                ["backend", "worker"], sorted(release_services(release)))
+    cases.check("Х3 база db в выкате не упомянута", False, "db" in release.split())
+    cases.check("Х3 служба с портом наружу — последним вызовом, в выкате и в откате",
+                (["backend"], ["backend"]),
+                tuple(up_services((compose_calls(cmd) or [""])[-1]) for cmd in (release, up)))
+    unbuilt = [l for l in block_of(out).splitlines() if "без build:" in l]
+    cases.check("Х6 служба без build: названа, велено поднять новую до выката",
+                (1, True, True),
+                (len(unbuilt), bool(unbuilt) and "(db)" in unbuilt[0],
+                 bool(unbuilt) and "до выката" in unbuilt[0] and "up -d --no-deps --no-recreate" in unbuilt[0]))
+    all_built = make_product(tmp, "vse-so-sborkoj", "services:\n  api:\n    build: .\n")
+    cases.check("Х6 все службы со сборкой — строки о службах без build: нет",
+                False, "без build:" in run_tool(str(all_built))[1])
+    up_calls = [c for c in compose_calls(up) if up_services(c)]
+    cases.check("Х5 откат STACK_UP_CMD поднимает те же службы, что выкат (не весь compose)",
+                sorted(release_services(release)), sorted(release_services(up)))
+    cases.check("Х5 каждый вызов отката несёт --no-deps",
+                (True, []), (bool(up_calls), [c for c in up_calls if "--no-deps" not in c.split()]))
+    migrate = [l for l in block_of(out).splitlines() if "STACK_MIGRATE_CMD" in l]
+    cases.check("Х4 заглушка миграций одна и учит run --rm в новом образе, не exec",
+                (1, True, False),
+                (len(migrate), bool(migrate) and "run --rm" in migrate[0],
+                 bool(migrate) and " exec " in f" {migrate[0]} "))
 
 
 CONF = """\
@@ -212,7 +286,7 @@ def installer_cases(cases: Cases, tmp: Path) -> None:
     calls = [(n, l) for n, l in enumerate(lines, 1)
              if "stack-template.py" in l and "--в /etc/harness/harness.conf" in l]
     path_set = [n for n, l in enumerate(lines, 1)
-                if "s|^PRODUCT_PATH=" in l and "/etc/harness/harness.conf" in l]
+                if "set_product_path /etc/harness/harness.conf" in l]
     cases.check("15 установщик: вызов заготовки одной строкой, одно место", 1, len(calls))
     cases.check("15 контроль: шаг записи PRODUCT_PATH в harness.conf найден", 1, len(path_set))
     if len(calls) != 1 or len(path_set) != 1:
@@ -231,9 +305,11 @@ def installer_cases(cases: Cases, tmp: Path) -> None:
     def run_call(product_path: str) -> str:
         stand = tmp / "inst.conf"
         stand.write_text(CONF, encoding="utf-8")
-        script = ('делай() { local c="${1//\\/etc\\/harness\\/harness.conf/$STAND}"; eval "$c"; }\n'
+        # Установщик — root и зовёт заготовку от агента; на стенде смены пользователя нет.
+        script = ('sudo() { [ "$1 $2" = "-u stand-agent" ] && shift 2 && "$@"; }\n'
+                  'делай() { local c="${1//\\/etc\\/harness\\/harness.conf/$STAND}"; eval "$c"; }\n'
                   + call.strip() + "\n")
-        env = dict(os.environ, STAND=str(stand), PRODUCT_PATH=product_path, pkg_dst=str(pkg))
+        env = dict(os.environ, STAND=str(stand), AGENT_USER="stand-agent", PRODUCT_PATH=product_path, pkg_dst=str(pkg))
         # Каталог запуска — с compose: вызов без проверки PRODUCT_PATH взял бы «.» за продукт.
         subprocess.run(["bash", "--noprofile", "--norc", "-c", script], env=env, cwd=product,
                        capture_output=True, text=True, timeout=60)

@@ -210,10 +210,14 @@ id_of() { PATH="$FAKEBIN:$PATH" DOCKER_STATE="$STATE" docker image inspect --for
 cp "$HERE/deploy.sh" "$HERE/check-secrets.sh" "$COPY/"
 cp -r "$HERE/lib" "$COPY/"
 cat > "$COPY/deploy_guard.py" <<'PY'
-# Ворота-заглушка пробы этапов: открывают всегда и пишут, как их звали.
+# Ворота-заглушка пробы этапов: пишут, как их звали, и открывают — кроме случая Б3, где есть
+# файл-занятость PROBA_GATE_BUSY (не под «--силой», как у настоящих ворот).
 import os, sys
 with open(os.environ["PROBA_GATE_ARGV"], "a", encoding="utf-8") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\n")
+if os.path.exists(os.environ.get("PROBA_GATE_BUSY", "")) and "--силой" not in sys.argv:
+    print("занято: процесс 4242: vitest run (3 мин)")
+    sys.exit(1)
 print("ворота-заглушка: открыто")
 PY
 
@@ -272,7 +276,8 @@ run_deploy() {  # $@ — ключи deploy.sh; журналы docker, ворот
 }
 sborok() { grep -c '^sborka$' "$STAND/poryadok" 2>/dev/null || true; }
 prod_steps() { grep -cE '^(migracii|peresozdanie)$' "$STAND/poryadok" 2>/dev/null || true; }
-gate_called() { grep -q . "$STAND/gate-argv" && echo да || echo нет; }
+# Ранний суд занятости (до сборки) кнопку не просит и лока не берёт: «ворота звались» — не о нём.
+gate_called() { grep -qv -- '--только-занятость' "$STAND/gate-argv" && echo да || echo нет; }
 lock_taken() { [ -s "$LOCKF" ] && echo да || echo нет; }
 suites_ran() { grep -c -- '--name proba-check-' "$STAND/docker.log" 2>/dev/null || true; }
 tags_n() { git -C "$PRODUCT" tag -l 'deploy-*' | grep -c . || true; }
@@ -424,6 +429,49 @@ itog "нет" "$(lock_taken)" "4б повтор живого sha: deploy.lock н
 itog "$TAGS_DO" "$(tags_n)" "4б повтор живого sha: нового тега нет"
 itog "0" "$(sborok)" "4б повтор живого sha: сборок 0"
 itog "0" "$(prod_steps)" "4б повтор живого sha: миграций и служб нет"
+
+echo "── Б3. занятость судится дважды: до сборки и снова перед выкатом ──"
+# Суд только после сборки отдавал минуты сборки за отказ по прогону, шедшему с самого начала;
+# суд только до сборки пропустил бы прогон, начавшийся за эти минуты.
+export PROBA_GATE_BUSY="$STAND/zanyato"
+bump "б3"
+conf "$CHECKS_KEY"
+TAGS_DO=$(tags_n)
+PREV_DO=$(id_of proba-api:previous)
+itog "да" "$([ -n "$PREV_DO" ] && [ "$PREV_DO" != "$(id_of proba-api:latest)" ] && echo да || echo нет)" \
+     "Б3 занято до сборки, условие: :previous есть и не равен :latest"
+: > "$PROBA_GATE_BUSY"
+run_deploy
+itog "1" "$RC" "Б3 занято до сборки: код 1"
+itog "$PREV_DO" "$(id_of proba-api:previous)" "Б3 занято до сборки: снимок :previous прежний"
+itog "да" "$(has "$VYVOD" "vitest run")" "Б3 занято до сборки: отказ называет, что идёт"
+itog "0" "$(sborok)" "Б3 занято до сборки: сборок 0"
+itog "0" "$(suites_ran)" "Б3 занято до сборки: наборы не гонялись"
+itog "нет" "$(gate_called)" "Б3 занято до сборки: кнопку не просили"
+itog "нет" "$(lock_taken)" "Б3 занято до сборки: deploy.lock не взят"
+
+rm -f "$PROBA_GATE_BUSY"
+conf "STACK_BUILD_CMD='$BUILD && touch $PROBA_GATE_BUSY'
+STACK_DB_DUMP_CMD=\"echo damp >> $STAND/poryadok; head -c 4096 /dev/zero\""
+run_deploy
+itog "1" "$(sborok)" "Б3 занятость возникла во время сборки, условие: ранний суд пустил, сборка шла"
+itog "да" "$([ -e "$PROBA_GATE_BUSY" ] && echo да || echo нет)" "Б3 занятость возникла во время сборки, условие: занятость есть"
+itog "1" "$RC" "Б3 занятость возникла во время сборки: код 1"
+itog "да" "$(has "$VYVOD" "vitest run")" "Б3 занятость возникла во время сборки: отказ называет, что идёт"
+itog "0" "$(grep -c '^damp$' "$STAND/poryadok" || true)" "Б3 занятость возникла во время сборки: дампа нет"
+itog "0" "$(prod_steps)" "Б3 занятость возникла во время сборки: миграций и служб нет"
+itog "$TAGS_DO" "$(tags_n)" "Б3 занятость возникла во время сборки: тега нет"
+
+conf ""
+: > "$PROBA_GATE_BUSY"
+run_deploy --проверка
+itog "0" "$RC" "Б3 --проверка занятостью не судится: код 0"
+bump "б3: силой"
+run_deploy --силой
+remember_live
+itog "0" "$RC" "Б3 --силой снимает и ранний суд: код 0"
+rm -f "$PROBA_GATE_BUSY"
+unset PROBA_GATE_BUSY
 
 # ── С10-B: сборка и уборка (план С10, часть B; ревью №5, №6) ──
 dk() { PATH="$FAKEBIN:$PATH" DOCKER_STATE="$STATE" docker "$@"; }

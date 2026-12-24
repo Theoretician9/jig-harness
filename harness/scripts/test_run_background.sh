@@ -409,20 +409,23 @@ case_check "8 ни одной строки в .events/lost.jsonl стендов"
 
 echo "── Б.2а. фоновый зовёт фоновый только через обёртку ──"
 # Список вызовов — разбором демонов; имена демонов — разбором заданий крона.
-gate=$(python3 -I - "${DEMONS:-нет}" "${JOBS:-нет}" <<'PY'
-import os, re, sys
+gate=$(python3 -I - "${DEMONS:-нет}" "${JOBS:-нет}" "$HERE/lib" <<'PY'
+import glob, os, re, sys
 import yaml
-demons, jobs_file = sys.argv[1], sys.argv[2]
+demons, jobs_file, lib = sys.argv[1:4]
 try:
     jobs = yaml.safe_load(open(jobs_file, encoding="utf-8"))["задания"]
     names = sorted({os.path.basename(j["команда"].split()[0]) for j in jobs})
-    files = sorted(f for f in os.listdir(demons) if f.endswith(".sh"))
+    files = {f: os.path.join(demons, f) for f in sorted(os.listdir(demons)) if f.endswith(".sh")}
+    # Части сторожа сессий — тот же демон, только в scripts/lib.
+    files.update((os.path.basename(p), p) for p in sorted(glob.glob(os.path.join(lib, "warden_*.sh"))))
 except Exception as exc:  # noqa: BLE001
     print(f"СЛОМАНО\t{type(exc).__name__}: {exc}"); sys.exit()
 # Исключения поимённо: (файл, образец строки, почему вне обёртки).
 EXEMPT = [
     ("session-warden.sh", r'setsid nohup "\$0"',
-     "самоотсоединение сторожа (--rotate-now, --досмотр-выхода) живёт внутри id session-warden"),
+     "самоотсоединение сторожа (--rotate-now, --account-switch) живёт внутри id session-warden"),
+    ("warden_rotate.sh", r'setsid nohup "\$0"', "дозор --досмотр-выхода живёт внутри id session-warden"),
     ("panel-tunnel.sh", r'setsid "\$CLOUDFLARED_BIN"', "cloudflared — часть panel-tunnel"),
     ("sentinel.sh", r'session-warden\.sh"? --kick', "пинок --kick — подъём, не работа (§Б.2а, Д.2)"),
     ("sentinel.sh", r'session-warden\.sh --selftest', "самотест в круге проверок sentinel, не прогон задания"),
@@ -432,10 +435,10 @@ head = re.compile(r'(?:^|[;&|(!]|\$\(|\b(?:then|do|if|exec|bash|sh|python3|nohup
                   r'(?:[A-Z_][A-Z0-9_]*=\S*\s+)*$')
 setsid = re.compile(r'(?:^|[\s;&|(])setsid\s')
 used = set()
-for name in files:
+for name, path in files.items():
     # Продолжение строки «\» склеивается: setsid и путь демона бывают на разных строках.
     logical, start, buf = [], 0, ""
-    for no, raw in enumerate(open(os.path.join(demons, name), encoding="utf-8").read().splitlines(), 1):
+    for no, raw in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
         start = start or no
         if raw.endswith("\\"):
             buf += raw[:-1] + " "; continue
@@ -467,7 +470,7 @@ case_check "Б.2а БОЛЬНОЙ СЛУЧАЙ: ни одного запуска
     "$(printf '%s\n' "$gate" | grep -cE '^(МИМО|СЛОМАНО)')"
 case_check "Б.2а каждое исключение ещё стоит в коде (отставшее — красное)" "0" \
     "$(printf '%s\n' "$gate" | grep -c '^ОТСТАЛО')"
-for need in "sentinel.sh" "limit-watch.sh" "session-warden.sh"; do
+for need in "sentinel.sh" "limit-watch.sh" "warden_agent.sh"; do
     case_check "Б.2а $need зовёт фонового через обёртку" "да" \
         "$(printf '%s\n' "$gate" | grep -q "^ОБЁРТКА	$need:" && echo да || echo нет)"
 done

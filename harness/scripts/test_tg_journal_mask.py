@@ -26,6 +26,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -107,6 +108,82 @@ def case_urls() -> None:
         check(f"страж: обычный адрес цел: {what}", 0, len(judge(url)))
 
 
+def app_password(sep: str = "") -> str:
+    """Пароль приложения почты: 16 строчных букв; «q» в каждой четвёрке, и только одна —
+    жребий не сложит ни слово, ни заглушку «qqqq»."""
+    return sep.join("q" + "".join(secrets.choice(string.ascii_lowercase.replace("q", "")) for _ in range(3)) for _ in range(4))
+
+
+# (случай, разделитель четвёрок, текст) — одна таблица на все мерки: судья, маска,
+# запасная маска двери, приём канала, запасная мерка диспетчера. Каждая обязана спрятать.
+APP_PASSWORDS = tuple(
+    [(f"{where}, {kind}", sep, text)
+     for kind, sep in (("слитно", ""), ("четвёрками", " "), ("неразрывный пробел", "\u00a0"))
+     for where, text in (
+         ("после «пароль приложения»", "Пароль приложения почты: {}"),
+         ("без двоеточия", "пароль {}"),
+         ("с новой строки", "Вот пароль для robot@example.com:\n{}\nПроверь."),
+         ("password=", "SMTP_PASSWORD={}"),
+         ("поле JSON", '{{"password": "{}"}}'),
+         ("ключ приложения", "Ключ приложения — {}."),
+         ("слово после значения", "{} — это пароль от почты"),
+         ("курсив", "пароль _{}_"),
+         ("точка вплотную", "пароль {}.Проверь"),
+         ("60 знаков от слова", "password" + "," * 60 + "{}"),
+         ("30 знаков до слова", "{}" + "," * 30 + "пароль"))]
+    + [(f"разделитель: {what}", sep, "пароль: {}") for what, sep in (
+        ("узкий неразрывный", "\u202f"), ("табуляция", "\t"), ("два пробела", "  "),
+        ("дефис", "-"), ("каждая с новой строки", "\n"))]
+    + [(f"слово из четырёх букв впереди: {word}", " ", f"пароль {word} {{}}") for word in ("smtp", "imap", "zoho")]
+    + [(f"знак вплотную: {text.format('…')}", " ", text) for text in (
+        "пароль smtp {}(новый)", "пароль smtp {}/ок", "пароль smtp {}- новый", "пароль smtp {}@example.com",
+        "пароль -{} zoho", "пароль {}(новый)", "пароль -{}")]
+    + [("ключ для приложения", " ", "ключ для приложения: {}"), ("ключ от приложения", "", "ключ от приложения: {}")])
+
+Q = "qwerzxcvtyuiasdf"                   # 16 букв: форма есть, а окружение делает её не паролем
+NOT_APP_PASSWORDS = (
+    ("без слова рядом, слитно", f"Метка сборки {Q} готова"),
+    ("без слова рядом, четвёрками", "Метка сборки qwer zxcv tyui asdf готова"),
+    ("61 знак от слова", "password" + "," * 61 + Q),
+    ("31 знак до слова", Q + "," * 31 + "пароль"),
+    ("английская фраза", "The password must have been with them"),
+    ("английская фраза, начало списка слов", "password also back been deny"),
+    *((f"длинное слово на -{word[-4:]}", f"password {word} here") for word in (
+        "misconfiguration", "disestablishment", "unresponsiveness", "nontransferrable", "incomprehensible",
+        "misunderstanding", "internationality", "responsibilities", "departmentalized", "enthusiastically")),
+    ("имя функции", f"пароль: {Q}()"),
+    ("часть имени", f"пароль: check_{Q}"),
+    ("начало имени", f"пароль: {Q}_check"),
+    ("путь", f"пароль лежит в /etc/{Q}/file"),
+    ("конец пути", f"пароль лежит в etc/{Q}"),
+    ("адрес почты", f"пароль для {Q}@example.com"),
+    ("имя в сети", f"пароль для @{Q}"),
+    ("имя пакета", f"пароль: lib-{Q}"),
+    ("начало имени пакета", f"пароль: {Q}-lib"),
+    ("слагаемое", f"пароль: a+{Q}"),
+    ("слагаемое слева", f"пароль: {Q}+a"),
+    ("имя файла", f"пароль в {Q}.txt"),
+    ("расширение файла", f"пароль в a.{Q}"),
+    ("семнадцать букв", f"пароль {Q}q"),
+    ("заглушка", "password: xxxx xxxx xxxx xxxx"),
+    ("русская речь", "Пароль приложения почты поменяй сам"))
+
+
+def seen_quads(value: str, text: str) -> int:
+    """Сколько четвёрок пароля осталось на виду."""
+    return sum(quad in text for quad in re.findall("[a-z]{4}", value))
+
+
+def case_app_password_form() -> None:
+    print("── форма: пароль приложения почты ──")
+    for what, sep, text in APP_PASSWORDS:
+        value = app_password(sep)
+        found = patterns.секреты_в_речи(text.format(value))
+        check(f"пароль приложения найден: {what}", True, len(found) == 1 and value in found[0])
+    for what, text in NOT_APP_PASSWORDS:
+        check(f"страж: не пароль приложения: {what}", 0, len(patterns.секреты_в_речи(text)))
+
+
 CURL = """#!/usr/bin/env bash
 cat > /dev/null
 for a in "$@"; do case "$a" in text=*|caption=*) printf '%s\\0' "${a#*=}" >> "$STAND_SENT" ;; esac; done
@@ -176,6 +253,15 @@ class Stand:
         done = subprocess.run(["bash", str(self.project / "scripts" / "tg_send.sh"), *args],
                               env=clean, capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
+
+    def mask_without_judge(self, text: str, field: str = "text") -> str:
+        """Текст после mask_row, взятой РАЗБОРОМ двери: маскировщика рядом нет, судит запасная маска."""
+        door = (self.project / "scripts" / "tg_send.sh").read_text(encoding="utf-8")
+        body = re.search(r"^mask_row\(\) \{.*?^\}\n", door, re.M | re.S)
+        done = subprocess.run(["bash", "-c", (body[0] if body else "mask_row() { false; }\n") + "mask_row"],
+                              input=json.dumps({field: text}, ensure_ascii=False), text=True, cwd=self.root,
+                              env={**os.environ, "LOG_DIR": str(self.logs)}, capture_output=True, timeout=60)
+        return json.loads(done.stdout or "{}").get(field, text)
 
     def sent(self) -> str:
         return self.sent_file.read_bytes().decode().rstrip("\0")
@@ -362,9 +448,109 @@ def case_gate_and_intake(st: Stand) -> None:
           verdict(finger[7:], "A=1", "b", f"вход {finger[7:]}"))
 
 
+def case_app_password(st: Stand) -> None:
+    print("── пароль приложения почты: маска, приём канала, поиск в журналах ──")
+    grouped = app_password(" ")
+    solid = grouped.replace(" ", "")
+    for kind, value in (("четвёрками", grouped), ("слитно", solid)):
+        text = f"Пароль приложения почты: {value}\nПроверь вход."
+        st.send("--вид", "вопрос", text)
+        check(f"БОЛЬНОЙ СЛУЧАЙ: в журнале отправленного пароля нет, {kind}", text.replace(value, MASK),
+              st.last("tg_out.jsonl").get("text"))
+        check(f"страж: владельцу ушёл полный текст, {kind}", True, st.sent() == text)
+        check(f"маскировщика нет, запасная маска прячет пароль, {kind}", text.replace(value, MASK),
+              st.mask_without_judge(text))
+
+    intake = load("secret_intake_app", HERE / "secret-intake.py")
+    gate = load("secret_in_logs_app", HERE / "check-secret-in-logs.py")
+    dispatcher = (HERE / "tg-dispatcher.sh").read_text(encoding="utf-8")
+    rule = next(line for line in dispatcher.splitlines() if line.startswith("DLINNYJ_KUSOK_RE="))
+
+    def coarse(words: str) -> int:
+        return subprocess.run(["bash", "-c", f'{rule}\n[[ $1 =~ $DLINNYJ_KUSOK_RE ]]', "_", words]).returncode
+
+    def common(text: str) -> str:
+        row = gate.замаскировать(json.dumps({"text": text}), st.project, st.logs, st.conf, st.root / "harness.conf")
+        return json.loads(row)["text"]
+
+    logs = st.root / "intake-app"
+    logs.mkdir()
+    box = logs / patterns.КАТАЛОГ_СЕКРЕТОВ_КАНАЛА
+    for number, (what, sep, text) in enumerate(APP_PASSWORDS):
+        value = app_password(sep)
+        said = text.format(value)
+        for gauge, out in (("общая маска", common(said)),
+                           ("запасная маска, text", st.mask_without_judge(said)),
+                           ("запасная маска, why", st.mask_without_judge(said, "why")),
+                           ("приём канала", intake.отделить(said, logs, f"{number}.5"))):
+            check(f"{gauge}: {what}", 0, seen_quads(value, out))
+        check(f"запасная мерка диспетчера: {what}", 0, coarse(said))
+        stored = (box / f"{number}.5").read_text(encoding="utf-8") if (box / f"{number}.5").exists() else ""
+        check(f"в хранилище пароль целиком, одной строкой: {what}", True, stored.count("\n") == 1
+              and "".join(value.split()).replace("-", "") in patterns.записи_пароля(stored.strip()))
+    check("страж: запасная мерка диспетчера пускает обычную речь", 1, coarse("да, пароль потом пришлю"))
+    names = "Поля для смены пароля:\nusername\npassword\nготово"
+    check("страж: слова на соседних строках не склеены в пароль", names, common(names))
+
+    # В хранилище лежит ряд со словом впереди, в журнале — тот же ряд в другой записи.
+    held = st.channel / "9.5"
+    held.write_text(f"smtp {grouped}\n", encoding="utf-8")
+    for what, sep in (("слитно", ""), ("неразрывный пробел", "\u00a0"), ("табуляция", "\t"), ("дефис", "-"),
+                      ("пробел", " ")):
+        entry = "вход " + f"smtp {grouped}".replace(" ", sep) + " принят"
+        check(f"ряд из хранилища в другой записи, маска: {what}", f"вход {MASK} принят", common(entry))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            box = root / patterns.КАТАЛОГ_СЕКРЕТОВ_КАНАЛА
+            box.mkdir(parents=True)
+            (box / "1.5").write_text(f"smtp {grouped}\n", encoding="utf-8")
+            (root / "a.log").write_text(entry + "\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = gate.проверить(True, st.project, root, st.conf, st.root / "harness.conf", транскрипты=[])
+            check(f"ряд из хранилища в другой записи, --чинить: {what}", (0, f"вход {MASK} принят\n"),
+                  (code, (root / "a.log").read_text(encoding="utf-8")))
+    held.unlink()
+
+    def verdict(store: str, name: str, channel: str, log: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            box = root / "logs" / patterns.КАТАЛОГ_СЕКРЕТОВ_КАНАЛА
+            for path in (root / "repo", root / "secrets", box):
+                path.mkdir(parents=True)
+            (box / "1.5").write_text(channel + "\n", encoding="utf-8")
+            (root / "secrets" / name).write_text(store + "\n", encoding="utf-8")
+            (root / "logs" / "a.log").write_text(log + "\n", encoding="utf-8")
+            (root / "install.conf").write_text(f'SECRETS_DIR="{root / "secrets"}"\n', encoding="utf-8")
+            (root / "harness.conf").write_text("", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return gate.проверить(False, root / "repo", root / "logs", root / "install.conf",
+                                      root / "harness.conf", транскрипты=[])
+
+    for what, want, *case in (
+            ("из каталога секретов, слово в строке", 1, f"password: {grouped}", "pochta", "пусто", f"вход {grouped}"),
+            ("лежит четвёрками, в журнале слитно", 1, f"password: {grouped}", "pochta", "пусто", f"вход {solid}"),
+            ("лежит слитно, в журнале четвёрками", 1, f"password={solid}", "pochta", "пусто", f"вход {grouped}"),
+            ("слово — в имени файла", 1, grouped, "mail-app-password", "пусто", f"вход {solid}"),
+            ("из хранилища канала, в журнале слитно", 1, "пусто", "pochta", grouped, f"вход {solid}"),
+            ("из хранилища канала, со словом впереди", 1, "пусто", "pochta", f"smtp {grouped}", f"вход {grouped}"),
+            ("поле JSON с экранированным пробелом", 1, json.dumps({"password": grouped.replace(" ", "\u00a0")}),
+             "pochta", "пусто", f"вход {grouped}"),
+            ("в файле секретов строкой ниже слова", 1, f"Пароль приложения:\n\n{grouped}", "pochta", "пусто",
+             f"вход {grouped}"),
+            ("страж: логин строкой ниже пароля", 0, f"password: {grouped}\n{Q}", "pochta", "пусто", f"вошёл {Q}"),
+            ("страж: логин в строке перед паролем", 0, f"username: {Q}\npassword: {grouped}", "pochta", "пусто", f"вошёл {Q}"),
+            ("страж: логин в файле с паролем в имени", 0, f"username: {Q}\npassword: {grouped}", "mail-password",
+             "пусто", f"вошёл {Q}"),
+            ("страж: логин после пароля в JSON", 0, json.dumps({"password": grouped, "username": Q}), "pochta",
+             "пусто", f"вошёл {Q}"),
+            ("страж: в каталоге без слова — не искомое", 0, solid, "metka", "пусто", f"сборка {solid}")):
+        check(f"поиск в журналах: {what}", want, verdict(*case))
+
+
 def main() -> int:
     case_forms()
     case_urls()
+    case_app_password_form()
     with tempfile.TemporaryDirectory() as tmp:
         st = Stand(tmp)
         case_sent(st)
@@ -372,6 +558,7 @@ def main() -> int:
         case_attachments(st)
         case_nested_and_wrapped(st)
         case_gate_and_intake(st)
+        case_app_password(st)
         case_blind(st)
     print(f"{'ЗЕЛЁНАЯ' if cases.ok else 'КРАСНАЯ'}: путей {cases.paths}, упало {cases.failures}")
     return 0 if cases.ok else 1

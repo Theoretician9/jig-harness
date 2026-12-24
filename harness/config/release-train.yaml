@@ -191,7 +191,10 @@
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
-  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh"]
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", scripts/lib/demon_parts.py]
+  # Обе судят вызовы модели во всех демонах и частях сторожа: список собирают обходом, путей в коде нет.
+  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
+  scripts/test_carrier_exit79.sh: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
   # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]
   scripts/test_update_own_commits.py: [scripts/update.py, scripts/lib/update_stand.py]
@@ -205,6 +208,9 @@
   scripts/hooks/test_guard_bash.py: [scripts/hooks/guard_bash.py]
   scripts/hooks/test_guard_bash_restart_helpers.py: [scripts/hooks/guard_bash.py]
   scripts/test_update_self_seal.py: [scripts/update.py]
+  # Стенды берут живые файлы: разрез сторожа и новый импорт судьи 24.12 слились зелёными, красные нашёл поезд.
+  scripts/test_release_train.py: ["scripts/lib/warden_*.sh"]
+  scripts/test_merge_queue_presubmit.py: [scripts/check-failure-under-set-e.py, scripts/check-quotepath-flag.py]
   scripts/test_update_owner_id.py: [scripts/update.py]
   scripts/test_update_panel_rights.py: [scripts/update.py]
   scripts/test_update_kept_file_pair.py: [scripts/update.py]
@@ -233,6 +239,17 @@
   scripts/mutation-probe.sh:
   - {реестр: harness/config/probe-mutations.yaml, раздел: пробы, поле: механизм}
   - {реестр: harness/config/invariants.yaml, раздел: инварианты, поле: файл}
+  - {реестр: harness/config/invariants.yaml, раздел: инварианты, поле: мутация_файл}
+
+# Дешёвые проверки всего дерева кода, которые предпроверка очереди (merge-queue.py) зовёт до заявки,
+# если ветка меняет .sh/.py или harness/config/*.yaml. Имена — как в gates.sh, команда берётся оттуда.
+# Красную здесь ветка иначе узнаёт через час ворот. Идут одновременно; сюда — только проверка до ~15 с,
+# что судит код, а не данные машины. Читается из master.
+предпроверка_дерева:
+  - quotepath
+  - падение под set -e
+  - корень установки
+  - признаки
 
 # Проверки, которые выбор берёт, когда диапазон ДОБАВИЛ или переименовал файл (select-checks.py,
 # правило 6) — и в хакатоне (`--прямые`). Ветка П9 добавила три файла без паспорта, хакатон гнал

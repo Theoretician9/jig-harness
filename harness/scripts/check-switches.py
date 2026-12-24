@@ -29,6 +29,7 @@ from pathlib import Path
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
+import demon_parts                                       # noqa: E402
 
 import yaml
 
@@ -77,9 +78,10 @@ def читает_ключ(читатель: str, ключ: str) -> bool:
     Ищем в КОДЕ читателя, а не по всему репозиторию: упоминание ключа в спеке
     или в записи памяти чтением не является.
     """
-    файл = КОРЕНЬ / читатель
+    # Ключ может читать и часть разрезанного демона: читателем в реестре назван он сам.
+    файлы = [КОРЕНЬ / читатель, *demon_parts.parts_of(КОРЕНЬ, читатель)]
     try:
-        текст = файл.read_text(encoding="utf-8", errors="replace")
+        текст = "\n".join(ф.read_text(encoding="utf-8", errors="replace") for ф in файлы)
     except OSError:
         return False
     строки = [с for с in текст.splitlines() if not с.lstrip().startswith("#")]

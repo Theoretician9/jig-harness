@@ -104,7 +104,7 @@ ERROR_FORMS = (
 FAIL2BAN_HEAD = re.compile(
     rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} fail2ban[\w.]{0,40} *\[\d{1,10}\]: [A-Z]{1,10}(?: +\[[\w-]{1,64}\])?")
 FAIL2BAN_FORMS = (
-    rb"(?:Found|(?:Restore |Increase )?Ban|Unban)", rb"already banned", rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d",
+    rb"(?:Found|Ignore|(?:Restore |Increase )?Ban|Unban)", rb"already banned", rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d",
     rb"(?:maxRetry|findtime|banTime|maxLines): \d{1,10}", rb"Added logfile", rb"(?:Creating new|Stopping) jail",
     rb"Jail '[\w-]{1,64}' (?:started|stopped|uses \w{1,16})", rb"Starting Fail2ban v[\d.]{1,12}", rb"Exiting Fail2ban",
     rb"Failed to (?:execute|start|stop)", rb"Unable to (?:find|read|open)", rb"[Nn]o (?:file|such file)",

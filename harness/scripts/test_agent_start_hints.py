@@ -294,14 +294,17 @@ def main() -> int:
     try:
         selfcheck()
         print(f"── источники пакета {pkg} ──")
+        # Сторож — точка входа и её части: подсказка запуска стоит в части.
+        warden_lines = [line for path in (pkg / "harness" / "demons" / "session-warden.sh",
+                                          *sorted((pkg / "harness" / "scripts" / "lib").glob("warden_*.sh")))
+                        for line in message_lines(path)]
         judge("USTANOVIT.sh «ОСТАЛОСЬ РУКАМИ»", installer_block(pkg, root))
         judge("ИНСТРУКЦИЯ-ВЛАДЕЛЬЦУ.md", doc_code_lines(pkg / "ИНСТРУКЦИЯ-ВЛАДЕЛЬЦУ.md"))
         judge("hooks/session_state.sh", message_lines(pkg / "harness" / "hooks" / "session_state.sh"))
-        judge("demons/session-warden.sh", message_lines(pkg / "harness" / "demons" / "session-warden.sh"))
+        judge("demons/session-warden.sh", warden_lines)
         print("── сессия agent уже есть (Н3) ──")
         judge_live_session("hooks/session_state.sh", message_lines(pkg / "harness" / "hooks" / "session_state.sh"))
-        judge_live_session("demons/session-warden.sh",
-                           message_lines(pkg / "harness" / "demons" / "session-warden.sh"))
+        judge_live_session("demons/session-warden.sh", warden_lines)
         check_installer_command(pkg, root)
         check_into_pane(pkg, root)
     finally:

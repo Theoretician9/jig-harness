@@ -47,7 +47,7 @@ trap 'rm -rf "$STAND"' EXIT
 
 # Разборщики, которые проба гоняет, и чем: «стенд» — демон целиком, «участок» —
 # кусок файла от вызова обёртки до конца функции.
-RUNNERS="check-builder.sh project-revision.sh session-warden.sh checks-stream.sh ton-watch.sh devmap-selfheal.sh"
+RUNNERS="check-builder.sh project-revision.sh warden_successor.sh checks-stream.sh ton-watch.sh devmap-selfheal.sh"
 declare -A EXCLUDED=(
     [check-daemon-calls-model.py]="гейт: ищет вызовы модели мимо обёртки, код 79 не разбирает"
     [agent-lock-check.py]="гейт: ищет вызовы обёртки в тексте демонов, сам модель через неё не зовёт"
@@ -55,11 +55,12 @@ declare -A EXCLUDED=(
     [check-login-expiry.py]="разбирает код 79 сам, его случай — scripts/test_login_expiry_exit79.py (K19)"
     [test_owner_senders.py]="проба гейта отправителей: имя обёртки — ключ записи hood_calls, код 79 не разбирает"
     [test_process_dispatcher_v2.py]="проба: обёртку называет в тексте стенда"
+    [warden_channel.sh]="часть сторожа сессий: называет обёртку в списке носителей личности, модель не зовёт"
     [test_process_state.py]="проба разборщика состояний: свой claude-demon.sh с другим кодом лимита, код 79 не разбирает"
 )
 
 echo "── разборщики кода обёртки — разбором дерева ──"
-mapfile -t FOUND < <(grep -l 'claude-demon\.sh' "$DEMONS"/*.sh "$HERE"/*.py 2>/dev/null \
+mapfile -t FOUND < <(grep -l 'claude-demon\.sh' "$DEMONS"/*.sh "$HERE"/lib/warden_*.sh "$HERE"/*.py 2>/dev/null \
                      | xargs -r -n1 basename | grep -vx 'claude-demon\.sh' | sort -u)
 case_check "разбор нашёл файлы, зовущие обёртку (пустой разбор — не доказательство)" да \
     "$([ "${#FOUND[@]}" -gt 0 ] && echo да || echo нет)"
@@ -260,7 +261,7 @@ judge "$d" project-revision "project-revision"
 echo "── session-warden.sh: участок проверки приёма после ротации ──"
 d=$(new_stand session-warden)
 # Участок: от строки вызова обёртки с именем session-warden до конца функции.
-python3 - "$DEMONS/session-warden.sh" > "$d/участок.sh" <<'PY'
+python3 - "$HERE/lib/warden_successor.sh" > "$d/участок.sh" <<'PY'
 import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
 call = re.compile(r'(claude-demon\.sh|CLAUDE_DEMON_SH)\S*"?\s+session-warden\s')

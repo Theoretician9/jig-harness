@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Разрезанный демон цел: части подключены все и до первого ожидания, гейты и выбор их видят.
+
+Случаи:
+  1. на диске и в точке входа одни и те же части: забытый source или файл без source — красный;
+  2. каждая часть, кроме самотеста, подключена раньше настроек: ротация ждёт до 15 минут, и часть,
+     прочитанная после ожидания, могла бы прийти уже из следующей версии харнеса;
+  3. fold склеивает части с точкой входа и сами по себе их не оставляет;
+  4. гейт «функция до определения» видит вызов в одной части и определение ниже, в другой;
+  5. правка части выбирает не меньше проверок, чем правка точки входа;
+  6. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
+     называет точку входа.
+
+    python3 scripts/test_demon_parts.py
+"""
+import contextlib
+import importlib.util
+import io
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
+from selftest_cases import Cases  # noqa: E402
+
+ROOT = HERE.parent
+SOURCE = re.compile(r'^(\s*)source "\$HARNESS_SCRIPTS/(lib/[\w.]+\.sh)"$', re.M)
+
+cases = Cases()
+
+
+def load(name: str, file: str):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def judge_sources(entry: str) -> None:
+    text = (ROOT / entry).read_text(encoding="utf-8")
+    on_disk = {f"lib/{p.name}" for p in demon_parts.parts_of(ROOT, entry)}
+    found = {m.group(2): m for m in SOURCE.finditer(text) if m.group(2) in on_disk or "warden_" in m.group(2)}
+    cases.check(f"{entry}: части на диске и в точке входа одни и те же", sorted(on_disk), sorted(found))
+    config = text.index('source "$HARNESS_SCRIPTS/lib/config.sh"')
+    late = [name for name, m in found.items() if m.start() > config]
+    cases.check(f"{entry}: части подключены раньше настроек и любых ожиданий", [], late)
+
+
+def judge_fold(entry: str) -> None:
+    part = str(demon_parts.parts_of(ROOT, entry)[0].relative_to(ROOT))
+    folded = demon_parts.fold({entry: "вход\n", part: "часть\n", "scripts/x.sh": "чужой\n"})
+    cases.check(f"{entry}: fold — часть внутри точки входа, чужой файл цел",
+                {entry: "вход\nчасть\n", "scripts/x.sh": "чужой\n"}, folded)
+    alone = {part: "часть\n"}
+    cases.check(f"{entry}: fold без точки входа ничего не теряет", alone, demon_parts.fold(alone))
+
+
+def judge_order(entry: str) -> None:
+    gate = load("function_order", "check-function-before-definition.py")
+    early = '    late_function "проба"\n'
+    late = 'late_function() {\n    echo "$1"\n}\n'
+    for name, first, second, expected in (("вызов выше определения — красный", early, late, 1),
+                                          ("определение выше вызова — зелёный", late, early, 0)):
+        with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+            root = Path(tmp)
+            for rel, text in ((demon_parts.PARTS[entry].replace("*", "a"), first),
+                              (demon_parts.PARTS[entry].replace("*", "b"), second)):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            (root / entry).parent.mkdir(parents=True)
+            (root / entry).write_text("".join(
+                f'source "$HARNESS_SCRIPTS/lib/{p.name}"\n' for p in demon_parts.parts_of(root, entry)), encoding="utf-8")
+            gate.КОРЕНЬ = str(root)
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = gate.main()
+        cases.check(f"{entry}: {name}", expected, code)
+
+
+def judge_selection(entry: str) -> None:
+    select = load("select_checks", "select-checks.py")
+    names = lambda path: {row[0].name for row in select.run(ROOT, [path], True)}  # noqa: E731
+    whole = names(entry)
+    part = str(demon_parts.parts_of(ROOT, entry)[0].relative_to(ROOT))
+    parts = [str(p.relative_to(ROOT)) for p in demon_parts.parts_of(ROOT, entry)]
+    cases.check(f"{entry}: каждая часть приводит в выбор точку входа", [],
+                [p for p in parts if demon_parts.entries_of([p]) != [entry]])
+    cases.check(f"{entry}: точка входа выбирает проверки (пусто — судить нечего)", True, len(whole) > 0)
+    cases.check(f"{entry}: правка {part} выбирает всё то же", [], sorted(whole - names(part)))
+    judge_doors(entry, part, select)
+
+
+def judge_doors(entry: str, part: str, select) -> None:
+    door = re.compile(r"^[^#\n]*\$\{\w+:-[^}\n]*/" + re.escape(Path(entry).name) + r"[\"']?\}", re.M)
+    doored = set()
+    for check in select.parse_checks((ROOT / select.GATES).read_text(encoding="utf-8")):
+        own = select.check_file(check.words)
+        if own and (ROOT / own).is_file() and door.search((ROOT / own).read_text(encoding="utf-8", errors="replace")):
+            doored.add(check.name)
+    unrun = io.StringIO()
+    with contextlib.redirect_stderr(unrun):
+        picked = {row[0].name for row in select.run(ROOT, [part], False, direct=True)}
+    cases.check(f"{entry}: пробы с дверью подмены есть (пусто — судить нечего)", True, len(doored) > 0)
+    cases.check(f"{entry}: правка {part} берёт пробы, чья дверь называет точку входа", [],
+                sorted(name for name in doored - picked if name not in unrun.getvalue()))
+
+
+for demon in demon_parts.PARTS:
+    judge_sources(demon)
+    judge_fold(demon)
+    judge_order(demon)
+    judge_selection(demon)
+print(f"ЧАСТИ ДЕМОНОВ: путей {cases.paths}, неудач {cases.failures}")
+sys.exit(0 if cases.ok else 1)

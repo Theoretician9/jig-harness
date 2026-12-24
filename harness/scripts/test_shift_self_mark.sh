@@ -52,10 +52,12 @@ KEY=session-state:shift-without-self
 BASE=$(mktemp -d /tmp/sap-proba-XXXXXX)
 trap 'rm -rf "$BASE"' EXIT
 
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$BASE/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FNS="$BASE/fns.sh"
-mapfile -t FN_NAMES < <(grep -oE '^(shift_self_mark[A-Za-z0-9_]*|alert_task(_rc)?)\(\) \{' "$WARDEN" | sed 's/() {$//')
+mapfile -t FN_NAMES < <(grep -oE '^(shift_self_mark[A-Za-z0-9_]*|alert_task(_rc)?)\(\) \{' "$WARDEN_TEXT" | sed 's/() {$//')
 for fn in "${FN_NAMES[@]}"; do
-    sed -n "/^$fn() {/,/^}/p" "$WARDEN" >> "$FNS"
+    sed -n "/^$fn() {/,/^}/p" "$WARDEN_TEXT" >> "$FNS"
 done
 touch "$FNS"
 for fn in shift_self_mark_check alert_task; do

@@ -108,7 +108,8 @@ BOOT_CHECK="${HARNESS_BOOT_CHECK:-$HERE/boot_check.py}"
 CONF="$HERE/../harness/config/harness.conf"
 [ -f "$CONF" ] || CONF="$HERE/../config/harness.conf"
 
-body() { sed -n "/^$1() {/,/^}/p" "$WARDEN"; }
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
+body() { sed -n "/^$1() {/,/^}/p" "$WARDEN_TEXT"; }
 
 # ── 1. чистая функция решения ──────────────────────────────────────────────
 VERDICT_FN="$STAND/verdict.sh"
@@ -482,14 +483,14 @@ case_check "действие — внутри условия FORCE_ROTATE = 0 (�
 case_check "результат решения и действия не глотается (|| true)" "0" \
     "$(sed -n "${VERDICT:-0}p;${GO:-0}p" "$BODY" | grep -c '|| true')"
 case_check "сторож спрашивает предикат stack_freshness.py --перезагрузка" "да" \
-    "$(yes_no grep -qE 'stack_freshness\.py"? --перезагрузка' "$WARDEN")"
+    "$(yes_no grep -qE 'stack_freshness\.py"? --перезагрузка' "$WARDEN_TEXT")"
 
 # ── 5. проба-сторож: команда перезагрузки — только $REBOOT_CMD (B-4) ─────────
 echo "── ПРОБА-СТОРОЖ: в коде пути перезагрузки нет команд мимо \$REBOOT_CMD ──"
 GO_BODY=$(cat "$GO_FN")
 case_check "reboot_for_rotation зовёт \$REBOOT_CMD" "да" "$(yes_no grep -q 'REBOOT_CMD' <<< "$GO_BODY")"
 case_check "у REBOOT_CMD нет умолчания в коде (\${REBOOT_CMD:-…})" "0" \
-    "$(grep -cE '\$\{REBOOT_CMD:?[-=][^}]' "$WARDEN")"
+    "$(grep -cE '\$\{REBOOT_CMD:?[-=][^}]' "$WARDEN_TEXT")"
 forbidden_in() {  # stdin — текст кода без строк-комментариев → найденные запреты
     grep -v -E '^[[:space:]]*#' | grep -noE \
         '(^|[^A-Za-z0-9_$.-])(sudo[[:space:]]+(-[a-z]+[[:space:]]+)*)?(/[A-Za-z/]*/)?(reboot|shutdown|poweroff|halt)([[:space:]]|$|["'"'"';)])|systemctl[^|;&#]*[[:space:]"'"'"'](reboot|poweroff|halt|kexec)|/(usr/)?s?bin/(systemctl|sudo|reboot|shutdown|poweroff|halt)' \
@@ -615,7 +616,7 @@ for f in work-queue.py limit_mark.py limit-in-log.py stall-in-log.py pause.py; d
 done
 [ -f "$BOOT_CHECK" ] && cp "$BOOT_CHECK" "$T/project/scripts/boot_check.py"
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$HERE/lib/agent_pane_log.sh" \
-    "$HERE/lib/release_mark.sh" "$HERE/lib/repeat_alarm.sh" "$T/project/scripts/lib/"
+    "$HERE/lib/release_mark.sh" "$HERE/lib/repeat_alarm.sh" "$HERE"/lib/warden_*.sh "$T/project/scripts/lib/"
 # Сторож вычисляет каталог скриптов от СВОЕГО пути: запущенный с места он судил
 # бы живые pause.py/stack_freshness.py, а не заглушки стенда. Копия — в раскладке
 # стенда, с двери мутаций.

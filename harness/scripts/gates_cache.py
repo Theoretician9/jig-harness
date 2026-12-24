@@ -376,6 +376,8 @@ def auto_lines(root: Path, sc, checks: list):
                 wide = wide or reads_unnamed
                 for tail in tails:
                     files |= {f for f in by_base.get(tail.rsplit("/", 1)[-1], ()) if f == tail or f.endswith("/" + tail)}
+            # Проба называет точку входа демона, а исполняет и его части: их правка меняет ключ.
+            files |= {str(p.relative_to(root)) for f in list(files) for p in sc.demon_parts.parts_of(root, f)}
             if wide and not tree:
                 tree.append(tree_identity(str(root), hasher))
             if wide and tree[0] is None:

@@ -2023,16 +2023,15 @@ def section_senders(tmp: Path) -> None:
 def k8_count(root: Path, gate: Path) -> tuple[int, int, str]:
     """(отправителей по пробе, код гейта, его вывод) для дерева root.
 
-    Опись файлов — функцией самого гейта: копия команды разошлась с ней (проба
-    брала только учтённое, гейт — и не добавленное), и на копии с файлами
-    обновления вне git проба краснела на верном гейте.
+    Тексты — функцией самого гейта (части демона в ней — один отправитель): копия команды
+    разошлась с ней (проба брала только учтённое, гейт — и не добавленное), и на копии с
+    файлами обновления вне git проба краснела на верном гейте.
     """
     spec = importlib.util.spec_from_file_location("senders_gate_under_test", gate)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    code = [str(p.relative_to(root)) for p in module.файлы_кода(root)]
-    senders = [n for n in code
-               if module.ЗОВ_ДВЕРИ.search((root / n).read_text(encoding="utf-8", errors="replace"))
+    senders = [n for n, text in module._тексты(root).items()
+               if module.ЗОВ_ДВЕРИ.search(text)
                and not re.search(r"(^|/)test_|selftest", n)]
     done = subprocess.run([sys.executable, str(gate)], capture_output=True, text=True,
                           env=clean_env(), timeout=120)

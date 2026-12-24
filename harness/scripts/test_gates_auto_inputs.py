@@ -38,7 +38,7 @@ CACHE_PY = Path(os.environ.get("GATES_AUTO_CACHE_PY") or ROOT / "scripts/gates_c
 CHECK_LIB = Path(os.environ.get("GATES_CHECK_LIB") or ROOT / "scripts/lib/gates_check.sh")
 # Копируются как есть: разбор проверок, граф «кто зовёт», загрузчик конфига, журнал событий.
 COPIED = ("scripts/select-checks.py", "scripts/check-who-calls.py", "scripts/lib/config.py",
-          "scripts/lib/events.sh", "scripts/lib/events.py")
+          "scripts/lib/demon_parts.py", "scripts/lib/events.sh", "scripts/lib/events.py")
 
 STAND_GATES = r"""#!/usr/bin/env bash
 set -uo pipefail

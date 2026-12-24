@@ -411,10 +411,11 @@ echo "── Р. ротация: ссылка вывода помощника с
 R_SID="сессия-ротации"
 R_TASKS="$T/r/claude-1/proj/$R_SID/tasks"
 mkdir -p "$R_TASKS"
+warden_text "$DAEMON" > "$T/warden-text.sh"
 tasks_alive() {  # → «живы» | «нет»
     TASKS_ROOT="$T/r" ROTATE_TASK_FRESH_SEC=120 bash -c '
         source <(sed -n "/^фоновые_задачи_живы() {/,/^}/p" "$1")
-        фоновые_задачи_живы "$2" && echo живы || echo нет' _ "$DAEMON" "$R_SID"
+        фоновые_задачи_живы "$2" && echo живы || echo нет' _ "$T/warden-text.sh" "$R_SID"
 }
 : > "$T/r/agent-$H1.jsonl"
 ln -s "$T/r/agent-$H1.jsonl" "$R_TASKS/$H1.output"

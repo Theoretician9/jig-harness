@@ -92,10 +92,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import demon_parts  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 GATES = "scripts/gates.sh"
 MECHANISMS = "harness/config/mechanisms.yaml"
+# Так данные реестров называют корень пакета: предмет судится там, где его кладёт раскладка.
+PACKAGE_ROOT = "${STARTER_DIR}/"
 TRAIN = "harness/config/release-train.yaml"
 LIVE = "harness/config/gates-live.yaml"
 CONVERGE = "harness/config/copy-subject-checks.yaml"
@@ -233,6 +236,24 @@ def probe_inputs(root: Path, spec: dict) -> dict:
             for own, paths in spec.items()}
 
 
+@functools.lru_cache(maxsize=1)
+def package_map():
+    """Карта «проект ↔ пакет» — та же, что у сверки с пакетом (compare-with-package.py)."""
+    spec = importlib.util.spec_from_file_location(
+        "compare_with_package", Path(__file__).resolve().parent / "compare-with-package.py")
+    compare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    return compare
+
+
+def tree_path(target: str) -> str | None:
+    """Предмет из данных реестра → путь в дереве проекта; None — живёт только в пакете.
+    Одно место на выбор и на предпроверку очереди (merge-queue.py)."""
+    if not target.startswith(PACKAGE_ROOT):
+        return target
+    return package_map().место_в_проекте(target.removeprefix(PACKAGE_ROOT))
+
+
 def registry_targets(root: Path, spec: dict) -> dict:
     """Файл проверки → пути из полей записей её реестров и сами реестры.
 
@@ -247,10 +268,10 @@ def registry_targets(root: Path, spec: dict) -> dict:
             records = load_yaml(path).get(source["раздел"]) or []
             for record in records.values() if isinstance(records, dict) else records:
                 value = (record or {}).get(source["поле"])
-                found.update(v for v in (value if isinstance(value, list) else [value])
-                             if isinstance(v, str) and "${" not in v)
+                found.update(tree_path(v) for v in (value if isinstance(value, list) else [value])
+                             if isinstance(v, str))
             found.add(source["реестр"])
-        result[own] = {os.path.normpath(p) for p in found}
+        result[own] = {os.path.normpath(p) for p in found - {None}}
     return result
 
 
@@ -726,11 +747,7 @@ def convergence_names(root: Path) -> set:
 
 def package_files(files: list) -> set:
     """Файлы, что едут в пакет: судит та же карта соответствий, что и сверка с пакетом."""
-    spec = importlib.util.spec_from_file_location(
-        "compare_with_package", Path(__file__).resolve().parent / "compare-with-package.py")
-    compare = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(compare)
-    return {f for f in files if compare.место_в_пакете(f)}
+    return {f for f in files if package_map().место_в_пакете(f)}
 
 
 def off_train_names(train_data: dict, known: set) -> set:
@@ -778,6 +795,8 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
         live: bool = False, spans: list | None = None, name_readers: bool = False,
         direct: bool = False, heavy_subjects: bool = False) -> list:
     train = train or live
+    # Правка части демона задевает всё, что задевает правка его точки входа: пробы называют её.
+    files = files + [entry for entry in demon_parts.entries_of(files) if entry not in files]
     gates_text = (root / GATES).read_text(encoding="utf-8")
     checks = parse_checks(gates_text)
     if not checks:

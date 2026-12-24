@@ -41,6 +41,7 @@ import yaml
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR / "lib"))
 import copy_layer  # noqa: E402
+import demon_parts  # noqa: E402
 import process_library  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
@@ -418,10 +419,12 @@ def python_heredoc_args(opener: str, names: dict[str, str], temp: set[str]) -> l
     return None
 
 
-def shell_sites(text: str, constants: dict[str, str]) -> list[Site]:
+def shell_sites(text: str, constants: dict[str, str], whole: str | None = None) -> list[Site]:
+    """`whole` — текст демона вместе с частями: журнал назван в точке входа, а пишет в него часть."""
     lines = text.split("\n")
-    names, temp = shell_assignments(lines)
-    functions = shell_functions(lines)
+    known = (whole or text).split("\n")
+    names, temp = shell_assignments(known)
+    functions = shell_functions(known)
     spans = shell_heredocs(lines)
     body_lines = {n for start, end, _ in spans for n in range(start + 1, end + 1)}
     sites = []
@@ -441,13 +444,13 @@ def shell_sites(text: str, constants: dict[str, str]) -> list[Site]:
 
 # ───────────────────────── разбор файла ─────────────────────────
 
-def scan_file(path: Path, kind: str, constants: dict[str, str]) -> Scan:
+def scan_file(path: Path, kind: str, constants: dict[str, str], whole: str | None = None) -> Scan:
     text = read_text(path)
     scan = Scan(emit_journals=set(EMIT_JOURNAL.findall(text)) if kind == "py" else set())
     if kind == "py":
         scan.sites = python_sites(text, constants)
     else:
-        scan.sites = shell_sites(text, constants)
+        scan.sites = shell_sites(text, constants, whole)
         for line in text.split("\n"):
             m = SH_EVENT.search(line)
             if m and not line.lstrip().startswith("#"):
@@ -460,7 +463,11 @@ def scan_all(files: list[tuple[Path, str]], root: Path) -> dict[str, Scan]:
     for path, kind in files:
         if kind == "py":
             constants.update(python_journal_constants(read_text(path)))
-    return {path.relative_to(root).as_posix(): scan_file(path, kind, constants) for path, kind in files}
+    names = {path.relative_to(root).as_posix(): (path, kind) for path, kind in files}
+    wholes = demon_parts.fold({rel: read_text(path) for rel, (path, _) in names.items()
+                               if rel in demon_parts.PARTS or demon_parts.entry_of(rel)})
+    return {rel: scan_file(path, kind, constants, wholes.get(demon_parts.entry_of(rel) or rel))
+            for rel, (path, kind) in names.items()}
 
 
 def journal_files(registry: dict) -> dict[str, str]:
@@ -679,6 +686,8 @@ def judge_debt(root: Path, registry: dict, key: str, found: set[DebtItem], label
     items, problems = debt_items(registry, key)
     red += problems
     base = debt_base(root, key)
+    # Запись переехала в часть того же демона — долг тот же, писатель не новый.
+    base = base and base | {i for i in items if (demon_parts.entry_of(i[0]), i[1]) in base}
     if base is None:
         out.append(f"{key}: не судится: базы нет")
     else:
@@ -761,9 +770,12 @@ def writer_findings(root: Path, name: str, entry: dict, scans: dict[str, Scan]) 
         elif path.name.startswith("test_"):
             problems.append(f"{name}: писатель {rel} — проба test_*, а не писатель")
         else:
-            scan = scans.get(rel) or scan_file(path, interpreter_kind(path) or "sh", {})
-            writes = (any(fnmatch.fnmatch(base, s.name) for s in scan.sites)
-                      or name in scan.emit_journals or name in scan.event_journals)
+            # Писателем назван демон, а пишет его часть: судятся вместе.
+            judged = [scans.get(rel) or scan_file(path, interpreter_kind(path) or "sh", {})]
+            judged += [scans[p] for p in (q.relative_to(root).as_posix() for q in demon_parts.parts_of(root, rel))
+                       if p in scans]
+            writes = any(any(fnmatch.fnmatch(base, s.name) for s in scan.sites)
+                         or name in scan.emit_journals or name in scan.event_journals for scan in judged)
             if not writes:
                 problems.append(f"{name}: писатель {rel} не пишет журнал {base} "
                                 f"(ни места дозаписи, ни emit(journal=…), ни harness_event)")

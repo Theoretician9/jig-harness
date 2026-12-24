@@ -28,9 +28,11 @@ ROOT="$(cd "$HERE/.." && pwd)"
 STAND=$(mktemp -d -t warden-onenum.XXXXXX)
 trap 'rm -rf "$STAND"' EXIT
 
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FNS="$STAND/fns.sh"
 for fn in сказать_владельцу_о_молчании подавлен_кулдауном лимит_в_транскрипте_минут немота_агента_минут; do
-    sed -n "/^$fn() {/,/^}/p" "$WARDEN" >> "$FNS"
+    sed -n "/^$fn() {/,/^}/p" "$WARDEN_TEXT" >> "$FNS"
     grep -q "^$fn() {" "$FNS" || { echo "ПЛОХО: функции $fn в файле сторожа нет — проверять нечего"; exit 1; }
 done
 

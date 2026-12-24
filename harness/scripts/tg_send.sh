@@ -108,9 +108,11 @@ mask_row() {
         "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/check-secret-in-logs.py" --маска <<< "$row" 2>/dev/null) || masked=""
     [ -n "$masked" ] || masked=$(jq -c '
         def hide: if test("([A-Za-z0-9][^A-Za-z0-9]*){6}") then "<СКРЫТО>" else . end;
+        # Пароль приложения почты, четвёрками или слитно: слово рядом здесь не судится.
+        def quads: gsub("(?<![A-Za-z])([a-z]{4}([ \t\r\n\u00a0\u202f-]{1,2}[a-z]{4}){3,}|[a-z]{16})(?![A-Za-z])"; "<СКРЫТО>");
         with_entries(if (.value | type) != "string" then .
-            elif .key == "text" or .key == "api" then .value |= gsub("(?<w>\\S{8,})"; .w | hide)
-            elif .key == "why" then .value |= gsub("(?<w>\\S{20,})"; .w | hide)
+            elif .key == "text" or .key == "api" then .value |= (quads | gsub("(?<w>\\S{8,})"; .w | hide))
+            elif .key == "why" then .value |= (quads | gsub("(?<w>\\S{20,})"; .w | hide))
             else . end)' <<< "$row")
     printf '%s\n' "$masked"
 }

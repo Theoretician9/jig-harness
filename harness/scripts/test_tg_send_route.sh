@@ -593,6 +593,8 @@ echo "── (5) звонящие: служебное сторожа — под 
 # HARNESS_CALLERS_ROOT — другое дерево звонящих (красный прогон на прежней редакции).
 CALLERS="${HARNESS_CALLERS_ROOT:-$KOREN}"
 WARDEN="$CALLERS/harness/demons/session-warden.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+warden_text "$WARDEN" > "$STAND/warden-text.sh"; WARDEN="$STAND/warden-text.sh"
 SENTINEL="$CALLERS/harness/demons/sentinel.sh"
 STREAM="$CALLERS/harness/demons/checks-stream.sh"
 CALL_LOG="$STAND/zvonok"

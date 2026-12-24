@@ -157,11 +157,12 @@ same_id() {  # «да», если оба id непусты и равны: пус
 cp "$HERE/deploy.sh" "$HERE/check-secrets.sh" "$COPY/"
 cp -r "$HERE/lib" "$COPY/"
 cat > "$COPY/deploy_guard.py" <<'PY'
-# Ворота-заглушка пробы образа: открывают и пишут, как их звали; PROBA_GATE_RC=1 — «Да» нет.
+# Ворота-заглушка пробы образа: открывают и пишут, как их звали; PROBA_GATE_RC=1 — «Да» нет
+# (ранний суд занятости кнопку не судит и открыт).
 import os, sys
 with open(os.environ["PROBA_GATE_ARGV"], "a", encoding="utf-8") as fh:
     fh.write(" ".join(sys.argv[1:]) + "\n")
-rc = int(os.environ.get("PROBA_GATE_RC") or 0)
+rc = 0 if "--только-занятость" in sys.argv else int(os.environ.get("PROBA_GATE_RC") or 0)
 print("ворота-заглушка: " + ("закрыто" if rc else "открыто"))
 sys.exit(rc)
 PY
@@ -198,7 +199,8 @@ run_deploy() {  # $@ — ключи deploy.sh; журналы docker, ворот
     printf '%s\n' "$VYVOD" | sed 's/^/      /' | tail -5
 }
 sborok() { grep -c '^sborka$' "$STAND/poryadok" 2>/dev/null || true; }
-gate_called() { grep -q . "$STAND/gate-argv" && echo да || echo нет; }
+# Ранний суд занятости (до сборки) кнопку не просит и лока не берёт: «ворота звались» — не о нём.
+gate_called() { grep -qv -- '--только-занятость' "$STAND/gate-argv" && echo да || echo нет; }
 last_tag() { git -C "$PRODUCT" tag -l 'deploy-*' --sort=-refname | head -1; }
 sha12_of() { git -C "$PRODUCT" rev-list -n1 "$1" 2>/dev/null | cut -c1-12; }
 head12() { git -C "$PRODUCT" rev-parse HEAD | cut -c1-12; }

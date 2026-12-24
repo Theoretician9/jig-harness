@@ -46,6 +46,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
+
 КОРЕНЬ = pathlib.Path(__file__).resolve().parent.parent
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "owner-senders.yaml"
 
@@ -104,8 +107,9 @@ def файлы_кода(корень: pathlib.Path) -> list[pathlib.Path]:
 
 
 def _тексты(корень: pathlib.Path) -> dict[str, str]:
-    return {str(файл.relative_to(корень)): файл.read_text(encoding="utf-8", errors="replace")
-            for файл in файлы_кода(корень)}
+    # Части демона — один отправитель: ключ заводит одна часть, снимает другая.
+    return demon_parts.fold({str(файл.relative_to(корень)): файл.read_text(encoding="utf-8", errors="replace")
+                             for файл in файлы_кода(корень)})
 
 
 def нарушители(корень: pathlib.Path, данные: dict) -> tuple[list, list]:

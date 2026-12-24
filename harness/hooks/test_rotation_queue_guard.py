@@ -31,6 +31,7 @@ pause.py, свой LOG_DIR, конфиг установки — пустой):
   * флаг ротации входящих владельца НЕ держит: pause.py --holds-inbox держит
     только на паузе владельца, отказ хука велит отвечать владельцу в канал,
     диспетчер спрашивает --holds-inbox (R-14);
+  * --help каждого сторожа каталога печатает справку, не ожидая ввода; пустой ввод — код 0;
   * хук зарегистрирован на Agent|Task|SendMessage.
 
 Механизм берётся рядом с пробой либо из HARNESS_ROTATION_QUEUE_GUARD (дверь
@@ -38,6 +39,7 @@ pause.py, свой LOG_DIR, конфиг установки — пустой):
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -61,6 +63,7 @@ FLAG = "rotation-waits-helpers.json"
 QUEUE = "rotation-queue.jsonl"
 SID = "5d2a9c1e-7b3f-4e10-9a8d-0c1b2a3f4e5d"
 REFUSAL = "ждёт ротации"
+HELP_LIMIT_S = 40      # общий предел на справку всех сторожей: нагруженная машина грузит их долго
 
 checked = failed = 0
 
@@ -516,6 +519,31 @@ def main() -> int:
     codes = [run(made, worker_stop).returncode for _ in range(2)]
     check("стоп от помощника старой смены: первый проходит, второй отказан, преемнику — ничего", ([0, 2], ""),
           (codes, run(made, None, "--release").stdout.strip()))
+
+    print("── справка сторожей каталога ──")
+    # Ввод открыт и пуст: без ветки справки хук ждёт его до предела вызова.
+    # guard_bash.py судит своя проба.
+    made = stand()
+    hooks = {p.name: p for p in sorted(HERE.glob("*.py")) if not p.name.startswith("test_") and p.name != "guard_bash.py"}
+    hooks["rotation_queue_guard.py"] = GUARD
+    check("список сторожей собран", True, len(hooks) > 1)
+    started = {name: subprocess.Popen([sys.executable, str(path), "--help"], env=made["env"], text=True,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+               for name, path in hooks.items()}
+    deadline = time.time() + HELP_LIMIT_S
+    for name, process in started.items():
+        try:
+            code = process.wait(max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            code = "завис"
+        first = next((line for line in process.stdout.read().splitlines() if line.strip()), "")
+        doc = (ast.get_docstring(ast.parse(hooks[name].read_text(encoding="utf-8"))) or "").splitlines()
+        check(f"{name} --help печатает справку, не ожидая ввода", (0, doc[0] if doc else "нет справки"), (code, first))
+    put_flag(made)
+    empty = subprocess.run([sys.executable, str(GUARD)], env=made["env"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=HELP_LIMIT_S)
+    check("пустой ввод при флаге — код 0 сразу", 0, empty.returncode)
 
     print("── регистрация хука ──")
     blocks = []

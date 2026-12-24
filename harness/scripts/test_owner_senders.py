@@ -201,7 +201,8 @@ def kinds_ratchet() -> None:
 def lifted_shift_is_hidden() -> None:
     """Живой сторож сессий: «поднял заново» и «поднял сам» идут через счёт повторов (report_revival):
     до порога — под капот, на пороге — владельцу; само поведение судит test_watchers_wave3.sh."""
-    text = (ROOT / "harness/demons/session-warden.sh").read_text(encoding="utf-8")
+    text = "".join(p.read_text(encoding="utf-8")
+                   for p in [ROOT / WARDEN, *sorted((ROOT / "scripts/lib").glob("warden_*.sh"))])
     for phrase in ("поднял заново командой", "поднял сам командой"):
         found = [line.strip() for line in text.splitlines() if phrase in line]
         check(f"сторож сессий: «{phrase}…» — одна весть, через счёт повторов",

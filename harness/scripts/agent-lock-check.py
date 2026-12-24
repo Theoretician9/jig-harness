@@ -20,11 +20,16 @@ headless-агента, а сам флаг доказан живой пробой
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 ЗАМОК = "--permission-mode manual"
@@ -32,7 +37,7 @@ from pathlib import Path
 ВЫЗОВ = re.compile(r"^\s*claude\s+(?:-p|--print)\b"
                    r"|(?<=claude-demon\.sh)[}\"]*(?P<после>)\s+[\w-]+\s+(?:-p|--print)\b", re.M)
 # Долг: открыты, а чинятся вместе со своими файлами. Новый файл сюда не вписывают.
-ОТКРЫТЫ_ДО_ГЕЙТА = ("harness/demons/session-warden.sh",)
+ОТКРЫТЫ_ДО_ГЕЙТА = ("scripts/lib/warden_successor.sh",)
 
 
 def вызовы(текст: str) -> list[str]:
@@ -67,7 +72,8 @@ def проверить(корень: Path) -> int:
     беды = []
     всего = 0
     for путь in sorted((корень / "harness" / "demons").glob("*.sh")) + \
-            sorted(п for п in (корень / "scripts").glob("*.sh") if not п.name.startswith("test_")):
+            sorted(п for п in (корень / "scripts").glob("*.sh") if not п.name.startswith("test_")) + \
+            demon_parts.all_parts(корень):
         try:
             текст = путь.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -152,10 +158,22 @@ def _selftest() -> int:
     else:
         print("  ПЛОХО нет в copy-subject-checks.yaml с предметом «данные»")
         плохо = 1
+    # БОЛЬНОЙ СЛУЧАЙ 24.12.2026: вызов уехал из демона в его часть, и гейт перестал его видеть.
+    with tempfile.TemporaryDirectory() as врем:
+        часть = Path(врем) / "scripts" / "lib" / "warden_проба.sh"
+        часть.parent.mkdir(parents=True)
+        часть.write_text(обёртка + '  --allowedTools "Read"\n', encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as вывод:
+            код = проверить(Path(врем))
+        if код == 1 and "warden_проба.sh" in вывод.getvalue():
+            print("  ок    БОЛЬНОЙ СЛУЧАЙ: открытый вызов в части демона виден")
+        else:
+            print("  ПЛОХО открытый вызов в части демона не виден")
+            плохо = 1
     if плохо:
         print("САМОТЕСТ ПРОВАЛЕН")
         return 1
-    print("САМОТЕСТ ПРОЙДЕН: 8 путей, первым — больной случай")
+    print("САМОТЕСТ ПРОЙДЕН: 9 путей, первым — больной случай")
     return 0
 
 

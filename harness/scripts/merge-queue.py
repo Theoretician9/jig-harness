@@ -258,6 +258,7 @@ class Context:
         self.conflict_rebase = values.get("MERGE_QUEUE_CONFLICT_REBASE") != "0"
         # Предпроверка подачи (конфликт, карта, трейлер, тексты мутаций) до заявки; "0" — без неё.
         self.presubmit = values.get("MERGE_QUEUE_PRESUBMIT") != "0"
+        self.judge_seconds = float(values.get("MERGE_QUEUE_PRESUBMIT_JUDGE_S") or 300)
         self.abandoned_hours, self.abandoned_window = abandoned.settings(values)
         self.mq_dir = self.project / ".claude" / "worktrees"
         self.queue_dir = self.log_dir / "merge-queue"
@@ -1486,19 +1487,26 @@ def judge_in_tree(ctx: Context, where: Path, env: dict, base: str, tip: str, sam
         judge_locally(ctx, where, env, same, spans, report, known)
 
 
+def carried_to_package(changes: list[tuple[str, str]]) -> list[str]:
+    # «Живые» файлы сверка не несёт, но в пакете они лежат образцом (queue.yaml) — след в них тоже след.
+    return [path for status, path in changes if status != "D" and compare.место_в_пакете(path)]
+
+
+def trace_judge(ctx: Context, where: Path) -> list[str]:
+    """Судья следов установки — от механизма (HERE), не из дерева ветки: ветка не освободит себя
+    своим судьёй. Список файлов от корня where он читает со stdin."""
+    return [sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),
+            "--проект", str(ctx.project), "--пакет", str(ctx.package)]
+
+
 def judge_traces(ctx: Context, where: Path, base: str, tip: str, report: Report) -> None:
     """Следы установки в файлах, что ветка несёт в пакет: тот же судья, что замок 6 поезда.
-    Судья — от механизма (HERE), не из дерева ветки: ветка не освободит себя своим судьёй.
     Левее поезда: грязь в пакете иначе отказывала бы выпуску каждый круг."""
-    # «Живые» файлы сверка не несёт, но в пакете они лежат образцом (queue.yaml) — след в них тоже след.
-    carried = [path for status, path in branch_changes(ctx, base, tip)
-               if status != "D" and compare.место_в_пакете(path)]
+    carried = carried_to_package(branch_changes(ctx, base, tip))
     if not carried:
         return
-    judge = subprocess.run(
-        [sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),
-         "--проект", str(ctx.project), "--пакет", str(ctx.package)],
-        input="\n".join(carried), capture_output=True, text=True, timeout=300)
+    judge = subprocess.run(trace_judge(ctx, where), input="\n".join(carried), capture_output=True,
+                           text=True, timeout=300)
     if judge.returncode:
         report.fields.update(причина="следы установки", ступень="следы")
         raise Stop(3, "ворота: следы установки в файлах, что едут в пакет:\n"
@@ -4003,14 +4011,25 @@ def serve(ctx: Context, own: str) -> None:
 
 # ───────────────────────────── предпроверка подачи ─────────────────────────────
 # Отказы, которые очередь выносит часами (пачка, ворота), — за секунды до заявки: конфликт с master,
-# который очередь не снимает сама, карта и пайплайн по трейлеру, тексты мутаций в коде ветки. Судьи те
-# же, что у ворот очереди (pre-commit-gate.sh --devmap-only, mutation-probe.sh --сверить-тексты), а пайплайн —
-# его трейлерная часть. Дерево слияния — git merge-tree, файлы — blob'ами: без `git worktree` (≤30 с на ветку).
-# Красное и на master предпроверка не судит.
+# который очередь не снимает сама, карта и пайплайн по трейлеру, тексты мутаций в коде ветки, следы установки
+# в файлах для пакета, неотслеживаемые файлы основного дерева на месте новых файлов ветки. Судьи те же,
+# что у ворот очереди (pre-commit-gate.sh --devmap-only, mutation-probe.sh --сверить-тексты,
+# check-public-clean.py --файлы), а пайплайн — его трейлерная часть; проверки всего дерева — команды
+# gates.sh по списку предпроверка_дерева. Дерево слияния — git merge-tree, файлы — blob'ами, без
+# `git worktree`; судьи идут одновременно, каждый под пределом времени.
+# Красное и на master ветку не держит, но называется строкой. Судья без вердикта (упал, снят, не уложился) —
+# находка, а не «чисто».
 
 MUTATION_TABLES = (("harness/config/invariants.yaml", "инварианты", "HARNESS_INVARIANTS"),
                    ("harness/config/probe-mutations.yaml", "пробы", "HARNESS_PROBE_MUTATIONS"))
 PRESUBMIT_TAIL_LINES = 12
+TREE_CHECKS_KEY = "предпроверка_дерева"
+CODE_SUFFIXES = (".sh", ".py")
+# Данные самих проверок дерева (список исключений судьи) лежат здесь: их правка судится, как правка кода.
+JUDGE_DATA = ("harness/config/", ".yaml")
+EXPIRED_CODE = 124
+TEXTS_DONE = "=== сверка текстов: мутаций "
+NO_VERDICT = "проверка не исполнилась"
 
 
 class Finding(NamedTuple):
@@ -4022,6 +4041,10 @@ class Finding(NamedTuple):
         return f"предпроверка: {self.kind} · {self.where} — {self.todo}"
 
 
+def say_not_judged(what: str) -> None:
+    say(f"предпроверка: не судила · {what}")
+
+
 def merge_preview(project: Path, master: str, tip: str) -> tuple[str, list[str]]:
     """Дерево слияния ветки с master и конфликтные файлы — без дерева и без индекса (git merge-tree)."""
     proc = git(project, "merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", master, tip)
@@ -4031,36 +4054,100 @@ def merge_preview(project: Path, master: str, tip: str) -> tuple[str, list[str]]
     return tree, files
 
 
-def run_judge(where: Path, argv: list, env: dict) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, cwd=where, env=env, capture_output=True, text=True, errors="replace",
-                          stdin=subprocess.DEVNULL)
+def run_judge(ctx: Context, where: Path, argv: list, env: dict, given: str = "") -> subprocess.CompletedProcess:
+    """Судья под пределом времени; истёк — снята вся его группа, код EXPIRED_CODE. Вывод — в файлы:
+    трубу держал бы открытой потомок, ушедший из группы, и предел не действовал бы."""
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        source.write(given.encode())
+        source.seek(0)
+        proc = subprocess.Popen(argv, cwd=where, env=env, stdin=source, stdout=out, stderr=err,
+                                start_new_session=True)
+        try:
+            code, late = proc.wait(timeout=ctx.judge_seconds), ""
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code, late = EXPIRED_CODE, f"\nне уложилась в {ctx.judge_seconds:g} с"
+        texts = []
+        for stream in (out, err):
+            stream.seek(0)
+            texts.append(stream.read().decode("utf-8", "replace"))
+    return subprocess.CompletedProcess(argv, code, texts[0], texts[1] + late)
 
 
 def judge_tail(proc: subprocess.CompletedProcess) -> str:
     return "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-PRESUBMIT_TAIL_LINES:])
 
 
-def export_blobs(project: Path, ref: str, paths, target: Path) -> None:
-    """Файлы ref (git cat-file, без дерева и индекса) — в каталог target с теми же относительными путями."""
-    for path in paths:
-        raw = blob(project, ref, path)
-        if raw is not None:
-            (target / path).parent.mkdir(parents=True, exist_ok=True)
-            (target / path).write_bytes(raw)
+def has_verdict(proc: subprocess.CompletedProcess) -> bool:
+    """Вердикт судьи — код 0 или 1; код 1 даёт и упавший python, его выдаёт traceback."""
+    crashed = re.search(r"^Traceback \(most recent call last\)", proc.stderr, re.M)
+    return proc.returncode == 0 or (proc.returncode == 1 and not crashed)
 
 
-def map_findings(project: Path, env: dict, folder: Path, map_raw: bytes, master_map: bytes | None) -> list[Finding]:
+def is_red(proc: subprocess.CompletedProcess) -> bool:
+    return proc.returncode != 0 and has_verdict(proc)
+
+
+def no_verdict(name: str, proc: subprocess.CompletedProcess) -> Finding:
+    return Finding(NO_VERDICT, name, f"вердикта нет, код {proc.returncode}:\n{judge_tail(proc)}")
+
+
+def read_blobs(where: Path, ref: str, paths: list[str]) -> list[bytes | None]:
+    """Файлы ref одним процессом git, в порядке paths; None — файла в ref нет."""
+    proc = subprocess.run(["git", "-C", str(where), "cat-file", "--batch"], env=git_env(), capture_output=True,
+                          input="".join(f"{ref}:{path}\n" for path in paths).encode())
+    if proc.returncode:
+        raise Stop(6, f"предпроверка: файлы {ref} не прочитаны: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    stream, found = io.BytesIO(proc.stdout), []
+    for _ in paths:
+        header = stream.readline()
+        if header.endswith(b" missing\n"):
+            found.append(None)
+            continue
+        _, kind, size = header.split()
+        raw = stream.read(int(size))
+        stream.read(1)
+        found.append(raw if kind == b"blob" else None)
+    return found
+
+
+def export_blobs(ctx: Context, ref: str, paths, target: Path, package_sha: str | None = None) -> None:
+    """Файлы ref (без дерева и индекса) — в каталог target под теми именами, какими их зовут данные.
+    Предмет, живущий только в пакете, — из коммита package_sha, как у ворот очереди (package_view):
+    незакоммиченное там не судится."""
+    own, packaged = {}, {}
+    for name in dict.fromkeys(paths):
+        path = select_checks.tree_path(name)
+        if path is not None:
+            own[name] = path
+        else:
+            packaged[name] = name.removeprefix(select_checks.PACKAGE_ROOT)
+    for where, at, names in ((ctx.project, ref, own), (ctx.package, package_sha, packaged)):
+        if not (names and at):
+            continue
+        for name, raw in zip(names, read_blobs(where, at, list(names.values()))):
+            if raw is not None:
+                (target / name).parent.mkdir(parents=True, exist_ok=True)
+                (target / name).write_bytes(raw)
+
+
+def map_findings(ctx: Context, env: dict, folder: Path, map_raw: bytes, master_map: bytes | None) -> list[Finding]:
     """Карта дерева слияния — судьёй pre-commit (схема и долг хакатона), файлом из blob, без дерева.
     Карта master красна тем же судьёй — беда не ветки."""
-    judge = ["bash", "scripts/pre-commit-gate.sh", "--devmap-only"]
-    (folder / "branch-map.yaml").write_bytes(map_raw)
-    proc = run_judge(project, [*judge, str(folder / "branch-map.yaml")], env)
+    def judged(name: str, raw: bytes) -> subprocess.CompletedProcess:
+        (folder / name).write_bytes(raw)
+        return run_judge(ctx, ctx.project, ["bash", "scripts/pre-commit-gate.sh", "--devmap-only",
+                                            str(folder / name)], env)
+
+    proc = judged("branch-map.yaml", map_raw)
     if proc.returncode == 0:
         return []
-    if master_map is not None:
-        (folder / "master-map.yaml").write_bytes(master_map)
-        if run_judge(project, [*judge, str(folder / "master-map.yaml")], env).returncode:
-            return []
+    if not has_verdict(proc):
+        return [no_verdict("судья карты", proc)]
+    if master_map is not None and is_red(judged("master-map.yaml", master_map)):
+        say_not_judged(f"{MAP}: красна и на master")
+        return []
     return [Finding("карта", MAP, "карта ветки поверх master не проходит судью карты:\n" + judge_tail(proc))]
 
 
@@ -4105,12 +4192,12 @@ def pipeline_findings(trailers: str, map_raw: bytes | None) -> list[Finding]:
     return found
 
 
-def table_entries(raw: bytes | None, key: str) -> dict:
-    """{ключ записи: запись} таблицы мутаций; непрочитанная таблица — пусто (её судят ворота)."""
+def table_entries(raw: bytes | None, key: str) -> dict | None:
+    """{ключ записи: запись} таблицы мутаций; None — таблица не разобрана."""
     try:
         data = (load_yaml(raw) or {}).get(key) if raw else None
     except yaml.YAMLError:
-        return {}
+        return None
     if isinstance(data, list):
         return {str(item.get("id")): item for item in data if isinstance(item, dict)}
     return {str(name): item or {} for name, item in data.items()} if isinstance(data, dict) else {}
@@ -4121,63 +4208,230 @@ def entry_files(item: dict) -> list[str]:
     return [str(f) for f in (files if isinstance(files, list) else [files]) if f]
 
 
-def touched_tables(project: Path, master: str, tree: str, changed: set[str]) -> list[tuple]:
-    """[(переменная прибора, ключ, записи master, записи ветки)] — записи, чьи файлы ветка тронула или
-    которые ветка сама поменяла: только их сверка — дело ветки."""
-    out = []
+class TextTable(NamedTuple):
+    """Выбранные записи одной таблицы мутаций: variable — переменная прибора с её путём."""
+    variable: str
+    key: str
+    master: dict
+    branch: dict
+
+
+def touched_tables(project: Path, master: str, tree: str, changed: set[str],
+                   conflicts: list[str]) -> tuple[list[TextTable], list[Finding]]:
+    """Записи, чьи файлы ветка тронула или которые ветка сама поменяла: только их сверка — дело ветки.
+    Таблица с маркерами конфликта не читается; сломанная веткой — находка."""
+    tables, found = [], []
     for path, key, variable in MUTATION_TABLES:
-        old, new = (table_entries(blob(project, ref, path), key) for ref in (master, tree))
+        if path in conflicts:
+            say_not_judged(f"тексты мутаций {path}: конфликт в таблице снимает очередь, тексты сверят ворота")
+            continue
+        old_raw, new_raw = (blob(project, ref, path) for ref in (master, tree))
+        new = table_entries(new_raw, key)
+        if new is None and old_raw == new_raw:
+            say_not_judged(f"тексты мутаций {path}: таблица не разобрана и на master")
+            continue
+        if new is None:
+            found.append(Finding(NO_VERDICT, "тексты мутаций", f"{path} ветки не разобран: исправить YAML"))
+            continue
+        old = table_entries(old_raw, key) or {}
         picked = [name for name, item in new.items()
-                  if item.get("мутация") and (changed & set(entry_files(item)) or old.get(name) != item)]
-        out.append((variable, key, {n: old[n] for n in picked if n in old}, {n: new[n] for n in picked}))
-    return out
+                  if item.get("мутация") and (changed & set(map(select_checks.tree_path, entry_files(item)))
+                                               or old.get(name) != item)]
+        tables.append(TextTable(variable, key, {n: old[n] for n in picked if n in old}, {n: new[n] for n in picked}))
+    return tables, found
 
 
-def text_failures(project: Path, ref: str, env: dict, tables: list[tuple], side: int, folder: Path) -> set[str]:
-    """Строки «ПЛОХО» сверки текстов мутаций по выбранным записям одной стороны (2 — master, 3 — ветка).
-    Прибор и файлы механизмов выбранных записей — во временный каталог из ref: прибор судит пути
-    относительно своей рабочей папки."""
-    where = folder / f"side{side}"
-    entries = [item for table in tables for item in table[side].values()]
-    export_blobs(project, ref, ["scripts/mutation-probe.sh", "scripts/lib/config.sh", "scripts/lib/config.py",
-                                *(f for item in entries for f in entry_files(item))], where)
-    if not (where / "scripts/mutation-probe.sh").is_file():
-        return set()
-    variables = {}
-    for variable, key, *sides in tables:
-        target = folder / f"{variable}-{side}.yaml"
-        target.write_text(yaml.safe_dump({key: sides[side - 2] if key == "пробы"
-                                          else list(sides[side - 2].values())}, allow_unicode=True),
-                          encoding="utf-8")
+def text_failures(ctx: Context, ref: str, env: dict, sides: list[tuple[str, str, dict]], where: Path,
+                  package_sha: str | None) -> tuple[set[str], subprocess.CompletedProcess | None]:
+    """(строки «ПЛОХО» сверки текстов по записям одной стороны, прогон прибора без строки итога или None).
+    sides — [(переменная прибора, ключ таблицы, записи)]. Прибор со своими lib/ и файлы механизмов —
+    во временный каталог из ref: прибор судит пути относительно своей рабочей папки."""
+    entries = [item for _, _, records in sides for item in records.values()]
+    if not entries:
+        return set(), None
+    lib = git(ctx.project, "ls-tree", "-r", "-z", "--name-only", ref, "scripts/lib/").stdout.split("\0")
+    where.mkdir()
+    export_blobs(ctx, ref, ["scripts/mutation-probe.sh", *filter(None, lib),
+                            *(f for item in entries for f in entry_files(item))], where, package_sha)
+    # Корень пакета — сам на себя: прибор найдёт предмет в своей папке под именем из реестра, и строка
+    # отказа у обеих сторон одна (иначе беда master не вычлась бы из бед ветки).
+    variables = {"MECH_STARTER": select_checks.PACKAGE_ROOT.rstrip("/")}
+    for variable, key, records in sides:
+        target = where.with_name(f"{where.name}-{variable}.yaml")
+        target.write_text(yaml.safe_dump({key: records if key == "пробы" else list(records.values())},
+                                         allow_unicode=True), encoding="utf-8")
         variables[variable] = str(target)
-    proc = run_judge(where, ["bash", "scripts/mutation-probe.sh", "--сверить-тексты"], {**env, **variables})
-    return {line.strip()[len("ПЛОХО "):] for line in proc.stdout.splitlines() if line.strip().startswith("ПЛОХО ")}
+    proc = run_judge(ctx, where, ["bash", "scripts/mutation-probe.sh", "--сверить-тексты"], {**env, **variables})
+    bad = {line.strip()[len("ПЛОХО "):] for line in proc.stdout.splitlines() if line.strip().startswith("ПЛОХО ")}
+    return bad, None if TEXTS_DONE in proc.stdout else proc
+
+
+def text_advice(line: str, package_only: set[str], package_sha: str | None) -> str:
+    if any(name in line for name in package_only):
+        return (f"предмет живёт только в пакете, сверено с коммитом пакета {(package_sha or 'нет')[:10]}: "
+                "уложить заплату до подачи, а без неё — поправить текст")
+    return "текст мутации в probe-mutations.yaml (invariants.yaml) — под код ветки, ровно одно вхождение"
+
+
+def text_findings(ctx: Context, master: str, tree: str, tables: list[TextTable], env: dict,
+                  folder: Path) -> list[Finding]:
+    # Один коммит пакета на обе стороны: коммит посреди сверки читался бы как беда ветки.
+    package_sha = rev(ctx.package, "HEAD")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        on_master = pool.submit(text_failures, ctx, master, env, [(t.variable, t.key, t.master) for t in tables],
+                                folder / "texts-master", package_sha)
+        on_branch = pool.submit(text_failures, ctx, tree, env, [(t.variable, t.key, t.branch) for t in tables],
+                                folder / "texts-branch", package_sha)
+        (known, master_broken), (bad, broken) = on_master.result(), on_branch.result()
+    if broken:
+        return [no_verdict("тексты мутаций", broken)]
+    if master_broken:
+        say_not_judged("тексты мутаций master: прибор там не дошёл до итога, из бед ветки ничего не вычтено")
+    for line in sorted(bad & known):
+        say_not_judged(f"текст мутации стоит и на master: {line}")
+    package_only = {name for table in tables for item in table.branch.values() for name in entry_files(item)
+                    if select_checks.tree_path(name) is None}
+    return [Finding("мутации стоят", line, text_advice(line, package_only, package_sha))
+            for line in sorted(bad - known)]
+
+
+def checkout_copy(ctx: Context, tree: str, tip: str, conflicts: list[str], where: Path) -> None:
+    """Дерево tree файлами в where — свой репозиторий на объектах проекта: проверки зовут git ls-files,
+    а список деревьев проекта и его замки не тронуты. Реестр с маркерами конфликта — с вершины ветки."""
+    objects = git_out(ctx.project, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    git(ctx.project, "init", "-q", str(where))
+    (where / ".git/objects/info/alternates").write_text(objects + "\n", encoding="utf-8")
+    steps = [("read-tree", "--reset", "-u", tree), *([("checkout", tip, "--", *conflicts)] if conflicts else [])]
+    for step in steps:
+        proc = git(where, *step)
+        if proc.returncode:
+            raise Stop(6, f"предпроверка: дерево для проверок не собрано: {proc.stderr.strip()}")
+
+
+def tree_check_list(project: Path, ref: str) -> list[str] | None:
+    """Имена предпроверка_дерева в ref; ключа нет — пусто; None — ключ есть, а списка из него не вышло."""
+    raw = blob(project, ref, TRAIN)
+    try:
+        data = (load_yaml(raw) or {}) if raw else {}
+    except yaml.YAMLError:
+        return None
+    listed = data.get(TREE_CHECKS_KEY, []) if isinstance(data, dict) else None
+    return [str(name) for name in listed] if isinstance(listed, list) else None
+
+
+def declared_checks(where: Path) -> dict[str, str]:
+    gates = where / select_checks.GATES
+    return {check.name: check.text for check in
+            select_checks.parse_checks(gates.read_text(encoding="utf-8") if gates.is_file() else "")}
+
+
+def run_tree_checks(ctx: Context, where: Path, names: list[str], env: dict) -> dict[str, subprocess.CompletedProcess]:
+    """{имя: прогон} проверок, объявленных в gates.sh самого дерева; все одновременно."""
+    declared = declared_checks(where)
+    names = [name for name in names if name in declared]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(names) or 1) as pool:
+        return dict(zip(names, pool.map(lambda name: run_judge(ctx, where, ["bash", "-c", declared[name]], env),
+                                        names)))
+
+
+def missing_findings(missing: list[str], branch_list: list[str] | None) -> list[Finding]:
+    """Имени из списка нет в gates.sh ветки. Снятое веткой и из списка — переименование или вывод проверки."""
+    found = []
+    for name in missing:
+        if branch_list is not None and name not in branch_list:
+            say_not_judged(f"{name}: ветка сняла проверку и в {select_checks.GATES}, и в {TREE_CHECKS_KEY}")
+        else:
+            found.append(Finding("проверка дерева", name, f"проверки нет в {select_checks.GATES}, "
+                                 f"а {TREE_CHECKS_KEY} ({TRAIN}) её называет"))
+    return found
+
+
+def tree_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
+                  folder: Path) -> list[Finding]:
+    """Дешёвые проверки всего дерева кода по дереву слияния: очередь находила их красными через час ворот.
+    Красная и на master — беда не ветки. Список — из master: ветка не снимает с себя проверку."""
+    listed = tree_check_list(ctx.project, master)
+    if listed is None:
+        return [Finding(NO_VERDICT, "проверки дерева", f"{TREE_CHECKS_KEY} в {TRAIN} на master — не список имён")]
+    if not listed:
+        return []
+    checkout_copy(ctx, tree, tip, conflicts, folder / "tree")
+    runs = run_tree_checks(ctx, folder / "tree", listed, env)
+    found = missing_findings([name for name in listed if name not in runs], tree_check_list(ctx.project, tree))
+    found += [no_verdict(name, proc) for name, proc in runs.items() if not has_verdict(proc)]
+    red = {name: judge_tail(proc) for name, proc in runs.items() if is_red(proc)}
+    if red:
+        checkout_copy(ctx, master, master, [], folder / "master-tree")
+        on_master = run_tree_checks(ctx, folder / "master-tree", list(red), env)
+        for name in [name for name, proc in on_master.items() if is_red(proc)]:
+            say_not_judged(f"{name}: красна и на master")
+            del red[name]
+    return found + [Finding("проверка дерева", name, "красна на ветке поверх master:\n" + tail)
+                    for name, tail in red.items()]
+
+
+def trace_findings(ctx: Context, tree: str, carried: list[str], env: dict, folder: Path) -> list[Finding]:
+    """Следы установки в файлах для пакета — судьёй judge_traces. Master не вычитается: очередь его
+    здесь тоже не вычитает."""
+    where = folder / "carried"
+    where.mkdir()
+    # Рядом с файлами ветки — данные самого судьи: что сборка подменяет и чьи id карточек законны.
+    export_blobs(ctx, tree, [*carried, "harness/config/public-build.yaml", "harness/dev-map.yaml"], where)
+    proc = run_judge(ctx, where, trace_judge(ctx, where), env, "\n".join(carried))
+    if proc.returncode == 0:
+        return []
+    if not has_verdict(proc):
+        return [no_verdict("следы установки", proc)]
+    return [Finding("следы установки", "файлы, что едут в пакет", "убрать имена карточек:\n" + judge_tail(proc))]
+
+
+def untracked_findings(ctx: Context, tree: str, changes: list[tuple[str, str]]) -> list[Finding]:
+    """Новые файлы ветки, которые уже лежат неотслеживаемыми в основном дереве: git merge поверх них не
+    пишет, и отказ приходил после ворот. Журнал задачи очередь коммитит сама (commit_journals)."""
+    fresh = [path for status, path in changes
+             if status == "A" and not task_journal(path) and os.path.lexists(ctx.project / path)]
+    if not fresh:
+        return []
+    listing = git(ctx.project, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", *fresh)
+    if listing.returncode:
+        raise Stop(6, f"предпроверка: неотслеживаемые файлы не прочитаны: {listing.stderr.strip()}")
+    lying = [path for path in fresh if path in listing.stdout.split("\0")]
+    same = [(ctx.project / path).is_file() and (ctx.project / path).read_bytes() == raw
+            for path, raw in zip(lying, read_blobs(ctx.project, tree, lying))]
+    return [Finding("мешает слиянию", path, "лежит неотслеживаемым в основном дереве, с файлом ветки "
+                    + ("одинаковы: убрать оттуда до подачи" if equal else "разные: сверить и убрать оттуда до подачи"))
+            for path, equal in zip(lying, same)]
 
 
 def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str]) -> list[Finding]:
     """Судьи ветки по дереву слияния, без `git worktree`: файлы — blob'ами из дерева слияния во временный
     каталог. Реестр, конфликт которого снимает очередь, в дереве слияния с маркерами — карта берётся
-    с вершины ветки, таблица мутаций не судится."""
-    changed = {p for p in git_out(ctx.project, "diff", "--name-only", "-z", master, tree).split("\0") if p}
+    с вершины ветки, таблица мутаций не судится, следы ищутся в обеих сторонах. Собранный документ
+    с маркерами очередь строит заново — следов в нём не ищут."""
+    changes = branch_changes(ctx, master, tree)
+    changed = {path for _, path in changes}
+    carried = [path for path in carried_to_package(changes) if path not in conflicts or path in UNION_REGISTRIES]
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
-    tables = [] if MUTATION_TABLES[1][0] in conflicts else touched_tables(ctx.project, master, tree, changed)
-    tables = tables if any(table[3] for table in tables) else []
+    map_raw = blob(ctx.project, tip if MAP in conflicts else tree, MAP)
     with tempfile.TemporaryDirectory(prefix="mq-presubmit-") as raw, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         folder = Path(raw)
-        map_raw = blob(ctx.project, tip if MAP in conflicts else tree, MAP)
-        # Судья карты — самый долгий (разбор мегабайтной карты, десятки секунд): идёт рядом с остальными.
-        map_job = None
+        jobs = []
         if MAP in changed and MAP not in conflicts and map_raw is not None \
                 and (ctx.project / "scripts/pre-commit-gate.sh").is_file():
-            map_job = pool.submit(map_findings, ctx.project, env, folder, map_raw, blob(ctx.project, master, MAP))
-        found = pipeline_findings(branch_trailers(ctx.project, tip, master), map_raw)
-        if tables:
-            on_master = text_failures(ctx.project, master, env, tables, 2, folder)
-            fresh = text_failures(ctx.project, tree, env, tables, 3, folder) - on_master
-            found += [Finding("мутации стоят", line, "текст мутации в probe-mutations.yaml (invariants.yaml) — "
-                              "под код ветки, ровно одно вхождение") for line in sorted(fresh)]
-        return (map_job.result() if map_job else []) + found
+            jobs.append(pool.submit(map_findings, ctx, env, folder, map_raw, blob(ctx.project, master, MAP)))
+        if any(path.endswith(CODE_SUFFIXES) or (path.startswith(JUDGE_DATA[0]) and path.endswith(JUDGE_DATA[1]))
+               for path in changed):
+            jobs.append(pool.submit(tree_findings, ctx, master, tip, tree, conflicts, env, folder))
+        if carried:
+            jobs.append(pool.submit(trace_findings, ctx, tree, carried, env, folder))
+        # Таблицы — до разбора карты: два разбора YAML в одном процессе идут по очереди, а прибор ждёт таблиц.
+        tables, found = touched_tables(ctx.project, master, tree, changed, conflicts)
+        found += untracked_findings(ctx, tree, changes)
+        if any(table.branch for table in tables):
+            jobs.append(pool.submit(text_findings, ctx, master, tree, tables, env, folder))
+        jobs.append(pool.submit(pipeline_findings, branch_trailers(ctx.project, tip, master), map_raw))
+        return [finding for job in jobs for finding in job.result()] + found
 
 
 def presubmit_findings(ctx: Context, tip: str) -> tuple[list[Finding], list[str]]:
@@ -4187,8 +4441,10 @@ def presubmit_findings(ctx: Context, tip: str) -> tuple[list[Finding], list[str]
     if is_ancestor(ctx.project, tip, master):
         return [], []
     tree, conflicts = merge_preview(ctx.project, master, tip)
-    removable = set(built_files(ctx.project, master)) | set(UNION_REGISTRIES)
-    own = [path for path in conflicts if path not in removable]
+    # Разбор мегабайтного реестра ради собранных документов — секунды: без конфликта он не нужен.
+    removable = {*built_files(ctx.project, master), *UNION_REGISTRIES} if conflicts else set()
+    # Файл, удалённый веткой, очередь не снимет: ни собрать его, ни объединить не из чего.
+    own = [path for path in conflicts if path not in removable or rev(ctx.project, f"{tip}:{path}") is None]
     if own:
         return [Finding("конфликт с master", path, "rebase на master в своём дереве, снять конфликт, подать "
                         "снова") for path in own], own

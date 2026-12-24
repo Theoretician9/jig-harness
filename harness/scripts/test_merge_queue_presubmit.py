@@ -21,15 +21,46 @@
   * п8 мутация, что стоит и на master, — не судится;
   * п9 чистая ветка подаётся и сливается;
   * п10 дверь --без-предпроверки с причиной — заявка встаёт, причина в журнале;
-  * п11 --только-предпроверка — говорит вердикт, заявку не ставит.
+  * п11 --только-предпроверка — говорит вердикт, заявку не ставит;
+  * п12 предмет назван от пакета (`${STARTER_DIR}/harness/scripts/tool.py`), ветка правит его проектную
+    пару — отставший текст отказывает и назван именем случая;
+  * п13 та же мутация отстала и на master — не судится;
+  * п14 предмет живёт только в пакете (`${STARTER_DIR}/USTANOVIT.sh`): отставший текст ветки — отказ,
+    верный — чисто; незакоммиченное в пакете не судится, сам пакет не тронут;
+  * п15 проверки всего дерева из `предпроверка_дерева:` (release-train.yaml), командой из gates.sh:
+    git без флага и `| grep -q` под pipefail — отказ с именем проверки (судьи — настоящие);
+  * п16 проверка красна и на master — ветку не держит;
+  * п17 в диффе нет .sh/.py — проверки дерева не зовутся;
+  * п18 имени из списка нет в gates.sh — отказ с именем, а не молчание;
+  * п19 ветка вычистила список проверок — её судят всё равно: список из master;
+  * п20 судья упал (traceback, SIGKILL) и на ветке, и на master — «проверка не исполнилась», не «чисто»;
+  * п21 master починил, ветка отстала — судится дерево слияния, а не вершина ветки;
+  * п22 конфликт в снимаемом реестре и правка .py — проверки дерева не видят маркеров, несверенные
+    тексты мутаций названы строкой;
+  * п23 судья висит — снят по пределу вместе с потомками, назван находкой;
+  * п24 прибор сверки текстов: новый файл lib ветки ему виден; упал или без строки итога — находка;
+  * п25 `предпроверка_дерева` есть, а не список — отказ;
+  * п26 проверка снята веткой и в gates.sh, и в списке (переименование) — строка, а не отказ;
+  * п27 коммит в пакет посреди сверки не меняет её: sha пакета взят один раз;
+  * п28 правка данных судьи (yaml в harness/config) судится, как правка кода;
+  * п29 таблица мутаций, сломанная веткой, — находка;
+  * п30 собранный документ удалён веткой, а master его пересобрал — «конфликт с master» с именем;
+  * п31 след установки (id карточки) в файле для пакета, не .sh/.py, — отказ с файлом и строкой; в файле,
+    что в пакет не едет, — не след; судить нечем — находка;
+  * п32 судья карты упал и на ветке, и на master — находка;
+  * п33 новый файл ветки уже лежит неотслеживаемым в основном дереве — отказ с перечнем и пометкой
+    «одинаковы / разные», сами файлы не тронуты; лежащий под .gitignore слиянию не мешает, а
+    журнал задачи очередь коммитит сама — не находка.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py
 """
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -43,6 +74,7 @@ TABLE = "harness/config/probe-mutations.yaml"
 STUB_GATE = """#!/usr/bin/env bash
 if [ "${1:-}" = "--devmap-only" ]; then
   echo "$2" >> "$LOG_DIR/stub-devmap.log"
+  if grep -q УПАЛ "$2"; then kill -9 $$; fi
   if grep -q ПЛОХО "$2"; then echo "[dev-map] ✗ стенд: в карте ПЛОХО"; exit 1; fi
   exit 0
 fi
@@ -278,9 +310,401 @@ def case_dry(tmp: Path) -> None:
     mq.check("п11: время предпроверки в отчёте", True, isinstance(data.get("предпроверка_с"), (int, float)))
 
 
+# Предмет записи назван от пакета: первый едет из проекта (пара scripts/tool.py), второй живёт только там.
+TWIN_CASE, INSTALLER_CASE = "порча пары из пакета", "порча установщика"
+INSTALLER = "USTANOVIT.sh"
+
+
+def package_table(installer_text: str = "шаг=1") -> str:
+    return ("пробы:\n"
+            "  scripts/test_twin.py:\n    механизм: ${STARTER_DIR}/harness/scripts/tool.py\n"
+            f"    мутация: ['s@x = 1@x = 2@']\n    мутация_случай: ['{TWIN_CASE}']\n"
+            f"  scripts/test_installer.py:\n    механизм: ${{STARTER_DIR}}/{INSTALLER}\n"
+            f"    мутация: ['s@{installer_text}@шаг=0@']\n    мутация_случай: ['{INSTALLER_CASE}']\n")
+
+
+def package_stand(tmp: Path, name: str) -> mq.Stand:
+    s = stand(tmp, name)
+    mq.commit_files(s.proj, {TABLE: package_table()}, "предметы от пакета")
+    mq.commit_files(s.pkg, {TABLE: package_table(), INSTALLER: "шаг=1\n"}, "установщик в пакете")
+    return s
+
+
+def case_package_twin_lost(tmp: Path) -> None:
+    # Поломка: путь от пакета сравнивается с путём ветки буквально — запись не судится вовсе (24.12).
+    print("п12) предмет от пакета, ветка правит его пару в проекте — отказ «мутации стоят»")
+    s = package_stand(tmp, "p12")
+    branch, wt = s.tree("p12")
+    s.change(wt, "scripts/tool.py", "x = 3\n", "ветка правит код под мутацией")
+    code, data, out = s.queue(branch, "--json")
+    mq.check("п12: код 3, один отказ «мутации стоят»", (3, ["мутации стоят"]), (code, presubmit_fields(data)))
+    mq.check("п12: названы случай и предмет как в реестре", (True, True),
+             (TWIN_CASE in out, "${STARTER_DIR}/harness/scripts/tool.py" in out))
+    mq.check("п12: заявки нет, ворота не шли", ([], False), (queued(s), gates_ran(s)))
+
+
+def case_package_twin_red_on_master(tmp: Path) -> None:
+    # Поломка: сторона названа в пути предмета — строки master и ветки не вычитаются.
+    print("п13) мутация предмета от пакета отстала и на master — не судится")
+    s = package_stand(tmp, "p13")
+    mq.commit_files(s.proj, {"scripts/tool.py": "x = 5\n"}, "master увёл код из-под мутации")
+    branch, wt = s.tree("p13")
+    s.change(wt, "scripts/tool.py", "x = 5\ny = 0\n", "ветка правит тот же файл")
+    code, data, _ = s.queue(branch, "--только-предпроверка", "--json")
+    mq.check("п13: код 0, отказов нет", (0, []), (code, presubmit_fields(data)))
+
+
+def case_package_only(tmp: Path) -> None:
+    # Поломка: предмета нет в проекте — «файла нет на диске» у верного текста либо молчание у отставшего.
+    print("п14) предмет живёт только в пакете — сверка по коммиту пакета, только чтение")
+    s = package_stand(tmp, "p14")
+    mq.commit_files(s.pkg, {INSTALLER: "шаг=2\n"}, "установщик сменил строку")
+    s.write(s.pkg, INSTALLER, "шаг=3\n")
+    before = (s.sha("HEAD", s.pkg), mq.git(s.pkg, "status", "--porcelain"), s.read(INSTALLER, s.pkg))
+    for name, text, expected in (("p14a", "шаг=2", (0, [])), ("p14b", "шаг=3", (3, ["мутации стоят"]))):
+        branch, wt = s.tree(name)
+        s.change(wt, TABLE, package_table(text), "ветка правит текст мутации")
+        code, data, out = s.queue(branch, "--только-предпроверка", "--json")
+        mq.check(f"п14: текст «{text}» при «шаг=2» в коммите пакета", expected, (code, presubmit_fields(data)))
+        mq.check(f"п14: случай назван только в отказе («{text}»)", bool(expected[0]), INSTALLER_CASE in out)
+        mq.check(f"п14: совет — уложить заплату, назван коммит пакета («{text}»)", bool(expected[0]),
+                 "уложить заплату" in out and before[0][:10] in out)
+    mq.check("п14: пакет не тронут", before,
+             (s.sha("HEAD", s.pkg), mq.git(s.pkg, "status", "--porcelain"), s.read(INSTALLER, s.pkg)))
+
+
+TREE_JUDGES = {"quotepath": "scripts/check-quotepath-flag.py",
+               "падение под set -e": "scripts/check-failure-under-set-e.py"}
+TRACE = "след дерева"
+BLIND_GIT = 'import subprocess\nsubprocess.run(["{}", "ls-files"])\n'.format("git")
+PIPED_GREP = "#!/usr/bin/env bash\nset -euo pipefail\nif printf 'x' | grep -q x; then echo y; fi\n"
+
+
+def tree_stand(tmp: Path, name: str) -> mq.Stand:
+    """Стенд с настоящими судьями дерева; третья проверка только оставляет след своего запуска."""
+    s = stand(tmp, name)
+    files = {rel: (SOURCE.parent / rel).read_text(encoding="utf-8")
+             for rel in (*TREE_JUDGES.values(), "scripts/lib/layout_manifest.py", "scripts/lib/demon_parts.py",
+                         "harness/config/pipe-grep-q.yaml")}
+    names = [*TREE_JUDGES, TRACE]
+    files["scripts/gates.sh"] = s.read("scripts/gates.sh") + "".join(
+        f'проверка "{check}" python3 {path}\n' for check, path in TREE_JUDGES.items()
+    ) + f'проверка "{TRACE}" bash -c \'echo x >> "$LOG_DIR/tree.log"\'\n'
+    files["harness/config/release-train.yaml"] = s.read("harness/config/release-train.yaml") + \
+        "предпроверка_дерева:\n" + "".join(f"  - {check}\n" for check in names)
+    mq.commit_files(s.proj, files, "судьи дерева")
+    return s
+
+
+def tree_verdict(s: mq.Stand, name: str, rel: str, text: str) -> tuple:
+    branch, wt = s.tree(name)
+    s.change(wt, rel, text, "правка ветки")
+    code, data, _ = s.queue(branch, "--только-предпроверка", "--json")
+    return code, [(f.get("класс"), f.get("где")) for f in data.get("предпроверка") or []]
+
+
+def case_tree_red(tmp: Path) -> None:
+    # Поломка: проверки дерева узнаются через час ворот (С10-F и С13-H, 24.12); имя проверки не названо.
+    print("п15) проверка всего дерева красна на ветке — отказ с её именем")
+    s = tree_stand(tmp, "p15")
+    mq.check("п15: git без флага", (3, [("проверка дерева", "quotepath")]),
+             tree_verdict(s, "p15a", "scripts/blind.py", BLIND_GIT))
+    mq.check("п15: `| grep -q` под pipefail", (3, [("проверка дерева", "падение под set -e")]),
+             tree_verdict(s, "p15b", "scripts/piped.sh", PIPED_GREP))
+    mq.check("п15: чистая правка кода — чисто", (0, []), tree_verdict(s, "p15c", "scripts/ok.py", "x = 1\n"))
+
+
+def case_tree_red_on_master(tmp: Path) -> None:
+    # Поломка: чужая красная master держит каждую подачу.
+    print("п16) проверка дерева красна и на master — не судится")
+    s = tree_stand(tmp, "p16")
+    mq.commit_files(s.proj, {"scripts/blind.py": BLIND_GIT}, "master красен")
+    code, found, out = branch_verdict(s, "p16", CODE)
+    mq.check("п16: код 0, отказов нет", (0, []), (code, found))
+    mq.check("п16: непосуженное названо", True, "quotepath: красна и на master" in out)
+
+
+def case_tree_no_code(tmp: Path) -> None:
+    # Поломка: правка карты или документа платит за проверки кода.
+    print("п17) в диффе нет .sh/.py — проверки дерева не зовутся")
+    s = tree_stand(tmp, "p17")
+    mq.check("п17: правка текста — чисто", (0, []), tree_verdict(s, "p17a", "a.txt", "ветка\n"))
+    mq.check("п17: следа запуска нет", False, (s.logs / "tree.log").exists())
+    tree_verdict(s, "p17b", "scripts/ok.py", "x = 1\n")
+    mq.check("п17: на правке кода след есть", True, (s.logs / "tree.log").exists())
+
+
+def case_tree_unknown(tmp: Path) -> None:
+    # Поломка: проверку переименовали в gates.sh, и предпроверка молча перестала её звать.
+    print("п18) имени из списка нет в gates.sh ветки — отказ с именем")
+    s = tree_stand(tmp, "p18")
+    gates = s.read("scripts/gates.sh").replace('"quotepath"', '"quotepath-2"')
+    mq.check("п18: названа пропавшая проверка", (3, [("проверка дерева", "quotepath")]),
+             tree_verdict(s, "p18", "scripts/gates.sh", gates))
+
+
+JUDGE = "scripts/judge.sh"
+UNRUN = "проверка не исполнилась"
+CODE = {"scripts/ok.py": "x = 1\n"}
+
+
+def judge_stand(tmp: Path, name: str, judge: str, listed: str = "предпроверка_дерева: [судья]\n",
+                files: dict | None = None) -> mq.Stand:
+    """Стенд с одной проверкой дерева «судья»; её текст лежит в самом дереве."""
+    s = stand(tmp, name)
+    train = "harness/config/release-train.yaml"
+    mq.commit_files(s.proj, {
+        JUDGE: judge, "scripts/gates.sh": s.read("scripts/gates.sh") + f'проверка "судья" bash {JUDGE}\n',
+        train: s.read(train) + listed, **(files or {})}, "судья дерева")
+    return s
+
+
+def checked_branch(s: mq.Stand, branch: str, **env: str) -> tuple:
+    """(код, [(класс, где)], вывод) предпроверки ветки."""
+    code, data, out = s.queue(branch, "--только-предпроверка", "--json", **env)
+    return code, [(f.get("класс"), f.get("где")) for f in data.get("предпроверка") or []], out
+
+
+def branch_verdict(s: mq.Stand, name: str, files: dict, **env: str) -> tuple:
+    branch, wt = s.tree(name)
+    mq.commit_files(wt, files, "правка ветки")
+    return checked_branch(s, branch, **env)
+
+
+def case_tree_list_cut(tmp: Path) -> None:
+    # Поломка: список берётся из ветки — она снимает с себя проверку.
+    print("п19) ветка вычистила предпроверка_дерева — судится по списку master")
+    s = judge_stand(tmp, "p19", "[ ! -f scripts/bad.py ]\n")
+    cut = s.read("harness/config/release-train.yaml").replace("[судья]", "[]")
+    code, found, _ = branch_verdict(s, "p19", {"harness/config/release-train.yaml": cut, "scripts/bad.py": "x = 1\n"})
+    mq.check("п19: отказ с именем проверки", (3, [("проверка дерева", "судья")]), (code, found))
+
+
+def case_judge_crashed(tmp: Path) -> None:
+    # Поломка: «упал» не отличается от «красно»: обе стороны вычлись — чисто; либо красна только при коде 1.
+    print("п20) судья упал на обеих сторонах — находка, а не «чисто»")
+    for name, judge in (("p20a", "python3 -c 'raise ValueError(1)'\n"), ("p20b", "kill -9 $$\n")):
+        code, found, _ = branch_verdict(judge_stand(tmp, name, judge), name, CODE)
+        mq.check(f"п20: названа неисполненная проверка ({judge.split()[0]})", (3, [(UNRUN, "судья")]), (code, found))
+
+
+def case_master_fixed(tmp: Path) -> None:
+    # Поломка: судится вершина ветки — починенное в master отказывает отставшей ветке.
+    print("п21) master починил, ветка отстала — чисто")
+    s = judge_stand(tmp, "p21", "! grep -q плохо a.txt\n", files={"a.txt": "плохо\n"})
+    branch, wt = s.tree("p21")
+    mq.commit_files(wt, CODE, "правка ветки")
+    mq.commit_files(s.proj, {"a.txt": "хорошо\n"}, "master починил")
+    code, found, _ = checked_branch(s, branch)
+    mq.check("п21: код 0, отказов нет", (0, []), (code, found))
+
+
+def case_registry_markers(tmp: Path) -> None:
+    # Поломка: проверка читает реестр с маркерами конфликта, который снимет очередь; пропуск текстов молчит.
+    print("п22) конфликт в снимаемом реестре и правка кода — маркеров проверка не видит")
+    s = judge_stand(tmp, "p22", "! grep -q '^<<<<<<<' " + TABLE + "\n")
+    branch, wt = s.tree("p22")
+    mq.commit_files(wt, {**CODE, TABLE: TABLE_TEXT + "  scripts/test_b.py: {}\n"}, "ветка дописала реестр")
+    mq.commit_files(s.proj, {TABLE: TABLE_TEXT + "  scripts/test_m.py: {}\n"}, "master дописал реестр")
+    code, found, out = checked_branch(s, branch)
+    mq.check("п22: код 0, отказов нет", (0, []), (code, found))
+    mq.check("п22: несверенные тексты названы", True, f"не судила · тексты мутаций {TABLE}" in out)
+
+
+def alive(pid: int) -> bool:
+    stat = Path(f"/proc/{pid}/stat")
+    return stat.exists() and stat.read_text(encoding="utf-8").rpartition(")")[2].split()[0] != "Z"
+
+
+def case_judge_hangs(tmp: Path) -> None:
+    # Поломка: предела нет — подача ждёт судью вечно; снят один bash, а потомок живёт.
+    print("п23) судья висит — снят по пределу и назван")
+    s = judge_stand(tmp, "p23", 'sleep 300 & echo $! > "$LOG_DIR/sleep.pid"\nwait\n')
+    with s.conf.open("a", encoding="utf-8") as fh:
+        fh.write('MERGE_QUEUE_PRESUBMIT_JUDGE_S="10"\n')
+    code, found, out = branch_verdict(s, "p23", CODE)
+    mq.check("п23: названа неуложившаяся проверка", (3, True), (code, (UNRUN, "судья") in found))
+    mq.check("п23: причина — предел", True, "не уложилась в 10 с" in out)
+    sleeper = int((s.logs / "sleep.pid").read_text(encoding="utf-8"))
+    left = alive(sleeper)
+    mq.check("п23: потомок судьи снят", False, left)
+    if left:
+        os.kill(sleeper, signal.SIGKILL)
+
+
+def case_texts_unrun(tmp: Path) -> None:
+    # Поломка: код прибора не читается, пустой вывод — «чисто»; новый lib прибора не выгружен.
+    print("п24) прибор сверки текстов не дошёл до итога — находка")
+    s = stand(tmp, "p24")
+    device = s.read("scripts/mutation-probe.sh")
+    lagging = {"scripts/tool.py": "x = 3\n"}
+    loads = device.replace("\nkonf_zagruzit\n", "\n. scripts/lib/fresh.sh || exit 7\nkonf_zagruzit\n", 1)
+    mq.check("п24: якорь стенда на месте", True, loads != device)
+    code, found, _ = branch_verdict(s, "p24a", {**lagging, "scripts/mutation-probe.sh": loads,
+                                                "scripts/lib/fresh.sh": "fresh=1\n"})
+    mq.check("п24: с новым lib отставший текст судится", (3, ["мутации стоят"]), (code, [kind for kind, _ in found]))
+    for name, text in (("p24b", "exit 0\n"), ("p24c", "exit 7\n")):
+        code, found, _ = branch_verdict(s, name, {**lagging, "scripts/mutation-probe.sh": text})
+        mq.check(f"п24: прибор без итога ({text.strip()}) — находка", (3, [(UNRUN, "тексты мутаций")]), (code, found))
+    code, found, _ = branch_verdict(s, "p24d", lagging, HARNESS_MUTPROBE_DEPTH="1")
+    mq.check("п24: отказ вложенного прибора — находка", (3, [(UNRUN, "тексты мутаций")]), (code, found))
+
+
+def case_list_broken(tmp: Path) -> None:
+    # Поломка: ключ не список — проверок ноль, «чисто».
+    print("п25) предпроверка_дерева не список — отказ")
+    s = judge_stand(tmp, "p25", "exit 0\n", "предпроверка_дерева: судья\n")
+    code, found, _ = branch_verdict(s, "p25", CODE)
+    mq.check("п25: находка", (3, [(UNRUN, "проверки дерева")]), (code, found))
+
+
+def case_check_renamed(tmp: Path) -> None:
+    # Поломка: переименование проверки не подать без двери --без-предпроверки.
+    print("п26) проверка переименована и в gates.sh, и в списке — строка, а не отказ")
+    s = judge_stand(tmp, "p26", "exit 0\n")
+    files = {rel: s.read(rel).replace("судья", "судья-2")
+             for rel in ("scripts/gates.sh", "harness/config/release-train.yaml")}
+    code, found, out = branch_verdict(s, "p26", files)
+    mq.check("п26: код 0, отказов нет", (0, []), (code, found))
+    mq.check("п26: снятая проверка названа", True, "не судила · судья: ветка сняла" in out)
+
+
+GIT_SHIM = """#!/usr/bin/env bash
+# Перед первым чтением файла пакета в нём появляется коммит соседа.
+case " $* " in *" {pkg} cat-file "*) if mkdir "{once}" 2>/dev/null; then
+  echo 'шаг=2' > "{pkg}/{installer}"; "{git}" -C "{pkg}" commit -qam сосед >/dev/null 2>&1; fi ;; esac
+exec "{git}" "$@"
+"""
+
+
+def case_package_moves(tmp: Path) -> None:
+    # Поломка: HEAD пакета читается заново — коммит соседа посреди сверки отказывает здоровой ветке.
+    print("п27) коммит в пакет посреди сверки — здоровая ветка проходит")
+    s = stand(tmp, "p27")
+    mq.commit_files(s.pkg, {INSTALLER: "шаг=1\n"}, "установщик в пакете")
+    shim = tmp / "p27-bin"
+    shim.mkdir()
+    (shim / "git").write_text(GIT_SHIM.format(git=shutil.which("git"), pkg=s.pkg, once=tmp / "p27-once",
+                                              installer=INSTALLER), encoding="utf-8")
+    (shim / "git").chmod(0o755)
+    branch, wt = s.tree("p27")
+    mq.commit_files(wt, {TABLE: package_table()}, "ветка добавила запись")
+    before = s.sha("HEAD", s.pkg)
+    code, found, _ = checked_branch(s, branch, PATH=f"{shim}:{os.environ['PATH']}")
+    mq.check("п27: код 0, отказов нет", (0, []), (code, found))
+    mq.check("п27: коммит соседа был", True, before != s.sha("HEAD", s.pkg))
+
+
+def case_judge_data(tmp: Path) -> None:
+    # Поломка: ветка убрала запись из данных судьи — проверки не звались, очередь краснеет через час.
+    print("п28) правка данных судьи судится, как правка кода")
+    data = "harness/config/judge-data.yaml"
+    s = judge_stand(tmp, "p28", f"grep -q запись {data}\n", files={data: "- запись\n"})
+    code, found, _ = branch_verdict(s, "p28", {data: "[]\n"})
+    mq.check("п28: отказ с именем проверки", (3, [("проверка дерева", "судья")]), (code, found))
+
+
+def case_table_broken(tmp: Path) -> None:
+    # Поломка: сломанный YAML таблицы читается пустым — тексты молча не сверены.
+    print("п29) таблица мутаций сломана веткой — находка")
+    s = stand(tmp, "p29")
+    code, found, _ = branch_verdict(s, "p29a", {TABLE: "пробы: [\n"})
+    mq.check("п29: находка", (3, [(UNRUN, "тексты мутаций")]), (code, found))
+    mq.commit_files(s.proj, {TABLE: "пробы: [\n"}, "master сломал таблицу")
+    code, found, out = branch_verdict(s, "p29b", {"scripts/tool.py": "x = 3\n"})
+    mq.check("п29: сломана и на master — строка, а не отказ", (0, [], True),
+             (code, found, "таблица не разобрана и на master" in out))
+
+
+def case_built_deleted(tmp: Path) -> None:
+    # Поломка: «pathspec did not match», код 6 — вместо названного конфликта.
+    print("п30) собранный документ удалён веткой, master его пересобрал — назван конфликт")
+    s = judge_stand(tmp, "p30", "exit 0\n", files={
+        "docs/built.md": "раз\n", "harness/config/mechanisms.yaml":
+        "механизмы:\n- файл: scripts/build-it.py\n  собирает: docs/built.md\n"})
+    branch, wt = s.tree("p30")
+    mq.git(wt, "rm", "-q", "docs/built.md")
+    mq.commit_files(wt, CODE, "ветка сняла документ")
+    mq.commit_files(s.proj, {"docs/built.md": "два\n"}, "master пересобрал")
+    code, found, _ = checked_branch(s, branch)
+    mq.check("п30: код 1, документ назван", (1, [("конфликт с master", "docs/built.md")]), (code, found))
+
+
+def case_traces(tmp: Path) -> None:
+    # Поломка: след узнаётся в пачке через час; судятся только .sh/.py; судья упал — «чисто».
+    print("п31) след установки в файле для пакета — отказ")
+    s = stand(tmp, "p31")
+    trace = "заметка\nсм. hr.auto\n"
+    refused = (3, ["следы установки"])
+    code, found, out = branch_verdict(s, "p31a", {"harness/skills/note.md": trace})
+    mq.check("п31: отказ «следы установки»", refused, (code, [kind for kind, _ in found]))
+    mq.check("п31: названы файл, строка и карточка", True, "harness/skills/note.md:2: карточка=hr.auto" in out)
+    code, found, _ = branch_verdict(s, "p31b", {"docs/note.md": trace})
+    mq.check("п31: в пакет не едет — не след", (0, []), (code, found))
+    branch, wt = s.tree("p31c")
+    mq.commit_files(wt, {TABLE: TABLE_TEXT + "  scripts/test_b.py: {}  # hr.auto\n"}, "след в реестре")
+    mq.commit_files(s.proj, {TABLE: TABLE_TEXT + "  scripts/test_m.py: {}\n"}, "master дописал реестр")
+    code, found, _ = checked_branch(s, branch)
+    mq.check("п31: след в реестре с конфликтом виден", refused, (code, [kind for kind, _ in found]))
+    s.write(s.proj, "dev-map.yaml", "tracks: [\n")
+    code, found, _ = branch_verdict(s, "p31d", {"harness/skills/note.md": "чисто\n"})
+    mq.check("п31: карта проекта не читается, судить нечем — находка", (3, [(UNRUN, "следы установки")]), (code, found))
+
+
+def case_map_judge_crashed(tmp: Path) -> None:
+    # Поломка: судья карты снят на обеих сторонах — «красна и на master», чисто.
+    print("п32) судья карты упал на обеих сторонах — находка")
+    s = stand(tmp, "p32")
+    mq.commit_files(s.proj, {"dev-map.yaml": devmap() + "# УПАЛ\n"}, "карта роняет судью")
+    code, found, _ = branch_verdict(s, "p32", {"dev-map.yaml": devmap(card("hr.b", "wip")) + "# УПАЛ\n"})
+    mq.check("п32: находка", (3, [(UNRUN, "судья карты")]), (code, found))
+
+
+JOURNAL = ".tasks/hr.a/журнал.md"
+
+
+def case_untracked_in_main(tmp: Path) -> None:
+    # Поломка: слияние срывается кодом 4 после ворот — git не пишет поверх неотслеживаемого файла (24.12).
+    print("п33) новый файл ветки лежит неотслеживаемым в основном дереве — отказ с перечнем")
+    s = stand(tmp, "p33")
+    mq.commit_files(s.proj, {".gitignore": s.read(".gitignore") + "*.cache\n"}, "исключения")
+    lying = {"docs/та же.md": "текст\n", "docs/другая.md": "черновик\n", "docs/x.cache": "кэш\n"}
+    for rel, text in lying.items():
+        s.write(s.proj, rel, text)
+    s.write(s.proj, "docs/чужая.md", "не из ветки\n")
+    s.write(s.proj, JOURNAL, "- запись main\n")
+    branch, wt = s.tree("p33")
+    for rel, text in {**lying, "docs/другая.md": "итог\n", "docs/новая.md": "итог\n",
+                      JOURNAL: "- запись ветки\n"}.items():
+        s.write(wt, rel, text)
+    mq.git(wt, "add", "-f", "docs", JOURNAL)
+    mq.git(wt, "commit", "-qm", "бумаги ветки")
+    code, data, _ = s.queue(branch, "--json")
+    found = {f.get("где"): f.get("что_делать", "") for f in data.get("предпроверка") or []}
+    mq.check("п33: код 3, названы оба файла и только они", (3, ["docs/другая.md", "docs/та же.md"]),
+             (code, sorted(found)))
+    mq.check("п33: пометка «одинаковы / разные»", (True, True),
+             ("одинаковы" in found.get("docs/та же.md", ""), "разные" in found.get("docs/другая.md", "")))
+    mq.check("п33: файлы основного дерева не тронуты", lying, {rel: s.read(rel) for rel in lying})
+    mq.check("п33: заявки нет, ворота не шли", ([], False), (queued(s), gates_ran(s)))
+
+
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok,
-         case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry)
+         case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
+         case_package_twin_lost, case_package_twin_red_on_master, case_package_only,
+         case_tree_red, case_tree_red_on_master, case_tree_no_code, case_tree_unknown,
+         case_tree_list_cut, case_judge_crashed, case_master_fixed, case_registry_markers, case_judge_hangs,
+         case_texts_unrun, case_list_broken, case_check_renamed, case_package_moves, case_judge_data,
+         case_table_broken, case_built_deleted, case_traces, case_map_judge_crashed,
+         case_untracked_in_main)
+
+
+def run_case(case, tmp: Path) -> None:
+    try:
+        case(tmp)
+    except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
+        mq.check(f"{case.__name__}: без исключения", None, f"{type(exc).__name__}: {exc}")
 
 
 def main() -> int:
@@ -291,13 +715,9 @@ def main() -> int:
     # прибор: п6/п7 зеленели бы молча, а чистая копия краснела. Подача в жизни идёт с глубины 0.
     os.environ.pop("HARNESS_MUTPROBE_DEPTH", None)
     with tempfile.TemporaryDirectory(prefix="mq-presubmit-") as raw:
-        for case in CASES:
-            try:
-                case(Path(raw))
-            except Exception as exc:  # noqa: BLE001 — падение случая = провал, не падение пробы
-                mq.checked += 1
-                mq.failed += 1
-                print(f"  ПЛОХО {case.__name__}: исключение {type(exc).__name__}: {exc}")
+        # У каждого случая свой стенд, а время уходит на git и python стенда — случаи идут рядом.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda case: run_case(case, Path(raw)), CASES))
     print(f"SELFTEST: {'зелёный' if not mq.failed else 'КРАСНЫЙ'} ({mq.checked} проверок, "
           f"{len(CASES)} случаев, неудач {mq.failed})")
     return 1 if mq.failed else 0

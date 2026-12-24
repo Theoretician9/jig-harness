@@ -64,7 +64,8 @@ export SELF_PROMPT_LIVE_SH="$STAND/self-prompt-live.sh"
 trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$STAND"' EXIT
 
 # Тело функции из живого файла; пусто — функции нет.
-body() { sed -n "/^$1() {/,/^}/p" "$WARDEN"; }
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
+body() { sed -n "/^$1() {/,/^}/p" "$WARDEN_TEXT"; }
 
 # ── 1. чистая функция ───────────────────────────────────────────────────────
 FUNC="$STAND/verdict.sh"
@@ -229,7 +230,7 @@ case_check "ворота закрыты — «/exit» в панель не по�
 case_check "ворота закрыты — «/clear» в панель не подаётся" "" "$(sent_via_prompt 1 /clear)"
 case_check "ворота открыты — «/exit» уходит, как раньше" "/exit" "$(sent_via_prompt 0 /exit)"
 case_check "«/clear» не подаётся мимо agent_rotation_prompt (pane_command text \"/clear\" в файле нет)" \
-    "0" "$(grep -c 'pane_command text "/clear"' "$WARDEN")"
+    "0" "$(grep -c 'pane_command text "/clear"' "$WARDEN_TEXT")"
 case_check "rotate_clear подаёт «/clear» через agent_rotation_prompt" \
     "да" "$(yes_no grep -q 'agent_rotation_prompt "/clear"' <<< "$(body rotate_clear)")"
 

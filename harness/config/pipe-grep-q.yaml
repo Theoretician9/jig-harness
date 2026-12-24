@@ -14,7 +14,11 @@
   harness/demons/memory-revision.sh: 1
   harness/demons/panel-tunnel.sh: 3
   harness/demons/product-health.sh: 11
-  harness/demons/session-warden.sh: 19
+  # Сторож сессий разрезан на части: прежние 19 мест разошлись по ним, новых нет.
+  harness/demons/session-warden.sh: 3
+  scripts/lib/warden_selftest.sh: 9
+  scripts/lib/warden_selftest_rotation.sh: 3
+  scripts/lib/warden_signs.sh: 4
   harness/demons/task-closer.sh: 4
   harness/demons/tokens-collector.sh: 3
   scripts/check-secrets.sh: 36

@@ -556,6 +556,8 @@ done
 # скрипт молча. Так умирал сторож сессий, когда fuser не показывал
 # держателя лока — ни одной строки в лог, ротации нет (улика 11.09.2026).
 проверка "падение под set -e" python3 scripts/check-failure-under-set-e.py
+# Часть без source — функции, которых у демона нет: обход упал бы на первом вызове.
+проверка "части демонов"   python3 scripts/test_demon_parts.py
 # Середина пайплайна: спека и её ревью у крупной задачи (первый пункт владельца
 # 11.09). Уровень задачи — из замера индекса, а не из заявленного объёма.
 проверка "пайплайн-гейт"  python3 scripts/check-pipeline.py
@@ -588,6 +590,7 @@ done
 проверка "искатели-глав"  python3 scripts/check-unified-seekers.py
 проверка "семена"         python3 scripts/check-seed-templates.py
 проверка "семена-самотест" python3 scripts/check-seed-templates.py --selftest
+проверка "подсказки семян и сторож" python3 scripts/test_seed_hints_obey_guard.py
 проверка "искатели-самотест" python3 scripts/check-unified-seekers.py --selftest
 проверка "сторож паузы" python3 scripts/hooks/pause_guard.py --selftest
 проверка "корень-самотест" python3 scripts/check-install-root.py --selftest
@@ -694,6 +697,7 @@ done
 проверка "снятие из карты"  python3 scripts/test_archive_map.py
 проверка "дубли в карте"  python3 scripts/test_weed_duplicates.py
 проверка "донос тревог sentinel" python3 scripts/test_sentinel_drain.py
+проверка "sentinel: журналы root" python3 scripts/test_sentinel_root_logs.py
 проверка "сторож меток: стенд" python3 scripts/test_heartbeat_watch_alerts.py
 проверка "сторож меток: только падения" python3 scripts/test_heartbeat_watch_failures.py
 проверка "писатель карты lib" python3 scripts/test_cards_lib.py

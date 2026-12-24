@@ -76,6 +76,14 @@ def git_root(product: Path) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+def release_cmd(dc: str, built: list, services: dict, force: str = "") -> str:
+    """Одним вызовом `up` compose держит API без ответа, пока гасит воркеры: служба с портом
+    наружу идёт своим вызовом, последней. --no-deps не трогает базу."""
+    exposed = [n for n in built if services[n].get("ports")]
+    batches = [[n for n in built if n not in exposed], *([n] for n in exposed)]
+    return " && ".join(f"{dc} up -d --no-deps --no-build {force}{' '.join(b)}" for b in batches if b)
+
+
 def template(product: Path, compose: Path, data: dict) -> str:
     services = data.get("services") or {}
     project = project_name(compose, data)
@@ -92,10 +100,14 @@ def template(product: Path, compose: Path, data: dict) -> str:
     if built:
         out += [line("STACK_BUILD_CMD", f"{dc} build {names}", "только образы: службы поднимет RELEASE"),
                 line("STACK_BUILD_NOCACHE_CMD", f"{dc} build --no-cache {names}"),
-                line("STACK_RELEASE_CMD", f"{dc} up -d --force-recreate {names}", "после миграций"),
-                line("STACK_UP_CMD", f"{dc} up -d --no-build", "подъём при откате"),
+                line("STACK_RELEASE_CMD", release_cmd(dc, built, services, "--force-recreate "), "после миграций"),
+                line("STACK_UP_CMD", release_cmd(dc, built, services), "подъём при откате: те же службы"),
                 line("STACK_IMAGES", " ".join(image_of(project, n, services[n]) for n in built),
                      "снимок :previous")]
+        unbuilt = [n for n in services if n not in built]
+        if unbuilt:
+            out.append(f"# Службы без build: ({' '.join(unbuilt)}) выкат не поднимает; новую из них подними "
+                       f"до выката: {dc} up -d --no-deps --no-recreate <служба>")
     else:
         out.append("# STACK_BUILD_CMD — в compose нет служб со сборкой (build:): собирать нечего, задай сам")
     port = next((p for n in built for p in map(host_port, services[n].get("ports") or []) if p), None)
@@ -106,7 +118,8 @@ def template(product: Path, compose: Path, data: dict) -> str:
                and re.match(r"(postgres|postgis)", str(s.get("image", "")).split("/")[-1])), None)
     out.append(line("STACK_DB_DUMP_CMD", f"{dc} exec -T {db} sh -c '{POSTGRES_DUMP}'", "дамп перед миграциями")
                if db else "# STACK_DB_DUMP_CMD — службы postgres в compose нет: дамп базы задай сам (И-1)")
-    out += ["# STACK_MIGRATE_CMD — миграции из compose не видны: задай, если они есть",
+    # run, не exec: exec шёл бы в СТАРЫЙ контейнер, до пересоздания служб.
+    out += [f"# STACK_MIGRATE_CMD — миграции из compose не видны: задай, если они есть: {dc} run --rm --no-deps -T <служба> <команда>",
             "# ── конец заготовки ──"]
     return "\n".join(out) + "\n"
 

@@ -672,6 +672,8 @@
     класс: D
   "scripts/test_selftest_cases.sh":
     класс: D
+  "scripts/test_demon_parts.py":
+    класс: D
   "scripts/test_signals.py":
     класс: D
   "scripts/test_skills_build.py":
@@ -892,6 +894,8 @@
   "scripts/test_map_writers_library.py":
     класс: D
   "scripts/test_sentinel_drain.py":
+    класс: D
+  "scripts/test_sentinel_root_logs.py":
     класс: D
   "scripts/test_sentinel_resolve.py":
     класс: D
@@ -1152,6 +1156,28 @@
   "scripts/test_mutations_step.py":
     класс: D
   "scripts/lib/stand_sweep.sh":
+    класс: C2
+  "scripts/lib/warden_signs.sh":
+    класс: C2
+  "scripts/lib/warden_verdicts.sh":
+    класс: C2
+  "scripts/lib/warden_agent.sh":
+    класс: C2
+  "scripts/lib/warden_channel.sh":
+    класс: C2
+  "scripts/lib/warden_rotation_gate.sh":
+    класс: C2
+  "scripts/lib/warden_successor.sh":
+    класс: C2
+  "scripts/lib/warden_rotate.sh":
+    класс: C2
+  "scripts/lib/warden_nudges.sh":
+    класс: C2
+  "scripts/lib/warden_selftest.sh":
+    класс: C2
+  "scripts/lib/warden_selftest_rotation.sh":
+    класс: C2
+  "scripts/lib/demon_parts.py":
     класс: C2
   "scripts/lib/say.sh":
     класс: C2

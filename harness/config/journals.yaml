@@ -35,7 +35,7 @@ legacy_writers:
   - {file: harness/demons/evolution-collector.sh, card: hr.harness-detailed-logging, journals: [evo-summary]}
   - {file: harness/demons/memory-revision.sh, card: hr.harness-detailed-logging, journals: ["предложения"]}
   - {file: harness/demons/panel-tunnel.sh, card: hr.harness-detailed-logging, journals: ["панель", "панель-лог"]}
-  - {file: harness/demons/session-warden.sh, card: hr.harness-detailed-logging, journals: [rotation]}
+  - {file: scripts/lib/warden_channel.sh, card: hr.harness-detailed-logging, journals: [rotation]}
   - {file: harness/demons/tokens-collector.sh, card: hr.harness-detailed-logging, journals: [tokens-2026-08, tokens-2026-09, tokens-2026-10]}
   - {file: harness/panel/confirmation.py, card: hr.harness-detailed-logging, journals: ["панель", "панель-лог"]}
   - {file: harness/panel/login.py, card: hr.harness-detailed-logging, journals: [запасной-вход]}

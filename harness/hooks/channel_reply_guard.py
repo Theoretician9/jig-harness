@@ -107,6 +107,9 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--help"]:
+        print(__doc__)
+        sys.exit(0)
     try:
         sys.exit(main())
     except Exception:

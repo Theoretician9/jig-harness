@@ -694,7 +694,8 @@ tmux capture-pane -p -S - -t switch-proba >> "$S/out/pane.txt" 2>/dev/null || tr
 echo "── 1б-С: сторож — переключение аккаунта только полным подъёмом и только в тишине ──"
 WARDEN_SH="${HARNESS_SESSION_WARDEN:-$HERE/../harness/demons/session-warden.sh}"
 [ -f "$WARDEN_SH" ] || WARDEN_SH="$HERE/../demons/session-warden.sh"
-wbody() { sed -n "/^$1() {/,/^}/p" "$WARDEN_SH"; }
+WARDEN_TEXT="$S/warden-text.sh"; warden_text "$WARDEN_SH" > "$WARDEN_TEXT"
+wbody() { sed -n "/^$1() {/,/^}/p" "$WARDEN_TEXT"; }
 wfn() {  # $1 = функция, дальше доводы → «слово|код»
     local fn="$1" out rc=0; shift
     out=$(bash -c 'eval "$1"; shift; "$@"' _ "$(wbody "$fn")" "$fn" "$@" 2>/dev/null) || rc=$?

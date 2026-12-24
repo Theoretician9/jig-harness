@@ -348,7 +348,9 @@ def _case_11():
 @case
 def _case_12():
     print("── проводка в session-warden")
-    text = Path(warden).read_text(encoding="utf-8") if Path(warden).is_file() else ""
+    # Сторож — точка входа и её части: функция в части, зов — в точке входа.
+    sources = [Path(warden), *sorted((Path(script_dir) / "lib").glob("warden_*.sh"))]
+    text = "".join(p.read_text(encoding="utf-8") for p in sources if p.is_file())
     lines = text.splitlines()
     body = re.search(r"^shift_leftover_sweep\(\) \{\n.*?^\}$", text, re.S | re.M)
     stub = Path(work) / "scripts"

@@ -441,7 +441,8 @@ echo "── 1в-С: сторож — ротация смены в лимите,
 # полный обход сторожа на стенде — 5 тыс. строк и tmux, а решение живёт в этих функциях.
 WARDEN_SH="${HARNESS_SESSION_WARDEN:-$HERE/../harness/demons/session-warden.sh}"
 [ -f "$WARDEN_SH" ] || WARDEN_SH="$HERE/../demons/session-warden.sh"
-wbody() { sed -n "/^$1() {/,/^}/p" "$WARDEN_SH"; }
+WARDEN_TEXT="$S/warden-text.sh"; warden_text "$WARDEN_SH" > "$WARDEN_TEXT"
+wbody() { sed -n "/^$1() {/,/^}/p" "$WARDEN_TEXT"; }
 wfn() {  # $1 = функция, дальше доводы → «слово|код»
     local fn="$1" out rc=0; shift
     out=$(timeout 10 bash -c 'eval "$1"; shift; "$@"' _ "$(wbody "$fn")" "$fn" "$@" 2>/dev/null) || rc=$?
@@ -523,7 +524,7 @@ handoff_gate() { wbody "$1" | awk -v needle='но проверка приёма 
     index($0, needle) { print (g && NR - g <= 3) ? "под-решением" : "без-решения"; found = 1; exit }
     END { if (!found) print "вести-нет" }'; }
 case_check "М-в rotate_full: приём судит приёмка_передачи, своей копии вести нет" \
-    "зовёт вести-нет" "$(wbody rotate_full | grep -qE '^[[:space:]]+приёмка_передачи ' && printf 'зовёт' || printf 'не-зовёт') $(handoff_gate rotate_full)"
+    "зовёт вести-нет" "$(grep -qE '^[[:space:]]+приёмка_передачи ' <<< "$(wbody rotate_full)" && printf 'зовёт' || printf 'не-зовёт') $(handoff_gate rotate_full)"
 case_check "М-в приёмка_передачи: весть «проверка приёма провалена» стоит под весть_о_битой_передаче_нужна \"\$ACCOUNT_ROTATION\" \"\${ACCOUNT_WHY:-}\"" \
     под-решением "$(handoff_gate приёмка_передачи)"
 
@@ -575,8 +576,8 @@ case_check "А-14 helpers_stood_in_limit без смены аккаунта (ACC
 # В1 (решено 13.11): откат свежей смены без передачи — 15 мин; умолчание в коде сторожа,
 # потому что в живом /etc ключей ACCOUNT_* нет (план, расхождение 2).
 case_check "В1 умолчание ACCOUNT_ROLLBACK_FRESH_MIN в стороже — 15 во всех местах" "есть|15" \
-    "$(D=$(grep -o 'ACCOUNT_ROLLBACK_FRESH_MIN:\?[-=][0-9]*' "$WARDEN_SH" | grep -o '[0-9]*$' | sort -u | paste -sd' ');
-       [ -n "$D" ] && echo есть || echo нет)|$(grep -o 'ACCOUNT_ROLLBACK_FRESH_MIN:\?[-=][0-9]*' "$WARDEN_SH" | grep -o '[0-9]*$' | sort -u | paste -sd' ')"
+    "$(D=$(grep -o 'ACCOUNT_ROLLBACK_FRESH_MIN:\?[-=][0-9]*' "$WARDEN_TEXT" | grep -o '[0-9]*$' | sort -u | paste -sd' ');
+       [ -n "$D" ] && echo есть || echo нет)|$(grep -o 'ACCOUNT_ROLLBACK_FRESH_MIN:\?[-=][0-9]*' "$WARDEN_TEXT" | grep -o '[0-9]*$' | sort -u | paste -sd' ')"
 
 echo "── А-18: меню аккаунтов знает лимиты из state.json ──"
 menu_with_limit() {  # $1 = сдвиг сброса beta от сейчас, с → «первая строка|кнопка beta|кнопка alpha|ожидаемый HH:MM»

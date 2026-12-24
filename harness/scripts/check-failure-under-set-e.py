@@ -31,6 +31,7 @@ import sys
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import demon_parts  # noqa: E402
 import layout_manifest  # noqa: E402
 
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -198,21 +199,22 @@ def main():
         return самотест()
     всего = 0
     piped = {}
-    for каталог in КАТАЛОГИ:
-        d = os.path.join(КОРЕНЬ, каталог)
-        if not os.path.isdir(d):
-            continue
-        for имя in sorted(os.listdir(d)):
-            if not имя.endswith('.sh'):
-                continue
-            путь = os.path.join(d, имя)
-            текст = io.open(путь, encoding='utf-8', errors='replace').read()
-            places = piped_quiet_greps(текст)
-            if places:
-                piped[os.path.relpath(путь, КОРЕНЬ)] = places
-            for номер, строка in находки_в(текст):
-                всего += 1
-                print('%s:%d  %s' % (os.path.relpath(путь, КОРЕНЬ), номер, строка))
+    пути = [os.path.join(КОРЕНЬ, каталог, имя) for каталог in КАТАЛОГИ
+            if os.path.isdir(os.path.join(КОРЕНЬ, каталог))
+            for имя in sorted(os.listdir(os.path.join(КОРЕНЬ, каталог))) if имя.endswith('.sh')]
+    части = {str(p) for p in demon_parts.all_parts(КОРЕНЬ)}
+    for путь in пути + sorted(части):
+        текст = io.open(путь, encoding='utf-8', errors='replace').read()
+        if путь in части:
+            # Часть демона исполняется под его `set -euo pipefail`, хотя сама его не ставит;
+            # строка дописана в конец, чтобы номера мест остались верными.
+            текст += '\nset -euo pipefail\n'
+        places = piped_quiet_greps(текст)
+        if places:
+            piped[os.path.relpath(путь, КОРЕНЬ)] = places
+        for номер, строка in находки_в(текст):
+            всего += 1
+            print('%s:%d  %s' % (os.path.relpath(путь, КОРЕНЬ), номер, строка))
     with open(PIPED_BASELINE, encoding='utf-8') as fh:
         allowed = yaml.safe_load(fh)['мест_по_файлам']
     red = judge_piped(piped, allowed, laid_files())

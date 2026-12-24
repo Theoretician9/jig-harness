@@ -78,8 +78,9 @@ print("ждут: ")
 PY
 
 # Вырезка из сторожа: раздел 6 до раздела 6в и функция agent_prompt.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 sed -n '/^# ── 6\. Silence-watchdog/,/^# ── 6в\./p' "$DAEMON" | sed '$d' > "$T/section6.sh"
-sed -n '/^agent_prompt() {/,/^}/p' "$DAEMON" > "$T/agent_prompt.sh"
+sed -n '/^agent_prompt() {/,/^}/p' <(warden_text "$DAEMON") > "$T/agent_prompt.sh"
 grep -q 'agent_prompt "' "$T/section6.sh" && grep -q '^agent_prompt() {' "$T/agent_prompt.sh" \
     || { echo "ПРОБА СЛОМАНА: в стороже не найден раздел 6 с пинком или agent_prompt"; exit 1; }
 

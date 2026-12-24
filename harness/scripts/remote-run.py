@@ -29,12 +29,18 @@
         пар не меньше порога и расхождений в окне нет. Код 0, ssh не зовётся (10 — дверь закрыта).
     remote-run.py пробы|мутации --дерево <каталог> --ступени <json> --итог-в <каталог>
     remote-run.py сироты
+        Снять прогоны, чей клиент здесь умер. 0 — таких не осталось; 3 — остались (прогон ещё ждёт
+        места, и снимать на runner нечего, или вход не ответил): повторить позже; 10 — дверь закрыта.
+
         Ступень — {"имя", "потолок_с", …}: потолок клиент переносит в задание.потолки_с.
         0 — итог получен и сверен, в stdout JSON {"машина": "runner", "исход", "ступени"}, итог
             распакован в --итог-в; 10 — как у `готов` (вызывающий идёт локально); 11 — потолок
             вышел («не дошли», исход «предел»): локально НЕ перегонять, это удвоило бы потолок.
         «пробы» и «мутации» берут снимок дерева (основа = HEAD дерева, предмет = снимок отслеживаемых
         файлов); «база» им не нужна — runner-job требует sha, шлём основу.
+        Пока едет поезд (занят замок хода), их в работе не больше runner.yaml пробы_при_ходе: места нет
+        за RUNNER_WAIT_SEC — 10, как при занятых местах runner, но строка в stderr называет, когда
+        повторить. Ворота и типовая не ограничены.
 
     паспорт.sha — sha256 канонического JSON (sort_keys, ensure_ascii=False) объекта
     {"паспорт": {"install.conf": текст, "harness.conf": текст}, "среда": {…}} задания.
@@ -69,9 +75,11 @@ import cards  # noqa: E402
 import config  # noqa: E402
 import events  # noqa: E402
 import git_redirect  # noqa: E402
+import layout_lock  # noqa: E402
 
 SRC = "scripts/remote-run.py"
 UNAVAILABLE = 10
+ORPHANS_LEFT = 3
 LIMIT = 11
 RUNNER_DIR = "harness/runner"
 ENTRY = f"{RUNNER_DIR}/runner-entry"
@@ -89,12 +97,18 @@ class Door(NamedTuple):
 
 class Unavailable(Exception):
     """Причина, по которой прогон уходит локально."""
+    advice = "прогон локально"
 
 
 class ForeignVersion(Exception):
     """Версии, которую велено отправить, нет там, откуда клиент её шлёт: ошибка вызывающего (ход поезда
     в самотесте на двери машины с sha своего двора), а не недоступность runner. Runner не зовётся, и
     fallback в журнал runner не пишется: журнал мерит, сколько работы ушло с runner, а не ошибки вызова."""
+
+
+class TrainRunning(Unavailable):
+    """Места пробе нет, пока едет поезд: набор, прогнанный здесь, отнял бы машину у того же поезда."""
+    advice = "повтори после хода: последним в release-train.jsonl станет train.day"
 
 
 class StaleEntry(Unavailable):
@@ -142,9 +156,9 @@ def ssh_argv(d: Door, *command: str) -> list[str]:
     return [*ssh_options(d), d.address, *command]
 
 
-def fallback(reason: str) -> int:
-    """Уйти локально НЕ молча: строка вызывающему и событие в журнал runner."""
-    print(f"runner недоступен: {reason} — прогон локально", file=sys.stderr)
+def fallback(reason: str, advice: str = Unavailable.advice) -> int:
+    """Отказать НЕ молча: строка вызывающему с советом, что делать, и событие в журнал runner."""
+    print(f"runner недоступен: {reason} — {advice}", file=sys.stderr)
     events.emit(SRC, "runner.fallback", "skipped", journal="runner", data={"причина": reason})
     return UNAVAILABLE
 
@@ -492,6 +506,54 @@ def pending_dir(d: Door) -> Path:
     return d.state_dir / "runner" / "идут"
 
 
+PROBE, GATES = "проба", "ворота"  # содержимое идут/<id>: чьё задание
+
+
+def owner_of(req: Request) -> str:
+    """Дерево называют только пробы и мутации; типовая поезда — тоже вид «пробы», но без дерева."""
+    return PROBE if req.tree else GATES
+
+
+TRAIN_LOCK = "release-train-day.lock"  # DAY_LOCK в release-train.py
+
+
+def train_running(d: Door) -> bool:
+    """Замок хода занят. Читается /proc/locks, а не взятием: взявший на миг сорвал бы заход поезда."""
+    lock = log_root(d) / TRAIN_LOCK
+    return lock.exists() and bool(layout_lock.holder_pids(
+        Path("/proc/locks").read_text(encoding="utf-8"), layout_lock.lock_key(str(lock))))
+
+
+def running_probes(d: Door) -> int:
+    """Пробы с живым клиентом. Пустой файл пишет клиент из дерева помощника старше этой метки — тоже проба."""
+    count = 0
+    for path in pending_dir(d).iterdir():
+        try:
+            count += not orphan(path.name) and path.read_text(encoding="utf-8") != GATES
+        except FileNotFoundError:
+            continue  # прогон закончился между списком и чтением
+    return count
+
+
+def take_probe_place(d: Door, run_id: str) -> None:
+    """Записать идут/<id> пробы, если ход поезда оставляет ей место; иначе ждать, как ждёт места runner.
+    Счёт и запись — под одним замком: две пробы разом не займут последнее место обе."""
+    limit = runner_conf()["пробы_при_ходе"]
+    wait = number(d.values, "RUNNER_WAIT_SEC", 120)
+    deadline = time.monotonic() + wait
+    pending_dir(d).mkdir(parents=True, exist_ok=True)
+    while True:
+        with open(d.state_dir / "runner" / "пробы.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not train_running(d) or running_probes(d) < limit:
+                (pending_dir(d) / run_id).write_text(PROBE, encoding="utf-8")
+                return
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TrainRunning(f"нет места за {wait} с: едет поезд, проб в работе уже {limit}")
+        time.sleep(min(left, number(d.values, "RUNNER_POLL_SEC", 15)))
+
+
 def pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -502,20 +564,31 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def orphan(run_id: str) -> bool:
+    """Клиент прогона (pid в id) здесь не жив."""
+    parts = run_id.rsplit("-", 2)
+    return len(parts) == 3 and parts[1].isdigit() and not pid_alive(int(parts[1]))
+
+
 def cancel(d: Door, run_id: str) -> None:
-    """Снять прогон на runner. Файл идут/<id> снимается, только если runner ответил (код 1 — юнита нет)."""
+    """Снять прогон на runner. Файл идут/<id> снимается, только если прогона там больше нет. Код 1 — нет
+    юнита, но задание может ещё ждать места: стёртый файл оставил бы его идти до потолка без хозяина."""
     done = ssh_call(d, f"отменить {run_id}", timeout=number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10))
-    if done is not None and done.returncode in (0, 1):
+    if done is None or done.returncode not in (0, 1):
+        return
+    if done.returncode == 0 or run_state(d, run_id) in ("готов", "нет такого"):
         (pending_dir(d) / run_id).unlink(missing_ok=True)
+
+
+def orphans(d: Door) -> list[str]:
+    where = pending_dir(d)
+    return [name for name in sorted(os.listdir(where)) if orphan(name)] if where.is_dir() else []
 
 
 def cancel_orphans(d: Door) -> None:
     """Сироты: id, чей pid здесь не жив, — отменить на runner. Каждый запуск, кроме `готов`."""
-    where = pending_dir(d)
-    for name in sorted(os.listdir(where)) if where.is_dir() else []:
-        parts = name.rsplit("-", 2)
-        if len(parts) == 3 and parts[1].isdigit() and not pid_alive(int(parts[1])):
-            cancel(d, name)
+    for name in orphans(d):
+        cancel(d, name)
 
 
 def run_state(d: Door, run_id: str) -> str | None:
@@ -645,7 +718,7 @@ START_PAUSE_SEC = 2
 JOB_CRASHED = 1  # runner-job упал или не запустил юнит; 2 — отказ по существу, 3 — нет места: их не повторяют
 
 
-def start_run(d: Door, job: dict) -> None:
+def start_run(d: Door, job: dict, owner: str) -> None:
     """«прогнать» после записи идут/<id>; временный отказ — до START_ATTEMPTS попыток с тем же id.
 
     После обрыва ssh прогон мог стартовать: повтору предшествует «состояние», и свой прогон там —
@@ -655,7 +728,7 @@ def start_run(d: Door, job: dict) -> None:
     run_id = job["id"]
     pending = pending_dir(d) / run_id
     pending.parent.mkdir(parents=True, exist_ok=True)
-    pending.write_text("", encoding="utf-8")
+    pending.write_text(owner, encoding="utf-8")
     body = json.dumps(job, ensure_ascii=False)
     limit = job["ждать_места_с"] + number(d.values, "RUNNER_SSH_TIMEOUT_SEC", 10)
     deadline = time.monotonic() + limit
@@ -706,6 +779,8 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
             raise Unavailable("снимок с секретом")
     refuse_redirects(tree)
     run_id = new_run_id()
+    if owner_of(req) == PROBE:
+        take_probe_place(d, run_id)
     shas = (("основа", req.base_commit), ("предмет", subject), ("база", req.range_base))
     push_refs(d, tree, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in shas})
     # Коммит master — из здешнего проекта: у «пробы» tree — снимок, master в нём нет.
@@ -718,7 +793,7 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
         if not req.stages:
             return None
     job = build_job(d, req, run_id, subject, package_sha, master)
-    start_run(d, job)
+    start_run(d, job, owner_of(req))
     return job, answer
 
 
@@ -811,7 +886,9 @@ def with_door(action) -> int:
     except ForeignVersion as why:
         print(f"runner не звался: {why} — прогон локально", file=sys.stderr)
         return UNAVAILABLE
-    except (Unavailable, OSError) as why:
+    except Unavailable as why:
+        return fallback(str(why), why.advice)
+    except OSError as why:
         return fallback(str(why))
 
 
@@ -1248,7 +1325,7 @@ COMMANDS = {"готов": lambda argv: cmd_ready() if not argv else None,
             "мутации": lambda argv: cmd_run("мутации", argv),
             "пробы": lambda argv: cmd_run("пробы", argv),
             "типовая": lambda argv: cmd_typical(argv),
-            "сироты": lambda argv: with_door(lambda d: 0)}
+            "сироты": lambda argv: with_door(lambda d: ORPHANS_LEFT if orphans(d) else 0)}
 
 
 def main(argv: list[str]) -> int:

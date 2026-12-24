@@ -24,6 +24,7 @@ harness.conf; подставной `ssh` в PATH пишет доводы в фа
 """
 from __future__ import annotations
 
+import fcntl
 import fnmatch
 import importlib.machinery
 import importlib.util
@@ -54,6 +55,7 @@ RUNNER_CONF = SCRIPTS.parent / "harness" / "config" / "runner.yaml"
 ADDRESS = "runner@stand.example"
 FOREIGN = "evil@foreign.example"
 PROJECT_REPO = "/srv/runner/repo/project.git"
+HANG_SEC = 300  # сторож зависания, а не мера: на занятой машине один прогон клиента идёт дольше минуты
 
 # Подставной ssh: доводы — строкой JSON в файл вызовов; ответ — из файла сценария стенда.
 # Сценарий с «entry» отвечает настоящим входом runner: последний довод — SSH_ORIGINAL_COMMAND,
@@ -283,7 +285,7 @@ class Stand:
 
     def run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(self.tree / "scripts" / "remote-run.py"), *args],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                              env=self.env, capture_output=True, text=True, timeout=HANG_SEC)
 
     def calls(self) -> list[list[str]]:
         path = self.root / "ssh-calls.jsonl"
@@ -713,6 +715,157 @@ def shadow_cases(check, roots: list[Path]) -> None:
     shadow_solo_output_cases(check, roots, now)
     shadow_exit_cases(check, roots, now)
     wait_ceiling_cases(check, roots)
+
+
+def train_place_cases(check, roots: list[Path]) -> None:
+    """(поезд) пока едет поезд, проб помощников на runner не больше предела; ворота и типовая не судятся."""
+    root, st = with_server(conf_extra='RUNNER_WAIT_SEC="2"\n')
+    roots.append(root)
+    where = st.state / "runner" / "идут"
+    where.mkdir(parents=True)
+    limit = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["пробы_при_ходе"]
+    alive = os.getpid()
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+
+    def occupy(*rows: tuple) -> None:
+        for path in where.iterdir():
+            path.unlink()
+        for number, (pid, text) in enumerate(rows):
+            (where / f"стенд-{pid}-{number}").write_text(text, encoding="utf-8")
+
+    def outcome(done: subprocess.CompletedProcess) -> tuple:
+        return done.returncode, "нет места" in done.stderr
+
+    def advice(done: subprocess.CompletedProcess) -> tuple:
+        return "локально" in done.stderr, "повтори" in done.stderr and "train.day" in done.stderr
+
+    source = (SCRIPTS / "release-train.py").read_text(encoding="utf-8")
+    day_lock = re.search(r'^DAY_LOCK = "(.+)"$', source, re.M).group(1)
+    full = [(alive, "проба")] * limit
+    occupy(*full)
+    check("(поезд-нет) хода нет — предел не действует", (0, False), outcome(probes(st)))
+
+    with open(st.log / day_lock, "a", encoding="utf-8") as day:
+        fcntl.flock(day, fcntl.LOCK_EX)
+        occupy(*full)
+        sent = len(verb_ids(st, "прогнать"))
+        refused = probes(st)
+        check("(поезд-предел) ход идёт, проб в работе предел — код 10 «нет места», на runner не ушло",
+              (10, True, 0), (*outcome(refused), len(verb_ids(st, "прогнать")) - sent))
+        check("(поезд-совет) отказ не зовёт гнать локально, а называет, когда повторить",
+              (False, True), advice(refused))
+        occupy(*[(alive, "")] * limit)
+        check("(поезд-старый) пустая метка клиента прежней версии — тоже проба", (10, True), outcome(probes(st)))
+        occupy(*full)
+        check("(поезд-ворота) ворота при полном пределе идут", (0, False), outcome(gates(st)[0]))
+        occupy(*full[1:], *[(alive, "ворота")] * 3)
+        check("(поезд-место) ворота в счёт проб не идут — место есть", (0, False), outcome(probes(st)))
+        occupy(*full[1:], (dead.pid, "проба"))
+        # Сирота остаётся в «идут»: «отменить» не ответило, иначе её снял бы этот же запуск до счёта.
+        serve(st, отменить={"code": 255})
+        check("(поезд-сирота) клиент умер — в счёт не идёт", (0, False), outcome(probes(st)))
+
+
+def probe_place_cases(check, roots: list[Path]) -> None:
+    """(место) счёт проб и ожидание места — в этом процессе: порядок задан стендом, а не везением."""
+    root, st = with_stand()
+    roots.append(root)
+    bench = ShadowBench(st)
+    client = bench.body
+    where = st.state / "runner" / "идут"
+    where.mkdir(parents=True)
+    limit = client.runner_conf()["пробы_при_ходе"]
+    alive = os.getpid()
+    client.train_running = lambda d: True
+    count = client.running_probes
+
+    def fill(taken: int) -> None:
+        for path in where.iterdir():
+            path.unlink()
+        for number in range(taken):
+            (where / f"стенд-{alive}-{number}").write_text("проба", encoding="utf-8")
+
+    def take(d, run_id: str, results: list) -> None:
+        try:
+            client.take_probe_place(d, run_id)
+            results.append("место")
+        except client.Unavailable:
+            results.append("отказ")
+
+    # Счёт длится полсекунды: без замка обе пробы сосчитают до того, как первая запишет себя.
+    def slow_count(d) -> int:
+        seen = count(d)
+        time.sleep(0.5)
+        return seen
+
+    fill(limit - 1)
+    client.running_probes = slow_count
+    results: list[str] = []
+    no_wait = bench.door._replace(values={"RUNNER_WAIT_SEC": "0"})
+    pair = [threading.Thread(target=take, args=(no_wait, f"стенд-{alive}-10{n}", results)) for n in range(2)]
+    for thread in pair:
+        thread.start()
+    for thread in pair:
+        thread.join(30)
+    check("(место-разом) две пробы на одно место — прошла одна", (["место", "отказ"], limit),
+          (sorted(results), len(list(where.iterdir()))))
+
+    # Соседняя проба кончилась сразу после первого счёта: место находит второй.
+    def freeing_count(d) -> int:
+        seen = count(d)
+        (where / f"стенд-{alive}-0").unlink(missing_ok=True)
+        return seen
+
+    fill(limit)
+    client.running_probes = freeing_count
+    results = []
+    take(bench.door._replace(values={"RUNNER_WAIT_SEC": "20", "RUNNER_POLL_SEC": "1"}), f"стенд-{alive}-200", results)
+    check("(место-ожидание) место освободилось за время ожидания — проба идёт", ["место"], results)
+
+
+def waiting_orphan_cases(check, roots: list[Path]) -> None:
+    """(сирота) клиент убит, а его задание ещё ждёт места runner: «стоп» не находит юнита, но прогон жив."""
+    root, st = with_server(conf_extra='RUNNER_WAIT_SEC="120"\n')
+    roots.append(root)
+    set_body(st, sleep=100)  # дольше ожидания until: само не кончится
+    places = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["места"]["всего"]
+    for name in ("jobs", "slots"):
+        (st.server / name).mkdir(exist_ok=True)
+    # Эпоха в id — нынешняя: задание старше суток без юнита снимает уборка runner-job.
+    others = [f"other-1-{time.time_ns() + number}" for number in range(places)]
+    for number, name in enumerate(others, 1):
+        (st.server / "jobs" / name).write_text("{}", encoding="utf-8")
+        (st.server / "slots" / f"s{number}").write_text(f"{name}\n", encoding="utf-8")
+
+    def until(ready) -> bool:
+        deadline = time.monotonic() + 60
+        while not ready() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        return bool(ready())
+
+    def mine() -> list[str]:
+        return [p.name for p in (st.server / "jobs").iterdir() if p.name not in others and p.name[0] != "."]
+
+    client = subprocess.Popen(
+        [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--основа", st.shas["основа"],
+         "--предмет", st.shas["предмет"], "--база", st.shas["база"], "--ступени",
+         json.dumps(GATE_STEPS, ensure_ascii=False), "--итог-в", str(root / "итог-убитого")],
+        env=st.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    placed = until(mine)
+    client.kill()
+    client.wait()
+    run_ids = mine()
+    first = st.run("сироты")
+    check("(сирота-ждёт) прогон ждёт места — метка осталась, код 3 «ещё есть»", (True, 3, run_ids),
+          (placed, first.returncode, running(st)))
+    (st.server / "jobs" / others[-1]).unlink()
+    started = until(lambda: any(len(p.read_text(encoding="utf-8").split()) > 1
+                                for p in (st.server / "slots").glob("s*")))
+    second = st.run("сироты")
+    check("(сирота-снята) прогон взял место — вторая уборка сняла его и метку, код 0", (True, 0, []),
+          (started, second.returncode, running(st)))
+    check("(сирота-тело) тело на runner остановлено", True, until(lambda: not mine()))
 
 
 def main() -> int:
@@ -1165,7 +1318,7 @@ def main() -> int:
             while paused and time.monotonic() < deadline and client.poll() is None \
                     and not any(c and c[-1].startswith("git-receive-pack") for c in st.calls()):
                 time.sleep(0.1)
-            client.communicate(lines, timeout=60)
+            client.communicate(lines, timeout=HANG_SEC)
             where = st.state / "runner" / "тень"
             pairs = sorted(where.glob("*.json")) if where.is_dir() else []
             judged = []
@@ -1198,7 +1351,7 @@ def main() -> int:
             client = subprocess.run(
                 [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--тень",
                  "--основа", st.shas["основа"], "--предмет", st.shas["предмет"], "--база", st.shas["база"]],
-                env=st.env, input=lines, capture_output=True, text=True, timeout=60)
+                env=st.env, input=lines, capture_output=True, text=True, timeout=HANG_SEC)
             where = st.state / "runner" / "тень"
             judged, solo = [], None
             deadline = time.monotonic() + 30
@@ -1238,7 +1391,7 @@ def main() -> int:
             client = subprocess.run(
                 [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--тень",
                  "--основа", st.shas["основа"], "--предмет", st.shas["предмет"], "--база", st.shas["база"]],
-                env=st.env, input=lines, capture_output=True, text=True, timeout=60)
+                env=st.env, input=lines, capture_output=True, text=True, timeout=HANG_SEC)
             where = st.state / "runner" / "тень"
             judged, names, solo = [], [], None
             deadline = time.monotonic() + 30
@@ -1273,6 +1426,9 @@ def main() -> int:
               ([["bash", "scripts/gates.sh", "--только", "тяжёлая", "--всё"]], False), (seen, red))
 
         shadow_cases(check, roots)
+        train_place_cases(check, roots)
+        probe_place_cases(check, roots)
+        waiting_orphan_cases(check, roots)
     finally:
         for root in roots:
             shutil.rmtree(root, ignore_errors=True)

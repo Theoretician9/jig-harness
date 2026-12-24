@@ -24,8 +24,10 @@ CONF="$HERE/../harness/config/harness.conf"
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$T/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FUNC="$T/func.sh"
-sed -n "/^train_stall_text() {/,/^}/p" "$WARDEN" > "$FUNC"
+sed -n "/^train_stall_text() {/,/^}/p" "$WARDEN_TEXT" > "$FUNC"
 case_check "функция train_stall_text вынута из файла сторожа" \
     "да" "$([ -s "$FUNC" ] && echo да || echo нет)"
 

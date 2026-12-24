@@ -162,6 +162,7 @@ REAL_DOCKER=$(command -v docker)
 cat > "$T/bin/docker" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "\${DOCKER_JOURNAL:-/dev/null}"
+[ -z "\${DOCKER_JOURNAL:-}" ] || printf '%s %s\n' "\$(date +%s)" "\$*" >> "\$DOCKER_JOURNAL.t"
 if [ -s "\${DOCKER_FAIL:-}" ] && printf '%s\n' "\$*" | grep -qEf "\$DOCKER_FAIL"; then
     echo "docker стенда: отказ по шаблону" >&2
     exit 1
@@ -431,16 +432,24 @@ case_check "мало памяти — код ≠0, слова с цифрами,
 
 # ── 6. память проседает во время набора ─────────────────────────────────────
 # Почему: порог «до» не ловит набор, раздувшийся на ходу. Опрос раз в 10 с снимает
-# СВОЙ контейнер до конца sleep 90: error «снят по памяти», ≤50 с, контейнеров 0.
+# СВОЙ контейнер до конца sleep 90: error «снят по памяти», контейнеров 0. Судится
+# отрезок «строка exec шага → rm контейнера», ≤50 с: без снятия он не короче 90 с, а
+# подготовка под нагрузкой хоста идёт минутами и в него не входит. Память падает со
+# стартом шага, не контейнера: иначе снятие пришло бы ещё в install. RUN_LIMIT 600 —
+# сторож зависания всего прогона, не мера.
 echo "── 6. MemAvailable падает до 1000 МБ во время набора → error «снят по памяти»"
 new_stand c06
 branch_with "$(suite mem "$INSTALL_OK" 120 'sleep 90')"
-drop_mem() { running "$P$RID-mem" && meminfo 1000 "$S/meminfo"; }
-watch_for 120 "$S/seen" drop_mem
+STEP_RE="^exec (.* )?$P$RID-mem sh -c sleep 90\$"
+drop_mem() { [ "$(jcount "$STEP_RE")" -gt 0 ] && meminfo 1000 "$S/meminfo"; }
+RUN_LIMIT=600
+watch_for 600 "$S/seen" drop_mem
 run_lib door_checks_run "$SHA" x; show
-case_check "просадка памяти — код ≠0, tests=error, слова, набор жил, ≤50 с, контейнеров 0" \
-    "код ≠0; tests: error; слова: да; набор жил: да; не дольше 50 с: да; контейнеров: 0" \
-    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'снят по памяти'); набор жил: $(yes_no test -e "$S/seen"); не дольше 50 с: $(yes_no test "$SECS" -le 50); контейнеров: $(leftovers)"
+KILL_S=$(awk -v c="$P$RID-mem" '!s && / exec / && /sleep 90$/ {s = $1} s && $2 == "rm" && index($0, c) {print $1 - s; exit}' "$(DLOG).t")
+printf '    → от старта шага до снятия: %s с\n' "${KILL_S:-нет}"
+case_check "просадка памяти — код ≠0, tests=error, слова, набор жил, от старта шага до снятия ≤50 с, контейнеров 0" \
+    "код ≠0; tests: error; слова: да; набор жил: да; снят за 50 с: да; контейнеров: 0" \
+    "код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'снят по памяти'); набор жил: $(yes_no test -e "$S/seen"); снят за 50 с: $(yes_no test "${KILL_S:-999}" -le 50); контейнеров: $(leftovers)"
 
 # ── 7. копия кода ──────────────────────────────────────────────────────────
 # Почему: копия — ровно sha, без неотслеживаемого из клона, своя под меткой

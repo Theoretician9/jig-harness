@@ -24,6 +24,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'lib'))
+import demon_parts  # noqa: E402
+
 КОРЕНЬ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 КАТАЛОГИ = ('scripts', 'harness')
 
@@ -359,7 +362,11 @@ def main():
         return самотест()
     всего = 0
     for путь in файлы_репозитория():
-        текст = io.open(путь, encoding='utf-8', errors='replace').read()
+        свой = os.path.relpath(путь, КОРЕНЬ)
+        # Части демона раскрыты на своих местах: вызов в одной, определение в другой, и порядок
+        # между ними виден только так. Номера строк — раскрытого текста.
+        текст = (demon_parts.inline(КОРЕНЬ, свой) if свой in demon_parts.PARTS
+                 else io.open(путь, encoding='utf-8', errors='replace').read())
         for номер, имя, где, строка in находки_в(текст, путь):
             всего += 1
             print('%s:%d  «%s» определена ниже, на строке %d:  %s'

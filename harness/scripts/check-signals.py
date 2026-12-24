@@ -31,6 +31,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
+
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "signals.yaml"
 # Где ищем судей: код харнеса. Продукт и чужие деревья не наше дело.
@@ -91,19 +94,21 @@ def спрашивает(текст: str, источник: str, где: str) ->
 
 def претензии(корень: Path, признаки: list) -> list:
     беды = []
+    тексты = {}
+    for путь in файлы(корень):
+        try:
+            тексты[str(путь.relative_to(корень))] = путь.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    тексты = demon_parts.fold(тексты)   # части демона зовут источник одной на всех функцией
     for признак in признаки:
         маркеры = признак.get("маркеры") or []
         источник = str(признак.get("источник", ""))
         где = str(признак.get("где", ""))
         свои = {str(з.get("файл")) for з in (признак.get("знают_сами") or [])}
         свои.add(где)
-        for путь in файлы(корень):
-            относительный = str(путь.relative_to(корень))
+        for относительный, текст in тексты.items():
             if относительный in свои:
-                continue
-            try:
-                текст = путь.read_text(encoding="utf-8", errors="replace")
-            except OSError:
                 continue
             маркер = судит(текст, маркеры)
             if маркер and not спрашивает(текст, источник, где):

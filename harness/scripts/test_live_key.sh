@@ -40,10 +40,12 @@ WARDEN="${HARNESS_SESSION_WARDEN:-$HERE/../harness/demons/session-warden.sh}"
 BASE=$(mktemp -d /tmp/sap-proba-XXXXXX)
 trap 'rm -rf "$BASE"' EXIT
 
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$BASE/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FNS="$BASE/fns.sh"
-mapfile -t FN_NAMES < <(grep -oE '^self_prompt_live[A-Za-z0-9_]*\(\) \{' "$WARDEN" | sed 's/() {$//')
+mapfile -t FN_NAMES < <(grep -oE '^self_prompt_live[A-Za-z0-9_]*\(\) \{' "$WARDEN_TEXT" | sed 's/() {$//')
 for fn in "${FN_NAMES[@]}"; do
-    sed -n "/^$fn() {/,/^}/p" "$WARDEN" >> "$FNS"
+    sed -n "/^$fn() {/,/^}/p" "$WARDEN_TEXT" >> "$FNS"
 done
 touch "$FNS"
 for fn in self_prompt_live_key self_prompt_live_check; do

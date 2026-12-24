@@ -295,7 +295,10 @@ if not table:
 sources = {}
 # 1. Демоны и скрипты: $(model_dlya <вид>). Пробы (test_*) — стенды, не вызывающие.
 calls = set()
-for f in sorted(list(demons.glob("*.sh")) + list(here.glob("*.sh")) + list(here.glob("*.py"))):
+sys.path.insert(0, str(here / "lib"))
+import demon_parts  # части разрезанного демона зовут модель так же, как сам демон
+for f in sorted([*demons.glob("*.sh"), *here.glob("*.sh"), *here.glob("*.py"),
+                 *(p for pattern in demon_parts.PARTS.values() for p in here.parent.glob(pattern))]):
     if f.name.startswith("test_"):
         continue
     calls |= set(re.findall(r"model_dlya\s+([^\s)\"'$]+)", f.read_text(encoding="utf-8", errors="replace")))

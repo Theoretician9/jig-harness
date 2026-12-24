@@ -33,7 +33,9 @@ trap 'rm -rf "$STAND"' EXIT
 
 # ── дверь 1: чистая функция сторожа ────────────────────────────────────────
 FUNC="$STAND/reshenie.sh"
-sed -n '/^ротация_разрешена() {$/,/^}$/p' "$WARDEN" > "$FUNC"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
+sed -n '/^ротация_разрешена() {$/,/^}$/p' "$WARDEN_TEXT" > "$FUNC"
 case_check "решающая функция вынута из файла сторожа" \
     "да" "$([ -s "$FUNC" ] && echo да || echo нет)"
 
@@ -84,7 +86,7 @@ case_check "принуждение не отменяет лимит: писат�
 # «функция написана» и «функция позвана» разные факты
 # ([[a-port-written-but-never-wired]]).
 telo() {  # $1 = имя функции сторожа; печатает её тело
-    sed -n "/^$1() {\$/,/^}\$/p" "$WARDEN"
+    sed -n "/^$1() {\$/,/^}\$/p" "$WARDEN_TEXT"
 }
 
 dver_vyshe() {  # $1 = тело функции, $2 = образец разрушительной строки
@@ -118,7 +120,7 @@ ozhidanie() {  # $1 = сколько секунд молчит транскри�
       source "$FUNC"
       for fn in обновить_роль handover_idle finishing_transcript_idle последняя_запись_транскрипта turn_duration_epoch \
                 ход_завершён_после ход_завершён_сессии выход_из_ротации; do
-          eval "$(sed -n "/^$fn() {/,/^}/p" "$WARDEN")"
+          eval "$(sed -n "/^$fn() {/,/^}/p" "$WARDEN_TEXT")"
       done
       SHIFT_TRANSCRIPT="$STAND/smena.jsonl"; SHIFT_SESSION_ID=smena; HARNESS_SCRIPTS="$STAND/net"
       LOG_DIR="$STAND/log-ozhidanie"; rm -rf "$LOG_DIR"; mkdir -p "$LOG_DIR"
@@ -178,7 +180,7 @@ case_check "передача дописана ПОСЛЕ поручения — 
 # Судятся живые тела rotate_clear и двери; дверь тяжёлого пути зовётся ровно тем
 # доводом, что стоит в rotate_full. Часы подставные: sleep двигает их, не ждёт.
 echo "── ПОВТОРНОЕ ПОРУЧЕНИЕ: быстрый путь не уложился, полный подал регламент снова ──"
-DVER_FN=$(sed -n '/^дверь_ротации() {/,/^}/p' "$WARDEN")
+DVER_FN=$(sed -n '/^дверь_ротации() {/,/^}/p' "$WARDEN_TEXT")
 ARG_FULL=$(grep -o 'дверь_ротации "[^"]*"' <<< "$TELO_FULL" | head -1 | sed 's/^дверь_ротации //')
 case_check "дверь и её довод в тяжёлом пути вынуты из файла сторожа" \
     "да;да" "$([ -n "$DVER_FN" ] && echo -n да || echo -n нет);$([ -n "$ARG_FULL" ] && echo да || echo нет)"
@@ -215,7 +217,7 @@ case_check "тяжёлый путь без быстрого: передача д
 # Выше откат_без_передачи заглушён; здесь дверь зовёт настоящее тело: без него
 # не судится, что дверь вообще спрашивает откат и чем открывает себя.
 echo "── ОТКАТ АККАУНТА: свежая смена без помощников меняется без передачи ──"
-OTKAT_FN=$(sed -n '/^откат_без_передачи() {/,/^}/p' "$WARDEN")
+OTKAT_FN=$(sed -n '/^откат_без_передачи() {/,/^}/p' "$WARDEN_TEXT")
 case_check "откат_без_передачи вынут из файла сторожа" "да" "$([ -n "$OTKAT_FN" ] && echo да || echo нет)"
 otkat_dver() {  # $1 = ACCOUNT_ROLLBACK (1/0), $2 = минут смене; печатает код двери
     ( set +u

@@ -33,7 +33,9 @@ FLAG_PY="${HARNESS_ROTATION_FLAG_PY:-$HERE/lib/rotation_flag.py}"
 STAND=$(mktemp -d -t warden-pane-flag-XXXXXX)
 trap 'rm -rf "$STAND"' EXIT
 
-body() { sed -n "/^$1() {/,/^}/p" "$WARDEN"; }
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
+body() { sed -n "/^$1() {/,/^}/p" "$WARDEN_TEXT"; }
 
 # ── 1. pane.sh от настроенного каталога ─────────────────────────────────────
 echo "1. сторож находит lib/pane.sh в обеих раскладках"
@@ -104,7 +106,7 @@ for i, line in enumerate(lines):
 print(" ".join(bad) or "нет")
 '
 case_check "во всём стороже нет пути ../../scripts без запасной ветки (номера строк)" "нет" \
-    "$(python3 -c "$HARD_PATHS_PY" "$WARDEN")"
+    "$(python3 -c "$HARD_PATHS_PY" "$WARDEN_TEXT")"
 
 # Живой запуск ЦЕЛОГО сторожа из раскладки пакета: настоящие скрипты под
 # harness/scripts, конфигов нет — сторож обязан дойти до внятного отказа
@@ -230,7 +232,7 @@ case_check "обратный: отказ CLI — сторож говорит «�
     "$(warden_call "$STUB" 1 rotation_flag_put идёт 1 5 | grep -q 'флаг ротации записать не вышло: .*: причина-заглушки$' && echo да || echo нет)"
 
 case_check "в файле сторожа нет своей записи флага (jq/mv/rm/> в \$ROTATION_FLAG)" "0" \
-    "$(grep -cE '(>|mv[^|]*|rm[^|]*)[[:space:]]"\$ROTATION_FLAG"' "$WARDEN")"
+    "$(grep -cE '(>|mv[^|]*|rm[^|]*)[[:space:]]"\$ROTATION_FLAG"' "$WARDEN_TEXT")"
 case_check "rotation_flag_put не собирает JSON сам (нет jq в теле)" "0" \
     "$(body rotation_flag_put | grep -c 'jq')"
 

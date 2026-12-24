@@ -233,6 +233,69 @@ def шаг_демона(гейт_стенда: str, предел_с: int) -> tup
         return итог.stdout + итог.stderr, time.monotonic() - начало
 
 
+# Имя, обрезанное побайтно посреди русской буквы: в UTF-8 не читается.
+НЕ_UTF8 = b"rotate-refused.\xd0-\xd1.told"
+
+
+def отдельный_запуск(с: dict) -> tuple[int, str]:
+    """rc и вывод гейта процессом: вывод там строгий UTF-8, а не строка в памяти."""
+    среда = {**os.environ, "HOME": str(с["каталог"].parent / "home"), "PYTHONUTF8": "1",
+             "PYTHONIOENCODING": "utf-8:strict",
+             "LOG_DIR": str(с["логи"]), "HARNESS_LOG_DIR": str(с["логи"]),
+             "HARNESS_INSTALL_CONF": str(с["паспорт"]), "HARNESS_CONF": str(с["конфиг"])}
+    итог = subprocess.run([sys.executable, str(ГЕЙТ)], env=среда, capture_output=True, timeout=120)
+    return итог.returncode, (итог.stdout + итог.stderr).decode(errors="replace")
+
+
+def случаи_имени_не_utf8(гейт, новый, проба) -> None:
+    """Имя файла — байты: гейт падал на нём, и все журналы оставались непроверенными."""
+    def судить(суд, *доводы, **ключи) -> tuple[int, str]:
+        try:
+            return суд(*доводы, **ключи)
+        except UnicodeError as ошибка:
+            return -1, type(ошибка).__name__
+
+    def файл(каталог: pathlib.Path, хвост: bytes = b"") -> pathlib.Path:
+        return pathlib.Path(os.fsdecode(os.path.join(os.fsencode(каталог), НЕ_UTF8 + хвост)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        с = новый(tmp)
+        файл(с["логи"]).write_text("чисто\n", encoding="utf-8")
+        проба("БОЛЬНОЙ СЛУЧАЙ: чистый журнал с именем не в UTF-8 — зелёный", 0,
+              *судить(прогон, гейт, с))
+        (с["логи"] / "сосед.log").write_text(f"+ TOKEN={с['токен']}\n", encoding="utf-8")
+        код, вывод = судить(прогон, гейт, с)
+        проба("токен в соседнем журнале — находка", 1, код, вывод)
+        проба("сосед назван", 0, 0 if "сосед.log" in вывод else 1, вывод)
+    with tempfile.TemporaryDirectory() as tmp:
+        с = новый(tmp)
+        файл(с["логи"]).write_text(f"+ TOKEN={с['токен']}\n", encoding="utf-8")
+        код, вывод = судить(отдельный_запуск, с)
+        проба("токен внутри журнала с таким именем — находка", 1, код, вывод)
+        проба("такой журнал назван в отчёте", 0, 0 if "rotate-refused." in вывод else 1, вывод)
+    with tempfile.TemporaryDirectory() as tmp:
+        с = новый(tmp)
+        файл(с["логи"], с["токен"].encode()).write_text("чисто\n", encoding="utf-8")
+        код, вывод = судить(прогон, гейт, с)
+        проба("токен в самом таком имени — находка", 1, код, вывод)
+        проба("токен из имени не напечатан", 0, 0 if с["токен"] not in вывод else 1)
+    if os.geteuid() != 0:                # под root права не держат
+        with tempfile.TemporaryDirectory() as tmp:
+            с = новый(tmp)
+            закрытый = файл(с["каталог"])
+            закрытый.write_text("x\n", encoding="utf-8")
+            os.chmod(закрытый, 0o040)
+            код, вывод = судить(отдельный_запуск, с)
+            проба("закрытый источник с таким именем — отказ гейта, а не падение", 0,
+                  0 if код == 1 and "Traceback" not in вывод and "не прочитаны" in вывод else 1, вывод)
+    with tempfile.TemporaryDirectory() as tmp:
+        с = новый(tmp)
+        файл(с["транскрипты"], b".jsonl").write_text(с["env"] + "\n", encoding="utf-8")
+        for проход in ("первый", "по заметке"):
+            код, вывод = судить(прогон, гейт, с, транскрипты=True)
+            проба(f"секрет в транскрипте с таким именем, проход {проход}, — находка", 1, код, вывод)
+
+
 def main() -> int:
     гейт = загрузить()
     формы = гейт.формы
@@ -310,6 +373,25 @@ def main() -> int:
         с = новый(tmp)
         (с["логи"] / "работа.log").write_text(f"+ TOKEN={с['доступ']}\n", encoding="utf-8")
         проба("страж: токен доступа той же учётки в логе — находка", 1, *прогон(гейт, с))
+
+    # Учётка держит id вложенным полем, и в каталоге секретов лежат её копии.
+    with tempfile.TemporaryDirectory() as tmp:
+        с = новый(tmp)
+        (с["каталог"] / "uchyotka.json").write_text(json.dumps({"oauthAccount": {
+            "accountUuid": с["аккаунт"], "organizationUuid": с["орг"]}}), encoding="utf-8")
+        (с["логи"] / "работа.log").write_text(f"{с['орг']} {с['аккаунт']}\n", encoding="utf-8")
+        проба("id из копии учётки в каталоге секретов — не находка", 0, *прогон(гейт, с))
+    for вид, содержимое in (("строкой", "{}"), ("полем JSON", '{{"apiKey": "{}"}}')):
+        with tempfile.TemporaryDirectory() as tmp:
+            с = новый(tmp)
+            ключ_uuid = str(uuid.uuid4())
+            значения.append(ключ_uuid)
+            (с["каталог"] / "sklad").write_text(содержимое.format(ключ_uuid), encoding="utf-8")
+            (с["логи"] / "работа.log").write_text(f"вход {ключ_uuid}\n", encoding="utf-8")
+            проба(f"страж: ключ в форме uuid из каталога секретов, {вид}, — находка", 1,
+                  *прогон(гейт, с))
+
+    случаи_имени_не_utf8(гейт, новый, проба)
 
     # sample-11 21.11: секрет окружения продукта в транскрипте помощника.
     with tempfile.TemporaryDirectory() as tmp:

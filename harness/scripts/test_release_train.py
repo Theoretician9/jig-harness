@@ -96,6 +96,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # Заглушка Bot API — помощник пробы, берётся рядом с пробой, а не у механизма под дверью.
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 from bot_api_stub import BotApi, write_token  # noqa: E402
 from stand import git_with  # noqa: E402
 TRAIN = Path(os.environ.get("HARNESS_RELEASE_TRAIN") or HERE / "release-train.py")
@@ -2541,7 +2542,7 @@ def case_reds_tree_fails(root: Path) -> None:
 
 def warden_says(s: Stand, rows: list[dict], now: dt.datetime) -> str:
     """Слово сторожа (train_stall_text живого session-warden.sh) по журналу rows при занятом замке хода."""
-    warden = (HERE.parent / "harness" / "demons" / "session-warden.sh").read_text(encoding="utf-8")
+    warden = demon_parts.inline(HERE.parent, "harness/demons/session-warden.sh")
     body = re.search(r"^train_stall_text\(\) \{.*?^\}$", warden, re.M | re.S).group(0)
     journal, text = s.logs / "stall.jsonl", s.logs / "stall.log"
     journal.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")

@@ -16,6 +16,8 @@
     на session_id;
   * дверь `search_guard.py --door 'причина'` (причина не короче 10 знаков) —
     пропуск; короткая причина — дверь не открыта, код не 0;
+  * запись (вывод в файл, heredoc без файлов, sed -i) и текст в кавычках — не чтение;
+    дверь первой в команде пропускает чтение за ней;
   * битый вход — код 0.
 
 Механизм — рядом либо HARNESS_SEARCH_GUARD (дверь для мутаций копии).
@@ -26,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,11 +69,11 @@ class Stand:
         return {**os.environ, "HARNESS_LOG_DIR": str(self.logs), "LOG_DIR": str(self.logs),
                 "HARNESS_SEARCH_GUARD_CONF": str(self.conf), "PYTHONDONTWRITEBYTECODE": "1"}
 
-    def run(self, payload=None, raw: str | None = None) -> tuple:
+    def run(self, payload=None, raw: str | None = None, guard: Path = GUARD) -> tuple:
         # Без сторожа python3 вернул бы 2 — и больные случаи позеленели бы от его отсутствия.
         if not GUARD.is_file():
             return NO_GUARD, ""
-        p = subprocess.run([sys.executable, str(GUARD)], env=self.env(), capture_output=True, text=True,
+        p = subprocess.run([sys.executable, str(guard)], env=self.env(), capture_output=True, text=True,
                            input=raw if raw is not None else json.dumps(payload, ensure_ascii=False))
         return p.returncode, p.stderr
 
@@ -107,6 +110,39 @@ AGENT = step("Agent", subagent_type="harness-explorer", model="haiku", prompt="�
 CODE_READS = [read(), step("Grep", pattern="def main", path="/var/www/project/scripts"),
               bash(f"sed -n 1,200p {CODE}"), step("Glob", pattern="scripts/**/*.py"),
               bash(f"grep -n account {CODE} | head -40")]
+
+# Каждая команда — шаг сразу после порога: 0 — не посчитана чтением, 2 — посчитана.
+NOT_READING = {
+    "cat с heredoc в журнал": "cat >> .tasks/x/журнал.md <<'EOF'\nне читаю; grep (и cat) — слова\ncat тоже\nEOF",
+    "cat с heredoc, конвейер": "cat <<'EOF' | python3 -\nprint(1)\nEOF",
+    "сообщение коммита из heredoc": "git commit -m \"$(cat <<'EOF'\nтема\nEOF\n)\"",
+    "вывод в файл": f"sed -n 1,9p {CODE} > /tmp/часть.txt",
+    "sed -i": f"sed -i 's/a/b/' {CODE}",
+    "скобки и ; в кавычках": "python3 x.py --door 'причина (cat внутри; grep тоже)'",
+    "перевод строки в кавычках": "python3 x.py 'первая\ncat вторая'",
+    "комментарий": "python3 x.py # потом; cat файл",
+    "подстановка в heredoc с маркером в кавычках": f"cat <<'E'\n$(cat {CODE})\nE",
+    "экранированная подстановка в heredoc": f"cat <<E\n\\$(cat {CODE})\nE",
+}
+READING = {
+    "вывод в /dev/null": f"cat {CODE} > /dev/null",
+    "tee после cat": f"cat {CODE} | tee /tmp/b",
+    "ошибки в файл": f"grep -n x {CODE} 2> /tmp/ошибки",
+    "ввод из файла": f"cat < {CODE}",
+    "вторая строка": f"cd /tmp\ncat {CODE}",
+    "после комментария с апострофом": f"# don't\ncat {CODE}",
+    "подстановка в кавычках": f'echo "$(cat {CODE})"',
+    "подоболочка": f"(cd /tmp; cat {CODE}); echo конец",
+    "bash -c": f"bash -c 'cd /tmp; cat {CODE}'",
+    "тело heredoc для оболочки": f"bash <<'EOF'\ncat {CODE}\nEOF",
+    "скобка в кавычках внутри подстановки": f"X=$(grep -c ')' {CODE}); echo $X",
+    "кавычка внутри $'…'": f"echo $'it\\'s'; cat {CODE}",
+    "подстановка в heredoc": f"cat <<E\n$(cat {CODE})\nE",
+    "подстановка в heredoc после апострофа": f"cat <<E\nit's $(cat {CODE})\nE",
+    "обратные кавычки в heredoc": f"cat <<E\nit's `cat {CODE}`\nE",
+    "heredoc с подстановкой внутри $(…)": f'echo "$(cat <<E\n$(cat {CODE})\nE\n)"',
+    "после записи": f"cat > /tmp/a <<'EOF'\nx\nEOF\ncat {CODE}",
+}
 
 check("сторож есть", True, GUARD.is_file())
 
@@ -190,6 +226,45 @@ with tempfile.TemporaryDirectory() as tmp:
     check("с закрытой дверью пятое — отказ", 2, s.code(read()))
     check("дверь с причиной открыта", 0, s.door("чиню сам сторож поиска, читаю его код"))
     check("с открытой дверью — пропуск", [0, 0], s.codes([read()] * 2))
+
+    print("больной: запись и текст в кавычках — не чтение")
+    for number, (name, command) in enumerate(NOT_READING.items()):
+        s = Stand(root, f"not-reading-{number}")
+        s.codes([read()] * 4)
+        check(f"не чтение: {name}", 0, s.code(bash(command)))
+
+    print("здоровый: настоящее чтение считается")
+    for number, (name, command) in enumerate(READING.items()):
+        s = Stand(root, f"reading-{number}")
+        s.codes([read()] * 4)
+        check(f"чтение: {name}", 2, s.code(bash(command)))
+
+    print("дверь и чтение одной командой")
+    s = Stand(root, "door-inline")
+    s.codes([read()] * 4)
+    door = f"python3 scripts/hooks/search_guard.py --door '{{}}'; cat {CODE}"
+    check("дверь первой в команде — чтение за ней пропущено", 0, s.code(bash(door.format("чиню сторож (его код)"))))
+    check("короткая причина в команде двери не открывает", 2, s.code(bash(door.format("надо"))))
+    check("чтение раньше двери — отказ", 2,
+          s.code(bash(f"cat {CODE}; python3 scripts/hooks/search_guard.py --door 'чиню сам сторож'")))
+    check("дверь в тексте echo — не дверь", 2,
+          s.code(bash(f"echo search_guard.py --door 'чиню сам сторож'; cat {CODE}")))
+
+    print("разбор команд не импортируется")
+    # guard_bash на битом соседе зовёт sys.exit: счёт обязан идти грубым разбором и оставить след.
+    broken = root / "broken-import"
+    shutil.copytree(HERE.parent / "lib", broken / "scripts" / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    (broken / "scripts" / "hooks").mkdir()
+    shutil.copy(HERE / "guard_bash.py", broken / "scripts" / "hooks")
+    shutil.copy(GUARD, broken / "scripts" / "hooks" / "search_guard.py")
+    (broken / "scripts" / "lib" / "secret_read.py").write_text("raise ImportError('порча пробы')\n", encoding="utf-8")
+    s = Stand(root, "import")
+    s.codes([read()] * 4)
+    check("битый импорт: чтение всё равно считается", 2,
+          s.run(bash(f"cat {CODE}"), guard=broken / "scripts" / "hooks" / "search_guard.py")[0])
+    trace = s.logs / "guard_exceptions.log"
+    check("битый импорт: след в guard_exceptions.log", True,
+          trace.is_file() and "SystemExit" in trace.read_text(encoding="utf-8"))
 
     print("битый вход")
     s = Stand(root, "broken")

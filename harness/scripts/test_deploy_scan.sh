@@ -212,7 +212,8 @@ run_deploy() {
 }
 sborok() { grep -c '^sborka$' "$STAND/poryadok" 2>/dev/null || true; }
 prod_steps() { grep -cE '^(migracii|peresozdanie)$' "$STAND/poryadok" 2>/dev/null || true; }
-gate_called() { grep -q . "$STAND/gate-argv" && echo да || echo нет; }
+# Ранний суд занятости (до сборки) кнопку не просит и лока не берёт: «ворота звались» — не о нём.
+gate_called() { grep -qv -- '--только-занятость' "$STAND/gate-argv" && echo да || echo нет; }
 tags_n() { git -C "$PRODUCT" tag -l 'deploy-*' | grep -c . || true; }
 head12() { git -C "$PRODUCT" rev-parse HEAD | cut -c1-12; }
 # Сканер звался последним доводом «proba-api:<sha12 HEAD>».

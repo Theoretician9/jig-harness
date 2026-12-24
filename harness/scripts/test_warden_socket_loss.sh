@@ -117,9 +117,11 @@ ln -s "$LIB_PY" "$STAND/proj/scripts/lib/agent_processes.py"
 
 # Все функции сторожа верхнего уровня: какие помощники выделит код, проба
 # заранее не знает, а заглавие тела — «^}» строкой целиком.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FUNCS="$STAND/warden-funcs.sh"
 awk '/^[^[:space:]#()=]+\(\) *\{/{on=1; if ($0 ~ /\}[[:space:]]*$/) {print; on=0; next}}
-     on{print} on&&/^\}[[:space:]]*$/{on=0}' "$WARDEN" > "$FUNCS"
+     on{print} on&&/^\}[[:space:]]*$/{on=0}' "$WARDEN_TEXT" > "$FUNCS"
 # Круг «подъём не удался»: совет перезапустить юнит — забота refusal_hint,
 # верхний уровень сторожа зовёт её после неудачного start_agent.
 printf '%s\n' 'w8_round() { start_agent || refusal_hint; }' >> "$FUNCS"
@@ -272,9 +274,9 @@ case_check "при живом агенте нет подсказки «systemctl
 # ── (г) две смены: круг сторожа ─────────────────────────────────────────────
 echo "── (г) два агента: файл состояния и одна тревога после подтверждения ──"
 case_check "check_two_agents есть в сторожe" "да" \
-    "$(grep -q '^check_two_agents() *{' "$WARDEN" && echo да || echo нет)"
+    "$(grep -q '^check_two_agents() *{' "$WARDEN_TEXT" && echo да || echo нет)"
 # Счёт, а не grep -q: под pipefail ранний выход -q рвёт трубу (SIGPIPE, 141).
-CALLS=$(grep -v '^check_two_agents() *{' "$WARDEN" | grep -v '^[[:space:]]*#' | grep -cw 'check_two_agents' || true)
+CALLS=$(grep -v '^check_two_agents() *{' "$WARDEN_TEXT" | grep -v '^[[:space:]]*#' | grep -cw 'check_two_agents' || true)
 case_check "check_two_agents зовётся вне своего тела (круг сторожа)" "да" \
     "$([ "${CALLS:-0}" -gt 0 ] && echo да || echo нет)"
 ROOT=$(new_tree two)
@@ -480,8 +482,8 @@ case_check "заглушки и стенды рядом с агентом: тр�
 # ── (W8) совет «systemctl restart» не уходит при живом агенте ──────────────
 echo "── (W8) refusal_hint: при lost/orphan совета перезапустить юнит нет ──"
 case_check "refusal_hint есть в сторожe" "да" \
-    "$(grep -q '^refusal_hint() *{' "$WARDEN" && echo да || echo нет)"
-HINTS=$(grep -v '^refusal_hint() *{' "$WARDEN" | grep -v '^[[:space:]]*#' | grep -cw 'refusal_hint' || true)
+    "$(grep -q '^refusal_hint() *{' "$WARDEN_TEXT" && echo да || echo нет)"
+HINTS=$(grep -v '^refusal_hint() *{' "$WARDEN_TEXT" | grep -v '^[[:space:]]*#' | grep -cw 'refusal_hint' || true)
 case_check "refusal_hint зовётся вне своего тела" "да" "$([ "${HINTS:-0}" -gt 0 ] && echo да || echo нет)"
 hint_sent() { grep -q 'systemctl restart' "$STAND/tg.log" 2>/dev/null && echo да || echo нет; }
 ROOT=$(new_tree w8-lost)

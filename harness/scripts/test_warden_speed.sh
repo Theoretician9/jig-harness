@@ -43,6 +43,7 @@ T=$(mktemp -d -t warden-speed.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
 # ── функции сторожа: вырезаются из файла по имени ───────────────────────────
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 # Разбор, а не список строк: пустой вырез — красный, а не «нечего проверять».
 FUNCS="say подавлен_кулдауном jlog tg_send alert_task alert_task_rc agent_prompt speed_judge_cfg speed_escalate speed_kick_step"
 awk -v names="$FUNCS" '
@@ -50,7 +51,7 @@ awk -v names="$FUNCS" '
     !inside { for (k in want) if (index($0, k) == 1) { inside = 1; got[k] = 1; break } }
     inside { print; if ($0 ~ /^}/ || ($0 ~ /\(\) \{.*\}[[:space:]]*$/ && $0 !~ /<</)) inside = 0 }
     END { for (k in want) if (!(k in got)) { print "нет функции " k > "/dev/stderr"; exit 1 } }
-' "$DAEMON" > "$T/funcs.sh" || { echo "ПЛОХО: в $DAEMON нет функций ветки 6д — проверять нечего"; exit 1; }
+' <(warden_text "$DAEMON") > "$T/funcs.sh" || { echo "ПЛОХО: в $DAEMON нет функций ветки 6д — проверять нечего"; exit 1; }
 bash -n "$T/funcs.sh" || { echo "ПЛОХО: вырез функций сторожа не разбирается bash — проверять нечего"; exit 1; }
 
 # ── стенд ───────────────────────────────────────────────────────────────────

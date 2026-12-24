@@ -856,13 +856,14 @@ elif mode == "anywhere":  # во всём файле, кроме коммент�
                 hits.append(f"{f.rsplit('/', 1)[-1]}:{n}")
     print(f"{len(hits)}|{' '.join(hits[:12])}")
 PYEOF
-    IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$WARDEN" "$DISPATCHER" "$LIMIT_WATCH" "$MODEL_SH")"
+    warden_text "$WARDEN" > "$T/session-warden.sh"
+    IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$T/session-warden.sh" "$DISPATCHER" "$LIMIT_WATCH" "$MODEL_SH")"
     echo "  файлов-писателей судимо: 4 (session-warden.sh, tg-dispatcher.sh, limit-watch.sh, model.sh); зовов двери: $DOORS"
     [ "$BAD" = 0 ] || echo "  мимо двери: $WHERE"
     case_check "(а) писателей в панель мимо двери (tmux send-keys / send_to_pane / pane_send_now вне pane.sh) — 0" "0" "$BAD"
     case_check "(а) двери зовутся (набор не пуст: pane_kick_owner|pane_kick_service|pane_command)" "да" \
         "$([ "${DOORS:-0}" -gt 0 ] && echo да || echo нет)"
-    for fw in "$WARDEN" "$DISPATCHER" "$LIMIT_WATCH" "$MODEL_SH"; do
+    for fw in "$T/session-warden.sh" "$DISPATCHER" "$LIMIT_WATCH" "$MODEL_SH"; do
         IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$fw")"
         case_check "(а) $(basename "$fw") зовёт дверь хотя бы раз" "да" "$([ "${DOORS:-0}" -gt 0 ] && echo да || echo нет)"
     done
@@ -872,7 +873,7 @@ PYEOF
     IFS='|' read -r N WHERE <<< "$(python3 "$T/code.py" anywhere 'несрочн' "$DISPATCHER")"
     [ "$N" = 0 ] || echo "  носители: $WHERE"
     case_check "БОЛЬНОЙ К-3(а): в диспетчере нет ветки «несрочное/несрочный»" "0" "$N"
-    IFS='|' read -r N WHERE <<< "$(python3 "$T/code.py" anywhere 'reshenie_po_vhodyashchim|INBOX_RESHENIE|сколько-срочных' "$WARDEN")"
+    IFS='|' read -r N WHERE <<< "$(python3 "$T/code.py" anywhere 'reshenie_po_vhodyashchim|INBOX_RESHENIE|сколько-срочных' "$T/session-warden.sh")"
     [ "$N" = 0 ] || echo "  носители: $WHERE"
     case_check "БОЛЬНОЙ К-3(а): в стороже нет решения «ждём» по входящим" "0" "$N"
     # Слово владельца 19.11: его сообщение доходит до модели сразу и у копий.

@@ -53,14 +53,16 @@ cat > "$SCREEN_FILE" <<'EOF'
 EOF
 
 # ── функции из живого файла ─────────────────────────────────────────────────
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FUNCS="$STAND/funcs.sh"
-grep -E '^(PICK_MARK|RE_EXIT_ITEM|RE_PICKED_ITEM|RE_BACKGROUND_ITEM)=' "$WARDEN" > "$FUNCS"
+grep -E '^(PICK_MARK|RE_EXIT_ITEM|RE_PICKED_ITEM|RE_BACKGROUND_ITEM)=' "$WARDEN_TEXT" > "$FUNCS"
 case_check "образцы пунктов диалога вынуты из файла сторожа" "4" "$(wc -l < "$FUNCS")"
 missing=""
 for f in rotate_full выход_из_ротации смена_состоялась диалог_выхода_жив диалог_выхода_в \
          подсвеченный_пункт_в клавиши_подтверждения номер_пункта_выхода номер_пункта_фоном \
          agent_rotation_prompt handover_on_rotation весть_о_ротации_нужна; do
-    text=$(sed -n "/^$f() {/,/^}/p" "$WARDEN")
+    text=$(sed -n "/^$f() {/,/^}/p" "$WARDEN_TEXT")
     [ -n "$text" ] || missing="$missing $f"
     printf '%s\n' "$text" >> "$FUNCS"
 done

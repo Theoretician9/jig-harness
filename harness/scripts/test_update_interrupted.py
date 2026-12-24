@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -100,7 +101,11 @@ def current_tail() -> str:
     if "/proc/self/cgroup" not in found[0]:
         raise SystemExit(f"ПРОБА КРАСНАЯ: в {INSTALLER} нет правки «раскладка не перезапускает свою службу» — "
                          f"обновление из канала убьёт само себя. Правка идёт в пакет раньше update.py")
-    return found[0] + "\n"
+    # Абзац читает `derived`, заданную выше, в другом абзаце: определение берётся из самого раскладчика.
+    defined = re.findall(r"(?m)^derived=\S+$", INSTALLER.read_text(encoding="utf-8"))
+    if len(defined) != 1:
+        raise SystemExit(f"ПРОБА КРАСНАЯ: определений derived в {INSTALLER} — {len(defined)}, ждали 1")
+    return f"{defined[0]}\n{found[0]}\n"
 
 
 def stale_units(project: Path, *units: str) -> None:

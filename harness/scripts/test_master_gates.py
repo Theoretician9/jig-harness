@@ -105,7 +105,8 @@ cd "$(dirname "$0")/.." || exit 2
 '''
 
 # Судья стенда: доводы и среда — строкой JSON в «судья.log»; вердикты — из файла «вердикты»,
-# код — из «код», «спать» держит его N секунд, «жечь» — секунду процессорного времени.
+# код — из «код», «спать» держит его N секунд, «жечь» — секунду процессорного времени,
+# «глух-к-TERM» — сигнал снятия уже опоздал: судья доходит до вердикта.
 # «пакет_судьи» — каталог, из которого НАСТОЯЩИЙ judge-slice.sh строил бы вид пакета при
 # --пакет-sha: его строка PACKAGE_DIR=… исполняется в среде, которую дал демон.
 STUB_JUDGE = r'''#!/usr/bin/env bash
@@ -139,6 +140,7 @@ with open(log, "a", encoding="utf-8") as f:
     f.write(json.dumps(row, ensure_ascii=False) + "\n")
 PY
 [ -f "$S/выпуск-во-время-суда" ] && cp "$S/выпуск-во-время-суда" "$S/метка-выпуска"
+[ -f "$S/глух-к-TERM" ] && trap '' TERM
 [ -f "$S/спать" ] && sleep "$(cat "$S/спать")"
 [ -f "$S/жечь" ] && python3 -I -c 'import time
 t = time.process_time()
@@ -176,6 +178,14 @@ print("стоп-линия: стенд")
 STUB_TG = '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$STAND/tg.log"\n'
 STUB_ALERT = ('import os, sys\nwith open(os.path.join(os.environ["STAND"], "alert.log"), "a", '
               'encoding="utf-8") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n')
+# «сирот-осталось» — сколько первых уборок ответят кодом 3: прогон ждёт места, снимать на runner ещё нечего.
+STUB_RUNNER = STUB_ALERT.replace("alert.log", "runner.log") + r'''
+left = os.path.join(os.environ["STAND"], "сирот-осталось")
+count = int(open(left, encoding="utf-8").read()) if os.path.exists(left) else 0
+if count:
+    open(left, "w", encoding="utf-8").write(str(count - 1))
+    sys.exit(3)
+'''
 
 
 class Stand:
@@ -207,6 +217,7 @@ class Stand:
         write(base / "stub/judge-slice.sh", STUB_JUDGE, 0o755)
         write(base / "stub/heavy-slot.sh", STUB_HEAVY, 0o755)
         write(base / "stub/stop-line.py", STUB_STOP_LINE)
+        write(base / "stub/remote-run.py", STUB_RUNNER)
         write(base / "harness.conf", "MASTER_GATES=1\nMASTER_GATES_CPU_H=1\n")
         write(base / "install.conf", "")
         self.prev_release = f"v0.1.0 {self.prev}"
@@ -234,6 +245,7 @@ class Stand:
             "MASTER_GATES_JUDGE": str(self.base / "stub/judge-slice.sh"),
             "MASTER_GATES_HEAVY_SLOT": str(self.base / "stub/heavy-slot.sh"),
             "MASTER_GATES_STOP_LINE": str(self.base / "stub/stop-line.py"),
+            "MASTER_GATES_RUNNER_CLIENT": str(self.base / "stub/remote-run.py"),
             "MASTER_GATES_PREV": self.prev_release,
             "JUDGE_REAL": str(HERE / "judge-slice.sh"),
         })
@@ -648,6 +660,63 @@ def case_slot_wait_not_in_limit(tmp: Path) -> None:
           call.get("GATES_CHECK_TIMEOUT_SEC"))
 
 
+def run_beside_train(st: Stand, event: str, covers: bool) -> tuple[int, str]:
+    """Прогон демона, во время суда которого начался выпуск; последнее событие поезда — event."""
+    cut = st.commit("scripts/a.sh")
+    st.verdicts("  ок · альфа — 0 с\n")
+    write(st.base / "спать", "8")
+    write(st.log / "release-train.jsonl", json.dumps(
+        {"src": "scripts/release-train.py", "event": event,
+         "data": {"срез_проекта": cut if covers else st.prev}}, ensure_ascii=False) + "\n")
+    holder = subprocess.Popen(["sleep", "80"])
+    try:
+        write(st.base / "выпуск-во-время-суда", f"{holder.pid} {proc_start(holder.pid)}\n")
+        code, out, _ = st.run(MASTER_GATES_POLL_SEC="1")
+    finally:
+        holder.kill()
+        holder.wait()
+    return code, out
+
+
+def judge_finished(st: Stand) -> bool:
+    """Судья стенда пишет вердикты в журнал последним делом: снятый туда не доходит."""
+    return "альфа" in (st.log / "master-gates-last.log").read_text(encoding="utf-8")
+
+
+def case_train_covers(tmp: Path) -> None:
+    # 24.12 17:20: ход поезда начался на 36 с раньше демона, метки выпуска ещё не было; демон два часа
+    # судил на втором сервере прирост, который целиком судил и поезд.
+    print("К20) начавшийся ход везёт срез с S — судья снят, строки и тревоги нет; чужой ход суда не снимает")
+    for tag, event, covers, taken in (("К20", "train.cut", True, True),
+                                      ("К20б: срез хода без S", "train.cut", False, False),
+                                      ("К20в: ход кончился", "train.day", True, False)):
+        st = Stand(tmp / tag.split(":")[0])
+        write(st.base / "сирот-осталось", "2")
+        code, out = run_beside_train(st, event, covers)
+        check(f"{tag}: код 0, судья позван, строк в журнале", (0, 1, 0 if taken else 1),
+              (code, len(st.judge_calls()), len(st.rows())))
+        check(f"{tag}: судья дошёл до конца", not taken, judge_finished(st))
+        check(f"{tag}: снятие названо словом", taken, "судья снят" in out)
+        check(f"{tag}: тревоги нет", False, "--вид авария" in st.text("tg.log"))
+        # Две уборки застали прогон ждущим места: третья его сняла.
+        check(f"{tag}: уборка сирот повторена, пока прогон не снят", 3 if taken else 0,
+              st.text("runner.log").count("сироты"))
+        check(f"{tag}: код отмены в журнале", taken, "прогон на runner: отмена — код 0" in out)
+
+    st = Stand(tmp / "К20г")
+    (st.base / "глух-к-TERM").touch()
+    code, out = run_beside_train(st, "train.cut", True)
+    check("К20г: судья кончил в миг снятия — вердикт записан, снятия и уборки нет", (0, 1, 0, False, ""),
+          (code, len(st.rows()), last(st.rows()).get("код"), "судья снят" in out, st.text("runner.log")))
+
+    st = Stand(tmp / "К20д")
+    write(st.base / "harness.conf", "MASTER_GATES=1\nMASTER_GATES_CPU_H=1\nRUNNER_WAIT_SEC=2\n")
+    write(st.base / "сирот-осталось", "99")
+    code, out = run_beside_train(st, "train.cut", True)
+    check("К20д: прогон не снимается — уборка кончилась по сроку, неудача названа", (0, True, True),
+          (code, 2 <= st.text("runner.log").count("сироты") <= 10, "прогон на runner: отмена — код 3" in out))
+
+
 def case_heavy_stage(tmp: Path) -> None:
     print("К19) тяжёлые пробы задетых предметов — ступень после обычных; выпуск и обрыв список не теряют")
     st = Stand(tmp / "К19")
@@ -724,6 +793,7 @@ def main() -> int:
         case_starter_from_passport(tmp)
         case_starter_by_convention(tmp)
         case_slot_wait_not_in_limit(tmp)
+        case_train_covers(tmp)
         case_heavy_stage(tmp)
         case_conf()
         # Деревья стенда регистрирует git стенда; каталог снимает TemporaryDirectory.

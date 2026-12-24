@@ -1,7 +1,27 @@
 #!/usr/bin/env python3
-"""queue-throughput.py — пропускная способность очереди слияния по суткам (П5 разбора выкатов 12.12).
+"""queue-throughput.py — числа очереди слияния за сутки; с --часы — на что ушли часы слиятеля.
 
-Только читает журналы и печатает в stdout. Источник часов слиятеля — интервал пачки по стене:
+python3 scripts/queue-throughput.py [--день 2026-12-24] [--дней 7] [--json]
+python3 scripts/queue-throughput.py --часы [--с 2026-11-28] [--json]
+
+Только читает журналы и историю карты, печатает в stdout.
+
+ЧИСЛА ЗА СУТКИ (по умолчанию — сегодня; --дней N — N суток, последние — --день):
+  слито — строки mq.слито с файлами; ветка, слитая дважды за сутки, — два слияния, разных веток —
+           рядом. Заявка, которой слить было нечего (файлов 0), — не слияние, она в «пустых»;
+  закрыто карточек — закрыты (test, принято, done) к концу суток и не были закрыты к началу, по
+           карте и архиву на master, без заведённых тревогой: те — в «тревог». Число стоит возле
+           слитых веток нарочно: больше веток при тех же карточках — дробление, а не рост;
+  возвраты очереди — отказы веткам, взятым в пачку; предпроверка — отказы до заявки: очередь их
+           не судила, в возвраты они не идут; отказы подачи — прочие отказы без пачки;
+           снова в очередь — пачку прервал выпуск или сбой, автору ветка не возвращалась;
+  пачки  — дошедшие до ворот: по записям прогонов (mq.префикс), ширина — самый длинный судимый
+           префикс; прогон без такой записи виден по полю «прогонов» в строке итога, ширина —
+           сколько веток пачки получили итог «слито» или «ворота».
+Нет данных — «—» (null), а не ноль. Сутки со «*» (закончены: false) ещё идут, числа вырастут;
+будущие сутки — отказ. Битые строки — порча merge-queue.jsonl и release-train.jsonl.
+
+ЧАСЫ СЛИЯТЕЛЯ (--часы). Источник часов слиятеля — интервал пачки по стене:
   начало — забор заявок: имя головы пачки (`пачка.id` = «<подано, нс>-<pid>») + её `ожидание_с`;
            голова — строка пачки с наибольшим ожиданием (все заявки пачки взяты одним забором);
   конец  — последняя строка итога пачки в merge-queue.jsonl.
@@ -21,18 +41,19 @@
 шаг поезда: [ts − секунды.всего, ts], ворота хода до его конца); отказы_ч — стена пачки по доле
 отказанных строк; возвр_ч — так же по возвратам (пачку прервал выпуск или сбой, заявки
 снова в очереди); повторно поданы — отказанная ветка подана снова (скрытые имена не сверить).
-
-python3 scripts/queue-throughput.py [--журналы /var/log/harness] [--с 2026-11-28] [--json]
 """
 import argparse
 import json
+import re
 import statistics
+import subprocess
 import sys
-from collections import defaultdict
-from datetime import datetime, timedelta
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import cards  # noqa: E402
 import config  # noqa: E402
 
 HIDDEN = "<СКРЫТО>"
@@ -305,22 +326,286 @@ def print_table(report: dict) -> None:
         print(f"{title:<10} " + " ".join(f"{cell(sums[k]) if k in sums else '':>8}" for k, _ in COLUMNS))
 
 
-def main(argv: list[str]) -> int:
+# ── числа за сутки ─────────────────────────────────────────────────────────────
+
+CLOSED = ("test",) + cards.TESTED_STATUSES
+MAP_FILES = ("dev-map.yaml", "docs/dev-map-archive.yaml")
+ALERT_AUTHOR = "scripts/alert-task.py"
+# Разбор YAML карты и архива — секунды на снимок, а снимков на один больше суток; двум полям хватает строк.
+CARD_LINE = re.compile(r"^ +(- id|status|завёл): (\S+)", re.M)
+
+
+class NoData(Exception):
+    """Считать нечего; текст — почему."""
+
+
+def read_dated(path: Path) -> tuple[list, list]:
+    """Строки журнала с разобранным временем [(datetime, строка)] и времена битых (None — не прочесть)."""
+    rows, broken = [], []
+    if not path.is_file():
+        return rows, broken
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            at = datetime.fromisoformat(row["ts"])
+        except (ValueError, KeyError, TypeError):
+            broken.append(None)
+            continue
+        if isinstance(row.get("data"), dict) and row.get("event"):
+            rows.append((at, row))
+        else:
+            broken.append(at)
+    return rows, broken
+
+
+def by_day(dated: list, tz) -> dict:
+    out = defaultdict(list)
+    for at, row in dated:
+        out[at.astimezone(tz).date()].append(row)
+    return out
+
+
+def card_states(text: str) -> dict:
+    """{id: {"status": …, "завёл": …}} — первое значение поля после строки «- id:»."""
+    found, current = {}, {}
+    for field, value in CARD_LINE.findall(text):
+        if field == "- id":
+            current = found.setdefault(value, {})
+        else:
+            current.setdefault(field, value)
+    return found
+
+
+def boundary_commits(project: Path, moments: list) -> list:
+    """Вершина master к каждому из моментов (по возрастанию); нет такой — None."""
+    # Один проход истории вместо запуска git на каждые сутки: под нагрузкой запуск стоит до секунды.
+    found, left = {}, list(moments)
+    with subprocess.Popen(["git", "-C", str(project), "rev-list", "--first-parent", "--timestamp", "master"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+        for line in proc.stdout:
+            at, commit = line.split()
+            while left and int(at) < left[-1].timestamp():
+                found[left.pop()] = commit
+            if not left:
+                break
+        proc.terminate()
+    return [found.get(moment) for moment in moments]
+
+
+def map_states(project: Path, moments: list) -> list:
+    """Карточки карты и архива к каждому из моментов; карты нет — None."""
+    commits, parsed, out = boundary_commits(project, moments), {}, []
+    with subprocess.Popen(["git", "-C", str(project), "cat-file", "--batch"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        for commit in commits:
+            states = {}
+            for path in MAP_FILES if commit else ():
+                proc.stdin.write(f"{commit}:{path}\n".encode())
+                proc.stdin.flush()
+                head = proc.stdout.readline().split()
+                if len(head) != 3 or head[1] != b"blob":        # «<имя> missing»: файла ещё не было
+                    continue
+                text = proc.stdout.read(int(head[2]) + 1)
+                # Архив между сутками часто тот же — разбирается один раз.
+                if head[0] not in parsed:
+                    parsed[head[0]] = card_states(text.decode("utf-8", "replace"))
+                states.update(parsed[head[0]])
+            out.append(states or None)
+        proc.stdin.close()
+    return out
+
+
+def closed_cards(before: dict | None, after: dict | None) -> dict:
+    if before is None or after is None:
+        return {"закрыто_карточек": None, "закрыто_тревог": None}
+    closed = [card for name, card in after.items()
+              if card.get("status") in CLOSED and before.get(name, {}).get("status") not in CLOSED]
+    alerts = sum(card.get("завёл") == ALERT_AUTHOR for card in closed)
+    return {"закрыто_карточек": len(closed) - alerts, "закрыто_тревог": alerts}
+
+
+def ranked(names) -> dict:
+    return dict(Counter(names).most_common())
+
+
+def refusal_counts(rows: list) -> dict:
+    """Отказы тремя родами: предпроверка до заявки, прочие отказы подачи, возвраты очереди."""
+    refused = [r for r in rows if r.get("outcome") == "error" and r["event"] != "mq.префикс"]
+    precheck = [r["data"] for r in refused if r["data"].get("причина") == "предпроверка"]
+    submit = [r for r in refused if "пачка" not in r["data"] and r["data"].get("причина") != "предпроверка"]
+    queue = [r for r in refused if "пачка" in r["data"]]
+    reason = lambda row: row["event"].removeprefix("mq.")  # noqa: E731
+    return {
+        "отказы_предпроверки": len(precheck),
+        "предпроверка_по_классам": ranked(
+            kind for data in precheck for kind in {f.get("класс") for f in data.get("предпроверка") or []}),
+        "отказы_подачи": ranked(map(reason, submit)),
+        "возвраты_очереди": len(queue),
+        "возвраты_по_причинам": ranked(map(reason, queue)),
+        "красные_проверки": ranked(
+            name for r in queue if r["event"] == "mq.ворота"
+            for name in r["data"].get("красные") or [r["data"].get("причина") or "без имени"]),
+        "снова_в_очередь": sum(r["event"] == "mq.возврат" for r in rows)}
+
+
+def recorded_packs(rows: list) -> set:
+    """Пачки, у которых есть запись прогона. Прогон назван первой веткой цепочки, итог — первой
+    заявкой пачки: выпала голова — имена разные, и связывают их ветки. Слиятель один, поэтому
+    прогоны пачки стоят в журнале между итогами прошлой и её собственными."""
+    found, pending = set(), []
+    for row in rows:
+        pack = row["data"].get("пачка")
+        if row["event"] == "mq.префикс":
+            found.add(pack)
+            pending.append(set(row["data"].get("ветки") or []))
+        elif isinstance(pack, dict):
+            if any(branches <= set(pack.get("ветки") or []) for branches in pending):
+                found.add(pack["id"])
+            pending = []
+    return found
+
+
+def pack_counts(rows: list, recorded: set | None) -> dict:
+    """Ширина пачек, дошедших до ворот. recorded — пачки с записью прогона за всю жизнь журнала:
+    такая считается сутками прогона, а не ещё раз сутками итога. None — прогоны ещё не писались."""
+    if recorded is None:
+        return {"пачек": None, "пачек_больше_одной": None, "доля_больше_одной": None}
+    widths = defaultdict(int)
+    for row in rows:
+        pack = row["data"].get("пачка")
+        if row["event"] == "mq.префикс":
+            widths[pack] = max(widths[pack], len(row["data"].get("ветки") or []))
+        elif isinstance(pack, dict) and pack.get("прогонов") and pack["id"] not in recorded:
+            widths[pack["id"]] += row["event"] in ("mq.слито", "mq.ворота")
+    wide = sum(width > 1 for width in widths.values())
+    return {"пачек": len(widths), "пачек_больше_одной": wide,
+            "доля_больше_одной": round(wide / len(widths), 3) if widths else None}
+
+
+def merge_counts(rows: list) -> dict:
+    done = [r["data"] for r in rows if r["event"] == "mq.слито"]
+    merged = [data for data in done if data.get("файлов") != 0]
+    names = [data.get("ветка") for data in merged]
+    waits = [data["ожидание_с"] for data in merged if data.get("ожидание_с") is not None]
+    minutes = lambda seconds: round(seconds / 60, 1)  # noqa: E731
+    return {"слито": len(merged), "слито_пустых": len(done) - len(merged),
+            # Скрытые маскировщиком имена не сверить: каждое — своя ветка.
+            "слито_разных_веток": len(set(names) - {HIDDEN}) + names.count(HIDDEN),
+            "ожидание_медиана_мин": minutes(statistics.median(waits)) if waits else None,
+            "ожидание_p90_мин": minutes(quantile(waits, 0.9)) if waits else None}
+
+
+def day_counts(rows: list, train_rows: list | None, recorded: set | None, before: dict | None, after: dict | None) -> dict:
+    releases = None if train_rows is None else sum(
+        r["event"] == "train.step" and r["data"].get("состояние") == "выпущен" for r in train_rows)
+    return {**merge_counts(rows), **closed_cards(before, after), **refusal_counts(rows),
+            **pack_counts(rows, recorded), "выпусков": releases}
+
+
+def measure_days(log_dir: Path, project: Path, last: date | None, count: int) -> dict:
+    queue_path, train_path = log_dir / "merge-queue.jsonl", log_dir / "release-train.jsonl"
+    queue, broken = read_dated(queue_path)
+    if not queue:
+        raise NoData(f"в {queue_path} нет ни одной целой строки (журнала нет или он пуст)")
+    # Сутки — по поясу журнала, а не процесса: у службы и на втором сервере TZ бывает другой.
+    tz = queue[0][0].tzinfo
+    today = datetime.now(tz).date()
+    last = last or today
+    if last > today:
+        raise NoData(f"сутки {last} ещё не наступили, сегодня {today}")
+    first = max(last - timedelta(days=count - 1), queue[0][0].date())
+    if first > last:
+        raise NoData(f"{queue_path} начат {first}, позже {last}")
+    train, train_broken = read_dated(train_path)
+    queue_days, train_days = by_day(queue, tz), by_day(train, tz)
+    recorded = recorded_packs([row for _, row in queue])
+    recorded_since = min((at.astimezone(tz).date() for at, r in queue if r["event"] == "mq.префикс"), default=date.max)
+    # С временем, но без data — порча, только если она в окне: у поезда в ноябре был такой вид записи.
+    damaged = sum(at is None or first <= at.astimezone(tz).date() <= last for at in broken + train_broken)
+    dates = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+    midnights = [datetime.combine(day, datetime.min.time(), tz) for day in dates + [last + timedelta(days=1)]]
+    states, days = map_states(project, midnights), {}
+    for day, before, after in zip(dates, states, states[1:]):
+        days[day.isoformat()] = {"закончены": day < today, **day_counts(
+            queue_days.get(day, []), train_days.get(day, []) if train_path.is_file() else None,
+            recorded if day >= recorded_since else None, before, after)}
+    return {"дни": days, "битых_строк": damaged, "журналы": str(log_dir)}
+
+
+DAY_COLUMNS = [("слито", "слито"), ("слито_пустых", "пустых"), ("слито_разных_веток", "веток"), ("закрыто_карточек", "карточек"),
+               ("закрыто_тревог", "тревог"), ("возвраты_очереди", "возвр"), ("отказы_предпроверки", "предпров"),
+               ("снова_в_очередь", "снова"), ("ожидание_медиана_мин", "ож.мед"), ("ожидание_p90_мин", "ож.p90"),
+               ("пачек", "пачек"), ("пачек_больше_одной", ">1"), ("доля_больше_одной", "доля>1"),
+               ("выпусков", "выпуск")]
+DAY_REASONS = [("возвраты_по_причинам", "возвраты очереди"), ("красные_проверки", "красные проверки"),
+               ("предпроверка_по_классам", "предпроверка до заявки"), ("отказы_подачи", "прочие отказы подачи")]
+REASONS_SHOWN = 8
+NOT_SUMMED = ("слито_разных_веток", "ожидание_медиана_мин", "ожидание_p90_мин", "доля_больше_одной")
+
+
+def print_days(report: dict) -> None:
+    days = report["дни"]
+    show = lambda key, value: f"{value:.0%}" if key == "доля_больше_одной" and value is not None else cell(value)  # noqa: E731
+    print(f"очередь слияния за сутки ({report['журналы']}); ожидание слитых — мин; битых строк {report['битых_строк']}")
+    print("сутки       " + " ".join(f"{title:>8}" for _, title in DAY_COLUMNS))
+    for day, row in days.items():
+        print(f"{day}{' ' if row['закончены'] else '*'} " + " ".join(f"{show(key, row[key]):>8}" for key, _ in DAY_COLUMNS))
+    if len(days) > 1:
+        # Сумма при пропуске в одних из суток была бы неполной и выглядела бы полной.
+        columns = {key: [row[key] for row in days.values()] for key, _ in DAY_COLUMNS if key not in NOT_SUMMED}
+        sums = {key: None if None in values else sum(values) for key, values in columns.items()}
+        print(f"{'всего':<11} " + " ".join(f"{cell(sums[key]) if key in sums else '':>8}" for key, _ in DAY_COLUMNS))
+    if not all(row["закончены"] for row in days.values()):
+        print("* сутки не закончены: числа ещё вырастут")
+    for key, title in DAY_REASONS:
+        total = sum((Counter(row[key]) for row in days.values()), Counter())
+        rest = f", ещё {len(total) - REASONS_SHOWN} — в --json" if len(total) > REASONS_SHOWN else ""
+        print(f"{title}: " + (", ".join(f"{name} {n}" for name, n in total.most_common(REASONS_SHOWN)) or "нет") + rest)
+
+
+# ── вызов ──────────────────────────────────────────────────────────────────────
+
+def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--день", dest="day", type=date.fromisoformat, help="последние сутки, ГГГГ-ММ-ДД; иначе сегодня")
+    parser.add_argument("--дней", dest="count", type=int, help="сколько суток, по умолчанию 1")
+    parser.add_argument("--часы", dest="hours", action="store_true", help="часы слиятеля вместо чисел за сутки")
+    parser.add_argument("--с", dest="since", help="только с --часы: первые сутки, по умолчанию 2026-11-28")
     parser.add_argument("--журналы", dest="logs", default=None)
-    parser.add_argument("--с", dest="since", default="2026-11-28")
+    parser.add_argument("--проект", dest="project", type=Path, default=Path(__file__).resolve().parent.parent,
+                        help="хранилище с картой: откуда считать закрытые карточки")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    if args.since and not args.hours:
+        parser.error("--с — только с --часы; для чисел за сутки — --день и --дней")
+    if args.hours and (args.day or args.count):
+        parser.error("--день и --дней — без --часы; для часов — --с")
+    if args.count is not None and args.count < 1:
+        parser.error("--дней — от 1")
+    return args
+
+
+def main(argv: list[str]) -> int:
+    args = parse(argv)
     log_dir = Path(args.logs or config.log_dir())
-    report = measure(log_dir, args.since)
-    if report is None:
-        print(f"нет данных: в {log_dir / 'merge-queue.jsonl'} нет строк пачек с {args.since} "
-              "(журнала нет, он пуст или пачек ещё не было) — замер не сделан")
+    since = args.since or "2026-11-28"
+    try:
+        report = measure(log_dir, since) if args.hours else measure_days(
+            log_dir, args.project, args.day, args.count or 1)
+        if report is None:
+            raise NoData(f"в {log_dir / 'merge-queue.jsonl'} нет строк пачек с {since} "
+                         "(журнала нет, он пуст или пачек ещё не было)")
+    except NoData as reason:
+        print(f"нет данных: {reason} — замер не сделан")
         return 1
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
-    else:
+    elif args.hours:
         print_table(report)
+    else:
+        print_days(report)
     return 0
 
 

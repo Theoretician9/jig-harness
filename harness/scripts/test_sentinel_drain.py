@@ -85,6 +85,10 @@ class SentinelStand(alerts.Stand):
         for mark in ("session-warden.запуск", "session-warden"):
             (self.heartbeat / mark).touch()
 
+    def env(self, **extra) -> dict:
+        # The host may have the root door: the stand must not read its real journals.
+        return super().env(**{"HARNESS_ROOT_LOGS_DOOR": str(self.base / "no-door"), **extra})
+
     def break_writer(self) -> None:
         (self.project / "scripts" / "alert-task.py").write_text(BROKEN_WRITER, encoding="utf-8")
 
@@ -199,7 +203,7 @@ def off_session() -> None:
     os.execvp("bash", ["bash", "-c",
                        'source "$1"; shift; off_session_reexec "$@"; PROBE_OFF_SESSION=1 exec "$@"',
                        "_", str(HERE / "lib" / "off_session.sh"),
-                       sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+                       sys.executable, str(Path(sys.argv[0]).resolve()), *sys.argv[1:]])
 
 
 if __name__ == "__main__":

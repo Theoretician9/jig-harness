@@ -244,7 +244,7 @@ case_check "итог ротации — строка rotation_done в журна
 # Шаг доработки из живого файла сторожа, руки подменены: флаг, панель, судья помощников.
 echo "── доработка дольше ROTATE_FINISHING_MAX_MIN — под капотом ──"
 FIN="$STAND/finishing"; mkdir -p "$FIN"
-FIN_BODY=$(sed -n '/^доработка_шаг_тело() {/,/^}/p' "$WARDEN")
+FIN_BODY=$(sed -n '/^доработка_шаг_тело() {/,/^}/p' <(warden_text "$WARDEN"))
 case_check "доработка_шаг_тело вынута из файла сторожа" "да" "$([ -n "$FIN_BODY" ] && echo да || echo нет)"
 : > "$FIN/kanal.txt"; : > "$FIN/rotation.jsonl"; : > "$FIN/old.jsonl"
 FIN_DIR="$FIN" FIN_SINCE=$(( $(date +%s) - 400 * 60 )) bash -c '

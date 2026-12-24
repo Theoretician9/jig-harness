@@ -469,6 +469,35 @@ if [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
         || say "донос тревог: код $?"
 fi
 
+# ── 3г. Журналы root:adm: перебор SSH идёт, а fail2ban никого не банит ──────
+# Повод осмотра и конец беды судит root_logs.py; здесь — одна весть на эпизод, а между
+# эпизодами — перерыв сказать_раз. Карточку модели ни перерыв, ни мёртвый канал не держат:
+# писателя тревог зовём при каждом коде 10 (снятая карточка вернётся), а неушедшая весть
+# ждёт в .untold до доставки или конца беды — журналы за это время могут смениться.
+осмотреть_журналы_root() {
+    local seen code=0 key=sentinel:fail2ban-idle text
+    local told="$LOG_DIR/sentinel.fail2ban-idle.episode" untold="$LOG_DIR/sentinel.fail2ban-idle.untold"
+    [ -f "$PROJECT_DIR/scripts/root_logs.py" ] || return 0
+    seen=$(LOG_DIR="$LOG_DIR" timeout 300 python3 "$PROJECT_DIR/scripts/root_logs.py" --осмотр 2>&1) || code=$?
+    [ -z "$seen" ] || say "журналы root: $seen"
+    case "$code" in
+        0) ;;
+        10) text="Защита входа по SSH не срабатывает: $seen. Разбираюсь."
+            python3 "$PROJECT_DIR/scripts/alert-task.py" --key "$key" --title "${text:0:110}" --text "$text" \
+                </dev/null >/dev/null 2>&1 || say "карточка $key: код $?"
+            [ -f "$told" ] || printf '%s' "$text" > "$untold" ;;
+        11) rm -f "$told" "$untold"
+            python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve sentinel:fail2ban-idle </dev/null >/dev/null 2>&1 \
+                || say "снятие $key: код $?" ;;
+        *) say "журналы root: осмотр не дошёл до конца, код $code" ;;
+    esac
+    [ -s "$untold" ] || return 0
+    if сказать_раз fail2ban-idle "$(cat "$untold")" --вид авария --task sentinel:fail2ban-idle; then
+        mv "$untold" "$told"
+    fi
+}
+осмотреть_журналы_root
+
 # ── 4. Обычный прогон на этом заканчивается ─────────────────────────────────
 if [ "${1:-}" != "--boot" ]; then
     # --boot мог не стартовать или упасть: метка без доклада не должна молчать.

@@ -10,7 +10,7 @@
 #    читает только журналы своего списка; путь и команду из довода не берёт; ссылку не
 #    разворачивает; окружение не читает (sudo env_reset, а двери в root-коде нет).
 # Б. Потребитель (scripts/root_logs.py) различает три исхода тремя ключами тревоги:
-#    нет двери ([ -x ]), нет права (sudo -n -l ≠ 0), дверь отказала (код ≠ 0, хвост stderr).
+#    нет двери ([ -x ]), нет права (sudo -n -l ≠ 0), дверь отказала (код ≠ 0, причина разобрана).
 #    Во всех трёх — «видно меньше» и код 0: работа не падает.
 # В. Установщик (шаг без штампа, идёт и при --resume) ставит root-копию двери и правило
 #    с `Defaults!<дверь> env_reset`, правило проходит visudo -cf; группы adm не даёт.
@@ -230,7 +230,7 @@ echo "строка журнала $1 $2"
 EOF
 cat > "$t/b/door-refuses" <<'EOF'
 #!/bin/bash
-echo "начало длинного вывода" >&2; echo "хвост-отказа-двери" >&2; exit 1
+echo "начало длинного вывода" >&2; echo "журнал $1 не прочитан: Permission denied" >&2; exit 4
 EOF
 chmod +x "$t/bin/sudo" "$t/bin/alert" "$t/b/door-ok" "$t/b/door-refuses"
 read_case() { # $1 — дверь, $2 — код sudo -l → вывод в $t/out, код в $t/rc
@@ -259,9 +259,9 @@ else
     || bad "Б2: нет права — rc=$(cat "$t/rc") тревога «${key[right]}» sudo «$(cat "$t/sudo.log" 2>/dev/null)» «$(head -c 200 "$t/out")»"
   read_case "$t/b/door-refuses" 0
   key[refused]=$(raised)
-  [ "$(cat "$t/rc")" = 0 ] && grep -q "видно меньше" "$t/out" && grep -q "хвост-отказа-двери" "$t/out" && [ -n "${key[refused]}" ] \
-    && grep -q "хвост-отказа-двери" "$t/alert.log" \
-    && ok "Б3: дверь отказала — «видно меньше» с хвостом stderr, тревога ${key[refused]}" \
+  [ "$(cat "$t/rc")" = 0 ] && grep -q "видно меньше" "$t/out" && grep -q "код 4: журнал auth не прочитан: Permission denied" "$t/out" && [ -n "${key[refused]}" ] \
+    && grep -q "Permission denied" "$t/alert.log" && ! grep -q "начало длинного вывода" "$t/out" "$t/alert.log" \
+    && ok "Б3: дверь отказала — «видно меньше» с разобранной причиной, тревога ${key[refused]}" \
     || bad "Б3: дверь отказала — rc=$(cat "$t/rc") тревога «${key[refused]}» «$(head -c 200 "$t/out")»"
   distinct=$(printf '%s\n' ${key[door]} ${key[right]} ${key[refused]} | sort -u | grep -c .)
   [ "$distinct" = 3 ] && ok "Б4: три исхода — три разных ключа: ${key[door]}${key[right]}${key[refused]}" \

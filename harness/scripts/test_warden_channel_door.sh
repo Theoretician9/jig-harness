@@ -50,8 +50,10 @@ exit "${DOOR_CODE:-0}"
 DOOR_EOF
 chmod +x "$STAND/proekt/scripts/tg_send.sh"
 
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
+WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 WRAPPER="$STAND/wrapper.sh"
-sed -n '/^tg_send() {$/,/^}$/p' "$WARDEN" > "$WRAPPER"
+sed -n '/^tg_send() {$/,/^}$/p' "$WARDEN_TEXT" > "$WRAPPER"
 case_check "обёртка сторожа вынута из его файла" \
     "да" "$(grep -q 'scripts/tg_send.sh' "$WRAPPER" && echo да || echo нет)"
 
@@ -96,7 +98,7 @@ chmod +x "$STAND/proekt/scripts/tg_send.sh"
 # Прямой путь живёт ТОЛЬКО в обёртке: второй curl к Bot API в другом месте
 # файла обходил бы и эту пробу, и дверь.
 case_check "адрес Bot API в файле сторожа только внутри обёртки" \
-    "$(grep -c 'api\.telegram\.org' "$WARDEN")" "$(grep -c 'api\.telegram\.org' "$WRAPPER")"
+    "$(grep -c 'api\.telegram\.org' "$WARDEN_TEXT")" "$(grep -c 'api\.telegram\.org' "$WRAPPER")"
 
 echo "── БОЛЬНОЙ СЛУЧАЙ: весть длиннее потолка двери уходит ВЛОЖЕНИЕМ через ту же дверь ──"
 # Отказ двери тексту — недоставка, а не повод её обойти; но и не молчание:

@@ -1108,9 +1108,9 @@
     - 'Делается: с помощником — первой'
     - '15 дел в очереди → 12 строк и «ещё 3»'
   scripts/test_warden_handover_gate.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_rotate.sh, scripts/lib/warden_successor.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_warden_handover_gate.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@if \[ "$limit" = 1 \]; then@if false; then@'
     - 's@\[ "$forced" = 1 \] && \[ -n "$why" \]@[ "$forced" = 1 ]@'
@@ -1128,9 +1128,9 @@
     - 'тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение'
     - 'ход возобновился после метки, инструмент молчит, панель живая — ждём, решает срок'
   scripts/test_warden_train_stall.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_agent.sh]
     доказательство: bash scripts/test_warden_train_stall.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@and not any(moved_on(r) for r in rows\[refused\[-1\]:\])@and True@'
     - 's@ and r.get("event") not in FALLBACK_REFUSALS\]@]@'
@@ -1250,7 +1250,7 @@
     - 'путь управляющего не продвигается по живым потомкам (M1): выход без человека застревает'
     - '--skip исключает sid и берёт следующую смену'
   scripts/test_warden_channel_door.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_channel.sh]
     доказательство: bash scripts/test_warden_channel_door.sh
     подмена: из-копии
     мутация:
@@ -1323,6 +1323,27 @@
     - 'курсор не учитывается: каждый круг ревизия читает одни и те же свежие файлы'
     - файл крупнее порции не берётся один и целиком — он не читается никогда
     - 'названный путь игнорируется: --продвинуть <путь> курсор не записывает (17.10)'
+  # Запись в журнал из части разрезанного демона: имя журнала известно только точке входа.
+  scripts/test_events_gates.py#demon-parts:
+    механизм: scripts/check-event-writers.py
+    доказательство: python3 scripts/test_events_gates.py
+    подмена: из-копии
+    мутация: 's@, constants, wholes.get(demon_parts.entry_of(rel) or rel))$@, constants)@'
+    мутация_случай: 'запись в части демона мимо реестра долга → красный с файлом и строкой части'
+  scripts/test_demon_parts.py:
+    механизм: [scripts/lib/demon_parts.py, harness/demons/session-warden.sh, scripts/select-checks.py]
+    доказательство: python3 scripts/test_demon_parts.py
+    подмена: из-копии
+    мутация:
+    - 's@^source "$HARNESS_SCRIPTS/lib/warden_rotate.sh"$@:@'
+    - 's@            folded\[entry\] += folded.pop(name)@            folded.pop(name)@'
+    - 's@^    files = files + \[entry for entry in demon_parts.*$@    pass@'
+    - 's@^    subjects = \[f for f in files if f not in key_files@    subjects = [f for f in files if f not in demon_parts.PARTS and f not in key_files@'
+    мутация_случай:
+    - 'части на диске и в точке входа одни и те же'
+    - 'fold — часть внутри точки входа, чужой файл цел'
+    - 'правка части выбирает всё то же'
+    - 'правка части берёт пробы, чья дверь называет точку входа'
   scripts/test_signals.py:
     механизм: scripts/check-signals.py
     доказательство: python3 scripts/test_signals.py
@@ -1336,7 +1357,7 @@
     - маркер в КОММЕНТАРИИ считается суждением — гейт краснит пояснение
     - 'строка документации не отслеживается: цитата владельца в шапке краснит файл'
   scripts/test_warden_blocked_idle.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_agent.sh]
     доказательство: bash scripts/test_warden_blocked_idle.sh
     подмена: из-копии
     мутация:
@@ -1354,9 +1375,9 @@
     - 'после пинка «Работа встала» не объявляется никогда (три случая со stall_kick 6)'
     - 'метка пинка немоты не stall.kick — заготовленный пинок не узнан, «Работа встала» молчит (три случая со stall_kick 6)'
   scripts/test_warden_pulse_idle.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_agent.sh, scripts/lib/warden_nudges.sh]
     доказательство: bash scripts/test_warden_pulse_idle.sh
-    подмена: WARDEN_PULSE_IDLE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's/^    \[ -z "$1" \] || \[ "$1" != "$2" \]$/    true/'
     - 's/log -1 --format=%H/log --max-count=0 --format=%H/'
@@ -2255,6 +2276,56 @@
     - 'Ш каждый ключ загрузки deploy.sh есть строкой KEY= в шаблоне'
     - 'Ш каждый ключ загрузки deploy.sh есть строкой KEY= в шаблоне'
     - 'Ш каждый ключ загрузки deploy.sh есть строкой KEY= в шаблоне'
+  scripts/test_deploy_stages.sh#busy:
+    # Занятость судится до сборки и снова перед выкатом: ни один суд не заменяет другого.
+    механизм: scripts/deploy.sh
+    доказательство: bash scripts/test_deploy_stages.sh
+    подмена: из-копии
+    мутация:
+    - 's@EARLY_OUT=\$(HARNESS_LOG_DIR="\$LOG_DIR" python3 @EARLY_OUT=$(true python3 @'
+    - 's@^\[ "\$GATE_RC" = 0 \] || { say "ворота не пустили@true || { say "ворота не пустили@'
+    - 's@^    EARLY_OUT=@    snapshot_images; EARLY_OUT=@'
+    мутация_случай:
+    - 'Б3 занято до сборки: сборок 0'
+    - 'Б3 занятость возникла во время сборки: код 1'
+    - 'Б3 занято до сборки: снимок :previous прежний'
+  scripts/test_deploy_guard_consent.py#busy-only:
+    механизм: scripts/deploy_guard.py
+    доказательство: python3 scripts/test_deploy_guard_consent.py
+    подмена: DEPLOY_GUARD_UNDER_TEST
+    мутация:
+    - 's@просрочка = None if "--только-занятость" in sys.argv else нет_согласия(действие)@просрочка = нет_согласия(действие)@'
+    - 's@просрочка = None if "--только-занятость" in sys.argv else нет_согласия(действие)@просрочка = None@'
+    - 's@if "--только-занятость" in ключи and действие != "deploy":@if False:@'
+    мутация_случай:
+    - '«--только-занятость» без кнопки, работ нет — пускает'
+    - 'полный суд без кнопки, работ нет — «нет согласия»'
+    - '«--только-занятость» при --действие push — отказ разбора'
+  scripts/test_seed_hints_obey_guard.py:
+    механизм: UNIFIED/templates/devmap-selfheal.sh
+    доказательство: python3 scripts/test_seed_hints_obey_guard.py
+    подмена: из-копии
+    корни: [UNIFIED]
+    мутация:
+    - 's@^- До коммита проверь манифест сам.*@  (перед этим: docker cp dev-map.yaml <контейнер-бэкенда>:/app/)@'
+    - 's@pre-commit-gate.sh --devmap-only @pre-commit-gate.sh --devmap-only README @'
+    мутация_случай:
+    - 'каждая подсказка семян пропускается сторожем (подсказка не учит запрещённому)'
+    - 'К живая карта — код 0'
+  scripts/test_stack_template.py#release:
+    механизм: scripts/stack-template.py
+    доказательство: python3 scripts/test_stack_template.py
+    подмена: STACK_TEMPLATE_UNDER_TEST
+    мутация:
+    - 's@ up -d --no-deps --no-build @ up -d --no-build @'
+    - 's@exposed = \[n for n in built if services\[n\].get("ports")\]@exposed = []@'
+    - 's@for b in batches if b)@for b in batches[::-1] if b)@'
+    - 's@^        if unbuilt:$@        if False:@'
+    мутация_случай:
+    - 'Х3 каждый вызов выката несёт --no-deps и --no-build'
+    - 'Х3 backend (порт наружу) не в одном вызове с worker'
+    - 'Х3 служба с портом наружу — последним вызовом, в выкате и в откате'
+    - 'Х6 служба без build: названа, велено поднять новую до выката'
   scripts/test_deploy_stages.sh#stages:
     # Шаги прода и отказ STACK_RUN_AS в lib/door_stages.sh.
     механизм: scripts/lib/door_stages.sh
@@ -4110,6 +4181,13 @@
     - 'пустой вид — код 1, stdout пуст, список видов в stderr'
     - 'БОЛЬНОЙ п.3: неизвестный вид «ревью» — отказ с кодом 1, на stdout модели нет'
     - 'пустой вид — код 1, stdout пуст, список видов в stderr'
+  # Вид модели, который зовёт часть сторожа сессий, обязан быть в таблице.
+  scripts/test_model_for.sh#warden-parts:
+    механизм: scripts/lib/warden_successor.sh
+    доказательство: bash scripts/test_model_for.sh
+    подмена: из-копии
+    мутация: 's@model_dlya дежурный)@model_dlya нетакоговида)@'
+    мутация_случай: 'model_dlya в демонах и скриптах'
   scripts/test_model_for.sh#models.sh:
     механизм: scripts/lib/models.sh
     доказательство: bash scripts/test_model_for.sh
@@ -4698,7 +4776,7 @@
     - 'ask-the-model не судит is_error вовсе — отказ API разбирается как ответ (А1)'
   scripts/test_warden_pause_rotation.sh:
     # Раздел 5 сторожа «на паузе ротации нет» (вечер 24.10.2026): 5 мутаций, все красные.
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_channel.sh]
     доказательство: bash scripts/test_warden_pause_rotation.sh
     подмена: из-копии
     мутация:
@@ -5115,7 +5193,7 @@
     - 'свежесть помощника по mtime файла, а не по ответу — тронутый файл без ответа 25 мин считается работой (Б6б)'
   scripts/./test_warden_subagent_work.sh:
     # Сторож сессий: ветки тишины, немоты (stall.kick) и пульса (pulse_unanswered).
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_signs.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/./test_warden_subagent_work.sh
     подмена: из-копии
     мутация:
@@ -6098,9 +6176,9 @@
     - 'К-8: cwd=пусто снят — модель звана из каталога вызова (дерева проекта)'
   scripts/test_server_restart_window.sh:
     # Перезагрузка в окне ротации (hr.reboot-in-rotation-window, часть Б): решение, действие, место в rotate_full, стенд.
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_nudges.sh, scripts/lib/warden_rotate.sh, scripts/lib/warden_rotation_gate.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_server_restart_window.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@    if \[ "$key" != 1 \]; then$@    if false; then@'
     - 's@    if \[ -z "$neighbours" \]; then$@    if false; then@'
@@ -7123,6 +7201,7 @@
     - 's@^    return flag.get("этап") == rotation_flag.FINISHING \\$@    return True \\@'
     - 's@^    log_event("rotation_stop_repeat", "refused"@    Queue().add({**row, "служебное": None}); log_event("rotation_stop_repeat", "refused"@'
     - 's@^    if is_stop_message(payload):$@    if is_stop_message(payload) and not payload.get("agent_id"):@'
+    - 's@^    if sys.argv\[1:2\] == \["--help"\]:$@    if False:@'
     мутация_случай:
     - 'протухший флаг — пропуск, очереди нет'
     - 'флаг чужой сессии — пропуск, очереди нет'
@@ -7150,6 +7229,7 @@
     - 'срок судит только этап «дорабатывает»'
     - 'ROTATE_SUCCESSOR=0: первый стоп проходит, второй отказан, преемнику — ничего'
     - 'стоп от помощника старой смены: первый проходит, второй отказан, преемнику — ничего'
+    - 'rotation_queue_guard.py --help печатает справку, не ожидая ввода'
   # Запрет пинка в открытый вопрос (С8-C, ветка 1).
   scripts/test_pane_question_guard.sh:
     механизм: scripts/lib/pane.sh
@@ -7260,9 +7340,9 @@
     - 'прибор печатает мусор с кодом 0 — отказ'
   scripts/test_warden_rotation_waits_helpers.sh:
     # session-warden.sh: ротация ждёт помощников, флаг ожидания (hr.drain-queue-before-rotation).
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_rotation_gate.sh]
     доказательство: bash scripts/test_warden_rotation_waits_helpers.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^    rotation_flag_put "$(rotation_flag_read этап)" "$JUDGE_HELPERS" "$ROTATION_WAITED_SEC"$@    :@'
     - 's@^            rotation_flag_put идёт "$JUDGE_HELPERS" "$ROTATION_WAITED_SEC" "$FORCE_ROTATE"$@            :@'
@@ -7698,9 +7778,9 @@
     - 'sentinel: с писателем — коды и вести владельцу как у эталона (зелёная строка подъёма вырезается только точная)'
   scripts/test_watchers_wave3.sh#session-warden:
     # session-warden.sh: ключ no-agent у трёх вестей «сессии нет», гашение «агент на месте».
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_agent.sh, scripts/lib/warden_channel.sh]
     доказательство: bash scripts/test_watchers_wave3.sh --сторож session-warden
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@ --несмотря-на-лимит --task session-warden:no-agent \\$@ --несмотря-на-лимит \\@'
     - 's@alert_task --key session-warden:no-agent --watcher session-warden --title "Сессии@: "Сессии@'
@@ -8097,7 +8177,7 @@
     - 's/^            sites += python_sites("\\n".join(lines\[start + 1:end]), constants, args, start + 2)$/            pass/'
     - 's/^    if argv is not None:$/    if False:/'
     - 's/^        if PYTHON_WORD.match(token):$/        if True:/'
-    - 's/ or name in scan.emit_journals or name in scan.event_journals)$/ or name in scan.emit_journals or name in scan.event_journals or base in read_text(path))/'
+    - 's/ or name in scan.emit_journals or name in scan.event_journals for scan in judged)$/ or name in scan.emit_journals or name in scan.event_journals or base in read_text(path) for scan in judged)/'
     - 's/^        raw = function_body(lines, trap.group("fn"))$/        return []/'
     - 's/^        if CASE_START.match(line):$/        if False:/'
     - 's/^        if TEST_ONE_ARG.match(line):$/        if False:/'
@@ -8215,7 +8295,7 @@
     - 'без паузы, ротации и лимита — дверь пропускает'
     - 'БОЛЬНОЙ 19.11: ротация отменена дверью (rotate_refused после команды) — дверь пропускает'
   scripts/./test_pane_door_pause.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_nudges.sh]
     доказательство: bash scripts/./test_pane_door_pause.sh --случай сторож
     подмена: из-копии
     мутация:
@@ -8320,7 +8400,7 @@
     - '(д) ротация и лимит: текстов в панель 0 (служебная дверь их не судит)'
   scripts/./././test_pane_lock_instant.sh:
     # session-warden.sh 6а и пульс: толчок с первого круга, потолок, дверь сообщений, лок.
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_channel.sh, scripts/lib/warden_nudges.sh]
     доказательство: bash scripts/./././test_pane_lock_instant.sh --случай сторож
     подмена: из-копии
     мутация:
@@ -9515,9 +9595,9 @@
     - 'агент и его подагент (claude под claude): запрета двух смен нет'
   scripts/test_warden_socket_loss.sh:
     # session-warden.sh: ждёт возврата сокета и метит тревогу только после доставки.
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_agent.sh
     доказательство: bash scripts/test_warden_socket_loss.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's#                \[ "$waited" -lt "${NEST_RESTORE_WAIT_SEC:-10}" ] || break#                break#'
     - 's#--task session-warden:two-agents; then#--task session-warden:two-agents || true; then#'
@@ -9526,9 +9606,9 @@
     - 'W10: доставка отказала — попытка была, .told не появился'
   scripts/test_warden_limit_one_number.sh:
     # session-warden.sh: весть о молчании при лимите называет простой одним числом.
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_signs.sh
     доказательство: bash scripts/test_warden_limit_one_number.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@head_text="Смена стоит ${stall:-$limit_min} мин."@head_text="Смена стоит ${limit_min} мин."@'
     - 's@        \[ -n "$doska_says" \] && tail_text="${tail_text} До остановки@        tail_text="${tail_text} До остановки@'
@@ -9719,6 +9799,84 @@
     - 'класс 1 выше 2 выше 3 выше 4 выше 5: все пары'
     - 'hr.weed-duplicate-stale-map-items: класс 5'
     - 'карточка ужатия блоков: класс 5'
+  scripts/test_sentinel_root_logs.py:
+    механизм: scripts/root_logs.py
+    доказательство: python3 scripts/test_sentinel_root_logs.py
+    подмена: ROOT_LOGS_UNDER_TEST
+    мутация:
+    - 's@    if before.get("door") != has_door:@    if has_door and not before:@'
+    - 's@    if brute and last_ban < brute.start - SETTLE:@    if brute:@'
+    - 's@    if brute and last_ban < brute.start - SETTLE:@    if brute and last_ban == datetime.datetime.min:@'
+    - 's@    if brute and last_ban < brute.start - SETTLE:@    if brute and last_ban < brute.start:@'
+    - 's@^FAST_CONNECTIONS, FAST_PERIOD = 20,@FAST_CONNECTIONS, FAST_PERIOD = 3,@'
+    - 's@if last - first <= FAST_PERIOD\]@if last]@'
+    - 's@        if pid not in accepted:@        if True:@'
+    - 's@ (?:Increase )?Ban ")@ (?:(?:Increase )?Ban |\\S+ already banned)")@'
+    - 's@ if address not in ignored}@}@'
+    - 's@    if sum(map(len, stubborn)) < SLOW_CONNECTIONS:@    if True:@'
+    - 's@for at in recent if len(at) >= STUBBORN\]@for at in recent if at]@'
+    - 's@    if brute and (held or last_ban < brute.start):@    if brute and last_ban < brute.start:@'
+    - 's@    if brute and (held or last_ban < brute.start):@    if brute:@'
+    - 's@ if address not in windows}@}@'
+    - 's@    if held and datetime.datetime.now() - held < CALM:@    if False:@'
+    - 's@    _alert(\["--resolve", SLOW_BRUTE\])@    pass@'
+    - 's@SETTLE = datetime.timedelta(minutes=1)@SETTLE = datetime.timedelta(0)@'
+    - 's@        if at is None or not since <= at <= until:@        if at is None or at > until:@'
+    - 's@    r" (?:.\* )?from (@    r" (?:.*? )?from (@'
+    - 's@|Failed (?!publickey )\\S+ for|@|Failed \\S+ for|@'
+    - 's@    if held and last_ban <= held and datetime.datetime.now() - held < CALM:@    if False:@'
+    - 's@last_ban <= held and datetime.datetime.now() - held < CALM:@last_ban <= held:@'
+    - 's@(grown >= LOOK_GROWTH_BYTES or calm)@(grown >= LOOK_GROWTH_BYTES)@'
+    - 's@    if done:@    if True:@'
+    - 's@    if said and said\[1\] in KNOWN_REASONS:@    if said:@'
+    - 's@    report(logs\[name\], name)@    pass@'
+    - 's@    return code, text, {@    return code, f"{text} {sorted(times)}", {@'
+    мутация_случай:
+    - 'первый круг: одна строка в журнале'
+    - 'адрес перебора забанен: осмотр был, вести нет'
+    - 'бан был до перебора: тревога и одна весть'
+    - 'пачка соединений дописалась сразу после бана: осмотр был, вести нет'
+    - '19 быстрых попыток: осмотр был, вести нет'
+    - 'медленный гость, 20 попыток за 5 суток: вести нет'
+    - 'ошибки пароля, затем удачный вход: осмотр был, вести нет'
+    - 'бан записан, но не держит: тревога и одна весть'
+    - 'адрес из ignoreip: осмотр был, вести нет'
+    - 'десять адресов, 870 попыток в сутки: карточка модели, вести нет'
+    - 'попытки с разных адресов, по одной: осмотр был, вести нет'
+    - 'чужой бан карточку не гасит: гость всё ходит'
+    - 'гость тот же, но fail2ban за эти сутки банил: карточки нет'
+    - 'быстрый перебор медленным не назван'
+    - 'ротация карточку не гасит'
+    - 'сутки без гостя — карточка снята'
+    - 'перебор начался секунды назад, fail2ban ещё не успел: вести нет'
+    - 'перебор был до ротации fail2ban.log, баны остались в старом файле: вести нет'
+    - 'чужой адрес и rhost=: во всех видах отказа адрес настоящий'
+    - 'обычный логин: чего не считает фильтр fail2ban, не считаем и мы'
+    - 'оба журнала сменились, банов не было — тревога держится'
+    - 'сутки без перебора — тревога снята'
+    - 'сутки без перебора — тревога снята и без роста журнала'
+    - 'дверь починена, журнал не рос — тревога снята'
+    - 'дверь назвала причиной строку журнала — ни логина, ни адреса наружу'
+    - 'отказ двери — тревога'
+    - 'ни адреса, ни логина из журнала наружу'
+  scripts/test_sentinel_root_logs.py#sentinel:
+    механизм: harness/demons/sentinel.sh
+    доказательство: python3 scripts/test_sentinel_root_logs.py
+    подмена: HARNESS_SENTINEL
+    мутация:
+    - 's@^осмотреть_журналы_root$@:@'
+    - 's@            \[ -f "$told" \] || printf@            rm -f "$LOG_DIR/sentinel.fail2ban-idle.told"; printf@'
+    - 's@        10) text="Защита@        10) [ ! -f "$told" ] || return 0; text="Защита@'
+    - 's@--resolve sentinel:fail2ban-idle </dev/null@--open </dev/null@'
+    - 's@    \[ -s "$untold" \] || return 0@    [ "$code" = 10 ] || return 0@'
+    - 's@scripts/alert-task.py" --key "$key" --title@scripts/alert-task.py" --open "$key" --title@'
+    мутация_случай:
+    - 'первый круг: одна строка в журнале'
+    - 'перебор продолжается, новый осмотр — второй вести нет'
+    - 'карточку сняли, перебор идёт — тревога вернулась, весть одна'
+    - 'fail2ban забанил — тревога снята'
+    - 'канал ожил, журнал не рос — весть дошла'
+    - 'банить перестал снова, перерыв вести не вышел: карточка есть'
   scripts/test_sentinel_resolve.py:
     # hr.stale-alerts-fix: обычный круг гасит залипшую start-red только по зелёной проверке (se1 se2).
     механизм: harness/demons/sentinel.sh
@@ -10255,9 +10413,9 @@
     - 'е) владелец получил одну строку отказа писателя режима'
   scripts/test_warden_speed.sh:
     # Ветка 6д сторожа: недобор → пинок, уступка входящим и пинку прохода, лишнее, эскалация, отказ судьи (05.11, режимы скорости Ч4).
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_nudges.sh]
     доказательство: bash scripts/test_warden_speed.sh
-    подмена: WARDEN_SPEED_DAEMON
+    подмена: из-копии
     мутация:
     - 's@    if \[ "${OWNER_WAITING:-0}" = 1 \]; then say "скорость: молчу — во входящих слово владельца"; return 0; fi@    :@'
     - 's@    if \[ "${TMUX_KICKED:-0}" = 1 \]; then say "скорость: молчу — в этом проходе уже был пинок"; return 0; fi@    :@'
@@ -10530,7 +10688,7 @@
     - '1 ждал замок, а не вышел сразу (≥ 1 с)'
   scripts/test_warden_limit_silence.sh:
     # session-warden.sh: при доказанном лимите ветки 6, 6в, 6б молчат (04.11, pm14).
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_rotate.sh]
     доказательство: bash scripts/test_warden_limit_silence.sh
     подмена: из-копии
     мутация:
@@ -10552,9 +10710,9 @@
   scripts/test_warden_access_refusal.sh:
     # session-warden.sh: подписка отказала в доступе (403) — весть владельцу сразу, без «Работы не видно»
     # (находка копии сети 11.11).
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_agent.sh, scripts/lib/warden_signs.sh]
     доказательство: bash scripts/test_warden_access_refusal.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^access_refused$@:@'
     - 's@^    if \[ "${3:-0}" = 1 \]; then printf@    if false; then printf@'
@@ -10569,9 +10727,9 @@
     - 'А4: при немоте 8 мин весть об отказе доступа уже ушла (порог LIMIT_SAY_MIN, не LIMIT_STALL_MIN)'
   harness/demons/session-warden.sh:
     # Самотест сторожа: признак лимита построчно (находка копии сети 11.11), повод access, дверь к помощнику в вести о ротации.
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_agent.sh, scripts/lib/warden_rotate.sh, scripts/lib/warden_signs.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash harness/demons/session-warden.sh --selftest
-    подмена: '-'
+    подмена: из-копии
     мутация:
     - 's@(hit|reached|exceeded).{0,40}limit|@(hit|reached|exceeded)[^n]{0,40}limit|@'
     - 's@^    if \[ "${3:-0}" = 1 \]; then printf@    if false; then printf@'
@@ -10616,7 +10774,7 @@
     - 'весть о подъёме после отказа доступа называет доступ, не лимит'
   scripts/test_warden_pulse.sh:
     # session-warden.sh: пульс с шагом обхода, статус сторожа, «пульс: молчу» (04.11, pm14).
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_nudges.sh
     доказательство: bash scripts/test_warden_pulse.sh
     подмена: из-копии
     мутация:
@@ -11203,6 +11361,7 @@
     - 's@if \[ "\$(dchk_oom_count)" -gt "\$oom_before" \]; then@if true; then@'
     - 's@        elif ! dchk_host_load_ok; then@        elif false; then@'
     - 's@\[ -n "\${STACK_CHECK_LOAD_MAX_PER_CPU:-}" \] || return 0@local STACK_CHECK_LOAD_MAX_PER_CPU=${STACK_CHECK_LOAD_MAX_PER_CPU:-2.0}@'
+    - 's@if \[ "\$DCHK_MEM_NOW" -lt \$((STACK_CHECK_MIN_FREE_MB / 2)) \]; then@if false; then@'
     мутация_случай:
     - '20) уборка сирот метит чужой префикс: стенд другой установки снесён'
     - '15) набор image: артефакт идёт на базе, а не на переданном образе'
@@ -11229,6 +11388,7 @@
     - '39) любой код 137 назван OOM'
     - '40) нагрузка хоста не ждётся'
     - '40) пустой порог нагрузки — 2.0: копия с занятым хостом ждёт и отказывает'
+    - '6) просадка памяти во время набора не снимает контейнер'
   # С10-E: наборы разом и память шагов (подставной docker, случаи E1–E4).
   scripts/test_door_checks_parallel.sh:
     механизм: scripts/lib/door_checks.sh
@@ -12771,10 +12931,22 @@
     - 's@^            or ОТПЕЧАТОК_SSH.fullmatch(значение):$@            or False:@'
     - 's@SHA256:\[A-Za-z0-9+/\]{43}@SHA256:[A-Za-z0-9]{43}@'
     - 's@^    return list(dict.fromkeys(найдено))$@    return []@'
+    - 's@\[\*пароли_приложений(текст), @[@'
+    - 's@^ЗНАКОВ_ОТ_СЛОВА = 60$@ЗНАКОВ_ОТ_СЛОВА = 6000@'
+    - 's@^ЗНАКОВ_ДО_СЛОВА = 30$@ЗНАКОВ_ДО_СЛОВА = 6000@'
+    - 's@{МЕЖДУ_ЧЕТВЁРКАМИ}{_ЧЕТВЁРКА}){{3,}}@{МЕЖДУ_ЧЕТВЁРКАМИ}{_ЧЕТВЁРКА}){{3}}@'
+    - 's@^    if not ПАРОЛЬ_ПРИЛОЖЕНИЯ.fullmatch(значение):$@    if True:@'
+    - 's@куски = \[ряд, @куски = [@'
     мутация_случай:
     - 'отпечаток как значение хранилища — не секрет'
     - 'БОЛЬНОЙ СЛУЧАЙ: отпечаток SSH в речи — не секрет'
     - 'ключ в адресе найден: часть пути'
+    - 'пароль приложения найден: ключ для приложения'
+    - 'страж: не пароль приложения: 61 знак от слова'
+    - 'страж: не пароль приложения: 31 знак до слова'
+    - 'пароль приложения найден: слово из четырёх букв впереди: smtp'
+    - 'поиск в журналах: лежит четвёрками, в журнале слитно'
+    - 'ряд из хранилища в другой записи, маска: слитно'
   scripts/test_secret_in_logs_keys.py:
     # check-secret-in-logs.py: имена ключей JSON — секрет только в каталоге
     # секретов, у учётки подписки — лишь значения (hr.secret-in-logs-keys).
@@ -12986,9 +13158,9 @@
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: транскриптов нет, сессии нет — подъём начат, а не тихий выход'
   scripts/test_agent_pane_log.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_channel.sh
     доказательство: bash scripts/test_agent_pane_log.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^    early_exit_alarm$@    :@'
     мутация_случай:
@@ -13048,9 +13220,9 @@
     - 'хук для general-purpose: слово, маяк, стратегия, порядок'
   # Ч14 стандартов: scripts/test_live_key.sh
   scripts/test_live_key.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_channel.sh
     доказательство: bash scripts/test_live_key.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@\[ "\${recent:-0}" -lt 4 \] || return 0@true@'
     - 's@awk -v lim="\$((now - 86400))" ''\$1 + 0 >= lim''@cat@'
@@ -13122,9 +13294,9 @@
     - 'проба контейнеров зовёт хук без двери SHIFT_SELF_MARK (Т15 красный: «test_session_state_containers.sh»)'
   # Ч14 стандартов: scripts/test_shift_self_mark.sh
   scripts/test_shift_self_mark.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_channel.sh
     доказательство: bash scripts/test_shift_self_mark.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     # «[ -z "$last" ] || return 0» (новая отметка поверх отправленной не шлётся) снята:
     # прогон 10.11 — проба зелёная. В М6 новая отметка идёт после снятия (М4 чистит
     # файл отправленного), случая «новая отметка без снятия старой» в пробе нет.
@@ -13655,7 +13827,7 @@
     - 'Б-8 вывод --хочу диспетчер пишет в account-switch.out, account-switch.log нет'
   # session-warden.sh: ротация смены в лимите, ответ --ждёт, помощники в лимите, суточная сверка меню (1в-С).
   scripts/test_switch_account_bot.sh#warden_account:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_rotation_gate.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_switch_account_bot.sh
     подмена: из-копии
     мутация:
@@ -13704,7 +13876,7 @@
     - 'В-1 весть_о_ротации_нужна 1 (смена аккаунта) → 1, сторож молчит, говорит только --итог'
   # session-warden.sh: весть «проверка приёма провалена» — молчит только при автопереходе (М-в, ревью #13).
   scripts/test_switch_account_bot.sh#warden_handoff:
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_successor.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_switch_account_bot.sh
     подмена: из-копии
     мутация:
@@ -13721,9 +13893,9 @@
   # session-warden.sh, строки задачи смены аккаунта: способ_ротации (8-й довод «смена аккаунта»),
   # откат_без_передачи и их случаи самотеста — по мутации на каждый диапазон правок (02.12).
   harness/demons/session-warden.sh#смена-аккаунта:
-    механизм: harness/demons/session-warden.sh
+    механизм: [scripts/lib/warden_selftest_rotation.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash harness/demons/session-warden.sh --selftest
-    подмена: '-'
+    подмена: из-копии
     мутация:
     # 8-й довод не читается — смена аккаунта не отличима от обычной ротации
     - 's@ reboot="\${7:-0}" account="\${8:-0}"$@ reboot="${7:-0}" account="${9:-0}"@'
@@ -13750,9 +13922,9 @@
   # session-warden.sh: ворота помощников при смене аккаунта, отвязка --account-switch,
   # начальное ACCOUNT_ROTATION (02.12).
   scripts/test_warden_rotation_waits_helpers.sh#смена-аккаунта:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_rotation_gate.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_warden_rotation_waits_helpers.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     # срок ожидания при смене аккаунта снова рубит помощников по ключу «ротировать»
     - 's@^    \[ "\${1:-0}" = 1 \] && { printf .сообщить\\n.; return 0; }$@    :@'
@@ -13769,9 +13941,9 @@
     - 'С11 --account-switch при идущем помощнике — код 0, отвязанный процесс есть'
   # session-warden.sh: дверь ротации спрашивает откат аккаунта и открывается им (02.12).
   scripts/test_warden_handover_gate.sh#откат-аккаунта:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_rotate.sh
     доказательство: bash scripts/test_warden_handover_gate.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     # дверь не передаёт признак отката
     - 's@откат_без_передачи "\${ACCOUNT_ROLLBACK:-0}"@откат_без_передачи 0@'
@@ -15702,17 +15874,44 @@
     подмена: HARNESS_MERGE_QUEUE
     мутация:
     - 's@^    if own:$@    if False:@'
-    - 's@^    own = \[path for path in conflicts if path not in removable\]$@    own = list(conflicts)@'
+    - 's@^    own = \[path for path in conflicts if .*$@    own = list(conflicts)@'
     - 's@^    return \[Finding("карта", MAP, @    return [] and [Finding("карта", MAP, @'
-    - 's@^        if run_judge(project, \[\*judge, str(folder / "master-map.yaml")\], env).returncode:$@        if False:@'
+    - 's@^    if master_map is not None and is_red(judged("master-map.yaml", master_map)):$@    if False:@'
     - 's@^        elif card.get("status") in ("plan", "беклог"):$@        elif False:@'
     - 's@^        elif isinstance(depth, dict) and depth.get("кем") == "автомат":$@        elif False:@'
     - 's@^            todo = "карточки нет в карте: завести её или поправить трейлер Dev-Map"$@            continue@'
     - 's@^        if "id" in node and "status" in node:$@        if False:@'
-    - 's@^            fresh = text_failures(ctx.project, tree, env, tables, 3, folder) - on_master$@            fresh = set()@'
-    - 's@^\(            fresh = text_failures(ctx.project, tree, env, tables, 3, folder)\) - on_master$@\1@'
+    - 's@^            for line in sorted(bad - known)\]$@            for line in []]@'
+    - 's@^            for line in sorted(bad - known)\]$@            for line in sorted(bad)]@'
     - 's@^    if skip_reason is not None:$@    if False:@'
     - 's@"причина_обхода": skip_reason}@"причина_обхода": None}@'
+    - 's@set(map(select_checks.tree_path, entry_files(item)))@set(entry_files(item))@'
+    - 's@^    variables = {"MECH_STARTER": select_checks.PACKAGE_ROOT.rstrip("/")}$@    variables = {"MECH_STARTER": str(where / "${STARTER_DIR}")}@'
+    - 's@^            packaged\[name\] = name.removeprefix(select_checks.PACKAGE_ROOT)$@            continue@'
+    - 's@^    runs = run_tree_checks(ctx, folder / "tree", listed, env)$@    return []@'
+    - 's@^            del red\[name\]$@            pass@'
+    - 's@^        if any(path.endswith(CODE_SUFFIXES) or .*$@        if any(True@'
+    - 's@^        if branch_list is not None and name not in branch_list:$@        if True:@'
+    - 's@^    listed = tree_check_list(ctx.project, master)$@    listed = tree_check_list(ctx.project, tree)@'
+    - 's@^    return proc.returncode == 0 or (proc.returncode == 1 and not crashed)$@    return True@'
+    - 's@^    checkout_copy(ctx, tree, tip, conflicts, folder / "tree")$@    checkout_copy(ctx, tip, tip, [], folder / "tree")@'
+    - 's@^    checkout_copy(ctx, tree, tip, conflicts, folder / "tree")$@    checkout_copy(ctx, tree, tip, [], folder / "tree")@'
+    - 's@^            code, late = proc.wait(timeout=ctx.judge_seconds), ""$@            code, late = proc.wait(), ""@'
+    - 's@^            os.killpg(proc.pid, signal.SIGKILL)$@            proc.kill()@'
+    - 's@^    return bad, None if TEXTS_DONE in proc.stdout else proc$@    return bad, None@'
+    - 's@\["scripts/mutation-probe.sh", \*filter(None, lib),$@["scripts/mutation-probe.sh", "scripts/lib/config.sh", "scripts/lib/config.py",@'
+    - 's@^    return \[str(name) for name in listed\] if isinstance(listed, list) else None$@    return [str(name) for name in listed] if isinstance(listed, list) else []@'
+    - 's@^        if branch_list is not None and name not in branch_list:$@        if False:@'
+    - 's@^    package_sha = rev(ctx.package, "HEAD")$@    package_sha = "HEAD"@'
+    - 's@ or (path.startswith(JUDGE_DATA\[0\]) and path.endswith(JUDGE_DATA\[1\]))$@@'
+    - 's@^        if new is None and old_raw == new_raw:$@        if new is None:@'
+    - 's@ or rev(ctx.project, f"{tip}:{path}") is None\]$@]@'
+    - 's@^        if carried:$@        if False:@'
+    - 's@^    carried = \[path for path in carried_to_package(changes) if .*$@    carried = [path for path in carried_to_package(changes) if path not in conflicts]@'
+    - 's@^        found += untracked_findings(ctx, tree, changes)$@        pass@'
+    - 's@^             if status == "A" and not task_journal(path) and @             if status == "A" and @'
+    - 's@ "ls-files", "--others", "--exclude-standard", "-z", "--", \*fresh)$@ "ls-files", "--others", "-z", "--", *fresh)@'
+    - 's@^    same = \[(ctx.project / path).is_file() and .* == raw$@    same = [True@'
     мутация_случай:
     - 'п1: причина — предпроверка'
     - 'п2: код 0, отказов нет'
@@ -15726,6 +15925,33 @@
     - 'п8: код 0, отказов нет'
     - 'п10: отказ — конфликтом очереди, не предпроверкой'
     - 'п10: строка обхода с причиной'
+    - 'п12: код 3, один отказ «мутации стоят» — путь от пакета сравнён буквально, запись не судится'
+    - 'п13: код 0, отказов нет — предмет назван каталогом стороны, беда master не вычлась'
+    - 'п14: текст «шаг=3» при «шаг=2» в коммите пакета — предмет без пары не прочитан, отставший текст молчит'
+    - 'п15: git без флага — проверки дерева не зовутся'
+    - 'п16: код 0, отказов нет — красная master держит ветку'
+    - 'п17: следа запуска нет — правка текста платит за проверки кода'
+    - 'п18: названа пропавшая проверка — имени нет в gates.sh, а предпроверка молчит'
+    - 'п19: отказ с именем проверки — список взят из ветки, она сняла с себя проверку'
+    - 'п20: названа неисполненная проверка — падение на обеих сторонах вычлось как красное'
+    - 'п21: код 0, отказов нет — судится вершина ветки, а не дерево слияния'
+    - 'п22: код 0, отказов нет — проверка видит маркеры конфликта, который снимает очередь'
+    - 'п23: названа неуложившаяся проверка — предела нет, судья доработал'
+    - 'п23: потомок судьи снят — снята одна оболочка'
+    - 'п24: прибор без итога — прибор промолчал, сказано «чисто»'
+    - 'п24: с новым lib отставший текст судится — новый файл lib прибору не выложен'
+    - 'п25: находка — ключ не список, проверок ноль'
+    - 'п26: код 0, отказов нет — переименованную проверку не подать'
+    - 'п27: код 0, отказов нет — пакет перечитан после чужого коммита'
+    - 'п28: отказ с именем проверки — правка данных судьи не судится'
+    - 'п29: находка — сломанная веткой таблица молча не сверена'
+    - 'п30: код 1, документ назван — удалённый собранный документ отдан очереди'
+    - 'п31: отказ «следы установки» — судья следов не зовётся'
+    - 'п31: след в реестре с конфликтом виден — реестр с маркерами не судится'
+    - 'п33: код 3, названы оба файла и только они — неотслеживаемый файл срывает слияние после ворот'
+    - 'п33: код 3, названы оба файла и только они — отказ за журнал, который очередь коммитит сама'
+    - 'п33: код 3, названы оба файла и только они — отказ за файл под .gitignore'
+    - 'п33: пометка «одинаковы / разные» — разные названы одинаковыми'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
     механизм: scripts/merge-queue.py
@@ -16044,7 +16270,7 @@
     - '7 файл ключей'
     - '1 БОЛЬНОЙ: --прямые берёт'
   # Правило «цели реестра»: цель записи реестра (строка и список), второй реестр, сам реестр,
-  # путь с подстановкой не берётся, ключ без проверки и нечитаемый реестр — код 2.
+  # путь от пакета — пара в проекте, ключ без проверки и нечитаемый реестр — код 2.
   scripts/test_select_checks_registry.py:
     механизм: scripts/select-checks.py
     доказательство: python3 scripts/test_select_checks_registry.py
@@ -16052,14 +16278,14 @@
     мутация:
     - 's@^    ("цели реестра", rule_registry),$@@'
     - 's@(value if isinstance(value, list) else \[value\])@[value]@'
-    - 's@ if isinstance(v, str) and "\${" not in v)@ if isinstance(v, str))@'
+    - 's@^    return package_map().место_в_проекте(target.removeprefix(PACKAGE_ROOT))$@    return None@'
     - 's@^            found.add(source\["реестр"\])$@            pass@'
     - 's@^    if orphan:$@    if False:@'
     - 's@^            if not path.is_file():$@            if False:@'
     мутация_случай:
     - '1 БОЛЬНОЙ: цель записи (механизм: строка)'
     - '2 цель из списка механизмов'
-    - '6 путь с подстановкой'
+    - '6 цель названа от пакета, ветка правит её пару'
     - '4 сам реестр'
     - '7 ключ без проверки с таким файлом'
     - '8 нечитаемый реестр'
@@ -16382,8 +16608,54 @@
     подмена: из-копии
     мутация:
     - 's@out\[day.isoformat()\] += (min(b, midnight) - a) / 3600@out[day.isoformat()] += (b - a) / 3600@'
+    - 's@queue = \[r for r in refused if "пачка" in r\["data"\]\]@queue = refused@'
+    - 's@out\[at.astimezone(tz).date()\]@out[at.date()]@'
+    - 's@ and before.get(name, {}).get("status") not in CLOSED\]@]@'
+    - 's@wide = sum(width > 1 for@wide = sum(width >= 1 for@'
+    - 's@len(set(names) - {HIDDEN}) + names.count(HIDDEN)@len(names)@'
+    - 's@"битых_строк": damaged@"битых_строк": 0@'
+    - 's@out.append(states or None)@out.append(states)@'
+    - 's@r\["event"\] == "train.step" and r\["data"\]@r["data"]@'
+    - 's@quantile(waits, 0.9)@max(waits)@'
+    - 's@ + names.count(HIDDEN),@ + (HIDDEN in names),@'
+    - 's@ if train_path.is_file() else None,@,@'
+    - 's@recorded if day >= recorded_since else None@recorded@'
+    - 's@None if None in values else sum(values)@sum(v or 0 for v in values)@'
+    - 's@current.setdefault(field, value)@current.update({field: value})@'
+    - 's@"rev-list", "--first-parent", @"rev-list", @'
+    - 's@    tz = queue\[0\]\[0\].tzinfo@    tz = datetime.now().astimezone().tzinfo@'
+    - 's@if data.get("файлов") != 0\]@]@'
+    - 's@len(closed) - alerts,@len(closed),@'
+    - 's@if last > today:@if False:@'
+    - 's@"закончены": day < today@"закончены": True@'
+    - 's@ and pack\["id"\] not in recorded:@:@'
+    - 's@in broken + train_broken)@in broken)@'
+    - 's@found.add(pack\["id"\])@pass@'
     мутация_случай:
     - '02.12 занят 0,5 ч (пачка через полночь)'
+    - 'отказ до заявки посчитан возвратом очереди — «10.12 возвраты_очереди = 2»'
+    - 'сутки по поясу записи — «граница суток: строка в UTC легла на местные 12.12»'
+    - 'закрытая раньше считается снова — «10.12 закрыто_карточек = 2»'
+    - 'пачка из одной ветки считается широкой — «10.12 пачек_больше_одной = 1»'
+    - 'повторное слияние — новая ветка — «10.12 слито_разных_веток = 3»'
+    - 'битые строки молчат — «битые строки обоих журналов: 4»'
+    - 'карты нет — ноль карточек вместо null — «закрыто_карточек — null»'
+    - 'выпуском считается и train.day — «10.12 выпусков = 2»'
+    - 'p90 заменён максимумом — «12.12: p90 — не максимум»'
+    - 'скрытые имена слиты в одну ветку — «12.12: скрытые имена — разные ветки»'
+    - 'нет журнала поезда — ноль выпусков — «журнала поезда нет — выпусков null»'
+    - 'до первой записи прогона — ноль пачек — «08.12: прогоны ещё не писались — пачек null»'
+    - 'сумма с пропуском выдана за полную — «всего: карточки с пропуском в одних из суток»'
+    - 'берётся последнее значение поля карточки — «10.12 закрыто_карточек = 2»'
+    - 'закрытие по дате коммита ветки, а не слияния — «12.12 закрыта одна карточка»'
+    - 'сутки по поясу процесса — «10.12 слито = 4»'
+    - 'пустая заявка посчитана слиянием — «12.12: слияние без файлов — отдельно»'
+    - 'тревоги посчитаны работой — «10.12 закрыто_карточек = 2»'
+    - 'будущие сутки — нули вместо отказа — «завтра: код 1 и причина»'
+    - 'идущие сутки не помечены — «--json: вчера закончено, сегодня нет»'
+    - 'пачка считается и прогоном, и итогом — «10.12 пачек = 4»'
+    - 'битые строки поезда молчат — «битые строки обоих журналов: 4»'
+    - 'пачка без головы считается дважды — «10.12 пачек = 4»'
   # Счётчик трения коммитов (13.11): 9 из 9 после усиления пробы.
   scripts/test_commit_friction.py:
     механизм: scripts/commit-friction.py
@@ -16475,7 +16747,7 @@
     доказательство: python3 scripts/test_queue_install_traces.py
     подмена: HARNESS_MERGE_QUEUE
     мутация:
-    - 's@^        \[sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),$@        [sys.executable, str(where / "scripts" / "check-public-clean.py"), "--файлы", str(where),@'
+    - 's@^    return \[sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),$@    return [sys.executable, str(where / "scripts" / "check-public-clean.py"), "--файлы", str(where),@'
     - 's@^        judge_traces(ctx, where, base, tip, report)$@        pass@'
     - 's@^    if judge.returncode:$@    if False:@'
   # Чек-лист выпуска: быстрые замки одним списком до ворот.
@@ -16740,9 +17012,9 @@
     - '--без-истории: след в истории не ищется и не называется'
   # Принудительная ротация сама отвечает на диалог выхода (hr.exit-without-human).
   scripts/test_warden_forced_exit_confirm.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_rotate.sh
     доказательство: bash scripts/test_warden_forced_exit_confirm.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^    \[ "\$direct_exit" = 1 \] && { exit_sent=1; deadline=\${ROTATE_EXIT_WAIT_SEC:-180}; }$@    :@'
     мутация_случай:
@@ -17443,7 +17715,7 @@
     доказательство: python3 scripts/test_alert_task.py --section senders
     подмена: '-'
     мутация:
-    - 's@^    code = \[str(p\.relative_to(root)) for p in module\.файлы_кода(root)\]$@    code = [n for n in subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "scripts", "harness"], capture_output=True, text=True).stdout.splitlines() if n.endswith((".py", ".sh"))]@'
+    - 's@ in module\._тексты(root)\.items()$@ in module._тексты(root).items() if n in subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "scripts", "harness"], capture_output=True, text=True).stdout.splitlines()@'
     мутация_случай:
     - 'К-8 считает только учтённое в git — неотслеживаемый отправитель: проба 8, гейт 9'
   # Ярус 1 прежней описи — «из описи вынут, файл не тронут», порча — только не записываемый путь.
@@ -19973,9 +20245,9 @@
     - 'Ю1 похожая по префиксу «agentX» не тронута'
   # П1: сторож поднимает преемника сразу, старая смена переименована и дорабатывает.
   scripts/test_rotation_successor_warden.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: scripts/lib/warden_successor.sh
     доказательство: bash scripts/test_rotation_successor_warden.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^        FLAG_FOR_SESSION="$old_sid" rotation_flag_put_extra дорабатывает "$JUDGE_HELPERS" 0 \\$@        FLAG_FOR_SESSION="$old_sid" rotation_flag_put_extra идёт "$JUDGE_HELPERS" 0 \\@'
     - 's@^        old_name="$TMUX_SESSION-old-$(date +%s)"$@        old_name="$TMUX_SESSION-prev-$(date +%s)"@'
@@ -19986,13 +20258,15 @@
     - 'преемник поднят по концу хода, а не по сроку передачи'
   # Переход при лимите аккаунта без хода модели (спека §4.2, §9: С-1, С-6, С-9, С-10).
   scripts/test_limit_switch_e2e.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_rotate.sh, scripts/lib/warden_successor.sh, scripts/lib/warden_verdicts.sh]
     доказательство: bash scripts/test_limit_switch_e2e.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@--в-лимите >/dev/null 2>&1; then$@--в-лимите >/dev/null 2>\&1 \&\& [ "${JUDGE_WORK_MIN:-0}" -ge "${LIMIT_SAY_MIN:-3}" ]; then@'
-    # §4.2: поручение модели снова подаётся безусловно — и в обновить_роль, и в rotate_full
-    - 's@^    if \[ "\$handover" = модель \]; then$@    if true; then@; s@\[ "\$handover" = модель \] || direct_exit=1@:@'
+    # §4.2: поручение модели снова подаётся безусловно — в rotate_full
+    - 's@\[ "\$handover" = модель \] || direct_exit=1@:@'
+    # §4.2: то же в обновить_роль, путь с преемником
+    - 's@^    if \[ "\$handover" = модель \]; then$@    if true; then@'
     # rotate_full забывает, что аккаунт в лимите, и подаёт поручение модели (ветка «слепок» тяжёлого пути)
     - 's@^    local handover direct_exit=0 HANDOVER_STUB_NOTE=""$@    local handover direct_exit=0 HANDOVER_STUB_NOTE="" ROTATION_ACCOUNT_LIMITED=0@'
     # Ф1б §4.2 а: разбуженный дверью сторож снова берёт лок без ожидания (текст — после кода Task 1.4)
@@ -20019,6 +20293,7 @@
     - 's@слепок не снят: $snapshot_error@слепок не снят@'
     мутация_случай:
     - 'С-1б: преемник поднят без трёх минут молчания смены'
+    - 'С-1в: старой смене НЕ подано «[сторож сессий, автоматическая ротация»'
     - 'С-1а: старой смене НЕ подано «[сторож сессий, автоматическая ротация»'
     - 'С-1в: старой смене НЕ подано «[сторож сессий, автоматическая ротация»'
     - 'С-9а: преемник поднят ≤ 120 с после отпускания лока'
@@ -20095,9 +20370,9 @@
     - 'предел: слепок не дольше предела + 3 с запаса (≤ 4 с)'
   # П5: доработка — старая смена гаснет сама, при потолке одна строка finishing_long в журнал.
   scripts/test_rotation_successor_finishing.sh:
-    механизм: harness/demons/session-warden.sh
+    механизм: [harness/demons/session-warden.sh, scripts/lib/warden_successor.sh]
     доказательство: bash scripts/test_rotation_successor_finishing.sh
-    подмена: HARNESS_SESSION_WARDEN
+    подмена: из-копии
     мутация:
     - 's@^    if \[ "$helpers" = 0 \] && \[ "$turn_done" = 1 \] && \[ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" \]; then$@    if false; then@'
     - 's@^    if \[ "$minutes" -ge "$ROTATE_FINISHING_MAX_MIN" \]; then$@    if false; then@'
@@ -20392,6 +20667,14 @@
     - 's@^        if not overrun and waited > ceiling:$@        if waited > ceiling:@'
     - 's@^    alert("--key", OVERRUN_KEY,@    0 and alert("--key", OVERRUN_KEY,@'
     - 's@^                raise Unavailable("связь потеряна на прогоне")$@                pass@'
+    - 's@^        take_probe_place(d, run_id)$@        pass@'
+    - 's@path.read_text(encoding="utf-8") != GATES$@path.read_text(encoding="utf-8") == PROBE@'
+    - 's@^            count += not orphan(path.name) and @            count += @'
+    - 's@^    return PROBE if req.tree else GATES$@    return PROBE@'
+    - 's@^            fcntl.flock(lock, fcntl.LOCK_EX)$@            pass@'
+    - 's@^        if left <= 0:$@        if True:@'
+    - 's@^            raise TrainRunning(f"нет места @            raise Unavailable(f"нет места @'
+    - 's@^    if done.returncode == 0 or run_state(d, run_id) in .*$@    if True:@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -20427,6 +20710,14 @@
     - '(тень-ждать-потолок) строка превышения на каждом опросе за потолком'
     - '(тень-ждать-потолок) превышение без тревоги'
     - '(тень-ждать-потеря) молчание опроса за потолком не обрывает'
+    - '(поезд-предел) ход идёт, проб в работе предел'
+    - '(поезд-старый) пустая метка клиента прежней версии'
+    - '(поезд-сирота) клиент умер'
+    - '(поезд-ворота) ворота при полном пределе идут'
+    - '(место-разом) две пробы на одно место'
+    - '(место-ожидание) место освободилось за время ожидания'
+    - '(поезд-совет) отказ не зовёт гнать локально'
+    - '(сирота-ждёт) прогон ждёт места'
   # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
   scripts/test_remote_run_fallback.py:
     механизм: scripts/remote-run.py
@@ -21189,13 +21480,19 @@
     - 's@    if count <= limit:@    if True:@'
     - 's@limit = int(data.get("порог", DEFAULT_LIMIT))@limit = DEFAULT_LIMIT@'
     - 's@^DEFAULT_LIMIT = 4$@DEFAULT_LIMIT = 5@'
-    - 's@return any(word in reading for word@return False and any(word in reading for word@'
+    - 's@^        if reads(argv, from_file, to_file, reading):$@        if False:@'
     - 's@return tool in (data.get("читающие_инструменты") or \[\])@return False@'
     - 's@if int(door.get("до") or 0) >= time.time() else ""@if False else ""@'
     - 's@    if len(reason) < DOOR_REASON_MIN:@    if False:@'
     - 's@counter = counter_path(session)@counter = counter_path("")@'
     - 's@Отдай поиск помощнику harness-explorer: Agent с subagent_type harness-explorer и явной model;@Отдай поиск помощнику;@'
     - 's@    except Exception as exc:  # noqa: BLE001@    except ZeroDivisionError as exc:  # noqa: BLE001@'
+    - 's@^    if name not in reading or to_file:$@    if name not in reading:@'
+    - 's@^    if name == "sed" and any@    if False and any@'
+    - 's@^    return name != "cat" or from_file or @    return True or @'
+    - 's@ and before not in STDERR_LIKE$@@'
+    - 's@^        if door_in(argv):$@        if False:@'
+    - 's@ and len("".join(call\[2:3\]).strip()) >= DOOR_REASON_MIN)$@)@'
     мутация_случай:
     - 'десять чтений помощника — пропуск'
     - '4 чтения, Agent, 4 чтения — все пропущены'
@@ -21210,6 +21507,12 @@
     - 'другая сессия — свой счёт'
     - 'отказ называет harness-explorer'
     - 'не JSON — код 0'
+    - 'не чтение: вывод в файл'
+    - 'не чтение: sed -i'
+    - 'не чтение: cat с heredoc, конвейер'
+    - 'чтение: ошибки в файл'
+    - 'дверь первой в команде — чтение за ней пропущено'
+    - 'короткая причина в команде двери не открывает'
   scripts/test_update_panel_rights.py:
     механизм: scripts/update.py
     доказательство: python3 scripts/test_update_panel_rights.py
@@ -21275,6 +21578,13 @@
     - 's@^    release_mark_owner > /dev/null 2>&1 \&\& { say "тяжёлые: .*$@@'
     - 's@^    case "\$rc" in 0|1) ;; .*$@@'
     - 's@ HARNESS_GATES_JOBS="\${MASTER_GATES_JOBS:-2}" @ @'
+    - 's@ \&\& train_covers \&\& @ \&\& false \&\& @'
+    - 's@ \&\& git -C "\$PROJECT_DIR" merge-base --is-ancestor "\$S" "\$cut" 2> /dev/null$@@'
+    - 's@/"train\\.cut"/s/@s/@'
+    - 's@^        python3 -I "\${MASTER_GATES_RUNNER_CLIENT:-.*$@        :@'
+    - 's@ kill -TERM "\$judge_pid"; exit; }$@ exit; }@'
+    - 's@^        \[ "\$rc" = 3 \] \&\& .*$@        return "$rc"@'
+    - 's@ \&\& \[ "\$RC" -gt 1 \]; then$@; then@'
     мутация_случай:
     - 'К8: стоп-линия не позвана'
     - 'К12: судья позван один раз на два запуска'
@@ -21292,6 +21602,13 @@
     - 'К19: выпуск начался во время суда'
     - 'К19: ступень не дошла'
     - 'К19: ступень с диапазоном'
+    - 'К20: код 0, судья позван, строк в журнале'
+    - 'К20б: срез хода без S: снятие названо словом'
+    - 'К20в: ход кончился: снятие названо словом'
+    - 'К20: уборка сирот повторена, пока прогон не снят'
+    - 'К20: судья дошёл до конца'
+    - 'К20: уборка сирот повторена, пока прогон не снят'
+    - 'К20г: судья кончил в миг снятия'
   scripts/test_master_gates.py#coverage:
     механизм: scripts/lib/train_journal.py
     доказательство: python3 scripts/test_master_gates.py
@@ -21749,13 +22066,13 @@
     мутация:
     - 's@"root-logs:no-right"@"root-logs:no-door"@'
     - 's@    if allowed.returncode:@    if False:@'
-    - 's@f"код {done.returncode}: {done.stderr.strip()\[-TAIL_CHARS:\]}"@f"код {done.returncode}"@'
+    - 's@f"код {done.returncode}: {door_reason(done.stderr)}"@f"код {done.returncode}"@'
     - 's@        if key != seen.alarm:@        if False:@'
     - 's@errors="replace")@errors="strict")@'
     мутация_случай:
     - 'нет права и нет двери — один ключ — Б4'
     - 'sudo -n -l не судится, дверь зовётся без права — Б2'
-    - 'отказ двери без хвоста stderr — Б3'
+    - 'отказ двери без разобранной причины — Б3'
     - 'удачное чтение не снимает тревоги — Б5'
     - 'байты не UTF-8 роняют потребителя трассой — Б7'
   scripts/test_root_logs.sh#update:

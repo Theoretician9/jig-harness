@@ -11,6 +11,9 @@
 данные harness/config/search-guard.yaml. Счёт — файл на session_id в
 $LOG_DIR/search-guard/.
 
+Bash судится разбором с учётом кавычек: запись (вывод в файл, heredoc без файлов,
+sed -i) и слова внутри доводов чтением не считаются.
+
 Сверх порога — отказ (код 2) с законной дверью:
     python3 scripts/hooks/search_guard.py --door 'почему'
 Дверь — файл со сроком 15 минут: окружение команды агента до хука не доходит.
@@ -35,8 +38,16 @@ AGENT_TOOLS = ("Agent", "Task")
 DEFAULT_LIMIT = 4
 DOOR_TTL_S = 15 * 60
 DOOR_REASON_MIN = 10
+SHELLS = ("bash", "sh", "dash", "zsh")
+SHELL_C_FLAG = re.compile(r"-[a-z]*c[a-z]*$")
+SED_IN_PLACE = re.compile(r"-[nErsuz]*i|--in-place")
+OUTPUT_SIGNS = (">", ">>", ">|", "&>", "&>>")
 WRAPPERS = ("setsid", "nohup", "timeout", "sudo", "env")
 COMMAND_SPLIT = re.compile(r"&&|\|\||[;|&\n()]")
+# Маркер heredoc без кавычек: оболочка исполняет подстановки его тела.
+BARE_HEREDOC = re.compile(r"(?<!<)<<-?\s*[^\W\d]")
+SUBSTITUTION = re.compile(r"(?<!\\)(?:\$\(|`)")
+STDERR_LIKE = tuple("23456789")    # номер потока перед «>», кроме стандартного вывода
 
 
 def conf() -> dict:
@@ -56,16 +67,116 @@ def counter_path(session: str) -> Path:
     return state_dir() / (re.sub(r"[^\w.-]", "_", session or "-") + ".count")
 
 
-def first_words(command: str) -> list:
-    """Первое слово каждой простой команды без обёрток: «timeout 5 cat x | head» → [cat, head]."""
+def crude_commands(command: str) -> list:
+    """Те же простые команды без учёта кавычек — когда точный разбор не удался."""
     out = []
     for piece in COMMAND_SPLIT.split(command):
         words = [w for w in piece.split() if "=" not in w or w.startswith(("-", "/"))]
         while words and (words[0] in WRAPPERS or words[0].startswith("-") or words[0].isdigit()):
             words = words[1:]
         if words:
-            out.append(os.path.basename(words[0]))
+            out.append((words, False, False))
     return out
+
+
+def body_substitutions(body: str) -> list:
+    """Команды из $(…) и `…` в теле heredoc: кавычки там — простые знаки."""
+    out, found = [], SUBSTITUTION.search(body)
+    while found:
+        start = end = found.end()
+        depth = 1
+        while end < len(body) and depth:
+            char = body[end]
+            depth += -(char == "`") if found.group() == "`" else (char == "(") - (char == ")")
+            end += 1
+        out.append(body[start:end if depth else end - 1])
+        found = SUBSTITUTION.search(body, end)
+    return out
+
+
+def simple_commands(command: str) -> list:
+    """[(argv без обёрток, есть ли ввод «<» из файла, пишет ли вывод в файл)] — с учётом кавычек.
+
+    Разбор оболочки — у guard_bash и secret_read; подстановки, тела heredoc для оболочки и
+    довод «bash -c» — тоже команды. Не разобрали — грубый разбор: оболочка такую команду
+    может и выполнить, а у ложного отказа есть дверь.
+    """
+    import guard_bash    # здесь: грузится, только когда в команде названа читающая
+    import secret_read
+    bare, bodies = guard_bash._heredoc_разобран(command)
+    text, inner = secret_read.split_substitutions(guard_bash._без_комментариев(bare))
+    inner += guard_bash.тела_для_оболочки(command)
+    inner += [found for opening, body in bodies if BARE_HEREDOC.search(opening)
+              for found in body_substitutions(body)]
+    words = secret_read.to_words(guard_bash._без_переводов_строк(text))
+    if words is None:
+        return crude_commands(bare) + [found for body in inner for found in simple_commands(body)]
+    chunks = [[]]
+    for word in (piece for w in words for piece in guard_bash._знаки_раздельно(w)):
+        if word in secret_read.SEPARATORS:
+            chunks.append([])
+        else:
+            chunks[-1].append(word)
+    out = []
+    for chunk in chunks:
+        argv, reads_from = secret_read.split_links(chunk)[0]
+        if not argv:
+            continue
+        out.append((argv, bool(reads_from), writes_file(chunk)))
+        if os.path.basename(argv[0]) in SHELLS:
+            inner += [arg for flag, arg in zip(argv[1:], argv[2:]) if SHELL_C_FLAG.match(flag)]
+    return out + [found for body in inner for found in simple_commands(body)]
+
+
+def writes_file(chunk: list) -> bool:
+    """Стандартный вывод уходит в файл; /dev/… и поток ошибок («2>») — не запись."""
+    return any(sign in OUTPUT_SIGNS and not target.startswith("/dev/") and before not in STDERR_LIKE
+               for before, sign, target in zip([""] + chunk, chunk, chunk[1:]))
+
+
+def reads(argv: list, from_file: bool, to_file: bool, reading: set) -> bool:
+    """Простая команда читает данные в контекст смены."""
+    name = os.path.basename(argv[0])
+    if name not in reading or to_file:
+        return False
+    if name == "sed" and any(SED_IN_PLACE.match(arg) for arg in argv[1:]):
+        return False
+    # cat без файлов отдаёт свой heredoc или трубу — читать ему нечего.
+    return name != "cat" or from_file or any(not a.startswith("-") and not a.isdigit() for a in argv[1:])
+
+
+def door_in(argv: list) -> bool:
+    """Команда открывает дверь этого сторожа: [python3] …/search_guard.py --door 'причина'."""
+    call = argv[1:] if os.path.basename(argv[0]).startswith("python") else argv
+    return (os.path.basename(call[0] if call else "") == Path(SRC).name and call[1:2] == ["--door"]
+            and len("".join(call[2:3]).strip()) >= DOOR_REASON_MIN)
+
+
+def log_failure(exc: BaseException) -> None:
+    """След сбоя разбора в guard_exceptions.log: число таких сбоев называет утренняя сводка."""
+    try:
+        with open(Path(events.log_dir()) / "guard_exceptions.log", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "reason": "сторож чтения: разбор команд не работает",
+                                 "detail": f"{type(exc).__name__}: {exc}"[:300]}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def bash_reads(command: str, reading: set) -> bool:
+    """Команда читает данные раньше, чем открывает дверь: чтение за дверью уже законно."""
+    if not any(name in command for name in reading):
+        return False
+    try:
+        commands = simple_commands(command)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 — guard_bash на битом соседе зовёт sys.exit
+        log_failure(exc)
+        commands = crude_commands(command)
+    for argv, from_file, to_file in commands:
+        if door_in(argv):
+            return False
+        if reads(argv, from_file, to_file, reading):
+            return True
+    return False
 
 
 def is_reading(tool: str, inp: dict, data: dict) -> bool:
@@ -73,8 +184,7 @@ def is_reading(tool: str, inp: dict, data: dict) -> bool:
     if any(mark in text for mark in data.get("служебное") or []):
         return False
     if tool == "Bash":
-        reading = set(data.get("читающие_команды") or [])
-        return any(word in reading for word in first_words(str(inp.get("command") or "")))
+        return bash_reads(str(inp.get("command") or ""), set(data.get("читающие_команды") or []))
     return tool in (data.get("читающие_инструменты") or [])
 
 
@@ -144,4 +254,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--help"]:
+        print(__doc__)
+        sys.exit(0)
     sys.exit(main())
