@@ -13,7 +13,8 @@
 #     отказывал. Правило: грязный архив карты уходит тем же коммитом.
 #
 # Модель на стенде — подставная: `scripts/claude-demon.sh` стенда кладёт
-# заранее написанную карту на место настоящей. Сеть, claude и боевые журналы
+# заранее написанную карту туда, куда демон дал право записи (нет каталога в
+# праве — на место настоящей: так поступила бы и модель). Сеть, claude и боевые журналы
 # не трогаются: свой LOG_DIR, HEARTBEAT_DIR и PROJECT_DIR в окружении И в
 # конфиге стенда (скрипт читает конфиг после окружения).
 #
@@ -108,15 +109,21 @@ new_stand() {
     map_text test wip 1 0 0 > "$R/dev-map.yaml"
     archive_text 0 > "$R/docs/dev-map-archive.yaml"
     printf 'заметки\n' > "$R/notes.txt"
-    # Подставная модель: кладёт карту, написанную случаем, на место настоящей.
+    # Валидатор карты стенда: зелёный, случай может подменить.
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/pre-commit-gate.sh"
+    # Подставная модель: кладёт карту, написанную случаем, в разрешённый каталог.
     # Карты случая нет — модель ничего не правит (второй проход VG-01).
-    # mid-run.sh случая — то, что делает с репозиторием сосед, пока модель думает.
+    # mid-run.sh случая — то, что делает с репозиторием сосед, пока модель думает;
+    # after-model.sh — то же, но когда модель свою правку уже положила.
     cat > "$R/scripts/claude-demon.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$PROJECT_DIR/../prompt.txt"
 [ -f "$PROJECT_DIR/../mid-run.sh" ] && bash "$PROJECT_DIR/../mid-run.sh"
 [ -f "$STAND_MODEL_MAP" ] || exit 0
-cp "$STAND_MODEL_MAP" "$PROJECT_DIR/dev-map.yaml"
+dir=$(printf '%s\n' "$@" | sed -n 's@.*Edit(/\(/.*\)/\*\*).*@\1@p' | head -1)
+cp "$STAND_MODEL_MAP" "${dir:-$PROJECT_DIR}/dev-map.yaml"
+[ ! -f "$PROJECT_DIR/../after-model.sh" ] || bash "$PROJECT_DIR/../after-model.sh"
+[ ! -f "$PROJECT_DIR/../model-rc" ] || exit "$(cat "$PROJECT_DIR/../model-rc")"
 SH
     printf 'model_dlya() { printf haiku; }\nmodel_imya_dopustimo() { return 0; }\n' \
         > "$R/scripts/lib/models.sh"
@@ -143,7 +150,7 @@ run_daemon() {  # $1 = стенд
     out=$(cd "$T" && env -u SELFHEAL_CLAUDE_TIMEOUT_SEC -u DEVMAP_SERVICE_PREFIXES \
             HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
             PROJECT_DIR="$T/repo" LOG_DIR="$T/log" HEARTBEAT_DIR="$T/hb" \
-            STAND_MODEL_MAP="$T/model-map.yaml" \
+            STAND_MODEL_MAP="$T/model-map.yaml" HELPER_WORKTREE="${STAND_HELPER_WORKTREE:-0}" \
             timeout 60 bash "$DAEMON" 30 2>&1) || rc=$?
     printf '%s' "$rc" > "$T/rc"
     printf '%s' "$out"
@@ -159,6 +166,15 @@ for л in d.get("lines") or []:
         if з.get("id") == sys.argv[1]:
             print(з.get("status"))
 ' "$2"
+}
+card_field() {  # $1 = файл карты, $2 = id, $3 = поле → значение
+    python3 -c '
+import sys, yaml
+for line in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["lines"]:
+    for card in line["tasks"]:
+        if card["id"] == sys.argv[2]:
+            print(card.get(sys.argv[3], ""))
+' "$1" "$2" "$3"
 }
 in_head_map() {  # $1 = стенд, $2 = id → 1, если карточка в HEAD-карте
     git -C "$1/repo" show HEAD:dev-map.yaml | grep -q -- "- id: $2\$" && echo 1 || echo 0
@@ -215,10 +231,10 @@ SH
 }
 new_stand
 merge_mid_run
-map_text test test 1 1 0 > "$T/model-map.yaml"        # модель дописала hr.n к влитой карте
+map_text test wip 1 1 0 > "$T/model-map.yaml"         # модель дописала hr.n к своей копии
 before=$(head_of "$T")
 out=$(run_daemon "$T")
-verdict "$([ "$(git -C "$T/repo" rev-list --count "$before..HEAD")" = 2 ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
+verdict "$([ "$(git -C "$T/repo" rev-list --count "$before..HEAD")" = 2 ] && [ -z "$(git -C "$T/repo" status --porcelain -- dev-map.yaml)" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
             && [ "$(status_in_head "$T" hr.b)" = test ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ 19.11: смену hr.b wip→test принёс влитый коммит — правка модели закоммичена, код 0" \
     "коммитов после: $(git -C "$T/repo" rev-list --count "$before..HEAD"), hr.n в HEAD: $(in_head_map "$T" hr.n), hr.b=$(status_in_head "$T" hr.b), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
@@ -233,7 +249,7 @@ merge_mid_run
 map_text wip done 1 1 0 > "$T/model-map.yaml"         # влито hr.b test; модель: hr.a test→wip, hr.b →done
 run_daemon "$T" >/dev/null
 verdict "$([ "$(status_in_head "$T" hr.a)" = test ] && [ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
-    "19.11, сосед: влитый коммит не прикрывает смену самой модели — hr.a возвращён, hr.b к влитому test" \
+    "19.11, сосед: влитый коммит не прикрывает смену самой модели — hr.a возвращён, hr.b остался влитым test" \
     "hr.a=$(status_in_head "$T" hr.a), hr.b=$(status_in_head "$T" hr.b), hr.n в HEAD: $(in_head_map "$T" hr.n)"
 
 # ── статус, который строкой не вернуть (карточка в одну строку), — отказ целиком
@@ -300,8 +316,9 @@ printf 'чужая правка\n' >> "$T/repo/notes.txt"         # постор
 before=$(head_of "$T")
 run_daemon "$T" >/dev/null
 after=$(head_of "$T")
-files=$(git -C "$T/repo" -c core.quotepath=false show --name-only --format= HEAD | sort | tr '\n' ' ')
-verdict "$([ "$before" != "$after" ] && [ "$(git -C "$T/repo" rev-list --count "$before..$after")" = 1 ] \
+files=$(git -C "$T/repo" -c core.quotepath=false show --name-only --format= HEAD~1 | sort | tr '\n' ' ')
+verdict "$([ "$before" != "$after" ] && [ "$(git -C "$T/repo" rev-list --count "$before..$after")" = 2 ] \
+            && [ "$(in_head_map "$T" hr.b)" = 0 ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
             && printf '%s' "$files" | grep -q 'docs/dev-map-archive.yaml' \
             && printf '%s' "$files" | grep -q 'dev-map.yaml' && echo 1 || echo 0)" \
     "БОЛЬНОЙ c0c2ae9: задача ушла в архив — карта и архив в ОДНОМ коммите" \
@@ -309,6 +326,7 @@ verdict "$([ "$before" != "$after" ] && [ "$(git -C "$T/repo" rev-list --count "
 verdict "$([ -z "$(git -C "$T/repo" status --porcelain -- docs/dev-map-archive.yaml)" ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ c0c2ae9: архив после прогона не остался грязным" \
     "$(git -C "$T/repo" status --porcelain -- docs/dev-map-archive.yaml)"
+files=$(git -C "$T/repo" -c core.quotepath=false log --name-only --format= "$before..$after" | sort -u | tr '\n' ' ')
 verdict "$(printf '%s' "$files" | grep -q 'notes.txt' && echo 0 || echo 1)" \
     "c0c2ae9, сосед: посторонний грязный файл в коммит демона не попал" \
     "в коммите: $files"
@@ -334,8 +352,8 @@ cp "$T/repo/dev-map.yaml" "$T/snapshot-before.yaml"
 map_text done wip 0 1 0 > "$T/model-map.yaml"         # модель: выкинула hr.b, плюс hr.n
 before=$(head_of "$T")
 out1=$(run_daemon "$T")
-verdict "$([ "$before" = "$(head_of "$T")" ] && echo 1 || echo 0)" \
-    "VG-01, проход 1: удаление карточки моделью — коммита нет" \
+verdict "$([ "$(in_head_map "$T" hr.b)" = 1 ] && [ "$(in_head_map "$T" hr.n)" = 0 ] && [ "$(cat "$T/rc")" = 1 ] && [ ! -e "$T/log/devmap/audit.cursor" ] && echo 1 || echo 0)" \
+    "VG-01, проход 1: удаление карточки моделью — её правки в HEAD нет, код 1, водораздел на месте" \
     "коммит есть: hr.b в HEAD = $(in_head_map "$T" hr.b)"
 verdict "$(cmp -s "$T/snapshot-before.yaml" "$T/repo/dev-map.yaml" && echo 1 || echo 0)" \
     "БОЛЬНОЙ VG-01, проход 1: дерево карты после отказа = снимок «до» (с чужой правкой hr.a)" \
@@ -378,8 +396,8 @@ verdict "$([ "$(status_in_head "$T" hr.b)" = wip ] && echo 1 || echo 0)" \
 verdict "$(grep -A1 -- '- id: hr.b$' "$T/repo/dev-map.yaml" | grep -q 'status: test' && grep -q -- '- id: hr.n$' "$T/repo/dev-map.yaml" && [ -z "$(git -C "$T/repo" diff --cached --name-only)" ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ 14.11: чужая правка hr.b осталась в дереве, индекс чист" \
     "индекс: $(git -C "$T/repo" diff --cached --name-only | tr '\n' ' '); дерево: $(git -C "$T/repo" diff --stat | tail -1)"
-verdict "$(cmp -s "$T/repo/dev-map.yaml" "$T/model-map.yaml" && echo 1 || echo 0)" \
-    "14.11, сосед: дерево карты = правка модели поверх чужой, ничего не потеряно"
+verdict "$([ "$(grep -c -- '^      - id: ' "$T/repo/dev-map.yaml")" = 3 ] && [ "$(card_field "$T/repo/dev-map.yaml" hr.a status)" = test ] && echo 1 || echo 0)" \
+    "14.11, сосед: в дереве карты все три карточки, ничего не потеряно"
 
 # ── сверка: служебные темы и покрытые картой коммиты не считаются пропуском ──
 # Фильтр судится на ЖИВОМ значении ключа из harness.conf (разбор файла), а не
@@ -588,7 +606,7 @@ Dev-Map: hr.b'
     git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m 'работа после блоба'
 }
 stale_stand
-map_text test wip 1 1 0 > "$T/model-map.yaml"         # модель дописала hr.n к устаревшей карте
+map_text test test 1 1 0 > "$T/model-map.yaml"        # модель дописала hr.n к подтянутой карте
 out=$(run_daemon "$T")
 verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ П5: рабочая карта старше HEAD — hr.b в HEAD остался test, hr.n закоммичена, код 0" \
@@ -741,6 +759,139 @@ verdict "$([ "$calls" = 2 ] && [ "$(cat "$T/rc")" = 0 ] && [ "$(in_head_map "$T"
 verdict "$(git -C "$T/repo" merge-base --is-ancestor "$foreign" HEAD 2>/dev/null && [ "$(status_in_head "$T" hr.b)" = test ] && [ "$(git -C "$T/repo" show HEAD:notes.txt)" = 'чужая правка' ] && echo 1 || echo 0)" \
     "25.11: чужой коммит не откачен — hr.b test и notes.txt в HEAD" \
     "чужой: $foreign, hr.b=$(status_in_head "$T" hr.b), notes: $(git -C "$T/repo" show HEAD:notes.txt 2>/dev/null)"
+
+# ── С13-H, 24.12.2026: модель правит копию, замок карты — только на перенос ───
+# Демон держал общий замок карты весь зов модели (до 600 с), модель правила живую
+# карту, а в коммит уходила рабочая карта целиком — с чужими незамкнутыми правками.
+own_commit_stand() {  # случай «сосед действует, пока модель думает»; mid-run.sh — со stdin
+    new_stand
+    cat > "$T/mid-run.sh"
+    map_text test wip 1 1 1 > "$T/model-map.yaml"     # новая hr.n + пункт у hr.a
+}
+own_commit_stand <<'SH'
+if flock -n "$LOG_DIR/locks/services/dev-map.lock" true; then echo да; else echo нет; fi > "$PROJECT_DIR/../lock-free"
+SH
+run_daemon "$T" >/dev/null
+verdict "$([ "$(cat "$T/lock-free" 2>/dev/null)" = да ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: пока идёт модель, замок карты свободен" "свободен: $(cat "$T/lock-free" 2>/dev/null)"
+verdict "$(grep -q 'Edit(/'"$T"'/log/devmap/rabota/\*\*)' "$T/prompt.txt" && ! grep -qE '(^|,)(Edit|Write|Bash)(,|$)' "$T/prompt.txt" \
+            && grep -qx -- '--permission-mode' "$T/prompt.txt" && grep -qx manual "$T/prompt.txt" && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: править модели можно только каталог копии" "$(grep -E '^Read,' "$T/prompt.txt")"
+
+own_commit_stand <<'SH'
+:
+SH
+printf '%s\n' "sed -i 's/title: \"Карточка Б\"/title: \"Правка соседа\"/' \"\$PROJECT_DIR/dev-map.yaml\"" > "$T/after-model.sh"
+run_daemon "$T" >/dev/null
+git -C "$T/repo" show HEAD:dev-map.yaml > "$T/head.yaml"
+verdict "$([ "$(card_field "$T/head.yaml" hr.b title)" = "Карточка Б" ] && [ "$(card_field "$T/head.yaml" hr.n status)" = test ] \
+            && [ -n "$(card_field "$T/head.yaml" hr.a checklist)" ] && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: чужая правка карты во время зова в коммит не попала, своя — попала" \
+    "hr.b в HEAD: $(card_field "$T/head.yaml" hr.b title), rc=$(cat "$T/rc")"
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.b title)" = "Правка соседа" ] && [ "$(card_field "$T/repo/dev-map.yaml" hr.n status)" = test ] \
+            && [ -n "$(card_field "$T/repo/dev-map.yaml" hr.a checklist)" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: чужая правка из рабочей карты не пропала, вставка модели легла рядом" \
+    "hr.b в дереве: $(card_field "$T/repo/dev-map.yaml" hr.b title)"
+
+# Сосед закоммитил карту блобом: HEAD ушёл вперёд, рабочая карта осталась старой.
+own_commit_stand <<'SH'
+cd "$PROJECT_DIR"
+blob=$(sed 's/^        status: wip$/        status: test/' dev-map.yaml | git hash-object -w --stdin --path=dev-map.yaml)
+git update-index --cacheinfo "100644,$blob,dev-map.yaml"
+git -c user.name=t -c user.email=t@t commit -q -m 'сосед: hr.b в test
+
+Dev-Map: hr.b'
+git reset -q -- dev-map.yaml
+SH
+run_daemon "$T" >/dev/null
+verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] \
+            && [ -z "$(git -C "$T/repo" status --porcelain -- dev-map.yaml)" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: сосед закоммитил карту во время зова — не откатано, рабочая карта = HEAD" \
+    "hr.b=$(status_in_head "$T" hr.b), дерево: $(git -C "$T/repo" status --porcelain -- dev-map.yaml), rc=$(cat "$T/rc")"
+
+# Модель упала, успев испортить свою карту.
+new_stand
+map_text done wip 0 1 0 > "$T/model-map.yaml"
+echo 3 > "$T/model-rc"
+before=$(head_of "$T")
+cp "$T/repo/dev-map.yaml" "$T/snapshot-before.yaml"
+run_daemon "$T" >/dev/null
+verdict "$(cmp -s "$T/snapshot-before.yaml" "$T/repo/dev-map.yaml" && [ "$before" = "$(head_of "$T")" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ H: отказ модели — живая карта байт в байт прежняя" "rc=$(cat "$T/rc")"
+
+# Находки sample-27: рабочая карта старше HEAD И несёт чужую карточку — прежний
+# признак «байт в байт прежняя версия» её не узнавал, и коммит откатывал HEAD.
+stale_stand
+printf '      - id: hr.x\n        status: plan\n        title: "Карточка соседа"\n' >> "$T/repo/dev-map.yaml"
+{ map_text test wip 1 1 0; printf '      - id: hr.x\n        status: plan\n        title: "Карточка соседа"\n'; } > "$T/model-map.yaml"
+STAND_HELPER_WORKTREE=1 run_daemon "$T" >/dev/null
+verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(in_head_map "$T" hr.x)" = 0 ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ sample-27: рабочая карта старше HEAD с чужой карточкой — HEAD не откачен, чужое не в коммите" \
+    "hr.b=$(status_in_head "$T" hr.b), hr.x в HEAD: $(in_head_map "$T" hr.x)"
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.b status)" = test ] && [ "$(card_field "$T/repo/dev-map.yaml" hr.x status)" = plan ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ sample-27: статус из коммита дошёл до рабочей карты, чужая карточка цела" \
+    "hr.b в дереве: $(card_field "$T/repo/dev-map.yaml" hr.b status)"
+
+# Кто коммитит записи прочих писателей. Помощники в своих деревьях — очередь
+# слияния; без них очередь не ходит, и кроме этого демона коммитить некому.
+new_stand
+map_text done wip 1 0 0 > "$T/repo/dev-map.yaml"
+map_text done wip 1 1 0 > "$T/model-map.yaml"
+STAND_HELPER_WORKTREE=1 run_daemon "$T" >/dev/null
+verdict "$([ "$(status_in_head "$T" hr.a)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
+            && [ "$(card_field "$T/repo/dev-map.yaml" hr.a status)" = done ] && echo 1 || echo 0)" \
+    "H, с очередью: запись приёмки до прогона осталась в дереве, в коммите только карточки модели" \
+    "hr.a в HEAD=$(status_in_head "$T" hr.a)"
+new_stand
+map_text done wip 1 0 0 > "$T/repo/dev-map.yaml"
+map_text done wip 1 1 0 > "$T/model-map.yaml"
+before=$(head_of "$T")
+run_daemon "$T" >/dev/null
+git -C "$T/repo" show HEAD~1:dev-map.yaml > "$T/prev.yaml"
+verdict "$([ "$(git -C "$T/repo" rev-list --count "$before..HEAD")" = 2 ] && [ "$(card_field "$T/prev.yaml" hr.a status)" = done ] \
+            && [ -z "$(card_field "$T/prev.yaml" hr.n status)" ] && echo 1 || echo 0)" \
+    "H, без очереди: записи писателей — отдельным коммитом, карта без автокоммита не осталась" \
+    "коммитов: $(git -C "$T/repo" rev-list --count "$before..HEAD")"
+
+# Сосед переписал то же место той же карточки: его правка главнее, остальное едет.
+own_commit_stand <<'SH'
+python3 - "$PROJECT_DIR/dev-map.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+mark = "кем: смена }\n"
+open(path, "w", encoding="utf-8").write(text.replace(mark, mark + '        summary: "вписал сосед"\n', 1))
+PY
+SH
+out=$(run_daemon "$T")
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.a summary)" = "вписал сосед" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
+            && grep -q 'не перенесено: hr\.a' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "H: спор с соседом в одной карточке — его правка цела, спор назван, водораздел на месте" \
+    "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
+
+new_stand
+sed '/^    tasks:$/a\      - { id: hr.s, status: test, title: "Строчная" }' "$T/repo/dev-map.yaml" > "$T/model-map.yaml"
+out=$(run_daemon "$T")
+verdict "$(grep -q 'не перенесено: hr\.s' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "H: карточка строчной формы не перенеслась — названа, водораздел на месте" "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+
+new_stand
+printf '#!/usr/bin/env bash\necho "  ✗ дубль ключа"\nexit 1\n' > "$T/repo/scripts/pre-commit-gate.sh"
+map_text test wip 1 1 0 > "$T/model-map.yaml"
+cp "$T/repo/dev-map.yaml" "$T/snapshot-before.yaml"
+out=$(run_daemon "$T")
+verdict "$(cmp -s "$T/snapshot-before.yaml" "$T/repo/dev-map.yaml" && grep -q 'дубль ключа' <<< "$out" && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "H: валидатор отверг карту с карточками модели — живая карта прежняя, причина в журнале" "rc=$(cat "$T/rc")"
+
+new_stand
+mkdir -p "$T/log/locks/services"
+flock "$T/log/locks/services/devmap-selfheal.lock" sleep 30 &
+HOLDER=$!
+for _ in $(seq 1 50); do flock -n "$T/log/locks/services/devmap-selfheal.lock" true || break; sleep 0.1; done
+run_daemon "$T" >/dev/null
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+verdict "$([ ! -e "$T/prompt.txt" ] && [ "$(cat "$T/rc")" = 0 ] && [ -e "$T/hb/devmap-selfheal" ] && echo 1 || echo 0)" \
+    "H: второй прогон при идущем первом модель не зовёт" "rc=$(cat "$T/rc")"
 
 echo
 echo "всего путей: $total, неудач: $bad"

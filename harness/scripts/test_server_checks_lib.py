@@ -112,6 +112,37 @@ class Suites(Base):
         integ = suites[EIGHT.index("integration-tests")]
         self.assertEqual((integ["stand"], integ["timeout_s"]), ("pg-redis", 1800))
 
+    def test_retry_failed_key(self):
+        # Почему: порог повтора — данные набора; опечатка (строка, минус, bool) не должна
+        # тихо включить или выключить повтор, а отсутствие ключа — оставить порог двери.
+        path = self.write("r.yaml", "suites:\n" + suite_yaml("a", "    retry_failed: 5\n") + suite_yaml("b"))
+        proc = run("наборы", path)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        got = json.loads(proc.stdout)
+        self.assertEqual(got[0]["retry_failed"], 5)
+        self.assertNotIn("retry_failed", got[1])
+        fr = self.write("f.yaml", "suites:\n" + suite_yaml("a", "    flaky_runs: 2\n") + suite_yaml("b"))
+        got = json.loads(run("наборы", fr).stdout)
+        self.assertEqual(got[0]["flaky_runs"], 2)
+        self.assertNotIn("flaky_runs", got[1])
+        self.refused(run("наборы", self.write("g.yaml", "suites:\n" + suite_yaml("a", "    flaky_runs: -1\n"))), "flaky_runs -1")
+        zero = self.write("z.yaml", "suites:\n" + suite_yaml("a", "    retry_failed: 0\n"))
+        self.assertEqual(json.loads(run("наборы", zero).stdout)[0]["retry_failed"], 0)
+        for bad in ("-1", "'3'", "true", "1.5"):
+            self.refused(run("наборы", self.write("x.yaml", "suites:\n" + suite_yaml("a", f"    retry_failed: {bad}\n"))),
+                         f"retry_failed {bad}")
+
+    def test_limits_absent_stay_absent(self):
+        # Почему: умолчание, дописанное разбором, молча побеждало бы ключ harness.conf —
+        # предел машины (DCHK_LIMITS двери) не доехал бы ни до одного набора.
+        body = "suites:\n" + suite_yaml("a", "    memory_g: 6\n    cpus: 1.5\n    pids: 700\n    stall_s: 60\n") + suite_yaml("b")
+        got = json.loads(run("наборы", self.write("l.yaml", body)).stdout)
+        self.assertEqual({k: got[0].get(k) for k in ("memory_g", "cpus", "pids", "stall_s")},
+                         {"memory_g": 6, "cpus": 1.5, "pids": 700, "stall_s": 60})
+        for key in ("memory_g", "cpus", "pids", "stall_s"):
+            self.assertNotIn(key, got[1])
+            self.refused(run("наборы", self.write("x.yaml", "suites:\n" + suite_yaml("a", f"    {key}: 0\n"))), key)
+
     def test_empty_file_fails(self):
         # Почему: спека §4.2 — «пустой список — провал»; молчаливый ноль наборов
         # прошёл бы как tests=success без единого теста.
@@ -174,6 +205,184 @@ class Suites(Base):
         self.assertEqual(got, {"art-tests": "артефакт",
                                "own-tests": "registry.local/tests:1.2",
                                "plain-tests": None})
+
+
+    def test_paths_key(self):
+        # Почему: paths — входы набора и ключ его кэша в двери; выброшенное поле молча
+        # вернуло бы ключ «всё дерево», а путь вне дерева дал бы ключ не о том коде.
+        body = "suites:\n" + suite_yaml("vf", "    paths: [services/heavy, docker-compose.yml]\n") + suite_yaml("b")
+        got = json.loads(run("наборы", self.write("p.yaml", body)).stdout)
+        self.assertEqual(got[0]["paths"], ["services/heavy", "docker-compose.yml"])
+        self.assertNotIn("paths", got[1])
+        for bad in ("[]", "[/etc]", "[../x]", "[a/../../b]", "services", "[1]"):
+            self.refused(run("наборы", self.write("x.yaml", "suites:\n" + suite_yaml("a", f"    paths: {bad}\n"))),
+                         f"paths {bad}")
+
+
+    def one(self, text):
+        return run("наборы", self.write("one.yaml", "suites:\n" + text))
+
+    def test_manifests_is_list_of_tree_paths(self):
+        # Почему: строка вместо списка рушила сбор входов набора, и ключ памяти не зависел от кода.
+        # Без paths ключ — всё дерево, manifests в него не входят: файлу копии прежний приём.
+        plain, good = suite_yaml("a"), suite_yaml("a", "    paths: [services]\n")
+        for text in (plain, good, good.replace("[requirements.txt]", "[]")):
+            self.assertEqual(self.one(text).returncode, 0)
+        for bad in ("requirements.txt", "{a: b}", "[1]", "[/etc/passwd]", "[../x]", "['']", ""):
+            self.refused(self.one(good.replace("[requirements.txt]", bad)), f"manifests {bad!r}")
+            self.assertEqual(self.one(plain.replace("[requirements.txt]", bad)).returncode, 0, bad)
+
+    def test_part_container_name_is_free(self):
+        # Почему: набор app-p1 носил бы имя контейнера первой части набора app, и они сняли бы друг друга.
+        parts = ("      - cmd: t\n        parts: {collect: ls, chunk: 1, max_parallel: 1, memory: 1g, solo: s}\n")
+        for name in ("app-p1", "app-s2-1"):
+            self.refused(self.one(suite_yaml("app") + parts + suite_yaml(name)), name)
+            self.assertEqual(self.one(suite_yaml("app") + suite_yaml(name)).returncode, 0)
+        self.assertEqual(self.one(suite_yaml("app") + parts + suite_yaml("app-pay")).returncode, 0)
+
+    def test_retry_only_for_lone_pytest(self):
+        # Почему: код 1 линтера или порога покрытия рядом с флейком повтор упавших тестов закрашивал.
+        def retry_max(cmd, addopts=""):
+            step = {"cmd": cmd, "env": {"PYTEST_ADDOPTS": addopts}, "parts": {
+                "collect": "ls", "chunk": 1, "max_parallel": 1, "memory": "1g", "solo": "s", "retry_max": 5}}
+            proc = self.one(suite_yaml("a") + f"      - {json.dumps(step)}\n")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            got = json.loads(proc.stdout)[0]["steps"][-1]["parts"]["retry_max"]
+            self.assertEqual("не один pytest" in proc.stderr, got == 0, cmd)
+            return got
+        for cmd in ("pytest -q $PART_FILES", "python3 -m pytest $PART_FILES 2>&1", "cd api && uv run pytest $PART_FILES",
+                    "/venv/bin/pytest $PART_FILES"):
+            self.assertEqual(retry_max(cmd), 5, cmd)
+        for cmd in ("rc=0; lint || rc=1; pytest $PART_FILES || rc=1; exit $rc", "pytest $PART_FILES && lint",
+                    "pytest $PART_FILES\nlint", "pytest $PART_FILES | tee log", "lint & pytest $PART_FILES",
+                    "pytest --cov-fail-under=90 $PART_FILES", "make test",
+                    # Первый pytest красный — второй не запускается, и его красное никто не назовёт; то же у
+                    # обёртки, которая гонит pytest сама.
+                    "pytest test_u.py && pytest $PART_FILES", "./unit.sh && pytest $PART_FILES", "tox -e pytest"):
+            self.assertEqual(retry_max(cmd), 0, cmd)
+        self.assertEqual(retry_max("pytest $PART_FILES", "--cov-fail-under 90"), 0)
+
+    def test_yaml_error_keeps_file_text_to_itself(self):
+        # Почему: отказ уходит в журнал выката, а в тексте ошибки YAML стоит строка файла.
+        proc = run("наборы", self.write("bad.yaml", "a: 1\npassword: LEAK-MARK: x\n"))
+        self.refused(proc, "битый YAML")
+        self.assertNotIn("LEAK-MARK", proc.stderr)
+        self.assertIn("строка 2", proc.stderr)
+
+    def test_suite_name_stays_in_its_directory(self):
+        # Почему: имя — часть путей на хосте двери; ../../x переписывал чужой .json. Имена копий,
+        # в том числе кириллица, прописные, точка и пробел, остаются годными.
+        for name in ("vf", "Набор-Тестов", "api.v2", "два слова", "a_b"):
+            proc = self.one(suite_yaml(json.dumps(name, ensure_ascii=False)))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)[0]["name"], name)
+        self.assertEqual(self.one(suite_yaml("7")).returncode, 0)
+        for name in ("../x", "a/b", "/abs", "..", "a..b", "a\\b", "a\nb", "a\tb", "a\x7fb", "a\x1b[2J"):
+            self.refused(self.one(suite_yaml(json.dumps(name))), f"имя {name!r}")
+
+    def test_env_newline_refused(self):
+        # Почему: дверь читает env построчно, и хвост «DOOR_TOKEN» стал бы доводом «-e DOOR_TOKEN»:
+        # docker взял бы значение из окружения двери и показал его коду ветки.
+        def with_env(env):
+            return self.one(suite_yaml("a").replace("{PYTHONPATH: /w}", env))
+        proc = with_env(json.dumps({"A": "x y=z", "B": 1, "C": "a\\nb"}))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)[0]["steps"][1]["env"], {"A": "x y=z", "B": 1, "C": "a\\nb"})
+        for bad in ({"A": "x\nDOOR_TOKEN"}, {"A\nDOOR_TOKEN": "x"}, ["A"]):
+            self.refused(with_env(json.dumps(bad)), f"env {bad}")
+
+    def test_independent_steps_key(self):
+        # Почему: поле разрешает пропуск отдельных шагов; строка или число не должны ни включить его,
+        # ни пройти молча.
+        got = json.loads(self.one(suite_yaml("a", "    independent_steps: true\n") + suite_yaml("b")).stdout)
+        self.assertIs(got[0].get("independent_steps"), True)
+        self.assertNotIn("independent_steps", got[1])
+        for bad in ("1", "'true'", "[]"):
+            self.refused(self.one(suite_yaml("a", f"    independent_steps: {bad}\n")), f"independent_steps {bad}")
+
+
+class RetryRecords(Base):
+    """Каталог записей пишет код ветки: ни чтение, ни удаление не выходят за него."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = self.tmp / "rec"
+        self.rec.mkdir()
+        self.bait = self.tmp / "bait"
+        self.bait.mkdir()
+        (self.bait / "settings.json").write_text(self.record("t::chuzhoj"))
+
+    def record(self, name, recovered=True):
+        return json.dumps({"recovered": recovered, "tests": [{"name": name, "passed": recovered, "seconds": 1.5}]})
+
+    def read(self, folder=None):
+        proc = run("записи-повтора", folder or self.rec)
+        return proc, [json.loads(line) for line in proc.stdout.splitlines()]
+
+    def baits(self):
+        return [p.name for p in self.bait.iterdir()]
+
+    def test_folder_swapped_for_link(self):
+        self.rec.rmdir()
+        self.rec.symlink_to(self.bait)
+        proc, got = self.read()
+        self.refused(proc, "каталог-ссылка")
+        self.assertEqual((got, self.baits()), ([], ["settings.json"]))
+
+    def test_honest_records_read_once(self):
+        (self.rec / "a.json").write_text(self.record("t::a"))
+        (self.rec / "b.json").write_text(self.record("t::red", recovered=False))
+        self.assertEqual(self.read()[1], [{"tests": [{"name": "t::a", "seconds": 1.5, "passed": True}]}, {"tests": []}])
+        self.assertEqual(self.read()[1], [])
+
+    def test_foreign_entries_are_named_not_read(self):
+        (self.rec / "link.json").symlink_to(self.bait / "settings.json")
+        os.mkfifo(self.rec / "pipe.json")
+        (self.rec / "dir.json").mkdir()
+        (self.rec / "big.json").write_text(self.record("t::big") + " " * (1 << 20))
+        (self.rec / "deep.json").write_text("[" * 200000)
+        (self.rec / "list.json").write_text("[]")
+        proc, got = self.read()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([g["skipped"].split(":")[0] for g in got],
+                         ["big.json", "deep.json", "dir.json", "link.json", "list.json", "pipe.json"])
+        self.assertEqual(self.baits(), ["settings.json"])
+
+    def test_name_cannot_forge_a_journal_line(self):
+        (self.rec / "a.json").write_text(self.record("t::a\nнабор x: passed"))
+        self.assertEqual(self.read()[1][0]["tests"][0]["name"], "t::a набор x: passed")
+
+
+class Order(Base):
+    def suites(self, *pairs):
+        return json.dumps([{"name": n, "timeout_s": t} for n, t in pairs])
+
+    def journal(self, *runs):
+        lines = [json.dumps({"event": "deploy.checks", "data": {"suites": r}}) for r in runs]
+        return self.write("deploy-checks.jsonl", "\n".join(lines) + "\n")
+
+    def order(self, journal, suites):
+        proc = run("по-длительности", journal, stdin=suites)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return [s["name"] for s in json.loads(proc.stdout)]
+
+    def test_fast_first_by_history(self):
+        # Почему: первый красный останавливает прогон — короткий набор должен сказать своё раньше тяжёлого.
+        j = self.journal([{"name": "vf", "result": "passed", "seconds": 9363, "remembered": []},
+                          {"name": "agent", "result": "failed", "seconds": 37, "remembered": []}])
+        self.assertEqual(self.order(j, self.suites(("vf", 14400), ("agent", 900))), ["agent", "vf"])
+
+    def test_remembered_run_is_not_a_measure(self):
+        # Почему: набор из кэша идёт 0 с — по нему тяжёлый стал бы «самым быстрым».
+        j = self.journal([{"name": "agent", "result": "passed", "seconds": 30, "remembered": []},
+                          {"name": "vf", "result": "passed", "seconds": 0, "remembered": [{"step": 1}]}])
+        self.assertEqual(self.order(j, self.suites(("vf", 14400), ("agent", 900))), ["agent", "vf"])
+
+    def test_no_history_uses_timeout_and_keeps_file_order(self):
+        # Почему: новый набор без истории не должен встать первым, если его потолок велик;
+        # при равенстве — порядок файла (устойчивая сортировка).
+        j = self.tmp / "нет.jsonl"
+        self.assertEqual(self.order(j, self.suites(("big", 14400), ("a", 900), ("b", 900))), ["a", "b", "big"])
 
 
 class Hashes(Base):
@@ -248,61 +457,6 @@ class Notes(Base):
                          f"{journal}\t2026-11-12T10:00:00+05:00")
         self.assertEqual(self.found(journal, ""), f"{journal}\t2026-11-12T11:00:00+05:00")
         self.assertEqual(self.found(journal, "script-tests"), "")
-
-
-def suite_note(ts, suites, sha=SHA, file_sha=FILE_SHA, tests="failure"):
-    # suites — [(имя, итог, образ)]; записка целиком может быть красной: кэш — по набору.
-    return json.dumps({"ts": ts, "event": "deploy.checks", "outcome": "error",
-                       "data": {"sha": sha, "branch": "feat/x", "checks_file_sha": file_sha,
-                                "tests": tests, "only": [],
-                                "suites": [{"name": n, "result": r, "passed": 2, "skipped": 0,
-                                            "seconds": 5, "log": f"/l/{n}.log", "image": img}
-                                           for n, r, img in suites]}},
-                      ensure_ascii=False)
-
-
-class SuiteCache(Base):
-    def lookup(self, journal, name, image="", sha=SHA, file_sha=FILE_SHA):
-        proc = run("набор-прошёл", journal, sha, file_sha, name, image)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        return json.loads(proc.stdout) if proc.stdout.strip() else None
-
-    def test_passed_suite_of_same_sha_file_and_image(self):
-        # Почему: упал пятый набор из шести — повтор не должен гнать четыре зелёных;
-        # но зелёный набор чужого sha, другого файла проверок или другого образа о
-        # коде этого прогона ничего не говорит.
-        journal = self.write("deploy-checks.jsonl", "\n".join([
-            suite_note("2026-12-20T10:00:00+05:00", [("api", "passed", "sha256:x1")]),
-            suite_note("2026-12-20T11:00:00+05:00", [("api", "passed", "sha256:x1"),
-                                                     ("batch", "failed", "")]),
-            suite_note("2026-12-20T12:00:00+05:00", [("other", "passed", "")], sha="d" * 40),
-            suite_note("2026-12-20T13:00:00+05:00", [("other", "passed", "")], file_sha="c" * 64),
-        ]) + "\n")
-        got = self.lookup(journal, "api", "sha256:x1")
-        self.assertEqual((got["name"], got["result"], got["cached"], got["passed"], got["skipped"]),
-                         ("api", "passed", "2026-12-20T11:00:00+05:00", 2, 0))
-        self.assertEqual(got["image"], "sha256:x1")
-        self.assertIsNone(self.lookup(journal, "batch"), "failed не кэшируется")
-        self.assertIsNone(self.lookup(journal, "other"), "passed чужого sha и чужого файла — не кэш")
-        self.assertIsNotNone(self.lookup(journal, "other", sha="d" * 40))
-        self.assertEqual(self.lookup(journal, "api", "sha256:x2"), {"image_differs": True})
-        self.assertIsNone(self.lookup(self.tmp / "absent.jsonl", "api"))
-
-    def test_cached_passed_makes_success(self):
-        # Почему: кэш не подделывает записку — success по-прежнему требует каждый
-        # выбранный набор passed, и cached-набор считается своим итогом.
-        payload = {"sha": SHA, "branch": "feat/x", "checks_file_sha": FILE_SHA,
-                   "selected": ["api", "batch"], "only": [],
-                   "suites": [{"name": "api", "result": "passed", "passed": 2, "skipped": 0,
-                               "seconds": 0, "log": "/l/api.log", "cached": "2026-12-20T11:00:00+05:00"},
-                              {"name": "batch", "result": "passed", "passed": 1, "skipped": 0,
-                               "seconds": 3, "log": "/l/batch.log"}],
-                   "mem_min_mb": 9100, "load_max": 0.5, "seconds": 4}
-        proc = run("записка-собрать", stdin=json.dumps(payload))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        data = json.loads(proc.stdout)
-        self.assertEqual(data["tests"], "success")
-        self.assertEqual(data["suites"][0]["cached"], "2026-12-20T11:00:00+05:00")
 
 
 def collect(selected, suites, only=()):

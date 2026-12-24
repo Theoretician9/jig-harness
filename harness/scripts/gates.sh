@@ -1107,9 +1107,21 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "живость и службы выката" bash scripts/test_deploy_liveness.sh
     проверка "разбор файла проверок продукта" python3 scripts/test_server_checks_lib.py
     проверка "тестовый этап двери" bash scripts/test_door_checks.sh
-    проверка "наборы двери разом и кэш по набору" bash scripts/test_door_checks_parallel.sh
+    проверка "наборы двери разом" bash scripts/test_door_checks_parallel.sh
+    # Код ветки против хоста двери: ссылки из контейнера, права, пределы из файла ветки — на настоящем docker.
+    проверка "граница набора и хоста двери" bash scripts/test_door_checks_isolation.sh
     # С10-D: выкат ждёт свободы продукта (STACK_BUSY_CMD) и хоста до тега и дампа.
     проверка "занятость продукта и нагрузка хоста у выката" bash scripts/test_deploy_product_busy.sh
+    # Части набора, флейк, память, диск и очередь двери — на настоящем docker; удалённый (API) режим — по той же логике.
+    проверка "части набора двери" bash scripts/test_door_checks_parts.sh
+    проверка "дверь через API"    bash scripts/test_door_checks_remote_api.sh
+    # Наборы второго сервера — сразу и рядом с местными; первый красный любого вида снимает другой.
+    проверка "одновременность наборов двери" bash scripts/test_door_checks_concurrent.sh
+    проверка "ключ набора по его входам" bash scripts/test_door_checks_inputs.sh
+    проверка "память зелёных шагов набора" bash scripts/test_door_checks_memo.sh
+    проверка "предел набора по зависанию" bash scripts/test_door_checks_stall.sh
+    # Случаи плагина идут при pytest: образ RETRY_IMAGE, python RETRY_PYTHON или хоста; нет — названы пропущенными.
+    проверка "повтор упавших тестов" bash scripts/test_door_checks_retry.sh
     # Этапы D/I: скан образа до ворот, политика critical-fixable | warn, «скан не прочитан» не зелёное.
     проверка "скан образа при выкате" bash scripts/test_deploy_scan.sh
     проверка "разбор вывода сканера" python3 scripts/test_scan_verdict_lib.py

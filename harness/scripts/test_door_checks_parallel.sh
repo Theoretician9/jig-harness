@@ -6,8 +6,9 @@
 # Зачем. Наборы шли строго по одному, а записка success кэшировала только прогон
 # целиком: упал пятый набор из шести — повтор того же sha гнал все шесть, и стена
 # двери копии складывалась из суммы наборов. Параллель с общей глобалью контейнера
-# оставила бы при обрыве двери контейнеры и стенды; кэш без хэша файла проверок или
-# образа выдал бы чужое «зелено» за своё.
+# оставила бы при обрыве двери контейнеры и стенды; память без установки набора или
+# образа выдала бы чужое «зелено» за своё. Память у двери одна — по шагам (dchk_memo_*,
+# судит test_door_checks_memo.sh); здесь — что её видит прогон целиком.
 #
 # Docker подставной С ПАМЯТЬЮ имён (контейнеры и сети в файле состояния): exec шага
 # исполняет его команду на хосте (`sh -c`), поэтому время и код наборов настоящие;
@@ -18,10 +19,11 @@
 #   E1  два набора со стендом по 12 с при STACK_CHECK_PARALLEL=2 → оба passed, сети стендов
 #       разные; контроль — тот же прогон по одному: стена параллели короче на ≥ 8 с
 #       (порог относительный: под нагрузкой хоста постоянные затраты прогона — десятки секунд).
-#   E2  три набора, третий красный → второй прогон того же sha: первые два cached,
+#   E2  три набора, третий красный → второй прогон того же sha: первые два из памяти,
 #       docker run их нет, третий гонится, success.
-#   E2б тот же sha, другой файл проверок (STACK_CHECKS_FILE) → наборы гонятся заново.
-#   E2в набор на артефакте: образ другой → гонится заново со словами «другом образе».
+#   E2б тот же sha, в другом файле проверок (STACK_CHECKS_FILE) другая установка → наборы
+#       гонятся заново; другой лишь комментарий → из памяти: проверка та же.
+#   E2в набор на артефакте: образ другой → гонится заново.
 #   E4  TERM группе двери при двух идущих наборах → контейнеров и сетей прогона нет.
 #
 # Двери: HARNESS_DOOR_CHECKS_LIB — путь к библиотеке (мутированная копия).
@@ -109,10 +111,11 @@ suite() {
     [ -z "${5:-}" ] || printf '    image: %s\n' "$5"
 }
 
-commit_checks() {  # $1 — тело suites; второй файл other.yaml — тот же с комментарием
+commit_checks() {  # $1 — тело suites; other.yaml — с другой установкой, comment.yaml — с комментарием
     mkdir -p "$S/work/deploy"
     printf 'suites:\n%s\n' "$1" > "$S/work/deploy/server-checks.yaml"
-    printf '# другой файл проверок\nsuites:\n%s\n' "$1" > "$S/work/deploy/other.yaml"
+    printf 'suites:\n%s\n' "${1//install: \'true\'/install: \'true; true\'}" > "$S/work/deploy/other.yaml"
+    printf '# другой файл проверок\nsuites:\n%s\n' "$1" > "$S/work/deploy/comment.yaml"
     git -C "$S/work" add -A
     git "${GIT_ID[@]}" -C "$S/work" commit -qm "проверки"
     SHA=$(git -C "$S/work" rev-parse HEAD)
@@ -162,14 +165,14 @@ PAR_SECS=$SECS
 itog "2" "$NETS" "E1 сетей стендов создано разных"
 itog "one two" "$(note '[.data.suites[].name] | join(" ")')" "E1 записка в порядке файла"
 echo "── E1 контроль: PARALLEL пуст — наборы по одному, стена длиннее параллели на ≥ 8 с"
-KEYS=()
-# Новый sha: на прежнем оба набора взял бы кэш по набору.
+# Дерево то же — без ключа оба набора взяла бы память шагов.
+KEYS=(DEPLOY_CHECK_MEMO=0)
 git "${GIT_ID[@]}" -C "$S/work" commit -q --allow-empty -m "контроль"
 SHA=$(git -C "$S/work" rev-parse HEAD)
 run_lib e1b door_checks_run "$SHA" x; show
 itog "да" "$([ $((SECS - PAR_SECS)) -ge 8 ] && echo да || echo нет)" "E1 параллель короче последовательного на ≥ 8 с (вышло $PAR_SECS против $SECS)"
 
-echo "── E2. третий набор красный → повтор того же sha: первые два cached, третий гонится"
+echo "── E2. третий набор красный → повтор того же sha: первые два из памяти, третий гонится"
 new_stand e2
 commit_checks "$(suite a none 60 'true')
 $(suite b none 60 'true')
@@ -179,24 +182,27 @@ itog "failure" "$(note .data.tests)" "E2 первый прогон: failure"
 touch "$S/flag"
 run_lib e2b door_checks_run "$SHA" x; show
 itog "0 success" "$RC $(note .data.tests)" "E2 повтор: код 0, success"
-itog "да да нет" "$(note '[.data.suites[] | if .cached then "да" else "нет" end] | join(" ")')" "E2 повтор: a, b cached, c — нет"
+itog "да да нет" "$(note '[.data.suites | sort_by(.name)[] | if (.remembered | length) > 0 then "да" else "нет" end] | join(" ")')" "E2 повтор: a, b из памяти, c — нет"
 itog "0 0 1" "$(runs_of e2b a) $(runs_of e2b b) $(runs_of e2b c)" "E2 повтор: docker run только у c"
-itog "да" "$(has "$OUT" "набор a: passed по записке")" "E2 повтор: слова о кэше"
+itog "да" "$(has "$OUT" "набор a: из кэша")" "E2 повтор: слова о кэше"
 
-echo "── E2б. тот же sha, другой файл проверок → наборы гонятся заново"
+echo "── E2б. тот же sha: другая установка в файле проверок → заново; другой комментарий → из памяти"
 KEYS=(STACK_CHECKS_FILE=deploy/other.yaml)
 run_lib e2c door_checks_run "$SHA" x; show
-itog "1 1 нет" "$(runs_of e2c a) $(runs_of e2c b) $(note '[.data.suites[] | select(.cached)] | length | if . == 0 then "нет" else "да" end')" "E2б: a и b гонятся, cached нет"
+itog "1 1 нет" "$(runs_of e2c a) $(runs_of e2c b) $(note '[.data.suites[] | select((.remembered | length) > 0)] | length | if . == 0 then "нет" else "да" end')" "E2б: другая установка — a и b гонятся, памяти нет"
+KEYS=(STACK_CHECKS_FILE=deploy/comment.yaml)
+run_lib e2d door_checks_run "$SHA" x; show
+itog "0 0 success" "$(runs_of e2d a) $(runs_of e2d b) $(note .data.tests)" "E2б: другой комментарий — a и b из памяти, success"
 
-echo "── E2в. набор на артефакте: образ другой → гонится заново со словами"
+echo "── E2в. набор на артефакте: образ другой → гонится заново"
 new_stand e2v
 commit_checks "$(suite art none 60 'true' артефакт)"
 run_lib e2va door_checks_run "$SHA" x proba:abc; show
 printf 'sha256:obraz-2\n' > "$S/image.id"
 run_lib e2vb door_checks_run "$SHA" x proba:abc; show
-itog "1 да" "$(runs_of e2vb art) $(has "$OUT" "другом образе")" "E2в: образ другой — гонится, слова"
+itog "1" "$(runs_of e2vb art)" "E2в: образ другой — гонится"
 run_lib e2vc door_checks_run "$SHA" x proba:abc; show
-itog "0" "$(runs_of e2vc art)" "E2в: тот же образ — cached"
+itog "0" "$(runs_of e2vc art)" "E2в: тот же образ — из памяти"
 
 echo "── E4. TERM группе двери при двух идущих наборах → контейнеров и сетей прогона нет"
 new_stand e4

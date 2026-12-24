@@ -30,7 +30,7 @@ service_flags: [LATE_WATCH]
 # их через emit с подменой каталога журнала (скорости машин не смешиваются, спека runner §5.2).
 # install-demon-probe-runs/ — журнал process-runs прогонов установщика (шаг 13, HARNESS_RUNS_DIR):
 # в общем журнале сторож меток принял бы их падения до входа владельца за рабочие.
-disk_families: ["tokens-[0-9][0-9][0-9][0-9]-[0-9][0-9].jsonl", "update-gates-timing/gates-timing.jsonl", "runner/gates-timing.jsonl", "install-demon-probe-runs/process-runs.jsonl"]
+disk_families: ["tokens-[0-9][0-9][0-9][0-9]-[0-9][0-9].jsonl", "door-checks/*.jsonl", "update-gates-timing/gates-timing.jsonl", "runner/gates-timing.jsonl", "install-demon-probe-runs/process-runs.jsonl"]
 legacy_writers:
   - {file: harness/demons/evolution-collector.sh, card: hr.harness-detailed-logging, journals: [evo-summary]}
   - {file: harness/demons/memory-revision.sh, card: hr.harness-detailed-logging, journals: ["предложения"]}
@@ -173,6 +173,26 @@ journals:
     event_from: demon.spend
     session_field: session_id
     reason_field: api_error
+  flaky:
+    file: door-checks/flaky.jsonl
+    writers: [scripts/lib/door_checks.sh]
+    time_field: ts
+    time_kind: tz
+    event_from: dchk.flaky
+  flaky-runs:
+    file: door-checks/flaky-runs.jsonl
+    writers: [scripts/lib/door_checks.sh]
+    time_field: ts
+    time_kind: tz
+    event_from: dchk.flaky-runs
+  # Реестр флейков частей и сигналов памяти частей выката. Не deploy-checks.jsonl: суд записки
+  # берёт там последнюю строку с data.sha — флейк с sha прочёлся бы как итог проверки.
+  deploy-parts:
+    file: deploy-parts.jsonl
+    writers: [scripts/lib/door_checks.sh]
+    time_field: ts
+    time_kind: tz
+    event_from: "field:event"
   deploy-checks:
     file: deploy-checks.jsonl
     writers: [scripts/lib/door_checks.sh]

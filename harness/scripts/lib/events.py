@@ -48,6 +48,9 @@ RUN_ID_KEYS = frozenset({"id"})
 RUN_ID = re.compile(r"[A-Za-z0-9-]+-[0-9]+-[0-9]{19}")
 # Предмет согласия (sha выката, пакета, спеки) — строка кода, а не речь: хэш в нём не секрет.
 SUBJECT_KEY = "цель"
+# id образа docker — открытый хэш, но только в своём виде: голый 64-hex под тем же ключом скрывается.
+IMAGE_ID_KEYS = frozenset({"image"})
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 MAX_LINE_BYTES = 16384
 MAX_VALUE_CHARS = 4000
@@ -225,6 +228,8 @@ def _record_lost(journal: str, src: str, reason: str, kind: str = "lost") -> Non
 
 def _scrub_string(key: str, value: str, key_dirs: list[str], mangled: list[str]) -> str:
     if key in DIGEST_KEYS and HASH_VALUE.fullmatch(value):
+        return value
+    if key in IMAGE_ID_KEYS and IMAGE_ID.fullmatch(value):
         return value
     import patterns
     if key in RUN_ID_KEYS and RUN_ID.fullmatch(value) and not patterns.секреты_в_речи(value.rsplit("-", 2)[0]):

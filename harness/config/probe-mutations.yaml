@@ -400,6 +400,25 @@
     - пустая «здоровая_команда» не отвергается — молча падает на «команду»
     - «здоровая_команда» без «ждём_в_здоровом» не отвергается — здоровую нечем судить
     - здоровая половина зовёт «команду», а не «здоровую_команду»
+  # Хвостовой комментарий с именем функции — не вызов, а решётка в кавычках — не комментарий.
+  scripts/check-function-before-definition.py:
+    механизм: scripts/check-function-before-definition.py
+    доказательство: python3 scripts/check-function-before-definition.py --selftest
+    подмена: '-'
+    мутация:
+    - 's@вызовы.append((номер, code))@вызовы.append((номер, строка))@'
+    - 's@чьё_тело, номер, code))@чьё_тело, номер, строка))@'
+    - 's@ and not opened and line@ and line@'
+    - 's@return line if tail.count.*$@return line[:i].rstrip()@'
+    - 's@ if arm_ahead else code$@ if False else code@'
+    - 's@ if arm_ahead else code$@@'
+    мутация_случай:
+    - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя в хвостовом комментарии — не вызов'
+    - 'хвостовой комментарий в теле, позванном выше определения, — не вызов'
+    - '${x#префикс} и # после пробела внутри ${…} — не комментарий'
+    - '# в продолжении многострочной строки — не комментарий'
+    - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя ветки case — не вызов'
+    - 'вызов перед закрывающей скобкой многострочной подстановки — настоящий'
   # check-host-independence.py: узкий режим «--только» для живой проверки (lc23).
   scripts/check-host-independence.py:
     механизм: scripts/check-host-independence.py
@@ -4210,58 +4229,65 @@
     доказательство: bash scripts/test_devmap_selfheal.sh
     подмена: DEVMAP_SELFHEAL_UNDER_TEST
     мутация:
-    - 's@    if \[ -n "$CHANGED" \]; then@    if false; then@'
+    - 's@^if \[ -n "$CHANGED" \]; then$@if false; then@'
     - 's@for id in до if до\[id\] != после.get(id)@for id in до if sorted(до.values()) != sorted(после.values()) and до[id] != после.get(id)@'
-    - 's@^statusy_kart > "$STATUSES_BEFORE"$@git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$STATUSES_BEFORE.head" \&\& DEVMAP="$STATUSES_BEFORE.head" statusy_kart > "$STATUSES_BEFORE"@'
+    - 's@^statusy_kart "$MAP_BEFORE" > "$STATUSES_BEFORE"$@git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$HEAD_MAP"; statusy_kart "$HEAD_MAP" > "$STATUSES_BEFORE"@'
     - 's@сменил статус или удалил существующие карточки: $CHANGED — @сменил статус или удалил существующие карточки — @'
-    - 's@^            say "коммита нет: агент@            advance; say "коммита нет: агент@'
-    - 's@    COMMIT_PATHS+=("$ARCHIVE")@    :@'
+    - 's@^        say "коммита нет: агент@        advance; say "коммита нет: агент@'
+    - 's@^    for path in dev-map.yaml docs/dev-map-archive.yaml; do$@    for path in dev-map.yaml; do@'
     - 's@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1@GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" \&\& GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" add -u || rc=1@'
     - 's@for id in до if до\[id\] != после.get(id)@for id in до if id in после and до[id] != после[id]@'
-    - 's@^        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"$@        :@'
-    - 's@^cp -p "$DEVMAP" "$MAP_BEFORE"$@:@'
-    - 's@^        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"$@        git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$DEVMAP"@'
     # 17.11: законная смена снова одна plan→test — plan→wip с SHA отвергается
     - 's@после.get(id) in ("wip", "test")@после.get(id) == "test"@'
     # 17.11: промт снова зовёт менять статус без границы сторожа
     - 's@^2б\. Статус меняй только у карточки в plan: на wip или test@2б. Статус меняй, если работа его меняет@'
-    # 19.11: смена, принесённая влитым коммитом, снова записана на модель
-    - 's@    return came_by_commit(id) or @    return @'
-    # 19.11: влитый коммит прикрывает любую смену модели поверх него
-    - 's@ and после.get(id) == head_now.get(id)@@'
-    # 19.11: возврат откатывает влитый коммит к снимку «до»
-    - 's@    return head_now\[id\] if@    return до[id] if@'
     # 19.11: недопустимый статус снова не возвращается — отказ всей правки
-    - 's@^        revert_statuses "$REVERTED"$@        :@'
+    - 's@^    revert_statuses "$REVERTED"$@    :@'
     # 19.11: после возврата нет повторной сверки — невозвратимое уезжает в коммит
-    - 's@^        CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE$@        CHANGED=""@'
+    - 's@^    CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE$@    CHANGED=""@'
     # 19.11: возврат не называет карточки
     - 's@возвращён к прежнему: $REVERTED;@возвращён к прежнему;@'
     # 19.11: правка модели до возврата не сохраняется
-    - 's@^        cp -p "$DEVMAP" "$REJECTED"$@        :@'
+    - 's@^    cp -p "$KOPIYA" "$REJECTED"$@    :@'
     # 22.11: сторож снова не судит глубину — plan→wip с заготовкой автомата уезжает, гейт отказывает коммиту
     - 's@ and depth_confirmed(id)$@@'
     # 22.11: своя копия правила вместо функции гейта — «кем: автомат» сходит за глубину
     - 's@    return not pipeline_gate.проверить_взятие(\[(id, cards_after.get(id, {}))\])@    return bool(cards_after.get(id, {}).get("глубина"))@'
     # 22.11: промт снова молчит о границе глубины
     - 's@, а поле «глубина» карточки подтверждено сменой@@'
+    # 24.12 (С13-H): замок карты снова держится весь зов модели
+    - 's@^exec 9>&-$@:@'
+    # 24.12: модели снова можно править любой файл
+    - 's@Edit(/$RABOTA/\*\*)@Edit@'
+    # 24.12: в коммит снова идёт рабочая карта целиком
+    - 's@transfer_cards "$HEAD_MAP" @cat "$DEVMAP" @'
+    # 24.12: живая карта заменяется копией модели
+    - 's@^    cards.update_map(target, build, gate\[0\])$@    cards.write_map(target, after)@'
+    # 24.12: валидатор карты не зван
+    - 's@^    cards.update_map(target, build, gate\[0\])$@    cards.update_map(target, build)@'
+    # 24.12: рабочая карта не сводится с HEAD, ушедшим за время зова
+    - 's@^rebase_working_map || true .*$@:@'
+    # 24.12: без очереди записи писателей не коммитит никто
+    - 's@"${HELPER_WORKTREE:-0}" != 1@"${HELPER_WORKTREE:-0}" = нет@'
+    # 24.12: записи писателей коммитятся и там, где это дело очереди
+    - 's@"${HELPER_WORKTREE:-0}" != 1@1 = 1@'
+    # 24.12: спор с соседом пишет метки конфликта в карту
+    - 's@    return None if done.returncode else done.stdout@    return done.stdout@'
+    # 24.12: непереносимая карточка теряется молча
+    - 's@^    skipped += \[.*$@    pass@'
+    # 24.12: второй прогон идёт рядом с первым
+    - 's@^    if ! flock -n 8; then$@    if false; then@'
     мутация_случай:
     - 'БОЛЬНОЙ 3.6: модель удалила карточку hr.b (не архив) — коммита нет'
     - 'БОЛЬНОЙ 3.6: обмен статусами hr.a↔hr.b (число test/wip то же) — оба возвращены, коммитить нечего, код 0'
-    - 'статус сменила приёмка ДО прогона, модель только дописала — коммит есть'
+    - 'H, с очередью: запись приёмки до прогона осталась в дереве, в коммите только карточки модели'
     - 'БОЛЬНОЙ 3.6: отказ называет удалённую карточку hr.b'
-    - 'VG-01, проход 2, сосед: чужая правка hr.a test→done закоммичена, карта не заперта'
+    - 'VG-01, проход 1: удаление карточки моделью — её правки в HEAD нет, код 1, водораздел на месте'
     - 'БОЛЬНОЙ c0c2ae9: задача ушла в архив — карта и архив в ОДНОМ коммите'
     - 'c0c2ae9, сосед: посторонний грязный файл в коммит демона не попал'
     - 'БОЛЬНОЙ 3.6: модель удалила карточку hr.b (не архив) — коммита нет'
-    - 'БОЛЬНОЙ VG-01, проход 1: дерево карты после отказа = снимок «до» (с чужой правкой hr.a)'
-    - 'БОЛЬНОЙ VG-01, проход 1: дерево карты после отказа = снимок «до» (с чужой правкой hr.a)'
-    - 'БОЛЬНОЙ VG-01, проход 1: дерево карты после отказа = снимок «до» (с чужой правкой hr.a)'
     - 'БОЛЬНОЙ 17.11: plan→wip с привязанным SHA коммита из выборки — коммит есть, код 0'
     - 'БОЛЬНОЙ 17.11: промт называет ту же границу смены статуса, что держит сторож'
-    - 'БОЛЬНОЙ 19.11: смену hr.b wip→test принёс влитый коммит — правка модели закоммичена, код 0'
-    - '19.11, сосед: влитый коммит не прикрывает смену самой модели — hr.a возвращён, hr.b к влитому test'
-    - '19.11, сосед: влитый коммит не прикрывает смену самой модели — hr.a возвращён, hr.b к влитому test'
     - 'БОЛЬНОЙ 3.6: модель сменила статус hr.a test→wip — в HEAD hr.a прежний test'
     - 'статус строчной карточки не вернуть строкой — отказ целиком, карта = снимок, код 1'
     - 'БОЛЬНОЙ 3.6: возврат назван в журнале — имя карточки и слово «статус»'
@@ -4269,6 +4295,17 @@
     - 'БОЛЬНОЙ 22.11: plan→wip с SHA, глубина от автомата — статус возвращён в plan, пункт закоммичен, код 0'
     - 'БОЛЬНОЙ 22.11: plan→wip с SHA, глубина от автомата — статус возвращён в plan, пункт закоммичен, код 0'
     - 'БОЛЬНОЙ 22.11: промт называет и границу глубины, что держит гейт пайплайна'
+    - 'БОЛЬНОЙ H: пока идёт модель, замок карты свободен'
+    - 'БОЛЬНОЙ H: править модели можно только каталог копии'
+    - 'БОЛЬНОЙ H: чужая правка карты во время зова в коммит не попала, своя — попала'
+    - 'БОЛЬНОЙ H: чужая правка из рабочей карты не пропала, вставка модели легла рядом'
+    - 'H: валидатор отверг карту с карточками модели — живая карта прежняя, причина в журнале'
+    - 'БОЛЬНОЙ H: сосед закоммитил карту во время зова — не откатано, рабочая карта = HEAD'
+    - 'H, без очереди: записи писателей — отдельным коммитом, карта без автокоммита не осталась'
+    - 'H, с очередью: запись приёмки до прогона осталась в дереве, в коммите только карточки модели'
+    - 'H: спор с соседом в одной карточке — его правка цела, спор назван, водораздел на месте'
+    - 'H: карточка строчной формы не перенеслась — названа, водораздел на месте'
+    - 'H: второй прогон при идущем первом модель не зовёт'
   scripts/test_inbox_digest.py:
     механизм: scripts/inbox-digest.py
     доказательство: python3 scripts/test_inbox_digest.py
@@ -11097,11 +11134,11 @@
     - 's@"\$prefix"\*-pg|"\$prefix"\*-redis) ;;@*-check-*-pg|*-check-*-redis) ;;@'
     - 's@img=\$3; net=none; pull_mode=never@img=$(jq -r .base <<<"$1"); net=none; pull_mode=never@'
     - 's@python3 "\$DOOR_CHECKS_PY" записка "@true "@'
-    - 's@--pids-limit "\$STACK_CHECK_PIDS" --user@--user@'
+    - 's@--pids-limit "\$DCHK_PIDS" --user "\$DCHK_UID" "\([^ ]*\)" \\$@--user "$DCHK_UID" "\1" \\@'
     - 's@docker network disconnect bridge@docker network inspect bridge@'
     - 's@    if \[ "\$uid" = 0 \] || \[ "\$user" = root \] || @    if @'
     - 's@flock -n 6 || {@true || {@'
-    - 's@--user "\$DCHK_UID"@--user 0@'
+    - 's@--user "\$DCHK_UID" "\([^ ]*\)" \\$@--user 0 "\1" \\@'
     - 's@    if dchk_id_is_root "\${STACK_CHECK_UID%%:\*}" || dchk_id_is_root "\${STACK_CHECK_UID##\*:}"; then@    if false; then@'
     # Раунд ревью фазы 2 (M8): якорь — имя функции dchk_uid_resolve.
     - 's@^dchk_uid_resolve() {$@dchk_uid_resolve() { if [ -n "${STACK_CHECK_UID:-}" ] \&\& [ "${STACK_CHECK_UID%%:*}" != 0 ]; then DCHK_UID=$STACK_CHECK_UID; return 0; fi@'
@@ -11113,11 +11150,11 @@
     - 's@pg_isready -h 127.0.0.1 -U "\$DCHK_PG_USER"@pg_isready -h 127.0.0.1 -U app_user@'
     - 's@ -e "\${pfx}PG_USER=\$DCHK_PG_USER"@@'
     # С10-A: пределы, тишина, OOM и нагрузка ключами (случаи 37–40).
-    - 's@--memory "\$STACK_CHECK_MEMORY" --memory-swap "\$STACK_CHECK_MEMORY"@--memory 2g --memory-swap 2g@'
+    - 's@--memory "\$DCHK_MEMORY" --memory-swap "\$DCHK_MEMORY"@--memory 2g --memory-swap 2g@'
     - 's@^DCHK_LIMITS="STACK_CHECK_MEMORY 2g size$@DCHK_LIMITS="STACK_CHECK_MEMORY - size@'
     - 's@nice -n "\$STACK_CHECK_NICE" ionice -c2 -n7 git@git@'
-    - 's@^            quiet_since=\$SECONDS$@            :@'
-    - 's@dchk_start "\$DCHK_CONT" "\$img" "\$net" "\$limit"@dchk_start "$DCHK_CONT" "$img" "$net" "$(jq -r .timeout_s <<<"$1")"@'
+    - 's@^        DCHK_MOVED=\$SECONDS$@        :@'
+    - 's@"\$net" "\$DCHK_CEILING" "\$DCHK_CEILING"@"$net" "$DCHK_CEILING" "$(jq -r .timeout_s <<<"$1")"@'
     - 's@ || grew=0$@ || :@'
     - 's@if \[ "\$(dchk_oom_count)" -gt "\$oom_before" \]; then@if true; then@'
     - 's@        elif ! dchk_host_load_ok; then@        elif false; then@'
@@ -11148,22 +11185,22 @@
     - '39) любой код 137 назван OOM'
     - '40) нагрузка хоста не ждётся'
     - '40) пустой порог нагрузки — 2.0: копия с занятым хостом ждёт и отказывает'
-  # С10-E: наборы разом и кэш по набору (подставной docker, случаи E1–E4).
+  # С10-E: наборы разом и память шагов (подставной docker, случаи E1–E4).
   scripts/test_door_checks_parallel.sh:
     механизм: scripts/lib/door_checks.sh
     доказательство: bash scripts/test_door_checks_parallel.sh
     подмена: HARNESS_DOOR_CHECKS_LIB
     мутация:
     - 's@^    dchk_remove_run$@    dchk_cleanup_suite@'
-    - 's@        dchk_suite "\$suite" "\${2:0:8}" "\$3" &$@        dchk_suite "$suite" "${2:0:8}" "$3"@'
-    - 's@        dchk_suite_cached "\$suite" "\$2" "\$3" "\$4" && continue$@        :@'
-    - 's@"\$2" "\$4" "\$name" "\$(dchk_suite_image "\$1" "\$3")"@"$2" "$4" "$name" ""@'
+    - 's@^        dchk_chain "\$2" "\$3" "\$suite" &$@        dchk_chain "$2" "$3" "$suite" \& wait $!@'
+    - 's@^    \[ -n "\$hit" \] && printf .%s. "\$hit"$@    return 1@'
+    - 's@^    id=\$(docker image inspect -f .*$@    id=odin@'
     - 's@    local net="\$DCHK_CONT" deadline@    local net="$DCHK_PREFIX$DCHK_ID" deadline@'
     мутация_случай:
     - 'E4) уборка по глобали DCHK_CONT: TERM двери оставляет контейнеры и сети наборов'
     - 'E1) наборы «разом» на деле по одному: стена как у последовательного'
-    - 'E2) кэш по набору выключен: повтор гонит прошедшие наборы'
-    - 'E2в) образ набора не судится: кэш артефакта не берётся никогда'
+    - 'E2) память шагов не читается: повтор гонит прошедшие наборы'
+    - 'E2в) образ набора не входит в ключ памяти: зелёное на старом артефакте засчитано новому'
     - 'E1) стенд один на прогон: сети стендов у наборов разом общие'
   scripts/test_server_checks_lib.py:
     механизм: scripts/lib/server_checks.py
@@ -11174,15 +11211,192 @@
     - 's@        suite\["image"\] = raw\["image"\]@        pass@'
     - 's@    if names != sorted(payload\["selected"\]):@    if False:@'
     - 's@    if any(r not in ("passed", "failed") for r in results):@    if False:@'
-    - 's@              and r\["data"\].get("checks_file_sha") == file_sha@              and True@'
-    - 's@              and (r.get("data") or {}).get("sha") == sha@              and bool(r.get("data"))@'
+    - 's@{key: raw\[key\] for key in \(([^)]*)\) if key in raw}@{key: raw.get(key, 2) for key in \1}@'
+    - 's@^    if "paths" in raw and not is_tree_paths(raw\["manifests"\]):$@    if False:@'
+    - 's@^    if re.search(.*str(name).isprintable():$@    if False:@'
+    - 's@^        if "\\n" in str(key) or .*$@        if False:@'
+    - 's@^    if independent is not None and not isinstance(independent, bool):$@    if False:@'
+    - 's@os.O_DIRECTORY | os.O_NOFOLLOW@os.O_DIRECTORY@'
+    - 's@os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK@os.O_RDONLY | os.O_NONBLOCK@'
+    - 's@^        if info.st_size > RETRY_RECORD_BYTES:$@        if False:@'
+    - 's@^        if clash and any(.*$@        if False:@'
+    - 's@^    return bool(LONE_PYTEST.fullmatch(text)) and .*$@    return "pytest" in text@'
     мутация_случай:
     - 'записка с другим выбором наборов берётся за свою'
     - 'поле image набора не доходит до вывода разбора'
     - 'не все выбранные наборы отработали, а итог success'
     - 'набор со словом skipped или timeout засчитан не как error'
-    - 'С10-E E2б) кэш набора без хэша файла проверок: набор другого файла берётся за свой'
-    - 'С10-E E3) кэш набора принимает passed чужого sha'
+    - 'предел набора получает умолчание при разборе: ключ машины из harness.conf мёртв'
+    - 'manifests строкой проходит разбор: ключ памяти не зависит от кода'
+    - 'имя набора выходит из каталога записей двери'
+    - 'перевод строки в env шага выносит переменную двери'
+    - 'independent_steps не true и не false принят'
+    - 'каталог записей, подменённый ссылкой, обойдён: чужие *.json хоста удалены'
+    - 'запись-ссылка показывает двери файл хоста'
+    - 'запись любого размера читается в память хоста'
+    - 'набор app-p1 носит имя первой части набора app'
+    - 'повтор разрешён команде с линтером или порогом покрытия: красное закрашено'
+  # С10-F: граница между кодом ветки и хостом двери (настоящий docker).
+  scripts/test_door_checks_isolation.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_isolation.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@-v "\$DCHK_RETRY_HOST:/dchk:ro" -v "\$DCHK_RETRY_HOST/rec:/dchk/rec"@-v "$DCHK_RETRY_HOST:/dchk"@'
+    - 's@--security-opt no-new-privileges --cap-drop ALL @@'
+    - 's@^    dchk_ceiling_ok "\$1" || return 1$@    :@'
+    - 's@^        ! dchk_denied "\$2" "\$before" || DCHK_RESULT=error$@        :@'
+    - 's@^        <<<"\$1:\$STACK_CHECKS_FILE" 2>/dev/null) || return 1$@        <<<"$1:" 2>/dev/null) || return 1@'
+    - 's@^    elif ! dchk_log_full "\$1" \&\& ! dchk_halt_seen; then$@    elif ! dchk_halt_seen; then@'
+    - 's@^    DCHK_UPLOAD="\$DCHK_COPY.upload"$@    DCHK_UPLOAD=$DCHK_COPY@'
+    - 's@"\$net" "\$DCHK_CEILING" "\$DCHK_CEILING"@"$net" "$(jq -r .timeout_s <<<"$1")" "$DCHK_CEILING"@'
+    - 's@^    ! dchk_has_parts "\$3" "\$2" || dchk_parts_flaky@    dchk_parts_flaky@'
+    мутация_случай:
+    - '1) каталог записей целиком смонтирован на запись: плагин переписан, rec подменяется ссылкой'
+    - '3) suid-файл образа даёт коду ветки root'
+    - '5) pids и memory_g из файла ветки без верхней границы'
+    - '4) шаг, которому не хватило прав, зелёный'
+    - '6) файл проверок ищется не там: годный не найден'
+    - '7) журнал набора растёт без предела'
+    - '8) на второй сервер уходит копия, которую правил местный набор'
+    - '9) запуск контейнера ограничен timeout_s набора'
+    - '10) строки частей читаются у шага без parts'
+  # С10-F: Наборы второго сервера рядом с местными (подставные docker и клиент).
+  scripts/test_door_checks_concurrent.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_concurrent.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    \[ "\${STACK_REMOTE_API_CONCURRENT:-0}" = 1 \]$@    false@'
+    - 's@^    \[ "\${STACK_REMOTE_API_CONCURRENT:-0}" = 1 \]$@    true@'
+    - 's@        || budget="не судится: шаги DCHK_WORKERS не читают"@        || :@'
+    - 's@^        \[ "\$DCHK_API_CPUS" -le "\$cpus" \] || DCHK_API_CPUS=\$cpus$@        :@'
+    мутация_случай:
+    - 'а) ключ одновременности не читается: второй сервер ждёт местных'
+    - 'е) одновременность включена без ключа'
+    - 'г5) память урезана набору, который DCHK_WORKERS не читает'
+    - 'г2) ядер больше, чем в данных набора'
+  # С10-F: Ключ памяти набора по его входам и порядок наборов.
+  scripts/test_door_checks_inputs.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_inputs.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@ \&\& \[ -n "\$paths" \] || return 0@ || :@'
+    - 's@"\$DCHK_SHA:\$path" 2>/dev/null) || return 0@"$DCHK_SHA:$path" 2>/dev/null) || object=net@'
+    - 's@^    \[ "\${STACK_CHECK_FAST_FIRST:-}" = 1 \] || { cat; return; }$@    :@'
+    - 's@^            links=\$(dchk_link_targets "\$path") || return 0$@            links=""@'
+    - 's@^        \[\[ \$target =~ .*$@        :@'
+    мутация_случай:
+    - 'з) неразобранный или пустой список входов даёт ключ, не зависящий от кода'
+    - 'е) вход, которого в коммите нет, даёт память'
+    - 'ж) порядок по длительности без ключа'
+    - 'к) цель ссылки во входах не входит в ключ: зелёное по изменённому коду'
+    - 'к2) цель ссылки вне дерева запоминается'
+  # С10-F: Память зелёных шагов.
+  scripts/test_door_checks_memo.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_memo.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    DCHK_MEMO_STEPS=\$(jq .*$@    DCHK_MEMO_STEPS=true@'
+    - 's@select(.key == \$k and @select(@'
+    - 's@--arg retry "\${STACK_CHECK_RETRY_FAILED:-0}"@--arg retry 0@'
+    - 's@^          (\$s.independent_steps // false), @          @'
+    - 's@--arg u "\$DCHK_UID"@--arg u ""@'
+    - 's@(\$s.steps\[:\$n\] | map@($s.steps[$n-1:$n] | map@'
+    - 's@^        dchk_memo_put "\$name" "\$n" "\$hash" "\$2" "\$((SECONDS - t0))"$@        :@'
+    мутация_случай:
+    - 'з) шаги берутся из памяти по одному у набора без independent_steps'
+    - 'ж2) запись с чужим ключом засчитана'
+    - 'к) зелёное со второго раза помнится при выключенном повторе'
+    - 'л) зелёное по одному шагу засчитано набору целиком'
+    - 'е) зелёное под другим пользователем засчитано'
+    - 'и) хэш шага не несёт шагов до него: проверка взята из памяти при другой подготовке'
+    - 'а) зелёный шаг не запомнен'
+  # С10-F: Части шага, соло-повтор, OOM и флейк части.
+  scripts/test_door_checks_parts.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_parts.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    ! dchk_parts_oom "\$1" "\$2" || return 125$@    :@'
+    - 's@^        ! { dchk_has_parts "\$1" "\$n" \&\& dchk_parts_oom .*$@        :@'
+    - 's@if \[ "\$rc" = 1 \] \&\& \[ "\$oom" = 0 \]@if [ "$rc" != 0 ] \&\& [ "$oom" = 0 ]@'
+    - 's@ \&\& !broken \&\& lines == total)@ \&\& lines == total)@'
+    - 's@ \&\& !broken \&\& lines == total)@ \&\& !broken)@'
+    - 's@if (heads == 1 @if (heads @'
+    - 's@"\$oom" >>"\$DCHK_PARTS_DIR/\$n.\$k.marks"@"$oom" >>"$log"@'
+    - 's@^    \[ "\$DCHK_RESULT" = passed \] \&\& dchk_chronic_check .*$@    return 0@'
+    - 's@^        \[ "\$rc" != 0 \] || ! dchk_oom_killed "\$name" || rc=137$@        :@'
+    - 's@docker rmi -f "\$DCHK_PARTS_IMG"@true "$DCHK_PARTS_IMG"@'
+    - 's@retry_off" <<<"\$1")" != true \]@retry_off" <<<"$1")" != 1 ]@'
+    мутация_случай:
+    - 'д2) часть с кодом 0 и OOM зелёная и помнится'
+    - 'и5) то же у второго сервера'
+    - 'в4) соло спасает прерванный прогон (код 2)'
+    - 'в5) -x и ошибка сбора: неисполненное закрашено'
+    - 'в5) упавших больше, чем названо в сводке'
+    - 'в3) две сводки: красное первого вызова pytest потеряно'
+    - 'а4) маркер части приклеен к точкам соседней'
+    - 'б3) хронический флейк части зелёный'
+    - 'д3) соло с OOM зелёное'
+    - 'а) образ частей остаётся на диске'
+    - 'в6) у красного набора не сказано, что повтора упавших не было'
+  # С10-F: Набор второго сервера через служебный API.
+  scripts/test_door_checks_remote_api.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_remote_api.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    if \[ "\$DCHK_API_STATE" = failed \] \&\& \[ -z "\$red" \]; then$@    if false; then@'
+    - 's@^    dchk_remote_names_ok "\$all" || @    true || @'
+    - 's@exec timeout -k 5 "\$limit" @exec @'
+    - 's@^    dchk_api_exec job "\$1" --follow@    dchk_api job "$1" --follow@'
+    - 's@place=второй-сервер@place=здесь@'
+    - 's@if (n++ \&\& \$2 != rc) clash = 1;@n++;@'
+    - 's@^        \[\[ \$DCHK_MEM_NOW =~ ^\[0-9\]+\$ \]\] || {@        true || {@'
+    - 's@dchk_api work-rm "\$DCHK_API_WORK"@true "$DCHK_API_WORK"@'
+    мутация_случай:
+    - 'х) снятое службой задание с зелёными маркерами зелёное'
+    - 'ц) опечатка в имени набора пускает его здесь'
+    - 'э) молчащий клиент держит дверь'
+    - 'э2) клиент журнала осиротел'
+    - 'щ) зелёное второго сервера засчитано здесь'
+    - 'с) спор маркеров шага не судится'
+    - 'т) status без числа памяти открывает ворота'
+    - 'б) копия кода брошена на втором сервере'
+  # С10-F: Сторона двери у повтора упавших. Мутации самого плагина здесь не названы: без pytest на
+  # машине его случаи пропущены, и ночь записала бы их дырой.
+  scripts/test_door_checks_retry.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_retry.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@fromjson? | objects | (.data // .)@fromjson | (.data // .)@'
+    - 's@^        \[ -z "\$skipped" \] || say .*$@        :@'
+    - 's@^STACK_CHECK_RETRY_FAILED 0 int0$@STACK_CHECK_RETRY_FAILED 20 int0@'
+    - 's@"PYTEST_ADDOPTS=-p door_checks_retry @"PYTEST_ADDOPTS=@'
+    мутация_случай:
+    - 'хронический) одна битая строка журнала выключает суд'
+    - 'дверь) непринятая запись-ссылка не названа в журнале выката'
+    - 'порог) повтор включён без ключа'
+    - 'дверь) плагин не подключён к шагу'
+  # С10-F: Тишина и стена набора.
+  scripts/test_door_checks_stall.sh:
+    механизм: scripts/lib/door_checks.sh
+    доказательство: bash scripts/test_door_checks_stall.sh
+    подмена: HARNESS_DOOR_CHECKS_LIB
+    мутация:
+    - 's@^    elif \[ \$((SECONDS - DCHK_MOVED)) -ge "\$DCHK_STALL_S" \]; then$@    elif false; then@'
+    - 's@^        \[ "\$DCHK_CEILING" -le "\$DEPLOY_CHECK_CEILING_MAX_SEC" \] .*$@        :@'
+    - 's@if .memory_g then "\\(.memory_g)g" else \$d end@$d@'
+    - 's@^    dchk_watch_start "\$2"$@    [ "$DCHK_MOVED" -gt 0 ] || dchk_watch_start "$2"@'
+    мутация_случай:
+    - 'б) зависший набор ждёт потолка'
+    - 'е) стена по timeout_s ветки без верхней границы'
+    - 'е) memory_g набора не доехал до контейнера'
+    - 'д) тишина копится между шагами'
   # ── hr.consent-buttons-doors: кнопки «Да / Нет» на выкат, публикацию и одобрение спеки ──
   # Проба берёт механизмы РЯДОМ С СОБОЙ (её каталог scripts/) — «из-копии»; ключ на механизм,
   # вариант пути через «./». М и Н — номера spec.md §6 и ревью-спеки.md.

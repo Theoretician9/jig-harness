@@ -344,6 +344,10 @@ SAMPLES = [
     ("log", 'report-digest.jsonl', {"v": 1, "ts": "2026-12-08T12:20:00+05:00", "src": "scripts/report-digest.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {}}, '2026-12-08T07:20:00+00:00'),
     # scripts/digest-picture.py → events.run (формат v1): начало прогона художника сводки.
     ("log", 'digest-picture.jsonl', {"v": 1, "ts": "2026-12-08T12:30:00+05:00", "src": "scripts/digest-picture.py", "event": "run.start", "outcome": "ok", "task": "hr.sample", "task_from": "map", "session": None, "data": {}}, '2026-12-08T07:30:00+00:00'),
+    # scripts/lib/door_checks.sh → harness_event (формат v1): повтор упавших, запуски набора, части.
+    ("log", 'door-checks/flaky.jsonl', {"v": 1, "ts": "2026-12-16T12:17:43+05:00", "src": "scripts/lib/door_checks.sh", "event": "dchk.flaky", "outcome": "ok", "task": "-", "task_from": "env", "session": "s-sample", "data": {"suite": "heavy", "step": 1, "sha": "sample", "tests": [{"name": "tests/test_sample.py::test_sample", "passed": True, "seconds": 109.39}]}}, '2026-12-16T07:17:43+00:00'),
+    ("log", 'door-checks/flaky-runs.jsonl', {"v": 1, "ts": "2026-12-20T07:34:04+05:00", "src": "scripts/lib/door_checks.sh", "event": "dchk.flaky-runs", "outcome": "ok", "task": "-", "task_from": "env", "session": "s-sample", "data": {"run": "sample", "suite": "heavy", "names": []}}, '2026-12-20T02:34:04+00:00'),
+    ("log", 'deploy-parts.jsonl', {"v": 1, "ts": "2026-12-20T09:10:00+05:00", "src": "scripts/lib/door_checks.sh", "event": "deploy.flake", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"step": 1, "k": 1, "nodeid": "tests/test_sample.py::test_sample", "suite": "heavy", "sha": "sample"}}, '2026-12-20T04:10:00+00:00'),
 ]
 
 
@@ -655,6 +659,26 @@ def case_train_digests(base: Path) -> None:
     for k in keys:
         check(f"{k}: 40-hex остался как есть", commit, d.get(k))
     check("тот же хэш под чужим ключом — <СКРЫТО>", "<СКРЫТО>", d.get("чужой_срез"))
+
+
+def case_image_id(base: Path) -> None:
+    print("── id образа под ключом image остаётся, секрет под ним же — <СКРЫТО> ──")
+    # Краснеет, если ключ пропускает голый хэш или токен: разрешён только вид docker «sha256:<64hex>».
+    image = "sha256:" + hashlib.sha256(os.urandom(16)).hexdigest()
+    bare = hashlib.sha256(os.urandom(16)).hexdigest()
+    token = "-".join(("sk", "ant", "api03", hashlib.sha256(os.urandom(8)).hexdigest()))
+    st = Stand(base, "image")
+    rc, res, err = run_child(emit_body(src=SRC, event="deploy.checks", outcome="ok", journal="img", data={
+        "suites": [{"name": "a", "image": image}, {"name": "b", "image": bare}, {"name": "c", "image": token},
+                   {"name": "d", "image": f"{image} {token}"}], "чужой": image}), st.env())
+    raw = "\n".join(st.lines("img"))
+    data = json.loads(raw)["data"] if raw else {}
+    images = {s["name"]: s["image"] for s in data.get("suites", [])}
+    check("id образа цел", image, images.get("a"))
+    check("голый 64-hex под image — <СКРЫТО>", "<СКРЫТО>", images.get("b"))
+    check("токен под image скрыт во всём файле", (True, False), (bool(raw), token in raw))
+    check("id образа с хвостом-токеном целиком не проходит", True, "<СКРЫТО>" in images.get("d", ""))
+    check("id образа под чужим ключом скрыт", True, "<СКРЫТО>" in data.get("чужой", ""))
 
 
 def case_sizes(base: Path) -> None:
@@ -1161,7 +1185,7 @@ def main() -> int:
     os.chmod(base, 0o755)
     print(f"стенд: {base}; механизм: {LIB}; группа событий: {GROUP_NAME}")
     cases = [case_secret_forms, case_index_lock, case_lock_timeout, case_unwritable, case_short_write, case_never_raises, case_bad_journal_name,
-             case_secrets, case_branch_names, case_train_digests, case_sizes, case_deploy_result_cut, case_writer_inode, case_format, case_modes, case_other_user,
+             case_secrets, case_branch_names, case_train_digests, case_image_id, case_sizes, case_deploy_result_cut, case_writer_inode, case_format, case_modes, case_other_user,
              case_current_task, case_empty_trailer, case_bash_door, case_read, case_samples, case_contract_extras, case_race]
     try:
         for c in cases:

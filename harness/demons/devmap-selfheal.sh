@@ -19,8 +19,9 @@
 # → следующий прогон находит его и заводит в карту; водораздел двигается
 # только после успешной починки (см. ниже).
 #
-# Область агента намеренно узкая: он правит ТОЛЬКО dev-map.yaml и коммитит
-# только его. Никакого кода, никаких других файлов.
+# Область агента намеренно узкая: он правит КОПИЮ карты, и право записи у него
+# только в её каталог. В живую карту и в коммит демон переносит его карточки под
+# общим замком карты; пока агент думает, замок свободен, и карту правят другие.
 #
 # ВАЖНО: агент запускается БЕЗ MCP-серверов (--strict-mcp-config с пустым
 # набором). Иначе он поднимает telegram-плагин, а Telegram допускает ровно
@@ -51,12 +52,11 @@ esac
 # Сообщение коммита карты — отдельной функцией, чтобы проба судила ТО, что
 # уйдёт в git, а не текст файла: трейлер `Dev-Map:` встречается в этом файле и
 # в комментариях, и в стенде самотеста ([[a-text-judging-probe-is-blind-to-neighbours]]).
-# Довод $1 непуст — в коммит подхвачена чужая правка, и это сказано вслух.
+# Довод $1 непуст — коммит чужих записей: они едут отдельно от карточек модели.
 soobshchenie_kommita() {
-    printf 'devmap: пропуски заведены в карту (selfheal)'
-    [ -n "${1:-}" ] && printf '\n\nВ коммит подхвачена правка карты, лежавшая в дереве до этого\nпрогона: её автор — другой писатель карты или живая смена.'
-    printf '\n'
+    printf 'devmap: %s\n' "${1:-пропуски заведены в карту (selfheal)}"
 }
+CHUZHIE_ZAPISI="записи писателей карты — коммит самопочинки (selfheal)"
 
 if [ "$MODE" = "selftest" ]; then
     T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -106,9 +106,9 @@ MSG
     soobshchenie_kommita | grep -q 'Dev-Map:' \
         && { echo "  ПРОВАЛ трейлер Dev-Map вернулся в коммит демона"; ok=0; } \
         || echo "  ок    БОЛЬНОЙ: трейлера Dev-Map в сообщении коммита нет"
-    soobshchenie_kommita "да" | grep -q 'подхвачена правка' \
-        && echo "  ок    подхваченная чужая правка названа в сообщении коммита" \
-        || { echo "  ПРОВАЛ подхваченное молчит — неотличимо от своего"; ok=0; }
+    [ "$(soobshchenie_kommita "$CHUZHIE_ZAPISI")" != "$(soobshchenie_kommita)" ] \
+        && echo "  ок    коммит чужих записей назван иначе, чем свой" \
+        || { echo "  ПРОВАЛ чужие записи неотличимы от своих"; ok=0; }
     # Префикс судится ТЕМ ЖЕ фильтром, что и в бою: своя копия разъехалась бы
     # с ним молча ([[comparing-two-implementations-turns-tautological]]).
     git -C "$R" -c user.name=t -c user.email=t@t commit -q --allow-empty \
@@ -178,42 +178,30 @@ DEVMAP="$PROJECT_DIR/dev-map.yaml"
 # без него зависший claude -p держал бы cron-прогон вечно.
 CLAUDE_TIMEOUT="${SELFHEAL_CLAUDE_TIMEOUT_SEC:-600}"
 
-# Один прогон за раз: cron + ручной запуск не должны чинить карту наперегонки
-# (два агента коммитят dev-map.yaml одновременно). Лок — сервисный каталог,
-# конвенция SERVICE_LOCKS_SUBDIR из harness.conf (Б-1: ворота deploy_guard
-# смотрят только $LOG_DIR/locks/ верхнего уровня, сервисные им не мешают).
-# Режим «--список-пропусков» лок не берёт: он только читает.
+# Замка два, оба в сервисном каталоге (Б-1: ворота deploy_guard смотрят только верхний
+# уровень $LOG_DIR/locks/). Свой (fd 8) — от второго такого же прогона: копия карты у них
+# одна. Общий замок карты (fd 9) берётся дважды и ненадолго: свести рабочую карту с HEAD
+# до модели и перенести её карточки после. Режим «--список-пропусков» только читает.
+LOCKS="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}"
+LOCK_FILE="$LOCKS/dev-map.lock"
 if [ "$MODE" != "список" ]; then
-    # Лок ОБЩИЙ НА КАРТУ, не на демона: свой лок защищал только от второго
-    # прогона самого себя, а карту в это же время правят живой агент, приёмка,
-    # строитель проверок и task-closer. Демон коммитит карту такой, какой
-    # застанет, — полусделанная карта уезжала бы в HEAD (замер 12.09.2026:
-    # общий лок брали двое из пяти, ревью спеки ежемесячной ревизии, I-10).
-    LOCK_FILE="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/dev-map.lock"
-    mkdir -p "$(dirname "$LOCK_FILE")"
-    exec 9>"$LOCK_FILE"
-    # Ждать с пределом, а не -n: прогон раз в сутки, а соседние писатели держат
-    # лок секунды-минуты — 04 и 05.12.2026 мгновенный отказ в 04:15:03 стоил двух
-    # ночей починки. Отказ — тоже прогон: без метки сторож зовёт демона мёртвым.
-    if ! flock -w "${SELFHEAL_LOCK_WAIT_SEC:-900}" 9; then
-        say "лок карты занят дольше ${SELFHEAL_LOCK_WAIT_SEC:-900} с (лок $LOCK_FILE) — выхожу"
+    mkdir -p "$LOCKS"
+    exec 8>"$LOCKS/devmap-selfheal.lock"
+    if ! flock -n 8; then
+        say "прошлый прогон самопочинки ещё идёт — выхожу"
         alive
         exit 0
     fi
 fi
-
-# Карта была грязной ДО работы — значит в коммит уедет и чужая правка. Это
-# НЕ повод отказаться: из пяти писателей карты коммитит её только этот демон
-# (`task-closer`, `acceptance-watch`, `check-builder` и `project-revision`
-# правят файл и git не зовут), и отказ оставил бы карту без автокоммитера
-# навсегда — на машине клиента, где живой смены нет, после первого же
-# закрытия задачи (ревью 14.10.2026, F-gen-01). Признак запоминается, чтобы
-# коммит НАЗВАЛ подхваченное вслух: молча подхваченное неотличимо от своего.
-FOREIGN_EDIT=""
-if [ -f "$DEVMAP" ] \
-   && [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml 2>/dev/null)" ]; then
-    FOREIGN_EDIT="да"
-fi
+# Ждать с пределом, а не -n: прогон раз в сутки, а соседние писатели держат замок
+# секунды-минуты — 04 и 05.12.2026 мгновенный отказ в 04:15:03 стоил двух ночей починки.
+take_map_lock() {
+    exec 9>"$LOCK_FILE"
+    flock -w "${SELFHEAL_LOCK_WAIT_SEC:-900}" 9 && return 0
+    say "лок карты занят дольше ${SELFHEAL_LOCK_WAIT_SEC:-900} с (лок $LOCK_FILE) — выхожу"
+    alive
+    return 1
+}
 
 # Карты нет — продукт ещё не начат: успех с пометкой, чинить нечего.
 if [ ! -f "$DEVMAP" ]; then
@@ -240,11 +228,11 @@ HEAD_AT_AUDIT=$(git -C "$PROJECT_DIR" rev-parse HEAD)
 # забывчивости не должен зависеть от того, повезло ли агенту.
 advance() { echo "$HEAD_AT_AUDIT" > "$CURSOR"; }
 
-# Статусы карточек, как они в дереве сейчас: «id статус» по строке. Агент
+# Статусы карточек карты: «id статус» по строке. Агент
 # дописывает карту, но статус существующей карточки решает приёмка и владелец,
 # и сверка «до/после» держит это, пока у агента есть Write.
-statusy_kart() {  # $1 — карта, по умолчанию живая
-    python3 - "${1:-$DEVMAP}" <<'PY'
+statusy_kart() {  # $1 — карта
+    python3 - "$1" <<'PY'
 import sys, yaml
 def обход(узел):
     if isinstance(узел, dict):
@@ -258,14 +246,9 @@ def обход(узел):
 обход(yaml.safe_load(open(sys.argv[1], encoding="utf-8")))
 PY
 }
-# Статусы карты из коммита: пустой вывод, если карты в нём нет.
-head_statuses() {  # $1 — коммит
-    statusy_kart <(git -C "$PROJECT_DIR" show "$1:dev-map.yaml" 2>/dev/null)
-}
-
 # Карточки, чей статус после прогона другой, чем до, и карточки, которых не
-# стало: снимок «до» взят под общим локом карты, а в архив карточку переносит
-# приёмка под тем же локом, так что пропавшую убрала модель. Новая — не смена.
+# стало. Сравниваются снимок и копия, а копию правит одна модель: смены соседей
+# сюда не попадают. Новая карточка — не смена.
 #
 # Законная смена одна: plan -> wip или test у карточки, в которой модель назвала
 # SHA коммита из выборки (аргумент $2 — файл SHA). Работа по плановой карточке
@@ -278,17 +261,10 @@ head_statuses() {  # $1 — коммит
 # правила: пропущенный сторожем переход гейт отказывал, и коммит карты не
 # проходил вовсе вместе со всеми пропусками.
 #
-# Смена, которую принёс коммит, влитый в HEAD за время прогона, — не модели:
-# модель думает минутами, очередь слияний за это время пишет в то же дерево.
-# 19.11.2026 влитая ветка перевела три карточки wip -> test, и сторож записал
-# это на модель. Признак: статус в HEAD сменился с HEAD сверки ($HEAD_AT_AUDIT),
-# и карта «после» несёт именно его. Для такой карточки «было» в вердикте —
-# статус HEAD: возврат не должен откатить влитый коммит.
 # Нечитаемая модельная карта — маркер MAP_UNREADABLE вместо падения: вызывающий
-# откатывает к снимку, а не обрывает скрипт под set -e.
+# отказывает, а не обрывает скрипт под set -e.
 смененные_статусы() {  # $1 — снимок «до», $2 — файл с SHA выборки
-    python3 - "$1" <(statusy_kart) "$2" "$DEVMAP" \
-        <(head_statuses "$HEAD_AT_AUDIT") <(head_statuses HEAD) "$HARNESS_SCRIPTS/check-pipeline.py" <<'PY'
+    python3 - "$1" <(statusy_kart "$KOPIYA") "$2" "$KOPIYA" "$HARNESS_SCRIPTS/check-pipeline.py" <<'PY'
 import importlib.util, json, re, sys, yaml
 def читать(путь):
     return dict(строка.split(" ", 1) for строка in open(путь, encoding="utf-8").read().splitlines() if строка)
@@ -309,22 +285,17 @@ except yaml.YAMLError:
     sys.exit(0)
 до, после = читать(sys.argv[1]), читать(sys.argv[2])
 shas = open(sys.argv[3], encoding="utf-8").read().split()
-head_then, head_now = читать(sys.argv[5]), читать(sys.argv[6])
-spec = importlib.util.spec_from_file_location("check_pipeline", sys.argv[7])
+spec = importlib.util.spec_from_file_location("check_pipeline", sys.argv[5])
 pipeline_gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pipeline_gate)
 def card_text(id):
     return json.dumps(cards_after.get(id, {}), ensure_ascii=False, default=str)
 def depth_confirmed(id):
     return not pipeline_gate.проверить_взятие([(id, cards_after.get(id, {}))])
-def came_by_commit(id):
-    return head_then.get(id) != head_now.get(id) and после.get(id) == head_now.get(id)
 def is_legit(id):
-    return came_by_commit(id) or до[id] == "plan" and после.get(id) in ("wip", "test") and any(
+    return до[id] == "plan" and после.get(id) in ("wip", "test") and any(
         re.search("(?<![0-9a-f])" + sha[:8], card_text(id)) for sha in shas) and depth_confirmed(id)
-def base(id):
-    return head_now[id] if head_then.get(id) != head_now.get(id) and id in head_now else до[id]
-print(" ".join(f"{id}({base(id)}->{после.get(id, 'удалена')})" for id in до if до[id] != после.get(id) and not is_legit(id)))
+print(" ".join(f"{id}({до[id]}->{после.get(id, 'удалена')})" for id in до if до[id] != после.get(id) and not is_legit(id)))
 PY
 }
 
@@ -333,7 +304,7 @@ PY
 # (карточка в одну строку, удалённая), остаётся как было — повторная сверка
 # это увидит и откажет целиком.
 revert_statuses() {  # $1 — вердикт сторожа «id(было->стало) …»
-    python3 - "$DEVMAP" "$1" "$HARNESS_SCRIPTS/lib" <<'PY'
+    python3 - "$KOPIYA" "$1" "$HARNESS_SCRIPTS/lib" <<'PY'
 import re, sys
 sys.path.insert(0, sys.argv[3])
 import cards
@@ -424,29 +395,181 @@ fi
 UNLINKED=$(printf '%s\n' "$ITEMS" | wc -l)
 say "мимо карты: $UNLINKED коммит(ов) — запускаю починку"
 
+# Файлы карты (сама и архив), которые в дереве отличаются от HEAD. Архив — вместе с картой:
+# приёмка переносит задачу без коммита, и карта без архива отказывает pre-commit.
+dirty_map_files() {
+    git -c core.quotepath=false -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml docs/dev-map-archive.yaml
+}
+
+# Рабочая карта отстала от HEAD (смена закоммитила её блобом мимо дерева): разница
+# писателей ложится поверх HEAD трёхсторонним слиянием — тем же, что у очереди слияния.
+# Спор с HEAD — отказ строкой, карта в дереве прежняя. Зовётся под замком карты.
+rebase_working_map() {
+    [ -n "$(dirty_map_files)" ] || return 0
+    python3 - "$PROJECT_DIR" "$HARNESS_SCRIPTS" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+project, scripts = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(scripts / "lib"))
+import cards
+spec = importlib.util.spec_from_file_location("merge_queue", scripts / "merge-queue.py")
+queue = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = queue
+spec.loader.exec_module(queue)
+refusals = [queue.onto_head(project, path) for path in cards.dirty_map_files(project) if (project / path).is_file()]
+sys.exit("\n".join(filter(None, refusals)) or 0)
+PY
+}
+
+# Карточки модели (разница «снимок → копия») — в карту $1. С доводом $2 (валидатор)
+# карта переписывается на месте дверью cards.update_map, без него новый текст идёт в
+# stdout. Чего перенести нельзя, названо в stderr «не перенесено: <id> — <почему>».
+transfer_cards() {
+    python3 - "$HARNESS_SCRIPTS/lib" "$MAP_BEFORE" "$KOPIYA" "$@" <<'PY'
+import subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import cards
+before, after = (Path(path).read_text(encoding="utf-8") for path in sys.argv[2:4])
+target, gate = sys.argv[4], sys.argv[5:]
+was, now = ({id: block for id, block, _, _ in cards.блоки(text)} for text in (before, after))
+line_of = {task.get("id"): line["id"] for line in cards.parse_map(after)["lines"] for task in line.get("tasks") or []}
+
+def merged(fresh, old, new):
+    """Блок карточки с правкой модели; None — сосед правил то же место."""
+    with tempfile.TemporaryDirectory(prefix="selfheal-card-") as tmp:
+        paths = [Path(tmp) / name for name in ("fresh", "old", "new")]
+        for path, text in zip(paths, (fresh, old, new)):
+            path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+        done = subprocess.run(["git", "merge-file", "-p", *map(str, paths)], capture_output=True, text=True)
+    return None if done.returncode else done.stdout + fresh[len(fresh.rstrip("\n")) + 1:]
+
+def build(text):
+    skipped, new_cards = [], {}
+    for id, line in line_of.items():
+        if id not in now or now[id].strip() == was.get(id, "").strip():
+            continue
+        found = cards.блок(text, id)
+        if id not in was and found is None:
+            new_cards.setdefault(line, []).append(now[id].rstrip("\n") + "\n")
+        elif id not in was or found is None:
+            skipped.append(f"{id} — " + ("id уже занят соседом" if found else "карточки здесь нет"))
+        elif (block := merged(found[0], was[id], now[id])) is None:
+            skipped.append(f"{id} — сосед правил то же место")
+        else:
+            text = text[:found[1]] + block + text[found[2]:]
+    for line, blocks in new_cards.items():
+        try:
+            text = cards.insert_cards(text, line, blocks)
+        except cards.MapRefused as error:
+            skipped.append(f"новые карточки линии {line} — {error}")
+    # Строчная карточка (`- { id: … }`) своего блока не имеет: едет с соседом выше либо никак.
+    arrived = cards.task_ids(cards.parse_map(text))
+    skipped += [f"{id} — форма карточки не переносится" for id in line_of if id not in now and id not in arrived]
+    report[:] = [f"не перенесено: {reason}" for reason in skipped]
+    return text
+
+report = []
+if gate:
+    cards.update_map(target, build, gate[0])
+else:
+    sys.stdout.write(build(Path(target).read_text(encoding="utf-8")))
+print("\n".join(report), file=sys.stderr)
+PY
+}
+
+# Коммит карты — только обёрткой: общий замок коммитов дерева и сверка сообщения.
+# Голый `git commit` проигрывал гонку другому писателю репозитория (index.lock,
+# «cannot lock ref HEAD»), и демон падал, хотя правка верна.
+COMMIT_LOCKED="$PROJECT_DIR/scripts/git-commit-locked.sh"
+
+# Личный индекс от коммита $1, на нём пары «путь блоб», коммит обёрткой. --base — HEAD
+# сборки: ушёл до коммита — обёртка откажет (5), а не откатит чужое. Общий индекс к HEAD
+# по путям коммита сводит сама обёртка. Код — обёртки.
+commit_blobs() { # $1 = база, $2 = довод сообщения; далее пары: путь блоб
+    local base=$1 note=$2 index rc=0
+    shift 2
+    index=$(mktemp -u)
+    GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1
+    while [ "$rc" = 0 ] && [ $# -ge 2 ]; do
+        GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" update-index --add --cacheinfo "100644,$2,$1" || rc=1
+        shift 2
+    done
+    if [ "$rc" = 0 ]; then
+        (cd "$PROJECT_DIR" && GIT_INDEX_FILE="$index" bash "$COMMIT_LOCKED" --base "$base" -F - \
+            <<< "$(soobshchenie_kommita "$note")") || rc=$?
+    fi
+    rm -f "$index"
+    return "$rc"
+}
+
+# Карточки модели поверх карты HEAD: чужие незакоммиченные правки остаются в дереве.
+# Карточки, которой в HEAD ещё нет (её автор не закоммитил), коммит не несёт: правка
+# модели лежит в ней в дереве и уедет с коммитом автора.
+commit_own() {
+    local base blob
+    base=$(git -C "$PROJECT_DIR" rev-parse HEAD) || return 1
+    git -C "$PROJECT_DIR" show "$base:dev-map.yaml" > "$HEAD_MAP" || return 1
+    blob=$(set -o pipefail; transfer_cards "$HEAD_MAP" \
+        | git -C "$PROJECT_DIR" hash-object -w --stdin --path=dev-map.yaml) || return 1
+    [ "$blob" != "$(git -C "$PROJECT_DIR" rev-parse "$base:dev-map.yaml")" ] || return 0
+    commit_blobs "$base" "" dev-map.yaml "$blob"
+}
+
+# Карта и архив, какие они в дереве, — под замком карты и после сведения с HEAD.
+commit_foreign() {
+    local base path pairs=()
+    base=$(git -C "$PROJECT_DIR" rev-parse HEAD) || return 1
+    rebase_working_map || return 1
+    [ -n "$(dirty_map_files)" ] || return 0     # карта лишь отстала от HEAD, своих записей в ней нет
+    for path in dev-map.yaml docs/dev-map-archive.yaml; do
+        [ -f "$PROJECT_DIR/$path" ] || continue
+        pairs+=("$path" "$(git -C "$PROJECT_DIR" hash-object -w -- "$path")")
+    done
+    commit_blobs "$base" "$CHUZHIE_ZAPISI" "${pairs[@]}" || return
+    say "записи писателей карты закоммичены отдельно"
+}
+
+# Занятый замок и ушедший HEAD — штатная гонка писателей, не отказ: один повтор
+# от нового HEAD. Коды обёртки: 4 — замок занят, 5 — HEAD ушёл до коммита, 6 — HEAD
+# ушёл за время хуков («cannot lock ref HEAD»).
+with_retry() { # $1 = commit_own | commit_foreign
+    local rc=0
+    "$1" || rc=$?
+    case $rc in
+        4 | 5 | 6)
+            say "коммит карты проиграл гонку (код обёртки $rc) — повтор от нового HEAD"
+            rc=0
+            "$1" || rc=$?
+            ;;
+    esac
+    return "$rc"
+}
+
 # Агент работает без вопросов (некому отвечать) и с узким набором инструментов.
 # timeout: зависший claude -p не должен держать cron; порог — из harness.conf.
 # Модель — дешёвая (DEMON_MODEL, harness.conf): сверка тем коммитов не стоит
 # opus-цены; переключатель модели агента (AGENT_START_CMD) на headless-вызовы
 # не действует, у демонов свой ключ.
-# Рабочая карта — прежняя версия из истории, а HEAD новее: смена закоммитила
-# карту блобом мимо дерева. Это не чужая правка: её add откатил бы HEAD (П5).
-STALE_MAP=""
-if [ -n "$FOREIGN_EDIT" ]; then
-    WORK_BLOB=$(git -C "$PROJECT_DIR" hash-object -- dev-map.yaml)
-    for c in $(git -C "$PROJECT_DIR" log -n 30 --format=%H -- dev-map.yaml); do
-        if [ "$(git -C "$PROJECT_DIR" rev-parse -q --verify "$c^:dev-map.yaml" || true)" = "$WORK_BLOB" ]; then
-            STALE_MAP="да"; FOREIGN_EDIT=""; break
-        fi
-    done
-fi
+RABOTA="$LOG_DIR/devmap/rabota"
+KOPIYA="$RABOTA/dev-map.yaml"
 STATUSES_BEFORE=$(mktemp)
 MAP_BEFORE=$(mktemp)
-trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE"' EXIT
-statusy_kart > "$STATUSES_BEFORE"
-# Копия карты, какой её застали: отказ возвращает дерево к ней, иначе правка
-# модели остаётся грязью, и второй проход коммитит её как «чужую».
-cp -p "$DEVMAP" "$MAP_BEFORE"
+HEAD_MAP=$(mktemp)
+trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP"' EXIT
+take_map_lock || exit 0
+# Записи прочих писателей (task-closer, приёмка, строитель, ревизия) коммитит очередь
+# слияния. Где помощники не работают в своих деревьях, она не ходит, и кроме этого
+# демона коммитить их некому: карта осталась бы без автокоммита (F-gen-01, 14.10.2026).
+if [ "${HELPER_WORKTREE:-0}" != 1 ] && [ -n "$(dirty_map_files)" ]; then
+    with_retry commit_foreign \
+        || say "записи писателей карты не закоммичены — остаются в дереве, в коммит модели не войдут"
+fi
+mkdir -p "$RABOTA"
+cp "$DEVMAP" "$MAP_BEFORE"
+cp "$MAP_BEFORE" "$KOPIYA"
+exec 9>&-
+statusy_kart "$MAP_BEFORE" > "$STATUSES_BEFORE"
 AGENT_RC=0
 timeout "$CLAUDE_TIMEOUT" \
 bash "${CLAUDE_DEMON_SH:-$PROJECT_DIR/scripts/claude-demon.sh}" devmap-selfheal -p --model "$(model_dlya дежурный)" "Ты дежурный по карте разработки проекта $PROJECT_NAME ($PROJECT_DIR).
@@ -457,7 +580,7 @@ bash "${CLAUDE_DEMON_SH:-$PROJECT_DIR/scripts/claude-demon.sh}" devmap-selfheal 
 
 $ITEMS
 
-Задача: завести эту работу в манифест $DEVMAP так, чтобы она появилась на
+Задача: завести эту работу в манифест $KOPIYA так, чтобы она появилась на
 дашборде. Оболочки (Bash) у тебя НЕТ намеренно — git недоступен: работай по
 темам коммитов выше и по содержимому самого манифеста. Для каждого пропуска:
 1. Пойми по теме коммита (SHA и тема даны выше), что было сделано.
@@ -480,15 +603,16 @@ $ITEMS
    без технического жаргона и без имён файлов.
 
 Требования:
-- Правь ТОЛЬКО dev-map.yaml. Никаких других файлов.
+- Правь ТОЛЬКО $KOPIYA — это копия карты, твои карточки в живую перенесёт код.
+  Права на другие файлы у тебя нет.
 - Коммит НЕ делай (git у тебя отключён) — правку закоммитит демон после тебя.
 - Если работа уже есть в карте — ничего не меняй и скажи об этом." \
   --permission-mode manual \
-  --allowedTools "Read,Edit,Write,Grep,Glob" \
+  --allowedTools "Read,Grep,Glob,Edit(/$RABOTA/**)" \
   --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
-  --output-format text 9>&- > "$AGENT_LOG" 2>&1 || AGENT_RC=$?
-# 9>&- : агент живёт минутами и унёс бы дескриптор общего лока карты с собой —
-# следующий писатель видел бы «карту правит кто-то другой» вечно
+  --output-format text 8>&- > "$AGENT_LOG" 2>&1 || AGENT_RC=$?
+# 8>&- : агент живёт минутами и унёс бы дескриптор замка прогона с собой —
+# следующий прогон видел бы «ещё идёт» вечно
 # ([[lock-leaked-into-a-child]], улика 12.09.2026: шестнадцать кругов впустую).
 # ^ ночному headless-агенту — минимум инструментов, БЕЗ Bash (Д-6): чтение и
 #   правка файлов; оболочка дала бы ему весь сервер без сторожа PreToolUse.
@@ -533,147 +657,66 @@ if [ "${AGENT_RC:-0}" -ne 0 ]; then
     exit 1
 fi
 
-# Коммит карты — только обёрткой: общий замок коммитов дерева и сверка сообщения.
-# Голый `git commit` проигрывал гонку другому писателю репозитория (index.lock,
-# «cannot lock ref HEAD»), и демон падал, хотя правка верна.
-COMMIT_LOCKED="$PROJECT_DIR/scripts/git-commit-locked.sh"
-
-# Правка «основа → правка» трёхсторонним слиянием на версию пути в коммите $1:
-# что принёс чужой коммит после основы, остаётся; ложится только своя разница.
-merged_blob() { # $1 = коммит, $2 = путь, $3 = файл-основа, $4 = файл-правка
-    local merged rc=0
-    merged=$(mktemp)
-    git -C "$PROJECT_DIR" show "$1:$2" > "$merged" 2>/dev/null || : > "$merged"
-    git merge-file -q "$merged" "$3" "$4" \
-        && git -C "$PROJECT_DIR" hash-object -w --path="$2" "$merged" || rc=1
-    rm -f "$merged"
-    return "$rc"
-}
-
-# Одна попытка: личный индекс от HEAD, на нём слитые пути, коммит обёрткой.
-# --base — HEAD сборки: ушёл до коммита — обёртка откажет (5), а не откатит чужое.
-# Общий индекс к HEAD по путям коммита сводит сама обёртка. Код — обёртки.
-commit_map_once() { # $1 = довод сообщения; далее тройки: путь основа правка
-    local note=$1 base index blob rc=0
-    shift
-    base=$(git -C "$PROJECT_DIR" rev-parse HEAD) || return 1
-    index=$(mktemp -u)
-    GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" read-tree "$base" || rc=1
-    while [ "$rc" = 0 ] && [ $# -ge 3 ]; do
-        blob=$(merged_blob "$base" "$1" "$2" "$3") \
-            && GIT_INDEX_FILE="$index" git -C "$PROJECT_DIR" update-index --cacheinfo "100644,$blob,$1" \
-            || rc=1
-        shift 3
-    done
-    if [ "$rc" = 0 ]; then
-        (cd "$PROJECT_DIR" && GIT_INDEX_FILE="$index" bash "$COMMIT_LOCKED" --base "$base" -F - \
-            <<< "$(soobshchenie_kommita "$note")") || rc=$?
-    fi
-    rm -f "$index"
-    return "$rc"
-}
-
-# Занятый замок и ушедший HEAD — штатная гонка писателей, не отказ: один повтор
-# с индексом от нового HEAD. Коды обёртки: 4 — замок занят, 5 — HEAD ушёл до
-# коммита, 6 — HEAD ушёл за время хуков («cannot lock ref HEAD»).
-commit_map() {
-    local rc=0
-    commit_map_once "$@" || rc=$?
-    case $rc in
-        4 | 5 | 6)
-            say "коммит карты проиграл гонку (код обёртки $rc) — повтор от нового HEAD"
-            rc=0
-            commit_map_once "$@" || rc=$?
-            ;;
-    esac
-    return "$rc"
-}
-
-# Своя правка без чужой: pre-commit вправе отвергнуть чужую правку дерева
-# (переводы в test, оставленные ждать мутаций), и тогда пропуски модели не
-# уехали бы вовсе. Правка модели — разница «снимок до → карта после»; чужая
-# остаётся в дереве. Конфликт слияния — отказ, как без этой попытки.
-commit_own_edit() {
-    commit_map "" dev-map.yaml "$MAP_BEFORE" "$DEVMAP"
-}
-
-# Всё дерево путей коммита: основа — их версия в HEAD сейчас. Пока HEAD на месте,
-# коммит равен дереву; сдвинься он перед повтором — дерево ляжет поверх чужого.
-commit_tree() { # $1 = довод сообщения
-    local path base_file rc=0 args=() bases=()
-    for path in "${COMMIT_PATHS[@]}"; do
-        base_file=$(mktemp); bases+=("$base_file")
-        git -C "$PROJECT_DIR" show "HEAD:$path" > "$base_file" 2>/dev/null || : > "$base_file"
-        args+=("$path" "$base_file" "$PROJECT_DIR/$path")
-    done
-    commit_map "$1" "${args[@]}" || rc=$?
-    rm -f "${bases[@]}"
-    return "$rc"
-}
-
 # Коммит карты — забота демона (Д-6): у агента нет Bash, git ему недоступен.
 # Трейлера Dev-Map здесь НЕТ и быть не должно: это служебный коммит, и правило
-# карты их освобождает (см. SVC_PREFIXES ниже — там же живёт `devmap:`).
+# карты их освобождает (см. SVC_PREFIXES выше — там же живёт `devmap:`).
 # Зашитый `Dev-Map: infra.devmap` стоил сорванной публикации 14.10.2026: замок
 # берёт id задач из трейлеров истории, карточки с таким именем в карте нет, и
 # отправка сборки в общий гит отказала словами «задачи, которых владелец НЕ
 # проверял».
-# Архив карты уходит тем же коммитом: приёмка переносит задачу в архив без
-# коммита, и карта без архива отказывает pre-commit («пропала без архива»).
-COMMIT_PATHS=(dev-map.yaml)
-ARCHIVE=docs/dev-map-archive.yaml
-if [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- "$ARCHIVE")" ]; then
-    COMMIT_PATHS+=("$ARCHIVE")
+if cmp -s "$MAP_BEFORE" "$KOPIYA"; then
+    say "агент карту не менял (пропуски уже были в ней?) — коммитить нечего"
+    advance
+    say "починка завершена"
+    alert_task --resolve devmap-selfheal:agent-failed
+    alive
+    exit 0
 fi
 # Сторож отвергает строку, а не правку: недопустимый статус возвращается к
 # прежнему, пропуски едут в коммит. Отказ целиком из-за одной строки стоил
 # 17.11 и 19.11.2026 всей ночной правки и тревоги «демон мёртв». Целиком —
 # только то, что строкой не вернуть: пропавшая карточка и нечитаемая карта.
-if [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
+CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
+REVERTED=$CHANGED
+if [ -n "$REVERTED" ]; then
+    REJECTED="$LOG_DIR/devmap/rejected-$(date +%Y%m%d-%H%M%S).yaml"
+    cp -p "$KOPIYA" "$REJECTED"
+    revert_statuses "$REVERTED"
     CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
-    REVERTED=$CHANGED
-    if [ -n "$REVERTED" ]; then
-        REJECTED="$LOG_DIR/devmap/rejected-$(date +%Y%m%d-%H%M%S).yaml"
-        cp -p "$DEVMAP" "$REJECTED"
-        revert_statuses "$REVERTED"
-        CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
-    fi
-    if [ -n "$CHANGED" ]; then
-        python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP" < "$MAP_BEFORE"
-        if [ "$CHANGED" = MAP_UNREADABLE ]; then
-            say "карта после модели не читается — возвращена к снимку до модели, отвергнутая лежит в $REJECTED, водораздел на месте"
-        else
-            say "коммита нет: агент сменил статус или удалил существующие карточки: $CHANGED — карта возвращена к снимку до модели, отвергнутая лежит в $REJECTED, водораздел на месте"
-        fi
-        alive
-        exit 1
-    fi
-    [ -z "$REVERTED" ] || say "статус сменила модель — возвращён к прежнему: $REVERTED; правка модели как была лежит в $REJECTED"
 fi
-if [ -n "$STALE_MAP" ]; then
-    # Только правка модели — на HEAD; дерево подтягивается к HEAD.
-    if ! cmp -s "$MAP_BEFORE" "$DEVMAP" && ! commit_own_edit; then
-        say "коммит карты НЕ прошёл — рабочая карта старше HEAD, правка модели в дереве, водораздел на месте"
-        alive
-        exit 1
-    fi
-    git -C "$PROJECT_DIR" show HEAD:dev-map.yaml | python3 "$HARNESS_SCRIPTS/lib/cards.py" --записать-карту "$DEVMAP"
-    say "рабочая карта была старше HEAD — правка модели легла на HEAD, дерево подтянуто к нему"
-elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain -- dev-map.yaml)" ]; then
-    if commit_tree "$FOREIGN_EDIT"; then
-        say "карта закоммичена${FOREIGN_EDIT:+ (вместе с чужой правкой, сказано в сообщении)}"
-    elif [ -n "$FOREIGN_EDIT" ] && commit_own_edit; then
-        say "карта закоммичена без чужой правки: целиком её отверг pre-commit, чужая осталась в дереве"
+if [ -n "$CHANGED" ]; then
+    if [ "$CHANGED" = MAP_UNREADABLE ]; then
+        say "карта после модели не читается — живая не тронута, отвергнутая лежит в $REJECTED, водораздел на месте"
     else
-        say "коммит карты НЕ прошёл — правка в рабочем дереве, водораздел на месте"
-        alive
-        exit 1
+        say "коммита нет: агент сменил статус или удалил существующие карточки: $CHANGED — живая карта не тронута, отвергнутая лежит в $REJECTED, водораздел на месте"
     fi
-else
-    say "агент карту не менял (пропуски уже были в ней?) — коммитить нечего"
+    alive
+    exit 1
 fi
+[ -z "$REVERTED" ] || say "статус сменила модель — возвращён к прежнему: $REVERTED; правка модели как была лежит в $REJECTED"
+
+take_map_lock || exit 1
+rebase_working_map || true      # пока модель думала, HEAD мог уйти вперёд рабочей карты
+if ! SKIPPED=$(transfer_cards "$DEVMAP" "$PROJECT_DIR/scripts/pre-commit-gate.sh" 2>&1); then
+    say "карточки модели не перенесены, живая карта прежняя, водораздел на месте: $(printf '%s' "$SKIPPED" | tail -1)"
+    alive
+    exit 1
+fi
+if ! with_retry commit_own; then
+    say "коммит карты НЕ прошёл — правка в рабочем дереве, водораздел на месте"
+    alive
+    exit 1
+fi
+exec 9>&-       # дальше карту не пишем, а карточку тревоги её писатель снимает под тем же замком
+if [ -n "$SKIPPED" ]; then
+    say "$SKIPPED"
+    say "карточки модели перенесены не все — водораздел на месте"
+    alive
+    exit 1
+fi
+say "карточки модели — в карте и в коммите"
 
 advance
 say "починка завершена"
 alert_task --resolve devmap-selfheal:agent-failed
-touch "$HEARTBEAT_DIR/devmap-selfheal"
+alive

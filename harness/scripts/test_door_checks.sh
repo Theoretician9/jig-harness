@@ -202,6 +202,8 @@ meminfo() {
 # loadavg <нагрузка> <файл>: подставной /proc/loadavg — проба не судит нагрузку живой машины.
 loadavg() { printf '%s %s %s 1/100 1\n' "$1" "$1" "$1" > "$2"; }
 
+# Память зелёных шагов выключена во всех случаях: повтор того же sha в стенде (случаи 10, 18, 31)
+# взял бы шаги из памяти, а проба судит исполнение; память судит test_door_checks_memo.sh.
 new_stand() {  # $1 — имя случая; ставит S, RID и стенд целиком
     S="$T/$1"
     RID="$1"
@@ -227,7 +229,7 @@ CONF
     loadavg 0.10 "$S/loadavg"
     KEYS=()
     MEM_WAIT=600; STAND_WAIT=60; EXEC_WAIT=""; RUN_LIMIT=300
-    ONLY=""; CHECK_UID="$(id -u):$(id -g)"; RUN_AS=""; STAND_PG=""
+    MEMO=0; ONLY=""; CHECK_UID="$(id -u):$(id -g)"; RUN_AS=""; STAND_PG=""
 }
 
 # suite <имя> <install> <timeout_s> <cmd>…: набор файла проверок на базе $BASE.
@@ -278,7 +280,7 @@ run_lib() {
           STACK_CHECK_MIN_FREE_MB=4096 STACK_CHECK_UID="$CHECK_UID" STACK_RUN_AS="$RUN_AS" \
           STACK_STAND_IMAGES="$STAND_IMAGES" STACK_STAND_ENV_PREFIX=INTEGRATION_TEST_ \
           STACK_STAND_PG="$STAND_PG" DOCKER_OK="$S/docker.ok" \
-          DEPLOY_CHECK_RUN_ID="$RID" DEPLOY_CHECK_WORK_ROOT="$S/kopii" DEPLOY_CHECK_LOG_ROOT="$S/logi" \
+          DEPLOY_CHECK_MEMO="$MEMO" DEPLOY_CHECK_RUN_ID="$RID" DEPLOY_CHECK_WORK_ROOT="$S/kopii" DEPLOY_CHECK_LOG_ROOT="$S/logi" \
           DEPLOY_CHECK_MEMINFO="$S/meminfo" DEPLOY_CHECK_MEM_WAIT_SEC="$MEM_WAIT" DEPLOY_CHECK_LOADAVG="$S/loadavg" \
           DEPLOY_CHECK_STAND_WAIT_SEC="$STAND_WAIT" DEPLOY_CHECK_STAND_EXEC_SEC="$EXEC_WAIT" \
           DOCKER_JOURNAL="$S/docker.log" DOCKER_FAIL="$S/docker.fail" DOCKER_HANG="$S/docker.hang" \
@@ -804,7 +806,7 @@ case_check "пределы ключами — код 0, inspect по ключа�
 # контейнер живёт (довод sleep) не меньше STACK_CHECK_WALL_MAX_SEC (A3б), иначе умер бы
 # сам посреди живого журнала. Шаг, молча жгущий процессор 30 с (буферизованный вывод,
 # длинный тест), не тишина (A3в): судят и журнал, и cpu.stat контейнера.
-echo "── 38. STACK_CHECK_STALL_SEC=8: печать раз в 2 с 40 с при timeout_s 20 → passed, контейнер живёт по стене; молча жжёт ЦП 30 с → passed; молчание 30 с → error «тишина»"
+echo "── 38. STACK_CHECK_STALL_SEC=8: печать раз в 2 с 40 с при timeout_s 20 → passed, контейнер живёт по стене; молча жжёт ЦП 30 с → passed; молчание 90 с → error «тишина»"
 grab_cmd() { docker inspect --format '{{json .Config.Cmd}}' "$P$RID-talk" > "$S/cmd.tmp" 2>/dev/null && mv "$S/cmd.tmp" "$S/cmd"; }
 new_stand c38
 branch_with "$(suite talk "$INSTALL_OK" 20 'i=0; while [ $i -lt 20 ]; do echo tik$i; sleep 2; i=$((i+1)); done')"
@@ -827,10 +829,10 @@ KEYS=(STACK_CHECK_STALL_SEC=25)
 run_lib door_checks_run "$SHA" x; show
 RC4=$(kod); RES4=$(note '.data.suites[0].result')
 new_stand c38b
-branch_with "$(suite mute "$INSTALL_OK" 120 'sleep 30')"
+branch_with "$(suite mute "$INSTALL_OK" 120 'sleep 90')"
 KEYS=(STACK_CHECK_STALL_SEC=8)
 run_lib door_checks_run "$SHA" x; show
-case_check "тишина — живой журнал 40 с passed дольше timeout_s, жизнь контейнера ≥ стены; ЦП без журнала passed; пауза короче тишины passed; молчащий error «тишина» (без снятия sleep 30 дал бы passed), контейнеров 0" \
+case_check "тишина — живой журнал 40 с passed дольше timeout_s, жизнь контейнера ≥ стены; ЦП без журнала passed; пауза короче тишины passed; молчащий error «тишина» (без снятия sleep 90 дал бы passed), контейнеров 0" \
     "код 0; набор: passed; дольше 20 с: да; жизнь ≥ 7200: да; ЦП: код 0 passed; пауза: код 0 passed; код ≠0; tests: error; слова: да; контейнеров: 0" \
     "код $RC1; набор: $RES1; дольше 20 с: $(yes_no test "$SECS1" -gt 20); жизнь ≥ 7200: $(yes_no test "$LIFE1" -ge 7200); ЦП: код $RC2 $RES2; пауза: код $RC4 $RES4; код $(kod); tests: $(note .data.tests); слова: $(has "$OUT" 'тишина журнала'); контейнеров: $(leftovers)"
 

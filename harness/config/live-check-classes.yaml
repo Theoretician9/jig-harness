@@ -1043,6 +1043,24 @@
     класс: D
   "scripts/test_door_checks_parallel.sh":
     класс: D
+  "scripts/lib/door_checks_retry.py":
+    класс: C2
+  "scripts/test_door_checks_concurrent.sh":
+    класс: D
+  "scripts/test_door_checks_inputs.sh":
+    класс: D
+  "scripts/test_door_checks_isolation.sh":
+    класс: D
+  "scripts/test_door_checks_memo.sh":
+    класс: D
+  "scripts/test_door_checks_parts.sh":
+    класс: D
+  "scripts/test_door_checks_remote_api.sh":
+    класс: D
+  "scripts/test_door_checks_retry.sh":
+    класс: D
+  "scripts/test_door_checks_stall.sh":
+    класс: D
   "scripts/test_consent_push.py":
     класс: D
   "scripts/test_consent_doors.py":

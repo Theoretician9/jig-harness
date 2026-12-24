@@ -469,6 +469,14 @@
   - "publish-typical-run-"   # scripts/publish.sh:290
   - "harness-commit-err."    # scripts/git-commit-locked.sh:200
   - "door-checks-parallel."  # scripts/test_door_checks_parallel.sh:35
+  - "door-conc-proba."  # scripts/test_door_checks_concurrent.sh:36
+  - "door-inputs-proba."  # scripts/test_door_checks_inputs.sh:33
+  - "door-isolation-proba."  # scripts/test_door_checks_isolation.sh:43
+  - "door-memo-proba."  #scripts/test_door_checks_memo.sh:35
+  - "door-parts-proba."  # scripts/test_door_checks_parts.sh:99
+  - "door-api-proba."  # scripts/test_door_checks_remote_api.sh:76
+  - "door-retry-proba."  # scripts/test_door_checks_retry.sh:23
+  - "door-stall-proba."  # scripts/test_door_checks_stall.sh:37
   - "qt-"                    # scripts/test_queue_throughput.py:147
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
 "похоже_на_данные":
