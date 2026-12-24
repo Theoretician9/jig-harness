@@ -790,13 +790,13 @@ print("── ответы git — между сборками ──")
 
 
 def heavy_calls() -> list:
-    """Живые blame, `log -p … -- F` и `diff SHA^ -- F` последней сборки."""
+    """Живые blame, `show -U0 … -- F` и `diff SHA^ -- F` последней сборки."""
     found = []
     for args in launches:
         if args[:1] != ["git"] or "--" not in args:
             continue
         head = args[:args.index("--")]
-        if ("blame" in head or "log" in head and "-p" in head
+        if ("blame" in head or "show" in head and "-U0" in head
                 or "diff" in head and any(a.endswith("^") for a in head)):
             found.append(" ".join(a for a in args if not a.startswith("/")))
     return found
@@ -810,8 +810,8 @@ STORE = TMP / "git-store"
 plain = counted_build()
 plain_heavy = heavy_calls()
 check(any(MECHANISM in c for c in plain_heavy),
-      f"посылка: сборка без хранилища зовёт blame/`log -p`/`diff SHA^` по механизму ({len(plain_heavy)})",
-      f"посылка: стенд не зовёт blame/`log -p`/`diff SHA^` по механизму — хранилищу нечего отдавать: {plain_heavy[:3]}")
+      f"посылка: сборка без хранилища зовёт blame/`show -U0`/`diff SHA^` по механизму ({len(plain_heavy)})",
+      f"посылка: стенд не зовёт blame/`show -U0`/`diff SHA^` по механизму — хранилищу нечего отдавать: {plain_heavy[:3]}")
 cold = counted_build(store=STORE)
 cold_heavy = heavy_calls()
 warm = counted_build(store=STORE)
@@ -819,10 +819,10 @@ warm_heavy = heavy_calls()
 if plain is None or cold is None or warm is None:
     path_bad("посылка: сборка с хранилищем не состоялась — build() не принимает store (см. выше)")
 elif not cold_heavy:
-    path_bad("посылка: первая сборка не позвала ни blame, ни `log -p`, ни `diff SHA^` — судить нечего")
+    path_bad("посылка: первая сборка не позвала ни blame, ни `show -U0`, ни `diff SHA^` — судить нечего")
 else:
     check(not warm_heavy,
-          f"вторая сборка: живых blame/`log -p`/`diff SHA^` 0 (в первой {len(cold_heavy)}) — ответы из хранилища",
+          f"вторая сборка: живых blame/`show -U0`/`diff SHA^` 0 (в первой {len(cold_heavy)}) — ответы из хранилища",
           f"вторая сборка снова зовёт git вживую: {len(warm_heavy)} из {len(cold_heavy)}, первый: {warm_heavy[:1]}")
     check(comparable(cold) == comparable(plain) and comparable(warm) == comparable(plain),
           "доска с хранилищем (холодным и тёплым) совпадает с доской без него",
@@ -846,6 +846,59 @@ if plain is not None and cold is not None:
               f"{what}: живых вызовов по механизму {len(fresh_heavy)}, доска "
               f"{'совпала' if fresh is not None and comparable(fresh) == comparable(truth) else 'разошлась'}"
               f" с доской без хранилища — старый ответ пережил смену файла")
+
+# ── тяжёлое не растёт с числом карточек ──────────────────────────────────
+# Тревога 24.12: 1330 карточек собирались ~21 мин. На каждую заново разбирались
+# счёт строк всей истории (2,8 МБ) и журнал скилов, а история файла читалась
+# своим `git log -p` на каждую задачу, его правившую (у каждой — своя база).
+print("── тяжёлое не растёт с числом карточек ──")
+(ROOT / MECHANISM).write_text((ROOT / MECHANISM).read_text(encoding="utf-8") + "строка t.queued\n", encoding="utf-8")
+git_root("add", MECHANISM)
+git_root("commit", "-qm", "механизм другой задачей\n\nDev-Map: t.queued")
+journal_reads = []
+
+
+def counting_journal(self, *args, **kwargs):
+    if self.name == "skills.jsonl":
+        journal_reads.append(str(self))
+    return counting_read_text(self, *args, **kwargs)
+
+
+# Одинаковый запуск git гасит кэш сборки, а разбор его ответа — нет: он считается сам.
+blame_parses, judge_acceptance = [], getattr(judge, "_sibling")("acceptance", "acceptance.py")
+real_read_blame = getattr(judge_acceptance, "_read_blame")
+setattr(judge_acceptance, "_read_blame", lambda root, name: blame_parses.append(name) or real_read_blame(root, name))
+launches.clear()
+pathlib.Path.read_text, subprocess.run = counting_journal, counting_run
+try:
+    getattr(board_module, "build")(MAP_PATH, judge, NOW)
+finally:
+    setattr(judge_acceptance, "_read_blame", real_read_blame)
+    pathlib.Path.read_text, subprocess.run = real_read_text, real_subprocess_run
+walks = [a for a in launches if a[:1] == ["git"] and a[-1:] == [MECHANISM] and "-U0" in a and "diff" not in a]
+check(len(walks) == 1, "правки файла прочитаны 1 раз на все его задачи",
+      f"правки {MECHANISM} прочитаны {len(walks)} раз — по разу на базу каждой задачи")
+check(blame_parses == [MECHANISM], "blame файла разобран 1 раз на все его задачи",
+      f"blame разобран {len(blame_parses)} раз на задачи одного файла")
+check(len(journal_reads) == 1, "журнал скилов прочитан 1 раз на сборку",
+      f"журнал скилов прочитан {len(journal_reads)} раз на {len(ALL_IDS)} карточек")
+
+real_price = getattr(judge, "_ЦЕНА")
+real_state, counts_read = getattr(real_price, "состояние"), []
+setattr(real_price, "состояние", lambda *a: counts_read.append(a) or real_state(*a))
+ask_features = getattr(real_price, "признаки_задачи")
+COMMITTED = [*GREEN_PAPER_TASKS, "t.done", "t.queued"]
+try:
+    alone = {i: ask_features(i, ROOT) for i in COMMITTED}
+    counts_read.clear()
+    with getattr(board_module, "run_caches")(judge):
+        together = {i: ask_features(i, ROOT) for i in COMMITTED}
+    check(len(counts_read) == 1, f"счёт строк истории разобран 1 раз на {len(COMMITTED)} задач",
+          f"счёт строк истории разобран {len(counts_read)} раз на {len(COMMITTED)} задач")
+    check(together == alone and all(f.get("коммитов") for f in alone.values()),
+          "признаки задач в сборке те же, что у задачи поодиночке", f"в сборке {together}, поодиночке {alone}")
+finally:
+    setattr(real_price, "состояние", real_state)
 
 # Битая карта — беда словами, а не пустая доска: пустая доска читается как
 # «задач нет», и владелец не узнает, что снимок не прочитал карту.

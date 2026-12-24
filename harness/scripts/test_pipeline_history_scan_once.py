@@ -11,7 +11,9 @@
   * другой корень — другой вход: сканируется сам; вне области прогона память не живёт;
   * правки задачи читает один `git show` на все её коммиты (23.12.2026: 672 вызова, 148 с):
     строки обоих коммитов на месте, а у задачи без коммитов правок нет;
-  * коммиты задачи из одного прохода истории — те же, что у `git log --grep`.
+  * коммиты задачи из одного прохода истории — те же, что у `git log --grep`;
+  * коммит или правка отслеживаемого файла посреди прогона — красное «дерево сменилось»,
+    а не вердикт по смеси старого и нового (24.12.2026).
 
 Двери мутаций — у соседней пробы: PIPELINE_GATE_UNDER_TEST, SECURITY_UNDER_TEST.
 
@@ -32,6 +34,7 @@ MORE_TASKS = [f"hr.more-{n}" for n in range(4)]
 LEAKY = "hr.more-2"
 LEAKY_FILE = f"app/{LEAKY}.py"
 TWICE = "hr.twice"
+MOVED = "дерево сменилось посреди прогона"
 
 cases = stand.cases
 
@@ -39,19 +42,20 @@ cases = stand.cases
 def counting_bash():
     BIN.mkdir()
     wrapper = BIN / "bash"
-    wrapper.write_text(f'#!{REAL_BASH}\nprintf "%s\\n" "$*" >> "{CALLS}"\nexec "{REAL_BASH}" "$@"\n',
+    wrapper.write_text(f'#!{REAL_BASH}\nprintf "%s\\n" "$*" >> "{CALLS}"\n'
+                       f'[ -z "$MID_RUN" ] || eval "$MID_RUN"\nexec "{REAL_BASH}" "$@"\n',
                        encoding="utf-8")
     wrapper.chmod(0o755)
 
 
 def judge(env):
-    """(вывод суда истории, число запусков скана секретов)."""
+    """(вывод суда истории, число запусков скана секретов, код)."""
     CALLS.write_text("", encoding="utf-8")
     done = subprocess.run([sys.executable, str(stand.REPO / "scripts" / "check-pipeline.py"),
                            "--по-истории"], cwd=stand.REPO, capture_output=True, text=True,
                           env={**env, "PATH": f"{BIN}:{env['PATH']}"}, timeout=600)
     calls = CALLS.read_text(encoding="utf-8").splitlines()
-    return done.stdout + done.stderr, sum("check-secrets.sh" in call for call in calls)
+    return done.stdout + done.stderr, sum("check-secrets.sh" in call for call in calls), done.returncode
 
 
 def add_tasks():
@@ -132,16 +136,34 @@ def judge_added_lines(security):
         security.git = real_git
 
 
+def judge_moved_tree(env):
+    """Бумаги закрыты дверью карточек — спокойный прогон зелёный; правит дерево обёртка bash,
+    когда суд зовёт скан секретов."""
+    card_map = stand.REPO / "dev-map.yaml"
+    door = "        обход_пайплайна: стенд судит смену дерева, а не бумаги задач\n        spec: "
+    stand.commit({"dev-map.yaml": card_map.read_text(encoding="utf-8").replace("        spec: ", door)}, "дверь")
+    stand.write({"app/twice.py": "a = 3\n"})  # правлен до прогона: `git status` новой правки не покажет
+
+    def run(change=""):
+        out, _, code = judge({**env, "MID_RUN": f"cd '{stand.REPO}' && {change}" if change else ""})
+        return "[пайплайн-история] чисто" in out, MOVED in out.splitlines()[-1], code
+
+    cases.check("спокойное дерево — зелёное", (True, False, 0), run())
+    cases.check("правка файла посреди прогона — красное", (True, True, 1), run("echo 'a = 4' >> app/twice.py"))
+    cases.check("коммит посреди прогона — красное", (True, True, 1),
+                run("git -c user.name=p -c user.email=p@p commit -q --no-verify --allow-empty -m чужой"))
+
+
 def main():
     try:
         env = stand.environment()
         stand.build_repo()
         counting_bash()
-        out, scans = judge(env)
+        out, scans, _ = judge(env)
         cases.check("стенд: судимы две задачи", True, "из 2 судимых" in out)
         cases.check("две задачи — один скан дерева", 1, scans)
         add_tasks()
-        out, scans = judge(env)
+        out, scans, _ = judge(env)
         cases.check("стенд: судимы шесть задач", True, "из 6 судимых" in out)
         cases.check("шесть задач — тот же один скан", 1, scans)
         cases.check("долг «безопасность» — у задачи с секретом", True,
@@ -151,6 +173,7 @@ def main():
         if not cases.ok:
             print(out)
         judge_in_process()
+        judge_moved_tree(env)
     finally:
         shutil.rmtree(stand.WORK, ignore_errors=True)
     print(f"{'ЗЕЛЁНЫЙ' if cases.ok else 'КРАСНЫЙ'}: путей {cases.paths}, провалов {cases.failures}")

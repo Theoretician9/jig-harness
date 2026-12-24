@@ -471,6 +471,47 @@ def probe_own_deletion_shifted(acc, stand: Stand) -> None:
           acc.task_changed_lines("hr.own", stand.root, MECHANISM))
 
 
+def probe_silent_git(acc, stand: Stand) -> None:
+    """Git один раз смолчал: задача не проверена, а не чиста, и молчание не достаётся
+    следующим задачам файла (24.12: ответ с молчавшим git запоминался на весь прогон)."""
+    lines = [f"a{n} = 1" for n in range(9)]
+    set_lines(stand, "hr.base", *lines)
+    set_lines(stand, "hr.one", *lines[1:])
+    set_lines(stand, "hr.two", *lines[1:-1])
+    real_run = subprocess.run
+    reads = {"коммиты задачи": lambda a: "--reverse" in a and any(x.startswith("--grep=") for x in a),
+             "разница от базы": lambda a: "diff" in a and any(x.endswith("^") for x in a),
+             "коммиты файла": lambda a: "--reverse" in a and not any(x.startswith("--grep=") for x in a),
+             "правки файла": lambda a: "show" in a,
+             "правка в работе": lambda a: "diff" in a and "HEAD" in a}
+
+    def judge(silent) -> list:
+        """Долг hr.one, hr.two, hr.two; первое чтение вида silent убито сигналом."""
+        killed = []
+
+        def run(args, *rest, **kwargs):
+            if silent and not killed and MECHANISM in args and silent(args):
+                killed.append(args)
+                return subprocess.CompletedProcess(args, -9, "", "")
+            return real_run(args, *rest, **kwargs)
+
+        subprocess.run = run
+        try:
+            with acc.table_cache_scope():
+                return [acc.mutation_paper_debts(task, stand.root) for task in ("hr.one", "hr.two", "hr.two")]
+        finally:
+            subprocess.run = real_run
+
+    healthy = judge(None)
+    check("60 посылка: у обеих задач, только удалявших строки, долг есть", True, all(healthy))
+    check("61 БОЛЬНОЙ: git смолчал раз — «не прочитана» у спрошенной, у следующих долг на месте",
+          {name: [None, *healthy[1:]] for name in reads}, {name: judge(silent) for name, silent in reads.items()})
+    stand.git("checkout", "-q", "--orphan", "root")
+    stand.git("commit", "-q", "-m", "корень\n\nDev-Map: hr.root")
+    check("62 первый коммит задачи — корень истории: базы нет, и это ответ, а не молчание", [],
+          acc.mutation_paper_debts("hr.root", stand.root))
+
+
 def probe_comment_lines(acc, stand: Stand) -> None:
     """Комментарий и пустая строка поведения не несут — мутировать нечего
     (16.11: pre-commit-gate.sh 748 — комментарий, 753 — пустая)."""
@@ -769,6 +810,7 @@ def main() -> int:
                 ("удаление", lambda: probe_deleted_lines(acc, Stand(tmp / "deleted"))),
                 ("чужое удаление", lambda: probe_foreign_deletion(acc, Stand(tmp / "fdel"))),
                 ("своё удаление", lambda: probe_own_deletion_shifted(acc, Stand(tmp / "odel"))),
+                ("git смолчал", lambda: probe_silent_git(acc, Stand(tmp / "silent"))),
                 ("комментарии", lambda: probe_comment_lines(acc, Stand(tmp / "comments"))),
                 ("механизм списком", lambda: probe_mechanism_list(acc, Stand(tmp / "pair"))),
                 ("переписано другой", lambda: probe_rewritten_by_other(acc, Stand(tmp / "rewritten"))),

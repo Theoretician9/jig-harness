@@ -8,7 +8,8 @@
 
 Контракт, который судится (настоящий `--по-истории` на стенде):
   * вызовов git за прогон — не больше трёх (`rev-parse --git-dir`, `log` тел и `log` счёта
-    строк), сколько бы задач и коммитов ни было;
+    строк) и четыре на сверку дерева до и после суда (HEAD и правки), сколько бы задач и
+    коммитов ни было;
   * счёт строк коммита (23.12.2026: 233 из 590 с) помнится между прогонами в LOG_DIR: второй
     прогон считает только новые коммиты, вердикт тот же; битая память — счёт заново;
   * вердикт прежний: крупная задача без спеки названа с ценой 6; три карточки
@@ -138,9 +139,11 @@ def main():
     try:
         env = build_repo(environment())
         code, out, calls = run(env)
-        cases.check(f"вызовов git за прогон не больше трёх (было {len(calls)})", True,
-                    len(calls) <= 3)
-        if len(calls) > 3:
+        tree_checks = [c for c in calls if c.endswith((" rev-parse HEAD", " diff --binary HEAD"))]
+        cases.check("дерево сверено до и после суда: четыре вызова git", 4, len(tree_checks))
+        reads = len(calls) - len(tree_checks)
+        cases.check(f"вызовов git на суд не больше трёх (было {reads})", True, reads <= 3)
+        if reads > 3:
             print("\n".join(calls[:8]))
         cases.check("вердикт: код 1 — долг крупной задачи", 1, code)
         cases.check("крупная без спеки названа с ценой 6", True,

@@ -1572,10 +1572,11 @@ def самотест():
     история_путей = 0
     _свои = {и: globals()[и] for и in
              ("_все_карточки", "долг_задачи", "_git_жив", "_модуль_цены",
-              "читать_обходы", "наметить")}
+              "читать_обходы", "наметить", "_tree_state")}
 
     class _Цена:
         веса = {}
+        run_cache_scope = staticmethod(_ctx.nullcontext)
 
         @staticmethod
         def конфиг():
@@ -1596,6 +1597,7 @@ def самотест():
         globals()["_модуль_цены"] = lambda: _Цена
         globals()["читать_обходы"] = lambda: list(обходы)
         globals()["наметить"] = lambda *_: None
+        globals()["_tree_state"] = lambda: ("HEAD", "")
         globals()["долг_задачи"] = lambda к, ц, н, *_: (
             6, list(долги_по_id.get(к.get("id"), [])))
         буфер = _io.StringIO()
@@ -2163,15 +2165,36 @@ def долг_задачи(карточка, цена, настройки, ком
 
 @contextlib.contextmanager
 def память_прогона():
-    """Дерево и история за суд истории не меняются: скан секретов, коммиты задач и
-    таблица мутаций от задачи не зависят и считаются один раз на прогон."""
+    """Дерево и история за прогон (суд истории, сборка доски) не меняются: скан секретов,
+    коммиты задач, счёт строк и таблица мутаций от задачи не зависят — один раз на прогон."""
     with (_sibling("check_security", "check-security.py").run_cache_scope(),
-          _sibling("acceptance", "acceptance.py").table_cache_scope()):
+          _sibling("acceptance", "acceptance.py").table_cache_scope(),
+          _модуль_цены().run_cache_scope()):
         yield
 
 
-@память_прогона()
+def _tree_state() -> tuple:
+    """HEAD и правки отслеживаемых файлов с содержимым: у уже правленного файла строка
+    `git status` от новой правки не меняется."""
+    # Байтами: в разнице бывает не UTF-8.
+    answers = [subprocess.run(["git", "-C", str(БУМАГИ), *args], capture_output=True)
+               for args in (("rev-parse", "HEAD"), ("diff", "--binary", "HEAD"))]
+    return tuple(done.stdout if done.returncode == 0 else None for done in answers)
+
+
 def по_истории() -> int:
+    """Суд истории по неподвижному дереву: память прогона сверяла бы новое дерево со старым blame."""
+    before = _tree_state()
+    code = _judge_history()
+    if None in before or _tree_state() != before:
+        print("[пайплайн-история] дерево сменилось посреди прогона (или git смолчал) — "
+              "вердикту верить нельзя, перегнать")
+        return 1
+    return code
+
+
+@память_прогона()
+def _judge_history() -> int:
     """Судит по всей истории КАЖДУЮ незакрытую задачу, а не одну.
 
     Зачем отдельный режим. Гейт стоит в pre-commit, а `git commit --no-verify`

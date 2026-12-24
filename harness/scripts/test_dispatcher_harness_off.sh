@@ -323,5 +323,46 @@ case_check "к) код 5 — смене пинка нет" 0 "$(count '^send-key
 [ "$CASES_FAILED" != "$F0" ] && show_stand refuse
 stop_stand "$LAST_PID"
 
+# ═══ 8. «модель <имя>»: владельцу — исход, а не обещание ════════════════════
+# Диспетчер — из копии дерева с подставным model.sh: код каждого вызова берётся из model-codes
+# (последний повторяется), сам вызов пишется в model-switch-calls.
+echo "— владелец пишет «модель …»: сменилась, отказ и повтор, отказ до конца"
+F0=$CASES_FAILED
+mkdir -p "$T/tree/harness"; cp -r "$ROOT/scripts" "$T/tree/scripts"; ln -s "$ROOT/harness/config" "$T/tree/harness/config"
+cat > "$T/tree/scripts/model.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "$1" >> "$PROBA_DIR/model-switch-calls"
+n=$(grep -c . "$PROBA_DIR/model-switch-calls"); code=$(sed -n "${n}p" "$PROBA_DIR/model-codes")
+exit "${code:-$(tail -1 "$PROBA_DIR/model-codes")}"
+EOF
+chmod +x "$T/tree/scripts/model.sh"
+export MODEL_RETRY_PAUSE_SEC=1
+DISPATCHER="$T/tree/scripts/tg-dispatcher.sh" start_stand model; S="$T/model"
+wait_for 120 polled "$S" >/dev/null
+unset MODEL_RETRY_PAUSE_SEC
+about_model() { grep -i 'модель' "$S/acks" 2>/dev/null | grep -v '^принял:'; }
+answered() { [ -n "$(about_model)" ]; }
+ask_model() {  # update_id, имя модели, коды вызовов подряд
+    : > "$S/acks"; : > "$S/model-switch-calls"; printf '%s\n' "${@:3}" > "$S/model-codes"
+    say_owner "$S" "$1" "модель $2"
+    wait_for 120 answered >/dev/null   # под нагрузкой круг диспетчера идёт десятки секунд
+    sleep 2   # второе сообщение или лишний повтор успели бы прийти
+}
+ask_model 301 opus 0
+case_check "л) сменилась — одно сообщение, об исходе" "Модель сменена на «opus». Ответит она уже со следующего хода." "$(about_model)"
+ask_model 302 opus 3 0
+case_check "л) отказ, повтор удался — одно сообщение об успехе" "2 Модель сменена на «opus». Ответит она уже со следующего хода." \
+    "$(count . "$S/model-switch-calls") $(about_model)"
+ask_model 303 claude-haiku-4-5-20251001 3
+case_check "л) отказ до конца — вызов и три повтора" 4 "$(count . "$S/model-switch-calls")"
+case_check "л) отказ до конца — одно сообщение: не переключил, почему, что дальше" 1 \
+    "$(about_model | grep -c '^Модель не переключил.*открыт вопрос.*Повтори')"
+case_check "л) отказ до конца — не длиннее 200 знаков" да "$(line=$(about_model); [ "${#line}" -le 200 ] && echo да || echo нет)"
+ask_model 304 opus 1
+case_check "л) иной сбой — без повторов и без слов об успехе" "1 0" \
+    "$(count . "$S/model-switch-calls") $(about_model | grep -c 'сменена')"
+[ "$CASES_FAILED" != "$F0" ] && show_stand model
+stop_stand "$LAST_PID"
+
 [ "$CASES_FAILED" = 0 ] && { echo "ПРОБА ЗЕЛЁНАЯ: $CASES_PATHS путей, первым — «выключи харнес» владельцем"; exit 0; }
 echo "ПРОБА КРАСНАЯ: $CASES_FAILED из $CASES_PATHS"; exit 1

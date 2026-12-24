@@ -45,17 +45,22 @@ class AnswerStore:
         self.real_run = real_run
         self.used: set[str] = set()
         self.roots: dict[str, dict | None] = {}
+        self.files: dict[tuple[str, str], list | None] = {}
         self.version = real_run(["git", "--version"], capture_output=True, text=True).stdout.strip()
 
-    def key(self, args, kwargs) -> str | None:
-        """Ключ ответа или None — ответ не определён тем, что ключ видит."""
-        if not (kwargs.get("text") or kwargs.get("encoding")) or "input" in kwargs:
+    def key(self, args, kwargs, fresh: bool = False) -> str | None:
+        """Ключ ответа или None — ответ не определён тем, что ключ видит. fresh — файл перечитать."""
+        if not (kwargs.get("text") or kwargs.get("encoding")):
             return None
         call = parse(args, kwargs)
         if call is None:
             return None
         root, command, tokens = call
         if command not in SUBCOMMANDS or any(UNSTABLE.search(t) for t in tokens):
+            return None
+        # Ввод входит в ключ со всеми доводами запуска; ждём его только у
+        # `blame --contents -`: он и есть судимое содержимое файла.
+        if "input" in kwargs and (command != "blame" or "--contents" not in tokens):
             return None
         before, paths = split_paths(tokens)
         revs = [t for t in before if not t.startswith("-")]
@@ -65,7 +70,7 @@ class AnswerStore:
             if command != "show" or not revs or not all(SHOW_REV.fullmatch(r) for r in revs):
                 return None
         elif len(paths) == 1 and all(FILE_REV.fullmatch(r) for r in revs):
-            file_part = self.file_facts(root, paths[0])
+            file_part = self.file_facts(root, paths[0], fresh)
             if file_part is None:
                 return None
             parts.append(file_part)
@@ -73,7 +78,13 @@ class AnswerStore:
             return None
         return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8", "surrogateescape")).hexdigest()
 
-    def file_facts(self, root: str, name: str) -> list | None:
+    def file_facts(self, root: str, name: str, fresh: bool = False) -> list | None:
+        # Файл читается и хешируется раз на сборку, а не на каждый вызов; смену посреди неё ловит `put`.
+        if fresh or (root, name) not in self.files:
+            self.files[root, name] = self.read_file_facts(root, name)
+        return self.files[root, name]
+
+    def read_file_facts(self, root: str, name: str) -> list | None:
         facts = self.root_facts(root)
         if facts is None or not name or name.startswith(":") or any(c in name for c in "*?[\\") \
                 or name in facts["dirs"] or name != os.path.normpath(name):
@@ -88,6 +99,14 @@ class AnswerStore:
         else:
             content = "нет"
         return [facts["by_name"].get(name, []), facts["merges"], facts["index"].get(name), content]
+
+    def file_commits(self, args, kwargs) -> str | None:
+        """Ответ `log --reverse --format=%H -- <файл>` из общего прохода истории; None — не наш запрос."""
+        root, command, tokens = parse(args, kwargs) or ("", "", [])
+        if command != "log" or tokens[:-1] != ["--reverse", "--format=%H", "--"] or not kwargs.get("text"):
+            return None
+        facts = self.file_facts(root, tokens[-1])
+        return None if facts is None else "".join(sha + "\n" for sha in reversed(facts[0]))
 
     def root_facts(self, root: str) -> dict | None:
         """Один проход истории и индекса на корень: кто менял каждый файл."""
@@ -138,12 +157,16 @@ class AnswerStore:
         self.used.add(key)
         return subprocess.CompletedProcess(args, code, out, err)
 
-    def put(self, key: str, done: subprocess.CompletedProcess) -> None:
+    def put(self, key: str, done: subprocess.CompletedProcess, args, kwargs) -> None:
         # Отказ git (код не 0) не храним: он бывает и от нагрузки, а не от ключа.
         if done.returncode != 0 or not isinstance(done.stdout, str):
             return
         # Строки blame вне коммита несут текущее время git: ответ зависит от часов.
-        if "Not Committed Yet" in done.stdout:
+        if "Not Committed Yet" in done.stdout or "External file (--contents)" in done.stdout:
+            return
+        # Git ответил по живому файлу, а ключ взят из памяти сборки: файл с тех пор сменился —
+        # ответ лёг бы под чужой ключ и пережил сборку.
+        if self.key(args, kwargs, fresh=True) != key:
             return
         target = self.path(key)
         target.parent.mkdir(exist_ok=True)

@@ -28,6 +28,7 @@
     python3 scripts/pipeline.py --пересчитать-пороги
     python3 scripts/pipeline.py --selftest
 """
+import contextlib
 import fnmatch
 import json
 import os
@@ -339,6 +340,33 @@ def коммиты_по_задачам(история):
     return коммиты
 
 
+# Память одного прогона (run_cache_scope): корень → отбор коммитов. None — области нет.
+_run_history: dict | None = None
+
+
+@contextlib.contextmanager
+def run_cache_scope():
+    """За прогон история не меняется: читается и разбирается один раз на корень, а не
+    на задачу. 24.12.2026 доска 1330 карточек разбирала счёт строк (2,8 МБ) тысячи раз."""
+    global _run_history
+    before, _run_history = _run_history, {}
+    try:
+        yield
+    finally:
+        _run_history = before
+
+
+def _run_commits(корень):
+    """Отбор коммитов из истории прогона; None — git молчит (не запоминается)."""
+    key = str(корень or КОРЕНЬ)
+    if key not in _run_history:
+        история = история_задач(корень)
+        if история is None:
+            return None
+        _run_history[key] = коммиты_по_задачам(история)
+    return _run_history[key]
+
+
 def признаки_задачи(id_задачи, корень=None, коммиты_задачи=None):
     """Признаки ВСЕХ коммитов задачи — по трейлеру «Dev-Map: <id>».
 
@@ -347,6 +375,10 @@ def признаки_задачи(id_задачи, корень=None, комми
     задача сделала на самом деле. `коммиты_задачи` — отбор из уже прочитанной
     истории (`коммиты_по_задачам`); нет его — история задачи читается сама.
     """
+    if коммиты_задачи is None and _run_history is not None:
+        коммиты_задачи = _run_commits(корень)
+        if коммиты_задачи is None:
+            return None
     if коммиты_задачи is None:
         история = история_задач(корень, f"--grep=^Dev-Map: {id_задачи}$", "--extended-regexp")
         if история is None:

@@ -82,7 +82,7 @@ def ask(where, args: list) -> str | None:
     got = where.get(key, args)
     if got is None:
         got = subprocess.run(args, **KW)
-        where.put(key, got)
+        where.put(key, got, args, KW)
     return got.stdout
 
 
@@ -171,12 +171,38 @@ check(store().key(root + ["show", "--format=%B", head], KW) is not None,
 check(store().key(root + ["show", "HEAD"], KW) is None,
       "`show HEAD` без пути мимо хранилища: HEAD движется", "`show HEAD` получил ключ")
 
+print("── blame по поданному содержимому ──")
+STDIN_BLAME = root + ["blame", "--line-porcelain", "--contents", "-", "--", "a.txt"]
+committed, edited = ({**KW, "input": (REPO / "a.txt").read_text(encoding="utf-8") + tail} for tail in ("", "чужая\n"))
+keys = [store().key(STDIN_BLAME, kw) for kw in (committed, edited)]
+check(all(keys) and keys[0] != keys[1], "ключ есть и несёт ввод", f"ключи двух разных вводов: {keys}")
+where = store()
+if all(keys):
+    for key, kw in zip(keys, (committed, edited)):
+        where.put(key, subprocess.run(STDIN_BLAME, **kw), STDIN_BLAME, kw)
+    check(where.get(keys[0], STDIN_BLAME) is not None and where.get(keys[1], STDIN_BLAME) is None,
+          "закоммиченное сохранено, строки вне коммита (время — текущее) нет", "сохранено не то")
+check(store().key(root + ["log", "--format=%H", "--", "a.txt"], committed) is None,
+      "ввод у другой подкоманды — мимо хранилища", "log с вводом получил ключ")
+
+print("── файл сменился посреди сборки ──")
+kept = (REPO / "a.txt").read_text(encoding="utf-8")
+where = store()
+where.key(DIFF_WORK[:4] + ["--numstat"] + DIFF_WORK[4:], KW)  # сборка уже запомнила содержимое файла
+write("a.txt", kept + "мимолётная\n")
+moved = ask(where, DIFF_WORK)
+write("a.txt", kept)
+clean = subprocess.run(DIFF_WORK, **KW).stdout
+check(moved != clean and ask(store(), DIFF_WORK) == clean,
+      "правка посреди сборки и её откат: следующая сборка отдаёт ответ чистого дерева",
+      "ответ о правке посреди сборки лёг под ключ чистого файла")
+
 print("── отказ git не хранится, лишнее убирается ──")
 where = store()
 missing = root + ["blame", "--line-porcelain", "--", "нет.txt"]
 key = where.key(missing, KW)
 if key is not None:
-    where.put(key, subprocess.run(missing, **KW))
+    where.put(key, subprocess.run(missing, **KW), missing, KW)
     check(where.get(key, missing) is None, "отказ git (код не 0) не сохранён",
           "отказ git сохранён — временная беда станет вечной")
 fresh = store()

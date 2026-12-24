@@ -103,10 +103,14 @@
     - 's@facts\["index"\].get(name), content\]@facts["index"].get(name), "нет"]@'
     - 's@r"--staged|--follow")@r"--staged")@'
     - 's@if done.returncode != 0 or not isinstance(done.stdout, str):@if not isinstance(done.stdout, str):@'
+    - 's@ or "External file (--contents)" in done.stdout:@:@'
+    - 's@^        if self.key(args, kwargs, fresh=True) != key:$@        if False:@'
     мутация_случай:
     - 'правка файла в рабочем дереве — ключ новый (содержимое файла вне ключа)'
     - '--follow получил ключ: ответы, не определённые ключом, мимо хранилища'
     - 'отказ git (код не 0) не сохранён — временная беда стала бы вечной'
+    - 'blame поданного содержимого со строками вне коммита сохранён — время в нём текущее'
+    - 'файл правлен посреди сборки: ответ о правке лёг под ключ чистого файла'
   # install-probe.sh ставит из публичной сборки (hr.install-probe-no-manifest).
   scripts/test_install_probe_built_tree.py:
     механизм: scripts/install-probe.sh
@@ -699,6 +703,16 @@
     - 's@^\@память_прогона()$@@'
     мутация_случай:
     - 'суд истории идёт без области прогона: скан на каждую задачу'
+  scripts/test_pipeline_history_scan_once.py#смена-дерева:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/test_pipeline_history_scan_once.py
+    подмена: PIPELINE_GATE_UNDER_TEST
+    мутация:
+    - 's@^    if None in before or _tree_state() != before:$@    if False:@'
+    - 's@("diff", "--binary", "HEAD"))\]$@("status", "--porcelain"))]@'
+    мутация_случай:
+    - 'коммит посреди прогона: вердикт по смеси старого и нового дерева — зелёный'
+    - 'правка уже правленного файла посреди прогона не видна строкой статуса'
   scripts/test_depth_automatic.py:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/test_depth_automatic.py
@@ -1824,11 +1838,12 @@
     - 's/+ now.strftime("%Y-%m-%d %H").encode()/+ b""/'
     - 's/    for path in dirty + outside:/    for path in outside:/'
     - 's/write_atomic(target, dict(previous, снято=now.isoformat(timespec="seconds")))/write_atomic(target, previous)/'
-    - 's@if judge is not None else contextlib.nullcontext())@if False else contextlib.nullcontext())@'
+    - 's@if judge is not None else contextlib.nullcontext()$@if False else contextlib.nullcontext()@'
     - 's@^    parsed = git_options(list(args\[1:\]))$@    parsed = None@'
     - 's@elif option == "--name-only":@elif option == "--name-only-x":@'
     - 's@if _MUTATION_TABLES is not None and ключ in _MUTATION_TABLES:@if False:@'
     - 's@before, _MUTATION_TABLES = _MUTATION_TABLES, {}@before = _MUTATION_TABLES = _MUTATION_TABLES or {}@'
+    - 's@    if _MUTATION_TABLES is None or not _MUTATION_TABLES.get(key):@    if True:@'
     мутация_случай:
     - права board.json шире 0640 — снимок доски читает кто угодно
     - ключ из сообщения владельца не вырезан и лёг в снимок доски веб-панели
@@ -1841,6 +1856,15 @@
     - answer_grep не знает --name-only — файлы задачи читаются живым git на каждую карточку
     - кэш таблицы мутаций не отвечает — чтение и разбор на каждый вызов
     - кэш таблицы переживает сборку — следующая сборка отдаёт старую таблицу
+    - ответ о файле не помнится — blame файла разбирается заново на каждую его задачу
+  scripts/test_build_board.py#git_store:
+    механизм: scripts/lib/git_store.py
+    доказательство: python3 scripts/test_build_board.py
+    подмена: из-копии
+    мутация:
+    - 's@^SUBCOMMANDS = {"show", "log", @SUBCOMMANDS = {"log", @'
+    мутация_случай:
+    - 'правки файла (`show -U0`) мимо хранилища — вторая сборка читает их живым git'
   scripts/test_data_delete_door.py:
     механизм: scripts/hooks/guard_bash.py
     доказательство: python3 scripts/test_data_delete_door.py
@@ -6751,7 +6775,7 @@
     - 's@    return "прогон НЕДОГНАН" if "НЕДОГНАНА" in тело else None@    return None@'
     # Бумага вне истории HEAD судится содержимым, не sha: очередь слияния перебазирует ветку, код тот же (22.11).
     - 's@    if _git_lines(корень, "cat-file", "-e", f"{sha}^{{commit}}") is None:@    if False:@'
-    - 's@    return then is not None and then == _git_lines(корень, "rev-parse", f"HEAD:{путь}")@    return True@'
+    - 's@    return then is not None and then == now$@    return True@'
     - 's@^    files = list(mechanisms) + sorted.*@    files = list(mechanisms)@'
     - 's@for т in ТАБЛИЦЫ_МУТАЦИЙ if then\[т\] != now\[т\]\]@for т in ТАБЛИЦЫ_МУТАЦИЙ if False]@'
     - 's@^        since = paper_code_debts(корень, sha, mechanisms)$@        since = []@'
@@ -6808,7 +6832,7 @@
     мутация:
     - 's@^        if sha in своё:$@        if True:@'
     - 's@^        seams = {moved for seam in seams if (moved := _shift_seam(seam, hunks)) is not None}$@        pass@'
-    - 's@^    work = _git_lines(корень, "diff", "-U0", "HEAD", "--", файл) or \[\]$@    work = []@'
+    - 's@^    work = _git_lines(корень, "diff", "-U0", "HEAD", "--", файл)$@    work = []@'
     - 's@^    lines -= _silent_lines(корень, файл)$@    pass@'
     - 's@if not line.strip() or line.lstrip().startswith("#")}$@if not line.strip()}@'
     мутация_случай:
@@ -6817,6 +6841,21 @@
     - '37 удаление задачей (сдвинутое чужой вставкой и в работе) — задаче'
     - '38 комментарии и пустые строки — не в наборе'
     - '38 комментарии и пустые строки — не в наборе'
+  scripts/test_mutations_step.py#git-смолчал:
+    # Молчание git — «не прочитано», а не «чисто», и на соседние задачи файла не переходит (24.12).
+    механизм: scripts/acceptance.py
+    доказательство: python3 scripts/test_mutations_step.py
+    подмена: HARNESS_ACCEPTANCE
+    мутация:
+    - 's@^    if history is None or work is None:$@    history, work = history or [], work or []\n    if False:@'
+    - 's@^    if commits is None:$@    if False:@'
+    - 's@ and _git_lines(корень, "log", "-1", "--format=%P", commits\[0\]) != \[""\]:$@ and False:@'
+    - 's@commits\[0\]) != \[""\]:$@commits[0]):@'
+    мутация_случай:
+    - '61 БОЛЬНОЙ: молчание на правках файла запомнено — зелёное всем его задачам'
+    - '61 БОЛЬНОЙ: молчание на коммитах задачи — механизм снят, задача чиста'
+    - '61 БОЛЬНОЙ: молчание на разнице от базы — механизм снят, задача чиста'
+    - '62 первый коммит задачи — корень истории: законный отказ принят за молчание'
   scripts/test_mutations_step.py#живые-строки:
     # Механизм в шаге задачи, пока в файле живы её строки: переписанное другой задачей не тянется (20.11).
     механизм: scripts/acceptance.py
@@ -7040,12 +7079,14 @@
     - 's@^    pane_no_question || return 1  # вопрос мог.*$@    :@'
     - 's@NF { prev = last; last = \$0 }@NF { prev = prev " " $0; last = $0 }@'
     - 's@^        delivery.question_open held @        delivery.nothing held @'
+    - 's@^    pane_no_question || return 1  # вопрос открылся.*$@    :@'
     - 's@exit !(hint || choice .*$@exit !hint@'
     мутация_случай:
     - 'dialog-rm-dangerous: в окно не ушло ничего'
     - 'Enter не послан'
     - 'calm-quote: пинок дошёл, текст и один Enter'
     - 'dialog-rm-dangerous: событие в журнале доставки'
+    - 'повторный Enter не послан, пинок назван застрявшим'
     - 'dialog-login: вопрос открыт'
   # Enter в окно после «/model» — только в вопрос о смене модели.
   scripts/test_model_switch_question.sh:
@@ -10995,11 +11036,13 @@
     - 's@            if isinstance(record, dict) and "демоны" not in record:@            if isinstance(record, dict):@'
     - 's@ and not last.get("только_сессия") else 1)@ else 1)@'
     - 's@sys.exit(0 if last and "стало" in last@sys.exit(0 if True or last and "стало" in last@'
+    - 's@^        \[ "$rc" = 0 \] || kept=.*$@        :@'
     мутация_случай:
     - 'С9-B владелец: переключение'
     - 'С9-B владелец, за ним демоны: переключение'
     - 'С9-B владелец, за ним только сессия: переключение'
     - 'С9-B нет записи владельца: переключение'
+    - 'model.sh вернул 3 — в журнале'
   scripts/test_consent_ask_signs.py:
     механизм: harness/config/consent-ask-signs.yaml
     доказательство: python3 scripts/test_consent_ask_signs.py
@@ -20698,6 +20741,8 @@
     - 's@out=\$(run_switch --выключить --кто владелец)@out=$(run_switch --выключить)@'
     - 's@        \*) ack "\$1" "Харнес не выключен, ничего не тронуто (код \$rc)@        *) ack "$1" "Харнес выключен не целиком (код $rc)@'
     - 's@        \*) ack "\$1" "Харнес не включён, ничего не тронуто (код \$rc)@        *) ack "$1" "Харнес включён не целиком (код $rc)@'
+    - 's@^        \[ "\$rc" = 3 \] && \[ "\$attempt" -lt 4 \] || break$@        break@'
+    - 's@^        3) text="Модель не переключил@        3) text="Модель сменена@'
     мутация_случай:
     - 'диспетчер в выключенном пинает смену и разбирает в карту (в, г)'
     - 'повтор при старте фоном: канал слушается до конца повтора (ж)'
@@ -20707,6 +20752,8 @@
     - 'выключение без подписи владельца (а)'
     - 'код 6 отвечен «выключен не целиком» (и)'
     - 'код 5 отвечен «включён не целиком» (к)'
+    - 'отказ «в окне вопрос» не повторяется (л)'
+    - 'отказ отвечен владельцу словами об успехе (л)'
   scripts/hooks/test_search_guard.py:
     механизм: scripts/hooks/search_guard.py
     доказательство: python3 scripts/hooks/test_search_guard.py

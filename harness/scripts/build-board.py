@@ -245,20 +245,20 @@ def sources(card: dict, log_dir: Path) -> list:
     return found
 
 
-def skills(task_id: str, log_dir: Path) -> list:
+def skills(log_dir: Path) -> dict:
+    """Задача -> вызовы скилов из хвоста журнала: хвост разбирается раз на сборку."""
+    calls: dict[str, list] = {}
     try:
         lines = (log_dir / "skills.jsonl").read_text(encoding="utf-8").splitlines()[-SKILLS_TAIL:]
     except OSError:
-        return []
-    calls = []
+        return calls
     for line in lines:
         try:
             record = json.loads(line)
         except ValueError:
             continue
-        if record.get("task") == task_id:
-            calls.append({"ts": record.get("ts"), "скил": record.get("skill"),
-                          "откуда_задача": record.get("откуда_задача")})
+        calls.setdefault(record.get("task"), []).append(
+            {"ts": record.get("ts"), "скил": record.get("skill"), "откуда_задача": record.get("откуда_задача")})
     return calls
 
 
@@ -290,7 +290,7 @@ def archived(map_path: Path) -> int | None:
                if isinstance(line, dict))
 
 
-def snapshot_of(card: dict, judge, repo: Path, log_dir: Path) -> dict:
+def snapshot_of(card: dict, judge, repo: Path, log_dir: Path, called: dict) -> dict:
     place, pills, steps = column(card, judge)
     task_id = card.get("id") or ""
     value, level = None, None
@@ -306,7 +306,7 @@ def snapshot_of(card: dict, judge, repo: Path, log_dir: Path) -> dict:
         "колонка": place, "пилюли": pills, "уровень_объявлен": (card.get("глубина") or {}).get("уровень"),
         "уровень_по_коммитам": level, "цена": value, "шаги": steps,
         "источники": sources(card, log_dir), "журнал": read_text(repo / ".tasks" / task_id / "журнал.md"),
-        "коммиты": commits(task_id, repo), "скилы": skills(task_id, log_dir),
+        "коммиты": commits(task_id, repo), "скилы": called.get(task_id, []),
     }
 
 
@@ -318,8 +318,9 @@ LITERAL_TOKENS = {"%x09": "\t", "%x1f": "\x1f", "%x1e": "\x1e"}
 SAFE_PATTERN = re.compile(r"[\w.\- :^$\\]*")
 
 
-def history_of(real_run, root: str) -> list | None:
-    """Вся история одним проходом: [(хеш, короткий, дата, дата_автора, тема, Dev-Map-строки, файлы)]."""
+def history_of(real_run, root: str) -> tuple | None:
+    """Вся история одним проходом: ([(хеш, короткий, дата, дата_автора, тема, Dev-Map-строки, файлы)],
+    строка Dev-Map -> номера записей: шаблон судит тысячу разных строк, а не всю историю)."""
     done = real_run(["git", "-C", root, "-c", "core.quotepath=false", "log", "--name-only", "--date=short",
                      "--format=%x1e%H%x1f%h%x1f%cs%x1f%ad%x1f%s%x1f%B%x1f"],
                     capture_output=True, text=True, errors="replace", timeout=120)
@@ -327,10 +328,14 @@ def history_of(real_run, root: str) -> list | None:
         return None
     rows = (row.split("\x1f", 6) for row in done.stdout.split("\x1e"))
     rows = [row for row in rows if len(row) == 7]
-    for row in rows:
-        row[5] = "\n".join(line for line in row[5].splitlines() if "Dev-Map: " in line)
+    trailers: dict[str, list[int]] = {}
+    for number, row in enumerate(rows):
+        lines = [line for line in row[5].splitlines() if "Dev-Map: " in line]
+        for line in lines:
+            trailers.setdefault(line, []).append(number)
+        row[5] = "\n".join(lines)
         row[6] = [name for name in row[6].splitlines() if name]
-    return rows
+    return rows, trailers
 
 
 def git_options(rest: list):
@@ -387,12 +392,14 @@ def answer_grep(args: list, history_for):
     # quotepath=false имена пришли бы в кавычках, и общая история была бы неверной.
     if names and (form or not configs):
         return None
-    rows = history_for(root)
-    if rows is None:
+    history = history_for(root)
+    if history is None:
         return None
+    rows, trailers = history
     matcher = re.compile(pattern, re.M)
-    found = [row for row in rows if row[5] and matcher.search(row[5])
-             and (paths is None or any(name == p.rstrip("/") or name.startswith(p.rstrip("/") + "/")
+    numbers = {n for line, where in trailers.items() if matcher.search(line) for n in where}
+    found = [row for row in map(rows.__getitem__, sorted(numbers))
+             if (paths is None or any(name == p.rstrip("/") or name.startswith(p.rstrip("/") + "/")
                                        for p in paths for name in row[6]))]
     if limit is not None:
         found = found[:limit]
@@ -434,7 +441,7 @@ def run_caches(judge=None, store=None):
         done = store.get(stored_key, args)
         if done is None:
             done = real_run(args, **kwargs)
-            store.put(stored_key, done)
+            store.put(stored_key, done, args, kwargs)
         return done
 
     def cached_run(args, *rest, **kwargs):
@@ -446,21 +453,23 @@ def run_caches(judge=None, store=None):
         if key not in runs:
             text = (answer_grep(args, history_for)
                     if args[0] == "git" and (kwargs.get("text") or kwargs.get("encoding")) else None)
+            if text is None and store is not None:
+                text = store.file_commits(args, kwargs)
             runs[key] = (subprocess.CompletedProcess(args, 0, text, "") if text is not None
                          else stored_run(args, kwargs))
         return runs[key]
 
     def cached_load(stream, Loader=None):
         # Разобранное отдаём копией: вызвавший вправе менять своё дерево.
-        if not isinstance(stream, str):
-            return yaml.load(stream, Loader=loader)
+        if hasattr(stream, "read"):
+            stream = stream.read()
         if stream not in texts:
             texts[stream] = yaml.load(stream, Loader=loader)
         return copy.deepcopy(texts[stream])
 
-    # Таблицу мутаций судья читает через свой экземпляр acceptance: область кэша — у него.
-    scope = (judge._sibling("acceptance", "acceptance.py").table_cache_scope()
-             if judge is not None else contextlib.nullcontext())
+    # Общее для всех карточек помнят сами судьи, их области открывает гейт — те же, что
+    # у суда всей истории: своя выборка областей здесь отстала бы от новой памяти гейта.
+    scope = judge.память_прогона() if judge is not None else contextlib.nullcontext()
     subprocess.run, yaml.safe_load = cached_run, cached_load
     try:
         with scope:
@@ -501,7 +510,8 @@ def build_uncached(map_path, judge, now: datetime) -> dict:
     own = {t.get("id") for l in data.get("lines") or [] if l.get("id") == line
            for t in l.get("tasks") or []}
     cards = [c for c in judge._все_карточки() if not line or c.get("id") in own]
-    board["задачи"] = [snapshot_of(c, judge, map_path.parent, log_dir) for c in cards]
+    called = skills(log_dir)
+    board["задачи"] = [snapshot_of(c, judge, map_path.parent, log_dir, called) for c in cards]
     return board
 
 

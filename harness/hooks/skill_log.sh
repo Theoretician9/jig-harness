@@ -248,7 +248,7 @@ PY
     # Ключ данных: пока он 0, модель НЕ меняется — только пишется, какой она
     # должна быть. Выключено по ревью кода 12.09.2026: переключение затирало
     # AGENT_START_CMD в системном конфиге, то есть выбор владельца навсегда.
-    local vkl kept=""
+    local vkl kept="" rc=0
     vkl=$(sed -n 's/^переключать_на_границе_шага:[[:space:]]*\([0-9]\).*/\1/p' \
           "${MODELS_CONF:-$SCRIPTS_DIR/../harness/config/models.yaml}" 2>/dev/null | head -1)
     if [ "${vkl:-0}" = "1" ] && выбор_владельца; then
@@ -258,7 +258,8 @@ PY
     elif [ "${vkl:-0}" = "1" ]; then
         # «--только-сессия»: конфиг не трогаем. Запись AGENT_START_CMD — это
         # выбор владельца на все будущие перезапуски, шаг работы его не меняет.
-        bash "$SCRIPTS_DIR/model.sh" --только-сессия "$model" >/dev/null 2>&1 || true
+        bash "$SCRIPTS_DIR/model.sh" --только-сессия "$model" >/dev/null 2>&1 || rc=$?
+        [ "$rc" = 0 ] || kept=",\"не_переключено\":\"отказ model.sh, код $rc\""
     fi
     printf '{"ts":"%s","hook":"skill_log","скил":"%s","вид":"%s","модель":"%s"%s}\n' \
         "$(date -Is)" "$skill" "$kind" "$model" "$kept" >> "$LOG_DIR/model-po-shagu.jsonl" 2>/dev/null || true
@@ -458,9 +459,23 @@ if [ "${1:-}" = "--selftest" ]; then
             echo "  ПЛОХО С9-B $name: вызовов в ловушке $got (ждали $want), записей «выбор владельца» ${noted:-0}"; ok=0
         fi
     done
+    # Отказ model.sh (код 3 — в окне чужой вопрос) — не смена: журнал называет его отказом.
+    for code in 3 0; do
+        rm -f "$TMPD3/метка" "$TMPD3/model-switch.jsonl" "$TMPD3/model-po-shagu.jsonl"
+        printf '#!/usr/bin/env bash\n[ "${1:-}" = "--только-сессия" ] && exit %s\necho "модель сейчас: opus"\n' "$code" > "$TMPD3/model.sh"
+        SCRIPTS_DIR="$TMPD3" MODELS_CONF="$TMPD3/стенд.yaml" LOG_DIR="$TMPD3" MODEL_SWITCH_STAMP="$TMPD3/метка" \
+            переключить_модель "spec-review" >/dev/null 2>&1
+        got=$(sed -n 's/.*"не_переключено":"\([^"]*\)".*/\1/p' "$TMPD3/model-po-shagu.jsonl" 2>/dev/null)
+        want=$([ "$code" = 0 ] || echo "отказ model.sh, код $code")
+        if [ "$got" = "$want" ] && [ -s "$TMPD3/model-po-shagu.jsonl" ]; then
+            echo "  ок    model.sh вернул $code — в журнале «${want:-смена}»"
+        else
+            echo "  ПЛОХО model.sh вернул $code — в журнале «$got», ждали «$want»"; ok=0
+        fi
+    done
     rm -rf "$TMPD3"
     rm -rf "$TMPD"
-    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 21 путь, первым — больной случай"; exit 0; }
+    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 23 пути, первым — больной случай"; exit 0; }
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 

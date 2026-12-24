@@ -457,8 +457,10 @@ def _git_answer(корень: Path, args: tuple) -> list[str] | None:
 def _git_lines(корень: Path, *args: str) -> list[str] | None:
     """Строки вывода git; None — git ответил отказом или молчит. В срезе с файлом
     истории ответ берётся из файла; ключа нет — живой git и событие."""
-    key = _history_key(корень, args)
     answers = _answers_from_file()
+    if answers is None and _recorded is None:
+        return _git_answer(корень, args)   # ключ не нужен: Path.resolve на каждый вызов стоил доске 47 с
+    key = _history_key(корень, args)
     if answers is not None:
         if key in answers:
             return answers[key]
@@ -470,7 +472,8 @@ def _git_lines(корень: Path, *args: str) -> list[str] | None:
 
 
 # Кэш живёт только внутри table_cache_scope (одна сборка доски); вне её — None,
-# и таблица читается заново на каждый вызов.
+# и таблица читается заново на каждый вызов. Ключ-строка — таблица корня,
+# ключ-тройка — ответ `_once`.
 _MUTATION_TABLES: dict[str, tuple] | None = None
 
 
@@ -482,6 +485,18 @@ def table_cache_scope():
         yield
     finally:
         _MUTATION_TABLES = before
+
+
+def _once(что: str, корень: Path, имя: str, compute):
+    """Ответ, зависящий только от файла или ревизии, а не от задачи: внутри
+    table_cache_scope — один раз. Пустой (git молчал) не запоминается."""
+    key = (что, str(корень), имя)
+    if _MUTATION_TABLES is None or not _MUTATION_TABLES.get(key):
+        answer = compute()
+        if _MUTATION_TABLES is None:
+            return answer
+        _MUTATION_TABLES[key] = answer
+    return _MUTATION_TABLES[key]
 
 
 def mutation_table(корень: Path) -> tuple[set, dict, dict]:
@@ -544,8 +559,13 @@ def механизмы_задачи(ид: str, корень: Path) -> list[str] 
     if файлы is None:
         return None
     mechanisms, _, proofs = mutation_table(корень)
-    файлы = [ф for ф in файлы
-             if (ф in mechanisms or ф in proofs) and task_changed_lines(ид, корень, ф)]
+    try:
+        файлы = [ф for ф in файлы
+                 if (ф in mechanisms or ф in proofs) and task_changed_lines(ид, корень, ф)]
+    except HistoryUnread:
+        if _recorded is not None:
+            raise
+        return None
     return sorted({ф for ф in файлы if ф in mechanisms}
                   | {м for ф in файлы if ф in proofs for м in proofs[ф]})
 
@@ -603,9 +623,16 @@ def judged_entries(корень: Path, rev: str, mechanisms: list[str]) -> dict:
             invariants: [e for e in table(invariants, "инварианты") or [] if e.get("файл") in wanted]}
 
 
+def _blobs(корень: Path, rev: str) -> dict[str, str]:
+    """Путь -> blob всего дерева ревизии: один git на ревизию, а не два на файл."""
+    rows = (line.partition("\t") for line in _git_lines(корень, "ls-tree", "-r", rev) or [])
+    return {путь: meta.split()[2] for meta, _, путь in rows}
+
+
 def _same_blob(корень: Path, sha: str, путь: str) -> bool:
-    then = _git_lines(корень, "rev-parse", f"{sha}:{путь}")
-    return then is not None and then == _git_lines(корень, "rev-parse", f"HEAD:{путь}")
+    then, now = (_once("blobs", корень, rev, lambda rev=rev: _blobs(корень, rev)).get(путь)
+                 for rev in (sha, "HEAD"))
+    return then is not None and then == now
 
 
 def paper_code_debts(корень: Path, sha: str, mechanisms: list[str]) -> list[str]:
@@ -696,12 +723,18 @@ def файлы_задачи(ид: str, корень: Path) -> list[str] | None:
 
 def task_changed_lines(ид: str, корень: Path, файл: str) -> str | None:
     """Номера строк файла (как в рабочем дереве), изменённых задачей, через запятую.
-    None — сужать нельзя: файл задача не правила, база не найдена или строк нет."""
+    None — сужать нельзя: файл задача не правила, база не найдена или строк нет.
+    Git смолчал — HistoryUnread: «строк нет» сняло бы с задачи механизм, и она стала бы чистой."""
     commits = _git_lines(корень, "log", "--reverse", "--format=%H", f"--grep=^Dev-Map: {ид}$",
                          "--extended-regexp", "--", файл)
+    if commits is None:
+        raise HistoryUnread(f"коммиты задачи {ид} по {файл}")
     if not commits:
         return None
     diff_lines = _git_lines(корень, "diff", "-U0", f"{commits[0]}^", "--", файл)
+    # Отказ законен только у корня истории: родителя, то есть базы, у него нет.
+    if diff_lines is None and _git_lines(корень, "log", "-1", "--format=%P", commits[0]) != [""]:
+        raise HistoryUnread(f"разница {файл} от {commits[0]}^")
     if not diff_lines:
         return None
     # Разница от первого коммита задачи до дерева несёт и правки ДРУГИХ задач,
@@ -712,7 +745,7 @@ def task_changed_lines(ид: str, корень: Path, файл: str) -> str | No
     своё = set(commits) | {UNCOMMITTED}
     lines = {n for _, _, start, count in map(_hunk, diff_lines) if count
              for n in range(start, start + count) if чьи.get(n, UNCOMMITTED) in своё}
-    lines |= _own_deletion_seams(корень, файл, commits[0], своё)
+    lines |= _own_deletion_seams(корень, файл, своё)
     lines -= _silent_lines(корень, файл)
     return ",".join(map(str, sorted(lines))) or None
 
@@ -729,24 +762,34 @@ def _hunk(line: str) -> tuple[int, int, int, int]:
     return int(old_start), int(old_count or 1), int(new_start), int(new_count or 1)
 
 
-def _own_deletion_seams(корень: Path, файл: str, base: str, своё: set) -> set[int]:
-    """Строки стыков чистых удалений, сделанных задачей (стык N — строки N и N+1).
-    blame удаления не видит, а разница от базы не знает, ЧЕЙ коммит удалял:
-    стык чужого удаления уходил задаче (16.11: owner_word.py 37–38 — удалял
-    6bc44771). Поэтому идём по коммитам по порядку, сдвигая стыки задачи
-    правками после них; правка в работе — последний шаг, она своя."""
-    history = _git_lines(корень, "log", "-p", "-U0", "--reverse", "--format=COMMIT %H",
-                         f"{base}^..HEAD", "--", файл) or []
-    work = _git_lines(корень, "diff", "-U0", "HEAD", "--", файл) or []
+def _file_steps(корень: Path, файл: str) -> list[tuple[str, list]]:
+    """Правки файла по порядку: (коммит, стыки), последней — правка в работе. Git смолчал —
+    HistoryUnread: неполный ответ `_once` запомнил бы на все задачи файла."""
+    # show по списку, а не log -p: обход всей истории на каждый файл стоил секунды.
+    commits = _git_lines(корень, "log", "--reverse", "--format=%H", "--", файл)
+    history = _git_lines(корень, "show", "-U0", "--format=COMMIT %H", *commits, "--", файл) \
+        if commits else commits
+    work = _git_lines(корень, "diff", "-U0", "HEAD", "--", файл)
+    if history is None or work is None:
+        raise HistoryUnread(f"правки {файл}")
     steps: list[tuple[str, list]] = []
     for line in history:
         if line.startswith("COMMIT "):
             steps.append((line.split()[1], []))
         elif steps and line.startswith("@@"):
             steps[-1][1].append(_hunk(line))
-    steps.append((UNCOMMITTED, [_hunk(line) for line in work if line.startswith("@@")]))
+    return steps + [(UNCOMMITTED, [_hunk(line) for line in work if line.startswith("@@")])]
+
+
+def _own_deletion_seams(корень: Path, файл: str, своё: set) -> set[int]:
+    """Строки стыков чистых удалений, сделанных задачей (стык N — строки N и N+1).
+    blame удаления не видит, а разница от базы не знает, ЧЕЙ коммит удалял:
+    стык чужого удаления уходил задаче (16.11: owner_word.py 37–38 — удалял
+    6bc44771). Поэтому идём по коммитам по порядку, сдвигая стыки задачи
+    правками после них; правка в работе — последний шаг, она своя. Шаги до первого
+    коммита задачи стыков не дают, поэтому история файла одна на все его задачи."""
     seams: set[int] = set()
-    for sha, hunks in steps:
+    for sha, hunks in _once("steps", корень, файл, lambda: _file_steps(корень, файл)):
         seams = {moved for seam in seams if (moved := _shift_seam(seam, hunks)) is not None}
         if sha in своё:
             seams |= {new_start for _, old_count, new_start, new_count in hunks
@@ -788,6 +831,10 @@ UNCOMMITTED = "0" * 40
 
 def _blame_commits(корень: Path, файл: str) -> dict[int, str]:
     """Номер строки рабочего дерева -> коммит, что её последним менял (нули — в работе)."""
+    return _once("blame", корень, файл, lambda: _read_blame(корень, файл))
+
+
+def _read_blame(корень: Path, файл: str) -> dict[int, str]:
     чьи: dict[int, str] = {}
     for line in _git_lines(корень, "blame", "--line-porcelain", "--", файл) or []:
         head = re.match(r"([0-9a-f]{40}) \d+ (\d+)", line)

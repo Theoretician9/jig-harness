@@ -333,6 +333,7 @@ pane_confirm_kick() {  # иголка
     sleep "$delay"
     pane_tail_on_screen "$1" || rc=$?
     [ "$rc" = 0 ] || return 0
+    pane_no_question || return 1  # вопрос открылся после снимка: текст так и стоит в строке ввода
     pane_tmux send-keys -t "${TMUX_SESSION:-}" Enter || return 0
     sleep "$delay"
     pane_tail_on_screen "$1" || return 0

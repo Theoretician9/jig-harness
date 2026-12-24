@@ -22,8 +22,11 @@ from.id с ключом паспорта TG_OWNER_ID (eccc86e7). Копия с �
   * отказ раньше копии (`_снять_копию`), раскладки и перезапуска служб;
   * install.conf обновление не пишет: ни из улик в журналах, ни вообще.
 
-Стенд — свой каталог (mktemp): паспорт, журналы, улики. Внешнее у update.py подменено
-в процессе пробы: сверка отвечает «есть новое», копия — растяжка (дошли — записано).
+Стенд — свой каталог (mktemp): паспорт, журналы, улики, git-пакет. До копии постановка
+читает и правит пакет (merge-base, перенос записей копии): живой пакет машины пробе не
+предмет, а на втором сервере он и не читается — пользователь ступени там чужой.
+Внешнее у update.py подменено в процессе пробы: сверка отвечает «есть новое», копия —
+растяжка (дошли — записано).
 Обновлятор берётся РЯДОМ с пробой: из копии дерева проба судит мутанта.
 
     python3 scripts/test_update_owner_id.py      # 0 — падений 0, 1 — красная
@@ -34,6 +37,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -52,10 +56,16 @@ LOGS = STAND / "журналы"
 (LOGS / "locks").mkdir(parents=True)
 PASSPORT = STAND / "install.conf"
 (STAND / "harness.conf").write_text("", encoding="utf-8")
+PACKAGE = STAND / "пакет"
+PACKAGE.mkdir()
+for step in (["init", "-q"], ["-c", "user.name=proba", "-c", "user.email=proba@example.invalid",
+                              "commit", "-q", "--allow-empty", "-m", "пакет стенда"]):
+    subprocess.run(["git", "-C", str(PACKAGE), *step], check=True)
 # Окружение старше файла: живые TG_* и LOG_DIR зова увели бы суд в чужой паспорт.
 for key in ("TG_CHAT_ID", "TG_OWNER_ID", "PROJECT_DIR", "STATE_DIR"):
     os.environ.pop(key, None)
 os.environ.update(HARNESS_INSTALL_CONF=str(PASSPORT), HARNESS_CONF=str(STAND / "harness.conf"),
+                  HARNESS_STARTER=str(PACKAGE),
                   LOG_DIR=str(LOGS), HARNESS_SELFTEST="1", HARNESS_TG_SEND="")
 
 spec = importlib.util.spec_from_file_location("update_under_probe", HERE / "update.py")

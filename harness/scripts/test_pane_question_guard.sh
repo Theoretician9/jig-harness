@@ -113,6 +113,11 @@ show calm-idle dialog-bash
 rc=0; pane_kick_service "продолжай" || rc=$?
 case_check "Enter не послан" "1 продолжай" "$rc $(typed)"
 
+echo "── вопрос открылся перед повторным Enter пинка ──"
+show dialog-rm-dangerous
+rc=0; ( pane_tail_on_screen() { return 0; }; pane_confirm_kick "иголка" ) || rc=$?
+case_check "повторный Enter не послан, пинок назван застрявшим" "1 " "$rc $(typed)"
+
 echo
 if [ "$CASES_FAILED" = 0 ]; then echo "SELFTEST: зелёный (случаев $CASES_PATHS)"; exit 0; fi
 echo "SELFTEST: КРАСНЫЙ (случаев $CASES_PATHS, провалов $CASES_FAILED)"; exit 1
