@@ -12,6 +12,7 @@
 #   tg_send.sh "текст"                       # текст >4000 знаков режется на части
 #   tg_send.sh --file /путь [--caption "подпись"]
 #   tg_send.sh --несмотря-на-лимит "текст"   # о лимите, об обновлении, о смене сессии
+#   … | tg_send.sh --со-stdin                # одноразовый код: текста нет в доводах, их видно в ps
 #
 # Коды возврата: 0 — доставлено; 1 — сбой связи/API, неподтверждённая доставка
 # или ошибка вызова; 3 — придержано лимитом или глушением без досыла; 4 — отказ правил
@@ -123,7 +124,7 @@ mask_row() {
 # уйдёт ли весть в чат.
 # $1 = текст, $2 = способ (hood|file), $3 = путь файла (только для file).
 write_under_hood() {
-    set -- "$(jq -cn --arg text "$1" '{text: $text}' | mask_row | jq -r .text)" "${@:2}"
+    set -- "$(printf '%s' "$1" | jq -Rsc '{text: .}' | mask_row | jq -r .text)" "${@:2}"
     HOOD_LEVEL="$(python3 "$PROJECT_DIR/scripts/language-level.py" 2>/dev/null || echo "")" \
     HOOD_SESSION="$FROM_SHIFT" \
     HOOD_TASK_KEY="${TASK_KEY:-}" HOOD_TASK_RC="${TASK_RC:-}" \
@@ -238,12 +239,13 @@ live_map_markup() {
 
 # Токен — через stdin (curl -K -), не в argv: argv виден любому в ps. $2 — reply_markup или пусто.
 post_message() {  # текст, разметка → тело ответа в stdout
-    local -a markup=()
+    local -a markup=() body=(--data-urlencode "text=$1")
     [ -n "${2:-}" ] && markup=(--data-urlencode "reply_markup=$2")
+    [ "${TEXT_FROM_STDIN:-0}" = 0 ] || body=(--data-urlencode "text@/dev/fd/3")
     printf 'url = "%s/sendMessage"\n' "$API" \
         | curl -sS --max-time 30 -K - -X POST \
         --data-urlencode "chat_id=$TG_CHAT_ID" \
-        --data-urlencode "text=$1" "${markup[@]}" 2>&1
+        "${body[@]}" "${markup[@]}" 2>&1 3< <(printf '%s' "$1")
 }
 
 button_refused() {  # $1 = тело ответа Bot API → rc=0, если отказ именно из-за кнопки
@@ -587,6 +589,7 @@ IGNORE_LIMIT=0
 NO_RESEND=0
 IS_RESEND=0
 STATUS_DOOR=0
+TEXT_FROM_STDIN=0
 ARGS=()
 LIMIT_FLAGS=()
 TASK_KEY=""
@@ -604,6 +607,7 @@ for A in "$@"; do
         --несмотря-на-лимит) IGNORE_LIMIT=1; LIMIT_FLAGS+=("$A") ;;
         --не-досылать)       NO_RESEND=1; LIMIT_FLAGS+=("$A") ;;
         --досыл)             IS_RESEND=1; LIMIT_FLAGS+=("$A") ;;
+        --со-stdin)          TEXT_FROM_STDIN=1; ARGS+=("$(cat)") ;;
         # Статус: без текста его собирает status-report.py (потолок — из harness.conf),
         # с текстом — это статус словами оркестратора (пределы вести). Оба — с «Живой картой».
         --статус)            STATUS_DOOR=1 ;;
@@ -1003,7 +1007,8 @@ HACKATHON_MARK="хакатон · работает, не продакшн"
 # нет питона 127) — метку не удалось решить: об этом строка в stderr, отправка идёт.
 MARK_ERR=$(mktemp)
 MARK_RC=0
-python3 - "$PROJECT_DIR" "$FROM_SHIFT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
+# Текст со stdin метки не берёт: сюда он ушёл бы доводом, а доводы видны в ps.
+[ "$TEXT_FROM_STDIN" = 1 ] && MARK_RC=3 || python3 - "$PROJECT_DIR" "$FROM_SHIFT" "$TEXT" <<'PY' 2>"$MARK_ERR" || MARK_RC=$?
 import re, sys
 from pathlib import Path
 root = Path(sys.argv[1])

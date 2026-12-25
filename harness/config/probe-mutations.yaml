@@ -412,6 +412,7 @@
     - 's@return line if tail.count.*$@return line[:i].rstrip()@'
     - 's@ if arm_ahead else code$@ if False else code@'
     - 's@ if arm_ahead else code$@@'
+    - 's@^    текст = without_heredocs(текст)$@@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя в хвостовом комментарии — не вызов'
     - 'хвостовой комментарий в теле, позванном выше определения, — не вызов'
@@ -419,6 +420,7 @@
     - '# в продолжении многострочной строки — не комментарий'
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя ветки case — не вызов'
     - 'вызов перед закрывающей скобкой многострочной подстановки — настоящий'
+    - 'БОЛЬНОЙ СЛУЧАЙ: имя в теле heredoc — текст чужого файла, а не вызов'
   # check-host-independence.py: узкий режим «--только» для живой проверки (lc23).
   scripts/check-host-independence.py:
     механизм: scripts/check-host-independence.py
@@ -7752,7 +7754,7 @@
     мутация:
     - 's@^if \[ "\$NOW_STATE" != "ok" \]; then$@if [ "$NOW_STATE" = "dead" ]; then@'
     - 's@^if \[ "\$NOW_STATE" != "ok" \]; then$@if [ "$NOW_STATE" = "bad" ]; then@'
-    - 's@^elif \[ -f "\$PROJECT_DIR/scripts/alert-task.py" \]; then$@elif false; then@'
+    - 's@^if \[ "\$NOW_STATE" = "ok" \] \&\& \[ "\${PRODUCT_HEALTH_DRY_SEND:-0}" != 1 \] \&\& .*; then$@if false; then@'
     мутация_случай:
     - 'product-health p1-bad: беда зовёт с ключом «product-health:trouble»'
     - 'product-health p4-dead: беда зовёт с ключом «product-health:trouble»'
@@ -14672,6 +14674,72 @@
     - 'U2 «есть новое» на раскрытом пакете'
     - 'U3 полный клон — без беды, «есть новое»'
   # Ключ выпуска на живой копии: root-часть кладёт, но не заменяет; паспорт — последним.
+  harness/panel/test_release_key_copy.py:
+    механизм: scripts/lib/release_key_copy.py
+    доказательство: python3 harness/panel/test_release_key_copy.py
+    подмена: из-копии
+    мутация:
+    - 's@^        if record.get("until", 0) <= time.time():$@        if not record:@'
+    - 's@^        if record\["stage"\] != before:$@        if False:@'
+    - 's@^        fcntl.flock(place, fcntl.LOCK_EX)$@        pass@'
+    - 's@^            if finger != record\["fingerprint"\]:$@            if False:@'
+    - 's@ or info.st_mode \& 0o077:@:@'
+    - 's@os.open(STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=place)@os.path.join(config.agent_state_dir(), STATE_NAME)@'
+    - 's@^        if info.st_uid != .* or info@        if info@'
+    - 's@^    if hmac.compare_digest(.*$@    if True:@'
+    - 's@ or record\["code_at"\] + CODE_SECONDS <= time.time():@:@'
+    - 's@"until": 0} if misses >= MISSES_MAX@"until": 0} if False@'
+    - 's@^            record.update(code="", code_at=0).*$@            pass@'
+    - 's@сбой: {type(trouble).__name__}@сбой: PermissionError {trouble}@'
+    - 's@"--release-key-copy", action\]$@"--release-key-copy", action, given]@'
+    - 's@record.update(code="", code_at=0)@record.update(code="")@'
+    - 's@given.encode(errors="replace")@given.encode()@'
+    - 's@^        _tell_owner("Страницу с запасной.*$@        str(""@'
+    - 's@^            _tell_owner("Запасная копия ключа обновлений подтверждена.*$@            str(""@'
+    - 's@^DOOR_SECONDS, ANSWER_SECONDS = 40, 55$@DOOR_SECONDS, ANSWER_SECONDS = 60, 90@'
+    мутация_случай:
+    - 'срок вышел: 404'
+    - '«да» до скачивания: 409, не подтверждена'
+    - 'каталог занят: писатель ждёт замка, потом отвечает'
+    - 'ключ сменился после открытия: не отдан'
+    - 'каталог состояния открыт группе: выдачи нет'
+    - 'подмена каталога: чужая «открытая выдача» принята'
+    - 'хозяин каталога состояния не агент: отказ'
+    - 'без кода и с чужим кодом: 403, ключа нет'
+    - 'коду больше 10 минут: не годен'
+    - 'пятая ошибка закрывает выдачу и верному коду'
+    - '«нет, ещё раз»: прежний код уже не годится'
+    - 'ключ не читается: назван вид ошибки, а не её слова с путём'
+    - 'через sudo: доводы ровно те, что пускает правило панели'
+    - 'код потрачен: новый приходит сразу, без минуты ожидания'
+    - 'негодная строка вместо кода: обычный отказ'
+    - 'о закрытии по ошибкам владельцу ушла весть'
+    - 'весть о подтверждении не ушла: копия не подтверждена'
+    - 'служба отвечает раньше, чем nginx бросит ждать'
+  harness/panel/test_release_key_copy.py#служба:
+    механизм: harness/panel/server.py
+    доказательство: python3 harness/panel/test_release_key_copy.py
+    подмена: из-копии
+    мутация:
+    - 's@^        return not вход().проверить(self.пропуск) or вход().запасная(self.пропуск)$@        return not вход().проверить(self.пропуск)@'
+    - 's@^NO_STORE = .*$@NO_STORE = {}@'
+    - 's@^        return self._not_found() if self._key_copy_stranger() else .*$@        return self._not_found()@'
+    мутация_случай:
+    - 'открыта, вход запасным кодом: 404'
+    - 'страница не кешируется'
+    - 'срок вышел: страница — 404, нажатие — словами'
+  harness/panel/test_release_key_copy.py#дверь:
+    механизм: scripts/tg_send.sh
+    доказательство: python3 harness/panel/test_release_key_copy.py
+    подмена: из-копии
+    мутация:
+    - 's#^    \[ "${TEXT_FROM_STDIN:-0}" = 0 \] || body=.*$#    :#'
+    - 's#^\[ "$TEXT_FROM_STDIN" = 1 \] && MARK_RC=3 || python3 - #python3 - #'
+    - "s#printf '%s' \"$1\" | jq -Rsc '{text: .}'#jq -cn --arg text \"$1\" '{text: $text}'#"
+    мутация_случай:
+    - 'во время отправки кода нет в доводах ни одного процесса'
+    - 'во время отправки кода нет в доводах ни одного процесса'
+    - 'канал заглушён: open отказал'
   scripts/test_release_key_pin.py:
     механизм: scripts/lib/release_key_pin.py
     доказательство: python3 scripts/test_release_key_pin.py
@@ -16741,6 +16809,11 @@
     - 's@^    return int(value) if value.isdigit() else 0$@    return 3@'
     - 's@^    limit = MAX_DAYS + (renew_days() if entry.get("продлено") else 0)$@    limit = MAX_DAYS@'
     - 's@^    if not entry.get("владелец"):$@    if False:@'
+    мутация_случай:
+    - 'в) второе продление — нет'
+    - 'е) нет ключа N — нет продления'
+    - 'з) предел продлённой: 7 + N'
+    - 'г) без владельца / карточки — не продлевается'
   # Следы установки судятся в очереди слияния, судья — от механизма.
   scripts/test_queue_install_traces.py:
     механизм: scripts/merge-queue.py
@@ -16750,6 +16823,10 @@
     - 's@^    return \[sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),$@    return [sys.executable, str(where / "scripts" / "check-public-clean.py"), "--файлы", str(where),@'
     - 's@^        judge_traces(ctx, where, base, tip, report)$@        pass@'
     - 's@^    if judge.returncode:$@    if False:@'
+    мутация_случай:
+    - 'в: код 3, причина — следы установки'
+    - 'а: код 3 (ворота отказали)'
+    - 'а: причина — следы установки'
   # Чек-лист выпуска: быстрые замки одним списком до ворот.
   scripts/test_publish_check_list.py:
     механизм: scripts/publish.sh
@@ -16779,8 +16856,6 @@
     - 'з) годная запись пропуска — точка отсечки публичной ветки не пуста, срок назван'
     - 'ю2) поезд: пара в журнале — срез без замка очереди слияния, не ждёт'
     - 'ю1) поезд: файл заметок довода — в сборке всех путей, 6в судит его, а не пакет'
-    - 'ю3) поезд: пара отказа хода (без замка) — не пара среза, срез под замком'
-    - 'ю3) поезд: пара без метки «без_метки» — не пара среза, срез под замком'
   # Ранний суд заметок до кнопки у хода без ключей. --проверка и --поезд судят 6в чек-листом
   # первым шагом, поэтому самотест publish.sh («--проверка: не тот номер») снятия раннего
   # суда не видит; ход без ключей чек-листа не зовёт — его судит случай «о)».
@@ -19122,13 +19197,20 @@
     - 's@|\\$(?!\\()|\\$" + _СКОБКИ + r")\*\\""$@|\\$)*\\""@'
     - 's@|\\[$]\\[$]|\\[$]" + _СКОБКИ + r"|\\[$](?!\[$''(\]))\*")$@|\\$" + _СКОБКИ + r"|\\$(?![''(]))*")@'
     - 's@|\\[$]" + _СКОБКИ + r"|\\[$](?!\[$''(\]))\*")$@|\\$(?![$'']))*")@'
-    - 's@кавычка = "$''" if доллар and символ == "''" else символ@кавычка = символ@'
+    - 's@уровень = "$''" if доллар and символ == "''" else символ@уровень = символ@'
     - 's@доллар = символ == "$" and not доллар@доллар = символ == "$"@'
     - 's@{"-s", "-k", "--signal"@{"-s", "--signal"@'
     - 's@^    "systemd-run": frozenset({"-u", "-U", "-p", "-M",@    "systemd-run": frozenset({"-u", "-U", "-p",@'
     - 's@^    "systemd-run": frozenset({"-u",@    "systemd-run": frozenset({"-G", "-u",@'
     - 's@_с_флагами("compose", _COMPOSE_С_ДОВОДОМ) + ")?"@"compose)?"@'
     - 's@^_EXEC_С_ДОВОДОМ = frozenset({"-e", @_EXEC_С_ДОВОДОМ = frozenset({@'
+    - 's@^        elif уровень == ''"'' and доллар and символ == "(":$@        elif False:@'
+    - 's@            elif символ == ")" and уровень:@            elif False:@'
+    - 's@^    "nice": frozenset({"-n", "--adjustment"}),$@@'
+    - 's@, "flock": r"\\s+" + _ДОВОД}@}@'
+    - 's@^    + r"|command(?:\\s+-p)?"$@    + r"|command(?:\\s+-\\S+)?"@'
+    - 's@    "-r", "-t", "--host", "--prompt", @    @'
+    - 's@^    "time": frozenset({"-f", "-o", "--format", "--output"}),$@@'
     мутация_случай:
     - '40 пар одинарных кавычек, push'
     - '40 флагов git, команда законна'
@@ -19147,6 +19229,13 @@
     - 'флаги systemd-run, команда за ними видна'
     - 'docker compose -p x exec, dropdb'
     - 'docker compose -p x exec, psql -f'
+    - 'dropdb внутри "$(…)"'
+    - 'свои кавычки в "$(…)", затем dropdb'
+    - 'nice перед push'
+    - 'flock с файлом замка перед push'
+    - 'command -v только ищет'
+    - 'sudo --host с доводом'
+    - 'time -p, dropdb'
   # Пробы без записи мутаций (ворота «пробы без мутаций», 19.11): по 2–3 мутации на больные случаи.
   scripts/hooks/test_harness_files_guard.py:
     механизм: scripts/hooks/harness_files_guard.py

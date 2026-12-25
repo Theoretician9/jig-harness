@@ -109,6 +109,33 @@ KINDS=(
     "dsn|$DSN"
     'форма-43|=[[:space:]]*["'"'"'][A-Za-z0-9_-]{43}["'"'"']'
 )
+# Пароль приложения почты: 16 строчных букв — секрет только рядом со словом о пароле.
+# Форму знает lib/patterns.py; здесь — грубый отбор строк, чтобы питон не читал всё дерево,
+# и без находок отбора он не зовётся вовсе. Пароль, разорванный переносом строки, не ищется.
+PASS_WORD='(парол|Парол|ПАРОЛ|password|приложени)'
+PASS_SHAPE='([a-z]{4}([^A-Za-z0-9]{1,6}[a-z]{4}){3}|[a-z]{16})'
+APP_FORM=(-e "$PASS_WORD.*$PASS_SHAPE" -e "$PASS_SHAPE.*$PASS_WORD")
+# stdin: строки «путь:номер:текст» грубого отбора → находки на stdout.
+# Возврат: 0 — чисто, 1 — найдено, 2 — судья формы не ответил.
+app_password_findings() {
+    local rows
+    rows=$(grep -av "$MARKER" || true)
+    [ -n "$rows" ] || return 0
+    python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import patterns
+    found = [row.split(":", 2)[:2] for row in sys.stdin.buffer.read().decode(errors="replace").split("\n")
+             if row.count(":") > 1 and patterns.пароли_приложений(row.split(":", 2)[2])]
+except Exception as exc:
+    print(f"check-secrets: судья пароля приложения не ответил ({type(exc).__name__}) — пароли НЕ проверены")
+    sys.exit(2)
+for path, line in found:
+    print(f"СЕКРЕТ? {path}:{line}: пароль-приложения [скрыто]")
+sys.exit(1 if found else 0)
+' "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib" <<< "$rows"
+}
 mask_findings() {  # stdin: строки git grep «путь:номер:текст»
     local row location text kind entry name pattern
     while IFS= read -r row; do
@@ -299,8 +326,11 @@ scan_tree() {  # $1 = каталог
     fi
     hits=$(sed 's|^\./||' "$TMPD/tree.out" | grep -v "$MARKER" | grep -vE "$VERSIYA" | grep -viE "$CHISLO" | grep -vE "$OBRASHCHENIE" || true)
     [ -z "$hits" ] || mask_findings <<< "$hits"
+    local app_rc=0
+    (cd "$root" && grep -rinIE "${excl[@]}" "${APP_FORM[@]}" -- . 2>/dev/null || true) \
+        | sed 's|^\./||' | app_password_findings || app_rc=$?
     [ "$xtrace_hits" = 0 ] || set -x
-    if [ -n "$hits" ]; then
+    if [ -n "$hits" ] || [ "$app_rc" != 0 ]; then
         echo "check-secrets: ПОХОЖЕ НА СЕКРЕТ в каталоге без git $root — убери значение в \$SECRETS_DIR (ложное срабатывание гасится маркером «$MARKER» в строке)"
         return 1
     fi
@@ -431,6 +461,20 @@ run_scan_inner() {  # $1 = каталог репо, $2 = режим all|staged, 
         mask_findings <<< "$hits"
         fail=1
     fi
+    rc=0
+    if [ "$mode" = "range" ]; then
+        grep -inaE "${APP_FORM[@]}" "$TMPD/added.text" 2>/dev/null \
+            | awk -F: 'NR==FNR { loc[FNR] = $0; next } { i = $1; sub(/^[^:]*:/, ""); print loc[i] ":" $0 }' \
+                "$TMPD/added.loc" - > "$TMPD/app.out" || rc=${PIPESTATUS[0]}
+    else
+        git --literal-pathspecs -C "$repo" -c core.quotepath=false grep --cached -inI "$RE_FLAG" \
+            "${APP_FORM[@]}" "${SCOPE[@]}" > "$TMPD/app.out" 2>/dev/null || rc=$?
+    fi
+    if [ "$rc" -gt 1 ]; then
+        echo "check-secrets: git grep упал (код $rc) — пароли приложений НЕ проверены"
+        fail=1
+    fi
+    app_password_findings < "$TMPD/app.out" || fail=1
     [ "$xtrace_hits" = 0 ] || set -x
     # ВТОРОЙ ВОПРОС ГЕЙТА: не попал ли в коммит НАШ живой ключ. Формой его не
     # поймать — сорок шестнадцатеричных знаков неотличимы от git-хэша, и шаблон
@@ -1243,6 +1287,39 @@ SHIM
         return "$ok"
     }
 
+    # Случай 35. Пароль приложения почты: 16 строчных букв секрет только рядом со словом
+    # о пароле. Ловится в индексе, в диапазоне и без git; значение в вывод не идёт.
+    sluchai_parol_prilozheniya() {
+        local S znach kod vyvod ok=0 baza
+        # «q» в каждой четвёрке: жребий не сложит слово.
+        znach=$(python3 -c 'import random; print(" ".join("q" + "".join(random.choices("bcdfghjk", k=3)) for _ in range(4)))')
+        najden() {  # $1 = чем судили, $2 = место; ждём красный, место названо, значения нет
+            { [ "$kod" = 1 ] && grep -qF "СЕКРЕТ? $2: пароль-приложения" <<< "$vyvod"; } \
+                || { echo "  $1: пароль приложения не пойман (код $kod)"; ok=1; }
+            ! grep -qF "${znach%% *}" <<< "$vyvod" || { echo "  $1: значение в выводе"; ok=1; }
+        }
+        stend_novyj
+        printf 'ничего\n' > "$S/repo/notes.txt"; git -C "$S/repo" add notes.txt
+        git -C "$S/repo" -c user.name=t -c user.email=t@t commit -qm baza; baza=$(git -C "$S/repo" rev-parse HEAD)
+        printf 'первая\nпароль для почты: %s\n' "$znach" > "$S/repo/notes.txt"; git -C "$S/repo" add notes.txt
+        stend_run staged "" "$C/dir.yaml"; najden "индекс" "notes.txt:2"
+        git -C "$S/repo" -c user.name=t -c user.email=t@t commit -qm parol
+        RANGE="$baza..HEAD"; stend_run range "" "$C/dir.yaml"; RANGE=""; najden "диапазон" "notes.txt:2"
+        printf '%s — это Пароль\n' "${znach// /}" > "$S/repo/notes.txt"; git -C "$S/repo" add notes.txt
+        stend_run staged "" "$C/dir.yaml"; najden "слитно, слово после" "notes.txt:1"
+        rm -rf "$S/repo/.git"; kod=0
+        vyvod=$(HARNESS_CONF="$C/skip-pusto.conf" HARNESS_INSTALL_CONF=/dev/null \
+            run_scan "$S/repo" all "" "$KONF_PUSTOJ" 2>&1) || kod=$?
+        najden "без git" "notes.txt:1"
+        rm -rf "$S"
+        stend_novyj
+        printf 'набор букв %s\npassword must have been with some text\nпароль %s  # %s\n' \
+            "$znach" "$znach" "$MARKER" > "$S/repo/notes.txt"; git -C "$S/repo" add notes.txt
+        stend_run staged "" "$C/dir.yaml"
+        [ "$kod" = 0 ] || { echo "  без слова, английская фраза или маркер приняты за пароль (код $kod): $vyvod"; ok=1; }
+        rm -rf "$S"; return "$ok"
+    }
+
     # ТАБЛИЦА СЛУЧАЕВ. Число печатается из её длины: рукописное «N/7» уже
     # разъезжалось с действительностью, и заметить это было некому.
     SLUCHAI=(
@@ -1280,6 +1357,7 @@ SHIM
         "обращение к настройкам не секрет, JWT и токен рядом — красные:sluchai_obrashchenie_k_nastrojkam"
         "пароль в адресе базы — красный, и разбитый на два литерала:sluchai_parol_v_adrese_bazy"
         "локаль вызывающего не меняет вердикт (4 знака = 8 байт):sluchai_lokal_vyzyvayushchego"
+        "пароль приложения почты рядом со словом — красный:sluchai_parol_prilozheniya"
     )
 
     vsego=${#SLUCHAI[@]}

@@ -93,7 +93,7 @@ LOG_DIR="$T/log"
 EOF
     probeg() {
         INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
-        PRODUCT_HEALTH_DRY_SEND=1 bash "$0"
+        PRODUCT_HEALTH_RETRY_S=0 PRODUCT_HEALTH_DRY_SEND="${DRY:-1}" bash "$0"
     }
 
     # БОЛЬНОЙ СЛУЧАЙ 1: продукт говорит 503 — сторож обязан сказать.
@@ -165,6 +165,41 @@ EOF
     echo "$OUT" | grep -q 'об окне тишины продукта не знаю' \
         || { echo "САМОТЕСТ ПРОВАЛЕН: незнание об окне не названо вслух"; echo "$OUT"; exit 1; }
 
+    # БОЛЬНОЙ СЛУЧАЙ 7: имён не разрешает сам сервер (curl, код 6). Первый такой
+    # опрос молчит и состояния не меняет, второй подряд говорит о сервере, а не о продукте.
+    mkdir -p "$T/bin" "$T/scripts"
+    printf '#!/bin/sh\nprintf "\\n000"\nexit 6\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
+    printf 'ok' > "$T/log/product-health.state"
+    OUT=$(PATH="$T/bin:$PATH" probeg) || { echo "САМОТЕСТ ПРОВАЛЕН: прогон при сбое DNS упал"; echo "$OUT"; exit 1; }
+    if grep -q 'ОТПРАВКА' <<< "$OUT"; then
+        echo "САМОТЕСТ ПРОВАЛЕН: разовый сбой DNS поднял тревогу"; echo "$OUT"; exit 1
+    fi
+    OUT=$(PATH="$T/bin:$PATH" probeg) || { echo "САМОТЕСТ ПРОВАЛЕН: второй прогон при сбое DNS упал"; echo "$OUT"; exit 1; }
+    grep -q 'ОТПРАВКА: Сервер не разрешает имена' <<< "$OUT" \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: затяжной сбой DNS не назван"; echo "$OUT"; exit 1; }
+
+    # БОЛЬНОЙ СЛУЧАЙ 8: один пустой ответ перепроверяется до объявления беды.
+    printf '#!/bin/sh\n[ -e "%s/once" ] && { printf "{}\\n200"; exit 0; }\n: > "%s/once"; printf "\\n000"; exit 7\n' \
+        "$T" "$T" > "$T/bin/curl"
+    printf 'ok' > "$T/log/product-health.state"
+    OUT=$(PATH="$T/bin:$PATH" probeg) || { echo "САМОТЕСТ ПРОВАЛЕН: прогон с перепроверкой упал"; echo "$OUT"; exit 1; }
+    if grep -q 'ОТПРАВКА' <<< "$OUT"; then
+        echo "САМОТЕСТ ПРОВАЛЕН: одиночный обрыв объявлен бедой без перепроверки"; echo "$OUT"; exit 1
+    fi
+
+    # БОЛЬНОЙ СЛУЧАЙ 9: отправка не удалась — задача заведена, а состояние осталось
+    # «ok». Здоровый опрос после этого обязан погасить задачу.
+    printf '#!/bin/sh\nexit 1\n' > "$T/scripts/tg_send.sh"; chmod +x "$T/scripts/tg_send.sh"
+    printf 'import sys\nopen("%s/alert.log", "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "$T" > "$T/scripts/alert-task.py"
+    printf '#!/bin/sh\nprintf "{}\\n503"\n' > "$T/bin/curl"
+    printf 'ok' > "$T/log/product-health.state"
+    PATH="$T/bin:$PATH" DRY=0 probeg > /dev/null 2>&1 \
+        && { echo "САМОТЕСТ ПРОВАЛЕН: недоставка не дала красного прогона — случай слеп"; exit 1; }
+    printf '#!/bin/sh\nprintf "{}\\n200"\n' > "$T/bin/curl"
+    OUT=$(PATH="$T/bin:$PATH" DRY=0 probeg) || { echo "САМОТЕСТ ПРОВАЛЕН: здоровый прогон после недоставки упал"; echo "$OUT"; exit 1; }
+    grep -qF -- '--resolve product-health:trouble' "$T/alert.log" 2>/dev/null \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: после недоставки задача осталась красной при здоровой службе"; echo "$OUT"; exit 1; }
+
     # ЗДОРОВЫЙ СЛУЧАЙ: ключа нет — сторожу нечего слушать, и это не ошибка.
     echo 'PRODUCT_HEALTH_URL=""' > "$T/harness.conf"
     OUT=$(probeg) || { echo "САМОТЕСТ ПРОВАЛЕН: пустой адрес обязан давать выход 0"; echo "$OUT"; exit 1; }
@@ -173,7 +208,8 @@ EOF
 
     echo "САМОТЕСТ ПРОЙДЕН: 503 назван по имени и с числом, повтор молчит, возврат к норме сказан,"
     echo "мёртвый адрес — беда, открытое окно тишины глушит, просроченное — нет,"
-    echo "пустой ключ — молчание без ошибки"
+    echo "пустой ключ — молчание без ошибки, сбой DNS — не беда продукта,"
+    echo "одиночный обрыв перепроверен, после недоставки задача гаснет"
     echo "(доставка в Telegram самотестом не проверяется — доказывается на живом, 01-SPEC §7)"
     exit 0
 fi
@@ -205,13 +241,38 @@ WAS=$(cat "$STATE_FILE" 2>/dev/null || echo "ok")
 
 # Тело и код ответа одним вызовом. Ошибка сети — НЕ падение сторожа: служба,
 # которая не отвечает, это беда продукта, и назвать её надо словами.
-ANSWER=$(curl -s -m 15 -w '\n%{http_code}' "$URL" 2>/dev/null || true)
-CODE=$(printf '%s' "$ANSWER" | tail -n1)
-BODY=$(printf '%s' "$ANSWER" | sed '$d')
+ask_product() {  # → CODE, BODY, CURL_RC
+    local answer
+    CURL_RC=0
+    answer=$(curl -s -m 15 -w '\n%{http_code}' "$URL" 2>/dev/null) || CURL_RC=$?
+    CODE=$(printf '%s' "$answer" | tail -n1)
+    BODY=$(printf '%s' "$answer" | sed '$d')
+}
+ask_product
+# Одиночный обрыв — не беда продукта: пустой ответ перепроверяется до объявления.
+if [ -z "$CODE" ] || [ "$CODE" = "000" ]; then
+    sleep "${PRODUCT_HEALTH_RETRY_S:-5}"
+    ask_product
+fi
+
+# Код 6 у curl — имя не разрешилось: до продукта опрос не дошёл, и о продукте он не
+# говорит ничего. Первый такой опрос молчит; второй подряд — беда сервера или имени.
+DNS_MARK="$LOG_DIR/product-health.dns"
+if [ "$CURL_RC" != 6 ]; then
+    rm -f "$DNS_MARK"
+elif [ ! -e "$DNS_MARK" ]; then
+    : > "$DNS_MARK"
+    say "имя из $URL не разрешилось (curl, код 6) — о продукте судить нечем, состояние прежнее ($WAS)"
+    touch "$HEARTBEAT_DIR/product-health"
+    exit 0
+fi
 
 if [ "$CODE" = "200" ]; then
     NOW_STATE="ok"
     MESSAGE="Служба продукта снова отвечает нормально."
+elif [ "$CURL_RC" = 6 ]; then
+    NOW_STATE="dns"
+    MESSAGE="Сервер не разрешает имена: адрес здоровья продукта не находится два опроса подряд. Работает ли сам продукт, отсюда не видно."
 elif [ -z "$CODE" ] || [ "$CODE" = "000" ]; then
     NOW_STATE="dead"
     MESSAGE="Служба продукта НЕ ОТВЕЧАЕТ по адресу здоровья. Пока она молчит, сайт может показывать старые данные."
@@ -230,6 +291,13 @@ $BAD"
 fi
 
 say "опрос $URL → код ${CODE:-нет ответа}, состояние $NOW_STATE (было $WAS)"
+
+# Задачу гасит любой здоровый опрос, а не смена состояния: заводит её отправка, и после
+# недоставки задача уже есть, а состояние осталось «ok» — смены не будет никогда.
+# Писателя может не быть (раскладка неполна) — сторож от этого не падает.
+if [ "$NOW_STATE" = "ok" ] && [ "${PRODUCT_HEALTH_DRY_SEND:-0}" != 1 ] && [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
+    python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve product-health:trouble </dev/null >/dev/null 2>&1 || true
+fi
 
 # ── окно тишины продукта: два отправителя одной беды ────────────────────────
 # У продукта есть окно тишины на время обновления службы: его приёмник тревог
@@ -271,14 +339,10 @@ if [ "${PRODUCT_HEALTH_DRY_SEND:-0}" = 1 ]; then
     exit 0
 fi
 
-# Беда продукта — работа модели (ключ — причина, а не текст); «снова отвечает»
-# гасит задачу. Писателя может не быть (раскладка неполна) — сторож от этого не
-# падает.
+# Беда продукта — работа модели (ключ — причина, а не текст).
 DOOR_ARGS=()
 if [ "$NOW_STATE" != "ok" ]; then
     DOOR_ARGS=(--task product-health:trouble)
-elif [ -f "$PROJECT_DIR/scripts/alert-task.py" ]; then
-    python3 "$PROJECT_DIR/scripts/alert-task.py" --resolve product-health:trouble </dev/null >/dev/null 2>&1 || true
 fi
 
 # Перечень красных проверок пишет продукт, и его длину сторож не знает: не

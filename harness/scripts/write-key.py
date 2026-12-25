@@ -148,6 +148,9 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--pin-release-key"]:   # ключ выпуска — не настройка: реестра он не касается
         import release_key_pin
         return release_key_pin.main(argv[1:], КОРЕНЬ / "harness" / "config" / "release-signers")
+    if argv[:1] == ["--release-key-copy"]:   # запасная копия ключа выпуска: только действия страницы
+        import release_key_copy
+        return release_key_copy.panel_main(argv[1:])
     argv = [а for а in argv if а != "--под-sudo"]
     if len(argv) != 2:
         return отказ(2, "нужно ровно два довода: <ключ> <значение>")

@@ -45,6 +45,7 @@ nesmotrya_na_limit:
   scripts/tg_send.sh: сама дверь — разбирает ключ
   harness/panel/confirmation.py: ответ на нажатие владельца — код подтверждения и исход переключения
   scripts/digest-picture.py: ответ на /puls — нажатие владельца (по расписанию сводка лимит соблюдает)
+  scripts/lib/release_key_copy.py: одноразовый код и вести о скачивании, подтверждении и закрытии — владелец ждёт их у страницы
   harness/panel/server.py: вход запасным кодом и промахи входа — о своём действии он узнаёт сразу
   harness/demons/sentinel.sh: весть о перезагрузке сервера — сообщение о самом рестарте, не обход тишины про лимит (решение оркестратора 05.11, владелец отдал вопрос ему)
   scripts/test_sentinel_after_restart.py: проба sentinel — проверяет, что весть после рестарта уходит с ключом
@@ -165,6 +166,8 @@ model_task:
     - {kind: owner-only, why: "вопрос «поставить новую версию?»; ответ исполняет код scripts/update.py", vid: [вопрос]}
   harness/panel/confirmation.py:
     - {kind: owner-only, why: "ответ на нажатие владельца в панели — код подтверждения и исход переключения", vid: [ответ]}
+  scripts/lib/release_key_copy.py:
+    - {kind: owner-only, why: "код для страницы запасной копии ключа, вести о скачивании, подтверждении и закрытии — ответ на нажатие", vid: [ответ]}
   harness/panel/server.py:
     - {kind: owner-only, why: "вход запасным кодом и промахи входа — ответ на его действие", vid: [ответ]}
   scripts/as-account.sh:

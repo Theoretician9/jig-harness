@@ -234,5 +234,19 @@ UTF_TAIL=$(source "$HERE/lib/agent_pane_log.sh"; pane_log_tail "$UTF_DIR" 15 | b
 case_check "БОЛЬНОЙ СЛУЧАЙ: хвост панели — целый UTF-8 и не пуст" "да" \
     "$(base64 -d <<<"$UTF_TAIL" | python3 -c 'import sys; print("да" if "ж ы" in sys.stdin.buffer.read().decode("utf-8") else "пуст")' 2>/dev/null || echo нет)"
 
+# Пароль приложения почты узнаётся по слову рядом: общая маска длинных строк закрыла бы одну четвёрку.
+APP_DIR="$STAND/app"; mkdir -p "$APP_DIR"
+APP_PASS=$(python3 -c 'import random; print(" ".join("q" + "".join(random.choices("bcdfghjk", k=3)) for _ in range(4)))')
+printf 'пароль для почты: %s\npassword=%s\nхвост цел\n' "$APP_PASS" "${APP_PASS// /}" > "$APP_DIR/agent-pane.log"
+APP_TAIL=$(source "$HERE/lib/agent_pane_log.sh"; pane_log_tail "$APP_DIR" 15)
+APP_LEFT=0
+for part in $APP_PASS; do case "$APP_TAIL" in *"$part"*) APP_LEFT=$((APP_LEFT + 1)) ;; esac; done
+case_check "БОЛЬНОЙ СЛУЧАЙ: пароль приложения почты в хвосте панели закрыт целиком" "0" "$APP_LEFT"
+case_check "соседняя строка хвоста цела" "да" "$(grep -q 'хвост цел' <<<"$APP_TAIL" && echo да || echo нет)"
+# Судья формы не ответил — строки со словом о пароле не показываются вовсе.
+mkdir -p "$STAND/nolib"; cp "$HERE/lib/agent_pane_log.sh" "$STAND/nolib/"
+APP_BLIND=$(source "$STAND/nolib/agent_pane_log.sh"; pane_log_tail "$APP_DIR" 15 2>/dev/null)
+case_check "судья формы недоступен: пароля нет, хвост остался" "хвост цел" "$APP_BLIND"
+
 printf '\nЖУРНАЛ ПАНЕЛИ И КАТАЛОГ ЗАПУСКА: путей %d, неудач %d\n' "$CASES_PATHS" "$CASES_FAILED"
 [ "$CASES_FAILED" -eq 0 ]

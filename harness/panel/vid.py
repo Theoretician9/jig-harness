@@ -166,6 +166,44 @@ def запасной_вход(сообщение: str = "") -> str:
 </div>""")
 
 
+def key_copy(stage: str, csrf: str, message: str = "") -> str:
+    """Запасная копия ключа выпуска: скачать один раз, потом ответить, сохранил ли.
+
+    Вопрос стоит и до скачивания: после него браузер страницу не меняет, а скриптов на ней нет.
+    Ответ раньше файла служба не примет."""
+    def button(action: str, words: str, look: str = "", field: str = "") -> str:
+        return (f'<form method="post" action="/key-copy"><input type="hidden" name="csrf" value="{html.escape(csrf)}">'
+                f'{field}<button type="submit" name="action" value="{action}"{look}>{words}</button></form>')
+    code_field = ('<input type="text" name="code" autocomplete="off" placeholder="Код из чата" required '
+                  'style="font:inherit;width:100%;padding:10px 14px;margin:10px 0;border-radius:99px;'
+                  'border:1px solid var(--рамка);background:var(--карта2);color:var(--текст)">')
+    question = f"""<p>Файл сохранён в менеджере паролей?</p>
+  <div class="кнопки" style="justify-content:center">{button("confirm", "Да, сохранил")}
+  {button("again", "Нет, ещё раз")}</div>
+  <p class="подсказка">Менеджер паролей не берёт файлы? Ничего не нажимай, напиши мне в чат.</p>"""
+    body = {
+        "ready": f"""<p class="мелко">Это запасная копия секретного ключа, которым я подписываю обновления.
+  Если ключ пропадёт, а копии нет, обновления придётся ставить без защиты от подделки.</p>
+  <p class="мелко">1. Введи код из чата и скачай файл. Лучше с компьютера, в обычном браузере.<br>
+  2. Приложи к записи в менеджере паролей сам файл. Текст не копируй: такая копия может не подойти.<br>
+  3. Открой запись заново и проверь, что файл на месте. Только потом удали его из загрузок.<br>
+  4. Никому не пересылай файл, в том числе мне в чат.</p>
+  <div>{button("download", "Скачать", ' class="выбрано"', code_field)}</div>
+  <p>{button("code", "Прислать новый код")}</p>
+  {question}""",
+        "sent": f"""{question}
+  <p class="подсказка">Если ты файл не скачивал, не отвечай здесь и сразу напиши мне в чат.</p>""",
+        "confirmed": "<p>Готово, запасная копия подтверждена. Страница закрыта.</p>",
+        "closed": "<p>Страница закрыта: время вышло или пять раз не подошёл код. Напиши мне в чат, открою заново.</p>",
+    }[stage]
+    note = f'<p style="color:var(--оранж)">{html.escape(message)}</p>' if message else ""
+    return _страница("Запасная копия", f"""
+<div class="вход">
+  <h1 style="font-size:1.2rem;margin:0 0 10px">Запасная копия ключа обновлений</h1>
+  {note}{body}
+</div>""")
+
+
 def _цвет_доли(доля: float) -> str:
     """Чем ближе к пределу, тем тревожнее цвет. Порог — не вкус, а смысл:
     выше 85 % диска уборка уже не справляется (улика 03.08.2026)."""

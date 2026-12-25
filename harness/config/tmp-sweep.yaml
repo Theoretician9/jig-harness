@@ -167,6 +167,7 @@
   - "o-update-retry-stages-"          # scripts/test_update_retry_red.py:78
   - "one-mode-panel-probe-"           # harness/panel/test_one_mode_switch_panel.py:47
   - "panel-pin-"                      # harness/panel/test_server.py
+  - "release-key-copy-"               # harness/panel/test_release_key_copy.py
   - "release-key-pin-"                # scripts/test_release_key_pin.py
   - "p10-sign-"                       # scripts/test_release_signature.py:474
   - "pipeline-history-index-probe-"   # scripts/test_pipeline_history_ignores_index.py:37

@@ -634,6 +634,7 @@ done
 проверка "вход панели"    python3 harness/panel/test_login.py
 проверка "служба панели"  python3 harness/panel/test_server.py
 проверка "безопасность панели" python3 harness/panel/test_panel_security.py
+проверка "запасная копия ключа" python3 harness/panel/test_release_key_copy.py
 проверка "подтверждение панели" python3 harness/panel/test_confirmation.py
 проверка "витрина панели"  python3 harness/panel/test_state.py
 # Канбан: снимок доски, её страницы в панели и приём комментариев с карточки.

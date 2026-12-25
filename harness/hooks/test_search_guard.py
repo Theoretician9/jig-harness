@@ -209,6 +209,10 @@ with tempfile.TemporaryDirectory() as tmp:
                bash("git status --short"), bash("git log --oneline -5"),
                bash("bash scripts/tg_send.sh 'итог'"), step("Grep", pattern="x", path="/var/log/harness/")]
     check("десять служебных шагов — пропуск", [0] * 10, s.codes(service))
+    own = [read("/tmp/claude-1004/-srv-shop/5f0c/tasks/b12.output"),
+           bash("tail -40 /tmp/claude-1004/-srv-shop/5f0c/tasks/b12.output"),
+           read("/srv/shop/.tasks/shop.cart/журнал.md"), bash("cat .tasks/shop.cart/журнал.md")] * 2
+    check("вывод своих фоновых задач и журналы .tasks — служебное", [0] * 8, s.codes(own))
     check("служебное не двигает счёт: ещё 4 чтения кода пропущены", [0] * 4, s.codes([read()] * 4))
     check("а пятое чтение кода — отказ", 2, s.code(read()))
 

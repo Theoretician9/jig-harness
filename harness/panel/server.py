@@ -52,6 +52,7 @@ import settings  # noqa: E402
 import login  # noqa: E402
 import tg_web_app  # noqa: E402
 import harness_modes  # noqa: E402
+import release_key_copy  # noqa: E402
 import release_key_pin  # noqa: E402
 import mcp_connector  # noqa: E402
 
@@ -97,6 +98,16 @@ SECRETS_DIR = Path(settings.конф.secrets_dir())
     # Опасный: запасным кодом входят при мёртвом канале, и доставить
     # комментарий агенту некому (спека hr.kanban §4).
     "/kommentarij": ("_comment", "опасный"),
+    release_key_copy.PAGE: ("_key_copy", "опасный"),
+}
+# Запасная копия ключа: ни страница, ни файл не остаются в кеше браузера и прокси.
+NO_STORE = {"Cache-Control": "no-store"}
+KEY_COPY_REFUSALS = {
+    release_key_copy.WRONG_STAGE: (409, "Эта кнопка сейчас не подходит: сначала скачай файл, потом ответь, сохранил ли."),
+    release_key_copy.WRONG_CODE: (403, "Код не подошёл. После пяти ошибок страница закроется."),
+    release_key_copy.NO_CODE: (403, "Живого кода нет. Нажми «Прислать новый код»."),
+    release_key_copy.TOO_OFTEN: (429, "Код только что ушёл тебе в чат. Новый можно попросить через минуту."),
+    release_key_copy.NOT_SENT: (502, "Не вышло: сообщение тебе в чат не ушло. Попробуй ещё раз через минуту."),
 }
 
 # Кто может обрамлять страницу: живая карта открывается и во фрейме Telegram Web,
@@ -345,7 +356,7 @@ class Панель(BaseHTTPRequestHandler):
                 return значение
         return None
 
-    def ответить(self, код: int, тело, тип="application/json"):
+    def ответить(self, код: int, тело, тип="application/json", extra: dict | None = None):
         данные = (json.dumps(тело, ensure_ascii=False).encode()
                   if тип == "application/json" else тело.encode())
         self.send_response(код)
@@ -359,6 +370,8 @@ class Панель(BaseHTTPRequestHandler):
                          "default-src 'self'; style-src 'self' 'unsafe-inline'; "
                          "frame-ancestors " + self._frame_ancestors())
         self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(данные)
 
@@ -484,11 +497,37 @@ class Панель(BaseHTTPRequestHandler):
             вход().продлить(self.пропуск)
             return self.ответить(200, {"переключатели": переключатели(),
                                        "csrf": знак(self.пропуск)})
+        if путь == release_key_copy.PAGE:
+            stage = self._key_copy_stage()
+            return self._key_copy_page(stage) if stage else self._not_found()
         if путь == "/":
             if вход().проверить(self.пропуск):
                 return self.ответить(200, self._панель(), "text/html")
             return self.ответить(200, vid.гость(), "text/html")
+        return self._not_found()
+
+    def _not_found(self):
         return self.ответить(404, {"беда": "нет такой страницы"})
+
+    def _key_copy_stranger(self) -> bool:
+        """Чужой не отличит открытую выдачу от закрытой. Сессии запасного кода, как всё опасное, закрыто."""
+        return not вход().проверить(self.пропуск) or вход().запасная(self.пропуск)
+
+    def _key_copy_closed(self):
+        """Нажатие после закрытия: владелец мог уже скачать файл, ему нужны слова, что делать дальше."""
+        return self._not_found() if self._key_copy_stranger() else self._key_copy_page("closed", code=410)
+
+    def _key_copy_stage(self) -> str:
+        """Ступень открытой выдачи; пусто — для этого гостя страницы нет. Вход судится первым."""
+        if self._key_copy_stranger():
+            return ""
+        code, stage = release_key_copy.ask("state")
+        if code not in (release_key_copy.OK, release_key_copy.CLOSED):
+            записать_в_журнал({"событие": "запасная копия: состояние не прочитано", "код": code})
+        return stage.decode() if code == release_key_copy.OK else ""
+
+    def _key_copy_page(self, stage: str, message: str = "", code: int = 200):
+        return self.ответить(code, vid.key_copy(stage, знак(self.пропуск), message), "text/html", NO_STORE)
 
     def _puls_route(self, путь: str):
         """/puls — страница живой карты; /puls/app.js — её рисунок; /puls/snimok — данные."""
@@ -579,7 +618,9 @@ class Панель(BaseHTTPRequestHandler):
 
         маршрут = МАРШРУТЫ.get(путь)
         if маршрут is None:
-            return self.ответить(404, {"беда": "нет такой страницы"})
+            return self._not_found()
+        if путь == release_key_copy.PAGE and not self._key_copy_stage():
+            return self._key_copy_closed()
         имя_обработчика, право = маршрут
 
         # Открытые маршруты проверку источника НЕ проходят: единственный их
@@ -648,6 +689,29 @@ class Панель(BaseHTTPRequestHandler):
                 f"Шаг «{доводы[1].replace('_', ' ')}» {слово} для уровня "
                 f"«{доводы[0]}».")
         return self.ответить(200, {"готово": True})
+
+    def _key_copy(self, body: dict):
+        """Кнопки страницы запасной копии ключа выпуска. В журнал идут действие и код возврата, а не
+        ответ и не код владельца."""
+        action = {"download": "take", "code": "code", "again": "again", "confirm": "confirm"}.get(body.get("action"))
+        code, answer = (release_key_copy.ask(action, str(body.get("code", "")))
+                        if action else (release_key_copy.WRONG_STAGE, b""))
+        записать_в_журнал({"событие": "запасная копия ключа выпуска", "действие": action, "код": code,
+                           "адрес": self.адрес})
+        if code != release_key_copy.OK:
+            stage = self._key_copy_stage()   # срок мог выйти между показом страницы и нажатием
+            if not stage:
+                return self._key_copy_closed()
+            status, words = KEY_COPY_REFUSALS.get(code, (500, "Не вышло: сервер не справился. Напиши мне в чат."))
+            return self._key_copy_page(stage, words, status)
+        if action == "take":
+            return self.ответить(200, answer.decode(), "application/octet-stream", {
+                **NO_STORE, "Content-Disposition": 'attachment; filename="harness-backup.txt"'})
+        if action == "again":
+            return self._key_copy_page("ready", "Можно скачать ещё раз. Нужен новый код.")
+        if action == "code":
+            return self._key_copy_page("ready", "Код ушёл тебе в чат.")
+        return self._key_copy_page("confirmed")
 
     def _сохранить_память(self, тело: dict):
         имя, текст = str(тело.get("имя", "")), str(тело.get("текст", ""))

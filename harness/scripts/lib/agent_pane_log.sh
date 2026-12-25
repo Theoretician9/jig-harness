@@ -41,18 +41,34 @@ agent_started_mark() {  # $1 = каталог журналов
     date +%s > "$1/$AGENT_STARTED_NAME" 2>/dev/null || true
 }
 
+# Пароль приложения почты узнаётся только по слову рядом — это знает lib/patterns.py. Судья
+# не ответил — строки со словом о пароле не показываются вовсе. $1 = текст.
+pane_mask_app_password() {
+    python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import patterns
+text = sys.stdin.buffer.read().decode(errors="ignore")
+for value in sorted(patterns.пароли_приложений(text), key=len, reverse=True):
+    text = text.replace(value, "[скрыто]")
+sys.stdout.buffer.write(text.encode())
+' "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" <<< "$1" 2>/dev/null \
+        || grep -viE 'парол|password|приложени' <<< "$1" || true
+}
+
 # Хвост панели для владельца: без управляющих последовательностей, длинные
 # токены и присвоения секретов закрыты. Общей маски для текста в харнесе нет;
 # длинные слитные строки (токены, коды входа, ссылки) режутся целиком —
 # лишнее скрыть дешевле, чем показать. tail -c и cut режут байты посреди буквы, а Telegram
 # на битый UTF-8 отвечает 400 — обрывки букв снимает iconv.
 pane_log_tail() {  # $1 = каталог журналов, $2 = строк
-    local file="$1/$AGENT_PANE_LOG_NAME"
+    local file="$1/$AGENT_PANE_LOG_NAME" text
     [ -s "$file" ] || return 0
-    tail -c 20000 "$file" \
+    text=$(tail -c 20000 "$file" \
         | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\r/\n/g' \
         | tr -d '\000-\010\013\014\016-\037' \
-        | grep -v '^[[:space:]]*$' \
+        | iconv -c -f UTF-8 -t UTF-8 | grep -v '^[[:space:]]*$') || true
+    pane_mask_app_password "$text" \
         | sed -E 's/((token|secret|password|passwd|api[_-]?key|key)[A-Za-z_]*[=:][[:space:]]*)[^[:space:]]+/\1[скрыто]/Ig; s/[A-Za-z0-9_.\/+=-]{32,}/[скрыто]/g' \
         | cut -c1-200 | iconv -c -f UTF-8 -t UTF-8 | tail -n "$2"
 }

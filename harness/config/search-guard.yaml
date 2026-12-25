@@ -26,5 +26,8 @@
   - STATE.md
   - handover
   - /var/log/harness/
+  # Вывод своих фоновых задач и черновики сессии; журналы сдачи задач.
+  - /tmp/claude-
+  - .tasks/
   - ORDERS.md
   - tg_send

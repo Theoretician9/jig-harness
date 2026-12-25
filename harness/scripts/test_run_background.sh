@@ -409,7 +409,8 @@ case_check "8 ни одной строки в .events/lost.jsonl стендов"
 
 echo "── Б.2а. фоновый зовёт фоновый только через обёртку ──"
 # Список вызовов — разбором демонов; имена демонов — разбором заданий крона.
-gate=$(python3 -I - "${DEMONS:-нет}" "${JOBS:-нет}" "$HERE/lib" <<'PY'
+scan_launches() {  # $1 = каталог демонов, $2 = задания, $3 = каталог частей
+    python3 -I - "$1" "$2" "$3" <<'PY'
 import glob, os, re, sys
 import yaml
 demons, jobs_file, lib = sys.argv[1:4]
@@ -432,7 +433,7 @@ EXEMPT = [
 ]
 ref = re.compile(r'(?:harness/demons/|\$\{?HERE\}?/)(' + "|".join(map(re.escape, names)) + r')(?![\w.-])')
 head = re.compile(r'(?:^|[;&|(!]|\$\(|\b(?:then|do|if|exec|bash|sh|python3|nohup|setsid|env|time))\s*'
-                  r'(?:[A-Z_][A-Z0-9_]*=\S*\s+)*$')
+                  r'(?:[A-Z_][A-Z0-9_]*=(?:\$\([^()\s]*\)|(?!\$\()\S)*\s+)*$')
 setsid = re.compile(r'(?:^|[\s;&|(])setsid\s')
 used = set()
 for name, path in files.items():
@@ -462,7 +463,8 @@ for i, (f, p, why) in enumerate(EXEMPT):
     if i not in used:
         print(f"ОТСТАЛО\t{f}\t{p} — {why}")
 PY
-)
+}
+gate=$(scan_launches "${DEMONS:-нет}" "${JOBS:-нет}" "$HERE/lib")
 printf '%s\n' "$gate" | grep -E '^(МИМО|ОТСТАЛО|СЛОМАНО)' | sed 's/^/    /'
 case_check "Б.2а список запусков разбором демонов непуст" "да" \
     "$([ "$(printf '%s\n' "$gate" | grep -cE '^(ОБЁРТКА|ИСКЛЮЧЕНИЕ|МИМО)')" -gt 0 ] && echo да || echo "нет: $gate")"
@@ -470,6 +472,18 @@ case_check "Б.2а БОЛЬНОЙ СЛУЧАЙ: ни одного запуска
     "$(printf '%s\n' "$gate" | grep -cE '^(МИМО|СЛОМАНО)')"
 case_check "Б.2а каждое исключение ещё стоит в коде (отставшее — красное)" "0" \
     "$(printf '%s\n' "$gate" | grep -c '^ОТСТАЛО')"
+# Разбор на своём каталоге: имя демона в доводе функции — не запуск, запуск после присваивания — запуск.
+SCAN="$(mktemp -d)"; STANDS+=("$SCAN"); mkdir "$SCAN/demons" "$SCAN/lib"
+printf 'задания:\n  - {команда: "harness/demons/disk-cleanup.sh"}\n' > "$SCAN/jobs.yaml"
+cat > "$SCAN/demons/caller.sh" <<'SH'
+TAG_MASKS=$(masks_of "harness/demons/disk-cleanup.sh: шаг 4" | cut -f2)
+MODE=fast harness/demons/disk-cleanup.sh
+STAMP=$(date) harness/demons/disk-cleanup.sh
+OUT=$(harness/demons/disk-cleanup.sh)
+SH
+case_check "Б.2а БОЛЬНОЙ СЛУЧАЙ: присваивание с именем демона в доводе — не запуск, три запуска рядом видны" \
+    "caller.sh:2 caller.sh:3 caller.sh:4" \
+    "$(scan_launches "$SCAN/demons" "$SCAN/jobs.yaml" "$SCAN/lib" | awk -F'\t' '$1 == "МИМО" {print $2}' | paste -sd' ')"
 for need in "sentinel.sh" "limit-watch.sh" "warden_agent.sh"; do
     case_check "Б.2а $need зовёт фонового через обёртку" "да" \
         "$(printf '%s\n' "$gate" | grep -q "^ОБЁРТКА	$need:" && echo да || echo нет)"

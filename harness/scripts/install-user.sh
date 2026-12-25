@@ -181,6 +181,8 @@ Environment=DISABLE_AUTOUPDATER=1
 ExecStart=$3
 Restart=always
 RestartSec=10
+# Ядро убило одну проверку по памяти — смена и помощники живут дальше.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

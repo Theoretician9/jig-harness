@@ -115,6 +115,7 @@ check "А: проект разложен под HOME" '( . "$H/.harness/install.
 check "А: crontab пользователя несёт демонов и HARNESS_HOME" 'grep -q "demo.sh" "$T/linger/crontab" && grep -q "^HARNESS_HOME=$H/.harness" "$T/linger/crontab"'
 check "А: доверие Claude Code — только каталогу проекта" 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(list(d[\"projects\"]) != [sys.argv[2]])" "$H/.claude.json" "$(. "$H/.harness/install.conf"; readlink -f "$PROJECT_DIR")"'
 check "А: метка «идёт установка» записана" '[ -s "$H/.harness/state/install-running" ]'
+check "А: убитая по памяти проверка не гасит юнит агента" 'grep -qx "OOMPolicy=continue" "$H/.config/systemd/user/harness-agent.service" 2>/dev/null'
 check "А: user-юнит агента" 'grep -q "start-agent.sh" "$H/.config/systemd/user/harness-agent.service" 2>/dev/null'
 check "А: linger просился у loginctl" 'grep -q "enable-linger proba" "$T/linger/calls/loginctl"'
 check "А: итог списком в конце" 'tail -n 30 "$O" | grep -q "без root:"'
