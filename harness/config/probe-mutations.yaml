@@ -4474,7 +4474,7 @@
     # 24.12: спор с соседом пишет метки конфликта в карту
     - 's@    return None if done.returncode else done.stdout@    return done.stdout@'
     # 24.12: непереносимая карточка теряется молча
-    - 's@^    skipped += \[.*$@    pass@'
+    - 's@^    skipped.update({id: .*$@    pass@'
     # 24.12: второй прогон идёт рядом с первым
     - 's@^    if ! flock -n 8; then$@    if false; then@'
     мутация_случай:

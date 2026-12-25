@@ -424,16 +424,37 @@ PY
 # Карточки модели (разница «снимок → копия») — в карту $1. С доводом $2 (валидатор)
 # карта переписывается на месте дверью cards.update_map, без него новый текст идёт в
 # stdout. Чего перенести нельзя, названо в stderr «не перенесено: <id> — <почему>».
+# Не легло в рабочую карту — не идёт и в коммит ($NOT_LANDED): иначе HEAD спорил бы с
+# незакоммиченной правкой соседа, и её коммит отказывал бы.
 transfer_cards() {
-    python3 - "$HARNESS_SCRIPTS/lib" "$MAP_BEFORE" "$KOPIYA" "$@" <<'PY'
+    python3 - "$HARNESS_SCRIPTS/lib" "$MAP_BEFORE" "$KOPIYA" "$NOT_LANDED" "$@" <<'PY'
 import subprocess, sys, tempfile
+from collections import Counter
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import cards
 before, after = (Path(path).read_text(encoding="utf-8") for path in sys.argv[2:4])
-target, gate = sys.argv[4], sys.argv[5:]
+not_landed, target, gate = Path(sys.argv[4]), sys.argv[5], sys.argv[6:]
 was, now = ({id: block for id, block, _, _ in cards.блоки(text)} for text in (before, after))
-line_of = {task.get("id"): line["id"] for line in cards.parse_map(after)["lines"] for task in line.get("tasks") or []}
+tasks_was, tasks_now = ([(line["id"], task) for line in cards.parse_map(text)["lines"] for task in line.get("tasks") or []]
+                        for text in (before, after))
+line_of = {task.get("id"): line for line, task in tasks_now}
+card_was, card_now = ({task.get("id"): task for _, task in tasks} for tasks in (tasks_was, tasks_now))
+repeats = Counter(task.get("id") for _, task in tasks_now)
+held = set() if gate else set(not_landed.read_text(encoding="utf-8").splitlines())
+
+def item_name(item):
+    return str(item.get("label") or item.get("summary")) if isinstance(item, dict) else str(item)
+
+def refusal(id):
+    """Почему правку карточки нельзя брать вовсе: модель только дописывает. Пусто — можно."""
+    if repeats[id] > 1:
+        return "id повторён в копии модели"
+    old, new = card_was.get(id, {}), card_now[id]
+    lost = [field for field in old if field not in new]
+    kept = {item_name(item) for item in new.get("checklist") or []}
+    lost += [name for name in map(item_name, old.get("checklist") or []) if name not in kept]
+    return f"модель выбросила: {', '.join(lost)}" if lost else ""
 
 def merged(fresh, old, new):
     """Блок карточки с правкой модели; None — сосед правил то же место."""
@@ -445,36 +466,41 @@ def merged(fresh, old, new):
     return None if done.returncode else done.stdout + fresh[len(fresh.rstrip("\n")) + 1:]
 
 def build(text):
-    skipped, new_cards = [], {}
+    skipped, new_cards = {}, {}
     for id, line in line_of.items():
-        if id not in now or now[id].strip() == was.get(id, "").strip():
+        if id in held or id not in now or now[id].strip() == was.get(id, "").strip():
+            continue
+        if reason := refusal(id):
+            skipped[id] = reason
             continue
         found = cards.блок(text, id)
         if id not in was and found is None:
-            new_cards.setdefault(line, []).append(now[id].rstrip("\n") + "\n")
+            new_cards.setdefault(line, {})[id] = now[id].rstrip("\n") + "\n"
         elif id not in was or found is None:
-            skipped.append(f"{id} — " + ("id уже занят соседом" if found else "карточки здесь нет"))
+            skipped[id] = "id уже занят соседом" if found else "карточки здесь нет"
         elif (block := merged(found[0], was[id], now[id])) is None:
-            skipped.append(f"{id} — сосед правил то же место")
+            skipped[id] = "сосед правил то же место"
         else:
             text = text[:found[1]] + block + text[found[2]:]
     for line, blocks in new_cards.items():
         try:
-            text = cards.insert_cards(text, line, blocks)
+            text = cards.insert_cards(text, line, list(blocks.values()))
         except cards.MapRefused as error:
-            skipped.append(f"новые карточки линии {line} — {error}")
+            skipped.update(dict.fromkeys(blocks, f"линия {line}: {error}"))
     # Строчная карточка (`- { id: … }`) своего блока не имеет: едет с соседом выше либо никак.
     arrived = cards.task_ids(cards.parse_map(text))
-    skipped += [f"{id} — форма карточки не переносится" for id in line_of if id not in now and id not in arrived]
-    report[:] = [f"не перенесено: {reason}" for reason in skipped]
+    skipped.update({id: "форма карточки не переносится" for id in line_of if id not in now and id not in arrived})
+    report.clear()
+    report.update(skipped)
     return text
 
-report = []
+report = {}
 if gate:
     cards.update_map(target, build, gate[0])
+    not_landed.write_text("\n".join(report), encoding="utf-8")
 else:
     sys.stdout.write(build(Path(target).read_text(encoding="utf-8")))
-print("\n".join(report), file=sys.stderr)
+print("\n".join(f"не перенесено: {id} — {reason}" for id, reason in report.items()), file=sys.stderr)
 PY
 }
 
@@ -556,7 +582,8 @@ KOPIYA="$RABOTA/dev-map.yaml"
 STATUSES_BEFORE=$(mktemp)
 MAP_BEFORE=$(mktemp)
 HEAD_MAP=$(mktemp)
-trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP"' EXIT
+NOT_LANDED=$(mktemp)
+trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP" "$NOT_LANDED"' EXIT
 take_map_lock || exit 0
 # Записи прочих писателей (task-closer, приёмка, строитель, ревизия) коммитит очередь
 # слияния. Где помощники не работают в своих деревьях, она не ходит, и кроме этого
@@ -596,6 +623,8 @@ $ITEMS
    (уровень, характер и «кем: смена»; заготовку автомата не переподписывай). Любой другой статус существующей
    карточки не трогай: демон вернёт его к прежнему, а удалённую карточку не
    простит — отвергнет всю правку вместе с пропусками.
+2в. У существующей карточки ничего не удаляй и пункты чек-листа не переименовывай, а id
+   новой карточки не должен повторять прежний: правку такой карточки демон не примет.
 3. Если это самостоятельная работа — заведи новую задачу в подходящем направлении:
    id, title, summary, status (done только если протестировано владельцем, иначе test),
    volume (loc по диффу, complexity и tokens_k — оценка), when с датами.

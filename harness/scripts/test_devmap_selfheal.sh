@@ -869,6 +869,61 @@ verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.a summary)" = "вписал
     "H: спор с соседом в одной карточке — его правка цела, спор назван, водораздел на месте" \
     "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
 
+git -C "$T/repo" show HEAD:dev-map.yaml > "$T/head.yaml"
+verdict "$([ -z "$(card_field "$T/head.yaml" hr.a checklist)" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ ревью: неперенесённое в рабочую карту не уходит и в коммит — HEAD не спорит с соседом" \
+    "hr.a checklist в HEAD: $(card_field "$T/head.yaml" hr.a checklist)"
+
+# Сосед и модель независимо завели карточку с одним id: в HEAD её ещё нет, и коммит
+# модели занял бы id соседа — его незакоммиченная карточка спорила бы с HEAD.
+own_commit_stand <<'SH'
+printf '      - id: hr.n\n        status: plan\n        title: "Карточка соседа"\n' >> "$PROJECT_DIR/dev-map.yaml"
+SH
+out=$(run_daemon "$T")
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.n title)" = "Карточка соседа" ] && [ "$(in_head_map "$T" hr.n)" = 0 ] \
+            && grep -q 'не перенесено: hr\.n' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ ревью: id новой карточки занял сосед — его карточка цела, чужой тёзки в HEAD нет" \
+    "в дереве: $(card_field "$T/repo/dev-map.yaml" hr.n title), hr.n в HEAD: $(in_head_map "$T" hr.n)"
+
+# Модель завела «новую» карточку под id существующей: статус тот же, сверка статусов молчит.
+new_stand
+{ map_text test wip 1 1 0; printf '      - id: hr.b\n        status: wip\n        title: "Подмена"\n'; } > "$T/model-map.yaml"
+out=$(run_daemon "$T")
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.b title)" = "Карточка Б" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
+            && grep -q 'не перенесено: hr\.b' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ ревью: модель повторила id существующей карточки — прежняя не подменена, повтор назван" \
+    "hr.b в дереве: $(card_field "$T/repo/dev-map.yaml" hr.b title); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+
+# Запись карточки — не только статус: пункт чек-листа или поле, выброшенные моделью, — потеря.
+checklist_stand() {  # пункты hr.a: до прогона — из довода $1, у модели — из довода $2
+    new_stand
+    map_text test wip 1 0 1 | sed "s/^          - { summary: .*/$1/" > "$T/repo/dev-map.yaml"
+    git -C "$T/repo" -c user.name=t -c user.email=t@t commit -q -am 'карта: чек-лист hr.a
+
+Dev-Map: hr.a'
+    map_text test wip 1 1 1 | sed "s/^          - { summary: .*/$2/" > "$T/model-map.yaml"
+}
+ITEM_OLD='          - { label: "Пункт смены", done: false }'
+ITEM_DONE='          - { label: "Пункт смены", done: true, done_at: "2026-12-25" }'
+ITEM_NEW='          - { label: "Пункт модели", done: true }'
+checklist_stand "$ITEM_OLD" "$ITEM_NEW"
+out=$(run_daemon "$T")
+verdict "$(grep -q 'Пункт смены' "$T/repo/dev-map.yaml" && git -C "$T/repo" show HEAD:dev-map.yaml > "$T/head.yaml" && grep -q 'Пункт смены' "$T/head.yaml" \
+            && [ "$(in_head_map "$T" hr.n)" = 1 ] && grep -q 'не перенесено: hr\.a' <<< "$out" && echo 1 || echo 0)" \
+    "БОЛЬНОЙ ревью: модель выбросила пункт чек-листа — пункт цел в дереве и в HEAD, отказ назван" \
+    "вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+checklist_stand "$ITEM_OLD" "$ITEM_OLD"
+sed -i '/^        title: "Карточка А"$/d' "$T/model-map.yaml"
+out=$(run_daemon "$T")
+verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.a title)" = "Карточка А" ] && grep -q 'не перенесено: hr\.a' <<< "$out" && echo 1 || echo 0)" \
+    "БОЛЬНОЙ ревью: модель выбросила поле карточки — поле цело, отказ назван" \
+    "вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+checklist_stand "$ITEM_OLD" "$ITEM_DONE\\n$ITEM_NEW"
+run_daemon "$T" >/dev/null
+git -C "$T/repo" show HEAD:dev-map.yaml > "$T/head.yaml"
+verdict "$(grep -q 'Пункт смены", done: true' "$T/head.yaml" && grep -q 'Пункт модели' "$T/head.yaml" && [ "$(cat "$T/rc")" = 0 ] && echo 1 || echo 0)" \
+    "сосед: закрыть прежний пункт и дописать свой — законно, коммит есть, код 0" "rc=$(cat "$T/rc")"
+
 new_stand
 sed '/^    tasks:$/a\      - { id: hr.s, status: test, title: "Строчная" }' "$T/repo/dev-map.yaml" > "$T/model-map.yaml"
 out=$(run_daemon "$T")
