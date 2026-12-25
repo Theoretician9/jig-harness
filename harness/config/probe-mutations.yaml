@@ -4454,8 +4454,8 @@
     - 's#«{re.search(имя, найдено.group(0)).group(0)}»#«продукта»#'
     - 's#^    if not имена:$#    if False:#'
     - 's@    if ALERT_TASK_WRITE.search(видимое):@    if False:@'
-    - 's@|sudo|setsid(?:\\s+-\\S+)\*|env(@|sudo|env(@'
-    - 's@|env(?:\\s+-u\\s+\\S+|\\s+-\\S+)\*@|env(?:\\s+-\\S+)*@'
+    - 's@(?:sudo|nohup|setsid|env)@(?:sudo|nohup|env)@'
+    - 's@^    "-u", "-g", "-h", @    "-g", "-h", @'
     - 's@--(?:resolve|key)\\b"@--(?:resolve|key|is-green)\\b"@'
     - 's@        if повтор:@        if False:@'
     - 's@без_вызова = cmd\[:m.start(2)\] + "\\n" + cmd\[m.end(2):\]@без_вызова = cmd@'
@@ -7418,8 +7418,8 @@
     подмена: GUARD_UNDER_TEST
     мутация:
     - 's@    if ALERT_TASK_WRITE.search(видимое):@    if False:@'
-    - 's@|sudo|setsid(?:\\s+-\\S+)\*|env(@|sudo|env(@'
-    - 's@|env(?:\\s+-u\\s+\\S+|\\s+-\\S+)\*@|env(?:\\s+-\\S+)*@'
+    - 's@(?:sudo|nohup|setsid|env)@(?:sudo|nohup|env)@'
+    - 's@^    "-u", "-g", "-h", @    "-g", "-h", @'
     - 's@--(?:resolve|key)\\b"@--(?:resolve|key|is-green)\\b"@'
     мутация_случай:
     - 'guard_bash: «env -u CLAUDE_CODE_SESSION_ID python3 scripts/alert-task.py --resolve'
@@ -19106,6 +19106,47 @@
     - 'сон: ''rm -rf "$BACKUP_DIR"/x'''
     - 'сон: bash, секрет в теле heredoc'
     - 'сон: ''git push origin main'' — нет следа'
+  # Префикс команды читается одним способом: два способа на знак — степень двойки разборов.
+  scripts/hooks/test_guard_bash.py#linear:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай разбор
+    подмена: GUARD_UNDER_TEST
+    мутация:
+    - 's@^_ЗНАЧЕНИЕ = (r"(?:\[^\\s@_ЗНАЧЕНИЕ = (r"(?:\\S|[^\\s@'
+    - 's@^_FLAGS = r"(?:-\\S+@_FLAGS = r"(?:-{1,2}\\S+@'
+    - 's@^_FLAGS = r"(?:-\\S+(?:\\s+\[^-\\s\]\\S\*)?@_FLAGS = r"(?:-\\S+@'
+    - 's@{имена}(?:\\s+-\[^-\\s{буквы}\]\*@{имена}(?:\\s+-{{1,2}}[^\\s{буквы}]*@'
+    - 's@git\\s+(?:-\\S+\\s+(?:\[^-\\s\]\\S\*\\s+)?)\*(?:push@git\\s+(?:-\\S+\\s+(?:\\S+\\s+)?)*(?:push@'
+    - 's@git\\s+(?:-\\S+\\s+(?:\[^-\\s\]\\S\*\\s+)?)\*(?:push@git\\s+(?:-\\S+\\s+)*(?:push@'
+    - 's@|\\"(?:\[^\\"\\\\$\]|\\\\\[\\s\\S\]|@|\\"(?:[^\\"$]|@'
+    - 's@|\\$(?!\\()|\\$" + _СКОБКИ + r")\*\\""$@|\\$)*\\""@'
+    - 's@|\\[$]\\[$]|\\[$]" + _СКОБКИ + r"|\\[$](?!\[$''(\]))\*")$@|\\$" + _СКОБКИ + r"|\\$(?![''(]))*")@'
+    - 's@|\\[$]" + _СКОБКИ + r"|\\[$](?!\[$''(\]))\*")$@|\\$(?![$'']))*")@'
+    - 's@кавычка = "$''" if доллар and символ == "''" else символ@кавычка = символ@'
+    - 's@доллар = символ == "$" and not доллар@доллар = символ == "$"@'
+    - 's@{"-s", "-k", "--signal"@{"-s", "--signal"@'
+    - 's@^    "systemd-run": frozenset({"-u", "-U", "-p", "-M",@    "systemd-run": frozenset({"-u", "-U", "-p",@'
+    - 's@^    "systemd-run": frozenset({"-u",@    "systemd-run": frozenset({"-G", "-u",@'
+    - 's@_с_флагами("compose", _COMPOSE_С_ДОВОДОМ) + ")?"@"compose)?"@'
+    - 's@^_EXEC_С_ДОВОДОМ = frozenset({"-e", @_EXEC_С_ДОВОДОМ = frozenset({@'
+    мутация_случай:
+    - '40 пар одинарных кавычек, push'
+    - '40 флагов git, команда законна'
+    - 'git -C с доводом перед push'
+    - '40 длинных флагов systemd-run'
+    - 'аварийный сторож, 40 флагов git, status'
+    - 'аварийный сторож, git -C /x, push'
+    - 'экранированная кавычка, сырая команда'
+    - 'свои кавычки внутри $(…)'
+    - '$$ перед кавычкой'
+    - '$(…) с пробелом без кавычек'
+    - '\'' внутри $''…'' перед push'
+    - '$$ перед ''…'', запрет — лишь текст'
+    - 'timeout -k с доводом перед push'
+    - 'флаги systemd-run, команда за ними видна'
+    - 'флаги systemd-run, команда за ними видна'
+    - 'docker compose -p x exec, dropdb'
+    - 'docker compose -p x exec, psql -f'
   # Пробы без записи мутаций (ворота «пробы без мутаций», 19.11): по 2–3 мутации на больные случаи.
   scripts/hooks/test_harness_files_guard.py:
     механизм: scripts/hooks/harness_files_guard.py

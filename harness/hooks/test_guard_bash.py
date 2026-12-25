@@ -11,8 +11,10 @@
 работать с дефолтами на свежей машине без конфига: необратимое (push, выкат) без ответа ворот — ОТКАЗ, остальное — fail-open.
 """
 import concurrent.futures
+import contextlib
 import dataclasses
 import datetime
+import io
 import json
 import os
 import pathlib
@@ -1945,6 +1947,143 @@ def check_train_doors_wrapped() -> tuple[int, int]:
         finally:
             ГВАРД.ПОМОЩНИК = прежний
         return bad, paths
+
+
+class _ВышлоЦП(BaseException):
+    """Не Exception: предел пробы не должен проглотить ни один перехват внутри сторожа."""
+
+
+# Процессорное время, а не стенное: под нагрузкой стенное растёт в разы, работа сторожа — нет.
+ПРЕДЕЛ_ЦП_СЕК = 1.0
+
+
+def _суд_за_цп(суд) -> tuple:
+    """(код или None по пределу, текст отказа, секунд процессора)."""
+    def вышло(*_):
+        raise _ВышлоЦП
+
+    текст, прежний = io.StringIO(), signal.signal(signal.SIGPROF, вышло)
+    начало = time.process_time()
+    try:
+        with contextlib.redirect_stderr(текст):
+            signal.setitimer(signal.ITIMER_PROF, ПРЕДЕЛ_ЦП_СЕК)
+            код = суд()
+            signal.setitimer(signal.ITIMER_PROF, 0)
+    except _ВышлоЦП:
+        код = None
+    finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
+        signal.signal(signal.SIGPROF, прежний)
+    return код, текст.getvalue(), time.process_time() - начало
+
+
+def check_linear_prefixes() -> tuple[int, int]:
+    """Повтор в префиксе команды не удваивает разбор: отказ приходит по существу, а не по сроку."""
+    restart, why = "docker compose restart api", "НЕ пересобирает"
+    push, gate = "git push --force origin master", "начатый другой сессией"
+    remove, mcp, data = "claude mcp remove x", "Правка состава MCP", "данных"
+    n = 40
+    cases = [  # (код, что обязано быть в отказе, имя, команда)
+        (2, gate, "40 пар одинарных кавычек, push", "X=" + "'a'" * n + " " + push),
+        (2, why, "40 пар двойных кавычек", "X=" + '"a"' * n + " " + restart),
+        (2, why, "40 пар $'…'", "X=" + "$'a'" * n + " " + restart),
+        (2, why, "40 экранированных кавычек", "X=" + "\\'" * n + " " + restart),
+        (2, why, "40 длинных флагов systemd-run", "systemd-run" + " --a" * n + " " + restart),
+        (2, why, "40 коротких флагов systemd-run", "systemd-run" + " -u a" * n + " " + restart),
+        (2, gate, "40 флагов git перед push", "git" + " --a" * n + " push origin master"),
+        (0, "", "40 значений $(…), команда законна", "A=$(a b) " * n + "ls"),
+        (0, "", "40 незакрытых $(, команда законна", "A=" + "$(" * n + " ls"),
+        (2, gate, "git -C с доводом перед push", "git -C /x push origin master"),
+        (0, "", "40 пар кавычек, команда законна", "X=" + "'a'" * n + " ls"),
+        (0, "", "40 флагов git, команда законна", "git" + " --a" * n + " status"),
+        (0, "", "40 раз env -u A=, команда законна", "env -u A= " * n + "ls"),
+        # Значение читается как в bash: разбор стал однозначным, а не слабее.
+        (2, why, "пробел в двойных кавычках", f'A="x y" {restart}'),
+        (2, gate, "кавычки посреди значения", f"A=x'y'z {push}"),
+        (2, why, "экранированная кавычка внутри двойных", f'A="x\\"y z" {restart}'),
+        (2, why, "экранированный апостроф, дальше ещё кавычки", f"A=it\\'s {restart}; echo 'x'"),
+        (2, "Правка состава MCP", "экранированный апостроф внутри $'…'", "A=$'a\\'b c' claude mcp remove x"),
+        (2, why, "экранированный пробел", f"A=x\\ y {restart}"),
+        (2, why, "доллар перед обычными кавычками", f'A=$B"x y"$ {restart}'),
+        (2, why, "systemd-run -G без довода", f"systemd-run -G {restart}"),
+        # Правила, читающие сырую команду: кавычки перед ними никто не гасил.
+        (2, mcp, "экранированная кавычка, сырая команда", f'A="x\\"y z" {remove}'),
+        (2, mcp, "свои кавычки внутри $(…)", f"A=\"$(echo '\"')\" {remove}"),
+        (2, mcp, "апостроф в кавычках внутри $(…)", f'A="$(echo "a\'b")" {remove}'),
+        (2, mcp, "скобки в четыре уровня", f'A="$(( ((1+2)*3) - $(echo ")") ))" {remove}'),
+        (2, gate, "$(…) с пробелом без кавычек", f"A=$(id -u) {push}"),
+        (2, gate, "systemd-run -G и $(…) с пробелом", f"systemd-run -G A=$(id -u) {push}"),
+        (0, "", "$(…) с пробелом, команда законна", "A=$(id -u) git status"),
+        (2, mcp, "$$ перед кавычкой", f"A=$$'a\\' {remove}"),
+        (2, data, "$$ перед кавычкой, снос данных", "A=$$'a\\' rm -rf /opt/app/data"),
+        # \\' внутри $'…' не закрывает кавычку: иначе всё после неё гаснет как текст.
+        (2, gate, "\\' внутри $'…' перед push", f"echo $'\\''; {push}"),
+        (2, "dropdb", "\\' внутри $'…' перед dropdb", "echo $'\\''; dropdb prod"),
+        (0, "", "\\' внутри $'…', команда законна", "echo $'\\''; git status"),
+        (0, "", "$$ перед '…', запрет — лишь текст", f"echo $$'a\\' '; {restart}'"),
+        # Флаг с отдельным доводом не обрывает префикс, у каждой обёртки свои.
+        (2, gate, "env -u с доводом перед push", f"env -u Q {push}"),
+        (2, gate, "sudo -u с доводом перед push", f"sudo -u root {push}"),
+        (2, gate, "связка sudo -nu с доводом", f"sudo -nu root {push}"),
+        (2, gate, "timeout -k с доводом перед push", f"timeout -k 5 9 {push}"),
+        (2, data, "sudo -u, снос данных", "sudo -u root rm -rf /opt/app/data"),
+        (2, gate, "довод флага с пробелом", f"sudo -p 'a b' {push}"),
+        (2, gate, "systemd-run -G env -u", f"systemd-run -G env -u Q {push}"),
+        (2, gate, "systemd-run -G sudo -u", f"systemd-run -G sudo -u root {push}"),
+        (0, "", "обёртки с доводами, команда законна", "sudo -u root env -u Q timeout -k 5 9 git status"),
+        # Флаги между docker, compose и exec: внутри контейнера команда та же.
+        (2, "dropdb", "docker compose -p x exec, dropdb", "docker compose -p x exec -T db dropdb prod"),
+        (2, "drop database", "docker compose -p x exec, drop", 'docker compose -p x exec db psql -c "drop database x"'),
+        (2, "psql", "docker compose -p x exec, psql -f", "docker compose -p x exec -e A=1 db psql -f x.sql"),
+        (2, "Прогон тестов уже идёт", "docker compose -p x exec, pytest при чужом",
+         "setsid nohup docker compose -p x exec -T app pytest tests/ -q > /tmp/x.log 2>&1 < /dev/null &"),
+        (0, "", "docker compose -p x exec, команда законна", "docker compose -p x exec -T db ls"),
+        (0, "", "docker exec, имя клиента — довод cat", "docker exec -i db cat dropdb"),
+    ]
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix="проба-разбора-") as yard:
+        env = gate_env(yard, busy=True)
+        env["PROBE_PS_LIST"] = f"{yard}/ps"
+        pathlib.Path(yard, "ps").write_text("999999 python3 -m pytest tests/\n", encoding="utf-8")
+        for want, phrase, name, cmd in cases:
+            got, said, cpu = _суд_за_цп(lambda: run(cmd, env=env))
+            ok = got == want and phrase in said
+            bad += not ok
+            print(f"  {'ок ' if ok else 'ПЛОХО'} ждали={want} получили={'предел ЦП' if got is None else got} "
+                  f"({cpu:.2f} с ЦП)  разбор: {name}")
+    # Таблица флагов — прямо по регулярке: исполнителя достаёт и отдельный разбор нагрузок, он её прячет.
+    flags = {  # обёртка: (хвост, флаги со словом-доводом, флаги без него)
+        "sudo": ("", "-u -g -h -p -C -D -R -T -U --user --group", "-n -E -uroot --user=root"),
+        "env": ("", "-u -C --unset --chdir", "-i -uQ --unset=Q"),
+        "timeout": (" 9", "-s -k --signal --kill-after", "-p -v -k5 --foreground"),
+        "xargs": ("", "-I -n -P -L -s -d -E -a", "-0 -r -n1 -I{}"),
+        "systemd-run": ("", "-u -U -p -M -E -H --unit --property", "-G --scope --wait --on-active=5"),
+        "docker -c a compose": (" exec db", "-f -p --profile", "--verbose -pa"),
+        "docker": (" exec db", "-H -c --context", "-D --debug"),
+        "docker exec": (" db", "-e -u -w --env", "-i -T -it -uroot"),
+    }
+    checks = 0
+    for wrapper, (tail, with_word, alone) in flags.items():
+        rule, cmd = ((ГВАРД.DROPDB_CMD, "dropdb x") if wrapper.startswith("docker") else (ГВАРД.COMPOSE_RESTART, restart))
+        lost = [flag for flag, word in [(f, " a") for f in with_word.split()] + [(f, "") for f in alone.split()]
+                if not rule.search(f"{wrapper} {flag}{word}{tail} {cmd}")]
+        checks += 1
+        bad += bool(lost)
+        print(f"  {'ок ' if not lost else 'ПЛОХО'} разбор: флаги {wrapper}, команда за ними видна; потеряны: {lost}")
+    # Сторож с битым импортом судит своим шаблоном — и его нельзя подвесить теми же флагами.
+    for want, flags_text, tail in ((2, " -a" * n, "push origin master"), (0, " -a" * n, "status"),
+                                   (2, " -C /x", "push origin master")):
+        вход = io.StringIO(json.dumps({"tool_input": {"command": f"git{flags_text} {tail}"}}))
+        прежний, sys.stdin = sys.stdin, вход
+        try:
+            got, _, cpu = _суд_за_цп(lambda: ГВАРД._аварийный_сторож(ImportError("проба")))
+        finally:
+            sys.stdin = прежний
+        bad += got != want
+        print(f"  {'ок ' if got == want else 'ПЛОХО'} ждали={want} получили={'предел ЦП' if got is None else got} "
+              f"({cpu:.2f} с ЦП)  разбор: аварийный сторож, "
+              f"{'40 флагов git' if n < len(flags_text) else 'git -C /x'}, {tail}")
+    return bad, len(cases) + checks + 3
 
 
 def check_code_brakes() -> tuple[int, int]:
@@ -3971,7 +4110,7 @@ def main() -> int:
         else:
             print("  ок  БОЛЬНОЙ СЛУЧАЙ: данных учёта нет — правил учёта нет (fail-open)")
 
-    for check_gate in (check_gate_cases, check_deploy_force_hook, check_own_deadline):
+    for check_gate in (check_gate_cases, check_deploy_force_hook, check_own_deadline, check_linear_prefixes):
         gate_bad, gate_paths = check_gate()
         bad += gate_bad
         total += gate_paths
@@ -4497,6 +4636,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "срок"]:
         плохо, путей = check_own_deadline()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "разбор"]:
+        плохо, путей = check_linear_prefixes()
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "экран"]:
