@@ -326,6 +326,8 @@ done
 проверка "очередь перезапускает панель после её правки" python3 scripts/test_merge_queue_panel_restart.py
 проверка "очередь перечитывает ключи runner на каждую пачку" python3 scripts/test_merge_queue_refresh.py
 проверка "очередь сама переносит ветку, отказанную конфликтом" python3 scripts/test_merge_queue_conflict_rebase.py
+проверка "слияние реестров по записям" python3 scripts/test_record_merge.py
+проверка "очередь везёт соседей по реестру одной пачкой" python3 scripts/test_merge_queue_shared_registries.py
 проверка "предпроверка подачи очереди слияния" python3 scripts/test_merge_queue_presubmit.py
 проверка "сторож брошенных веток очереди" python3 scripts/test_merge_queue_abandoned.py
 проверка "первый коммит установщика не мимо карты" bash scripts/test_devmap_selfheal_installer_commit.sh

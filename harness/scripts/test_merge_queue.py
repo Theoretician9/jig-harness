@@ -296,7 +296,7 @@ class Stand:
                             "STARTER_DIR", "HARNESS_TASK", "SERVICE_LOCKS_SUBDIR",
                             "HEAVY_SLOT_HELD", "HARNESS_IN_CHECKS_SLICE", "HEAVY_SLOT_ACQUIRED_FILE",
                             "HARNESS_PIPELINE_FORCE", "HARNESS_PIPELINE_WHY",
-                            "HARNESS_PIPELINE_DEV_MAP", "HARNESS_GATE_RANGE")}
+                            "HARNESS_PIPELINE_DEV_MAP", "HARNESS_PIPELINE_DOOR_CARDS", "HARNESS_GATE_RANGE")}
         env.update(GIT_ENV, LOG_DIR=str(self.logs), HARNESS_LOG_DIR=str(self.logs),
                    HARNESS_CONF=str(self.conf), HARNESS_INSTALL_CONF=str(self.install),
                    HARNESS_STARTER=str(self.pkg), HARNESS_EVENTS_STATE=str(self.base / "state"),
@@ -816,7 +816,7 @@ def case_first_request(tmp: Path) -> None:
     queue = tmp / "первой"
     # Не репа: файлов веток нет, отбор прежний. Предпроверку подачи судит своя проба
     # (test_merge_queue_presubmit.py) — здесь она без ветки упала бы на rev().
-    ctx = SimpleNamespace(queue_dir=queue, project=tmp, presubmit=False)
+    ctx = SimpleNamespace(queue_dir=queue, project=tmp, presubmit=False, pack_registries=())
     saved_logs = os.environ.get("HARNESS_LOG_DIR")
     os.environ["HARNESS_LOG_DIR"] = str(tmp / "первой-журналы")  # события пробы — не в боевой журнал
     for name, first in (("1-1.json", False), ("2-1.json", False), ("3-1.json", True), ("4-1.json", False)):
@@ -865,7 +865,7 @@ def disjoint_packs(tmp: Path, label: str, *changes: dict) -> tuple:
             s.change(where, rel, text)
         mq.write_json_atomic(s.base / "очередь" / "заявки" / f"{i}-1.json",
                              {"ветка": branch, "дерево": str(where)})
-    ctx = SimpleNamespace(queue_dir=s.base / "очередь", project=s.proj)
+    ctx = SimpleNamespace(queue_dir=s.base / "очередь", project=s.proj, pack_registries=())
     (ctx.queue_dir / "взяты").mkdir(parents=True, exist_ok=True)
     mq.batch_size = lambda ctx: 3
 
@@ -2648,7 +2648,7 @@ def case_sel_same_tree(tmp: Path) -> None:
 MQ = "merge-queue"
 REQUEST_KEYS = {"ветка", "дерево", "pid", "подано", "попыток", "одна", "слиятель", "orig_sha", "сирота", "первой"}
 RFC3339 = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?([+-]\d\d:\d\d|Z)$")
-QUEUED_WAIT = 10   # столько проба ждёт, что подача положила заявку; нынешний код не кладёт никогда
+QUEUED_WAIT = 60   # столько проба ждёт, что подача положила заявку: под нагрузкой один старт шёл дольше 10 с
 MARK_WAIT = 60     # столько проба ждёт метку двери
 
 
@@ -4138,10 +4138,10 @@ def case_queue_keys_in_sample(tmp: Path) -> None:
     выводится из длины цепочки, второе ручное число отстало бы от потолка пачки."""
     # Поломка: ключа нет в образце — до машин не доходит (deliver_new_keys); BISECT_MAX остался —
     # поднимут потолок пачки и забудут его, поиск пополам упрётся и включит одиночки.
-    print("К) ключ MERGE_QUEUE_BATCH_MAX=12 (потолок) в образце, MERGE_QUEUE_BISECT_MAX — нет")
+    print("К) ключ MERGE_QUEUE_BATCH_MAX=4 (потолок) в образце, MERGE_QUEUE_BISECT_MAX — нет")
     lines = (HERE.parent / SAMPLE).read_text(encoding="utf-8").splitlines()
-    batch = next((i for i, l in enumerate(lines) if re.fullmatch(r'MERGE_QUEUE_BATCH_MAX="?12"?', l)), -1)
-    check("К: потолок 12 в образце, над ним комментарий о потолке", (True, True),
+    batch = next((i for i, l in enumerate(lines) if re.fullmatch(r'MERGE_QUEUE_BATCH_MAX="?4"?', l)), -1)
+    check("К: потолок 4 в образце, над ним комментарий о потолке", (True, True),
           (batch > 0, batch > 0 and "потолок" in lines[batch - 1]))
     check("К: ключа MERGE_QUEUE_BISECT_MAX в образце нет", False,
           any(l.startswith("MERGE_QUEUE_BISECT_MAX=") for l in lines))

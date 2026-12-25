@@ -68,6 +68,7 @@ def _load(name: str, path: Path):
 
 events = _load("events_lib", LIB_DIR / "events.py")
 cards = _load("cards_lib", LIB_DIR / "cards.py")
+record_merge = _load("record_merge_lib", LIB_DIR / "record_merge.py")
 abandoned = _load("abandoned_branches", LIB_DIR / "abandoned_branches.py")
 # Что тяжёлое, знает один источник — разбор gates.sh в select-checks.py (второго списка нет).
 select_checks = _load("select_checks_lib", HERE / "select-checks.py")
@@ -124,7 +125,7 @@ HELD = "держатся"
 # Причина возврата в очередь → счётчик заявки: по счётчику очередь меняет путь ветки, а не гонит
 # её по кругу.
 RETURN_COUNTERS = {"хвост": "возвратов_хвостом", "выпуск": "уступок_выпуску", "исключение": "падений",
-                   "лок-карты": "уступок_локу_карты"}
+                   "лок-карты": "уступок_локу_карты", "сосед": "уступок_соседу"}
 # Знак «выпуск ждёт замок» кладёт publish.sh: «<pid> <время>».
 RELEASE_SIGN = "выпуск-ждёт"
 WEED_DETAILS = "docs/dev-map-подробности.yaml"
@@ -133,8 +134,11 @@ POLL_SECONDS = 0.5
 # Генератор собранного документа гоняется дважды на конфликтный файл; зависший держал бы слиятеля
 # под замком очереди, поэтому предел с запасом на самый тяжёлый генератор.
 GENERATOR_TIMEOUT_SECONDS = 300
-# Реестры, чьи конфликты очередь снимает объединением сторон: записи в них только добавляются.
-UNION_REGISTRIES = ("dev-map.yaml", "harness/config/mechanisms.yaml", "harness/config/probe-mutations.yaml")
+# Реестры, что не делят пачку: соседей сводит слияние по записям. Карты здесь нет — у её карточек
+# другое устройство, и спор за неё решает перенос ветки.
+PACK_REGISTRIES = (record_merge.MECHANISMS, record_merge.MUTATIONS)
+# Реестры, чьи конфликты с master очередь снимает сама при переносе ветки.
+UNION_REGISTRIES = ("dev-map.yaml", *PACK_REGISTRIES)
 REBASED_PREFIX = "rb-"
 # Свой сторож у тревог переноса: их бывает десятки, и под общим потолком merge-queue-duty
 # они не пускали в карту тревогу о красном master.
@@ -265,6 +269,7 @@ class Context:
         # Ключи runner здесь только для решения «звать ли клиент»: назвать другой адрес они не могут,
         # дверь и адрес клиент берёт из паспорта машины сам (закрыта — молча код 10).
         self.read_runner_keys(values)
+        self.read_pack_keys(values)
         self.gates_timeout = int(values.get("GATES_RUN_TIMEOUT_SEC") or 5400)
         # Кто судит выбор: «slice» — judge-slice.sh (срез и вид пакета, как у поезда), «legacy» — прежний вызов.
         self.judge = values.get("MQ_JUDGE") or "slice"
@@ -296,6 +301,14 @@ class Context:
         self.read_runner_keys(config.конфиг(config.путь_harness_conf()))
 
 
+    def read_pack_keys(self, values: dict) -> None:
+        self.pack_registries = PACK_REGISTRIES if values.get("MERGE_QUEUE_PACK_REGISTRIES") != "0" else ()
+
+    def refresh_pack_keys(self) -> None:
+        """До забора, один раз на пачку: забор и сборка цепочки обязаны видеть одно значение."""
+        self.read_pack_keys(config.конфиг(config.путь_harness_conf()))
+
+
 OUT = sys.stdout
 
 
@@ -305,6 +318,41 @@ _local = threading.local()
 STATE_LOCK = threading.Lock()
 TREE_LOCK = threading.Lock()
 _tree_numbers = itertools.count(1)
+
+
+class StepClock:
+    """Секунды шагов одной пачки. Вложенный шаг из внешнего вычтен, поэтому сумма не больше целого;
+    спекулятивные прогоны идут на двух потоках, их секунды складываются."""
+
+    def __init__(self):
+        self.started, self.seconds = time.monotonic(), {}
+
+    def snapshot(self) -> dict:
+        with STATE_LOCK:
+            steps = {name: round(spent, 1) for name, spent in self.seconds.items()}
+        return {**steps, "всего": round(time.monotonic() - self.started, 1)}
+
+
+_clock = StepClock()
+
+
+def restart_clock() -> None:
+    global _clock
+    _clock = StepClock()
+
+
+@contextlib.contextmanager
+def timed(step: str):
+    """Время шага — в часы пачки: блоком with или декоратором."""
+    outer, _local.inner = getattr(_local, "inner", 0.0), 0.0
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        spent = time.monotonic() - started
+        with STATE_LOCK:
+            _clock.seconds[step] = _clock.seconds.get(step, 0.0) + spent - _local.inner
+        _local.inner = outer + spent
 
 
 def cancelled() -> bool:
@@ -586,6 +634,7 @@ def run_generator(where: Path, generator: str, *args: str) -> bool:
     return proc.returncode == 0
 
 
+@timed("пересборка")
 def rebuild_built(where: Path, onto: str, files: list[str]) -> bool:
     """Конфликтные файлы — все собранные: сторона любая, документ строится заново по данным
     дерева, где обе стороны уже сошлись. Любой сбой — False, и rebase снимается как при
@@ -632,6 +681,25 @@ def node_count(node) -> int:
     return 1
 
 
+def merge_registry(where: Path, path: str) -> bool:
+    """Конфликт реестра снимается слиянием по записям: одну запись по-разному тронули обе стороны —
+    False, дерево не тронуто."""
+    stages = [git(where, "show", f":{n}:{path}", binary=True) for n in (1, 2, 3)]
+    if any(stage.returncode for stage in stages):
+        return False
+    try:
+        merged = record_merge.merge(path, *(as_text(stage.stdout) for stage in stages))
+    except record_merge.Conflict as conflict:
+        say(f"{path}: {conflict}")
+        return False
+    (where / path).write_bytes(merged.encode("utf-8", "surrogateescape"))
+    return git(where, "add", "--", path).returncode == 0
+
+
+def as_text(data: bytes | None) -> str:
+    return (data or b"").decode("utf-8", "surrogateescape")
+
+
 def union_registry(where: Path, path: str) -> bool:
     """Конфликт реестра снимается объединением сторон, если результат читается yaml и узлов в нём
     ровно столько, сколько добавили обе стороны. Иначе False, дерево не тронуто."""
@@ -660,17 +728,18 @@ def union_registry(where: Path, path: str) -> bool:
     return git(where, "add", "--", path).returncode == 0
 
 
-def resolve_conflicts(where: Path, onto: str, files: list[str], union: bool) -> bool:
+def resolve_conflicts(where: Path, onto: str, files: list[str], union: tuple) -> bool:
     """Конфликт шага rebase снимает очередь сама: собранные документы — генератором, реестры из
-    UNION_REGISTRIES (только при union) — объединением. Иное или сбой — False."""
-    registries = [path for path in files if union and path in UNION_REGISTRIES]
-    if not all(union_registry(where, path) for path in registries):
+    union — слиянием записей, карта — объединением строк. Иное или сбой — False."""
+    registries = [path for path in files if path in union]
+    if not all((merge_registry if path in PACK_REGISTRIES else union_registry)(where, path) for path in registries):
         return False
     rest = [path for path in files if path not in registries]
     return not rest or rebuild_built(where, onto, rest)
 
 
-def rebase_onto(where: Path, onto: str, union: bool = False) -> list[str]:
+@timed("rebase")
+def rebase_onto(where: Path, onto: str, union: tuple = ()) -> list[str]:
     """Rebase на sha onto (в дереве цепочки), а не на имя master: имя читается заново и могло
     уйти вперёд, тогда диапазон выбора втянул бы чужие коммиты. Конфликт только в собранных
     документах очередь разрешает сама на каждом коммите (шагов не больше коммитов ветки);
@@ -703,6 +772,7 @@ def rebase_onto(where: Path, onto: str, union: bool = False) -> list[str]:
     raise Stop(1, "конфликт rebase, файлы:\n" + "\n".join(own) + note + "\n" + detail, own, auto)
 
 
+@timed("пересборка")
 def rebuild_after_rebase(where: Path, onto: str) -> list[str]:
     """Чистый rebase не гарантирует свежих собранных документов: обе стороны правили данные
     в разных местах, документ слился без конфликта, но не равен сборке. Разошедшийся документ
@@ -745,7 +815,8 @@ def branch_doors(project: Path, tip: str, base: str) -> list[tuple[str, str]]:
 
 def gate_env(project: Path, base: str, tip: str) -> dict:
     """Переменные ворот о ветке: трейлеры Dev-Map, диапазон и дверь пайплайна из трейлеров
-    Pipeline-Door. Причина несёт sha и ветку: гейт пишет её в журнал обходов."""
+    Pipeline-Door. Причина несёт sha и ветку: гейт пишет её в журнал обходов. Карточки двери названы
+    отдельно: дверь одного коммита не открывает всю пачку."""
     env = {"HARNESS_PIPELINE_DEV_MAP": branch_trailers(project, tip, base),
            "HARNESS_GATE_RANGE": f"{base}..{tip}"}
     doors = branch_doors(project, tip, base)
@@ -755,6 +826,10 @@ def gate_env(project: Path, base: str, tip: str) -> dict:
         env["HARNESS_PIPELINE_FORCE"] = "1"
         env["HARNESS_PIPELINE_WHY"] = "; ".join(
             f"дверь коммита {sha[:12]} ветки {','.join(branches) or '?'}: {why}" for sha, why in doors)
+        # Дверь — карточкам своего коммита; дверь коммита без трейлера, как и сам он, — общая.
+        owners = [cards.dev_map_ids(git_out(project, "show", "-s", "--format=%B", sha)) for sha, _ in doors]
+        if all(owners):
+            env["HARNESS_PIPELINE_DOOR_CARDS"] = " ".join(dict.fromkeys(i for ids in owners for i in ids))
     return env
 
 
@@ -873,6 +948,7 @@ def pick_checks(where: Path, spans: list, direct: bool = False) -> list[str]:
     return names
 
 
+@timed("выбор")
 def pick_with_readers(where: Path, spans: list, direct: bool = False) -> tuple[list[str], list[str], set | None]:
     """Выбор pick_checks, строки «читатели:» — файлы, которые выбор отдал полному прогону, — и
     имена их читателей. None: строки имён к каждому отказу нет (выбор старого вида) — читателей
@@ -1513,6 +1589,7 @@ def judge_traces(ctx: Context, where: Path, base: str, tip: str, report: Report)
                       + (judge.stdout + judge.stderr).strip())
 
 
+@timed("ворота")
 def run_gates(ctx: Context, base: str, tip: str, report: Report, spans: list | None = None) -> None:
     """Ворота на вершине ветки во временном дереве: pre-commit-gate, затем выбор по файлам
     диапазонов spans (по умолчанию — ветки, base..tip). Зелёная запись хука на то же дерево
@@ -1579,6 +1656,7 @@ def package_targets(ctx: Context, changes: list[tuple[str, str]]) -> list[tuple[
             if inside is not None and not compare.живой(path, skills)]
 
 
+@timed("пакет")
 def package_plan(ctx: Context, tip: str, changes: list[tuple[str, str]],
                  onto: str = "master") -> tuple[list, list]:
     """Сверка ДО слияния: (файлы ветки для пакета [(путь, цель)], удалённые в ветке).
@@ -1702,6 +1780,7 @@ def merge_under_map_lock(ctx: Context, branch: str) -> subprocess.CompletedProce
         raise
 
 
+@timed("слияние")
 def fast_forward(ctx: Context, branch: str) -> bool:
     """True — слито; False — master ушёл (круг заново). Занятый index.lock — повторы.
     Лок карты к commit_dirty_map уже отпущен: он берёт тот же лок сам."""
@@ -1774,6 +1853,7 @@ def check_branch_map(where: Path) -> None:
         raise Stop(3, "карта ветки после rebase на master красная")
 
 
+@timed("карта")
 def commit_dirty_map(ctx: Context, branch: str) -> str | None:
     """Грязная карта основного — отдельным коммитом, под общим локом писателей карты.
     None — карта чиста или закоммичена; строка — почему не коммитим; лок не дан за
@@ -2005,6 +2085,7 @@ def package_files(ctx: Context, carry: list, tip: str) -> dict[str, tuple[bool, 
     return files
 
 
+@timed("пакет")
 def package_view(ctx: Context, base: str, tip: str) -> str:
     """Пакет, каким он станет после слияния base..tip, — коммит поверх его HEAD; нести нечего — сам
     HEAD. Проверки, что берут дверь из пакета («обновление» — раскладчик), иначе судили бы прежнюю
@@ -2057,6 +2138,7 @@ def name_package_drift(ctx: Context, entry: Entry, judged: str) -> None:
         say(f"пакет после слияния — не тот, с которым судили ворота ({judged[:12]}):\n  " + "\n  ".join(drift))
 
 
+@timed("пакет")
 def sync_package(ctx: Context, carry: list, branch: str, before: str, tip: str) -> tuple[int, str | None]:
     """Записать файлы слияния (package_files) в пакет и закоммитить изменённые одним коммитом.
     (файлов в коммите, None — готово, иначе команда доделки)."""
@@ -2158,6 +2240,7 @@ def carry_lagging(ctx: Context, mark: dict) -> str | None:
     return None
 
 
+@timed("пакет")
 def catch_up_package(ctx: Context) -> None:
     """Под замком очереди, до новой пачки. Первый отказ останавливает доделку: следующие слияния
     ложатся поверх него. Очередь идёт дальше — ветку, задевшую отставший файл, остановит её сверка."""
@@ -2569,7 +2652,8 @@ class Entry:
         self.changes, self.carry, self.deleted = [], [], []
         self.report.fields.update(sha_до=base, sha_после=base, файлов=0, ворота_с=None, выбор=[],
                                   выбор_с=None, тяжёлых_с=None, дерево="", пакет_судили="", конфликт=[], пересоберёт=[], мешают=[], пересобрано=[])
-        self.report.fields.pop("ворота", None)
+        for key in ("ворота", "конфликт_с"):
+            self.report.fields.pop(key, None)
         self.out.seek(0)
         self.out.truncate()
 
@@ -2649,15 +2733,17 @@ def pack_files(ctx: Context, branch: str, exempt: set[str]) -> set[str]:
     return files - union_paths(ctx, files)
 
 
+@timed("взятие")
 def claim_pack(ctx: Context) -> list[Entry]:
     """До batch_size заявок по порядку имён; заявка «одна» идёт пачкой из одной. Заявки «первой»
     (ускорители самой очереди) — вперёд, сортировка устойчива: среди своих порядок подачи.
     Заявка с файлом, общим с уже взятыми, ждёт следующую пачку: за 24 ч 60 % отказов 1/7/4 были
     у соседей по общему файлу. Собранные документы не в счёт — их очередь пересобирает сама;
     карту тоже — её правит почти каждая ветка, и пачки выродились бы в одну (конфликт по карте
-    остаётся кодом 1). Первая берётся всегда, поэтому пропущенная начнёт следующую пачку."""
+    остаётся кодом 1). Реестры ctx.pack_registries — тоже: соседей по ним сводит extend_chain.
+    Первая берётся всегда, поэтому пропущенная начнёт следующую пачку."""
     taken: list[Entry] = []
-    exempt = set(built_files(ctx.project, "master")) | {MAP}
+    exempt = set(built_files(ctx.project, "master")) | {MAP, *ctx.pack_registries}
     held: set[str] = set()
     limit = batch_size(ctx)
     names = list_names(ctx.queue_dir / "заявки")
@@ -2686,7 +2772,7 @@ def claim_pack(ctx: Context) -> list[Entry]:
 def finish(ctx: Context, entry: Entry, code: int, info: dict) -> None:
     """Итог ветке: строка журнала, затем файл итога (подача, увидев итог, находит и строку),
     затем снять взяты/."""
-    entry.report.fields["пачка"] = info
+    entry.report.fields["пачка"] = with_steps(info)
     result = entry.report.finish(code)
     events.emit(SRC, f"mq.{result['итог']}", outcome_of(code), journal=MQ_JOURNAL,
                 data=result)
@@ -2731,7 +2817,7 @@ def send_back(ctx: Context, entry: Entry, info: dict, reason: str) -> dict:
     os.rename(ctx.queue_dir / "взяты" / entry.name, ctx.queue_dir / target / entry.name)
     entry.done = True
     data = {k: v for k, v in entry.report.fields.items() if k not in ("код", "итог")}
-    data.update(ожидание_с=None, одна=request["одна"], попыток=request["попыток"], пачка=info,
+    data.update(ожидание_с=None, одна=request["одна"], попыток=request["попыток"], пачка=with_steps(info),
                 причина_возврата=reason,
                 **{name: int(request.get(name) or 0) for name in RETURN_COUNTERS.values()})
     events.emit(SRC, "mq.возврат", "skipped", journal=MQ_JOURNAL, data=data)
@@ -2747,6 +2833,15 @@ def pack_id(name: str) -> str:
     """Имя заявки без «.json»: с семизначным pid маскировщик журнала (patterns.секреты_в_речи)
     принимает «<ns>-<pid>.json» за секрет и пишет «<СКРЫТО>» — строки пачки не связать."""
     return name.removesuffix(".json")
+
+
+def pack_info(pack: list) -> dict:
+    return {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0, "шаги_с": {}}
+
+
+def with_steps(info: dict) -> dict:
+    """Пачка для журнала — с секундами шагов к этой минуте: полные несёт последняя строка её имени."""
+    return {**info, "шаги_с": _clock.snapshot()} if "шаги_с" in info else info
 
 
 def lone_info(entry: Entry) -> dict:
@@ -2800,9 +2895,11 @@ def resolve_orphans(ctx: Context) -> None:
         finish(ctx, entry, 6, lone_info(entry))
 
 
+@timed("взятие")
 def prepare_pack(ctx: Context) -> None:
     """Шаги на пачку, до забора. Ветки заявок уборка не снимает; report_rollbacks — на пачку,
     а не на ветку: откат одного пути иначе писался бы несколько раз."""
+    ctx.refresh_pack_keys()
     require_main_on_master(ctx)
     sweep_before_pack(ctx)
     report_rollbacks(ctx)
@@ -2843,14 +2940,14 @@ def is_ancestor(project: Path, sha: str, of: str) -> bool:
     return git(project, "merge-base", "--is-ancestor", sha, of).returncode == 0
 
 
-def conflict_owner(chain: list, entry: Entry, top: str, base: str, where: Path) -> str:
+def conflict_owner(chain: list, entry: Entry, top: str, base: str, where: Path, union: tuple) -> str:
     """С кем конфликт: с master, если ветка не ложится и на него одного, иначе — с соседом,
     чья вершина top."""
     if top == base:
         return "master"
     git(where, "checkout", "--detach", entry.orig)
     try:
-        rebase_onto(where, base)
+        rebase_onto(where, base, union)
     except Stop:
         return "master"
     return next(e.branch for e in chain if e.tip == top)
@@ -2864,6 +2961,30 @@ def require_own_tree(ctx: Context, entry: Entry) -> None:
     path = entry.tree["path"].resolve()
     if not any(t["path"].resolve() == path and t["branch"] == entry.branch for t in list_trees(ctx)):
         raise Stop(5, f"{path} — не дерево ветки {entry.branch}")
+
+
+def raced_registries(ctx: Context, entry: Entry, base: str, top: str, tip: str) -> list[str]:
+    """Реестры, где ветка и соседи под ней тронули одну запись, хотя git свёл их без конфликта."""
+    fork = git_out(ctx.project, "merge-base", base, entry.orig)
+
+    def raced(path: str) -> list[str]:
+        refs = (fork, base, top, entry.orig, tip)
+        blobs = {ref: blob(ctx.project, ref, path) for ref in refs}
+        if blobs[top] == blobs[base] or blobs[entry.orig] == blobs[fork]:
+            return []
+        return record_merge.raced_records(path, *(as_text(blobs[ref]) for ref in refs))
+
+    found = {path: names for path in ctx.pack_registries if (names := raced(path))}
+    for path, names in found.items():
+        say(f"{path}: одну запись правит и сосед по пачке: {', '.join(names)}")
+    return list(found)
+
+
+def yield_to_neighbour(entry: Entry, top: str, files: list[str], owner: str) -> str:
+    """Спор за запись реестра с соседом по пачке — не отказ: ветка едет следующей пачкой."""
+    entry.report.fields.update(конфликт=files, конфликт_с=owner)
+    entry.fate = "neighbour"
+    return top
 
 
 def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, where: Path,
@@ -2881,16 +3002,21 @@ def extend_chain(ctx: Context, entry: Entry, chain: list, top: str, base: str, w
     if checkout.returncode:
         raise RuntimeError(f"checkout {entry.orig}: {checkout.stderr.strip()}")
     try:
-        entry.report.fields["пересобрано"] = rebase_onto(where, top)
+        entry.report.fields["пересобрано"] = rebase_onto(where, top, ctx.pack_registries)
     except Stop as stop:
-        entry.report.fields.update(конфликт=stop.files, пересоберёт=list(stop.rebuilt),
-                                   конфликт_с=conflict_owner(chain, entry, top, base, where))
+        owner = conflict_owner(chain, entry, top, base, where, ctx.pack_registries)
+        if owner != "master" and stop.files and set(stop.files) <= set(ctx.pack_registries):
+            return yield_to_neighbour(entry, top, stop.files, owner)
+        entry.report.fields.update(конфликт=stop.files, пересоберёт=list(stop.rebuilt), конфликт_с=owner)
         raise
     tip = rev(where, "HEAD")
     if tip == top:
         # Вклад ветки уже у соседей выше или в master (rebase выбросил ставшие пустыми коммиты).
         entry.fate = "empty" if top == base else "back"
         return top
+    raced = raced_registries(ctx, entry, base, top, tip) if chain else []
+    if raced:
+        return yield_to_neighbour(entry, top, raced, chain[-1].branch)
     rebuilt = rebuild_after_rebase(where, top)
     entry.report.fields["пересобрано"] += [p for p in rebuilt if p not in entry.report.fields["пересобрано"]]
     tip = rev(where, "HEAD")
@@ -3255,6 +3381,7 @@ def restart_panel_if_touched(entry: Entry) -> None:
         entry.report.fields["оставлено"].append(text)
 
 
+@timed("слияние")
 def deliver_merged(ctx: Context, entry: Entry, judged: str = "") -> int:
     """Ветка влита ff: пакет, ключи, дерево. Код итога. judged — у последней ветки слияния: пакет,
     с которым судили ворота, — после неё пакет обязан быть ему равен."""
@@ -3539,7 +3666,7 @@ def move_to_rebased(ctx: Context, entry: Entry) -> tuple[str, list]:
     if added.returncode:
         return "", [f"дерево переноса не создано: {added.stderr.strip()}"]
     try:
-        rebase_onto(where, rev(ctx.project, "master"), union=True)
+        rebase_onto(where, rev(ctx.project, "master"), union=UNION_REGISTRIES)
     except Stop as stop:
         drop_rebased(ctx, where, target)
         return "", ["конфликт не снят очередью"] + stop.files
@@ -3580,6 +3707,8 @@ def settle_rest(ctx: Context, pack: list, result: GateResult, base: str, info: d
             finish(ctx, entry, deliver_settled(ctx, entry, base), info)
         elif entry in result.guilty:
             finish(ctx, entry, blame(entry), info)
+        elif entry.fate == "neighbour":
+            send_back(ctx, entry, info, "сосед")
         else:
             send_back(ctx, entry, info, "хвост")
 
@@ -3676,6 +3805,7 @@ def gated_before(ctx: Context, entry: Entry, base: str, judged: str | None) -> b
     return not own & set(shift)
 
 
+@timed("ворота")
 def judge_direct(ctx: Context, entry: Entry, base: str, gated: bool = False) -> None:
     """Pre-commit (gated — уже зелёный) и прямые пробы ветки во временном дереве; красная —
     entry.fate «dropped» с кодом 3."""
@@ -3746,7 +3876,7 @@ def fast_lane_safely(ctx: Context, pack: list, rest: list) -> bool:
     """Исключение вне шагов одной ветки: не получившие итог (и быстрые, и rest той же пачки) — назад
     в очередь, слиятель выходит с кодом 6; выпуск ждёт замок — все не слитые назад, rest не гоним.
     Истина — быстрая дорожка прошла нормально и rest можно вести прежним путём."""
-    info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
+    info = pack_info(pack)
     mark_pack(ctx, pack)
     try:
         fast_lane(ctx, pack, info)
@@ -3775,7 +3905,7 @@ def fast_lane_safely(ctx: Context, pack: list, rest: list) -> bool:
 def run_pack_safely(ctx: Context, pack: list) -> None:
     """Исключение вне шагов одной ветки: не получившие итог — назад в очередь, слиятель
     выходит с кодом 6 (сирота не растёт: заявка не виновата)."""
-    info = {"id": pack_id(pack[0].name), "ветки": [e.branch for e in pack], "прогонов": 0}
+    info = pack_info(pack)
     mark_pack(ctx, pack)
     try:
         run_pack(ctx, pack, info)
@@ -3967,6 +4097,7 @@ def release_due(ctx: Context, own: str) -> bool:
     return locate(ctx, own) != "заявки" or not list_names(ctx.queue_dir / "заявки")
 
 
+@timed("взятие")
 def commit_memory(ctx: Context) -> None:
     """Память — до пачки: под замком очереди демон памяти коммит откладывает, и пачки подряд
     держали бы его без конца. Карту коммитит run_pack сам (commit_dirty_map)."""
@@ -3985,6 +4116,7 @@ def serve(ctx: Context, own: str) -> None:
     resolve_orphans(ctx)
     drop_expired(ctx)
     while True:
+        restart_clock()
         try:
             prepare_pack(ctx)
         except Stop as stop:
@@ -4001,6 +4133,8 @@ def serve(ctx: Context, own: str) -> None:
         if fast and not fast_lane_safely(ctx, fast, rest):
             rest = []
         if rest:
+            if fast:
+                restart_clock()
             run_pack_safely(ctx, rest)
         # Новый код — замок отпускаем: его вызывающий перезапустится (await_result).
         if release_due(ctx, own) or code_changed():
@@ -4596,6 +4730,7 @@ def merge_released(ctx: Context) -> None:
     """Заявки сирот ждать некому (их зовёт дежурный): сливаем сами. Основное не на master —
     заявки остаются в очереди до следующей подачи."""
     while True:
+        restart_clock()
         try:
             prepare_pack(ctx)
         except Stop:

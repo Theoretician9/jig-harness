@@ -16507,7 +16507,7 @@
     - 's@        if len(taken) == limit:@        if len(taken) == 1:@'
     - 's@        if request.get("одна"):@        if False:@'
     - 's@^    if top == base:$@    if True:@'
-    - 's@^        rebase_onto(where, base)$@        pass@'
+    - 's@^        rebase_onto(where, base, union)$@        pass@'
     - 's@entry.carry, entry.deleted = package_plan(ctx, tip, changes)@entry.carry, entry.deleted = [], []@'
     - 's@        return line_extras(\*(t.splitlines() for t in (master, package, tip)))@        return []@'
     - 's@^        size += 2$@        size += 0@'
@@ -18347,11 +18347,11 @@
     - 's@"worktree", "add", "-b", target@"worktree", "add", "-B", target@'
     - 's@    if counts\[3\] != counts\[1\] + counts\[2\] - counts\[0\]:@    if False:@'
     - 's@        if len(set(map(repr, keys))) != len(keys):@        if False:@'
-    - 's@union and path in UNION_REGISTRIES\]@union]@'
+    - 's@^    registries = \[path for path in files if path in union\]$@    registries = list(files) if union else []@'
     - 's@    enqueue_rebased(ctx, target, where)@    pass@'
     - 's@        entry.report.fields\["перенесено"\] = target@        pass@'
     - 's@    write_alarm(ctx, REBASE_KEY_PREFIX + @    (lambda *a: None)(ctx, REBASE_KEY_PREFIX + @'
-    - 's@rebase_onto(where, rev(ctx.project, "master"), union=True)@rebase_onto(where, rev(ctx.project, "master"), union=False)@'
+    - 's@rebase_onto(where, rev(ctx.project, "master"), union=UNION_REGISTRIES)@rebase_onto(where, rev(ctx.project, "master"))@'
     - 's@        drop_rebased(ctx, where, target)@        pass@'
     - 's@values.get("MERGE_QUEUE_CONFLICT_REBASE") != "0"@True@'
     мутация_случай:
@@ -18367,6 +18367,63 @@
     - 'т1: перенос без объединения реестров — конфликт остаётся'
     - 'т2: неудавшийся перенос оставляет rb-ветку и дерево'
     - 'т4: ключ выключателя не читается из harness.conf'
+  # Слияние реестров по записям: выбор одной стороны вместо отказа, потеря правки, слепота к спору соседей.
+  scripts/test_record_merge.py:
+    механизм: scripts/lib/record_merge.py
+    доказательство: python3 scripts/test_record_merge.py
+    подмена: HARNESS_RECORD_MERGE
+    мутация:
+    - 's@^            clashes.add(key)  *# обе тронули.*$@            resolved[key] = o@'
+    - 's@^            if len(sides) > 1:@            if False:@'
+    - 's@^        elif o == b or t == b:@        elif o == b or t == b or o is None or t is None:@'
+    - 's@^    clashes |= fillers_replaced_twice(\*maps) | fillers_raced(\*parts)$@    pass@'
+    - 's@^        elif theirs != base.get(name) and ours != theirs:$@        elif False:@'
+    - 's@^        elif base.get(name) != before.get(name):$@        elif False:@'
+    - 's@^    raced = duplicate_ids(path, merged)$@    raced = set()@'
+    - 's@f"{section}/{found.group(2)}"@found.group(2)@'
+    мутация_случай:
+    - 'у2: строка блока | — отказ с именем записи'
+    - 'у3: одно имя, разный текст — отказ'
+    - 'у4: удаление против правки — отказ'
+    - 'у2: комментарий между записями — отказ'
+    - 'у7: запись правили и master, и сосед, и ветка — спор'
+    - 'у7: ту же запись правил сам master — не спор'
+    - 'у7: запись повторена'
+    - 'у9: перенос в пробы против соседа (сосед — наша сторона)'
+  # Дверь пайплайна одного коммита — его карточкам, а не всей пачке.
+  scripts/test_pipeline_queue_parity.py#door-cards:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_pipeline_queue_parity.py
+    подмена: MERGE_QUEUE_UNDER_TEST
+    мутация:
+    - 's@^        if all(owners):$@        if False:@'
+    - 's@^        if all(owners):$@        if any(owners):@'
+    - 's@^        owners = \[cards.dev_map_ids(.*$@        owners = [env["HARNESS_PIPELINE_DEV_MAP"].split()]@'
+    мутация_случай:
+    - 'В-7 gate_env: двери обеих — обе, каждая раз'
+    - 'В-7 gate_env: дверь без трейлера карточки — списка нет, дверь общая'
+    - 'В-7 gate_env: дверь на hr.w1 — hr.w2 в списке карточек двери нет'
+  # Соседи по реестру — одна пачка очереди; спор за запись — следующая пачка; карта не объединяется.
+  scripts/test_merge_queue_shared_registries.py:
+    механизм: scripts/merge-queue.py
+    доказательство: python3 scripts/test_merge_queue_shared_registries.py
+    подмена: HARNESS_MERGE_QUEUE
+    мутация:
+    - 's@ | {MAP, \*ctx.pack_registries}$@ | {MAP}@'
+    - 's@^        if owner != "master" and stop.files and set(stop.files) <= .*$@        if False:@'
+    - 's@^    raced = raced_registries(ctx, entry, base, top, tip) if chain else \[\]$@    raced = []@'
+    - 's@rebase_onto(where, top, ctx.pack_registries)@rebase_onto(where, top, UNION_REGISTRIES)@'
+    - 's@values.get("MERGE_QUEUE_PACK_REGISTRIES") != "0"@True@'
+    - 's@ + spent - _local.inner$@ + 2 * spent@'
+    - 's@(merge_registry if path in PACK_REGISTRIES else union_registry)@(union_registry)@'
+    мутация_случай:
+    - 'с1: все три в одной пачке'
+    - 'с2: вторая забрана с первой и ушла следующей пачкой: причина «сосед»'
+    - 'с4: вторая — следующей пачкой, причина «сосед»'
+    - 'с6: вторая — конфликт карты, код 1'
+    - 'с7: пачки по одной'
+    - 'с8: сумма шагов не больше целого'
+    - 'с9: код 1, rb-ветки нет, тревога одна'
   # Сторож «отказано и брошено»: отказанные и выпавшие ветки, которые никто не подал снова.
   scripts/test_merge_queue_abandoned.py:
     механизм: scripts/lib/abandoned_branches.py
@@ -22084,8 +22141,8 @@
     подмена: HARNESS_MERGE_QUEUE
     мутация:
     - 's@^        if files & held:$@        if False:@'
-    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP}$@    exempt = {MAP}@'
-    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP}$@    exempt = set(built_files(ctx.project, "master"))@'
+    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP, \*ctx.pack_registries}$@    exempt = {MAP}@'
+    - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP, \*ctx.pack_registries}$@    exempt = set(built_files(ctx.project, "master"))@'
     - 's@^        files = pack_files(ctx, request\["ветка"\], exempt)$@&\n        if files \& held: break@'
     - 's@^    return files - union_paths(ctx, files)$@    return files@'
     мутация_случай:

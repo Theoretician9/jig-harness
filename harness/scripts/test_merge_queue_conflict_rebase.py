@@ -30,8 +30,9 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_queue as mq  # noqa: E402
 
-REGISTRY = "harness/config/probe-mutations.yaml"
-LISTED_BASE = "механизмы:\n- файл: a\n- файл: b\n"
+# Карта: два других реестра очередь сводит ещё в цепочке, до переноса их конфликт не доходит.
+REGISTRY = "dev-map.yaml"
+LISTED_BASE = mq.STAND_MAP + "механизмы:\n- файл: a\n- файл: b\n"
 
 
 def items(text: str) -> list:
@@ -129,9 +130,9 @@ def case_changed_same_line(tmp: Path) -> None:
     # Поломка: объединение берёт обе строки одной записи; yaml их проглатывает (последний ключ
     # побеждает), и вклад одной стороны пропадает молча — отличает только счёт записей.
     print("т5) обе стороны правят одну строку — счёт записей не сходится")
-    base = "механизмы:\n- файл: a\n  вид: 1\n"
+    base = mq.STAND_MAP + "механизмы:\n- файл: a\n  вид: 1\n"
     s, branch, _ = conflict_stand(tmp, "t5", REGISTRY, base,
-                                  "механизмы:\n- файл: a\n  вид: 2\n", "механизмы:\n- файл: a\n  вид: 3\n")
+                                  base.replace("вид: 1", "вид: 2"), base.replace("вид: 1", "вид: 3"))
     code, data, _ = s.queue(branch, "--json")
     mq.check("т5: код 1, rb-веток нет", (1, []), (code, rb_branches(s)))
     mq.check("т5: тревога одна", 1, len(alarms(s)))
@@ -141,8 +142,9 @@ def case_changed_both_list_item(tmp: Path) -> None:
     # Поломка: счёт записей не сверяется. Обе стороны заменили один элемент списка: объединение
     # даёт оба новых, повторных ключей нет, лишь записей больше суммы добавленного.
     print("т5б) обе стороны заменили один элемент списка — счёт записей не сходится")
-    s, branch, _ = conflict_stand(tmp, "t5b", REGISTRY, "механизмы:\n- a\n", "механизмы:\n- b\n",
-                                  "механизмы:\n- c\n")
+    base = mq.STAND_MAP + "механизмы:\n- a\n"
+    s, branch, _ = conflict_stand(tmp, "t5b", REGISTRY, base, base.replace("- a\n", "- b\n"),
+                                  base.replace("- a\n", "- c\n"))
     code, data, _ = s.queue(branch, "--json")
     mq.check("т5б: код 1, rb-веток нет", (1, []), (code, rb_branches(s)))
     mq.check("т5б: тревога одна", 1, len(alarms(s)))

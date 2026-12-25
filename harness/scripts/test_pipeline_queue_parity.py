@@ -230,6 +230,29 @@ def wrapper_cases():
         cases.check(f"В-3 обёртка, хук дописал «{line}»: код {want}", want, done.returncode)
 
 
+def door_card_cases(module, base):
+    """Дверь коммита открыта его карточкам, а не всей пачке: gate_env называет их списком."""
+    def cards_of(name, *messages):
+        git("checkout", "-qb", name, base)
+        for message in messages:
+            git("commit", "-qm", message, "--allow-empty", "--no-verify")
+        tip = git("rev-parse", "HEAD").stdout.strip()
+        git("checkout", "-q", "master")
+        env = module.gate_env(REPO, base, tip)
+        return env.get("HARNESS_PIPELINE_FORCE"), env.get("HARNESS_PIPELINE_DOOR_CARDS")
+
+    door_w1 = "первая\n\nDev-Map: hr.w1\nPipeline-Door: стенд\n"
+    plain_w2 = "вторая\n\nDev-Map: hr.w2\n"
+    ownerless = "ничья\n\nPipeline-Door: стенд\n"
+    cases.check("В-7 gate_env: дверь на hr.w1 — hr.w2 в списке карточек двери нет", ("1", "hr.w1"),
+                cards_of("door-one", door_w1, plain_w2))
+    cases.check("В-7 gate_env: двери обеих — обе, каждая раз", ("1", {"hr.w1", "hr.w2"}, 2),
+                (lambda force, ids: (force, set((ids or "").split()), len((ids or "").split())))(
+                    *cards_of("door-both", door_w1, door_w1, plain_w2 + "Pipeline-Door: стенд\n")))
+    cases.check("В-7 gate_env: дверь без трейлера карточки — списка нет, дверь общая", ("1", None),
+                cards_of("door-ownerless", door_w1, ownerless))
+
+
 def queue_cases():
     queue = os.environ.get("MERGE_QUEUE_UNDER_TEST") or HERE / "merge-queue.py"
     spec = importlib.util.spec_from_file_location("merge_queue_parity_probe", queue)
@@ -258,6 +281,7 @@ def queue_cases():
     clean = module.gate_env(REPO, base, base)
     cases.check("В-5 gate_env: без трейлера в ветке двери нет", (None, None),
                 (clean.get("HARNESS_PIPELINE_FORCE"), clean.get("HARNESS_PIPELINE_WHY")))
+    door_card_cases(module, base)
 
     git("read-tree", "-u", "-m", tip)
     code, out = stage([], env)
