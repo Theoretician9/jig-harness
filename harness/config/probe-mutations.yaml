@@ -19866,6 +19866,7 @@
     - 's@^    if \[ "\$FILE_MB" -gt "\$CAP_MB" \]; then$@    if false; then@'
     - 's@CAP_MB=\${ATTACHMENT_MAX_MB:-20}@CAP_MB=20@'
     - 's@\[ "\$CAP_MB" -gt "\$API_CAP_MB" \] && CAP_MB=\$API_CAP_MB@:@'
+    - 's#^\(        exec bash .*\) --вид "\$KIND" #\1 #'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'у новой строки method == file'
@@ -19890,6 +19891,7 @@
     - 'вложение больше предела уходит в Bot API'
     - 'предел вложения взят из кода, а не из ATTACHMENT_MAX_MB'
     - 'потолок Bot API для снимка не действует'
+    - 'авария демона «текст + --file»: код 0, ушли и текст, и файл'
   scripts/test_report_digest.sh:
     механизм:
     - scripts/report-digest.py

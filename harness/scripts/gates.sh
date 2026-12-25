@@ -795,6 +795,7 @@ done
 проверка "обёртка: старый индекс" bash scripts/test_git_commit_stale_index.sh
 проверка "приоритет релиза" python3 scripts/test_release_priority.py
 проверка "чтение скила-проба" python3 scripts/test_security_skill_by_read.py
+проверка "дверь отправки: самотест" bash scripts/tg_send.sh --selftest
 проверка "коды двери отправки" bash scripts/test_tg_send_door_codes.sh
 проверка "маршрут двери канала" bash scripts/test_tg_send_route.sh
 проверка "статус словами с картой" bash scripts/test_tg_send_status_text.sh

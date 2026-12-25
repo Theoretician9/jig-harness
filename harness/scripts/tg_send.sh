@@ -31,6 +31,23 @@ set -euo pipefail
 # сборке пакета 08.08.2026: 9500 знаков кириллицы уехали пятью частями вместо трёх.
 export LC_ALL=C.UTF-8
 
+# Самотест идёт на своём паспорте и в чистом окружении: окружение старше файла, поэтому
+# сессия, глушение канала или LOG_DIR звонящего меняли бы исход и вели в боевой журнал.
+# Паспорта установки может не быть вовсе (ворота на чистом дереве).
+if [ "${1:-}" = "--selftest" ] && [ -z "${TG_SELFTEST_STAND:-}" ]; then
+    STAND=$(mktemp -d)
+    trap 'rm -rf "$STAND"' EXIT
+    printf 'СТЕНДОВЫЙ-НЕ-ТОКЕН\n' > "$STAND/token"
+    {
+        printf 'PROJECT_DIR="%s"\n' "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+        printf 'LOG_DIR="%s"\nSECRETS_DIR="%s"\n' "$STAND" "$STAND"
+        printf 'TMUX_SESSION="стенд"\nAGENT_START_CMD="true"\nTG_CHAT_ID="0"\n'
+        printf 'TG_TOKEN_FILE="%s/token"\n' "$STAND"   # не-секрет: путь в каталоге стенда
+    } > "$STAND/install.conf"
+    env -i PATH="$PATH" HOME="${HOME:-/root}" TG_SELFTEST_STAND="$STAND" LOG_DIR="$STAND" \
+        HARNESS_HOME="$STAND" HARNESS_INSTALL_CONF="$STAND/install.conf" bash "$0" --selftest && exit 0 || exit $?
+fi
+
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
 INSTALL_CONF="${HARNESS_INSTALL_CONF:-$(konf_koren)/install.conf}"
 [ -r "$INSTALL_CONF" ] || { echo "tg_send: нет $INSTALL_CONF — установка не завершена (01-SPEC §0)"; exit 1; }
@@ -510,20 +527,9 @@ if [ "${1:-}" = "--selftest" ]; then
     # ворот. А съедь проверка ниже curl, самотест отправил бы владельцу файл
     # «ответ.txt» настоящим токеном. Окружение старше файла (строка 27), так
     # что подставной install.conf уводит и чат, и токен, и журнал.
-    GOLYJ_TMP=$(mktemp -d)
+    GOLYJ_TMP="$TG_SELFTEST_STAND"
     printf 'проба' > "$GOLYJ_TMP/ответ.txt"
-    printf 'СТЕНДОВЫЙ-НЕ-ТОКЕН\n' > "$GOLYJ_TMP/token"
-    {
-        printf 'PROJECT_DIR="%s"\n' "$PROJECT_DIR"
-        printf 'LOG_DIR="%s"\n' "$GOLYJ_TMP"
-        printf 'SECRETS_DIR="%s"\n' "$GOLYJ_TMP"
-        printf 'TMUX_SESSION="стенд"\n'
-        printf 'AGENT_START_CMD="true"\n'
-        printf 'TG_CHAT_ID="0"\n'
-        printf 'TG_TOKEN_FILE="%s/token"\n' "$GOLYJ_TMP"   # не-секрет: путь в mktemp-каталоге стенда
-    } > "$GOLYJ_TMP/install.conf"
-    GOLYJ_OUT=$(HARNESS_INSTALL_CONF="$GOLYJ_TMP/install.conf" \
-                bash "$0" --файл "$GOLYJ_TMP/ответ.txt" 2>&1) && GOLYJ_RC=0 || GOLYJ_RC=$?
+    GOLYJ_OUT=$(bash "$0" --вид авария --файл "$GOLYJ_TMP/ответ.txt" 2>&1) && GOLYJ_RC=0 || GOLYJ_RC=$?
     проба "БОЕВОЙ ПУТЬ: «--файл» без подписи отказывает, и причина названа" \
           "$([ "$GOLYJ_RC" != 0 ] && grep -q "без внятной подписи" <<< "$GOLYJ_OUT" && echo 1 || echo 0)"
     # БОЛЬНОЙ СЛУЧАЙ: проба не имеет права трогать боевой журнал недоставленного.
@@ -536,8 +542,8 @@ if [ "${1:-}" = "--selftest" ]; then
     printf '#!/bin/sh\nsed -n "s|.*/||;s|\\"\\$||p" >> "%s/calls"\necho "{\\"ok\\":true,\\"result\\":{\\"message_id\\":1}}"\n' \
         "$GOLYJ_TMP" > "$GOLYJ_TMP/bin/curl"
     chmod +x "$GOLYJ_TMP/bin/curl"
-    стенд() { env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT PATH="$GOLYJ_TMP/bin:$PATH" \
-                  HARNESS_INSTALL_CONF="$GOLYJ_TMP/install.conf" bash "$0" --несмотря-на-лимит "$@"; }
+    # Вид назван: без него весть демона служебная и до развилки отправки не доходит.
+    стенд() { PATH="$GOLYJ_TMP/bin:$PATH" bash "$0" --несмотря-на-лимит --вид авария "$@"; }
     : > "$GOLYJ_TMP/calls"
     стенд "Сводка архитектуры за день" --файл "$GOLYJ_TMP/ответ.txt" \
           --caption "Архитектура харнеса целиком, одним документом" >/dev/null 2>&1 && BOTH_RC=0 || BOTH_RC=$?
@@ -547,7 +553,6 @@ if [ "${1:-}" = "--selftest" ]; then
     стенд "Сводка за день" --молча >/dev/null 2>&1 && ODD_RC=0 || ODD_RC=$?
     проба "БОЛЬНОЙ СЛУЧАЙ: незнакомый флаг после текста — отказ 4, ничего не ушло" \
           "$([ "$ODD_RC" = 4 ] && [ ! -s "$GOLYJ_TMP/calls" ] && echo 1 || echo 0)"
-    rm -rf "$GOLYJ_TMP"
 
     rm -f "$PARTS_FILE"
     [ "$OK" = 1 ] && { echo "tg_send --selftest: все случаи прошли"; exit 0; }
@@ -855,8 +860,9 @@ fi
 # говорил «доставлено». Флаг после текста, кроме файла, — опечатка, не текст.
 if [ $# -gt 1 ] && [ "${1:-}" != "--file" ]; then
     if [ "$(канон_флаг "$2")" = "--file" ]; then
-        bash "$0" "${LIMIT_FLAGS[@]}" "$1" || exit $?
-        exec bash "$0" "${LIMIT_FLAGS[@]}" "${@:2}"
+        # Вид — обеим половинам: без него весть демона ушла бы под капот с кодом 0.
+        bash "$0" "${LIMIT_FLAGS[@]}" --вид "$KIND" "$1" || exit $?
+        exec bash "$0" "${LIMIT_FLAGS[@]}" --вид "$KIND" "${@:2}"
     fi
     case "$2" in
         --*) echo "tg_send: ОТКАЗ — незнакомый флаг «$2» после текста; известны: --file /путь [--caption «подпись»]" >&2
