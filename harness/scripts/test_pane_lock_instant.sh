@@ -62,6 +62,7 @@ WARDEN="$DEMONS/session-warden.sh"
 LIMIT_WATCH="$DEMONS/limit-watch.sh"
 DISPATCHER="$KOREN/scripts/tg-dispatcher.sh"
 MODEL_SH="$KOREN/scripts/model.sh"
+START_AGENT="$KOREN/scripts/start-agent.sh"
 PAUSE_PY="$KOREN/scripts/pause.py"
 LIMIT_MARK="$KOREN/scripts/limit_mark.py"
 for f in "$PANE_LIB" "$WARDEN" "$LIMIT_WATCH" "$DISPATCHER" "$MODEL_SH" "$PAUSE_PY" "$LIMIT_MARK" "$CONF_SEED"; do
@@ -858,13 +859,13 @@ elif mode == "anywhere":  # во всём файле, кроме коммент�
 PYEOF
     warden_text "$WARDEN" > "$T/session-warden.sh"
     demon_text "$DISPATCHER" > "$T/tg-dispatcher.sh"
-    IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$T/session-warden.sh" "$T/tg-dispatcher.sh" "$LIMIT_WATCH" "$MODEL_SH")"
-    echo "  файлов-писателей судимо: 4 (session-warden.sh, tg-dispatcher.sh, limit-watch.sh, model.sh); зовов двери: $DOORS"
+    IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$T/session-warden.sh" "$T/tg-dispatcher.sh" "$LIMIT_WATCH" "$MODEL_SH" "$START_AGENT")"
+    echo "  файлов-писателей судимо: 5 (session-warden.sh, tg-dispatcher.sh, limit-watch.sh, model.sh, start-agent.sh); зовов двери: $DOORS"
     [ "$BAD" = 0 ] || echo "  мимо двери: $WHERE"
     case_check "(а) писателей в панель мимо двери (tmux send-keys / send_to_pane / pane_send_now вне pane.sh) — 0" "0" "$BAD"
     case_check "(а) двери зовутся (набор не пуст: pane_kick_owner|pane_kick_service|pane_command)" "да" \
         "$([ "${DOORS:-0}" -gt 0 ] && echo да || echo нет)"
-    for fw in "$T/session-warden.sh" "$T/tg-dispatcher.sh" "$LIMIT_WATCH" "$MODEL_SH"; do
+    for fw in "$T/session-warden.sh" "$T/tg-dispatcher.sh" "$LIMIT_WATCH" "$MODEL_SH" "$START_AGENT"; do
         IFS='|' read -r BAD DOORS WHERE <<< "$(python3 "$T/code.py" writers "$fw")"
         case_check "(а) $(basename "$fw") зовёт дверь хотя бы раз" "да" "$([ "${DOORS:-0}" -gt 0 ] && echo да || echo нет)"
     done

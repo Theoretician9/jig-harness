@@ -240,9 +240,10 @@ pane_deploy_alive() {  # $1 = tmux-сессия → 0 идёт, 1 нет, 2 уз
 # Держит ли выход живая работа окна: «Exit and stop tasks» гасит фоновые задачи сессии, и выкат
 # среди них обрывается посреди работы. Ожидание с пределом: выкату — ROTATE_FINISHING_MAX_MIN,
 # прочей задаче — ROTATE_TASK_WAIT_SEC; ждущая журнал `tail -f` не кончается сама.
+# Срок считается для пары «работа, сессия»: окно роли зовётся одинаково у каждой смены.
 # EXIT_DEPLOY_LIVE=1 — в окне выкат: и за пределом его не останавливают, а уходят фоном.
 exit_waits_work() {  # $1=tmux-сессия $2=sid → 0 ждать, 1 выходить
-    local mark="$LOG_DIR/exit-waits-work.$1.stamp" now since="" kind="" was="" cap=0 rc=0
+    local mark="$LOG_DIR/exit-waits-work.$1.stamp" now since="" kind="" was="" was_sid="" cap=0 rc=0
     EXIT_DEPLOY_LIVE=0
     pane_deploy_alive "$1" || rc=$?
     if [ "$rc" != 1 ]; then
@@ -254,10 +255,10 @@ exit_waits_work() {  # $1=tmux-сессия $2=sid → 0 ждать, 1 выхо�
         return 1
     fi
     now=$(date +%s)
-    [ ! -f "$mark" ] || read -r was since < "$mark" || true
-    if [ "$was" != "$kind" ] || ! [[ "$since" =~ ^[0-9]+$ ]]; then
+    [ ! -f "$mark" ] || read -r was was_sid since < "$mark" || true
+    if [ "$was $was_sid" != "$kind ${2:-?}" ] || ! [[ "$since" =~ ^[0-9]+$ ]]; then
         since=$now
-        printf '%s %s\n' "$kind" "$since" > "$mark"
+        printf '%s %s %s\n' "$kind" "${2:-?}" "$since" > "$mark"
         jlog "rotate_exit_held" "$2" "выход '$1' ждёт живую работу ($kind), предел ${cap}с"
     fi
     if [ $(( now - since )) -lt "$cap" ]; then

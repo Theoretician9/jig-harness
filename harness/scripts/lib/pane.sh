@@ -66,9 +66,13 @@ pane_screen_asks() {  # экран на stdin; 0 — вопрос открыт
 
 # 0 — вводить можно. 1 — открыт вопрос (след в журнале доставки) или tmux завис на снимке:
 # ввод вис бы так же и держал звонящего второй предел. Снимок просто не удался — ввод идёт.
+# В оболочке вопроса нет: экран вышедшего агента застывает над приглашением, и отказ по нему
+# не дал бы поднять агента никогда.
 pane_no_question() {
     pane_tmux capture-pane -p -t "${TMUX_SESSION:-}" 2>/dev/null || { [ -z "${PANE_HUNG:-}" ]; return; }
     pane_screen_asks <<< "$PANE_OUT" || return 0
+    pane_cmd_set
+    case "$PANE_CMD" in bash|sh|zsh|dash) return 0 ;; esac
     PANE_HUNG="вопрос на экране: ввод не подан, Enter ответил бы на него за владельца"
     [ -z "${LOG_DIR:-}" ] || HARNESS_LOG_DIR="$LOG_DIR" harness_event доставка scripts/lib/pane.sh \
         delivery.question_open held "окно=${TMUX_SESSION:-}" "когда=$(date +%s.%N)"

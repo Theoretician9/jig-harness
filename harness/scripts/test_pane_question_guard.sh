@@ -107,6 +107,67 @@ rc=0; pane_command keys "cd '/srv' && claude" Enter || rc=$?
 case_check "команда запуска в открытый вопрос: отказ, клавиш нет" "1 " "$rc $(typed)"
 case_check "причина названа" "вопрос на экране" "${PANE_REFUSAL%%:*}"
 
+echo "── агент вышел, вопрос застыл над приглашением оболочки ──"
+TMUX_SESSION=w-frozen; RAN="$T/frozen.ran"
+tmux new-session -d -s "$TMUX_SESSION" -x 130 -y 60 \
+    "cat '$SCREENS/dialog-trust.txt'; PS1='srv> ' exec bash --norc --noprofile"
+for i in $(seq 100); do
+    text_has "$(tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null)" -F -- 'srv>' && break; sleep 0.1
+done
+case_check "условие: экран читается как открытый вопрос, в окне оболочка" "да bash" \
+    "$(tmux capture-pane -p -t "=$TMUX_SESSION:" > "$T/frozen.txt"; asks "$T/frozen.txt") $(pane_cmd)"
+rc=0; pane_command keys "touch '$RAN'" Enter || rc=$?
+for i in $(seq 30); do [ -e "$RAN" ] && break; sleep 0.1; done
+case_check "команда запуска в оболочку под застывшим вопросом исполнена" "0 да" \
+    "$rc $([ -e "$RAN" ] && echo да || echo нет)"
+
+echo "── start-agent.sh --в-панель: вопрос открылся после его проверки панели ──"
+# Подменный tmux один раз отвечает «в панели bash», дальше — настоящий: за это время агент встал.
+start_into_pane() {  # окно; код и вывод start-agent.sh
+    local real; real=$(command -v tmux)
+    mkdir -p "$T/race"; rm -f "$T/race/asked"
+    printf 'PROJECT_DIR="%s"\nLOG_DIR="%s"\nTMUX_SESSION="%s"\n' "$T" "$LOG_DIR" "$1" > "$T/race/install.conf"
+    printf 'AGENT_START_CMD="sleep 30"\n' > "$T/race/harness.conf"
+    cat > "$T/race/tmux" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *pane_current_command*) [ -e "$T/race/asked" ] || { : > "$T/race/asked"; echo bash; exit 0; } ;; esac
+exec "$real" "\$@"
+STUB
+    chmod +x "$T/race/tmux"
+    PATH="$T/race:$PATH" TMUX_SESSION="$1" PROJECT_DIR="$T" KICK_CMD=true HARNESS_SWITCH_STATE_DIR="$T/race" \
+        HARNESS_INSTALL_CONF="$T/race/install.conf" HARNESS_CONF="$T/race/harness.conf" \
+        bash "$KOREN/scripts/start-agent.sh" --в-панель 2>&1
+}
+show dialog-rm-dangerous; rm -f "$LOG_DIR/agent-started.at"
+rc=0; out=$(start_into_pane "$TMUX_SESSION") || rc=$?
+case_check "start-agent.sh: условие — проверку панели прошёл" да "$([ -e "$T/race/asked" ] && echo да || echo нет)"
+case_check "start-agent.sh: в открытый вопрос не ушло ничего, код отказа" "1 " "$rc $(typed)"
+case_check "start-agent.sh: причина названа" да "$(text_has "$out" -F 'вопрос на экране' && echo да || echo нет)"
+case_check "start-agent.sh: метки запуска нет" нет "$([ -e "$LOG_DIR/agent-started.at" ] && echo да || echo нет)"
+
+echo "── start-agent.sh: новая сессия поднимается и без очереди нажатий ──"
+# Отказ двери оставил бы пустую оболочку, а повторный запуск отвечал бы «уже есть» с кодом 0.
+raise_new() {  # окно, каталог журналов; код и команда окна
+    local rc=0 i
+    mkdir -p "$T/new"
+    printf 'PROJECT_DIR="%s"\nLOG_DIR="%s"\nTMUX_SESSION="%s"\n' "$T" "$2" "$1" > "$T/new/install.conf"
+    printf 'AGENT_START_CMD="sleep 30"\n' > "$T/new/harness.conf"
+    TMUX_SESSION="$1" LOG_DIR="$2" PROJECT_DIR="$T" PANE_TMUX_TIMEOUT=1 PANE_ENTER_DELAY=0.1 \
+        KICK_CMD="touch $T/new/$1.kick" HARNESS_SWITCH_STATE_DIR="$T/new" \
+        HARNESS_INSTALL_CONF="$T/new/install.conf" HARNESS_CONF="$T/new/harness.conf" \
+        bash "$KOREN/scripts/start-agent.sh" > "$T/new/$1.out" 2>&1 || rc=$?
+    for i in $(seq 50); do
+        [ "$(TMUX_SESSION="=$1:" pane_cmd)" = sleep ] && [ -e "$T/new/$1.kick" ] && break; sleep 0.1
+    done
+    echo "$rc $(TMUX_SESSION="=$1:" pane_cmd) $([ -e "$T/new/$1.kick" ] && echo пинок || echo без-пинка)"
+}
+mkdir -p "$T/nolock"; : > "$T/nolock/locks"  # на месте каталога локов файл: лок не открыть и root
+case_check "лок не открыть: агент запущен, пинок заказан" "0 sleep пинок" "$(raise_new w-new-nolock "$T/nolock")"
+mkdir -p "$T/busy/locks/services"
+exec {BUSY_FD}>>"$T/busy/locks/services/pane.lock"; flock "$BUSY_FD"
+case_check "лок занят другим: агент запущен, пинок заказан" "0 sleep пинок" "$(raise_new w-new-busy "$T/busy")"
+exec {BUSY_FD}>&-
+
 echo "── вопроса нет: пинок доходит как прежде ──"
 for name in calm-idle calm-quote calm-working; do
     show "$name"; before=$(held)

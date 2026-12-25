@@ -34,6 +34,7 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 # Поймано первым же коммитом после правки, 12.09.2026.
 konf_zagruzit PROJECT_DIR LOG_DIR TMUX_SESSION SECRETS_DIR AGENT_START_CMD CTX_WINDOW_TOKENS
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/agent_pane_log.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/pane.sh"
 
 TMUX_SESSION="${TMUX_SESSION:-agent}"
 AGENT_START_CMD="${AGENT_START_CMD:-claude --dangerously-skip-permissions}"
@@ -45,6 +46,16 @@ AGENT_START_CMD="$(komanda_agenta "$AGENT_START_CMD")"
 PROJECT_DIR="${PROJECT_DIR:-$HOME}"
 
 raised=0
+
+# Команда агента — дверью окна (pane.sh): в открытый вопрос она не вводится. В живом окне — под
+# общим локом нажатий (pane_command). В только что созданном — без лока (pane_command_locked):
+# делить окно не с кем, а отказ лока оставил бы пустую оболочку, которую повтор сочтёт поднятой.
+# Имя окна точное, «=имя:»: голое находит по префиксу и дорабатывающую «<имя>-old-<epoch>».
+enter_start_command() {  # дверь, сессия, команда
+    TMUX_SESSION="=$2:" "$1" keys "$3" Enter \
+        || { echo "команда запуска в сессию '$2' не подана: $PANE_REFUSAL" >&2; return 1; }
+    [ -z "${LOG_DIR:-}" ] || agent_started_mark "$LOG_DIR"
+}
 
 поднять() {  # имя сессии, рабочий каталог, команда
     # Точное имя: после ротации с преемником рядом живёт «<имя>-old-<epoch>», а голое
@@ -71,8 +82,7 @@ raised=0
     # Запись панели включается ДО команды: выход агента сразу после ввода — как
     # раз тот случай, ради которого она нужна.
     [ -z "${LOG_DIR:-}" ] || pane_log_attach "$1" "$LOG_DIR"
-    tmux send-keys -t "=$1:" "$3" Enter
-    [ -z "${LOG_DIR:-}" ] || agent_started_mark "$LOG_DIR"
+    enter_start_command pane_command_locked "$1" "$3" || return 1
     echo "сессия '$1' поднята с оболочкой, агент запущен вводом: $3"
 }
 
@@ -97,8 +107,7 @@ if [ "${1:-}" = "--в-панель" ]; then
         pane_now=$(tmux display-message -p -t "=$TMUX_SESSION:" '#{pane_current_command}')
         case "$pane_now" in
             bash|sh|zsh|dash)
-                tmux send-keys -t "=$TMUX_SESSION:" "$AGENT_START_CMD" Enter
-                [ -z "${LOG_DIR:-}" ] || agent_started_mark "$LOG_DIR"
+                enter_start_command pane_command "$TMUX_SESSION" "$AGENT_START_CMD" || exit 1
                 echo "в панели сессии '$TMUX_SESSION' была оболочка — агент запущен вводом: $AGENT_START_CMD" ;;
             *) echo "в панели сессии '$TMUX_SESSION' работает «$pane_now», не оболочка — ничего не ввожу" ;;
         esac

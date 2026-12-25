@@ -75,7 +75,7 @@ sed -n '/^pane_screen_asks() {/,/^}/p' "$HERE/lib/pane.sh" >> "$FUNCS"
 STUBS="$STAND/stubs.sh"
 cat > "$STUBS" <<'EOF'
 VT=0; SHOWN=0; PANE=node
-date() { if [ "${1:-}" = +%s ]; then echo $((1766000000 + VT / 1000)); else command date "$@"; fi; }
+date() { if [ "${1:-}" = +%s ]; then echo $((${CLOCK_FROM:-1766000000} + VT / 1000)); else command date "$@"; fi; }
 # Выкат в окне: идёт до DEPLOY_UNTIL_MS виртуальных часов.
 pane_deploy_alive() { [ "$VT" -lt "${DEPLOY_UNTIL_MS:-0}" ]; }
 SCREEN_TEXT=$(cat "$SCREEN_FILE")
@@ -139,7 +139,7 @@ run() {  # $1=имя прогона, остальное — переменные
     local name="$1"; shift
     EV="$STAND/$name.events"; : > "$EV"
     env "$@" EV="$EV" SCREEN_FILE="$SCREEN_FILE" FUNCS="$FUNCS" STUBS="$STUBS" \
-        TMUX_SESSION=стенд SESSION_ID=s1 REASON=проба LOG_DIR="$STAND" HARNESS_SCRIPTS="$STAND" \
+        TMUX_SESSION=стенд SESSION_ID="${RUN_SID:-s1}" REASON=проба LOG_DIR="$STAND" HARNESS_SCRIPTS="$STAND" \
         ROTATE_FINISH_TIMEOUT_SEC=900 PANE_ENTER_DELAY=0.7 AGENT_START_TIMEOUT_SEC=60 \
         ROTATION_WAITED_SEC=0 JUDGE_HELPERS=0 AGENT_USER=agent \
         bash -c 'set -uo pipefail; source "$FUNCS"; source "$STUBS"; rc=0; rotate_full || rc=$?; ev "конец $rc"' \
@@ -208,9 +208,14 @@ run deploy_capped FORCE_ROTATE=1 DEPLOY_UNTIL_MS=999999999 ROTATE_FINISHING_MAX_
 case_check "предел вышел, выкат жив: выбран пункт 2 «уйти фоном»" "клавиша 2" \
     "$(grep -m1 -oE 'клавиша [^E].*' "$STAND/deploy_capped.events")"
 case_check "предел вышел: «остановить задачи» не нажато ни разу" "0" "$(count deploy_capped 'клавиша 1')"
+# Окно роли зовётся одинаково у каждой смены: срок ожидания прошлой смены новой не достаётся.
+RUN_SID=s2 run deploy_next FORCE_ROTATE=1 DEPLOY_UNTIL_MS=300000 ROTATE_FINISHING_MAX_MIN=10 CLOCK_FROM=1766100000
+case_check "следующая смена того же окна ждёт свой выкат с нуля (<300 с — только Escape)" "0" \
+    "$(awk '$2 == "клавиша" && $3 != "Escape" && $1 < 300' "$STAND/deploy_next.events" | wc -l)"
+case_check "ожидание следующей смены записано своим событием" "1" "$(count deploy_next 'журнал rotate_exit_held')"
 
 if [ "$CASES_FAILED" -gt 0 ]; then
-    for n in forced control helpers raised deploy deploy_control deploy_capped; do
+    for n in forced control helpers raised deploy deploy_control deploy_capped deploy_next; do
         [ -f "$STAND/$n.events" ] || continue
         echo "── события прогона $n ──"; cat "$STAND/$n.events"; tail -5 "$STAND/$n.out"
     done
