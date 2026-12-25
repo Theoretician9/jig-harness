@@ -17,7 +17,7 @@ flock(1) в демонах master-gates.sh и memory-commit.sh. Они расх�
       закрытия stdin; за пределом «ОТКАЗ: …» и код 1 (это держатель publish.sh);
       `queue_lock.py who <log_dir>` — «держатель <pid>[, <pid>]» или «свободен», код 0.
   * Все, кто берёт замок (список — разбором исходников), зовут queue_lock, а не своё flock;
-    держателя MERGE_QUEUE_HOLDER_PY в publish.sh нет. Самотест publish.sh (--selftest) — свои
+    держателя MERGE_QUEUE_HOLDER_PY в publish.sh и его частях нет. Самотест publish.sh (--selftest) — свои
     подставные держатели, он из разбора исключён.
   * Python-путь очереди (merge-queue.py take_lock) и путь publish.sh (CLI hold) исключают друг
     друга на одном файле во временном каталоге.
@@ -37,6 +37,9 @@ import tempfile
 import time
 import types
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 
 ROOT = Path(os.environ.get("HARNESS_QUEUE_LOCK_ROOT") or Path(__file__).resolve().parents[1])
 LIB = ROOT / "scripts" / "lib" / "queue_lock.py"
@@ -107,14 +110,18 @@ def parse_cases() -> None:
                for n, line in hits if LOCK_NAME in line]
     check(f"имя {LOCK_NAME} в коде — только в scripts/lib/queue_lock.py", not literal,
           f"своё имя замка у {len(literal)}: {', '.join(literal)}")
-    own = [rel(p) for p, hits in sites.items() if p != LIB
-           and not any(CALLS_LIB.search(line) for _, line in hits)]
+    # Разрезанный файл — один держатель: функцию замка из одной части зовут другая часть и точка входа.
+    holders: dict[str, list[str]] = {}
+    for p, hits in sites.items():
+        if p != LIB:
+            holders.setdefault(demon_parts.whole_of(rel(p)), []).extend(line for _, line in hits)
+    own = [name for name, lines in holders.items() if not any(map(CALLS_LIB.search, lines))]
     check("каждый держатель зовёт queue_lock, а не своё flock", not own,
           f"без queue_lock: {', '.join(own)}")
-    publish = ROOT / "scripts" / "publish.sh"
-    twin = [n for n, line in code_lines(publish) if "MERGE_QUEUE_HOLDER_PY" in line]
-    check("в publish.sh нет своего держателя MERGE_QUEUE_HOLDER_PY", not twin,
-          f"publish.sh:{','.join(map(str, twin))}")
+    publish = [ROOT / "scripts" / "publish.sh", *demon_parts.parts_of(ROOT, "scripts/publish.sh")]
+    twin = [f"{rel(p)}:{n}" for p in publish for n, line in code_lines(p) if "MERGE_QUEUE_HOLDER_PY" in line]
+    check("в publish.sh и его частях нет своего держателя MERGE_QUEUE_HOLDER_PY", len(publish) > 1 and not twin,
+          ", ".join(twin) or "частей publish.sh не найдено")
 
 
 # ───────────────────────────── поведение ─────────────────────────────

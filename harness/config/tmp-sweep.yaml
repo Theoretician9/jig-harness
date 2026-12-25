@@ -146,7 +146,7 @@
   - "train-takes-master-gates-"  # scripts/test_train_takes_master_gates.py:305
   - "train-takes-typical-"  # scripts/test_train_takes_typical_copy.py:278
   - "train-bridge-shadow-"  # scripts/test_train_bridge_shadow.py:305
-  # Механизм: файл ошибки замка 1 публикации (scripts/publish.sh:237) живёт секунды
+  # Механизм: файл ошибки замка 1 публикации (scripts/lib/publish_gates.sh:133) живёт секунды
   # одной проверки записи пропуска и удаляется сразу; срок отходов (2 ч давлением)
   # живой файл не застанет, остаётся только от убитого хода.
   - "publish-waiver-"
@@ -175,7 +175,7 @@
   - "pipeline-history-probe-"         # scripts/test_pipeline_history_one_pass.py:37
   - "pipeline-parity-probe-"          # scripts/test_pipeline_queue_parity.py:51
   - "quarantine-renewal-probe-"       # scripts/test_quarantine_renewal.py:245
-  - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:319
+  - "queue-lock-probe-"               # scripts/test_queue_lock_single.py:326
   - "queue-traces-probe-"             # scripts/test_queue_install_traces.py:116
   - "rerun-red-"                      # scripts/test_rerun_red_test_files.py:55
   - "set-owner-tz-"                   # scripts/test_set_owner_time_zone.sh:43
@@ -471,7 +471,7 @@
   - "mq-presubmit-"          # scripts/merge-queue.py:3701
   - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
   - "promise-carriers-"      # scripts/check-promise-carriers.py:240
-  - "publish-typical-run-"   # scripts/publish.sh:290
+  - "publish-typical-run-"   # scripts/publish.sh:112
   - "harness-commit-err."    # scripts/git-commit-locked.sh:200
   - "door-checks-parallel."  # scripts/test_door_checks_parallel.sh:35
   - "door-conc-proba."  # scripts/test_door_checks_concurrent.sh:36

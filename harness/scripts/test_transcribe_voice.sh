@@ -114,5 +114,20 @@ echo "— обычная расшифровка"
 check "голосовое расшифровано (код 0)" "0" "$(run 5000000 "$T/voice.oga")"
 check "голосовое идёт с VAD" "да" "$(has '^transcribe voice.oga vad=1' "$T/calls")"
 
+# Находка копии сети 04.12: под нагрузкой машины расшифровка не укладывалась в
+# постоянные 600 с. Срок — ключ VOICE_TRANSCRIBE_SEC, растёт с нагрузкой на ядро до 4 раз.
+echo "— срок расшифровки от нагрузки"
+printf 'VOICE_TRANSCRIBE_SEC="100"\n' > "$T/harness.conf"
+ceiling() {  # $1 = нагрузка за минуту, ядер 4
+    HARNESS_CONF="$T/harness.conf" VOICE_VENV="$T/venv" timeout 20 python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import transcribe_voice
+print(transcribe_voice.потолок_расшифровки(float(sys.argv[2]), 4))' "$KOREN/scripts" "$1" 2>&1 | tail -1
+}
+check "машина свободна (нагрузка 2 на 4 ядра) — срок из ключа, 100 с" "100" "$(ceiling 2)"
+check "БОЛЬНОЙ: нагрузка 12 на 4 ядра — срок втрое, 300 с" "300" "$(ceiling 12)"
+check "нагрузка 40 на 4 ядра — не больше четырёх сроков, 400 с" "400" "$(ceiling 40)"
+
 if [ "$ok" = 1 ]; then echo "ПРОБА ЗЕЛЁНАЯ: путей $paths"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: путей $paths"; exit 1

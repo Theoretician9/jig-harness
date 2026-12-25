@@ -1931,7 +1931,7 @@ def r5_live_stand(name: str, journals: tuple, conf: dict | None = None) -> Stand
 
 
 def r5_shot(stand: Stand, title: str, object_id: str) -> dict:
-    proc = stand.run("--один-снимок")
+    proc = stand.run("--один-снимок", **getattr(stand, "doors", {}))
     obj = r5_object(stand.snapshot(), object_id)
     check(proc.returncode == 0 and obj, f"{title}: снимок, объект {object_id} есть",
           f"{title}: {why(proc)}; объекта {object_id} нет")
@@ -2069,6 +2069,7 @@ def case_r5_shift() -> None:
 R5_RETIRED = "4697aede-0000-4000-8000-00000000000a"
 R5_SUCCESSOR = "add93d7b-0000-4000-8000-00000000000b"
 R5_DEAD = "dead0000-0000-4000-8000-00000000000c"
+R5_RETIRED_RATES = {"seven_day": {"used_percentage": 97, "resets_at": int(time.time()) + 3 * 86400}}
 
 
 def claude_registry(stand: Stand, now: dt.datetime, live: bool = True) -> dict:
@@ -2505,14 +2506,17 @@ def human_count(n: int) -> str:
 
 def fuel_stand(name: str, windows: dict | None, account: str | None = "beta",
                held_min: float | None = None) -> tuple[Stand, int | None]:
-    """windows: {окно: (доля, сброс через секунд)}; файл лимитов не пишется при None."""
-    stand = r5_live_stand(name, ("придержано-лимитом", "account-switch"))
+    """windows: {окно: (доля, сброс через секунд)} смены; файл лимитов не пишется при None. Рядом —
+    снимок отставной смены: её 97 % не должны попасть ни в один случай."""
+    stand = r5_live_stand(name, ("придержано-лимитом", "account-switch"), conf={"TMUX_SESSION": "agent"})
+    stand.doors = claude_registry(stand, now_local())
     if windows is not None:
         moment = time.time()
         rates = {key: {"used_percentage": share, "resets_at": int(moment + ahead)}
                  for key, (share, ahead) in windows.items()}
         (stand.panel / "лимиты-подписки.json").write_text(
-            json.dumps({"ts": moment, "rate_limits": rates}), encoding="utf-8")
+            json.dumps({"sessions": {R5_SUCCESSOR: {"ts": moment, "rate_limits": rates},
+                                     R5_RETIRED: {"ts": moment, "rate_limits": R5_RETIRED_RATES}}}), encoding="utf-8")
     if account:
         (stand.state / "account").mkdir(parents=True, exist_ok=True)
         (stand.state / "account" / "state.json").write_text(json.dumps({"идёт": account}), encoding="utf-8")
@@ -2532,7 +2536,8 @@ def fuel_stand(name: str, windows: dict | None, account: str | None = "beta",
 
 def reset_stamp(stand: Stand, window: str) -> str:
     """Сброс окна из файла стенда: минута берётся из записанного resets_at, не из часов пробы."""
-    rates = json.loads((stand.panel / "лимиты-подписки.json").read_text(encoding="utf-8"))["rate_limits"]
+    rates = json.loads((stand.panel / "лимиты-подписки.json").read_text(encoding="utf-8"))
+    rates = rates["sessions"][R5_SUCCESSOR]["rate_limits"]
     return dt.datetime.fromtimestamp(rates[window]["resets_at"]).strftime("%d.%m %H:%M")
 
 
@@ -2579,6 +2584,14 @@ def case_r5_fuel() -> None:
           "прошедший сброс — «лимит: нет свежих данных», число null, ни старого процента, ни 0 %",
           f"fuel {r5_dump(fuel)}")
     check(fuel.get("состояние") == "quiet", "нет свежих данных: quiet", f"fuel.состояние {fuel.get('состояние')!r}")
+
+    stand, _ = fuel_stand("r5-fuel-foreign", {})
+    limits = stand.panel / "лимиты-подписки.json"
+    limits.write_text(json.dumps({"sessions": {R5_RETIRED: {"ts": time.time(), "rate_limits": R5_RETIRED_RATES}}}),
+                      encoding="utf-8")
+    fuel = r5_shot(stand, "снимок только у отставной смены, 97 %", "fuel")
+    check(fuel.get("число") is None and "лимит: нет свежих данных" in (fuel.get("строки") or []),
+          "чужие проценты не показаны: «лимит: нет свежих данных»", f"fuel {r5_dump(fuel)}")
 
     stand, _ = fuel_stand("r5-fuel-nofile", None, account=None)
     fuel = r5_shot(stand, "файла лимитов нет, аккаунта нет", "fuel")

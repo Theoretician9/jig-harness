@@ -111,8 +111,11 @@ def transfer(before: str, after: str, live: str, task_ids: list) -> tuple[str, i
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    for name, dest in (("--до", "before"), ("--после", "after"), ("--карта", "live"), ("--валидатор", "gate")):
-        parser.add_argument(name, dest=dest, type=Path, required=True)
+    # Не циклом: какой довод — карта, check-map-writers.py читает из самого вызова.
+    parser.add_argument("--до", dest="before", type=Path, required=True)
+    parser.add_argument("--после", dest="after", type=Path, required=True)
+    parser.add_argument("--карта", dest="live", type=Path, required=True)
+    parser.add_argument("--валидатор", dest="gate", type=Path, required=True)
     parser.add_argument("--задачи", dest="tasks", nargs="+", required=True)
     args = parser.parse_args()
     before, after = (path.read_text(encoding="utf-8") for path in (args.before, args.after))

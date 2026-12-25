@@ -8,7 +8,7 @@
 Что ловится:
   - сводка судит по полю «лимиты» state.json без свежести (старый упор = «в лимите»);
   - процент окна, чей сброс уже прошёл, выдан за текущий;
-  - проценты строки состояния приписаны не аккаунту смены;
+  - проценты строки состояния приписаны не аккаунту написавшей их сессии;
   - ошибка оплаты / истёкший вход в последнем вызове не стали статусом;
   - в сводку утёк отпечаток, организация или ключ;
   - дата оплаты не из файла, или отсутствующая дата не null;
@@ -20,12 +20,14 @@
 поднимается на свободном порту. Боевые аккаунты не трогаются.
 
 Двери мутаций: ACCOUNT_STATUS_UNDER_TEST (копия scripts/lib/account_status.py),
-MCP_CONNECTOR_UNDER_TEST (копия harness/panel/mcp_connector.py).
+MCP_CONNECTOR_UNDER_TEST (копия harness/panel/mcp_connector.py), STATUSLINE_LIMITS_BIN
+(копия scripts/statusline_limits.py).
 
     python3 scripts/test_account_connector.py
     python3 scripts/test_account_connector.py --живьём   # и настоящая сводка машины через MCP стенда
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -44,6 +46,7 @@ ROOT = HERE.parent
 LIB = Path(os.environ.get("ACCOUNT_STATUS_UNDER_TEST") or HERE / "lib" / "account_status.py")
 MCP = Path(os.environ.get("MCP_CONNECTOR_UNDER_TEST") or ROOT / "harness" / "panel" / "mcp_connector.py")
 CLI = HERE / "account-status.py"
+LINE = Path(os.environ.get("STATUSLINE_LIMITS_BIN") or HERE / "statusline_limits.py")
 
 failed = total = 0
 
@@ -92,9 +95,9 @@ STATE = {
         "p2": {"сброс": int(NOW - 3600), "окно": "seven_day", "когда": iso(NOW - 2 * 86400)},
     },
 }
-SNAPSHOT = {"ts": NOW - 60, "session_id": "s-1",
-            "rate_limits": {"seven_day": {"used_percentage": 93, "resets_at": int(NOW + 4 * 86400)},
-                            "five_hour": {"used_percentage": 20, "resets_at": int(NOW - 10)}}}
+SNAPSHOT = {"s-1": {"ts": NOW - 60, "rate_limits": {
+    "seven_day": {"used_percentage": 93, "resets_at": int(NOW + 4 * 86400)},
+    "five_hour": {"used_percentage": 20, "resets_at": int(NOW - 10)}}}}
 
 
 def mark(fp, ts=None):
@@ -136,7 +139,7 @@ def lib_cases(lib):
     print("── сводка ──")
     calls = lib.read_stream_calls_from_text(STREAM, file_mtime=NOW - 100)
     summary = lib.build(PROFILES, STATE, SNAPSHOT, calls,
-                        [{"role": "смена", "account": "p1"}, {"role": "демоны", "account": "p1"}],
+                        [{"role": "смена", "account": "p1", "session_id": "s-1"}, {"role": "демоны", "account": "p1"}],
                         {"p2": "2027-01-10"}, NOW)
     rows = {r["name"]: r for r in summary["accounts"]}
     case("все профили в сводке, по порядку", [r["name"] for r in summary["accounts"]] == [p["имя"] for p in PROFILES],
@@ -183,10 +186,33 @@ def lib_cases(lib):
     stale = lib.build(PROFILES[:1], {"лимиты": old_hit}, None, {}, [], {}, NOW)
     case("упор трёхдневной давности без других улик — не «в лимите»", stale["accounts"][0]["status"] == "unmeasured",
          stale["accounts"][0]["status"])
-    other = lib.build(PROFILES[:2], {"идёт": "p2"}, SNAPSHOT, {}, [{"role": "смена", "account": "p2"}], {}, NOW)
-    case("строка состояния приписана аккаунту смены, не первому профилю",
+    other = lib.build(PROFILES[:2], {"идёт": "p2"}, SNAPSHOT, {}, [{"role": "смена", "account": "p2", "session_id": "s-1"}], {}, NOW)
+    case("строка состояния приписана аккаунту своей сессии, не первому профилю",
          other["accounts"][0]["seven_day"]["used_pct"] is None and other["accounts"][1]["seven_day"]["used_pct"] == 93,
          [a["seven_day"] for a in other["accounts"]])
+
+    def shares(sessions, snapshots):
+        built = lib.build(PROFILES[:2], {"идёт": "p1"}, snapshots, {}, sessions, {}, NOW)
+        return [a["seven_day"]["used_pct"] for a in built["accounts"]]
+
+    def snap(share, ago, reset=NOW + 86400):
+        return {"ts": NOW - ago, "rate_limits": {"seven_day": {"used_percentage": share, "resets_at": int(reset)}}}
+    shift = {"role": "смена", "account": "p1", "session_id": "s-1"}
+    late = {"role": "дорабатывающая смена", "account": "p2", "session_id": "s-2"}
+    both = {"s-1": snap(26, 60), "s-2": snap(3, 5)}
+    case("две сессии: каждому аккаунту — проценты своей", shares([shift, late], both) == [26, 3],
+         shares([shift, late], both))
+    case("снимок сессии без живого процесса не показан", shares([shift], {"s-9": snap(3, 5)}) == [None, None],
+         shares([shift], {"s-9": snap(3, 5)}))
+    unknown = shares([dict(shift, account=None)], both)
+    case("аккаунт сессии неизвестен — её проценты не показаны", unknown == [None, None], unknown)
+    resumed = shares([dict(shift, started=NOW - 30)], both)
+    case("снимок старше процесса сессии (продолжена на другом аккаунте) не показан", resumed == [None, None], resumed)
+    idle = shares([shift, dict(late, account="p1")], {"s-1": snap(26, 60), "s-2": snap(20, 5)})
+    case("две сессии одного аккаунта, то же окно: верен больший процент, а не последний записавший",
+         idle == [26, None], idle)
+    fresh = shares([shift, dict(late, account="p1")], {"s-1": snap(90, 5, NOW + 60), "s-2": snap(2, 60)})
+    case("две сессии одного аккаунта: окно с поздним сбросом новее", fresh == [2, None], fresh)
 
 
 def stand(tmp):
@@ -199,7 +225,7 @@ def stand(tmp):
     (account / "profiles.json").write_text(json.dumps({"профили": PROFILES}, ensure_ascii=False))
     (account / "state.json").write_text(json.dumps(STATE, ensure_ascii=False))
     (account / "оплата.json").write_text(json.dumps({"p2": "2027-01-10"}))
-    (panel / "лимиты-подписки.json").write_text(json.dumps(SNAPSHOT))
+    (panel / "лимиты-подписки.json").write_text(json.dumps({"sessions": SNAPSHOT}))
     (logs / "demon-stream" / "demon.jsonl").write_text(STREAM)
     (tmp / "install.conf").write_text(
         f'PROJECT_NAME="Proba"\nLOG_DIR="{logs}"\nSECRETS_DIR="{secrets}"\nPANEL_STATE_DIR="{panel}"\n'
@@ -210,6 +236,56 @@ def stand(tmp):
                       PANEL_STATE_DIR=str(panel), PANEL_SECRETS_DIR=str(panel),
                       AGENT_PROC_ROOT=str(tmp / "proc"), AGENT_MAINPID="0")
     return panel, secrets
+
+
+def two_session_cases(lib, tmp):
+    """Замер 25.12: дорабатывающая смена (3 %) затирала снимок новой (26 %) на другом аккаунте.
+
+    Процессы настоящие (ключ читается из их окружения), строку состояния пишет настоящий скрипт."""
+    print("── две сессии на разных аккаунтах, оба порядка записи ──")
+    panel, _ = stand(tmp)
+    seven = {"s-new": (26, int(NOW + 86400)), "s-old": (3, int(NOW + 3 * 86400))}
+    keys = {"s-new": "stend-k1", "s-old": "stend-k2"}
+    profiles = [{"имя": sid, "отпечаток": hashlib.sha256(key.encode()).hexdigest()[:8]} for sid, key in keys.items()]
+    (tmp / "account" / "profiles.json").write_text(json.dumps({"профили": profiles}, ensure_ascii=False))
+    (tmp / "account" / "state.json").write_text(json.dumps({"идёт": "s-new"}, ensure_ascii=False))
+    registry = tmp / "sessions"
+    registry.mkdir()
+
+    def process(pid, ppid, comm, exe):
+        folder = tmp / "proc" / str(pid)
+        folder.mkdir()
+        (folder / "status").write_text(f"PPid:\t{ppid}\nUid:\t{os.getuid()}\t0\t0\t0\n")
+        (folder / "comm").write_text(comm + "\n")
+        (folder / "exe").symlink_to(exe)
+    process(1, 0, "tmux: server", "/usr/bin/tmux")
+    os.environ["CLAUDE_SESSIONS_DIR"] = str(registry)
+    # Копия-мутант ищет соседа рядом с собой, а он здесь.
+    lib.key_owner = lambda: load("check_login_expiry", HERE / "check-login-expiry.py")
+    running = []
+    try:
+        for sid, key in keys.items():
+            running.append(subprocess.Popen(["sleep", "300"], env={"PATH": os.environ["PATH"],
+                                                                   "CLAUDE_CODE_OAUTH_TOKEN": key}))
+            process(running[-1].pid, 1, "claude", "/opt/claude.exe")
+            (registry / f"{running[-1].pid}.json").write_text(json.dumps({"sessionId": sid}))
+        time.sleep(1.1)   # снимок обязан быть не старше процесса, а старт в /proc — с точностью до тика
+        for order in (("s-new", "s-old"), ("s-old", "s-new")):
+            (panel / "лимиты-подписки.json").unlink()
+            for sid in order:
+                share, reset = seven[sid]
+                subprocess.run([sys.executable, str(LINE)], check=True, capture_output=True, text=True,
+                               env={**os.environ, "HARNESS_PANEL_STATE": str(panel)},
+                               input=json.dumps({"session_id": sid, "rate_limits": {
+                                   "seven_day": {"used_percentage": share, "resets_at": reset}}}))
+            got = {a["name"]: a["seven_day"]["used_pct"] for a in lib.collect()["accounts"]}
+            case(f"последней писала {order[1]}: 26 % у новой смены, 3 % у прежней",
+                 got == {"s-new": 26, "s-old": 3}, got)
+    finally:
+        for child in running:
+            child.kill()
+            child.wait()
+        del os.environ["CLAUDE_SESSIONS_DIR"]
 
 
 def publish_cases(lib, tmp):
@@ -381,6 +457,8 @@ def main():
     lib = load("account_status", LIB)
     real = lib.collect() if "--живьём" in sys.argv else None
     lib_cases(lib)
+    with tempfile.TemporaryDirectory(prefix="acc-two-") as tmp:
+        two_session_cases(lib, Path(tmp))
     with tempfile.TemporaryDirectory(prefix="acc-conn-") as tmp:
         token, panel = publish_cases(lib, Path(tmp))
         mcp_cases(token, panel)

@@ -8,12 +8,13 @@ unix-секунды}) — только у подписчиков, только �
 после своего сброса. Скрипт печатает одну короткую строку и атомарно пишет файл лимитов.
 Ошибка скрипта — сломанная строка интерфейса либо испорченный снимок.
 
-Формат файла: `{"ts": …, "rate_limits": {"five_hour": {…}, "seven_day": {…}}}`; пропавшее
-окно — ключа нет или null.
+Формат файла: `{"sessions": {<sid>: {"ts": …, "rate_limits": {"five_hour": {…}, "seven_day": {…}}}}}`:
+каждая сессия пишет свою запись и чужих не трогает; пропавшее окно — ключа нет или null.
 
 Каждый случай строит свой стенд во временном каталоге: свой каталог состояния панели
 (HARNESS_PANEL_STATE, группа и setgid как у живого), свой файл лимитов. Живой файл лимитов
-(лимиты-подписки.json в живом каталоге панели) только сверяется: изменился за прогон — красный.
+(лимиты-подписки.json в живом каталоге панели) только сверяется: запись сессии стенда в нём —
+красный. Самого изменения мало: живые сессии пишут его раз в минуту.
 
 Дверь: STATUSLINE_LIMITS_BIN — скрипт (копия под мутацией).
 
@@ -40,8 +41,11 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = Path(os.environ.get("STATUSLINE_LIMITS_BIN") or HERE / "statusline_limits.py")
 FILE_NAME = "лимиты-подписки.json"
 PANEL_GROUP = "harness-panel"
-TIMEOUT = 10
+# Предел ловит зависание, а не медлительность (её судит случай «скорость»): под nice 19 при
+# полной загрузке машины один запуск занимает до 12 с.
+TIMEOUT = 60
 WINDOW_KEYS = ("five_hour", "seven_day")
+SID = "проба-ч9"
 
 # Строка интерфейса: одна, короткая, без хвоста трассировки.
 LINE_MAX = 80
@@ -59,7 +63,7 @@ class ProbeError(Exception):
 
 def session(rate_limits=..., **extra) -> dict:
     """JSON сессии как у claude 2.1.299; rate_limits=... — ключа нет вовсе."""
-    body = {"session_id": "проба-ч9", "version": "2.1.299",
+    body = {"session_id": SID, "version": "2.1.299",
             "model": {"id": "claude-opus", "display_name": "Opus"},
             "workspace": {"current_dir": "/tmp"},
             "context_window": {"used_percentage": 12}}
@@ -113,8 +117,9 @@ class Stand:
                 "err": done.stderr.decode(errors="replace"),
                 "ms": (time.monotonic() - started) * 1000, "before": before, "after": time.time()}
 
-    def seed(self, content: dict) -> bytes:
-        raw = json.dumps(content, ensure_ascii=False).encode()
+    def seed(self, content: dict, sid: str = SID) -> bytes:
+        """Прежняя запись сессии sid."""
+        raw = json.dumps({"sessions": {sid: content}}, ensure_ascii=False).encode()
         self.file.write_bytes(raw)
         os.chmod(self.file, 0o640)
         return raw
@@ -160,10 +165,15 @@ def ui_safe(case: Case, run: dict, label: str) -> str:
     return lines[0] if lines else ""
 
 
-def read_file(case: Case, stand: Stand, label: str) -> dict | None:
+def own(content, sid: str = SID):
+    """Запись сессии sid в содержимом файла."""
+    return content["sessions"][sid]
+
+
+def read_file(case: Case, stand: Stand, label: str, sid: str = SID) -> dict | None:
     try:
-        data = json.loads(stand.file.read_bytes())
-    except (OSError, ValueError) as error:
+        data = own(json.loads(stand.file.read_bytes()), sid)
+    except (OSError, ValueError, KeyError, TypeError) as error:
         case.check(False, f"{label}: файл лимитов не читается: {error}")
         return None
     case.check(isinstance(data, dict) and isinstance(data.get("rate_limits"), dict),
@@ -221,9 +231,6 @@ def case_both_windows(case: Case, stand: Stand) -> None:
     check_window(case, data, "five_hour", five, "оба окна")
     check_window(case, data, "seven_day", seven, "оба окна")
     check_fresh(case, data, run, "оба окна")
-    # Снимок принадлежит написавшей сессии: сторож лимита берёт только снимок своей смены.
-    case.check((data or {}).get("session_id") == "проба-ч9",
-               f"оба окна: session_id в файле {(data or {}).get('session_id')!r}, ждём sid входа «проба-ч9»")
     check_mode(case, stand, "оба окна")
     check_no_litter(case, stand, "оба окна")
     case.check(mentions(line, 42) and mentions(line, 18), f"оба окна: в строке нет 42 и 18: {line!r}")
@@ -301,8 +308,8 @@ def bad_windows(now: int) -> tuple:
 def file_sane(case: Case, stand: Stand, label: str) -> None:
     """Файл после плохого входа: читается, каждое окно — конечный процент, сброс число или null."""
     try:
-        data = json.loads(stand.file.read_bytes())
-    except (OSError, ValueError) as error:
+        data = own(json.loads(stand.file.read_bytes()))
+    except (OSError, ValueError, KeyError, TypeError) as error:
         case.check(False, f"{label}: файл испорчен: {error}")
         return
     rates = data.get("rate_limits") if isinstance(data, dict) else None
@@ -367,9 +374,9 @@ def case_atomic(case: Case, stand: Stand) -> None:
     def reader():
         while not stop.is_set():
             try:
-                data = json.loads(stand.file.read_bytes())
+                data = own(json.loads(stand.file.read_bytes()))
                 ok = all(isinstance(file_window(data, k), dict) for k in WINDOW_KEYS)
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, KeyError, TypeError) as error:
                 ok, data = False, repr(error)
             seen["reads"] += 1
             if not ok and len(seen["bad"]) < 3:
@@ -392,6 +399,42 @@ def case_atomic(case: Case, stand: Stand) -> None:
     case.check(replaced == ATOMIC_WRITES, f"атомарность: новый inode лишь в {replaced} из {ATOMIC_WRITES} записей")
     check_mode(case, stand, "атомарность")
     check_no_litter(case, stand, "атомарность")
+
+
+def case_two_sessions(case: Case, stand: Stand) -> None:
+    """Смена и дорабатывающая на разных аккаунтах пишут по очереди: запись каждой цела."""
+    now = int(time.time())
+    seven = {"новая": window(26, now + 86400), "прежняя": window(3, now + 3 * 86400)}
+    for order in (("новая", "прежняя"), ("прежняя", "новая")):
+        label = " → ".join(order)
+        stand.file.unlink(missing_ok=True)
+        for sid in order:
+            ui_safe(case, stand.run(session({"seven_day": seven[sid]}, session_id=sid)), label)
+        for sid in order:
+            check_window(case, read_file(case, stand, label, sid), "seven_day", seven[sid], f"{label}: {sid}")
+    # Запись сессии, молчащей больше суток, уходит: файл не растёт без конца.
+    stand.seed({"ts": now - 2 * 86400, "rate_limits": {"seven_day": window(9, now + 86400)}}, "умершая")
+    stand.run(session({"seven_day": seven["новая"]}, session_id="новая"))
+    left = list(json.loads(stand.file.read_bytes()).get("sessions") or {})
+    case.check(left == ["новая"], f"молчащая двое суток сессия: в файле {left}, ждём только «новая»")
+    # Чей снимок — неизвестно: писать его некуда.
+    before = stand.file.read_bytes()
+    for sid in (None, ""):
+        ui_safe(case, stand.run(session({"seven_day": seven["новая"]}, session_id=sid)), "без session_id")
+        case.check(stand.file.read_bytes() == before, f"session_id {sid!r}: файл изменён")
+    # Одновременные записи: ни одна не теряется.
+    sids = [f"s{i}" for i in range(6)]
+    writers = [subprocess.Popen([sys.executable, str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                env=stand.env(), cwd=stand.root) for _ in sids]
+    # Все уже запущены и ждут stdin: ввод отпускает их разом.
+    for sid, writer in zip(sids, writers):
+        writer.stdin.write(json.dumps(session({"seven_day": seven["новая"]}, session_id=sid)).encode())
+        writer.stdin.close()
+    for writer in writers:
+        writer.wait(timeout=60)
+    lost = set(sids) - set(json.loads(stand.file.read_bytes()).get("sessions") or {})
+    case.check(not lost, f"одновременная запись: потеряны {sorted(lost)}")
+    check_no_litter(case, stand, "две сессии")
 
 
 def case_timing(case: Case, stand: Stand) -> None:
@@ -457,6 +500,7 @@ CASES = {
     "обновление_по_таймеру": case_timer_refresh,
     "оба_окна": case_both_windows,
     "только_5ч": case_five_hour_only,
+    "две_сессии": case_two_sessions,
     "нет_rate_limits": case_no_rate_limits,
     "окно_пропало": case_window_gone_after_reset,
     "битый_вход": case_broken_input,
@@ -474,14 +518,12 @@ def live_file() -> Path | None:
     return Path(folder) / FILE_NAME if folder else None
 
 
-def live_mark(path: Path | None):
-    if path is None:
-        return None
+def live_leak(path: Path | None) -> list:
+    """Сессии стенда, попавшие в живой файл."""
     try:
-        st = path.stat()
-    except OSError:
-        return "нет"
-    return (st.st_ino, st.st_mtime_ns, st.st_size)
+        return sorted({SID, "новая", "прежняя"} & set(json.loads(path.read_bytes()).get("sessions") or {}))
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 def run_case(name: str) -> Case:
@@ -507,11 +549,10 @@ def main(argv: list[str]) -> int:
         print(f"нет случая {only}; есть: {', '.join(CASES)}")
         return 1
     live = live_file()
-    mark = live_mark(live)
     cases = [run_case(name) for name in CASES if not only or name == only]
     guard = Case("живой_файл")
     guard.check(live is not None, "не найден живой каталог панели (config.panel_state_dir)")
-    guard.check(live_mark(live) == mark, f"живой файл лимитов {live} изменён за прогон — стенд протёк")
+    guard.check(not live_leak(live), f"в живом файле лимитов {live} сессии стенда {live_leak(live)} — стенд протёк")
     for case in [*cases, guard]:
         print(f"{'ок' if not case.failures else 'КРАСНЫЙ'} {case.name} ({case.checks} проверок)")
         for reason in case.failures:

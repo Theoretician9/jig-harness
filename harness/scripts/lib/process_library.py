@@ -587,6 +587,9 @@ def main(argv: list) -> int:
         return 0 if argv[1] in checks_ids() else 1
     if len(argv) == 2 and argv[0] == "runs-when-off":
         return 0 if is_exempt(argv[1]) or argv[1] in checks_ids() else 1
+    if len(argv) == 2 and argv[0] == "gated-off":
+        job = next((j for j in jobs() if j["имя"] == argv[1]), {})
+        return 0 if _выключено_ключом(job, _checks_conf()) else 1
     if argv == ["checks-ids"]:
         print("\n".join(checks_ids()))
         return 0
@@ -602,7 +605,7 @@ def main(argv: list) -> int:
         return _cli_carry_own(*argv[1:])
     print("process_library.py [--package-only] exempt <id> | cron-lines <реестр> <проект> <журналы> | checks-service <id> | "
           "checks-ids | checks-units <каталог> <проект> <журналы> <пользователь> | wrap-crontab [--вход Ф] [--выход Ф] | "
-          "carry-own <прежний> <пакет> <прежняя сборка|-> | runs-when-off <id>",
+          "carry-own <прежний> <пакет> <прежняя сборка|-> | runs-when-off <id> | gated-off <id>",
           file=sys.stderr)
     return 2
 

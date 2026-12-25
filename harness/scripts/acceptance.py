@@ -73,6 +73,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                    # noqa: E402
 import events                                           # noqa: E402
 import cards as разбор_карточки                     # noqa: E402
+import layout_manifest                                  # noqa: E402
 import patterns as формы                            # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
@@ -718,7 +719,19 @@ def файлы_задачи(ид: str, корень: Path) -> list[str] | None:
                        f"--grep=^Dev-Map: {ид}$", "--extended-regexp")
     if имена is None:
         return None
-    return [и for и in dict.fromkeys(с for с in имена if с.strip()) if (корень / и).is_file()]
+    laid = _laid_blobs(корень)
+    return [и for и in dict.fromkeys(с for с in имена if с.strip())
+            if (корень / и).is_file() and laid.get(и) != layout_manifest.git_blob(str(корень / и))]
+
+
+def _laid_blobs(корень: Path) -> dict:
+    """{путь: blob} описи раскладки. Файл в том виде, в каком его положил пакет, задаче не
+    принадлежит: коммит раскладки с её меткой приписывал ей весь харнес. Описи нет — пусто."""
+    try:
+        manifest = layout_manifest.parse_bytes((корень / layout_manifest.MANIFEST_NAME).read_bytes())
+    except OSError:
+        return {}
+    return {} if isinstance(manifest, layout_manifest.ManifestBroken) else {path: row[0] for path, row in manifest.body.items()}
 
 
 def task_changed_lines(ид: str, корень: Path, файл: str) -> str | None:

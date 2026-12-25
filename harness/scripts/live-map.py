@@ -497,10 +497,17 @@ def shift_lead(table):
             if row.get("объект") == "shift" and row.get("журнал") == "rotation" for name in row.get("события") or []}
 
 
-def shift_session(rows):
-    """Сессия Смены: живая сессия главной панели по реестру Claude (тот же судья, что у
-    warden); реестр молчит или её строк нет — сессия последнего ведущего события."""
-    panel = agent_processes.session_of_tmux(conf_value("TMUX_SESSION", "agent"))
+@functools.lru_cache(maxsize=1)
+def panel_session(_now):
+    """Живая сессия главной панели по реестру Claude (тот же судья, что у warden); пусто — не узнана.
+    Обход процессов дорог, поэтому один на снимок: ключ кэша — его момент."""
+    return agent_processes.session_of_tmux(conf_value("TMUX_SESSION", "agent"))
+
+
+def shift_session(rows, now):
+    """Сессия Смены: сессия главной панели; её не узнать или её строк нет — сессия последнего
+    ведущего события."""
+    panel = panel_session(now)
     if any(r["сессия"] == panel for r in rows):
         return panel
     return max(rows, key=lambda r: parse_ts(r["ts"]))["сессия"]
@@ -522,7 +529,7 @@ def shift_object(item, col, now):
     rows = [r for r in col.shift["rows"] if r["событие"] in lead]
     if not rows:
         return item
-    session = shift_session(rows)
+    session = shift_session(rows, now)
     session_count(item, col, session)
     rows = [r for r in rows if r["сессия"] == session]
     started = col.shift["starts"].get(session) or min((r["ts"] for r in rows), key=parse_ts)
@@ -631,12 +638,11 @@ def machine_object(item, col, now):
     return item
 
 
-def limit_rates(panel_dir):
-    """Окна файла лимитов подписки с числовыми долей и сроком; файла нет или он битый — пусто."""
-    try:
-        rates = json.loads((Path(panel_dir) / "лимиты-подписки.json").read_text(encoding="utf-8"))["rate_limits"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+def limit_rates(panel_dir, now):
+    """Окна лимита подписки из записи смены с числовыми долей и сроком; записи нет — пусто.
+    Записи других сессий не берутся: дорабатывающая смена идёт на другом аккаунте."""
+    snapshot = account_status.session_snapshots(panel_dir).get(panel_session(now)) or {}
+    rates = snapshot.get("rate_limits") or {}
     number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
     return {key: v for key, v in rates.items()
             if isinstance(v, dict) and number(v.get("used_percentage")) and number(v.get("resets_at"))}
@@ -644,7 +650,7 @@ def limit_rates(panel_dir):
 
 def subscription_limits(panel_dir, now):
     """Несброшенное окно лимита подписки с наибольшей долей: (доля, окно, сброс); данных нет — None."""
-    rates = limit_rates(panel_dir)
+    rates = limit_rates(panel_dir, now)
     live = [(v["used_percentage"], key, v["resets_at"]) for key, v in rates.items() if key in LIMIT_WINDOWS and v["resets_at"] > now.timestamp()]
     return max(live, default=None)
 

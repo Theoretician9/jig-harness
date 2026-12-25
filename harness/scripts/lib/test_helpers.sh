@@ -36,8 +36,8 @@ stand_pane_cmd() {
         "$$" "${STAND:-$T}" "$1"
 }
 
-# demon_text ТОЧКА_ВХОДА — текст разрезанного файла (сторож сессий, диспетчер канала) целиком:
-# части lib/warden_*.sh и lib/dispatcher_*.sh раскрыты на месте своих source, порядок строк —
+# demon_text ТОЧКА_ВХОДА — текст разрезанного файла (сторож сессий, диспетчер канала, дверь выпуска)
+# целиком: части lib/warden_*.sh, lib/dispatcher_*.sh и lib/publish_*.sh раскрыты на месте своих source, порядок строк —
 # порядок исполнения. Для проб, которые вырезают из него функции или ищут в нём строки. Каталог
 # скриптов ищется так же, как его ищет сама точка входа: копия дерева судит свои части.
 demon_text() {
@@ -46,7 +46,7 @@ demon_text() {
         [ ! -d "$lib" ] || break
     done
     awk -v lib="$lib" '
-        /^ *source "[$]HARNESS_SCRIPTS\/lib\/(warden|dispatcher)_[a-z_]+[.]sh"$/ {
+        /^ *source "[$](HARNESS_SCRIPTS|SCRIPTS_REAL)\/lib\/(warden|dispatcher|publish)_[a-z_]+[.]sh"$/ {
             part = $0; sub(/^.*\//, "", part); sub(/"$/, "", part)
             while ((getline line < (lib "/" part)) > 0) print line
             next
@@ -54,6 +54,18 @@ demon_text() {
         { print }' "$1"
 }
 warden_text() { demon_text "$@"; }   # под этим именем текст сторожа зовут его пробы
+
+# shell_library [ФАЙЛ…] — функции верхнего уровня и константы-литералы текста: их проба подключает через
+# source, а верхний код не исполняет. Функция в одну строку закрыта на ней же: без этого правила за ней
+# уезжал бы весь код до ближайшей «}» — у двери выпуска это сам ход публикации.
+shell_library() {
+    awk '
+        /^[A-Za-z_][A-Za-z0-9_]*=[^$`(]*$/ && !on { print; next }
+        !on && /^[^[:space:]#][^[:space:]]*\(\) *\{ [^#].*; *\}[[:space:]]*(#.*)?$/ { print; next }
+        /^[^[:space:]#][^[:space:]]*\(\) *\{/ { on = 1 }
+        on { print }
+        on && /^}$/ { on = 0 }' "$@"
+}
 
 # bash scripts/lib/test_helpers.sh --selftest
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
@@ -79,6 +91,12 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
     printf '%s\n' вход 'source "$HARNESS_SCRIPTS/lib/dispatcher_a.sh"' выход > "$d/proj/scripts/t.sh"
     echo "часть канала" > "$d/proj/scripts/lib/dispatcher_a.sh"
     selftest_expect "$(demon_text "$d/proj/scripts/t.sh")" "$(printf 'вход\nчасть канала\nвыход')" "demon_text: диспетчер"
+    printf '%s\n' вход 'source "$SCRIPTS_REAL/lib/publish_a.sh"' выход > "$d/proj/scripts/p.sh"
+    echo "часть выпуска" > "$d/proj/scripts/lib/publish_a.sh"
+    selftest_expect "$(demon_text "$d/proj/scripts/p.sh")" "$(printf 'вход\nчасть выпуска\nвыход')" "demon_text: дверь выпуска"
+    printf '%s\n' 'A=1' 'one() { echo "$1"; }' 'echo ВЕРХ' 'two() { echo "$2"; } # $1=имя' 'echo ВЕРХ' \
+        'many() { # $1=имя; }' '    echo "$1"' '}' 'echo ВЕРХ' > "$d/lib"
+    selftest_expect "$(shell_library "$d/lib")" "$(grep -v ВЕРХ "$d/lib")" "shell_library: верхний код за однострочной функцией не берётся"
     rm -rf "$d"
     [ "$fail" = 0 ] && echo "test_helpers.sh: самотест зелёный"
     exit "$fail"

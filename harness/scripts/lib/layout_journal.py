@@ -310,17 +310,32 @@ def count_new_version_files(journal: Journal) -> int:
     return sum(1 for action in journal.actions if action.kind in NEW_VERSION_ACTIONS)
 
 
+def _rollback_journal(archive: str) -> tuple:
+    """→ (журнал отката | None, почему архив — не откат)."""
+    name = os.path.basename(archive.rstrip("/"))
+    if not (re.fullmatch(ARCHIVE_NAME % ".+", name) and name.endswith("-откат")):
+        return None, f"{archive!r} — не архив раскладки отката"
+    journal, reason = read_journal(archive)
+    if journal is None or journal.mode != "откат":
+        return None, f"журнал отката в {archive} не прочитан: {reason or 'нет журнала отката'}"
+    return journal, ""
+
+
+def rollback_returned(archive: str, path: str, blob: str | None) -> bool:
+    """Содержимое `path` положил именно этот откат: правленное после него — уже не возврат."""
+    journal, _ = _rollback_journal(archive)
+    laid = [action.now for action in (journal.actions if journal else []) if action.path == path and action.done]
+    return bool(laid) and laid[-1] == blob
+
+
 def rollback_commit_refusal(archive: str, staged: list) -> str:
     """Пусто — коммит целиком из раскладки отката `archive`; иначе — почему не он.
 
     Имя переменной без архива, журнал не отката или путь коммита вне журнала — не откат:
     иначе `HARNESS_LAYOUT_ROLLBACK=… git commit` выключал бы гейты чистоты кому угодно."""
-    name = os.path.basename(archive.rstrip("/"))
-    if not (re.fullmatch(ARCHIVE_NAME % ".+", name) and name.endswith("-откат")):
-        return f"{archive!r} — не архив раскладки отката"
-    journal, reason = read_journal(archive)
-    if journal is None or journal.mode != "откат":
-        return f"журнал отката в {archive} не прочитан: {reason or 'нет журнала отката'}"
+    journal, refusal = _rollback_journal(archive)
+    if journal is None:
+        return refusal
     outside = sorted(set(staged) - {action.path for action in journal.actions})
     if not staged or outside:
         return f"пути коммита вне журнала отката: {', '.join(outside[:5]) or 'коммит пуст'}"

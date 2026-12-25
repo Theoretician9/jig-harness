@@ -253,6 +253,7 @@ class Stand:
         self.steal_pct = 0.0
         self.affinity = CPUS  # ядер, доступных процессам судьи (cgroup cpuset); по умолчанию — все
         self.mem_free_pct = 50.0
+        self.disk_pct = 50
         self.swap_pct = 0.0
         # Доли процессорного времени за проход (тик): занято (вместе с кражей), ожидание диска;
         # остальное — простой. Счётчики /proc/stat — их накопленная сумма.
@@ -370,7 +371,7 @@ class Stand:
             "HARNESS_EVENTS_STATE": str(self.log / ".events"),
             "HARNESS_DEVMAP": str(self.root / "dev-map.yaml"), "HARNESS_ACTIVE_LINE": LINE,
             "CLAUDE_PROJECTS_DIR": str(self.projects), "PROJECT_DIR": str(self.project),
-            "SPEED_PROC_DIR": str(self.proc), "SPEED_AFFINITY": str(self.affinity), "SPEED_DISK_PATH": str(self.root),
+            "SPEED_PROC_DIR": str(self.proc), "SPEED_AFFINITY": str(self.affinity), "SPEED_DISK_PCT": str(self.disk_pct),
             "SPEED_MODE_DATA": str(self.root / "speed-modes.yaml"),
             "SPEED_WORK_PLAN": str(self.root / "work-plan.yaml"),
             "SPEED_MODE_BIN": str(JUDGE), "PYTHONDONTWRITEBYTECODE": "1",
@@ -413,6 +414,13 @@ class Stand:
         self.append("вызовы-агентов.jsonl", {
             "v": 1, "ts": iso(at), "src": "scripts/hooks/agent_finish_log.py",
             "event": "agent.finish", "outcome": "ok", "task": None, "task_from": "none",
+            "session": session, "data": {"вызов": call}})
+
+    def resume(self, call: str, at: float, session: str = "s1") -> None:
+        """Строка agent.resume: помощника продолжили (SendMessage) после его конца."""
+        self.append("вызовы-агентов.jsonl", {
+            "v": 1, "ts": iso(at), "src": "scripts/hooks/agent_budget_guard.py",
+            "event": "agent.resume", "outcome": "ok", "task": None, "task_from": "none",
             "session": session, "data": {"вызов": call}})
 
     def spec_sent(self, card: str, at: float) -> None:
@@ -886,6 +894,24 @@ def accident_memory():
         check("эффективный 1", st.get("эффективный") == 1, st.get("эффективный"))
 
 
+@case
+def accident_disk():
+    """5: занятость диска стенда, а не машины: 50 % — тихо, выше порога 4 мин — авария."""
+    with Stand("medium", cards("p", 3)) as s:
+        s.measure(BASE)
+        st = s.measure(BASE + 4 * MIN)
+        check("диск стенда 50 % — аварии нет, каким бы ни был диск машины",
+              gauge(st, "диск_pct") == 50 and "авария" not in blockers(st),
+              (gauge(st, "диск_pct"), blockers(st)))
+    with Stand("medium", cards("p", 3)) as s:
+        s.disk_pct = 95
+        s.measure(BASE)
+        st = s.measure(BASE + 4 * MIN)
+        check("диск 95 % — авария, эффективный 1",
+              "авария" in blockers(st) and st.get("эффективный") == 1,
+              (blockers(st), st.get("эффективный")))
+
+
 # ═══════════════════════════ блокеры по фактам ═══════════════════════════════
 
 @case
@@ -1089,6 +1115,23 @@ def count_tasks():
               st.get("в_работе"))
         check("фантомов: 1", st.get("фантомов") == 1, st.get("фантомов"))
         check("без_метки: 1", st.get("без_метки") == 1, st.get("без_метки"))
+
+
+@case
+def count_resumed():
+    """Продолженный после конца помощник снова в работе; продолжение до конца его не воскрешает."""
+    ids = [{"id": i, "status": "plan"} for i in ("hr.r", "hr.e")]
+    with Stand("ultra", ids) as s:
+        now = BASE
+        s.launch("R2", now - 30 * MIN, now, part="hr.r")
+        s.finish("R2", now - 20 * MIN)
+        s.resume("R2", now - 2 * MIN)
+        s.launch("E2", now - 30 * MIN, now, part="hr.e")
+        s.resume("E2", now - 25 * MIN)
+        s.finish("E2", now - 20 * MIN)
+        got = s.call("in_work", now)
+        check("продолженный после конца — в работе, кончившийся после продолжения — нет",
+              got == ["hr.r"], got)
 
 
 @case

@@ -84,6 +84,9 @@ def запрос(url: str) -> dict:
         тело = e.read()
     except urllib.error.URLError as e:
         raise RuntimeError(f"сеть недоступна: {e.reason}") from None
+    except OSError as e:
+        # Срок чтения и обрыв приходят уже после соединения и URLError не бывают.
+        raise RuntimeError(f"сеть оборвала ответ Bot API: {e}") from None
     try:
         return json.loads(тело.decode("utf-8", "replace"))
     except json.JSONDecodeError:
@@ -141,6 +144,31 @@ def настройки() -> tuple[str, Path]:
     return токен, Path(log_dir) / "inbox" / "файлы"
 
 
+def _исход_при_сбое(сбой: Exception) -> str:
+    """«сеть» — запрос ответил RuntimeError о сети; иначе имя того, что вылетело."""
+    class Ответ:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            raise сбой
+
+    настоящий = urllib.request.urlopen
+    urllib.request.urlopen = lambda *_a, **_k: Ответ()
+    try:
+        запрос("http://проба.invalid/")
+        return "отказа нет"
+    except RuntimeError as e:
+        return "сеть" if str(e).startswith("сеть") else f"RuntimeError: {e}"
+    except Exception as e:
+        return type(e).__name__
+    finally:
+        urllib.request.urlopen = настоящий
+
+
 def селфтест() -> int:
     ok = True
 
@@ -167,6 +195,12 @@ def селфтест() -> int:
           "photo-AgACx.jpg", имя_файла("../../etc/photos/x.jpg", "AgACx", "photo"))
     проба("имя файла: расширения нет — обходимся без него",
           "voice-ABC", имя_файла("voice/file_1", "ABC", "voice"))
+    # Срок чтения ответа вышел: это TimeoutError, а не URLError, — без перевода
+    # в RuntimeError владельцу уходил сырой traceback (находка копии сети).
+    проба("срок чтения ответа вышел — отказ словами, не traceback", "сеть",
+          _исход_при_сбое(TimeoutError("The read operation timed out")))
+    проба("соединение сброшено при чтении — отказ словами", "сеть",
+          _исход_при_сбое(ConnectionResetError(104, "Connection reset by peer")))
 
     # БОЛЬНОЙ СЛУЧАЙ на живом API: битый file_id обязан дать внятный отказ с
     # причиной от Telegram, а не пустой путь и тишину.
@@ -186,7 +220,7 @@ def селфтест() -> int:
             print(f"  ПЛОХО больной случай: отказ невнятный: {e}")
             ok = False
 
-    print("SELFTEST: зелёный (8 путей: разбор, имя файла, больной случай на живом API)"
+    print("SELFTEST: зелёный (10 путей: разбор, имя файла, сбой сети при чтении, больной случай на живом API)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
 

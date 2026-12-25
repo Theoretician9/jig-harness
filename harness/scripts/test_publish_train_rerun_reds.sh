@@ -45,17 +45,15 @@ JUDGE="${JUDGE_SLICE_SH:-$HERE/judge-slice.sh}"
 TJ="${TRAIN_JOURNAL_PY:-$HERE/lib/train_journal.py}"
 # shellcheck disable=SC1091
 source "$HERE/lib/selftest_cases.sh"
+# Функции двери лежат частями в lib/publish_*.sh: текст берётся вместе с ними (копия дерева — со своими).
+# shellcheck disable=SC1091
+source "$HERE/lib/test_helpers.sh"
 # shellcheck disable=SC1091
 source "$HERE/lib/events.sh"
 T=$(mktemp -d -t proba-publish-rerun-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
-awk '
-  /^[A-Za-z_][A-Za-z0-9_]*=[^$`(]*$/ && !on { print; next }
-  /^[^[:space:]#][^[:space:]]*\(\) *\{/ { on=1 }
-  on { print }
-  on && /^}$/ { on=0 }
-' "$SRC" "$JUDGE" > "$T/lib.sh"
+shell_library <(demon_text "$SRC") "$JUDGE" > "$T/lib.sh"
 for f in train_gates train_judge_slice train_selection train_core train_record say; do
     grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC и $JUDGE"; exit 1; }
 done

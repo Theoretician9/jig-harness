@@ -154,11 +154,13 @@ class Stand:
 
     def launch(self, description: str = "помощник: код", tool: str = "Agent",
                session: str = "проба", subagent_type: str | None = LIGHT_TYPE,
-               caller_depth: int | None = None, lead: str | None = None, call: str = ""):
+               caller_depth: int | None = None, lead: str | None = None, call: str = "",
+               prompt: str = "работа"):
         """(код, stderr). subagent_type None — тип не задан; caller_depth — spawnDepth
         зовущего помощника (None — зовёт смена); lead — agent_id управляющего-зовущего
         (глубина 1, agent_type harness-lead); call — tool_use_id запуска."""
-        proc = self.launch_proc(description, tool, session, subagent_type, caller_depth, lead, call)
+        proc = self.launch_proc(description, tool, session, subagent_type, caller_depth, lead, call,
+                                prompt)
         return proc.returncode, proc.stderr
 
     def verdict(self, subagent_type: str | None = LIGHT_TYPE, caller_depth: int | None = None):
@@ -173,8 +175,9 @@ class Stand:
         return out.get("permissionDecision") == "deny", str(out.get("permissionDecisionReason") or "")
 
     def launch_proc(self, description: str, tool: str, session: str, subagent_type: str | None,
-                    caller_depth: int | None, lead: str | None, call: str = ""):
-        tool_input = {"description": description, "prompt": "работа"}
+                    caller_depth: int | None, lead: str | None, call: str = "",
+                    prompt: str = "работа"):
+        tool_input = {"description": description, "prompt": prompt}
         if subagent_type is not None:
             tool_input["subagent_type"] = subagent_type
         payload = {"tool_name": tool, "session_id": session, "tool_input": tool_input}
@@ -278,6 +281,10 @@ def judge_level(tmp: Path, level: str, total: int, review: int) -> None:
         check(f"{level}: ревьюер №{review + 1} — отказ", 2, stand.launch("review: ещё один")[0])
         check(f"{level}: помощник не-ревьюер при исчерпанном ревью проходит",
               0, stand.launch("помощник: код")[0])
+        # Находка копии сети: управляющий с «ревью» в описании засчитывался ревьюером
+        # и получал отказ потолка ревью, хотя сам ревью не делает — он их запускает.
+        check(f"{level}: управляющий со словом «ревью» в описании — не ревьюер, проходит",
+              0, stand.launch("управляющий: правки и ревью", subagent_type="harness-lead")[0])
 
     if total:
         # Числа из ДАННЫХ: потолок, зашитый в код, на этом стенде отказал бы.
@@ -286,6 +293,30 @@ def judge_level(tmp: Path, level: str, total: int, review: int) -> None:
         codes = [stand.launch()[0] for _ in range(total + 1)]
         check(f"{level}: потолок {total + 1} из данных стенда — {total + 1} запусков проходят",
               [0] * (total + 1), codes)
+
+
+def judge_review_role(tmp: Path) -> None:
+    """Роль: явный «Вид работы:» приказа, без него — слово описания целиком, не часть чужого."""
+    stand = Stand(tmp / "роль", {"мелкая": {"всего": 0, "ревью": 0}})
+    stand.set_map([("задача-роль", "wip", "мелкая")])
+    cases = (
+        ("Правки превью каталога", "работа", False),
+        ("Preview cards", "работа", False),
+        ("Правки сторожа по ревью", "работа", False),
+        ("Правки после ревью", "работа", False),
+        ("Чужое ревью ветки", "работа", True),
+        ("Ревью разреза publish.sh", "работа", True),
+        ("П11 security re-review", "работа", True),
+        ("Правки превью каталога", "Вид работы: ревью_кода", True),
+        ("Проверка ветки", "Вид работы: ревью_кода", True),
+        ("Чужое ревью ветки", "Вид работы: код", False),
+        ("Ревью ветки", "роль брать из «Вид работы:», а не из слова", True),
+    )
+    for description, prompt, expected in cases:
+        code = stand.launch(description, prompt=prompt)[0]
+        seen = (stand.launch_rows()[-1].get("data") or {}).get("ревью")
+        check(f"«{description}», приказ «{prompt}» — {'ревьюер' if expected else 'помощник'}",
+              (0, expected), (code, seen))
 
 
 def judge_counting(tmp: Path) -> None:
@@ -717,6 +748,7 @@ def main() -> int:
             judge_level(tmp, str(level), int(ceiling.get("всего") or 0),
                         int(ceiling.get("ревью") or 0))
         judge_speed_mode(tmp)
+        judge_review_role(tmp)
         judge_counting(tmp)
         judge_neighbour_refusal(tmp)
         judge_race(tmp)

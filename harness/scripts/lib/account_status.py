@@ -7,8 +7,9 @@ Cowork через MCP-коннектор панели, harness/panel/mcp_connect
 
 Откуда что — только то, что CLI пишет сам; прямого запроса к API здесь нет
 (владелец 16.11.2026 запретил вызовы модели мимо Claude Code):
-  - строка состояния смены (лимиты-подписки.json, statusline_limits.py) — окна
-    аккаунта, на котором идёт смена;
+  - строка состояния сессий (лимиты-подписки.json, statusline_limits.py) — у каждой
+    сессии своя запись, и относится она к аккаунту ключа её процесса; сессия без
+    живого процесса или с неизвестным аккаунтом не показывается;
   - поток демонов ($LOG_DIR/demon-stream/*.jsonl): метка harness_account перед
     каждым вызовом, затем rate_limit_event и ошибки API этого вызова — окна и
     последняя беда КАЖДОГО ключа, на котором шёл демон;
@@ -157,11 +158,31 @@ def without_five_hour(measures):
     return not any("five_hour" in m["windows"] and (m["ts"] or 0) > (newest["ts"] or 0) for m in measures)
 
 
-def snapshot_measure(snapshot):
-    rates = (snapshot or {}).get("rate_limits") or {}
-    windows = {k: (v["used_percentage"], v.get("resets_at")) for k, v in rates.items()
-               if k in WINDOWS and isinstance(v, dict) and isinstance(v.get("used_percentage"), (int, float))}
-    return {"ts": snapshot.get("ts"), "windows": windows, "source": SHIFT_LINE} if windows else None
+def session_snapshots(panel_dir):
+    """{session_id: {"ts", "rate_limits"}} из файла строки состояния; файла нет или он битый — пусто."""
+    data = read_json(os.path.join(panel_dir, LIMITS_NAME))
+    found = data.get("sessions") if isinstance(data, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def snapshot_measure(account, sessions, snapshots):
+    """Замер аккаунта по записям его живых сессий; записей нет — None.
+
+    Запись старше процесса сделана до продолжения сессии, возможно, на другом аккаунте.
+    Молчащая сессия повторяет старый процент со свежим временем, поэтому из двух сессий
+    одного аккаунта верна не последняя, а окно с поздним сбросом, в том же окне — больший
+    процент: расход внутри окна только растёт."""
+    windows, stamps = {}, []
+    for session in sessions:
+        snapshot = snapshots.get(session.get("session_id"))
+        if session["account"] != account or not snapshot or snapshot["ts"] < (session.get("started") or 0):
+            continue
+        for key, cell in snapshot["rate_limits"].items():
+            if key in WINDOWS and isinstance(cell, dict) and isinstance(cell.get("used_percentage"), (int, float)):
+                value = (cell["used_percentage"], cell.get("resets_at"))
+                windows[key] = max(windows.get(key, value), value, key=lambda v: (v[1] or 0, v[0]))
+                stamps.append(snapshot["ts"])
+    return {"ts": max(stamps), "windows": windows, "source": SHIFT_LINE} if windows else None
 
 
 def limit_reset(record, call, cells, now):
@@ -201,14 +222,12 @@ def account_status(call, reset, sessions, fresh):
     return "active" if sessions else "free"
 
 
-def build(profiles, state, snapshot, calls, sessions, payments, now, usage=None,
+def build(profiles, state, snapshots, calls, sessions, payments, now, usage=None,
           fresh_s=2 * account_usage.DEFAULT_PERIOD_MIN * 60):
-    """Сводка по профилям в их порядке. Строку состояния пишет смена — она и её аккаунт.
+    """Сводка по профилям в их порядке. snapshots — записи строки состояния по session_id.
 
     Удачный замер /usage (usage) отменяет более старые беды: отказ вызова и запись упора, если
     окно того лимита есть на экране. fresh_s None — замер выключен."""
-    shift = account_usage.acting_account(sessions, state)
-    from_snapshot = snapshot_measure(snapshot)
     rows = []
     for profile in profiles:
         name = profile.get("имя")
@@ -226,7 +245,8 @@ def build(profiles, state, snapshot, calls, sessions, payments, now, usage=None,
                 call = None
             if record and outdated(parse_iso(record.get("когда")), record.get("окно") or "", measured):
                 record = None
-        if from_snapshot and name == shift and not refused:
+        from_snapshot = snapshot_measure(name, sessions, snapshots)
+        if from_snapshot and not refused:
             measures.append(from_snapshot)
         keys = WINDOWS[1:] if without_five_hour(measures) else WINDOWS
         cells = {key: window_cell(measures, key, now) for key in keys}
@@ -264,7 +284,7 @@ def key_owner():
 
 
 def live_sessions(state, profiles):
-    """[{role, account}] — основные claude машины (смена, дорабатывающая) и демоны (профиль запуска).
+    """[{role, account, session_id, started}] — основные claude машины (смена, дорабатывающая) и демоны (профиль запуска).
 
     Помощники идут внутри процесса смены и её ключом — отдельно их не считаем."""
     import agent_processes  # noqa: PLC0415
@@ -278,7 +298,8 @@ def live_sessions(state, profiles):
     for pid in mains:
         key = warden.ключ_процесса(pid)
         name = login_name if key == "" else by_fp.get(hashlib.sha256(key.encode()).hexdigest()[:8]) if key else None
-        found.append({"role": "дорабатывающая смена" if pid in finishing else "смена", "account": name})
+        found.append({"role": "дорабатывающая смена" if pid in finishing else "смена", "account": name,
+                      "session_id": agent_processes.session_of_pid(pid), "started": warden.старт_процесса(pid)})
     if state.get("запуск"):
         found.append({"role": "демоны", "account": state["запуск"]})
     return found
@@ -288,12 +309,12 @@ def collect(now=None):
     now = now or time.time()
     profiles = accounts.профили()
     state = accounts.состояние() or {}
-    snapshot = read_json(os.path.join(config.panel_state_dir(), LIMITS_NAME))
+    snapshots = session_snapshots(config.panel_state_dir())
     fresh_s = account_usage.fresh_seconds()
     measures = account_usage.load_measures() if fresh_s else {}
     calls = read_stream_calls(os.path.join(config.log_dir(), "demon-stream"))
     payments = read_json(os.path.join(accounts.каталог(), PAYMENTS_NAME)) or {}
-    return build(profiles, state, snapshot, calls, live_sessions(state, profiles), payments, now,
+    return build(profiles, state, snapshots, calls, live_sessions(state, profiles), payments, now,
                  measures, fresh_s)
 
 

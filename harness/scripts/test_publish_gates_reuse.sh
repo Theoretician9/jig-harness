@@ -47,15 +47,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${PUBLISH_SH:-$HERE/publish.sh}"
 # shellcheck disable=SC1091
 source "$HERE/lib/selftest_cases.sh"
+# Функции двери лежат частями в lib/publish_*.sh: текст берётся вместе с ними (копия дерева — со своими).
+# shellcheck disable=SC1091
+source "$HERE/lib/test_helpers.sh"
 T=$(mktemp -d -t proba-publish-gates-reuse-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 
-awk '
-  /^[A-Za-z_][A-Za-z0-9_]*=[^$`(]*$/ && !on { print; next }
-  /^[^[:space:]#][^[:space:]]*\(\) *\{/ { on=1 }
-  on { print }
-  on && /^}$/ { on=0 }
-' "$SRC" > "$T/lib.sh"
+shell_library <(demon_text "$SRC") > "$T/lib.sh"
 for f in zamok_vorot proverit_zapis_propuska опубликовать_сборку say; do
     grep -q "^$f() *{" "$T/lib.sh" || { echo "FAIL: функция $f не найдена в $SRC"; exit 1; }
 done

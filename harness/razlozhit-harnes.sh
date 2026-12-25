@@ -69,6 +69,11 @@ EOF
   # Перечень — те же строки КЛЮЧ=, что читает загрузчик: список по имени забыл бы новый ключ.
   # shellcheck disable=SC2046
   unset $(sed -n 's/^[[:space:]]*\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$T/install.conf" "$T/harness.conf" | sort -u)
+  # Места, которых файлы стенда не называют (STATE_DIR и секреты), загрузчик выводит от корня
+  # установки. Корень тоже свой: без него стенд шёл в /etc/harness/state — агенту отказ, а root
+  # завёл бы там каталог на живой машине.
+  export HARNESS_HOME="$T/дом"
+  unset STATE_DIR PANEL_STATE_DIR SECRETS_DIR
   # bash "$0", не "$0": после scp с Windows exec-бита может не быть,
   # и прямой перезапуск падал бы «Permission denied».
   # HARNESS_SELFTEST=1 — селфтест НИКОГДА не трогает /etc (П-11): без флага
@@ -137,8 +142,15 @@ PY
     done
   }
   part_slot; ( ok_flag=1
-  run_stand "$T/install.conf" "$T/harness.conf" || { echo "SELFTEST: раскладка упала"; exit 1; }
+  run_stand "$T/install.conf" "$T/harness.conf" 2>&1 | tee "$T/первая-раскладка.log" \
+    || { echo "SELFTEST: раскладка упала"; exit 1; }
   ok_flag=1
+  # Первая раскладка пересобирает производные и пишет состояние: оно обязано лечь в стенд.
+  if [[ -d "$T/дом/state" ]] && ! grep -qF 'Permission denied' "$T/первая-раскладка.log"; then
+    echo "  ок    состояние стенда — в его каталоге, места машины не тронуты"
+  else
+    echo "  ПЛОХО состояние стенда легло мимо его каталога: $(grep -F 'Permission denied' "$T/первая-раскладка.log" | tail -1)"; ok_flag=0
+  fi
   for f in "$T/proj/scripts/hooks/guard_bash.py" "$T/proj/scripts/deploy.sh" \
            "$T/proj/harness/demons/heartbeat-watch.sh" "$T/proj/CLAUDE.md" \
            "$T/proj/.claude/settings.json" "$T/proj/harness/skills/task-intake/SKILL.md" \

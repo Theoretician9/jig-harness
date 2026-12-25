@@ -51,6 +51,8 @@ def load_stand_module():
 trr = load_stand_module()
 git = trr.git
 from selftest_cases import Cases  # noqa: E402  (путь lib дал test_remote_run)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 
 
 def foreign_commit(root: Path) -> str:
@@ -122,7 +124,7 @@ def case_push_refused_reason(check, roots: list) -> None:
 def case_publish_selftest_blanks_kinds(check) -> None:
     # Поломка: самотест publish.sh держит RUNNER_KINDS машины, и ход поезда в его процессе
     # (train_gates → выбор на runner) шлёт sha двора на настоящий runner.
-    text = PUBLISH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH)
     start = text.find('if [ "${1:-}" = "--selftest" ]; then')
     block = text[start:] if start >= 0 else ""
     blank = re.search(r'^\s*RUNNER_KINDS=""', block, re.MULTILINE)

@@ -497,8 +497,31 @@ HARNESS_LAYOUT_ROLLBACK="$ROLLBACK_ARCH"
 rollback_journal "$ROLLBACK_ARCH" откат "$PURE" probe-note.txt
 commit_note
 check "коммит отката весь в журнале — проходит, гейты чистоты не судят" "$(passed; echo $?)"
-unset HARNESS_LAYOUT_ROLLBACK
 back_to_base "$PURE"
+
+echo "── 12в. реестр журналов, возвращённый откатом, — не рост долга; одно имя переменной суд не снимает"
+# Копия сети 25.12.2026: укладка перенесла запись долга, коммит отката вернул прежнюю и
+# упал на писатели_журналов — канал смены молчал, пока файлы отката расходились с HEAD.
+JREG="harness/config/journals.yaml"
+sed -i '0,/^  - {file: .*card: .*journals: .*}$/{//d}' "$S/$JREG"
+g add "$JREG" && g commit -q --no-verify -m "стенд: укладка сняла запись долга"
+g show "$BASE_REV:$JREG" > "$S/$JREG"
+case_check "стенд: возвращённый реестр длиннее реестра HEAD ровно на строку" \
+    "$([ "$(g diff --numstat -- "$JREG" | cut -f1,2)" = "$(printf '1\t0')" ]; echo $?)"
+g add "$JREG"
+rollback_journal "$ROLLBACK_ARCH" откат "$JREG" probe-note.txt
+commit_note
+check "реестр не тот, что вернул откат (чужой blob) — GATE FAIL: писатели_журналов" "$(failed_on писатели_журналов; echo $?)"
+sed -i "s|0\{40\}\t$JREG|$(g hash-object "$S/$JREG")\t$JREG|" "$ROLLBACK_ARCH/journal.tsv"
+HARNESS_LAYOUT_ROLLBACK="$NOT_ROLLBACK"
+cp "$ROLLBACK_ARCH/journal.tsv" "$NOT_ROLLBACK/journal.tsv"
+commit_note
+check "имя переменной без архива отката — GATE FAIL: писатели_журналов" "$(failed_on писатели_журналов; echo $?)"
+HARNESS_LAYOUT_ROLLBACK="$ROLLBACK_ARCH"
+commit_note
+check "реестр вернул подтверждённый откат — коммит проходит" "$(passed; echo $?)"
+unset HARNESS_LAYOUT_ROLLBACK
+back_to_base "$JREG"
 
 echo "── 14. ожидания_владельца судят передачу из коммита"
 # 09.12 передача с «ждать слова владельца» без основания ушла на master мимо хука;

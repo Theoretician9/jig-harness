@@ -25,6 +25,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import yaml_fast  # noqa: E402
 CONFIG = ROOT / "harness" / "config"
 PAGE = ROOT / "docs" / "АРХИТЕКТУРА-МОДУЛЕЙ.html"
 DATA = re.compile(r"(?<=const D=)\{.*?\}(?=;\n)", re.S)
@@ -57,8 +59,8 @@ def mechanism_entry(mechanism: dict) -> dict:
 def build(html: str) -> str:
     coverage = load_coverage()
     library = json.loads((CONFIG / "process-library.json").read_text(encoding="utf-8"))["процессы"]
-    mechanisms = yaml.safe_load((CONFIG / "mechanisms.yaml").read_text(encoding="utf-8"))["механизмы"]
-    modules = yaml.safe_load((CONFIG / "modules.yaml").read_text(encoding="utf-8"))["модули"]
+    mechanisms = yaml_fast.load((CONFIG / "mechanisms.yaml").read_text(encoding="utf-8"))["механизмы"]
+    modules = yaml_fast.load((CONFIG / "modules.yaml").read_text(encoding="utf-8"))["модули"]
     process_place, mechanism_place = coverage.expected(library, mechanisms, modules)
     data = coverage.page_data(html)
     places = {m["id"]: m for m in data["modules"]} | {coverage.НЕ_РАЗЛОЖЕНО: data["unplaced"]}

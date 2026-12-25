@@ -3,6 +3,7 @@
     python3 scripts/check-event-writers.py [--root DIR]             G1 (по умолчанию)
     python3 scripts/check-event-writers.py [--root DIR] --registry  G2 код ↔ реестр (коммит)
     python3 scripts/check-event-writers.py [--root DIR] --disk      G2 диск → реестр (прогон ворот)
+    … --rollback АРХИВ    G1 коммита отката укладки: рост долга, который вернул сам откат, не судится
 
 Код возврата: 0 — зелёный, 1 — красный, 2 — неверный вызов. Ворота ничего не пишут.
 
@@ -42,6 +43,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR / "lib"))
 import copy_layer  # noqa: E402
 import demon_parts  # noqa: E402
+import layout_journal  # noqa: E402
+import layout_manifest  # noqa: E402
 import process_library  # noqa: E402
 REGISTRY_REL = "harness/config/journals.yaml"
 DOOR_REL = "scripts/lib/events.py"
@@ -681,14 +684,17 @@ def show_item(item: DebtItem) -> str:
 
 
 def judge_debt(root: Path, registry: dict, key: str, found: set[DebtItem], label: str,
-               out: list[str], red: list[str]) -> tuple[list[DebtItem], int]:
-    """Долг по ключу: card, рост против HEAD, находимость. Возвращает (единицы, найдено)."""
+               out: list[str], red: list[str], returned: bool) -> tuple[list[DebtItem], int]:
+    """Долг по ключу: card, рост против HEAD, находимость. Возвращает (единицы, найдено).
+    returned — реестр вернул откат укладки: HEAD новее его, и сверка с ним называет ростом возврат."""
     items, problems = debt_items(registry, key)
     red += problems
     base = debt_base(root, key)
     # Запись переехала в часть того же демона — долг тот же, писатель не новый.
     base = base and base | {i for i in items if (demon_parts.entry_of(i[0]), i[1]) in base}
-    if base is None:
+    if returned:
+        out.append(f"{key}: рост долга не судится: реестр вернул откат укладки")
+    elif base is None:
         out.append(f"{key}: не судится: базы нет")
     else:
         red += [f"{show_item(i)}: долг {key} вырос против HEAD — новый писатель вместо перевода на emit"
@@ -716,13 +722,13 @@ def direct_write_findings(scans: dict[str, Scan], debt: list[DebtItem], registry
     return red
 
 
-def run_g1(root: Path, registry: dict) -> tuple[list[str], list[str]]:
+def run_g1(root: Path, registry: dict, returned: bool = False) -> tuple[list[str], list[str]]:
     out, red = [], []
     files = code_files(root)
     scans = {rel: scan for rel, scan in scan_all(files, root).items() if scan.sites}
     found = {(rel, key) for rel, scan in scans.items() for site in scan.sites
              for key in journal_keys(site.name, registry)}
-    items, found_n = judge_debt(root, registry, "legacy_writers", found, "прямой записи", out, red)
+    items, found_n = judge_debt(root, registry, "legacy_writers", found, "прямой записи", out, red, returned)
     red += direct_write_findings(scans, items, registry)
     out.insert(0, f"судимых файлов {len(files)}, прямых записей {sum(len(s.sites) for s in scans.values())}, "
                   f"в долге {len(items)}, долг найден {found_n} из {len(items)}")
@@ -732,7 +738,7 @@ def run_g1(root: Path, registry: dict) -> tuple[list[str], list[str]]:
     flags = [str(f) for f in registry.get("service_flags") or []]
     findings = daemon_findings(root, flags)
     bad = {(rel, "") for rel, f in findings.items() if f}
-    items_d, found_d = judge_debt(root, registry, "legacy_daemons", bad, "нарушения меток", out, red)
+    items_d, found_d = judge_debt(root, registry, "legacy_daemons", bad, "нарушения меток", out, red, returned)
     debt_d = {file for file, _ in items_d}
     for rel in sorted({file for file, _ in bad} - debt_d):
         red += [f"{rel}: {why}" for why in findings[rel]]
@@ -905,6 +911,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--root", default=None)
     parser.add_argument("--registry", action="store_true")
     parser.add_argument("--disk", action="store_true")
+    parser.add_argument("--rollback", default="")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -916,7 +923,9 @@ def main(argv: list[str]) -> int:
     out, red = [], []
     modes = []
     if not (args.registry or args.disk):
-        modes.append(run_g1)
+        returned = bool(args.rollback) and layout_journal.rollback_returned(
+            args.rollback, REGISTRY_REL, layout_manifest.git_blob(registry_file))
+        modes.append(lambda tree, journals: run_g1(tree, journals, returned))
     if args.registry:
         modes.append(run_registry)
     if args.disk:

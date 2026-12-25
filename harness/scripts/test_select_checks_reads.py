@@ -248,8 +248,7 @@ def stand(sc, base: Path, name: str, ceiling_line: str, repo: bool) -> Path:
 
 
 # Боевой случай берёт путь файла данных РАЗБОРОМ исходника проверки, а не литералом: литерал
-# пути в этой пробе сделал бы её восьмым читателем файла при потолке 7, и проба меняла бы вход
-# правила, которое судит. Разбор и честнее: переедет файл у реестра — случай поедет за ним.
+# пути в этой пробе сделал бы её читателем файла, и проба меняла бы вход правила, которое судит. Разбор и честнее: переедет файл у реестра — случай поедет за ним.
 LIVE_CHECK = "реестр стека"
 OWN_NAME = "выбор: читает файл"
 SEGMENTS = re.compile(r'HERE\.parent((?:\s*/\s*"[\w.-]+")+)')
@@ -262,6 +261,18 @@ def registry_data_file(sc) -> str | None:
         return None
     found = SEGMENTS.search((LIVE_ROOT / own).read_text(encoding="utf-8"))
     return "/".join(re.findall(r'"([\w.-]+)"', found.group(1))) if found else None
+
+
+def live_rows_unlimited(sc, data_file: str) -> list[str]:
+    """Выбор на боевом дереве без потолка читателей: их число растёт с деревом и к связи
+    «проверка читает файл» не относится, а сам потолок судят случаи 7–9 на стенде."""
+    load = sc.load_yaml
+    sc.load_yaml = lambda path: ({**load(path), "читатели_потолок": sys.maxsize}
+                                 if path == LIVE_ROOT / sc.TRAIN else load(path))
+    try:
+        return sc.render(sc.run(LIVE_ROOT, [data_file], False), False, LIVE_ROOT).splitlines()
+    finally:
+        sc.load_yaml = load
 
 
 def refusal(err: str, f: str, n: int) -> bool:
@@ -400,10 +411,9 @@ def main() -> int:
     check("14 стенд: путь данных «реестра стека» найден разбором его исходника", True,
           data_file is not None and (LIVE_ROOT / data_file).is_file())
     if data_file:
-        code, out, _ = run(LIVE_ROOT, "--файлы", data_file)
-        rows = out.splitlines()
+        rows = live_rows_unlimited(sc, data_file)
         check("14 боевое: по файлу данных «реестра стека» — он выбран правилом «читает файл»",
-              (0, True), (code, f"{LIVE_CHECK} ← читает файл ← {data_file}" in rows))
+              True, f"{LIVE_CHECK} ← читает файл ← {data_file}" in rows)
         check("14 проба сама не читатель живого файла данных (её литерал менял бы вход правила)",
               False, any(r.startswith(f"{OWN_NAME} ←") for r in rows))
 

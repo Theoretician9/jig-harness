@@ -141,17 +141,25 @@ mkrepo "$tmp/p2"; printf '#!/bin/sh\nexit 1\n' > "$tmp/p2/scripts/hook.sh"
 if run "первый_коммит_каркаса '$tmp/p2' me" >/dev/null 2>&1; then echo "FAIL: красный хук, а функция вернула 0"; fail=1; else echo "ok:   красный хук даёт ненулевой код"; fi
 mkrepo "$tmp/p3"; rm "$tmp/p3/.git/hooks/pre-commit"
 if run "первый_коммит_каркаса '$tmp/p3' me" >/dev/null 2>&1; then echo "FAIL: без pre-commit коммит сделан"; fail=1; else echo "ok:   без подключённого pre-commit коммит не делается"; fi
-mkdir -p "$tmp/pkg/harness/scripts"; echo a > "$tmp/pkg/f"
-cp "$here/scripts/check-secrets.sh" "$tmp/pkg/harness/scripts/" 2>/dev/null || cp "$(dirname "$0")/check-secrets.sh" "$tmp/pkg/harness/scripts/"
-run "зафиксировать_пакет me '$tmp/pkg'" >/dev/null 2>&1
+# Судья секретов читает lib/ рядом с собой: без неё он падает, и отказ коммита ничего не доказывает.
+judge_dir=$here/scripts; [ -f "$judge_dir/check-secrets.sh" ] || judge_dir=$(cd "$(dirname "$0")" && pwd)
+mkpkg() { # каталог стенда пакета → судья секретов вместе с lib/; .gitignore, как у пакета: судья рождает __pycache__
+  mkdir -p "$1/harness/scripts"; cp -r "$judge_dir/check-secrets.sh" "$judge_dir/lib" "$1/harness/scripts/"
+  printf '__pycache__/\n*.pyc\n' > "$1/.gitignore"
+}
+mkpkg "$tmp/pkg"; echo a > "$tmp/pkg/f"
+out=$(run "зафиксировать_пакет me '$tmp/pkg'" 2>&1)
 [ -z "$(git -C "$tmp/pkg" status --porcelain 2>/dev/null)" ] && git -C "$tmp/pkg" rev-parse -q --verify HEAD >/dev/null \
-  && echo "ok:   пакет без .git получил историю и чист" || { echo "FAIL: пакет не зафиксирован"; fail=1; }
-# секрет в пакете: коммит отказан, индекс пакета возвращён
-mkdir -p "$tmp/pkgs/harness/scripts"; cp "$tmp/pkg/harness/scripts/check-secrets.sh" "$tmp/pkgs/harness/scripts/"
+  && echo "ok:   пакет без .git получил историю и чист" || { echo "FAIL: пакет не зафиксирован: $(tail -3 <<<"$out")"; fail=1; }
+# секрет в пакете: коммит отказан НАХОДКОЙ (судья назвал файл), а не падением судьи: без lib/ он
+# называет cfg.env грубым отбором, но сам говорит «НЕ проверены»
+mkpkg "$tmp/pkgs"
 printf 'password = supersecret123456\n' > "$tmp/pkgs/cfg.env"  # не-секрет: подложенный секрет стенда, гейт обязан его поймать
-if run "зафиксировать_пакет me '$tmp/pkgs'" >/dev/null 2>&1; then echo "FAIL: пакет с секретом зафиксирован"; fail=1
+if out=$(run "зафиксировать_пакет me '$tmp/pkgs'" 2>&1); then echo "FAIL: пакет с секретом зафиксирован"; fail=1
 elif git -C "$tmp/pkgs" rev-parse -q --verify HEAD >/dev/null 2>&1; then echo "FAIL: коммит с секретом всё же сделан"; fail=1
-else echo "ok:   пакет с секретом не коммитится"; fi
+elif ! grep -q 'похожее на секрет' <<<"$out" || ! grep -q '^СЕКРЕТ? cfg\.env:' <<<"$out" || grep -q 'НЕ проверен' <<<"$out"; then
+  echo "FAIL: коммит отказан не чистой находкой в cfg.env: $(tail -5 <<<"$out")"; fail=1
+else echo "ok:   пакет с секретом не коммитится: судья назвал cfg.env"; fi
 
 # ── установка без sudo владельца: юниты, reboot, ufw, таймеры, копия прав ──
 vcf() { # файл sudoers, описание → visudo -cf (нет visudo — честный пропуск)
@@ -370,7 +378,7 @@ first_step=$(grep -n '^шаг_0$' "$src" | cut -d: -f1); hup=$(grep -n "^  trap 
 check "$(grep -n 'tmux или screen' "$src")" "tmux" "подсказка про tmux/screen в начале"
 check "$(grep -n -- '--max-time 20' "$src")" "max-time 20" "sendMessage с --max-time 20"
 # 9. python 3.10: datetime.UTC нет ни в двух правленых файлах, ни где-либо ещё в коде
-if grep -rnE 'datetime\.UTC|from datetime import .*\bUTC\b' "$here" --include=*.py | grep -v '/test_' | grep -q .; then echo "FAIL: datetime.UTC (python 3.11+) остался в коде"; fail=1; else echo "ok:   datetime.UTC в коде нет"; fi
+if grep -rnE 'datetime\.UTC|from datetime import .*\bUTC\b' "$here" --include=*.py --exclude-dir=.claude | grep -v '/test_' | grep -q .; then echo "FAIL: datetime.UTC (python 3.11+) остался в коде"; fail=1; else echo "ok:   datetime.UTC в коде нет"; fi
 
 # ── по живой установке в контейнере ────────────────────────────────────────
 # Д-1а: каталог установщика (/root/...) агенту не виден — после пролога cwd это «/», SELF абсолютен
@@ -384,10 +392,16 @@ if grep -nE '[$]0|BASH_SOURCE' "$src" | grep -vE 'SCRIPT_DIR=|SELF=|^[0-9]+:[[:s
 check "$(grep -n "install --only-binary=av faster-whisper 'av<15'" "$src")" "only-binary=av" "голосовые: av берётся только колесом"
 check "$(awk 'index($0,"шаг_2в() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src")" "FAILED_LIST" "голосовые: отказ pip идёт в сводку, не стоп"
 # Д-4: iproute2 ставится, ловушка ERR кладёт ошибку в FAILED_LIST
-# Строка шага 2 исполняется: пакеты в ней — из списка предпосылок, а не текстом.
-step2=$(awk 'index($0,"шаг_2() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src" | grep -E 'packages=|apt_поставить ')
-check "$(bash -c ". '$here/scripts/lib/prerequisites.sh'; делай() { echo \"\$1\"; }; f() { $step2
-}; f")" "apt_поставить .*iproute2" "шаг 2 ставит iproute2 (нужен ss)"
+# Список пакетов — в шаге или в prerequisites.txt рядом с установщиком: судим команду, которую шаг
+# отдаёт на исполнение; «делай» здесь только печатает.
+step2=$(bash -c '
+  eval "уже_сделан() { return 1; }"  # через eval: гейт порядка функций принял бы заглушку за определение файла
+  for f in заголовок скажи поставить_рисование проверка отметить; do eval "$f() { :; }"; done
+  делай() { printf "%s\n" "$1"; }
+  DONE_LIST=(); APT_UPDATE=:; HARNESS_SRC=$1/harness; lib=$HARNESS_SRC/scripts/lib/prerequisites.sh
+  [ ! -r "$lib" ] || . "$lib"
+  eval "$2"; шаг_2' _ "$(cd "$(dirname "$src")" && pwd)" "$(extract шаг_2)" 2>&1)
+check "$(grep '^apt_поставить ' <<<"$step2")" " iproute2( |$)" "шаг 2 ставит iproute2 (нужен ss)"
 awk '/^trap .rc=\$\?;/ {on=1} on {print} on && /ERR$/ {exit}' "$src" > "$tmp/errtrap.sh"
 [ -s "$tmp/errtrap.sh" ] || { echo "FAIL: ловушка ERR не найдена"; fail=1; }
 out=$(bash -c "set -Eeuo pipefail; SELF=x; FAILED_LIST=(); CURRENT_STEP='шаг 12'; CURRENT_CMD=''; . '$tmp/errtrap.sh'; trap 'printf \"FL: %s\n\" \"\${FAILED_LIST[@]}\"' EXIT; false" 2>/dev/null)

@@ -80,7 +80,7 @@ fetch_model() { RUN_RC=0; RUN_OUT=$(python3 "$TRANSCRIBE_PY" --fetch-model 2>&1)
 
 if [ "${1:-}" = "--selftest" ]; then
     fetch_model
-    [ "$RUN_RC" = 0 ] || { log "модель не загружена (rc=$RUN_RC): ${RUN_OUT: -300}"; exit 1; }
+    [ "$RUN_RC" = 0 ] || { log "модель не загружена (rc=$RUN_RC): $(tail_of "$RUN_OUT" 300)"; exit 1; }
     run_limited --selftest
     printf '%s\n' "$RUN_OUT"
     log "самотест под пределом $VOICE_VM_EFFECTIVE_KB КБ: rc=$RUN_RC"
@@ -121,7 +121,7 @@ process() {  # $1 = путь <id>.json
     fi
     fetch_model
     if [ "$RUN_RC" != 0 ]; then
-        log "$id: модель расшифровки не загружена (rc=$RUN_RC): ${RUN_OUT: -200}"
+        log "$id: модель расшифровки не загружена (rc=$RUN_RC): $(tail_of "$RUN_OUT" 200)"
         # Этап «расшифровка»: подбор диспетчера по нему зовёт чинить контур голосовых.
         write_done "$id" false "расшифровка" "" "модель расшифровки не загружена: $RUN_OUT" "$audio"
         return 0
@@ -129,7 +129,7 @@ process() {  # $1 = путь <id>.json
     run_limited "$audio"
     rc="$RUN_RC" text="$RUN_OUT"
     if [ "$rc" != 0 ] || [ -z "$text" ]; then
-        log "$id: расшифровка не удалась (rc=$rc): ${text: -200}"
+        log "$id: расшифровка не удалась (rc=$rc): $(tail_of "$text" 200)"
         write_done "$id" false "расшифровка" "" "$text" "$audio"
         return 0
     fi

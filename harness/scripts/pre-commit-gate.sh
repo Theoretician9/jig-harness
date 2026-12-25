@@ -1085,10 +1085,27 @@ fi
 # ── 2в. Писатель карты берёт общий лок ──────────────────────────────────────
 гейт "писатели_карты" python3 "$SNAP_DIR/scripts/check-map-writers.py"
 
+# ── 2г-0. Коммит отката укладки ─────────────────────────────────────────────
+# Откат возвращает прежнее состояние, блокировать его нельзя. Признак — архив отката
+# от update.py, чей журнал покрывает каждый путь коммита (не голая переменная).
+# Судится слово, не код: прежний layout_journal.py без двери вышел бы нулём молча.
+ROLLBACK_CONFIRMED=0
+WRITERS_ARGS=()
+if [ -n "${HARNESS_LAYOUT_ROLLBACK:-}" ]; then
+    ROLLBACK_WORD=$(python3 "$SNAP_DIR/scripts/lib/layout_journal.py" --коммит-отката \
+        "$HARNESS_LAYOUT_ROLLBACK" 2>&1) || true
+    echo "[pre-commit] $ROLLBACK_WORD"
+    if [ "$ROLLBACK_WORD" = "коммит отката укладки $HARNESS_LAYOUT_ROLLBACK" ]; then
+        ROLLBACK_CONFIRMED=1
+        WRITERS_ARGS=(--rollback "$HARNESS_LAYOUT_ROLLBACK")
+    fi
+fi
+
 # ── 2г. Журналы: одна дверь записи, реестр ↔ код ────────────────────────────
 # Прямая дозапись в журнал мимо emit и журнал без строки реестра краснят коммит;
 # долг (journals.yaml) только сокращается. Диск и потери судит прогон ворот.
-гейт "писатели_журналов" на_снимке python3 "$SNAP_DIR/scripts/check-event-writers.py" --root "$SNAP_DIR"
+гейт "писатели_журналов" на_снимке python3 "$SNAP_DIR/scripts/check-event-writers.py" --root "$SNAP_DIR" \
+    ${WRITERS_ARGS[@]+"${WRITERS_ARGS[@]}"}
 гейт "реестр_журналов" на_снимке python3 "$SNAP_DIR/scripts/check-event-writers.py" --root "$SNAP_DIR" --registry
 
 # ── 2г-1. Библиотека процессов ↔ источники запуска ──────────────────────────
@@ -1131,6 +1148,13 @@ if printf '%s\n' "$CHANGED" | grep -qE '^(dev-map\.yaml|harness/config/(architec
     printf '%s\n' "$CHANGED" | grep -qx 'harness/config/architecture.yaml' && MAP_BASE=""
     гейт "архитектура" env -u HARNESS_ARCHITECTURE -u HARNESS_USTROJSTVO -u HARNESS_DEVMAP \
         ARCHITECTURE_BASE_DEVMAP="$MAP_BASE" python3 "$SNAP_DIR/scripts/check-architecture.py"
+fi
+
+# ── 2з. Страница архитектуры собрана из данных этого же коммита ────────────
+# Сверку звали только ворота: механизм без пересборки страницы проходил коммит и краснил ночь.
+# Страницы в снимке нет (копия) — сборщик молчит с кодом 0.
+if grep -qE '^(docs/АРХИТЕКТУРА-МОДУЛЕЙ\.html|harness/config/((mechanisms|modules|modes|architecture|journals|process-library)\.yaml|process-library\.json)|scripts/build-architecture-page\.py)$' <<< "$CHANGED"; then
+    гейт "страница_архитектуры" python3 "$SNAP_DIR/scripts/build-architecture-page.py" --проверить
 fi
 
 syntax_gate
@@ -1196,17 +1220,8 @@ fi
 гейт "внешние_вызовы" на_снимке python3 "$SNAP_DIR/scripts/check-external-callers.py"
 
 # ── 3з0. Коммит отката укладки гейтами чистоты не судится ───────────────────
-# Откат возвращает прежнее состояние, блокировать его нельзя: копия сети 09.12.2026
-# осталась на половине отката — его коммит упал на 3з и 3з2. Признак — архив отката
-# от update.py, чей журнал покрывает каждый путь коммита (не голая переменная).
-# Судится слово, не код: прежний layout_journal.py без двери вышел бы нулём молча.
-ROLLBACK_WORD=""
-if [ -n "${HARNESS_LAYOUT_ROLLBACK:-}" ]; then
-    ROLLBACK_WORD=$(python3 "$SNAP_DIR/scripts/lib/layout_journal.py" --коммит-отката \
-        "$HARNESS_LAYOUT_ROLLBACK" 2>&1) || true
-    echo "[pre-commit] $ROLLBACK_WORD"
-fi
-if [ "$ROLLBACK_WORD" = "коммит отката укладки ${HARNESS_LAYOUT_ROLLBACK:-}" ]; then
+# Копия сети 09.12.2026 осталась на половине отката: его коммит упал на 3з и 3з2.
+if [ "$ROLLBACK_CONFIRMED" = 1 ]; then
     echo "[pre-commit] гейты чистоты (харнес_не_чист, карточки_в_коммите) коммит отката не судят"
 else
 # ── 3з. Имя продукта не просачивается в харнес ──────────────────────────────

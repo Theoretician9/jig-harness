@@ -287,6 +287,20 @@ case_check "С-8: после события причина на месте (mtim
     "$(cat "$LWJ/limit-watch.причина" 2>/dev/null)"
 mv -f "$STAND/proekt/scripts/stall-in-log-real.py" "$STAND/proekt/scripts/stall-in-log.py"
 
+# Находка копии сети: «read … <"$VERDIKT_FILE" 2>/dev/null» — перенаправления идут слева
+# направо, ошибка открытия файла печаталась до глушения и сыпалась в журнал каждый обход.
+echo "── вердикта ещё нет: чтение его файла молчит ──"
+FN_VERDIKT=$(awk '/^verdikt_derzhit\(\) \{/,/^}/' "$WATCHER")
+FN_AHEAD=$(awk '/^switch_ahead\(\) \{/,/^}/' "$WATCHER")
+ERR_VERDIKT=$(VERDIKT_FILE="$STAND/net-verdikta" bash -c "$FN_VERDIKT"'
+verdikt_derzhit' 2>&1 >/dev/null)
+ERR_AHEAD=$(VERDIKT_FILE="$STAND/net-verdikta" PCT=90 LIMIT_SWITCH_AHEAD_PCT=50 bash -c "$FN_AHEAD"'
+auto_perehod() { :; }; verdikt_derzhit() { return 1; }; switch_ahead' 2>&1 >/dev/null)
+case_check "функции чтения вердикта разобраны из сторожа (пустой разбор — провал)" "да да" \
+    "$(grep -q 'VERDIKT_FILE' <<< "$FN_VERDIKT" && echo да || echo нет) $(grep -q 'VERDIKT_FILE' <<< "$FN_AHEAD" && echo да || echo нет)"
+case_check "БОЛЬНОЙ: файла вердикта нет — verdikt_derzhit и switch_ahead в stderr не пишут" "|" \
+    "$ERR_VERDIKT|$ERR_AHEAD"
+
 echo "── смены в каталоге нет: только безголовый прогон ──"
 LWN="$STAND/zhurnal-net"; TRN="$STAND/transkripty-net"; mkdir -p "$LWN" "$TRN/$TR_DIR_NAME"
 sdk_progon "$TRN/$TR_DIR_NAME"

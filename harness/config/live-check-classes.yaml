@@ -515,6 +515,36 @@
   "scripts/publish.sh":
     класс: C3
     причина: "публикует сборку в общий гит — наружу и навсегда"
+  "scripts/lib/publish_checks.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_gates.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_manifest.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_notes.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_push.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_queue.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_rewrite.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_seals.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_train.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
+  "scripts/lib/publish_typical.sh":
+    класс: C3
+    причина: "часть двери публикации: живьём её гоняет только ход publish.sh"
   "scripts/release-train.py":
     класс: C3
     причина: "ведёт публикацию выпуска по расписанию и пишет владельцу о составе и исходе"

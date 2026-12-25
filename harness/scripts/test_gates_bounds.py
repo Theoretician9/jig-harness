@@ -54,6 +54,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 from test_gates_parallel_cache import LIB, Stand, stand_processes, tail  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -521,7 +523,7 @@ def case_join_streams() -> None:
 # ── (3) самотест publish.sh не зовёт живые ворота ────────────────────────────
 
 def case_publish_selftest_uses_stand() -> None:
-    text = PUBLISH_SH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH_SH)
     m = re.search(r"^zamok_vorot\(\) \{.*?^\}", text, flags=re.M | re.S)
     body = m.group(0) if m else ""
     case("(3) publish.sh: замок ворот зовёт gates.sh не только из $SCRIPTS_REAL — каталог скриптов доводом",

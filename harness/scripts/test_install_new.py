@@ -1732,6 +1732,32 @@ def added_line_is_wrapped():
 
 случай("недостающее задание дописано через обёртку run-background.sh <id> --", added_line_is_wrapped)
 
+def env_line_stands():
+    """Копия сети 25.12.2026: переменная впереди команды прятала стоящую строку, и
+    обновление дописало вторые product-health и limit-watch."""
+    wrapped = f"{P}/scripts/run-background.sh backup -- {P}/harness/demons/backup.sh"
+    bad = []
+    for command in (f"BACKUP_URL=http://127.0.0.1/x {wrapped}", f"A='два слова' B=\"$HOME/x y\" {wrapped}",
+                    f"BACKUP_URL=1 {P}/harness/demons/backup.sh", f"env BACKUP_URL=1 {wrapped}",
+                    f"/usr/bin/env BACKUP_URL=1 {wrapped}"):
+        for mark in ("", "#ВЫКЛ-0511 "):
+            before = f"{mark}0 4 * * *  {command} >>{LOGS}/backup.log 2>&1\n"
+            if доустановка.дополнить_расписание(before, [BACKUP], P, LOGS) != before:
+                bad.append(mark + command)
+    return not bad, f"дописан второй экземпляр при: {bad}"
+
+
+случай("БОЛЬНОЙ СЛУЧАЙ: строка с переменной окружения впереди стоит — второго экземпляра нет", env_line_stands)
+
+
+def env_of_other_job_is_not_ours():
+    before = f"0 4 * * *  JOB={P}/harness/demons/backup.sh /home/владелец/своё.sh\n"
+    after = доустановка.дополнить_расписание(before, [BACKUP], P, LOGS)
+    return len(live_lines(after)) == 2, f"вышло: {after!r}"
+
+
+случай("путь задания в ЗНАЧЕНИИ переменной чужой строки — задание не стоит, дописано", env_of_other_job_is_not_ours)
+
 WATCH = {"имя": "session-warden", "расписание": "*/15 * * * *", "прежние_расписания": ["*/10 * * * *"],
          "команда": "harness/demons/session-warden.sh", "журнал": "session-warden.log"}
 

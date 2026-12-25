@@ -144,6 +144,12 @@ KANAL
     fi
     printf '#!/usr/bin/env bash\necho "задача стенда, шаг стенда"\n' > "$T/demon.sh"
     printf '#!/usr/bin/env bash\necho отвязан >> "%s"\n' "$T/detached.txt" > "$T/bin/setsid"
+    # Ожидание хода сторож ведёт шагами `sleep 30`: до «/exit» каждый оставляет строку.
+    cat > "$T/bin/sleep" <<SLEEP
+#!/usr/bin/env bash
+[ "\$1" != 30 ] || grep -qx /exit "$T/pane-old.txt" || echo шаг >> "$T/wait-steps.txt"
+exec "$(command -v sleep)" "\$@"
+SLEEP
     # Код ответа «--в-лимите»: 0 — ключ смены в лимите, 1 — свободен.
     printf '%s\n' "$(( 1 - limited ))" > "$T/door-vl"
     # Смена в лимите на поручение хода не заканчивает (ход не начинается вовсе);
@@ -176,7 +182,7 @@ done
 NEW
     printf '#!/usr/bin/env bash\nexec -a claude bash %q\n' "$T/successor-agent.sh" > "$T/successor-start"
     chmod +x "$T/project/scripts/tg_send.sh" "$T/project/scripts/handover-check.sh" "$T/demon.sh" \
-        "$T/bin/setsid" "$T/successor-start"
+        "$T/bin/setsid" "$T/bin/sleep" "$T/successor-start"
     # Переключение записала дверь автоперехода (или кнопка владельца): state стенда.
     if [ "$limited" = 1 ]; then
         printf '{"запуск": "beta", "переключение": {"авто": true, "причина": "alpha в лимите", "откат": false}}\n'
@@ -264,7 +270,7 @@ with open(os.path.join(folder, "proba.jsonl"), "w", encoding="utf-8") as f:
     f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in lines)
 PY
     printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "wip"}]}]}' > "$T/project/dev-map.yaml"
-    : > "$T/pane-old.txt"; : > "$T/pane-new.txt"; : > "$T/kanal.txt"; : > "$T/door.log"
+    : > "$T/wait-steps.txt"; : > "$T/pane-old.txt"; : > "$T/pane-new.txt"; : > "$T/kanal.txt"; : > "$T/door.log"
 
     tmux new-session -d -s "$pane" -c "$T/project" "$(stand_pane_cmd "exec -a claude bash $T/old-agent.sh")"
     sleep 0.5
@@ -317,6 +323,9 @@ prompt_count() { grep -c '\[сторож сессий, автоматическ�
 first_msg_says() { head -1 "$STAND/$1/pane-new.txt" | grep -q "$2" && echo да || echo нет; }
 asked() { grep -c -- "$2" "$STAND/$1/door.log"; }
 fast() { [ "$(cat "$STAND/$1/elapsed")" -le "$2" ] && echo да || echo "нет ($(cat "$STAND/$1/elapsed") с)"; }
+# Ожидание хода часами самого сторожа, а не стеной: на занятой машине стена растёт, шаги — нет.
+wait_steps() { grep -c . "$STAND/$1/wait-steps.txt"; }
+waited_steps() { local n; n=$(wait_steps "$1"); [ "$n" -ge 1 ] && [ "$n" -le "$2" ] && echo да || echo "нет ($n шагов по 30 с)"; }
 old_alive() { tmux ls -F '#{session_name}' 2>/dev/null | grep -q "^lse-$1-$$-old-" && echo да || echo нет; }
 exit_typed() { grep -cx '/exit' "$STAND/$1/pane-old.txt"; }
 # Слепок случая: SNAPSHOT-*.md в docs/handover проекта стенда.
@@ -347,7 +356,7 @@ case_check "С-1а: в слепке все 7 полей §5.2" "$SNAPSHOT_FIELDS
 case_check "С-1а: первая строка первого сообщения преемнику называет путь слепка" да "$(first_msg_names_snapshot c1a)"
 case_check "С-1а: первое сообщение начинается с «[сторож сессий] Переход на аккаунт beta»" да "$(head -1 "$STAND/c1a/pane-new.txt" | grep -q '^\[сторож сессий\] Переход на аккаунт beta' && echo да || echo нет)"
 case_check "С-1а: события snapshot_failed нет" 0 "$(snapshot_event c1a)"
-case_check "С-1а: прогон сторожа ≤ 60 с — поручение не ждали" да "$(fast c1a 60)"
+case_check "С-1а: поручение не ждали — шагов ожидания хода 0" 0 "$(wait_steps c1a)"
 case_check "С-1а: итог перехода спрошен у двери после подъёма" да "$([ "$(asked c1a --итог)" -ge 1 ] && echo да || echo нет)"
 
 echo "── С-1б: отказ 20 с назад, смена отвечала 30 с назад (дверь разбудила сразу, §3.1 п. 2) ──"
@@ -392,7 +401,7 @@ echo "── С-9б: выбор кнопкой при свободном клю�
 CASE_LIMIT_AFTER_PROMPT=1 CASE_FINISH_TIMEOUT=240 run_case c9b 0 30 нет 1
 case_check "С-9б: поручение подано (ключ был свободен)" 1 "$(prompt_count c9b)"
 case_check "С-9б: преемник поднят" да "$(successor_up c9b)"
-case_check "С-9б: ожидание хода кончилось по «--в-лимите» = 0, не по сроку 240 с (прогон ≤ 120 с)" да "$(fast c9b 120)"
+case_check "С-9б: ожидание хода кончилось по «--в-лимите» = 0, не по сроку 240 с (≤ 4 шагов по 30 с)" да "$(waited_steps c9b 4)"
 case_check "С-9б: сторож не говорит «срок вышел» — ждать хода под лимитом нечего" нет "$(grep -q 'вышел, а агент ещё в ходу' "$STAND/c9b/log/run.1" && echo да || echo нет)"
 case_check "С-9б: «--в-лимите» не чаще раза на шаг 30 с" да "$([ "$(asked c9b --в-лимите)" -le $(( $(cat "$STAND/c9b/elapsed") / 30 + 3 )) ] && echo да || echo "нет ($(asked c9b --в-лимите) вызовов)")"
 
@@ -402,7 +411,7 @@ case_check "С-9в: сторож пошёл тяжёлым путём (спос�
 case_check "С-9в: поручение подано (ключ был свободен)" 1 "$(prompt_count c9v)"
 case_check "С-9в: старой смене введён «/exit»" да "$([ "$(exit_typed c9v)" -ge 1 ] && echo да || echo нет)"
 case_check "С-9в: преемник поднят" да "$(successor_up c9v)"
-case_check "С-9в: ожидание хода кончилось по «--в-лимите» = 0, не по сроку 240 с (прогон ≤ 120 с)" да "$(fast c9v 120)"
+case_check "С-9в: ожидание хода кончилось по «--в-лимите» = 0, не по сроку 240 с (≤ 4 шагов по 30 с)" да "$(waited_steps c9v 4)"
 
 echo "── С-9г: разбуженный дверью не дождался лока (3 с), а журнал говорит «ротация идёт» ──"
 CASE_ARGS=--account-switch CASE_LOCK_HOLD=20 CASE_LOCK_WAIT=3 CASE_ROTATION_RUNNING=1 run_case c9g 1 600 300 0 0
@@ -653,7 +662,7 @@ case_check "С-4в: пинок в панель отдан в час сброса
 # снимок старше неё несёт проценты прежнего ключа (Н-5).
 # $1 = имя, $2 = процент 5ч, $3 = процент 7д, $4 = сек назад ts снимка («нет» — снимка нет),
 # $5 = сек назад первая запись транскрипта смены. Отказа 429 нет, смена отвечала только что.
-# $6 = session_id снимка (умолч. «shift» — sid смены; «-» — поля нет, формат до С9).
+# $6 = сессия снимка (умолч. «shift» — sid смены; «-» — снимок без сессий, прежний формат файла).
 lw_prep_case() {
     local C="$STAND/$1"
     lw_case "$1" "code 1" 60
@@ -681,7 +690,7 @@ if snap_ago != "нет":
             "rate_limits": {"five_hour": {"used_percentage": float(p5), "resets_at": r5},
                             "seven_day": {"used_percentage": float(p7), "resets_at": r7}}}
     if snap_sid != "-":
-        snap["session_id"] = snap_sid
+        snap = {"sessions": {snap_sid: snap}}
     json.dump(snap, open(os.path.join(case, "panel", "лимиты-подписки.json"), "w", encoding="utf-8"))
 PY
 }
@@ -719,7 +728,7 @@ case_check "С-5: обход дошёл до конца (причина «$NO_42
 python3 - "$STAND/c5/panel/лимиты-подписки.json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1], encoding="utf-8"))
-s["rate_limits"]["five_hour"]["resets_at"] += 18000
+s["sessions"]["shift"]["rate_limits"]["five_hour"]["resets_at"] += 18000
 json.dump(s, open(sys.argv[1], "w", encoding="utf-8"))
 PY
 lw_run c5
@@ -793,7 +802,7 @@ lw_prep_case c12b 99 40 30 600
 LW_ENV="LIMIT_SWITCH_AHEAD_PCT=95" lw_run c12b
 case_check "С-12б: свой снимок — толчок 1, «--авто» звана" "1|да" "$(kicks c12b)|$([ "$(auto_calls c12b)" -ge 1 ] && echo да || echo нет)"
 
-echo "── С-12в: 99 %, снимок свежий без session_id (формат до С9) — не этой смены ──"
+echo "── С-12в: 99 %, снимок свежий без session_id (прежний формат файла) — не этой смены ──"
 lw_prep_case c12v 99 40 30 600 -
 LW_ENV="LIMIT_SWITCH_AHEAD_PCT=95" lw_run c12v
 case_check "С-12в: снимок без session_id — толчков 0, «--авто» 0" "0|0" "$(kicks c12v)|$(auto_calls c12v)"

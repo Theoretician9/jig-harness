@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 LIB = HERE / "lib"
 sys.path[:0] = [str(HERE), str(LIB)]
 import test_release_signature as signed  # noqa: E402
+import demon_parts  # noqa: E402
 
 failures: list[str] = []
 passed = 0
@@ -407,7 +408,7 @@ def case_release_gate(copy: Copy) -> None:
 
 def case_atomic_push(copy: Copy) -> None:
     """Команда отправки взята из publish.sh: тег отвергнут — ветка не сдвинулась."""
-    text = (HERE / "publish.sh").read_text(encoding="utf-8")
+    text = demon_parts.text_at(HERE / "publish.sh")
     line = re.search(r'^    push_retry "\$sborka".*?; push_rc=\$\?$', text, re.M)
     if not line:
         return check("строка отправки в publish.sh найдена", False, "нет")

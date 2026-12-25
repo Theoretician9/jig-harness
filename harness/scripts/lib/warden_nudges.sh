@@ -221,7 +221,7 @@ PY
 speed_escalate() {  # в_работе, режим, эпоха прошлого пинка
     local work="$1" mode="$2" since="${3:-0}" state="$LOG_DIR/speed.unanswered" prev_work="$LOG_DIR/speed.kick.work"
     local count=0 after gap owner="$LOG_DIR/speed.owner" age="" taken
-    taken=$(tail -n 3000 "$LOG_DIR/режим-скорости.jsonl" 2>/dev/null | grep '"task.taken"' | python3 -c '
+    taken=$(tail -n 3000 "$LOG_DIR/режим-скорости.jsonl" 2>/dev/null | grep -a '"task.taken"' | python3 -c '
 import datetime, json, sys
 since = float(sys.argv[1])
 rows = []

@@ -86,6 +86,7 @@ class PythonWriters:
         self.collect(tree, None)
         for scope, call in self.calls:
             self.bind_arguments(scope, call)
+            self.bind_flag(call)
 
     def collect(self, node, scope):
         for child in ast.iter_child_nodes(node):
@@ -124,6 +125,12 @@ class PythonWriters:
         named += [(k.arg, k.value) for k in call.keywords if k.arg]
         for name, argument in named:
             self.values.setdefault((function, name), []).append((scope, argument))
+
+    def bind_flag(self, call):
+        """argparse с dest=: довод с картой лежит в args под этим именем, а не под именем флага."""
+        if call_name(call) == 'add_argument' and any(self.names_argument(a) for a in call.args):
+            self.flag_names |= {k.value.value for k in call.keywords
+                                if k.arg == 'dest' and isinstance(k.value, ast.Constant)}
 
     def origins(self, scope, name):
         return self.values.get((scope, name)) or self.values.get((None, name)) or []
@@ -263,12 +270,29 @@ def passed_maps(shell_texts):
         whole = re.compile('^' + shell_map_target(text) + '$')
         for _, _, command in shell_commands(text):
             for script, tail in SCRIPT_CALL.findall(command):
-                arguments = re.findall(r'"[^"]*"|\S+', tail)
+                arguments = WORDS.findall(tail)
                 for number, argument in enumerate(arguments):
                     if whole.match(argument):
                         before = arguments[number - 1] if number else ''
                         found.setdefault(script, set()).add(before if before.startswith('--') else number + 1)
     return {script: frozenset(arguments) for script, arguments in found.items()}
+
+
+SHELL_FUNCTION = re.compile(r'^([A-Za-z_]\w*)\(\)\s*\{.*?^\}', re.M | re.S)
+WORDS = re.compile(r'"[^"]*"|\S+')
+
+
+def python_arguments(text, line, words):
+    """Наборы доводов python-heredoc в строке `line`: "$@" функции раскрыт по каждому её вызову."""
+    if '"$@"' not in words:
+        return [words]
+    owner = next((f for f in SHELL_FUNCTION.finditer(text)
+                  if text.count('\n', 0, f.start()) < line <= text.count('\n', 0, f.end()) + 1), None)
+    if owner is None:
+        return [words]
+    at, call = words.index('"$@"'), re.compile(r'(?:^|[\s(!])' + owner[1] + r'[ \t]+([^;|&<>)\n]+)')
+    return [words[:at] + WORDS.findall(passed) + words[at + 1:]
+            for _, _, command in shell_commands(text) for passed in call.findall(command)]
 
 
 def shell_writes(text):
@@ -290,8 +314,8 @@ def shell_writes(text):
         if not (called and heredoc):
             continue
         end = next((n for n in range(number, len(lines)) if lines[n].strip() == heredoc.group(1)), len(lines))
-        arguments = re.findall(r'"[^"]*"|\S+', called.group(1))
-        maps = [n for n, argument in enumerate(arguments, 1) if whole.match(argument)]
+        maps = {n for words in python_arguments(text, first, WORDS.findall(called.group(1)))
+                for n, argument in enumerate(words, 1) if whole.match(argument)}
         try:
             found += [number + line for line in python_writes('\n'.join(lines[number:end]), maps)]
         except SyntaxError:

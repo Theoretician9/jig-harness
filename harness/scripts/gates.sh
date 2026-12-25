@@ -670,6 +670,7 @@ done
 проверка "обновление: мусор прогона" python3 scripts/test_update_run_litter.py
 проверка "обновление: коммит укладки" python3 scripts/test_update_layout_commit.py
 проверка "обновление: коммит укладки без имени git" python3 scripts/test_layout_commit_identity.py
+проверка "обновление: докоммит отката" python3 scripts/test_finish_rollback.py
 проверка "обновление: коммит укладки судит секреты" bash scripts/test_pre_commit_layout_commit.sh
 проверка "обновление: основа по sha" python3 scripts/test_update_base_by_sha.py
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py

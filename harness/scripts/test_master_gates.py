@@ -64,6 +64,7 @@ DAEMON = Path(os.environ.get("MASTER_GATES_UNDER_TEST")
 PUBLISH = Path(os.environ.get("HARNESS_PUBLISH") or HERE / "publish.sh")
 CONF = first_existing(ROOT / "harness/config/harness.conf", ROOT / "config/harness.conf")
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 import config  # noqa: E402
 from stand import git_with  # noqa: E402
 
@@ -576,7 +577,7 @@ def case_sweep(tmp: Path) -> None:
     wt = st.proj / ".claude/worktrees"
     for name in ("master-gates-x", "release-train-y"):
         git(st.proj, "worktree", "add", "-q", "--detach", str(wt / name), "HEAD")
-    text = PUBLISH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH)
     body = re.search(r"^train_sweep_trees\(\) \{.*?^\}", text, re.S | re.M)
     if not body:
         check("К13: train_sweep_trees найдена в publish.sh", True, False)

@@ -206,9 +206,11 @@ def main():
     for путь in пути + sorted(части):
         текст = io.open(путь, encoding='utf-8', errors='replace').read()
         if путь in части:
-            # Часть демона исполняется под его `set -euo pipefail`, хотя сама его не ставит;
-            # строка дописана в конец, чтобы номера мест остались верными.
-            текст += '\nset -euo pipefail\n'
+            # Часть исполняется под `set` своей точки входа, хотя сама его не ставит: у демонов это
+            # -euo pipefail, у двери публикации — -uo pipefail. Строки дописаны в конец, чтобы номера
+            # мест остались верными.
+            вход = io.open(os.path.join(КОРЕНЬ, demon_parts.entry_of(путь)), encoding='utf-8', errors='replace').read()
+            текст += '\n' + '\n'.join(re.findall(r'^set -[a-z]+.*$', вход, re.M)) + '\n'
         places = piped_quiet_greps(текст)
         if places:
             piped[os.path.relpath(путь, КОРЕНЬ)] = places

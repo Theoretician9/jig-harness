@@ -100,7 +100,9 @@ run_bs() {
 }
 
 kod() { [ "$RC" != 0 ] && echo "≠0" || echo 0; }
-est() { if eval "$1"; then echo да; else echo нет; fi; }
+# Без pipefail: grep -q выходит на первом совпадении, и SIGPIPE пишущего в трубу
+# превращал бы найденное в «нет».
+est() { if (set +o pipefail; eval "$1"); then echo да; else echo нет; fi; }
 show_out() { printf '%s\n' "$OUT" | sed 's/^/        | /'; }
 
 # Имена баз — РАЗБОРОМ BACKUP_DBS стенда, тем же правилом, что у механизма
@@ -330,6 +332,83 @@ run_bs "$S"
 case_check "(г): следов нет — отказов 0, журнал называет это словами" \
     "отказов шагов: 0; названо: да" \
     "отказов шагов: $(failures_of); названо: $(est 'printf "%s" "$OUT" | grep -q "следов живой проверки нет"')"
+
+# ── (е) сообщения владельца — в ночной копии ───────────────────────────────
+# Диспетчер и tg_send.sh пишут их в LOG_DIR: ни bundle, ни state.tar.gz их не несут.
+MSG_JOURNALS="inbox.jsonl tg_out.jsonl confirmations.jsonl consent-buttons.jsonl"
+message_stand() { # $1 = имя → стенд с журналами и всеми подкаталогами inbox
+    local s j; s=$(stand "$1")
+    mkdir -p "$s/log/inbox/обработано" "$s/log/inbox/вложения" "$s/log/inbox/файлы" "$s/log/inbox/секреты"
+    for j in $MSG_JOURNALS; do echo '{}' > "$s/log/$j"; done
+    echo новое > "$s/log/inbox/2.txt"
+    echo старое > "$s/log/inbox/обработано/1.txt"
+    echo '{}' > "$s/log/inbox/вложения/3.json"
+    echo снимок > "$s/log/inbox/файлы/3.jpg"
+    echo значение > "$s/log/inbox/секреты/4"
+    printf '%s' "$s"
+}
+# Ожидаемое — РАЗБОРОМ стенда: журналы и inbox, кроме секретов.
+messages_in_copy() { # $1 = стенд, $2 = ещё пропущенный подкаталог inbox (или пусто)
+    local want got
+    want=$(cd "$1/log" && find inbox $MSG_JOURNALS -type f \
+           ! -path 'inbox/секреты/*' ! -path "inbox/${2:-нет}/*" | sort)
+    got=$(tar -tzf "$(night_dir "$1")/owner-messages.tar.gz" 2>/dev/null | grep -v '/$' | sort)
+    printf 'совпало: %s из %s; лишних: %s' \
+        "$(comm -12 <(printf '%s\n' "$want") <(printf '%s\n' "$got") | grep -c .)" \
+        "$(printf '%s\n' "$want" | grep -c .)" \
+        "$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$got") | grep -c .)"
+}
+said() { if [[ "$OUT" == *"$1"* ]]; then echo да; else echo нет; fi; }
+# Подставной tar: архив сообщений собирает настоящий, а код возврата — $1.
+# Так выглядит журнал, дописанный во время чтения (1), и настоящий сбой (2).
+fake_tar() {
+    cat > "$T/bin/tar" <<TAR
+#!/usr/bin/env bash
+"$(command -v tar)" "\$@"; rc=\$?
+case "\$*" in *-czf*owner-messages*) exit $1 ;; esac
+exit \$rc
+TAR
+    chmod +x "$T/bin/tar"
+}
+
+# 19. БОЛЬНОЙ: журналы и каталог входящих в копию не шли вовсе; секреты — не должны и теперь.
+S=$(message_stand e19)
+run_bs "$S"
+case_check "БОЛЬНОЙ (е): журналы и inbox с файлами — в ночной копии, секретов в ней нет, отказов 0" \
+    "совпало: 8 из 8; лишних: 0; отказов шагов: 0" \
+    "$(messages_in_copy "$S"); отказов шагов: $(failures_of)"
+case_check "(е): строка отчёта называет пропуск inbox/секреты" "да" "$(said "без inbox/секреты")"
+case_check "БОЛЬНОЙ (е): архив сообщений посторонним не читается" \
+    "600" "$(stat -c %a "$(night_dir "$S")/owner-messages.tar.gz" 2>/dev/null || echo нет)"
+
+# 20. Входящие больше 200 МБ — без вложенных файлов, и пропуск назван.
+S=$(message_stand e20)
+truncate -s 201M "$S/log/inbox/файлы/видео.mp4"
+run_bs "$S"
+case_check "(е): inbox больше 200 МБ — тексты в копии, inbox/файлы пропущен и назван, отказов 0" \
+    "совпало: 7 из 7; лишних: 0; назван: да; отказов шагов: 0" \
+    "$(messages_in_copy "$S" файлы); назван: $(said "inbox/файлы НЕ в копии"); отказов шагов: $(failures_of)"
+
+# 21. Журнал дописан во время чтения (tar код 1) — копия годна.
+S=$(message_stand e21)
+fake_tar 1; run_bs "$S"; rm -f "$T/bin/tar"
+case_check "БОЛЬНОЙ (е): tar код 1 «файл изменился» — не отказ, архив на месте" \
+    "совпало: 8 из 8; лишних: 0; отказов шагов: 0" \
+    "$(messages_in_copy "$S"); отказов шагов: $(failures_of)"
+
+# 22. Настоящий сбой tar — отказ шага, видимая строка, архива нет.
+S=$(message_stand e22)
+fake_tar 2; run_bs "$S"; rm -f "$T/bin/tar"
+case_check "БОЛЬНОЙ (е): tar код 2 — отказов 1, строка есть, негодный архив убран" \
+    "отказов шагов: 1; строка: да; архив: нет" \
+    "отказов шагов: $(failures_of); строка: $(said "сообщений владельца НЕ собрался"); архив: $(est '[ -e "$(night_dir "$S")/owner-messages.tar.gz" ]')"
+
+# 23. Сообщений ещё нет (свежая установка) — не отказ, но строка в журнале.
+S=$(stand e23)
+run_bs "$S"
+case_check "(е): сообщений нет — отказов 0, журнал называет это словами" \
+    "отказов шагов: 0; названо: да" \
+    "отказов шагов: $(failures_of); названо: $(said "сообщений владельца нет")"
 
 # ── (д) дампы выката обеих раскладок — по реестру создателей ───────────────
 # 17. БОЛЬНОЙ: дверь с STACK_DB_DUMP_CMD кладёт дамп в $BACKUP_DIR/перед-выкатом-<тег>/,

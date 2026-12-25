@@ -353,6 +353,15 @@ def sessions_dir() -> Path:
     return Path(f"/home/{user}/.claude/sessions")
 
 
+def session_of_pid(pid: int) -> str:
+    """sessionId процесса Claude по реестру; записи нет — пусто."""
+    try:
+        sid = json.loads((sessions_dir() / f"{pid}.json").read_text(encoding="utf-8")).get("sessionId")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return sid if isinstance(sid, str) else ""
+
+
 def session_of_tmux(name: str) -> str:
     """sessionId живой сессии Claude в панели tmux-сессии name; нет записи — пусто.
     Транскрипт по свежести выбирает не ту сессию, реестр Claude называет настоящую."""
@@ -363,14 +372,7 @@ def session_of_tmux(name: str) -> str:
         return ""
     if not pane.isdigit():
         return ""
-    for pid in _descendants_first(int(pane), snapshot()):
-        try:
-            sid = json.loads((sessions_dir() / f"{pid}.json").read_text(encoding="utf-8")).get("sessionId")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if isinstance(sid, str) and sid:
-            return sid
-    return ""
+    return next(filter(None, map(session_of_pid, _descendants_first(int(pane), snapshot()))), "")
 
 
 def _flag_main(args: list) -> bool:

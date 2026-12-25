@@ -33,11 +33,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
 
-# Проект: scripts/ и UNIFIED/ рядом; пакет: harness/scripts/ и UNIFIED/ уровнем выше.
-TEMPLATES = Path(os.environ.get("SEED_HINTS_TEMPLATES")
-                 or next((d for d in (HERE.parent / "UNIFIED" / "templates",
-                                      HERE.parent.parent / "UNIFIED" / "templates") if d.is_dir()),
-                         HERE.parent / "UNIFIED" / "templates"))
+# Проект: scripts/ и UNIFIED/ рядом; пакет: harness/scripts/ и UNIFIED/ уровнем выше;
+# публичная сборка держит главы в sluzhebnoe/UNIFIED.
+PLACES = [root / chapters / "templates" for root in (HERE.parent, HERE.parent.parent)
+          for chapters in ("UNIFIED", "sluzhebnoe/UNIFIED")]
+TEMPLATES = Path(os.environ.get("SEED_HINTS_TEMPLATES") or next((d for d in PLACES if d.is_dir()), PLACES[0]))
 GUARD = Path(os.environ.get("GUARD_UNDER_TEST") or HERE / "hooks" / "guard_bash.py")
 
 # Команда в прозе начинается словом инструмента после «: », «(» или начала строки

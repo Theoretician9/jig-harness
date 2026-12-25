@@ -457,6 +457,37 @@ run
 case_check "Ф7 старой в лимите подан «/exit»: отказ лимита — конец хода" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
 case_check "Ф7 флаг снят: ротации больше не ждут дорабатывающую" "нет" "$([ -e "$FLAG" ] && echo есть || echo нет)"
 
+# Отказ 600 с назад, окно сброшено 300 с назад, метки Stop и turn_duration нет.
+limit_reset_tail() {  # $1 = сек назад уведомление, на которое модель отвечает («нет» — его нет)
+    rm -f "$T/log/turn-end.$SESSION.stamp"
+    python3 - "$TR_DIR/$SESSION.jsonl" "$SESSION" "$1" <<'PY7B'
+import datetime, json, sys, time
+path, sid, note_ago = sys.argv[1:4]
+now = time.time()
+def rec(kind, back, **extra):
+    ts = datetime.datetime.fromtimestamp(now - back, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return dict(type=kind, timestamp=ts, sessionId=sid, entrypoint="cli", cwd="/stand", **extra)
+tail = [rec("assistant", 600, error="rate_limit", apiErrorStatus=429, isApiErrorMessage=True,
+            quotaLimits={"status": "rejected", "resetsAt": int(now) - 300},
+            message={"role": "assistant", "content": [{"type": "text", "text": "You've hit your session limit"}]})]
+if note_ago != "нет":
+    tail.append(rec("user", int(note_ago), origin={"kind": "task-notification"},
+                    message={"role": "user", "content": "<task-notification>\n</task-notification>"}))
+with open(path, "a", encoding="utf-8") as f:
+    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in tail)
+PY7B
+}
+
+echo "Ф7б. ход оборван отказом, окно уже сброшено — сам ход не возобновится, старую закрыть"
+stand done 30; limit_reset_tail нет
+run
+case_check "Ф7б старой подан «/exit» и после сброса окна" "1" "$(grep -cx '/exit' "$T/pane-old.txt")"
+
+echo "Ф7в. после сброса окна пришло уведомление — модель уже отвечает на него, не закрывать"
+stand done 30; limit_reset_tail 200
+run
+case_check "Ф7в «/exit» не подан: идёт новый ход" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+
 echo "Ф5. закрытая в этом прогоне старая писала при выходе — смена прогона всё равно преемник"
 stand done 30
 printf '%s\n' "$TR_DIR/$SESSION.jsonl" > "$T/write-on-exit"

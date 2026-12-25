@@ -44,6 +44,7 @@ PUBLISH = Path(os.environ.get("HARNESS_PUBLISH") or SCRIPTS / "publish.sh")
 SAMPLE_CONF = ROOT / "harness/config/harness.conf"
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 sys.path.insert(0, str(SCRIPTS / "lib"))
+import demon_parts  # noqa: E402
 import config  # noqa: E402
 import yaml  # noqa: E402
 
@@ -156,7 +157,7 @@ def case_a_publish_delegates() -> None:
     # Поломка: судья вынесен, а publish.sh оставил свою копию (вызов gates.sh, пересборку карточек)
     # — две копии «окружения поезда», расходятся за неделю (спека §5.1).
     print("А1) publish.sh зовёт judge-slice.sh и не держит второй копии судьи")
-    text = PUBLISH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH)
     check("А1: publish.sh называет judge-slice.sh", True, "judge-slice.sh" in text)
     check("А1: в publish.sh нет своего вызова gates.sh --только", [],
           re.findall(r'gates\.sh"? --только', text))

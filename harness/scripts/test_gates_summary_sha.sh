@@ -118,20 +118,24 @@ stand_git commit -qm "стенд итога ворот"
 
 GATES_OUT=""
 GATES_RC=""
+ROWS_BEFORE=0
 run_gates() {  # доводы gates.sh; окружение — через env перед вызовом; код — в GATES_RC
-    GATES_OUT=$(cd "$TREE" && LOG_DIR="$LOGS" GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 \
+    ROWS_BEFORE=$(summary_lines)
+    # Разбор входов всех проверок для кэша стенду не нужен (проверка одна), а занимал три четверти
+    # прогона: 173 с из 225 на занятой машине 25.12 — и прогон не укладывался в предел.
+    GATES_OUT=$(cd "$TREE" && LOG_DIR="$LOGS" GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 GATES_AUTO_INPUTS=0 \
                 timeout 400 bash "$TREE/scripts/gates.sh" "$@" 2>&1)
     GATES_RC=$?
 }
-last() {  # $1 = поле → значение из последней строки итога (JSON для не-строк)
+last() {  # $1 = поле → значение из строки итога последнего прогона (JSON для не-строк)
+    # Прогон без своей строки (убит по сроку) не судится строкой прошлого.
+    [ "$(summary_lines)" -gt "$ROWS_BEFORE" ] || { echo "прогон ворот не дошёл до итога, код $GATES_RC"; return; }
     python3 - "$LOGS/ворота-итог.jsonl" "$1" <<'PY'
 import json, sys
 from pathlib import Path
 path, key = Path(sys.argv[1]), sys.argv[2]
-rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
-if not rows:
-    print("нет-строки"); sys.exit()
-value = rows[-1].get(key, "нет-поля")
+row = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+value = row.get(key, "нет-поля")
 print(value if isinstance(value, str) else json.dumps(value))
 PY
 }

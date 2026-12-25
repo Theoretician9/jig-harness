@@ -156,7 +156,14 @@ MUT_PARTIAL_EDIT_HOLES="${MUT_PARTIAL_EDIT_HOLES:-0}"
 MUTATION_DEADLINE_TS="${MUTATION_DEADLINE_TS:-}"
 MUT_LOG="$LOG_DIR/мутации.log"
 # Префикс harness-run-: голый mktemp проб внутри наследует TMPDIR, и уборка /tmp его опознаёт.
-TMP=$(mktemp -d -t harness-run-XXXXXX); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d -t harness-run-XXXXXX); STAND=""; PROBE_PID=""
+# Прибор кончается и по TERM: проба идёт в своей сессии, сигнала не видит, и живая она
+# создала бы убранный каталог заново.
+cleanup_run() {
+    [ -z "$PROBE_PID" ] || kill_group "$PROBE_PID"
+    rm -rf "$TMP" ${STAND:+"$STAND"}
+}
+trap cleanup_run EXIT
 export TMPDIR="$TMP"
 # mktemp даёт 0700: проба, зовущая копию от второго пользователя группы, иначе её не откроет.
 chmod 0755 "$TMP"
@@ -191,11 +198,13 @@ declare -A CACHE_WHEN=() CACHE_HOLE=()
     # файла, и стенд, назвавший LOG_DIR в своём harness.conf, писал бы в каталог прибора.
     { grep -v '^[[:space:]]*LOG_DIR=' "$PASSPORT_INSTALL_CONF" 2>/dev/null
       printf 'LOG_DIR="%s"\n' "$logs"; } > "$logs.install.conf"
+    # Свой TMPDIR на КАЖДЫЙ зов: голые mktemp проб (стенд 0,3–0,4 ГБ) иначе копятся до конца прогона.
+    local call_tmp; call_tmp=$(mktemp -d "$TMP/harness-run-XXXXXX"); chmod 0755 "$call_tmp"
     # PYTHONDONTWRITEBYTECODE: свежий .pyc, написанный ЧИСТЫМ прогоном, гасит
     # мутацию той же байтовой длины (см. `корень_в_копию`). PYTHONUNBUFFERED: в файл
     # питон пишет блоками, и строка «ПЛОХО» лежала бы в буфере до конца пробы.
     # HEAVY_SLOT_HELD: прибор уже держит место пула, как разработчик под heavy-slot.sh.
-    local -a vars=(PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HARNESS_INSTALL_CONF="$logs.install.conf"
+    local -a vars=(PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TMPDIR="$call_tmp" HARNESS_INSTALL_CONF="$logs.install.conf"
                    HEAVY_SLOT_HELD=1 HARNESS_MUTPROBE_DEPTH=$((MUTPROBE_DEPTH+1)))
     [ -n "$subst" ] && vars+=("$subst=$3")
     # Своя сессия и группа (setsid снаружи timeout): стоп снимает пробу вместе с
@@ -205,13 +214,15 @@ declare -A CACHE_WHEN=() CACHE_HOLE=()
     setsid timeout -k 10 "$MUTATION_RUN_TIMEOUT_S" env -u MUT_ONLY_LINES -u LOG_DIR "${vars[@]}" "${words[@]}" \
         > "$out" 2>&1 < /dev/null &
     local pid=$!
+    PROBE_PID=$pid
     if [ "${4:-0}" = 1 ] && wait_for_bad_line "$pid" "$out"; then
         kill_group "$pid"; rc=1
     else
         wait "$pid"; rc=$?
     fi
+    PROBE_PID=""
     PROBE_SAID_BAD=0; grep -qE "$BAD_LINE" "$out" && PROBE_SAID_BAD=1
-    rm -rf "$logs" "$out" "$logs.install.conf"
+    rm -rf "$logs" "$out" "$logs.install.conf" "$call_tmp"
     return "$rc"
 }
 
@@ -699,7 +710,7 @@ fi
 if [ "${1:-}" = "--selftest" ]; then
     # Стенды самотеста дёшевы: их запуски проб дверь среза не берут.
     export HARNESS_IN_CHECKS_SLICE=1
-    STAND=$(mktemp -d); trap 'rm -rf "$TMP" "$STAND"' EXIT
+    STAND=$(mktemp -d)
     seeing="$STAND/зрячий.sh"
     cat > "$seeing" <<'МЕХ'
 #!/usr/bin/env bash
@@ -1004,6 +1015,52 @@ source "$d/свежий_сосед.sh"; source "$d/свежий_механизм
         SELF_BAD=1
     else
         printf '  ок    неизвестный ключ отказывает, а не гонит всю таблицу\n'
+    fi
+
+    # Каталог временных файлов — на зов, а не на прогон: пробы со стендом по 0,3 ГБ за ночь
+    # набирали в общем каталоге 22 ГБ. Второй зов сам смотрит, убран ли каталог первого.
+    cat > "$STAND/след-зова.sh" <<'МЕХ'
+#!/usr/bin/env bash
+PRIZNAK=1
+previous=$(tail -n 1 "$1" 2>/dev/null)
+[ -n "$previous" ] && [ -e "$previous" ] && echo остался >> "$1.остатки"
+mktemp -d >> "$1"
+[ "$PRIZNAK" = 1 ]
+МЕХ
+    OK=0; BAD=0
+    проба "$STAND/след-зова.sh" "s/^PRIZNAK=1/PRIZNAK=0/" \
+        "bash $STAND/след-зова.sh $STAND/каталоги" "-" "след зова" >/dev/null 2>&1
+    CALLS=$(grep -c '/harness-run-[^/]*/[^/]*$' "$STAND/каталоги")
+    LAST=$(tail -n 1 "$STAND/каталоги")
+    if [ "$OK" = 1 ] && [ "$CALLS" = 2 ] && [ ! -e "$STAND/каталоги.остатки" ] && [ ! -e "$LAST" ]; then
+        printf '  ок    каталог временных файлов убран сразу после зова пробы, имя узнаёт уборка /tmp\n'
+    else
+        printf '  ПЛОХО каталог зова: ок=%s, зовов в harness-run-* %s (ждали 2), первый остался: %s, второй: %s\n' \
+            "$OK" "$CALLS" "$(cat "$STAND/каталоги.остатки" 2>/dev/null || echo нет)" "$(ls -d "$LAST" 2>/dev/null || echo убран)"
+        SELF_BAD=1
+    fi
+
+    # Оборванный прибор (TERM посреди зова) не оставляет ни каталога, ни живой пробы: проба идёт
+    # в своей сессии, сигнала прибора не видит и создала бы убранный каталог заново.
+    mkdir -p "$STAND/обрыв"
+    printf '#!/usr/bin/env bash\nPRIZNAK=1\necho $$ > "%s"\nsleep 60\n' "$STAND/обрыв.pid" > "$STAND/долгая.sh"
+    printf 'инварианты:\n  - id: обрыв\n    файл: %s\n    доказательство: bash %s\n    мутация: "s/^PRIZNAK=1/PRIZNAK=0/"\n    мутация_случай: "обрыв"\n' \
+        "$STAND/долгая.sh" "$STAND/долгая.sh" > "$STAND/обрыв.yaml"
+    LOG_DIR="$STAND" TMPDIR="$STAND/обрыв" HARNESS_INVARIANTS="$STAND/обрыв.yaml" \
+        HARNESS_PROBE_MUTATIONS="$STAND/нет.yaml" bash "${BASH_SOURCE[0]}" > "$STAND/обрыв.txt" 2>&1 < /dev/null &
+    CUT_PID=$!
+    for _ in $(seq 150); do [ -s "$STAND/обрыв.pid" ] && break; sleep 0.2; done
+    kill -TERM "$CUT_PID"; wait "$CUT_PID" 2>/dev/null
+    LONG_PID=$(cat "$STAND/обрыв.pid" 2>/dev/null)
+    ALIVE=нет; [ -n "$LONG_PID" ] && kill -0 "$LONG_PID" 2>/dev/null && ALIVE=да
+    LEFT=$(find "$STAND/обрыв" -mindepth 1 | wc -l)
+    if [ -n "$LONG_PID" ] && [ "$ALIVE" = нет ] && [ "$LEFT" = 0 ]; then
+        printf '  ок    TERM посреди зова: проба снята, каталогов не осталось\n'
+    else
+        printf '  ПЛОХО TERM посреди зова: проба «%s» жива: %s, осталось путей: %s; вывод «%s»\n' \
+            "$LONG_PID" "$ALIVE" "$LEFT" "$(tail -n 3 "$STAND/обрыв.txt" | tr '\n' ' ')"
+        [ "$ALIVE" = да ] && kill "$LONG_PID" 2>/dev/null
+        SELF_BAD=1
     fi
 
     # Фильтр --механизм: пустой отбор — отказ (код 2), а не зелёный «0 из 0».
@@ -1337,7 +1394,7 @@ PRIZNAK=1
     fi
 
     if [ "$SELF_BAD" = 0 ]; then
-        echo "SELFTEST: зелёный (29 случаев, первым — больной «самотест слеп», последним — вложенный прогон при глубине ≥2 отказывает)"
+        echo "SELFTEST: зелёный (31 случай, первым — больной «самотест слеп», последним — вложенный прогон при глубине ≥2 отказывает)"
         exit 0
     fi
     echo "SELFTEST: КРАСНЫЙ"; exit 1

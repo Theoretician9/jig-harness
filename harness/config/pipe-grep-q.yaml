@@ -35,7 +35,7 @@
   scripts/probe-login-without-failure.sh: 5
   scripts/probe-secret-from-channel.sh: 1
   scripts/product-power.sh: 7
-  scripts/publish.sh: 10
+  scripts/publish.sh: 5
   scripts/restore-probe.sh: 19
   scripts/start-agent.sh: 1
   scripts/test_agent_pane_log.sh: 7
@@ -109,3 +109,5 @@
   scripts/tg-dispatcher.sh: 2
   scripts/lib/dispatcher_voice.sh: 1
   scripts/lib/dispatcher_words.sh: 1
+  # Часть двери публикации: её трубы перенесены из publish.sh вместе с функциями чек-листа.
+  scripts/lib/publish_checks.sh: 5

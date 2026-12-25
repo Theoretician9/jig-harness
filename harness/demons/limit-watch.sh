@@ -86,7 +86,7 @@ zapomnit_verdikt() {
 # 0 — вердикт ещё в силе, дверь звать незачем. Новый 429 новее вердикта или час сброса его снимают.
 verdikt_derzhit() {
     local kogda kod sbros
-    read -r kogda kod sbros <"$VERDIKT_FILE" 2>/dev/null || return 1
+    read -r kogda kod sbros 2>/dev/null <"$VERDIKT_FILE" || return 1
     case "$kod" in
         1) python3 "$PROJECT_DIR/scripts/limit-in-log.py" --действует "$TRANSCRIPT" --после "$kogda" \
                >/dev/null 2>&1 && return 1
@@ -365,19 +365,22 @@ fi
 # дверь заранее выбирает кандидата (--готовность: ни запуска, ни перехода, ни вести).
 # Переход заранее (--авто --заранее) — с LIMIT_SWITCH_AHEAD_PCT; 101 его выключает.
 # Снимок старше десяти минут или старше старта смены несёт проценты прежнего ключа.
-# Снимок чужой сессии — тоже: дорабатывающая на прежнем аккаунте пишет тот же файл.
+# Запись чужой сессии — тоже: дорабатывающая на прежнем аккаунте пишет в тот же файл.
 PREPARE_MARK="$LOG_DIR/лимит-подписки.упреждение"
 PREPARE_WHY="$LOG_DIR/limit-watch.упреждение-причина"
 
 # Печатает «<ts снимка>\t<старт смены>\t<свой 1|0>\t<процент>\t<окно>\t<resets_at>»; процент, окно и
-# сброс пусты, когда ни одно окно не дошло до порога. «Свой» — session_id снимка равен sid
-# транскрипта смены; снимок без поля — не свой. Нет снимка или он битый — вывода нет.
+# сброс пусты, когда ни одно окно не дошло до порога. «Свой» — запись под sid транскрипта
+# смены; есть лишь чужие — «0 0 0». Нет файла, он битый или прежнего формата — вывода нет.
 prepare_snapshot() {  # $1 = файл снимка, $2 = транскрипт смены, $3 = порог
     python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
 import datetime, json, os, sys
 снимок, транскрипт, порог = sys.argv[1], sys.argv[2], float(sys.argv[3])
-данные = json.load(open(снимок, encoding="utf-8"))
-свой = int(данные.get("session_id") == os.path.basename(транскрипт).removesuffix(".jsonl"))
+сессии = json.load(open(снимок, encoding="utf-8"))["sessions"]
+данные = сессии.get(os.path.basename(транскрипт).removesuffix(".jsonl"))
+if данные is None:
+    print(0, 0, 0, sep="\t")
+    sys.exit()
 окна = []
 for ключ, метка in (("five_hour", "5ч"), ("seven_day", "7д")):
     ячейка = (данные.get("rate_limits") or {}).get(ключ) or {}
@@ -397,7 +400,7 @@ if процент < порог:
     процент, метка, сброс = "", "", ""
 else:
     процент = f"{процент:g}"
-print(int(данные["ts"]), старт, свой, процент, метка, сброс, sep="\t")
+print(int(данные["ts"]), старт, 1, процент, метка, сброс, sep="\t")
 PY
 }
 
@@ -426,12 +429,12 @@ prepare_ahead() {
     snap="${HARNESS_PANEL_STATE:-$PANEL_STATE_DIR}/лимиты-подписки.json"
     line=$(prepare_snapshot "$snap" "$TRANSCRIPT" "${LIMIT_PREPARE_PCT:-90}") || line=""
     IFS=$'\t' read -r SNAP_TS SHIFT_START OWN PCT WINDOW RESET <<<"$line" || true
-    if [ -z "$SNAP_TS" ] || [ $(( $(date +%s) - SNAP_TS )) -gt 600 ] || ! [ "$SNAP_TS" -ge "$SHIFT_START" ]; then
-        prepare_why "снимка лимитов нет или он старый"
+    if [ "$OWN" = 0 ]; then
+        prepare_why "снимок не этой смены"
         return 0
     fi
-    if [ "$OWN" != 1 ]; then
-        prepare_why "снимок не этой смены"
+    if [ -z "$SNAP_TS" ] || [ $(( $(date +%s) - SNAP_TS )) -gt 600 ] || ! [ "$SNAP_TS" -ge "$SHIFT_START" ]; then
+        prepare_why "снимка лимитов нет или он старый"
         return 0
     fi
     prepare_why ""
@@ -467,7 +470,7 @@ prepare_ahead() {
 switch_ahead() {
     awk -v p="$PCT" -v a="${LIMIT_SWITCH_AHEAD_PCT:-101}" 'BEGIN { exit !(p >= a) }' || return 0
     local kod=""
-    read -r _ kod _ <"$VERDIKT_FILE" 2>/dev/null || true
+    read -r _ kod _ 2>/dev/null <"$VERDIKT_FILE" || true
     if [ "$kod" != 1 ] && verdikt_derzhit; then return 0; fi
     auto_perehod --заранее --процент "$PCT" --окно "$WINDOW" --сброс "$RESET"
 }

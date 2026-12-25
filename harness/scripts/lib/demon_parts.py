@@ -15,8 +15,10 @@ import re
 from pathlib import Path
 
 PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
-         "scripts/tg-dispatcher.sh": "scripts/lib/dispatcher_*.sh"}
-SOURCE_LINE = re.compile(r'^\s*source "\$HARNESS_SCRIPTS/lib/([\w.]+)"\s*$')
+         "scripts/tg-dispatcher.sh": "scripts/lib/dispatcher_*.sh",
+         "scripts/publish.sh": "scripts/lib/publish_*.sh"}
+# Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
+SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 
 
 def parts_of(root: Path, entry: str) -> list[Path]:
@@ -38,6 +40,11 @@ def entry_of(path: str) -> str | None:
     return next((entry for entry, pattern in PARTS.items() if Path(path).match(pattern)), None)
 
 
+def whole_of(path: str) -> str:
+    """Файл, который гейт судит как целое: у части — её точка входа, у прочих — он сам."""
+    return entry_of(path) or path
+
+
 def inline(root: Path, entry: str) -> str:
     """Текст точки входа, где каждая часть раскрыта на месте своего source: порядок исполнения."""
     lines = []
@@ -47,6 +54,15 @@ def inline(root: Path, entry: str) -> str:
         part = parts.get(called.group(1)) if called else None
         lines.append(part.read_text(encoding="utf-8", errors="replace") if part else line)
     return "".join(lines)
+
+
+def text_at(path: Path) -> str:
+    """Текст файла по пути; у точки входа — с частями из её же дерева: копия дерева судит свои части."""
+    posix = Path(path).as_posix()
+    entry = next((e for e in PARTS if posix.endswith("/" + e)), None)
+    if entry is None:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    return inline(Path(posix[:-len(entry)]), entry)
 
 
 def fold(texts: dict[str, str]) -> dict[str, str]:

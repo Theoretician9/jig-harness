@@ -217,8 +217,8 @@ def stand(tmp):
     (dirs["account"] / "profiles.json").write_text(json.dumps({"профили": profiles}))
     (dirs["account"] / "state.json").write_text(json.dumps({"идёт": "p1", "запуск": "p1"}))
     (dirs["panel"] / "лимиты-подписки.json").write_text(json.dumps(
-        {"ts": time.time(), "rate_limits": {"seven_day": {"used_percentage": 1,
-                                                          "resets_at": int(time.time()) + 86400}}}))
+        {"sessions": {"s-1": {"ts": time.time(), "rate_limits": {
+            "seven_day": {"used_percentage": 1, "resets_at": int(time.time()) + 86400}}}}}))
     (dirs["screens"] / "good").write_text(fresh_screen())
     (dirs["screens"] / "bad").write_text(screen("no-limits"))
     for name in ("debug-403", "debug-401"):
@@ -287,7 +287,11 @@ def measure_cases(usage, status, tmp):
     rows = {r["name"]: r for r in status.collect()["accounts"]}
     case("замер выключен — статус прежний: free без свежих цифр", rows["p2"]["status"] == "free", rows["p2"])
     conf(tmp, 1)
+    # Процессов смены у стенда нет: она на p1, её запись — s-1 — названы на один этот снимок.
+    real_sessions = status.live_sessions
+    status.live_sessions = lambda *_: [{"role": "смена", "account": "p1", "session_id": "s-1"}]
     rows = {r["name"]: r for r in status.collect()["accounts"]}
+    status.live_sessions = real_sessions
     case("без замера — unmeasured, не free", rows["p2"]["status"] == "unmeasured", rows["p2"]["status"])
     case("аккаунт со свежей строкой состояния измерен и без /usage", rows["p1"]["status"] == "active",
          rows["p1"]["status"])
@@ -652,7 +656,8 @@ def window_cases(status):
 
     def row(measure=None, call=None, snapshot=None):
         calls = {"fp": {"status": "allowed", "reset": None, "error": None, **call}} if call else {}
-        return status.build(profile, {"идёт": "x"}, snapshot, calls, [], {}, now,
+        sessions = [{"role": "смена", "account": "x", "session_id": "s"}] if snapshot else []
+        return status.build(profile, {"идёт": "x"}, {"s": snapshot}, calls, sessions, {}, now,
                             {"x": measure} if measure else {})["accounts"][0]
     got = row({"ts": now - 60, "windows": week})
     case("успешный замер: неделя есть, 5 часов нет — поля five_hour нет", "five_hour" not in got

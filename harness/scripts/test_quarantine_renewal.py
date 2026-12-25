@@ -39,6 +39,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 from config import из_файла  # noqa: E402 — образец конфига читает тот же разбор, что механизмы
 # Дверь — для мутации КОПИИ суда (копия в своём scripts/ рядом со ссылками на lib и соседей).
 JUDGE = Path(os.environ.get("GATES_QUARANTINE_UNDER_TEST") or HERE / "gates-quarantine.py")
@@ -126,7 +127,7 @@ def case_a_checklist_has_no_quarantine_lock(base: Path) -> None:
     # Поломка, что оставит зелёной: проверка сроков перенесена в другую функцию, которую
     # release_checklist зовёт (ловит второй assert по всем вызовам checklist_run в publish.sh
     # с «карантин»); разбор нашёл не ту функцию (ловит проверка «замок 6г» в теле).
-    text = PUBLISH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH)
     body = function_body(text, "release_checklist")
     assert body and "checklist_run" in body and "замок 6г" in body, \
         "release_checklist не разобрана в publish.sh (пустой предмет — провал)"

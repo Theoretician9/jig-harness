@@ -14,6 +14,7 @@
 #      bundle несёт только закоммиченное, а память меняется чаще коммитов;
 #   2б. следы живой проверки ($LIVE_CHECK_TRACE_ROOT, пусто — $LOG_DIR/живая-проверка):
 #      они вне репозитория, bundle их не несёт;
+#   2в. сообщения владельца: журналы канала и $LOG_DIR/inbox, кроме inbox/секреты;
 #   3. crontab пользователя агента (расписание демонов — 01-SPEC §9);
 #   4. /etc/harness (паспорт установки + пороги механики);
 #   5. базы продукта — по списку BACKUP_DBS из harness.conf; пустой список —
@@ -654,6 +655,42 @@ if [ -d "$TRACE_ROOT" ]; then
     fi
 else
     say "2б. следов живой проверки нет ($TRACE_ROOT) — нормально до первой проверки"
+fi
+
+# ── 2в. сообщения владельца (вне репозитория) ──────────────────────────────
+# Входящие пишет диспетчер канала (журналы и каталог inbox), исходящие —
+# дверь отправки. Второго экземпляра нет: Telegram боту прошлое не отдаёт.
+# inbox/секреты не копируем: ключ, лежащий вторым экземпляром, — лишнее место
+# утечки, а хранилище это временное (secret-intake.py --переложить).
+INBOX_MAX_MB=200
+MESSAGE_LIST=()
+for p in inbox.jsonl tg_out.jsonl confirmations.jsonl consent-buttons.jsonl inbox; do
+    [ -e "$LOG_DIR/$p" ] && MESSAGE_LIST+=("$p")
+done
+if [ "${#MESSAGE_LIST[@]}" -gt 0 ]; then
+    MESSAGE_SKIP=(--exclude=inbox/секреты)
+    MESSAGE_NOTE="без inbox/секреты"
+    # Видимый размер, а не занятые блоки: tar читает именно его. `|| true`:
+    # файл, перенесённый в «обработано» во время обхода, даёт du код 1.
+    INBOX_MB=$(du -sm --apparent-size --exclude=секреты "$LOG_DIR/inbox" 2>/dev/null | cut -f1 || true)
+    if [ "${INBOX_MB:-0}" -gt "$INBOX_MAX_MB" ]; then
+        MESSAGE_SKIP+=(--exclude=inbox/файлы)
+        MESSAGE_NOTE="$MESSAGE_NOTE; inbox/файлы НЕ в копии: входящие ${INBOX_MB} МБ больше предела $INBOX_MAX_MB МБ"
+    fi
+    # Код 1 у tar — «файл изменился во время чтения»: журналы пишутся и ночью,
+    # годность такого архива решает листинг. Отказ — код 2 и выше.
+    MESSAGE_RC=0
+    tar -C "$LOG_DIR" --anchored "${MESSAGE_SKIP[@]}" -czf "$DEST/owner-messages.tar.gz" \
+        "${MESSAGE_LIST[@]}" 2>/dev/null || MESSAGE_RC=$?
+    if [ "$MESSAGE_RC" -le 1 ] && tar -tzf "$DEST/owner-messages.tar.gz" >/dev/null 2>&1; then
+        say "2в. сообщения владельца: ${MESSAGE_LIST[*]} → $(du -h "$DEST/owner-messages.tar.gz" | cut -f1) (tar -tzf — OK; $MESSAGE_NOTE)"
+    else
+        say "2в. tar сообщений владельца НЕ собрался (код $MESSAGE_RC) или не листается"
+        rm -f "$DEST/owner-messages.tar.gz"
+        FAILURES=$((FAILURES + 1))
+    fi
+else
+    say "2в. сообщений владельца нет ($LOG_DIR/inbox) — нормально до первого сообщения"
 fi
 
 # ── 3. crontab агента ───────────────────────────────────────────────────────

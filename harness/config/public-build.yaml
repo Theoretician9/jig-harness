@@ -85,6 +85,16 @@
   - harness/память/TONE.md
   - harness/dev-map.yaml
   - harness/scripts/publish.sh
+  - harness/scripts/lib/publish_checks.sh
+  - harness/scripts/lib/publish_gates.sh
+  - harness/scripts/lib/publish_manifest.sh
+  - harness/scripts/lib/publish_notes.sh
+  - harness/scripts/lib/publish_push.sh
+  - harness/scripts/lib/publish_queue.sh
+  - harness/scripts/lib/publish_rewrite.sh
+  - harness/scripts/lib/publish_seals.sh
+  - harness/scripts/lib/publish_train.sh
+  - harness/scripts/lib/publish_typical.sh
   - harness/config/public-build.yaml
   - harness/config/model-artifacts.yaml
   - harness/self/core.json

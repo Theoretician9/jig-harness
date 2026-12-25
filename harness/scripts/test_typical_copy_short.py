@@ -51,6 +51,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 JUDGE = Path(os.environ.get("TYPICAL_COPY_JUDGE") or HERE / "check-typical-copy.py")
 PUBLISH = Path(os.environ.get("PUBLISH_SH") or HERE / "publish.sh")
 TRAIN = Path(os.environ.get("RELEASE_TRAIN_PY") or HERE / "release-train.py")
@@ -404,7 +405,7 @@ def check_overrun(judge, work: Path) -> None:
 
 
 def publish_function(name: str) -> str:
-    text = PUBLISH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH)
     body = re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}$", text)
     tail = re.search(r"(?m)^TYPICAL_TAIL_BYTES=.*$", text)
     return (tail.group(0) + "\n" if tail else "") + (body.group(0) if body else "")

@@ -31,6 +31,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 JUDGE = os.environ.get("HARNESS_JUDGE_SLICE") or str(SCRIPTS / "judge-slice.sh")
@@ -97,7 +99,7 @@ def case(name: str, ok: bool, detail: str = "") -> None:
 
 def train_record_text() -> str:
     """Функция train_record из publish.sh — текстом: publish.sh целиком не подключается."""
-    match = re.search(r"^train_record\(\) \{.*?^\}$", PUBLISH.read_text(encoding="utf-8"), re.M | re.S)
+    match = re.search(r"^train_record\(\) \{.*?^\}$", demon_parts.text_at(PUBLISH), re.M | re.S)
     if not match:
         raise SystemExit(f"train_record не найдена в {PUBLISH}")
     return match.group(0) + "\n"

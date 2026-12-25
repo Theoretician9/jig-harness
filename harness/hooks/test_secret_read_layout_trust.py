@@ -200,6 +200,25 @@ def t18(s):
     (s.package / ".git/info/grafts").write_text(f"{s.commit} {unreachable}\n", encoding="utf-8")
 
 
+def rolled_back(s) -> None:
+    """Откат обновления без коммита: HEAD проекта — новая укладка, на диске и в описи прежняя."""
+    git(s.project, "add", ROW, home=s.home)
+    git(s.project, "commit", "-q", "-m", "prezhnyaya ukladka", home=s.home)
+    (s.project / ROW).write_bytes(OTHER)
+    git(s.project, "commit", "-q", "-am", "novaya ukladka", home=s.home)
+    (s.project / ROW).write_bytes(LAID)
+
+
+def t20(s):
+    rolled_back(s)
+
+
+def t20b(s):
+    rolled_back(s)
+    with open(s.project / ROW, "ab") as handle:
+        handle.write(b"# pravka posle otkata\n")
+
+
 def t2(s):
     s.command = "./scripts/tg_send.sh {secret}"
 
@@ -228,6 +247,8 @@ CASES = [
     ("Т16б пакет — клон --shared (alternates) — отказ", False, t16b),
     ("Т17 refs/replace пакета делают поддельный коммит предком HEAD — отказ", False, t17),
     ("Т18 info/grafts пакета делает поддельный коммит предком HEAD — отказ", False, t18),
+    ("Т20 откат без коммита: HEAD — новая укладка, диск и опись — прежняя — пуск", True, t20),
+    ("Т20б то же, но файл правлен после отката — отказ", False, t20b),
 ]
 
 

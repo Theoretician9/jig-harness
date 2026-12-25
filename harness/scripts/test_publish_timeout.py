@@ -54,6 +54,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_release_train as base  # noqa: E402  стенд поезда — один на обе пробы
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 import queue_lock  # noqa: E402  замок очереди — один на харнес
 
 RELEASE_TAG = Path(os.environ.get("RELEASE_TAG_UNDER_TEST") or HERE / "lib" / "release_tag.py")
@@ -576,7 +577,7 @@ def case_tag_sign_before_branch(root: Path) -> None:
 
 def case_publish_signs_before_branch(root: Path) -> None:
     # Поломка: publish.sh шлёт ветку, не подписав тег, — подпись не вышла, а выпуск уже у людей.
-    text = PUBLISH_SH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH_SH)
     sign = text.find('release_tag.py" --подписать')
     branch = text.find('push_retry "$sborka" --quiet "$PUBLIC_REMOTE" "HEAD:$PUBLIC_BRANCH"')
     check("publish.sh: release_tag.py --подписать зовётся раньше отправки ветки (места в тексте)",
@@ -585,7 +586,7 @@ def case_publish_signs_before_branch(root: Path) -> None:
 
 def case_publish_uses_tag_judge(root: Path) -> None:
     # Поломка: в publish.sh остался свой тег мимо судьи — правила тега живут в двух местах.
-    text = PUBLISH_SH.read_text(encoding="utf-8")
+    text = demon_parts.text_at(PUBLISH_SH)
     check("publish.sh: тег — только через lib/release_tag.py, своего `tag -a` нет", (True, []),
           ('release_tag.py" "$sborka" "$PUBLIC_REMOTE"' in text, re.findall(r".*\btag -a\b.*", text)))
 

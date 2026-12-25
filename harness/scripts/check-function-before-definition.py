@@ -19,6 +19,7 @@
 
 Прогон: python3 scripts/check-function-before-definition.py [--selftest]
 """
+import functools
 import io
 import os
 import re
@@ -50,69 +51,141 @@ def В_ПОЗИЦИИ_КОМАНДЫ(имя):
                       + re.escape(имя) + r'(?![\w./-])')
 
 
-def strip_comment(line):
-    """Строка без хвостового комментария: `#` после пробела вне кавычек и подстановок.
-
-    Кавычки ведутся в пределах одной строки. Нечётная кавычка в хвосте значит, что строка могла начаться
-    внутри многострочного текста, — тогда не режем: лишнее красное лучше пропущенного вызова.
-    """
-    if not re.search(r'\s#', line):
-        return line
-    opened, i = [], 0                       # закрывающие знаки открытых кавычек и подстановок
-    while i < len(line):
-        char, top = line[i], opened[-1] if opened else ''
-        if char == '\\':
-            i += 1
-        elif char == top:
-            opened.pop()
-        elif char == '$' and line[i + 1:i + 2] in ('(', '{'):
-            i += 1
-            opened.append(')' if line[i] == '(' else '}')
-        elif char == '(' and top == ')':
-            opened.append(')')
-        elif char in '"`':
-            opened.append(char)
-        elif char == "'" and top != '"' and opened[-2:] != ['"', '}']:   # в "…" и "${…}" это просто знак
-            i = line.find("'", i + 1)
-            if i < 0:
-                return line
-        elif char == '#' and not opened and line[i - 1:i].isspace():
-            tail = line[i:]
-            return line if tail.count('"') % 2 or tail.count("'") % 2 else line[:i].rstrip()
-        i += 1
-    return line
-
-
 # Образцы ветки case — `имя)`, `(а | имя)` — стоят первыми после `in` или `;;`. Без взгляда на прошлую
 # строку `имя)` не отличить от конца многострочной подстановки `$(`, где это вызов.
 CASE_ARM_AHEAD = re.compile(r'(?:\bin|;;&?|;&)\s*$')
 CASE_PATTERNS = re.compile(r'^\s*\(?[^()`;]*\)')
 
 
-# Начало heredoc: `<<EOF`, `<<-'EOF'`, `<<"EOF"`; не `<<<` и не сдвиг `1 << 2`.
-HEREDOC = re.compile(r"(?<!<)<<(-?)\s*(\\?)(['\"]?)([A-Za-z_]\w*)\3")
+# Начало heredoc: `<<EOF`, `<<-'EOF'`, `<<"EOF"`; не сдвиг `1 << 2`.
+HEREDOC = re.compile(r"<<(-?)[ \t]*(\\?)(['\"]?)([A-Za-z_]\w*)\3")
+WORD = re.compile(r'[^\s;|&()<>"\'`$\\]+')
+# Слова, после которых снова ждут команду.
+BEFORE_COMMAND = {'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time'}
+# `${x//…}`, `${x#…}`, `${x%…}`: одинарные кавычки в шаблоне — кавычки даже внутри двойных.
+PATTERN_EXPANSION = re.compile(r'\$\{!?\w+(?:\[[^\]]*\])?[/#%^,]')
+CODE, TEXT, COMMENT = 0, 1, 2
 
 
-def without_heredocs(text):
-    """Текст, где тела heredoc стёрты, а номера строк прежние.
+def ansi_end(text, i):
+    """Место закрывающего апострофа строки $'…' или -1: обратная черта в ней прячет следующий знак."""
+    closing = re.compile(r"(?:[^'\\]|\\.)*'", re.S).match(text, i)
+    return closing.end() - 1 if closing else -1
 
-    Тело — данные чужой программы. Оболочка исполняет в нём только подстановки, и только при метке
-    без кавычек: от такой строки остаётся хвост с первой подстановки. Нет закрывающей метки — не heredoc.
+
+def heredoc_end(text, i, dash, mark):
+    """Закрывающая метка heredoc, чьё тело начато на месте i, или None."""
+    return re.compile(r'^%s%s$' % ('\t*' if dash else '', re.escape(mark)), re.M).search(text, i)
+
+
+def classify(text, base=''):
+    """Чем оболочка считает каждый знак: CODE, TEXT (кавычки, heredoc) или COMMENT; None — не разобрать.
+
+    Стек держит открытое: `"`, `(` (и `$(`), обратную кавычку, `{` (это `${`; `{"` — где апостроф
+    просто знак) и `case`, чьи скобки без пары. Подстановка внутри текста — снова код.
+    base='<<' — тело heredoc: текст до самого конца.
     """
-    lines, i = text.split('\n'), 0
-    while i < len(lines):
-        code = '' if lines[i].lstrip().startswith('#') else strip_comment(lines[i])
+    kinds = bytearray(len(text))
+    stack, pending = [base], []              # pending — метки heredoc, начатых на этой строке
+    command, arm = True, False               # здесь ждут команду; здесь ждут образец ветки case
+    i = 0
+    while i < len(text):
+        char, top, start = text[i], stack[-1], i
         i += 1
-        for dash, slash, quote, mark in HEREDOC.findall(code):
-            end = next((n for n in range(i, len(lines))
-                        if (lines[n].lstrip('\t') if dash else lines[n]) == mark), None)
-            if end is None:
-                break
-            for n in range(i, end):
-                live = None if slash or quote else re.search(r'\$\(|`', lines[n])
-                lines[n] = lines[n][live.start():] if live else ''
-            lines[end], i = '', end + 1
-    return '\n'.join(lines)
+        # Знаки, что открывают и закрывают вложенное, — одни и те же в коде и в тексте.
+        if char == '`':
+            if '`' in stack:
+                del stack[len(stack) - 1 - stack[::-1].index('`'):]
+            else:
+                stack.append(char)
+            command = stack[-1] == '`'
+        elif char == '$' and text[i:i + 1] == '(':
+            stack.append('(')
+            command, i = True, i + 1
+        elif char == '$' and text[i:i + 1] == '{':
+            literal = top in ('"', '<<', '{"') and not PATTERN_EXPANSION.match(text, start)
+            stack.append('{"' if literal else '{')
+            command, i = False, i + 1
+        elif char == '"' and top != '<<':
+            if top == '"':
+                stack.pop()
+            else:
+                stack.append(char)
+            command = False
+        elif char == "'" and top not in ('"', '<<', '{"'):
+            i = ansi_end(text, i) if text[start - 1:start] == '$' else text.find("'", i)
+            if i < 0:
+                return None
+            kinds[start + 1:i] = bytes([TEXT]) * (i - start - 1)
+            i, command = i + 1, False
+        elif char == '}' and top in ('{', '{"'):
+            stack.pop()
+        elif top in ('"', '<<', '{', '{"'):
+            i = min(i + (char == '\\'), len(text))
+            kinds[start:i] = bytes([TEXT]) * (i - start)
+        # Дальше — только код.
+        elif char == '\\':
+            i += 1
+        elif char == '\n':
+            command = True
+            for dash, literal, mark in pending:
+                closing = heredoc_end(text, i, dash, mark)
+                if not closing:              # метка без закрытия — не heredoc
+                    continue
+                body = text[i:closing.start()]
+                inner = bytes([TEXT]) * len(body) if literal else classify(body, '<<')
+                if inner is None:
+                    return None
+                kinds[i:closing.end()] = inner + bytes([TEXT]) * len(closing.group())
+                i = closing.end()
+            pending = []
+        elif char == '#' and (not start or text[start - 1] in ' \t\n;|&('):
+            end = text.find('\n', start)
+            i = len(text) if end < 0 else end
+            kinds[start:i] = bytes([COMMENT]) * (i - start)
+        elif char == '(':
+            if not (top == 'case' and arm and command):      # `(образец)`: скобка образца, не подоболочки
+                stack.append(char)
+            command = True
+        elif char == ')':
+            command = top == 'case' or text[start - 1] == '('        # тело ветки или `имя() {`
+            if top == '(':
+                stack.pop()
+            elif top == 'case':
+                arm = False
+        elif char in ';|&':
+            command = True
+            arm = arm or (top == 'case' and text[start:start + 2] in (';;', ';&'))
+        elif text.startswith('<<<', start):
+            i, command = start + 3, False
+        elif opening := HEREDOC.match(text, start):
+            dash, slash, quote, mark = opening.groups()
+            pending.append((dash, slash or quote, mark))
+            i = opening.end()
+        elif found := WORD.match(text, start):
+            i, word = found.end(), found.group()
+            in_arms = top == 'case' and arm
+            if command and word == 'case' and not in_arms:
+                stack.append('case')
+                arm = True
+            elif command and word == 'esac' and top == 'case':
+                stack.pop()
+                arm = False
+            command = (command and word in BEFORE_COMMAND) or (in_arms and word == 'in')
+    return kinds if stack == [base] else None
+
+
+@functools.lru_cache(maxsize=None)
+def without_text(text):
+    """(код без текста и комментариев, код с текстом, но без комментариев); номера строк прежние.
+
+    Не разобрали — отдаём всё как есть: лишнее красное лучше пропущенного вызова.
+    """
+    kinds = classify(text)
+    if kinds is None:
+        return text, text
+    return tuple(''.join(char for char, kind in zip(text, kinds) if kind in kept or char == '\n')
+                 for kept in ((CODE,), (CODE, TEXT)))
 
 
 def разбор(текст):
@@ -127,23 +200,19 @@ def разбор(текст):
     """
     определения, вызовы, в_телах = {}, [], []
     в_теле, чьё_тело, arm_ahead = False, None, False
-    for номер, строка in enumerate(текст.split('\n'), 1):
-        без_отступа = строка.lstrip()
-        if без_отступа.startswith('#'):
-            continue
-        code = strip_comment(строка)
+    for номер, code in enumerate(текст.split('\n'), 1):
         if code.strip():
             code = CASE_PATTERNS.sub('', code) if arm_ahead else code
             arm_ahead = bool(CASE_ARM_AHEAD.search(code))
-        начало = ОПРЕДЕЛЕНИЕ.match(строка)
+        начало = ОПРЕДЕЛЕНИЕ.match(code)
         if начало:
             определения.setdefault(начало.group(1), номер)
             # Однострочное определение `f() { …; }` тело не открывает.
-            в_теле = not строка.rstrip().endswith('}')
+            в_теле = not code.rstrip().endswith('}')
             чьё_тело = начало.group(1) if в_теле else None
             continue
         if в_теле:
-            if КОНЕЦ_ТЕЛА.match(строка):
+            if КОНЕЦ_ТЕЛА.match(code):
                 в_теле, чьё_тело = False, None
             else:
                 в_телах.append((чьё_тело, номер, code))
@@ -221,13 +290,15 @@ def _имена_библиотеки(путь_строки: str, откуда: s
     for кандидат in (os.path.normpath(к) for к in кандидаты):
         if os.path.isfile(кандидат):
             текст = io.open(кандидат, encoding='utf-8', errors='replace').read()
-            return [ОПРЕДЕЛЕНИЕ.match(с).group(1) for с in текст.split('\n')
-                    if ОПРЕДЕЛЕНИЕ.match(с)]
+            return [м.group(1) for с in without_text(текст)[0].split('\n')
+                    if (м := ОПРЕДЕЛЕНИЕ.match(с))]
     return []
 
 
 def находки_в(текст, путь=None):
-    текст = without_heredocs(текст)
+    исходные = текст.split('\n')
+    текст, с_текстом = without_text(текст)
+    с_путями = с_текстом.split('\n')          # путь подключения стоит в кавычках
     определения, вызовы, в_телах = разбор(текст)
     # БОЛЬНОЙ СЛУЧАЙ 17.10.2026: семь строк нажатий в панель переехали в общую
     # библиотеку (scripts/lib/pane.sh), диспетчер канала стал её подключать — и
@@ -235,9 +306,9 @@ def находки_в(текст, путь=None):
     # только ЗАГЛУШКА самотеста. Имя, пришедшее подключением, определено на
     # строке подключения.
     for номер, строка in вызовы:
-        подключение = ПОДКЛЮЧЕНИЕ.match(строка)
+        подключение = ПОДКЛЮЧЕНИЕ.match(строка) and ПОДКЛЮЧЕНИЕ.match(с_путями[номер - 1])
         if подключение:
-            for имя in _имена_библиотеки(подключение.group(1), путь, текст):
+            for имя in _имена_библиотеки(подключение.group(1), путь, с_текстом):
                 # Не setdefault: заглушка самотеста НИЖЕ уже заняла имя, а
                 # настоящее определение пришло подключением ВЫШЕ — побеждает
                 # раннее, иначе вызов между ними читается как «выше определения».
@@ -260,7 +331,7 @@ def находки_в(текст, путь=None):
             if где <= номер:
                 continue
             if имя in строка and В_ПОЗИЦИИ_КОМАНДЫ(имя).search(строка) and in_scope(имя, номер):
-                если_нет.append((номер, имя, где, строка.strip()[:120]))
+                если_нет.append((номер, имя, где, исходные[номер - 1].strip()[:120]))
                 break
     # Когда ТЕЛО исполняется раньше определения. Функция, позванная на верхнем
     # уровне в строке N, исполняет своё тело именно там; всё, что она зовёт и
@@ -278,7 +349,7 @@ def находки_в(текст, путь=None):
             if где <= когда or имя == хозяин:
                 continue
             if имя in строка and В_ПОЗИЦИИ_КОМАНДЫ(имя).search(строка) and in_scope(имя, номер):
-                если_нет.append((номер, имя, где, строка.strip()[:120]))
+                если_нет.append((номер, имя, где, исходные[номер - 1].strip()[:120]))
                 break
     return если_нет
 
@@ -381,6 +452,37 @@ def самотест():
         ('echo "пишите <<EOF"\nпоздняя 1\nпоздняя() { echo 1; }\n', 1,
          'метка без закрытия — не heredoc, вызов ниже виден'),
         ('cat <<< EOF\nпоздняя 1\nEOF\nпоздняя() { echo 1; }\n', 1, '<<< — не heredoc'),
+        # БОЛЬНЫЕ СЛУЧАИ 25.12.2026: два ложных отказа сорвали круги очереди слияния.
+        # Строка `echo "а; поздняя 1"` отличает верный разбор от отказа разбирать: тогда находок две.
+        ('A=$(bash -c "$FN"\'\nпоздняя\' 2>&1)\nB=$(bash -c "$FN"\'\nпоздняя() { return 1; }; дальше\' 2>&1)\n', 0,
+         'БОЛЬНОЙ СЛУЧАЙ 25.12: вызов и заглушка в строках двух разных bash -c'),
+        ('if grep -qE \'(^|x)(отметить|поздняя) \' <<<"$b"; then echo да; fi\n'
+         'S=$(bash -c \'\n  поздняя() { return 1; }\n  поздняя\' _ 2>&1)\n', 0,
+         'БОЛЬНОЙ СЛУЧАЙ 25.12: имя в шаблоне grep, заглушка в многострочной строке bash -c'),
+        ('grep -E \'(а|поздняя) \' x\nпоздняя() { echo 1; }\n', 0, 'имя в шаблоне в одинарных кавычках — не вызов'),
+        ('echo "раз; поздняя 1"\nпоздняя() { echo 1; }\n', 0, 'имя в тексте в двойных кавычках — не вызов'),
+        ('поздняя 1\nbash -c "\nпоздняя() { echo 1; }\n"\n', 0, 'определение в двойных кавычках — не определение'),
+        ('echo "раз\nпоздняя 1\nдва"\nпоздняя() { echo 1; }\n', 0, 'строка многострочного текста — не вызов'),
+        ('echo "раз\nдва $(\n  поздняя 1\n)"\nпоздняя() { echo 1; }\n', 1,
+         'многострочная подстановка внутри многострочного текста — настоящий вызов'),
+        ('echo "раз `поздняя 1`"\nпоздняя() { echo 1; }\n', 1, 'обратные кавычки внутри двойных — настоящий вызов'),
+        ('echo "${x:-$(поздняя 1)}"\nпоздняя() { echo 1; }\n', 1, 'подстановка в значении по умолчанию — настоящий вызов'),
+        ('echo "${x:-it\'s}"\nпоздняя 1\necho "а; поздняя 1"\nпоздняя() { echo 1; }\n', 1,
+         'апостроф в "${x:-…}" кавычку не открывает — вызов ниже виден'),
+        ('echo "${x//\'"\'/}"\nпоздняя 1\necho "а; поздняя 1"\nпоздняя() { echo 1; }\n', 1,
+         'кавычка в кавычках внутри "${x//…}" — вызов ниже виден'),
+        ('echo $\'it\\\'s\'\nпоздняя 1\necho "а; поздняя 1"\nпоздняя() { echo 1; }\n', 1,
+         "экранированный апостроф в $'…' строку не закрывает — вызов ниже виден"),
+        ('X="$(case "$1" in\n  (а) echo 1 ;;\n  б) поздняя 1 ;;\nesac)"\nпоздняя() { echo 1; }\n', 1,
+         'скобка ветки case подстановку не закрывает — вызов в ветке виден'),
+        ('# it\'s\nX=$(echo 1 # don\'t\n)\nпоздняя 1\necho "а; поздняя 1"\nпоздняя() { echo 1; }\n', 1,
+         'апостроф в комментарии кавычку не открывает — вызов ниже виден'),
+        ('bash -c \'\ncat <<EOF\n\'\nпоздняя 1\nEOF\necho "а; поздняя 1"\nпоздняя() { echo 1; }\n', 1,
+         'метка heredoc внутри строки — текст, вызов ниже виден'),
+        ('проба() {\n  awk \'{\n}\' x\n  поздняя 1\n}\nпоздняя() { echo 1; }\nпроба\n', 0,
+         'скобка в тексте awk тело функции не закрывает'),
+        ('echo "не закрыто\nпоздняя 1\nпоздняя() { echo 1; }\n', 1,
+         'незакрытая кавычка — разбору не верим, судим весь текст'),
         # Путь к библиотеке лежит в ПЕРЕМЕННОЙ: так пишут, когда её ищут в двух
         # раскладках (пакет и разложенный проект).
         ('KONF_SH="$(dirname "$0")/lib/pane.sh"\nsource "$KONF_SH"\n'

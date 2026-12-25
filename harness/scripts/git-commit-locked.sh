@@ -12,8 +12,10 @@
 #   bash scripts/git-commit-locked.sh [--base <sha>] -F <файл> [-- <пути>]
 #   bash scripts/git-commit-locked.sh -m <тема> [-m <тело>] [-- <пути>]
 #   GIT_INDEX_FILE=<личный> bash scripts/git-commit-locked.sh -F - <<'EOF' … EOF
-# Вызов Bash с timeout не меньше предела ожидания замка (HARNESS_COMMIT_LOCK_WAIT,
-# 300 с): иначе очередь за долгим гейтом обернётся обрывом вызова.
+# Предел ожидания замка — ключ GIT_COMMIT_LOCK_WAIT_S (harness.conf), одному вызову —
+# HARNESS_COMMIT_LOCK_WAIT. Он выше длительности pre-commit: 300 с были короче неё, и второй
+# в очереди коммит терялся. Вызов Bash — фоном или с timeout 600000 (потолок переднего вызова):
+# иначе очередь за долгим гейтом обернётся обрывом вызова.
 #
 # Коды: 0 — коммит и сверка в порядке; 2 — отказ ДО коммита (форма доводов);
 # 5 — отказ под замком: индекс собран от ушедшего HEAD, коммит откатил бы чужие
@@ -177,7 +179,14 @@ if [ "${HARNESS_COMMIT_LOCK_HELD:-}" = "$lock" ]; then
 fi
 export HARNESS_COMMIT_LOCK_HELD=$lock
 
-wait_s=${HARNESS_COMMIT_LOCK_WAIT:-300}
+conf_wait() {
+    local lib; lib="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/config.sh"
+    # shellcheck disable=SC1090
+    [ -r "$lib" ] && ( . "$lib"; konf_iz_fajla GIT_COMMIT_LOCK_WAIT_S )
+}
+# Паспорт старше ключа или обёртка скопирована одна (стенд) — умолчание образца harness.conf.
+wait_s=${HARNESS_COMMIT_LOCK_WAIT:-$(conf_wait)}
+wait_s=${wait_s:-900}
 exec 9>> "$lock"
 # Держателя называем до ожидания: замок может держать помощник прежней смены, и молчащая
 # очередь на пять минут читалась как зависший коммит.
@@ -185,8 +194,12 @@ flock -n 9 || printf 'git-commit-locked: замок коммита занят, �
     "$wait_s" "$(cat "$lock.who" 2>/dev/null || echo 'не записан')" >&2
 if ! flock -w "$wait_s" 9; then
     printf 'git-commit-locked: замок коммита занят %s с, коммита нет.\n' "$wait_s" >&2
-    # Файл не очищается после снятия замка: в нём последний взявший, не обязательно держащий.
-    [ -r "$lock.who" ] && printf 'последний взявший замок (мог уже отпустить): %s\n' "$(cat "$lock.who")" >&2
+    # Файл не очищается после снятия замка: держит взявший, только пока жив его процесс.
+    if [ -r "$lock.who" ] && kill -0 "$(cut -d' ' -f1 "$lock.who")" 2>/dev/null; then
+        printf 'замок держит: %s\n' "$(cat "$lock.who")" >&2
+    elif [ -r "$lock.who" ]; then
+        printf 'последний взявший замок (мог уже отпустить): %s\n' "$(cat "$lock.who")" >&2
+    fi
     exit 4
 fi
 session=${CLAUDE_CODE_SESSION_ID:-нет}

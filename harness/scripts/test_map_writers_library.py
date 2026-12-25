@@ -193,7 +193,7 @@ def door_probes(cards_lib, root: Path) -> None:
           (done.returncode, board.read_text(encoding="utf-8")))
 
 
-PY_DOOR = re.compile(r"\b\w+\.write_map\(([\w.]+), (.+)\)$", re.M)
+PY_DOOR = re.compile(r"""\b\w+\.(?:write|update)_map\(([\w.]+|\w+\("[^"]*"\)), (.+)\)$""", re.M)
 SH_DOOR = re.compile(r'python3 "(?:[^"]*/lib/cards\.py|\$CARDS)" --записать-карту ("[^"]*/dev-map\.yaml"|"\$DEVMAP")( < )?')
 
 
@@ -205,6 +205,9 @@ def bypassing_door(text: str) -> list[str]:
     return out + [text[:m.start()] + (f"cp /dev/stdin {m[1]} < " if m[2] else f"cat > {m[1]}")
                   + text[m.end():] for m in SH_DOOR.finditer(text)]
 
+
+SHELL_FUNCTION = ('DEVMAP="$PROJECT_DIR/dev-map.yaml"\nput() {\n    python3 - "$S" "$@" <<\'PY\'\n'
+                  'import sys\nopen(sys.argv[2], "w").write("")\nPY\n}\n')
 
 GATE_SAMPLES = (
     ("БОЛЬНОЙ: лок взят, запись на месте", HEALTHY_LIBRARY, "scripts/lib/s.py", 1),
@@ -224,6 +227,10 @@ GATE_SAMPLES = (
      'sed -i s/a/b/ "$PROJECT_DIR/dev-map.yaml"\n', "scripts/s.sh", 1),
     ("оболочка, копия карты наружу — здорова",
      'DEVMAP="$PROJECT_DIR/dev-map.yaml"\ncp -p "$DEVMAP" "$OLD"\n', "scripts/s.sh", 0),
+    ("БОЛЬНОЙ: карта приходит python внутри функции bash через \"$@\"",
+     SHELL_FUNCTION + 'if ! X=$(put "$DEVMAP" gate 2>&1); then :; fi\n', "scripts/s.sh", 1),
+    ("та же функция, но пишет она копию карты — здорова",
+     SHELL_FUNCTION + 'put "$COPY" "$DEVMAP"\n', "scripts/s.sh", 0),
     ("БОЛЬНОЙ: python внутри bash пишет карту из sys.argv",
      'DEVMAP="$PROJECT_DIR/dev-map.yaml"\npython3 - "$DEVMAP" x <<\'PY\'\nimport sys\n'
      'path, x = sys.argv[1], sys.argv[2]\nopen(path, "w").write(x)\nPY\n', "scripts/s.sh", 1),
@@ -234,17 +241,21 @@ GATE_SAMPLES = (
 FLAG_SCRIPT = ('import sys\nfrom pathlib import Path\n'
                'def arg(name):\n    return sys.argv[sys.argv.index(name) + 1]\n'
                'def main():\n    out, old = Path(arg("--после")), Path(arg("--до"))\n    out.write_text("")\nmain()\n')
+DEST_SCRIPT = ('import argparse\nap = argparse.ArgumentParser()\nap.add_argument("--карта", dest="live")\n'
+               'args = ap.parse_args()\nargs.live.write_text("")\n')
 ARGPARSE_SCRIPT = ('import argparse\nap = argparse.ArgumentParser()\nap.add_argument("--out-file")\n'
                    'args = ap.parse_args()\nopen(args.out_file, "w").write("")\n')
 
 
 def argument_probes(gate) -> None:
     caller = 'DEVMAP="$PROJECT_DIR/dev-map.yaml"\nX=$(python3 "$S/flag.py" --до "$OLD" \\\n  --после "$DEVMAP" --n 1)\n' \
-             'python3 "$S/argp.py" --out-file "$DEVMAP"\npython3 "$S/read.py" --до "$DEVMAP"\n'
+             'python3 "$S/argp.py" --out-file "$DEVMAP"\npython3 "$S/read.py" --до "$DEVMAP"\n' \
+             'python3 "$S/dest.py" --карта "$DEVMAP"\n'
     passed = gate.passed_maps([caller])
     for name, script, text, want in (
             ("БОЛЬНОЙ: bash отдаёт карту доводом --после, python пишет её", "flag.py", FLAG_SCRIPT, 1),
             ("БОЛЬНОЙ: то же через argparse", "argp.py", ARGPARSE_SCRIPT, 1),
+            ("БОЛЬНОЙ: argparse кладёт довод с картой под другим именем (dest=)", "dest.py", DEST_SCRIPT, 1),
             ("карту отдают доводом --до, а пишут в --после — здоров", "read.py", FLAG_SCRIPT, 0)):
         check(name, want, len(gate.direct_writes(text, f"scripts/{script}", passed.get(script, frozenset()))))
 

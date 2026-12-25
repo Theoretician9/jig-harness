@@ -3506,6 +3506,29 @@ def mail_wake(base: Path, keys: Keys) -> None:
     check("MW5 третий тик: толчков 1, входящих 1", (0, 1, 1), (r.rc, len(st.kicks()), len(b.inbox())))
 
 
+def mail_unanswered(base: Path, keys: Keys) -> None:
+    """Счёт писем без ответа по клону: письмо отправителю гасит его прежние письма, чужой ящик не в счёт.
+    Основа стенда уже несёт в ящик HarnessY два письма — от HarnessX и от HarnessZ (base_tree)."""
+    st, a, b = mail_stand(base, keys, "mail-unanswered")
+
+    def count() -> tuple:
+        b.run("--читать")
+        r = b.run("--без-ответа")
+        return r.rc, r.out.strip().split(",")[0]
+
+    check("MU1 два письма основы без ответа названы", (0, "⚠ письма копий без ответа: 2"), count())
+    st.add({mail_path(MAIL_A, MAIL_B, "one"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
+    st.add({mail_path(MAIL_A, MAIL_B, "two"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
+    # MU2 — краснеет, если письма в мой ящик не сосчитаны
+    check("MU2 ещё два письма без ответа — четыре", (0, "⚠ письма копий без ответа: 4"), count())
+    st.add({mail_path(MAIL_B, MAIL_A, "reply"): entry(MAIL_B, "ответ", to=MAIL_A, body=MAIL_BODY)}, keys.w)
+    # MU3 — краснеет, если моё письмо отправителю прежних его писем не гасит или гасит чужие
+    check("MU3 после моего письма HarnessX ждёт только письмо HarnessZ", (0, "⚠ письма копий без ответа: 1"), count())
+    st.add({mail_path(MAIL_A, MAIL_B, "three"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
+    # MU4 — краснеет, если прежний ответ гасит и новое письмо
+    check("MU4 новое письмо после ответа снова ждёт", (0, "⚠ письма копий без ответа: 2"), count())
+
+
 def mail_dots(base: Path, keys: Keys) -> None:
     """Д1 lcf2: копия шлёт находку и письмо с номером версии в сути — сквозь все звенья
     (вход --находка/--письмо, дверь копии, ящик адресата, суд хозяина)."""
@@ -3584,6 +3607,7 @@ def section_mail(base: Path, keys: Keys) -> None:
     mail_judge(base, keys)
     mail_live(base, keys)
     mail_wake(base, keys)
+    mail_unanswered(base, keys)
 
 
 SECTIONS = {"keys": section_keys, "root": section_root, "judge": section_judge,

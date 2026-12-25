@@ -45,6 +45,7 @@ sys.path.insert(0, str(LIB))
 from selftest_cases import Cases  # noqa: E402
 from stand import git_with  # noqa: E402
 import consent_buttons as BUTTONS_LIB  # noqa: E402
+import demon_parts  # noqa: E402
 
 ASK = SCRIPTS / "ask-consent.py"
 BUTTONS = LIB / "consent_buttons.py"
@@ -994,6 +995,7 @@ sys.exit(rc)
 # Берутся ВСЕ определения функций publish.sh, а не список имён: опубликовать_сборку зовёт
 # вынесенные замки (lock_secrets, lock_clean…), список отставал от кода, и нехватка функции
 # читалась «command not found» и отказом, а не судом. Код верхнего уровня (конфиг, поезд) не берётся.
+# Функции лежат частями в lib/publish_*.sh: $1 — текст двери вместе с ними (demon_parts.text_at).
 PUBLISH_FN = """set -uo pipefail
 eval "$(awk '/^[^ #=]+\\(\\) *\\{/ { if ($0 ~ /\\}[ \\t]*(#.*)?$/) { print; next } f = 1 }
              f { print } f && /^}/ { f = 0 }' "$1")"
@@ -1022,8 +1024,10 @@ def probe_before_push(yard: Yard) -> None:
                    PACKAGE_DIR=str(s.pkg), PUBLIC_BUILD_DIR=str(s.build),
                    PUBLIC_REMOTE="origin", PUBLIC_BRANCH="master", PUBLIC_COMMIT_NAME="proba",
                    PUBLIC_COMMIT_EMAIL="proba@stand.invalid", PUBLIC_PASPORT=str(s.root / "паспорт.conf"), **extra)
+        door_text = s.root / "publish-text.sh"
+        door_text.write_text(demon_parts.text_at(PUBLISH), encoding="utf-8")
         before = int(git(s.public, "rev-list", "--count", "master"))
-        rc, out = s.run(["bash", "-c", PUBLISH_FN, "publish-fn", str(PUBLISH)], env=env, timeout=300)
+        rc, out = s.run(["bash", "-c", PUBLISH_FN, "publish-fn", str(door_text)], env=env, timeout=300)
         return rc, out, int(git(s.public, "rev-list", "--count", "master")) - before
 
     s = yard.stand(publish=True)

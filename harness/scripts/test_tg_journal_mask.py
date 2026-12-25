@@ -8,6 +8,9 @@
   * отпечаток открытого SSH-ключа («SHA256:…») приём канала положил в хранилище
     секретов, и гейт искал его во всех журналах. Доступа отпечаток не даёт.
 
+  * досыл сторожа систем при отказе правил переписки писал полный текст вести в
+    sentinel.log мимо маски (сверка С11, 24.12.2026).
+
 Стражи: владельцу уходит ПОЛНЫЙ текст; закрытый ключ, токен и случайная строка
 той же длины остаются секретом; хранилище закрыто — весть уходит, а подозрительное
 в журнал не ложится; читатель журнала разбирает новую строку.
@@ -190,6 +193,11 @@ for a in "$@"; do case "$a" in text=*|caption=*) printf '%s\\0' "${a#*=}" >> "$S
 if [ -n "${STAND_API_SAYS:-}" ]; then printf '%s' "$STAND_API_SAYS"; else
 printf '{"ok":true,"result":{"message_id":1}}'; fi
 """
+SYSTEMCTL = """#!/usr/bin/env bash
+[ "$1" != is-active ] || echo active
+"""
+# Вид запасного кода панели: пять групп по пять знаков.
+PANEL_CODE = "-".join("".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(5)) for _ in range(5))
 LIMIT = """import os, sys
 held = os.environ.get("STAND_LIMIT") == "1"
 if "--час-сброса" in sys.argv:
@@ -207,6 +215,8 @@ class Stand:
         shutil.copytree(HERE, self.project / "scripts",
                         ignore=shutil.ignore_patterns("test_*", "fixtures", "__pycache__"))
         shutil.copytree(HERE.parent / "harness" / "config", self.project / "harness" / "config")
+        (self.project / "harness" / "demons").mkdir()
+        shutil.copy(HERE.parent / "harness" / "demons" / "sentinel.sh", self.project / "harness" / "demons")
         (self.project / "dev-map.yaml").write_text("lines: []\n", encoding="utf-8")
         (self.project / "scripts" / "limit_mark.py").write_text(LIMIT, encoding="utf-8")
         self.logs, self.store = self.root / "zhurnal", self.root / "secrets"
@@ -231,6 +241,9 @@ class Stand:
         curl.parent.mkdir()
         curl.write_text(CURL, encoding="utf-8")
         curl.chmod(0o755)
+        systemctl = curl.with_name("systemctl")
+        systemctl.write_text(SYSTEMCTL, encoding="utf-8")
+        systemctl.chmod(0o755)
         self.sent_file = self.root / "sent"
 
     def values(self) -> list[str]:
@@ -241,6 +254,20 @@ class Stand:
                 f"Склад {self.token[:18]}, база {self.password}, прислан {self.from_owner}. Проверь вход.")
 
     def send(self, *args: str, **env: str) -> tuple[int, str]:
+        return self.run("scripts/tg_send.sh", *args, **env)
+
+    def sentinel(self) -> tuple[int, str]:
+        """Плановый прогон сторожа: юниты «живы», метки свежие, двери root нет — досыл идёт своим ходом."""
+        marks = self.logs / "heartbeat"
+        marks.mkdir(exist_ok=True)
+        for mark in ("session-warden.запуск", "session-warden"):
+            (marks / mark).touch()
+        return self.run("harness/demons/sentinel.sh", SENTINEL_UNITS="harness-agent",
+                        HARNESS_ROOT_LOGS_DOOR=str(self.root / "no-door"),
+                        HARNESS_SWITCH_STATE_DIR=str(self.root / "state"),
+                        HARNESS_DEVMAP=str(self.project / "dev-map.yaml"))
+
+    def run(self, script: str, *args: str, **env: str) -> tuple[int, str]:
         self.sent_file.write_bytes(b"")
         clean = {k: v for k, v in os.environ.items() if k not in (
             "CLAUDE_CODE_SESSION_ID", "HARNESS_REPORT", "HARNESS_TG_FORCE", "PRODUCT_REPO")}
@@ -250,7 +277,7 @@ class Stand:
                      HARNESS_CONF=str(self.root / "harness.conf"), STATE_DIR=str(self.root / "state"),
                      SECRETS_DIR=str(self.store), HEARTBEAT_DIR=str(self.logs / "heartbeat"),
                      CLAUDE_PROJECTS_DIR=str(self.root / "net"), **env)
-        done = subprocess.run(["bash", str(self.project / "scripts" / "tg_send.sh"), *args],
+        done = subprocess.run(["bash", str(self.project / script), *args],
                               env=clean, capture_output=True, text=True, timeout=120)
         return done.returncode, done.stdout + done.stderr
 
@@ -375,6 +402,28 @@ def case_nested_and_wrapped(st: Stand) -> None:
     check("страж: список путей по строкам цел", lines, st.last("tg_out.jsonl").get("text"))
 
 
+def refused_resend(st: Stand, how: str) -> str:
+    """Весть из очереди досыла, которую не пропустят правила переписки → журнал сторожа о ней."""
+    queue, log = st.logs / "панель-недоставленное.jsonl", st.logs / "sentinel.log"
+    text = f"{st.text()} Код {PANEL_CODE}. " + "Слово за словом без конца. " * 90
+    queue.write_text(json.dumps({"текст": text}, ensure_ascii=False) + "\n", encoding="utf-8")
+    log.unlink(missing_ok=True)
+    _, out = st.sentinel()
+    said = st.raw("sentinel.log")
+    check(f"{how}: отказ правил снял строку с очереди", False, queue.exists())
+    check(f"{how}: владельцу ничего не ушло", "", st.sent())
+    check(f"{how}: отказ назван в sentinel.log", True, "отказ правил переписки" in said)
+    check(f"БОЛЬНОЙ СЛУЧАЙ, {how}: в sentinel.log и в выводе сторожа значений нет", 0,
+          st.leaked("sentinel.log") + sum(value in out for value in st.values()))
+    check(f"{how}: запасного кода панели нет", False, PANEL_CODE in said + out)
+    return said
+
+
+def case_resend(st: Stand) -> None:
+    print("── досыл сторожа систем: отказ правил переписки ──")
+    check("страж: остальной текст вести в журнале цел", True, "Проверь вход." in refused_resend(st, "маска отвечает"))
+
+
 def case_blind(st: Stand) -> None:
     print("── хранилище недоступно: весть уходит, подозрительное не пишется ──")
     text = st.text()
@@ -403,6 +452,8 @@ def case_blind(st: Stand) -> None:
     moved.rename(st.store)
     (st.project / "scripts" / "check-secret-in-logs.py").unlink()
     judged("маскировщика нет")
+    check("маскировщика нет: сторож говорит, что текст скрыт", True,
+          "текст скрыт" in refused_resend(st, "маскировщика нет"))
     st.conf.write_text(conf, encoding="utf-8")
 
 
@@ -497,7 +548,8 @@ def case_app_password(st: Stand) -> None:
     held.write_text(f"smtp {grouped}\n", encoding="utf-8")
     for what, sep in (("слитно", ""), ("неразрывный пробел", "\u00a0"), ("табуляция", "\t"), ("дефис", "-"),
                       ("пробел", " ")):
-        entry = "вход " + f"smtp {grouped}".replace(" ", sep) + " принят"
+        written = f"smtp {grouped}".replace(" ", sep)
+        entry = f"вход {written} принят"
         check(f"ряд из хранилища в другой записи, маска: {what}", f"вход {MASK} принят", common(entry))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -507,7 +559,9 @@ def case_app_password(st: Stand) -> None:
             (root / "a.log").write_text(entry + "\n", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()):
                 code = gate.проверить(True, st.project, root, st.conf, st.root / "harness.conf", транскрипты=[])
-            check(f"ряд из хранилища в другой записи, --чинить: {what}", (0, f"вход {MASK} принят\n"),
+            # Журнал правится на месте: маска добита звёздочками ровно до длины значения.
+            cover = MASK + "*" * (len(written.encode()) - len(MASK.encode()))
+            check(f"ряд из хранилища в другой записи, --чинить: {what}", (0, f"вход {cover} принят\n"),
                   (code, (root / "a.log").read_text(encoding="utf-8")))
     held.unlink()
 
@@ -559,6 +613,7 @@ def main() -> int:
         case_nested_and_wrapped(st)
         case_gate_and_intake(st)
         case_app_password(st)
+        case_resend(st)
         case_blind(st)
     print(f"{'ЗЕЛЁНАЯ' if cases.ok else 'КРАСНАЯ'}: путей {cases.paths}, упало {cases.failures}")
     return 0 if cases.ok else 1

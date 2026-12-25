@@ -45,12 +45,16 @@ import time
 import types
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 PUBLISH = SCRIPTS / "publish.sh"
 QUEUE_LOCK = SCRIPTS / "lib" / "queue_lock.py"
 SELFTEST_START = re.compile(r'^if \[ "\$\{1:-\}" = "--selftest" \]; then')
 FUNC_START = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{")
+FUNC_ONE_LINE = re.compile(r"\{ [^#].*;\s*\}\s*(#.*)?$")
 DOOR = '"$SCRIPTS_REAL/deploy_guard.py"'
 TRAIN_CONSENT_MARKS = ("--поезд-согласие", "TRAIN_GUARD_ARGS[@]")
 COUNTER_ENV = "P9_ADMISSION_COUNT"
@@ -176,7 +180,7 @@ def publish_code() -> list[tuple[int, str, str]]:
     """(строка, логическая строка, функция) publish.sh без комментариев и без блока --selftest;
     строки с «\\» в конце склеены — зов двери занимает несколько строк."""
     found, buf, start, func, in_selftest = [], "", 0, "", False
-    for number, line in enumerate(PUBLISH.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(demon_parts.text_at(PUBLISH).splitlines(), 1):
         if SELFTEST_START.match(line):
             in_selftest = True
         if in_selftest:
@@ -186,7 +190,7 @@ def publish_code() -> list[tuple[int, str, str]]:
             start = number
             opened = FUNC_START.match(line)
             if opened:
-                func = opened.group(1)
+                func = "" if FUNC_ONE_LINE.search(line) else opened.group(1)
             elif line == "}":
                 func = ""
             if line.lstrip().startswith("#"):

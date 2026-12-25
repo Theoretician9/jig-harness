@@ -129,9 +129,10 @@ def copy_doors() -> None:
     КАРТОЧКА_ПРОБЫ = "hr.update-quarantine-probe"
     # Дверь ведёт себя как настоящий alert-task: потолок открытых карточек сторожа — 3
     # (ALERT_TASKS_PER_WATCHER, код 5), а после «заведена <id>» у копии, чья активная
-    # линия не harness, — вторая строка notice.
+    # линия не harness, — вторая строка notice. --open только читает: карточки не заводит.
     (ДВЕРИ_КОПИИ / "alert-task").write_text(
         "#!/bin/bash\n"
+        "[ \"$1\" = --open ] && exit 0\n"
         f"if [ -f '{ЗОВЫ_КАРТОЧЕК}' ] && [ \"$(wc -l < '{ЗОВЫ_КАРТОЧЕК}')\" -ge 3 ]; then\n"
         "  echo 'потолок update: открыто 3'; exit 5\nfi\n"
         f"echo зов >> '{ЗОВЫ_КАРТОЧЕК}'\n"

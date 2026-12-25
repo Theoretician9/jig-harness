@@ -16,8 +16,9 @@ Dev-Map задачей не считается: он называет ПРЕДЫ
 Счёт — строки самого хука в $LOG_DIR/вызовы-агентов.jsonl (формат v1 через
 events.emit, событие agent.launch, исход ok); решения agent-level.py и строки
 других писателей в том же журнале не считаются.
-Ревьюер узнаётся по слову «ревью»/«review» в описании запуска — признак
-слабый: ревьюер без этого слова идёт как помощник, но в «всего» он попадает.
+Ревьюер узнаётся по строке «Вид работы:» приказа (ревью_кода, ревью_спеки…); без неё — по
+слову «ревью»/«review» в описании запуска. Слово — признак слабый: ревьюер без него
+идёт как помощник, но в «всего» он попадает.
 
 Сверх потолка — отказ (код 2, причина в stderr) с законной дверью:
     python3 scripts/hooks/agent_budget_guard.py --door 'почему'
@@ -104,11 +105,14 @@ DOOR_NAME = "agent-budget.door"
 LOCK_NAME = "agent-budget.lock"
 DOOR_TTL_S = 15 * 60
 DOOR_REASON_MIN = 10
-REVIEW_MARK = re.compile(r"ревью|review", re.IGNORECASE)
+# Начало слова, а не его середина («превью», preview); «по ревью» и «после ревью» — правки
+# по готовому ревью, их делает исполнитель.
+REVIEW_MARK = re.compile(r"(?<![^\W_])(?<!\bпо\s)(?<!\bпосле\s)(?:ревью|review)", re.IGNORECASE)
 # Та же метка, что у launch_plan_guard.py: по ней план запуска знает задачу запуска.
 PART_LABEL = re.compile(r"Часть:\s*(?P<path>[^\s#]+)(?:#(?P<n>\d+))?")
-# Первое слово после «Вид работы:» приказа — этап помощника для живой карты.
-WORK_KIND = re.compile(r"Вид работы:[ \t]*(?P<kind>[^\s,.;:()]+)", re.IGNORECASE)
+# Первое слово после «Вид работы:» приказа — этап помощника для живой карты и его роль в
+# потолке; кавычка следом — приказ говорит о самой строке, а не называет вид.
+WORK_KIND = re.compile(r"Вид работы:[ \t]*(?P<kind>\w[^\s,.;:()]*)", re.IGNORECASE)
 UNBUILT_EVENT = "agent.unbuilt-type"
 UNKNOWN_CARD_EVENT = "agent.unknown-card"
 UNLABELED_EVENT = "agent.unlabeled"
@@ -473,7 +477,8 @@ def too_deep(payload: dict) -> str:
 def judge(payload: dict) -> tuple[int, str]:
     tool_input = payload.get("tool_input") or {}
     description = str(tool_input.get("description") or "")
-    is_review = bool(REVIEW_MARK.search(
+    # Управляющий ревьюеров запускает, а сам не ревьюер, что бы ни стояло в описании.
+    is_review = tool_input.get("subagent_type") != LEAD_TYPE and bool(REVIEW_MARK.search(
         f"{description} {tool_input.get('subagent_type') or ''}"))
     session = payload.get("session_id") or ""
     data = {"ревью": is_review, "описание": description[:120],
@@ -487,6 +492,8 @@ def judge(payload: dict) -> tuple[int, str]:
     kind = WORK_KIND.search(prompt)
     if kind:
         data["вид"] = kind["kind"].lower()
+        is_review = data["ревью"] = (tool_input.get("subagent_type") != LEAD_TYPE
+                                     and bool(REVIEW_MARK.search(data["вид"])))
     label = PART_LABEL.search(prompt)
     if label:
         data["часть"] = f"Часть: {label['path']}" + (f"#{label['n']}" if label["n"] else "")

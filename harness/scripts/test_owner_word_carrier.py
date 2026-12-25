@@ -73,6 +73,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 LIB = SCRIPTS / "lib"
 sys.path.insert(0, str(LIB))
+# Разрезанная дверь (publish.sh и её lib/publish_*.sh) судится целиком: текст — вместе с частями.
+import demon_parts  # noqa: E402
 from stand import git_with  # noqa: E402
 JUDGE_PATH = Path(os.environ.get("OWNER_WORD_UNDER_TEST") or LIB / "owner_word.py").resolve()
 LAYOUT_DOOR_PATH = Path(os.environ.get("LAYOUT_DOOR_UNDER_TEST") or SCRIPTS / "layout-door.py").resolve()
@@ -245,7 +247,7 @@ INSERT_JUDGE = re.compile(r"owner_word\.(" + "|".join(sorted(WORD_JUDGES)) + r")
 
 def shell_door_hits(path: Path) -> list[dict]:
     """Двери в bash: python-вставка с import owner_word и судьёй либо зов deploy_guard.py."""
-    text = door_file(path.name, path).read_text(encoding="utf-8", errors="replace")
+    text = demon_parts.text_at(door_file(path.name, path))
     hits = []
     for found in INSERT.finditer(text):
         body = found[3]
@@ -279,7 +281,8 @@ def parse_doors() -> dict[str, dict]:
             if hits:
                 doors[path.name] = {"путь": path, "питон": hits}
     for path in shell_files():
-        if path.name.startswith("test_"):
+        # Часть двери — не дверь: её строки судятся в тексте точки входа.
+        if path.name.startswith("test_") or demon_parts.entry_of(str(path)):
             continue
         hits = shell_door_hits(path)
         if hits:
@@ -864,7 +867,7 @@ def judge_bash_gate_doors(doors: dict) -> None:
     report("П-12 разбор bash-ворот: звенья через deploy_guard.py есть, среди них drop-database.sh и publish.sh",
            {"drop-database.sh", "publish.sh"} <= set(gated), f"звенья у {sorted(gated)}")
     for name, door in sorted(gated.items()):
-        text = door["путь"].read_text(encoding="utf-8", errors="replace")
+        text = demon_parts.text_at(door["путь"])
         for hit in door["баш"]:
             if hit["как"] == "через deploy_guard":
                 trouble = guard_path_trouble(text, hit["выражение"])
@@ -990,6 +993,9 @@ class PublishPathStand:
             raise RuntimeError(f"разбор publish.sh: подключённых lib/*.sh не найдено ({sourced})")
         for rel in sourced:
             shutil.copyfile(SCRIPTS / rel, scripts / rel)
+        # Функции двери — в её частях рядом с ней: у копии под пробой — свои.
+        for part in sorted((door.resolve().parent / "lib").glob(Path(demon_parts.PARTS["scripts/publish.sh"]).name)):
+            shutil.copyfile(part, scripts / "lib" / part.name)
         # Быстрая дверь замка 1 (пропуск ворот) идёт до build-public.py, только если скан
         # секретов в составе быстрых ворот раскладки; без него зов сборщика там не судится.
         fast_gates = self.real / "harness" / "config" / "gates-hackathon.yaml"
@@ -1129,7 +1135,7 @@ def repo_with_trailer(path: Path, task: str = STAND_TASK) -> None:
 
 def case_publish_exec_paths() -> None:
     door = door_file("publish.sh", SCRIPTS / "publish.sh")
-    targets = publish_exec_targets(door.read_text(encoding="utf-8"))
+    targets = publish_exec_targets(demon_parts.text_at(door))
     named = {"gates.sh", "build-public.py", "lib/door_subjects.py"}
     report("П-12 publish.sh разбор: исполняемые цели найдены, среди них gates.sh, build-public.py, "
            "lib/door_subjects.py", named <= set(targets), f"разбор дал {sorted(targets)}")
@@ -1661,7 +1667,7 @@ def case_door_text(doors: dict) -> None:
     report("П-12 АР-3 разбор: bash-двери с воротами есть, среди них deploy.sh", "deploy.sh" in gated,
            f"двери с воротами: {sorted(gated)}")
     for name, door in sorted(gated.items()):
-        lines = door_file(name, door["путь"]).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = demon_parts.text_at(door_file(name, door["путь"])).splitlines()
         code = [(n, line) for n, line in enumerate(lines, 1) if not line.lstrip().startswith("#")]
         bare = [n for n, line in code if PY_CALL.search(line)]
         report(f"П-12 {name}: каждый зов python3 — с -I (разбор)", not bare, f"без -I: строки {bare[:6]}")
@@ -1808,7 +1814,7 @@ class DropStand(BashGateStand):
 
 
 def code_lines(path: Path) -> list[str]:
-    return [line for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [line for line in demon_parts.text_at(path).splitlines()
             if not line.lstrip().startswith("#")]
 
 

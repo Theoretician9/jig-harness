@@ -11,7 +11,8 @@
   6. без любой из частей точка входа выходит с ошибкой и называет её: так выглядит запуск посреди
      раскладки обновления;
   7. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
-     называет точку входа.
+     называет точку входа;
+  8. части двери выпуска перечислены среди обязательных в публичной сборке: сборка без части — отказ.
 
     python3 scripts/test_demon_parts.py
 """
@@ -26,16 +27,18 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import demon_parts  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
 ROOT = HERE.parent
-SOURCE = re.compile(r'^(\s*)source "\$HARNESS_SCRIPTS/(lib/[\w.]+\.sh)"$', re.M)
+SOURCE = re.compile(r'^(\s*)source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/(lib/[\w.]+\.sh)"$', re.M)
 
-# Диспетчер читает канал владельца: его отказ обязан сказать и причину, а не только имя файла.
-SAYS_ON_HALF = {"scripts/tg-dispatcher.sh": "раскладка не закончена"}
+# Диспетчер читает канал владельца, дверь выпуска зовёт поезд: отказ обязан сказать и причину, а не только имя файла.
+SAYS_ON_HALF = {"scripts/tg-dispatcher.sh": "раскладка не закончена", "scripts/publish.sh": "раскладка не закончена"}
 
 cases = Cases()
 
@@ -143,11 +146,19 @@ def judge_doors(entry: str, part: str, select) -> None:
                 sorted(name for name in doored - picked if name not in unrun.getvalue()))
 
 
+def judge_public_build(entry: str) -> None:
+    rules = yaml.safe_load((ROOT / "harness/config/public-build.yaml").read_text(encoding="utf-8"))
+    wanted = {f"harness/{p.relative_to(ROOT)}" for p in demon_parts.parts_of(ROOT, entry)}
+    listed = {name for name in rules["оставить"] if Path(name).match(demon_parts.PARTS[entry])}
+    cases.check(f"{entry}: каждая часть обязательна в публичной сборке, лишних нет", sorted(wanted), sorted(listed))
+
+
 for demon in demon_parts.PARTS:
     judge_sources(demon)
     judge_missing_part(demon)
     judge_fold(demon)
     judge_order(demon)
     judge_selection(demon)
+judge_public_build("scripts/publish.sh")
 print(f"ЧАСТИ ДЕМОНОВ: путей {cases.paths}, неудач {cases.failures}")
 sys.exit(0 if cases.ok else 1)

@@ -83,8 +83,19 @@ def модель(режим: str, потолок_сек: int = 1800) -> tuple[in
     return 0, p.stdout.strip()
 
 
-def прогнать(путь: str, vad: bool, потолок_сек: int = 600) -> tuple[int, dict | str]:
+def потолок_расшифровки(нагрузка: float | None = None, ядер: int | None = None) -> int:
+    """Срок расшифровки, секунд: ключ VOICE_TRANSCRIBE_SEC, умноженный на нагрузку на ядро
+    (не меньше 1, не больше 4). На занятой машине та же работа идёт в разы дольше, и
+    постоянный срок обрывал голосовое владельца (находка копии сети 04.12)."""
+    срок = int(конф.конфиг(конф.путь_harness_conf()).get("VOICE_TRANSCRIBE_SEC") or 600)
+    нагрузка = os.getloadavg()[0] if нагрузка is None else нагрузка
+    ядер = ядер or os.cpu_count() or 1
+    return int(срок * min(4.0, max(1.0, нагрузка / ядер)))
+
+
+def прогнать(путь: str, vad: bool, потолок_сек: int | None = None) -> tuple[int, dict | str]:
     """(0, ответ работы) либо (код, причина отказа)."""
+    потолок_сек = потолок_сек or потолок_расшифровки()
     if not os.path.exists(путь):
         return 2, f"файла нет: {путь}"
     if not os.path.exists(PYTHON):

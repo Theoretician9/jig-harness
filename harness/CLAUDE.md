@@ -169,7 +169,7 @@ Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
   `B=$(git rev-parse HEAD); GIT_INDEX_FILE=<own> git read-tree "$B"; …; GIT_INDEX_FILE=<own> bash scripts/git-commit-locked.sh --base "$B" -F - <<'EOF' … EOF` (no paths; a stale index is refused with code 5,
   then `git reset -q -- <paths>`), helpers run
   `bash scripts/git-commit-locked.sh -F <file> -- <paths>`; the Bash call takes
-  `timeout` >= 300000 (the wrapper waits up to 300 s for the commit lock).
+  `timeout` 600000 or background (lock wait: `GIT_COMMIT_LOCK_WAIT_S`).
 - Statuses: `done` = verified by the owner · `test` = waiting for a live check
   (the default for work you finished) · `wip` · `plan`.
 - `STATE.md` holds only what is true right now, is rewritten rather than
@@ -199,7 +199,7 @@ Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
 ## What is watching (built from the registry)
 
 <!-- AUTO:mechanisms -->
-1011 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 913, daemons — 46, skills — 19, hooks — 33). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
+1023 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 925, daemons — 46, skills — 19, hooks — 33). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
 <!-- /AUTO -->
 
 ---

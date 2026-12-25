@@ -210,6 +210,34 @@ for kind in нет пуст; do
     case_check "4 файла $kind — process.skip" "1" "$(count_event process.skip)"
 done
 
+echo "── 4а. свой ключ задания гасит уже поставленную строку крона ──"
+for value in 0 1; do
+    new_stand "BACKGROUND_PROCESSES=on
+PROBE_MAP_ENABLED=$value
+"
+    cat > "$T/library.yaml" <<'YAML'
+версия: 1
+процессы:
+  probe-map:
+    расписание: "* * * * *"
+    команда: "scripts/live-map.py"
+    журнал: live-map.log
+    если_задан: PROBE_MAP_ENABLED
+    равно: '1'
+  probe-job:
+    расписание: "* * * * *"
+    команда: "scripts/x.py"
+    журнал: x.log
+YAML
+    out=$(run_rb probe-map -- sh -c 'echo след > "$1"' _ "$T/trace"); rc=$?
+    run_rb probe-job -- sh -c 'echo след > "$1"' _ "$T/trace-free" >/dev/null
+    case_check "4а ключ $value: след задания, выход, process.skip" "$([ "$value" = 0 ] && echo 'нет|0|1' || echo 'есть|0|0')" \
+        "$([ -e "$T/trace" ] && echo есть || echo нет)|$rc|$(count_event process.skip)"
+    case_check "4а ключ $value: соседнее задание без ключа идёт" "есть" "$([ -e "$T/trace-free" ] && echo есть || echo нет)"
+done
+case_check "4а --разрешён при выключенном ключе — код 1" "1" \
+    "$(sed -i 's/^PROBE_MAP_ENABLED=.*/PROBE_MAP_ENABLED=0/' "$CONF"; run_rb --разрешён probe-map >/dev/null; echo $?)"
+
 echo "── 5. сигнал обёртке доходит до ребёнка ──"
 for sig in TERM INT; do
     new_stand 'BACKGROUND_PROCESSES=on

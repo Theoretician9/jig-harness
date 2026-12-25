@@ -183,17 +183,17 @@
   scripts/test_owner_word_carrier.py: [scripts/deploy_guard.py, scripts/lib/door_subjects.py, scripts/ask-consent.py]
   # Судит всех читателей среза и прошлого выпуска: без строки хакатон (`--прямые`) её не брал,
   # второй выбор среза в release-train.py слился зелёным, и красную нашёл поезд 23.12.
-  scripts/test_train_single_source.py: [scripts/release-train.py, scripts/lib/train_journal.py, scripts/lib/release_tags.py, scripts/publish.sh, scripts/version.py]
-  scripts/test_publish_live_on_machine.sh: [scripts/publish.sh]
+  scripts/test_train_single_source.py: [scripts/release-train.py, scripts/lib/train_journal.py, scripts/lib/release_tags.py, scripts/publish.sh, "scripts/lib/publish_*.sh", scripts/version.py]
+  scripts/test_publish_live_on_machine.sh: [scripts/publish.sh, "scripts/lib/publish_*.sh"]
   scripts/test_gates_unrun.sh: [scripts/lib/gates_check.sh]
-  scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, scripts/lib/train_journal.py]
+  scripts/test_publish_train_rerun_reds.sh: [scripts/publish.sh, "scripts/lib/publish_*.sh", scripts/lib/train_journal.py]
   # Пары пакета и проекта судит и сторож записи: без строки хакатон (`--прямые`) его пробу не брал.
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
-  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", scripts/lib/demon_parts.py]
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh", scripts/lib/demon_parts.py]
   # Обе судят вызовы модели во всех демонах и их частях: список собирают обходом, путей в коде нет.
-  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh"]
+  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", "scripts/lib/publish_*.sh"]
   scripts/test_carrier_exit79.sh: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
   # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]

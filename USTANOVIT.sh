@@ -65,7 +65,9 @@ for arg in "$@"; do
     --dry-run) DRY=1 ;;
     --resume)  RESUME=1 ;;
     --selftest) SELFTEST=1 ;;
-    *) echo "неизвестный флаг: $arg (допустимы --dry-run, --resume, --selftest)" >&2; exit 2 ;;
+    *) echo "неизвестный флаг: $arg (допустимы --dry-run, --resume, --selftest)" >&2
+       # Ловушка с итоговой строкой ставится ниже, а ждущий фоном ждёт её и здесь.
+       echo "ИТОГ ПРОГОНА УСТАНОВЩИКА: код 2, отказов 1"; exit 2 ;;
   esac
 done
 
@@ -79,6 +81,9 @@ RESUME_CMD="${HARNESS_ROOT_ACT:-sudo bash $SELF --resume}"
 # идут из каталога, который читает каждый.
 cd /
 HARNESS_SRC="$SCRIPT_DIR/harness"
+# Что должно стоять на машине, названо одним списком: harness/config/prerequisites.txt.
+# shellcheck source=harness/scripts/lib/prerequisites.sh
+[[ ! -r "$HARNESS_SRC/scripts/lib/prerequisites.sh" ]] || source "$HARNESS_SRC/scripts/lib/prerequisites.sh"
 CONF="${HARNESS_INSTALL_CONF:-/etc/harness/install.conf}"
 STAMP_DIR=/var/lib/harness/install-steps
 # Журналы, которые пишет сам root: LOG_DIR принадлежит агенту, и ссылка на месте журнала
@@ -350,9 +355,11 @@ MANUAL_LIST=()
   скажи "ИТОГ ПРОГОНА УСТАНОВЩИКА: код $rc, отказов ${#FAILED_LIST[@]}"
 }
 # Без ловушек сигнала `$?` на выходе — код прошлой удачной команды, и оборванная установка назвалась бы успешной.
+# HUP глушится лишь после опроса: обрыв SSH на вопросе иначе дал бы «код 0».
 trap 'на_выходе' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+trap 'exit 129' HUP
 
 стоп() { # стоп "имя шага" "что не так" "команда диагностики"
   printf '\nСТОП на шаге «%s»: %s\n' "$1" "$2" >&2
@@ -1393,7 +1400,7 @@ EOF
   # База поясов бывает не установлена (минимальный образ): без неё пояс
   # «ставится» битой ссылкой, и это видно только по времени в журналах через
   # сутки. Живой прогон 13.09.2026: /etc/localtime вёл в несуществующий файл.
-  делай "[ -f '/usr/share/zoneinfo/$OWNER_TZ' ] || { apt-get update -qq && apt-get install -y -qq tzdata; }"
+  делай "prerequisite_present часовой-пояс || { apt-get update -qq && apt-get install -y -qq \$(prerequisite_packages часовой-пояс); }"
   if [[ "$OWNER_TZ" != "$(timedatectl show -p Timezone --value 2>/dev/null)" ]]; then
     делай "timedatectl set-timezone '$OWNER_TZ' 2>/dev/null || { ln -sf '/usr/share/zoneinfo/$OWNER_TZ' /etc/localtime && printf '%s\\n' '$OWNER_TZ' > /etc/timezone; }"
     делай "systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true"
@@ -1423,7 +1430,7 @@ EOF
   # установкой ещё впереди: на чистой машине здесь было бы «command not found».
   # Шаг идёт на каждом прогоне: при --resume python3 с yaml уже стоит, и без сети
   # apt-get update ждал бы замок и ронял шаг.
-  делай "python3 -c 'import yaml' 2>/dev/null || { apt-get update && apt-get install -y python3 python3-yaml; }"
+  делай "prerequisite_present python3 yaml || { apt-get update && apt-get install -y \$(prerequisite_packages python3) \$(prerequisite_packages yaml); }"
   local checks_ids checks_id checks_action checks_rules="/usr/bin/systemctl daemon-reload"
   checks_ids="$(package_check_ids)" \
     || стоп "$step" "нет годного списка службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-ids"
@@ -1505,7 +1512,7 @@ EOF
     "[ \"\$(sudo -u $AGENT_USER whoami)\" = '$AGENT_USER' ]" \
     "sudo -u $AGENT_USER whoami; id $AGENT_USER"
   проверка "$step" "служебные каталоги принадлежат агенту, в каталог проекта он пишет" \
-    "[ \"\$(stat -c '%U' '$LOG_DIR' '$HEARTBEAT_DIR' /var/backups/harness | sort -u)\" = '$AGENT_USER' ] && sudo -u $AGENT_USER test -w '$PROJECT_DIR'" \
+    "[ \"\$(stat -c '%U' '$LOG_DIR' '$HEARTBEAT_DIR' /var/backups/harness | sort -u)\" = '$AGENT_USER' ] && prerequisite_present журналы метки копии проект" \
     "stat -c '%U %n' '$PROJECT_DIR' '$LOG_DIR' '$HEARTBEAT_DIR' /var/backups/harness"
   if [[ -n "$PRODUCT_PATH" ]]; then
     # Продукт чужой для агента: владельца и группы мы не меняем, только говорим, что поправить.
@@ -1519,10 +1526,15 @@ EOF
   отметить шаг_1
 }
 
+предпосылки_на_месте() { # $1 = пакеты | права | все: печатает недостающее; 1 — нет обязательного
+  local missing
+  missing="$(prerequisites_missing "$1")" || return 1
+  [[ -z "$missing" ]] || cut -f1,3 <<<"$missing"
+  [[ $'\n'"$missing" != *$'\nобязательное\t'* ]]
+}
+
 рисует_svg() { # печатает ли convert картинку из SVG: сводка и статус владельцу
-  command -v convert >/dev/null 2>&1 || return 1
-  local formats; formats="$(convert -list format 2>/dev/null)" || return 1
-  grep -q 'MSVG' <<<"$formats"
+  prerequisite_present картинки
 }
 
 кодер_svg() { # имя пакета с кодером SVG в этом выпуске ОС — из рекомендаций самого imagemagick
@@ -1534,7 +1546,7 @@ EOF
   if (( ! DRY )) && рисует_svg; then return 0; fi
   # Рисует SVG кодер из рекомендаций imagemagick. Там, где imagemagick уже стоит без них,
   # apt их не доставляет — поэтому кодер назван ещё и своим именем.
-  делай "$APT_UPDATE && apt_поставить --install-recommends imagemagick \$(кодер_svg)" || true
+  делай "$APT_UPDATE && apt_поставить --install-recommends \$(prerequisite_packages картинки) \$(кодер_svg)" || true
   if (( DRY )) || рисует_svg; then
     DONE_LIST+=("imagemagick с кодером SVG: сводка и статус картинкой")
   else
@@ -1547,19 +1559,18 @@ EOF
   уже_сделан шаг_2 && { поставить_рисование; скажи "[$step] пропуск (--resume)"; return 0; }
   заголовок "$step"
   делай "$APT_UPDATE"
-  делай "apt_поставить git tmux curl jq python3 python3-pip python3-venv python3-yaml python3-cryptography shellcheck ripgrep unzip logrotate iproute2"
+  local packages; packages="$(prerequisites_packages)"
+  делай "apt_поставить $packages"
   делай "if command -v node >/dev/null 2>&1 && [ \"\$(node --version | sed 's/v//' | cut -d. -f1)\" -ge 20 ]; then echo 'node уже >=20 — nodesource пропущен'; else curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs; fi"
   # Браузер расширения playwright (базовый набор) скачивает агент без root, а
   # его системные библиотеки (libatk, libgbm, libasound…) — только root: без
   # них chromium не стартует, и живой смоук фронта агенту недоступен.
   делай "npx -y playwright install-deps chromium"
   поставить_рисование
-  # ldconfig -p в переменную один раз: «ldconfig | grep -q» под pipefail
-  # изредка даёт 141 (grep вышел раньше, ldconfig получил SIGPIPE) — ложный СТОП.
-  проверка "$step" "все инструменты отвечают версией, node >= 20, библиотеки браузера на месте" \
-    "git --version && tmux -V && python3 --version && jq --version && node --version && [ \"\$(node --version | sed 's/v//' | cut -d. -f1)\" -ge 20 ] && libs=\$(ldconfig -p) && grep -q libatk-bridge-2.0.so.0 <<<\"\$libs\" && grep -q libgbm.so.1 <<<\"\$libs\"" \
-    "git --version; tmux -V; python3 --version; jq --version; node --version; ldconfig -p | grep -E 'libatk-bridge|libgbm'"
-  DONE_LIST+=("apt: git tmux curl jq python3(+pip,venv,yaml) shellcheck ripgrep unzip; node LTS; библиотеки браузера playwright")
+  проверка "$step" "предпосылки на месте: пакеты и программы списка" \
+    "предпосылки_на_месте пакеты" \
+    "bash '$HARNESS_SRC/scripts/lib/prerequisites.sh'"
+  DONE_LIST+=("apt: $packages; node LTS; библиотеки браузера playwright")
   отметить шаг_2
 }
 
@@ -2485,7 +2496,7 @@ EOF
   id -nG "$AGENT_USER" 2>/dev/null | grep -qw harness-panel || panel_group_new=1
   делай "id -nG $AGENT_USER | grep -qw harness-panel || usermod -aG harness-panel $AGENT_USER"
   проверка "$step" "$AGENT_USER состоит в группе harness-panel (иначе ссылка входа не выдаётся)" \
-    "id -nG $AGENT_USER | grep -qw harness-panel" \
+    "prerequisite_present группа-панели" \
     "id -nG $AGENT_USER"
   # Дополнительные группы процесс берёт при СТАРТЕ: диспетчер поднят шагом 7 и
   # без перезапуска останется без группы панели — ссылка молча не выдастся
@@ -2673,8 +2684,9 @@ FINAL_DONE=0
   local step="шаг 12 — права агента и копия прав для гейта"; CURRENT_STEP="$step"
   заголовок "$step"
   local checks_ids own_units=()
-  # Шаг 2 при --resume пропускается, а правила чтения требуют ss: зависимость ставится здесь.
-  command -v ss >/dev/null 2>&1 || делай "$APT_UPDATE && apt_поставить iproute2"
+  # Шаг 2 при --resume пропускается, а список предпосылок растёт с выпусками: недостающее ставится здесь.
+  local packages; packages="$(prerequisites_missing_packages)"
+  [[ -z "$packages" ]] || делай "$APT_UPDATE && apt_поставить $packages"
   checks_ids="$(package_check_ids)" \
     || стоп "$step" "нет годного списка службы потока проверок" "python3 -I '$HARNESS_SRC/scripts/lib/process_library.py' --package-only checks-ids"
   mapfile -t own_units < <(свои_юниты "$SCRIPT_DIR/USTANOVIT.sh" "$HARNESS_SRC" $checks_ids)
@@ -2690,7 +2702,7 @@ FINAL_DONE=0
   # Журнал читается группой, а не sudo. Группа adm не нужна: она открывает auth.log и syslog.
   # Шаг 1 уже выдал её до запуска агента; здесь — для машин, которых этот шаг не видел. Живой агент
   # получает группу только с новым запуском: сам его не перезапускаем (оборвали бы смену).
-  if ! id -nG "$AGENT_USER" 2>/dev/null | grep -qw systemd-journal && getent group systemd-journal >/dev/null; then
+  if ! prerequisite_present группа-журнала; then
     делай "usermod -aG systemd-journal $AGENT_USER"
     MANUAL_LIST+=("агент получил группу systemd-journal, но живой процесс её не имеет до перезапуска — в удобный момент: sudo systemctl restart harness-agent")
   fi
@@ -2731,6 +2743,14 @@ FINAL_DONE=0
   проверка "$step" "копия прав для гейта принадлежит root и читается агентом" \
     "[ \"\$(stat -c %U /etc/harness/sudo-rights.txt)\" = root ] && sudo -u $AGENT_USER test -r /etc/harness/sudo-rights.txt" \
     "ls -l /etc/harness/sudo-rights.txt"
+  # Тот же список каждый день судит осмотр машины: чего он хватится завтра, то названо уже в итоге.
+  if (( ! DRY )); then
+    local shortage level words
+    shortage="$(prerequisites_missing все)"
+    while IFS=$'\t' read -r level _ words _; do
+      [[ "$level" != обязательное ]] || FAILED_LIST+=("$words")
+    done <<<"$shortage"
+  fi
 }
 
 шаг_14() { # режим харнеса — ПОСЛЕДНИМ: всё остальное уже стоит; кнопка владельца после установки сильнее ответа

@@ -17,6 +17,7 @@ ACCEPTANCE="${HEAVY_SLOT_ACCEPTANCE:-$HERE/acceptance.py}"
 PUBLISH="${HEAVY_SLOT_PUBLISH:-$HERE/publish.sh}"
 RELEASE_LIB="${HEAVY_SLOT_RELEASE_LIB:-$HERE/lib/release_mark.sh}"
 source "$HERE/lib/selftest_cases.sh"
+source "$HERE/lib/test_helpers.sh"
 
 T=$(mktemp -d -t proba-heavy-slot-XXXXXX)
 PIDS=()
@@ -257,7 +258,8 @@ case_check "(и) метки нет — место выдаётся молча (�
 # Выпуск ставит метку после замка очереди, но до ворот, и снимает её в общем обработчике
 # выхода. Метка раньше замка стояла бы с очередью взаимно: слиятель, держа замок, ждёт место
 # пула, а метка мест не даёт. У поезда ворота в train_board, у обычного хода — после заметок.
-verdict=$(python3 - "$PUBLISH" <<'PY'
+# Функции выпуска лежат частями в lib/publish_*.sh: судится текст вместе с ними.
+verdict=$(python3 - <(demon_text "$PUBLISH") <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 bad = []

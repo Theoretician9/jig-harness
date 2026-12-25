@@ -382,6 +382,9 @@ def commit_from_head(map_path: Path, edit, ids: list, what: str) -> None:
         index = os.path.join(tmp, "index")
         # Лёгкий путь pre-commit: полный набор держал замки коммита и очереди 276–543 с (22.12).
         env = {**os.environ, "GIT_INDEX_FILE": index, "HARNESS_COMMIT_MAP_ONLY": "1"}
+        # Ждём под замками карты и очереди: предел — их, а не длинный предел одиночного коммита.
+        env.setdefault("HARNESS_COMMIT_LOCK_WAIT",
+                       конфиг(путь_harness_conf()).get("COMMIT_LOCK_WAIT_SEC") or "300")
         try:
             files = edit(head, name)
         except MapRefused as error:
@@ -703,7 +706,7 @@ def alert_weights(journal_path: str, data: dict) -> dict:
 
 # ── перенесено из map-from-message.py ──────────────────────────────────────
 
-from config import конфиг  # noqa: E402
+from config import конфиг, путь_harness_conf  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
 

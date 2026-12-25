@@ -1087,7 +1087,8 @@ def probe_guard_import_crash(yard: Yard) -> None:
 JUDGE_FILES = {"выкат": [DEPLOY_GUARD], "пуш": [DEPLOY_GUARD], "публикация": [DEPLOY_GUARD],
                "снос-базы": [DEPLOY_GUARD], "перепись": [DEPLOY_GUARD],
                "удаление": [PROTECTED_DELETE, GUARD_HOOK], "ключ-сети": [EVOLUTION_NET],
-               "обновление-runner": [RUNNER_UPDATE], "ключ-runner": [RUNNER_UPDATE]}
+               "обновление-runner": [RUNNER_UPDATE], "ключ-runner": [RUNNER_UPDATE],
+               "остановка-машины": [GUARD_HOOK]}
 TEXT_NAMES = {"это_голое_согласие", "это_разрешение_цели", "_слова_владельца", "_согласие", "_приказ_переписи"}
 REVERSIBLE = {"это_разрешение_перезапуска", "это_разрешение_чтения"}
 

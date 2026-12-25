@@ -102,6 +102,17 @@ if [ "$state" = off ] && ! python3 -I "$HERE/lib/process_library.py" runs-when-o
     skip_run "$msg" "\"значение\":\"$value_json\""
 fi
 
+# Свой ключ задания (`если_задан` библиотеки) гасит и уже поставленную строку крона: установщик
+# строк не снимает, и LIVE_MAP_ENABLED=0 сборщика не останавливал. Python — только заданию с ключом.
+library="${HARNESS_PROCESS_LIBRARY:-}"
+for candidate in "$HERE/../harness/config/process-library.yaml" "$HERE/../config/process-library.yaml"; do
+    [ -n "$library" ] || [ ! -r "$candidate" ] || library="$candidate"
+done
+gate_key="$(awk -v id="  $id:" '/^  [^ #]/ {here = ($0 == id)} here && $1 == "если_задан:" {print $2; exit}' \
+    "$library" 2>/dev/null)"
+if [ -n "$gate_key" ] && python3 -I "$HERE/lib/process_library.py" gated-off "$id"; then
+    skip_run "[$id] выключено своим ключом $gate_key" "\"ключ\":\"${gate_key//[^A-Za-z0-9_]/_}\""
+fi
 
 # Механизм, которым владеет исполнитель поводов (строка в его owned), идёт только
 # по его билету: иначе он шёл бы двумя путями — по расписанию и по поводу (M6).

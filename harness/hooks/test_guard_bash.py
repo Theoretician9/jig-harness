@@ -373,7 +373,7 @@ CASES = [
     (2, "пустой набор MCP мимо носителя — отказ", "claude -p \"x\" --mcp-config '{\"mcpServers\":{}}' --strict-mcp-config"),
     (0, "запуск с пустым набором MCP через носитель",
      "bash scripts/claude-run.sh --класс прибор -p \"x\" --mcp-config '{\"mcpServers\":{}}' --strict-mcp-config"),
-    (0, "пересборка", "docker compose up -d --build backend"),
+    (0, "пересборка", "docker compose -p sample-stand up -d --build backend"),
     (0, "обычная команда", "git status --short"),
     (0, "ТЕКСТ про запрет, а не команда", 'echo "никогда не запускай claude mcp add — оборвётся связь"'),
     (0, "текст в середине строки", 'grep -n "claude mcp" docs/*.md'),
@@ -476,9 +476,10 @@ CASES = [
     (0, "В-2: bash -c с безобидной командой", "bash -c 'ls /tmp'"),
     (2, "В-2: sh -c с телеграм-каналом внутри", 'sh -c "claude --channels plugin:telegram@x"'),
     (2, "В-2: docker-compose (v1) restart", "docker-compose restart backend"),
-    (0, "В-2: docker-compose (v1) up --build", "docker-compose up -d --build backend"),
+    (0, "В-2: docker-compose (v1) up --build", "docker-compose -p sample-stand up -d --build backend"),
     (2, "В-2: compose restart с -f между", "docker compose -f docker-compose.yml restart backend"),
-    (0, "В-2: compose up --build с -f между", "docker compose -f docker-compose.yml up -d --build backend"),
+    (0, "В-2: compose up --build с -f между",
+     "docker compose -p sample-stand -f docker-compose.yml up -d --build backend"),
     (2, "В-2: полный путь /usr/bin/dropdb", "/usr/bin/dropdb appdb"),
     (0, "В-2: полный путь безобидной команды", "/usr/bin/psql -U app -c 'select 1'"),
     (2, "В-2: /usr/local/bin/dropdb", "/usr/local/bin/dropdb appdb"),
@@ -2061,6 +2062,56 @@ def check_linear_prefixes() -> tuple[int, int]:
         (2, "dropdb", "systemd-run --machine с доводом", "systemd-run --machine m dropdb prod"),
         (0, "", "новые обёртки, команда законна", "nice -n 5 ionice -c 3 flock /tmp/x git status"),
         (0, "", "command -v только ищет", "command -v dropdb"),
+        # «)» шаблона case не закрывает "$(…)": иначе остаток кода гасился как текст кавычек.
+        (2, "dropdb", "case в \"$(…)\", затем dropdb", 'echo "$(case x in x) echo;; esac; dropdb prod)"'),
+        (2, gate, "case в \"$(…)\", затем push", f'echo "$(case x in x) echo;; esac; {push})"'),
+        (2, "dropdb", "слово case доводом, затем dropdb", 'echo "$(echo case x in y)"; dropdb prod'),
+        # bash: esac первым словом шаблона закрывает case, и «)» за ним закрывает "$(…)".
+        (2, "dropdb", "esac первым словом шаблона", 'echo "$(case x in esac) "; dropdb prod; echo "x)"'),
+        (2, "dropdb", "time case в \"$(…)\", затем dropdb", 'echo "$(time case x in x) echo;; esac; dropdb prod)"'),
+        (0, "", "case в коде, команда законна", "case x in x) echo a;; esac; git status"),
+        # Команда в теле ветки case — в позиции команды, как после «;».
+        (2, "dropdb", "dropdb в теле ветки case", "case x in x) dropdb prod;; esac"),
+        (2, gate, "push в теле ветки case", f"case x in x) {push};; esac"),
+        (2, "dropdb", "dropdb в теле case внутри \"$(…)\"", 'echo "$(case x in x|y) dropdb prod;; esac)"'),
+        (2, "dropdb", "dropdb в теле case внутри \"`…`\"", 'echo "`case x in x) dropdb prod;; esac`"'),
+        (0, "", "после \"$(case …)\" запрет — лишь текст", 'echo "$(case x in x) echo a;; esac) dropdb prod"'),
+        # Обратные кавычки — код и внутри "…".
+        (2, "dropdb", "`…` внутри \"…\", dropdb", 'echo "`dropdb prod`"'),
+        (2, gate, "`…` внутри \"…\", push", f'echo "`{push}`"'),
+        (2, "dropdb", "`…` без кавычек, dropdb", "echo `dropdb prod`"),
+        (0, "", "после \"`…`\" запрет — лишь текст", 'echo "`date` dropdb prod"'),
+        # Довод -c у flock — команда (её зовёт sh -c).
+        (2, "dropdb", "flock файл -c, dropdb", 'flock /tmp/x -c "dropdb prod"'),
+        (2, "dropdb", "flock -c до файла, dropdb", 'flock -c "dropdb prod" /tmp/x'),
+        (2, "dropdb", "flock --command, dropdb", 'flock --command "dropdb prod" /tmp/x'),
+        (2, gate, "flock файл -c, push", f'flock /tmp/x -c "{push}"'),
+        (0, "", "flock файл -c, команда законна", 'flock /tmp/x -c "git status"'),
+        (0, "", "flock файл и команда, законна", "flock -n /tmp/lock python3 scripts/foo.py"),
+        # «--» и путь перед обёрткой, builtin.
+        (2, "dropdb", "command --, dropdb", "command -- dropdb prod"),
+        (2, gate, "command --, push", f"command -- {push}"),
+        (2, "dropdb", "builtin command, dropdb", "builtin command dropdb prod"),
+        (2, "dropdb", "/usr/bin/time -v, dropdb", "/usr/bin/time -v dropdb prod"),
+        (2, gate, "/usr/bin/time -v, push", f"/usr/bin/time -v {push}"),
+        (2, "dropdb", "/usr/bin/nice, dropdb", "/usr/bin/nice dropdb prod"),
+        (0, "", "command -v git", "command -v git"),
+        (0, "", "time make build", "time make build"),
+        (0, "", "/usr/bin/time -v make build", "/usr/bin/time -v make build"),
+        # Обёртки, которых не было в таблице.
+        (2, "dropdb", "chrt 5, dropdb", "chrt 5 dropdb prod"),
+        (2, "dropdb", "chrt -f 10, dropdb", "chrt -f 10 dropdb prod"),
+        (2, "dropdb", "taskset 1, dropdb", "taskset 1 dropdb prod"),
+        (2, "dropdb", "taskset -c 0-3, dropdb", "taskset -c 0-3 dropdb prod"),
+        (2, "dropdb", "doas, dropdb", "doas dropdb prod"),
+        (2, "dropdb", "doas -u root, dropdb", "doas -u root dropdb prod"),
+        (2, "dropdb", "setpriv --reuid 1000, dropdb", "setpriv --reuid 1000 dropdb prod"),
+        (2, "dropdb", "strace -f, dropdb", "strace -f dropdb prod"),
+        (2, "dropdb", "strace -o файл -f, dropdb", "strace -o /tmp/t -f dropdb prod"),
+        (2, "dropdb", "cgexec -g, dropdb", "cgexec -g cpu:x dropdb prod"),
+        (2, "dropdb", "unbuffer, dropdb", "unbuffer dropdb prod"),
+        (2, gate, "chrt и taskset, push", f"chrt -f 10 taskset -c 0-3 {push}"),
+        (0, "", "chrt, taskset, strace, unbuffer — команда законна", "chrt -f 10 taskset -c 0-3 strace -f unbuffer make build"),
         # Флаги между docker, compose и exec: внутри контейнера команда та же.
         (2, "dropdb", "docker compose -p x exec, dropdb", "docker compose -p x exec -T db dropdb prod"),
         (2, "drop database", "docker compose -p x exec, drop", 'docker compose -p x exec db psql -c "drop database x"'),
@@ -2098,6 +2149,13 @@ def check_linear_prefixes() -> tuple[int, int]:
         "exec": ("", "-a", "-c -l"),
         "time": ("", "-f -o --format --output", "-p -v"),
         "command": ("", "", "-p"),
+        "chrt": (" 10", "", "-f -r -b"),
+        "taskset": (" 0-3", "", "-c -a"),
+        "doas": ("", "-u -a -C", "-n -s"),
+        "setpriv": ("", "--reuid --regid --groups --inh-caps", "--clear-groups --reuid=1000"),
+        "strace": ("", "-o -e -s -p -u", "-f -ff -tt --output=/tmp/t"),
+        "cgexec": ("", "-g", "--sticky"),
+        "unbuffer": ("", "", "-p"),
         "docker -c a compose": (" exec db", "-f -p --profile", "--verbose -pa"),
         "docker": (" exec db", "-H -c --context", "-D --debug"),
         "docker exec": (" db", "-e -u -w --env", "-i -T -it -uroot"),
@@ -3188,6 +3246,9 @@ def _судить_c11(случаи: list, env: dict, примета: str, при
     return плохо
 
 
+ПОДЪЁМ_COMPOSE = re.compile(r"^docker(?:-compose|\s+compose)\s(?:.*\s)?(?:up|pull)\b")
+
+
 def проверить_дерево_c11() -> tuple[int, int]:
     """С11-A1: сторож судит команду деревом звеньев, а не словом в строке.
 
@@ -3270,6 +3331,29 @@ def проверить_дерево_c11() -> tuple[int, int]:
         ]
         плохо += _судить_c11(подъёмы, с_продуктом, "выкат только ./scripts/deploy.sh", "подъём продукта")
         путей += len(подъёмы)
+        # Без -p и без cd имя даёт каталог, ОТКУДА зовут, а копия харнеса бывает названа именем
+        # продукта. Законные подъёмы из CASES гоняются здесь же: их вердикт не вправе зависеть
+        # от имени каталога, где запущена проба.
+        тёзка = pathlib.Path(двор, "kopiya", "shopfront")
+        тёзка.mkdir(parents=True)
+        набор = [(0, f"набор «{имя}»", cmd) for ждём, имя, cmd in CASES
+                 if ждём == 0 and ПОДЪЁМ_COMPOSE.search(cmd)]
+        if not набор:
+            плохо += 1
+            print("  ПЛОХО из каталога-тёзки: в CASES нет ни одного законного подъёма compose")
+        из_тёзки = [
+            (2, "up --build без -p", "docker compose up -d --build backend"),
+            (2, "docker-compose v1 up без -p", "docker-compose up -d --build backend"),
+            (2, "up с -f между, без -p", "docker compose -f docker-compose.yml up -d --build backend"),
+            (0, "up с -p чужого имени", "docker compose -p sample-stand up -d --build backend"),
+            *набор,
+        ]
+        for ждём, имя, cmd in из_тёзки:
+            код, текст = _зов_помощника(cmd, с_продуктом, str(тёзка), "")
+            верно = код == ждём and (ждём == 0 or "выкат только ./scripts/deploy.sh" in текст)
+            плохо += not верно
+            print(f"  {'ок ' if верно else 'ПЛОХО'} ждали={ждём} получили={код}  из каталога-тёзки: {имя}")
+        путей += len(из_тёзки)
         без = [(0, "продукт не объявлен — правило молчит", "docker compose -p shopfront up -d")]
         плохо += _судить_c11(без, без_продукта, "", "подъём продукта")
         путей += len(без)

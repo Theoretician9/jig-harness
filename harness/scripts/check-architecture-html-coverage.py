@@ -24,6 +24,8 @@ from pathlib import Path
 import yaml
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+import yaml_fast  # noqa: E402
 НЕ_РАЗЛОЖЕНО = "unplaced"
 
 
@@ -98,8 +100,8 @@ def main() -> int:
     args = ap.parse_args()
     try:
         library = json.loads(Path(args.library).read_text(encoding="utf-8"))["процессы"]
-        mechanisms = yaml.safe_load(Path(args.mechanisms).read_text(encoding="utf-8"))["механизмы"]
-        modules = yaml.safe_load(Path(args.modules).read_text(encoding="utf-8"))["модули"]
+        mechanisms = yaml_fast.load(Path(args.mechanisms).read_text(encoding="utf-8"))["механизмы"]
+        modules = yaml_fast.load(Path(args.modules).read_text(encoding="utf-8"))["модули"]
         data = page_data(Path(args.html).read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, yaml.YAMLError) as err:
         print(f"не читается: {err}", file=sys.stderr)

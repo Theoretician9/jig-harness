@@ -18,10 +18,13 @@ USTANOVIT.sh вышел кодом 0. Отказ ушёл строкой в «У
   1) гейт отвергает первый коммит → код установщика ≠ 0, коммита нет;
   2) гейт пропускает → код 0, коммит есть (проба отличает успех от отказа).
   3) упавшая команда шага → код установщика тот же (7);
-  4) SIGTERM и SIGINT всей группе посреди шага → 143 и 130;
-  5) отказ до шагов (пакет без harness/) — настоящий установщик целиком, --dry-run → код 1.
+  4) SIGTERM, SIGINT и SIGHUP всей группе посреди шага → 143, 130 и 129 (HUP малый установщик
+     не глушит: в настоящем он доходит до ловушки на опросе, пока сигнал ещё не заглушён);
+  5) отказ до шагов (пакет без harness/) — настоящий установщик целиком, --dry-run → код 1;
+  6) неизвестный флаг — настоящий установщик целиком → код 2.
 Во всех последняя строка вывода — «ИТОГ ПРОГОНА УСТАНОВЩИКА» с тем же кодом, и она одна; отказов в ней ноль только при коде 0:
 копия CRM Эрист 21.12 ждала конца по слову «УПАЛ», а оно печатается и посреди прогона.
+7) УСТАНОВИ-МЕНЯ.md рядом с установщиком называет итоговую строку дословно: по ней ждёт агент установки.
 Условие проба создаёт сама: свой каталог harness-run-* под TMPDIR.
 
 Дверь мутаций: USTANOVIT_UNDER_TEST — установщик, который судит проба.
@@ -169,14 +172,28 @@ def run_mini(stand: Path, sig: int | None) -> tuple[int, str]:
     return proc.returncode, out
 
 
-def early_refusal(src: Path, stand: Path) -> tuple[int, str]:
+def early_refusal(src: Path, stand: Path, flag: str = "--dry-run") -> tuple[int, str]:
     """Настоящий установщик целиком, рядом нет harness/: отказ до первого шага."""
     stand.mkdir()
     shutil.copy(src, stand / "USTANOVIT.sh")
-    done = subprocess.run(["bash", str(stand / "USTANOVIT.sh"), "--dry-run"], stdin=subprocess.DEVNULL, text=True,
+    done = subprocess.run(["bash", str(stand / "USTANOVIT.sh"), flag], stdin=subprocess.DEVNULL, text=True,
                           env={**clean_env(), "HARNESS_INSTALL_CONF": str(stand / "none.conf")},
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
     return done.returncode, done.stdout
+
+
+def guide_names_final_line(src: Path) -> str:
+    """Беда описания; пусто — УСТАНОВИ-МЕНЯ.md дословно называет строку, которую печатает установщик."""
+    guide = src.parent / "УСТАНОВИ-МЕНЯ.md"
+    if not guide.is_file():
+        return f"нет {guide}"
+    said = re.search(r'скажи "(ИТОГ ПРОГОНА УСТАНОВЩИКА: )код \$rc, отказов', src.read_text(encoding="utf-8"))
+    if not said:
+        return "установщик не печатает итоговую строку — сверять не с чем"
+    text = guide.read_text(encoding="utf-8")
+    if f"{said.group(1)}код N, отказов M" not in text:
+        return f"нет дословного «{said.group(1)}код N, отказов M»"
+    return "" if "^ИТОГ ПРОГОНА УСТАНОВЩИКА:" in text else "нет команды ожидания по началу строки"
 
 
 def main() -> int:
@@ -191,7 +208,8 @@ def main() -> int:
              ("2) гейт пропустил", 0, ":", None, 0, True),
              ("3) команда шага упала с кодом 7", 0, "(exit 7)", None, 7, True),
              ("4) SIGTERM посреди шага", 0, wait, signal.SIGTERM, 143, True),
-             ("4) SIGINT посреди шага", 0, wait, signal.SIGINT, 130, True)]
+             ("4) SIGINT посреди шага", 0, wait, signal.SIGINT, 130, True),
+             ("4) SIGHUP посреди шага", 0, wait, signal.SIGHUP, 129, True)]
     failed = 0
     try:
         for n, (name, gate_rc, body, sig, want, want_commit) in enumerate(cases):
@@ -215,9 +233,17 @@ def main() -> int:
         ok = code == 1 and "нет каталога harness/" in out and not trouble
         failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} 5) отказ до шагов: код {code}" + (f"; {trouble}" if trouble else ""))
+        code, out = early_refusal(src, root / "flag", "--нет-такого")
+        trouble = final_line(out, code)
+        ok = code == 2 and "неизвестный флаг" in out and not trouble
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} 6) неизвестный флаг: код {code}" + (f"; {trouble}" if trouble else ""))
+        trouble = guide_names_final_line(src)
+        failed += bool(trouble)
+        print(f"{'ok  ' if not trouble else 'FAIL'} 7) УСТАНОВИ-МЕНЯ.md называет итоговую строку" + (f": {trouble}" if trouble else ""))
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    print(f"ПЕРВЫЙ-КОММИТ: случаев {len(cases) + 1}, упало {failed}")
+    print(f"ПЕРВЫЙ-КОММИТ: случаев {len(cases) + 3}, упало {failed}")
     return 1 if failed else 0
 
 

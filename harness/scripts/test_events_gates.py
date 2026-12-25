@@ -363,6 +363,41 @@ HEREDOC_OFFERS = ("#!/bin/bash\nset -euo pipefail\n"
                   "}\n"
                   "write_offers \"• x\"\n")
 
+def rollback_archive(tmp: Path, returned: str, name: str = "стенд-20261225-081624-7-откат",
+                     mode: str = "откат") -> str:
+    """Архив отката стенда, чей журнал вернул реестр журналов с blob `returned`."""
+    archive = Path(tempfile.mkdtemp(prefix="копии-", dir=tmp)) / name
+    rel = "harness/config/journals.yaml"
+    write(archive / "journal.tsv", f"# прогон 7 {mode} план=1 перекрыть=0\n"
+          f"перекрыт\t{'b' * 40}\t{returned}\t{rel}\nготово\t-\t-\t{rel}\nитог\t-\t-\t1\n")
+    return str(archive)
+
+
+def case_g1_rollback(tmp: Path) -> None:
+    """Копия сети 25.12.2026: откат вернул прежний реестр, где запись долга стоит за прежним
+    файлом, и её возврат судился ростом долга — коммит отката не лёг."""
+    print("— G1: реестр, возвращённый откатом укладки, — не рост долга —")
+    before = registry_with_other("gates", "other")
+
+    def tree() -> tuple:
+        t = Tree(tmp, registry=before, head=registry_with_other("gates"))
+        t.add("scripts/legacy.sh", LEGACY + OTHER_LINE)
+        return t, git(t.root, "hash-object", "harness/config/journals.yaml")
+
+    t, blob = tree()
+    green("G1·долг вернул откат укладки (blob реестра — из журнала отката) → зелёный, сказано словами",
+          t.gate("--rollback", rollback_archive(tmp, blob)), "рост долга не судится")
+    red_naming("G1·реестр правлен после отката (blob не из журнала) → рост долга красный",
+               t.gate("--rollback", rollback_archive(tmp, "c" * 40)), "вырос против HEAD")
+    red_naming("G1·архив не отката по имени → рост долга красный",
+               t.gate("--rollback", rollback_archive(tmp, blob, name="стенд-20261225-081624-7")), "вырос против HEAD")
+    red_naming("G1·журнал архива — обновление, не откат → рост долга красный",
+               t.gate("--rollback", rollback_archive(tmp, blob, mode="обновление")), "вырос против HEAD")
+    n = t.add("scripts/stray.sh", LEGACY + "# x\n" + OTHER_LINE)
+    red_naming("G1·откат подтверждён, но писатель вне долга → красный с файлом:строкой",
+               t.gate("--rollback", rollback_archive(tmp, blob)), f"scripts/stray.sh:{n}")
+
+
 def case_demon_parts(tmp: Path) -> None:
     """Демон разрезан: журнал назван в точке входа, а пишет в него часть."""
     print("— G1/G2: части разрезанного демона —")
@@ -1222,7 +1257,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="events-gates-") as tmp:
         os.chmod(tmp, 0o700)
         tmp_path = Path(tmp)
-        for case in (case_g1_debt_pairs, case_demon_parts, case_g1_heredoc, case_g1_py_target, case_g2_writer_target,
+        for case in (case_g1_debt_pairs, case_g1_rollback, case_demon_parts, case_g1_heredoc, case_g1_py_target, case_g2_writer_target,
                      case_g3_unreadable, case_g3_local_day,
                      case_g1_writers, case_g1_daemons, case_g2_registry, case_g2_disk, case_g3,
                      case_no_writes, case_g4):

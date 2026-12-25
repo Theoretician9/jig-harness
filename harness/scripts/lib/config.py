@@ -176,7 +176,7 @@ def конфиг(путь: str | None = None) -> dict:
     return итог
 
 
-def час_владельца(unix: int) -> str:
+def час_владельца(unix: int, формат: str = "%H:%M") -> str:
     """«HH:MM» момента в поясе ВЛАДЕЛЬЦА (OWNER_TZ), а не машины: на свежем VPS пояс обычно UTC,
     и владелец прочёл бы час, которого у него нет. Пояс не назван или неизвестен — пояс машины.
 
@@ -186,9 +186,9 @@ def час_владельца(unix: int) -> str:
     момент = datetime.datetime.fromtimestamp(unix, datetime.timezone.utc)
     пояс = str(конфиг(путь_harness_conf()).get("OWNER_TZ") or "").strip()
     try:
-        return момент.astimezone(ZoneInfo(пояс) if пояс else None).strftime("%H:%M")
+        return момент.astimezone(ZoneInfo(пояс) if пояс else None).strftime(формат)
     except (ZoneInfoNotFoundError, ValueError):
-        return момент.astimezone().strftime("%H:%M")
+        return момент.astimezone().strftime(формат)
 
 
 def активная_линия() -> str:

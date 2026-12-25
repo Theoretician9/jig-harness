@@ -273,6 +273,20 @@ case_check "L ожидание названо сразу: кто взял зам
     "$(grep -q 'жду до 1 с.*сессия prev-ses' <<< "$(head -n 1 "$STAND/l.out")" && echo да || echo нет)"
 case_check "L замок занят: коммита нет (HEAD тот же)" "да" \
     "$([ "$(git -C "$repo_l" rev-parse HEAD)" = "$head_before" ] && echo да || echo нет)"
+# Предел ожидания — данные: ключ GIT_COMMIT_LOCK_WAIT_S паспорта; живой взявший назван держателем.
+printf 'GIT_COMMIT_LOCK_WAIT_S=2\n' > "$STAND/lock.conf"; : > "$STAND/lock-install.conf"
+( exec 8>> "$lock_l"; flock 8; exec sleep 60 ) &
+holder=$!
+for _ in $(seq 100); do flock -n "$lock_l" true || break; sleep 0.05; done
+echo "$holder 2026-12-22 12:00:00 /дерево/соседа сессия prev-ses" > "$lock_l.who"
+(cd "$repo_l" && env -u HARNESS_COMMIT_LOCK_WAIT HARNESS_CONF="$STAND/lock.conf" \
+    HARNESS_INSTALL_CONF="$STAND/lock-install.conf" timeout 15 bash "$WRAPPER" -q -F "$STAND/msg-l" -- l.txt) >"$STAND/l.out" 2>&1
+rc_l=$?
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+case_check "L предел взят из GIT_COMMIT_LOCK_WAIT_S паспорта: код 4 через 2 с" "4 да" \
+    "$rc_l $(grep -q 'занят 2 с' "$STAND/l.out" && echo да || echo нет)"
+case_check "L живой взявший назван держателем" "да" \
+    "$(grep -q "замок держит: $holder .*сессия prev-ses" "$STAND/l.out" && echo да || echo нет)"
 # Файл замка не открыть (на его месте каталог): flock не взят — коммита тоже нет.
 rm -f "$lock_l"; mkdir "$lock_l"
 (cd "$repo_l" && HARNESS_COMMIT_LOCK_WAIT=1 bash "$WRAPPER" -q -F "$STAND/msg-l" -- l.txt) >"$STAND/l.out" 2>&1

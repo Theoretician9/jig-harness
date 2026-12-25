@@ -335,12 +335,19 @@ def runner_key_text(request: dict, secrets_dir: str, ttl: int) -> str:
             f"дальше runner обновляется только кнопкой.\n{why}\nКнопка действует {ttl_phrase(ttl)}.")
 
 
+def machine_stop_text(request: dict, secrets_dir: str, ttl: int) -> str:
+    why = str(request.get("почему") or "")[:WHY_LIMIT]
+    return (f"Остановить машину {request['цель']} (перезагрузка или выключение)? Сессия, помощники и прод "
+            f"упадут вместе с ней; одно «Да» — одна остановка.\n{why}\nКнопка действует {ttl_phrase(ttl)}.")
+
+
 # Текст по виду: ключи — ВИДЫ_СОГЛАСИЯ.
 TEXT = {"удаление": delete_text, "пуш": push_text, "выкат": deploy_text,
         "публикация": publish_text, "спека": spec_text, "снос-базы": drop_text,
         "перепись": rewrite_text, "слой-человека": layer_text, "ключ-сети": net_key_text,
         "собеседник": speaker_text,
-        "поезд": train_text, "обновление-runner": runner_update_text, "ключ-runner": runner_key_text}
+        "поезд": train_text, "обновление-runner": runner_update_text, "ключ-runner": runner_key_text,
+        "остановка-машины": machine_stop_text}
 
 
 def product_text(request: dict, secrets_dir: str, ttl: int) -> str:

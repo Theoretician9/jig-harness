@@ -196,6 +196,22 @@ commit "$r"
   || bad "5: судья упал кодом 2, а коммит прошёл — тихий пропуск"
 unset PRECOMMIT_LIVE_CHECK_JUDGE
 
+# ── 5а. Страница архитектуры: сверка зовётся, когда коммит задел её источник ─
+r=$(make_repo arch-page) || { echo "FAIL: двор arch-page не собран"; exit 1; }
+printf '#!/usr/bin/env python3\nimport sys\nopen("%s/arch-calls", "a").write(" ".join(sys.argv[1:]) + "\\n")\nprint("страница разошлась с данными")\nsys.exit(1)\n' \
+  "$r" > "$r/scripts/build-architecture-page.py"
+git -C "$r" add scripts/build-architecture-page.py; git -C "$r" commit -q --no-verify -m "сборщик, у которого страница отстала"
+: > "$r/arch-calls"
+echo заметка > "$r/notes.txt"; git -C "$r" add notes.txt
+commit "$r"
+[ "$RC" = 0 ] && [ ! -s "$r/arch-calls" ] && ok "5а: источников страницы в коммите нет — сверка не звана" \
+  || bad "5а: коммит без источников страницы: код $RC, вызовов $(grep -c . "$r/arch-calls")"
+echo '# правка реестра' >> "$r/harness/config/mechanisms.yaml"; git -C "$r" add harness/config/mechanisms.yaml
+commit "$r"
+[ "$RC" != 0 ] && [ "$H0" = "$H1" ] && [ "$(cat "$r/arch-calls")" = "--проверить" ] \
+  && ok "5а: реестр в коммите, страница отстала — коммит отказан" \
+  || bad "5а: реестр в коммите, страница отстала: код $RC, вызовы «$(cat "$r/arch-calls")»"
+
 # ── Двор класса D: две пробы, связь с мутацией — у одной в probe-mutations.yaml,
 #    у другой в invariants.yaml (команда «доказательство»). Основа двора судьёй зелёная.
 make_d_repo() {  # имя → путь репозитория, где обе записи D доказаны и связаны с мутацией

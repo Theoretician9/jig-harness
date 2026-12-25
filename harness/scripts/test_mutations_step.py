@@ -417,6 +417,23 @@ def probe_mechanism_list(acc, stand: Stand) -> None:
            acc.механизмы_задачи("hr.pair-second", stand.root)))
 
 
+def probe_laid_files(acc, stand: Stand) -> None:
+    """Коммит раскладки пакета с меткой задачи не приписывает ей файлы описи; правленный
+    после раскладки файл остаётся задаче."""
+    stand.commit("hr.laid", MECHANISM, SECOND)
+    check("34а без описи задаче судят оба механизма", sorted((MECHANISM, SECOND)),
+          acc.механизмы_задачи("hr.laid", stand.root))
+    rows = sorted(f"{stand.git('hash-object', name).strip()}\tпроба\t{name}" for name in (MECHANISM, SECOND))
+    rows.sort(key=lambda row: row.split("\t")[2].encode())
+    (stand.root / ".layout-manifest").write_text(
+        "\n".join(["# layout-manifest 2", "# пакет -", *rows, "# оставлено"]) + "\n", encoding="utf-8")
+    check("34б файлы в виде из описи раскладки задаче не судят", [],
+          acc.механизмы_задачи("hr.laid", stand.root))
+    stand.commit("hr.laid", SECOND)
+    check("34в правленный после раскладки файл остаётся задаче", [SECOND],
+          acc.механизмы_задачи("hr.laid", stand.root))
+
+
 def probe_foreign_lines(acc, stand: Stand) -> None:
     """Строки задачи — только её: правка другой задачи ПОСЛЕ первого коммита
     задачи в тот же файл в её набор не входит. Иначе шаг судил задаче чужие
@@ -544,7 +561,7 @@ def probe_batch_law(stand: Stand, tmp: Path) -> None:
     (scripts / "lib").symlink_to(ACCEPTANCE.resolve().parent / "lib")
     (scripts / "run-in-checks-slice.sh").write_text(BATCH_DOOR, encoding="utf-8")
     (root / "harness" / "config" / "pipeline.yaml").write_text(
-        "пачка: {задач: 6, помощников: 3, окно_сбора_сек: 3, ждать_итога_мин: 2}\n", encoding="utf-8")
+        "пачка: {задач: 6, помощников: 3, окно_сбора_сек: 1800, ждать_итога_мин: 15}\n", encoding="utf-8")
     stub = tmp / "law-probe.py"
     stub.write_text(BATCH_PROBE, encoding="utf-8")
     calls, door = tmp / "law-calls.log", tmp / "law-door.log"
@@ -555,6 +572,16 @@ def probe_batch_law(stand: Stand, tmp: Path) -> None:
     env = {**os.environ, "HARNESS_MUTATION_PROBE": f"{sys.executable} {stub}", "HEAVY_SLOT_HELD": "1",
            "STUB_CALLS": str(calls), "STUB_DOOR_LOG": str(door), "LOG_DIR": str(tmp / "law-logs")}
     env.pop("HARNESS_IN_CHECKS_SLICE", None)
+    # Окно закрывают часы стенда, когда в очереди обе заявки: три секунды настоящего окна
+    # кончались раньше, чем на занятой машине поднимался второй вызов.
+    window_over = with_stand_clock(env, tmp / "law-clock")
+    env.pop("MUTATION_DEADLINE_TS")     # судится окно, а не срок захода
+    queue = tmp / "law-logs" / "очередь-мутаций" / "очередь.json"
+
+    def wait_request(task: str) -> None:
+        limit = time.monotonic() + HANG_S
+        while time.monotonic() < limit and not (queue.is_file() and f'"{task}"' in queue.read_text(encoding="utf-8")):
+            time.sleep(0.2)
 
     def call(task: str) -> subprocess.Popen:
         return subprocess.Popen([sys.executable, str(scripts / "acceptance.py"), "--мутации-задачи", task],
@@ -562,9 +589,11 @@ def probe_batch_law(stand: Stand, tmp: Path) -> None:
                                 stderr=subprocess.STDOUT, text=True)
 
     first = call("hr.a")
-    time.sleep(0.5)
+    wait_request("hr.a")
     second = call("hr.b")
-    outs = [p.communicate(timeout=120)[0] for p in (first, second)]
+    wait_request("hr.b")
+    window_over.touch()
+    outs = [p.communicate(timeout=HANG_S)[0] for p in (first, second)]
     entries = door.read_text(encoding="utf-8").splitlines() if door.is_file() else []
     check("22 закон пачек: два вызова подряд в окне — один заход в срез с обоими id",
           (1, True), (len(entries), bool(entries) and entries[0].endswith("hr.a,hr.b")))
@@ -618,15 +647,41 @@ def probe_queued_tree(stand: Stand, tmp: Path) -> None:
           [z.get("дерево") for z in state["заявки"]])
 
 
-# Подставной прибор с задержкой: механизм из STUB_SLOW спит STUB_SLEEP с; каждый
-# вызов — строка «механизм|MUTATION_DEADLINE_TS» в журнал STUB_CALLS.
+# Предел на зависание, а не мера: 25.12 при load 40 заход стенда не уложился и в 90 с.
+HANG_S = 900
+# Часы стенда: срок захода выходит, потому что подставной прибор их перевёл, а не потому, что
+# прошли секунды. Срок в 2–4 с от настоящих часов кончался, пока на занятой машине поднимался питон.
+STAND_CLOCK = '''import os, time
+real = time.time
+def stand_time():
+    path = os.environ.get("STUB_CLOCK", "")
+    return real() + (3600 if path and os.path.exists(path) else 0)
+time.time = stand_time
+'''
+CLOCK_JUMP = 'open(os.environ["STUB_CLOCK"], "w").close()\n'
+
+
+def with_stand_clock(env: dict, folder: Path) -> Path:
+    """Окружение с часами стенда; файл, появление которого переводит их на час вперёд."""
+    folder.mkdir()
+    (folder / "sitecustomize.py").write_text(STAND_CLOCK, encoding="utf-8")
+    env.update(PYTHONPATH=str(folder), STUB_CLOCK=str(folder / "jumped"),
+               MUTATION_DEADLINE_TS=str(int(time.time()) + 1800))
+    return folder / "jumped"
+
+
+# Подставной прибор с задержкой: механизм из STUB_SLOW спит STUB_SLEEP с,
+# а при часах стенда переводит их за срок; каждый вызов — строка «механизм|MUTATION_DEADLINE_TS» в журнал STUB_CALLS.
 SLOW_PROBE = '''#!/usr/bin/env python3
 import os, sys, time
 name = sys.argv[-1]
 with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as fh:
     fh.write(name + "|" + os.environ.get("MUTATION_DEADLINE_TS", "") + "\\n")
 if name == os.environ.get("STUB_SLOW"):
-    time.sleep(float(os.environ.get("STUB_SLEEP", "60")))
+    if "STUB_CLOCK" in os.environ:
+        open(os.environ["STUB_CLOCK"], "w").close()
+    else:
+        time.sleep(float(os.environ.get("STUB_SLEEP", "60")))
 print("=== мутационная проба: покраснели как надо 2, дыр 0, из кэша 0 ===")
 '''
 
@@ -659,8 +714,8 @@ def probe_resume(cp, stand: Stand, tmp: Path) -> None:
         run = subprocess.Popen([sys.executable, str(scripts / "acceptance.py"), "--мутации-задачи",
                                 "hr.slow,hr.fast"], cwd=str(root), env=env, stdout=out,
                                stderr=subprocess.STDOUT, start_new_session=True)
-        limit = time.monotonic() + 20
-        while time.monotonic() < limit and not paper["hr.fast"].is_file():
+        limit = time.monotonic() + HANG_S
+        while time.monotonic() < limit and run.poll() is None and not paper["hr.fast"].is_file():
             time.sleep(0.2)
         time.sleep(1)
         os.killpg(run.pid, 9)  # как systemd по RuntimeMaxSec: SIGKILL, без уборки
@@ -677,7 +732,7 @@ def probe_resume(cp, stand: Stand, tmp: Path) -> None:
     env["STUB_SLOW"] = ""
     rc = subprocess.run([sys.executable, str(scripts / "acceptance.py"), "--мутации-задачи",
                          "hr.slow,hr.fast"], cwd=str(root), env=env, capture_output=True,
-                        text=True, timeout=60).returncode
+                        text=True, timeout=HANG_S).returncode
     ran = [l.split("|")[0] for l in calls.read_text(encoding="utf-8").splitlines()] if calls.is_file() else []
     check("30 повтор: прибор зван только для недоделанного, обе бумаги зелёные, код 0",
           ([SECOND], [], [], 0), (ran, debts(cp, root, "hr.fast"), debts(cp, root, "hr.slow"), rc))
@@ -689,11 +744,12 @@ def probe_resume(cp, stand: Stand, tmp: Path) -> None:
     stand.commit("hr.slow", SECOND)
     stand.commit("hr.fast", MECHANISM)
     calls.unlink()
-    deadline = str(int(time.time()) + 2)
-    env.update({"STUB_SLOW": MECHANISM, "STUB_SLEEP": "4", "MUTATION_DEADLINE_TS": deadline})
+    with_stand_clock(env, tmp / "resume-clock")
+    deadline = env["MUTATION_DEADLINE_TS"]
+    env["STUB_SLOW"] = MECHANISM
     done = subprocess.run([sys.executable, str(scripts / "acceptance.py"), "--мутации-задачи",
                            "hr.slow,hr.fast"], cwd=str(root), env=env, capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=HANG_S)
     ran = [l.split("|") for l in calls.read_text(encoding="utf-8").splitlines()] if calls.is_file() else []
     check("32 срок: после срока новый механизм не начат, задача названа «не догнана», код 2",
           ([[MECHANISM, deadline]], True, 2),
@@ -705,13 +761,12 @@ def probe_resume(cp, stand: Stand, tmp: Path) -> None:
 
 
 # Подставной прибор, у которого вышел свой срок: итог с «из кэша» и строка НЕДОГНАНА,
-# как у mutation-probe.sh; каждый вызов спит STUB_SLEEP с и пишет механизм в STUB_CALLS.
+# как у mutation-probe.sh; каждый вызов переводит часы стенда за срок и пишет механизм в STUB_CALLS.
 SHORT_PROBE = '''#!/usr/bin/env python3
-import os, sys, time
+import os, sys
 with open(os.environ["STUB_CALLS"], "a", encoding="utf-8") as fh:
     fh.write(sys.argv[-1] + "\\n")
-time.sleep(float(os.environ.get("STUB_SLEEP", "0")))
-print("=== мутационная проба: покраснели как надо 5, дыр 1, из кэша 2 ===")
+''' + CLOCK_JUMP + '''print("=== мутационная проба: покраснели как надо 5, дыр 1, из кэша 2 ===")
 print("=== мутационная проба НЕДОГНАНА: не прогнано 4 из 10 (по сроку 4, выпало 0) ===")
 sys.exit(1)
 '''
@@ -736,14 +791,14 @@ def probe_short_progress(stand: Stand, tmp: Path) -> None:
     logs.mkdir()
     stand.commit("hr.part", MECHANISM, SECOND)
     env = {**os.environ, "HARNESS_MUTATION_PROBE": f"{sys.executable} {stub}",
-           "HARNESS_IN_CHECKS_SLICE": "1", "STUB_CALLS": str(calls), "LOG_DIR": str(logs),
-           "STUB_SLEEP": "6", "MUTATION_DEADLINE_TS": str(int(time.time()) + 4)}
+           "HARNESS_IN_CHECKS_SLICE": "1", "STUB_CALLS": str(calls), "LOG_DIR": str(logs)}
+    jumped = with_stand_clock(env, tmp / "short-clock")
     env.pop("PYTHONUNBUFFERED", None)
 
     def run() -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(scripts / "acceptance.py"), "--мутации-задачи",
                                "hr.part"], cwd=str(root), env=env, capture_output=True,
-                              text=True, timeout=90)
+                              text=True, timeout=HANG_S)
 
     done = run()
     ran = calls.read_text(encoding="utf-8").split() if calls.is_file() else []
@@ -758,15 +813,14 @@ def probe_short_progress(stand: Stand, tmp: Path) -> None:
           " (5 покраснели + 1 дыра − 2 из кэша)",
           [("hr.part", "4")], PROGRESS_LINE.findall(done.stdout))
     calls.unlink(missing_ok=True)
-    env["MUTATION_DEADLINE_TS"] = str(int(time.time()) - 1)
+    # Часы остались за сроком после прошлого захода.
     done = run()
     check("38 срок вышел до первого механизма: прибор не зван, «новых мутаций 0»",
           (False, [("hr.part", "0")]), (calls.is_file(), PROGRESS_LINE.findall(done.stdout)))
     # Упавший без итога прибор ничего не прогнал: засчитай ему ход — и сломанный прибор
     # гонял бы заявку по кругу без траты попыток до предела возраста.
-    stub.write_text("import os, sys, time\ntime.sleep(float(os.environ[\"STUB_SLEEP\"]))\nsys.exit(1)\n",
-                    encoding="utf-8")
-    env["MUTATION_DEADLINE_TS"] = str(int(time.time()) + 4)
+    stub.write_text("import os, sys\n" + CLOCK_JUMP + "sys.exit(1)\n", encoding="utf-8")
+    jumped.unlink()
     done = run()
     check("39 прибор упал без итога: «новых мутаций 0» (дыра есть, хода нет)",
           [("hr.part", "0")], PROGRESS_LINE.findall(done.stdout))
@@ -807,6 +861,7 @@ def main() -> int:
                 ("команда", lambda: probe_command(cp, Stand(tmp / "cmd"), tmp)),
                 ("пачка", lambda: probe_batch(cp, Stand(tmp / "batch"), tmp)),
                 ("чужие строки", lambda: probe_foreign_lines(acc, Stand(tmp / "foreign"))),
+                ("раскладка", lambda: probe_laid_files(acc, Stand(tmp / "laid"))),
                 ("удаление", lambda: probe_deleted_lines(acc, Stand(tmp / "deleted"))),
                 ("чужое удаление", lambda: probe_foreign_deletion(acc, Stand(tmp / "fdel"))),
                 ("своё удаление", lambda: probe_own_deletion_shifted(acc, Stand(tmp / "odel"))),

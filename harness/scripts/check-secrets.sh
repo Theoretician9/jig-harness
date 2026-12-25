@@ -126,8 +126,15 @@ import sys
 sys.path.insert(0, sys.argv[1])
 try:
     import patterns
+    import re
+    # Настройки sshd одной строкой: «n» от «\n» прирастает к permitrootlogin, выходит 16 букв
+    # рядом с password. Гасится ровно эта директива с допустимым ей значением, знаками той же
+    # длины: расстояния до слова о пароле и всё прочее в строке судятся как прежде.
+    sshd = re.compile(r"\\[nrt]permitrootlogin(?=[ \t]+"
+                      r"(?:yes|no|prohibit-password|without-password|forced-commands-only)(?![\w-]))")
     found = [row.split(":", 2)[:2] for row in sys.stdin.buffer.read().decode(errors="replace").split("\n")
-             if row.count(":") > 1 and patterns.пароли_приложений(row.split(":", 2)[2])]
+             if row.count(":") > 1 and patterns.пароли_приложений(
+                 sshd.sub(lambda m: "=" * len(m[0]), row.split(":", 2)[2]))]
 except Exception as exc:
     print(f"check-secrets: судья пароля приложения не ответил ({type(exc).__name__}) — пароли НЕ проверены")
     sys.exit(2)
@@ -1320,6 +1327,41 @@ SHIM
         rm -rf "$S"; return "$ok"
     }
 
+    # Случай 36. Настройки sshd одной строкой: «n» из «\n» и permitrootlogin дают 16 букв
+    # рядом с password. Гасится только директива со своим значением: выдуманный пароль в той
+    # же строке и то же имя без перевода строки или без значения остаются красными.
+    sluchai_direktivy_sshd() {
+        local S kod vyvod ok=0 v stroka znach nastrojki
+        local direktiva='\npermitrootlogin'
+        local -a bolnye
+        znach=$(python3 -c 'import random; print(" ".join("q" + "".join(random.choices("bcdfghjk", k=3)) for _ in range(4)))')
+        sud_sshd() {  # $1 = строка файла → kod, vyvod
+            stend_novyj
+            printf '%s\n' "$1" > "$S/repo/sshd.sh"; git -C "$S/repo" add sshd.sh
+            stend_run staged "" "$C/dir.yaml"
+            rm -rf "$S"
+        }
+        for v in yes no prohibit-password without-password forced-commands-only; do
+            sud_sshd "printf 'passwordauthentication no$direktiva $v\n'"
+            [ "$kod" = 0 ] || { echo "  директивы sshd ($v) приняты за пароль (код $kod): $vyvod"; ok=1; }
+        done
+        nastrojki="passwordauthentication no$direktiva prohibit-password"
+        bolnye=(
+            "$nastrojki $znach"
+            "$nastrojki ${znach// /}"
+            "${znach// /} $nastrojki"
+            "password ${direktiva#?} no"
+            "password $direktiva nobody"
+            "password $direktiva"
+        )
+        for stroka in "${bolnye[@]}"; do
+            sud_sshd "$stroka"
+            { [ "$kod" = 1 ] && grep -qF "СЕКРЕТ? sshd.sh:1: пароль-приложения" <<< "$vyvod"; } \
+                || { echo "  пароль рядом с директивой не пойман (код $kod): $stroka"; ok=1; }
+        done
+        return "$ok"
+    }
+
     # ТАБЛИЦА СЛУЧАЕВ. Число печатается из её длины: рукописное «N/7» уже
     # разъезжалось с действительностью, и заметить это было некому.
     SLUCHAI=(
@@ -1358,6 +1400,7 @@ SHIM
         "пароль в адресе базы — красный, и разбитый на два литерала:sluchai_parol_v_adrese_bazy"
         "локаль вызывающего не меняет вердикт (4 знака = 8 байт):sluchai_lokal_vyzyvayushchego"
         "пароль приложения почты рядом со словом — красный:sluchai_parol_prilozheniya"
+        "директивы sshd не пароль приложения, пароль рядом с ними — красный:sluchai_direktivy_sshd"
     )
 
     vsego=${#SLUCHAI[@]}

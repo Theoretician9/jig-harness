@@ -69,6 +69,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("HARNESS_TRAIN_SOURCE_ROOT") or Path(__file__).resolve().parents[1])
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 from stand import git_with  # noqa: E402
 
 TAGS_LIB = SCRIPTS / "lib" / "release_tags.py"
@@ -158,15 +159,12 @@ def listing(found: dict[Path, list[int]], allowed: Path) -> list[str]:
 
 
 def consumers_without(pattern: re.Pattern, calls: re.Pattern) -> tuple[list[str], list[str]]:
-    """(файлы-потребители, из них не зовущие общий модуль)."""
-    users, silent = [], []
+    """(файлы-потребители, из них не зовущие общий модуль); разрезанный файл — один потребитель с частями."""
+    texts: dict[str, list[str]] = {}
     for path in product_sources():
-        lines = [line for _, line in code_lines(path)]
-        if any(pattern.search(line) for line in lines):
-            users.append(rel(path))
-            if not any(calls.search(line) for line in lines):
-                silent.append(rel(path))
-    return users, silent
+        texts.setdefault(demon_parts.whole_of(rel(path)), []).extend(line for _, line in code_lines(path))
+    users = [name for name, lines in texts.items() if any(map(pattern.search, lines))]
+    return users, [name for name in users if not any(map(calls.search, texts[name]))]
 
 
 def defined(name: str) -> list[str]:
@@ -320,7 +318,7 @@ def load(name, path):
 def bash_functions(path: Path, wanted: list[str]) -> str:
     """Определения функций publish.sh по имени и, следом, всех его функций, которые они зовут."""
     blocks, order = {}, []
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = demon_parts.text_at(path).splitlines()
     head = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{")
     i = 0
     while i < len(lines):
@@ -356,7 +354,7 @@ def bash_functions(path: Path, wanted: list[str]) -> str:
 
 def publish_call(env: dict, call: str, wanted: list[str]) -> tuple[int, str]:
     """Функции publish.sh по имени, с заглушками «говорить» и «судить типовую»; ответ — строка «=>»."""
-    missing = [name for name in wanted if not re.search(rf"^{name}\(\) \{{", PUBLISH.read_text(encoding="utf-8"), re.M)]
+    missing = [name for name in wanted if not re.search(rf"^{name}\(\) \{{", demon_parts.text_at(PUBLISH), re.M)]
     if missing:
         return 127, f"в publish.sh нет функций: {', '.join(missing)}"
     script = "\n".join(["set -uo pipefail", bash_functions(PUBLISH, wanted),

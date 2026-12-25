@@ -19,7 +19,7 @@
 нет / оно битое / старше 10 минут («судья скорости не отвечает»).
 Публичные функции для импорта: in_work, ceiling_alive, effective.
 
-Двери стенда: SPEED_MODE_DATA, SPEED_WORK_PLAN (work-plan.yaml с план_работ), SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PATH, WORK_QUEUE_BIN,
+Двери стенда: SPEED_MODE_DATA, SPEED_WORK_PLAN (work-plan.yaml с план_работ), SPEED_PROC_DIR, SPEED_AFFINITY (число доступных ядер), SPEED_DISK_PCT (занято диска, %), WORK_QUEUE_BIN,
 HARNESS_PANEL_STATE, HARNESS_DEVMAP, HARNESS_LOG_DIR, CLAUDE_PROJECTS_DIR, SPEED_TG_SEND
 (скрипт отправки владельцу; стенд без него не шлёт), SPEED_MSG_WINDOW_MIN (окно сообщений).
 """
@@ -266,7 +266,7 @@ def task_of(row: dict, by_call: dict, card_ids: set, depth: int = 0) -> str:
 def count_launches(now: float, data: dict, card_ids: set) -> dict:
     stall = load_script("stall_in_log", "stall-in-log.py")
     rows = read_tail_rows(Path(events.log_dir()) / "вызовы-агентов.jsonl",
-                          ("agent.launch", "agent.finish"))
+                          ("agent.launch", "agent.finish", "agent.resume"))
     finished, by_call, launches = set(), {}, []
     for row in rows:
         call = (row.get("data") or {}).get("вызов")
@@ -276,6 +276,11 @@ def count_launches(now: float, data: dict, card_ids: set) -> dict:
         row["_at"] = at
         if row.get("event") == "agent.finish":
             finished.add(call)
+        elif row.get("event") == "agent.resume":
+            # Продолженный (SendMessage) помощник снова в работе; срок открытого — от продолжения.
+            finished.discard(call)
+            if call in by_call:
+                by_call[call]["_at"] = at
         elif row.get("event") == "agent.launch" and row.get("outcome") == "ok":
             by_call[call] = row
             launches.append(row)
@@ -531,7 +536,9 @@ def proc_dir() -> Path:
 
 
 def disk_used_pct() -> float:
-    stat = os.statvfs(os.environ.get("SPEED_DISK_PATH") or "/")
+    if stand := os.environ.get("SPEED_DISK_PCT"):
+        return float(stand)
+    stat = os.statvfs("/")
     used = stat.f_blocks - stat.f_bfree
     return 100.0 * used / (used + stat.f_bavail) if used + stat.f_bavail else 0.0
 

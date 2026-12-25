@@ -566,6 +566,11 @@ if [ -f "$queue_tool" ] && [ -f "$project_dir/dev-map.yaml" ]; then
   printf '%s\n' "$queue_out" | grep -m1 '^сейчас делаем:' || true
 fi
 
+# Письма копий, на которые смена не ответила: после ротации их помнила только память, и письма
+# лежали часами. Сети нет или клона нет — строки нет.
+letters_tool="$project_dir/scripts/evolution-net.py"
+[ ! -f "$letters_tool" ] || timeout 10 python3 "$letters_tool" --без-ответа 2>/dev/null || true
+
 # Заявки помощников на файлы (scripts/hooks/file_claim_guard.py); список — scripts/who-writes.py.
 echo "заняты файлы: $(python3 "$project_dir/scripts/who-writes.py" --count 2>/dev/null || echo '?')"
 

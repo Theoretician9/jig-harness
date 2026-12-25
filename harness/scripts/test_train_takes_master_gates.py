@@ -54,6 +54,14 @@ def now_iso(hours_ago: float = 0) -> str:
     return (datetime.now().astimezone() - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
 
 
+def door_bytes(scripts: Path) -> bytes:
+    return (scripts / "judge-slice.sh").read_bytes() + (scripts / "publish.sh").read_bytes()
+
+
+def door_parts(scripts: Path) -> list:
+    return sorted((scripts / "lib").glob("publish_*.sh"))
+
+
 class Stand:
     """Двор с зелёным ядром, согласием поезда и ключом. Пара old_* — предок: master и пакет ушли от
     неё на коммит. Строка по умолчанию — о точной паре среза хода без довода (HEAD master, HEAD пакета)."""
@@ -77,8 +85,8 @@ class Stand:
                 conf.write(f'TRAIN_TAKE_MASTER_GATES="{key}"\n')
         self.old_project = git(y.project, "rev-parse", "HEAD")
         self.old_package = git(y.package, "rev-parse", "HEAD")
-        self.judge = hashlib.sha256((y.stand / "scripts/judge-slice.sh").read_bytes()
-                                    + (y.stand / "scripts/publish.sh").read_bytes()).hexdigest()
+        self.judge = hashlib.sha256(door_bytes(y.stand / "scripts")
+                                    + b"".join(p.read_bytes() for p in door_parts(y.stand / "scripts"))).hexdigest()
         git(y.project, "commit", "-q", "--allow-empty", "-m", "после строки")
         y.package_commit("harness/STATE.md", "состояние после строки\n", "пакет после строки")
         self.head = self.slice_project = git(y.project, "rev-parse", "HEAD")
@@ -267,6 +275,16 @@ def case_other_judge(root):
     assert_own_run(st, out, "строка другого судьи")
 
 
+def case_door_part_unseen(root):
+    # Отпечаток без частей двери: правка функции поезда в lib/publish_*.sh его не сдвинула бы,
+    # и поезд взял бы итог, судимый прежней дверью.
+    st = Stand(root)
+    assert door_parts(st.y.stand / "scripts"), "частей двери на стенде нет — судить нечего"
+    st.put(st.row(судья=hashlib.sha256(door_bytes(st.y.stand / "scripts")).hexdigest()))
+    _, out = st.run()
+    assert_own_run(st, out, "строка судьи, не видевшего частей двери")
+
+
 def case_other_release(root):
     st = Stand(root)
     st.put(st.row(прошлый_sha_проекта=st.slice_project, прошлый_выпуск="v0.0.9"))
@@ -342,6 +360,7 @@ CASES = [
     ("и) sha пакета строки не в истории пакета — свой прогон", case_package_unknown),
     ("к) довод --поезд <sha пакета> не тот, что в строке — свой прогон", case_package_argument),
     ("л) другой судья — свой прогон", case_other_judge),
+    ("л2) судья без частей двери (lib/publish_*.sh) — свой прогон", case_door_part_unseen),
     ("м) другой прошлый выпуск — свой прогон", case_other_release),
     ("н) старше срок_среза_ч — свой прогон", case_stale),
     ("о) дальше окно_срезов — свой прогон", case_far),

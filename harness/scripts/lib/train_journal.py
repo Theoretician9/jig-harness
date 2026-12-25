@@ -584,14 +584,16 @@ def refusal_row(journal: Path, cut: str, why: str) -> None:
 
 
 def judge_id(scripts_dir: Path) -> str:
-    """Отпечаток судьи: байты judge-slice.sh, за ними publish.sh из одного каталога.
+    """Отпечаток судьи: байты judge-slice.sh, за ними publish.sh и его части lib/publish_*.sh из одного каталога.
 
     Строка постоянного прогона годна поезду только при том же отпечатке: иная версия судьи или
-    самого поезда судила бы иначе. Демон пишет его в строку, поезд сверяет — формула одна."""
+    самого поезда судила бы иначе. Функции поезда лежат в частях двери, и правка любой из них —
+    иной поезд. Демон пишет отпечаток в строку, поезд сверяет — формула одна."""
     digest = hashlib.sha256()
-    for name in ("judge-slice.sh", "publish.sh"):
+    for path in [scripts_dir / "judge-slice.sh", scripts_dir / "publish.sh",
+                 *sorted((scripts_dir / "lib").glob("publish_*.sh"))]:
         try:
-            digest.update((scripts_dir / name).read_bytes())
+            digest.update(path.read_bytes())
         except OSError:
             pass
     return digest.hexdigest()
