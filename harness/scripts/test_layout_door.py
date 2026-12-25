@@ -3424,6 +3424,145 @@ def case_d65() -> None:
                     f"fsync {count}; {r.brief()}")
 
 
+def case_d66() -> None:
+    """Обновлятор ложится последним, точка входа — за своими частями; прочий порядок — плана.
+    Обрыв на любой записи: новый update.py в проекте — значит, все его части уже там."""
+    updater = {"scripts/update.py": "# вход\n", "scripts/lib/updater_a.py": "# а\n",
+               "scripts/lib/updater_b.py": "# б\n", "scripts/lib/zzz.py": "# прочее\n"}
+    with Stand(laid=False) as s:
+        plan = [*s.plan]
+        for rel, text in updater.items():
+            put = s.pkg / rel
+            put.parent.mkdir(parents=True, exist_ok=True)
+            put.write_text(text, encoding="utf-8")
+            plan.append(("scripts-sub" if "/lib/" in rel else "scripts", str(put), rel))
+        archive = s.backups / "раскладка" / "порядок"
+        r = s.run(plan, HARNESS_LAYOUT_ARCHIVE=archive)
+        laid = [fields[3] for fields in action_lines(journal(archive))]
+        # Производные пакета (скилы) в журнал не пишутся.
+        wanted = [rel for group, _, rel in s.plan if group != "skills"] + ["scripts/lib/zzz.py", "scripts/lib/updater_a.py",
+                                                "scripts/lib/updater_b.py", "scripts/update.py"]
+        PROBE.check("D66", "порядок записи: план, части обновлятора, его точка входа",
+                    r.rc == 0 and laid == wanted, f"{laid}; {r.brief()}")
+
+
+HERE = Path(__file__).resolve().parent
+NEIGHBOUR = "scripts/lib/copy_edit_patch.py"
+
+
+def updater_release_a() -> dict:
+    """Обновлятор под пробой: точка входа и все модули lib, {путь: текст}."""
+    files = [HERE / "update.py", *sorted((HERE / "lib").glob("*.py"))]
+    return {str(Path("scripts") / f.relative_to(HERE)): f.read_text(encoding="utf-8") for f in files}
+
+
+def updater_release_b(release: dict, entry_changes: bool) -> dict:
+    """Следующий выпуск: одна часть зовёт имя, которое приносит другая. Меняется и точка входа —
+    тогда она больше не зовёт соседа, а сосед прежней точке входа не годится."""
+    parts = sorted(rel for rel in release if rel.startswith("scripts/lib/updater_"))
+    if len(parts) < 2:
+        raise RuntimeError(f"частей обновлятора {len(parts)} — проба судит пустое")
+    b = dict(release)
+    b["scripts/lib/updater_version.py"] += "\nNEW_NAME = 1\n"
+    b["scripts/lib/updater_copy_edits.py"] += "\nUSES_NEW_NAME = NEW_NAME\n"
+    if entry_changes:
+        entry = b["scripts/update.py"]
+        b["scripts/update.py"] = re.sub(r"^import copy_edit_patch .*\n", "", entry, flags=re.M)
+        if b["scripts/update.py"] == entry:
+            raise RuntimeError("стенд: точка входа не зовёт соседа — второй выпуск не отличается")
+        b[NEIGHBOUR] = 'raise RuntimeError("сосед новой сборки")\n'
+    return b
+
+
+def updater_plan(s: Stand, name: str, release: dict) -> list:
+    """Выпуск пакетом стенда; порядок плана — как у раскладчика: точка входа раньше lib."""
+    plan = []
+    for rel, text in sorted(release.items(), key=lambda item: ("/lib/" in item[0], item[0])):
+        put = s.t / name / rel
+        put.parent.mkdir(parents=True, exist_ok=True)
+        put.write_text(text, encoding="utf-8")
+        plan.append(("scripts-sub" if "/lib/" in rel else "scripts", str(put), rel))
+    return plan
+
+
+def updater_starts(s: Stand) -> Result:
+    """Обновлятор проекта на команде отката: оборванной записи на стенде нет, и он говорит это."""
+    return execute([sys.executable, str(s.proj / "scripts/update.py"), "--откатить-оборванную"], s.env())
+
+
+def started(r: Result) -> bool:
+    return r.rc == 0 and "оборванной постановки уже нет" in r.out
+
+
+def laid_release(s: Stand, release: dict) -> bool:
+    return all((s.proj / rel).read_text(encoding="utf-8") == text for rel, text in release.items())
+
+
+def shelters(s: Stand) -> list:
+    return sorted(p.name for p in (s.proj / "scripts").glob(".updater-*"))
+
+
+def case_d67() -> None:
+    """Копия правила часть обновлятора или его точку входа: группа ложится целиком, правка — в
+    архиве и названа, обновлятор запускается. Прочая правка удержана по-прежнему.
+    Ловит: часть удержана одна — прежняя рядом с новыми, NameError до main."""
+    release = updater_release_a()
+    for rel in ("scripts/lib/updater_version.py", "scripts/update.py"):
+        with Stand() as s:
+            r = s.run(updater_plan(s, "а", release))
+            PROBE.check("D67", f"{rel}: выпуск А встал и запускается", r.rc == 0 and started(updater_starts(s)), r.brief())
+            edit = release[rel] + "\n# правка копии\n"
+            put_file(s, rel, edit)
+            other = put_file(s, "scripts/lib/zzz_other.py", "x = 1\n")
+            b = updater_release_b(release, entry_changes=True)
+            r = s.run(updater_plan(s, "б", b))
+            run = updater_starts(s)
+            PROBE.check("D67", f"{rel} правлен копией: обновлятор запускается и умеет откат", started(run), run.brief())
+            PROBE.check("D67", f"{rel}: лёг весь выпуск Б", r.rc == 0 and laid_release(s, b), r.brief())
+            saved = [a / "files" / rel for a in s.runs() if (a / "files" / rel).is_file()]
+            PROBE.check("D67", f"{rel}: правка копии в архиве",
+                        any(f.read_text(encoding="utf-8") == edit for f in saved), str(saved))
+            # Начало «опись» печатает в журнал и обновлятор прежних выпусков.
+            said = [l for l in r.out.splitlines() if l.startswith("опись: правка копии в обновляторе") and rel in l]
+            PROBE.check("D67", f"{rel}: замена названа строкой с путём архива",
+                        len(said) == 1 and str(s.backups) in said[0], r.brief())
+            m = read_manifest(s.proj / MANIFEST) or {"body": {}, "kept": {}}
+            PROBE.check("D67", f"{rel}: в описи тело выпуска, не «оставлено»",
+                        rel in m["body"] and rel not in m["kept"], str(m["kept"]))
+            PROBE.check("D67", f"{rel}: чужой файл рядом цел", blob_of(s.proj / "scripts/lib/zzz_other.py") == other)
+
+
+def case_d68() -> None:
+    """Обрыв на каждой записи выпуска: обновлятор проекта запускается, откат возвращает прежнюю
+    группу, повтор кладёт новую, запаса после них нет.
+    Ловит: прежняя точка входа читает новые части или новых соседей."""
+    a = updater_release_a()
+    for entry_changes in (True, False):
+        b = updater_release_b(a, entry_changes)
+        writes = sum(a[rel] != b[rel] for rel in b)
+        name = "меняется и точка входа" if entry_changes else "меняются только части"
+        for kill in range(1, writes + 1):
+            for back in (True, False):
+                interrupted_updater(a, b, kill, back, f"{name}, обрыв после записи {kill} из {writes}")
+
+
+def interrupted_updater(a: dict, b: dict, kill: int, back: bool, label: str) -> None:
+    with Stand() as s:
+        plan_a, archive = updater_plan(s, "а", a), fwd_path(s)
+        s.run(plan_a)
+        r = s.run(updater_plan(s, "б", b), HARNESS_LAYOUT_ARCHIVE=archive, HARNESS_LAYOUT_KILL_AFTER_WRITE=kill)
+        run = updater_starts(s)
+        PROBE.check("D68", f"{label}: обновлятор запускается", r.rc == -9 and started(run), f"{r.rc}; {run.brief()}")
+        if back:
+            r = s.run(plan_a, ["--rollback-of", str(archive)], HARNESS_LAYOUT_ARCHIVE=rb_path(s))
+        else:
+            r = s.run(updater_plan(s, "б", b))
+        run = updater_starts(s)
+        PROBE.check("D68", f"{label}: {'откат вернул прежний' if back else 'повтор положил новый'}, запаса нет",
+                    r.rc == 0 and laid_release(s, a if back else b) and started(run) and not shelters(s),
+                    f"{shelters(s)}; {r.brief()}; {run.brief()}")
+
+
 def summary_line_of(r: Result) -> str:
     return next((l for l in r.out.splitlines() if l.startswith("дверь укладки: перекрыто")), "")
 
@@ -3435,7 +3574,7 @@ CASES = (case_d1, case_d2, case_d3, case_d4, case_d5, case_d6, case_d7, case_d8,
          case_d34, case_d35, case_d36, case_d37, case_d38, case_d39, case_d40, case_d41,
          case_d42, case_d43, case_d44, case_d45, case_d46, case_d47, case_d48, case_d49,
          case_d50, case_d51, case_d52, case_d53, case_d54, case_d55, case_d56, case_d57,
-         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_ds1, case_ds2, case_ds3,
+         case_d58, case_d59, case_d60, case_d61, case_d62, case_d63, case_d64, case_d65, case_d66, case_d67, case_d68, case_ds1, case_ds2, case_ds3,
          case_ds4, case_ds5, case_ds6, case_ds7, case_ds8, case_ds9, case_ds10, case_ds11, case_ds12)
 
 

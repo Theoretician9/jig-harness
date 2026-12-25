@@ -1,0 +1,256 @@
+# Часть scripts/update.py: коммит укладки и отката.
+# Исполняется в пространстве имён update.py (exec), а не импортом: имена частей и точки
+# входа общие, и подмена update.<имя> в пробе видна каждой части.
+
+LayoutCommit = namedtuple("LayoutCommit", "ok paths edited failure")
+# Замок обёртки ждёт до 300 с, остальное — хуки копии.
+LAYOUT_COMMIT_TIMEOUT_SEC = 900
+# Чужой index.lock (git status сессии копии, её коммит) ждём, но не снимаем; срок общий на заготовки
+# и коммит. Вышел — отказ назван владельцу, а пути догонит коммит следующей укладки.
+INDEX_LOCK_WAIT_SEC, INDEX_LOCK_PAUSE_SEC = 300, 1
+_GIT_PLACE_KEYS = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")
+ROLLBACK_COMMIT_KEY = "HARNESS_LAYOUT_ROLLBACK"
+LAYOUT_COMMIT_KEY = "HARNESS_LAYOUT_COMMIT"
+
+
+def _layout_project() -> tuple:
+    """Проект копии и его опись — тот же паспорт, что читает раскладчик."""
+    project = Path(конф_модуль.конфиг().get("PROJECT_DIR") or КОРЕНЬ)
+    return project, project / layout_manifest.MANIFEST_NAME
+
+
+def _dirty_paths(project: Path, env: dict) -> tuple:
+    """(путь → код статуса, отказ git словами); все грязные разом: список описи — сотни путей.
+    Отказ git status — не «коммитить нечего»: dubious ownership и битый индекс иначе молчат.
+    Имя не в UTF-8 git отдаёт сырыми байтами: replace, с путём описи оно и так не совпадёт."""
+    done = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain=v1", "-z",
+                           "--untracked-files=all", "--no-renames"], cwd=str(project), env=env,
+                          capture_output=True, text=True, errors="replace", timeout=120)
+    if done.returncode != 0:
+        return {}, f"git status: {done.stderr.strip()}"
+    return {entry[3:]: entry[:2] for entry in done.stdout.split("\0") if entry}, ""
+
+
+def _removed_earlier(archive: Path) -> dict:
+    """Путь → blob, который снял прошлый прогон этого проекта, если снятие — последнее действие
+    по пути (откат вернул — не снят). Ищется в каталоге архивов по форме имён двери: коммит
+    прогона с отказом хука оставил снятие ` D`, а журнал следующего прогона его не несёт."""
+    named = re.match(layout_journal.ARCHIVE_NAME % ".+", Path(archive).name)
+    if not named:
+        return {}
+    last = {}
+    for _, journal, _ in layout_journal._journals(str(Path(archive).parent), named.group(1)):
+        for action in (journal.actions if journal else []):
+            if action.done:
+                last[action.path] = action.was if action.kind == "снят" else None
+    return {path: blob for path, blob in last.items() if blob}
+
+
+def _head_blobs(project: Path, paths: list, env: dict) -> dict:
+    if not paths:
+        return {}
+    listed = subprocess.run(["git", "-c", "core.quotepath=false", "ls-tree", "-z", "HEAD", "--", *paths],
+                            cwd=str(project), env=env, capture_output=True, text=True,
+                            errors="replace", timeout=120)
+    entries = (entry.split("\t", 1) for entry in listed.stdout.split("\0") if "\t" in entry)
+    return {path: meta.split()[2] for meta, path in entries}
+
+
+AGENT_CARDS_GROUP = "agents"      # группа описи раскладки
+
+
+def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env: dict) -> tuple:
+    """Что коммитить: тела описи с blob описи и снятые журналом; остальное описи — правлено копией."""
+    real = os.path.realpath(str(project))
+    chosen = {p for p, (blob, _) in parsed.body.items()
+              if p in dirty and layout_manifest.project_blob(str(project), real, p) == blob}
+    journal, _ = layout_journal.read_journal(archive)
+    for action in (journal.actions if journal else []):
+        if (action.kind == "снят" and action.done and action.path in dirty
+                and layout_manifest.project_blob(str(project), real, action.path) is None):
+            chosen.add(action.path)
+    # Снятое прошлым прогоном — только если в HEAD лежит ровно снятый blob: удаление своего
+    # файла копии под тем же путём — её правка, не укладка.
+    earlier = {p: blob for p, blob in _removed_earlier(archive).items()
+               if p in dirty and layout_manifest.project_blob(str(project), real, p) is None}
+    head = _head_blobs(project, sorted(earlier), env)
+    chosen |= {p for p, blob in earlier.items() if head.get(p) == blob}
+    # Карточки помощников пересобраны после раскладки: их blob не из описи, но это укладка, а не
+    # правка копии; вне коммита они оставались грязными после каждого обновления.
+    chosen |= {p for p, (_, group) in parsed.body.items()
+               if group == AGENT_CARDS_GROUP and p in dirty and (project / p).is_file()}
+    edited = sorted(p for p in {**parsed.body, **parsed.kept} if p in dirty and p not in chosen)
+    return sorted(chosen), edited
+
+
+def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
+    """Коммит только дверью копии; неотслеженные — через intent-to-add (без него `commit -- путь`
+    их не знает), при отказе заготовки снимаются: пустой blob в индексе краснит ворота по снимку
+    на каждом коммите копии (письмо sample-34 05.12)."""
+    new = [p for p in paths if dirty[p] == "??"]
+    deadline = time.monotonic() + INDEX_LOCK_WAIT_SEC
+    if new:
+        # Молчаливый отказ add -N выходил ложным «pathspec … did not match» (снимок sample-34 09.12).
+        added = _past_index_lock(deadline, lambda: subprocess.run(
+            ["git", "add", "-N", "--", *new], cwd=str(project), env=env,
+            capture_output=True, text=True, errors="replace", timeout=120))
+        if added.returncode != 0:
+            return subprocess.CompletedProcess(added.args, added.returncode, "",
+                                               f"git add -N: {added.stderr.strip()}")
+    done = _past_index_lock(deadline, lambda: _commit_through_door(project, paths, message, env))
+    if new and done.returncode not in (0, 3):
+        # Свой срок: замок, из-за которого отказал коммит, отказал бы и снятию.
+        dropped = _past_index_lock(time.monotonic() + INDEX_LOCK_WAIT_SEC, lambda: subprocess.run(
+            ["git", "rm", "--cached", "-q", "--", *new], cwd=str(project), env=env,
+            capture_output=True, text=True, errors="replace", timeout=120))
+        if dropped.returncode != 0:
+            done.stderr = f"{done.stderr or done.stdout}\nв индексе остались пустые заготовки: {', '.join(new)}"
+    return done
+
+
+def _past_index_lock(deadline: float, step):
+    """Итог шага git; отказ из-за чужого index.lock повторяется до срока, прочий отдаётся сразу."""
+    while True:
+        done = step()
+        if done.returncode == 0 or "index.lock" not in (done.stderr or "") or time.monotonic() >= deadline:
+            return done
+        time.sleep(INDEX_LOCK_PAUSE_SEC)
+
+
+def _fallback_identity(project: Path, env: dict) -> dict:
+    """Имя коммита харнеса, если у копии своего нет. Установщик user.name/email не ставит, и
+    git commit отказывал кодом 128 до хуков: укладка оставалась вне HEAD, дверь секретов резала
+    tg_send.sh (типовая копия поезда 17.12, канал sample-34 16.12). Своё имя копии не перекрывается."""
+    known = subprocess.run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=str(project), env=env,
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    if known.returncode == 0:
+        return {}
+    return {"GIT_AUTHOR_NAME": "harness", "GIT_AUTHOR_EMAIL": "harness@local",
+            "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@local"}
+
+
+def _commit_through_door(project: Path, paths: list, message: str, env: dict):
+    # Укладка — не работа задачи: у рабочей копии wip всегда больше одной, и без двери гейт
+    # пайплайна отказывает каждой укладке (письмо sample-34 04.12). Дверь — только этому коммиту.
+    env = {**env, **_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",
+           "HARNESS_PIPELINE_WHY": message}
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:
+        handle.write(message + "\n")
+    try:
+        # Своя группа: по пределу снимаются обёртка, git и хуки разом, иначе git дожидается
+        # хука, держит index.lock и кладёт коммит уже после слов «не удался».
+        proc = subprocess.Popen(["bash", str(project / "scripts" / "git-commit-locked.sh"),
+                                 "-F", handle.name, "--", *paths], cwd=str(project), env=env,
+                                # хук копии печатает что угодно, его байты — не повод для исключения
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+                                start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=LAYOUT_COMMIT_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            _stop_group(proc)
+            return subprocess.CompletedProcess(proc.args, 124, "", f"предел {LAYOUT_COMMIT_TIMEOUT_SEC} с "
+                                               f"истёк — обёртка, git и хуки сняты, коммита нет")
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+    finally:
+        os.unlink(handle.name)
+
+
+def _stop_group(proc) -> None:
+    """TERM первым: git на нём снимает свой index.lock; KILL — тому, кто TERM не слышит."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+
+
+def commit_layout(project, manifest, archive, message, rollback=False, only=None) -> LayoutCommit:
+    """Коммит укладки: пути описи с blob описи и снятые журналом этого прогона.
+    Отказ — в failure, не исключением: исключение в _разложить_и_проверить = откат,
+    а отказ коммита откатывать нельзя. Сама опись не коммитится: она в .git/info/exclude.
+    Коммит отката называет хуку свой архив: откат возвращает прежнее, гейты чистоты его
+    не блокируют, если журнал архива покрывает весь коммит (pre-commit-gate.sh). Коммит
+    укладки называет свой: пути из описи и журнала хук судит одними секретами — полный
+    набор на сотнях путей шёл дольше LAYOUT_COMMIT_TIMEOUT_SEC."""
+    project = Path(project)
+    env = {k: v for k, v in os.environ.items()
+           if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY, LAYOUT_COMMIT_KEY)}
+    env[ROLLBACK_COMMIT_KEY if rollback else LAYOUT_COMMIT_KEY] = str(archive)
+    try:
+        parsed = layout_manifest.parse_bytes(Path(manifest).read_bytes())
+    except OSError as trouble:
+        return LayoutCommit(False, [], [], f"опись не прочитана: {trouble}")
+    if isinstance(parsed, layout_manifest.ManifestBroken):
+        return LayoutCommit(False, [], [], f"опись не прочитана: {parsed.reason}")
+    try:
+        dirty, refused = _dirty_paths(project, env)
+        if refused:
+            return LayoutCommit(False, [], [], refused)
+        paths, edited = _layout_commit_paths(project, parsed, archive, dirty, env)
+        if only is not None:
+            paths = [path for path in paths if path in only]
+        if not paths:
+            return LayoutCommit(True, [], edited, "")
+        with _systemctl_without_units(env) if rollback else contextlib.nullcontext(env) as commit_env:
+            done = _run_layout_commit(project, paths, dirty, message, commit_env)
+    except (OSError, subprocess.SubprocessError) as trouble:
+        return LayoutCommit(False, [], [], f"коммит не запущен: {trouble}")
+    if done.returncode in (0, 3):   # 3 — коммит в истории, сообщение не то: историю не правим
+        return LayoutCommit(True, paths, edited, "" if done.returncode == 0 else done.stderr.strip())
+    tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-20:])
+    return LayoutCommit(False, paths, edited, f"код {done.returncode}: {tail}")
+
+
+def _first_line(text: str) -> str:
+    """Канал — итог и числа: хвост хука до 20 строк уходит в находку и итог, не в сообщение.
+    Отказ ворот назван их сводкой: первая строка вывода — сведения первого гейта, не отказ."""
+    text = (text or "").strip()
+    gates = re.findall(r"^\s+- (\S+)$", text.partition("КОММИТ ОСТАНОВЛЕН")[2], re.M)
+    return f"красные гейты: {', '.join(gates)}" if gates else text.split("\n", 1)[0]
+
+
+def _edited_words(edited: list) -> str:
+    return f" Правлены здесь и не закоммичены: {_named(edited)}." if edited else ""
+
+
+def _layout_commit_words(commit, new_commit: str, archive: Path) -> str:
+    """Слова владельцу о коммите укладки; при отказе — ещё находка в сеть."""
+    if commit is None:
+        return ""
+    words = _edited_words(commit.edited)
+    if commit.ok:
+        return words
+    count = len(commit.paths)
+    words += (f" Коммит укладки не удался: {_first_line(commit.failure)}; незакоммичено {count} "
+              f"{_plural_ru(count, 'файл', 'файла', 'файлов')} — догонит следующая постановка.")
+    sent = _послать_находку(f"# Коммит укладки {new_commit[:7]} не удался\n\n{commit.failure}\n",
+                            new_commit, archive, "ok", "layout-commit")
+    return words + (f" {sent}." if sent else "")
+
+
+def _layout_commit_summary(commit) -> dict:
+    if commit is None:
+        return {"ок": False, "закоммичено": [], "незакоммичено": 0, "правлены копией": [],
+                "беда": "коммит укладки не запускался"}
+    return {"ок": commit.ok, "закоммичено": commit.paths if commit.ok else [],
+            "незакоммичено": 0 if commit.ok else len(commit.paths),
+            "правлены копией": commit.edited, "беда": commit.failure}
+
+
+def _commit_rollback(new_commit: str, previous: str, archive: Path, laid=None) -> str:
+    """Откат — новым коммитом поверх укладки, историю не переписываем → слова владельцу.
+    `laid` — пути, что коммит укладки этой постановки унёс в историю: откат возвращает только их.
+    Не было коммита укладки — HEAD и так прежний, а неотслеженный свой файл копии из её коммита
+    пакета коммит отката унёс бы в историю под гейт имён (CF 10.12.2026). None — пути не известны
+    (откат по слову в другом процессе): судит опись."""
+    project, manifest = _layout_project()
+    commit = commit_layout(project, manifest, archive,
+                           f"Откат укладки {new_commit[:7]} → {previous[:7]}", rollback=True,
+                           only=None if laid is None else set(laid))
+    if not commit.ok:
+        print(f"[обновление] коммит отката не удался: {commit.failure}", file=sys.stderr)
+    failed = "" if commit.ok else f" Коммит отката не удался: {_first_line(commit.failure)}."
+    return _edited_words(commit.edited) + failed

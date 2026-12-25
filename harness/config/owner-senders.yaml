@@ -208,6 +208,7 @@ not_senders:
   scripts/check-typical-copy.py: подменяет tg_send.sh в стенде типичной копии — зов update.py пишется в сообщения.tsv, в канал не уходит
   scripts/lib/channel_send.sh: библиотека двери tg_send.sh для демонов с повтором — шлёт текст звонящего, своей вести нет; что за вестью, заявлено у звонящего
   scripts/lib/gates_check.sh: tg_send.sh в комментарии о резке строки по букве; пишет только журнал секунд
+  scripts/lib/updater_layout_commit.py: tg_send.sh в строке документации о запасном имени коммита; часть update.py, весть шлёт точка входа
   scripts/select-checks.py: tg_send.sh в комментарии о хабе графа вызовов (глубина выбора); в канал не пишет
   scripts/gates.sh: упоминание двери в комментарии о правилах переписки
   scripts/hooks/channel_reply_guard.py: имя двери в подсказке отказа — сам владельцу не пишет

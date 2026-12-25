@@ -70,6 +70,11 @@ HISTORY_RULES = ("harness", "config", "layout-history-paths.yaml")
 # Слова суда отката и слова описи (KEPT_REASONS) — разные: перевод в одном месте.
 KEPT_WORDS = {"правлен здесь": "правлен после обновления"}
 OCCUPIED = "занято"
+UPDATER = "scripts/update.py"
+UPDATER_PARTS = (UPDATER, "scripts/lib/updater_")
+# Договор с точкой входа обновлятора: запас прежнего scripts/lib лежит рядом с ним (та же глубина
+# пути) под хэшем той точки входа, для которой он годится; она и берёт модули оттуда.
+SHELTER_PREFIX = ".updater-"
 SELFTEST_DOORS = ("HARNESS_LAYOUT_KILL_AFTER_WRITE", "HARNESS_LAYOUT_PLAN_OUT")
 
 
@@ -503,6 +508,7 @@ class Prepared:
         self.removals = Removals([])
         self.rollback: Rollback | None = None
         self.held: dict = {}                # путь → blob прошлой описи: правка копии удержана
+        self.replaced: list = []            # правки копии в обновляторе: он ложится только целиком
 
 
 class Rollback:
@@ -773,10 +779,13 @@ def layered_paths() -> frozenset:
     return frozenset()
 
 
-def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory) -> dict:
+def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory,
+                    replaced: list) -> dict:
     """Файл, чей диск разошёлся и с прошлой описью, и с пакетом, копия правила после прошлой
     раскладки: молча затереть её правку нельзя. Без описи судить не по чему — кладётся как раньше.
-    Правку пересобираемой группы и путей слоя установки несёт не файл: их не удерживать."""
+    Правку пересобираемой группы и путей слоя установки несёт не файл: их не удерживать.
+    Обновлятор — точка входа и части одной сборки: удержанная часть рядом с новыми не запускается,
+    поэтому он ложится целиком, правка уходит в архив, а её путь — в replaced."""
     if prior.parsed is None:
         return {}
     held, layered = {}, layered_paths()
@@ -788,6 +797,9 @@ def hold_copy_edits(prior: PriorManifest, entries: list, history: PackageHistory
             continue
         if package_version(history, entry.rel, entry.blob_old):
             continue
+        if entry.rel.startswith(UPDATER_PARTS):
+            replaced.append(entry.rel)
+            continue
         entry.state = "held"
         held[entry.rel] = recorded
     return held
@@ -797,6 +809,12 @@ def held_lines(held: dict, entries: list) -> list:
     disk = {e.rel: e.blob_old for e in entries}
     return [f"удержан: {rel} (правка копии, blob диска {disk[rel][:8]} ≠ описи {recorded[:8]})"
             for rel, recorded in sorted(held.items())]
+
+
+def replaced_lines(ready: Prepared) -> list:
+    """Начало «опись» — договор: строки с ним печатает в журнал и обновлятор прежних выпусков."""
+    return [f"опись: правка копии в обновляторе заменена, он ложится только целиком: {rel}; "
+            f"прежний файл — {os.path.join(ready.archive.path, 'files', rel)}" for rel in ready.replaced]
 
 
 def row_blob(parsed, rel: str) -> str:
@@ -827,14 +845,15 @@ def pass_one(plan_raw: bytes, project: str, selftest: bool, lift: str,
             # затёрла бы её, и откат не вернул бы проект к «до». Пути журнала судит журнал.
             journaled = {action.path for action in ready.rollback.journal.actions}
             ready.held = hold_copy_edits(read_prior(project),
-                                         [e for e in entries if e.rel not in journaled], history)
+                                         [e for e in entries if e.rel not in journaled], history,
+                                         ready.replaced)
             ready.notes.extend(held_lines(ready.held, entries))
         archive_needed = True       # шапка «откат» отличает раскладчика с Ф-г от прежнего
         if history.root != "-":
             ready.seed_lines = ["затравки нет: режим отката"]
     else:
         ready.prior = read_prior(project)
-        ready.held = hold_copy_edits(ready.prior, entries, history)
+        ready.held = hold_copy_edits(ready.prior, entries, history, ready.replaced)
         ready.notes.extend(held_lines(ready.held, entries))
         own = history.own() if ready.prior.parsed is not None else frozenset()
         unchecked = own.reason if isinstance(own, layout_history.NoHistory) else ""
@@ -1005,11 +1024,47 @@ def record_kept(rollback: Rollback, removals: Removals, archive: Archive) -> Non
         write_journal_line(archive.fd, f"{layout_journal.KEPT_PREFIX}{reason}\t{rel}")
 
 
+def shelter_updater(project: str, entries: list) -> None:
+    """Запас scripts/lib для точки входа, что стоит в проекте: пока выпуск ложится пофайлово, она
+    читает модули одной с ней сборки, и оборванную раскладку есть чем откатить. Запас от
+    оборванного прогона не переснимается: файлы вокруг него уже смешаны."""
+    scripts = Path(project, "scripts")
+    entry, lib = Path(project, UPDATER), scripts / "lib"
+    touched = any(e.writes and (e.rel == UPDATER or e.rel.startswith("scripts/lib/")) for e in entries)
+    # Обновлятор одним файлом о запасе не знает.
+    if not (touched and entry.is_file() and any(lib.glob("updater_*.py"))):
+        return
+    shelter = scripts / f"{SHELTER_PREFIX}{blob(str(entry))}"
+    if shelter.is_dir():
+        return
+    draft = scripts / f"{SHELTER_PREFIX}draft"
+    shutil.rmtree(draft, ignore_errors=True)
+    for module in lib.glob("*.py"):
+        copy_to_archive(str(module), str(draft / module.name))
+    os.rename(draft, shelter)
+
+
+def drop_shelters(project: str) -> None:
+    """Выпуск лёг целиком. Имя снимается раньше содержимого: полупустой запас хуже никакого."""
+    draft = Path(project, "scripts", f"{SHELTER_PREFIX}draft")
+    shutil.rmtree(draft, ignore_errors=True)
+    for shelter in Path(project, "scripts").glob(f"{SHELTER_PREFIX}*"):
+        os.rename(shelter, draft)
+        shutil.rmtree(draft)
+
+
+def laying_order(entries: list) -> list:
+    """Порядок плана, но обновлятор последним, и точка входа — за своими частями: её замена
+    одной записью переводит проект с запаса прежней сборки на новую, уже лежащую целиком."""
+    return sorted(entries, key=lambda entry: (entry.rel.startswith(UPDATER_PARTS), entry.rel == UPDATER))
+
+
 def pass_two(ready: Prepared, project: str, kill_after: int) -> int:
     entries, archive = ready.entries, ready.archive
     written: list = []
     try:
-        for entry in entries:
+        shelter_updater(project, entries)
+        for entry in laying_order(entries):
             if entry.writes:
                 lay_file(entry, archive, kill_after, written)
         remove_extra(ready.removals, archive, project, kill_after, written)
@@ -1017,6 +1072,7 @@ def pass_two(ready: Prepared, project: str, kill_after: int) -> int:
             for rel, want in sorted(ready.rollback.decisions.restore.items()):
                 restore_file(ready.rollback, rel, want, archive, project, kill_after, written)
             record_kept(ready.rollback, ready.removals, archive)
+        drop_shelters(project)
         if archive is not None:
             write_journal_line(archive.fd, f"итог\t-\t-\t{archive.actions}")
     except (Stop, OSError) as failure:
@@ -1355,6 +1411,8 @@ def main(argv: list) -> int:
     code = pass_two(ready, project, kill_after)
     if code != 0:
         return code
+    for line in replaced_lines(ready):
+        print(line)
     if ready.rollback is not None:
         return finish_rollback(ready, package, project, selftest)
     settle_manifest(ready, package, project, after_removal_lines(ready.removals, project, lift))

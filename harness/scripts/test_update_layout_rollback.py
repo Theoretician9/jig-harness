@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 import update_stand as st  # noqa: E402
 from update_stand import (  # noqa: E402
     OLD_DOOR_BACKUPS, STAND, STAND_BACKUPS, STAND_PROJECT, WAITED_PIDS, fg_stand, inside, set_stand_key,
@@ -203,9 +204,11 @@ def case_fg_u5() -> None:
         archive = result.get("архив раскладки")
         if not archive or not inside(archive, STAND_BACKUPS / "раскладка"):
             troubles.append(f"«архив раскладки» {archive!r} не под {STAND_BACKUPS / 'раскладка'}")
-        named = (КОРЕНЬ / "scripts" / "update.py").read_text(encoding="utf-8").count("HARNESS_BACKUP_DIR")
-        if named:
-            troubles.append(f"update.py называет HARNESS_BACKUP_DIR {named} раз (ждали 0)")
+        parts = demon_parts.parts_of(КОРЕНЬ, "scripts/update.py")
+        named = sum(path.read_text(encoding="utf-8").count("HARNESS_BACKUP_DIR")
+                    for path in (КОРЕНЬ / "scripts" / "update.py", *parts))
+        if named or not parts:
+            troubles.append(f"обновлятор (частей {len(parts)}) называет HARNESS_BACKUP_DIR {named} раз (ждали 0)")
         old_door = list(OLD_DOOR_BACKUPS.iterdir()) if OLD_DOOR_BACKUPS.is_dir() else []
         if old_door:
             troubles.append(f"в каталоге старой двери копий {len(old_door)} записей — "
@@ -592,7 +595,13 @@ def case_fg_u20() -> None:
         saved = (обновление._launch_layout, обновление.пересобрать_производные, обновление.subprocess.run)
         обновление._launch_layout = lambda *a, **k: False
         обновление.пересобрать_производные = lambda: calls.append("derived") or []
-        обновление.subprocess.run = lambda *a, **k: calls.append("install") or subprocess.CompletedProcess(a, 0)
+
+        def fake_run(command, *_a, **_k):
+            # Доустановка — только зов install-new.py: чтение crontab вокруг неё шагом не считается.
+            if any(str(word).endswith("/install-new.py") for word in command):
+                calls.append("install")
+            return subprocess.CompletedProcess(command, 0)
+        обновление.subprocess.run = fake_run
         troubles = []
         try:
             head = "# прогон 1 откат план=1 перекрыть=0 по=/x\n"

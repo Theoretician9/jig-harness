@@ -95,6 +95,22 @@
   - harness/scripts/lib/publish_seals.sh
   - harness/scripts/lib/publish_train.sh
   - harness/scripts/lib/publish_typical.sh
+  - harness/scripts/update.py
+  - harness/scripts/lib/updater_after_layout.py
+  - harness/scripts/lib/updater_copy_edits.py
+  - harness/scripts/lib/updater_gates.py
+  - harness/scripts/lib/updater_install.py
+  - harness/scripts/lib/updater_layout.py
+  - harness/scripts/lib/updater_layout_commit.py
+  - harness/scripts/lib/updater_modes.py
+  - harness/scripts/lib/updater_outcome.py
+  - harness/scripts/lib/updater_own_commits.py
+  - harness/scripts/lib/updater_preflight.py
+  - harness/scripts/lib/updater_reds.py
+  - harness/scripts/lib/updater_report.py
+  - harness/scripts/lib/updater_rollback.py
+  - harness/scripts/lib/updater_snapshots.py
+  - harness/scripts/lib/updater_version.py
   - harness/config/public-build.yaml
   - harness/config/model-artifacts.yaml
   - harness/self/core.json

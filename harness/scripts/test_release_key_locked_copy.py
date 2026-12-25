@@ -58,9 +58,8 @@ def check(name: str, ok: bool, detail: object = "") -> None:
 class Locked(relaunch.Стенд):
     """Копия стоит на подписанном выпуске 1, вышел подписанный выпуск 2."""
 
-    def __init__(self, updater: str | None = None):
-        text = updater or relaunch.новый_текст()
-        super().__init__(у_копии=text, релиз_а=relaunch.новый_текст(), релиз_б=relaunch.новый_текст())
+    def __init__(self, updater: dict | None = None):
+        super().__init__(у_копии=updater or relaunch.новый_обновлятор(), релиз_а=relaunch.новый_обновлятор(), релиз_б=relaunch.новый_обновлятор())
         self.keys = {name: self._keygen(name) for name in ("ours", "alien")}
         self.source, self.etc = self.корень / "src", self.корень / "home/.harness"
         self.target, self.passport = self.etc / "release-signers", self.etc / "install.conf"
@@ -120,8 +119,8 @@ class Locked(relaunch.Стенд):
         return relaunch.вывод(self.пустить([sys.executable, str(self.проект / "scripts/update.py"), "--pin-release-key"]))
 
 
-def updater_with(was: str, now: str) -> str:
-    return relaunch.заменить_раз(relaunch.новый_текст(), was, now)
+def updater_with(was: str, now: str) -> dict:
+    return relaunch.заменить_раз(relaunch.новый_обновлятор(), was, now)
 
 
 def case_unreadable(stand) -> None:
@@ -170,7 +169,7 @@ def main() -> int:
     for case in CASES:
         stands: list[Locked] = []
 
-        def stand(updater: str | None = None) -> Locked:
+        def stand(updater: dict | None = None) -> Locked:
             stands.append(Locked(updater))
             return stands[-1]
         try:

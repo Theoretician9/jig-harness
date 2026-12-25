@@ -11,28 +11,56 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
 PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
          "scripts/tg-dispatcher.sh": "scripts/lib/dispatcher_*.sh",
          "scripts/publish.sh": "scripts/lib/publish_*.sh"}
+# Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
+# (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
+PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py"}
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 
 
 def parts_of(root: Path, entry: str) -> list[Path]:
     """Части точки входа по порядку имён; у неразрезанного файла — пусто."""
-    return sorted(Path(root).glob(PARTS[entry])) if entry in PARTS else []
+    pattern = PARTS.get(entry) or PY_PARTS.get(entry)
+    return sorted(Path(root).glob(pattern)) if pattern else []
 
 
 def all_parts(root: Path) -> list[Path]:
+    """Части демонов оболочки."""
     return [path for entry in PARTS for path in parts_of(root, entry)]
 
 
 def entries_of(files: list[str]) -> list[str]:
     """Точки входа, чьи части есть среди файлов."""
-    return [entry for entry, pattern in PARTS.items() if any(Path(f).match(pattern) for f in files)]
+    return [entry for entry, pattern in {**PARTS, **PY_PARTS}.items() if any(Path(f).match(pattern) for f in files)]
+
+
+def py_entry_of(path: str) -> str | None:
+    """Точка входа Python, под чью маску частей попал файл; грузит ли она его, говорит loaded_parts."""
+    return next((entry for entry, pattern in PY_PARTS.items() if Path(path).match(pattern)), None)
+
+
+def loaded_parts(entry: str, text: str) -> list[str]:
+    """Части Python, которые точка входа грузит сама: имена из её кортежа PARTS по маске PY_PARTS.
+
+    Файл под маской, которого в кортеже нет, не исполняется никогда. Кортеж без сборки пути
+    f"<начало маски>{имя}…" и без exec — просто список слов: частей у такого входа нет."""
+    head, tail = PY_PARTS[entry].split("*")
+    nodes = list(ast.walk(ast.parse(text)))
+    builds_path = any(isinstance(n, ast.JoinedStr) and n.values and isinstance(n.values[0], ast.Constant)
+                      and n.values[0].value == Path(head).name for n in nodes)
+    executes = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "exec" for n in nodes)
+    if not (builds_path and executes):
+        return []
+    return [f"{head}{name}{tail}" for n in nodes if isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "PARTS" for t in n.targets)
+            for name in ast.literal_eval(n.value)]
 
 
 def entry_of(path: str) -> str | None:

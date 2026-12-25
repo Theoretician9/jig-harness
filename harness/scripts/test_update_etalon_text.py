@@ -11,7 +11,7 @@
 Случаи (каждый — свой процесс, окружение не утекает):
   * дверь SELF_ETALON_DIR задана — весть называет её каталог;
   * двери нет — весть называет <корень_машины()>/self (корень подменён стендом);
-  * гейт «корень установки» на update.py под пробой — ни одной находки.
+  * гейт «корень установки» на update.py под пробой и его частях — ни одной находки.
 
 Дверь мутаций: UPDATE_PY — update.py под пробой.
 Прогон: python3 scripts/test_update_etalon_text.py   Код: 0 — все случаи прошли.
@@ -66,8 +66,13 @@ def alert_text(stand: Path, etalon_door: str | None) -> str:
 
 def gate_findings(stand: Path) -> list:
     tree = stand / "tree"
-    (tree / "scripts").mkdir(parents=True)
+    parts = sorted((UPDATE.parent / "lib").glob("updater_*.py"))
+    (tree / "scripts" / "lib").mkdir(parents=True)
     shutil.copy(UPDATE, tree / "scripts" / "update.py")
+    for part in parts:
+        shutil.copy(part, tree / "scripts" / "lib")
+    if not any("Напечатать эталон" in part.read_text(encoding="utf-8") for part in parts):
+        return ["текста об эталоне нет ни в одной части: гейт судит пустое"]
     spec = importlib.util.spec_from_file_location("install_root_gate", HERE / "check-install-root.py")
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
@@ -92,7 +97,7 @@ def main() -> int:
         cases.check("двери нет — весть называет <корень машины>/self",
                     (True, False), (f"{stand / 'mashina'}/self" in text, "/etc/harness" in text))
 
-        cases.check("гейт «корень установки» на update.py — ни одной находки",
+        cases.check("гейт «корень установки» на update.py и его частях — ни одной находки",
                     [], gate_findings(stand))
     print(f"итог test_update_etalon_text: случаев {cases.paths}, неудач {cases.failures}")
     return 0 if cases.ok else 1

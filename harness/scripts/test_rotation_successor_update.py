@@ -36,6 +36,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 
 
 def tree_file(*parts: str) -> Path:
@@ -116,6 +118,12 @@ def function_body(text: str, name: str) -> str:
     return m.group(0) if m else ""
 
 
+def updater_text() -> str:
+    """Обновлятор как одно целое: точка входа и её части."""
+    parts = demon_parts.parts_of(HERE.parent, "scripts/update.py")
+    return "\n".join(path.read_text(encoding="utf-8") for path in (UPDATER, *parts))
+
+
 def request_cli_checks(stand: Stand) -> None:
     """Заявку ставит, читает, дописывает и снимает один CLI."""
     request = stand.panel / REQUEST_NAME
@@ -189,7 +197,7 @@ def updater_checks(stand: Stand) -> None:
                 os.environ[key] = value
     check("откат обновления: clear_rotation_request() снимает заявку", not (stand.panel / REQUEST_NAME).exists(),
           "заявка осталась")
-    body = function_body(UPDATER.read_text(encoding="utf-8"), "_поставить_под_замком")
+    body = function_body(updater_text(), "_поставить_под_замком")
     rollback_at = body.find("_lay_previous(")
     clear_at = body.find("clear_rotation_request()", max(rollback_at, 0))
     check("_поставить_под_замком зовёт clear_rotation_request() на пути отката (после раскладки отката)",
@@ -242,9 +250,9 @@ def main() -> int:
     warden_request_check()
 
     print("── носители: обновлятор зовёт сверку, сторож читает заявку ──")
-    body = function_body(UPDATER.read_text(encoding="utf-8"), "_разложить_и_проверить")
+    body = function_body(updater_text(), "_разложить_и_проверить")
     if not body:
-        print("ПРОБА СЛОМАНА: П8 — в update.py нет функции _разложить_и_проверить")
+        print("ПРОБА СЛОМАНА: П8 — в обновляторе нет функции _разложить_и_проверить")
         return 2
     restart_at, cold_at = body.find("перезапустить()"), body.find("cold_paths")
     check("update.py: сверка с холодными (cold_paths) — после перезапуска служб в _разложить_и_проверить",

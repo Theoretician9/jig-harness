@@ -13,6 +13,9 @@
   7. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
      называет точку входа;
   8. части двери выпуска перечислены среди обязательных в публичной сборке: сборка без части — отказ.
+  9. Python-точка входа (update.py): её кортеж частей и части на диске одни и те же, без части она
+     выходит с ошибкой и называет её, часть другой сборки — отказ словами, а не NameError,
+     правка части выбирает всё то же, что правка точки входа.
 
     python3 scripts/test_demon_parts.py
 """
@@ -32,6 +35,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import demon_parts  # noqa: E402
+import layout_manifest  # noqa: E402
 from selftest_cases import Cases  # noqa: E402
 
 ROOT = HERE.parent
@@ -153,6 +157,65 @@ def judge_public_build(entry: str) -> None:
     cases.check(f"{entry}: каждая часть обязательна в публичной сборке, лишних нет", sorted(wanted), sorted(listed))
 
 
+def judge_py_parts(entry: str) -> None:
+    listed = demon_parts.loaded_parts(entry, (ROOT / entry).read_text(encoding="utf-8"))
+    on_disk = sorted(p.relative_to(ROOT).as_posix() for p in demon_parts.parts_of(ROOT, entry))
+    cases.check(f"{entry}: части на диске и в точке входа одни и те же", on_disk,
+                sorted(listed))
+
+
+def judge_py_missing_part(entry: str) -> None:
+    silent = []
+    parts = demon_parts.parts_of(ROOT, entry)
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp)
+        shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / entry, stand / entry)
+        env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand)}
+        for part in parts:
+            moved = stand / "scripts/lib" / part.name
+            moved.rename(moved.with_suffix(".снят"))
+            done = subprocess.run([sys.executable, str(stand / entry), "--версия"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            if done.returncode == 0 or part.name not in done.stderr or "раскладка" not in done.stderr:
+                silent.append(f"{part.name}: код {done.returncode}, {done.stderr[-160:]!r}")
+            moved.with_suffix(".снят").rename(moved)
+    cases.check(f"{entry}: части есть (пусто — судить нечего)", True, len(parts) > 0)
+    cases.check(f"{entry}: без части — отказ, и часть названа", [], silent)
+
+
+def judge_py_mixed_build(entry: str) -> None:
+    """Часть не той сборки: имя пропало для другой части при загрузке или уже на ходу."""
+    part = "scripts/lib/updater_version.py"
+    lib = HERE / "lib"
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp)
+        shutil.copytree(lib, stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(ROOT / entry, stand / entry)
+        whole = (stand / part).read_text(encoding="utf-8")
+        rows = {part: (layout_manifest.git_blob(str(stand / part)), "scripts-sub")}
+        (stand / layout_manifest.MANIFEST_NAME).write_text(
+            layout_manifest.render(layout_manifest.Manifest("-", rows, {})), encoding="utf-8")
+        env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand),
+               "HARNESS_STARTER": str(stand / "пакет")}
+        for when, text in (("при загрузке", whole + "\nНОВОЕ = НЕТ_ТАКОГО_ИМЕНИ\n"),
+                           ("на ходу", whole.replace("def версия_установки(", "def версия_иначе("))):
+            cases.check(f"{entry}: стенд «{when}» отличается от целой сборки", True, text != whole)
+            (stand / part).write_text(text, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(stand / entry), "--версия"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            said = done.stderr
+            cases.check(f"{entry}: смесь сборок {when} — отказ словами: часть и команда, без трассы",
+                        (1, True, True, False),
+                        (done.returncode, part in said, f"bash {stand}/пакет/harness/razlozhit-harnes.sh" in said,
+                         "Traceback" in said))
+
+
+for entry in demon_parts.PY_PARTS:
+    judge_py_parts(entry)
+    judge_py_mixed_build(entry)
+    judge_py_missing_part(entry)
+    judge_selection(entry)
 for demon in demon_parts.PARTS:
     judge_sources(demon)
     judge_missing_part(demon)

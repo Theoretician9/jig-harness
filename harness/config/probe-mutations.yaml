@@ -1394,7 +1394,7 @@
     мутация: 's@, constants, wholes.get(demon_parts.entry_of(rel) or rel))$@, constants)@'
     мутация_случай: 'запись в части демона мимо реестра долга → красный с файлом и строкой части'
   scripts/test_demon_parts.py:
-    механизм: [scripts/lib/demon_parts.py, harness/demons/session-warden.sh, scripts/select-checks.py, scripts/tg-dispatcher.sh]
+    механизм: [scripts/lib/demon_parts.py, harness/demons/session-warden.sh, scripts/select-checks.py, scripts/tg-dispatcher.sh, scripts/update.py]
     доказательство: python3 scripts/test_demon_parts.py
     подмена: из-копии
     мутация:
@@ -1404,6 +1404,7 @@
     - 's@^    subjects = \[f for f in files if f not in key_files@    subjects = [f for f in files if f not in demon_parts.PARTS and f not in key_files@'
     - 's@^source "$HARNESS_SCRIPTS/lib/dispatcher_voice.sh"$@:@'
     - 's@: раскладка не закончена\. Выхожу@. Выхожу@'
+    - 's@^MIXED_BUILD = (NameError, .*$@MIXED_BUILD = (ZeroDivisionError,)@'
     мутация_случай:
     - 'части на диске и в точке входа одни и те же'
     - 'fold — часть внутри точки входа, чужой файл цел'
@@ -1411,6 +1412,7 @@
     - 'правка части берёт пробы, чья дверь называет точку входа'
     - 'scripts/tg-dispatcher.sh: части на диске и в точке входа одни и те же'
     - 'scripts/tg-dispatcher.sh: без части — отказ, и часть названа'
+    - 'смесь сборок при загрузке и на ходу — отказ словами: часть и команда, без трассы'
   # Служба на старом коде: процесс прочитал и точку входа, и её части, правка любой делает его старым.
   scripts/check-external-callers.py:
     механизм: scripts/check-external-callers.py
@@ -2932,7 +2934,7 @@
     - 'перенос: проверка без команды не переносится'
   # Проба обновления — четыре файла над общим стендом scripts/lib/update_stand.py.
   scripts/test_update_own_commits.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_after_layout.py, scripts/lib/updater_install.py, scripts/lib/updater_layout.py, scripts/lib/updater_own_commits.py, scripts/lib/updater_preflight.py]
     доказательство: python3 scripts/test_update_own_commits.py
     подмена: из-копии
     мутация:
@@ -3005,7 +3007,7 @@
     - 'В-3: код возврата branch не судится — отказ без слов git, а не «ветка не создалась» («Д-3 без ключа (В-3), ветка не создалась»)'
     - 'В-3: слова о ветке-страховке не доходят до итога — владелец не знает, где свои коммиты («Д-3 без ключа (В-3): в итоге слова о ветке»)'
   scripts/test_update_layout_rollback.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_outcome.py
     доказательство: python3 scripts/test_update_layout_rollback.py
     подмена: из-копии
     мутация:
@@ -3013,7 +3015,7 @@
     мутация_случай:
     - 'откат оборван по времени: счёт из журнала не назван (U21)'
   scripts/test_update_stale_question.py:
-    механизм: scripts/update.py
+    механизм: [scripts/update.py, scripts/lib/updater_install.py, scripts/lib/updater_layout.py]
     доказательство: python3 scripts/test_update_stale_question.py
     подмена: из-копии
     мутация:
@@ -3046,7 +3048,7 @@
     - '«Убрал по истории пакета» по всем «снят», без пометки журнала — снятое по описи сосчитано историей (UZ7)'
     - 'владельцу не сказано, что убрано по истории и по описи (UZ7)'
   scripts/test_update.py:
-    механизм: scripts/update.py
+    механизм: [scripts/update.py, scripts/lib/updater_after_layout.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py, scripts/lib/updater_preflight.py, scripts/lib/updater_reds.py]
     доказательство: python3 scripts/test_update.py
     подмена: из-копии
     мутация:
@@ -3449,6 +3451,10 @@
     # «больше предела» (88 МБ при мерке 39 МБ).
     - 's/^        if not stat.S_ISREG(info.st_mode) or info.st_size > layout_journal.JOURNAL_LIMIT:$/        if info.st_size > layout_journal.JOURNAL_LIMIT:/'
     - 's/^        if not stat.S_ISREG(info.st_mode) or info.st_size > layout_journal.JOURNAL_LIMIT:$/        if not stat.S_ISREG(info.st_mode):/'
+    - 's/^        for entry in laying_order(entries):$/        for entry in entries:/'
+    - 's/^        if entry.rel.startswith(UPDATER_PARTS):$/        if False:/'
+    - 's/^        shelter_updater(project, entries)$/        pass/'
+    - 's/^        drop_shelters(project)$/        pass/'
     мутация_случай:
     - 'копия перед перезаписью не снимается — чужой файл затёрт без следа (D1, И-1)'
     - 'blob копии не сверяется с blob-было — испорченная копия читается годной (D6)'
@@ -3526,6 +3532,10 @@
     - 'страж LOG_DIR самотеста снят — проба читает чужой confirmations.jsonl и снимает по нему (DS10)'
     - 'копия описи не судится по типу до open — FIFO без писателя вешает откат (D61)'
     - 'размер копии описи не судится по lstat до чтения — читается предел+1 байт (D61, больше предела)'
+    - 'точка входа обновлятора ложится раньше своих частей — оборванную раскладку откатить нечем (D66)'
+    - 'правка копии удерживает одну часть обновлятора — прежняя рядом с новыми не запускается (D67)'
+    - 'запаса прежней сборки нет — обрыв укладки оставляет обновлятор, который не запускается (D68)'
+    - 'запас остаётся после удачной укладки — обновлятор живёт на прежних частях (D68)'
   scripts/test_layout_manifest.py:
     механизм: scripts/lib/layout_manifest.py
     доказательство: python3 scripts/test_layout_manifest.py
@@ -14830,7 +14840,7 @@
     - 'К4 свой карантин копии цел побайтно'
   # Постановку ведёт обновлятор новой версии (находка копии сети 14.11.2026).
   scripts/test_update_relaunch.py:
-    механизм: scripts/update.py
+    механизм: [scripts/update.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py]
     доказательство: python3 scripts/test_update_relaunch.py
     подмена: из-копии
     мутация:
@@ -14851,6 +14861,7 @@
     - 's@^    if сейчас - когда > СВЕЖЕСТЬ_ОСНОВЫ:$@    if False:@'
     - 's@if и.get("режим", "обычный") in ПОЛНЫЕ_РЕЖИМЫ and _время(и)),$@if _время(и)),@'
     - 's@^            красные\[данные.get("name")\] += 1$@            pass@'
+    - 's@^    _path = _LIB / f"updater_{_part}.py"$@    _path = Path("scripts/lib").resolve() / f"updater_{_part}.py"@'
     мутация_случай:
     - 'Р1 обновлятор копии не перезапускается — ворота гонит старый'
     - 'Р3 метка в окружении не судится — перезапуск за перезапуском'
@@ -14869,9 +14880,10 @@
     - 'Р8 основа старше 7 суток принимается'
     - 'Р8 выборка или хакатон принимаются за полный прогон'
     - 'Р7 красные основы не считаются — красная среды откатывает релиз'
+    - 'Р11 новая точка входа берёт части из проекта, а не из своего извлечения'
   # Основа ворот до обновления по sha итога и HEAD проекта.
   scripts/test_update_base_by_sha.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_gates.py, scripts/lib/updater_install.py, scripts/lib/updater_reds.py]
     доказательство: python3 scripts/test_update_base_by_sha.py
     подмена: из-копии
     мутация:
@@ -14896,7 +14908,7 @@
     - 'С1 итог на HEAD, дерево чисто, ключа DAEMON_OWNED_PATHS нет'
   # Ворота ПОСЛЕ: набор S блокирует, хвост по файлам выпуска досматривает (Ф4).
   scripts/test_update_after_s_tail.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_after_layout.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py, scripts/lib/updater_reds.py]
     доказательство: python3 scripts/test_update_after_s_tail.py
     подмена: из-копии
     мутация:
@@ -14933,7 +14945,7 @@
     - 'Гейт карантина ещё красный в хвосте — его тревога стоит'
   # Неполный клон пакета раскрывается до сверки «есть новое».
   scripts/test_update_shallow_history.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_version.py
     доказательство: python3 scripts/test_update_shallow_history.py
     подмена: из-копии
     мутация:
@@ -15042,7 +15054,7 @@
     - 'выпуск подписан другим ключом — панель не звана'
     - 'записанный ключ агенту не читается — второго вызова нет, паспорт без строки'
   scripts/test_release_key_pin.py#отчёт:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_version.py
     доказательство: python3 scripts/test_release_key_pin.py
     подмена: из-копии
     мутация:
@@ -15090,7 +15102,7 @@
     - 'путь подписантов не абсолютный — отказ'
   # П10: неподписанный выпуск не исполняет свой update.py при перезапуске обновлятора.
   scripts/test_release_signature.py#перезапуск:
-    механизм: scripts/update.py
+    механизм: [scripts/update.py, scripts/lib/updater_install.py, scripts/lib/updater_version.py]
     доказательство: python3 scripts/test_release_signature.py
     подмена: из-копии
     мутация:
@@ -15109,14 +15121,14 @@
     - 'без ключа, метка 18.12: 01.04.2027 — отказ'
   # Откат возвращает живой harness.conf (находка копии сети 20.11.2026).
   scripts/test_update_rollback_conf.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_layout.py, scripts/lib/updater_snapshots.py]
     доказательство: python3 scripts/test_update_rollback_conf.py
-    подмена: PROBE_UPDATER
+    подмена: из-копии
     мутация:
     - 's@^        _записать_снимок(archive / "harness.conf.до", _конфиг_сейчас())$@        pass@'
     - 's@^        if строка not in добавлено:$@        if True:@'
     - 's@^    прежние = iter(\[с for с in до if с not in было_после\])$@    прежние = iter([])@'
-    - 's@^    if новые == строки:$@    if False:@'
+    - 's@^    if новые == строки:$@    if False:@g'
     - 's@ключи = sorted({с.split("=", 1)\[0\].strip() for с in снято})@ключи = снято@'
     мутация_случай:
     - 'К1 снимка «до» нет — откат конфиг не возвращает'
@@ -15126,9 +15138,9 @@
     - 'К4 слова канала несут значение строки (пароль)'
   # Набор S из данных выпуска рядом с обновлятором, когда у старой копии их нет.
   scripts/test_update_set_s_from_updater.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_reds.py
     доказательство: python3 scripts/test_update_set_s_from_updater.py
-    подмена: UPDATE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@Path(__file__).resolve().parent.parent / "config"@корень / "config"@'
     мутация_случай:
@@ -15168,11 +15180,17 @@
     - 's@^        print(f"\[население\] БЕЗ ВЫЗЫВАЮЩЕГО@        print(*справка); print(f"[население] БЕЗ ВЫЗЫВАЮЩЕГО@'
     - 's@^    return имя\[:-3\] if имя.endswith(".py") else имя$@    return ""@'
     - 's@^        чужой_код = .*$@        чужой_код = {"": re.sub(re.escape(файл), "", тексты.get("код харнеса", ""))}@'
+    - 's@ and Path(путь).name not in немые}$@}@'
+    - 's@^    живые_входы = .*$@    живые_входы = set()@'
+    - 's@ if Path(н).name not in не_зовут_вход(вход, части)\]$@]@'
     мутация_случай:
     - 'справка названа после вердикта (красный)'
     - 'вердикт первой строкой (красный)'
     - 'отсев подстрокой: 33 файла × 34 носителя — регулярок не больше 10'
     - 'код харнеса режется один раз: 20 механизмов — замен по тексту кода 0'
+    - 'части Python, мёртвая точка входа: без вызывающего'
+    - 'части Python, грузит циклом: без вызывающего'
+    - 'части Python, мёртвая точка входа: население — ничьи'
   # ЧП#3 стандартов (K56): строки, изменённые задачей, без единой мутации.
   # Таблицы по виду судит виды-10 пробы кнопок: ключи == ВИДЫ_СОГЛАСИЯ во всех трёх файлах.
   scripts/./././././././././test_consent_buttons.py:
@@ -17840,9 +17858,9 @@
     - 'дверь не передаёт своё копии суду описи (О1, О2 «не в строке снятия», «на месте»)'
   # Весть об отказе self-seal называет тот эталон, что читают модели.
   scripts/test_update_etalon_text.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_layout.py
     доказательство: python3 scripts/test_update_etalon_text.py
-    подмена: UPDATE_PY
+    подмена: из-копии
     мутация:
     - 's@f"эталон {_эталон_личности()}\. Напечатать@"эталон /etc/harness/self. Напечатать@'
     - 's@    return os\.environ\.get("SELF_ETALON_DIR") or конф_модуль@    return конф_модуль@'
@@ -19961,9 +19979,9 @@
     - 'статус без трёх частей — отказ'
     - 'БОЛЬНОЙ СЛУЧАЙ 23.12: статус тремя строками при медленном писателе доставлен, код 0'
   scripts/test_update_self_seal.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_layout.py
     доказательство: python3 scripts/test_update_self_seal.py
-    подмена: UPDATE_PY
+    подмена: из-копии
     мутация:
     - 's@^    return done.returncode not in (0, 3)$@    return done.returncode == 1@'
     - 's@^        refused = done.returncode != 0$@        refused = False@'
@@ -20223,7 +20241,7 @@
   # ── канал-группа без TG_OWNER_ID (находка копии сети 20.11) ──
   scripts/test_update_owner_id.py:
     # update.py: отказ постановки до копии, если канал — группа, а ключа владельца нет.
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_install.py, scripts/lib/updater_own_commits.py, scripts/lib/updater_rollback.py]
     доказательство: python3 scripts/test_update_owner_id.py
     подмена: из-копии
     мутация:
@@ -20266,7 +20284,7 @@
   scripts/test_update_mode_line.py:
     # update.py: весть «Харнес обновлён до …» называет режим из ФАЙЛА; без ключа — «обычный».
     # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_install.py
     доказательство: python3 scripts/test_update_mode_line.py
     подмена: из-копии
     корни: [harness]
@@ -20280,7 +20298,7 @@
     - 'Р2) без ключа — «Режим: обычный», не снятое имя «полный»'
   scripts/test_update_interrupted.py:
     # update.py: своя служба — последним шагом; запись «не закончена» до слияния; обрыв виден и откатывается.
-    механизм: scripts/update.py
+    механизм: [scripts/update.py, scripts/lib/updater_install.py, scripts/lib/updater_layout.py, scripts/lib/updater_layout_commit.py, scripts/lib/updater_outcome.py, scripts/lib/updater_rollback.py]
     доказательство: python3 scripts/test_update_interrupted.py
     подмена: из-копии
     корни: [harness]
@@ -20303,7 +20321,7 @@
   scripts/test_update_retry_red.py:
     # update.py: новая красная «после» гоняется ещё раз ОДИН раз; зелёная при повторе — флейк.
     # Корень harness/ — данные набора S (update-rollback.yaml): без них стенд не ставит.
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_after_layout.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py]
     доказательство: python3 scripts/test_update_retry_red.py
     подмена: из-копии
     корни: [harness]
@@ -20673,9 +20691,9 @@
     - 'сухой прогон пишет карту и коммитит'
   # Правленый на машине код харнеса в расхождениях — отказ до слияния с именами файлов.
   scripts/test_update_kept_file_pair.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_copy_edits.py, scripts/lib/updater_install.py]
     доказательство: python3 scripts/test_update_kept_file_pair.py
-    подмена: UPDATE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@if п.startswith(ПУТИ_КОДА_ХАРНЕСА)@if False@'
     - 's@"harness/scripts/", "harness/config/"@"harness/config/"@'
@@ -20684,9 +20702,9 @@
     - 'БОЛЬНОЙ СЛУЧАЙ копии сети: ворота правлены здесь, обновление меняет и их, и реестр — в миг раскладки пара одной версии'
   # Мусор прогона (обновление быстрее и проще, Ф2): дубли и перестановки в данных харнеса не держат постановку.
   scripts/test_update_run_litter.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_copy_edits.py, scripts/lib/updater_install.py]
     доказательство: python3 scripts/test_update_run_litter.py
-    подмена: UPDATE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@default=str), элемент)@default=str) + "#" + str(len(по_ключу)), элемент)@'
     - 's@for ключ in sorted(по_ключу)\]@for ключ in по_ключу]@'
@@ -20709,9 +20727,9 @@
     - '(ж) мусор + merge --ff-only отказал: файл-мусор на месте байт в байт, раскладка не звана'
   # update.py: коммит укладки у копии без имени git — запасное имя harness, своё имя копии не перекрывается.
   scripts/test_layout_commit_identity.py:
-    механизм: scripts/update.py
+    механизм: scripts/lib/updater_layout_commit.py
     доказательство: python3 scripts/test_layout_commit_identity.py
-    подмена: TEST_LAYOUT_IDENTITY_UPDATE
+    подмена: из-копии
     мутация:
     - 's@env = {\*\*env, \*\*_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",@env = {**env, "HARNESS_PIPELINE_FORCE": "1",@'
     - 's@^    if known.returncode == 0:$@    if False:@'
@@ -20720,7 +20738,7 @@
     - 'запасное имя ставится всегда — коммит укладки перекрывает имя копии'
   # Коммит укладки и отката (обновление быстрее и проще, Ф1): проба находит update.py рядом с собой.
   scripts/test_update_layout_commit.py:
-    механизм: scripts/update.py
+    механизм: [scripts/lib/updater_after_layout.py, scripts/lib/updater_install.py, scripts/lib/updater_layout_commit.py, scripts/lib/updater_rollback.py]
     доказательство: python3 scripts/test_update_layout_commit.py
     подмена: из-копии
     мутация:
