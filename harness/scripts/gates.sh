@@ -278,6 +278,7 @@ done
 проверка "выбор: новый файл"      python3 scripts/test_select_checks_added.py
 проверка "выбор: сходимость"      python3 scripts/test_select_checks_converge.py
 проверка "выбор: предмет двери"   python3 scripts/test_select_checks_doors.py
+проверка "выбор: входы сверок реестра" python3 scripts/test_select_checks_registry_inputs.py
 проверка "дверь укладки" python3 scripts/test_layout_door.py
 проверка "опись раскладки" python3 scripts/test_layout_manifest.py
 проверка "журнал раскладки" python3 scripts/test_layout_journal.py
@@ -397,6 +398,7 @@ done
 проверка "зов модели: код 79 у фоновых служб" bash scripts/test_carrier_exit79.sh
 проверка "зов модели: код 79 у входа" python3 scripts/test_login_expiry_exit79.py
 проверка "установка: идёт тихо, без решений за владельца" python3 scripts/test_clean_install_quiet.py
+проверка "установка: один список предпосылок" python3 scripts/test_prerequisites_one_list.py
 проверка "вход: тот же аккаунт после старта" python3 scripts/test_login_after_start_same_account.py
 проверка "вход: организация без прямого запроса" python3 scripts/test_login_organization_without_api.py
 проверка "аккаунт: лимит из потока CLI" python3 scripts/test_limit_from_stream.py

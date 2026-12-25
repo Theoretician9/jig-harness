@@ -22,6 +22,8 @@ Last line: `cards-lib: случаев N, падений F`.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
@@ -269,8 +271,46 @@ def section_light_commit(tmp: Path) -> None:
           seen.read_text(encoding="utf-8").splitlines() if seen.exists() else [])
 
 
+def section_set_status(tmp: Path) -> None:
+    """Статус карточки меняет дверь `cards.py --статус`: лок карты по пути конфига и сверка
+    валидатором коммита. Самодельный python смены брал лок в корне проекта, мимо общего."""
+    print("── cards.py --статус: смена статуса под локом карты ──")
+    st = alerts.Stand(tmp / "status")
+
+    def door(card: str, status: str) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, str(CARDS_DIR / "cards.py"), "--статус", card, status, str(st.map)],
+                                env=st.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def status_of(card: str) -> str:
+        return next((t["status"] for t in st.tasks() if t["id"] == card), "нет карточки")
+
+    before = st.map.read_text(encoding="utf-8")
+    for card, status, why in (("hr.nobody", "plan", "незнакомая карточка"),
+                              ("hr.sample-two", "xyz", "статус вне схемы")):
+        proc = door(card, status)
+        proc.communicate(timeout=120)
+        check(f"--статус: {why} → отказ, карта не тронута", (True, True),
+              (proc.returncode != 0, st.map.read_text(encoding="utf-8") == before))
+    with open(st.lock, "a", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc = door("hr.sample-two", "plan")
+        # Без лока дверь кончает за время валидатора (~3 с): ждать надо дольше него.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=12)
+        check("--статус ждёт чужой лок карты по пути конфига", (None, "wip"),
+              (proc.poll(), status_of("hr.sample-two")))
+        fcntl.flock(held, fcntl.LOCK_UN)
+    out, err = proc.communicate(timeout=120)
+    check(f"--статус после лока записал ({err.strip()[-200:]})", (0, "plan"), (proc.returncode, status_of("hr.sample-two")))
+    after = st.map.read_text(encoding="utf-8").splitlines()
+    changed = [line for old, line in zip(before.splitlines(), after) if old != line]
+    check("--статус меняет одну строку карты, соседи на месте",
+          (len(before.splitlines()), ["        status: plan"], "plan"),
+          (len(after), changed, status_of("hr.sample-one")))
+
+
 SECTIONS = (section_lock, section_recheck, section_counts, section_open_card, section_fast_parse,
-            section_light_commit,
+            section_light_commit, section_set_status,
             section_wiring)
 
 

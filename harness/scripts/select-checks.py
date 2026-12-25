@@ -217,13 +217,14 @@ def load_yaml(path: Path):
     return yaml.load(path.read_text(encoding="utf-8"), Loader=loader) or {}
 
 
-def mechanism_inputs(root: Path) -> dict:
-    """Файл механизма → множество путей его входов. Шаблоны раскрывает тот же код, что у кэша ворот."""
+def mechanism_inputs(root: Path, only: set | None = None) -> dict:
+    """Файл механизма → множество путей его входов. Шаблоны раскрывает тот же код, что у кэша ворот.
+    only — только эти файлы механизмов: раскрытие шаблонов всего реестра идёт секунды."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import gates_cache  # noqa: PLC0415 — каталог скриптов добавлен строкой выше
     result = {}
     for mech in load_yaml(root / MECHANISMS).get("механизмы") or []:
-        if not mech.get("файл"):
+        if not mech.get("файл") or (only is not None and mech["файл"] not in only):
             continue
         result[mech["файл"]] = gates_cache.expand_inputs(mech.get("входы"), str(root))
     return result
@@ -364,6 +365,25 @@ RULES = (
 # (сверщики реестров судят его дёшево), предмет двери подмены. «Кто зовёт» и входы механизма сюда не входят — они дают
 # основную массу выбора.
 DIRECT_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "предмет двери", "входы проб", "новый файл")) + (CONVERGE_RULE,)
+
+# Правила без графа вызовов, переписи читателей и дверей — одна секунда на всё дерево. Ими предпроверка
+# очереди (merge-queue.py) решает, какие из `предпроверка_по_входам:` звать: сверка реестра, чей вход
+# ветка задела, краснела только в воротах очереди через 7–25 минут (25.12).
+CHEAP_RULES = tuple(r for r in RULES if r[0] in ("файл проверки", "самотест", "входы механизма", "входы проб",
+                                                  "новый файл"))
+
+
+def picked_cheaply(root: Path, names: list, files: list, added: set) -> list:
+    """Имена из names (в порядке gates.sh дерева root), задетые files дешёвыми правилами; added — файлы,
+    которые ветка добавила. Данные выбора — из root, как у обычного выбора очереди."""
+    checks = [c for c in parse_checks((root / GATES).read_text(encoding="utf-8")) if c.name in names]
+    train_data = load_yaml(root / TRAIN)
+    probe_spec = {**(train_data.get("входы_проб") or {}), **(train_data.get("входы_проб_очереди") or {})}
+    inputs = {"mechanism": mechanism_inputs(root, {check_file(c.words) for c in checks}),
+              "probes": probe_inputs(root, probe_spec),
+              "outside": set(train_data.get("вне_выбора") or ()), "added": set(added),
+              "added_judges": set(train_data.get("новые_файлы_судят") or ())}
+    return [c.name for c in checks if any(rule(c, f, inputs) for _, rule in CHEAP_RULES for f in files)]
 
 
 def first_reason(check: Check, files: list, inputs: dict, direct: bool = False):

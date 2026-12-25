@@ -1112,6 +1112,10 @@
     класс: C2
   "scripts/lib/install_mark.sh":
     класс: C2
+  "scripts/lib/prerequisites.sh":
+    класс: C2
+  "scripts/test_prerequisites_one_list.py":
+    класс: D
   "scripts/lib/claude_consent.py":
     класс: C2
   "scripts/test_clean_install_quiet.py":

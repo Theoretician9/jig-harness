@@ -26,7 +26,9 @@ for f in положить_пакет записать_версию_пакета 
 done
 # С заплатой С1 пакет кладёт агент (send_to_agent); стенд — сам себе агент, без sudo.
 fns+="$(extract send_to_agent)"$'\n'"$(extract agent_dir)"$'\n'"$(extract only_root_above)"
-printf '%s\n' "$fns" > "$tmp/lib.sh"
+# Судья предпосылок подключён, как в установщике: шаги 2 и 12 зовут его функции.
+judge_line=". '$here/scripts/lib/prerequisites.sh'"
+printf '%s\n' "$judge_line" "$fns" > "$tmp/lib.sh"
 export AS_AGENT= AGENT_USER="$(id -un)"
 
 new="$tmp/new"; dst="$tmp/home/STARTER-PACKAGE"
@@ -109,7 +111,7 @@ grep -q "запуск_от_агента.*mkdir -p '\$LOG_DIR/inbox/обрабо�
   && ok "п. 12: каталог обработано/ ставит шаг 7-а — и там, где диспетчер выключен" || bad "п. 12: в варианте А каталог обработано/ не создаёт никто"
 
 # ── проверка шага: причина провала и пульс ──
-: > "$tmp/check.sh"
+printf '%s\n' "$judge_line" > "$tmp/check.sh"
 for f in проверка вывод_провала стоп пульс_старт пульс_стоп рисует_svg кодер_svg поставить_рисование; do
   body=$(extract "$f"); [ -n "$body" ] || { echo "FAIL: функция $f не найдена в установщике"; exit 1; }
   printf '%s\n' "$body" >> "$tmp/check.sh"

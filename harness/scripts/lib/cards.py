@@ -14,6 +14,7 @@
     python3 scripts/lib/cards.py --selftest
     python3 scripts/lib/cards.py --границы <id> <файл>   # для bash-писателей
     … | python3 scripts/lib/cards.py --записать-карту <карта>  # запись карты из bash, текст со stdin
+    python3 scripts/lib/cards.py --статус <id> <статус> <карта>  # статус карточки под локом карты
 """
 from __future__ import annotations
 
@@ -266,6 +267,19 @@ def update_map(path, build, gate=None) -> None:
         except MapChanged:
             continue
     raise MapChanged(f"ОТКАЗ: карта менялась при каждой из {UPDATE_ATTEMPTS} попыток записи — не тронута")
+
+
+def set_status(text: str, card: str, status: str) -> str:
+    """Карта с новым статусом одной карточки: меняется только строка `status:` её блока."""
+    found = блок(text, card)
+    if not found:
+        raise MapRefused(f"ОТКАЗ: карточки «{card}» в карте нет")
+    body, start, end = found
+    new_body, count = re.subn(r"^([ \t]+status:[ \t]*)\S.*$", lambda m: m.group(1) + status,
+                              body, count=1, flags=re.M)
+    if not count:
+        raise MapRefused(f"ОТКАЗ: у карточки «{card}» нет строки status")
+    return text[:start] + new_body + text[end:]
 
 
 def validate_map(text: str, gate) -> None:
@@ -873,6 +887,15 @@ def главная(argv: list[str]) -> int:
         return 0
     if "--записать-карту" in argv:
         write_map(argv[argv.index("--записать-карту") + 1], sys.stdin.buffer.read())
+        return 0
+    if "--статус" in argv:
+        # Лок — из конфига, сверка — валидатором коммита: смена правила статус
+        # самодельным python и брала лок в корне проекта, мимо общего.
+        ид, статус, путь = argv[argv.index("--статус") + 1:argv.index("--статус") + 4]
+        with map_lock(lock_path()):
+            update_map(путь, lambda текст: set_status(текст, ид, статус),
+                       gate=Path(__file__).resolve().parent.parent / "pre-commit-gate.sh")
+        print(f"{ид}: status {статус}")
         return 0
     print(__doc__)
     return 0

@@ -36,15 +36,19 @@ DONE=(); OFF=(); FAILED=(); MANUAL=()
 шаг()       { echo; echo "== $1"; }
 
 # ── а) предусловия ───────────────────────────────────────────────────────────
-шаг "предусловия: git, python3, tmux, curl"
-missing=()
-for prog in git python3 tmux curl; do command -v "$prog" >/dev/null 2>&1 || missing+=("$prog"); done
-if (( ${#missing[@]} )); then
-  echo "ОТКАЗ: нет нужной программы: ${missing[*]}. Поставить её может администратор машины;" >&2
-  echo "       затем запустите установку снова." >&2
+# Что нужно без root — строки «все» общего списка harness/config/prerequisites.txt.
+шаг "предусловия"
+export PREREQUISITES_WHERE=своя
+# shellcheck source=lib/prerequisites.sh
+source "$HERE/lib/prerequisites.sh"
+missing="$(prerequisites_missing все)" || { echo "ОТКАЗ: список предпосылок не прочитан" >&2; exit 1; }
+if [[ -n "$missing" ]]; then
+  echo "ОТКАЗ: нет нужного на машине:" >&2
+  cut -f3 <<<"$missing" >&2
+  echo "       Поставить может администратор машины; затем запустите установку снова." >&2
   exit 1
 fi
-сделано "git, python3, tmux, curl есть"
+сделано "предусловия на месте"
 
 # ── значения установки ──────────────────────────────────────────────────────
 export HARNESS_HOME="${HARNESS_HOME:-$HOME/.harness}"

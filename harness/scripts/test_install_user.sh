@@ -59,6 +59,8 @@ mkdir -p "$pkg/config" "$pkg/scripts/lib"
 printf 'BACKUP_DIR="/var/backups/harness"\n' > "$pkg/config/harness.conf"
 echo 'jobs: []' > "$pkg/config/system-jobs.yaml"
 cp "$here/scripts/lib/config.sh" "$pkg/scripts/lib/config.sh"   # загрузчик конфига — настоящий
+cp "$here/scripts/lib/prerequisites.sh" "$pkg/scripts/lib/"
+for d in "$here/harness/config" "$here/config"; do [ ! -f "$d/prerequisites.txt" ] || cp "$d/prerequisites.txt" "$pkg/config/"; done
 cp "$here/scripts/lib/install_mark.sh" "$here/scripts/lib/claude_consent.py" "$pkg/scripts/lib/"
 cat > "$pkg/scripts/lib/process_library.py" <<'EOF'
 import sys

@@ -50,7 +50,12 @@
   * п32 судья карты упал и на ветке, и на master — находка;
   * п33 новый файл ветки уже лежит неотслеживаемым в основном дереве — отказ с перечнем и пометкой
     «одинаковы / разные», сами файлы не тронуты; лежащий под .gitignore слиянию не мешает, а
-    журнал задачи очередь коммитит сама — не находка.
+    журнал задачи очередь коммитит сама — не находка;
+  * п34 сверка из `предпроверка_по_входам:` зовётся, когда её берут дешёвые правила выбора: задетый
+    `входы_проб:` (не код) — отказ с именем, новый файл ветки (`новые_файлы_судят:`) — звалась;
+    посторонний файл — не звалась; имени сверки нет в gates.sh ветки — отказ с именем.
+  * п35 собранный документ из `предпроверка_пересобрать:` отстал в дереве слияния от данных обеих сторон —
+    перед сверкой по входам он собран заново генератором (как после rebase очереди): чисто.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py
@@ -689,6 +694,60 @@ def case_untracked_in_main(tmp: Path) -> None:
     mq.check("п33: заявки нет, ворота не шли", ([], False), (queued(s), gates_ran(s)))
 
 
+PERIODS_DATA = "data/periods.conf"
+INPUTS_JUDGE = f'echo x >> "$LOG_DIR/inputs.log"\n! grep -q плохо {PERIODS_DATA}\n'
+INPUTS_LISTED = (f"предпроверка_по_входам: [судья]\nвходы_проб:\n  {JUDGE}: [{PERIODS_DATA}]\n"
+                 f"новые_файлы_судят: [{JUDGE}]\n")
+
+
+def case_inputs_checks(tmp: Path) -> None:
+    # Поломка: сверку реестра предпроверка не зовёт — срок в конфиге при старом паспорте и проба без
+    # хозяина отказывали в воротах очереди через 7–25 минут (25.12); либо зовёт её на любую правку.
+    print("п34) сверка из предпроверка_по_входам — по своим входам, иначе не зовётся")
+    s = judge_stand(tmp, "p34", INPUTS_JUDGE, INPUTS_LISTED, files={PERIODS_DATA: "срок=10\n"})
+    trace = s.logs / "inputs.log"
+    mq.check("п34: вход задет, не код — отказ с именем", (3, [("проверка дерева", "судья")]),
+             branch_verdict(s, "p34a", {PERIODS_DATA: "срок=плохо\n"})[:2])
+    trace.unlink(missing_ok=True)
+    mq.check("п34: посторонний файл — чисто", (0, []), branch_verdict(s, "p34b", {"a.txt": "ветка\n"})[:2])
+    mq.check("п34: посторонний файл — сверка не звалась", False, trace.exists())
+    mq.check("п34: новый файл ветки — сверка звалась", (0, [], True),
+             (*branch_verdict(s, "p34c", {"docs/новый.md": "текст\n"})[:2], trace.exists()))
+    gates = s.read("scripts/gates.sh").replace('"судья"', '"судья-2"')
+    mq.check("п34: имени сверки нет в gates.sh — отказ с именем", (3, [("проверка дерева", "судья")]),
+             branch_verdict(s, "p34d", {"scripts/gates.sh": gates})[:2])
+
+
+GEN = """import pathlib, sys
+root = pathlib.Path(__file__).resolve().parent.parent
+items = (root / "data/items.txt").read_text(encoding="utf-8").splitlines()
+text = f"всего {len(items)}\\n" + "".join(f"- {item}\\n" for item in items)
+doc = root / "docs/doc.md"
+if sys.argv[1:] == ["--проверить"]:
+    sys.exit(0 if doc.is_file() and doc.read_text(encoding="utf-8") == text else 1)
+doc.write_text(text, encoding="utf-8")
+"""
+
+
+def built_doc(items: list) -> str:
+    return f"всего {len(items)}\n" + "".join(f"- {item}\n" for item in items)
+
+
+def case_inputs_rebuilt(tmp: Path) -> None:
+    # Поломка: сверка по входам судит собранный документ дерева слияния, который отстал от данных обеих
+    # сторон, — «устройство» краснело бы на каждом сдвиге master (замер 25.12), а очередь его пересобирает.
+    print("п35) собранный документ из предпроверка_пересобрать строится заново перед сверкой по входам")
+    listed = (f"предпроверка_по_входам: [судья]\nпредпроверка_пересобрать: [docs/doc.md]\n"
+              f"входы_проб:\n  {JUDGE}: [data/items.txt]\n")
+    files = {"scripts/gen.py": GEN, "data/items.txt": "б\nв\n", "docs/doc.md": built_doc(["б", "в"]),
+             "harness/config/mechanisms.yaml": "механизмы:\n- {файл: scripts/gen.py, собирает: docs/doc.md}\n"}
+    s = judge_stand(tmp, "p35", "python3 scripts/gen.py --проверить\n", listed, files=files)
+    branch, wt = s.tree("p35")
+    mq.commit_files(wt, {"data/items.txt": "б\nв\nг\n", "docs/doc.md": built_doc(["б", "в", "г"])}, "правка ветки")
+    mq.commit_files(s.proj, {"data/items.txt": "а\nб\nв\n", "docs/doc.md": built_doc(["а", "б", "в"])}, "master ушёл")
+    mq.check("п35: документ отстал в дереве слияния — пересобран, чисто", (0, []), checked_branch(s, branch)[:2])
+
+
 CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_master, case_pipeline,
          case_pipeline_auto, case_pipeline_missing, case_pipeline_ok,
          case_mutation_lost, case_mutation_twice, case_mutation_red_on_master, case_clean, case_door, case_dry,
@@ -697,7 +756,7 @@ CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_m
          case_tree_list_cut, case_judge_crashed, case_master_fixed, case_registry_markers, case_judge_hangs,
          case_texts_unrun, case_list_broken, case_check_renamed, case_package_moves, case_judge_data,
          case_table_broken, case_built_deleted, case_traces, case_map_judge_crashed,
-         case_untracked_in_main)
+         case_untracked_in_main, case_inputs_checks, case_inputs_rebuilt)
 
 
 def run_case(case, tmp: Path) -> None:

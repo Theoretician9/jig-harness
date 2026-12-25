@@ -6703,7 +6703,13 @@
     - 's@    return Path(settings\["LOG_DIR"\]) / "locks" / subdir / "dev-map.lock"@    return Path(settings["LOG_DIR"]) / "locks" / subdir / "other.lock"@'
     - 's@task.get("status") not in CLOSED_STATUSES:@True:@'
     - 's@    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}@    return yaml.safe_load(text) or {}@'
+    - 's@        with map_lock(lock_path()):@        with contextlib.nullcontext():@'
+    - 's@gate=Path(__file__).resolve().parent.parent / "pre-commit-gate.sh")@gate=None)@'
+    - 's@        raise MapRefused(f"ОТКАЗ: карточки «{card}» в карте нет")@        return text@'
     мутация_случай:
+    - '--статус ждёт чужой лок карты по пути конфига'
+    - '--статус: статус вне схемы → отказ, карта не тронута'
+    - '--статус: незнакомая карточка → отказ, карта не тронута'
     - 'Р-4 в каждой из 20 пар ровно одна карточка'
     - 'дубль существующего id → отказ «стало ≠ было + новые»'
     - 'карточка съела соседа, а YAML цел и число сходится → отказ «потеряла задачи»'
@@ -13233,6 +13239,18 @@
     - 'убранного новой версией файла в копии агента нет'
     - '__pycache__ вызвал .bak'
     - 'источник старше копии: копию откатило'
+  scripts/test_prerequisites_one_list.py:
+    механизм: scripts/lib/prerequisites.sh
+    доказательство: python3 scripts/test_prerequisites_one_list.py
+    подмена: PREREQUISITES_JUDGE
+    мутация:
+    - 's@программа) command -v "\$arg" >/dev/null 2>&1 ;;@программа) true ;;@'
+    - 's@if (\$3 != "все" @if ($3 != "никто" @'
+    - 's@= 0 \] || PREREQUISITES_WHERE=своя@= 0 ] \&\& PREREQUISITES_WHERE=своя@'
+    мутация_случай:
+    - 'строка в списке — осмотр машины называет'
+    - 'установка без root отказывает и называет строку'
+    - 'строка только для root — осмотр установки без root молчит'
   scripts/test_warden_no_transcripts.sh:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_warden_no_transcripts.sh
@@ -16038,6 +16056,20 @@
     - 'ф43-1: ни одного mq.возврат'
     - 'ф43-1: пик одновременных прогонов — ровно 2 места'
     - 'ф43-1: коды 0, 0, 3, 0'
+  # Сверки реестра по своим входам: выбор очереди берёт «сроки присмотра» на срок в конфиге, предпроверка
+  # зовёт из предпроверка_по_входам по дешёвым правилам (входы проб, новый файл); посторонний — никого.
+  scripts/test_select_checks_registry_inputs.py:
+    механизм: scripts/select-checks.py
+    доказательство: python3 scripts/test_select_checks_registry_inputs.py
+    подмена: SELECT_CHECKS
+    мутация:
+    - 's@"входы механизма", "входы проб",$@"входы механизма",@'
+    - 's@^                                                  "новый файл"))$@                                                  ))@'
+    - 's@^    return \[c.name for c in checks if any(rule(c, f, inputs) for _, rule in CHEAP_RULES for f in files)\]$@    return []@'
+    мутация_случай:
+    - '6 БОЛЬНОЙ: срок в harness.conf — предпроверка зовёт'
+    - '9 новая проба без хозяина'
+    - '7 mechanisms.yaml — обе'
   # Предпроверка подачи очереди: конфликт, карта, пайплайн по трейлеру и тексты мутаций судятся до заявки;
   # красное и на master не судится; дверь --без-предпроверки оставляет след с причиной.
   scripts/test_merge_queue_presubmit.py:
@@ -16060,11 +16092,11 @@
     - 's@set(map(select_checks.tree_path, entry_files(item)))@set(entry_files(item))@'
     - 's@^    variables = {"MECH_STARTER": select_checks.PACKAGE_ROOT.rstrip("/")}$@    variables = {"MECH_STARTER": str(where / "${STARTER_DIR}")}@'
     - 's@^            packaged\[name\] = name.removeprefix(select_checks.PACKAGE_ROOT)$@            continue@'
-    - 's@^    runs = run_tree_checks(ctx, folder / "tree", listed, env)$@    return []@'
+    - 's@^    runs = run_tree_checks(ctx, folder / "tree", listed + .*$@    return []@'
     - 's@^            del red\[name\]$@            pass@'
-    - 's@^        if any(path.endswith(CODE_SUFFIXES) or .*$@        if any(True@'
+    - 's@ if any(touches_code(path) for path in changed) else \[\]$@@'
     - 's@^        if branch_list is not None and name not in branch_list:$@        if True:@'
-    - 's@^    listed = tree_check_list(ctx.project, master)$@    listed = tree_check_list(ctx.project, tree)@'
+    - 's@tree_check_list(ctx.project, master, key) for key@tree_check_list(ctx.project, tree, key) for key@'
     - 's@^    return proc.returncode == 0 or (proc.returncode == 1 and not crashed)$@    return True@'
     - 's@^    checkout_copy(ctx, tree, tip, conflicts, folder / "tree")$@    checkout_copy(ctx, tip, tip, [], folder / "tree")@'
     - 's@^    checkout_copy(ctx, tree, tip, conflicts, folder / "tree")$@    checkout_copy(ctx, tree, tip, [], folder / "tree")@'
@@ -16084,6 +16116,10 @@
     - 's@^             if status == "A" and not task_journal(path) and @             if status == "A" and @'
     - 's@ "ls-files", "--others", "--exclude-standard", "-z", "--", \*fresh)$@ "ls-files", "--others", "-z", "--", *fresh)@'
     - 's@^    same = \[(ctx.project / path).is_file() and .* == raw$@    same = [True@'
+    - 's@select_checks.picked_cheaply(folder / "tree", by_inputs, changed,@(lambda *a: [])(by_inputs, changed,@'
+    - 's@{path for status, path in changes if status == "A"}@set()@'
+    - 's@^    found += missing_findings(\[name for name in by_inputs if name not in declared\],$@    found += missing_findings([],@'
+    - 's@^        rebuild_for_checks(ctx, folder / "tree", tree, lists\[REBUILT_KEY\])$@        pass@'
     мутация_случай:
     - 'п1: причина — предпроверка'
     - 'п2: код 0, отказов нет'
@@ -16124,6 +16160,10 @@
     - 'п33: код 3, названы оба файла и только они — отказ за журнал, который очередь коммитит сама'
     - 'п33: код 3, названы оба файла и только они — отказ за файл под .gitignore'
     - 'п33: пометка «одинаковы / разные» — разные названы одинаковыми'
+    - 'п34: вход задет, не код — отказ с именем — сверка по входам не зовётся'
+    - 'п34: новый файл ветки — сверка звалась — новый файл ветки дешёвым правилам не передан'
+    - 'п34: имени сверки нет в gates.sh — отказ с именем — пропавшая сверка молча не зовётся'
+    - 'п35: документ отстал в дереве слияния — пересобран, чисто — сверка судит отставший собранный документ'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
     механизм: scripts/merge-queue.py

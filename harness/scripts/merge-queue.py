@@ -4149,7 +4149,7 @@ def serve(ctx: Context, own: str) -> None:
 # в файлах для пакета, неотслеживаемые файлы основного дерева на месте новых файлов ветки. Судьи те же,
 # что у ворот очереди (pre-commit-gate.sh --devmap-only, mutation-probe.sh --сверить-тексты,
 # check-public-clean.py --файлы), а пайплайн — его трейлерная часть; проверки всего дерева — команды
-# gates.sh по списку предпроверка_дерева. Дерево слияния — git merge-tree, файлы — blob'ами, без
+# gates.sh по списку предпроверка_дерева, сверки реестра — по предпроверка_по_входам, если их входы задеты. Дерево слияния — git merge-tree, файлы — blob'ами, без
 # `git worktree`; судьи идут одновременно, каждый под пределом времени.
 # Красное и на master ветку не держит, но называется строкой. Судья без вердикта (упал, снят, не уложился) —
 # находка, а не «чисто».
@@ -4158,6 +4158,10 @@ MUTATION_TABLES = (("harness/config/invariants.yaml", "инварианты", "H
                    ("harness/config/probe-mutations.yaml", "пробы", "HARNESS_PROBE_MUTATIONS"))
 PRESUBMIT_TAIL_LINES = 12
 TREE_CHECKS_KEY = "предпроверка_дерева"
+# Сверки, которые зовутся, только если их берут дешёвые правила выбора по файлам ветки.
+INPUT_CHECKS_KEY = "предпроверка_по_входам"
+# Собранные документы, которые дерево предпроверки строит заново перед этими сверками, как очередь после rebase.
+REBUILT_KEY = "предпроверка_пересобрать"
 CODE_SUFFIXES = (".sh", ".py")
 # Данные самих проверок дерева (список исключений судьи) лежат здесь: их правка судится, как правка кода.
 JUDGE_DATA = ("harness/config/", ".yaml")
@@ -4442,14 +4446,14 @@ def checkout_copy(ctx: Context, tree: str, tip: str, conflicts: list[str], where
             raise Stop(6, f"предпроверка: дерево для проверок не собрано: {proc.stderr.strip()}")
 
 
-def tree_check_list(project: Path, ref: str) -> list[str] | None:
-    """Имена предпроверка_дерева в ref; ключа нет — пусто; None — ключ есть, а списка из него не вышло."""
+def tree_check_list(project: Path, ref: str, key: str = TREE_CHECKS_KEY) -> list[str] | None:
+    """Имена списка key в ref; ключа нет — пусто; None — ключ есть, а списка из него не вышло."""
     raw = blob(project, ref, TRAIN)
     try:
         data = (load_yaml(raw) or {}) if raw else {}
     except yaml.YAMLError:
         return None
-    listed = data.get(TREE_CHECKS_KEY, []) if isinstance(data, dict) else None
+    listed = data.get(key, []) if isinstance(data, dict) else None
     return [str(name) for name in listed] if isinstance(listed, list) else None
 
 
@@ -4468,30 +4472,56 @@ def run_tree_checks(ctx: Context, where: Path, names: list[str], env: dict) -> d
                                         names)))
 
 
-def missing_findings(missing: list[str], branch_list: list[str] | None) -> list[Finding]:
-    """Имени из списка нет в gates.sh ветки. Снятое веткой и из списка — переименование или вывод проверки."""
+def missing_findings(missing: list[str], branch_list: list[str] | None, key: str = TREE_CHECKS_KEY) -> list[Finding]:
+    """Имени из списка key нет в gates.sh ветки. Снятое веткой и из списка — переименование или вывод проверки."""
     found = []
     for name in missing:
         if branch_list is not None and name not in branch_list:
-            say_not_judged(f"{name}: ветка сняла проверку и в {select_checks.GATES}, и в {TREE_CHECKS_KEY}")
+            say_not_judged(f"{name}: ветка сняла проверку и в {select_checks.GATES}, и в {key}")
         else:
             found.append(Finding("проверка дерева", name, f"проверки нет в {select_checks.GATES}, "
-                                 f"а {TREE_CHECKS_KEY} ({TRAIN}) её называет"))
+                                 f"а {key} ({TRAIN}) её называет"))
     return found
 
 
+def touches_code(path: str) -> bool:
+    return path.endswith(CODE_SUFFIXES) or (path.startswith(JUDGE_DATA[0]) and path.endswith(JUDGE_DATA[1]))
+
+
+def rebuild_for_checks(ctx: Context, where: Path, tree: str, docs: list[str]) -> None:
+    """Собранные документы docs — заново генератором в дереве where: сверки по входам судят и их, а в дереве
+    слияния документ отстаёт от данных обеих сторон, пока его не пересоберёт очередь. Сбой генератора
+    скажет сама сверка."""
+    generators = built_files(ctx.project, tree)
+    for generator in dict.fromkeys(generators[doc] for doc in docs if doc in generators):
+        run_generator(where, generator)
+
+
 def tree_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: list[str], env: dict,
-                  folder: Path) -> list[Finding]:
+                  folder: Path, changes: list[tuple[str, str]]) -> list[Finding]:
     """Дешёвые проверки всего дерева кода по дереву слияния: очередь находила их красными через час ворот.
-    Красная и на master — беда не ветки. Список — из master: ветка не снимает с себя проверку."""
-    listed = tree_check_list(ctx.project, master)
-    if listed is None:
-        return [Finding(NO_VERDICT, "проверки дерева", f"{TREE_CHECKS_KEY} в {TRAIN} на master — не список имён")]
-    if not listed:
+    Проверки дерева — при правке кода или данных судей; сверки по входам — те, что берут дешёвые правила
+    выбора (данные выбора — дерева слияния). Красная и на master — беда не ветки. Списки — из master:
+    ветка не снимает с себя проверку."""
+    lists = {key: tree_check_list(ctx.project, master, key) for key in (TREE_CHECKS_KEY, INPUT_CHECKS_KEY, REBUILT_KEY)}
+    broken = [key for key, names in lists.items() if names is None]
+    if broken:
+        return [Finding(NO_VERDICT, "проверки дерева", f"{broken[0]} в {TRAIN} на master — не список имён")]
+    changed = [path for _, path in changes]
+    listed = lists[TREE_CHECKS_KEY] if any(touches_code(path) for path in changed) else []
+    by_inputs = lists[INPUT_CHECKS_KEY]
+    if not listed and not by_inputs:
         return []
     checkout_copy(ctx, tree, tip, conflicts, folder / "tree")
-    runs = run_tree_checks(ctx, folder / "tree", listed, env)
+    declared = declared_checks(folder / "tree")
+    picked = select_checks.picked_cheaply(folder / "tree", by_inputs, changed,
+                                          {path for status, path in changes if status == "A"}) if by_inputs else []
+    if picked:
+        rebuild_for_checks(ctx, folder / "tree", tree, lists[REBUILT_KEY])
+    runs = run_tree_checks(ctx, folder / "tree", listed + [name for name in picked if name not in listed], env)
     found = missing_findings([name for name in listed if name not in runs], tree_check_list(ctx.project, tree))
+    found += missing_findings([name for name in by_inputs if name not in declared],
+                              tree_check_list(ctx.project, tree, INPUT_CHECKS_KEY), INPUT_CHECKS_KEY)
     found += [no_verdict(name, proc) for name, proc in runs.items() if not has_verdict(proc)]
     red = {name: judge_tail(proc) for name, proc in runs.items() if is_red(proc)}
     if red:
@@ -4554,9 +4584,7 @@ def preview_findings(ctx: Context, master: str, tip: str, tree: str, conflicts: 
         if MAP in changed and MAP not in conflicts and map_raw is not None \
                 and (ctx.project / "scripts/pre-commit-gate.sh").is_file():
             jobs.append(pool.submit(map_findings, ctx, env, folder, map_raw, blob(ctx.project, master, MAP)))
-        if any(path.endswith(CODE_SUFFIXES) or (path.startswith(JUDGE_DATA[0]) and path.endswith(JUDGE_DATA[1]))
-               for path in changed):
-            jobs.append(pool.submit(tree_findings, ctx, master, tip, tree, conflicts, env, folder))
+        jobs.append(pool.submit(tree_findings, ctx, master, tip, tree, conflicts, env, folder, changes))
         if carried:
             jobs.append(pool.submit(trace_findings, ctx, tree, carried, env, folder))
         # Таблицы — до разбора карты: два разбора YAML в одном процессе идут по очереди, а прибор ждёт таблиц.

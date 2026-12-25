@@ -384,7 +384,10 @@ if grep -nE '[$]0|BASH_SOURCE' "$src" | grep -vE 'SCRIPT_DIR=|SELF=|^[0-9]+:[[:s
 check "$(grep -n "install --only-binary=av faster-whisper 'av<15'" "$src")" "only-binary=av" "голосовые: av берётся только колесом"
 check "$(awk 'index($0,"шаг_2в() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src")" "FAILED_LIST" "голосовые: отказ pip идёт в сводку, не стоп"
 # Д-4: iproute2 ставится, ловушка ERR кладёт ошибку в FAILED_LIST
-check "$(grep -n 'apt_поставить git tmux' "$src")" "iproute2" "шаг 2 ставит iproute2 (нужен ss)"
+# Строка шага 2 исполняется: пакеты в ней — из списка предпосылок, а не текстом.
+step2=$(awk 'index($0,"шаг_2() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src" | grep -E 'packages=|apt_поставить ')
+check "$(bash -c ". '$here/scripts/lib/prerequisites.sh'; делай() { echo \"\$1\"; }; f() { $step2
+}; f")" "apt_поставить .*iproute2" "шаг 2 ставит iproute2 (нужен ss)"
 awk '/^trap .rc=\$\?;/ {on=1} on {print} on && /ERR$/ {exit}' "$src" > "$tmp/errtrap.sh"
 [ -s "$tmp/errtrap.sh" ] || { echo "FAIL: ловушка ERR не найдена"; fail=1; }
 out=$(bash -c "set -Eeuo pipefail; SELF=x; FAILED_LIST=(); CURRENT_STEP='шаг 12'; CURRENT_CMD=''; . '$tmp/errtrap.sh'; trap 'printf \"FL: %s\n\" \"\${FAILED_LIST[@]}\"' EXIT; false" 2>/dev/null)

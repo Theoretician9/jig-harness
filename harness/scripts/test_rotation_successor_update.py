@@ -190,7 +190,7 @@ def updater_checks(stand: Stand) -> None:
     check("откат обновления: clear_rotation_request() снимает заявку", not (stand.panel / REQUEST_NAME).exists(),
           "заявка осталась")
     body = function_body(UPDATER.read_text(encoding="utf-8"), "_поставить_под_замком")
-    rollback_at = body.find("rollback_of=forward_archive")
+    rollback_at = body.find("_lay_previous(")
     clear_at = body.find("clear_rotation_request()", max(rollback_at, 0))
     check("_поставить_под_замком зовёт clear_rotation_request() на пути отката (после раскладки отката)",
           0 <= rollback_at < clear_at, f"раскладка отката @{rollback_at}, снятие заявки @{clear_at}")

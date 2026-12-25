@@ -35,6 +35,8 @@ REQUIRED = ("имя", "чьё", "критичность", "свежая", "бе�
 REQUIRED_BY_OWNER = {"харнес": ("использование",)}
 CRITICALITY = ("высокая", "обычная")
 INSTALLER_FILES = ("USTANOVIT.sh", "harness/scripts/install-docker.sh")
+# Пакеты шага 2 установщик берёт из этого списка, в его тексте имён нет.
+PREREQUISITES_FILE = "harness/config/prerequisites.txt"
 PACKAGE_TOKEN = re.compile(r"[a-z0-9][a-z0-9.+-]*")
 # Строки-сообщения (совет «поставьте …») установкой не считаются.
 MESSAGE_LINE = re.compile(r"^\s*(#|echo\b|printf\b|скажи\b|fail\b|warn\b)")
@@ -62,13 +64,15 @@ def installer_candidates():
 
 
 def installer_texts():
-    """(тексты файлов установщика, где искал). Нет установщика — пустой список."""
+    """(тексты файлов установщика, пакеты списка предпосылок, где искал). Нет установщика — пусто."""
     tried = installer_candidates()
     for directory in tried:
         if (directory / "USTANOVIT.sh").is_file():
-            return [(directory / name).read_text(encoding="utf-8")
-                    for name in INSTALLER_FILES if (directory / name).is_file()], tried
-    return [], tried
+            listed = directory / PREREQUISITES_FILE
+            return ([(directory / name).read_text(encoding="utf-8")
+                     for name in INSTALLER_FILES if (directory / name).is_file()],
+                    prerequisite_packages(listed.read_text(encoding="utf-8")) if listed.is_file() else set(), tried)
+    return [], set(), tried
 
 
 def installer_items(texts):
@@ -89,6 +93,12 @@ def installer_items(texts):
             packages.update(PIP_INSTALL.findall(line))
             npx.update(NPX_INSTALL.findall(line))
     return packages, npx
+
+
+def prerequisite_packages(text):
+    """Пакеты списка предпосылок: предпоследнее поле строки, «-» — ставит свой шаг."""
+    rows = [line.split("|") for line in text.split("\n") if line.strip() and not line.lstrip().startswith("#")]
+    return {package for row in rows for package in row[-2].split() if package != "-"}
 
 
 def part_names_for_installer(part):
@@ -192,6 +202,10 @@ def selftest():
         if got != want:
             failed += 1
             print(f"  ПРОВАЛ {title}: пакеты {sorted(got)}, ждали {sorted(want)}")
+    got = prerequisite_packages("# имя | пакеты\n\nss | root | программа | ss | iproute2 mtr | зачем\nnode | - | зачем\n")
+    if got != {"iproute2", "mtr"}:
+        failed += 1
+        print(f"  ПРОВАЛ список предпосылок: пакеты {sorted(got)}, ждали iproute2 и mtr")
     shape = {"имя": "перезагрузка", "чьё": "машина", "критичность": "высокая", "свежая": {"источник": "перезагрузка"},
              "текущая": {"команда": ["uname", "-r"]}, "безопасность": "перезагрузка", "задевает": [], "риск": "r"}
     door = {"дверь": "окно-ротации", "ключ": "AUTO_REBOOT_IN_ROTATION", "причина": "сама при смене сессии"}
@@ -204,7 +218,7 @@ def selftest():
         if got != expected:
             failed += 1
             print(f"  ПРОВАЛ {title}: замечаний {got}, ждали {expected}")
-    print(f"check-stack-registry --selftest: случаев {len(cases) + 3 + len(shape_cases)}, неудач {failed}")
+    print(f"check-stack-registry --selftest: случаев {len(cases) + 4 + len(shape_cases)}, неудач {failed}")
     return 1 if failed else 0
 
 
@@ -222,10 +236,11 @@ def main():
     judged = [p for p in registry["части"] if isinstance(p, dict) and p.get("чьё") != "чужое"]
     for part in registry["части"]:
         problems += check_part_shape(part) if isinstance(part, dict) else ["часть не словарь"]
-    texts, tried = installer_texts()
+    texts, listed, tried = installer_texts()
     packages = set()
     if texts:
         packages, npx = installer_items(texts)
+        packages |= listed
         problems += find_discrepancies(registry, packages, npx)
     else:
         print("сверка с установщиком невозможна: искал " + ", ".join(str(t) for t in tried))
