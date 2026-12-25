@@ -19490,6 +19490,20 @@
     - 'пропуск: тело heredoc — текст, не команда'
     - 'отказ: cd <проект> && cat > память/ORDERS.md (случай 12.11)'
     - 'отказ: mv ORDERS.md /tmp — увести файл тоже стереть'
+  scripts/hooks/test_owner_proof_write_guard.py:
+    механизм: scripts/hooks/owner_proof_write_guard.py
+    доказательство: python3 scripts/hooks/test_owner_proof_write_guard.py
+    подмена: OWNER_PROOF_GUARD_UNDER_TEST
+    мутация:
+    - 's@    real = os.path.realpath(path)@    real = os.path.normpath(path)@'
+    - 's@        logs = os.path.realpath(config.log_dir())@        logs = config.log_dir()@'
+    - 's@ or any(real == d or real.startswith(d + os.sep) for d in dirs)@@'
+    - 's@real.startswith(d + os.sep)@real.startswith(d)@'
+    мутация_случай:
+    - 'отказ: симлинк на журнал'
+    - 'отказ: LOG_DIR назван симлинком'
+    - 'отказ: Write inbox/новое.txt'
+    - 'пропуск: сосед с именем, начатым как закрытый каталог'
   scripts/hooks/test_package_write_guard.py:
     механизм: scripts/hooks/package_write_guard.py
     доказательство: python3 scripts/hooks/test_package_write_guard.py

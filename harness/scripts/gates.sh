@@ -787,6 +787,7 @@ done
 проверка "сторож файлов харнеса у копии" python3 scripts/hooks/test_harness_files_guard.py
 проверка "сторож секретов: файл раскладки без коммита" python3 scripts/hooks/test_secret_read_layout_trust.py
 проверка "сторож записи в пакет из копии" python3 scripts/hooks/test_package_write_guard.py
+проверка "сторож журналов-доказательств владельца" python3 scripts/hooks/test_owner_proof_write_guard.py
 проверка "манифест эталона-проба" python3 scripts/test_check_self_manifest.py
 проверка "сверка с пакетом-проба" python3 scripts/test_compare_with_package.py
 проверка "обёртка коммита-проба" bash scripts/test_git_commit_locked.sh
