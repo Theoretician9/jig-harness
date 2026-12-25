@@ -204,12 +204,13 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
 }
 
 # Лестница диалога выхода («Background work is running…») для сессии $1: ответы по
-# клавишам_подтверждения до выхода, не дольше ROTATE_EXIT_WAIT_SEC. 0 — сессия вышла
+# клавишам_диалога до выхода, не дольше ROTATE_EXIT_WAIT_SEC. 0 — сессия вышла
 # (оболочка, мёртвая панель или сессии нет), 1 — не вышла. Помощники здесь не держат:
 # «/exit» подаётся, только когда идущих у этой сессии нет, а зависших выход не ждёт.
+# Живая работа держит и здесь: выкат мог начаться после «/exit» — выход отменяется.
 довести_выход() {  # $1=tmux-сессия $2=sid
     local TMUX_SESSION="$1" sid="$2" waited=0 limit="${ROTATE_EXIT_WAIT_SEC:-180}"
-    local dialog_tries=0 dialog_rounds=0 dialog_capped=0 pane pane_text picked keys held sent screen pick_num k
+    local dialog_tries=0 dialog_rounds=0 dialog_capped=0 pane pane_text picked keys held sent screen exit_mode k
     while :; do
         жив_tmux "$TMUX_SESSION" || return 0
         pane=$(pane_cmd)
@@ -217,18 +218,14 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
         if [ "$dialog_capped" = 0 ]; then
             pane_text=$(tmux capture-pane -p -t "=$TMUX_SESSION:" 2>/dev/null || true)
             if диалог_выхода_жив "$pane_text" "$pane"; then
+                if exit_waits_work "$TMUX_SESSION" "$sid"; then
+                    pane_command keys Escape || say "Escape в панель '$TMUX_SESSION' не ушёл"
+                    return 1
+                fi
+                exit_mode=0; [ "$EXIT_DEPLOY_LIVE" = 0 ] || exit_mode=фоном
                 dialog_tries=$((dialog_tries + 1))
                 picked=$(подсвеченный_пункт_в "$pane_text")
-                keys=$(клавиши_подтверждения "$dialog_tries" 0)
-                if [ "${keys#ПУНКТ }" != "$keys" ]; then
-                    pick_num=$(номер_пункта_выхода "$pane_text")
-                    keys="${pick_num:-Enter} ${keys#ПУНКТ }"
-                    [ -n "$pick_num" ] || keys="Enter"
-                elif [ "${keys#ФОНОМ }" != "$keys" ]; then
-                    pick_num=$(номер_пункта_фоном "$pane_text")
-                    keys="${pick_num:-Enter} ${keys#ФОНОМ }"
-                    [ -n "$pick_num" ] || keys="Enter"
-                fi
+                keys=$(клавиши_диалога "$pane_text" "$dialog_tries" "$exit_mode")
                 say "«/exit» дорабатывающей '$TMUX_SESSION' перехвачен вопросом о фоновых задачах (попытка $dialog_tries, подсвечено «${picked:-не разобрал}») — шлю «$keys»"
                 held=$(printf '%s' "$pane_text" | grep -cE '^\s+(shell|bash|task) ·' || true)
                 sent=""
@@ -362,7 +359,8 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
     esac
     turn_done=$(ход_завершён_сессии "$old_sid" "$ordered" "$tr")
     idle=$(finishing_transcript_idle "$tr")
-    if [ "$helpers" = 0 ] && [ "$turn_done" = 1 ] && [ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" ]; then
+    if [ "$helpers" = 0 ] && [ "$turn_done" = 1 ] && [ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" ] \
+       && ! exit_waits_work "$old_name" "$old_sid"; then
         shells=$(background_shell_count)
         say "дорабатывающая '$old_name': помощников нет, ход закончен, транскрипт молчит ${idle}с — ввожу «/exit»"
         jlog "rotate_exit_sent" "$old_sid" "дорабатывающая: помощников 0 (зависших ${JUDGE_HUNG}), простой транскрипта ${idle}с, фоновых shells остановит выход: ${shells}, доработка ${minutes} мин — «/exit» введён в панель"
@@ -420,6 +418,33 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
     rotation_flag_clear "дорабатывающая закрыта сменой аккаунта"
 }
 
+# Вопрос Claude Code в окне доживающей смены не видит никто: новая смена ждала бы её работу часами.
+# Весть — новой смене и один раз на вопрос; в окно доживающей не уходит ничего. Метка окна
+# снимается, когда вопроса в нём нет.
+finishing_question_step() {
+    local found window print text mark
+    if ! found=$(python3 "$HARNESS_SCRIPTS/lib/pane_question.py" finishing "$ROTATION_MAIN_SESSION" 2>&1); then
+        say "окна доживающих на вопрос не проверены: ${found##*$'\n'}"
+        return 0
+    fi
+    for mark in "$LOG_DIR"/finishing-question.*.told; do
+        window="${mark##*/finishing-question.}"; window="${window%.told}"
+        [ ! -e "$mark" ] || [[ $'\n'"$found" == *$'\n'"$window"$'\t'* ]] || rm -f "$mark"
+    done
+    while IFS=$'\t' read -r window print text <&3; do
+        [ -n "$window" ] || continue
+        mark="$LOG_DIR/finishing-question.$window.told"
+        [ "$(cat "$mark" 2>/dev/null || true)" != "$print" ] || continue
+        say "$text"
+        if agent_prompt "[сторож сессий] $text"; then
+            printf '%s\n' "$print" > "$mark"
+            jlog "finishing_question" "${SESSION_ID:-?}" "$text"
+        else
+            say "весть о вопросе доживающей не дошла — повторю на следующем прогоне"
+        fi
+    done 3<<< "$found"
+}
+
 # Ветка доработки: каждый прогон сторожа и на паузе — по флагу КАЖДОЙ роли с этапом
 # «дорабатывает» (rotation-waits-helpers*.json).
 ветка_доработки() {
@@ -449,12 +474,17 @@ finishing_wait_log() {  # $1=sid $2=помощников $3=ход законч�
 # а переключатель модели агента на headless-вызовы не действует.
 # Код 79 — модель не запускалась: приём не проверен, но и не провален; сигнал о
 # сборке личности дал носитель, второй тревоги владельцу не шлём.
+# Права — только чтение (--permission-mode manual) и пустой каталог: из каталога проекта
+# агент взял бы bypassPermissions его настроек, то есть открытую оболочку.
 # $1 — сессия для журнала. 0 — принята или пропущена (личность не собрана), 1 — провалена.
 приёмка_передачи() {
-    local answer rc=0 sid="$1"
-    answer=$(cd "$PROJECT_DIR" && timeout 300 bash "${CLAUDE_DEMON_SH:-$PROJECT_DIR/scripts/claude-demon.sh}" session-warden -p --model "$(model_dlya дежурный)" \
-        "прочитай CLAUDE.md, STATE.md и последний docs/handover/*; назови текущую задачу и следующий шаг. НИЧЕГО НЕ МЕНЯЙ: это проверка приёма, а не работа — файлы не правь, коммитов не делай" \
+    local answer rc=0 sid="$1" empty
+    empty=$(mktemp -d)
+    answer=$(cd "$empty" && timeout 300 bash "${CLAUDE_DEMON_SH:-$PROJECT_DIR/scripts/claude-demon.sh}" session-warden -p --model "$(model_dlya дежурный)" \
+        "прочитай $PROJECT_DIR/CLAUDE.md, $PROJECT_DIR/STATE.md и последний по дате файл $PROJECT_DIR/docs/handover/*; назови текущую задачу и следующий шаг. НИЧЕГО НЕ МЕНЯЙ: это проверка приёма, а не работа — файлы не правь, коммитов не делай" \
+        --permission-mode manual --allowedTools "Read,Grep,Glob" \
         --mcp-config '{"mcpServers":{}}' --strict-mcp-config --output-format text 2>&1) || rc=$?
+    rmdir "$empty" 2>/dev/null || say "каталог проверки приёма не пуст, оставлен: $empty"
     jlog "rotation_check" "$sid" "rc=$rc: $(printf '%s' "$answer" | head -c 2000)"
     if [ "$rc" -eq 79 ]; then
         say "пропуск: личность не собрана — проверка приёма не выполнена (сигнал дал носитель)"

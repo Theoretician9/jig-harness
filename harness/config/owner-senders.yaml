@@ -85,19 +85,19 @@ probe_mask: '(^|/)test_|selftest'
 
 model_task:
   harness/demons/acceptance-watch.sh:
-    - {kind: card, key: "acceptance-watch:crash", why: "аварии приёмки (упала, карта не прошла валидатор после архива) — работа модели; волна 3", vid: [авария]}
+    - {kind: card, key: "acceptance-watch:crash", why: "аварии приёмки (упала, карта не прошла валидатор после архива) — работа модели; волна 3", vid: [служебное]}
     - {kind: card, key: "acceptance-watch:owner-queue", why: "очередь личной проверки выше OWNER_QUEUE_MAX — работа строителя проверок; владельцу в этом прогоне не уходит ничего"}
     - {kind: owner-only, why: "итог приёмки (принято / провал) — смена статусов в карте уже сама работа", vid: [авария, вопрос, отчёт]}
   harness/demons/checks-stream.sh:
     - {kind: owner-only, why: "итог потока проверок не чаще раза в сутки и только при неудаче (ключ красный и после отдыха, лимит, сбой агента, битая карта) — работа по тревогам уже лежит карточками, новой задачи весть не создаёт", vid: [авария, служебное]}
   harness/demons/check-builder.sh:
-    - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3", vid: [авария, служебное]}
+    - {kind: card, key: "check-builder:map-damaged", why: "порча карты строителем — срочная работа модели; волна 3", vid: [служебное]}
   harness/demons/disk-cleanup.sh:
     - {kind: card, key: "disk-cleanup:full", why: "диск занят после уборки — работа модели; волна 1", vid: [авария]}
   harness/demons/dispatcher-stall-watch.sh:
     - {kind: owner-only, why: "сообщение владельца осталось без ответа — весть, чтобы он не ждал молча; тракт приёма чинит этот же сторож", vid: [авария]}
   harness/demons/extensions-watch.sh:
-    - {kind: card, key: "extensions-watch:failed", why: "сбой расширения (RC != 0) — фраза «смотрю» обещает работу, которой ни у кого нет; волна 3", vid: [авария, служебное]}
+    - {kind: card, key: "extensions-watch:failed", why: "сбой расширения (RC != 0) — фраза «смотрю» обещает работу, которой ни у кого нет; волна 3", vid: [служебное]}
   harness/demons/heartbeat-watch.sh:
     - {kind: card, key: "heartbeat-watch:dead:*", why: "мёртвый демон поимённо — работа модели; волна 1", vid: [авария]}
     - {kind: card, key: "heartbeat-watch:mass", why: "много мёртвых разом — одна причина, одна карточка; волна 1", vid: [авария]}
@@ -107,15 +107,15 @@ model_task:
   harness/demons/memory-commit.sh:
     - {kind: card, key: "memory-commit:blocked", why: "правка памяти с панели не уходит в гит — работа модели; на 6-м обходе есть доска, но её читают только на старте смены; волна 1", vid: [авария, служебное]}
   harness/demons/memory-revision.sh:
-    - {kind: card, key: "memory-revision:findings", why: "находки ежемесячной ревизии памяти должны стать карточками по образцу project-revision; волна 3", vid: [авария, отчёт]}
+    - {kind: card, key: "memory-revision:findings", why: "находки ежемесячной ревизии памяти должны стать карточками по образцу project-revision; волна 3", vid: [служебное, отчёт, авария]}
   harness/demons/nightly-gates.sh:
-    - {kind: card, key: "nightly-gates:red", why: "красный итог ночных ворот — работа модели; волна 1", vid: [авария]}
-    - {kind: card, key: "nightly-gates:broken", why: "обрыв ночного прогона — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "nightly-gates:red", why: "красный итог ночных ворот — работа модели; волна 1", vid: [служебное, авария]}
+    - {kind: card, key: "nightly-gates:broken", why: "обрыв ночного прогона — работа модели; волна 1", vid: [служебное]}
   harness/demons/master-gates.sh:
-    - {kind: card, key: "master-gates:broken", why: "судья постоянного прогона не дошёл до итога — поломка прибора, работа модели; красное master несёт стоп-линия", vid: [авария]}
+    - {kind: card, key: "master-gates:broken", why: "судья постоянного прогона не дошёл до итога — поломка прибора, работа модели; красное master несёт стоп-линия", vid: [служебное]}
   harness/demons/nightly-mutations.sh:
-    - {kind: card, key: "nightly-mutations:red", why: "дыры полного прогона мутаций — проверка не видит поломки, работа модели", vid: [авария]}
-    - {kind: card, key: "nightly-mutations:broken", why: "прогон мутаций без итога, упёрся в предел или выронил записи — поломка прибора, работа модели", vid: [авария]}
+    - {kind: card, key: "nightly-mutations:red", why: "дыры полного прогона мутаций — проверка не видит поломки, работа модели", vid: [служебное]}
+    - {kind: card, key: "nightly-mutations:broken", why: "прогон мутаций без итога, упёрся в предел или выронил записи — поломка прибора, работа модели", vid: [служебное]}
     - {kind: owner-only, why: "жёлтое «прогнано K из N, дыр нет» — сведение, остаток добьёт следующий прогон через кэш", vid: [отчёт]}
   harness/demons/product-health.sh:
     - {kind: card, key: "product-health:trouble", why: "служба продукта сообщает о беде (линия продукта); волна 3", vid: [авария]}
@@ -128,8 +128,9 @@ model_task:
     - {kind: card, key: "sentinel:fail2ban-idle", why: "перебор SSH быстрее порога fail2ban идёт, а он никого не банит — причину ищет модель; медленный перебор вести не даёт; весть раз на эпизод, карточка снимается новым баном sshd или сутками без перебора", vid: [авария]}
     - {kind: owner-only, why: "стартовый доклад «всё поднято»: после плановой перезагрузки — под капот, после внезапной — в чат", vid: [служебное, авария]}
   harness/demons/server-hygiene.sh:
-    - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1", vid: [авария]}
-    - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1", vid: [авария]}
+    - {kind: card, key: "server-hygiene:violations", why: "нарушения потолков машины — пример владельца; волна 1", vid: [служебное]}
+    - {kind: card, key: "server-hygiene:exposed", why: "порт контейнера наружу без запора или сертификат сайта — аномалия владельцу сразу, карточка — работа модели", vid: [авария]}
+    - {kind: card, key: "server-hygiene:check-broken", why: "проверка гигиены сломана — работа модели; волна 1", vid: [служебное]}
     - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации", vid: [авария]}
   scripts/lib/account_usage.py:
     - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
@@ -231,12 +232,24 @@ vid_debt_max: 0
 # Кусок обязан попасть ровно в один такой зов — авария, переписанная в служебное, красит гейт.
 # Вид из переменной (`--вид "$kind"`) гейт не судит: его держат пробы самого сторожа.
 hood_calls:
+  harness/demons/acceptance-watch.sh: ["Приёмка задач упала и не отработала", '"$TEKST"']
   harness/demons/check-builder.sh: ['"$MAP_REFUSED"']
+  harness/demons/extensions-watch.sh: ['"$MSG" --вид служебное']
   harness/demons/heartbeat-watch.sh: ["Расход токенов за прошедшие сутки"]
   harness/demons/memory-commit.sh: ['"$FIRST_FAIL"']
-  harness/demons/nightly-mutations.sh: ["остальное добьёт следующий запуск"]
+  harness/demons/master-gates.sh: ["судья не дошёл до итога"]
+  harness/demons/memory-revision.sh: ["--вид служебное --task memory-revision:findings", '"$SUMMARY" --вид отчёт']
+  harness/demons/nightly-gates.sh: ["прогон ворот оборвался", "прогон ворот упёрся в предел", "Живая выборка ночных ворот без итога"]
+  harness/demons/nightly-mutations.sh:
+    - "остальное добьёт следующий запуск"
+    - "мутаций закончился без итога"
+    - "мутаций не стартовал"
+    - "мутаций упёрся в предел"
+    - "Дыр: $DYR"
+    - "выпало $VYPALO"
   harness/demons/resource-report.sh: ['"$TEXT" --вид отчёт']
   harness/demons/sentinel.sh: ["перезапустил сам"]
+  harness/demons/server-hygiene.sh: ["--task server-hygiene:violations", "проверка СЛОМАНА"]
   harness/demons/session-warden.sh:
     - "Лок пересоздан, сторож снова работает"
     - 'tg_send "$text" --не-досылать --вид служебное'   # смена ждёт ротацию: идут помощники

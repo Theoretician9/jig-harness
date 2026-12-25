@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Проба пульса 6в целым прогоном: повторный пинок — только при изменившемся
-# состоянии смены (отпечаток pulse.digest), а не по свежему транскрипту.
+# Проба пульса 6в целым прогоном: повторный пинок — только при новости для владельца
+# (отпечаток pulse.digest), а не по свежему транскрипту и не по движению работы.
+#
+# Слово владельца 22.12: «работа идёт, а новостей нет — молчать; писать только итог,
+# проблему или вопрос». Итог виден в карте: карточка сдана или пункт её списка закрыт.
 #
 # Больной случай копий 17–19.12.2026 (sample-27): ответ смены на пинок освежает
 # транскрипт, метка конца хода не обновилась — пульс видит «работа идёт» и пинает
@@ -110,7 +113,6 @@ CTX_WINDOW_TOKENS=400000  # не-секрет: размер окна модел�
 SILENCE_MAX_MIN=30
 PULSE_MAX_MIN=30
 PULSE_OWNER_MIN=60
-PULSE_DATA_PATHS="docs/handover STATE.md .tasks dev-map.yaml"
 LIMIT_STALL_MIN=20
 TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
@@ -134,7 +136,7 @@ stand() {
     mkdir -p "$T/log/inbox/обработано" "$T/state/panel-state"
     : > "$TRANSCRIPT"
     if [ "$1" = work ]; then
-        printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "plan", "blocked": "ждёт владельца"}, {"id": "hr.b", "status": "wip"}]}]}' \
+        printf '%s\n' '{"queue": [], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "plan", "blocked": "ждёт владельца"}, {"id": "hr.b", "status": "wip", "checklist": [{"label": "часть", "done": false}]}, {"id": "hr.c", "status": "wip"}]}]}' \
             > "$T/project/dev-map.yaml"
     else
         printf '%s\n' '{"queue": ["hr.a"], "lines": [{"id": "hr", "tasks": [{"id": "hr.a", "status": "plan", "blocked": "ждёт владельца: решение"}]}]}' \
@@ -188,6 +190,7 @@ commit() {
         && git -c user.name=t -c user.email=t@t commit -q -m "$1" ) >/dev/null 2>&1
 }
 SUBDIR="${TRANSCRIPT%.jsonl}/subagents"
+map_change() { sed -i "s/$1/$2/" "$T/project/dev-map.yaml"; }
 
 # П1: все карточки ждут, помощников нет, метка конца хода сутки старая; три обхода
 # подряд, между ними только ответ смены на пинок — пинок ровно один.
@@ -209,26 +212,39 @@ stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
 commit "передача" docs/handover/h.md; age_marks 31; run
 check 1 "$(kicks)" "П2б: коммит передачи между пинками не считается движением"
 
-# П2в: правка файла кода без коммита между пинками — движение.
+# П2в: правка файла кода без коммита между пинками — работа, а не новость.
 stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
 mkdir -p "$T/project/code"; echo "правка" > "$T/project/code/wip.py"; age_marks 31; run
-check 2 "$(kicks)" "П2в: незакоммиченная правка кода между пинками — пульс пинает"
-# Правка П2в — общая для всех случаев (stand() проекта не чистит): оставленная,
-# она меняла бы хеш рабочего дерева в П3 при коммите, и отпечаток без HEAD
-# проходил бы П3 зелёным.
+check 1 "$(kicks)" "П2в: незакоммиченная правка кода между пинками — новостей нет, пинка нет"
 rm -rf "$T/project/code"
 
-# П6: помощник писал между пинками, HEAD тот же — пинок есть (работа без коммитов).
+# П6: помощник писал между пинками — работа идёт, новостей нет.
 stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300
 mkdir -p "$SUBDIR"; echo '{}' > "$SUBDIR/h.jsonl"; touch -d "@$(ago 100)" "$SUBDIR/h.jsonl"; run
 touch "$SUBDIR/h.jsonl"; age_marks 31; run
-check 2 "$(kicks)" "П6: помощник отвечал между пинками — пульс пинает"
+check 1 "$(kicks)" "П6: БОЛЬНОЙ СЛУЧАЙ 22.12: помощники работают, новостей нет — пинка нет"
 rm -rf "$SUBDIR"
 
-# П3 (живость): то же, но между пинками новый коммит — пинок есть.
+# П3: между пинками только коммит кода — работа, а не итог.
 stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
 commit "работа" code/work.py; age_marks 31; run
-check 2 "$(kicks)" "П3: новый коммит между пинками — пульс пинает"
+check 1 "$(kicks)" "П3: коммит кода без закрытого пункта — пинка нет"
+
+# П7 (живость): карточка сдана — итог, о нём просят сказать.
+stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
+map_change '"hr.b", "status": "wip"' '"hr.b", "status": "test"'; age_marks 31; run
+check 2 "$(kicks)" "П7: карточка сдана между пинками — пульс просит итог"
+
+# П7б (живость): закрыт пункт списка карточки — итог части.
+stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
+map_change '"done": false' '"done": true'; age_marks 31; run
+check 2 "$(kicks)" "П7б: закрыт пункт списка — пульс просит итог"
+
+# П8: об итоге смена сказала сама — второй раз не просят.
+stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
+map_change '"done": false' '"done": true'; touch -d "@$(ago 31)" "$T/log/pulse.digest"; report 5; run
+age_marks 31; run
+check 1 "$(kicks)" "П8: отчёт смены после итога — новостей больше нет, пинка нет"
 
 # П4: слово владельца между пинками — пинок есть.
 stand blocked; answer 5; turn_end 1440; touched 5; report 64; owner_said 300; run

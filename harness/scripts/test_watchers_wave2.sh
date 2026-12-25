@@ -442,6 +442,8 @@ if mode == "clean":
     print("Гигиена: диск 41%, своп 0% — в норме"); sys.exit(0)
 if mode == "broken":
     print("Traceback (стенд): проверка сломана"); sys.exit(3)
+if mode == "exposed":
+    print("! порты опубликованы наружу и ЗАПОР НЕ СТОИТ (стенд): app-db:5432 на 0.0.0.0"); sys.exit(4)
 n = 1 if mode == "viol1" else 2
 print("Гигиена: диск 41%, своп 0%")
 for i in range(1, n + 1):
@@ -573,7 +575,7 @@ base_rcs() { local st; for st in $(steps_of "$1"); do cat "$T/$1-base/steps/$st.
 # Вид вестей по шагам: беда — авария, «повторю сам» и спокойный итог — под капот.
 # Шаг, которого здесь нет, дверь не зовёт.
 declare -A KINDS=(
-    [nightly-gates/n1-red]=авария [nightly-gates/n2-red-again]=авария [nightly-gates/n3-broken]=авария
+    [nightly-gates/n1-red]=служебное [nightly-gates/n2-red-again]=служебное [nightly-gates/n3-broken]=служебное
     [disk-cleanup/d1-full]=авария [disk-cleanup/d2-full-again]=авария [disk-cleanup/d3-report-broken]=авария
     [disk-cleanup/d5-full-pressure]=авария
     [heartbeat-watch/h1-one-dead]=авария [heartbeat-watch/h2-one-dead-again]=авария
@@ -581,8 +583,9 @@ declare -A KINDS=(
     [heartbeat-watch/h5-mass-again]=авария [heartbeat-watch/h6-mass-alive]=отчёт
     [memory-commit/m1-first-fail]=служебное [memory-commit/m3-max-fail]=авария
     [memory-commit/m5-fail-again]=служебное
-    [server-hygiene/y1-violations]=авария [server-hygiene/y2-violations-again]=авария
-    [server-hygiene/y3-check-broken]=авария [server-hygiene/y5-violations-attachment]=авария)
+    [server-hygiene/y1-violations]=служебное [server-hygiene/y2-violations-again]=служебное
+    [server-hygiene/y3-check-broken]=служебное)
+KINDS[server-hygiene/y5-violations-attachment]="авария служебное"  # дверь стенда отказала: вложение — аварией
 expect_kinds() {  # $1 = имя: вид каждой вести каждого шага
     local step
     for step in $(steps_of "$1"); do
@@ -684,6 +687,15 @@ case_check "server-hygiene y5: вложение ушло (дверь отказ�
 # y5 поднял ключ снова после зелёного — проверка по зелёному шагу y4:
 case_check "server-hygiene: после y4 ключ check-broken зелёный" "0" \
     "$(is_green "$T/server-hygiene-cur" server-hygiene:check-broken)"
+# Порт наружу или сертификат (код проверки 4) — аномалия: владельцу аварией со своим ключом.
+# Шаг только у проверяемого: эталон кода 4 не знал и счёл бы его поломкой проверки.
+run_step "$T/server-hygiene-cur" y6-exposed STAND_CHECK=exposed --
+case_check "server-hygiene y6: порт наружу — код 0" "0" "$(cat "$T/server-hygiene-cur/steps/y6-exposed.rc")"
+case_check "server-hygiene y6: порт наружу — вид вести «авария»" "авария" \
+    "$(judge kinds "$T/server-hygiene-cur/steps/y6-exposed.door")"
+expect_raised server-hygiene y6-exposed "server-hygiene:exposed"
+run_step "$T/server-hygiene-cur" y7-housekeeping STAND_CHECK=viol1 --
+expect_resolved server-hygiene y7-housekeeping "server-hygiene:exposed"
 fi
 
 # Данные отправителей: каждая запись ключа, который сторож волны поднимает,

@@ -15,9 +15,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import demon_parts  # noqa: E402
 from config import из_файла, корень_машины, путь_install_conf  # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
@@ -113,6 +115,12 @@ def пути_строки(строка: str, корень: Path):
             yield путь
 
 
+def новее_запуска(файл: Path, корень: Path, старт: int) -> list[Path]:
+    """Файлы службы, правленные после её старта (запас 5 с): сам файл и части, на которые он разрезан."""
+    части = demon_parts.parts_of(корень, файл.relative_to(корень).as_posix())
+    return [ф for ф in (файл, *части) if ф.stat().st_mtime > старт + 5]
+
+
 def устаревшие_сервисы(корень=КОРЕНЬ):
     """Сервисы, работающие на КОДЕ СТАРШЕ своего запуска.
 
@@ -155,8 +163,9 @@ def устаревшие_сервисы(корень=КОРЕНЬ):
             файл = Path(кусок)
             if not str(файл).startswith(str(корень)) or not файл.exists():
                 continue
-            if файл.stat().st_mtime > int(старт) + 5:
-                беда = (f"{юнит}: работает на старом коде — {файл} правился "
+            новые = новее_запуска(файл, корень, int(старт))
+            if новые:
+                беда = (f"{юнит}: работает на старом коде — {новые[0]} правился "
                         f"после запуска. Перезапустить: sudo systemctl restart {юнит}")
                 if беда not in беды:      # systemd печатает путь дважды: path= и argv[]
                     беды.append(беда)
@@ -209,7 +218,21 @@ def самотест():
         ok = False
         print("  ПЛОХО чужой путь попал под суд")
 
-    print("САМОТЕСТ %s: 4 пути, два — больные случаи"
+    # Процесс прочитал свои части при старте: правка одной части — тот же старый код в памяти.
+    with tempfile.TemporaryDirectory(prefix="external-callers-") as двор:
+        вход = Path(двор) / "scripts/tg-dispatcher.sh"
+        часть = Path(двор) / "scripts/lib/dispatcher_a.sh"
+        часть.parent.mkdir(parents=True)
+        for файл, правлен in ((вход, 1000), (часть, 5000)):
+            файл.write_text("", encoding="utf-8")
+            os.utime(файл, (правлен, правлен))
+        for старт, ждём, зачем in ((2000, [часть], "БОЛЬНОЙ СЛУЧАЙ: новее процесса только часть — служба на старом коде"),
+                                   (6000, [], "процесс новее всех файлов — служба свежая")):
+            вышло = новее_запуска(вход, Path(двор), старт)
+            ok = ok and вышло == ждём
+            print(f"  {'ок   ' if вышло == ждём else 'ПЛОХО'} {зачем}" + ("" if вышло == ждём else f": {вышло}"))
+
+    print("САМОТЕСТ %s: 6 путей, три — больные случаи"
           % ("ПРОЙДЕН" if ok else "ПРОВАЛЕН"))
     return 0 if ok else 1
 

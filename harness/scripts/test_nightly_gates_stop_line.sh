@@ -193,6 +193,7 @@ check "1 БОЛЬНОЙ: писатель: --живой-журнал — отд�
       "«$(sl_arg --живой-журнал)», журнал живой «$LIVE_ZHURNAL»"
 check "1 строка писателя — в журнале демона" "$(yes_no grep -q 'стоп-линия: красных 1' "$T/daemon.log")" \
       "журнал демона: «$(tail -3 "$T/daemon.log" | tr '\n' ' ')»"
+check "2 красный итог снимка без своей карточки — владельцу аварией" "$(sent '--вид авария')" "вид не авария"
 check "2 БОЛЬНОЙ: красный итог — --task nightly-gates:red не позван" "$(sent 'nightly-gates:red' | tr 01 10)" \
       "в вести: «$(told)»"
 check "2 красный итог — --resolve nightly-gates:red позван" "$(called '--resolve nightly-gates:red')" \

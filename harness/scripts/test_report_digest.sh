@@ -378,7 +378,13 @@ case_check "длинное: беда длиннее потолка правил 
 : > "$API_LOG"
 case_check "длинное: второй прогон — ноль пересылок" "0 0" "$(digest) $(api_calls sendMessage)"
 scene pravila
-hood_row harness/demons/stand_lesson.sh служебное "Ворота красные, урок усвоен $STAMP"
+# Текст сцены — разбор себя, который сторож переписки отвергает. Голое «урок» он
+# пропускает (занятие курса): без этой сверки сцена тихо перестала бы судить отказ.
+LESSON_TEXT="Ворота красные, урок на будущее $STAMP"
+case_check "правила: сторож переписки отвергает текст сцены" "1" \
+    "$(printf 'найдено под капотом (harness/demons/stand_lesson.sh): %s' "$LESSON_TEXT" \
+        | python3 "$HERE/check-channel-messages.py" >/dev/null 2>&1; echo $?)"
+hood_row harness/demons/stand_lesson.sh служебное "$LESSON_TEXT"
 hood_row harness/demons/nightly-gates.sh служебное "Ночные ворота: проверка не прошла $STAMP" nightly-gates:red
 RC=$(digest)
 case_check "правила: отказ правил (код 4) — карточка беды есть, строка за ней разобрана, прогон 0" "0 есть есть" \

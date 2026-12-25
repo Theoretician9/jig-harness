@@ -52,6 +52,7 @@ CONF
 cat > "$PROJECT/scripts/tg_send.sh" <<'KANAL'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "$LOG_DIR/kanal.txt"
+printf '%s\n' "${*:2}" >> "$LOG_DIR/kanal-vidy.txt"
 KANAL
 chmod +x "$PROJECT/scripts/tg_send.sh"
 
@@ -117,7 +118,9 @@ echo "── БОЛЬНОЙ СЛУЧАЙ 27.09: первый отказ гово
 krasnyj_gejt
 printf 'правка с панели\n' > "$PROJECT/память/запись.md"
 progon
-case_check "владельцу сказано один раз" "1" "$(skazano)"
+case_check "весть одна" "1" "$(skazano)"
+case_check "БОЛЬНОЙ СЛУЧАЙ 24.12: первый отказ — под капот, не владельцу" \
+    "--вид служебное" "$(cat "$STAND/zhurnal/kanal-vidy.txt")"
 case_check "слова «разберусь» в сообщении нет" \
     "нет" "$(grep -q 'разберусь' "$STAND/zhurnal/kanal.txt" && echo да || echo нет)"
 case_check "сказано, что демон повторит сам" \
@@ -144,6 +147,7 @@ case_check "второго сообщения нет — обходы не сп�
 echo "── отказ держится дольше порога: долг на доску и одно слово владельцу ──"
 progon
 case_check "о затянувшемся отказе сказано ОДИН раз" "2" "$(skazano)"
+case_check "на пороге — владельцу, аварией" "--вид авария" "$(tail -n 1 "$STAND/zhurnal/kanal-vidy.txt")"
 case_check "долг записан на доску — смена увидит его в стартовом отчёте" \
     "да" "$(doska_est)"
 progon

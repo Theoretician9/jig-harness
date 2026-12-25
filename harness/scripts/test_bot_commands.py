@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+import demon_parts  # noqa: E402
+
 путей = неудач = 0
 
 
@@ -138,7 +141,7 @@ for слово in ("напиши на admin@copy_a_bot", "pause@copy_a_bot"):
     else:
         путь_плохо(f"«{слово}» разобрано как команда «{вышло.stdout.strip()}» (код {вышло.returncode})")
 
-ДИСПЕТЧЕР = (КОРЕНЬ / "scripts" / "tg-dispatcher.sh").read_text(encoding="utf-8")
+ДИСПЕТЧЕР = demon_parts.inline(КОРЕНЬ, "scripts/tg-dispatcher.sh")   # точка входа вместе с частями
 print("── команда с ИМЕНЕМ в сообщении ──")
 # БОЛЬНОЙ СЛУЧАЙ 13.09.2026 (ревью кода, F-06): «панель наружу my.example.com»
 # сверялось точным совпадением строки и командой не считалось — имя уходило в

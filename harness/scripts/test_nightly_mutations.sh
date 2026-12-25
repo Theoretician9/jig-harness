@@ -40,6 +40,8 @@ mkdir -p "$T/proekt/scripts" "$T/hb" "$T/log"
 cat > "$T/proekt/scripts/tg_send.sh" <<'TG'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$TG_LOG"
+# Дверь доставила, а писатель карточку не завёл: так её отказ видит звонящий.
+[ -z "${STAND_TASK_FAIL:-}" ] || echo "tg_send: задача НЕ заведена (3)" >&2
 TG
 chmod +x "$T/proekt/scripts/tg_send.sh"
 cat > "$T/proekt/scripts/alert-task.py" <<'ALERT'
@@ -121,7 +123,7 @@ check "1 БОЛЬНОЙ: весть с ключом nightly-mutations:broken" "$
       "в вести: «$(tg_text)»"
 check "1 БОЛЬНОЙ: весть несёт последнюю строку прибора" "$(has 'успела-строка' "$T/tg.log")" \
       "в вести: «$(tg_text)»"
-check "1 БОЛЬНОЙ: исход отправки в журнале" "$(has 'канал: отправлено владельцу' "$T/daemon.log")" "строки нет"
+check "1 БОЛЬНОЙ: исход отправки в журнале" "$(has 'канал: дверь приняла весть' "$T/daemon.log")" "строки нет"
 check "1 БОЛЬНОЙ: метка свежести стоит и на пределе" "$(yes_if [ -s "$HB" ])" "метки нет"
 check "1 БОЛЬНОЙ: штамп вести записан эпохой" \
       "$(yes_if grep -qE '^[0-9]{9,}$' "$STAMP")" "штамп: «$(cat "$STAMP" 2>/dev/null)»"
@@ -166,6 +168,8 @@ start_daemon 0.05 holes124.sh 24
 wait_daemon "$LAST_PID" 20
 check "4 БОЛЬНОЙ: итог с кодом 124 — «упёрся» нет" "$(hasnt 'упёрся' "$T/daemon.log")" \
       "демон принял 3 дыры с кодом 124 за предел"
+check "4 дыры: весть под капот с ключом карточки" "$(has '--вид служебное --task nightly-mutations:red' "$T/tg.log")" \
+      "весть: «$(tg_text)»"
 check "4 БОЛЬНОЙ: весть с ключом nightly-mutations:red" "$(has 'nightly-mutations:red' "$T/tg.log")" \
       "в вести: «$(tg_text)»"
 check "4 БОЛЬНОЙ: весть несёт число дыр 3" "$(yes_if grep -qE '(^|[^0-9])3([^0-9]|$)' "$T/tg.log")" \
@@ -226,6 +230,8 @@ EMPTY
 start_daemon 0.05 empty.sh 24
 wait_daemon "$LAST_PID" 20
 check "9 БОЛЬНОЙ: пустой прогон не назван «дыр нет»" "$(hasnt 'дыр нет' "$T/daemon.log")" "демон счёл пустой прогон чистым"
+check "9 обрыв: весть под капот с ключом карточки" "$(has '--вид служебное --task nightly-mutations:broken' "$T/tg.log")" \
+      "весть: «$(tg_text)»"
 check "9 БОЛЬНОЙ: весть с ключом nightly-mutations:broken" "$(has 'nightly-mutations:broken' "$T/tg.log")" \
       "в вести: «$(tg_text)»"
 check "9 БОЛЬНОЙ: тревоги не погашены" "$(hasnt 'resolve' "$T/alert.log")" \
@@ -298,6 +304,16 @@ start_daemon 1 clean.sh 24
 wait_daemon "$LAST_PID" 30
 check "14 чистый итог — метка стоит, вести нет" \
       "$([ -s "$HB" ] && [ ! -s "$T/tg.log" ] && echo 1 || echo 0)" "весть: «$(tg_text)»"
+
+# (15) БОЛЬНОЙ: весть ушла, а карточка не завелась — штампа нет: следующий прогон позовёт
+# дверь и писателя снова, а не промолчит сутки.
+STAND_TASK_FAIL=1 start_daemon 1 torn.sh 24
+wait_daemon "$LAST_PID" 30
+check "15 БОЛЬНОЙ: карточка не завелась — весть ушла" "$(has 'nightly-mutations:broken' "$T/tg.log")" \
+      "весть: «$(tg_text)»"
+check "15 БОЛЬНОЙ: карточка не завелась — штампа нет" "$(yes_if [ ! -e "$STAMP" ])" \
+      "штамп: «$(cat "$STAMP" 2>/dev/null)»"
+check "15 журнал демона «карточка НЕ заведена»" "$(has 'карточка НЕ заведена' "$T/daemon.log")" "строки нет"
 
 if [ "$failed" = 0 ]; then echo "ПРОБА ЗЕЛЁНАЯ: случаев $total"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: неудач $failed из $total"; exit 1

@@ -95,6 +95,7 @@ printf '#!/usr/bin/env bash\necho отвязан >> "%s"\n' "$T/detached.txt" > 
 # как строка состояния Claude Code: простой панели тогда не набирается никогда.
 cat > "$T/old-agent.sh" <<OLD
 REDRAW=""
+[ -s "$T/in-old" ] && { bash -c "\$(cat "$T/in-old")" & }
 [ -s "$T/redraw" ] && { ( while :; do printf '4 shells still running\\n'; sleep 2; done ) & REDRAW=\$!; }
 while IFS= read -r line; do
     printf '%s\n' "\$line" >> "$T/pane-old.txt"
@@ -317,6 +318,28 @@ with open(path, "a", encoding="utf-8") as f:
 PY7
     rm -f "$T/log/turn-end.$SESSION.stamp"
 }
+
+# Потомок окна старой держит замок выката — как deploy.sh, запущенный фоновой задачей смены.
+deploy_in_old() {  # $1 = секунд
+    # Каталог замка создаёт сам выкат: stand() стирает каталог журналов.
+    printf 'mkdir -p "%s"; exec 7>>"%s"; flock 7; exec sleep %s\n' \
+        "$T/log/locks" "$T/log/locks/deploy.lock" "$1" > "$T/deploy.sh"
+    printf '%s\n' "bash $T/deploy.sh" > "$T/in-old"
+}
+echo "Ф10. БОЛЬНОЙ СЛУЧАЙ 19.12: старая ведёт выкат — «/exit» ждёт его"
+deploy_in_old 900; stand done 30
+wait_for 30 pgrep -P "$OLD_PID" -x sleep >/dev/null || { echo "ПРОБА СЛОМАНА: Ф10 — подставной выкат не начался"; exit 2; }
+run
+case_check "Ф10 «/exit» не подан: в окне выкат" "0" "$(grep -cx '/exit' "$T/pane-old.txt")"
+case_check "Ф10 старая жива тем же процессом" "$OLD_PID" "$(tmux display-message -p -t "=$OLD_NAME:" '#{pane_pid}' 2>/dev/null || echo нет)"
+case_check "Ф10 ожидание записано в журнал" "1" "$(grep -c '"event":"rotate_exit_held"' "$T/log/rotation.jsonl")"
+run
+case_check "Ф10 второй прогон ждёт дальше, записи не повторяет" "0 1" \
+    "$(grep -cx '/exit' "$T/pane-old.txt") $(grep -c '"event":"rotate_exit_held"' "$T/log/rotation.jsonl")"
+pkill -P "$OLD_PID" -x sleep; sleep 0.5; run
+case_check "Ф10 выкат кончился — «/exit» подан, флаг снят" "1 нет" \
+    "$(grep -cx '/exit' "$T/pane-old.txt") $([ -e "$FLAG" ] && echo есть || echo нет)"
+rm -f "$T/in-old"
 
 echo "Ф9. ход оборван лимитом: метки нет, транскрипт кончается turn_duration — «/exit»"
 stand done 30; limit_tail 100; run

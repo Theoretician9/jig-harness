@@ -261,6 +261,24 @@ GATE=$(body rotation_helpers_gate)
 case_check "ворота зовут rotation_helpers_verdict" \
     "да" "$(yes_no grep -q 'rotation_helpers_verdict ' <<< "$GATE")"
 
+# ── 5б. слова о выпущенной очереди: запуск и письмо — разные поручения ──────
+NOTEF="$STAND/note.sh"
+body rotation_queue_note > "$NOTEF"
+note() { LC_ALL=C bash -c 'source "$1"; rotation_queue_note "$2"' _ "$NOTEF" "$1"; }
+LETTER="2. a0c57aae — возобновление, —, —"
+LAUNCH="1. ревью части — harness-worker, opus, hr.x#1"
+FILE_LINE="Полные поручения (prompt целиком): /стенд/очередь.jsonl"
+GOT=$(note "$LETTER"$'\n'"$FILE_LINE")
+case_check "БОЛЬНОЙ СЛУЧАЙ: отложенное письмо SendMessage не названо запуском помощника" \
+    "нет да" "$(yes_no grep -q 'запусков помощников' <<< "$GOT") $(yes_no grep -q '1 писем помощникам.*SendMessage.*a0c57aae.*/стенд/очередь.jsonl' <<< "$GOT")"
+GOT=$(note "$LAUNCH"$'\n'"$LETTER"$'\n'"$FILE_LINE")
+case_check "запуск и письмо в одной очереди названы порознь" \
+    "да" "$(yes_no grep -q '1 запусков помощников.*ревью части.*1 писем помощникам.*a0c57aae' <<< "$GOT")"
+GOT=$(note "$LAUNCH"$'\n'"$FILE_LINE")
+case_check "одни запуски — о письмах ни слова" "да нет" \
+    "$(yes_no grep -q '1 запусков помощников' <<< "$GOT") $(yes_no grep -q 'SendMessage' <<< "$GOT")"
+case_check "очередь пуста — фразы нет" "" "$(note "")"
+
 # ── 6. снятие флага и выпуск очереди (R-4, R-13) ────────────────────────────
 KICK=$(body подхватить_работу)
 case_check "тело подхватить_работу вынуто" "да" "$([ -n "$KICK" ] && echo да || echo нет)"

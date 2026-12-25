@@ -625,9 +625,13 @@ journal() {  # вердикт, имя-гейта
 # по ~8 минут). Возврат нулевой нарочно: `проверка || fail` под set -e иначе
 # оборвал бы хук на первом же красном.
 GATE_FAILURES=()
-fail() {
+GATE_REASONS=()
+# Причина — первые строки вывода гейта: в них находки, ниже — пояснения. Итог печатает
+# её снова, потому что очередь слияния хранит только хвост вывода, а гейт шёл раньше.
+fail() {  # имя [вывод гейта]
     echo "[pre-commit] GATE FAIL: $1" >&2
     GATE_FAILURES+=("$1")
+    [ -n "${2:-}" ] && GATE_REASONS+=("[$1] $(printf '%s\n' "$2" | grep -v '^[[:space:]]*$' | head -6)")
     return 0
 }
 
@@ -703,6 +707,7 @@ file_names_gate() {  # 3в: имена НОВЫХ файлов кода — ла
     journal fail "$(IFS=,; echo "${GATE_FAILURES[*]}")"
     echo "[pre-commit] КОММИТ ОСТАНОВЛЕН: красных гейтов ${#GATE_FAILURES[@]}:" >&2
     printf '  - %s\n' "${GATE_FAILURES[@]}" >&2
+    [ "${#GATE_REASONS[@]}" -gt 0 ] && printf '%s\n' "${GATE_REASONS[@]}" >&2
     exit 1
 }
 
@@ -749,7 +754,7 @@ here_only_gates() {  # ключ — только из install.conf паспор�
     local quarantined qrc=0
     case " пайплайн безопасность тесты_до_кода " in
         *" $name "*) echo "карантин не действует на $name: гейт трубы pre-commit" >&2
-                     fail "$name"; return 0 ;;
+                     fail "$name" "$out"; return 0 ;;
     esac
     quarantined=$(python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/gates-quarantine.py" \
             --гейт "$name" --карантин "${PROJECT_DIR:-$PWD}/harness/config/gates-quarantine.yaml" \
@@ -760,7 +765,7 @@ here_only_gates() {  # ключ — только из install.conf паспор�
         journal yellow "$name"
         return 0
     fi
-    fail "$name"
+    fail "$name" "$out"
 }
 
 if [ "${1:-}" = "--selftest-runner" ]; then
@@ -781,7 +786,14 @@ if [ "${1:-}" = "--selftest-runner" ]; then
     ( гейт "проба-здесь" bash -c 'exit 2' >/dev/null 2>&1; подвести >/dev/null 2>&1 ) || RC_HERE=$?
     [ "$RC_HERE" = 1 ] \
         || { echo "САМОТЕСТ ПРОВАЛЕН: гейт «здесь» после runner не остановил коммит (код $RC_HERE)"; exit 1; }
-    echo "САМОТЕСТ ПРОЙДЕН: 3 пути (окружение не включает runner, судимое runner не перегоняется, «здесь» валит)"
+    # Очередь слияния хранит хвост вывода: причина красного гейта обязана стоять в итоге,
+    # а не только там, где гейт шёл (25.12.2026 итог назвал «кириллица_в_именах» без строки).
+    SUMMARY=$( ( RUNNER_JUDGED=0; GATE_FAILURES=()
+                 гейт "проба-причина" bash -c 'echo "a.sh:3: ПРИЧИНА-ПРОБЫ"; seq 50; exit 2' >/dev/null 2>&1
+                 подвести ) 2>&1 >/dev/null || true)
+    [[ "$SUMMARY" == *"ПРИЧИНА-ПРОБЫ"* ]] \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: итог красного гейта без строки причины: $SUMMARY"; exit 1; }
+    echo "САМОТЕСТ ПРОЙДЕН: 4 пути (окружение не включает runner, судимое runner не перегоняется, «здесь» валит, причина в итоге)"
     exit 0
 fi
 
@@ -1128,7 +1140,7 @@ syntax_gate
 # держит это правило с 12.08.2026, но видит только НАБРАННЫЕ команды: файл,
 # записанный редактором, шёл мимо. 09.09.2026 так дважды за вечер, и во второй
 # раз в лог уехала строка подключения с паролем. Гейт закрывает второй путь.
-python3 "$SCRIPT_DIR/check-cyrillic-in-names.py" <<< "$CHANGED" || fail "кириллица_в_именах"
+гейт "кириллица_в_именах" python3 "$SCRIPT_DIR/check-cyrillic-in-names.py" <<< "$CHANGED"
 
 file_names_gate
 

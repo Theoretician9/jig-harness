@@ -30,6 +30,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
+
 # Дверь пробы мутаций: путь к копии сборщика; нет переменной — сборщик рядом с пробой.
 REPORT = Path(os.environ.get("HARNESS_STATUS_REPORT_UNDER_TEST") or HERE / "status-report.py")
 WIDGET = HERE / "status_widget.py"
@@ -1239,7 +1242,7 @@ class LiveMapText(unittest.TestCase):
 class DispatcherBranch(unittest.TestCase):
     def test_k28_dispatcher_routes_w_prefix(self):
         """К-28. handle_callback: ветка w:* зовёт lib/widget_buttons.py press раньше общего ответа."""
-        text = (HERE / "tg-dispatcher.sh").read_text(encoding="utf-8")
+        text = demon_parts.inline(HERE.parent, "scripts/tg-dispatcher.sh")
         body = text[text.index("handle_callback() {"):]
         body = body[:body.index("\n}\n")]
         branch = [line for line in body.splitlines() if line.strip().startswith("w:*)")]

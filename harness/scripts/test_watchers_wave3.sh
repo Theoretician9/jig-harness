@@ -788,14 +788,14 @@ base_rcs() { local st; for st in $(steps_of "$1"); do cat "$T/$1-base/steps/$st.
 # Шаг, которого здесь нет, дверь не зовёт. b3: метки плановой перезагрузки на стенде
 # нет — перезагрузка внезапная, и зелёный итог владелец обязан увидеть.
 declare -A KINDS=(
-    [acceptance-watch/a1-crash]=авария [acceptance-watch/a2-crash-again]=авария
-    [acceptance-watch/a3-map-broken]=авария [acceptance-watch/a4-green]=отчёт
+    [acceptance-watch/a1-crash]=служебное [acceptance-watch/a2-crash-again]=служебное
+    [acceptance-watch/a3-map-broken]=служебное [acceptance-watch/a4-green]=отчёт
     [check-builder/c1-map-bad]=служебное [check-builder/c2-map-bad-again]=служебное
     [check-builder/c3-tasks-deleted]=авария
-    [extensions-watch/x1-fail]=авария [extensions-watch/x2-fail-again]=авария
+    [extensions-watch/x1-fail]=служебное [extensions-watch/x2-fail-again]=служебное
     [extensions-watch/x3-changed]=служебное
-    [memory-revision/r1-findings]=авария [memory-revision/r2-findings-again]=авария
-    [memory-revision/r3-clean]=отчёт [memory-revision/r5-findings-attachment]=авария
+    [memory-revision/r1-findings]=служебное [memory-revision/r2-findings-again]=служебное
+    [memory-revision/r3-clean]=отчёт
     # p2 — состояние прежнее, дверь молчит; p3 и p5 — отбой тревоги, владелец её видел.
     [product-health/p1-bad]=авария [product-health/p3-ok]=авария
     [product-health/p4-dead]=авария [product-health/p5-ok]=авария
@@ -803,6 +803,7 @@ declare -A KINDS=(
     [session-warden/w1-no-session-start-fails]=авария
     [session-warden/w3-agent-present]=авария   # метки отчёта на стенде нет: «смена не отчитывается»
     [session-warden/w4-shell-start-fails]=авария)
+KINDS[memory-revision/r5-findings-attachment]="авария служебное"  # дверь стенда отказала: вложение — аварией
 KINDS[session-warden/w2-no-session-revived]="авария служебное"  # w1 не закрыт: очередь ждёт агента
 expect_kinds() {  # $1 = имя: вид каждой вести каждого шага
     local step

@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Вопрос Claude Code на экране доживающей смены: узнать и сказать о нём новой смене.
+
+Прежняя смена после ротации доводит помощников в окне «<имя>-old-<epoch>». Вопрос в нём («Do you
+want to proceed?») не видит никто: владелец терминала не видит, новая смена ждёт её работу.
+Признак вопроса — место, а не слова: Claude Code рисует его ВМЕСТО строки ввода, под последней
+линейкой экрана; цитата вопроса всегда выше неё. Модуль ничего не нажимает и владельцу не пишет.
+
+    pane_question.py finishing <сессия смены>   строки «окно<TAB>отпечаток<TAB>весть новой смене»
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+
+TMUX_TIMEOUT_SEC = 10
+
+# Линейка диалога идёт от края на всю ширину окна; строки самого диалога CLI пишет с отступом,
+# поэтому линейка из текста команды ею не бывает — она лишь признак, что текст ряженый.
+RULE = re.compile(r"[─▔]{20,}")
+CUT_ABOVE = re.compile(r"^\s*↑ \d+ more lines?\s*$")
+INNER_RULE = re.compile(r"^\s*╌{5,}\s*$")
+FOOTER = re.compile(r"\besc to cancel\b|\benter to (?:confirm|select|continue|save)\b", re.I)
+NUMBERED = re.compile(r"^\s*(?P<mark>[❯>▶])?\s*(?P<number>\d+)\.\s+(?P<label>\S.*)$")
+MARKED = re.compile(r"^\s*[❯>▶]\s+(?:✔\s+)?(?P<label>\S.*)$")
+# Меняется, пока вопрос стоит: отсчёт самоотказа CLI и место в очереди вопросов помощников.
+COUNTDOWN = re.compile(r"automatically block this request in", re.I)
+QUEUE_PLACE = re.compile(r"\s+\d+ of \d+\s*$")
+HELPER = re.compile(r"· from the (.+?) agent\b")
+
+STOP_TASKS = "Exit and stop tasks"
+KIND_WORDS = {"разрешение": "запросе разрешения", "выход": "вопросе о фоновых задачах", "вопрос": "вопросе"}
+
+
+@dataclass(frozen=True)
+class Question:
+    kind: str                # разрешение | выход | вопрос
+    title: str
+    helper: str              # помощник, который спрашивает; пусто — сама смена
+    options: tuple[str, ...]
+    whole: bool              # верх на экране и линеек внутри нет: показано всё, что спрашивают
+    fingerprint: str
+
+
+def _numbered_rows(block: list[str], at: int) -> list[int]:
+    """Строки пунктов 1…N вокруг выбранного: нумерация внутри текста вопроса в счёт не идёт."""
+    number = int(NUMBERED.match(block[at])["number"])
+    rows = [at]
+    for step, stop in ((-1, -1), (1, len(block))):
+        want = number + step
+        for i in range(at + step, stop, step):
+            found = NUMBERED.match(block[i])
+            if found and int(found["number"]) == want:
+                rows.append(i)
+                want += step
+            if want == 0:
+                break
+    return sorted(rows)
+
+
+def _plain_rows(block: list[str], at: int) -> list[int]:
+    """Пункты без номеров: подряд идущие строки с тем же отступом подписи."""
+    column = MARKED.match(block[at]).start("label")
+    rows = [at]
+    for step, stop in ((-1, -1), (1, len(block))):
+        for i in range(at + step, stop, step):
+            if not block[i].strip():
+                break
+            if len(block[i]) - len(block[i].lstrip()) == column:
+                rows.append(i)
+    return sorted(rows)
+
+
+def _label(line: str) -> str:
+    found = NUMBERED.match(line) or MARKED.match(line)
+    label = re.split(r"\s{2,}", found["label"] if found else line.strip())[0].strip()
+    return label.removesuffix("✔").strip()  # отметка текущего пункта, а не часть подписи
+
+
+def recognize(screen: str) -> Question | None:
+    lines = [line.rstrip() for line in screen.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    width = max(map(len, lines), default=0)
+    rules = [i for i, line in enumerate(lines) if len(line) == width and RULE.fullmatch(line)]
+    block = lines[rules[-1] + 1:] if rules else lines
+    whole = bool(rules) and not any(RULE.search(line) or CUT_ABOVE.match(line) for line in block)
+    marked = [i for i, line in enumerate(block) if MARKED.match(line)]
+    if not marked:
+        return None
+    at = marked[-1]
+    numbered = bool(NUMBERED.match(block[at]))
+    rows = _numbered_rows(block, at) if numbered else _plain_rows(block, at)
+    if len(rows) < 2:
+        return None
+    # Подсказка клавиш внизу; у входа (/login) её нет — тогда ниже пунктов не должно быть ничего.
+    footer = " ".join(line.strip() for line in block[rows[-1] + 1:] if line.strip())
+    last_lines = " ".join(line.strip() for line in block[-2:])
+    if not FOOTER.search(last_lines) and (footer or not numbered):
+        return None
+    head = [QUEUE_PLACE.sub("", line).strip() for line in block[:rows[0]]
+            if line.strip() and not INNER_RULE.match(line) and not COUNTDOWN.search(line)]
+    title = head[0] if head else ""
+    options = tuple(_label(block[i]) for i in rows)
+    if STOP_TASKS in options:
+        kind = "выход"
+    elif numbered and options[0] == "Yes":
+        kind = "разрешение"
+    else:
+        kind = "вопрос"
+    helper = HELPER.search(title)
+    subject = "\n".join([*head, *(re.sub(r"^\[.\]", "[ ]", label) for label in options)])
+    return Question(kind, title, helper[1] if helper else "", options, whole,
+                    hashlib.sha256(subject.encode()).hexdigest()[:16])
+
+
+def tmux(*args: str) -> str:
+    done = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=TMUX_TIMEOUT_SEC,
+                          stdin=subprocess.DEVNULL)
+    return done.stdout if done.returncode == 0 else ""
+
+
+def on_screen(window: str) -> Question | None:
+    """Вопрос в живом окне: у вышедшего Claude на экране остаётся застывший хвост."""
+    state = tmux("display-message", "-p", "-t", f"={window}:", "#{pane_dead} #{pane_current_command}").split()
+    if state not in (["0", "claude"], ["0", "node"]):
+        return None
+    return recognize(tmux("capture-pane", "-p", "-t", f"={window}:"))
+
+
+def idle_minutes(window: str) -> int:
+    at = tmux("display-message", "-p", "-t", f"={window}:", "#{window_activity}").strip()
+    return max(0, int(time.time()) - int(at)) // 60 if at.isdigit() else 0
+
+
+def news(window: str, question: Question) -> str:
+    """Весть новой смене. Текста команды в ней нет: он бывает с секретом, а весть идёт в журнал."""
+    who = f"спрашивает помощник {question.helper}" if question.helper else "спрашивает она сама"
+    # Верх срезан — первая видная строка случайна и может быть куском команды.
+    title = f": {' '.join(question.title.split())}" if question.whole and question.title else ""
+    return (f"Прежняя смена «{window}» стоит на {KIND_WORDS[question.kind]} в своём окне ({who}, окно не менялось "
+            f"{idle_minutes(window)} мин){title}. За неё не отвечай и клавиш в её окно не шли; "
+            "её незаконченную работу считай стоящей.")
+
+
+def finishing(main: str) -> list[str]:
+    windows = [name for name in tmux("list-sessions", "-F", "#{session_name}").split("\n")
+               if re.fullmatch(re.escape(main) + r"-old-\d+", name)]
+    seen = {window: question for window in windows if (question := on_screen(window))}
+    if seen:
+        # Вопрос, на который уже отвечают за клавиатурой, вестью не становится.
+        time.sleep(float(os.environ.get("PANE_QUESTION_SETTLE_SEC", "3")))
+    rows = []
+    for window, question in seen.items():
+        again = on_screen(window)
+        if again and again.fingerprint == question.fingerprint:
+            rows.append(f"{window}\t{question.fingerprint}\t{news(window, question)}")
+    return rows
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3 or argv[1] != "finishing":
+        asked = argv[1:] in (["-h"], ["--help"])
+        print(__doc__, file=sys.stdout if asked else sys.stderr)
+        return 0 if asked else 2
+    for row in finishing(argv[2]):
+        print(row)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

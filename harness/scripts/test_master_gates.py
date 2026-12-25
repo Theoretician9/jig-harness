@@ -427,7 +427,8 @@ def case_chain(tmp: Path) -> None:
     check("К8: стоп-линия не позвана", stops, len(st.stop_calls()))
     check("К8: тревога master-gates:broken", True,
           "master-gates:broken" in st.text("tg.log") + st.text("alert.log"))
-    check("К8: весть владельцу — вид авария", True, "--вид авария" in st.text("tg.log"))
+    check("К8: весть под капот, карточка по ключу", True,
+          "--вид служебное --task master-gates:broken" in st.text("tg.log"))
 
 
 def case_budget(tmp: Path) -> None:

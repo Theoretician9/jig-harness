@@ -105,4 +105,7 @@
   scripts/test_warden_subagent_work.sh: 2
   scripts/test_watchers_wave2.sh: 3
   scripts/test_watchers_wave3.sh: 2
-  scripts/tg-dispatcher.sh: 4
+  # Диспетчер разрезан на части: прежние 4 места разошлись по ним, новых нет.
+  scripts/tg-dispatcher.sh: 2
+  scripts/lib/dispatcher_voice.sh: 1
+  scripts/lib/dispatcher_words.sh: 1

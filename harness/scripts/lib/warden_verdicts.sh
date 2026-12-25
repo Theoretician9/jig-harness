@@ -233,6 +233,41 @@ rotation_failed_recently() {  # журнал, сессия, сейчас-эпо�
     return 1
 }
 
+pane_deploy_alive() {  # $1 = tmux-сессия → 0 идёт, 1 нет, 2 узнать не вышло
+    python3 "$HARNESS_SCRIPTS/lib/pane_deploy.py" "$1" "$LOG_DIR/locks/deploy.lock"
+}
+
+# Держит ли выход живая работа окна: «Exit and stop tasks» гасит фоновые задачи сессии, и выкат
+# среди них обрывается посреди работы. Ожидание с пределом: выкату — ROTATE_FINISHING_MAX_MIN,
+# прочей задаче — ROTATE_TASK_WAIT_SEC; ждущая журнал `tail -f` не кончается сама.
+# EXIT_DEPLOY_LIVE=1 — в окне выкат: и за пределом его не останавливают, а уходят фоном.
+exit_waits_work() {  # $1=tmux-сессия $2=sid → 0 ждать, 1 выходить
+    local mark="$LOG_DIR/exit-waits-work.$1.stamp" now since="" kind="" was="" cap=0 rc=0
+    EXIT_DEPLOY_LIVE=0
+    pane_deploy_alive "$1" || rc=$?
+    if [ "$rc" != 1 ]; then
+        EXIT_DEPLOY_LIVE=1; kind=выкат; cap=$(( ${ROTATE_FINISHING_MAX_MIN:-360} * 60 ))
+    elif фоновые_задачи_живы "$2"; then
+        kind=задача; cap="${ROTATE_TASK_WAIT_SEC:-900}"
+    else
+        rm -f "$mark"
+        return 1
+    fi
+    now=$(date +%s)
+    [ ! -f "$mark" ] || read -r was since < "$mark" || true
+    if [ "$was" != "$kind" ] || ! [[ "$since" =~ ^[0-9]+$ ]]; then
+        since=$now
+        printf '%s %s\n' "$kind" "$since" > "$mark"
+        jlog "rotate_exit_held" "$2" "выход '$1' ждёт живую работу ($kind), предел ${cap}с"
+    fi
+    if [ $(( now - since )) -lt "$cap" ]; then
+        say "выход '$1' ждёт живую работу ($kind): $(( now - since ))с из ${cap}"
+        return 0
+    fi
+    say "живая работа ($kind) держит выход '$1' уже $(( now - since ))с — предел вышел"
+    return 1
+}
+
 # Обрезки текста в канал здесь больше нет. Три улики подряд об одном: владелец
 # получил хвост «…довест» (12.08.2026), отчёт приёмки на 500 знаках — «и я же
 # полностью так и не прочитаю» (12.08.2026), и наконец прямо (13.08.2026):

@@ -774,14 +774,14 @@ OVER_TAIL = "\n" + "\n".join(["└ 🛠 Sonnet 9.1: лишняя строка с
 
 def case_channel(stand: Path) -> None:
     tree = tg_stand(stand)
-    rc, calls, last, out = send(stand, tree, "Ворота зелёные, беру следующую задачу.")
+    rc, calls, last, out = send(stand, tree, "Ворота зелёные, беру следующую задачу.", "--вид", "ответ")
     PROBE.check("условие стенда: короткое сообщение доставлено", rc == 0 and calls == 1, out)
     journal = long_journal(stand)
     status = run_report(stand, journal)
     PROBE.check(f"условие: статус длиннее {HARD_CEILING} ({len(status)}) и не выше {CEILING}",
                 HARD_CEILING < len(status) <= CEILING, len(status))
     plain = ("Работа идёт по плану, сборщик отчёта почти готов. " * 60)[:len(status)]
-    rc, calls, _, out = send(stand, tree, plain)
+    rc, calls, _, out = send(stand, tree, plain, "--вид", "ответ")
     PROBE.check("обычное сообщение той же длины без метки — отказ",
                 rc != 0 and calls == 0 and str(HARD_CEILING) in out,
                 f"код {rc}, curl {calls}: {out[-300:]}")
@@ -1237,7 +1237,7 @@ def case_refused_keeps_mark(stand: Path) -> None:
                 f"код {rc}, curl {calls}: {out[-300:]}")
     PROBE.check("отказ доставки метку не сдвинул", read_mark(stand) == kept,
                 f"было «{kept}», стало «{read_mark(stand)}»")
-    rc, calls, _, out = send(stand, tree, "Ворота зелёные, беру следующую задачу.",
+    rc, calls, _, out = send(stand, tree, "Ворота зелёные, беру следующую задачу.", "--вид", "ответ",
                              conf=conf, extra=extra)
     PROBE.check("обычное сообщение метку не двигает", rc == 0 and read_mark(stand) == kept,
                 f"код {rc}, было «{kept}», стало «{read_mark(stand)}»")

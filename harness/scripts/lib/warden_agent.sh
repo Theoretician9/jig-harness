@@ -149,7 +149,7 @@ check_two_agents() {
 
 # Агент вышел вскоре после ввода команды запуска — владельцу тревога с хвостом
 # панели. Время выхода — по последней записи в журнал панели: сторож приходит
-# раз в 10 минут и сам момент выхода не видит. Говорится один раз на метку
+# раз в 15 минут и сам момент выхода не видит. Говорится один раз на метку
 # запуска, и ДО повторного подъёма: он перезапишет метку.
 early_exit_alarm() {
     local started="$LOG_DIR/$AGENT_STARTED_NAME" told="$LOG_DIR/agent-early-exit.told" file="$LOG_DIR/$AGENT_PANE_LOG_NAME"
@@ -281,7 +281,8 @@ start_agent() {
             # cd в команде: оболочка панели могла остаться в чужом каталоге
             # (владелец запускал claude из ~), а claude берёт CLAUDE.md и
             # память из каталога, где он запущен.
-            pane_command keys "cd '$PROJECT_DIR' && $zapusk" Enter || return 1
+            pane_command keys "cd '$PROJECT_DIR' && $zapusk" Enter \
+                || { say "команда запуска не подана: $PANE_REFUSAL"; return 1; }
             agent_started_mark "$LOG_DIR" ;;
         *) say "в панели '$cmd' — не оболочка, команду запуска не шлю"; return 1 ;;
     esac
@@ -371,7 +372,7 @@ PY
 # раз в WARDEN_PERIOD_MIN минут провал виден не раньше, чем через шаг.
 pulse_verdict() {  # $1=мин с работы $2=мин без отчёта $3=у приглашения(0/1) → пинок|молчу
     if [ "$1" -ge "${SILENCE_MAX_MIN:-30}" ] \
-       || [ $(( $2 + ${WARDEN_PERIOD_MIN:-10} )) -le "${PULSE_MAX_MIN:-30}" ] \
+       || [ $(( $2 + ${WARDEN_PERIOD_MIN:-15} )) -le "${PULSE_MAX_MIN:-30}" ] \
        || [ "$3" = 1 ]; then
         printf 'молчу\n'
     else
@@ -456,24 +457,32 @@ def stage_of(row):
     return (data.get("стадия") if row.get("event") == "train.stage" else None), data
 
 def open_stages():
-    """Начала стадий хода без конца. 6г и ворота идут рядом: последней строкой бывает конец
+    """Стадия без конца → (номер строки начала, начало, последняя отметка). 6г и ворота идут рядом: последней строкой бывает конец
     одной, пока идёт другая. Снятый сигналом ход концов стадий не пишет: их закрывает его итог
     (train.step с кодом выхода; у «ворота зелёные» кода нет), а убитого без итога — новый срез."""
     opened = {}
-    for row in rows:
+    for i, row in enumerate(rows):
         stage, data = stage_of(row)
         finished = row.get("event") == "train.step" and data.get("код") is not None
         if finished or row.get("event") == "train.cut":
             opened.clear()
         elif stage and data.get("фаза") == "начало":
-            opened[stage] = row
+            opened[stage] = (i, row, row)
+        elif stage in opened and data.get("фаза") == "идёт":
+            opened[stage] = (*opened[stage][:2], row)
         elif stage:
             opened.pop(stage, None)
     return opened
 
-def stage_left(stage, start):
-    """(сколько минут стадии ещё можно идти, слова о ней). Внутри стадии событий нет, поэтому
-    молчание судим по её же обычной длине: полуторная наибольшая из 10 последних удачных."""
+def stage_left(stage, start, mark):
+    """(сколько минут стадии ещё можно идти, слова о ней). Назвала предел сама — судим по нему и по
+    свежести её отметок. Иначе событий внутри неё нет, и молчание меряет её же обычная длина:
+    полуторная наибольшая из 10 последних удачных."""
+    cap = stage_of(start)[1].get("предел_с")
+    if cap:
+        return (min(cap / 60 - age_min(start), limit - age_min(mark)),
+                f"; стадия «{stage}» идёт {age_min(start):.0f} мин, предел {cap // 60:.0f} мин, "
+                f"последняя отметка {age_min(mark):.0f} мин назад")
     ends = [d["секунды"] for s, d in map(stage_of, rows)
             if s == stage and d.get("фаза") == "конец" and d.get("код") == 0 and "секунды" in d][-10:]
     usual = f"обычно до {max(ends) // 60} мин" if ends else "обычная длина неизвестна"
@@ -482,17 +491,21 @@ def stage_left(stage, start):
 
 last = rows[-1]
 # Ход жив, пока хоть одна его стадия в своём сроке; вне стадий молчание меряет общий порог.
-stage_min, stage_note = max((stage_left(s, r) for s, r in open_stages().items()), default=(0, ""))
+opened = open_stages()
+stage_min, stage_note = max((stage_left(s, start, mark) for s, (_, start, mark) in opened.items()), default=(0, ""))
 hung = age_min(last) >= limit and stage_min <= 0
 refused = [i for i, r in enumerate(rows)
            if r.get("outcome") == "refused" and r.get("event") not in FALLBACK_REFUSALS]
+# Проверка красных прошлого хода идёт до нового среза: начата после отказа и в своём пределе — поезд работает.
+retry_min, retry_note = max((stage_left(s, start, mark) for s, (i, start, mark) in opened.items()
+                             if refused and i > refused[-1] and stage_of(start)[1].get("предел_с")), default=(0, ""))
 look = f"Смотри: pstree -p {pid or '<pid хода>'}; tail {text_log}; tail -3 {path}."
 if "уже идёт" in last_line and hung:
     print(f"Поезд стоит {age_min(last):.0f} мин: ход висит (cron: «ход поезда уже идёт»), последнее событие — {name(last)}{stage_note}. {look} Разбери, почему ход не кончается, и верни поезд в ход.")
 elif refused and not any(moved_on(r) for r in rows[refused[-1]:]) \
-        and age_min(rows[refused[-1]]) >= limit:
+        and age_min(rows[refused[-1]]) >= limit and retry_min <= 0:
     row = rows[refused[-1]]
-    print(f"Поезд стоит {age_min(row):.0f} мин: отказ без нового среза — {name(row)}. {look} Почини причину отказа, чтобы следующий заход поехал.")
+    print(f"Поезд стоит {age_min(row):.0f} мин: отказ без нового среза — {name(row)}{retry_note}. {look} Почини причину отказа, чтобы следующий заход поехал.")
 else:
     sys.exit(1)
 PY

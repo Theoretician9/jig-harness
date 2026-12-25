@@ -310,6 +310,11 @@ TG
     ISTOK="$(cd "$HERE/../.." && pwd)"
     cp "$ISTOK/scripts/claude-demon.sh" "$ISTOK/scripts/limit-in-log.py" "$T/proekt/scripts/"
     cp "$ISTOK/scripts/lib/config.sh" "$ISTOK/scripts/lib/say.sh" "$T/proekt/scripts/lib/"
+    # Без запрета чтения секретов обёртка модель не зовёт: сторож, его разбор и список путей.
+    mkdir -p "$T/proekt/scripts/hooks" "$T/proekt/harness/config"
+    cp "$ISTOK/scripts/hooks/demon_read_guard.py" "$T/proekt/scripts/hooks/"
+    cp "$ISTOK/scripts/lib/config.py" "$ISTOK/scripts/lib/secret_read.py" "$T/proekt/scripts/lib/"
+    cp "$ISTOK/harness/config/demon-read-deny.yaml" "$T/proekt/harness/config/"
     # Обёртка зовёт модель через носитель личности; сборка личности самотесту
     # не предмет (её судит test_claude_run.sh), поэтому носитель — прокладка,
     # отдающая вызов подставному claude.

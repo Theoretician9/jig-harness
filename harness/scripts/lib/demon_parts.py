@@ -1,6 +1,6 @@
 """Части демонов: файл, разрезанный на подключаемые куски, гейты судят как одно целое.
 
-Точка входа остаётся в harness/demons, функции лежат в scripts/lib и приходят через source.
+Точка входа остаётся на своём месте, функции лежат в scripts/lib и приходят через source.
 Гейт, который спрашивает «есть ли в файле и заведение карточки, и её снятие», на куске ответил
 бы неверно: заведение в одной части, снятие в другой. А гейт, который обходит harness/demons,
 куски не увидел бы вовсе.
@@ -14,7 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh"}
+PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
+         "scripts/tg-dispatcher.sh": "scripts/lib/dispatcher_*.sh"}
 SOURCE_LINE = re.compile(r'^\s*source "\$HARNESS_SCRIPTS/lib/([\w.]+)"\s*$')
 
 

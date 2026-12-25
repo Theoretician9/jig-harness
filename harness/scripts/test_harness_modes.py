@@ -42,12 +42,14 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+import demon_parts  # noqa: E402
+
 CONFIG = ROOT / "harness" / "config"
 MODES = CONFIG / "modes.yaml"
 MODE_PY = ROOT / "scripts" / "harness-mode.py"
 RUN_BG = ROOT / "scripts" / "run-background.sh"
 INSTALL_NEW = ROOT / "scripts" / "install-new.py"
-DISPATCHER = ROOT / "scripts" / "tg-dispatcher.sh"
 
 LIGHT = "экономный"
 # Запись без ключей: вход в неё — значения образцов пакета, задания — все, кроме своих «кроме_заданий».
@@ -565,7 +567,7 @@ def group_d():
 
 # --- Д: выключатель разбора сообщений моделью -----------------------------------------
 def dispatcher_function() -> str:
-    lines = DISPATCHER.read_text(encoding="utf-8").splitlines()
+    lines = demon_parts.inline(ROOT, "scripts/tg-dispatcher.sh").splitlines()
     start = next(i for i, l in enumerate(lines) if l.startswith("razobrat_v_kartu()"))
     end = next(i for i in range(start, len(lines)) if lines[i] == "}")
     return "\n".join(lines[start:end + 1])

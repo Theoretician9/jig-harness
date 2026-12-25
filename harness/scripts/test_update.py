@@ -2127,7 +2127,7 @@ def case_put_output() -> None:
     # Зелёным оставит: команда в данных без ветки диспетчера — ловит текст start_update.
     данные_бота = ямл.safe_load((КОРЕНЬ / "harness" / "config" / "bot-commands.yaml").read_text(encoding="utf-8"))
     команды_бота = {к["имя"]: к for к in данные_бота.get("команды") or []}
-    диспетчер = (КОРЕНЬ / "scripts" / "tg-dispatcher.sh").read_text(encoding="utf-8")
+    диспетчер = st.текст_дисп
     старт = re.search(r"^start_update\(\) \{.*?^\}", диспетчер, re.MULTILINE | re.DOTALL)
     тело_старта = старт.group(0) if старт else ""
     if ("update_force" in команды_бота and "update_rollback" in команды_бота

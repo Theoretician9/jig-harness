@@ -100,6 +100,13 @@ case_check "сообщение владельца не помечено отда
 pane_command keys Escape
 case_check "клавиши по имени дверь не держит: лестница выхода жива" $'\x1b' "$(typed)"
 
+show dialog-rm-dangerous
+rc=0; pane_command keys C-c || rc=$?
+case_check "C-c в открытый вопрос: отказ, клавиш нет" "1 " "$rc $(typed)"
+rc=0; pane_command keys "cd '/srv' && claude" Enter || rc=$?
+case_check "команда запуска в открытый вопрос: отказ, клавиш нет" "1 " "$rc $(typed)"
+case_check "причина названа" "вопрос на экране" "${PANE_REFUSAL%%:*}"
+
 echo "── вопроса нет: пинок доходит как прежде ──"
 for name in calm-idle calm-quote calm-working; do
     show "$name"; before=$(held)

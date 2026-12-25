@@ -18,6 +18,7 @@ import importlib.util
 import io
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,7 @@ QUIET = 'export HARNESS_SENDER=scripts/tiho.sh\nbash scripts/tg_send.sh "вес�
 DATA = pathlib.Path("harness/config/owner-senders.yaml")
 KINDS = ("виды:\n  ответ: {маршрут: чат}\n  вопрос: {маршрут: чат}\n  авария: {маршрут: чат}\n"
          "  служебное: {маршрут: капот}\n  отчёт: {маршрут: капот}\n"
-         "умолчание: {сессия: ответ, демон: авария}\n")
+         "умолчание: {сессия: ответ, демон: служебное}\n")
 
 paths = 0
 failures = 0
@@ -213,6 +214,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 WARDEN = "harness/demons/session-warden.sh"
 
 
+# Переменные, о которых гейт судить не может: среди значений есть другой вид чата или вид
+# приходит через вторую переменную. Их набор закреплён здесь.
+PINNED = {("harness/demons/acceptance-watch.sh", "ITOG_KIND"): {"авария", "вопрос", "отчёт"},
+          ("harness/demons/sentinel.sh", "GREEN_KIND"): {"авария", "служебное"}}
+ALARM_CALL = r"""--(?:вид|kind)["']?[ ,]+["']?авария"""
+
+
 def live_tree_breakages() -> None:
     """Поломки разметки живого дерева: правится текст в памяти, файлы не трогаются.
 
@@ -253,12 +261,46 @@ def live_tree_breakages() -> None:
         for line in text.split("\n"))))
     red("одна авария сторожа сессий стала служебным", WARDEN, remarks(
         WARDEN, lambda text: text.replace("--вид авария", "--вид служебное", 1)))
+    # Каждый файл, заявивший аварию: ни один его аварийный зов не уходит под капот молча.
+    alarmed = sorted(name for name, entries in data["model_task"].items()
+                     if any("авария" in (entry.get("vid") or []) for entry in entries))
+    check("дерево: аварийные отправители прочитаны", len(alarmed) > 0, str(alarmed))
+
+    def own_remarks(name: str, change) -> list[str]:
+        """Замечания об одном отправителе: зовов десятки, всё дерево на каждый — минуты."""
+        senders = {**data, "model_task": {name: data["model_task"][name]},
+                   "hood_calls": {key: marks for key, marks in data["hood_calls"].items() if key == name}}
+        spoiled = {name: change(texts[name])}
+        return gate.судить_виды(spoiled, senders, None)[0] + hood(spoiled, senders)
+
+    dirty = [name for name in alarmed if own_remarks(name, lambda text: text)]
+    check("условие: без поломки каждый аварийный отправитель чист", dirty == [], str(dirty))
+    for name in alarmed:
+        hushed = own_remarks(name, lambda text: text.replace("авария", "служебное"))
+        check(f"авария: {name} — все его аварии стали служебным, гейт красен", hushed != [], "замечаний нет")
+        # Зов называется своей строкой: молчание об одном зове не прячется за замечанием о соседнем.
+        calls = len(re.findall(ALARM_CALL, texts[name]))
+        lines = {r.split(": ")[0] for r in hushed if "весть уходит под капот" in r}
+        if calls:
+            check(f"авария: {name} — назван каждый аварийный зов ({calls})", len(lines) == calls,
+                  f"названо {len(lines)}: {sorted(lines)}")
+    # Вид в переменной: у файла есть и другие аварии, вида в списке мало.
+    chosen = [(name, variable) for name in alarmed
+              for variable in sorted(set(re.findall(r"(\w*(?:KIND|kind))=авария", texts[name])))]
+    check("дерево: аварии через переменную прочитаны", len(chosen) > 0, str(chosen))
+    check("дерево: закреплённые переменные на месте", set(PINNED) <= set(chosen), str(chosen))
+    for (name, variable), kinds in PINNED.items():
+        said = gate.variable_kinds(texts[name], variable, gate._виды_канала())
+        check(f"авария: {name} — {variable} выбирает из {sorted(kinds)}", said == kinds, str(sorted(said)))
+    for name, variable in sorted(set(chosen) - set(PINNED)):
+        red(f"в {name} значение {variable}=авария стало служебным", name, own_remarks(
+            name, lambda text, v=variable: text.replace(f"{v}=авария", f"{v}=служебное")))
     red("у вопроса update.py снят вид", "scripts/update.py", remarks(
         "scripts/update.py", lambda text: text.replace(', "--вид", "вопрос"', "")))
     red("вид снят у зова за незакрытой кавычкой (лок пересоздан)", WARDEN, remarks(
         WARDEN, drop_after("Лок пересоздан, сторож снова работает", " --вид служебное")))
     red("вид снят у вести master-gates", "harness/demons/master-gates.sh", remarks(
-        "harness/demons/master-gates.sh", lambda text: text.replace("--вид авария ", "")))
+        "harness/demons/master-gates.sh", lambda text: text.replace("--вид служебное ", "")))
     red("обёртка master-gates не названа в данных", "harness/demons/master-gates.sh", remarks(
         senders={**data, "door_wrappers": {k: v for k, v in data["door_wrappers"].items()
                                            if k != "harness/demons/master-gates.sh"}}))

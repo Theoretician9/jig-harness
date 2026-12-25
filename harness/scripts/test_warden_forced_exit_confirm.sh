@@ -18,7 +18,9 @@
 #   2. обычный путь (FORCE_ROTATE=0): «/exit» подаётся только после конца хода,
 #      диалог подтверждён, rotate_exit_sent записан — не сломан;
 #   3. принудительный путь при идущих помощниках: диалог отменяется Escape,
-#      «1»/Enter не уходят, пока помощники идут; после них выход доведён.
+#      «1»/Enter не уходят, пока помощники идут; после них выход доведён;
+#   5. в окне идёт выкат (19.12: «Exit and stop tasks» оборвал живой выкат копии): выход
+#      ждёт его; за пределом ожидания — «уйти фоном», а не «остановить задачи».
 #
 # Имена переменных ЛАТИНИЦЕЙ: bash не берёт кириллические идентификаторы.
 set -uo pipefail
@@ -56,22 +58,26 @@ EOF
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 WARDEN_TEXT="$STAND/warden-text.sh"; warden_text "$WARDEN" > "$WARDEN_TEXT"
 FUNCS="$STAND/funcs.sh"
-grep -E '^(PICK_MARK|RE_EXIT_ITEM|RE_PICKED_ITEM|RE_BACKGROUND_ITEM)=' "$WARDEN_TEXT" > "$FUNCS"
-case_check "образцы пунктов диалога вынуты из файла сторожа" "4" "$(wc -l < "$FUNCS")"
+grep -E '^(PICK_MARK|RE_EXIT_ITEM|RE_PICKED_ITEM|RE_BACKGROUND_ITEM|RE_CONFIRM_HINT)=' "$WARDEN_TEXT" > "$FUNCS"
+case_check "образцы пунктов диалога вынуты из файла сторожа" "5" "$(wc -l < "$FUNCS")"
 missing=""
 for f in rotate_full выход_из_ротации смена_состоялась диалог_выхода_жив диалог_выхода_в \
-         подсвеченный_пункт_в клавиши_подтверждения номер_пункта_выхода номер_пункта_фоном \
+         подсвеченный_пункт_в клавиши_подтверждения клавиши_диалога exit_waits_work номер_пункта_выхода номер_пункта_фоном \
          agent_rotation_prompt handover_on_rotation весть_о_ротации_нужна; do
     text=$(sed -n "/^$f() {/,/^}/p" "$WARDEN_TEXT")
     [ -n "$text" ] || missing="$missing $f"
     printf '%s\n' "$text" >> "$FUNCS"
 done
 case_check "функции ротации вынуты из файла сторожа" "" "${missing# }"
+sed -n '/^pane_screen_asks() {/,/^}/p' "$HERE/lib/pane.sh" >> "$FUNCS"
 
 # ── руки стенда: панель, клавиши, часы ──────────────────────────────────────
 STUBS="$STAND/stubs.sh"
 cat > "$STUBS" <<'EOF'
 VT=0; SHOWN=0; PANE=node
+date() { if [ "${1:-}" = +%s ]; then echo $((1766000000 + VT / 1000)); else command date "$@"; fi; }
+# Выкат в окне: идёт до DEPLOY_UNTIL_MS виртуальных часов.
+pane_deploy_alive() { [ "$VT" -lt "${DEPLOY_UNTIL_MS:-0}" ]; }
 SCREEN_TEXT=$(cat "$SCREEN_FILE")
 ev() { printf '%s %s\n' "$((VT / 1000))" "$*" >> "$EV"; }
 sleep() {  # виртуальные часы; потолок — чтобы мутация не крутила пробу вечно
@@ -96,7 +102,7 @@ pane_command() {
             ev "клавиша $1"
             [ "$SHOWN" = 1 ] || return 0
             case "$1" in
-                1|Enter) SHOWN=0; PANE=bash ;;
+                1|2|Enter) SHOWN=0; PANE=bash ;;
                 Escape) SHOWN=0 ;;
             esac
             return 0 ;;
@@ -186,8 +192,25 @@ case_check "ротация дошла до конца (код 0)" "1" "$(count r
 case_check "итог ротации не ушёл в канал владельца («Ротация выполнена»)" "0" "$(count raised 'канал Ротация выполнена')"
 case_check "итог ротации — строка rotation_done в журнале сторожа" "1" "$(count raised 'журнал rotation_done')"
 
+echo "── 5. БОЛЬНОЙ СЛУЧАЙ 19.12: в окне идёт выкат ──"
+run deploy FORCE_ROTATE=1 DEPLOY_UNTIL_MS=1500000
+case_check "ни «1», ни Enter, пока выкат идёт (<1500 с)" "0" \
+    "$(awk '$2 == "клавиша" && $3 != "Escape" && $1 < 1500' "$STAND/deploy.events" | wc -l)"
+case_check "диалог отменён Escape" "да" "$(yes_no grep -q 'клавиша Escape' "$STAND/deploy.events")"
+case_check "ожидание записано один раз" "1" "$(count deploy 'журнал rotate_exit_held')"
+case_check "после выката выход доведён: панель стала оболочкой" "да" \
+    "$(yes_no grep -q 'подъём преемника (панель bash)' "$STAND/deploy.events")"
+run deploy_control FORCE_ROTATE=0 TURN_DONE_MS=90000 DEPLOY_UNTIL_MS=600000
+ex=$(first_at deploy_control 'текст /exit')
+case_check "обычный путь: «/exit» — после выката (≥600 с)" "да" \
+    "$([ -n "$ex" ] && [ "$ex" -ge 600 ] && echo да || echo "нет: ${ex:-не подан}")"
+run deploy_capped FORCE_ROTATE=1 DEPLOY_UNTIL_MS=999999999 ROTATE_FINISHING_MAX_MIN=10
+case_check "предел вышел, выкат жив: выбран пункт 2 «уйти фоном»" "клавиша 2" \
+    "$(grep -m1 -oE 'клавиша [^E].*' "$STAND/deploy_capped.events")"
+case_check "предел вышел: «остановить задачи» не нажато ни разу" "0" "$(count deploy_capped 'клавиша 1')"
+
 if [ "$CASES_FAILED" -gt 0 ]; then
-    for n in forced control helpers raised; do
+    for n in forced control helpers raised deploy deploy_control deploy_capped; do
         [ -f "$STAND/$n.events" ] || continue
         echo "── события прогона $n ──"; cat "$STAND/$n.events"; tail -5 "$STAND/$n.out"
     done

@@ -2,7 +2,7 @@
 """Проба генератора system-jobs.yaml (hr.process-dispatcher, часть А2, спека §А.3).
 
 Источник расписания — process-library.yaml; system-jobs.yaml читают 9
-потребителей, поэтому четыре раздела (задания, метки, запас-порога,
+потребителей, поэтому пять разделов (задания, метки, прежние_периоды, запас-порога,
 метки_без_задания) в нём ПОРОЖДАЮТСЯ генератором между маркерами, а гейт
 `--check` ловит расхождение. Ожидаемое берётся РАЗБОРОМ библиотеки на стенде
 (задания — `process_library.jobs()`, остальные три раздела — 1:1), а не
@@ -37,7 +37,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 BEGIN = "# >>> порождено из process-library.yaml — руками не править"
 END = "# <<<"
-SECTIONS = ("задания", "метки", "запас-порога", "метки_без_задания")
+SECTIONS = ("задания", "метки", "прежние_периоды", "запас-порога", "метки_без_задания")
 MIRRORED = SECTIONS[1:]
 TIMEOUT_S = 120
 
@@ -186,12 +186,12 @@ def case_generate(root: Path) -> None:
     report(parts is not None, "1 маркеры стоят по одному разу, начало раньше конца",
            f"нет пары «{BEGIN}» / «{END}»")
     if parts is None:
-        report(False, "1 блок между маркерами — ровно четыре раздела в порядке спеки", "блока нет")
+        report(False, "1 блок между маркерами — ровно пять разделов в порядке спеки", "блока нет")
         report(False, "1 разделы результата равны разбору библиотеки поштучно", "блока нет")
         return
     block = yaml.safe_load(parts[1]) or {}
     report(list(block) == list(SECTIONS),
-           "1 блок между маркерами — ровно четыре раздела в порядке спеки", f"в блоке {list(block)}")
+           "1 блок между маркерами — ровно пять разделов в порядке спеки", f"в блоке {list(block)}")
     after = yaml.safe_load(text) or {}
     for section in SECTIONS:
         got, want = after.get(section), expected[section]
@@ -285,6 +285,8 @@ def case_marks_checked(root: Path) -> None:
     edits = (
         ("метки", lambda text: bump_first_value(text, "метки")),
         ("метки", lambda text: (insert_after_anchor(text, "метки", "  probe-mark: 7\n"), "probe-mark")),
+        ("прежние_периоды", lambda text: (insert_after_anchor(text, "прежние_периоды", "  probe-mark: [7]\n"),
+                                           "probe-mark")),
         ("запас-порога", lambda text: bump_first_value(text, "запас-порога")),
         ("метки_без_задания",
          lambda text: (insert_after_anchor(text, "метки_без_задания", '  probe-mark: "проба"\n'), "probe-mark")),

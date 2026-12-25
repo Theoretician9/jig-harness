@@ -60,10 +60,13 @@ if [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ]; then
     [ -f "$PROJECT_DIR/harness/config/gates-live.yaml" ] && LIVE_NAMES="$(python3 -c 'import sys, yaml
 print("|".join(x["проверка"] for x in yaml.safe_load(open(sys.argv[1]))["живое"]))' "$PROJECT_DIR/harness/config/gates-live.yaml")"
     DEFAULT_CMD="bash $PROJECT_DIR/scripts/gates-snapshot.sh --ждать${LIVE_NAMES:+ --кроме \"$LIVE_NAMES\"} --всё"
+    # Карточки снимка заводит стоп-линия, и не на всяком прогоне: без своей карточки весть — авария.
     RED_TASK=()
+    RED_KIND=авария
 else
     DEFAULT_CMD="bash $PROJECT_DIR/scripts/gates.sh --всё"
     RED_TASK=(--task nightly-gates:red)
+    RED_KIND=служебное
 fi
 GATES_CMD="${NIGHTLY_GATES_CMD:-$DEFAULT_CMD}"
 
@@ -84,7 +87,7 @@ kanal() {  # $1 = текст владельцу, дальше --task <ключ �
         return 1
     fi
     if HARNESS_SENDER=harness/demons/nightly-gates.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1; then
-        say "канал: отправлено владельцу"
+        say "канал: дверь приняла весть"
         return 0
     fi
     say "канал: ОТКАЗ отправки — владелец НЕ извещён (причина в $LOG_DIR/tg_failures.log)"
@@ -127,7 +130,7 @@ PYC
 report_no_summary() {  # $1 = код выхода демона
     [ -n "$VERDICT" ] && return 0
     say "ОТКАЗ: прогон закончился без итога (код демона $1), журнал $ZHURNAL"
-    kanal "Ночной прогон ворот оборвался — итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken
+    kanal "Ночной прогон ворот оборвался — итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken
 }
 
 # ── самотест ────────────────────────────────────────────────────────────────
@@ -176,7 +179,7 @@ TG
     proba "красный прогон тоже ставит метку" "есть" \
           "$([ -s "$T/hb/nightly-gates" ] && echo есть || echo нет)"
     proba "исход отправки виден в журнале" "да" \
-          "$(grep -q 'канал: отправлено владельцу' "$T/progon.log" && echo да || echo нет)"
+          "$(grep -q 'канал: дверь приняла весть' "$T/progon.log" && echo да || echo нет)"
     # БОЛЬНОЙ СЛУЧАЙ: отправитель отказал — журнал обязан сказать, что владелец
     # НЕ извещён. Иначе молчание журнала читается как «сказано».
     cat > "$T/proekt/scripts/tg_send.sh" <<'TGBAD'
@@ -238,7 +241,7 @@ if [ -z "$ITOG" ] && { [ "$RC" = 124 ] || [ "$RC" = 137 ]; }; then
     LAST_GATE="$(grep -E '^  (ок|ПЛОХО|жёлтый) · ' "$ZHURNAL" | tail -1 | sed -E 's/^  (ок|ПЛОХО|жёлтый) · //; s/ (—|\(код).*//')"
     VERDICT=limit
     say "ОТКАЗ: прогон упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин, последний гейт: ${LAST_GATE:-нет}"
-    kanal "Ночной прогон ворот упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken
+    kanal "Ночной прогон ворот упёрся в предел ${NIGHTLY_GATES_MAX_MIN} мин и остановлен. Последний гейт: ${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken
     exit 1
 fi
 
@@ -259,7 +262,7 @@ if [ -n "$LIVE_NAMES" ]; then
     LIVE_ARGS=(--живой-журнал "$LIVE_ZHURNAL")
     LIVE_LOGS=("$LIVE_ZHURNAL")
     if [ -z "$(itog_stroka "$LIVE_ZHURNAL")" ]; then
-        kanal "Живая выборка ночных ворот без итога. Журнал: $(basename "$LIVE_ZHURNAL")" --вид авария --task nightly-gates:broken
+        kanal "Живая выборка ночных ворот без итога. Журнал: $(basename "$LIVE_ZHURNAL")" --вид служебное --task nightly-gates:broken
     fi
 fi
 [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ] && alert_task --resolve nightly-gates:red
@@ -306,7 +309,7 @@ if [ "${KRASNYH:-0}" -gt 0 ]; then
         | paste -sd', ' -)"
     kanal "Ночной прогон ворот: $SVODKA
 Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA
-Журнал: $(basename "$ZHURNAL")" --вид авария "${RED_TASK[@]}"
+Журнал: $(basename "$ZHURNAL")" --вид "$RED_KIND" "${RED_TASK[@]}"
 else
     say "красных нет — владельца не беспокою"
     alert_task --resolve nightly-gates:red

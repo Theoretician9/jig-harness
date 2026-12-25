@@ -18,6 +18,7 @@
 # PANEL_RIGHTS_PATCH — патч, который проба прикладывает к КОПИИ, пока строки в пакете
 # нет (пакет правит очередь); пустое значение — судить копию без патча (проба красная).
 # Когда строка в пакете уже есть, патч не прикладывается.
+# PANEL_TEMPLATE_UNDER_TEST — шаблон прав, который судит проба (умолчание — шаблон проекта).
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 here=$root
@@ -34,6 +35,7 @@ patchf=${PANEL_RIGHTS_PATCH-$default_patch}
 template=$here/panel/sudoers-paneli.in
 # В проекте судится шаблон проекта: пакет получает его позже, очередью слияния.
 [ -f "$root/harness/panel/sudoers-paneli.in" ] && template=$root/harness/panel/sudoers-paneli.in
+template=${PANEL_TEMPLATE_UNDER_TEST:-$template}
 [ -f "$template" ] || { echo "FAIL: шаблона $template нет"; exit 1; }
 fail=0
 ok() { echo "ok:   $1"; }
@@ -110,10 +112,16 @@ if [ "$(cat "$installed" 2>/dev/null)" = "$want" ]; then ok "поставлен 
 else bad "поставлен не шаблон с подстановкой: $(head -c 300 "$installed" 2>/dev/null)"; fi
 grep -qxF "harness-panel ALL=($agent) NOPASSWD: /usr/bin/python3 $tmp/proj/scripts/harness-mode.py *" "$installed" 2>/dev/null \
   && ok "право harness-panel на harness-mode.py есть, от агента" || bad "права harness-panel на harness-mode.py от агента нет"
-# Скрипты проекта правит агент: под root они были бы его кодом с правами root.
-grep -E '^[^#]*ALL=\((root|ALL)' "$installed" 2>/dev/null | grep -qF "$tmp/proj/" \
-  && bad "файл проекта исполняется под root: $(grep -E '^[^#]*ALL=\((root|ALL)' "$installed" | grep -F "$tmp/proj/" | head -1)" \
-  || ok "под root файлов проекта в правах нет"
+# Скрипты проекта правит агент: под чужим пользователем они были бы его кодом с чужими
+# правами. Право без «(…)» sudo исполняет от root, как «(ALL)» и «(root:…)», поэтому
+# судится всякое право не от агента: каждый путь в нём — под /usr/local/lib/harness
+# (root:root, агент туда не пишет). «/usr/bin/python3 <скрипт>» тоже не проходит:
+# исполняется скрипт, а не python3.
+not_agent=$(grep -vE '^[[:space:]]*(#|$)' "$installed" 2>/dev/null | grep -vE "^[^ ]+ ALL=\($agent\) " || true)
+outside=$(grep -oE ' /[^ ]+' <<<"$not_agent" | grep -vE '^ /usr/local/lib/harness/' | head -1 || true)
+[ -n "$not_agent" ] || bad "правило от root не найдено: разбор прав пуст"
+[ -z "$outside" ] && ok "не от агента исполняется только /usr/local/lib/harness" \
+  || bad "не от агента исполняется путь вне /usr/local/lib/harness:$outside"
 grep -qE "^$agent ALL=\(root\) NOPASSWD: " "$installed" 2>/dev/null \
   && ok "право агента записано на пользователя паспорта ($agent)" || bad "право агента не на пользователя паспорта"
 grep -q '@PROJECT_DIR@\|@AGENT_USER@' "$installed" 2>/dev/null && bad "подстановка не сделана"

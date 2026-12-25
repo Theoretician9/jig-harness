@@ -781,6 +781,7 @@ done
 # Пробы, которых не звал никто: «население кода» 14.11.2026 — 8 без вызывающего
 # и на HEAD, и на копии. Все зелёные, вместе около минуты.
 проверка "сторож записи приказов" python3 scripts/hooks/test_orders_write_guard.py
+проверка "сторож чтения секретов демонами" python3 scripts/hooks/test_demon_read_guard.py
 проверка "сторож файлов харнеса у копии" python3 scripts/hooks/test_harness_files_guard.py
 проверка "сторож секретов: файл раскладки без коммита" python3 scripts/hooks/test_secret_read_layout_trust.py
 проверка "сторож записи в пакет из копии" python3 scripts/hooks/test_package_write_guard.py
@@ -1197,6 +1198,8 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "окно перезагрузки" bash scripts/test_server_restart_window.sh
     проверка "ротация ждёт помощников" bash scripts/test_warden_rotation_waits_helpers.sh
     проверка "сторож: поезд стоит" bash scripts/test_warden_train_stall.sh
+    проверка "сторож: ключи и справка" bash scripts/test_warden_keys.sh
+    проверка "сторож: вопрос доживающей смены" python3 scripts/test_pane_question.py
     # Ротация с преемником, виджет статуса v2 и ведение карты: в реестре «в воротах»,
     # а строки здесь не было — «кто зовёт» краснел.
     проверка "преемник: сторож" bash scripts/test_rotation_successor_warden.sh

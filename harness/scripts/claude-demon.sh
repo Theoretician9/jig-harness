@@ -118,10 +118,18 @@ mkdir -p "$POTOK_KAT"
 
 # Агент демона работает из пустого временного каталога: .claude/settings.json проекта
 # у него не грузится. Сторож записи память/ORDERS.md подключается явно, абсолютным
-# путём; признак демона HARNESS_DEMON он читает из окружения.
+# путём; признак демона HARNESS_DEMON он читает из окружения. Рядом — запрет чтения
+# секретов, один на все фоновые вызовы: правила и сторож, пути — demon-read-deny.yaml.
 export HARNESS_DEMON="$DEMON"
-ORDERS_HOOK_SETTINGS="$(jq -nc --arg c "python3 $PROJECT_DIR/scripts/hooks/orders_write_guard.py" \
-    '{hooks: {PreToolUse: [{matcher: "Write|Edit|NotebookEdit|Bash", hooks: [{type: "command", command: $c, timeout: 5}]}]}}')"
+READ_GUARD="${DEMON_READ_GUARD:-$PROJECT_DIR/scripts/hooks/demon_read_guard.py}"
+DEMON_SETTINGS=""
+if DENY_RULES="$(python3 "$READ_GUARD" --deny-rules 2>>"$ZHURNAL")"; then
+    DEMON_SETTINGS="$(jq -nc --arg w "python3 $PROJECT_DIR/scripts/hooks/orders_write_guard.py" \
+        --arg r "python3 $READ_GUARD" --argjson deny "$DENY_RULES" \
+        '{permissions: {deny: $deny}, hooks: {PreToolUse: [
+            {matcher: "Write|Edit|NotebookEdit|Bash", hooks: [{type: "command", command: $w, timeout: 5}]},
+            {matcher: "Read|Grep|Glob|Bash", hooks: [{type: "command", command: $r, timeout: 10}]}]}}')"
+fi
 
 VYVOD_FAJL="$(mktemp)"
 OSHIBKI_FAJL="$(mktemp)"
@@ -135,7 +143,20 @@ trap 'rm -f "$VYVOD_FAJL" "$OSHIBKI_FAJL" "$SUD_FAJL" "$TEKST_FAJL"' EXIT
 potok_urezat() {
     local fajl="$1" potolok=$(( ${DEMON_STREAM_MAX_KB:-4096} * 1024 ))
     [ "$(stat -c %s "$fajl" 2>/dev/null || echo 0)" -gt "$potolok" ] || return 0
-    tail -c "$potolok" "$fajl" | sed '1d' >"$fajl.urezka" && mv "$fajl.urezka" "$fajl"
+    (umask 027; tail -c "$potolok" "$fajl" | sed '1d' >"$fajl.urezka") && mv "$fajl.urezka" "$fajl"
+}
+# В потоке — всё, что агент прочёл: посторонним пользователям машины он закрыт.
+potok_zakryt() { (umask 027; : >>"$1") && chmod 640 "$1"; }
+# Ответ модели вызывающий кладёт в свой журнал перенаправлением stdout и stderr, и файл создан
+# его umask. Права того, куда они ушли, сужаются до 0640 — одно место на все демоны;
+# более узкие (временный файл 0600) не расширяются.
+otvet_zakryt() {
+    local fd kuda
+    for fd in 1 2; do
+        kuda="$(readlink -f "/proc/$$/fd/$fd")"
+        [ -f "$kuda" ] && [ -O "$kuda" ] && chmod g-wx,o-rwx "$kuda"
+    done
+    return 0
 }
 # Первая НЕПУСТАЯ строка текста — подпись отказа (из result, не из JSON).
 # Пустая строка подписью быть не может: тогда любые два молчаливых отказа
@@ -189,10 +210,12 @@ otkaz_proshyol() {
 # окончательного вызова: демон получает один ответ, а не отказ и ответ подряд.
 vyzov_modeli() {
     SESSION_ID="$(cat /proc/sys/kernel/random/uuid)"
-    local ZAPUSK=(--settings "$ORDERS_HOOK_SETTINGS" --session-id "$SESSION_ID" "${DOVODY[@]}")
+    local ZAPUSK=(--settings "$DEMON_SETTINGS" --session-id "$SESSION_ID" "${DOVODY[@]}")
     jq -nc --arg d "$DEMON" --arg s "$SESSION_ID" --arg w "$(date -Iseconds)" \
         '{event: "demon.start", "демон": $d, session_id: $s, "когда": $w}' >>"$RASHOD"
 
+    potok_zakryt "$POTOK_KAT/$DEMON.jsonl"
+    otvet_zakryt
     # tee: сырой поток ложится в файл демона ПО ХОДУ, байт в байт; stderr отдельно,
     # чтобы его строки не попали в поток. Код берётся у первого звена конвейера.
     # Модель зовётся только через носитель: он собирает личность класса «демон» и
@@ -277,6 +300,14 @@ avto_perehod() {
     say "$DEMON: авто: дверь автоперехода ответила кодом $AUTO_RC: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)"
 }
 
+# Без запрета агент прочёл бы любой секрет машины: модель не зовём.
+if [ -z "$DEMON_SETTINGS" ]; then
+    say "$DEMON: запрет чтения секретов не собран — модель не звана"
+    echo "запрет чтения секретов не собран" | tee "$TEKST_FAJL" >&2
+    KOD=1
+    otkaz_povtoryayushchijsya
+    exit "$KOD"
+fi
 vyzov_modeli
 if [ "$SUD_KOD" -eq 0 ]; then
     avto_perehod

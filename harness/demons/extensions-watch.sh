@@ -78,15 +78,13 @@ CHANGED=$(( ${PUT:-0} + ${REMOVED:-0} ))
 # Доклад владельцу только при изменении или отказе: набор на месте — молчим.
 if [ "$CHANGED" -gt 0 ] || [ "$RC" -ne 0 ]; then
     MSG="Набор расширений: поставлено ${PUT:-0}, снято ${REMOVED:-0}."
-    KIND=служебное
     DOOR_ARGS=()
     # Задача модели нужна только отказу: «поставлено N» — сведения, работы нет.
     if [ "$RC" -ne 0 ]; then
         MSG="$MSG Есть отказ, смотрю: $(printf '%s' "$RESULT" | tail -1)"
-        KIND=авария
         DOOR_ARGS=(--task extensions-watch:failed)
     fi
-    HARNESS_SENDER=harness/demons/extensions-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$MSG" --вид "$KIND" "${DOOR_ARGS[@]}" >/dev/null 2>&1 || \
+    HARNESS_SENDER=harness/demons/extensions-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$MSG" --вид служебное "${DOOR_ARGS[@]}" >/dev/null 2>&1 || \
         say "доклад в канал не ушёл — смотри $LOG_DIR/tg_send.log"
 fi
 

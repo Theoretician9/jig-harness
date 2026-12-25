@@ -65,7 +65,8 @@ legacy_writers:
   - {file: scripts/protected-delete.py, card: hr.harness-detailed-logging, journals: ["удаления-секретов"]}
   - {file: scripts/spec_approval.py, card: hr.harness-detailed-logging, journals: ["спеки-владельцу"]}
   - {file: scripts/stack_freshness.py, card: hr.harness-detailed-logging, journals: ["stack-вопросы"]}
-  - {file: scripts/tg-dispatcher.sh, card: hr.harness-detailed-logging, journals: [confirmations, inbox, "внимание"]}
+  - {file: scripts/lib/dispatcher_words.sh, card: hr.harness-detailed-logging, journals: [confirmations, "внимание"]}
+  - {file: scripts/tg-dispatcher.sh, card: hr.harness-detailed-logging, journals: [inbox]}
   - {file: scripts/tg_send.sh, card: hr.harness-detailed-logging, journals: [tg_out, "придержано-лимитом", "панель-недоставленное"]}
   - {file: scripts/tmp-sweep.py, card: hr.harness-detailed-logging, journals: ["уборка-tmp"]}
 legacy_daemons:

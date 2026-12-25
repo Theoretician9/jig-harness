@@ -597,8 +597,15 @@ case_check "REBOOT_CHECK_TIMEOUT_SEC больше 300 с ожидания отв
 # Каталог метки по умолчанию — тот же, что у флага части А, и в него пишет agent.
 DEFAULT_DIR=$(env -u HARNESS_PANEL_STATE python3 -c \
     'import sys; sys.path.insert(0, sys.argv[1]); import config; print(config.panel_state_dir())' "$HERE/lib" 2>/dev/null)
-case_check "каталог метки по умолчанию (config.panel_state_dir) пишет $(id -un)" "да" \
-    "$([ -n "$DEFAULT_DIR" ] && python3 -c 'import os,sys; sys.exit(0 if os.access(sys.argv[1], os.W_OK) else 1)' "$DEFAULT_DIR" && echo да || echo "нет ($DEFAULT_DIR)")"
+# Право на запись — свойство установки, не кода: каталог кладёт установщик. Где его
+# нет (коробка runner: /var/lib/harness — пустой каталог прогона, стенд), установки
+# нет и судить нечего; есть, но не наш — дефект установки, красное.
+if [ -n "$DEFAULT_DIR" ] && [ ! -e "$DEFAULT_DIR" ]; then
+    echo "  пропуск каталог метки по умолчанию: $DEFAULT_DIR на этой машине нет — не установка"
+else
+    case_check "каталог метки по умолчанию (config.panel_state_dir) пишет $(id -un)" "да" \
+        "$([ -n "$DEFAULT_DIR" ] && python3 -c 'import os,sys; sys.exit(0 if os.access(sys.argv[1], os.W_OK) else 1)' "$DEFAULT_DIR" && echo да || echo "нет ($DEFAULT_DIR)")"
+fi
 case_check "каталог метки переживает перезагрузку (не /run, не /tmp)" "да" \
     "$(case "$DEFAULT_DIR" in ''|/run/*|/tmp/*|/var/run/*) echo "нет ($DEFAULT_DIR)" ;; *) echo да ;; esac)"
 

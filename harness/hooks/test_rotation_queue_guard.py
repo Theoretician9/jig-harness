@@ -57,6 +57,9 @@ SCRIPTS = next((p for p in (HERE.parent, HERE.parent / "scripts") if (p / "pause
 PAUSE = SCRIPTS / "pause.py"
 DISPATCHER = SCRIPTS / "tg-dispatcher.sh"
 LIB = SCRIPTS / "lib"
+sys.path.insert(0, str(LIB))
+import demon_parts  # noqa: E402
+
 SETTINGS = next((p for p in (HERE.parent.parent / ".claude" / "settings.json",
                              HERE / "project-settings.json") if p.is_file()), None)
 FLAG = "rotation-waits-helpers.json"
@@ -406,7 +409,7 @@ def main() -> int:
     check("пауза владельца при живом флаге ротации — входящие держатся (код 0, слово «пауза»)", (0, True), (code, "пауза" in word))
     held = ""
     if DISPATCHER.is_file():
-        text = DISPATCHER.read_text(encoding="utf-8", errors="replace")
+        text = demon_parts.inline(SCRIPTS.parent, "scripts/tg-dispatcher.sh")
         match = re.search(r"^pauza_derzhit\(\) \{.*?^\}", text, re.MULTILINE | re.DOTALL)
         held = match.group(0) if match else ""
     check("тело pauza_derzhit в диспетчере найдено", True, bool(held))

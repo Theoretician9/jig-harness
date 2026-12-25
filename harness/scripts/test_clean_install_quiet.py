@@ -234,7 +234,7 @@ def alarm_waits(s):
     was_live(s)
     BotApi.sent.clear()
     s.mark()
-    code = s.background("bash", HERE / "tg_send.sh", ALARM).returncode
+    code = s.background("bash", HERE / "tg_send.sh", ALARM, "--вид", "авария").returncode
     muted = (code, len(BotApi.sent), queue(s))
     s.close()
     resend_round(s)
@@ -256,13 +256,13 @@ def chat_kinds_wait(s):
 def alarm_no_resend(s):
     was_live(s)
     s.mark()
-    return (3, []), (s.background("bash", HERE / "tg_send.sh", "--не-досылать", ALARM).returncode, queue(s))
+    return (3, []), (s.background("bash", HERE / "tg_send.sh", "--не-досылать", ALARM, "--вид", "авария").returncode, queue(s))
 
 
 @case("авария новой копии, которую просили не досылать: код 3, доставкой не считается")
 def alarm_clean_no_resend(s):
     s.mark()
-    return (3, []), (s.background("bash", HERE / "tg_send.sh", "--не-досылать", ALARM).returncode, queue(s))
+    return (3, []), (s.background("bash", HERE / "tg_send.sh", "--не-досылать", ALARM, "--вид", "авария").returncode, queue(s))
 
 
 @case("авария живой копии без журнала отправок: копию узнают по описи раскладки, авария ждёт досыла")
@@ -270,7 +270,7 @@ def alarm_live_by_layout(s):
     (s.dir / "project").mkdir()
     (s.dir / "project" / ".layout-manifest").write_text("# layout-manifest 2\n")
     s.mark()
-    return (0, [ALARM]), (s.background("bash", HERE / "tg_send.sh", ALARM).returncode, queue(s))
+    return (0, [ALARM]), (s.background("bash", HERE / "tg_send.sh", ALARM, "--вид", "авария").returncode, queue(s))
 
 
 @case("авария новой копии: в очередь не ложится, владельца после установки не догоняет")
@@ -279,14 +279,47 @@ def alarm_clean(s):
     # Опись, положенная самой этой установкой, живой копию не делает.
     (s.dir / "project").mkdir()
     (s.dir / "project" / ".layout-manifest").write_text("# layout-manifest 2\n")
-    return (0, []), (s.background("bash", HERE / "tg_send.sh", ALARM).returncode, queue(s))
+    return (0, []), (s.background("bash", HERE / "tg_send.sh", ALARM, "--вид", "авария").returncode, queue(s))
+
+
+def hushed_with_card(s, writer_rc):
+    """Служебная весть с ключом карточки при установке: (код, вызовов писателя, очередь досыла)."""
+    project = s.dir / "door-project"
+    (project / "scripts").mkdir(parents=True)
+    for path in HERE.iterdir():
+        if path.name != "alert-task.py":
+            (project / "scripts" / path.name).symlink_to(path)
+    calls = s.dir / "writer-calls"
+    (project / "scripts" / "alert-task.py").write_text(
+        f"import sys\nopen({str(calls)!r}, 'a').write('x')\nsys.exit({writer_rc})\n")
+    s.mark()
+    code = s.background("env", f"PROJECT_DIR={project}", "bash", HERE / "tg_send.sh", ALARM,
+                        "--вид", "служебное", "--task", "stand:trouble").returncode
+    return code, len(calls.read_text()) if calls.is_file() else 0, queue(s)
+
+
+@case("служебное с ключом на живой копии при установке: карточка заведена, владельцу ничего")
+def hushed_live(s):
+    was_live(s)
+    return (0, 1, []), hushed_with_card(s, 0)
+
+
+@case("БОЛЬНОЙ: служебное с ключом, карточка не завелась — весть ждёт конца установки")
+def hushed_live_no_card(s):
+    was_live(s)
+    return (0, 1, [ALARM]), hushed_with_card(s, 1)
+
+
+@case("служебное с ключом на новой копии: ни карточки, ни очереди")
+def hushed_clean(s):
+    return (0, 0, []), hushed_with_card(s, 0)
 
 
 @case("прибор на живой копии при установке: в очередь не ложится")
 def alarm_instrument(s):
     was_live(s)
     s.mark()
-    done = s.background("env", "HARNESS_CHANNEL_MUTE=класс прибор", "bash", HERE / "tg_send.sh", ALARM)
+    done = s.background("env", "HARNESS_CHANNEL_MUTE=класс прибор", "bash", HERE / "tg_send.sh", ALARM, "--вид", "авария")
     return (0, []), (done.returncode, queue(s))
 
 
@@ -294,7 +327,7 @@ def alarm_instrument(s):
 def channel_muted(s):
     s.mark()
     BotApi.sent.clear()
-    done = s.background("bash", HERE / "tg_send.sh", "Сводка за сутки: работ нет")
+    done = s.background("bash", HERE / "tg_send.sh", "Сводка за сутки: работ нет", "--вид", "авария")
     hood = "Сводка за сутки" in s.journal("under-hood.jsonl")
     return (0, 0, True), (done.returncode, len(BotApi.sent), hood)
 
@@ -302,7 +335,7 @@ def channel_muted(s):
 @case("канал: без установки та же весть уходит")
 def channel_open(s):
     BotApi.sent.clear()
-    done = s.background("bash", HERE / "tg_send.sh", "Сводка за сутки: работ нет")
+    done = s.background("bash", HERE / "tg_send.sh", "Сводка за сутки: работ нет", "--вид", "авария")
     return (0, 1), (done.returncode, len(BotApi.sent))
 
 
@@ -490,7 +523,7 @@ def shift_not_muted(s):
 @case("код панели: владельцу ушёл целиком, в tg_out.jsonl — маской")
 def panel_code_masked(s):
     BotApi.sent.clear()
-    s.run("bash", HERE / "tg_send.sh", f"Запасной код входа в панель: {CODE}")
+    s.run("bash", HERE / "tg_send.sh", f"Запасной код входа в панель: {CODE}", "--вид", "ответ")
     row = s.journal("tg_out.jsonl")
     return ((True, True, False),
             (any(CODE in body for body in BotApi.sent), "Запасной код входа в панель" in row, CODE in row))

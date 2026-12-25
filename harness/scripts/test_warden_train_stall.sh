@@ -165,6 +165,48 @@ J="$T/stage-killed.jsonl"
 OUT=$(run "$J" "$L")
 case_check "процесс умер в стадии без итога — после её срока толчок" "0" "${OUT##*;}"
 
+echo "── ЖИВОЙ СЛУЧАЙ 25.12: отказ, пропуски, затем проверка красных прошлого хода — она и есть работа ──"
+reds_start() { ev "$1" train.stage ok "{\"стадия\": \"красные прошлого хода\", \"фаза\": \"начало\", \"предел_с\": $2}"; }
+reds_mark() { ev "$1" train.stage ok '{"стадия": "красные прошлого хода", "фаза": "идёт"}'; }
+SKIP='{"причина": "пропуск: срез не изменился", "отказ": "прошлого зелёного среза нет"}'
+refused_before() {  # отказ, прошлая проверка с концом и пропуск, как в журнале случая
+    ev 21:19 train.step refused '{"состояние": "красный выбор", "код": 1}'
+    reds_start 21:42 2304; reds_mark 21:47; stage_end 21:54 "красные прошлого хода" 0 748
+    ev 22:01 train.skip ok "$SKIP"
+}
+L="$T/reds.log"; printf 'Поезд: пропуск\n' > "$L"
+J="$T/reds-live.jsonl"
+{ refused_before; reds_start 22:03 1059; reds_mark 22:08; } > "$J"
+case_check "проверка красных идёт 8 мин из 17, отметка свежая — молчим" ";1" "$(run "$J" "$L")"
+printf '%s\n' "$BUSY" > "$T/reds-busy.log"
+case_check "то же, когда cron пишет «уже идёт» — молчим" ";1" "$(run "$J" "$T/reds-busy.log")"
+J="$T/reds-first.jsonl"
+{ refused_before; reds_start 22:08 1059; } > "$J"
+case_check "проверка началась 3 мин назад, отметок ещё не бывает — молчим" ";1" "$(run "$J" "$L")"
+J="$T/reds-over.jsonl"
+{ ev 21:19 train.step refused '{"состояние": "красный выбор", "код": 1}'
+  reds_start 21:50 1059; reds_mark 21:55; reds_mark 22:05; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "предел 17 мин вышел, конца нет — толчок" "0" "${OUT##*;}"
+case_check "текст называет отказ, стадию и её предел" "да да" \
+    "$(has "$OUT" "отказ без нового среза") $(has "$OUT" "стадия «красные прошлого хода» идёт 21 мин, предел 17 мин")"
+J="$T/reds-silent.jsonl"
+{ ev 21:19 train.step refused '{"состояние": "красный выбор", "код": 1}'
+  reds_start 21:40 3501; reds_mark 21:45; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "предел 58 мин не вышел, но отметок нет 26 мин — толчок" "0" "${OUT##*;}"
+case_check "текст говорит, когда была отметка" "да" "$(has "$OUT" "последняя отметка 26 мин назад")"
+J="$T/reds-ended.jsonl"
+refused_before > "$J"
+OUT=$(run "$J" "$L")
+case_check "проверка кончилась, срез прежний (train.skip) — толчок" "0" "${OUT##*;}"
+case_check "кончившаяся стадия в тексте не названа" "нет" "$(has "$OUT" "стадия «")"
+J="$T/reds-before.jsonl"
+{ reds_start 21:40 3501; ev 21:50 train.stage refused '{"стадия": "ворота", "фаза": "конец", "код": 1}'
+  reds_mark 22:05; } > "$J"
+OUT=$(run "$J" "$L")
+case_check "стадия начата до отказа — отказ не снимает, толчок" "0" "${OUT##*;}"
+
 echo "── ПРОВОДКА: ключ после загрузчика, толчок раньше пинка «работы не видно» ──"
 LOADER=$(grep -n '^konf_zagruzit' "$WARDEN" | head -1 | cut -d: -f1)
 KEY=$(grep -n '^TRAIN_STALL_MIN="${TRAIN_STALL_MIN:-' "$WARDEN" | head -1 | cut -d: -f1)

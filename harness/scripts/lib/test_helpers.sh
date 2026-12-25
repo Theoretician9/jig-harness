@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # Общие помощники bash-проб: дожидание условия, «да/нет» из команды, строка
-# запуска для фальшивой панели, текст сторожа сессий целиком. Каждый жил в 5–15 пробах побайтово или с
+# запуска для фальшивой панели, текст разрезанного демона целиком. Каждый жил в 5–15 пробах побайтово или с
 # отличием в одной константе; отличие — переменная, не копия.
 #
 # Подключение: . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
@@ -36,21 +36,24 @@ stand_pane_cmd() {
         "$$" "${STAND:-$T}" "$1"
 }
 
-# warden_text ТОЧКА_ВХОДА — текст сторожа сессий целиком: части lib/warden_*.sh раскрыты на
-# месте своих source, порядок строк — порядок исполнения. Для проб, которые вырезают из сторожа
-# функции или ищут в нём строки. Каталог скриптов ищется так же, как его ищет сам сторож:
-# копия дерева судит свои части.
-warden_text() {
-    local lib; lib="$(dirname "$(readlink -f "$1")")/../../scripts"
-    [ -d "$lib" ] || lib="$(dirname "$(readlink -f "$1")")/../scripts"
-    awk -v lib="$lib/lib" '
-        /^ *source "[$]HARNESS_SCRIPTS\/lib\/warden_[a-z_]+[.]sh"$/ {
+# demon_text ТОЧКА_ВХОДА — текст разрезанного файла (сторож сессий, диспетчер канала) целиком:
+# части lib/warden_*.sh и lib/dispatcher_*.sh раскрыты на месте своих source, порядок строк —
+# порядок исполнения. Для проб, которые вырезают из него функции или ищут в нём строки. Каталог
+# скриптов ищется так же, как его ищет сама точка входа: копия дерева судит свои части.
+demon_text() {
+    local here lib; here="$(dirname "$(readlink -f "$1")")"
+    for lib in "$here/lib" "$here/../../scripts/lib" "$here/../scripts/lib"; do
+        [ ! -d "$lib" ] || break
+    done
+    awk -v lib="$lib" '
+        /^ *source "[$]HARNESS_SCRIPTS\/lib\/(warden|dispatcher)_[a-z_]+[.]sh"$/ {
             part = $0; sub(/^.*\//, "", part); sub(/"$/, "", part)
             while ((getline line < (lib "/" part)) > 0) print line
             next
         }
         { print }' "$1"
 }
+warden_text() { demon_text "$@"; }   # под этим именем текст сторожа зовут его пробы
 
 # bash scripts/lib/test_helpers.sh --selftest
 if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
@@ -73,6 +76,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
     for f in pkg proj; do echo "часть $f" > "$d/$f/scripts/lib/warden_a.sh"; done
     selftest_expect "$(warden_text "$d/pkg/demons/w.sh")" "$(printf 'вход\nчасть pkg\nвыход')" "warden_text: пакет"
     selftest_expect "$(warden_text "$d/proj/harness/demons/w.sh")" "$(printf 'вход\nчасть proj\nвыход')" "warden_text: проект"
+    printf '%s\n' вход 'source "$HARNESS_SCRIPTS/lib/dispatcher_a.sh"' выход > "$d/proj/scripts/t.sh"
+    echo "часть канала" > "$d/proj/scripts/lib/dispatcher_a.sh"
+    selftest_expect "$(demon_text "$d/proj/scripts/t.sh")" "$(printf 'вход\nчасть канала\nвыход')" "demon_text: диспетчер"
     rm -rf "$d"
     [ "$fail" = 0 ] && echo "test_helpers.sh: самотест зелёный"
     exit "$fail"

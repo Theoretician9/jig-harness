@@ -304,10 +304,8 @@ PY
 # (карточка в одну строку, удалённая), остаётся как было — повторная сверка
 # это увидит и откажет целиком.
 revert_statuses() {  # $1 — вердикт сторожа «id(было->стало) …»
-    python3 - "$KOPIYA" "$1" "$HARNESS_SCRIPTS/lib" <<'PY'
+    python3 - "$KOPIYA" "$1" <<'PY'
 import re, sys
-sys.path.insert(0, sys.argv[3])
-import cards
 path, verdict = sys.argv[1], sys.argv[2]
 wanted = dict(re.findall(r"(\S+?)\((\S+?)->\S+?\)", verdict))
 lines = open(path, encoding="utf-8").read().split("\n")
@@ -320,7 +318,9 @@ for i, line in enumerate(lines):
     status_line = re.match(r"(\s*)status: \S+", line)
     if status_line and card in wanted:
         lines[i] = status_line.group(1) + "status: " + wanted.pop(card) + line[status_line.end():]
-cards.write_map(path, "\n".join(lines))
+# Копию в рабочем каталоге читает только сам демон, и она не карта: дверь
+# cards.write_map — для живой карты и архива, её перенос — transfer_cards.
+open(path, "w", encoding="utf-8").write("\n".join(lines))
 PY
 }
 

@@ -439,7 +439,8 @@ pane_kick_service() {  # текст
 }
 
 # Команда сессии под тем же локом: /exit, /clear, /model, клавиши диалога,
-# C-c, команда запуска. Паузу не судит: через неё идёт /exit ротации.
+# C-c, команда запуска. Паузу не судит: через неё идёт /exit ротации. Открытый вопрос держит
+# C-c и команду запуска (текст с пробелом): они для оболочки, а в вопросе стали бы ответом.
 #   pane_command text <строка>   — строка как текст и Enter (send_to_pane)
 #   pane_command keys <клавиши…> — имена клавиш tmux как есть
 pane_command() {
@@ -452,7 +453,9 @@ pane_command_locked() {
     PANE_HUNG=""
     case "$mode" in
         text) send_to_pane "$1" || { PANE_REFUSAL="${PANE_HUNG:-send-keys не прошёл}"; return 1; } ;;
-        keys) pane_tmux send-keys -t "${TMUX_SESSION:-}" "$@" || { PANE_REFUSAL="${PANE_HUNG:-send-keys не прошёл}"; return 1; } ;;
+        keys)
+            case "$1" in C-c|*" "*) pane_no_question || { PANE_REFUSAL="$PANE_HUNG"; return 1; } ;; esac
+            pane_tmux send-keys -t "${TMUX_SESSION:-}" "$@" || { PANE_REFUSAL="${PANE_HUNG:-send-keys не прошёл}"; return 1; } ;;
         *) PANE_REFUSAL="pane_command: неизвестный режим «$mode»"; return 1 ;;
     esac
 }

@@ -54,7 +54,7 @@ import config as конф                                     # noqa: E402
 
 FLAG_NAME = "rotation-waits-helpers.json"
 REQUEST_NAME = "rotation-request.json"
-STALE_DEFAULT_MIN = 30
+STALE_DEFAULT_MIN = 45
 FINISHING_MAX_DEFAULT_MIN = 360
 FINISHING = "дорабатывает"
 # Поля, которые переходят из прежнего флага, если их не задали: сторож меняет

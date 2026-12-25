@@ -25,6 +25,8 @@ import time as время_мод
 from collections import Counter
 from pathlib import Path
 
+import demon_parts
+
 КОРЕНЬ = Path(__file__).resolve().parent.parent.parent
 путей = неудач = 0
 
@@ -369,8 +371,7 @@ def root_case(name, judge):
     (путь_плохо(f"{name}: {'; '.join(troubles)}") if troubles else путь_ок(name))
 
 
-ДИСПЕТЧЕР = КОРЕНЬ / "scripts" / "tg-dispatcher.sh"
-текст_дисп = ДИСПЕТЧЕР.read_text(encoding="utf-8")
+текст_дисп = demon_parts.inline(КОРЕНЬ, "scripts/tg-dispatcher.sh")   # точка входа вместе с частями
 функция = re.search(r"(?ms)^start_update\(\) *\{.*?^\}", текст_дисп)
 
 def доводы_запуска(команда: str) -> list | None:

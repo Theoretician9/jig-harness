@@ -8,7 +8,9 @@
   3. fold склеивает части с точкой входа и сами по себе их не оставляет;
   4. гейт «функция до определения» видит вызов в одной части и определение ниже, в другой;
   5. правка части выбирает не меньше проверок, чем правка точки входа;
-  6. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
+  6. без любой из частей точка входа выходит с ошибкой и называет её: так выглядит запуск посреди
+     раскладки обновления;
+  7. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
      называет точку входа.
 
     python3 scripts/test_demon_parts.py
@@ -16,7 +18,10 @@
 import contextlib
 import importlib.util
 import io
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -29,6 +34,9 @@ from selftest_cases import Cases  # noqa: E402
 ROOT = HERE.parent
 SOURCE = re.compile(r'^(\s*)source "\$HARNESS_SCRIPTS/(lib/[\w.]+\.sh)"$', re.M)
 
+# Диспетчер читает канал владельца: его отказ обязан сказать и причину, а не только имя файла.
+SAYS_ON_HALF = {"scripts/tg-dispatcher.sh": "раскладка не закончена"}
+
 cases = Cases()
 
 
@@ -40,14 +48,41 @@ def load(name: str, file: str):
     return module
 
 
+def sourced_parts(entry: str, text: str) -> dict:
+    prefix = "lib/" + Path(demon_parts.PARTS[entry]).name.split("*")[0]
+    return {m.group(2): m for m in SOURCE.finditer(text) if m.group(2).startswith(prefix)}
+
+
 def judge_sources(entry: str) -> None:
     text = (ROOT / entry).read_text(encoding="utf-8")
     on_disk = {f"lib/{p.name}" for p in demon_parts.parts_of(ROOT, entry)}
-    found = {m.group(2): m for m in SOURCE.finditer(text) if m.group(2) in on_disk or "warden_" in m.group(2)}
+    found = sourced_parts(entry, text)
     cases.check(f"{entry}: части на диске и в точке входа одни и те же", sorted(on_disk), sorted(found))
-    config = text.index('source "$HARNESS_SCRIPTS/lib/config.sh"')
+    config = re.search(r'^source .*/lib/config\.sh"$', text, re.M).start()
     late = [name for name, m in found.items() if m.start() > config]
     cases.check(f"{entry}: части подключены раньше настроек и любых ожиданий", [], late)
+
+
+def judge_missing_part(entry: str) -> None:
+    text = (ROOT / entry).read_text(encoding="utf-8")
+    always = [name for name, m in sourced_parts(entry, text).items() if not m.group(1)]
+    silent = []
+    with tempfile.TemporaryDirectory(prefix="demon-parts-") as tmp:
+        stand = Path(tmp)
+        shutil.copytree(HERE / "lib", stand / "scripts/lib", ignore=shutil.ignore_patterns("__pycache__"))
+        (stand / entry).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / entry, stand / entry)
+        # Паспорта на стенде нет: точка входа, не заметившая пропажи, встанет на нём, а не пойдёт работать.
+        env = {**os.environ, "HARNESS_INSTALL_CONF": str(stand / "нет.conf"), "LOG_DIR": str(stand)}
+        for name in always:
+            part = stand / "scripts" / name
+            part.rename(part.with_suffix(".снят"))
+            done = subprocess.run(["bash", str(stand / entry)], env=env, capture_output=True, text=True, timeout=60)
+            if done.returncode == 0 or part.name not in done.stderr or SAYS_ON_HALF.get(entry, "") not in done.stderr:
+                silent.append(f"{name}: код {done.returncode}, {done.stderr[-160:]!r}")
+            part.with_suffix(".снят").rename(part)
+    cases.check(f"{entry}: части подключаются без условия (пусто — судить нечего)", True, len(always) > 0)
+    cases.check(f"{entry}: без части — отказ, и часть названа", [], silent)
 
 
 def judge_fold(entry: str) -> None:
@@ -71,7 +106,7 @@ def judge_order(entry: str) -> None:
                               (demon_parts.PARTS[entry].replace("*", "b"), second)):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(text, encoding="utf-8")
-            (root / entry).parent.mkdir(parents=True)
+            (root / entry).parent.mkdir(parents=True, exist_ok=True)
             (root / entry).write_text("".join(
                 f'source "$HARNESS_SCRIPTS/lib/{p.name}"\n' for p in demon_parts.parts_of(root, entry)), encoding="utf-8")
             gate.КОРЕНЬ = str(root)
@@ -110,6 +145,7 @@ def judge_doors(entry: str, part: str, select) -> None:
 
 for demon in demon_parts.PARTS:
     judge_sources(demon)
+    judge_missing_part(demon)
     judge_fold(demon)
     judge_order(demon)
     judge_selection(demon)

@@ -103,6 +103,10 @@ cp "$SRC_MARK" "$S/proj/scripts/limit_mark.py"
 cp "$SRC_INLOG" "$S/proj/scripts/limit-in-log.py"
 cp "$HERE/stall-in-log.py" "$HERE/claude-run.sh" "$S/proj/scripts/"
 cp "$SRC_DEMON" "$S/proj/scripts/claude-demon.sh"
+# Без запрета чтения секретов обёртка модель не зовёт: сторож и его список путей.
+mkdir -p "$S/proj/scripts/hooks" "$S/proj/harness/config"
+cp "$HERE/hooks/demon_read_guard.py" "$S/proj/scripts/hooks/"
+cp "$HERE/../harness/config/demon-read-deny.yaml" "$S/proj/harness/config/"
 cp "$SRC_WATCH" "$S/proj/harness/demons/limit-watch.sh"
 
 # Подставная дверь. Пути стенда вписаны в неё: код, чистящий окружение, её не

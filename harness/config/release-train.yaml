@@ -191,9 +191,9 @@
   scripts/hooks/test_package_write_guard.py: [scripts/compare-with-package.py]
   # Судит каждый .sh этих каталогов обходом: пути сценария в её коде нет, и без шаблонов правка
   # сценария её не выбирала — новое место доходило до замка 6г поезда. Проверка идёт 2 с.
-  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", scripts/lib/demon_parts.py]
-  # Обе судят вызовы модели во всех демонах и частях сторожа: список собирают обходом, путей в коде нет.
-  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
+  scripts/check-failure-under-set-e.py: ["scripts/*.sh", "scripts/hooks/*.sh", "harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh", scripts/lib/demon_parts.py]
+  # Обе судят вызовы модели во всех демонах и их частях: список собирают обходом, путей в коде нет.
+  scripts/agent-lock-check.py: ["harness/demons/*.sh", "scripts/lib/warden_*.sh", "scripts/lib/dispatcher_*.sh"]
   scripts/test_carrier_exit79.sh: ["harness/demons/*.sh", "scripts/lib/warden_*.sh"]
   # Части пробы обновления стоят в `вне_выбора`: без строк правка установщика или стенда их не взяла бы.
   scripts/test_update.py: [scripts/update.py, scripts/lib/update_stand.py]

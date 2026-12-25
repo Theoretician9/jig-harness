@@ -54,24 +54,33 @@ print(", ".join(t["id"] for ln in data.get("lines") or [] if not line or ln.get(
 PY
 }
 
-# Отпечаток состояния смены для пульса: HEAD проекта, карточки wip/test активной
-# линии, число живых помощников, время последнего слова владельца. Одна строка.
+# О чём смене есть что сказать владельцу: сданные карточки активной линии, закрытые пункты их
+# списков и его последнее слово. Коммиты, правки и ответы помощников сюда не входят: это работа, а
+# не итог (слово владельца 22.12: «работа идёт, а новостей нет — молчать»). О проблеме говорят
+# тревоги, у них свои ветки.
 pulse_digest() {
-    local ex=() p
-    # Пути-данные (передача, журналы карточек, карта) и то, что пишет сам демон:
-    # коммит передачи в ответ на пинок движением не считается.
-    for p in ${PULSE_DATA_PATHS:-} ${DAEMON_OWNED_PATHS:-}; do ex+=(":(exclude)$p"); done
-    printf '%s|%s|%s|%s|%s\n' \
-        "$(git -C "$PROJECT_DIR" log -1 --format=%H -- . "${ex[@]}" 2>/dev/null || true)" \
-        "$({ git -C "$PROJECT_DIR" diff HEAD -- . "${ex[@]}"; git -C "$PROJECT_DIR" status --porcelain -- . "${ex[@]}"; } 2>/dev/null | sha1sum | cut -c1-12)" \
-        "$(wip_cards wip,test)" "${JUDGE_HELPERS:-0}:$(helpers_stamp)" "$(owner_last_word_epoch)"
+    printf '%s|%s\n' "$(line_results)" "$(owner_last_word_epoch)"
 }
 
-# Время последней записи любого помощника смены: идущий помощник двигает
-# транскрипт, пока главная молчит и коммитов нет. Ответ главной сюда не входит.
-helpers_stamp() {
-    local tr="${SHIFT_TRANSCRIPT:-${TRANSCRIPT:-}}"
-    stat -c '%Y' "${tr%.jsonl}"/subagents/*.jsonl 2>/dev/null | sort -n | tail -1 || true
+line_results() {  # → «сданные карточки;закрытых пунктов»; «?» — карту не прочесть
+    python3 - "$PROJECT_DIR/dev-map.yaml" "$PROJECT_DIR/scripts/work-queue.py" 2>/dev/null <<'PY' || printf '?'
+import importlib.util, sys, yaml
+spec = importlib.util.spec_from_file_location("work_queue", sys.argv[2])
+queue = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(queue)
+data = yaml.load(open(sys.argv[1], encoding="utf-8"), getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+line = queue.активное_направление()
+tasks = [t for ln in data.get("lines") or [] if not line or ln.get("id") == line for t in ln.get("tasks") or []]
+print(",".join(t["id"] for t in tasks if t.get("status") == "test"),
+      sum(bool(item.get("done")) for t in tasks for item in t.get("checklist") or [] if isinstance(item, dict)), sep=";")
+PY
+}
+
+# Отчёт смены рассказал всё, что было к нему сделано: новости считаются от него. Отпечаток снимает
+# первый обход после отчёта; сделанное между отчётом и этим обходом уйдёт со следующей новостью.
+pulse_rebase() {  # $1 = метка отпечатка
+    [ -f "$1" ] && [ "$PULSE_MARK" -nt "$1" ] || return 0
+    pulse_digest > "$1"
 }
 
 # Статус владельцу от самого сторожа, когда пинок пульса не уходит (смена
@@ -79,7 +88,7 @@ helpers_stamp() {
 # этого ничего не слышит. Одна запись журнала на обход: либо статус, либо причина молчания.
 owner_status_pass() {  # $1=мин с работы главной $2=мин без отчёта
     local idle="$1" report="$2" mark="$LOG_DIR/pulse.auto" age="" why="" cards step="" first
-    local period="${WARDEN_PERIOD_MIN:-10}" limit="${PULSE_MAX_MIN:-30}"
+    local period="${WARDEN_PERIOD_MIN:-15}" limit="${PULSE_MAX_MIN:-30}"
     [ -f "$mark" ] && age=$(( ( $(date +%s) - $(stat -c '%Y' "$mark") ) / 60 ))
     if [ "${WORK:-0}" -le 0 ]; then why="работы нет"
     elif [ $(( report + period )) -le "$limit" ]; then why="отчёт свежий ${report} мин"

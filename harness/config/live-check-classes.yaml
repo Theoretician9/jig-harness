@@ -1181,6 +1181,20 @@
     класс: C2
   "scripts/lib/warden_selftest_rotation.sh":
     класс: C2
+  "scripts/lib/dispatcher_words.sh":
+    класс: C2
+  "scripts/lib/dispatcher_kicks.sh":
+    класс: C2
+  "scripts/lib/dispatcher_voice.sh":
+    класс: C2
+  "scripts/lib/dispatcher_replies.sh":
+    класс: C2
+  "scripts/lib/dispatcher_buttons.sh":
+    класс: C2
+  "scripts/lib/dispatcher_group.sh":
+    класс: C2
+  "scripts/lib/dispatcher_commands.sh":
+    класс: C2
   "scripts/lib/demon_parts.py":
     класс: C2
   "scripts/lib/say.sh":

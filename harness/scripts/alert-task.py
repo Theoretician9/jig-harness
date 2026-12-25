@@ -16,7 +16,8 @@ must-create-model-task/spec.md (ред. 2), состояния зова — §3.
     alert-task.py --sweep-orphans    # после отката: погасить тревоги сторожей вне описи раскладки
     alert-task.py --selftest
 Коды: 0 заведена/повтор/зелёное/беклог/донос · 1 отказ (карта нечитаема) ·
-2 кривой вызов · 4 отложено (лок занят) · 5 потолок сторожа · 6 зов из сессии.
+2 кривой вызов · 3 не легло (замок очереди занят: намерения нет нигде) ·
+4 отложено (лок занят, намерение в очереди) · 5 потолок сторожа · 6 зов из сессии.
 
 Потолок сторожа: ALERT_TASKS_PER_WATCHER_<СТОРОЖ> (дефис — подчёркивание, заглавные),
 нет ключа — общий ALERT_TASKS_PER_WATCHER.
@@ -53,7 +54,7 @@ from neighbor import модуль  # noqa: E402
 KEY_FORM = getattr(patterns, "КЛЮЧ_ТРЕВОГИ", None) or re.compile(
     r"[a-z0-9][a-z0-9._-]*:[a-z0-9:._-]*")
 KEY_MAX = 80
-SESSION_REFUSED, BAD_CALL, DEFERRED, CEILING, REFUSED = 6, 2, 4, 5, 1
+SESSION_REFUSED, BAD_CALL, NOT_QUEUED, DEFERRED, CEILING, REFUSED = 6, 2, 3, 4, 5, 1
 JOURNAL_ROW_MAX = 4096
 
 
@@ -575,14 +576,15 @@ def note_failure(paths: Paths, key: str, why: str) -> None:
 
 def queue_intent(paths: Paths, intent: dict, why: str) -> bool:
     """Намерение — в очередь; False — замок очереди завис. Намерение тогда не ждёт его,
-    а уходит событием «замок-очереди-занят»: сторож позовёт снова следующим прогоном."""
+    а уходит событием «замок-очереди-занят», и зов отвечает NOT_QUEUED: беду, которой нет ни
+    в карте, ни в очереди, звонящий должен нести сам."""
     try:
         enqueue(paths, intent)
         return True
     except QueueBusy as busy:
         log_event(paths, "замок-очереди-занят", intent["key"], why=f"{why}; {busy}",
                   watcher=intent["watcher"])
-        print(f"отложено {intent['key']}: {busy}")
+        print(f"не легло {intent['key']}: {busy}")
         return False
 
 
@@ -601,14 +603,15 @@ def command_raise(paths: Paths, args) -> int:
     try:
         outcome = process(paths, intent, float(setting("ALERT_LOCK_WAIT_SEC", "5")), "заведена")
     except cards.LockBusy:
-        if queue_intent(paths, intent, "лок карты занят"):
-            log_event(paths, "отложено", key, why="лок карты занят", watcher=intent["watcher"])
-            print(f"отложено {key}")
+        if not queue_intent(paths, intent, "лок карты занят"):
+            return NOT_QUEUED
+        log_event(paths, "отложено", key, why="лок карты занят", watcher=intent["watcher"])
+        print(f"отложено {key}")
         return DEFERRED
     except (yaml.YAMLError, OSError, cards.MapRefused) as error:
         why = f"карта не принимает: {error}"
         if not queue_intent(paths, intent, why):
-            return DEFERRED
+            return NOT_QUEUED
         log_event(paths, "отказ", key, why=why, watcher=intent["watcher"])
         note_failure(paths, key, why)
         board_say("тревога-не-заведена", f"{key}: {why}"[:200], 180)

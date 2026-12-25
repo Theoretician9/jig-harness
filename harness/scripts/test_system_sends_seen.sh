@@ -60,7 +60,7 @@ CONF
 STAND=(HARNESS_HOME="$T/home" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf"
        TG_API_BASE="http://127.0.0.1:$(cat "$T/port")")
 
-send_as_demon()   { env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT "${STAND[@]}" bash "$ROOT/scripts/tg_send.sh" "$1" >/dev/null 2>"$T/send.err"; }
+send_as_demon()   { env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT "${STAND[@]}" bash "$ROOT/scripts/tg_send.sh" --вид авария "$1" >/dev/null 2>"$T/send.err"; }
 send_as_session() { env -u HARNESS_REPORT CLAUDE_CODE_SESSION_ID=proba-sessiya "${STAND[@]}" bash "$ROOT/scripts/tg_send.sh" "$1" >/dev/null 2>"$T/send.err"; }
 read_in_session() {
     printf '{"hook_event_name":"UserPromptSubmit","session_id":"proba-sessiya","prompt":"что с поездом"}' \

@@ -2176,7 +2176,7 @@ def probe_kind_caption(yard: Yard) -> None:
     def send(caption: str) -> tuple[int, int]:
         before = line_count(s / "curl-calls")
         done = subprocess.run(["bash", str(ROOT / "scripts" / "tg_send.sh"), "--несмотря-на-лимит",
-                               "--file", str(doc), "--caption", caption],
+                               "--file", str(doc), "--caption", caption, "--вид", "вопрос"],
                               capture_output=True, text=True, env=env, timeout=60)
         return done.returncode, line_count(s / "curl-calls") - before
 

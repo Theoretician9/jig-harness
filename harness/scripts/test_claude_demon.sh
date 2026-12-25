@@ -288,6 +288,93 @@ PY
 case_check "модель видит HARNESS_DEMON = имя демона (по нему сторож узнаёт демона)" "проба-носителя" \
      "$(cat "$SLED_ENV")"
 
+# Read агента демона не ограничен путём, а прочитанное целиком ложится в журнал потока.
+# Запрет ставит обёртка — одна на все фоновые вызовы; список путей — demon-read-deny.yaml.
+echo "── секреты: запрет чтения у каждого фонового вызова, журнал потока закрыт ──"
+SEKRETY="$STAND/sekrety"; mkdir -p "$SEKRETY"
+POTOK="$LOG_DIR/demon-stream"
+rights_of() { stat -c %a "$1" 2>/dev/null || echo нет; }
+rules_of() {  # правила запрета и сторож чтения из --settings последнего вызова
+    python3 - "$SLED_ARG" "$SEKRETY" <<'PY'
+import json, os, sys
+args = open(sys.argv[1], encoding="utf-8").read().split("\n")
+settings = json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}
+deny = settings.get("permissions", {}).get("deny", [])
+guard = any(h["command"].endswith("/scripts/hooks/demon_read_guard.py") and os.path.isfile(h["command"].split()[-1])
+            and {"Read", "Grep", "Glob", "Bash"} <= set(e.get("matcher", "").split("|"))
+            for e in settings.get("hooks", {}).get("PreToolUse", []) for h in e["hooks"])
+print("правило" if f"Read(/{sys.argv[2]}/**)" in deny else "нет-правила", "сторож" if guard else "нет-сторожа")
+PY
+}
+: > "$POTOK/секреты-старый.jsonl"; chmod 644 "$POTOK/секреты-старый.jsonl"
+for imya in секреты-новый секреты-старый; do
+    : > "$SLED_ARG"
+    (umask 022; SECRETS_DIR="$SEKRETY" bash "$OBERTKA" "$imya" -p "задание" >/dev/null 2>&1)
+    case_check "$imya: модели переданы правило запрета и сторож чтения" "правило сторож" "$(rules_of)"
+    case_check "$imya: журнал потока 0640" 640 "$(rights_of "$POTOK/$imya.jsonl")"
+done
+# Урезка по потолку пишет файл заново: права не должны вернуться к umask.
+head -c 5000 /dev/zero | tr '\0' 'x' > "$POTOK/секреты-старый.jsonl"; echo >> "$POTOK/секреты-старый.jsonl"
+(umask 022; DEMON_STREAM_MAX_KB=1 bash "$OBERTKA" секреты-старый -p "задание" >/dev/null 2>&1)
+case_check "журнал потока после урезки 0640" "640 урезан" \
+     "$(rights_of "$POTOK/секреты-старый.jsonl") $([ "$(stat -c %s "$POTOK/секреты-старый.jsonl")" -lt 5000 ] && echo урезан || echo цел)"
+# Ответ модели вызывающий кладёт в свой журнал перенаправлением, файл создан его umask.
+# Журналы — разбором вызовов обёртки: «> "<журнал>" … 2>&1» в первой строке с 2>&1 после вызова.
+# Вызов без такой строки (ответ в переменную) журнала не пишет.
+ZHURNALY="$(python3 - "$HERE/.." <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+for f in sorted([*root.glob("harness/demons/*.sh"), *root.glob("scripts/*.sh")]):
+    if f.name.startswith("test_"):
+        continue
+    lines = f.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if not re.search(r'claude-demon\.sh}?"? [\w-]+ -p\b', line) or line.lstrip().startswith("#"):
+            continue
+        end = next((tail for tail in lines[i:i + 120] if "2>&1" in tail), "")
+        m = re.search(r'\s>>?\s*"([^"]+)"[^>]*2>&1', end)
+        if m:
+            print(f"{f.name}:{m.group(1)}")
+PY
+)"
+case_check "журналы ответа фоновой модели найдены разбором вызовов" да "$([ -n "$ZHURNALY" ] && echo да || echo нет)"
+OTVETY="$STAND/otvety"; mkdir -p "$OTVETY"
+while IFS= read -r zh; do
+    f="$OTVETY/$(printf '%s' "$zh" | tr -c 'A-Za-z0-9._-' '_')"
+    : > "$f.staryj"; chmod 644 "$f.staryj"
+    (umask 022; bash "$OBERTKA" otvet -p "задание" >>"$f.staryj" 2>&1)
+    (umask 022; bash "$OBERTKA" otvet -p "задание" >"$f.novyj" 2>&1)
+    case_check "журнал ответа $zh: прежний и новый файл 0640" "640 640" "$(rights_of "$f.staryj") $(rights_of "$f.novyj")"
+done <<< "$ZHURNALY"
+# Узкие права обёртка не расширяет: временный файл ответа (mktemp, 0600) остаётся 0600.
+f="$(mktemp -p "$OTVETY")"; bash "$OBERTKA" otvet -p "задание" >"$f" 2>&1
+case_check "файл ответа 0600 не расширен" 600 "$(rights_of "$f")"
+# Список запрета не собрался — модель не звана: без него она читала бы всё.
+: > "$STAND_ZOV"
+DEMON_READ_GUARD="$STAND/нет-сторожа.py" bash "$OBERTKA" без-запрета -p "задание" >/dev/null 2>&1; KOD=$?
+case_check "запрет не собран: модель не звана, код 1" "0 1" "$(grep -c . "$STAND_ZOV") $KOD"
+
+# Приёмка передачи сторожем сессий: замер, которому хватает чтения. Из каталога проекта
+# агент взял бы права проекта (bypassPermissions), поэтому каталог — пустой.
+echo "── приёмка передачи: наименьшие права ──"
+cat > "$STAND/bin/zov-demona.sh" <<'ZOV'
+#!/usr/bin/env bash
+{ pwd -P; ls -A | wc -l; printf '%s\n' "$@"; } > "$SLED_ARG"
+echo "задача и шаг"
+ZOV
+: > "$SLED_ARG"
+PRIEMKA="$(sed -n '/^приёмка_передачи() {/,/^}/p' "$HERE/lib/warden_successor.sh")"
+CLAUDE_DEMON_SH="$STAND/bin/zov-demona.sh" bash -c '
+    model_dlya() { echo haiku; }; jlog() { :; }; say() { :; }; tg_send() { :; }
+    eval "$1"; приёмка_передачи s1' _ "$PRIEMKA"; KOD=$?
+case_check "приёмка: принята, каталог вызова пуст и не проект" "0 0 чужой" \
+     "$KOD $(sed -n 2p "$SLED_ARG") $(case "$(head -1 "$SLED_ARG")/" in "$(readlink -f "$PROJECT_DIR")"/*) echo проект ;; *) echo чужой ;; esac)"
+case_check "приёмка: режим прав manual" manual "$(grep -A1 -x -- '--permission-mode' "$SLED_ARG" | tail -1)"
+case_check "приёмка: разрешено только чтение" "Read,Grep,Glob" "$(grep -A1 -x -- '--allowedTools' "$SLED_ARG" | tail -1)"
+case_check "приёмка: временный каталог убран" нет "$([ -d "$(head -1 "$SLED_ARG")" ] && echo есть || echo нет)"
+case_check "приёмка: путь передачи в поручении абсолютный" да \
+     "$(grep -qF "$PROJECT_DIR/docs/handover" "$SLED_ARG" && echo да || echo нет)"
+
 # БОЛЬНОЙ СЛУЧАЙ Н-2 контракта: на коде 79 stdout
 # пуст, и судья лимита уходит в «поток оборван» — владелец получил бы
 # «Демоны не получают ответ модели» поверх сигнала носителя, а счёт

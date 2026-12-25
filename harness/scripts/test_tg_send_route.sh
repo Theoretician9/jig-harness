@@ -172,7 +172,9 @@ send() {
 }
 
 # Метка стенда: по ней видно, что строка — наша, и в боевом журнале её быть не должно.
-STAMP="stend$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+# Цифр пять: маска двери, не дождавшись судьи секретов на занятой машине, прячет слова с шестью
+# латинскими буквами и цифрами, и метка пропадала бы из журнала.
+STAMP="стенд$(python3 -c 'import secrets; print(secrets.randbelow(90000) + 10000)')"
 # Имя файла — уникальное слово: ищется во всей строке журнала, в любом виде пути.
 NAME_WORD="imyafayla$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
 DOC="$STAND/$NAME_WORD.md"
@@ -184,7 +186,7 @@ LIVE_HOOD_BEFORE=$(grep -c -F -- "$STAMP" "$LIVE_HOOD_LOG" 2>/dev/null || true)
 echo "── контроль: текст ──"
 TEXT="Демон резервной копии жив, копия за 03:00 на месте, метка $STAMP."
 OUT_BEFORE=$(lines_in "$OUT_LOG")
-case_check "контроль: текст доставлен, код 0" "0" "$(send "$TEXT")"
+case_check "контроль: текст доставлен, код 0" "0" "$(send --вид авария "$TEXT")"
 case_check "контроль: в Bot API стенда один sendMessage" "1" "$(api_calls sendMessage)"
 case_check "контроль: текстовая ветка пишет в журнал ровно одну строку" \
     "$((OUT_BEFORE + 1))" "$(lines_in "$OUT_LOG")"
@@ -202,7 +204,7 @@ case_check "ф2: демон — from_session == false" "false" "$(flag_of "$(las
 echo "── (0) вложение пишется в журнал исходящих ──"
 CAPTION="Расход токенов за сутки — подробный отчёт, метка $STAMP"
 OUT_BEFORE=$(lines_in "$OUT_LOG")
-case_check "вложение с подписью доставлено, код 0" "0" "$(send --file "$DOC" --caption "$CAPTION")"
+case_check "вложение с подписью доставлено, код 0" "0" "$(send --вид авария --file "$DOC" --caption "$CAPTION")"
 case_check "в Bot API стенда один sendDocument" "1" "$(api_calls sendDocument)"
 case_check "сервер получил подпись знак в знак" "$CAPTION" \
     "$(grep '^sendDocument	' "$API_LOG" | head -n 1 | cut -f 2-)"
@@ -227,7 +229,7 @@ OUT_BEFORE=$(lines_in "$OUT_LOG")
 case_check "условие: длинная подпись длиннее потолка подписи (1000)" "да" \
     "$([ "${#LONG_CAPTION}" -gt 1000 ] && echo да || echo "нет, ${#LONG_CAPTION}")"
 case_check "вложение с длинной подписью доставлено, код 0" "0" \
-    "$(send --file "$DOC" --caption "$LONG_CAPTION")"
+    "$(send --вид авария --file "$DOC" --caption "$LONG_CAPTION")"
 case_check "в Bot API стенда один sendDocument и хвост подписи sendMessage" "1 1" \
     "$(api_calls sendDocument) $(api_calls sendMessage)"
 case_check "журнал исходящих вырос ровно на 1" "$((OUT_BEFORE + 1))" "$(lines_in "$OUT_LOG")"
@@ -266,8 +268,18 @@ case_check "п.2: журнал исходящих не вырос — в чат 
 case_check "п.2: --вид отчёт — тоже под капот, ноль запросов" "0 0 отчёт" \
     "$(send --вид отчёт "$T") $(all_calls) $(hood_last kind)"
 
-case_check "п.3: демон без вида — доставлено" "0" "$(send "$T")"
-case_check "п.3: демон без вида — kind == авария" "авария" "$(field "$(last_out)" kind)"
+OUT_BEFORE=$(lines_in "$OUT_LOG"); HOOD_BEFORE=$(lines_in "$HOOD")
+case_check "п.3: БОЛЬНОЙ СЛУЧАЙ: демон без вида — код 0, ноль запросов к Bot API" "0 0" \
+    "$(send "$T") $(all_calls)"
+case_check "п.3: демон без вида — весть цела под капотом с kind == служебное, tg_out не вырос" \
+    "$((HOOD_BEFORE + 1)) служебное $T $OUT_BEFORE" \
+    "$(lines_in "$HOOD") $(hood_last kind) $(hood_last text) $(lines_in "$OUT_LOG")"
+# Признак беды без вида: ключ карточки бывает только у аварии, а пустой --вид — сломанная
+# переменная звонящего. Обоих умолчание под капот не уводит.
+case_check "п.3: демон без вида с --task — в чат аварией" "0 1 авария" \
+    "$(send --task stand:trouble "$T") $(api_calls sendMessage) $(field "$(last_out)" kind)"
+case_check "п.3: демон с пустым --вид — в чат аварией" "0 1 авария" \
+    "$(send --вид "" "$T") $(api_calls sendMessage) $(field "$(last_out)" kind)"
 
 FAIL_BEFORE=$(lines_in "$FAILS"); HOOD_BEFORE=$(lines_in "$HOOD")
 case_check "п.4: --вид чепуха — код 4" "4" "$(send --вид чепуха "$T")"
@@ -283,7 +295,7 @@ case_check "п.4: под капот неизвестный вид не лёг" "
 case_check "ключ --вид без значения — отказ, ноль запросов" "1 0" "$(send "$T" --вид) $(all_calls)"
 
 LONG=$(python3 -c "print('Демон сорок два мёртв, перезапуск не помог. ' * 60)")
-case_check "условие п.12: длинный текст без вида правила отвергают, код 4" "4" "$(send "$LONG")"
+case_check "условие п.12: длинную аварию правила отвергают, код 4" "4" "$(send --вид авария "$LONG")"
 HOOD_BEFORE=$(lines_in "$HOOD")
 case_check "п.12: длинное служебное — код 0, не 4" "0" "$(send --вид служебное "$LONG")"
 case_check "п.12: ноль запросов" "0" "$(all_calls)"
@@ -321,8 +333,8 @@ sys.exit(0 if holds and "--лимит-держится" in sys.argv else 1)
 PY
 ln -s "$KOREN/harness" "$LIMIT_PROJECT/harness"
 cp "$STAND_PROJECT/dev-map.yaml" "$LIMIT_PROJECT/"
-case_check "условие п.11: лимит держится — демон без вида придержан в очередь досыла" "0 0 да" \
-    "$(STAND_LIMIT=1 SEND_PROJECT="$LIMIT_PROJECT" send "$T") $(all_calls) $(out_says "ПРИДЕРЖАНО")"
+case_check "условие п.11: лимит держится — авария придержана в очередь досыла" "0 0 да" \
+    "$(STAND_LIMIT=1 SEND_PROJECT="$LIMIT_PROJECT" send --вид авария "$T") $(all_calls) $(out_says "ПРИДЕРЖАНО")"
 QUEUE_BEFORE=$(lines_in "$QUEUE"); HOOD_BEFORE=$(lines_in "$HOOD")
 case_check "п.8: лимит + служебное — код 0, ноль запросов" "0 0" \
     "$(STAND_LIMIT=1 SEND_PROJECT="$LIMIT_PROJECT" send --вид служебное "$T") $(all_calls)"
@@ -342,13 +354,13 @@ chmod 644 "$HOOD"
 
 echo "── (ф2) читатель таблицы: --разрешить <вид|\"\"> сессия|демон ──"
 # Копия таблицы с умолчаниями, которых нет в боевой: умолчание, зашитое в код
-# (сессия — ответ, демон — авария), отсюда не проходит. Умолчания сессии и демона
+# (сессия — ответ, демон — служебное), отсюда не проходит. Умолчания сессии и демона
 # разные и с разными маршрутами — перепутанный звонящий виден.
 KINDS_COPY="$STAND/kinds-kopiya.yaml"
 python3 - "$KOREN/harness/config/channel-kinds.yaml" "$KINDS_COPY" <<'PY'
 import sys, yaml
 data = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
-data["умолчание"] = {"сессия": "вопрос", "демон": "служебное"}
+data["умолчание"] = {"сессия": "вопрос", "демон": "отчёт"}
 open(sys.argv[2], "w", encoding="utf-8").write(yaml.safe_dump(data, allow_unicode=True))
 PY
 KINDS_BAD="$STAND/kinds-negodnye.yaml"
@@ -365,7 +377,7 @@ case_check "ф2 --разрешить: вид задан (служебное, с�
 case_check "ф2 --разрешить: вид задан (авария, демон) — «авария<TAB>чат»" \
     "0|авария${TAB}чат" "$(resolve "$KINDS_COPY" авария демон)"
 case_check "ф2 --разрешить: пустой вид демона — умолчание демона из таблицы" \
-    "0|служебное${TAB}капот" "$(resolve "$KINDS_COPY" "" демон)"
+    "0|отчёт${TAB}капот" "$(resolve "$KINDS_COPY" "" демон)"
 case_check "ф2 --разрешить: пустой вид сессии — умолчание сессии из таблицы" \
     "0|вопрос${TAB}чат" "$(resolve "$KINDS_COPY" "" сессия)"
 case_check "ф2 --разрешить: БОЛЬНОЙ СЛУЧАЙ: неизвестный вид — код 4, вывода нет" \
@@ -377,10 +389,10 @@ case_check "ф2 --разрешить: файла таблицы нет — ко�
 
 echo "── (ф2) дверь: умолчание вида — из таблицы, не из кода ──"
 OUT_BEFORE=$(lines_in "$OUT_LOG"); HOOD_BEFORE=$(lines_in "$HOOD")
-case_check "ф2: демон без --вид, умолчание демона в копии — служебное: код 0, ноль запросов" "0 0" \
+case_check "ф2: демон без --вид, умолчание демона в копии — отчёт: код 0, ноль запросов" "0 0" \
     "$(HARNESS_CHANNEL_KINDS="$KINDS_COPY" send "$T") $(all_calls)"
-case_check "ф2: демон без --вид — строка под капотом с kind == служебное, tg_out не вырос" \
-    "$((HOOD_BEFORE + 1)) служебное $OUT_BEFORE" "$(lines_in "$HOOD") $(hood_last kind) $(lines_in "$OUT_LOG")"
+case_check "ф2: демон без --вид — строка под капотом с kind == отчёт, tg_out не вырос" \
+    "$((HOOD_BEFORE + 1)) отчёт $OUT_BEFORE" "$(lines_in "$HOOD") $(hood_last kind) $(lines_in "$OUT_LOG")"
 case_check "ф2: сессия без --вид, умолчание сессии в копии — вопрос: в чат, kind == вопрос" "0 1 вопрос" \
     "$(HARNESS_CHANNEL_KINDS="$KINDS_COPY" SEND_SESSION=proba-vida send "$T") $(api_calls sendMessage) $(field "$(last_out)" kind)"
 # Таблица не читается — весть не теряется: чат и вид «авария», кто бы ни звал.
@@ -390,6 +402,12 @@ case_check "ф2: таблицы нет, сессия без --вид — в ча
     "$(HARNESS_CHANNEL_KINDS="$STAND/net-takoj.yaml" SEND_SESSION=proba-vida send "$T") $(api_calls sendMessage) $(field "$(last_out)" kind)"
 case_check "ф2: таблицы нет, --вид служебное — в чат аварией, а не под капот" "0 1 авария" \
     "$(HARNESS_CHANNEL_KINDS="$STAND/net-takoj.yaml" send --вид служебное "$T") $(api_calls sendMessage) $(field "$(last_out)" kind)"
+
+echo "── статус вне сессии: слово смены, умолчание демона его не прячет ──"
+HOOD_BEFORE=$(lines_in "$HOOD")
+send --статус "Сделано: проба статуса. Делается: стенд. Дальше: итог, метка $STAMP." > /dev/null
+case_check "демон, --статус без --вид: kind == ответ, под капот не лёг" "ответ $HOOD_BEFORE" \
+    "$(field "$(last_out)" kind) $(lines_in "$HOOD")"
 
 echo "── (ф2) дверь зовёт читателя таблицы для маршрута один раз ──"
 # Счёт на ходу, а не только по тексту: вызов через переменную с путём прячется от

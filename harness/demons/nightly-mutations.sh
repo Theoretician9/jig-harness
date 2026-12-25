@@ -54,12 +54,15 @@ alert_task() {  # $@ = доводы писателя: --resolve <ключ>
 }
 
 kanal() {  # $1 = текст владельцу, дальше --task <ключ>; исход отправки пишется в журнал
+    # Код: 0 — весть принята; 2 — принята, но карточка не завелась; 1 — отказ.
+    local err
     if [ ! -x "$PROJECT_DIR/scripts/tg_send.sh" ]; then
         say "канал: отправителя нет ($PROJECT_DIR/scripts/tg_send.sh) — владелец НЕ извещён"
         return 1
     fi
-    if HARNESS_SENDER=harness/demons/nightly-mutations.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1; then
-        say "канал: отправлено владельцу"
+    if err=$(HARNESS_SENDER=harness/demons/nightly-mutations.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" 2>&1 >/dev/null); then
+        say "канал: дверь приняла весть"
+        case "$err" in *"задача НЕ заведена"*) say "канал: карточка НЕ заведена — штамп не ставлю"; return 2 ;; esac
         return 0
     fi
     say "канал: ОТКАЗ отправки — владелец НЕ извещён (причина в $LOG_DIR/tg_failures.log)"
@@ -80,6 +83,7 @@ notify() {  # $1 = штамп рода вести, дальше как у kanal;
         say "весть не шлю: прошлая была $(date -d "@$(cat "$stamp")" '+%Y-%m-%d %H:%M:%S'), пауза ${NIGHTLY_MUTATIONS_ALERT_GAP_H} ч"
         return 0
     fi
+    # Без карточки штамп заглушил бы и повтор зова, а с ним — вторую попытку завести её.
     kanal "$@" && date +%s > "$stamp"
     return 0
 }
@@ -104,7 +108,7 @@ VERDICT=""
 report_no_summary() {  # $1 = код выхода демона
     [ -n "$VERDICT" ] && return 0
     say "ОТКАЗ: прогон закончился без итога (код демона $1), журнал $ZHURNAL"
-    notify "$STAMP_BROKEN" "Полный прогон мутаций закончился без итога. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-mutations:broken
+    notify "$STAMP_BROKEN" "Полный прогон мутаций закончился без итога. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-mutations:broken
 }
 
 # Метка хода: демон ходил. Ставится на КАЖДОМ выходе боевого пути: «не запускался»
@@ -152,7 +156,7 @@ TG
     proba "БОЛЬНОЙ: красный прогон доходит до владельца" "да" \
           "$(grep -q 'дыр 3' "$T/tg.log" && echo да || echo нет)"
     proba "исход отправки виден в журнале" "да" \
-          "$(grep -q 'канал: отправлено владельцу' "$T/progon.log" && echo да || echo нет)"
+          "$(grep -q 'канал: дверь приняла весть' "$T/progon.log" && echo да || echo нет)"
     proba "удачная отправка ставит штамп" "есть" \
           "$([ -s "$T/nightly-mutations.alert-red-ts" ] && echo есть || echo нет)"
     progon '=== мутационная проба: покраснели как надо 40, дыр 3, из кэша 0 ==='
@@ -202,7 +206,7 @@ if ! flock -n 9; then
     # 8>&-: дочерний flock не должен унаследовать .want, иначе флаг переживёт убитый демон.
     if ! flock -w "$LOCK_WAIT_SEC" 9 8>&-; then
         say "ОТКАЗ: замок не освободился за ${NIGHTLY_MUTATIONS_LOCK_WAIT_MIN:-50} мин — прогон не стартовал"
-        notify "$STAMP_BROKEN" "Полный прогон мутаций не стартовал: замок занят дольше ${NIGHTLY_MUTATIONS_LOCK_WAIT_MIN:-50} мин (держит другой прогон мутаций)." --вид авария --task nightly-mutations:broken
+        notify "$STAMP_BROKEN" "Полный прогон мутаций не стартовал: замок занят дольше ${NIGHTLY_MUTATIONS_LOCK_WAIT_MIN:-50} мин (держит другой прогон мутаций)." --вид служебное --task nightly-mutations:broken
         mark_walked
         exit 1
     fi
@@ -242,7 +246,7 @@ if [ -z "$ITOG" ] && [ "$LIMIT" = 1 ]; then
     LAST_LINE="$(grep -v '^[[:space:]]*$' "$ZHURNAL" | tail -1)"
     VERDICT=limit
     say "ОТКАЗ: прогон мутаций упёрся в предел ${NIGHTLY_MUTATIONS_MAX_MIN} мин, последнее: ${LAST_LINE:-нет}"
-    notify "$STAMP_BROKEN" "Полный прогон мутаций упёрся в предел ${NIGHTLY_MUTATIONS_MAX_MIN} мин и остановлен (не добежал). Последнее: ${LAST_LINE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-mutations:broken
+    notify "$STAMP_BROKEN" "Полный прогон мутаций упёрся в предел ${NIGHTLY_MUTATIONS_MAX_MIN} мин и остановлен (не добежал). Последнее: ${LAST_LINE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-mutations:broken
     exit 1
 fi
 
@@ -260,10 +264,10 @@ NEDOG="${NEDOG:-0}"; VYPALO="${VYPALO:-0}"; VSEGO="${VSEGO:-0}"
 if [ "$DYR" -gt 0 ]; then
     notify "$STAMP_RED" "Полный прогон мутаций: $ITOG
 Дыр: $DYR. Не прогнано: $NEDOG из $VSEGO.
-Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-mutations:red
+Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-mutations:red
 elif [ "$VYPALO" -gt 0 ]; then
     # Выпавшие записи — поломка прибора или данных, а не нехватка времени.
-    notify "$STAMP_BROKEN" "Полный прогон мутаций: выпало $VYPALO мутаций (запись не разобрана или читатель данных упал), не прогнано $NEDOG из $VSEGO. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-mutations:broken
+    notify "$STAMP_BROKEN" "Полный прогон мутаций: выпало $VYPALO мутаций (запись не разобрана или читатель данных упал), не прогнано $NEDOG из $VSEGO. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-mutations:broken
 elif [ "$NEDOG" -gt 0 ]; then
     # Жёлтое: время вышло, дыр в прогнанном нет; остальное добьёт следующий прогон через кэш.
     say "жёлтое: прогнано $((VSEGO - NEDOG)) из $VSEGO"

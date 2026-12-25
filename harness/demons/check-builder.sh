@@ -391,7 +391,7 @@ if [ "$PERENOS_RC" = 4 ]; then
     PRICHINA=$(printf '%s' "$PERENOS" | tail -1)
     say "ОТКАЗ: карта не прошла валидатор: $PRICHINA"
     # Под капот: данные целы, чинит модель по карточке, владельцу решать нечего.
-    # Карточка — прямо писателю: ключ --task дверь берёт только у аварии.
+    # Карточка — прямо писателю, до отправки.
     MAP_REFUSED="Карта разработки не прошла проверку, работа строителя остановлена. Причина: ${PRICHINA:0:300}. Данные целы, это ошибка в одной карточке — чиню сам, откат не нужен."
     alert_task --key check-builder:map-damaged --title "${MAP_REFUSED:0:110}" --text "$MAP_REFUSED"
     HARNESS_SENDER=harness/demons/check-builder.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$MAP_REFUSED" --вид служебное >/dev/null 2>&1 || true

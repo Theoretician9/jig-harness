@@ -77,7 +77,7 @@ kanal() {  # $1 = текст владельцу, дальше --task <ключ>;
         return 1
     fi
     if HARNESS_SENDER=harness/demons/master-gates.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$@" >/dev/null 2>&1; then
-        say "канал: отправлено владельцу"
+        say "канал: дверь приняла весть"
         return 0
     fi
     say "канал: ОТКАЗ отправки — владелец НЕ извещён (причина в $LOG_DIR/tg_failures.log)"
@@ -236,7 +236,7 @@ date -Is > "$HEARTBEAT_DIR/master-gates"
 
 if [ "$CODE" = 2 ]; then
     kanal "Постоянный прогон master: судья не дошёл до итога (код $RC) на $S. Журнал: $(basename "$JUDGE_LOG")" \
-        --вид авария --task master-gates:broken
+        --вид служебное --task master-gates:broken
     exit 1
 fi
 alert_task --resolve master-gates:broken

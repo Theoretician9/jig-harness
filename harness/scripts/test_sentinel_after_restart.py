@@ -269,7 +269,7 @@ def kind_of(message: list[str]) -> str:
 
 def in_chat(messages: list[list[str]]) -> list[list[str]]:
     """Вести, которые дверь отдаёт в чат: маршрут вида — по боевой таблице, а не по списку пробы."""
-    return [m for m in messages if channel_kinds.route(kind_of(m) or "авария") == "чат"]
+    return [m for m in messages if channel_kinds.route(kind_of(m) or "служебное") == "чат"]
 
 
 def attached(message: list[str]) -> str:

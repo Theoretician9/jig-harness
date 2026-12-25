@@ -1732,6 +1732,35 @@ def added_line_is_wrapped():
 
 случай("недостающее задание дописано через обёртку run-background.sh <id> --", added_line_is_wrapped)
 
+WATCH = {"имя": "session-warden", "расписание": "*/15 * * * *", "прежние_расписания": ["*/10 * * * *"],
+         "команда": "harness/demons/session-warden.sh", "журнал": "session-warden.log"}
+
+
+def watch_line(time: str, project: str = P, wrapped: bool = True) -> str:
+    wrapper = f"{project}/scripts/run-background.sh session-warden -- " if wrapped else ""
+    return f"{time}  {wrapper}{project}/harness/demons/session-warden.sh        >>{LOGS}/session-warden.log 2>&1\n"
+
+
+def old_default_moves():
+    before = FOREIGN + watch_line("*/10 * * * *") + "*/10 * * * *  /home/владелец/своё.sh\n"
+    after = доустановка.перевести_расписание(before, [WATCH, BACKUP], P)
+    want = FOREIGN + watch_line("*/15 * * * *") + "*/10 * * * *  /home/владелец/своё.sh\n"
+    bare = доустановка.перевести_расписание(watch_line("*/10 * * * *", wrapped=False), [WATCH], P)
+    return (after, bare) == (want, watch_line("*/15 * * * *", wrapped=False)), f"вышло: {after!r} {bare!r}"
+
+
+случай("БОЛЬНОЙ СЛУЧАЙ: стоящая строка с прежним умолчанием переведена на новое, чужая цела", old_default_moves)
+
+
+def owner_time_stays():
+    lines = [watch_line("*/20 * * * *"), "#ВЫКЛ-0511 " + watch_line("*/10 * * * *"),
+             watch_line("*/10 * * * *", project="/srv/соседний"), watch_line("*/15 * * * *")]
+    moved = [line for line in lines if доустановка.перевести_расписание(line, [WATCH], P) != line]
+    return moved == [], f"тронуто: {moved}"
+
+
+случай("время владельца, выключенная строка, соседний проект и новое время не тронуты", owner_time_stays)
+
 
 def wrap_edit_in_data():
     edits = {e.get("id"): e for e in доустановка.прочитать_живые_правки()}
@@ -2307,6 +2336,44 @@ def периоды_меток_доезжают():
 
 случай("ПЕРИОДЫ: БОЛЬНОЙ СЛУЧАЙ: нетронутый период метки идёт за образцом, период владельца цел",
        периоды_меток_доезжают)
+
+# Шаг сторожа сменился (session-warden 10 → 15), а след прежнего образца есть не у каждой
+# копии. Прежние умолчания периода названы данными, как прежние_расписания у строки крона:
+# период, равный прежнему умолчанию, идёт за новым; свой период хозяина цел.
+def сведённые_периоды(живой: str) -> dict:
+    _, метки, _, _ = доустановка.прочитать_данные()
+    сведено = доустановка.свести_конфиг(живой, метки, {}, [], {}, Path(tempfile.gettempdir()), None)
+    return доустановка.периоды(сведено["конфиг"])
+
+
+def период_сторожа(живой: str, ждём: dict):
+    def проверка():
+        стало = сведённые_периоды(живой)
+        вышло = {к: стало.get(к) for к in ждём}
+        return вышло == ждём, f"периоды {вышло}, ждём {ждём}"
+    return проверка
+
+
+случай("ПРЕЖНИЕ ПЕРИОДЫ: БОЛЬНОЙ СЛУЧАЙ: без следа образца прежнее умолчание 10 переведено на 15",
+       период_сторожа('HEARTBEAT_PERIODS="session-warden:10 session-warden.запуск:10 mine:3"\n',
+                      {"session-warden": "15", "session-warden.запуск": "15", "mine": "3"}))
+случай("ПРЕЖНИЕ ПЕРИОДЫ: свой период хозяина копии цел",
+       период_сторожа('HEARTBEAT_PERIODS="session-warden:20 session-warden.запуск:12"\n',
+                      {"session-warden": "20", "session-warden.запуск": "12"}))
+случай("ПРЕЖНИЕ ПЕРИОДЫ: метки нет — дописана новым умолчанием",
+       период_сторожа('HEARTBEAT_PERIODS="mine:3"\n',
+                      {"session-warden": "15", "session-warden.запуск": "15", "mine": "3"}))
+
+
+def прежние_периоды_чистая():
+    вышло = доустановка.перевести_периоды('HEARTBEAT_PERIODS="a:10 b:10 c:7"  # хвост\n',
+                                         {"a": 15, "b": 15, "c": 9}, {"a": [10], "c": [5]})
+    ждём = 'HEARTBEAT_PERIODS="a:15 b:10 c:7"  # хвост\n'
+    return вышло == (ждём, ["a"]), f"вышло {вышло!r}"
+
+
+случай("ПРЕЖНИЕ ПЕРИОДЫ: переводится только метка с названным прежним умолчанием, хвост строки цел",
+       прежние_периоды_чистая)
 
 print(f"ДОУСТАНОВКА: путей {путей}, неудач {неудач}")
 if неудач:

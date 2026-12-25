@@ -355,12 +355,12 @@ fi
 # писать НЕЛЬЗЯ: сломанный механизм со свежей меткой неотличим от здорового и
 # молчит (находка I5 ревью кода 11.09.2026).
 if [ "$SUDYA_RC" -gt 1 ]; then
-    say "ОТКАЗ: приёмка упала (код $SUDYA_RC) — метку не ставлю, зову владельца"
+    say "ОТКАЗ: приёмка упала (код $SUDYA_RC) — метку не ставлю, карточка смене"
     printf '%s\n' "$VYVOD" | tail -5
     [ -n "$REZHIM" ] || exit "$SUDYA_RC"   # весть об аварии заводит карточку
     HARNESS_SENDER=harness/demons/acceptance-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" \
         "Приёмка задач упала и не отработала. Метка присмотра не обновлена — сторож это увидит." \
-        --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true
+        --вид служебное --task acceptance-watch:crash >/dev/null 2>&1 || true
     exit "$SUDYA_RC"
 fi
 ITOG=$(printf '%s\n' "$VYVOD" | chisla)
@@ -426,7 +426,7 @@ $KARTA_HVOST"
             fi
             exec 7>&-   # карточку аварии писатель заводит под тем же локом
             HARNESS_SENDER=harness/demons/acceptance-watch.sh bash "$PROJECT_DIR/scripts/tg_send.sh" "$TEKST" \
-                --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true
+                --вид служебное --task acceptance-watch:crash >/dev/null 2>&1 || true
             rm -rf "$KOPII"
             exit 1
         fi

@@ -567,12 +567,21 @@
     - 's@^    KOD=\${PIPESTATUS\[0\]}$@&\n    [ "$KOD" = 79 ] \&\& KOD=1@'
     # дверь автоперехода зовётся без profiles.json — стенд пробы без аккаунтов её не держит
     - 's#^    \[ -f "\${HARNESS_ACCOUNT_DIR:-\$(agent_state_path account)}/profiles.json" \] || return 0$#    :#'
+    # модель зовётся и без собранного запрета чтения
+    - 's@^if \[ -z "\$DEMON_SETTINGS" \]; then$@if false; then@'
+    # журнал потока остаётся с правами umask
+    - 's@^    potok_zakryt "\$POTOK_KAT/\$DEMON.jsonl"$@    :@'
+    # журнал ответа остаётся с правами umask вызывающего
+    - 's@^    otvet_zakryt$@    :@'
     мутация_случай:
     - на паузе владельца модель всё равно зовётся и владельцу пишут
     - отказ по лимиту отдаётся общим кодом 1 — демон не отличит его от неудачи
     - повторяющийся отказ доступа до владельца не доходит никогда
     - '79: код отдан как есть, не 77/78/1 (оба вызова)'
     - 'лимит на стенде: дверь автоперехода не звана'
+    - 'запрет не собран: модель не звана, код 1'
+    - 'секреты-старый: журнал потока 0640'
+    - 'журнал ответа ton-watch.sh:$LOG_DIR/ton-watch.log: прежний и новый файл 0640'
   scripts/test_deploy_guard.py:
     механизм: scripts/deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard.py
@@ -1121,6 +1130,7 @@
     - 's@дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}"@дверь_ротации "$ordered_at"@'
     - 's@дверь_ротации "${ROTATION_ORDERED_AT:-$ordered_at}"@дверь_ротации "${ROTATION_ORDERED_AT:-0}"@'
     - 's@^            turn_done=$(ход_завершён_сессии "$SHIFT_SESSION_ID" .*$@            turn_done=$(ход_завершён_после "$ordered_at")@'
+    - 's@LC_ALL=C.UTF-8 sed @LC_ALL=C sed @'
     мутация_случай:
     - под держащимся лимитом и без передачи сессия меняется — передачу писать было нечем
     - принуждение без названной причины открывает дверь — запрет обходится молча
@@ -1129,6 +1139,35 @@
     - 'БОЛЬНОЙ СЛУЧАЙ sample-34: передача после первого поручения, до второго — ротация идёт'
     - 'тяжёлый путь без быстрого: передача до его поручения — отказ, судится его поручение'
     - 'ход возобновился после метки, инструмент молчит, панель живая — ждём, решает срок'
+    - 'БОЛЬНОЙ СЛУЧАЙ: имя метки отказа — целые русские слова'
+  scripts/test_pane_question.py:
+    механизм: scripts/lib/pane_question.py
+    доказательство: python3 scripts/test_pane_question.py
+    подмена: HARNESS_PANE_QUESTION
+    мутация:
+    - 's@^    block = lines\[rules\[-1\] + 1:\] if rules else lines$@    block = lines@'
+    - 's@^    whole = bool(rules) and not any(.*$@    whole = True@'
+    - 's@ and not COUNTDOWN.search(line)\]$@]@'
+    - 's@^    title = f": .* if question.whole and question.title else ""$@    title = question.title@'
+    - 's@ + r"-old-\\d+", name)\]$@ + r".*", name)]@'
+    мутация_случай:
+    - 'вопрос помощника называет помощника'
+    - 'dialog-tall-command-80x24: верх срезан окном — вопрос виден не целиком'
+    - 'отсчёт CLI не меняет отпечаток'
+    - 'верх срезан — куска команды в вести нет'
+    - 'вопрос в окне самой смены — не дело этого шага'
+  scripts/test_warden_keys.sh:
+    механизм: harness/demons/session-warden.sh
+    доказательство: bash scripts/test_warden_keys.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    --help|-h) usage; exit 0 ;;$@    --help|-h) ;;@'
+    - 's@ >&2; usage >&2; exit 2 ;;$@ >\&2 ;;@'
+    - 's@^  --kick   .*$@@'
+    мутация_случай:
+    - '--help: обхода не было'
+    - 'незнакомый «--hepl»: обхода не было'
+    - 'справка знает ключ --kick'
   scripts/test_warden_train_stall.sh:
     механизм: [harness/demons/session-warden.sh, scripts/lib/warden_agent.sh]
     доказательство: bash scripts/test_warden_train_stall.sh
@@ -1145,6 +1184,10 @@
     - 's@if finished or row.get("event") == "train.cut":@if finished:@'
     - 's@if finished or row.get("event") == "train.cut":@if row.get("event") == "train.cut":@'
     - 's@ and data.get("код") is not None$@@'
+    - 's@ >= limit and retry_min <= 0:@ >= limit:@'
+    - 's@if refused and i > refused\[-1\] and stage_of@if refused and stage_of@'
+    - 's@return (min(cap / 60 - age_min(start), limit - age_min(mark)),@return (cap / 60 - age_min(start),@'
+    - 's@return (min(cap / 60 - age_min(start), limit - age_min(mark)),@return (limit - age_min(mark),@'
     мутация_случай:
     - 'после отказа новый train.cut, ход не висит — молчим'
     - 'отказ заметок — не отказ хода, молчим'
@@ -1157,6 +1200,10 @@
     - 'стадия оборванного хода новому срезу порог не держит — толчок'
     - 'ход снят посреди ворот, итог записан — стадия закрыта, толчок'
     - '«ворота зелёные» — не конец хода: 6г ещё идёт, молчим'
+    - 'проверка красных идёт 8 мин из 17, отметка свежая — молчим'
+    - 'стадия начата до отказа — отказ не снимает, толчок'
+    - 'предел 58 мин не вышел, но отметок нет 26 мин — толчок'
+    - 'предел 17 мин вышел, конца нет — толчок'
   # server_hygiene_check.py: основа образа базы по Config.Env (PG_MAJOR/MYSQL_MAJOR/MARIADB_MAJOR).
   # Ключ через scripts/: копия демона ищет scripts/lib/config.py вверх по дереву,
   # и «из-копии» тогда кладёт рядом scripts/ вместе с harness/. «./» перед именем — чтобы путь
@@ -1175,11 +1222,15 @@
     - 's@    шаблон = КОНФИГ.get("HYGIENE_TRANSIENT_CONTAINERS") or ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ@    шаблон = ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ@'
     - 's@^ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ = r"-(test|check)-(\[0-9\]+|slot-p\[0-9\]+)(-|\$)|-run-@ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ = r"-test-([0-9]+|slot-p[0-9]+)(-|$)|-run-@'
     - 's@^ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ = r"-(test|check)-(\[0-9\]+|slot-p\[0-9\]+)(-|\$)|-run-@ВРЕМЕННЫЕ_ПО_УМОЛЧАНИЮ = r"-(test|check)-|-run-@'
+    - 's@^    тревоги += проверить_сертификаты()$@    беды += проверить_сертификаты()@'
+    - 's@^        тревоги = судить_порты(@        беды += судить_порты(@'
     мутация_случай:
     - 'Config.Env не читается: pgvector и своя сборка с PG_MAJOR/MYSQL_MAJOR/MARIADB_MAJOR без потолка — находка'
     - 'признак базы ищется подстрокой: PG_MAJOR в значении чужой переменной принят за базу'
     - 'DOCKER_PORTS_ALLOWED не читается: «БОЛЬНОЙ: порт из DOCKER_PORTS_ALLOWED при неспрошенном запоре — не находка»'
     - 'протокол отброшен: «тот же номер по tcp не разрешён — находка»'
+    - 'БОЛЬНОЙ: сертификат сайта — код 4, авария'
+    - 'БОЛЬНОЙ: порт наружу без запора — код 4, авария'
     - 'протокол привязки не берётся у docker: «БОЛЬНОЙ: протокол привязки берётся у docker»'
     - 'временный контейнер не узнаётся: «БОЛЬНОЙ: временный контейнер прогона без перезапуска — не находка»'
     - 'шаблон временных не из конфига: «шаблон временных — из конфига»'
@@ -1333,7 +1384,7 @@
     мутация: 's@, constants, wholes.get(demon_parts.entry_of(rel) or rel))$@, constants)@'
     мутация_случай: 'запись в части демона мимо реестра долга → красный с файлом и строкой части'
   scripts/test_demon_parts.py:
-    механизм: [scripts/lib/demon_parts.py, harness/demons/session-warden.sh, scripts/select-checks.py]
+    механизм: [scripts/lib/demon_parts.py, harness/demons/session-warden.sh, scripts/select-checks.py, scripts/tg-dispatcher.sh]
     доказательство: python3 scripts/test_demon_parts.py
     подмена: из-копии
     мутация:
@@ -1341,11 +1392,22 @@
     - 's@            folded\[entry\] += folded.pop(name)@            folded.pop(name)@'
     - 's@^    files = files + \[entry for entry in demon_parts.*$@    pass@'
     - 's@^    subjects = \[f for f in files if f not in key_files@    subjects = [f for f in files if f not in demon_parts.PARTS and f not in key_files@'
+    - 's@^source "$HARNESS_SCRIPTS/lib/dispatcher_voice.sh"$@:@'
+    - 's@: раскладка не закончена\. Выхожу@. Выхожу@'
     мутация_случай:
     - 'части на диске и в точке входа одни и те же'
     - 'fold — часть внутри точки входа, чужой файл цел'
     - 'правка части выбирает всё то же'
     - 'правка части берёт пробы, чья дверь называет точку входа'
+    - 'scripts/tg-dispatcher.sh: части на диске и в точке входа одни и те же'
+    - 'scripts/tg-dispatcher.sh: без части — отказ, и часть названа'
+  # Служба на старом коде: процесс прочитал и точку входа, и её части, правка любой делает его старым.
+  scripts/check-external-callers.py:
+    механизм: scripts/check-external-callers.py
+    доказательство: python3 scripts/check-external-callers.py --selftest
+    подмена: из-копии
+    мутация: 's@for ф in (файл, \*части) if@for ф in (файл,) if@'
+    мутация_случай: 'новее процесса только часть — служба на старом коде'
   scripts/test_signals.py:
     механизм: scripts/check-signals.py
     доказательство: python3 scripts/test_signals.py
@@ -1382,20 +1444,18 @@
     подмена: из-копии
     мутация:
     - 's/^    \[ -z "$1" \] || \[ "$1" != "$2" \]$/    true/'
-    - 's/log -1 --format=%H/log --max-count=0 --format=%H/'
     - 's/" "$(owner_last_word_epoch)"$/" ""/'
-    - 's/"${JUDGE_HELPERS:-0}:$(helpers_stamp)"/""/'
-    - 's/ex+=(":(exclude)$p")/:/'
-    - 's/status --porcelain -- \./status --porcelain -- no-such-path/'
+    - 's/ if t.get("status") == "test"),$/ if False),/'
+    - 's/sum(bool(item.get("done")) for/sum(False for/'
+    - 's/^    pulse_digest > "$1"$/    :/'
     - 's/TURN_STAMP_STALE_MIN:-240} \* 60 )) \] || return 1/TURN_STAMP_STALE_MIN:-100000} * 60 )) ] || return 1/'
     - 's/\[ \$(( \$3 - \$4 ))/[ $(( $3 - $1 ))/'
     мутация_случай:
     - 'отпечаток всегда «двинулся» — повторный пинок идёт при неизменном состоянии (П1, П2)'
-    - 'отпечаток без HEAD — новый коммит пинка не возвращает (П3)'
     - 'отпечаток без слова владельца — его слово пинка не возвращает (П4)'
-    - 'отпечаток без записей помощников — работа без коммитов глушит пульс (П6)'
-    - 'пути-данные не исключаются — коммит передачи на пинок считается движением (П2б)'
-    - 'правки рабочего дерева не входят в отпечаток — работа без коммита глушит пульс (П2в)'
+    - 'сданная карточка не новость — итог не доходит до владельца (П7)'
+    - 'закрытый пункт списка не новость (П7б)'
+    - 'отчёт смены не сдвигает точку отсчёта — о сказанном просят второй раз (П8)'
     - 'порог метки конца хода в 100000 мин — тревога turn-stamp-stale не заводится (П5)'
     - 'тишина меряется по ответу, а не по записи транскрипта — долгий инструмент даёт ложную тревогу (П5в)'
   scripts/test_warden_kick.sh:
@@ -1568,6 +1628,7 @@
     - 's|-mmin +"$WAIT_MIN"|-mmin +99999|'
     - 's|^    \[ "$OWNER_PATHS" -gt 0 \] \|\| WAIT_MIN="${MEMORY_SERVICE_COMMIT_MIN:-60}"$|    :|'
     - 's|^        \[ -f "$DEFERRED_FILE" \] \|\| : > "$DEFERRED_FILE"$|        true|'
+    - 's@"$FIRST_FAIL" --вид служебное@"$FIRST_FAIL" --вид авария@'
     мутация_случай:
     - красный гейт сочтён исчезнувшей правкой — владельцу о беде не скажут
     - новая (неотслеженная) запись памяти в коммит не попадает
@@ -1584,6 +1645,7 @@
     - 'Е(з) ждёт 31 мин — ORDERS.md закоммичен под занятым замком'
     - 'Е(и) отметки ждут 31 мин — потолок владельца им не дан'
     - 'Е(з) метка первого «отложил» поставлена'
+    - 'БОЛЬНОЙ СЛУЧАЙ 24.12: первый отказ — под капот, не владельцу'
   scripts/test_panel_install.py:
     механизм: harness/panel/settings.py
     доказательство: python3 scripts/test_panel_install.py --selftest
@@ -1647,9 +1709,9 @@
       бы боевые файлы'
     - каталог состояния панели совпал с общим журналом — проба пишет в боевой журнал
   scripts/probe-secret-from-channel.sh:
-    механизм: scripts/tg-dispatcher.sh
-    доказательство: bash scripts/probe-secret-from-channel.sh --диспетчер scripts/tg-dispatcher.sh
-    подмена: '-'
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_words.sh]
+    доказательство: bash scripts/probe-secret-from-channel.sh
+    подмена: из-копии
     мутация:
     - s/^        otdelit_sekret "\$TS"/        true "\$TS"/
     - 's/chistye="\[секрет не принят/chistye="\$WORDS" # [секрет не принят/'
@@ -2657,6 +2719,8 @@
     подмена: из-копии
     мутация:
     - 's/^                   and задание\["имя"\] not in стоящие_id\]$/                   and задание["имя"] not in стоящие_id or True]/'
+    - 's/^        if not разбор or разбор\[0\]:$/        if not разбор:/'
+    - 's/^            строки\[i\] = строка.replace(.*$/            pass/'
     - s/if имя not in имена\]/if имя in имена]/
     - s/добавка.append(f.{имя}="{значение}".)/pass/
     - 's#and not _место_занято(цель / п.name)\]#]#'
@@ -2671,6 +2735,8 @@
     - 's@"commit-msg": "../../scripts/commit-msg-gate.sh"}@"commit-msg": "../../scripts/pre-commit-gate.sh"}@'
     мутация_случай:
     - уже стоящее задание расписания ставится второй раз — доустановка плодит дубли
+    - 'выключенная владельцем строка переводится на новое время'
+    - 'БОЛЬНОЙ СЛУЧАЙ: стоящая строка с прежним умолчанием переведена на новое, чужая цела'
     - период новой метки не дописан — новый демон мёртв и незаметен
     - недостающий ключ harness.conf не дописан — ручка панели обещает то, чего в конфиге нет
     - 'Д-9 б: проверка «уже есть» снята — запись памяти проекта перетёрта версией пакета'
@@ -3837,9 +3903,9 @@
     # Мутация «толчок только срочному» здесь ЗЕЛЕНА: толчок срочного склеивает оба
     # неотданных сообщения (pane_compose), и несрочное доезжает вместе с ним. Её
     # ловит scripts/././test_pane_lock_instant.sh --случай диспетчер, случай (б).
-    механизм: scripts/tg-dispatcher.sh
-    доказательство: bash scripts/probe-login-without-failure.sh --диспетчер scripts/tg-dispatcher.sh
-    подмена: '-'
+    механизм: scripts/lib/dispatcher_kicks.sh
+    доказательство: bash scripts/probe-login-without-failure.sh
+    подмена: из-копии
     мутация:
     - 's@^    agent_kick "$3"$@    true@'
     - 's@^    say "в панель: толчок"$@    :@'
@@ -4237,9 +4303,9 @@
     - 'журнал канала назвал зависший толчок: подкоманда, предел, код 124'
     - 'журнал назвал зависший has-session: предел и код 124'
   scripts/test_dispatcher_hang.sh#tg-dispatcher.sh:
-    механизм: scripts/tg-dispatcher.sh
-    доказательство: bash scripts/test_dispatcher_hang.sh --диспетчер scripts/tg-dispatcher.sh
-    подмена: '-'
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_kicks.sh, scripts/lib/dispatcher_replies.sh]
+    доказательство: bash scripts/test_dispatcher_hang.sh
+    подмена: из-копии
     мутация:
     - 's@^    ) &$@    )@'
     - 's@^        exec 3<&- 9>&-$@        exec 3<\&-@'
@@ -4251,9 +4317,9 @@
     - 'признак круга tg-dispatcher.alive свежий (≤ 3 с), пока толчки висят'
     - 'владелец получил «принял» на 103'
   scripts/tg-dispatcher.sh#kick-async:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: bash scripts/tg-dispatcher.sh --selftest
-    подмена: '-'
+    подмена: из-копии
     мутация:
     - 's@        elif \[ -n "$PANE_REFUSAL" \]; then@        elif false; then@'
     мутация_случай:
@@ -4625,6 +4691,7 @@
     - 's@^            if not _кавычка_открыта(line) or is_call(tail):$@            if not _кавычка_открыта(line):@'
     - 's@^            if function not in known:$@            if False:@'
     - 's/ or DOOR_AS_ARGUMENT.search(line))$/)/'
+    - 's@^                if values <= hidden:$@                if False:@'
     мутация_случай:
     - 'main() не зовёт судью мёртвых заявок — гейт зелен на мёртвой строке храповика'
     - 'мёртвые заявки найдены, но приговор «чисто» печатается и rc 0'
@@ -4633,6 +4700,7 @@
     - 'БОЛЬНОЙ виды: зов без вида с чужой кавычкой не берёт вид у следующего зова'
     - 'БОЛЬНОЙ дерево: обёртка master-gates не названа в данных'
     - 'БОЛЬНОЙ дерево: вид снят у итога «панель наружу» (дверь доводом bash -c)'
+    - 'БОЛЬНОЙ дерево: в harness/demons/limit-watch.sh значение VEST_KIND=авария стало служебным'
   scripts/test_sample_config_keys.py:
     механизм: scripts/check-sample-config-keys.py
     доказательство: python3 scripts/test_sample_config_keys.py
@@ -6661,8 +6729,10 @@
     подмена: HARNESS_ALERT_TASK
     мутация:
     - 's@            outcome = process(paths, row, wait, "донесена")@            with QueueLock(paths): outcome = process(paths, row, wait, "донесена")@'
+    - 's@        if not queue_intent(paths, intent, "лок карты занят"):@        if False:@'
     мутация_случай:
     - '16.12 замок очереди не держится всё время доноса (≤ 1 с подряд)'
+    - '16.12 зависший держатель замка очереди: зов уходит с пределом, код 3 — не легло'
   harness/../scripts/test_alert_task.py:
     # lib/cards.py: состояние ключа и вес тревоги (раздел weights пробы писателя).
     механизм: scripts/lib/cards.py
@@ -6715,6 +6785,8 @@
     - 's@echo "tg_send: писателя задач нет@echo "tg_send: задача не заведена@'
     - 's@--title="$TASK_TITLE" --text="$TASK_TEXT"@--title "$TASK_TITLE" --text="$TASK_TEXT"@'
     - 's@--title="$TASK_TITLE" --text="$TASK_TEXT"@--title="$TASK_TITLE" --text "$TASK_TEXT"@'
+    - 's@^             if \[ "\$ROUTE" = капот \]; then$@             if false; then@'
+    - 's@{ \[ "\$KIND_GIVEN" = 1 \] || \[ -n "\$TASK_KEY" \]; }@{ [ "$KIND_GIVEN" = 1 ]; }@'
     мутация_случай:
     - '--task K: писатель позван один раз, ДО curl'
     - '--задача — синоним --task'
@@ -6730,6 +6802,8 @@
     - 'писателя нет файлом: «не по шаблону» не названо, «задача НЕ заведена» названо'
     - 'R2-05 заголовок с «-»: весть ушла (curl как без ключа)'
     - 'R2-05 заголовок с «-»: весть ушла (curl как без ключа)'
+    - 'БОЛЬНОЙ служебное с --task, писатель вернул 1: весть ушла владельцу'
+    - '--task K: в curl побайтно тот же текст (ключ не съел текст)'
   harness/../scripts/././test_alert_task.py:
     # lib/patterns.py: форма ключа и источника тревоги (Р-11, К-7).
     механизм: scripts/lib/patterns.py
@@ -7244,6 +7318,7 @@
     - 's@^        delivery.question_open held @        delivery.nothing held @'
     - 's@^    pane_no_question || return 1  # вопрос открылся.*$@    :@'
     - 's@exit !(hint || choice .*$@exit !hint@'
+    - 's@^            case "$1" in C-c|\*" "\*) @            case "$1" in никогда) @'
     мутация_случай:
     - 'dialog-rm-dangerous: в окно не ушло ничего'
     - 'Enter не послан'
@@ -7251,6 +7326,7 @@
     - 'dialog-rm-dangerous: событие в журнале доставки'
     - 'повторный Enter не послан, пинок назван застрявшим'
     - 'dialog-login: вопрос открыт'
+    - 'C-c в открытый вопрос: отказ, клавиш нет'
   # Enter в окно после «/model» — только в вопрос о смене модели.
   scripts/test_model_switch_question.sh:
     механизм: scripts/model.sh
@@ -7350,11 +7426,13 @@
     - 's@^            rotation_flag_put идёт "$JUDGE_HELPERS" "$ROTATION_WAITED_SEC" "$FORCE_ROTATE"$@            :@'
     - 's@^        \[ "$NEED_ROTATE" = 1 \] || { NEED_ROTATE=1; REASON="$(rotation_flag_read причина)@        false \&\& { NEED_ROTATE=1; REASON="$(rotation_flag_read причина)@'
     - 's@^    if tg_send "$text" --не-досылать --вид служебное; then$@    if tg_send "$text" --не-досылать --вид вопрос; then@'
+    - 's@ — возобновление, / { m++; @ — возобновление, / { n++; @'
     мутация_случай:
     - 'С10 на паузе метка живости флага свежая (моложе 60 с)'
     - 'W9 событие rotation_flag_set с этапом «идёт» в rotation.jsonl'
     - 'С9 флаг своей смены без помощников — дверь ротации зовётся'
     - 'С12 строка о ждущей ротации одна, вид — служебное'
+    - 'БОЛЬНОЙ СЛУЧАЙ: отложенное письмо SendMessage не названо запуском помощника'
   scripts/test_warden_pane_flag.sh:
     # CLI флага ротации rotation_flag.py --set/--clear: проверка --helpers, перенос полей, снятие метки (hr.rotation-flag-cli).
     механизм: scripts/lib/rotation_flag.py
@@ -7495,9 +7573,9 @@
   scripts/test_pane_send_now.sh#tg-dispatcher.sh:
     # tg-dispatcher.sh kick_async: ключ читается в момент толчка, итог аккорда — в журнал.
     # Судьи «аккорд только после успеха» и «ключ ровно 1» живут в двери (pane.sh, выше).
-    механизм: scripts/tg-dispatcher.sh
-    доказательство: bash scripts/test_pane_send_now.sh --диспетчер scripts/tg-dispatcher.sh
-    подмена: '-'
+    механизм: scripts/lib/dispatcher_kicks.sh
+    доказательство: bash scripts/test_pane_send_now.sh
+    подмена: из-копии
     мутация:
     - 's@^        PANE_SEND_NOW="$(konf_iz_fajla PANE_SEND_NOW || true)"$@        :@'
     - 's@^        \[ -z "$PANE_SEND_NOW_RESULT" \] || say "$PANE_SEND_NOW_RESULT"$@        :@'
@@ -7536,12 +7614,12 @@
     подмена: HARNESS_NIGHTLY_GATES
     мутация:
     - 's@^\( *\)RED_TASK=(--task nightly-gates:red)$@\1RED_TASK=()@'
-    - 's@итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken$@итоговой строки нет. Журнал: $(basename "$ZHURNAL")"@'
+    - 's@итоговой строки нет. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken$@итоговой строки нет. Журнал: $(basename "$ZHURNAL")"@'
     - 's@^    alert_task --resolve nightly-gates:red$@    :@'
     - 's@^alert_task --resolve nightly-gates:broken$@:@'
     - 's@RED_TASK=(--task nightly-gates:red)$@RED_TASK=(--task "nightly-gates:$KRASNYH")@'
     - 's@^    IMENA="$(grep@    alert_task --resolve nightly-gates:red; IMENA="$(grep@'
-    - 's|^Журнал: $(basename "$ZHURNAL")" --вид авария "${RED_TASK\[@\]}"$|Журнал: $(basename "$ZHURNAL") (задача заведена)" --вид авария "${RED_TASK[@]}"|'
+    - 's|^Журнал: $(basename "$ZHURNAL")" --вид "$RED_KIND" "${RED_TASK\[@\]}"$|Журнал: $(basename "$ZHURNAL") (задача заведена)" --вид "$RED_KIND" "${RED_TASK[@]}"|'
     мутация_случай:
     - 'nightly-gates n1-red: беда зовёт дверь с ключом «nightly-gates:red»'
     - 'nightly-gates n3-broken: беда зовёт дверь с ключом «nightly-gates:broken»'
@@ -7621,8 +7699,9 @@
     доказательство: bash scripts/test_watchers_wave2.sh --сторож server-hygiene
     подмена: HARNESS_SERVER_HYGIENE
     мутация:
-    - 's@^$REPORT" --вид авария --task server-hygiene:violations; then@$REPORT"; then@'
-    - 's@server_hygiene_check.py" --вид авария --task server-hygiene:check-broken; then@server_hygiene_check.py"; then@'
+    - 's@ --вид служебное --task server-hygiene:violations \&\& SENT=1@ \&\& SENT=1@'
+    - 's@^        if \[ "$RC" = 4 \]; then$@        if false; then@'
+    - 's@server_hygiene_check.py" --вид служебное --task server-hygiene:check-broken; then@server_hygiene_check.py"; then@'
     - 's@^        alert_task --resolve server-hygiene:violations$@        :@'
     - 's@^        alert_task --resolve server-hygiene:check-broken$@        :@'
     - 's#^        "$PROJECT_DIR/scripts/tg_send.sh" --file "$doc" \\$#        "$PROJECT_DIR/scripts/tg_send.sh" "$@" --file "$doc" \\#'
@@ -7630,6 +7709,7 @@
     - 's@чинить: harness/demons/server_hygiene_check.py" --вид@чинить: harness/demons/server_hygiene_check.py (задача заведена)" --вид@'
     мутация_случай:
     - 'server-hygiene y1-violations: беда зовёт дверь с ключом «server-hygiene:violations»'
+    - 'server-hygiene y6: порт наружу — вид вести «авария»'
     - 'server-hygiene y3-check-broken: беда зовёт дверь с ключом «server-hygiene:check-broken»'
     - 'server-hygiene y4-clean: зелёное гасит'
     - 'server-hygiene: после y4 ключ check-broken зелёный'
@@ -7690,8 +7770,8 @@
     доказательство: bash scripts/test_watchers_wave3.sh --сторож acceptance-watch
     подмена: HARNESS_ACCEPTANCE_WATCH
     мутация:
-    - 's@^        --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true$@        >/dev/null 2>\&1 || true@'
-    - 's@^                --вид авария --task acceptance-watch:crash >/dev/null 2>&1 || true$@                >/dev/null 2>\&1 || true@'
+    - 's@^        --вид служебное --task acceptance-watch:crash >/dev/null 2>&1 || true$@        >/dev/null 2>\&1 || true@'
+    - 's@^                --вид служебное --task acceptance-watch:crash >/dev/null 2>&1 || true$@                >/dev/null 2>\&1 || true@'
     - 's@^alert_task --resolve acceptance-watch:crash$@:@'
     - 's@Отчёт в docs/приёмка/." --вид "$ITOG_KIND" || SEND_RC=$?$@Отчёт в docs/приёмка/." --вид "$ITOG_KIND" --task acceptance-watch:crash || SEND_RC=$?@'
     - 's@перенос не откатывался. Работа остановлена — нужен разбор. Ошибки проверки:$@перенос не откатывался. Работа остановлена — нужен разбор (задача заведена). Ошибки проверки:@'
@@ -7737,7 +7817,7 @@
     доказательство: bash scripts/test_watchers_wave3.sh --сторож memory-revision
     подмена: HARNESS_MEMORY_REVISION
     мутация:
-    - 's@\[ -z "\$FINDINGS" \] || door_args=(--task memory-revision:findings)$@:@'
+    - 's@ --вид служебное --task memory-revision:findings && return 0$@ --вид служебное \&\& return 0@'
     - 's@^    \[ -z "\$FINDINGS" \] || alert_task --key memory-revision:findings \\$@    : \\@'
     - 's@^    alert_task --resolve memory-revision:findings$@    :@'
     - 's@tg_send.sh" --file "\$doc" \\$@tg_send.sh" --file "$doc" --task memory-revision:findings \\@'
@@ -8340,7 +8420,7 @@
     # - 'БОЛЬНОЙ: лимит снят — сигнал потолка доставлен ровно один («сказано» — только когда весть ушла)'
     # - 'второй эпизод паузы — «смену не бужу» сказано снова (за два эпизода 2)'
   scripts/././test_pane_door_pause.sh:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: bash scripts/././test_pane_door_pause.sh --случай диспетчер
     подмена: из-копии
     мутация:
@@ -8389,7 +8469,7 @@
     # - '(г) П-4: сообщения в панели по возрастанию времени приёма (склейка снята)'
   scripts/././test_pane_lock_instant.sh:
     # tg-dispatcher.sh: толчок без перехвата, комментарий без удержания, дверь сообщений.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: bash scripts/././test_pane_lock_instant.sh --случай диспетчер
     подмена: из-копии
     мутация:
@@ -8433,7 +8513,7 @@
     мутация_случай:
     - '(а) писателей в панель мимо двери (tmux send-keys / send_to_pane / pane_send_now вне pane.sh) — 0'
   scripts/././././././test_pane_lock_instant.sh:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: bash scripts/././././././test_pane_lock_instant.sh --случай код
     подмена: из-копии
     мутация:
@@ -8451,7 +8531,7 @@
     - 'БОЛЬНОЙ MAJOR-2: лок на каждое нажатие — толчок встал между «/model» и Enter подтверждения'
   scripts/././././././././test_pane_lock_instant.sh:
     # tg-dispatcher.sh deliver_panel_comments: метки толчков снимаются до приёма — заявка не гонится второй раз.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: bash scripts/././././././././test_pane_lock_instant.sh --случай заявка
     подмена: из-копии
     мутация:
@@ -8490,7 +8570,7 @@
     - 'К-1: все толчки по 3 с — ПРОВАЛ, код 1'
   scripts/./test_delivery_marks.sh:
     # tg-dispatcher.sh: метки received, queued, no_kick, отказ паузы, tg_date из телеграма.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_kicks.sh]
     доказательство: bash scripts/./test_delivery_marks.sh --случай диспетчер
     подмена: из-копии
     мутация:
@@ -8583,7 +8663,7 @@
   # ── hr.remove-message-interception-mechanism: голос отдельным обработчиком ──
   scripts/test_voice_worker.sh:
     # tg-dispatcher.sh: голос уходит обработчику, подбор итога, дубль, пауза, судья секретов.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/lib/dispatcher_voice.sh, scripts/tg-dispatcher.sh]
     доказательство: bash scripts/test_voice_worker.sh --случай диспетчер
     подмена: из-копии
     мутация:
@@ -8790,7 +8870,7 @@
     - '--ворота: 9 суток назад — вне окна 7 суток, код 77'
   scripts/./test_delivery_trace.sh:
     # tg-dispatcher.sh: «принял» фоном и без дескрипторов лока.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_replies.sh]
     доказательство: bash scripts/./test_delivery_trace.sh --случай диспетчер
     подмена: из-копии
     мутация:
@@ -8853,7 +8933,7 @@
     - 's@^if \[ -z "$ITOG" \] && { \[ "$RC" = 124 \] || \[ "$RC" = 137 \]; }; then$@if false; then@'
     - 's@^if \[ -z "$ITOG" \] && { \[ "$RC" = 124 \]@if { [ "$RC" = 124 ]@'
     - 's@timeout -k 60 "${NIGHTLY_GATES_MAX_MIN}m"@timeout -k 60 "0.05m"@'
-    - 's@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид авария --task nightly-gates:broken$@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")"@'
+    - 's@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")" --вид служебное --task nightly-gates:broken$@${LAST_GATE:-нет}. Журнал: $(basename "$ZHURNAL")"@'
     мутация_случай:
     - '1 БОЛЬНОЙ: висящий прогон обрезан пределом (<20 с)'
     - '1 БОЛЬНОЙ: журнал демона «упёрся в предел»'
@@ -9634,6 +9714,7 @@
     - 's/rc=$?; mark_walked; report_no_summary/rc=$?; report_no_summary/'
     - 's@^    say "проверка запускаемости"$@    say "проверка запускаемости"; mark_walked@'
     - 's@^        mark_walked$@        :@'
+    - 's@return 2 ;; esac@return 0 ;; esac@'
     мутация_случай:
     - '1 БОЛЬНОЙ: предел снят — висящий прогон не обрезан'
     - '2 БОЛЬНОЙ: пауза вестей снята — при свежем штампе весть идёт снова'
@@ -9644,6 +9725,7 @@
     - '11 БОЛЬНОЙ: прогон без итога — метка хода стоит (демон ходил)'
     - '13 БОЛЬНОЙ: NIGHTLY_MUTATIONS_PROBE_ONLY=1 — метки хода нет'
     - '10 БОЛЬНОЙ: замок занят — метка хода стоит (демон ходил, тревога одна — broken)'
+    - '15 БОЛЬНОЙ: карточка не завелась — штампа нет'
   scripts/hooks/test_channel_reply_guard.sh:
     # hr.channel-reply-strict: служебный ход, дверь «ответ не нужен», журнал решений (cr1 cr2 cr5 cr6).
     механизм: scripts/hooks/channel_reply_guard.py
@@ -9675,7 +9757,7 @@
     - '(в3) после сообщения только старая весть демона (iz_sessii=false) — код 2'
   scripts/test_ack_receipts.sh:
     # hr.ack-always-visible: «принял» и на паузе, исход отказа в журнале (ak1 ak2).
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_replies.sh]
     доказательство: bash scripts/test_ack_receipts.sh
     подмена: из-копии
     мутация:
@@ -11096,7 +11178,7 @@
     - 'д1) чужой текст «да» в группе: ни согласия, ни входящего, ни файла очереди'
     - 'д5) группа без TG_OWNER_ID: ответ в группу называет ключ'
   scripts/./test_consent_buttons.py:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_buttons.sh, scripts/lib/dispatcher_group.sh]
     доказательство: python3 scripts/./test_consent_buttons.py --случай да --случай группа --случай битый --случай группа-текст
     подмена: из-копии
     мутация:
@@ -12274,7 +12356,7 @@
     - 's/^MIRRORED = SECTIONS\[1:\]$/MIRRORED = SECTIONS[2:]/'
     - 's/^    if new == old:$/    if True:/'
     мутация_случай:
-    - '1 блок между маркерами — ровно четыре раздела в порядке спеки (генератор пропускает «метки»)'
+    - '1 блок между маркерами — ровно пять разделов в порядке спеки (генератор пропускает «метки»)'
     - '3 библиотека изменилась, system-jobs нет → --check выход 1 (--check всегда 0)'
   scripts/./test_build_system_jobs.py:
     механизм: scripts/install-new.py
@@ -13075,9 +13157,9 @@
     - 'последний — выпуск'
     - 'причина — последняя строка ОТКАЗ журнала'
   scripts/test_ack_retry.sh:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_replies.sh
     доказательство: bash scripts/test_ack_retry.sh
-    подмена: HARNESS_DISPATCHER
+    подмена: из-копии
     мутация:
     - 's@^        \[ "\$try" -lt "\$tries" \] || break$@        break@'
     - 's@^        \[ "\$rc" -ne 0 \] || break$@        :@'
@@ -13810,7 +13892,7 @@
     - 'А-18 меню: первая строка текста «Автопереход при лимите: включён»'
   # tg-dispatcher.sh: меню бота сверяется при старте фоном, вывод двери — в account-switch.out (Б-8).
   scripts/test_switch_account_bot.sh#dispatcher_menu:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_buttons.sh]
     доказательство: bash scripts/test_switch_account_bot.sh
     подмена: из-копии
     мутация:
@@ -14287,7 +14369,7 @@
     - 's@ and стоит.get(к) == было\[к\] and к not in выбрано\]$@ and к not in выбрано]@'
     - 's@^            писатель.записать_атомарно(след_образца(), текст_образца)$@            pass@'
     - 's@"show", "HEAD:harness/config/harness.conf"\]@"show", "HEAD:нет/harness.conf"]@'
-    - 's@^        новый_конфиг, итог\["обновлены"\] = обновить_значения($@        _, итог["обновлены"] = обновить_значения(@'
+    - 's@^        новый_конфиг, значения = обновить_значения($@        _, значения = обновить_значения(@'
     - 's@^            if ключ in последнее and последнее\[ключ\] == значение:$@            if ключ in последнее:@'
     - 's@^            if ключ in последнее and @            if False and @'
     мутация_случай:
@@ -14297,6 +14379,17 @@
     - 'Д-26: новое значение образца сменило нетронутое умолчание (след образца), своё владельца цело'
     - 'дубль: повтор ключа с тем же значением снят, с другим — оставлен, действующие значения те же'
     - 'дубль: повтор ключа с тем же значением снят, с другим — оставлен, действующие значения те же'
+  # Прежние умолчания периода метки (данные прежние_периоды): период, равный прежнему, идёт за новым.
+  scripts/test_install_new.py#prev-periods:
+    механизм: scripts/install-new.py
+    доказательство: python3 scripts/test_install_new.py
+    подмена: из-копии
+    мутация:
+    - 's@ and период in {str(п) for п in прежние.get(имя, \[\])}:$@:@'
+    - 's@новый_конфиг, метки, прочитать_переименования("прежние_периоды"))$@новый_конфиг, метки, {})@'
+    мутация_случай:
+    - 'ПРЕЖНИЕ ПЕРИОДЫ: свой период хозяина копии цел'
+    - 'ПРЕЖНИЕ ПЕРИОДЫ: БОЛЬНОЙ СЛУЧАЙ: без следа образца прежнее умолчание 10 переведено на 15'
   # Обновление само (владелец 26.11): выбор владельца в панели не перетирается образцом.
   scripts/test_install_new.py#samo:
     механизм: scripts/install-new.py
@@ -14965,7 +15058,7 @@
   # ── собеседник группы (TG_GROUP_SPEAKERS): партнёр пишет боту, сила владельца — нет ──
   # Диспетчер: текст незнакомца в журнал, квитанция собеседнику, вопрос владельцу без отметки .told.
   scripts/./././././././././././././test_consent_buttons.py:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_group.sh]
     доказательство: python3 scripts/./././././././././././././test_consent_buttons.py --случай группа-собеседник
     подмена: из-копии
     мутация:
@@ -15008,7 +15101,7 @@
   # Диспетчер: список действует с первого слова после рестарта, отказ записи виден владельцу,
   # вопрос незнакомцу — по признаку группы, а не по ключу паспорта.
   scripts/././././././././././././././././test_consent_buttons.py:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_buttons.sh]
     доказательство: python3 scripts/././././././././././././././././test_consent_buttons.py --случай собеседник-перезапуск --случай собеседник-отказ-записи --случай собеседник-без-ключа
     подмена: из-копии
     мутация:
@@ -15025,7 +15118,7 @@
   # прежнее «не текст — во входящие не кладу». Опора — строка-комментарий над судьёй секретов
   # в sobesednik_v_ochered: она есть и до, и после починки, ровно один раз.
   scripts/test_consent_buttons.py#собеседник-вложение:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_group.sh
     доказательство: python3 scripts/test_consent_buttons.py --случай собеседник-вложение
     подмена: из-копии
     мутация:
@@ -15234,6 +15327,17 @@
     - 'install не тот'
     - 'visudo отказал, а файл поставлен'
     - 'поставлен не шаблон с подстановкой'
+  scripts/test_installer_panel_rights.sh#template:
+    # Право без «(…)» sudo исполняет от root; путь вне /usr/local/lib/harness правит агент.
+    механизм: harness/panel/sudoers-paneli.in
+    доказательство: bash scripts/test_installer_panel_rights.sh
+    подмена: PANEL_TEMPLATE_UNDER_TEST
+    мутация:
+    - 's|^harness-panel ALL=(@AGENT_USER@) NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-key.py|harness-panel ALL=NOPASSWD: /usr/bin/python3 @PROJECT_DIR@/scripts/write-key.py|'
+    - 's|NOPASSWD: /usr/local/lib/harness/panel-expose-root.sh|NOPASSWD: /home/user/panel-expose-root.sh|'
+    мутация_случай:
+    - 'не от агента исполняется путь вне /usr/local/lib/harness'
+    - 'не от агента исполняется путь вне /usr/local/lib/harness'
   scripts/test_installer_demon_probe.sh:
     механизм: ${STARTER_DIR}/USTANOVIT.sh
     доказательство: bash scripts/test_installer_demon_probe.sh
@@ -15368,7 +15472,7 @@
     - 'в1) уже решено: один пинок с «отвергнуто», причиной, целью и nonce[:8]'
     - 'е) пинок о «Да» на секрет дошёл; имени файла нет ни в одном вызове tmux'
   scripts/./test_button_press_wakes_shift.py:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_buttons.sh
     доказательство: python3 scripts/./test_button_press_wakes_shift.py --случай да --случай нет
     подмена: из-копии
     мутация:
@@ -17092,8 +17196,12 @@
     подмена: из-копии
     мутация:
     - 's@^    \[ "\$direct_exit" = 1 \] && { exit_sent=1; deadline=\${ROTATE_EXIT_WAIT_SEC:-180}; }$@    :@'
+    - 's@^        if exit_waits_work "$TMUX_SESSION" \(.*\); then helpers_hold=1$@        if exit_waits_work "$TMUX_SESSION" \1 \&\& false; then helpers_hold=1@'
+    - 's@^        elif \[ "$EXIT_DEPLOY_LIVE" = 1 \]; then exit_mode=фоном; fi$@        fi@'
     мутация_случай:
     - 'первая клавиша в диалог — не позже 60 с (было ~930)'
+    - 'ни «1», ни Enter, пока выкат идёт (<1500 с)'
+    - 'предел вышел, выкат жив: выбран пункт 2 «уйти фоном»'
   # ── Сеть эволюции харнеса, фаза 1: мутации плана docs/plans/2026-11-12-evolution-net-phase1.md ──
   # 17 мутаций плана (Task 0 — 1, Task 2 — 5, Task 3 — 5, Task 4 — 1, Task 5 — 3, Task 6 — 2) и W5 плана
   # (commit-tree без -S). Тексты «до» — по коду 13.11; каждая прогнана прибором на копии.
@@ -17560,9 +17668,10 @@
     - 's@^        if потолок > счёт\["без_вида"\]:$@        if False:@'
     - 's@ and not долг.get(имя)$@@'
     - 's@^            if в not in виды_канала:$@            if False:@'
-    - 's@^            if карточка and в != "авария":$@            if False:@'
+    - 's@^            if карточка and в not in ("авария", "служебное"):$@            if False:@'
     - 's@^            if not вид and "--статус" not in строка:$@            if not вид:@'
     - 's@ if not line.lstrip().startswith("#")\]$@]@'
+    - 's@^        for kind in sorted(заявлены - spoken) if not без_вида else ():$@        for kind in ():@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ виды 1: судья не видит зовов — зов без вида не назван'
     - 'виды 6: склейка логической строки снята — вид на строке продолжения не виден'
@@ -17574,6 +17683,7 @@
     - 'виды 5: зов с ключом карточки не авария — не назван'
     - 'виды 8: --статус без вида считается долгом'
     - 'виды 9: комментарий с зовом двери судится зовом'
+    - 'виды 3: заявленный вид без зова в файле не назван'
   # Т15: судья AST отличает чтение хука как текста от вызова (образцы reader/direct/helper/stored).
   scripts/test_session_carrier.sh#judge:
     механизм: scripts/test_session_carrier.sh
@@ -17670,7 +17780,7 @@
     - 'канал сверяется с владельцем — «Б-10 владелец нажал в группе — выбор записан»'
   # tg-dispatcher.sh: разбор нажатия a:, вызов двери выбора, команда «account» (Б-1, Б-3).
   scripts/test_switch_account_bot.sh#dispatcher_buttons:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_buttons.sh]
     доказательство: bash scripts/test_switch_account_bot.sh
     подмена: из-копии
     мутация:
@@ -19063,7 +19173,9 @@
     - 's@^RUNNER_JUDGED=0$@RUNNER_JUDGED=${RUNNER_JUDGED:-0}@'
     - 's@\[\[ " \$RUNNER_HERE " != @[[ "" != @'
     - 's@if \[ "\$RUNNER_JUDGED" = 1 \] && \[\[@if [ "$RUNNER_JUDGED" = 2 ] \&\& [[@'
+    - 's#printf .%s\\n. "\${GATE_REASONS\[@\]}"#:#'
     мутация_случай:
+    - 'pre-commit-gate.sh --selftest-runner: код 0'
     - 'pre-commit-gate.sh --selftest-runner: код 0'
     - 'pre-commit-gate.sh --selftest-runner: код 0'
     - 'pre-commit-gate.sh --selftest-runner: код 0'
@@ -19308,6 +19420,24 @@
     - 'копия, проходит: Write harness/self/instance.yaml (в описи, но в слое)'
     - 'копия, отказ: Write scripts/x.py, текст трёх дверей'
     - 'копия, отказ: Write .layout-manifest, текст называет дверь укладки'
+  scripts/hooks/test_demon_read_guard.py:
+    механизм: scripts/hooks/demon_read_guard.py
+    доказательство: python3 scripts/hooks/test_demon_read_guard.py
+    подмена: из-копии
+    мутация:
+    # ссылка судится по имени, а не по настоящему файлу
+    - 's@^        return \[os.path.realpath(p) for p in \[path, @        return [os.path.normpath(p) for p in [path, @'
+    # каталог выше поиску не закрыт
+    - 's@^        return any(self.inside(p) or self.above(p) for p in found)$@        return any(self.inside(p) for p in found)@'
+    # cd перед командой не меняет каталог
+    - 's@^                cwd = self.real_paths(argv\[1\], cwd)\[0\]$@                pass@'
+    # сбой сторожа — пропуск
+    - 's@^        print(f"Чтение секретов: сторож не смог.*$@        return 0@'
+    мутация_случай:
+    - 'отказ: Read через ссылку на файл'
+    - 'отказ: Grep по каталогу выше'
+    - 'отказ: Bash cd в каталог выше, затем cat'
+    - 'битый вход'
   scripts/hooks/test_orders_write_guard.py:
     механизм: scripts/hooks/orders_write_guard.py
     доказательство: python3 scripts/hooks/test_orders_write_guard.py
@@ -19454,7 +19584,7 @@
     - 's@kind = argv\[1\] or data@kind = "ответ" or data@'
     - 's@print(f"{kind}\\t{route(kind, data)}")@print(f"{kind}\\tчат")@'
     мутация_случай:
-    - 'п.3: демон без вида — kind == авария'
+    - 'п.3: БОЛЬНОЙ СЛУЧАЙ: демон без вида — код 0, ноль запросов к Bot API'
     - 'п.4: --вид чепуха — код 4'
   scripts/test_tg_send_route.sh:
     механизм: scripts/tg_send.sh
@@ -19470,7 +19600,7 @@
     - 's@^    KIND=авария; ROUTE=чат$@    KIND=ответ; ROUTE=чат@'
     - 's@^if \[ "\$KIND_RC" = 4 \]; then$@if false; then@'
     - 's@^    echo "tg_send: неизвестный вид .*$@    :@'
-    - 's@^if \[ "\$FROM_SHIFT" = 1 \]; then CALLER=сессия; fi$@:@'
+    - 's@^if \[ "\$FROM_SHIFT" = 1 \] || \[ "\$STATUS_DOOR" = 1 \]; then CALLER=сессия; fi$@:@'
     - 's@^    if write_under_hood "\$HOOD_TEXT" "\$HOOD_METHOD" "\$HOOD_FILE"; then$@    write_under_hood "$HOOD_TEXT" "$HOOD_METHOD" "$HOOD_FILE"; if true; then@'
     - 's@^    if write_under_hood @    проверить_правила "\$HOOD_TEXT" || отказ_правил\n    if write_under_hood @'
     - 's@^\[ "\$KIND" != сводка \] || NO_RESEND=1$@:@'
@@ -19479,6 +19609,8 @@
     - 's@HOOD_SESSION="\$FROM_SHIFT"@HOOD_SESSION="$([ -n "\${CLAUDE_CODE_SESSION_ID:-}" ] \&\& echo 1 || echo 0)"@'
     - 's@photo) ATTACH_METHOD=sendPhoto ;;@photo) ATTACH_METHOD=sendDocument ;;@'
     - 's@^    \[ "\${STATUS_DOOR:-0}" = 1 \] || \[ "\${KIND:-}" = сводка \] || return 0$@    [ "${STATUS_DOOR:-0}" = 1 ] || return 0@'
+    - 's@{ \[ "\$KIND_GIVEN" = 1 \] || @{ @'
+    - 's@^if \[ "\$FROM_SHIFT" = 1 \] || \[ "\$STATUS_DOOR" = 1 \]; then CALLER=сессия; fi$@if [ "$FROM_SHIFT" = 1 ]; then CALLER=сессия; fi@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'у новой строки method == file'
@@ -19486,7 +19618,7 @@
     - 'БОЛЬНОЙ СЛУЧАЙ: журнал исходящих вырос ровно на 1'
     - 'имени файла нет во всём журнале исходящих'
     - 'п.2: БОЛЬНОЙ СЛУЧАЙ: ноль запросов к Bot API'
-    - 'п.3: демон без вида — kind == авария'
+    - 'ф2: таблицы нет, демон без --вид — в чат аварией'
     - 'п.4: --вид чепуха — код 4'
     - 'п.4: --вид чепуха — причина видна на экране, а не только в журнале'
     - 'п.15: сессия без вида — один sendMessage, kind == ответ'
@@ -19498,6 +19630,8 @@
     - 'MINOR 2: отчёт --вид служебное — под капот, data.from_session == true'
     - '(4).1: БОЛЬНОЙ СЛУЧАЙ: ровно один запрос, и это sendPhoto (не sendDocument, хвоста нет)'
     - '(4).2: БОЛЬНОЙ СЛУЧАЙ: под картинкой кнопка web_app «Живая карта» на <панель>/puls'
+    - 'п.3: демон с пустым --вид — в чат аварией'
+    - 'демон, --статус без --вид: kind == ответ, под капот не лёг'
   scripts/test_report_digest.sh:
     механизм:
     - scripts/report-digest.py
@@ -19955,7 +20089,7 @@
     - 'в10б) consent_buttons.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ («поезд» выпал из TEXT)'
   scripts/test_consent_buttons.py#tg-dispatcher.sh:
     # tg-dispatcher.sh neproverennoe_v_ochered: очередь с пометкой, судья секретов, пинок, окно строки о паспорте.
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_group.sh]
     доказательство: python3 scripts/test_consent_buttons.py --случай группа-без-ключа
     подмена: из-копии
     мутация:
@@ -20211,7 +20345,7 @@
     - 'R2-12: TG_OWNER_ID не судится — нажатие от имени чата принято'
   # Та же проба: ветка w:* диспетчера сама кончает обработку.
   scripts/test_status_widget.py#v2-dispatcher:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_buttons.sh
     доказательство: python3 scripts/test_status_widget.py DispatcherBranch
     подмена: из-копии
     мутация:
@@ -20648,7 +20782,8 @@
     доказательство: bash scripts/test_rotation_successor_finishing.sh
     подмена: из-копии
     мутация:
-    - 's@^    if \[ "$helpers" = 0 \] && \[ "$turn_done" = 1 \] && \[ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" \]; then$@    if false; then@'
+    - 's@^    if \[ "$helpers" = 0 \] && \[ "$turn_done" = 1 \] && \[ "$idle" -ge "${ROTATE_IDLE_SEC:-120}" \] \\$@    if false \\@'
+    - 's@^       && ! exit_waits_work "$old_name" "$old_sid"; then$@       ; then@'
     - 's@^    if \[ "$minutes" -ge "$ROTATE_FINISHING_MAX_MIN" \]; then$@    if false; then@'
     - 's@^            rotation_flag_put дорабатывает "$helpers" 0 "" "$now"$@            true@'
     - 's@^ветка_доработки$@true@'
@@ -20675,6 +20810,7 @@
     - "s@grep -oE '\\[0-9\\]+ shells? still running'@grep -oE 'нет такой строки'@"
     мутация_случай:
     - 'Ф1 старой смене подан «/exit»'
+    - 'Ф10 «/exit» не подан: в окне выкат'
     - 'Ф3 одна строка finishing_long за два прогона (строки нет)'
     - 'Ф3 одна строка finishing_long за два прогона (строка каждый прогон)'
     - 'Ф5 старая закрыта этим прогоном (finishing_done)'
@@ -21528,7 +21664,7 @@
     - 'обновление правит ключ режима — «Г2 лёгкий: правка ключа режима пропущена», «Г3 лёгкий: шаг-безопасность»'
     - 'значение режима уходит за образцом — «Г4 лёгкий: обновить_значения не уводит ключ режима»'
   scripts/test_harness_modes.py#dispatcher:
-    механизм: scripts/tg-dispatcher.sh
+    механизм: scripts/lib/dispatcher_kicks.sh
     доказательство: python3 scripts/test_harness_modes.py Д
     подмена: из-копии
     мутация:
@@ -21718,7 +21854,7 @@
   scripts/test_dispatcher_harness_off.sh:
     # tg-dispatcher.sh: режим «выключен», ветки harness_off / harness_on, повтор при старте,
     # честный ответ на отказ выключателя до действий (коды 5 и 6).
-    механизм: scripts/tg-dispatcher.sh
+    механизм: [scripts/tg-dispatcher.sh, scripts/lib/dispatcher_commands.sh]
     доказательство: bash scripts/test_dispatcher_harness_off.sh
     подмена: из-копии
     мутация:
@@ -21848,7 +21984,7 @@
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-}"@'
     - 's@^JUDGE_PACKAGE_REPO="\$STARTER" @@'
     - 's@^STARTER="\$(konf_katalog_paketa)"$@STARTER="${HARNESS_STARTER:-${STARTER_DIR:-}}"@'
-    - 's@^        --вид авария --task master-gates:broken$@        --task master-gates:broken@'
+    - 's@^        --вид служебное --task master-gates:broken$@        --task master-gates:broken@'
     - 's@^    release_mark_owner > /dev/null 2>&1 \&\& { say "тяжёлые: .*$@@'
     - 's@^    case "\$rc" in 0|1) ;; .*$@@'
     - 's@ HARNESS_GATES_JOBS="\${MASTER_GATES_JOBS:-2}" @ @'
@@ -21872,7 +22008,7 @@
     - 'К15: судья строит вид из пакета стенда'
     - 'К16: пакет ищется в /home/<AGENT_USER>/starter/STARTER-PACKAGE'
     - 'К18: судье — потолок выбора как сигнал (JUDGE_CEILING_SIGNAL=1)'
-    - 'К8: весть владельцу — вид авария'
+    - 'К8: весть под капот, карточка по ключу'
     - 'К19: выпуск начался во время суда'
     - 'К19: ступень не дошла'
     - 'К19: ступень с диапазоном'

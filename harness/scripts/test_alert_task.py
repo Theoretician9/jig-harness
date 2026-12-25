@@ -968,7 +968,8 @@ def section_queue_lock(tmp: Path) -> None:
         for proc in (held, maplock):
             proc.kill()
             proc.wait()
-    check("16.12 зависший держатель замка очереди: зов уходит с пределом, код 4", (4, True),
+    # Намерения нет ни в карте, ни в очереди: код 4 («отложено») звонящий прочёл бы как «карточка будет».
+    check("16.12 зависший держатель замка очереди: зов уходит с пределом, код 3 — не легло", (3, True),
           (rc, spent < 30))
     check("16.12 уход от зависшего замка записан событием", True,
           "замок-очереди-занят" in st.kinds("mq:rebase:stuck"))
@@ -1483,6 +1484,8 @@ class DoorStand(Stand):
                                  ROOT / "config" / "consent-ask-signs.yaml") if p.is_file())
         (self.project / "harness" / "config").mkdir(parents=True)
         shutil.copy(signs, self.project / "harness" / "config" / signs.name)
+        # Без таблицы видов дверь ведёт в чат любую весть, и служебное на стенде не отличить от аварии.
+        shutil.copy(signs.parent / "channel-kinds.yaml", self.project / "harness" / "config")
         (scripts / "alert-task.py").write_text(STUB_WRITER, encoding="utf-8")
         (base / "bin").mkdir()
         (base / "bin" / "curl").write_text(STUB_CURL, encoding="utf-8")
@@ -1516,16 +1519,20 @@ class DoorStand(Stand):
                            env=self.env(), capture_output=True)
 
 
+# Весть без ключа карточки аварией делает только вид: демону без вида дорога под капот.
+ALARM = ("--вид", "авария")
+
+
 def door_outcomes(stand: DoorStand) -> dict:
     """The four exits of a call without --task, as the owner's callers see them."""
     stand.limit(False)
-    result = {"доставка": stand.send(PLAIN),
-              "отказ правил": stand.send(TOO_LONG),
+    result = {"доставка": stand.send(PLAIN, *ALARM),
+              "отказ правил": stand.send(TOO_LONG, *ALARM),
               "файл": stand.send("--file", str(stand.attachment), "--caption",
-                                 "Отчёт пробы двери о вложении одной строкой")}
+                                 "Отчёт пробы двери о вложении одной строкой", *ALARM)}
     stand.limit(True)
-    result["придержано 0"] = stand.send(PLAIN)
-    result["придержано 3"] = stand.send("--не-досылать", PLAIN)
+    result["придержано 0"] = stand.send(PLAIN, *ALARM)
+    result["придержано 3"] = stand.send("--не-досылать", PLAIN, *ALARM)
     stand.limit(False)
     return {k: {f: v[f] for f in ("rc", "out", "err", "curl")} for k, v in result.items()}
 
@@ -1619,7 +1626,7 @@ def section_tgsend(tmp: Path) -> None:
         check(f"без ключа побайтно как до правки: {name}", want, now.get(name))
     check("эталон двери снят (иначе побайтная проба ни о чём)", True, len(REFERENCE) >= 5)
 
-    plain = st.send(PLAIN)
+    plain = st.send(PLAIN, *ALARM)
     tagged = st.send("--task", "stand-gates:red", PLAIN)
     check("--task K: код доставки прежний", plain["rc"], tagged["rc"])
     check("--task K: в curl побайтно тот же текст (ключ не съел текст)", plain["curl"], tagged["curl"])
@@ -1647,6 +1654,17 @@ def section_tgsend(tmp: Path) -> None:
     got = st.send("--task", "stand-gates:red", PLAIN, writer_rc=4)
     check("писатель вернул 4 (отложено): дверь молчит об отказе", (plain["rc"], False),
           (got["rc"], "НЕ заведена" in got["err"]))
+
+    # Служебное с ключом: о сбое знает карточка. Не завелась — весть идёт владельцу аварией.
+    hood = ("--task", "stand-gates:red", PLAIN, "--вид", "служебное")
+    for rc in (0, 4):
+        got = st.send(*hood, writer_rc=rc)
+        check(f"служебное с --task, писатель вернул {rc}: карточка позвана, владельцу ничего", (0, 1, []),
+              (got["rc"], len(got["writer"]), got["curl"]))
+    for rc in (1, 3, 5, 6):
+        got = st.send(*hood, writer_rc=rc)
+        check(f"БОЛЬНОЙ служебное с --task, писатель вернул {rc}: весть ушла владельцу", (0, 1, plain["curl"]),
+              (got["rc"], len(got["writer"]), got["curl"]))
 
     st.limit(True)
     held = st.send("--task", "stand-gates:red", PLAIN)
@@ -1702,7 +1720,7 @@ def section_tgsend(tmp: Path) -> None:
     # R2-05: a first line starting with «-» must reach the writer as a value,
     # not as an option argparse rejects with 2 (and the door then refuses the owner).
     dash_text = "-5% места на диске стенда за сутки."
-    plain_dash = st.send(dash_text)
+    plain_dash = st.send(dash_text, *ALARM)
     dashed = st.send("--task", "disk-cleanup:full", dash_text)
     check("R2-05 заголовок с «-»: весть ушла (curl как без ключа)", plain_dash["curl"], dashed["curl"])
     check("R2-05 заголовок с «-»: код двери — код доставки", plain_dash["rc"], dashed["rc"])

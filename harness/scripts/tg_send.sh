@@ -594,12 +594,13 @@ ARGS=()
 LIMIT_FLAGS=()
 TASK_KEY=""
 KIND=""
+KIND_GIVEN=0
 PENDING_KEY=""
 for A in "$@"; do
     if [ -n "$PENDING_KEY" ]; then
         case "$PENDING_KEY" in
             task) TASK_KEY="$A" ;;
-            kind) KIND="$A" ;;
+            kind) KIND="$A"; KIND_GIVEN=1 ;;
         esac
         PENDING_KEY=""; continue
     fi
@@ -637,7 +638,13 @@ RULES_REFUSAL_CODE=4
 # опечатка в виде не должна ни завести задачу, ни уйти вложением. Нет данных
 # таблицы (код 2) — весть идёт в чат аварией: лишнее сообщение лучше пропавшей беды.
 CALLER=демон
-if [ "$FROM_SHIFT" = 1 ]; then CALLER=сессия; fi
+# Статус — слово смены владельцу, кто бы его ни позвал: его умолчание — сессии.
+if [ "$FROM_SHIFT" = 1 ] || [ "$STATUS_DOOR" = 1 ]; then CALLER=сессия; fi
+# Умолчание демона — под капот, поэтому признак беды без вида решается здесь: ключ карточки
+# бывает только у аварии, пустой --вид — сломанная переменная звонящего.
+if [ "$CALLER" = демон ] && [ -z "$KIND" ] && { [ "$KIND_GIVEN" = 1 ] || [ -n "$TASK_KEY" ]; }; then
+    KIND=авария
+fi
 KIND_RC=0
 RESOLVED=$(python3 "${PROJECT_DIR:?пуст PROJECT_DIR — не прочитан паспорт установки}/scripts/lib/channel_kinds.py" --разрешить "$KIND" "$CALLER" 2>/dev/null) || KIND_RC=$?
 if [ "$KIND_RC" = 4 ]; then
@@ -653,20 +660,23 @@ fi
 # Весть ложится под капот, задача модели не заводится. Весть живой копии, шедшая в чат
 # (авария, вопрос, ответ), сверх того ждёт конца установки в очереди досыла, и задача по
 # ней заводится сразу; прибору это не положено: его слова владельцу не предназначены.
+# Служебная весть живой копии с ключом карточки не ждёт, но карточку заводит тоже.
 MUTE="${HARNESS_CHANNEL_MUTE:-}"
 MUTE_WAITS=0
+OVER_LIVE=0
 if [ -n "$MUTE" ]; then
     if [ "$IS_RESEND" = 1 ]; then
         echo "tg_send: канал заглушён ($MUTE) — строка остаётся в очереди досыла" >&2
         exit 3
     fi
-    if [ "$ROUTE" = чат ] && [ "$MUTE" = "идёт установка" ]; then
+    if [ "$MUTE" = "идёт установка" ] && { [ "$ROUTE" = чат ] || [ -n "$TASK_KEY" ]; }; then
         # shellcheck source=lib/install_mark.sh
         source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/install_mark.sh"
-        if install_over_live "$STATE_DIR" "$OUT_LOG"; then MUTE_WAITS=1; fi
+        if install_over_live "$STATE_DIR" "$OUT_LOG"; then OVER_LIVE=1; fi
     fi
+    [ "$ROUTE" = капот ] || MUTE_WAITS=$OVER_LIVE
     ROUTE=капот
-    [ "$MUTE_WAITS" = 1 ] || TASK_KEY=""
+    [ "$OVER_LIVE" = 1 ] || TASK_KEY=""
 fi
 STATUS_WORDS=0
 if [ "$STATUS_DOOR" = 1 ] && [ $# -gt 0 ]; then
@@ -721,12 +731,17 @@ if [ -n "$TASK_KEY" ]; then
         python3 "$PROJECT_DIR/scripts/alert-task.py" --key "$TASK_KEY" \
             --title="$TASK_TITLE" --text="$TASK_TEXT" </dev/null >&2 || TASK_RC=$?
     fi
-    # 2 — кривой ключ: дефект звонящего, отказ до отправки. 4 — отложено
-    # писателем, это не беда.
+    # 2 — кривой ключ: дефект звонящего, отказ до отправки. 4 — намерение в
+    # очереди писателя, карточку донесут. 3 — не легло и в очередь: это отказ.
     case "$TASK_RC" in
         0|4) ;;
         2)   refuse "ключ задачи «$TASK_KEY» не по шаблону <демон>:<ключ> (строчные латинские, до 80 знаков)" ;;
-        *)   echo "tg_send: задача НЕ заведена ($TASK_RC)" >&2 ;;
+        *)   echo "tg_send: задача НЕ заведена ($TASK_RC)" >&2
+             # Служебное с ключом полагается на карточку: без неё о сбое не узнал бы никто.
+             if [ "$ROUTE" = капот ]; then
+                 KIND=авария
+                 if [ -n "$MUTE" ]; then MUTE_WAITS=1; else ROUTE=чат; fi
+             fi ;;
     esac
 fi
 

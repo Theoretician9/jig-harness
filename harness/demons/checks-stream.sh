@@ -473,6 +473,7 @@ $TAKEN
   --output-format text
 ) 9>&- 8>&- 7>&- > "$AGENT_OUT" 2>&1 || AGENT_RC=$?
 cat "$AGENT_OUT" >> "$LOG_DIR/checks-stream.agent.log"
+chmod 640 "$LOG_DIR/checks-stream.agent.log"   # ответ модели посторонним не виден, как и её поток
 AGENT_LAST=$(grep . "$AGENT_OUT" | tail -1 | cut -c1-300)
 
 # Карта после агента обязана пройти ТОТ ЖЕ валидатор, что и коммит.

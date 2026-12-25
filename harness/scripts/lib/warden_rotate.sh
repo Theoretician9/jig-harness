@@ -148,7 +148,8 @@ ${HANDOVER_NOTE:+$HANDOVER_NOTE
     # Владельцу — одна весть НА ПРИЧИНУ: метка названа поводом, иначе отказ по
     # лимиту глушил бы весть об отказе по отсутствию передачи (F1-gen-08).
     # Повод — первое слово вердикта после «нет: ».
-    povod=$(printf '%s' "${verdict#нет: }" | cut -d' ' -f1-2 | tr -c 'а-яА-Яa-zA-Z0-9' '-')
+    # Локаль названа явно: в кроне она C, а по байтам кириллица рвётся, и имя файла — не UTF-8.
+    povod=$(printf '%s' "${verdict#нет: }" | cut -d' ' -f1-2 | LC_ALL=C.UTF-8 sed 's/[^[:alnum:]]/-/g')
     told="$LOG_DIR/rotate-refused.$povod.told"
     if [ -f "$told" ]; then
         age_min=$(( ( $(date +%s) - $(stat -c '%Y' "$told") ) / 60 ))
@@ -313,8 +314,8 @@ rotate_full() {
     # тревога. Иначе «жду задачу» стало бы вечным алиби зависшей сессии.
     local tasks_live=0 task_waited=0 tasks_capped=0
     # Счёт попыток по диалогу: он и решает, чем отвечать (клавиши_подтверждения).
-    local dialog_tries=0 dialog_rounds=0 dialog_capped=0 pane_text="" picked="" keys="" held=0 sent="" screen="" pick_num=""
-    local helpers_hold=0 key_limit_said=0
+    local dialog_tries=0 dialog_rounds=0 dialog_capped=0 pane_text="" picked="" keys="" held=0 sent="" screen=""
+    local helpers_hold=0 exit_mode=0 key_limit_said=0
     # Момент поручения: ходы, законченные ДО него, к ротации отношения не имеют.
     local ordered_at; ordered_at=$(date +%s)
     # Принудительный путь «/exit» УЖЕ подал — цикл обязан это знать: иначе
@@ -334,6 +335,10 @@ rotate_full() {
             key_limit_said=1; deadline=$waited
         fi
         helpers_hold=0; rotation_helpers_gate || helpers_hold=1
+        exit_mode=0
+        if exit_waits_work "$TMUX_SESSION" "${SHIFT_SESSION_ID:-$SESSION_ID}"; then helpers_hold=1
+        elif [ "$EXIT_DEPLOY_LIVE" = 1 ]; then exit_mode=фоном; fi
+        [ "$helpers_hold" = 0 ] || exit_mode=1
         # Раньше признака задач: пока диалог не подтверждён, «/exit» не исполнится
         # НИКОГДА, и ожидание задачи было бы ожиданием того, чего никто не ждёт.
         if [ "$exit_sent" = 1 ] && [ "$alive" = 1 ] && [ "$dialog_capped" = 0 ]; then
@@ -341,20 +346,7 @@ rotate_full() {
             if диалог_выхода_жив "$pane_text" "$pane"; then
                 dialog_tries=$((dialog_tries + 1))
                 picked=$(подсвеченный_пункт_в "$pane_text")
-                keys=$(клавиши_подтверждения "$dialog_tries" "$helpers_hold")
-                # Подставляем НАСТОЯЩИЙ номер пункта; не нашли — подтверждаем
-                # подсвеченное, слепая цифра хуже, чем Enter.
-                if [ "${keys#ПУНКТ }" != "$keys" ]; then
-                    pick_num=$(номер_пункта_выхода "$pane_text")
-                    keys="${pick_num:-Enter} ${keys#ПУНКТ }"
-                    [ -n "$pick_num" ] || keys="Enter"
-                elif [ "${keys#ФОНОМ }" != "$keys" ]; then
-                    # Пункт «уйти фоном» ничего не останавливает — им и выходим,
-                    # когда «остановить задачи» не поддался (улика 13.09.2026).
-                    pick_num=$(номер_пункта_фоном "$pane_text")
-                    keys="${pick_num:-Enter} ${keys#ФОНОМ }"
-                    [ -n "$pick_num" ] || keys="Enter"
-                fi
+                keys=$(клавиши_диалога "$pane_text" "$dialog_tries" "$exit_mode")
                 say "«/exit» перехвачен вопросом о фоновых задачах (попытка $dialog_tries, подсвечено «${picked:-не разобрал}») — шлю «$keys»"
                 # Прибор различения (10.09.2026): лечение лестницей выбрано БЕЗ
                 # воспроизведённой причины, и по прежнему журналу проверить его
@@ -388,8 +380,8 @@ rotate_full() {
                          | tr '\n' '|' | cut -c1-400 || true)
                 jlog "rotate_exit_dialog" "$SESSION_ID" "попытка $dialog_tries, подсвечено «${picked:-?}», клавиши «$keys» ($sent), задач в списке: $held, экран: $screen"
                 if [ "$keys" = Escape ] && [ "$helpers_hold" = 1 ]; then
-                    # Escape отменил выход: вернулись к ожиданию помощников, а не к кругу лестницы.
-                    say "диалог выхода при идущих помощниках отменён Escape — «/exit» подам, когда они закончат"
+                    # Escape отменил выход: вернулись к ожиданию работы, а не к кругу лестницы.
+                    say "диалог выхода при живой работе (помощники, выкат, фоновая задача) отменён Escape — «/exit» подам после неё"
                     exit_sent=0; dialog_tries=0; deadline=$(( waited + 60 ))
                     continue
                 fi
@@ -498,7 +490,7 @@ rotate_full() {
         say "смена не состоялась и за досмотр (${waited}с, в панели: $pane) — дальше нужен владелец"
         jlog "rotate_alarm_timeout" "$SESSION_ID" "не завершилась и за досмотр ${alarm_watch}с после «/exit»"
         # Уходя, оставляем дозор: выход бывает позже нашего срока, и тогда
-        # преемника ждать до следующего cron — 10 минут без агента (улика
+        # преемника ждать до следующего cron — 15 минут без агента (улика
         # 13.08.2026 у ветки `--досмотр-выхода`). `8>&-` обязателен: без него
         # получасовой потомок унаследует лок сторожа и убьёт плановые прогоны.
         WARDEN_DETACHED=1 setsid nohup "$0" --досмотр-выхода "$SESSION_ID" \

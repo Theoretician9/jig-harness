@@ -57,8 +57,8 @@ CLASSES = {"фоновый", "по внутреннему действию", "с
 LAUNCHES = {"крон", "таймер", "загрузка", "служба", "хук", "агент-сессии",
             "команда-сессии", "вызов-модели", "контейнер", "служба-проверок"}
 MINIMUM = ("id", "название", "класс", "запуск", "статус", "файлы", "доля_нагрузки")
-JOB_FIELDS = ("расписание", "команда", "журнал", "если_задан", "равно")
-MIRRORED = ("метки", "запас-порога", "метки_без_задания")
+JOB_FIELDS = ("расписание", "прежние_расписания", "команда", "журнал", "если_задан", "равно")
+MIRRORED = ("метки", "прежние_периоды", "запас-порога", "метки_без_задания")
 INTERNAL = "по внутреннему действию"
 REQUIRED_IDS = ("sentinel", "process-dispatcher", "helpers", "ask-the-model", "claude-session",
                 "logrotate-harness")
@@ -172,6 +172,7 @@ unknown = [e.get("id") for e in exemptions if e.get("id") not in by_id]
 report(bool(exemptions) and not unknown, "id каждого исключения есть в process-library.json", unknown)
 
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 try:
     import process_library
     library_error = ""
@@ -268,7 +269,9 @@ def spawned_scripts(text: str) -> tuple:
 
 
 dispatcher_text, dispatcher_error = read(DISPATCHER, str, "tg-dispatcher.sh")
-spawns, spawn_unknown = spawned_scripts(dispatcher_text or "")
+dispatcher_parts = demon_parts.parts_of(DISPATCHER.resolve().parent.parent, "scripts/tg-dispatcher.sh")
+spawns, spawn_unknown = spawned_scripts(
+    "\n".join([dispatcher_text or "", *(p.read_text(encoding="utf-8") for p in dispatcher_parts)]))
 report(bool(spawns) and not spawn_unknown and not dispatcher_error,
        f"разбор `setsid nohup` в tg-dispatcher.sh: порождений {len(spawns)}",
        [dispatcher_error] if dispatcher_error else (spawn_unknown or ["ни одного порождения"]))

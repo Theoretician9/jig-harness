@@ -3,11 +3,14 @@
 # текст при отказе API реакции; повтор — только при отказе сети, ответ API с
 # ошибкой не повторяется (двойная квитанция).
 # Условие своё: подставной curl в своём PATH, функции берутся из боевого файла
-# разбором, а не копией. Мутация: HARNESS_DISPATCHER=<копия с мутацией>.
+# разбором, а не копией. Другой диспетчер: HARNESS_DISPATCHER=<путь>, его части — рядом, в lib/.
 set -uo pipefail
 export LC_ALL=C.UTF-8
-SRC="${HARNESS_DISPATCHER:-$(dirname "$(readlink -f "$0")")/tg-dispatcher.sh}"
+DISPATCHER="${HARNESS_DISPATCHER:-$(dirname "$(readlink -f "$0")")/tg-dispatcher.sh}"
+. "$(dirname "$(readlink -f "$0")")/lib/test_helpers.sh"
 T=$(mktemp -d /tmp/proba-ack-retry-XXXXXX); trap 'rm -rf "$T"' EXIT
+SRC="$T/dispatcher.sh"   # диспетчер вместе с частями
+demon_text "$DISPATCHER" > "$SRC"
 mkdir -p "$T/bin"
 
 # Тело функции по имени; однострочная кончается на своей строке.

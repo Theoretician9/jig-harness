@@ -15,7 +15,8 @@
 #
 # Различение исходов — по коду выхода проверки:
 #   0 — чисто: метка, тишина в канал (сводку каждое утро шлёт heartbeat-watch);
-#   1 — НАРУШЕНИЯ: проверка отработала (метка ставится), нарушения — владельцу;
+#   1 — НАРУШЕНИЯ хозяйства: проверка отработала (метка ставится), карточка смене;
+#   4 — среди нарушений порт наружу или сертификат: весть владельцу аварией;
 #   ≥2 — проверка сама сломана: метки НЕТ, сигнал владельцу сразу (плюс
 #        heartbeat-watch назовёт демона по имени завтра утром).
 set -euo pipefail
@@ -123,12 +124,22 @@ case "$RC" in
         say "гигиена чиста"
         touch "$HEARTBEAT_DIR/server-hygiene"
         alert_task --resolve server-hygiene:violations
+        alert_task --resolve server-hygiene:exposed
         alert_task --resolve server-hygiene:check-broken
         ;;
-    1)
-        say "нарушения найдены — шлю владельцу"
-        if tg_send "Гигиена сервера: есть нарушения.
-$REPORT" --вид авария --task server-hygiene:violations; then
+    1|4)
+        TEXT="Гигиена сервера: есть нарушения.
+$REPORT"
+        # Код 4 — порт наружу или сертификат: аномалия владельцу сразу, а не утром смене.
+        if [ "$RC" = 4 ]; then
+            say "нарушения найдены, среди них порт наружу или сертификат — владельцу"
+            tg_send "$TEXT" --вид авария --task server-hygiene:exposed && SENT=1 || SENT=0
+        else
+            say "нарушения найдены — карточка смене"
+            alert_task --resolve server-hygiene:exposed
+            tg_send "$TEXT" --вид служебное --task server-hygiene:violations && SENT=1 || SENT=0
+        fi
+        if [ "$SENT" = 1 ]; then
             say "доставлено (ok:true)"
         else
             # Д-2: без этой строки утренняя сводка назвала бы демона мёртвым,
@@ -145,9 +156,9 @@ $REPORT" --вид авария --task server-hygiene:violations; then
         # Код ≥2 — сломана САМА проверка, это не «нарушения»: метки НЕТ
         # (heartbeat-watch назовёт демона завтра), а владельцу — сигнал сразу:
         # пока проверка лежит, нарушения гигиены не ловит никто.
-        say "проверка сама сломана (код $RC) — метку не ставлю, зову владельца"
+        say "проверка сама сломана (код $RC) — метку не ставлю, карточка смене"
         if tg_send "Гигиена сервера: проверка СЛОМАНА (код $RC), нарушения сейчас никто не ловит.
-Traceback — в $LOG_DIR/server-hygiene.log; чинить: harness/demons/server_hygiene_check.py" --вид авария --task server-hygiene:check-broken; then
+Traceback — в $LOG_DIR/server-hygiene.log; чинить: harness/demons/server_hygiene_check.py" --вид служебное --task server-hygiene:check-broken; then
             say "сигнал о поломке доставлен (ok:true)"
         else
             say "сигнал о поломке НЕ доставлен — виден только в логе"
