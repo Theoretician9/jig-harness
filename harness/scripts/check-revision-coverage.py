@@ -18,17 +18,27 @@
 {путь, причина}; запись без причины не действует.
 
     python3 scripts/check-revision-coverage.py
+    python3 scripts/check-revision-coverage.py --пакет      # тот же код по маскам пакета
     python3 scripts/check-revision-coverage.py --selftest
+
+--пакет — для хозяина пакета. audit.yaml живой: очередь слияния в пакет его не несёт, и маска
+нового каталога оставалась у хозяина. Здесь зелено, а у каждой копии три файла harness/runner
+вне областей (03–26.12.2026).
 Код возврата: 0 — все покрыты, 1 — есть непокрытые, 2 — судить не удалось.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from config import katalog_paketa  # noqa: E402
+
+НАСТРОЙКИ = Path("harness") / "config" / "audit.yaml"
 РАСШИРЕНИЯ = (".py", ".sh")
 КАТАЛОГИ = ("scripts/", "harness/")
 
@@ -156,6 +166,25 @@ def селфтест() -> int:
         проба(судить(пусто, конф)[0] == 2,
               "БОЛЬНОЙ СЛУЧАЙ: git молчит (не репозиторий) — код 2, а не чистота")
 
+        # Ключ --пакет судит маски пакета, а не свои: свои у хозяина полны. Судится двор, а не
+        # настоящее дерево: в копии прибора мутаций git нет, и ответом был бы код 2 без всякой порчи.
+        пакет = двор / "пакет"
+        судья = двор / "scripts" / "судья.py"
+        shutil.copy(__file__, судья)
+        shutil.copytree(КОРЕНЬ / "scripts" / "lib", двор / "scripts" / "lib")
+        (двор / НАСТРОЙКИ).parent.mkdir(parents=True)
+        (двор / НАСТРОЙКИ).write_text(
+            "области:\n  - имя: все\n    пути: [\"scripts/*.py\", \"harness/*.sh\"]\n", encoding="utf-8")
+
+        def по_пакету() -> int:
+            return subprocess.run([sys.executable, str(судья), "--пакет"], capture_output=True,
+                                  env={**os.environ, "HARNESS_STARTER": str(пакет)}).returncode
+        проба(по_пакету() == 2, "--пакет: настроек в пакете нет — код 2")
+        (пакет / НАСТРОЙКИ).parent.mkdir(parents=True)
+        (пакет / НАСТРОЙКИ).write_text("области:\n  - имя: одна\n    пути: [\"scripts/*.py\"]\n",
+                                       encoding="utf-8")
+        проба(по_пакету() == 1, "БОЛЬНОЙ СЛУЧАЙ: маски нет в пакете — код 1 при полных своих")
+
     print(f"SELFTEST: {'зелёный' if ok else 'КРАСНЫЙ'} ({путей} путей, "
           "первым — больной случай «файл вне всех областей»)")
     return 0 if ok else 1
@@ -164,8 +193,8 @@ def селфтест() -> int:
 def main() -> int:
     if "--selftest" in sys.argv[1:]:
         return селфтест()
-    путь = Path(os.environ.get("REVISION_CONF")
-                or КОРЕНЬ / "harness" / "config" / "audit.yaml")
+    корень_настроек = katalog_paketa() if "--пакет" in sys.argv[1:] else КОРЕНЬ
+    путь = Path(os.environ.get("REVISION_CONF") or корень_настроек / НАСТРОЙКИ)
     код, строки = судить(КОРЕНЬ, путь)
     for с in строки:
         print(с)

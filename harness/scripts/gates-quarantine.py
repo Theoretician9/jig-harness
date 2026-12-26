@@ -32,6 +32,8 @@ SRC = "scripts/gates-quarantine.py"
 WATCH_HOURS, ALERT_HOURS = 48, 24  # умолчания: запасы — данные harness.conf
 ROOT = Path(__file__).resolve().parent.parent
 RENEW_KEY = "GATES_QUARANTINE_RENEW_DAYS"
+SLICE_KEY = "не_гонять_в_срезе"  # признак записи: суд среза проверку не гонит, полный прогон гонит
+QUARANTINE = "harness/config/gates-quarantine.yaml"
 ENTRY_ANCHOR = re.compile(r"^\s*-\s+гейт:")
 
 
@@ -163,6 +165,36 @@ def judge_gate(args) -> int:
             print(f"  карантин · {e['гейт']} — карточка {e['карточка']}, до {e['срок']}")
             return 0
     return 1
+
+
+def slice_plan(args) -> int:
+    """Суд среза (judge-slice.sh): что из --имена он не гонит. По строке на имя с признаком SLICE_KEY:
+    «пропуск<TAB>имя<TAB>срок» или «судить<TAB>имя<TAB>почему запись не действует».
+
+    Запись судится и в дереве среза, и на master: иначе ветка сама освободила бы свою красную от суда."""
+    root = Path(args.slice)
+    here = load_entries(root / QUARANTINE)
+    marked = {e.get("гейт") for e in here if e.get(SLICE_KEY) is True}
+    wanted = [n for n in args.names.split("|") if base_name(n) in marked]
+    if not wanted:
+        return 0
+    shown = subprocess.run(["git", "-C", str(root), "show", f"master:{QUARANTINE}"], capture_output=True, text=True)
+    merged = (yaml_fast.load(shown.stdout) or {}).get("карантин") or [] if shown.returncode == 0 else []
+    today = date.fromisoformat(args.today) if args.today else date.today()
+    card_ids = cards.task_ids(yaml_fast.load((root / "dev-map.yaml").read_text(encoding="utf-8")) or {})
+
+    def refusal(entries: list, gate: str) -> str:
+        entry = next((e for e in entries if e.get("гейт") == gate and e.get(SLICE_KEY) is True), None)
+        if entry is None:
+            return "на master записи с признаком нет"
+        return defect(entry, today, card_ids, [e.get("гейт") for e in entries])
+
+    for name in wanted:
+        gate = base_name(name)
+        why = refusal(here, gate) or refusal(merged, gate)
+        due = next(e.get("срок") for e in here if e.get("гейт") == gate)
+        print(f"судить\t{name}\t{why}" if why else f"пропуск\t{name}\t{due}")
+    return 0
 
 
 def window_entries(args, card_ids: set | None = None) -> list:
@@ -321,13 +353,15 @@ def main() -> int:
     ap.add_argument("--продлить", dest="renew", action="store_true")
     ap.add_argument("--часов", dest="hours", type=float)
     ap.add_argument("--гейт", dest="gate")
+    ap.add_argument("--срез", dest="slice")
+    ap.add_argument("--имена", dest="names", default="")
     for flag, dest in (("--карантин", "quarantine"), ("--карта", "devmap"), ("--журнал", "journal"),
                        ("--прогон", "run"), ("--сегодня", "today")):
         ap.add_argument(flag, dest=dest)
     ap.add_argument("--красных", dest="red", type=int)
     args = ap.parse_args()
-    if args.gate is None and args.red is None and not (args.deadlines or args.watch or args.renew):
-        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени), --сроки, --сторож или --продлить")
+    if args.gate is None and args.red is None and not (args.deadlines or args.watch or args.renew or args.slice):
+        ap.error("нужен --красных (суд прогона), --гейт (суд одного имени), --срез, --сроки, --сторож или --продлить")
     if args.hours is None:
         key, default = ("QUARANTINE_WATCH_HOURS", WATCH_HOURS) if args.watch or args.renew else ("QUARANTINE_ALERT_HOURS", ALERT_HOURS)
         args.hours = float(os.environ.get(key) or config.из_файла(config.путь_harness_conf()).get(key) or default)
@@ -341,6 +375,8 @@ def main() -> int:
                               name="gates-quarantine-watch", heartbeat="gates-quarantine")
         if args.renew:
             return renew(args)
+        if args.slice:
+            return slice_plan(args)
         if args.deadlines:
             return judge_deadlines(args)
         return judge_gate(args) if args.gate else judge(args)

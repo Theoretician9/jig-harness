@@ -446,6 +446,26 @@
     - 'БОЛЬНОЙ СЛУЧАЙ: имя в теле heredoc — текст чужого файла, а не вызов'
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: имя ветки case — не вызов'
     - 'вызов перед закрывающей скобкой многострочной подстановки — настоящий'
+  # Имя копии — обычное слово: строки опубликованного пакета не след, пакет хозяина судится весь.
+  scripts/check-self-layer-neutral.py:
+    механизм: scripts/check-self-layer-neutral.py
+    доказательство: python3 scripts/check-self-layer-neutral.py --selftest
+    подмена: из-копии
+    мутация:
+    - 's@if line in published:@if False:@'
+    - 's@not (package / BUILD_LABEL).is_file() or @@'
+    - 's@if line in published:@if published:@'
+    мутация_случай:
+    - 'имя копии — обычное слово, строка из опубликованного пакета — не след'
+    - 'пакет без метки сборки (хозяин) — его строки судятся'
+    - 'то же имя в строке, которой в пакете нет, — след'
+  # Ключ --пакет судит маски пакета: маски хозяина полны и скрывают дыру.
+  scripts/check-revision-coverage.py:
+    механизм: scripts/check-revision-coverage.py
+    доказательство: python3 scripts/check-revision-coverage.py --selftest
+    подмена: из-копии
+    мутация: 's@katalog_paketa() if "--пакет" in sys.argv\[1:\] else КОРЕНЬ@КОРЕНЬ@'
+    мутация_случай: 'БОЛЬНОЙ СЛУЧАЙ: маски нет в пакете — код 1 при полных своих'
   # check-host-independence.py: узкий режим «--только» для живой проверки (lc23).
   scripts/check-host-independence.py:
     механизм: scripts/check-host-independence.py
@@ -2991,6 +3011,17 @@
     - состояние живой проверки уезжает в публичную сборку с нашими записями и чужими путями
     - цель @-импорта CLAUDE.md выпала из «оставить» — новая установка стартует с битой ссылкой
     - перенос каталога назван не тем именем — проверка «оставить» судит путь, которого в пакете нет
+  # Отбор своих строк: потерянный отбор краснит копию с именем-словом, лишний выключает суд литералов.
+  scripts/test_public_build.py#own-lines:
+    механизм: scripts/test_public_build.py
+    доказательство: python3 scripts/test_public_build.py
+    подмена: из-копии
+    мутация:
+    - 's@ if с not in чужие)@)@'
+    - 's@ if с not in чужие)@ if False)@'
+    мутация_случай:
+    - 'строка пакета не след, своя строка судится'
+    - 'без метки сборки судится всё'
   scripts/test_revision_findings.py:
     механизм: scripts/revision-findings.py
     доказательство: python3 scripts/test_revision_findings.py
@@ -16671,6 +16702,10 @@
     - 's/^    \[ "\${3:---поезд}" = --поезд \] \&\& train_known_reds .*$//'
     - 's/^    if \[ -n "\$TRAIN_SLICE_PROJECT" \] \&\& runner_has_gates; then$/    if false; then/'
     - 's/rc == 0 || rc == 2 ? rc : 1/rc == 0 ? 0 : 1/'
+    - 's/^    JUDGE_TO_RUN=\$(judge_names_minus "\$3" "\$skipped")$/    :/'
+    - 's/^    \[ -n "\$names" \] || return 0$/    :/'
+    - 's/^    \[ -n "\$JUDGE_SKIPPED" \] \&\& quarantined+=.*$/    :/'
+    - 's/^    reusable=\$(judge_names_minus "\$3" "\$JUDGE_MARKED")$/    reusable=$3/'
     мутация_случай:
     - 'А3: с --всё — gates.sh получает --всё'
     - 'А2: карточки пересобраны под дерево, питон с -I'
@@ -16687,6 +16722,25 @@
     - 'К1: вслух названо, кому соло не гоняется'
     - 'Н: с диапазоном — на runner'
     - 'Н: потолок runner — код 2'
+    - 'П1: годная с признаком — не прогнана, прочая прогнана, код 0'
+    - 'П2: выбор пуст после пропуска — ворота не зовутся, не красно'
+    - 'П6: «замок 1» называет её и не числит выбранной'
+    - 'П7: просроченная с признаком из итога очереди зелёной не зачтена — прогнана'
+  # Признак «не_гонять_в_срезе» действует только у годной записи, которая уже на master.
+  scripts/test_judge_slice.py#quarantine:
+    механизм: scripts/gates-quarantine.py
+    доказательство: python3 scripts/test_judge_slice.py
+    подмена: из-копии
+    мутация:
+    - 's@^        why = refusal(here, gate) or refusal(merged, gate)$@        why = refusal(merged, gate)@'
+    - 's@^        why = refusal(here, gate) or refusal(merged, gate)$@        why = refusal(here, gate)@'
+    - 's@^        return defect(entry, today, card_ids, \[e.get("гейт") for e in entries\])$@        return ""@'
+    - 's@ == gate and e.get(SLICE_KEY) is True), None)$@ == gate), None)@'
+    мутация_случай:
+    - 'П8: запись ветки просрочена, а на master годна — прогнана и красна'
+    - 'П5: записи нет на master (принесла сама ветка) — прогнана и красна'
+    - 'П4: запись просрочена — прогнана и красна'
+    - 'П9: на master запись без признака, его принесла ветка — прогнана и красна'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
     механизм: scripts/merge-queue.py

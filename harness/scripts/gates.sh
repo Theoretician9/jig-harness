@@ -1262,6 +1262,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "карта: запасной путь" python3 scripts/test_map_from_message_fallback.py
     проверка "карта: место задачи" python3 scripts/test_map_from_message_element.py
     проверка "потолок разбора сообщений" python3 scripts/test_owner_message_ceiling.py
+    проверка "области ревизии: пакет" python3 scripts/check-revision-coverage.py --пакет
     проверка "типовая копия-проба" python3 scripts/test_typical_copy.py
     проверка "типовая копия: мера стенда" python3 scripts/test_typical_copy_timing.py
     проверка "типовая копия: до достаточного" python3 scripts/test_typical_copy_short.py

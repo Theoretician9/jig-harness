@@ -12,7 +12,9 @@
 #   --пакет-sha — вид пакета на этом sha строит сам судья (в JUDGE_VIEW_PARENT, иначе в TMPDIR; объекты
 #                 — из JUDGE_PACKAGE_REPO или PACKAGE_DIR) и убирает его на выходе.
 # Код: 0 зелёный, 1 красный, 2 не дошли. Вывод ворот — в stdout (и в журнал): красные — строками
-# «  ПЛОХО · имя (код N)». Файл подключается publish.sh (функции) и запускается сам (режим по BASH_SOURCE).
+# «  ПЛОХО · имя (код N)». Проверку под годной записью карантина с признаком «не_гонять_в_срезе» судья не
+# гонит и называет: «карантин, не прогнана: имя, до срок»; её гонят полные ворота.
+# Файл подключается publish.sh (функции) и запускается сам (режим по BASH_SOURCE).
 
 SCRIPTS_REAL="${SCRIPTS_REAL:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")}"
 TRAIN_CONFIG="${TRAIN_CONFIG:-harness/config/release-train.yaml}"
@@ -22,6 +24,7 @@ TRAIN_SLICE_PACKAGE="${TRAIN_SLICE_PACKAGE:-}"
 TRAIN_REUSED=0 TRAIN_TO_RUN="" TRAIN_SELECTED="" TRAIN_SELECTED_NAMES="" TRAIN_RED="" TRAIN_RED_NAMES=""
 TRAIN_QUARANTINED=0 TRAIN_QUARANTINED_NAMES="" TRAIN_CORE="" TRAIN_SEC_CORE="" TRAIN_SEC_SELECTION=""
 TRAIN_STATE="" TRAIN_GATES="" JUDGE_GATES_RC=0 TRAIN_FLAKE_NAMES="" TRAIN_NO_RECHECK=""
+JUDGE_TO_RUN="" JUDGE_MARKED="" JUDGE_SKIPPED=""
 declare -p CLEANUP_DIRS > /dev/null 2>&1 || CLEANUP_DIRS=()
 declare -F say > /dev/null || say() { printf '%s\n' "$*"; }
 
@@ -79,6 +82,34 @@ PY
     TRAIN_CORE="зелёное"
 }
 
+judge_names_minus() { # $1, $2=имена через | → имена $1, которых нет в $2
+    printf '%s' "$1" | tr '|' '\n' | grep -vxFf <(printf '%s' "$2" | tr '|' '\n') | paste -sd'|' -
+}
+
+# Красную под карантином суд всё равно простит, а место она держит (26.12 — 4–19 мин на круг): с
+# признаком в записи она не гонится. Судит запись gates-quarantine.py; не рассудил — гонится всё.
+# Кладёт JUDGE_TO_RUN (что гнать), JUDGE_MARKED (имена с признаком, и негодным), JUDGE_SKIPPED (строка).
+judge_skip_quarantined() { # $1=дерево среза $2=журнал ворот $3=имена через |
+    local plan skipped
+    JUDGE_TO_RUN=$3 JUDGE_MARKED="" JUDGE_SKIPPED=""
+    grep -qs 'не_гонять_в_срезе:' "$1/harness/config/gates-quarantine.yaml" || return 0
+    if ! plan=$(python3 -I "$SCRIPTS_REAL/gates-quarantine.py" --срез "$1" --имена "$3" 2>&1); then
+        printf 'карантин среза не рассужен — гонится весь выбор: %s\n' "${plan:0:300}" >> "$2"
+        JUDGE_MARKED=$3
+        return 0
+    fi
+    [ -n "$plan" ] || return 0
+    JUDGE_MARKED=$(cut -f2 <<< "$plan" | paste -sd'|' -)
+    skipped=$(awk -F'\t' '$1 == "пропуск" { print $2 }' <<< "$plan" | paste -sd'|' -)
+    JUDGE_TO_RUN=$(judge_names_minus "$3" "$skipped")
+    JUDGE_SKIPPED=$(awk -F'\t' '$1 == "пропуск" { print "карантин, не прогнана: " $2 ", до " $3 }' <<< "$plan")
+    [ -z "$JUDGE_SKIPPED" ] || printf '%s\n' "$JUDGE_SKIPPED" >> "$2"
+    awk -F'\t' '$1 == "судить" { print "карантин среза не действует, гонится: " $2 " — " $3 }' <<< "$plan" >> "$2"
+    JUDGE_SKIPPED=${JUDGE_SKIPPED//$'\n'/; }
+    [ -n "$JUDGE_TO_RUN" ] \
+        || echo "весь выбор под карантином: проверено 0 из $(printf '%s' "$3" | tr '|' '\n' | grep -c .)" >> "$2"
+}
+
 # Повтор поезда не гоняет заново то, что зелёно в прошлых ходах того же выпуска и не задето сдвигом
 # (правила зачёта — train_journal.py reuse). Кладёт выбор МИНУС зачтённое в TRAIN_TO_RUN, число
 # зачтённых — в TRAIN_REUSED; без подстановки вывода: переменные нужны этой же оболочке.
@@ -90,16 +121,18 @@ print(float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v 
 }
 
 train_reuse_green() { # $1=каталог скриптов среза $2=журнал ворот $3=выбор через |
-    local root hours found credited
+    local root hours found credited reusable
     root=$(dirname "$1"); TRAIN_REUSED=0 TRAIN_TO_RUN=$3
     hours=$(train_reuse_hours "$root")
-    [ -n "$hours" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
-        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$3" 2>>"$2")
+    # Очередь пишет пропущенную карантином в свой выбор без красной: из её итога такое имя не зелёное.
+    reusable=$(judge_names_minus "$3" "$JUDGE_MARKED")
+    [ -n "$hours" ] && [ -n "$reusable" ] && found=$(python3 -I "$SCRIPTS_REAL/lib/train_journal.py" reuse "$(dirname "$2")/$TRAIN_JOURNAL" \
+        "$root" "$TRAIN_PREV_PROJECT" "$TRAIN_SLICE_PROJECT" "$hours" "$reusable" 2>>"$2")
     [ -n "${found:-}" ] || return 0
     credited=${found#* }
     TRAIN_REUSED=$(printf '%s' "$credited" | tr '|' '\n' | grep -c .)
     say "зачтено $TRAIN_REUSED зелёных среза ${found:0:8}"
-    TRAIN_TO_RUN=$(printf '%s' "$3" | tr '|' '\n' | grep -vxFf <(printf '%s' "$credited" | tr '|' '\n') | paste -sd'|' -)
+    TRAIN_TO_RUN=$(judge_names_minus "$3" "$credited")
 }
 
 # Красная и соло в прошлом ходе того же выпуска соло не повторяет: её соло на runner шло ~1000 с
@@ -124,6 +157,8 @@ train_selection() { # $1=каталог скриптов $2=журнал вор�
     TRAIN_RED=0 TRAIN_NO_RECHECK=""
     imena=$(python3 -I "$1/select-checks.py" --корень "$(dirname "$1")" "${3:---поезд}" --имена \
                     --диапазон "$TRAIN_PREV_PROJECT..$TRAIN_SLICE_PROJECT" 2>>"$2") || return 2
+    [ "${3:---поезд}" = --поезд ] && [ -n "$imena" ] \
+        && { judge_skip_quarantined "$(dirname "$1")" "$2" "$imena"; imena=$JUDGE_TO_RUN; }
     TRAIN_SELECTED=$(printf '%s' "$imena" | tr '|' '\n' | grep -c .)
     TRAIN_SELECTED_NAMES=$(printf '%s' "$imena" | sed 's/|/, /g')
     [ -n "$imena" ] || return 0
@@ -259,10 +294,11 @@ train_judge_slice() { # $1=дерево проекта на срезе $2=жур
         2) TRAIN_STATE="не дошли"; TRAIN_GATES="$TRAIN_STATE"
            say "ОТКАЗ: ядро поезда не дошло за потолок — «${TRAIN_CORE#не дошло: }»; журнал: $2"; return 1 ;;
     esac
-    t0=$(date +%s)
+    t0=$(date +%s) JUDGE_SKIPPED=""
     train_selection "$1/scripts" "$2"; rc=$?
     TRAIN_SEC_SELECTION=$(( $(date +%s) - t0 ))
     [ "$TRAIN_QUARANTINED" -gt 0 ] && quarantined=", в карантине $TRAIN_QUARANTINED: $TRAIN_QUARANTINED_NAMES"
+    [ -n "$JUDGE_SKIPPED" ] && quarantined+=", $JUDGE_SKIPPED"
     [ -n "$TRAIN_FLAKE_NAMES" ] && quarantined+=", флейки (зелёные при повторе): $TRAIN_FLAKE_NAMES"
     say "замок 1 · ворота поезда: диапазон ${TRAIN_PREV_PROJECT:0:8}..${TRAIN_SLICE_PROJECT:0:8}, выбрано ${TRAIN_SELECTED:-?}, красных ${TRAIN_RED:-?}$quarantined, ядро $TRAIN_CORE, секунд $((TRAIN_SEC_CORE + TRAIN_SEC_SELECTION))"
     case "$rc" in
@@ -287,14 +323,16 @@ judge_cards() { # $1=дерево проекта $2=журнал ворот
 # (она гасит прогон сама). Код судят сами ворота: карантин гасит его для старой поломки в дереве.
 judge_names() { # $1=дерево проекта $2=журнал ворот $3=имена через | $4=«--всё» или пусто → 0 зелёный, 1 красный
     local -x PROJECT_DIR="$1" HARNESS_STARTER="$PACKAGE_VIEW"
-    local potolok
+    local potolok names
+    judge_skip_quarantined "$1" "$2" "$3"; names=$JUDGE_TO_RUN
+    [ -n "$names" ] || return 0
     judge_cards "$1" "$2"
     # Названные проверки с диапазоном — ступень прогона master: на runner, как выбор среза.
     if [ -n "$TRAIN_SLICE_PROJECT" ] && runner_has_gates; then
         potolok=$(train_ceiling_sec "$1/$TRAIN_CONFIG" выбор потолок_мин 2>>"$2") || return 2
-        train_selection_on_runner "$1/scripts" "$2" "$3" "$potolok"; return
+        train_selection_on_runner "$1/scripts" "$2" "$names" "$potolok"; return
     fi
-    judge_run_named "$1/scripts" "$2" "$3" "$4" ""
+    judge_run_named "$1/scripts" "$2" "$names" "$4" ""
     [ "$JUDGE_GATES_RC" = 0 ]
 }
 

@@ -16,7 +16,12 @@
 Образцы — значения паспорта (install.conf): PROJECT_DIR, /home/<AGENT_USER>,
 PROJECT_NAME (целым словом). Пустой паспорт — «судить нечем».
 
-    check-self-layer-neutral.py [--repo <корень>] [--паспорт <install.conf>]
+Строка, дословно стоящая в том же файле опубликованного пакета, — не след: сборка
+обезличила её до установки. Имя копии бывает обычным словом («harness»), и без этого
+каждый путь `harness/…` в тексте выглядел значением PROJECT_NAME. Пакет без метки
+сборки (дерево хозяина) не сверяется: в нём литералы и заводятся.
+
+    check-self-layer-neutral.py [--repo <корень>] [--паспорт <install.conf>] [--пакет <каталог>]
     check-self-layer-neutral.py --selftest
 Код возврата: 0 — чисто, 1 — найдено значение паспорта, 2 — судить нечем.
 """
@@ -37,6 +42,7 @@ import config  # noqa: E402
 
 SELF_DIR = Path("harness") / "self"
 POLICY = Path("harness") / "config" / "launch-policy.yaml"
+BUILD_LABEL = ".публичная-сборка"  # её кладёт build-public.py
 
 
 def argument(name: str, default: str | None = None) -> str | None:
@@ -81,11 +87,22 @@ def judged_files(repo: Path) -> list:
                   if p.is_file() and p.relative_to(base).as_posix() not in skip)
 
 
-def findings(files: list, repo: Path, found_patterns: list) -> list:
+def published_lines(package: Path, relative: Path) -> set:
+    """Строки файла в опубликованном пакете; не сборка или файла нет — пусто, судится всё."""
+    source = package / relative
+    if not (package / BUILD_LABEL).is_file() or not source.is_file():
+        return set()
+    return set(source.read_text(encoding="utf-8", errors="ignore").splitlines())
+
+
+def findings(files: list, repo: Path, found_patterns: list, package: Path) -> list:
     out = []
     for path in files:
         text = path.read_text(encoding="utf-8", errors="ignore")
+        published = published_lines(package, path.relative_to(repo))
         for number, line in enumerate(text.splitlines(), 1):
+            if line in published:
+                continue
             for regex, key in found_patterns:
                 if regex.search(line):
                     out.append(f"{path.relative_to(repo)}:{number}: значение {key} — нужно ${{{key}}}")
@@ -93,7 +110,7 @@ def findings(files: list, repo: Path, found_patterns: list) -> list:
     return out
 
 
-def judge(repo: Path, passport: dict) -> tuple:
+def judge(repo: Path, passport: dict, package: Path) -> tuple:
     """(код, строки вывода)."""
     found_patterns = patterns(passport)
     if not found_patterns:
@@ -101,11 +118,11 @@ def judge(repo: Path, passport: dict) -> tuple:
     files = judged_files(repo)
     if not files:
         return 2, [f"[слой-1] в {repo / SELF_DIR} нет файлов слоя 1 — судить нечем"]
-    hits = findings(files, repo, found_patterns)
+    hits = findings(files, repo, found_patterns, package)
     lines = [f"[слой-1] судимых файлов {len(files)}, образцов {len(found_patterns)}"]
     if hits:
         return 1, lines + [f"  {h}" for h in hits] + [
-            f"[слой-1] значения паспорта в слое 1: {len(hits)} — замени на ${{PROJECT_DIR}} / ${{AGENT_USER}}"]
+            f"[слой-1] значения паспорта в слое 1: {len(hits)} — замени на ${{PROJECT_DIR}} / ${{AGENT_USER}} / ${{PROJECT_NAME}}"]
     return 0, lines + ["[слой-1] значений паспорта в слое 1 нет"]
 
 
@@ -114,7 +131,7 @@ def main() -> int:
         return selftest()
     repo = Path(argument("--repo") or config.корень_дерева(__file__))
     passport = config.из_файла(argument("--паспорт") or config.путь_install_conf())
-    code, lines = judge(repo, passport)
+    code, lines = judge(repo, passport, Path(argument("--пакет") or config.katalog_paketa()))
     for line in lines:
         print(line, file=sys.stderr if code == 2 else sys.stdout)
     return code
@@ -126,7 +143,7 @@ def selftest() -> int:
     cases = Cases()
     passport = {"PROJECT_DIR": "/srv/стенд-проект", "AGENT_USER": "жилец", "PROJECT_NAME": "Стенд"}
     with tempfile.TemporaryDirectory(prefix="harness-run-self-neutral-") as tmp:
-        repo = Path(tmp)
+        repo, package = Path(tmp) / "копия", Path(tmp) / "пакет"
         roles = repo / SELF_DIR / "roles"
         roles.mkdir(parents=True)
         (repo / POLICY).parent.mkdir(parents=True)
@@ -137,30 +154,46 @@ def selftest() -> int:
         role = roles / "r.md"
 
         role.write_text("Проект `${PROJECT_DIR}`; пакет `/home/${AGENT_USER}/starter`.\n", encoding="utf-8")
-        code, _ = judge(repo, passport)
+        code, _ = judge(repo, passport, package)
         cases.check("подстановки вместо значений — чисто (слой 2 с именем не судится)", 0, code)
 
         for text, key in (("Проект `/srv/стенд-проект/scripts`\n", "PROJECT_DIR"),
                           ("пакет `/home/жилец/starter`\n", "AGENT_USER"),
                           ("копия Стенд ведёт\n", "PROJECT_NAME")):
             role.write_text("строка\n" + text, encoding="utf-8")
-            code, lines = judge(repo, passport)
+            code, lines = judge(repo, passport, package)
             cases.check(f"литерал {key} — код 1 и файл:строка названы", (1, True),
                         (code, any(f"roles/r.md:2: значение {key}" in l for l in lines)))
 
         role.write_text("Стендовый, ПодСтенд и /home/жилец2 — не следы\n", encoding="utf-8")
-        cases.check("имя внутри слова и чужой дом — не след", 0, judge(repo, passport)[0])
+        cases.check("имя внутри слова и чужой дом — не след", 0, judge(repo, passport, package)[0])
 
-        cases.check("пустой паспорт — судить нечем", 2, judge(repo, {})[0])
+        # Копия сети 26.12.2026 звалась «harness»: восемь путей `harness/…` из пакета — «значение PROJECT_NAME».
+        common = {**passport, "PROJECT_NAME": "harness"}
+        shipped = package / SELF_DIR / "roles" / "r.md"
+        shipped.parent.mkdir(parents=True)
+        shipped.write_text("источник: harness/agents/r.md\n", encoding="utf-8")
+        role.write_text("источник: harness/agents/r.md\n", encoding="utf-8")
+        cases.check("пакет без метки сборки (хозяин) — его строки судятся", 1, judge(repo, common, package)[0])
+        (package / BUILD_LABEL).write_text("стенд\n", encoding="utf-8")
+        cases.check("имя копии — обычное слово, строка из опубликованного пакета — не след", 0,
+                    judge(repo, common, package)[0])
+        role.write_text("источник: harness/agents/r.md\nкопия harness ведёт\n", encoding="utf-8")
+        code, lines = judge(repo, common, package)
+        cases.check("то же имя в строке, которой в пакете нет, — след", (1, 1),
+                    (code, sum("r.md:" in line for line in lines)))
+
+        cases.check("пустой паспорт — судить нечем", 2, judge(repo, {}, package)[0])
         empty = repo / "пусто"
         (empty / SELF_DIR).mkdir(parents=True)
-        cases.check("пустой harness/self — судить нечем", 2, judge(empty, passport)[0])
+        cases.check("пустой harness/self — судить нечем", 2, judge(empty, passport, package)[0])
 
         conf = repo / "install.conf"
         conf.write_text('PROJECT_DIR="/srv/стенд-проект"\nAGENT_USER="жилец"\n', encoding="utf-8")
         role.write_text("Проект /srv/стенд-проект\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("PROJECT_DIR", "AGENT_USER", "PROJECT_NAME")}
-        done = subprocess.run([sys.executable, __file__, "--repo", str(repo), "--паспорт", str(conf)],
+        done = subprocess.run([sys.executable, __file__, "--repo", str(repo), "--паспорт", str(conf),
+                               "--пакет", str(package)],
                               env=env, capture_output=True, text=True, timeout=60)
         cases.check("запуск: паспорт разобран из файла, литерал — код 1", 1, done.returncode)
     print(f"итог check-self-layer-neutral --selftest: случаев {cases.paths}, неудач {cases.failures}")

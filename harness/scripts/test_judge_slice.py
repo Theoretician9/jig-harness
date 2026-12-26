@@ -657,10 +657,113 @@ def case_k_known_red_no_solo(tmp: Path) -> None:
     check("К4: имя — ключ предмета (паспорт задания от него не меняется)", True,
           "HARNESS_GATES_NO_RECHECK" in rules["предмета"])
 
+
+HELD_CARD = "hr.proba-karantin"
+
+
+def held_entry(gate: str, days: int = 3, key: bool = True, card: str = HELD_CARD) -> str:
+    today = dt.date.today()
+    return (f'  - гейт: "{gate}"\n    карточка: {card}\n    заведено: "{today - dt.timedelta(days=2)}"\n'
+            f'    срок: "{today + dt.timedelta(days=days)}"\n' + ("    не_гонять_в_срезе: true\n" if key else ""))
+
+
+def case_p_quarantine_not_run(tmp: Path) -> None:
+    # 26.12: красная под карантином прощена заранее, а очередь и поезд гоняли её 13–17 мин на круг.
+    # Поломка: признак действует без годной записи (просроченная, битая, без карточки) или с записью,
+    # которую принесла сама ветка; пропуск не назван; пропущенная зачтена зелёной из итога очереди.
+    print("П) карантин с признаком «не_гонять_в_срезе»: проверка не гонится и названа")
+    base = tmp / "П"
+    proj, view, prev, _ = train_stand(base)
+    write(proj / "dev-map.yaml", f"version: 1\nlines:\n  - id: core\n    tasks:\n      - id: {HELD_CARD}\n        status: wip\n")
+    quarantine = proj / "harness/config/gates-quarantine.yaml"
+    count = iter(range(100))
+
+    def commit(text: str) -> str:
+        write(quarantine, text)
+        subprocess.run(["git", "-C", str(proj), "add", "-A"], check=True)
+        subprocess.run([*GIT, "-C", str(proj), "commit", "-qm", "карантин", "--allow-empty"], check=True)
+        return subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def judged(*args: str) -> tuple[int, str, list]:
+        code, out, called = run_judge(base, "--дерево", str(proj), "--пакет", str(view),
+                                      "--журнал", str(base / f"лог/ворота-{next(count)}.log"), *args)
+        return code, out, [line.split(" ")[2:] for line in called if line.startswith("gates ")]
+
+    both, old = ("--имена", "правленая|старая красная"), ("--имена", "старая красная")
+    everything = [["правленая|старая", "красная"]]
+    due = dt.date.today() + dt.timedelta(days=3)
+    named = f"карантин, не прогнана: старая красная, до {due}"
+
+    commit("карантин:\n" + held_entry("старая красная"))
+    code, out, ran = judged(*both)
+    check("П1: годная с признаком — не прогнана, прочая прогнана, код 0", (0, [["правленая"]]), (code, ran))
+    check("П1: пропуск назван именем и сроком", True, named in out)
+
+    code, out, ran = judged(*old)
+    check("П2: выбор пуст после пропуска — ворота не зовутся, не красно", (0, []), (code, ran))
+    check("П2: сказано, что проверено 0, итога «зелёных» нет", (True, True, False),
+          (named in out, "проверено 0 из 1" in out, "=== итог" in out))
+
+    commit("карантин:\n" + held_entry("старая красная", key=False))
+    code, out, ran = judged(*both)
+    check("П3: без признака — прогнана и судится", (1, everything, False), (code, ran, "не прогнана:" in out))
+
+    for tag, text in (("просрочена", held_entry("старая красная", days=-1)),
+                      ("без карточки в карте", held_entry("старая красная", card="hr.net-takoj")),
+                      ("дата битая", held_entry("старая красная").replace(str(due), "не-дата")),
+                      ("признак не true", held_entry("старая красная").replace("срезе: true", 'срезе: "нет"'))):
+        commit("карантин:\n" + text)
+        code, out, ran = judged(*both)
+        check(f"П4: запись {tag} — прогнана и красна", (1, everything, False), (code, ran, "не прогнана:" in out))
+    commit("карантин:\n  - гейт: [\n    не_гонять_в_срезе: true\n")
+    code, out, ran = judged(*both)
+    check("П4: файл не разобран — прогнана и красна", (1, everything), (code, ran))
+
+    commit("карантин: []\n")
+    write(quarantine, "карантин:\n" + held_entry("старая красная"))
+    code, out, ran = judged(*both)
+    check("П5: записи нет на master (принесла сама ветка) — прогнана и красна", (1, everything), (code, ran))
+
+    for tag, merged, own in (
+            ("П8: запись ветки просрочена, а на master годна", held_entry("старая красная"), held_entry("старая красная", days=-1)),
+            ("П9: на master запись без признака, его принесла ветка", held_entry("старая красная", key=False), held_entry("старая красная"))):
+        commit("карантин:\n" + merged)
+        write(quarantine, "карантин:\n" + own)
+        code, out, ran = judged(*both)
+        check(f"{tag} — прогнана и красна", (1, everything), (code, ran))
+
+    # Путь поезда: выбор считает select-checks.py — под карантином «правленая».
+    cut = commit("карантин:\n" + held_entry("правленая"))
+    code, out, ran = judged("--диапазон", f"{prev}..{cut}")
+    check("П6: поезд — не прогнана, ход не красный", (0, []), (code, ran))
+    check("П6: «замок 1» называет её и не числит выбранной", True,
+          bool(re.search(r"замок 1 .*выбрано 0, красных 0, карантин, не прогнана: правленая, до ", out)))
+
+    # Очередь пишет пропущенную в «выбор» без красной; запись истекла до поезда — это не зелёная.
+    write(proj / "harness/config/release-train.yaml",
+          (proj / "harness/config/release-train.yaml").read_text(encoding="utf-8") + "повтор_зелёных_ч: 24\n")
+    cut = commit("карантин:\n" + held_entry("правленая", days=-1))
+    tree = subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    write(base / "лог/merge-queue/итоги/1.json", json.dumps({"отчёт": {
+        "итог": "слито", "sha_до": prev, "sha_после": cut, "дерево": tree, "выбор": ["правленая"]}}))
+    code, out, ran = judged("--диапазон", f"{prev}..{cut}")
+    check("П7: просроченная с признаком из итога очереди зелёной не зачтена — прогнана",
+          [["правленая", "--всё"]], ran)
+    cut = commit("карантин: []\n")
+    tree = subprocess.run(["git", "-C", str(proj), "rev-parse", "HEAD^{tree}"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    write(base / "лог/merge-queue/итоги/1.json", json.dumps({"отчёт": {
+        "итог": "слито", "sha_до": prev, "sha_после": cut, "дерево": tree, "выбор": ["правленая"]}}))
+    code, out, ran = judged("--диапазон", f"{prev}..{cut}")
+    check("П7: стенд живой — без записи тот же итог очереди зачтён", [], ran)
+
+
 CASES_TMP = (case_j_ceiling_signal, case_a_train_range, case_a_queue_names, case_b_queue_default_slice,
              case_l_queue_new_door, case_m_queue_no_package_files, case_c_queue_legacy, case_d_queue_heavy_all, case_f_queue_live_apart,
              case_g_train_on_runner, case_h_quarantine_shard, case_i_split_totals,
-             case_k_known_red_no_solo, case_n_named_on_runner)
+             case_k_known_red_no_solo, case_n_named_on_runner, case_p_quarantine_not_run)
 
 
 def main() -> int:
