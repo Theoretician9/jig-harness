@@ -606,7 +606,7 @@ OVERRUN_KEY = "runner-entry:overrun"
 def report_overrun(run_id: str, seconds: float, ceiling: float) -> None:
     """Превышение срока — сигнал, не обрыв (слово владельца 15.12): строка в журнал runner и тревога,
     чтобы кто-то понял почему. Ключ тревоги один на все прогоны: повтор — строка журнала, не карточка."""
-    emit_runner("runner.overrun", "warn", {"id": run_id, "секунд": round(seconds), "потолок_с": ceiling})
+    emit_runner("runner.overrun", "ok", {"id": run_id, "секунд": round(seconds), "потолок_с": ceiling})
     alert("--key", OVERRUN_KEY, "--watcher", "runner-entry",
           "--title", "Прогон на runner идёт дольше потолка ожидания",
           "--text", f"Прогон {run_id} отвечает «идёт» {round(seconds)} с при потолке {ceiling:g} с "

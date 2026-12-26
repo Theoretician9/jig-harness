@@ -7,7 +7,7 @@
 #
 #   prerequisites.sh    # строки «уровень<TAB>имя<TAB>слова» о недостающем; всё на месте — пусто
 #
-# Коды команды: 0 — список осмотрен, 2 — список не прочитан или в нём неизвестный вид.
+# Коды команды: 0 — список осмотрен, 2 — список не прочитан или строка в нём негодная.
 # Только bash и awk: python3 — сам предпосылка, и на чистой машине его ещё нет.
 # Двери: PREREQUISITES_LIST (список), PREREQUISITES_WHERE (root | своя) — чья установка судится.
 
@@ -26,9 +26,19 @@ prerequisites_rows() {  # $1 = пакеты | права | все → строк
     [ -r "$PREREQUISITES_LIST" ] || { echo "предпосылки: нет списка $PREREQUISITES_LIST" >&2; return 2; }
     awk -F'|' -v OFS='\t' -v group="$1" -v place="$PREREQUISITES_WHERE" '
         /^[[:space:]]*(#|$)/ { next }
-        NF != 7 { print "предпосылки: строка " NR " — полей " NF ", нужно 7" > "/dev/stderr"; broken = 1; next }
+        function reject(why) { print "предпосылки: строка " NR " — " why > "/dev/stderr"; broken = 1 }
+        NF != 7 { reject("полей " NF ", нужно 7"); next }
         {
-            for (i = 1; i <= 7; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
+            for (i = 1; i <= 7; i++) {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
+                if ($i == "") reject("поле " i " пустое")
+            }
+            if ($2 != "обязательное" && $2 != "желательное") reject("неизвестный уровень «" $2 "»")
+            if ($3 != "все" && $3 != "root") reject("неизвестное «где»: «" $3 "»")
+            # Имена уходят в команду apt, которую установщик исполняет от root.
+            count = split($6, names, /[[:space:]]+/)
+            for (i = 1; i <= count; i++)
+                if ($6 != "-" && names[i] !~ /^[a-z0-9][a-z0-9+.-]*$/) reject("негодное имя пакета «" names[i] "»")
             rights = ($4 == "группа" || $4 == "запись")
             if ($3 != "все" && $3 != place) next
             if ((group == "пакеты" && rights) || (group == "права" && !rights)) next
@@ -71,7 +81,7 @@ _prerequisite_judge() {  # $1 = вид, $2 = довод → 0 на месте, 1
             [[ " $out " == *" $arg "* ]] ;;
         запись) _prerequisites_as_agent test -d "$arg" && _prerequisites_as_agent test -w "$arg" ;;
         *) echo "предпосылки: неизвестный вид «$kind»" >&2; return 2 ;;
-    esac
+    esac || return 1  # нет самого python3 или sudo — код 127: это «нет предпосылки», а не негодный список
 }
 
 _prerequisite_field() {  # $1 = имя, $2 = номер поля

@@ -44,7 +44,7 @@ source "$HERE/lib/prerequisites.sh"
 missing="$(prerequisites_missing все)" || { echo "ОТКАЗ: список предпосылок не прочитан" >&2; exit 1; }
 if [[ -n "$missing" ]]; then
   echo "ОТКАЗ: нет нужного на машине:" >&2
-  cut -f3 <<<"$missing" >&2
+  awk -F'\t' '{ print "  " $3 ($4 == "-" ? "" : " — пакет " $4) }' <<<"$missing" >&2
   echo "       Поставить может администратор машины; затем запустите установку снова." >&2
   exit 1
 fi

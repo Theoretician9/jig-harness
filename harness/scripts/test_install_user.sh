@@ -12,7 +12,7 @@
 # расписаний) и подставные sudo/systemctl/loginctl/curl/crontab/tmux; сеть, /etc и живой
 # crontab не трогаются. PATH собран из ссылок на системные программы БЕЗ подменяемых —
 # иначе живой tmux или sudo проскочили бы мимо подставы.
-# Двери мутаций: INSTALL_USER_UNDER_TEST, USTANOVIT_UNDER_TEST, USER_MODE_PATCH_UNDER_TEST.
+# Двери мутаций: INSTALL_USER_UNDER_TEST, PREREQUISITES_LIST_UNDER_TEST, USTANOVIT_UNDER_TEST, USER_MODE_PATCH_UNDER_TEST.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=${INSTALL_USER_UNDER_TEST:-$here/scripts/install-user.sh}
@@ -61,6 +61,7 @@ echo 'jobs: []' > "$pkg/config/system-jobs.yaml"
 cp "$here/scripts/lib/config.sh" "$pkg/scripts/lib/config.sh"   # загрузчик конфига — настоящий
 cp "$here/scripts/lib/prerequisites.sh" "$pkg/scripts/lib/"
 for d in "$here/harness/config" "$here/config"; do [ ! -f "$d/prerequisites.txt" ] || cp "$d/prerequisites.txt" "$pkg/config/"; done
+[ -z "${PREREQUISITES_LIST_UNDER_TEST:-}" ] || cp "$PREREQUISITES_LIST_UNDER_TEST" "$pkg/config/prerequisites.txt"
 cp "$here/scripts/lib/install_mark.sh" "$here/scripts/lib/claude_consent.py" "$pkg/scripts/lib/"
 cat > "$pkg/scripts/lib/process_library.py" <<'EOF'
 import sys
@@ -139,7 +140,21 @@ check "Б: user-юнита нет" '[ ! -e "$T/nolinger/home/.config/systemd/use
 rc2=$?
 check "В: повтор — код 0, демоны в crontab один раз" '[ "$rc2" = 0 ] && [ "$(grep -c demo.sh "$T/linger/crontab")" = 1 ]'
 
-# Г. нет tmux — отказ с именем.
+# Г. нет нужного — отказ до раскладки, с именем пакета. Без jq итог был «диспетчер поднят»,
+# а сообщения владельца не доходили; без yaml раскладка падала на полпути.
+refuses() {  # $1 = стенд, $2 = пакет
+  check "Г: $1 — код не 0" '[ "$(cat $T/'"$1"'/rc)" != 0 ]'
+  check "Г: $1 — отказ называет пакет $2" 'grep -q "пакет '"$2"'$" "$T/'"$1"'/out"'
+  check "Г: $1 — ничего не разложено" '[ ! -e "$T/'"$1"'/home/.harness" ] && [ ! -e "$T/'"$1"'/calls/razlozhit-conf" ]'
+}
+mkdir "$T/away" "$T/no-yaml"
+mv "$T/sys/jq" "$T/away/"; run nojq; mv "$T/away/jq" "$T/sys/"
+refuses nojq jq
+echo 'raise ImportError("случай пробы")' > "$T/no-yaml/yaml.py"
+run noyaml PYTHONPATH="$T/no-yaml"
+refuses noyaml python3-yaml
+mv "$T/stub/crontab" "$T/away/"; run nocrontab; mv "$T/away/crontab" "$T/stub/"
+refuses nocrontab cron
 rm "$T/stub/tmux"
 run notmux
 check "Г: без tmux — код не 0" '[ "$(cat $T/notmux/rc)" != 0 ]'

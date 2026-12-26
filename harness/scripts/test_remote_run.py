@@ -446,7 +446,12 @@ class ShadowBench:
         self.states: dict[str, str] = {}
         self.summary = {"исход": "готов", "ступени": [{"имя": "выбор", "код": 0}]}
 
+        vocabulary = self.body.events.OUTCOMES
+
         def emit(src, event, outcome, **kw):
+            # Как настоящий писатель: исход вне словаря — потеря, строки в журнале нет.
+            if outcome not in vocabulary:
+                return False
             self.emitted.append({"event": event, "outcome": outcome, "data": kw.get("data") or {}})
             return True
 

@@ -7,7 +7,9 @@
   - установщик без root (install-user.sh) отказывает с её именем;
   - USTANOVIT.sh ставит её пакет шагом 2 и доставляет шагом 12 на повторе, а его проверка красная;
   - гейт стека (check-stack-registry.py) требует решения о её пакете.
-Без строки те же стороны о ней молчат. Функции USTANOVIT.sh достаются разбором; пустой разбор — провал.
+Без строки те же стороны о ней молчат. Негодная строка (опечатка в уровне или «где», пустое поле,
+имя пакета с командой) — отказ судьи, и установщик её не исполняет. Чем проверяется опрос
+(база поясов, curl), USTANOVIT.sh ставит до первого вопроса. Функции USTANOVIT.sh достаются разбором; пустой разбор — провал.
 
 Двери: USTANOVIT_UNDER_TEST — установщик; PREREQUISITES_JUDGE — судья (мутация).
 Итог: «ПРЕДПОСЫЛКИ: …», код 0 — все стороны видят одну строку.
@@ -69,6 +71,34 @@ def hygiene_side(work: Path, conf: dict, judge: Path) -> None:
          done.stdout + done.stderr)
 
 
+def judge_side(work: Path, conf: dict, judge: Path) -> None:
+    """Латинская «o» на месте русской глазом не видна: судья обязан назвать строку, а не пропустить её."""
+    healthy = run(["bash", str(judge)], PREREQUISITES_LIST=str(work / "без-строки"), **conf)
+    case("список проекта годен: судья осмотрел его", healthy.returncode == 0, healthy.stdout + healthy.stderr)
+    # Модули судит python3, а на минимальной системе его самого нет.
+    programs = work / "без-python3"
+    programs.mkdir()
+    for path in Path("/usr/bin").iterdir():
+        if not path.name.startswith("python"):
+            (programs / path.name).symlink_to(path)
+    done = run([shutil.which("bash"), str(judge)],
+               **{**conf, "PREREQUISITES_LIST": str(work / "без-строки"), "PATH": str(programs)})
+    case("нет самого python3 — судья называет его и модули, а не отказывает",
+         done.returncode == 0 and "«python3»" in done.stdout and "«yaml»" in done.stdout,
+         f"код {done.returncode}: {done.stdout}{done.stderr}")
+    for title, row, word in (
+            ("опечатка в уровне", ROW.replace("обязательное", "oбязательное"), "неизвестный уровень"),
+            ("опечатка в «где»", ROW.replace("| все |", "| rооt |"), "неизвестное «где»"),
+            ("пустое поле пакетов", ROW.replace(f"| {PACKAGE} |", "|  |"), "поле 6 пустое"),
+            ("имя пакета с командой", ROW.replace(PACKAGE, "paket; true"), "негодное имя пакета"),
+            ("имя пакета — ключ apt", ROW.replace(PACKAGE, "-oDPkg::Pre-Invoke::=true"), "негодное имя пакета")):
+        listed = work / "негодный"
+        listed.write_text((work / "без-строки").read_text(encoding="utf-8") + row, encoding="utf-8")
+        done = run(["bash", str(judge)], PREREQUISITES_LIST=str(listed), **conf)
+        case(f"{title} — отказ кодом 2 со словами", done.returncode == 2 and word in done.stderr,
+             f"код {done.returncode}: {done.stdout}{done.stderr}")
+
+
 def user_installer_side(work: Path, judge: Path) -> None:
     """Стенд — копия двери с судьёй рядом: до отказа она ничего не ставит."""
     stand = work / "без-root" / "scripts"
@@ -112,6 +142,16 @@ def root_installer_side(work: Path, conf: dict, judge: Path) -> None:
 стоп() {{ echo "СТОП: $2"; exit 9; }}; package_check_ids() {{ return 1; }}
 APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() MANUAL_LIST=() FAILED_LIST=()
 """
+    # Здесь команда apt исполняется, как у установщика: сама установка подменена.
+    trace = work / "исполнено"
+    (work / "с-командой").write_text((work / "без-строки").read_text(encoding="utf-8")
+                                     + ROW.replace(PACKAGE, f"paket; touch {trace}"), encoding="utf-8")
+    live = 'apt_поставить() { :; }; делай() { case "$1" in *apt_поставить*) eval "$1" ;; esac; }; APT_UPDATE=true\n'
+    for step in ("шаг_2", "шаг_12"):
+        run(["bash", "-c", stand + live + step], PREREQUISITES_LIST=str(work / "с-командой"), **conf)
+        case(f"{step}: команда в имени пакета не исполнена", not trace.exists(), "файл создан")
+        trace.unlink(missing_ok=True)
+    interview_side(work, conf, stand, text)
     for listed, expected in (("со-строкой", True), ("без-строки", False)):
         out = run(["bash", "-c", stand + "шаг_2"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         apt = " ".join(line for line in out.splitlines() if "apt_поставить" in line)
@@ -123,6 +163,27 @@ APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() 
         out = run(["bash", "-c", stand + "шаг_12"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         case(f"шаг 12, список {listed}: на повторе доставляет недостающее",
              "СТОП" in out and (PACKAGE in out) == expected, out)
+
+
+def interview_side(work: Path, conf: dict, stand: str, text: str) -> None:
+    """Минимальная система: нет базы поясов и программ опроса, а пояс владельца ещё не назван."""
+    if "\nпоставить_для_опроса() {" not in text:
+        print("  пропуск: установщик прежний, до опроса он пакетов не ставит — заплата ещё не легла")
+        return
+    step = stand + function(text, "поставить_для_опроса") + "\nпоставить_для_опроса"
+    bare = re.sub(r"^((?:curl|python3|sudo)\s*\|.*?\|.*?\|.*?\|\s*)\S+", r"\g<1>net-takoj-programmy",
+                  (work / "без-строки").read_text(encoding="utf-8"), flags=re.M)
+    bare = bare.replace("/usr/share/zoneinfo/$OWNER_TZ", str(work / "нет-поясов") + "/$OWNER_TZ")
+    (work / "минимальная").write_text(bare, encoding="utf-8")
+    env = {**conf, "OWNER_TZ": ""}
+    out = run(["bash", "-c", step], PREREQUISITES_LIST=str(work / "минимальная"), **env).stdout
+    case("до опроса ставятся база поясов, curl, python3 и sudo",
+         {"tzdata", "curl", "python3", "sudo"} <= set(out.split()), out)
+    done = run(["bash", "-c", step], PREREQUISITES_LIST=str(work / "со-строкой"), **env)
+    case("всё для опроса есть — до него apt не зовётся", done.returncode == 0 and "+" not in done.stdout,
+         done.stdout + done.stderr)
+    calls = re.findall(r"^(поставить_для_опроса|опрос)$", text, re.M)
+    case("прогон ставит пакеты раньше опроса", calls == ["поставить_для_опроса", "опрос"], str(calls))
 
 
 def stack_side(work: Path) -> None:
@@ -153,6 +214,7 @@ def main() -> int:
         judge.parent.mkdir()
         shutil.copy(JUDGE_UNDER_TEST, judge)
         shutil.copy(HERE / "lib" / "config.sh", judge.parent)
+        judge_side(work, conf, judge)
         hygiene_side(work, conf, judge)
         user_installer_side(work, judge)
         root_installer_side(work, {**conf, "PREREQUISITES_WHERE": "root"}, judge)

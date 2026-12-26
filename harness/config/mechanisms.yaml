@@ -6348,7 +6348,7 @@
     смотрел никто. Так два файла пролежали открытыми семнадцать дней.
 
     '
-  проверяется: python3 scripts/check-secrets-perms.py --selftest (8 путей, второй больной)
+  проверяется: python3 scripts/check-secrets-perms.py --selftest (15 путей, второй больной)
   пишет: ничего — только называет находки
 - файл: scripts/check-secrets.sh
   элемент: quality.guards

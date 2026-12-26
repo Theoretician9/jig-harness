@@ -438,6 +438,11 @@ def group_c():
     must = sorted(set((data or {}).get("обязательные_задания") or []))
     s = Stand()
     try:
+        # Здесь судится режим. Свой ключ задания (`если_задан`) гасит его и без режима, а в образце
+        # эти ключи пусты: стенд задаёт их все, иначе погашенное ключом читалось бы как погашенное режимом.
+        for job in load_yaml(CONFIG / "process-library.yaml")["процессы"].values():
+            if "если_задан" in job:
+                s.set_conf(job["если_задан"], str(job.get("равно", "стенд")))
         s.set_conf("BACKGROUND_PROCESSES", "on")
         control = {pid: allowed(s, pid) for pid in ("check-builder", "nightly-gates", "backup")}
         check("В0 контроль стенда: без режима всё разрешено", set(control.values()) == {0}, f"{control}")

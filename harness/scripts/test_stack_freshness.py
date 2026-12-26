@@ -759,6 +759,9 @@ def стенд_установщика(с, лишняя_строка=""):
     (каталог / "USTANOVIT.sh").write_text((ФИКСТУРЫ / "installer-excerpt.txt").read_text(encoding="utf-8")
                                           + лишняя_строка, encoding="utf-8")
     shutil.copy(ФИКСТУРЫ / "install-docker-excerpt.txt", каталог / "harness" / "scripts" / "install-docker.sh")
+    # Список предпосылок — живой, рядом с реестром: записанная копия отстаёт от него с первой новой строкой.
+    (каталог / "harness" / "config").mkdir(exist_ok=True)
+    shutil.copy(живой_реестр().with_name("prerequisites.txt"), каталог / "harness" / "config")
     return каталог
 
 

@@ -290,6 +290,10 @@ BACKUP_DIR="$stend/backup"
 BACKUP_KEEP_DAYS=14
 BACKUP_DBS="проба=false"
 CONF
+    # Свой crontab: без него шаг 3 на машине без расписания — второй отказ в счёте прогона.
+    mkdir -p "$stend/bin"
+    printf '#!/usr/bin/env bash\necho "# расписание стенда"\n' > "$stend/bin/crontab"
+    chmod +x "$stend/bin/crontab"
     # `|| true` у вызывающих обязателен: под `set -e` ненулевой код демона
     # (а он ненулевой ровно в проверяемом случае) убил бы сам самотест.
     progon_backup() {  # $1 — путь к состоянию выключения; $2 — каталог меток
@@ -300,7 +304,7 @@ CONF
         local hb="${2:-$stend/hb}"
         mkdir -p "$hb"
         HARNESS_INSTALL_CONF="$stend/install.conf" HARNESS_CONF="$stend/harness.conf" \
-        HEARTBEAT_DIR="$hb" PRODUCT_POWER_STATE="$1" bash "$0" 2>&1
+        PATH="$stend/bin:$PATH" HEARTBEAT_DIR="$hb" PRODUCT_POWER_STATE="$1" bash "$0" 2>&1
     }
 
     # Здоровая жизнь: продукт работает, команда дампа упала — это НЕУДАЧА.

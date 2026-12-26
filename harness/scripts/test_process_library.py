@@ -6,14 +6,13 @@ process-library.yaml (расписание и выключатель). Реес�
 машины, хуже отсутствующего: диспетчер покажет «всё учтено», а хук или
 порождение службы останутся невидимыми. Поэтому списки, которые проба судит,
 берутся РАЗБОРОМ источников (system-jobs.yaml, .claude/settings.json,
-.git/hooks, tg-dispatcher.sh), а не вшитым перечнем; пустой разбор — красный.
+строк «Установка:» хуков git, tg-dispatcher.sh), а не вшитым перечнем; пустой разбор — красный.
 
 Двери (умолчания — файлы проекта рядом с пробой):
     HARNESS_PROCESS_LIBRARY        process-library.yaml (её же читает scripts/lib/process_library.py)
     HARNESS_PROCESS_LIBRARY_JSON   process-library.json
     HARNESS_SYSTEM_JOBS            system-jobs.yaml
     HARNESS_CLAUDE_SETTINGS        .claude/settings.json
-    HARNESS_GIT_HOOKS_DIR          каталог хуков git
     HARNESS_TG_DISPATCHER          tg-dispatcher.sh
     HARNESS_MECHANISMS             mechanisms.yaml (id механизма — его поле `файл`)
 
@@ -47,7 +46,9 @@ JSON_PATH = Path(os.environ.get("HARNESS_PROCESS_LIBRARY_JSON") or CONFIG / "pro
 YAML_PATH = Path(os.environ.get("HARNESS_PROCESS_LIBRARY") or CONFIG / "process-library.yaml")
 JOBS_PATH = Path(os.environ.get("HARNESS_SYSTEM_JOBS") or CONFIG / "system-jobs.yaml")
 SETTINGS_PATH = Path(os.environ.get("HARNESS_CLAUDE_SETTINGS") or ROOT / ".claude" / "settings.json")
-GIT_HOOKS = Path(os.environ.get("HARNESS_GIT_HOOKS_DIR") or ROOT / ".git" / "hooks")
+# Хук git называет себя сам строкой «Установка: ln -sf …/scripts/<файл> .git/hooks/<имя>». Каталог
+# .git/hooks машины судит check-process-library.py: в коробке второго сервера и в связанном дереве его нет.
+GIT_HOOK_LINE = re.compile(r'^# Установка: ln -sf \S*?(scripts/[\w.-]+)"? \.git/hooks/([\w-]+)$', re.M)
 DISPATCHER = Path(os.environ.get("HARNESS_TG_DISPATCHER") or HERE / "tg-dispatcher.sh")
 MECHANISMS_PATH = Path(os.environ.get("HARNESS_MECHANISMS") or CONFIG / "mechanisms.yaml")
 # Боевой слой установки не должен подмешиваться в судимый реестр: дверь на заведомо несуществующий путь.
@@ -225,20 +226,16 @@ merged = [f"{rid}: {scripts}" for rid, scripts in owners_per_record.items() if l
 report(not shared and not merged, "по записи на скрипт-хук", shared + merged)
 
 print("── 7. хуки git ──")
-try:
-    git_hooks = sorted(p for p in GIT_HOOKS.iterdir() if not p.name.endswith(".sample"))
-    git_error = ""
-except OSError as error:
-    git_hooks, git_error = [], f"{GIT_HOOKS} не читается: {error}"
-report(bool(git_hooks), f"разбор {GIT_HOOKS}: хуков {len(git_hooks)}", [git_error or "ни одного хука"])
+git_hooks = {name: target for script in sorted(HERE.glob("*.sh"))
+             for target, name in GIT_HOOK_LINE.findall(script.read_text(encoding="utf-8"))}
+report(bool(git_hooks), f"разбор строк «Установка:» хуков git: хуков {len(git_hooks)}", ["ни одного хука"])
 no_git_record = []
-for hook in git_hooks:
-    record = by_id.get(f"git-{hook.name}")
-    target = os.path.relpath(hook.resolve(), ROOT) if hook.is_symlink() else None
+for name, target in git_hooks.items():
+    record = by_id.get(f"git-{name}")
     if not record or (record.get("класс"), record.get("запуск")) != (INTERNAL, "хук"):
-        no_git_record.append(f"git-{hook.name}")
-    elif target and target not in files_of(record):
-        no_git_record.append(f"git-{hook.name}: в `файлы` нет {target}")
+        no_git_record.append(f"git-{name}")
+    elif target not in files_of(record):
+        no_git_record.append(f"git-{name}: в `файлы` нет {target}")
 report(bool(git_hooks) and not no_git_record,
        "у каждого хука git есть запись git-<имя> («по внутреннему действию»/«хук»)", no_git_record)
 
