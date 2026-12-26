@@ -723,12 +723,14 @@ def shadow_cases(check, roots: list[Path]) -> None:
 
 
 def train_place_cases(check, roots: list[Path]) -> None:
-    """(поезд) пока едет поезд, проб помощников на runner не больше предела; ворота и типовая не судятся."""
+    """(поезд, предел) проб помощников на runner не больше предела: рядом с воротами или ходом поезда — один,
+    без них — другой; ворота и типовая не судятся."""
     root, st = with_server(conf_extra='RUNNER_WAIT_SEC="2"\n')
     roots.append(root)
     where = st.state / "runner" / "идут"
     where.mkdir(parents=True)
-    limit = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["пробы_при_ходе"]
+    limits = yaml.safe_load(RUNNER_CONF.read_text(encoding="utf-8"))["пробы_разом"]
+    limit, quiet = limits["рядом_с_воротами"], limits["без_ворот"]
     alive = os.getpid()
     dead = subprocess.Popen(["true"])
     dead.wait()
@@ -748,8 +750,20 @@ def train_place_cases(check, roots: list[Path]) -> None:
     source = (SCRIPTS / "release-train.py").read_text(encoding="utf-8")
     day_lock = re.search(r'^DAY_LOCK = "(.+)"$', source, re.M).group(1)
     full = [(alive, "проба")] * limit
-    occupy(*full)
-    check("(поезд-нет) хода нет — предел не действует", (0, False), outcome(probes(st)))
+    occupy(*[(alive, "проба")] * (quiet - 1))
+    check("(предел-место) ворот нет, проб на одну меньше предела — идёт", (0, False), outcome(probes(st)))
+    occupy(*[(alive, "проба")] * quiet)
+    sent = len(verb_ids(st, "прогнать"))
+    refused = probes(st)
+    check("(предел-без-ворот) ворот нет, проб предел — код 10 «нет места», на runner не ушло",
+          (10, True, 0), (*outcome(refused), len(verb_ids(st, "прогнать")) - sent))
+    check("(предел-совет) хода нет — отказ зовёт гнать локально", (True, False), advice(refused))
+    occupy(*full, (alive, "ворота"))
+    check("(предел-ворота) идут ворота без поезда — предел как при ходе", (10, True), outcome(probes(st)))
+    occupy(*full, (dead.pid, "ворота"))
+    serve(st, отменить={"code": 255})  # иначе сироту снял бы этот же запуск до счёта
+    check("(предел-мёртвые) клиент ворот умер — предел обычный", (0, False), outcome(probes(st)))
+    serve(st)
 
     with open(st.log / day_lock, "a", encoding="utf-8") as day:
         fcntl.flock(day, fcntl.LOCK_EX)
@@ -780,10 +794,10 @@ def probe_place_cases(check, roots: list[Path]) -> None:
     client = bench.body
     where = st.state / "runner" / "идут"
     where.mkdir(parents=True)
-    limit = client.runner_conf()["пробы_при_ходе"]
+    limit = client.runner_conf()["пробы_разом"]["рядом_с_воротами"]
     alive = os.getpid()
     client.train_running = lambda d: True
-    count = client.running_probes
+    count = client.running_jobs
 
     def fill(taken: int) -> None:
         for path in where.iterdir():
@@ -799,13 +813,13 @@ def probe_place_cases(check, roots: list[Path]) -> None:
             results.append("отказ")
 
     # Счёт длится полсекунды: без замка обе пробы сосчитают до того, как первая запишет себя.
-    def slow_count(d) -> int:
+    def slow_count(d) -> tuple[int, int]:
         seen = count(d)
         time.sleep(0.5)
         return seen
 
     fill(limit - 1)
-    client.running_probes = slow_count
+    client.running_jobs = slow_count
     results: list[str] = []
     no_wait = bench.door._replace(values={"RUNNER_WAIT_SEC": "0"})
     pair = [threading.Thread(target=take, args=(no_wait, f"стенд-{alive}-10{n}", results)) for n in range(2)]
@@ -817,13 +831,13 @@ def probe_place_cases(check, roots: list[Path]) -> None:
           (sorted(results), len(list(where.iterdir()))))
 
     # Соседняя проба кончилась сразу после первого счёта: место находит второй.
-    def freeing_count(d) -> int:
+    def freeing_count(d) -> tuple[int, int]:
         seen = count(d)
         (where / f"стенд-{alive}-0").unlink(missing_ok=True)
         return seen
 
     fill(limit)
-    client.running_probes = freeing_count
+    client.running_jobs = freeing_count
     results = []
     take(bench.door._replace(values={"RUNNER_WAIT_SEC": "20", "RUNNER_POLL_SEC": "1"}), f"стенд-{alive}-200", results)
     check("(место-ожидание) место освободилось за время ожидания — проба идёт", ["место"], results)

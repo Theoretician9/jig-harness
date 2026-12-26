@@ -38,9 +38,10 @@
             вышел («не дошли», исход «предел»): локально НЕ перегонять, это удвоило бы потолок.
         «пробы» и «мутации» берут снимок дерева (основа = HEAD дерева, предмет = снимок отслеживаемых
         файлов); «база» им не нужна — runner-job требует sha, шлём основу.
-        Пока едет поезд (занят замок хода), их в работе не больше runner.yaml пробы_при_ходе: места нет
-        за RUNNER_WAIT_SEC — 10, как при занятых местах runner, но строка в stderr называет, когда
-        повторить. Ворота и типовая не ограничены.
+        Их в работе не больше runner.yaml пробы_разом: рядом с воротами на runner или ходом поезда
+        (занят замок хода) — меньше, без них — больше. Места нет за RUNNER_WAIT_SEC — 10, как при
+        занятых местах runner; при ходе строка в stderr называет, когда повторить. Ворота и типовая
+        не ограничены.
 
     паспорт.sha — sha256 канонического JSON (sort_keys, ensure_ascii=False) объекта
     {"паспорт": {"install.conf": текст, "harness.conf": текст}, "среда": {…}} задания.
@@ -524,33 +525,43 @@ def train_running(d: Door) -> bool:
         Path("/proc/locks").read_text(encoding="utf-8"), layout_lock.lock_key(str(lock))))
 
 
-def running_probes(d: Door) -> int:
-    """Пробы с живым клиентом. Пустой файл пишет клиент из дерева помощника старше этой метки — тоже проба."""
-    count = 0
+def running_jobs(d: Door) -> tuple[int, int]:
+    """Задания с живым клиентом: (проб, ворот). Пустой файл пишет клиент из дерева помощника старше
+    этой метки — тоже проба."""
+    probes = gates = 0
     for path in pending_dir(d).iterdir():
         try:
-            count += not orphan(path.name) and path.read_text(encoding="utf-8") != GATES
+            is_gates = path.read_text(encoding="utf-8") == GATES
         except FileNotFoundError:
             continue  # прогон закончился между списком и чтением
-    return count
+        if orphan(path.name):
+            continue
+        gates += is_gates
+        probes += not is_gates
+    return probes, gates
 
 
 def take_probe_place(d: Door, run_id: str) -> None:
-    """Записать идут/<id> пробы, если ход поезда оставляет ей место; иначе ждать, как ждёт места runner.
+    """Записать идут/<id> пробы, если предел оставляет ей место; иначе ждать, как ждёт места runner.
     Счёт и запись — под одним замком: две пробы разом не займут последнее место обе."""
-    limit = runner_conf()["пробы_при_ходе"]
+    limits = runner_conf()["пробы_разом"]
     wait = number(d.values, "RUNNER_WAIT_SEC", 120)
     deadline = time.monotonic() + wait
     pending_dir(d).mkdir(parents=True, exist_ok=True)
     while True:
         with open(d.state_dir / "runner" / "пробы.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if not train_running(d) or running_probes(d) < limit:
+            probes, gates = running_jobs(d)
+            train = train_running(d)
+            limit = limits["рядом_с_воротами" if train or gates else "без_ворот"]
+            if probes < limit:
                 (pending_dir(d) / run_id).write_text(PROBE, encoding="utf-8")
                 return
         left = deadline - time.monotonic()
         if left <= 0:
-            raise TrainRunning(f"нет места за {wait} с: едет поезд, проб в работе уже {limit}")
+            if train:
+                raise TrainRunning(f"нет места за {wait} с: едет поезд, проб в работе уже {probes}")
+            raise Unavailable(f"нет места за {wait} с: проб в работе уже {probes}, предел {limit}")
         time.sleep(min(left, number(d.values, "RUNNER_POLL_SEC", 15)))
 
 

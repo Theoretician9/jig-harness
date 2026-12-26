@@ -21748,14 +21748,16 @@
     - 's@^    alert("--key", OVERRUN_KEY,@    0 and alert("--key", OVERRUN_KEY,@'
     - 's@^                raise Unavailable("связь потеряна на прогоне")$@                pass@'
     - 's@^        take_probe_place(d, run_id)$@        pass@'
-    - 's@path.read_text(encoding="utf-8") != GATES$@path.read_text(encoding="utf-8") == PROBE@'
-    - 's@^            count += not orphan(path.name) and @            count += @'
+    - 's@is_gates = path.read_text(encoding="utf-8") == GATES$@is_gates = path.read_text(encoding="utf-8") != PROBE@'
+    - 's@^        if orphan(path.name):$@        if False:@'
     - 's@^    return PROBE if req.tree else GATES$@    return PROBE@'
     - 's@^            fcntl.flock(lock, fcntl.LOCK_EX)$@            pass@'
     - 's@^        if left <= 0:$@        if True:@'
-    - 's@^            raise TrainRunning(f"нет места @            raise Unavailable(f"нет места @'
+    - 's@^                raise TrainRunning(f"нет места @                raise Unavailable(f"нет места @'
     - 's@^    if done.returncode == 0 or run_state(d, run_id) in .*$@    if True:@'
     - 's@^    emit_runner("runner.overrun", "ok",@    emit_runner("runner.overrun", "warn",@'
+    - 's@if train or gates else "без_ворот"\]@if train else "без_ворот"]@'
+    - 's@if train or gates else "без_ворот"\]$@if train or gates else "без_ворот"] + 100 * (not train and not gates)@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -21800,6 +21802,8 @@
     - '(поезд-совет) отказ не зовёт гнать локально'
     - '(сирота-ждёт) прогон ждёт места'
     - '(тень-ждать-потолок) исход вне словаря событий — строка runner.overrun теряется'
+    - '(предел-ворота) идут ворота без поезда'
+    - '(предел-без-ворот) ворот нет, проб предел'
   # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
   scripts/test_remote_run_fallback.py:
     механизм: scripts/remote-run.py
