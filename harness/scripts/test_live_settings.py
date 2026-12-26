@@ -14,6 +14,7 @@ pipeline.yaml / queue.yaml / … целиком («настройки владе
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
 import importlib.util
+import os
 import shutil
 import sys
 import tempfile
@@ -50,6 +51,10 @@ PACKAGE_NEW = """\
 """
 RECORDS_OLD = "версия: 1\nпроверено:\n  scripts/x.py: {увидели: да}\n"
 RECORDS_NEW = "версия: 1\nпроверено: {}\nотложено: {}\n"
+
+# Хозяин стенда: имена, которых нет ни в одном тексте пробы, кроме случая (5б).
+OWNER_PROJECT = "Хозяйский-Проект"
+OWNER_USER = "жилец-стенда"
 
 failures = 0
 cases = 0
@@ -134,8 +139,8 @@ def case_owner_edit_kept(module, stand: Path) -> list:
         troubles.append(f"помощники не дописаны значением пакета: {after.get('помощники')!r}")
     if after.get("веса") != {"срочно": 7}:
         troubles.append(f"правка владельца потеряна: веса = {after.get('веса')!r}")
-    if not text.startswith(owner):
-        troubles.append("текст владельца изменён (досылка — только в конец)")
+    if not owner_lines_kept(owner, text):
+        troubles.append("строка владельца потеряна или переставлена")
     if "# владелец 12.11" not in text or "# Помощники: потолок запусков на задачу." not in text:
         troubles.append("комментарий владельца или блока пакета потерян")
     if "дописано" not in said or "помощники" not in said:
@@ -146,23 +151,153 @@ def case_owner_edit_kept(module, stand: Path) -> list:
     return troubles
 
 
-def case_nested_named(module, stand: Path) -> list:
-    """(3) нет вложенного шаги.хакатон → назван поимённо, сам вложенный ключ не дописан."""
-    package = package_stand(stand, "pipeline.yaml", [PACKAGE_OLD, PACKAGE_NEW])
-    owner = PACKAGE_OLD.replace("[тесты]", "[тесты, мутации]")
-    live = live_stand(stand, "pipeline.yaml", owner)
+def owner_lines_kept(owner: str, text: str) -> bool:
+    """Все строки владельца стоят в тексте в прежнем порядке; между ними только добавленное."""
+    rest = iter(text.splitlines())
+    return all(line in rest for line in owner.splitlines())
+
+
+NESTED_OLD = """\
+модели:
+  # Основная смена.
+  смена: opus
+  код: sonnet
+  поиск: haiku
+
+# Нижний раздел.
+умолчание: haiku
+"""
+NESTED_NEW = NESTED_OLD.replace("  код: sonnet\n", """\
+  # Чужой текст судит сильная модель.
+  разбор:
+    журналов: opus
+    писем: sonnet
+  код: sonnet
+""").replace("  поиск: haiku\n", "  поиск: haiku\n  замер: haiku\n")
+NESTED_OWNER = NESTED_OLD.replace("код: sonnet", "код: opus  # владелец 12.11")
+
+
+def case_nested_added(module, stand: Path) -> list:
+    """(3) вложенные ключи дописаны на место из пакета; значения, комментарии и порядок владельца целы."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    live = live_stand(stand, "models.yaml", NESTED_OWNER)
     said = settle(module, live, package)
+    text = live.read_text(encoding="utf-8")
+    want = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
     troubles = []
-    if "вложенные без ключа" not in said or "шаги.хакатон" not in said:
-        troubles.append(f"вложенный ключ не назван: {said!r}")
-    try:
+    if text != want:
+        troubles.append(f"текст не равен пакетному с правкой владельца: {text!r}")
+    if not owner_lines_kept(NESTED_OWNER, text):
+        troubles.append("строка владельца потеряна или переставлена")
+    if "модели.разбор" not in said or "модели.замер" not in said:
+        troubles.append(f"дописанные вложенные не названы: {said!r}")
+    if "дописано" in settle(module, live, package) or live.read_text(encoding="utf-8") != text:
+        troubles.append("повтор не пуст")
+    return troubles
+
+
+def case_nested_other_indent(module, stand: Path) -> list:
+    """(3а) отступ раздела у владельца другой, конца строки в файле нет → ключ лёг его отступом."""
+    owner = "модели:\n    смена: opus\n    код: opus\n    поиск: haiku"
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    live = live_stand(stand, "models.yaml", owner)
+    settle(module, live, package)
+    after = yaml.safe_load(live.read_text(encoding="utf-8"))
+    want = {**yaml.safe_load(NESTED_NEW)["модели"], "код": "opus"}
+    return [] if after == {"модели": want, "умолчание": "haiku"} else [f"получилось {after!r}"]
+
+
+def case_nested_flow_named(module, stand: Path) -> list:
+    """(3б) раздел владельца записан в одну строку → вложенный ключ назван, файл не тронут."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    owner = "модели: {смена: opus, код: opus, поиск: haiku}\nумолчание: haiku\n"
+    live = live_stand(stand, "models.yaml", owner)
+    said = settle(module, live, package)
+    troubles = [] if live.read_text(encoding="utf-8") == owner else ["поточный раздел переписан"]
+    if "вложенные без ключа" not in said or "модели.замер" not in said:
+        troubles.append(f"недописанный ключ не назван: {said!r}")
+    return troubles
+
+
+def case_removed_not_revived(module, stand: Path) -> list:
+    """(3в) ключ был в истории живого файла и убран → не возвращён и назван; новый рядом дописан."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    live = live_stand(stand, "models.yaml", NESTED_OWNER)
+    had = NESTED_OWNER.replace("  поиск: haiku\n", "  поиск: haiku\n  замер: opus\n")
+    committed_versions(stand, live, [(had, "v0"), (NESTED_OWNER, "v1")])
+    said = settle(module, live, package)
+    models = yaml.safe_load(live.read_text(encoding="utf-8"))["модели"]
+    troubles = []
+    if "замер" in models:
+        troubles.append("убранный ключ воскрешён")
+    if "разбор" not in models:
+        troubles.append("новый ключ не дописан")
+    if "убраны раньше, не возвращаю: модели.замер" not in said:
+        troubles.append(f"убранный не назван: {said!r}")
+    return troubles
+
+
+def committed_versions(stand: Path, live: Path, versions: list) -> None:
+    """Живой файл прошёл через versions, по коммиту на (текст, тема)."""
+    project = stand / "proj"
+    git(project, "init", "-q")
+    git(project, "config", "user.email", "proba@stand")
+    git(project, "config", "user.name", "proba")
+    for text, subject in versions:
+        live.write_text(text, encoding="utf-8")
+        git(project, "add", "-A")
+        git(project, "commit", "-q", "-m", subject)
+
+
+def case_rollback_is_not_removal(module, stand: Path) -> list:
+    """(3г) ключ дописан обновлением и снят откатом → следующее обновление дописывает его снова:
+    возврат закоммичен, возврат только на диске, возврат коммитом Revert поверх новой правки."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    laid = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
+    edited = NESTED_OWNER.replace("смена: opus", "смена: sonnet")
+    troubles = []
+    for name, versions, on_disk in (
+            ("закоммичен", [(NESTED_OWNER, "до"), (laid, "настройки"), (NESTED_OWNER, "вернул файл")], NESTED_OWNER),
+            ("на диске", [(NESTED_OWNER, "до"), (laid, "настройки")], NESTED_OWNER),
+            ("Revert", [(NESTED_OWNER, "до"), (laid, "настройки"), (edited, 'Revert "настройки"')], edited)):
+        place = stand / name
+        live = live_stand(place, "models.yaml", NESTED_OWNER)
+        committed_versions(place, live, versions)
+        live.write_text(on_disk, encoding="utf-8")
+        said = settle(module, live, package)
+        models = yaml.safe_load(live.read_text(encoding="utf-8"))["модели"]
+        if "разбор" not in models or "замер" not in models:
+            troubles.append(f"{name}: ключ после отката не вернулся: {said!r}")
+    return troubles
+
+
+def case_insert_changes_one_key(module, stand: Path) -> list:
+    """(3д) раздел задвоен или кончается блоком «|+» → вставка задела бы другое, файл не тронут."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    troubles = []
+    for name, owner in (
+            ("дубль раздела", NESTED_OWNER + "модели:\n  смена: haiku\n  код: haiku\n  поиск: opus\n"),
+            ("блок «|+»", "модели:\n  смена: opus\n  код: opus\n  поиск: |+\n    слово\n\n\nумолчание: haiku\n")):
+        live = live_stand(stand / name, "models.yaml", owner)
+        before = yaml.safe_load(owner)
+        said = settle(module, live, package)
         after = yaml.safe_load(live.read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        return troubles + [f"файл не читается: {error}"]
-    if "хакатон" in (after.get("шаги") or {}):
-        troubles.append("вложенный ключ дописан, а спека велит только назвать")
-    if after.get("шаги", {}).get("мелкая") != ["тесты", "мутации"]:
-        troubles.append(f"правка владельца в шаги потеряна: {after.get('шаги')!r}")
+        if any(after["модели"].get(key) != value for key, value in before["модели"].items()):
+            troubles.append(f"{name}: значение владельца изменилось: {after!r}")
+        if "вложенные без ключа" not in said or "модели.замер" not in said:
+            troubles.append(f"{name}: отменённая вставка не названа: {said!r}")
+    return troubles
+
+
+def case_empty_section_named(module, stand: Path) -> list:
+    """(3е) раздел владельца без значения → недостающие ключи названы, файл не тронут."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    owner = "модели:\nумолчание: haiku\n"
+    live = live_stand(stand, "models.yaml", owner)
+    said = settle(module, live, package)
+    troubles = [] if live.read_text(encoding="utf-8") == owner else ["файл изменён"]
+    if "вложенные без ключа" not in said or "модели" not in said:
+        troubles.append(f"пустой раздел не назван: {said!r}")
     return troubles
 
 
@@ -202,13 +337,13 @@ HOST_PIPELINE = """\
 
 # Какой файл в коде судит шаг.
 читатели_шагов:
-  тесты: scripts/check-tests-first.py
+  тесты: 1
 """
 PACKAGE_PIPELINE = "шаги:\n  мелкая: [тесты, мутации]\n"
 
 
 def case_package_gets_host_keys(module, stand: Path) -> list:
-    """(5) пакетная версия получает верхний ключ хозяина с комментарием, значения пакета целы."""
+    """(5) пакетная версия получает верхний ключ хозяина без комментария, значения пакета целы."""
     text, missing = module.keys_appended(PACKAGE_PIPELINE, HOST_PIPELINE)
     data = yaml.safe_load(text)
     troubles = []
@@ -216,13 +351,104 @@ def case_package_gets_host_keys(module, stand: Path) -> list:
         troubles.append(f"названы не те ключи: {missing!r}")
     if data.get("шаги") != {"мелкая": ["тесты", "мутации"]}:
         troubles.append(f"значение пакета изменено: {data.get('шаги')!r}")
-    if data.get("читатели_шагов") != {"тесты": "scripts/check-tests-first.py"}:
+    if data.get("читатели_шагов") != {"тесты": 1}:
         troubles.append("раздел хозяина не дописан")
-    if "# Какой файл в коде судит шаг." not in text:
-        troubles.append("комментарий над разделом потерян")
+    if "# Какой файл в коде судит шаг." in text:
+        troubles.append("комментарий хозяина ушёл в пакет")
     if module.keys_appended(text, HOST_PIPELINE)[1]:
         troubles.append("повтор снова дописывает")
     return troubles
+
+
+def case_package_gets_nested_key(module, stand: Path) -> list:
+    """(5а) ключ, заведённый у хозяина внутри раздела, доходит в пакет; значения пакета целы."""
+    text, missing = module.keys_appended(NESTED_OWNER, NESTED_NEW)
+    troubles = [] if missing == ["модели.разбор", "модели.замер"] else [f"названы не те ключи: {missing!r}"]
+    want = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
+    if text != want.replace("  # Чужой текст судит сильная модель.\n", ""):
+        troubles.append(f"текст пакета не тот: {text!r}")
+    return troubles
+
+
+def case_owner_traces_stay(module, stand: Path) -> list:
+    """(5б) ключ со следом хозяина в значении или комментарии остаётся у хозяина, чистый сосед уходит."""
+    secret = "ghp_" + "a1B2" * 9
+    host = NESTED_OLD.replace("  поиск: haiku\n", f"""\
+  поиск: haiku
+  имя: {OWNER_PROJECT.lower()}-бот
+  {OWNER_PROJECT.lower()}: 1
+  {'pass' + 'word'}: 12345678
+  каталог: /srv/чужое
+  ключ: {secret}
+  чистый: haiku
+""") + f"верх: {OWNER_PROJECT}\n"
+    text, missing = module.keys_appended(NESTED_OLD, host)
+    troubles = [] if missing == ["модели.чистый"] else [f"в пакет ушли: {missing!r}"]
+    leaked = [trace for trace in (OWNER_PROJECT, OWNER_USER, "/srv/", secret) if trace.lower() in text.lower()]
+    return troubles + ([f"следов хозяина в тексте пакета: {len(leaked)}"] if leaked else [])
+
+
+def case_unknown_value_stays(module, stand: Path) -> list:
+    """(5г) в пакет идут число, да/нет и имя модели; прочее — только именем, комментарии — никогда."""
+    unknown = {"почта": "someone@example.org", "адрес": "192.0.2.7", "сайт": "shop.example.org",
+               "диск": "/data/чужое", "дом": "~/чужое", "слово": "просто-текст",
+               "список": "[opus, someone@example.org]", "вглубь": "{ок: 1, чужое: shop.example.org}",
+               "спрятано": '"\\u0425озяйский"', "пусто": "null", '"shop.example.org"': "1"}
+    known = {"порог": "15", "доля": "0.5", "включено": "true", "модель": "opus",
+             "полное": "claude-opus-5", "раздел": "{смена: opus, предел: 3}"}
+    host = NESTED_OLD.replace("  поиск: haiku\n", "  поиск: haiku\n" + "".join(
+        f"  # Писать someone@example.org.\n  {key}: {value}  # shop.example.org\n"
+        for key, value in {**unknown, **known}.items()))
+    text, missing = module.keys_appended(NESTED_OLD, host)
+    want = [f"модели.{key}" for key in known]
+    troubles = [] if missing == want else [f"ушли {missing!r}, ждали {want!r}"]
+    if "example.org" in text:
+        troubles.append("комментарий или значение хозяина в тексте пакета")
+    return troubles
+
+
+def case_silent_git_no_carry(module, stand: Path) -> list:
+    """(5д) хранилище проекта есть, а git его не читает: образцов не хватает, судить нельзя."""
+    project = Path(os.environ["HARNESS_INSTALL_CONF"]).parent / "проект"
+    project.mkdir()
+    (project / ".git").write_text("gitdir: /нет/такого\n", encoding="utf-8")
+    try:
+        text, missing = module.keys_appended(NESTED_OLD, NESTED_OLD + "порог: 15\n")
+    finally:
+        shutil.rmtree(project)
+    return [] if (text, missing) == (NESTED_OLD, []) else [f"дописано при молчащем git: {missing!r}"]
+
+
+def case_judge_loaded_at_start(module, stand: Path) -> list:
+    """(5е) очередь зовёт досылку после сдвига master: судья с диска там пропал или сменился."""
+    scripts = stand / "scripts"
+    shutil.copytree(ROOT / "scripts" / "lib", scripts / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("check-public-clean.py", "check-secrets.sh"):
+        shutil.copy(ROOT / "scripts" / name, scripts / name)
+    spec = importlib.util.spec_from_file_location("live_settings_moved", scripts / "lib" / "live_settings.py")
+    moved = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(moved)
+    (scripts / "check-public-clean.py").unlink()
+    host = NESTED_OLD + "порог: 15\n"
+    troubles = [] if moved.keys_appended(NESTED_OLD, host)[1] == ["порог"] else ["загруженный судья не судит"]
+    (scripts / "check-secrets.sh").unlink()
+    if moved.keys_appended(NESTED_OLD, host) != (NESTED_OLD, []):
+        troubles.append("судья секретов пропал, а ключ ушёл")
+    if not any(str(getattr(item, "__file__", "")).endswith("check-public-clean.py") for item in sys.modules.values()):
+        troubles.append("судьи нет среди загруженных модулей: очередь не узнает о его правке")
+    return troubles
+
+
+def case_no_passport_no_carry(module, stand: Path) -> list:
+    """(5в) имён хозяина не узнать — судить нечем, и ключ в пакет не идёт."""
+    passport = Path(os.environ["HARNESS_INSTALL_CONF"])
+    kept = passport.read_text(encoding="utf-8")
+    passport.write_text("", encoding="utf-8")
+    try:
+        text, missing = module.keys_appended(NESTED_OLD, NESTED_NEW)
+    finally:
+        passport.write_text(kept, encoding="utf-8")
+    return [] if (text, missing) == (NESTED_OLD, []) else [f"дописано без паспорта: {missing!r}"]
 
 
 def load_queue():
@@ -262,16 +488,44 @@ def case_queue_carries_host_keys(module, stand: Path) -> list:
     return troubles
 
 
+def owner_passport(root: Path) -> None:
+    """Паспорт хозяина стенда: суд следов читает его, а не паспорт машины."""
+    passport, conf = root / "install.conf", root / "harness.conf"
+    passport.write_text(f'PROJECT_NAME="{OWNER_PROJECT}"\nPROJECT_DIR="{root}/проект"\n'
+                        f'AGENT_USER="{OWNER_USER}"\n', encoding="utf-8")
+    conf.write_text(f'STARTER_DIR="{root}/пакет"\n', encoding="utf-8")
+    os.environ.update(HARNESS_INSTALL_CONF=str(passport), HARNESS_CONF=str(conf))
+    os.environ.pop("HARNESS_STARTER", None)
+
+
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="proba-live-passport-") as root:
+        owner_passport(Path(root))
+        return run_cases()
+
+
+def run_cases() -> int:
     module = load_module()
     print("── Г3б: досылка ключей в живые YAML-настройки ──")
     for name, case in (
             ("(1) живой = прошлый пакетный → заменён новым побайтно", case_unedited_replaced),
             ("(2) правка владельца цела, верхний ключ дописан с комментарием, повтор пуст", case_owner_edit_kept),
-            ("(3) вложенный шаги.хакатон назван, не дописан", case_nested_named),
+            ("(3) вложенные ключи дописаны на своё место, строки владельца целы, повтор пуст", case_nested_added),
+            ("(3а) отступ раздела у владельца другой — ключ лёг его отступом", case_nested_other_indent),
+            ("(3б) раздел владельца в одну строку — ключ назван, файл не тронут", case_nested_flow_named),
+            ("(3г) ключ, снятый откатом, следующим обновлением возвращается", case_rollback_is_not_removal),
+            ("(3д) вставка, задевающая другое значение, отменена и названа", case_insert_changes_one_key),
+            ("(3е) раздел без значения — недостающие ключи названы", case_empty_section_named),
+            ("(3в) убранный из живого файла ключ не воскрешён, новый рядом дописан", case_removed_not_revived),
             ("(4) вставка ломает YAML → файл не тронут", case_broken_untouched),
             ("(г) записи установки не заменяются даже равные прошлому пакету", case_records_never_replaced),
             ("(5) пакетная версия получает раздел хозяина, значения пакета целы", case_package_gets_host_keys),
+            ("(5а) вложенный ключ хозяина доходит в пакет, значения пакета целы", case_package_gets_nested_key),
+            ("(5б) имя проекта, путь и секрет хозяина в пакет не уходят", case_owner_traces_stay),
+            ("(5г) незнакомое значение и комментарий хозяина в пакет не уходят", case_unknown_value_stays),
+            ("(5д) git не ответил судье следов — в пакет не дописано ничего", case_silent_git_no_carry),
+            ("(5е) судья следов загружен при старте: пропавший с диска файл хода не рвёт", case_judge_loaded_at_start),
+            ("(5в) паспорт не прочитан — в пакет не дописано ничего", case_no_passport_no_carry),
             ("(6) очередь слияния переносит в пакет раздел, которого ему недостаёт", case_queue_carries_host_keys)):
         if module is None:
             report(name, [f"модуля нет: {MODULE}"])
