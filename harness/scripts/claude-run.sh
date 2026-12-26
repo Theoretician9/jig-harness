@@ -51,12 +51,13 @@ refuse() {
 f="$LOG_DIR/self-prompt/$cls.md"
 mkdir -p "$LOG_DIR/self-prompt" || refuse "каталог $LOG_DIR/self-prompt не создан"
 
-python3 "${SELF_PROMPT_PY:-$HERE/self-prompt.py}" --класс "$cls" --в "$f"
+said="$(python3 "${SELF_PROMPT_PY:-$HERE/self-prompt.py}" --класс "$cls" --в "$f" 2>&1 >/dev/null)"
 rc=$?
+[ -z "$said" ] || printf '%s\n' "$said" >&2
 case $rc in
     0) ;;
     3) signal claude-run:self-etalon-missing "эталона личности нет, слой 1 взят из копии харнеса" ;;
-    *) refuse "сборщик вернул $rc" ;;
+    *) refuse "сборщик вернул $rc: ${said##*$'\n'}" ;;
 esac
 [ -s "$f" ] || refuse "файл пуст или не создан"
 head -n 1 "$f" | grep -q '^Метка сборки: ' || refuse "в первой строке нет метки сборки"

@@ -24,9 +24,8 @@
 # scripts/stop-line.py получает и журнал живой выборки. Сводная тревога в этом
 # режиме идёт без своей карточки: красное несёт стоп-линия.
 #
-# Чем доказывается: `--selftest` — семь путей на подставном прогоне, среди них
-# три больных (красный доходит до владельца, зелёный не дёргает, оборванный
-# прогон не считается чистым).
+# Чем доказывается: `--selftest` — подставной прогон: красный доходит до владельца,
+# зелёный не дёргает, оборванный не считается чистым, идущее обновление пережидается.
 #
 # Предел: прогон полного набора вырос до ~15 ч, и без предела он наложился бы
 # на следующий cron; ключ NIGHTLY_GATES_MAX_MIN (минуты), по пределу — отказ с
@@ -53,6 +52,7 @@ HARNESS_CONF="${HARNESS_CONF:-$(konf_koren)/harness.conf}"
 konf_zagruzit
 
 NIGHTLY_GATES_MAX_MIN="${NIGHTLY_GATES_MAX_MIN:-1200}"
+NIGHTLY_GATES_UPDATE_WAIT_S="${NIGHTLY_GATES_UPDATE_WAIT_S:-7200}"
 PROJECT_DIR="${PROJECT_DIR:-}"
 NIGHTLY_GATES_SNAPSHOT="${NIGHTLY_GATES_SNAPSHOT:-0}"
 LIVE_NAMES=""
@@ -200,7 +200,37 @@ TGBAD
     proba "ночной прогон получает GATES_NO_CACHE=1" "да" \
           "$(grep -q 'кэш-ночью=1' "$T"/nightly-gates-*.log && echo да || echo нет)"
 
-    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 10 путей, из них 4 больных"; exit 0; }
+    # Постановка обновления: снимок, снятый посреди неё, держит прежний код против нового
+    # пакета и эталона. Замок держит самотест, начало прогона и конец постановки — в общем следе.
+    s_postanovkoj() {  # $1 = сколько секунд идёт постановка (0 — замок лежит свободным), $2 = предел ожидания
+        : > "$T/sled"; : > "$T/tg.log"; : > "$T/vzjat"
+        mkdir -p "$T/locks"; : >> "$T/locks/update.lock"
+        if [ "$1" != 0 ]; then
+            flock "$T/locks/update.lock" bash -c "echo да > '$T/vzjat'; sleep $1; echo постановка >> '$T/sled'" &
+            until [ -s "$T/vzjat" ]; do sleep 0.05; done
+        fi
+        env HEARTBEAT_DIR="$T/hb" LOG_DIR="$T" PROJECT_DIR="$T/proekt" TG_LOG="$T/tg.log" \
+            NIGHTLY_GATES_UPDATE_WAIT_S="$2" HARNESS_INSTALL_CONF=/dev/null HARNESS_CONF=/dev/null \
+            NIGHTLY_GATES_CMD="echo ворота >> $T/sled; echo '=== итог: зелёных 1, красных 0 ==='" \
+            bash "$(readlink -f "${BASH_SOURCE[0]}")" > "$T/progon.log" 2>&1
+        KOD=$?
+        wait
+        SLED="$KOD $(paste -sd' ' "$T/sled")"
+    }
+    cat > "$T/proekt/scripts/tg_send.sh" <<'TG'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TG_LOG"
+TG
+    s_postanovkoj 0 60
+    proba "замок обновления свободен: прогон сразу, без ожидания" "0 ворота 0" \
+          "$SLED $(grep -c 'жду до' "$T/progon.log")"
+    s_postanovkoj 2 60
+    proba "БОЛЬНОЙ: идёт обновление — прогон начат после его конца" "0 постановка ворота" "$SLED"
+    s_postanovkoj 5 1
+    proba "БОЛЬНОЙ: обновления не дождались — прогона нет, весть ушла" "1 постановка 1" \
+          "$SLED $(grep -c 'Ночного прогона ворот не было' "$T/tg.log")"
+
+    [ "$ok" = 1 ] && { echo "САМОТЕСТ ПРОЙДЕН: 13 путей, из них 6 больных"; exit 0; }
     echo "САМОТЕСТ ПРОВАЛЕН"; exit 1
 fi
 
@@ -224,6 +254,17 @@ case "$(readlink -m "$LOG_DIR")" in
         echo "nightly-gates: LOG_DIR $LOG_DIR под боевым LOG_DIR $LIVE_LOG_DIR — ворота, что обходят журналы, судили бы пробный прогон; отказ" >&2
         exit 2 ;;
 esac
+# Постановка обновления меняет пакет и эталон личности, а снимок держит прежний код: ворота,
+# снятые посреди неё, краснеют ложно. Замок не удерживаем: многочасовой прогон запер бы обновление.
+UPDATE_LOCK="$LOG_DIR/locks/update.lock"
+if [ -e "$UPDATE_LOCK" ] && ! flock -n "$UPDATE_LOCK" true; then
+    say "идёт постановка обновления — жду до $NIGHTLY_GATES_UPDATE_WAIT_S с"
+    if ! flock -w "$NIGHTLY_GATES_UPDATE_WAIT_S" "$UPDATE_LOCK" true; then
+        say "ОТКАЗ: постановка обновления не кончилась за $NIGHTLY_GATES_UPDATE_WAIT_S с, прогона нет"
+        kanal "Ночного прогона ворот не было: постановка обновления идёт дольше $((NIGHTLY_GATES_UPDATE_WAIT_S / 60)) мин" --вид служебное --task nightly-gates:broken
+        exit 1
+    fi
+fi
 ZHURNAL="$LOG_DIR/nightly-gates-$(date +%Y%m%d).log"
 say "полный прогон ворот: $GATES_CMD"
 START_TS=$(date +%s)

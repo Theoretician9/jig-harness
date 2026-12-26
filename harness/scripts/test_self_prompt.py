@@ -317,6 +317,19 @@ def check_comments_not_counted(root: Path) -> None:
                 yaml.safe_load(COMMENTED_INSTANCE), data)
 
 
+def check_broken_instance_named(root: Path) -> None:
+    """Копия sample-34: «mapping values are not allowed here» не говорило, какой файл и поле чинить."""
+    print("── сломанный instance.yaml: отказ называет файл, поле и дверь ──")
+    tree, policy, out = root / "tree", root / "policy.yaml", root / "out" / "копия.md"
+    write(tree / "harness" / "self" / "instance.yaml", "# шапка\nкопия: Стенд\nроль: агент: слово владельца\n")
+    write(policy, COMMENTED_POLICY)
+    rc, err = run("копия", out, root / "нет-эталона", tree, policy)
+    cases.check("сломанный instance.yaml — отказ, файла нет", (1, False), (rc, out.exists()))
+    missing = [w for w in (str(tree / "harness/self/instance.yaml"), "поле «роль», строка 3", "self-set.py")
+               if w not in err]
+    cases.check("отказ называет файл, поле и дверь", [], missing)
+
+
 def check_label_and_no_cache(root: Path) -> None:
     print("── метка: та же без правки, другая после правки; кэша нет ──")
     etalon, tree, policy = make_stand(root)
@@ -487,7 +500,8 @@ def main() -> int:
         check_live_ceilings()
         for check in (check_layers, check_cut, check_refusals, check_label_and_no_cache,
                       check_order, check_parallel, check_hygiene_ceiling,
-                      check_passport_expanded, check_live_passport, check_comments_not_counted):
+                      check_passport_expanded, check_live_passport, check_comments_not_counted,
+                      check_broken_instance_named):
             check(root / check.__name__)
     finally:
         shutil.rmtree(root, ignore_errors=True)

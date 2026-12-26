@@ -240,7 +240,7 @@ hood_calls:
   harness/demons/memory-commit.sh: ['"$FIRST_FAIL"']
   harness/demons/master-gates.sh: ["судья не дошёл до итога"]
   harness/demons/memory-revision.sh: ["--вид служебное --task memory-revision:findings", '"$SUMMARY" --вид отчёт']
-  harness/demons/nightly-gates.sh: ["прогон ворот оборвался", "прогон ворот упёрся в предел", "Живая выборка ночных ворот без итога"]
+  harness/demons/nightly-gates.sh: ["прогон ворот оборвался", "прогон ворот упёрся в предел", "Живая выборка ночных ворот без итога", "Ночного прогона ворот не было"]
   harness/demons/nightly-mutations.sh:
     - "остальное добьёт следующий запуск"
     - "мутаций закончился без итога"

@@ -45,7 +45,7 @@ import config  # noqa: E402
 ROOT = config.корень_дерева(__file__)
 GATE = Path(os.environ.get("SAMPLE_KEYS_GATE") or Path(__file__).resolve().parent / "check-sample-config-keys.py")
 SAMPLE = ROOT / "harness" / "config" / "harness.conf"
-JOBS = ROOT / "harness" / "config" / "system-jobs.yaml"
+JOBS = Path(os.environ.get("SAMPLE_KEYS_JOBS") or ROOT / "harness" / "config" / "system-jobs.yaml")
 
 paths = 0
 failures = 0
@@ -229,6 +229,12 @@ def live_cases() -> None:
     # которые пишут демоны. Ключ заводится ВМЕСТЕ с читателем — и в образце,
     # и в живом конфиге; без него чистая установка напоминает о чужих файлах.
     check("ЖИВОЙ 3.4: ключ DAEMON_OWNED_PATHS стоит в образце", "DAEMON_OWNED_PATHS" in sample)
+    # Доустановка дописывает ключ раньше образца, стоящий ключ обновление не меняет:
+    # разойдись значения — копия навсегда осталась бы с тем, что в system-jobs.yaml.
+    in_sample = config.из_файла(str(SAMPLE)).get("DAEMON_OWNED_PATHS")
+    in_jobs = (jobs.get("ключи") or {}).get("DAEMON_OWNED_PATHS")
+    check("ЖИВОЙ: DAEMON_OWNED_PATHS в system-jobs.yaml — тот же, что в образце",
+          bool(in_sample) and in_jobs == in_sample, f"доустановка {in_jobs!r}, образец {in_sample!r}")
     if GATE.is_file():
         rc, out = run_gate(["--sample", str(SAMPLE), "--jobs", str(JOBS), "--code-root", str(ROOT)])
         check("ЖИВОЙ: гейт на настоящих образце, живом конфиге и коде — rc 0", rc == 0,

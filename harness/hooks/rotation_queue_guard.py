@@ -16,12 +16,14 @@ scripts/lib/rotation_flag.py); пока флаг живой и принадле�
 освежал), SendMessage управляющего harness-lead своему исполнителю — доведение
 идущей задачи, служебное «[ротация] доведи и остановись» идущему помощнику (одно на
 помощника; повтор отказан и в очередь не ложится: преемнику чужой стоп-приказ не нужен).
-Адрес `uds:` — сокет другой сессии, не помощник: преемнику его не отдать, в очередь он
-не ложится.
+Адрес `uds:` — сокет другой сессии, не помощник: в очередь он не ложится.
 Ротация с преемником (ROTATE_SUCCESSOR≠0) помощников не ждёт, поэтому на любом
-этапе идут и работа управляющего (новые исполнители его задачи), и SendMessage
-смены СВОЕМУ помощнику — тому, чей `subagents/agent-<to>.meta.json` лежит в
-каталоге её транскрипта: у преемника этого id нет. Новых исполнителей управляющий
+этапе идут и работа управляющего (новые исполнители его задачи), и любое письмо
+смены (SendMessage): своему помощнику, соседней сессии, самому преемнику. Держать
+письмо незачем: оно может возобновить закончившего помощника, но доставить его может
+только эта смена — чужого помощника преемник не знает, а письмо самому преемнику
+вернулось бы ему же просьбой «отправь заново». Стоп-приказ «[ротация] доведи и остановись»
+в этой ротации тоже письмо: повтор его не отказан. Новых исполнителей управляющий
 запускает, пока доработка не дольше ROTATE_FINISHING_MAX_MIN: следующая ротация ждёт
 закрытия старой смены. Без преемника смена ждёт конца
 помощников, и то и другое — отказ и очередь.
@@ -171,7 +173,9 @@ def release() -> int:
     queue = Queue()
     pending = [r for r in queue.rows() if not r.get("выпущено")]
     for row in pending:
-        what = row.get("description") or row.get("to") or "—"
+        # Помощник известен только смене, что его запустила: преемнику нужен новый помощник, а не повтор письма.
+        what = row.get("description") or (
+            f"{row['to']} (помощник смены {str(row.get('сессия'))[:8]}: другой смене недоступен)" if row.get("to") else "—")
         kind = row.get("subagent_type") or "возобновление"
         print(f"{row['номер']}. {what} — {kind}, {row.get('model') or '—'}, {row.get('часть') or '—'}")
     if pending:
@@ -203,8 +207,9 @@ def hook(payload: dict) -> int:
         return 0
     if payload.get("agent_id") and payload.get("agent_type") == LEAD_TYPE:
         return lead_hook(payload, session, flag)
-    if rotation_flag.successor_enabled() and is_own_helper(payload):
-        log_event("rotation_queue_own_helper", "ok", session, f"SendMessage {payload['tool_input']['to']}")
+    if rotation_flag.successor_enabled() and payload.get("tool_name") == "SendMessage":
+        log_event("rotation_queue_letter_pass", "ok", session,
+                  f"SendMessage {(payload.get('tool_input') or {}).get('to')}")
         return 0
     row = queue_row(payload)
     if is_stop_message(payload):
@@ -237,16 +242,6 @@ def stop_hook(row: dict, session: str, since) -> int:
 def is_peer_address(payload: dict) -> bool:
     target = str((payload.get("tool_input") or {}).get("to") or "")
     return payload.get("tool_name") == "SendMessage" and target.startswith("uds:")
-
-
-def is_own_helper(payload: dict) -> bool:
-    """SendMessage помощнику этой сессии: его meta.json лежит в каталоге её транскрипта
-    (тот же путь, по которому agent_finish_log.py находит вызов помощника)."""
-    target = str((payload.get("tool_input") or {}).get("to") or "")
-    if payload.get("tool_name") != "SendMessage" or not target:
-        return False
-    folder = Path(str(payload.get("transcript_path") or "")).parent / str(payload.get("session_id") or "")
-    return (folder / "subagents" / f"agent-{target}.meta.json").is_file()
 
 
 def finishing_overdue(flag: dict) -> bool:

@@ -953,6 +953,8 @@
     класс: C2
   "scripts/test_work_queue_disjoint.py":
     класс: D
+  "scripts/lib/broken_yaml.py":
+    класс: C2
   "scripts/lib/token_estimate.py":
     класс: C2
   "scripts/events.py":
@@ -1465,6 +1467,8 @@
   "scripts/test_master_gates.py":
     класс: D
   "scripts/test_owner_word_telegram.py":
+    класс: D
+  "scripts/test_owner_word_closers.py":
     класс: D
   "scripts/test_commit_friction.py":
     класс: D

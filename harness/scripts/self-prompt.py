@@ -38,6 +38,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import broken_yaml  # noqa: E402
 import config  # noqa: E402
 from token_estimate import tokens  # noqa: E402
 
@@ -155,6 +156,10 @@ def piece_of(name: str, spec: dict, etalon: Path, tree: Path, etalon_present: bo
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as err:
         raise Refusal(f"набор {name}: источник {path} не прочитан: {err}")
+    place = broken_yaml.broken_place(text) if spec.get("без_комментариев") else None
+    if place:
+        raise Refusal(f"набор {name}: {path} не разбирается, {place}; instance.yaml чинит дверь: "
+                      "scripts/self-set.py <поле> <его же значение>")
     piece = cut(text, spec, name)
     cost = tokens(piece)
     if "потолок" in spec and cost > spec["потолок"]:

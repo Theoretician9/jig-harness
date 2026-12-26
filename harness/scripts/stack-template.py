@@ -76,12 +76,26 @@ def git_root(product: Path) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
-def release_cmd(dc: str, built: list, services: dict, force: str = "") -> str:
+def up_calls(dc: str, built: list, services: dict, force: str = "") -> list[str]:
     """Одним вызовом `up` compose держит API без ответа, пока гасит воркеры: служба с портом
     наружу идёт своим вызовом, последней. --no-deps не трогает базу."""
     exposed = [n for n in built if services[n].get("ports")]
     batches = [[n for n in built if n not in exposed], *([n] for n in exposed)]
-    return " && ".join(f"{dc} up -d --no-deps --no-build {force}{' '.join(b)}" for b in batches if b)
+    return [f"{dc} up -d --no-deps --no-build {force}{' '.join(b)}" for b in batches if b]
+
+
+def release_cmd(calls: list[str]) -> str:
+    """Выкат: упал вызов — дальше не идём, дверь уводит в откат."""
+    return " && ".join(calls)
+
+
+def rollback_cmd(calls: list[str]) -> str:
+    """Откат: зовутся все вызовы, иначе упавший воркер оставил бы API на образе проваленного
+    выката. Код — провал, если упал хоть один. Скобки: дверь ставит перед командой `cd … &&`,
+    и без них неоткрытый каталог снимал бы только первое слово, а подъём шёл бы из чужого."""
+    if len(calls) == 1:
+        return calls[0]
+    return "{ failed=0; " + "; ".join(f"{call} || failed=1" for call in calls) + "; test $failed = 0; }"
 
 
 def template(product: Path, compose: Path, data: dict) -> str:
@@ -100,8 +114,8 @@ def template(product: Path, compose: Path, data: dict) -> str:
     if built:
         out += [line("STACK_BUILD_CMD", f"{dc} build {names}", "только образы: службы поднимет RELEASE"),
                 line("STACK_BUILD_NOCACHE_CMD", f"{dc} build --no-cache {names}"),
-                line("STACK_RELEASE_CMD", release_cmd(dc, built, services, "--force-recreate "), "после миграций"),
-                line("STACK_UP_CMD", release_cmd(dc, built, services), "подъём при откате: те же службы"),
+                line("STACK_RELEASE_CMD", release_cmd(up_calls(dc, built, services, "--force-recreate ")), "после миграций"),
+                line("STACK_UP_CMD", rollback_cmd(up_calls(dc, built, services)), "подъём при откате: те же службы"),
                 line("STACK_IMAGES", " ".join(image_of(project, n, services[n]) for n in built),
                      "снимок :previous")]
         unbuilt = [n for n in services if n not in built]

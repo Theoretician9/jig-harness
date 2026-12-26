@@ -15,8 +15,10 @@
   * одна wip без трейлера — судится на pre-commit, как прежде;
   * очередь слияний (commit-msg нет): трейлеры ветки приходят переменной
     HARNESS_PIPELINE_DEV_MAP; пустая — отказ сразу, без откладывания;
-  * хакатон активен, трейлера нет: коммит только память/ проходит, путь вне
-    память/ — отказ с подсказкой «Dev-Map: <id>»;
+  * хакатон активен, трейлера нет: коммит только память/ проходит (и отметки разбора
+    без расширения при любом ключе DAEMON_OWNED_PATHS, с сообщением демона), путь вне память/ — отказ
+    с подсказкой «Dev-Map: <id>»;
+  * коммит передачи смены из одних записей спеки не просит, код рядом — просит;
   * merge-queue.branch_trailers берёт id только из коммитов ветки.
 
 Окружение своё: git-репозиторий во временном каталоге с копией scripts/,
@@ -28,6 +30,7 @@ MERGE_QUEUE_UNDER_TEST — путь к merge-queue.py (рядом с ним ну
 """
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -38,6 +41,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parent
 GATE = Path(os.environ.get("PIPELINE_GATE_UNDER_TEST") or HERE / "check-pipeline.py").resolve()
 sys.path.insert(0, str(HERE / "lib"))
+import config                                             # noqa: E402
 from selftest_cases import Cases                          # noqa: E402
 from stand import git_run_with                            # noqa: E402
 
@@ -185,6 +189,66 @@ def gate_cases():
                 (1, True, True), (pre, "wip — 5" in out, "Dev-Map: <id>" in out))
 
 
+def handover_cases():
+    """Коммит передачи смены (STATE.md, docs/handover/, журналы .tasks/) цены не имеет;
+    файл кода рядом или внутри тех же каталогов судится как прежде. Находка sample-34."""
+    records = ["STATE.md", "docs/handover/{n}.md", *(f".tasks/hr.w1/{{n}}-{i}.md" for i in range(12))]
+    message_file = WORK / "handover-message.txt"
+    message_file.write_text("передача смены\n\nDev-Map: hr.w1\n", encoding="utf-8")
+    one_wip, two_wip = [card("hr.w1", spec=False)], [card("hr.w1", spec=False), card("hr.w2")]
+    closing = [card("hr.w1", "test", spec=False)]
+    moved = (".tasks/hr.w1/moved.md", "harness/moved.md")
+    for name, map_cards, extra, want in (
+            ("передача, одна wip без spec:", one_wip, [], 0),
+            ("передача, две wip (суд по трейлеру)", two_wip, [], 0),
+            ("передача и файл прода", one_wip, ["app/handover.py"], 1),
+            ("передача и файл прода, две wip", two_wip, ["app/handover2.py"], 1),
+            ("передача и код внутри .tasks/", one_wip, [".tasks/hr.w1/probe.py"], 1),
+            ("передача и файл вне списка", one_wip, ["docs/other.md"], 1),
+            ("передача и перенос записи в харнес", one_wip, moved, 1),
+            ("передача вместе с закрытием карточки", closing, [], 1)):
+        number = name.replace(" ", "-").replace("/", "")
+        (REPO / "dev-map.yaml").write_text(map_text(one_wip if map_cards is closing else map_cards), encoding="utf-8")
+        if map_cards is closing:    # закрытие судит историю карточки: в ней крупная работа без спеки
+            (REPO / "app" / "closed.py").write_text("y = 1\n" * 350, encoding="utf-8")
+            git(REPO, "add", "app/closed.py")
+        if extra is moved:
+            (REPO / moved[0]).write_text("".join(f"запись {i}\n" for i in range(40)), encoding="utf-8")
+            git(REPO, "add", moved[0])
+        git(REPO, "add", "dev-map.yaml")
+        git(REPO, "commit", "-qm", "карта случая" + ("\n\nDev-Map: hr.w1" if map_cards is closing else ""))
+        for path in [record.format(n=number) for record in records] + [p for p in extra if extra is not moved]:
+            (REPO / path).parent.mkdir(parents=True, exist_ok=True)
+            (REPO / path).write_text("".join(f"{name} {i}\n" for i in range(40)), encoding="utf-8")
+            git(REPO, "add", path)
+        if extra is moved:
+            git(REPO, "mv", *moved)
+        if map_cards is closing:
+            (REPO / "dev-map.yaml").write_text(map_text(closing), encoding="utf-8")
+            git(REPO, "add", "dev-map.yaml")
+        pre, out = stage([], dict(os.environ))
+        code = pre
+        if pre == 0:
+            code, more = stage(["--commit-msg", str(message_file)], dict(os.environ))
+            out += more
+        cases.check(f"Т-12 {name}: код {want}", want, code)
+        if code != want:
+            print(out[-600:])
+        git(REPO, "commit", "-qm", "случай передачи")
+
+
+def demon_marks():
+    """Отметки разбора под память/ из класса живого harness.conf: список ведут данные, не проба."""
+    owned = config.из_файла(str(SOURCE / "harness" / "config" / "harness.conf")).get("DAEMON_OWNED_PATHS", "")
+    return [path for path in owned.split() if path.startswith("память/")]
+
+
+def demon_message():
+    """Сообщение, которое пишет сам демон: берётся из его кода, трейлера карточки в нём нет."""
+    source = (SOURCE / "harness" / "demons" / "memory-commit.sh").read_text(encoding="utf-8")
+    return re.search(r'^MSG="(.*?)"$', source, re.S | re.M).group(1)
+
+
 def memory_cases():
     """Хакатон активен, трейлера нет: коммит одной памяти (все пути в память/) не встаёт за
     трейлером, любой путь вне память/ — встаёт, как прежде (решение оркестратора 12.12)."""
@@ -207,6 +271,36 @@ def memory_cases():
         cases.check(f"Т-11 хакатон активен, без трейлера, {name}: код {want}"
                     + ("" if want == 0 else ", подсказка «Dev-Map: hr.h»"),
                     (want, want == 1), (code, "Dev-Map: hr.h" in out))
+        git(REPO, "commit", "-qm", f"случай {name}")
+
+    marks = demon_marks()
+    cases.check("Т-13 отметки разбора в классе демона есть, сообщение демона без Dev-Map", (True, False),
+                (bool(marks), "Dev-Map" in demon_message()))
+    message_file.write_text(demon_message() + "\n", encoding="utf-8")
+    base_conf = CONF.read_text(encoding="utf-8")
+    full, short, empty = " ".join([*marks, "docs/приёмка/"]), "память/.tasks-triaged docs/приёмка/", ""
+    for name, owned, paths, want in (
+            ("все отметки разбора, ключ полный", full, marks, 0),
+            ("все отметки разбора, ключ прежний короткий", short, marks, 0),
+            ("все отметки разбора, ключ пуст", empty, marks, 0),
+            *((f"одна {mark}, ключ короткий", short, [mark], 0) for mark in marks),
+            ("таблица передачи смены", short, ["docs/handover/счёт.tsv"], 0),
+            ("отметка и код в память/", full, [*marks[:1], "память/проба.py"], 1),
+            ("скрытый код память/.x.py", full, ["память/.x.py"], 1),
+            ("имя-расширение память/.sh", full, ["память/.sh"], 1),
+            ("отметка в подкаталоге", full, ["память/archive/.метка"], 1),
+            ("незнакомый файл без расширения в память/", full, ["память/иное"], 1),
+            ("класс демона вне память/", full, ["docs/приёмка/снимок"], 1)):
+        CONF.write_text(base_conf + f'DAEMON_OWNED_PATHS="{owned}"\n', encoding="utf-8")
+        for path in paths:
+            (REPO / path).parent.mkdir(parents=True, exist_ok=True)
+            with open(REPO / path, "a", encoding="utf-8") as stream:
+                stream.write(f"{name}\n")
+            git(REPO, "add", path)
+        code, out = stage(["--commit-msg", str(message_file)], dict(os.environ))
+        cases.check(f"Т-13 коммит демона при хакатоне, {name}: код {want}", want, code)
+        if code != want:
+            print(out[-600:])
         git(REPO, "commit", "-qm", f"случай {name}")
 
 
@@ -234,6 +328,7 @@ def queue_cases():
 def main():
     try:
         gate_cases()
+        handover_cases()
         memory_cases()
         queue_cases()
     finally:

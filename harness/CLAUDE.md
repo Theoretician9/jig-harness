@@ -131,10 +131,10 @@ consent means no action.
 - Nothing in code is written in Russian except comments (owner 30.09.2026):
   identifiers are always English, transliteration is not English. A Cyrillic
   object KEY that is DATA — a state value, a foreign system's field name — stays
-  Russian but in QUOTES: that is what says "data, not a name". Carriers: the name
-  gate in the product repo (`src/scripts/check-identifier-names.py`, judges
-  `.ts`, `.py`, `.sh` and files with a shebang) and `scripts/rename-identifiers.py`
-  for the translation itself.
+  Russian but in QUOTES: that is what says "data, not a name". Code holds only a
+  part of this rule: `scripts/check-file-names.py` — names of new code files,
+  `scripts/check-cyrillic-in-names.py` — Cyrillic variable names in bash. Names
+  inside `.py` and `.ts` and transliteration are judged by review, not by a gate.
 - No defence against imaginary trouble: handling an impossible error hides a
   possible one.
 - SOLID in spirit: separate responsibilities, depend on contracts. An
@@ -200,7 +200,7 @@ Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
 ## What is watching (built from the registry)
 
 <!-- AUTO:mechanisms -->
-1038 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 940, daemons — 46, skills — 19, hooks — 33). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
+1040 mechanisms are registered in `harness/config/mechanisms.yaml` (gates — 942, daemons — 46, skills — 19, hooks — 33). Each one names what it does, when it runs, what breaks without it and the command that proves it works. The registry is data: `python3 scripts/check-registry.py` fails when the code and the registry disagree.
 <!-- /AUTO -->
 
 ---

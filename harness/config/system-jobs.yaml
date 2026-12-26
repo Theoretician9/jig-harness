@@ -490,7 +490,7 @@
   RESOURCE_REPORT_KEEP_HOURS: "48"     # сколько часов хранить выборки ресурсов
   RESOURCE_REPORT_WINDOW_HOURS: "24"   # за сколько часов считать итог
   RESOURCE_REPORT_SAMPLES: ""          # файл выборок; пусто — LOG_DIR/resource-samples.jsonl
-  DAEMON_OWNED_PATHS: "память/.tasks-triaged docs/приёмка/"   # файлы, которые пишет демон: stop-хук не считает их работой смены
+  DAEMON_OWNED_PATHS: "память/.tasks-triaged память/.orders-processed память/.details-triaged память/.указания-разобрано docs/приёмка/"   # файлы, которые пишет демон: stop-хук не считает их работой смены
 
 # Ключи, которые харнес завёл сам и сам признал отработавшими. Чужих здесь не
 # бывает: правило «только добавляем» — про строки и значения ВЛАДЕЛЬЦА, а

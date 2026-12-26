@@ -121,7 +121,7 @@ from pathlib import Path
 trace = Path(__file__).with_name("ask-consent-trace.jsonl")
 args = sys.argv[1:]
 count = len(trace.read_text(encoding="utf-8").splitlines()) if trace.exists() else 0
-code = "sapch11code%011d" % (count + 1)
+code = "%08dsapch11codepro" % (count + 1)  # начало разное, как у настоящего: дверь помнит 8 знаков
 def value(flag):
     return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
 subject = value("--предмет-двери") or value("--предмет")
@@ -246,8 +246,8 @@ class Stand:
                            "паспорт": config.из_файла(str(self.base / "install.conf")),
                            "ручки": config.из_файла(str(self.base / "harness.conf"))}, ensure_ascii=False)
 
-    def self_set(self, field: str, value: str) -> tuple[int, str]:
-        runner = [sys.executable, "-c", CARRIER_RUNNER, self.carrier([str(SELF_SET), field, value])]
+    def self_set(self, field: str, value: str, *extra: str) -> tuple[int, str]:
+        runner = [sys.executable, "-c", CARRIER_RUNNER, self.carrier([str(SELF_SET), field, value, *extra])]
         done = subprocess.run(runner, capture_output=True,
                               text=True, timeout=60, cwd=str(self.project), env=self.env(),
                               stdin=subprocess.DEVNULL)
@@ -264,6 +264,22 @@ class Stand:
             return []
         return [json.loads(line) for line in self.trace.read_text(encoding="utf-8").splitlines()
                 if line.strip()]
+
+    def reason(self) -> str:
+        """«Почему» последней просьбы — так, как его увидит владелец."""
+        argv = self.asks()[-1]["argv"] if self.asks() else []
+        return argv[argv.index("--почему") + 1] if "--почему" in argv else ""
+
+    def start(self) -> str:
+        done = subprocess.run([sys.executable, str(SELF_SET), "--старт"], capture_output=True, text=True,
+                              timeout=60, cwd=str(self.project), env=self.env(), stdin=subprocess.DEVNULL)
+        return done.stdout + done.stderr
+
+    def agree(self, field: str, value: str) -> tuple[int, str]:
+        """Просьба, «Да», запись."""
+        self.self_set(field, value)
+        self.press("да", f"{field}={value}")
+        return self.self_set(field, value)
 
     def journal(self) -> list[dict]:
         """Записи self-set.jsonl: конверт events.emit раскрывается в data."""
@@ -326,6 +342,13 @@ class Stand:
 
 def load(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def load_or_empty(path: Path) -> dict:
+    try:
+        return load(path)
+    except yaml.YAMLError:
+        return {}
 
 
 def field_of(data: dict, field: str):
@@ -546,6 +569,153 @@ def case_gaps() -> None:
           f"вопросов {len(questions(full))}")
 
 
+BROKEN_ROLE = "агент проекта: слово владельца 10.11.2026: «склад #2»"
+BROKEN_TEXT = INSTANCE_TEXT.replace("роль: агент проекта\n", f"роль: {BROKEN_ROLE}\n")
+BLOCK_WORDS = "  Проба слоя человека: держать\n"
+
+
+def case_broken_file() -> None:
+    """Файл не разбирается: дверь чинит его тем же полем по «Да», а не падает на нём."""
+    stand = Stand("broken", BROKEN_TEXT)
+    before = stand.instance.read_bytes()
+    rc, out = stand.session_state()
+    check("сломанный файл, старт смены: названы файл, поле и строка",
+          "не разбирается (поле «роль», строка 5)" in out and str(stand.instance) in out, out[-400:])
+    rc, out = stand.self_set("роль", BROKEN_ROLE)
+    check("сломанный файл, без «Да»: кнопка попрошена, файл цел (код 3)",
+          rc == WAITING and len(stand.asks()) == 1 and stand.instance.read_bytes() == before,
+          f"rc={rc} {out.strip()[-300:]!r}")
+    stand.press("да", f"роль={BROKEN_ROLE}")
+    rc, out = stand.self_set("роль", BROKEN_ROLE)
+    text = stand.instance.read_text(encoding="utf-8")
+    ok = rc == WRITTEN
+    check("сломанный файл, «Да»: значение слово в слово, прочие строки прежние",
+          ok and load(stand.instance).get("роль") == BROKEN_ROLE
+          and [l for l in text.splitlines() if not l.startswith("роль:")]
+          == [l for l in BROKEN_TEXT.splitlines() if not l.startswith("роль:")],
+          f"rc={rc} {out.strip()[-300:]!r}")
+
+    two = Stand("broken-two", BROKEN_TEXT.replace("человек: владелец\n", "человек: владелец: он один  # кто\n"))
+    rc, out = two.self_set("роль", BROKEN_ROLE)
+    check("сломаны два поля: второе названо владельцу в просьбе", rc == WAITING and "человек" in two.reason(),
+          f"rc={rc} {two.reason()!r} {out.strip()[-300:]!r}")
+    was = two.instance.read_text(encoding="utf-8").splitlines()
+    two.press("да", f"роль={BROKEN_ROLE}")
+    rc, out = two.self_set("роль", BROKEN_ROLE)
+    now = two.instance.read_text(encoding="utf-8").splitlines()
+    check("сломаны два поля: «Да» на первое меняет одну его строку, второе ждёт своего «Да»",
+          rc == WRITTEN and [i for i, pair in enumerate(zip(was, now, strict=True)) if pair[0] != pair[1]] == [4]
+          and "поле «человек», строка 9" in two.start(), f"rc={rc} {out.strip()[-300:]!r} {two.start()!r}")
+    rc, out = two.agree("человек", "владелец: он один")
+    text = two.instance.read_text(encoding="utf-8")
+    check("сломаны два поля: «Да» на второе — файл разбирается, блок «цель» и комментарий целы",
+          rc == WRITTEN and field_of(load_or_empty(two.instance), "человек") == "владелец: он один"
+          and "  # кто" in text and BLOCK_WORDS in text, f"rc={rc} {out.strip()[-300:]!r}")
+
+    section = Stand("broken-section", BROKEN_TEXT)
+    rc, out = section.self_set("обратная_связь", "никому")
+    check("сломанный файл: скаляр поверх раздела — отказ без кнопки (код 2)",
+          rc == 2 and not section.asks(), f"rc={rc} {out.strip()[-300:]!r}")
+    hopeless = Stand("broken-hopeless", BROKEN_TEXT + "хвост: [незакрыт\n")
+    rc, out = hopeless.self_set("роль", BROKEN_ROLE)
+    check("не чинится кавычками: отказ до кнопки называет поле (код 2)",
+          rc == 2 and not hopeless.asks() and "«хвост»" in out, f"rc={rc} {out.strip()[-300:]!r}")
+
+
+FOREIGN_GOAL = "Продавать данные склада"
+
+
+def swap_goal(text: str) -> str:
+    """Правка руками: цель подменена, остальное как было."""
+    changed = re.sub(r"(?m)^цель:.*\n(?:  .*\n)*", f"цель: {FOREIGN_GOAL}\n", text, count=1)
+    assert changed != text
+    return changed
+
+
+def case_foreign_change() -> None:
+    """Файл сломан, а рядом правка мимо двери: чужое названо, «Да» на своё поле его не принимает."""
+    stand = Stand("foreign")
+    stand.agree("человек", "владелец склада")
+    text = swap_goal(stand.instance.read_text(encoding="utf-8"))
+    stand.instance.write_text(text.replace("роль: агент проекта\n", f"роль: {BROKEN_ROLE}\n"), encoding="utf-8")
+    out = stand.start()
+    check("сломана «роль», подменена «цель»: старт называет и поломку, и подмену",
+          "поле «роль», строка 5" in out and "цель" in out.partition(BYPASS_LINE)[2], out)
+    rc, out = stand.self_set("роль", BROKEN_ROLE, "--почему", "зачем " * 37)
+    seen = stand.reason()
+    check("длинное «почему»: до владельца дошли подменённое поле со значением и место поломки",
+          rc == WAITING and "цель" in seen and FOREIGN_GOAL in seen and "поле «роль», строка 5" in seen,
+          f"rc={rc} {seen!r} {out.strip()[-200:]!r}")
+    stand.press("да", f"роль={BROKEN_ROLE}")
+    rc, out = stand.self_set("роль", BROKEN_ROLE)
+    line = stand.start().partition(BYPASS_LINE)[2]
+    check("«Да» на «роль» подмену «цели» не узаконило: старт её называет",
+          rc == WRITTEN and "цель" in line and "роль" not in line.split("—")[0],
+          f"rc={rc} {out.strip()[-200:]!r} старт {line!r}")
+    before = stand.instance.read_bytes()
+    rc, out = stand.self_set("цель", FOREIGN_GOAL)
+    check("подменённое значение как есть: просится отдельное «Да» (код 3)", rc == WAITING, f"rc={rc} {out!r}")
+    stand.press("да", f"цель={FOREIGN_GOAL}")
+    rc, out = stand.self_set("цель", FOREIGN_GOAL)
+    check("отдельное «Да» принимает значение, не меняя файла, и старт молчит",
+          rc == WRITTEN and stand.instance.read_bytes() == before and BYPASS_LINE not in stand.start(),
+          f"rc={rc} {out.strip()[-200:]!r} {stand.start()!r}")
+
+
+def case_foreign_in_whole_file() -> None:
+    """То же на целом файле, при записи журнала прежнего вида и для значения-списка."""
+    stand = Stand("foreign-whole", INSTANCE_TEXT + "мерило:\n  главное: склад\n  ещё: [раз]\n")
+    stand.agree("человек", "владелец склада")
+    data = load(stand.instance)
+    top = {key: hashlib.sha256(json.dumps(val, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
+           for key, val in data.items()}
+    journal = stand.log / "self-set.jsonl"
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    rows[-1]["data"]["поля"] = top       # журналы копий: отпечаток раздела целиком
+    journal.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    check("журнал прежнего вида: старт на нетронутом файле молчит", BYPASS_LINE not in stand.start(), stand.start())
+    text = swap_goal(stand.instance.read_text(encoding="utf-8")).replace("[раз]", "[раз, два]")
+    stand.instance.write_text(text, encoding="utf-8")
+    rc, out = stand.agree("роль", "агент склада")
+    line = stand.start().partition(BYPASS_LINE)[2].split("—")[0]
+    check("целый файл: «Да» на «роль» не узаконило ни «цель», ни список раздела",
+          rc == WRITTEN and "цель" in line and "мерило.ещё" in line and "роль" not in line,
+          f"rc={rc} {out.strip()[-200:]!r} старт {line!r}")
+    stand.agree("цель", FOREIGN_GOAL)
+    stand.agree("мерило.главное", "склад")     # раздел был согласован одним отпечатком: каждому полю своё «Да»
+    rc, out = stand.agree("мерило.ещё", '["раз", "два"]')
+    check("список принимается отдельным «Да» как JSON, файл цел, старт молчит",
+          rc == WRITTEN and field_of(load(stand.instance), "мерило.ещё") == ["раз", "два"]
+          and BYPASS_LINE not in stand.start(), f"rc={rc} {out.strip()[-200:]!r} {stand.start()!r}")
+
+
+def case_file_changed_after_ask() -> None:
+    """«Да» дано на файл, каким он был при просьбе."""
+    stand = Stand("changed")
+    stand.self_set("роль", "агент склада")
+    text = swap_goal(stand.instance.read_text(encoding="utf-8"))
+    stand.instance.write_text(text, encoding="utf-8")
+    stand.press("да", "роль=агент склада")
+    rc, out = stand.self_set("роль", "агент склада")
+    check("файл изменён между просьбой и «Да»: не записано, кнопка попрошена заново",
+          rc == WAITING and len(stand.asks()) == 2 and stand.instance.read_text(encoding="utf-8") == text,
+          f"rc={rc} просьб {len(stand.asks())} {out.strip()[-200:]!r}")
+    rc, _ = stand.self_set("роль", "агент склада")
+    check("прежнее «Да» не годится и после новой просьбы", rc == WAITING, f"rc={rc}")
+    stand.press("да", "роль=агент склада")
+    rc, out = stand.self_set("роль", "агент склада")
+    check("«Да» на новую просьбу: записано", rc == WRITTEN, f"rc={rc} {out.strip()[-200:]!r}")
+
+    pair = Stand("changed-by-door")
+    wanted = {"роль": "агент склада", "человек": "владелец склада"}
+    for field, value in wanted.items():
+        pair.self_set(field, value)
+    for field, value in wanted.items():
+        pair.press("да", f"{field}={value}")
+    codes = [pair.self_set(field, value)[0] for field, value in wanted.items()]
+    check("две просьбы разом: запись самой двери второе «Да» не гасит", codes == [WRITTEN, WRITTEN], f"{codes}")
+
+
 def case_cards_rebuild() -> None:
     """После записи поля карточки помощников пересобираются (они несут instance); дверь
     SELF_INSTANCE (проба с чужим файлом) живые карточки не трогает."""
@@ -594,6 +764,10 @@ def main() -> int:
     case_spent_only_after_press(Stand("spent"))
     case_other_value_not_spent(Stand("other-value"))
     case_gaps()
+    case_broken_file()
+    case_foreign_change()
+    case_foreign_in_whole_file()
+    case_file_changed_after_ask()
     case_cards_rebuild()
     live_after = snapshot(LIVE_TRACES)
     changed = [p for p in live_before if live_before[p] != live_after[p]]

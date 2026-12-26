@@ -648,6 +648,16 @@ def _стенд(двор: Path) -> tuple[Path, Path, Path]:
         f'PROJECT_DIR="{проект}"\nPROJECT_NAME="Стенд"\nAGENT_USER="agent"\n',
         encoding="utf-8")
 
+    # Сборщик читает harness.conf установки: имена копий живой сети меняли бы исход самотеста.
+    # Копия стенда названа «harness» нарочно — это и слово путей пакета; подмени его сборщик
+    # в данных сборки, имя подменяемого файла второй машины до пакета не доедет.
+    servers = двор / "сеть" / "серверы"
+    servers.mkdir(parents=True)
+    (servers / "harness.md").write_text("сервер: harness\n", encoding="utf-8")
+    conf = двор / "harness.conf"
+    conf.write_text(f'EVOLUTION_DIR="{servers.parent}"\n', encoding="utf-8")
+    os.environ["HARNESS_CONF"] = str(conf)
+
     # Публичный репозиторий: сначала наша публикация, потом ЕГО правки.
     голый = двор / "публичный.git"
     subprocess.run(["git", "init", "-q", "--bare", str(голый)], capture_output=True)

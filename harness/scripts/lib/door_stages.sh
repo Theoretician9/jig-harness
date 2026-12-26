@@ -267,7 +267,7 @@ RESULT_ARMED=0
 IMAGES_PROMOTED=0   # :latest указывает на образы выката, а откат ещё не брался
 SERVICES_RELEASED=0 # пересоздание служб начиналось, при обрыве им нужен подъём отката; ставит release_services
 record_result() {  # $1 = ok|error, $2 = итог словами
-    local images=()
+    local images=() result_log="${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-results.jsonl"
     # Итог посреди этапа (оговорка прокси, авария отката, сигнал): время с прошлой отметки — этому
     # этапу, иначе оно не достаётся никому и сумма этапов врёт о стене.
     [ -n "${STAGE_US[M]:-}" ] || stage_done "$(stage_after "$STAGE_LAST")"
@@ -276,6 +276,10 @@ record_result() {  # $1 = ok|error, $2 = итог словами
     HARNESS_TASK=- HARNESS_LOG_DIR="${HARNESS_LOG_DIR:-$LOG_DIR}" harness_event deploy-results scripts/deploy.sh \
         deploy.result "$1" "тег=$TAG" "sha=${DEPLOY_SHA:0:12}" "итог=$2" ${images[@]+"${images[@]}"} \
         --json "$(result_notes_json)"
+    # Код harness_event всегда 0 — запись видна только по строке. Стек уже живой (или уже откачен):
+    # потерянная строка ничего не отменяет, но откат по журналу этого выката не найдёт.
+    [[ "$(tail -n 1 "$result_log" 2>/dev/null)" == *"\"$TAG\""* ]] \
+        || say "ОШИБКА: итог выката не записан: в $result_log нет строки $TAG ($1: $2) — откат этот выкат не увидит; почини запись журнала (место, права)"
 }
 
 # Заметки итога (N): длительности этапов, коммиты диапазона, наборы. Пишутся и в провал: по ним

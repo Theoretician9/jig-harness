@@ -776,6 +776,14 @@ def _долги_пути(путь, имя, шаг, корень, назван, �
     return []
 
 
+def review_debts(карточка, шаги, корень=БУМАГИ) -> list:
+    """Вывод бумаг ревью. Судит только коммит закрытия: в работе вывод ещё меняется, а
+    суд истории разом покраснел бы на закрытом до этого правила."""
+    steps = [step for step in ("ревью_спеки", "ревью_кода") if step in шаги]
+    papers = [path for step in steps for path in пути_бумаги(карточка, step, корень)[0]]
+    return spec_review.closing_debts(корень, карточка["id"], papers) if steps else []
+
+
 def проверить(карточка, корень=БУМАГИ, шаги=None, staged=True):
     """Чего не хватает задаче. Чистая функция — её и проверяет самотест.
 
@@ -959,12 +967,15 @@ def беклог_тронут(было, стало):
     return тронуты
 
 
+CLOSING_STATUSES = ("test", "done", "принято")
+
+
 def переходы_в_test(было, стало):
-    """Чистая часть М5: какие задачи СМЕНИЛИ статус на test. Её и проверяем."""
+    """Чистая часть М5: какие задачи этим коммитом ЗАКРЫТЫ — ушли в test или, минуя его, в done и «принято»."""
     переходы = []
     for id_задачи, карточка in стало.items():
         если_было = (было.get(id_задачи) or {}).get("status")
-        if карточка.get("status") == "test" and если_было != "test":
+        if карточка.get("status") in CLOSING_STATUSES and если_было not in CLOSING_STATUSES:
             переходы.append((id_задачи, карточка))
     return переходы
 
@@ -1923,9 +1934,10 @@ def проверить_закрытие(цена, настройки, корен
         if отложенные:
             print(f"[пайплайн] {id_задачи}: долг до принятия — {', '.join(отложенные)}: "
                   "ждут ночи, приёмка не примет задачу без них")
-        for беда in проверить(карточка, корень or БУМАГИ, шаги):
+        бумаги = корень or БУМАГИ
+        for беда in проверить(карточка, бумаги, шаги) + review_debts(карточка, шаги, бумаги):
             беды.append((id_задачи,
-                         f"{id_задачи} уходит в test (цена задачи {значение}): {беда}"))
+                         f"{id_задачи} уходит в {карточка['status']} (цена задачи {значение}): {беда}"))
     return беды
 
 
@@ -2641,18 +2653,32 @@ def _trailer_present_or_door(maps):
 # архивом. Трейлер нужен суду хакатона, чтобы знать, чью работу судить; здесь
 # судить нечего, а служебному писателю (devmap-selfheal, передача смены) назвать
 # некого — 18.12.2026 оба шли в отказ или в дверь. Каталог — со слешем на конце.
-# Взятие в работу судит pre-commit по самой карте.
-NO_CARD_WORK = ("память/", "docs/handover/", "dev-map.yaml", "docs/dev-map-archive.yaml")
+# Взятие в работу судит pre-commit по самой карте. Передача смены — ещё STATE.md и
+# журналы с итогами проверок в .tasks/: их цена копии стоила двери на каждом рубеже.
+NO_CARD_WORK = ("память/", "docs/handover/", ".tasks/", "STATE.md", "dev-map.yaml", "docs/dev-map-archive.yaml")
+# Только записи: код, положенный в те же каталоги, — работа. Незнакомое расширение — тоже.
+RECORD_EXTS = {".md", ".yaml", ".yml", ".json", ".jsonl", ".txt", ".log", ".msg", ".patch", ".diff",
+               ".png", ".jpg", ".pdf", ".tsv"}
+
+
+def _is_daemon_mark(path):
+    """Отметка разбора прямо в память/ без расширения (.tasks-triaged): её коммитит демон
+    memory-commit, трейлера он не ставит. Судит вид имени, а не ключ DAEMON_OWNED_PATHS: у копии
+    стоит прежний короткий ключ, обновление его не меняет, и демон встал бы. «.sh» — код."""
+    mark = re.fullmatch(r"память/(\.[^./]+)", path)
+    return bool(mark) and mark[1].lower() not in _sibling("file_names", "check-file-names.py").расширения_кода()
+
+
+def _is_record(path):
+    listed = any(path == prefix or (prefix.endswith("/") and path.startswith(prefix)) for prefix in NO_CARD_WORK)
+    return listed and (Path(path).suffix.lower() in RECORD_EXTS or _is_daemon_mark(path))
 
 
 def _no_card_work_commit():
-    """Все пути индекса из NO_CARD_WORK. Индекс не прочитан — работа: суд трейлера
-    идёт как прежде."""
+    """Весь индекс — записи из NO_CARD_WORK; у переноса судятся обе стороны. Один файл
+    кода рядом — и коммит судится целиком, как прежде. Индекс не прочитан — работа."""
     staged = _модуль_цены()._индекс()
-    return bool(staged) and all(any(entry["путь"] == prefix or
-                                    (prefix.endswith("/") and entry["путь"].startswith(prefix))
-                                    for prefix in NO_CARD_WORK)
-                                for entry in staged)
+    return bool(staged) and all(_is_record(side) for entry in staged for side in rename_sides(entry["путь"]))
 
 
 def main():
@@ -2699,7 +2725,8 @@ def run_checks(price, is_hackathon, named=None, признаки=None, shares=No
         print("[пайплайн] индекс не прочитан: git не отдал состав коммита — "
               "цену считать не из чего. «Нечем судить» это не «мелкая задача».")
         return 1
-    значение = price.цена(признаки, настройки["веса"])
+    # Нулевая цена снимает только спеку: беклог, взятие в работу и закрытие судятся ниже.
+    значение = 0 if _no_card_work_commit() else price.цена(признаки, настройки["веса"])
     level_name = hackathon.level_for_commit(price, настройки, значение, is_hackathon)
 
     # Беклог судится ДО всего: его трогать нельзя ни при какой цене коммита.

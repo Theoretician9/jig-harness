@@ -180,7 +180,8 @@ PY
   # и есть лишняя запись c, у a ещё и правлено «название». После раскладки замер a, b
   # прежний, c нет, «название» — пакетное. Больной вид: замер сброшен в «не измерено».
   # c нет ни в пакете, ни в прежней сборке (опись стенда — HEAD пакета): своя запись
-  # копии, она обязана лечь в слой установки стенда, а не пропасть.
+  # копии, она обязана лечь в слой установки стенда, а не пропасть. Пакет без git (чистая
+  # установка с архива) прежней сборки не знает: слой пуст, а снятая запись названа вслух.
   LIB="$T/proj/harness/config/process-library.json"
   python3 -B - "$LIB" <<'PY'
 import json, sys
@@ -198,12 +199,13 @@ open(path, "w", encoding="utf-8").write(json.dumps(lib, indent=2, ensure_ascii=F
 PY
   # Производный документ от прежней версии: после голой раскладки он обязан сойтись.
   mkdir -p "$T/proj/docs"; echo "# устаревший документ прежней версии" > "$T/proj/docs/живая-проверка-механизмов.md"
-  run_stand "$T/install.conf" "$T/harness.conf" >/dev/null || true
+  run_stand "$T/install.conf" "$T/harness.conf" > "$T/перенос.вывод" || true
   python3 -B "$T/proj/scripts/build-live-check-list.py" --проверить >/dev/null 2>&1 \
     || { echo "SELFTEST: после раскладки производный документ не сошёлся с --проверить"; ok_flag=0; }
   export HARNESS_LAYOUT_DERIVED=0   # дальше в этой части судят не производные
-  lib_verdict=$(python3 -B - "$LIB" "$HERE/config/process-library.json" "$T/слой-процессов.json" <<'PY'
-import json, os, sys
+  lib_verdict=$(python3 -B - "$LIB" "$HERE/config/process-library.json" "$T/слой-процессов.json" \
+      "$T/proj/.layout-manifest" "$T/перенос.вывод" <<'PY'
+import json, os, re, sys
 new = json.load(open(sys.argv[1], encoding="utf-8"))
 pkg = json.load(open(sys.argv[2], encoding="utf-8"))
 layer = json.load(open(sys.argv[3], encoding="utf-8"))["процессы"] if os.path.exists(sys.argv[3]) else []
@@ -220,8 +222,13 @@ if by_id[recs[0]["id"]]["название"] != recs[0]["название"]:
     bad.append("«название» не пакетное")
 if len(new["процессы"]) != len(pkg["процессы"]):
     bad.append("число записей не равно пакетному")
-if [r["id"] for r in layer] != ["c-extra"]:
-    bad.append(f"своя запись c-extra не в слое установки стенда: слой {[r['id'] for r in layer]}")
+manifest = open(sys.argv[4], encoding="utf-8").read().split("\n")
+known_build = len(manifest) > 1 and re.fullmatch(r"# пакет [0-9a-f]{40}", manifest[1])
+expected = ["c-extra"] if known_build else []
+if [r["id"] for r in layer] != expected:
+    bad.append(f"слой установки стенда {[r['id'] for r in layer]}, ждали {expected}")
+if not known_build and not re.search(r"записи не из пакета сняты \([^)]*c-extra", open(sys.argv[5], encoding="utf-8").read()):
+    bad.append("пакет без git: снятая запись c-extra не названа")
 print("; ".join(bad))
 PY
 )

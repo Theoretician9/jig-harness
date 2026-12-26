@@ -24,7 +24,8 @@ pause.py, свой LOG_DIR, конфиг установки — пустой):
   * служебное «[ротация] доведи и остановись» помощнику — пропуск, одно на помощника; повтор
     отказан и преемнику не уходит;
   * дорабатывает дольше ROTATE_FINISHING_MAX_MIN — новые запуски управляющего в очередь;
-  * SendMessage — в очередь (R-6); чужой инструмент — пропуск;
+  * SendMessage без преемника — в очередь (R-6), с преемником — проходит любому адресату;
+    чужой инструмент — пропуск;
   * --release печатает и НЕ помечает, --mark помечает, после — пусто (R-13);
   * восемь параллельных запусков при выпуске — восемь строк (R-17);
   * путь флага по умолчанию — panel-state, куда пишет пользователь агента (R-1);
@@ -88,6 +89,8 @@ def stand() -> dict:
     env = dict(os.environ)
     env.update({"HARNESS_PANEL_STATE": str(root / "state"), "LOG_DIR": str(root / "log"),
                 "HARNESS_INSTALL_CONF": str(root / "нет-install.conf"),
+                # Без преемника смена ждёт помощников; случаи с преемником ставят "1" сами.
+                "ROTATE_SUCCESSOR": "0",
                 "ROTATE_FLAG_STALE_MIN": "30", "PYTHONDONTWRITEBYTECODE": "1"})
     return {"root": root, "state": root / "state", "log": root / "log", "env": env}
 
@@ -415,7 +418,7 @@ def main() -> int:
     check("тело pauza_derzhit в диспетчере найдено", True, bool(held))
     check("диспетчер спрашивает --holds-inbox, а не только паузу", True, "--holds-inbox" in held)
 
-    print("── С9-D: дорабатывающая доводит СВОЕГО помощника; чужой id и новый запуск — в очередь ──")
+    print("── С9-D: письма дорабатывающей идут адресату, новый запуск — в очередь ──")
     # Находка sample-34-rotation-queue-resume-undeliverable: SendMessage дорабатывающей своему
     # помощнику ложился в очередь преемника, а преемник id не знает («No transcript found»).
     st11 = stand()
@@ -436,16 +439,20 @@ def main() -> int:
     got = run(st11, own("a0wnhe1per0001"))
     check("дорабатывающая → свой помощник (meta в её каталоге): код 0, очередь пуста",
           (0, 0), (got.returncode, len(queue(st11))))
-    check("пропуск своему помощнику оставил след rotation_queue_own_helper «ok»", True,
-          traced(st11, "rotation_queue_own_helper", "ok"))
-    got = run(st11, own("a0therhe1per0002"))
-    check("дорабатывающая → чужой id (meta нет): отказ и строка очереди", (2, 1),
-          (got.returncode, len(queue(st11))))
+    check("пропуск письма оставил след rotation_queue_letter_pass «ok»", True,
+          traced(st11, "rotation_queue_letter_pass", "ok"))
+    # 22–26.12: восемь писем соседним сессиям и самому преемнику вернулись преемнику же с
+    # просьбой «отправь заново». Чужой id CLI отклонит сам и сразу — отправитель это увидит.
+    for name, to in (("соседняя сессия по имени", "project-b6"),
+                     ("преемник по имени", "Восстановление сессии по STATE.md"),
+                     ("чужой id (meta нет)", "a0therhe1per0002")):
+        got = run(st11, own(to))
+        check(f"дорабатывающая → {name}: код 0, очередь пуста", (0, 0), (got.returncode, len(queue(st11))))
     got = run(st11, {**launch("новый-из-дорабатывающей"), "transcript_path": str(transcript)})
-    check("Agent из дорабатывающей — по-прежнему отказ и строка очереди", (2, 2),
+    check("Agent из дорабатывающей — по-прежнему отказ и строка очереди", (2, 1),
           (got.returncode, len(queue(st11))))
     got = run(st11, own("uds:/tmp/claude-peer.sock"))
-    check("адрес uds: в очередь не кладётся: код 0, очередь не растёт", (0, 2),
+    check("адрес uds: в очередь не кладётся: код 0, очередь не растёт", (0, 1),
           (got.returncode, len(queue(st11))))
     st12 = stand()
     st12["env"]["ROTATE_SUCCESSOR"] = "0"
@@ -454,6 +461,11 @@ def main() -> int:
     got = run(st12, own("a0wnhe1per0001"))
     check("этап «ждёт»: новое поручение своему помощнику — по-прежнему очередь (R-6)", (2, 1),
           (got.returncode, len(queue(st12))))
+    got = run(st12, own("uds:/tmp/claude-peer.sock"))
+    check("этап «ждёт»: адрес uds: в очередь не кладётся", (0, 1), (got.returncode, len(queue(st12))))
+    check("выпуск письма называет смену помощника: преемнику он недоступен", True,
+          f"a0wnhe1per0001 (помощник смены {SID[:8]}: другой смене недоступен) — возобновление, "
+          in run(st12, None, "--release").stdout)
 
     print("── ротация с преемником помощников не ждёт: их работа идёт на любом этапе ──")
     # 18–21.12: 15 запусков управляющих легли в очередь, смена перезапускала их руками, а
@@ -506,17 +518,19 @@ def main() -> int:
 
     print("── стоп-приказ старой смены преемнику не уходит ни в одном случае ──")
     stop = "[ротация] доведи и остановись"
-    for name, target, successor, stage in (
-            ("помощник по имени", "lead-abc", "1", "дорабатывает"),
-            ("чужой id", "a0therhe1per0002", "1", "дорабатывает"),
-            ("ROTATE_SUCCESSOR=0", "a0wnhe1per0001", "0", "ждёт")):
+    # Одно служебное слово на помощника — правило ожидания; с преемником письма не держатся вовсе.
+    for name, target, successor, stage, second in (
+            ("помощник по имени", "lead-abc", "1", "дорабатывает", 0),
+            ("чужой id", "a0therhe1per0002", "1", "дорабатывает", 0),
+            ("ROTATE_SUCCESSOR=0", "a0wnhe1per0001", "0", "ждёт", 2)):
         made = finishing_stand(5, этап=stage)
         made["env"]["ROTATE_SUCCESSOR"] = successor
         codes = [run(made, own(target) | {"tool_input": {"to": target, "message": text}}).returncode
                  for text in (stop, f"{stop}: повтор")]
-        check(f"{name}: первый стоп проходит, второй отказан, преемнику — ничего", ([0, 2], ""),
+        check(f"{name}: первый стоп проходит, второй — код {second}, преемнику — ничего", ([0, second], ""),
               (codes, run(made, None, "--release").stdout.strip()))
-    made = finishing_stand(5)
+    made = finishing_stand(5, этап="ждёт")
+    made["env"]["ROTATE_SUCCESSOR"] = "0"
     worker_stop = {**send_message("a77e0c0de0000003", stop), "agent_id": "a1511aa2c0ffee001",
                    "agent_type": "harness-worker"}
     codes = [run(made, worker_stop).returncode for _ in range(2)]

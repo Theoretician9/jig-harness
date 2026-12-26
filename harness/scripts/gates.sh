@@ -497,6 +497,7 @@ done
 проверка "постоянный прогон master" python3 scripts/test_master_gates.py
 проверка "суд master на runner" python3 scripts/test_master_gates_runner.py
 проверка "слово владельца сверено с Telegram" python3 scripts/test_owner_word_telegram.py
+проверка "что закрывает «Да» владельца" python3 scripts/test_owner_word_closers.py
 проверка "трение коммита" python3 scripts/test_commit_friction.py
 проверка "сверка с пакетом: отложенное" python3 scripts/test_compare_package_deferred.py
 # Оболочка ночному агенту закрыта не списком инструментов, а режимом прав:

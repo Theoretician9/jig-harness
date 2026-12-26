@@ -10,7 +10,9 @@
 #       теги :sha12 называет и не трогает (их снимает дверь);
 #   (г) журнал потерь сворачивается: строки lost и ack — как есть, повторы mangled —
 #       одной строкой с числом; шаг 8б disk-cleanup.sh берёт потолок из реестра;
-#   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева.
+#   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева;
+#   (е) журнал снимка ворот в каталоге, который называет gates-snapshot.sh, попадает под
+#       свою политику: его размер посчитан, хозяин есть.
 #
 # Боевое не трогается: демон идёт с --dry-run под заглушкой docker на конфиге стенда,
 # каталоги и журнал — во временном каталоге пробы.
@@ -22,7 +24,7 @@ export LC_ALL=C.UTF-8
 KOREN="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 DISK="${HARNESS_DISK_CLEANUP:-$KOREN/harness/demons/disk-cleanup.sh}"
 READER="$KOREN/scripts/check-retention.py"
-REGISTRY="$KOREN/harness/config/retention.yaml"
+REGISTRY="${HARNESS_RETENTION_YAML:-$KOREN/harness/config/retention.yaml}"
 BACKUP_CLEANER="harness/demons/backup.sh: ротация_перед_выкатом"
 # shellcheck disable=SC1091
 source "$KOREN/scripts/lib/selftest_cases.sh"
@@ -214,6 +216,17 @@ PY
 case_check "БОЛЬНОЙ (д): в реестре все создатели: семь из находок С12, пять мест /var/tmp, четыре сети docker" \
     "временные-каталоги-проб дамп-выката-одной-командой дампы-выката журнал-потерь клоны-помощников копии-проверок-выката сети-пробы-проверок-выката сети-пробы-среды сети-проверок-выката сети-типовой-копии стенды-границ-ворот стенды-снимков-ворот стенды-сторожа-команд стенды-уборки-tmp теги-выката теги-отката-продукта" \
     "$NAMES"
+
+# ── (е) журналы снимков ворот ──────────────────────────────────────────────
+SNAP_DIR=$(sed -n 's@^RUN_LOGS="$LOG_DIR/\([^"]*\)"$@\1@p' "$KOREN/scripts/gates-snapshot.sh")
+mkdir -p "$T/snap-log/${SNAP_DIR:-нет}"
+head -c 3145728 /dev/zero > "$T/snap-log/${SNAP_DIR:-нет}/20261226_0800-1.log"
+sed "s@^LOG_DIR=.*@LOG_DIR=\"$T/snap-log\"@" "$T/install.conf" > "$T/snap-install.conf"
+SNAP=$(env -u LOG_DIR -u HARNESS_LOG_DIR HARNESS_INSTALL_CONF="$T/snap-install.conf" HARNESS_CONF="$T/harness.conf" \
+       timeout 30 python3 "$READER" --подробно --данные "$REGISTRY" 2>&1)
+case_check "БОЛЬНОЙ (е): журнал снимка ворот посчитан своей политикой (3.0 МБ), путей без хозяина нет" \
+    "каталог: да; посчитан: да; без хозяина: нет" \
+    "каталог: $(est '[ -n "$SNAP_DIR" ]'); посчитан: $(est 'grep -q " $SNAP_DIR.*: 3.0 МБ" <<< "$SNAP"'); без хозяина: $(est 'grep -q "путей без хозяина" <<< "$SNAP"')"
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

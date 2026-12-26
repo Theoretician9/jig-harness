@@ -437,6 +437,22 @@ print("байт", len(line) + 1 <= 16384,
 PY
 )
 itog "байт True тег True id True ещё True" "$C1_VERDICT" "С10-C1 строка итога ≤ 16384 байт: тег, 41 id образа и «и ещё N» на месте"
+itog "нет" "$(has "$OUT" "итог выката не записан")" "С10-C1 строка легла — ошибки о записи итога нет"
+# Каталог журнала — файл: писатель событий теряет строку, а код harness_event всё равно 0.
+: > "$STAND/c1-ne-katalog"
+lib_run "source '$COPY/lib/events.sh'; source '$COPY/lib/door_stages.sh'; PRODUCT_TREE='$C1_REPO'; \
+    DEPLOY_SHA='$C1_TIP'; TAG=deploy-c1; IMAGE_IDS=''; record_result ok 'выкачено: проба C1'; echo \"после итога: \$?\"" \
+    HARNESS_LOG_DIR="$STAND/c1-ne-katalog"
+itog "да" "$(has "$OUT" "ОШИБКА: итог выката не записан")" "С10-C1 строка не легла: ошибка сказана вслух"
+itog "да" "$(has "$OUT" "deploy-c1")" "С10-C1 ошибка называет тег выката"
+itog "да" "$(has "$OUT" "после итога: 0")" "С10-C1 живой выкат из-за потерянной строки не обрывается"
+# Прежние итоги на месте, а новый не лёг: чужая последняя строка за свою не сходит.
+mkdir -p "$STAND/c1-staryj"
+printf '{"data": {"тег": "deploy-c0"}}\n' > "$STAND/c1-staryj/deploy-results.jsonl"
+lib_run "source '$COPY/lib/door_stages.sh'; harness_event() { return 0; }; PRODUCT_TREE='$C1_REPO'; \
+    DEPLOY_SHA='$C1_TIP'; TAG=deploy-c1; IMAGE_IDS=''; record_result ok 'выкачено: проба C1'" \
+    HARNESS_LOG_DIR="$STAND/c1-staryj"
+itog "да" "$(has "$OUT" "ОШИБКА: итог выката не записан")" "С10-C1 последняя строка журнала — чужого тега: ошибка сказана"
 
 echo "── С10-C2. откат сверяется с идущими контейнерами по id образа ──"
 # Свой docker стенда отката: образы — «ссылка id» в $ROLL_DIR/images, идущие контейнеры

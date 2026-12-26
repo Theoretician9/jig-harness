@@ -501,6 +501,19 @@
     - 's|^TRACE_DIR=.*|TRACE_DIR="${HARNESS_LIVE_CHECK_TRACE_DIR:-.tasks/живая-проверка/живьём}"|'
     мутация_случай:
     - умолчание следа обёртки снова внутри репозитория
+  # Ночные ворота пережидают постановку обновления; не дождались — прогона нет, и весть уходит.
+  scripts/../harness/demons/./nightly-gates.sh:
+    механизм: harness/demons/nightly-gates.sh
+    доказательство: bash scripts/../harness/demons/./nightly-gates.sh --selftest
+    подмена: из-копии
+    мутация:
+    - 's@^if \[ -e "$UPDATE_LOCK" \] && ! flock@if false \&\& ! flock@'
+    - 's@^    if ! flock -w "$NIGHTLY_GATES_UPDATE_WAIT_S" "$UPDATE_LOCK" true; then$@    if false; then@'
+    - 's@^        kanal "Ночного прогона ворот не было.*$@        true@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: идёт обновление — прогон начат после его конца'
+    - 'БОЛЬНОЙ: идёт обновление — прогон начат после его конца'
+    - 'БОЛЬНОЙ: обновления не дождались — прогона нет, весть ушла'
   # Ночные ворота: пробный LOG_DIR не кладётся внутрь боевого.
   scripts/test_nightly_gates_log_dir_under_live.sh:
     механизм: harness/demons/nightly-gates.sh
@@ -2297,6 +2310,9 @@
     - 's/\[ "\$image" = "\${target\[\$name\]}" \]/[ "${ref##*:}" = latest ]/'
     - 's/^        \[ -n "\${state\[\$img\]:-}" \] || continue$/        state[$img]=${state[$img]:-bad}/'
     - 's/|| { door_show_out; say "ВНИМАНИЕ: откат вернул/|| { say "ВНИМАНИЕ: откат вернул/'
+    - 's/ || say "ОШИБКА: итог выката не записан: в / || : "итог: в /'
+    - 's/ || say "ОШИБКА: итог выката не записан: в / || exit 1; : "итог: в /'
+    - 's/^    \[\[ "\$(tail -n 1 "\$result_log" .*$/    [ -e "$result_log" ] \\/'
     - 's/^        if health_ok rollback \&\& words=\$(rollback_words); then$/        if health_ok rollback \&\& { words=$(rollback_words) || true; }; then/'
     мутация_случай:
     - 'Ж-1 висящая команда живости: health_ok вернул 1 сам'
@@ -2334,6 +2350,9 @@
     - 'С10-C2 web на новом образе — «откат частичный: 1 из 2»'
     - 'С10-C2б web без контейнера (разовая служба) — «стек на прошлой версии»'
     - 'С10-C3 вывод упавшей STACK_ROLLBACK_CMD в выводе двери'
+    - 'С10-C1 строка не легла: ошибка сказана вслух'
+    - 'С10-C1 живой выкат из-за потерянной строки не обрывается'
+    - 'С10-C1 последняя строка журнала — чужого тега: ошибка сказана'
     - 'С10-C2 частичный откат — итог АВАРИЯ'
   scripts/test_deploy_liveness.sh#deploy:
     # Ключи P1 в загрузке deploy.sh: ключ вне списка, которого нет в паспорте, дверь взяла бы из окружения.
@@ -2416,13 +2435,19 @@
     мутация:
     - 's@ up -d --no-deps --no-build @ up -d --no-build @'
     - 's@exposed = \[n for n in built if services\[n\].get("ports")\]@exposed = []@'
-    - 's@for b in batches if b)@for b in batches[::-1] if b)@'
+    - 's@for b in batches if b\]@for b in batches[::-1] if b]@'
     - 's@^        if unbuilt:$@        if False:@'
+    - 's@rollback_cmd(up_calls(@release_cmd(up_calls(@'
+    - 's@ + "; test \$failed = 0; }"@ + "; }"@'
+    - 's@return "{ failed=0; "@return "failed=0; "@; s@failed = 0; }"@failed = 0"@'
     мутация_случай:
     - 'Х3 каждый вызов выката несёт --no-deps и --no-build'
     - 'Х3 backend (порт наружу) не в одном вызове с worker'
     - 'Х3 служба с портом наружу — последним вызовом, в выкате и в откате'
     - 'Х6 служба без build: названа, велено поднять новую до выката'
+    - 'Х7 откат: worker упал — backend всё равно поднят, код — провал'
+    - 'Х7 откат: worker упал — backend всё равно поднят, код — провал (провал не назван)'
+    - 'Х7 откат: каталог шага не открылся — подъём не зван, код — провал'
   scripts/test_deploy_stages.sh#stages:
     # Шаги прода и отказ STACK_RUN_AS в lib/door_stages.sh.
     механизм: scripts/lib/door_stages.sh
@@ -3926,6 +3951,8 @@
     - 's@^ЗНАКИ_ОБРАЗЦА = .*@ЗНАКИ_ОБРАЗЦА = re.compile(r".*", re.S)@'
     - 's@^    if строка\["вид"\] == "образец":@    if False:@'
     - 's@» не из перечня@''» не из перечня@'
+    - 's@^    хвост = "" if текст.endswith("\\n") else "\\n"$@    хвост = ""@'
+    - 's@^    return f"{текст}{хвост}{ключ}={значение}\\n"$@    return текст@'
     мутация_случай:
     - значение вне перечня реестра записывается в конфиг — вход писателя перестал быть узким
     - копия прежнего конфига перед записью не снята (И-1)
@@ -3939,6 +3966,8 @@
     - 'образец-набор: LOOSE_PATTERN=''a>b'' → код 3 — запретный список вместо разрешённого набора'
     - 'образец-кавычки: значение «образца» пишется в кавычках и читается оболочкой как есть'
     - 'текст отказа PUSH_NEEDS_OWNER=''2'': «2» без «''…''»'
+    - 'дописывание: файл без перевода строки → ключ своей строкой, прежние строки целы'
+    - 'дописывание: файл с переводом строки → ключ своей строкой, прежние строки целы'
   scripts/./././test_write_key.py:
     # switches.yaml: строки runner — перечни, которые знает читатель, и образцы
     # адреса и known_hosts (ревью двери write-key, MAJOR 2, MINOR 3-4).
@@ -4716,11 +4745,30 @@
     мутация:
     - 's/^    _ОБЁРТКА_МЕСТА: _после_разделителя,$//'
     - 's/("write", "withdraw", "inbox") for а in argv\[1:\]/("write", "withdraw") for а in argv[1:]/'
-    - 's/итог.append((нагрузка, имя == _ОБЁРТКА_МЕСТА))/итог.append((нагрузка, False))/'
+    - 's/итог.append((нагрузка, имя == _ОБЁРТКА_МЕСТА, каталог))/итог.append((нагрузка, False, каталог))/'
     мутация_случай:
     - 'двери поезда под обёрткой (оркестратор): heavy-slot.sh -- python3 train_consent.py write'
     - 'двери поезда под обёрткой: F7: python3 train_consent.py inbox'
     - 'двери поезда под обёрткой (помощник): проба поезда под обёрткой'
+  # Сброс дерева git'ом: каталог cd живёт в своей подоболочке, продолжение строки склеено, срок по словам.
+  scripts/hooks/test_guard_bash.py#git_reset_places:
+    механизм: scripts/hooks/guard_bash.py
+    доказательство: python3 scripts/hooks/test_guard_bash.py --случай сброс
+    подмена: GUARD_UNDER_TEST
+    мутация:
+    - 's/^                self.место, self.список, self.труба, self.в_трубе = self.снаружи.pop()$/                self.снаружи.pop()/'
+    - 's/^            вложенной, условное = место, False$/            условное = False/'
+    - 's/^        if номер in тела and not склеена:$/        if False:/'
+    - 's/^        кавычки_погашены(код, подстановки)$/        pass/'
+    - 's/raw in тела and raw not in код/False/'
+    - 's/, \*_КАТАЛОГИ_НА_ВИД.findall(cmd)}/}/'
+    мутация_случай:
+    - 'сброс, оболочки помощника: (cd '
+    - 'сброс, оболочки помощника: false && cd '
+    - 'склейка: "cat <<'
+    - 'сброс, подстановка: out="$(git checkout -- . 2>&1)"'
+    - 'сброс, рассказ: cat > /tmp/x'
+    - 'сброс, срок: git -C '
   # Каталог, откуда зовут compose, назван именем продукта: без -p это боевой проект.
   scripts/hooks/test_guard_bash.py#compose_namesake:
     механизм: scripts/hooks/guard_bash.py
@@ -7435,12 +7483,13 @@
     - 's@            if any(r.get("служебное") and r.get("to") == row\["to"\] and r.get("с_флага") == since for r in rows):@            if False:@'
     - 's@ and message.startswith(STOP_PREFIX)$@ and STOP_PREFIX in message@'
     - 's@"с_флага": since, "выпущено": int(time.time()),@"с_флага": since, "выпущено": None,@'
-    # С9-D: дорабатывающая доводит своего помощника; uds: не в очередь.
-    - 's@^    if rotation_flag.successor_enabled() and is_own_helper(payload):$@    if is_own_helper(payload):@'
-    - 's@^    if rotation_flag.successor_enabled() and is_own_helper(payload):$@    if rotation_flag.successor_enabled():@'
-    - 's@    return (folder / "subagents" / f"agent-{target}.meta.json").is_file()@    return True@'
+    # С9-D: письма дорабатывающей идут адресату, запуски — в очередь; uds: не в очередь.
+    - 's@^    if rotation_flag.successor_enabled() and payload.get("tool_name") == "SendMessage":$@    if payload.get("tool_name") == "SendMessage":@'
+    - 's@^    if rotation_flag.successor_enabled() and payload.get("tool_name") == "SendMessage":$@    if rotation_flag.successor_enabled():@'
+    - 's@^    if rotation_flag.successor_enabled() and payload.get("tool_name") == "SendMessage":$@    if False:@'
+    - 's@: другой смене недоступен)" if row.get("to")@)" if row.get("to")@'
     - 's@^    if is_peer_address(payload):$@    if False:@'
-    - 's@log_event("rotation_queue_own_helper", "ok"@log_event("rotation_queue_own_helper", "error"@'
+    - 's@log_event("rotation_queue_letter_pass", "ok"@log_event("rotation_queue_letter_pass", "error"@'
     - 's@^    if tool == "SendMessage" or (rotation_flag.successor_enabled() and not overdue):$@    if tool == "SendMessage":@'
     - 's@(rotation_flag.successor_enabled() and not overdue):$@rotation_flag.successor_enabled():@'
     - 's@^    return flag.get("этап") == rotation_flag.FINISHING \\$@    return True \\@'
@@ -7466,9 +7515,10 @@
     - 'служебное сообщение не лежит невыпущенным в очереди преемника'
     - 'этап «ждёт»: новое поручение своему помощнику — по-прежнему очередь (R-6)'
     - 'Agent из дорабатывающей — по-прежнему отказ и строка очереди'
-    - 'дорабатывающая → чужой id (meta нет): отказ и строка очереди'
-    - 'адрес uds: в очередь не кладётся: код 0, очередь не растёт'
-    - 'пропуск своему помощнику оставил след rotation_queue_own_helper «ok»'
+    - 'дорабатывающая → соседняя сессия по имени: код 0, очередь пуста'
+    - 'выпуск письма называет смену помощника: преемнику он недоступен'
+    - 'этап «ждёт»: адрес uds: в очередь не кладётся'
+    - 'пропуск письма оставил след rotation_queue_letter_pass «ok»'
     - 'этап «идёт»: управляющий запускает исполнителя — код 0, очередь пуста'
     - 'дорабатывает 361 мин из 360: запуск управляющего — отказ и строка очереди'
     - 'срок судит только этап «дорабатывает»'
@@ -8986,6 +9036,15 @@
 
   # Срез проверок душили гейт ключей образца (деревья
   # помощников, склейка кода), сироты внуков прибора хозяина и стенда диспетчера.
+  # Доустановка раздаёт прежнее короткое значение ключа.
+  scripts/test_sample_config_keys.py#доустановка:
+    механизм: harness/config/system-jobs.yaml
+    доказательство: python3 scripts/test_sample_config_keys.py
+    подмена: SAMPLE_KEYS_JOBS
+    мутация:
+    - 's@^  DAEMON_OWNED_PATHS: "память/.tasks-triaged .* docs/приёмка/"@  DAEMON_OWNED_PATHS: "память/.tasks-triaged docs/приёмка/"@'
+    мутация_случай:
+    - 'ЖИВОЙ: DAEMON_OWNED_PATHS в system-jobs.yaml — тот же, что в образце'
   scripts/test_sample_config_keys.py#деревья:
     механизм: scripts/check-sample-config-keys.py
     доказательство: python3 scripts/test_sample_config_keys.py
@@ -9291,6 +9350,10 @@
     - 's@^KEEP_MIN=2880@KEEP_MIN=99999999@'
     - 's@echo "судит живое: $names"@true@'
     - 's@BASE="${GATES_SNAPSHOT_DIR:-$HOME/gates-snapshots}"@BASE="$HOME/gates-snapshots"@'
+    # журнал снова под общей ротацией; удержание не считает; удержание не глядит на возраст
+    - 's@^LOG="$RUN_LOGS/$LABEL.log"$@LOG="$LOG_DIR/gates-snapshot-$LABEL.log"@'
+    - 's@^KEEP_LOGS=20$@KEEP_LOGS=2000@'
+    - 's@find "$log" -mmin +"$KEEP_MIN" 2>/dev/null; done)@echo "$log"; done)@'
     - 's@    /tmp/\*)@    /nowhere/*)@'
     # --убрать без прогона (уборка /tmp): свежий остаётся, симлинк не проходится, итог.
     - 's@^    prune_old "$ROOT" "$BASE"$@    true@'
@@ -9306,6 +9369,9 @@
     - 'старый снимок убран'
     - 'журнал прогона печатает «судит живое'
     - 'снимок лежал в каталоге из ключа'
+    - 'журнал лежит в $LOG_DIR/gates-snapshots'
+    - 'старых журналов оставлено 20 самых свежих'
+    - 'журналы моложе двух суток целы сверх числа'
     - 'под /tmp — отказ кодом 2'
     - '--убрать ничего не убирает — старший снимок остался (7)'
     - 'самый свежий снимок убран, хоть он последний (7)'
@@ -11482,7 +11548,7 @@
     - 's@паспорт.get("TG_OWNER_ID") or паспорт.get("TG_CHAT_ID")@паспорт.get("TG_CHAT_ID")@'
     - 's@ВИД_ПО_УМОЛЧАНИЮ) != вид or запись.get("цель") != цель:@ВИД_ПО_УМОЛЧАНИЮ) != вид or not цель.startswith(str(запись.get("цель"))):@'
     - 's@    if not без_срока and решение\["когда"\] < на - срок \* 60:@    if False:@'
-    - 's@    return any(удалено >= когда for удалено in _время_следа(каталог, цель))@    return False@'
+    - 's@lambda строка, цель: строка.get("файл") == цель@lambda строка, цель: False@'
     мутация_случай:
     - 'г4) дверь удаления засчитала «Да» из группы: код 0, файла нет'
     - '7в) «да» на родительский каталог не открывает файл в нём'
@@ -11994,8 +12060,8 @@
     доказательство: python3 scripts/./test_consent_doors.py --случай выкат --случай публикация --случай спека
     подмена: из-копии
     мутация:
-    - 's@        if начат >= когда:@        if True:@'
-    - 's@"выкат": _погашено_выкатом,@"выкат": _погашено_предметом,@'
+    - 's@^        if сделано >= когда:$@        if True:@'
+    - 's@"выкат": _гасит(ЖУРНАЛ_ВЫКАТОВ, "журнал выкатов", _выкат_цели),@"выкат": _погашено_предметом,@'
     - 's@^СРОК_ВИДА_МИН = {"спека": 1440, "публикация": 60, "перепись": 60}@СРОК_ВИДА_МИН = {}@'
     - 's@"публикация": 60, "перепись"@"публикация": 15, "перепись"@'
     мутация_случай:
@@ -12402,27 +12468,61 @@
     мутация:
     - 's/^    if task_id:$/    if False:/'
     - 's/^    if beside and beside.is_file():$/    if False:/'
-    - 's/glob("\*\.md")/glob("*")/'
+    - 's/glob("\*\.md"))$/glob("*"))/'
+    - 's/^    if not own and not names_task(text, task_id):$/    if False:/'
+    - 's/^    if not own and not names_task(text, task_id):$/    if not names_task(text, task_id):/'
+    - 's/{re.escape(task_id)}(?!\[\\w-\])/{re.escape(task_id)}/'
+    - 's/ACCEPTED.fullmatch(lines\[-1\])/ACCEPTED.match(lines[-1])/'
+    - 's/ACCEPTED.fullmatch(lines\[-1\])/ACCEPTED.fullmatch(lines[0])/'
+    - 's/ if VERDICT.search(line)\]$/ if ACCEPTED.match(line)]/'
+    - 's/^VERDICT = re.compile(r"вердикт\[^:\\n\]{0,40}:/VERDICT = re.compile(r"вердикт[\\s*_]*:/'
+    - 's/|^\[\\s#>|\*_-\]\*вердикт\\b|/|/'
+    - 's/|^#\.\*\\bкруг\\w\*\\W\*\\d", re.I)$/", re.I)/'
+    - 's/FENCED.sub("", text).splitlines()/text.splitlines()/'
+    - 's/^    each = {\*papers, .*/    each = {*papers}/'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: ревью в .tasks/<id>/review/x.md'
     - 'ревью рядом со спекой'
     - '.yaml в review/ не засчитан'
+    - 'бумага о чужой карточке'
+    - 'В1: свой каталог сам называет карточку'
+    - 'id длиннее — другая карточка'
+    - 'В2: условие после «сливать»'
+    - 'Б2: последний круг — отказ'
+    - 'Б1: незнакомое слово — отказ'
+    - 'К1: «Вердикт круга 2:» посреди строки'
+    - 'К1: отказ через тире'
+    - 'К1: новый круг без вывода'
+    - 'В2: вывод в блоке кода — пример'
+    - 'В3: отказ одного ревьюера держит'
   scripts/./test_spec_review.py:
     механизм: scripts/check-pipeline.py
     доказательство: python3 scripts/./test_spec_review.py
     подмена: из-копии
     мутация:
     - 's/spec_review.spec_review_path(корень, id_задачи, спека)/spec_review.spec_review_path(корень, None, спека)/'
+    - 's/ + review_debts(карточка, шаги, бумаги):$/:/'
+    - 's/^    steps = \[step for step in ("ревью_спеки", "ревью_кода") /    steps = [step for step in ("ревью_спеки",) /'
+    - 's/^CLOSING_STATUSES = .*/CLOSING_STATUSES = ("test", "принято")/'
+    - 's/^CLOSING_STATUSES = .*/CLOSING_STATUSES = ("test", "done")/'
+    - 's/ and если_было not in CLOSING_STATUSES:$/ and если_было != карточка.get("status"):/'
     мутация_случай:
     - 'оба судьи: БОЛЬНОЙ СЛУЧАЙ: ревью в .tasks/<id>/review/x.md — check-pipeline зовёт старый путь'
+    - 'ревью спеки: Б1: незнакомое слово — отказ'
+    - 'ревью кода: Б1: незнакомое слово — отказ'
+    - 'Б3: переход wip → done, бед 2'
+    - 'Б3: переход wip → принято, бед 2'
+    - 'Б3: переход test → done, бед 0'
   scripts/././test_spec_review.py:
     механизм: scripts/pipeline.py
     доказательство: python3 scripts/././test_spec_review.py
     подмена: из-копии
     мутация:
     - 's/spec_review.spec_review_path(КОРЕНЬ, id_задачи, спека)/spec_review.spec_review_path(КОРЕНЬ, None, спека)/'
+    - 's/^            for беда in spec_review.closing_debts(.*/            for беда in ():/'
     мутация_случай:
     - 'оба судьи: БОЛЬНОЙ СЛУЧАЙ: ревью в .tasks/<id>/review/x.md — pipeline --состояние зовёт старый путь'
+    - '--состояние: бумага есть, а закрыть не даст'
   # ── hr.process-dispatcher §Б.6: выключатель фоновых (обёртка run-background.sh) ──
   # Тексты «до» — из кода кодера 05.11.2026. Ключи с «./» и «harness/../» — та же
   # проба над другим механизмом: «из-копии» требует путь пробы в доказательстве.
@@ -13622,9 +13722,12 @@
     - 's@^if __name__ == "__main__":$@import sys as _s\nif "--в" in _s.argv:\n    open(_s.argv[_s.argv.index("--в") + 1], "w").close()\n    _s.exit(0)\n&@'
     # кэш по mtime: свежий файл цели не пересобирается
     - 's@^if __name__ == "__main__":$@import os as _o, sys as _s, time as _t\n_a = _s.argv\nif "--в" in _a and _o.path.exists(_a[_a.index("--в") + 1]) and _t.time() - _o.path.getmtime(_a[_a.index("--в") + 1]) < 600:\n    _s.exit(0)\n&@'
+    # отказ на сломанном instance.yaml снова не называет файл и поле
+    - 's@^    if place:$@    if False:@'
     мутация_случай:
     - 'оркестратор: без эталона — файл с меткой'
     - 'правка источника меняет метку'
+    - 'отказ называет файл, поле и дверь'
   # direction_context.py: хук SubagentStart несёт слово, направление и стратегию каждому помощнику.
   scripts/test_direction_every_launch.py:
     механизм: scripts/hooks/direction_context.py
@@ -14649,11 +14752,24 @@
     - 's@^        opened = owner_word.согласие_кнопкой(KIND, subject)$@        opened = {}@'
     - 's@^        if decision and decision\["событие"\] == "нет":$@        if False:@'
     - 's@^        opened = owner_word.согласие_кнопкой(KIND, subject)$@        opened = next((o for o in (owner_word.согласие_кнопкой(KIND, c) for c in {r.get("цель") for r in owner_word._решения_кнопок(owner_word.носитель().папка / owner_word.ЖУРНАЛ_КНОПОК)} if str(c).startswith(field + "=")) if o), None)@'
-    - 's@^    write_atomic(path, new)$@    write_atomic(path, yaml.safe_dump(yaml.safe_load(new), allow_unicode=True))@'
-    - 's@, sha256=digest, поля=field_hashes@, поля=field_hashes@'
-    - 's@^    if hashlib.sha256(path.read_bytes()).hexdigest() == last\["sha256"\]:$@    if True:@'
-    - 's@^    if path.is_file() and not asked_recently(rows):$@    if path.is_file():@'
+    - 's@^    write_atomic(path, change.new)$@    write_atomic(path, yaml.safe_dump(yaml.safe_load(change.new), allow_unicode=True))@'
+    - 's@, sha256=text_hash(change.new), файл_до@, файл_до@'
+    - 's@^    changed = changed_fields(agreed_hashes(last, data), data)$@    changed = []@'
+    - 's@^    if not broken and not asked_recently(rows):$@    if not broken:@'
     - 's@^            record(gaps\[0\], "", "вопрос", "задан")$@            [record(g, "", "вопрос", "задан") for g in gaps]@'
+    # файл, который не разбирается: второе сломанное поле валит дверь, чинится чужим «Да», просит кнопку зря, стирает раздел
+    - 's@^    whole, _ = broken_yaml.quote_broken_values(text)$@    whole = text@'
+    - 's@^    new = old if same else set_field_text(old, field, value)$@    new = old if same else broken_yaml.quote_broken_values(set_field_text(old, field, value))[0]@'
+    - 's@^    if data is None:$@    if False:@'
+    - 's@^    section = is_section(old, head) or .*$@    section = False@'
+    # правка мимо двери: узаконена чужим «Да», молчит при поломке, не дошла до владельца; «Да» на прежний файл
+    - 's@^                  поля=change.agreed):$@                  поля=field_hashes(change.data)):@'
+    - 's@^    data = parsed_view(text)$@    data = None if broken else parsed_view(text)@'
+    - 's@change.facts + why, @why + change.facts, @'
+    - 's@^    settled = same and field not in changed_fields(agreed, data)$@    settled = same@'
+    - 's@ and hashes.pop(key) == value_hash(val):$@ and hashes.pop(key) is None:@'
+    - 's@^    if opened and not asked_about_this_file(rows, decision, change.old):$@    if False:@'
+    - 's@^            seen = file_mark(row\["sha256"\])$@            pass@'
     мутация_случай:
     - 'без «Да»: instance.yaml побайтно цел'
     - '«Нет», второй вызов: код 4 и без кнопки'
@@ -14663,6 +14779,17 @@
     - 'правка мимо двери: «слой 2 изменён мимо согласия: роль»'
     - 'второй старт в те же сутки: вопрос не повторён'
     - 'пробелы (цель, проект.описание): ровно один вопрос за старт'
+    - 'сломаны два поля: второе названо владельцу в просьбе'
+    - 'сломаны два поля: «Да» на первое меняет одну его строку, второе ждёт своего «Да»'
+    - 'не чинится кавычками: отказ до кнопки называет поле (код 2)'
+    - 'сломанный файл: скаляр поверх раздела — отказ без кнопки (код 2)'
+    - '«Да» на «роль» подмену «цели» не узаконило: старт её называет'
+    - 'сломана «роль», подменена «цель»: старт называет и поломку, и подмену'
+    - 'длинное «почему»: до владельца дошли подменённое поле со значением и место поломки'
+    - 'подменённое значение как есть: просится отдельное «Да» (код 3)'
+    - 'журнал прежнего вида: старт на нетронутом файле молчит'
+    - 'файл изменён между просьбой и «Да»: не записано, кнопка попрошена заново'
+    - 'две просьбы разом: запись самой двери второе «Да» не гасит'
   scripts/test_self_set.py#session_state:
     механизм: scripts/hooks/session_state.sh
     доказательство: python3 scripts/test_self_set.py
@@ -14917,6 +15044,15 @@
     - '(4) закомментированная строка не считается стоящей'
     - '(1) файла нет → создан со строками харнеса'
     - '(2) живой файл: свой текст цел, недостающие дописаны по разу'
+  # Самотест догоняния видит возврат подмены слова путей и там, где копии «harness» в сети нет.
+  scripts/catch-up-public.py:
+    механизм: scripts/check-public-clean.py
+    доказательство: python3 scripts/catch-up-public.py --selftest
+    подмена: из-копии
+    мутация:
+    - 's@^    словарь = слова_путей_пакета(str(пакет)) if пакет else frozenset()$@    словарь = frozenset()@'
+    мутация_случай:
+    - 'здоровый случай: догнали'
   # Замок сборки: id карточек текущей карты проекта не едут в публичное дерево.
   scripts/test_public_clean_map_ids.py:
     механизм: scripts/check-public-clean.py
@@ -15433,12 +15569,12 @@
     доказательство: python3 scripts/././././././././././test_consent_buttons.py --случай виды-10
     подмена: из-копии
     мутация:
-    - 's@"перепись": _погашено_предметом, "слой-человека": _погашено_записью_слоя,$@"перепись": _погашено_предметом,@'
+    - 's@^             "слой-человека": _гасит(.*$@@'
     - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner",$@                 "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner",@'
     - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner",$@                 "слой-человека", "собеседник", "поезд", "обновление-runner", "ключ-runner",@'
     - 's@^                 "слой-человека", "ключ-сети", "собеседник", "поезд", "обновление-runner", "ключ-runner",$@                 "слой-человека", "ключ-сети", "собеседник", "обновление-runner", "ключ-runner",@'
     - 's@^             "ключ-сети": _погашено_предметом, "собеседник": _погашено_предметом,$@             "собеседник": _погашено_предметом,@'
-    - 's@^             "поезд": _погашено_предметом, "обновление-runner": _погашено_обновлением,$@             "обновление-runner": _погашено_обновлением,@'
+    - 's@^             "поезд": _погашено_предметом,$@@'
     - 's@^                  "ключ-сети": re.compile(r"ключ|подпис"),$@@'
     мутация_случай:
     - 'в10б) owner_word.py: таблица по виду есть, ключи == ВИДЫ_СОГЛАСИЯ (нет погашения «слой-человека»)'
@@ -18268,11 +18404,11 @@
     подмена: из-копии
     мутация:
     - 's@^ЖУРНАЛ_СЛОЯ_ЧЕЛОВЕКА = "self-set.jsonl"$@ЖУРНАЛ_СЛОЯ_ЧЕЛОВЕКА = "self-set-x.jsonl"@'
-    - 's@ or данные.get("состояние") != "да":$@:@'
-    - 's@^        if f"{данные.get(.поле.)}={данные.get(.значение.)}" != цель:$@        if False:@'
+    - 's@данные.get("состояние") == "да" and f"{@f"{@'
+    - 's@ and f"{данные.get(.поле.)}={данные.get(.значение.)}" == цель$@@'
     - 's@^СРОК_ВИДА_МИН\["слой-человека"\] = 1440$@СРОК_ВИДА_МИН["слой-человека"] = 15@'
     - 's@^СРОК_ВИДА_МИН\["слой-человека"\] = 1440$@СРОК_ВИДА_МИН["слой-человека"] = 10**6@'
-    - 's@^        if записано >= когда:$@        if True:@'
+    - 's@^        if сделано >= когда:$@        if True:@'
     мутация_случай:
     - 'журнал слоя не тот — «правка мимо двери: «слой 2 изменён мимо согласия: роль»», «второй старт в те же сутки: вопрос не повторён»'
     - 'запись «задан» гасит «Да» — ««Да»: код 0», «журнал: «состояние: да» и sha256 файла после записи»'
@@ -18547,6 +18683,15 @@
     - 'БОЛЬНОЙ И-1 (в): в реестре нет маски шага 4 — не снято ничего, реестр назван'
     - 'БОЛЬНОЙ (г): шаг 8б сворачивает журнал потерь с потолком из реестра (7 МБ стенда)'
     - 'БОЛЬНОЙ (в): теги :sha12 названы — их снимает дверь, а STACK_KEEP_RELEASE_TAGS пуст'
+  # Маска политики журналов снимков ворот снова имя каталога: файлы внутри не ловит.
+  scripts/test_retention_creators.sh#retention:
+    механизм: harness/config/retention.yaml
+    доказательство: bash scripts/test_retention_creators.sh
+    подмена: HARNESS_RETENTION_YAML
+    мутация:
+    - 's@маска: "gates-snapshots/\*"$@маска: "gates-snapshots"@'
+    мутация_случай:
+    - 'БОЛЬНОЙ (е): журнал снимка ворот посчитан своей политикой (3.0 МБ), путей без хозяина нет'
   # Проба восстановления заливает в psql только дамп PostgreSQL (restore-probe.sh).
   scripts/test_restore_probe_pick_dump.sh:
     механизм: scripts/restore-probe.sh
@@ -19121,12 +19266,30 @@
     - 's@    if not крупная(признаки):@    if True:@'
     - 's@.get("status") in ("wip", "test")\]@.get("status") is not None]@'
     - 's@None if named is None else named.split()$@None@'
+    # коммит передачи смены: цена вернулась; код рядом, внутри .tasks/ и перенос наружу — судятся
+    - 's@ = 0 if _no_card_work_commit() else price.цена@ = price.цена@'
+    - 's@all(_is_record(side)@any(_is_record(side)@'
+    - 's@suffix.lower() in RECORD_EXTS or @suffix.lower() or @'
+    - 's@ for side in rename_sides(entry\["путь"\]))$@ for side in rename_sides(entry["путь"])[:1])@'
+    # отметки разбора демона памяти снова ждут трейлер; записью стал код с точкой, «.sh», любой файл без расширения
+    - 's@ in RECORD_EXTS or _is_daemon_mark(path))$@ in RECORD_EXTS)@'
+    - 's@    mark = re.fullmatch(r"память/(\\.\[^./\]+)", path)$@    mark = re.fullmatch(r"память/(\\.[^/]+)", path)@'
+    - 's@^    return bool(mark) and mark.*$@    return bool(mark)@'
+    - 's@    mark = re.fullmatch(r"память/(\\.\[^./\]+)", path)$@    mark = re.fullmatch(r"память/([^./]+|\\.[^./]+)", path)@'
     мутация_случай:
     - 'Т-1 пять wip, трейлер hr.w1 со спекой: pre-commit 0, commit-msg 0'
     - 'Т-1 пять wip, трейлер hr.w1 со спекой: pre-commit 0, commit-msg 0'
     - 'Т-1 commit-msg судил именно hr.w1: «hr.w1: крупная … спека и ревью на месте»'
     - 'Т-4 трейлер на карточку в plan: commit-msg 1, «карточка hr.p в статусе plan»'
     - 'Т-7 очередь: трейлеры ветки «hr.w1» переменной — pre-commit 0 и суд hr.w1'
+    - 'Т-12 передача, одна wip без spec:: код 0'
+    - 'Т-12 передача и файл прода: код 1'
+    - 'Т-12 передача и код внутри .tasks/: код 1'
+    - 'Т-12 передача и перенос записи в харнес: код 1'
+    - 'Т-13 коммит демона при хакатоне, все отметки разбора, ключ прежний короткий: код 0'
+    - 'Т-13 коммит демона при хакатоне, скрытый код память/.x.py: код 1'
+    - 'Т-13 коммит демона при хакатоне, имя-расширение память/.sh: код 1'
+    - 'Т-13 коммит демона при хакатоне, незнакомый файл без расширения в память/: код 1'
   # Локальный суд пайплайна совпадает с судом ворот очереди: честный отказ, цена ветки, подсказка, дверь.
   scripts/test_pipeline_queue_parity.py:
     механизм: scripts/check-pipeline.py
@@ -19838,7 +20001,7 @@
     - 's@ or символ == "`"):$@):@'
     - 's@|(`\]@|(]@'
     - 's@^_ФЛАГ_С_КОМАНДОЙ_У = {"flock": frozenset({"-c", "--command"})}$@_ФЛАГ_С_КОМАНДОЙ_У = {}@'
-    - 's@^        итог += \[(команда, False) for команда in звено\["нагрузки"\]\]$@@'
+    - 's@^        итог += \[(команда, False, каталог) for команда in звено\["нагрузки"\]\]$@@'
     - 's@(?:\\s+--)?|builtin)"@|builtin)"@'
     - 's@|builtin)"$@)"@'
     - 's@^_ПУТЬ_ОБЁРТКИ = .*@_ПУТЬ_ОБЁРТКИ = ""@'
@@ -21941,6 +22104,56 @@
     - 's@    if дверь:@    if False:@'
     мутация_случай:
     - 'СКАН В СТЕНДЕ: гейт не слушает HARNESS_PAPERS_ROOT — скан не в своём стенде'
+  # ── что закрывает «Да»: отзыв словами владельца ──
+  scripts/test_owner_word_closers.py:
+    механизм: scripts/lib/owner_word.py
+    доказательство: python3 scripts/test_owner_word_closers.py
+    подмена: OWNER_WORD_UNDER_TEST
+    мутация:
+    # послабление вернулось: «не отвлекись от» перестало быть отказом
+    - 's@^    текст = текст.lower()$@    текст = re.sub(r"не\\s+отвлек\\w*\\s+от", " ", текст.lower())@'
+    # голый отказ не слушается; голый отказ берёт и «не надо спешить»
+    - 's@ or ГОЛЫЙ_ОТКАЗ.search(текст):$@:@'
+    - 's@|\$))", re.M)$@|))", re.M)@'
+    # само действие удаления — снова не предмет: голое «не удаляй» дверь не закрывает
+    - 's@re.compile(ПРЕДМЕТ.pattern + "|" + ДЕЛО_УДАЛЕНИЯ)}@ПРЕДМЕТ}@'
+    # «отмени …» слушает только удаление; не слушает никто
+    - 's@ or ОТМЕНА_СЛОВОМ.search(текст) or @ or (вид == "удаление" and ОТМЕНА_СЛОВОМ.search(текст)) or @'
+    - 's@ or ОТМЕНА_СЛОВОМ.search(текст) or @ or @'
+    # остановка с предметом не слушается; голая не слушается; вводная прячет «стоп»; «приостанови» не слышно
+    - 's@отмен\\w\*|(?:" + _ОСТАНОВКА + r")(?!\\w))")$@отмен\\w*)")@'
+    - 's@|" + _ОСТАНОВКА$@"@'
+    - 's@^    r"^\\W\*(?:(?:ну|да|ой|так|вс\[её\]|ладно|ок)\\W+)\*@    r"^\\W*@'
+    - 's@^_ОСТАНОВКА = (r"\\w\*@_ОСТАНОВКА = (r"@'
+    # «ещё нужен» не слушается; слушается и без имени цели; имя цели ищется куском чужого имени
+    - 's@ or (названа_цель and ЕЩЁ_НУЖЕН.search(текст))$@@'
+    - 's@^    return bool(отказ and (названа_цель or @    return bool(отказ and (вид == "удаление" or @'
+    - 's@(?<!\[\\w./-\]){имя}@{имя}@'
+    # погашение: запись без времени пропущена молча, момент «Да» не судится, предмет не сверяется
+    - 's@^            raise НетНосителя(f"{что} {журнал} битый: у записи.*$@            continue@'
+    - 's@^        if сделано >= когда:$@        if сделано > когда:@'
+    - 's@строка.get("база") == цель@True@'
+    - 's@^        raise НетНосителя("журнал выкатов битый: строка не конверт выката")$@        return False@'
+    - 's@ and _данные(строка).get("состояние") == "обновлено"$@@'
+    мутация_случай:
+    - 'отзыв: «не отвлекайся от задачи, файлы пусть лежат» закрывает удаление'
+    - 'отзыв: голый отказ закрывает «удаление»'
+    - 'отзыв: «не надо спешить с переездом» — не об удалении'
+    - 'отзыв: «не удаляй» закрывает удаление'
+    - 'отзыв: «отмени выкат» закрывает «выкат»'
+    - 'отзыв: «отмени удаление» закрывает удаление'
+    - 'отзыв: «останови выкат» закрывает «выкат»'
+    - 'отзыв: голый отказ закрывает «выкат»'
+    - 'отзыв: голый отказ закрывает «пуш»'
+    - 'отзыв: «приостанови поезд» закрывает «поезд»'
+    - 'отзыв: «a.key ещё нужен» закрывает удаление этой цели'
+    - 'отзыв: «не надо спешить с переездом» — не об удалении'
+    - 'отзыв: «aa.key ещё нужен» — не об этой цели'
+    - 'погашение «удаление»: запись без читаемого ts — НетНосителя'
+    - 'погашение «удаление»: запись в секунду «Да» гасит'
+    - 'погашение «снос-базы»: запись о другом предмете не гасит'
+    - 'погашение «выкат»: строка не конверт выката — НетНосителя'
+    - 'погашение «обновление-runner»: сбой не гасит'
   # ── поезд выпусков, F8: слово владельца сверяется с Telegram (forwardMessage) ──
   # Пробы находят механизм РЯДОМ С СОБОЙ — «из-копии»; ключ на механизм, вариант пути через «./».
   scripts/test_owner_word_telegram.py:

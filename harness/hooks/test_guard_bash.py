@@ -3405,13 +3405,13 @@ def _дерево_пробы(запас: str) -> str:
     return запас
 
 
-def _зов_помощника(cmd: str, env: dict, место: str, agent_id: str) -> tuple[int, str]:
+def _зов_помощника(cmd: str, env: dict, место: str, agent_id: str, сторож=tuple(GUARD)) -> tuple[int, str]:
     """Сторож процессом, как его зовёт оболочка: agent_id и cwd сессии во входе хука."""
     вызов = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": "proba-c11a2",
              "cwd": место}
     if agent_id:
         вызов["agent_id"] = agent_id
-    p = subprocess.run(GUARD, input=json.dumps(вызов), capture_output=True, text=True,
+    p = subprocess.run([*сторож], input=json.dumps(вызов), capture_output=True, text=True,
                        env=env, cwd=место)
     return p.returncode, (p.stderr or "") + (p.stdout or "")
 
@@ -3505,6 +3505,265 @@ def проверить_удаление_помощника() -> tuple[int, int]:
             print(f"  {'ок   ' if верно else 'ПЛОХО'} оркестратор: {имя} — ждали {ждём}, вышло {код}")
         путей = len(помощник) + len(оркестратор)
     return плохо, путей
+
+
+ПРИМЕТА_СБРОСА = "стирает незакоммиченное в общем дереве"
+
+
+def _сторож_сломан(двор: str, имя: str, было: str, стало: str) -> tuple[str, str]:
+    """Копия сторожа с одной вставкой: срок вышел сразу либо сторож упал — судит запасной признак."""
+    хуки = pathlib.Path(двор, "scripts", "hooks")
+    хуки.mkdir(parents=True, exist_ok=True)
+    if not (хуки.parent / "lib").exists():
+        (хуки.parent / "lib").symlink_to(_BASE.parent / "lib")
+    текст = pathlib.Path(GUARD[1]).read_text(encoding="utf-8")
+    assert текст.count(было) == 1, f"{имя}: место вставки не одно"
+    (хуки / f"{имя}.py").write_text(текст.replace(было, стало), encoding="utf-8")
+    return "python3", str(хуки / f"{имя}.py")
+
+
+def _сброс_на_вид_за_цп() -> int:
+    """Признак сброса по словам зовётся уже после срока: на 100 КБ он обязан уложиться в секунду процессора."""
+    плохо = 0
+    for имя, кусок in (("git", "git "), ("git checkout", "git checkout x "), ("git reset", "git reset x "),
+                       ("пробелы", "git restore" + " " * 500), ("дефисы", "git checkout -aaaa"),
+                       ("два слова", "git checkout" + " x" * 500), ("флаги", "git checkout" + " -a" * 500)):
+        cmd = кусок * (100_000 // len(кусок))
+        начало = time.process_time()
+        ГВАРД._сброс_на_вид(cmd)      # не весь предразбор: чужие признаки занимали до 0,8 с и краснели под нагрузкой
+        ушло = time.process_time() - начало
+        плохо += ушло > 1
+        print(f"  {'ок   ' if ушло <= 1 else 'ПЛОХО'} сброс, 100 КБ «{имя}» по словам: {ушло:.2f} с процессора")
+    return плохо
+
+
+def _дескриптор_не_довод() -> int:
+    """Номер, слитный с перенаправлением, — не слово команды; отдельный, в кавычках и хвост слова — слово."""
+    плохо = 0
+    for cmd, ждём in (("git a 2>&1", ["git", "a"]), ("echo 2 >f", ["echo", "2"]), ("echo 'a 2>f'", ["echo", "a 2>f"]),
+                      ("echo v2>f", ["echo", "v2"]), ("echo x >&2>f", ["echo", "x"]), ("true&2>f ls", ["ls"]),
+                      ("2>f ls 10</dev/null", ["ls"])):
+        вышло = ГВАРД._звенья(cmd)[-1]["argv"]
+        плохо += вышло != ждём
+        print(f"  {'ок   ' if вышло == ждём else 'ПЛОХО'} дескриптор: {cmd} — ждали {ждём}, вышло {вышло}")
+    return плохо
+
+
+def _склейка_строк() -> int:
+    """Продолжение строки склеивается, а комментарий, '…' и тело heredoc — нет: там следующая строка — своя."""
+    плохо = 0
+    for cmd, ждём in (("a \\\nb", "a b"), ("gi\\\nt x", "git x"), ("a \\\\\nb", None), ("a # c \\\nb", None),
+                      ("a'x \\\n'b", None), ('a "x \\\ny"', 'a "x y"'), ("a#b \\\nc", "a#b c"),
+                      ("cat <<'E'\nx \\\nE\nb", None), ("cat <<'E' \\\n; b\nx \\\nE\nc", "cat <<'E' ; b\nx \\\nE\nc"),
+                      ("a \"$(b # c \\\nd)\"", None), ("a `b # c` \\\nd", "a `b # c` d"),
+                      ("a $'\\'' \\\nb", "a $'\\'' b"), ("a \\\n\\\nb", "a b"),
+                      ("cat <<'E' \\\n; b \\\n c\nx\nE", "cat <<'E' ; b  c\nx\nE")):
+        вышло = ГВАРД._без_продолжений(cmd)
+        верно = вышло == (cmd if ждём is None else ждём)
+        плохо += not верно
+        print(f"  {'ок   ' if верно else 'ПЛОХО'} склейка: {cmd!r} — вышло {вышло!r}")
+    return плохо
+
+
+def проверить_сброс_дерева(только: str = "") -> tuple[int, int]:
+    """Сброс незакоммиченного git'ом: в общем дереве — отказ всем, в своём worktree и /tmp — можно.
+
+    `только` — один набор случаев. Команды только судятся. Стенд — в /var/tmp: под /tmp сторож пропускает всё.
+    """
+    плохо = 0
+    with (tempfile.TemporaryDirectory(prefix="proba-sbros-") as двор,
+          tempfile.TemporaryDirectory(prefix="proba-sbros-", dir="/var/tmp") as запас):
+        общее, своё, второе = (os.path.join(os.path.realpath(запас), и) for и in ("obshchee", "svoyo", "vtoroe"))
+        врем = os.path.join(двор, "repo")
+        гит = ["git", "-c", "user.name=p", "-c", "user.email=p@p", "-c", "core.hooksPath=/dev/null"]
+        for д in (общее, врем):
+            subprocess.run([*гит, "init", "-q", д], check=True)
+        pathlib.Path(общее, "f.txt").write_text("x", encoding="utf-8")
+        subprocess.run([*гит, "-C", общее, "add", "f.txt"], check=True)
+        subprocess.run([*гит, "-C", общее, "commit", "-qm", "x"], check=True)
+        for д in (своё, второе):
+            subprocess.run([*гит, "-C", общее, "worktree", "add", "-q", "--detach", д], check=True)
+        логи = pathlib.Path(двор, "log")
+        логи.mkdir()
+        install, hconf = pathlib.Path(двор, "install.conf"), pathlib.Path(двор, "harness.conf")
+        install.write_text(f'LOG_DIR="{логи}"\nPROJECT_DIR="{общее}"\nAUTONOMY="semi"\n' + ПАСПОРТ_ВЛАДЕЛЬЦА,
+                           encoding="utf-8")
+        закрыто = os.path.join(os.path.realpath(двор), "zakryto")
+        subprocess.run([*гит, "init", "-q", закрыто], check=True)
+        hconf.write_text(f'PROTECTED_PATHS="{закрыто}"\n', encoding="utf-8")
+        env = {к: з for к, з in os.environ.items()
+               if к not in ("NEIZVESTNO", "GIT_DIR", "GIT_WORK_TREE", "CLAUDE_PROJECT_DIR")}
+        env.update(HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(hconf))
+        # Сессия оркестратора в общем дереве.
+        в_общем = [
+            (2, "git checkout -- ."), (2, "git checkout ."), (2, "git checkout -q -- ."),
+            (2, "git checkout -- f.txt"), (2, "git checkout f.txt"), (2, "git checkout HEAD -- f.txt"),
+            (2, "git checkout HEAD~1 f.txt"), (2, "git checkout --pathspec-from-file=l"),
+            (2, "git checkout -f"), (2, "git checkout --force master"), (2, "git checkout -qf master"),
+            (2, "git restore ."), (2, "git restore f.txt"), (2, "git restore --worktree ."),
+            (2, "git restore --staged --worktree f.txt"), (2, "git restore -SW f.txt"),
+            (2, "git restore --source=HEAD~1 -- f.txt"), (2, "git restore -s HEAD f.txt"),
+            (2, "git switch --discard-changes master"), (2, "git switch -f master"),
+            (2, "git reset --hard"), (2, "git reset -q --hard HEAD~1"), (2, "git clean -fdx"),
+            (2, "true && git checkout -q -- . 2>/dev/null; echo ok"),
+            (2, "bash -c 'git checkout -- .'"), (2, "echo f.txt | xargs git checkout --"),
+            (0, "git checkout master"), (0, "git checkout -q master --"), (0, "git checkout -b novaya"),
+            (0, "git checkout -b novaya origin/master"), (0, "git checkout -B novaya HEAD"),
+            (0, 'git checkout -q "$NEIZVESTNO"'), (0, "git checkout -q ${NEIZVESTNO##*:}"),
+            (0, "git checkout --detach HEAD"), (0, "git checkout -"), (0, "git switch master"),
+            (0, "git switch -c novaya"), (0, "git switch -C novaya"),
+            (0, "git restore --staged ."), (0, "git restore -S f.txt"),
+            (0, "git reset --keep master"), (0, "git reset -q HEAD f.txt"), (0, "git clean -nd"),
+            (0, "git restore --help"),
+            (0, "git log -- ."), (0, "git diff -- f.txt"), (0, "git show HEAD:f.txt"),
+            (0, "git commit -m 'git checkout -- . отменён'"), (0, "echo 'git restore .'"),
+            (0, "git checkout-index -a --prefix=/tmp/x/"),
+            (0, f"git -C {своё} checkout -- ."), (0, f"cd {своё} && git restore ."),
+            (0, f"git -C {врем} checkout -- ."), (0, f"R={врем}; git -C $R reset --hard"),
+            (0, f"R={врем}; cd $R && git checkout -- ."),
+            (0, f"git worktree add {общее}/novoe && git -C {общее}/novoe checkout -- ."),
+            (0, "D=$(mktemp -d); cd $D && git init -q && git checkout -- ."),
+            # Номер дескриптора — не путь; отдельное слово из цифр — путь.
+            (0, "git checkout master 2>&1"), (0, "git checkout master 2>/dev/null"),
+            (0, "git checkout master 1>/dev/null"), (0, "git checkout - 2>&1 | tail -1"),
+            (0, "git checkout --detach HEAD 2>&1"), (0, "git checkout --track origin/x 2>&1"),
+            (0, "git checkout master >/dev/null 2>&1"), (0, "git checkout master 2>&1 >/dev/null"),
+            (2, "git checkout master 2 >/dev/null"), (2, "git checkout master '2'>/dev/null"),
+            (2, "git checkout -- . 2>&1"), (2, "git checkout f.txt 2>&1"), (2, "git checkout HEAD f.txt 2>/dev/null"),
+            (2, "git reset --hard 2>&1 | tail -2"), (2, "git restore . 2>/dev/null"),
+            # Каталог из cd доходит до вложенной команды.
+            (0, f"cd {своё} && bash -c 'git reset --hard'"), (0, f"cd {врем} && bash -c 'git checkout -- .'"),
+            (0, f'cd {врем} && timeout 60 bash -c "git reset --hard"'),
+            (0, f"cd {своё} && ls | xargs git checkout --"), (0, f"cd {врем} && eval 'git checkout -- .'"),
+            (0, f"cd {врем} && bash <<'E'\ngit reset --hard\nE"),
+            (0, f"cd {врем} && bash -c \"bash -c 'git reset --hard'\""),
+            (0, f"R={врем}; cd $R && bash -c 'git reset --hard'"),
+            (2, f"bash -c 'git reset --hard'; cd {врем}"), (2, f"cd {врем} && bash -c 'cd {общее} && git reset --hard'"),
+            # Недоказанное место не достраивается от корня и от текущего каталога.
+            (0, f"cd $NEIZVESTNO && git -C {общее[1:]} checkout -- ."),
+            (0, 'git -C "$NEIZVESTNO/.." checkout -- .'),
+            (2, "git checkout -p"), (2, "git checkout --patch"), (0, "git checkout -b novaya f.txt"),
+            # Сокращения длинных флагов и команды нижнего уровня.
+            (2, "git reset --har"), (2, "git checkout --forc"), (2, "git switch --discard master"),
+            (0, "git restore --stage ."), (0, "git clean --dry -fd"), (0, "git switch --detach master"),
+            (2, "git read-tree -u --reset HEAD"), (2, "git checkout-index -f -a"), (2, "git checkout-index -fa"),
+            (2, "git read-tree -u --res HEAD"), (0, "git read-tree --reset HEAD"),
+            (0, "git read-tree HEAD"), (0, "git read-tree -um HEAD"), (0, "git read-tree -n -u --reset HEAD"),
+            (0, "git checkout-index -f -a --prefix=/tmp/x/"), (0, f"git -C {своё} read-tree -u --reset HEAD"),
+            (0, f"git -C {своё} checkout-index -f -a"),
+        ]
+        # Из временного каталога: общее дерево названо флагом, переменной или cd.
+        со_стороны = [
+            (2, f"git -C {общее} checkout -q -- ."), (2, f"git -c a.b=c -C {общее} restore ."),
+            (2, f"git --git-dir={общее}/.git --work-tree={общее} checkout -- ."),
+            (2, f"git --git-dir {общее}/.git checkout -- ."), (2, f"git --work-tree={общее} checkout -- ."),
+            (2, f"GIT_DIR={общее}/.git git checkout -f"), (2, f"cd {общее} && git checkout -- f.txt"),
+            (2, f'R={общее}; git -C "$R" checkout -- .'), (0, f"git -C {общее} checkout master"),
+            (0, "git checkout -- ."), (2, f"GIT_WORK_TREE={общее} git checkout -f"),
+            (2, f"cd {общее} && bash -c 'git reset --hard'"), (2, f"cd {общее} && ls | xargs git checkout --"),
+            (2, f"cd {общее} && bash <<'E'\ngit reset --hard\nE"),
+        ]
+        # Защищённый путь под /tmp: общим деревом он не считается, отказ даёт только дверь данных.
+        защищённое = [(2, f"git -C {закрыто} checkout -- ."), (2, f"git -C {закрыто} reset --hard"),
+                      (0, f"git -C {закрыто} checkout master")]
+        # Судят запасные признаки: сторож упал на разборе либо не уложился в срок.
+        упал = [(2, "git checkout -- ."), (2, f"cd {врем}; cd {общее} && bash -c 'git reset --hard'"),
+                (0, f"cd {врем} && bash -c 'git reset --hard'"), (0, "git checkout master"),
+                (2, "git \\\n reset --hard")]
+        срок = [(2, "git checkout -- ."), (2, "git checkout ."), (2, "git checkout -qf master"),
+                (2, "git checkout --forc"), (2, "git restore f.txt"), (2, "git reset -q --hard"),
+                (2, "git reset --har"), (2, "git switch --discard-changes master"), (2, "git switch -f master"),
+                (2, "git read-tree -u --reset HEAD"), (2, "ls; git -C /x checkout HEAD -- f.txt"),
+                (0, "git checkout master"), (0, "git checkout -b novaya"), (0, "git restore --staged f.txt"),
+                (0, "git reset --keep master"), (0, "git switch master"), (0, "git status; ls -- ."),
+                (0, "git log | tail; checkout --force"),
+                (2, "git checkout HEAD~1 f.txt"), (2, "git checkout -p"), (2, "git restore --staged --worktree f.txt"),
+                (2, "git restore -SW f.txt"), (2, "git clean -fd"), (2, "git clean --force"),
+                (2, "git checkout-index -fa"), (2, "git \\\n reset --hard"),
+                (2, f"git -C {общее} checkout f.txt"), (2, f"cd {общее} && git checkout -q f.txt"),
+                (0, "git checkout f.txt"), (0, f"git -C {общее} checkout master"), (0, "git checkout master 2>&1"),
+                (0, "git checkout -b novaya origin/master"), (0, "git clean -nd"), (0, "git checkout -q master --")]
+        # cd действует только в своей подоболочке: скобки, труба, фон.
+        оболочки = [
+            (2, f"(cd {врем} && ls); git reset --hard"), (2, f"(cd {врем} && ls); bash -c 'git reset --hard'"),
+            (2, f"(cd {врем}; (cd /; ls); git status); bash -c 'git clean -fdx'"),
+            (2, f"X=$(cd {врем} && pwd); git checkout -- ."), (2, f"cd {врем} & git reset --hard"),
+            (2, f"cd {врем} && ls & git reset --hard"), (2, f"cd {врем} | git reset --hard"), (2, f"ls | cd {врем}; bash -c 'git reset --hard'"),
+            (2, f"cd {врем}/net; bash -c 'git reset --hard'"),
+            (0, f"(cd {врем} && git reset --hard)"), (0, f"(cd {врем} && bash -c 'git reset --hard')"),
+            (0, f"cd {врем} && (ls); git reset --hard"), (0, f"cd {врем}; ls | cat; bash -c 'git reset --hard'"),
+            (0, f"cd {врем} && ls & cd {врем}; git reset --hard"), (0, f"ls & cd {врем}; git reset --hard"),
+            (0, "D=$(mktemp -d); cd $D && git init -q && bash -c 'git reset --hard'"),
+            (0, f"cd {врем} && X=\"$(bash -c 'git reset --hard')\""),
+        ]
+        оболочки_помощника = [
+            (2, f"(cd {врем} && ls); bash -c 'rm -rf docs'"), (2, f"(cd {врем} && ls); bash -c 'git clean -fdx'"),
+            (2, f"(cd {врем} && ls); bash -c 'find . -delete'"), (2, f"(cd {врем} && ls); rm -rf docs"),
+            (2, f"cd {врем} & bash -c 'rm -rf docs'"), (2, f"cd {врем} | bash -c 'rm -rf docs'"),
+            (2, f"cd {врем}/net; bash -c 'rm -rf docs'"), (0, f"cd {врем} && bash -c 'rm -rf docs'"),
+            # cd под условием мог не сработать; пока цепочка && цела — сработал.
+            (2, f"false && cd {врем}; bash -c 'rm -rf docs'"), (2, f"false && cd {врем}; ls && bash -c 'rm -rf docs'"),
+            (2, f"if false; then cd {врем}; fi; bash -c 'rm -rf docs'"), (2, f"f() {{ cd {врем}; }}; bash -c 'rm -rf docs'"),
+            (2, f"case x in y) cd {врем};; esac; bash -c 'rm -rf docs'"),
+            (0, f"ls && cd {врем} && ls && bash -c 'rm -rf docs'"), (0, f"cd {врем}; ls; bash -c 'rm -rf docs'"),
+        ]
+        склейка = [
+            (2, "git \\\n reset --hard"), (2, f"git -C {общее} \\\n checkout -- ."),
+            (2, f"cd {общее} && \\\ngit checkout -- ."), (2, "bash -c 'git \\\n reset --hard'"),
+            (2, "ls # x \\\ngit reset --hard"), (2, "cat <<'E'\nx \\\nE\ngit reset --hard"),
+            (2, "cat <<'E' \\\n; git reset --hard\nx\nE"), (0, f"cd {врем} && \\\ngit reset --hard"),
+            (0, "git log \\\n --oneline -- ."),
+        ]
+        подстановка = [
+            (2, 'git -C "$PWD" reset --hard'), (2, 'cd "$CLAUDE_PROJECT_DIR" && git checkout -- .'),
+            (2, 'out="$(git checkout -- . 2>&1)"'), (2, "out=`git checkout -- .`"), (2, 'echo "a `git reset --hard`"'),
+            (2, 'echo "$(echo "$(git reset --hard)")"'), (2, f'cd {врем}; (cd {общее}; echo "$(git reset --hard)")'),
+            (0, f'cd {врем} && git -C "$PWD" reset --hard'), (0, f'cd {врем} && out="$(git reset --hard)"'),
+            (0, f'out="$(cd {врем} && git reset --hard)"'), (0, "echo '$(git reset --hard)'"),
+            (0, 'echo "\\$(git reset --hard)"'), (0, "ls # don't\necho 'о `git reset --hard`'"),
+        ]
+        рассказ = [
+            (0, "cat > /tmp/x <<'E'\nне зови `bash -c 'git reset --hard'`\nE"),
+            (0, "cat > /tmp/x <<\"E\"\nне зови `eval 'git checkout -- .'`\nE"),
+            (2, "cat > /tmp/x <<E\nне зови `bash -c 'git reset --hard'`\nE"),
+            (2, "bash <<'E'\nbash -c 'git reset --hard'\nE"),
+            (2, "cat > /tmp/x <<'E'\nтекст `bash -c 'git reset --hard'`\nE\nbash -c 'git reset --hard'"),
+        ]
+        # Помощник: связанный worktree свободен (второй он заводит себе сам), общее — нет, clean — по месту.
+        помощник = [
+            (0, "git checkout -- ."), (0, "git restore f.txt"), (0, "git reset --hard HEAD"),
+            (0, "git checkout master"), (2, f"git -C {общее} checkout -- ."),
+            (0, f"git -C {второе} checkout HEAD -- f.txt"), (2, f"git -C {второе} clean -fdx"),
+            (2, f"cd {общее} && git reset --hard"), (2, f"cd {общее} && bash -c 'git reset --hard'"),
+            (0, "git checkout master 2>&1"), (0, "git checkout-index -f -a"), (0, "git read-tree -u --reset HEAD"),
+        ]
+        сторожа = {
+            "упал": _сторож_сломан(двор, "upal", "        код = check(cmd)\n", '        raise RuntimeError("проба")\n'),
+            "срок": _сторож_сломан(двор, "srok", "        _взвести_срок()\n", "        raise СрокВышел\n"),
+        }
+        # Остальные наборы судят правила, а не скорость: под нагрузкой срок выходил на законной команде.
+        без_срока = _сторож_сломан(двор, "bez_sroka", "\nСРОК_СУДА_СЕК = 10\n", "\nСРОК_СУДА_СЕК = 10_000\n")
+        примета = {"упал": "сторож упал на необратимом", "срок": "не успел рассудить", "защищённое": закрыто}
+        наборы = [("общее", общее, "", в_общем), ("со стороны", врем, "", со_стороны),
+                  ("помощник", своё, "a-proba-sbros", помощник), ("защищённое", врем, "", защищённое),
+                  ("упал", общее, "", упал), ("срок", врем, "", срок), ("оболочки", общее, "", оболочки),
+                  ("оболочки помощника", os.path.realpath(запас), "a-proba-sbros", оболочки_помощника),
+                  ("склейка", общее, "", склейка), ("подстановка", общее, "", подстановка), ("рассказ", общее, "", рассказ)]
+        наборы = [н for н in наборы if н[0] == только or not только]
+        for набор, место, агент, случаи in наборы:
+            for ждём, cmd in случаи:
+                код, текст = _зов_помощника(cmd, env, место, агент, сторожа.get(набор, без_срока))
+                приметы = ((ПРИМЕТА_СБРОСА, ПРИМЕТА_УДАЛЕНИЯ_ПОМОЩНИКА) if агент
+                           else (примета.get(набор, ПРИМЕТА_СБРОСА),))
+                верно = код == ждём and (ждём == 0 or any(п in текст for п in приметы))
+                плохо += not верно
+                print(f"  {'ок   ' if верно else 'ПЛОХО'} сброс, {набор}: {cmd} — ждали {ждём}, вышло {код}"
+                      + ("" if верно else f": {' '.join(текст.split())[:160]}"))
+        _, текст = _зов_помощника("git checkout -- .", env, общее, "", без_срока)
+        назван = "git worktree add" in текст and "git show" in текст
+        плохо += not назван
+        print(f"  {'ок   ' if назван else 'ПЛОХО'} сброс: отказ называет законный путь")
+    return плохо + _сброс_на_вид_за_цп() + _дескриптор_не_довод() + _склейка_строк(), sum(len(н[3]) for н in наборы) + 29
 
 
 def проверить_гнездо_tmux() -> tuple[int, int]:
@@ -4130,6 +4389,7 @@ def check_own_deadline() -> tuple[int, int]:
         hooks.mkdir(parents=True)
         (hooks.parent / "lib").symlink_to(_BASE.parent / "lib")
         for name, (old, new) in slow.items():
+            bad += source.count(old) != 1       # места вставки нет — задержка не встала бы молча
             limit = 1 if name == "долгий запуск" else 1000
             text, n = re.subn(r"(?m)^СРОК_СУДА_СЕК = \d+", f"СРОК_СУДА_СЕК = {limit}", source)
             if name not in ("долгий запуск", "долгая запись отказа", "долгий след пропуска"):
@@ -4137,7 +4397,8 @@ def check_own_deadline() -> tuple[int, int]:
                 bad += text.count(age) != 1
                 text = text.replace(age, "    return СРОК_СУДА_СЕК - 0.3\n" + age)
             if name == "долгий предразбор упавшего":
-                head = "def необратимое_в(cmd: str) -> bool:\n"
+                head = "def необратимое_в(cmd: str, место: str | None = \"\", рассказ: bool = False) -> bool:\n"
+                bad += text.count(head) != 1
                 text = text.replace(head, head + sleep)
             if name == "сломанный признак":
                 head = "def _необратимое_на_вид(cmd: str) -> bool:\n"
@@ -4423,6 +4684,9 @@ def main() -> int:
     _плохо_уд, _путей_уд = проверить_удаление_помощника()
     bad += _плохо_уд
     total += _путей_уд
+    _плохо_сб, _путей_сб = проверить_сброс_дерева()
+    bad += _плохо_сб
+    total += _путей_сб
     _плохо_д, _путей_д = проверить_дверь_previous()
     _плохо_дан, _путей_дан = проверить_дверь_dannyh()
     bad += _плохо_д
@@ -4744,6 +5008,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "удаление"]:
         плохо, путей = проверить_удаление_помощника()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:3] == ["--случай", "сброс"]:
+        плохо, путей = проверить_сброс_дерева(*sys.argv[3:4])
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "место"]:

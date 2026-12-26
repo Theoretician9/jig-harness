@@ -721,6 +721,8 @@ def состояние_задачи(id_задачи):
         elif шаг in ("ревью_спеки", "ревью спеки"):
             ревью = spec_review.spec_review_path(КОРЕНЬ, id_задачи, спека)
             print(f"  ревью спеки: {'есть — ' + str(ревью.relative_to(КОРЕНЬ)) if ревью else 'НЕТ'}")
+            for беда in spec_review.closing_debts(КОРЕНЬ, id_задачи, [ревью] if ревью else []):
+                print(f"    закрыть не даст: {беда}")
         elif шаг == "тесты":
             print("  тесты: судит гейт check-tests-first по каждому коммиту")
         elif шаг in (настройки.get("шаги_приёмки") or ()):

@@ -197,5 +197,20 @@ drain_background "$OUT"
 case_check "--ждать с секретом: «ВОРОТА-КОНЕЦ rc=N», N ≠ 0, выход ≠ 0 (код $RC)" \
     "$(grep -qE '^ВОРОТА-КОНЕЦ rc=[1-9][0-9]*$' <<< "$OUT" && [ "$RC" != 0 ]; echo $?)"
 
+echo "── 11. журнал прогона вне общей ротации \$LOG_DIR/*.log, удержание своё"
+RUN_LOG="$(sed -n 's/^журнал: //p' <<< "$OUT" | head -1)"
+case_check "журнал лежит в \$LOG_DIR/gates-snapshots, под маску ротации не попал (${RUN_LOG:-нет})" \
+    "$([ -f "$RUN_LOG" ] && [ "$(dirname "$RUN_LOG")" = "$T/log/gates-snapshots" ] && ! ls "$T"/log/*snapshot*.log >/dev/null 2>&1; echo $?)"
+find "$T/log/gates-snapshots" -name '*.log' -delete 2>/dev/null
+mkdir -p "$T/log/gates-snapshots"
+for i in $(seq 30); do touch -d "$((i + 9)) days ago" "$T/log/gates-snapshots/old-$i.log"; done
+bash "$T/live/scripts/gates-snapshot.sh" --убрать >/dev/null 2>&1
+case_check "старых журналов оставлено 20 самых свежих" \
+    "$([ "$(ls "$T/log/gates-snapshots" | wc -l)" = 20 ] && [ -e "$T/log/gates-snapshots/old-20.log" ]; echo $?)"
+for i in $(seq 25); do touch "$T/log/gates-snapshots/new-$i.log"; done
+bash "$T/live/scripts/gates-snapshot.sh" --убрать >/dev/null 2>&1
+case_check "журналы моложе двух суток целы сверх числа (идущий прогон)" \
+    "$([ "$(ls "$T/log/gates-snapshots" | grep -c new-)" = 25 ]; echo $?)"
+
 echo "ИТОГ: путей $total, неудач $fails"
 [ "$fails" = 0 ]

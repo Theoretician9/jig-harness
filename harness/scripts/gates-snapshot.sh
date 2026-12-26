@@ -21,6 +21,9 @@
 #   gates-snapshot.sh [аргументы gates.sh]   # например --всё или --только "секреты|гигиена"
 #   gates-snapshot.sh --ждать [аргументы]    # тот же снимок, прогон на переднем плане:
 #                                            # вывод в журнал и на экран, выход — код ворот
+# Журналы — в $LOG_DIR/gates-snapshots/: общая ротация берёт $LOG_DIR/*.log и обнуляла
+# журнал крупного прогона (copytruncate), разбирать красное назавтра было не по чему.
+# Удержание своё: последние KEEP_LOGS и всё, что моложе срока брошенного снимка.
 # Печатает «снимок: <каталог>» и «журнал: <файл>»; последняя строка журнала —
 # «ВОРОТА-КОНЕЦ rc=N» (N — число красных). Снимок убирается по завершении,
 # брошенные (старше двух суток) — при следующем запуске.
@@ -33,6 +36,8 @@ konf_zagruzit
 # Двое суток: ночной --всё ограничен 20 часами, и каталог моложе может быть
 # идущим прогоном.
 KEEP_MIN=2880
+KEEP_LOGS=20
+RUN_LOGS="$LOG_DIR/gates-snapshots"
 
 # Фоновая половина: идёт из копии этого файла В СНИМКЕ, чтобы правка живого
 # файла посреди прогона не подменила bash недочитанный текст.
@@ -70,6 +75,17 @@ prune_old() {  # $1 = живой корень, $2 = каталог снимко�
     git -C "$1" worktree prune
 }
 
+prune_logs() {
+    local log
+    PRUNED_LOGS=0
+    [ -d "$RUN_LOGS" ] || return 0
+    while IFS= read -r log; do
+        unlink "$log" && PRUNED_LOGS=$((PRUNED_LOGS + 1))
+    done < <(find "$RUN_LOGS" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' | sort -rn \
+             | tail -n +"$((KEEP_LOGS + 1))" | cut -d' ' -f2- \
+             | while IFS= read -r log; do find "$log" -mmin +"$KEEP_MIN" 2>/dev/null; done)
+}
+
 if [ "${1:-}" = "--прогон" ]; then
     shift
     run_in_snapshot "$@"
@@ -89,6 +105,8 @@ esac
 # Уборка без прогона — шаг ночной уборки диска (disk-cleanup.sh): снимки копятся и
 # тогда, когда ворота не гоняются, а без прогона prune_old не звался.
 if [ "${1:-}" = "--убрать" ]; then
+    prune_logs
+    echo "журналы снимков: убрано $PRUNED_LOGS"
     [ -d "$BASE" ] || { echo "снимки ворот: каталога $BASE нет — убирать нечего"; exit 0; }
     prune_old "$ROOT" "$BASE"
     echo "снимки ворот: убрано $PRUNED_N, $((PRUNED_KB / 1024)) МБ; осталось $(find "$BASE" -mindepth 1 -maxdepth 1 -type d | wc -l) (самый свежий — всегда)"
@@ -102,11 +120,13 @@ fi
 mkdir -p "$BASE"
 chmod 700 "$BASE"
 prune_old "$ROOT" "$BASE"
+mkdir -p "$RUN_LOGS"
+prune_logs
 
 SHA="$(git -C "$ROOT" rev-parse HEAD)"
 LABEL="$(date +%Y%m%d-%H%M%S)-${SHA:0:8}"
 SNAP="$BASE/$LABEL"
-LOG="$LOG_DIR/gates-snapshot-$LABEL.log"
+LOG="$RUN_LOGS/$LABEL.log"
 git -C "$ROOT" worktree add -q --detach "$SNAP" "$SHA"
 echo "снимок: $SNAP"
 echo "журнал: $LOG"

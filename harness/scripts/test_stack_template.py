@@ -201,6 +201,19 @@ services:
 """
 
 
+def run_with_docker(tmp: Path, cmd: str, failing: str) -> tuple[list[str], bool]:
+    """Исполнить команду с подставным docker, который падает на службе failing:
+    (службы, до которых дошёл вызов up, провал ли команда)."""
+    stand = Path(tempfile.mkdtemp(prefix="docker-", dir=tmp))
+    fake = stand / "docker"
+    fake.write_text('#!/bin/bash\necho "${@: -1}" >> "$CALLS"\n[ "${@: -1}" != "$FAILING" ]\n', encoding="utf-8")
+    fake.chmod(0o755)
+    calls = stand / "calls"
+    out = subprocess.run(["bash", "--noprofile", "--norc", "-c", cmd], capture_output=True, text=True, timeout=30,
+                         env={"PATH": f"{stand}:/usr/bin:/bin", "CALLS": str(calls), "FAILING": failing})
+    return (calls.read_text(encoding="utf-8").split() if calls.exists() else []), out.returncode != 0
+
+
 def release_cases(cases: Cases, tmp: Path) -> None:
     product = make_product(tmp, "vykat", RELEASE_COMPOSE)
     rc, out, _ = run_tool(str(product))
@@ -218,7 +231,16 @@ def release_cases(cases: Cases, tmp: Path) -> None:
     cases.check("Х3 база db в выкате не упомянута", False, "db" in release.split())
     cases.check("Х3 служба с портом наружу — последним вызовом, в выкате и в откате",
                 (["backend"], ["backend"]),
-                tuple(up_services((compose_calls(cmd) or [""])[-1]) for cmd in (release, up)))
+                tuple(([s for s in map(up_services, compose_calls(cmd)) if s] or [[]])[-1] for cmd in (release, up)))
+    # Дверь ставит перед командой `cd <каталог> &&`: не открылся каталог — не зовётся ничего.
+    cases.check("Х7 откат: каталог шага не открылся — подъём не зван, код — провал", ([], True),
+                run_with_docker(tmp, f"cd {tmp}/net-kataloga && {up}", ""))
+    for name, cmd, failing, want in (
+            ("откат: worker упал — backend всё равно поднят, код — провал", up, "worker", (["worker", "backend"], True)),
+            ("откат: backend упал — код провал", up, "backend", (["worker", "backend"], True)),
+            ("откат: все службы встали — код 0", up, "", (["worker", "backend"], False)),
+            ("выкат: worker упал — backend не пересоздаётся, код — провал", release, "worker", (["worker"], True))):
+        cases.check(f"Х7 {name}", want, run_with_docker(tmp, cmd, failing))
     unbuilt = [l for l in block_of(out).splitlines() if "без build:" in l]
     cases.check("Х6 служба без build: названа, велено поднять новую до выката",
                 (1, True, True),
