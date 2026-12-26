@@ -280,7 +280,7 @@ journals:
     event_from: stack.question
   обновления:
     file: "обновления.jsonl"
-    writers: [scripts/update_impact.py]
+    writers: [scripts/update_impact.py, scripts/lib/updater_report.py]
     time_field: ts
     time_kind: tz
     event_from: "field:event"

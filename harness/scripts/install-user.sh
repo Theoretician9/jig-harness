@@ -3,7 +3,8 @@
 # установки без root). Слово владельца 10.12:
 # «харнес должен ставиться и работать полностью без необходимости в рут».
 #
-# Зовёт USTANOVIT.sh, когда он запущен не от root и `sudo -n true` падает. Шаги — те же, что
+# Зовёт USTANOVIT.sh, когда он запущен не от root, `sudo -n true` падает и пользователь не в группе
+# sudo; иначе USTANOVIT.sh называет обе двери. Шаги — те же, что
 # у USTANOVIT.sh (шаг_0…шаг_14); каждый либо сделан под $HOME, либо выключен строкой
 # «без root: <что>». СТОП нет: шаг, которому нужен root, не роняет установку — человек без
 # root не может его починить, и отказ значил бы «харнес не ставится» (К-8). Единственный
@@ -240,13 +241,16 @@ if cron_body="$(python3 -I "$HARNESS_SRC/scripts/lib/process_library.py" cron-li
   # HARNESS_HOME — последним блоком: строка окружения crontab действует на всё, что ниже.
   others="$(crontab -l 2>/dev/null | awk -v b="$MARK_BEGIN" -v e="$MARK_END" \
     '$0==b{skip=1;next} $0==e{skip=0;next} !skip')"
-  {
+  if {
     [[ -n "$others" ]] && printf '%s\n' "$others"
     printf '%s\n' "$MARK_BEGIN" "HARNESS_HOME=$HARNESS_HOME" "$cron_body"
     (( ${#REBOOT_LINES[@]} )) && printf '%s\n' "${REBOOT_LINES[@]}"
     printf '%s\n' "$MARK_END"
-  } | crontab -
-  сделано "crontab пользователя: $(grep -c . <<<"$cron_body") строк демонов"
+  } | crontab -; then
+    сделано "crontab пользователя: $(grep -c . <<<"$cron_body") строк демонов"
+  else
+    не_вышло "crontab не принял расписание (причина выше) — демоны не пойдут; после починки повторите с --resume"
+  fi
 else
   не_вышло "реестр системных заданий не дал строк crontab: $HARNESS_SRC/config/system-jobs.yaml"
 fi
@@ -267,6 +271,8 @@ echo
 echo "ИТОГ установки без root (проект $PROJECT_DIR, конфиг $HARNESS_HOME)"
 echo "Сделано:";   printf '  - %s\n' "${DONE[@]}"
 echo "Выключено:"; printf 'без root: %s\n' "${OFF[@]}"
+update_mode="$(sed -n 's/^UPDATE_MODE="\{0,1\}\([a-z]*\).*/\1/p' "$HARNESS_HOME/harness.conf" | tail -n 1)"
+echo "Обновления харнеса: режим ${update_mode:-auto} (auto — ставит сам, ask — спрашивает в Telegram, manual — только сообщает). Сменить: HARNESS_HOME=$HARNESS_HOME python3 $PROJECT_DIR/scripts/write-key.py UPDATE_MODE ask"
 (( ${#MANUAL[@]} )) && { echo "Осталось руками:"; printf '  - %s\n' "${MANUAL[@]}"; }
 if (( ${#FAILED[@]} )); then
   echo "Не сделано:"; printf '  - %s\n' "${FAILED[@]}"

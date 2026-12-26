@@ -20,7 +20,7 @@ passed=0; failed=0
 judge() {  # $1 = имя случая; $2 = подстрока, которую ждём в строке поезда
     local out
     out=$(cd "$STAND/proj" && PROJECT_DIR="$STAND/proj" CLAUDE_PROJECT_DIR="$STAND/proj" LOG_DIR="$STAND/log" \
-          HOME="$STAND" SHIFT_SELF_MARK="$STAND/shift.mark" bash "$HOOK" 2>&1 </dev/null | grep -i "поезд")
+          HOME="$STAND" SHIFT_SELF_MARK="$STAND/shift.mark" bash "$HOOK" 2>&1 </dev/null | grep -i "поезд\|не сосчитаны")
     if printf '%s' "$out" | grep -qF -- "$2"; then
         echo "ок  · $1"; passed=$((passed + 1))
     else
@@ -47,5 +47,7 @@ printf 'import sys\nprint("⚠ письма копий без ответа: 2, �
 judge "письма без ответа названы на старте смены" "⚠ письма копий без ответа: 2, поезд --без-ответа"
 printf 'import sys\nsys.exit("нет клона")\n' > "$STAND/proj/scripts/evolution-net.py"
 judge "сети нет — отчёт старта цел" "⚠ ПОЕЗД СТОИТ"
+printf 'import time\ntime.sleep(30)\n' > "$STAND/proj/scripts/evolution-net.py"
+judge "счёт писем не уложился в срок — сказано словами" "⚠ письма копий не сосчитаны"
 echo "итого путей $((passed + failed)), неудач $failed"
 [ "$failed" = 0 ] && [ "$passed" -gt 0 ]

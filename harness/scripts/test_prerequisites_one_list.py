@@ -9,7 +9,9 @@
   - гейт стека (check-stack-registry.py) требует решения о её пакете.
 Без строки те же стороны о ней молчат. Негодная строка (опечатка в уровне или «где», пустое поле,
 имя пакета с командой) — отказ судьи, и установщик её не исполняет. Чем проверяется опрос
-(база поясов, curl), USTANOVIT.sh ставит до первого вопроса. Функции USTANOVIT.sh достаются разбором; пустой разбор — провал.
+(база поясов, curl), USTANOVIT.sh ставит до первого вопроса. Обновление и осмотр машины называют
+пакеты недостающего. Пропавшее из того, что ставит шаг 2, он ставит и при --resume; без судьи или
+списка установщик не начинает; режим обновлений назван в итоге. Функции USTANOVIT.sh достаются разбором; пустой разбор — провал.
 
 Двери: USTANOVIT_UNDER_TEST — установщик; PREREQUISITES_JUDGE — судья (мутация).
 Итог: «ПРЕДПОСЫЛКИ: …», код 0 — все стороны видят одну строку.
@@ -66,9 +68,30 @@ def hygiene_side(work: Path, conf: dict, judge: Path) -> None:
         case(title, done.returncode == 0 and (PROGRAM in done.stdout) == expected
              and "не осмотрены" not in done.stdout, done.stdout + done.stderr)
     done = run([sys.executable, "-B", "-c", code, str(HYGIENE), str(judge)],
+               PREREQUISITES_LIST=str(work / "со-строкой"), **conf)
+    case("осмотр называет, чем поставить пакет", f"apt-get install -y {PACKAGE}" in done.stdout, done.stdout + done.stderr)
+    done = run([sys.executable, "-B", "-c", code, str(HYGIENE), str(judge)],
+               PREREQUISITES_LIST=str(work / "без-пакета"), **conf)
+    case("осмотр: ставит не apt, а шаг установщика — назван повтор установки",
+         PROGRAM in done.stdout and "USTANOVIT.sh --resume" in done.stdout, done.stdout + done.stderr)
+    done = run([sys.executable, "-B", "-c", code, str(HYGIENE), str(judge)],
                PREREQUISITES_LIST=str(work / "нет-файла"), **conf)
     case("списка нет — осмотр говорит «не осмотрены», а не молчит", "не осмотрены" in done.stdout,
          done.stdout + done.stderr)
+
+
+def update_side(work: Path, conf: dict) -> None:
+    """Обновление root-части не ставит, но обязано назвать, чего новый список хватился."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import update; "
+            "update.root_part_gaps = lambda: ['прежний пробел']; print('\\n'.join(update.root_part_left()))")
+    for listed, expected in (("со-строкой", True), ("без-строки", False)):
+        done = run([sys.executable, "-B", "-c", code, str(HERE)], PREREQUISITES_LIST=str(work / listed), **conf)
+        case(f"обновление, список {listed}: пробел root-части с пакетом", done.returncode == 0
+             and "прежний пробел" in done.stdout and (PACKAGE in done.stdout) == expected, done.stdout + done.stderr)
+    done = run([sys.executable, "-B", "-c", code, str(HERE)], PREREQUISITES_LIST=str(work / "нет-файла"), **conf)
+    case("обновление: список не прочитан — пробел, а не тишина", "не осмотрены" in done.stdout, done.stdout + done.stderr)
+    wired = (HERE / "lib" / "updater_install.py").read_text(encoding="utf-8")
+    case("постановка сверяет корень этой же функцией", "сверить_корень or root_part_left" in wired, "вызова нет")
 
 
 def judge_side(work: Path, conf: dict, judge: Path) -> None:
@@ -152,6 +175,10 @@ APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() 
         case(f"{step}: команда в имени пакета не исполнена", not trace.exists(), "файл создан")
         trace.unlink(missing_ok=True)
     interview_side(work, conf, stand, text)
+    if "install-user.sh" in text:
+        resume_side(work, conf, stand, text)
+    else:
+        print("  пропуск: установщик прежний, повтор шага 2 и итог режима — заплата ещё не легла")
     for listed, expected in (("со-строкой", True), ("без-строки", False)):
         out = run(["bash", "-c", stand + "шаг_2"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         apt = " ".join(line for line in out.splitlines() if "apt_поставить" in line)
@@ -163,6 +190,44 @@ APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() 
         out = run(["bash", "-c", stand + "шаг_12"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         case(f"шаг 12, список {listed}: на повторе доставляет недостающее",
              "СТОП" in out and (PACKAGE in out) == expected, out)
+
+
+def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
+    resumed = stand + "уже_сделан() { return 0; }\nшаг_2"
+    git_row = "git | обязательное | все | программа | git | git | история\n"
+    for title, rows, expected in (("пропало то, что ставит сам шаг", git_row + ROW.replace(PACKAGE, "-"), True),
+                                  ("всё на месте", git_row, False)):
+        (work / "повтор").write_text(rows, encoding="utf-8")
+        done = run(["bash", "-c", resumed], PREREQUISITES_LIST=str(work / "повтор"), **conf)
+        case(f"--resume, {title}: шаг 2 {'идёт снова' if expected else 'пропущен'}",
+             done.returncode == 0 and ("install-deps" in done.stdout) == expected, done.stdout + done.stderr)
+
+    # Весь установщик вхолостую: пакет без судьи, с негодным списком и целый.
+    good = LIST.read_text(encoding="utf-8")
+    for title, listed, refused in (("судьи нет", None, True), ("список негодный", good + "обрывок\n", True),
+                                   ("пакет целый", good, False)):
+        package = Path(tempfile.mkdtemp(prefix="пакет-", dir=work))
+        lib, config_dir = package / "harness/scripts/lib", package / "harness/config"
+        lib.mkdir(parents=True), config_dir.mkdir(), (package / "UNIFIED").mkdir()
+        (package / "USTANOVIT.sh").write_text(text, encoding="utf-8")
+        (package / "harness/razlozhit-harnes.sh").write_text("exit 0\n", encoding="utf-8")
+        if listed:
+            shutil.copy(JUDGE_UNDER_TEST, lib / "prerequisites.sh")
+            (config_dir / "prerequisites.txt").write_text(listed, encoding="utf-8")
+        done = run(["bash", str(package / "USTANOVIT.sh"), "--dry-run"], HARNESS_INSTALL_CONF=str(package / "нет.conf"))
+        said = done.stdout + done.stderr
+        case(f"{title}: установка {'не начинается' if refused else 'идёт к опросу'}",
+             (done.returncode == 1 and "предпосылок" in said and "ОПРОС" not in said) if refused else "ОПРОС" in said, said)
+
+    summary = stand + "CHECKED_LIST=() AGENT_USER=агент PROJECT_DIR=/проект HARNESS_ROOT=" + str(work / "корень") + "\n" \
+        + "скажи() { printf '%s\\n' \"$*\"; }\n" + function(text, "сводка") + "\nсводка"
+    (work / "корень").mkdir()
+    for written, mode in (("", "auto"), ('UPDATE_MODE="ask"\n', "ask")):
+        (work / "корень" / "harness.conf").write_text(written, encoding="utf-8")
+        said = run(["bash", "-c", summary], **conf).stdout
+        lines = [line for line in said.splitlines() if "UPDATE_MODE" in line]
+        case(f"итог называет режим обновлений {mode} и команду смены одной строкой",
+             len(lines) == 1 and f"режим {mode} " in lines[0] and "write-key.py UPDATE_MODE" in lines[0], said)
 
 
 def interview_side(work: Path, conf: dict, stand: str, text: str) -> None:
@@ -204,6 +269,7 @@ def main() -> int:
         (work / "без-строки").write_text(text, encoding="utf-8")
         (work / "со-строкой").write_text(text + ROW, encoding="utf-8")
         (work / "только-root").write_text(text + ROOT_ROW, encoding="utf-8")
+        (work / "без-пакета").write_text(text + ROW.replace(PACKAGE, "-"), encoding="utf-8")
         (work / "журналы").mkdir()
         (work / "install.conf").write_text(f'PROJECT_DIR="{work}"\nLOG_DIR="{work}/журналы"\n', encoding="utf-8")
         (work / "harness.conf").write_text("", encoding="utf-8")
@@ -216,6 +282,7 @@ def main() -> int:
         shutil.copy(HERE / "lib" / "config.sh", judge.parent)
         judge_side(work, conf, judge)
         hygiene_side(work, conf, judge)
+        update_side(work, conf)
         user_installer_side(work, judge)
         root_installer_side(work, {**conf, "PREREQUISITES_WHERE": "root"}, judge)
         stack_side(work)

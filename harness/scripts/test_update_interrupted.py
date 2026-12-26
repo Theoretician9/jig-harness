@@ -194,7 +194,9 @@ def child(plan_file: str, argv: list) -> int:
         real_sync(descriptor)
 
     def replaced(source, target):
-        note("диск", f"replace {Path(target).name.rpartition('.не-')[1]}")
+        name = Path(target).name.rpartition(".не-")[1]
+        if name:   # журнал событий кладёт заменой и свой кэш — запись постановки это не он
+            note("диск", f"replace {name}")
         real_replace(source, target)
     write_record, update._записать_постановку = update._записать_постановку, record
     real_sync, os.fsync = os.fsync, synced
@@ -217,7 +219,7 @@ def child(plan_file: str, argv: list) -> int:
     update._ВоротаЭтапов = type("StandGates", (update._ВоротаЭтапов,), {"__call__": staticmethod(gates)})
     update._сказать_владельцу = lambda text: note("канал", text)
     update._спросить_владельца = lambda *_a, **_k: 1
-    update.root_part_gaps = lambda *_a, **_k: []
+    update.root_part_left = lambda: []
     update.select_tail = lambda files: []
     update._перезапуститься_новой_версией = lambda argv: None
     update._дописать_номер_бота = lambda: None

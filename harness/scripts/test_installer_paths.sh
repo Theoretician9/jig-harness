@@ -152,7 +152,7 @@ draw_run() { # $1=что умеет convert до, $2=после установк
     command() { if [ \"\$1\" = -v ] && [ \"\$2\" = convert ]; then [ \"\$have\" != нет ]; else builtin command \"\$@\"; fi; }
     apt-cache() { case \"\$2\" in imagemagick) echo '  Depends: imagemagick-6.q16' ;; imagemagick-6.q16) printf '  Depends: libc6\n  Recommends: libmagickcore-6.q16-7-extra\n' ;; esac; }
     apt_поставить() { echo \"+ \$*\"; [ ${3:-0} = 0 ] || return ${3:-0}; have='$2'; }
-    делай() { eval \"\$1\"; }; уже_сделан() { return 0; }; скажи() { :; }
+    делай() { eval \"\$1\"; }; уже_сделан() { return 0; }; предпосылки_на_месте() { :; }; скажи() { :; }
     ${4:-поставить_рисование}; echo \"готово \${#DONE_LIST[@]} руками \${#MANUAL_LIST[@]}\"; echo \"совет \${MANUAL_LIST[*]:-}\"" 2>&1
 }
 out=$(draw_run "PNG" "MSVG SVG")

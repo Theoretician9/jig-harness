@@ -61,6 +61,7 @@ _LIB = _SHELTER if _SHELTER.is_dir() else _SCRIPTS / "lib"
 sys.path[:0] = [str(_LIB), str(_SCRIPTS / "lib")]
 import patterns as формы                          # noqa: E402
 import config as конф_модуль                              # noqa: E402
+import events                                             # noqa: E402
 import layout_journal                                     # noqa: E402
 import layout_manifest                                    # noqa: E402
 import harness_modes                                      # noqa: E402
@@ -222,6 +223,25 @@ def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]
     if off:
         gaps.append(f"не включены таймеры: {', '.join(off)}")
     return gaps + _schedule_gaps(etc)
+
+
+def prerequisite_gaps() -> list[str]:
+    """Чего новый список предпосылок хватился на этой машине: обновление ставить пакеты не вправе."""
+    judge = _SCRIPTS / "lib" / "prerequisites.sh"
+    try:
+        done = subprocess.run(["bash", str(judge), "пакеты"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as error:
+        return [f"предпосылки не осмотрены: {error}"]
+    if done.returncode != 0:
+        return [f"предпосылки не осмотрены (код {done.returncode}): {done.stderr.strip()[-300:]}"]
+    rows = [line.split("\t") for line in done.stdout.splitlines()]
+    return [words if packages == "-" else f"{words} — пакет {packages}"
+            for level, _name, words, packages in rows if level == "обязательное"]
+
+
+def root_part_left() -> list[str]:
+    """Всё, что довезёт только root-часть установки: её места в /etc и недостающие пакеты."""
+    return root_part_gaps() + prerequisite_gaps()
 
 
 def _schedule_gaps(etc: Path) -> list[str]:
@@ -424,6 +444,7 @@ UNREADABLE_CODE = 6   # оборвана, а запись не читается:
 def _unfinished_code() -> int:
     """Код незаконченной постановки со словами в вывод; 0 — такой нет. Жив ли обновлятор, судит
     замок: ядро снимает его со смертью процесса, а pid в записи мог бы достаться чужому."""
+    _name_killed_runs()
     запись = _последняя_постановка()[1]
     if not запись.get(UNFINISHED):
         return 0
@@ -502,9 +523,8 @@ def main(argv: list) -> int:
         def say(text: str) -> None:
             said.append(text)
             _сказать_владельцу(text)
-        итог = поставить(сказать=say,
-                         reset_own="--сбросить-свои" in argv,
-                         despite_reds="--несмотря-на-красные" in argv)
+        итог = _with_outcome("постановка", lambda: поставить(
+            сказать=say, reset_own="--сбросить-свои" in argv, despite_reds="--несмотря-на-красные" in argv))
         if итог.get("поставлено"):   # новые ключи образца — забота обновления, не человека (слово владельца 10.12)
             итог["ключи настроек"] = config_backfill.after_install(КОРЕНЬ, итог.get("архив раскладки"),
                                                                    _позвать_писателя_тревог)
@@ -530,8 +550,8 @@ def main(argv: list) -> int:
         _напечатать_причины("прочая новая красная", итог.get("прочие новые красные"))
         return 1
     if "--откатить" in argv or "--откатить-оборванную" in argv:
-        итог = (откатить_последнюю(сказать=_сказать_владельцу) if "--откатить" in argv
-                else roll_back_interrupted(_сказать_владельцу))
+        итог = _with_outcome("откат", lambda: откатить_последнюю(сказать=_сказать_владельцу)
+                             if "--откатить" in argv else roll_back_interrupted(_сказать_владельцу))
         if итог is None:
             return 0
         if not итог.get("откат удался"):

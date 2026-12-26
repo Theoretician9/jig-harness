@@ -1759,7 +1759,7 @@ def к24_реестр():
     реестр = yaml.safe_load((ЗДЕСЬ.parent / "harness" / "config" / "journals.yaml").read_text(encoding="utf-8")) or {}
     запись_ = (реестр.get("journals") or {}).get(ЖУРНАЛ_ОБНОВЛЕНИЙ)
     проверить(isinstance(запись_, dict), f"в journals.yaml дерева нет журнала «{ЖУРНАЛ_ОБНОВЛЕНИЙ}»")
-    ждём = {"file": "обновления.jsonl", "writers": ["scripts/update_impact.py"], "time_kind": "tz",
+    ждём = {"file": "обновления.jsonl", "writers": ["scripts/update_impact.py", "scripts/lib/updater_report.py"], "time_kind": "tz",
             "event_from": "field:event"}
     проверить({к: запись_.get(к) for к in ждём} == ждём, f"запись журнала {запись_}, ждали {ждём}")
     с = стенд_к24()

@@ -1588,6 +1588,145 @@ def case_gates_timeout_none() -> None:
         путь_плохо(f"прогон по пределу отдал {от_ворот_предел!r}, ждали None")
 
 
+def case_gates_died() -> None:
+    print("── ворота умерли без итоговой строки → None на каждом этапе ──")
+    # Копия сети 26.12: журнал хвоста — заголовок и всё, а строка «=== итог:» бывает и в выводе
+    # вложенной пробы. Итог прогона — только строка с начала; код возврата зелёному не помеха.
+    шапка = "=== ворота харнеса: 26.12 04:57 ===\n"
+    вложенный = "  ПЛОХО · вложенные ворота (код 1)\n       === итог: зелёных 3, красных 1 ===\n"
+    зелёный = "  ок · самотест — === итог: зелёных 3, красных 0 ===\n"
+    жёлтый = "  жёлтый · тон (обкатка, коммит не валит)\n=== итог: зелёных 1, красных 0, жёлтых 1 (обкатка) ===\n"
+    корень = Path(tempfile.mkdtemp(prefix="ворота-умерли-", dir=st.врем))
+    (корень / "scripts").mkdir()
+    прежний_корень, обновление.КОРЕНЬ = обновление.КОРЕНЬ, корень
+    try:
+        for имя, вывод, конец, ждём in (
+                ("после заголовка", шапка, "kill -9 $$", None),
+                ("после заголовка, код 0", шапка, "exit 0", None),
+                ("после красной с вложенным итогом", шапка + вложенный, "kill -9 $$", None),
+                ("после зелёной с вложенным итогом", шапка + зелёный, "kill -9 $$", None),
+                ("законный прогон с жёлтой и кодом 1", шапка + жёлтый, "exit 1", Counter())):
+            (корень / "scripts" / "gates.sh").write_text(f"cat <<'КОНЕЦ'\n{вывод}КОНЕЦ\n{конец}\n", encoding="utf-8")
+            вышло = {}
+            for этап in обновление.ЖУРНАЛЫ_ЭТАПОВ:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    вышло[этап] = обновление.прогнать_ворота(frozenset({"проба"}), этап)
+            if len(вышло) == 4 and all(итог == ждём for итог in вышло.values()):
+                путь_ок(f"ворота: {имя} → {ждём!r} на этапах {', '.join(вышло)}")
+            else:
+                путь_плохо(f"ворота: {имя}: ждали {ждём!r}, вышло {вышло!r}")
+    finally:
+        обновление.КОРЕНЬ = прежний_корень
+
+
+def case_outcome_journal() -> None:
+    print("── итог и номер выпуска — в журнале «обновления» на каждом исходе ──")
+    # Находка копии сети 26.12: в обновления.jsonl был только update.card, чем кончилась постановка — нигде.
+    def release(number: str) -> str:
+        (st.исток / "VERSION").write_text(f"{number}\n", encoding="utf-8")
+        for args in (("add", "-A"), ("commit", "-m", number), ("push", "origin", "master")):
+            гит(*args, где=st.исток)
+        return гит("rev-parse", "HEAD", где=st.исток).stdout.strip()
+
+    def explode():
+        raise RuntimeError("проба: упало посреди постановки")
+
+    old = release("0.25.2")
+    гит("pull", где=st.пакет)
+    new = release("0.25.5")
+    гит("fetch", "origin", "master", где=st.пакет)
+    move = lambda sha: гит("reset", "--hard", sha, где=st.пакет)
+    journal = Path(обновление.конф_модуль.log_dir()) / "обновления.jsonl"
+    if not st.inside(journal, st.STAND):
+        путь_плохо(f"журнал не на стенде: {journal}")
+        return
+    names = ("поставить", "откатить_последнюю", "roll_back_interrupted", "_report_install", "_сказать_владельцу",
+             "_pin_release_key", "_перезапуститься_новой_версией", "_дописать_номер_бота")
+    was = {name: getattr(обновление, name) for name in names}
+    after = обновление.config_backfill.after_install
+    installed = lambda **_: move(new) and {"поставлено": True, "коммит": new, "проверки": "красных 0"}
+    rolled = {"поставлено": False, "беда": "самопроверка не прошла: проба", "откат": old, "откат удался": True}
+    undone = lambda *_a, **_k: move(old) and {"откат удался": True, "откат": old, "откачено": new}
+    # имя, довод, что вернёт работа, на чём стоит пакет до; ждём: исход, итог, выпуск, стоял, стоит
+    table = (
+        ("встало", "--поставить", installed, old, ("ok", "встало", "0.25.5", "0.25.2", "0.25.5")),
+        ("откат", "--поставить", lambda **_: rolled, old, ("error", "откат", "0.25.5", "0.25.2", "0.25.2")),
+        ("исключение", "--поставить", lambda **_: explode(), old,
+         ("refused", "не поставлено", "0.25.5", "0.25.2", "0.25.2")),
+        ("откат по слову", "--откатить", undone, new, ("ok", "откачено", "0.25.5", "0.25.5", "0.25.2")),
+        ("откат оборванной", "--откатить-оборванную", lambda *_a, **_k: {**undone(), "оборвана": True}, new,
+         ("ok", "оборвано, возвращено", "0.25.5", "0.25.5", "0.25.2")),
+        ("постановка нашла оборванную", "--поставить",
+         lambda **_: {"поставлено": False, "оборвана": True, "откат удался": True, "беда": "проба"}, old,
+         ("refused", "оборвано, возвращено", "0.25.5", "0.25.2", "0.25.2")),
+        ("нового нет", "--поставить", lambda **_: {"поставлено": False, "беда": "нового нет"}, old,
+         ("skipped", "нового нет", "0.25.5", "0.25.2", "0.25.2")),
+        ("откатывать нечего", "--откатить-оборванную", lambda *_a, **_k: None, old, None),
+        ("отказ до начала (настоящий: замок занят)", "--поставить", None, old,
+         ("refused", "не поставлено", "0.25.5", "0.25.2", "0.25.2")))
+    try:
+        обновление.config_backfill.after_install = lambda *_a, **_k: None
+        обновление._report_install = lambda *_a, **_k: ""
+        обновление._сказать_владельцу = lambda _text: None
+        обновление._pin_release_key = lambda: ""
+        обновление._перезапуститься_новой_версией = lambda _argv: None
+        обновление._дописать_номер_бота = lambda: None
+        for name, flag, work, base, want in table:
+            move(base)
+            journal.unlink(missing_ok=True)
+            обновление.поставить = work or was["поставить"]
+            обновление.откатить_последнюю = обновление.roll_back_interrupted = work
+            lock = contextlib.nullcontext() if work else обновление._замок_постановки()
+            with lock, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    contextlib.suppress(RuntimeError):
+                обновление.main([flag])
+            rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()] if journal.exists() else []
+            got = [(row["outcome"], *(row["data"][key] for key in ("итог", "выпуск", "стоял", "стоит")))
+                   for row in rows if row["event"] == "update.result"]
+            sha_ok = all(row["data"]["sha"] == new for row in rows if row["event"] == "update.result")
+            if got == ([want] if want else []) and sha_ok:
+                путь_ок(f"журнал обновления: {name} → {want}")
+            else:
+                путь_плохо(f"журнал обновления: {name}: ждали {want}, вышло {rows}")
+        results = lambda: [row["data"] for row in map(json.loads, journal.read_text(encoding="utf-8").splitlines())
+                           if row["event"] == "update.result"]
+        # Убитый обновлятор: начало есть, итога нет. Закрывает следующий запуск, один раз и не при живом.
+        journal.write_text("", encoding="utf-8")
+        обновление.events.emit("проба", "update.start", "ok", journal="обновления",
+                               data={"pid": 4242, "действие": "постановка", "стоял": "0.25.2"})
+        with обновление._замок_постановки():
+            обновление._name_killed_runs()
+        alive = results()
+        обновление._name_killed_runs()
+        обновление._name_killed_runs()
+        killed = [(row["pid"], row["итог"], row["стоял"], row["стоит"]) for row in results()]
+        if not alive and killed == [(4242, "оборвано", "0.25.2", "0.25.2")]:
+            путь_ок("журнал обновления: убитого называет следующий запуск, один раз; живого не трогает")
+        else:
+            путь_плохо(f"журнал обновления: убитый обновлятор: при живом {alive}, потом {killed}")
+        # Ключ в адресе, пароль в адресе и имя файла секрета в «беде»; значения выдуманы и собраны
+        # из кусков: целиком их принял бы за настоящие сторож секретов.
+        token, password = "".join(("tk9XqZ72", "LmWc4RbV", "8sNf3HdY")), "".join(("pw7Gh2", "Kx9Qz"))
+        # Каталог — вне состояния панели: его маска журналов прячет и сама.
+        secrets_dir, обновление.конф_модуль.secrets_dir = обновление.конф_модуль.secrets_dir, lambda: "/srv/stand-keys"
+        named = "/srv/stand-keys/k3Vt8Zp1"
+        journal.write_text("", encoding="utf-8")
+        for trouble in (f"fetch https://git.example/{token}/x.git", f"fetch https://user:{password}@git.example/x", f"нет {named}"):
+            обновление._journal_outcome("постановка", "0.25.2", {"поставлено": False, "беда": trouble})
+        обновление.конф_модуль.secrets_dir = secrets_dir
+        text = journal.read_text(encoding="utf-8")
+        leaked = [what for what, value in (("ключ в адресе", token), ("пароль в адресе", password), ("имя файла", "k3Vt8Zp1"))
+                  if value in text]
+        if not leaked and len(results()) == 3 and "git.example" in text:
+            путь_ок("журнал обновления: ключ и пароль в адресе и имя файла секрета в «беде» скрыты")
+        else:
+            путь_плохо(f"журнал обновления: в «беде» открыто: {leaked}, строк {len(results())}")
+    finally:
+        for name, value in was.items():
+            setattr(обновление, name, value)
+        обновление.config_backfill.after_install = after
+
+
 def dead_builder_entries(entries: dict, root: Path) -> list:
     """Записи «собирает» без сборщика или без документа, который проект ведёт в git.
 
@@ -2225,6 +2364,8 @@ CASES = [
     case_claude_md_builder,
     case_crontab_systemd_rollback,
     case_put_output,
+    case_gates_died,
+    case_outcome_journal,
 ]
 
 

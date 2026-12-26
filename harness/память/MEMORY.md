@@ -1,7 +1,8 @@
 # MEMORY.md — указатель памяти проекта
 
 Грузится каждую сессию. Содержимое записей здесь НЕ дублируется — только
-таблица срабатываний и указатель. Записи — файлы рядом, один факт = один файл.
+таблица срабатываний. Записи — файлы рядом, один факт = один файл. Нет в таблице —
+`grep -ril <слово> память/`; указания владельца дословно — [ORDERS](ORDERS.md).
 
 ## ТАБЛИЦА СРАБАТЫВАНИЙ: когда → что проверить
 
@@ -41,38 +42,8 @@
 | завожу резервный путь (второй демон, `Restart=always`, таймер вместо cron) | выписать, что делал прежний путь ПОМИМО главного, и провести каждый пункт по новому — [[a-new-carrier-without-the-duties]] |
 | пишу условие сигнала («очередь непуста», «задач не в done больше нуля») | при какой ЗДОРОВОЙ жизни оно тоже истинно? тогда сузить признак и завести различение в ДАННЫХ — [[a-signal-that-does-not-discriminate]] |
 | пишу пробу механизма и зову его путём, вшитым от корня репозитория (`КОРЕНЬ / "scripts" / …`, `OBERTKA="scripts/…"`, спецификация `importlib`) | тогда проба судит БОЕВОЙ файл, и испорченная копия мутации до неё не доходит: три пробы одной смены остались зелёными на 7, 3 и 3 мутациях — дать пробе дверь (путь копии приходит из окружения) и назвать её в данных мутаций — [[probe-loads-the-live-mechanism]] |
-
-## Указатель
-
-- [ORDERS](ORDERS.md) — 
-- [a-check-creates-its-own-condition](a-check-creates-its-own-condition.md) — Проверка обязана СОЗДАВАТЬ своё условие, а не надеяться на состояние машины — иначе зеленеет только там, где её писали
-- [a-half-updated-tree](a-half-updated-tree.md) — Права на запись проверяются до первого копирования — иначе раскладка падает посередине
-- [a-new-carrier-without-the-duties](a-new-carrier-without-the-duties.md) — 
-- [a-setting-ignored-in-silence](a-setting-ignored-in-silence.md) — Ключ в неверной секции конфига система игнорирует молча — файл выглядит верным, а строка не работает; гейт установки такие правки не ловит
-- [a-signal-that-does-not-discriminate](a-signal-that-does-not-discriminate.md) — 
-- [a-test-that-depends-on-who-runs-it](a-test-that-depends-on-who-runs-it.md) — Ожидание в тесте не должно зависеть от того, кто и откуда его запустил
-- [an-attached-client-is-not-forever](an-attached-client-is-not-forever.md) — Уважение к подключённому клиенту без срока превращает сторожа в выключенного
-- [an-order-dies-with-the-session](an-order-dies-with-the-session.md) — 
-- [announcement-is-not-a-command](announcement-is-not-a-command.md) — Вопрос, ждущий ответа, нельзя записывать в журнал как исполненное действие — антиповтор задавит и то и другое
-- [answer-arrived-during-rotation](answer-arrived-during-rotation.md) — Пустая очередь inbox не значит «ответа нет» — сообщение могло прийти в окно ротации и лечь сразу в обработано/
-- [backup-next-to-config](backup-next-to-config.md) — Копия конфига в каталоге конфигов сама становится конфигом и ломает то, что чинили
-- [cyrillic-in-bash-names](cyrillic-in-bash-names.md) — Имена переменных bash обязаны быть латиницей — иначе значение печатается в ошибку
-- [exit-closes-the-pane](exit-closes-the-pane.md) — Сессия, созданная командой, при выходе агента закрывается целиком — ждать оболочку в панели бесполезно
-- [feedback-code-bar](feedback-code-bar.md) — Планка кода — стиль Торвальдса + SOLID по духу; признаки просевшей планки перечислены
-- [feedback-command-bans](feedback-command-bans.md) — Запреты на команды держит хук guard_bash (источник истины); здесь — почему каждый запрет существует
-- [feedback-communication](feedback-communication.md) — Владелец читает только Telegram; ack ≤30с, анонсировал — продолжай, интерактивные prompt-ы не использовать, файлы вложением
-- [feedback-data-via-scripts](feedback-data-via-scripts.md) — Когда нужно обработать большой файл, лог или массив данных — обрабатывать скриптом, в контекст брать только вердикт
-- [feedback-effort-max](feedback-effort-max.md) — Когда берусь за архитектурное решение, крупный рефакторинг или сложную отладку — сначала поднять усилие рассуждений
-- [feedback-handover-discipline](feedback-handover-discipline.md) — На каждом рубеже шага пайплайна обновлять docs/handover/SESSION-HANDOFF-<дата>.md — сессия может кончиться в любой момент
-- [feedback-semi-auto](feedback-semi-auto.md) — Полуавтомат — выкат, ротация сессии и необратимое требуют анонса и подтверждения владельца; ответы читать из confirmations.jsonl
-- [feedback-test-not-done](feedback-test-not-done.md) — «Тест зелёный» ≠ «сделано» — завершённое агентом и не проверенное владельцем носит статус test, не done
-- [i1-covers-single-file-deletion](i1-covers-single-file-deletion.md) — И-1 нарушается и без рекурсии — «rm -f» по одному файлу внутри secrets/backup/data сторож пропускал
-- [leaving-without-raising-a-successor](leaving-without-raising-a-successor.md) — Завершать свою сессию можно только вызовом, который тем же действием поднимает преемника
-- [lock-leaked-into-a-child](lock-leaked-into-a-child.md) — Дескриптор лока наследуется потомком — долгоживущий демон держит чужой лок вечно
-- [probe-loads-the-live-mechanism](probe-loads-the-live-mechanism.md) — 
-- [the-departure-was-not-ordered-by-me](the-departure-was-not-ordered-by-me.md) — Когда смену заказал сторож, звать --rotate-now нельзя — второй сторож встанет за локом первого, и оба замрут
-- [the-package-is-the-source-of-the-layout](the-package-is-the-source-of-the-layout.md) — Раскладка копирует пакет → проект, поэтому правка только в $PROJECT_DIR умирает молча
-- [tmux-send-keys-takes-key-name](tmux-send-keys-takes-key-name.md) — tmux send-keys без -l разбирает текст как имя клавиши, а Enter одним вызовом теряется
+| пишу в журнал событие «сделал» там, где только спросил | вопрос, ждущий ответа, — не исполненное действие: антиповтор задавит и то и другое — [[announcement-is-not-a-command]] |
+| очередь inbox пуста, и тянет решить «владелец не ответил» | сообщение могло прийти в окно ротации и лечь сразу в обработано/ — [[answer-arrived-during-rotation]] |
 
 ## Тон общения — отдельным документом
 

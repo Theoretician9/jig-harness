@@ -80,14 +80,96 @@ def _текст_правок(прежний: str, коммит: str, пути: l
             f"```diff\n{дифф}```\n")
 
 
+NOTHING_NEW = "нового нет"
+
+
+def _install_verdict(result: dict, new_reds: list) -> str:
+    if result.get("оборвана"):   # прошлая постановка погибла на середине, эта её вернула
+        return "оборвано, возвращено" if result.get("откат удался") else "оборвано, не возвращено"
+    if result.get("беда") == NOTHING_NEW:
+        return NOTHING_NEW
+    if result.get("поставлено"):
+        clean = (result.get("коммит укладки") or {}).get("ок", True) and not result.get("root-часть") and not new_reds
+        return "встало" if clean else "частично"
+    return "откат" if result.get("откат") else "не поставлено"
+
+
+def _new_reds(result: dict) -> list:
+    return sorted({**(result.get("прочие новые красные") or {}), **(result.get("причины новых красных") or {})})
+
+
+def _package_show(*query: str) -> str:
+    """Ответ git пакета или пусто: журнал не мешает постановке, и пакета может не быть."""
+    try:
+        done = _гит(*query, где=пакет())
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _journal_outcome(action: str, stood: str, result: dict) -> None:
+    """Итог и номер выпуска — строкой update.result в журнал «обновления». «выпуск» — который ставили
+    или откатывали, «стоит» — что в пакете теперь; номера нет в пакете — null."""
+    if action == "откат":
+        done, target = result.get("откат удался"), result.get("откачено") or ""
+        verdict = _install_verdict(result, []) if result.get("оборвана") else "откачено" if done else "не откачено"
+    else:
+        done, target = result.get("поставлено"), _package_show("rev-parse", "--verify", "-q", "FETCH_HEAD")
+        verdict = _install_verdict(result, _new_reds(result))
+    # Имя файла секрета бывает ключом доступа. Маска журналов путь секретов оставляет — он нужен
+    # журналу удалений, — поэтому каталог назван ей здесь.
+    trouble = events._scrub_string("беда", str(result.get("беда") or ""), [конф_модуль.secrets_dir()], [])
+    outcome = "ok" if done else "error" if verdict == "откат" else "skipped" if verdict == NOTHING_NEW else "refused"
+    events.emit("scripts/update.py", "update.result", outcome, journal="обновления",
+                data={"pid": os.getpid(), "действие": action, "итог": verdict, "sha": target or None,
+                      "выпуск": (_package_show("show", f"{target}:VERSION") if target else "") or None,
+                      "стоял": stood or None, "стоит": _package_show("show", "HEAD:VERSION") or None,
+                      "беда": trouble or None})
+
+
+def _name_killed_runs() -> None:
+    """Обновлятор, убитый на ходу, своего итога не пишет: его начало без итога закрывает следующий запуск."""
+    started = {}
+    for row in _строки_jsonl(Path(events.log_dir()) / "обновления.jsonl"):
+        data = row.get("data") or {}
+        if row.get("event") == "update.start":
+            started[data.get("pid")] = data
+        elif row.get("event") == "update.result":
+            started.pop(data.get("pid"), None)
+    if not started:
+        return
+    with _замок_постановки() as free:   # замок занят — начавший ещё жив
+        for pid, data in started.items() if free else ():
+            events.emit("scripts/update.py", "update.result", "error", journal="обновления",
+                        data={"pid": pid, "действие": data.get("действие"), "итог": "оборвано", "стоял": data.get("стоял"),
+                              "стоит": _package_show("show", "HEAD:VERSION") or None, "беда": "обновлятор убит, итога не оставил"})
+
+
+def _with_outcome(action: str, run) -> dict | None:
+    """Постановка или откат, чей итог ложится в журнал на каждом исходе, и на исключении тоже.
+    None — откатывать нечего: действия не было, строк нет."""
+    _name_killed_runs()
+    stood = _package_show("show", "HEAD:VERSION")
+    if action == "постановка":
+        events.emit("scripts/update.py", "update.start", "ok", journal="обновления",
+                    data={"pid": os.getpid(), "действие": action, "стоял": stood or None})
+    try:
+        result = run()
+    except BaseException as trouble:
+        _journal_outcome(action, stood, {"беда": f"исключение {type(trouble).__name__}, "
+                                                 f"{'; '.join(f'{Path(f.filename).name}:{f.lineno}' for f in traceback.extract_tb(trouble.__traceback__)[-1:])}"})
+        raise
+    if result is not None:
+        _journal_outcome(action, stood, result)
+    return result
+
+
 def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
     """Отчёт хозяину после КАЖДОЙ постановки (слово владельца 09.12): блок YAML для счёта
     «встало от каждой копии» и сказанное владельцу. → слово об отказе двери или пусто."""
     layout, root_gaps = result.get("коммит укладки") or {}, result.get("root-часть")
-    new_reds = sorted({**(result.get("прочие новые красные") or {}), **(result.get("причины новых красных") or {})})
-    clean = layout.get("ок", True) and not root_gaps and not new_reds
-    verdict = (("встало" if clean else "частично") if result.get("поставлено")
-               else "откат" if result.get("откат") else "не поставлено")
+    new_reds = _new_reds(result)
+    verdict = _install_verdict(result, new_reds)
     data = {"отчёт-установки": 1,
             "до": (before or "")[:7], "после": (result.get("коммит") or "")[:7],
             "время": datetime.now().astimezone().isoformat(timespec="seconds"), "минут": minutes,
@@ -95,6 +177,7 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
             "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
             "ключи настроек": result.get("ключи настроек"),
+            "хвост": (result.get("хвост") or {}).get("исход"),
             "находка": result.get("находка") or None}
     if result.get("ключ выпуска"):
         data["ключ выпуска"] = result["ключ выпуска"]

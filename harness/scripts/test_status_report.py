@@ -3169,7 +3169,22 @@ def case_human_evolution_titles(stand: Path) -> None:
                 not any(slug in shown for slug in EVO_SLUGS), shown)
 
 
+def case_unanswered_letters(stand: Path) -> None:
+    """Письма копий без ответа: строку даёт evolution-net.py проекта; его отказ отчёта не роняет."""
+    tool = stand / "project" / "scripts" / "evolution-net.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    journal = write_journal(stand, [launch("c-U1", "Код", "harness-worker", "sonnet", ts=at(30))])
+    tool.write_text('import sys\nprint("⚠ письма копий без ответа: 2, довод " + sys.argv[1])\n', encoding="utf-8")
+    out = run_report(stand, journal)
+    PROBE.check("БОЛЬНОЙ: письма без ответа названы в отчёте статуса",
+                "⚠ письма копий без ответа: 2, довод --без-ответа" in out.splitlines(), out)
+    tool.write_text('import sys\nprint("⚠ письма копий без ответа: 2")\nsys.exit("нет клона")\n', encoding="utf-8")
+    out = run_report(stand, journal)
+    PROBE.check("отказ сети: отчёт есть, строки о письмах нет", bool(out) and "письма копий" not in out, out)
+
+
 CASES = (
+    ("(105) письма копий без ответа — строкой в отчёте", case_unanswered_letters),
     ("(1) нет работающих → «пока ничего», без метки → «прочее 1»", case_empty_doing),
     ("(2) группировка по задачам: «делали/делают» с подписями и ролями", case_nesting),
     ("(3) потолок из данных, строки ≤ 80", case_ceiling),

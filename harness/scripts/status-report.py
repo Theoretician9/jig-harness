@@ -1146,6 +1146,20 @@ def abandoned_line(log_dir: str) -> str:
     return f"брошено веток: {count}" if count else ""
 
 
+def unanswered_line(project: str) -> str:
+    """«письма копий без ответа: …» из evolution-net.py проекта — та же строка, что на старте смены; сети нет — строки нет."""
+    tool = Path(project) / "scripts" / "evolution-net.py"
+    if not project or not tool.is_file():
+        return ""
+    try:
+        done = subprocess.run([sys.executable, str(tool), "--без-ответа"], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "письма копий не сосчитаны: счёт не уложился в срок"
+    except OSError:
+        return ""
+    return "" if done.returncode else done.stdout.strip()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--журнал-вызовов", dest="journal")
@@ -1221,7 +1235,7 @@ def main() -> int:
     finished = lambda n: task_finished(n, cards, project, umbrellas_done)
     continued = lambda n: continued_by_other(n, launches)
     account = account_line()
-    tail = "".join("\n" + line for line in (abandoned_line(log_dir), account) if line)
+    tail = "".join("\n" + line for line in (abandoned_line(log_dir), unanswered_line(project), account) if line)
     text = assemble(Report(sections, lost_items(lost, titles, labels, finished, continued), upcoming, fallback),
                     ceiling - len(tail))
     text += tail

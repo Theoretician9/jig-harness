@@ -39,6 +39,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 
@@ -3506,27 +3507,135 @@ def mail_wake(base: Path, keys: Keys) -> None:
     check("MW5 третий тик: толчков 1, входящих 1", (0, 1, 1), (r.rc, len(st.kicks()), len(b.inbox())))
 
 
+def letters_waiting(text: str) -> int:
+    """Сколько писем ждёт по строке счётчика: свежие и «старше 14 суток» вместе."""
+    return sum(int(a or b) for a, b in re.findall(r"без ответа: (\d+)|и ещё (\d+) старше", text))
+
+
 def mail_unanswered(base: Path, keys: Keys) -> None:
     """Счёт писем без ответа по клону: письмо отправителю гасит его прежние письма, чужой ящик не в счёт.
-    Основа стенда уже несёт в ящик HarnessY два письма — от HarnessX и от HarnessZ (base_tree)."""
+    Основа стенда уже несёт в ящик HarnessY два письма — от HarnessX и от HarnessZ (base_tree);
+    страницы HarnessZ в сети нет, его письмо числится за хозяином и ответа не просит."""
     st, a, b = mail_stand(base, keys, "mail-unanswered")
 
     def count() -> tuple:
         b.run("--читать")
         r = b.run("--без-ответа")
-        return r.rc, r.out.strip().split(",")[0]
+        return r.rc, letters_waiting(r.out)
 
-    check("MU1 два письма основы без ответа названы", (0, "⚠ письма копий без ответа: 2"), count())
+    check("MU1 письмо копии без ответа названо", (0, 1), count())
     st.add({mail_path(MAIL_A, MAIL_B, "one"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
     st.add({mail_path(MAIL_A, MAIL_B, "two"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
     # MU2 — краснеет, если письма в мой ящик не сосчитаны
-    check("MU2 ещё два письма без ответа — четыре", (0, "⚠ письма копий без ответа: 4"), count())
+    check("MU2 ещё два письма без ответа — три", (0, 3), count())
     st.add({mail_path(MAIL_B, MAIL_A, "reply"): entry(MAIL_B, "ответ", to=MAIL_A, body=MAIL_BODY)}, keys.w)
     # MU3 — краснеет, если моё письмо отправителю прежних его писем не гасит или гасит чужие
-    check("MU3 после моего письма HarnessX ждёт только письмо HarnessZ", (0, "⚠ письма копий без ответа: 1"), count())
+    check("MU3 после моего письма HarnessX не ждёт ничего", (0, 0), count())
     st.add({mail_path(MAIL_A, MAIL_B, "three"): entry(MAIL_A, "вопрос", to=MAIL_B, body=MAIL_BODY)}, keys.x)
     # MU4 — краснеет, если прежний ответ гасит и новое письмо
-    check("MU4 новое письмо после ответа снова ждёт", (0, "⚠ письма копий без ответа: 2"), count())
+    check("MU4 новое письмо после ответа снова ждёт", (0, 1), count())
+
+
+def mail_host_answers(base: Path, keys: Keys) -> None:
+    """Письмо хозяина ждёт, если просит ответа; гасит его ответ, который это письмо называет, а не любая находка.
+    Случаи — виды писем и ответов из сверки шести копий 26.12, тексты стендовые."""
+    st, _a, b = mail_stand(base, keys, "mail-host")
+    host, today = "HostCoding", time.strftime("%Y-%m-%d")
+    st.add({f"серверы/{host}.md": f"# {host}\nстенд\n".encode()}, keys.host)
+
+    def count(who: MailCopy = b) -> int:
+        who.run("--читать")
+        return letters_waiting(who.run("--без-ответа").out)
+
+    def delta(step, *args) -> int:
+        was = count()
+        step(*args)
+        return count() - was
+
+    def from_host(gist: str, body: str, day: str = today) -> None:
+        st.add({f"почта/{MAIL_B}/{day}-{host}-{gist}.md": entry(host, "вопрос", to=MAIL_B, body=body)}, keys.host)
+
+    def finding(gist: str, body: str) -> None:
+        st.add({f"находки/{MAIL_B}/{today}-{gist}.md": entry(MAIL_B, body=body)}, keys.w)
+
+    def to_host(gist: str, body: str) -> None:
+        st.add({f"почта/host/{today}-{MAIL_B}-{gist}.md": entry(MAIL_B, "ответ", to="host", body=body)}, keys.w)
+
+    asked = (("claude-code-2-1-354", "Обновите CLI.\nОтвет — одной строкой: версия."), ("v0-25-5", "Нужен ответ\n1. Итог."),
+             ("perehod-na-nikita-f3d", "Ответ одной строкой: перешли или нет."),
+             ("root-doors-live-facts", "Не хватает фактов. Пришлите находкой вывод команд."),
+             ("huk-iz-semeni", "Возьмите строку. Ответьте, сколько было отказов."))
+    # MH1 — краснеют, если просьба хозяина не узнана: письмо, которое ждёт, не в счёте
+    for gist, body in asked:
+        check(f"MH1 письмо {gist} просит ответа — ждёт", 1, delta(from_host, gist, body))
+    # MH2 — краснеют, если в счёт идёт письмо, где ответа не просят или просят только на случай беды
+    for gist, body in (("klyuch-ne-prosit", "Просьбу владельцу больше не слать."),
+                       ("obnovlyaytes", "Обновитесь. Не встало — пришлите строки."),
+                       ("vernut", "Проверьте замок; не догонит — пришлите ошибку."),
+                       ("proverka", "Пришлите журнал, если упадёт.")):
+        check(f"MH2 письмо {gist} ответа не просит — не в счёте", 0, delta(from_host, gist, body))
+    # MH3 — краснеют, если находка или письмо о другом гасит письмо хозяина (блокер ревью: так пропали 7 просьб)
+    check("MH3 находка о другом не гасит ничего", 0, delta(finding, "gates-red", "Красны ворота раскладки 10.25.5 и 0.25.51."))
+    check("MH3 письмо о другом в ящик host не гасит ничего", 0, delta(to_host, "disk", "Диск занят на 90 %."))
+    check("MH3 отчёт обновлятора не гасит ничего", 0, delta(finding, "update-abcdef0-report-045700-ok", "Встало 0.25.5."))
+    # MH4 — краснеют, если ответ, который называет письмо, его не гасит или гасит соседей
+    check("MH4 номер выпуска в имени находки (0255) — одно письмо снято", -1, delta(finding, "otvet-0255", "Встало."))
+    check("MH4 номер в тексте письма (2.1.354) — одно письмо снято", -1, delta(to_host, "cli", "CLI 2.1.354, отвечает."))
+    check("MH4 метка f3d — одно письмо снято", -1, delta(finding, "pereshli", "Смена на nikita.f3d."))
+    check("MH4 имя файла письма — одно письмо снято", -1,
+          delta(finding, "facts", f"Ответ на {today}-{host}-root-doors-live-facts.md: вывод ниже."))
+    out = b.run("--без-ответа").out
+    # MH5 — краснеет, если старое письмо прячется молча или числится свежим
+    from_host("starye-fakty", "Пришлите версию.", day="2026-11-12")
+    b.run("--читать")
+    check("MH5 письмо старше 14 суток — отдельным числом той же строки", (1, True),
+          (b.run("--без-ответа").out.count("\n"), "и ещё 2 старше 14 суток" in b.run("--без-ответа").out))
+    check("MH5 до него старше было 1 — письмо основы стенда", True, "и ещё 1 старше 14 суток" in out)
+    st.tick()
+    r = st.run("--без-ответа")
+    # MH6 — краснеет, если хозяин не видит писем, которые копии кладут в ящик host
+    check("MH6 хозяин видит письмо копии в ящике host", (0, True), (r.rc, MAIL_B in r.out))
+
+
+def mail_no_answer_needed(base: Path, keys: Keys) -> None:
+    """Отказ автора от ответа, замена новым выпуском и ссылка гасят письмо; настоящий вопрос из счёта не пропадает."""
+    st, _a, b = mail_stand(base, keys, "mail-no-answer")
+
+    def count() -> int:
+        b.run("--читать")
+        return letters_waiting(b.run("--без-ответа").out)
+
+    def added(gist: str, body: str) -> int:
+        was = count()
+        st.add({mail_path(MAIL_A, MAIL_B, gist): entry(MAIL_A, "вопрос", to=MAIL_B, body=body)}, keys.x)
+        return count() - was
+
+    # MN1 — краснеют, если явный отказ автора от ответа не гасит письмо
+    for number, body in enumerate(("Всё выкачено.\n\nОтвет не нужен.", "Проверка почты. Отвечать не нужно.",
+                                   "Готово.\nОт вас ничего не нужно.")):
+        check(f"MN1 «{body.splitlines()[-1]}» последней строкой — в счёт не идёт", 0, added(f"no-{number}", body))
+    # MN2 — краснеют, если слова об ответе прячут письмо, которое ответа ждёт
+    for number, body in enumerate(("Ответ не нужен, если всё работает; иначе пришлите тело.",
+                                   "По пункту 1 ответ не нужен.\nПришлите журнал сборки.",
+                                   "Когда выкат?\nПо остальному — тишина. Ответ не нужен.",
+                                   "Ответ не нужен.\nПришлите журнал сборки.")):
+        check(f"MN2 «{body.splitlines()[0]}» — письмо ждёт ответа", 1, added(f"yes-{number}", body))
+    check("MN3 письмо о выпуске ждёт", 1, added("release-0-14-2", "Поставьте 0.14.2 и пришлите отчёт."))
+    # MN4 — краснеет, если прежний выпуск висит после письма о новом: новое ждёт, прежнее ушло
+    check("MN4 письмо о более новом выпуске сменяет прежнее", 0, added("v0-25-5", "Поставьте 0.25.5 и пришлите отчёт."))
+    check("MN5 вопрос о выпуске ждёт", 1, added("why-0-26-1", "Почему 0.26.1 откатился?"))
+    # MN6 — краснеет, если новый выпуск прячет вопрос: сменилось лишь письмо о 0.25.5, без вопроса
+    check("MN6 вопрос о прежнем выпуске новым письмом не снят", 0, added("v0-27-0", "Поставьте 0.27.0."))
+    check("MN6 выпуск с вопросом ждёт", 1, added("v0-28-0", "Ставите 0.28.0 сами?")
+          + added("v0-29-0", "Поставьте 0.29.0."))
+    # MN7 — краснеет, если сменой сочтено любое позднее письмо автора, а не письмо о выпуске
+    check("MN7 два письма на разные темы — оба ждут", 2, added("clip-005", "Пришлите ролик 005.")
+          + added("clip-006", "Пришлите ролик 006."))
+    was = count()
+    st.add({f"находки/{MAIL_B}/{MAIL_DAY}-links.md": entry(
+        MAIL_B, body=f"Ответ на {Path(mail_path(MAIL_A, MAIL_B, 'clip-005')).name}: ролик отдан.")}, keys.w)
+    # MN8 — краснеет, если ссылка на имя письма не гасит именно его или гасит соседей
+    check("MN8 находка со ссылкой гасит названное письмо копии, и только его", 1, was - count())
 
 
 def mail_dots(base: Path, keys: Keys) -> None:
@@ -3608,6 +3717,8 @@ def section_mail(base: Path, keys: Keys) -> None:
     mail_live(base, keys)
     mail_wake(base, keys)
     mail_unanswered(base, keys)
+    mail_host_answers(base, keys)
+    mail_no_answer_needed(base, keys)
 
 
 SECTIONS = {"keys": section_keys, "root": section_root, "judge": section_judge,

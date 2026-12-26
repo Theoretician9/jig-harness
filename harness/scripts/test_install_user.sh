@@ -50,7 +50,7 @@ chmod +x "$HOME/.local/bin/claude"
 EOS'
 mk crontab 'echo "crontab $*" >> "$CALLS/crontab"
 case "$1" in -l) [ -f "$CRONTAB_STORE" ] && cat "$CRONTAB_STORE" || { echo "no crontab" >&2; exit 1; } ;;
-  -) cat > "$CRONTAB_STORE" ;; *) exit 2 ;; esac'
+  -) [ -z "${CRONTAB_DENIED:-}" ] || { echo "not allowed" >&2; exit 1; }; cat > "$CRONTAB_STORE" ;; *) exit 2 ;; esac'
 mk tmux 'echo "tmux $*" >> "$CALLS/tmux"; exit 0'
 
 # ── подставной пакет ────────────────────────────────────────────────────────
@@ -122,6 +122,7 @@ check "А: убитая по памяти проверка не гасит юн�
 check "А: user-юнит агента" 'grep -q "start-agent.sh" "$H/.config/systemd/user/harness-agent.service" 2>/dev/null'
 check "А: linger просился у loginctl" 'grep -q "enable-linger proba" "$T/linger/calls/loginctl"'
 check "А: итог списком в конце" 'tail -n 30 "$O" | grep -q "без root:"'
+check "А: итог называет режим обновлений и команду смены" 'tail -n 30 "$O" | grep "режим auto " | grep -q "write-key.py UPDATE_MODE"'
 check "А: ни одной записи вне HOME" '[ -z "$(cd "$T/linger" && find . -newer before ! -path "./home*" ! -path "./calls*" ! -path ./crontab ! -path ./out ! -path ./rc ! -path . ! -path ./tmp -print)" ] && [ -z "$(ls -A "$T/linger/tmp")" ]'
 
 # Б. linger не дали: tmux-сессия и @reboot в crontab.
@@ -132,6 +133,9 @@ check "Б: агент поднят сразу (start-agent.sh)" '[ -s "$T/noling
 check "Б: @reboot в crontab" 'grep -q "^@reboot .*start-agent.sh" "$T/nolinger/crontab"'
 check "Б: «без root:» про user-юнит" 'grep -q "^без root:.*linger" "$O"'
 check "Б: user-юнита нет" '[ ! -e "$T/nolinger/home/.config/systemd/user/harness-agent.service" ]'
+
+run nocron CRONTAB_DENIED=1
+check "Б: crontab не принят — «не сделано», а не «сделано»" '[ "$(cat $T/nocron/rc)" = 1 ] && grep -q "НЕ СДЕЛАНО: crontab" "$T/nocron/out" && ! grep -q "сделано: crontab" "$T/nocron/out"'
 
 # В. повтор на стенде А: crontab не двоится.
 ( cd "$T/linger/home" && env -i HOME="$T/linger/home" USER=proba LOGNAME=proba TMPDIR="$T/linger/tmp" \
@@ -173,19 +177,28 @@ if [ -z "$ust" ]; then
   done
 fi
 # Патч хука лежит в каталоге задачи проекта; в пакете хук уже вшит и патч не нужен.
-patch=${USER_MODE_PATCH_UNDER_TEST:-$(ls "$here"/.tasks/*/USTANOVIT-user-mode.patch 2>/dev/null | head -1)}
+patch=${USER_MODE_PATCH_UNDER_TEST:-$(ls "$here"/.tasks/*/USTANOVIT-remaining-findings.patch 2>/dev/null | head -1)}
 if [ -n "$ust" ]; then
   E="$T/ust"; mkdir -p "$E/harness/scripts"
   cp "$ust" "$E/USTANOVIT.sh"
   if ! grep -q "install-user.sh" "$E/USTANOVIT.sh"; then
-    if [ -f "$patch" ] && (cd "$E" && git apply "$patch" 2>/dev/null); then ok "Е: патч ложится на USTANOVIT.sh"
+    if [ -f "$patch" ] && (cd "$E" && git apply --include=USTANOVIT.sh "$patch" 2>/dev/null); then ok "Е: патч ложится на USTANOVIT.sh"
     else bad "Е: патч $patch не ложится на USTANOVIT.sh"; fi
   fi
   printf 'exit 0\n' > "$E/harness/razlozhit-harnes.sh"
   printf 'echo "ПУТЬ-ПОЛЬЗОВАТЕЛЯ $*"\n' > "$E/harness/scripts/install-user.sh"
-  out=$(env -i HOME="$T" PATH="$T/stub:$T/sys" CALLS="$T/calls" bash "$E/USTANOVIT.sh" --resume 2>&1)
+  # Группы — свои у стенда: на машине пробы агент сам бывает в группе sudo.
+  mkdir "$E/bin"
+  printf '#!/bin/bash\n[ "$1" = -nG ] && { echo "$GROUPS_OF_USER"; exit; }\nexec "%s" "$@"\n' "$(readlink -f "$T/sys/id")" > "$E/bin/id"
+  chmod +x "$E/bin/id"
+  start() { env -i HOME="$T" PATH="$E/bin:$T/stub:$T/sys" CALLS="$T/calls" GROUPS_OF_USER="$1" bash "$E/USTANOVIT.sh" --resume 2>&1; }
+  out=$(start "proba users")
   check "Е: без root и sudo — передано install-user.sh с доводами" 'grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ --resume" <<<"$out"'
   check "Е: «нужен root» не печатается" '! grep -q "нужен root" <<<"$out"'
+  # sudo с паролем: человек забыл sudo, и урезанная установка молча была бы не той, что он ждёт.
+  out=$(start "proba sudo")
+  check "Е: человек в группе sudo — урезанная установка сама не идёт" '! grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ" <<<"$out"'
+  check "Е: отказ называет обе двери" 'grep -q "sudo bash " <<<"$out" && grep -q "install-user.sh" <<<"$out"'
 else
   echo "SKIP: Е — USTANOVIT.sh не найден (нет пакета рядом)"
 fi

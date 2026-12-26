@@ -1147,7 +1147,7 @@ def unread_reason(text: str | None) -> str:
     """Почему красные_из_вывода не прочла итог: прогона нет, строки итога нет или выбранное не прогнано."""
     if text is None:
         return "прогона ворот нет"
-    if "=== итог:" not in text:
+    if not re.search(r"^=== итог:", text, re.M):
         return "итога нет — " + text.strip()[-300:]
     return " | ".join(line.strip() for line in text.splitlines() if "выбрано, не прогнано:" in line)
 

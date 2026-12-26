@@ -567,9 +567,12 @@ if [ -f "$queue_tool" ] && [ -f "$project_dir/dev-map.yaml" ]; then
 fi
 
 # Письма копий, на которые смена не ответила: после ротации их помнила только память, и письма
-# лежали часами. Сети нет или клона нет — строки нет.
+# лежали часами. Сети нет или клона нет — строки нет; вышел срок — так и сказано.
 letters_tool="$project_dir/scripts/evolution-net.py"
-[ ! -f "$letters_tool" ] || timeout 10 python3 "$letters_tool" --без-ответа 2>/dev/null || true
+if [ -f "$letters_tool" ]; then
+  timeout 10 python3 "$letters_tool" --без-ответа 2>/dev/null
+  [ $? -ne 124 ] || echo "⚠ письма копий не сосчитаны: счёт не уложился в 10 с — python3 scripts/evolution-net.py --без-ответа"
+fi
 
 # Заявки помощников на файлы (scripts/hooks/file_claim_guard.py); список — scripts/who-writes.py.
 echo "заняты файлы: $(python3 "$project_dir/scripts/who-writes.py" --count 2>/dev/null || echo '?')"

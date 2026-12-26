@@ -240,7 +240,9 @@ def _scrub_string(key: str, value: str, key_dirs: list[str], mangled: list[str])
         value, hits = re.subn(pattern, "<путь-ключ>", value)
         if hits:
             mangled.append("path-key")
-    for secret in patterns.секреты_в_речи(value):
+    # Ключ внутри адреса судья речи пропускает; предмет согласия (SUBJECT_KEY) сверяют буква в букву.
+    in_addresses = [] if key == SUBJECT_KEY else patterns.ключи_в_адресах(value)
+    for secret in dict.fromkeys([*patterns.секреты_в_речи(value), *in_addresses]):
         # Диапазон двух git-хэшей — предмет согласия на пуш, а не секрет: без него
         # запись запроса кнопки теряет предмет и «Да» не сходится с воротами.
         # Хэши выката, публикации и спеки несёт ключ «цель»: без них «Да» не сходится с воротами.

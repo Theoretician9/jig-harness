@@ -3149,7 +3149,7 @@
     - '«Убрал по истории пакета» по всем «снят», без пометки журнала — снятое по описи сосчитано историей (UZ7)'
     - 'владельцу не сказано, что убрано по истории и по описи (UZ7)'
   scripts/test_update.py:
-    механизм: [scripts/update.py, scripts/lib/updater_after_layout.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py, scripts/lib/updater_preflight.py, scripts/lib/updater_reds.py]
+    механизм: [scripts/update.py, scripts/lib/updater_after_layout.py, scripts/lib/updater_gates.py, scripts/lib/updater_install.py, scripts/lib/updater_preflight.py, scripts/lib/updater_reds.py, scripts/lib/updater_report.py, scripts/lib/events.py]
     доказательство: python3 scripts/test_update.py
     подмена: из-копии
     мутация:
@@ -3178,6 +3178,12 @@
     - 's@^                 "GATES_RUN_TIMEOUT_SEC": str(предел)}) as proc:$@                 }) as proc:@'
     - 's@(_начало_прогона(данные\["run"\]) or когда, когда, Counter())@(когда, когда, Counter())@'
     - 's/^            поток.reconfigure(line_buffering=True)$/            pass/'
+    - 's/^    if not ИТОГ_ПРОГОНА.search(текст):$/    if "=== итог:" not in текст:/'
+    - 's/^    except BaseException as trouble:$/    except KeyError as trouble:/'
+    - 's/"error" if verdict == "откат" else "skipped"/"refused" if verdict == "откат" else "skipped"/'
+    - 's@\*patterns.секреты_в_речи(value), \*in_addresses@*patterns.секреты_в_речи(value)@'
+    - 's@, \[конф_модуль.secrets_dir()\], \[\])$@, [], [])@'
+    - 's@for pid, data in started.items() if free else ():@for pid, data in started.items():@'
     мутация_случай:
     - файл, правленный ЗДЕСЬ, уходит в «обновить» — правка владельца затирается молча
     - красная самопроверка не откатывает пакет — обновление остаётся на сломанном коммите
@@ -3204,6 +3210,12 @@
     - 'V3д: gates.sh со своим пределом 5400 обрывает прогон раньше постановки (копии сети 15.11)'
     - 'V3д: стена прогона от первой проверки, а не от метки начала прогона'
     - 'вывод --поставить в файл идёт через буфер — журнал обновления пуст до конца постановки'
+    - 'ворота умерли, а строка «=== итог:» вложенной пробы принята за итог прогона — оборванный прогон прочитан чистым'
+    - 'исключение посреди постановки не оставляет строки update.result в журнале «обновления»'
+    - 'откат постановки записан в журнал «обновления» отказом, а не ошибкой'
+    - 'ключ и пароль внутри адреса ложатся в журнал «обновления» открыто'
+    - 'имя файла секрета ложится в журнал «обновления» открыто'
+    - 'живой обновлятор записан оборванным'
   # check-typical-copy.py: стенд типовой копии видит красные данных копии.
   scripts/test_typical_copy.py:
     механизм: scripts/check-typical-copy.py
@@ -8325,7 +8337,7 @@
     - 's@^                if time.monotonic() - started >= WRITE_DEADLINE_S:$@                if (tries := locals().get("tries", 0) + 1) > 3:@'
     - 's/^WRITE_DEADLINE_S = 2.0$/WRITE_DEADLINE_S = 0.0/'
     - 's/json.dumps(row, ensure_ascii=False, default=str)/json.dumps(row, ensure_ascii=False, default=str, separators=(",", ":"))/g'
-    - 's/^    for secret in patterns.секреты_в_речи(value):$/    for secret in []:/'
+    - 's/^    for secret in dict.fromkeys(\[\*patterns.секреты_в_речи(value), \*in_addresses\]):$/    for secret in []:/'
     - 's/^    if key in DIGEST_KEYS and HASH_VALUE.fullmatch(value):$/    if key in DIGEST_KEYS:/'
     - 's/(config.конфиг().get("PANEL_STATE_DIR"),)/(config.конфиг().get("PANEL_STATE_DIR"), config.конфиг().get("SECRETS_DIR"))/'
     - 's/^MAX_VALUE_CHARS = 4000$/MAX_VALUE_CHARS = 2000/'
@@ -10417,6 +10429,7 @@
     - 's/^    title = evolution_title(str(card.get("title") or "").strip())$/    title = str(card.get("title") or "").strip()/'
     - 's/^        return f"Находка копии{sender}, не разобрана"$/        return f"? от копии{sender}"/'
     - 's/^    sender = "" if sender == EVOLUTION_KIND_UNKNOWN else f" {sender}"$/    sender = f" {sender}"/'
+    - 's/abandoned_line(log_dir), unanswered_line(project), account/abandoned_line(log_dir), account/'
     мутация_случай:
     - 'метка после конца W1: задача осталась в ДЕЛАЕТСЯ со строкой «делают:»'
     - '--отметить ISO: код 0, в $LOG_DIR/status-report.last ровно это время'
@@ -10492,6 +10505,7 @@
     - '(104 H4) БОЛЬНОЙ: в названиях нет латинского ярлыка находки'
     - '(104 H4) БОЛЬНОЙ (отчёт 01:4x «? от copy-a»): в названиях нет одинокого «?»'
     - '(104 H4) БОЛЬНОЙ (отчёт 01:4x «? от copy-a»): в названиях нет одинокого «?» (неизвестная копия)'
+    - '(105) письма копий без ответа не доходят до отчёта статуса'
   scripts/./test_status_report.py:
     # tg_send.sh --статус: метка пишется после доставки (sr3).
     механизм: scripts/tg_send.sh
@@ -13654,6 +13668,7 @@
     - 's@if (\$i == "") reject@if (0) reject@'
     - 's@if (\$6 != "-" && names@if (0 \&\& names@'
     - 's@    esac || return 1@    esac@'
+    - 's@ != права \] || return 0@ != права ] || return 2@'
     мутация_случай:
     - 'строка в списке — осмотр машины называет'
     - 'установка без root отказывает и называет строку'
@@ -13663,6 +13678,37 @@
     - 'пустое поле пакетов — отказ кодом 2 со словами'
     - 'шаг_2: команда в имени пакета не исполнена'
     - 'нет самого python3 — судья называет его и модули, а не отказывает'
+    - 'строки нет — осмотр о ней молчит'
+  scripts/./test_prerequisites_one_list.py:
+    механизм: scripts/update.py
+    доказательство: python3 scripts/./test_prerequisites_one_list.py
+    подмена: из-копии
+    мутация:
+    - 's@^    return root_part_gaps() + prerequisite_gaps()$@    return root_part_gaps()@'
+    мутация_случай:
+    - 'обновление, список со-строкой: пробел root-части с пакетом'
+  scripts/././test_prerequisites_one_list.py:
+    механизм: harness/demons/server_hygiene_check.py
+    доказательство: python3 scripts/././test_prerequisites_one_list.py
+    подмена: из-копии
+    мутация:
+    - 's@^            if пакеты != "-":$@            if False:@'
+    - 's@^            elif группа == "пакеты":@            elif False:@'
+    мутация_случай:
+    - 'осмотр называет, чем поставить пакет'
+    - 'осмотр: ставит не apt, а шаг установщика — назван повтор установки'
+  scripts/test_copy_mechanisms.py:
+    механизм: scripts/verify-mechanisms.py
+    доказательство: python3 scripts/test_copy_mechanisms.py
+    подмена: VERIFY_MECHANISMS_UNDER_TEST
+    мутация:
+    - 's@^    if вместе is пакетный and слой and слой.exists():$@    if False:@'
+    - 's@^        return 1 if упало else 0$@        return 0@'
+    - 's@ and not слой_копии:$@:@'
+    мутация_случай:
+    - 'слой не читается'
+    - 'своя самопроверка красная'
+    - 'свой хук красный'
   scripts/test_install_user.sh:
     механизм: harness/config/prerequisites.txt
     доказательство: bash scripts/test_install_user.sh
@@ -13675,6 +13721,14 @@
     - 'Г: nojq — отказ называет пакет jq'
     - 'Г: noyaml — отказ называет пакет python3-yaml'
     - 'Г: nocrontab — отказ называет пакет cron'
+  scripts/./test_install_user.sh:
+    механизм: scripts/install-user.sh
+    доказательство: bash scripts/./test_install_user.sh
+    подмена: INSTALL_USER_UNDER_TEST
+    мутация:
+    - 's@^  } | crontab -; then$@  } | crontab - || true; then@'
+    мутация_случай:
+    - 'Б: crontab не принят — «не сделано», а не «сделано»'
   scripts/test_warden_no_transcripts.sh:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_warden_no_transcripts.sh
@@ -15272,13 +15326,15 @@
     - 's@        return {"поставлено": True, "коммит": ответ\["коммит"\], "проверки": строка@        return {"поставлено": not итог_хвоста.get("новые"), "коммит": ответ["коммит"], "проверки": строка@'
     - 's@основа=Красные(выбор\.reds) if выбор\.reds is not None and выбор\.service else None,@основа=Красные(выбор.reds) if выбор.reds is not None else None,@'
     - 's@основа=Красные(выбор\.reds) if выбор\.reds is not None and выбор\.service else None,@основа=Красные(выбор.reds or {}),@'
-    - 's@^    if НЕ_ПРОГНАНО\.search(текст):$@    if False:@'
+    - 's@^    if пропуск and (not не_шли or не_шли == set(хвост)):$@    if False:@'
     - 's@env={\*\*os\.environ, "GATES_TIMING_DIR": str(свой_журнал),@env={**os.environ,@'
     - 's@^    _этап(проверить, "хвост")$@    pass@'
     - 's@"хвост": "update-gates-tail.log",@"хвост": "update-gates.log",@'
     - 's@^            _позвать_писателя_тревог(\["--resolve", ключ\])$@            pass@'
     - 's@ if з.get("гейт") not in зелёные}$@ if False}@'
     - 's@ - set(итог_хвоста.get("красные", ())),$@,@'
+    - 's@^        сказать(_tail_not_run_words(коммит, f"остальные.*$@        pass@'
+    - 's@if пропуск and (not не_шли or не_шли == set(хвост)):$@if пропуск:@'
     мутация_случай:
     - 'Хвост: один зов — выбор по файлам минус S'
     - 'П1 после раскладки ворота ПОСЛЕ — ровно один зов набором S, полного нет'
@@ -15295,6 +15351,8 @@
     - 'Зелёная постановка гасит тревоги карантина, чьи гейты она судила, и только их'
     - 'Зелёная постановка гасит тревоги карантина, чьи гейты она судила, и только их'
     - 'Гейт карантина ещё красный в хвосте — его тревога стоит'
+    - 'хвост не дал итога, а владелец об этом не узнал'
+    - 'хвост с тяжёлыми проверками читается «итога нет» — красные остальных пропали (копия сети 26.12)'
   # Неполный клон пакета раскрывается до сверки «есть новое».
   scripts/test_update_shallow_history.py:
     механизм: scripts/lib/updater_version.py
@@ -17940,6 +17998,15 @@
     - 's@^    if sha not in unsent(cfg) or is_ancestor(.*$@    if True:@'
     - 's@^    if changes and all(tree.get(change.path) == change.new_blob for change in changes):$@    if False:@'
     - 's@^            code = refusal.code$@            return refusal.code@'
+    - 's@^                and not UPDATER_FINDING.match(parts\[2\]):$@                and True:@'
+    - 's@^            for whom in hosts:$@            for whom in ():@'
+    - 's@^    mine = {me, HOST_BOX} if cfg.role == "host" else {me}$@    mine = {me}@'
+    - 's@^    return "?" not in text and (replaced@    return (replaced@'
+    - 's@bool(lines and NO_ANSWER.search(lines\[-1\]))@any(NO_ANSWER.search(x) for x in lines)@'
+    - 's@release_of(name) > release and later@later@'
+    - 's@ for day, sender, path in waiting if Path(path).name not in named\]$@ for day, sender, path in waiting]@'
+    - 's@^        if after and not from_host:$@        if after:@'
+    - 's@ or from_host and not asks_answer(read(path)):$@:@'
     мутация_случай:
     - 'M1 Task 0: умолчание адреса в коде вместо отказа — «K1 пустой EVOLUTION_REMOTE_URL: код 4 без падения»'
     - 'Task 2: == "G" → != "B" — «J3 без подписи → отказ: N» (U судит своя ветка выше)'
@@ -18079,6 +18146,15 @@
     - 'неотправленное 23.12: отставший сосед не пересобирается — «CR1 две находки подряд, --отправить последней → в origin/main обе», CR4'
     - 'неотправленное 23.12: ушедшее попутно отказывает — «CR2 --отправить уже ушедшей → код 0, main прежний»'
     - 'неотправленное 23.12: отказ соседу держит остальных — «CR5 соседка не прошла дверь → остальные ушли, код 2, названа»'
+    - 'счёт писем: отчёт обновлятора сочтён ответом хозяину — «MH3 отчёт обновлятора не гасит ничего»'
+    - 'счёт писем: ответ находкой письма хозяина не гасит — MH4'
+    - 'счёт писем: хозяин не видит ящика host — «MH6 хозяин видит письмо копии в ящике host»'
+    - 'счёт писем: письмо с вопросом спрятано словами «ответ не нужен» или новым выпуском — MN2, MN6'
+    - 'счёт писем: отказ от ответа в середине письма прячет просьбу в конце — MN2'
+    - 'счёт писем: письмо о выпуске снято любым поздним письмом автора — MN5, MN7'
+    - 'счёт писем: ответ со ссылкой на имя письма его не гасит — MH4, MN8'
+    - 'счёт писем: любая поздняя находка гасит письмо хозяина, о чём бы она ни была — MH3 (так пропали 7 просьб)'
+    - 'счёт писем: письмо хозяина, где ответа не просят, ждёт — MH2'
   # Опрос сети раз в минуту: fetch только при сдвиге sha, замок без ожидания и на первом тике.
   scripts/test_evolution_net_poll.py:
     механизм: scripts/evolution-net.py

@@ -3,9 +3,10 @@
 # Судья предпосылок установки: один список (harness/config/prerequisites.txt), один суд.
 #
 # Установщики подключают файл через source и зовут функции; осмотр машины
-# (harness/demons/server_hygiene_check.py) запускает его командой:
+# (harness/demons/server_hygiene_check.py) и обновление (scripts/update.py) запускают его командой:
 #
-#   prerequisites.sh    # строки «уровень<TAB>имя<TAB>слова» о недостающем; всё на месте — пусто
+#   prerequisites.sh [пакеты | права]    # строки «уровень<TAB>имя<TAB>слова<TAB>пакеты» о недостающем;
+#                                        # всё на месте — пусто; без довода судится весь список
 #
 # Коды команды: 0 — список осмотрен, 2 — список не прочитан или строка в нём негодная.
 # Только bash и awk: python3 — сам предпосылка, и на чистой машине его ещё нет.
@@ -110,6 +111,8 @@ prerequisites_packages() {  # все пакеты обязательных ст�
 prerequisites_missing() {  # $1 = пакеты | права | все → «уровень<TAB>имя<TAB>слова<TAB>пакеты»
     local rows name level kind arg packages purpose rc
     rows="$(prerequisites_rows "$1")" || return 2
+    # Прав без root не судит ни одна строка: это не пустой список.
+    [ -n "$rows" ] || [ "$1" != права ] || return 0
     [ -n "$rows" ] || { echo "предпосылки: в списке нет ни одной строки" >&2; return 2; }
     while IFS=$'\t' read -r name level _ kind arg packages purpose; do
         rc=0; _prerequisite_judge "$kind" "$arg" </dev/null || rc=$?
@@ -133,5 +136,5 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     # Установка без root держит корень у пользователя: пакетов и групп машины у неё нет.
     # Судит хозяин корня, а не его путь: путь корня назван только в config.sh.
     [ "$(stat -c %u "$(konf_koren)" 2>/dev/null)" = 0 ] || PREREQUISITES_WHERE=своя
-    prerequisites_missing все || exit 2
+    prerequisites_missing "${1:-все}" || exit 2
 fi
