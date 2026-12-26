@@ -1,0 +1,228 @@
+# Часть scripts/merge-queue.py: откаты влитого, пульс, стоящая пачка и красный master.
+# Исполняется в пространстве имён merge-queue.py (exec), а не импортом: имена частей и точки
+# входа общие, и подмена функции очереди в пробе видна каждой части.
+
+# ───────────────────────────── запомненные пути (откат) ─────────────────────────────
+
+def remembered_file(ctx: Context) -> Path:
+    return ctx.log_dir / "merge-queue-paths.json"
+
+
+def load_remembered(ctx: Context) -> dict:
+    try:
+        return json.loads(remembered_file(ctx).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def report_rollbacks(ctx: Context) -> None:
+    """Чужой коммит, собранный до нашего ff, мог вернуть влитой путь к версии «до»: в
+    master путь равен blob «до» и не равен «после». Событие один раз, запись снимается."""
+    remembered = load_remembered(ctx)
+    for path, versions in list(remembered.items()):
+        current = rev(ctx.project, f"master:{path}")
+        if current == versions["до"] and current != versions["после"]:
+            say(f"откат: {path} в master вернулся к версии до слияния {versions['ветка']}")
+            events.emit(SRC, "mq.откат", "error", journal="merge-queue",
+                        data={"путь": path, "ветка": versions["ветка"]})
+            del remembered[path]
+    remembered_file(ctx).write_text(json.dumps(remembered, ensure_ascii=False), encoding="utf-8")
+
+
+def remember_paths(ctx: Context, branch: str, before: str, tip: str, changes: list) -> None:
+    remembered = load_remembered(ctx)
+    for status, path in changes:
+        was = rev(ctx.project, f"{before}:{path}")
+        if status != "D" and was:
+            remembered[path] = {"до": was, "после": rev(ctx.project, f"{tip}:{path}"),
+                                "ветка": branch}
+    kept = dict(list(remembered.items())[-REMEMBERED_PATHS:])
+    remembered_file(ctx).write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+
+
+# ───────────────────────────── заявки очереди ─────────────────────────────
+
+def beat(ctx: Context) -> None:
+    """Пульс слиятеля: по его mtime подача отличает движущуюся очередь от стоящей (код 8)."""
+    ctx.queue_dir.mkdir(parents=True, exist_ok=True)
+    (ctx.queue_dir / "пульс").touch()
+
+
+def pack_mark_file(ctx: Context) -> Path:
+    return ctx.queue_dir / "пачка-идёт.json"
+
+
+def mark_pack(ctx: Context, pack: list | None) -> None:
+    """Метка идущей пачки: по ней дежурный видит, что пачка стоит без итога (пульс этого не
+    скажет — он бьётся и во время долгих ворот). None — пачка кончилась. Раунд ворот растёт
+    в run_prefix."""
+    if pack is None:
+        pack_mark_file(ctx).unlink(missing_ok=True)
+        return
+    write_json_atomic(pack_mark_file(ctx), {
+        "пачка": pack_id(pack[0].name), "ветки": [e.branch for e in pack],
+        "с": time.time(), "раунд": 0, "причина_раунда": "первый круг", "слиятель": os.getpid()})
+
+
+def update_mark(ctx: Context, change) -> None:
+    with STATE_LOCK:
+        try:
+            mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return
+        change(mark)
+        write_json_atomic(pack_mark_file(ctx), mark)
+
+
+def count_gate_round(ctx: Context) -> None:
+    update_mark(ctx, lambda mark: mark.update({"раунд": mark["раунд"] + 1}))
+
+
+def note_round(ctx: Context, reason: str) -> str:
+    """Почему идёт следующий круг — в метку пачки: «раунд 4» без причины читался как повтор по
+    сдвигу master, а это было деление красной пачки. Возвращает reason — для say."""
+    update_mark(ctx, lambda mark: mark.update({"причина_раунда": reason}))
+    return reason
+
+
+def tell_owner_pack_stall(ctx: Context, mark: dict, minutes: float) -> None:
+    """Карточка не будит владельца, а пачка стоит часами: весть в канал, раз на эпизод.
+    Эпизод — номер пачки в файле; код 1 двери (связь) эпизод не закрывает, повтор на след. обходе."""
+    door, told = ctx.project / "scripts" / "tg_send.sh", ctx.queue_dir / "пачка-тревога"
+    if not door.is_file() or (told.is_file() and told.read_text(encoding="utf-8") == mark["пачка"]):
+        return
+    waiting = sum(len(list_names(ctx.queue_dir / sub)) for sub in ("заявки", "взяты"))
+    text = (f"Очередь слияния: {minutes:.0f} мин без движения, пачка {', '.join(mark['ветки'])}, "
+            f"заявок {waiting}")
+    sent = subprocess.run(["bash", str(door), text[:300], "--вид", "авария"], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env={**os.environ, "HARNESS_SENDER": "scripts/merge-queue.py"})
+    if sent.returncode == 0:
+        told.write_text(mark["пачка"], encoding="utf-8")
+
+
+def last_motion(pid: int) -> float:
+    """Время рождения самого молодого живого потомка pid (эпоха, с); потомков нет — 0.
+    Живые долгие ворота рождают процессы, зависшие — нет: по ним отличаем работу от стояния."""
+    boot = next(float(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines()
+                if l.startswith("btime"))
+    newest, queue = 0.0, [pid]
+    while queue:
+        cur = queue.pop()
+        try:
+            for task in Path(f"/proc/{cur}/task").iterdir():
+                queue += [int(c) for c in (task / "children").read_text().split()]
+            if cur == pid:
+                continue
+            # comm может содержать пробелы и скобки: поля считаем после последней «)»
+            fields = Path(f"/proc/{cur}/stat").read_text().rsplit(")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if fields[0] != "Z":
+            newest = max(newest, boot + int(fields[19]) / os.sysconf("SC_CLK_TCK"))
+    return newest
+
+
+def call_alert(ctx: Context, argv: list) -> int | None:
+    """Код alert-task.py или None — итога не дождались за ctx.alert_wait. 16.12 зов встал за
+    замком тревог на час, дежурные ждали его без предела и копились (97 штук, старейший 14 ч).
+    Зов за пределом не обрывается: тревога доходит сама, дежурный идёт дальше с событием."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    proc = subprocess.Popen([sys.executable, str(alert), *argv], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        return proc.wait(timeout=ctx.alert_wait)
+    except subprocess.TimeoutExpired:
+        events.emit(SRC, "mq.тревога-без-итога", "skipped", journal="merge-queue-duty",
+                    data={"зов": argv[0], "pid": proc.pid, "ждали_с": ctx.alert_wait})
+        return None
+
+
+def watch_pack_stall(ctx: Context) -> None:
+    """Дежурный: пачка без движения дольше MERGE_QUEUE_STALL_MIN минут — карточка через
+    alert-task.py и весть владельцу (02.12 пачка стояла 4 ч без слияния, и никто не заметил);
+    иначе тревога гасится. Движение — от метки или рождения потомка слиятеля, что позже: живые
+    ворота четвёртым раундом идут дольше порога (06.12, 07.12 ложная тревога).
+    Живость слиятеля — по pid метки: мёртвая метка — дело resolve_orphans, не тревоги."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    if not ctx.stall_minutes or not alert.is_file():
+        return
+    try:
+        mark = json.loads(pack_mark_file(ctx).read_text(encoding="utf-8"))
+        os.kill(mark["слиятель"], 0)
+        minutes = (time.time() - max(mark["с"], last_motion(mark["слиятель"]))) / 60
+    except (FileNotFoundError, ValueError, KeyError, ProcessLookupError):
+        minutes = 0
+    if minutes <= ctx.stall_minutes:
+        argv = ["--resolve=merge-queue:pack-stall"]
+        (ctx.queue_dir / "пачка-тревога").unlink(missing_ok=True)
+    else:
+        text = (f"Пачка {mark['пачка']} ({', '.join(mark['ветки'])}) без движения {minutes:.0f} мин "
+                f"(итога нет), раунд ворот {mark['раунд']}; порог MERGE_QUEUE_STALL_MIN="
+                f"{ctx.stall_minutes:g}.")
+        argv = ["--key=merge-queue:pack-stall", "--watcher", "merge-queue-duty", "--title",
+                f"Очередь слияния: пачка {mark['пачка']} без движения {minutes:.0f} мин", "--text", text]
+        tell_owner_pack_stall(ctx, mark, minutes)
+    call_alert(ctx, argv)
+
+
+def master_red_file(ctx: Context) -> Path:
+    return ctx.queue_dir / MASTER_RED_FILE
+
+
+def open_master_red(ctx: Context, names: list) -> None:
+    """Эпизод красного master начинается с первого прогона, красного только им; повторные его не сдвигают."""
+    if not master_red_file(ctx).exists():
+        write_json_atomic(master_red_file(ctx), {"с": time.time(), "красные": sorted(names),
+                                                 "карточка_отдана": False, "долго_отдано": False})
+
+
+def close_master_red(ctx: Context) -> None:
+    for key in (MASTER_RED_KEY, MASTER_RED_LONG_KEY):
+        (ctx.queue_dir / "тревоги" / f"{key.replace(':', '_')}.json").unlink(missing_ok=True)
+        call_alert(ctx, [f"--resolve={key}"])
+    master_red_file(ctx).unlink(missing_ok=True)
+
+
+def watch_master_red(ctx: Context) -> None:
+    """Дежурный: красный master — карточка на эпизод одна (иначе красное видели только по
+    отказам веток, 12.12: 114 отказов «ворота» без своей поломки). Эпизод открывает прогон, чьё
+    красное только master'а. Дольше порога — одна тревога «долго». Позеленел — обе гасятся. Без
+    держимых и без эпизода master не судим: дерево и выбор стоят секунды, а обход — раз в 5 минут."""
+    alert = ctx.project / "scripts" / "alert-task.py"
+    episode = master_red_file(ctx)
+    if not alert.is_file() or not (episode.exists() or list_names(ctx.queue_dir / HELD)):
+        return
+    red = sorted(master_red_names(ctx))
+    if not red:
+        if episode.exists():
+            close_master_red(ctx)
+        return
+    open_master_red(ctx, red)
+    state = json.loads(episode.read_text(encoding="utf-8"))
+    state["красные"] = red
+    names = ", ".join(red)
+    if not state["карточка_отдана"]:
+        write_alarm(ctx, MASTER_RED_KEY, "Очередь слияния: master красен",
+                    f"Красны на master: {names}. Ветки без своей поломки сливаются, чинить надо master.")
+        state["карточка_отдана"] = True
+    hours = (time.time() - state["с"]) / HOUR_SECONDS
+    if time.time() - state["с"] > ctx.master_red_alarm and not state["долго_отдано"]:
+        events.emit(SRC, "mq.master-красен-долго", "skipped", journal=MQ_JOURNAL,
+                    data={"красные": red, "часов": round(hours, 2)})
+        write_alarm(ctx, MASTER_RED_LONG_KEY, f"Очередь слияния: master красен {hours:.1f} ч",
+                    f"Красны на master {hours:.1f} ч: {names}. Держимые ветки стоят.")
+        state["долго_отдано"] = True
+    write_json_atomic(episode, state)
+
+
+def pause(ctx: Context, point: str) -> None:
+    """Дверь проб: MQ_TEST_PAUSE=<точка>:<секунд> — слиятель встаёт в названной точке. Не больше
+    минуты и со строкой в журнале: утёкшая в бой переменная видна, а не тихо замедляет очередь."""
+    name, _, raw = os.environ.get("MQ_TEST_PAUSE", "").partition(":")
+    if name != point:
+        return
+    seconds = min(float(raw or 0), PAUSE_MAX_SECONDS)
+    # Строка журнала — до метки: проба по метке убивает слиятеля, и строка не успела бы лечь.
+    events.emit(SRC, "mq.пауза", "ok", journal=MQ_JOURNAL, data={"точка": point, "секунд": seconds})
+    (ctx.log_dir / f"mq-pause-{point}").touch()
+    time.sleep(seconds)

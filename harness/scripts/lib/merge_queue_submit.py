@@ -1,0 +1,207 @@
+# Часть scripts/merge-queue.py: подача и ожидание итога, дежурный без сессии, уборка.
+# Исполняется в пространстве имён merge-queue.py (exec), а не импортом: имена частей и точки
+# входа общие, и подмена функции очереди в пробе видна каждой части.
+
+# ───────────────────────────── подача ─────────────────────────────
+
+class QueueStop(Stop):
+    """Отказ подачи с полями в объект --json; journal — писать ли строку (отмену заявки, которую
+    ждут две подачи, пишет одна)."""
+
+    def __init__(self, code: int, message: str, fields: dict, journal: bool = True):
+        super().__init__(code, message)
+        self.fields, self.journal = fields, journal
+
+
+def try_lock(ctx: Context):
+    return queue_lock.try_take(ctx.log_dir)
+
+
+def read_result(ctx: Context, name: str) -> dict | None:
+    try:
+        return json.loads((ctx.queue_dir / "итоги" / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def stalled_refusal(ctx: Context, requested: float, journal: bool) -> QueueStop:
+    return QueueStop(8, f"очередь не двигалась дольше {ctx.wait_seconds / 60:g} мин, заявка снята",
+                     {"ожидание_с": round(time.time() - requested, 1), "предел_с": ctx.wait_seconds},
+                     journal)
+
+
+def cancel_request(ctx: Context, name: str) -> bool:
+    (ctx.queue_dir / "отменены").mkdir(parents=True, exist_ok=True)
+    try:
+        os.rename(ctx.queue_dir / "заявки" / name, ctx.queue_dir / "отменены" / name)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def stalled(ctx: Context, requested: float) -> bool:
+    """Очередь не двигалась дольше предела: от пульса слиятеля, а не от подачи — вернувшиеся
+    и стоящие в хвосте за честной пачкой кодом 8 не наказываются."""
+    try:
+        pulse = (ctx.queue_dir / "пульс").stat().st_mtime
+    except FileNotFoundError:
+        pulse = 0.0
+    return time.time() - max(pulse, requested) > ctx.wait_seconds
+
+
+def await_result(ctx: Context, name: str, requested: float) -> dict:
+    """Итог заявки: ждём, а при свободном замке сливаем сами."""
+    while True:
+        result = read_result(ctx, name)
+        if result is not None:
+            return result
+        if code_changed():
+            # Повторная подача находит эту заявку (find_request) и ждёт её уже новым кодом.
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+        where = locate(ctx, name)
+        if where == "итоги":
+            time.sleep(0.05)
+            continue
+        if where in (None, "битые"):
+            raise QueueStop(6, "заявка пропала из очереди", {"причина": "заявка пропала"})
+        if where == "отменены":
+            raise stalled_refusal(ctx, requested, journal=False)
+        handle = None if release_waits(ctx) else try_lock(ctx)
+        if handle is not None:
+            try:
+                serve(ctx, name)
+            except Stop:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                # Без перевода трасса ушла бы кодом 1 — зовущий прочёл бы «конфликт».
+                trace = "\n".join(traceback.format_exc().splitlines()[-12:])
+                raise Stop(6, f"слиятель упал вне пачки:\n{trace}") from exc
+            finally:
+                handle.close()
+            continue
+        if where == "заявки" and stalled(ctx, requested):
+            if cancel_request(ctx, name):
+                raise stalled_refusal(ctx, requested, journal=True)
+            continue
+        time.sleep(POLL_SECONDS)
+
+
+def submit(ctx: Context, target: str, report: Report, first: bool = False,
+           skip_presubmit: str | None = None) -> dict:
+    """Подача: цель разбирает она (у слиятеля другой cwd), заявка — файлом, дальше ждём итог."""
+    require_main_on_master(ctx)
+    tree = find_tree(ctx, target)
+    report.fields["ветка"] = tree["branch"]
+    require_clean(tree)
+    found = find_request(ctx, tree["branch"])
+    if not found or (ctx.queue_dir / HELD / found[0]).exists():
+        presubmit(ctx, tree["branch"], report, skip_presubmit)
+    if found:
+        name, request = found
+        if (ctx.queue_dir / HELD / name).exists():
+            requeue_held(ctx, name, request)
+    else:
+        name = f"{time.time_ns()}-{os.getpid()}.json"
+        request = {"ветка": tree["branch"], "дерево": str(tree["path"] or ""), "pid": os.getpid(),
+                   "подано": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                   "попыток": 0, "одна": False, "сирота": 0, "слиятель": None, "orig_sha": None,
+                   "первой": first}
+        write_json_atomic(ctx.queue_dir / "заявки" / name, request)
+    return await_result(ctx, name, requested_at(request))
+
+
+def check_only(ctx: Context, target: str, report: Report) -> None:
+    """--только-предпроверка: вердикт без заявки; находки — отказ QueueStop из presubmit."""
+    ctx.presubmit = True
+    tree = find_tree(ctx, target)
+    report.fields["ветка"] = tree["branch"]
+    presubmit(ctx, tree["branch"], report, None)
+    say("предпроверка: чисто")
+    report.success = "предпроверка"
+    raise QueueStop(0, "", {}, journal=False)
+
+
+def merge_released(ctx: Context) -> None:
+    """Заявки сирот ждать некому (их зовёт дежурный): сливаем сами. Основное не на master —
+    заявки остаются в очереди до следующей подачи."""
+    while True:
+        restart_clock()
+        try:
+            prepare_pack(ctx)
+        except Stop:
+            return
+        # Знак — как в serve: уступившая пачка вернулась в голову очереди, и без него дежурный
+        # брал её снова, не отпуская замок (06.12: 47 возвратов без ворот, поезд отказал по 1800 с).
+        pack = [] if release_waits(ctx) else claim_pack(ctx)
+        if not pack:
+            return
+        beat(ctx)
+        run_pack_safely(ctx, pack)
+
+
+def take_duty(ctx: Context):
+    """Замок дежурного без ожидания: один на машину. 16.12 cron звал его каждые 10 мин, пока
+    прежние ждали тревогу, — 97 копий. Файл держится открытым до выхода процесса."""
+    path = ctx.log_dir / "locks" / "merge-queue-duty.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def serve_orphans(ctx: Context) -> int:
+    """Дежурный cron: подача — дитя сессии, и с её концом заявки лежат до чужой подачи.
+    Свободный замок значит, что живого слиятеля нет; занят — слиятель есть, выходим."""
+    # До замка: стоящая пачка держит его сама, и после try_lock дежурный уходил бы молча.
+    watch_pack_stall(ctx)
+    watch_master_red(ctx)
+    rejected = rejected_branches(ctx)
+    if rejected is not None:
+        settle_rebase_alarms(ctx, rejected)
+        watch_abandoned(ctx, rejected)
+    watch_index_lock(ctx)
+    watch_queue_alarms(ctx)
+    if release_waits(ctx):
+        return 0
+    handle = try_lock(ctx)
+    if handle is None:
+        return 0
+    try:
+        catch_up_package(ctx)
+        if any(list_names(ctx.queue_dir / sub) for sub in ("заявки", "взяты")):
+            beat(ctx)
+            resolve_orphans(ctx)
+            drop_expired(ctx)
+            merge_released(ctx)
+    finally:
+        handle.close()
+    return 0
+
+
+def tidy(ctx: Context, report: Report) -> None:
+    drop_expired(ctx)
+    found = cleanup(ctx, queued_branches(ctx))
+    report.fields["оставлено"] = found["оставлено"]
+    say("убрано: " + (", ".join(found["убрано"]) or "ничего"))
+    for line in found["оставлено"]:
+        say(f"оставлено: {line}")
+    notes = [line.rsplit(": ", 1)[-1] for line in found["оставлено"]]
+    # Оставленные по возрасту — отдельно: `git status` в дереве освежает mtime индекса,
+    # и мерило «0 слитых чистых старше срока» без этого числа не сверить.
+    say(f"убрано {len(found['убрано'])}, оставлено {len(found['оставлено'])} "
+        f"(грязных {notes.count(DIRTY_NOTE)}, неслитых {len(found['неслитых'])}, "
+        f"в очереди {notes.count(QUEUED_NOTE)}); не простояли срок: {notes.count(IDLE_NOTE)}")
+    say(f"неслитых веток {len(found['неслитых'])}: " + ", ".join(found["неслитых"]))
+
+
+def run_tidy(ctx: Context, report: Report) -> None:
+    lock, waited = take_lock(ctx)
+    try:
+        report.fields["ожидание_с"] = round(waited, 1)
+        tidy(ctx, report)
+    finally:
+        lock.close()

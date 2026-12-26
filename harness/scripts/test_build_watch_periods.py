@@ -539,10 +539,15 @@ print("── задание, выключенное пустым ключом (
 # Замер О7 28.10.2026: сторож продукта без продукта — 2 016 пустых запусков в
 # неделю. Выключенное задание не стоит в кроне и не имеет срока: его метку
 # сверка не требует, а включённое (ключ задан) — требует, как прежде.
-def switch_stand(value: str, period_in_conf: bool, equals: str = None):
+# Срок выключенного, оставшийся в конфиге, — не расхождение: выключение одним
+# ключом законно, второй правки руками не требует (выпуск 26.12 на этом встал).
+OFF_NAMED = "выключено, срок не нужен: probe-product"
+
+
+def switch_stand(value: str, period_in_conf: bool, equals: str = None, extra: dict = None):
     stand = двор([паспорт("harness/demons/probe-product.sh", "Сторож продукта",
                           повод("крон", "*/5 * * * *", метка("probe-product", 5)))],
-                 {"probe-product": 5} if period_in_conf else {})
+                 {**({"probe-product": 5} if period_in_conf else {}), **(extra or {})})
     with open(stand[РУЧКА_КОНФИГ], "a", encoding="utf-8") as conf:
         conf.write(f'PROBE_URL="{value}"\n')
     jobs = stand["каталог"] / "system-jobs.yaml"
@@ -567,8 +572,8 @@ rc_sw, out_sw = switch_stand("http://127.0.0.1:1/health", period_in_conf=False)
 красный_с_причиной("ключ задан, срока нет — сверка требует метку, как прежде",
                    rc_sw, out_sw, НЕТ_В_КОНФИГЕ, "probe-product")
 rc_sw, out_sw = switch_stand("", period_in_conf=True)
-красный_с_причиной("ключ пуст, а срок стоит — сторож меток звал бы его мёртвым",
-                   rc_sw, out_sw, НЕТ_В_РЕЕСТРЕ, "probe-product")
+сошлось("ключ пуст, срок остался — сошлось, выключенное названо словами",
+        rc_sw, out_sw, СОШЛОСЬ, "имён 0", OFF_NAMED)
 # Выключатель «выбор» с явным «0» (LIVE_MAP_ENABLED): решает `равно`, не непустота.
 rc_sw, out_sw = switch_stand("0", period_in_conf=False, equals="1")
 сошлось("равно \"1\", ключ \"0\" — метку выключенного сверка не требует",
@@ -577,8 +582,14 @@ rc_sw, out_sw = switch_stand("1", period_in_conf=False, equals="1")
 красный_с_причиной("равно \"1\", ключ \"1\", срока нет — сверка требует метку",
                    rc_sw, out_sw, НЕТ_В_КОНФИГЕ, "probe-product")
 rc_sw, out_sw = switch_stand("0", period_in_conf=True, equals="1")
-красный_с_причиной("равно \"1\", ключ \"0\", а срок стоит — лишний срок",
-                   rc_sw, out_sw, НЕТ_В_РЕЕСТРЕ, "probe-product")
+сошлось("равно \"1\", ключ \"0\", срок остался — сошлось, выключенное названо словами",
+        rc_sw, out_sw, СОШЛОСЬ, "имён 0", OFF_NAMED)
+rc_sw, out_sw = switch_stand("0", period_in_conf=True, equals="1", extra={"probe-prodct": 5})
+красный_с_причиной("опечатка в имени рядом с выключенным заданием — красит",
+                   rc_sw, out_sw, НЕТ_В_РЕЕСТРЕ, "probe-prodct")
+проба("выключенное в строку лишних имён не попало",
+      "probe-prodct" in строка_с(out_sw, НЕТ_В_РЕЕСТРЕ)
+      and "probe-product" not in строка_с(out_sw, НЕТ_В_РЕЕСТРЕ), out_sw[:300])
 
 print("── свой механизм копии: паспорт в поле «механизмы» слоя установки ──")
 # Копия сети 19.11.2026 (0.14.2): демон cf-exchange-watch — срок в её harness.conf,

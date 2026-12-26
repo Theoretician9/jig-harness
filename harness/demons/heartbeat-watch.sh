@@ -339,7 +339,9 @@ LOG_DIR="$V/log"
 EOF
     cat > "$V/harness.conf" <<EOF
 BACKGROUND_PROCESSES=off
-HEARTBEAT_PERIODS="switched-off:10 switched-on:10 switched-off.tail:10 switched-on.tail:10"
+HEARTBEAT_PERIODS="switched-off:10 switched-on:10 switched-off.tail:10 switched-on.tail:10 key-off:10 key-off-no-mark:10 key-on:10"
+KEY_OFF_JOB=0
+KEY_ON_JOB=1
 EOF
     cat > "$V/process-library.yaml" <<EOF
 выключатель:
@@ -347,16 +349,37 @@ EOF
   исключения:
     - id: switched-on
       основание: "стенд самотеста"
+    - id: key-off
+      основание: "стенд самотеста"
+    - id: key-off-no-mark
+      основание: "стенд самотеста"
+    - id: key-on
+      основание: "стенд самотеста"
 процессы:
   switched-off:
     запуск: юнит
   switched-on:
     запуск: юнит
+  key-off:
+    запуск: юнит
+  key-off-no-mark:
+    запуск: юнит
+  key-on:
+    запуск: юнит
+EOF
+    # Своим ключом (`если_задан`) задание выключают без выключателя фоновых: key-* в его
+    # исключениях, поэтому ответ о них даёт только ключ.
+    cat > "$V/system-jobs.yaml" <<EOF
+задания:
+  - {имя: key-off, команда: harness/demons/key-off.sh, если_задан: KEY_OFF_JOB, равно: '1'}
+  - {имя: key-off-no-mark, команда: harness/demons/key-off-no-mark.sh, если_задан: KEY_OFF_JOB, равно: '1'}
+  - {имя: key-on, команда: harness/demons/key-on.sh, если_задан: KEY_ON_JOB, равно: '1'}
 EOF
     touch -d '30 days ago' "$V/hb/.install-stamp"
     # Метки <id>.<хвост>: судья обязан услышать id задания. Для погашенного id полное
     # имя дало бы тот же ответ, поэтому путаницу ловит только хвост исключённого switched-on.
-    touch -d '2 hours ago' "$V/hb/switched-off" "$V/hb/switched-on" "$V/hb/switched-off.tail" "$V/hb/switched-on.tail"
+    touch -d '2 hours ago' "$V/hb/switched-off" "$V/hb/switched-on" "$V/hb/switched-off.tail" "$V/hb/switched-on.tail" \
+        "$V/hb/key-off" "$V/hb/key-on"
     RUN_BG="$(dirname "$(readlink -f "$0")")/../../scripts/run-background.sh"
     # Контроль стенда: без него красный случай мог бы значить «стенд не погасил», а не «код не знает».
     stand_judge() {
@@ -366,7 +389,7 @@ EOF
     stand_judge switched-off && { echo "САМОТЕСТ ПРОВАЛЕН: стенд выключателя — судья не погасил switched-off (rc 0, ждали 1)"; exit 1; }
     stand_judge switched-on || { echo "САМОТЕСТ ПРОВАЛЕН: стенд выключателя — судья погасил исключённый switched-on (ждали rc 0)"; exit 1; }
     OUT=$(HARNESS_INSTALL_CONF="$V/install.conf" HARNESS_CONF="$V/harness.conf" \
-          HARNESS_PROCESS_LIBRARY="$V/process-library.yaml" \
+          HARNESS_PROCESS_LIBRARY="$V/process-library.yaml" HEARTBEAT_MULT_FILE="$V/system-jobs.yaml" \
           HEARTBEAT_DRY_SEND=1 bash "$0") || { echo "САМОТЕСТ ПРОВАЛЕН: прогон стенда выключателя упал"; echo "$OUT"; exit 1; }
     # Здоровый: исключён из выключателя, метка старая — мёртвый, как прежде.
     echo "$OUT" | grep -q 'switched-on — МЁРТВ' \
@@ -377,8 +400,14 @@ EOF
     if echo "$OUT" | grep -Eq 'switched-off(\.tail)? — МЁРТВ'; then
         echo "САМОТЕСТ ПРОВАЛЕН: погашенный выключателем switched-off или switched-off.tail объявлен МЁРТВ (слово владельца 06.11)"; echo "$OUT"; exit 1
     fi
-    echo "$OUT" | grep -q 'выключены выключателем: 2$' \
-        || { echo "САМОТЕСТ ПРОВАЛЕН: в сводке нет строки «выключены выключателем: 2»"; echo "$OUT"; exit 1; }
+    # Больной: задание выключено своим ключом, а срок остался — тоже не мёртвый.
+    if grep -Eq 'key-off(-no-mark)? — МЁРТВ' <<< "$OUT"; then
+        echo "САМОТЕСТ ПРОВАЛЕН: выключенное своим ключом задание (key-off, key-off-no-mark) объявлено МЁРТВ"; echo "$OUT"; exit 1
+    fi
+    grep -q 'key-on — МЁРТВ' <<< "$OUT" \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: включённое своим ключом задание key-on со старой меткой не названо МЁРТВ"; echo "$OUT"; exit 1; }
+    echo "$OUT" | grep -q 'выключены выключателем: 4$' \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: в сводке нет строки «выключены выключателем: 4»"; echo "$OUT"; exit 1; }
     echo "САМОТЕСТ ПРОЙДЕН: мёртвая метка названа, живая не оклеветана, прирост лога сторожа замечен,"
     echo "недоставка не съедает сигнал (SIZE_FILE после отправки), юнит диспетчера и токены — в сводке,"
     echo "свежая установка без метки — «ещё не прогонялся», вариант А — «диспетчер выключен»"
@@ -455,10 +484,13 @@ done <<< "$MULT_TABLE"
 # Судью зовём только по меткам, что иначе стали бы мёртвыми: отдельный bash+python на каждую.
 RUN_BG="${HARNESS_RUN_BACKGROUND:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/run-background.sh}"
 LIBRARY_FILE="${HARNESS_PROCESS_LIBRARY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../config/process-library.yaml}"
-declare -A JOB_IDS=() NOJOB_NAMES=()
+# Задание, выключенное своим ключом (`если_задан`), судья фоновых не знает: о нём
+# отвечает switched_off_marks — тот же ответ, что у доустановки и сверки сроков.
+LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib"
+declare -A JOB_IDS=() NOJOB_NAMES=() KEY_OFF=()
 while read -r kind jname; do
-    case "$kind" in job) JOB_IDS[$jname]=1 ;; nojob) NOJOB_NAMES[$jname]=1 ;; esac
-done < <(python3 - "$MULT_FILE" "$LIBRARY_FILE" <<'PYEOF'
+    case "$kind" in job) JOB_IDS[$jname]=1 ;; nojob) NOJOB_NAMES[$jname]=1 ;; key-off) KEY_OFF[$jname]=1 ;; esac
+done < <(python3 - "$MULT_FILE" "$LIBRARY_FILE" "$LIB_DIR" "$HARNESS_CONF" <<'PYEOF'
 import os, sys, yaml
 def load(path):
     if not os.path.exists(path):
@@ -472,6 +504,10 @@ for name in jobs.get("метки_без_задания") or {}:
     print("nojob", name)
 for name in load(sys.argv[2]).get("процессы") or {}:
     print("job", name)
+sys.path.insert(0, sys.argv[3])
+import config
+for name in config.switched_off_marks(jobs.get("задания") or [], config.из_файла(sys.argv[4])):
+    print("key-off", name)
 PYEOF
 )
 OFF_N=0
@@ -485,8 +521,9 @@ job_id_of() {  # $1 = имя метки; печатает id
     fi
     printf '%s' "$name"
 }
-switched_off() {  # $1 = имя метки; rc 0 — процесс погашен выключателем
+switched_off() {  # $1 = имя метки; rc 0 — процесс погашен выключателем или своим ключом
     local name="$1" id rc
+    [ -z "${KEY_OFF[$name]:-}" ] || return 0
     id=$(job_id_of "$name") || return 1
     if [ ! -f "$RUN_BG" ]; then
         say "судьи выключателя нет ($RUN_BG): $name считаю включённым"; return 1
@@ -506,7 +543,6 @@ switched_off() {  # $1 = имя метки; rc 0 — процесс погаше
 # пауза не есть падение. Хвост журнала читаем, а не весь: он растёт.
 declare -A LAST_RC=()
 RUNS_LOG="$LOG_DIR/process-runs.jsonl"
-LIB_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/lib"
 if [ -f "$RUNS_LOG" ]; then
     # В переменную, не в подстановку процесса: сбой судьи под set -e должен быть громким.
     RUNS_TABLE=$(python3 - "$RUNS_LOG" "$LIB_DIR" <<'PYEOF'

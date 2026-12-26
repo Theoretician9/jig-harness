@@ -55,6 +55,7 @@ declare -A EXCLUDED=(
     [check-login-expiry.py]="разбирает код 79 сам, его случай — scripts/test_login_expiry_exit79.py (K19)"
     [test_owner_senders.py]="проба гейта отправителей: имя обёртки — ключ записи hood_calls, код 79 не разбирает"
     [test_process_dispatcher_v2.py]="проба: обёртку называет в тексте стенда"
+    [test_devmap_selfheal_closing.py]="проба самопочинки карты: кладёт в стенд подставную обёртку, код 79 не разбирает"
     [warden_channel.sh]="часть сторожа сессий: называет обёртку в списке носителей личности, модель не зовёт"
     [test_process_state.py]="проба разборщика состояний: свой claude-demon.sh с другим кодом лимита, код 79 не разбирает"
 )
@@ -73,7 +74,8 @@ done
 case_check "новых разборщиков вне списка проб и вне исключений нет" "" "${outside[*]:-}"
 gone=()
 for f in $RUNNERS "${!EXCLUDED[@]}"; do
-    printf '%s\n' "${FOUND[@]}" | grep -qx -- "$f" || gone+=("$f")
+    # Не через `printf | grep -q`: grep выходит на первом совпадении, и под pipefail SIGPIPE читался как «нет».
+    case " ${FOUND[*]} " in *" $f "*) ;; *) gone+=("$f") ;; esac
 done
 case_check "каждый файл списка по-прежнему зовёт обёртку (список не устарел)" "" "${gone[*]:-}"
 

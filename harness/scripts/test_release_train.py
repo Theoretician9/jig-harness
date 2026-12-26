@@ -4227,6 +4227,43 @@ def case_notes_draft_trace(root: Path) -> None:
           (len(notes_calls(s)), "режима" in top.casefold(), "Ещё служебных правок" in top))
 
 
+NETWORK_DEV_MAP = """lines:
+  - id: harness
+    tasks:
+      - {id: hr.evo-raw, status: test, title: "? от kopiya-odin: raw-letter", завёл: scripts/evolution-net.py}
+      - {id: hr.evo-kind, status: test, title: "косяк от ?: red-gates-on-install", завёл: scripts/evolution-net.py}
+      - {id: hr.evo-named, status: test, title: "Итог проверок после обновления читается", завёл: scripts/evolution-net.py,
+         глубина: {характер: починка}}
+      - {id: hr.evo-trace, status: test, title: "Счётчик писем у kopiya-odin завышал", завёл: scripts/evolution-net.py}
+      - {id: hr.evo-part, status: wip, title: "Голосовое теряло текст", завёл: scripts/evolution-net.py, checklist: [
+          {label: "а", done: true, summary: "Готовая часть голосового приходит"},
+          {label: "б", done: true, summary: "Проверено на kopiya-odin"}]}
+"""
+
+
+def case_notes_network_card(root: Path) -> None:
+    # Выпуск v0.25.14: разобранные находки копий, уже названные словами для человека, уехали строкой
+    # «служебных». Поломка, которую ловит: разобранная карточка сети не названа; неразобранная
+    # (заголовок собран кодом: «вид от копии: имя-файла») названа; имя копии попало в запись.
+    s = notes_stand(root, "заметки-карточка-сети", dev_map=NETWORK_DEV_MAP,
+                    tasks=("hr.evo-raw", "hr.evo-kind", "hr.evo-named", "hr.evo-trace", "hr.evo-part"))
+    servers = s.yard / "net" / "серверы"
+    servers.mkdir(parents=True)
+    (servers / "kopiya-odin.md").write_text("копия\n", encoding="utf-8")
+    with open(s.harness, "a", encoding="utf-8") as fh:
+        fh.write(f'EVOLUTION_DIR="{servers.parent}"\n')
+    s.go()
+    text = sent_notes(s)
+    top = text.split("\n## ")[1] if "\n## " in text else ""
+    check("заметки-карточка-сети: разобранная названа в «Исправлено»", True,
+          "- Итог проверок после обновления читается" in top.split("### Добавлено")[0])
+    check("заметки-карточка-сети: сделанный пункт карточки в работе назван", True,
+          "- Готовая часть голосового приходит" in top)
+    check("заметки-карточка-сети: неразобранные и названная именем копии — счётом 3", (True, False, False),
+          ("Ещё служебных правок: 3 " in top, "raw-letter" in top, "red-gates" in top))
+    check("заметки-карточка-сети: имени копии в записи нет", (True, False), (bool(top), "kopiya-odin" in text))
+
+
 def case_notes_model_title_ok(root: Path) -> None:
     # Поломка, которую ловит: суд считает цитатой любые «» — запись модели с названиями раздела
     # и панели («Что нового», «Панели») отброшена, хотя дословной фразы из материала в ней нет.
@@ -4474,7 +4511,8 @@ CASES = (case_stand_alive,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,
          case_notes_dirty_kept, case_notes_retry_renumbers, case_notes_shift_renumbered, case_notes_shift_appended,
          case_notes_shift_after_train,
-         case_notes_model_writes, case_notes_model_judged, case_notes_draft_trace, case_notes_model_title_ok,
+         case_notes_model_writes, case_notes_model_judged, case_notes_draft_trace, case_notes_network_card,
+         case_notes_model_title_ok,
          case_notes_model_down, case_notes_model_nothing_to_do, case_notes_errand_words, case_notes_model_errand,
          case_notes_no_file_untouched)
 

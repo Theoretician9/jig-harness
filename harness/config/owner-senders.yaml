@@ -134,7 +134,7 @@ model_task:
     - {kind: card, key: "server-hygiene:transcript-secrets", why: "секрет продукта в транскриптах — модель разбирает и несёт владельцу решение о ротации", vid: [авария]}
   scripts/lib/account_usage.py:
     - {kind: owner-only, vid: [авария], why: "аккаунт перестал быть оплачен — платит только владелец, работы для модели нет; одна весть на переход, отметка снимается сама"}
-  scripts/merge-queue.py:
+  scripts/lib/merge_queue_watch.py:
     - {kind: card, key: "merge-queue:pack-stall", why: "пачка стоит дольше MERGE_QUEUE_STALL_MIN без слияния — карточка на разбор; весть владельцу раз на эпизод, чтобы простой не прошёл незамеченным", vid: [авария]}
   scripts/report-digest.py:
     - {kind: card, vid: [авария], key: "report-digest:hidden-alarm:*", why: "беда, размеченная служебным и найденная под капотом, — работа модели; владельцу уходит отдельной аварией «найдено под капотом»"}

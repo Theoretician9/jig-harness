@@ -1188,6 +1188,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "уборка /tmp"      python3 scripts/test_tmp_sweep.py
     проверка "уборка /var/tmp"  python3 scripts/test_persistent_tmp_sweep.py
     проверка "коммит карты"     bash scripts/test_devmap_selfheal.sh
+    проверка "самопочинка: негодное закрытие не срывает коммит карты" python3 scripts/test_devmap_selfheal_closing.py
     проверка "stop-хук"         bash scripts/hooks/test_stop_reminder.sh
     проверка "ответ в канал"    bash scripts/hooks/test_channel_reply_guard.sh
     проверка "вид работы"       bash scripts/test_model_for.sh

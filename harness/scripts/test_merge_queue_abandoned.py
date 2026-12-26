@@ -29,6 +29,7 @@
   б14 настоящий alert-task.py: рядом с неслитой веткой появилась rb-ветка (прежняя цела или
      снята) — тревога прежнего имени открыта, пока rb-ветка не слита;
   б16 каталога очереди ещё нет (свежая копия): дежурный пишет снимок, а не падает;
+  б17 держится из-за замка индекса — брошена, по падению — нет;
   б15 настоящий alert-task.py: карта пуста, без lines, не словарь или её нет — тревога открыта.
 
 Двери мутаций: HARNESS_ABANDONED_BRANCHES — путь библиотеки (мутировать КОПИЮ);
@@ -148,6 +149,19 @@ def case_queued_not_abandoned(tmp: Path) -> None:
         r.outcome("worktree-agent-aa2", "ворота", 5, красные=["пайплайн"])
         r.request(sub, "worktree-agent-aa2")
         check(f"б2: в {sub}/ — не брошена", [], list(r.find()))
+
+
+def case_held_by_index_lock(tmp: Path) -> None:
+    # Поломка: заявка, лежащая из-за занятого индекса, считается очередью — сама она не поедет, а
+    # сторож молчит о ветке до срока держания.
+    print("б17) держится из-за замка индекса — брошена; держится по падению — нет")
+    for why, want in (("замок-индекса", ["w1"]), ("падение", [])):
+        r = Repo(tmp / f"б17-{why}")
+        r.branch("w1", "работа 1")
+        r.outcome("w1", "master-не-стоит", hours=5)
+        (r.queue / "держатся/1-1.json").write_text(
+            json.dumps({"ветка": "w1", "причина": why}, ensure_ascii=False), encoding="utf-8")
+        check(f"б17: {why}", want, list(r.find()))
 
 
 def case_merged_last(tmp: Path) -> None:
@@ -514,7 +528,7 @@ def case_no_queue_dir(tmp: Path) -> None:
     check("б16: снимок записан", True, (queue / ab.SNAPSHOT).is_file())
 
 
-CASES = (case_refused_abandoned, case_queued_not_abandoned, case_merged_last, case_rebased_into_master,
+CASES = (case_refused_abandoned, case_queued_not_abandoned, case_held_by_index_lock, case_merged_last, case_rebased_into_master,
          case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty,
          case_rebase_alarms, case_alarm_outlives_window, case_duty_keeps_old_alarms, case_rebased_twin_keeps_alarm,
          case_empty_map_keeps_alarm, case_no_queue_dir)

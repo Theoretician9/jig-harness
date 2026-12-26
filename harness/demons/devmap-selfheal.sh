@@ -259,13 +259,15 @@ PY
 # Взятие в работу судит гейт пайплайна в pre-commit: глубина назначена и
 # подтверждена сменой. Сторож зовёт ту же функцию гейта, а не свою копию
 # правила: пропущенный сторожем переход гейт отказывал, и коммит карты не
-# проходил вовсе вместе со всеми пропусками.
+# проходил вовсе вместе со всеми пропусками. Закрытие (plan -> test) — так же:
+# отказ гейта с причиной ложится в $CLOSING_REFUSED, карточка остаётся в plan.
 #
 # Нечитаемая модельная карта — маркер MAP_UNREADABLE вместо падения: вызывающий
 # отказывает, а не обрывает скрипт под set -e.
 смененные_статусы() {  # $1 — снимок «до», $2 — файл с SHA выборки
-    python3 - "$1" <(statusy_kart "$KOPIYA") "$2" "$KOPIYA" "$HARNESS_SCRIPTS/check-pipeline.py" <<'PY'
-import importlib.util, json, re, sys, yaml
+    python3 - "$1" <(statusy_kart "$KOPIYA") "$2" "$KOPIYA" "$HARNESS_SCRIPTS/check-pipeline.py" \
+        "$PROJECT_DIR" "$CLOSING_REFUSED" <<'PY'
+import contextlib, importlib.util, json, os, re, subprocess, sys, tempfile, yaml
 def читать(путь):
     return dict(строка.split(" ", 1) for строка in open(путь, encoding="utf-8").read().splitlines() if строка)
 def collect_cards(node, found):
@@ -287,14 +289,30 @@ except yaml.YAMLError:
 shas = open(sys.argv[3], encoding="utf-8").read().split()
 spec = importlib.util.spec_from_file_location("check_pipeline", sys.argv[5])
 pipeline_gate = importlib.util.module_from_spec(spec)
+os.chdir(sys.argv[6])       # корень бумаг гейт берёт из текущего каталога, а cron даёт домашний
 spec.loader.exec_module(pipeline_gate)
 def card_text(id):
     return json.dumps(cards_after.get(id, {}), ensure_ascii=False, default=str)
 def depth_confirmed(id):
     return not pipeline_gate.проверить_взятие([(id, cards_after.get(id, {}))])
+def closing_refusal(id):
+    """Почему гейт не даст закрыть карточку; пусто — даст. Индекс — от HEAD, как у коммита
+    демона: в общем лежат чужие правки. Заметки гейта — в stderr, stdout несёт вердикт."""
+    price = pipeline_gate._модуль_цены()
+    with tempfile.TemporaryDirectory(prefix="selfheal-index-") as tmp, contextlib.redirect_stdout(sys.stderr):
+        os.environ["GIT_INDEX_FILE"] = tmp + "/index"
+        subprocess.run(["git", "read-tree", "HEAD"], check=True)
+        _, debts = pipeline_gate.card_closing_debts(price, price.конфиг(), id, cards_after[id])
+    return " ".join("; ".join(debts).split())
+def closes_lawfully(id):
+    reason = после[id] == "test" and closing_refusal(id)
+    if reason:
+        with open(sys.argv[7], "a", encoding="utf-8") as refused:
+            refused.write(f"{id}({до[id]}->{после[id]})\t{reason}\n")
+    return not reason
 def is_legit(id):
     return до[id] == "plan" and после.get(id) in ("wip", "test") and any(
-        re.search("(?<![0-9a-f])" + sha[:8], card_text(id)) for sha in shas) and depth_confirmed(id)
+        re.search("(?<![0-9a-f])" + sha[:8], card_text(id)) for sha in shas) and depth_confirmed(id) and closes_lawfully(id)
 print(" ".join(f"{id}({до[id]}->{после.get(id, 'удалена')})" for id in до if до[id] != после.get(id) and not is_legit(id)))
 PY
 }
@@ -504,6 +522,32 @@ print("\n".join(f"не перенесено: {id} — {reason}" for id, reason i
 PY
 }
 
+# Карточки, которым гейт закрыть не даст: по записи на причину. Модель может просить о
+# той же карточке каждую ночь, а сказать новое журналу нечего. Из $REVERTED они уходят.
+# Память недоступна — повтор в журнале, а не потеря ночной правки.
+CLOSING_SAID="$LOG_DIR/devmap/closing-refused"
+CLOSING_NEW=0
+say_closing_refused() {
+    local change reason
+    while IFS=$'\t' read -r change reason; do
+        REVERTED=$(tr ' ' '\n' <<< "$REVERTED" | grep -vxF -- "$change" | paste -sd' ') || true
+        grep -qxF -- "$change"$'\t'"$reason" "$CLOSING_SAID" 2>/dev/null && continue
+        printf '%s\t%s\n' "$change" "$reason" >> "$CLOSING_SAID" || true
+        CLOSING_NEW=1
+        say "карточка ${change%%(*} осталась в plan, закрыть её гейт не даёт: $reason"
+    done < "$CLOSING_REFUSED"
+}
+
+# Отвергнутая правка модели — копия всей карты (~1 МБ): хранятся последние REJECTED_KEEP.
+REJECTED=""
+REJECTED_KEEP=5
+keep_rejected() {
+    REJECTED="$LOG_DIR/devmap/rejected-$(date +%Y%m%d-%H%M%S).yaml"
+    cp -p "$MODEL_COPY" "$REJECTED"
+    find "$LOG_DIR/devmap" -maxdepth 1 -name 'rejected-*.yaml' | sort -r | tail -n "+$((REJECTED_KEEP + 1))" \
+        | xargs -r -d '\n' rm -f -- || true
+}
+
 # Коммит карты — только обёрткой: общий замок коммитов дерева и сверка сообщения.
 # Голый `git commit` проигрывал гонку другому писателю репозитория (index.lock,
 # «cannot lock ref HEAD»), и демон падал, хотя правка верна.
@@ -583,7 +627,9 @@ STATUSES_BEFORE=$(mktemp)
 MAP_BEFORE=$(mktemp)
 HEAD_MAP=$(mktemp)
 NOT_LANDED=$(mktemp)
-trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP" "$NOT_LANDED"' EXIT
+CLOSING_REFUSED=$(mktemp)
+MODEL_COPY=$(mktemp)
+trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP" "$NOT_LANDED" "$CLOSING_REFUSED" "$MODEL_COPY"' EXIT
 take_map_lock || exit 0
 # Записи прочих писателей (task-closer, приёмка, строитель, ревизия) коммитит очередь
 # слияния. Где помощники не работают в своих деревьях, она не ходит, и кроме этого
@@ -708,10 +754,12 @@ fi
 CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
 REVERTED=$CHANGED
 if [ -n "$REVERTED" ]; then
-    REJECTED="$LOG_DIR/devmap/rejected-$(date +%Y%m%d-%H%M%S).yaml"
-    cp -p "$KOPIYA" "$REJECTED"
+    cp -p "$KOPIYA" "$MODEL_COPY"
     revert_statuses "$REVERTED"
+    say_closing_refused
     CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
+    # Повтор уже названного отказа закрытия копии не стоит: прежняя лежит.
+    [ -z "$CHANGED$REVERTED" ] && [ "$CLOSING_NEW" = 0 ] || keep_rejected
 fi
 if [ -n "$CHANGED" ]; then
     if [ "$CHANGED" = MAP_UNREADABLE ]; then

@@ -3286,7 +3286,7 @@ for event, groups in hooks.items():
                     shelf = merged.setdefault(SHELVED, [])
                     shelf.append({"event": event, "matcher": group.get("matcher"), "hook": hook})
                     print(f"  .claude/settings.json: обёртка сторожа снята с хуков и сохранена в {SHELVED}: {command}")
-                elif hook.get("timeout") not in (None, limit):
+                elif (hook.get("timeout") or 0) > (limit or 0):     # короче пакетного — поднят, как у прочих хуков
                     print(f"  .claude/settings.json: предел сторожа {hook['timeout']} с заменён пакетным {limit} с")
         if stays or not group.get("hooks"):
             kept.append({**group, "hooks": stays} if "hooks" in group else group)

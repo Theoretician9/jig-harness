@@ -199,8 +199,8 @@
   - "proba-var-tmp-"       # scripts/test_persistent_tmp_sweep.py
   - "acc-conn-"       # scripts/test_account_connector.py
   - "acc-usage-"       # scripts/test_account_usage.py
-  - "mq-layer1-"       # scripts/merge-queue.py: layer1_manifest, живёт один вызов
-  - "mq-package-"       # scripts/merge-queue.py: package_commit, живёт один вызов
+  - "mq-layer1-"       # scripts/lib/merge_queue_package.py: layer1_manifest, живёт один вызов
+  - "mq-package-"       # scripts/lib/merge_queue_package.py: package_commit, живёт один вызов
   - "master-gates-runner-"            # scripts/test_master_gates_runner.py:263
   - "secret-read-layout-"             # scripts/hooks/test_secret_read_layout_trust.py:286
   - "проба-сторож-силой-"             # scripts/hooks/test_guard_bash.py:3626
@@ -468,7 +468,7 @@
   # давлении (2 ч), и держателя-процесса в нём может не быть во время ожидания итога.
   # Убирают сами: TemporaryDirectory клиента; коробка runner одноразовая.
   - "mq-runner-typical-"   # scripts/remote-run.py:1048
-  - "mq-runner-master-"    # scripts/merge-queue.py:1133
+  - "mq-runner-master-"    # scripts/lib/merge_queue_runner.py
   - "typical-sandbox-"     # scripts/typical-sandbox.py:62
   # Файл сообщения обёртки коммита: убирает её trap EXIT, срок отходов не нужен.
   - "harness-commit-msg."
@@ -476,8 +476,8 @@
   # CLEANUP_DIRS publish.sh, trap обёртки коммита); точка в конце и «qt-» — короткое
   # слово, срок отходов съел бы чужое.
   - "digest-picture-"        # scripts/digest-picture.py:233
-  - "mq-map-merge-"          # scripts/merge-queue.py:1660
-  - "mq-presubmit-"          # scripts/merge-queue.py:3701
+  - "mq-map-merge-"          # scripts/lib/merge_queue_master.py
+  - "mq-presubmit-"          # scripts/lib/merge_queue_presubmit.py
   - "pre-commit-runner-"     # scripts/pre-commit-runner.py:111
   - "promise-carriers-"      # scripts/check-promise-carriers.py:240
   - "publish-typical-run-"   # scripts/publish.sh:112

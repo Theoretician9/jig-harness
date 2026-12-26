@@ -410,7 +410,7 @@ def case_e_sample_key() -> None:
     print("Д) ключ MQ_JUDGE в образце harness.conf, умолчание — slice")
     # Повтор ключа в образце судит check-sample-config-keys.py (правило 4); здесь — значение.
     check("Д: MQ_JUDGE в образце равен slice", "slice", config.из_файла(str(SAMPLE_CONF)).get("MQ_JUDGE"))
-    queue = mq.QUEUE.read_text(encoding="utf-8")
+    queue = mq.queue_text()
     check("Д: merge-queue.py читает MQ_JUDGE и зовёт judge-slice.sh", (True, True),
           ("MQ_JUDGE" in queue, "judge-slice.sh" in queue))
 

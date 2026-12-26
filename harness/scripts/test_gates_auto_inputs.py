@@ -63,11 +63,15 @@ MARK_PY = 'import os\nopen(os.path.join(os.environ["MARKS"], "{name}"), "a").wri
 FILES = {
     "scripts/gates.sh": STAND_GATES,
     # Альфа зовёт библиотеку (граф глубины 1), библиотека читает файл данных литералом.
-    "scripts/check-alpha.py": "import alpha_lib\n\n" + MARK_PY.format(name="альфа") + "alpha_lib.run()\n",
+    "scripts/check-alpha.py": 'import alpha_lib\n\nQUEUE = "scripts/merge-queue.py"\n' + MARK_PY.format(name="альфа") + "alpha_lib.run()\n",
     "scripts/alpha_lib.py": ('from pathlib import Path\n\n\ndef run():\n'
                              '    data = Path("data/alpha.json").read_text()\n'
                              '    print("альфа ок", len(data))\n'),
     "data/alpha.json": "{}\n",
+    # Альфа называет точку входа, а файл данных читает её часть.
+    "scripts/merge-queue.py": "PARTS = ()\n",
+    "scripts/lib/merge_queue_x.py": 'SEEN = "data/part.json"\n',
+    "data/part.json": "{}\n",
     "scripts/check-beta.sh": ('#!/usr/bin/env bash\necho run >> "$MARKS/бета"\n'
                               'cat "harness/config/beta.yaml" > /dev/null && echo "бета ок"\n'),
     "harness/config/beta.yaml": "x: 1\n",
@@ -206,6 +210,10 @@ def cases(tmp: Path) -> list:
     data = bench.run()
     out.append(("правка читаемого файла (литерал в вызываемом): альфа пересужена, бета из кэша",
                 "альфа" in data.ran() and "бета" not in data.ran()))
+    (stand / "data/part.json").write_text('{"p": 1}\n', encoding="utf-8")
+    part = bench.run()
+    out.append(("БОЛЬНОЙ: правка файла, который литералом читает часть точки входа, — альфа пересужена, бета из кэша",
+                "альфа" in part.ran() and "бета" not in part.ran()))
     # Файл, который называет только шаблон входов_проб.
     (stand / "data/beta-1.json").write_text('{"b": 1}\n', encoding="utf-8")
     globbed = bench.run()

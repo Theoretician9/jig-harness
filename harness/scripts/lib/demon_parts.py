@@ -20,7 +20,8 @@ PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
          "scripts/publish.sh": "scripts/lib/publish_*.sh"}
 # Части Python исполняются exec в пространстве имён точки входа по её кортежу PARTS. Гейтам оболочки
 # (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
-PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py"}
+PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py",
+            "scripts/merge-queue.py": "scripts/lib/merge_queue_*.py"}
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 

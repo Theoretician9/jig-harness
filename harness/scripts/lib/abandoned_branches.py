@@ -2,7 +2,7 @@
 """Брошенные ветки очереди слияния: отказаны или выпали из очереди, и их никто не подал снова.
 
 Брошена — последний итог ветки не «слито» (или карточка карты пишет, что ветка ждёт слияния),
-ветки нет в заявках, взятых и держащихся, у неё есть коммиты, чьих тем нет в master (очередь
+ветки нет в заявках, взятых и держащихся (кроме держания из-за замка индекса), у неё есть коммиты, чьих тем нет в master (очередь
 сливает rebase'ом, sha меняется), и с итога и вершины прошло больше порога часов. Ветку,
 перенесённую в rb-ветку, судим по rb-ветке. Только читает: тревоги и событие — у дежурного
 очереди (merge-queue.py --дослужить), снимок для status-report.py — тоже у него.
@@ -24,6 +24,8 @@ from pathlib import Path
 import yaml
 
 QUEUED_DIRS = ("заявки", "взяты", "держатся")
+# Держание, из которого заявка сама не выйдет: пока её не подали снова, ветка брошена.
+WAITS_RESUBMIT = "замок-индекса"
 MERGED = "слито"
 REBASED_PREFIX = "rb-"
 LEGACY_BRANCH_PREFIX = "worktree-agent-"
@@ -54,7 +56,9 @@ def queued(queue_dir: Path) -> set[str]:
             if path.name.startswith("."):
                 continue
             try:
-                names.add(json.loads(path.read_text(encoding="utf-8"))["ветка"])
+                request = json.loads(path.read_text(encoding="utf-8"))
+                if request.get("причина") != WAITS_RESUBMIT:
+                    names.add(request["ветка"])
             except (FileNotFoundError, ValueError, KeyError):
                 continue
     return names

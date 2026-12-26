@@ -1151,6 +1151,8 @@
     - 's@^    elif \[ "$age_min" -gt $((period_min \* mult)) \]; then$@    fi; if [ "$age_min" -gt $((period_min * mult)) ]; then@'
     - 's@^выключены выключателем: $OFF_N"$@"@'
     - 's@then name="${name%%.\*}"@then name="$name"@'
+    - 's@^    \[ -z "${KEY_OFF\[$name\]:-}" \] || return 0$@    :@'
+    - 's@^    \[ -z "${KEY_OFF\[$name\]:-}" \] || return 0$@    [ "${#KEY_OFF[*]}" = 0 ] || return 0@'
     мутация_случай:
     - служебная строка <synthetic> уходит владельцу в разбивке по моделям
     - вложение уходит без расширения .md, и телеграм отдаёт файл без типа
@@ -1169,6 +1171,8 @@
     - погашенный со старой меткой засчитан и выключенным, и МЁРТВЫМ
     - 'в сводке нет строки «выключены выключателем: N» — владелец не видит погашенных'
     - 'судья спрошен по полному имени метки <id>.<хвост>, а не по id задания'
+    - 'задание выключено своим ключом, срок остался — сторож объявил его мёртвым'
+    - 'одно выключенное ключом задание прячет мёртвых соседей'
   # Статус картинкой по задачам: три блока, окно суток, потолок строк.
   scripts/test_status_picture.py:
     механизм: scripts/status_picture.py
@@ -1601,6 +1605,9 @@
     - s/if реестр\[имя\] != конфиг\[имя\]:/if False:/
     - s/нет_в_реестре = sorted(set(конфиг) - set(реестр))/нет_в_реестре = []/
     - s/    active = without(реестр, off)/    active = реестр/
+    - s/^    required = without(конфиг, off)$/    required = конфиг/
+    - 's/^    leftover = sorted(off & set(конфиг))$/    leftover = []/'
+    - 's/^    required = without(конфиг, off)$/    required = {} if off else конфиг/'
     - 's/ and и not in STATE_MARKERS$//'
     - 's/^    свои, свои_безнадзорные = сроки_паспортов(process_library.local_mechanisms())$/    свои, свои_безнадзорные = {}, []/'
     мутация_случай:
@@ -1608,6 +1615,9 @@
     - равенство имён при разных числах сходится — сторож ждёт протухшую метку вшестеро дольше
     - лишнее имя в конфиге не названо — срок без механизма проходит
     - 'БОЛЬНОЙ СЛУЧАЙ О7: задание, выключенное пустым ключом, требует срок — сторож меток звал бы его мёртвым'
+    - 'ключ пуст, срок остался — сошлось, выключенное названо словами'
+    - 'равно "1", ключ "0", срок остался — сошлось, выключенное названо словами'
+    - 'опечатка в имени рядом с выключенным заданием — красит'
     - 'метка состояния disk-alert без срока — сверка сошлась'
     - 'паспорт в поле «механизмы» слоя установки — сошлось, имён 2'
   scripts/test_build_watch_periods.py#job-gated-equals:
@@ -2630,6 +2640,19 @@
     мутация_случай:
     - 'новость-закрыта-позже: названа одна карточка — с кодом'
     - 'новость-закрыта-позже: названа одна карточка — с кодом'
+  # Разобранная карточка сети названа в записи, неразобранное письмо копии — нет.
+  scripts/test_release_train.py#notes_network_card:
+    механизм: scripts/lib/release_draft.py
+    доказательство: python3 scripts/test_release_train.py --случай notes_network_card
+    подмена: из-копии
+    мутация:
+    - 's/^            and RAW_LETTER.fullmatch(.*) is not None)$/            )/'
+    - 's/^RAW_LETTER = .*$/RAW_LETTER = re.compile(r"[?] от .*")/'
+    - 's/ or (traces and traces.search(title)):$/:/'
+    мутация_случай:
+    - 'заметки-карточка-сети: разобранная названа в «Исправлено»'
+    - 'заметки-карточка-сети: неразобранные и названная именем копии — счётом 3'
+    - 'заметки-карточка-сети: имени копии в записи нет'
   # На слово «перезапусти поезд» ответ идёт и без новостей.
   scripts/test_release_train.py#news_restart:
     механизм: scripts/release-train.py
@@ -4651,6 +4674,34 @@
     - 'О16: has-session висит — об агенте не судим, весть'
     - 'О7: толчок принят, файл во входящих — «уже получила его»'
     - 'О7: принят толчок ЧУЖОГО сообщения — «ещё не взяла его»'
+  scripts/test_devmap_selfheal_closing.py:
+    механизм: harness/demons/devmap-selfheal.sh
+    доказательство: python3 scripts/test_devmap_selfheal_closing.py
+    подмена: из-копии
+    мутация:
+    - 's@ and depth_confirmed(id) and closes_lawfully(id)$@ and depth_confirmed(id)@'
+    - 's@^    say_closing_refused$@    :@'
+    - 's@ "$CLOSING_SAID" 2>/dev/null && continue$@ "$CLOSING_SAID" 2>/dev/null \&\& :@'
+    - 's@^        os.environ\["GIT_INDEX_FILE"\] = .*$@        pass@'
+    - 's@ >> "$CLOSING_SAID" || true$@ >> "$CLOSING_SAID"@'
+    - 's@^    \[ -z "$CHANGED$REVERTED" \] && .* || keep_rejected$@    keep_rejected@'
+    - 's@^REJECTED_KEEP=5$@REJECTED_KEEP=50@'
+    мутация_случай:
+    - 'БОЛЬНОЙ СЛУЧАЙ: негодная карточка не срывает коммит — остальная карта в HEAD, код 0'
+    - 'журнал называет карточку и причину гейта'
+    - 'следующая ночь, причина та же: коммит есть, второй записи нет'
+    - 'чужая правка в общем индексе цела и в коммит демона не попала'
+    - 'М2: память отказов недоступна — коммит карты есть, причина названа'
+    - 'В1: причина та же — новой копии карты нет'
+    - 'В1: копий остаётся пять, свежие целы'
+  scripts/./test_devmap_selfheal_closing.py:
+    механизм: scripts/check-pipeline.py
+    доказательство: python3 scripts/./test_devmap_selfheal_closing.py
+    подмена: из-копии
+    мутация:
+    - 's/^    return значение, проверить(карточка, бумаги, шаги) + .*/    return значение, []/'
+    мутация_случай:
+    - 'негодная карточка осталась в plan, её пункт с коммитом записан'
   scripts/test_devmap_selfheal.sh:
     механизм: harness/demons/devmap-selfheal.sh
     доказательство: bash scripts/test_devmap_selfheal.sh
@@ -4675,9 +4726,9 @@
     # 19.11: возврат не называет карточки
     - 's@возвращён к прежнему: $REVERTED;@возвращён к прежнему;@'
     # 19.11: правка модели до возврата не сохраняется
-    - 's@^    cp -p "$KOPIYA" "$REJECTED"$@    :@'
+    - 's@^    cp -p "$MODEL_COPY" "$REJECTED"$@    :@'
     # 22.11: сторож снова не судит глубину — plan→wip с заготовкой автомата уезжает, гейт отказывает коммиту
-    - 's@ and depth_confirmed(id)$@@'
+    - 's@ and depth_confirmed(id) and closes_lawfully(id)$@ and closes_lawfully(id)@'
     # 22.11: своя копия правила вместо функции гейта — «кем: автомат» сходит за глубину
     - 's@    return not pipeline_gate.проверить_взятие(\[(id, cards_after.get(id, {}))\])@    return bool(cards_after.get(id, {}).get("глубина"))@'
     # 22.11: промт снова молчит о границе глубины
@@ -9407,12 +9458,14 @@
     мутация:
     - 's@closure = \[own, \*sorted(graph.get(own, ()))\]@closure = [own]@'
     - 's@    judge = judge_digest(str(root), hasher)@    judge = ""@'
+    - 's@for q in sc.demon_parts.parts_of(root, f))$@for q in ())@'
     - 's@    slice_env, reason = slice_digest(str(root), hasher)@    slice_env, reason = "", ""@'
     # Неотслеживаемые файлы выпали из состояния дерева: правка не под git — ложный зелёный.
     - 's@untracked = git_out(path, "ls-files", "-o", "--exclude-standard", "-z")@untracked = b""@'
     мутация_случай:
     - 'правка вызываемого: пересуд только альфы и обхода дерева, бета и срез из кэша'
     - 'правка судьи (gates_cache.py) — всё пересужено'
+    - 'БОЛЬНОЙ: правка файла, который литералом читает часть точки входа, — альфа пересужена, бета из кэша'
     - 'БОЛЬНОЙ (§8): зелёный среза не отдан живому дереву — «срез» шёл и красен'
     - 'правка неотслеживаемого файла проекта: «срез» шёл и красен, зелёный прошлого не взят'
   # Кэш красного вердикта: решение «из кэша» — в обёртке.
@@ -12607,7 +12660,7 @@
     подмена: из-копии
     мутация:
     - 's/spec_review.spec_review_path(корень, id_задачи, спека)/spec_review.spec_review_path(корень, None, спека)/'
-    - 's/ + review_debts(карточка, шаги, бумаги):$/:/'
+    - 's/ + review_debts(карточка, шаги, бумаги)$//'
     - 's/^    steps = \[step for step in ("ревью_спеки", "ревью_кода") /    steps = [step for step in ("ревью_спеки",) /'
     - 's/^CLOSING_STATUSES = .*/CLOSING_STATUSES = ("test", "принято")/'
     - 's/^CLOSING_STATUSES = .*/CLOSING_STATUSES = ("test", "done")/'
@@ -16749,9 +16802,9 @@
     - 'П9: на master запись без признака, его принесла ветка — прогнана и красна'
   # Очередь без ключа MQ_JUDGE судит срезом: умолчание «legacy» вернуло бы живое окружение.
   scripts/test_judge_slice.py#queue:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_gates.py]
     доказательство: python3 scripts/test_judge_slice.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's/or "slice"$/or "legacy"/'
     - 's/^    sliced = \[n for n in names if n not in live\]$/    sliced = list(names)/'
@@ -16763,9 +16816,9 @@
   # Спекулятивная пачка очереди (Ф4.3): красная пачка делится на двух местах, виновная выкидывается,
   # хвост судится в той же пачке и не возвращается в очередь.
   scripts/test_merge_queue_speculative.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_speculative.py]
     доказательство: python3 scripts/test_merge_queue_speculative.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^\(        self.speculative_key = values.get("MQ_SPECULATIVE") \)== "1"@\1!= "x"@'
     - 's@^            current = build_chain(ctx, tail, base, False, prefix=current\[:green\]) if tail else current\[:green\]$@            current = current[:green]@'
@@ -16793,9 +16846,9 @@
   # Предпроверка подачи очереди: конфликт, карта, пайплайн по трейлеру и тексты мутаций судятся до заявки;
   # красное и на master не судится; дверь --без-предпроверки оставляет след с причиной.
   scripts/test_merge_queue_presubmit.py:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_presubmit.py
     доказательство: python3 scripts/test_merge_queue_presubmit.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    if own:$@    if False:@'
     - 's@^    own = \[path for path in conflicts if .*$@    own = list(conflicts)@'
@@ -16886,9 +16939,9 @@
     - 'п35: документ отстал в дереве слияния — пересобран, чисто — сверка судит отставший собранный документ'
   # Очередь слияния гонит выбранную тяжёлую пробу: --всё по разбору gates.sh, не по второму списку.
   scripts/test_merge_queue.py#heavy-all:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    flag = "--всё" if heavy.intersection(names) else ""$@    flag = ""@'
     - 's@^    flag = "--всё" if heavy.intersection(names) else ""$@    flag = "--всё"@'
@@ -16898,28 +16951,38 @@
     - 'В0: лёгкая: gates.sh звался один раз и без --всё'
     - 'В0: тяжёлая: --json и журнал несут тяжёлых_с из строки ворот'
   # Узкий повтор, выбравший тяжёлую, несёт её секунды в итог пачки: иначе мера §8 пуста для пачек.
-  scripts/test_merge_queue.py#heavy-all-narrow:
+  scripts/test_merge_queue.py#parts:
     механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_part_is_own_code,case_merge_under_start python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^CODE_FILES = sorted({Path(__file__), \*PART_FILES, @CODE_FILES = sorted({Path(__file__), @'
+    - 's@^    if started_on_other_code():$@    if False:@'
+    мутация_случай:
+    - 'правка части не считается новым кодом — слиятель часами сливает прежним («части: каждая новее — код новый»)'
+    - 'слияние под поднимающимся процессом — старая точка входа с новыми частями («части: отвечает новая точка входа»)'
+  scripts/test_merge_queue.py#heavy-all-narrow:
+    механизм: scripts/lib/merge_queue_pack.py
     доказательство: env MQ_CASES=case_regate_heavy_secs python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^                                    тяжёлых_с=scratch.fields\["тяжёлых_с"\])$@                                    )@'
     мутация_случай:
     - 'П27т: --json и журнал несут тяжёлых_с узкого прогона'
   # Очередь отдаёт выбору диапазоны, не файлы: узкое правило по ключам видит только дифф.
   scripts/test_merge_queue.py#sel-by-key:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: env MQ_CASES=case_sel_by_key python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@\*(arg for span in spans for arg in ("--диапазон", span)),$@"--файлы", *dict.fromkeys(files),@'
     мутация_случай:
     - 'Ш3: код 0, выбор — только проба-узла'
   # Память итогов master: не прогнанное на master не записано, итог живёт срок с узнавания.
   scripts/test_merge_queue.py#master-memory:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_gates.py]
     доказательство: env MQ_CASES=case_master_unrun_not_remembered,case_master_memory_expires python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@ for n in unknown if n not in unrun}}$@ for n in unknown}}@'
     - 's@^              if time.time() - v.get("когда", 0) <= ctx.master_memory_ttl}$@              if True}@'
@@ -16932,9 +16995,9 @@
     - 'М4-1с: протухший (3 ч из 2) — ветка с соло, узнавание заново, «когда» свежее'
   # Сдвиг master файлом «судит полный прогон» сбрасывает память итогов: пустой выбор — не «не тронут».
   scripts/test_merge_queue.py#master-memory-full-run:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: env MQ_CASES=case_master_memory_full_run python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    readers = None if len(named) < len(unread) else {$@    readers = set() if len(named) < len(unread) else {@'
     - 's@^    refusals = reader_lines(picked.stderr)$@    refusals = []@'
@@ -16943,9 +17006,9 @@
     - 'М4-1п: ветка с соло, затем узнавание на master без соло'
   # Карантин master не пускает новую красную: красная, что простил карантин ворот ветки, судится по master.
   scripts/test_merge_queue.py#quarantine-new-red:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_runner.py]
     доказательство: env MQ_CASES=case_quarantine_new_red,case_quarantine_red_on_master python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    report.fields\["под_карантином"\] = red_names(output)$@    report.fields["под_карантином"] = []@'
     - 's@^    judge_quarantined(ctx, where, env, report, known)$@    pass@'
@@ -16956,9 +17019,9 @@
     - 'кар-м: код 0, master ушёл вперёд, память — проба-узла красна на master'
   # То же на runner: код 0 выбора коробки при строке «ПЛОХО» — красная под карантином, судится по master.
   scripts/test_merge_queue_runner.py#quarantine-new-red:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_runner.py
     доказательство: env MQR_TEST_ONLY=quarantine_new_red python3 scripts/test_merge_queue_runner.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        judge_quarantined(ctx, where, env, report, known)$@        pass@'
     - 's@^    held = red_names(read_log(folder, "выбор")) + @    held = [] + @'
@@ -16967,9 +17030,9 @@
     - '(к8) код 3, master на месте, ступень выбор, красные [проба-узла], машина runner'
   # Очередь коммитит карту вместе с архивом: перенос приёмки иначе отвергает гейт пропажи задач.
   scripts/test_merge_queue.py#package-lag:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/merge-queue.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_package.py, scripts/lib/merge_queue_submit.py]
     доказательство: env MQ_CASES=case_main_copy_serves,case_lag_caught_up,case_lag_duty,case_lag_foreign_edit,case_lag_already_ahead python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    hand_to_main_copy(argv)$@    pass@'
     - 's@^            expect_package(ctx, result.green)$@            pass@'
@@ -16982,19 +17045,79 @@
     - 'дд: дежурный закоммитил пакет, метки нет'
     - 'дч: ветка мимо файла слита, чужая правка и HEAD пакета целы'
     - 'дв: пакет не тронут, метки нет'
-  scripts/test_merge_queue.py#map-with-archive:
+  # Занятый index.lock основного дерева ворот не держит, его ждёт слияние; снимается только пустой, старый и ничей.
+  scripts/test_merge_queue.py#index-lock:
+    механизм: [scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_submit.py]
+    доказательство: env MQ_TEST_ONLY=index_lock python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@ or index_lock_holders(lock):$@:@'
+    - 's@^    if seen.st_size or age < INDEX_LOCK_STALE_SECONDS@    if age < INDEX_LOCK_STALE_SECONDS@'
+    - 's@^    if seen.st_size or age < INDEX_LOCK_STALE_SECONDS@    if seen.st_size@'
+    - 's@^    clear_dead_index_lock(ctx)$@    pass@'
+    - 's@^    return \[st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size\]$@    return [st.st_dev, st.st_ino]@'
+    - 's@values.get("GIT_COMMIT_LOCK_WAIT_S") or 900@900@'
+    - 's@^    if isinstance(stop, IndexBusy):$@    if False:@'
+    - 's@^        settle_index(ctx)$@        pass@'
+    - 's@^                if git_cwd(proc) == root:$@                if False:@'
+    - 's@^                if foreign_process(proc):$@                if False:@'
+    - 's@^    return proc.stat().st_uid != os.getuid()$@    return True@'
+    - 's@^        if ownerless and ownerless == orphan:$@        if False:@'
+    - 's@^        alarm_index_lock(ctx, stop.message)$@        pass@'
+    - 's@^    if mark and mark != alarmed_lock(ctx):$@    if mark:@'
+    - 's@^    watch_index_lock(ctx)$@    pass@'
+    - 's@^            if drop_dead_index_lock(lock):$@            if not lock.stat():@'
+    - 's@^    alarm_file(ctx, INDEX_LOCK_KEY).unlink(missing_ok=True)$@    pass@'
+    мутация_случай:
+    - 'зж: пустой — замок держателя цел, итога ещё нет'
+    - 'зу: замок не тронут, заявка лежит'
+    - 'зп: свежий — код 6 после ворот, файл цел, отказ его называет'
+    - 'зи: к началу ворот замка нет'
+    - 'зн: новое время — живой замок цел'
+    - 'зп: полный — код 6 после ворот, файл цел, отказ его называет'
+    - 'зп: полный — заявка лежит, ветка цела'
+    - 'зк: код 0, обе правки в master'
+    - 'зч: корень'
+    - 'зч: не прочитать'
+    - 'зб: кончился, не держатель, не хозяин'
+    - 'зу: код 6 раньше предела, отказ называет файл и убитого'
+    - 'зу: тревога записана и называет файл'
+    - 'зу: вторая пачка на том же замке новой тревоги не даёт'
+    - 'зу: замок ушёл — тревога погашена, один раз'
+    - 'зм: все три слиты одной пачкой, ворота один раз'
+    - 'зу: замок ушёл раньше карточки — метка снята, карточки нет'
+  # Редактор правит карту без лока карты: его правка между чтением и записью очереди обязана уцелеть.
+  scripts/test_merge_queue.py#map-editor-race:
+    механизм: scripts/lib/merge_queue_master.py
+    доказательство: env MQ_CASES=case_t9_editor_between_read_and_write python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^        cards.update_map(project / path, lambda text: rebased_map(project, path, text))$@        cards.write_map(project / path, rebased_map(project, path, (project / path).read_text()))@'
+    мутация_случай:
+    - 'т9: правка редактора, писателя (t3 wip) и master (t2 test) целы'
+  scripts/test_merge_queue.py#one-version:
     механизм: scripts/merge-queue.py
+    доказательство: env MQ_CASES=case_merge_before_parts,case_no_late_loads python3 scripts/test_merge_queue.py
+    подмена: из-копии
+    мутация:
+    - 's@^        return (compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec") != RUNNING_CODE$@        return (False@'
+    - 's@^    _load_beside(_name, _home / f"{_name}.py")$@    pass@'
+    мутация_случай:
+    - 'части: отвечает точка входа, что на диске'
+    - 'части: поздних модулей нет'
+  scripts/test_merge_queue.py#map-with-archive:
+    механизм: scripts/lib/merge_queue_master.py
     доказательство: env MQ_CASES=case_t2_map_with_archive python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    dirty = cards.dirty_map_files(ctx.project)$@    dirty = [MAP] if git_out(ctx.project, "status", "--porcelain", "--", MAP) else []@'
     мутация_случай:
     - 'т2: карта и архив одним коммитом'
   # Очередь полет карту писателей перед своим коммитом: summary сверх DEVMAP_SUMMARY_MAX иначе отвергает гейт «прополка карты», и очередь стоит кодом 4.
   scripts/test_merge_queue.py#map-weeded:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/merge-queue.py, scripts/lib/merge_queue_master.py]
     доказательство: env MQ_CASES=case_t3_map_weeded python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@"weed-the-map.py"), "--прополоть"\]@"weed-the-map.py"), "--selftest"]@'
     - 's@^WEED_DETAILS = "docs/dev-map-подробности.yaml"$@WEED_DETAILS = "docs/нет-такого.yaml"@'
@@ -17003,27 +17126,27 @@
     - 'т3: карта и подробности основного чисты'
   # Знак «выпуск ждёт» прерывает пачку в выборе (ожидание места и прогон gates.sh --только): поезд не ждёт пачку десятки минут.
   scripts/test_merge_queue.py#release-yield-selection:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: env MQ_CASES=case_release_yield_slot_wait,case_release_yield_in_selection python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^            if yield_now():$@            if False:@'
     мутация_случай:
     - 'ryw: замок очереди свободен не позже 10 с от знака'
   # Ворота пачки судят её против base цепочки: карточка, легшая в master за время ворот, не «потеря».
   scripts/test_merge_queue.py#gates-batch-base:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_runner.py
     доказательство: env MQ_CASES=case_gates_judge_batch_base python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@str(where), base)  # HEAD — base цепочки@str(where), "master")@'
     мутация_случай:
     - 'ббп: коды 0 и 3'
   # После чистого rebase очередь пересобирает разошедшийся собранный документ; собранные в конфликте — не конфликт помощника.
   scripts/test_merge_queue.py#rebuild-built-docs:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_rebase.py]
     доказательство: env MQ_CASES=case_rebuild_after_clean_rebase,case_rebuild_generator_fails,case_rebuild_fresh_doc_untouched,case_lq1_built_and_plain_conflict,case_lq1_bad_generator python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    rebuilt = rebuild_after_rebase(where, top)$@    rebuilt = []@'
     - 's@^    stale = \[g for g in dict.fromkeys(generators.values()) if not @    stale = [g for g in dict.fromkeys(generators.values()) if @'
@@ -17276,7 +17399,7 @@
     - 'л1: стандарты и роль в пакете — как в ветке'
     - 'л2: код 0, пакет не тронут'
   scripts/test_merge_queue.py#layer1-manifest:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_package.py]
     доказательство: env MQ_CASES=case_layer1_carried,case_layer1_left_named python3 scripts/test_merge_queue.py
     подмена: из-копии
     мутация:
@@ -17288,9 +17411,9 @@
   # Пути конфликта читаемы в выводе и журнале, список разобран по NUL (спека пропускной
   # способности очереди §0, П0).
   scripts/test_merge_queue.py#utf8-path:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_rebase.py, scripts/lib/merge_queue_trees.py]
     доказательство: env MQ_TEST_ONLY=conflict_utf8 python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@    return subprocess.run(\["git", "-c", "core.quotepath=off", "-C", str(where), \*args\],@    return subprocess.run(["git", "-C", str(where), *args],@'
     - 's@"diff", "--name-only", "-z", "--diff-filter=U").stdout@"diff", "--name-only", "--diff-filter=U").stdout@'
@@ -17300,9 +17423,9 @@
   # Узкий повтор ворот после сдвига master: одна разность вершин, полный круг с диапазоном
   # сдвига, входы правил выбора (спека §4.0, П26–П30).
   scripts/test_merge_queue.py#regate-narrow:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py]
     доказательство: env MQ_TEST_ONLY=regate_ python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@        if narrow_regate(ctx, base, chain, pack, span\[0\]):@        if False:@'
     - 's@    span = (f"{judged_tip}..{tip}",)@    span = (f"{base}..{tip}",)@'
@@ -17337,9 +17460,9 @@
     - 'П28е: «нет выбора» узкого как зелёный — слито без выбора'
   scripts/test_merge_queue.py#map-moved:
     # master ушёл одним коммитом карты — повтор без ворот; ветка с картой — сверка карты.
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py]
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):@    if False:@'
     - 's@    if shift is not None and (shift or tip == judged_tip) and writers_only(shift, chain, shift_data):@    if shift is not None:@'
@@ -17358,9 +17481,9 @@
     - 'кс: цепочка после сдвига карты не сверена с судимой — чужая цепочка без ворот (П35)'
   # Очередь пачкой: замок, заявки, пачка, бисекция, сироты, возврат, пауза, пульс (ревью части #8).
   scripts/test_merge_queue.py#batch:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/merge-queue.py, scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_serve.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_watch.py]
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@    return locate(ctx, own) != "заявки" or not list_names(ctx.queue_dir / "заявки")@    return not list_names(ctx.queue_dir / "заявки")@'
     - 's@if not p.name.startswith(".tmp-"))@if True)@'
@@ -17425,9 +17548,9 @@
     - 'П0: пачка, где все выпали конфликтом, падает в бисекции — код 6 вместо 1'
   # Виновную в пачке ищет деление префикса пополам: снятие с хвоста делало пачку дороже одиночек.
   scripts/test_merge_queue.py#bisect-halves:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_chain.py
     доказательство: env MQ_CASES=case_p36_red_first_bisect_halves,case_p10_bisect_last python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@        middle = (green_size + red_size + 1) // 2@        middle = red_size - 1@'
     - 's@        middle = (green_size + red_size + 1) // 2@        middle = (green_size + red_size) // 2@'
@@ -17436,9 +17559,9 @@
     - 'П10: середина с округлением вниз — красная последняя за три прогона'
   # Размер пачки режет только вина ветки: красное только master'а не вина, отказ не ворот — размер прежний.
   scripts/test_merge_queue.py#batch-size-blame:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_requests.py
     доказательство: env MQ_CASES=case_p37b_size_kept_without_branch_fault python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    if result.guilty:$@    if True:@'
     - 's@^    elif result.green and not result.rest and stop is None:$@    elif not result.rest:@'
@@ -17446,9 +17569,9 @@
     - 'П37б: красна только по master — код 0, красны_на_master [проба-узла], размер 8'
     - 'П37б: пакет разошёлся — код 7, размер 6'
   scripts/test_merge_queue.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/merge-queue.py, scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_master.py, scripts/lib/merge_queue_pack.py, scripts/lib/merge_queue_package.py, scripts/lib/merge_queue_rebase.py, scripts/lib/merge_queue_runner.py, scripts/lib/merge_queue_submit.py, scripts/lib/merge_queue_trees.py, scripts/lib/merge_queue_watch.py]
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    return queue_lock.try_take(ctx.log_dir)$@    return queue_lock._open(ctx.log_dir)@'
     - 's@^    git(where, "rebase", "--abort")$@    pass@'
@@ -17488,7 +17611,7 @@
     - 's@with cards.map_lock(cards.lock_path(), ctx.map_lock_wait):@if True:@'
     - 's@            cards.parse_map((ctx.project / path).read_text(encoding="utf-8"))@            pass@'
     - 's@report.fields\["мешают"\] = stop.files@pass@'
-    - 's@        git(ctx.project, "update-index", "--add", "--cacheinfo", f"100644,{blob_sha},{path}")@        pass@'
+    - 's@^    for path in sorted(ctx.unindexed):$@    for path in ():@'
     - 's@^            refusal = commit_dirty_map(ctx, pack\[0\].branch)$@            refusal = None@'
     - 's@^    if own.is_file() and own.resolve() != Path(__file__).resolve():$@    if False:@'
     мутация_случай:
@@ -17680,9 +17803,9 @@
     - 'г) без владельца / карточки — не продлевается'
   # Следы установки судятся в очереди слияния, судья — от механизма.
   scripts/test_queue_install_traces.py:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_runner.py
     доказательство: python3 scripts/test_queue_install_traces.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    return \[sys.executable, str(HERE / "check-public-clean.py"), "--файлы", str(where),$@    return [sys.executable, str(where / "scripts" / "check-public-clean.py"), "--файлы", str(where),@'
     - 's@^        judge_traces(ctx, where, base, tip, report)$@        pass@'
@@ -19211,9 +19334,9 @@
     - 'STRICT=0: поле вне схемы — предупреждение, код 0'
   # Очередь слияния не гоняет ворота на дереве, которое хук коммита уже судил зелёным (фаза 7б).
   scripts/test_merge_queue_same_tree.py:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: python3 scripts/test_merge_queue_same_tree.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@ and row.get("tree") == tree and row.get("base") == master):@ and row.get("base") == master):@'
     - 's@    return tree if last and last.get("verdict") == "pass" else ""@    return tree if last else ""@'
@@ -19239,9 +19362,9 @@
     - 'т12: base в строке журнала есть'
   # Очередь сама переносит ветку, отказанную конфликтом, в rb-ветку.
   scripts/test_merge_queue_conflict_rebase.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_rebase.py]
     доказательство: python3 scripts/test_merge_queue_conflict_rebase.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@    if not ctx.conflict_rebase or entry.stop.code != 1 or not entry.orig:@    if entry.stop.code != 1 or not entry.orig:@'
     - 's@    if entry.branch.startswith(REBASED_PREFIX):@    if False:@'
@@ -19293,9 +19416,9 @@
     - 'у9: перенос в пробы против соседа (сосед — наша сторона)'
   # Дверь пайплайна одного коммита — его карточкам, а не всей пачке.
   scripts/test_pipeline_queue_parity.py#door-cards:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: python3 scripts/test_pipeline_queue_parity.py
-    подмена: MERGE_QUEUE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@^        if all(owners):$@        if False:@'
     - 's@^        if all(owners):$@        if any(owners):@'
@@ -19306,9 +19429,9 @@
     - 'В-7 gate_env: дверь на hr.w1 — hr.w2 в списке карточек двери нет'
   # Соседи по реестру — одна пачка очереди; спор за запись — следующая пачка; карта не объединяется.
   scripts/test_merge_queue_shared_registries.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_rebase.py, scripts/lib/merge_queue_requests.py]
     доказательство: python3 scripts/test_merge_queue_shared_registries.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@ | {MAP, \*ctx.pack_registries}$@ | {MAP}@'
     - 's@^        if owner != "master" and stop.files and set(stop.files) <= .*$@        if False:@'
@@ -19344,6 +19467,7 @@
     - 's@            break@            continue@'
     - 's@key=lambda i: i\["часов"\]@key=lambda i: 0@'
     - 's@    path.parent.mkdir(parents=True, exist_ok=True)@    pass@'
+    - 's@^                if request.get("причина") != WAITS_RESUBMIT:$@                if True:@'
     мутация_случай:
     - 'б2: держатся и взяты не читаются — ветка в очереди числится брошенной'
     - 'б3: берётся любой итог, а не последний'
@@ -19358,6 +19482,7 @@
     - 'б8: после отказа потолка alert-task зовётся по разу на каждую брошенную'
     - 'б8: тревоги заводятся не со свежих'
     - 'б16: каталога очереди нет — дежурный падает, снимка нет'
+    - 'б17: замок-индекса'
   # Судья служебных отметок: класс DAEMON_OWNED_PATHS и только добавленные строки (разделы Е, Ж).
   scripts/test_service_only_diff.py:
     механизм: scripts/service-only-diff.py
@@ -19551,9 +19676,9 @@
     мутация: 's@    против = \[база\] if база else \[\]@    против = []@'
     мутация_случай: 'Б-2 ветка: два мелких коммита hr.w2 (вместе крупная) — commit-msg 1 про spec:'
   scripts/test_pipeline_queue_parity.py#queue:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_gates.py
     доказательство: python3 scripts/test_pipeline_queue_parity.py
-    подмена: MERGE_QUEUE_UNDER_TEST
+    подмена: из-копии
     мутация:
     - 's@    if doors:@    if False:@'
     - 's@f"дверь коммита {sha\[:12\]} ветки@f"дверь коммита ветки@'
@@ -19579,9 +19704,9 @@
     - 'А1 слияние: база коммита всегда HEAD — переход из MERGE_HEAD судится как свой'
   # Ворота очереди по изменённым файлам (фаза 4): выбор select-checks.py после pre-commit-gate.
   scripts/test_merge_queue.py#selection:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_chain.py, scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_runner.py]
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        run_selection(where, spans, env, report, ctx.project, lambda: beat(ctx), picked,$@        pass\n        _ = (@'
     - 's@^    if not names:$@    if False:@'
@@ -19616,9 +19741,9 @@
   # М4 (спека-шаг2 § 5а): красная на самом master — соло не гонится, итог помнится по якорю;
   # Шаг 2 (б): имена красных в записи.
   scripts/test_merge_queue.py#master-red:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_runner.py]
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        env\["HARNESS_GATES_NO_RECHECK"\] = "|".join(n for n, v in known.items() if v\["красна"\])$@        env["HARNESS_GATES_NO_RECHECK"] = ""@'
     - 's@"красна": n in master_reds,@"красна": True,@'
@@ -19631,9 +19756,9 @@
     - 'кр: --json «красные» — проба-первая (один раз), проба-вторая, общий предел'
   # Фаза 2 С3: отказ «читатели:» выбора виден в журнале очереди и на зелёном пути ворот.
   scripts/test_merge_queue.py#readers-visible:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_chain.py
     доказательство: python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@for line in reader_lines(run.text)@for line in []@'
     мутация_случай:
@@ -19649,9 +19774,9 @@
     - 'В4: дерево замаскировано в журнале как секрет'
   # Сторож пачки судит «без движения»: от метки или рождения живого потомка слиятеля, что позже.
   scripts/test_merge_queue.py#pack-stall:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_watch.py
     доказательство: env MQ_CASES=case_duty_pack_stall python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    newest, queue = 0.0, \[pid\]$@    return 0.0@'
     - 's@^        if fields\[0\] != "Z":$@        if True:@'
@@ -19663,9 +19788,9 @@
   # Очередь без повторных кругов, 0а: знак выпуска останавливает дежурного (serve_orphans,
   # merge_released). Строки знака повторены в serve и yield_to_release — флаг g.
   scripts/test_merge_queue.py#nrc-release-sign:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_submit.py
     доказательство: env MQ_CASES=case_duty_yields_to_release python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        pack = \[\] if release_waits(ctx) else claim_pack(ctx)$@        pack = claim_pack(ctx)@g'
     - 's@^    if release_waits(ctx):$@    if False:@g'
@@ -19673,9 +19798,9 @@
     - '0а-д: сирота во взяты/ с «сирота: 0» — замок не брался'
   # Очередь без повторных кругов, 0: причина возврата у каждого из трёх вызовов send_back своя.
   scripts/test_merge_queue.py#nrc-reason:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_held.py, scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_serve.py]
     доказательство: env MQ_CASES=case_return_reason_release,case_return_reason_crash,case_return_reason_tail python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@send_back(ctx, entry, info, "хвост")@send_back(ctx, entry, info, "исключение")@'
     - 's@send_back(ctx, entry, info, "выпуск") for@send_back(ctx, entry, info, "хвост") for@'
@@ -19688,9 +19813,9 @@
     - '0-в: причина в строке mq.возврат не из довода reason'
   # Очередь без повторных кругов, 2: хвост после MERGE_QUEUE_RETURN_LIMIT возвратов судится один.
   scripts/test_merge_queue.py#nrc-tail-limit:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_requests.py]
     доказательство: env MQ_CASES=case_tail_limit_alone,case_tail_limit_from_key python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@int(values.get("MERGE_QUEUE_RETURN_LIMIT") or 3)@3@'
     - 's@^    if request.get("возвратов_хвостом", 0) >= ctx.return_limit:$@    if False:@'
@@ -19700,11 +19825,11 @@
   # Очередь без повторных кругов, 2: падений ≥ предела — держится с причиной «падение», итог 6,
   # одна карточка по трассе; новая подача сбрасывает счётчик падений.
   scripts/test_merge_queue.py#nrc-crash-limit:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_serve.py]
     доказательство: env MQ_CASES=case_crash_limit_held_alarm,case_crash_limit_waiter_exits,case_crash_resubmit_resets_count python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
-    - 's@^    if request.get("падений", 0) >= ctx.return_limit:$@    if False:@'
+    - 's@"падение" if request.get("падений", 0) >= ctx.return_limit else@"падение" if False else@'
     - 's@        if any(r\["падений"\] >= ctx.return_limit for r in sent):@        if False:@'
     - 's@f"merge-queue:crash:{type(exc).__name__}:{where}"@f"merge-queue:crash:{len(sent)}"@'
     - 's@^        finish(ctx, entry, 6, info)$@        pass@'
@@ -19717,9 +19842,9 @@
     - '2-пс: код 6; заявка в заявки/, держатся/ пуст; падений 1 — подача не обнулила падения'
   # Очередь без повторных кругов, 2: ≥ 5 уступок одной пачки — одна метка тревоги по id пачки.
   scripts/test_merge_queue.py#nrc-yield-alarm:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_requests.py, scripts/lib/merge_queue_serve.py]
     доказательство: env MQ_CASES=case_release_yield_alarm,case_release_yield_alarm_per_pack python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@        if max(r\["уступок_пачки"\] for r in sent) >= RELEASE_YIELD_ALARM:@        if False:@'
     - 's@        same = entry.request.get("пачка_уступки") == info\["id"\]@        same = True@'
@@ -21959,9 +22084,9 @@
     - 'время начат/кончен — RFC 3339 со смещением — время без смещения'
     - 'jobs/<id> снят, run/<id> снят — место занято навсегда'
   scripts/test_merge_queue_runner.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_runner.py]
     доказательство: python3 scripts/test_merge_queue_runner.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@call.proc.wait(timeout=POLL_SECONDS)@call.proc.wait()@'
     - 's@^        if answer is None:$@        if False:@'
@@ -22981,9 +23106,9 @@
     - 'нет строки harness-mode.py (живой случай 03.12) — один пробел'
     - 'шаблона в проекте нет — пробел назван, а не тишина'
   scripts/test_merge_queue_panel_restart.py:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_pack.py
     доказательство: python3 scripts/test_merge_queue_panel_restart.py
-    подмена: MERGE_QUEUE_PY
+    подмена: из-копии
     мутация:
     - 's@^    if not any(path\.startswith(PANEL_CODE_DIRS) for _, path in entry\.changes):$@    if False:@'
     - 's@^        refusal = (done\.stderr or done\.stdout)\.strip() if done\.returncode else ""$@        refusal = ""@'
@@ -22997,9 +23122,9 @@
     - 'удалённый файл панели — тоже перезапуск'
     - 'ветка задела scripts/lib/ — тоже перезапуск'
   scripts/test_merge_queue_refresh.py:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_context.py, scripts/lib/merge_queue_runner.py]
     доказательство: python3 scripts/test_merge_queue_refresh.py
-    подмена: MERGE_QUEUE_PY
+    подмена: из-копии
     мутация:
     - 's@^    ctx\.refresh_runner_keys()$@    pass@'
     - 's@^        self\.read_runner_keys(config\.конфиг(config\.путь_harness_conf()))$@        pass@'
@@ -23088,9 +23213,9 @@
     - 'М2: строка причины — в журнале демона'
     - 'М1: в журнале демона — суд на runner'
   scripts/test_master_gates_runner.py#queue:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_gates.py, scripts/lib/merge_queue_runner.py]
     доказательство: python3 scripts/test_master_gates_runner.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^    if not (ctx.runner_address and "master" in ctx.runner_kinds):$@    if not ctx.runner_address:@'
     - 's@^        return read_log(Path(out), "выбор"), \[n for n in names if n in here\]$@        return read_log(Path(out), "выбор"), []@'
@@ -23303,9 +23428,9 @@
   # пачку, собранные документы и карта не в счёт.
   # Слияние основного дерева — писатель карты: лок карты и занятый лок на быстрой дорожке (22.12).
   scripts/test_merge_queue.py#map-lock-on-merge:
-    механизм: scripts/merge-queue.py
+    механизм: [scripts/lib/merge_queue_fast.py, scripts/lib/merge_queue_master.py]
     доказательство: env MQ_CASES=case_t7_merge_waits_map_writer,case_t8_fast_lane_map_lock_busy python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        with map_lock:$@        if True:@'
     - 's@^                    if map_busy:$@                    if False:@'
@@ -23313,9 +23438,9 @@
     - 'т7: карта грязна — слияния нет, новый круг'
     - 'т8: заявка вернулась с причиной «лок-карты», остальным путь открыт'
   scripts/test_merge_queue.py#pack-disjoint:
-    механизм: scripts/merge-queue.py
+    механизм: scripts/lib/merge_queue_requests.py
     доказательство: env MQ_CASES=case_pack_disjoint_files python3 scripts/test_merge_queue.py
-    подмена: HARNESS_MERGE_QUEUE
+    подмена: из-копии
     мутация:
     - 's@^        if files & held:$@        if False:@'
     - 's@^    exempt = set(built_files(ctx.project, "master")) | {MAP, \*ctx.pack_registries}$@    exempt = {MAP}@'

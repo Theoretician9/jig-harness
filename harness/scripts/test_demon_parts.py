@@ -13,9 +13,9 @@
   7. правка части при `--прямые` выбирает (или называет тяжёлой) каждую пробу, чья дверь подмены
      называет точку входа;
   8. части двери выпуска перечислены среди обязательных в публичной сборке: сборка без части — отказ.
-  9. Python-точка входа (update.py): её кортеж частей и части на диске одни и те же, без части она
-     выходит с ошибкой и называет её, часть другой сборки — отказ словами, а не NameError,
-     правка части выбирает всё то же, что правка точки входа.
+  9. Python-точка входа (update.py, merge-queue.py): её кортеж частей и части на диске одни и те же,
+     без части она выходит с ошибкой и называет её, правка части выбирает всё то же, что правка точки
+     входа; у update.py часть другой сборки — отказ словами, а не NameError.
 
     python3 scripts/test_demon_parts.py
 """
@@ -124,7 +124,7 @@ def judge_order(entry: str) -> None:
 
 def judge_selection(entry: str) -> None:
     select = load("select_checks", "select-checks.py")
-    names = lambda path: {row[0].name for row in select.run(ROOT, [path], True)}  # noqa: E731
+    names = lambda path, **how: {row[0].name for row in select.run(ROOT, [path], not how, **how)}  # noqa: E731
     whole = names(entry)
     part = str(demon_parts.parts_of(ROOT, entry)[0].relative_to(ROOT))
     parts = [str(p.relative_to(ROOT)) for p in demon_parts.parts_of(ROOT, entry)]
@@ -132,7 +132,11 @@ def judge_selection(entry: str) -> None:
                 [p for p in parts if demon_parts.entries_of([p]) != [entry]])
     cases.check(f"{entry}: точка входа выбирает проверки (пусто — судить нечего)", True, len(whole) > 0)
     cases.check(f"{entry}: правка {part} выбирает всё то же", [], sorted(whole - names(part)))
-    judge_doors(entry, part, select)
+    if entry != "scripts/merge-queue.py":   # её двери в пробах — на Python, их образец судьи дверей не видит
+        judge_doors(entry, part, select)
+    if entry in demon_parts.PY_PARTS:
+        cases.check(f"{entry}: и при --прямые правка {part} выбирает всё то же", [],
+                    sorted(names(entry, direct=True) - names(part, direct=True)))
 
 
 def judge_doors(entry: str, part: str, select) -> None:
@@ -213,9 +217,9 @@ def judge_py_mixed_build(entry: str) -> None:
 
 for entry in demon_parts.PY_PARTS:
     judge_py_parts(entry)
-    judge_py_mixed_build(entry)
     judge_py_missing_part(entry)
     judge_selection(entry)
+judge_py_mixed_build("scripts/update.py")
 for demon in demon_parts.PARTS:
     judge_sources(demon)
     judge_missing_part(demon)

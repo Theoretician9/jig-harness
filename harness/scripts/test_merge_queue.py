@@ -39,6 +39,7 @@ merge-queue.jsonl и --json несут `выбор` (имена), `выбор_с
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -54,6 +55,8 @@ import time
 import types
 from pathlib import Path
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from stand import git_with  # noqa: E402
@@ -62,6 +65,15 @@ from stand import git_with  # noqa: E402
 # пакетом), install-new.py (перенос в пакет), git-commit-locked.sh (коммит карты). Голая копия
 # вне scripts/ краснеет и без мутации (20 неудач из 29 на lq1), и мутант «убит» ложно.
 QUEUE = Path(os.environ.get("HARNESS_MERGE_QUEUE") or HERE / "merge-queue.py")
+
+
+def queue_files() -> list[Path]:
+    """Точка входа и её части: текст очереди живёт в них вместе."""
+    return [QUEUE, *sorted((QUEUE.parent / "lib").glob("merge_queue_*.py"))]
+
+
+def queue_text() -> str:
+    return "".join(path.read_text(encoding="utf-8") for path in queue_files())
 HEAL_HOOK = HERE / "post-commit-heal-index.sh"
 JOURNAL = "docs/ИЗМЕНЕНИЯ-ПАКЕТА.md"
 RETRIES = 3
@@ -753,7 +765,7 @@ def case_m_cleanup(tmp: Path) -> None:
     check("н: строка журнала уборки — mq.убрано", "mq.убрано",
           (s.rows() or [{}])[-1].get("event"))
     check("н: в очереди нет слова push", False,
-          QUEUE.exists() and "push" in QUEUE.read_text(encoding="utf-8"))
+          "push" in queue_text())
 
 
 def case_n_rollback(tmp: Path) -> None:
@@ -1294,7 +1306,7 @@ def case_t7_merge_waits_map_writer(tmp: Path) -> None:
     writer = threading.Thread(target=mq.cards.write_cards_locked, args=(board, "harness", slow_card))
     writer.start()
     read.wait(20)
-    ctx = types.SimpleNamespace(project=repo, map_lock_wait=20, own_commits=set())
+    ctx = types.SimpleNamespace(project=repo, map_lock_wait=20, own_commits=set(), unindexed=set())
     mq.commit_dirty_map = lambda *a: None   # запись писателя коммитит настоящая очередь — случай «т»
     first = mq.fast_forward(ctx, "br")
     merged.set()
@@ -1330,7 +1342,8 @@ def case_t8_fast_lane_map_lock_busy(tmp: Path) -> None:
     mq.fast_forward = mq.commit_dirty_map = busy
     mq.rev = lambda *a: "base"
     mq.send_back = lambda ctx, entry, info, why: sent.append((entry.name, why))
-    for name in ("mark_pack", "yield_to_release", "build_chain", "judge_direct", "pause"):
+    for name in ("mark_pack", "yield_to_release", "build_chain", "judge_direct", "pause",
+                 "clear_dead_index_lock"):
         setattr(mq, name, lambda *a, **k: None)
     entry = types.SimpleNamespace(name="e", branch="b", before="base", tip="tip", fate="green", stop=None,
                                   done=False, report=types.SimpleNamespace(fields={}), begin_attempt=lambda base: None)
@@ -1466,6 +1479,36 @@ def case_t5_stale_map_conflict(tmp: Path) -> None:
     check("т5: отказ называет карточку t2", True,
           any("карта не закоммичена" in line and "t2" in line for line in out.splitlines()))
     check("т5: правка писателя осталась на диске", True, "t2\n    status: wip" in s.read("dev-map.yaml"))
+
+
+def onto_head_under_editor(tmp: Path, name: str, times: int) -> tuple:
+    """(отказ onto_head, правок редактора, карта на диске): редактор без лока дописывает карту сразу
+    после того, как очередь слила её текст, но ещё не записала, — первые times раз."""
+    s, _ = stale_map_stand(tmp, name, MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    mq = load_queue(f"merge_queue_{name}")
+    real, edits = mq.git, []
+
+    def git_then_editor(where, *args, **kwargs):
+        done = real(where, *args, **kwargs)
+        if args[0] == "merge-file" and len(edits) < times:
+            edits.append(f"# редактор {len(edits) + 1}\n")
+            s.write(s.proj, "dev-map.yaml", s.read("dev-map.yaml") + edits[-1])
+        return done
+
+    mq.git = git_then_editor
+    return mq.onto_head(s.proj, "dev-map.yaml"), edits, s.read("dev-map.yaml")
+
+
+def case_t9_editor_between_read_and_write(tmp: Path) -> None:
+    # Поломка: слитая карта ложится поверх правки, сделанной между чтением и заменой, — правка
+    # редактора пропадает молча: лока он не берёт.
+    print("т9) карту правят между чтением и записью очереди — правка цела")
+    refusal, edits, text = onto_head_under_editor(tmp, "t9", 1)
+    check("т9: правка редактора, писателя (t3 wip) и master (t2 test) целы", (None, 1, True, True, True),
+          (refusal, len(edits), edits[0] in text, "t3\n    status: wip" in text, "t2\n    status: test" in text))
+    refusal, edits, text = onto_head_under_editor(tmp, "t9b", 100)
+    check("т9: правят на каждой попытке — попытки кончаются, отказ назван, правки целы", (True, True, True),
+          (1 < len(edits) < 100, "карта не закоммичена" in (refusal or ""), all(e in text for e in edits)))
 
 
 def devmap_checks(s: Stand) -> list:
@@ -1691,6 +1734,142 @@ def own_tool(folder: Path) -> Path:
     return folder
 
 
+def own_file(path: Path, text: str) -> None:
+    """Ссылка каталога механизма → свой файл с этим текстом; живой исходник не тронут."""
+    path.unlink()
+    path.write_text(text, encoding="utf-8")
+
+
+def queue_with_insert(folder: Path, anchor: str, insert: str) -> Path | None:
+    """Копия механизма, где после якоря стоит вставка — в точке входа или в той части, где якорь
+    живёт. None — якорь не найден ровно раз."""
+    if queue_text().count(anchor) != 1:
+        return None
+    holder = next(path for path in queue_files() if anchor in path.read_text(encoding="utf-8"))
+    tool = own_tool(folder)
+    own_file(tool / holder.relative_to(QUEUE.parent),
+             holder.read_text(encoding="utf-8").replace(anchor, anchor + insert))
+    return tool / "merge-queue.py"
+
+
+def case_part_is_own_code(tmp: Path) -> None:
+    # Поломка: свежесть кода судится по точке входа и модулям, а части исполняются exec и в
+    # sys.modules не видны — слиятель часами сливал бы кодом до правки части.
+    print("части: правка любой части — новый код очереди")
+    import importlib.util
+    tool = own_tool(tmp / "части-свежесть")
+    parts = sorted((tool / "lib").glob("merge_queue_*.py"))
+    for path in parts:
+        own_file(path, path.read_text(encoding="utf-8"))
+    spec = importlib.util.spec_from_file_location("merge_queue_part_code", tool / "merge-queue.py")
+    mq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mq)
+    check("части: есть (пусто — судить нечего)", True, len(parts) > 0)
+    check("части: код прежний", False, mq.code_changed())
+    unseen = []
+    for path in parts:
+        stamp = path.stat().st_mtime
+        os.utime(path, (stamp + 60, stamp + 60))
+        if not mq.code_changed():
+            unseen.append(path.name)
+        os.utime(path, (stamp, stamp))
+    check("части: каждая новее — код новый", [], unseen)
+
+
+# Сосед очереди, при первой загрузке кладущий на диск новую точку входа, — слияние под поднимающимся
+# процессом: части уже прочитаны, точка входа сменилась.
+MERGE_UNDER_START = """
+import pathlib
+_entry = pathlib.Path(__file__).parent.parent / "merge-queue.py"
+_mark = _entry.with_name("слияние-было")
+if not _mark.exists():
+    _mark.touch()
+    _entry.write_text(_entry.read_text(encoding="utf-8").replace('prog="merge-queue.py"', 'prog="mq-новая"'),
+                      encoding="utf-8")
+"""
+
+
+def case_merge_under_start(tmp: Path) -> None:
+    # Поломка: процесс поднялся посреди слияния и ведёт пачку точкой входа одной версии с частями
+    # другой: code_changed() молчит, его отметка снята уже после слияния.
+    print("части: слияние под поднимающимся процессом — перезапуск целиком новым кодом")
+    s = Stand(tmp / "части-старт")
+    tool = own_tool(s.base / "механизм")
+    lock = tool / "lib/queue_lock.py"
+    own_file(lock, lock.read_text(encoding="utf-8") + MERGE_UNDER_START)
+    done = subprocess.run([sys.executable, str(tool / "merge-queue.py"), "--help"], capture_output=True,
+                          text=True, env=s.env(), cwd=s.base, timeout=120)
+    check("части: отвечает новая точка входа", (0, "usage: mq-новая"),
+          (done.returncode, done.stdout.split(" [")[0]))
+
+
+# Слияние между чтением точки входа и первым чтением частей: подставной difflib меняет её на диске.
+MERGE_BEFORE_PARTS = """
+import os, pathlib, sys
+_entry = pathlib.Path(sys.argv[0])
+_mark = _entry.with_name("слияние-было")
+if not _mark.exists():
+    _mark.touch()
+    _entry.write_text(_entry.read_text(encoding="utf-8").replace('prog="merge-queue.py"', 'prog="mq-новая"'),
+                      encoding="utf-8")
+sys.path.remove(os.path.dirname(__file__))
+del sys.modules["difflib"]
+import difflib
+"""
+
+
+def case_merge_before_parts(tmp: Path) -> None:
+    # Поломка: отметка точки входа снята уже после слияния — старый код точки входа с новыми частями.
+    print("части: слияние после чтения точки входа, до чтения частей — перезапуск новым кодом")
+    s = Stand(tmp / "части-до")
+    tool = own_tool(s.base / "механизм")
+    shim = s.base / "подмена"
+    shim.mkdir()
+    (shim / "difflib.py").write_text(MERGE_BEFORE_PARTS, encoding="utf-8")
+    done = subprocess.run([sys.executable, str(tool / "merge-queue.py"), "--help"], capture_output=True,
+                          text=True, env=s.env(PYTHONPATH=str(shim)), cwd=s.base, timeout=120)
+    check("части: слияние прошло под стартом (иначе судить нечего)", True, (tool / "слияние-было").exists())
+    check("части: отвечает точка входа, что на диске", (0, "usage: mq-новая"),
+          (done.returncode, done.stdout.split(" [")[0]))
+
+
+# Каждый модуль проекта, исполненный после старта работы, — строкой в журнал стенда.
+LATE_LOADS_WATCH = """
+_HOMES = (str(HERE), str((LIB_DIR / "events.py").resolve().parent.parent))    # соседи стенда — ссылки
+
+
+def _watch_loads(event, args):
+    if event == "exec" and str(getattr(args[0], "co_filename", "")).startswith(_HOMES):
+        with open(os.environ["LOG_DIR"] + "/поздние-модули.log", "a", encoding="utf-8") as log:
+            log.write(Path(args[0].co_filename).name + "\\n")
+
+
+sys.addaudithook(_watch_loads)
+"""
+
+
+def late_loads(s: Stand, folder: Path, label: str) -> list | None:
+    """Модули проекта, которые очередь загрузила уже посреди хода ветки; None — ветка не слита."""
+    branch, wt = s.tree(label)
+    s.change(wt, "scripts/tool.py", "новый\n")
+    tool = own_tool(folder)
+    entry = tool / "merge-queue.py"
+    entry.write_text(entry.read_text(encoding="utf-8").replace(
+        '\n\nif __name__ == "__main__":\n', LATE_LOADS_WATCH + '\n\nif __name__ == "__main__":\n'),
+        encoding="utf-8")
+    code, _ = run_copy(s, entry, branch, "--json", timeout=120)
+    log = s.logs / "поздние-модули.log"
+    return (log.read_text(encoding="utf-8").split() if log.exists() else []) if code == 0 else None
+
+
+def case_no_late_loads(tmp: Path) -> None:
+    # Поломка: сосед, взятый по первому зову посреди хода, — уже другой версии, чем загруженные при
+    # старте: очередь только что слила его правку.
+    print("части: после старта очередь не грузит ни одного модуля проекта")
+    s = Stand(tmp / "поздние")
+    check("части: поздних модулей нет", [], late_loads(s, s.base / "механизм", "pz"))
+
+
 def case_tool_gone_after_ff(tmp: Path) -> None:
     # Поломка: модуль грузится после сдвига master — каталог механизма убрали, итог 6, пакет не
     # догнан (С14, 23.12 20:29). layer1 — потому что манифест считает build-public.py.
@@ -1712,6 +1891,285 @@ def case_tool_gone_after_ff(tmp: Path) -> None:
     check("мп: пакет догнан с манифестом", ("новый\n", layer1_sums(s.pkg), ""),
           (s.read("harness/scripts/tool.py", s.pkg), s.read("harness/self/MANIFEST.sha256", s.pkg),
            git(s.pkg, "status", "--porcelain").strip()))
+
+
+def index_lock(s: Stand, text: str = "", age: float = 3600) -> Path:
+    """Замок индекса основного дерева возрастом age секунд."""
+    lock = s.proj / ".git/index.lock"
+    lock.write_text(text, encoding="utf-8")
+    os.utime(lock, (time.time() - age,) * 2)
+    return lock
+
+
+@contextlib.contextmanager
+def live_commit(s: Stand):
+    """Настоящий `git commit -- путь` в основном дереве, стоящий в своём pre-commit: (процесс, замок)."""
+    hook, gate = s.proj / ".git/hooks/pre-commit", s.base / "хук-отпущен"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\nwhile [ ! -e "{gate}" ]; do sleep 0.2; done\n', encoding="utf-8")
+    hook.chmod(0o755)
+    s.write(s.proj, "e.txt", "e-живой\n")
+    lock = s.proj / ".git/index.lock"
+    proc = subprocess.Popen(["git", "commit", "-qm", "живой коммит", "--", "e.txt"], cwd=s.proj, env=s.env(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        check("стенд: git держит непустой замок", True,
+              wait_for(lambda: lock.exists() and lock.stat().st_size > 0, 20, (proc,)))
+        proc.release = gate.touch
+        yield proc, lock
+    finally:
+        gate.touch()
+        proc.wait()
+
+
+def index_alarms(s: Stand) -> list:
+    """Метки тревоги о занятом индексе, которых дежурный ещё не отдал."""
+    marks = [read_json(mq_dir(s, "тревоги") / name) for name in mq_names(s, "тревоги")]
+    return [mark for mark in marks if mark.get("ключ") == "merge-queue:index-lock"]
+
+
+def case_index_lock_live_commit(tmp: Path) -> None:
+    # Поломка: живой git не узнан — ветка отказана за секунды, хотя коммит вот-вот кончится.
+    print("зг) живой git commit в основном дереве — слияние дожидается его и сливает")
+    s = Stand(tmp / "зг")
+    branch, wt = s.tree("zg")
+    s.change(wt, "a.txt", "a1\n")
+    with live_commit(s) as (_, lock):
+        proc = spawn(s, branch, "--json")
+        check("зг: ворота идут при живом коммите", True,
+              wait_for(lambda: bool(s.gate_blocks()), FF_WAIT, (proc,)))
+        time.sleep(12)
+        check("зг: коммит идёт — отказа нет, замок цел", (None, True), (proc.poll(), lock.exists()))
+    code, _, _ = collect(proc)
+    check("зг: коммит кончился — в master и он, и ветка", (0, "a1\n", "e-живой\n"),
+          (code, s.read("a.txt"), git(s.proj, "show", "master:e.txt")))
+    check("зг: тревоги нет", [], index_alarms(s))
+
+
+def case_index_lock_killed(tmp: Path) -> None:
+    # Поломка: git убит посреди коммита — каждая пачка ждёт мёртвого 900 с, а тревоги нет до суток;
+    # либо тревога на каждую пачку; либо она горит, когда замок уже снят.
+    print("зу) git убит посреди коммита — отказ за секунды, одна тревога, замок ушёл — погашена")
+    s = Stand(tmp / "зу")
+    trees = [s.tree(x) for x in ("zu1", "zu2", "zu3")]
+    for k, (_, wt) in enumerate(trees):
+        s.change(wt, f"u{k}.txt", f"u{k}\n")
+    with live_commit(s) as (victim, lock):
+        victim.kill()
+        victim.wait()
+    left = lock.read_bytes()
+    os.utime(lock, (time.time() - 3600,) * 2)       # стар и ничей, но в нём индекс: снимать нельзя
+    code, _, err = collect(spawn(s, trees[0][0], "--json"), timeout=240)
+    check("зу: код 6 раньше предела, отказ называет файл и убитого", (6, True, True),
+          (code, str(lock) in err, "git убит" in err))
+    check("зу: замок не тронут, заявка лежит", (True, [trees[0][0]]),
+          (lock.exists() and lock.read_bytes() == left, held_names(s)))
+    check("зу: тревога записана и называет файл", [True], [str(lock) in mark["текст"] for mark in index_alarms(s)])
+    Stand.write(s.proj, "scripts/alert-task.py", STUB_ALERT)
+    key = "--key=merge-queue:index-lock"
+    s.queue("--дослужить")
+    check("зу: дежурный завёл карточку и не гасит её", ([key], []),
+          (alert_calls(s, key), alert_calls(s, "--resolve=merge-queue:index-lock")))
+    code, _, _ = collect(spawn(s, trees[1][0], "--json"), timeout=240)
+    s.queue("--дослужить")
+    check("зу: вторая пачка на том же замке новой тревоги не даёт", (6, [], [key]),
+          (code, index_alarms(s), alert_calls(s, key)))
+    lock.unlink(missing_ok=True)
+    s.queue("--дослужить")
+    s.queue("--дослужить")
+    check("зу: замок ушёл — тревога погашена, один раз", ["--resolve=merge-queue:index-lock"],
+          alert_calls(s, "--resolve=merge-queue:index-lock"))
+    code, _, _ = s.queue(trees[0][0], "--json")
+    check("зу: повторная подача слита", (0, "u0\n"), (code, s.read("u0.txt")))
+    index_lock(s, "другой")
+    collect(spawn(s, trees[2][0], "--json"), timeout=240)
+    check("зу: новый случай — новая тревога", 1, len(index_alarms(s)))
+    lock.unlink(missing_ok=True)
+    s.queue("--дослужить")
+    check("зу: замок ушёл раньше карточки — метка снята, карточки нет", ([], [key]),
+          (index_alarms(s), alert_calls(s, key)))
+
+
+def case_index_lock_unreadable_owner(tmp: Path) -> None:
+    # Поломка: git, чей каталог не прочитать, принят за чужой — живой хозяин объявлен мёртвым.
+    print("зч) git с нечитаемым каталогом — хозяин жив; чужого каталога — не хозяин")
+    mq = load_queue("merge_queue_unreadable_owner")
+    root, other = tmp / "зч", tmp / "зч-чужой"
+    root.mkdir()
+    other.mkdir()
+    lock = root / "index.lock"
+    lock.write_text("индекс", encoding="utf-8")
+
+    def refuse(path):
+        raise PermissionError(path)
+
+    for label, where, comm, foreign, want in (
+            ("не прочитать", refuse, "git", True, True), ("корень", lambda p: str(root), "git", False, True),
+            ("чужой каталог", lambda p: str(other), "git", False, False),
+            ("свой кончается", refuse, "git", False, False), ("не git", refuse, "bash", True, False)):
+        mq.git_cwd = where
+        mq.foreign_process = lambda proc, foreign=foreign: foreign
+        mq.process_name = lambda proc, comm=comm: comm
+        check(f"зч: {label}", want, mq.index_owner_alive(types.SimpleNamespace(project=root), lock))
+
+
+def case_index_lock_exiting_git(tmp: Path) -> None:
+    # Поломка: /proc отдаёт файлы кончающегося git root'у, и он принят за чужого держателя — на
+    # машине, где git зовут всё время, брошенный замок через раз «занят».
+    print("зб) свой git, который уже кончился, — не держатель и не хозяин")
+    mq = load_queue("merge_queue_exiting_git")
+    lock = tmp / "зб.lock"
+    lock.touch()
+    done = subprocess.Popen(["git", "--version"], stdout=subprocess.DEVNULL)
+    state = Path("/proc", str(done.pid), "stat")
+    ended = wait_for(lambda: state.read_text().rpartition(")")[2].split()[0] == "Z", 20)
+    everything = Path.glob
+    try:                                    # соседние git машины случаю не судьи
+        mq.Path.glob = lambda self, mask: [Path("/proc", str(done.pid))] if str(self) == "/proc" \
+            else everything(self, mask)
+        check("зб: кончился, не держатель, не хозяин", (True, [], False),
+              (ended, mq.index_lock_holders(lock), mq.index_owner_alive(types.SimpleNamespace(project=tmp), lock)))
+    finally:
+        Path.glob = everything
+        done.wait()
+
+
+def case_index_lock_dead(tmp: Path) -> None:
+    # Поломка: убитый git оставил пустой замок индекса — пачка полчаса гоняет ворота, а слияние
+    # отказывает кодом 6, и так каждая подача, пока файл не снимет человек.
+    print("зи) пустой старый замок индекса без держателя — снят до ворот, со строкой в журнале")
+    s = Stand(tmp / "зи")
+    lock = index_lock(s)
+    branch, wt = s.tree("zi")
+    s.change(wt, "a.txt", "a1\n")
+    proc = spawn(s, branch, "--json", MQ_STUB_SLEEP="3")
+    started = wait_for(lambda: bool(s.gate_blocks()), FF_WAIT, (proc,))
+    check("зи: к началу ворот замка нет", (True, False), (started, lock.exists()))
+    code, _, _ = collect(proc)
+    said = [r["data"] for r in s.rows() if r.get("event") == "mq.замок-индекса-снят"]
+    check("зи: слито", (0, "a1\n"), (code, s.read("a.txt")))
+    check("зи: строка журнала называет файл", [str(lock)], [data.get("файл") for data in said])
+
+
+def case_index_lock_dead_mid_gates(tmp: Path) -> None:
+    # Поломка: пустой замок без хозяина появился уже во время ворот — слияние отказывает зелёной пачке
+    # целиком кодом 6 (круг из трёх веток, 1 ч 45 мин ворот).
+    print("зм) пустой замок без хозяина появился во время ворот — снят слиянием, пачка из трёх слита")
+    s = Stand(tmp / "зм")
+    set_conf(s, GIT_COMMIT_LOCK_WAIT_S="20")
+    trees = [s.tree(x) for x in ("zm1", "zm2", "zm3")]
+    for k, (_, wt) in enumerate(trees):
+        s.change(wt, f"m{k}.txt", f"m{k}\n")
+    branches = [branch for branch, _ in trees]
+    placed = []
+
+    def abandon() -> None:
+        if wait_for(lambda: bool(s.gate_blocks()), FF_WAIT):
+            placed.append(index_lock(s, age=660))
+
+    writer = threading.Thread(target=abandon)
+    writer.start()
+    res = submit_batch(s, "зм", branches, MQ_STUB_SLEEP="4")
+    writer.join()
+    lock = s.proj / ".git/index.lock"
+    check("зм: замок появился после начала ворот", [lock], placed)
+    check("зм: все три слиты одной пачкой, ворота один раз", ([0, 0, 0], ["m0\n", "m1\n", "m2\n"], branches, 1),
+          ([res[b][0] for b in branches],
+           [s.read(f"m{k}.txt") if (s.proj / f"m{k}.txt").exists() else "нет" for k in range(3)],
+           (res[branches[0]][1].get("пачка") or {}).get("ветки"), len(s.gate_blocks())))
+    check("зм: замок снят, возвратов, держаний и тревоги нет", (False, [], [], []),
+          (lock.exists(), [r for b in branches for r in rows_of(s, b, "mq.возврат")], held_names(s), index_alarms(s)))
+
+
+def case_index_lock_live(tmp: Path) -> None:
+    # Поломка: живой коммит основного дерева отказывает пачке до ворот; либо замок живого git
+    # снят — два писателя индекса, чужая правка потеряна (И-1).
+    print("зж) живой замок ворот не держит и цел, слияние его дожидается")
+    for label, text in (("пустой", ""), ("полный", "индекс")):
+        s = Stand(tmp / f"зж-{label}")
+        lock = index_lock(s, text)
+        branch, wt = s.tree("zh")
+        s.change(wt, "a.txt", "a1\n")
+        with open(lock, encoding="utf-8") as held:              # держатель — сама проба
+            proc = spawn(s, branch, "--json")
+            check(f"зж: {label} — ворота идут при живом замке", True,
+                  wait_for(lambda: bool(s.gate_blocks()), FF_WAIT, (proc,)))
+            time.sleep(5)
+            whole = lock.exists() and os.path.samestat(os.fstat(held.fileno()), lock.stat())
+            check(f"зж: {label} — замок держателя цел, итога ещё нет", (True, None), (whole, proc.poll()))
+        lock.unlink(missing_ok=True)
+        code, _, _ = collect(proc)
+        check(f"зж: {label} — держатель ушёл, ветка слита", (0, "a1\n", 1),
+              (code, s.read("a.txt"), len(s.gate_blocks())))
+
+
+def case_index_lock_dirty_map(tmp: Path) -> None:
+    # Поломка: карта закоммичена при чужом замке, общий индекс помнит прежнюю — слияние ветки с
+    # правкой карты отказано кодом 4, хотя карта на диске равна HEAD.
+    print("зк) грязная карта и живой замок индекса — обе правки карты в master")
+    s, branch = map_stand(tmp, "zk")
+    s.write(s.proj, "dev-map.yaml", MAP_TEXT.replace("t3\n    status: plan", "t3\n    status: wip"))
+    lock = index_lock(s, "индекс")
+    proc = spawn(s, branch, "--json")
+    check("зк: ворота идут при живом замке", True,
+          wait_for(lambda: bool(s.gate_blocks()), FF_WAIT, (proc,)))
+    lock.unlink(missing_ok=True)
+    code, _, _ = collect(proc)
+    text = s.read("dev-map.yaml")
+    check("зк: код 0, обе правки в master", (0, True, True),
+          (code, "t1\n    status: test" in text, "t3\n    status: wip" in text))
+    check("зк: карта основного чиста", "", git(s.proj, "status", "--porcelain", "--", "dev-map.yaml"))
+
+
+def case_index_lock_refused(tmp: Path) -> None:
+    # Поломка: предел ожидания не из GIT_COMMIT_LOCK_WAIT_S; снят живой замок или только что взятый;
+    # отказанная заявка пропала — подавать заново в хвост.
+    print("зп) живой замок дольше предела — код 6 с именем файла, заявка лежит и повтор её сливает")
+    for label in ("полный", "свежий"):
+        s = Stand(tmp / f"зп-{label}")
+        set_conf(s, GIT_COMMIT_LOCK_WAIT_S="3")
+        branch, wt = s.tree("zp")
+        s.change(wt, "a.txt", "a1\n")
+        fresh = contextlib.nullcontext((None, s.proj / ".git/index.lock"))
+        with live_commit(s) if label == "полный" else fresh as (_, lock):
+            if label == "свежий":
+                index_lock(s, "", -3600)    # время впереди: медленные ворота не состарят его до брошенного
+            left = lock.read_bytes()
+            code, _, err = collect(spawn(s, branch, "--json"), timeout=240)
+            check(f"зп: {label} — код 6 после ворот, файл цел, отказ его называет", (6, True, True, 1),
+                  (code, lock.exists() and lock.read_bytes() == left, f"{lock} держится дольше 3 с" in err,
+                   len(s.gate_blocks())))
+            kept = mq_names(s, "держатся")
+            check(f"зп: {label} — заявка лежит, ветка цела, тревога есть", (1, True, 1),
+                  (len(kept), s.branch_exists(branch), len(index_alarms(s))))
+        lock.unlink(missing_ok=True)
+        code, _, _ = s.queue(branch, "--json")
+        check(f"зп: {label} — замок ушёл, повторная подача слила ту же заявку", (0, "a1\n", kept, []),
+              (code, s.read("a.txt"), mq_names(s, "итоги"), mq_names(s, "держатся")))
+
+
+def case_index_lock_reused_inode(tmp: Path) -> None:
+    # Поломка: пока шёл обход /proc, брошенный замок ушёл, а живой git получил тот же inode —
+    # сверка по одному inode снимает живой замок.
+    print("зн) замок сменился под тем же inode, пока искали держателя, — не снят")
+    mq = load_queue("merge_queue_reused_inode")
+    mq.events.emit = lambda *a, **k: None
+    old = time.time() - 3600
+    for label, text, moment in (("новое время", "", old + 3600), ("новый размер", "индекс", old)):
+        lock = tmp / f"зн-{label}.lock"
+        lock.touch()
+        os.utime(lock, (old, old))
+
+        def swapped(path: Path, text=text, moment=moment) -> list:
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (moment, moment))
+            return []
+
+        mq.index_lock_holders = swapped
+        inode = lock.stat().st_ino
+        dropped = mq.drop_dead_index_lock(lock)
+        check(f"зн: {label} — живой замок цел", (False, inode),
+              (dropped, lock.stat().st_ino if lock.exists() else "снят"))
 
 
 LAG = "пакет-не-догнан.json"
@@ -2101,11 +2559,24 @@ def case_layer1_left_named(tmp: Path) -> None:
     check("л2: они же названы в выводе", True, "в пакет не перенесено" in out)
 
 
+def queue_declaring(folder: Path, keys: str) -> Path:
+    """Копия механизма, чей public-build.yaml объявляет эти ключи живых настроек: данные ищутся от
+    настоящего места live_settings.py, поэтому он в копии — файл, а не ссылка."""
+    tool = own_tool(folder / "scripts")
+    own_file(tool / "lib/live_settings.py", (HERE / "lib/live_settings.py").read_text(encoding="utf-8"))
+    data = folder / "harness/config/public-build.yaml"
+    data.parent.mkdir(parents=True)
+    data.write_text(f"ключи_живых_настроек:\n{keys}", encoding="utf-8")
+    return tool / "merge-queue.py"
+
+
 def case_package_view_equals_transfer(tmp: Path) -> None:
     # Поломка: вид пакета для ворот собран не тем кодом, что перенос, — судили одно, лежит другое:
     # забыт манифест слоя 1, ключ живых настроек, исполняемость, вычищенный вид, файл соседа по пачке.
     print("вп1) вид пакета, с которым судили пачку, равен пакету после слияния")
     s = layer1_stand(tmp / "view")
+    queue = queue_declaring(s.base / "механизм", "  читатели: [б]\n")
+    s.argv = lambda *args: [sys.executable, str(queue), *args]
     pipeline, library = "harness/config/pipeline.yaml", "harness/config/process-library.json"
 
     def library_text(measure, note) -> str:
@@ -2120,7 +2591,7 @@ def case_package_view_equals_transfer(tmp: Path) -> None:
     s.change(wt1, "harness/self/standards.md", "# Стандарты\n\nновое\n")
     s.change(wt1, library, library_text(7, "п2"))
     second, wt2 = s.tree("view2")
-    s.change(wt2, pipeline, "шаги: хозяин\nчитатели: [а]\n")
+    s.change(wt2, pipeline, "шаги: хозяин\nчитатели: [а]\nличное: 7\n")
     s.write(wt2, "scripts/новый.sh", "#!/bin/sh\n")
     (wt2 / "scripts/новый.sh").chmod(0o755)
     git(wt2, "add", "-A")
@@ -2139,6 +2610,11 @@ def case_package_view_equals_transfer(tmp: Path) -> None:
              "harness/self/MANIFEST.sha256", "harness/self/standards.md"]
     check("вп1: в виде ровно файлы пачки, ключ живых настроек и манифест", sorted(names),
           sorted(git(s.pkg, "-c", "core.quotepath=false", "diff", "--name-only", head, view, check=False).split()))
+    seen = git(s.pkg, "show", f"{view}:{pipeline}", check=False)
+    check("вп1: объявленный ключ в виде — объявленным значением, значение пакета прежнее",
+          {"шаги": "пакет", "читатели": ["б"]}, {k: v for k, v in (yaml.safe_load(seen) or {}).items() if k != "личное"})
+    check("вп1: необъявленный ключ в вид не попал и назван в выводе", (False, True),
+          ("личное" in seen, any("личное" in err and "не объявлен" in err for _, _, err in res.values())))
     check("вп1: дерево вида равно дереву пакета после переноса", s.sha("HEAD^{tree}", s.pkg),
           s.sha(f"{view}^{{tree}}", s.pkg))
     check("вп1: расхождения нет, чужая правка пакета цела", ([], "чужая незакоммиченная\n"),
@@ -5123,18 +5599,8 @@ def queue_crashing_round(tmp: Path) -> Path | None:
     Двери «упасть в круге» в боевом коде нет и не нужно; судимый код (send_back, счётчики,
     предел) в копии тот же. Копия берётся с QUEUE — дверь мутаций идёт сквозь. None — якорь
     не найден ровно раз: переименование функции не должно делать пробу пустой."""
-    text = QUEUE.read_text(encoding="utf-8")
-    if text.count(JUDGE_ROUND_ANCHOR) != 1:
-        return None
-    folder = tmp / "mq-crash-round"
-    folder.mkdir(parents=True)
-    for entry in HERE.iterdir():
-        if entry.name != "merge-queue.py":
-            (folder / entry.name).symlink_to(entry)
-    (folder / "merge-queue.py").write_text(
-        text.replace(JUDGE_ROUND_ANCHOR, JUDGE_ROUND_ANCHOR + '    raise RuntimeError("проба: круг упал")\n'),
-        encoding="utf-8")
-    return folder / "merge-queue.py"
+    return queue_with_insert(tmp / "mq-crash-round", JUDGE_ROUND_ANCHOR,
+                             '    raise RuntimeError("проба: круг упал")\n')
 
 
 def run_copy(s: Stand, queue: Path, *args: str, timeout: float = 300, **extra: str) -> tuple:
@@ -5504,7 +5970,11 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          case_p_package_superset,
          case_i_two_queues, case_j_union, case_k_heal_hook, case_l_retries, case_m_cleanup,
          case_n_rollback, case_bad_call, case_built_files_list, case_first_request, case_pack_disjoint_files,
-         case_merger_releases_on_new_code,
+         case_merger_releases_on_new_code, case_part_is_own_code, case_merge_under_start,
+         case_merge_before_parts, case_no_late_loads,
+         case_index_lock_dead, case_index_lock_dead_mid_gates, case_index_lock_live, case_index_lock_dirty_map, case_index_lock_refused,
+         case_index_lock_reused_inode, case_index_lock_live_commit, case_index_lock_killed,
+         case_index_lock_unreadable_owner, case_index_lock_exiting_git,
          case_waiter_reexecs_on_new_code,case_q_new_sample_key, case_q3_sample_period_changed, case_q4_sample_value_changed,
          case_q5_deliver_keys_once,
          case_r_key_unwritable,
@@ -5517,7 +5987,7 @@ CASES = (case_a_fast_forward, case_memory_before_pack, case_b_master_moved, case
          # карта писателей сверх потолка summary (тормоза поезда 01.12, п.7): красный до кода
          case_t3_map_weeded,
          # старый снимок карты писателя откатывал master (2e72b0bac 13.12): красный до кода
-         case_t4_stale_map_snapshot, case_t5_stale_map_conflict,
+         case_t4_stale_map_snapshot, case_t5_stale_map_conflict, case_t9_editor_between_read_and_write,
          case_t7_merge_waits_map_writer, case_t8_fast_lane_map_lock_busy,
          case_u_broken_map, case_tj_dirty_task_journal,
          # сбой после сдвига master (С14, 23.12): красные до кода

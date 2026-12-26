@@ -209,6 +209,31 @@ def case_fast_red_gate(tmp: Path) -> None:
              ((s.proj / "GATE_RED").exists(), s.read("b.txt")))
 
 
+def case_fast_no_late_loads(tmp: Path) -> None:
+    """в5) суд сторожей быстрого пути не грузит модулей посреди хода."""
+    # Поломка: pipeline.py взят по первому зову — другой версии, чем загруженный при старте режим.
+    print("в5) хакатон: после старта очередь не грузит ни одного модуля проекта")
+    s = stand(tmp, "в5", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy")
+    mq.check("в5: поздних модулей нет", [], mq.late_loads(s, s.base / "механизм", "vl"))
+
+
+def case_fast_index_lock(tmp: Path) -> None:
+    """в6) живой замок индекса суд ветки не держит; дольше предела — код 6, заявка лежит."""
+    # Поломка: живой коммит основного дерева отказывает быстрой ветке до суда.
+    print("в6) хакатон: живой замок индекса — ворота идут, слияние ждёт")
+    s = stand(tmp, "в6", HARNESS_MODE="хакатон", HACKATHON_SCOPE="copy", GIT_COMMIT_LOCK_WAIT_S="3")
+    lock = mq.index_lock(s, "индекс")
+    branch, = branches(s, "il", [("b.txt", "b-быстро\n")])
+    code, data, err = mq.collect(mq.spawn(s, branch, "--json"), timeout=120)
+    mq.check("в6: код 6 после ворот быстрым путём, файл цел и назван", (6, FAST_PATH, "индекс", True, 1),
+             (code, data.get("путь"), lock.read_text(encoding="utf-8") if lock.exists() else "снят",
+              str(lock) in err, len(s.gate_blocks())))
+    mq.check("в6: заявка лежит", 1, len(mq.mq_names(s, "держатся")))
+    lock.unlink(missing_ok=True)
+    code, _, _ = s.queue(branch, "--json")
+    mq.check("в6: замок ушёл — повторная подача слита", (0, "b-быстро\n"), (code, s.read("b.txt")))
+
+
 def case_fast_master_moved(tmp: Path) -> None:
     """в3) master ушёл за время pre-commit: чужой файл — прогон в силе, файл ветки или правила — заново."""
     # Поломка: полный pre-commit на каждом повторе (до 8 раз по минутам) или пропуск, когда
@@ -311,20 +336,10 @@ def queue_crashing_fast(tmp: Path) -> Path | None:
     """Копия механизма, у которой быстрый путь падает один раз (метка в каталоге журналов стенда)
     сразу после пометки пути. Соседи — ссылки на каталог механизма (lib/ рядом, дверь
     HARNESS_MERGE_QUEUE идёт сквозь). None — якорь не найден ровно раз."""
-    text = mq.QUEUE.read_text(encoding="utf-8")
-    if text.count(FAST_ANCHOR) != 1:
-        return None
-    folder = tmp / "mq-crash-fast"
-    folder.mkdir(parents=True)
-    for entry in mq.QUEUE.parent.iterdir():
-        if entry.name != mq.QUEUE.name:
-            (folder / entry.name).symlink_to(entry)
     crash = ("        if not (ctx.log_dir / %r).exists():\n"
              "            (ctx.log_dir / %r).touch()\n"
              "            raise RuntimeError(\"проба: быстрый путь упал\")\n") % (CRASH_MARK, CRASH_MARK)
-    (folder / "merge-queue.py").write_text(text.replace(FAST_ANCHOR, FAST_ANCHOR + crash),
-                                           encoding="utf-8")
-    return folder / "merge-queue.py"
+    return mq.queue_with_insert(tmp / "mq-crash-fast", FAST_ANCHOR, crash)
 
 
 def returns(s: mq.Stand, branch: str) -> list:
@@ -477,7 +492,8 @@ def case_dirty_hackathon_map(tmp: Path) -> None:
         mq.check(f"{label}: коммит одной карты прошёл без двери — обходов в журнале 0", [], why)
 
 
-CASES = (case_module, case_fast_green, case_fast_lag_caught_up, case_fast_red, case_fast_red_gate, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
+CASES = (case_module, case_fast_green, case_fast_lag_caught_up, case_fast_red, case_fast_red_gate,
+         case_fast_no_late_loads, case_fast_index_lock, case_fast_master_moved, case_off, case_product, case_guards, case_guards_direct,
          case_fast_direct_later_file,
          case_crash_returns_rest, case_fast_yields_to_release, case_dirty_hackathon_map)
 

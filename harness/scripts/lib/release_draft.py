@@ -2,8 +2,8 @@
 
 Запись пишет поезд, когда смена не успела: замок 6в публикации отказывает, пока сверху файла
 запись, которая уже выходила. Текст собирается из карточек карты, вошедших в выпуск: починка —
-в «Исправлено», разработка — в «Добавлено»; письма копий и названия со словарём смены не
-пускаются пунктами — их считает одна строка.
+в «Исправлено», разработка — в «Добавлено»; неразобранные письма копий и названия со
+словарём смены не пускаются пунктами — их считает одна строка.
 """
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ import release_notes
 import yaml
 
 SERVICE_ORIGIN = "evolution-net.py"
+# Заголовок, который evolution-net.py собирает сам: «вид от копии: имя-файла». Разобранную карточку
+# называют словами, и она — такая же новость, как своя.
+RAW_LETTER = re.compile(r"\S+ от \S+: \S+")
 # Работа закончена: ждёт проверки владельцем, проверена им или доказана машиной (приёмка).
 FINISHED = frozenset({"test", "done", "принято"})
 NOTHING_TO_DO = "Ничего делать не нужно."
@@ -125,15 +128,21 @@ def tasks_by_id(*maps: str) -> dict:
     return found
 
 
+def unread_letter(task: dict) -> bool:
+    """Письмо копии, которое никто не разобрал: заголовок всё ещё собран кодом."""
+    return (str(task.get("завёл") or "").endswith(SERVICE_ORIGIN)
+            and RAW_LETTER.fullmatch(str(task["title"]).strip()) is not None)
+
+
 def sections(ids: list[str], tasks: dict, traces=None) -> tuple[list[str], list[str], int]:
-    """(исправлено, добавлено, служебных): служебная — письмо копии, название со словарём смены, поручением человеку
-    или следом установки (traces — регулярка судьи чистоты или None) или карточка, которой нет ни в карте, ни в
+    """(исправлено, добавлено, служебных): служебная — неразобранное письмо копии, название со словарём смены,
+    поручением человеку или следом установки (traces — регулярка судьи чистоты или None) или карточка, которой нет ни в карте, ни в
     архиве (названия для человека у неё нет)."""
     fixed, added, service = [], [], 0
     for task_id in ids:
         task = tasks.get(task_id)
         title = str(task["title"]).strip() if task else ""
-        if not task or str(task.get("завёл") or "").endswith(SERVICE_ORIGIN) or release_notes.жаргон_в(title) \
+        if not task or unread_letter(task) or release_notes.жаргон_в(title) \
                 or release_notes.поручение_в(title) or (traces and traces.search(title)):
             service += 1
             continue

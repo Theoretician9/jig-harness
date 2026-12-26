@@ -368,6 +368,9 @@ def auto_lines(root: Path, sc, checks: list):
             verdict = f"NOAUTO {reason}"
         else:
             closure = [own, *sorted(graph.get(own, ()))]
+            # Часть точки входа — её код: что часть называет литералом, то читает и проверка.
+            closure += [p for f in closure for p in (str(q.relative_to(root)) for q in sc.demon_parts.parts_of(root, f))
+                        if p not in closure]
             files = set(closure) | {s for s in sc.selftest_names(own) if (root / s).is_file()}
             files |= expand_inputs(probes.get(own), str(root))
             wide = False
