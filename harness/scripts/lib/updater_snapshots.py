@@ -7,8 +7,9 @@ def _каталог_юнитов() -> Path:
 
 
 def _юниты_харнеса() -> list:
-    """Имена harness-* в каталоге юнитов; каталог не читается — OSError."""
-    return sorted(п.name for п in _каталог_юнитов().iterdir() if п.name.startswith("harness-"))
+    """Имена юнитов harness-* в каталоге (каталог добавок *.d — не юнит); каталог не читается — OSError."""
+    return sorted(п.name for п in _каталог_юнитов().iterdir()
+                  if п.name.startswith("harness-") and п.suffix in (".service", ".timer", ".slice"))
 
 
 def _записать_юниты_до(архив: Path) -> None:

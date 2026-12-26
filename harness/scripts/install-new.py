@@ -751,6 +751,27 @@ def install_git_hooks(root: Path) -> list:
     return placed
 
 
+def keep_user_units_on_oom(home: Path, run=subprocess.run) -> str:
+    """Установка без root, поставленная до OOMPolicy в юните: добавка своим systemd, root не нужен.
+    Юнит с root правит только установщик. Пустая строка — делать нечего или сделано; беда — словами:
+    ненулевой выход доустановки откатил бы всё обновление."""
+    units = home / ".config" / "systemd" / "user"
+    dropin = units / "harness-.service.d" / "oom.conf"
+    if not (units / "harness-agent.service").is_file():
+        return ""
+    # У крона переменной шины нет, а каталог её известен.
+    env = {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", **os.environ}
+    try:
+        if not dropin.is_file():
+            dropin.parent.mkdir(exist_ok=True)
+            dropin.write_text("[Service]\nOOMPolicy=continue\n", encoding="utf-8")
+        # И при стоящей добавке: прошлый daemon-reload мог не пройти.
+        done = run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError) as trouble:
+        return f"{dropin} не вступила в силу: {trouble}"
+    return f"{dropin} начнёт действовать после перезагрузки: {done.stderr.strip()}" if done.returncode else ""
+
+
 def _назвать_значения(обновлены: list, повторы: list, показ: bool = False) -> None:
     if обновлены:
         print(f"[доустановка] умолчания, которых владелец не менял, {'возьмут' if показ else 'взяли'} "
@@ -957,6 +978,8 @@ def _доустановить(argv: list) -> int:
         переселить_метки(конф_модуль.heartbeat_dir(), карта_имён)
         перенести_файлы(Path(проект), карта_файлов)
     донесено = донести_память(пакет_памяти, Path(проект))
+    if oom_trouble := keep_user_units_on_oom(Path.home()):
+        print(f"[доустановка] {oom_trouble}", file=sys.stderr)
     for name in install_git_hooks(Path(проект)):
         print(f"[доустановка] хук git {name} подключён симлинком")
     # Снятое называется вслух наравне с добавленным: строка, убранная из

@@ -3331,10 +3331,87 @@ def case_news_nothing_finished(root: Path) -> None:
     notes, text = sent_notes(s), (s.said() or [""])[0]
     check("новость-пусто: замок 6в запись пускает, она новая", ([], "2026-11-18 — Выпуск 0.1.1"),
           (judged(notes, RELEASED_NOTES), (headings(notes) or [""])[0]))
-    check("новость-пусто: выпуск ушёл, проверки ничего не ждёт", (1, True, False),
-          (len(notes_calls(s)), "Выпуск v0.2.0" in text, "Ждут твоей проверки" in text))
+    check("новость-пусто: выпуск ушёл, владельцу ни слова, в журнале — выпуск без вести", (1, [], 2, 0, False),
+          (len(notes_calls(s)), s.said(), s.day().get("состояние"), s.day().get("задач"), s.day().get("весть")))
     check("новость-пусто: ни названия незаконченного, ни зова модели", ([], 0),
           ([w for w in ("Лимиты мерить живьём", "Половина кода уехала") if w in notes + text], len(model_calls(s))))
+
+
+PARTS_DEV_MAP = """lines:
+  - id: harness
+    tasks:
+      - id: hr.half
+        status: wip
+        title: "Половина кода уехала"
+        checklist:
+          - {label: "scripts/a.py, было раньше", done: true, summary: "Давно готовая часть."}
+          - {label: "scripts/b.py", done: false, summary: "Ночная починка карты не возвращает старые статусы."}
+          - {label: "scripts/c.py без слов для человека", done: false}
+"""
+
+
+def case_news_parts(root: Path) -> None:
+    # Выпуски 24.12 везли готовые части больших карточек, а владельцу говорили «0 задач»: карточка в
+    # работе не считалась вовсе. Поломка, которую ловит: выпуск с готовой частью молчит или зовётся
+    # «0 задач»; часть, готовая до прошлого выпуска, объявлена снова; пункт без summary попал в новости.
+    s = Stand(root, "новость-части", package_after=False, notes=RELEASED_NOTES, dev_map=PARTS_DEV_MAP)
+    (s.proj / "dev-map.yaml").write_text(PARTS_DEV_MAP.replace("done: false", "done: true"), encoding="utf-8")
+    s.add_slice("hr.other")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    notes, text = sent_notes(s), (s.said() or [""])[0]
+    check("новость-части: весть считает готовую часть, «0 задач» в ней нет", (True, False),
+          (text.startswith("Выпуск v0.2.0: готовых частей начатых задач: 1 "), "0 задач" in text))
+    check("новость-части: часть названа в записи и в вести", (True, True),
+          tuple("Ночная починка карты не возвращает старые статусы" in t for t in (notes, text)))
+    check("новость-части: прежняя часть и пункт без слов для человека не названы", [],
+          [w for w in ("Давно готовая", "без слов для человека") if w in notes + text])
+    check("новость-части: журнал — задач 0, частей 1, весть есть", (0, 1, True),
+          tuple(s.day().get(k) for k in ("задач", "частей", "весть")))
+
+
+LATER_DEV_MAP = """lines:
+  - id: harness
+    tasks:
+      - {id: hr.coded, status: wip, title: "Помощник не отправляет код сам"}
+      - {id: hr.paper, status: wip, title: "Письмо без кода"}
+      - {id: hr.weeded, status: wip, title: "Дубль другой карточки"}
+      - {id: hr.alarm, status: wip, title: "Погасшая тревога", завёл: scripts/alert-task.py}
+"""
+
+
+def case_news_closed_later(root: Path) -> None:
+    # 24.12 код уехал выпуском, пока карточка была в работе, а закрыл её позже коммит карты с чужой
+    # меткой: ни один выпуск её не назвал. Поломка, которую ловит: закрытая позже карточка не
+    # сосчитана; за новость сошли карточка без кода, дубль из уборки карты и погасшая тревога.
+    s = Stand(root, "новость-закрыта-позже", package_after=False, notes=RELEASED_NOTES, dev_map=LATER_DEV_MAP)
+    (s.proj / "код.txt").write_text("код\n", encoding="utf-8")
+    _, first = s.add_slice("hr.coded, hr.weeded, hr.alarm")
+    s.plan({first: RELEASED})
+    s.go()
+    check("новость-закрыта-позже: пока карточки в работе, выпуск молчит", (2, []), (s.day().get("состояние"), s.said()))
+    (s.proj / "dev-map.yaml").write_text(
+        LATER_DEV_MAP.replace("status: wip", "status: test").replace("{id: hr.weeded,", "{id: hr.weeded, closed_reason: дубль,"),
+        encoding="utf-8")
+    _, second = s.add_slice("hr.map-keeper")
+    s.plan({first: RELEASED, second: RELEASED3})
+    s.go(day="2026-11-19")
+    text = (s.said() or [""])[0]
+    check("новость-закрыта-позже: названа одна карточка — с кодом", (True, True, []),
+          (text.startswith("Выпуск v0.3.0: 1 задач"), "Помощник не отправляет код сам" in text,
+           [w for w in ("Письмо без кода", "Дубль другой", "Погасшая тревога") if w in text]))
+
+
+def case_news_restart_answered(root: Path) -> None:
+    # Поломка, которую ловит: владелец сказал «перезапусти поезд», новостей в выпуске нет, и ход молчит.
+    s = GuardStand(root, "новость-перезапуск", dev_map=re.sub("status: (test|done)", "status: wip", DEV_MAP))
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    stopped_day(s)
+    restart(s, "13:50", "951")
+    mark = len(s.messages())
+    s.train("--ход", "--на", at("14:00"))
+    check("новость-перезапуск: на слово владельца ответ есть и без новостей", True,
+          any(has(m, "Выпуск v0.2.0", "перезапуск", "0 задач") for m in s.messages()[mark:]))
 
 
 def case_news_shift_unfinished(root: Path) -> None:
@@ -3352,6 +3429,19 @@ def case_news_shift_unfinished(root: Path) -> None:
     notes = sent_notes(s)
     check("новость-смена: дописано законченное, незаконченного нет", (True, False),
           ("Панель не теряет кнопку режима" in notes, "Лимиты мерить живьём" in notes))
+
+
+def case_news_shift_only(root: Path) -> None:
+    # Поломка, которую ловит: законченных карточек нет, и запись, написанная сменой, до владельца не дошла.
+    s = Stand(root, "новость-слова-смены", package_after=False, notes=RELEASED_NOTES)
+    entry = ("## 2026-11-18 — Выпуск 0.1.1: запись смены\n\n### Исправлено\n\n- Своими словами\n\n"
+             "### Что изменилось для вас\n\n- Ничего делать не нужно.\n\n")
+    (s.pkg / NOTES).write_text(RELEASED_NOTES.replace("## 2026-11-17", entry + "## 2026-11-17", 1), encoding="utf-8")
+    git(s.pkg, "add", "-A")
+    s.add_slice("hr.nothing")
+    s.plan({git(s.pkg, "rev-parse", "HEAD"): RELEASED})
+    s.go()
+    check("новость-слова-смены: весть с её словами ушла", True, any("Своими словами" in m for m in s.said()))
 
 
 def case_waiting_same_titles(root: Path) -> None:
@@ -4182,6 +4272,7 @@ CASES = (case_stand_alive,
          case_cut_at_master_row_unfit,
          case_cars_overload_edges,
          case_notes_drafted, case_release_message_single, case_release_message_limit, case_release_message_green_slice, case_news_only_finished, case_news_nothing_finished, case_news_shift_unfinished,
+         case_news_parts, case_news_closed_later, case_news_restart_answered, case_news_shift_only,
          case_waiting_same_titles, case_notes_queue_busy_no_wait, case_notes_published_history_kept,
          case_notes_history_replaces, case_notes_history_top_released, case_notes_history_absent, case_notes_history_file,
          case_notes_shift_first, case_notes_minor_number, case_notes_bounded_slice,

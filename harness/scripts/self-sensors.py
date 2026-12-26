@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import re
@@ -34,6 +35,7 @@ sys.path.insert(0, str(HERE / "lib"))
 import channel_queue  # noqa: E402
 import events  # noqa: E402
 import process_load  # noqa: E402
+import release_draft  # noqa: E402
 from config import конфиг  # noqa: E402
 from neighbor import модуль  # noqa: E402
 
@@ -180,6 +182,7 @@ def field_at(task: dict, path: str):
     return task
 
 
+ALERT_CARD = re.compile(r"\.alert-")   # id карточки, заведённой alert-task
 TASK_ID = re.compile(r"^\s*- id:\s*['\"]?([^'\"\s]+)")
 TASK_STATUS = re.compile(r"^\s*status:\s*['\"]?([^'\"\s#]+)")
 
@@ -197,53 +200,75 @@ def map_statuses(text: str) -> dict:
     return statuses
 
 
-def closing_moments(world: World, closing: set) -> dict:
-    """id → секунда первого коммита живой карты в окнах, где статус задачи стал
+def closing_moments(world: World, closing: set) -> tuple[dict, set]:
+    """(моменты, прополотые). Моменты: id → секунда первого коммита живой карты в окнах, где статус задачи стал
     закрытым. Задачи уходят в test пачкой карты без when.tested (14.11: 39
     закрытых по датам против 93 по истории) — без этого их не видит ни одно окно.
-    Архив не смотрим: переезд принятой задачи туда — не закрытие. Нет git — пусто."""
+    Архив не смотрим: переезд принятой задачи туда — не закрытие. Нет git — пусто.
+    Прополотые — закрытые одним коммитом карты пачкой (weeded_by_mass)."""
     path = world.maps[0]
     git = ["git", "-C", str(path.parent)]
     since = datetime.datetime.fromtimestamp(world.windows["прошлое"][0], datetime.timezone.utc)
     log = subprocess.run([*git, "log", "--first-parent", "--format=%H %ct", f"--since={since.isoformat()}",
                           "-G", rf"status:\s*['\"]?({'|'.join(map(re.escape, closing))})", "--", path.name],
                          capture_output=True, text=True).stdout.split()
-    moments = {}
+    moments, weeded = {}, set()
     for commit, stamp in zip(log[::2], log[1::2]):
         before, after = (map_statuses(subprocess.run([*git, "show", f"{rev}:./{path.name}"],
                                                      capture_output=True, text=True).stdout)
                          for rev in (f"{commit}^", commit))
-        for task, status in after.items():
-            if status in closing and before.get(task) not in closing:
-                moments[task] = min(int(stamp), moments.get(task, int(stamp)))
-    return moments
+        newly = {task for task, status in after.items()
+                 if status in closing and before.get(task) not in closing}
+        for task in newly:
+            moments[task] = min(int(stamp), moments.get(task, int(stamp)))
+        if len(newly) >= world.settings["закрыта"]["прополка_от"]:
+            weeded |= weeded_by_mass(world, newly)
+    return moments, weeded
 
 
-def closed_counts(world: World) -> tuple[dict, int]:
-    """Закрыта = агент закончил (статус из конфига); дата — первое непустое поле,
-    без него — коммит карты, где статус стал закрытым.
-    Дата агента первой: приёмка владельцем не двигает задачу между окнами."""
+@functools.cache
+def coded(project: Path) -> set:
+    return release_draft.coded_cards(project, "HEAD")
+
+
+def weeded_by_mass(world: World, newly: set) -> set:
+    """Прополка без поля-причины: один коммит карты закрыл пачку карточек, у которых нет своего
+    коммита с кодом (26.12: 35 и 239 писем копий). Погасшие тревоги сторож гасит пачкой по
+    живой проверке — это не прополка."""
+    bare = {task for task in newly - coded(world.maps[0].parent) if not ALERT_CARD.search(task)}
+    return bare if len(bare) >= world.settings["закрыта"]["прополка_от"] else set()
+
+
+def closed_counts(world: World) -> tuple[dict, dict, int]:
+    """(закрыто, из них карточек продукта, без даты). Закрыта = агент закончил (статус
+    из конфига); дата — первое непустое поле, без него — коммит карты, где статус стал
+    закрытым. Дата агента первой: приёмка владельцем не двигает задачу между окнами."""
     rule = world.settings["закрыта"]
-    tasks = {}
+    tasks, line_of, layers = {}, {}, {}
     for path in world.maps:
         if not path.is_file():
             continue
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         for line in data.get("lines") or []:
+            # В архиве у линии слоя может не быть: его знает та же линия живой карты.
+            layers.setdefault(line.get("id"), line.get("layer"))
             for task in line.get("tasks") or []:
-                tasks.setdefault(task.get("id"), task)
+                if tasks.setdefault(task.get("id"), task) is task:
+                    line_of[task.get("id")] = line.get("id")
     closed = [t for t in tasks.values() if t.get("status") in rule["статусы"]
               and not any(t.get(field) for field in rule["не_работа"])]
-    history = closing_moments(world, set(rule["статусы"]))
-    counts = {w: 0 for w in world.windows}
+    history, weeded = closing_moments(world, set(rule["статусы"]))
+    closed = [t for t in closed if t.get("id") not in weeded]
+    counts, product = ({w: 0 for w in world.windows} for _ in range(2))
     undated = 0
     for task in closed:
         value = next((v for v in (field_at(task, p) for p in rule["дата_из"]) if v), None)
         moment = world.moment(value) if value is not None else history.get(task.get("id"))
         window = world.window_of(moment)
         counts[window] = counts.get(window, 0) + 1
+        product[window] = product.get(window, 0) + (layers[line_of[task.get("id")]] == "product")
         undated += moment is None
-    return {w: counts[w] for w in world.windows}, undated
+    return {w: counts[w] for w in world.windows}, {w: product[w] for w in world.windows}, undated
 
 
 def token_counts(world: World) -> dict:
@@ -281,13 +306,17 @@ def broken_counts(world: World) -> dict:
     return {w: counts[w] for w in world.windows}
 
 
-def created_counts(world: World) -> dict:
+def created_counts(world: World, product: dict) -> dict:
+    """Прирост реестра механизмов и закрытые карточки продукта: копия, неделю делавшая
+    продукт, созидала (05.12: 0 против 205 и ложная тревога). Мера продукта — карточка,
+    а не коммит: дробление коммитов числа не растит, закрытие судят гейты карты."""
     edges = [mechanisms_at(world, world.end - k * world.span) for k in (0, 1, 2)]
 
     # Зажим max(0, …): убыль реестра — не «создано минус N», а «создано 0».
     def grown(new, old):
         return None if new is None or old is None else max(0, new - old)
-    return {"сейчас": grown(edges[0], edges[1]), "прошлое": grown(edges[1], edges[2])}
+    grew = {"сейчас": grown(edges[0], edges[1]), "прошлое": grown(edges[1], edges[2])}
+    return {w: None if n is None else n + product[w] for w, n in grew.items()}
 
 
 # ── итог ───────────────────────────────────────────────────────────────────
@@ -304,9 +333,9 @@ def verdict(good_down: bool, now, past, threshold: float):
 
 def window_counts(world: World) -> tuple[dict, int]:
     """Сырые счёты обоих окон по всем источникам; вторым — задач закрыто без даты."""
-    closed, undated = closed_counts(world)
+    closed, product, undated = closed_counts(world)
     parts = {"закрыто": closed, "токены": token_counts(world),
-             "создано": created_counts(world), "сломано": broken_counts(world)}
+             "создано": created_counts(world, product), "сломано": broken_counts(world)}
     messages = message_counts(world)
     return {w: {**messages[w], **{name: part[w] for name, part in parts.items()}}
             for w in world.windows}, undated

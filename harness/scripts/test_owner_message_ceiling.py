@@ -30,15 +30,29 @@ import tempfile
 import time
 from pathlib import Path
 
+import yaml
+
 sys.dont_write_bytecode = True
 
 ASK = Path(__file__).resolve().parent / "ask-the-model.py"
 REASON = "о-чём-сообщение-владельца"
 PEAK_DAY_CALLS = 79
 RUNAWAY_CALLS = 1000
+# Предел ожидания, а не норма: при load 30 один старт обёртки claude-run.sh шёл дольше 60 с.
+ANSWER_LIMIT_S = 300
 
-ANSWER = {"задачи": [], "имена": [], "слои": [], "указания": [],
-          "вопросы": ["что происходит"], "ответы": []}
+REASONS = ASK.parent.parent / "harness" / "config" / "model-call-reasons.yaml"
+EMPTY = {"перечень": [], "строка": "", "число": 0, "правда-ложь": False, "словарь": {}}
+
+
+def answer_by_schema() -> dict:
+    """Ответ заглушки — по живой схеме повода: новое поле схемы не делает его чужим."""
+    reasons = yaml.safe_load(REASONS.read_text(encoding="utf-8"))["поводы"]
+    schema = next(r for r in reasons if r["id"] == REASON)["схема"]
+    return {**{field: EMPTY[kind] for field, kind in schema.items()}, "вопросы": ["что происходит"]}
+
+
+ANSWER = answer_by_schema()
 
 
 def stand(root: Path, prior_calls: int) -> dict:
@@ -74,8 +88,8 @@ def ask(root: Path, prior_calls: int):
                SELF_PROMPT_PY=str(s["self_prompt"]), HARNESS_ALERT_TASK="/bin/true",
                CLAUDE_CODE_OAUTH_TOKEN="проба", PYTHONDONTWRITEBYTECODE="1")
     done = subprocess.run([sys.executable, str(ASK), "--повод", REASON,
-                           "--вопрос-файл", str(s["question"]), "--таймаут", "60"],
-                          capture_output=True, text=True, env=env, timeout=120)
+                           "--вопрос-файл", str(s["question"]), "--таймаут", str(ANSWER_LIMIT_S)],
+                          capture_output=True, text=True, env=env, timeout=ANSWER_LIMIT_S + 60)
     return done, s["marker"].exists()
 
 

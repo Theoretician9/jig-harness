@@ -96,6 +96,15 @@
   - "proba-button-only-"
   - "proba-dg-consent-"
   - "trace-outside-"
+  # Пробы 20–26.12: убирают себя сами, оборванный прогон оставляет отход.
+  - "acc-two-"
+  - "owner-proof-guard-"
+  - "pane-question-"
+  - "sentinel-root-logs-"
+  - "wq-disjoint-"
+  - "проба-места-"
+  - "проба-разбора-"
+  - "проба-срока-"
   - "human-stand-"
   - "pl-layer-"
   - "proba-ack-retry-"
@@ -483,6 +492,13 @@
   - "door-retry-proba."  # scripts/test_door_checks_retry.sh:23
   - "door-stall-proba."  # scripts/test_door_checks_stall.sh:37
   - "qt-"                    # scripts/test_queue_throughput.py:147
+  # Создатели 20–26.12: механизмы убирают за собой сами; `.chistka-` ложится рядом с журналом, не
+  # в /tmp; «копии-» — обычное слово, срок отходов съел бы чужое.
+  - ".chistka-"              # scripts/check-secret-in-logs.py, замена сжатого журнала
+  - "dchk-retry."            # scripts/lib/door_checks.sh, плагин повтора набора
+  - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда
+  - "o-after-s-alerts-"      # scripts/test_update_after_s_tail.py
+  - "копии-"                 # scripts/test_events_gates.py, внутри своего стенда
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
 "похоже_на_данные":
   - ".sql"

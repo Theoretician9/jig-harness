@@ -2301,7 +2301,18 @@ WantedBy=timers.target
 EOF
   unit_files+=(/etc/systemd/system/harness-sentinel.timer)
   проверить_юнит "$step" /etc/systemd/system/harness-sentinel.timer
+  # Умолчание systemd (stop) гасит всю службу, когда ядро убило по памяти одного её потомка: одна
+  # проверка уносила смену с помощниками. Добавка по префиксу имени действует на все службы harness-*
+  # и без их перезапуска; имя — переменной, чтобы сборщик своих юнитов не принял его за юнит.
+  local oom_dropin=harness-.service.d/oom.conf
+  записать_файл "/etc/systemd/system/$oom_dropin" 644 root:root <<'EOF'
+[Service]
+OOMPolicy=continue
+EOF
   делай "systemctl daemon-reload"
+  проверка "$step" "нехватка памяти у одного потомка не гасит службу агента" \
+    "[ \"\$(systemctl show harness-agent -p OOMPolicy --value)\" = continue ]" \
+    "systemctl show harness-agent -p OOMPolicy -p DropInPaths"
   # Лежащие выключенными таймеры после перезагрузки не запускались ни разу: включает установщик.
   local checks_id timer_units=()
   for checks_id in $checks_ids; do timer_units+=("harness-$checks_id.timer"); done

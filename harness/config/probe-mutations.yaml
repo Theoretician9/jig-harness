@@ -2556,6 +2556,53 @@
     мутация_случай:
     - 'поезд: «Стоп» владельца минуту назад, оповещения нет → закрыто («стоп владельца»)'
     - 'поезд: «Стоп» до прибытия прошлого поезда — новый поезд не отменяет → открыто'
+  # Выпуск без новостей владельцу не сообщается, в журнале он есть.
+  scripts/test_release_train.py#news_silent:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай news_nothing_finished
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^        told = bool(.*$/        told = True/'
+    мутация_случай:
+    - 'новость-пусто: выпуск ушёл, владельцу ни слова, в журнале — выпуск без вести'
+  # Готовая часть начатой карточки — новость: выпуск с ней не зовётся «0 задач».
+  scripts/test_release_train.py#news_parts:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай news_parts
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    parts = finished_parts(ctx, prev\["срез_проекта"\], project_head, ids)$/    parts = []/'
+    мутация_случай:
+    - 'новость-части: весть считает готовую часть, «0 задач» в ней нет'
+  # Карточка, закрытая позже своего кода, названа; карточка без кода — нет.
+  scripts/test_release_train.py#news_closed_later:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай news_closed_later
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    return tuple(task_id for task_id in closed if task_id in coded)$/    return ()/'
+    - 's/^    return tuple(task_id for task_id in closed if task_id in coded)$/    return tuple(closed)/'
+    мутация_случай:
+    - 'новость-закрыта-позже: названа одна карточка — с кодом'
+    - 'новость-закрыта-позже: названа одна карточка — с кодом'
+  # На слово «перезапусти поезд» ответ идёт и без новостей.
+  scripts/test_release_train.py#news_restart:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай news_restart_answered
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/ or prefix.startswith(RESTARTED))$/)/'
+    мутация_случай:
+    - 'новость-перезапуск: на слово владельца ответ есть и без новостей'
+  # Запись, написанная сменой, доходит и без законченных карточек.
+  scripts/test_release_train.py#news_shift_only:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай news_shift_only
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/ or release_draft.has_news(notes) or / or /'
+    мутация_случай:
+    - 'новость-слова-смены: весть с её словами ушла'
   # Поезд выпусков (scripts/release-train.py): выход по заполнению (правка, очередь слияния, предел с
   # прибытия), повтор после красных без ожидания, тот же срез не по кругу, отказ допуска, ключ красной,
   # срез захода в publish.sh, одна весть на ход (без «ушёл» до publish.sh), граница прицепов на ход
@@ -2766,6 +2813,10 @@
     - 's@{name: period for name, period in метки.items() if name not in off}@метки@'
     - 's@^    if not (root / ".git").is_dir():$@    if True:@'
     - 's@"commit-msg": "../../scripts/commit-msg-gate.sh"}@"commit-msg": "../../scripts/pre-commit-gate.sh"}@'
+    - 's@^    if not (units / "harness-agent.service").is_file():$@    if False:@'
+    - 's@^    except (OSError, subprocess.SubprocessError) as trouble:$@    except ZeroDivisionError as trouble:@'
+    - 's@^        if not dropin.is_file():$@        if dropin.is_file():\n            return ""\n        if True:@'
+    - 's@^    if oom_trouble := keep_user_units_on_oom(Path.home()):$@    if oom_trouble := "":@'
     мутация_случай:
     - уже стоящее задание расписания ставится второй раз — доустановка плодит дубли
     - 'выключенная владельцем строка переводится на новое время'
@@ -2782,6 +2833,10 @@
     - 'БОЛЬНОЙ СЛУЧАЙ О7: пустой ключ если_задан, а период метки дописан — сторож меток зовёт мёртвым демон без строки крона'
     - 'n-6 хакатона: хуки git не ставятся — commit-msg не доезжает в проект обновлением'
     - 'n-6 хакатона: commit-msg ведёт не на commit-msg-gate.sh — суд по трейлеру не зовётся'
+    - 'ПАМЯТЬ: своего юнита нет — файлов нет'
+    - 'ПАМЯТЬ: таймаут, нет systemctl, отказ записи — словами, обновление не падает'
+    - 'ПАМЯТЬ: после отказа шины повтор снова зовёт daemon-reload'
+    - 'ПАМЯТЬ: main зовёт добавку, --показать — нет'
   scripts/test_install_new.py#job-gated-equals:
     # Поле «равно» (LIVE_MAP_ENABLED, выбор «0»/«1»): непустой «0» не включает задание.
     механизм: scripts/lib/config.py
@@ -7594,8 +7649,12 @@
     - 's@ and row.get("сторож") != WATCHER:$@ and row.get("сторож") != "":@'
     - 's@^        self.end = edge.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()$@        self.end = edge.timestamp()@'
     - 's@ if value is not None else history.get(task.get("id"))$@@'
-    - 's@ and before.get(task) not in closing:$@:@'
+    - 's@ and before.get(task) not in closing}$@}@'
     - 's@^    path = world.maps\[0\]$@    path = world.maps[1]@'
+    - 's@ else n + product\[w\] for w, n in @ else n for w, n in @'
+    - 's@ + (layers\[line_of\[task.get("id")\]\] == "product")$@ + 1@'
+    - 's@^            weeded |= weeded_by_mass(world, newly)$@            pass@'
+    - 's@ if not ALERT_CARD.search(task)}$@}@'
     мутация_случай:
     - 'внимание 0.17 → 0.67: вердикт «хуже»'
     - 'второй отвечает «уже есть»'
@@ -7606,6 +7665,10 @@
     - 'test без дат, закрытый коммитом в текущем окне: закрыто 1'
     - 'закрытый коммитом в прошлом окне и tested_at в прошлом: закрыто 2'
     - 'закрытый коммитом в прошлом окне и tested_at в прошлом: закрыто 2'
+    - 'реестр не рос, продукт закрыл 1 и 3 карточки: создано прошлое 1, сейчас 3'
+    - 'продукта в карте нет: создано — только прирост реестра, 0 и 4'
+    - 'закрыто 8: малая пачка 4, тревоги 3 и карточка с кодом; 20 писем не в счёте'
+    - 'закрыто 8: малая пачка 4, тревоги 3 и карточка с кодом; 20 писем не в счёте'
   harness/../scripts/test_self_sensors.py:
     # Данные датчиков self-sensors.yaml: маркер «почему» и порядок дат «закрыта».
     механизм: harness/config/self-sensors.yaml
@@ -7856,7 +7919,7 @@
     мутация_случай:
     - 'nightly-gates: summary карточки nightly-gates:red несёт перезапуск сторожа'
   scripts/test_watchers_wave2.sh#senders:
-    # owner-senders.yaml: девять записей волны 1 — card, долг не выше debt_max.
+    # owner-senders.yaml: записи пяти сторожей и их ключи сходятся в обе стороны, все card; долг не выше debt_max.
     механизм: harness/config/owner-senders.yaml
     доказательство: bash scripts/test_watchers_wave2.sh --сторож senders
     подмена: HARNESS_OWNER_SENDERS
@@ -7870,16 +7933,20 @@
     - 's@{kind: card, key: "server-hygiene:violations", why:@{kind: debt, key: "server-hygiene:violations", card: hr.watchers-report-must-create-model-task, why:@'
     - 's@{kind: card, key: "server-hygiene:check-broken", why:@{kind: debt, key: "server-hygiene:check-broken", card: hr.watchers-report-must-create-model-task, why:@'
     - 's@{kind: card, key: "server-hygiene:transcript-secrets", why:@{kind: debt, key: "server-hygiene:transcript-secrets", card: hr.watchers-report-must-create-model-task, why:@'
+    - 's@{kind: card, key: "server-hygiene:exposed", why:@{kind: debt, key: "server-hygiene:exposed", card: hr.watchers-report-must-create-model-task, why:@'
+    - 's@key: "server-hygiene:exposed"@key: "server-hygiene:exposed-old"@'
     мутация_случай:
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
-    - 'owner-senders: ключи пяти сторожей — девять записей, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
+    - 'owner-senders: ключи пяти сторожей и записи сходятся, все card'
 
   scripts/test_tmux_isolation.sh:
     механизм: scripts/test_watchers_wave3.sh
@@ -11227,9 +11294,13 @@
     мутация:
     - 's@            if int(и.get("срок_дней") or 0) and ПРИЗНАК_ПРОВАЛА.search(и.get("признак") or "")\]@            if False]@'
     - 's@"failed":\\s\*"\[^"\]|@"net":"[^"]|@'
+    - 's@^    return слово if свежая and слово.startswith("неприменимо") else ""$@    return слово if слово.startswith("неприменимо") else ""@'
+    - 's@^    return слово if свежая and слово.startswith("неприменимо") else ""$@    return слово if свежая else ""@'
     мутация_случай:
     - 'след провала не ищется: «БОЛЬНОЙ СЛУЧАЙ: стенд со следом-провалом найден»'
     - 'запись "failed" не узнаётся: «БОЛЬНОЙ СЛУЧАЙ: стенд со следом-провалом найден»'
+    - 'БОЛЬНОЙ СЛУЧАЙ: метка «неприменимо» старше срока — беда'
+    - 'БОЛЬНОЙ СЛУЧАЙ: метка «копий нет» — беда'
   scripts/hooks/test_agent_budget_task_card.py:
     # agent_budget_guard.py: метка задачи сверяется с картой, unknown-card/unlabeled, уровень и задача отказа по карточке, сбой сигнала не роняет запуск (04.11, режимы скорости Ч1; на копиях).
     механизм: scripts/hooks/agent_budget_guard.py
@@ -13447,13 +13518,17 @@
     мутация:
     - 's@^Environment=PANEL_SECRETS_DIR=/var/lib/harness/panel-state$@Environment=PANEL_SECRETS_DIR=@'
     - 's@^OnCalendar=\*:0/5$@OnUnitActiveSec=5min@'
-    - "s@root:root <<'EOF'$@root:root <<EOF@"
+    - "s@needrestart/conf.d/harness.conf 644 root:root <<'EOF'$@needrestart/conf.d/harness.conf 644 root:root <<EOF@"
     - 's@)} = 0;$@)} = 1;@'
+    - 's@^OOMPolicy=continue$@OOMPolicy=stop@'
+    - 's@^  local oom_dropin=harness-.service.d/oom.conf$@  local oom_dropin=harness-sentinel.service.d/oom.conf@'
     мутация_случай:
     - 'dispatcher: PANEL_SECRETS_DIR в шаблоне'
     - 'harness-sentinel.timer: OnUnitActiveSec теряет цепочку'
     - 'needrestart: harness-agent.service — перезапуск 0'
     - 'needrestart: harness-agent.service — перезапуск 0'
+    - 'память: в добавке нет OOMPolicy=continue в [Service]'
+    - 'память: добавка на все службы harness-*'
   scripts/test_installer_paths.sh:
     механизм: ${STARTER_DIR}/USTANOVIT.sh
     доказательство: bash scripts/test_installer_paths.sh
@@ -14773,8 +14848,8 @@
     мутация_случай:
     - 'копия не меньше 20 МБ (иначе это не боевой объём) — судится на пустом источнике'
   # Живые настройки при раскладке: не правленный файл заменяется, правленному
-  # дописываются недостающие ключи, записи установки не пишутся никогда (И-1); ключ со
-  # следом хозяина или незнакомым значением в пакет не идёт, убранный владельцем не возвращается.
+  # дописываются недостающие ключи, записи установки не пишутся никогда (И-1); в пакет идёт
+  # только объявленный ключ без следа хозяина, убранный владельцем не возвращается.
   scripts/test_live_settings.py:
     механизм: scripts/lib/live_settings.py
     доказательство: python3 scripts/test_live_settings.py
@@ -14785,17 +14860,23 @@
     - 's@^            paths += missing_paths(value, receiver\[key\], (\*prefix, key))$@            pass@'
     - 's@^    lines\[place:place\] = \[new + line.removeprefix(old) if line.strip() else line for line in block\]$@    lines[place:place] = block@'
     - 's@^    nested = \[path for path in refused if path\[1:\]\]$@    nested = []@'
-    - 's@^    removed = removed_by_owner(live, history, missing)$@    removed = set()@'
+    - 's@^    removed, unsure = removed_by_owner(live, history, missing)$@    removed, unsure = set(), set()@'
     - 's@^    if names.search(block):$@    if False:@'
-    - 's@^    if not plain(value):$@    if False:@'
+    - 's@^    wanted = declared_in(source, DECLARED)$@    wanted = source@'
     - 's@^    return "" if judged.returncode == 0 else "суд секретов не пропустил"$@    return ""@'
     - 's@^    if not JUDGE.паспорт_прочитан(passport) or not passport.get("PROJECT_DIR"):$@    if False:@'
-    - 's@^        rolled_back = blob in seen or ROLLBACK_SUBJECT.match(subject)$@        rolled_back = ROLLBACK_SUBJECT.match(subject)@'
-    - 's@^        rolled_back = blob in seen or ROLLBACK_SUBJECT.match(subject)$@        rolled_back = blob in seen@'
+    - 's@^                (unsure if blob in seen else removed).add(path)$@                removed.add(path)@'
+    - 's@^            elif holds(before, path) and not ROLLBACK_SUBJECT.match(subject):$@            elif holds(before, path):@'
     - 's@^            if yaml.load(candidate, Loader=LOADER) != expected:$@            if False:@'
     - 's@^        samples = None$@        samples = [(passport["PROJECT_NAME"], "PROJECT_NAME")]@'
     - 's@^    sys.modules\[spec.name\] = module$@    pass@'
     - 's@^        elif isinstance(value, dict) and receiver\[key\] is None:$@        elif False:@'
+    - 's@^    wanted = declared_in(source, DECLARED)$@    wanted = source@'
+    - 's@^            value = declared_in(source\[key\], value)$@            value = source[key]@'
+    - 's@^        refused.setdefault(path, f"не объявлен в {PUBLIC_BUILD.name}, раздел ключи_живых_настроек")$@        pass@'
+    - 's@^    return data.get("ключи_живых_настроек") or {}$@    return {}@'
+    - 's@^        returned = \[path for path in added if path in unsure\]$@        returned = []@'
+    - 's@^ROLLBACK_SUBJECT = .*$@ROLLBACK_SUBJECT = re.compile(r"Откат |Revert ")@'
     мутация_случай:
     - '(г) записи установки не заменяются даже равные прошлому пакету'
     - '(2) правка владельца цела, верхний ключ дописан с комментарием, повтор пуст'
@@ -14813,6 +14894,12 @@
     - '(5д) git не ответил судье следов — в пакет не дописано ничего'
     - '(5е) судья следов загружен при старте: пропавший с диска файл хода не рвёт'
     - '(3е) раздел без значения — недостающие ключи названы'
+    - '(5ж) личное числом или именем ключа в пакет не уходит, необъявленное названо'
+    - '(5ж) личное числом или именем ключа в пакет не уходит, необъявленное названо'
+    - '(5ж) личное числом или именем ключа в пакет не уходит, необъявленное названо'
+    - '(5з) объявленный в данных сборки ключ «экономного» едет в пакет'
+    - '(3ж) вычеркнутый и возвращённый ключ назван в итоге, обход работает'
+    - '(3з) «Откат …» в теме коммита владельца не отменяет его решения'
   # Строки харнеса в .gitignore проекта досылаются раскладкой (находка копии сети 11.11.2026).
   scripts/test_ignore_lines.py:
     механизм: scripts/lib/ignore_lines.py
@@ -15265,6 +15352,15 @@
     - 'К1 строки «до − после» не возвращаются'
     - 'К3 неизменный конфиг переписывается'
     - 'К4 слова канала несут значение строки (пароль)'
+  # Откат не принимает каталог добавок systemd за юнит новой версии.
+  scripts/test_update.py#unit-suffix:
+    механизм: scripts/lib/updater_snapshots.py
+    доказательство: python3 scripts/test_update.py --шард 13/14
+    подмена: из-копии
+    мутация:
+    - 's@ and п.suffix in (".service", ".timer", ".slice"))$@)@'
+    мутация_случай:
+    - 'откат юнитов: каталог добавок harness-.service.d принят за юнит'
   # Набор S из данных выпуска рядом с обновлятором, когда у старой копии их нет.
   scripts/test_update_set_s_from_updater.py:
     механизм: scripts/lib/updater_reds.py

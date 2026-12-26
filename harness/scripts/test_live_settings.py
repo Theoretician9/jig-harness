@@ -13,7 +13,9 @@ pipeline.yaml / queue.yaml / … целиком («настройки владе
     python3 scripts/test_live_settings.py
 Код возврата: 0 — все случаи прошли, 1 — есть упавший.
 """
+import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import sys
@@ -259,7 +261,9 @@ def case_rollback_is_not_removal(module, stand: Path) -> list:
     for name, versions, on_disk in (
             ("закоммичен", [(NESTED_OWNER, "до"), (laid, "настройки"), (NESTED_OWNER, "вернул файл")], NESTED_OWNER),
             ("на диске", [(NESTED_OWNER, "до"), (laid, "настройки")], NESTED_OWNER),
-            ("Revert", [(NESTED_OWNER, "до"), (laid, "настройки"), (edited, 'Revert "настройки"')], edited)):
+            ("Revert", [(NESTED_OWNER, "до"), (laid, "настройки"), (edited, 'Revert "настройки"')], edited),
+            ("дверь обновления", [(NESTED_OWNER, "до"), (laid, "настройки"),
+                                  (edited, "Откат укладки 1a2b3c4 → 5d6e7f8")], edited)):
         place = stand / name
         live = live_stand(place, "models.yaml", NESTED_OWNER)
         committed_versions(place, live, versions)
@@ -268,6 +272,45 @@ def case_rollback_is_not_removal(module, stand: Path) -> list:
         models = yaml.safe_load(live.read_text(encoding="utf-8"))["модели"]
         if "разбор" not in models or "замер" not in models:
             troubles.append(f"{name}: ключ после отката не вернулся: {said!r}")
+    return troubles
+
+
+def case_returned_is_named(module, stand: Path) -> list:
+    """(3ж) владелец вычеркнул ровно дописанное → ключ вернулся, и итог говорит об этом и об обходе;
+    обход из итога — вычеркнуть вместе с другой правкой — работает; известный откат так не назван."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    laid = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
+    edited = NESTED_OWNER.replace("смена: opus", "смена: sonnet")
+    words = "убирали раньше, вернул: модели.разбор, модели.замер"
+    troubles = []
+    for name, now, subject, returned, named in (
+            ("вычеркнул дописанное", NESTED_OWNER, "настройки мои", True, True),
+            ("вычеркнул с другой правкой", edited, "настройки мои", False, False),
+            ("откат обновления", edited, "Откат укладки 1a2b3c4 → 5d6e7f8", True, False)):
+        place = stand / name
+        live = live_stand(place, "models.yaml", NESTED_OWNER)
+        committed_versions(place, live, [(NESTED_OWNER, "до"), (laid, "настройки"), (now, subject)])
+        said = settle(module, live, package)
+        if ("замер" in yaml.safe_load(live.read_text(encoding="utf-8"))["модели"]) != returned:
+            troubles.append(f"{name}: ключ {'не вернулся' if returned else 'вернулся'}: {said!r}")
+        if (words in said) != named:
+            troubles.append(f"{name}: итог {'молчит о возврате' if named else 'назвал возврат зря'}: {said!r}")
+    return troubles
+
+
+def case_owner_subject_is_not_rollback(module, stand: Path) -> list:
+    """(3з) тема «Откат …» у коммита самого владельца его решения не отменяет."""
+    package = package_stand(stand, "models.yaml", [NESTED_OLD, NESTED_NEW])
+    laid = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
+    edited = NESTED_OWNER.replace("смена: opus", "смена: sonnet")
+    troubles = []
+    for subject in ("Откат моих настроек", "Откат укладки руками", "Revert настроек"):
+        place = stand / subject
+        live = live_stand(place, "models.yaml", NESTED_OWNER)
+        committed_versions(place, live, [(NESTED_OWNER, "до"), (laid, "настройки"), (edited, subject)])
+        said = settle(module, live, package)
+        if live.read_text(encoding="utf-8") != edited:
+            troubles.append(f"«{subject}»: убранный ключ вернулся: {said!r}")
     return troubles
 
 
@@ -344,6 +387,7 @@ PACKAGE_PIPELINE = "шаги:\n  мелкая: [тесты, мутации]\n"
 
 def case_package_gets_host_keys(module, stand: Path) -> list:
     """(5) пакетная версия получает верхний ключ хозяина без комментария, значения пакета целы."""
+    module.DECLARED = {"читатели_шагов": {"тесты": 1}}
     text, missing = module.keys_appended(PACKAGE_PIPELINE, HOST_PIPELINE)
     data = yaml.safe_load(text)
     troubles = []
@@ -362,6 +406,7 @@ def case_package_gets_host_keys(module, stand: Path) -> list:
 
 def case_package_gets_nested_key(module, stand: Path) -> list:
     """(5а) ключ, заведённый у хозяина внутри раздела, доходит в пакет; значения пакета целы."""
+    module.DECLARED = yaml.safe_load(NESTED_NEW)
     text, missing = module.keys_appended(NESTED_OWNER, NESTED_NEW)
     troubles = [] if missing == ["модели.разбор", "модели.замер"] else [f"названы не те ключи: {missing!r}"]
     want = NESTED_NEW.replace("код: sonnet", "код: opus  # владелец 12.11")
@@ -371,7 +416,7 @@ def case_package_gets_nested_key(module, stand: Path) -> list:
 
 
 def case_owner_traces_stay(module, stand: Path) -> list:
-    """(5б) ключ со следом хозяина в значении или комментарии остаётся у хозяина, чистый сосед уходит."""
+    """(5б) объявленный ключ со следом хозяина всё равно остаётся у хозяина, чистый сосед уходит."""
     secret = "ghp_" + "a1B2" * 9
     host = NESTED_OLD.replace("  поиск: haiku\n", f"""\
   поиск: haiku
@@ -382,6 +427,8 @@ def case_owner_traces_stay(module, stand: Path) -> list:
   ключ: {secret}
   чистый: haiku
 """) + f"верх: {OWNER_PROJECT}\n"
+    module.DECLARED = yaml.safe_load(host)
+    del module.DECLARED["модели"]["каталог"]  # чужой путь судья имён не знает: его держит список
     text, missing = module.keys_appended(NESTED_OLD, host)
     troubles = [] if missing == ["модели.чистый"] else [f"в пакет ушли: {missing!r}"]
     leaked = [trace for trace in (OWNER_PROJECT, OWNER_USER, "/srv/", secret) if trace.lower() in text.lower()]
@@ -389,7 +436,7 @@ def case_owner_traces_stay(module, stand: Path) -> list:
 
 
 def case_unknown_value_stays(module, stand: Path) -> list:
-    """(5г) в пакет идут число, да/нет и имя модели; прочее — только именем, комментарии — никогда."""
+    """(5г) в пакет идут объявленные ключи; прочее — только именем, комментарии — никогда."""
     unknown = {"почта": "someone@example.org", "адрес": "192.0.2.7", "сайт": "shop.example.org",
                "диск": "/data/чужое", "дом": "~/чужое", "слово": "просто-текст",
                "список": "[opus, someone@example.org]", "вглубь": "{ок: 1, чужое: shop.example.org}",
@@ -399,6 +446,7 @@ def case_unknown_value_stays(module, stand: Path) -> list:
     host = NESTED_OLD.replace("  поиск: haiku\n", "  поиск: haiku\n" + "".join(
         f"  # Писать someone@example.org.\n  {key}: {value}  # shop.example.org\n"
         for key, value in {**unknown, **known}.items()))
+    module.DECLARED = {"модели": {key: yaml.safe_load(value) for key, value in known.items()}}
     text, missing = module.keys_appended(NESTED_OLD, host)
     want = [f"модели.{key}" for key in known]
     troubles = [] if missing == want else [f"ушли {missing!r}, ждали {want!r}"]
@@ -407,10 +455,45 @@ def case_unknown_value_stays(module, stand: Path) -> list:
     return troubles
 
 
+def case_personal_never_leaves(module, stand: Path) -> list:
+    """(5ж) личное числом, именем модели или именем ключа: необъявленное не едет и названо без
+    значения, у объявленного ключа едет объявленное значение, а не значение хозяина."""
+    phone, chat, token = "7" + "9" * 10, "-100" + "8" * 10, "a1b2c3d4" * 4
+    undeclared = {"телефон": phone, "чат": chat, "судья": f"claude-opus-{phone}",
+                  "иван_петров": "1", OWNER_USER: "1", token: "1"}
+    host = NESTED_OLD.replace("  поиск: haiku\n", "  поиск: haiku\n" + "".join(
+        f"  {key}: {value}\n" for key, value in undeclared.items()) + f"  разбор: claude-opus-{phone}\n"
+        f"  пороги: {{строк: {phone}, иван_петров: 1}}\n") + f"верхний_телефон: {phone}\nпетров_иван: 1\n"
+    module.DECLARED = {"модели": {"разбор": "opus", "пороги": {"строк": 3}, "нет_у_хозяина": 1}}
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        text, missing = module.keys_appended(NESTED_OLD, host)
+    want = yaml.safe_load(NESTED_OLD)
+    want["модели"].update({"разбор": "opus", "пороги": {"строк": 3}})
+    troubles = [] if missing == ["модели.разбор", "модели.пороги"] else [f"ушли {missing!r}"]
+    if yaml.safe_load(text) != want:
+        troubles.append(f"в пакете не только объявленное: {text!r}")
+    silent = [key for key in [*(f"модели.{key}" for key in undeclared), "модели.пороги.иван_петров",
+                              "верхний_телефон", "петров_иван"] if f"{key} в пакет не дописан" not in said.getvalue()]
+    if silent:
+        troubles.append(f"не названы: {silent!r}")
+    if phone in said.getvalue() or chat in said.getvalue():
+        troubles.append("в выводе очереди значение хозяина")
+    return troubles
+
+
+def case_real_declaration_carried(module, stand: Path) -> list:
+    """(5з) данные сборки объявляют ключ «экономного», и он едет в пакет."""
+    host = NESTED_OLD.replace("  код: sonnet\n", "  разбор_обновлений: opus\n  код: sonnet\n")
+    text, missing = module.keys_appended(NESTED_OLD, host)
+    return [] if (text, missing) == (host, ["модели.разбор_обновлений"]) else [f"ушли {missing!r}: {text!r}"]
+
+
 def case_silent_git_no_carry(module, stand: Path) -> list:
     """(5д) хранилище проекта есть, а git его не читает: образцов не хватает, судить нельзя."""
     project = Path(os.environ["HARNESS_INSTALL_CONF"]).parent / "проект"
     project.mkdir()
+    module.DECLARED = {"порог": 15}
     (project / ".git").write_text("gitdir: /нет/такого\n", encoding="utf-8")
     try:
         text, missing = module.keys_appended(NESTED_OLD, NESTED_OLD + "порог: 15\n")
@@ -425,10 +508,14 @@ def case_judge_loaded_at_start(module, stand: Path) -> list:
     shutil.copytree(ROOT / "scripts" / "lib", scripts / "lib", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("check-public-clean.py", "check-secrets.sh"):
         shutil.copy(ROOT / "scripts" / name, scripts / name)
+    data = stand / "harness" / "config" / "public-build.yaml"
+    data.parent.mkdir(parents=True)
+    data.write_text("ключи_живых_настроек:\n  порог: 15\n", encoding="utf-8")
     spec = importlib.util.spec_from_file_location("live_settings_moved", scripts / "lib" / "live_settings.py")
     moved = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(moved)
     (scripts / "check-public-clean.py").unlink()
+    data.unlink()
     host = NESTED_OLD + "порог: 15\n"
     troubles = [] if moved.keys_appended(NESTED_OLD, host)[1] == ["порог"] else ["загруженный судья не судит"]
     (scripts / "check-secrets.sh").unlink()
@@ -444,6 +531,7 @@ def case_no_passport_no_carry(module, stand: Path) -> list:
     passport = Path(os.environ["HARNESS_INSTALL_CONF"])
     kept = passport.read_text(encoding="utf-8")
     passport.write_text("", encoding="utf-8")
+    module.DECLARED = yaml.safe_load(NESTED_NEW)
     try:
         text, missing = module.keys_appended(NESTED_OLD, NESTED_NEW)
     finally:
@@ -464,6 +552,7 @@ def case_queue_carries_host_keys(module, stand: Path) -> list:
     Копия sample-27 на 0.15.0: раздел жил только у хозяина, и её пробы краснели."""
     from types import SimpleNamespace
     queue = load_queue()
+    queue.live_settings.DECLARED = {"читатели_шагов": {"тесты": 1}}
     compare = queue._load("compare_with_package", ROOT / "scripts" / "compare-with-package.py")
     project = stand / "proj"
     live_stand(stand, "pipeline.yaml", HOST_PIPELINE)
@@ -506,6 +595,7 @@ def main() -> int:
 
 def run_cases() -> int:
     module = load_module()
+    declared = getattr(module, "DECLARED", None)
     print("── Г3б: досылка ключей в живые YAML-настройки ──")
     for name, case in (
             ("(1) живой = прошлый пакетный → заменён новым побайтно", case_unedited_replaced),
@@ -514,6 +604,8 @@ def run_cases() -> int:
             ("(3а) отступ раздела у владельца другой — ключ лёг его отступом", case_nested_other_indent),
             ("(3б) раздел владельца в одну строку — ключ назван, файл не тронут", case_nested_flow_named),
             ("(3г) ключ, снятый откатом, следующим обновлением возвращается", case_rollback_is_not_removal),
+            ("(3ж) вычеркнутый и возвращённый ключ назван в итоге, обход работает", case_returned_is_named),
+            ("(3з) «Откат …» в теме коммита владельца не отменяет его решения", case_owner_subject_is_not_rollback),
             ("(3д) вставка, задевающая другое значение, отменена и названа", case_insert_changes_one_key),
             ("(3е) раздел без значения — недостающие ключи названы", case_empty_section_named),
             ("(3в) убранный из живого файла ключ не воскрешён, новый рядом дописан", case_removed_not_revived),
@@ -523,6 +615,8 @@ def run_cases() -> int:
             ("(5а) вложенный ключ хозяина доходит в пакет, значения пакета целы", case_package_gets_nested_key),
             ("(5б) имя проекта, путь и секрет хозяина в пакет не уходят", case_owner_traces_stay),
             ("(5г) незнакомое значение и комментарий хозяина в пакет не уходят", case_unknown_value_stays),
+            ("(5ж) личное числом или именем ключа в пакет не уходит, необъявленное названо", case_personal_never_leaves),
+            ("(5з) объявленный в данных сборки ключ «экономного» едет в пакет", case_real_declaration_carried),
             ("(5д) git не ответил судье следов — в пакет не дописано ничего", case_silent_git_no_carry),
             ("(5е) судья следов загружен при старте: пропавший с диска файл хода не рвёт", case_judge_loaded_at_start),
             ("(5в) паспорт не прочитан — в пакет не дописано ничего", case_no_passport_no_carry),
@@ -530,6 +624,7 @@ def run_cases() -> int:
         if module is None:
             report(name, [f"модуля нет: {MODULE}"])
             continue
+        module.DECLARED = declared
         stand = Path(tempfile.mkdtemp(prefix="proba-live-settings-"))
         try:
             troubles = case(module, stand)

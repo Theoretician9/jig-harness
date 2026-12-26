@@ -10,6 +10,7 @@
 в git проекта и пропал, убран владельцем: он называется, но не возвращается.
 Снятый откатом (файл вернулся к своей прежней версии или коммит — откат) таким
 не считается: иначе следующее обновление оставило бы копию без ключа навсегда.
+Вернувшийся к прежней версии мог вычеркнуть и владелец — возврат назван в итоге.
 Вложенный ключ раздела, записанного в одну строку, только называется.
 
 Файл записей (records=True) не пишется никогда: его ведёт живой механизм, а
@@ -34,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+PUBLIC_BUILD = SCRIPTS.parent / "harness" / "config" / "public-build.yaml"
 
 # libyaml: шесть живых настроек читаются на каждой раскладке, записи живой проверки — сотни КБ.
 LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -195,29 +197,40 @@ def load_judge():
     return module
 
 
-def model_names() -> frozenset:
-    """Короткие имена моделей из models.sh — список там один на все скрипты."""
+def declared_keys() -> dict:
+    """Ключи живых настроек, объявленные для пакета, с их значениями; данных нет — пусто."""
     try:
-        text = (SCRIPTS / "lib" / "models.sh").read_text(encoding="utf-8")
+        data = yaml.load(PUBLIC_BUILD.read_text(encoding="utf-8"), Loader=LOADER)
     except OSError:
-        return frozenset()
-    found = re.search(r'^MODEL_ALIASES="([^"]*)"', text, re.M)
-    return frozenset(found.group(1).split()) if found else frozenset()
+        return {}
+    except yaml.YAMLError as error:
+        print(f"{PUBLIC_BUILD.name} не читается ({type(error).__name__}): в пакет ключи не едут", file=sys.stderr)
+        return {}
+    return data.get("ключи_живых_настроек") or {}
 
 
 JUDGE = load_judge()
-MODELS = model_names()
-FULL_MODEL = re.compile(rf"claude-(?:{'|'.join(sorted(MODELS)) or '(?!)'})[0-9-]*")
-PLAIN_KEY = re.compile(r"[\w-]+")
+DECLARED = declared_keys()
 
 
-def plain(value) -> bool:
-    """Число, да/нет, имя модели или словарь из них: такому значению нечего выдать о хозяине."""
-    if isinstance(value, dict):
-        return bool(value) and all(PLAIN_KEY.fullmatch(str(key)) and plain(item) for key, item in value.items())
-    if isinstance(value, str):
-        return value in MODELS or bool(FULL_MODEL.fullmatch(value))
-    return isinstance(value, (bool, int, float))
+def declared_in(source: dict, declared: dict) -> dict:
+    """Объявленное, что хозяин у себя завёл; значения — объявленные, не его."""
+    found = {}
+    for key, value in declared.items():
+        if key not in source:
+            continue
+        if isinstance(value, dict) and isinstance(source[key], dict):
+            value = declared_in(source[key], value)
+            if not value:
+                continue
+        found[key] = value
+    return found
+
+
+def value_at(data: dict, path: tuple):
+    for name in path:
+        data = data[name]
+    return data
 
 
 def owner_names():
@@ -234,10 +247,8 @@ def owner_names():
     return samples and JUDGE.шаблон_слов(samples)
 
 
-def refusal(value, block: str, names) -> str:
-    """Почему ключ хозяина нельзя нести в пакет; пусто — можно."""
-    if not plain(value):
-        return "значение не число, не да/нет и не имя модели"
+def refusal(block: str, names) -> str:
+    """Почему объявленный ключ нельзя нести в пакет; пусто — можно."""
     if names is None:
         return "имён хозяина не узнать, судить нечем"
     if names.search(block):
@@ -253,42 +264,49 @@ def keys_appended(receiver_text: str, source_text: str) -> tuple:
 
     Обратный ход раскладки: очередь слияния доносит в ПАКЕТНУЮ версию живой
     настройки ключи, которые хозяин завёл у себя, — иначе раскладка не донесёт
-    их копиям, а код пакета их читает. Значения получателя не трогаются. Идут
-    только простые значения и без комментариев: свободный текст хозяина судить
-    нечем. Прочее остаётся у него: ключ и причина — в stderr, значение — никогда."""
+    их копиям, а код пакета их читает. Пакет публичный, поэтому едет только
+    объявленное в public-build.yaml, объявленным значением и без комментариев:
+    по виду числа или имени ключа личное не узнать. Значения получателя не
+    трогаются. Прочее остаётся у хозяина: ключ и причина — в stderr, значение — никогда."""
     receiver = yaml.load(receiver_text, Loader=LOADER) or {}
     source = yaml.load(source_text, Loader=LOADER) or {}
-    missing = missing_paths(source, receiver)
-    if not missing:
+    if not missing_paths(source, receiver):
         return receiver_text, []
+    wanted = declared_in(source, DECLARED)
     names = owner_names()
-    bare_text = yaml.safe_dump(source, allow_unicode=True, sort_keys=False)
     refused, clean = {}, []
-    for path in missing:
-        value = source
-        for name in path:
-            value = value[name]
-        block = yaml.safe_dump({path[-1]: value}, allow_unicode=True, sort_keys=False)
-        reason = refusal({path[-1]: value}, block, names)
+    # Соседи хозяина нужны источнику вставки: по ним ключ встаёт на своё место.
+    placed = copy.deepcopy(source)
+    for path in missing_paths(wanted, receiver):
+        value = value_at(wanted, path)
+        value_at(placed, path[:-1])[path[-1]] = value
+        reason = refusal(yaml.safe_dump({path[-1]: value}, allow_unicode=True, sort_keys=False), names)
         if reason:
             refused[path] = reason
         else:
             clean.append(path)
-    text, added, failed = with_keys(receiver_text, bare_text, clean)
-    for path, reason in {**refused, **failed}.items():
+    text, added, failed = with_keys(
+        receiver_text, yaml.safe_dump(placed, allow_unicode=True, sort_keys=False), clean)
+    refused.update(failed)
+    for path in missing_paths(source, yaml.load(text, Loader=LOADER) or {}):
+        refused.setdefault(path, f"не объявлен в {PUBLIC_BUILD.name}, раздел ключи_живых_настроек")
+    for path, reason in refused.items():
         print(f"ключ хозяина {dotted(path)} в пакет не дописан: {reason}", file=sys.stderr)
     return text, [dotted(path) for path in added]
 
 
-ROLLBACK_SUBJECT = re.compile(r"Откат |Revert ")
+# Темы, которые пишет машина: коммит отката укладки (updater_layout_commit.py, finish-rollback.py)
+# и git revert. Своё «Откат …» владельца — его решение, а не откат обновления.
+ROLLBACK_SUBJECT = re.compile(r"Откат укладки \S+ → \S+\Z|Revert \"")
 
 
-def removed_by_owner(live: Path, history: list, paths: list) -> set:
-    """Пути, которые живой файл держал раньше и потерял не откатом.
+def removed_by_owner(live: Path, history: list, paths: list) -> tuple:
+    """(убранные владельцем, убранные возвратом файла к своей прежней версии) пути.
 
-    Откат — файл вернулся к своей же прежней версии или об этом говорит тема коммита."""
+    Второе — откат без своего коммита либо владелец, вычеркнувший ровно дописанное: не отличить.
+    Снятое машинным откатом не попадает никуда."""
     states = [*reversed(history), (blob_of(live.read_bytes()), "")]
-    removed, before, seen = set(), None, set()
+    removed, unsure, before, seen = set(), set(), None, set()
     for blob, subject in states:
         if blob == states[-1][0]:
             data = yaml.load(live.read_bytes(), Loader=LOADER)
@@ -298,15 +316,15 @@ def removed_by_owner(live: Path, history: list, paths: list) -> set:
                 data = yaml.load(done.stdout, Loader=LOADER)
             except yaml.YAMLError:
                 continue
-        rolled_back = blob in seen or ROLLBACK_SUBJECT.match(subject)
         for path in paths:
             if holds(data, path):
                 removed.discard(path)
-            elif holds(before, path) and not rolled_back:
-                removed.add(path)
+                unsure.discard(path)
+            elif holds(before, path) and not ROLLBACK_SUBJECT.match(subject):
+                (unsure if blob in seen else removed).add(path)
         before = data
         seen.add(blob)
-    return removed
+    return removed, unsure
 
 
 def write_atomically(path: Path, data: bytes) -> None:
@@ -346,7 +364,7 @@ def settle(live: Path, package: Path, known_blobs: set, records: bool = False) -
     if not missing:
         return [head + "своё, недостающих ключей нет"]
     history = versions(live)
-    removed = removed_by_owner(live, history, missing)
+    removed, unsure = removed_by_owner(live, history, missing)
     text, added, refused = with_keys(live_bytes.decode("utf-8"), package_bytes.decode("utf-8"),
                                      [path for path in missing if path not in removed])
     lines = []
@@ -354,6 +372,10 @@ def settle(live: Path, package: Path, known_blobs: set, records: bool = False) -
         write_atomically(live, text.encode("utf-8"))
         lines.append(head + f"дописано ключей {len(added)}: {names_of(added)}"
                      + ("" if history else " (истории файла в git нет: убранный ключ от нового не отличить)"))
+        returned = [path for path in added if path in unsure]
+        if returned:
+            lines.append(head + f"убирали раньше, вернул: {names_of(returned)} (файл совпал с прежней версией, "
+                         "так выглядит и откат); чтобы не возвращался — вычеркните вместе с любой другой правкой файла")
     if removed:
         lines.append(head + f"убраны раньше, не возвращаю: {names_of([p for p in missing if p in removed])}")
     top = [path for path in refused if not path[1:]]

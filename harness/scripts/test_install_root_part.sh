@@ -268,6 +268,8 @@ def gaps(drop):
     (etc / "logrotate.d" / "harness").write_text("x\n", encoding="utf-8")
     (etc / "needrestart" / "conf.d").mkdir(parents=True)
     (etc / "needrestart" / "conf.d" / "harness.conf").write_text("x\n", encoding="utf-8")
+    (etc / "systemd/system/harness-.service.d").mkdir(parents=True)
+    (etc / "systemd/system/harness-.service.d/oom.conf").write_text("x\n", encoding="utf-8")
     kept = "\n".join(line for line in agent_rules.splitlines() if not drop or drop not in line)
     (etc / "harness" / "sudo-rights.txt").write_text(
         "# файл: /etc/sudoers.d/50-agent\n" + kept + "\n"

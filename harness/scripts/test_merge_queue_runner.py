@@ -916,6 +916,10 @@ MACHINE_ONLY = (
     "пайплайн-история",                              # check-pipeline.py читает $LOG_DIR/пайплайн-обходы.jsonl
     "карточки",                                      # self-prompt.py подставляет PROJECT_DIR/AGENT_USER/PROJECT_NAME
     "личность: живая приёмка (подставной claude)",   # отпечаток личности зависит от машины
+    "покрытие",                                      # следы в $LOG_DIR этой машины
+    "restore-probe",                                 # живой жнец берёт локальный образ docker
+    "страница процессов",                            # playwright из дома агента
+    "session-warden",                                # живой транскрипт ~/.claude/projects
 )
 # tmux-пробы идут на runner: runner-run ставит ступеням SHELL=/bin/bash, соло 11.12 зелёные на обеих
 # сторонах. Имя, вернувшееся в «здесь», снова гонится только на этой машине и грузит её.
@@ -935,7 +939,10 @@ def live_yaml_names() -> list:
 
 def gates_sh_names() -> set:
     text = (ROOT / "scripts" / "gates.sh").read_text(encoding="utf-8")
-    return set(re.findall(r'^проверка "([^"]+)"', text, re.M))
+    # Самотесты зовутся циклом: имя проверки там — имя файла без .sh.
+    loop = re.search(r'for f in ([^;]+); do(?:(?!\bdone\b).)*?проверка "\$\(basename "\$f" \.sh\)"', text, re.S)
+    selftests = {Path(word).stem for word in re.findall(r"\S+\.sh\b", loop[1])} if loop else set()
+    return set(re.findall(r'^\s*проверка "([^"$]+)"', text, re.M)) | selftests
 
 
 def unit_queue(tmp: Path):

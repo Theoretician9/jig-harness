@@ -164,19 +164,26 @@ def main(cmd, *a):
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
         data = yaml.safe_load(Path(a[0]).read_text(encoding="utf-8")) or {}
-        found, not_card = 0, []
+        not_raised, not_card, empty = [], [], []
         for path in a[3:]:
             rel = str(Path(path).resolve().relative_to(Path(a[2]).resolve()))
             literals = set(gate.ПОДНЯТЬ_КЛЮЧ.findall(Path(path).read_text(encoding="utf-8")))
-            for rec in (data.get("model_task") or {}).get(rel) or []:
-                if rec.get("key") and any(gate._ключ_подходит(l, rec["key"]) for l in literals):
-                    found += 1
-                    if rec.get("kind") != "card":
-                        not_card.append(f"{rec['key']}={rec.get('kind')}")
+            # Запись без ключа — весть только владельцу (owner-only): карточки у неё нет.
+            records = [rec for rec in (data.get("model_task") or {}).get(rel) or [] if rec.get("key")]
+            if not records or not literals:
+                empty.append(rel)
+            for rec in records:
+                if not any(gate._ключ_подходит(l, rec["key"]) for l in literals):
+                    not_raised.append(rec["key"])
+                if rec.get("kind") != "card":
+                    not_card.append(f"{rec['key']}={rec.get('kind')}")
+            not_raised += [f"{l} (без записи)" for l in literals
+                           if not any(gate._ключ_подходит(l, rec["key"]) for rec in records)]
         debt = sum(1 for recs in (data.get("model_task") or {}).values()
                    for rec in recs or [] if rec.get("kind") == "debt")
         ceiling = data.get("debt_max")
-        print(f"записей {found}, не card: {' '.join(sorted(not_card)) or '-'}")
+        print("; ".join(f"{name}: {' '.join(sorted(rows)) or '-'}" for name, rows in
+                        (("расходятся", not_raised), ("не card", not_card), ("пустой файл", empty))))
         print("долг не выше потолка" if isinstance(ceiling, int) and debt <= ceiling
               else f"долг {debt} выше потолка {ceiling}")
     elif cmd == "claude-ancestors":
@@ -700,13 +707,14 @@ fi
 
 # Данные отправителей: каждая запись ключа, который сторож волны поднимает,
 # — card, а не долг. Ключи берутся РАЗБОРОМ файлов сторожей (регуляркой ворот),
-# не списком в пробе; «записей 9» не даёт пустому набору пройти.
+# не списком и не числом в пробе: записи и поднятые ключи сходятся в обе стороны, у каждого
+# сторожа набор не пуст.
 if want senders; then
 echo "── owner-senders: волна 1 — card ──"
 SENDERS_OUT="$(judge senders "$SENDERS_DATA" "$ROOT/scripts/check-owner-senders.py" "$ROOT" \
     "$DEMONS/nightly-gates.sh" "$DEMONS/disk-cleanup.sh" "$DEMONS/heartbeat-watch.sh" \
     "$DEMONS/memory-commit.sh" "$DEMONS/server-hygiene.sh" 2>&1)"
-case_check "owner-senders: ключи пяти сторожей — девять записей, все card" "записей 9, не card: -" \
+case_check "owner-senders: ключи пяти сторожей и записи сходятся, все card" "расходятся: -; не card: -; пустой файл: -" \
     "$(sed -n 1p <<< "$SENDERS_OUT")"
 case_check "owner-senders: долг по записям не выше debt_max" "долг не выше потолка" \
     "$(sed -n 2p <<< "$SENDERS_OUT")"

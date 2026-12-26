@@ -372,8 +372,10 @@ CONF
 }
 
 stand_env() {  # $1 = стенд
+    # SHELL: команду панели tmux запускает оболочкой пользователя, а у пользователя коробки второго
+    # сервера это nologin — подставной агент умирал бы на старте, и сторож видел «сессии нет».
     local s="$1"
-    printf '%s\n' "PATH=$s/bin:/usr/local/bin:/usr/bin:/bin" "HOME=$s/home" "LC_ALL=C.UTF-8" \
+    printf '%s\n' "PATH=$s/bin:/usr/local/bin:/usr/bin:/bin" "HOME=$s/home" "LC_ALL=C.UTF-8" "SHELL=/bin/bash" \
         "PYTHONDONTWRITEBYTECODE=1" "HARNESS_HOME=$s/home" "TMUX_TMPDIR=$s/tmux" \
         "HARNESS_INSTALL_CONF=$s/install.conf" "HARNESS_CONF=$s/harness.conf" \
         "HARNESS_DEVMAP=$s/tree/dev-map.yaml" "DEVMAP_ARCHIVE=$s/tree/docs/dev-map-archive.yaml" \
@@ -580,7 +582,7 @@ transcript() {  # $1 = стенд, $2 = минут назад
     printf '{"type":"assistant","timestamp":"%s"}\n' "$(date -u -d "@$when" +%Y-%m-%dT%H:%M:%SZ)" > "$f"
     touch -d "@$when" "$f"
 }
-stand_tmux() { TMUX_TMPDIR="$1/tmux" env -i PATH=/usr/bin:/bin HOME="$1/home" TMUX_TMPDIR="$1/tmux" tmux "${@:2}"; }
+stand_tmux() { TMUX_TMPDIR="$1/tmux" env -i PATH=/usr/bin:/bin SHELL=/bin/bash HOME="$1/home" TMUX_TMPDIR="$1/tmux" tmux "${@:2}"; }
 
 # ── сценарии: одинаковые шаги для эталона и для проверяемого ───────────────
 scenario_acceptance-watch() {

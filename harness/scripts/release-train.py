@@ -209,6 +209,7 @@ def say_overruns(ctx: Context) -> None:
 
 
 RED_PREFIX = "release-train:red-"
+RESTARTED = "перезапуск"   # имя хода по слову владельца, с него начинается весть
 
 
 def red_key(name: str) -> str:
@@ -258,12 +259,34 @@ def previous_release(ctx: Context) -> dict | None:
     return train_journal.previous_release(ctx.journal, ctx.project, ctx.build, ctx.remote, ctx.branch)
 
 
+@functools.cache
+def closed_later(project: Path, since: str, slice_sha: str) -> tuple[str, ...]:
+    """Карточки, закрытые в диапазоне коммитом карты без их метки: код уехал прошлыми выпусками, пока
+    карточка была в работе, и ни один из них её не назвал."""
+    closed = release_draft.closed_between(tasks_of(project, since), tasks_of(project, slice_sha))
+    if not closed:
+        return ()
+    coded = release_draft.coded_cards(project, slice_sha)
+    return tuple(task_id for task_id in closed if task_id in coded)
+
+
+def finished_parts(ctx: Context, since: str, slice_sha: str, ids: list[str]) -> list[str]:
+    """Готовые части начатых карточек словами для человека; со следом установки или жаргоном — не идут."""
+    if not since:
+        return []
+    parts = release_draft.done_parts(tasks_of(ctx.project, since), tasks_of(ctx.project, slice_sha), ids)
+    traces = traces_of(ctx) if parts else None
+    return [part for part in parts if not (release_notes.жаргон_в(part) or release_notes.поручение_в(part)
+                                           or (traces and traces.search(part)))]
+
+
 def composition(ctx: Context, since: str, slice_sha: str) -> tuple[list[str], list[str]]:
     """(законченные на срезе задачи диапазона, из них не проверенные владельцем) — трейлеры Dev-Map,
-    карта среза и разбор замка 3."""
+    карта среза, закрытые позже своего кода и разбор замка 3."""
     body = git(ctx.project, "log", "--format=%B", f"{since}..{slice_sha}") if since else ""
     tagged = release_draft.task_ids(body)
     ids = release_draft.finished(tagged, tasks_of(ctx.project, slice_sha)) if tagged else []
+    ids = sorted({*ids, *closed_later(ctx.project, since, slice_sha)}) if since else []
     if not ids:
         return [], []
     env = {**os.environ, "DEVMAP": str(ctx.project / "dev-map.yaml"),
@@ -374,18 +397,21 @@ def new_top(ctx: Context, prev: dict, cut: dict, text: str, shifted: bool) -> tu
         return top_entry(release_draft.append_top(new, *shift_unlisted(ctx, prev, cut))), ""
     ids, _ = composition(ctx, prev["срез_проекта"], cut["срез_проекта"])
     tasks = tasks_of(ctx.project, cut["срез_проекта"])
-    written, why = written_by_model(ctx, prev, cut, number, ids, tasks) if ids else ("", "законченных задач нет")
+    parts = finished_parts(ctx, prev["срез_проекта"], cut["срез_проекта"], ids)
+    written, why = written_by_model(ctx, prev, cut, number, ids, tasks, parts) if ids or parts else (
+        "", "законченных задач нет")
     record(ctx, "train.notes", {"путь": "модель" if written else "черновик", "причина": why},
            "ok" if written else "refused")
-    return written or release_draft.entry(ctx.at.date().isoformat(), number,
-                                          *release_draft.sections(ids, tasks, traces_of(ctx))), ""
+    fixed, added, service = release_draft.sections(ids, tasks, traces_of(ctx))
+    return written or release_draft.entry(ctx.at.date().isoformat(), number, fixed, [*added, *parts], service), ""
 
 
-def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: dict) -> str:
-    """Что вошло в выпуск: заголовки коммитов пакета, summary карточек, новые файлы пакета."""
+def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: dict, parts: list[str]) -> str:
+    """Что вошло в выпуск: заголовки коммитов пакета, summary карточек и готовых частей, новые файлы пакета."""
     span = f"{prev['срез_пакета']}..{cut['срез_пакета']}"
     titles = git(ctx.package, "log", "--no-merges", "--format=%s", span)
-    summaries = "\n".join(f"- {tasks[i].get('summary') or tasks[i]['title']}" for i in ids if i in tasks)
+    summaries = "\n".join(f"- {text}" for text in [
+        *(tasks[i].get("summary") or tasks[i]["title"] for i in ids if i in tasks), *parts])
     added = git(ctx.package, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=A", span)
     return ("Напиши запись «Что нового» для пользователей выпуска. Язык — обычные слова человека, "
             "который пользуется системой: без цитат, без id карточек, без жаргона разработки. "
@@ -405,10 +431,10 @@ def model_question(ctx: Context, prev: dict, cut: dict, ids: list[str], tasks: d
 
 
 def written_by_model(ctx: Context, prev: dict, cut: dict, number: str, ids: list[str],
-                     tasks: dict) -> tuple[str, str]:
+                     tasks: dict, parts: list[str]) -> tuple[str, str]:
     """(запись, причина отказа): модель через дверь харнеса; отказ или суд — пустая запись."""
     question = ctx.log / "notes-question.txt"
-    text = model_question(ctx, prev, cut, ids, tasks)
+    text = model_question(ctx, prev, cut, ids, tasks, parts)
     question.write_text(text, encoding="utf-8")
     try:
         done = subprocess.run([sys.executable, str(ctx.project / "scripts" / "ask-the-model.py"),
@@ -1008,7 +1034,7 @@ def depart(ctx: Context) -> int:
                                    "состояние": last.get("состояние"), **now})
         print(f"{STILL_RED}: {', '.join(reds)}")
         return 0
-    again = "перезапуск" if restart is not None else "повтор после красных" if red else ""
+    again = RESTARTED if restart is not None else "повтор после красных" if red else ""
     permit = {"годно": True, "с": admission.since, "причина": admission.why}
     try:
         return run_train(ctx, prev, now, again, {**cut, "допуск": permit}, (overloaded, alarm))
@@ -1027,7 +1053,8 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
         return not_going(ctx, why, now, tell=is_news(ctx, why))
     package_head, project_head = now["срез_пакета"], now["срез_проекта"]
     ids, unverified = composition(ctx, prev["срез_проекта"], project_head)
-    base = {"прошлый_тег": prev["тег"], "задач": len(ids), "не_проверено": len(unverified)}
+    parts = finished_parts(ctx, prev["срез_проекта"], project_head, ids)
+    base = {"прошлый_тег": prev["тег"], "задач": len(ids), "частей": len(parts), "не_проверено": len(unverified)}
     prefix = f"{again} на срезе {package_head[:7]}: " if again else ""
     first, output = publish(ctx, package_head, notes, prev["тег"])
     # Отказ чек-листа publish.sh пишет до среза, без пары: запись хода несёт пару этого хода,
@@ -1042,7 +1069,7 @@ def run_train(ctx: Context, prev: dict, now: dict, again: str, cut: dict, load: 
         reason = refusal_line(output)
         carried = {"срез_проекта": project_head, "срез_пакета": package_head}
         return stop_day(ctx, base, None, carried, reason, "release-train:refused")
-    return settle(ctx, prev, first, base, prefix, (ids, unverified), notes)
+    return settle(ctx, prev, first, base, prefix, (ids, unverified, parts), notes)
 
 
 def refusal_line(output: str) -> str:
@@ -1060,18 +1087,25 @@ def day_row(ctx: Context, base: dict, state: int | None, decision: str, step: di
            "ok" if state in (1, 2, 3) else "refused")
 
 
-def structure_of(prefix: str, ids: list[str]) -> str:
-    return f"{prefix}{len(ids)} задач"
+def structure_of(prefix: str, ids: list[str], parts: list[str]) -> str:
+    """Состав вести: законченные задачи и готовые части начатых; «0 задач» рядом с частями не пишется."""
+    counts = [f"{len(ids)} задач"] if ids or not parts else []
+    return prefix + ", ".join(counts + ([f"готовых частей начатых задач: {len(parts)}"] if parts else []))
 
 
 def settle(ctx: Context, prev: dict, first: dict, base: dict, prefix: str,
-           content: tuple[list[str], list[str]], notes: str | None) -> int:
-    """Первый ход дал вердикт: выпущен, нечего везти, не дошли, красный выбор, красное ядро."""
+           content: tuple[list[str], list[str], list[str]], notes: str | None) -> int:
+    """Первый ход дал вердикт: выпущен, нечего везти, не дошли, красный выбор, красное ядро. О выпуске
+    без новостей владельцу не пишем: он в журнале — train.day с «весть»: false. На слово «перезапусти»
+    ответ идёт всегда."""
     state = STATE_OF.get(first.get("состояние"))
     if state == 2:
-        day_row(ctx, base, 2, "выпуск", first)
+        ids, unverified, parts = content
+        told = bool(ids or parts or release_draft.has_news(notes) or prefix.startswith(RESTARTED))
+        day_row(ctx, base, 2, "выпуск", first, весть=told)
         settle_alerts(ctx, "release-train:", first)
-        announce(ctx, first.get("тег"), first["срез_проекта"], structure_of(prefix, content[0]), notes, content[1])
+        if told:
+            announce(ctx, first.get("тег"), first["срез_проекта"], structure_of(prefix, ids, parts), notes, unverified)
         return 0
     if state == 1:
         day_row(ctx, base, 1, "нечего везти", first)
@@ -1125,8 +1159,9 @@ def on_red(ctx: Context, prev: dict, first: dict, base: dict, prefix: str) -> in
         day_row(ctx, base, 3, "прошлый зелёный", second, красные_свежего=", ".join(reds))
         # Уехал зелёный срез: состав и непроверенное — его, а не свежего красного.
         ids, unverified = composition(ctx, prev["срез_проекта"], green["срез_проекта"])
+        parts = finished_parts(ctx, prev["срез_проекта"], green["срез_проекта"], ids)
         announce(ctx, second.get("тег"), green["срез_проекта"], f"на прошлом зелёном срезе: свежий срез красный "
-                 f"({', '.join(reds) or first.get('ядро') or 'ядро'}). {structure_of(prefix, ids)}",
+                 f"({', '.join(reds) or first.get('ядро') or 'ядро'}). {structure_of(prefix, ids, parts)}",
                  notes, unverified)
         return 0
     if second and second.get("состояние") == "не дошли":

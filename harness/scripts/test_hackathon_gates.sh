@@ -87,10 +87,12 @@ TREE="$STAND/tree"
 mkdir -p "$TREE" "$STAND/log"
 if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
     # Отслеживаемые и новые неигнорируемые: исполнитель гоняет пробу до коммита.
-    (cd "$SRC" && git ls-files -z --cached --others --exclude-standard -- scripts harness .gitignore \
+    (cd "$SRC" && git ls-files -z --cached --others --exclude-standard -- scripts harness .gitignore .claude/settings.json \
         | tar --null -T - -cf -) | tar -xf - -C "$TREE"
 else
     cp -r "$SRC/scripts" "$SRC/harness" "$TREE/"
+    mkdir -p "$TREE/.claude"
+    cp "$SRC/.claude/settings.json" "$TREE/.claude/"
 fi
 cat > "$TREE/dev-map.yaml" <<EOF
 version: 1

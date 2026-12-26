@@ -506,7 +506,7 @@ with sync_playwright() as p:
                                   is_mobile=True, has_touch=True)
     context.add_cookies([{"name": args["cookie"], "value": args["token"], "url": args["base"]}])
     page = context.new_page()
-    page.goto(args["base"] + "/processy", wait_until="load")
+    page.goto(args["base"] + "/processy", wait_until="load", timeout=args["limit_ms"])
     height, width, inner = page.evaluate(
         "() => [document.documentElement.scrollHeight, document.documentElement.scrollWidth, window.innerWidth]")
     rows = page.evaluate("""() => { const t = document.querySelector('#cost table');
@@ -518,6 +518,11 @@ with sync_playwright() as p:
 '''
 
 
+# Предел ожидания, а не норма скорости: страница считает библиотеку заново, и на занятой машине
+# ответ шёл дольше 20 с — проба краснела про кнопку и фильтр, а не про срок.
+ANSWER_LIMIT_S = 120
+
+
 # ── стенд ───────────────────────────────────────────────────────────────────
 try:
     import server
@@ -525,6 +530,10 @@ try:
 except ImportError as error:
     bad(f"службы панели нет: {error}")
     finish()
+
+# Поддельный systemctl стенда — python: под нагрузкой он стартует дольше боевых 2 с, и страница
+# честно пишет «неизвестно» вместо состояния, которое судит проба.
+vid.process_state.CALL_TIMEOUT_S = ANSWER_LIMIT_S
 
 
 def free_port() -> int:
@@ -538,7 +547,7 @@ def free_port() -> int:
 def get(url, headers=None):
     request = urllib.request.Request(url, headers=headers or {})
     try:
-        with urllib.request.urlopen(request, timeout=20) as answer:
+        with urllib.request.urlopen(request, timeout=ANSWER_LIMIT_S) as answer:
             return answer.status, answer.headers.get("Content-Type", ""), answer.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as error:
         return error.code, error.headers.get("Content-Type", ""), error.read().decode("utf-8", "replace")
@@ -977,7 +986,8 @@ with tempfile.TemporaryDirectory(prefix="proba-processy-") as tmp:
     else:
         script = root / "browser_height.py"
         script.write_text(BROWSER_SCRIPT, encoding="utf-8")
-        args = json.dumps({"base": base, "cookie": server.ИМЯ_ПРОПУСКА, "token": token})
+        args = json.dumps({"base": base, "cookie": server.ИМЯ_ПРОПУСКА, "token": token,
+                           "limit_ms": ANSWER_LIMIT_S * 1000})
         try:
             done = subprocess.run([PLAYWRIGHT_PYTHON, str(script), args], capture_output=True, text=True,
                                   timeout=240, env=dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=PLAYWRIGHT_BROWSERS))

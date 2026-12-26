@@ -718,7 +718,7 @@ def прогон_main(пакет: Path, проект: Path, доводы: list, 
     было_hb = доустановка.конф_модуль.heartbeat_dir
     было_конф = доустановка.HARNESS_CONF
     было_расписание = доустановка._расписание_сейчас
-    было_окружение = {к: os.environ.get(к) for к in ("HARNESS_STARTER", "PROJECT_DIR")}
+    было_окружение = {к: os.environ.get(к) for к in ("HARNESS_STARTER", "PROJECT_DIR", "HOME")}
     пустой_конф = проект.parent / "harness.conf"
     пустой_конф.write_text(конфиг, encoding="utf-8")
     (проект.parent / "heartbeat").mkdir(exist_ok=True)
@@ -734,6 +734,7 @@ def прогон_main(пакет: Path, проект: Path, доводы: list, 
     доустановка._расписание_сейчас = lambda: ""
     os.environ["HARNESS_STARTER"] = str(пакет)
     os.environ["PROJECT_DIR"] = str(проект)
+    os.environ["HOME"] = str(проект.parent)      # свои юниты systemd лежат в доме: живых не трогать
     вывод = io.StringIO()
     try:
         # stderr в тот же вывод: отказ («пакет не прочитан») вправе идти в любой поток.
@@ -2400,6 +2401,104 @@ def прежние_периоды_чистая():
 
 случай("ПРЕЖНИЕ ПЕРИОДЫ: переводится только метка с названным прежним умолчанием, хвост строки цел",
        прежние_периоды_чистая)
+
+print("── убитый по памяти потомок не гасит службу агента (установка без root) ──")
+
+
+def стенд_юнитов(двор: str, юнит: bool, код: int = 0, беда: Exception | None = None) -> tuple:
+    """Дом со своим юнитом агента (или без него) → (файл добавки, вызовы systemctl, вывод)."""
+    дом, вызовы = Path(двор), []
+    каталог = дом / ".config" / "systemd" / "user"
+    каталог.mkdir(parents=True, exist_ok=True)
+    if юнит:
+        (каталог / "harness-agent.service").write_text("[Service]\n", encoding="utf-8")
+
+    def run(команда, **_):
+        вызовы.append(команда)
+        if беда:
+            raise беда
+        return subprocess.CompletedProcess(команда, код, "", "нет шины")
+
+    итог = доустановка.keep_user_units_on_oom(дом, run)
+    return каталог / "harness-.service.d" / "oom.conf", вызовы, итог
+
+
+def добавка_ложится_один_раз():
+    with tempfile.TemporaryDirectory() as двор:
+        файл, вызовы, _ = стенд_юнитов(двор, True)
+        текст = файл.read_text(encoding="utf-8") if файл.is_file() else ""
+        файл.write_text(текст + "# правка владельца\n", encoding="utf-8")
+        *_, итог = стенд_юнитов(двор, True)
+        верно = (текст.splitlines() == ["[Service]", "OOMPolicy=continue"]
+                 and вызовы == [["systemctl", "--user", "daemon-reload"]]
+                 and "правка владельца" in файл.read_text(encoding="utf-8") and итог == "")
+        return верно, f"текст {текст!r}, вызовы {вызовы}, итог {итог!r}"
+
+
+def без_своего_юнита_не_трогает():
+    with tempfile.TemporaryDirectory() as двор:
+        файл, вызовы, итог = стенд_юнитов(двор, False)
+        return not файл.exists() and not вызовы and итог == "", f"файл {файл.exists()}, вызовы {вызовы}"
+
+
+def отказ_шины_назван():
+    with tempfile.TemporaryDirectory() as двор:
+        файл, _, итог = стенд_юнитов(двор, True, код=1)
+        return файл.is_file() and "нет шины" in итог, f"итог {итог!r}"
+
+
+def повтор_после_отказа():
+    with tempfile.TemporaryDirectory() as двор:
+        стенд_юнитов(двор, True, код=1)
+        _, вызовы, итог = стенд_юнитов(двор, True)
+        return вызовы == [["systemctl", "--user", "daemon-reload"]] and итог == "", f"вызовы {вызовы}, итог {итог!r}"
+
+
+def беда_возвращается_словами():
+    плохо = []
+    for беда in (subprocess.TimeoutExpired("systemctl", 30), FileNotFoundError("systemctl"), OSError("диск")):
+        with tempfile.TemporaryDirectory() as двор:
+            try:
+                *_, итог = стенд_юнитов(двор, True, беда=беда)
+            except Exception as вылетело:  # noqa: BLE001 — вылет и есть находка
+                итог = ""
+                плохо.append(f"вылетело {type(вылетело).__name__}")
+            if not итог:
+                плохо.append(f"{type(беда).__name__} не назван")
+    with tempfile.TemporaryDirectory() as двор:
+        каталог = Path(двор) / ".config" / "systemd" / "user"
+        каталог.mkdir(parents=True)
+        (каталог / "harness-.service.d").write_text("файл на месте каталога", encoding="utf-8")
+        try:
+            *_, итог = стенд_юнитов(двор, True)
+        except OSError as вылетело:
+            итог = ""
+            плохо.append(f"запись: вылетело {type(вылетело).__name__}")
+        if not итог:
+            плохо.append("отказ записи не назван")
+    return not плохо, "; ".join(плохо)
+
+
+def main_зовёт_добавку():
+    with tempfile.TemporaryDirectory() as двор:
+        пакет, проект = стенд_доноски(Path(двор))
+        звали, прежняя = [], доустановка.keep_user_units_on_oom
+        доустановка.keep_user_units_on_oom = lambda *_: звали.append(1) or "ДОБАВКА"
+        try:
+            прогон_main(пакет, проект, ["--показать"])
+            при_показе = len(звали)
+            _, вывод = прогон_main(пакет, проект, [])
+        finally:
+            доустановка.keep_user_units_on_oom = прежняя
+        return при_показе == 0 and len(звали) == 1 and "ДОБАВКА" in вывод, f"показ {при_показе}, звали {звали}"
+
+
+случай("ПАМЯТЬ: юнит без root получает OOMPolicy=continue, повтор её не переписывает", добавка_ложится_один_раз)
+случай("ПАМЯТЬ: своего юнита нет — файлов нет", без_своего_юнита_не_трогает)
+случай("ПАМЯТЬ: отказ daemon-reload назван", отказ_шины_назван)
+случай("ПАМЯТЬ: после отказа шины повтор снова зовёт daemon-reload", повтор_после_отказа)
+случай("ПАМЯТЬ: таймаут, нет systemctl, отказ записи — словами, обновление не падает", беда_возвращается_словами)
+случай("ПАМЯТЬ: main зовёт добавку, --показать — нет", main_зовёт_добавку)
 
 print(f"ДОУСТАНОВКА: путей {путей}, неудач {неудач}")
 if неудач:

@@ -88,6 +88,30 @@ nbody=$(awk -v f="$nname" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ 
 if [ -z "$nbody" ] || grep -q "уже_сделан $nname" <<<"$nbody"; then echo "FAIL: конфиг needrestart пишет «$nname» — нет шага или он пропускается на --resume"; fail=1
 else echo "ok:   конфиг needrestart пишет $nname без пропуска на --resume"; fi
 
+# ── нехватка памяти: убитый ядром потомок не гасит службу ──
+# Умолчание systemd — OOMPolicy=stop: 23.12.2026 убитый тест остановил harness-agent со сменой и
+# восемью помощниками. Добавка по префиксу имени накрывает все службы harness-*; исполняется сам
+# шаг установщика с подставной записью: судится то, что ляжет на диск, и порядок с daemon-reload.
+oname=$(awk '/^[^ #][^ ]*\(\) \{/ {fn=$0} /oom\.conf/ {print fn; exit}' "$src"); oname=${oname%%()*}
+obody=""
+[ -n "$oname" ] && obody=$(awk -v f="$oname" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src")
+otrace=$(OBODY="$obody" ONAME="$oname" bash -c '
+  записать_файл() { printf "ФАЙЛ %s %s %s\n" "$1" "$2" "$3"; sed "s/^/СТРОКА /"; }
+  делай() { printf "ДЕЛАЙ %s\n" "$1"; }; проверка() { printf "ПРОВЕРКА %s\n" "$3"; }
+  package_check_ids() { echo checks-stream; }; python3() { :; }
+  заголовок() { :; }; проверить_юнит() { :; }; отметить() { :; }; скажи() { :; }
+  DONE_LIST=(); HARNESS_SRC=/nonexistent; HARNESS_CONF=/dev/null
+  PROJECT_DIR=/p; LOG_DIR=/l; AGENT_USER=agent
+  [ -n "$ONAME" ] || exit 0; eval "$OBODY"; "$ONAME"' 2>/dev/null)
+ofile=$(awk '/^(ФАЙЛ|ДЕЛАЙ|ПРОВЕРКА) / {on=($1 == "ФАЙЛ" && $2 ~ /oom\.conf$/)} on' <<<"$otrace")
+check "$ofile" '^ФАЙЛ /etc/systemd/system/harness-\.service\.d/oom\.conf 644 root:root$' "память: добавка на все службы harness-*"
+if [ "$(sed -n 's/^СТРОКА //p' <<<"$ofile")" = "$(printf '[Service]\nOOMPolicy=continue')" ]; then echo "ok:   память: в добавке OOMPolicy=continue в [Service]"
+else echo "FAIL: память: в добавке нет OOMPolicy=continue в [Service]"; fail=1; fi
+order=$(awk '/^ФАЙЛ .*oom\.conf/ {w=NR} /^ДЕЛАЙ .*daemon-reload/ {r=NR} /^ПРОВЕРКА .*OOMPolicy/ {c=NR} END {print (w && r>w && c>r) ? "верно" : "нет"}' <<<"$otrace")
+check "$order" '^верно$' "память: запись, затем daemon-reload, затем проверка живого значения"
+if [ -z "$obody" ] || grep -q "уже_сделан $oname" <<<"$obody"; then echo "FAIL: память: добавку пишет «$oname» — нет шага или он пропускается на --resume"; fail=1
+else echo "ok:   память: добавку пишет $oname без пропуска на --resume"; fi
+
 # ── функции установщика достаются парсингом исходника (пустое извлечение — провал) ──
 extract() { awk -v f="$1" 'index($0, f "() {")==1 {on=1} on {print} on && /^}$/ {exit}' "$src"; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

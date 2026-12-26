@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,6 +19,10 @@ SERVICE_ORIGIN = "evolution-net.py"
 # Работа закончена: ждёт проверки владельцем, проверена им или доказана машиной (приёмка).
 FINISHED = frozenset({"test", "done", "принято"})
 NOTHING_TO_DO = "Ничего делать не нужно."
+NO_NEWS = "Внутренняя работа: законченных новинок в этом выпуске нет."
+ALERT_ORIGIN = "alert-task.py"
+# Карточка закрыта уборкой карты, а не работой: дубль или снята с причиной.
+WEEDED = ("closed_reason", "дубль_из")
 
 
 def top_title(text: str) -> str | None:
@@ -52,10 +57,50 @@ def task_ids(body: str) -> list[str]:
                    for task_id in re.findall(r"[^\s,]+", line)})
 
 
+# Коммит только с картой, бумагами или журналами задач — не код: его метка не говорит, что работа была.
+NOT_CODE = (":!dev-map.yaml", ":!.tasks", ":!docs")
+
+
+def coded_cards(project: Path, revision: str) -> set[str]:
+    """Карточки, у которых в истории до revision есть коммит с кодом под их меткой Dev-Map."""
+    log = subprocess.run(["git", "-C", str(project), "log", "--format=%B", "--extended-regexp", "--grep=^Dev-Map:",
+                          revision, "--", ".", *NOT_CODE], capture_output=True, text=True).stdout
+    return set(task_ids(log))
+
+
 def finished(ids: list[str], tasks: dict) -> list[str]:
     """Единственное место, где решается, что новость: карточка, законченная в карте среза. Метка
     коммита этого не говорит — она стоит и на правке документа, и на половине работы."""
     return [task_id for task_id in ids if (tasks.get(task_id) or {}).get("status") in FINISHED]
+
+
+def closed_between(before: dict, after: dict) -> list[str]:
+    """Карточки, ставшие законченными между двумя срезами карты. Уборка карты и погасшие тревоги —
+    не новость: первую работой не закрывали, вторую закрывает сторож."""
+    return [task_id for task_id in finished(sorted(after), after)
+            if task_id in before and not finished([task_id], before)
+            and not any(after[task_id].get(field) for field in WEEDED)
+            and not str(after[task_id].get("завёл") or "").endswith(ALERT_ORIGIN)]
+
+
+def done_parts(before: dict, after: dict, ids: list[str]) -> list[str]:
+    """Готовые части незакрытых карточек: summary пунктов чек-листа, сделанных между срезами.
+    Пункт без summary написан для разработчика и новостью не считается; карточки из ids названы сами."""
+    parts = []
+    for task_id, task in after.items():
+        if task_id in ids:
+            continue
+        old = {item.get("label") for item in (before.get(task_id) or {}).get("checklist") or [] if item.get("done")}
+        parts += [str(item["summary"]).strip() for item in task.get("checklist") or []
+                  if item.get("done") and item.get("summary") and item.get("label") not in old]
+    return list(dict.fromkeys(parts))
+
+
+def has_news(text: str | None) -> bool:
+    """В верхней записи есть что-то, кроме «новинок нет»: запись смены говорит о своём и без карточек."""
+    entries = release_notes.записи(text or "")
+    points = {point for items in entries[0][1].values() for point in items} if entries else set()
+    return bool(points - {NO_NEWS, NOTHING_TO_DO})
 
 
 def tasks_by_id(*maps: str) -> dict:
@@ -119,7 +164,7 @@ def entry(date: str, version: str, fixed: list[str], added: list[str], service: 
         added = [*added, f"Ещё служебных правок: {service} (внутренняя работа и письма копий)."]
     summary = f"Выпуск собран поездом: {count} правок, перечисленных выше."
     if not count:
-        added = ["Внутренняя работа: законченных новинок в этом выпуске нет."]
+        added = [NO_NEWS]
         summary = NOTHING_TO_DO
     parts = [f"## {date} — Выпуск {version}", ""]
     for name, items in (("Исправлено", fixed), ("Добавлено", added)):

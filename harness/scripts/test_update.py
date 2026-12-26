@@ -1206,7 +1206,7 @@ def case_root_part() -> None:
         "harness-panel.service", "harness-sentinel.timer", "harness-dispatcher.service")
 
     def root_stand(rights=True, agent_rules=True, logrotate=True,
-                   readonly_file=True, units_file=True, skip_unit=None, needrestart=True) -> Path:
+                   readonly_file=True, units_file=True, skip_unit=None, needrestart=True, oom=True) -> Path:
         etc = Path(tempfile.mkdtemp(prefix="proba-update-root-")) / "etc"
         (etc / "harness").mkdir(parents=True)
         root_act = etc.parent / "usr/local/lib/harness/root-act"
@@ -1240,6 +1240,10 @@ def case_root_part() -> None:
         if needrestart:
             (etc / "needrestart" / "conf.d").mkdir(parents=True)
             (etc / "needrestart" / "conf.d" / "harness.conf").write_text("$nrconf{override_rc}{qr(^harness-.*\\.service$)} = 0;\n", encoding="utf-8")
+        if oom:
+            dropin = etc / "systemd" / "system" / "harness-.service.d" / "oom.conf"
+            dropin.parent.mkdir(parents=True)
+            dropin.write_text("[Service]\nOOMPolicy=continue\n", encoding="utf-8")
         return etc
 
     def case_root_gaps():
@@ -1259,7 +1263,8 @@ def case_root_part() -> None:
                 ("нет logrotate", root_stand(logrotate=False), "logrotate.d/harness"),
                 # sample-34: исключение needrestart ставит только установщик; копия без него теряла смену
                 # на каждом unattended-upgrade, а обновление молчало.
-                ("нет исключения needrestart", root_stand(needrestart=False), "needrestart/conf.d/harness.conf")):
+                ("нет исключения needrestart", root_stand(needrestart=False), "needrestart/conf.d/harness.conf"),
+                ("нет добавки OOMPolicy", root_stand(oom=False), "systemd/system/harness-.service.d/oom.conf")):
             gaps = обновление.root_part_gaps(etc=stand, enabled=lambda unit: True)
             if len(gaps) != 1 or needle not in gaps[0]:
                 troubles.append(f"{name}: ждали один пробел с «{needle}», вышло {gaps!r}")
@@ -1320,7 +1325,7 @@ def case_root_part() -> None:
 
         def stand_with_timers(calendar_of) -> Path:
             etc = root_stand()
-            (etc / "systemd" / "system").mkdir(parents=True)
+            (etc / "systemd" / "system").mkdir(parents=True, exist_ok=True)
             for unit, calendar in wanted.items():
                 (etc / "systemd" / "system" / unit).write_text(
                     f"[Timer]\nOnCalendar={calendar_of(unit, calendar)}\nPersistent=false\n", encoding="utf-8")
@@ -1944,6 +1949,8 @@ def case_crontab_systemd_rollback() -> None:
     (юн_двор / "systemctl").chmod(0o755)
     ПРЕЖНИЙ_ЮНИТ, ЧУЖОЙ_ЮНИТ = "harness-sentinel.timer", "owner-backup.service"
     НОВЫЕ_ЮНИТЫ = ["harness-claude-mem-fix.service", "harness-claude-mem-fix.timer"]
+    # Каталог добавок root-часть кладёт рядом с юнитами; он не юнит, и systemctl его не знает.
+    ДОБАВКА = "harness-.service.d"
 
     class ЮнитыSubprocess:
         """subprocess модуля: доустановка — успех без записи, crontab — «нет crontab»;
@@ -1963,8 +1970,8 @@ def case_crontab_systemd_rollback() -> None:
         юниты и чужой юнит владельца, затем откат → (беда | None, слова, юниты после, зовы)."""
         вперёд_ю, назад_ю = юн_двор / f"архив{номер}", юн_двор / f"архив{номер}-откат"
         вперёд_ю.mkdir(); назад_ю.mkdir()
-        for файл in юн_каталог.iterdir():
-            файл.unlink()
+        shutil.rmtree(юн_каталог)
+        юн_каталог.mkdir()
         (юн_каталог / ПРЕЖНИЙ_ЮНИТ).write_text("[Timer]\n", encoding="utf-8")
         юн_зовы.unlink(missing_ok=True)
         try:
@@ -1973,12 +1980,16 @@ def case_crontab_systemd_rollback() -> None:
             os.environ["HARNESS_SYSTEMD_DIR"] = str(юн_каталог)
             for имя in [*НОВЫЕ_ЮНИТЫ, ЧУЖОЙ_ЮНИТ]:
                 (юн_каталог / имя).write_text("[Unit]\n", encoding="utf-8")
+            (юн_каталог / ДОБАВКА).mkdir()
+            (юн_каталог / ДОБАВКА / "oom.conf").write_text("[Service]\n", encoding="utf-8")
             обновление._разложить_пакет(archive=назад_ю, rollback_of=вперёд_ю)
         except Exception as беда:  # noqa: BLE001 — падение отката и есть находка
             return f"{type(беда).__name__}: {беда}", "", [], []
         слова = getattr(обновление, "_слова_о_снятых_юнитах", lambda _a: "")(назад_ю)
         зовы = юн_зовы.read_text(encoding="utf-8").splitlines() if юн_зовы.is_file() else []
-        return None, слова, sorted(п.name for п in юн_каталог.iterdir()), зовы
+        if ДОБАВКА in слова + " ".join(зовы) or not (юн_каталог / ДОБАВКА / "oom.conf").is_file():
+            return f"каталог добавок {ДОБАВКА} принят за юнит", слова, [], зовы
+        return None, слова, sorted(п.name for п in юн_каталог.iterdir() if п.is_file()), зовы
 
     подмены_ю = {**подмены, "subprocess": ЮнитыSubprocess()}
     прежние_ю = {имя: getattr(обновление, имя) for имя in подмены_ю}

@@ -1185,7 +1185,10 @@ def probe_one_judge() -> None:
     for path in (DEPLOY_SH, PUBLISH, DROP_DB):
         code = [line for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
                 if not line.lstrip().startswith("#")]
-        asks = any("deploy_guard.py" in line and "--просить" in line for line in code)
+        # Флаг в зове — сам или переменной, которой этот же скрипт его присваивает.
+        carriers = {name for line in code for name in re.findall(r'\b(\w+)="?--просить\b', line)}
+        asks = any("deploy_guard.py" in line and ("--просить" in line or carriers & set(re.findall(r"\$\{?(\w+)", line)))
+                   for line in code)
         reads = [line.strip()[:80] for line in code if "confirmations.jsonl" in line]
         verdict(f"AST) {path.name}: зов deploy_guard с --просить, confirmations.jsonl не читается",
                 asks and not reads, ("нет зова с --просить" if not asks else "") + (f"; {reads[:2]}" if reads else ""))

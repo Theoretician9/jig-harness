@@ -703,7 +703,7 @@ def case_token_archive(tmp: Path) -> None:
           counts(data, "efficiency", "сейчас").get("токены"))
 
 
-def commit_mechanisms(st: "Stand", entries: int, moment: float) -> None:
+def commit_mechanisms(st: "Stand", entries: int, moment: float, message: str = "реестр стенда") -> None:
     """Коммит реестра механизмов стенда с entries записями и датой moment."""
     path = st.project / "harness" / "config" / "mechanisms.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -714,7 +714,7 @@ def commit_mechanisms(st: "Stand", entries: int, moment: float) -> None:
            "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
     git = ["git", "-C", str(st.project)]
     subprocess.run([*git, "add", "-A"], env=env, check=True, capture_output=True)
-    subprocess.run([*git, "commit", "-q", "-m", "реестр стенда"], env=env, check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", message], env=env, check=True, capture_output=True)
 
 
 def case_creation_first_window(tmp: Path) -> None:
@@ -776,12 +776,73 @@ def case_weeding_not_closed(tmp: Path) -> None:
     check("закрыто в текущем окне 1 — прополка не в счёте", 1,
           counts(data, "autonomy", "сейчас").get("закрыто"))
 
+
+def case_mass_weeding_without_reason(tmp: Path) -> None:
+    print("── 24. пачка карточек без кода, закрытая одним коммитом карты, — прополка ──")
+    # 26.12: разбор почты закрыл 239 писем одним коммитом карты без closed_reason. Поломка,
+    # которую ловит: они сосчитаны работой; с ними выпали тревоги, карточка с кодом или малая пачка.
+    letters = [f"hr.letter-{n}" for n in range(20)]
+    alerts = [f"hr.alert-red-{n}" for n in range(3)]
+    few = [f"hr.few-{n}" for n in range(4)]
+
+    def cards(closed: list) -> str:
+        return "".join(task_block(t, "test" if t in closed else "wip") for t in [*letters, *alerts, *few, "hr.coded"])
+    st = Stand(tmp, tasks=cards([]))
+    subprocess.run(["git", "init", "-q", str(st.project)], check=True, capture_output=True)
+    commit_mechanisms(st, 10, END - 30 * DAY)
+    (st.project / "код.txt").write_text("код", encoding="utf-8")
+    commit_mechanisms(st, 10, IN_PAST, "правка\n\nDev-Map: hr.coded")
+    st.map.write_text(map_text(cards(few)), encoding="utf-8")
+    commit_mechanisms(st, 10, IN_CURRENT)
+    st.map.write_text(map_text(cards([*few, *letters, *alerts, "hr.coded"])), encoding="utf-8")
+    commit_mechanisms(st, 10, IN_CURRENT + 60)
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("закрыто 8: малая пачка 4, тревоги 3 и карточка с кодом; 20 писем не в счёте", 8,
+          counts(data, "autonomy", "сейчас").get("закрыто"))
+
+
+PRODUCT_LINE = "  - id: shop\n    layer: product\n    name: \"Продукт\"\n    tasks:\n"
+
+
+def case_creation_counts_product(tmp: Path) -> None:
+    print("── 23. закрытая карточка продукта — тоже создано ──")
+    # Находка sample-11 05.12: неделя шла в продукт, реестр механизмов не рос,
+    # и датчик дал 0 против 205. Поломка, которую ловит: работа продукта не в счёте;
+    # в счёте карточки харнеса, уборка карты, начатое или число коммитов.
+    done = iso_of(IN_CURRENT)
+    product = (task_block("pr.one", "test", tested_at=done) + task_block("pr.two", "test", tested_at=done)
+               + task_block("pr.past", "test", tested_at=iso_of(IN_PAST)) + task_block("pr.begun", "wip")
+               + with_field(task_block("pr.weed", "test", tested_at=done), 'closed_reason: "дубль"'))
+    st = Stand(tmp / "product", tasks=task_block("hr.own", "test", tested_at=done) + PRODUCT_LINE + product)
+    # Архив слоя у линии не хранит: слой берётся у той же линии живой карты.
+    st.archive.write_text(archive_text() + PRODUCT_LINE.replace("    layer: product\n", "")
+                          + task_block("pr.archived", "принято", tested_at=done), encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(st.project)], check=True, capture_output=True)
+    commit_mechanisms(st, 10, END - 30 * DAY)
+    for n in range(3):
+        (st.project / "код.txt").write_text(str(n), encoding="utf-8")
+        commit_mechanisms(st, 10, IN_CURRENT + n)
+    rc, data, why = st.show()
+    check(f"--show код 0 ({why[:80]})" if rc else "--show код 0", 0, rc)
+    check("реестр не рос, продукт закрыл 1 и 3 карточки: создано прошлое 1, сейчас 3", [1, 3],
+          [counts(data, "creation", w).get("создано") for w in ("прошлое", "сейчас")])
+    host = Stand(tmp / "host", tasks=task_block("hr.own", "test", tested_at=done))
+    subprocess.run(["git", "init", "-q", str(host.project)], check=True, capture_output=True)
+    commit_mechanisms(host, 10, END - 30 * DAY)
+    commit_mechanisms(host, 14, IN_CURRENT)
+    rc, data, why = host.show()
+    check("продукта в карте нет: создано — только прирост реестра, 0 и 4", [0, 4],
+          [counts(data, "creation", w).get("создано") for w in ("прошлое", "сейчас")])
+
+
 CASES = (case_classifier, case_quote, case_windows, case_closed, case_minimum,
          case_record_once, case_worse, case_resolve, case_empty, case_token_window,
          case_own_alerts, case_alert_refused, case_closed_window, case_closed_by_history,
          case_whole_days, case_accepted_not_dated, case_empty_past, case_named_inbox,
          case_token_archive, case_creation_first_window, case_attention_false_reminders,
-         case_weeding_not_closed)
+         case_weeding_not_closed, case_creation_counts_product,
+         case_mass_weeding_without_reason)
 
 
 # ── стенд не протёк ────────────────────────────────────────────────────────

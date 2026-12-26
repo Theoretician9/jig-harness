@@ -209,6 +209,10 @@ def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]
     # Без исключения needrestart unattended-upgrade перезапускает harness-agent посреди смены (sample-34).
     if not (etc / "needrestart" / "conf.d" / "harness.conf").is_file():
         gaps.append(f"нет {etc / 'needrestart' / 'conf.d' / 'harness.conf'}")
+    # Без добавки одна убитая по памяти проверка останавливает службу агента со всей сменой.
+    oom = etc / "systemd" / "system" / "harness-.service.d" / "oom.conf"
+    if not oom.is_file():
+        gaps.append(f"нет {oom}")
     # Без неё следующий root-акт снова исполнит под root файлы агента.
     root_act = etc.parent / ROOT_ACT.relative_to("/")
     if not root_act.is_file():
