@@ -62,7 +62,7 @@
     журнал: guard.jsonl
     признак: '"verdict": "deny"'
     срок_дней: 0
-    мутация: "s/^PRUNE_ALL = re.compile($/PRUNE_ALL = re.compile(r'(?!x)x'); _старое = re.compile(/"
+    мутация: "s/^PRUNE_ALL = LazyPattern($/PRUNE_ALL = re.compile(r'(?!x)x'); _старое = LazyPattern(/"
     мутация_случай: "правило про prune -a обезврежено"
     мутация_подмена: "GUARD_UNDER_TEST"
   - id: И-1-проба-восстановления
@@ -477,7 +477,7 @@
     журнал: guard.jsonl
     признак: "прогон набора тестов"
     срок_дней: 0
-    мутация: "s/^PYTEST_CALL = re.compile($/PYTEST_CALL = re.compile(r'(?!x)x'); _прежнее = re.compile(/"
+    мутация: "s/^PYTEST_CALL = LazyPattern($/PYTEST_CALL = re.compile(r'(?!x)x'); _прежнее = LazyPattern(/"
     мутация_случай: "запрет прогона внутри сессии обезврежен"
     мутация_подмена: "GUARD_UNDER_TEST"
   - id: карта-не-теряет

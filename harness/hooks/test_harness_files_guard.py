@@ -15,6 +15,9 @@ harness/config/copy-layer.yaml, положенный в стенд. Конфиг
     память/, STATE.md, .tasks/, instance.yaml (в описи, но в слое), новый файл
     вне описи, журнал вне проекта, чтение файла харнеса — проходят.
   хозяин (EVOLUTION_ROLE=host): те же записи в файлы описи — проходят.
+  файлы сторожа команд: проходит одна правка — после которой файл побайтно равен последнему
+    коммиту, и со следом в журнале; любая другая — отказ с отличиями. git молчит или след не
+    записан — отказ.
   слой: каждая маска — путь, который раскладка не снимает (ярус ≠ 0 в layout_manifest).
 
 Какая поломка оставит пробу зелёной? «Признак хозяина не читается, всегда копия» —
@@ -29,16 +32,22 @@ import atexit
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
 
 HERE = Path(__file__).resolve().parent
 HOOK = Path(os.environ.get("HARNESS_FILES_GUARD_UNDER_TEST") or HERE / "harness_files_guard.py")
+SETTINGS = next((p for p in (HERE.parent.parent / ".claude" / "settings.json", HERE / "project-settings.json")
+                 if p.is_file()), None)
+# Срок git судит один случай; в остальных он под нагрузкой подменял бы вердикт.
+PATIENCE = 300
 PROJECT = HERE.parent.parent
 LAYER = PROJECT / "harness" / "config" / "copy-layer.yaml"
 sys.path.insert(0, str(HERE.parent / "lib"))
@@ -47,12 +56,14 @@ import layout_manifest  # noqa: E402
 STAND = Path(tempfile.mkdtemp(prefix="harness-files-guard-"))
 atexit.register(shutil.rmtree, STAND, ignore_errors=True)
 ROOT = STAND / "proj"
-LAID = ["scripts/x.py", "scripts/hooks/h.py", "harness/self/instance.yaml", "harness/self/core.json"]
+LAID = ["scripts/x.py", "scripts/hooks/h.py", "scripts/lib/l.py", "harness/self/instance.yaml", "harness/self/core.json"]
 for rel in LAID + ["память/MEMORY.md", "STATE.md"]:
     (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
     (ROOT / rel).write_text("x\n", encoding="utf-8")
 (ROOT / "harness" / "config").mkdir(parents=True, exist_ok=True)
 shutil.copy(LAYER, ROOT / "harness" / "config" / "copy-layer.yaml")
+TRACE = STAND / "log" / "guard_exceptions.log"
+TRACE.parent.mkdir()
 rows = "".join(f"{'0' * 40}\tscripts\t{rel}\n" for rel in sorted(LAID))
 (ROOT / ".layout-manifest").write_text(
     f"# layout-manifest 2\n# пакет -\n{rows}# оставлено\n", encoding="utf-8")
@@ -69,6 +80,7 @@ DOOR_WORDS = ["только для чтения", "HarnessEvolution", "нахо�
 INSTANCE_PLACE = next(p for p in LAYER_PLACES if p.startswith("harness/self/instance.yaml"))
 
 checked = failed = 0
+PATIENT = None
 
 
 def check(name: str, ok: bool, details: str = "") -> None:
@@ -81,12 +93,25 @@ def check(name: str, ok: bool, details: str = "") -> None:
         print(f"  ПЛОХО {name} — {details[:400]}")
 
 
-def run(payload: dict, role: str = "copy"):
+def patient_hook() -> Path:
+    """Копия хука рядом с его соседями, где git ждут сколько нужно."""
+    hooks = STAND / "patient" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks.parent / "lib").symlink_to(HERE.parent / "lib")
+    shutil.copy(HERE / "orders_write_guard.py", hooks)
+    text, count = re.subn(r"(?m)^GIT_TIMEOUT_SEC = \d+$", f"GIT_TIMEOUT_SEC = {PATIENCE}", HOOK.read_text(encoding="utf-8"))
+    if count != 1:
+        raise SystemExit(f"предел git найден {count} раз, ждали один")
+    (hooks / "harness_files_guard.py").write_text(text, encoding="utf-8")
+    return hooks / "harness_files_guard.py"
+
+
+def run(payload: dict, role: str = "copy", hook: Path | None = None):
     env = {k: v for k, v in os.environ.items() if k not in ("EVOLUTION_ROLE", "HARNESS_HOME")}
     env.update({"HARNESS_FILES_GUARD_ROOT": str(ROOT), "HARNESS_CONF": str(CONF[role]),
-                "CLAUDE_PROJECT_DIR": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"})
-    p = subprocess.run([sys.executable, str(HOOK)], env=env, capture_output=True, text=True,
-                       input=json.dumps(payload, ensure_ascii=False), timeout=30)
+                "LOG_DIR": str(TRACE.parent), "CLAUDE_PROJECT_DIR": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"})
+    p = subprocess.run([sys.executable, str(hook or PATIENT)], env=env, capture_output=True, text=True,
+                       input=json.dumps(payload, ensure_ascii=False), timeout=PATIENCE)
     return p.returncode, p.stderr
 
 
@@ -114,6 +139,7 @@ def passed(name: str, payload: dict, role: str = "copy") -> None:
     check(f"{'хозяин' if role == 'host' else 'копия'}, проходит: {name}", rc == 0, f"код {rc}: {err}")
 
 
+PATIENT = patient_hook()
 print("копия: файлы описи только для чтения")
 denied("Write scripts/x.py, текст трёх дверей", write("scripts/x.py"), DOOR_WORDS)
 denied("Write harness/self/core.json: ближайшее место слоя — рядом в harness/self/",
@@ -130,6 +156,67 @@ denied("Bash python write_text", bash(f"python3 -c \"import pathlib; pathlib.Pat
 MANIFEST_WORDS = (".layout-manifest", "scripts/layout-door.py")
 denied("Write .layout-manifest, текст называет дверь укладки", write(".layout-manifest"), MANIFEST_WORDS)
 denied("Bash echo >> .layout-manifest", bash("echo x >> .layout-manifest"), MANIFEST_WORDS)
+
+print("копия: файл сторожа восстанавливается к последнему коммиту, и только к нему")
+WHOLE = "x\ny\nz\n"
+GUARDS = ("scripts/hooks/h.py", "scripts/lib/l.py")
+
+
+def edit(rel: str, old: str, new: str, **more) -> dict:
+    return tool("Edit", file_path=str(ROOT / rel), old_string=old, new_string=new, **more)
+
+
+def put(rel: str, text: str) -> None:
+    (ROOT / rel).write_text(text, encoding="utf-8")
+
+
+def trace() -> list:
+    return TRACE.read_text(encoding="utf-8").splitlines() if TRACE.is_file() else []
+
+
+for rel in GUARDS:
+    put(rel, WHOLE)
+for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=p", "-c", "user.email=p@p", "commit", "-qm", "стенд"]):
+    subprocess.run(["git", "-C", str(ROOT), *command], check=True, timeout=60)
+for rel in GUARDS:
+    denied(f"целый файл не правится: Edit {rel}", edit(rel, "y", "y2"))
+    put(rel, "x\nпорча\nz\n")
+    passed(f"Edit возвращает к коммиту: {rel}", edit(rel, "порча", "y"))
+    passed(f"Write возвращает к коммиту: {rel}", tool("Write", file_path=str(ROOT / rel), content=WHOLE))
+    check(f"след восстановления в журнале: {rel}", sum(f"{ROOT / rel}:" in line for line in trace()) == 2, str(trace()))
+    denied(f"правка вместо восстановления: {rel}", edit(rel, "порча", "y; ослабить()"),
+           ("побайтно равен последнему коммиту", "-порча", "+y", "обновление харнеса"))
+    denied(f"Write на байт больше: {rel}", tool("Write", file_path=str(ROOT / rel), content=WHOLE + "\n"))
+    denied(f"Bash тем же содержимым: {rel}", bash(f"printf 'x' > {ROOT / rel}"))
+    check(f"отказы следа не пишут: {rel}", sum(f"{ROOT / rel}:" in line for line in trace()) == 2, str(trace()))
+put(GUARDS[0], "порча\nпорча\nz\n")
+denied("Edit с неединственным текстом", edit(GUARDS[0], "порча", "x"))
+(ROOT / GUARDS[0]).unlink()
+passed("Write возвращает удалённый файл", tool("Write", file_path=str(ROOT / GUARDS[0]), content=WHOLE))
+put(GUARDS[0], "x\nпорча\nz\n")
+put("scripts/x.py", "порча\n")
+denied("не файл сторожа восстановлением не открыт", tool("Write", file_path=X, content="x\n"))
+put("scripts/x.py", "x\n")
+slow = STAND / "bin"
+slow.mkdir()
+(slow / "git").write_text("#!/bin/sh\nexec sleep 100\n", encoding="utf-8")
+(slow / "git").chmod(0o755)
+started, path_before = time.monotonic(), os.environ["PATH"]
+os.environ["PATH"] = f"{slow}:{path_before}"
+rc, err = run(edit(GUARDS[0], "порча", "y"), hook=HOOK)
+os.environ["PATH"] = path_before
+check("git молчит — отказ со словом «повтори»", rc == 2 and "Повтори тот же вызов" in err, f"код {rc}: {err}")
+check("git молчит — отказ не ждёт его 100 с", time.monotonic() - started < 80, f"{time.monotonic() - started:.1f} с")
+if SETTINGS:
+    limits = [h["timeout"] for g in json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+              for h in g["hooks"] if "harness_files_guard.py" in h["command"]]
+    wait = int(re.search(r"(?m)^GIT_TIMEOUT_SEC = (\d+)", HOOK.read_text(encoding="utf-8")).group(1))
+    check("предел git короче предела хука хотя бы на 6 с", bool(limits) and wait + 6 <= min(limits), f"{wait} и {limits}")
+TRACE.unlink()
+TRACE.mkdir()
+denied("след не записан — дверь закрыта", edit(GUARDS[0], "порча", "y"), ("след в журнал не записан",))
+TRACE.rmdir()
+put(GUARDS[0], WHOLE)
 
 print("копия: слой и своё пишутся")
 for rel in ("память/MEMORY.md", "STATE.md", ".tasks/t/a.md", "harness/self/instance.yaml",

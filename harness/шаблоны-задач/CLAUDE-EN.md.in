@@ -154,7 +154,9 @@ accumulated context, so five gates run one by one cost five times as much.
   `setsid nohup <command> > /var/log/harness/<name>.log 2>&1 < /dev/null &`,
   then wait for the final line of the log.
 
-Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory.
+Bans are enforced by `scripts/hooks/guard_bash.py`, not by your memory. A broken
+guard blocks every command: repair it yourself, right away, with Read and
+Edit/Write — the refusal prints the steps. Never disable the hook or weaken a ban.
 
 ## Dev map and state
 

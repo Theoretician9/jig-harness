@@ -217,7 +217,9 @@ if "без_строки" in step:
     print(step.get("вывод") or "ОТКАЗ")
     sys.exit(int(step["без_строки"]))
 time.sleep(float(step.pop("сон", 0)))
-print(step.pop("печать", ""))
+print(step.pop("печать", ""), flush=True)
+sys.stdout.buffer.write(bytes.fromhex(step.pop("байты", "")))
+sys.stdout.buffer.flush()
 state = step["состояние"]
 green = state in ("выпущен", "ворота зелёные", "нечего везти")
 step.setdefault("ворота", "зелёные" if green else state)
@@ -450,6 +452,7 @@ class Stand:
         self.harness = self.yard / "harness.conf"
         self.install.write_text("".join(f'{k}="{v}"\n' for k, v in install.items()), encoding="utf-8")
         self.harness.write_text("".join(f'{k}="{v}"\n' for k, v in harness.items()), encoding="utf-8")
+        self.configured("08:00")
         self.passport, self.knobs = install, harness
         self.constants: dict = {}
         self.mark = 0
@@ -460,6 +463,11 @@ class Stand:
         self.env = {**os.environ, **GIT_ENV, **install, "HARNESS_INSTALL_CONF": str(self.install),
                     "HARNESS_CONF": str(self.harness), "HARNESS_LOG_DIR": str(self.logs),
                     "HARNESS_STARTER": str(self.pkg), "TZ": "<+05>-5"}
+
+    def configured(self, hhmm: str) -> None:
+        """harness.conf изменён в hhmm дня стенда: поезд сравнивает время файла с началом суда красных."""
+        moment = dt.datetime.fromisoformat(at(hhmm)).timestamp()
+        os.utime(self.harness, (moment, moment))
 
     def write_json(self, name: str, data) -> None:
         (self.logs / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -2181,62 +2189,59 @@ def case_retry_unexpanded_touches_reds(root: Path) -> None:
     check("раскрыт-мимо: раскрытый сдвиг мимо красной — пропуск остаётся", (1, "пропуск: сдвиг не задел красные"),
           (len(k.published_args()), (k.rows("train.skip") or [{"data": {}}])[-1]["data"].get("причина")))
 
-def quarantine(s: Stand, *entries: tuple[str, str], note: str = "проба") -> str:
-    """Коммит проекта с карантином из пар (гейт, срок)."""
-    path = s.proj / "harness" / "config" / "gates-quarantine.yaml"
-    path.write_text("карантин:\n" + "".join(
-        f'  - гейт: "{gate}"\n    срок: "{due}"\n    причина: "{note}"\n' for gate, due in entries), encoding="utf-8")
-    git(s.proj, "add", "--", str(path))
-    return commit(s.proj, "Карантин ворот")
+def quarantine(s: Stand, *entries: tuple[str, str], note: str = "проба", package: bool = True) -> str:
+    """Карантин из пар (гейт, срок) прямым коммитом: в проект и, как 23.12, в пакет."""
+    path = "harness/config/gates-quarantine.yaml"
+    text = "карантин:\n" + "".join(
+        f'  - гейт: "{gate}"\n    срок: "{due}"\n    причина: "{note}"\n' for gate, due in entries)
+    if package:
+        put(s.pkg, text, "Карантин ворот", path)
+    return put(s.proj, text, "Карантин ворот", path)
 
 
 def case_retry_quarantined_red_releases_cut(root: Path) -> None:
-    # Живьём 23.12 09:20: обе красные хода внесены в карантин коммитом проекта, а выбор не связывает
-    # запись карантина с гейтом: «пропуск: сдвиг не задел красные». Поломка, которую ловит: новая
-    # запись не отпускает срез; отпускает чужая, частичная или прежняя запись; продление — не новая.
-    def retry(s: Stand, when: str) -> tuple[list, int]:
-        s.train("--ход", "--на", at(when))
-        return [r["data"].get("причина") for r in s.rows("train.skip")], len(s.published_args())
+    # Живьём 23.12 09:20: обе красные хода внесены в карантин прямым коммитом в проект (0a4a64d10) и в
+    # пакет (8d15d365) без метки очереди, а срез остался на метке: «пропуск: сдвиг не задел красные».
+    # Поломка, которую ловит: новая запись не отпускает срез; отпускает чужая, частичная или прежняя
+    # запись; продление — не новая; карантин, которого в пакете нет, едет или держит срез молча.
+    def red(name: str, reds: dict = RED, before: tuple = ()) -> tuple[Stand, str]:
+        s, _ = cars_stand(root, name, 0)
+        if before:
+            quarantine(s, before)
+        proj, pkg = add_cars(s, 1, 1)[0]
+        s.plan({pkg: reds})
+        s.go()
+        stub_select(s, "другая-проба")
+        return s, proj
 
-    held = (["пропуск: срез не изменился"], 1)
-    s = red_day(root, "карантин-красной")
-    stub_select(s, "другая-проба")
+    s, _ = red("карантин-красной")
     fix = quarantine(s, ("проба-икс", "2026-12-26"))
-    s.plan({"head": RELEASED, s.p2: RELEASED})
-    check("карантин-красной: publish.sh выберет срез проекта master", f"{fix}|{s.p2}", train_cut(s))
-    check("карантин-красной: пропуска нет, второй зов publish.sh", ([], 2), retry(s, "12:10"))
-    check("карантин-красной: срез хода — master проекта", fix,
-          ([r["data"] for r in s.rows("train.cut")] or [{}])[-1].get("срез_проекта"))
-    p = red_day(root, "карантин-и-пакет")
-    stub_select(p, "другая-проба")
-    quarantine(p, ("проба-икс", "2026-12-26"))
-    _, p3 = p.add_slice("hr.unrelated")
-    p.plan({"head": RELEASED, p.p2: RED, p3: RELEASED})
-    check("карантин-и-пакет: новый срез пакета — тоже едет", ([], 2), retry(p, "12:10"))
-    f = red_day(root, "карантин-чужой")
-    stub_select(f, "другая-проба")
+    pkg = git(s.pkg, "rev-parse", "HEAD")
+    s.plan({pkg: RELEASED})
+    check("карантин-красной: ход едет на карантине из проекта и пакета", ((fix, pkg), [], 2),
+          (retry_pair(s), skips(s), s.day().get("состояние")))
+    n, old = red("карантин-без-пакета")
+    fix = quarantine(n, ("проба-икс", "2026-12-26"), package=False)
+    _, out = n.train("--ход", "--на", at("12:10"))
+    skip = (skips(n) or [{}])[-1]
+    name = "harness/config/gates-quarantine.yaml"
+    check("карантин-без-пакета: поезд не едет, срез прежний", (1, "пропуск: срез не изменился", old),
+          (len(n.published_args()), skip.get("причина"), skip.get("срез_проекта")))
+    check("карантин-без-пакета: названо, что ждёт и чего нет в пакете — в журнале и в выводе",
+          (f"master {fix[:9]} задел красную, но пакет с ним расходится", [name], True),
+          (skip.get("починка_ждёт"), skip.get("пакет_расходится"), name in out))
+    f, old = red("карантин-чужой")
     quarantine(f, ("чужая-проба", "2026-12-26"))
-    check("карантин-чужой: пропуск остаётся, зов один", held, retry(f, "12:10"))
-    two = {**RED, "красные": "проба-икс, проба-игрек"}
-    h = Stand(root, "карантин-одной-из-двух")
-    h.plan({"head": two, h.p2: two})
-    h.go()
-    stub_select(h, "другая-проба")
+    check("карантин-чужой: срез проекта прежний", old, retry_pair(f)[0])
+    h, old = red("карантин-одной-из-двух", {**RED, "красные": "проба-икс, проба-игрек"})
     quarantine(h, ("проба-икс", "2026-12-26"))
-    check("карантин-одной-из-двух: пропуск остаётся, зов один", held, retry(h, "12:10"))
-    b = Stand(root, "карантин-прежний")
-    quarantine(b, ("проба-икс", "2026-12-20"))
-    s3, b3 = b.add_slice("hr.c")
-    b.plan({"head": RED, b.p2: RED, b3: RED})
-    b.go()
-    check("карантин-прежний: запись была в срезе красного хода", (s3, b3),
-          (b.day().get("срез_проекта"), b.day().get("срез_пакета")))
-    stub_select(b, "другая-проба")
+    check("карантин-одной-из-двух: срез проекта прежний", old, retry_pair(h)[0])
+    b, old = red("карантин-прежний", before=("проба-икс", "2026-12-20"))
     quarantine(b, ("проба-икс", "2026-12-20"), note="правка причины")
-    check("карантин-прежний: срез не отпущен, зов один", held, retry(b, "12:10"))
-    quarantine(b, ("проба-икс", "2026-12-26"))
-    b.plan({"head": RELEASED, b.p2: RED, b3: RELEASED})
-    check("карантин-продлён: новый срок отпускает — второй зов", (held[0], 2), retry(b, "12:15"))
+    b.plan({git(b.pkg, "rev-parse", "HEAD"): RED})
+    check("карантин-прежний: запись была до красной — срез проекта прежний", old, retry_pair(b)[0])
+    fix = quarantine(b, ("проба-икс", "2026-12-26"))
+    check("карантин-продлён: новый срок отпускает срез", fix, retry_pair(b, "12:15")[0])
 
 
 def case_covered_unexpanded_not_counted(root: Path) -> None:
@@ -2324,7 +2329,8 @@ with open(log / "gates-calls.jsonl", "a", encoding="utf-8") as fh:
     fh.write(json.dumps([names, head("PROJECT_DIR"), head("HARNESS_STARTER")], ensure_ascii=False) + "\\n")
 time.sleep(plan.get("сон", 0))
 known = [n for n in names if n not in plan.get("нет", [])]
-red = [n for n in known if n in plan["красные"]]
+fixed = plan.get("чинит") == head("PROJECT_DIR")
+red = [n for n in known if n in plan["красные"] and not fixed]
 held = [n for n in red if n in plan.get("карантин", [])]
 for n in known:
     print(f"  ПЛОХО · {{n}} (код 1)" if n in red else f"  ок · {{n}} — цел")
@@ -3088,6 +3094,194 @@ def case_cut_judged_is_carried(root: Path) -> None:
     s.train("--ход", "--на", at("12:10"))
     check("суд-и-ход: ход везёт тот же срез, по которому пущен", (2, (fix, cars[0][1])),
           (len(s.published_args()), last_pair(s)))
+
+
+TWIN = "harness/config/probe-mutations.yaml"
+
+
+def put(repo: Path, text: str, message: str, path: str = TWIN) -> str:
+    """Коммит файла в проект или пакет: место TWIN в обоих одно."""
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text, encoding="utf-8")
+    git(repo, "add", "--", path)
+    return commit(repo, message)
+
+
+def patched_red(root: Path, name: str, select: str = "проба-икс|другая-проба") -> tuple[Stand, str]:
+    """26.12 до починки: заплата пакета без метки, красный ход на первом прицепе, затем прицеп 2 с меткой."""
+    s, cars = cars_stand(root, name, 0)
+    # Таблица уже в прошлом выпуске: сдвиг одной стороны обязан быть виден и тогда, когда другая стоит.
+    released = {"срез_проекта": put(s.proj, "прежний", "таблица проекта"),
+                "срез_пакета": put(s.pkg, "прежний", "таблица пакета")}
+    s.journal_row({"состояние": "выпущен", "тег": "v0.1.1", "ворота": "зелёные", **released})
+    put(s.pkg, "заплата", "Заплата руками", "USTANOVIT.sh")
+    cars = add_cars(s, 1, 1)
+    s.plan({cars[0][1]: RED})
+    s.go()
+    stub_select(s, select)
+    # Судья красных читает дерево среза: заглушки обязаны лежать в коммите прицепа — и в пакете, как их
+    # кладёт очередь, иначе пара несогласована.
+    stub_gates(s, ("проба-икс",))
+    shutil.copytree(s.proj / "scripts", s.pkg / "harness" / "scripts", symlinks=True)
+    shutil.copytree(s.proj / "harness" / "config", s.pkg / "harness" / "config", dirs_exist_ok=True)
+    for repo in (s.proj, s.pkg):
+        git(repo, "add", "-A")
+    return s, add_cars(s, 1, 2)[0][0]
+
+
+def retry_pair(s: Stand, when: str = "12:10") -> tuple:
+    """Срез, который взял следующий заход: train.cut или пропуск."""
+    s.train("--ход", "--на", at(when))
+    moves = max((s.rows("train.cut"), s.rows("train.skip")), key=lambda rows: rows[-1]["data"]["на"] if rows else "")
+    return moves[-1]["data"].get("срез_проекта"), moves[-1]["data"].get("срез_пакета")
+
+
+def case_red_fixed_by_direct_commit(root: Path) -> None:
+    # 26.12, 11:22–12:31: заплата пакета сломала «мутации стоят», починка легла прямым коммитом в
+    # проект и пакет без метки очереди. Срез брал проект по метке прошлого прицепа (без починки), а
+    # пакет с починкой: красная осталась красной, и поезд час ждал чужого слияния.
+    # Поломка, которую ловит: после красной срез не берёт master, согласованный с пакетом.
+    s, label = patched_red(root, "починка-прямая")
+    pkg = put(s.pkg, "починка", "Починка красной")
+    fix = put(s.proj, "починка", "Починка красной")
+    stub_gates(s, ("проба-икс",), чинит=fix)
+    s.plan({pkg: RELEASED})
+    refused = s.day().get("срез_проекта")
+    s.train("--ход", "--на", at("12:10"))
+    asked = [arg for call in select_calls(s) for arg in call if arg.endswith(f"..{fix}")]
+    check("починка-прямая: связь с красной судится от среза отказа, а не от метки",
+          (True, False), (f"{refused}..{fix}" in asked, f"{label}..{fix}" in asked))
+    check("починка-прямая: следующий заход едет на починке — срез, выпуск, без пропусков",
+          ((fix, pkg), 2, pkg, []), (last_pair(s), s.day().get("состояние"), s.day().get("срез_пакета"), skips(s)))
+    check("починка-прямая: до хода красная проверена на срезе починки", [[["проба-икс"], fix, pkg]], gates_calls(s))
+
+    k, _ = patched_red(root, "починка-не-помогла")
+    pkg = put(k.pkg, "починка", "Починка красной")
+    fix = put(k.proj, "починка", "Починка красной")
+    pair = retry_pair(k)
+    check("починка-не-помогла: красная жива — пропуск на срезе починки, хода нет",
+          ((fix, pkg), [STILL_RED], 1), (pair, [r.get("причина") for r in skips(k)], len(k.published_args())))
+    stub_select(k, "другая-проба")
+    commit(k.proj, "Передача: смена")
+    pair = retry_pair(k, "12:15")
+    check("починка-не-помогла: сдвиг мимо красной — тот же срез, проверка не повторяется",
+          ((fix, pkg), "пропуск: срез не изменился", 1),
+          (pair, skips(k)[-1].get("причина"), len(gates_calls(k))))
+
+
+def case_red_direct_commit_not_taken(root: Path) -> None:
+    # Поломка, которую ловит: после красной master берётся без сверки с пакетом (посреди слияния
+    # проект уже с веткой, а пакет без неё, или наоборот); без связи с красной; или вовсе без красной.
+    a, label = patched_red(root, "проект-впереди")
+    put(a.proj, "починка", "Слияние без пакета")
+    head = git(a.pkg, "rev-parse", "HEAD").strip()
+    check("проект-впереди: пакет без файла проекта — срез по метке", (label, head), retry_pair(a))
+
+    b, label = patched_red(root, "пакет-впереди")
+    pkg = put(b.pkg, "починка", "Починка пока только в пакете")
+    commit(b.proj, "другой прямой коммит")
+    check("пакет-впереди: проект без файла пакета — срез по метке", (label, pkg), retry_pair(b))
+
+    c, label = patched_red(root, "мимо-красной", select="другая-проба")
+    commit(c.proj, "прямой коммит мимо красной")
+    head = git(c.pkg, "rev-parse", "HEAD").strip()
+    check("мимо-красной: прямой коммит красной не задел — срез по метке", (label, head), retry_pair(c))
+
+    # Пара отказа записана: срез двигает red_fixed. Посреди слияния проект уже с файлом, пакет ещё нет.
+    f, cars = cars_stand(root, "пара-отказа-без-пакета", 1)
+    f.plan({cars[0][1]: RED})
+    f.go()
+    stub_select(f, "проба-икс")
+    put(f.proj, "починка", "Слияние, пакет ещё не записан")
+    f.train("--ход", "--на", at("12:10"))
+    check("пара-отказа-без-пакета: старый пакет с новым проектом не едет, срез прежний",
+          (1, [cars[0]], f"{cars[0][0]}|{cars[0][1]}"),
+          (len(f.published_args()), [(r.get("срез_проекта"), r.get("срез_пакета")) for r in skips(f)], train_cut(f)))
+
+    e, cars = cars_stand(root, "назад-не-ходит", 1)
+    e.plan({cars[0][1]: RED})
+    e.go()
+    stub_select(e, "проба-икс")
+    newer = add_cars(e, 1, 2)[0]
+    check("назад-не-ходит: срез отказа старше метки — срез по метке", newer, retry_pair(e))
+
+    d, cars = cars_stand(root, "без-красной", 1)
+    stub_select(d, "проба-икс")
+    commit(d.proj, "прямой коммит без красной")
+    d.go()
+    check("без-красной: красного отказа не было — срез по метке", cars[-1], last_pair(d))
+
+
+def case_red_fixed_in_package_only(root: Path) -> None:
+    # Красную внесла заплата пакета, и чинит её правка там же: проект стоит, выбор по пустому сдвигу пуст.
+    # Поломка, которую ловит: «сдвиг не задел красные» держит новый пакет до красное_держит_мин.
+    s, cars = cars_stand(root, "починка-пакетом", 1)
+    s.plan({cars[0][1]: RED})
+    s.go()
+    stub_select(s, "")
+    s.train("--ход", "--на", at("12:10"))
+    check("починка-пакетом: пакет прежний — пропуск", 1, len(s.published_args()))
+    pkg = put(s.pkg, "починка", "Заплата отменена", "USTANOVIT.sh")
+    s.plan({pkg: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("починка-пакетом: новый пакет при том же проекте — едет", (2, (cars[0][0], pkg)),
+          (len(s.published_args()), last_pair(s)))
+
+
+def case_red_fixed_by_settings(root: Path) -> None:
+    # 26.12, 16:36–16:50: красную чинил harness.conf, срез не менялся, и заходы писали «срез не изменился».
+    # Поломка, которую ловит: правка настройки красных не перегоняет; одна правка перегоняет их каждый заход.
+    s = red_day(root, "настройка-чинит")
+    s.train("--ход", "--на", at("12:10"))
+    check("настройка-чинит: конфиг прежний — пропуск", (1, "пропуск: срез не изменился"),
+          (len(s.published_args()), skips(s)[-1].get("причина")))
+    s.configured("12:12")
+    s.plan({"head": RELEASED, s.p2: RELEASED})
+    s.train("--ход", "--на", at("12:15"))
+    check("настройка-чинит: конфиг изменён — тот же срез едет", (2, s.p2, 2),
+          (len(s.published_args()), s.day().get("срез_пакета"), s.day().get("состояние")))
+
+    m = red_day(root, "настройка-посреди-хода")
+    m.configured("12:06")
+    red_ended(m, at("12:08"))
+    m.train("--ход", "--на", at("12:10"))
+    check("настройка-посреди-хода: правка после начала, до конца хода — перегон", 2, len(m.published_args()))
+
+    k, _ = patched_red(root, "настройка-не-помогла")
+    k.train("--ход", "--на", at("12:10"))
+    runs = []
+    for changed, visit in (("12:12", "12:15"), (None, "12:20"), ("12:22", "12:25"), (None, "12:30")):
+        if changed:
+            k.configured(changed)
+        k.train("--ход", "--на", at(visit))
+        runs.append(len(gates_calls(k)))
+    check("настройка-не-помогла: по одному перегону на правку, хода нет", ([2, 2, 3, 3], 1),
+          (runs, len(k.published_args())))
+
+    # Часы, переведённые назад, оставляют файл из будущего: он новее любого суда.
+    w, _ = patched_red(root, "настройка-из-будущего")
+    w.train("--ход", "--на", at("12:10"))
+    w.configured("12:32")
+    runs = []
+    for visit in ("12:15", "12:20", "12:35", "12:40"):
+        w.train("--ход", "--на", at(visit))
+        runs.append(len(gates_calls(w)))
+    check("настройка-из-будущего: перегона нет, пока время не пришло, потом один", [1, 1, 2, 2], runs)
+
+
+def case_publish_output_cut_mid_letter(root: Path) -> None:
+    # 26.12 14:29: вывод publish.sh оборвался посреди буквы, поезд упал UnicodeDecodeError после
+    # отказа чек-листа: ни записи дня, ни вести, ни карточки, причина отказа не дошла и до лога.
+    # Поломка, которую ловит: негодный байт вывода роняет ход.
+    s = Stand(root, "обрыв-буквы")
+    s.plan({"head": (refused := {"состояние": "чек-лист", "находки": ["замок 6г: код 1"], "печать": "ОТКАЗ: замок 6г",
+                                 "байты": "d0bdd00a"}), s.p2: refused})
+    code, out = s.go()
+    check("обрыв-буквы: ход дошёл — код 0, день записан с причиной, вывод в логе",
+          (0, "publish.sh: чек-лист — замок 6г: код 1", True),
+          (code, s.day().get("причина"), "ОТКАЗ: замок 6г" in out))
+    check("обрыв-буквы: владелец извещён, карточка заведена", (True, True),
+          (any("замок 6г" in m for m in s.said()), any("release-train:refused" in a for a in s.alerts(1))))
 
 
 def case_cars_stop_stays_cancelled(root: Path) -> None:
@@ -4267,6 +4461,8 @@ CASES = (case_stand_alive,
          case_cars_default_n, case_cars_from_data, case_cars_red_retry_head, case_cars_live_code,
          case_cars_pair_always, case_cars_shipped_not_carried,
          case_cut_takes_project_only_merge, case_cut_project_only_after_red, case_cut_judged_is_carried,
+         case_red_fixed_by_direct_commit, case_red_direct_commit_not_taken, case_red_fixed_in_package_only, case_red_fixed_by_settings,
+         case_publish_output_cut_mid_letter,
          case_cars_stop_stays_cancelled, case_cars_no_label_named,
          case_cars_master_row_not_cut, case_cut_at_master_row, case_cut_at_master_row_off,
          case_cut_at_master_row_unfit,

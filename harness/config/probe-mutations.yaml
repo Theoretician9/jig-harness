@@ -2628,6 +2628,67 @@
     - 's/ or release_draft.has_news(notes) or / or /'
     мутация_случай:
     - 'новость-слова-смены: весть с её словами ушла'
+  # Красную чинит прямой коммит без метки очереди: следующий заход берёт его, но лишь согласованным с пакетом.
+  scripts/test_release_train.py#red_fix_taken:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай red_fixed_by_direct_commit
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^                pair = red_fix_pair(ctx, prev, pair)$/                pass/'
+    - 's/^    for sha in dict.fromkeys((master, old)):$/    for sha in (master,):/'
+    мутация_случай:
+    - 'починка-прямая: следующий заход едет на починке — срез, выпуск, без пропусков'
+    - 'починка-не-помогла: сдвиг мимо красной — тот же срез, проверка не повторяется'
+  scripts/test_release_train.py#red_fix_refused:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай red_direct_commit_not_taken
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^        if fits and (sha == old or .*$/        if fits:/'
+    - 's/^                and train_journal.coherent(ctx.project, .*$/                )/'
+    мутация_случай:
+    - 'мимо-красной: прямой коммит красной не задел — срез по метке'
+    - 'проект-впереди: пакет без файла проекта — срез по метке'
+  # Пара отказа, записанная в журнале, до master поднимается лишь согласованной с пакетом.
+  scripts/test_release_train.py#red_fixed:
+    механизм: scripts/lib/train_journal.py
+    доказательство: python3 scripts/test_release_train.py --случай red_direct_commit_not_taken
+    подмена: из-копии
+    мутация:
+    - 's/^    return master if fits and reds_touched(/    return master if reds_touched(/'
+    мутация_случай:
+    - 'пара-отказа-без-пакета: старый пакет с новым проектом не едет, срез прежний'
+  # Красную чинит только пакет: проект на месте, и выбор по его сдвигу пуст.
+  scripts/test_release_train.py#red_fix_package:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай red_fixed_in_package_only
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    if old == new and last.get("срез_пакета") != now.get("срез_пакета"):$/    if False:/'
+    мутация_случай:
+    - 'починка-пакетом: новый пакет при том же проекте — едет'
+  # Красную чинит harness.conf: один перегон на правку, время из будущего — не правка.
+  scripts/test_release_train.py#red_fix_settings:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай red_fixed_by_settings
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    if red_hold_over(ctx, last) or passport_moved(ctx, last):$/    if red_hold_over(ctx, last):/'
+    - 's/for key in ("на", "срез_проекта", "срез_пакета", "красные")}}$/for key in ("срез_проекта", "срез_пакета", "красные")}}/'
+    - 's/ < changed <= ctx.at.timestamp()$/ < changed/'
+    мутация_случай:
+    - 'настройка-чинит: конфиг изменён — тот же срез едет'
+    - 'настройка-не-помогла: по одному перегону на правку, хода нет'
+    - 'настройка-из-будущего: перегона нет, пока время не пришло, потом один'
+  # Оборванная буква в выводе publish.sh не роняет ход до записи дня и вести.
+  scripts/test_release_train.py#cut_letter:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай publish_output_cut_mid_letter
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/"errors": "replace"}$/"errors": "strict"}/'
+    мутация_случай:
+    - 'обрыв-буквы: ход дошёл — код 0, день записан с причиной, вывод в логе'
   # Поезд выпусков (scripts/release-train.py): выход по заполнению (правка, очередь слияния, предел с
   # прибытия), повтор после красных без ожидания, тот же срез не по кругу, отказ допуска, ключ красной,
   # срез захода в publish.sh, одна весть на ход (без «ушёл» до publish.sh), граница прицепов на ход
@@ -3134,7 +3195,7 @@
     - 's/asked_at - previous.ts < window and/True and/'
     - 's/^    if ask:$/    if True:/'
     - 's/^    seeded = \[p for p in removed if p in journal.seed_paths\]$/    seeded = removed/'
-    - 's/^        хвост += _removed_words(forward_archive) + версия_беда$/        хвост += версия_беда/'
+    - 's/^        хвост += _removed_words(forward_archive) + _settings_words(forward_archive) + версия_беда$/        хвост += версия_беда/'
     мутация_случай:
     - 'носитель вопроса пишется без проверки кода отправки — неотправленный вопрос глушит следующий (UZ4)'
     - 'время вопроса берётся ПОСЛЕ отправки — согласие, пришедшее за время отправки, не засчитается (UZ1)'
@@ -20137,11 +20198,17 @@
     - 's@ if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}$@}@'
     - 's@ Все места слоя копии: {places}.@@'
     - 's@^        laid.add(layout_manifest.MANIFEST_NAME)$@        pass@'
+    - 's@payload\["tool_input"\], before) == whole:$@payload["tool_input"], before):@'
+    - 's@^GIT_TIMEOUT_SEC = 5$@GIT_TIMEOUT_SEC = 90@'
+    - 's@^        return False$@        return True@'
     мутация_случай:
     - 'хозяин пишет как раньше: Write scripts/x.py — проходит'
     - 'копия, проходит: Write harness/self/instance.yaml (в описи, но в слое)'
     - 'копия, отказ: Write scripts/x.py, текст трёх дверей'
     - 'копия, отказ: Write .layout-manifest, текст называет дверь укладки'
+    - 'копия, отказ: правка вместо восстановления: scripts/hooks/h.py'
+    - 'git молчит — отказ не ждёт его 100 с'
+    - 'копия, отказ: след не записан — дверь закрыта'
   scripts/hooks/test_demon_read_guard.py:
     механизм: scripts/hooks/demon_read_guard.py
     доказательство: python3 scripts/hooks/test_demon_read_guard.py
@@ -20172,6 +20239,18 @@
     - 'пропуск: тело heredoc — текст, не команда'
     - 'отказ: cd <проект> && cat > память/ORDERS.md (случай 12.11)'
     - 'отказ: mv ORDERS.md /tmp — увести файл тоже стереть'
+  scripts/hooks/test_guard_entry.py:
+    механизм: scripts/hooks/guard_repair.py
+    доказательство: python3 scripts/hooks/test_guard_entry.py
+    подмена: GUARD_REPAIR_UNDER_TEST
+    мутация:
+    - 's@^    return 2$@    return 0@'
+    - 's@^    if reads_guard(call):$@    if False:@'
+    - 's@os.path.dirname(os.path.realpath(path)) in@os.path.dirname(path) in@'
+    мутация_случай:
+    - 'синтаксис: Bash — отказ с порядком починки'
+    - 'синтаксис: Read guard_bash.py открыт'
+    - 'синтаксис: Read ссылка.txt закрыт'
   scripts/hooks/test_owner_proof_write_guard.py:
     механизм: scripts/hooks/owner_proof_write_guard.py
     доказательство: python3 scripts/hooks/test_owner_proof_write_guard.py

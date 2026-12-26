@@ -1177,11 +1177,21 @@ fi
 # ------------------------------------------------------------ предпосылки ----
 
 if (( ! DRY )) && [[ "$(id -u)" != "0" ]]; then
+  # Прав нет вовсе — установка под своим пользователем. Может быть sudo (и с паролем) — человек его
+  # забыл: урезанная установка молча была бы не той, которую он ждёт.
+  user_door="$HARNESS_SRC/scripts/install-user.sh"
+  if [[ -f "$user_door" && ! " $(id -nG) " =~ \ (sudo|wheel|admin)\  ]] && ! sudo -n true 2>/dev/null; then
+    HARNESS_SRC="$HARNESS_SRC" exec bash "$user_door" "$@"
+  fi
   скажи "нужен root: запустите  sudo bash $SELF" >&2
+  скажи "без root — под своим пользователем, без панели и служб машины:  bash $user_door" >&2
   exit 1
 fi
 [[ -d "$HARNESS_SRC" ]] || { скажи "рядом со скриптом нет каталога harness/ — запускайте из каталога STARTER-PACKAGE" >&2; exit 1; }
 [[ -f "$HARNESS_SRC/razlozhit-harnes.sh" ]] || { скажи "нет $HARNESS_SRC/razlozhit-harnes.sh — пакет неполный" >&2; exit 1; }
+# Дальше непрочитанный список читался бы как «не стоит», а судья без файла — как «command not found».
+{ declare -F prerequisites_rows && prerequisites_rows все; } >/dev/null \
+  || { скажи "нет судьи или списка предпосылок ($HARNESS_SRC/scripts/lib/prerequisites.sh, $HARNESS_SRC/config/prerequisites.txt) либо список негоден — пакет неполный" >&2; exit 1; }
 
 # ГЛАВЫ ИЩУТСЯ В ДВУХ РАСКЛАДКАХ. В пакете `UNIFIED/` лежит рядом с ним, а в
 # публичной сборке она уехала в `sluzhebnoe/UNIFIED` (данные
@@ -1565,7 +1575,14 @@ EOF
 
 шаг_2() { # базовые пакеты + node (01-SPEC §2)
   local step="шаг 2 — apt-пакеты и node"; CURRENT_STEP="$step"
-  уже_сделан шаг_2 && { поставить_рисование; скажи "[$step] пропуск (--resume)"; return 0; }
+  if уже_сделан шаг_2; then
+    # Отметка говорит, что шаг прошёл когда-то: node или библиотеки браузера могли пропасть позже.
+    local missing
+    if missing="$(предпосылки_на_месте пакеты)"; then
+      поставить_рисование; скажи "[$step] пропуск (--resume)"; return 0
+    fi
+    скажи "[$step] отметка шага есть, но на машине не хватает: ${missing//$'\n'/; } — шаг идёт снова"
+  fi
   заголовок "$step"
   делай "$APT_UPDATE"
   local packages; packages="$(prerequisites_packages)"
@@ -2467,6 +2484,11 @@ EOF
   else
     скажи "Упавших шагов нет."
   fi
+  скажи ""
+  # Не вопрос при установке, а строка: режим меняется в любой день. harness.conf пишет агент — только чтение.
+  local update_mode
+  update_mode="$(sed -n 's/^UPDATE_MODE="\{0,1\}\([a-z]*\).*/\1/p' "$HARNESS_ROOT/harness.conf" 2>/dev/null | tail -n 1)" || true
+  скажи "Обновления харнеса: режим ${update_mode:-auto} (auto — ставит сам, ask — спрашивает в Telegram, manual — только сообщает). Сменить: sudo -u $AGENT_USER python3 $PROJECT_DIR/scripts/write-key.py UPDATE_MODE ask"
   скажи ""
   скажи "Дальше: блок «ОСТАЛОСЬ РУКАМИ» выше, затем razrabotka/ЧЕК-ЛИСТ-ПРИЁМКИ.md (раздел А) и razrabotka/03-ЗАДАНИЕ-НОВОМУ-АГЕНТУ.md."
   скажи ""

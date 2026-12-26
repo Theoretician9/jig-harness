@@ -784,6 +784,23 @@ def install_cases() -> None:
     check("П-з) пакет не тронут: стоит на своём коммите", "свой коммит копии",
           git(r["пакет"], "log", "-1", "--format=%s").stdout.strip())
 
+    print("— П-м. раскладчик снял обёртку сторожа копии: владелец копии узнаёт это из вести")
+    talking = STAND / "пакет-говорящий-раскладчик"
+    note = "обёртка сторожа снята с хуков и сохранена в harness_shelved_hooks: my-guard.sh"
+    write(talking, "harness/razlozhit-harnes.sh", f"echo 'обычная строка раскладки'\necho '  .claude/settings.json: {note}'\n")
+
+    def talking_layout(archive):
+        real_package = update.пакет
+        update.пакет = lambda: talking
+        try:
+            return update._launch_layout(archive=archive)
+        finally:
+            update.пакет = real_package
+    r = install("обёртка", passing_hook(STAND / "хук-обёртка"), Counter(), forward=talking_layout)
+    check("П-м) поставлено", (True, None), (r["итог"].get("поставлено"), r["итог"].get("исключение")))
+    check("П-м) весть владельцу несёт строку раскладчика", True, note in r["сказано"])
+    check("П-м) обычные строки раскладки в весть не идут", False, "обычная строка" in r["сказано"])
+
     print("— П-л. грязь — только слова копии в словаре имён пакета: перенесены в её словарь, постановка идёт")
 
     def own_words(project: Path, package: Path) -> None:

@@ -3248,7 +3248,7 @@ polozhit_v hooks "$PROJECT_DIR/scripts/hooks" ${HOOK_FILES[@]+"${HOOK_FILES[@]}"
 # прежние, и повторная раскладка ничего не «перекрывает» переформатированием.
 SETTINGS_SRC="$HERE/hooks/project-settings.json"
 if python3 -B - "$PROJECT_DIR/.claude/settings.json" "$SETTINGS_SRC" "$LIBTMP/settings.json" <<'PY'
-import json, sys
+import json, re, sys
 old_path, pkg_path, out_path = sys.argv[1:4]
 try:
     old = json.load(open(old_path, encoding="utf-8"))
@@ -3261,6 +3261,36 @@ for key, val in pkg.items():
         merged.setdefault(key, val)
 merged["permissions"] = {**old.get("permissions", {}), **pkg.get("permissions", {})}
 hooks = merged["hooks"] = {ev: list(groups) for ev, groups in old.get("hooks", {}).items()}
+# Сторож команд — один на вызов: два суда подряд складывают цену, а одноразовое «Да» владельца
+# гасит первый, и второй отменяет согласованное. Узнаётся по имени файла: прежняя запись бывает
+# под другим matcher, во второй группе, в кавычках и с абсолютным путём. Простой вызов заменяется
+# пакетным. Обёртка копии судит неизвестно как, поэтому уходит из хуков, но хранится дословно.
+JUDGE, SHELVED = re.compile(r"\bguard_(?:bash|entry|repair)\.py\b"), "harness_shelved_hooks"
+PLAIN = re.compile(r"(?:\S*/)?python3?\s+\S*/scripts/hooks/guard_bash\.py\s*")
+ours = [(ev, g.get("matcher"), h) for ev, groups in pkg["hooks"].items() for g in groups
+        for h in g["hooks"] if JUDGE.search(h.get("command") or "")]
+seen, limit = [], ours[0][2].get("timeout") if ours else None
+for event, groups in hooks.items():
+    kept = []
+    for group in groups:
+        stays = []
+        for hook in group.get("hooks", []):
+            command, place = hook.get("command") or "", (event, group.get("matcher"), hook)
+            if not ours or not JUDGE.search(command):
+                stays.append(hook)
+            elif place in ours and place not in seen:
+                seen.append(place)
+                stays.append(hook)
+            else:
+                if "guard_entry.py" not in command and not PLAIN.fullmatch(re.sub(r"[\"'{}]", "", command)):
+                    shelf = merged.setdefault(SHELVED, [])
+                    shelf.append({"event": event, "matcher": group.get("matcher"), "hook": hook})
+                    print(f"  .claude/settings.json: обёртка сторожа снята с хуков и сохранена в {SHELVED}: {command}")
+                elif hook.get("timeout") not in (None, limit):
+                    print(f"  .claude/settings.json: предел сторожа {hook['timeout']} с заменён пакетным {limit} с")
+        if stays or not group.get("hooks"):
+            kept.append({**group, "hooks": stays} if "hooks" in group else group)
+    hooks[event] = kept
 for event, groups in pkg["hooks"].items():
     have = hooks.setdefault(event, [])
     for group in groups:
@@ -3270,6 +3300,10 @@ for event, groups in pkg["hooks"].items():
             continue
         known = {h.get("command") for h in mine.get("hooks", [])}
         mine["hooks"] = mine.get("hooks", []) + [h for h in group["hooks"] if h.get("command") not in known]
+        # Предел короче пакетного поднимается: хук, снятый по сроку, запись пропускает, а не отменяет.
+        limits = {h.get("command"): h["timeout"] for h in group["hooks"] if h.get("timeout")}
+        mine["hooks"] = [{**h, "timeout": max(h["timeout"], limits[h["command"]])}
+                         if h.get("timeout") and h.get("command") in limits else h for h in mine["hooks"]]
 if merged != pkg:
     with open(out_path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps(merged, indent=2, ensure_ascii=False) + "\n")

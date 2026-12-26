@@ -10,7 +10,9 @@ PreToolUse на Write|Edit|NotebookEdit|Bash. Файл харнеса — пут
 сперва ближайшее к файлу: копия упиралась в «только для чтения» и не знала, куда писать.
 
 Хозяин — установка с EVOLUTION_ROLE=host в harness.conf: она и пишет харнес, и
-отвечает на находки. У неё хук молчит. Пути записи Bash разбирает общий разбор
+отвечает на находки. У неё хук молчит. Сломанный сторож команд закрывает Bash целиком, и
+починить его можно только Edit и Write, поэтому копии открыто ВОССТАНОВЛЕНИЕ его файлов: итог
+правки побайтно равен последнему коммиту, след — в guard_exceptions.log. Пути записи Bash разбирает общий разбор
 orders_write_guard.write_targets (перенаправление, tee, sed -i, cp/mv, dd, python).
 
 Отказ — код 2, причина в stderr. Сбой самого хука — пропуск со строкой в stderr,
@@ -19,10 +21,13 @@ orders_write_guard.write_targets (перенаправление, tee, sed -i, c
 """
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import json
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +40,11 @@ from orders_write_guard import write_targets  # noqa: E402
 
 # Корень — по месту хука, как у сторожа приказов: CLAUDE_PROJECT_DIR — каталог запуска.
 ROOT = Path(os.environ.get("HARNESS_FILES_GUARD_ROOT") or HERE.parent.parent)
+# Каталоги сторожа команд и его библиотек. Предел git заметно короче предела хука в settings.json:
+# снятый по сроку хук запись пропускает, а не отменяет.
+GUARD_DIRS = ("scripts/hooks", "scripts/lib")
+GIT_TIMEOUT_SEC = 5
+DIFF_LINES = 60
 DENY = ("{rel} — это файл харнеса (положен раскладкой, .layout-manifest): у копии только для чтения.\n"
         "Своё — в слой: {nearest}. Все места слоя копии: {places}.\n"
         "Правка самого файла харнеса при обновлении уходит строителю патчем, а раскладка её удержит.\n"
@@ -63,6 +73,63 @@ def harness_files(masks: list) -> set:
     return {rel for rel in manifest.body if not any(fnmatch.fnmatchcase(rel, m) for m in masks)}
 
 
+def committed(rel: str) -> bytes | None:
+    """Файл из последнего коммита; None — в коммите его нет. Молчащий git — TimeoutExpired."""
+    done = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:./{rel}"], capture_output=True,
+                          timeout=GIT_TIMEOUT_SEC)
+    return done.stdout if done.returncode == 0 else None
+
+
+def after_write(tool: str, tool_input: dict, before: bytes) -> bytes | None:
+    """Содержимое файла после вызова; None — вызов не Write и не точный Edit."""
+    if tool == "Write":
+        return tool_input["content"].encode()
+    if tool != "Edit":
+        return None
+    old, new = tool_input["old_string"].encode(), tool_input["new_string"].encode()
+    if not old or before.count(old) != 1 and not tool_input.get("replace_all"):
+        return None
+    return before.replace(old, new)
+
+
+def leave_trace(rel: str) -> bool:
+    try:
+        with open(os.path.join(config.log_dir(), "guard_exceptions.log"), "a", encoding="utf-8") as log:
+            log.write(json.dumps({"ts": time.time(), "reason": "дверь: восстановление файла сторожа",
+                                  "detail": f"{ROOT / rel}: содержимое последнего коммита"},
+                                 ensure_ascii=False) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def restore_door(payload: dict, rel: str) -> tuple[bool, str]:
+    """(открыта, пояснение к отказу): вернуть испорченный файл сторожа к последнему коммиту.
+
+    Право не править, а восстановить: итог обязан побайтно равняться коммиту. Bash при сломанном
+    стороже закрыт, поэтому «git checkout» недоступен, а отказ показывает, чем файл отличается.
+    """
+    if payload["tool_name"] == "Bash" or os.path.dirname(rel) not in GUARD_DIRS:
+        return False, ""
+    try:
+        whole = committed(rel)
+    except (OSError, subprocess.TimeoutExpired) as trouble:
+        return False, ("\nВосстановить файл сторожа к последнему коммиту можно, но git не ответил "
+                       f"({type(trouble).__name__}): машина перегружена. Повтори тот же вызов.")
+    path = ROOT / rel
+    before = path.read_bytes() if path.is_file() else b""
+    if whole is None or before == whole:
+        return False, ""
+    if after_write(payload["tool_name"], payload["tool_input"], before) == whole:
+        return (True, "") if leave_trace(rel) else (False, "\nВосстановление закрыто: след в журнал не записан.")
+    now, then = (text.decode("utf-8", "replace").splitlines() for text in (before, whole))
+    lines = list(difflib.unified_diff(now, then, "сейчас", "последний коммит", lineterm="", n=1))
+    more = f"\n… ещё строк: {len(lines) - DIFF_LINES}" if len(lines) > DIFF_LINES else ""
+    return False, ("\nФайл сторожа испорчен? Восстановить его можно: одна правка Edit или Write, после которой он "
+                   "побайтно равен последнему коммиту. Сломан сам коммит — чинит обновление харнеса, оно идёт "
+                   "мимо хуков. Отличия:\n" + "\n".join(lines[:DIFF_LINES]) + more)
+
+
 def nearest_place(rel: str, places: list) -> str:
     """Место слоя в каталоге файла; нет такого — новый файл рядом: опись его не знает."""
     folder = os.path.dirname(rel)
@@ -79,7 +146,8 @@ def relative(path: str, root_real: str) -> str | None:
 
 def main() -> int:
     try:
-        targets = write_targets(json.loads(sys.stdin.read()))
+        payload = json.loads(sys.stdin.read())
+        targets = write_targets(payload)
         if not targets or is_host() or not (ROOT / layout_manifest.MANIFEST_NAME).is_file():
             return 0
         places = yaml_fast.load((ROOT / "harness" / "config" / "copy-layer.yaml")
@@ -96,8 +164,11 @@ def main() -> int:
         print(MANIFEST_DENY, file=sys.stderr)
         return 2
     if hit:
+        restored, note = restore_door(payload, hit)
+        if restored:
+            return 0
         print(DENY.format(rel=hit, nearest=nearest_place(hit, places),
-                          places="; ".join(p["место"] for p in places)), file=sys.stderr)
+                          places="; ".join(p["место"] for p in places)) + note, file=sys.stderr)
         return 2
     return 0
 

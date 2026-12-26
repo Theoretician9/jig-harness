@@ -106,6 +106,34 @@ def _напечатать_строки_описи(вывод: str) -> None:
             print(f"[обновление] {строка}")
 
 
+# Раскладчик снял обёртку сторожа команд или заменил его предел: запреты обёртки больше не действуют,
+# и владелец копии обязан это узнать, а не найти.
+SETTINGS_LINE = ".claude/settings.json: "
+SETTINGS_NOTES = "settings-notes.txt"
+
+
+def _settings_lines(stdout: str) -> list:
+    lines = [line.strip() for line in stdout.splitlines()]
+    return [line.removeprefix(SETTINGS_LINE) for line in lines if line.startswith(SETTINGS_LINE)]
+
+
+def _keep_settings_lines(stdout: str, archive) -> None:
+    """В журнал обновления и в архив раскладки: весть владельцу собирается по архиву."""
+    lines = _settings_lines(stdout)
+    for line in lines:
+        print(f"[обновление] {SETTINGS_LINE}{line}")
+    if lines and archive is not None:
+        Path(archive).mkdir(parents=True, exist_ok=True)
+        (Path(archive) / SETTINGS_NOTES).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _settings_words(archive) -> str:
+    notes = Path(archive) / SETTINGS_NOTES if archive else None
+    if notes is None or not notes.is_file():
+        return ""
+    return f" Настройки хуков: {_named(notes.read_text(encoding='utf-8').splitlines())}."
+
+
 # Бюджет §3.5: ожидание замка раскладки (300 с) и сама раскладка. Постоянная модуля,
 # а не литерал: проба подменяет предел, а не спит его целиком.
 LAYOUT_TIMEOUT_SEC = 900
@@ -302,6 +330,7 @@ def _launch_layout(archive=None, rollback_of=None, timeout=LAYOUT_TIMEOUT_SEC):
     if done.returncode != 0:
         return LayoutFailed(done.returncode, _layout_tail(done.stdout, done.stderr))
     _напечатать_строки_описи(done.stdout)
+    _keep_settings_lines(done.stdout, archive)
     if rollback_of is None:
         _save_seed_view(done.stdout)
     return True

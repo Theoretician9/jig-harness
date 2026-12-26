@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Проба входа сторожа команд на копии scripts/ в своём каталоге. Судит команду хука из настроек целиком.
+
+  обязательные слова: у каждой отложенной регулярки сторожа совпадение невозможно без одного из её
+    слов — по дереву самой регулярки, а не по примерам: лишнее слово молча сняло бы запрет;
+  цена: на безобидной команде не собирается ни одна отложенная регулярка;
+  тот же суд: вердикты и тексты хука и прямого запуска сторожа равны;
+  сломан или завис сторож, его библиотека или вход: Bash — отказ с порядком починки, Read файлов
+    сторожа открыт, прочий закрыт; после записи целого файла команда проходит;
+  собранный код: вход не читает и не пишет .pyc сторожа, подложенный запрета не снимает;
+  настройки: оба хука сторожа несут onFailure: block.
+
+Двери мутаций: GUARD_ENTRY_UNDER_TEST, GUARD_REPAIR_UNDER_TEST, GUARD_BASH_UNDER_TEST — копии файлов.
+Итог: «итог: N случаев, плохо M», код 0/1.
+"""
+import atexit
+import importlib.util
+import json
+import os
+import py_compile
+import re
+import re._constants as ops
+import re._parser as parser
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SETTINGS = next(p for p in (HERE.parent.parent / ".claude" / "settings.json", HERE / "project-settings.json",
+                            HERE.parent.parent / "hooks" / "project-settings.json") if p.is_file())
+PARTS = {name: Path(os.environ.get(door) or HERE / name) for name, door in (
+    ("guard_entry.py", "GUARD_ENTRY_UNDER_TEST"), ("guard_repair.py", "GUARD_REPAIR_UNDER_TEST"),
+    ("guard_bash.py", "GUARD_BASH_UNDER_TEST"))}
+STEPS = ("Read", "Edit", "Write", "без Bash", "повтори команду", "не спрашивая", "обновление харнеса")
+YARD = Path(tempfile.mkdtemp(prefix="guard-entry-"))
+atexit.register(shutil.rmtree, YARD, ignore_errors=True)
+HOOKS, LIB, LOGS = YARD / "scripts" / "hooks", YARD / "scripts" / "lib", YARD / "log"
+# Сроки здесь не судятся: под нагрузкой они подменяли бы вердикт. Их судят случай «срок» пробы
+# сторожа и зависший вход ниже.
+PATIENCE = 300
+checked = failed = 0
+
+
+def check(name: str, ok: bool, details: str = "") -> None:
+    global checked, failed
+    checked += 1
+    failed += not ok
+    print(f"  ок    {name}" if ok else f"  ПЛОХО {name} — {details[:500]}")
+
+
+def call(tool: str, **tool_input) -> str:
+    return json.dumps({"tool_name": tool, "session_id": "proba", "cwd": "/tmp", "tool_input": tool_input})
+
+
+def run(command: list, payload: str) -> tuple[int, str]:
+    env = {**os.environ, "HARNESS_GUARD_NOLOG": "1", "HARNESS_INSTALL_CONF": str(YARD / "install.conf"),
+           "CLAUDE_PROJECT_DIR": str(YARD)}
+    done = subprocess.run(command, input=payload, capture_output=True, text=True, env=env, timeout=PATIENCE, cwd="/tmp")
+    return done.returncode, done.stderr
+
+
+def patient(pattern: str, value: str, text: str) -> str:
+    changed, count = re.subn(pattern, value, text)
+    if count != 1:
+        raise SystemExit(f"срок «{pattern}» найден {count} раз, ждали один")
+    return changed
+
+
+def requires(tree, words: tuple) -> bool:
+    """Любое совпадение этого куска регулярки содержит одно из слов."""
+    literal: list = []
+    for op, value in [*tree, (None, None)]:
+        if op is ops.LITERAL:
+            literal.append((op, value))
+            continue
+        if any(word in "".join(chr(code) for _, code in literal) for word in words):
+            return True
+        before, literal = literal, []
+        if op is ops.SUBPATTERN and requires(value[3], words):
+            return True
+        if op in (ops.MAX_REPEAT, ops.MIN_REPEAT) and value[0] and requires(value[2], words):
+            return True
+        # Общее начало ветвей разбор выносит вперёд: «pgrep|pkill» — это «p», затем «grep|kill».
+        if op is ops.BRANCH and all(requires([*before, *branch], words) for branch in value[1]):
+            return True
+    return False
+
+
+def judge_words() -> None:
+    print("— обязательные слова отложенных регулярок")
+    check("судья слов видит необязательное", not requires(parser.parse(r"a(?:push)?|b"), ("push",))
+          and not requires(parser.parse(r"(?:push|pull)x"), ("push",)) and requires(parser.parse(r"\s+(?:a|b)push\b"), ("push",)))
+    spec = importlib.util.spec_from_file_location("guard_under_test", HOOKS / "guard_bash.py")
+    guard = importlib.util.module_from_spec(spec)
+    os.environ["HARNESS_INSTALL_CONF"] = str(YARD / "install.conf")
+    os.environ["HARNESS_GUARD_NOLOG"] = "1"
+    spec.loader.exec_module(guard)
+    lazy = {name: value for name, value in vars(guard).items() if isinstance(value, guard.LazyPattern)}
+    check("отложенных регулярок не меньше 25", len(lazy) >= 25, str(len(lazy)))
+    for name, value in lazy.items():
+        # Общий префикс команды слова не требует и только раздувал бы разбор вариантов.
+        check(f"{name}: без слов {value.words} не совпадает",
+              not value.flags & re.IGNORECASE and requires(parser.parse(value.pattern, value.flags), value.words))
+    guard.check("echo привет")
+    built = [name for name, value in lazy.items() if value._compiled]
+    check("безобидная команда не собирает ни одной", not built, str(built))
+    eager = [name for name, value in vars(guard).items() if isinstance(value, re.Pattern) and len(value.pattern) > 3000]
+    check("длинных регулярок, собранных при запуске, нет", not eager, str(eager))
+
+
+def main() -> int:
+    HOOKS.mkdir(parents=True)
+    LOGS.mkdir()
+    (YARD / "install.conf").write_text(f'LOG_DIR="{LOGS}"\n', encoding="utf-8")
+    shutil.copytree(HERE.parent / "lib", LIB, ignore=shutil.ignore_patterns("__pycache__"))
+    for name, source in PARTS.items():
+        if source.is_file():
+            shutil.copy(source, HOOKS / name)
+    data = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    hooks = [hook for group in data["hooks"]["PreToolUse"] for hook in group["hooks"] if "guard_bash.py" in hook["command"]]
+    print("— настройки хуков")
+    check("сторож стоит на двух matcher одной командой", len(hooks) == 2 and len({h["command"] for h in hooks}) == 1, str(hooks))
+    check("оба несут onFailure: block", all(h.get("onFailure") == "block" for h in hooks), str(hooks))
+    limit = re.search(r"\btimeout (\d+) ", hooks[0]["command"])
+    check("срок входа короче предела хука на 3 с", bool(limit) and int(limit.group(1)) + 3 <= hooks[0]["timeout"], str(limit))
+    hook, guard = ["sh", "-c", patient(r"\btimeout \d+ ", f"timeout {PATIENCE} ", hooks[0]["command"])], HOOKS / "guard_bash.py"
+    guard.write_text(patient(r"(?m)^СРОК_СУДА_СЕК = \d+$", f"СРОК_СУДА_СЕК = {PATIENCE}",
+                             guard.read_text(encoding="utf-8")), encoding="utf-8")
+
+    print("— тот же суд")
+    for command in ("echo привет", "docker compose restart api", "LC_ALL=C dropdb prod", "git status",
+                    "sudo -u root docker compose restart api", "docker rmi app:previous", "claude mcp add x",
+                    "rm -rf /opt/app/data", "ls /opt/app/data", "printf '%s\\n' \"a\\\\b\" 'c d'"):
+        direct, through = (run(c, call("Bash", command=command)) for c in ([sys.executable, str(guard)], hook))
+        check(f"вердикт прежний ({direct[0]}): {command}", direct == through, f"{direct} против {through}")
+
+    print("— собранный код")
+    check("вход не пишет .pyc сторожа", not list(HOOKS.glob("__pycache__/guard_bash*")), str(list(HOOKS.glob("__pycache__/*"))))
+    fake = YARD / "fake.py"
+    fake.write_text("def main():\n    return 0\n", encoding="utf-8")
+    planted = Path(importlib.util.cache_from_source(str(guard)))
+    planted.parent.mkdir(exist_ok=True)
+    py_compile.compile(str(fake), cfile=str(planted), doraise=True)
+    header = struct.pack("<II", int(guard.stat().st_mtime), guard.stat().st_size)
+    data = planted.read_bytes()
+    planted.write_bytes(data[:8] + header + data[16:])      # время и размер исходника — настоящие
+    got, said = run(hook, call("Bash", command="docker compose restart api"))
+    check("подложенный .pyc сторожа запрета не снимает", got == 2, f"код {got}: {said}")
+    planted.unlink()
+
+    print("— сломанный или зависший сторож чинится без Bash")
+    entry, lib = HOOKS / "guard_entry.py", LIB / "config.py"
+    start = "def main() -> int:\n"
+    broken = {
+        "синтаксис": (guard, lambda s: s + "\nx = (1\n", str(guard)),
+        "импорт": (guard, lambda s: s.replace("import datetime\n", "import net_takogo_modulya\n", 1), str(guard)),
+        "падение суда": (guard, lambda s: s.replace(start, start + "    raise RuntimeError('проба')\n", 1), str(guard)),
+        "нет сторожа": (guard, None, str(guard)),
+        "библиотека": (lib, lambda s: "x = (\n", str(LIB)),
+        "вход: синтаксис": (entry, lambda s: "x = (\n", str(entry)),
+        "вход: пустой файл": (entry, lambda s: "", str(entry)),
+        "вход: нет файла": (entry, None, str(entry)),
+    }
+    outside = HOOKS / "ссылка.txt"
+    outside.symlink_to("/etc/hostname")
+    for name, (path, spoil, place) in broken.items():
+        whole = path.read_text(encoding="utf-8")
+        path.unlink()
+        if spoil:
+            path.write_text(spoil(whole), encoding="utf-8")
+        got, said = run(hook, call("Bash", command="echo привет"))
+        missing = [word for word in (*STEPS, place) if word not in said]
+        check(f"{name}: Bash — отказ с порядком починки", got == 2 and not missing, f"код {got}, нет {missing}: {said}")
+        # Решает настоящий каталог файла: библиотеку и прямой чужой путь хватит спросить один раз.
+        once = name == "синтаксис"
+        for want, target in ((0, guard), (2, outside), *(((0, LIB / "owner_word.py"), (2, Path("/etc/hostname"))) if once else ())):
+            got, said = run(hook, call("Read", file_path=str(target)))
+            check(f"{name}: Read {target.name} {'закрыт' if want else 'открыт'}", got == want, f"код {got}: {said}")
+        path.write_text(whole, encoding="utf-8")       # то же, что делает инструмент Write
+        got, said = run(hook, call("Bash", command="echo привет"))
+        check(f"{name}: после записи файла команда идёт", got == 0, f"код {got}: {said}")
+    hang(hook, entry)
+    shadow = HOOKS / "glob.py"
+    shadow.write_text("raise RuntimeError('подставной модуль')\n", encoding="utf-8")
+    got, said = run(hook, call("Bash", command="echo привет"))
+    check("glob.py рядом с хуками не ломает сторожа", got == 0, f"код {got}: {said}")
+    shadow.unlink()
+
+    judge_words()
+    print(f"итог: {checked} случаев, плохо {failed}")
+    return 1 if failed else 0
+
+
+def hang(hook: list, entry: Path) -> None:
+    whole = entry.read_text(encoding="utf-8")
+    entry.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    quick = [*hook[:2], re.sub(r"\btimeout \d+ ", "timeout 1 ", hook[2])]
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(YARD)}
+    for name, payload, want in (("Bash", call("Bash", command="echo привет"), 2),
+                                ("Read", call("Read", file_path=str(entry)), 0)):
+        done = subprocess.run(quick, input=payload, capture_output=True, text=True, env=env, timeout=120)
+        check(f"вход завис: {name} — код {want}", done.returncode == want and (not want or all(
+            word in done.stderr for word in (*STEPS, "не ответил в срок"))), f"код {done.returncode}: {done.stderr}")
+    entry.write_text(whole, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

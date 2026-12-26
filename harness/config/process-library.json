@@ -1442,6 +1442,7 @@
       "запуск": "хук",
       "статус": "работает",
       "файлы": [
+        "scripts/hooks/guard_entry.py",
         "scripts/hooks/guard_bash.py"
       ],
       "доля_нагрузки": {

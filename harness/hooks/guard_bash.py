@@ -284,6 +284,34 @@ _WRAP = (r"(?:(?:" + _с_флагами("docker", _DOCKER_С_ДОВОДОМ)
 # «git -C /path push», «docker compose -f file.yml restart» (В-2).
 _FLAGS = r"(?:-\S+(?:\s+[^-\s]\S*)?\s+)*"
 
+
+class LazyPattern:
+    """Регулярка, которая собирается, только когда в тексте есть одно из её обязательных слов.
+
+    Префикс команды длинный: сборка всех правил с ним стоила секунды процессора на КАЖДУЮ команду,
+    и под нагрузкой сторож не укладывался в срок. Без обязательного слова совпадения нет, и собирать
+    нечего. Обязательность слов судит проба по дереву самой регулярки: слово, без которого правило
+    всё же могло бы совпасть, снимало бы запрет.
+    """
+
+    def __init__(self, words: tuple, pattern: str, flags: int = 0):
+        self.words, self.pattern, self.flags, self._compiled = words, pattern, flags, None
+
+    def _for(self, text: str):
+        if not any(word in text for word in self.words):
+            return None
+        if self._compiled is None:
+            self._compiled = re.compile(self.pattern, self.flags)
+        return self._compiled
+
+    def search(self, text: str):
+        compiled = self._for(text)
+        return compiled.search(text) if compiled else None
+
+    def finditer(self, text: str):
+        compiled = self._for(text)
+        return compiled.finditer(text) if compiled else iter(())
+
 # Беда — НЕ «MCP включён», а «на токене появился второй потребитель
 # getUpdates»: он убивает живой канал с владельцем. Первая редакция правила
 # требовала пустого набора MCP от ЛЮБОГО запуска claude и вместе с телеграмом
@@ -292,17 +320,20 @@ _FLAGS = r"(?:-\S+(?:\s+[^-\s]\S*)?\s+)*"
 # под воображаемый.
 #
 # 1. Телеграм-канал плагина: ровно он и забирает getUpdates.
-TELEGRAM_CHANNEL = re.compile(
+TELEGRAM_CHANNEL = LazyPattern(
+    ("telegram",),
     _POS + r"claude\s+(?:\S+\s+)*?--channels[=\s]\S*telegram", re.MULTILINE
 )
 # 2. Телеграм среди серверов переданного набора MCP.
-TELEGRAM_MCP = re.compile(
+TELEGRAM_MCP = LazyPattern(
+    ("--mcp-config",),
     _POS + r"claude\s+(?:\S|\s)*?--mcp-config[^\n]*telegram", re.MULTILINE
 )
 # 3. Правка состава MCP: включённый однажды телеграм переживёт сессию.
 #    Чтение (list, get) безобидно и разрешено — запрет читать состав только
 #    заставлял бы лезть в файлы руками.
-MCP_MUTATE = re.compile(
+MCP_MUTATE = LazyPattern(
+    ("mcp",),
     _POS + r"claude\s+mcp\s+"
     r"(?:add|add-json|add-from-claude-desktop|remove|enable|disable|reset-project-choices)\b",
     re.MULTILINE,
@@ -311,7 +342,8 @@ MCP_MUTATE = re.compile(
 #    scripts/claude-run.sh; голый `claude` из оболочки модели приходит без неё
 #    (спека личности и политики, путь 16). Имя команды — как слово: `claude-run.sh`
 #    сюда не попадает. Не модель: подкоманды и справка.
-CLAUDE_МИМО_НОСИТЕЛЯ = re.compile(
+CLAUDE_МИМО_НОСИТЕЛЯ = LazyPattern(
+    ("claude",),
     _POS + r"(?:[\w.~$/-]*/)?claude(?![\w-])"
     r"(?!\s+(?:--version|-v|--help|-h|plugin|mcp|auth|doctor|update|install)(?![\w-]))",
     re.MULTILINE,
@@ -331,7 +363,8 @@ _ЭТАЛОН = (r"[\"']?(?:" + re.escape(_ПУТЬ_ЭТАЛОНА) + r"(?:/[^\s
 # Заякорено на позицию команды (В-3): незаякоренный паттерн блокировал
 # «echo '...docker compose restart...'» и grep по документации.
 # docker-compose (v1) — синоним; флаги между compose и restart — тоже он (В-2).
-COMPOSE_RESTART = re.compile(
+COMPOSE_RESTART = LazyPattern(
+    ("restart",),
     _POS + r"docker(?:-compose|\s+compose)\s+" + _FLAGS + r"restart\b", re.MULTILINE
 )
 # Чистка образов «всё, что не запущено»: `docker image prune -a` / `docker
@@ -342,7 +375,8 @@ COMPOSE_RESTART = re.compile(
 # этом жив, данные целы — но страховки выката не стало, и вернуть её нечем:
 # образ не восстанавливается. Висячие образы чистятся БЕЗ -a и этим правилом
 # не задеваются.
-PRUNE_ALL = re.compile(
+PRUNE_ALL = LazyPattern(
+    ("prune",),
     _POS + r"docker\s+" + _FLAGS + r"(?:image|system)\s+prune\b[^\n;|&]*"
     r"(?:\s-[a-zA-Z]*a[a-zA-Z]*(?![a-zA-Z-])|\s--all\b)",
     re.MULTILINE,
@@ -351,7 +385,8 @@ PRUNE_ALL = re.compile(
 # отката. Ревью 10.09.2026 показало на живом: `docker rmi app-api:previous` и
 # `docker image rm …:previous` проходили мимо правила, хотя ломают ровно то же —
 # страховку выката (scripts/deploy.sh держит откат на «:previous»).
-RMI_PREVIOUS = re.compile(
+RMI_PREVIOUS = LazyPattern(
+    (":previous",),
     _POS + r"docker\s+" + _FLAGS + r"(?:rmi|image\s+rm)\b[^\n;|&]*:previous\b",
     re.MULTILINE,
 )
@@ -572,7 +607,8 @@ _КИР_ИМЯ = (r"((?=[A-Za-zА-Яа-яЁё0-9_]*[А-Яа-яЁё])"
 # это две команды, и слово после «;» — вызов, а не объявленное имя. Присвоение
 # в новой команде судит КИРИЛЛИЦА_В_ИМЕНИ по позиции команды. Флаг с f или F
 # (`declare -F`, `export -f`) называет ФУНКЦИИ, а кириллические функции bash берёт.
-КИРИЛЛИЦА_В_ОБЪЯВЛЕНИИ = re.compile(
+КИРИЛЛИЦА_В_ОБЪЯВЛЕНИИ = LazyPattern(
+    ("local", "declare", "typeset", "export", "read"),
     _CMD_POS + _PRE + r"(?:local|declare|typeset|export|readonly|read)\s+"
     r"(?:-(?![A-Za-z]*[fF])[A-Za-z]+\s+)*(?:[A-Za-z_][A-Za-z0-9_]*(?:=[^\s;&|]*)?\s+)*" + _КИР_ИМЯ
     + r"(?:=(?!=)|\s|;|$)",
@@ -718,7 +754,8 @@ def _открытие_ssh_без_команды(открытие: str) -> bool:
 # Путь к интерпретатору тут ЛЮБОЙ, а не только системный: прогоны идут
 # `.venv/bin/python -m pytest`, и _BIN (только /usr/bin и соседи) их не видел —
 # правило «прогон уже идёт» молчало на всех настоящих командах проекта.
-PYTEST_CALL = re.compile(
+PYTEST_CALL = LazyPattern(
+    ("pytest",),
     _CMD_POS + _PRE + _WRAP + _PRE + r"(?:[\w.~-]*/)*(?:python[\d.]*\s+-m\s+)?pytest\b",
     re.MULTILINE,
 )
@@ -726,16 +763,18 @@ PYTEST_CALL = re.compile(
 # И-1: уничтожение данных. dropdb — команда сама по себе; drop database/schema/table —
 # только вместе с клиентом БД в позиции команды, иначе ловили бы текст про SQL.
 # Справку и версию dropdb печатает и выходит, только если ключ стоит первым и один.
-DROPDB_CMD = re.compile(_CMD_POS + _PRE + _WRAP + _PRE + _BIN
+DROPDB_CMD = LazyPattern(("dropdb",), _CMD_POS + _PRE + _WRAP + _PRE + _BIN
                         + r"dropdb\b(?![ \t]+--(?:help|version)[ \t]*(?:$|[;&|)]))", re.MULTILINE)
-DB_CLIENT = re.compile(
+DB_CLIENT = LazyPattern(
+    ("psql", "mysql", "mariadb", "mongo"),
     _CMD_POS + _PRE + _WRAP + _PRE + _BIN + r"(?:psql|mysql|mariadb|mongosh?)\b", re.MULTILINE
 )
 DROP_SQL = re.compile(r"\bdrop\s+(?:database|schema|table)\b", re.IGNORECASE)
 # В-2-остаток: «psql -f drop.sql» проходил — SQL лежит в файле и сторожу не
 # виден, а там может быть drop database. Узкий fail-closed (И-1): клиент БД
 # с -f/--file в позиции команды — отказ; -c с явным SQL и текст — проходят.
-DB_FILE_FLAG = re.compile(
+DB_FILE_FLAG = LazyPattern(
+    ("psql", "mysql", "mariadb"),
     _CMD_POS + _PRE + _WRAP + _PRE + _BIN
     + r"(?:psql|mysql|mariadb)\b[^|;&()]*\s(?:-f|--file)(?:[=\s]|$)",
     re.MULTILINE,
@@ -743,26 +782,28 @@ DB_FILE_FLAG = re.compile(
 
 # И-1: rm с рекурсией по каталогам данных/бэкапов. Захватываем аргументы rm до
 # ближайшего разделителя и смотрим компоненты путей.
-RM_CMD = re.compile(_POS + r"rm\s+([^|;&()]*)", re.MULTILINE)
+RM_CMD = LazyPattern(("rm",), _POS + r"rm\s+([^|;&()]*)", re.MULTILINE)
 # И-1: find -delete — то же уничтожение, другой глагол (обход из ревью В-2).
-FIND_CMD = re.compile(_POS + r"find\s+([^|;&()]*)", re.MULTILINE)
+FIND_CMD = LazyPattern(("find",), _POS + r"find\s+([^|;&()]*)", re.MULTILINE)
 PROTECTED_DIRS = {"data", "backup", "backups", "secrets"}
 
 # И-2: docker cp ВНУТРЬ контейнера (второй аргумент вида имя:путь) — ручной выкат.
 # Копирование ИЗ контейнера наружу (логи, дампы) не запрещено; источник может быть
 # и контейнерным (В-2: «docker cp a:b backend:/x» — тоже выкат внутрь).
-DOCKER_CP_IN = re.compile(
+DOCKER_CP_IN = LazyPattern(
+    ("docker",),
     _POS + r"docker\s+cp\s+(?:-\S+\s+)*\S+\s+[^\s:]+:\S+", re.MULTILINE
 )
 
 # Ворота деплоя: git push и запуск deploy.sh сначала спрашивают deploy_guard.py.
 # Флаги между git и push: «git -C /path push» — тот же push (В-2).
-GIT_PUSH = re.compile(_POS + r"git\s+" + _FLAGS + r"push\b", re.MULTILINE)
+GIT_PUSH = LazyPattern(("push",), _POS + r"git\s+" + _FLAGS + r"push\b", re.MULTILINE)
 # Ключи, которые ничего не выкатывают (план, проверка и самотест дампа), ворот не
 # ждут: выкат объявленного продукта проверяется планом ДО согласия владельца, а у
 # «--проверка» ворот нет в самом deploy.sh — стек она не перезапускает. Судится
 # только первый ключ: «--ветка x --проверка» остаётся под воротами (fail-closed).
-DEPLOY_SH = re.compile(
+DEPLOY_SH = LazyPattern(
+    ("deploy.sh",),
     _CMD_POS + _PRE + r"(?:(?:bash|sh)\s+)?\S*deploy\.sh\b"
     r"(?!\s+--(?:план|проверка|selftest-dump)(?:\s|$|[;&|)]))",
     re.MULTILINE,
@@ -774,15 +815,18 @@ DEPLOY_LINK_ARGS = re.compile(r"[^;&|()\n]*")
 # себе «/exit» в панель и вышел, а поднять преемника умеет только сторож —
 # смена не состоялась, харнес встал до вмешательства владельца руками.
 # Уход разрешён ровно один: session-warden.sh --rotate-now (выход + подъём).
-TMUX_KILL = re.compile(
+TMUX_KILL = LazyPattern(
+    ("kill-",),
     _POS + r"tmux\s+" + _FLAGS + r"kill-(?:session|server|window|pane)\b([^|;&()]*)", re.MULTILINE
 )
-TMUX_SEND = re.compile(
+TMUX_SEND = LazyPattern(
+    ("send-keys",),
     _POS + r"tmux\s+" + _FLAGS + r"send-keys\b([^|;&()]*)", re.MULTILINE
 )
 # Нагрузка, завершающая агента: команда выхода TUI и клавиши обрыва.
 PANE_QUIT_PAYLOAD = re.compile(r"(?:/exit\b|\bC-c\b|\bC-d\b|\bq\s*!)", re.IGNORECASE)
-KILL_CLAUDE = re.compile(
+KILL_CLAUDE = LazyPattern(
+    ("claude",),
     _POS + r"(?:pkill|killall)\b[^|;&()]*\bclaude\b", re.MULTILINE
 )
 
@@ -832,7 +876,8 @@ def ротация_ведётся_сторожем(now: float | None = None) -> 
         return False
 
 # В-2: нагрузка bash -c '...' / sh -c "..." — команда, разбирается рекурсивно.
-SHELL_C = re.compile(
+SHELL_C = LazyPattern(
+    ("sh", "su"),
     _CMD_POS + _PRE + _BIN + r"(?:bash|sh|dash|zsh|su)\s+(?:-\S+\s+)*-\w*c\s+('[^']*'|\"[^\"]*\"|\S+)",
     re.MULTILINE,
 )
@@ -1974,7 +2019,8 @@ _КУСОК_ЖУРНАЛА = (r"(?:consent-butto|consent-reque|inbox\.json|confi
 # Кусок ищется в ИМЕНИ файла (последняя часть пути): каталог с таким куском в названии не журнал.
 _ИМЯ_С_КУСКОМ = (r"(?:[^\s;&|]*/)?[^\s/;&|]*" + _КУСОК_ЖУРНАЛА
                  + r"[^\s/;&|'\"]*(?=[\s;&|'\")]|$)")
-_ДОПИСКА_В_ЖУРНАЛ = re.compile(
+_ДОПИСКА_В_ЖУРНАЛ = LazyPattern(
+    ("consent", ".json"),
     r">>?[ \t]*['\"]?" + _ИМЯ_С_КУСКОМ
     + r"|\btee\b[^;&|\n]*?\s['\"]?" + _ИМЯ_С_КУСКОМ
     + r"|\bsed\s+-\S*i[^;&|\n]*?\s['\"]?" + _ИМЯ_С_КУСКОМ
@@ -2205,7 +2251,7 @@ def _образцы_гнезда() -> tuple[str, str]:
 _ШАБЛОН_СИМВОЛЫ = re.compile(r"[*?\[]")
 FIND_ЧЕРЕЗ_XARGS = re.compile(r"^\s*\|\s*xargs\b[^;&|]*\brm\b")
 # mv уносит гнездо так же, как rm (сервер теряет сокет), unlink — тот же rm сокета.
-ГЛАГОЛ_СНОСА = re.compile(_POS + r"(rm|unlink|mv)\s+([^|;&()]*)", re.MULTILINE)
+ГЛАГОЛ_СНОСА = LazyPattern(("rm", "unlink", "mv"), _POS + r"(rm|unlink|mv)\s+([^|;&()]*)", re.MULTILINE)
 CD_CMD = re.compile(_CMD_POS + r"(?:cd|pushd)\b([^|;&()]*)", re.MULTILINE)
 
 
@@ -2344,7 +2390,8 @@ def _выборка_обходит_гнездо(токены: list[str], обр�
 # SHELL_C он не подходил. Замер 09.09.2026: `bash -c "docker compose restart x"`
 # сторож отменял, а `eval "docker compose restart x"` пропускал — запрет И-2
 # обходился одним словом. Дыра касалась ВСЕХ правил разом, не только этого.
-EVAL_C = re.compile(
+EVAL_C = LazyPattern(
+    ("eval",),
     _CMD_POS + _PRE + _BIN + r"eval\s+('[^']*'|\"[^\"]*\"|\S+)",
     re.MULTILINE,
 )
@@ -2740,7 +2787,8 @@ def deploy_force(видимое: str) -> bool:
 # Зов писателя тревог на запись из сессии. Родословная процесса ловит скрипт-
 # посредник, а отрыв (`setsid`, `&`) делает сироту без предка claude — его видно
 # только по тексту команды. Чтение (--is-green, --open) не трогаем.
-ALERT_TASK_WRITE = re.compile(
+ALERT_TASK_WRITE = LazyPattern(
+    ("alert-task.py",),
     _CMD_POS + rf"(?:(?:python3?|{_ПРЕФИКС})\s+)*"
     r"(?:\S*/)?alert-task\.py\s+[^|;&()\n]*?--(?:resolve|key)\b", re.MULTILINE)
 
@@ -3201,7 +3249,8 @@ HELPERS_PROBE_TIMEOUT_SEC = 10          # хук ограничен 15 с, ос�
 RESTART_VERBS = ("restart", "stop", "kill", "try-restart", "reload-or-restart", "condrestart")
 POWER_VERBS = ("reboot", "poweroff", "halt", "kexec")
 SERVICE_VERBS = ("restart", "stop", "force-reload")
-POWER_COMMAND = re.compile(
+POWER_COMMAND = LazyPattern(
+    ("reboot", "poweroff", "halt", "shutdown", "systemctl", "service"),
     _POS + r"(?P<cmd>reboot|poweroff|halt|shutdown|systemctl|service)(?![\w./-])(?P<args>[^;&|\n)]*)",
     re.MULTILINE)
 HELPERS_STOP_TEXT = (
@@ -3240,7 +3289,8 @@ OWNER_ROTATE = re.compile(r"session-warden\.sh\b[^;&|\n]*--rotate-now\s+--owner\
 # STATE.md, пуш и выкат у преемника: ворота выката дорабатывающую в счёт смен не берут (shift_agents). Преемник и помощники старой не задеты: правило судит session_id главной сессии.
 _STATE_FILE = r"(?:[^\s;&|<>]*/)?STATE\.md(?![\w.-])"
 # Вызов tg_send.sh — в позиции команды, с кавычками: путь к нему часто стоит в кавычках, и в «видимом» он погашен.
-TG_SEND_CALL = re.compile(
+TG_SEND_CALL = LazyPattern(
+    ("tg_send.sh",),
     _CMD_POS + _PRE + r"(?:(?:bash|sh|source|\.)\s+(?:-\S+\s+)*)?[\"']?(?:[^\s;&|<>\"']*/)?tg_send\.sh(?![\w.-])",
     re.MULTILINE)
 # Входящие и запись STATE.md — по «видимому»: слово в кавычках рассказ, а не путь.
@@ -3432,7 +3482,7 @@ def restart_while_helpers(видимое: str, cmd: str) -> str | None:
 # [Makefile:226: smoke] Terminated») — счёт в мусор, красные неразобраны;
 # до того та же беда трижды уносила прогон вместе с логом
 # ([[background-work-dies-with-the-session]]).
-ФОНОМ = re.compile(_CMD_POS + _PRE + r"(?:setsid|systemd-run)\b", re.MULTILINE)
+ФОНОМ = LazyPattern(("setsid", "systemd-run"), _CMD_POS + _PRE + r"(?:setsid|systemd-run)\b", re.MULTILINE)
 # Сборка тестов (--collect-only) — две секунды и не прогон; она стоит первой
 # строкой самих прогонов, запрещать её значит запретить проверку перед ними.
 БЕЗ_ПРОГОНА = re.compile(r"--collect-only|--version|--help\b")
@@ -3593,7 +3643,8 @@ def прогон_в_сессии(cmd: str) -> str | None:
 # _CMD_POS: без этих префиксов правило ловило разовый вызов и пропускало вечное
 # ожидание, ради которого заводилось.
 _УСЛОВИЕ = r"(?:(?:until|while|if|elif|do|then|else)\s+|!\s*)*"
-PGREP_CALL = re.compile(
+PGREP_CALL = LazyPattern(
+    ("pgrep", "pkill"),
     _CMD_POS + _УСЛОВИЕ + _PRE + _BIN + r"(pgrep|pkill)\s+([^\n;&|()]*)",
     re.MULTILINE,
 )

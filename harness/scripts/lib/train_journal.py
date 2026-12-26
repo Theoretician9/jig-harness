@@ -202,7 +202,7 @@ def cut_slice(journal: Path, project: Path | str, package: Path | str, package_s
         ["git", "-C", str(package), "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0
     master = git(project, "rev-parse", "--verify", "-q", "master")
     pinned = journal_pair(journal, sha) if in_history else ""
-    project_sha = (red_fixed(journal, project, pinned, sha, master) or pinned or master) if in_history else ""
+    project_sha = (red_fixed(journal, project, package, pinned, sha, master) or pinned or master) if in_history else ""
     return {"срез_проекта": project_sha, "срез_пакета": sha} if project_sha else None
 
 
@@ -248,6 +248,49 @@ def project_only_tip(results: Path, project: Path | str, package: Path | str, pr
     return tip
 
 
+def moved_files(repo: Path | str, since: str, now: str, deleted: bool) -> list[str] | None:
+    """Файлы сдвига since..now (deleted — и удалённые); None — git сдвига не построил."""
+    kinds = [] if deleted else ["--diff-filter=d"]
+    done = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", "diff", "--name-only", "--no-renames",
+                           "-z", *kinds, f"{since}..{now}"], capture_output=True, text=True)
+    return [path for path in done.stdout.split("\0") if path] if since and done.returncode == 0 else None
+
+
+def blob(repo: Path | str, sha: str, path: str) -> bytes | None:
+    done = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{sha}:{path}"], capture_output=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def unmatched(project: Path | str, package: Path | str, since: dict, pair: dict) -> list[str] | None:
+    """Файлы проекта, сдвинутые в нём или в пакете после пары since и разные в коммитах pair; None — сдвиг
+    не построен. Сверяются коммиты, замок не нужен.
+
+    Удалённое в проекте не судится: очередь его из пакета не убирает."""
+    ours = moved_files(project, since["срез_проекта"], pair["срез_проекта"], deleted=False)
+    theirs = moved_files(package, since["срез_пакета"], pair["срез_пакета"], deleted=True)
+    if ours is None or theirs is None:
+        return None
+    # Соседи пакета — одна таблица соответствий, у гейта сверки; имя с дефисом иначе не импортируется.
+    spec = importlib.util.spec_from_file_location(
+        "compare_with_package", Path(__file__).resolve().parent.parent / "compare-with-package.py")
+    compare = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    skills, apart = compare.скилы_наборов(Path(package)), []
+    for path in {*ours, *filter(None, map(compare.место_в_проекте, theirs))}:
+        twin = compare.место_в_пакете(path)
+        if twin is None or compare.живой(path, skills):
+            continue
+        mine, packed = blob(project, pair["срез_проекта"], path), blob(package, pair["срез_пакета"], twin)
+        if mine is None or packed is None or compare.сравнимое(path, mine) != compare.сравнимое(path, packed):
+            apart.append(path)
+    return sorted(apart)
+
+
+def coherent(project: Path | str, package: Path | str, since: dict, pair: dict) -> bool:
+    """Согласована ли пара без метки очереди: расхождений нет, и это проверено."""
+    return unmatched(project, package, since, pair) == []
+
+
 def queue_pair(project: Path | str, package: Path | str) -> tuple[str, str] | None:
     """(коммит проекта метки, HEAD пакета) без замка очереди, или None.
 
@@ -261,9 +304,11 @@ def queue_pair(project: Path | str, package: Path | str) -> tuple[str, str] | No
     return (sha, head) if sha and is_ancestor(project, sha, "master") else None
 
 
-def red_fixed(journal: Path, project: Path | str, pinned: str, package_sha: str, master: str) -> str:
-    """master, если последний ход с воротами не поехал красными на паре (pinned, package_sha), а сдвиг
-    pinned..master задел красную (выбор select-checks, как reds_untouched); иначе "".
+def red_fixed(journal: Path, project: Path | str, package: Path | str, pinned: str, package_sha: str,
+              master: str) -> str:
+    """master, если последний ход с воротами не поехал красными на паре (pinned, package_sha), сдвиг
+    pinned..master задел красную (выбор select-checks, как reds_untouched) и пакет его файлы уже несёт
+    (coherent); иначе "". Без сверки ворота судили бы новый проект, а уехал бы старый пакет.
 
     Красное, которое чинит коммит только проекта (карта, проверка), иначе не ушло бы без коммита
     пакета: пара липла к срезу отказа, и каждый заход писал «срез не изменился» (19.12)."""
@@ -275,7 +320,9 @@ def red_fixed(journal: Path, project: Path | str, pinned: str, package_sha: str,
             and last.get("состояние") in RED_STATES
             and (last.get("срез_проекта"), last.get("срез_пакета")) == (pinned, package_sha)):
         return ""
-    return master if reds_touched(Path(project), pinned, master, reds) else ""
+    pair = {"срез_проекта": pinned, "срез_пакета": package_sha}
+    fits = coherent(project, package, pair, {**pair, "срез_проекта": master})
+    return master if fits and reds_touched(Path(project), pinned, master, reds) else ""
 
 
 def previous_green(journal: Path, project: Path | str, since: str, window: int) -> dict | None:

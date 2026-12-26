@@ -506,6 +506,8 @@ done
 проверка "замок агента"   python3 scripts/agent-lock-check.py
 проверка "замок-самотест" python3 scripts/agent-lock-check.py --selftest
 проверка "сторож команд"  python3 scripts/hooks/test_guard_bash.py
+проверка "вход сторожа команд" python3 scripts/hooks/test_guard_entry.py
+проверка "раскладка: один сторож команд" python3 scripts/test_layout_guard_hook_merge.py
 проверка "ворота выката"  python3 scripts/test_deploy_guard.py
 проверка "свои процессы"  python3 scripts/test_deploy_guard_own_user.py
 проверка "два агента"     python3 scripts/test_deploy_guard_two_agents.py

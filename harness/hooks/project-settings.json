@@ -35,8 +35,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_bash.py",
-            "timeout": 15
+            "command": "i=$(cat); printf '%s' \"$i\" | timeout 12 python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_entry.py $CLAUDE_PROJECT_DIR/scripts/hooks/guard_bash.py; c=$?; case $c in 40) exit 0;; 42) exit 2;; esac; printf '%s' \"$i\" | python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_repair.py $c",
+            "timeout": 15,
+            "onFailure": "block"
           }
         ]
       },
@@ -45,8 +46,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_bash.py",
-            "timeout": 15
+            "command": "i=$(cat); printf '%s' \"$i\" | timeout 12 python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_entry.py $CLAUDE_PROJECT_DIR/scripts/hooks/guard_bash.py; c=$?; case $c in 40) exit 0;; 42) exit 2;; esac; printf '%s' \"$i\" | python3 $CLAUDE_PROJECT_DIR/scripts/hooks/guard_repair.py $c",
+            "timeout": 15,
+            "onFailure": "block"
           },
           {
             "type": "command",
@@ -70,7 +72,7 @@
           {
             "type": "command",
             "command": "python3 $CLAUDE_PROJECT_DIR/scripts/hooks/harness_files_guard.py",
-            "timeout": 5
+            "timeout": 12
           },
           {
             "type": "command",
@@ -132,7 +134,7 @@
           {
             "type": "command",
             "command": "python3 $CLAUDE_PROJECT_DIR/scripts/hooks/harness_files_guard.py",
-            "timeout": 5
+            "timeout": 12
           },
           {
             "type": "command",

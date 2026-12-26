@@ -686,7 +686,9 @@ def publish(ctx: Context, package_sha: str = "", notes: str | None = None,
         out.write_text(notes.rstrip("\n") + "\n", encoding="utf-8")
         args += ["--заметки-поезда", str(out)]
     # Вывод — в файлы, не в трубу: ушедший в свой сеанс потомок держал бы трубу, а файл читается сразу.
-    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+    # Находки publish.sh режет по байтам: оборванная буква не должна ронять ход до записи дня и вести.
+    text = {"mode": "w+", "encoding": "utf-8", "errors": "replace"}
+    with tempfile.TemporaryFile(**text) as out, tempfile.TemporaryFile(**text) as err:
         proc = subprocess.Popen(["bash", str(ctx.project / "scripts" / "publish.sh"), "--поезд", *args],
                                 stdout=out, stderr=err, text=True, start_new_session=True)
         started = time.monotonic()
@@ -746,7 +748,8 @@ def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]
     уехавший с выпущенным проектом (shipped): его везёт publish.sh. Окно хода — первые per_turn прицепов (повтор после красных — все). Пара — та,
     что судил постоянный прогон (master_gates_cut), иначе: пакет — последний прицеп окна, проект — из записанной пары
     этого пакета (journal_cut), без неё — по последней метке очереди (её очередь ставит под своим замком) на коммитах окна,
-    и дальше по слияниям очереди без файлов пакета (project_only_tip); прицепом они не считаются. Меток нет —
+    и дальше по слияниям очереди без файлов пакета (project_only_tip); прицепом они не считаются. После
+    красного отказа проект берётся и мимо метки (red_fix_pair). Меток нет —
     HEAD без пары: master и HEAD пакета читаются без замка очереди и не согласованы, срез проекта
     publish.sh снимает под замком; train.cut называет это «без_метки»."""
     head = heads(ctx)
@@ -764,8 +767,29 @@ def carried(ctx: Context, prev: dict | None, bounded: bool) -> tuple[dict, dict]
             tip = train_journal.project_only_tip(ctx.log / "merge-queue" / "итоги", ctx.project, ctx.package,
                                                  pair["срез_проекта"], window[-1])
             pair = {**pair, "срез_проекта": tip}
+            if not bounded:
+                pair = red_fix_pair(ctx, prev, pair)
             return pair, {**cut, **pair}
     return head, {**cut, **head, "без_метки": True}
+
+
+def red_fix_pair(ctx: Context, prev: dict, pair: dict) -> dict:
+    """Пара после красного отказа: проект — master, если сдвиг от среза отказа задел красную, иначе сам
+    срез отказа (проверенный дважды не проверяется); оба — только новее метки и согласованными с пакетом.
+
+    26.12 починка легла прямым коммитом в проект и пакет без метки: срез брал проект без неё, а пакет с
+    ней, и поезд час ждал чужого слияния. Прямой коммит ворот очереди не проходил — его судят красные
+    прошлого хода и все ворота этого."""
+    last, master = last_refusal(ctx), git(ctx.project, "rev-parse", "--verify", "-q", "master")
+    reds, old = set(red_names(last)), last.get("срез_проекта")
+    if not (reds and old and last.get("решение") == "не поехал" and last.get("состояние") in RED_STATES):
+        return pair
+    for sha in dict.fromkeys((master, old)):
+        fits = (sha != pair["срез_проекта"] and train_journal.is_ancestor(ctx.project, pair["срез_проекта"], sha)
+                and train_journal.coherent(ctx.project, ctx.package, prev, {**pair, "срез_проекта": sha}))
+        if fits and (sha == old or train_journal.reds_touched(ctx.project, old, sha, reds)):
+            return {**pair, "срез_проекта": sha}
+    return pair
 
 
 def overload(ctx: Context, lag: int) -> tuple[bool, bool]:
@@ -781,10 +805,25 @@ def red_names(data: dict) -> list[str]:
     return [name for name in (data.get("красные") or "").split(", ") if name]
 
 
+def fix_waits_package(ctx: Context, prev: dict | None, last: dict, now: dict) -> dict:
+    """Поля пропуска, если красную задел коммит master, который срез не взял из-за пакета: какие файлы
+    в нём другие или не лежат. Без них пропуск не говорит, что починке не хватает половины."""
+    reds, master = set(red_names(last)), git(ctx.project, "rev-parse", "--verify", "-q", "master")
+    if not (prev and reds and last.get("срез_проекта") and last.get("состояние") in RED_STATES
+            and master and master != now["срез_проекта"]):
+        return {}
+    apart = train_journal.unmatched(ctx.project, ctx.package, prev, {**now, "срез_проекта": master})
+    if not apart or not train_journal.reds_touched(ctx.project, last["срез_проекта"], master, reds):
+        return {}
+    why = f"master {master[:9]} задел красную, но пакет с ним расходится"
+    print(f"{why}: {', '.join(apart)}")
+    return {"починка_ждёт": why, "пакет_расходится": apart[:10]}
+
+
 def last_refusal(ctx: Context) -> dict:
     """Последний ход, чьи красные стоят на срезе их последней проверки (STILL_RED): тот же срез
     второй раз не проверяется, сдвиг судится от него. «Конец» — самого хода: проверка предел
-    красное_держит_мин не двигает."""
+    красное_держит_мин не двигает; «на» — последней проверки: от него судится правка harness.conf."""
     last: dict = {}
     for row in train_journal.rows(ctx.journal):
         if row.get("src") != SRC:
@@ -793,7 +832,7 @@ def last_refusal(ctx: Context) -> dict:
         if row.get("event") == "train.day":
             last = data
         elif row.get("event") == "train.skip" and data.get("причина") == STILL_RED:
-            last = {**last, **{key: data.get(key) for key in ("срез_проекта", "срез_пакета", "красные")}}
+            last = {**last, **{key: data.get(key) for key in ("на", "срез_проекта", "срез_пакета", "красные")}}
     return last
 
 
@@ -824,6 +863,8 @@ def reds_untouched(ctx: Context, last: dict, now: dict) -> bool:
     old, new = last.get("срез_проекта"), now.get("срез_проекта")
     if not (reds and old and new and last.get("решение") == "не поехал" and last.get("состояние") in RED_STATES):
         return False
+    if old == new and last.get("срез_пакета") != now.get("срез_пакета"):
+        return False  # сдвинут только пакет: выбор по сдвигу проекта пуст и о починке в пакете молчит
     return train_journal.reds_touched(ctx.project, old, new, reds) is False
 
 
@@ -946,9 +987,20 @@ def still_red(ctx: Context, prev: dict, last: dict, now: dict) -> list[str]:
     return [name for name in names if name in red]
 
 
+def passport_moved(ctx: Context, last: dict) -> bool:
+    """harness.conf изменён после начала последнего суда красных: красную могла починить настройка
+    машины, а срез от неё не меняется. От начала, а не конца: правку посреди хода ворота могли не застать.
+    Время файла позже захода — ещё не правка: оно было бы новее каждого суда и гнало бы красные каждый заход."""
+    judged = last.get("на")
+    if last.get("состояние") not in RED_STATES or not judged:
+        return False
+    changed = Path(config.путь_harness_conf()).stat().st_mtime
+    return dt.datetime.fromisoformat(judged).timestamp() < changed <= ctx.at.timestamp()
+
+
 def held_reason(ctx: Context, last: dict, now: dict) -> str | None:
     """Почему заход пропускает срез now, или None — идти."""
-    if red_hold_over(ctx, last):
+    if red_hold_over(ctx, last) or passport_moved(ctx, last):
         return None
     if same_slice(last, now):
         return "пропуск: срез не изменился"
@@ -1010,7 +1062,8 @@ def depart(ctx: Context) -> int:
     skip = None if restart is not None else held_reason(ctx, last, now)
     if skip:
         record(ctx, "train.skip", {"причина": skip, "отказ": last.get("причина"),
-                                   "состояние": last.get("состояние"), **now})
+                                   "состояние": last.get("состояние"), **now,
+                                   **fix_waits_package(ctx, prev, last, now)})
         return 0
     if prev is None:
         return refuse(ctx, "прошлого выпуска нет — первая публикация: publish.sh --первая", now)
@@ -1031,7 +1084,8 @@ def depart(ctx: Context) -> int:
     if restart is None and red and (reds := still_red(ctx, prev, last, now)):
         # Пропуск, а не ход: ни train.cut (пара среза залипла бы на нём), ни заметок модели, ни вести.
         record(ctx, "train.skip", {"причина": STILL_RED, "красные": ", ".join(reds), "отказ": last.get("причина"),
-                                   "состояние": last.get("состояние"), **now})
+                                   "состояние": last.get("состояние"), **now,
+                                   **fix_waits_package(ctx, prev, last, now)})
         print(f"{STILL_RED}: {', '.join(reds)}")
         return 0
     again = RESTARTED if restart is not None else "повтор после красных" if red else ""
