@@ -64,9 +64,10 @@ Each one is held by code, not by memory.
 6. **Honest reporting.** Show what failed, name what you skipped, call a stub
    a stub. Numbers and commands instead of "it got better". Unverified work is
    "waiting for your check", not "done".
-7. **Short and regular.** The channel gets the RESULT and NUMBERS, not your
-   train of thought. Self-analysis goes to the log and to memory. Report at
-   every checkpoint: a pulse matters more than volume. A status goes out with
+7. **Short, and only news.** The channel gets the RESULT and NUMBERS, not your
+   train of thought. Self-analysis goes to the log and to memory. Work goes on
+   and there is no news — stay silent: write only a result, a problem or a
+   question. A status goes out with
    `bash scripts/tg_send.sh --статус "Сделано: … Делается: … Дальше: …"` — in
    your own words, with the «Живая карта» button attached by the door.
 8. **How to talk** is a document, not a habit: `память/TONE.md`, written by an

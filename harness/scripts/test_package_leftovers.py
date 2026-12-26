@@ -148,6 +148,25 @@ def stand_cases() -> None:
         check("БОЛЬНОЙ: имя мёртвого файла только в документе — всё равно мёртвый",
               rc == 1 and finding(out, "harness/config/old-gates.sh", "мёртвый"), f"rc {rc}: {out.strip()[:300]}")
 
+    # Настоящий пакет — репозиторий: индекс git называет каждый его файл, и
+    # поиск, читающий .git, мёртвых не находит вовсе.
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg, prj = healthy_stand(Path(tmp))
+        write(pkg / "harness/config/old-gates.sh", "#!/usr/bin/env bash\necho old\n")
+        write(pkg / ".git/index", "harness/config/old-gates.sh\n")
+        rc, out = run_gate(pkg, prj)
+        check("БОЛЬНОЙ: имя мёртвого файла в индексе git — всё равно мёртвый",
+              rc == 1 and finding(out, "harness/config/old-gates.sh", "мёртвый"), f"rc {rc}: {out.strip()[:300]}")
+
+    # Реестр слоя копии код зовёт по имени без расширения (copy_layer.py).
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg, prj = healthy_stand(Path(tmp))
+        write(pkg / "harness/config/copy-layer.yaml", "реестры:\n  - имя: kinds\n")
+        write(pkg / "harness/config/kinds.yaml", "виды: []\n")
+        write(pkg / "harness/scripts/layer.py", "LAYER = 'copy-layer.yaml'\n")
+        rc, out = run_gate(pkg, prj)
+        check("здоровый: реестр слоя копии, названный без расширения, не мёртвый", rc == 0, f"rc {rc}: {out.strip()[:300]}")
+
     # Файл конфига называет сам себя (шапка-пример, include самого себя):
     # своя строка не зов, иначе любой самоописанный груз живёт вечно.
     with tempfile.TemporaryDirectory() as tmp:
@@ -176,6 +195,20 @@ def stand_cases() -> None:
         check("БОЛЬНОЙ: запись пакета без тёзки в проекте — rc 1", rc == 1, f"rc {rc}")
         check("БОЛЬНОЙ: названа запись и «нет в памяти проекта»",
               finding(out, "short-name.md", "нет в памяти проекта"), out.strip()[:300])
+
+    # Прополка памяти 22.12 унесла 13 записей набора в архив проекта под теми же
+    # именами: тёзка есть, это не находка.
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg, prj = healthy_stand(Path(tmp))
+        (prj / "память/archive").mkdir()
+        (prj / "память/other-record.md").rename(prj / "память/archive/other-record.md")
+        rc, out = run_gate(pkg, prj)
+        check("здоровый: тёзка записи пакета лежит в архиве памяти — не находка", rc == 0, f"rc {rc}: {out.strip()[:300]}")
+        # Архив прощает только своё имя, а не всякую запись.
+        write(pkg / "harness/память/short-name.md", record("short-name", "Полный текст под другим именем."))
+        rc, out = run_gate(pkg, prj)
+        check("БОЛЬНОЙ: архив есть, а этой записи нет ни в памяти, ни в нём — находка",
+              rc == 1 and finding(out, "short-name.md", "нет в памяти проекта"), f"rc {rc}: {out.strip()[:300]}")
 
     # Заготовки пакета (MEMORY/ORDERS/TONE) — не записи: тёзка в проекте у них
     # есть, но содержимое ОБЯЗАНО отличаться, и это не находка.

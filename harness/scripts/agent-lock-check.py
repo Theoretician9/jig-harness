@@ -20,6 +20,7 @@ headless-агента, а сам флаг доказан живой пробой
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import re
@@ -66,6 +67,29 @@ def открытые(текст: str) -> int:
     return sum(1 for кусок in вызовы(текст) if ЗАМОК not in кусок)
 
 
+def _постоянные(узел: ast.List | ast.Tuple) -> list[str]:
+    """Строки списка по порядку; переменная и «*доводы» — пустая строка на своём месте."""
+    return [э.value if isinstance(э, ast.Constant) and isinstance(э.value, str) else "" for э in узел.elts]
+
+
+def вызовы_python(текст: str) -> list[list[str]]:
+    """Списки доводов headless-вызова: рядом с -p стоит --model или имя claude.
+
+    Обёртка в вызове бывает переменной, поэтому признак — доводы, а не её имя.
+    """
+    if '"-p"' not in текст and "'-p'" not in текст and "--print" not in текст:
+        return []
+    списки = [_постоянные(у) for у in ast.walk(ast.parse(текст)) if isinstance(у, (ast.List, ast.Tuple))]
+    return [с for с in списки if {"-p", "--print"} & set(с)
+            and any(слово == "--model" or Path(слово).name.startswith("claude") for слово in с)]
+
+
+def закрыт_python(доводы: list[str]) -> bool:
+    """Замок — режим manual либо пустой --tools: без инструментов нет и оболочки."""
+    пары = list(zip(доводы, доводы[1:]))
+    return tuple(ЗАМОК.split()) in пары or ("--tools", "") in пары
+
+
 def проверить(корень: Path) -> int:
     беды = []
     всего = 0
@@ -79,6 +103,18 @@ def проверить(корень: Path) -> int:
         найдено = вызовы(текст)
         всего += len(найдено)
         открыто = открытые(текст)
+        if открыто:
+            беды.append(f"{путь.relative_to(корень)}: {открыто} вызов(ов) агента без «{ЗАМОК}»")
+    for путь in sorted(п for шаблон in ("scripts/*.py", "scripts/lib/*.py", "scripts/hooks/*.py", "harness/demons/*.py")
+                       for п in корень.glob(шаблон)
+                       # В живой пробе этого гейта вызов без замка намеренный: с ним сравнивают.
+                       if not п.name.startswith("test_") and п.name != Path(__file__).name):
+        try:
+            найдено = вызовы_python(путь.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        всего += len(найдено)
+        открыто = sum(1 for доводы in найдено if not закрыт_python(доводы))
         if открыто:
             беды.append(f"{путь.relative_to(корень)}: {открыто} вызов(ов) агента без «{ЗАМОК}»")
     if беды:
@@ -166,10 +202,31 @@ def _selftest() -> int:
         else:
             print("  ПЛОХО открытый вызов в части демона не виден")
             плохо = 1
+    # БОЛЬНОЙ СЛУЧАЙ 25.12.2026: вызов из Python гейт не читал вовсе.
+    начало = 'import subprocess\nsubprocess.run(["bash", обёртка, ИМЯ, "-p", "--model", "haiku", "жив"'
+    for имя, ждём, текст in (
+            ("БОЛЬНОЙ СЛУЧАЙ: вызов из Python без замка — открыт", 1, начало + "])\n"),
+            ("вызов из Python с замком — закрыт", 0, начало + ', "--permission-mode", "manual"])\n'),
+            ("режим прав не manual — открыт", 1, начало + ', "--permission-mode", "default"])\n'),
+            ("вызов из Python без единого инструмента — закрыт", 0, начало + ', "--tools", ""])\n'),
+            ("вызов из Python со списком инструментов — открыт", 1, начало + ', "--tools", "Bash"])\n'),
+            ("claude без --model — тоже вызов", 1, 'x = ["claude", "--print", "жив"]\n'),
+            ("чужой ключ -p вызовом не считается", 0, 'x = ["systemctl", "show", "-p", "MainPID"]\n')):
+        with tempfile.TemporaryDirectory() as врем:
+            файл = Path(врем) / "scripts" / "lib" / "прибор.py"
+            файл.parent.mkdir(parents=True)
+            файл.write_text(текст, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as вывод:
+                код = проверить(Path(врем))
+            if код == ждём and (not ждём or "прибор.py" in вывод.getvalue()):
+                print(f"  ок    {имя}")
+            else:
+                print(f"  ПЛОХО {имя}: код {код}, ждали {ждём}")
+                плохо = 1
     if плохо:
         print("САМОТЕСТ ПРОВАЛЕН")
         return 1
-    print("САМОТЕСТ ПРОЙДЕН: 9 путей, первым — больной случай")
+    print("САМОТЕСТ ПРОЙДЕН: 16 путей, первым — больной случай")
     return 0
 
 

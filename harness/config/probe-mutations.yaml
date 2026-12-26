@@ -118,11 +118,13 @@
     подмена: INSTALL_PROBE_SCRIPT
     мутация:
     - 's@\[ -z "\$SBORKA" \] || rm -rf "\$SBORKA"@true@'
-    - 's@^skazat "поднимаю чистую машину@cp "$SBORKA/harness/self/MANIFEST.sha256" "$PAKET/harness/self/"; skazat "поднимаю чистую машину@'
+    - 's@^skazat "поднимаю чистую машину@echo x >> "$PAKET/harness/self/MANIFEST.sha256"; skazat "поднимаю чистую машину@'
+    - 's@^skazat "поднимаю чистую машину@echo x > "$PAKET/harness/new-file"; skazat "поднимаю чистую машину@'
     - 's@-v "\$SBORKA:/mnt/paket:ro"@-v "$PAKET:/mnt/paket:ro"@'
     мутация_случай:
     - 'сборка не убирается ловушкой — после выхода каталог сборки жив'
-    - 'манифест пишется в пакет-источник — источник тронут'
+    - 'манифест пакета-источника изменён — источник тронут'
+    - 'сборка кладёт в пакет-источник новый файл — источник тронут'
     - 'монтирует $PAKET вместо $SBORKA — в контейнере сырой пакет без манифеста и метки'
   # check-host-independence.py: выбор круга, метка, срок (hr.host-independence-only-changed).
   scripts/test_host_independence_scope.py:
@@ -583,6 +585,10 @@
     - 's@^    potok_zakryt "\$POTOK_KAT/\$DEMON.jsonl"$@    :@'
     # журнал ответа остаётся с правами umask вызывающего
     - 's@^    otvet_zakryt$@    :@'
+    # настройки с путями секретов снова едут доводом, видимым всей машине
+    - 's@ZAPUSK=(--settings "\$NASTROJKI_FAJL" @ZAPUSK=(--settings "$DEMON_SETTINGS" @'
+    # файл настроек остаётся после вызова
+    - 's@"\$TEKST_FAJL" "\$NASTROJKI_FAJL"@"$TEKST_FAJL"@'
     мутация_случай:
     - на паузе владельца модель всё равно зовётся и владельцу пишут
     - отказ по лимиту отдаётся общим кодом 1 — демон не отличит его от неудачи
@@ -592,6 +598,8 @@
     - 'запрет не собран: модель не звана, код 1'
     - 'секреты-старый: журнал потока 0640'
     - 'журнал ответа ton-watch.sh:$LOG_DIR/ton-watch.log: прежний и новый файл 0640'
+    - 'секреты-новый: доводы модели записаны, пути секретов в них нет'
+    - 'секреты-новый: файл настроек 0600 и после вызова убран'
   scripts/test_deploy_guard.py:
     механизм: scripts/deploy_guard.py
     доказательство: python3 scripts/test_deploy_guard.py
@@ -4671,7 +4679,11 @@
     - 's@if not line.lstrip().startswith("#"):@if True:@'
     - 's@path.suffix == ".md" or @@'
     - 's@for link in sorted(links - names):@for link in []:@'
-    - 's@if not (project / "память" / path.name).is_file():@if False:@'
+    - 's@if not any((project / home / path.name).is_file() for home in MEMORY_HOMES):@if False:@'
+    - 's@MEMORY_HOMES = ("память", "память/archive")@MEMORY_HOMES = ("память",)@'
+    - 's@if not any((project / home / path.name).is_file() for@if not any((project / home / path.name).parent.is_dir() for@'
+    - 's@{"__pycache__", ".git"} & set(path.parts)@{"__pycache__"} \& set(path.parts)@'
+    - 's@ and p.name not in called_by_stem@@'
     - 's@if path.name not in TEMPLATES:@if True:@'
     - 's@config_dir = package / "harness" / "config"@config_dir = package / "harness" / "demons"@'
     - 's@other != path and @@'
@@ -4687,6 +4699,10 @@
     - 'файл пакета, названный только в документе, считается живым'
     - 'ссылка указателя памяти в пустоту проходит гейт'
     - 'запись пакета без тёзки в памяти проекта проходит гейт'
+    - 'тёзка записи в архиве памяти не признаётся — прополка краснит гейт'
+    - 'есть каталог памяти — прощается любая запись, а не только своя'
+    - 'индекс git называет все файлы пакета — мёртвых не найти'
+    - 'реестр слоя копии, названный без расширения, судится мёртвым'
     - 'заготовки MEMORY/ORDERS/TONE судятся как копии записей проекта'
     - 'мёртвый файл ищется не в config пакета, а в соседнем каталоге'
     - 'файл конфига, который называет только сам себя, считается живым'
@@ -10780,9 +10796,12 @@
     мутация:
     - 's@        say "заполнение $DOLYA ниже порога $MEMORY_REVISION_TRIGGER — тихий осмотр без сводки"@        exit 0@'
     - 's@^if \[ -n "$FINDINGS" \]; then@if false; then@'
+    # проверку снова предлагают каждому правилу
+    - 's@if \[\[ \$ctx =~ \$SLED_NARUSHENIYA \]\] && ! printf@if ! printf@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ: доля 0.5, находок нет, ключ открыт — resolve memory-revision:findings позван'
     - 'доля 0.5, находка есть — resolve memory-revision:findings не позван'
+    - 'БОЛЬНОЙ СЛУЧАЙ: правило никто не нарушал — предложения нет'
   scripts/test_nesting_chapter_field.py:
     # check-pipeline.py: план задачи по главе (04.11, pm14).
     механизм: scripts/check-pipeline.py
@@ -14402,6 +14421,19 @@
     - 's@^tail -20 "\$AGENT_LOG"$@[ "${AGENT_RC:-0}" = 79 ] \&\& AGENT_RC=1\n&@'
     мутация_случай:
     - 'devmap-selfheal: в журнале демона «личность не собрана»'
+  # ton-watch.sh: в счёт идёт только переписанный документ.
+  scripts/test_carrier_exit79.sh#ton-watch:
+    механизм: harness/demons/ton-watch.sh
+    доказательство: bash scripts/test_carrier_exit79.sh
+    подмена: из-копии
+    мутация:
+    # нетронутый документ засчитан
+    - 's@" = "\$TON_DO" \]; then$@" = нет ]; then@'
+    # лимит подписки идёт дальше, к суду документа
+    - 's@^    bez_modeli "замер тона пропущен@    say "замер тона пропущен@'
+    мутация_случай:
+    - 'ton-watch: модель ответила, файла не тронула — не засчитан, «переписан» не сказано'
+    - 'ton-watch 77: лимит подписки — не засчитан, выход 0'
   # ask-the-model.py и agent-lock-check.py: первый элемент вызова — bash …/claude-run.sh --класс прибор.
   scripts/test_instrument_carrier.py:
     механизм: scripts/ask-the-model.py

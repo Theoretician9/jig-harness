@@ -155,6 +155,7 @@ if [ -z "$ZAMER" ]; then
 fi
 
 say "пишу тон: прогон $((PROGONOV + 1)) с данными"
+TON_DO="$(sha256sum "$TON" 2>/dev/null || true)"
 AGENT_RC=0
 timeout "$TON_TIMEOUT" \
 bash "${CLAUDE_DEMON_SH:-$PROJECT_DIR/scripts/claude-demon.sh}" ton-watch -p --model "$(model_dlya замер_речи)" \
@@ -238,15 +239,18 @@ N — длина, за которой НАШЕ сообщение уже дли�
   --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
   --output-format text >> "$LOG_DIR/ton-watch.log" 2>&1 || AGENT_RC=$?
 
-if [ "$AGENT_RC" = 77 ]; then
-    say "замер тона пропущен: лимит подписки — повтор до сброса вхолостую (владельцу сказано)"
-elif [ "$AGENT_RC" = 78 ]; then
-    # 78 — обёртка не звала модель (пауза владельца): не отказ, прогон не в счёт.
-    say "пауза владельца — тон не переписываем (прогон не в счёт)"
+# 77, 78 и 79 — модель не отвечала: не отказ демона, но и не прогон, состояние стоит.
+bez_modeli() {
+    say "$1 (прогон не в счёт)"
     date -Is > "$HEARTBEAT_DIR/ton-watch"
     exit 0
+}
+if [ "$AGENT_RC" = 77 ]; then
+    bez_modeli "замер тона пропущен: лимит подписки — повтор до сброса вхолостую, владельцу сказано"
+elif [ "$AGENT_RC" = 78 ]; then
+    bez_modeli "пауза владельца — тон не переписываем"
 elif [ "$AGENT_RC" = 79 ]; then
-    say "пропуск: личность не собрана — замер тона без модели (сигнал дал носитель)"
+    bez_modeli "пропуск: личность не собрана — замер тона без модели, сигнал дал носитель"
 elif [ "$AGENT_RC" != 0 ]; then
     say "агент тона вернул $AGENT_RC — состояние не двигаю, повторим завтра"
     date -Is > "$HEARTBEAT_DIR/ton-watch"
@@ -255,6 +259,13 @@ fi
 
 if [ ! -s "$TON" ]; then
     say "ОТКАЗ: агент отработал, а $TON пуст — прогон не засчитан"
+    date -Is > "$HEARTBEAT_DIR/ton-watch"
+    exit 1
+fi
+
+# Отказ в записи модель отдаёт текстом при коде 0, а документ мог остаться от прошлого раза.
+if [ "$(sha256sum "$TON")" = "$TON_DO" ]; then
+    say "ОТКАЗ: агент отработал, а $TON не изменился — прогон не засчитан"
     date -Is > "$HEARTBEAT_DIR/ton-watch"
     exit 1
 fi

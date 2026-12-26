@@ -182,6 +182,8 @@ mkdir -p "$d/log/inbox/обработано" "$d/proj/память"
 EXTRA_ENV=()
 run_daemon "$d" "$DEMONS/ton-watch.sh"
 judge "$d" ton-watch "ton-watch"
+case_check "ton-watch 79: выход 0, метка есть, прогон не засчитан" "0 метка нет" \
+    "$(cat "$d/run.rc") $([ -s "$d/hb/ton-watch" ] && echo метка) $([ -e "$d/log/ton-watch.json" ] && echo засчитан || echo нет)"
 
 # Сосед 79 — код паузы 78 той же обёртки: «не звали», не отказ. Демон, судящий
 # его «вернул 78» с выходом 1, даёт сторожу меток «ton-watch ПАДАЕТ» на паузе.
@@ -200,6 +202,29 @@ case_check "ton-watch 78: прогон не засчитан — состоян�
     "$([ -e "$d/log/ton-watch.json" ] && echo да || echo нет)"
 case_check "ton-watch 78: в журнале нет «вернул 78» и «ОТКАЗ»" "" \
     "$(cat "$d/run.out" "$d/log/ton-watch.log" 2>/dev/null | grep -E 'вернул 78|ОТКАЗ' | head -2 | tr '\n' ' ')"
+
+# Прогон в счёт идёт только по переписанному документу: код 0 обёртки его не доказывает
+# (отказ в записи модель отдаёт текстом), а непустой TONE.md мог остаться от прошлого раза.
+echo "── ton-watch.sh: в счёт — только переписанный документ ──"
+tone_run() {  # $1 = случай, $2 = хвост подставной обёртки → «код, прогонов, слово в журнале»
+    local d; d=$(new_stand "$1")
+    printf 'print("замер речи: 12 сообщений, медиана 40 знаков")\n' > "$d/proj/scripts/tone-measurement.py"
+    mkdir -p "$d/log/inbox/обработано" "$d/proj/память"
+    : > "$d/log/inbox/обработано/сообщение.txt"
+    [ "$1" = ton-first ] || echo "прежний тон" > "$d/proj/память/TONE.md"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$1" >> "$STUB_CALLS"\n%s\n' "$2" > "$STAND/$1.sh"
+    EXTRA_ENV=(CLAUDE_DEMON_SH="$STAND/$1.sh")
+    run_daemon "$d" "$DEMONS/ton-watch.sh"
+    printf '%s %s %s %s' "$(grep -cx ton-watch "$d/calls")" "$(cat "$d/run.rc")" \
+        "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["прогонов с данными"])' "$d/log/ton-watch.json" 2>/dev/null || echo 0)" \
+        "$(grep -qs 'тон переписан' "$d/run.out" "$d/log/ton-watch.log" && echo переписан || echo нет)"
+}
+TONE_WRITE='echo "новый тон" > "$PROJECT_DIR/память/TONE.md"'
+case_check "ton-watch: модель ответила, файла не тронула — не засчитан, «переписан» не сказано" "1 1 0 нет" \
+    "$(tone_run ton-untouched 'exit 0')"
+case_check "ton-watch 77: лимит подписки — не засчитан, выход 0" "1 0 0 нет" "$(tone_run ton-77 'exit 77')"
+case_check "ton-watch: документ переписан — засчитан" "1 0 1 переписан" "$(tone_run ton-written "$TONE_WRITE")"
+case_check "ton-watch: первый документ — засчитан" "1 0 1 переписан" "$(tone_run ton-first "$TONE_WRITE")"
 
 echo "── devmap-selfheal.sh: стенд целиком ──"
 d=$(new_stand devmap-selfheal)

@@ -250,11 +250,20 @@ cat > "$STAND/bin/claude" <<'CLAUDE3'
 printf 'зван\n' >> "$STAND_ZOV"
 printf '%s\n' "$@" > "$SLED_ARG"
 printf '%s\n' "${HARNESS_DEMON-<нет>}" > "$SLED_ENV"
+# Файл настроек живёт столько же, сколько вызов: содержимое и права снимаются здесь.
+while [ $# -gt 0 ]; do
+    if [ "$1" = --settings ]; then
+        printf '%s\n%s\n' "$2" "$(stat -c %a "$2" 2>/dev/null || echo нет)" > "$SLED_NASTROJKI.put"
+        cat "$2" > "$SLED_NASTROJKI" 2>/dev/null
+    fi
+    shift
+done
 cat "$CLAUDE_SCENARIJ"
 exit "${CLAUDE_KOD:-0}"
 CLAUDE3
 chmod +x "$STAND/bin/claude"
-export SLED_ARG="$STAND/аргументы.txt" SLED_ENV="$STAND/окружение.txt"
+export SLED_ARG="$STAND/аргументы.txt" SLED_ENV="$STAND/окружение.txt" SLED_NASTROJKI="$STAND/настройки.json"
+: > "$SLED_NASTROJKI"; : > "$SLED_NASTROJKI.put"
 export CLAUDE_SCENARIJ="$STAND/ответ.txt" CLAUDE_KOD=0
 rm -f "$LOG_DIR/лимит-демонов.состояние" "$LOG_DIR/отказ-демонов.состояние" "$LOG_DIR/отказ-демонов.сказано"
 : > "$SBORKA_SLED"; : > "$SLED_ARG"
@@ -268,20 +277,17 @@ case_check "модель получила файл личности (--append-sy
 # грузится: сторож записи память/ORDERS.md держится только этими двумя звеньями
 # обёртки (hr.orders-weed-legal-and-guarded). Без них демон снова перепишет файл.
 case_check "модели передан --settings со сторожем ORDERS.md на Write/Edit/Bash, путь — живой файл" "да" \
-     "$(python3 - "$SLED_ARG" <<'PY'
+     "$(python3 - "$SLED_NASTROJKI" <<'PY'
 import json, os, sys
-args = open(sys.argv[1], encoding="utf-8").read().split("\n")
+settings = json.loads(open(sys.argv[1], encoding="utf-8").read() or "{}")
 ok = False
-for i, a in enumerate(args[:-1]):
-    if a != "--settings":
-        continue
-    for entry in json.loads(args[i + 1]).get("hooks", {}).get("PreToolUse", []):
-        tools = set(entry.get("matcher", "").split("|"))
-        for h in entry.get("hooks", []):
-            path = h.get("command", "").split()[-1]
-            if (path.endswith("/scripts/hooks/orders_write_guard.py") and os.path.isfile(path)
-                    and {"Write", "Edit", "Bash"} <= tools):
-                ok = True
+for entry in settings.get("hooks", {}).get("PreToolUse", []):
+    tools = set(entry.get("matcher", "").split("|"))
+    for h in entry.get("hooks", []):
+        path = h.get("command", "").split()[-1]
+        if (path.endswith("/scripts/hooks/orders_write_guard.py") and os.path.isfile(path)
+                and {"Write", "Edit", "Bash"} <= tools):
+            ok = True
 print("да" if ok else "нет")
 PY
 )"
@@ -295,10 +301,9 @@ SEKRETY="$STAND/sekrety"; mkdir -p "$SEKRETY"
 POTOK="$LOG_DIR/demon-stream"
 rights_of() { stat -c %a "$1" 2>/dev/null || echo нет; }
 rules_of() {  # правила запрета и сторож чтения из --settings последнего вызова
-    python3 - "$SLED_ARG" "$SEKRETY" <<'PY'
+    python3 - "$SLED_NASTROJKI" "$SEKRETY" <<'PY'
 import json, os, sys
-args = open(sys.argv[1], encoding="utf-8").read().split("\n")
-settings = json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}
+settings = json.loads(open(sys.argv[1], encoding="utf-8").read() or "{}")
 deny = settings.get("permissions", {}).get("deny", [])
 guard = any(h["command"].endswith("/scripts/hooks/demon_read_guard.py") and os.path.isfile(h["command"].split()[-1])
             and {"Read", "Grep", "Glob", "Bash"} <= set(e.get("matcher", "").split("|"))
@@ -308,9 +313,14 @@ PY
 }
 : > "$POTOK/секреты-старый.jsonl"; chmod 644 "$POTOK/секреты-старый.jsonl"
 for imya in секреты-новый секреты-старый; do
-    : > "$SLED_ARG"
+    : > "$SLED_ARG"; : > "$SLED_NASTROJKI"; : > "$SLED_NASTROJKI.put"
     (umask 022; SECRETS_DIR="$SEKRETY" bash "$OBERTKA" "$imya" -p "задание" >/dev/null 2>&1)
     case_check "$imya: модели переданы правило запрета и сторож чтения" "правило сторож" "$(rules_of)"
+    # Доводы процесса видит любой пользователь машины: путей секретов в них быть не должно.
+    case_check "$imya: доводы модели записаны, пути секретов в них нет" "да 0" \
+         "$(grep -qx -- '--settings' "$SLED_ARG" && echo да || echo нет) $(grep -cF "$SEKRETY" "$SLED_ARG")"
+    case_check "$imya: файл настроек 0600 и после вызова убран" "600 убран" \
+         "$(sed -n 2p "$SLED_NASTROJKI.put") $([ -e "$(sed -n 1p "$SLED_NASTROJKI.put")" ] && echo остался || echo убран)"
     case_check "$imya: журнал потока 0640" 640 "$(rights_of "$POTOK/$imya.jsonl")"
 done
 # Урезка по потолку пишет файл заново: права не должны вернуться к umask.

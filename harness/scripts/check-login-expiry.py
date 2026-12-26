@@ -280,7 +280,7 @@ def позвать_модель(обёртка=ОБЁРТКА_ДЕМОНА):
         try:
             прогон = subprocess.run(
                 ["bash", обёртка, ИМЯ_МЕТКИ, "-p", "--model", "haiku",
-                 "ответь одним словом: жив"],
+                 "ответь одним словом: жив", "--permission-mode", "manual"],
                 cwd=пусто, capture_output=True, text=True,
                 timeout=ПРОБА_ТАЙМАУТ_С)
         except (OSError, subprocess.TimeoutExpired) as беда:

@@ -8,8 +8,8 @@
 ставит из сборки, где манифест есть. Проба судила не то, что получит человек.
 
 Стенд — свой каталог harness-run-* под TMPDIR:
-  * пакет-источник — git clone пакета (учтённое состояние, без неучтённого
-    манифеста, если он лежит в рабочем дереве);
+  * пакет-источник — git clone пакета (учтённое состояние, без неучтённых
+    файлов его рабочего дерева);
   * install.conf и harness.conf стенда, журналы — внутри стенда;
   * подставной docker первым в PATH: на `docker run` он судит каталог, который
     монтируется в /mnt/paket, пока тот ещё жив; прочее — ответ «ок».
@@ -21,8 +21,8 @@
   2) в смонтированном дереве есть harness/self/MANIFEST.sha256, и он сходится
      (`sha256sum -c`) — эталон в установке есть чем печатать;
   3) смонтированное дерево — публичная сборка (метка .публичная-сборка);
-  4) пакет-источник не тронут: манифеста в нём нет, рабочее дерево чисто —
-     сборка не пишет в источник;
+  4) пакет-источник не тронут: `git status` клона пуст — сборка не пишет в
+     источник. Манифест сырого пакета лежит под git, и его подмену видно там же;
   5) смонтирован не источник, и после выхода пробы этого каталога нет — сборка
      убрана за собой (диск машины ~81 %).
 
@@ -140,9 +140,11 @@ def main() -> int:
               f"в смонтированном дереве есть harness/self/MANIFEST.sha256 и он сходится ({mounted or 'не смонтировано'})")
         check("метка=есть" in verdict, "смонтировано публичное дерево (метка .публичная-сборка)")
         status = subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(pkg), "status", "--porcelain"],
-                                capture_output=True, text=True, env=clean_env()).stdout.strip()
-        check(not (pkg / "harness" / "self" / "MANIFEST.sha256").exists() and not status,
-              f"пакет-источник не тронут{': ' + status.splitlines()[0] if status else ''}")
+                                capture_output=True, text=True, env=clean_env())
+        # Отказ git — тоже красное: его пустой stdout неотличим от чистого дерева.
+        trace = (status.stdout + status.stderr).strip()
+        check(status.returncode == 0 and not trace,
+              f"пакет-источник не тронут{': ' + trace.replace(chr(10), '; ') if trace else ''}")
         check(bool(mounted) and Path(mounted).resolve() != pkg.resolve() and not Path(mounted).exists(),
               "смонтирован не источник, и сборка убрана после выхода пробы")
     finally:

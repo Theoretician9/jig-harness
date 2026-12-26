@@ -124,9 +124,10 @@ export HARNESS_DEMON="$DEMON"
 READ_GUARD="${DEMON_READ_GUARD:-$PROJECT_DIR/scripts/hooks/demon_read_guard.py}"
 DEMON_SETTINGS=""
 if DENY_RULES="$(python3 "$READ_GUARD" --deny-rules 2>>"$ZHURNAL")"; then
-    DEMON_SETTINGS="$(jq -nc --arg w "python3 $PROJECT_DIR/scripts/hooks/orders_write_guard.py" \
-        --arg r "python3 $READ_GUARD" --argjson deny "$DENY_RULES" \
-        '{permissions: {deny: $deny}, hooks: {PreToolUse: [
+    # Правила — через ввод, а не доводом: доводы процесса видит любой пользователь машины.
+    DEMON_SETTINGS="$(printf '%s' "$DENY_RULES" | jq -c --arg w "python3 $PROJECT_DIR/scripts/hooks/orders_write_guard.py" \
+        --arg r "python3 $READ_GUARD" \
+        '{permissions: {deny: .}, hooks: {PreToolUse: [
             {matcher: "Write|Edit|NotebookEdit|Bash", hooks: [{type: "command", command: $w, timeout: 5}]},
             {matcher: "Read|Grep|Glob|Bash", hooks: [{type: "command", command: $r, timeout: 10}]}]}}')"
 fi
@@ -135,7 +136,10 @@ VYVOD_FAJL="$(mktemp)"
 OSHIBKI_FAJL="$(mktemp)"
 SUD_FAJL="$(mktemp)"
 TEKST_FAJL="$(mktemp)"
-trap 'rm -f "$VYVOD_FAJL" "$OSHIBKI_FAJL" "$SUD_FAJL" "$TEKST_FAJL"' EXIT
+# Настройки модели несут пути секретов, поэтому едут файлом 0600 (права mktemp), а не доводом.
+NASTROJKI_FAJL="$(mktemp)"
+trap 'rm -f "$VYVOD_FAJL" "$OSHIBKI_FAJL" "$SUD_FAJL" "$TEKST_FAJL" "$NASTROJKI_FAJL"' EXIT
+printf '%s' "$DEMON_SETTINGS" >"$NASTROJKI_FAJL" || DEMON_SETTINGS=""
 
 # Сырой поток растёт на каждый вызов (tee -a): сверх потолка из данных остаётся
 # хвост по границе строки — последний вызов цел, начало файла (может быть
@@ -210,7 +214,7 @@ otkaz_proshyol() {
 # окончательного вызова: демон получает один ответ, а не отказ и ответ подряд.
 vyzov_modeli() {
     SESSION_ID="$(cat /proc/sys/kernel/random/uuid)"
-    local ZAPUSK=(--settings "$DEMON_SETTINGS" --session-id "$SESSION_ID" "${DOVODY[@]}")
+    local ZAPUSK=(--settings "$NASTROJKI_FAJL" --session-id "$SESSION_ID" "${DOVODY[@]}")
     jq -nc --arg d "$DEMON" --arg s "$SESSION_ID" --arg w "$(date -Iseconds)" \
         '{event: "demon.start", "демон": $d, session_id: $s, "когда": $w}' >>"$RASHOD"
 
