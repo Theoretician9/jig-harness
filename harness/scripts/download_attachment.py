@@ -23,11 +23,14 @@ ok:false с описанием — отказ должен назвать при
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import shutil
+import signal
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,7 +39,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф                                     # noqa: E402
 
-СЕКУНД_НА_ЗАПРОС = 60
+# Столько секунд тишины соединения терпим, прежде чем считать его мёртвым.
+СЕКУНД_НА_ЗАПРОС = 20
+# Паузы между попытками при сбое сети.
+RETRY_PAUSES_S = (2, 4)
+# Предел на всё вместе с повторами и медленной отдачей: фото и файлы качаются в цикле
+# приёма, и дольше этого остальные сообщения владельца не ждут.
+TOTAL_LIMIT_S = 60
 
 # Порядок важен: у фотографии есть и .photo, и (иногда) .thumbnail — брать надо
 # оригинал. Внутри .photo элементы идут по возрастанию размера, поэтому нужен
@@ -44,6 +53,14 @@ import config as конф                                     # noqa: E402
 # Адрес Bot API переопределяем для стенда пробы.
 АДРЕС_API = os.environ.get("TG_API_BASE", "https://api.telegram.org").rstrip("/")
 ВИДЫ = ("photo", "document", "voice", "audio", "video", "video_note", "animation", "sticker")
+
+
+class NetworkFailure(RuntimeError):
+    """Ответа не было или он оборвался: та же просьба через секунды может пройти."""
+
+
+class DeadlineExceeded(RuntimeError):
+    """Вышел TOTAL_LIMIT_S. Не NetworkFailure: времени на повтор уже нет."""
 
 
 def найти_вложение(сообщение: dict) -> tuple[str, str]:
@@ -76,17 +93,19 @@ def имя_файла(file_path: str, file_id: str, вид: str) -> str:
 def запрос(url: str) -> dict:
     """GET к Bot API. Ответ не-JSON или сеть — исключение с человеческим текстом."""
     try:
-        with urllib.request.urlopen(url, timeout=СЕКУНД_НА_ЗАПРОС) as ответ:
+        try:
+            ответ = urllib.request.urlopen(url, timeout=СЕКУНД_НА_ЗАПРОС)
+        except urllib.error.HTTPError as e:
+            # Telegram кладёт причину отказа в тело даже при 4xx — без него отказ
+            # был бы «HTTP 400» без единого слова о том, что не так.
+            ответ = e
+        with ответ:
             тело = ответ.read()
-    except urllib.error.HTTPError as e:
-        # Telegram кладёт причину отказа в тело даже при 4xx — без него отказ
-        # был бы «HTTP 400» без единого слова о том, что не так.
-        тело = e.read()
     except urllib.error.URLError as e:
-        raise RuntimeError(f"сеть недоступна: {e.reason}") from None
-    except OSError as e:
+        raise NetworkFailure(f"сеть недоступна: {e.reason}") from None
+    except (OSError, http.client.HTTPException) as e:
         # Срок чтения и обрыв приходят уже после соединения и URLError не бывают.
-        raise RuntimeError(f"сеть оборвала ответ Bot API: {e}") from None
+        raise NetworkFailure(f"сеть оборвала ответ Bot API: {e}") from None
     try:
         return json.loads(тело.decode("utf-8", "replace"))
     except json.JSONDecodeError:
@@ -94,6 +113,28 @@ def запрос(url: str) -> dict:
 
 
 def скачать(сообщение: dict, токен: str, каталог: Path) -> Path:
+    """Скачать с повтором при сбое сети. Отказ Telegram не повторяется: ответ будет тем же.
+
+    О повторе не печатаем: звонящие берут путь из stdout вместе со stderr.
+    """
+    def expire(*_):
+        raise DeadlineExceeded(f"сеть медленная: скачивание не уложилось в {TOTAL_LIMIT_S:g} с")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, TOTAL_LIMIT_S)
+    try:
+        for pause in RETRY_PAUSES_S:
+            try:
+                return download_once(сообщение, токен, каталог)
+            except NetworkFailure:
+                time.sleep(pause)
+        return download_once(сообщение, токен, каталог)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def download_once(сообщение: dict, токен: str, каталог: Path) -> Path:
     file_id, вид = найти_вложение(сообщение)
     if not file_id:
         raise RuntimeError(
@@ -117,15 +158,24 @@ def скачать(сообщение: dict, токен: str, каталог: Pa
 
     каталог.mkdir(parents=True, exist_ok=True)
     куда = каталог / имя_файла(file_path, file_id, вид)
+    # Недокачанное лежит под своим именем: файл с именем вложения всегда целый.
+    часть = куда.with_name(куда.name + ".part")
     ссылка = f"{АДРЕС_API}/file/bot{токен}/{urllib.parse.quote(file_path)}"
     try:
-        with urllib.request.urlopen(ссылка, timeout=СЕКУНД_НА_ЗАПРОС) as поток, куда.open("wb") as ф:
+        with urllib.request.urlopen(ссылка, timeout=СЕКУНД_НА_ЗАПРОС) as поток, часть.open("wb") as ф:
             shutil.copyfileobj(поток, ф)
-    except (urllib.error.URLError, OSError) as e:
+            обещано = поток.headers.get("Content-Length")
+    except urllib.error.HTTPError as e:
         raise RuntimeError(f"файл не скачался ({file_path}): {e}") from None
-    if куда.stat().st_size == 0:
-        куда.unlink(missing_ok=True)
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        raise NetworkFailure(f"файл не скачался ({file_path}): {e}") from None
+    получено = часть.stat().st_size
+    # Закрытое посреди файла соединение ошибки не даёт: недостачу видно только по размеру.
+    if обещано and получено < int(обещано):
+        raise NetworkFailure(f"файл не скачался ({file_path}): пришло {получено} байт из {обещано}")
+    if получено == 0:
         raise RuntimeError(f"скачан пустой файл ({file_path}) — не сохраняю")
+    часть.replace(куда)
     return куда
 
 
@@ -169,6 +219,56 @@ def _исход_при_сбое(сбой: Exception) -> str:
         urllib.request.urlopen = настоящий
 
 
+def _http_reply(body: bytes, cut: bool):
+    """Настоящий разбор ответа HTTP из памяти; cut — соединение закрыто посреди тела."""
+    import io
+    raw = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + (body[:2] if cut else body)
+
+    class Socket:
+        def makefile(self, *_a, **_k):
+            return io.BytesIO(raw)
+
+    reply = http.client.HTTPResponse(Socket())
+    reply.begin()
+    return reply
+
+
+def _download_with_failures(failures: list) -> str:
+    """Скачать голосовое с подставным urlopen: каждый вызов забирает следующий сбой:
+    исключение, «обрыв» посреди тела, функция перед ответом; None — ответ.
+    «<исход>; запросов N; пауз M; чужой вывод да|нет»; паузы не ждём, а считаем."""
+    import contextlib
+    import io
+    import tempfile
+    requests, pauses, queue, output = [], [], list(failures), io.StringIO()
+
+    def answer(url, **_):
+        requests.append(url)
+        failure = queue.pop(0) if queue else None
+        if isinstance(failure, Exception):
+            raise failure
+        if callable(failure):
+            failure()
+        body = b"OggS" if "/file/bot" in url else \
+            json.dumps({"ok": True, "result": {"file_path": "voice/1.oga"}}).encode()
+        return _http_reply(body, cut=failure == "обрыв")
+
+    real = urllib.request.urlopen, time.sleep
+    urllib.request.urlopen, time.sleep = answer, pauses.append
+    try:
+        with tempfile.TemporaryDirectory(prefix="proba-download-") as yard, \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                outcome = скачать({"voice": {"file_id": "гол"}}, "токен-пробы", Path(yard)).read_bytes().decode()
+            except Exception as e:
+                outcome = str(e).split(":")[0].split(" (")[0] if isinstance(e, RuntimeError) else type(e).__name__
+                if any(f.suffix == ".oga" for f in Path(yard).iterdir()):
+                    outcome += ", а файл с именем вложения остался"
+    finally:
+        urllib.request.urlopen, time.sleep = real
+    return f"{outcome}; запросов {len(requests)}; пауз {len(pauses)}; чужой вывод {'да' if output.getvalue() else 'нет'}"
+
+
 def селфтест() -> int:
     ok = True
 
@@ -202,6 +302,29 @@ def селфтест() -> int:
     проба("соединение сброшено при чтении — отказ словами", "сеть",
           _исход_при_сбое(ConnectionResetError(104, "Connection reset by peer")))
 
+    # Разовый сбой сети: владелец не должен слать голосовое заново (находка копии сети).
+    # Вывод судится потому, что звонящие берут путь из stdout и stderr вместе.
+    reset = ConnectionResetError(104, "Connection reset by peer")
+    проба("сбой на getFile дважды — третья попытка скачала", "OggS; запросов 4; пауз 2; чужой вывод нет",
+          _download_with_failures([TimeoutError("timed out"), reset]))
+    проба("обрыв на самом файле — вторая попытка скачала", "OggS; запросов 4; пауз 1; чужой вывод нет",
+          _download_with_failures([None, reset]))
+    проба("сеть мертва — три попытки и отказ словами",
+          "сеть оборвала ответ Bot API; запросов 3; пауз 2; чужой вывод нет", _download_with_failures([reset] * 9))
+    проба("БОЛЬНОЙ: соединение закрыто посреди файла — повтор, а не удача", "OggS; запросов 4; пауз 1; чужой вывод нет",
+          _download_with_failures([None, "обрыв"]))
+    проба("файл оборван трижды — отказ словами, недокачанное не выдано за вложение",
+          "файл не скачался; запросов 6; пауз 2; чужой вывод нет", _download_with_failures([None, "обрыв"] * 3))
+    проба("БОЛЬНОЙ: ответ getFile оборван посреди тела — повтор, а не traceback",
+          "OggS; запросов 3; пауз 1; чужой вывод нет", _download_with_failures(["обрыв"]))
+    global TOTAL_LIMIT_S
+    limit, TOTAL_LIMIT_S, nap = TOTAL_LIMIT_S, 0.2, time.sleep
+    проба("БОЛЬНОЙ: медленная отдача — предел на всё скачивание, без повтора",
+          "сеть медленная; запросов 2; пауз 0; чужой вывод нет", _download_with_failures([None, lambda: nap(3)]))
+    TOTAL_LIMIT_S = limit
+    проба("файл не отдан (HTTP 404) — не сеть, повтора нет", "файл не скачался; запросов 2; пауз 0; чужой вывод нет",
+          _download_with_failures([None, urllib.error.HTTPError("http://проба.invalid/", 404, "Not Found", {}, None)]))
+
     # БОЛЬНОЙ СЛУЧАЙ на живом API: битый file_id обязан дать внятный отказ с
     # причиной от Telegram, а не пустой путь и тишину.
     try:
@@ -220,7 +343,7 @@ def селфтест() -> int:
             print(f"  ПЛОХО больной случай: отказ невнятный: {e}")
             ok = False
 
-    print("SELFTEST: зелёный (10 путей: разбор, имя файла, сбой сети при чтении, больной случай на живом API)"
+    print("SELFTEST: зелёный (18 путей: разбор, имя файла, сбой сети при чтении, повторы, больной случай на живом API)"
           if ok else "SELFTEST: КРАСНЫЙ")
     return 0 if ok else 1
 

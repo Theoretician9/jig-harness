@@ -135,9 +135,29 @@ restart_later() {
 apt-get() { command apt-get -o DPkg::Lock::Timeout=600 "$@"; }
 export DEBIAN_FRONTEND=noninteractive
 
+# Без предела журнал контейнера растёт, пока не кончится диск. Docker читает файл при старте,
+# поэтому он ставится до пакета; готовый файл — чужая настройка, его не трогаем. Не трогаем и
+# docker, который уже стоит: предел подействовал бы только после перезапуска, а службе с ключом
+# --log-driver в команде это же поле в файле не даёт подняться.
+limit_container_logs() {
+    local dir="${INSTALL_DOCKER_ETC_DIR:-/etc/docker}"
+    if docker --version >/dev/null 2>&1; then
+        echo "  docker уже стоит — предел журналов контейнеров не ставлю: впиши log-opts max-size в $dir/daemon.json и перезапусти docker сам"
+        return
+    fi
+    if [ -e "$dir/daemon.json" ]; then
+        echo "  $dir/daemon.json уже есть — предел журналов контейнеров проверь в нём сам (log-opts max-size)"
+        return
+    fi
+    mkdir -p "$dir" && printf '%s\n' '{"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "3"}}' \
+        > "$dir/daemon.json" || { echo "  предел журналов контейнеров не записан в $dir/daemon.json" >&2; return; }
+    echo "  + $dir/daemon.json: предел журнала контейнера 3 файла по 20 МБ — docker возьмёт его при первом старте"
+}
+
 if docker compose version >/dev/null 2>&1; then
     echo "  docker и compose уже стоят — apt пропущен"
 else
+    limit_container_logs
     echo "  + apt-get install -y docker.io docker-compose-v2"
     apt-get update -qq \
         || fail "apt-get update не прошёл (вывод выше)"

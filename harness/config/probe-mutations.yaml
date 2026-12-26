@@ -9130,8 +9130,8 @@
     доказательство: bash scripts/./test_delivery_trace.sh --случай диспетчер
     подмена: из-копии
     мутация:
-    - 's@kvitanciya_async "\$CHAT" "\$TS" "\$MSG_ID" "принял: \$BRIEF"$@kvitanciya "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"@'
-    - 's|^kvitanciya_async() { ( exec 3<&- 9>&-; kvitanciya "\$@" ) & }|kvitanciya_async() { ( kvitanciya "$@" ) \& }|'
+    - 's@owner_receipt_async "\$CHAT" "\$TS" "\$MSG_ID" "принял: \$BRIEF"$@kvitanciya "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"@'
+    - 's|^owner_receipt_async() { ( exec 3<&- 9>&-; kvitanciya "\$@"; limit_reply ) & }|owner_receipt_async() { ( kvitanciya "$@" ) \& }|'
     мутация_случай:
     - 'БОЛЬНОЙ (а): толчок первого отдан, пока «принял» ждёт ответа'
     - 'БОЛЬНОЙ (в): после смерти диспетчера лок свободен, хотя «принял» висит'
@@ -10024,7 +10024,7 @@
     доказательство: bash scripts/test_ack_receipts.sh
     подмена: из-копии
     мутация:
-    - 's/            kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/            pauza_derzhit "" || kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/'
+    - 's/            owner_receipt_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/            pauza_derzhit "" || owner_receipt_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"/'
     - 's/        outcome=error$/        outcome=ok/'
     - 's/^    if \[ -n "\$3" \]; then$/    if false; then/'
     - 's/^    if \[ -z "\$3" \] || \[ "\$(printf/    if : || [ "$(printf/'
@@ -23220,13 +23220,97 @@
     мутация_случай:
     - 'сверка root-части не знает дверь журналов — Г'
   # ── Живые находки копий 25.12 (сверка triage-sample-34-others): по записи на причину ──
+  scripts/download_attachment.py#retry:
+    # Разовый сбой сети повторяется, и на getFile, и на самом файле.
+    механизм: scripts/download_attachment.py
+    доказательство: python3 scripts/download_attachment.py --selftest
+    подмена: '-'
+    мутация:
+    - 's@^RETRY_PAUSES_S = (2, 4)$@RETRY_PAUSES_S = ()@'
+    - 's@raise NetworkFailure(f"файл не скачался ({file_path}): {e}")@raise RuntimeError(f"файл не скачался ({file_path}): {e}")@'
+    - 's@^    if обещано and получено < int(обещано):$@    if False:@'
+    - 's@^    except (OSError, http.client.HTTPException) as e:$@    except OSError as e:@'
+    - 's@^    signal.setitimer(signal.ITIMER_REAL, TOTAL_LIMIT_S)$@    pass@'
+    мутация_случай:
+    - 'сбой на getFile дважды — третья попытка скачала'
+    - 'обрыв на самом файле — вторая попытка скачала'
+    - 'БОЛЬНОЙ: соединение закрыто посреди файла — повтор, а не удача'
+    - 'БОЛЬНОЙ: ответ getFile оборван посреди тела — повтор, а не traceback'
+    - 'БОЛЬНОЙ: медленная отдача — предел на всё скачивание, без повтора'
+  scripts/test_transcribe_voice.sh#partial:
+    # Вышедший срок не отнимает разобранное; без единого отрезка — отказ.
+    механизм: scripts/transcribe_voice.py
+    доказательство: bash scripts/test_transcribe_voice.sh
+    подмена: из-копии
+    мутация:
+    - 's@^        if not partial\["текст"\]:$@        if True:@'
+    - 's@^        if not partial\["текст"\]:$@        if False:@'
+    - 's@, ensure_ascii=False), flush=True)$@, ensure_ascii=False))@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: срок вышел после первого отрезка — код 0, готовый текст отдан'
+    - 'срок вышел до первого отрезка — отказ, как раньше'
+    - 'БОЛЬНОЙ: срок вышел после первого отрезка — код 0, готовый текст отдан'
+  scripts/test_retention_creators.sh#logs:
+    # Журналы контейнеров: каталог docker монтируется только ради контейнера без предела, отказ назван.
+    механизм: harness/demons/disk-cleanup.sh
+    доказательство: bash scripts/test_retention_creators.sh
+    подмена: HARNESS_DISK_CLEANUP
+    мутация:
+    - 's@^    if \[ -z "$unlimited" \]; then .*$@    :@'
+    - 's@^    if \[ "$LOG_TRUNCATE_MB" = 0 \]; then@    if false; then@'
+    - 's@НЕ обнулены, каталог@обнулено 0, каталог@'
+    - 's@НЕ проверены: @без предела нет ни одного: @'
+    мутация_случай:
+    - 'БОЛЬНОЙ (е): у всех контейнеров предел — каталог docker не монтируется вовсе'
+    - '(е): LOG_TRUNCATE_MB=0 — подрезка выключена, монтирования нет'
+    - 'БОЛЬНОЙ (е): монтировать не дали — «НЕ обнулены» с причиной, а не «обнулено 0»'
+    - 'БОЛЬНОЙ (е): docker не ответил — «НЕ проверены» с причиной, а не «без предела нет»'
+  scripts/test_ack_retry.sh#past-reset:
+    # Час сброса позади — весть его не обещает.
+    механизм: scripts/limit_mark.py
+    доказательство: bash scripts/test_ack_retry.sh
+    подмена: из-копии
+    мутация:
+    - 's@^    if сброс <= time.time():$@    if False:@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: прошедший сброс не обещан, назван прошедшим'
+  scripts/test_install_docker.sh#log-limit:
+    # Предел журналов контейнеров ставит установка docker; чужой daemon.json не переписывается.
+    механизм: scripts/install-docker.sh
+    доказательство: bash scripts/test_install_docker.sh
+    подмена: INSTALL_DOCKER_SCRIPT
+    мутация:
+    - 's@^    limit_container_logs$@    :@'
+    - 's@^    if \[ -e "$dir/daemon.json" \]; then$@    if false; then@'
+    - 's@^    if docker --version >/dev/null 2>&1; then$@    if false; then@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: новая установка — предел журналов контейнеров задан'
+    - 'чужой daemon.json не переписан'
+    - 'БОЛЬНОЙ: docker стоит без compose — daemon.json не создан, предел поставленным не назван'
+  scripts/test_ack_retry.sh#limit:
+    # Смена стоит на лимите: владельцу одна весть со сроком на эпизод.
+    механизм: scripts/lib/dispatcher_replies.sh
+    доказательство: bash scripts/test_ack_retry.sh
+    подмена: из-копии
+    мутация:
+    - 's@kvitanciya "$\@"; limit_reply ) &@kvitanciya "$\@" ) \&@'
+    - 's@^kvitanciya_async() { ( exec 3<&- 9>&-; kvitanciya "$\@" )@kvitanciya_async() { ( exec 3<\&- 9>\&-; kvitanciya "$\@"; limit_reply )@'
+    - 's@^    \[ "${chat:0:1}" != "-" \] || chat=.*$@    :@'
+    - 's@limit_mark.py" --лимит-держится >@limit_mark.py" --стоит-ли >@'
+    - 's@^        printf .%s.n. "$episode" > "$told"$@        :@'
+    мутация_случай:
+    - 'БОЛЬНОЙ: лимит — следом за отметкой весть'
+    - 'БОЛЬНОЙ: лимит, слово собеседника в группе — про подписку ни слова'
+    - 'БОЛЬНОЙ: лимит, слово владельца в группе — весть в личный чат, не в группу'
+    - 'смена молчит без признака лимита — про лимит ни слова'
+    - 'второе сообщение того же эпизода — без новой вести'
   scripts/download_attachment.py#network:
     # Срок чтения и обрыв ответа Bot API — отказ словами, а не traceback владельцу.
     механизм: scripts/download_attachment.py
     доказательство: python3 scripts/download_attachment.py --selftest
     подмена: '-'
     мутация:
-    - 's@        raise RuntimeError(f"сеть оборвала ответ Bot API: {e}") from None@        raise@'
+    - 's@        raise NetworkFailure(f"сеть оборвала ответ Bot API: {e}") from None@        raise@'
     мутация_случай:
     - 'срок чтения ответа вышел — отказ словами, не traceback'
   scripts/test_speed_mode.py#resume:

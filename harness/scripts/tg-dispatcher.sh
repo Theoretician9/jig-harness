@@ -804,12 +804,12 @@ while true; do
         fi
         KIND=$(printf '%s' "$MSG" | jq -r 'if .voice then "голосовое" elif .document then "файл" elif .photo then "фото" else "вложение" end')
         if [ -n "$TEXT" ]; then
-            kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"
+            owner_receipt_async "$CHAT" "$TS" "$MSG_ID" "принял: $BRIEF"
         elif [ "$VOICE_HANDOFF" = 1 ]; then
-            kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: голосовое, расшифровываю"
+            owner_receipt_async "$CHAT" "$TS" "$MSG_ID" "принял: голосовое, расшифровываю"
         else
             # ${WORDS:+…} — подпись показывается, только если она есть.
-            kvitanciya_async "$CHAT" "$TS" "$MSG_ID" "принял: $KIND${WORDS:+ с подписью «$BRIEF»} (положу в очередь как есть)"
+            owner_receipt_async "$CHAT" "$TS" "$MSG_ID" "принял: $KIND${WORDS:+ с подписью «$BRIEF»} (положу в очередь как есть)"
         fi
 
         # Уровень языка владельца — по ЕГО же сообщениям: владелец 11.09.2026

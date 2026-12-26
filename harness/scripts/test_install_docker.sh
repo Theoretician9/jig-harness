@@ -123,7 +123,10 @@ EOF
 #!/usr/bin/env bash
 [ -f "$T/state/installed" ] || { echo "docker: command not found" >&2; exit 127; }
 case "\$1" in
-  compose) echo "Docker Compose version v2.24.6"; exit 0 ;;
+  compose)
+    # STUB_NO_COMPOSE: docker есть, compose-плагин приносит только apt.
+    [ -z "\${STUB_NO_COMPOSE:-}" ] || [ -f "$T/state/apt-calls" ] || { echo "docker: 'compose' is not a docker command" >&2; exit 1; }
+    echo "Docker Compose version v2.24.6"; exit 0 ;;
   info)
     [ -f "$T/state/active" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
     # STUB_DOCKER_DENIED: отказ только после перезапуска — до него шаг обязан пройти.
@@ -140,7 +143,7 @@ EOF
 }
 
 run_step() {  # $1 = каталог стенда; итог шага — в $1/summary
-    PATH="$1/bin:/usr/bin:/bin" INSTALL_DOCKER_PROC_DIR="$1/proc" \
+    PATH="$1/bin:/usr/bin:/bin" INSTALL_DOCKER_PROC_DIR="$1/proc" INSTALL_DOCKER_ETC_DIR="$1/etc-docker" \
         bash "$SCRIPT" "$AGENT" "$1/summary" 2>&1
 }
 ready_machine() {  # docker стоит, служба поднята, агент в группе
@@ -159,6 +162,29 @@ check "БОЛЬНОЙ: docker нет — docker info звали ОТ АГЕНТ�
 check "БОЛЬНОЙ: docker нет — compose version звали ОТ АГЕНТА" "да" "$(has_line "$T/state/sudo-calls" "-u $AGENT docker compose version")"
 check "чистая машина (юнита агента нет) — агента не перезапускали" "нет" \
       "$(grep -qE '^(stop|start) harness-agent' "$T/state/systemctl-calls" && echo да || echo нет)"
+rm -rf "$T"
+
+# ── 1а. БОЛЬНОЙ: предела журналов контейнеров не ставил никто ────────────
+# Журнал без предела рос, и уборка диска резала его, монтируя каталог docker (письмо копии).
+T=$(mktemp -d); stand "$T"
+OUT=$(run_step "$T"); RC=$?
+check "БОЛЬНОЙ: новая установка — предел журналов контейнеров задан" "0 20m 3" \
+      "$RC $(jq -r '."log-opts" | ."max-size" + " " + ."max-file"' "$T/etc-docker/daemon.json" 2>/dev/null)"
+rm -rf "$T"
+T=$(mktemp -d); stand "$T"; mkdir -p "$T/etc-docker"; echo '{"data-root":"/srv"}' > "$T/etc-docker/daemon.json"
+OUT=$(run_step "$T"); RC=$?
+check "чужой daemon.json не переписан" '0 {"data-root":"/srv"}' "$RC $(cat "$T/etc-docker/daemon.json")"
+rm -rf "$T"
+T=$(mktemp -d); stand "$T"; ready_machine "$T"
+OUT=$(run_step "$T"); RC=$?
+check "docker уже стоял — настройка работающего docker не тронута" "0 нет" "$RC $(exists "$T/etc-docker/daemon.json")"
+rm -rf "$T"
+# compose нет, а служба docker работает: файл подействовал бы лишь после перезапуска, а рядом
+# с ключом --log-driver не дал бы ей подняться.
+T=$(mktemp -d); stand "$T"; ready_machine "$T"
+OUT=$(STUB_NO_COMPOSE=1 run_step "$T"); RC=$?
+check "БОЛЬНОЙ: docker стоит без compose — daemon.json не создан, предел поставленным не назван" "0 нет да нет" \
+      "$RC $(exists "$T/etc-docker/daemon.json") $(grep -q 'предел журналов контейнеров не ставлю' <<< "$OUT" && echo да || echo нет) $(grep -q '+ .*daemon.json' <<< "$OUT" && echo да || echo нет)"
 rm -rf "$T"
 
 # ── 2. Повторный прогон на готовой машине: ничего не ставится заново ─────
@@ -251,7 +277,7 @@ EOF
 # Установщик стенда: ставит настоящую метку «идёт установка», зовёт шаг ($3=шаг) или, как
 # повтор, пропускает его ($3=без), живёт $4 с и пишет, трогали ли за это время агента.
 installer() {  # $1 = каталог стенда, $2 = имя, $3 = шаг|без|без-метки, $4 = секунд
-    PATH="$1/bin:/usr/bin:/bin" INSTALL_DOCKER_PROC_DIR="$1/proc" INSTALL_DOCKER_RUN_DIR="$1/run" \
+    PATH="$1/bin:/usr/bin:/bin" INSTALL_DOCKER_PROC_DIR="$1/proc" INSTALL_DOCKER_ETC_DIR="$1/etc-docker" INSTALL_DOCKER_RUN_DIR="$1/run" \
     HARNESS_HOME="$1" HARNESS_INSTALL_CONF="$1/install.conf" HARNESS_CONF="$1/harness.conf" bash -c '
         . "$INSTALL_DOCKER_LIB_DIR/install_mark.sh"
         [ "$3" = без-метки ] || install_mark_set "$1/var" "$$" "$1/project"

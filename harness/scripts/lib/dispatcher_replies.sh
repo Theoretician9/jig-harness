@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Часть scripts/tg-dispatcher.sh — ответы через Bot API: ack, квитанция «принял», повтор при отказе сети.
+# Часть scripts/tg-dispatcher.sh — ответы через Bot API: ack, квитанция «принял», повтор при отказе сети,
+# весть со сроком, когда смена стоит на лимите.
 # Только функции: настройки, лок и цикл приёма — в точке входа, она же подключает файл.
 
 # Ack и отказ — прямым sendMessage: диспетчеру нельзя зависеть от tg_send.sh
@@ -59,6 +60,26 @@ retry_net() {  # попыток, команда… → ответ; повтор 
     return "$rc"
 }
 
+# Смена стоит на лимите подписки, и одно «принял» обещало бы скорый ответ. Владельцу — весть
+# со сроком: одна на эпизод (срок сброса), повтор через LIMIT_REPLY_REPEAT_MIN или при новом
+# сроке. Метку «сказано» ставит только принятая Telegram весть; замок — от двух квитанций разом.
+# Адресат — личный чат владельца: у канала-группы это TG_OWNER_ID, подписку в группе не обсуждаем.
+limit_reply() {
+    local told="$LOG_DIR/limit-reply.told" episode chat="${TG_CHAT_ID:-}"
+    [ "${chat:0:1}" != "-" ] || chat="${TG_OWNER_ID:-}"
+    [ -n "$chat" ] || return 0
+    python3 "$HERE/limit_mark.py" --лимит-держится >/dev/null 2>&1 || return 0
+    episode=$(python3 "$HERE/limit_mark.py" --сброс-стоящей 2>/dev/null) || episode="срок неизвестен"
+    (
+        flock -w 30 7 || exit 0
+        [ "$(cat "$told")" = "$episode" ] \
+            && [ -n "$(find "$told" -mmin "-${LIMIT_REPLY_REPEAT_MIN:-360}")" ] && exit 0
+        post_text "$chat" "Сообщение дошло, но смена сейчас стоит. $(python3 "$HERE/limit_mark.py" --весть-о-лимите)" \
+            | jq -e '.ok == true' >/dev/null 2>&1 || { say "весть о лимите не ушла"; exit 0; }
+        printf '%s\n' "$episode" > "$told"
+    ) 7>>"$told"
+}
+
 kvitanciya() {  # chat_id, метка(TS), message_id, текст
     local resp="" rc=0 tg_id="" err="" outcome=ok method=reaction text_tries=3
     if [ -n "$3" ]; then
@@ -88,6 +109,8 @@ kvitanciya() {  # chat_id, метка(TS), message_id, текст
 # «Принял» не ждёт ответа Bot API: толчок сообщения идёт следом, а не после curl.
 # Без дескрипторов 3 и 9 потомок не держит лок диспетчера после его смерти.
 kvitanciya_async() { ( exec 3<&- 9>&-; kvitanciya "$@" ) & }
+# То же на слово владельца: только ему следом уходит весть о лимите.
+owner_receipt_async() { ( exec 3<&- 9>&-; kvitanciya "$@"; limit_reply ) & }
 
 # Ссылка входа в панель шлётся БЕЗ предпросмотра: Telegram открывает ссылки
 # сам, чтобы нарисовать карточку, и одноразовый вход сгорел бы до владельца

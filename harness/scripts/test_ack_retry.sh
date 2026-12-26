@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Проба квитанции «принял»: реакция-отметка на сообщение владельца, запасной
 # текст при отказе API реакции; повтор — только при отказе сети, ответ API с
-# ошибкой не повторяется (двойная квитанция).
+# ошибкой не повторяется (двойная квитанция); смена стоит на лимите — следом одна весть
+# со сроком на эпизод.
 # Условие своё: подставной curl в своём PATH, функции берутся из боевого файла
 # разбором, а не копией. Другой диспетчер: HARNESS_DISPATCHER=<путь>, его части — рядом, в lib/.
 set -uo pipefail
@@ -22,12 +23,19 @@ fn_body() {
 # Подставное — только событие доставки (в каталог пробы). say — боевая: она пишет и в
 # stdout, и подставная без этого спрятала бы склейку её строки с ответом Bot API.
 harness_event() { shift 3; printf '%s\n' "$@" > "$T/ev"; }
+otdelit_sekret() { :; }
+agent_kick() { :; }
 # kvitanciya и всё, что она зовёт из того же файла (замыкание по именам): помощник
 # вроде post_reaction или bot_call берётся сам, под любым именем. Подставные из
 # файла не брать.
-fn_body kvitanciya > "$T/fn.sh"
-[ -s "$T/fn.sh" ] || { echo "ПРОБА КРАСНАЯ: функция kvitanciya не найдена"; exit 1; }
-grep -oE '^[^ #(]+\(\) *\{' "$SRC" | sed 's/() *{$//' | grep -vxE 'kvitanciya|harness_event' > "$T/names"
+: > "$T/fn.sh"
+for root in kvitanciya owner_receipt_async sobesednik_v_ochered; do
+    fn_body "$root" > "$T/root.sh"
+    [ -s "$T/root.sh" ] || { echo "ПРОБА КРАСНАЯ: функция $root не найдена"; exit 1; }
+    cat "$T/root.sh" >> "$T/fn.sh"
+done
+grep -oE '^[^ #(]+\(\) *\{' "$SRC" | sed 's/() *{$//' \
+    | grep -vxE 'kvitanciya|owner_receipt_async|sobesednik_v_ochered|harness_event|otdelit_sekret|agent_kick' > "$T/names"
 [ -s "$T/names" ] || { echo "ПРОБА КРАСНАЯ: разбор функций файла пуст"; exit 1; }
 taken=" kvitanciya "
 grew=1
@@ -145,5 +153,60 @@ check "сеть упала дважды, третья ушла" "3 ok, без-р
 check "сеть мертва — три попытки и error" "3 error, без-реакции" "$(run_text 9 "")"
 check "ответ API с ошибкой не повторяется" "1 error, без-реакции" "$(run_text 0 '{"ok":false,"description":"x"}')"
 check "здоровая отправка — один вызов" "1 ok, без-реакции" "$(run_text 0 "$OK")"
+# 7. Лимит: «принял» от стоящей смены читается как «сейчас отвечу» (находка копии сети). Метку
+# ставит и читает настоящий limit_mark.py на каталоге стенда.
+MARK_PY="$(dirname "$(readlink -f "$0")")/limit_mark.py"
+L="$T/limit"; mkdir -p "$L/projects"; echo 'OWNER_TZ="UTC"' > "$L/harness.conf"
+limit_env() { env LOG_DIR="$L" HARNESS_CONF="$L/harness.conf" HARNESS_INSTALL_CONF="$L/harness.conf" \
+    CLAUDE_PROJECTS_DIR="$L/projects" "$@"; }
+mark() { rm -f "$L/лимит-подписки.состояние"; [ "$1" = нет ] || limit_env python3 "$MARK_PY" --поставить "$@" >/dev/null; }
+CHANNEL=1   # TG_CHAT_ID стенда; у группы начинается с «-»
+receipt() { # слово владельца в канале CHANNEL → «<реакций> <текстов> <исход квитанции>»
+    after_receipt owner_receipt_async "$CHANNEL" ts 2 "принял: текст"; receipt_counts
+}
+speaker_receipt() { # слово собеседника 777 в группе — настоящей дверью собеседника
+    after_receipt sobesednik_v_ochered "$CHANNEL" 777 Партнёр; receipt_counts
+}
+receipt_counts() {
+    echo "$(grep -cx setMessageReaction "$T/methods") $(grep -cx sendMessage "$T/methods") $(head -1 "$T/ev")"
+}
+after_receipt() { # $@ = вызов; ответ API на текст — REPLY
+    rm -f "$T/n" "$T/ev" "$T/methods" "$T"/args.*
+    ( export PATH="$T/bin:$PATH" STATE="$T" FAIL_METHOD=none FAIL_N=0 REPLY_REACTION="$R_OK" REPLY_TEXT="$REPLY" \
+        KVITANCIYA_PAUZA_S=0 HARNESS_CONF="$L/harness.conf" HARNESS_INSTALL_CONF="$L/harness.conf" \
+        CLAUDE_PROJECTS_DIR="$L/projects" LOG_DIR="$L"
+      API=x DISPATCH_LOG="$T/say" TG_CHAT_ID="$CHANNEL" TG_OWNER_ID="${OWNER:-}" HERE="$(dirname "$MARK_PY")"
+      INBOX="$T" MSG_ID=2 MSG='{"text":"слово"}' TEXT=слово WORDS=слово
+      . "$T/fn.sh"; "$@"; wait ) > "$T/out" 2> "$T/err"
+}
+REPLY="$OK"
+RESET=$(( $(date +%s) + 7200 ))
+HOUR=$(TZ=UTC date -d "@$RESET" +%H:%M)
+mark нет
+check "лимита нет — только отметка, текста нет" "1 0 ok" "$(receipt)"
+mark nemota
+check "смена молчит без признака лимита — про лимит ни слова" "1 0 ok" "$(receipt)"
+mark limit --сброс "$RESET"
+CHANNEL=-100
+check "БОЛЬНОЙ: лимит, слово собеседника в группе — про подписку ни слова" "1 0 ok" "$(OWNER=1 speaker_receipt)"
+check "лимит, группа без TG_OWNER_ID — весть слать некому" "1 0 ok" "$(receipt)"
+check "лимит, слово владельца в группе — весть уходит" "1 1 ok" "$(OWNER=42 receipt)"
+check "БОЛЬНОЙ: лимит, слово владельца в группе — весть в личный чат, не в группу" '"42"' "$(field sendMessage .chat_id)"
+rm -f "$L/limit-reply.told"
+CHANNEL=1
+check "лимит, Telegram весть не принял — квитанция цела" "1 1 ok" "$(REPLY="$T_BAD" receipt)"
+check "БОЛЬНОЙ: лимит — следом за отметкой весть" "1 1 ok" "$(receipt)"
+check "БОЛЬНОЙ: в вести час обновления и что сообщение дошло" true \
+    "$(field sendMessage "(.text | contains(\"$HOUR\") and contains(\"дошло\")) and (.chat_id|tostring) == \"1\"")"
+check "второе сообщение того же эпизода — без новой вести" "1 0 ok" "$(receipt)"
+mark limit --сброс $((RESET + 3600))
+check "срок сменился — весть снова" "1 1 ok" "$(receipt)"
+touch -d '7 hours ago' "$L/limit-reply.told"
+check "эпизод длиннее 6 часов — напоминание" "1 1 ok" "$(receipt)"
+PAST=$(( $(date +%s) - 7200 ))
+mark limit --сброс "$PAST"
+check "сброс уже прошёл, смена не ответила — весть уходит" "1 1 ok" "$(receipt)"
+check "БОЛЬНОЙ: прошедший сброс не обещан, назван прошедшим" true \
+    "$(field sendMessage "(.text | contains(\"обновился в $(TZ=UTC date -d "@$PAST" +%H:%M)\") and (contains(\"обновится\") | not))")"
 [ "$bad" = 0 ] && { echo "ПРОБА ЗЕЛЁНАЯ: $paths путей"; exit 0; }
 echo "ПРОБА КРАСНАЯ: $bad из $paths"; exit 1

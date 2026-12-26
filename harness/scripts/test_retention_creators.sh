@@ -12,9 +12,12 @@
 #       одной строкой с числом; шаг 8б disk-cleanup.sh берёт потолок из реестра;
 #   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева;
 #   (е) журнал снимка ворот в каталоге, который называет gates-snapshot.sh, попадает под
-#       свою политику: его размер посчитан, хозяин есть.
+#       свою политику: его размер посчитан, хозяин есть;
+#   (е) шаг 1 монтирует каталог docker, только если есть контейнер без предела журнала, и
+#       обнуляет только его журнал; монтировать не дали или docker
+#       не ответил — сказано словами, а не «обнулено 0» и не «без предела нет».
 #
-# Боевое не трогается: демон идёт с --dry-run под заглушкой docker на конфиге стенда,
+# Боевое не трогается: демон идёт под заглушками docker и df на конфиге стенда,
 # каталоги и журнал — во временном каталоге пробы.
 #
 #   bash scripts/test_retention_creators.sh      # 0 — зелёная, 1 — красная
@@ -227,6 +230,73 @@ SNAP=$(env -u LOG_DIR -u HARNESS_LOG_DIR HARNESS_INSTALL_CONF="$T/snap-install.c
 case_check "БОЛЬНОЙ (е): журнал снимка ворот посчитан своей политикой (3.0 МБ), путей без хозяина нет" \
     "каталог: да; посчитан: да; без хозяина: нет" \
     "каталог: $(est '[ -n "$SNAP_DIR" ]'); посчитан: $(est 'grep -q " $SNAP_DIR.*: 3.0 МБ" <<< "$SNAP"'); без хозяина: $(est 'grep -q "путей без хозяина" <<< "$SNAP"')"
+
+# ── (е) журналы контейнеров ────────────────────────────────────────────────
+mkdir -p "$T/bin-df"
+printf '#!/usr/bin/env bash\nprintf "Use%%%%\\n 10%%%%\\n"\n' > "$T/bin-df/df"
+chmod +x "$T/bin-df/df"
+# Заглушка docker: контейнеры — строки «id имя предел», `run` исполняет переданный сценарий
+# на каталоге стенда вместо /c, PROBA_MOUNT=нет — монтировать не дали, =мёртв — docker молчит.
+mkdir -p "$T/bin-logs"
+cat > "$T/bin-logs/docker" <<'SH'
+#!/usr/bin/env bash
+[ "$PROBA_MOUNT" != мёртв ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+case "${1:-}" in
+    info) echo "$PROBA_ROOT" ;;
+    ps) cut -d' ' -f1 "$PROBA_CONTAINERS" ;;
+    inspect) awk '$3 == "-" {print $1, "/" $2}' "$PROBA_CONTAINERS" ;;
+    run)
+        printf '%s\n' "$*" >> "$PROBA_RUNS"
+        [ "$PROBA_MOUNT" = да ] || { echo "docker: Error response from daemon: authorization denied by plugin" >&2
+            echo "Run 'docker run --help' for more information" >&2; exit 126; }
+        while [ "$1" != -c ]; do shift; done
+        script=${2//\/c\//$PROBA_ROOT/containers/}; shift 2
+        exec sh -c "$script" "$@" ;;
+esac
+exit 0
+SH
+chmod +x "$T/bin-logs/docker"
+make_logs() { # $@ = строки «id имя предел»; у каждого журнал 3 МБ
+    rm -rf "${T:?}/docker-root"; : > "$T/runs"
+    printf '%s\n' "$@" > "$T/containers"
+    local id _rest
+    while read -r id _rest; do
+        [ -n "$id" ] || continue
+        mkdir -p "$T/docker-root/containers/$id"
+        head -c 3145728 /dev/zero > "$T/docker-root/containers/$id/$id-json.log"
+    done < "$T/containers"
+}
+run_logs() { # $1 = порог МБ, $2 = монтирование да|нет|мёртв, $3 = довод демона → «id:размер …; монтирований N»
+    OUT=$(env -i PATH="$T/bin-logs:$T/bin-df:$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
+          HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
+          LOG_TRUNCATE_MB="$1" PROBA_ROOT="$T/docker-root" PROBA_CONTAINERS="$T/containers" PROBA_RUNS="$T/runs" \
+          PROBA_MOUNT="$2" PROBA_IMAGES=/dev/null bash "$DISK" ${3:+"$3"} 2>&1)
+    find "$T/docker-root" -name '*-json.log' -printf '%f:%s ' | tr ' ' '\n' | sort | grep . \
+        | sed 's/-json.log//; s/3145728/цел/' | tr '\n' ' '
+    echo "монтирований $(grep -c '^run ' "$T/runs")"
+}
+echo 'LOG_TRUNCATE_MB="2"' >> "$T/harness.conf"
+make_logs "aaa web 10m" "bbb baza 5m"
+case_check "БОЛЬНОЙ (е): у всех контейнеров предел — каталог docker не монтируется вовсе" \
+    "aaa:цел bbb:цел монтирований 0" "$(run_logs 2 да)"
+make_logs "aaa web 10m" "ccc staryj -"
+case_check "БОЛЬНОЙ И-1 (е): обнулён только журнал контейнера без предела" \
+    "aaa:цел ccc:0 монтирований 1" "$(run_logs 2 да)"
+case_check "(е): контейнер без предела назван" "да" "$(run_logs 2 да >/dev/null; est 'grep -q "1\..*staryj" <<< "$OUT"')"
+make_logs "ccc staryj -"
+run_logs 2 мёртв > /dev/null
+case_check "БОЛЬНОЙ (е): docker не ответил — «НЕ проверены» с причиной, а не «без предела нет»" "да нет" \
+    "$(est 'grep -q "1\..*НЕ проверены.*Cannot connect" <<< "$OUT"') $(est 'grep -q "1\..*без предела нет" <<< "$OUT"')"
+make_logs "ccc staryj -"
+case_check "(е): журнал мельче порога цел" "ccc:цел монтирований 1" "$(run_logs 20 да)"
+make_logs "ccc staryj -"
+case_check "(е): сухой ход каталог не монтирует" "ccc:цел монтирований 0" "$(run_logs 2 да --dry-run)"
+make_logs "ccc staryj -"
+case_check "(е): LOG_TRUNCATE_MB=0 — подрезка выключена, монтирования нет" "ccc:цел монтирований 0" "$(run_logs 0 да)"
+make_logs "ccc staryj -"
+run_logs 2 нет > /dev/null
+case_check "БОЛЬНОЙ (е): монтировать не дали — «НЕ обнулены» с причиной, а не «обнулено 0»" "да нет" \
+    "$(est 'grep -q "1\..*НЕ обнулены.*authorization denied" <<< "$OUT"') $(est 'grep -q "1\..*обнулено 0" <<< "$OUT"')"
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

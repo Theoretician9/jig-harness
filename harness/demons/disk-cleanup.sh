@@ -14,7 +14,7 @@
 # ночным прогоном; порог «диск всё ещё занят» — сообщением в канал.
 #
 # Что делает (в порядке от самого безопасного к самому заметному):
-#   1. Подрезает разросшиеся логи контейнеров
+#   1. Подрезает разросшиеся логи контейнеров, у которых нет предела
 #   2–3. (docker-образы, контейнеры и кеш сборок здесь не чистятся — см. шаг 10б)
 #   4. Оставляет по KEEP_ROLLBACK свежих датированных тега на сервис, остальные сносит
 #   5. Чистит кеши пакетных менеджеров пользователя
@@ -245,26 +245,42 @@ say "=== уборка начата (занято ${BEFORE_KB} КБ, $(pct)%) ===
 if command -v docker >/dev/null 2>&1; then
 
 # --- 1. Логи контейнеров ------------------------------------------------------
-# Ротация настроена в /etc/docker/daemon.json, но применяется только к контейнерам,
-# созданным ПОСЛЕ её появления. Долгоживущие контейнеры до пересоздания её не знают,
-# поэтому подрезаем их здесь. truncate безопасен: docker пишет с O_APPEND и
-# продолжит с новой позиции, перезапуск не нужен.
-#
-# Логи лежат под root, а скрипт ходит по расписанию без пароля — поэтому режем не
-# через sudo, а вспомогательным контейнером: он и так root внутри, а пользователь
-# расписания состоит в группе docker. Никаких паролей в cron.
-LOGDIR=/var/lib/docker/containers
-if [ "$DRY_RUN" = 1 ]; then
-    n=$(docker run --rm -v "$LOGDIR:/c:ro" alpine:3.20 \
-        sh -c "find /c -name '*-json.log' -size +${LOG_TRUNCATE_MB}M 2>/dev/null | wc -l" 2>/dev/null) || n=0
-    say "1. логи контейнеров: обнулил бы ${n:-0} файлов крупнее ${LOG_TRUNCATE_MB} МБ"
-else
-    n=$(docker run --rm -v "$LOGDIR:/c" alpine:3.20 sh -c "
-        n=\$(find /c -name '*-json.log' -size +${LOG_TRUNCATE_MB}M 2>/dev/null | wc -l)
-        find /c -name '*-json.log' -size +${LOG_TRUNCATE_MB}M -exec truncate -s 0 {} \; 2>/dev/null
-        echo \$n" 2>/dev/null | tail -1) || n=0
-    say "1. логи контейнеров: обнулено ${n:-0} файлов крупнее ${LOG_TRUNCATE_MB} МБ"
-fi
+# Предел журнала (log-opts max-size) docker берёт при СОЗДАНИИ контейнера: у созданных раньше
+# его нет, и журнал растёт без конца. Обнуляем только их журналы, по точному id. Файлы под
+# root, а демон без него, поэтому через вспомогательный контейнер; монтирование каталога docker
+# на части машин запрещено или поднимает тревогу наблюдателя, и без нужды его нет. Truncate
+# безопасен: docker пишет с O_APPEND.
+trim_container_logs() {
+    local root out unlimited names ids count reason
+    # Отказ docker — не «таких нет»: иначе лежащий docker выглядел бы здоровьем.
+    if ! ids=$(docker ps -aq --no-trunc 2>&1); then say "1. логи контейнеров: НЕ проверены: ${ids:0:200}"; return; fi
+    # shellcheck disable=SC2086  # id — слова без пробелов
+    unlimited=$(docker inspect --format '{{if eq .HostConfig.LogConfig.Type "json-file"}}{{if not (index .HostConfig.LogConfig.Config "max-size")}}{{.Id}} {{.Name}}{{end}}{{end}}' \
+                $ids 2>/dev/null | grep . || true)
+    if [ -z "$unlimited" ]; then say "1. логи контейнеров: без предела нет ни одного — подрезать нечего"; return; fi
+    names=$(cut -d' ' -f2 <<< "$unlimited" | tr -d / | paste -sd' ')
+    say "1. логи контейнеров: без предела $names — пересоздай их с log-opts max-size, и подрезка не понадобится"
+    if [ "$LOG_TRUNCATE_MB" = 0 ]; then say "1. логи контейнеров: подрезка выключена (LOG_TRUNCATE_MB=0)"; return; fi
+    if [ "$DRY_RUN" = 1 ]; then say "1. логи контейнеров: обнулил бы те из них, что крупнее ${LOG_TRUNCATE_MB} МБ"; return; fi
+    root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || root=""
+    ids=$(cut -d' ' -f1 <<< "$unlimited")
+    # Сценарий постоянный, меняются только доводы: такую команду можно внести в список разрешённых.
+    # shellcheck disable=SC2016,SC2086
+    out=$(docker run --rm --network none --mount "type=bind,source=${root:-/var/lib/docker}/containers,target=/c" alpine:3.20 \
+        sh -c 'mb=$1; shift; n=0
+               for id; do f="/c/$id/$id-json.log"
+                   [ -n "$(find "$f" -size "+${mb}M" 2>/dev/null)" ] && truncate -s 0 "$f" && n=$((n + 1))
+               done; echo "$n"' trim "$LOG_TRUNCATE_MB" $ids 2>&1) || true
+    count=${out##*$'\n'}
+    if [[ "$count" =~ ^[0-9]+$ ]]; then
+        say "1. логи контейнеров: обнулено $count файлов крупнее ${LOG_TRUNCATE_MB} МБ"
+    else
+        # Последняя строка отказа docker — подсказка про --help, причина — в строке «docker: …».
+        reason=$(grep -m1 '^docker:' <<< "$out" || echo "$count")
+        say "1. логи контейнеров: НЕ обнулены, каталог docker не смонтирован: ${reason:0:200}"
+    fi
+}
+trim_container_logs
 
 # --- 2, 2б, 3. Образы, остановленные контейнеры, кеш сборок -------------------
 # Здесь их нет: демон docker общий для всех проектов машины, а голый prune не различает

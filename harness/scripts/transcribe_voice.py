@@ -28,6 +28,7 @@ small, CPU, int8.
 Печатает расшифровку в stdout. Код возврата: 0 — расшифровано, 1 — нечем
 (контур не установлен), 2 — беда с файлом.
 """
+import json
 import os
 import subprocess
 import sys
@@ -47,8 +48,10 @@ from faster_whisper import WhisperModel
 путь, модель_имя, vad = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 модель = WhisperModel(модель_имя, device="cpu", compute_type="int8")
 отрезки, инфо = модель.transcribe(путь, language="ru", vad_filter=vad)
-текст = " ".join(о.text.strip() for о in отрезки).strip()
-print(json.dumps({"текст": текст, "секунд": round(инфо.duration, 1)}, ensure_ascii=False))
+# Отрезки считаются по мере чтения: каждый уходит сразу, и вышедший срок не отнимает готовое.
+print(json.dumps({"секунд": round(инфо.duration, 1)}), flush=True)
+for о in отрезки:
+    print(json.dumps({"текст": о.text.strip(), "до": round(о.end, 1)}, ensure_ascii=False), flush=True)
 '''
 # Режим «кэш» только смотрит, «скачать» качает, если в кэше нет.
 МОДЕЛЬ_В_КЭШЕ = r'''
@@ -93,6 +96,21 @@ def потолок_расшифровки(нагрузка: float | None = None,
     return int(срок * min(4.0, max(1.0, нагрузка / ядер)))
 
 
+def join_segments(output: str) -> dict:
+    """Строки работы → {"текст", "секунд", "до"}. Последняя строка может быть оборвана — пропускаем."""
+    answer = {"текст": "", "секунд": None, "до": 0}
+    for line in output.splitlines():
+        try:
+            part = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(part, dict):
+            continue
+        text = f"{answer['текст']} {part.get('текст', '')}".strip()
+        answer = {**answer, **part, "текст": text}
+    return answer
+
+
 def прогнать(путь: str, vad: bool, потолок_сек: int | None = None) -> tuple[int, dict | str]:
     """(0, ответ работы) либо (код, причина отказа)."""
     потолок_сек = потолок_сек or потолок_расшифровки()
@@ -103,15 +121,20 @@ def прогнать(путь: str, vad: bool, потолок_сек: int | None
     try:
         p = subprocess.run([PYTHON, "-c", РАБОТА, путь, МОДЕЛЬ, "1" if vad else "0"],
                            capture_output=True, text=True, timeout=потолок_сек)
-    except subprocess.TimeoutExpired:
-        return 2, f"расшифровка не уложилась в {потолок_сек} с"
+    except subprocess.TimeoutExpired as e:
+        partial = join_segments((e.stdout or b"").decode("utf-8", "replace"))
+        if not partial["текст"]:
+            return 2, f"расшифровка не уложилась в {потолок_сек} с"
+        # Впереди текста: ответ владельцу и толчок смене берут только его начало.
+        partial["текст"] = (f"[расшифровано {partial['до']:g} с из {partial['секунд']:g} с, срок {потолок_сек} с "
+                            f"вышел; остальное — в аудио] {partial['текст']}")
+        return 0, partial
     if p.returncode != 0:
         return 2, f"расшифровка упала: {(p.stderr or '').strip()[-400:]}"
-    import json
-    try:
-        return 0, json.loads(p.stdout.strip().splitlines()[-1])
-    except Exception as e:
-        return 2, f"ответ расшифровки не разобран ({e!r}): {p.stdout[-200:]}"
+    ответ = join_segments(p.stdout)
+    if ответ["секунд"] is None:
+        return 2, f"ответ расшифровки не разобран: {p.stdout[-200:]}"
+    return 0, ответ
 
 
 def расшифровать(путь: str) -> tuple[int, str]:

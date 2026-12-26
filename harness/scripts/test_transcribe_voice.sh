@@ -42,7 +42,7 @@ mkdir -p "$T/venv/bin" "$T/fake/faster_whisper"
 printf '#!/bin/sh\nPYTHONPATH="%s/fake" exec /usr/bin/python3 "$@"\n' "$T" > "$T/venv/bin/python"
 chmod +x "$T/venv/bin/python"
 cat > "$T/fake/faster_whisper/__init__.py" <<'PYEOF'
-import os, resource
+import os, resource, time
 from types import SimpleNamespace
 _st = os.environ["PROBA_VOICE_STAND"]
 _soft = resource.getrlimit(resource.RLIMIT_AS)[0]
@@ -76,7 +76,17 @@ class WhisperModel:
             need = 0
         if _limited and _soft < need * 1024:
             raise RuntimeError("mkl_malloc: failed to allocate memory")
-        return iter([SimpleNamespace(text=" проба ")]), SimpleNamespace(duration=3.0)
+        return self.segments(), SimpleNamespace(duration=3.0)
+    def segments(self):
+        # Как у whisper: отрезки считаются по мере чтения; hang — столько отдать и зависнуть.
+        try:
+            hang = int(open(os.path.join(_st, "hang")).read())
+        except OSError:
+            hang = -1
+        for i, word in enumerate((" проба ", " голоса ")):
+            if i == hang:
+                time.sleep(300)
+            yield SimpleNamespace(text=word, end=float(i + 1))
 PYEOF
 echo 4000000 > "$T/need-kb"
 : > "$T/voice.oga"
@@ -128,6 +138,21 @@ print(transcribe_voice.потолок_расшифровки(float(sys.argv[2]),
 check "машина свободна (нагрузка 2 на 4 ядра) — срок из ключа, 100 с" "100" "$(ceiling 2)"
 check "БОЛЬНОЙ: нагрузка 12 на 4 ядра — срок втрое, 300 с" "300" "$(ceiling 12)"
 check "нагрузка 40 на 4 ядра — не больше четырёх сроков, 400 с" "400" "$(ceiling 40)"
+
+# Находка копии сети 25.12: предел вышел на готовых минутах речи, и весь текст пропал.
+echo "— срок вышел посреди расшифровки"
+printf 'VOICE_TRANSCRIBE_SEC="8"\n' > "$T/harness.conf"
+export HARNESS_CONF="$T/harness.conf"
+rm -f "$T/hang"
+check "расшифровка дошла до конца — текст без пометок" "0 проба голоса" "$(run 5000000 "$T/voice.oga") $(cat "$T/out")"
+echo 1 > "$T/hang"
+check "БОЛЬНОЙ: срок вышел после первого отрезка — код 0, готовый текст отдан" "0 да" \
+    "$(run 5000000 "$T/voice.oga") $(has 'проба$' "$T/out")"
+check "БОЛЬНОЙ: обрыв назван впереди текста — сколько разобрано из скольких" "да" \
+    "$(has '^\[расшифровано 1 с из 3 с, срок [0-9]* с вышел; остальное — в аудио\]' "$T/out")"
+echo 0 > "$T/hang"
+check "срок вышел до первого отрезка — отказ, как раньше" "2 да" \
+    "$(run 5000000 "$T/voice.oga") $(has 'не уложилась в' "$T/out")"
 
 if [ "$ok" = 1 ]; then echo "ПРОБА ЗЕЛЁНАЯ: путей $paths"; exit 0; fi
 echo "ПРОБА КРАСНАЯ: путей $paths"; exit 1
