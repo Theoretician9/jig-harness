@@ -299,17 +299,26 @@ case_check "ключ --вид без значения — отказ, ноль �
 case_check "авария демона «текст + --file»: код 0, ушли и текст, и файл" "0 1 1" \
     "$(send --вид авария "$T" --file "$DOC" --caption "Подробности аварии стенда, метка $STAMP") $(api_calls sendMessage) $(api_calls sendDocument)"
 
-# Потолок вложения — данные (ATTACHMENT_MAX_MB, умолчание 20 МБ — предел владельца;
-# Bot API сверх того не берёт документ больше 50 МБ и снимок больше 10 МБ). Больше —
+# Потолок вложения — данные (ATTACHMENT_MAX_MB, умолчание 50 МБ — столько берёт Bot API
+# документом; снимок он берёт до 10 МБ). Больше —
 # отказ кодом 4 ДО запроса: «переделай файл», а не «повтори». Файлы стенда разреженные.
 BIG_DOC="$STAND/bolshoy.bin"; truncate -s 21M "$BIG_DOC"
-case_check "потолок: документ 21 МБ при умолчании 20 — код 4, ноль запросов" "4 0" \
-    "$(send --вид авария --file "$BIG_DOC" --caption "Большой файл стенда, метка $STAMP") $(all_calls)"
-case_check "потолок: причина называет размер и предел" "да" "$(out_says "21 МБ больше предела 20 МБ")"
+case_check "потолок: документ 21 МБ при умолчании 50 уходит — код 0, один запрос" "0 1" \
+    "$(send --вид авария --file "$BIG_DOC" --caption "Большой файл стенда, метка $STAMP") $(api_calls sendDocument)"
+HUGE_DOC="$STAND/ogromnyy.bin"; truncate -s 51M "$HUGE_DOC"
+case_check "потолок: документ 51 МБ при умолчании 50 — код 4, ноль запросов" "4 0" \
+    "$(send --вид авария --file "$HUGE_DOC" --caption "Огромный файл стенда, метка $STAMP") $(all_calls)"
+case_check "потолок: причина называет размер и предел" "да" "$(out_says "51 МБ больше предела 50 МБ")"
+case_check "потолок: образец harness.conf несёт то же умолчание" "ATTACHMENT_MAX_MB=50" \
+    "$(grep '^ATTACHMENT_MAX_MB=' "$HERE/../harness/config/harness.conf")"
 SMALL_CAP_CONF="$STAND/harness-attach.conf"; printf 'ATTACHMENT_MAX_MB=1\n' > "$SMALL_CAP_CONF"
 MID_DOC="$STAND/sredniy.bin"; truncate -s 2M "$MID_DOC"
 case_check "потолок — ключ harness.conf: 2 МБ при ATTACHMENT_MAX_MB=1 — код 4, ноль запросов" "4 0" \
     "$(SEND_CONF="$SMALL_CAP_CONF" send --вид авария --file "$MID_DOC" --caption "Средний файл стенда, метка $STAMP") $(all_calls)"
+# Писатель настроек пускает дробь; сравнение чисел оболочки на ней падает, и предела не стало бы.
+FRACTION_CONF="$STAND/harness-fraction.conf"; printf 'ATTACHMENT_MAX_MB=1.5\n' > "$FRACTION_CONF"
+case_check "потолок дробью: 2 МБ при ATTACHMENT_MAX_MB=1.5 — код 4, ноль запросов" "4 0" \
+    "$(SEND_CONF="$FRACTION_CONF" send --вид авария --file "$MID_DOC" --caption "Средний файл стенда, метка $STAMP") $(all_calls)"
 BIG_PNG="$STAND/bolshoy.png"; truncate -s 11M "$BIG_PNG"
 WIDE_CAP_CONF="$STAND/harness-wide.conf"; printf 'ATTACHMENT_MAX_MB=40\n' > "$WIDE_CAP_CONF"
 case_check "потолок Bot API: снимок 11 МБ даже при пределе 40 — код 4, ноль запросов" "4 0" \

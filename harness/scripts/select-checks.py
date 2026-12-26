@@ -64,7 +64,12 @@
 
     select-checks.py --диапазон A..B [--диапазон C..D …] [--имена] [--поезд]
     select-checks.py --файлы f1 f2 … [--имена] [--поезд] [--живое] [--читатели-имена] [--прямые]
+    select-checks.py --наборы --всё --имена < наборы.json
     select-checks.py --selftest
+
+`--наборы` — много независимых выборов по одному дереву: в stdin список списков файлов, в stdout
+по строке на набор, та же, что у `--файлы <набор> --всё --имена`. Дерево разбирается один раз
+(это почти всё время выбора), правила те же. Зовёт стоп-линия: набор — коммит диапазона.
 
 Код 0 — выбор готов (пустой выбор — пустая строка); при отказе правила 4 в stderr строка
 `читатели: F — N проверок, судит полный прогон` (stdout читают очередь, поезд и стоп-линия);
@@ -77,6 +82,7 @@ from __future__ import annotations
 import argparse
 import functools
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -192,6 +198,7 @@ def heavy_names(gates_text: str) -> set:
     return names
 
 
+@functools.cache
 def check_file(words: tuple) -> str | None:
     """Файл проверки — первый довод после интерпретатора; у `bash -c '…'` файла нет."""
     rest = list(words)
@@ -204,6 +211,7 @@ def check_file(words: tuple) -> str | None:
     return rest[0]
 
 
+@functools.cache
 def selftest_names(path: str) -> set:
     """Самотест проверки лежит рядом и зовётся test_<имя>: дефис в имени становится «_»."""
     stem = Path(path).stem.replace("-", "_")
@@ -811,12 +819,23 @@ def unrun_line(names: list, seconds: dict, root: Path) -> str:
     return f"{UNRUN_HEAVY}{promise}: {'|'.join(shown)}"
 
 
-def run(root: Path, files: list, heavy: bool, train: bool = False,
-        live: bool = False, spans: list | None = None, name_readers: bool = False,
-        direct: bool = False, heavy_subjects: bool = False) -> list:
-    train = train or live
-    # Правка части демона задевает всё, что задевает правка его точки входа: пробы называют её.
-    files = files + [entry for entry in demon_parts.entries_of(files) if entry not in files]
+def with_entries(files: list) -> list:
+    """Правка части демона задевает всё, что задевает правка его точки входа: пробы называют её."""
+    return files + [entry for entry in demon_parts.entries_of(files) if entry not in files]
+
+
+@dataclass
+class Gathered:
+    """Прочитанное дерево: всё, что правилам нужно знать о файлах files."""
+    checks: list
+    train_data: dict
+    inputs: dict
+    doored: list      # тяжёлые пробы, чья дверь называет один из файлов
+    seconds: dict     # их медианы; пусто, когда тяжёлые берутся и без замера
+
+
+def gather(root: Path, files: list, heavy: bool, train: bool = False, spans: list | None = None,
+           name_readers: bool = False, heavy_subjects: bool = False) -> Gathered:
     gates_text = (root / GATES).read_text(encoding="utf-8")
     checks = parse_checks(gates_text)
     if not checks:
@@ -875,10 +894,36 @@ def run(root: Path, files: list, heavy: bool, train: bool = False,
     inputs["doors"] = ({} if train and not heavy_subjects
                        else door_subjects(root, files_of_checks - {None}, subjects))
     doored = [c.name for c in checks if c.heavy and check_file(c.words) in inputs["doors"]]
-    seconds = median_seconds(root, doored) if doored and not train else {}
+    # С --всё тяжёлая проба двери берётся при любой медиане: журналы замеров читать незачем.
+    seconds = median_seconds(root, doored) if doored and not train and not heavy else {}
     limit = (train_data.get("выбор") or {}).get("тяжёлая_до_с", 0)
     inputs["heavy_doors"] = {n for n in doored if (heavy_subjects if train else seconds.get(n, limit + 1) <= limit)}
-    rows = select(checks, files, always_all, inputs, heavy and not train, direct)
+    return Gathered(checks, train_data, inputs, doored, seconds)
+
+
+def run_sets(root: Path, sets: list) -> list:
+    """Имена проверок каждого набора файлов — те же, что дал бы run(набор, heavy=True).
+
+    Дерево читается один раз на объединение наборов: каждое правило судит один файл, и сведения
+    о чужом файле его ответа не меняют. Файл, повторённый в наборах, судится один раз."""
+    sets = [with_entries(files) if files else [] for files in sets]
+    union = list(dict.fromkeys(f for files in sets for f in files))
+    if not union:
+        return [[] for _ in sets]
+    tree = gather(root, union, heavy=True)
+    hit = {f: {i for i, check in enumerate(tree.checks) if first_reason(check, [f], tree.inputs)} for f in union}
+    shown = [shard_names(check.name, root) for check in tree.checks]
+    return [[name for i in sorted(set().union(*(hit[f] for f in files))) for name in shown[i]] for files in sets]
+
+
+def run(root: Path, files: list, heavy: bool, train: bool = False,
+        live: bool = False, spans: list | None = None, name_readers: bool = False,
+        direct: bool = False, heavy_subjects: bool = False) -> list:
+    train = train or live
+    files = with_entries(files)
+    tree = gather(root, files, heavy, train, spans, name_readers, heavy_subjects)
+    checks, train_data, inputs, doored, seconds = tree.checks, tree.train_data, tree.inputs, tree.doored, tree.seconds
+    rows = select(checks, files, train_data.get("всегда_всё") or [], inputs, heavy and not train, direct)
     if not train:
         picked = {c.name for c, _, _ in rows}
         unrun = [n for n in doored if n not in picked]
@@ -901,12 +946,17 @@ UNRUN_HEAVY = "не прогнано, тяжёлые"
 SHARDS = "harness/config/check-shards.yaml"
 
 
+@functools.lru_cache(maxsize=1)
+def shard_data(path: Path) -> dict:
+    """Разобранный список шардов: его спрашивают на каждую проверку выбора."""
+    return load_yaml(path) if path.is_file() else {}
+
+
 def shard_names(name: str, root: Path) -> list:
     """Имена, под которыми проверка идёт в воротах: шарды «{проверка} {i}/{n}» при числе > 1
     в check-shards.yaml (путь стенда — HARNESS_CHECK_SHARDS), иначе прежнее имя.
     Раскрывается на выводе: внутри разбора имя проверки остаётся базовым (по нему ключи входов)."""
-    path = Path(os.environ.get("HARNESS_CHECK_SHARDS") or root / SHARDS)
-    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    data = shard_data(Path(os.environ.get("HARNESS_CHECK_SHARDS") or root / SHARDS))
     count = next((int(s.get("число") or 1) for s in data.get("шарды") or [] if s.get("проверка") == name), 1)
     if count <= 1:
         return [name]
@@ -931,10 +981,17 @@ def cli(argv: list) -> int:
     parser.add_argument("--читатели-имена", dest="name_readers", action="store_true")
     parser.add_argument("--прямые", dest="direct", action="store_true")
     parser.add_argument("--тяжёлые-предметы", dest="heavy_subjects", action="store_true")
+    parser.add_argument("--наборы", dest="sets", action="store_true")
     parser.add_argument("--корень", dest="root", default=str(ROOT))
     args = parser.parse_args(argv)
     root = Path(args.root)
+    others = (args.spans, args.files, args.train, args.live, args.direct, args.name_readers, args.heavy_subjects)
+    if args.sets and (any(others) or not (args.heavy and args.names)):
+        parser.error("--наборы идёт только с --всё --имена (и --корень)")
     try:
+        if args.sets:
+            print("\n".join("|".join(names) for names in run_sets(root, json.load(sys.stdin))))
+            return 0
         files = args.files if args.files is not None else changed_files(root, args.spans)
         rows = run(root, files, args.heavy, args.train, args.live, args.spans,
                     args.name_readers, args.direct, args.heavy_subjects)
@@ -1090,9 +1147,15 @@ def names_for(root: Path, files: list, heavy: bool = False, train: bool = False)
     return [c.name for c, _, _ in run(root, files, heavy, train)]
 
 
-def cli_in(root: Path, *args: str):
+def cli_in(root: Path, *args: str, stdin: str | None = None):
     return subprocess.run([sys.executable, str(Path(__file__).resolve()), "--корень", str(root), *args],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, input=stdin)
+
+
+# Наборы режима --наборы: по одному на правило, повтор файла, документ, пустой и смешанный.
+STAND_SETS = [["scripts/beta.sh", "scripts/alpha.py"], ["docs/readme.md"], ["scripts/heavy.py", "docs/readme.md"], [],
+              ["scripts/lib/door.py"], ["data/alpha-1.json", "scripts/beta.sh"], ["scripts/alpha-deep.sh"],
+              ["scripts/gamma-thing.py"], ["scripts/lib/gates_check.sh", "scripts/gates.sh"]]
 
 
 def git_in(root: Path, *args: str) -> None:
@@ -1140,10 +1203,16 @@ def selftest_cases(root: Path, empty: Path, repo: Path, stale: Path, hub: Path, 
     graph_table = cli_in(root, "--файлы", "scripts/alpha-deep.sh")
     own_inputs = cli_in(own, "--файлы", "data/alpha-1.json", "--имена")
     own_file = cli_in(own, "--файлы", "scripts/alpha.py", "--имена")
+    batch = cli_in(root, "--наборы", "--всё", "--имена", stdin=json.dumps(STAND_SETS))
+    batch_light = cli_in(root, "--наборы", "--имена", stdin="[]")
     direct = cli_in(root, "--файлы", "scripts/alpha_lib.py", "scripts/beta.sh", "data/alpha-1.json",
                     "scripts/lib/door.py", "--имена", "--прямые")
     direct_table = cli_in(root, "--файлы", "scripts/alpha_lib.py", "scripts/alpha.py", "--прямые")
     return [
+        ("БОЛЬНОЙ: --наборы — строка набора та же, что у отдельного выбора по его файлам",
+         batch.returncode == 0
+         and batch.stdout.removesuffix("\n").split("\n") == ["|".join(n(s, heavy=True)) for s in STAND_SETS]),
+        ("--наборы без --всё — отказ кодом 2: тяжёлые там отбираются по всему набору", batch_light.returncode == 2),
         # 18.12: пачка из одной ветки шла на runner 55–57 мин — «кто зовёт» и входы механизма
         # тянули 30–80 проверок. Хакатон судит только пробы своего коммита.
         ("БОЛЬНОЙ: --прямые — только файл проверки, самотест и входы проб, без «кто зовёт» и входов механизма",

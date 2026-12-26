@@ -163,9 +163,17 @@ or_decide() {
     echo told
 }
 
+# 0 — окно смены приняло толчок с этим сообщением: $1=имя файла. Файл во входящих об
+# этом не говорит: смена уносит его, когда ответила.
+or_kick_accepted() {
+    awk -v ts="${1%.txt}" 'index($0, "\"delivery.kick_sent\"") && index($0, ts) { found = 1 } END { exit !found }' \
+        "$LOG_DIR/доставка.jsonl" 2>/dev/null
+}
+
 # Весть: $1=имя файла, $2=ЧЧ:ММ, $3=возраст первого, мин, $4=текст, $5=сколько просрочено.
 or_text() {
     local name="$1" hm="$2" age="$3" text="$4" count="$5" taken="ещё не взяла его" last k head
+    or_kick_accepted "$name" && taken="уже получила его"
     [ -e "$LOG_DIR/inbox/$name" ] || taken="взяла его"
     k=$(timeout 30 python3 "$OR_ROOT/scripts/stall-in-log.py" --работа --shift 2>/dev/null \
         | awk -F'\t' '$1 == "работа_мин" && $2 ~ /^[0-9]+$/ { print $2; exit }')

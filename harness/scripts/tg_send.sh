@@ -946,7 +946,8 @@ if attachment_flag "${1:-}"; then
     # Предел владельца — данные; потолок Bot API — его закон, ключом не поднимается. Отказ
     # до выгрузки: иначе сервер отвечает 413, лишь приняв весь файл.
     API_CAP_MB=50; [ "$ATTACH" = photo ] && API_CAP_MB=10
-    CAP_MB=${ATTACHMENT_MAX_MB:-20}; [ "$CAP_MB" -gt "$API_CAP_MB" ] && CAP_MB=$API_CAP_MB
+    # Дробь из настройки — до целого: `[ -gt ]` на ней падает, и предела не стало бы.
+    CAP_MB=${ATTACHMENT_MAX_MB:-50}; CAP_MB=${CAP_MB%.*}; [ "$CAP_MB" -gt "$API_CAP_MB" ] && CAP_MB=$API_CAP_MB
     FILE_MB=$(( ($(stat -c %s "$FILE") + 1048575) / 1048576 ))
     if [ "$FILE_MB" -gt "$CAP_MB" ]; then
         TOO_BIG="файл $FILE_MB МБ больше предела $CAP_MB МБ: разрежь на части не больше $CAP_MB МБ (архив — по целым файлам) или сожми копию"

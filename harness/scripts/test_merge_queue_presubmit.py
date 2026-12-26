@@ -56,6 +56,8 @@
     посторонний файл — не звалась; имени сверки нет в gates.sh ветки — отказ с именем.
   * п35 собранный документ из `предпроверка_пересобрать:` отстал в дереве слияния от данных обеих сторон —
     перед сверкой по входам он собран заново генератором (как после rebase очереди): чисто.
+  * п36 боевой `предпроверка_дерева:` с командой из боевого gates.sh останавливает вызов функции выше
+    определения и кириллическое имя в bash; «отправители» в списке названы.
 
 Дверь мутаций: HARNESS_MERGE_QUEUE — путь механизма (мутировать КОПИЮ, соседи — ссылки на scripts/*).
 Прогон: python3 scripts/test_merge_queue_presubmit.py
@@ -63,12 +65,15 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import shutil
 import signal
 import sys
 import tempfile
 from pathlib import Path
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_merge_queue as mq  # noqa: E402
@@ -448,6 +453,40 @@ def case_tree_unknown(tmp: Path) -> None:
              tree_verdict(s, "p18", "scripts/gates.sh", gates))
 
 
+# Красные, на которых ветки 25.12 сожгли круг очереди: {проверка: (файлы судьи, файл ветки, его текст)}.
+LISTED_REDS = {
+    "функция до определения": (
+        ("scripts/check-function-before-definition.py", "scripts/lib/demon_parts.py"),
+        "scripts/late.sh", "#!/usr/bin/env bash\nlate_word\nlate_word() { echo y; }\n"),
+    "кириллица": (
+        ("scripts/check-cyrillic-in-names.py", "scripts/hooks/guard_bash.py", "scripts/lib/*.py"),
+        "scripts/named.sh", "#!/usr/bin/env bash\nимя=1\necho \"$имя\"\n"),
+}
+
+
+def case_listed_reds(tmp: Path) -> None:
+    # Поломка: проверка сошла с боевого списка, и её красную ветка снова узнаёт кругом очереди.
+    print("п36) боевой список предпроверки останавливает дешёвые красные")
+    root = SOURCE.parent
+    listed = yaml.safe_load((root / "harness/config/release-train.yaml").read_text(encoding="utf-8"))["предпроверка_дерева"]
+    gates = (root / "scripts/gates.sh").read_text(encoding="utf-8").splitlines()
+    mq.check("п36: «отправители» в боевом списке", True, "отправители" in listed)
+    for number, (check, (judge, rel, text)) in enumerate(LISTED_REDS.items(), 1):
+        s = stand(tmp, f"p36-{number}")
+        line = next(row for row in gates if row.startswith(f'проверка "{check}" '))
+        names = [name for name in listed if name == check]
+        files = {str(path.relative_to(root)): path.read_text(encoding="utf-8")
+                 for pattern in judge for path in sorted(root.glob(pattern))}
+        files["scripts/gates.sh"] = s.read("scripts/gates.sh") + line + "\n"
+        files["harness/config/release-train.yaml"] = s.read("harness/config/release-train.yaml") + \
+            f"предпроверка_дерева: {json.dumps(names, ensure_ascii=False)}\n"
+        mq.commit_files(s.proj, files, "судья из боевых ворот")
+        mq.check(f"п36: {check} — отказ до заявки", (3, [("проверка дерева", check)]),
+                 tree_verdict(s, f"p36-{number}a", rel, text))
+        mq.check(f"п36: {check} — чистая правка проходит", (0, []),
+                 tree_verdict(s, f"p36-{number}b", "scripts/ok.py", "x = 1\n"))
+
+
 JUDGE = "scripts/judge.sh"
 UNRUN = "проверка не исполнилась"
 CODE = {"scripts/ok.py": "x = 1\n"}
@@ -756,7 +795,8 @@ CASES = (case_conflict, case_removable_conflict, case_bad_map, case_map_red_on_m
          case_tree_list_cut, case_judge_crashed, case_master_fixed, case_registry_markers, case_judge_hangs,
          case_texts_unrun, case_list_broken, case_check_renamed, case_package_moves, case_judge_data,
          case_table_broken, case_built_deleted, case_traces, case_map_judge_crashed,
-         case_untracked_in_main, case_inputs_checks, case_inputs_rebuilt)
+         case_untracked_in_main, case_inputs_checks, case_inputs_rebuilt,
+         case_listed_reds)
 
 
 def run_case(case, tmp: Path) -> None:

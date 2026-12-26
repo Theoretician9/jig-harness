@@ -389,6 +389,16 @@ done
 or_stand; msg inbox 360 >/dev/null; run_or
 case_check "О7: файл во входящих — одна весть" 1 "$(sent)"
 case_check "О7: весть говорит «ещё не взяла его»" "да" "$(sent_has 'ещё не взяла его')"
+# Файл лежит во входящих и после доставки: смена уносит его, ответив (25.12.2026, 16:31 и 19:28).
+or_stand; NAME=$(msg inbox 360)
+jq -cn --arg ts "${NAME%.txt}" '{event:"delivery.kick_sent", outcome:"ok", data:{"ts_список":$ts}}' > "$OR/log/доставка.jsonl"
+run_or
+case_check "О7: толчок принят, файл во входящих — «уже получила его»" "да" \
+    "$( [ "$(sent_has 'уже получила его')" = да ] && [ "$(sent_has 'ещё не взяла')" = нет ] && echo да || echo нет)"
+or_stand; msg inbox 360 >/dev/null
+jq -cn '{event:"delivery.kick_sent", outcome:"ok", data:{"ts_список":"1.000000000"}}' > "$OR/log/доставка.jsonl"
+run_or
+case_check "О7: принят толчок ЧУЖОГО сообщения — «ещё не взяла его»" "да" "$(sent_has 'ещё не взяла его')"
 
 or_stand; msg done 299 >/dev/null; run_or
 case_check "О8: возраст 299 с — тишина" 0 "$(sent)"

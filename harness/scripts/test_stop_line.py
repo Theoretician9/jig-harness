@@ -120,6 +120,7 @@ class Stand:
     def __init__(self, base: Path, max_red: int = MASTER_RED_MAX):
         self.base = base
         self.alert = ALERT_TASK
+        self.alert_timeout = 60                   # под нагрузкой настоящий писатель тревог идёт дольше 2 с
         self.repo = base / "repo"
         self.log = base / "log"
         self.map = base / "map" / "dev-map.yaml"
@@ -205,7 +206,7 @@ class Stand:
             # Проба — корень стенда: ворота гонят из сессии, `claude` — предок пробы.
             "ALERT_STAND_ROOT": str(os.getpid()),
             "STOP_LINE_ALERT_TASK": str(self.alert),
-            "STOP_LINE_ALERT_TIMEOUT_SEC": "2",
+            "STOP_LINE_ALERT_TIMEOUT_SEC": str(self.alert_timeout),
             "STOP_LINE_SELECT": str(self.select_door),
         })
         env.update(self.settings)
@@ -382,6 +383,65 @@ def group_transition(tmp: Path) -> None:
     check("2 вывод называет переходов 3", True, "переходов 3" in out)
 
 
+# ── случай 17: длинный диапазон — один тяжёлый зов, ответ прежний ───────────
+
+LONG_SPAN = 40
+
+
+def choice_one_by_one(st: Stand, commits: list[str]) -> list[tuple[str, set]]:
+    """[(подпись коммита, имена его проверок)]: выбор зван на каждый коммит отдельным процессом."""
+    choice = []
+    for commit in commits:
+        files = [f for f in st.git("diff-tree", "-r", "-m", "--no-commit-id", "--name-only", commit).split("\n") if f]
+        chosen = subprocess.run([sys.executable, str(SELECT), "--корень", str(st.repo), "--всё", "--имена",
+                                 "--файлы", *files], capture_output=True, text=True, timeout=60, check=True)
+        trailer = st.git("log", "-1", "--format=%(trailers:key=Dev-Map,valueonly)", commit).strip()
+        choice.append((f"{commit[:8]} ({trailer})", set(chosen.stdout.strip().split("|"))))
+    return choice
+
+
+def culprit_text(name: str, choice: list[tuple[str, set]], span: str) -> str:
+    """Образец ответа стоп-линии по выбору на каждый коммит."""
+    suspects = [label for label, names in choice if name in names]
+    return "виновник среди: " + ", ".join(suspects[:5]) if suspects else f"виновник не найден выбором: {span}"
+
+
+def group_long_span(tmp: Path) -> None:
+    print("── длинный диапазон (случай 17) ──")
+    st = Stand(tmp / "long")
+    st.stop_line(st.c0, True, st.result_log("ls-1.log", green=ALL_NAMES))
+    # Альфу правят 7 коммитов — больше предела показа; каппа — тяжёлая, одним, вместе с чужим файлом.
+    touched = {i: ["scripts/alpha.py"] for i in range(3, LONG_SPAN, 6)}
+    touched[20] = ["scripts/beta.py", "scripts/kappa.py"]
+    commits = [st.commit(touched.get(i, ["notes.txt"]), f"hr.stand-ls-{i}") for i in range(LONG_SPAN)]
+    red = ["альфа", "каппа", "йота"]                      # йоту не выбирает никто
+    rc, _, _ = st.stop_line(commits[-1], True, st.result_log("ls-2.log", red=red, green=greens_except(*red)))
+    check(f"17 БОЛЬНОЙ: {LONG_SPAN} коммитов, 3 красных → select-checks зван один раз", (0, 1),
+          (rc, len(st.select_call_list())))
+    span = f"{st.c0[:8]}..{commits[-1][:8]}"
+    choice = choice_one_by_one(st, commits)
+    want = {n: culprit_text(n, choice, span) for n in red}
+    check("17 образец не пуст: альфу подозревают пять, каппу — один, йоту — никто", [5, 1, 0],
+          [want[n].count("(hr.stand-ls-") for n in red])
+    check("17 ответ тот же, что у выбора на каждый коммит: состав, порядок, предел показа", [],
+          [n for n in red if not summary_has(st.card_of(n), want[n] + ".")])
+
+
+def group_select_refuses(tmp: Path) -> None:
+    print("── выбор отказал (случай 18) ──")
+    for label, body in (("код 2", "import sys\nsys.exit(2)\n"),
+                        ("строк меньше, чем наборов", "print('альфа')\n")):
+        st = Stand(tmp / label.replace(" ", "-"))
+        st.stop_line(st.c0, True, st.result_log("rf-1.log", green=ALL_NAMES))
+        st.git("commit", "-q", "--allow-empty", "-m", "пустой\n\nDev-Map: hr.stand-rf-0")
+        first = st.commit(["scripts/alpha.py"], "hr.stand-rf-1")
+        last = st.commit(["notes.txt"], "hr.stand-rf-2")
+        st.select_door.write_text(body, encoding="utf-8")
+        rc, _, _ = st.stop_line(last, True, st.result_log("rf-2.log", red=["альфа"], green=greens_except("альфа")))
+        check(f"18 {label} → «выбор отказал» на первом коммите с файлами, а не ложный виновник", (0, True),
+              (rc, summary_has(st.card_of("альфа"), f"виновник не найден: выбор отказал на {first[:8]}")))
+
+
 # ── случаи 3, 6: грязное дерево, карантин ──────────────────────────────────
 
 def group_dirty(tmp: Path) -> None:
@@ -464,6 +524,7 @@ def group_first_mass(tmp: Path) -> None:
 def group_alert_hangs(tmp: Path) -> None:
     print("── писатель тревог висит (случай 15) ──")
     st = Stand(tmp / "hang")
+    st.alert_timeout = 2
     st.alert = tmp / "hang-alert.py"
     st.alert.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
     rc, _, err = st.stop_line(st.c0, True, st.result_log("hang-1.log", red=["альфа"],
@@ -539,8 +600,8 @@ def group_dash(tmp: Path) -> None:
     st = Stand(tmp / "dash")
     with (st.repo / "scripts" / "gates.sh").open("a", encoding="utf-8") as fh:
         fh.write(f'проверка "{name}" python3 scripts/alpha.py\n')
-    # Разбор — без писателя тревог: его срок на стенде 2 с, под нагрузкой он отказывает,
-    # и карточек нет ни по полному имени, ни по срезу — случай ниже судил бы пустоту.
+    # Разбор — без писателя тревог: откажи он, карточек нет ни по полному имени, ни по срезу,
+    # и случай ниже судил бы пустоту.
     spec = importlib.util.spec_from_file_location("stop_line_under_test", WRITER)
     writer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(writer)
@@ -574,7 +635,8 @@ def group_mute(tmp: Path) -> None:
 GROUPS = {"seed": group_seed, "transition": group_transition, "dirty": group_dirty,
           "mass": group_mass, "unjudged": group_unjudged, "selection": group_selection,
           "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs,
-          "dash": group_dash, "mass_unseen": group_mass_unseen}
+          "dash": group_dash, "long_span": group_long_span, "select_refuses": group_select_refuses,
+          "mass_unseen": group_mass_unseen}
 
 
 def main(argv: list[str]) -> int:

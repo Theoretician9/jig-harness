@@ -532,7 +532,8 @@ SKIP_ARGS=""
 for SKIP_PATH in ${GATES_SKIP_PATHS:-./.git/*}; do
     SKIP_ARGS="$SKIP_ARGS -not -path $SKIP_PATH"
 done
-проверка "кириллица"      bash -c 'find . -name "*.sh" '"$SKIP_ARGS"' -print0 | xargs -0 python3 scripts/check-cyrillic-in-names.py'
+# Красный судья под xargs даёт 123, а предпроверка очереди вердиктом считает только 0 и 1.
+проверка "кириллица"      bash -c 'find . -name "*.sh" '"$SKIP_ARGS"' -print0 | xargs -0 python3 scripts/check-cyrillic-in-names.py || exit 1'
 проверка "секрет в логах" python3 scripts/check-secret-in-logs.py
 проверка "секрет в логах: ключи" python3 scripts/test_secret_in_logs_keys.py
 проверка "секрет в логах: значение и транскрипты" python3 scripts/test_secret_in_logs_c11.py

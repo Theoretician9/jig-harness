@@ -402,6 +402,19 @@
     - пустая «здоровая_команда» не отвергается — молча падает на «команду»
     - «здоровая_команда» без «ждём_в_здоровом» не отвергается — здоровую нечем судить
     - здоровая половина зовёт «команду», а не «здоровую_команду»
+  # Осмотр .sh после команды: вложенные деревья не обходятся, дерево команды — отдельный корень.
+  scripts/check-cyrillic-in-names.py:
+    механизм: scripts/check-cyrillic-in-names.py
+    доказательство: python3 scripts/check-cyrillic-in-names.py --selftest
+    подмена: из-копии
+    мутация:
+    - 's@^            подкаталоги.clear()$@            pass@'
+    - 's@(проект, дерево_команды(проект), пакет@(проект, пакет@'
+    - 's@\[:64\]}-{место}"$@[:64]}"@'
+    мутация_случай:
+    - 'осмотр обходит чужие деревья внутри проекта'
+    - 'дерево, где шла команда, не осмотрено'
+    - 'первый осмотр без метки'
   # Текст в кавычках, heredoc и комментарий — не код файла, подстановка внутри текста — код.
   scripts/check-function-before-definition.py:
     механизм: scripts/check-function-before-definition.py
@@ -1408,7 +1421,7 @@
     мутация:
     - 's@^source "$HARNESS_SCRIPTS/lib/warden_rotate.sh"$@:@'
     - 's@            folded\[entry\] += folded.pop(name)@            folded.pop(name)@'
-    - 's@^    files = files + \[entry for entry in demon_parts.*$@    pass@'
+    - 's@^    return files + \[entry for entry in demon_parts.*$@    return files@'
     - 's@^    subjects = \[f for f in files if f not in key_files@    subjects = [f for f in files if f not in demon_parts.PARTS and f not in key_files@'
     - 's@^source "$HARNESS_SCRIPTS/lib/dispatcher_voice.sh"$@:@'
     - 's@: раскладка не закончена\. Выхожу@. Выхожу@'
@@ -3202,9 +3215,11 @@
     мутация:
     - 's@^    имена = \[к for к in имена if к not in КЛЮЧИ_СОГЛАСИЯ\]$@    pass@'
     - 's@config_backfill.backfill_text(конфиг, закрыть_согласие(образец))@config_backfill.backfill_text(конфиг, образец)@'
+    - 's@^    имена = \[к for к in имена if к not in ПРЕДЕЛЫ_ХОЗЯИНА\]$@    pass@'
     мутация_случай:
     - 'смена умолчания ключа согласия в образце доезжает до копии — дверь открывается обновлением'
     - 'отсутствующий ключ согласия дописывается открытым значением образца'
+    - 'новое умолчание предела вложения переписывает число, стоящее у копии'
   # harness.conf образца пакета: дежурный очереди включён только в стенде образца, у копий выключен.
   scripts/test_sample_product.py#sample:
     механизм: harness/config/harness.conf
@@ -3880,11 +3895,13 @@
     - 's@"", подпись: "никакие"@"мутации", подпись: "никакие"@'
     - 's|^    образец: ''.*\\\.ssh/.*''$|    образец: ''^/home/.*$''|'
     - 's|^    образец: ''.*@.*''$|    образец: ''^[a-z_]+@[0-9.]+$''|'
+    - 's@^    до: 50$@    до: 500@'
     мутация_случай:
     - 'боевой реестр: перечень RUNNER_SHADOW = ровно ['''', ''ворота''] · боевая строка RUNNER_SHADOW=''мутации'' → код 3'
     - 'боевой реестр: перечень RUNNER_KINDS = ровно ['''', ''ворота'', ''ворота мутации пробы'', ''ворота мутации пробы master'', ''мутации пробы''] · боевая строка RUNNER_KINDS=''мутации'' → код 3'
     - 'боевая строка RUNNER_KNOWN_HOSTS=''/home/user/x'' → код 3 — путь вне .ssh'
     - 'боевая строка REMOTE_RUNNER=''root@999.1.1.1'' → код 3 — октет больше 255'
+    - 'боевой реестр: ATTACHMENT_MAX_MB=51 → код 3 — выше потолка Bot API'
   scripts/./test_write_key.py:
     # check-switches.py: сторож реестра знает вид «образец».
     механизм: scripts/check-switches.py
@@ -4425,6 +4442,8 @@
     - 's@out=$(HARNESS_LOG_DIR="$LOG_DIR" timeout 30 python3@out=$(HARNESS_LOG_DIR="$LOG_DIR" python3@'
     - 's@^    pane_tmux has-session -t@    tmux has-session -t@'
     - 's@124|137) return 1 ;;@124|137) return 0 ;;@'
+    - 's@^    or_kick_accepted "$name" .*$@    :@'
+    - 's@ \&\& index($0, ts) { found@ { found@'
     мутация_случай:
     - 'признак старый + в канале есть новое — одна тревога'
     - 'повтор в окне — тишина'
@@ -4442,6 +4461,8 @@
     - 'О16: прибор висит — сторож уложился сам'
     - 'О16: has-session висит — сторож уложился сам'
     - 'О16: has-session висит — об агенте не судим, весть'
+    - 'О7: толчок принят, файл во входящих — «уже получила его»'
+    - 'О7: принят толчок ЧУЖОГО сообщения — «ещё не взяла его»'
   scripts/test_devmap_selfheal.sh:
     механизм: harness/demons/devmap-selfheal.sh
     доказательство: bash scripts/test_devmap_selfheal.sh
@@ -13297,12 +13318,14 @@
     подмена: STOP_LINE_UNDER_TEST
     мутация:
     - 's@env\["ALERT_TASKS_PER_WATCHER_MASTER_RED"\] = @_ceiling_unused = @'
-    - 's@"--всё", "--имена", "--файлы"@"--имена", "--файлы"@'
+    - 's@"--всё", "--имена", "--наборы"@"--имена", "--наборы"@'
     - 's@^    if not (clean and previous_clean):$@    if False:@'
     - 's@held = mass_held_names(@held = set() and mass_held_names(@'
     - 's@^        if name not in judged_names(row):$@        if False:@'
     - 's@GREEN_MARKS = ("ок", "флейк")@GREEN_MARKS = ("ок",)@'
     - 's@^    unseen = \[n for n in reds if .*$@    unseen = []@'
+    - 's@^        self.select_for(commits)$@        [self.select_for([c]) for c in commits]@'
+    - 's@ if len(lines) == len(asked) else @ if lines else @'
     мутация_случай:
     - '(а) потолок не передан — 1 БОЛЬНОЙ: засев 6 красных → 6 карточек'
     - '(б) выбор без --всё — 2 в summary sha8 и Dev-Map виновника тяжёлой «каппа»'
@@ -13311,6 +13334,8 @@
     - '(д) «не судилась» = «зелёная» — 8 виновник из итога 2, а не последняя правка'
     - '(е) флейк не зелёный — 12 открытый ключ гасится'
     - '16 БОЛЬНОЙ: 12 красных без истории'
+    - '17 БОЛЬНОЙ: 40 коммитов, 3 красных → select-checks зван один раз'
+    - '18 строк меньше, чем наборов → «выбор отказал»'
   # ── Пробы без вызывающего перед выпуском 0.9.2: мутации прогнаны на копии дерева пакета ──
   scripts/test_session_state_containers.sh:
     механизм: scripts/hooks/session_state.sh
@@ -19188,6 +19213,7 @@
     - 's@^    if stale:$@    if False:@'
     - 's@ and check_file(c.words)}}$@ and False}}@'
     - 's@^    ("читает файл", rule_reads),$@@'
+    - 's@set().union(\*(hit\[f\] for f in files))@set().union(*hit.values())@'
     мутация_случай:
     - 'файл проверки — её имя'
     - 'БОЛЬНОЙ: правка gates_check.sh — выбор «всё» обычного прогона, без тяжёлых'
@@ -19198,6 +19224,7 @@
     - 'БОЛЬНОЙ: ключ входы_проб без проверки с таким файлом — код 2 и имя ключа'
     - 'БОЛЬНОЙ: прежний ключ очередь_без_входов — проверку входы механизма не выбирают'
     - 'БОЛЬНОЙ: литерал без слеша — путь из сегментов'
+    - 'БОЛЬНОЙ: --наборы — строка набора та же, что у отдельного выбора по его файлам'
   # Граф «кто зовёт» (правило 3, фаза 4): глубина, комментарий не вызов, граф и в --поезд.
   scripts/select-checks.py#calls:
     механизм: scripts/select-checks.py
@@ -19914,7 +19941,8 @@
     - 's@{ \[ "\$KIND_GIVEN" = 1 \] || @{ @'
     - 's@^if \[ "\$FROM_SHIFT" = 1 \] || \[ "\$STATUS_DOOR" = 1 \]; then CALLER=сессия; fi$@if [ "$FROM_SHIFT" = 1 ]; then CALLER=сессия; fi@'
     - 's@^    if \[ "\$FILE_MB" -gt "\$CAP_MB" \]; then$@    if false; then@'
-    - 's@CAP_MB=\${ATTACHMENT_MAX_MB:-20}@CAP_MB=20@'
+    - 's@CAP_MB=\${ATTACHMENT_MAX_MB:-50}@CAP_MB=50@'
+    - 's@ CAP_MB=\${CAP_MB%\.\*};@@'
     - 's@\[ "\$CAP_MB" -gt "\$API_CAP_MB" \] && CAP_MB=\$API_CAP_MB@:@'
     - 's#^\(        exec bash .*\) --вид "\$KIND" #\1 #'
     мутация_случай:
@@ -19940,6 +19968,7 @@
     - 'демон, --статус без --вид: kind == ответ, под капот не лёг'
     - 'вложение больше предела уходит в Bot API'
     - 'предел вложения взят из кода, а не из ATTACHMENT_MAX_MB'
+    - 'предел дробью роняет сравнение — вложение уходит без предела'
     - 'потолок Bot API для снимка не действует'
     - 'авария демона «текст + --file»: код 0, ушли и текст, и файл'
   scripts/test_report_digest.sh:

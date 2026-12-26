@@ -221,6 +221,16 @@ def consent_keys() -> None:
            f"дописано {opened_now}")
 
 
+def owner_limits() -> None:
+    """(г): предел, который хозяин копии мог назвать сам, не уходит за умолчанием образца."""
+    install = load(INSTALL_NEW, "sample_product_install_limits")
+    live = "AUTONOMY=semi\nATTACHMENT_MAX_MB=20\nOTHER_KEY=1\n"
+    after, names = install.обновить_значения(live, live, live.replace("=20", "=50").replace("KEY=1", "KEY=2"))
+    got = config.из_текста(after)
+    report(got["ATTACHMENT_MAX_MB"] == "20" and names == ["OTHER_KEY"],
+           "(г) новое умолчание предела вложения не меняет стоящие 20 МБ, соседний ключ меняется", after)
+
+
 def stand_keys(judge, work: Path) -> tuple:
     """(compose project, образы) стенда игрушки, как их ставит 6г: судья ведёт стенд сам."""
     seen = []
@@ -325,6 +335,7 @@ def main() -> int:
         os.environ["PATH"] = f"{stub}:{os.environ.get('PATH', '/usr/bin:/bin')}"
         judge = load(JUDGE, "sample_product_judge")
         consent_keys()
+        owner_limits()
         stand = sample_stand(judge, work)
         own_place(stand)
         duty_switch(stand)

@@ -371,6 +371,9 @@ def ключи_образца(образец: str) -> dict:
 # которой владелец пользуется.
 КЛЮЧИ_СОГЛАСИЯ = {"DEPLOY_NEEDS_OWNER": "1", "DEPLOY_CONSENT_STANDING": "0", "PUBLISH_NEEDS_OWNER": "1",
                   "PANEL_TUNNEL": "0"}
+# Пределы, которые хозяин копии мог назвать сам: число, равное прежнему умолчанию, от его слова
+# не отличить, поэтому стоящее не идёт за новым умолчанием образца.
+ПРЕДЕЛЫ_ХОЗЯИНА = {"ATTACHMENT_MAX_MB"}
 # Адрес туннеля — тот же вид, что пишет harness/demons/panel-tunnel.sh.
 АДРЕС_ТУННЕЛЯ = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
@@ -436,6 +439,7 @@ def обновить_значения(конфиг: str, прежний: str, о
     имена = [к for к, з in стало.items() if к in было and было[к] != з and стоит.get(к) == было[к] and к not in выбрано]
     имена = [к for к in имена if к not in harness_modes.conf_keys_of_current()]
     имена = [к for к in имена if к not in КЛЮЧИ_СОГЛАСИЯ]
+    имена = [к for к in имена if к not in ПРЕДЕЛЫ_ХОЗЯИНА]
     строка_образца = {пара[0]: с for с in образец.splitlines() if (пара := _пара(с))}
     строки = конфиг.splitlines(keepends=True)
     for номер, строка in enumerate(строки):

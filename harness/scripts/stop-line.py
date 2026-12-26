@@ -43,6 +43,7 @@ VERDICT = re.compile(r"^  (ок|ПЛОХО|флейк|карантин) · (.+?)
 # Поэтому объявленные имена gates.sh сверяются первыми, длинные раньше коротких.
 DECLARED = re.compile(r'^\s*(?:[A-Z_]+=\S+\s+)*проверка\s+"([^"$`]+)"', re.M)
 SUSPECTS_SHOWN = 5
+SELECT_TIMEOUT_SEC = 600
 
 
 def setting(name: str, default: str) -> str:
@@ -159,22 +160,31 @@ class Writer:
         return subprocess.run(["git", "-c", "core.quotepath=off", "-C", str(self.project), *args],
                               capture_output=True, text=True, timeout=120)
 
-    def selected_by(self, commit: str) -> set | None:
-        """Имена проверок, которые выбирают файлы коммита; None — выбор отказал."""
-        if commit not in self.selected:
-            files = self.git("diff-tree", "-r", "-m", "--no-commit-id", "--name-only",
-                             commit).stdout.split("\n")
-            files = [f for f in files if f]
-            names: set | None = set()
-            if files:
-                done = subprocess.run(
-                    [sys.executable, self.select, "--корень", str(self.project),
-                     "--всё", "--имена", "--файлы", *files],
-                    capture_output=True, text=True, timeout=600)
-                names = (set(filter(None, done.stdout.strip().split("|")))
-                         if done.returncode == 0 else None)
-            self.selected[commit] = names
-        return self.selected[commit]
+    def files_of(self, commit: str) -> list:
+        shown = self.git("diff-tree", "-r", "-m", "--no-commit-id", "--name-only", commit).stdout
+        return sorted(set(filter(None, shown.split("\n"))))
+
+    def select_for(self, commits: list) -> None:
+        """Заполняет selected: имена проверок, которые выбирают файлы коммита; None — выбор отказал.
+
+        Зов один на все коммиты: выбор читает всё дерево (десятки секунд), и по зову на коммит
+        диапазон судился часами, а новые срезы master ждали замка."""
+        fresh = {c: self.files_of(c) for c in commits if c not in self.selected}
+        self.selected.update({c: set() for c, files in fresh.items() if not files})
+        asked = [c for c, files in fresh.items() if files]
+        if not asked:
+            return
+        try:
+            done = subprocess.run(
+                [sys.executable, self.select, "--корень", str(self.project), "--всё", "--имена", "--наборы"],
+                input=json.dumps([fresh[c] for c in asked], ensure_ascii=False),
+                capture_output=True, text=True, timeout=SELECT_TIMEOUT_SEC)
+            lines = done.stdout.removesuffix("\n").split("\n") if done.returncode == 0 else []
+        except subprocess.TimeoutExpired:
+            lines = []
+        # Строк не столько, сколько наборов, — ответ не разложить по коммитам: отказ, а не догадка.
+        answers = [set(filter(None, line.split("|"))) for line in lines] if len(lines) == len(asked) else [None] * len(asked)
+        self.selected.update(zip(asked, answers))
 
     def dev_map_of(self, commit: str) -> str:
         shown = self.git("log", "-1", "--format=%(trailers:key=Dev-Map,valueonly)", commit)
@@ -188,13 +198,14 @@ class Writer:
             return f"виновник не найден выбором: {span}"
         if len(commits) == 1:
             return f"виновник {commits[0][:8]} ({self.dev_map_of(commits[0])})"
+        self.select_for(commits)
         suspects = []
         for commit in commits:
-            chosen = self.selected_by(commit)
+            chosen = self.selected[commit]
             if chosen is None:
                 return f"виновник не найден: выбор отказал на {commit[:8]}"
-            dev_map = self.dev_map_of(commit)
-            if name in chosen and dev_map:
+            dev_map = self.dev_map_of(commit) if name in chosen else ""
+            if dev_map:
                 suspects.append(f"{commit[:8]} ({dev_map})")
         if not suspects:
             return f"виновник не найден выбором: {span}"
