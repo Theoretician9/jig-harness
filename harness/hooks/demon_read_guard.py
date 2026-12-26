@@ -12,19 +12,24 @@
 Скрипт, в чьём тексте назван закрытый путь, запускается, только если он закоммичен и не
 изменён или положен раскладкой: свою пробу с таким путём демон не исполнит.
 
-Барьер, а не изоляция: программа, которая строит путь сама, сюда не видна.
+Барьер, а не изоляция: программа, которая строит путь сама, сюда не видна. Окружение (env,
+printenv, echo $ИМЯ), grep -r по проекту и журналам, env -C, xargs, переменную цикла и жёсткую
+ссылку держит режим manual самого Claude Code, а не этот хук.
 
     demon_read_guard.py --deny-rules   правила для --settings, JSON; код 1 — список не собран
     demon_read_guard.py                хук PreToolUse: код 2 — отказ, 0 — пропуск
 
-Сбой хука — отказ: агент работает без присмотра, и его остановка дешевле утечки.
+Сбой хука — отказ: агент работает без присмотра, и его остановка дешевле утечки. Долгий суд —
+тоже отказ: по истечении предела хука Claude Code исполнил бы команду.
 """
 from __future__ import annotations
 
+import functools
 import glob
 import json
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 
@@ -39,6 +44,13 @@ DENY = ("Чтение секретов закрыто фоновым модел�
         "каталоге. Нужен факт о секрете — назови это в ответе, его проверит смена.")
 WALKERS = secret_read.RECURSIVE_VERBS | {"find", "ls", "tree", "du"}
 MAGIC = re.compile(r"[*?\[]")
+# Предел хука в claude-demon.sh больше на запуск Python: под нагрузкой он сам идёт секунды.
+JUDGE_SECONDS = 6
+# Присваивание или подстановка переменной — одним проходом, чтобы видеть их по порядку.
+VARIABLE = re.compile(r"""(?<![\w$./-])(?P<set>[A-Za-z_]\w*)=(?P<value>"[^"]*"|'[^']*'|[^\s;&|()]*)"""
+                      r"""|\$(?:(?P<plain>[A-Za-z_]\w*)|\{(?P<braced>[A-Za-z_]\w*)(?::?[-=?][^{}]*)?\})""")
+BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
 
 
 def settings() -> dict:
@@ -69,6 +81,49 @@ def deny_rules(closed: list[str]) -> list[str]:
     return [f"Read(/{path}{tail})" for path in closed for tail in ("", "/**")]
 
 
+def expand_variables(command: str, known: dict) -> str:
+    """Подставляет известные переменные и присвоенные в самой команде; чужая остаётся как есть."""
+    names = dict(known)
+
+    def put(match: re.Match) -> str:
+        if not match["set"]:
+            return names.get(match["plain"] or match["braced"], match[0])
+        value = VARIABLE.sub(put, match["value"])
+        # Место из паспорта команда не переназначает: «HOME=/x cat $HOME/…» читает прежний дом.
+        if match["set"] not in known:
+            names[match["set"]] = value.strip("\"'")
+        return f"{match['set']}={value}"
+
+    return VARIABLE.sub(put, command)
+
+
+def expand_braces(word: str) -> list[str]:
+    """{a,b} — как в оболочке. Слово с пробелом было в кавычках: это код или текст, не путь."""
+    match = None if re.search(r"\s", word) else BRACES.search(word)
+    if not match:
+        return [word]
+    return [whole for part in match[1].split(",")
+            for whole in expand_braces(word[:match.start()] + part + word[match.end():])]
+
+
+def nested_command(argv: list[str]) -> str | None:
+    """Команда внутри команды: eval и bash -c."""
+    if argv[0] == "eval":
+        return " ".join(argv[1:])
+    if os.path.basename(argv[0]) in SHELLS:
+        flag = next((i for i, a in enumerate(argv) if re.fullmatch(r"-[a-z]*c", a)), len(argv))
+        return " ".join(argv[flag + 1:flag + 2]) or None
+    return None
+
+
+def new_directory(argv: list[str]) -> str | None:
+    """Куда ведёт cd или pushd, с ключами и через builtin."""
+    argv = argv[1:] if argv[0] == "builtin" else argv
+    if argv[:1] not in (["cd"], ["pushd"]):
+        return None
+    return next((a for a in argv[1:] if not a.startswith("-")), None)
+
+
 class Judge:
     def __init__(self, closed: list[str], values: dict):
         self.closed = closed
@@ -83,6 +138,7 @@ class Judge:
         return (any(c.startswith(path.rstrip("/") + "/") for c in self.closed)
                 and not any(secret_read.inside(path, w) for w in self.work))
 
+    @functools.cache   # слово судится целиком и кусками, а раскрытие шаблона ходит по диску
     def real_paths(self, text: str, cwd: str) -> list[str]:
         """Настоящие пути за словом; шаблон раскрыт, как его раскрыла бы оболочка."""
         path = os.path.join(cwd, os.path.expanduser(text))
@@ -101,9 +157,8 @@ class Judge:
         return any(self.inside(p) or self.above(p) for p in found)
 
     def bash(self, command: str, cwd: str) -> bool:
-        for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR"):
-            value = os.environ.get(name) or self.values.get(name) or ""
-            command = re.sub(rf"\$(?:{name}\b|{{{name}}})", lambda _: value, command)
+        command = expand_variables(command, {name: os.environ.get(name) or self.values.get(name) or ""
+                                             for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")})
         outer, inner = secret_read.split_substitutions(command)
         if any(self.bash(part, cwd) for part in inner):
             return True
@@ -111,11 +166,16 @@ class Judge:
         if words is None:
             return self.mentioned(command)
         for argv, reads_from in secret_read.split_links(words):
-            if any(self.word(w, cwd, argv) for w in argv + reads_from):
+            if any(self.word(w, cwd, argv) for word in argv + reads_from for w in expand_braces(word)):
                 return True
-            if argv[:1] == ["cd"] and len(argv) > 1:
-                cwd = self.real_paths(argv[1], cwd)[0]
-            elif argv and self.script_names_closed(argv, cwd):
+            if not argv:
+                continue
+            nested, directory = nested_command(argv), new_directory(argv)
+            if nested and self.bash(nested, cwd):
+                return True
+            if directory:
+                cwd = self.real_paths(directory, cwd)[0]
+            elif self.script_names_closed(argv, cwd):
                 return True
         return False
 
@@ -156,6 +216,12 @@ def denied(event: dict) -> bool:
     return judge.tool(name, tool_input, cwd)
 
 
+def out_of_time(*_) -> None:
+    # Выход сразу, а не исключение: его проглотил бы except внутри glob или разбора.
+    os.write(2, "Чтение секретов: суд не уложился в срок — отказ. Упрости шаблоны в команде.\n".encode())
+    os._exit(2)
+
+
 def main() -> int:
     if sys.argv[1:] == ["--deny-rules"]:
         try:
@@ -164,6 +230,8 @@ def main() -> int:
             print(f"demon_read_guard: список не собран: {type(error).__name__}", file=sys.stderr)
             return 1
         return 0
+    signal.signal(signal.SIGALRM, out_of_time)
+    signal.alarm(JUDGE_SECONDS)
     try:
         refuse = denied(json.loads(sys.stdin.read()))
     except Exception as error:  # noqa: BLE001 — сбой сторожа обязан быть отказом

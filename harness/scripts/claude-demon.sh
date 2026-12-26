@@ -124,12 +124,14 @@ export HARNESS_DEMON="$DEMON"
 READ_GUARD="${DEMON_READ_GUARD:-$PROJECT_DIR/scripts/hooks/demon_read_guard.py}"
 DEMON_SETTINGS=""
 if DENY_RULES="$(python3 "$READ_GUARD" --deny-rules 2>>"$ZHURNAL")"; then
+    # Предел сторожа чтения — с запасом над его сроком суда (JUDGE_SECONDS): по пределу хука
+    # Claude Code команду исполняет, а не отменяет.
     # Правила — через ввод, а не доводом: доводы процесса видит любой пользователь машины.
     DEMON_SETTINGS="$(printf '%s' "$DENY_RULES" | jq -c --arg w "python3 $PROJECT_DIR/scripts/hooks/orders_write_guard.py" \
         --arg r "python3 $READ_GUARD" \
         '{permissions: {deny: .}, hooks: {PreToolUse: [
             {matcher: "Write|Edit|NotebookEdit|Bash", hooks: [{type: "command", command: $w, timeout: 5}]},
-            {matcher: "Read|Grep|Glob|Bash", hooks: [{type: "command", command: $r, timeout: 10}]}]}}')"
+            {matcher: "Read|Grep|Glob|Bash", hooks: [{type: "command", command: $r, timeout: 30}]}]}}')"
 fi
 
 VYVOD_FAJL="$(mktemp)"

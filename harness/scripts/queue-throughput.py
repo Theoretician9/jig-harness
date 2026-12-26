@@ -3,6 +3,7 @@
 
 python3 scripts/queue-throughput.py [--день 2026-12-24] [--дней 7] [--json]
 python3 scripts/queue-throughput.py --часы [--с 2026-11-28] [--json]
+python3 scripts/queue-throughput.py --места [--день 2026-12-26] [--дней 7] [--json]
 
 Только читает журналы и историю карты, печатает в stdout.
 
@@ -34,7 +35,13 @@ python3 scripts/queue-throughput.py --часы [--с 2026-11-28] [--json]
 Почему не сумма полей ворот по строкам: тяжёлых_с — часть выбор_с, повторы_с включает
 последний круг, а стена пачки втрое больше ворот (перебазирование, деревья, слияние, пакет).
 
-Колонки: занят — объединение интервалов пачек; ворота — ворота+выбор последнего круга и
+МЕСТА ТЯЖЁЛЫХ ПРОГОНОВ (--места): ожидания пула heavy-slot (дольше 5 с) и часы в них; доля суток, когда на
+втором сервере нет ни одного задания (runner.start … runner.end); часы, когда он пуст, а здесь ждут, и
+отдельно — ждёт команда, которая может ехать; сколько прогонов уехало и сколько осталось, по причинам;
+во сколько раз проверка ворот на нём идёт дольше себя же без соседей (медиана за сутки; обычная
+длительность — медиана прогонов без соседей за неделю, от трёх). Идущее задание без конца не видно.
+
+Колонки --часы: занят — объединение интервалов пачек; ворота — ворота+выбор последнего круга и
 повторы_с (не больше стены); место — слиятель ждал место пула (heavy-slots.jsonl, команда
 очереди); простой — заявка ждёт, слиятель не занят; неясно — часть простоя перед пачками с
 началом оценкой (там слиятель мог уже работать: верхняя граница занятости — занят + неясно); метка — метка выпуска (release-train.jsonl,
@@ -565,6 +572,88 @@ def print_days(report: dict) -> None:
         print(f"{title}: " + (", ".join(f"{name} {n}" for name, n in total.most_common(REASONS_SHOWN)) or "нет") + rest)
 
 
+# ── места тяжёлых прогонов ─────────────────────────────────────────────────────
+
+BASE_DAYS = 7
+BASE_RUNS = 3
+SHORT_CHECK_S = 5  # короче — мерили бы запуск, а не работу
+
+
+def runner_spans(rows: list) -> list:
+    begun, spans = {}, []
+    for row in rows:
+        run = (row.get("data") or {}).get("id")
+        if row.get("event") == "runner.start":
+            begun[run] = stamp(row["ts"])
+        elif row.get("event") == "runner.end" and run in begun:
+            spans.append([begun.pop(run), stamp(row["ts"])])
+    return spans
+
+
+def gate_slowdowns(rows: list, runs: list, start: float, end: float) -> list:
+    """Длительности проверок ворот за [start, end) в долях обычной: 1 — как без соседей."""
+    checks = []
+    for row in rows:
+        secs = float((row.get("data") or {}).get("secs") or 0)
+        at = stamp(row.get("at") or row["ts"])
+        if row.get("event") == "gate.check" and secs >= SHORT_CHECK_S and at >= start - BASE_DAYS * 86400:
+            middle = at - secs / 2
+            checks.append((row["data"].get("name"), at, secs, sum(a <= middle <= b for a, b in runs)))
+    alone = defaultdict(list)
+    for name, _, secs, jobs in checks:
+        if jobs <= 1:
+            alone[name].append(secs)
+    return [secs / statistics.median(alone[name]) for name, at, secs, _ in checks
+            if start <= at < end and len(alone[name]) >= BASE_RUNS]
+
+
+def measure_places(log_dir: Path, last: date | None, count: int) -> dict:
+    slots = read_jsonl(log_dir / "heavy-slots.jsonl")
+    if not slots:
+        raise NoData(f"в {log_dir / 'heavy-slots.jsonl'} нет ни одной целой строки")
+    tz = datetime.fromisoformat(slots[-1]["ts"]).tzinfo
+    now = datetime.now(tz)
+    last = last or now.date()
+    runs = runner_spans(read_jsonl(log_dir / "runner.jsonl"))
+    timing = read_jsonl(log_dir / "runner" / "gates-timing.jsonl")
+    waits = [(stamp(r["ts"]), float(r["data"]["секунд"]), r["data"].get("едет") == "1")
+             for r in slots if r.get("event") == "heavy.slot-wait"]
+    days = {}
+    for back in range(count - 1, -1, -1):
+        day = last - timedelta(days=back)
+        start = datetime.combine(day, datetime.min.time(), tz).timestamp()
+        end = min(start + 86400, now.timestamp())
+        if end <= start:
+            raise NoData(f"сутки {day} ещё не наступили")
+        empty = subtract([[start, end]], union(runs))
+
+        def idle_hours(chosen: list) -> float:
+            return round(sum(b - a for a, b in intersect(empty, union([[at - s, at] for at, s, _ in chosen]))) / 3600, 2)
+
+        ended = [w for w in waits if start <= w[0] < end]
+        placed = [r["data"] for r in slots if r.get("event") == "heavy.slot-place" and start <= stamp(r["ts"]) < end]
+        slow = gate_slowdowns(timing, runs, start, end)
+        days[day.isoformat()] = {
+            "закончены": end == start + 86400, "ожиданий": len(ended),
+            "ожидание_ч": round(sum(s for _, s, _ in ended) / 3600, 1),
+            "runner_пуст_%": round(100 * sum(b - a for a, b in empty) / (end - start)),
+            "пуст_пока_ждут_ч": idle_hours(waits), "пуст_пока_ждёт_едущая_ч": idle_hours([w for w in waits if w[2]]) if placed else None,
+            "уехало": sum(p["где"] == "runner" for p in placed), "осталось": sum(p["где"] != "runner" for p in placed),
+            "причины": ranked(p["причина"].split(":")[0] or "место здесь нашлось раньше" for p in placed if p["где"] != "runner"),
+            "ворота_дольше_раз": round(statistics.median(slow), 2) if slow else None}
+    return days
+
+
+def print_places(days: dict) -> None:
+    for day, row in days.items():
+        print(day + ("" if row["закончены"] else " (идут)"))
+        for key, value in row.items():
+            if key == "причины":
+                print("  причины: " + (", ".join(f"{name} {n}" for name, n in value.items()) or "нет"))
+            elif key != "закончены":
+                print(f"  {key}: {'—' if value is None else value}")
+
+
 # ── вызов ──────────────────────────────────────────────────────────────────────
 
 def parse(argv: list[str]) -> argparse.Namespace:
@@ -572,6 +661,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--день", dest="day", type=date.fromisoformat, help="последние сутки, ГГГГ-ММ-ДД; иначе сегодня")
     parser.add_argument("--дней", dest="count", type=int, help="сколько суток, по умолчанию 1")
     parser.add_argument("--часы", dest="hours", action="store_true", help="часы слиятеля вместо чисел за сутки")
+    parser.add_argument("--места", dest="places", action="store_true", help="места тяжёлых прогонов здесь и на втором сервере")
     parser.add_argument("--с", dest="since", help="только с --часы: первые сутки, по умолчанию 2026-11-28")
     parser.add_argument("--журналы", dest="logs", default=None)
     parser.add_argument("--проект", dest="project", type=Path, default=Path(__file__).resolve().parent.parent,
@@ -582,6 +672,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
         parser.error("--с — только с --часы; для чисел за сутки — --день и --дней")
     if args.hours and (args.day or args.count):
         parser.error("--день и --дней — без --часы; для часов — --с")
+    if args.hours and args.places:
+        parser.error("--часы и --места — по отдельности")
     if args.count is not None and args.count < 1:
         parser.error("--дней — от 1")
     return args
@@ -592,8 +684,12 @@ def main(argv: list[str]) -> int:
     log_dir = Path(args.logs or config.log_dir())
     since = args.since or "2026-11-28"
     try:
-        report = measure(log_dir, since) if args.hours else measure_days(
-            log_dir, args.project, args.day, args.count or 1)
+        if args.places:
+            report = measure_places(log_dir, args.day, args.count or 1)
+        elif args.hours:
+            report = measure(log_dir, since)
+        else:
+            report = measure_days(log_dir, args.project, args.day, args.count or 1)
         if report is None:
             raise NoData(f"в {log_dir / 'merge-queue.jsonl'} нет строк пачек с {since} "
                          "(журнала нет, он пуст или пачек ещё не было)")
@@ -604,6 +700,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     elif args.hours:
         print_table(report)
+    elif args.places:
+        print_places(report)
     else:
         print_days(report)
     return 0

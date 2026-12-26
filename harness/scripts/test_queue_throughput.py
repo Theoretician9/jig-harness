@@ -348,9 +348,47 @@ def case_unfinished(tmp: Path) -> None:
           proc.stdout[:200] + proc.stderr[-200:])
 
 
+def places_stand(folder: Path) -> None:
+    """20.12: runner занят 01:00–13:00; ждут здесь 12:30–14:00 (может ехать) и 20:00–21:00 (не может)."""
+    def row(event: str, at: str, **data) -> dict:
+        return {"v": 1, "ts": ts(at), "event": event, "outcome": "ok", "data": data}
+
+    write_jsonl(folder / "heavy-slots.jsonl", [
+        row("heavy.slot-wait", "12-20T14:00", секунд="5400", едет="1"),
+        row("heavy.slot-place", "12-20T14:00", где="runner", причина=""),
+        row("heavy.slot-wait", "12-20T21:00", секунд="3600", едет="0"),
+        row("heavy.slot-place", "12-20T21:00", где="3", причина="путь вне дерева: /tmp/x"),
+        row("heavy.slot-place", "12-20T22:00", где="1", причина=""),
+        row("heavy.slot-place", "12-21T01:00", где="runner", причина="")])
+    # Соседи — 10:00–13:00: второе задание рядом с длинным.
+    write_jsonl(folder / "runner.jsonl", [
+        row("runner.start", "12-20T01:00", id="а"), row("runner.start", "12-20T10:00", id="б"),
+        row("runner.end", "12-20T13:00", id="б"), row("runner.end", "12-20T13:00", id="а")])
+    (folder / "runner").mkdir()
+    write_jsonl(folder / "runner" / "gates-timing.jsonl", [
+        *(row("gate.check", f"12-20T0{hour}:00", name="п", secs=100) for hour in (3, 4, 5)),
+        *(row("gate.check", f"12-20T1{hour}:30", name="п", secs=300) for hour in (0, 1, 2)),
+        row("gate.check", "12-20T12:00", name="п", secs=300), row("gate.check", "12-20T12:10", name="редкая", secs=900)])
+
+
+def case_places(tmp: Path) -> None:
+    print("места: пусто там, пока ждут здесь")
+    places_stand(tmp)
+    proc = run(tmp, "--места", "--день", "2026-12-20", "--json")
+    day = json.loads(proc.stdout or "{}").get("2026-12-20", {})
+    want = {"закончены": True, "ожиданий": 2, "ожидание_ч": 2.5, "runner_пуст_%": 50, "пуст_пока_ждут_ч": 2.0,
+            "пуст_пока_ждёт_едущая_ч": 1.0, "уехало": 1, "осталось": 2,
+            "причины": {"путь вне дерева": 1, "место здесь нашлось раньше": 1}, "ворота_дольше_раз": 3.0}
+    for key, value in want.items():
+        check(f"места: {key} = {value}", day.get(key) == value, f"получено {day.get(key)!r} {proc.stderr[-200:]}")
+    text = run(tmp, "--места", "--день", "2026-12-20")
+    check("места: печать словами", text.returncode == 0 and "причины: путь вне дерева 1" in text.stdout, text.stdout[:400])
+    check("места: без журнала — «нет данных»", "нет данных" in run(tmp / "runner", "--места").stdout, "")
+
+
 def main() -> int:
     for case in (case_known_hours, case_empty, case_missing, case_day_numbers, case_no_map, case_before_journal,
-                 case_unfinished):
+                 case_unfinished, case_places):
         with tempfile.TemporaryDirectory(prefix="qt-") as tmp:
             case(Path(tmp))
     print(f"проверено {CHECKED}, упало {len(FAILS)}")

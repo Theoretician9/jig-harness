@@ -62,10 +62,11 @@ except (OSError, ValueError):
 PY
 }
 
-zapisat() {  # прогонов, момент-последнего-сообщения
+zapisat() {  # прогонов, момент-последнего-сообщения; день сверки ставит сам
     python3 - "$SOSTOYANIE" "$1" "$2" <<'PY'
-import json, os, sys, tempfile
-данные = {"прогонов с данными": int(sys.argv[2]), "последнее сообщение": sys.argv[3]}
+import datetime, json, os, sys, tempfile
+данные = {"прогонов с данными": int(sys.argv[2]), "последнее сообщение": sys.argv[3],
+          "сверено": datetime.date.today().isoformat()}
 каталог = os.path.dirname(sys.argv[1]) or "."
 временный = tempfile.NamedTemporaryFile("w", dir=каталог, delete=False, encoding="utf-8")
 json.dump(данные, временный, ensure_ascii=False)
@@ -140,7 +141,11 @@ fi
 
 # ── Расписание: до порога ежедневно, дальше раз в месяц ────────────────────
 if [ "$(rezhim_po_progonam "$PROGONOV")" = "раз-в-месяц" ] && [ -f "$TON" ]; then
-    VOZRAST_DNEY=$(( ( $(date +%s) - $(stat -c %Y "$TON") ) / 86400 ))
+    # Сверка, после которой менять было нечего, даты файла не трогает: месяц считается от
+    # позднейшего из двух, иначе модель звали бы каждый день.
+    SVERENO=$(date -d "$(prochitat сверено 1970-01-01)" +%s 2>/dev/null || echo 0)
+    TON_MTIME=$(stat -c %Y "$TON")
+    VOZRAST_DNEY=$(( ( $(date +%s) - (SVERENO > TON_MTIME ? SVERENO : TON_MTIME) ) / 86400 ))
     if [ "$VOZRAST_DNEY" -lt "$TON_MONTHLY_DAYS" ]; then
         say "прогонов с данными $PROGONOV (порог $TON_DAILY_RUNS), тону $VOZRAST_DNEY дн — ждём месяца"
         date -Is > "$HEARTBEAT_DIR/ton-watch"
@@ -263,11 +268,23 @@ if [ ! -s "$TON" ]; then
     exit 1
 fi
 
-# Отказ в записи модель отдаёт текстом при коде 0, а документ мог остаться от прошлого раза.
+# Документ цел при коде 0 в двух случаях: менять нечего или запись отказана. Второй виден только в
+# итоге потока, текстом ответа он неотличим от первого.
+zapis_otkazana() {
+    tail -n 20 "$LOG_DIR/demon-stream/ton-watch.jsonl" 2>/dev/null \
+        | jq -Rse '[split("\n")[] | fromjson? | objects | select(.type == "result")] | last
+                   | any(.permission_denials[]?; .tool_name == "Edit" or .tool_name == "Write")' >/dev/null
+}
 if [ "$(sha256sum "$TON")" = "$TON_DO" ]; then
-    say "ОТКАЗ: агент отработал, а $TON не изменился — прогон не засчитан"
+    if zapis_otkazana; then
+        say "ОТКАЗ: модели отказано в записи $TON — прогон не засчитан"
+        date -Is > "$HEARTBEAT_DIR/ton-watch"
+        exit 1
+    fi
+    zapisat "$((PROGONOV + 1))" "$STALO"
+    say "сверено: $(date +%F) — менять в тоне нечего, прогонов с данными $((PROGONOV + 1))"
     date -Is > "$HEARTBEAT_DIR/ton-watch"
-    exit 1
+    exit 0
 fi
 
 zapisat "$((PROGONOV + 1))" "$STALO"

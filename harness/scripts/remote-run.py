@@ -28,6 +28,7 @@
         готово, порог}. Порог — runner.yaml тень.пар_для_выхода, окно — последние «порог» пар; готово —
         пар не меньше порога и расхождений в окне нет. Код 0, ssh не зовётся (10 — дверь закрыта).
     remote-run.py пробы|мутации --дерево <каталог> --ступени <json> --итог-в <каталог>
+    TERM, INT и HUP клиенту снимают его задание на runner; код 128 + номер сигнала.
     remote-run.py сироты
         Снять прогоны, чей клиент здесь умер. 0 — таких не осталось; 3 — остались (прогон ещё ждёт
         места, и снимать на runner нечего, или вход не ответил): повторить позже; 10 — дверь закрыта.
@@ -40,8 +41,9 @@
         файлов); «база» им не нужна — runner-job требует sha, шлём основу.
         Их в работе не больше runner.yaml пробы_разом: рядом с воротами на runner или ходом поезда
         (занят замок хода) — меньше, без них — больше. Места нет за RUNNER_WAIT_SEC — 10, как при
-        занятых местах runner; при ходе строка в stderr называет, когда повторить. Ворота и типовая
-        не ограничены.
+        занятых местах runner (--ждать-места 0 — не ждать: сразу код 12, молча, без события); при ходе строка в stderr называет, когда повторить. Ворота и типовая
+        не ограничены. --знак-места <файл>: слово «место», как только место занято. Команда ступени идёт
+        под nice 19: коробки делят процессор одного среза, и ворота берут его раньше.
 
     паспорт.sha — sha256 канонического JSON (sort_keys, ensure_ascii=False) объекта
     {"паспорт": {"install.conf": текст, "harness.conf": текст}, "среда": {…}} задания.
@@ -60,6 +62,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -82,6 +85,7 @@ SRC = "scripts/remote-run.py"
 UNAVAILABLE = 10
 ORPHANS_LEFT = 3
 LIMIT = 11
+NO_PLACE = 12
 RUNNER_DIR = "harness/runner"
 ENTRY = f"{RUNNER_DIR}/runner-entry"
 
@@ -110,6 +114,14 @@ class ForeignVersion(Exception):
 class TrainRunning(Unavailable):
     """Места пробе нет, пока едет поезд: набор, прогнанный здесь, отнял бы машину у того же поезда."""
     advice = "повтори после хода: последним в release-train.jsonl станет train.day"
+
+
+class PlaceBusy(Unavailable):
+    """Места нет, а ждать не велено (--ждать-места 0): вызывающий ждёт сам и спросит снова."""
+
+
+class Cancelled(Exception):
+    """Клиенту пришёл сигнал: его задание на runner больше никому не нужно."""
 
 
 class StaleEntry(Unavailable):
@@ -338,6 +350,8 @@ class Request(NamedTuple):
     stages: list
     out_dir: Path | None  # None — итог не распаковывается (тень, соло-перегон)
     package: str = ""     # sha пакета: вид после слияния (очередь), свой срез (поезд); "" — HEAD
+    place_wait: int | None = None    # сколько ждать места; None — RUNNER_WAIT_SEC паспорта
+    place_mark: Path | None = None
 
 
 def number(values: dict, key: str, default: int) -> int:
@@ -361,13 +375,13 @@ def git_out(repo: Path, *args: str, env: dict | None = None) -> str:
 
 
 def take_snapshot(tree: Path) -> str:
-    """Коммит снимка ОТСЛЕЖИВАЕМЫХ файлов дерева, ни на какой ветке.
+    """Коммит снимка ОТСЛЕЖИВАЕМЫХ файлов дерева, ни на какой ветке; новый файл после git add — тоже.
 
-    Временный индекс: общий индекс и stash общего дерева помощников не трогаются, а неотслеживаемое
+    Копия индекса дерева: общий индекс и stash общего дерева помощников не трогаются, а неотслеживаемое
     (.env) в снимок не попадает, даже если не названо в .gitignore."""
     with tempfile.TemporaryDirectory(prefix="mq-runner-index-") as tmp:
         env = clean_git_env(GIT_INDEX_FILE=f"{tmp}/index", **SNAPSHOT_IDENTITY)
-        git_out(tree, "read-tree", "HEAD", env=env)
+        shutil.copy2(tree / git_out(tree, "rev-parse", "--git-path", "index"), f"{tmp}/index")
         git_out(tree, "add", "-u", env=env)
         written = git_out(tree, "write-tree", env=env)
         return git_out(tree, "commit-tree", written, "-p", "HEAD", "-m", "снимок дерева для runner", env=env)
@@ -541,11 +555,12 @@ def running_jobs(d: Door) -> tuple[int, int]:
     return probes, gates
 
 
-def take_probe_place(d: Door, run_id: str) -> None:
+def take_probe_place(d: Door, run_id: str, wait: int | None = None) -> None:
     """Записать идут/<id> пробы, если предел оставляет ей место; иначе ждать, как ждёт места runner.
     Счёт и запись — под одним замком: две пробы разом не займут последнее место обе."""
     limits = runner_conf()["пробы_разом"]
-    wait = number(d.values, "RUNNER_WAIT_SEC", 120)
+    if wait is None:
+        wait = number(d.values, "RUNNER_WAIT_SEC", 120)
     deadline = time.monotonic() + wait
     pending_dir(d).mkdir(parents=True, exist_ok=True)
     while True:
@@ -558,11 +573,14 @@ def take_probe_place(d: Door, run_id: str) -> None:
                 (pending_dir(d) / run_id).write_text(PROBE, encoding="utf-8")
                 return
         left = deadline - time.monotonic()
+        if wait == 0:
+            raise PlaceBusy(f"проб в работе уже {probes}, предел {limit}")
         if left <= 0:
             if train:
                 raise TrainRunning(f"нет места за {wait} с: едет поезд, проб в работе уже {probes}")
             raise Unavailable(f"нет места за {wait} с: проб в работе уже {probes}, предел {limit}")
         time.sleep(min(left, number(d.values, "RUNNER_POLL_SEC", 15)))
+        cancel_orphans(d)  # клиент умер, пока ждём: его задание на runner ещё идёт
 
 
 def pid_alive(pid: int) -> bool:
@@ -589,6 +607,13 @@ def cancel(d: Door, run_id: str) -> None:
         return
     if done.returncode == 0 or run_state(d, run_id) in ("готов", "нет такого"):
         (pending_dir(d) / run_id).unlink(missing_ok=True)
+
+
+def cancel_own(d: Door) -> None:
+    where = pending_dir(d)
+    for name in os.listdir(where) if where.is_dir() else []:
+        if name.split("-")[-2:-1] == [str(os.getpid())]:
+            cancel(d, name)
 
 
 def orphans(d: Door) -> list[str]:
@@ -781,6 +806,26 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     # Версии сверяются до «готов»: чужой sha не должен стоить ssh на runner и события fallback.
     require_commits(tree, {"основа": req.base_commit, "предмет": req.subject, "база": req.range_base})
     package_sha = package_head(d, req.package)
+    run_id = new_run_id()
+    # Место — раньше ssh и снимка: занятому пулу отказ ничего не стоит, и спрашивать его можно часто.
+    if owner_of(req) == PROBE:
+        take_probe_place(d, run_id, req.place_wait)
+        if req.place_mark:
+            req.place_mark.write_text("место", encoding="utf-8")
+    try:
+        job, answer = send_versions(d, req, run_id, package_sha, late_stages, extras)
+    except BaseException:
+        (pending_dir(d) / run_id).unlink(missing_ok=True)  # на runner ещё ничего не поставлено
+        raise
+    if job is None:
+        return None
+    start_run(d, job, owner_of(req))
+    return job, answer
+
+
+def send_versions(d: Door, req: Request, run_id: str, package_sha: str, late_stages, extras) -> tuple:
+    """Готовность входа, снимок и версии на runner. Возврат — задание (None — отправлять нечего) и ответ входа."""
+    tree = req.tree or d.project
     master = master_entry(d.project)
     answer = ready(d, master)
     subject = req.subject
@@ -789,9 +834,6 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
         if not check_secrets("--range", f"HEAD..{subject}", str(tree), cwd=tree):
             raise Unavailable("снимок с секретом")
     refuse_redirects(tree)
-    run_id = new_run_id()
-    if owner_of(req) == PROBE:
-        take_probe_place(d, run_id)
     shas = (("основа", req.base_commit), ("предмет", subject), ("база", req.range_base))
     push_refs(d, tree, "project", {f"refs/runs/{run_id}/{name}": sha for name, sha in shas})
     # Коммит master — из здешнего проекта: у «пробы» tree — снимок, master в нём нет.
@@ -802,10 +844,8 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     if late_stages:
         req = req._replace(stages=late_stages())
         if not req.stages:
-            return None
-    job = build_job(d, req, run_id, subject, package_sha, master)
-    start_run(d, job, owner_of(req))
-    return job, answer
+            return None, answer
+    return build_job(d, req, run_id, subject, package_sha, master), answer
 
 
 def log_root(d: Door) -> Path:
@@ -886,14 +926,31 @@ def run(d: Door, req: Request, extras=None, verdict_of=None) -> int:
     return 0
 
 
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
 def with_door(action) -> int:
     """Дверь закрыта — тихо 10; иначе сироты, затем действие; недоступность — строка и событие, код 10."""
     d = door()
     if d is None:
         return UNAVAILABLE
+
+    def stop(number, _frame) -> None:
+        for other in STOP_SIGNALS:
+            signal.signal(other, signal.SIG_IGN)  # второй сигнал не обрывает снятие задания
+        raise Cancelled(number)
+
+    for number in STOP_SIGNALS:
+        if signal.getsignal(number) is not signal.SIG_IGN:  # nohup вызывающего остаётся в силе
+            signal.signal(number, stop)
     try:
         cancel_orphans(d)
         return action(d)
+    except Cancelled as why:
+        cancel_own(d)
+        return 128 + why.args[0]
+    except PlaceBusy:
+        return NO_PLACE
     except ForeignVersion as why:
         print(f"runner не звался: {why} — прогон локально", file=sys.stderr)
         return UNAVAILABLE
@@ -916,6 +973,8 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     else:
         parser.add_argument("--итог-в", required=True)
         parser.add_argument("--дерево", required=True)
+        parser.add_argument("--ждать-места", type=int)
+        parser.add_argument("--знак-места", type=Path)
     args = vars(parser.parse_args(argv))
     shadow = bool(args.get("тень"))
     if not shadow and not (args["итог_в"] and args["ступени"]):
@@ -926,11 +985,15 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
         return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir, args["пакет"]), shadow
     tree = Path(args["дерево"])
     head = git_out(tree, "rev-parse", "HEAD")
-    return Request(kind, tree, head, "", head, stages, out_dir), shadow
+    stages = [{**step, "команда": ["nice", "-n", "19", *step["команда"]]} if step.get("команда") else step
+              for step in stages]
+    return Request(kind, tree, head, "", head, stages, out_dir, place_wait=args["ждать_места"],
+                   place_mark=args["знак_места"]), shadow
 
 
 def cmd_run(kind: str, argv: list[str]) -> int:
     req, shadow = parse_request(kind, argv)
+
     return with_door(lambda d: start_shadow(d, req) if shadow else run(d, req))
 
 

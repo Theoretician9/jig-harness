@@ -759,7 +759,24 @@ def train_place_cases(check, roots: list[Path]) -> None:
           (10, True, 0), (*outcome(refused), len(verb_ids(st, "прогнать")) - sent))
     check("(предел-совет) хода нет — отказ зовёт гнать локально", (True, False), advice(refused))
     occupy(*full, (alive, "ворота"))
-    check("(предел-ворота) идут ворота без поезда — предел как при ходе", (10, True), outcome(probes(st)))
+    refused = probes(st)
+    check("(предел-ворота) идут ворота без поезда — предел как при ходе, совет — гнать локально",
+          ((10, True), (True, False)), (outcome(refused), advice(refused)))
+    occupy(*full)
+    set_body(st, sleep=100)
+    judge = subprocess.Popen(
+        [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "ворота", "--основа", st.shas["основа"],
+         "--предмет", st.shas["предмет"], "--база", st.shas["база"], "--ступени",
+         json.dumps(GATE_STEPS, ensure_ascii=False), "--итог-в", str(root / "итог-ворот")],
+        env=st.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + HANG_SEC
+    while len(running(st)) == limit and judge.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    check("(предел-клиент) метку «ворота» пишет сам клиент ворот — рядом с ним действует их предел",
+          (10, True), outcome(probes(st)))
+    judge.terminate()
+    judge.wait(HANG_SEC)
+    set_body(st)
     occupy(*full, (dead.pid, "ворота"))
     serve(st, отменить={"code": 255})  # иначе сироту снял бы этот же запуск до счёта
     check("(предел-мёртвые) клиент ворот умер — предел обычный", (0, False), outcome(probes(st)))
@@ -842,6 +859,74 @@ def probe_place_cases(check, roots: list[Path]) -> None:
     take(bench.door._replace(values={"RUNNER_WAIT_SEC": "20", "RUNNER_POLL_SEC": "1"}), f"стенд-{alive}-200", results)
     check("(место-ожидание) место освободилось за время ожидания — проба идёт", ["место"], results)
 
+    # Сосед умер, пока проба ждёт: его задание на runner ещё идёт, и снять его должна ждущая.
+    client.running_jobs = count
+    neighbour = subprocess.Popen(["sleep", "300"])
+    fill(limit - 1)
+    left = f"стенд-{neighbour.pid}-300"
+    (where / left).write_text("проба", encoding="utf-8")
+    cancelled: list[str] = []
+
+    def record_cancel(d, run_id: str) -> None:
+        cancelled.append(run_id)
+        (where / run_id).unlink()
+
+    client.cancel = record_cancel
+    results = []
+    waiting = bench.door._replace(values={"RUNNER_WAIT_SEC": "60", "RUNNER_POLL_SEC": "1"})
+    thread = threading.Thread(target=take, args=(waiting, f"стенд-{alive}-301", results))
+    thread.start()
+    time.sleep(0.5)
+    neighbour.kill()
+    neighbour.wait()
+    thread.join(90)
+    check("(место-сирота) сосед умер за время ожидания — его задание снято, проба идёт", (["место"], [left]),
+          (results, cancelled))
+
+
+def pool_cases(check, roots: list[Path]) -> None:
+    """(пул) договор с heavy-slot.sh: место без ожидания, знак места, снятие задания по сигналу."""
+    root, st = with_server()
+    roots.append(root)
+    where = st.state / "runner" / "идут"
+    where.mkdir(parents=True)
+    mark = root / "знак"
+    command = [sys.executable, str(st.tree / "scripts" / "remote-run.py"), "пробы", "--дерево", str(st.project),
+               "--ступени", json.dumps(PROBE_STEPS, ensure_ascii=False), "--ждать-места", "0", "--знак-места", str(mark)]
+
+    def start(name: str) -> subprocess.Popen:
+        return subprocess.Popen([*command, "--итог-в", str(root / name)], env=st.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))  # как под nohup
+
+    others = [where / f"стенд-{os.getpid()}-{number}" for number in range(8)]
+    for path in others:
+        path.write_text("проба", encoding="utf-8")
+    refused = start("итог-занято")
+    said = refused.communicate(timeout=HANG_SEC)[1]
+    check("(пул-занято) места нет — код 12 молча, без ssh, события и знака", (12, "", [], [], False),
+          (refused.returncode, said, st.calls(), st.events(), mark.exists()))
+    for path in others:
+        path.unlink()
+
+    set_body(st, sleep=100)
+    client = start("итог-сигнал")
+    deadline = time.monotonic() + HANG_SEC
+    jobs = st.server / "jobs"
+    while not (jobs.is_dir() and any(jobs.iterdir())) and client.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.2)
+    begun = mark.read_text(encoding="utf-8") if mark.exists() else None
+    waits = [json.loads(path.read_text(encoding="utf-8")).get("ждать_места_с") for path in jobs.iterdir()]
+    check("(пул-срок) не ждать места — про предел проб, а на постановку остаётся срок паспорта", [120], waits)
+    client.send_signal(signal.SIGHUP)
+    time.sleep(2)
+    check("(пул-nohup) закрытый терминал под nohup прогона не снимает", None, client.poll())
+    client.send_signal(signal.SIGTERM)
+    client.communicate(timeout=HANG_SEC)
+    sent = verb_ids(st, "прогнать")
+    check("(пул-сигнал) TERM — задание снято там и здесь, код 143", ("место", 143, sent, [], True),
+          (begun, client.returncode, verb_ids(st, "отменить"), running(st), bool(sent)))
+
 
 def waiting_orphan_cases(check, roots: list[Path]) -> None:
     """(сирота) клиент убит, а его задание ещё ждёт места runner: «стоп» не находит юнита, но прогон жив."""
@@ -891,6 +976,13 @@ def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
+    if sys.argv[1:] == ["pool_cases"]:
+        try:
+            pool_cases(check, roots)
+        finally:
+            for root in roots:
+                shutil.rmtree(root, ignore_errors=True)
+        return 1 if cases.failures else 0
     try:
         # (а) дверь закрыта пустым REMOTE_RUNNER: ни одного ssh, вывод пуст, событий 0 — и runner.start/
         # runner.end тоже: дверь закрыта раньше run.
@@ -1108,6 +1200,8 @@ def main() -> int:
         roots.append(root)
         (st.project / "README").write_text("стенд, правка\n", encoding="utf-8")
         (st.project / ".env").write_text("ENV_PROBE=1\n", encoding="utf-8")
+        (st.project / "новый.txt").write_text("новый\n", encoding="utf-8")
+        git(st.project, "add", "новый.txt")
         before = git(st.project, "status", "--porcelain")
         done = probes(st)
         after = git(st.project, "status", "--porcelain")
@@ -1122,6 +1216,10 @@ def main() -> int:
               (job.get("основа"), bool(subject) and subject != head,
                git(bare, "show", f"{subject}:README") if "README" in names else None,
                ".env" in names, done.returncode))
+        check("(л-новый) новый файл после git add едет в снимке", "новый",
+              git(bare, "show", f"{subject}:новый.txt") if "новый.txt" in git(bare, "-c", "core.quotepath=false", "ls-tree", "--name-only", subject).splitlines() else None)
+        check("(л-nice) команда пробы уступает процессор воротам", [["nice", "-n", "19", *PROBE_STEPS[0]["команда"]]],
+              [step.get("команда") for step in job.get("ступени", [])])
         check("(л) git status --porcelain дерева до и после снимка равен (прогон был)",
               (before, True), (after, bool(ids)))
 
@@ -1447,6 +1545,7 @@ def main() -> int:
         shadow_cases(check, roots)
         train_place_cases(check, roots)
         probe_place_cases(check, roots)
+        pool_cases(check, roots)
         waiting_orphan_cases(check, roots)
     finally:
         for root in roots:

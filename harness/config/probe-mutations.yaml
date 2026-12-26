@@ -14813,18 +14813,24 @@
     - 's@^tail -20 "\$AGENT_LOG"$@[ "${AGENT_RC:-0}" = 79 ] \&\& AGENT_RC=1\n&@'
     мутация_случай:
     - 'devmap-selfheal: в журнале демона «личность не собрана»'
-  # ton-watch.sh: в счёт идёт только переписанный документ.
+  # ton-watch.sh: переписан, сверен или запись отказана.
   scripts/test_carrier_exit79.sh#ton-watch:
     механизм: harness/demons/ton-watch.sh
     доказательство: bash scripts/test_carrier_exit79.sh
     подмена: из-копии
     мутация:
-    # нетронутый документ засчитан
+    # нетронутый документ назван переписанным
     - 's@" = "\$TON_DO" \]; then$@" = нет ]; then@'
+    # отказ в записи сходит за сверку
+    - 's@^    if zapis_otkazana; then$@    if false; then@'
+    # срок считается только по дате файла: модель зовут каждый день
+    - 's@(SVERENO > TON_MTIME ? SVERENO : TON_MTIME)@TON_MTIME@'
     # лимит подписки идёт дальше, к суду документа
     - 's@^    bez_modeli "замер тона пропущен@    say "замер тона пропущен@'
     мутация_случай:
-    - 'ton-watch: модель ответила, файла не тронула — не засчитан, «переписан» не сказано'
+    - 'ton-watch: файла не тронула — «сверено» с датой, выход 0, «переписан» не сказано'
+    - 'ton-watch: запись отказана при коде 0 — выход 1, не засчитан'
+    - 'ton-watch: сверено, назавтра новое сообщение — модель не звана, ждём месяца'
     - 'ton-watch 77: лимит подписки — не засчитан, выход 0'
   # ask-the-model.py и agent-lock-check.py: первый элемент вызова — bash …/claude-run.sh --класс прибор.
   scripts/test_instrument_carrier.py:
@@ -19896,6 +19902,48 @@
     - 'долг задачи-повода открыт — памятка стоит; долг не прочитан — стоит'
     - 'БОЛЬНОЙ СЛУЧАЙ: новая разработка без «## Стандарты» — находка шага «спека»'
   # ── Общий пул тяжёлых прогонов (спека тяжёлых прогонов шаг 2, М2, 19.11) ──
+  scripts/test_heavy_slot_remote.py:
+    механизм: scripts/lib/remote_probe.py
+    доказательство: python3 scripts/test_heavy_slot_remote.py
+    подмена: HEAVY_SLOT_PROBE_DOOR
+    мутация:
+    - 's@^    if names:$@    if False:@'
+    - 's@^    if local:$@    if False:@'
+    - 's@^    if outside:$@    if False:@'
+    - 's@^    die_with_parent()$@    pass@'
+    - 's@^    judge_environment(tree, conf\["среда"\])$@    pass@'
+    - 's@^        if goes and re.search@        if False and re.search@'
+    - 's@return \[\*conf\["здесь"\], .*$@return conf["здесь"]@'
+    - 's@^    if Path(script).name.startswith("check-") and .*$@    if False:@'
+    - 's@files.get(name, name) == script@files.get(name) == script@'
+    - 's@^            own = LIMIT_CODE$@            pass@'
+    мутация_случай:
+    - '(здесь) проверка из «здесь»'
+    - '(здесь) ворота с именем из «здесь»'
+    - '(здесь) довод вне дерева'
+    - '(сигнал) KILL обёртке'
+    - '(среда) переменную, которую читает код'
+    - '(среда) переменная с путём'
+    - '(список) ворота с любым из этих имён'
+    - '(здесь) check-* вне ворот'
+    - '(здесь) проба вне ворот, названная путём'
+    - '(предел) потолок'
+  scripts/test_heavy_slot_remote.py#slot:
+    механизм: scripts/heavy-slot.sh
+    доказательство: python3 scripts/test_heavy_slot_remote.py
+    подмена: HEAVY_SLOT_SH
+    мутация:
+    - "s@queue_first '\\*.r.\\*'; then$@queue_first '*'; then@"
+    - 's@^    TICKET="$QDIR/$(( CAME - @    TICKET="$QDIR/$(( $(date +%s%N) - @'
+    - 's@^if ! urgent && \[ -z@if [ -z@'
+    - "s@^    trap 'kill -TERM .*stopped=1' TERM INT HUP$@    :@"
+    - 's@^    \[ "\$rc" != 12 \] || return 1$@@'
+    мутация_случай:
+    - '(очередь) непереносимая впереди'
+    - '(очередь) вернувшаяся после обрыва'
+    - '(мимо) сборщик и срочная заявка'
+    - '(сигнал) TERM обёртке'
+    - '(очередь) там освободилось'
   scripts/test_heavy_slot.sh:
     механизм: scripts/heavy-slot.sh
     доказательство: bash scripts/test_heavy_slot.sh
@@ -19906,7 +19954,7 @@
     - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HARNESS_IN_CHECKS_SLICE:-}" ] \\@'
     - 's@{ \[ -n "\${HEAVY_SLOT_HELD:-}\${HARNESS_IN_CHECKS_SLICE:-}" \] \\$@{ [ -n "${HEAVY_SLOT_HELD:-}" ] \\@'
     - 's@grep -q .harness-checks\\\.slice. "\${HARNESS_CHECKS_SLICE_CGROUP_FILE@grep -q НЕТ-ТАКОГО "${HARNESS_CHECKS_SLICE_CGROUP_FILE@'
-    - 's@^if \[ "\$waited" -gt "\${HEAVY_SLOT_WAIT_EVENT_S:-5}" \]; then$@if false; then@'
+    - 's@^    \[ "\$waited" -gt "\${HEAVY_SLOT_WAIT_EVENT_S:-5}" \] || return 0$@    return 0@'
     - 's@"секунд=\$waited"@"секунд=0"@'
     - 's@^SLOTS="\${HEAVY_SLOTS:-4}"$@SLOTS=4@'
     - 's@^export HEAVY_SLOT_HELD=1$@:@'
@@ -20273,14 +20321,54 @@
     # каталог выше поиску не закрыт
     - 's@^        return any(self.inside(p) or self.above(p) for p in found)$@        return any(self.inside(p) for p in found)@'
     # cd перед командой не меняет каталог
-    - 's@^                cwd = self.real_paths(argv\[1\], cwd)\[0\]$@                pass@'
+    - 's@^                cwd = self.real_paths(directory, cwd)\[0\]$@                pass@'
     # сбой сторожа — пропуск
     - 's@^        print(f"Чтение секретов: сторож не смог.*$@        return 0@'
+    # срок суда снят: предел хука выходит, и команда исполняется
+    - 's@^    signal.alarm(JUDGE_SECONDS)$@    pass@'
+    # срок суда не короче предела хука
+    - 's@^JUDGE_SECONDS = 6$@JUDGE_SECONDS = 60@'
+    # $PROJECT_DIR и $LOG_DIR не раскрываются
+    - 's@for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")@for name in ("HOME", "SECRETS_DIR", "LOG_DIR")@'
+    - 's@for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR", "LOG_DIR")@for name in ("HOME", "SECRETS_DIR", "PROJECT_DIR")@'
+    # переменная, присвоенная в команде, не видна
+    - 's@^            names\[match\["set"\]\] = .*$@            pass@'
+    # команда может переназначить место из паспорта
+    - 's@^        if match\["set"\] not in known:$@        if True:@'
+    # фигурные скобки не раскрываются
+    - 's@^    if not match:$@    if True:@'
+    # команда внутри bash -c и eval не судится
+    - 's@^            if nested and self.bash(nested, cwd):$@            if False:@'
     мутация_случай:
     - 'отказ: Read через ссылку на файл'
     - 'отказ: Grep по каталогу выше'
     - 'отказ: Bash cd в каталог выше, затем cat'
     - 'битый вход'
+    - 'тяжёлый шаблон, Bash: отказ до предела хука'
+    - 'тяжёлый шаблон, Bash: отказ до предела хука'
+    - 'отказ: Bash cat через $PROJECT_DIR'
+    - 'отказ: Bash cat через $LOG_DIR'
+    - 'отказ: Bash cat через свою переменную'
+    - 'отказ: Bash переназначенный перед командой HOME'
+    - 'отказ: Bash фигурные скобки'
+    - 'отказ: Bash cd внутри bash -c'
+  # demon-read-deny.yaml: путь, пропавший из списка, виден по эталону в самой пробе.
+  scripts/hooks/./test_demon_read_guard.py:
+    механизм: harness/config/demon-read-deny.yaml
+    доказательство: python3 scripts/hooks/./test_demon_read_guard.py
+    подмена: из-копии
+    мутация:
+    - 's@"~/.gnupg"@"~/.gnupg-нет"@'
+    - 's@"~/.git-credentials"@"~/.git-credentials-нет"@'
+    - 's@"~/.config/gh"@"~/.config/gh-нет"@'
+    - 's@"~/.netrc"@"~/.netrc-нет"@'
+    - 's@"~/.docker/config.json"@"~/.docker/config.json-нет"@'
+    мутация_случай:
+    - 'правило Read: ключи подписи'
+    - 'правило Read: вход git'
+    - 'правило Read: вход gh'
+    - 'правило Read: входы curl'
+    - 'правило Read: входы в реестры образов'
   scripts/hooks/test_orders_write_guard.py:
     механизм: scripts/hooks/orders_write_guard.py
     доказательство: python3 scripts/hooks/test_orders_write_guard.py
@@ -21956,7 +22044,7 @@
     - 's@^        if not overrun and waited > ceiling:$@        if waited > ceiling:@'
     - 's@^    alert("--key", OVERRUN_KEY,@    0 and alert("--key", OVERRUN_KEY,@'
     - 's@^                raise Unavailable("связь потеряна на прогоне")$@                pass@'
-    - 's@^        take_probe_place(d, run_id)$@        pass@'
+    - 's@^        take_probe_place(d, run_id, req.place_wait)$@        pass@'
     - 's@is_gates = path.read_text(encoding="utf-8") == GATES$@is_gates = path.read_text(encoding="utf-8") != PROBE@'
     - 's@^        if orphan(path.name):$@        if False:@'
     - 's@^    return PROBE if req.tree else GATES$@    return PROBE@'
@@ -21967,6 +22055,15 @@
     - 's@^    emit_runner("runner.overrun", "ok",@    emit_runner("runner.overrun", "warn",@'
     - 's@if train or gates else "без_ворот"\]@if train else "без_ворот"]@'
     - 's@if train or gates else "без_ворот"\]$@if train or gates else "без_ворот"] + 100 * (not train and not gates)@'
+    - 's@^        cancel_own(d)$@        pass@'
+    - 's@^        cancel_orphans(d)  # клиент умер.*$@        pass@'
+    - 's@^    pending.write_text(owner, encoding="utf-8")$@    pending.write_text(owner if owner == PROBE else "", encoding="utf-8")@'
+    - 's@^            if train:$@            if train or gates:@'
+    - 's@^        if wait == 0:$@        if False:@'
+    - 's@"ждать_места_с": number(d.values, "RUNNER_WAIT_SEC", 120)@"ждать_места_с": req.place_wait or 0@'
+    - 's@^        if signal.getsignal(number) is not signal.SIG_IGN: .*$@        if True:@'
+    - 's@^        shutil.copy2(tree / git_out(tree, "rev-parse", "--git-path", "index"), f"{tmp}/index")$@        git_out(tree, "read-tree", "HEAD", env=env)@'
+    - 's@\["nice", "-n", "19", \*step\["команда"\]\]@step["команда"]@'
     мутация_случай:
     - '(б) HARNESS_HOME со своим REMOTE_RUNNER — ssh на адрес паспорта стенда-двери'
     - '(б) ssh: ключ хоста закреплён, чужой конфиг и агент ssh не участвуют'
@@ -22013,6 +22110,15 @@
     - '(тень-ждать-потолок) исход вне словаря событий — строка runner.overrun теряется'
     - '(предел-ворота) идут ворота без поезда'
     - '(предел-без-ворот) ворот нет, проб предел'
+    - '(пул-сигнал) TERM'
+    - '(место-сирота) сосед умер'
+    - '(предел-клиент) метку «ворота»'
+    - '(предел-ворота) идут ворота без поезда'
+    - '(пул-занято) места нет'
+    - '(пул-срок) не ждать места'
+    - '(пул-nohup) закрытый терминал'
+    - '(л-новый) новый файл'
+    - '(л-nice) команда пробы'
   # Постановка на runner: временный отказ повторяется, второго задания и повтора отказа по существу нет.
   scripts/test_remote_run_fallback.py:
     механизм: scripts/remote-run.py
