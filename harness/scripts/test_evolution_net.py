@@ -3641,6 +3641,41 @@ def mail_no_answer_needed(base: Path, keys: Keys) -> None:
     check("MN8 находка со ссылкой гасит названное письмо копии, и только его", 1, was - count())
 
 
+def mail_outside_exchange(base: Path, keys: Keys) -> None:
+    """Партнёр ссылается на мои письма из обменника вне сети: такое письмо названо отдельным числом, прочие его письма ждут."""
+    st, _a, b = mail_stand(base, keys, "mail-exchange")
+    host = "HostCoding"
+    st.add({f"серверы/{host}.md": f"# {host}\nстенд\n".encode()}, keys.host)
+
+    def count() -> int:
+        b.run("--читать")
+        return letters_waiting(b.run("--без-ответа").out)
+
+    def added(gist: str, body: str, frm: str = MAIL_A, to: str = MAIL_B) -> int:
+        was, key = count(), {MAIL_A: keys.x, MAIL_B: keys.w, host: keys.host}[frm]
+        st.add({mail_path(frm, to, gist): entry(frm, "вопрос", to=to, body=body)}, key)
+        return count() - was
+
+    # MO1 — краснеют, если письма прячет ссылка не на моё письмо: первое письмо незнакомой копии должно ждать
+    check("MO1 письмо без ссылки на обменник ждёт", 1, added("plain", "Пришлите журнал."))
+    check("MO1 ссылка на папку самого партнёра — письмо ждёт", 1,
+          added("own", f"Форма — в от-{MAIL_A}/{MAIL_DAY}-board.md. Пришлите снимок."))
+    check("MO1 имя, которое моим лишь начинается, — письмо ждёт", 1,
+          added("alike", f"Ответ на: от-{MAIL_B}2/{MAIL_DAY}-board.md. Пришлите снимок."))
+    check("MO1 письмо хозяина ждёт", 1, added(
+        "ask", f"Ответ на: от-{MAIL_B}/{MAIL_DAY}-board.md. Пришлите версию.", frm=host))
+    check("MO1 ссылка вне строки «Ответ на:» — письмо ждёт", 1,
+          added("quote", f"Улика: от-{MAIL_B}/{MAIL_DAY}-board.md. Пришлите снимок."))
+    # MO2 — краснеет, если ответ в обменнике остаётся в главном числе, пропал молча или утянул соседние письма
+    check("MO2 ответ на моё письмо вне сети — не в главном числе", 0,
+          added("cited", f"Ответ на: от-{MAIL_B}/{MAIL_DAY}-board.md · Нужен ответ: да"))
+    check("MO2 он назван отдельно", True, "и ещё 1 — переписка вне сети" in b.run("--без-ответа").out)
+    check("MO2 следующее письмо партнёра без ссылки ждёт", 1, added("next", "Пришлите slug."))
+    # MO3 — краснеет, если моё письмо в сети не гасит и переписку вне сети
+    added("reply", "Дальше пишем сюда.", frm=MAIL_B, to=MAIL_A)
+    check("MO3 после моего письма в сети переписка вне сети не названа", False, "вне сети" in b.run("--без-ответа").out)
+
+
 def mail_dots(base: Path, keys: Keys) -> None:
     """Д1 lcf2: копия шлёт находку и письмо с номером версии в сути — сквозь все звенья
     (вход --находка/--письмо, дверь копии, ящик адресата, суд хозяина)."""
@@ -3722,6 +3757,7 @@ def section_mail(base: Path, keys: Keys) -> None:
     mail_unanswered(base, keys)
     mail_host_answers(base, keys)
     mail_no_answer_needed(base, keys)
+    mail_outside_exchange(base, keys)
 
 
 SECTIONS = {"keys": section_keys, "root": section_root, "judge": section_judge,

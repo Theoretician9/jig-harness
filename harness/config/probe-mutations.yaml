@@ -4750,6 +4750,62 @@
     мутация_случай:
     - 'хук зовёт гейт на полном пути и на пути черновика'
     - 'отказ: номер сообщения'
+  scripts/test_code_debt.py:
+    механизм: scripts/check-code-debt.py
+    доказательство: python3 scripts/test_code_debt.py
+    подмена: CODE_DEBT_GATE
+    мутация:
+    - 's/before, mark + limits.reserve(mark) if mark else 0)/before)/'
+    - 's/before, mark + limits.reserve(mark) if mark else 0)/before + limits.reserve(before))/'
+    - 's/donors.pop(donors.index(max(donors)))/max(donors)/'
+    - 's/if refusals and mark_returned(changes):/if False:/'
+    - 's/= change.returned.get(key, now)/= now/'
+    - 's/if before > mark + limits.reserve(mark):/if False:/'
+    - 's/if index\[key\] <= lengths/if False and index[key] <= lengths/'
+    - 's/if head_text is not None and index_text is None:/if False:/'
+    - 's/if Path(index_file).name.startswith("next-index-"):/if False:/'
+    - 's/for key in head.keys() & after.keys() - index.keys():/for key in ():/'
+    - 's/(refusals if path.startswith(HARNESS_PATHS) else warnings)/refusals/'
+    мутация_случай:
+    - 'проходит: рост в запасе'
+    - 'запас не копится: второй рост отказан'
+    - 'отказ: одна уехавшая функция не покрывает две новые'
+    - 'проходит: возврат разреза, отметки вернулись'
+    - 'возврат вернул прежнюю отметку, запас кругами не копится'
+    - 'копия после обновления: своя правка лежит, отметка — длина из пакета'
+    - 'полный список сборщика ложится следующим git add -A'
+    - 'отказ: файл отметок удалён'
+    - 'коммит путями: один отказ с подсказкой'
+    - 'отказ: строка отметки пропала'
+    - 'русское имя в продукте — предупреждение'
+  scripts/test_code_debt.py#builder:
+    механизм: scripts/build-code-debt.py
+    доказательство: python3 scripts/test_code_debt.py
+    подмена: CODE_DEBT_BUILDER
+    мутация:
+    - 's/marks\[key\] = min(mark, marks.get(key, mark))/pass/'
+    - 's/result\[key\] = lowered(marks\[key\], now, key, limits)/result[key] = now/'
+    мутация_случай:
+    - 'конфликт отметок в очереди: строки обеих сторон целы'
+    - 'пересборка отметку не поднимает'
+  scripts/test_code_debt.py#library:
+    механизм: scripts/lib/code_debt.py
+    доказательство: python3 scripts/test_code_debt.py
+    подмена: CODE_DEBT_LIB
+    мутация:
+    - 's/return now if mark - now > limits.reserve(mark) else mark/return mark/'
+    - 's/yield name, end - number + 1, not indent/yield name, end - number + 1, True/'
+    мутация_случай:
+    - 'коммит индексом'
+    - 'проходит: заглушка с отступом и метод'
+  scripts/test_code_debt.py#hook:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: python3 scripts/test_code_debt.py
+    подмена: CODE_DEBT_HOOK
+    мутация:
+    - 's/= карта \] || code_debt_gate/= карта ]/'
+    мутация_случай:
+    - 'хук зовёт гейт на полном пути и на пути черновика'
   scripts/test_check_file_names.py:
     механизм: scripts/check-file-names.py
     доказательство: python3 scripts/test_check_file_names.py

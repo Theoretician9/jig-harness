@@ -1369,8 +1369,14 @@ def referred_letters(cfg: Settings, names: list) -> set:
     return set(found.stdout.decode(errors="replace").splitlines())
 
 
+def answers_outside(cfg: Settings, data: bytes) -> bool:
+    """Письмо отвечает на моё письмо из обменника вне сети: «Ответ на: от-<я>/<дата>-…». Ответ на него по сети не виден."""
+    return bool(re.search(rf"Ответ на:[^\n·]*(?<![\w-])от-{re.escape(cfg.project_name)}/\d{{4}}-\d{{2}}-\d{{2}}-",
+                          data.decode(errors="replace")))
+
+
 def unanswered_letters(cfg: Settings) -> list:
-    """[(день, отправитель)] писем в мой ящик, которые ждут моего ответа. Только по клону на диске, сеть не трогается.
+    """[(день, отправитель, переписка вне сети)] писем в мой ящик, которые ждут моего ответа. Только по клону на диске, сеть не трогается.
     Письмо другой копии гасит моё более позднее письмо ей: ссылок в живой переписке нет. Письмо хозяина ждёт,
     если просит ответа, и гасит его ответ, который это письмо называет: находки копии идут хозяину каждый день и о другом.
     Имя письма, поле «ответ:», отказ автора и смена выпуска гасят любое.
@@ -1407,19 +1413,22 @@ def unanswered_letters(cfg: Settings) -> list:
             continue
         waiting.append((day, sender, path))
     named = referred_letters(cfg, [Path(path).name for _, _, path in waiting])
-    return [(day, sender) for day, sender, path in waiting if Path(path).name not in named]
+    return [(day, sender, sender not in hosts and answers_outside(cfg, read(path))) for day, sender, path in waiting if Path(path).name not in named]
 
 
 def unanswered_command(cfg: Settings) -> int:
-    waiting = unanswered_letters(cfg)
+    letters = unanswered_letters(cfg)
+    waiting = [letter for letter in letters if not letter[2]]
     border = (datetime.date.today() - datetime.timedelta(days=LETTER_OLD_DAYS)).isoformat()
     fresh = [letter for letter in waiting if letter[0] >= border]
     old = f"{len(waiting) - len(fresh)} старше {LETTER_OLD_DAYS} суток" if len(fresh) < len(waiting) else ""
+    outside = f"{len(letters) - len(waiting)} — переписка вне сети, сверьте обменник" if len(waiting) < len(letters) else ""
+    head = old or "0"
     if fresh:
-        print(f"⚠ письма копий без ответа: {len(fresh)}, самое старое — от {min(fresh)[0]}; "
-              f"отправители: {', '.join(sorted({visible(sender) for _, sender in fresh}))}{old and f'; и ещё {old}'}")
-    elif old:
-        print(f"⚠ письма копий без ответа: {old}")
+        head = (f"{len(fresh)}, самое старое — от {min(fresh)[0]}; "
+                f"отправители: {', '.join(sorted({visible(sender) for _, sender, _ in fresh}))}{old and f'; и ещё {old}'}")
+    if letters:
+        print(f"⚠ письма копий без ответа: {head}{outside and f'; и ещё {outside}'}")
     return 0
 
 

@@ -702,6 +702,12 @@ comment_history_gate() {  # запуск python стоит дороже само
     fi
 }
 
+code_debt_gate() {  # зовётся последним: при красном соседе коммита нет и отметки не трогаются
+    local stage=()
+    [ "${#GATE_FAILURES[@]}" -gt 0 ] || stage=(--stage)
+    гейт "долг_кода" python3 "$SCRIPT_DIR/check-code-debt.py" ${stage[@]+"${stage[@]}"}
+}
+
 file_names_gate() {  # 3в: имена НОВЫХ файлов кода — латиницей (задача владельца 11.09)
     # Судятся только добавляемые файлы: перевод 601 существующего трогает прод и
     # идёт отдельной задачей hr.имена-файлов-латиницей. Здесь — стоп росту.
@@ -821,7 +827,7 @@ if [ "${1:-}" = "--selftest-draft" ]; then
     cp -r "$ROOT_SRC/scripts/lib" "$R/scripts/lib"
     cp -r "$ROOT_SRC/harness/config" "$R/harness/config"
     for f in pre-commit-gate.sh check-secrets.sh check-file-names.py weed-the-map.py \
-             check-map-keeps-tasks.py hackathon.py; do
+             check-map-keeps-tasks.py hackathon.py check-code-debt.py; do
         cp "$ROOT_SRC/scripts/$f" "$R/scripts/$f"
     done
     printf 'echo x >> "%s"\nexit 9\n' "$MARK" > "$R/scripts/heavy-slot.sh"
@@ -1067,6 +1073,8 @@ if [ "$COMMIT_PATH" = карта ] || [ "$COMMIT_PATH" = черновик ]; the
         take_snapshot   # прополка в map_gates судит снимок индекса
     fi
     map_gates
+    # Отметки едут с веткой: в очереди слияния класть их уже некуда.
+    [ "$COMMIT_PATH" = карта ] || code_debt_gate
     подвести
     journal pass ""
     echo "[pre-commit] гейты лёгкого пути пройдены"
@@ -1328,6 +1336,9 @@ fi
 # починки приёмки синхронизированы агентом ПО ПАМЯТИ. Правило на внимании —
 # правило без носителя, поэтому здесь код.
 гейт "package_sync" python3 "$SCRIPT_DIR/compare-with-package.py" <<< "$CHANGED"
+
+# ── 8. Долг кода не растёт ──────────────────────────────────────────────────
+[ "$ROLLBACK_CONFIRMED" = 1 ] || code_debt_gate
 
 подвести
 journal pass ""

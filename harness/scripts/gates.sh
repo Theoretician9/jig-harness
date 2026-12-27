@@ -564,6 +564,7 @@ done
 # 601 переводятся отдельной задачей: их переименование трогает прод.
 проверка "имена файлов"   bash -c 'git -c core.quotepath=false diff --cached --name-only --diff-filter=AR | python3 scripts/check-file-names.py'
 проверка "история в комментариях" python3 scripts/test_comment_history.py
+проверка "долг кода" python3 scripts/test_code_debt.py
 # Присваивание из конвейера с grep под set -e: пустой grep роняет ВЕСЬ
 # скрипт молча. Так умирал сторож сессий, когда fuser не показывал
 # держателя лока — ни одной строки в лог, ротации нет (улика 11.09.2026).
