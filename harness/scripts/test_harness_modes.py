@@ -44,6 +44,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import demon_parts  # noqa: E402
+import machine_stubs  # noqa: E402
 
 CONFIG = ROOT / "harness" / "config"
 MODES = CONFIG / "modes.yaml"
@@ -1355,9 +1356,11 @@ def group_s():
         s.cleanup()
     s = CoreStand()
     try:
+        # С живым crontab в PATH доустановка в самотесте отказывает до образцов режимов.
+        stubs = machine_stubs.place(s.root / "машина")
         run = subprocess.run([sys.executable, "-c", INSTALL_MAIN_SNIPPET, str(INSTALL_NEW)],
-                             env=s.env(PROJECT_DIR=str(s.root)), capture_output=True, text=True,
-                             timeout=180, cwd=str(s.root))
+                             env=s.env(PROJECT_DIR=str(s.root), PATH=f"{stubs}:{os.environ['PATH']}"),
+                             capture_output=True, text=True, timeout=180, cwd=str(s.root))
         try:
             saved = json.loads(samples_file(s).read_text(encoding="utf-8"))
         except (OSError, ValueError):
