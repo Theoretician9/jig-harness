@@ -55,8 +55,10 @@ fi
 шаг "предусловия"
 export PREREQUISITES_WHERE=своя
 # shellcheck source=lib/prerequisites.sh
-source "$HERE/lib/prerequisites.sh"
-missing="$(prerequisites_missing все)" || { echo "ОТКАЗ: список предпосылок не прочитан" >&2; exit 1; }
+if ! source "$HERE/lib/prerequisites.sh" || ! missing="$(prerequisites_missing все)"; then
+  echo "ОТКАЗ: нет судьи или списка предпосылок ($HERE/lib/prerequisites.sh, $HARNESS_SRC/config/prerequisites.txt) либо список негоден — пакет неполный" >&2
+  exit 1
+fi
 if [[ -n "$missing" ]]; then
   echo "ОТКАЗ: нет нужного на машине:" >&2
   awk -F'\t' '{ print "  " $3 ($4 == "-" ? "" : " — пакет " $4) }' <<<"$missing" >&2

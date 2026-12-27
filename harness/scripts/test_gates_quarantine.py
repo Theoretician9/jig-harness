@@ -401,7 +401,7 @@ def case_v_deadlines_for_release_checklist(stand):
     # записях. Решение смены 07.12: запас до срока — тревога смене (тот же писатель задач и
     # ключ, что у сторожа), стоп — только запись, которая уже не действует.
     # Зелёным оставит: суд, краснеющий на запасе (прежний), — ловит «сегодня» с кодом 1;
-    # суд без тревоги — ловит пустые вызовы; суд, молчащий о просроченной, — ловит «вчера»;
+    # суд без тревоги — ловит пустые вызовы; суд, молчащий о просроченной, — ловит «устройство»;
     # запас, вшитый в код, а не из данных, — ловит QUARANTINE_ALERT_HOURS=2.
     evening = f"{TODAY.isoformat()}T20:00:00+05:00"
     fresh = entry("свежая", made=day(-1), due=day(3))
@@ -410,25 +410,25 @@ def case_v_deadlines_for_release_checklist(stand):
         f"свежая запись — находка или тревога (код {rc}, вызовы {calls}):\n{out}"
     soon = stand / "запас"
     soon.mkdir()
-    rc, out, calls = deadlines(soon, [entry("сегодня", made=day(-3), due=day(0))], evening)
+    rc, out, calls = deadlines(soon, [entry("секреты", made=day(-3), due=day(0))], evening)
     assert rc == 0, f"запись действует до полуночи — а поезд встал (код {rc}):\n{out}"
-    assert "ПЛОХО" not in out and "тревога" in out and "сегодня" in out, \
+    assert "ПЛОХО" not in out and "тревога" in out and "секреты" in out, \
         f"запас до срока не назван тревогой (код {rc}):\n{out}"
     assert len(calls) == 1 and calls[0].get("--key", "").startswith(WATCH_KEY_PREFIX) \
-        and calls[0].get("--watcher") == "gates-quarantine" and "сегодня" in calls[0].get("--title", ""), \
+        and calls[0].get("--watcher") == "gates-quarantine" and "секреты" in calls[0].get("--title", ""), \
         f"тревога не ушла смене ключом сторожа: {calls}\n{out}"
     data = stand / "запас-из-данных"
     data.mkdir()
-    rc, out, calls = deadlines(data, [entry("сегодня", made=day(-3), due=day(0))], evening,
+    rc, out, calls = deadlines(data, [entry("секреты", made=day(-3), due=day(0))], evening,
                                env={"QUARANTINE_ALERT_HOURS": "2"})
     assert rc == 0 and not calls, f"запас 2 ч из данных, до срока 4 ч — а тревога {calls} (код {rc}):\n{out}"
-    rc, out, calls = deadlines(stand, [entry("вчера", made=day(-5), due=day(-1))], evening)
-    assert rc == 1 and "вчера" in out and "срок вышел" in out, f"просроченная не названа (код {rc}):\n{out}"
+    rc, out, calls = deadlines(stand, [entry("устройство", made=day(-5), due=day(-1))], evening)
+    assert rc == 1 and "устройство" in out and "срок вышел" in out, f"просроченная не названа (код {rc}):\n{out}"
     both = stand / "обе"
     both.mkdir()
-    rc, out, calls = deadlines(both, [entry("сегодня", made=day(-3), due=day(0)),
-                                      entry("вчера", made=day(-5), due=day(-1)), fresh], evening)
-    assert rc == 1 and "находок 1" in out and "вчера" in out and len(calls) == 1, \
+    rc, out, calls = deadlines(both, [entry("секреты", made=day(-3), due=day(0)),
+                                      entry("устройство", made=day(-5), due=day(-1)), fresh], evening)
+    assert rc == 1 and "находок 1" in out and "устройство" in out and len(calls) == 1, \
         f"находка — только просроченная, запас — тревогой (код {rc}, вызовы {calls}):\n{out}"
     (stand / "без-файла").mkdir()
     rc, out, calls = deadlines(stand / "без-файла", None, evening)
@@ -473,7 +473,7 @@ def case_w_watch_48h_task_for_shift(stand):
     # счётчиком — второй запуск даёт другой ключ (alert-task сводит в повтор только РАВНЫЙ ключ);
     # ключ без гейта — у двух гейтов один ключ, и вторая задача проглочена как повтор.
     now = f"{TODAY.isoformat()}T18:00:00+05:00"       # до конца дня срока day(1) — 30 ч
-    soon = entry("скоро истечёт", made=day(-5), due=day(1))
+    soon = entry("quotepath", made=day(-5), due=day(1))
     later = entry("не скоро", made=day(-2), due=day(4))  # до конца дня day(4) — 102 ч
     rc, out, calls = watch(stand, [soon, later], now)
     assert rc == 0, f"сторож упал или не знает --сторож (код {rc}):\n{out}"
@@ -485,7 +485,7 @@ def case_w_watch_48h_task_for_shift(stand):
     said = f"{call.get('--title', '')}\n{call.get('--text', '')}"
     assert call.get("--title") and WATCH_SAYS in call.get("--text", ""), \
         f"текст задачи не говорит «{WATCH_SAYS}»: {call}"
-    assert "скоро истечёт" in said and CARD in said and "не скоро" not in said, \
+    assert "quotepath" in said and CARD in said and "не скоро" not in said, \
         f"задача не называет свой гейт и карточку (или называет чужой): {call}"
     rc, out, calls = watch(stand, [soon, later], now)
     assert rc == 0 and len(calls) == 2 and calls[1].get("--key") == key, \
@@ -501,9 +501,9 @@ def case_x_watch_key_per_gate(stand):
     # Две близкие записи — два вызова с РАЗНЫМИ ключами; просроченная — тоже задача смене
     # (её уже судит --сроки как находку); файла нет — ни одного вызова, код 0.
     now = f"{TODAY.isoformat()}T18:00:00+05:00"
-    near = [entry("скоро истечёт", made=day(-5), due=day(1)),
-            entry("тоже скоро", made=day(-6), due=day(0)),
-            entry("уже вышла", made=day(-7), due=day(-1))]
+    near = [entry("quotepath", made=day(-5), due=day(1)),
+            entry("след доставки", made=day(-6), due=day(0)),
+            entry("устройство", made=day(-7), due=day(-1))]
     rc, out, calls = watch(stand, near, now)
     keys = [c.get("--key") for c in calls]
     assert rc == 0 and len(calls) == 3, f"ждали три вызова (две близкие и просроченная), код {rc}: {calls}\n{out}"
@@ -518,7 +518,7 @@ def case_x2_watch_settles_gone(stand):
     # заводил тревоги и не гасил ни одной. Каждый прогон называет красное сейчас, остальное
     # гасит писатель. Зелёным оставит: гашение без списка красных — гаснет и живая запись.
     now = f"{TODAY.isoformat()}T18:00:00+05:00"
-    soon = entry("скоро истечёт", made=day(-5), due=day(1))
+    soon = entry("quotepath", made=day(-5), due=day(1))
     rc, out, calls = watch(stand, [soon, entry("не скоро", made=day(-2), due=day(4))], now)
     settle = [argv for argv in door_lines(stand / "alert-calls.jsonl") if "--key" not in argv]
     assert settle == [["--settle", WATCH_KEY_PREFIX, "--red", calls[0]["--key"]]], \
@@ -529,6 +529,31 @@ def case_x2_watch_settles_gone(stand):
         settle = door_lines(stand / name / "alert-calls.jsonl")
         assert rc == 0 and settle == [["--settle", WATCH_KEY_PREFIX, "--red"]], \
             f"карантин {name}: тревоги не гаснут (код {rc}): {settle}\n{out}"
+
+
+def case_x3_expired_without_check(stand):
+    # Копия sample-28 08.12: шесть просроченных записей на проверки, которых в воротах уже нет, —
+    # семь тревог, а чинить и продлевать нечего. Такая запись ничего не прикрывает: названа, но не беда.
+    # Зелёным оставит: суд, прощающий любую просрочку, — ловит запись живой проверки рядом;
+    # суд, что верит одному списку gates.sh, — ловит красная в этом прогоне проверка вне списка.
+    gone, alive = (entry(gate, made=day(-8), due=day(-1)) for gate in ("проверки больше нет", "устройство"))
+    rc, out = judge(stand, [gone], [journal_line("секреты", "ok")], 0)
+    assert rc == 0 and "бед карантина 0" in summary(out), f"запись без проверки — беда (код {rc}):\n{out}"
+    assert "карантин можно снять · проверки больше нет" in out, f"запись без проверки не названа:\n{out}"
+    rc, out = judge(stand, [gone, alive], [journal_line("секреты", "ok")], 0)
+    assert rc == 1 and "бед карантина 1" in summary(out), f"просрочка живой проверки прощена (код {rc}):\n{out}"
+    rc, out = judge(stand, [gone], [journal_line("проверки больше нет", "refused")], 1)
+    assert rc == 2 and "срок вышел" in out, f"проверка шла и красна, а запись сочтена пустой (код {rc}):\n{out}"
+    rc, out = judge(stand, [entry("проверки больше нет", card=None)], [journal_line("секреты", "ok")], 0)
+    assert rc == 1 and "нет карточки" in out, f"действующая запись без карточки прощена (код {rc}):\n{out}"
+    now = f"{TODAY.isoformat()}T18:00:00+05:00"
+    soon = entry("проверки больше нет", made=day(-5), due=day(1))
+    (stand / "до-срока").mkdir()
+    rc, out, calls = watch(stand / "до-срока", [soon], now)
+    assert rc == 0 and not calls, f"до срока записи снятой проверки сторож зовёт чинить: {calls}\n{out}"
+    rc, out, calls = watch(stand, [gone, alive], now)
+    assert rc == 0 and len(calls) == 1 and "устройство" in calls[0].get("--title", ""), \
+        f"сторож: ждали одну тревогу, о живой проверке, а {calls}\n{out}"
 
 
 def case_y_watch_registered_as_job(stand):
@@ -606,6 +631,7 @@ CASES = [
     ("ч) сторож: за 48 ч до срока — задача смене", case_w_watch_48h_task_for_shift),
     ("ш) сторож: ключ на гейт, просроченная тоже, без файла тихо", case_x_watch_key_per_gate),
     ("ш2) сторож гасит тревоги записей, которых больше нет", case_x2_watch_settles_gone),
+    ("ш3) просрочка записи, чьей проверки в воротах нет, — не беда", case_x3_expired_without_check),
     ("щ) сторож стоит в system-jobs.yaml", case_y_watch_registered_as_job),
     ("э) карантин гасит только гейты ворот", case_z_only_gates_of_gates_sh),
     ("ю) карта читается быстро и один раз", case_map_read_fast_and_once),

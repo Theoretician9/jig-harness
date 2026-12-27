@@ -8,6 +8,7 @@
 код min(красных, 255). Суд упал сам — код 1: падение не должно сойти за зелёное.
 """
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -26,6 +27,7 @@ import events  # noqa: E402
 import yaml_fast  # noqa: E402
 
 MAX_DAYS = 7
+EXPIRED = "срок вышел"
 SRC = "scripts/gates-quarantine.py"
 # 48 ч, а не 24 чек-листа: чек-лист идёт в день выпуска и ловит поздно; сторож даёт смене
 # двое суток, чтобы продлить запись с причиной или починить гейт до поезда.
@@ -90,7 +92,7 @@ def defect(entry: dict, today: date, card_ids: set, names: list) -> str:
     except ValueError:
         return "дата не разбирается"
     if due < today:
-        return f"срок вышел {due}"
+        return f"{EXPIRED} {due}"
     limit = MAX_DAYS + (renew_days() if entry.get("продлено") else 0)
     if (due - made).days > limit:
         return f"срок {made}..{due} длиннее {limit} дней"
@@ -101,6 +103,17 @@ def defect(entry: dict, today: date, card_ids: set, names: list) -> str:
     if names.count(entry.get("гейт")) > 1:
         return "две записи на один гейт"
     return ""
+
+
+def check_is_gone(gate: str, why: str) -> bool:
+    """Просрочена запись на проверку, которой в воротах нет: прикрывать нечего. Иная беда записи — не сюда:
+    там имя может быть опечаткой. Список ворот не прочитан — не доказано."""
+    if not why.startswith(EXPIRED):
+        return False
+    try:
+        return gate not in gate_names()
+    except (OSError, SystemExit):
+        return False
 
 
 def judge(args) -> int:
@@ -118,7 +131,9 @@ def judge(args) -> int:
             continue
         seen.add(gate)
         why = defect(e, today, card_ids, names)
-        if why:
+        if gate not in red and gate not in green and check_is_gone(gate, why):
+            print(f"  карантин можно снять · {gate} — такой проверки в воротах нет (карточка {card})")
+        elif why:
             bad += 1
             print(f"  ПЛОХО · карантин: {gate} — {why} (карточка {card})")
         elif gate in red:
@@ -137,6 +152,7 @@ def judge(args) -> int:
     return min(new + bad, 255)
 
 
+@functools.cache
 def gate_names() -> set:
     """Имена проверок ворот — тем же разбором, что у выбора проверок; пустой разбор — суд падает."""
     spec = importlib.util.spec_from_file_location("select_checks", ROOT / "scripts" / "select-checks.py")
@@ -202,7 +218,7 @@ def window_entries(args, card_ids: set | None = None) -> list:
 
     Запись годна до полуночи после дня «срок» (defect судит «срок < сегодня»). Ворота поезда идут
     десятки минут: запись, истёкшая в их середине, сжигает круг, поэтому смотрим вперёд, а не на сейчас.
-    Годная вне окна не попадает в список; негодная — попадает всегда.
+    Годная вне окна не попадает в список; негодная — попадает всегда, кроме просрочки на снятую проверку.
     `card_ids` — id карты, если вызывающий её уже разобрал."""
     now = datetime.fromisoformat(args.now) if args.now else datetime.now().astimezone()
     entries = load_entries(Path(args.quarantine))
@@ -216,6 +232,8 @@ def window_entries(args, card_ids: set | None = None) -> list:
             continue
         seen.add(gate)
         bad, soon = defect(e, now.date(), card_ids, names), ""
+        if check_is_gone(gate, bad):
+            continue
         if not bad:
             ends = datetime.combine(date.fromisoformat(str(e["срок"])) + timedelta(days=1), time(), now.tzinfo)
             left = (ends - now).total_seconds() / 3600
@@ -228,8 +246,9 @@ def window_entries(args, card_ids: set | None = None) -> list:
 
 def deadline_findings(args) -> list:
     """Находки по срокам: (гейт, карточка, почему, негодна) — запись негодна (стоп) или её срок кончается
-    в ближайшие args.hours (тревога)."""
-    return [(e.get("гейт"), e.get("карточка"), bad or soon, bool(bad)) for e, bad, soon in window_entries(args)]
+    в ближайшие args.hours (тревога). Срок записи на снятую проверку никого не ждёт."""
+    return [(e.get("гейт"), e.get("карточка"), bad or soon, bool(bad)) for e, bad, soon in window_entries(args)
+            if bad or not check_is_gone(e.get("гейт"), EXPIRED)]
 
 
 def judge_deadlines(args) -> int:

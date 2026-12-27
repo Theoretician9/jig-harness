@@ -5,14 +5,14 @@
 #
 # Судит scripts/install-user.sh: доходит до финала с кодом 0; каждый шаг, которому нужен root,
 # выключен строкой «без root: …»; ни одной записи вне временного HOME; владельцу не
-# называется ни одна команда sudo; без tmux — отказ с его именем. И хук в USTANOVIT.sh
-# (патч задачи): без root и без sudo установщик передаёт работу install-user.sh.
+# называется ни одна команда sudo; без tmux — отказ с его именем. И хук в USTANOVIT.sh:
+# без root и без sudo установщик передаёт работу install-user.sh.
 #
 # Условие проба создаёт сама: свой каталог, подставной пакет (раскладчик, библиотека
 # расписаний) и подставные sudo/systemctl/loginctl/curl/crontab/tmux; сеть, /etc и живой
 # crontab не трогаются. PATH собран из ссылок на системные программы БЕЗ подменяемых —
 # иначе живой tmux или sudo проскочили бы мимо подставы.
-# Двери мутаций: INSTALL_USER_UNDER_TEST, PREREQUISITES_LIST_UNDER_TEST, USTANOVIT_UNDER_TEST, USER_MODE_PATCH_UNDER_TEST.
+# Двери мутаций: INSTALL_USER_UNDER_TEST, PREREQUISITES_LIST_UNDER_TEST, USTANOVIT_UNDER_TEST.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 src=${INSTALL_USER_UNDER_TEST:-$here/scripts/install-user.sh}
@@ -173,6 +173,12 @@ run noyaml PYTHONPATH="$T/no-yaml"
 refuses noyaml python3-yaml
 mv "$T/stub/crontab" "$T/away/"; run nocrontab; mv "$T/away/crontab" "$T/stub/"
 refuses nocrontab cron
+mv "$pkg/scripts/lib/prerequisites.sh" "$T/away/"; run nojudge; mv "$T/away/prerequisites.sh" "$pkg/scripts/lib/"
+mv "$pkg/config/prerequisites.txt" "$T/away/"; run nolist; mv "$T/away/prerequisites.txt" "$pkg/config/"
+for stand in nojudge nolist; do
+  check "Г: $stand — отказ называет судью и список" '[ "$(cat $T/$stand/rc)" = 1 ] && grep -q "^ОТКАЗ: нет судьи или списка предпосылок" "$T/$stand/out"'
+  check "Г: $stand — без «command not found», ничего не разложено" '! grep -q "command not found" "$T/$stand/out" && [ -z "$(ls -A "$T/$stand/home")" ]'
+done
 rm "$T/stub/tmux"
 run notmux
 check "Г: без tmux — код не 0" '[ "$(cat $T/notmux/rc)" != 0 ]'
@@ -186,26 +192,21 @@ check "Д: systemctl только с --user" '! grep -v "^[[:space:]]*#" "$src" 
 # Е. хук в USTANOVIT.sh: без root и без sudo — exec install-user.sh.
 ust=${USTANOVIT_UNDER_TEST:-}
 if [ -z "$ust" ]; then
-  for c in "$here/../USTANOVIT.sh" "${HARNESS_STARTER:-/home/user/starter/STARTER-PACKAGE}/USTANOVIT.sh"; do
+  # Место пакета называет загрузчик: на втором сервере и в поезде оно не там, где на этой машине.
+  for c in "$here/../USTANOVIT.sh" "$(. "$here/scripts/lib/config.sh"; konf_katalog_paketa)/USTANOVIT.sh"; do
     [ -f "$c" ] && { ust=$c; break; }
   done
 fi
-# Патч хука лежит в каталоге задачи проекта; в пакете хук уже вшит и патч не нужен.
-patch=${USER_MODE_PATCH_UNDER_TEST:-$(ls "$here"/.tasks/*/USTANOVIT-remaining-findings.patch 2>/dev/null | head -1)}
 if [ -n "$ust" ]; then
   E="$T/ust"; mkdir -p "$E/harness/scripts"
   cp "$ust" "$E/USTANOVIT.sh"
-  if ! grep -q "install-user.sh" "$E/USTANOVIT.sh"; then
-    if [ -f "$patch" ] && (cd "$E" && git apply --include=USTANOVIT.sh "$patch" 2>/dev/null); then ok "Е: патч ложится на USTANOVIT.sh"
-    else bad "Е: патч $patch не ложится на USTANOVIT.sh"; fi
-  fi
   printf 'exit 0\n' > "$E/harness/razlozhit-harnes.sh"
   printf 'echo "ПУТЬ-ПОЛЬЗОВАТЕЛЯ $*"\n' > "$E/harness/scripts/install-user.sh"
   # Группы — свои у стенда: на машине пробы агент сам бывает в группе sudo.
-  mkdir "$E/bin"
-  printf '#!/bin/bash\n[ "$1" = -nG ] && { echo "$GROUPS_OF_USER"; exit; }\nexec "%s" "$@"\n' "$(readlink -f "$T/sys/id")" > "$E/bin/id"
-  chmod +x "$E/bin/id"
-  start() { env -i HOME="$T" PATH="$E/bin:$T/stub:$T/sys" CALLS="$T/calls" GROUPS_OF_USER="$1" bash "$E/USTANOVIT.sh" --resume 2>&1; }
+  E_BIN=$(python3 "$here/scripts/lib/machine_stubs.py" "$E")
+  printf '#!/bin/bash\n[ "$1" = -nG ] && { echo "$GROUPS_OF_USER"; exit; }\nexec "%s" "$@"\n' "$(readlink -f "$T/sys/id")" > "$E_BIN/id"
+  chmod +x "$E_BIN/id"
+  start() { env -i HOME="$T" PATH="$E_BIN:$T/sys" GROUPS_OF_USER="$1" bash "$E/USTANOVIT.sh" --resume 2>&1; }
   out=$(start "proba users")
   check "Е: без root и sudo — передано install-user.sh с доводами" 'grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ --resume" <<<"$out"'
   check "Е: «нужен root» не печатается" '! grep -q "нужен root" <<<"$out"'
@@ -213,6 +214,10 @@ if [ -n "$ust" ]; then
   out=$(start "proba sudo")
   check "Е: человек в группе sudo — урезанная установка сама не идёт" '! grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ" <<<"$out"'
   check "Е: отказ называет обе двери" 'grep -q "sudo bash " <<<"$out" && grep -q "install-user.sh" <<<"$out"'
+  # Право sudo бывает и без группы — строкой sudoers.
+  printf '#!/bin/sh\nexit 0\n' > "$E_BIN/sudo"
+  out=$(start "proba users")
+  check "Е: sudo без пароля и без группы — урезанная установка сама не идёт" '! grep -q "^ПУТЬ-ПОЛЬЗОВАТЕЛЯ" <<<"$out" && grep -q "нужен root" <<<"$out"'
 else
   echo "SKIP: Е — USTANOVIT.sh не найден (нет пакета рядом)"
 fi

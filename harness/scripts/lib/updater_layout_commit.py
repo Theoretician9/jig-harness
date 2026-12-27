@@ -129,7 +129,9 @@ def _fallback_identity(project: Path, env: dict) -> dict:
             "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@local"}
 
 
-def _commit_through_door(project: Path, paths: list, message: str, env: dict):
+def _commit_through_door(project: Path, paths: list, message: str, env: dict, base: str = ""):
+    # Без путей коммитится индекс из env, собранный от base: обёртка откажет, если HEAD ушёл.
+    what = ["--", *paths] if paths else ["--base", base]
     # Укладка — не работа задачи: у рабочей копии wip всегда больше одной, и без двери гейт
     # пайплайна отказывает каждой укладке (письмо sample-35 04.12). Дверь — только этому коммиту.
     env = {**env, **_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",
@@ -140,7 +142,7 @@ def _commit_through_door(project: Path, paths: list, message: str, env: dict):
         # Своя группа: по пределу снимаются обёртка, git и хуки разом, иначе git дожидается
         # хука, держит index.lock и кладёт коммит уже после слов «не удался».
         proc = subprocess.Popen(["bash", str(project / "scripts" / "git-commit-locked.sh"),
-                                 "-F", handle.name, "--", *paths], cwd=str(project), env=env,
+                                 "-F", handle.name, *what], cwd=str(project), env=env,
                                 # хук копии печатает что угодно, его байты — не повод для исключения
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
                                 start_new_session=True)
@@ -176,8 +178,7 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
     укладки называет свой: пути из описи и журнала хук судит одними секретами — полный
     набор на сотнях путей шёл дольше LAYOUT_COMMIT_TIMEOUT_SEC."""
     project = Path(project)
-    env = {k: v for k, v in os.environ.items()
-           if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY, LAYOUT_COMMIT_KEY)}
+    env = _git_env()
     env[ROLLBACK_COMMIT_KEY if rollback else LAYOUT_COMMIT_KEY] = str(archive)
     try:
         parsed = layout_manifest.parse_bytes(Path(manifest).read_bytes())
@@ -202,6 +203,65 @@ def commit_layout(project, manifest, archive, message, rollback=False, only=None
         return LayoutCommit(True, paths, edited, "" if done.returncode == 0 else done.stderr.strip())
     tail = "\n".join((done.stderr or done.stdout).strip().splitlines()[-20:])
     return LayoutCommit(False, paths, edited, f"код {done.returncode}: {tail}")
+
+
+def _git_env() -> dict:
+    return {k: v for k, v in os.environ.items()
+            if k not in (*_GIT_PLACE_KEYS, ROLLBACK_COMMIT_KEY, LAYOUT_COMMIT_KEY)}
+
+
+# Запись в том виде, в каком её пишет _запись_карантина; карточку заводит писатель тревог ключом
+# update:quarantine:<sha7>. Записи копии и свои, перестроенные ею, под образец не подходят и не разбираются.
+OWN_QUARANTINE_ENTRY = re.compile(
+    r'^  - гейт: (".*")\n'
+    r'    карточка: \S+\.alert-update-quarantine-[0-9a-f]{7}(?:-\d+)?\n'
+    r'    заведено: ".*"\n    срок: ".*"\n    причина: ".*"\n(?!    )', re.MULTILINE)
+
+
+def _with_own_quarantine(committed: str, on_disk: str) -> str:
+    """Текст карантина из HEAD плюс записи обновлений, которых в нём нет; прочее с диска не берётся."""
+    known = {entry.get("гейт") for entry in (yaml.safe_load(committed) or {}).get("карантин") or []}
+    own = "".join(entry[0] for entry in OWN_QUARANTINE_ENTRY.finditer(on_disk) if json.loads(entry[1]) not in known)
+    return _вставить_в_карантин(committed, own) if own else committed
+
+
+def commit_quarantine(new_commit: str) -> str:
+    """Коммит записей карантина, внесённых обновлениями, → пусто или почему они не закоммичены.
+    Пишутся они после коммита укладки, по красным ворот; вне HEAD их не видят ворота по снимку, а
+    грязный файл держит коммиты копии. Текст строится от HEAD: правка копии остаётся на диске, а
+    запись, чей коммит отказал, догоняет следующая постановка."""
+    project, _ = _layout_project()
+    env = _git_env()
+
+    def git(*args: str, **kw):
+        return subprocess.run(["git", *args], cwd=str(project), env={**env, **kw.pop("extra", {})},
+                              capture_output=True, text=True, errors="replace", timeout=120, **kw)
+    try:
+        path = _файл_карантина().resolve()
+        if not path.is_file() or not path.is_relative_to(project.resolve()):
+            return ""
+        rel = path.relative_to(project.resolve()).as_posix()
+        base = git("rev-parse", "HEAD").stdout.strip()
+        shown = git("show", f"{base}:{rel}")
+        committed = shown.stdout if shown.returncode == 0 else "карантин: []\n"
+        text = _with_own_quarantine(committed, path.read_text(encoding="utf-8"))
+        if text == committed:
+            return ""
+        blob = git("hash-object", "-w", "--stdin", input=text).stdout.strip()
+        with tempfile.TemporaryDirectory(prefix="quarantine-commit-") as folder:
+            private = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
+            for step in (("read-tree", base), ("update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}")):
+                done = git(*step, extra=private)
+                if done.returncode != 0:
+                    return f"git {step[0]}: {done.stderr.strip()}"
+            done = _commit_through_door(project, [], f"Карантин ворот: новые красные обновления {new_commit[:7]}",
+                                        {**env, **private}, base)
+        if done.returncode not in (0, 3):
+            return _first_line(done.stderr or done.stdout)
+    # AttributeError — карантин в HEAD не той формы (список, строки): обновление уже стоит, срывать нечего.
+    except (OSError, ValueError, AttributeError, yaml.YAMLError, subprocess.SubprocessError) as trouble:
+        return f"коммит не запущен: {' '.join(str(trouble).split())}"
+    return ""
 
 
 def _first_line(text: str) -> str:

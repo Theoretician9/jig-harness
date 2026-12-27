@@ -67,6 +67,7 @@ cp -r "$HERE/lib" "$T/live/scripts/lib"
 rm -rf "$T/live/scripts/lib/__pycache__"
 cp "$LIVE_LIST" "$T/live/harness/config/gates-live.yaml"
 echo "чистый файл" > "$T/live/data.txt"
+echo "__pycache__/" > "$T/live/.gitignore"  # как у проекта: кэш Python — не правка харнеса
 git -C "$T/live" init -q
 git -C "$T/live" -c user.name=t -c user.email=t@t add -A
 git -C "$T/live" -c user.name=t -c user.email=t@t commit -qm init
@@ -96,6 +97,24 @@ case_check "выборка не выдаёт себя за полный прог
 # Контроль стенда: живое дерево секрет действительно несёт.
 case_check "контроль: живое дерево секрет несёт (гейт по нему красный)" \
     "$(bash "$T/live/scripts/check-secrets.sh" "$T/live" >/dev/null 2>&1; [ $? = 1 ]; echo $?)"
+
+case_check "чистый харнес: о файлах вне снимка ни слова" "$([[ "$LOG1" != *"вне снимка"* ]]; echo $?)"
+
+echo "── 1б. БОЛЬНОЙ: файлы харнеса правлены, но не закоммичены — журнал называет их, прочие нет"
+# Копия sample-28 06–07.12: ночной демон двое суток падал на ключе, который был только на диске.
+echo "# правка" >> "$T/live/scripts/check-secrets.sh"
+echo "новый" > "$T/live/harness/config/new.yaml"
+for MODE in "" --ждать; do
+    OUT="$(bash "$T/live/scripts/gates-snapshot.sh" $MODE --только секреты 2>&1)"
+    LOGB="$(wait_end "$OUT")"
+    LINE="$(grep '^вне снимка' <<< "$LOGB")"
+    case_check "«${MODE:-фоном}»: вне снимка 2 файла, оба названы, data.txt нет ($LINE)" \
+        "$([[ "$LINE" == *" 2 — scripts/check-secrets.sh, harness/config/new.yaml."* ]]; echo $?)"
+    # Ночной демон берёт итог из вывода обёртки: код прогона строка не меняет.
+    case_check "«${MODE:-фоном}»: последняя строка — ВОРОТА-КОНЕЦ rc=0" "$([ "$(tail -1 <<< "$LOGB")" = 'ВОРОТА-КОНЕЦ rc=0' ]; echo $?)"
+done
+sed -i '$d' "$T/live/scripts/check-secrets.sh"
+unlink "$T/live/harness/config/new.yaml"
 
 echo "── 2. снимок убран после прогона"
 SNAP1="$(sed -n 's/^снимок: //p' <<< "$OUT")"

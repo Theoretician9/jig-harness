@@ -9960,6 +9960,9 @@
     - 's@PRUNED_N=$((PRUNED_N + 1))@PRUNED_N=$((PRUNED_N + 0))@'
     - 's#2>\&1 | tee "$LOG"$#> "$LOG" 2>\&1 \&#'
     - 's@^    exit "\$SNAPSHOT_RC"$@    exit 0@'
+    - 's@^OUTSIDE="$(outside_snapshot "$ROOT")" ||.*$@OUTSIDE=""@'
+    - 's@^    { \[ -z "$OUTSIDE" \] || printf@    { true || printf@'
+    - 's@ -- scripts harness .claude/agents \\$@ \\@'
     мутация_случай:
     - 'снимок не видит секрета живого индекса'
     - 'отказ кодом 2 с причиной'
@@ -9977,6 +9980,9 @@
     - '--ждать уходит в фон — 9 вывод к возврату несёт «ВОРОТА-КОНЕЦ rc=0»'
     - '--прогон снова exit 0 — 10 --ждать с секретом: выход ≠ 0'
     - 'итог не называет число убранного (7)'
+    - 'вне снимка 2 файла, оба названы'
+    - '«--ждать»: вне снимка 2 файла, оба названы'
+    - 'вне снимка 2 файла, оба названы, data.txt нет'
   scripts/test_precheck.py:
     механизм: scripts/precheck.py
     доказательство: python3 scripts/test_precheck.py
@@ -14433,6 +14439,19 @@
     мутация_случай:
     - 'осмотр называет, чем поставить пакет'
     - 'осмотр: ставит не apt, а шаг установщика — назван повтор установки'
+  scripts/./././test_prerequisites_one_list.py:
+    # Установщик живёт в пакете (вне дерева проекта): одинокая копия, дверь USTANOVIT_UNDER_TEST.
+    механизм: ${STARTER_DIR}/USTANOVIT.sh
+    доказательство: python3 scripts/./././test_prerequisites_one_list.py
+    подмена: USTANOVIT_UNDER_TEST
+    мутация:
+    - 's@^    if missing="\$(предпосылки_на_месте пакеты)"; then$@    if true; then@'
+    - 's@^  || { скажи "нет судьи или списка предпосылок .*$@  || true@'
+    - 's@^поставить_для_опроса$@:@'
+    мутация_случай:
+    - '--resume, node 18 вместо 20: node и браузер ставятся снова'
+    - 'судьи нет: установка не начинается'
+    - 'прогон ставит пакеты раньше опроса'
   scripts/test_copy_mechanisms.py:
     механизм: scripts/verify-mechanisms.py
     доказательство: python3 scripts/test_copy_mechanisms.py
@@ -14464,9 +14483,25 @@
     мутация:
     - 's@^  } | crontab -; then$@  } | crontab - || true; then@'
     - 's@^if ! refused=.*; then$@if false; then@'
+    - 's@^if ! source "\$HERE/lib/prerequisites.sh" || @source "$HERE/lib/prerequisites.sh"; if @'
     мутация_случай:
     - 'Б: crontab не принят — «не сделано», а не «сделано»'
     - 'Ж: selftest — crontab, systemctl, loginctl и tmux не звались'
+    - 'Г: nojudge — без «command not found», ничего не разложено'
+  scripts/././test_install_user.sh:
+    механизм: ${STARTER_DIR}/USTANOVIT.sh
+    доказательство: bash scripts/././test_install_user.sh
+    подмена: USTANOVIT_UNDER_TEST
+    мутация:
+    - 's@^    HARNESS_SRC="\$HARNESS_SRC" exec bash .*$@    :@'
+    - 's@ (sudo|wheel|admin)@ (wheel|admin)@'
+    - 's@ \]\] && ! sudo -n true 2>/dev/null; then$@ ]]; then@'
+    - 's@^  скажи "без root — под своим пользователем.*$@  :@'
+    мутация_случай:
+    - 'Е: без root и sudo — передано install-user.sh с доводами'
+    - 'Е: человек в группе sudo — урезанная установка сама не идёт'
+    - 'Е: sudo без пароля и без группы — урезанная установка сама не идёт'
+    - 'Е: отказ называет обе двери'
   scripts/test_warden_no_transcripts.sh:
     механизм: harness/demons/session-warden.sh
     доказательство: bash scripts/test_warden_no_transcripts.sh
@@ -18419,6 +18454,12 @@
     - 's@^        if args.watch:$@        if False:@'
     - 's@^    return SHARD_SUFFIX.sub("", name or "")$@    return name or ""@'
     - 's@^            covered += red\[gate\]$@            covered += 1@'
+    - 's@^        if gate not in red and gate not in green and check_is_gone(gate, why):$@        if False:@'
+    - 's@^        if gate not in red and gate not in green and check_is_gone(gate, why):$@        if check_is_gone(gate, why):@'
+    - 's@^        return gate not in gate_names()$@        return True@'
+    - 's@^        if check_is_gone(gate, bad):$@        if False:@'
+    - 's@^    if not why.startswith(EXPIRED):$@    if not why:@'
+    - 's@^            if bad or not check_is_gone(e.get("гейт"), EXPIRED)\]$@            ]@'
     мутация_случай:
     - 'в) просроченный карантин красный'
     - 'г) срок > 7 дней красный'
@@ -18431,6 +18472,12 @@
     - 'ч) сторож: за 48 ч до срока — задача смене'
     - 'у2) шарды гасятся записью базового имени, каждый — один красный'
     - 'у2) шарды гасятся записью базового имени, каждый — один красный'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
+    - 'ш3) просрочка записи, чьей проверки в воротах нет, — не беда'
   # Продление карантина: срок держит сам карантин, а не поезд.
   scripts/test_quarantine_renewal.py:
     механизм: scripts/gates-quarantine.py
@@ -19970,6 +20017,7 @@
     - 's@STRICT = os.environ.get("DEVMAP_SCHEMA_STRICT") == "1"@STRICT = False@'
     - 's@    DEVMAP_SCHEMA_STRICT="\${DEVMAP_SCHEMA_STRICT:-0}" python3@    DEVMAP_SCHEMA_STRICT=0 python3@'
     - 's@        print(f"\[dev-map\] ⚠ {line} (DEVMAP_SCHEMA_STRICT=0 — предупреждение, не красный)")@        pass@'
+    - 's@ if st in FIELDS else ""$@ if False else ""@'
     мутация_случай:
     - 'поле вне схемы — красный с карточкой и полем'
     - 'неверный тип — красный с карточкой и полем'
@@ -19985,6 +20033,7 @@
     - 'поле вне схемы — красный с карточкой и полем'
     - 'поле вне схемы — красный с карточкой и полем'
     - 'STRICT=0: поле вне схемы — предупреждение, код 0'
+    - 'статус — имя поля схемы: отказ говорит, что это поле, и какой статус оставить'
   # Очередь слияния не гоняет ворота на дереве, которое хук коммита уже судил зелёным (фаза 7б).
   scripts/test_merge_queue_same_tree.py:
     механизм: scripts/lib/merge_queue_gates.py
@@ -22336,6 +22385,10 @@
     - 's@if head.get(p) == blob}$@}@'
     - 's@last\[action.path\] = action.was if action.kind == "снят" else None@last[action.path] = action.was if action.kind == "снят" else last.get(action.path)@'
     - 's@for _, journal, _ in layout_journal._journals(str(Path(archive).parent), named.group(1)):@for journal in (layout_journal.read_journal(a)[0] for a in sorted(Path(archive).parent.iterdir())):@'
+    - 's@^        карантин_не_лёг = commit_quarantine(ответ\["коммит"\])$@        карантин_не_лёг = ""@'
+    - 's@^        text = _with_own_quarantine(committed, path.read_text(encoding="utf-8"))$@        text = path.read_text(encoding="utf-8")@'
+    - 's@^    r.    карточка: .*$@    r"    карточка: .*\\n"@'
+    - 's@ValueError, AttributeError, yaml.YAMLError@ValueError, yaml.YAMLError@'
     мутация_случай:
     - 'г) правленные копией пути не в коммите и грязны — отбор без сверки blob описи'
     - 'б) догон: файлы прошлой укладки вне журнала закоммичены — отбор только по журналу'
@@ -22363,6 +22416,10 @@
     - 'к) снятое прошлым прогоном, заведённое копией своим, — грязно, не в коммите — без сверки blob HEAD'
     - 'к) снятое и возвращённое откатом, удалённое копией, — грязно, не в коммите — возврат отката не отменяет снятия'
     - 'к) снятое прошлым прогоном, заведённое копией своим, — грязно, не в коммите — журналы чужого проекта'
+    - 'К-а) запись в HEAD'
+    - 'К-б) правок копии в HEAD нет'
+    - 'К-в) в HEAD запись обновления, записи копии нет'
+    - 'названо одной строкой'
   # «Вход в сессии» красный только при другой (или непрочитанной) организации входа.
   scripts/test_login_after_start_same_account.py:
     механизм: scripts/check-login-expiry.py
@@ -22372,10 +22429,16 @@
     - 's@not (орг_вх := орг_входа()) or орг_вх != орг_смены@True@'
     - 's@орг_вх != орг_смены@орг_вх == орг_смены@'
     - 's@not (орг_вх := орг_входа()) or @(орг_вх := орг_входа()) and @'
+    - 's@ or тот_же_срок(прежний.get("ключ_до"), срок):$@:@'
+    - 's@^ДРОЖАНИЕ_СРОКА_МС = 60_000$@ДРОЖАНИЕ_СРОКА_МС = 0@'
+    - 's@^ДРОЖАНИЕ_СРОКА_МС = 60_000$@ДРОЖАНИЕ_СРОКА_МС = 10**12@'
     мутация_случай:
     - 'БОЛЬНОЙ СЛУЧАЙ копии сети: файл входа переписан после старта ТЕМ ЖЕ аккаунтом — не красное'
     - 'улика 13.11: переписан после старта ДРУГИМ аккаунтом — красное «вход в сессии»'
     - 'аккаунт входа не прочесть — красное остаётся (не доказано, что тот же)'
+    - 'смена и демоны на разных аккаунтах: доступ продлён, срок ключа прежний (±6 с) — входа не было'
+    - 'смена и демоны на разных аккаунтах: доступ продлён, срок ключа прежний (±6 с) — входа не было'
+    - 'новый /login после старта: срок ключа другой — замечено, и продление после него помнит вход'
   # Читатели выключаемых шагов: у каждого шага панели — читатель в коде (pipeline.yaml «читатели_шагов»).
   scripts/test_step_readers.py:
     механизм: harness/config/pipeline.yaml

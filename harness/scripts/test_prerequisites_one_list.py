@@ -164,9 +164,6 @@ def root_installer_side(work: Path, conf: dict, judge: Path) -> None:
     if not text:
         print("  пропуск: установщика рядом нет — он живёт в пакете")
         return
-    if "apt_поставить git tmux curl" in text:
-        print("  пропуск: установщик прежний, пакеты шага 2 в нём текстом — заплата ещё не легла")
-        return
     functions = "\n".join(function(text, name) for name in ("предпосылки_на_месте", "шаг_2", "шаг_12"))
     stand = f"""set -Eeuo pipefail
 . '{judge}'
@@ -187,10 +184,7 @@ APT_UPDATE=apt-update DRY=0 HARNESS_SRC=/нет SCRIPT_DIR=/нет DONE_LIST=() 
         case(f"{step}: команда в имени пакета не исполнена", not trace.exists(), "файл создан")
         trace.unlink(missing_ok=True)
     interview_side(work, conf, stand, text)
-    if "install-user.sh" in text:
-        resume_side(work, conf, stand, text)
-    else:
-        print("  пропуск: установщик прежний, повтор шага 2 и итог режима — заплата ещё не легла")
+    resume_side(work, conf, stand, text)
     for listed, expected in (("со-строкой", True), ("без-строки", False)):
         out = run(["bash", "-c", stand + "шаг_2"], PREREQUISITES_LIST=str(work / listed), **conf).stdout
         apt = " ".join(line for line in out.splitlines() if "apt_поставить" in line)
@@ -214,7 +208,28 @@ def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
         case(f"--resume, {title}: шаг 2 {'идёт снова' if expected else 'пропущен'}",
              done.returncode == 0 and ("install-deps" in done.stdout) == expected, done.stdout + done.stderr)
 
+    # Строки самого списка: node и библиотеки браузера стоят у машины пробы, поэтому ответы о них подставные.
+    own = [line for line in LIST.read_text(encoding="utf-8").splitlines()
+           if line.split("|")[0].strip() in ("node", "libatk", "libgbm")]
+    case("node и библиотеки браузера есть в списке проекта", len(own) == 3, str(own))
+    (work / "повтор").write_text("\n".join(own) + "\n", encoding="utf-8")
+    libraries = "libatk-bridge-2.0.so.0 libgbm.so.1"
+    for title, version, present, expected in (("node 18 вместо 20", "v18.19.1", libraries, True),
+                                              ("нет библиотеки браузера", "v20.1.0", "libgbm.so.1", True),
+                                              ("node 20 и библиотеки на месте", "v20.1.0", libraries, False)):
+        stubs = machine_stubs.place(work / "машина-повтора")
+        for name, answer in (("node", version), ("ldconfig", present)):
+            (stubs / name).write_text(f"#!/bin/sh\necho '{answer}'\n", encoding="utf-8")
+            (stubs / name).chmod(0o755)
+        done = run(["bash", "-c", resumed], PREREQUISITES_LIST=str(work / "повтор"), **conf,
+                   PATH=f"{stubs}:{os.environ['PATH']}")
+        case(f"--resume, {title}: node и браузер {'ставятся снова' if expected else 'не трогаются'}",
+             done.returncode == 0 and ("nodesource" in done.stdout and "install-deps" in done.stdout) == expected,
+             done.stdout + done.stderr)
+
     # Весь установщик вхолостую: пакет без судьи, с негодным списком и целый.
+    stubs = machine_stubs.place(work / "машина-установщика", "curl", "apt-get", "npx", "npm")
+    schedule = machine_stubs.live_crontab()
     good = LIST.read_text(encoding="utf-8")
     for title, listed, refused in (("судьи нет", None, True), ("список негодный", good + "обрывок\n", True),
                                    ("пакет целый", good, False)):
@@ -227,10 +242,12 @@ def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
         if listed:
             shutil.copy(JUDGE_UNDER_TEST, lib / "prerequisites.sh")
             (config_dir / "prerequisites.txt").write_text(listed, encoding="utf-8")
-        done = run(["bash", str(package / "USTANOVIT.sh"), "--dry-run"], HARNESS_INSTALL_CONF=str(package / "нет.conf"))
+        done = run(["bash", str(package / "USTANOVIT.sh"), "--dry-run"], HARNESS_INSTALL_CONF=str(package / "нет.conf"),
+                   PATH=f"{stubs}:{os.environ['PATH']}")
         said = done.stdout + done.stderr
         case(f"{title}: установка {'не начинается' if refused else 'идёт к опросу'}",
              (done.returncode == 1 and "предпосылок" in said and "ОПРОС" not in said) if refused else "ОПРОС" in said, said)
+    case("живое расписание прогоном установщика не тронуто", machine_stubs.live_crontab() == schedule, "crontab изменился")
 
     summary = stand + "CHECKED_LIST=() AGENT_USER=агент PROJECT_DIR=/проект HARNESS_ROOT=" + str(work / "корень") + "\n" \
         + "скажи() { printf '%s\\n' \"$*\"; }\n" + function(text, "сводка") + "\nсводка"
@@ -245,9 +262,6 @@ def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
 
 def interview_side(work: Path, conf: dict, stand: str, text: str) -> None:
     """Минимальная система: нет базы поясов и программ опроса, а пояс владельца ещё не назван."""
-    if "\nпоставить_для_опроса() {" not in text:
-        print("  пропуск: установщик прежний, до опроса он пакетов не ставит — заплата ещё не легла")
-        return
     step = stand + function(text, "поставить_для_опроса") + "\nпоставить_для_опроса"
     bare = re.sub(r"^((?:curl|python3|sudo)\s*\|.*?\|.*?\|.*?\|\s*)\S+", r"\g<1>net-takoj-programmy",
                   (work / "без-строки").read_text(encoding="utf-8"), flags=re.M)

@@ -248,7 +248,8 @@ for line in data.get("lines") or []:
                 errors.append(f"задача {tid}: нет поля {f}")
         st = t.get("status")
         if SCHEMA is not None and st not in STATUSES:
-            errors.append(f"задача {tid}: статус «{st}» вне {sorted(STATUSES)} ({FILE_KIND}, схема статусов)")
+            hint = f"; «{st}» — поле карточки, не статус: причину пиши в поле {st}, статус оставь plan или wip" if st in FIELDS else ""
+            errors.append(f"задача {tid}: статус «{st}» вне {sorted(STATUSES)} ({FILE_KIND}, схема статусов){hint}")
         status_by_id[tid] = st
         errors += check_card_schema(t, tid)
         if ARCHIVE:

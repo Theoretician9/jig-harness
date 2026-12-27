@@ -56,6 +56,16 @@ print(len(d), "—", ", ".join(x["проверка"] for x in d))' "$snap/harnes
     SNAPSHOT_RC=$rc
 }
 
+# Файлы scripts/, harness/ и карточки помощников, которых в коммите нет: демон и кроны машины живут с
+# ними, а ворота судят без них.
+# Без этой строки красное ночного прогона выглядело поломкой проверки. Чисто — молчит.
+outside_snapshot() {  # $1 = живой корень
+    git -C "$1" -c core.quotepath=false status --porcelain=v1 --untracked-files=all -- scripts harness .claude/agents \
+        | cut -c4- \
+        | awk -F '\n' '{ n++; if (n <= 10) names = names (n > 1 ? ", " : "") $1 }
+               END { if (n) printf "вне снимка: незакоммиченных файлов %d — %s%s. Ворота судят коммит без них: закоммить или верни\n", n, names, (n > 10 ? " и ещё" : "") }'
+}
+
 # Самый свежий снимок остаётся всегда: по нему смотрят, что судили последние ворота.
 # Итог — в PRUNED_N и PRUNED_KB (их печатает --убрать).
 prune_old() {  # $1 = живой корень, $2 = каталог снимков
@@ -130,9 +140,12 @@ LOG="$RUN_LOGS/$LABEL.log"
 git -C "$ROOT" worktree add -q --detach "$SNAP" "$SHA"
 echo "снимок: $SNAP"
 echo "журнал: $LOG"
+OUTSIDE="$(outside_snapshot "$ROOT")" || OUTSIDE="вне снимка: git status отказал, незакоммиченное не названо"
 if [ "$WAIT" = 1 ]; then
-    bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@" 2>&1 | tee "$LOG"
+    { [ -z "$OUTSIDE" ] || printf '%s\n' "$OUTSIDE"
+      bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@"; } 2>&1 | tee "$LOG"
     exit "${PIPESTATUS[0]}"
 fi
+{ [ -z "$OUTSIDE" ] || printf '%s\n' "$OUTSIDE"; } > "$LOG"
 setsid nohup bash "$SNAP/scripts/gates-snapshot.sh" --прогон "$ROOT" "$SNAP" "$@" \
-    > "$LOG" 2>&1 < /dev/null &
+    >> "$LOG" 2>&1 < /dev/null &

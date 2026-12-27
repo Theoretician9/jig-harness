@@ -970,9 +970,91 @@ def peer_letter_cases() -> None:
           (project / new).read_text(encoding="utf-8") if (project / new).is_file() else "нет файла")
 
 
+def quarantine_cases() -> None:
+    """Записи карантина обновление пишет ПОСЛЕ коммита укладки (копия sample-28 08.12): без своего
+    коммита ворота по снимку их не видят, а грязный файл держит коммиты копии."""
+    rel = "harness/config/gates-quarantine.yaml"
+    card_door = STAND / "дверь-карточки"
+    card_door.write_text("#!/bin/bash\n[ \"$1\" = --open ] && exit 0\necho 'заведена hr.alert-update-quarantine-abc1234'\n",
+                         encoding="utf-8")
+    card_door.chmod(0o755)
+    own = "карантин: []\n# правка копии\n"
+
+    def run(name: str, edit: bool, hook: str) -> dict:
+        def prepare(project: Path, _package: Path) -> None:
+            write(project, rel, "карантин: []\n")
+            commit_quietly(project, {rel: "карантин: []\n"})
+            if edit:
+                write(project, rel, own)
+            os.environ["HARNESS_GATES_QUARANTINE"] = str(project / rel)
+        return install(name, hook, Counter({"прочая проверка": 1}), prepare=prepare)
+
+    door_was = {key: os.environ.get(key) for key in ("HARNESS_ALERT_TASK", "HARNESS_GATES_QUARANTINE")}
+    os.environ["HARNESS_ALERT_TASK"] = str(card_door)
+    try:
+        print("— К-а. новая красная ушла в карантин: файл закоммичен, дерево по нему чисто")
+        r = run("карантин", False, passing_hook(STAND / "хук-карантин"))
+        check("К-а) поставлено", True, r["итог"].get("поставлено"))
+        check("К-а) запись в HEAD", True, "прочая проверка" in git(r["проект"], "show", f"HEAD:{rel}").stdout)
+        check("К-а) файл карантина чист", [], dirty(r["проект"], [rel]))
+        check("К-а) в коммите только карантин", [rel], head_paths(r["проект"]))
+
+        print("— К-б. файл правлен копией до обновления и за время хвоста: своя запись в HEAD, правки — на диске")
+        tail = update._хвост_после_s
+
+        def edited_during_tail(*args, **kwargs):
+            path = Path(os.environ["HARNESS_GATES_QUARANTINE"])
+            path.write_text(path.read_text(encoding="utf-8") + "# правка за хвост\n", encoding="utf-8")
+            return tail(*args, **kwargs)
+        update._хвост_после_s = edited_during_tail
+        try:
+            r = run("карантин-правка", True, passing_hook(STAND / "хук-карантин-правка"))
+        finally:
+            update._хвост_после_s = tail
+        head = git(r["проект"], "show", f"HEAD:{rel}").stdout
+        disk = (r["проект"] / rel).read_text(encoding="utf-8")
+        check("К-б) своя запись в HEAD", True, "прочая проверка" in head)
+        check("К-б) правок копии в HEAD нет", False, "правка" in head)
+        check("К-б) обе правки копии на диске", (True, True), ("# правка копии" in disk, "# правка за хвост" in disk))
+        check("К-б) в общем индексе — то же, что в HEAD", "",
+              git(r["проект"], "diff", "--cached", "--name-only", "--", rel).stdout)
+
+        print("— К-в. хук отказал: следующая постановка догоняет, запись самой копии не берёт")
+        r = run("карантин-отказ", False, refusing_hook())
+        check("К-в) итог называет отказ", True, bool(r["итог"].get("коммит карантина")))
+        check("К-в) отказ: записи в HEAD нет", False,
+              "прочая проверка" in git(r["проект"], "show", f"HEAD:{rel}").stdout)
+        (r["проект"] / ".git/hooks/pre-commit").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        with (r["проект"] / rel).open("a", encoding="utf-8") as handle:
+            handle.write("".join(f'  - гейт: "{gate}"\n    карточка: copy.own\n    заведено: "2030-01-01"\n'
+                                 f'    срок: "2030-01-05"\n    причина: {reason}\n' for gate, reason in
+                                 (("своя", '"одной строкой"'), ("своя вторая", '"на двух\n      строках"'))))
+        check("К-в) догон удался", "", update.commit_quarantine("f" * 40))
+        head = git(r["проект"], "show", f"HEAD:{rel}").stdout
+        check("К-в) в HEAD запись обновления, записи копии нет", (True, False),
+              ("прочая проверка" in head, "copy.own" in head))
+        subject = git(r["проект"], "rev-parse", "HEAD").stdout
+        update.commit_quarantine("f" * 40)
+        check("К-в) повтор без нового — коммита нет", subject, git(r["проект"], "rev-parse", "HEAD").stdout)
+
+        print("— К-г. карантин в HEAD не той формы: беда одной строкой, не исключение")
+        disk = (r["проект"] / rel).read_text(encoding="utf-8")
+        for shape in ("- а\n", "карантин: [строка]\n", "карантин: [\n"):
+            commit_quietly(r["проект"], {rel: shape})
+            write(r["проект"], rel, disk)
+            try:
+                trouble = update.commit_quarantine("f" * 40)
+            except Exception as error:  # noqa: BLE001 — исключение и есть находка
+                trouble = f"исключение\n{error!r}"
+            check(f"К-г) {shape!r}: названо одной строкой", (True, False), (trouble.startswith("коммит не"), "\n" in trouble))
+    finally:
+        for key, value in door_was.items():
+            os.environ.pop(key, None) if value is None else os.environ.update({key: value})
+
+
 def main() -> int:
     groups = (function_cases, refusal_cases, review_minor_cases, busy_index_cases, cards_and_lock_cases,
-              install_cases, peer_letter_cases)
+              install_cases, peer_letter_cases, quarantine_cases)
     try:
         for group in groups:
             if not sys.argv[1:] or group.__name__ in sys.argv[1:]:
