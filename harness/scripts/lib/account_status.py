@@ -57,12 +57,13 @@ LOGIN_ERRORS = {"authentication_failed", "oauth_token_revoked", "invalid_api_key
                 account_usage.LOGIN_REFUSED}
 STATUS_TEXT = {
     "payment_error": "не оплачен",
-    "login_expired": "вход истёк",
+    "login_expired": "вход отклонён",
     "limited": "упёрся в лимит",
     "active": "активен",
     "free": "свободен",
     "unmeasured": "нет свежего замера",
 }
+MEASURE_FAILED_TEXT = "замер не удался"
 
 
 def iso(ts):
@@ -254,8 +255,9 @@ def build(profiles, state, snapshots, calls, sessions, payments, now, usage=None
         reset = limit_reset(record, call, cells, now)
         status = account_status(call, reset, on_it, is_fresh(cells, now, fresh_s))
         denied = status in ("payment_error", "login_expired")
+        failed = status == "unmeasured" and measured.get("error")
         rows.append({"name": name, "label": profile.get("подпись") or name, **cells,
-                     "status": status, "status_text": STATUS_TEXT[status],
+                     "status": status, "status_text": MEASURE_FAILED_TEXT if failed else STATUS_TEXT[status],
                      "limit_resets_at": iso(reset) if status == "limited" else None,
                      "status_checked_at": iso(call["ts"]) if denied else None,
                      "last_error": call["error"] if denied else None,

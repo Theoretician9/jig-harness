@@ -2313,7 +2313,7 @@ def case_retry_red_hold_expires(root: Path) -> None:
 
 
 # gates.sh среза: красные, карантин и сон — из stub-gates.json; зов — строкой с деревом и видом пакета.
-STUB_GATES = """import json, os, pathlib, subprocess, sys, time
+STUB_GATES = """import json, os, pathlib, signal, subprocess, sys, time
 log = pathlib.Path({log!r})
 plan = json.loads((log / "stub-gates.json").read_text(encoding="utf-8"))
 
@@ -2323,6 +2323,8 @@ def head(where):
                           capture_output=True, text=True).stdout.strip()
 
 
+if plan.get("глухая"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 names = sys.argv[sys.argv.index("--только") + 1].split("|")
 (log / "gates-env.json").write_text(json.dumps({{"pid": os.getpid(), **{{key: os.environ.get(key) for key in (
     "RUNNER_KINDS", "HARNESS_GATES_NO_RECHECK", "GATES_NO_CACHE")}}}}, ensure_ascii=False), encoding="utf-8")
@@ -2709,6 +2711,8 @@ with open(log / "open-keys-calls.jsonl", "a", encoding="utf-8") as fh:
     fh.write(json.dumps([sys.argv[1:], held], ensure_ascii=False) + "\\n")
 if "--open" in sys.argv and (log / "open-broken").exists():
     sys.exit("писатель сломан")
+elif "--resolve" in sys.argv and (log / "resolve-broken").exists():
+    sys.exit("писатель не гасит")
 elif "--open" in sys.argv:
     print("\\n".join(key + "\\tкарточка" for key in opened))
 elif "--resolve" in sys.argv:
@@ -2831,6 +2835,55 @@ def case_recheck_git_hangs(root: Path) -> None:
     check("git-завис: выпуск вышел, предел назван бедой в журнале, гашения нет", (0, 2, 1, True, False),
           (code, s.day().get("состояние"), len(still_open(s)), "предел" in "".join(troubles(s)),
            any("--resolve" in args for args, _ in rows)))
+    # Поломка, которую ловит: беда без имён — следующий выпуск снова берёт ту же пачку целиком.
+    check("git-завис: строка беды называет проверки", [["проба-икс"]], [r.get("имена") for r in rechecks(s)])
+
+
+def case_recheck_slow_tree(root: Path) -> None:
+    # Поломка, которую ловит: выкладка дерева съела запас, общий предел обрывает снятие ворот, глухих к
+    # SIGTERM, — они живут сиротой, дерево остаётся.
+    s, _, _ = recheck_stand(root, "дерево-долго", ("проба-икс",), сон=300, глухая=True)
+    door = s.yard / "bin"
+    door.mkdir()
+    (door / "git").write_text('#!/usr/bin/env bash\ncase "$*" in *"worktree add"*master-reds-*) sleep 20 ;; esac\n'
+                              f'exec {shutil.which("git")} "$@"\n', encoding="utf-8")
+    (door / "git").chmod(0o755)
+    s.env["PATH"] = f"{door}:{s.env['PATH']}"
+    s.constants = {"RECHECK_LIMIT_SEC": 80, "RECHECK_QUENCH_SEC": 45}
+    s.go()
+    pid = json.loads((s.logs / "gates-env.json").read_text(encoding="utf-8"))["pid"]
+    orphan = alive(pid)
+    check("дерево-долго: выпуск вышел, глухие ворота сняты, дерева не осталось", (2, False, 1),
+          (s.day().get("состояние"), orphan, len(git(s.proj, "worktree", "list").splitlines())))
+    if orphan:
+        os.kill(pid, 9)
+
+
+def recheck_alerts(s: Stand) -> list[list[str]]:
+    """Зовы писателя о самой перепроверке: тревога поднята или снята."""
+    calls = settled_lines(s.logs / "open-keys-calls.jsonl", 1)
+    return [args[:2] for args, _ in calls if args[1:2] == ["train-recheck:failed"]]
+
+
+def case_recheck_trouble_told(root: Path) -> None:
+    # Поломка, которую ловит: беда перепроверки повторяется, а видна только строкой журнала; тревога с
+    # первой же беды; удачная перепроверка её не снимает и счёт подряд не сбрасывает; отказ гашения
+    # бедой не считается, потому что ворота дошли.
+    s, _, _ = recheck_stand(root, "беда-подряд", ("проба-икс",))
+    raised, settled = ["--key", "train-recheck:failed"], ["--resolve", "train-recheck:failed"]
+    for number, (broken, want) in enumerate((
+            ("open-broken", []), ("resolve-broken", [raised]), ("", [raised, settled]),
+            ("open-broken", [raised, settled])), start=1):
+        for name in ("open-broken", "resolve-broken"):
+            (s.logs / name).unlink(missing_ok=True)
+        if broken:
+            (s.logs / broken).write_text("", encoding="utf-8")
+        s.train("--ход", "--на", at(f"{10 + 2 * number}:05"))
+        check(f"беда-подряд: выпуск {number} ({broken or 'исправно'})", (2, want),
+              (s.day().get("состояние"), recheck_alerts(s)))
+        _, package = later_labeled(s)
+        released = {"состояние": "выпущен", "тег": f"v0.{number + 2}.0"}
+        s.plan({"head": released, package: released})
 
 
 def case_recheck_not_finished(root: Path) -> None:
@@ -4735,7 +4788,7 @@ CASES = (case_stand_alive,
          case_reds_judge_not_finished, case_refusal_news_limit,
          case_recheck_quenches_green, case_recheck_nothing_open, case_recheck_not_finished,
          case_recheck_five_then_rest, case_recheck_one_at_a_time, case_recheck_live_left_open,
-         case_recheck_writer_broken, case_recheck_git_hangs,
+         case_recheck_writer_broken, case_recheck_git_hangs, case_recheck_slow_tree, case_recheck_trouble_told,
          case_retry_stop_holds, case_retry_red_no_wait,
          case_checklist_one_message, case_same_refusal_said_once,
          case_cars_cut_at_n, case_cars_under_n, case_cars_overload_once, case_cars_overload_no_pause,

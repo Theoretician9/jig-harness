@@ -623,7 +623,7 @@ for f in work-queue.py limit_mark.py limit-in-log.py stall-in-log.py pause.py; d
 done
 [ -f "$BOOT_CHECK" ] && cp "$BOOT_CHECK" "$T/project/scripts/boot_check.py"
 cp "$HERE"/lib/*.py "$HERE/lib/config.sh" "$HERE/lib/pane.sh" "$HERE/lib/events.sh" "$HERE/lib/agent_pane_log.sh" \
-    "$HERE/lib/release_mark.sh" "$HERE/lib/repeat_alarm.sh" "$HERE"/lib/warden_*.sh "$T/project/scripts/lib/"
+    "$HERE/lib/release_mark.sh" "$HERE/lib/repeat_alarm.sh" "$HERE/lib/say.sh" "$HERE"/lib/warden_*.sh "$T/project/scripts/lib/"
 # Сторож вычисляет каталог скриптов от СВОЕГО пути: запущенный с места он судил
 # бы живые pause.py/stack_freshness.py, а не заглушки стенда. Копия — в раскладке
 # стенда, с двери мутаций.

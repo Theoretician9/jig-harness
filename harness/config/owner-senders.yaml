@@ -188,7 +188,7 @@ model_task:
   scripts/publish.sh:
     - {kind: owner-only, why: "информирование о публикации по его слову: задача уже была словом владельца", vid: [ответ]}
   scripts/release-train.py:
-    - {kind: card, own_writer: "card() того же файла зовёт scripts/alert-task.py --key release-train:… (красная проверка в поезде — ключ red-<хеш имени>; отказ дня — refused, not-finished, core, no-notice); ключ передан переменной списка, поэтому гейт не видит его литералом", why: "поезд не ушёл по поломке — починка, работа модели"}
+    - {kind: card, own_writer: "card() того же файла зовёт scripts/alert-task.py --key release-train:… (красная проверка в поезде — ключ red-<хеш имени>; отказ дня — refused, not-finished, core, no-notice; train-recheck:failed — перепроверка master-red не удалась дважды подряд); ключ передан переменной списка, поэтому гейт не видит его литералом", why: "поезд не ушёл по поломке — починка, работа модели"}
     - {kind: owner-only, why: "оповещение о составе выпуска с правом сказать «Стоп», итог выпуска с тегом, отмена по его же слову — сведение и ответ на его слово", vid: [ответ]}
   scripts/lib/train_consent.py:
     - {kind: owner-only, why: "ответ на его слово о поезде: согласие записано или снято, перезапуск принят — иначе он не знает, принято ли слово", vid: [ответ]}

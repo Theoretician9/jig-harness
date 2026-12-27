@@ -34,6 +34,10 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(config=("core.quotepath=false",))
 LIVE_ROOT = HERE.parent
 SUBJECT = Path(os.environ.get("SELECT_CHECKS") or HERE / "select-checks.py")
 PERIODS = "сроки присмотра"
@@ -66,11 +70,6 @@ def load_subject():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(root), *args],
-                          capture_output=True, text=True, check=True).stdout.strip()
 
 
 def make_stand(base: Path) -> tuple[Path, str]:

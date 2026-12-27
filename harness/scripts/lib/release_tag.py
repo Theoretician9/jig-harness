@@ -10,7 +10,7 @@
 метка версии не должна врать. Force нет. Тег уже на HEAD у удалённого — код 0 без изменений.
 
 Тег выпуска — подписанный (П10, lib/release_signature.py): ключ — RELEASE_SIGNING_KEY_FILE
-паспорта, в теле тега манифест sha256. Ключа нет или подпись не вышла — отказ; местный тег
+паспорта, в теле тега запись «Что нового» этого выпуска и манифест sha256. Ключа нет или подпись не вышла — отказ; местный тег
 без годной подписи не отправляется. --подписать ставит подписанный тег на HEAD и ничего не
 отправляет: publish.sh зовёт его ДО отправки ветки, чтобы без подписи не ушло ничего.
 Код 0 — помечен, 1 — отказ строкой «ОТКАЗ: …».
@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_notes  # noqa: E402
 import release_signature  # noqa: E402
 
 
@@ -67,9 +68,13 @@ def make_tag(build: str, tag: str, head: str) -> None:
     for var, ident in (("PUBLIC_COMMIT_NAME", "GIT_COMMITTER_NAME"), ("PUBLIC_COMMIT_EMAIL", "GIT_COMMITTER_EMAIL")):
         if os.environ.get(var):
             os.environ[ident] = os.environ[var]
-    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""))
+    # Из коммита, а не с диска: замки чистоты судили то, что в нём.
+    text = git(build, "show", f"{head}:{release_notes.ИМЯ_ФАЙЛА}", check=False).stdout
+    notes = release_notes.release_entry(text, tag.removeprefix("v"))
+    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""), notes)
     if not done:
         raise Refusal(words)
+    print(words)
 
 
 def release_head(build: str, tag: str) -> str:

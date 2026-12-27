@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 PRINCIPAL = "harness-release"
 MANIFEST_HEADER = "манифест-sha256:"
 SIGNATURE_MARK = "-----BEGIN SSH SIGNATURE-----"
+ARMOR_MARK = "-----BEGIN "
 KEY_MASK = "<ключ подписи>"
 GIT_TIMEOUT = 120
 
@@ -189,14 +190,30 @@ def verify_own(repo, tag: str, commit: str) -> dict:
     return _refuse(NO_KEY) if key is None else _self_verify(repo, tag, commit, key)
 
 
-def sign(repo, tag: str, commit: str, title: str = "") -> tuple[bool, str]:
+def _notes_refusal(notes: str) -> str | None:
+    """Почему этот текст нельзя поставить перед описью; None — можно. Копии всех версий берут
+    опись после ПЕРВОГО заголовка и режут тело по метке подписи: своя строка в заметках их обманет."""
+    if not notes:
+        return "записи этого выпуска нет"
+    if MANIFEST_HEADER in notes:
+        return "в тексте строка описи"
+    if ARMOR_MARK in notes:
+        return "в тексте метка подписи"
+    return None
+
+
+def sign(repo, tag: str, commit: str, title: str = "", notes: str = "") -> tuple[bool, str]:
+    """notes — «Что нового» для страницы тега; не годится — тег без него, причина в ответе."""
     key = _signing_key()
     if key is None:
         return False, NO_KEY
     if _git(repo, "rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode == 0:
         return False, f"тег {tag} уже есть"
-    body = f"{title or 'релиз ' + tag}\n\n{MANIFEST_HEADER}\n{build_manifest(repo, commit)}"
-    made = _git(repo, "tag", "-s", tag, commit, "-F", "-", stdin=body.encode(), extra=(
+    left_out = _notes_refusal(notes)
+    human = "" if left_out else f"{notes}\n\n"
+    body = f"{title or 'релиз ' + tag}\n\n{human}{MANIFEST_HEADER}\n{build_manifest(repo, commit)}"
+    # verbatim: иначе git выбросит из заметок строки с «#», а это их заголовки.
+    made = _git(repo, "tag", "-s", "--cleanup=verbatim", tag, commit, "-F", "-", stdin=body.encode(), extra=(
         "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}"))
     detail = _masked(_text(made.stderr + made.stdout), key)
     if made.returncode != 0:
@@ -205,7 +222,7 @@ def sign(repo, tag: str, commit: str, title: str = "") -> tuple[bool, str]:
     if not verdict["accepted"]:
         _git(repo, "tag", "-d", tag)
         return False, f"тег не подписан, снят: {verdict['reason']} {detail}".strip()
-    return True, f"тег {tag} подписан"
+    return True, f"тег {tag} подписан" + (f", без «Что нового»: {left_out}" if left_out else "")
 
 
 def main(argv: list) -> int:

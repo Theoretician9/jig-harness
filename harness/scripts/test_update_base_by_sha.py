@@ -40,21 +40,17 @@ from pathlib import Path
 import yaml
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(config=("user.name=проба", "user.email=p@p"), timeout=60,
+               env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
 SUBJECT = Path(os.environ.get("UPDATE_UNDER_TEST") or КОРЕНЬ / "scripts" / "update.py")
 GATES_SRC = Path(os.environ.get("UPDATE_BASE_PROBE_GATES_SRC") or КОРЕНЬ)
 СЛУЖЕБНЫЙ = "память/.tasks-triaged"
 НЕ_S = "проба: проверка вне набора S"
 ДЕШЁВАЯ = "предел runner"   # gates.sh: `bash -n harness/runner/runner-probe-limit.sh`
 ПРОГОН = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d \d+$")
-
-
-def гит(*доводы, где):
-    готово = subprocess.run(["git", "-c", "user.name=проба", "-c", "user.email=p@p", *доводы],
-                            cwd=где, capture_output=True, text=True, timeout=60,
-                            env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
-    if готово.returncode != 0:
-        raise RuntimeError(f"git {' '.join(доводы)}: {готово.stderr.strip()}")
-    return готово.stdout.strip()
 
 
 def записать(корень: Path, путь: str, текст: str, дописать: bool = False) -> None:
@@ -88,10 +84,10 @@ def стенд_ворот(корень: Path) -> Path:
     subprocess.run(["tar", "-xf", str(корень / "t.tar"), "-C", str(дерево)], check=True, timeout=120)
     записать(дерево, "harness/config/gates-hackathon.yaml", "checks:\n  - name: стенд\n    cmd: 'true'\n")
     (дерево / "harness" / "config" / "gates-quarantine.yaml").unlink(missing_ok=True)
-    гит("init", "-q", где=дерево)
+    git(дерево, "init", "-q")
     записать(дерево, ".git/info/exclude", "__pycache__/\n*.pyc\n", дописать=True)
-    гит("add", "-A", где=дерево)
-    гит("commit", "-qm", "стенд ворот", где=дерево)
+    git(дерево, "add", "-A")
+    git(дерево, "commit", "-qm", "стенд ворот")
     return дерево
 
 
@@ -140,32 +136,32 @@ def стенд(корень: Path):
     """Публичный репозиторий A→B, пакет на A; проект копии — свой репозиторий, коммит C1."""
     удалённый, исток, пакет, проект = (корень / "публичный.git", корень / "исток",
                                        корень / "пакет", корень / "проект")
-    гит("init", "-q", "--bare", "-b", "master", str(удалённый), где=корень)
-    гит("clone", "-q", str(удалённый), str(исток), где=корень)
+    git(корень, "init", "-q", "--bare", "-b", "master", str(удалённый))
+    git(корень, "clone", "-q", str(удалённый), str(исток))
     записать(исток, "harness/правило.txt", "версия A\n")
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия A", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
-    гит("clone", "-q", str(удалённый), str(пакет), где=корень)
-    a = гит("rev-parse", "HEAD", где=пакет)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия A")
+    git(исток, "push", "-q", "origin", "master")
+    git(корень, "clone", "-q", str(удалённый), str(пакет))
+    a = git(пакет, "rev-parse", "HEAD")
     записать(исток, "harness/правило.txt", "версия B\n")
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия B", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия B")
+    git(исток, "push", "-q", "origin", "master")
     проект.mkdir()
-    гит("init", "-q", где=проект)
+    git(проект, "init", "-q")
     записать(проект, "код.txt", "код 1\n")
     записать(проект, СЛУЖЕБНЫЙ, "отметка 0\n")
-    гит("add", "-A", где=проект)
-    гит("commit", "-q", "-m", "C1", где=проект)
-    return пакет, a, проект, гит("rev-parse", "HEAD", где=проект)
+    git(проект, "add", "-A")
+    git(проект, "commit", "-q", "-m", "C1")
+    return пакет, a, проект, git(проект, "rev-parse", "HEAD")
 
 
 def сдвинуть(проект: Path, путь: str) -> str:
     записать(проект, путь, f"строка {datetime.now().timestamp()}\n", дописать=True)
-    гит("add", "-A", где=проект)
-    гит("commit", "-q", "-m", f"правка {путь}", где=проект)
-    return гит("rev-parse", "HEAD", где=проект)
+    git(проект, "add", "-A")
+    git(проект, "commit", "-q", "-m", f"правка {путь}")
+    return git(проект, "rev-parse", "HEAD")
 
 
 def окружение(корень: Path, пакет: Path, проект: Path) -> Path:
@@ -276,7 +272,7 @@ def прогон(подготовить, до=(), после=()) -> dict:
             except Exception as беда:  # проба судит, а не падает
                 ответ = {"исключение": f"{type(беда).__name__}: {беда}"}
         return {"ответ": ответ, "вывод": вывод.getvalue(), "ворота": ворота, "метки": метки,
-                "до": a, "после": гит("rev-parse", "HEAD", где=пакет), "сказанное": сказанное}
+                "до": a, "после": git(пакет, "rev-parse", "HEAD"), "сказанное": сказанное}
     finally:
         shutil.rmtree(корень, ignore_errors=True)
 
@@ -453,8 +449,8 @@ def main() -> int:
     судить_s("С4 итог старше 7 суток", прогон(с4_старый), "старше 7 суток")
 
     def с4_вне_линии(журналы, проект, c1):
-        дерево = гит("rev-parse", f"{c1}^{{tree}}", где=проект)
-        сбоку = гит("commit-tree", дерево, "-p", c1, "-m", "боковая ветка", где=проект)
+        дерево = git(проект, "rev-parse", f"{c1}^{{tree}}")
+        сбоку = git(проект, "commit-tree", дерево, "-p", c1, "-m", "боковая ветка")
         положить(журналы, строки_основы(сбоку))
     судить_s("С4 sha итога не предок HEAD", прогон(с4_вне_линии), "sha вне линии HEAD")
 

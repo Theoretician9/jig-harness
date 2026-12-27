@@ -139,7 +139,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
     [ $(( $(date +%s) - t0 )) -le 2 ] || { echo "КРАСНО: wait_for пережил предел"; fail=1; }
     STAND=/nonexistent-x stand_pane_cmd "echo hi" | grep -q '/nonexistent-x' || { echo "КРАСНО: stand_pane_cmd без стенда"; fail=1; }
     T=/t-dir stand_pane_cmd "echo hi" | grep -q 'echo hi$' || { echo "КРАСНО: stand_pane_cmd без команды"; fail=1; }
-    d=$(mktemp -d); mkdir -p "$d/pkg/demons" "$d/pkg/scripts/lib" "$d/proj/harness/demons" "$d/proj/scripts/lib"
+    d=$(mktemp -d)
+    # Сервер tmux здесь — подставной процесс: сторож берёт его pid из $TMUX.
+    mkdir "$d/stand"; sleep 20 & server=$!
+    TMUX="$d/socket,$server,0" bash -c "$(STAND="$d/stand" stand_pane_cmd true)"
+    sleep 0.5; guarded=$(YES_NO_QUIET=1 yes_no kill -0 "$server")
+    rmdir "$d/stand"; wait "$server" 2>/dev/null
+    selftest_expect "$guarded $?" "да 143" "stand_pane_cmd: сервер жив при стенде и убит без него"
+    mkdir -p "$d/pkg/demons" "$d/pkg/scripts/lib" "$d/proj/harness/demons" "$d/proj/scripts/lib"
     for f in pkg/demons/w.sh proj/harness/demons/w.sh; do
         printf '%s\n' вход '    source "$HARNESS_SCRIPTS/lib/warden_a.sh"' выход > "$d/$f"
     done

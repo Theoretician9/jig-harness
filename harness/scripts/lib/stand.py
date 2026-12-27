@@ -206,6 +206,15 @@ def selftest() -> int:
                     inherited.startswith("caller ") and pure.startswith("t <t@t>"), f"{inherited} | {pure}")
         judge.check("exe= зовёт заданный исполнимый файл",
                     git(root, "--version", exe=shutil.which("git")).startswith("git version"))
+        hung = root / "hung-git"
+        hung.write_text("#!/bin/sh\nexec sleep 5\n", encoding="utf-8")
+        hung.chmod(0o755)
+        try:
+            git_with(timeout=0.3)(root, "status", exe=str(hung))
+            stopped = False
+        except subprocess.TimeoutExpired:
+            stopped = True
+        judge.check("timeout= обрывает зависший git", stopped)
         (root / ".gitconfig").write_text("[color]\n\tui = always\n[grep]\n\tlineNumber = true\n", encoding="utf-8")
         host = {**os.environ, "HOME": str(root), "LC_ALL": "C"}
         machine = git(root, "grep", "x", "HEAD", env=host)

@@ -182,6 +182,15 @@ def lib_cases(lib):
          alone["accounts"][0]["seven_day"])
     case("без замера — unmeasured, а не свободен", alone["accounts"][0]["status"] == "unmeasured",
          alone["accounts"][0]["status"])
+    torn = {"p1": {"ts": NOW - 2 * 86400, "windows": {"seven_day": [45, NOW - 86400]}, "error": "раздел не узнан",
+                   "tried_at": NOW - 60},
+            "p2": {"ts": NOW - 60, "windows": {}, "error": "", "refused": "cli_auth_401", "tried_at": NOW - 60}}
+    said = lib.build(PROFILES[:3], {}, None, {}, [], {}, NOW, torn)["accounts"]
+    case("сорванный замер назван словами, аккаунт в сводке", (said[0]["status"], said[0]["status_text"])
+         == ("unmeasured", "замер не удался"), said[0])
+    case("отказ входа назван словами, аккаунт в сводке", (said[1]["status"], said[1]["status_text"])
+         == ("login_expired", "вход отклонён"), said[1])
+    case("не меряли — не «замер не удался»", said[2]["status_text"] == "нет свежего замера", said[2])
     old_hit = {"p1": {"сброс": int(NOW + 86400), "окно": "seven_day", "когда": iso(NOW - 3 * 86400)}}
     stale = lib.build(PROFILES[:1], {"лимиты": old_hit}, None, {}, [], {}, NOW)
     case("упор трёхдневной давности без других улик — не «в лимите»", stale["accounts"][0]["status"] == "unmeasured",
@@ -376,6 +385,8 @@ def mcp_cases(token, panel):
     case("описание называет возраст замера и сорванную попытку", "age_min" in about and "last_try" in about, about)
     case("описание велит рисовать все аккаунты одинаково, действующий не выделять", "не выделять" in about, about)
     case("описание называет статус unmeasured", "unmeasured" in about, about)
+    case("описание велит не прятать аккаунт с бедой замера", "ни один не прятать" in about
+         and "замер не удался" in about and "вход отклонён" in about, about)
     code, body, _ = rpc(url, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                               "params": {"name": "accounts_status", "arguments": {}}})
     result = (body or {}).get("result") or {}

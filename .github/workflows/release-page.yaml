@@ -1,0 +1,27 @@
+# Страница Releases на GitHub. Публичная сборка кладёт этот файл в .github/workflows/
+# (public-build.yaml, «перенести»): работает он на машине GitHub, копиям харнеса не нужен.
+# Логика — harness/scripts/release-page.py. Имя тега — чужие данные: в run его берёт оболочка
+# из переменной окружения, вставка ${{ }} исполнила бы его как код.
+name: release-page
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+concurrency:
+  group: release-page
+  cancel-in-progress: false
+jobs:
+  release-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # Страницы — только последним стольким выпускам: о каждой новой GitHub пишет подписчикам.
+      NEWEST_RELEASES: 10
+    steps:
+      - name: Создать недостающие страницы выпусков
+        run: |
+          gh repo clone "$GH_REPO" build -- --quiet --branch "$GITHUB_REF_NAME"
+          python3 -I build/harness/scripts/release-page.py build "$NEWEST_RELEASES"

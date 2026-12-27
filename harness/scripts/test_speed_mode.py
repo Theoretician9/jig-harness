@@ -64,6 +64,8 @@ from pathlib import Path
 import yaml
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
 
 
 def tree_file(*parts: str) -> Path:
@@ -1575,10 +1577,8 @@ def blocked_wip_not_started():
                       (kind, size) == ("недобор", 1), out)
 
 
-def git_in(where: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True, text=True,
-                   env={**os.environ, "GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p",
-                        "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "p@p"})
+git_in = git_with(env={"GIT_AUTHOR_NAME": "проба", "GIT_AUTHOR_EMAIL": "p@p",
+                       "GIT_COMMITTER_NAME": "проба", "GIT_COMMITTER_EMAIL": "p@p"})
 
 
 def queue_branch(s: Stand, sub: str, branch: str, ids: list, part: str = "") -> None:

@@ -54,7 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Живые карта и план — данные ЭТОЙ установки: у копии плана может не быть вовсе (находка
 # sample-28: проба краснела на чужом плане). Дверь WORK_QUEUE_ROOT — корень этих данных.
 DATA = Path(os.environ.get("WORK_QUEUE_ROOT") or ROOT)
-SCRIPT =Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
+SCRIPT = Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
 EVO = Path(os.environ.get("EVO_SCRIPT") or ROOT / "scripts" / "evolution-net.py")
 LINE = "h"
 FIRST_N = 10

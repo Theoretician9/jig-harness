@@ -127,6 +127,11 @@ train_live() { # $1=журнал ворот → 0 зелёное или пуст
     TRAIN_LIVE_QUARANTINED_NAMES=""
     # Живой проект — в среду ворот явно: без экспорта gates.sh судил бы проект по умолчанию.
     local -x PROJECT_DIR="$PROJECT_DIR"
+    # Мимо пула тяжёлых прогонов (с ним — и мимо понижения): выборка идёт секунды, а чек-лист зовёт
+    # её до метки выпуска, когда доли мест у поезда нет, — она ждала бы проб помощников полчаса.
+    # Раньше метку не взять: см. take_release_mark. Ключ кэша по автовходам разбирает всё дерево
+    # минутами, дольше самой проверки, а состояния машины (cron, юниты) в нём нет.
+    local -x HEAVY_SLOT_HELD=1 GATES_AUTO_INPUTS=0
     local saved=("$TRAIN_SELECTED" "$TRAIN_SELECTED_NAMES" "$TRAIN_RED" "$TRAIN_RED_NAMES" "$TRAIN_QUARANTINED" "$TRAIN_QUARANTINED_NAMES")
     train_selection "$PROJECT_DIR/scripts" "$1" --живое; rc=$?
     count=$TRAIN_SELECTED names=$TRAIN_SELECTED_NAMES red=$TRAIN_RED

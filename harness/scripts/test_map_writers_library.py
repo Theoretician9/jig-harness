@@ -39,7 +39,7 @@ import tempfile
 import time
 from pathlib import Path
 
-HERE =Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
 

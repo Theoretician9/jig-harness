@@ -19,6 +19,7 @@ TRIGGER_MEASURE_TIMEOUT_S; ключи --на <ISO> и --проверить.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import os
 import shutil
@@ -33,6 +34,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import config  # noqa: E402
+from stand import git_with  # noqa: E402
 
 RUNNER = Path(os.environ.get("TRIGGER_RUNNER_UNDER_TEST") or ROOT / "scripts" / "trigger-runner.py")
 LIVE_LIBRARY = ROOT / "harness" / "config" / "process-library.yaml"
@@ -71,6 +73,8 @@ class Stand:
         for sub in ("log", "hb", "state", "trigger", "git", "bin", "hangbin", "home"):
             (self.root / sub).mkdir()
         self.log, self.hb, self.git = self.root / "log", self.root / "hb", self.root / "git"
+        self._git = functools.partial(
+            git_with(config=("user.name=probe", "user.email=probe@local")), self.git)
         self.trigger_state = self.root / "trigger"
         self.calls = self.root / "calls.log"
         self.calls.touch()
@@ -102,22 +106,16 @@ class Stand:
         # exec, а не дочерний sleep: убитый по пределу процесс должен закрыть трубу вывода.
         stub(self.root / "hangbin" / "git", record + "exec sleep 30\n")
 
-    def _git(self, *args, at=None) -> None:
-        env = dict(os.environ)
-        if at is not None:
-            env["GIT_COMMITTER_DATE"] = env["GIT_AUTHOR_DATE"] = f"{int(at)} +0000"
-        subprocess.run(["git", "-C", str(self.git), "-c", "user.name=probe", "-c", "user.email=probe@local",
-                        *args], env=env, check=True, capture_output=True)
-
     def _git_init(self) -> None:
         self._git("init", "-q", "-b", "master")
-        self._git("commit", "-q", "--allow-empty", "-m", "начало", at=self.now - 400 * HOUR)
+        self._git("commit", "-q", "--allow-empty", "-m", "начало", date=f"{int(self.now - 400 * HOUR)} +0000")
 
     def commits(self, count: int, ago_h: float) -> None:
         """count коммитов в master, начиная с момента now − ago_h, шагом минута (по возрастанию)."""
         start = self.now - ago_h * HOUR
         for i in range(count):
-            self._git("commit", "-q", "--allow-empty", "-m", f"слияние {i}", at=start + 60 * i)
+            self._git("commit", "-q", "--allow-empty", "-m", f"слияние {i}",
+                      date=f"{int(start + 60 * i)} +0000")
 
     def mark(self, name: str, age_h: float) -> None:
         path = self.hb / name

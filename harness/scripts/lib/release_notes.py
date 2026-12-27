@@ -47,6 +47,15 @@ def записи(текст: str) -> list:
     return итог
 
 
+def release_entry(text: str, version: str) -> str:
+    """Запись одного выпуска как есть, с заголовком «## … Выпуск X.Y.Z …»; нет — пусто."""
+    named = re.compile(rf"Выпуск {re.escape(version)}(?!\.?[0-9])")
+    for entry in re.split(r"^(?=## )", text, flags=re.MULTILINE):
+        if entry.startswith("## ") and named.search(entry.partition("\n")[0]):
+            return entry.strip()
+    return ""
+
+
 def жаргон_в(текст: str) -> str | None:
     """Что в тексте не для человека: найденное слово или вид следа; чисто — None."""
     низ = текст.lower()

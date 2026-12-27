@@ -185,6 +185,17 @@ def parse_bytes(raw: bytes) -> Manifest | ManifestBroken:
         return ManifestBroken(f"не UTF-8: {error.reason}")
 
 
+def laid_paths(root) -> set | None:
+    """Пути, которые положила раскладка (тело описи и «оставлено»); None — чей файл, не знать:
+    описи нет или она битая."""
+    try:
+        with open(os.path.join(root, MANIFEST_NAME), "rb") as handle:
+            manifest = parse_bytes(handle.read())
+    except OSError:
+        return None
+    return None if isinstance(manifest, ManifestBroken) else set(manifest.body) | set(manifest.kept)
+
+
 def _by_bytes(item: tuple) -> bytes:
     return item[0].encode("utf-8")
 

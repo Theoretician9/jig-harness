@@ -98,15 +98,10 @@ RANGE_READERS = {"конвейер", "глубокий диапазон", "ди�
 NEUTRAL = ["корень", "механизм"]
 
 
-def out_of(where: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True,
-                          text=True).stdout.strip()
-
-
 def package_view(package: Path, sha: str, where: Path) -> Path:
     """Как train_package_view: пустой .git, alternates на объекты пакета, отрыв на sha."""
     git(where.parent, "init", "-q", str(where))
-    objects = out_of(package, "rev-parse", "--path-format=absolute", "--git-common-dir") + "/objects"
+    objects = git(package, "rev-parse", "--path-format=absolute", "--git-common-dir") + "/objects"
     (where / ".git/objects/info/alternates").write_text(objects + "\n", encoding="utf-8")
     git(where, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha)
     return where
@@ -127,14 +122,14 @@ class Stand:
         git(self.repo, "init", "-q")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "база")
-        self.base_sha = out_of(self.repo, "rev-parse", "HEAD")
+        self.base_sha = git(self.repo, "rev-parse", "HEAD")
         write(self.repo, {"заметка.txt": "пачка\n"})
         git(self.repo, "commit", "-qam", "пачка")
-        self.tip = out_of(self.repo, "rev-parse", "HEAD")
+        self.tip = git(self.repo, "rev-parse", "HEAD")
         # Слияние поезда: то же дерево, что у ветки пачки, но другой коммит.
-        tree = out_of(self.repo, "rev-parse", "HEAD^{tree}")
-        self.merge = out_of(self.repo, "-c", "user.name=t", "-c", "user.email=t@t",
-                            "commit-tree", tree, "-p", self.tip, "-m", "слияние")
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.merge = git(self.repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                         "commit-tree", tree, "-p", self.tip, "-m", "слияние")
         self.logs, self.marks, self.home = base / "журналы", base / "метки", base / "паспорт"
         for d in (self.logs, self.marks, self.home):
             d.mkdir()
@@ -142,7 +137,7 @@ class Stand:
         (self.home / "harness.conf").write_text('GATES_CHECK_TIMEOUT_SEC="60"\n', encoding="utf-8")
         self.package = base / "пакет"
         make_repo(self.package, {"VERSION": "1\n"})
-        self.package_sha = out_of(self.package, "rev-parse", "HEAD")
+        self.package_sha = git(self.package, "rev-parse", "HEAD")
 
     def queue_tree(self, name: str) -> Path:
         where = self.base / name
@@ -213,14 +208,14 @@ def cases(tmp: Path) -> list:
     out.append(("(в) тот же sha пакета по другому пути вида: все зелёные — из кэша",
                 not set(GREEN) & other_path.ran() and other_path.hits() == len(GREEN)))
     # Вид пакета очереди — свой коммит, а не HEAD пакета: решает дерево, не sha коммита.
-    twin = out_of(stand.package, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree",
-                  f"{stand.package_sha}^{{tree}}", "-p", stand.package_sha, "-m", "то же дерево")
+    twin = git(stand.package, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree",
+               f"{stand.package_sha}^{{tree}}", "-p", stand.package_sha, "-m", "то же дерево")
     same_tree = stand.run(train, stand.view("вид-поезда-2б", twin))
     out.append(("(в) другой коммит пакета с тем же деревом: все зелёные — из кэша",
                 not set(GREEN) & same_tree.ran() and same_tree.hits() == len(GREEN)))
     write(stand.package, {"VERSION": "2\n"})
     git(stand.package, "commit", "-qam", "два")
-    new_sha = stand.run(train, stand.view("вид-поезда-3", out_of(stand.package, "rev-parse", "HEAD")))
+    new_sha = stand.run(train, stand.view("вид-поезда-3", git(stand.package, "rev-parse", "HEAD")))
     out.append(("(в) другой sha пакета: все зелёные пересужены (ключ несёт окружение среза), "
                 "включая механизм с `входы:`", set(GREEN) <= new_sha.ran() and new_sha.hits() == 0))
     out.append(("(в) другой sha пакета: «пакет» красен — зелёный прошлого пакета не взят",

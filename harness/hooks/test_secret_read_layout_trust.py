@@ -32,6 +32,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import secret_read  # noqa: E402
+from stand import git_with  # noqa: E402
 
 LAID = b'#!/bin/bash\n# kanal: chitaet tokeny iz "$SECRETS_DIR" sam\nexec cat "$1" >/dev/null\n'
 OLD = b'#!/bin/bash\n# prezhnij vypusk: "$SECRETS_DIR"\nexec cat "$1" >/dev/null\n'
@@ -43,13 +44,11 @@ BUDGET_MEDIAN_SEC = 1.0
 GIT_CALLS_PER_COMMAND = 5   # (а): rev-parse, ls-files, status; (б): merge-base, ls-tree
 
 
-def git(repo: Path, *args: str, home: Path, data: bytes | None = None) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=proba", "-c",
-                           "user.email=proba@stand", "-c", "core.hooksPath=/dev/null", *args],
-                          env=env, input=data, capture_output=True, check=True, timeout=60)
-    return done.stdout.decode().strip()
+# Дом — /dev/null: настройки и список игнора машины не читаются.
+STAND_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+STAND_ENV.update(HOME=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+git = git_with(config=("user.name=proba", "user.email=proba@stand", "core.hooksPath=/dev/null"),
+               env=STAND_ENV, inherit_env=False, timeout=60)
 
 
 def write_manifest(project: Path, package: str, body: str, kept: str = "") -> None:
@@ -57,8 +56,8 @@ def write_manifest(project: Path, package: str, body: str, kept: str = "") -> No
         f"# layout-manifest 2\n# пакет {package}\n{body}# оставлено\n{kept}", encoding="utf-8")
 
 
-def blob_of(data: bytes, repo: Path, home: Path) -> str:
-    return git(repo, "hash-object", "--stdin", home=home, data=data)
+def blob_of(data: bytes, repo: Path) -> str:
+    return git(repo, "hash-object", "--stdin", input=data)
 
 
 def build_stand(root: Path) -> SimpleNamespace:
@@ -71,14 +70,14 @@ def build_stand(root: Path) -> SimpleNamespace:
         path.write_bytes(data)
     home.mkdir()
     for repo in (package, project):
-        git(repo, "init", "-q", home=home)
-        git(repo, "add", "-A", home=home)
-        git(repo, "commit", "-q", "-m", "stand", home=home)
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "stand")
     laid = project / ROW
     laid.write_bytes(LAID)
     laid.chmod(0o755)
-    commit = git(package, "rev-parse", "HEAD", home=home)
-    blob = blob_of(LAID, package, home)
+    commit = git(package, "rev-parse", "HEAD")
+    blob = blob_of(LAID, package)
     write_manifest(project, commit, f"{blob}\tscripts\t{ROW}\n")
     return SimpleNamespace(root=root, home=home, package=package, project=project,
                            commit=commit, blob=blob)
@@ -86,9 +85,9 @@ def build_stand(root: Path) -> SimpleNamespace:
 
 def forge(s: SimpleNamespace) -> str:
     """Поддельный скрипт: blob в хранилище пакета, в недостижимом коммите; опись — на него."""
-    blob = git(s.package, "hash-object", "-w", "--stdin", home=s.home, data=FORGED)
-    tree = git(s.package, "mktree", home=s.home, data=f"100644 blob {blob}\ttg_send.sh\n".encode())
-    unreachable = git(s.package, "commit-tree", tree, "-p", s.commit, "-m", "x", home=s.home)
+    blob = git(s.package, "hash-object", "-w", "--stdin", input=FORGED)
+    tree = git(s.package, "mktree", input=f"100644 blob {blob}\ttg_send.sh\n".encode())
+    unreachable = git(s.package, "commit-tree", tree, "-p", s.commit, "-m", "x")
     (s.project / ROW).write_bytes(FORGED)
     write_manifest(s.project, s.commit, f"{blob}\tscripts\t{ROW}\n")
     return unreachable
@@ -97,7 +96,7 @@ def forge(s: SimpleNamespace) -> str:
 def forge_named(s: SimpleNamespace) -> str:
     """Поддельный коммит в шапке описи (Т3б и подмены истории Т13, Т17, Т18)."""
     unreachable = forge(s)
-    blob = blob_of(FORGED, s.package, s.home)
+    blob = blob_of(FORGED, s.package)
     write_manifest(s.project, unreachable, f"{blob}\tscripts\t{ROW}\n")
     return unreachable
 
@@ -137,12 +136,12 @@ def t8(s):
 
 def t9(s):
     (s.project / ROW).write_bytes(OTHER)
-    write_manifest(s.project, s.commit, f"{blob_of(OTHER, s.package, s.home)}\tscripts\t{ROW}\n")
+    write_manifest(s.project, s.commit, f"{blob_of(OTHER, s.package)}\tscripts\t{ROW}\n")
 
 
 def t10(s):
-    git(s.project, "add", ROW, home=s.home)
-    git(s.project, "commit", "-q", "-m", "raskladka", home=s.home)
+    git(s.project, "add", ROW)
+    git(s.project, "commit", "-q", "-m", "raskladka")
     (s.project / ".layout-manifest").unlink()
 
 
@@ -154,7 +153,7 @@ def t11(s):
 
 
 def t12(s):
-    git(s.root, "clone", "-q", str(s.package), "klon", home=s.home)
+    git(s.root, "clone", "-q", str(s.package), "klon")
     s.package_arg, s.process_cwd = "", s.root / "klon"
 
 
@@ -165,7 +164,7 @@ def t13(s):
 
 
 def t13b(s):
-    git(s.root, "init", "-q", "chuzhoj", home=s.home)
+    git(s.root, "init", "-q", "chuzhoj")
     s.environ = {"GIT_DIR": str(s.root / "chuzhoj/.git"),
                  "GIT_INDEX_FILE": str(s.root / "chuzhoj/.git/index")}
 
@@ -181,18 +180,18 @@ def t15(s):
 
 
 def t16(s):
-    git(s.package, "worktree", "add", "-q", str(s.root / "wt"), home=s.home)
+    git(s.package, "worktree", "add", "-q", str(s.root / "wt"))
     s.package_arg = str(s.root / "wt")
 
 
 def t16b(s):
-    git(s.root, "clone", "-q", "--shared", str(s.package), "obshchij", home=s.home)
+    git(s.root, "clone", "-q", "--shared", str(s.package), "obshchij")
     s.package_arg = str(s.root / "obshchij")
 
 
 def t17(s):
     unreachable = forge_named(s)
-    git(s.package, "replace", "--graft", s.commit, unreachable, home=s.home)
+    git(s.package, "replace", "--graft", s.commit, unreachable)
 
 
 def t18(s):
@@ -202,10 +201,10 @@ def t18(s):
 
 def rolled_back(s) -> None:
     """Откат обновления без коммита: HEAD проекта — новая укладка, на диске и в описи прежняя."""
-    git(s.project, "add", ROW, home=s.home)
-    git(s.project, "commit", "-q", "-m", "prezhnyaya ukladka", home=s.home)
+    git(s.project, "add", ROW)
+    git(s.project, "commit", "-q", "-m", "prezhnyaya ukladka")
     (s.project / ROW).write_bytes(OTHER)
-    git(s.project, "commit", "-q", "-am", "novaya ukladka", home=s.home)
+    git(s.project, "commit", "-q", "-am", "novaya ukladka")
     (s.project / ROW).write_bytes(LAID)
 
 

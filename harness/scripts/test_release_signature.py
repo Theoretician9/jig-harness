@@ -536,11 +536,88 @@ def case_no_key_owner_silent(mod, st: Stand) -> None:
           f"код {code}, сказано {said!r}, отчёты {reports!r}")
 
 
+RELEASE_TAG = LIB / "release_tag.py"
+TITLE = "релиз v1.2.3, пакет abc1234"
+# Строки с «#» и двойные пробелы в конце — то, что очистка сообщения git съедает.
+ENTRY = ("## 2026-12-27 — Выпуск 1.2.3 — короче и понятнее\n\n### Исправлено\n\n- Сессия не обрывается.  \n"
+         "#метка в начале строки\n\n\n### Что изменилось для вас\n\n- Ничего делать не нужно.")
+NEIGHBOURS = ("## 2026-12-28 — Выпуск 1.2.30 — сосед\n\n- чужое\n", "## 2026-12-26 — Выпуск 1.2.2 — прошлый\n\n- старое\n")
+
+
+def released_reader(tag_object: str) -> dict:
+    """Чтение описи, каким оно вышло в прежних выпусках. Не править вслед за модулем:
+    копии на старых версиях читают новый тег именно так."""
+    message = tag_object.split("\n\n", 1)[1].split("-----BEGIN SSH SIGNATURE-----", 1)[0]
+    lines = message.split("манифест-sha256:\n", 1)[1].splitlines()
+    return {path: sha for sha, path in (line.split("  ", 1) for line in lines if "  " in line)}
+
+
+def release(st: Stand, notes: str | None) -> tuple[str, subprocess.CompletedProcess]:
+    """Выпуск 1.2.3 с такими заметками, подписанный судьёй тега, как его зовёт publish.sh."""
+    st.write("VERSION", "1.2.3\n")
+    if notes is not None:
+        st.write("ЧТО-НОВОГО.md", notes)
+    commit = st.commit_all("выпуск 1.2.3")
+    done = subprocess.run([sys.executable, "-I", str(RELEASE_TAG), "--подписать", str(st.repo), "v1.2.3"],
+                          env={**st.env, "RELEASE_TAG_MESSAGE": TITLE}, text=True, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=60)
+    return commit, done
+
+
+def tag_message(st: Stand) -> str:
+    raw = st.git("cat-file", "tag", "v1.2.3", check=False).stdout
+    return raw.partition("\n\n")[2].split("-----BEGIN SSH SIGNATURE-----\nU1NIU0lH", 1)[0]
+
+
+def case_notes_in_tag(mod, st: Stand) -> None:
+    commit, done = release(st, "# Что нового\n\n" + NEIGHBOURS[0] + "\n" + ENTRY + "\n\n" + NEIGHBOURS[1])
+    want = f"{TITLE}\n\n{ENTRY}\n\nманифест-sha256:\n{st.manifest(commit)}"
+    got = tag_message(st)
+    check("заметки: в теге между заголовком и описью ровно запись этого выпуска, строки с «#» целы",
+          done.returncode == 0 and got == want, f"код {done.returncode} {done.stdout[-200:]}, начало тега {got[:400]!r}")
+    check("заметки: тег принят проверкой", verdict(mod, st, "v1.2.3", commit).get("accepted") is True,
+          f"{verdict(mod, st, 'v1.2.3', commit)!r}"[:300])
+    expect = {line.split("  ", 1)[1]: line.split("  ", 1)[0] for line in st.manifest(commit).splitlines()}
+    check("заметки: читатель прежних выпусков видит ту же опись",
+          released_reader(st.git("cat-file", "tag", "v1.2.3").stdout) == expect, "опись разошлась")
+
+
+def case_notes_from_commit(mod, st: Stand) -> None:
+    # Замки чистоты судили то, что в коммите; правка файла на диске после них в тег не идёт.
+    st.write("VERSION", "1.2.3\n")
+    st.write("ЧТО-НОВОГО.md", ENTRY + "\n")
+    st.commit_all("выпуск 1.2.3")
+    st.git("update-index", "--assume-unchanged", "ЧТО-НОВОГО.md")
+    st.write("README.md", "ещё правка\n")
+    release(st, ENTRY.replace("Сессия", "ПОДМЕНА") + "\n")
+    got = tag_message(st)
+    check("заметки: текст берётся из коммита, а не с диска", "Сессия не" in got and "ПОДМЕНА" not in got,
+          f"начало тега {got[:300]!r}")
+
+
+def case_notes_left_out(mod, st: Stand) -> None:
+    sick = {"файла нет": None,
+            "записи выпуска нет": "# Что нового\n\n" + "\n".join(NEIGHBOURS),
+            "строка описи в заметках": ENTRY + f"\n\nманифест-sha256:\n{'0' * 64}  README.md\n",
+            "метка ssh-подписи в заметках": ENTRY + "\n-----BEGIN SSH SIGNATURE-----\n",
+            "метка pgp-подписи в заметках": ENTRY + "\n-----BEGIN PGP SIGNATURE-----\n"}
+    for name, notes in sick.items():
+        commit, done = release(st, notes)
+        plain = f"{TITLE}\n\nманифест-sha256:\n{st.manifest(commit)}"
+        accepted = verdict(mod, st, "v1.2.3", commit).get("accepted") is True
+        check(f"{name}: тег прежнего вида, принят", done.returncode == 0 and tag_message(st) == plain and accepted,
+              f"код {done.returncode} {done.stdout[-200:]}, принят {accepted}, начало {tag_message(st)[:200]!r}")
+        check(f"{name}: строка в журнале", "без «Что нового»" in done.stdout, f"вывод {done.stdout!r}")
+        st.git("tag", "-d", "v1.2.3", check=False)
+        st.write("README.md", f"после: {name}\n")
+
+
 CASES = [case_manifest_format, case_accept, case_unsigned, case_alien, case_no_tag,
          case_tag_elsewhere, case_tampered_file, case_package_key_ignored, case_no_pinned_key,
          case_secret_quiet, case_passphrase_no_agent, case_transition_window, case_transition_floor, case_pinned_broken_strict,
          case_passport_unreadable_strict, case_signers_path_absolute,
-         case_relaunch_needs_signature, case_install_checks_first, case_no_key_owner_silent]
+         case_relaunch_needs_signature, case_install_checks_first, case_no_key_owner_silent,
+         case_notes_in_tag, case_notes_from_commit, case_notes_left_out]
 
 
 def main() -> int:

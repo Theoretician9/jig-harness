@@ -21,6 +21,7 @@ release-train.jsonl и heavy-slots.jsonl. Интервалы заданы рук
 именами, пустым слиянием и строкой в UTC; карта — своё хранилище git с коммитами, у которых заданы
 даты. Процесс замера идёт в чужом поясе: сутки обязаны считаться по поясу журнала.
 """
+import functools
 import json
 import os
 import subprocess
@@ -30,6 +31,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git as stand_git  # noqa: E402
+
 SCRIPT = HERE / "queue-throughput.py"
 FAILS: list[str] = []
 CHECKED = 0
@@ -176,10 +180,7 @@ def map_repo(folder: Path) -> Path:
     (repo / "docs").mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
-
-    def git(*args: str, at: str = "12-09T12:00") -> None:
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
-                       env={**env, "GIT_AUTHOR_DATE": ts(at), "GIT_COMMITTER_DATE": ts(at)})
+    git = functools.partial(stand_git, repo, env=env, inherit_env=False, date=ts("12-09T12:00"))
 
     def cards_text(states: dict) -> str:
         return "tasks:\n" + "".join(
@@ -190,7 +191,7 @@ def map_repo(folder: Path) -> Path:
         (repo / "dev-map.yaml").write_text(cards_text(live), encoding="utf-8")
         (repo / "docs/dev-map-archive.yaml").write_text(cards_text(archived), encoding="utf-8")
         git("add", "-A")
-        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "карта", at=at)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "карта", date=ts(at))
 
     git("init", "-q", "-b", "master")
     commit("12-09T12:00", {"а": "plan", "б": "wip", "в": "test", "г": "plan", "д": "wip"}, {})
@@ -200,7 +201,8 @@ def map_repo(folder: Path) -> Path:
     git("checkout", "-qb", "ветка")
     commit("12-11T10:00", {"а": "test", "в": "принято", "г": "done", "д": "wip", "т": "принято"}, {"б": "принято"})
     git("checkout", "-q", "master")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "слияние", "ветка", at="12-12T10:00")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "слияние", "ветка",
+        date=ts("12-12T10:00"))
     return repo
 
 

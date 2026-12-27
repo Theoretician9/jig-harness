@@ -74,6 +74,18 @@ def last_release(build: Path | str, remote: str, branch: str) -> dict | None:
     return {"тег": name, "коммит": commit, "пакет": header.group(1) if header else ""}
 
 
+def tags_newest_first(build: Path | str) -> list[str]:
+    """Местные теги vX.Y.Z по убыванию номера: для страниц Releases, их сценарий идёт на свежем клоне."""
+    listed = _git(build, "tag", "--list", "v*")
+    listed.check_returncode()
+    numbers = {}
+    for tag in listed.stdout.split():
+        number = RELEASE_TAG.fullmatch(tag)
+        if number:
+            numbers[tag] = tuple(map(int, number.groups()))
+    return sorted(numbers, key=numbers.get, reverse=True)
+
+
 def created_tags(build: Path | str) -> list[tuple[str, datetime]]:
     """Все теги сборки с временем создания, по времени: для отчёта «что вышло с прошлого среза»."""
     if not build:  # `git -C ""` молча берёт текущий каталог — чужой репозиторий

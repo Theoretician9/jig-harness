@@ -62,7 +62,7 @@ PERCENT = re.compile(r"\d\s*(?:%|percent\b)|[█▌]")        # доля, зап
 LIMIT = re.compile(r"[█▌]|% used\s*$|^Resets ")            # такая строка бывает только в разделе лимита
 TABS = re.compile(r"Settings\s+Status\s+Config\s+Usage\b")    # верх панели: выше срезанного не видно
 OTHER_WEEK = re.compile(r"Current week \(")               # неделя одной модели: не наша, но узнана
-RESETS = re.compile(r"^Resets (?:([A-Z][a-z]{2}) (\d{1,2}), )?(\d{1,2})(?::(\d{2}))?(am|pm) \(([\w/+-]+)\)")
+RESETS = re.compile(r"^Resets (?:([A-Z][a-z]{2}) (\d{1,2}), (?:(\d{4}), )?)?(\d{1,2})(?::(\d{2}))?(am|pm) \(([\w/+-]+)\)")
 NO_LIMITS = "No usage limits to show for this sign-in"
 REFUSED = re.compile(r"Policy limits: fetch failed \(auth (401|403)\)")
 UNPAID = "cli_auth_403"
@@ -84,15 +84,18 @@ def section(title):
 
 
 def reset_time(match, now):
-    """Ближайший к now будущий момент, названный экраном; года на экране нет."""
-    month, day, hour, minute, half, zone = match.groups()
+    """Ближайший к now будущий момент, названный экраном. Год CLI пишет, только если
+    сброс в другом году; названный год не подгоняется — прошедший момент не узнан (None)."""
+    month, day, year, hour, minute, half, zone = match.groups()
     try:
         today = dt.datetime.fromtimestamp(now, ZoneInfo(zone))
         moment = today.replace(hour=int(hour) % 12 + 12 * (half == "pm"), minute=int(minute or 0),
                                second=0, microsecond=0)
         if month:
-            moment = moment.replace(month=MONTHS.index(month) + 1, day=int(day))
+            moment = moment.replace(year=int(year or today.year), month=MONTHS.index(month) + 1, day=int(day))
         if moment.timestamp() < now - SLACK_S:
+            if year:
+                return None
             moment = moment.replace(year=moment.year + 1) if month else moment + dt.timedelta(days=1)
     except (ValueError, ZoneInfoNotFoundError):
         return None

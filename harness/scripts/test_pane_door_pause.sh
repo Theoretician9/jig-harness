@@ -60,6 +60,7 @@ fi
 want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
 source "$KOREN/scripts/lib/selftest_cases.sh"
+source "$KOREN/scripts/lib/test_helpers.sh"
 
 T=$(mktemp -d /tmp/proba-pane-door-XXXXXX)
 echo $$ > "$T/owner"
@@ -653,11 +654,6 @@ open(sys.argv[2], "w").close()
 while not os.path.exists(sys.argv[1]):
     time.sleep(0.1)
 PYEOF
-    wait_for() {  # $1 = предел, остальное — условие
-        local end=$(( $(date +%s) + $1 )); shift
-        while [ "$(date +%s)" -lt "$end" ]; do "$@" && return 0; sleep 0.3; done
-        "$@"
-    }
     offset_is() { [ "$(cat "$1/log/tg_offset" 2>/dev/null)" = "$2" ]; }
     d_kicks_done() {
         grep -qE '"event": *"delivery\.kick_' "$1/log/доставка.jsonl" 2>/dev/null \

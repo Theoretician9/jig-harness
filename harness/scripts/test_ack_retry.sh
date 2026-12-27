@@ -28,7 +28,7 @@ agent_kick() { :; }
 # kvitanciya и всё, что она зовёт из того же файла (замыкание по именам): помощник
 # вроде post_reaction или bot_call берётся сам, под любым именем. Подставные из
 # файла не брать.
-: > "$T/fn.sh"
+{ echo ". '$(dirname "$(readlink -f "$DISPATCHER")")/lib/say.sh'"; sed -n '/^SAY_TEE=/p' "$SRC"; } > "$T/fn.sh"
 for root in kvitanciya owner_receipt_async sobesednik_v_ochered; do
     fn_body "$root" > "$T/root.sh"
     [ -s "$T/root.sh" ] || { echo "ПРОБА КРАСНАЯ: функция $root не найдена"; exit 1; }
@@ -102,7 +102,7 @@ run() {
     rm -f "$T/n" "$T/ev" "$T/methods" "$T/say" "$T"/args.*
     ( export PATH="$T/bin:$PATH" STATE="$T" FAIL_METHOD="$2" FAIL_N="$3" \
         REPLY_REACTION="$4" REPLY_TEXT="$5" KVITANCIYA_PAUZA_S=0 ACK_REACTION_EMOJI="$EMOJI"
-      API=x LOG_DIR="$T" DISPATCH_LOG="$T/say"
+      API=x LOG_DIR="$T" DISPATCH_LOG="$T/say" SAY_LOG="$T/say"
       . "$T/fn.sh"; kvitanciya 1 ts "$1" "принял: текст" ) > "$T/out" 2> "$T/err"
     printf '%s %s %s %s\n' "$(grep -cx setMessageReaction "$T/methods" 2>/dev/null)" \
         "$(grep -cx sendMessage "$T/methods" 2>/dev/null)" \
@@ -175,7 +175,7 @@ after_receipt() { # $@ = вызов; ответ API на текст — REPLY
     ( export PATH="$T/bin:$PATH" STATE="$T" FAIL_METHOD=none FAIL_N=0 REPLY_REACTION="$R_OK" REPLY_TEXT="$REPLY" \
         KVITANCIYA_PAUZA_S=0 HARNESS_CONF="$L/harness.conf" HARNESS_INSTALL_CONF="$L/harness.conf" \
         CLAUDE_PROJECTS_DIR="$L/projects" LOG_DIR="$L"
-      API=x DISPATCH_LOG="$T/say" TG_CHAT_ID="$CHANNEL" TG_OWNER_ID="${OWNER:-}" HERE="$(dirname "$MARK_PY")"
+      API=x DISPATCH_LOG="$T/say" SAY_LOG="$T/say" TG_CHAT_ID="$CHANNEL" TG_OWNER_ID="${OWNER:-}" HERE="$(dirname "$MARK_PY")"
       INBOX="$T" MSG_ID=2 MSG='{"text":"слово"}' TEXT=слово WORDS=слово
       . "$T/fn.sh"; "$@"; wait ) > "$T/out" 2> "$T/err"
 }

@@ -62,7 +62,7 @@ SUMMARY = re.compile(r"=== чек-лист выпуска: находок (\d+),
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@t"]
 
 
-# Своя, не общий стенд: отказ git здесь — AssertionError, и его ловят как провал случая
+# Своя, не lib/stand.py: отказ git здесь — AssertionError, и его ловят как провал случая
 # (`except (AssertionError, …)`) прогоны этой пробы и трёх проб, что берут git отсюда
 # (test_train_bridge_shadow, test_train_takes_master_gates, test_train_takes_typical_copy);
 # отказ стенда — RuntimeError, он ронял бы весь прогон вместо одного случая.
@@ -81,6 +81,10 @@ def write(path: Path, text: str) -> None:
 def notes(title: str) -> str:
     return (f"# Что нового\n\n## {date.today().isoformat()} — {title}\n\n### Исправлено\n\n"
             "- Сессия больше не обрывается.\n\n### Что изменилось для вас\n\n- Ничего делать не нужно.\n")
+
+
+# Имя настоящей проверки ворот: о сроке записи на проверку, которой в воротах нет, карантин молчит.
+LIVE_CHECK = "чек-лист выпуска"
 
 
 class Yard:
@@ -308,7 +312,7 @@ class Yard:
 
     def quarantine_due_today(self):
         # Запись действует до полуночи: запас до срока < суток — тревога смене, не находка.
-        self.quarantine_entry("истекающая", -2, 0)
+        self.quarantine_entry(LIVE_CHECK, -2, 0)
 
     def alert_calls(self) -> list:
         f = self.d / "тревоги"
@@ -482,9 +486,9 @@ def case_quarantine_due_soon_alerts(root):
     y.quarantine_due_today()
     rc, out, _ = y.run("--чек-лист")
     assert rc == 0 and findings(out) == 0, f"действующая запись с запасом < суток — находка (код {rc}):\n{out}"
-    assert "тревога" in out and "истекающая" in out, f"запас до срока не назван тревогой:\n{out}"
+    assert f"тревога · карантин: {LIVE_CHECK}" in out, f"запас до срока не назван тревогой:\n{out}"
     calls = y.alert_calls()
-    assert len(calls) == 1 and "истекающая" in " ".join(calls[0]) and "--key" in calls[0], \
+    assert len(calls) == 1 and LIVE_CHECK in " ".join(calls[0]) and "--key" in calls[0], \
         f"тревога смене не ушла писателю задач: {calls}\n{out}"
     assert_quiet(y, out)
 

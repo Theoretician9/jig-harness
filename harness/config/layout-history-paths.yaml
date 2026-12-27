@@ -28,6 +28,7 @@
   "harness/": "harness/"
   "UNIFIED/": "UNIFIED/"
   "sluzhebnoe/UNIFIED/": "UNIFIED/"
+  ".github/workflows/": "harness/config/"
 вне_корней:
   "харнес/": "харнес/"
 # «слой_установки» — пути проекта, чьё своё копии раскладчик сам переносит в слой

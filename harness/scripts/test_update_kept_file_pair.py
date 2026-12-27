@@ -30,23 +30,19 @@ import importlib.util
 import os
 import pwd
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(timeout=60)
 SUBJECT = Path(os.environ.get("UPDATE_UNDER_TEST") or КОРЕНЬ / "scripts" / "update.py")
 ВОРОТА = "harness/scripts/gates.sh"
 РЕЕСТР = "harness/config/mechanisms.yaml"
-
-
-def гит(*доводы, где):
-    готово = subprocess.run(["git", *доводы], cwd=где, capture_output=True, text=True, timeout=60)
-    if готово.returncode != 0 and доводы[0] not in ("merge-base",):
-        raise RuntimeError(f"git {' '.join(доводы)}: {готово.stderr.strip()}")
-    return готово.stdout.strip()
 
 
 def записать(корень: Path, путь: str, текст: str) -> None:
@@ -58,27 +54,27 @@ def записать(корень: Path, путь: str, текст: str) -> None
 def стенд(корень: Path):
     """Публичный репозиторий с версией A (пара v1), клон-пакет на A, в публичном — B (пара v2)."""
     удалённый, исток, пакет = корень / "публичный.git", корень / "исток", корень / "пакет"
-    гит("init", "-q", "--bare", "-b", "master", str(удалённый), где=корень)
-    гит("clone", "-q", str(удалённый), str(исток), где=корень)
+    git(корень, "init", "-q", "--bare", "-b", "master", str(удалённый))
+    git(корень, "clone", "-q", str(удалённый), str(исток))
     for р in (исток,):
-        гит("config", "user.email", "проба@харнес", где=р)
-        гит("config", "user.name", "проба", где=р)
+        git(р, "config", "user.email", "проба@харнес")
+        git(р, "config", "user.name", "проба")
     записать(исток, ВОРОТА, 'проверка "а" python3 scripts/check-a.py\n')
     записать(исток, РЕЕСТР, "механизмы:\n- файл: scripts/check-a.py\n")
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия A", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
-    гит("clone", "-q", str(удалённый), str(пакет), где=корень)
-    гит("config", "user.email", "проба@харнес", где=пакет)
-    гит("config", "user.name", "проба", где=пакет)
-    a = гит("rev-parse", "HEAD", где=пакет)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия A")
+    git(исток, "push", "-q", "origin", "master")
+    git(корень, "clone", "-q", str(удалённый), str(пакет))
+    git(пакет, "config", "user.email", "проба@харнес")
+    git(пакет, "config", "user.name", "проба")
+    a = git(пакет, "rev-parse", "HEAD")
     # B: механизм check-b появился в реестре, и ворота его зовут — пара меняется вместе.
     записать(исток, ВОРОТА, 'проверка "а" python3 scripts/check-a.py\n'
                             'проверка "б" python3 scripts/check-b.py\n')
     записать(исток, РЕЕСТР, "механизмы:\n- файл: scripts/check-a.py\n- файл: scripts/check-b.py\n")
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия B", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия B")
+    git(исток, "push", "-q", "origin", "master")
     return пакет, a
 
 
@@ -142,7 +138,7 @@ def прогон(правка_здесь: bool):
             разложить=разложить, перезапустить=lambda: True,
             проверить=lambda **_: Counter(), сказать=lambda *_a, **_k: None,
             спросить=lambda *_a, **_k: 1, сверить_корень=lambda: [])
-        после = гит("rev-parse", "HEAD", где=пакет)
+        после = git(пакет, "rev-parse", "HEAD")
         return len(зовы), (зовы[0] if зовы else None), a, после, ответ
     finally:
         shutil.rmtree(корень, ignore_errors=True)

@@ -73,8 +73,8 @@ class Locked(relaunch.Стенд):
         client.write_text(CLIENT.format(lib=str(self.проект / "scripts/lib"), etc=str(self.etc),
                                         source=str(self.проект / CONFIG / "release-signers")))
         self.first = self.release(1)
-        relaunch.гит("fetch", "-q", "--tags", "origin", где=self.пакет)
-        relaunch.гит("reset", "-q", "--hard", self.first, где=self.пакет)
+        relaunch.git(self.пакет, "fetch", "-q", "--tags", "origin")
+        relaunch.git(self.пакет, "reset", "-q", "--hard", self.first)
         self.версия.write_text(json.dumps({"коммит": self.first}))
         self.second = self.release(2)
 
@@ -93,13 +93,13 @@ class Locked(relaunch.Стенд):
 
     def release(self, number: int) -> str:
         (self.source / "VERSION").write_text(f"{number}\n")
-        relaunch.гит("add", "-A", где=self.source)
-        relaunch.гит("commit", "-q", "-m", f"выпуск {number}", где=self.source)
-        commit = relaunch.гит("rev-parse", "HEAD", где=self.source)
+        relaunch.git(self.source, "add", "-A")
+        relaunch.git(self.source, "commit", "-q", "-m", f"выпуск {number}")
+        commit = relaunch.git(self.source, "rev-parse", "HEAD")
         body = f"v{number}\n\n{release_signature.MANIFEST_HEADER}\n{release_signature.build_manifest(self.source, commit)}"
         subprocess.run(["git", "-c", "gpg.format=ssh", "-c", f"user.signingkey={self.keys['ours']}", "tag", "-s",
                         f"v{number}", commit, "-F", "-"], cwd=self.source, input=body, text=True, check=True)
-        relaunch.гит("push", "-q", "origin", "master", f"v{number}", где=self.source)
+        relaunch.git(self.source, "push", "-q", "origin", "master", f"v{number}")
         return commit
 
     def lock(self, key: str, mode: int = 0o644, named: bool = True) -> None:

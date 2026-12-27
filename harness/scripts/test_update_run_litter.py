@@ -34,13 +34,16 @@ import importlib.util
 import os
 import pwd
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(timeout=60)
 SUBJECT = Path(os.environ.get("UPDATE_UNDER_TEST") or КОРЕНЬ / "scripts" / "update.py")
 ДАННЫЕ = "harness/config/probe-mutations.yaml"
 КОД = "harness/scripts/check_x.py"
@@ -131,13 +134,6 @@ JSON_МУСОР = '{\n  "порог": 3,\n  "ключи": ["б", "а", "б"]\n}\
 JSON_СМЫСЛ = '{"ключи": ["а", "б", "в"], "порог": 3}\n'
 
 
-def гит(*доводы, где):
-    готово = subprocess.run(["git", *доводы], cwd=где, capture_output=True, text=True, timeout=60)
-    if готово.returncode != 0:
-        raise RuntimeError(f"git {' '.join(доводы)}: {готово.stderr.strip()}")
-    return готово.stdout.strip()
-
-
 def записать(корень: Path, путь: str, текст: str) -> None:
     файл = корень / путь
     файл.parent.mkdir(parents=True, exist_ok=True)
@@ -148,26 +144,26 @@ def стенд(корень: Path, в_обновлении: dict | None = None):
     """Публичный репозиторий с версией A, клон-пакет на A, в публичном — B (оба файла новые;
     в_обновлении — ещё файлы, которые B добавляет)."""
     удалённый, исток, пакет = корень / "публичный.git", корень / "исток", корень / "пакет"
-    гит("init", "-q", "--bare", "-b", "master", str(удалённый), где=корень)
-    гит("clone", "-q", str(удалённый), str(исток), где=корень)
-    гит("config", "user.email", "проба@харнес", где=исток)
-    гит("config", "user.name", "проба", где=исток)
+    git(корень, "init", "-q", "--bare", "-b", "master", str(удалённый))
+    git(корень, "clone", "-q", str(удалённый), str(исток))
+    git(исток, "config", "user.email", "проба@харнес")
+    git(исток, "config", "user.name", "проба")
     записать(исток, ДАННЫЕ, ЭТАЛОН)
     записать(исток, КОД, КОД_ЭТАЛОН)
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия A", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
-    гит("clone", "-q", str(удалённый), str(пакет), где=корень)
-    гит("config", "user.email", "проба@харнес", где=пакет)
-    гит("config", "user.name", "проба", где=пакет)
-    a = гит("rev-parse", "HEAD", где=пакет)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия A")
+    git(исток, "push", "-q", "origin", "master")
+    git(корень, "clone", "-q", str(удалённый), str(пакет))
+    git(пакет, "config", "user.email", "проба@харнес")
+    git(пакет, "config", "user.name", "проба")
+    a = git(пакет, "rev-parse", "HEAD")
     записать(исток, ДАННЫЕ, НОВЫЙ)
     записать(исток, КОД, КОД_НОВЫЙ)
     for путь, текст in (в_обновлении or {}).items():
         записать(исток, путь, текст)
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", "версия B", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", "версия B")
+    git(исток, "push", "-q", "origin", "master")
     return пакет, a
 
 
@@ -246,7 +242,7 @@ def прогон(правки: dict, архив_закрыт: bool = False, в_�
         записи = sorted(Path(архив).glob("полный-текст-*-update-*-own-edits-*.md")) if архив else []
         находка_правок = прочесть(записи[0]) if записи else None
         return {
-            "ответ": ответ, "до": a, "после": гит("rev-parse", "HEAD", где=пакет),
+            "ответ": ответ, "до": a, "после": git(пакет, "rev-parse", "HEAD"),
             "в миг раскладки": в_миг_раскладки,
             "на диске": {п: (пакет / п).read_text(encoding="utf-8") for п in (ДАННЫЕ, КОД)},
             "копии мусора": копии_мусора,

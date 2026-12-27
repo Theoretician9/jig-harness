@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 from selftest_cases import Cases  # noqa: E402
-from stand import wait_until  # noqa: E402
+from stand import git_with, wait_until  # noqa: E402
 
 QUEUE = Path(os.environ.get("HARNESS_BATCH_QUEUE") or HERE / "lib" / "batch_queue.py")
 BUSY_RC = 75
@@ -336,10 +336,8 @@ open({alerts!r}, "a", encoding="utf-8").write(json.dumps(sys.argv[1:], ensure_as
 '''
 
 
-def _git(where: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True,
-                   env={**os.environ, "GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
-                        "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"})
+_git = git_with(env={"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@s",
+                     "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@s"})
 
 
 def _write(path: Path, text: str) -> Path:

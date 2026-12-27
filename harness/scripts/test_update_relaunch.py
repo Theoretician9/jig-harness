@@ -45,6 +45,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 UPDATER = HERE / "update.py"
 LIB = HERE / "lib"
+sys.path.insert(0, str(LIB))
+from stand import git_with  # noqa: E402
+
+git = git_with(timeout=60)
 # Конфиги лежат иначе в проекте (harness/config) и в пакете (config рядом со scripts).
 CONFIG = next(p for p in (HERE.parent / "harness" / "config", HERE.parent / "config") if p.is_dir())
 CONFIG_FILES = ("process-library.json", "process-library.yaml", "system-jobs.yaml", "copy-layer.yaml")
@@ -67,13 +71,6 @@ def судить(имя: str, беды: list) -> None:
             print(f"    {беда}")
     else:
         print(f"ок  · {имя}")
-
-
-def гит(*доводы, где):
-    готово = subprocess.run(["git", *доводы], cwd=str(где), capture_output=True, text=True, timeout=60)
-    if готово.returncode != 0:
-        raise RuntimeError(f"git {' '.join(доводы)}: {готово.stderr.strip()}")
-    return готово.stdout.strip()
 
 
 def заменить_раз(версия: dict, было: str, стало: str) -> dict:
@@ -193,10 +190,10 @@ def положить_релиз(исток: Path, обновлятор: dict, м
         раскладчик.write_text(LAYOUT_STUB, encoding="utf-8")
         раскладчик.chmod(0o755)
     (исток / "harness" / "версия.txt").write_text(метка + "\n", encoding="utf-8")
-    гит("add", "-A", где=исток)
-    гит("commit", "-q", "-m", f"релиз {метка}", где=исток)
-    гит("push", "-q", "origin", "master", где=исток)
-    return гит("rev-parse", "HEAD", где=исток)
+    git(исток, "add", "-A")
+    git(исток, "commit", "-q", "-m", f"релиз {метка}")
+    git(исток, "push", "-q", "origin", "master")
+    return git(исток, "rev-parse", "HEAD")
 
 
 class Стенд:
@@ -206,14 +203,14 @@ class Стенд:
         self.корень = Path(tempfile.mkdtemp(prefix="proba-update-relaunch-"))
         к = self.корень
         публичный = к / "public.git"
-        гит("init", "-q", "--bare", "-b", "master", str(публичный), где=к)
+        git(к, "init", "-q", "--bare", "-b", "master", str(публичный))
         исток = к / "src"
-        гит("clone", "-q", str(публичный), str(исток), где=к)
-        гит("config", "user.email", "proba@harness", где=исток)
-        гит("config", "user.name", "proba", где=исток)
+        git(к, "clone", "-q", str(публичный), str(исток))
+        git(исток, "config", "user.email", "proba@harness")
+        git(исток, "config", "user.name", "proba")
         self.коммит_а = положить_релиз(исток, релиз_а, "А")
         self.пакет = к / "package"
-        гит("clone", "-q", str(публичный), str(self.пакет), где=к)
+        git(к, "clone", "-q", str(публичный), str(self.пакет))
         self.коммит_б = положить_релиз(исток, релиз_б, "Б")
 
         self.проект = к / "project"
@@ -302,11 +299,10 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
         """Прошлый законченный полный прогон ворот установки: проверки и итог за ними."""
         # Основа судится по sha итога и HEAD проекта: проект стенда — свой репозиторий с одним коммитом.
         if not (self.проект / ".git").exists():
-            гит("init", "-q", "-b", "master", где=self.проект)
-            гит("-c", "user.email=p@h", "-c", "user.name=proba", "add", "-A", где=self.проект)
-            гит("-c", "user.email=p@h", "-c", "user.name=proba", "commit", "-q", "-m", "стенд",
-                где=self.проект)
-        sha = гит("rev-parse", "HEAD", где=self.проект)
+            git(self.проект, "init", "-q", "-b", "master")
+            git(self.проект, "-c", "user.email=p@h", "-c", "user.name=proba", "add", "-A")
+            git(self.проект, "-c", "user.email=p@h", "-c", "user.name=proba", "commit", "-q", "-m", "стенд")
+        sha = git(self.проект, "rev-parse", "HEAD")
         конец = datetime.now().astimezone() - давность
         прогон = f"{(конец - timedelta(minutes=30)).isoformat(timespec='seconds')} 4242"
         with open(self.журналы / "gates-timing.jsonl", "a", encoding="utf-8") as журнал:
@@ -332,7 +328,7 @@ with open(журналы / "ворота-итог.jsonl", "a", encoding="utf-8")
         return self.версия.read_text(encoding="utf-8") if self.версия.is_file() else ""
 
     def пакет_на(self) -> str:
-        return гит("rev-parse", "HEAD", где=self.пакет)
+        return git(self.пакет, "rev-parse", "HEAD")
 
     def убрать(self) -> None:
         shutil.rmtree(self.корень, ignore_errors=True)
@@ -623,11 +619,11 @@ def случай_р9():
         shutil.copytree(HERE, скрипты, ignore=shutil.ignore_patterns("__pycache__", "*.log"),
                         symlinks=True)
         shutil.copytree(CONFIG, пакет / "harness" / "config")
-        гит("init", "-q", "-b", "master", где=пакет)
-        гит("add", "-A", где=пакет)
-        гит("-c", "user.email=proba@harness", "-c", "user.name=proba",
-            "commit", "-q", "-m", "релиз", где=пакет)
-        коммит = гит("rev-parse", "HEAD", где=пакет)
+        git(пакет, "init", "-q", "-b", "master")
+        git(пакет, "add", "-A")
+        git(пакет, "-c", "user.email=proba@harness", "-c", "user.name=proba",
+            "commit", "-q", "-m", "релиз")
+        коммит = git(пакет, "rev-parse", "HEAD")
         извлечение = корень / "harness-update-new-proba"
         извлечение.mkdir()
         архив = subprocess.run(["git", "archive", "--format=tar", коммит, "--",

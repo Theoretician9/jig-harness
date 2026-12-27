@@ -52,14 +52,6 @@ export PATH="$T/tmux-bin:$PATH"
 # чужого случая. Стенду — пустая проба.
 printf '#!/bin/sh\nexit 0\n' > "$T/self-prompt-live.sh"
 export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
-# Прогон, убитый KILL-ом, ловушку не зовёт: панель сама гасит свой сервер,
-# когда прогона или каталога стенда не стало. Сервер — по pid из $TMUX панели:
-# сокет к тому мигу может уйти вместе с каталогом. Сторож отвязан двойным
-# fork: потомок claude в панели сторож сессий читал бы как работу агента.
-pane_cmd() {  # $1 = команда панели → она же со сторожем жизни стенда
-    printf '( { while kill -0 %s && [ -d %q ]; do sleep 2; done; s=${TMUX#*,}; kill "${s%%%%,*}"; } >/dev/null 2>&1 & ); %s' \
-        "$$" "$T" "$1"
-}
 cleanup() { "$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -128,7 +120,7 @@ TG_CHAT_ID=""
 TG_TOKEN_FILE="/nonexistent"
 CONF
 
-tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude 3600")"
+tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude 3600")"
 wait_for 60 stand_agent_up "$PANE" \
     || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }
 
@@ -319,14 +311,14 @@ run
 check "1 0" "$(grep -c 'лимит (срок не назван) — пинка не трачу' "$T/log/warden.out") $(grep -c '^.*немота .* смена ответила, что ждёт' "$T/log/warden.out")" \
     "П9з: после «жду» упёрлась в лимит — будит лимитная ветка, «жду» её не держит"
 idle_again 46; reply 45 "Беру следующую карточку."; touched 45
-tmux respawn-pane -k -t "$PANE" "$(pane_cmd "printf %s \"\$(cat '$HERE/fixtures/pane-question/dialog-ask-80x24.txt')\"; exec $T/claude 3600")"
+tmux respawn-pane -k -t "$PANE" "$(stand_pane_cmd "printf %s \"\$(cat '$HERE/fixtures/pane-question/dialog-ask-80x24.txt')\"; exec $T/claude 3600")"
 question_up() { stand_agent_up "$PANE" && python3 "$HERE/lib/pane_question.py" own "$PANE" | grep -c . >/dev/null; }
 wait_for 60 question_up || { echo "ПЛОХО: вопрос в панели стенда не узнан — проверять нечего"; exit 1; }
 check нет "$(more_kicks)" "П9и: смена стоит на вопросе в своём окне — пинка нет"
 check "1 0 0" "$(said 'Смена стоит на вопросе') $(said 'в tmux-панели не claude') $(said 'Работа встала')" \
     "П9и: владельцу сказано о вопросе, а не «выпал в оболочку» и не «причина не названа»"
 check "1 1" "$(grep -c 'своём окне — не пинаю' "$T/log/warden.out") $(grep -c 'своём окне — не бужу' "$T/log/warden.out")" "П9и: причина молчания названа обеими ветками"
-tmux respawn-pane -k -t "$PANE" "$(pane_cmd "exec $T/claude 3600")"
+tmux respawn-pane -k -t "$PANE" "$(stand_pane_cmd "exec $T/claude 3600")"
 wait_for 60 stand_agent_up "$PANE" || { echo "ПЛОХО: подставной агент не вернулся в панель"; exit 1; }
 idle_again 46; reply 45 "Беру следующую карточку."; touched 45
 check да "$(more_kicks)" "П9б: настоящий простой: ответила «беру» и встала — пинок повторяется"

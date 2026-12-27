@@ -26,6 +26,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+from stand import git_with  # noqa: E402
 
 ROOT = config.корень_дерева(__file__)
 CONFIG = ROOT / "harness" / "config"
@@ -283,13 +284,11 @@ def probe_owner_senders_readers(stand: Path):
           f"report-digest: ключ-карточка слоя виден, запись файла заменяет пакетную: {out.strip()[-300:]}")
 
 
-def git(repo: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(HOME=str(repo), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    done = subprocess.run(["git", "-C", str(repo), "-c", "user.name=proba", "-c", "user.email=proba@stand",
-                           "-c", "core.hooksPath=/dev/null", *args], env=env, capture_output=True, text=True,
-                          timeout=60, check=True)
-    return done.stdout.strip()
+# Дом — /dev/null: настройки и список игнора машины не читаются.
+STAND_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+STAND_ENV.update(HOME=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+git = git_with(config=("user.name=proba", "user.email=proba@stand", "core.hooksPath=/dev/null"),
+               env=STAND_ENV, inherit_env=False, timeout=60)
 
 
 def make_repo(repo: Path, files: dict) -> Path:

@@ -26,7 +26,7 @@ watchdog при этом выключен: замолкни агент поср�
 потолок из pipeline.yaml → пачка).
 `--запустить [N] [--все]` — до N задач, которые можно отдать помощникам сейчас: они не
 пересекаются файлами между собой, с живыми помощниками и с ветками очереди слияния; рядом —
-почему остальные не готовы. Отбор — lib/parallel_tasks.py; `приоритет` и `пауза` — work-plan.yaml.
+почему остальные не готовы. `--поезд` — строка сводки: стоит ли поезд выпусков. Отбор — lib/parallel_tasks.py; `приоритет` и `пауза` — work-plan.yaml.
 """
 from pathlib import Path
 import datetime
@@ -59,8 +59,7 @@ import yaml_fast                                         # noqa: E402
 # этого — вес разводит только карточки одного яруса. Сделанная test (без
 # провала проверки) идёт последним ярусом и головой не бывает никогда: её
 # остаточный свободный пункт виден в списке, но работой «сейчас» не считается.
-# Стоящий поезд выше начатого: выкаты — цель владельца «первым» (случай 07.12:
-# 37 отказов чек-листа, а голова звала начатую карточку документов).
+# Стоящий поезд выше начатого: выкаты — цель владельца «первым».
 ЯРУС_ПОЕЗДА = -1
 ЯРУС_НАЧАТОЙ = 0
 ЯРУС_ОТКРЫТОЙ = 1
@@ -356,13 +355,47 @@ def _источник_метка(задача: dict) -> float:
     return max(значения) if значения else 0.0
 
 
-def отказов_подряд(журнал: Path) -> int:
-    """Отказов дня поезда (train.day refused) после последнего его ok."""
+def train_days(rule: dict) -> list[dict]:
+    """Записи дня поезда (train.day) из журнала правила «поезд_стоит»."""
+    return [r for r in _конверты(Path(конф.log_dir()) / rule["журнал"]) if r.get("event") == "train.day"]
+
+
+def отказов_подряд(days: list[dict]) -> int:
+    """Отказов дня поезда подряд в конце журнала; любой иной исход счёт обнуляет."""
     итог = 0
-    for запись in _конверты(журнал):
-        if запись.get("event") == "train.day":
-            итог = итог + 1 if запись.get("outcome") == "refused" else 0
+    for запись in days:
+        итог = итог + 1 if запись.get("outcome") == "refused" else 0
     return итог
+
+
+def quarantine_cards(rule: dict) -> tuple[set, str]:
+    """Карточки карантина ворот и причина, если файл не прочитан: «не прочитал» — не «пусто»."""
+    root = Path(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
+    try:
+        body = yaml_fast.load((root / rule["карантин"]).read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        return set(), ""
+    except (OSError, yaml.YAMLError) as error:
+        return set(), f"карантин не прочитан ({rule['карантин']}: {type(error).__name__})"
+    return {entry.get("карточка") for entry in body.get("карантин") or []}, ""
+
+
+def train_line(rule: dict) -> str:
+    """Строка о поезде для сводки старта смены: то же правило, что поднимает держателей."""
+    journal = Path(конф.log_dir()) / rule["журнал"]
+    if journal.exists():
+        journal.open().close()      # нечитаемый журнал — отказ вызова, а не «журнала нет»
+    days = train_days(rule)
+    if not days:
+        return "поезд: журнала нет"
+    last = next((r["ts"] for r in reversed(days) if r["data"].get("решение") == "выпуск"), "не было")
+    refused = отказов_подряд(days)
+    if refused < rule["отказов"]:
+        return f"поезд: последний выпуск {last}"
+    reason = days[-1]["data"].get("причина") or "?"
+    unread = quarantine_cards(rule)[1]
+    return (f"⚠ ПОЕЗД СТОИТ: последний выпуск {last}, отказов {refused}, причина: {reason}"
+            + (f"; {unread} — держатели только по тревогам" if unread else ""))
 
 
 def держат_поезд(data: dict, наст: dict) -> dict[str, int]:
@@ -374,15 +407,12 @@ def держат_поезд(data: dict, наст: dict) -> dict[str, int]:
     правило = наст.get("поезд_стоит") or {}
     if not правило:
         return {}
-    отказов = отказов_подряд(Path(конф.log_dir()) / правило["журнал"])
+    отказов = отказов_подряд(train_days(правило))
     if отказов < правило["отказов"]:
         return {}
-    корень = Path(конф.конфиг().get("PROJECT_DIR") or Path(__file__).resolve().parent.parent)
-    try:
-        карантин = yaml_fast.load((корень / правило["карантин"]).read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        карантин = {}
-    ид = {з.get("карточка") for з in карантин.get("карантин") or []}
+    ид, unread = quarantine_cards(правило)
+    if unread:
+        print(f"work-queue: {unread} — держатели поезда только по тревогам", file=sys.stderr)
     тревоги = tuple(карточки_общие.ALERT_SOURCE_PREFIX + п for п in правило.get("тревоги") or [])
     ид |= {т.get("id") for line in data.get("lines") or [] for т in line.get("tasks") or []
            if тревоги and str(т.get("источник") or "").startswith(тревоги)}
@@ -1845,6 +1875,9 @@ def порядок_самотест() -> bool:
 if __name__ == "__main__":
     if "--selftest" in sys.argv[1:]:
         sys.exit(selftest())
+    if "--поезд" in sys.argv[1:]:
+        print(train_line(настройки()["поезд_стоит"]))
+        sys.exit(0)
     if len(sys.argv) < 2:
         print("нужен путь к dev-map.yaml", file=sys.stderr)
         sys.exit(2)

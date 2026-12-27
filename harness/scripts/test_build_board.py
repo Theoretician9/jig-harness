@@ -29,6 +29,7 @@ LOG_DIR, свой PANEL_STATE_DIR, свой harness.conf. Живая карта 
 Последняя строка: «ДОСКА: путей N, неудач M»; код 0 — все пути зелёные.
 """
 import contextlib
+import functools
 import importlib.util
 import io
 import json
@@ -43,6 +44,10 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
+stand_git = git_with(config=("user.name=p", "user.email=p@p"))
 TMP = Path(tempfile.mkdtemp(prefix="test-build-board-"))
 ROOT = TMP / "repo"
 LOGS = TMP / "log"
@@ -220,10 +225,7 @@ put(".tasks/t.allpapers/журнал.md", LONG)
 (LOGS / "inbox" / "обработано" / f"{SOURCE_ID}.txt").write_text(LONG, encoding="utf-8")
 
 
-def git_root(*args: str) -> str:
-    done = subprocess.run(["git", "-C", str(ROOT), "-c", "user.name=p", "-c", "user.email=p@p",
-                           *args], check=True, capture_output=True, text=True)
-    return done.stdout.strip()
+git_root = functools.partial(stand_git, ROOT)
 
 
 # Шаг «мутации» читает историю git корня бумаг (acceptance.mutation_paper_debts),
@@ -977,9 +979,7 @@ FP = TMP / "fp-repo"
 FP.mkdir()
 
 
-def git_fp(*args: str) -> None:
-    subprocess.run(["git", "-C", str(FP), "-c", "user.name=p", "-c", "user.email=p@p",
-                    *args], check=True, capture_output=True)
+git_fp = functools.partial(stand_git, FP)
 
 
 git_fp("init", "-q")

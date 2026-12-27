@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from stand import git_with  # noqa: E402
 
-BIN =Path(os.environ.get("HOST_INDEPENDENCE_BIN")
+BIN = Path(os.environ.get("HOST_INDEPENDENCE_BIN")
            or ROOT / "scripts" / "check-host-independence.py")
 GATES_SH = Path(os.environ.get("HOST_SCOPE_GATES_SH") or ROOT / "scripts" / "gates.sh")
 SAMPLE_CONF = Path(os.environ.get("HOST_SCOPE_SAMPLE_CONF")

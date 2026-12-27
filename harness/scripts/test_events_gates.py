@@ -64,7 +64,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from stand import git_with  # noqa: E402
 
-GATE =os.environ.get("HARNESS_EVENT_WRITERS") or str(ROOT / "scripts" / "check-event-writers.py")
+GATE = os.environ.get("HARNESS_EVENT_WRITERS") or str(ROOT / "scripts" / "check-event-writers.py")
 CLI = os.environ.get("HARNESS_EVENTS_CLI") or str(ROOT / "scripts" / "events.py")
 SECRETS_GATE = ROOT / "scripts" / "check-secret-in-logs.py"
 LIVE_REGISTRY = ROOT / "harness" / "config" / "journals.yaml"

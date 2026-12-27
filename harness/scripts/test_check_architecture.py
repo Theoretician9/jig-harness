@@ -47,6 +47,9 @@ from pathlib import Path
 import yaml
 
 ЗДЕСЬ = Path(__file__).resolve().parent
+sys.path.insert(0, str(ЗДЕСЬ / "lib"))
+from stand import git_with  # noqa: E402
+
 КОРЕНЬ = ЗДЕСЬ.parent
 СТОРОЖ = Path(os.environ.get("CHECK_ARCHITECTURE_SRC") or ЗДЕСЬ / "check-architecture.py")
 ЧИТАТЕЛИ = ("map-from-message.py", "check-pipeline.py")
@@ -199,11 +202,8 @@ if (СТОРОЖ.parent / "lib").is_dir():
 ЧИСТОЕ = {к: з for к, з in os.environ.items() if not к.startswith(ЧУЖИЕ)}
 
 
-def git_стенда(*доводы: str) -> None:
-    subprocess.run(["git", "-c", "user.name=проба", "-c", "user.email=proba@localhost",
-                    "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=master",
-                    *доводы], cwd=str(ДЕРЕВО), env=ЧИСТОЕ, check=True,
-                   capture_output=True, timeout=60)
+stand_git = git_with(config=("user.name=проба", "user.email=proba@localhost", "core.hooksPath=/dev/null",
+                             "init.defaultBranch=master"), env=ЧИСТОЕ, inherit_env=False, timeout=60)
 
 
 def conf_текст(ключи: dict) -> str:
@@ -212,9 +212,9 @@ def conf_текст(ключи: dict) -> str:
 
 ДРЕВЕСНЫЙ.write_text(conf_текст({"ARCHITECTURE_PART_LEVEL_CEILING": ПОТОЛОК_MASTER}),
                      encoding="utf-8")
-git_стенда("init", "-q")
-git_стенда("add", "harness/config/harness.conf")
-git_стенда("commit", "-q", "-m", "база потолка")
+stand_git(ДЕРЕВО, "init", "-q")
+stand_git(ДЕРЕВО, "add", "harness/config/harness.conf")
+stand_git(ДЕРЕВО, "commit", "-q", "-m", "база потолка")
 
 
 def выложить(данные: dict) -> tuple[Path, dict]:

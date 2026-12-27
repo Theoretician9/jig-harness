@@ -20,6 +20,10 @@ import tempfile
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
+git = git_with(check=False, timeout=30)
 путей = неудач = 0
 
 
@@ -42,15 +46,10 @@ def путь_плохо(текст: str) -> None:
 спец.loader.exec_module(версия)
 
 
-def гит(*доводы, где=None):
-    return subprocess.run(["git", *доводы], cwd=где, capture_output=True,
-                          text=True, timeout=30)
-
-
 def коммит(репо: Path, текст: str) -> str:
-    гит("add", "-A", где=репо)
-    гит("commit", "-q", "-m", текст, где=репо)
-    return гит("rev-parse", "--short", "HEAD", где=репо).stdout.strip()
+    git(репо, "add", "-A")
+    git(репо, "commit", "-q", "-m", текст)
+    return git(репо, "rev-parse", "--short", "HEAD")
 
 
 def двор() -> tuple:
@@ -59,9 +58,9 @@ def двор() -> tuple:
     пакет, сборка = врем / "пакет", врем / "сборка"
     for репо in (пакет, сборка):
         репо.mkdir()
-        гит("init", "-q", "-b", "master", str(репо))
-        гит("config", "user.email", "проба@харнес", где=репо)
-        гит("config", "user.name", "проба", где=репо)
+        git(None, "init", "-q", "-b", "master", str(репо))
+        git(репо, "config", "user.email", "проба@харнес")
+        git(репо, "config", "user.name", "проба")
     (пакет / "harness" / "demons").mkdir(parents=True)
     (пакет / "harness" / "demons" / "backup.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     коммит(пакет, "первый механизм")
@@ -85,10 +84,10 @@ try:
 
     # Сборка получает релиз: коммит с ТЕМ ЖЕ заголовком, что пишет
     # publish.sh (его же читает update.py), и тег.
-    хэш = гит("rev-parse", "--short", "HEAD", где=пакет).stdout.strip()
+    хэш = git(пакет, "rev-parse", "--short", "HEAD")
     (сборка / "VERSION").write_text("0.1.0\n", encoding="utf-8")
     коммит(сборка, f"версия от 2026-09-01, пакет {хэш}")
-    гит("tag", "-a", "v0.1.0", "-m", "релиз", где=сборка)
+    git(сборка, "tag", "-a", "v0.1.0", "-m", "релиз")
 
     print("── минор: появился новый механизм ──")
     (пакет / "harness" / "demons" / "новый.sh").write_text("#!/bin/sh\n", encoding="utf-8")
@@ -105,9 +104,9 @@ try:
 
     print("── патч: правка существующего ──")
     (сборка / "VERSION").write_text("0.2.0\n", encoding="utf-8")
-    хэш = гит("rev-parse", "--short", "HEAD", где=пакет).stdout.strip()
+    хэш = git(пакет, "rev-parse", "--short", "HEAD")
     коммит(сборка, f"версия от 2026-09-02, пакет {хэш}")
-    гит("tag", "-a", "v0.2.0", "-m", "релиз", где=сборка)
+    git(сборка, "tag", "-a", "v0.2.0", "-m", "релиз")
     (пакет / "harness" / "demons" / "backup.sh").write_text("#!/bin/sh\necho\n", encoding="utf-8")
     коммит(пакет, "копия считает свой возраст")
     ответ = версия.следующая(пакет, сборка, ДАННЫЕ)
@@ -117,7 +116,7 @@ try:
         путь_плохо(f"правка дала {ответ['следующая']}: {ответ['почему']}")
 
     print("── переименование не возможность ──")
-    гит("mv", "harness/demons", "harness/demoni", где=пакет)
+    git(пакет, "mv", "harness/demons", "harness/demoni")
     коммит(пакет, "каталог демонов переименован")
     ответ = версия.следующая(пакет, сборка, ДАННЫЕ)
     if ответ["следующая"] == "0.2.1":
@@ -171,8 +170,8 @@ try:
     print("── журнал переживает rsync --delete сборщика ──")
     # Условие создаём боевым способом: сборщик зовёт именно rsync -a --delete,
     # и артефакты релиза, которых нет в пакете, он сносит.
-    гит("add", "-A", где=сборка)
-    гит("commit", "-q", "-m", "версия от 2026-09-03, пакет ноль", где=сборка)
+    git(сборка, "add", "-A")
+    git(сборка, "commit", "-q", "-m", "версия от 2026-09-03, пакет ноль")
     subprocess.run(["rsync", "-a", "--delete", "--exclude", ".git",
                     str(пакет) + "/", str(сборка) + "/"], timeout=60)
     if (сборка / "CHANGELOG.md").exists():

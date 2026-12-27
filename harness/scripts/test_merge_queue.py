@@ -1354,7 +1354,7 @@ def case_t8_fast_lane_map_lock_busy(tmp: Path) -> None:
     check("т8: слияние пробовали дважды (повтор 1)", 2, tries.count("tip"))
 
 
-ARCHIVE ="docs/dev-map-archive.yaml"
+ARCHIVE = "docs/dev-map-archive.yaml"
 ARCHIVE_TEXT = "lines:\n- id: l1\n  tasks:\n  - id: t0\n    status: done\n"
 KEEPS_TASKS_HOOK = ("#!/usr/bin/env bash\n"
                     "git diff --cached --name-only | python3 scripts/check-map-keeps-tasks.py\n")

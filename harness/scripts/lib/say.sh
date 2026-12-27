@@ -36,6 +36,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ] && [ "${1:-}" = "--selftest" ]; then
     d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     selftest_expect "$(say привет | sed -E 's/^[0-9-]+ [0-9:]+  //')" "привет" "stdout"
     selftest_expect "$(SAY_TAG=svc say раз | sed -E 's/^[0-9T:+-]+ //')" "svc: раз" "метка"
+    # Срезка времени шаблоном не видит его формата; стоящие часы дают сверить строку целиком.
+    selftest_expect "$(export TZ=UTC-5; date() { command date -d @1000000000 "$@"; }; say раз; SAY_TAG=svc say два)" \
+        "$(printf '%s\n' '2001-09-09 06:46:40  раз' '2001-09-09T06:46:40+05:00 svc: два')" "формат времени"
     selftest_expect "$(SAY_TAG=svc SAY_DATE=+%Y say раз)" "$(date +%Y) svc: раз" "свой формат"
     out=$(SAY_LOG="$d/j.log" say два)
     selftest_expect "$out" "" "в файл — тишина в stdout"

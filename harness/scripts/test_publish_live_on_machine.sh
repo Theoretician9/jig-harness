@@ -18,6 +18,8 @@
 #   * счёт среза (TRAIN_SELECTED, TRAIN_RED) живой выборкой не затирается — его пишет
 #     журнал поезда;
 #   * срез красный — живая выборка не гоняется (поезд уже стоит);
+#   * живая выборка не ждёт места пула тяжёлых прогонов и ключа кэша не считает:
+#     она секундная, а чек-лист зовёт её до метки выпуска, где доли мест у поезда ещё нет;
 #   * без gates-live.yaml — живой выборки нет, gates.sh зовётся один раз (в срезе).
 #
 # Функции publish.sh проба берёт РАЗБОРОМ исходника (все функции верхнего уровня и
@@ -67,6 +69,10 @@ yard() {  # $1=двор $2=текст gates-live.yaml (пусто — файла
     local d="$1" p="$1/проект"
     mkdir -p "$p/scripts" "$p/harness/config" "$d/лог" "$d/живой-пакет" "$d/вид-пакета"
     { printf 'D="%s"\n' "$d"; cat <<'SH'
+# Как боевые ворота: без метки места — через обёртку пула (её кладёт случай 6).
+[ -n "${HEAVY_SLOT_HELD:-}" ] || [ ! -e "$D/heavy-slot.sh" ] \
+    || exec bash "$D/heavy-slot.sh" -- bash "$0" "$@"
+echo "автовходы=${GATES_AUTO_INPUTS:-1}" > "$D/как-шла"
 echo "gates $*" >> "$D/звали"
 ONLY="${2:-}"; GREEN=0; RED=0; UNRUN=0
 cd "$(dirname "$0")/.." || exit 2
@@ -221,6 +227,38 @@ case_check "5: поезд зелёный" "есть" "$(has 'rc=0 состоян
 case_check "5: gates.sh позван один раз — в срезе, с обеими" "1 да" \
     "$(called "$PN") $(where_of "$PN" '--только правленая|срезовая --всё' | grep -q '/.claude/worktrees/release-train-' && echo да || echo нет)"
 case_check "5: «живое судится на машине: 0»" "есть" "$(has 'живое судится на машине: 0')"
+
+echo "── 6. БОЛЬНОЙ: все места пула заняты пробами, метки выпуска ещё нет ──"
+# Чек-лист поезда ждал бы места полчаса ради секундной проверки. Обёртка настоящая, пул
+# свой: одно место, его держит flock стенда.
+PP="$T/поезд-пул"
+yard "$PP" "$LIVE_YAML"
+mkdir -p "$PP/места/heavy-slots"
+ln -s "$HERE/heavy-slot.sh" "$PP/heavy-slot.sh"
+printf 'HEAVY_SLOTS=1\nREMOTE_RUNNER=\n' > "$PP/harness.conf"
+printf 'LOG_DIR=%s\n' "$PP/места" > "$PP/install.conf"
+in_pool() (  # $@=команда в среде своего пула, без унаследованного места и метки выпуска
+    unset HEAVY_SLOT_HELD HARNESS_IN_CHECKS_SLICE HARNESS_RELEASE_PID GATES_AUTO_INPUTS
+    export HARNESS_INSTALL_CONF="$PP/install.conf" HARNESS_CONF="$PP/harness.conf" LOG_DIR="$PP/места" HARNESS_LOG_DIR="$PP/места" HEAVY_SLOTS=1 \
+        HARNESS_RELEASE_MARK="$PP/места/release.mark" HARNESS_CHECKS_SLICE_CGROUP_FILE=/dev/null
+    "$@"
+)
+checklist_live_run() {  # train_live одна, как в чек-листе → «<код> <сколько раз позвана>»
+    PROJECT_DIR="$PP/проект"
+    TRAIN_PREV_PROJECT=$(git -C "$PROJECT_DIR" rev-parse HEAD~1)
+    TRAIN_SLICE_PROJECT=$(git -C "$PROJECT_DIR" rev-parse HEAD)
+    train_live "$PP/лог/живое.log" > /dev/null 2>&1
+    echo "$? $(called "$PP")"
+}
+: > "$PP/лог/живое.log"
+exec {POOL_FD}>"$PP/места/heavy-slots/1.lock"
+flock -n "$POOL_FD"
+case_check "6: стенд: заявка пробы при занятом месте ждёт (timeout 124)" "124" \
+    "$(in_pool timeout 5 bash "$PP/heavy-slot.sh" -- true > /dev/null 2>&1; echo $?)"
+case_check "6: живая выборка места не ждёт: код 0, позвана раз" "0 1" "$(in_pool checklist_live_run)"
+case_check "6: ключ кэша по автовходам не считается" "автовходы=0" \
+    "$(cat "$PP/как-шла" 2>/dev/null)"
+exec {POOL_FD}>&-
 
 [ "$CASES_PATHS" -gt 0 ] || { echo "FAIL: ни одного случая"; exit 1; }
 [ "$CASES_FAILED" -gt 0 ] && printf '%s\n' "$OUT" | tail -5 | sed 's/^/      последний ход: /'

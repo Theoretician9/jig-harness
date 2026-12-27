@@ -988,7 +988,7 @@ PYEOF
         source "$C/scripts/dispatcher-defs.sh"
         declare -F deliver_panel_comments >/dev/null || { echo "нет deliver_panel_comments в определениях" >&2; exit 1; }
         export CLAIM_DIR="$C" LOG_DIR="$C/log" HARNESS_PANEL_STATE="$C/panel"
-        COMMENTS_INTAKE="$C/intake.py"; COMMENTS_TIMEOUT=30; DISPATCH_LOG="$C/said"
+        COMMENTS_INTAKE="$C/intake.py"; COMMENTS_TIMEOUT=30; DISPATCH_LOG="$C/said"; SAY_LOG="$C/said"
         PANE_TMUX_TIMEOUT=10
         konf_iz_fajla() { return 1; }
         # Край — очередь нажатий под боевой дверью: $1 — шаг нажатий, $2 — текст.

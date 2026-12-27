@@ -45,7 +45,7 @@ trap 'rm -rf "$T"' EXIT
 # ── функции сторожа: вырезаются из файла по имени ───────────────────────────
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 # Разбор, а не список строк: пустой вырез — красный, а не «нечего проверять».
-FUNCS="say подавлен_кулдауном jlog tg_send alert_task alert_task_rc agent_prompt speed_judge_cfg speed_escalate speed_kick_step"
+FUNCS="подавлен_кулдауном jlog tg_send alert_task alert_task_rc agent_prompt speed_judge_cfg speed_escalate speed_kick_step"
 awk -v names="$FUNCS" '
     BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) want[list[i] "() {"] = 1 }
     !inside { for (k in want) if (index($0, k) == 1) { inside = 1; got[k] = 1; break } }
@@ -134,6 +134,7 @@ chmod +x "$PROJ/scripts/tg_send.sh" "$T/bin/tmux"
 cat > "$T/pass.sh" <<'EOF'
 set -uo pipefail
 source "$PANE_LIB"
+source "$SAY_LIB"
 source "$STAND/funcs.sh"
 source "$RELEASE_LIB"
 TMUX_KICKED=0
@@ -146,7 +147,7 @@ OWNER_WAITING="${OWNER_WAITING_STAND:-0}"
 speed_kick_step
 EOF
 unset TMUX TMUX_PANE
-STAND_ENV=(env PATH="$T/bin:$PATH" STAND="$T" PANE_LIB="$PANE_LIB" PROJECT_DIR="$PROJ"
+STAND_ENV=(env PATH="$T/bin:$PATH" STAND="$T" PANE_LIB="$PANE_LIB" SAY_LIB="$HERE/lib/say.sh" PROJECT_DIR="$PROJ"
     RELEASE_LIB="$RELEASE_LIB" HARNESS_RELEASE_MARK="$T/release.mark"
     LOG_DIR="$T/log" HARNESS_LOG_DIR="$T/log" ROTATION_LOG="$T/log/rotation.jsonl"
     HARNESS_PANEL_STATE="$T/panel" HARNESS_CONF="$T/harness.conf" HARNESS_INSTALL_CONF="$T/harness.conf"

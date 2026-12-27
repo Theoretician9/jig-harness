@@ -50,12 +50,10 @@ export LC_ALL=C.UTF-8
 # и определение стоит выше них. Пока `say` объявлялся рядом с циклом, всякий
 # его вызов из ранней функции (`otmetit_vnimanie`, `inbox_zhurnal`) в селфтесте
 # падал «say: command not found» и под `set -e` уносил весь прогон —
-# [[a-bash-function-called-before-definition]]. Каталог журнала берётся в МОМЕНТ
-# вызова, поэтому перенос вверх ничего не ломает.
-# Не lib/say.sh: журнал — $DISPATCH_LOG в момент вызова, а самотесты переставляют его по ходу
-# (SAY_LOG пришлось бы ставить рядом с каждым), и стенды проб кладут диспетчеру lib/ поштучно.
-# Переезд на say.sh — отдельной правкой: разрез диспетчера поведения не менял.
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" | tee -a "$DISPATCH_LOG"; }
+# [[a-bash-function-called-before-definition]].
+# Строка идёт и в журнал юнита, и в файл; SAY_LOG ставится рядом с каждым DISPATCH_LOG.
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/say.sh"
+SAY_TEE=1
 
 # Машинный журнал входящих (ревью кода 28.09.2026, C-1). Пишется ТЕМ ЖЕ jq -cn,
 # что и confirmations.jsonl, и там же, где входящее ложится в очередь: двери
@@ -246,7 +244,7 @@ if [ "${1:-}" = "--selftest" ]; then
     # владелец велит что-то удалить. Судится БОЕВАЯ функция, стенд — свой
     # каталог, боевой журнал проба не трогает.
     INBOX_LOG="$T/inbox.jsonl"
-    DISPATCH_LOG="$T/dispatcher.log"
+    DISPATCH_LOG="$T/dispatcher.log"; SAY_LOG="$DISPATCH_LOG"
     MSG_ID="551"; CHAT="1000000001"
     inbox_zhurnal "Удали дамп старого продукта из копии"
     итог "1" "$(grep -c '"message_id":"551"' "$INBOX_LOG" || true)" \
@@ -372,7 +370,7 @@ PY
          "БОЛЬНОЙ СЛУЧАЙ: «\"нет\" выкатывай» — отказ за кавычкой снимает согласие"
 
     # Запись в журнал согласий: вид — ровно тот, что сказал судья.
-    CONFIRM_LOG="$T/confirmations.jsonl"; DISPATCH_LOG="$T/dispatcher.log"; MSG_ID="901"
+    CONFIRM_LOG="$T/confirmations.jsonl"; DISPATCH_LOG="$T/dispatcher.log"; SAY_LOG="$DISPATCH_LOG"; MSG_ID="901"
     zapisat_soglasiya "$(согласие_владельца 'Да, отправляй на гит
 да, выкатывай на прод
 да
@@ -494,7 +492,7 @@ STUB
         (
             set -euo pipefail
             COMMENTS_INTAKE="$T/intake-stub.py"; COMMENTS_TIMEOUT=2; TMUX_SESSION="harness-selftest-comments"
-            DISPATCH_LOG="$T/said"; : > "$T/said"; : > "$T/marks"; : > "$T/kicks"
+            DISPATCH_LOG="$T/said"; SAY_LOG="$DISPATCH_LOG"; : > "$T/said"; : > "$T/marks"; : > "$T/kicks"
             export STUB_MODE="$1" STUB_MARKS="$T/marks" HARNESS_PANEL_STATE="$T/двор-$3"
             mkdir -p "$HARNESS_PANEL_STATE"
             if [ "$3" = да ]; then python3 "$PAUSE_PY" --поставить проба >/dev/null; fi
@@ -569,6 +567,7 @@ CONFIRM_LOG="$LOG_DIR/confirmations.jsonl"
 # только парой: здесь и в ЖУРНАЛ_ВХОДЯЩИХ библиотеки.
 INBOX_LOG="$LOG_DIR/inbox.jsonl"
 DISPATCH_LOG="$LOG_DIR/tg-dispatcher.log"
+SAY_LOG="$DISPATCH_LOG"
 OFFSET_FILE="$LOG_DIR/tg_offset"
 PROCESSING_FILE="$LOG_DIR/tg_processing"
 # Лок — в каталоге СЕРВИСНЫХ локов (К-1б, конвенция SERVICE_LOCKS_SUBDIR):

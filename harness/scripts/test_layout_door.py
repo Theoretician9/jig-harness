@@ -2688,13 +2688,11 @@ def real_history_table() -> str:
 HISTORY_TABLE = real_history_table()
 
 
-def git_env(index: Path | None = None) -> dict:
+def git_env() -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_AUTHOR_NAME="стенд", GIT_AUTHOR_EMAIL="stand@example.invalid",
                GIT_COMMITTER_NAME="стенд", GIT_COMMITTER_EMAIL="stand@example.invalid",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    if index is not None:
-        env["GIT_INDEX_FILE"] = str(index)
     return env
 
 

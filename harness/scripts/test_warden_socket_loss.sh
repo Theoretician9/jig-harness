@@ -179,7 +179,7 @@ warden_call() {  # $1=корень дерева $2=LOG_DIR $3..=функция �
         AGENT_PROC_ROOT="$root" AGENT_MAINPID=0 AGENT_UNIT="w1t-no-such-unit" \
         AGENT_USER="$(id -un)" TG_CHAT_ID="" TG_TOKEN_FILE=/nonexistent \
         bash -c 'set -euo pipefail
-                 source "$1/lib/config.sh"; source "$1/lib/pane.sh"; source "$2"
+                 source "$1/lib/config.sh"; source "$1/lib/pane.sh"; source "$1/lib/say.sh"; source "$2"
                  shift 2; "$@"' _ "$HERE" "$FUNCS" "$@" >> "$STAND/warden.out" 2>&1
     echo $?
 }

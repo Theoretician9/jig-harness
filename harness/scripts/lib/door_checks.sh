@@ -66,8 +66,8 @@ STACK_CHECK_MIN_FREE_GB - int0
 STACK_CHECK_LOAD_MAX_PER_CPU - number
 STACK_CHECK_LOAD_WAIT_SEC 600 int
 STACK_CHECK_PARALLEL 1 int"
-# Рост процессорного времени контейнера за окно опроса (10 с), который считается работой:
-# сам опрос через docker exec тоже тратит процессор контейнера, и любой рост сбрасывал бы тишину.
+# Рост процессорного времени контейнера за окно опроса (10 с), который считается работой: фоновая
+# мелочь контейнера и запасной опрос через docker exec тоже тратят процессор и сбрасывали бы тишину.
 DCHK_BUSY_USEC=200000
 # Хронический флейк: один и тот же тест флейкует в стольких запусках набора подряд
 # (по flaky-runs.jsonl) — набор красный, пока флейк не разобран. Ключ набора
@@ -398,7 +398,7 @@ dchk_wait_host() {
 }
 
 # Шёл ли набор за окно опроса: вырос журнал или процессорное время контейнеров. Процессор
-# читается, только когда журнал молчит: docker exec под нагрузкой хоста стоит секунды. Первое
+# читается, только когда журнал молчит: вызов docker под нагрузкой хоста стоит секунды. Первое
 # чтение (DCHK_CPU_USEC=0) засчитывается ходом — это просто начало. Размер, а не mtime: mtime
 # секундный, и его двигает пустая запись.
 dchk_progressed() {  # $1 = лог набора
@@ -500,9 +500,21 @@ dchk_watched() {  # $1 = куда stdout, $2 = журнал (stderr и прис�
     return "$rc"
 }
 
+# Файл $2 cgroup контейнера $1 — с хоста, драйвер cgroup systemd или cgroupfs: docker exec тратит
+# процессор того же контейнера, и под нагрузкой хоста опрос сам обнулял бы тишину. Иная раскладка
+# (rootless, дверь в контейнере) — через exec.
+dchk_cgroup_file() {
+    local id dir root=${DEPLOY_CHECK_CGROUP_ROOT:-/sys/fs/cgroup}
+    id=$(timeout 10 docker inspect --format '{{.Id}}' "$1" 2>/dev/null </dev/null 6>&-) || id=""
+    for dir in "system.slice/docker-$id.scope" "docker/$id"; do
+        [ -z "$id" ] || ! cat "$root/$dir/$2" 2>/dev/null || return 0
+    done
+    timeout 10 docker exec "$1" cat "/sys/fs/cgroup/$2" 2>/dev/null </dev/null 6>&-
+}
+
 # Поле $2 файла $3 cgroup контейнера $1; нет файла (cgroup v1) или контейнера — 0.
 dchk_cgroup_field() {
-    timeout 10 docker exec "$1" cat "/sys/fs/cgroup/$3" 2>/dev/null </dev/null 6>&- \
+    dchk_cgroup_file "$1" "$3" \
         | awk -v f="$2" '$1 == f {n = $2} END {print n + 0}'
 }
 dchk_oom_count() { dchk_cgroup_field "$DCHK_CONT" oom_kill memory.events; }

@@ -169,6 +169,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git_with  # noqa: E402
+
 # Дверь пробы мутаций: путь к копии сборщика; нет переменной — сборщик рядом с пробой.
 REPORT = Path(os.environ.get("HARNESS_STATUS_REPORT_UNDER_TEST") or HERE / "status-report.py")
 TG_SEND_FILES = ("tg_send.sh", "limit_mark.py", "check-channel-messages.py", "language-level.py")
@@ -2931,20 +2934,16 @@ def case_lies_family_child_over_umbrella(stand: Path) -> None:
 OWN_COPY = "Копия-проба"
 
 
-def stand_git(root: Path, *args: str, moment: str = "", author: str = "proba") -> None:
-    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-    if moment:
-        env.update(GIT_AUTHOR_DATE=moment, GIT_COMMITTER_DATE=moment)
-    subprocess.run(["git", *GIT_STAND, "-c", f"user.name={author}", "-C", str(root), *args],
-                   check=True, capture_output=True, env=env)
+GIT_CONFIG = GIT_STAND[1::2]
+stand_git = git_with(config=GIT_CONFIG, env={"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def release_stand(root: Path, tags: list) -> None:
     """Публичная сборка стенда: на каждый (тег, ISO) — коммит и аннотированный тег этим временем."""
     git_stand(root, [])
     for tag, moment in tags:
-        stand_git(root, "commit", "-q", "--allow-empty", "-m", tag, moment=moment)
-        stand_git(root, "tag", "-a", tag, "-m", f"релиз {tag}", moment=moment)
+        stand_git(root, "commit", "-q", "--allow-empty", "-m", tag, date=moment)
+        stand_git(root, "tag", "-a", tag, "-m", f"релиз {tag}", date=moment)
 
 
 def mail_stand(root: Path, letters: list) -> None:
@@ -2954,7 +2953,8 @@ def mail_stand(root: Path, letters: list) -> None:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(rel + "\n", encoding="utf-8")
         stand_git(root, "add", "--", rel)
-        stand_git(root, "commit", "-q", "-m", f"письмо {rel}", moment=moment, author=author)
+        stand_git(root, "commit", "-q", "-m", f"письмо {rel}", date=moment,
+                  config=(*GIT_CONFIG, f"user.name={author}"))
     stand_git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 
@@ -3128,8 +3128,8 @@ def case_human_map_record_not_work(stand: Path) -> None:
     (root / "dev-map.yaml").write_text("lines: []\n", encoding="utf-8")
     stand_git(root, "add", "--", "dev-map.yaml")
     stand_git(root, "commit", "-q", "-m", "Карта: hr.lie-evo — запись evolution-net.py\n\nDev-Map: hr.lie-evo",
-              moment=at(30))
-    stand_git(root, "commit", "-q", "--allow-empty", "-m", "Сеть: код\n\nDev-Map: hr.lie-real", moment=at(20))
+              date=at(30))
+    stand_git(root, "commit", "-q", "--allow-empty", "-m", "Сеть: код\n\nDev-Map: hr.lie-real", date=at(20))
     out, got = lies_report(stand, cards, [])
     PROBE.check("условие: настоящий коммит задачи делает её работой окна — она в ДЕЛАЕТСЯ",
                 cards["hr.lie-real"]["title"] in titles_in(got, HEADERS[1]), out)

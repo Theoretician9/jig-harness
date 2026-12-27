@@ -28,6 +28,8 @@ DISPATCHER="$ROOT/scripts/tg-dispatcher.sh"
 
 source "$ROOT/scripts/lib/selftest_cases.sh"
 source "$ROOT/scripts/lib/stand_sweep.sh"
+source "$ROOT/scripts/lib/test_helpers.sh"
+WAIT_FOR_STEP=0.2
 
 T=$(mktemp -d /tmp/proba-dispetcher-pobochnye-XXXXXX)
 echo $$ > "$T/owner"
@@ -115,15 +117,6 @@ open(ready, "w").close()
 server.serve_forever()
 PYEOF
 
-wait_for() {  # $1 = предел в секундах, остальное — условие
-    local limit=$1; shift
-    local end=$(( $(date +%s) + limit ))
-    while [ "$(date +%s)" -lt "$end" ]; do
-        "$@" && return 0
-        sleep 0.2
-    done
-    "$@"
-}
 count() { local n; n=$(grep -c "$@" 2>/dev/null); echo "${n:-0}"; }
 
 S="$T/stand"

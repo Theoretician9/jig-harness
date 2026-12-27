@@ -4,7 +4,7 @@
 Брошена — последний итог ветки не «слито» (или карточка карты пишет, что ветка ждёт слияния),
 ветки нет в заявках, взятых и держащихся (кроме держания из-за замка индекса), у неё есть коммиты, чьих тем нет в master (очередь
 сливает rebase'ом, sha меняется), и с итога и вершины прошло больше порога часов. Ветку,
-перенесённую в rb-ветку, судим по rb-ветке. Только читает: тревоги и событие — у дежурного
+перенесённую в rb-ветку, судим по rb-ветке, пока та не слита. Только читает: тревоги и событие — у дежурного
 очереди (merge-queue.py --дослужить), снимок для status-report.py — тоже у него.
 
     abandoned_branches.py [--часов N] [--json]   # что брошено сейчас, ничего не меняет
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -152,8 +153,10 @@ def reason(row: dict | None) -> str:
     return f"итог «{row['итог']}»" + (f": {detail}" if detail else "")
 
 
-def suspects(last: dict, held: set[str], tips: dict, window_h: float, now: float) -> dict[str, list[str]]:
-    """Кого судить → кто его назвал. Ветка, перенесённая в rb-ветку, судится по rb-ветке. Отказ
+def suspects(last: dict, held: set[str], tips: dict, window_h: float, now: float,
+             unmerged) -> dict[str, list[str]]:
+    """Кого судить → кто его назвал. Ветка, перенесённая в rb-ветку, судится по rb-ветке, пока та не
+    слита (`unmerged(ветка)` — темы не из master): дальше новая работа видна только в прежней. Отказ
     старше окна не судим: сотни веток прошлых недель давно заменены другими подачами (13.12 их
     228). `held` — карточка ждёт слияния или тревога открыта: судим всегда, иначе «вышла из окна»
     гасило бы тревогу, а с ней закрывалась карточка неслитой ветки."""
@@ -161,7 +164,7 @@ def suspects(last: dict, held: set[str], tips: dict, window_h: float, now: float
     named: dict[str, list[str]] = {}
     for branch in fresh | held:
         moved = rebased_name(branch)
-        named.setdefault(moved if moved in tips else branch, []).append(branch)
+        named.setdefault(moved if moved in tips and unmerged(moved) else branch, []).append(branch)
     return {target: names for target, names in named.items() if target in tips}
 
 
@@ -176,13 +179,14 @@ def find(queue_dir: Path, project: Path, journal: Path, devmap: Path, hours: flo
     held = set(claims) | alarmed_branches(tasks, marks, tips)
     waiting = queued(queue_dir)
     master = set(git(project, "log", "--format=%s", "master").splitlines())
+    unmerged = functools.cache(lambda branch: unmerged_subjects(project, branch, master))
     found = []
-    for target, names in sorted(suspects(last, held, tips, window_h, now).items()):
+    for target, names in sorted(suspects(last, held, tips, window_h, now, unmerged).items()):
         rows = [last[b] for b in {target, *names} if b in last]
         row = max(rows, key=lambda r: r["ts"]) if rows else None
         since = max(tips[target], row["ts"] if row else 0)
         if ({target, *names} & waiting or now - since <= hours * 3600
-                or not unmerged_subjects(project, target, master)):
+                or not unmerged(target)):
             continue
         found.append({"ветка": target, "имена": sorted({target, *names}), "причина": reason(row), "ждёт_с": since,
                       "часов": round((now - since) / 3600, 1),

@@ -563,6 +563,7 @@ done
 # Имена НОВЫХ файлов кода — латиницей (задача владельца 11.09). Существующие
 # 601 переводятся отдельной задачей: их переименование трогает прод.
 проверка "имена файлов"   bash -c 'git -c core.quotepath=false diff --cached --name-only --diff-filter=AR | python3 scripts/check-file-names.py'
+проверка "история в комментариях" python3 scripts/test_comment_history.py
 # Присваивание из конвейера с grep под set -e: пустой grep роняет ВЕСЬ
 # скрипт молча. Так умирал сторож сессий, когда fuser не показывал
 # держателя лока — ни одной строки в лог, ротации нет (улика 11.09.2026).
@@ -683,6 +684,7 @@ done
 проверка "обновление: набор S после и хвост" python3 scripts/test_update_after_s_tail.py
 проверка "неполная история" python3 scripts/test_update_shallow_history.py
 проверка "подписанный выпуск" python3 scripts/test_release_signature.py
+проверка "страницы Releases" python3 scripts/test_release_page.py
 проверка "ключ выпуска встаёт на копию" python3 scripts/test_release_key_pin.py
 проверка "запертая ключом копия отпирается" python3 scripts/test_release_key_locked_copy.py
 проверка "обновление новой версией" python3 scripts/test_update_relaunch.py
@@ -839,6 +841,10 @@ done
 проверка "уровень агентов" python3 scripts/test_agent_level.py
 # Помощник случаев самотеста: сломанный в «всегда ок», он зеленит всех своих.
 проверка "случай самотеста" bash scripts/test_selftest_cases.sh
+# Общие модули проб: сломанный стенд или помощник зеленит или роняет всех своих разом.
+проверка "стенд-самотест" python3 scripts/lib/stand.py --selftest
+проверка "строка журнала-самотест" bash scripts/lib/say.sh --selftest
+проверка "помощники проб-самотест" bash scripts/lib/test_helpers.sh --selftest
 # Доска состояния: запись с истёкшим сроком не должна выдаваться за правду.
 проверка "доска"          python3 scripts/test_board.py
 проверка "лимит-журнал"   python3 scripts/limit-in-log.py --selftest

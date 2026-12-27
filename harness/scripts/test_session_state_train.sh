@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Проба строки «поезд» в session_state.sh: смена 07.12 полтора часа не видела, что
 # поезд стоит с 06.12 04:28 (37 отказов train.day подряд). Журнал поезда СОЗДАЁТСЯ
-# пробой в своём LOG_DIR. Дверь мутаций: SESSION_STATE_SH — путь к копии хука.
+# пробой в своём LOG_DIR. Правило считает scripts/work-queue.py по queue.yaml: оба лежат
+# в стенде. Двери мутаций: SESSION_STATE_SH — копия хука, WORK_QUEUE_SCRIPT — копия счёта.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,8 +10,17 @@ HOOK="${SESSION_STATE_SH:-$HERE/hooks/session_state.sh}"
 [ -r "$HOOK" ] || HOOK="$HERE/../hooks/session_state.sh"
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
-mkdir -p "$STAND/proj" "$STAND/log"
+mkdir -p "$STAND/proj/scripts" "$STAND/proj/harness/config" "$STAND/log"
+cp "${WORK_QUEUE_SCRIPT:-$HERE/work-queue.py}" "$STAND/proj/scripts/work-queue.py"
+cp -r "$HERE/lib" "$STAND/proj/scripts/lib"
 TRAIN="$STAND/log/release-train.jsonl"
+QUARANTINE="$STAND/quarantine.yaml"
+printf 'карантин: []\n' > "$QUARANTINE"
+rule() {  # $1 = порог отказов
+    printf 'поезд_стоит:\n  журнал: release-train.jsonl\n  отказов: %s\n  карантин: "%s"\n  тревоги: []\n' \
+        "$1" "$QUARANTINE" > "$STAND/proj/harness/config/queue.yaml"
+}
+rule 3
 
 day() {  # $1 = ts, $2 = outcome, $3 = решение, $4 = причина
     printf '{"v": 1, "ts": "%s", "event": "train.day", "outcome": "%s", "data": {"решение": "%s", "причина": "%s"}}\n' \
@@ -39,10 +49,20 @@ judge "два отказа — ещё не тревога" "поезд: посл
 day 2026-12-06T05:10:00+05:00 refused "не поехал" "publish.sh: ворота"
 judge "три отказа — тревога с причиной из data" \
     "⚠ ПОЕЗД СТОИТ: последний выпуск 2026-12-06T04:28:10+05:00, отказов 3, причина: publish.sh: ворота"
-printf 'шум\nОТКАЗ: чек-лист выпуска: находок 1 — ворота не начаты\nпоезд не поехал\n' > "$STAND/log/release-train.log"
-judge "причина — последняя строка ОТКАЗ журнала" "отказов 3, причина: ОТКАЗ: чек-лист выпуска: находок 1"
+printf 'ОТКАЗ: причина другого хода\n' > "$STAND/log/release-train.log"
+judge "причина — из записи того же хода, не из текстового журнала" "отказов 3, причина: publish.sh: ворота"
+rule 5
+judge "порог — из queue.yaml: три отказа при пороге 5 не тревога" "поезд: последний выпуск 2026-12-06T04:28:10+05:00"
+rule 3
+printf 'карантин: [\n' > "$QUARANTINE"
+judge "битый карантин назван, а не сочтён пустым" "карантин не прочитан"
+printf 'карантин: []\n' > "$QUARANTINE"
+day 2026-12-06T05:15:00+05:00 skipped "не поехал" ""
+judge "иной исход обнуляет счёт, как в порядке работы" "поезд: последний выпуск 2026-12-06T04:28:10+05:00"
+for minute in 20 25 30; do
+    day "2026-12-06T05:$minute:00+05:00" refused "не поехал" "publish.sh: ворота"
+done
 # Письма копий без ответа: строку даёт evolution-net.py проекта, хук её доносит; упал — отчёт цел.
-mkdir -p "$STAND/proj/scripts"
 printf 'import sys\nprint("⚠ письма копий без ответа: 2, поезд " + sys.argv[1])\n' > "$STAND/proj/scripts/evolution-net.py"
 judge "письма без ответа названы на старте смены" "⚠ письма копий без ответа: 2, поезд --без-ответа"
 printf 'import sys\nsys.exit("нет клона")\n' > "$STAND/proj/scripts/evolution-net.py"

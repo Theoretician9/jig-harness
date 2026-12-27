@@ -20,6 +20,9 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+from stand import git  # noqa: E402
+
 DOOR = Path(os.environ.get("PACKAGE_PATCH_UNDER_TEST") or HERE / "package-patch.py")
 INSTALLER = "USTANOVIT.sh"
 BASE = "#!/usr/bin/env bash\nwrite one <<'EOF'\nx\nEOF\necho end\n"
@@ -37,10 +40,6 @@ def check(name: str, want, got) -> None:
     checked += 1
     failed += want != got
     print(f"  ок    {name}" if want == got else f"  ПЛОХО {name}: ждали {want!r}, получили {got!r}")
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def commit(repo: Path, files: dict, message: str = "правка") -> str:

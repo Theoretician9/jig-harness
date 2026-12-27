@@ -193,18 +193,6 @@ def tree_files(root: Path) -> list[Path]:
     return sorted(files)
 
 
-def harness_laid(root: Path) -> set[str] | None:
-    """Пути, которые положила раскладка (опись <root>/.layout-manifest, тело и «оставлено»);
-    None — чей файл, не знать (описи нет или она битая): тогда судится всё."""
-    try:
-        manifest = layout_manifest.parse_bytes((root / MANIFEST).read_bytes())
-    except OSError:
-        return None
-    if isinstance(manifest, layout_manifest.ManifestBroken):
-        return None
-    return set(manifest.body) | set(manifest.kept)
-
-
 def dev_install() -> bool:
     return config.конфиг(config.путь_harness_conf()).get("HARNESS_DEV_GATES") == "1"
 
@@ -218,7 +206,7 @@ def check(files: list[Path], root: Path = ROOT, dev: bool | None = None) -> int:
     if not files:
         print("[изоляция tmux] ОТКАЗ: судить нечего — список файлов пуст")
         return 1
-    laid = None if (dev_install() if dev is None else dev) else harness_laid(root)
+    laid = None if (dev_install() if dev is None else dev) else layout_manifest.laid_paths(root)
 
     def of_copy(path: Path) -> bool:
         return laid is not None and path.is_relative_to(root) and path.relative_to(root).as_posix() not in laid

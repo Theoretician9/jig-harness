@@ -692,6 +692,16 @@ syntax_gate() {  # 3: синтаксис staged-скриптов по содер
     done <<< "$CHANGED"
 }
 
+comment_history_gate() {  # запуск python стоит дороже самого суда: сперва дешёвый отсев по дифу
+    # Не grep -q: он закрыл бы трубу раньше git, и pipefail выдал бы находку за чистоту.
+    # Буквы перечислены парами: в локали C флаг -i кириллицы не знает.
+    if git diff --cached -U0 --no-color --no-ext-diff HEAD -- ':!*.md' ':!*.yaml' ':!*.html' ':!*.json' 2>/dev/null \
+        | grep -aiE '^\+.*([0-9]\.[01][0-9]|20[0-9][0-9]-|inbox:|[a-z]\.[a-z0-9]+-|(Б|б)ыл|(Р|р)аньше|(П|п)режде)' >/dev/null
+    then
+        гейт "история_в_комментариях" python3 "$SCRIPT_DIR/check-comment-history.py"
+    fi
+}
+
 file_names_gate() {  # 3в: имена НОВЫХ файлов кода — латиницей (задача владельца 11.09)
     # Судятся только добавляемые файлы: перевод 601 существующего трогает прод и
     # идёт отдельной задачей hr.имена-файлов-латиницей. Здесь — стоп росту.
@@ -1052,6 +1062,7 @@ if [ "$COMMIT_PATH" = карта ] || [ "$COMMIT_PATH" = черновик ]; the
     "$SCRIPT_DIR/check-secrets.sh" --staged "$PWD" || fail "secrets"
     syntax_gate
     file_names_gate
+    comment_history_gate
     if printf '%s\n' "$CHANGED" | grep -qx "dev-map.yaml"; then
         take_snapshot   # прополка в map_gates судит снимок индекса
     fi
@@ -1168,6 +1179,7 @@ syntax_gate
 гейт "кириллица_в_именах" python3 "$SCRIPT_DIR/check-cyrillic-in-names.py" <<< "$CHANGED"
 
 file_names_gate
+[ "$ROLLBACK_CONFIRMED" = 1 ] || comment_history_gate
 
 # ── 3г. Середина пайплайна: у крупной задачи есть спека и ревью спеки ───────
 # Первый пункт владельца 11.09: «Задачу крупного тира не коммитить без файла

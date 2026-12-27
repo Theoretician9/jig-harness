@@ -797,23 +797,37 @@ case_check "Е(з) ждёт 31 мин — ORDERS.md закоммичен под 
     "$([ "$(e_head)" != "$DO" ] && e_in_head память/ORDERS.md || echo нет)"
 case_check "Е(з) коммит владельца мимо замка записан в журнал" "да" \
     "$(grep -q 'замок\|merge-queue' "$EL/z3.out" && echo да || echo нет)"
-echo "── Е(и) потолок ожидания одних отметок — срок пачки MEMORY_SERVICE_COMMIT_MIN ──"
-# Поломка: очередь слияния держит замок часами подряд, и отметки без своего потолка
-# не коммитятся никогда — тревога memory-commit:blocked висит, дерево грязное.
+echo "── Е(и) одни отметки под занятым замком: обхода нет, срок правки владельца не тратят ──"
+# Поломка: обход замка ради отметок сдвигает master посреди пачки, и очередь начинает круг
+# заново. Без обхода они не застревают: очередь сама зовёт демона под своим замком (Е(л)).
 e_stand z2
 printf 'отметка 1\n' >> "$EP/память/.tasks-triaged"
 DO=$(e_head)
 e_hold_lock
+: > "$EL/memory-commit.отложено"
+touch -d '-600 minutes' "$EL/memory-commit.отложено"
 e_progon "$EL/z4.out"
-case_check "Е(и) метка первого «отложил» ставится и одним отметкам" "да" \
+case_check "Е(и) отметки ждут 10 часов — мимо замка не коммитятся" "$DO" "$(e_head)"
+case_check "Е(и) метка прежней правки владельца снята" "нет" \
     "$([ -f "$EL/memory-commit.отложено" ] && echo да || echo нет)"
-touch -d '-31 minutes' "$EL/memory-commit.отложено" 2>/dev/null
+DO=$(e_head)
+printf 'указание 1\n' >> "$EP/память/ORDERS.md"
 e_progon "$EL/z5.out"
-case_check "Е(и) отметки ждут 31 мин — потолок владельца им не дан" "$DO" "$(e_head)"
-touch -d '-61 minutes' "$EL/memory-commit.отложено" 2>/dev/null
-e_progon "$EL/z6.out"
+case_check "Е(и) новая правка владельца ждёт свой срок с начала" "$DO" "$(e_head)"
+case_check "Е(и) метка поставлена правке владельца" "да" \
+    "$([ -f "$EL/memory-commit.отложено" ] && echo да || echo нет)"
 e_free_lock
-case_check "Е(и) отметки ждут 61 мин — закоммичены под занятым замком" "да" \
+
+echo "── Е(л) очередь зовёт демона под своим замком → отметки закоммичены ──"
+e_stand l
+printf 'отметка 1\n' >> "$EP/память/.tasks-triaged"
+DO=$(e_head)
+e_hold_lock
+export MERGE_QUEUE_LOCK_HELD="$ELOCK"
+e_progon "$EL/l.out"
+unset MERGE_QUEUE_LOCK_HELD
+e_free_lock
+case_check "Е(л) под замком самой очереди отметки уходят в git" "да" \
     "$([ "$(e_head)" != "$DO" ] && e_in_head память/.tasks-triaged || echo нет)"
 
 echo "── Е(к) серию отказов гейта довёл чужой коммит памяти → счёт снят и под замком ──"

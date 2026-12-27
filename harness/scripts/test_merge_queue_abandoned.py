@@ -30,6 +30,8 @@
      снята) — тревога прежнего имени открыта, пока rb-ветка не слита;
   б16 каталога очереди ещё нет (свежая копия): дежурный пишет снимок, а не падает;
   б17 держится из-за замка индекса — брошена, по падению — нет;
+  б18 rb-ветка слита и не удалена, в прежней новая отказанная работа — брошена прежняя, тревога
+     открыта;
   б15 настоящий alert-task.py: карта пуста, без lines, не словарь или её нет — тревога открыта.
 
 Двери мутаций: HARNESS_ABANDONED_BRANCHES — путь библиотеки (мутировать КОПИЮ);
@@ -528,10 +530,39 @@ def case_no_queue_dir(tmp: Path) -> None:
     check("б16: снимок записан", True, (queue / ab.SNAPSHOT).is_file())
 
 
+def case_merged_twin_keeps_new_work(tmp: Path) -> None:
+    # Поломка: rb-ветка слита и не удалена, прежняя судится по ней — новая работа прежней ветки
+    # не видна, тревога гаснет, карточка уходит в «принято».
+    print("б18) rb-ветка слита и не удалена, в прежней новая работа — тревога открыта")
+    old, moved = "worktree-agent-ab18", "rb-ab18"
+    r = Repo(tmp / "b18")
+    writer = alert_writer.Stand(tmp / "b18-writer", per_watcher="9", lock_wait="30")
+    r.devmap = writer.map
+    r.branch(old, "работа ab18", hours=30)
+    r.branch(moved, "работа ab18", hours=20)
+    r.commit("работа ab18", "merged.txt", 19)
+    r.outcome(moved, "слито", 19)
+    r.outcome(old, "конфликт", 25, конфликт=["x"], перенесено=moved)
+    check("б18: новой работы нет — не брошена", [], list(r.find()))
+    r.git("checkout", "-q", old)
+    r.commit("новая работа ab18", "new.txt", 10)
+    r.git("checkout", "-q", "master")
+    r.outcome(old, "ворота", 5, красные=["пайплайн"])
+    key = ab.alert_key(old)
+    writer.raise_alert(key)
+    found = r.find()
+    check("б18: брошена прежняя", [old], list(found))
+    check("б18: причина — её последний отказ", True, "пайплайн" in found.get(old, {}).get("причина", ""))
+    ab.watch(r.queue, list(found.values()), lambda argv: writer.run(*argv)[0], lambda _item: None)
+    writer.run("--drain")
+    check("б18: тревога открыта, карточка в plan", ([key], ["plan"]),
+          (writer.open_keys(), [card["status"] for card in writer.by_source(key)]))
+
+
 CASES = (case_refused_abandoned, case_queued_not_abandoned, case_held_by_index_lock, case_merged_last, case_rebased_into_master,
          case_age_bounds, case_card_claims, case_rebased_branch, case_watch, case_status_line, case_duty,
          case_rebase_alarms, case_alarm_outlives_window, case_duty_keeps_old_alarms, case_rebased_twin_keeps_alarm,
-         case_empty_map_keeps_alarm, case_no_queue_dir)
+         case_empty_map_keeps_alarm, case_no_queue_dir, case_merged_twin_keeps_new_work)
 
 
 def main() -> int:

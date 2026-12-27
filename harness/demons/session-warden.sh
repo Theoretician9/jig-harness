@@ -31,11 +31,6 @@ WARDEN_HOME="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 HARNESS_SCRIPTS="$WARDEN_HOME/../../scripts"
 [ -d "$HARNESS_SCRIPTS" ] || HARNESS_SCRIPTS="$WARDEN_HOME/../scripts"
 
-# Своя, хотя тело то же, что у lib/say.sh: стенды проб кладут демону lib/ поштучно (pane.sh,
-# agent_pane_log.sh, config.sh…), и подключение say.sh уронило бы каждый стенд без него.
-# Переезд на say.sh — отдельной правкой: разрез демона поведения не менял.
-say() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
-
 usage() {
     cat <<'EOF'
 session-warden.sh — сторож сессий. Без ключа — обход: ротация, толчки, присмотр за панелью (зовёт cron).
@@ -71,6 +66,7 @@ esac
 # в диспетчере канала, а третьей копией стали бы у ежеминутного сторожа лимита;
 # подключается ВЫШЕ самотеста, потому что самотест их и зовёт.
 source "$HARNESS_SCRIPTS/lib/pane.sh"
+source "$HARNESS_SCRIPTS/lib/say.sh"
 source "$HARNESS_SCRIPTS/lib/agent_pane_log.sh"
 
 # Функции сторожа — частями, scripts/lib/warden_*.sh; здесь — порядок обхода. Все части

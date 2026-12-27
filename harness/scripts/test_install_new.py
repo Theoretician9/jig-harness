@@ -18,6 +18,9 @@ import sys
 from pathlib import Path
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+from stand import git_with  # noqa: E402
+
 путей = неудач = 0
 
 
@@ -839,12 +842,8 @@ print("── Д-9 круг 2: находки ревью R1-01…R1-07 ──")
 #   `.exists()` + write_bytes сквозь ссылку → «R1-07 висячая».
 
 
-def git_стенда(каталог: Path, *доводы: str) -> None:
-    """git ВРЕМЕННОГО репозитория стенда: свои имя/почта, без чужих хуков."""
-    subprocess.run(["git", "-C", str(каталог), "-c", "user.name=проба",
-                    "-c", "user.email=проба@стенд", "-c", "commit.gpgsign=false",
-                    "-c", f"core.hooksPath={каталог / '.нет-хуков'}", *доводы],
-                   check=True, capture_output=True, text=True, timeout=60)
+stand_git = git_with(config=("user.name=проба", "user.email=проба@стенд", "commit.gpgsign=false",
+                             "core.hooksPath=/dev/null"), timeout=60)
 
 
 ГЕЙТ_ГИГИЕНЫ = КОРЕНЬ / "scripts" / "check-context-hygiene.py"
@@ -944,12 +943,12 @@ def стенд_с_историей(двор: Path, с_git: bool) -> tuple:
     пакет, проект = стенд_доноски(двор, с_заглушкой=False)
     (пакет / "harness" / "память" / "удалённая.md").write_text("# пакет\n", encoding="utf-8")
     if с_git:
-        git_стенда(проект, "init", "-q")
+        stand_git(проект, "init", "-q")
         (проект / "память" / "удалённая.md").write_text("# была\n", encoding="utf-8")
-        git_стенда(проект, "add", "-A")
-        git_стенда(проект, "commit", "-q", "-m", "запись есть")
-        git_стенда(проект, "rm", "-q", "память/удалённая.md")
-        git_стенда(проект, "commit", "-q", "-m", "прополка убрала запись")
+        stand_git(проект, "add", "-A")
+        stand_git(проект, "commit", "-q", "-m", "запись есть")
+        stand_git(проект, "rm", "-q", "память/удалённая.md")
+        stand_git(проект, "commit", "-q", "-m", "прополка убрала запись")
     return пакет, проект
 
 
@@ -2128,9 +2127,9 @@ def значения_доезжают(через_git: bool):
         след = двор / "harness.conf.образец"
         if через_git:   # копия старше следа: прежний образец — в HEAD проекта
             образец.write_text(ПРЕЖНИЙ_Д26, encoding="utf-8")
-            git_стенда(проект, "init", "-q")
-            git_стенда(проект, "add", "-A")
-            git_стенда(проект, "commit", "-qm", "прежняя версия")
+            stand_git(проект, "init", "-q")
+            stand_git(проект, "add", "-A")
+            stand_git(проект, "commit", "-qm", "прежняя версия")
         else:
             след.write_text(ПРЕЖНИЙ_Д26, encoding="utf-8")
         образец.write_text(ОБРАЗЕЦ_Д26, encoding="utf-8")

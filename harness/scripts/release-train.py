@@ -129,6 +129,8 @@ RECHECK_JOURNAL = "release-train-run"
 RECHECK_LIMIT_SEC = 600    # на всё: дерево, ворота и гашение
 RECHECK_QUENCH_SEC = 60    # из них — на гашение после ворот
 RECHECK_MAX = 5
+# Не под «release-train:»: ту приставку гасит каждый выпуск, а очередь работ берёт её как «поезд стоит».
+RECHECK_ALERT = "train-recheck:failed"
 # Отказ чек-листа publish.sh и метки его находок, которые судит одна сборка среза: «замок 6» —
 # следы установки в сборке и истории, «замок 6г» — красные прошлого стенда на этой сборке. Тот же
 # срез даст ту же находку; прочие метки (заметки модели, согласие, карантин, живое) зависят от
@@ -942,7 +944,9 @@ def wait_marked(ctx: Context, proc: subprocess.Popen, limit: float, stage: str) 
 def judge_names(ctx: Context, prev: dict, now: dict, names: list[str], limit: float, *, tree_prefix: str = REDS_TREE,
                 log_name: str = REDS_LOG, stage: str = REDS_STAGE, extra: dict | None = None) -> tuple[int | None, Path]:
     """(код судьи среза judge-slice.sh по названным проверкам, его журнал); None — не прогнаны: нет судьи
-    или дерева, вышел предел. Окружение, runner и вид пакета — те же, что у ворот хода."""
+    или дерева, вышел предел (выкладка дерева — в нём же). Окружение, runner и вид пакета — те же, что у
+    ворот хода."""
+    deadline = time.monotonic() + limit
     log, judge = ctx.log / log_name, ctx.project / "scripts" / "judge-slice.sh"
     log.write_text("", encoding="utf-8")
     tree = slice_tree(ctx, now["срез_проекта"], tree_prefix) if judge.is_file() else None
@@ -959,7 +963,7 @@ def judge_names(ctx: Context, prev: dict, now: dict, names: list[str], limit: fl
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True)
         try:
-            return wait_marked(ctx, proc, limit, stage), log
+            return wait_marked(ctx, proc, deadline - time.monotonic(), stage), log
         finally:
             if proc.poll() is None:
                 kill_session(proc)
@@ -1002,15 +1006,14 @@ def recheck_limit(seconds: float):
         signal.signal(signal.SIGALRM, before)
 
 
-def recheck_row(outcome: str, **data) -> None:
-    events.emit(SRC, "train.recheck", outcome, journal=RECHECK_JOURNAL, data=data)
+def recheck_rows(ctx: Context) -> list[dict]:
+    return [r for r in train_journal.rows(ctx.log / f"{RECHECK_JOURNAL}.jsonl") if r.get("event") == "train.recheck"]
 
 
 def recheck_batch(ctx: Context, names: list[str]) -> list[str]:
     """Не больше RECHECK_MAX имён, давно не гонявшиеся первыми: красные иначе держали бы места вечно.
     После недошедшей — одно: медленная проверка не даёт погаснуть только себе."""
-    tried = [r["data"] for r in train_journal.rows(ctx.log / f"{RECHECK_JOURNAL}.jsonl")
-             if r.get("event") == "train.recheck" and r["data"].get("имена")]
+    tried = [r["data"] for r in recheck_rows(ctx) if r["data"].get("имена")]
     last = {name: number for number, row in enumerate(tried) for name in row["имена"]}
     unfinished = bool(tried) and tried[-1]["судья"] not in (0, 1)
     return sorted(names, key=lambda name: last.get(name, -1))[:1 if unfinished else RECHECK_MAX]
@@ -1023,11 +1026,12 @@ def machine_checks(ctx: Context) -> set[str]:
     return select.live_names(ctx.project, {check.name for check in select.parse_checks(gates)})
 
 
-def recheck_master_reds(ctx: Context, prev: dict) -> None:
+def recheck_master_reds(ctx: Context, prev: dict, facts: dict) -> None:
     """Открытые master-red гаснут узким прогоном на нынешнем master (последний коммит, который очередь
     отвезла в пакет): MASTER_GATES=0, а выбор поезда берёт только задетое выпуском. Не дошла — не гаснет
     ничего. Карантинные не гоняются: карантин не чинит. Живые тоже: на втором сервере они зелёные
-    вхолостую. Кэш не читается: зелёная из него — не прогон."""
+    вхолостую. Кэш не читается: зелёная из него — не прогон. facts — данные строки журнала: они целы и
+    тогда, когда перепроверку оборвал предел."""
     started = time.monotonic()
     tool = [sys.executable, str(ctx.project / "scripts" / "stop-line.py")]
     listed = subprocess.run([*tool, "--открытые"], capture_output=True, text=True)
@@ -1044,34 +1048,51 @@ def recheck_master_reds(ctx: Context, prev: dict) -> None:
     if not names:
         return
     begun = time.monotonic()
+    facts.update(имена=names, судья=None, срез_проекта=pair[0])
     code, log = judge_names(ctx, prev, {"срез_проекта": pair[0], "срез_пакета": pair[1]}, names,
                             started + RECHECK_LIMIT_SEC - RECHECK_QUENCH_SEC - begun, tree_prefix=RECHECK_TREE,
                             log_name=RECHECK_LOG, stage="", extra={"GATES_NO_CACHE": "1"})
-    recheck_row("ok" if code in (0, 1) else "refused", имена=names, судья=code,
-                секунды=round(time.monotonic() - begun), срез_проекта=pair[0])
+    facts.update(судья=code, секунды=round(time.monotonic() - begun))
     print(f"перепроверка master-red ({', '.join(names)}): код судьи {code}")
-    if code in (0, 1):
-        done = subprocess.run([*tool, "--только-гасить", "--журнал", str(log)], capture_output=True, text=True)
-        print(done.stdout, end="")
-        if done.returncode:
-            raise RecheckFailed(f"гашение, код {done.returncode}: {done.stderr.strip()[-300:]}")
+    if code not in (0, 1):
+        raise RecheckFailed(f"проверки не дошли, код судьи {code}")
+    done = subprocess.run([*tool, "--только-гасить", "--журнал", str(log)], capture_output=True, text=True)
+    print(done.stdout, end="")
+    if done.returncode:
+        raise RecheckFailed(f"гашение, код {done.returncode}: {done.stderr.strip()[-300:]}")
+
+
+def close_recheck(ctx: Context, facts: dict, trouble: str) -> None:
+    """Одна строка журнала на перепроверку. Тревога — со второй беды подряд: разовую закрывает следующий
+    выпуск, а повторная оставляет master-red открытыми, и видно это было бы только в журнале."""
+    before = recheck_rows(ctx)[-1:]
+    if trouble:
+        print(f"открытые master-red не перепроверены: {trouble}")
+        facts = {**facts, "беда": trouble}
+    if facts:
+        events.emit(SRC, "train.recheck", "refused" if trouble else "ok", journal=RECHECK_JOURNAL, data=facts)
+    if trouble and before and before[0]["outcome"] != "ok":
+        card(ctx, RECHECK_ALERT, "перепроверка красных master после выпуска не удаётся",
+             f"Вторая беда подряд, открытые master-red не гаснут: {trouble}. Уровень: починка.")
 
 
 def recheck_after_release(ctx: Context, prev: dict) -> None:
-    """Перепроверка под своим замком и общим пределом; её беда — строка журнала: выпуск уже состоялся."""
+    """Перепроверка под своим замком и общим пределом; её беда хода не роняет: выпуск уже состоялся."""
     with open(ctx.log / RECHECK_LOCK, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("перепроверка master-red уже идёт")
             return
+        facts, trouble = {}, ""
         try:
             with sigterm_unwinds(), recheck_limit(RECHECK_LIMIT_SEC):
-                recheck_master_reds(ctx, prev)
+                recheck_master_reds(ctx, prev, facts)
+                subprocess.run([sys.executable, str(ctx.project / "scripts" / "alert-task.py"), "--resolve", RECHECK_ALERT],
+                               stdout=subprocess.DEVNULL)
         except Exception as error:  # noqa: BLE001 — любая беда здесь не должна ронять вышедший ход
-            why = str(error) if isinstance(error, RecheckFailed) else f"{type(error).__name__}: {error}"
-            print(f"открытые master-red не перепроверены: {why}")
-            recheck_row("refused", беда=why)
+            trouble = str(error) if isinstance(error, RecheckFailed) else f"{type(error).__name__}: {error}"
+        close_recheck(ctx, facts, trouble)
 
 
 def still_red(ctx: Context, prev: dict, last: dict, now: dict) -> list[str]:

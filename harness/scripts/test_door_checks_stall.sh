@@ -58,6 +58,12 @@ case "$1" in
         while [ $# -gt 0 ]; do case "$1" in -w|-e) shift 2 ;; *) break ;; esac; done
         cont=$1
         cmd=${*: -1}
+        # Опрос через exec сам тратит процессор контейнера: каждый ответ на 0,3 с больше прежнего.
+        if [ "$cmd" = /sys/fs/cgroup/cpu.stat ]; then
+            echo x >> "$FAKE_STATE/cpu-polls"
+            echo "usage_usec $(($(wc -l < "$FAKE_STATE/cpu-polls") * 300000))"
+            exit 0
+        fi
         printf '%s\n' "$$" >> "$FAKE_STATE/$cont.pids"
         cd "$FAKE_STATE" && exec sh -c "$cmd"
         ;;
@@ -69,6 +75,7 @@ case "$1" in
         done
         ;;
     run) echo "подставной-контейнер" ;;
+    inspect) echo podstavnoj ;;
 esac
 exit 0
 SH
@@ -88,15 +95,16 @@ KEYS=()
 # run_suite <случай> <timeout_s> <stall_s> <cmd> [<cmd2>]: набор на «готовом» образе (без
 # установки и сети), один или два шага. Вывод OUT, секунды SECS, журнал набора LOGF.
 run_suite() {
-    local st="$T/$1" json t0 sid
-    mkdir -p "$st"
+    local st="$T/$1" json t0 sid cgroup="$T/$1/cgroup/${CGROUP_DIR:-system.slice/docker-podstavnoj.scope}"
+    mkdir -p "$cgroup"
+    echo 'usage_usec 1000000' > "$cgroup/cpu.stat"
     json=$(jq -cn --arg n "$1" --argjson t "$2" --argjson s "$3" --arg c "$4" --arg c2 "${5:-}" --argjson x "${EXTRA:-{\}}" \
         '$x + {name: $n, base: "proba:base", image: "proba:img", install: "", manifests: [],
           stand: "none", timeout_s: $t, steps: ([$c, $c2] | map(select(. != "") | {dir: ".", cmd: ., env: {}}))}
          + (if $s > 0 then {stall_s: $s} else {} end)')
     t0=$(date +%s)
     setsid env -i PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" LC_ALL=C.UTF-8 HOME="$st" \
-        HARNESS_LOG_DIR="$st" HARNESS_TASK=- FAKE_STATE="$st" \
+        HARNESS_LOG_DIR="$st" HARNESS_TASK=- FAKE_STATE="$st" DEPLOY_CHECK_CGROUP_ROOT="$st/cgroup" \
         STACK_CHECK_MIN_FREE_MB=1024 DEPLOY_CHECK_MEMINFO="$T/meminfo" \
         DEPLOY_CHECK_STALL_POLL_SEC=1 DEPLOY_CHECK_CEILING_MIN_SEC="${CEIL_MIN-1}" DEPLOY_CHECK_CEILING_MAX_SEC="${CEIL_MAX:-}" ${KEYS[@]+"${KEYS[@]}"} \
         timeout -k 2 "$((RUN_LIMIT * 10))" bash -c "$DRIVER" stall-proba "$LIB" "$json" > "$st/out" 2>&1 &
@@ -135,6 +143,23 @@ case_check "б: исход error" "ИСХОД=error" "$(printf '%s\n' "$OUT" | g
 case_check "б: причина «завис: нет движения»" да "$(has "$OUT" 'завис: нет движения')"
 case_check "б: не «таймаут»" нет "$(has "$OUT" таймаут)"
 case_check "б: снят не раньше stall_s" да "$(not_before "$SECS" 3)"
+
+# ── л. процессор судится с хоста ────────────────────────────────────────────
+# Почему: опрос через docker exec тратит процессор того же контейнера и под нагрузкой хоста
+# сам обнулял тишину — зависший набор держал замок проверок до стены. Случай «б» судит то же
+# при драйвере cgroup systemd, здесь — при cgroupfs.
+echo "── л. драйвер cgroupfs: cpu.stat хоста стоит, ответ через exec рос бы → error «завис»"
+RUN_LIMIT=6
+CGROUP_DIR=docker/podstavnoj run_suite idle 40 3 'echo старт; sleep 25'
+show
+case_check "л: спящий набор снят за тишину" "ИСХОД=error да" \
+    "$(printf '%s\n' "$OUT" | grep '^ИСХОД=' | tail -1) $(has "$OUT" 'завис: нет движения')"
+echo "── л2. журнал молчит 15 с, cpu.stat хоста растёт, stall_s 6 → passed"
+run_suite busy 40 6 'f=$FAKE_STATE/cgroup/system.slice/docker-podstavnoj.scope/cpu.stat; i=0
+while [ $i -lt 15 ]; do i=$((i+1)); echo "usage_usec $((1000000 + i * 900000))" > $f.new; mv $f.new $f; sleep 1; done'
+show
+case_check "л2: молча работающий набор passed" "ИСХОД=passed" "$(printf '%s\n' "$OUT" | grep '^ИСХОД=' | tail -1)"
+case_check "л2: процессор опрошен без docker exec" да "$([ -e "$T/busy/cpu-polls" ] && echo нет || echo да)"
 
 # ── в. вечный болтун ───────────────────────────────────────────────────────
 # Почему: набор, который пишет вечно, не должен держать выкат вечно — потолок 3 × timeout_s.

@@ -124,6 +124,55 @@
     мутация_случай:
     - 'обрыв после записи 1 из 10: сторож судит'
     - 'scripts/lib/guard_data.py правлен копией'
+  # Общие помощники проб судят себя сами: их поломку пробы-читатели видят лишь косвенно.
+  scripts/lib/test_helpers.sh:
+    механизм: scripts/lib/test_helpers.sh
+    доказательство: bash scripts/lib/test_helpers.sh --selftest
+    подмена: '-'
+    мутация:
+    - 's~; kill "\${s%%%%,\*}"; } >/dev/null~; } >/dev/null~'
+    - 's~( { while kill -0 %s~( { while false \&\& kill -0 %s~'
+    - 's~local end=\$(( SECONDS + \$1 )); shift~local end=$(( SECONDS + $1 + 5 )); shift~'
+    - 's~"\$@" >/dev/null 2>&1 && echo да || echo нет~"$@" \&\& echo да || echo нет~'
+    мутация_случай:
+    - 'stand_pane_cmd: сервер жив при стенде и убит без него'
+    - 'stand_pane_cmd: сервер жив при стенде и убит без него'
+    - 'wait_for пережил предел'
+    - 'yes_no тихий'
+  scripts/lib/say.sh:
+    механизм: scripts/lib/say.sh
+    доказательство: bash scripts/lib/say.sh --selftest
+    подмена: '-'
+    мутация:
+    - 's~SAY_DATE:-+%Y-%m-%d %H:%M:%S}~SAY_DATE:-+%Y-%m-%d %H:%M}~'
+    - 's~SAY_DATE:--Is}~SAY_DATE:--Iminutes}~'
+    мутация_случай:
+    - 'формат времени'
+    - 'формат времени'
+  scripts/lib/stand.py:
+    механизм: scripts/lib/stand.py
+    доказательство: python3 scripts/lib/stand.py --selftest
+    подмена: '-'
+    мутация:
+    - 's~timeout=timeout, env=full_env~timeout=None, env=full_env~'
+    мутация_случай:
+    - 'timeout= обрывает зависший git'
+  scripts/check-one-judge.py:
+    механизм: scripts/check-one-judge.py
+    доказательство: python3 scripts/check-one-judge.py --selftest
+    подмена: '-'
+    мутация:
+    - 's~and "stand.py" not in comment_above(lines, node.lineno)~and not comment_above(lines, node.lineno)~'
+    - 's~isinstance(part, (ast.List, ast.Tuple, ast.BinOp))~isinstance(part, ast.BinOp)~'
+    - 's~if laid is None or place.rpartition(":")\[0\] in laid\]~]~'
+    - 's~laid = None if dev else layout_manifest~laid = layout_manifest~'
+    - 's~isinstance(signature, ast.arguments)~isinstance(node, ast.FunctionDef)~'
+    мутация_случай:
+    - 'обёртка git под любым именем названа, с причиной — нет'
+    - 'обёртка git под любым именем названа, с причиной — нет'
+    - 'своя проба копии — жёлтый, место названо'
+    - 'установка разработки: та же проба — красный'
+    - 'обёртка git под любым именем названа, с причиной — нет'
   # Шарды ворот: набор делится без потерь, выбор и обёртка зовут все шарды.
   scripts/test_check_shards.py:
     механизм: scripts/test_merge_queue.py
@@ -1803,7 +1852,8 @@
     - 's|"$MEMORY_SUBDIR"/\*) CLASS_PATHS|"$MEMORY_SUBDIR"/.tasks-triaged) CLASS_PATHS|'
     - 's@^COMMIT_RC=0$@COMMIT_RC=0; flock -u 9@'
     - 's|-mmin +"$WAIT_MIN"|-mmin +99999|'
-    - 's|^    \[ "$OWNER_PATHS" -gt 0 \] \|\| WAIT_MIN="${MEMORY_SERVICE_COMMIT_MIN:-60}"$|    :|'
+    - 's@^    if \[ "$OWNER_PATHS" = 0 \]; then$@    if false; then@'
+    - 's@^if \[ "${MERGE_QUEUE_LOCK_HELD:-}" != "$QUEUE_LOCK" \] \&\& @if @'
     - 's|^        \[ -f "$DEFERRED_FILE" \] \|\| : > "$DEFERRED_FILE"$|        true|'
     - 's@"$FIRST_FAIL" --вид служебное@"$FIRST_FAIL" --вид авария@'
     мутация_случай:
@@ -1820,7 +1870,8 @@
     - 'Е(г'') класс — все пути ключа: другая отметка 10 мин назад держит срок'
     - 'Е(ж) пока идёт pre-commit демона, замок очереди занят'
     - 'Е(з) ждёт 31 мин — ORDERS.md закоммичен под занятым замком'
-    - 'Е(и) отметки ждут 31 мин — потолок владельца им не дан'
+    - 'Е(и) отметки ждут 10 часов — мимо замка не коммитятся'
+    - 'Е(л) под замком самой очереди отметки уходят в git'
     - 'Е(з) метка первого «отложил» поставлена'
     - 'БОЛЬНОЙ СЛУЧАЙ 24.12: первый отказ — под капот, не владельцу'
   scripts/test_panel_install.py:
@@ -2757,7 +2808,7 @@
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
     - 's/\[:1 if unfinished else RECHECK_MAX\]$/[:RECHECK_MAX]/'
-    - 's/^    if code in (0, 1):$/    if True:/'
+    - 's/^    if code not in (0, 1):$/    if False:/'
     мутация_случай:
     - 'предел: следующим выпуском — одна'
     - 'предел: «ок» до предела напечатан, но не дошла — ничего не погашено'
@@ -2776,7 +2827,7 @@
     доказательство: python3 scripts/test_release_train.py --случай recheck_one_at_a_time
     подмена: HARNESS_RELEASE_TRAIN
     мутация:
-    - 's/^            print("перепроверка master-red уже идёт")$/            recheck_master_reds(ctx, prev)/'
+    - 's/^            print("перепроверка master-red уже идёт")$/            recheck_master_reds(ctx, prev, {})/'
     мутация_случай:
     - 'одна-разом: выпуск вышел, вторая перепроверка не начата'
   scripts/test_release_train.py#recheck_live_left_open:
@@ -2803,6 +2854,26 @@
     - 's/^    signal.setitimer(signal.ITIMER_REAL, seconds)$/    pass/'
     мутация_случай:
     - 'git-завис: выпуск вышел, предел назван бедой в журнале, гашения нет'
+  scripts/test_release_train.py#recheck_slow_tree:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай recheck_slow_tree
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^            return wait_marked(ctx, proc, deadline - time.monotonic(), stage), log$/            return wait_marked(ctx, proc, limit, stage), log/'
+    мутация_случай:
+    - 'дерево-долго: выпуск вышел, глухие ворота сняты, дерева не осталось'
+  scripts/test_release_train.py#recheck_trouble_told:
+    механизм: scripts/release-train.py
+    доказательство: python3 scripts/test_release_train.py --случай recheck_trouble_told
+    подмена: HARNESS_RELEASE_TRAIN
+    мутация:
+    - 's/^    if trouble and before and before\[0\]\["outcome"\] != "ok":$/    if trouble:/'
+    - 's/^    if trouble and before and before\[0\]\["outcome"\] != "ok":$/    if False:/'
+    - 's/"--resolve", RECHECK_ALERT\],$/"--open"],/'
+    мутация_случай:
+    - 'беда-подряд: выпуск 1 (open-broken)'
+    - 'беда-подряд: выпуск 2 (resolve-broken)'
+    - 'беда-подряд: выпуск 3 (исправно)'
   # Карточка, закрытая позже своего кода, названа; карточка без кода — нет.
   scripts/test_release_train.py#news_closed_later:
     механизм: scripts/release-train.py
@@ -4647,6 +4718,38 @@
     - два ключа исхода сразу приняты — у записи два исхода
     - ключ исхода с «--всё» не отвергнут — причина ложится на все C2 сразу
     - ключ без вызова не выбирает путь без вызова — опасный механизм позван
+  scripts/test_comment_history.py:
+    механизм: scripts/check-comment-history.py
+    доказательство: python3 scripts/test_comment_history.py
+    подмена: COMMENT_HISTORY_GATE
+    мутация:
+    - 's/if found\["note"\] or (found\["long"\] and opens):/if found["note"]:/'
+    - 's/removed.remove(moved)/pass/'
+    - 's/moved = next((old for old in removed if old.endswith(line.strip())), None)/moved = None/'
+    - 's/LAWFUL = re.compile(f"{VERSION}|{DAY_IN_COMMAND}", re.I)/LAWFUL = re.compile(DAY_IN_COMMAND)/'
+    - 's/(?!\\d\\d\\.\\d\\d\\.20\\d\\d)//'
+    - 's/if path.is_file() else ""/if False else ""/'
+    - 's/if not suspects or generated(path):/if not suspects:/'
+    - 's/elif not was_here(path, line):/else:/'
+    мутация_случай:
+    - 'отказ: дата в docstring'
+    - 'отказ: одна снятая строка не покрывает две новые'
+    - 'проходит: переезд с отступом в другой файл'
+    - 'проходит: версии программ'
+    - 'отказ: дата с годом после программы'
+    - 'отказ: номер с приставкой карты копии'
+    - 'проходит: собранный файл'
+    - 'проходит: возврат чистки в дереве очереди'
+  scripts/test_comment_history.py#hook:
+    механизм: scripts/pre-commit-gate.sh
+    доказательство: python3 scripts/test_comment_history.py
+    подмена: COMMENT_HISTORY_HOOK
+    мутация:
+    - 's/^    comment_history_gate$/    :/'
+    - 's/|inbox:|/|/'
+    мутация_случай:
+    - 'хук зовёт гейт на полном пути и на пути черновика'
+    - 'отказ: номер сообщения'
   scripts/test_check_file_names.py:
     механизм: scripts/check-file-names.py
     доказательство: python3 scripts/test_check_file_names.py
@@ -5641,6 +5744,15 @@
     - 's/^    if by_tag:$/    if False:/'
     мутация_случай:
     - 'прошлый выпуск всегда по времени тега — запись поезда не читается (прошлый выпуск: по записи release-train.jsonl)'
+  # Тег без «Что нового» выпуска не срывает, и причина видна только строкой журнала публикации.
+  scripts/publish.sh#tag_notes:
+    механизм: scripts/lib/publish_push.sh
+    доказательство: bash scripts/publish.sh --selftest
+    подмена: из-копии
+    мутация:
+    - 's/^        \[ -z "$vyvod" \] || say "$vyvod"$/        :/'
+    мутация_случай:
+    - 'строка описи в заметках: код 0'
   # Держатель замка очереди для publish.sh живёт в lib/queue_lock.py (CLI hold, П9);
   # publish.sh зовёт его рядом с собой — самотест зовётся из копии.
   scripts/publish.sh#queue_lock:
@@ -12742,11 +12854,15 @@
     - 's@^        \[ "\$DCHK_CEILING" -le "\$DEPLOY_CHECK_CEILING_MAX_SEC" \] .*$@        :@'
     - 's@if .memory_g then "\\(.memory_g)g" else \$d end@$d@'
     - 's@^    dchk_watch_start "\$2"$@    [ "$DCHK_MOVED" -gt 0 ] || dchk_watch_start "$2"@'
+    - 's@^    for dir in "system.slice/docker-$id.scope" "docker/$id"; do$@    for dir in; do@'
+    - 's@^    for dir in "system.slice/docker-$id.scope" "docker/$id"; do$@    for dir in "system.slice/docker-$id.scope"; do@'
     мутация_случай:
     - 'б) зависший набор ждёт потолка'
     - 'е) стена по timeout_s ветки без верхней границы'
     - 'е) memory_g набора не доехал до контейнера'
     - 'д) тишина копится между шагами'
+    - 'л2) процессор опрошен через docker exec — опрос сам обнуляет тишину'
+    - 'л) раскладка cgroupfs не читается с хоста'
   # ── hr.consent-buttons-doors: кнопки «Да / Нет» на выкат, публикацию и одобрение спеки ──
   # Проба берёт механизмы РЯДОМ С СОБОЙ (её каталог scripts/) — «из-копии»; ключ на механизм,
   # вариант пути через «./». М и Н — номера spec.md §6 и ревью-спеки.md.
@@ -13109,6 +13225,8 @@
     - 's@terminal = Terminal(accounts.ключ(path), folder)@terminal = Terminal("", folder)@'
     - 's@^                terminal.close()@                pass@'
     - 's@if now - tried.get(name, 0) >=@if now >=@'
+    - 's@int(year or today.year)@today.year@'
+    - 's@^            if year:@            if False:@'
     мутация_случай:
     - 'сброс дальше длины окна — не узнан'
     - 'время без даты после полуночи — завтра'
@@ -13117,6 +13235,8 @@
     - 'вызваны p1, p2 и p3 своими ключами; p4 без ключа не вызван'
     - 'tmux на своём сокете и погашен'
     - 'раньше периода не повторяется, и неудача тоже'
+    - 'настоящий экран «· 2x», сброс назван с годом'
+    - 'сброс с прошедшим годом — беда, а не выдуманное число'
   scripts/test_account_usage.py#status:
     механизм: scripts/lib/account_status.py
     доказательство: python3 scripts/test_account_usage.py
@@ -13140,10 +13260,12 @@
     - 's@session\["account"\] != account or @@'
     - 's@ or snapshot\["ts"\] < (session.get("started") or 0):@:@'
     - 's@key=lambda v: (v\[1\] or 0, v\[0\]))@key=lambda v: v[0])@'
+    - 's@^        failed = status == .*@        failed = False@'
     мутация_случай:
     - 'последней писала s-old: 26 % у новой смены, 3 % у прежней'
     - 'снимок старше процесса сессии (продолжена на другом аккаунте) не показан'
     - 'две сессии одного аккаунта: окно с поздним сбросом новее'
+    - 'сорванный замер назван словами, аккаунт в сводке'
   # ── hr.speed-modes Ч9: строка состояния пишет файл лимитов подписки ──
   # Дверь STATUSLINE_LIMITS_BIN несёт копию скрипта; случаи пробы — каждый на своём стенде.
   scripts/test_statusline_limits.py:
@@ -14330,19 +14452,25 @@
     доказательство: bash scripts/test_session_state_train.sh
     подмена: SESSION_STATE_SH
     мутация:
-    - 's@print("поезд: журнала нет")@print("поезд: ?")@'
-    - 's@if len(refused) < 3:@if len(refused) < 2:@'
-    - 's@if len(refused) < 3:@if len(refused) < 4:@'
-    - 's@== "выпуск"), "не было")@== "x"), "не было")@'
-    - 's@if l.startswith("ОТКАЗ")@if l.startswith("Ж")@'
+    - 's@ --поезд 2>/dev/null@ --нет 2>/dev/null@'
     - 's@ --без-ответа 2>/dev/null@ --нет 2>/dev/null@'
     мутация_случай:
-    - 'журнала нет'
-    - 'два отказа — ещё не тревога'
     - 'три отказа — тревога с причиной из data'
-    - 'последний — выпуск'
-    - 'причина — последняя строка ОТКАЗ журнала'
     - 'письма без ответа названы на старте смены'
+  scripts/./test_session_state_train.sh:
+    механизм: scripts/work-queue.py
+    доказательство: bash scripts/./test_session_state_train.sh
+    подмена: WORK_QUEUE_SCRIPT
+    мутация:
+    - 's@^    if refused < rule\["отказов"\]:$@    if refused < 3:@'
+    - 's@ if запись.get("outcome") == "refused" else 0$@ if запись.get("outcome") == "refused" else итог@'
+    - 's@ == "выпуск"), "не было")$@ == "x"), "не было")@'
+    - 's@^    unread = quarantine_cards(rule)\[1\]$@    unread = ""@'
+    мутация_случай:
+    - 'порог — из queue.yaml: три отказа при пороге 5 не тревога'
+    - 'иной исход обнуляет счёт, как в порядке работы'
+    - 'последний — выпуск'
+    - 'битый карантин назван, а не сочтён пустым'
   scripts/test_ack_retry.sh:
     механизм: scripts/lib/dispatcher_replies.sh
     доказательство: bash scripts/test_ack_retry.sh
@@ -16328,6 +16456,68 @@
     - 'И-3: ключа нет — отказ без пути ключа в выводе'
     - 'испорченный ключ — тег без подписи не остаётся'
     - 'путь подписантов не абсолютный — отказ'
+  # Тег несёт «Что нового» своего выпуска, и текст не подменяет опись.
+  scripts/test_release_signature.py#заметки:
+    механизм: [scripts/lib/release_signature.py, scripts/lib/release_tag.py, scripts/lib/release_notes.py]
+    доказательство: python3 scripts/test_release_signature.py
+    подмена: из-копии
+    мутация:
+    - 's@^    human = "" if left_out else .*$@    human = ""@'
+    - 's@"--cleanup=verbatim", @@'
+    - 's@^        if entry.startswith("## ") and named.search.*$@        if entry.startswith("## "):@'
+    - 's@(?!\\.?\[0-9\])@@'
+    - 's@^    text = git(build, "show", .*$@    text = (Path(build) / release_notes.ИМЯ_ФАЙЛА).read_text(encoding="utf-8")@'
+    - 's@^    if MANIFEST_HEADER in notes:$@    if False:@'
+    - 's@^    if ARMOR_MARK in notes:$@    if False:@'
+    - 's@^    if not notes:$@    if False:@'
+    - 's@^    print(words)$@    pass@'
+    мутация_случай:
+    - 'заметки: в теге между заголовком и описью ровно запись этого выпуска, строки с «#» целы'
+    - 'заметки: в теге между заголовком и описью ровно запись этого выпуска, строки с «#» целы'
+    - 'записи выпуска нет: тег прежнего вида, принят'
+    - 'заметки: в теге между заголовком и описью ровно запись этого выпуска, строки с «#» целы'
+    - 'заметки: текст берётся из коммита, а не с диска'
+    - 'строка описи в заметках: тег прежнего вида, принят'
+    - 'метка ssh-подписи в заметках: тег прежнего вида, принят'
+    - 'записи выпуска нет: строка в журнале'
+    - 'записи выпуска нет: строка в журнале'
+  # Страницы Releases: недостающие по номеру, готовые целы, заметки и имя тега — данные, не команда.
+  scripts/test_release_page.py:
+    механизм: [scripts/release-page.py, scripts/lib/release_notes.py, scripts/lib/release_tags.py, harness/config/release-page.yaml]
+    доказательство: python3 scripts/test_release_page.py
+    подмена: из-копии
+    мутация:
+    - 's@text=notes_of(clone, tag))$@text=NO_NOTES)@'
+    - 's@str(tag == tags\[0\]).lower()@"true"@'
+    - 's@^            numbers\[tag\] = .*$@            numbers[tag] = tag@'
+    - 's@in tags\[:newest\] if@in tags[:1] if@'
+    - 's@in tags\[:newest\] if@in tags if@'
+    - 's@ if tag not in ready\]$@]@'
+    - 's@ or NO_NOTES$@@'
+    - 's@text=notes_of(clone, tag))$@text=run("bash", "-c", f"printf %s \"{notes_of(clone, tag)}\""))@'
+    - 's@^    return 1 if refused else 0$@    return 0@'
+    - 's@^            refused.append(tag)$@            refused.append(tag); break@'
+    - 's@check=True, timeout=CALL_SEC@timeout=CALL_SEC@'
+    - 's@^    listed.check_returncode()$@    pass@'
+    - 's@^      NEWEST_RELEASES: 10$@      NEWEST_RELEASES: 11@'
+    - 's@"\$GITHUB_REF_NAME"@"${{ github.ref_name }}"@'
+    - 's@^  contents: write$@  contents: write\n  actions: write@'
+    мутация_случай:
+    - 'новый тег: страница с номером и записью своего выпуска'
+    - 'прошлые: последний — новейший по номеру'
+    - 'прошлые: последний — новейший по номеру'
+    - 'прошлые: страницы у всех тегов выпусков и только у них'
+    - 'предел: недостающие — только у последних трёх'
+    - 'повтор: код 0, ничего не изменилось'
+    - 'нет записи или файла: страница со строкой о CHANGELOG, код 0'
+    - 'кавычки, $() и обратные кавычки: текст дошёл буквально, ничего не исполнено'
+    - 'gh отказал одному: код 1, тег назван, страница более старого создана'
+    - 'gh отказал одному: код 1, тег назван, страница более старого создана'
+    - 'gh отказал в перечне: код 1, ничего не создано'
+    - 'клон не читается: код 1, а не «тегов 0»'
+    - 'сценарий: шаг исполнен, страницы у последних десяти, имя тега не исполнено'
+    - 'сценарий: шаг исполнен, страницы у последних десяти, имя тега не исполнено'
+    - 'сценарий: права только contents: write'
   # П10: неподписанный выпуск не исполняет свой update.py при перезапуске обновлятора.
   scripts/test_release_signature.py#перезапуск:
     механизм: [scripts/update.py, scripts/lib/updater_install.py, scripts/lib/updater_version.py]
@@ -18060,10 +18250,14 @@
     - 's@^    \[ "\$rc" = 0 \] && { train_live .*$@    :@'
     - 's@train_selection "\$PROJECT_DIR/scripts" "\$1" --живое@train_selection "$TRAIN_TREE/scripts" "$1" --живое@'
     - 's@\[ "\$rc" = 0 \] || rc=1; }$@rc=0; }@'
+    - 's@local -x HEAVY_SLOT_HELD=1 GATES_AUTO_INPUTS=0@local -x GATES_AUTO_INPUTS=0@'
+    - 's@local -x HEAVY_SLOT_HELD=1 GATES_AUTO_INPUTS=0@local -x HEAVY_SLOT_HELD=1@'
     мутация_случай:
     - '1: «gates --только правленая --всё» позвана ровно раз'
     - '1: её корень — живой проект, PROJECT_DIR живой, HARNESS_STARTER — живой пакет (Ф-2)'
     - '3: rc=1 состояние=красное живое'
+    - '6: живая выборка места не ждёт: код 0, позвана раз'
+    - '6: ключ кэша по автовходам не считается'
   # Повтор поезда зачитывает зелёные прошлых ходов: гонятся красные и задетое сдвигом.
   scripts/test_publish_train_rerun_reds.sh:
     механизм: scripts/lib/publish_train.sh
@@ -20190,7 +20384,7 @@
     - 's@task.get("status") == "done" or @@'
     - 's@if s not in master\]@]@'
     - 's@row\["итог"\] != MERGED and now - row\["ts"\] <= window_h \* 3600@row["итог"] != MERGED@'
-    - 's@moved if moved in tips else branch@branch@'
+    - 's@moved if moved in tips and unmerged(moved) else branch@branch@'
     - 's@or now - since <= hours \* 3600@or False@'
     - 's@        if item\["ветка"\] not in seen:@        if True:@'
     - 's@for i in found if i\["ветка"\] not in raised)@for i in found)@'
@@ -20199,6 +20393,7 @@
     - 's@key=lambda i: i\["часов"\]@key=lambda i: 0@'
     - 's@    path.parent.mkdir(parents=True, exist_ok=True)@    pass@'
     - 's@^                if request.get("причина") != WAITS_RESUBMIT:$@                if True:@'
+    - 's@moved in tips and unmerged(moved)@moved in tips@'
     мутация_случай:
     - 'б2: держатся и взяты не читаются — ветка в очереди числится брошенной'
     - 'б3: берётся любой итог, а не последний'
@@ -20214,6 +20409,7 @@
     - 'б8: тревоги заводятся не со свежих'
     - 'б16: каталога очереди нет — дежурный падает, снимка нет'
     - 'б17: замок-индекса'
+    - 'б18: rb-ветка слита и не удалена — новая работа прежней не видна'
   # Судья служебных отметок: класс DAEMON_OWNED_PATHS и только добавленные строки (разделы Е, Ж).
   scripts/test_service_only_diff.py:
     механизм: scripts/service-only-diff.py
@@ -21584,12 +21780,18 @@
     - 's@^    \[ "\${STATUS_DOOR:-0}" = 1 \] && \[ "\${STATUS_WORDS:-0}" = 0 \] && GUARD_ARGS=(--статус)$@    [ "${STATUS_DOOR:-0}" = 1 ] \&\& GUARD_ARGS=(--статус)@'
     - 's@^        grep -qE "\$part" <<< "\$1" || return 1$@        :@'
     - 's@^        grep -qE "\$part" <<< "\$1" || return 1$@        printf "%s" "$1" | grep -qE "$part" || return 1@'
+    - 's@^    for part in .(С|с)делано|СДЕЛАНО. @    for part in @'
+    - 's@ .(Д|д)елается|ДЕЛАЕТСЯ. @ @'
+    - 's@ .(Д|д)альше|ДАЛЬШЕ.; do$@; do@'
     мутация_случай:
     - 'два текста после --статус — отказ вызова'
     - 'сборщик статуса не позван (ни сборкой, ни меткой)'
     - 'БОЛЬНОЙ СЛУЧАЙ 03.11: ручной текст с заголовками судится потолком вести 1800 — отказ'
     - 'статус без трёх частей — отказ'
     - 'БОЛЬНОЙ СЛУЧАЙ 23.12: статус тремя строками при медленном писателе доставлен, код 0'
+    - 'статус без «Сделано» — отказ'
+    - 'статус без «Делается» — отказ'
+    - 'статус без «Дальше» — отказ'
   scripts/test_update_self_seal.py:
     механизм: scripts/lib/updater_layout.py
     доказательство: python3 scripts/test_update_self_seal.py
@@ -24458,7 +24660,7 @@
     доказательство: python3 scripts/test_publish_timeout.py --случай tag_signed
     подмена: RELEASE_TAG_UNDER_TEST
     мутация:
-    - 's@^    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""))$@    done, words = git(build, "tag", "-a", tag, "-m", "x").returncode == 0, ""@'
+    - 's@^    done, words = release_signature.sign(build, tag, head, os.environ.get("RELEASE_TAG_MESSAGE", ""), notes)$@    done, words = git(build, "tag", "-a", tag, "-m", "x").returncode == 0, ""@'
     мутация_случай:
     - 'тег-подписан: судья ставит тег без подписи'
   scripts/test_publish_timeout.py#tag_unsigned_local:
@@ -24894,7 +25096,6 @@
   .tasks/: 'пробы задач до шага «код»: переезжают в scripts/ вместе с кодом и там получают запись'
   UNIFIED/templates/: 'шаблон книги для чужого проекта: механизма в этом дереве у него нет'
   scripts/test_environment.sh: 'проба среды продукта, который уехал с машины 15.10.2026; механизма здесь нет'
-  scripts/lib/test_helpers.sh: 'не проба, а библиотека помощников bash-проб (wait_for, yes_no): имя test_* совпало с маской проб; её мутации стоят в пробах, которые её подключают'
   # Долг мутаций (поезд 20.12 14:38): пробы слиты без записи, пока гейт не попадал в выбор.
   # Запись встаёт в «пробы:» — строка снимается; счёт долга ведёт карта (задача поезда 20.12).
   harness/panel/test_one_mode_switch_panel.py: 'долг мутаций, режим хакатон: запись не сделана при слиянии — по 2–3 мутации на больной случай в «пробы:», затем строку снять'
