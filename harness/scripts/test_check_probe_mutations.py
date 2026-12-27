@@ -28,12 +28,14 @@ these probes):
       - it falls under a declared exception: top-level key `без_мутаций:` of
         probe-mutations.yaml, a mapping «path or directory prefix ending in /»
         → reason (a non-empty string);
+  * a record (of either carrier) whose `мутация` and `мутация_случай` differ in
+    number is red: mutation-probe.sh drops it whole, so none of its mutations runs;
   * output: always `судимых проб: N`; each uncovered file —
     `без записи мутаций: <path>`; an exception with no reason —
     `исключение без причины: <key>`; an exception that matches no probe file —
     `исключение ни к чему не относится: <key>`;
   * exit 0 only when every judged probe is covered, every exception has a
-    reason and matches something, and N > 0. An empty set is red: an empty
+    reason and matches something, every record is paired, and N > 0. An empty set is red: an empty
     scope is indistinguishable from a broken read ([[a-gate-alive-with-empty-data]]).
     A missing carrier is red and named, never green
     ([[unreadable-source-turns-check-green]]).
@@ -204,6 +206,29 @@ def sick_entry_without_mutation():
         yard.close()
 
 
+def sick_unpaired_record():
+    """The engine drops a record whose mutations and case names differ in number:
+    the probe is written down, and none of its mutations ever runs."""
+    yard = healthy_yard()
+    try:
+        yard.data(HEALTHY.replace(entry("scripts/test_b.sh"),
+                                  entry("scripts/test_b.sh#two", mutation="['s/a/b/', 's/c/d/']")))
+        rc, out = yard.run()
+        verdict("больной: мутаций 2, случай 1 — красный с ключом и числами",
+                rc == 1 and "данные не парны: scripts/test_b.sh#two: мутаций 2, случаев 1" in out
+                and out.count("данные не парны") == 1,
+                f"rc={rc}, вывод: {out.strip()[-300:]}")
+        yard.data(HEALTHY)
+        yard.invariants.write_text("инварианты:\n  - id: и-1\n    файл: scripts/mech.sh\n"
+                                   "    мутация: 's/a/b/'\n", encoding="utf-8")
+        rc, out = yard.run()
+        verdict("больной: инвариант с мутацией без случая — красный с id",
+                rc == 1 and "данные не парны: и-1: мутаций 1, случаев 0" in out,
+                f"rc={rc}, вывод: {out.strip()[-300:]}")
+    finally:
+        yard.close()
+
+
 def sick_substring_is_not_a_word():
     """An invariant proving `test_x.py.bak` does not cover `test_x.py`."""
     yard = Yard()
@@ -268,7 +293,8 @@ def healthy_invariant_word():
             "  - id: и-1\n"
             "    файл: scripts/mech.sh\n"
             "    доказательство: python3 scripts/test_x.py --selftest\n"
-            "    мутация: 's/a/b/'\n", encoding="utf-8")
+            "    мутация: 's/a/b/'\n"
+            "    мутация_случай: 'случай'\n", encoding="utf-8")
         rc, out = yard.run()
         verdict("здоровый: проба названа словом доказательства инварианта",
                 rc == 0 and "судимых проб: 1" in out,
@@ -460,7 +486,7 @@ def main():
     print(f"проба ворот «проба без записи мутаций»: носитель {TOOL}")
     for fn in (sick_untracked_new_probe, sick_tracked_probe,
                sick_names_only_the_uncovered, sick_entry_without_mutation,
-               sick_substring_is_not_a_word,
+               sick_substring_is_not_a_word, sick_unpaired_record,
                healthy_all_covered, healthy_spelling_variants,
                healthy_invariant_word, healthy_not_a_probe,
                healthy_ignored_not_judged,

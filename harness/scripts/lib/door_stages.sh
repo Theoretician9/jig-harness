@@ -619,23 +619,37 @@ capture_image_ids() {
 
 # Уборка тегов :<sha12> после зелёного выката: их копит каждая сборка, и `--проверка` тоже, а в журнал
 # итогов проверки не попадают — поэтому предмет берётся из docker, а журнал говорит, что оставить:
-# текущий выкат, STACK_KEEP_RELEASE_TAGS прошлых живых и «был живым». Снимается только тег; образ
+# текущий выкат, STACK_KEEP_RELEASE_TAGS (пусто — 3, 0 — уборки нет) прошлых живых и «был живым».
+# Прошлые считаются по разным sha: три выката одного коммита подряд — один выпуск, и счёт по
+# строкам журнала оставил бы откат без прошлого выпуска. Снимается только тег; образ
 # под :latest или :previous остаётся под ними. Журнал итогов пуст или не прочтён — судить нечем,
-# не снимается ничего. Сбой снятия выкат не валит: прод уже жив.
+# не снимается ничего. Образ под DOCKER_SWEEP_PROTECT цел; не назвал уборщик защищённых — не
+# снимается ничего. Сбой снятия выкат не валит: прод уже жив.
 prune_release_tags() {
-    local keep recent img tag
-    [ -n "${STACK_KEEP_RELEASE_TAGS:-}" ] && [ -n "${STACK_IMAGES:-}" ] && [ -n "$IMAGE_SHA12" ] || return 0
-    recent=$(jq -rR 'fromjson? | .data | select(type == "object" and ((.["итог"] // "") | tostring | startswith("выкачено")))
-                     | .sha // empty | tostring | .[0:12]' "${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-results.jsonl" 2>/dev/null \
-             | tail -n "$STACK_KEEP_RELEASE_TAGS") || recent=""
-    [ -n "$recent" ] || { say "уборка тегов: журнал итогов пуст — теги не тронуты"; return 0; }
+    local count=${STACK_KEEP_RELEASE_TAGS:-3} keep recent img tag protected
+    [ "$count" != 0 ] && [ -n "${STACK_IMAGES:-}" ] && [ -n "$IMAGE_SHA12" ] || return 0
+    recent=$(jq -nrR --arg now "$IMAGE_SHA12" --argjson count "$count" '
+        [inputs | fromjson? | .data? | select(type == "object" and ((.["итог"] // "") | tostring | startswith("выкачено")))
+         | .sha // empty | tostring | .[0:12]] | reverse
+        | reduce .[] as $sha ([]; if $sha == $now or any(.[]; . == $sha) then . else . + [$sha] end)
+        | .[:$count][]' "${HARNESS_LOG_DIR:-$LOG_DIR}/deploy-results.jsonl" 2>/dev/null) || recent=""
+    [ -n "$recent" ] || { say "уборка тегов: прошлых живых выкатов в журнале итогов нет — теги не тронуты"; return 0; }
+    protected=$(protected_refs) \
+        || { say "ВНИМАНИЕ: уборка тегов: образы под DOCKER_SWEEP_PROTECT не названы (${protected:-нет ответа}) — теги не тронуты"; return 0; }
     keep=" $IMAGE_SHA12 $(live_sha) $(printf '%s ' $recent)"
     for img in $STACK_IMAGES; do
         for tag in $(docker image ls "$img" --format '{{.Tag}}' 2>/dev/null | grep -xE '[0-9a-f]{12}' || true); do
             [[ $keep == *" $tag "* ]] && continue
+            grep -qxF -- "$img:$tag" <<<"$protected" && continue
             docker image rm "$img:$tag" >/dev/null 2>&1 || say "ВНИМАНИЕ: уборка тегов: $img:$tag не снят"
         done
     done
+}
+
+# «образ:тег» под DOCKER_SWEEP_PROTECT. Судит уборщик docker: правило защиты у него и у двери одно.
+protected_refs() {
+    [ -n "${DOCKER_SWEEP_PROTECT:-}" ] || return 0
+    python3 -I "$SCRIPT_DIR/docker-sweep.py" --защищённые --защита "$DOCKER_SWEEP_PROTECT"
 }
 
 # sha12 записи «был живым»; нет записи — пусто.
@@ -671,14 +685,26 @@ backup_script() {
 # это штатно и говорится вслух. Ключ задан, а дамп не снялся — выкат останавливается:
 # миграция без точки отката необратима.
 dump_before_migrations() {
-    local db_count
+    local db_count dump_lock lock_fd wait_sec="${BACKUP_LOCK_WAIT_SEC:-900}"
     DB_DUMP=""
     if [ -n "${STACK_DB_DUMP_CMD:-}" ]; then
         DB_DUMP="${BACKUP_DIR:-/var/backups/harness}/перед-выкатом-$TAG/база.dump"
+        # Лок ночной копии: её уборка при полном диске не должна снять каталог, куда идёт этот дамп.
+        dump_lock="$LOG_DIR/locks/${SERVICE_LOCKS_SUBDIR:-services}/backup.lock"
+        mkdir -p "$(dirname "$dump_lock")"
+        exec {lock_fd}>> "$dump_lock"
+        flock -w "$wait_sec" "$lock_fd" || {
+            say "ночная копия идёт дольше $wait_sec с ($dump_lock) — дамп базы не снят, выкат остановлен до миграций; повтори, когда копия кончится"
+            exit 1
+        }
+        python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" start "$(dirname "$DB_DUMP")" || true
         if ! snapshot_db "$DB_DUMP"; then
             say "дамп базы не снят — выкат остановлен (И-1): миграции необратимы, откатывать схему было бы нечем"
             exit 1
         fi
+        python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/copy_seal.py" seal "$(dirname "$DB_DUMP")" \
+            || say "печать на дамп не поставлена — старых дампов он не заменит"
+        exec {lock_fd}>&-
     elif [ -n "${BACKUP_DBS:-}" ]; then
         # Баз несколько, а одна команда защищает одну: дампы всех снимает backup.sh
         # (`--базы-в`). Код 0 без дампов — тоже отказ: «ноль без файлов» это выкат без копии.
@@ -777,7 +803,7 @@ retag_previous() {  # $1 = строка последнего живого вык
 }
 # ── «был живым»: образы последнего выката с зелёным health ──────────────────
 # Файл — состояние, не журнал: журнал итогов не знает выката, который был жив, но не записан
-# (случай sample-34 10.12). Пишет его только mark_live_images, после зелёного health и смоука.
+# (случай sample-35 10.12). Пишет его только mark_live_images, после зелёного health и смоука.
 # Место выбирает agent_state_path (config.sh) — то же, что у сторожа: root-овый STATE_DIR копии
 # записи не принимал. Писатель и откат берут одно место. Код 1 — agent-state отказан.
 LIVE_NAME=deploy-live.json

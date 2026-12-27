@@ -18,7 +18,7 @@ import re
 import stat
 import sys
 
-# Журналы находки sample-34 security-visibility: вход по SSH, веб-сервер, fail2ban, фильтр.
+# Журналы находки sample-35 security-visibility: вход по SSH, веб-сервер, fail2ban, фильтр.
 LOGS = {
     "auth": "/var/log/auth.log",
     "nginx-access": "/var/log/nginx/access.log",

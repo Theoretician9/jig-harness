@@ -37,6 +37,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 from config import katalog_paketa, корень_дерева  # noqa: E402
 from stand import git_with  # noqa: E402
 
@@ -141,7 +142,7 @@ def layout_script() -> Path:
 
 def case_k3() -> None:
     script = layout_script()
-    match = re.search(r'^LIVE_SETTINGS="([^"]*)"', script.read_text(encoding="utf-8"), re.M)
+    match = re.search(r'^LIVE_SETTINGS="([^"]*)"', demon_parts.text_at(script), re.M)
     names = match.group(1).split() if match else []
     check(bool(names), f"К3 LIVE_SETTINGS найден в {script}", "строки нет")
     check("gates-quarantine.yaml" in names,

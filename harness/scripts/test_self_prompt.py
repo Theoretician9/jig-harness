@@ -318,7 +318,7 @@ def check_comments_not_counted(root: Path) -> None:
 
 
 def check_broken_instance_named(root: Path) -> None:
-    """Копия sample-34: «mapping values are not allowed here» не говорило, какой файл и поле чинить."""
+    """Копия sample-35: «mapping values are not allowed here» не говорило, какой файл и поле чинить."""
     print("── сломанный instance.yaml: отказ называет файл, поле и дверь ──")
     tree, policy, out = root / "tree", root / "policy.yaml", root / "out" / "копия.md"
     write(tree / "harness" / "self" / "instance.yaml", "# шапка\nкопия: Стенд\nроль: агент: слово владельца\n")

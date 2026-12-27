@@ -35,6 +35,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import git_env  # noqa: E402
 import process_library  # noqa: E402
 
 # Слово командной строки либо разделитель команд: пути судятся по словам, а не по подстроке.
@@ -67,11 +68,10 @@ def project_of(root: Path) -> Path:
     """Проект внешних носителей (крон, .git/hooks): у связанного git worktree — основное
     дерево. Очередь слияния судит код во временном .claude/worktrees/mq-*, а крон и хуки
     машины ссылаются на основной проект: префикс по дереву делал каждую запись «мёртвой»."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
     try:   # без git (пакет у копии, урезанный PATH) дерево — само себе проект
         done = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-dir",
                                "--git-common-dir", "--show-toplevel"],
-                              capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, env=git_env.without_place(), stdin=subprocess.DEVNULL)
     except OSError:
         return root
     if done.returncode != 0:

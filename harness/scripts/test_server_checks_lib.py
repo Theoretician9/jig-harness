@@ -378,6 +378,23 @@ class Order(Base):
                           {"name": "vf", "result": "passed", "seconds": 0, "remembered": [{"step": 1}]}])
         self.assertEqual(self.order(j, self.suites(("vf", 14400), ("agent", 900))), ["agent", "vf"])
 
+    def test_measure_is_the_worst_of_last_three(self):
+        # Почему: ранний красный обрывает тяжёлый набор за секунды — последний прогон назвал бы его
+        # лёгким; а прогон старше трёх последних — время кода, которого больше нет.
+        early_red = [[{"name": "vf", "result": r, "seconds": s}] for r, s in (("passed", 900), ("failed", 5))]
+        steady = [{"name": "agent", "result": "passed", "seconds": 60}]
+        self.assertEqual(self.order(self.journal(*early_red, steady), self.suites(("vf", 9), ("agent", 9))),
+                         ["agent", "vf"])
+        old_slow = [[{"name": "vf", "result": "passed", "seconds": s}] for s in (900, 5, 5, 5)]
+        self.assertEqual(self.order(self.journal(*old_slow, steady), self.suites(("agent", 9), ("vf", 9))),
+                         ["vf", "agent"])
+
+    def test_skipped_run_is_not_a_measure(self):
+        # Почему: пропущенный набор идёт 0 с и встал бы первым навсегда.
+        j = self.journal([{"name": "vf", "result": "skipped", "seconds": 0},
+                          {"name": "agent", "result": "passed", "seconds": 30}])
+        self.assertEqual(self.order(j, self.suites(("vf", 14400), ("agent", 900))), ["agent", "vf"])
+
     def test_no_history_uses_timeout_and_keeps_file_order(self):
         # Почему: новый набор без истории не должен встать первым, если его потолок велик;
         # при равенстве — порядок файла (устойчивая сортировка).

@@ -2,7 +2,7 @@
 # Проба: повтор установщика довозит root-копии панели, раскладка не падает на чужом файле.
 #
 # Откуда взята (письма копий, С1 часть C, 20.12.2026).
-# (1) sample-34: /usr/local/lib/harness/lib/config.sh ставил только шаг 10, а --resume пропускает
+# (1) sample-35: /usr/local/lib/harness/lib/config.sh ставил только шаг 10, а --resume пропускает
 #     его по штампу — root-скрипты панели читали конфиг библиотекой первой установки.
 #     Копию обязан довозить шаг без штампа, и только при расхождении содержимого.
 # (2) sample-11: раскладчик делал `chmod +x scripts/*.sh …` одной командой под set -e;
@@ -38,7 +38,10 @@ bad() { echo "FAIL: $1"; fail=1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/harness-run-XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/pkg/harness"
 inst=$tmp/pkg/USTANOVIT.sh; lay=$tmp/pkg/harness/razlozhit-harnes.sh
-cp "$inst_src" "$inst"; cp "$lay_src" "$lay"
+cp "$inst_src" "$inst"
+# Раскладчик разрезан на части: судится его текст вместе с ними.
+source "$root/scripts/lib/test_helpers.sh"
+demon_text "$lay_src" > "$lay"
 
 apply() { # $1 — заплата, $2 — признак «правка уже в файле» (grep -E), $3 — файл
   if grep -qE "$2" "$3"; then ok "правка уже в $(basename "$3") — заплата не нужна"

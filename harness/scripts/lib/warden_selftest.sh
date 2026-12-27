@@ -155,8 +155,10 @@
     # с `cat > файл` в приёмнике.
     command -v tmux >/dev/null 2>&1 || { echo "SELFTEST: tmux не установлен — доставку в панель проверить нечем"; exit 1; }
     T=$(mktemp -d)
+    # Стенды ждут события, а не секундомера: под нагрузкой полсекунды не хватает ни на что.
+    дождаться_файла() { local i; for i in {1..600}; do [ ! -s "$1" ] || return 0; sleep 0.2; done; return 1; }
     приёмник() { tmux new-session -d -s "$1" "cat > '$2'"; sleep 0.5; }
-    забрать()  { tmux send-keys -t "$1" C-d 2>/dev/null || true; sleep 0.5; cat "$2" 2>/dev/null || true; }
+    забрать()  { tmux send-keys -t "$1" C-d 2>/dev/null || true; for _ in {1..600}; do tmux has-session -t "=$1" 2>/dev/null || break; sleep 0.2; done; cat "$2" 2>/dev/null || true; }
 
     TMUX_SESSION="warden-selftest-1-$$"
     приёмник "$TMUX_SESSION" "$T/1"
@@ -203,7 +205,9 @@
     if ! стенд_oboloch "$SES"; then
         printf '  ПЛОХО стенд оболочки не поднялся (сессия %s занята?)\n' "$SES"; ok_flag=0
     else
-        tmux send-keys -t "$SES" "echo VSTAL > '$PODYOM'" Enter; sleep 1.5
+        tmux send-keys -t "$SES" "echo VSTAL > '$PODYOM'" Enter
+        # Вторая команда доходит целой: исполнилась она — значит, и первая уже прочитана.
+        tmux send-keys -t "$SES" "echo 1 > '$PODYOM.end'" Enter; дождаться_файла "$PODYOM.end" || true
         if [ -s "$PODYOM" ]; then
             printf '  ПЛОХО больной случай не воспроизвёлся: висячий Escape букву не съел\n'; ok_flag=0
         else
@@ -217,7 +221,7 @@
     else
         LOG_DIR="$T/log" TMUX_SESSION="$SES" AGENT_START_CMD="echo VSTAL > '$PODYOM'" \
             PROJECT_DIR="$T" AGENT_PROC_ROOT="$T/proc" AGENT_MAINPID=0 AGENT_START_TIMEOUT_SEC=5 start_agent >/dev/null 2>&1 || true
-        if [ -s "$PODYOM" ]; then
+        if дождаться_файла "$PODYOM"; then
             printf '  ок    start_agent сбрасывает строку: команда подъёма доходит целой\n'
         else
             printf '  ПЛОХО start_agent: команда подъёма не исполнилась (буква съедена?)\n'; ok_flag=0
@@ -244,17 +248,18 @@
     else
         sleep 0.5
         tmux send-keys -t "$SES_N" "export CLAUDE_CODE_OAUTH_TOKEN=podstavnoj-klyuch" Enter; sleep 0.7
-        tmux send-keys -t "$SES_N" "printenv CLAUDE_CODE_OAUTH_TOKEN > '$NOSITEL_OUT'" Enter; sleep 1.5
-        if [ -s "$NOSITEL_OUT" ]; then
+        tmux send-keys -t "$SES_N" "printenv CLAUDE_CODE_OAUTH_TOKEN > '$NOSITEL_OUT'" Enter
+        if дождаться_файла "$NOSITEL_OUT"; then
             printf '  ок    БОЛЬНОЙ СЛУЧАЙ: носитель чужого входа живёт в оболочке панели и доезжает до команды\n'
         else
             printf '  ПЛОХО больной случай не воспроизвёлся: оболочка носитель не отдала\n'; ok_flag=0
         fi
         : > "$NOSITEL_OUT"
-        LOG_DIR="$T/log" TMUX_SESSION="$SES_N" AGENT_START_CMD="printenv CLAUDE_CODE_OAUTH_TOKEN > '$NOSITEL_OUT'" \
+        LOG_DIR="$T/log" TMUX_SESSION="$SES_N" AGENT_START_CMD="printenv CLAUDE_CODE_OAUTH_TOKEN > '$NOSITEL_OUT'; echo 1 > '$NOSITEL_OUT.end'" \
             PROJECT_DIR="$T" AGENT_PROC_ROOT="$T/proc" AGENT_MAINPID=0 AGENT_START_TIMEOUT_SEC=5 start_agent >/dev/null 2>&1 || true
-        sleep 1.5
-        if [ -s "$NOSITEL_OUT" ]; then
+        if ! дождаться_файла "$NOSITEL_OUT.end"; then
+            printf '  ПЛОХО start_agent: команда подъёма не исполнилась — о носителе судить нечем\n'; ok_flag=0
+        elif [ -s "$NOSITEL_OUT" ]; then
             printf '  ПЛОХО start_agent поднял агента С чужим носителем входа — работа уйдёт на чужую подписку\n'; ok_flag=0
         else
             printf '  ок    start_agent срывает носитель: поднятая смена его не видит\n'

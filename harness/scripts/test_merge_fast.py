@@ -267,17 +267,17 @@ def case_off(tmp: Path) -> None:
 def case_product(tmp: Path) -> None:
     """д) HACKATHON_SCOPE=product: правка вне PRODUCT_DIR — прежний путь, внутри — быстрый."""
     # Поломка: covers без путей / scope читается как copy — scripts/… ушла бы быстрым путём.
-    # Поломка: product не узнан вовсе — sample-31/a.py шла бы прежним путём.
-    print("д) product: scripts/… — прежний путь, sample-31/a.py — быстрый")
-    s = stand(tmp, "д", HARNESS_MODE="хакатон", HACKATHON_SCOPE="product", PRODUCT_DIR="sample-31")
+    # Поломка: product не узнан вовсе — sample-32/a.py шла бы прежним путём.
+    print("д) product: scripts/… — прежний путь, sample-32/a.py — быстрый")
+    s = stand(tmp, "д", HARNESS_MODE="хакатон", HACKATHON_SCOPE="product", PRODUCT_DIR="sample-32")
     names = branches(s, "pd", [("scripts/probe_other.py", "print('вторая, вне продукта')\n"),
-                               ("sample-31/a.py", "print('продукт')\n")])
+                               ("sample-32/a.py", "print('продукт')\n")])
     res = mq.submit_batch(s, "д", names)
     mq.check("д: коды 0, 0", [0, 0], [res[b][0] for b in names])
     mq.check("д: пути — прежний, хакатон", [False, True],
              [path_of(res, b) == FAST_PATH for b in names])
     mq.check("д: pre-commit стенда звана (ветка вне продукта)", True, len(s.gate_blocks()) >= 1)
-    mq.check("д: sample-31/a.py в master", "print('продукт')\n", s.read("sample-31/a.py"))
+    mq.check("д: sample-32/a.py в master", "print('продукт')\n", s.read("sample-32/a.py"))
 
 
 def case_guards(tmp: Path) -> None:

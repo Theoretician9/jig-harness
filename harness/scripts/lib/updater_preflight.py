@@ -65,12 +65,18 @@ def _снять_копию(каталог: Path) -> Path | None:
     while цель.exists():
         номер += 1
         цель = основа.with_name(f"{основа.name}-{номер}")
+    # Имя и печать получает только готовая копия: уборка диска снимает старые, когда есть
+    # две целые новее, и обрывок под этим именем стоил бы целых.
+    часть = цель.with_name(f"{цель.name}.part")
     try:
         цель.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(каталог, цель, symlinks=True,
+        shutil.copytree(каталог, часть, symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
+        copy_seal.seal(часть)
+        часть.rename(цель)
         return цель
     except (OSError, shutil.Error):
+        shutil.rmtree(часть, ignore_errors=True)
         return None
 
 

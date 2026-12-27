@@ -10,12 +10,18 @@
 #       теги :sha12 называет и не трогает (их снимает дверь);
 #   (г) журнал потерь сворачивается: строки lost и ack — как есть, повторы mangled —
 #       одной строкой с числом; шаг 8б disk-cleanup.sh берёт потолок из реестра;
+#   (б2) дверь снимает теги сверх последних выпусков: пустой ключ — 3, 0 — ничего, повтор одного
+#       sha — один выпуск, «был живым» и прошлый выпуск остаются (откат возможен); образ под
+#       DOCKER_SWEEP_PROTECT цел по правилу уборщика docker, не назвал он защищённых — не снято ничего;
 #   (д) гейт удержания судит раздел «создатели»: создатель и уборщик — файлы дерева;
 #   (е) журнал снимка ворот в каталоге, который называет gates-snapshot.sh, попадает под
 #       свою политику: его размер посчитан, хозяин есть;
 #   (е) шаг 1 монтирует каталог docker, только если есть контейнер без предела журнала, и
-#       обнуляет только его журнал; монтировать не дали или docker
-#       не ответил — сказано словами, а не «обнулено 0» и не «без предела нет».
+#       обнуляет только его журнал; чужие не трогает; монтировать не дали или docker
+#       не ответил — сказано словами, а не «обнулено 0» и не «без предела нет»;
+#   (ж) шаг 8в оставляет две новейшие ЦЕЛЫЕ копии перед обновлением; недоснятая, обрезанная
+#       и копия из будущего в счёт не идут; чужие имена, файлы и ссылки целы; число негодно —
+#       не снято ничего; недоснятая копия под именем копии не лежит.
 #
 # Боевое не трогается: демон идёт под заглушками docker и df на конфиге стенда,
 # каталоги и журнал — во временном каталоге пробы.
@@ -56,7 +62,7 @@ creator_paths() { # → «A:<путь дампа одной командой>» 
     bash -c '
         source "$1/scripts/lib/door_stages.sh"
         say() { :; }
-        BACKUP_DIR=$2/b DEPLOY_SHA=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 DEPLOY_LOG=$2/door.log
+        LOG_DIR=$2 BACKUP_DIR=$2/b DEPLOY_SHA=0a1b2c3d4e5f60718293a4b5c6d7e8f901234567 DEPLOY_LOG=$2/door.log
         name_release_tag
         snapshot_db() { :; }
         STACK_DB_DUMP_CMD=x BACKUP_DBS=""
@@ -84,6 +90,56 @@ case_check "(б): маска тегов выката в реестре — та,
 case_check "(б): маска тегов выката ловит тег, который ставит дверь (DEPLOY_SHA[0:12])" \
     "да" "$(est '[ -n "$DOOR_TAG_MASK" ] && printf "0a1b2c3d4e5f\n" | grep -qxE "$DOOR_TAG_MASK"')"
 
+# ── (б2) сколько тегов выката оставляет дверь ──────────────────────────────
+# Функция двери зовётся сама; docker — заглушка в PATH (её видит и docker-sweep.py): восемь
+# тегов, снятые печатает. У образа тега 2 есть второе имя «keep-me».
+DOOR_LIB="${HARNESS_DOOR_STAGES:-$KOREN/scripts/lib/door_stages.sh}"
+mkdir -p "$T/door/bin"
+cat > "$T/door/bin/docker" <<'SH'
+#!/usr/bin/env bash
+case "$1 $2 ${3:-}" in
+    "image ls app") printf "%012d\n" 1 2 3 4 5 6 7 8; printf "latest\nprevious\n" ;;
+    "image ls --no-trunc")
+        [ -z "${IMAGES_FAIL:-}" ] || { echo "нет ответа docker" >&2; exit 1; }
+        for n in 1 2 3 4 5 6 7 8; do printf '{"ID": "sha256:%d", "Repository": "app", "Tag": "%012d"}\n' "$n" "$n"; done
+        printf '{"ID": "sha256:2", "Repository": "other", "Tag": "keep-me"}\n' ;;
+    "image rm "*) printf "%s\n" "${3##*:}" >&3 ;;
+    *) echo "заглушка docker: незнакомый вызов $*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$T/door/bin/docker"
+releases() { # номера выпусков по порядку → журнал итогов стенда
+    : > "$T/door/deploy-results.jsonl"
+    for n; do
+        printf '{"data": {"итог": "выкачено", "тег": "t%s", "sha": "%012d"}}\n' "$n" "$n" >> "$T/door/deploy-results.jsonl"
+    done
+}
+pruned() { # $1 = ключ, $2 = текущий выпуск, $3 = «был живым», $4 = DOCKER_SWEEP_PROTECT → номера снятых из тегов 1..8
+    printf '{"тег": "t", "sha": "%012d"}\n' "$3" > "$T/door/live.json"
+    PATH="$T/door/bin:$PATH" bash -c '
+        source "$1"
+        say() { printf "%s\n" "$*" > "$HARNESS_LOG_DIR/said"; }
+        SCRIPT_DIR=$5 DOCKER_SWEEP_PROTECT=$6
+        HARNESS_LOG_DIR=$2 DEPLOY_LIVE_FILE=$2/live.json STACK_IMAGES=app
+        STACK_KEEP_RELEASE_TAGS=$3 IMAGE_SHA12=$(printf "%012d" "$4")
+        prune_release_tags' _ "$DOOR_LIB" "$T/door" "$1" "$2" "$KOREN/scripts" "${4:-}" 3>&1 >/dev/null | sed 's/^0*//' | paste -sd' '
+}
+releases 1 2 3 4 5 6 7
+case_check "БОЛЬНОЙ (б2): ключ пуст — остались текущий, три прошлых и «был живым»" "2 3 4" "$(pruned "" 8 1)"
+case_check "(б2): ключ 0 — не снято ничего" "" "$(pruned 0 8 1)"
+releases 5 6 7 7 7
+case_check "БОЛЬНОЙ (б2): выпуск 7 выкачен трижды — прошлые 5 и 6 целы, откат возможен" "1 2 3 4" "$(pruned 3 8 7)"
+releases 5 6 7
+case_check "БОЛЬНОЙ (б2): тег 3 под DOCKER_SWEEP_PROTECT цел" "1 2 4" "$(pruned 3 8 7 "^app:0+3$")"
+case_check "БОЛЬНОЙ (б2): под защитой второе имя образа — его тег 2 цел" "1 3 4" "$(pruned 3 8 7 "keep-me")"
+case_check "БОЛЬНОЙ (б2): негодная регулярка защиты — не снято ничего" "" "$(pruned 3 8 7 "[")"
+case_check "(б2): негодная регулярка названа с ключом" "да" "$(est 'grep -q "DOCKER_SWEEP_PROTECT.*теги не тронуты" "$T/door/said"')"
+case_check "БОЛЬНОЙ (б2): docker не назвал образы под защитой — не снято ничего" "" "$(IMAGES_FAIL=1 pruned 3 8 7 "keep-me")"
+releases 6 7 8
+case_check "(б2): текущий выпуск в счёт прошлых не идёт" "1 2 3 4 5" "$(pruned 2 8 7)"
+releases
+case_check "(б2): журнал итогов пуст — не снято ничего" "" "$(pruned "" 8 1)"
+
 # ── (в) шаг 4 disk-cleanup.sh — по маске реестра ───────────────────────────
 mkdir -p "$T/bin" "$T/hb" "$T/log" "$T/root" "$T/proj/harness/config"
 cp "$REGISTRY" "$T/proj/harness/config/retention.yaml"
@@ -104,7 +160,7 @@ KEEP_ROLLBACK="2"
 TMP_SWEEP_ENABLED="0"
 DOCKER_SWEEP_ENABLED="0"
 VAR_TMP_SWEEP_ENABLED="0"
-STACK_KEEP_RELEASE_TAGS=""
+STACK_KEEP_RELEASE_TAGS="0"
 CONF
 # Заглушка docker: список образов — из файла стенда, остальное молчит.
 cat > "$T/bin/docker" <<'SH'
@@ -134,8 +190,8 @@ removed_tags() { printf '%s\n' "$OUT" | sed -n 's/.*\[пробный запус�
 run_disk "$REGISTRY"
 case_check "БОЛЬНОЙ (в): шаг 4 снял бы 2 старых датированных тега, свежие 2, :sha12 и :latest не тронуты" \
     "app/web:20261101_1200_aaa1 app/web:20261102_1200_aaa2 " "$(removed_tags)"
-case_check "БОЛЬНОЙ (в): теги :sha12 названы — их снимает дверь, а STACK_KEEP_RELEASE_TAGS пуст" \
-    "да" "$(est 'printf "%s" "$OUT" | grep -q "STACK_KEEP_RELEASE_TAGS"')"
+case_check "БОЛЬНОЙ (в): теги :sha12 названы — их снимает дверь, а STACK_KEEP_RELEASE_TAGS=0" \
+    "да" "$(est 'printf "%s" "$OUT" | grep -q "STACK_KEEP_RELEASE_TAGS=0"')"
 # Реестр без маски шага 4: своя копия маски в демоне сняла бы те же 2 тега.
 python3 - "$REGISTRY" "$T/bez-shaga4.yaml" <<'PY'
 import sys, yaml
@@ -216,8 +272,8 @@ import sys, yaml
 print(" ".join(sorted(c.get("имя", "?") for c in yaml.safe_load(open(sys.argv[1], encoding="utf-8")).get("создатели") or [])))
 PY
 )
-case_check "БОЛЬНОЙ (д): в реестре все создатели: семь из находок С12, пять мест /var/tmp, четыре сети docker" \
-    "временные-каталоги-проб дамп-выката-одной-командой дампы-выката журнал-потерь клоны-помощников копии-проверок-выката сети-пробы-проверок-выката сети-пробы-среды сети-проверок-выката сети-типовой-копии стенды-границ-ворот стенды-снимков-ворот стенды-сторожа-команд стенды-уборки-tmp теги-выката теги-отката-продукта" \
+case_check "БОЛЬНОЙ (д): в реестре все создатели: семь из находок С12, копии перед обновлением, пять мест /var/tmp, четыре сети docker" \
+    "временные-каталоги-проб дамп-выката-одной-командой дампы-выката журнал-потерь клоны-помощников копии-перед-обновлением копии-проверок-выката сети-пробы-проверок-выката сети-пробы-среды сети-проверок-выката сети-типовой-копии стенды-границ-ворот стенды-снимков-ворот стенды-сторожа-команд стенды-уборки-tmp теги-выката теги-отката-продукта" \
     "$NAMES"
 
 # ── (е) журналы снимков ворот ──────────────────────────────────────────────
@@ -235,7 +291,7 @@ case_check "БОЛЬНОЙ (е): журнал снимка ворот посчи
 mkdir -p "$T/bin-df"
 printf '#!/usr/bin/env bash\nprintf "Use%%%%\\n 10%%%%\\n"\n' > "$T/bin-df/df"
 chmod +x "$T/bin-df/df"
-# Заглушка docker: контейнеры — строки «id имя предел», `run` исполняет переданный сценарий
+# Заглушка docker: контейнеры — строки «id имя предел проект», `run` исполняет переданный сценарий
 # на каталоге стенда вместо /c, PROBA_MOUNT=нет — монтировать не дали, =мёртв — docker молчит.
 mkdir -p "$T/bin-logs"
 cat > "$T/bin-logs/docker" <<'SH'
@@ -244,7 +300,7 @@ cat > "$T/bin-logs/docker" <<'SH'
 case "${1:-}" in
     info) echo "$PROBA_ROOT" ;;
     ps) cut -d' ' -f1 "$PROBA_CONTAINERS" ;;
-    inspect) awk '$3 == "-" {print $1, "/" $2}' "$PROBA_CONTAINERS" ;;
+    inspect) awk '$3 == "-" {print $1, $2, $4}' "$PROBA_CONTAINERS" ;;
     run)
         printf '%s\n' "$*" >> "$PROBA_RUNS"
         [ "$PROBA_MOUNT" = да ] || { echo "docker: Error response from daemon: authorization denied by plugin" >&2
@@ -256,7 +312,7 @@ esac
 exit 0
 SH
 chmod +x "$T/bin-logs/docker"
-make_logs() { # $@ = строки «id имя предел»; у каждого журнал 3 МБ
+make_logs() { # $@ = строки «id имя предел проект»; у каждого журнал 3 МБ
     rm -rf "${T:?}/docker-root"; : > "$T/runs"
     printf '%s\n' "$@" > "$T/containers"
     local id _rest
@@ -270,33 +326,155 @@ run_logs() { # $1 = порог МБ, $2 = монтирование да|нет|�
     OUT=$(env -i PATH="$T/bin-logs:$T/bin-df:$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
           HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
           LOG_TRUNCATE_MB="$1" PROBA_ROOT="$T/docker-root" PROBA_CONTAINERS="$T/containers" PROBA_RUNS="$T/runs" \
-          PROBA_MOUNT="$2" PROBA_IMAGES=/dev/null bash "$DISK" ${3:+"$3"} 2>&1)
+          PROBA_MOUNT="$2" DOCKER_SWEEP_OWN="$SHOP_OWN" PROBA_IMAGES=/dev/null bash "$DISK" ${3:+"$3"} 2>&1)
     find "$T/docker-root" -name '*-json.log' -printf '%f:%s ' | tr ' ' '\n' | sort | grep . \
         | sed 's/-json.log//; s/3145728/цел/' | tr '\n' ' '
     echo "монтирований $(grep -c '^run ' "$T/runs")"
 }
 echo 'LOG_TRUNCATE_MB="2"' >> "$T/harness.conf"
-make_logs "aaa web 10m" "bbb baza 5m"
+echo 'PRODUCT_DIR="shop"' >> "$T/install.conf"
+SHOP_OWN='^shop$'
+make_logs "aaa web 10m shop" "bbb baza 5m shop"
 case_check "БОЛЬНОЙ (е): у всех контейнеров предел — каталог docker не монтируется вовсе" \
     "aaa:цел bbb:цел монтирований 0" "$(run_logs 2 да)"
-make_logs "aaa web 10m" "ccc staryj -"
+make_logs "aaa web 10m shop" "ccc staryj - shop"
 case_check "БОЛЬНОЙ И-1 (е): обнулён только журнал контейнера без предела" \
     "aaa:цел ccc:0 монтирований 1" "$(run_logs 2 да)"
 case_check "(е): контейнер без предела назван" "да" "$(run_logs 2 да >/dev/null; est 'grep -q "1\..*staryj" <<< "$OUT"')"
-make_logs "ccc staryj -"
+make_logs "ccc staryj - shop" "ddd sosed - chuzhoj"
+case_check "БОЛЬНОЙ И-1 (е): журнал чужого контейнера без предела цел" \
+    "ccc:0 ddd:цел монтирований 1" "$(run_logs 2 да)"
+make_logs "ccc staryj - shop" "eee shop-stand-api - shop-stand" "ddd workshop-api - workshop"
+case_check "(е): DOCKER_SWEEP_OWN пуст — свои по имени продукта, чужой с похожим именем цел" \
+    "ccc:0 ddd:цел eee:0 монтирований 1" "$(SHOP_OWN="" run_logs 2 да)"
+make_logs "ddd sosed - chuzhoj"
+case_check "(е): без предела только чужой — каталог docker не монтируется" "ddd:цел монтирований 0" "$(run_logs 2 да)"
+run_logs 2 да > /dev/null
+case_check "(е): число пропущенных чужих названо" "да" "$(est 'grep -q "1\..*чужих без предела 1 " <<< "$OUT"')"
+make_logs "ccc staryj - shop"
 run_logs 2 мёртв > /dev/null
 case_check "БОЛЬНОЙ (е): docker не ответил — «НЕ проверены» с причиной, а не «без предела нет»" "да нет" \
     "$(est 'grep -q "1\..*НЕ проверены.*Cannot connect" <<< "$OUT"') $(est 'grep -q "1\..*без предела нет" <<< "$OUT"')"
-make_logs "ccc staryj -"
+make_logs "ccc staryj - shop"
 case_check "(е): журнал мельче порога цел" "ccc:цел монтирований 1" "$(run_logs 20 да)"
-make_logs "ccc staryj -"
+make_logs "ccc staryj - shop"
 case_check "(е): сухой ход каталог не монтирует" "ccc:цел монтирований 0" "$(run_logs 2 да --dry-run)"
-make_logs "ccc staryj -"
+make_logs "ccc staryj - shop"
 case_check "(е): LOG_TRUNCATE_MB=0 — подрезка выключена, монтирования нет" "ccc:цел монтирований 0" "$(run_logs 0 да)"
-make_logs "ccc staryj -"
+make_logs "ccc staryj - shop"
 run_logs 2 нет > /dev/null
 case_check "БОЛЬНОЙ (е): монтировать не дали — «НЕ обнулены» с причиной, а не «обнулено 0»" "да нет" \
     "$(est 'grep -q "1\..*НЕ обнулены.*authorization denied" <<< "$OUT"') $(est 'grep -q "1\..*обнулено 0" <<< "$OUT"')"
+
+# ── (ж) копии перед обновлением ────────────────────────────────────────────
+# Имя даёт сам создатель; mtime копии — от исходного каталога (copytree), поэтому свежая
+# копия стенда нарочно со старым mtime.
+CREATED=$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
+          HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
+          timeout 60 python3 - "$KOREN/scripts" "$T/sozdatel" <<'PY' 2>&1 | tail -1
+import sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/lib"]
+import update
+yard = Path(sys.argv[2])
+(yard / "src").mkdir(parents=True)
+(yard / "src/VERSION").write_text("1")
+update.каталог_копий = lambda: yard / "b"
+print(update._снять_копию(yard / "src"))
+PY
+)
+# Диск кончился посреди копии: часть файлов уже легла.
+BROKEN=$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
+         HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
+         timeout 60 python3 - "$KOREN/scripts" "$T/obryv" <<'PY' 2>&1 | tail -1
+import os, shutil, sys
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], sys.argv[1] + "/lib"]
+import update
+yard = Path(sys.argv[2])
+(yard / "src").mkdir(parents=True)
+update.каталог_копий = lambda: yard / "b"
+seen = []
+def no_space(source, target, **_):
+    Path(target).mkdir(parents=True)
+    (Path(target) / "half").write_text("x")
+    seen.extend(os.listdir(yard / "b"))
+    raise OSError(28, "No space left on device")
+shutil.copytree = no_space
+print(update._снять_копию(yard / "src"), all(n.endswith(".part") for n in seen), len(seen), os.listdir(yard / "b"))
+PY
+)
+case_check "БОЛЬНОЙ И-1 (ж): сбой посреди копии — копии нет, обрывок именем копии не назван и убран" "None True 1 []" "$BROKEN"
+case_check "(ж): имя, которое даёт сам создатель копии, подходит под строку реестра шага 8в" \
+    "да" "$(fits_cleaner "$CREATED" "harness/demons/disk-cleanup.sh: шаг 8в" "$T/sozdatel/b")"
+
+days_ago() { date -d "-$1 days" +%Y%m%d-%H%M%S; }
+SEALER="$KOREN/scripts/lib/copy_seal.py"
+COPIES="$T/kopii"
+A="обновление-$(days_ago 1)" B="обновление-$(days_ago 5)" C="обновление-$(days_ago 6)" D="обновление-$(days_ago 40)"
+FUTURE="обновление-$(date -d '+400 days' +%Y%m%d-%H%M%S)"
+case_check "(ж): копия, снятая самим создателем, — с печатью" "да" "$(est '[ -s "$CREATED/.copy-seal" ]')"
+make_copies() { # $@ = имена каталогов; «имя!» — без печати
+    rm -rf "${COPIES:?}"; mkdir -p "$COPIES" "$T/chuzhoe"
+    local name
+    for name in "$@"; do
+        mkdir -p "$COPIES/${name%!}"; echo x > "$COPIES/${name%!}/f"
+        [[ "$name" == *! ]] || python3 "$SEALER" seal "$COPIES/$name"
+    done
+    echo x > "$T/chuzhoe/f"
+}
+run_copies() { # $1 = сколько держать, $2… = доводы демона → что осталось в каталоге копий
+    local keep=$1; shift
+    OUT=$(env -i PATH="$T/bin-df:$T/bin:/usr/local/bin:/usr/bin:/bin" HOME="$T/root" LC_ALL=C.UTF-8 \
+          HARNESS_HOME="$T/root" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" \
+          BACKUP_DIR="$COPIES" BACKUP_UPDATE_KEEP="$keep" PROBA_IMAGES="$T/images.txt" bash "$DISK" "$@" 2>&1)
+    find "$COPIES" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' '
+}
+cp "$REGISTRY" "$T/proj/harness/config/retention.yaml"
+listed() { printf '%s\n' "$@" | sort | tr '\n' ' '; }
+make_copies "$A" "$B" "$C" "$D"
+case_check "(ж): сухой ход называет две лишние и не снимает ничего" "$(listed "$A" "$B" "$C" "$D")да" \
+    "$(run_copies 2 --dry-run)$(run_copies 2 --dry-run >/dev/null; est '[ "$(grep -c "8в.*убрал бы обновление-" <<< "$OUT")" = 2 ]')"
+OTHERS=(обновление-руками обновление-20200101 2020-01-01_0400 перед-выкатом-deploy-20200101-000000)
+make_copies "$A" "$B" "$C" "$D!" "${OTHERS[@]}"
+touch -d '2020-01-01' "$COPIES/$A" "$COPIES/$B"
+echo x > "$COPIES/обновление-20200102-000000"
+ln -s "$T/chuzhoe" "$COPIES/обновление-20200103-000000"
+case_check "БОЛЬНОЙ И-1 (ж): остались две новейшие целые; чужие имена, файл и ссылка целы" \
+    "$(listed "$A" "$B" "${OTHERS[@]}" обновление-20200102-000000 обновление-20200103-000000)" "$(run_copies 2)"
+case_check "(ж): то, на что вела ссылка, цело" "да" "$(est '[ -s "$T/chuzhoe/f" ]')"
+make_copies "$A!" "$B" "$C" "$D"
+case_check "БОЛЬНОЙ И-1 (ж): недоснятая новейшая не в счёт — две целые остались" "$(listed "$A" "$B" "$C")" "$(run_copies 2)"
+make_copies "$A" "$B" "$C"; : > "$COPIES/$A/f"
+case_check "БОЛЬНОЙ И-1 (ж): файл новейшей обрезан после печати — она не в счёт" "$(listed "$A" "$B" "$C")" "$(run_copies 2)"
+make_copies "$A!" "$B" "$C"; : > "$COPIES/$A/f"; python3 "$SEALER" seal "$COPIES/$A"
+case_check "БОЛЬНОЙ И-1 (ж): новейшая пуста, хоть и с печатью, — она не в счёт" "$(listed "$A" "$B" "$C")" "$(run_copies 2)"
+make_copies "$A!" "$B!" "$C!" "$D"
+case_check "БОЛЬНОЙ И-1 (ж): единственная целая старше всех недоснятых — остаётся" "$(listed "$A" "$B" "$C" "$D")" "$(run_copies 2)"
+make_copies "$FUTURE" "$A" "$B"
+case_check "БОЛЬНОЙ И-1 (ж): копия с датой из будущего права снять не даёт и сама цела" "$(listed "$FUTURE" "$A" "$B")" "$(run_copies 2)"
+mkdir -p "$T/log/locks"
+interrupted() { printf '{"не закончена": true, "копия": "%s"}' "$COPIES/$1" > "$COPIES/раскладка/x.не-закончена.json"; }
+make_copies "$A" "$B" "$C" "$D"; mkdir "$COPIES/раскладка"; interrupted "$D"
+case_check "БОЛЬНОЙ И-1 (ж): копию незаконченного обновления не снять, сколько бы новых ни было" \
+    "$(listed "$A" "$B" "$D" раскладка)" "$(run_copies 2)"
+make_copies "$A" "$B" "$C"; mkdir "$COPIES/раскладка"; echo '{обрыв' > "$COPIES/раскладка/x.не-закончена.json"
+case_check "БОЛЬНОЙ И-1 (ж): запись обновления не читается — не снято ничего" "$(listed "$A" "$B" "$C" раскладка)" "$(run_copies 2)"
+old_part() { mkdir "$COPIES/$B.part"; touch -d "2 hours ago" "$COPIES/$B.part"; }
+make_copies "$A"; old_part
+exec 8>>"$T/log/locks/update.lock"; flock 8
+case_check "БОЛЬНОЙ И-1 (ж): обновление идёт — его недоснятая копия цела" "$(listed "$A" "$B.part")" "$(run_copies 2)"
+exec 8>&-
+case_check "(ж): обновление не идёт — брошенный обрывок убран" "$(listed "$A")" "$(run_copies 2)"
+make_copies "$A"; mkdir "$COPIES/$B.part"
+case_check "БОЛЬНОЙ И-1 (ж): обрывок, который пишут сейчас, цел и без замка" "$(listed "$A" "$B.part")" "$(run_copies 2)"
+make_copies; old_part
+case_check "(ж): готовой копии нет — обрывок остаётся" "$(listed "$B.part")" "$(run_copies 2)"
+for BAD_KEEP in 0 1 x -5 99999999999999; do
+    make_copies "$A" "$B" "$C" "$D"
+    case_check "БОЛЬНОЙ И-1 (ж): BACKUP_UPDATE_KEEP=«$BAD_KEEP» — не снято ничего, следующие шаги прошли" \
+        "$(listed "$A" "$B" "$C" "$D")да" "$(run_copies "$BAD_KEEP")$(run_copies "$BAD_KEEP" >/dev/null; est 'grep -q "10б\. " <<< "$OUT"')"
+done
 
 if [ "$CASES_FAILED" = 0 ]; then
     echo "ПРОБА: ЗЕЛЁНАЯ ($CASES_PATHS путей)"; exit 0

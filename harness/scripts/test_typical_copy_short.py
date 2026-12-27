@@ -16,7 +16,7 @@ TYPICAL_COPY_TIMEOUT_SEC — сигнал, а не обрыв: шаг, что и
 Отказ 6г (разбор 21:24: вывода не было нигде) — причина и хвост вывода судьи (предел по байтам)
 идут в строку отказа и в находки журнала поезда; причина отказа поезда несёт первую находку.
 
-Канал копии после обновления (копия sample-34 16.12: укладка не закоммитилась, дверь секретов отказала
+Канал копии после обновления (копия sample-35 16.12: укладка не закоммитилась, дверь секретов отказала
 tg_send.sh, канал молчал ~10 ч): после постановки судья повторяет без сети старт диспетчера копии
 (загрузчик конфига копии, TG_CHAT_ID, непустой TG_TOKEN_FILE) и дверь секретов копии на зов tg_send.sh.
 Обновлятор, что оставил tg_send.sh правленным вне коммита, или нечитаемый токен — красная 6г
@@ -77,7 +77,7 @@ subprocess.run(["bash", layout])
 subprocess.run(["bash", gates, "--только", "сторож команд|изоляция tmux"])
 subprocess.run(["bash", gates, "--только", "сторож приёма"])
 subprocess.run(["bash", layout, "--откат", "/архив"])
-if os.environ.get("FAKE_DIRTY"):  # как у sample-34: укладка легла, а в коммит не вошла
+if os.environ.get("FAKE_DIRTY"):  # как у sample-35: укладка легла, а в коммит не вошла
     with open(root / "scripts" / "tg_send.sh", "a", encoding="utf-8") as sent:
         sent.write("# новая строка выпуска\\n")
 for _ in range(int(os.environ.get("FAKE_SLOW", "0"))):
@@ -345,9 +345,9 @@ def check_layout(judge, work: Path) -> None:
 
 
 def check_channel(judge, work: Path) -> None:
-    code, said, _, _ = run_judge(judge, work, "канал-sample-34", "короткий", dirty=True)
+    code, said, _, _ = run_judge(judge, work, "канал-sample-35", "короткий", dirty=True)
     report(code == 1 and CHANNEL_LINE in said and "встал, новых красных нет" not in said,
-           "К13 БОЛЬНОЙ СЛУЧАЙ sample-34: tg_send.sh после постановки вне коммита — 6г красная, причина названа",
+           "К13 БОЛЬНОЙ СЛУЧАЙ sample-35: tg_send.sh после постановки вне коммита — 6г красная, причина названа",
            (code, said))
     stand = judge_stand(judge, work, "канал-токен")
     gaps = stand.channel_gaps()

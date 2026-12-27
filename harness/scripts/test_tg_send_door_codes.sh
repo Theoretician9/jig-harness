@@ -23,6 +23,7 @@ TRANSPORT_CODE=1
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
 
+unset HARNESS_SENDER HARNESS_REFUSAL_FALLBACK HARNESS_CHANNEL_MUTE
 STAND=$(mktemp -d)
 trap 'rm -rf "$STAND"' EXIT
 
@@ -33,6 +34,9 @@ for f in tg_send.sh check-channel-messages.py language-level.py; do
 done
 cp "$HERE/lib/config.sh" "$HERE/lib/config.py" "$HERE/lib/patterns.py" \
    "$STAND_PROJECT/scripts/lib/" 2>/dev/null || true
+
+mkdir -p "$STAND_PROJECT/harness/config"
+cp "$HERE/../harness/config/consent-ask-signs.yaml" "$STAND_PROJECT/harness/config/"
 
 # Подставной судья лимита: держится ли лимит, решает стенд (STAND_LIMIT=1).
 cat > "$STAND_PROJECT/scripts/limit_mark.py" <<'PY'
@@ -62,6 +66,7 @@ cat > "$STAND/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 cat > /dev/null
 printf 'vyzvan\n' >> "$STAND_CURL_LOG"
+for arg in "$@"; do case "$arg" in text=*) printf '%s\n' "${arg#text=}" >> "$STAND_TEXT_LOG" ;; esac; done
 if [ "${STAND_CURL_MODE:-ok}" = down ]; then
     echo "curl: (7) Failed to connect to api.telegram.org port 443" >&2; exit 7
 fi
@@ -71,6 +76,7 @@ chmod +x "$STAND/bin/curl"
 
 LOG="$STAND/zhurnal"
 CURL_LOG="$LOG/curl.log"
+TEXT_LOG="$LOG/curl-text.log"
 QUEUE="$LOG/панель-недоставленное.jsonl"
 OUTPUT="$STAND/vyvod.txt"
 
@@ -80,7 +86,7 @@ send() {  # $1 = держится ли лимит (0/1), $2 = режим curl, �
     local limit="$1" mode="$2" rc=0; shift 2
     : > "$CURL_LOG"
     env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
-        PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" STAND_CURL_MODE="$mode" \
+        PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" STAND_TEXT_LOG="$TEXT_LOG" STAND_CURL_MODE="$mode" \
         STAND_LIMIT="$limit" HARNESS_HOME="$STAND" LOG_DIR="$LOG" PROJECT_DIR="$STAND_PROJECT" \
         HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
         HEARTBEAT_DIR="$LOG/heartbeat" CLAUDE_PROJECTS_DIR="$STAND/net" \
@@ -146,6 +152,96 @@ rm -f "$QUEUE"
 case_check "длинная подпись при лимите — отказ правил, а не 0 «уйдёт досылом»" "$RULES_CODE" \
     "$(send 1 ok --файл "$DOC" --подпись "$LONG")"
 case_check "длинная подпись при лимите в очередь досыла НЕ легла" "0" "$(lines_in "$QUEUE")"
+
+echo "── (5) журнал отказов называет правило и отправителя, а текста не несёт ──"
+last_fail() { tail -n 1 "$LOG/tg_failures.log" | jq -r "$1 // \"нет\"" 2>/dev/null; }
+MARKER="Приметное-слово"
+DEMON=harness/demons/nightly-gates.sh
+send_as() { HARNESS_SENDER="$1" send "${@:2}"; }  # отправитель, дальше доводы send
+forget_told() { rm -f "$LOG"/tg_send.*.told; : > "$TEXT_LOG"; }
+send 0 ok "$MARKER $LONG" > /dev/null
+case_check "правило названо с числом и потолком" "да" \
+    "$(grep -qE '^длина [0-9]+ > [0-9]+$' <<< "$(last_fail .rule)" && echo да || echo "нет: $(last_fail .rule)")"
+case_check "без HARNESS_SENDER отправитель так и записан" "не назван" "$(last_fail .sender)"
+case_check "смена без HARNESS_SENDER: запасной вести нет" "0" "$(lines_in "$CURL_LOG")"
+send_as scripts/publish.sh 0 ok "$LONG" > /dev/null
+case_check "отправитель не демон: назван, запасной вести нет" "scripts/publish.sh 0" "$(last_fail .sender) $(lines_in "$CURL_LOG")"
+send 0 ok "$MARKER: признаю, был неаккуратен, урок на будущее." > /dev/null
+case_check "разбор своих ошибок — своё правило" "разбор своих ошибок" "$(last_fail .rule)"
+send 0 ok "$MARKER. Начинать делать? Ответь «да»." > /dev/null
+case_check "вопрос о «да» — своё правило" "вопрос о «да» текстом" "$(last_fail .rule)"
+case_check "текста вести в журнале отказов нет" "0" "$(grep -c "$MARKER" "$LOG/tg_failures.log")"
+
+echo "── (6) отвергнутый сигнал демона: одна запасная весть ──"
+forget_told
+case_check "код звонящему — прежний отказ правил" "$RULES_CODE" "$(send_as "$DEMON" 0 ok "$MARKER $LONG" --вид авария)"
+case_check "отправитель назван в журнале" "$DEMON" "$(last_fail .sender)"
+case_check "БОЛЬНОЙ СЛУЧАЙ: владельцу ушла одна запасная весть" "1" "$(lines_in "$CURL_LOG")"
+case_check "весть называет сигнал" "1" "$(grep -c 'Сигнал nightly-gates отвергнут' "$TEXT_LOG")"
+case_check "текста отвергнутой вести в запасной нет" "0" "$(grep -c "$MARKER" "$TEXT_LOG")"
+send_as "$DEMON" 0 ok "$LONG" > /dev/null
+case_check "повтор отказа в тот же час второй вести не даёт" "0" "$(lines_in "$CURL_LOG")"
+find "$LOG" -name 'tg_send.*.told' -exec touch -d '2 hours ago' {} +
+send_as "$DEMON" 0 ok "$LONG" > /dev/null
+case_check "отказ через два часа — снова весть" "1" "$(lines_in "$CURL_LOG")"
+forget_told
+send_as "$DEMON" 0 down "$LONG" > /dev/null
+case_check "канал лёг: попытка одна" "1" "$(lines_in "$CURL_LOG")"
+send_as "$DEMON" 0 ok "$LONG" > /dev/null
+case_check "недоставленная запасная весть не считается сказанной" "1" "$(lines_in "$CURL_LOG")"
+forget_told; rm -f "$QUEUE"
+send_as "$DEMON" 1 ok "$LONG" > /dev/null
+case_check "при лимите запасная весть ждёт досыла" "1" "$(cat "$QUEUE" 2>/dev/null | grep -c 'Сигнал nightly-gates')"
+rm -f "$QUEUE"; forget_told
+# Сторож, который отвергает всё: запасная весть не должна звать саму себя.
+cp "$STAND_PROJECT/scripts/check-channel-messages.py" "$STAND/guard.py"
+printf 'import sys\nsys.stdin.read(); sys.exit(1)\n' > "$STAND_PROJECT/scripts/check-channel-messages.py"
+FAIL_BEFORE=$(lines_in "$LOG/tg_failures.log")
+case_check "запасную весть тоже отвергли: код прежний" "$RULES_CODE" "$(send_as "$DEMON" 0 ok "$SHORT")"
+case_check "БОЛЬНОЙ СЛУЧАЙ: два отказа, не цепочка" "$((FAIL_BEFORE + 2))" "$(lines_in "$LOG/tg_failures.log")"
+case_check "сторож правила не назвал — так и записано" "сторож не назвал (код 1)" "$(last_fail .rule)"
+cp "$STAND/guard.py" "$STAND_PROJECT/scripts/check-channel-messages.py"
+
+echo "── (7) отправители, которые сами шлют отвергнутое вложением ──"
+forget_told
+send_as harness/demons/server-hygiene.sh 0 ok "$LONG" > /dev/null
+case_check "текст уйдёт вложением — запасной вести нет" "0" "$(lines_in "$CURL_LOG")"
+send_as harness/demons/server-hygiene.sh 0 ok --файл "$DOC" --подпись "$LONG" > /dev/null
+case_check "отвергнуто и вложение — запасная весть есть" "1" "$(lines_in "$CURL_LOG")"
+# Список двери сверяется с кодом: демон, начавший слать вложением, иначе давал бы две вести.
+IN_CODE=$( { grep -lE -e '--file "\$doc"' -e 'channel_send_doc harness' "$HERE"/../harness/demons/*.sh
+             grep -hoE 'HARNESS_SENDER=harness/demons/[a-z-]+\.sh' "$HERE/lib/warden_channel.sh"; } \
+           | sed 's@.*/@@; s@\.sh$@@' | sort -u | paste -sd' ' -)
+case_check "список отправителей вложением = найденные в коде" "$IN_CODE" \
+    "$(sed -n 's/^DOC_SENDERS="\(.*\)"$/\1/p' "$HERE/tg_send.sh" | tr ' ' '\n' | sort | paste -sd' ' -)"
+
+echo "── (8) настоящий текст ночных ворот с 72 красными проходит дверь ──"
+mkdir -p "$STAND_PROJECT/harness/demons"
+cp "$HERE/../harness/demons/nightly-gates.sh" "$STAND_PROJECT/harness/demons/"
+cp "$HERE/lib/say.sh" "$STAND_PROJECT/scripts/lib/"
+grep -oE '^ *проверка "[^"$]+"' "$HERE/gates.sh" | sed 's/^ *проверка "//; s/"$//' | head -72 > "$STAND/names.txt"
+gates_said() {  # $1 = сколько красных, $2 = сколько зелёных → файл вывода ворот
+    head -"$1" "$STAND/names.txt" | sed 's/^/  ПЛОХО · /; s/$/ (код 1)/' > "$STAND/gates.txt"
+    echo "=== итог: зелёных $2, красных $1 ===" >> "$STAND/gates.txt"
+}
+night() {
+    forget_told; : > "$CURL_LOG"
+    env -u CLAUDE_CODE_SESSION_ID -u HARNESS_REPORT -u HARNESS_TG_FORCE -u PRODUCT_REPO \
+        PATH="$STAND/bin:$PATH" STAND_CURL_LOG="$CURL_LOG" STAND_TEXT_LOG="$TEXT_LOG" HARNESS_HOME="$STAND" LOG_DIR="$LOG" \
+        PROJECT_DIR="$STAND_PROJECT" HARNESS_INSTALL_CONF="$STAND/install.conf" HARNESS_CONF="$STAND/harness.conf" \
+        HEARTBEAT_DIR="$LOG/heartbeat" NIGHTLY_GATES_SNAPSHOT=1 NIGHTLY_GATES_CMD="cat $STAND/gates.txt" \
+        bash "$STAND_PROJECT/harness/demons/nightly-gates.sh" > "$OUTPUT" 2>&1
+}
+gates_said 72 542
+case_check "условие: в выводе 72 красных имени из ворот" "72" "$(grep -c '^  ПЛОХО' "$STAND/gates.txt")"
+night
+case_check "БОЛЬНОЙ СЛУЧАЙ: дверь приняла весть о 72 красных" "да" "$(said "дверь приняла весть")"
+case_check "владелец видит число красных" "1" "$(grep -c 'красных 72' "$TEXT_LOG")"
+case_check "в вести десять имён и счёт остальных" "1" "$(grep -c '^Красные: .* и ещё 62$' "$TEXT_LOG")"
+gates_said 3 611
+night
+case_check "три красных — все имена, без «ещё»" "Красные: $(head -3 "$STAND/names.txt" | paste -sd, -)" \
+    "$(grep '^Красные: ' "$TEXT_LOG")"
 
 if [ "$CASES_FAILED" -eq 0 ]; then
     printf '\nПРОБА ЗЕЛЁНАЯ: случаев %d\n' "$CASES_PATHS"; exit 0

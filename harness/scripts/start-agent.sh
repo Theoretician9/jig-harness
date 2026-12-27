@@ -133,14 +133,22 @@ fi
 
 if [ "${1:-}" = "--selftest" ]; then
     command -v tmux >/dev/null 2>&1 || { echo "SELFTEST: нет tmux — поднимать нечем"; exit 1; }
+    # Свой сервер tmux: на боевом рядом живут настоящие смены, а --stop перебирает ВСЕ сессии.
+    if [ -z "${START_AGENT_STAND:-}" ]; then
+        stand=$(mktemp -d); mkdir -m 700 "$stand/tmux-$(id -u)"; rc=0
+        env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$stand" START_AGENT_STAND="$stand" bash "$0" --selftest || rc=$?
+        tmux -S "$stand/tmux-$(id -u)/default" kill-server 2>/dev/null || true
+        rm -rf "$stand"
+        exit "$rc"
+    fi
+    stand_sock="$START_AGENT_STAND/tmux-$(id -u)/default"
     ok=1
     T=$(mktemp -d)
     S="запуск-selftest-$$"
 
     # БОЛЬНОЙ СЛУЧАЙ: как делал юнит до починки — сессия без команды.
     # В панели оболочка, агента нет, а systemd считает юнит поднятым.
-    # tmux-боевой: долг: самотест на боевом сервере (имя с $$), перевести на свой
-    tmux new-session -d -s "$S-старый"
+    tmux -S "$stand_sock" new-session -d -s "$S-старый"
     sleep 0.5
     before=$(tmux display-message -p -t "$S-старый" '#{pane_current_command}')
     tmux kill-session -t "$S-старый" 2>/dev/null || true
@@ -161,8 +169,7 @@ if [ "${1:-}" = "--selftest" ]; then
     # БОЛЬНОЙ СЛУЧАЙ 13.08.2026: сессия, СОЗДАННАЯ КОМАНДОЙ, умирает вместе с
     # процессом — и выбрасывает всех приаттаченных клиентов. Так владельца
     # вынесло из tmux в момент ротации.
-    # tmux-боевой: долг: самотест на боевом сервере (имя с $$), перевести на свой
-    tmux new-session -d -s "$S-командой" -c "$T" "sleep 1"
+    tmux -S "$stand_sock" new-session -d -s "$S-командой" -c "$T" "sleep 1"
     sleep 2
     if tmux has-session -t "$S-командой" 2>/dev/null; then
         printf '  ПЛОХО больной случай не воспроизвёлся: сессия, созданная командой, пережила её выход\n'; ok=0
@@ -222,16 +229,11 @@ if [ "${1:-}" = "--selftest" ]; then
     tmux kill-session -t "$S-пинок" 2>/dev/null || true
 
     # ЗДОРОВЫЙ: --stop гасит сессию агента и дорабатывающих, соседей по префиксу не трогает, код 0.
-    # Свой сервер стенда: --stop перебирает ВСЕ сессии сервера, а на боевом рядом живут
-    # настоящие смены. Сокет — тот, что голый tmux возьмёт по TMUX_TMPDIR.
-    stand_tmp="$T/tmux-stop"; stand_sock="$stand_tmp/tmux-$(id -u)/default"
-    mkdir -p -m 700 "$stand_tmp/tmux-$(id -u)"
     printf 'TMUX_SESSION="%s-ст"\nPROJECT_DIR="%s"\n' "$S" "$T" > "$T/install.conf"
     for n in "$S-ст" "$S-ст-old-1795209000" "$S-стX"; do tmux -S "$stand_sock" new-session -d -s "$n" -c "$T" "sleep 60"; done
-    env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$stand_tmp" TMUX_SESSION="$S-ст" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" bash "$0" --stop >/dev/null 2>&1; stop_rc=$?
+    TMUX_SESSION="$S-ст" HARNESS_INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness.conf" bash "$0" --stop >/dev/null 2>&1; stop_rc=$?
     alive=""
     for n in "$S-ст" "$S-ст-old-1795209000" "$S-стX"; do tmux -S "$stand_sock" has-session -t "=$n" 2>/dev/null && alive="$alive $n"; done
-    tmux -S "$stand_sock" kill-server 2>/dev/null || true
     [ "$stop_rc" = 0 ] && [ "$alive" = " $S-стX" ] \
         && printf '  ок    --stop гасит агента и его «-old-», соседа по префиксу не трогает, код 0\n' \
         || { printf '  ПЛОХО --stop: код %s, живы:%s\n' "$stop_rc" "$alive"; ok=0; }

@@ -6,7 +6,7 @@
 помощников не гасить. Сторож смены её уже исключал, а ворота выката и
 one-shift.sh считали голый список основных агентов: 01.12 23:01–23:40 законная
 дорабатывающая заперла git push, а one-shift.sh предложил kill руками
-(находка sample-34 2026-11-24-rotation-left-old-shift-alive).
+(находка sample-35 2026-11-24-rotation-left-old-shift-alive).
 
 Контракт — один судья в scripts/lib/agent_processes.py:
   finishing_agents()  основные агенты, чей pid — потомок панели tmux-сессии из

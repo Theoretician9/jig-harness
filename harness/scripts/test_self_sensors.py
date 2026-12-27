@@ -669,7 +669,7 @@ def case_empty_past(tmp: Path) -> None:
 
 def case_named_inbox(tmp: Path) -> None:
     print("── 18. имя входящего не число — время из mtime, датчик не падает ──")
-    # Находка sample-27 07.12: приёмник пересылки кладёт `vlad-728.txt`, и
+    # Находка sample-28 07.12: приёмник пересылки кладёт `vlad-728.txt`, и
     # float(имени) ронял весь --show; журнал датчиков встал на пять суток.
     st = Stand(tmp)
     st.message(IN_CURRENT, "почему пусто")
@@ -719,7 +719,7 @@ def commit_mechanisms(st: "Stand", entries: int, moment: float, message: str = "
 
 def case_creation_first_window(tmp: Path) -> None:
     print("── 20. реестр родился внутри окна — его прирост не судится ──")
-    # Находка sample-27 01.12: до края прошлого окна коммита нет, mechanisms_at
+    # Находка sample-28 01.12: до края прошлого окна коммита нет, mechanisms_at
     # давал 0, и прошлое окно засчитало весь реестр (665) «созданным».
     st = Stand(tmp / "born")
     subprocess.run(["git", "init", "-q", str(st.project)], check=True, capture_output=True)
@@ -742,7 +742,7 @@ def case_creation_first_window(tmp: Path) -> None:
 
 def case_attention_false_reminders(tmp: Path) -> None:
     print("── 21. ложные напоминания: голое «где», идея со словом работы, письмо сети ──")
-    # Находка sample-27 10.12: 9 из 52 «напоминаний» окна ложные.
+    # Находка sample-28 10.12: 9 из 52 «напоминаний» окна ложные.
     check("«где контакты встроить» — постановка задачи, не напоминание", True,
           classify(tmp / "a", "где контакты встроить") != "напоминание")
     check("«а где ролики» → напоминание", "напоминание", classify(tmp / "b", "а где ролики"))
@@ -751,7 +751,7 @@ def case_attention_false_reminders(tmp: Path) -> None:
     check("«почему не работает» — «не работает» внутри напоминания идеей не делает",
           "напоминание", classify(tmp / "d", "почему не работает"))
     st = Stand(tmp / "e")
-    st.message(IN_CURRENT, "письмо от sample-27\nпочему пусто")
+    st.message(IN_CURRENT, "письмо от sample-28\nпочему пусто")
     rc, data, why = st.show()
     check("письмо сети — не слово владельца: сообщений 0", 0,
           counts(data, "autonomy", "сейчас").get("сообщения"))

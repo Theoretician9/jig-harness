@@ -5,7 +5,7 @@
 # Слово владельца 22.12: «работа идёт, а новостей нет — молчать; писать только итог,
 # проблему или вопрос». Итог виден в карте: карточка сдана или пункт её списка закрыт.
 #
-# Больной случай копий 17–19.12.2026 (sample-27): ответ смены на пинок освежает
+# Больной случай копий 17–19.12.2026 (sample-28): ответ смены на пинок освежает
 # транскрипт, метка конца хода не обновилась — пульс видит «работа идёт» и пинает
 # снова и снова, хотя нечего сообщить. Здесь судится ОБВЯЗКА: сколько пинков
 # дошло до журнала при неизменном и при изменившемся состоянии, и тревога метки.
@@ -16,13 +16,23 @@
 #
 # Дверь для мутаций: WARDEN_PULSE_IDLE_UNDER_TEST — путь к копии сторожа.
 # Имена переменных латиницей (память: cyrillic-in-bash-names).
+#
+# Проба долгая, поэтому делится: bash scripts/test_warden_pulse_idle.sh [--случай повтор|новость|метка|ждёт]
 set -uo pipefail
 export LC_ALL=C.UTF-8
+ONLY=""
+if [ "$#" -gt 0 ]; then
+    [ "$1" = --случай ] && ONLY="${2:-}"
+    case "$ONLY" in повтор|новость|метка|ждёт) ;; *) echo "ПРОБА: вызов — [--случай повтор|новость|метка|ждёт]"; exit 1 ;; esac
+fi
+want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DAEMON="${WARDEN_PULSE_IDLE_UNDER_TEST:-$HERE/../harness/demons/session-warden.sh}"
 [ -f "$DAEMON" ] || { echo "ПЛОХО: сторожа нет по пути раскладки проекта: $DAEMON"; exit 1; }
 
+# shellcheck disable=SC1091
+. "$HERE/lib/test_helpers.sh"
 T=$(mktemp -d)
 PANE="warden-pidle-$$"
 # Свой сервер tmux на прогон: панель стенда на боевом сервере ворота выката
@@ -119,8 +129,7 @@ TG_TOKEN_FILE="/nonexistent"
 CONF
 
 tmux new-session -d -s "$PANE" -c "$T/project" "$(pane_cmd "exec $T/claude 3600")"
-sleep 1
-[ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
+wait_for 60 stand_agent_up "$PANE" \
     || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }
 
 ok=1
@@ -192,6 +201,7 @@ commit() {
 SUBDIR="${TRANSCRIPT%.jsonl}/subagents"
 map_change() { sed -i "s/$1/$2/" "$T/project/dev-map.yaml"; }
 
+if want повтор; then
 # П1: все карточки ждут, помощников нет, метка конца хода сутки старая; три обхода
 # подряд, между ними только ответ смены на пинок — пинок ровно один.
 stand blocked; answer 5; turn_end 1440; touched 5; report 64; owner_said 300; run
@@ -225,6 +235,9 @@ touch "$SUBDIR/h.jsonl"; age_marks 31; run
 check 1 "$(kicks)" "П6: БОЛЬНОЙ СЛУЧАЙ 22.12: помощники работают, новостей нет — пинка нет"
 rm -rf "$SUBDIR"
 
+fi
+
+if want новость; then
 # П3: между пинками только коммит кода — работа, а не итог.
 stand work; answer 5; turn_end 5 3; touched 5; report 64; owner_said 300; run
 commit "работа" code/work.py; age_marks 31; run
@@ -251,6 +264,9 @@ stand blocked; answer 5; turn_end 1440; touched 5; report 64; owner_said 300; ru
 owner_said 50; age_marks 31; run
 check 2 "$(kicks)" "П4: владелец сказал слово между пинками — пульс пинает"
 
+fi
+
+if want метка; then
 # П5: метка конца хода на 5 ч старше ответа, смена не в ходу — тревога; свежая метка — снята.
 stand blocked; answer 40; turn_end 300; touched 40; report 64; owner_said 300; run
 check 1 "$(grep -c -- '--key session-warden:turn-stamp-stale' "$T/alerts.txt" 2>/dev/null)" "П5: метка отстала — тревога turn-stamp-stale заведена"
@@ -263,6 +279,98 @@ check 0 "$(grep -c -- '--key session-warden:turn-stamp-stale' "$T/alerts.txt" 2>
 stand blocked; answer 40; turn_end 40 0; touched 40; report 64; owner_said 300; run
 check 0 "$(grep -c -- '--key session-warden:turn-stamp-stale' "$T/alerts.txt" 2>/dev/null)" "П5: свежая метка — тревоги нет"
 check 1 "$(grep -c -- '--resolve session-warden:turn-stamp-stale' "$T/alerts.txt" 2>/dev/null)" "П5: свежая метка — тревога снята"
+
+fi
+
+if want ждёт; then
+# ── П9: пинок «Работы не видно» и ответ «жду» ───────────────────────────────
+# Больной случай sample-28 25.12: в очереди числится работа, смена отвечает «жду», а пинок
+# приходит каждые полчаса. Считаются обе ветки: пинок тишины и пинок немоты.
+idle_kicks() { echo $(( $(event silence_kick) + $(grep -c 'пробую разбудить смену' "$T/log/warden.out") )); }
+reply() {  # $1 = минут назад, $2 = последние слова хода
+    printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"%s"}]}}\n' \
+        "$(iso "$(ago "$1")")" "$2" >> "$TRANSCRIPT"
+}
+tool() {  # $1 = минут назад, $2 = команда
+    printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"%s"}}]}}\n' \
+        "$(iso "$(ago "$1")")" "$2" >> "$TRANSCRIPT"
+}
+# Первый обход у всех случаев общий: смена стоит 50 мин, пинок ушёл. Дальше — его снимок.
+stand work; answer 50; touched 50; report 64; owner_said 300; run
+IDLE_BASE=$(idle_kicks)
+check да "$([ "$IDLE_BASE" -ge 1 ] && echo да || echo нет)" "П9: простой без ответа — пинок ушёл"
+cp -a "$T/log" "$T/idle-log"; cp "$T/project/dev-map.yaml" "$T/idle-map"; cp "$TRANSCRIPT" "$T/idle-transcript"
+idle_again() {  # $1 = минут назад первый пинок
+    rm -rf "$T/log" "$T/kanal.txt"; cp -a "$T/idle-log" "$T/log"
+    cp "$T/idle-map" "$T/project/dev-map.yaml"; cp "$T/idle-transcript" "$TRANSCRIPT"
+    local mark
+    for mark in idle.kick stall.kick лимит-подписки.пинок; do
+        [ ! -f "$T/log/$mark" ] || touch -d "@$(ago "$1")" "$T/log/$mark"
+    done
+}
+more_kicks() { run; [ "$(idle_kicks)" -gt "$IDLE_BASE" ] && echo да || echo нет; }
+
+idle_again 46; reply 45 "Стою: жду решения владельца."; touched 45
+check нет "$(more_kicks)" "П9: БОЛЬНОЙ СЛУЧАЙ sample-28: смена ответила «жду», ничего не изменилось — пинка нет"
+check да "$([ "$(said 'Работа встала')" -ge 1 ] && echo да || echo нет)" "П9: простой не немой — владельцу о нём сказано"
+check "0 1" "$(said 'Бужу сам каждые') $(said 'смена ответила, что ждёт')" "П9: владельцу названо удержание, а не «бужу каждые N минут»"
+idle_again 46; reply 45 "Стою: жду решения владельца."; refusal 44; touched 44
+run
+check "1 0" "$(grep -c 'лимит (срок не назван) — пинка не трачу' "$T/log/warden.out") $(grep -c '^.*немота .* смена ответила, что ждёт' "$T/log/warden.out")" \
+    "П9з: после «жду» упёрлась в лимит — будит лимитная ветка, «жду» её не держит"
+idle_again 46; reply 45 "Беру следующую карточку."; touched 45
+tmux respawn-pane -k -t "$PANE" "$(pane_cmd "printf %s \"\$(cat '$HERE/fixtures/pane-question/dialog-ask-80x24.txt')\"; exec $T/claude 3600")"
+question_up() { stand_agent_up "$PANE" && python3 "$HERE/lib/pane_question.py" own "$PANE" | grep -c . >/dev/null; }
+wait_for 60 question_up || { echo "ПЛОХО: вопрос в панели стенда не узнан — проверять нечего"; exit 1; }
+check нет "$(more_kicks)" "П9и: смена стоит на вопросе в своём окне — пинка нет"
+check "1 0 0" "$(said 'Смена стоит на вопросе') $(said 'в tmux-панели не claude') $(said 'Работа встала')" \
+    "П9и: владельцу сказано о вопросе, а не «выпал в оболочку» и не «причина не названа»"
+check "1 1" "$(grep -c 'своём окне — не пинаю' "$T/log/warden.out") $(grep -c 'своём окне — не бужу' "$T/log/warden.out")" "П9и: причина молчания названа обеими ветками"
+tmux respawn-pane -k -t "$PANE" "$(pane_cmd "exec $T/claude 3600")"
+wait_for 60 stand_agent_up "$PANE" || { echo "ПЛОХО: подставной агент не вернулся в панель"; exit 1; }
+idle_again 46; reply 45 "Беру следующую карточку."; touched 45
+check да "$(more_kicks)" "П9б: настоящий простой: ответила «беру» и встала — пинок повторяется"
+# Остальные границы — прямым вопросом к судье повтора: целый обход идёт десятки секунд.
+idle_judge() {  # $1 = функция сторожа
+    LOG_DIR="$T/log" PROJECT_DIR="$T/project" HARNESS_SCRIPTS="$HERE" TRANSCRIPT="$TRANSCRIPT" HARNESS_ACTIVE_LINE=hr \
+        WORK=2 WAITING="" bash -c 'source "$HARNESS_SCRIPTS/lib/warden_signs.sh"; source "$HARNESS_SCRIPTS/lib/warden_agent.sh"; source "$HARNESS_SCRIPTS/lib/warden_nudges.sh"; "$1"' _ "$1"
+}
+idle_waits() {  # $1 = минут назад пинок; смена у приглашения, состояние запомнено
+    stand work; owner_said 300
+    idle_judge idle_state > "$T/log/idle.kick"; touch -d "@$(ago "$1")" "$T/log/idle.kick"
+}
+holds() { if idle_judge idle_reply_holds; then echo да; else echo нет; fi; }
+idle_waits 46; reply 45 "Жду владельца."
+check да "$(holds)" "П9: ответила «жду» — повтор держится (условие для случаев ниже)"
+idle_waits 46; tool 45 "bash scripts/tg_send.sh --статус 'Дальше: ждём прогон'"; reply 45 "Статус отправлен."
+check да "$(holds)" "П9а: «ждём» сказано в статусе владельцу — повтор держится"
+idle_waits 46; reply 45 "Жду прогон."; tool 44 "ls"
+check нет "$(holds)" "П9в: после «жду» ход оборвался на инструменте — повтор законен"
+idle_waits 46; reply 50 "Жду владельца."
+check нет "$(holds)" "П9г: «жду» сказано до пинка, на пинок ответа нет — повтор законен"
+idle_waits 46; reply 45 "Жду владельца."
+map_change '{"id": "hr.c", "status": "wip"}' '{"id": "hr.c", "status": "wip"}, {"id": "hr.d", "status": "plan"}'
+check нет "$(holds)" "П9д: в очереди появилась работа — повтор законен"
+idle_waits 46; reply 45 "Жду владельца."; owner_said 40
+check нет "$(holds)" "П9е: пришло слово владельца — повтор законен"
+idle_waits 46; reply 45 "Карточка hr.a ждёт живой проверки, беру следующую."
+check нет "$(holds)" "П9к: ждёт карточка, а не смена — повтор законен"
+idle_waits 46; reply 45 "Владелец ждёт ответа, продолжаю работу."
+check нет "$(holds)" "П9л: ждёт владелец, а не смена — повтор законен"
+idle_waits 46; tool 45 "bash scripts/tg_send.sh --статус 'A ждёт проверки. Делается: B'"; reply 44 "Беру следующую карточку."
+check нет "$(holds)" "П9м: «ждёт проверки» в статусе — повтор законен"
+idle_waits 100; tool 99 "bash scripts/tg_send.sh --статус 'Дальше: ждём прогон'"; tool 60 "ls"; reply 59 "Прогон зелёный, беру следующую."
+check нет "$(holds)" "П9н: после статуса «ждём» смена работала — повтор законен"
+idle_waits 46; reply 45 "Жду помощника."; touched 45
+mkdir -p "$SUBDIR"; echo '{}' > "$SUBDIR/h.jsonl"; touch -d "@$(ago 40)" "$SUBDIR/h.jsonl"
+check нет "$(holds)" "П9о: помощник писал после «жду» и пропал — повтор законен"
+touch -d "@$(ago 46)" "$SUBDIR/h.jsonl"
+check да "$(holds)" "П9о: помощник кончил до «жду» — повтор держится"
+rm -rf "$SUBDIR"
+idle_waits 125; reply 124 "Жду владельца."
+check нет "$(holds)" "П9ж: предел ожидания истёк — повтор законен"
+
+fi
 
 (( ok )) && { echo "SELFTEST: зелёный (проба пульса: отпечаток состояния и тревога метки конца хода)"; exit 0; }
 echo "SELFTEST: КРАСНЫЙ"; exit 1

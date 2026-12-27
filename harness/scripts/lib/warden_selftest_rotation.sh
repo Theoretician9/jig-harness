@@ -255,6 +255,9 @@ PYEOF
     проба_строки_лимита "Claude AI usage limit reached · resets 9am" \
         "$(printf '%s\n' 'agent@host:~$ что-то про limit писал я' 'Claude AI usage limit reached · resets 9am')" \
         "БОЛЬНОЙ СЛУЧАЙ: владельцу уходит строка ЛИМИТА, а не приглашение оболочки"
+    # «limit reached» и пробел — 14 знаков, дальше 186 букв: по байтам вышло бы вдвое короче.
+    проба_строки_лимита "limit reached $(printf 'я%.0s' {1..186})" "limit reached $(printf 'я%.0s' {1..250})" \
+        "длинная строка лимита режется по знакам, а не по байтам"
 
     # ── снимки терминала (задача владельца 13.09.2026) ────────────────────
     # «Можно сделать механизм который делает скриншоты терминала чтобы потом
@@ -551,17 +554,18 @@ PYEOF
     # гасил запуск, и случаи краснели от состояния прода, а не от кнопки.
     printf 'BACKGROUND_PROCESSES=on\n' > "$KNOPKA_T/harness.conf"
 
-    HARNESS_CONF="$KNOPKA_T/harness.conf" knopka_revizii "$KNOPKA_FLAG" "$KNOPKA_T/demon.sh"
-    sleep 0.3
-    if [ ! -s "$KNOPKA_ZOV" ]; then
+    # Демон уходит в фон: зов ждём по факту, а не по секундомеру; «не зван» судим по слову
+    # самой кнопки — опоздавший фоновый зов оставил бы пустой файл и ложное «ок».
+    knopka() { HARNESS_CONF="$KNOPKA_T/harness.conf" knopka_revizii "$KNOPKA_FLAG" "$KNOPKA_T/demon.sh"; }
+    if [[ "$(knopka)" != *запускаю* ]]; then
         printf '  ок    кнопка ревизии: флага нет — демон не зван\n'
     else
         printf '  ПЛОХО кнопка ревизии: демон зван без флага\n'; ok_flag=0
     fi
 
     : > "$KNOPKA_FLAG"
-    HARNESS_CONF="$KNOPKA_T/harness.conf" knopka_revizii "$KNOPKA_FLAG" "$KNOPKA_T/demon.sh"
-    sleep 0.5
+    knopka
+    дождаться_файла "$KNOPKA_ZOV" || true
     if [ ! -e "$KNOPKA_FLAG" ] && grep -q -- '--сейчас' "$KNOPKA_ZOV" 2>/dev/null; then
         printf '  ок    БОЛЬНОЙ СЛУЧАЙ: флаг есть — снят, демон зван с --сейчас\n'
     else
@@ -569,9 +573,7 @@ PYEOF
             "$([ -e "$KNOPKA_FLAG" ] && echo остался || echo снят)" "$(cat "$KNOPKA_ZOV" 2>/dev/null)"; ok_flag=0
     fi
 
-    HARNESS_CONF="$KNOPKA_T/harness.conf" knopka_revizii "$KNOPKA_FLAG" "$KNOPKA_T/demon.sh"
-    sleep 0.3
-    if [ "$(grep -c -- '--сейчас' "$KNOPKA_ZOV" 2>/dev/null)" = "1" ]; then
+    if [[ "$(knopka)" != *запускаю* ]] && [ "$(grep -c -- '--сейчас' "$KNOPKA_ZOV" 2>/dev/null)" = "1" ]; then
         printf '  ок    второй проход без флага демона не зовёт\n'
     else
         printf '  ПЛОХО кнопка ревизии: демон зван повторно\n'; ok_flag=0

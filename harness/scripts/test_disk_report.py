@@ -901,6 +901,33 @@ def case_a18(stand: Path) -> None:
                 len(operands) > 5 and all(len(o) == 1 for o in operands), operands[:3])
 
 
+def case_a19(stand: Path) -> None:
+    """Диск выше порога, а чистка кэша сборки выключена: весть говорит, сколько она вернёт и каким
+    ключом включается. Включена, мало или docker молчит — строки нет, весть уходит."""
+    if not need_module("A19"):
+        return
+
+    def text(size: str, back: str, conf: str = "") -> Run:
+        row = json.dumps({"Type": "Build Cache", "Active": "0", "TotalCount": "281", "Size": size,
+                          "Reclaimable": back})
+        write_exec(stand / "bin/docker", f"#!/bin/bash\necho '{row}'\n")
+        set_conf(stand, REPEAT_H, conf)
+        return alarm(stand, 88)
+
+    run = text("71.03GB", "18.5GB")
+    PROBE.check("A19", "названы 71,0 ГБ, до 13,1 ГБ (18,5 без оставляемых 5 ГиБ), общий кэш и ключ",
+                verdict(run) == "весть" and all(w in run.rest for w in (
+                    "71,0 ГБ", "до 13,1 ГБ", "общий на всю машину", "DOCKER_CACHE_SWEEP_ENABLED=1")), run)
+    PROBE.check("A19", "весть не длиннее потолка", len(run.rest) <= 700, len(run.rest))
+    run = text("71.03GB", "18.5GB", "DOCKER_CACHE_KEEP_GB=10\n")
+    PROBE.check("A19", "предел берётся из ключа", "до 7,8 ГБ" in run.rest, run)
+    for label, args in (("чистка включена", ("71GB", "18GB", "DOCKER_CACHE_SWEEP_ENABLED=1\n")),
+                        ("освобождаемо меньше предела", ("71.03GB", "4GB")), ("вернёт меньше 1 ГБ", ("20GB", "5.5GB")), ("docker ответил непонятно", ("", ""))):
+        run = text(*args)
+        PROBE.check("A19", f"{label}: весть без строки о кэше",
+                    verdict(run) == "весть" and "DOCKER_CACHE_SWEEP_ENABLED" not in run.rest, run)
+
+
 CASES = (
     ("A18", "три едока и судьба каждого", case_a18),
     ("A1", "таблица §7.7 — одна весть на пересечение", case_a1),
@@ -920,6 +947,7 @@ CASES = (
     ("A15", "шаг 10в снимков ворот по выключателю", case_a15),
     ("A16", "опись без обхода / под пределом", case_a16),
     ("A17", "«убирается само» — только убираемое", case_a17),
+    ("A19", "кэш сборки: сколько вернёт выключенный ключ", case_a19),
 )
 
 
@@ -927,7 +955,12 @@ def main() -> int:
     removed = sweep_dead_stands()
     print(f"модуль: {REPORT}" + ("" if REPORT.is_file() else " — НЕТ"))
     print(f"стендов умерших прогонов убрано: {removed}")
-    for label, title, case in CASES:
+    only = sys.argv[sys.argv.index("--случай") + 1].split(",") if "--случай" in sys.argv[:-1] else None
+    chosen = [c for c in CASES if only is None or c[0] in only]
+    if not chosen:      # опечатка в имени случая не должна быть зелёной
+        print(f"ТРЕВОГА ДИСКА: случая {only} нет")
+        return 2
+    for label, title, case in chosen:
         PROBE.start(label, title)
         stand = None
         try:

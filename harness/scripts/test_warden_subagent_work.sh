@@ -26,8 +26,16 @@
 #
 # tmux стенда — свой сервер на прогон (-L warden-subwork-<pid>), гасится по
 # выходу. Имена переменных латиницей (память: cyrillic-in-bash-names).
+#
+# Проба долгая, поэтому делится: bash scripts/test_warden_subagent_work.sh [--случай судья|тишина|пинок|пауза|дверь]
 set -uo pipefail
 export LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+ONLY=""
+if [ "$#" -gt 0 ]; then
+    [ "$1" = --случай ] && ONLY="${2:-}"
+    case "$ONLY" in судья|тишина|пинок|пауза|дверь) ;; *) echo "ПРОБА: вызов — [--случай судья|тишина|пинок|пауза|дверь]"; exit 1 ;; esac
+fi
+want() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib/selftest_cases.sh"
@@ -266,6 +274,7 @@ helper_line() {  # $1 = id → «<мин с ответа> <описание>» �
     awk -F'\t' -v id="$1" '$1 == "помощник" && $2 == id { print $3 " " $5; exit }' "$T/judge.out"
 }
 
+if want судья; then
 echo "── С. судья работы: главная ИЛИ живой помощник ──"
 scene "$C_DIR" <<EOF
 main launch 2700 $H0 Код Ф-а
@@ -424,6 +433,8 @@ case_check "Р1: ссылка 437 с, цель 0 с — помощник жив,
 touch -d "@$(( $(date +%s) - 600 ))" "$T/r/agent-$H1.jsonl"
 case_check "Р1 страж: и ссылка, и цель старше порога — не живы" "нет" "$(tasks_alive)"
 
+fi
+
 # ── стенд А: сторож сессий целым прогоном ──────────────────────────────────
 cp /bin/cat "$T/claude"
 mkdir -p "$T/project/scripts/lib" "$T/projects"
@@ -485,8 +496,8 @@ stand_a() {  # свежий LOG_DIR, карта с работой, новая п
     # Агент — в каталоге проекта, как у боевого start-agent.sh: иначе сторож
     # законно зовёт «запущен не из проекта», и случай судит не ту ветку.
     tmux new-session -d -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane.txt")"
-    wait_until 5 pane_is_claude \
-        || { echo "ПЛОХО: подставной агент не встал в панель за 5 с — проверять нечего"; exit 1; }
+    wait_until 60 pane_is_claude \
+        || { echo "ПЛОХО: подставной агент не встал в панель за 60 с — проверять нечего"; exit 1; }
 }
 wait_until() {  # $1 = предел в секундах, дальше — условие; код 1, если не дождались
     local tries=$(( $1 * 10 )); shift
@@ -511,8 +522,8 @@ run_warden() {
     local before; before=$(barriers)
     tmux send-keys -t "$PANE" -l "$BARRIER" && tmux send-keys -t "$PANE" Enter \
         || { echo "ПЛОХО: панель стенда не принимает ввод — проверять нечего"; exit 1; }
-    wait_until 5 barrier_passed "$before" \
-        || { echo "ПЛОХО: присланное в панель не дошло до файла панели за 5 с — проверять нечего"; exit 1; }
+    wait_until 60 barrier_passed "$before" \
+        || { echo "ПЛОХО: присланное в панель не дошло до файла панели за 60 с — проверять нечего"; exit 1; }
 }
 report_ago() { echo $(( $(date +%s) - $1 )) > "$T/log/last_report"; touch -d "@$(( $(date +%s) - $1 ))" "$T/log/last_report"; }
 stamp_ago() { echo $(( $(date +%s) - $2 )) > "$T/log/$1"; touch -d "@$(( $(date +%s) - $2 ))" "$T/log/$1"; }
@@ -558,6 +569,19 @@ main_answers_scene() {  # главная: ответы в мигах VMAIN, на
     scene "$A_DIR" < <(for at in $VMAIN; do printf 'main ok %s Жду.\n' "$(( VCLOCK - at ))"; done)
 }
 
+pulse_scene() {
+    stand_a
+    scene "$A_DIR" <<EOF
+main launch 2400 $H1 $DESC1
+main ok 1500
+helper $H1 ok 1200
+helper $H1 ok 60
+EOF
+    report_ago 1860
+    run_warden
+}
+
+if want тишина; then
 echo "── А. Б1: 25.10 01:50 — главная 21 мин у приглашения, помощник работает ──"
 stand_a
 # Панель стенда — на своём сервере -L, а не на боевом: 11.11 две такие панели
@@ -696,6 +720,9 @@ run_warden
 case_check "Б6в обход 2: помощник завис, на пинок нет ответа 6 мин — «Работа встала» ровно одно" "1" "$(said 'Работа встала')"
 case_check "Б6в обход 2: событие agent_stalled в этом обходе" "1" "$(event agent_stalled)"
 
+fi
+
+if want пинок; then
 echo "── А. Б7: главная молчит 21 мин, помощников нет, на пинок ответ ──"
 stand_a
 scene "$A_DIR" <<EOF
@@ -731,17 +758,6 @@ case_check "Б7б: «Работа встала» не ушла" "0" "$(said 'Р�
 case_check "Б7б: события agent_stalled нет" "0" "$(event agent_stalled)"
 case_check "Б7б: метка пинка поставлена заново (свежая)" "свежая" "$(fresh_mark stall.kick)"
 
-pulse_scene() {
-    stand_a
-    scene "$A_DIR" <<EOF
-main launch 2400 $H1 $DESC1
-main ok 1500
-helper $H1 ok 1200
-helper $H1 ok 60
-EOF
-    report_ago 1860
-    run_warden
-}
 echo "── А. Б8: помощники работают, отчёта 31 мин — пульс-пинок со списком; статуса нет 5 мин — одно сообщение ──"
 pulse_scene
 case_check "Б8 обход 1: пульс-пинок отдан" "1" "$(event pulse_kick)"
@@ -787,6 +803,9 @@ case_check "Б8в: отчёт новее пинка — «не ответила 
 case_check "Б8в: события pulse_unanswered нет" "0" "$(event pulse_unanswered)"
 case_check "Б8в: отчёта 35 мин — новый пульс-пинок отдан" "1" "$(event pulse_kick)"
 
+fi
+
+if want пауза; then
 echo "── А. Б12: реестр пуст, транскрипт помощника жив — сторож называет отказ судьи ──"
 stand_a
 scene "$A_DIR" <<EOF
@@ -896,6 +915,8 @@ stamp_ago turn-end.stamp 1400
 run_warden
 case_check "Б18: помощник работает — пульс-пинок отдан (у приглашения не судится)" "1" "$(event pulse_kick)"
 
+fi
+
 # ── стенд Б: дверь канала, судья метки, limit-watch ────────────────────────
 B="$T/b"
 B_PROJECT="$B/project"
@@ -970,6 +991,7 @@ main ok 20 Лимит снят.
 EOF
 }
 
+if want дверь; then
 echo "── Б. Б9: 25.10 01:10:42 — смена пишет при стоящей метке limit ──"
 stand_b; limit_scene
 printf '%s limit %s\n' "$(( $(date +%s) - 5940 ))" "$(( $(date +%s) - 60 ))" > "$MARK_B"
@@ -1112,6 +1134,8 @@ case_check "Б13б: судья упал (условие создано)" \
 case_check "Б13б: главная ответила 1 мин назад — метка снята" "нет" "$(exists "$MARK_B")"
 case_check "Б13б: «Лимит обновился» ровно один раз" "1" "$(sent_with 'Лимит обновился')"
 mv "$B_PROJECT/scripts/stall-in-log.real.py" "$B_PROJECT/scripts/stall-in-log.py"
+
+fi
 
 passed=$((CASES_PATHS - CASES_FAILED))
 if [ "$CASES_FAILED" -eq 0 ]; then

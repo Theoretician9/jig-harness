@@ -232,7 +232,7 @@ setup_code() {
 # ---------- ssh ----------
 RUNNER_KEYS='/etc/ssh/runner_keys/%u'
 # Файлы ключей root — действующие по sshd -T, не вшитые умолчания: на сервере живут чужие копии
-# (sample-27) со своими путями, и Match их перекрыл бы. Свой путь из ответа убирается: второй
+# (sample-28) со своими путями, и Match их перекрыл бы. Свой путь из ответа убирается: второй
 # прогон видит уже поставленный 40-runner.conf и иначе дописал бы его дважды.
 root_keys_files() {
     local current
@@ -371,7 +371,7 @@ selftest() {
     # Подставной sshd -T: нестандартный файл ключей root (как у чужой копии на сервере) и уже
     # дописанный наш путь (второй прогон на сервере видит свой 40-runner.conf) — он не удваивается.
     mkdir -p "$T/bin"
-    printf '#!/bin/sh\necho "port 22"\necho "authorizedkeysfile /etc/sample-27/keys/%%u .ssh/authorized_keys /etc/ssh/runner_keys/%%u"\n' > "$T/bin/sshd"
+    printf '#!/bin/sh\necho "port 22"\necho "authorizedkeysfile /etc/sample-28/keys/%%u .ssh/authorized_keys /etc/ssh/runner_keys/%%u"\n' > "$T/bin/sshd"
     chmod +x "$T/bin/sshd"
     for _ in 1 2; do
         PATH="$T/bin:$PATH" DESTDIR="$D" RUNNER_SRC="$RUNNER_SRC" bash "$0" --key "$T/k.pub" --update-key "$T/u.pub" > "$T/run.log" 2>&1; rc=$?
@@ -386,7 +386,7 @@ selftest() {
     chk "ключ: строка с command и restrict" 1 "$(grep -c '^command="/usr/local/bin/runner-entry",restrict ssh-ed25519 ' "$D/etc/ssh/runner_keys/runner")"
     chk "ключ обновления: command=runner-update и restrict" 1 "$(grep -c '^command="/usr/local/sbin/runner-update",restrict ssh-ed25519 ' "$D/etc/ssh/runner_keys/root")"
     chk "вход обновления поставлен" 1 "$([ -x "$D/usr/local/sbin/runner-update" ] && echo 1 || echo 0)"
-    chk "sshd: Match User root — действующие файлы root из sshd -T и runner_keys" "    AuthorizedKeysFile /etc/sample-27/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" "$(sed -n '/^Match User root/,$p' "$D/etc/ssh/sshd_config.d/40-runner.conf" | grep AuthorizedKeysFile)"
+    chk "sshd: Match User root — действующие файлы root из sshd -T и runner_keys" "    AuthorizedKeysFile /etc/sample-28/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" "$(sed -n '/^Match User root/,$p' "$D/etc/ssh/sshd_config.d/40-runner.conf" | grep AuthorizedKeysFile)"
     chk "образ не создан" "" "$(find "$D" -type f -size +10M)"
     rm -rf "$T"
     if [ "$bad" = 0 ]; then echo "SELFTEST runner-setup: зелёный"; return 0; fi

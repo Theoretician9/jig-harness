@@ -13,12 +13,18 @@
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
+import pty
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
 from pathlib import Path
 
@@ -36,13 +42,16 @@ COUNT = 0
 
 FAKE_CLAUDE = r'''
 import os, sys, tty
-screen, keys = sys.argv[1:3]
+screen, keys, after = sys.argv[1:4]
 fd = sys.stdin.fileno()
 tty.setraw(fd)
-os.write(1, ("\x1b[2J\x1b[H" + open(screen, encoding="utf-8").read().rstrip("\n").replace("\n", "\r\n")).encode())
+def show(name):
+    os.write(1, ("\x1b[2J\x1b[H" + open(name, encoding="utf-8").read().rstrip("\n").replace("\n", "\r\n")).encode())
+show(screen)
 while True:
     data = os.read(fd, 4096)
     with open(keys, "ab") as f: f.write(data)
+    if data == b"\x1b" and after: show(after)
 '''
 
 
@@ -130,13 +139,14 @@ class Stand:
     def tmux(self, *args: str) -> str:
         return subprocess.run(["tmux", *args], env=self.env, capture_output=True, text=True, timeout=20).stdout
 
-    def show(self, session: str, name: str, size: tuple[int, int] = (130, 60)) -> None:
-        """Окно session показывает экран name; прежнее окно закрывается."""
+    def show(self, session: str, name: str, size: tuple[int, int] = (130, 60),
+             after_escape: str = "") -> None:
+        """Окно session показывает экран name (после Escape — after_escape); прежнее окно закрывается."""
         self.tmux("kill-session", "-t", f"={session}")
         self.keys_file(session).write_text("")
         self.tmux("-f", "/dev/null", "new-session", "-d", "-s", session, "-x", str(size[0]), "-y", str(size[1]),
                   str(self.root / "bin/node"), str(self.root / "claude.py"), str(SCREENS / f"{name}.txt"),
-                  str(self.keys_file(session)))
+                  str(self.keys_file(session)), str(SCREENS / f"{after_escape}.txt") if after_escape else "")
         last = [line for line in screen(name).split("\n") if line.strip()][-1].strip()
         for _ in range(600):  # под нагрузкой python стенда поднимается десятки секунд
             if last in self.tmux("capture-pane", "-p", "-t", f"={session}:"):
@@ -151,7 +161,7 @@ class Stand:
         time.sleep(0.4)
         return self.keys_file(session).read_text(encoding="utf-8")
 
-    def warden_step(self, paused: bool = False) -> str:
+    def warden_step(self, paused: bool = False, step: str = "finishing_question_step") -> str:
         """Живой шаг сторожа; шаг зовёт модуль по имени — на его место встаёт копия из двери мутаций."""
         scripts = self.root / "scripts"
         if not scripts.exists():
@@ -161,9 +171,31 @@ class Stand:
                   'source "$HARNESS_SCRIPTS/lib/pane.sh"; source "$HARNESS_SCRIPTS/lib/warden_channel.sh"\n'
                   'source "$HARNESS_SCRIPTS/lib/warden_successor.sh"\n'
                   'say() { printf "%s\\n" "$*"; }; jlog() { printf "%s\\n" "$1" >> "$LOG_DIR/events"; }\n'
-                  f'pane_pause_held() {{ return {0 if paused else 1}; }}\nfinishing_question_step\n')
+                  'tg_send() { printf "%s\\n" "$1" >> "$LOG_DIR/owner"; }; alert_task() { :; }\n'
+                  f'pane_pause_held() {{ return {0 if paused else 1}; }}\n{step}\n')
         done = subprocess.run(["bash", "-c", script], env=self.env, capture_output=True, text=True, timeout=180)
         return done.stdout + done.stderr
+
+    @contextlib.contextmanager
+    def attached(self, session: str):
+        """К окну подключён клиент на своём терминале — человек за клавиатурой."""
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 60, 130, 0, 0))
+        client = subprocess.Popen(["tmux", "attach", "-t", f"={session}"], env={**self.env, "TERM": "xterm"},
+                                  stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        # Экран клиента надо читать: полный буфер терминала остановил бы сервер tmux.
+        threading.Thread(target=lambda: [None for _ in iter(lambda: os.read(master, 65536), b"")], daemon=True).start()
+        try:
+            for _ in range(600):
+                if self.tmux("list-clients", "-t", f"={session}").strip():
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("стенд: клиент tmux не подключился")
+            yield master
+        finally:
+            client.kill()
+            client.wait()
 
     def events(self) -> list[str]:
         path = self.log / "events"
@@ -204,10 +236,115 @@ def signal(s: Stand) -> None:
     check("меток о закрытых окнах не остаётся", [], sorted(p.name for p in s.log.glob("finishing-question.*")))
 
 
+def own_window(s: Stand) -> None:
+    """Вопрос в окне самой работающей смены: запрос разрешения — Escape, прочее — тревога без клавиш."""
+    import pane_question as pq
+    owner = s.log / "owner"
+    alarms = lambda: owner.read_text(encoding="utf-8").splitlines() if owner.exists() else []
+    step = lambda paused=False: s.warden_step(paused, "main_question_step")
+    (s.log / "events").unlink(missing_ok=True)
+    s.show(MAIN, "calm-working")
+    step()
+    check("смена: вопроса нет — ни клавиши, ни тревоги", ("", []), (s.keys(MAIN), alarms()))
+    s.show(MAIN, "dialog-bash", after_escape="calm-idle")
+    step(paused=True)
+    check("смена: на паузе вопрос не трогаем", ("", []), (s.keys(MAIN), alarms()))
+    step()
+    got = s.keys(MAIN)
+    check("смена: запрос разрешения отклонён одним Escape до всякого текста", (True, 1), (got.startswith("\x1b"), got.count("\x1b")))
+    check("смена: ей сказано, что отклонено, владельцу — ничего", (True, []), ("отклон" in got, alarms()))
+    check("смена: отказ записан в журнал", ["main_question_declined"], s.events())
+    s.show(MAIN, "dialog-bash")
+    step()
+    check("смена: Escape не снял вопрос — тревога, второй клавиши нет", ("\x1b", 1), (s.keys(MAIN), len(alarms())))
+    s.show(MAIN, "calm-idle")
+    step()
+    s.show(MAIN, "dialog-bash-no-marked")
+    step()
+    check("смена: выбор в вопросе сдвинут человеком — не отклоняем", ("", 2), (s.keys(MAIN), len(alarms())))
+    s.show(MAIN, "calm-idle")
+    step()
+    (s.log / "owner").unlink()
+    typed = s.root / "typed.txt"
+    typed.write_text(screen("dialog-bash").replace("4. No\n", "4. No, сначала покажи список\n"), encoding="utf-8")
+    s.show(MAIN, str(typed.with_suffix("")))
+    step()
+    check("смена: в отказ вписан текст человека — ни клавиши, тревога", ("", 1), (s.keys(MAIN), len(alarms())))
+    draft = s.root / "draft.txt"
+    draft.write_text(screen("calm-idle").replace("❯", "❯ 1. Yes, набираю ответ"), encoding="utf-8")
+    s.show(MAIN, str(draft.with_suffix("")))
+    step()
+    check("смена: в строке ввода набран текст — ни клавиши", "", s.keys(MAIN))
+    decline = lambda name, paused=False, before="": s.warden_step(
+        paused, f'{before}rc=0; pane_lock_run own_question_decline {pq.recognize(screen(name)).fingerprint} || rc=$?; echo "код $rc"')
+    s.show(MAIN, "calm-working")
+    check("под локом: на вопрос уже ответили, ход идёт — Escape не ушёл", (True, ""), ("код 2" in decline("dialog-bash"), s.keys(MAIN)))
+    s.show(MAIN, "dialog-mcp")
+    check("под локом: вопрос сменился другим — Escape не ушёл", (True, ""), ("код 2" in decline("dialog-bash"), s.keys(MAIN)))
+    check("под локом: пауза пришла, пока ждали, — Escape не ушёл", (True, ""), ("код 2" in decline("dialog-mcp", paused=True), s.keys(MAIN)))
+    s.show(FINISHING, "dialog-bash")
+    s.tmux("kill-session", "-t", f"={MAIN}")
+    step()
+    check("окна смены нет — вопрос доживающей клавиш не получает", "", s.keys(FINISHING))
+    seen = f'own_question_now() {{ printf "отказ\\t{pq.recognize(screen("dialog-bash")).fingerprint}\\tслова\\n"; }}; '
+    check("окно смены исчезло перед нажатием — Escape не ушёл в «-old-»", (True, ""), ("код 1" in decline("dialog-bash", before=seen), s.keys(FINISHING)))
+    s.tmux("kill-session", "-t", f"={FINISHING}")
+    s.show(MAIN, "dialog-bash", after_escape="calm-idle")
+    told = len(alarms())
+    busy = s.warden_step(step='pane_lock_run() { PANE_REFUSAL="очередь нажатий занята"; return 1; }; main_question_step; echo "вопрос $MAIN_QUESTION"')
+    check("очередь нажатий занята — ни клавиши, ни тревоги, вопрос помнится", (True, "", told),
+          ("вопрос 1" in busy, s.keys(MAIN), len(alarms())))
+    step()
+    check("следующий прогон отклоняет тот же вопрос", True, s.keys(MAIN).startswith("\x1b"))
+    (s.log / "owner").write_text("прежняя\n", encoding="utf-8")
+    allow = s.root / "allow.txt"
+    allow.write_text(screen("dialog-bash").replace("1. Yes", "1. Allow once"), encoding="utf-8")
+    check("вопрос с чистым «No» в конце, но не «Yes» в начале — руками", "руками", pq.way(pq.recognize(allow.read_text(encoding="utf-8"))))
+    s.show(MAIN, "dialog-bash", after_escape="dialog-mcp")
+    said = s.warden_step(step='main_question_step; echo "вопрос $MAIN_QUESTION"')
+    check("за снятым вопросом встал следующий — вопрос помнится, второй клавиши нет", (True, "\x1b", 1),
+          ("вопрос 1" in said, s.keys(MAIN), len(alarms())))
+    s.show(MAIN, "dialog-bash", after_escape="calm-idle")
+    with s.attached(MAIN) as keyboard:
+        step()
+        check("к окну подключён человек, вопрос свежий — ни клавиши, ни тревоги", ("", 1), (s.keys(MAIN), len(alarms())))
+        check("под локом: человек подключился, пока ждали, — Escape не ушёл", (True, ""),
+              ("код 2" in decline("dialog-bash"), s.keys(MAIN)))
+        time.sleep(61)
+        # Сохранить и вернуть курсор: экран прежний, а окно для tmux только что менялось.
+        pane = s.tmux("display-message", "-p", "-t", f"={MAIN}:", "#{pane_tty}").strip()
+        refresh = lambda: Path(pane).write_bytes(b"\x1b7\x1b8")
+        os.write(keyboard, b"x")
+        time.sleep(1)
+        refresh()
+        s.warden_step(step="AGENT_ATTACHED_IDLE_MIN=1; main_question_step")
+        check("человек нажал клавишу недавно — ждём его", "x", s.keys(MAIN))
+        time.sleep(61)
+        refresh()
+        s.warden_step(step="AGENT_ATTACHED_IDLE_MIN=1; main_question_step")
+        check("клиент забыт: клавиш нет дольше предела, экран обновляется — Escape", True, s.keys(MAIN).startswith("x\x1b"))
+    s.show(MAIN, "dialog-ask")
+    step()
+    step()
+    check("смена: незнакомый вопрос — одна тревога и ни одной клавиши", ("", 2), (s.keys(MAIN), len(alarms())))
+    s.show(MAIN, "dialog-exit")
+    step()
+    check("смена: вопрос о фоновых задачах не подтверждён и не отклонён", ("", 3), (s.keys(MAIN), len(alarms())))
+    s.show(MAIN, "dialog-tall-command-80x24", size=(80, 24))
+    step()
+    shown = [line.strip() for line in screen("dialog-tall-command-80x24").split("\n") if len(line.strip()) > 12]
+    check("смена: куска команды в тревоге нет", (4, []), (len(alarms()), [l for l in shown if l in alarms()[-1]]))
+    s.show(MAIN, "calm-idle")
+    step()
+    check("смена: вопрос ушёл — метки не остаётся", False, (s.log / "main-question.told").exists())
+
+
 def wiring() -> None:
     warden = WARDEN.read_text(encoding="utf-8")
     check("шаг сторожа стоит до ветки доработки", True,
           -1 < warden.find("\nfinishing_question_step\n") < warden.index("\nветка_доработки\n"))
+    check("вопрос смены разбирается до ротации и пинков", True,
+          -1 < warden.find("\nmain_question_step\n") < warden.index("\nветка_доработки\n"))
     done = subprocess.run([sys.executable, str(MODULE), "press", "x"], capture_output=True, text=True, timeout=30)
     check("иной вызов модуля — отказ со справкой", (2, True), (done.returncode, "finishing" in done.stderr))
 
@@ -222,6 +359,7 @@ def main() -> int:
     stand = Stand(root)
     try:
         signal(stand)
+        own_window(stand)
     finally:
         stand.tmux("kill-server")
         shutil.rmtree(root, ignore_errors=True)

@@ -411,7 +411,9 @@ def refused_resend(st: Stand, how: str) -> str:
     _, out = st.sentinel()
     said = st.raw("sentinel.log")
     check(f"{how}: отказ правил снял строку с очереди", False, queue.exists())
-    check(f"{how}: владельцу ничего не ушло", "", st.sent())
+    # Запасная весть двери об отказе — без слов отвергнутого текста; больше владельцу ничего.
+    notice = "Сигнал sentinel отвергнут правилами переписки, подробности у агента."
+    check(f"{how}: из отвергнутого владельцу ничего не ушло", "", st.sent().replace(notice, "").strip())
     check(f"{how}: отказ назван в sentinel.log", True, "отказ правил переписки" in said)
     check(f"БОЛЬНОЙ СЛУЧАЙ, {how}: в sentinel.log и в выводе сторожа значений нет", 0,
           st.leaked("sentinel.log") + sum(value in out for value in st.values()))

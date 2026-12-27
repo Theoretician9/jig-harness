@@ -36,6 +36,7 @@ import config_backfill                                     # noqa: E402
 import harness_modes                                       # noqa: E402
 import panel_writer as писатель                           # noqa: E402
 import process_library as библиотека                       # noqa: E402
+import schedule_guard                                      # noqa: E402
 
 КОРЕНЬ = Path(__file__).resolve().parent.parent
 ДАННЫЕ = КОРЕНЬ / "harness" / "config" / "system-jobs.yaml"
@@ -951,10 +952,11 @@ def _доустановить(argv: list) -> int:
         return код
 
     if стало != было:
-        готово = subprocess.run(["crontab", "-"], input=стало, text=True,
-                                capture_output=True, timeout=30)
-        if готово.returncode != 0:
-            print(f"[доустановка] расписание не записано: {готово.stderr.strip()}",
+        беда = schedule_guard.refusal()
+        готово = None if беда else subprocess.run(["crontab", "-"], input=стало, text=True,
+                                                  capture_output=True, timeout=30)
+        if беда or готово.returncode != 0:
+            print(f"[доустановка] расписание не записано: {беда or готово.stderr.strip()}",
                   file=sys.stderr)
             return 1
     if конфиг and новый_конфиг != конфиг and not записать_конфиг(новый_конфиг):

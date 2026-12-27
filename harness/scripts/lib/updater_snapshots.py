@@ -112,6 +112,9 @@ def _записать_снимок(путь: Path, текст: str | None) -> No
 
 def _записать_crontab(текст: str) -> str:
     """Беда словами или пусто."""
+    отказ = schedule_guard.refusal()
+    if отказ:
+        return отказ
     try:
         готово = subprocess.run(["crontab", "-"], input=текст, text=True, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as беда:
@@ -263,3 +266,21 @@ def _записать_шаги_после_двери(archive) -> None:
         capture_output=True, text=True, timeout=300)
     строка = (записано.stdout or записано.stderr).strip().splitlines()
     print(f"[обновление] {строка[-1] if строка else 'журнал шагов после двери: без ответа'}")
+
+
+def _retention_words(archive: Path) -> str:
+    """Сменённые постановкой числа хранения копий — владельцу, с прежним значением: меньшее число удаляет старое."""
+    try:
+        before, after = (конф_модуль.из_текста((archive / f"harness.conf.{when}").read_text(encoding="utf-8"))
+                         for when in ("до", "после"))
+    except OSError:
+        return ""
+    # Ключи поимённо: в BACKUP_DBS лежит команда дампа, а в ней бывает пароль (И-3).
+    changed = [f"{key}: было {before[key]}, стало {after[key]}"
+               for key in ("BACKUP_KEEP_DAYS", "BACKUP_PRE_DEPLOY_KEEP", "BACKUP_UPDATE_KEEP")
+               if key in before and before[key] != after.get(key, before[key])]
+    if not changed:
+        return ""
+    return (f" Изменилось, сколько резервных копий хранить на сервере: {'; '.join(changed)}. Лишние старые уйдут, "
+            "когда накопятся новые целые, не раньше третьей ночи. Вернуть своё число — напиши мне: впишу его "
+            "в harness.conf, и обновления его больше не сменят.")

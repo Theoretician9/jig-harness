@@ -237,7 +237,7 @@ rotation_flag_put_extra() {  # $1=этап $2=помощников $3=ждали
                     if pane_command keys "$k"; then sent="${sent:+$sent,}$k=ок"; else sent="${sent:+$sent,}$k=ОТКАЗ"; say "клавиша «$k» в панель не ушла"; fi
                     sleep "${PANE_ENTER_DELAY:-0.7}"
                 done
-                screen=$(printf '%s' "$pane_text" | grep -A 12 -F 'Background work is running' | tr '\n' '|' | cut -c1-400 || true)
+                screen=$(printf '%s' "$pane_text" | grep -A 12 -F 'Background work is running' | tr '\n' '|' | first_chars 400 || true)
                 jlog "rotate_exit_dialog" "$sid" "дорабатывающая: попытка $dialog_tries, подсвечено «${picked:-?}», клавиши «$keys» ($sent), задач в списке: $held, экран: $screen"
                 if [ "$keys" = Escape ]; then
                     dialog_rounds=$((dialog_rounds + 1))
@@ -445,6 +445,84 @@ finishing_question_step() {
     done 3<<< "$found"
 }
 
+own_question_now() {
+    PANE_QUESTION_SETTLE_SEC=0 python3 "$HARNESS_SCRIPTS/lib/pane_question.py" own "$TMUX_SESSION" 2>/dev/null
+}
+
+# За окном смены человек: клиент подключён, и клавиша с него была недавно. Такой вопрос закроет он сам.
+# Не по активности окна: её сдвигает любой вывод, и забытый клиент держал бы сторожа без предела.
+person_at_window() {
+    local seen
+    seen=$(tmux list-clients -t "=$TMUX_SESSION" -F '#{client_activity}' 2>/dev/null | sort -n | tail -1) || true
+    [[ "$seen" =~ ^[0-9]+$ ]] && [ $(( ($(date +%s) - seen) / 60 )) -lt "${AGENT_ATTACHED_IDLE_MIN:-10}" ]
+}
+
+# Escape в запрос разрешения, под локом нажатий: пауза, человек и вопрос сверяются заново, иначе Escape
+# оборвал бы ход смены, на чей вопрос уже ответили. 0 — снят,
+# 2 — вопрос уже не тот, пауза или человек, 3 — Escape не помог; иное — до нажатия не дошло.
+own_question_decline() {  # $1 = отпечаток
+    local now try
+    ! pane_pause_held && ! person_at_window || return 2
+    now=$(own_question_now) || return 1
+    [[ "$now" == "отказ"$'\t'"$1"$'\t'* ]] || return 2
+    pane_press_escape || return 1
+    for try in 1 2 3 4 5; do
+        sleep "${PANE_ENTER_DELAY:-0.7}"
+        now=$(own_question_now) || continue
+        [[ "$now" == *$'\t'"$1"$'\t'* ]] || return 0
+    done
+    return 3
+}
+
+# Вопрос в окне самой работающей смены: на нём она висит, и ввод в окно закрыт. Запрос разрешения,
+# которого не касался человек, получает Escape — отказ, а не согласие за человека. Прочее — одна
+# тревога на вопрос, без клавиш.
+main_question_step() {
+    local found way print words rc=0 mark="$LOG_DIR/main-question.told"
+    MAIN_QUESTION=0
+    ! pane_pause_held || return 0
+    if ! found=$(python3 "$HARNESS_SCRIPTS/lib/pane_question.py" own "$TMUX_SESSION" 2>&1); then
+        say "окно смены на вопрос не проверено: ${found##*$'\n'}"
+        return 0
+    fi
+    if [ -z "$found" ]; then
+        [ ! -e "$mark" ] || { rm -f "$mark"; alert_task --resolve session-warden:main-question; }
+        return 0
+    fi
+    IFS=$'\t' read -r way print words <<< "$found"
+    MAIN_QUESTION=1
+    if person_at_window; then
+        say "смена стоит на $words, к окну подключён человек — жду его"
+        return 0
+    fi
+    [ "$(cat "$mark" 2>/dev/null || true)" != "$print" ] || return 0
+    if [ "$way" = отказ ]; then
+        PANE_REFUSAL=""
+        pane_lock_run own_question_decline "$print" || rc=$?
+        # За снятым вопросом мог встать следующий из очереди: он тоже закрывает ввод в окно.
+        case "$rc" in 0|2) [ -n "$(own_question_now || true)" ] || MAIN_QUESTION=0 ;; esac
+        case "$rc" in
+            0)  say "смена стояла на $words — отклонил (Escape)"
+                jlog "main_question_declined" "${SESSION_ID:-?}" "смена стояла на $words — отклонён Escape"
+                agent_prompt "[сторож сессий] Запрос разрешения в твоём окне отклонён: подтвердить его за человека нельзя, а ждать некому. Не повторяй ту же команду — сделай иначе или запиши блокер и бери другую работу." \
+                    || say "весть смене об отклонённом запросе не дошла"
+                return 0 ;;
+            2)  return 0 ;;
+            3)  say "смена стоит на $words, Escape не помог — тревога" ;;
+            *)  say "смена стоит на $words, Escape не подан (${PANE_REFUSAL:-окно не ответило}) — повторю на следующем прогоне"
+                return 0 ;;
+        esac
+    else
+        say "смена стоит на $words — клавиш не шлю, тревога"
+    fi
+    if tg_send "Смена стоит на $words. Сам за человека не отвечаю, ответить можно только в её окне." --вид авария --task session-warden:main-question; then
+        printf '%s\n' "$print" > "$mark"
+        jlog "main_question" "${SESSION_ID:-?}" "смена стоит на $words"
+    else
+        say "тревога о вопросе смены не ушла — повторю на следующем прогоне"
+    fi
+}
+
 # Ветка доработки: каждый прогон сторожа и на паузе — по флагу КАЖДОЙ роли с этапом
 # «дорабатывает» (rotation-waits-helpers*.json).
 ветка_доработки() {
@@ -485,7 +563,7 @@ finishing_question_step() {
         --permission-mode manual --allowedTools "Read,Grep,Glob" \
         --mcp-config '{"mcpServers":{}}' --strict-mcp-config --output-format text 2>&1) || rc=$?
     rmdir "$empty" 2>/dev/null || say "каталог проверки приёма не пуст, оставлен: $empty"
-    jlog "rotation_check" "$sid" "rc=$rc: $(printf '%s' "$answer" | head -c 2000)"
+    jlog "rotation_check" "$sid" "rc=$rc: $(printf '%s' "$answer" | first_chars 2000)"
     if [ "$rc" -eq 79 ]; then
         say "пропуск: личность не собрана — проверка приёма не выполнена (сигнал дал носитель)"
         return 0

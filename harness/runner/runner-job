@@ -249,7 +249,7 @@ def unit_command(run_id: str, slot: int, job: dict) -> list[str]:
     props = [
         "ProtectSystem=strict", "ProtectHome=yes",
         "TemporaryFileSystem=/srv /opt /var /mnt /media",
-        "InaccessiblePaths=-/etc/sample-27 -/etc/ssh -/etc/sudoers -/etc/sudoers.d -/run/docker.sock -/run/user",
+        "InaccessiblePaths=-/etc/sample-28 -/etc/ssh -/etc/sudoers -/etc/sudoers.d -/run/docker.sock -/run/user",
         f"BindPaths={binds}",
         f"BindReadOnlyPaths={run}/etc-harness:/etc/harness /srv/runner/repo",
         "PrivateNetwork=yes", "PrivateIPC=yes", "PrivateDevices=yes", "NoNewPrivileges=yes",

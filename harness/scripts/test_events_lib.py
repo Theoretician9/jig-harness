@@ -305,7 +305,8 @@ SAMPLES = [
     ("log", 'deploy-checks.jsonl', {"v": 1, "ts": "2026-11-16T10:20:31+05:00", "src": "scripts/lib/door_checks.sh", "event": "deploy.checks", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"tests": "success", "branch": "sample"}}, '2026-11-16T05:20:31+00:00'),
     ("log", 'deploy-results.jsonl', {"v": 1, "ts": "2026-11-14T10:20:31+05:00", "src": "scripts/deploy.sh", "event": "deploy.result", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"тег": "sample", "sha": "abc123def456", "итог": "выкачено: health 200"}}, '2026-11-14T05:20:31+00:00'),
     ("log", 'deploy-releases.jsonl', {"v": 1, "ts": "2026-11-14T10:20:31+05:00", "src": "scripts/deploy.sh", "event": "deploy.release", "outcome": "ok", "task": "-", "task_from": "env", "session": None, "data": {"note": "цель=abc1234 /srv/sample", "тег": "sample"}}, '2026-11-14T05:20:31+00:00'),
-    # scripts/docker-sweep.py journal_row: время — «когда», UTC isoformat.
+    # scripts/docker-sweep.py journal_row → events.emit (формат v1); ниже — строка до перехода, время «когда».
+    ("log", 'уборка-docker.jsonl', {"v": 1, "ts": "2026-12-26T18:20:31+05:00", "src": "scripts/docker-sweep.py", "event": "docker.sweep", "outcome": "ok", "task": "-", "task_from": "arg", "session": None, "data": {"класс": "кэш сборки", "цель": "docker build cache", "мб": 13131, "правило": "sample", "действие": "удалено"}}, '2026-12-26T13:20:31+00:00'),
     ("log", 'уборка-docker.jsonl', {"когда": "2026-11-14T05:20:31+00:00", "класс": "образ", "идентификатор": "sha256:sample", "мб": 12.5, "правило": "sample", "действие": "удалено"}, '2026-11-14T05:20:31+00:00'),
     # scripts/persistent-tmp-sweep.py: строки пишет journal_row из tmp-sweep.py, «когда» с поясом.
     ("log", 'уборка-var-tmp.jsonl', {"когда": "2026-12-23T03:00:12+0500", "действие": "удалено"}, '2026-12-22T22:00:12+00:00'),

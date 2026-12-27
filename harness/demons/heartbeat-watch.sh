@@ -61,6 +61,15 @@ EOF
     if echo "$OUT" | grep -q 'alpha.*МЁРТВ'; then
         echo "САМОТЕСТ ПРОВАЛЕН: живая alpha объявлена мёртвой"; echo "$OUT"; exit 1
     fi
+    # отказавшая копия называет, сколько места заняли неудачные ночи; чужая метка — нет
+    echo 'HEARTBEAT_PERIODS="backup:10 beta:10"' > "$T/harness-copies.conf"
+    touch -d '2 hours ago' "$T/hb/backup"
+    echo '2026-12-26 04:00:00  неполных копий 3, занимают 700 МБ' > "$T/backup.log"
+    OUT=$(INSTALL_CONF="$T/install.conf" HARNESS_CONF="$T/harness-copies.conf" \
+          HEARTBEAT_DRY_SEND=1 bash "$0") || { echo "САМОТЕСТ ПРОВАЛЕН: прогон с отказавшей копией упал"; echo "$OUT"; exit 1; }
+    { grep -q 'backup — МЁРТВ.*; неполных копий 3, занимают 700 МБ' <<< "$OUT" && ! grep -q 'beta.*неполных' <<< "$OUT"; } \
+        || { echo "САМОТЕСТ ПРОВАЛЕН: весть об отказе копии не называет неполные копии и их объём"; echo "$OUT"; exit 1; }
+    rm -f "$T/hb/backup" "$T/backup.log"
     # больной случай: guard_exceptions.log вырос с прошлого прогона (LOG_DIR="$T")
     printf '%s\n' '{"ts":1,"reason":"т","detail":"т"}' '{"ts":2,"reason":"т","detail":"т"}' \
                   '{"ts":3,"reason":"т","detail":"т"}' > "$T/guard_exceptions.log"
@@ -587,11 +596,18 @@ failing_rc() {  # $1 = имя метки; печатает rc последнег
     printf '%s' "$rc"
 }
 
+# Мёртвая копия называет и занятое неудачами место: строку пишет backup.sh в свой журнал.
+failed_copies() {  # $1 = имя метки
+    [ "$1" = backup ] || return 0
+    tail -n 20 "$LOG_DIR/backup.log" 2>/dev/null | sed -n 's/.*\(неполных копий [0-9]*, занимают [0-9]* МБ\).*/; \1/p' | tail -1
+}
+
 # Таблица: "имя:период-в-минутах …". Порог тревоги = период × множитель метки.
 for entry in $HEARTBEAT_PERIODS; do
     name="${entry%%:*}"; period_min="${entry##*:}"
     mult="${MULT[$name]:-$DEFAULT_MULT}"
     mark="$HEARTBEAT_DIR/$name"
+    note=$(failed_copies "$name") || note=""
     if [ ! -f "$mark" ]; then
         if [ "$STAMP_AGE_MIN" -lt $((period_min * mult)) ]; then
             FRESH="${FRESH}
@@ -601,9 +617,9 @@ for entry in $HEARTBEAT_PERIODS; do
             OFF_N=$((OFF_N + 1))
         else
             DEAD="${DEAD}
-• $name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})"
+• $name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note"
             DEAD_N=$((DEAD_N + 1))
-            DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})")
+            DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метки нет вообще (ни одного успешного прогона за период ×${mult})$note")
             DEAD_KEYS+=("$name мёртв")
         fi
         continue
@@ -613,9 +629,9 @@ for entry in $HEARTBEAT_PERIODS; do
         OFF_N=$((OFF_N + 1))
     elif [ "$age_min" -gt $((period_min * mult)) ]; then
         DEAD="${DEAD}
-• $name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})"
+• $name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note"
         DEAD_N=$((DEAD_N + 1))
-        DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})")
+        DEAD_NAMES+=("$name"); DEAD_LINES+=("$name — МЁРТВ: метка ${age_min} мин при периоде ${period_min} (порог ×${mult})$note")
         DEAD_KEYS+=("$name мёртв")
     elif bad_rc=$(failing_rc "$name"); then
         DEAD="${DEAD}

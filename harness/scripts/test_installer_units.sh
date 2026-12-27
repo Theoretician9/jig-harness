@@ -66,7 +66,7 @@ if grep -q "уже_сделан $sname" <<<"$sbody"; then echo "FAIL: sentinel.t
 else echo "ok:   sentinel.timer пишет $sname без пропуска на --resume"; fi
 
 # ── needrestart: автообновление пакетов не перезапускает службы харнеса ──
-# Находка копии sample-34 (П22, 29.11.2026): unattended-upgrade + needrestart перезапустили
+# Находка копии sample-35 (П22, 29.11.2026): unattended-upgrade + needrestart перезапустили
 # harness-agent.service — смена, помощники и фоновые прогоны погибли разом. Блок
 # записи исполняется bash (кавычки heredoc решают, доедет ли $nrconf), а итог — perl
 # так, как needrestart: eval каждого conf.d/*.conf, затем первый совпавший ключ override_rc.

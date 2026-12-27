@@ -126,6 +126,7 @@ class Stand:
         self.pipeline = base / "pipeline.yaml"
         self.pipeline.write_text(
             yaml.safe_dump({"помощники": ceilings}, allow_unicode=True), encoding="utf-8")
+        self.doors: dict = {}
         self.roles = base / "helper-roles.yaml"
         self.roles.write_text(yaml.safe_dump(
             {"роли": {"harness-lead": {"параллельно_максимум": LEAD_PARALLEL}}},
@@ -149,7 +150,7 @@ class Stand:
                    HARNESS_PIPELINE_CONF=str(self.pipeline),
                    HARNESS_HELPER_ROLES=str(self.roles),
                    HARNESS_CONF=str(self.conf), SPEED_MODE_DATA=str(self.speed_data),
-                   PYTHONDONTWRITEBYTECODE="1")
+                   PYTHONDONTWRITEBYTECODE="1", **self.doors)
         return env
 
     def launch(self, description: str = "помощник: код", tool: str = "Agent",
@@ -423,6 +424,14 @@ def judge_fail_open(tmp: Path) -> None:
     check("две wip — тоже счёт по сессии", [0, 2],
           [stand.launch(session="четвёртая")[0] for _ in range(1)]
           + [stand.launch(session="проба")[0]])
+    stand = Stand(tmp / "сверка-карточки", {NO_TASK: {"всего": 5, "ревью": 1}})
+    stand.doors = {"LAUNCH_POLICY": str(tmp / "нет-политики.yaml")}
+    stand.set_map([])
+    check("политику карточек не прочесть — запуск проходит", 0, stand.launch()[0])
+    unread = [r for r in stand.rows() if r.get("event") == "agent.card-unchecked"]
+    check("политику карточек не прочесть — в журнале след skipped с типом и причиной",
+          [("skipped", LIGHT_TYPE, True)],
+          [(r.get("outcome"), r["data"].get("тип"), bool(r["data"].get("почему"))) for r in unread])
     stand = Stand(tmp / "без-потолка", {"мелкая": {"всего": 1, "ревью": 1}})
     stand.set_map([("одна", "plan", "мелкая")])
     check("нет потолка «без-задачи» в данных — проход со следом", [0, 0, 0],

@@ -10,7 +10,7 @@
 # «python3 $PROJECT_DIR/scripts/work-queue.py $DEVMAP --порядок».
 #
 # Стенд. Целого прогона сторожа нет: из файла сторожа вырезаются раздел 6 и
-# функция agent_prompt и исполняются как есть. Вокруг — подставы: tmux в PATH
+# функции idle_kick и agent_prompt и исполняются как есть. Вокруг — подставы: tmux в PATH
 # (отвечает «claude» и пишет текст пинка в файл стенда), work-queue.py стенда
 # («работа: 1» и заданный ответ на --следующая; --порядок отдаёт настоящему
 # прибору, скопированному в стенд, с мини-картой стенда), say/jlog/tg_send —
@@ -77,12 +77,13 @@ print("работа: 1")
 print("ждут: ")
 PY
 
-# Вырезка из сторожа: раздел 6 до раздела 6в и функция agent_prompt.
+# Вырезка из сторожа: раздел 6 до раздела 6в и функции, которыми он пинает.
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 sed -n '/^# ── 6\. Silence-watchdog/,/^# ── 6в\./p' "$DAEMON" | sed '$d' > "$T/section6.sh"
-sed -n '/^agent_prompt() {/,/^}/p' <(warden_text "$DAEMON") > "$T/agent_prompt.sh"
-grep -q 'agent_prompt "' "$T/section6.sh" && grep -q '^agent_prompt() {' "$T/agent_prompt.sh" \
-    || { echo "ПРОБА СЛОМАНА: в стороже не найден раздел 6 с пинком или agent_prompt"; exit 1; }
+sed -n '/^idle_kick() {/,/^}/p; /^agent_prompt() {/,/^}/p' <(warden_text "$DAEMON") > "$T/kick_functions.sh"
+grep -q 'idle_kick "' "$T/section6.sh" && grep -q '^idle_kick() {' "$T/kick_functions.sh" \
+    && grep -q '^agent_prompt() {' "$T/kick_functions.sh" \
+    || { echo "ПРОБА СЛОМАНА: в стороже не найден раздел 6 с пинком, idle_kick или agent_prompt"; exit 1; }
 
 cat > "$T/run.sh" <<RUN
 set -euo pipefail
@@ -94,13 +95,15 @@ subscription_holds() { return 1; }  # подписка смену не держ�
 сохранить_снимок() { echo "$T/снимок"; }
 helpers_present() { [ "\${JUDGE_HELPERS:-0}" != 0 ]; }
 subscription_holds() { return 1; }   # лимита нет — иначе вместо пинка стоит его ветка
-TRAIN_KICKED=0
+idle_reply_holds() { return 1; }     # смена на прошлый пинок «жду» не отвечала
+idle_state() { echo "состояние"; }
+TRAIN_KICKED=0 MAIN_QUESTION=0
 pane_cmd() { tmux display-message -p -t "\$TMUX_SESSION" '#{pane_current_command}'; }
 pane_kick_service() { tmux send-keys -t "\$TMUX_SESSION" -l -- "\$1"; }
 PROJECT_DIR="$T/project" LOG_DIR="$T/log" TMUX_SESSION="proba-stend-kick"
 WORK_PAUSED=0 JUDGE_WORK_MIN=45 SILENCE_MAX_MIN=30 JUDGE_HELPERS=0 LIMIT_ACTIVE=0
 SESSION_ID=proba WARDEN_RC=0 TRAIN_KICKED=0 TRANSCRIPT="$T/net.jsonl"
-source "$T/agent_prompt.sh"
+source "$T/kick_functions.sh"
 source "$T/section6.sh"
 RUN
 

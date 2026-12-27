@@ -37,6 +37,8 @@ from pathlib import Path
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config as конф_модуль                             # noqa: E402
+import git_env                                           # noqa: E402
+import demon_parts                                       # noqa: E402
 
 # Журнал правок пакета живёт в ПРОЕКТЕ, а не в пакете: пакет — продукт для
 # пользователей, и история нашей работы над ним им не нужна (вопрос владельца
@@ -311,14 +313,6 @@ def пары_сборки_карточек(текст: str) -> set[tuple[str, st
     return пары
 
 
-def _среда_без_индекса() -> dict:
-    """GIT_INDEX_FILE принадлежит индексу ПРОЕКТА (хук коммита выставляет его на
-    временный): унаследованный, он заставил бы git судить пакет чужим индексом
-    и молча видеть его чистым."""
-    import os
-    return {к: з for к, з in os.environ.items() if к != "GIT_INDEX_FILE"}
-
-
 def незакоммиченное_в_пакете(пакет: Path) -> list[str]:
     """Файлы пакета, не попавшие в его СОБСТВЕННУЮ историю.
 
@@ -337,7 +331,7 @@ def незакоммиченное_в_пакете(пакет: Path) -> list[str
     """
     итог = subprocess.run(["git", "-C", str(пакет), "-c", "core.quotepath=false",
          "status", "--porcelain", "--untracked-files=all"],
-                          capture_output=True, env=_среда_без_индекса())
+                          capture_output=True, env=git_env.without_place())
     if итог.returncode != 0:
         return []
     return [с for с in итог.stdout.decode("utf-8", "replace").splitlines() if с.strip()]
@@ -349,7 +343,7 @@ def двойники_грязные(пакет: Path, пакетные: set[str]
         return []
     итог = subprocess.run(["git", "-C", str(пакет), "-c", "core.quotepath=false",
          "status", "--porcelain", "--untracked-files=all", "--", *sorted(пакетные)],
-                          capture_output=True, env=_среда_без_индекса())
+                          capture_output=True, env=git_env.without_place())
     if итог.returncode != 0:
         return []
     return [с for с in итог.stdout.decode("utf-8", "replace").splitlines() if с.strip()]
@@ -359,14 +353,14 @@ def закоммиченный_двойник(пакет: Path, пакетный
     """Содержимое двойника в HEAD пакета; None — в HEAD его нет или пакет не
     репозиторий."""
     итог = subprocess.run(["git", "-C", str(пакет), "show", f"HEAD:{пакетный}"],
-                          capture_output=True, env=_среда_без_индекса())
+                          capture_output=True, env=git_env.without_place())
     return итог.stdout if итог.returncode == 0 else None
 
 
 def сверить_таблицу_с_раскладчиком(раскладчик: Path) -> list[str]:
     """Беды рассинхрона таблицы и cp-строк. Пустой список — сходится."""
     try:
-        текст = раскладчик.read_text(encoding="utf-8")
+        текст = demon_parts.text_at(раскладчик)
     except OSError as e:
         return [f"раскладчик не прочитан ({раскладчик}): {e}"]
     пары = пары_раскладчика(текст) | пары_сборки_карточек(текст)
@@ -646,7 +640,7 @@ def селфтест() -> int:
               'polozhit_v scripts "$PROJECT_DIR/scripts" "$HERE"/scripts/*\n'))
     # БОЛЬНОЙ: из живого раскладчика вырезаны строки lay_tree … skills-src —
     # сверка обязана назвать именно harness/skills-src/, а не «какую-то беду».
-    живой_текст = (пакет / "harness" / "razlozhit-harnes.sh").read_text(encoding="utf-8")
+    живой_текст = demon_parts.text_at(пакет / "harness" / "razlozhit-harnes.sh")
     без_skills_src = [с for с in живой_текст.splitlines(keepends=True)
                       if not re.match(r"\s*lay_tree\b.*skills-src", с)]
     вырезано = len(живой_текст.splitlines()) - len(без_skills_src)

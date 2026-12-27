@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Вход сторожа команд: сломанного сторожа превращает в отказ с порядком починки, а не в пропуск.
 
-    python3 scripts/hooks/guard_entry.py scripts/hooks/guard_bash.py
+    python3 scripts/hooks/guard_entry.py scripts/hooks/guard_bash.py [срок суда, с]
 
 Исходник сторожа собирается на каждом вызове: готового .pyc вход не читает и не пишет. Стоит это
 десятые доли секунды, зато подложенный .pyc запретов не снимет. Сторож, который не загрузился или
 упал, — отказ (код 2): текст и открытый Read его файлов даёт guard_repair.py. Не дошёл до вердикта сам вход — guard_repair.py
 зовёт команда хука в .claude/settings.json.
+
+Срок суда, после которого сторож судит по словам, задаёт команда хука: рядом стоит срок самого входа,
+и первый обязан быть короче. Без довода действует срок из файла сторожа.
 
 Вердикт — свои коды: 40 — пропуск, 42 — отказ. Обычные 0 и 2 отдаёт и сам Python: 0 — на пустом
 файле, 2 — когда файла нет; принятые за вердикт, они пропустили бы команду без суда.
@@ -49,7 +52,10 @@ def main() -> int:
     try:
         call = sys.stdin.read()
         sys.stdin = io.StringIO(call)       # сторож читает вызов сам, а отказ — ещё раз
-        return VERDICTS[load(guard).main()]
+        judge = load(guard)
+        if len(sys.argv) > 2:
+            judge.СРОК_СУДА_СЕК = int(sys.argv[2])
+        return VERDICTS[judge.main()]
     except SystemExit:                      # сторож сам отказался грузиться без своей библиотеки
         return VERDICTS[refuse(call, "не загрузилась библиотека сторожа; причина — строкой выше", GUARD_DIRS[1])]
     except Exception as error:

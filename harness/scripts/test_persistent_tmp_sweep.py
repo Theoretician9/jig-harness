@@ -276,7 +276,7 @@ def case_daemon(s, check):
 
 
 def case_address_pool(s, check):
-    """Дверь выката называет причину: у docker кончились адреса сетей (выкат sample-34 отменён 22.12)."""
+    """Дверь выката называет причину: у docker кончились адреса сетей (выкат sample-35 отменён 22.12)."""
     stub = s.base / "bin"
     stub.mkdir()
     (stub / "docker").write_text(

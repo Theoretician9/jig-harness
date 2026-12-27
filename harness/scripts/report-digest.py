@@ -39,7 +39,6 @@ import events  # noqa: E402
 import yaml_fast  # noqa: E402
 
 WINDOW_H = 24
-REPEAT_MAX_DEFAULT = 5          # запас на случай копии, чьему harness.conf ключ ещё не доехал
 # Писатель тревог ответил «сделано, повторять нечего»: 0 заведена/повтор, 4 отложено (лок карты
 # занят, зов лёг в его очередь), 5 потолок открытых карточек сторожа (повтор того же не поможет).
 WRITER_DONE = (0, 4, 5)
@@ -319,7 +318,7 @@ def repeats(window_rows, threshold, fresh_srcs=None):
 
 
 def repeat_threshold():
-    return int(env_or_conf("DIGEST_REPEAT_MAX", REPEAT_MAX_DEFAULT))
+    return int(env_or_conf("DIGEST_REPEAT_MAX", None) or config.sample_value("DIGEST_REPEAT_MAX"))
 
 
 def raise_repeats(window_rows, fresh_srcs):

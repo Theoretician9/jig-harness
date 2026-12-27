@@ -72,12 +72,12 @@ CODE="usr/local/bin/runner-entry usr/local/sbin/runner-job usr/local/sbin/runner
 
 # Чужое, положенное до установщика (как на сервере 13.140.143.122, замер 25.11).
 seed() {
-    mkdir -p "$D/etc/sudoers.d" "$D/etc/ssh/sshd_config.d" "$D/opt/sample-27" "$D/etc/sample-27/secrets"
+    mkdir -p "$D/etc/sudoers.d" "$D/etc/ssh/sshd_config.d" "$D/opt/sample-28" "$D/etc/sample-28/secrets"
     printf 'LABEL=cloudimg-rootfs\t/\text4\tdiscard,errors=remount-ro\t0 1\n' > "$D/etc/fstab"
     printf 'agent ALL=(root) NOPASSWD: /usr/local/sbin/harness-run-in-checks\n' > "$D/etc/sudoers.d/other"
     printf 'PasswordAuthentication no\n' > "$D/etc/ssh/sshd_config.d/50-cloud-init.conf"
-    printf 'данные sample-27\n' > "$D/opt/sample-27/x"
-    printf 'секрет\n' > "$D/etc/sample-27/secrets/k"
+    printf 'данные sample-28\n' > "$D/opt/sample-28/x"
+    printf 'секрет\n' > "$D/etc/sample-28/secrets/k"
     printf '%s\n' 'root:x:0:0:root:/root:/bin/bash' 'ubuntu:x:1000:1000::/home/ubuntu:/bin/bash' \
         'agent:x:1001:1001::/home/user:/bin/bash' > "$D/etc/passwd"
     printf '%s\n' 'root:x:0:' 'sudo:x:27:ubuntu' 'docker:x:112:agent' 'agent:x:1001:' \
@@ -85,7 +85,7 @@ seed() {
 }
 # Подставной sshd -T: у root на сервере свой файл ключей чужой копии — блок Match User root его сохраняет.
 mkdir -p "$T/bin"
-printf '#!/bin/sh\necho "authorizedkeysfile /etc/sample-27/keys/%%u .ssh/authorized_keys"\n' > "$T/bin/sshd"; chmod +x "$T/bin/sshd"
+printf '#!/bin/sh\necho "authorizedkeysfile /etc/sample-28/keys/%%u .ssh/authorized_keys"\n' > "$T/bin/sshd"; chmod +x "$T/bin/sshd"
 tree_hash() { (cd "$D" && find . -printf '%p %m %s\n' | LC_ALL=C sort && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16; }
 install_once() { PATH="$T/bin:$PATH" DESTDIR="$D" RUNNER_SRC="$SRC" bash "$SETUP" > "$T/setup.log" 2>&1; echo $?; }
 
@@ -123,7 +123,7 @@ for rule in 'AuthorizedKeysFile /etc/ssh/runner_keys/%u' 'DisableForwarding yes'
     check "40-runner.conf: «$rule» под Match User runner" 1 "${got:-0}"
 done
 check "40-runner.conf: файлы ключей root — из sshd -T и runner_keys" \
-    "AuthorizedKeysFile /etc/sample-27/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" \
+    "AuthorizedKeysFile /etc/sample-28/keys/%u .ssh/authorized_keys /etc/ssh/runner_keys/%u" \
     "$(awk '{$1=$1} $0=="Match User root"{m=1; next} /^Match /{m=0} m && /^AuthorizedKeysFile /' "$C" 2>/dev/null)"
 check "40-runner.conf: Match User runner один" 1 "$(grep -c '^[[:space:]]*Match User runner[[:space:]]*$' "$C" 2>/dev/null || true)"
 # 7
@@ -221,7 +221,7 @@ check "uid новых пользователей не совпадают с пр
     "$(awk -F: '{print $3}' "$D/etc/passwd" | sort | uniq -d | tr '\n' ' ')"
 
 # 10 Чужое цело.
-for f in etc/sudoers.d/other etc/ssh/sshd_config.d/50-cloud-init.conf opt/sample-27/x etc/sample-27/secrets/k; do
+for f in etc/sudoers.d/other etc/ssh/sshd_config.d/50-cloud-init.conf opt/sample-28/x etc/sample-28/secrets/k; do
     if cmp -s "$T/before/$f" "$D/$f"; then r=цел; else r=изменён; fi
     check "чужое: $f" цел "$r"
 done

@@ -43,6 +43,8 @@ MAP_NAME = 'dev-map.yaml'
 # Сама дверь: единственное место, где карта заменяется.
 DOOR_FILE, DOOR_NAME = 'scripts/lib/cards.py', 'write_map'
 DOOR_SIGNS = ('write_map(', '--записать-карту ')
+# «Карты нет — положить» (раскладчик на чистой установке): ни читателей, ни чужой карточки ещё нет.
+FIRST_MAP = re.compile(r'^\s*\[\[ -f ("[^"]*dev-map\.yaml")\s*\]\] \|\| cp "[^"]*" \1\s*$')
 
 # ── python ──────────────────────────────────────────────────────────────────
 
@@ -344,7 +346,7 @@ def direct_writes(текст, путь='', passed=frozenset()):
     except SyntaxError:
         numbers = shell_writes(текст)
     строки = текст.split('\n')
-    return [(номер, строки[номер - 1].strip()[:80]) for номер in numbers]
+    return [(номер, строки[номер - 1].strip()[:80]) for номер in numbers if not FIRST_MAP.match(строки[номер - 1])]
 
 
 def door_calls(текст, путь=''):
@@ -395,6 +397,15 @@ def самотест():
          'БОЛЬНОЙ СЛУЧАЙ 4: библиотека пишет карту по аргументу без лока (Р-14)'),
         ('"""dev-map.yaml"""\ndef w(report_path, t):\n    report_path.write_text(t)\n', 0,
          'библиотека пишет по аргументу не карту, а отчёт — здорова'),
+        ('[[ -f "$PROJECT_DIR/dev-map.yaml" ]] || cp "$HERE/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"\n', 0,
+         'чистая установка: карты нет — кладётся первая'),
+        ('cp "$HERE/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"\n', 1,
+         'БОЛЬНОЙ СЛУЧАЙ 6: та же укладка без вопроса затирает карту копии'),
+        ('[[ -f "$PROJECT_DIR/dev-map.yaml" ]] || cp "$HERE/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"; '
+         'cp "$HERE/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"\n', 1,
+         'БОЛЬНОЙ СЛУЧАЙ 7: за укладкой первой карты в той же строке вторая запись'),
+        ('[[ -f "$HERE/нет/dev-map.yaml" ]] || cp "$HERE/dev-map.yaml" "$PROJECT_DIR/dev-map.yaml"\n', 1,
+         'БОЛЬНОЙ СЛУЧАЙ 8: спрошен один файл, а пишется другой'),
     ]
     ok = True
     for текст, ждём, зачем in случаи:
@@ -411,7 +422,7 @@ def самотест():
         было = len(direct_writes(текст))
         ok = ok and было == ждём
         print('  %s %s (находок %d, ждали %d)' % ('ок   ' if было == ждём else 'ПЛОХО', зачем, было, ждём))
-    print('САМОТЕСТ %s: %d путей, пять из них больные случаи'
+    print('САМОТЕСТ %s: %d путей, восемь из них больные случаи'
           % ('ПРОЙДЕН' if ok else 'ПРОВАЛЕН', len(случаи) + len(мимо_двери)))
     return 0 if ok else 1
 

@@ -170,6 +170,7 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
     layout, root_gaps = result.get("коммит укладки") or {}, result.get("root-часть")
     new_reds = _new_reds(result)
     verdict = _install_verdict(result, new_reds)
+    tail = result.get("хвост") or {}
     data = {"отчёт-установки": 1,
             "до": (before or "")[:7], "после": (result.get("коммит") or "")[:7],
             "время": datetime.now().astimezone().isoformat(timespec="seconds"), "минут": minutes,
@@ -177,7 +178,7 @@ def _report_install(result: dict, before: str, said: list, minutes: int) -> str:
             "коммит укладки": {k: layout.get(k) for k in ("ок", "незакоммичено", "беда")} if layout else None,
             "root-часть": root_gaps, "root-акт хозяина": result.get("довезти"),
             "ключи настроек": result.get("ключи настроек"),
-            "хвост": (result.get("хвост") or {}).get("исход"),
+            "хвост": tail.get("исход"), "хвост: не прогнано": tail.get("не прогнано", 0),
             "находка": result.get("находка") or None}
     if result.get("ключ выпуска"):
         data["ключ выпуска"] = result["ключ выпуска"]

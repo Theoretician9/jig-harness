@@ -10,13 +10,15 @@
 
 Поверх классов — затронутость нашего кода (§3.3–3.4), класс рекомендации по таблице §3.5 и
 ночной карман unattended-upgrades (§3.5.1). Отчёт владельцу (§7) собирает `--отчёт`; шлёт его
-демон stack-watch.sh тем же каналом, что сводку. Ломающее с нашим именем заводит карточку правки
+демон stack-watch.sh тем же каналом, что сводку, и после доставки зовёт `--сказано`: сказанное не
+повторяется каждый день (`$LOG_DIR/stack/сказано.json`), открытая дыра напоминает о себе редко. Ломающее с нашим именем заводит карточку правки
 кода (§3.6) общим писателем карты; сбой разбора на тех же записях второй день подряд — одна строка
 отчёта и кэш сбоя до новой записи (§6).
 
 Прогон:
     update_impact.py             # суточный разбор; код 0 | 2
     update_impact.py --отчёт     # «шлю: …» + текст (код 0) | «молчу: …» | «отложено: пауза|лимит» (код 3)
+    update_impact.py --сказано   # отчёт доставлен: запомнить то, что в нём названо
     update_impact.py --снято <id>  # «СНЯТО <id>» (код 0), когда разбор не находит наших имён в её ломающих пунктах
     update_impact.py --снято <id> --причина <текст>  # снятие «разобрано, не о нас»: помнится, карточка закрыта для разбора
     update_impact.py --selftest  # самопроверка на записанных строках, без сети
@@ -35,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import date as dt_date
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -45,6 +48,7 @@ sys.path.insert(0, str(HERE))
 import stack_freshness as sf  # noqa: E402 — http_get, recorded_or_live, compare, write_json_atomic
 sys.path.insert(0, str(HERE / "lib"))
 import cards  # noqa: E402 — общий писатель карты: блок карточки, лок, сверка id
+import config  # noqa: E402 — образец ключа, когда его нет в конфиге копии
 import events  # noqa: E402 — журнал событий: update.card, update.installed
 
 SRC = "scripts/update_impact.py"
@@ -55,6 +59,7 @@ ATTENTION = sf.STATE_OF_ATTENTION
 GITHUB_REPO = re.compile(r"github\.com/([^/\s]+)/([^/\s#?]+)")
 API_REPO = re.compile(r"/repos/([^/]+)/([^/]+)/")
 CHANGELOG_HEADER = re.compile(r"^(\S+) \(([^)\s]+)\) ([^;\n]+);", re.M)
+CHANGELOG_SIGNED = re.compile(r"^ -- .*>  (.+)$", re.M)
 
 
 class Entry(NamedTuple):
@@ -115,10 +120,20 @@ def take_through_current(shape, stream, current, ctx):
 
 
 # ── источники: вид → функция (reader, часть, изменения, текущая, свежая) → записи ──
+def signed_date(body):
+    """Дата подписи записи (` -- Имя <почта>  дата`): apt-cache дат не даёт, а без них заплатка пакета не стареет."""
+    signed = CHANGELOG_SIGNED.search(body)
+    try:
+        return parsedate_to_datetime(signed.group(1)).date().isoformat() if signed else None
+    except ValueError:
+        return None
+
+
 def changelog_entries(text):
     heads = list(CHANGELOG_HEADER.finditer(text))
     for head, after in zip(heads, heads[1:] + [None]):
-        yield Entry(head.group(2), text[head.end():after.start() if after else len(text)], pocket=head.group(3))
+        body = text[head.end():after.start() if after else len(text)]
+        yield Entry(head.group(2), body, pocket=head.group(3), date=signed_date(body))
 
 
 def apt_changelog(reader, part, spec, current, fresh):
@@ -197,14 +212,14 @@ KINDS = {"apt-changelog": ("debian", apt_changelog), "github-releases": ("semver
 class Rules(NamedTuple):
     words: dict
     cve: re.Pattern
-    settings: dict                  # разделы «имена» и «модель» файла данных
+    settings: dict                  # прочие разделы файла данных
 
 
 def load_rules(path):
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     return Rules({cls: [re.compile(p) for p in patterns] for cls, patterns in data["слова"].items()},
                  re.compile(data["cve"]), {"имена": data["имена"], "модель": data["модель"],
-                                           "карточка": data["карточка"]})
+                                           "карточка": data["карточка"], "отчёт": data["отчёт"]})
 
 
 def has_words(rules, cls, text):
@@ -634,7 +649,10 @@ def run_chunk(session, record, names, chunk, entries, failed):
 
 
 def note_failure(record, field, since):
-    """Отметка стойкого сбоя части — самая ранняя из записей; None (первый сбой) её не сдвигает."""
+    """Отметка стойкого сбоя части — самая ранняя из записей; None (первый сбой) её не сдвигает.
+    Отметки всех записей — рядом: по ним видно новый сбой поверх прежнего."""
+    if since:
+        record["стойкие_сбои"].setdefault(field, []).append(since)
     if since and (record[field] is None or since < record[field]):
         record[field] = since
 
@@ -919,9 +937,15 @@ ACTIONS = {
 }
 
 
+def patches(record):
+    return [entry for entry in record["записи"] if "безопасность" in entry["классы"]]
+
+
 def security_age(record, row, today):
-    if record["выход_по"]:
-        return (today - sf.dt.date.fromisoformat(record["выход_по"][:10])).days
+    """Суток от самой ранней заплатки: обычный выпуск, вышедший раньше неё, дыру не открывал."""
+    released = min((e["выход"] for e in patches(record) if e.get("выход")), default=record["выход_по"])
+    if released:
+        return (today - sf.dt.date.fromisoformat(released[:10])).days
     return (row or {}).get("суток_отставания") or 0
 
 
@@ -945,19 +969,68 @@ def in_map(record):
     return record["класс"] == "правка_кода" and bool(record["карточка"])
 
 
-def needs_owner(record, age, when):
-    """Есть что решать: правка кода, карточку которой завести не удалось, снятое моделью ломающее, стойкий
-    сбой разбора, заплатка безопасности ждёт дольше суток (ночная — двух)."""
+class Topic(NamedTuple):
+    """Повод написать владельцу: одна часть, одна причина."""
+    name: str                       # «часть: повод» — имя записи в сказано.json
+    keys: list                      # о чём именно: новое здесь — новое сообщение
+    line: str
+    repeats: bool = False           # не закрыто — напоминать
+
+
+def hole_text(record, age):
+    since = f"открыта {age} {sf.plural(age, 'сутки', 'суток', 'суток')}"
+    if record["класс"] == "поставит_ночью":
+        return f"дыра безопасности {since}. Ночные заплатки должны были поставить её сами, а она ждёт."
     if in_map(record):
-        return False
-    late = "безопасность" in record["классы"] and age > (2 if record["класс"] == "поставит_ночью" else 1)
-    code = record["класс"] == "правка_кода"
-    return code or record["снято_моделью"] > 0 or late or bool(news_of_run(record, when))
+        return f"дыра безопасности {since}. Сначала правка нашего кода, она в работе."
+    if record["класс"] in ("отложить", "правка_кода", "в_окно_перезагрузки"):
+        return f"дыра безопасности {since}. {ACTIONS[record['класс']](record)}"
+    return f"дыра безопасности {since}. Сервер пока не умеет ставить это сам."
+
+
+def part_topics(record, age, today):
+    """Заплатка ждёт дольше суток (ночная — двух) или двое суток не читается, правка кода без карточки, снятое
+    моделью ломающее, стойкий сбой разбора. Открытая карточка гасит работу агента, но не дыру. Ключ — записи
+    журнала, а не версия части: у Claude Code она меняется почти каждый день, а счётчик заплаток замера у пакета apt
+    бывает только 0 или 1."""
+    name, touched = record["имя"], sorted({hit["запись"] for hit in record["задетые"]})
+    topics = []
+    if "безопасность" in record["классы"] and age > (2 if record["класс"] == "поставит_ночью" else 1):
+        topics.append(Topic(f"{name}: заплатка", [e["версия"] for e in patches(record)],
+                            f"{name}: {hole_text(record, age)}", repeats=True))
+    elif record["класс"] == "правка_кода" and not in_map(record):
+        topics.append(Topic(f"{name}: правка кода", touched, f"{name}: {what_changed(record)}. {code_fix_action(record)}"))
+    unread = record.get("не_прочитано")
+    if unread and (today - dt_date.fromisoformat(unread["с"][:10])).days >= 2:
+        topics.append(Topic(f"{name}: не прочитано", [record["по"]], f"{name}: не смог проверить: заплатка безопасности "
+                                                                     f"вышла, а журнал изменений не читается ({unread['причина']}).",
+                            repeats=True))
+    if record["снято_моделью"] > 0 and not in_map(record):
+        broken = sorted({hit["запись"] for hit in record["задетые"] if hit["ломающий"]})
+        topics.append(Topic(f"{name}: снято моделью", broken, f"{name}: ломающее с нашим именем, модель сочла "
+                                                              f"не о нас: {record['снято_моделью']}."))
+    for field, text in (("модель_отказала_с", "второй день подряд модель не разбирает журнал: до новой записи разбор идёт без неё"),
+                        ("не_вместилось_с", record["причина"])):
+        if record.get(field):
+            stuck = (record.get("стойкие_сбои") or {}).get(field) or [record[field]]
+            topics.append(Topic(f"{name}: {field}", stuck, f"{name}: {text}."))
+    return topics
+
+
+def is_due(topic, told, today, period):
+    """Писать ли о поводе. Запись чужой формы — не сказано: лишнее сообщение лучше тишины о дыре."""
+    try:
+        fresh = set(topic.keys) - set(told["ключ"])
+        silent = (today - dt_date.fromisoformat(told["когда"])).days
+    except (KeyError, TypeError, ValueError):
+        return True
+    return bool(fresh) or topic.repeats and not 0 <= silent < period
 
 
 def part_line(record, age, when):
+    """Строка карточки на рассмотрение; владельцу идут поводы (part_topics)."""
     news = news_of_run(record, when)
-    if in_map(record) or record["класс"] == "поставит_ночью" and not needs_owner(record, age, when):
+    if in_map(record) or record["класс"] == "поставит_ночью" and not part_topics(record, age, dt_date.fromisoformat(when[:10])):
         return None
     if (record["класс"] == "отложить" and "безопасность" not in record["классы"] and not record["снято_моделью"]
             and not news):
@@ -974,7 +1047,7 @@ def part_line(record, age, when):
 
 
 def report_text(lines):
-    """Нумерованные строки в пределе 700 знаков; не влезшие — счётом «и ещё N»."""
+    """(нумерованные строки в пределе 700 знаков, сколько влезло); не влезшие — счётом «и ещё N»."""
     text, shown = REPORT_HEAD, 0
     for number, line in enumerate(lines, 1):
         rest = len(lines) - number
@@ -982,43 +1055,80 @@ def report_text(lines):
         if len(candidate) + (len(f"\nи ещё {rest}.") if rest else 0) > REPORT_LIMIT:
             break
         text, shown = candidate, number
-    return text + (f"\nи ещё {len(lines) - shown}." if shown < len(lines) else "")
+    return text + (f"\nи ещё {len(lines) - shown}." if shown < len(lines) else ""), shown
 
 
-def report_decision(result, rows, today):
-    """(текст | None, причина молчания)."""
-    when = result.get("когда")
-    judged = [(r, security_age(r, rows.get(r["имя"]), today)) for r in result.get("части", []) if r.get("класс")]
-    urgent = [(r, age) for r, age in judged if needs_owner(r, age, when)]
-    if not urgent:
-        return None, "решать нечего"
-    ordered_parts = urgent + [(r, age) for r, age in judged if not needs_owner(r, age, when)]
-    lines = [line for line in (part_line(r, age, when) for r, age in ordered_parts) if line]
+def report_topics(result, measurement, now):
+    rows, today = {r["имя"]: r for r in measurement["части"]}, now.date()
     night = result.get("ночь") or {}
+    topics = []
     if night and not night.get("известно"):
-        lines.insert(0, f"{NIGHT_UNKNOWN}: {night.get('причина')}.")
-    return report_text(lines), None
+        reason = str(night.get("причина"))
+        topics.append(Topic("ночные заплатки", [reason], f"{NIGHT_UNKNOWN}: {reason}.", repeats=True))
+    unknown = sf.long_unknown(measurement, now)
+    if unknown:
+        topics.append(Topic("не измеряется", unknown, f"не могу проверить обновления больше {sf.UNKNOWN_DAYS} суток: "
+                                                      f"{names_shown(unknown)}.", repeats=True))
+    for record in result.get("части", []):
+        if record.get("класс"):
+            topics += part_topics(record, security_age(record, rows.get(record["имя"]), today), today)
+    return topics
+
+
+def told_path(stack_dir):
+    return stack_dir / "сказано.json"
+
+
+def read_told(stack_dir):
+    try:
+        told = sf.read_state_file(told_path(stack_dir))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return told if isinstance(told, dict) else {}
+
+
+def report_dirs():
+    env = sf.build_env()
+    stack_dir = Path(os.environ.get("HARNESS_LOG_DIR") or env.log_dir) / "stack"
+    return env, stack_dir, stack_dir / "отчёт-готов.json"
 
 
 def command_report():
-    env = sf.build_env()
-    stack_dir = Path(os.environ.get("HARNESS_LOG_DIR") or env.log_dir) / "stack"
+    env, stack_dir, ready = report_dirs()
     result = sf.read_state_file(stack_dir / "разбор.json")
     if result is None:
         print("молчу: разбора нет")
         return 3
-    measurement = sf.read_state_file(stack_dir / "замер.json") or {}
-    rows = {r["имя"]: r for r in measurement.get("части", [])}
-    text, quiet = report_decision(result, rows, env.ctx.now.date())
-    if text is None:
-        print(f"молчу: {quiet}")
+    measurement = sf.read_state_file(stack_dir / "замер.json") or {"части": []}
+    today = env.ctx.now.date()
+    # Открытая дыра — первой: в предел знаков прочие поводы встают после неё.
+    topics = sorted(report_topics(result, measurement, env.ctx.now), key=lambda topic: not topic.repeats)
+    period, told = load_rules(rules_path()).settings["отчёт"]["напомнить_суток"], read_told(stack_dir)
+    due = [topic for topic in topics if is_due(topic, told.get(topic.name), today, period)]
+    if not due:
+        print(f"молчу: {'всё уже сказано' if topics else 'решать нечего'}")
         return 3
     held = sf.hold_reason(env, "pause.py", "limit_mark.py")
     if held:
         print(f"отложено: {held}")
         return 3
+    text, shown = report_text([topic.line for topic in due])
+    sf.write_json_atomic(ready, {topic.name: {"ключ": topic.keys, "когда": today.isoformat()} for topic in due[:shown]})
     print("шлю: отчёт об обновлениях")
     print(text)
+    return 0
+
+
+def command_told():
+    """Отчёт доставлен: названное в нём — сказано. Не влезшее и недоставленное придёт следующим прогоном."""
+    _, stack_dir, ready = report_dirs()
+    named = sf.read_state_file(ready)
+    if named is None:
+        print("отмечать нечего: отчёта не было")
+        return 0
+    sf.write_json_atomic(told_path(stack_dir), {**read_told(stack_dir), **named})
+    ready.unlink()
+    print(f"запомнено поводов: {len(named)}")
     return 0
 
 
@@ -1071,7 +1181,8 @@ class Board:
         self.path, self.settings, self.ctx = path, settings, ctx
         self.text, self.archive = read_text(path), read_text(archive_path(path))
         self.dismissed = sf.read_state_file(dismissed_path(ctx.work_dir)) or {}
-        self.ceiling = int(os.environ.get("DEVMAP_SUMMARY_MAX") or ctx.conf.get("DEVMAP_SUMMARY_MAX") or 500)
+        self.ceiling = int(os.environ.get("DEVMAP_SUMMARY_MAX") or ctx.conf.get("DEVMAP_SUMMARY_MAX")
+                           or config.sample_value("DEVMAP_SUMMARY_MAX"))
         lines = (yaml.safe_load(self.text) or {}).get("lines") or [] if self.text else []
         line = next((x for x in lines if x.get("id") == settings["линия"]), {"id": settings["линия"]})
         self.prefix = cards.приставка_линии(line)
@@ -1122,11 +1233,15 @@ class Board:
         return card_id, age
 
     def write(self, card_id, text):
-        """True — заведена, False — уже стояла (найдена под локом)."""
-        written = cards.write_cards_locked(self.path, self.settings["линия"], [text],
-                                           recheck=lambda current: cards.блок(current, card_id) is None,
-                                           lock_file=os.environ.get("HARNESS_DEVMAP_LOCK"))
-        self.text = self.path.read_text(encoding="utf-8")
+        """True — заведена, False — уже стояла (найдена под локом), None — карта не записана: разбор идёт дальше."""
+        try:
+            written = cards.write_cards_locked(self.path, self.settings["линия"], [text],
+                                               recheck=lambda current: cards.блок(current, card_id) is None,
+                                               lock_file=os.environ.get("HARNESS_DEVMAP_LOCK"))
+            self.text = self.path.read_text(encoding="utf-8")
+        except (OSError, RuntimeError, ValueError, cards.LockBusy, cards.MapRefused) as failed:
+            print(f"карточка {card_id}: не заведена: {failed}")
+            return None
         return written
 
 
@@ -1219,7 +1334,10 @@ def file_code_card(session, record, part, shape):
     files = list(dict.fromkeys(f for h in ours for f in names.files.get(h["имя"], [])))
     text = card_text(card_id, record, part, version, files, our_names, vendor_items(hits, version),
                      session.board.ceiling, session.ctx.now.date().isoformat())
-    if session.board.write(card_id, text):
+    written = session.board.write(card_id, text)
+    if written is None:
+        record["карточка"] = None
+    elif written:
         record["карточка_новая"] = True
         print(f"карточка {card_id}: заведена")
         events.emit(SRC, "update.card", "ok", journal="обновления", data={"id": card_id, "уже_есть": False})
@@ -1295,7 +1413,7 @@ def command_dismissed(card_id, reason=None):
 
 # ── разбор части ────────────────────────────────────────────────────────────
 def part_record(row, entries, shape, rules, state, reason, requests):
-    records = [{"версия": e.version, "классы": entry_classes(shape, e, row["текущая"], rules),
+    records = [{"версия": e.version, "выход": e.date, "классы": entry_classes(shape, e, row["текущая"], rules),
                 "cve": sorted(set(rules.cve.findall(e.text)))} for e in entries]
     dates = [e.date for e in entries if e.date]
     return {"имя": row["имя"], "с": row["текущая"], "по": row["свежая"], "состояние": state,
@@ -1306,7 +1424,8 @@ def part_record(row, entries, shape, rules, state, reason, requests):
             "выход_по": min(dates) if dates else None, "модель": False, "отброшено": 0, "снято_моделью": 0,
             "подтверждено_моделью": [], "нужна_среда": None, "карточка": None, "карточка_новая": False,
             "карточка_напомнено": None, "карточка_рассмотрения": None, "снято_карточкой": [], "не_вместилось_с": None,
-            "модель_отказала_с": None, "смена_закрепления": None, "причина": reason}
+            "модель_отказала_с": None, "смена_закрепления": None,
+            "стойкие_сбои": {}, "не_прочитано": None, "причина": reason}
 
 
 def analyse_part(row, part, session):
@@ -1331,6 +1450,14 @@ def analyse_part(row, part, session):
     return record
 
 
+def unread_patch(record, row, previous, when):
+    """Замер видит заплатку, а в записях её нет: с какого дня и почему. Иначе сбой источника выглядел бы как «заплаток нет»."""
+    if not row.get("безопасности") or patches(record):
+        return None
+    since = ((previous or {}).get("не_прочитано") or {}).get("с") or when
+    return {"с": since, "причина": record["причина"] or "в журнале этой заплатки нет"}
+
+
 def deferred_record(row, rules):
     """Версию отклонил владелец («стек нет N»): источник не читается, класс решает строка 0 §3.5."""
     return part_record(row, [], "debian", rules, "отложено_владельцем", None, 0)
@@ -1346,6 +1473,8 @@ def analyse(measurement, parts, session):
         part = by_name.get(row["имя"]) or {}
         owner_no = deferred.get(row["имя"]) == row["свежая"]
         record = deferred_record(row, session.rules) if owner_no else analyse_part(row, part, session)
+        if not owner_no:
+            record["не_прочитано"] = unread_patch(record, row, session.previous.get(row["имя"]), when)
         shape = record.pop("_форма", None)
         if shape and not owner_no:
             file_code_card(session, record, part, shape)
@@ -1466,6 +1595,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Разбор обновлений сервера")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--отчёт", dest="report", action="store_true")
+    parser.add_argument("--сказано", dest="told", action="store_true")
     parser.add_argument("--снято", dest="dismissed", metavar="ID")
     parser.add_argument("--причина", dest="reason", help="с --снято: разобрано, не о нас — почему")
     args = parser.parse_args(argv)
@@ -1474,6 +1604,8 @@ def main(argv=None):
     try:
         if args.dismissed:
             return command_dismissed(args.dismissed, args.reason)
+        if args.told:
+            return command_told()
         return command_report() if args.report else command_analyse()
     except (RuntimeError, ValueError, OSError) as error:
         print(f"сбой: {error}")

@@ -2376,8 +2376,8 @@ def sign_peer_name(base: Path, keys: Keys) -> None:
 
 def sign_peer_key(base: Path, keys: Keys) -> None:
     """Строка ключа копии сети «<имя> namespaces=…» в allowed_signers — формат списка,
-    не след установки (живой случай 20.11: «Да» на ключ sample-28, судья отказал по слову
-    sample-28 из PUBLIC_FORBIDDEN_WORDS, и ключ не занёсся)."""
+    не след установки (живой случай 20.11: «Да» на ключ sample-29, судья отказал по слову
+    sample-29 из PUBLIC_FORBIDDEN_WORDS, и ключ не занёсся)."""
     peer = next(p.split("/")[1][:-3] for p in base_tree(keys) if p.startswith("серверы/") and p.endswith(".md"))
     stranger = f"Copy{secrets.token_hex(3)}"
     st = Stand(base / "peer-key", keys, PUBLIC_FORBIDDEN_WORDS=f"{peer} {stranger}")
@@ -3564,7 +3564,9 @@ def mail_host_answers(base: Path, keys: Keys) -> None:
     asked = (("claude-code-2-1-354", "Обновите CLI.\nОтвет — одной строкой: версия."), ("v0-25-5", "Нужен ответ\n1. Итог."),
              ("perehod-na-nikita-f3d", "Ответ одной строкой: перешли или нет."),
              ("root-doors-live-facts", "Не хватает фактов. Пришлите находкой вывод команд."),
-             ("huk-iz-semeni", "Возьмите строку. Ответьте, сколько было отказов."))
+             ("huk-iz-semeni", "Возьмите строку. Ответьте, сколько было отказов."),
+             ("vykat", "Когда выкат? Мы готовы."), ("disk", "Назовите размер диска."),
+             ("proverki-pered-vykatom", "**Пришлите:** список из шага 1; строки «удержан:», если были; последнюю строку журнала."))
     # MH1 — краснеют, если просьба хозяина не узнана: письмо, которое ждёт, не в счёте
     for gist, body in asked:
         check(f"MH1 письмо {gist} просит ответа — ждёт", 1, delta(from_host, gist, body))
@@ -3572,6 +3574,7 @@ def mail_host_answers(base: Path, keys: Keys) -> None:
     for gist, body in (("klyuch-ne-prosit", "Просьбу владельцу больше не слать."),
                        ("obnovlyaytes", "Обновитесь. Не встало — пришлите строки."),
                        ("vernut", "Проверьте замок; не догонит — пришлите ошибку."),
+                       ("adres", "Правка описана: https://git.example/x?id=5"),
                        ("proverka", "Пришлите журнал, если упадёт.")):
         check(f"MH2 письмо {gist} ответа не просит — не в счёте", 0, delta(from_host, gist, body))
     # MH3 — краснеют, если находка или письмо о другом гасит письмо хозяина (блокер ревью: так пропали 7 просьб)

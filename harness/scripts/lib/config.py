@@ -143,6 +143,15 @@ def из_файла(путь: str) -> dict:
         return {}     # файла нет — пустой словарь (гейт не падает)
 
 
+def sample_value(key: str) -> str:
+    """Значение ключа в образце harness.conf — умолчание для копии, где ключ закомментирован или пуст."""
+    sample = корень_дерева() / "harness" / "config" / "harness.conf"
+    values = из_файла(str(sample))
+    if not values.get(key):
+        raise KeyError(f"{key}: нет ни в конфиге, ни в образце {sample}")
+    return values[key]
+
+
 # Заголовки блоков статуса и запасной потолок: их делят сборщик (status-report.py)
 # и сторож канала (check-channel-messages.py), чтобы они не расходились.
 STATUS_HEADERS = ("✅ СДЕЛАНО", "🔄 ДЕЛАЕТСЯ", "⏭ ДАЛЬШЕ")
@@ -288,7 +297,7 @@ def panel_state_dir() -> str:
 def agent_state_dir() -> str:
     """Запасное место состояния агента — под PANEL_STATE_DIR: на копиях STATE_DIR
     принадлежит root, и запись «был живым», сеть эволюции, каталог аккаунтов падали
-    Permission denied (находки sample-34, CF, sample-28). panel-state установщик отдаёт агенту
+    Permission denied (находки sample-35, CF, sample-29). panel-state установщик отдаёт агенту
     на шаге 1 — новых прав root не нужно. Та же строка — agent_state_dir в config.sh."""
     return os.path.join(panel_state_dir(), "agent-state")
 
@@ -433,6 +442,13 @@ def _selftest() -> int:
             os.environ.pop("HARNESS_ACTIVE_LINE", None)
             if прежняя is not None:
                 os.environ["HARNESS_ACTIVE_LINE"] = прежняя
+
+    проба("ключ образца прочитан", True, sample_value("DEVMAP_SUMMARY_MAX").isdigit())
+    try:
+        отказ = f"вернул {sample_value('NO_SUCH_KEY')!r}"
+    except KeyError as беда:
+        отказ = "NO_SUCH_KEY" in str(беда)
+    проба("ключа нет и в образце — отказ с именем ключа, а не тишина", True, отказ)
 
     проба("корень дерева найден по harness/config", True,
           (Path(корень_дерева()) / "harness" / "config").is_dir())

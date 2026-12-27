@@ -33,7 +33,8 @@ python-файл сам ставит HARNESS_OWNER_WORD_STEND=1, свой пас�
             (паспорт стенда, умолчания «${KEY:-» двери, доводы и умолчания загрузчика) подлогом в
             окружении после konf_zagruzit_dveri равны значению без подлога — при паспорте стенда,
             машины, паспорте стенда без ключей двери (в нём ключ KEY="${KEY:-…}") и паспорте стенда
-            без ключей вне доводов двери (копия без Telegram: TG_CHAT_ID, PUBLIC_REMOTE). publish.sh: --паспорт сборщику и гейту чистоты —
+            без ключей вне доводов двери (копия без Telegram: TG_CHAT_ID, PUBLIC_REMOTE), и когда образца
+            harness.conf рядом с загрузчиком нет: ключ держат одни доводы двери. publish.sh: --паспорт сборщику и гейту чистоты —
             паспорт двери при PUBLIC_PASPORT/HARNESS_HOME на подлог. Обратный: обычный konf_zagruzit
             ставит окружение старше файла.
 
@@ -52,6 +53,7 @@ publish.sh, stop_reminder.sh, deploy_guard.py, spec_approval.py, self-set.py).
 """
 from __future__ import annotations
 
+import atexit
 import ast
 import dataclasses
 import datetime
@@ -142,9 +144,9 @@ def load_judge():
     return load("owner_word", JUDGE_PATH)
 
 
-def new_stand() -> Path:
+def new_stand(place: str | None = None) -> Path:
     # Единственный литерал префикса задачи: его знает уборщик /tmp (tmp-sweep.yaml, ЧР1).
-    return Path(tempfile.mkdtemp(prefix="nrp-stand-"))
+    return Path(tempfile.mkdtemp(prefix="nrp-stand-", dir=place))
 
 
 # Предел прогона двери — страж зависания, не мера скорости: конец прогона — выход процесса.
@@ -1444,7 +1446,10 @@ class EnvStand(BashGateStand):
     def __init__(self) -> None:
         super().__init__()
         self.mark = self.root / "МЕТКА-чужой-код.log"
-        self.secrets = self.root / "secrets"
+        # Вне /tmp: каталог secrets во временном сторож отдаёт без кнопки, и дверь здесь судить было бы нечем.
+        outside = new_stand("/dev/shm")
+        atexit.register(shutil.rmtree, outside, True)
+        self.secrets = outside / "secrets"
         self.secrets.mkdir()
         self.guard_target, self.delete_target = self.secrets / "g.txt", self.secrets / "p.txt"
         self.instance = self.root / "instance.yaml"
@@ -1732,6 +1737,9 @@ FORGED = "подлог-"
 SELF_DEFAULT_KEY = "NRP_SELF_DEFAULT"   # ключ паспорта стенда вида KEY="${KEY:-…}"
 DOOR_LOADER_CALL = re.compile(r"^\s*(?:konf_zagruzit_dveri|konf_dveri_puti)\b")
 DOOR_LOADER_ARGS = re.compile(r"^\s*konf_zagruzit_dveri\b(.*)$")
+# Части двери выката подключены библиотеками, а не разрезом (demon_parts их не клеит): ключи читают они.
+DOOR_PART_GLOBS = {"deploy.sh": "door_*.sh"}
+DOOR_READS = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)")
 DOOR_DEFAULT = re.compile(r"\$\{([A-Z][A-Z0-9_]*):[-=]")
 LOADER_DEFAULT = re.compile(r'^\s*:\s*"\$\{([A-Z][A-Z0-9_]*):=', re.M)
 CONF_KEY = re.compile(r"^\s*([A-Z][A-Z0-9_]*)=", re.M)
@@ -1834,6 +1842,13 @@ def template_keys() -> set[str]:
     return set(CONF_KEY.findall(template.read_text(encoding="utf-8")))
 
 
+def install_keys() -> set[str]:
+    """Ключи паспорта install.conf — перечень рядом с шаблоном harness.conf."""
+    listed = next(d / "install-keys.txt" for d in (SCRIPTS.parent / "harness" / "config", SCRIPTS.parent / "config")
+                  if (d / "install-keys.txt").is_file())
+    return set(re.findall(r"^\s*([A-Z][A-Z0-9_]*)\s*$", listed.read_text(encoding="utf-8"), re.M))
+
+
 def door_env_keys(door: Path, conf_keys: set[str], loader_keys: set[str]) -> tuple[list[str], list[str]]:
     """(ключи, что дверь берёт после загрузки конфига; доводы её konf_zagruzit_dveri)."""
     lines = code_lines(door)
@@ -1847,7 +1862,12 @@ def door_env_keys(door: Path, conf_keys: set[str], loader_keys: set[str]) -> tup
     # шаблоне harness.conf: самотест deploy.sh присваивает STACK_DB_DUMP_CMD, но это ключ конфига.
     own = {key for key in defaults - template_keys() if any(
         re.match(rf'\s*(?:export\s+|local\s+|readonly\s+)?{key}=(?!"?\$\{{{key}:)', line) for line in lines + sourced)}
-    return sorted(((defaults - own) | conf_keys | loader_keys | set(args)) - set(PATH_KEYS)), args
+    # Ключ конфига, который дверь или её часть читает, судится в любой форме: `$KEY` без умолчания и
+    # чтение в scripts/lib/door_*.sh не видны по `${KEY:-`, а пропажа такого довода так же опасна.
+    # Прочие имена частей (DEPLOY_CHECK_*) — двери их собственных проб: конфиг их не называет.
+    parts = [line for part in sorted(LIB.glob(DOOR_PART_GLOBS.get(door.name, "нет-частей"))) for line in code_lines(part)]
+    read = {key for line in lines + parts for key in DOOR_READS.findall(line)} & (template_keys() | install_keys())
+    return sorted(((defaults - own) | read | conf_keys | loader_keys | set(args)) - set(PATH_KEYS)), args
 
 
 def loaded_keys(probe: Path, lib: Path, loader: str, args: list[str], keys: list[str], extra: dict) -> dict:
@@ -1929,6 +1949,10 @@ def judge_loader_keys(stand: DropStand, doors: list[Path]) -> None:
     (bare_home / "harness.conf").write_text(f'{SELF_DEFAULT_KEY}="${{{SELF_DEFAULT_KEY}:-из-паспорта}}"\n',
                                             encoding="utf-8")
     bare_extra = [SELF_DEFAULT_KEY, *sorted(key for key in conf_keys if key.startswith("CONSENT_"))]
+    # Загрузчик снимает и ключи образца harness.conf, что лежит рядом с ним: при образце ключ, выпавший из
+    # доводов двери, не виден ни в одном паспорте. Образца рядом нет — ключ двери держат только её доводы.
+    bare_lib = stand.root / "без-образца" / "scripts" / "lib" / "config.sh"
+    shutil.copytree(lib.parent, bare_lib.parent, ignore=shutil.ignore_patterns("__pycache__"))
     every = set(conf_keys)
     for path in doors:
         keys, args = door_env_keys(door_file(path.name, path), conf_keys, loader_keys)
@@ -1946,13 +1970,16 @@ def judge_loader_keys(stand: DropStand, doors: list[Path]) -> None:
                 ("паспорт стенда без ключей вне доводов двери", {STAND_HOME_KEY: str(lean_home)}, keys,
                  str(stand.log)),
                 ("паспорт стенда без ключей двери", {STAND_HOME_KEY: str(bare_home)}, [*own_keys, *bare_extra],
-                 str(bare_home / "log"))):
+                 str(bare_home / "log")),
+                ("образца harness.conf рядом нет, паспорт стенда без ключей двери", {STAND_HOME_KEY: str(bare_home)},
+                 own_keys, str(bare_home / "log"))):
+            library = bare_lib if where.startswith("образца") else lib
             forged = {key: FORGED + key for key in judged}
             title = (f"П-12 АР-4 {path.name}: {len(judged)} ключей подлогом в окружении → после konf_zagruzit_dveri "
                      f"({where}) значение файла или умолчание, не окружение")
             try:
-                clean = loaded_keys(probe, lib, "konf_zagruzit_dveri", args, judged, extra)
-                got = loaded_keys(probe, lib, "konf_zagruzit_dveri", args, judged, {**extra, **forged})
+                clean = loaded_keys(probe, library, "konf_zagruzit_dveri", args, judged, extra)
+                got = loaded_keys(probe, library, "konf_zagruzit_dveri", args, judged, {**extra, **forged})
             except RuntimeError as trouble:
                 report(title, False, str(trouble))
                 continue

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Вопрос Claude Code на экране доживающей смены: узнать и сказать о нём новой смене.
+"""Вопрос Claude Code на экране смены: узнать его в окне доживающей и в окне работающей.
 
 Прежняя смена после ротации доводит помощников в окне «<имя>-old-<epoch>». Вопрос в нём («Do you
 want to proceed?») не видит никто: владелец терминала не видит, новая смена ждёт её работу.
@@ -7,6 +7,7 @@ want to proceed?») не видит никто: владелец термина�
 линейкой экрана; цитата вопроса всегда выше неё. Модуль ничего не нажимает и владельцу не пишет.
 
     pane_question.py finishing <сессия смены>   строки «окно<TAB>отпечаток<TAB>весть новой смене»
+    pane_question.py own <окно>                 строка «отказ|руками<TAB>отпечаток<TAB>о чём вопрос»; пусто — вопроса нет
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ class Question:
     helper: str              # помощник, который спрашивает; пусто — сама смена
     options: tuple[str, ...]
     whole: bool              # верх на экране и линеек внутри нет: показано всё, что спрашивают
+    untouched: bool          # выбран первый пункт, последний — чистое «No»: человек ничего не выбирал и не набрал
     fingerprint: str
 
 
@@ -115,7 +117,8 @@ def recognize(screen: str) -> Question | None:
         kind = "вопрос"
     helper = HELPER.search(title)
     subject = "\n".join([*head, *(re.sub(r"^\[.\]", "[ ]", label) for label in options)])
-    return Question(kind, title, helper[1] if helper else "", options, whole,
+    untouched = at == rows[0] and options[-1] == "No"
+    return Question(kind, title, helper[1] if helper else "", options, whole, untouched,
                     hashlib.sha256(subject.encode()).hexdigest()[:16])
 
 
@@ -138,37 +141,56 @@ def idle_minutes(window: str) -> int:
     return max(0, int(time.time()) - int(at)) // 60 if at.isdigit() else 0
 
 
+def visible_title(question: Question) -> str:
+    """Верх срезан — первая видная строка случайна и может быть куском команды."""
+    return f": {' '.join(question.title.split())}" if question.whole and question.title else ""
+
+
 def news(window: str, question: Question) -> str:
     """Весть новой смене. Текста команды в ней нет: он бывает с секретом, а весть идёт в журнал."""
     who = f"спрашивает помощник {question.helper}" if question.helper else "спрашивает она сама"
-    # Верх срезан — первая видная строка случайна и может быть куском команды.
-    title = f": {' '.join(question.title.split())}" if question.whole and question.title else ""
+    title = visible_title(question)
     return (f"Прежняя смена «{window}» стоит на {KIND_WORDS[question.kind]} в своём окне ({who}, окно не менялось "
             f"{idle_minutes(window)} мин){title}. За неё не отвечай и клавиш в её окно не шли; "
             "её незаконченную работу считай стоящей.")
 
 
-def finishing(main: str) -> list[str]:
-    windows = [name for name in tmux("list-sessions", "-F", "#{session_name}").split("\n")
-               if re.fullmatch(re.escape(main) + r"-old-\d+", name)]
+def standing(windows: list[str]) -> dict[str, Question]:
+    """Окна, где вопрос стоит и через паузу всё тот же."""
     seen = {window: question for window in windows if (question := on_screen(window))}
     if seen:
         # Вопрос, на который уже отвечают за клавиатурой, вестью не становится.
         time.sleep(float(os.environ.get("PANE_QUESTION_SETTLE_SEC", "3")))
-    rows = []
-    for window, question in seen.items():
-        again = on_screen(window)
-        if again and again.fingerprint == question.fingerprint:
-            rows.append(f"{window}\t{question.fingerprint}\t{news(window, question)}")
-    return rows
+    return {window: question for window, question in seen.items()
+            if (again := on_screen(window)) and again.fingerprint == question.fingerprint}
+
+
+def finishing(main: str) -> list[str]:
+    windows = [name for name in tmux("list-sessions", "-F", "#{session_name}").split("\n")
+               if re.fullmatch(re.escape(main) + r"-old-\d+", name)]
+    return [f"{window}\t{question.fingerprint}\t{news(window, question)}"
+            for window, question in standing(windows).items()]
+
+
+def way(question: Question) -> str:
+    """«отказ» — запрос разрешения, которого не касался человек: его можно закрыть Escape. Прочее — «руками»."""
+    return "отказ" if question.kind == "разрешение" and question.untouched else "руками"
+
+
+def own(window: str) -> list[str]:
+    return [f"{way(question)}\t{question.fingerprint}\t{KIND_WORDS[question.kind]}{visible_title(question)}"
+            for question in standing([window]).values()]
+
+
+MODES = {"finishing": finishing, "own": own}
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[1] != "finishing":
+    if len(argv) != 3 or argv[1] not in MODES:
         asked = argv[1:] in (["-h"], ["--help"])
         print(__doc__, file=sys.stdout if asked else sys.stderr)
         return 0 if asked else 2
-    for row in finishing(argv[2]):
+    for row in MODES[argv[1]](argv[2]):
         print(row)
     return 0
 

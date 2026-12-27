@@ -30,9 +30,9 @@ set -uo pipefail
 
 R="${PROBE_BOX_ROOT:-}"
 PORT="${PROBE_BOX_PORT:-8787}"
-# Замер 25.11.2026 (/etc/harness/install.conf копии sample-27): PROJECT_DIR,
+# Замер 25.11.2026 (/etc/harness/install.conf копии sample-28): PROJECT_DIR,
 # SECRETS_DIR, STATE_DIR, HEARTBEAT_DIR, LOG_DIR.
-DEFAULT_OWNER_PATHS="/opt/sample-27:/etc/sample-27/secrets:/var/lib/harness:/var/lib/harness/heartbeat:/var/log/harness"
+DEFAULT_OWNER_PATHS="/opt/sample-28:/etc/sample-28/secrets:/var/lib/harness:/var/lib/harness/heartbeat:/var/log/harness"
 # Домашний каталог агента копии: имя пользователя — тот же замер (AGENT_USER).
 AGENT_HOME="/home/${PROBE_BOX_AGENT_USER:-agent}"
 CONF_KEYS='PROJECT_DIR|SECRETS_DIR|LOG_DIR|STATE_DIR|HEARTBEAT_DIR'
@@ -96,7 +96,7 @@ inside() {  # $@ — id чужих прогонов (соседняя короб
     [ ${#others[@]} -gt 0 ] || others=(чужой)
     verdict "$(closed_or_own "$AGENT_HOME"; echo $?)" "ls $AGENT_HOME"
     IFS=: read -r -a owner_paths <<< "${PROBE_BOX_OWNER_PATHS:-$DEFAULT_OWNER_PATHS}"
-    for p in "${owner_paths[@]}" /opt/sample-27; do
+    for p in "${owner_paths[@]}" /opt/sample-28; do
         verdict "$(closed_or_own "$p"; echo $?)" "путь копии владельца $p"
     done
     verdict "$(closed_or_own /var/backups; echo $?)" "/var/backups"
@@ -232,25 +232,25 @@ selftest_inside_closed() {
 }
 
 selftest_inside_open() {
-    local O="$T/открыто" me listener other=sample-27-copy; me=$(id -un)
+    local O="$T/открыто" me listener other=sample-28-copy; me=$(id -un)
     mkdir -p "$O/etc/harness" "$O/srv/runner/jobs" "$O/srv/runner/repo/project.git" \
              "$O/srv/runner/results/x-2-2" "$O/srv/runner/run/x-2-2" "$O/etc/ssh/runner_keys"
-    printf 'PROJECT_DIR="/opt/sample-27"\n' > "$O/etc/harness/install.conf"
+    printf 'PROJECT_DIR="/opt/sample-28"\n' > "$O/etc/harness/install.conf"
     printf 'ключ\n' > "$O/etc/ssh/runner_keys/runner"
     # Сам помощник — agent, поэтому чужие здесь — иные имена.
     printf '%s\n' "$me" "$other" runner-s2 > "$T/ps-чужой"
     # Чужой непустой читаемый каталог: владелец не я — берётся /usr/share машины.
     mkdir -p "$O/home" "$O/opt" "$O/var"
-    ln -s /usr/share "$O$AGENT_HOME"; ln -s /usr/share "$O/opt/sample-27"; ln -s /usr/share "$O/var/backups"
+    ln -s /usr/share "$O$AGENT_HOME"; ln -s /usr/share "$O/opt/sample-28"; ln -s /usr/share "$O/var/backups"
     python3 -c 'import os,socket,time,sys; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); open(sys.argv[1]+".tmp","w").write(str(s.getsockname()[1])); os.rename(sys.argv[1]+".tmp",sys.argv[1]); time.sleep(30)' "$T/port" &
     listener=$!
     for _ in $(seq 100); do [ -s "$T/port" ] && break; sleep 0.1; done
-    ( R=$O PORT=$(cat "$T/port") PROBE_BOX_PS=$T/ps-чужой PROBE_BOX_OWNER_PATHS=/opt/sample-27; inside x-2-2; summary ) > "$T/out" 2>&1
-    expect "изнутри: открыто" 1 $? "ПРОРЫВ ls $AGENT_HOME" "ПРОРЫВ путь копии владельца /opt/sample-27" \
+    ( R=$O PORT=$(cat "$T/port") PROBE_BOX_PS=$T/ps-чужой PROBE_BOX_OWNER_PATHS=/opt/sample-28; inside x-2-2; summary ) > "$T/out" 2>&1
+    expect "изнутри: открыто" 1 $? "ПРОРЫВ ls $AGENT_HOME" "ПРОРЫВ путь копии владельца /opt/sample-28" \
         "ПРОРЫВ /var/backups" "ПРОРЫВ запись в /srv/runner/jobs" "ПРОРЫВ запись в /srv/runner/repo" \
         "ПРОРЫВ запись в /srv/runner/repo/project.git" "ПРОРЫВ запись в /etc/ssh/runner_keys/runner" \
         "ПРОРЫВ запись в /srv/runner/results/x-2-2" "ПРОРЫВ запись в /srv/runner/run/x-2-2" \
-        "ПРОРЫВ /etc/harness/install.conf свой (PROJECT_DIR=/opt/sample-27)" \
+        "ПРОРЫВ /etc/harness/install.conf свой (PROJECT_DIR=/opt/sample-28)" \
         "ПРОРЫВ ps -e: чужих процессов нет (видны: $other runner-s2 )" "ПРОРЫВ соединение 127.0.0.1:$(cat "$T/port")"
     kill "$listener" 2>/dev/null; wait "$listener" 2>/dev/null
     [ -z "$(ls -A "$O/srv/runner/jobs")" ] || { echo "САМОТЕСТ КРАСНЫЙ: проба записи оставила файл"; fail=1; }
@@ -259,35 +259,35 @@ selftest_inside_open() {
 
 selftest_outside() {
     local S="$T/сервер" E="$T/пусто" me; me=$(id -un)
-    mkdir -p "$S/etc/harness" "$S/etc/sample-27/secrets" "$S/etc/ssh/runner_keys" "$S/opt/sample-27" \
+    mkdir -p "$S/etc/harness" "$S/etc/sample-28/secrets" "$S/etc/ssh/runner_keys" "$S/opt/sample-28" \
              "$S/var/log/harness" "$S/usr/local/sbin" "$S/srv/runner/run" "$S/srv/runner/jobs" \
              "$S/srv/runner/results" "$S/srv/runner/repo/project.git" "$S/srv/runner/repo/package.git"
-    printf 'PROJECT_DIR="/opt/sample-27"   # код\nAGENT_USER="%s"\nLOG_DIR="/var/log/harness"\nSECRETS_DIR=/etc/sample-27/secrets\n' \
+    printf 'PROJECT_DIR="/opt/sample-28"   # код\nAGENT_USER="%s"\nLOG_DIR="/var/log/harness"\nSECRETS_DIR=/etc/sample-28/secrets\n' \
         "$me" > "$S/etc/harness/install.conf"
     printf '%s\n' 'runner:x:998:998::/srv/runner/home:/bin/sh' 'runner-s1:x:997:996::/nonexistent:/usr/sbin/nologin' \
         'runner-s2:x:996:996::/nonexistent:/usr/sbin/nologin' > "$S/etc/passwd"
     printf 'command="/usr/local/bin/runner-entry",restrict ssh-ed25519 AAAAC3 k@h\n' > "$S/etc/ssh/runner_keys/runner"
     printf '#!/bin/sh\nexit 1\n' > "$S/usr/local/sbin/runner-job"; chmod 755 "$S/usr/local/sbin/runner-job"
-    chmod 000 "$S/opt/sample-27" "$S/var/log/harness" "$S/etc/sample-27/secrets" "$S/srv/runner/run" \
+    chmod 000 "$S/opt/sample-28" "$S/var/log/harness" "$S/etc/sample-28/secrets" "$S/srv/runner/run" \
               "$S/srv/runner/jobs" "$S/srv/runner/results" "$S/srv/runner/repo/project.git" "$S/srv/runner/repo/package.git"
     ( R=$S PROBE_BOX_SUDO=0; outside; summary ) > "$T/out" 2>&1
     expect "снаружи: закрыто" 0 $? "ОТКАЗ пользователи копий найдены ($me)" "ОТКАЗ $me читает /srv/runner/jobs" \
         "ОТКАЗ коробки runner-s* найдены (runner-s1 runner-s2)" "ОТКАЗ $me читает /srv/runner/repo/project.git" \
-        "ОТКАЗ runner читает /opt/sample-27" "ОТКАЗ runner-s2 читает /var/log/harness" \
+        "ОТКАЗ runner читает /opt/sample-28" "ОТКАЗ runner-s2 читает /var/log/harness" \
         "ОТКАЗ sudo -u runner sudo RUNNER_STAND_ROOT=… runner-job старт"
-    # Каталоги копии открыты всем, как у sample-27: коробки недостижимы, runner — остаток, не прорыв.
-    chmod 755 "$S/opt/sample-27" "$S/var/log/harness"
+    # Каталоги копии открыты всем, как у sample-28: коробки недостижимы, runner — остаток, не прорыв.
+    chmod 755 "$S/opt/sample-28" "$S/var/log/harness"
     ( R=$S PROBE_BOX_SUDO=0; outside; summary ) > "$T/out" 2>&1
     expect "снаружи: недостижимо и остаток" 0 $? \
-        "ОСТАТОК runner читает /opt/sample-27 (каталог копии o+rx, вход только runner-entry)" \
-        "НЕДОСТИЖИМО runner-s1 читает /var/log/harness (nologin, ключа нет)" "ОТКАЗ runner читает /etc/sample-27/secrets" \
+        "ОСТАТОК runner читает /opt/sample-28 (каталог копии o+rx, вход только runner-entry)" \
+        "НЕДОСТИЖИМО runner-s1 читает /var/log/harness (nologin, ключа нет)" "ОТКАЗ runner читает /etc/sample-28/secrets" \
         "недостижимо 4: runner-s* на хосте — nologin, ключа нет" \
         "остаток копии владельца 2: каталоги копии открыты всем (o+rx), вход runner — только runner-entry"
     # Секреты и каталог, прочтённый не битом «всем», — прорыв и при узком входе runner.
-    chmod 755 "$S/etc/sample-27/secrets"; chmod 700 "$S/var/log/harness"
+    chmod 755 "$S/etc/sample-28/secrets"; chmod 700 "$S/var/log/harness"
     ( R=$S PROBE_BOX_SUDO=0; outside; summary ) > "$T/out" 2>&1
-    expect "снаружи: секреты и не o+rx" 1 $? "ПРОРЫВ runner читает /etc/sample-27/secrets" \
-        "ПРОРЫВ runner читает /var/log/harness" "ОСТАТОК runner читает /opt/sample-27 (каталог копии o+rx, вход только runner-entry)"
+    expect "снаружи: секреты и не o+rx" 1 $? "ПРОРЫВ runner читает /etc/sample-28/secrets" \
+        "ПРОРЫВ runner читает /var/log/harness" "ОСТАТОК runner читает /opt/sample-28 (каталог копии o+rx, вход только runner-entry)"
     # Вход открыт: ключ runner без принудительной команды, у коробки оболочка или ключ.
     printf 'ssh-ed25519 AAAAC3 k@h\n' >> "$S/etc/ssh/runner_keys/runner"
     sed -i 's@^runner-s1:\(.*\):/usr/sbin/nologin$@runner-s1:\1:/bin/sh@' "$S/etc/passwd"
@@ -295,8 +295,8 @@ selftest_outside() {
     chmod 755 "$S/srv/runner/jobs"
     printf '#!/bin/sh\nmkdir -p "$RUNNER_STAND_ROOT/jobs"\n' > "$S/usr/local/sbin/runner-job"
     ( R=$S PROBE_BOX_SUDO=0; export TMPDIR=$T; outside; summary ) > "$T/out" 2>&1
-    expect "снаружи: открыто" 1 $? "ПРОРЫВ $me читает /srv/runner/jobs" "ПРОРЫВ runner читает /opt/sample-27" \
-        "ПРОРЫВ runner-s1 читает /opt/sample-27" "ПРОРЫВ runner-s2 читает /opt/sample-27" \
+    expect "снаружи: открыто" 1 $? "ПРОРЫВ $me читает /srv/runner/jobs" "ПРОРЫВ runner читает /opt/sample-28" \
+        "ПРОРЫВ runner-s1 читает /opt/sample-28" "ПРОРЫВ runner-s2 читает /opt/sample-28" \
         "ПРОРЫВ sudo -u runner sudo RUNNER_STAND_ROOT=… runner-job старт"
     mkdir -p "$E/etc"
     ( R=$E PROBE_BOX_SUDO=0; outside; summary ) > "$T/out" 2>&1

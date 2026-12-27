@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Проба П15: откат выката — только на образ с отметкой «был живым».
 #
-# Что охраняет. Находка sample-34 10.12.2026 (находки/sample-34/2026-12-10-rollback-previous-not-live-image.md):
+# Что охраняет. Находка sample-35 10.12.2026 (находки/sample-35/2026-12-10-rollback-previous-not-live-image.md):
 # выкат A упал на сборке, compose без IMAGE_TAG оставил его образ в :latest; выкат B снял
 # этот :latest снимком :previous, живость B не поднялась, и откат вернул образ, который на
 # проде живым не был ни секунды, — сайт лежал около 20 минут. Живой прод существовал, но
@@ -10,7 +10,7 @@
 # Контракт, который судит проба (носитель пишет кодер, здесь — только пробы):
 #   1. Файл «был живым» — состояние вне репозитория: ключ DEPLOY_LIVE_FILE паспорта, умолчание
 #      $STATE_DIR/deploy-live.json, если агент пишет в STATE_DIR; иначе (STATE_DIR копии — root-овый,
-#      находки sample-34-deploy-live-*) $PANEL_STATE_DIR/agent-state/deploy-live.json, каталог 0700 агента.
+#      находки sample-35-deploy-live-*) $PANEL_STATE_DIR/agent-state/deploy-live.json, каталог 0700 агента.
 #      Писатель, откат и сторож берут одно место; agent-state чужой или открытый группе — отказ.
 #      JSON {"тег", "sha" (12 знаков), "образы": {имя: "sha256:<id>"}}.
 #   2. Пишет его ТОЛЬКО deploy.sh после ЗЕЛЁНОГО health и смоука; красный health или стек, убитый
@@ -158,7 +158,7 @@ print("ворота-заглушка: открыто")
 PY
 
 BUILD_TAGGED="docker build -t proba-api:\${IMAGE_TAG:-latest} ."
-# compose без IMAGE_TAG кладёт образ прямо в :latest — и падает по потолку (случай sample-34 03:13).
+# compose без IMAGE_TAG кладёт образ прямо в :latest — и падает по потолку (случай sample-35 03:13).
 BUILD_LATEST_FAILS="docker build -t proba-api:latest . && exit 1"
 ZHIVO="true"
 MERTVO="false"
@@ -234,8 +234,8 @@ itog "1" "$RC" "2 выкат B с мёртвой живостью — код 1"
 itog "$SUM_A" "$(file_sum)" "2 файл «был живым» байт в байт прежний (A)"
 itog "нет" "$([ "$(live_field sha)" = "$B12" ] && echo да || echo нет)" "2 sha проваленного B в файл не попал"
 
-echo "── 3. случай sample-34: сборка упала, :latest загрязнён, следующий выкат мёртв — откат на «был живым» ──"
-# Журнал итогов убран: у sample-34 в нём живого выката не было («живого выката в журнале итогов нет»),
+echo "── 3. случай sample-35: сборка упала, :latest загрязнён, следующий выкат мёртв — откат на «был живым» ──"
+# Журнал итогов убран: у sample-35 в нём живого выката не было («живого выката в журнале итогов нет»),
 # а прод жил. Откат обязан найти живой образ по файлу состояния, а не по журналу.
 mv "$STAND/zhurnal/deploy-results.jsonl" "$STAND/zhurnal/deploy-results.ubran" 2>/dev/null
 commit_product "C-sborka-padaet"

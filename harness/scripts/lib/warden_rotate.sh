@@ -377,7 +377,7 @@ rotate_full() {
                 # вопроса, и что именно держит выход.
                 # «|| true»: под pipefail пустой grep уронил бы ротацию целиком.
                 screen=$(printf '%s' "$pane_text" | grep -A 12 -F 'Background work is running' \
-                         | tr '\n' '|' | cut -c1-400 || true)
+                         | tr '\n' '|' | first_chars 400 || true)
                 jlog "rotate_exit_dialog" "$SESSION_ID" "попытка $dialog_tries, подсвечено «${picked:-?}», клавиши «$keys» ($sent), задач в списке: $held, экран: $screen"
                 if [ "$keys" = Escape ] && [ "$helpers_hold" = 1 ]; then
                     # Escape отменил выход: вернулись к ожиданию работы, а не к кругу лестницы.

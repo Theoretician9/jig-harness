@@ -1759,31 +1759,31 @@ def scope_lines(scope, product_dir, mode):
 
 def covers_cases():
     lib_mode = load("hackathon_mode", SOURCE / "scripts" / "hackathon.py")
-    # Смешанные пути ловят covers, глухой к paths; sample-31bad/ — сверку префикса без «/»;
+    # Смешанные пути ловят covers, глухой к paths; sample-32bad/ — сверку префикса без «/»;
     # "", "Copy", "prod" и нет ключа — нормализацию незнакомого scope в product (Р-1).
     for scope, product, mode, paths, want in (
-            ("copy", "sample-31", ON, None, True),
-            ("copy", "sample-31", ON, ["scripts/x.py"], True),
-            ("product", "sample-31", ON, None, False),
-            ("product", "sample-31", ON, ["sample-31/a.py"], True),
-            ("product", "sample-31/", ON, ["sample-31/a.py"], True),
-            ("product", "sample-31/", ON, ["sample-31bad/x.py"], False),
-            ("product", "sample-31", ON, ["sample-31/a.py", "sample-31/sub/b.py"], True),
-            ("product", "sample-31", ON, ["sample-31/a.py", "scripts/x.py"], False),
-            ("product", "sample-31", ON, ["sample-31bad/x.py"], False),
-            ("product", "sample-31", ON, ["scripts/sample-31/a.py"], False),
-            ("product", "sample-31", ON, [], False),
-            ("product", "sample-31", ON, [""], False),
-            ("", "sample-31", ON, ["scripts/x.py"], False),
-            ("", "sample-31", ON, None, False),
-            ("", "sample-31", ON, ["sample-31/a.py"], True),
-            ("Copy", "sample-31", ON, None, False),
-            ("prod", "sample-31", ON, ["scripts/x.py"], False),
-            (None, "sample-31", ON, None, False),
-            ("copy", "sample-31", OFF, None, False),
-            ("copy", "sample-31", OFF, ["sample-31/a.py"], False),
-            ("product", "sample-31", OFF, ["sample-31/a.py"], False),
-            ("product", "", ON, ["sample-31/a.py"], False),
+            ("copy", "sample-32", ON, None, True),
+            ("copy", "sample-32", ON, ["scripts/x.py"], True),
+            ("product", "sample-32", ON, None, False),
+            ("product", "sample-32", ON, ["sample-32/a.py"], True),
+            ("product", "sample-32/", ON, ["sample-32/a.py"], True),
+            ("product", "sample-32/", ON, ["sample-32bad/x.py"], False),
+            ("product", "sample-32", ON, ["sample-32/a.py", "sample-32/sub/b.py"], True),
+            ("product", "sample-32", ON, ["sample-32/a.py", "scripts/x.py"], False),
+            ("product", "sample-32", ON, ["sample-32bad/x.py"], False),
+            ("product", "sample-32", ON, ["scripts/sample-32/a.py"], False),
+            ("product", "sample-32", ON, [], False),
+            ("product", "sample-32", ON, [""], False),
+            ("", "sample-32", ON, ["scripts/x.py"], False),
+            ("", "sample-32", ON, None, False),
+            ("", "sample-32", ON, ["sample-32/a.py"], True),
+            ("Copy", "sample-32", ON, None, False),
+            ("prod", "sample-32", ON, ["scripts/x.py"], False),
+            (None, "sample-32", ON, None, False),
+            ("copy", "sample-32", OFF, None, False),
+            ("copy", "sample-32", OFF, ["sample-32/a.py"], False),
+            ("product", "sample-32", OFF, ["sample-32/a.py"], False),
+            ("product", "", ON, ["sample-32/a.py"], False),
             ("product", "", ON, ["a.py"], False),
             ("product", "", ON, None, False)):
         cases.check(f"covers(values): scope={scope!r}, PRODUCT_DIR={product!r}, "
@@ -1808,8 +1808,8 @@ def env_door_cases():
         write_conf(mode, extra=extra)
         return func()
 
-    on, off = (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], ON), \
-              (["PRODUCT_DIR=\"sample-31\"", 'HACKATHON_SCOPE="copy"'], OFF)
+    on, off = (["PRODUCT_DIR=\"sample-32\"", 'HACKATHON_SCOPE="copy"'], ON), \
+              (["PRODUCT_DIR=\"sample-32\"", 'HACKATHON_SCOPE="copy"'], OFF)
     cases.check("machine_values(): HARNESS_CONF «вкл» и «выкл» — один и тот же словарь", True,
                 under(on[1], on[0], lib_mode.machine_values)
                 == under(off[1], off[0], lib_mode.machine_values))
@@ -1909,18 +1909,18 @@ def rule_cases():
 def mode_cli_cases():
     """CLI судит конфиг машины; включить его можно только стендом-копией (Р13)."""
     for scope, product, mode, args, want in (
-            ("product", "sample-31", ON, ["sample-31/a.py"], 0),
-            ("product", "sample-31", ON, ["sample-31/a.py", "scripts/x.py"], 1),
-            ("product", "sample-31", ON, ["sample-31bad/x.py"], 1),
-            ("product", "sample-31", ON, [], 1),
-            ("copy", "sample-31", ON, [], 0),
-            ("copy", "sample-31", ON, ["scripts/x.py"], 0),
-            ("copy", "sample-31", "", [], 1),
-            ("copy", "sample-31", OFF, [], 1),
-            ("product", "sample-31", OFF, ["sample-31/a.py"], 1),
-            ("product", "", ON, ["sample-31/a.py"], 1),
-            ("", "sample-31", ON, ["scripts/x.py"], 1),
-            ("Copy", "sample-31", ON, ["scripts/x.py"], 1)):
+            ("product", "sample-32", ON, ["sample-32/a.py"], 0),
+            ("product", "sample-32", ON, ["sample-32/a.py", "scripts/x.py"], 1),
+            ("product", "sample-32", ON, ["sample-32bad/x.py"], 1),
+            ("product", "sample-32", ON, [], 1),
+            ("copy", "sample-32", ON, [], 0),
+            ("copy", "sample-32", ON, ["scripts/x.py"], 0),
+            ("copy", "sample-32", "", [], 1),
+            ("copy", "sample-32", OFF, [], 1),
+            ("product", "sample-32", OFF, ["sample-32/a.py"], 1),
+            ("product", "", ON, ["sample-32/a.py"], 1),
+            ("", "sample-32", ON, ["scripts/x.py"], 1),
+            ("Copy", "sample-32", ON, ["scripts/x.py"], 1)):
         stand = stand_of("cli", scope_lines(scope, product, mode))
         when = mode or "пусто"
         cases.check(f"стенд CLI --режим-копии {' '.join(args) or '(без путей)'}: "
@@ -1939,13 +1939,13 @@ def forbidden_cli_cases():
     write_conf(ON)
     cases.check("CLI --запретные: безобидный путь → код 0, печать пуста", (0, []),
                 forbidden_cli(["docs/x.md"]))
-    cases.check("CLI --запретные: sample-31/a.py → код 0, печать пуста", (0, []),
-                forbidden_cli(["sample-31/a.py"]))
+    cases.check("CLI --запретные: sample-32/a.py → код 0, печать пуста", (0, []),
+                forbidden_cli(["sample-32/a.py"]))
     cases.check("CLI --запретные: печатает только задетый (deploy.sh, lib/cards.py), код 1",
                 (1, ["scripts/deploy.sh", "scripts/lib/cards.py"]),
                 forbidden_cli(["docs/x.md", "scripts/deploy.sh", "scripts/lib/cards.py"]))
-    cases.check("CLI --запретные: scripts/hackathon.py и sample-31/a.py → только hackathon.py, код 1",
-                (1, ["scripts/hackathon.py"]), forbidden_cli(["scripts/hackathon.py", "sample-31/a.py"]))
+    cases.check("CLI --запретные: scripts/hackathon.py и sample-32/a.py → только hackathon.py, код 1",
+                (1, ["scripts/hackathon.py"]), forbidden_cli(["scripts/hackathon.py", "sample-32/a.py"]))
     for path in MODE_FORBIDDEN:
         cases.check(f"CLI --запретные: {path} (Р-8) → код 1, печать пути", (1, [path]),
                     forbidden_cli([path]))
@@ -1973,7 +1973,7 @@ def write_key_cases():
     cases.check("write-key.py HACKATHON_SCOPE all: не из перечня → код 3", 3,
                 write_key_cli("HACKATHON_SCOPE", "all")[0])
     # Писатель и читатель сходятся на одном файле: write-key в harness.conf стенда, CLI — им же.
-    stand = stand_of("write", scope_lines("copy", "sample-31", ON))
+    stand = stand_of("write", scope_lines("copy", "sample-32", ON))
     before = stand_cli(stand, "--режим-копии")[0]
     write_key_cli("HACKATHON_SCOPE", "product", conf=stand / "harness.conf")
     cases.check("стенд copy → write-key product: --режим-копии без путей код 0 → 1", (0, 1),

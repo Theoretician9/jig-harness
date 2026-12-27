@@ -41,32 +41,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "$HERE/lib/pane.sh"
 
-# Алиасы CLI: claude --model понимает и их, и полное имя. Список короткий
-# намеренно — это то, чем пользуется владелец; полное имя тоже разрешено, но
-# проверяется шаблоном, чтобы опечатка не превратилась в неподнимающуюся сессию.
 # shellcheck disable=SC1091
-[ -r "$(dirname "${BASH_SOURCE[0]}")/lib/models.sh" ] \
-    && source "$(dirname "${BASH_SOURCE[0]}")/lib/models.sh"
-# Список имён — ОДИН на оба скрипта (lib/models.sh). Локальная копия оставлена
-# только как запасная на случай, когда библиотека не разложена.
-ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
+source "$HERE/lib/models.sh"
 
 текущая_модель() {  # команда запуска → имя модели или «по умолчанию»
     local cmd="${1:-}" model=""
     model=$(printf '%s' "$cmd" | sed -n 's/.*--model[= ]\+\([^ ]\+\).*/\1/p')
     printf '%s' "${model:-по умолчанию (модель выбирает claude)}"
-}
-
-имя_допустимо() {  # имя → 0/1; отказ печатает причину с адресом
-    local name="${1:-}"
-    for a in $ALIASES; do
-        [ "$name" = "$a" ] && return 0
-    done
-    # Полное имя: claude-fable-5, claude-haiku-4-5-20251001 и т.п.
-    if grep -Eq '^claude-[a-z0-9][a-z0-9.-]*$' <<< "$name"; then
-        return 0
-    fi
-    return 1
 }
 
 новая_команда() {  # старая команда, имя модели → новая команда
@@ -95,15 +76,15 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
 }
 
 список() {
-    echo "алиасы (всегда последняя версия): $ALIASES"
+    echo "алиасы (всегда последняя версия): $MODEL_ALIASES"
     echo "полное имя тоже принимается, например claude-fable-5"
 }
 
 переключить() {
     local name="$1"
     local old_cmd="${AGENT_START_CMD:-claude --dangerously-skip-permissions}"
-    if ! имя_допустимо "$name"; then
-        echo "не знаю модель «$name». Принимаются: $ALIASES — или полное имя вида claude-fable-5." >&2
+    if ! model_imya_dopustimo "$name"; then
+        echo "не знаю модель «$name». Принимаются: $MODEL_ALIASES — или полное имя вида claude-fable-5." >&2
         return 2
     fi
     if [ "$(текущая_модель "$old_cmd")" = "$name" ]; then
@@ -165,8 +146,8 @@ ALIASES="${MODEL_ALIASES:-fable opus sonnet haiku}"
 
 переключить_демонов() {
     local name="$1"
-    if ! имя_допустимо "$name"; then
-        echo "не знаю модель «$name». Принимаются: $ALIASES — или полное имя вида claude-haiku-4-5." >&2
+    if ! model_imya_dopustimo "$name"; then
+        echo "не знаю модель «$name». Принимаются: $MODEL_ALIASES — или полное имя вида claude-haiku-4-5." >&2
         return 2
     fi
     записать_ключ "$HARNESS_CONF" DEMON_MODEL "$name"
@@ -193,16 +174,16 @@ selftest() {
 
     # БОЛЬНОЙ СЛУЧАЙ ПЕРВЫМ: опечатка не должна доехать до конфига — сессия с
     # несуществующей моделью не поднимется вовсе, и канал замолчит.
-    имя_допустимо "fabel" && { echo "  ПРОВАЛ опечатка «fabel» принята"; ok=0; } \
+    model_imya_dopustimo "fabel" && { echo "  ПРОВАЛ опечатка «fabel» принята"; ok=0; } \
         || echo "  ок    БОЛЬНОЙ: опечатка «fabel» отвергнута"
-    имя_допустимо "" && { echo "  ПРОВАЛ пустое имя принято"; ok=0; } \
+    model_imya_dopustimo "" && { echo "  ПРОВАЛ пустое имя принято"; ok=0; } \
         || echo "  ок    БОЛЬНОЙ: пустое имя отвергнуто"
-    имя_допустимо "; rm -rf /" && { echo "  ПРОВАЛ команда в имени принята"; ok=0; } \
+    model_imya_dopustimo "; rm -rf /" && { echo "  ПРОВАЛ команда в имени принята"; ok=0; } \
         || echo "  ок    БОЛЬНОЙ: команда оболочки в имени отвергнута"
 
-    имя_допустимо "fable" && echo "  ок    ЗДОРОВЫЙ: алиас fable принят" \
+    model_imya_dopustimo "fable" && echo "  ок    ЗДОРОВЫЙ: алиас fable принят" \
         || { echo "  ПРОВАЛ алиас fable отвергнут"; ok=0; }
-    имя_допустимо "claude-fable-5" && echo "  ок    ЗДОРОВЫЙ: полное имя принято" \
+    model_imya_dopustimo "claude-fable-5" && echo "  ок    ЗДОРОВЫЙ: полное имя принято" \
         || { echo "  ПРОВАЛ полное имя отвергнуто"; ok=0; }
 
     случай "по умолчанию (модель выбирает claude)" \
@@ -287,7 +268,7 @@ send_model() {  # имя, сессия → 0 подано · 3 открыт чу
 # 12.09.2026: после «spec-writing» старт сессии навсегда оставался на fable).
 только_в_сессии() {  # имя модели
     local name="${1:-}"
-    имя_допустимо "$name" || { echo "имя модели не годится: $name" >&2; return 1; }
+    model_imya_dopustimo "$name" || { echo "имя модели не годится: $name" >&2; return 1; }
     local session="${TMUX_SESSION:-agent}"
     tmux has-session -t "$session" 2>/dev/null || { echo "нет сессии «$session»"; return 0; }
     case "$(tmux display-message -p -t "$session" '#{pane_current_command}' 2>/dev/null)" in

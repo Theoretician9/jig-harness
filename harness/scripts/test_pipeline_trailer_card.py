@@ -191,7 +191,7 @@ def gate_cases():
 
 def handover_cases():
     """Коммит передачи смены (STATE.md, docs/handover/, журналы .tasks/) цены не имеет;
-    файл кода рядом или внутри тех же каталогов судится как прежде. Находка sample-34."""
+    файл кода рядом или внутри тех же каталогов судится как прежде. Находка sample-35."""
     records = ["STATE.md", "docs/handover/{n}.md", *(f".tasks/hr.w1/{{n}}-{i}.md" for i in range(12))]
     message_file = WORK / "handover-message.txt"
     message_file.write_text("передача смены\n\nDev-Map: hr.w1\n", encoding="utf-8")

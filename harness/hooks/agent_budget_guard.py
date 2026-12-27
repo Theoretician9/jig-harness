@@ -114,6 +114,7 @@ PART_LABEL = re.compile(r"Часть:\s*(?P<path>[^\s#]+)(?:#(?P<n>\d+))?")
 # потолке; кавычка следом — приказ говорит о самой строке, а не называет вид.
 WORK_KIND = re.compile(r"Вид работы:[ \t]*(?P<kind>\w[^\s,.;:()]*)", re.IGNORECASE)
 UNBUILT_EVENT = "agent.unbuilt-type"
+UNCHECKED_EVENT = "agent.card-unchecked"
 UNKNOWN_CARD_EVENT = "agent.unknown-card"
 UNLABELED_EVENT = "agent.unlabeled"
 LIGHT_TYPE = "harness-worker"
@@ -267,10 +268,10 @@ def record(outcome: str, task: str, session: str, data: dict) -> None:
                 session=session or None, data=data)
 
 
-def note(event: str, task: str, session: str, data: dict) -> None:
+def note(event: str, task: str, session: str, data: dict, outcome: str = "ok") -> None:
     """Сигнальное событие: сбой записи не должен останавливать запуск."""
     try:
-        events.emit(SRC, event, "ok", journal="вызовы-агентов", task=task,
+        events.emit(SRC, event, outcome, journal="вызовы-агентов", task=task,
                     session=session or None, data=data)
     except Exception:  # noqa: BLE001
         pass
@@ -399,7 +400,7 @@ def self_prompt():
 
 def card_state(agent_type: str) -> tuple[bool, str]:
     """(тип имеет собранную карточку, причина отказа по карточке или пусто).
-    Политику или сборку не прочесть — тип считается собранным и сверка молчит."""
+    Политику или сборку не прочесть — запуск не держим, а в журнале остаётся UNCHECKED_EVENT."""
     try:
         builder = self_prompt()
         tree = Path(os.environ.get("SELF_TREE_DIR") or ROOT)
@@ -410,7 +411,8 @@ def card_state(agent_type: str) -> tuple[bool, str]:
             return False, ""
         etalon = Path(os.environ.get("SELF_ETALON_DIR") or builder.DEFAULT_ETALON)
         label = builder.build(spec["класс"], policy, etalon, tree)[0].partition("\n")[0]
-    except Exception:  # noqa: BLE001 - сверка не должна ронять запуск: без неё тип считается собранным
+    except Exception as trouble:  # noqa: BLE001 - поломка сборщика не останавливает всех помощников
+        note(UNCHECKED_EVENT, "", "", {"тип": agent_type or "-", "почему": repr(trouble)[:300]}, "skipped")
         return True, ""
     cards = Path(os.environ.get("SELF_CARDS_DIR") or tree / ".claude" / "agents")
     try:

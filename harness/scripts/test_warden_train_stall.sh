@@ -215,7 +215,7 @@ case_check "TRAIN_STALL_MIN берётся ПОСЛЕ konf_zagruzit" "да" \
 case_check "ключ TRAIN_STALL_MIN есть в harness.conf" "да" \
     "$(grep -qE '^TRAIN_STALL_MIN=[0-9]+$' "$CONF" && echo да || echo нет)"
 CALL=$(grep -n 'train_stall_text "' "$WARDEN" | head -1 | cut -d: -f1)
-KICK=$(grep -n 'agent_prompt "Работы не видно' "$WARDEN" | head -1 | cut -d: -f1)
+KICK=$(grep -n 'idle_kick "Работы не видно' "$WARDEN" | head -1 | cut -d: -f1)
 case_check "вызов толчка поезда стоит раньше пинка «работы не видно»" "да" \
     "$([ -n "$CALL" ] && [ -n "$KICK" ] && [ "$CALL" -lt "$KICK" ] && echo да || echo нет)"
 case_check "пинок «работы не видно» глушится толчком поезда" "да" \

@@ -78,6 +78,23 @@ def блок(текст: str, ид: str) -> tuple[str, int, int] | None:
     return None
 
 
+def fold_checklists(text: str) -> str:
+    """Карта, где у карточки один `checklist:`. Модель вписывает второй под заголовком, не
+    заметив прежнего ниже по карточке; её пункты уходят в конец последнего из списков."""
+    for _, block, start, end in reversed(блоки(text)):
+        indent = re.match(r"[ \t]*", block)[0] + "  "
+        parts = re.split(rf"(?m)^(?={indent}[^\s#-])", block)
+        lists = [i for i, part in enumerate(parts) if re.match(r"\s*checklist:[ \t]*\n", part)]
+        if len(lists) < 2:
+            continue
+        *extra, host = lists
+        items = "".join(parts[i].split("\n", 1)[1].rstrip("\n") + "\n" for i in extra)
+        body = parts[host].rstrip("\n") + "\n"
+        parts[host] = body + items + parts[host][len(body):]
+        text = text[:start] + "".join(part for i, part in enumerate(parts) if i not in extra) + text[end:]
+    return text
+
+
 def поле(блок_текста: str, имя: str) -> str | None:
     """Значение поля верхнего уровня карточки: строкой, без кавычек."""
     найдено = re.search(rf"^\s+{re.escape(имя)}:\s*(.*)$", блок_текста, re.M)
@@ -301,8 +318,9 @@ def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=
     `recheck(текст карты)` зовётся ПОД локом: между проверкой снаружи и записью
     карточку мог завести другой зов. `cards` — список или функция от текста
     карты (id нельзя занять заранее, пока лок не взят). `committed()` зовётся
-    под тем же локом после записи: журнал исхода ложится до того, как лок
-    возьмёт соседний зов. `lock_file` нужен только пробам, у боевых зовов путь
+    под тем же локом после записи и ДО коммита: журнал исхода ложится до того, как лок
+    возьмёт соседний зов, и переживает писателя, снятого по пределу посреди pre-commit
+    (20.12: карточка на диске, строки рождения нет — тревогу не погасить никому). `lock_file` нужен только пробам, у боевых зовов путь
     берётся из конфига."""
     map_path = Path(map_path)
     with map_lock(Path(lock_file) if lock_file else lock_path(), lock_wait_sec):
@@ -311,9 +329,9 @@ def write_cards_locked(map_path, line_id, cards, *, recheck=None, lock_wait_sec=
             return False
         chosen = cards(text) if callable(cards) else cards
         write_map(map_path, insert_cards(text, line_id, chosen))
-        commit_cards(map_path, line_id, chosen)
         if committed is not None:
             committed()
+        commit_cards(map_path, line_id, chosen)
         return True
 
 
@@ -598,7 +616,7 @@ def fold_journal(rows: list) -> dict:
     Состояние: judged — последнее судимое событие, has_card — есть ли у ключа
     карточка, birth — последнее рождение, repeats — повторов после него. «Повтор»
     пишется, только когда карточка открыта в карте: рождения журнал не помнит —
-    им считается первый повтор с id (находка sample-28: такую тревогу не гасил никто).
+    им считается первый повтор с id (находка sample-29: такую тревогу не гасил никто).
     Разбор журнала на каждый ключ отдельно растёт как ключи × строки, а осмотр
     очереди зовёт это на каждом вызове."""
     folded: dict = {}

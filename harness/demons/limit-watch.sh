@@ -126,8 +126,7 @@ flock -n 9 || { molchu "лок занят прошлым обходом"; exit 0
 # автоперехода нет. Говорим один раз на число; метка — то число, о котором уже сказано,
 # и пишется только после доставки (отказ канала повторит весть на следующем обходе).
 accounts_note() {
-    # Каталога account нет у копий, поставленных до 11.11 (обновление шаг 1
-    # не повторяет и каталог не заводит): это 0 профилей — весть нужна именно им.
+    # Нет файла профилей — их 0: заводит его дверь аккаунтов при первой записи.
     local profiles="${HARNESS_ACCOUNT_DIR:-$(agent_state_path account)}/profiles.json"
     local mark="$LOG_DIR/limit-watch.аккаунтов" n=0
     [ -f "$profiles" ] && n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("профили") or []))' "$profiles" 2>/dev/null || echo 0)

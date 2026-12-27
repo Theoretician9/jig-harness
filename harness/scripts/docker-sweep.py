@@ -4,16 +4,23 @@
 Механизм УДАЛЯЕТ (И-1). Боевой ход идёт только с --разрешено (его добавляет демон под
 выключателем DOCKER_SWEEP_ENABLED), иначе отказ до первого вызова docker. Каждое
 правило безопасности — отдельный случай scripts/test_docker_sweep.py.
-Не вызываются никогда: system/volume/image/container prune, rm и rmi с -f/-v,
-builder prune — они не различают своё и чужое (кэш сборки общий на машину и хозяина не
-имеет, поэтому класса «кэш сборки» нет). Тома снимаются только под отдельным выключателем,
-включать его — решение владельца.
+Не вызываются никогда: system/volume/image/container prune, rm и rmi с -f/-v — они не
+различают своё и чужое. Тома снимаются только под отдельным выключателем, включать его —
+решение владельца.
+Кэш сборки (--кэш) — отдельный ход под своим ключом DOCKER_CACHE_SWEEP_ENABLED: о томах, образах и
+контейнерах он не знает. Кэш — не данные, но он один на всю машину, без хозяина, и соседу старая
+сборка может обойтись дорого. `builder prune` всегда со сроком простоя (until считает от последнего
+обращения, не от создания) и с пределом, ниже которого не чистит. Предел docker меряет только
+записями, не общими с образами, — тем же, что «освобождаемо» в system df; обещание и «снято»
+считаются так же. --оценка — строка владельцу, сколько вернёт ключ.
 Опись — `image ls` и `volume ls`, а не `system df -v`: на 230 томах -v считает размер каждого
 тома и не укладывается в предел. `system df` без -v даёт только сводку места для журнала.
 Сети (--реестр) — отдельный ход, список своих ему не нужен: снимаются только сети, чьё имя целиком
 подходит под маску создателя из retention.yaml, без контейнеров и старше срока.
 Образ цел, если он среди --хранить-версий новейших своего репозитория, под контейнером
 или в записи «был живым» выката (deploy-live.json); запись нечитаема — образы не снимаются.
+--защищённые печатает имена образов под --защита и ничего не снимает: по нему дверь выката
+оставляет теги, поэтому правило защиты одно на обоих — image_protected.
 """
 import fcntl
 import json
@@ -29,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 import config  # noqa: E402
+import events  # noqa: E402
 
 HOUR = 3600
 DAY = 86400
@@ -47,11 +55,21 @@ CLASSES = ("контейнеры", "образы", "тома")
 KEEP_VERSIONS = 3
 # Предел одного вызова docker, с: опрос, который не уложился, пишется строкой, а не молчит.
 DOCKER_LIMIT_S = 120.0
+# Имя файла журнала; каталог — LOG_DIR, как у emit, замки лежат там же.
+JOURNAL_FILE = "уборка-docker.jsonl"
 SYSTEM_NETWORKS = ("bridge", "host", "none")
 LIVE_NAME = "deploy-live.json"
 DF_KINDS = {"Images": "образы", "Containers": "контейнеры", "Local Volumes": "тома",
             "Build Cache": "кэш сборки"}
 MODES = {"--ночь": "ночь", "--давление": "давление"}
+CACHE_KIND = "Build Cache"
+# Десятки гигабайт кэша снимаются минутами, не секундами.
+CACHE_LIMIT_S = 900.0
+# Кэш моложе суток — сегодняшние сборки: меньший срок замедлил бы каждую следующую.
+MIN_CACHE_HOURS = 24
+GB = 10**9
+# «5GB» в --keep-storage docker читает как 5 ГиБ, а печатает размеры в десятичных ГБ.
+GIB = 2**30
 
 
 def say(text: str) -> None:
@@ -113,6 +131,12 @@ def protected(cfg: Config, *names: str) -> bool:
     return cfg.protect is not None and any(cfg.protect.search(n) for n in names if n)
 
 
+def image_protected(protect: re.Pattern | None, rows: list) -> bool:
+    """rows — все имена одного образа. Защита по id или любому имени держит образ целиком."""
+    names = [f"{r['Repository']}:{r['Tag']}" for r in rows] + [rows[0]["ID"]]
+    return protect is not None and any(protect.search(n) for n in names)
+
+
 def is_own(cfg: Config, name: str, labels: dict) -> bool:
     # Демон docker общий для всех проектов машины: снимается только то, что названо СВОИМ
     # (compose-проект или имя), а не всё, что не попало в список защиты.
@@ -134,7 +158,9 @@ def bare(ident: str) -> str:
 
 
 def docker(limit: float, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=limit)
+    # С buildx `docker builder` работает с выбранным строителем, а он бывает чужим; default — сам docker.
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=limit,
+                          env={**os.environ, "BUILDX_BUILDER": "default"})
 
 
 def docker_out(limit: float, *args: str) -> str:
@@ -221,14 +247,18 @@ def in_use(rows: list) -> bool:
     return any((r.get("Containers") or "0").isdigit() and int(r["Containers"]) for r in rows)
 
 
-def image_items(image_rows: list, cfg: Config, hours: float, first_seen: dict, held_ids: set) -> list:
-    """held_ids — id (без sha256:) образов под контейнером и из записи «был живым»."""
+def by_image(image_rows: list) -> dict:
     groups: dict = {}
     for row in image_rows:
         groups.setdefault(row["ID"], []).append(row)
+    return groups
+
+
+def image_items(image_rows: list, cfg: Config, hours: float, first_seen: dict, held_ids: set) -> list:
+    """held_ids — id (без sha256:) образов под контейнером и из записи «был живым»."""
     newest = newest_versions(image_rows, cfg)
     items = []
-    for ident, rows in groups.items():
+    for ident, rows in by_image(image_rows).items():
         # Висячий образ без имени и чужой репозиторий не свои: демон docker общий для проектов машины.
         refs = [f"{r['Repository']}:{r['Tag']}" for r in rows
                 if r["Repository"] != "<none>" and r["Tag"] != "<none>" and is_own(cfg, r["Repository"], {})]
@@ -236,7 +266,7 @@ def image_items(image_rows: list, cfg: Config, hours: float, first_seen: dict, h
             continue
         if any(r["Tag"] in PROTECTED_TAGS or ROLLBACK_TAG.match(r["Tag"]) for r in rows):
             continue
-        if protected(cfg, *refs, ident):
+        if image_protected(cfg.protect, rows):
             continue
         # Возраст от первой встречи механизмом: CreatedAt — час сборки у автора, и только
         # что скачанный образ двухлетней сборки ушёл бы в первую же ночь.
@@ -310,13 +340,12 @@ def network_rules(registry: str) -> tuple:
     return [(re.compile(row["маска"]), row["срок_ч"]) for row in rows], bad
 
 
-def tell_bad_rows(bad: list, journal_path: str, now: float, dry: bool) -> None:
+def tell_bad_rows(bad: list, dry: bool) -> None:
     for name, _, reason in bad:
         say(f"docker: {name}: негодная запись реестра ({reason}) — по ней сети не убираю")
     if bad and not dry:
-        with open_journal(journal_path) as journal:
-            for name, _, reason in bad:
-                journal_row(journal, Item("сети", name, 0, reason, []), now, "отказ: негодная запись реестра")
+        for name, _, reason in bad:
+            journal_row(Item("сети", name, 0, reason, []), "отказ: негодная запись реестра")
 
 
 def held_networks(containers: list) -> set:
@@ -370,33 +399,36 @@ def read_history(path: str) -> dict:
     return {"образы": data.get("образы") or {}, "тома_свои": data.get("тома_свои") or []}
 
 
-def open_journal(path: str):
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    os.fchmod(fd, 0o600)
-    return os.fdopen(fd, "a", encoding="utf-8")
+def journal_ready() -> bool:
+    """Журнал удалений примет запись. emit об отказе только сообщает, а удаление без следа недопустимо (И-1)."""
+    path = os.path.join(events.log_dir(), JOURNAL_FILE)
+    if os.access(path if os.path.exists(path) else events.log_dir(), os.W_OK):
+        return True
+    say(f"docker: журнал удалений {path} не пишется — ничего не убираю")
+    return False
 
 
-def journal_row(journal, item: Item, now: float, action: str) -> None:
-    row = {"когда": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
-           "класс": item.klass, "идентификатор": item.ident, "мб": to_mb(item.nbytes),
-           "правило": item.rule, "действие": action}
-    journal.write(json.dumps(row, ensure_ascii=False) + "\n")
-    journal.flush()
+def journal_row(item: Item, action: str) -> None:
+    # «цель» — единственный ключ, под которым emit не скрывает голый хэш: им названы контейнеры и тома.
+    events.emit("scripts/docker-sweep.py", "docker.sweep", "refused" if action.startswith("отказ") else "ok",
+                journal="уборка-docker", task="-",
+                data={"класс": item.klass, "цель": item.ident, "мб": to_mb(item.nbytes),
+                      "правило": item.rule, "действие": action})
 
 
-def execute(items: list, journal, now: float, limit: float) -> list:
+def execute(items: list, limit: float) -> list:
     done = []
     for item in items:
         try:
             result = docker(limit, *item.argv)
         except subprocess.TimeoutExpired:
-            journal_row(journal, item, now, "отказ: предел времени")
+            journal_row(item, "отказ: предел времени")
             continue
         if result.returncode:
             reason = (result.stderr.strip().splitlines() or ["код %d" % result.returncode])[0]
-            journal_row(journal, item, now, f"отказ: {reason}")
+            journal_row(item, f"отказ: {reason}")
         else:
-            journal_row(journal, item, now, "удалено")
+            journal_row(item, "удалено")
             done.append(item)
     return done
 
@@ -427,9 +459,9 @@ def arg_value(argv: list, name: str, default):
     return type(default)(argv[argv.index(name) + 1]) if name in argv else default
 
 
-def deploy_running(journal_path: str) -> bool:
+def deploy_running(name: str = "deploy.lock") -> bool:
     # Файл замка остаётся лежать после выката, поэтому судит захват, а не наличие.
-    path = os.path.join(os.path.dirname(journal_path), "locks", "deploy.lock")
+    path = os.path.join(events.log_dir(), "locks", name)
     try:
         handle = open(path)
     except FileNotFoundError:
@@ -445,8 +477,8 @@ def deploy_running(journal_path: str) -> bool:
     return False
 
 
-def take_lock(journal_path: str):
-    lock = open(journal_path + ".lock", "w")
+def take_lock():
+    lock = open(os.path.join(events.log_dir(), JOURNAL_FILE + ".lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -455,12 +487,140 @@ def take_lock(journal_path: str):
     return lock
 
 
+def cache_terms(argv: list) -> tuple:
+    """(срок простоя в часах, сколько ГБ оставить); негодное значение — ValueError с именем ключа."""
+    hours, keep = arg_value(argv, "--срок-ч", ""), arg_value(argv, "--оставить-гб", "")
+    if not re.fullmatch("[0-9]+", hours) or int(hours) < MIN_CACHE_HOURS:
+        raise ValueError(f"DOCKER_CACHE_KEEP_H «{hours}» — нужно целое число часов от {MIN_CACHE_HOURS}")
+    if not re.fullmatch("[0-9]+", keep):
+        raise ValueError(f"DOCKER_CACHE_KEEP_GB «{keep}» — нужно целое число ГБ")
+    return int(hours), int(keep)
+
+
+def cache_state(limit: float, keep_gb: int) -> tuple:
+    """(записей под идущей сборкой, размер, сколько вернёт чистка — не больше этого) в байтах."""
+    rows = docker_lines(limit, "system", "df", "--format", "{{json .}}")
+    row = next((r for r in rows if r["Type"] == CACHE_KIND), None)
+    if row is None:
+        raise DockerDown("docker не назвал кэш сборки")
+    return int(row["Active"]), to_bytes(row["Size"]), max(0, to_bytes(row["Reclaimable"]) - keep_gb * GIB)
+
+
+def shared_only(answer: str, freed: int) -> bool:
+    """Docker записи снял, а места не прибавилось: ушли слои, которые остались под образами."""
+    # Без buildx — «Total reclaimed space: 1.2GB», с buildx — «Total:<TAB>1.2GB».
+    total = re.search(r"^Total(?: reclaimed space)?:\s*(\S+)", answer, re.M)
+    return not to_mb(freed) and total is not None and to_bytes(total.group(1)) > 0
+
+
+def reclaimable(limit: float) -> int | None:
+    try:
+        return cache_state(limit, 0)[2]
+    except (DockerDown, ValueError, KeyError, subprocess.TimeoutExpired):
+        return None
+
+
+def cache_offer(size: int, gain: int) -> str:
+    """Строка владельцу при тесном диске и выключенной чистке; меньше 1 ГБ — не новость."""
+    if gain < GB:
+        return ""
+    size_gb, gain_gb = (f"{n / GB:.1f}".replace(".", ",") for n in (size, gain))
+    return (f"Кэш сборки docker занимает {size_gb} ГБ, его чистка выключена. Она вернёт до {gain_gb} ГБ; "
+            "кэш общий на всю машину. Включить: DOCKER_CACHE_SWEEP_ENABLED=1 в harness.conf.")
+
+
+def prune_cache(hours: int, keep_gb: int, limit: float) -> None:
+    item = Item("кэш сборки", "docker build cache", 0, f"без обращений дольше {hours} ч, оставить {keep_gb} ГБ",
+                ["builder", "prune", "-a", "-f", "--filter", f"until={hours}h", "--keep-storage", f"{keep_gb}GB"])
+    before = reclaimable(limit)
+    try:
+        result = docker(CACHE_LIMIT_S, *item.argv)
+    except subprocess.TimeoutExpired:
+        journal_row(item, "отказ: предел времени")
+        say(f"docker: кэш сборки не снят: чистка не уложилась в {CACHE_LIMIT_S:g} с")
+        return
+    if result.returncode:
+        reason = (result.stderr.strip().splitlines() or ["код %d" % result.returncode])[0]
+        journal_row(item, "отказ: " + reason)
+        say(f"docker: кэш сборки не снят: {reason}")
+        return
+    # «Total» в ответе docker завышен: туда идут и слои, которые остались под образами.
+    after = reclaimable(limit)
+    if before is None or after is None:
+        journal_row(item, "удалено, объём не известен")
+        say(f"docker: кэш сборки: снято, объём не известен ({item.rule})")
+        return
+    item.nbytes = max(0, before - after)
+    journal_row(item, "удалено")
+    why = ("; docker засчитал слои, общие с образами, — остаток уйдёт следующими проходами"
+           if shared_only(result.stdout, item.nbytes) else "")
+    say(f"docker: кэш сборки: снято {to_mb(item.nbytes)} МБ без общих с образами слоёв ({item.rule}){why}")
+
+
+def sweep_cache(argv: list) -> int:
+    dry, estimate = "--dry-run" in argv, "--оценка" in argv
+    if not (dry or estimate or "--разрешено" in argv):
+        say("docker: чистка кэша сборки выключена (DOCKER_CACHE_SWEEP_ENABLED=0), ничего не снято")
+        return 2
+    try:
+        hours, keep_gb = cache_terms(argv)
+    except ValueError as exc:
+        say(f"docker: кэш сборки не трогаю: {exc}")
+        return 2
+    if not shutil.which("docker"):
+        return 0
+    limit = arg_value(argv, "--предел-с", DOCKER_LIMIT_S)
+    try:
+        active, size, gain = cache_state(limit, keep_gb)
+    except (DockerDown, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        if not estimate:
+            say(f"docker: кэш сборки не трогаю: его состояние не известно ({exc})")
+        return 0
+    if estimate:
+        say(cache_offer(size, gain))
+    elif dry:
+        say(f"docker: кэш сборки {to_mb(size)} МБ: вернул бы до {to_mb(gain)} МБ "
+            f"(без обращений дольше {hours} ч, оставить {keep_gb} ГБ)")
+    elif active:
+        # Записи идущей сборки docker держит сам; ждём ради слоёв, которые ей ещё понадобятся.
+        say(f"docker: кэш сборки не трогаю: идёт сборка (занято записей {active})")
+    elif deploy_running() or deploy_running("product-tree.lock"):
+        say("docker: кэш сборки не трогаю: идёт выкат или его проверка")
+    else:
+        lock = take_lock()
+        if lock is None:
+            say("docker: другой ход уже идёт — кэш сборки не трогаю")
+            return 0
+        with lock:
+            if not journal_ready():
+                return 1
+            prune_cache(hours, keep_gb, limit)
+    return 0
+
+
+def list_protected(argv: list) -> int:
+    limit = arg_value(argv, "--предел-с", DOCKER_LIMIT_S)
+    try:
+        protect = re.compile(arg_value(argv, "--защита", ""))
+        image_rows = docker_lines(limit, "image", "ls", "--no-trunc", "--format", "{{json .}}")
+    except re.error as exc:
+        say(f"DOCKER_SWEEP_PROTECT — негодная регулярка: {exc}")
+        return 1
+    except (DockerDown, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        say(f"docker не назвал образы: {exc}")
+        return 1
+    for rows in by_image(image_rows).values():
+        if image_protected(protect, rows):
+            for row in rows:
+                say(f"{row['Repository']}:{row['Tag']}")
+    return 0
+
+
 def sweep_networks(argv: list) -> None:
     dry = "--dry-run" in argv
-    journal_path = arg_value(argv, "--журнал", "docker-sweep.jsonl")
-    if (not dry and "--разрешено" not in argv) or shutil.which("docker") is None or deploy_running(journal_path):
+    if (not dry and "--разрешено" not in argv) or shutil.which("docker") is None or deploy_running():
         return      # причину называет sweep(): у него те же условия
-    lock = take_lock(journal_path)
+    lock = take_lock()
     if lock is None:
         return
     limit = arg_value(argv, "--предел-с", DOCKER_LIMIT_S)
@@ -469,7 +629,7 @@ def sweep_networks(argv: list) -> None:
     with lock:
         try:
             rules, bad = network_rules(argv[argv.index("--реестр") + 1])
-            tell_bad_rows(bad, journal_path, now, dry)
+            tell_bad_rows(bad, dry)
             if not rules:
                 return
             ids = docker_out(limit, "network", "ls", "-q", "--no-trunc").split()
@@ -483,8 +643,9 @@ def sweep_networks(argv: list) -> None:
             say(f"docker: сети не описаны ({exc}) — сети не убираются")
             return
         if not dry:
-            with open_journal(journal_path) as journal:
-                items = execute(items, journal, now, limit)
+            if not journal_ready():
+                return
+            items = execute(items, limit)
     names = f": {', '.join(i.ident for i in items)}" if items else ""
     say(f"docker: сетей харнеса {'убрал бы' if dry else 'убрано'} {len(items)}{names}; "
         f"пустых не наших {foreign} — не трогаю")
@@ -526,16 +687,15 @@ def sweep(argv: list) -> int:
         keep_versions=arg_value(argv, "--хранить-версий", KEEP_VERSIONS),
         limit=arg_value(argv, "--предел-с", DOCKER_LIMIT_S))
     image_hours = arg_value(argv, "--образы-давление-ч", 48.0) if mode == "давление" else cfg.image_hours
-    journal_path = arg_value(argv, "--журнал", "docker-sweep.jsonl")
     marks_path = arg_value(argv, "--метки", "docker-sweep-marks.json")
     history_path = marks_path + ".история"
 
-    if deploy_running(journal_path):
+    if deploy_running():
         # Выкат пересоздаёт контейнеры и образы: уборка в этот миг снимет то, что вот-вот понадобится.
         say("docker: идёт выкат (занят deploy.lock) — ничего не убрано")
         return 0
 
-    lock = take_lock(journal_path)
+    lock = take_lock()
     if lock is None:
         say("docker: другой ход уже идёт — выхожу")
         return 0
@@ -579,10 +739,9 @@ def sweep(argv: list) -> int:
         summarize(plan, "убрал бы", True)
         return 0
 
-    done: dict = {k: [] for k in CLASSES}
-    with open_journal(journal_path) as journal:
-        for klass in CLASSES:
-            done[klass] = execute(plan[klass], journal, cfg.now, cfg.limit)
+    if not journal_ready():
+        return 1
+    done = {klass: execute(plan[klass], cfg.limit) for klass in CLASSES}
     write_marks(history_path, history)
     if cfg.volumes_on:
         gone = {i.ident for i in done["тома"]}
@@ -592,6 +751,10 @@ def sweep(argv: list) -> int:
 
 
 if __name__ == "__main__":
+    if "--кэш" in sys.argv[1:]:
+        sys.exit(sweep_cache(sys.argv[1:]))
+    if "--защищённые" in sys.argv[1:]:
+        sys.exit(list_protected(sys.argv[1:]))
     if "--реестр" in sys.argv[1:-1]:
         sweep_networks(sys.argv[1:])
     sys.exit(sweep(sys.argv[1:]))

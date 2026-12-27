@@ -83,6 +83,7 @@ export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
 # shellcheck disable=SC1091
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$T"' EXIT
+stand_clock "$T/clock"
 
 SID="7c3e1f20-5b4a-4d8e-9f61-2a0b3c4d5e6f"
 H1="a1511aa2c0ffee001"
@@ -298,6 +299,7 @@ TG_TOKEN_FILE="/nonexistent"
 CONF
 
 stand() {  # $1 = «работа» | «пусто»: свежий LOG_DIR, карта, журнал карточки, панель
+    stand_now
     rm -rf "$T/log" "$T/state" "$T/project/.tasks"
     mkdir -p "$T/log/inbox/обработано" "$T/state/panel-state" "$A_DIR" "$T/project/.tasks/hr.b"
     : > "$T/channel.txt"; : > "$T/pane.txt"
@@ -310,8 +312,7 @@ stand() {  # $1 = «работа» | «пусто»: свежий LOG_DIR, ка�
     printf '# hr.b — журнал\n\n- Замер готов.\n%s\n\n' "$STEP" > "$T/project/.tasks/hr.b/журнал.md"
     tmux kill-session -t "$PANE" 2>/dev/null
     tmux new-session -d -x 200 -y 60 -s "$PANE" -c "$T/project" "$(stand_pane_cmd "exec $T/claude >> $T/pane.txt")"
-    sleep 0.5
-    [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
+    wait_for 60 stand_agent_up "$PANE" \
         || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }
 }
 run_warden() {
@@ -320,7 +321,8 @@ run_warden() {
         HARNESS_ACTIVE_LINE=hr PANE_ENTER_DELAY=0.2 \
         HARNESS_PANEL_STATE="$T/state/panel-state" CLAUDE_PROJECTS_DIR="$T/projects" \
         bash "$DAEMON" >> "$T/log/warden.out" 2>&1 < /dev/null
-    sleep 0.3
+    stand_pane_flush "$PANE" "$T/pane.txt"
+    stand_settle "$T/log"
 }
 report_ago() {  # $1 = секунд назад последний отчёт смены
     echo $(( $(date +%s) - $1 )) > "$T/log/last_report"

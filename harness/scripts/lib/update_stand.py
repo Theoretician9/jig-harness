@@ -48,6 +48,10 @@ def путь_плохо(текст: str) -> None:
     "обновление", КОРЕНЬ / "scripts" / "update.py")
 обновление = importlib.util.module_from_spec(спец)
 спец.loader.exec_module(обновление)
+# Идёт ли ночной прогон, знают таймер и конфиг живой машины: стенд отвечает сам, иначе весть зависела
+# бы от машины, а растяжка ловила systemctl. Саму функцию судят R2б и test_update_after_s_tail.py.
+real_night_checks_run = обновление.night_checks_run
+обновление.night_checks_run = lambda: True
 
 
 def гит(*доводы, где=None):
@@ -841,6 +845,13 @@ def main(argv: list, all_cases: list) -> int:
                 cases = shard_of(all_cases, shard)
             except ValueError:
                 print(f"--шард {shard}: нужен вид i/N, 1 <= i <= N", file=sys.stderr)
+                return 2
+        if "--случай" in argv:
+            # Мутации одного случая: проба целиком дольше предела одного запуска (MUTATION_RUN_TIMEOUT_S).
+            named = argv[argv.index("--случай") + 1:][:1]
+            cases = [case for case in all_cases if case.__name__ in named]
+            if not cases:
+                print(f"--случай {' '.join(named)}: такого случая нет", file=sys.stderr)
                 return 2
         if "--список" in argv:
             print("\n".join(case.__name__ for case in cases))

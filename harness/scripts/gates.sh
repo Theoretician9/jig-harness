@@ -297,6 +297,8 @@ done
 проверка "самотест раскладчика" bash -c 'bash "$(python3 -c "import sys; sys.path.insert(0, \"scripts/lib\"); import config; print(config.katalog_paketa())")/harness/razlozhit-harnes.sh" --selftest'
 # Стенд самотеста весит гигабайты: обрыв по timeout обязан его убирать.
 проверка "самотест раскладчика: уборка при обрыве" python3 scripts/test_layout_selftest_cleanup.py
+# Точка входа раскладчика без части обязана отказать до первой записи на каждом пути доставки.
+проверка "части раскладчика" python3 scripts/test_layout_parts.py
 # Самопроверка копии звала самотест с её PROJECT_DIR в окружении — стенд лёг в проект копии.
 проверка "самотест раскладчика: окружение вызывающего" python3 scripts/test_layout_selftest_env_project.py
 # Три несущих дефекта выпуска 0.9.3: каждый проходил ворота пакета зелёным и ронял установку с нуля.
@@ -851,6 +853,8 @@ done
 проверка "модель-шага"    python3 scripts/hooks/test_model_guard.py
 # Потолок помощников на задачу по уровню глубины (pipeline.yaml → помощники).
 проверка "потолок-помощников" python3 scripts/hooks/test_agent_budget_guard.py
+# Прежние пределы, снятые по указаниям владельца, не вернулись ни сюда, ни в пакет.
+проверка "снятые пределы" python3 scripts/test_owner_order_values.py
 проверка "конец-помощника"   python3 scripts/hooks/test_agent_finish_log.py
 # Заявка помощника на файл и предупреждение о чужой (FILE_CLAIM_* в harness.conf).
 проверка "заявка-на-файл" python3 scripts/hooks/test_file_claim_guard.py
@@ -1122,14 +1126,14 @@ if [ "${1:-}" = "--всё" ]; then
     # Пробы — на общем стенде (lib/probe_stand.sh); под меткой проб deploy.sh не пускает паспорт машины.
     проверка "стенд проб и ограда двери" bash scripts/test_probe_stand.sh
     проверка "образ выката и откат" bash scripts/test_deploy_artifact.sh
-    # Откат — только на образ «был живым» (находка sample-34 10.12): запись после зелёного health
+    # Откат — только на образ «был живым» (находка sample-35 10.12): запись после зелёного health
     # и смоука, откат читает её, сторож не даёт удалить этот образ.
     проверка "откат на образ «был живым»" bash scripts/test_deploy_live_digest.sh
     # Одна цепочка выката (спека §5.1): тесты продукта до лока и ворот, --проверка, потолки шагов
     # прода, отказ STACK_RUN_AS root. Разбор файла проверок и тестовый этап — две пробы к ней.
     проверка "этапы выката"     bash scripts/test_deploy_stages.sh
     # Живость под потолком и с фазой, подъём отката с живостью, сверка служб выката с compose
-    # (письма копий sample-34 и sample-11 21–22.11): исправный выкат не виснет и не зовётся аварией.
+    # (письма копий sample-35 и sample-11 21–22.11): исправный выкат не виснет и не зовётся аварией.
     проверка "живость и службы выката" bash scripts/test_deploy_liveness.sh
     проверка "разбор файла проверок продукта" python3 scripts/test_server_checks_lib.py
     проверка "тестовый этап двери" bash scripts/test_door_checks.sh
@@ -1194,6 +1198,7 @@ if [ "${1:-}" = "--всё" ]; then
     проверка "вид работы"       bash scripts/test_model_for.sh
     проверка "имена-задачи"     python3 scripts/test_check_file_names.py
     проверка "спутник отказов"  python3 scripts/test_inbox_digest.py
+    проверка "дверь заплат пакета" python3 scripts/test_package_patch.py
     проверка "остатки-проба"    python3 scripts/test_package_leftovers.py
     проверка "ключи-проба"      python3 scripts/test_sample_config_keys.py
     проверка "голосовые"        bash scripts/test_install_voice.sh

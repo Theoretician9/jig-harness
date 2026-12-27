@@ -2,7 +2,7 @@
 """test_dir_delete_door.py — одна дверь удаления: каталог одной кнопкой, корни те же, что у сторожа.
 
 Находки копий (С12, часть C):
-  • delete-door-deadlock (sample-28) — сторож и дверь судили по РАЗНЫМ корням: сторож брал
+  • delete-door-deadlock (sample-29) — сторож и дверь судили по РАЗНЫМ корням: сторож брал
     door_subjects.protected_roots (PROTECTED_PATHS, SECRETS_DIR и BACKUP_DIR из файлов
     install.conf и harness.conf), дверь — SECRETS_DIR с окружением поверх файла и умолчанием
     места, BACKUP_DIR только из install.conf. Файл под корнем сторожа дверь не брала, а файл
@@ -19,7 +19,9 @@
   4 — без кнопки, «Да» на файл внутри, «Да» на соседа по префиксу — каталог цел;
       сам корень и каталог глубже корня копий — отказ даже с «Да»; каталог, внутри
       которого лежит другой корень, — отказ;
-  5 — ask-consent просит кнопку на каталог под каждым корнем; на корень и не-корень — нет.
+  5 — ask-consent просит кнопку на каталог под каждым корнем; на корень и не-корень — нет;
+  6 — суд имени у сторожа и двери один: временный /tmp/…/data удаляется без кнопки, данные вне
+      корней — по кнопке, а ссылка, `..`, cd, переменная и чужая машина защиту не снимают.
 
 Стенд — свой временный каталог; боевые секреты, копии и журналы не читаются и не трогаются.
 Судье стенд приходит носителем (раннер подменяет owner_word.носитель в процессе двери).
@@ -30,6 +32,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -74,6 +77,19 @@ spec_ask = importlib.util.spec_from_file_location("ask_consent_proba", spec["ask
 ask = importlib.util.module_from_spec(spec_ask)
 spec_ask.loader.exec_module(ask)
 print(json.dumps([ask.отказ_цели(t) for t in spec["targets"]], ensure_ascii=False))
+"""
+
+
+# Вердикты сторожа одним процессом: запуск на каждую команду стоил бы минуты.
+JUDGE_RUNNER = ROOTS_RUNNER.split("guard = load")[0] + r"""
+import contextlib, io, os
+guard = load("guard_bash_proba", sys.argv[1])
+codes = []
+for cmd in json.loads(sys.argv[2]):
+    guard.ПРОВЕРЯЕМАЯ = ""
+    with contextlib.redirect_stderr(io.StringIO()):
+        codes.append(guard.check(cmd))
+print(json.dumps(codes))
 """
 
 
@@ -128,6 +144,14 @@ class Stand(base.Door):
         except (IndexError, json.JSONDecodeError):
             return {"guard": None, "door": (done.stdout + done.stderr)[-300:]}
 
+    def judge(self, commands: list[str]) -> list:
+        done = subprocess.run(["python3", "-c", JUDGE_RUNNER, str(GUARD), json.dumps(commands)],
+                              capture_output=True, text=True, env=self.env, timeout=300, cwd=self.dir)
+        try:
+            return json.loads(done.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            return [f"раннер упал: {(done.stdout + done.stderr)[-200:]}"] * len(commands)
+
     def ask_refusals(self, targets: list[Path]) -> list[str]:
         spec = dict(self.carrier, ask=str(ASK), targets=[str(t) for t in targets])
         done = subprocess.run(["python3", "-c", ASK_RUNNER, json.dumps(spec, ensure_ascii=False)],
@@ -150,7 +174,7 @@ def probe_roots(yard: Path) -> None:
 def probe_files_by_roots(yard: Path) -> None:
     print("— 2. файл под корнем сторожа дверь берёт, вне корней — нет")
     s = Stand(yard, "files")
-    target = s.put(s.protected / "sample-28.key", "ключ")
+    target = s.put(s.protected / "sample-29.key", "ключ")
     s.yes(target)
     check("2) файл под PROTECTED_PATHS по «Да» — удалён", base.OPENED, s.delete(target))
     target = s.put(s.backups / "staraya.dump", "дамп", age_days=40)
@@ -221,11 +245,133 @@ def probe_ask_consent(yard: Path) -> None:
     check("5) на корень и на путь вне корней сторожа — нельзя", [True, True], [bool(r) for r in refused])
 
 
+def probe_named_paths(yard: Path) -> None:
+    print("— 6. суд имени один: временное свободно, данные под кнопкой")
+    s = Stand(yard, "names")
+    # Вне временных корней: соседний проект со своими данными.
+    outside = Path(tempfile.mkdtemp(prefix="proba-dannye-", dir="/dev/shm")).resolve()
+    atexit.register(shutil.rmtree, outside, True)
+    live, plain = s.tree(outside / "sosed" / "data"), s.tree(outside / "sosed" / "obychnoe")
+    copy, box = s.tree(s.dir / "kopiya" / "data"), s.dir / "ssylki"
+    box.mkdir()
+    (box / "data").symlink_to(plain)          # имя данных у ссылки, за ней чужой каталог
+    (box / "sosed").symlink_to(live.parent)   # ссылка в середине пути
+    (box / "backups").symlink_to(s.backups)   # ссылка на корень защиты
+    s.tree(s.secrets / "data")
+    up = "/".join([".."] * len(copy.parts))
+    swap = f"mv {copy.parent} {copy.parent}2; ln -s {live.parent} {copy.parent}"
+    temp_backups, temp_secrets = s.dir / "vrem" / "backups", s.dir / "vrem" / "secrets"
+    s.tree(temp_backups / "data")
+    s.tree(temp_secrets)
+    kept = {
+        "данные соседнего проекта": f"rm -rf {live}",
+        "они же через find": f"find {live} -delete",
+        "корень копий": f"rm -rf {s.backups}",
+        "внутри корня секретов": f"rm -rf {s.secrets}/data",
+        "каталог, в котором лежит корень": f"rm -rf {s.dir}",
+        "ссылка с именем данных на чужой каталог": f"rm -rf {box}/data/",
+        "данные за ссылкой в середине пути": f"rm -rf {box}/sosed/data",
+        "ссылка на корень защиты": f"rm -rf {box}/backups/",
+        "`..` из временного наружу": f"rm -rf {copy}/{up}{live}",
+        "относительный путь после cd": f"cd {live.parent} && rm -rf data",
+        "относительный после cd во временное": f"cd {copy.parent} && rm -rf data",
+        "переменная в пути": f"D={copy.parent}; rm -rf $D/data",
+        "маска": f"rm -rf {copy.parent}/*/data",
+        "пути ещё нет": f"rm -rf {copy.parent}/net/data",
+        "ссылка появится в той же команде": f"rm -rf {copy}; ln -s {live} {copy}; rm -rf {copy}/",
+        "чужая машина": f"ssh srv 'rm -rf {copy}'",
+        "вложенная оболочка": f"bash -c 'rm -rf {copy}'",
+        "find по ссылкам": f"find -L {copy} -delete",
+        "список целей со входа": f"cat {copy}/a.key | xargs rm -rf",
+        "временное и данные одной командой": f"rm -rf {copy} {live}",
+        "вторая команда после удаления": f"rm -rf {copy} && ls {copy.parent}",
+        "команда перед удалением": f"sleep 5; rm -rf {copy}",
+        "перевод строки и вторая команда": f"rm -rf {copy}\nls",
+        "подмена в присваивании": f'A="$({swap})"; rm -rf {copy}',
+        "подмена в теле heredoc": f"rm -rf {copy} <<EOF\n$({swap})\nEOF",
+        "подмена в имени файла вывода": f'echo x > "$({swap})"; rm -rf {copy}',
+        "подмена в here-string": f'echo x <<< "$({swap})"; rm -rf {copy}',
+        "подмена через flock -c": f"flock /tmp/l -c '{swap}'; rm -rf {copy}",
+        "подмена в доводе обёртки": f'timeout "$({swap})" true; rm -rf {copy}',
+        "подмена в процессной подстановке": f"rm -rf {copy} <({swap})",
+        "подмена через find -exec": f"find {copy} -exec ln -s {live} {copy}/x + -delete",
+        "sudo --chroot": f"sudo --chroot=/mnt rm -rf {copy}",
+        "чужой rm через PATH": f"PATH={s.dir} rm -rf {copy}",
+        "временный backups": f"rm -rf {temp_backups}",
+        "временный secrets": f"rm -rf {temp_secrets}",
+        "data внутри временного backups": f"rm -rf {temp_backups}/data",
+    }
+    # /proc/self у судящего процесса и у rm — разные каталоги: стенд сторожа стоит в s.dir, где data временный.
+    s.tree(s.dir / "data")
+    kept |= {"путь через /proc/self/cwd": "rm -rf /proc/self/cwd/data", "он же через find": "find /proc/self/cwd/data -delete",
+             "он же через /proc/thread-self": "rm -rf /proc/thread-self/cwd/data",
+             "он же через `..`": "rm -rf /tmp/../proc/self/cwd/data"}
+    for (name, _cmd), code in zip(kept.items(), s.judge(list(kept.values()))):
+        check(f"6) {name} — отказ", 2, code)
+    free = {
+        "временный …/data": f"rm -rf {copy}",
+        "файл в нём": f"rm -f {copy}/a.key",
+        "он же через find": f"find {copy} -type f -delete",
+        "`..` внутри временного": f"rm -rf {copy.parent}/../kopiya/data",
+    }
+    for (name, _cmd), code in zip(free.items(), s.judge(list(free.values()))):
+        check(f"6) {name} — свободно", 0, code)
+    check("6) кнопку просят на данные вне корней, на временное и на ссылку — нет", [False, True, True],
+          [bool(r) for r in s.ask_refusals([live, copy, box / "data"])])
+    s.yes(plain)
+    code, _alive, _out = s.run(box / "data")
+    check("6) ссылку с именем данных дверь не берёт и по «Да» на то, что за ней", (2, True), (code, plain.is_dir()))
+    check("6) ссылку со слэшем или точкой на конце — тоже", [True, True],
+          [bool(r) for r in s.ask_refusals([f"{box}/data/", f"{box}/data/."])])
+    check("6) данные вне корней без кнопки дверь не удаляет", base.CLOSED, s.delete(live))
+    s.yes(live)
+    check("6) по «Да» — удаляет", base.OPENED, s.delete(live))
+
+
+def probe_named_guards(yard: Path) -> None:
+    print("— 7. предохранители суда имени: слепок секрета, корень внутри, рабочие места, точка монтирования")
+    outside = Path(tempfile.mkdtemp(prefix="proba-dannye-", dir="/dev/shm")).resolve()
+    atexit.register(shutil.rmtree, outside, True)
+    s = Stand(yard, "guards", protected=outside / "sosed" / "data" / "koren")
+    token = s.put(outside / "drugoj" / "secrets" / "tok", "ключ")
+    s.yes(token)
+    check("7) секрет вне SECRETS_DIR по «Да» — удалён", base.OPENED, s.delete(token))
+    shots = sorted((s.backups / "секреты-удалённые").glob("tok.*"))
+    check("7) слепок этого секрета снят", ["ключ"], [p.read_text(encoding="utf-8") for p in shots])
+    nested = s.tree(outside / "tretij" / "data" / "secrets").parent
+    s.yes(nested)
+    code, alive, _out = s.run(nested)
+    check("7) каталог данных с secrets внутри без слепка не уходит", (2, True), (code, alive))
+    s.yes(s.protected.parent)
+    code, alive, _out = s.run(s.protected.parent)
+    check("7) данные, внутри которых корень защиты, — отказ даже с «Да»", (2, True), (code, alive))
+    # Проект лежит внутри временного data: корнем защиты он не назван, но это рабочее место.
+    work = s.tree(s.dir / "rabota" / "data")
+    with (s.dir / "install.conf").open("a", encoding="utf-8") as fh:
+        fh.write(f'PROJECT_DIR="{work}/proekt"\n')
+    check("7) временный data, в котором проект, — отказ", [2], s.judge([f"rm -rf {work}"]))
+    s = Stand(yard, "above")
+    copy = s.tree(s.dir / "kopiya" / "data")
+    check("7) контроль: тот же data без корня над ним — свободно", [0], s.judge([f"rm -rf {copy}"]))
+    with (s.dir / "harness.conf").open("a", encoding="utf-8") as fh:
+        fh.write(f'PROTECTED_PATHS="{yard.parent}"\n')
+    check("7) корень защиты над рабочим местом отброшен, но бережётся", [2], s.judge([f"rm -rf {copy}"]))
+    spec = importlib.util.spec_from_file_location("door_subjects_proba", DELETE.parent / "lib" / "door_subjects.py")
+    subjects = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(subjects)
+    for name, mounts, want in (("нет", ["/", "/tmp"], True), ("на самом пути", [str(copy)], False),
+                               ("внутри него", [f"{copy}/sub"], False), ("над ним", [str(copy.parent)], False),
+                               ("не читаются", None, False)):
+        subjects._mount_points = lambda mounts=mounts: mounts
+        check(f"7) точки монтирования: {name}", want, subjects.is_disposable(str(copy), []))
+
+
 def main() -> int:
     yard = Path(tempfile.mkdtemp(prefix="proba-dir-delete-door-")).resolve()
     atexit.register(shutil.rmtree, yard, True)
     print(f"дверь: {DELETE}")
-    for probe in (probe_roots, probe_files_by_roots, probe_dirs, probe_dir_refusals, probe_ask_consent):
+    for probe in (probe_roots, probe_files_by_roots, probe_dirs, probe_dir_refusals, probe_ask_consent,
+                  probe_named_paths, probe_named_guards):
         probe(yard)
     if cases.paths == 0:
         print("ПРОБА КРАСНАЯ: ни одного пути не прогнано")

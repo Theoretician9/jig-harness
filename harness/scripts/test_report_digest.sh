@@ -288,6 +288,17 @@ digest >/dev/null
 case_check "п.8: порог из harness.conf (DIGEST_REPEAT_MAX=10) — шести мало, карточки нет" "0 да" \
     "$(key_calls report-digest:repeat:stand-demon) $([ -f "$PANEL/digest.json" ] && echo да || echo нет)"
 
+sed -i '/^DIGEST_REPEAT_MAX=/d' "$SCENE/harness.conf"
+cat > "$STAND/threshold.py" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("report_digest", sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+module.config.sample_value = lambda key: "17" if key == "DIGEST_REPEAT_MAX" else ""
+print(module.repeat_threshold())
+PYEOF
+case_check "п.8: ключа нет в harness.conf — порог из образца, своего числа в коде нет" 17 \
+    "$(env -u DIGEST_REPEAT_MAX HARNESS_CONF="$SCENE/harness.conf" python3 "$STAND/threshold.py" "$KOREN/scripts/report-digest.py" 2>&1 | tail -n1)"
+
 scene povtor-cifry 5
 hood_row harness/demons/stand_num.sh служебное "Ротация журнала: удалено 12 файлов $STAMP" "" 0 3
 hood_row harness/demons/stand_num.sh служебное "Ротация журнала: удалено 345 файлов $STAMP" "" 0 3

@@ -57,7 +57,7 @@ def потолок() -> int:
     # Разбор — общим загрузчиком: своя регулярка была десятой копией одного и
     # того же чтения (ревизия лаконичности 12.09.2026).
     значение = конф_модуль.из_файла(путь).get("DEVMAP_SUMMARY_MAX", "")
-    return int(значение) if значение.isdigit() else 1200
+    return int(значение if значение.isdigit() else конф_модуль.sample_value("DEVMAP_SUMMARY_MAX"))
 
 
 def карточки(текст: str) -> list[tuple[str, int, int]]:
@@ -284,6 +284,17 @@ def самотест() -> int:
     проба("короткую карточку не тронули", 'summary: "короткая карточка"' in новый, True)
     проба("summary пункта чек-листа не тронут", "короткий пункт чек-листа" in новый, True)
 
+    # БОЛЬНОЙ СЛУЧАЙ: ключа в конфиге нет — своё число расходилось с образцом.
+    прежний = os.environ.get("HARNESS_CONF")
+    os.environ["HARNESS_CONF"] = os.devnull
+    try:
+        образец_конфига = конф_модуль.из_файла(КОРЕНЬ / "harness" / "config" / "harness.conf")
+        проба("ключа нет — потолок из образца конфига", str(потолок()), образец_конфига["DEVMAP_SUMMARY_MAX"])
+    finally:
+        os.environ.pop("HARNESS_CONF")
+        if прежний is not None:
+            os.environ["HARNESS_CONF"] = прежний
+
     import yaml
     try:
         разобрано = yaml_fast.load(новый)
@@ -291,7 +302,7 @@ def самотест() -> int:
     except yaml.YAMLError as e:
         проба("итог остаётся валидным YAML", f"разбор упал: {e}", True)
 
-    print("САМОТЕСТ %s: 8 путей, первым — больной случай"
+    print("САМОТЕСТ %s: 9 путей, первым — больной случай"
           % ("ПРОЙДЕН" if ok else "ПРОВАЛЕН"))
     return 0 if ok else 1
 

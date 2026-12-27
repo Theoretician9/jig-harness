@@ -27,6 +27,10 @@ from selftest_cases import Cases  # noqa: E402
 
 DOOR = Path(os.environ.get("HEAVY_SLOT_PROBE_DOOR") or SCRIPTS / "lib/remote_probe.py")
 SLOT = Path(os.environ.get("HEAVY_SLOT_SH") or SCRIPTS / "heavy-slot.sh")
+# Только от вечного зависания: каждый случай ждёт события (выход, слово обёртки, билет, вызов клиента),
+# и мутант узнаётся по нему, а не по сроку. На занятой машине под nice 19 одна обёртка идёт минутами.
+HANG_SEC = 1800
+WAITS = "жду своей очереди"
 # Свои переменные стенда: в его копии runner.yaml они названы средой сессии, иначе оставили бы здесь всё.
 STAND_ENV = ("STAND_DIR", "LOG_DIR", "HARNESS_INSTALL_CONF", "HARNESS_CONF", "HARNESS_RELEASE_MARK", "HARNESS_TASK",
              "HARNESS_CHECKS_SLICE_CGROUP_FILE")
@@ -46,9 +50,16 @@ plan = json.loads((stand / "plan").read_text())
 done = sum("команда" in json.loads(l) for l in open(stand / "calls")) if (stand / "calls").exists() else 0
 step = plan[min(done, len(plan) - 1)]
 stage = json.loads(args["--ступени"])[0]
-note(команда=stage["команда"], потолок=stage["потолок_с"], ждать=args["--ждать-места"])
+note(команда=stage["команда"], потолок=stage["потолок_с"], ждать=args["--ждать-места"],
+     билет=args.get("--билет", ""), вне=args.get("--вне-очереди", ""))
+# Как настоящий: отказ оставляет билет назвавшегося в очереди клиента, взятое место его снимает.
+line = stand / "state/runner/очередь"; line.mkdir(parents=True, exist_ok=True)
+ticket = line / f"{0 if args.get('--вне-очереди') else 1}-{args['--билет']}"
+if step["код"] in (10, 12) and not step.get("место"): ticket.touch()
+else: ticket.unlink(missing_ok=True)
 if step.get("место", step["код"] in (0, 11)): Path(args["--знак-места"]).write_text("место")
-time.sleep(step.get("спать", 0))
+if step.get("спать"):
+    time.sleep(step["спать"]); note(конец=1)  # не снятый досыпает и признаётся
 while step.get("до_знака") and not (stand / "go").exists(): time.sleep(0.1)
 if step["код"] in (0, 11):
     out = Path(args["--итог-в"]); out.mkdir()
@@ -63,6 +74,7 @@ FRESH = "import os, sys\nopen(os.environ['STAND_DIR'] + '/here', 'a').write(' '.
 class Stand:
     def __init__(self, root: Path, kinds: str):
         self.root, self.tree, self.log = root, root / "tree", root / "log"
+        self.started, self.words = 0, {}
         for folder in ("scripts", "harness/config", "sub"):
             (self.tree / folder).mkdir(parents=True)
         self.log.mkdir()
@@ -83,7 +95,7 @@ class Stand:
         subprocess.run(["git", "init", "-q", str(self.tree)], check=True, env=self.env)
         subprocess.run(["git", "-C", str(self.tree), "add", "-A"], check=True, env=self.env)
         (self.tree / "scripts/test_untracked.py").write_text("", encoding="utf-8")
-        (root / "install.conf").write_text(f'LOG_DIR="{self.log}"\n', encoding="utf-8")
+        (root / "install.conf").write_text(f'LOG_DIR="{self.log}"\nSTATE_DIR="{root}/state"\n', encoding="utf-8")
         (root / "harness.conf").write_text(
             f'HEAVY_SLOTS=1\nHEAVY_SLOT_RELEASE_SHARE=0\nREMOTE_RUNNER="r@stand.example"\nRUNNER_KINDS="{kinds}"\n',
             encoding="utf-8")
@@ -100,17 +112,25 @@ class Stand:
         (self.root / "plan").write_text(json.dumps(steps), encoding="utf-8")
 
     def start(self, *command: str, keys: tuple = ()) -> subprocess.Popen:
-        return subprocess.Popen(["bash", "scripts/heavy-slot.sh", *keys, "--", *command], cwd=self.tree, env=self.env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.started += 1
+        words = self.root / f"слова-{self.started}"
+        with open(words, "w", encoding="utf-8") as stderr:
+            proc = subprocess.Popen(["bash", "scripts/heavy-slot.sh", *keys, "--", *command], cwd=self.tree, env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr, text=True)
+        self.words[proc.pid] = words
+        return proc
 
-    def run(self, *command: str, keys: tuple = ()) -> tuple[int, str]:
+    def said(self, proc: subprocess.Popen, phrase: str) -> bool:
+        return phrase in self.words[proc.pid].read_text(encoding="utf-8")
+
+    def run(self, *command: str, keys: tuple = (), stuck: str = "") -> tuple[int, str]:
+        """Код и вывод обёртки. stuck — слова, после которых ясно, что она встала там, где должна пройти."""
         proc = self.start(*command, keys=keys)
-        try:
-            out, _ = proc.communicate(timeout=120)
-        except subprocess.TimeoutExpired:  # стоит в очереди там, где должна была пройти
+        if stuck and self.until(lambda: proc.poll() is not None or self.said(proc, stuck)) and proc.poll() is None:
             proc.terminate()
             proc.communicate()
-            return -1, "не дождались"
+            return -1, "встала"
+        out, _ = proc.communicate(timeout=HANG_SEC)
         return proc.returncode, out
 
     def lines(self, name: str) -> list[str]:
@@ -126,7 +146,7 @@ class Stand:
         return [row["data"] for row in rows if row["event"] == name]
 
     def until(self, ready) -> bool:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + HANG_SEC
         while not ready() and time.monotonic() < deadline:
             time.sleep(0.1)
         return bool(ready())
@@ -136,6 +156,10 @@ class Stand:
         proc = self.start("sleep", "300")
         self.until(lambda: any(self.log.glob("heavy-slots/1.who")))
         return proc
+
+    def asked(self) -> list[str]:
+        """Билеты, оставшиеся в очереди клиента второго сервера."""
+        return [path.name for path in (self.root / "state/runner/очередь").glob("*")]
 
     def tickets(self) -> int:
         return len(list((self.log / "heavy-slots/queue").glob("[0-9]*")))
@@ -151,6 +175,7 @@ def judge_cases(check, st: Stand) -> None:
         return "едет" if done.returncode == 0 else done.stdout.strip() or done.stderr[-300:]
 
     tree = str(st.tree)
+    git_programs = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()
     for name, command in {
             "новая проба": PROBE,
             "под timeout, env и python3 -B": ("timeout", "-k", "5", "60s", "env", "A=1", "python3", "-B", PROBE[1], "--случай", "К1"),
@@ -176,7 +201,15 @@ def judge_cases(check, st: Stand) -> None:
     for name, env, said in (
             ("переменную, которую читает код дерева, туда не везут", {"THING_UNDER_TEST": "3"}, "THING_UNDER_TEST"),
             ("переменная с путём этой машины", {"HARNESS_THING": "/tmp/мутант"}, "HARNESS_THING"),
-            ("чужой HOME", {"HOME": "/tmp/дом"}, "HOME")):
+            ("чужой HOME", {"HOME": "/tmp/дом"}, "HOME"),
+            ("подставные программы в PATH", {"PATH": f"/tmp/подставные:{st.env['PATH']}"}, "PATH подменён"),
+            ("программы дерева в PATH", {"PATH": f"{st.env['PATH']}:{tree}/bin"}, "PATH подменён"),
+            ("BASH_ENV", {"BASH_ENV": "/dev/null"}, "BASH_ENV"),
+            ("LD_PRELOAD", {"LD_PRELOAD": "libc.so.6"}, "LD_PRELOAD"),
+            ("LD_AUDIT", {"LD_AUDIT": "нет.so"}, "LD_AUDIT"),
+            ("GIT_EXEC_PATH", {"GIT_EXEC_PATH": git_programs}, "GIT_EXEC_PATH"),
+            ("PYTHONHOME", {"PYTHONHOME": sys.prefix}, "PYTHONHOME"),
+            ("подменённая функцией оболочки программа", {"BASH_FUNC_git%%": "() { command git \"$@\"; }"}, "BASH_FUNC_git")):
         got = verdict(*PROBE, **env)
         check(f"(среда) {name} — остаётся, имя названо", said, said if said in got else got)
     check("(среда) переменная, которой код не знает, и та, что едет сама, не держат", "едет",
@@ -222,6 +255,7 @@ def run_cases(check, st: Stand) -> None:
     check("(связь) пропала на прогоне — проба идёт здесь", (0, [""]), (st.run(*PROBE)[0], st.lines("here")))
     st.plan({"код": 12})
     check("(занято) там мест нет, здесь есть — идёт здесь", (0, [""]), (st.run(*PROBE)[0], st.lines("here")))
+    check("(ушёл) место нашлось здесь — билета в очереди второго сервера нет", [], st.asked())
     st.plan({"код": 0})
     st.run("python3", "scripts/build-thing.py")
     st.run(*PROBE, keys=("--не-дольше", "5"))
@@ -230,7 +264,7 @@ def run_cases(check, st: Stand) -> None:
           any("не проба" in row["причина"] for row in st.events("heavy.slot-place")))
     check("(ключ) чужой ключ — отказ, а не место в очереди", 2,
           subprocess.run(["bash", "scripts/heavy-slot.sh", "--help"], cwd=st.tree, env=st.env,
-                         capture_output=True, timeout=60).returncode)
+                         capture_output=True, timeout=HANG_SEC).returncode)
 
 
 def queue_cases(check, st: Stand) -> None:
@@ -238,24 +272,50 @@ def queue_cases(check, st: Stand) -> None:
     stuck = st.start("sleep", "0")
     st.until(lambda: st.tickets() == 1)
     st.plan({"код": 0})
-    check("(очередь) непереносимая впереди и занятое место здесь едущую не держат", 0, st.run(*PROBE)[0])
+    passed = st.run(*PROBE, stuck=WAITS)[0]
+    check("(очередь) непереносимая впереди и занятое место здесь едущую не держат", 0, passed)
+    if passed != 0:  # следующие едущие встали бы там же, и ждать их вызовов незачем
+        for proc in (holder, stuck):
+            proc.terminate()
+        return
     st.plan({"код": 12}, {"код": 0})
     check("(очередь) там освободилось — ждущий уезжает", (0, [], 2),
-          (st.run(*PROBE)[0], st.lines("here"), len(st.calls())))
+          (st.run(*PROBE, stuck="не дал итога")[0], st.lines("here"), len(st.calls())))
     st.plan({"код": 10, "место": True, "до_знака": True}, {"код": 10})
     first = st.start(*PROBE, "первая")
     st.until(lambda: len(st.calls()) == 1)
     second = st.start(*PROBE, "вторая")
     # Обрыв первой — только когда вторая уже встала сюда: иначе порядок решила бы нагрузка машины.
     st.until(lambda: st.tickets() == 2 and not list((st.log / "heavy-slots/queue").glob("*.r.*")))
+    check("(ушёл) ждущий остался здесь насовсем — его билета там уже нет", [], st.asked())
     (st.root / "go").touch()
     returned = st.until(lambda: st.tickets() == 3)
     holder.terminate()
     for proc in (holder, stuck, first, second):
-        proc.communicate(timeout=120)
+        proc.communicate(timeout=HANG_SEC)
     check("(очередь) вернувшаяся после обрыва стоит по прежнему времени прихода", (True, ["первая", "вторая"]),
           (returned, st.lines("here")))
     check("(очередь) билетов не осталось", 0, st.tickets())
+
+
+def first_cases(check, st: Stand) -> None:
+    holder = st.hold()
+    st.plan({"код": 12})
+    ordinary = st.start(*PROBE, "первая")
+    st.until(st.calls)
+    urgent = st.start(*PROBE, "вне", keys=("--вне-очереди", "выпуск стоит"))
+    st.until(lambda: st.said(urgent, WAITS))  # спрашивает там раньше, чем говорит это
+    calls = st.calls()
+    holder.terminate()
+    for proc in (holder, ordinary, urgent):
+        proc.communicate(timeout=HANG_SEC)
+    check("(вне) первоочередная впереди и здесь, и там; причина ушла клиенту", (["вне", "первая"], "выпуск стоит"),
+          (st.lines("here"), calls[-1]["вне"] if calls else None))
+    check("(вне) билет клиенту — время прихода и pid обёртки", [str(ordinary.pid)],
+          list({row["билет"].rsplit("-", 1)[-1] for row in calls if not row["вне"]}))
+    check("(вне) причина в журнале", ["выпуск стоит"],
+          [row["вне_очереди"] for row in st.events("heavy.slot-place") if row.get("вне_очереди")])
+    check("(вне) без причины — отказ", 2, st.run(*PROBE, keys=("--вне-очереди", ""))[0])
 
 
 def signal_cases(check, st: Stand) -> None:
@@ -266,7 +326,7 @@ def signal_cases(check, st: Stand) -> None:
         time.sleep(1)
         proc.send_signal(number)
         told = st.until(lambda: len(st.calls()) == 2)
-        proc.wait(60)
+        proc.wait(HANG_SEC)
         check(f"(сигнал) {name} — клиент получил TERM, здесь проба не шла", (True, {"сигнал": 15}, code, []),
               (told, st.calls()[-1], proc.returncode, st.lines("here")))
 
@@ -279,7 +339,7 @@ def closed_cases(check, st: Stand) -> None:
 def main() -> int:
     cases = Cases()
     wanted = sys.argv[1:]
-    for group, kinds in ((judge_cases, "пробы"), (run_cases, "ворота пробы"), (queue_cases, "пробы"),
+    for group, kinds in ((judge_cases, "пробы"), (run_cases, "ворота пробы"), (queue_cases, "пробы"), (first_cases, "пробы"),
                          (signal_cases, "пробы"), (closed_cases, "ворота")):
         if wanted and group.__name__ not in wanted:
             continue

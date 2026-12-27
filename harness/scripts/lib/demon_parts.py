@@ -22,13 +22,18 @@ PARTS = {"harness/demons/session-warden.sh": "scripts/lib/warden_*.sh",
 # (all_parts, fold, inline) они чужие; им нужны выбор проверок и ключ кэша: правка части — правка входа.
 PY_PARTS = {"scripts/update.py": "scripts/lib/updater_*.py",
             "scripts/merge-queue.py": "scripts/lib/merge_queue_*.py"}
+# Раскладчик живёт только в пакете, а его части — в scripts/lib проекта и пакета. Корень для него — каталог
+# harness пакета; в проекте файла нет, поэтому гейты, обходящие PARTS, его точку входа не ищут,
+# а пробы его частей названы в release-train.yaml, «входы_проб».
+PACKAGE_PARTS = {"razlozhit-harnes.sh": "scripts/lib/layout_*.sh"}
+PACKAGE_LOADER = "layout_parts.sh"   # точка входа зовёт его одного, а он — все прочие части
 # Каталог своих скриптов точка входа зовёт по-своему: publish.sh держит его в SCRIPTS_REAL с давних пор.
 SOURCE_LINE = re.compile(r'^\s*source "\$(?:HARNESS_SCRIPTS|SCRIPTS_REAL)/lib/([\w.]+)"\s*$')
 
 
 def parts_of(root: Path, entry: str) -> list[Path]:
     """Части точки входа по порядку имён; у неразрезанного файла — пусто."""
-    pattern = PARTS.get(entry) or PY_PARTS.get(entry)
+    pattern = {**PARTS, **PY_PARTS, **PACKAGE_PARTS}.get(entry)
     return sorted(Path(root).glob(pattern)) if pattern else []
 
 
@@ -88,9 +93,12 @@ def inline(root: Path, entry: str) -> str:
 def text_at(path: Path) -> str:
     """Текст файла по пути; у точки входа — с частями из её же дерева: копия дерева судит свои части."""
     posix = Path(path).as_posix()
-    entry = next((e for e in PARTS if posix.endswith("/" + e)), None)
-    if entry is None:
-        return Path(path).read_text(encoding="utf-8", errors="replace")
+    entry = next((e for e in {**PARTS, **PACKAGE_PARTS} if posix.endswith("/" + e)), None)
+    if entry not in PARTS:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        called = entry and PACKAGE_LOADER in text
+        parts = parts_of(Path(path).parent, entry) if called else []
+        return "".join([*(p.read_text(encoding="utf-8", errors="replace") for p in parts), text])
     return inline(Path(posix[:-len(entry)]), entry)
 
 

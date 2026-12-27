@@ -48,6 +48,24 @@ atexit.register(shutil.rmtree, os.environ["PANEL_STATE_DIR"], True)
 доустановка = importlib.util.module_from_spec(спец)
 спец.loader.exec_module(доустановка)
 
+import contextlib                                           # noqa: E402
+sys.path.insert(0, str(КОРЕНЬ / "scripts" / "lib"))
+import machine_stubs                                        # noqa: E402
+LIVE_CRONTAB = machine_stubs.live_crontab()
+
+
+@contextlib.contextmanager
+def stubbed_machine(folder: Path):
+    """Подставы команд машины первыми в PATH. Расписание живёт по пользователю, а не по HOME,
+    и с живым crontab main() стенду отказывает раньше того, что судит случай."""
+    saved = os.environ["PATH"]
+    os.environ["PATH"] = f"{machine_stubs.place(folder / 'машина')}:{saved}"
+    try:
+        yield
+    finally:
+        os.environ["PATH"] = saved
+
+
 ЗАДАНИЯ = [
     {"имя": "старый", "расписание": "0 3 * * *",
      "команда": "harness/demons/старый.sh", "журнал": "старый.log"},
@@ -470,7 +488,8 @@ with tempfile.TemporaryDirectory() as врем:
     доустановка.HARNESS_CONF = str(конф)
     доустановка._расписание_сейчас = lambda: ""        # заданий нет → запись нужна
     try:
-        код = доустановка.main([])
+        with stubbed_machine(двор):
+            код = доустановка.main([])
     finally:
         доустановка.subprocess.run = было_run
         доустановка.конф_модуль.heartbeat_dir = было_hb
@@ -738,7 +757,7 @@ def прогон_main(пакет: Path, проект: Path, доводы: list, 
     вывод = io.StringIO()
     try:
         # stderr в тот же вывод: отказ («пакет не прочитан») вправе идти в любой поток.
-        with contextlib.redirect_stdout(вывод), contextlib.redirect_stderr(вывод):
+        with stubbed_machine(проект.parent), contextlib.redirect_stdout(вывод), contextlib.redirect_stderr(вывод):
             код = доустановка.main(доводы)
     finally:
         доустановка.subprocess.run = было_run
@@ -1508,7 +1527,8 @@ def run_with_switch(value: str | None, equals: str = None, sample: str = None,
         hooks_saved = vars(доустановка).get("install_git_hooks")
         доустановка.install_git_hooks = lambda *a, **k: []
         try:
-            code = доустановка.main([])
+            with stubbed_machine(Path(tmp)):
+                code = доустановка.main([])
         finally:
             vars(доустановка).pop("install_git_hooks")
             if hooks_saved:
@@ -1982,7 +2002,7 @@ def run_main_on_empty_cron(argv: list) -> tuple:
         os.environ["PROJECT_DIR"] = str(tmp / "proj")
         out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            with stubbed_machine(tmp), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 code = доустановка.main(argv)
         finally:
             for owner, attr, value in saved.values():
@@ -2499,6 +2519,8 @@ def main_зовёт_добавку():
 случай("ПАМЯТЬ: после отказа шины повтор снова зовёт daemon-reload", повтор_после_отказа)
 случай("ПАМЯТЬ: таймаут, нет systemctl, отказ записи — словами, обновление не падает", беда_возвращается_словами)
 случай("ПАМЯТЬ: main зовёт добавку, --показать — нет", main_зовёт_добавку)
+случай("живое расписание до и после прогона одно", lambda: (
+    machine_stubs.live_crontab() == LIVE_CRONTAB, "crontab пользователя изменился за время прогона"))
 
 print(f"ДОУСТАНОВКА: путей {путей}, неудач {неудач}")
 if неудач:

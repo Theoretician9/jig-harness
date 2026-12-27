@@ -17,7 +17,8 @@
 # Коды возврата: 0 — доставлено; 1 — сбой связи/API, неподтверждённая доставка
 # или ошибка вызова; 3 — придержано лимитом или глушением без досыла; 4 — отказ правил
 # переписки (текст не годится или вложение больше предела ATTACHMENT_MAX_MB). Звонящий должен отличить «перепиши текст» от
-# «канал лёг, повтори»; отказ правил пишет строку и в tg_failures.log.
+# «канал лёг, повтори»; отказ правил пишет в tg_failures.log правило и отправителя, а за
+# отвергнутый сигнал демона владельцу уходит короткая запасная весть.
 #
 # Токен — из файла TG_TOKEN_FILE (install.conf), в командной строке не светится.
 # Чем доказывается на живом: отправка при принятии канала (01-SPEC §7) и
@@ -219,11 +220,14 @@ verdict() {  # ответ-api, что-отправляли
     [ "${STATUS_DOOR:-0}" = 1 ] && [ "${STATUS_WORDS:-0}" = 0 ] && GUARD_ARGS=(--статус)
     if [ "${STATUS_WORDS:-0}" = 1 ] && ! статус_словами_полон "$1"; then
         echo "[переписка] статус словами — три части: Сделано / Делается / Дальше" >&2
+        REFUSED_RULE="статус без трёх частей"
         return 1
     fi
     REMARKS=$(printf '%s' "$1" | python3 "$GUARD" "${GUARD_ARGS[@]}") || rc=$?
     [ -n "$REMARKS" ] && printf '%s\n' "$REMARKS" >&2
     if [ "$rc" != 0 ]; then
+        REFUSED_RULE=$(sed -n 's/^\[правило\] //p' <<< "$REMARKS")
+        REFUSED_RULE="${REFUSED_RULE:-сторож не назвал (код $rc)}"
         echo "tg_send: ОТКАЗ — сообщение нарушает правила переписки (владелец 11.09.2026)." >&2
         echo "  Перепиши: итог и числа в канал, разбор своих действий — в память и журнал." >&2
         echo "  Документ длиннее потолка отправляй вложением ВМЕСТЕ с подписью:" >&2
@@ -601,6 +605,7 @@ TASK_KEY=""
 KIND=""
 KIND_GIVEN=0
 PENDING_KEY=""
+REFUSED_ATTACHMENT=0
 for A in "$@"; do
     if [ -n "$PENDING_KEY" ]; then
         case "$PENDING_KEY" in
@@ -631,12 +636,37 @@ case "$PENDING_KEY" in
 esac
 [ ${#ARGS[@]} -gt 0 ] && set -- "${ARGS[@]}" || set --
 RULES_REFUSAL_CODE=4
+# Правило последнего отказа: пишет проверить_правила, читает отказ_правил.
+REFUSED_RULE=""
 отказ_правил() {  # $1 = причина (без неё — отказ по тексту)
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     jq -cn --arg ts "$(date -Is)" \
         --arg why "${1:-отказ правил переписки (текст не годится, канал исправен)}" \
-        '{ts:$ts, script:"tg_send", why:$why}' | mask_row >> "$FAIL_LOG" 2>/dev/null || true
+        --arg rule "${REFUSED_RULE:-${1:-}}" --arg sender "${HARNESS_SENDER:-не назван}" \
+        '{ts:$ts, script:"tg_send", why:$why, rule:$rule, sender:$sender}' | mask_row >> "$FAIL_LOG" 2>/dev/null || true
+    tell_refused_signal || true
     exit "$RULES_REFUSAL_CODE"
+}
+# Демоны глотают вывод и код двери, поэтому об отвергнутом сигнале говорит она сама.
+# Эти отправители по коду 4 шлют тот же текст вложением — им весть нужна, только когда
+# отвергнуто и вложение.
+DOC_SENDERS="heartbeat-watch memory-revision product-health server-hygiene session-warden stack-watch"
+REFUSAL_WINDOW_MIN=60
+tell_refused_signal() {
+    local name told
+    case "${HARNESS_SENDER:-}" in harness/demons/*) ;; *) return 0 ;; esac
+    # Запасную весть тоже отвергли: вторая была бы такой же.
+    [ -z "${HARNESS_REFUSAL_FALLBACK:-}" ] || return 0
+    name=$(basename "${HARNESS_SENDER%.*}")
+    if [ "$REFUSED_ATTACHMENT" = 0 ]; then
+        case " $DOC_SENDERS " in *" $name "*) return 0 ;; esac
+    fi
+    # Демон, не дождавшийся кода 0, повторяет тот же текст каждым кругом: весть раз в час.
+    told="$LOG_DIR/tg_send.$name.told"
+    [ -z "$(find "$told" -mmin "-$REFUSAL_WINDOW_MIN" 2>/dev/null)" ] || return 0
+    HARNESS_REFUSAL_FALLBACK=1 bash "$0" "${LIMIT_FLAGS[@]}" --вид авария \
+        "Сигнал $name отвергнут правилами переписки, подробности у агента." >&2 || return 0
+    : > "$told"
 }
 # Вид и маршрут решает ОДИН вызов таблицы (не названный вид — умолчание звонящего).
 # Вид, которого нет в таблице, отвергается ДО задачи и ДО развилки --file:
@@ -866,11 +896,13 @@ if [ $# -gt 1 ] && [ "${1:-}" != "--file" ]; then
     fi
     case "$2" in
         --*) echo "tg_send: ОТКАЗ — незнакомый флаг «$2» после текста; известны: --file /путь [--caption «подпись»]" >&2
+             REFUSED_RULE="незнакомый флаг после текста"
              отказ_правил ;;
     esac
 fi
 RULES_TEXT="${1:-}"
 if attachment_flag "${1:-}"; then
+    REFUSED_ATTACHMENT=1
     # Подпись — тот же текст владельцу: вопрос о «да» вложением не обходит сторожа.
     RULES_TEXT=""
     [ "${3:-}" = "--caption" ] && RULES_TEXT="${4:-}"

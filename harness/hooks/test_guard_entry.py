@@ -7,8 +7,9 @@
   тот же суд: вердикты и тексты хука и прямого запуска сторожа равны;
   сломан или завис сторож, его библиотека или вход: Bash — отказ с порядком починки, Read файлов
     сторожа открыт, прочий закрыт; после записи целого файла команда проходит;
+  срок суда: его задаёт команда хука, и по нему сторож судит по словам; число не разобралось — отказ;
   собранный код: вход не читает и не пишет .pyc сторожа, подложенный запрета не снимает;
-  настройки: оба хука сторожа несут onFailure: block.
+  настройки: оба хука сторожа несут onFailure: block, сроки суда, входа и хука вложены с запасом.
 
 Двери мутаций: GUARD_ENTRY_UNDER_TEST, GUARD_REPAIR_UNDER_TEST, GUARD_BASH_UNDER_TEST — копии файлов.
 Итог: «итог: N случаев, плохо M», код 0/1.
@@ -124,9 +125,15 @@ def main() -> int:
     print("— настройки хуков")
     check("сторож стоит на двух matcher одной командой", len(hooks) == 2 and len({h["command"] for h in hooks}) == 1, str(hooks))
     check("оба несут onFailure: block", all(h.get("onFailure") == "block" for h in hooks), str(hooks))
-    limit = re.search(r"\btimeout (\d+) ", hooks[0]["command"])
-    check("срок входа короче предела хука на 3 с", bool(limit) and int(limit.group(1)) + 3 <= hooks[0]["timeout"], str(limit))
-    hook, guard = ["sh", "-c", patient(r"\btimeout \d+ ", f"timeout {PATIENCE} ", hooks[0]["command"])], HOOKS / "guard_bash.py"
+    limits = re.search(r"\btimeout (\d+) .*/guard_bash\.py (\d+);", hooks[0]["command"])
+    outer, inner = map(int, limits.groups()) if limits else (0, 0)
+    check("срок входа короче предела каждого хука на 3 с", bool(outer) and all(outer + 3 <= h["timeout"] for h in hooks), str(hooks))
+    # Суд по словам и запись отказа идут уже после срока суда: тем же голодным процессом.
+    check("срок суда короче срока входа на 5 с", bool(inner) and inner + 5 <= outer, str(limits))
+    # 27.12 при очереди до 83 задач на 8 ядрах вход получал 5–10 % ядра, а нужно ему 1,2 с процессора.
+    check("срок суда не меньше 24 с: вход доживает до суда и на 5 % ядра", inner >= 24, str(limits))
+    slow = patient(r"\btimeout \d+ ", f"timeout {PATIENCE} ", hooks[0]["command"])
+    hook, guard = ["sh", "-c", re.sub(r"(/guard_bash\.py) \d+;", rf"\1 {PATIENCE};", slow)], HOOKS / "guard_bash.py"
     guard.write_text(patient(r"(?m)^СРОК_СУДА_СЕК = \d+$", f"СРОК_СУДА_СЕК = {PATIENCE}",
                              guard.read_text(encoding="utf-8")), encoding="utf-8")
 
@@ -136,6 +143,24 @@ def main() -> int:
                     "rm -rf /opt/app/data", "ls /opt/app/data", "printf '%s\\n' \"a\\\\b\" 'c d'"):
         direct, through = (run(c, call("Bash", command=command)) for c in ([sys.executable, str(guard)], hook))
         check(f"вердикт прежний ({direct[0]}): {command}", direct == through, f"{direct} против {through}")
+
+    # Равенство вердиктов не говорит, каким он обязан быть: правила окружения судятся и по коду.
+    for want, command in ((2, "docker exec app env"), (2, "docker inspect app"), (2, "podman exec app printenv API_KEY"),
+                          (2, "docker-compose exec api env"), (2, "cat /proc/1/environ"), (2, 'echo "$(docker exec app env)"'),
+                          (2, "docker ps -q | xargs docker inspect"), (2, "docker compose config"), (2, "docker compose run --rm api env"),
+                          (0, "docker inspect app &>/dev/null"), (0, "docker compose config --services"),
+                          (0, "docker exec app env | cut -d= -f1"), (0, "docker inspect -f '{{.State.Status}}' app")):
+        got, said = run(hook, call("Bash", command=command))
+        check(f"окружение через вход: {command} — код {want}", got == want, f"код {got}: {said}")
+
+    print("— срок суда из команды хука")
+    for name, term, command, want, word in (
+            ("вышел: необратимое — отказ по словам", "0", "dropdb prod", 42, "не успел рассудить команду за 0 с"),
+            ("вышел: обычная команда идёт", "0", "echo привет", 40, ""),
+            ("не вышел: полный суд", str(PATIENCE), "docker compose restart api", 42, "НЕ пересобирает образ"),
+            ("не число: отказ", "скоро", "echo привет", 42, "ValueError")):
+        got, said = run([sys.executable, str(HOOKS / "guard_entry.py"), str(guard), term], call("Bash", command=command))
+        check(f"срок {name}", got == want and word in said, f"код {got}: {said}")
 
     print("— собранный код")
     check("вход не пишет .pyc сторожа", not list(HOOKS.glob("__pycache__/guard_bash*")), str(list(HOOKS.glob("__pycache__/*"))))
@@ -150,6 +175,15 @@ def main() -> int:
     got, said = run(hook, call("Bash", command="docker compose restart api"))
     check("подложенный .pyc сторожа запрета не снимает", got == 2, f"код {got}: {said}")
     planted.unlink()
+
+    print("— временный data через вход")
+    temp = YARD / "kopiya" / "data"
+    temp.mkdir(parents=True)
+    # YARD хранит журналы стенда, а kopiya лежит рядом с ними: рабочего места в ней нет.
+    for want, command in ((0, f"rm -rf {temp}"), (0, f"find {temp} -delete"), (2, f"rm -rf {temp} && ls"),
+                          (2, f'A="$(ln -s /opt {temp})"; rm -rf {temp}'), (2, f"rm -rf {temp}/net"), (2, "rm -rf /opt/app/data")):
+        got, said = run(hook, call("Bash", command=command))
+        check(f"временный data через вход: {command.replace(str(YARD), '…')} — код {want}", got == want, f"код {got}: {said}")
 
     print("— сломанный или зависший сторож чинится без Bash")
     entry, lib = HOOKS / "guard_entry.py", LIB / "config.py"

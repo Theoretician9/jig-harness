@@ -3,7 +3,7 @@
 # test_backup_product_db.sh — проба: ночной backup.sh снимает базу продукта и
 # при пустом BACKUP_DBS, а двоичный дамп (pg_dump -Fc) не зовёт оборванным.
 #
-# Зачем. Находка копии sample-34: продукт работал, BACKUP_DBS был пуст, и демон 12
+# Зачем. Находка копии sample-35: продукт работал, BACKUP_DBS был пуст, и демон 12
 # суток писал «продукт ещё не начат» — ночная копия была без базы, а метка
 # присмотра стояла. Команда дампа у копии уже была названа данными установки:
 # STACK_DB_DUMP_CMD (дамп перед миграциями) или служба postgres в compose
@@ -35,7 +35,7 @@ trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$T/h/scripts/lib/"
 cp "$KOREN/scripts/stack-template.py" "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
 # Маски дампов выката backup.sh берёт из реестра: без него прогон неудачен.
 cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
@@ -123,7 +123,7 @@ show_out() { printf '%s\n' "$OUT" | tail -6 | sed 's/^/        | /'; }
 
 echo "--- база продукта в ночной копии и вид дампа ($MECHANISM)"
 
-# 1. БОЛЬНОЙ (sample-34): BACKUP_DBS пуст, команда дампа базы названа ключом
+# 1. БОЛЬНОЙ (sample-35): BACKUP_DBS пуст, команда дампа базы названа ключом
 # STACK_DB_DUMP_CMD — ночная копия обязана нести дамп базы, а не «продукт не начат».
 S=$(stand s1 "" "cat $T/src/pg.dump" нет)
 run_bs "$S"

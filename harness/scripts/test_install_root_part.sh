@@ -293,7 +293,7 @@ for door in /usr/local/sbin/harness-run-in-checks /usr/local/lib/harness/tmp-swe
 done
 
 # ── Д: каталог аккаунтов доезжает до копии старого образца ──
-# Копии до 11.11 (sample-34, sample-28) ставились без $STATE_DIR/account, а обновление шаг 1
+# Копии до 11.11 (sample-35, sample-29) ставились без $STATE_DIR/account, а обновление шаг 1
 # по штампу пропускает: `account-switch.py --профиль-добавить` там отказывал.
 # STATE_DIR принадлежит root, агент сам каталог не заведёт — его доводит шаг 1б
 # (каждый прогон, и --resume тоже).

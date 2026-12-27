@@ -116,6 +116,16 @@
   - harness/scripts/lib/updater_rollback.py
   - harness/scripts/lib/updater_snapshots.py
   - harness/scripts/lib/updater_version.py
+  - harness/razlozhit-harnes.sh
+  - harness/scripts/lib/layout_finish.sh
+  - harness/scripts/lib/layout_parts.sh
+  - harness/scripts/lib/layout_plan.sh
+  - harness/scripts/lib/layout_selftest_door.sh
+  - harness/scripts/lib/layout_selftest_first.sh
+  - harness/scripts/lib/layout_selftest_history.sh
+  - harness/scripts/lib/layout_selftest_manifest.sh
+  - harness/scripts/lib/layout_selftest_removal.sh
+  - harness/scripts/lib/layout_selftest_rollback.sh
   - harness/config/public-build.yaml
   - harness/config/model-artifacts.yaml
   - harness/self/core.json

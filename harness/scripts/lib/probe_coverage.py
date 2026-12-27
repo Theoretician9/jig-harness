@@ -46,6 +46,23 @@ def covered_probes(mutations: Path, invariants: Path) -> set[str] | None:
     return named
 
 
+def unpaired_records(mutations: Path, invariants: Path) -> list[str]:
+    """Записи, где мутаций и названных случаев разное число: «ключ: мутаций N, случаев M».
+
+    Прибор (mutation-probe.sh) бросает такую запись целиком, и её проба остаётся без суда,
+    хотя запись стоит в носителе и покрытие её засчитывает.
+    """
+    def count(value) -> int:
+        return len(value) if isinstance(value, list) else int(value is not None)
+
+    records = list((_load(mutations).get("пробы") or {}).items())
+    records += [(item.get("id"), item) for item in _load(invariants).get("инварианты") or []]
+    sizes = [(key, count((record or {}).get("мутация")), count((record or {}).get("мутация_случай")))
+             for key, record in records]
+    return [f"{key}: мутаций {edits}, случаев {cases}" for key, edits, cases in sizes
+            if edits and edits != cases]
+
+
 def declared_exceptions(mutations: Path) -> dict:
     """Ключ верхнего уровня `без_мутаций`: путь или каталог с `/` на конце → причина."""
     if not mutations.exists():

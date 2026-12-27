@@ -9,6 +9,8 @@
 
     stop-line.py --источник ночной --sha S --чисто true|false --журнал J
                  [--живой-журнал L]
+    stop-line.py --открытые                  # имена проверок с открытой тревогой, по строке
+    stop-line.py --только-гасить --журнал J  # узкий прогон: зелёные гасит, карточек и строки итога нет
 
 Вывод — одна строка «стоп-линия: красных N, переходов T, заведено A,
 повторов P, снято R, массовое M». Код 0; 1 — писатель тревог отказал;
@@ -42,6 +44,12 @@ VERDICT = re.compile(r"^  (ок|ПЛОХО|флейк|карантин) · (.+?)
 # вердикта его срезал, и карточка несла имя, которого `gates.sh --только` не знает.
 # Поэтому объявленные имена gates.sh сверяются первыми, длинные раньше коротких.
 DECLARED = re.compile(r'^\s*(?:[A-Z_]+=\S+\s+)*проверка\s+"([^"$`]+)"', re.M)
+SHARD = re.compile(r" \d+/\d+$")
+# «ПЛОХО · карантин: <гейт> — …» печатает gates-quarantine.py: беда записи карантина, а не проверка.
+# Зелёной с таким именем не бывает, и тревога на неё не погасла бы никогда; её ведёт сторож карантина.
+QUARANTINE_ROW = "карантин: "
+# Полный вывод красной ворота кладут файлом и называют его под её строкой (gates_check.sh, _gates_save_red_out).
+RED_OUTPUT = re.compile(r"^ {7}вывод (?:соло )?целиком: (/.+)$")
 SUSPECTS_SHOWN = 5
 SELECT_TIMEOUT_SEC = 600
 
@@ -55,12 +63,36 @@ def key_of(name: str) -> str:
     return "master-red:" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:12]
 
 
+def keys_of(name: str) -> tuple:
+    """Ключи, которые гасит зелёная: свой и заведённый до 26.12 на строку её карантина."""
+    return key_of(name), key_of(QUARANTINE_ROW + name)
+
+
 def declared_names(project: Path) -> list:
     try:
         text = (project / "scripts" / "gates.sh").read_text(encoding="utf-8")
     except OSError:
         return []
     return sorted(set(DECLARED.findall(text)), key=len, reverse=True)
+
+
+def full_name(verdict: re.Match, names: list) -> str:
+    rest = verdict.string[verdict.start(2):]
+    return next((n for n in names if rest == n or rest.startswith((n + " — ", n + " (код "))), verdict[2])
+
+
+def parse_outputs(text: str, names: list = ()) -> dict:
+    """Имя проверки → файл её полного вывода."""
+    found, current = {}, None
+    for line in text.splitlines():
+        output = RED_OUTPUT.match(line)
+        if output and current:
+            found[current] = output[1]
+        elif re.match(r"  \S", line):
+            # Любая строка ворот закрывает прежнюю: «красная в общем прогоне» — не вердикт, но файл под ней её.
+            verdict = VERDICT.match(line)
+            current = full_name(verdict, names) if verdict else None
+    return found
 
 
 def parse_verdicts(text: str, names: list = ()) -> dict:
@@ -70,14 +102,15 @@ def parse_verdicts(text: str, names: list = ()) -> dict:
         match = VERDICT.match(line)
         if not match:
             continue
-        mark, name = match.groups()
-        rest = line[match.start(2):]
-        name = next((n for n in names if rest == n or rest.startswith((n + " — ", n + " (код "))),
-                    name)
+        mark, name = match[1], full_name(match, names)
+        if name.startswith(QUARANTINE_ROW) and name not in names:
+            continue
         group = ("зелёные" if mark in GREEN_MARKS
                  else "карантин" if mark == "карантин" else "красные")
         if name not in found[group]:
             found[group].append(name)
+    # Одно имя и «ок», и «ПЛОХО» — красная: зелёной строкой её тревога погасла бы ложно.
+    found["зелёные"] = [n for n in found["зелёные"] if n not in found["красные"]]
     found["красные"] = [n for n in found["красные"] if n not in found["карантин"]]
     return found
 
@@ -112,8 +145,12 @@ def mass_held_names(rows: list, open_keys: set) -> set:
     return held
 
 
+class AlertWriterDown(Exception):
+    """Писатель тревог не назвал открытых: это не «открытых нет»."""
+
+
 class Writer:
-    def __init__(self, source: str, sha: str, clean: bool) -> None:
+    def __init__(self, source: str = "", sha: str = "", clean: bool = False) -> None:
         passport = конфиг()
         self.log = Path(passport["LOG_DIR"])
         self.project = Path(passport.get("PROJECT_DIR") or HERE.parent)
@@ -125,13 +162,13 @@ class Writer:
         self.selected: dict = {}        # sha → имена, выбранные его файлами: один выбор на коммит
 
     # ── история и тревоги ────────────────────────────────────────────────
-    def read_rows(self) -> list:
+    def read_rows(self, every_source: bool = False) -> list:
         try:
             lines = (self.log / JOURNAL_NAME).read_text(encoding="utf-8").splitlines()
         except OSError:
             return []
         rows = [json.loads(x) for x in lines if x.strip()]
-        return [r for r in rows if r.get("источник") == self.source]
+        return [r for r in rows if every_source or r.get("источник") == self.source]
 
     def append_row(self, row: dict) -> None:
         with (self.log / JOURNAL_NAME).open("a", encoding="utf-8") as fh:
@@ -153,6 +190,8 @@ class Writer:
 
     def open_keys(self) -> set:
         done = self.alert_call(["--open"], dict(os.environ))
+        if done.returncode != 0:
+            raise AlertWriterDown(f"--open, код {done.returncode}: {done.stderr.strip()[-300:]}")
         return {line.split("\t")[0] for line in done.stdout.splitlines() if line.strip()}
 
     # ── виновник ─────────────────────────────────────────────────────────
@@ -228,10 +267,12 @@ class Writer:
         kind = done.stdout.split(" ")[0].strip()
         return done.returncode, kind, (done.stderr.strip() or done.stdout.strip())
 
-    def mass_card(self, names: list, base_sha: str | None) -> tuple:
+    def mass_card(self, names: list, base_sha: str | None, outputs: dict) -> tuple:
         span = f"{base_sha[:8]}..{self.sha[:8]}" if base_sha else self.sha[:8]
+        folders = sorted({str(Path(outputs[n]).parent) for n in names if n in outputs})
+        where = f" Выводы красных: {', '.join(folders)}." if folders else ""
         text = (f"Массовое покраснение master на {self.sha[:8]}: {len(names)} проверок, "
-                f"диапазон {span}, скорее всего одна причина. Красные: " + "; ".join(names))
+                f"диапазон {span}, скорее всего одна причина.{where} Красные: " + "; ".join(names))
         return f"master-red:mass-{self.sha[:8]}", f"Массовое покраснение master: {len(names)} проверок", text
 
 
@@ -247,24 +288,73 @@ def transitions_of(reds: list, rows: list, held: set) -> list:
     return [n for n in reds if n not in held and history_of(n, rows)[0] == "зелёная"]
 
 
-def resolve_greens(writer: Writer, greens: list, reds: list, rows: list, open_keys: set) -> int:
-    """Гасит первым делом: место под потолком освобождается до заведения."""
-    count = 0
+def whole_greens(greens: list) -> list:
+    """Зелёные и проверки, у которых зелены все шарды «имя i/N»: прежняя тревога и строка карантина
+    названы проверкой, а ворота гонят её шардами."""
+    parts: dict = {}
     for name in greens:
-        if key_of(name) in open_keys:
-            writer.alert_call(["--resolve", key_of(name)], dict(os.environ))
-            count += 1
+        if SHARD.search(name):
+            base, _, place = name.rpartition(" ")
+            parts.setdefault((base, int(place.split("/")[1])), set()).add(name)
+    return greens + [base for (base, total), seen in parts.items() if len(seen) == total]
+
+
+def green_keys(verdicts: dict, rows: list, open_keys: set, names: list) -> list:
+    """Открытые ключи, которые прогон опроверг. Массовая — когда судимы все её проверки и красных вне
+    карантина нет: узкий прогон о прочих молчит. Снятую из gates.sh проверку судить нечем — не ждём."""
+    found = [key for name in whole_greens(verdicts["зелёные"]) for key in keys_of(name)]
+    judged = set(verdicts["зелёные"]) | set(verdicts["карантин"])
     for row in rows:
         mass = row.get("массовое")
-        if mass and mass["ключ"] in open_keys and not set(mass["имена"]) & set(reds):
-            writer.alert_call(["--resolve", mass["ключ"]], dict(os.environ))
-            open_keys.discard(mass["ключ"])
-            count += 1
-    return count
+        if mass and all(name in judged or (names and SHARD.sub("", name) not in names) for name in mass["имена"]):
+            found.append(mass["ключ"])
+    return [key for key in dict.fromkeys(found) if key in open_keys]
+
+
+def resolve_greens(writer: Writer, verdicts: dict, rows: list, open_keys: set, names: list) -> tuple:
+    """(снято, отказы писателя тревог). Гасит первым делом: место под потолком освобождается до
+    заведения. Снятый ключ уходит из open_keys, отказанный остаётся: тревога по-прежнему открыта."""
+    refused = []
+    asked = green_keys(verdicts, rows, open_keys, names)
+    for key in asked:
+        done = writer.alert_call(["--resolve", key], dict(os.environ))
+        if done.returncode:
+            refused.append(f"{key} не погашен, код {done.returncode}: {done.stderr.strip()}")
+        else:
+            open_keys.discard(key)
+    return len(asked) - len(refused), refused
+
+
+def open_names(writer: Writer) -> list:
+    """Имена проверок с открытой тревогой: объявленные и красные прошлых итогов — шард объявлен без «i/N»."""
+    open_keys, names = writer.open_keys(), declared_names(writer.project)
+    reds = [n for row in writer.read_rows(every_source=True) for n in row.get("красные") or []
+            if SHARD.sub("", n) in names]
+    # По алфавиту: порядок множества свой у каждого процесса, а поезд берёт первые пять.
+    return sorted(n for n in {*names, *reds} if open_keys & set(keys_of(n)))
+
+
+def quench(journal: str) -> int:
+    """Узкий прогон только гасит: он судил часть проверок, и переходов по нему не видно."""
+    writer = Writer()
+    names = declared_names(writer.project)
+    verdicts = read_verdicts(journal, names)
+    if not any(verdicts.values()):
+        print(f"стоп-линия: в {journal} нет ни одной строки вердикта — разбор немой", file=sys.stderr)
+        return 2
+    count, refused = resolve_greens(writer, verdicts, writer.read_rows(every_source=True), writer.open_keys(), names)
+    print(f"стоп-линия: узкий прогон, снято {count}")
+    for why in refused:
+        print(f"стоп-линия: писатель тревог отказал: {why}", file=sys.stderr)
+    return 1 if refused else 0
 
 
 def read_verdicts(path: str, names: list) -> dict:
     return parse_verdicts(Path(path).read_text(encoding="utf-8", errors="replace"), names)
+
+
+def read_outputs(path: str, names: list) -> dict:
+    return parse_outputs(Path(path).read_text(encoding="utf-8", errors="replace"), names)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -284,9 +374,15 @@ def run(args: argparse.Namespace) -> int:
     reds = main_verdicts["красные"] + [n for n in live["красные"] if n not in main_verdicts["красные"]]
     greens = main_verdicts["зелёные"] + live["зелёные"]
     live_names = set(live["красные"]) | set(live["зелёные"])
-    rows, open_keys = writer.read_rows(), writer.open_keys()
+    rows, down = writer.read_rows(), []
+    try:
+        open_keys = writer.open_keys()
+    except AlertWriterDown as error:
+        open_keys, down = set(), [str(error)]    # гасить нечего, но красные и строка итога нужны всё равно
 
-    resolved = resolve_greens(writer, greens, reds, rows, open_keys)
+    judged = {"зелёные": greens, "карантин": main_verdicts["карантин"]}
+    resolved, refused = resolve_greens(writer, judged, rows, open_keys, names)
+    failures = down + refused
     held = mass_held_names(rows, open_keys)
     # Первый прогон: переходов не видно, свежими считаются все красные коммита —
     # иначе десятки заводятся поштучно, по полторы минуты каждая.
@@ -302,15 +398,19 @@ def run(args: argparse.Namespace) -> int:
         mass = {"ключ": f"master-red:mass-{args.sha[:8]}", "имена": moved}
     own = [n for n in reds if n not in held and not (mass and n in moved)]
 
+    outputs = {**(read_outputs(args.live_journal, names) if args.live_journal else {}),
+               **read_outputs(args.journal, names)}
     env = writer.alert_env(len(reds))
-    born, repeated, failures = 0, 0, []
+    born, repeated = 0, 0
     if mass:
-        key, title, text = writer.mass_card(moved, rows[-1]["sha"] if rows else None)
+        key, title, text = writer.mass_card(moved, rows[-1]["sha"] if rows else None, outputs)
         code, kind, why = writer.raise_key(key, title, text, env)
         born += kind == "заведена"
         failures += [why] if code else []
     for name in own:
-        text = f"Проверка «{name}» красна в ночных воротах: {writer.explain(name, rows, live_names)}."
+        # Путь — до виновника: длинный список подозреваемых обрезал бы его вместе с хвостом карточки.
+        where = f" (вывод: {outputs[name]})" if name in outputs else ""
+        text = f"Проверка «{name}» красна в ночных воротах{where}: {writer.explain(name, rows, live_names)}."
         code, kind, why = writer.raise_key(key_of(name), f"Красна в master: {name}", text, env)
         born += kind == "заведена"
         repeated += kind in ("повтор", "беклог")
@@ -330,13 +430,29 @@ def run(args: argparse.Namespace) -> int:
 
 def parse_args(argv: list) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--источник", dest="source", required=True)
-    parser.add_argument("--sha", required=True)
-    parser.add_argument("--чисто", dest="clean", choices=("true", "false"), required=True)
-    parser.add_argument("--журнал", dest="journal", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--открытые", dest="list_open", action="store_true")
+    mode.add_argument("--только-гасить", dest="quench_only", action="store_true")
+    whole = not {"--открытые", "--только-гасить"} & set(argv)
+    parser.add_argument("--источник", dest="source", required=whole)
+    parser.add_argument("--sha", required=whole)
+    parser.add_argument("--чисто", dest="clean", choices=("true", "false"), required=whole)
+    parser.add_argument("--журнал", dest="journal", required="--открытые" not in argv)
     parser.add_argument("--живой-журнал", dest="live_journal")
     return parser.parse_args(argv)
 
 
+def main(argv: list) -> int:
+    args = parse_args(argv)
+    try:
+        if args.list_open:
+            print("".join(f"{name}\n" for name in open_names(Writer())), end="")
+            return 0
+        return quench(args.journal) if args.quench_only else run(args)
+    except AlertWriterDown as error:
+        print(f"стоп-линия: писатель тревог отказал: {error}", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(run(parse_args(sys.argv[1:])))
+    sys.exit(main(sys.argv[1:]))

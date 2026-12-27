@@ -466,6 +466,8 @@ for enc in "${PROJECT_DIR//\//-}" "$(printf '%s' "$PROJECT_DIR" | sed 's/[^a-zA-
 done
 # Раньше ветки доработки: та закрывает окна, а вопрос держит «/exit» и бывает без флага доработки.
 finishing_question_step
+# До ротации и пинков: открытый вопрос закрывает и «/exit», и любой текст в окно.
+main_question_step
 # Ветка доработки идёт каждым прогоном и на паузе, ДО выбора транскрипта: у неё свой
 # транскрипт (по sid флага), а закрытая ею сессия меняет и сам выбор ниже.
 ветка_доработки
@@ -873,6 +875,10 @@ elif [ -f "$DEVMAP" ]; then
         # уведомления, и работа идёт; статус у смены просит пульс.
         if [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present && subscription_holds; then
             say "тишина ${IDLE_MIN} мин, $(limit_until_text) — молчу"
+        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && [ "$MAIN_QUESTION" = 1 ]; then
+            say "тишина ${IDLE_MIN} мин: смена стоит на вопросе в своём окне — не пинаю"
+        elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present && idle_reply_holds; then
+            say "тишина ${IDLE_MIN} мин: на прошлый пинок смена ответила, что ждёт, и ничего не изменилось — молчу"
         elif [ "$IDLE_MIN" -gt "$SILENCE_MAX_MIN" ] && ! helpers_present && [ "$TRAIN_KICKED" != 1 ]; then
             say "тишина: очередь непуста, транскрипт молчит ${IDLE_MIN} мин (> ${SILENCE_MAX_MIN}) — пинок в tmux"
             if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
@@ -891,7 +897,7 @@ elif [ -f "$DEVMAP" ]; then
                 case "$CHTO_BRAT" in
                     "СЛЕДУЮЩЕЙ РАБОТЫ НЕТ"*) BLOCKED_HINT=" Заблокирована она — бери следующую по порядку, и так до следующего блокера." ;;
                 esac
-                if agent_prompt "Работы не видно ${IDLE_MIN} минут. $CHTO_BRAT${BLOCKED_HINT} Порядок работ: python3 $PROJECT_DIR/scripts/work-queue.py $DEVMAP --порядок"; then
+                if idle_kick "Работы не видно ${IDLE_MIN} минут. $CHTO_BRAT${BLOCKED_HINT} Порядок работ: python3 $PROJECT_DIR/scripts/work-queue.py $DEVMAP --порядок"; then
                     jlog "silence_kick" "$SESSION_ID" "тишина ${IDLE_MIN} мин при непустой очереди"
                 else
                     say "снимок панели: $(сохранить_снимок "выпал-в-оболочку")"
@@ -1156,6 +1162,11 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
             rm -f "$STALL_KICK"
         fi
     fi
+    # Причина немоты уже названа владельцу вопросом, а ввод в окно он закрывает.
+    if [ "$MAIN_QUESTION$LIMIT_SEEN$ACCESS_REFUSED" = 100 ] && [[ "$VERDICT" = объявить-немоту || "$VERDICT" = пинок ]]; then
+        say "немота ${STALL_MIN} мин: смена стоит на вопросе в своём окне — не бужу"
+        VERDICT="молчу"
+    fi
     if [ "$VERDICT" = "объявить-лимит" ] || [ "$VERDICT" = "объявить-немоту" ] \
        || [ "$VERDICT" = "пинок" ]; then
         if [ "$VERDICT" != "пинок" ]; then
@@ -1219,7 +1230,9 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
                     || say "о лимите сказать не удалось"
             else
                 jlog "agent_stalled" "$SESSION_ID" "немота ${STALL_MIN} мин, признака лимита на панели нет"
-                tg_send "Работа встала: агент молчит ${STALL_MIN} минут. Признака лимита на экране не видно, причина пока не названа. Бужу сам каждые ${LIMIT_RETRY_MIN} минут — если дело в лимите, смена поднимется, как только он обновится." --вид авария \
+                WAKE_WORDS="Бужу сам каждые ${LIMIT_RETRY_MIN} минут — если дело в лимите, смена поднимется, как только он обновится."
+                ! idle_reply_holds || WAKE_WORDS="На прошлый толчок смена ответила, что ждёт: разбужу её снова, когда появится работа или ваше слово, самое позднее — через ${IDLE_REPLY_HOLD_MIN:-120} минут после того толчка."
+                tg_send "Работа встала: агент молчит ${STALL_MIN} минут. Признака лимита на экране не видно, причина пока не названа. $WAKE_WORDS" --вид авария \
                     || say "о немоте сказать не удалось"
             fi
         fi
@@ -1236,6 +1249,8 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
         # Тот же довод уже записан в ветке 6: «Агента не трогаем (будить нечем)».
         if ! budit_smenu "${WORK:-1}" "${WAITING:-}"; then
             say "тишина ${STALL_MIN} мин, но работы нет — всё за блокерами: смену не бужу"
+        elif [ "$LIMIT_SEEN$ACCESS_REFUSED" = 00 ] && idle_reply_holds; then
+            say "немота ${STALL_MIN} мин: на прошлый пинок смена ответила, что ждёт, и ничего не изменилось — смену не бужу"
         elif глушить_пинок "$LIMIT_ACTIVE" "$LIMIT_WAKE" "${KICK_AGE:-$STALL_MIN}"; then
             # Срок назван — до подъёма (сброс + LIMIT_KICK_DELAY_SEC) в панель
             # ни слова: пинок заведомо не пройдёт и стоит смене нового отказа.
@@ -1265,7 +1280,7 @@ if [ "$WORK_PAUSED" = 0 ] && tmux has-session -t "=$TMUX_SESSION" 2>/dev/null \
             # ушёл: иначе через KICK_ANSWER_WAIT_MIN объявилась бы немота без
             # попытки разбудить смену.
             [ "$STALL_KICK_FIRST" != 1 ] || date +%s > "$STALL_KICK"
-            if ! agent_prompt "$KICK_TEXT_LIMIT"; then
+            if ! idle_kick "$KICK_TEXT_LIMIT"; then
                 [ "$STALL_KICK_FIRST" != 1 ] || rm -f "$STALL_KICK"
                 say "пинок не ушёл (в панели: $(pane_cmd))"
             fi

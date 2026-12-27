@@ -173,8 +173,10 @@ case "${1:-}" in
         case "${2:-}" in
             inspect) shift 2; inspect "$@"; exit 0 ;;
             rm) shift 2; for r in "$@"; do [ "${r#-}" != "$r" ] || drop "$r"; done; exit 0 ;;
-            # «image ls <образ> --format '{{.Tag}}'»: теги образа, по строке — как у docker.
-            ls) awk -v p="$3:" 'index($1, p) == 1 { print substr($1, length(p) + 1) }' "$state"; exit 0 ;;
+            # Опись всех образов читает docker-sweep.py; «image ls <образ> --format '{{.Tag}}'» — теги образа.
+            ls) [ "$3" = --no-trunc ] && {
+                    awk '{ n = match($1, /:[^:]*$/); printf "{\"ID\": \"%s\", \"Repository\": \"%s\", \"Tag\": \"%s\"}\n", $2, substr($1, 1, n - 1), substr($1, n + 1) }' "$state"; exit 0; }
+                awk -v p="$3:" 'index($1, p) == 1 { print substr($1, length(p) + 1) }' "$state"; exit 0 ;;
             *) exit 0 ;;
         esac ;;
     inspect) shift; inspect "$@"; exit 0 ;;
@@ -207,7 +209,7 @@ STATE="$STAND/docker-state"
 : > "$STATE"
 id_of() { PATH="$FAKEBIN:$PATH" DOCKER_STATE="$STATE" docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
 
-cp "$HERE/deploy.sh" "$HERE/check-secrets.sh" "$COPY/"
+cp "$HERE/deploy.sh" "$HERE/check-secrets.sh" "$HERE/docker-sweep.py" "$COPY/"
 cp -r "$HERE/lib" "$COPY/"
 cat > "$COPY/deploy_guard.py" <<'PY'
 # Ворота-заглушка пробы этапов: пишут, как их звали, и открывают — кроме случая Б3, где есть
@@ -228,7 +230,8 @@ CHECKS_KEY='STACK_CHECKS_FILE="deploy/server-checks.yaml"'
 conf() {  # $1 — добавочные строки (позже — старше: конфиг исполняется как код)
     {
         printf 'PRODUCT_DIR="proba"\nPRODUCT_REPO="%s"\nBACKUP_DIR="%s/kopii"\n' "$PRODUCT" "$STAND"
-        printf 'DEPLOY_HEALTH_WAIT_SEC="4"\nSTACK_IMAGES="proba-api"\nSTACK_HEALTH_CMD="true"\n'
+        # Уборку тегов судят случаи B5 своим ключом; прочим случаям она меняла бы образы под ногами.
+        printf 'DEPLOY_HEALTH_WAIT_SEC="4"\nSTACK_IMAGES="proba-api"\nSTACK_HEALTH_CMD="true"\nSTACK_KEEP_RELEASE_TAGS="0"\n'
         printf "STACK_BUILD_CMD='%s'\n" "$BUILD"
         printf 'STACK_UP_CMD="echo otkat >> %s/poryadok"\n' "$STAND"
         printf 'STACK_MIGRATE_CMD="echo migracii >> %s/poryadok"\n' "$STAND"
@@ -571,6 +574,9 @@ done
 itog "0" "$RC" "B5 условие: выкаты без ключа уборки идут"
 SIROTA=0123456789ab
 dk tag proba-api:latest "proba-api:$SIROTA"
+# Другой образ, чем у сироты: защита держит образ целиком, со всеми тегами.
+PROTECTED_TAG=0123456789cd
+dk tag proba-api:previous "proba-api:$PROTECTED_TAG"
 # «Был живым» — старый выкат, а запись нового не ложится (каталог только на чтение): так файл
 # расходится с журналом итогов, и исключение держит только сама уборка.
 LIVE_RO="$STAND/zhivoj-ro"
@@ -582,13 +588,14 @@ itog "да" "$([ "$TAGS_BEFORE" -ge 7 ] && echo да || echo нет)" "B5 усл
 bump "б5 уборка"
 B5_NOW=$(head_sha | cut -c1-12)
 conf "STACK_KEEP_RELEASE_TAGS=\"2\"
+DOCKER_SWEEP_PROTECT=\"^proba-api:$PROTECTED_TAG\"
 DEPLOY_LIVE_FILE=\"$LIVE_RO/deploy-live.json\""
 run_deploy
 remember_live
 chmod 755 "$LIVE_RO"
 itog "0" "$RC" "B5 код 0"
-itog "$(printf '%s\n' "${B5_SHAS[@]}" "$B5_NOW" | sort | tr '\n' ' ')" "$(sha_tags)" \
-     "B5 остались: 2 прошлых выката, «был живым» ${B5_SHAS[0]}, текущий"
+itog "$(printf '%s\n' "${B5_SHAS[@]}" "$B5_NOW" "$PROTECTED_TAG" | sort | tr '\n' ' ')" "$(sha_tags)" \
+     "B5 остались: 2 прошлых выката, «был живым» ${B5_SHAS[0]}, текущий, тег под DOCKER_SWEEP_PROTECT"
 itog "" "$(id_of "proba-api:$SIROTA")" "B5б тег sha вне журнала итогов снят"
 itog "да" "$([ -n "$(id_of proba-api:latest)" ] && [ -n "$(id_of proba-api:previous)" ] && echo да || echo нет)" \
      "B5 :latest и :previous на месте"

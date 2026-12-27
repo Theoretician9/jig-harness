@@ -2,7 +2,7 @@
 #
 # heavy-slot.sh — общий пул мест для тяжёлых прогонов вне среза (job server).
 #
-#   bash scripts/heavy-slot.sh [--не-дольше <сек>] [--место-очереди] -- <команда> [доводы...]
+#   bash scripts/heavy-slot.sh [--не-дольше <сек>] [--место-очереди] [--вне-очереди <причина>] -- <команда> [доводы...]
 #   bash scripts/heavy-slot.sh --состояние     # держатели мест (минут, команда) и число ждущих
 #
 # Зачем. Пробы и ворота помощников идут в cgroup сессии, мимо потолка
@@ -66,6 +66,9 @@
 # не держит. Сколько мест там, считает клиент remote-run.py; спрашивают его раз в REMOTE_ASK_S.
 # Туда нельзя или связь пропала на прогоне — команда ждёт здесь со своим прежним временем прихода.
 #
+# --вне-очереди — первоочередная проба (стоит выпуск, ждёт владелец): впереди всех ждущих здесь и среди
+# проб на втором сервере. Причина обязательна и идёт в журнал; предела мест ключ не обходит.
+#
 # Обычных ждущих у одного хозяина (рабочее дерево; в основном — сессия, у демона — его юнит) не
 # больше OWNER_WAITERS: лишнему отказ, код REFUSED, событие heavy.slot-refused, команда не идёт.
 set -u
@@ -75,13 +78,20 @@ REFUSED=76
 # Полчаса: самое долгое обычное ожидание 22.12 — 1726 с.
 FORESTALL_S=1800
 REMOTE_ASK_S=15
+# Месяц: раньше любого живого билета, и длина числа в имени та же.
+FIRST_S=2592000
 MAX_WAIT=""
+FIRST_WHY=""
 QUEUE_PLACE=""
 STATUS=""
 while :; do
     case "${1:-}" in
         --не-дольше) MAX_WAIT="${2:-}"; shift 2 ;;
         --место-очереди) QUEUE_PLACE=1; shift ;;
+        --вне-очереди)
+            FIRST_WHY="${2:-}"
+            [ -n "${FIRST_WHY// /}" ] || { echo "heavy-slot: --вне-очереди: назови причину, она идёт в журнал" >&2; exit 2; }
+            shift 2 ;;
         --состояние) STATUS=1; shift ;;
         --) break ;;
         # Без этого чужой ключ (--help) стоял бы в очереди как команда.
@@ -186,6 +196,9 @@ put_ticket() {  # $1 = на сколько секунд раньше прихо�
     mv "$QDIR/.$$" "$TICKET"
 }
 
+SHIFT=${FIRST_WHY:+$FIRST_S}
+SHIFT=${SHIFT:-0}
+
 # Едет ли команда. REMOTE_WHY — почему осталась; пусто и REMOTE пуст — второго сервера у пула нет.
 REMOTE=""; REMOTE_WHY=""
 PROBE_DOOR="$HERE/lib/remote_probe.py"
@@ -202,7 +215,7 @@ else
     exec {JFD}>"$DIR/join.lock"
     flock "$JFD"
     [ "$(owner_waiting "$QUEUE_OWNER")" -lt "$OWNER_WAITERS" ] || refuse
-    put_ticket 0 "${REMOTE:+.r}.$QUEUE_OWNER"
+    put_ticket "$SHIFT" "${REMOTE:+.r}.$QUEUE_OWNER"
     exec {JFD}>&-
 fi
 drop_ticket() { rm -f "$TICKET"; exec {TFD}>&-; }
@@ -254,17 +267,23 @@ take_slot() {  # ставит FD и SLOT на открытый и взятый �
     return 1
 }
 
+leave_remote_line() {  # ушедший на здешнее место жив, и его билет там держал бы место до срока молчания
+    [ -z "${STATE_DIR:-}" ] || rm -f "$STATE_DIR"/runner/очередь/[01]-"$CAME-$$"
+}
+
 stay_here() {  # $1 = причина; прежнее время прихода, метки «едет» больше нет
     local old=$TICKET old_lock=$TFD
     REMOTE=""; REMOTE_WHY=$1
-    put_ticket 0 ".$QUEUE_OWNER"
+    leave_remote_line
+    put_ticket "$SHIFT" ".$QUEUE_OWNER"
     rm -f "$old"; exec {old_lock}>&-
 }
 
 run_there() {  # прогон на втором сервере; код 0 — итог есть (REMOTE_RC), 1 — ждать дальше
     local mark word child rc stopped=""
     mark=$(mktemp "$DIR/.remote-XXXXXX")
-    python3 -I "$PROBE_DOOR" гнать --знак "$mark" --предел "$LIMIT" -- "$@" {TFD}>&- <&0 &
+    python3 -I "$PROBE_DOOR" гнать --знак "$mark" --предел "$LIMIT" \
+        --билет "$CAME-$$" ${FIRST_WHY:+--вне-очереди "$FIRST_WHY"} -- "$@" {TFD}>&- <&0 &
     child=$!
     trap 'kill -TERM "$child" 2>/dev/null; stopped=1' TERM INT HUP
     # Билет держим, пока нет места там: отказ не стоит места в очереди. Есть место — отдаём сразу: снимок
@@ -287,22 +306,22 @@ run_there() {  # прогон на втором сервере; код 0 — и�
     [ -z "$stopped" ] || { [ -n "$word" ] || drop_ticket; exit "$rc"; }
     [ "$word" != итог ] || { REMOTE_RC=$rc; return 0; }
     [ "$rc" != 12 ] || return 1
-    [ -z "$word" ] || put_ticket 0 ".r.$QUEUE_OWNER"
+    [ -z "$word" ] || put_ticket "$SHIFT" ".r.$QUEUE_OWNER"
     echo "heavy-slot: второй сервер не дал итога (код $rc) — жду места здесь" >&2
     stay_here "второй сервер не дал итога"
     return 1
 }
 
 place_event() {  # $1 = где: runner или номер здешнего места. Одна строка на прогон — счёт уехавших и оставшихся
-    [ -n "$REMOTE$REMOTE_WHY" ] || return 0
+    [ -n "$REMOTE$REMOTE_WHY$FIRST_WHY" ] || return 0
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-place ok "где=$1" "ждал=$waited" \
-        "причина=$REMOTE_WHY" "команда=$CMDLINE"
+        "причина=$REMOTE_WHY" "вне_очереди=$FIRST_WHY" "команда=$CMDLINE"
 }
 
-wait_event() {
+wait_event() {  # $1 = где дождались: runner или номер здешнего места
     [ "$waited" -gt "${HEAVY_SLOT_WAIT_EVENT_S:-5}" ] || return 0
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-wait ok "секунд=$waited" \
-        "команда=$CMDLINE" "мест=$SLOTS" "едет=${REMOTE:-0}"
+        "команда=$CMDLINE" "мест=$SLOTS" "едет=${REMOTE:-0}" "где=$1"
 }
 
 started=$(date +%s)
@@ -311,7 +330,7 @@ ask_at=0
 while :; do
     if [ -n "$REMOTE" ] && [ "$(date +%s)" -ge "$ask_at" ] && queue_first '*.r.*'; then
         if run_there "$@"; then
-            wait_event; place_event runner
+            wait_event runner; place_event runner
             exit "$REMOTE_RC"
         fi
         ask_at=$(( $(date +%s) + REMOTE_ASK_S ))
@@ -337,6 +356,7 @@ done
 taken=$(date +%s)
 waited=$(( taken - started ))
 drop_ticket
+leave_remote_line
 printf '%s %s %s\n' "$$" "$taken" "$CMDLINE" > "$DIR/$SLOT.who"
 # Окно взятия mq пишется при каждом взятии: пересечение с ходом поезда считает разбор, а
 # запись только под меткой сместила бы медиану к одному выпуску.
@@ -345,7 +365,7 @@ if [ "$SLOT" = mq ]; then
     on_queue_slot=1
     harness_event heavy-slots scripts/heavy-slot.sh heavy.slot-take ok "место=mq" "выпуск=$RELEASE"
 fi
-wait_event
+wait_event "$SLOT"
 place_event "$SLOT"
 
 export HEAVY_SLOT_HELD=1

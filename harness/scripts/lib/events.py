@@ -226,6 +226,13 @@ def _record_lost(journal: str, src: str, reason: str, kind: str = "lost") -> Non
         print(f"events: строка потери не записана ({type(exc).__name__})", file=sys.stderr)
 
 
+# Хеш коммита и id документа Google на своём месте адреса — не ключ: без них ссылка в журнале бесполезна.
+# Ключ известного вида (виды — PATTERNS в check-secrets.sh, длина здесь мягче) прячется и на месте id.
+KNOWN_KEY = r"gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA[0-9A-Z]{8}|AIza|hf_|ya29\.|GOCSPX-|AA[\w-]{33}(?![\w-])"
+ADDRESS_ID = re.compile(r"(?<=/commit/)[0-9a-f]{40}(?![0-9A-Za-z])"
+                        rf"|(?:(?<=docs\.google\.com/document/d/)|(?<=docs\.google\.com/spreadsheets/d/))(?!{KNOWN_KEY})[\w-]+")
+
+
 def _scrub_string(key: str, value: str, key_dirs: list[str], mangled: list[str]) -> str:
     if key in DIGEST_KEYS and HASH_VALUE.fullmatch(value):
         return value
@@ -241,7 +248,7 @@ def _scrub_string(key: str, value: str, key_dirs: list[str], mangled: list[str])
         if hits:
             mangled.append("path-key")
     # Ключ внутри адреса судья речи пропускает; предмет согласия (SUBJECT_KEY) сверяют буква в букву.
-    in_addresses = [] if key == SUBJECT_KEY else patterns.ключи_в_адресах(value)
+    in_addresses = [] if key == SUBJECT_KEY else patterns.ключи_в_адресах(ADDRESS_ID.sub("id", value))
     for secret in dict.fromkeys([*patterns.секреты_в_речи(value), *in_addresses]):
         # Диапазон двух git-хэшей — предмет согласия на пуш, а не секрет: без него
         # запись запроса кнопки теряет предмет и «Да» не сходится с воротами.

@@ -107,6 +107,14 @@ sys.exit(subprocess.run([sys.executable, %r, *sys.argv[1:]]).returncode)
 """
 
 
+# Писатель тревог, который отказывает в гашении одного ключа, а прочее отдаёт настоящему.
+REFUSE_RESOLVE = """import subprocess, sys
+if sys.argv[1:] == ["--resolve", %r]:
+    sys.exit(6)
+sys.exit(subprocess.run([sys.executable, %r, *sys.argv[1:]]).returncode)
+"""
+
+
 def stand_gates() -> str:
     rows = [f'проверка "{n}" python3 scripts/{f}.py\n' for n, f in CHECK_FILES.items()]
     heavy = [f'    проверка "{n}" python3 scripts/{f}.py\n' for n, f in HEAVY.items()]
@@ -245,6 +253,17 @@ class Stand:
         except subprocess.TimeoutExpired:
             return -9, "", "предел 300 с истёк"
         return done.returncode, done.stdout, done.stderr
+
+    def writer(self, *args: str) -> tuple[int, str]:
+        """Зов писателя стоп-линии без итога прогона: --открытые, --только-гасить."""
+        done = subprocess.run([sys.executable, str(WRITER), *args], env=self.env(), capture_output=True,
+                              text=True, timeout=300, cwd=str(self.base))
+        return done.returncode, done.stdout
+
+    def open_keys(self) -> set[str]:
+        done = subprocess.run([sys.executable, str(ALERT_TASK), "--open"], env=self.env(), capture_output=True,
+                              text=True, timeout=60, cwd=str(self.base))
+        return {line.split("\t")[0] for line in done.stdout.splitlines()}
 
     def is_green(self, name: str) -> int:
         done = subprocess.run([sys.executable, str(ALERT_TASK), "--is-green", key_of(name)],
@@ -618,6 +637,89 @@ def group_dash(tmp: Path) -> None:
     check("14 зелёная с « — » в имени гасит свою карточку", (0, 0), (rc, st.is_green(name)))
 
 
+# ── случаи 19–22: гашение узким прогоном ───────────────────────────────────
+
+def group_quench(tmp: Path) -> None:
+    print("── узкий прогон только гасит (случай 19) ──")
+    st = Stand(tmp / "quench")
+    shard = "альфа 1/2"
+    red = [shard, "бета", "гамма"]
+    st.stop_line(st.c0, True, st.result_log("q-1.log", red=red, green=greens_except("альфа", *red)))
+    rows, cards = len(st.stop_rows()), len(st.master_red_cards())
+    rc, out = st.writer("--открытые")
+    check("19 --открытые: имена открытых красных, шард — своим именем", (0, sorted(red)), (rc, sorted(out.splitlines())))
+    # «дельта» красна впервые: полный итог завёл бы ей карточку.
+    rc, out = st.writer("--только-гасить", "--журнал",
+                        str(st.result_log("q-2.log", red=["бета", "дельта"], green=[shard])))
+    check("19 узкий прогон: зелёная погашена, красная и не прогнанная открыты", (0, {key_of("бета"), key_of("гамма")}),
+          (rc, st.open_keys()))
+    check("19 узкий прогон: новых карточек и строк итога нет, «снято 1»", (cards, rows, True),
+          (len(st.master_red_cards()), len(st.stop_rows()), "снято 1" in out))
+
+
+def group_quench_both(tmp: Path) -> None:
+    print("── имя и «ок», и «ПЛОХО» в одном журнале (случай 23) ──")
+    st = Stand(tmp / "both")
+    st.stop_line(st.c0, True, st.result_log("b-1.log", red=["альфа", "бета"], green=greens_except("альфа", "бета")))
+    st.writer("--только-гасить", "--журнал", str(st.result_log("b-2.log", red=["альфа"], green=["альфа", "бета"])))
+    check("23 БОЛЬНОЙ: красная сильнее зелёной — тревога открыта, просто зелёная погашена", {key_of("альфа")}, st.open_keys())
+
+
+def group_quench_refused(tmp: Path) -> None:
+    print("── писатель тревог отказал в гашении (случай 20) ──")
+    st = Stand(tmp / "refused")
+    st.stop_line(st.c0, True, st.result_log("r-1.log", red=["альфа", "бета"], green=greens_except("альфа", "бета")))
+    st.alert = tmp / "refuse-alert.py"
+    st.alert.write_text(REFUSE_RESOLVE % (key_of("альфа"), str(ALERT_TASK)), encoding="utf-8")
+    log = st.result_log("r-2.log", green=ALL_NAMES)
+    rc, out = st.writer("--только-гасить", "--журнал", str(log))
+    check("20 отказ в гашении не в счёте: снято 1 из 2, код 1", (1, True, {key_of("альфа")}),
+          (rc, "снято 1" in out, st.open_keys()))
+    # Поломка, которую ловит: код --open не смотрится, и «писатель сломан» читается как «открытых нет».
+    st.alert.write_text("import sys\nsys.exit('писатель сломан')\n", encoding="utf-8")
+    check("20 БОЛЬНОЙ: --open сломан — --открытые отвечает кодом 1, а не пустым списком", (1, ""), st.writer("--открытые"))
+    rc, out = st.writer("--только-гасить", "--журнал", str(log))
+    check("20 --open сломан — гашение отказано кодом 1", (1, False), (rc, "снято" in out))
+
+
+def group_quench_mass(tmp: Path) -> None:
+    print("── массовая гаснет по своим проверкам (случай 21) ──")
+    st = Stand(tmp / "mass-narrow")
+    red = ["альфа", "бета", "гамма", "дельта"]
+    st.stop_line(st.c0, True, st.result_log("m-1.log", green=ALL_NAMES))
+    c1 = st.commit(["notes.txt"], "hr.stand-mn")
+    st.stop_line(c1, True, st.result_log("m-2.log", red=red, green=greens_except(*red)))
+    mass = {f"master-red:mass-{c1[:8]}"}
+    check("21 стенд: открыта одна массовая", mass, st.open_keys())
+    st.writer("--только-гасить", "--журнал", str(st.result_log("m-3.log", green=red[:2])))
+    check("21 БОЛЬНОЙ: прогон судил две из четырёх — массовая открыта", mass, st.open_keys())
+    c2 = st.commit(["notes.txt"], "hr.stand-mn-2")
+    st.stop_line(c2, True, st.result_log("m-4.log", green=greens_except("дельта"), quarantine=["дельта"]))
+    check("21 три зелёные, четвёртая судима под карантином — массовая погашена", set(), st.open_keys())
+
+
+def group_quarantine_row(tmp: Path) -> None:
+    print("── строка беды карантина — не проверка (случай 22) ──")
+    st = Stand(tmp / "quarantine-row")
+    log = st.result_log("k-1.log", red=["альфа"], green=greens_except("альфа"))
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write("  ПЛОХО · карантин: бета — срок вышел 2026-12-19 (карточка hr.stand-q)\n")
+    rc, _, _ = st.stop_line(st.c0, True, log)
+    check("22 БОЛЬНОЙ: беда карантина тревоги master-red не заводит, красная проверка — заводит",
+          (0, {key_of("альфа")}), (rc, st.open_keys()))
+    # Тревога, заведённая на такую строку прежним кодом: зелёной с этим именем не бывает.
+    old = key_of("карантин: бета")
+    subprocess.run([sys.executable, str(ALERT_TASK), "--key", old, "--title", "Красна в master: карантин: бета"],
+                   env=st.env(), capture_output=True, timeout=60, cwd=str(st.base), check=True)
+    _, out = st.writer("--открытые")
+    check("22 прежняя тревога на строку карантина: --открытые называет саму проверку", ["альфа", "бета"],
+          sorted(out.splitlines()))
+    st.writer("--только-гасить", "--журнал", str(st.result_log("k-2.log", red=["бета 2/2"], green=["бета 1/2"])))
+    check("22 зелен один шард из двух — прежняя тревога открыта", {key_of("альфа"), old}, st.open_keys())
+    st.writer("--только-гасить", "--журнал", str(st.result_log("k-3.log", red=["альфа"], green=["бета 1/2", "бета 2/2"])))
+    check("22 проверка зелёная всеми шардами — прежняя тревога погашена", {key_of("альфа")}, st.open_keys())
+
+
 # ── случай 13: немой разбор ────────────────────────────────────────────────
 
 def group_mute(tmp: Path) -> None:
@@ -632,11 +734,44 @@ def group_mute(tmp: Path) -> None:
           (WRITER.is_file(), rc, len(st.stop_rows()), "Traceback" in err))
 
 
-GROUPS = {"seed": group_seed, "transition": group_transition, "dirty": group_dirty,
+def group_red_output(tmp: Path) -> None:
+    print("── полный вывод красной назван в тревоге (случай 24) ──")
+    st = Stand(tmp / "red-output")
+    folder = st.log / "gates-red"
+    st.stop_line(st.c0, True, st.result_log("ro-1.log", green=ALL_NAMES))
+    journal = st.log / "ro-2.log"
+    # «бета» отложена сразу под «альфой»: её первый файл не должен достаться «альфе».
+    journal.write_text(
+        "  ПЛОХО · альфа (код 1)\n       первая строка пробы\n"
+        f"       вывод целиком: {folder}/1-альфа.log\n"
+        "  красная в общем прогоне · бета (код 1) — перепрогон соло в конце\n"
+        f"       вывод целиком: {folder}/2-бета.log\n"
+        f"  ПЛОХО · бета (код 1) — красная и соло\n       вывод соло целиком: {folder}/3-бета.log\n"
+        "  ПЛОХО · гамма (код 1)\n       старые ворота файла не пишут\n", encoding="utf-8")
+    rc, _, _ = st.stop_line(st.commit(["notes.txt"], "hr.stand-ro"), True, journal)
+    check("24 БОЛЬНОЙ: карточка красной называет файл её вывода, а не соседкин", (0, True, False),
+          (rc, summary_has(st.card_of("альфа"), f"{folder}/1-альфа.log"), summary_has(st.card_of("альфа"), "бета.log")))
+    check("24 красная и соло → назван вывод соло", True, summary_has(st.card_of("бета"), f"{folder}/3-бета.log"))
+    check("24 файла нет → карточка есть, пути нет", (True, False),
+          (bool(st.card_of("гамма")), summary_has(st.card_of("гамма"), "вывод:")))
+    mass = Stand(tmp / "red-output-mass")
+    mass.stop_line(mass.c0, True, mass.result_log("ro-3.log", green=ALL_NAMES))
+    journal = mass.log / "ro-4.log"
+    journal.write_text("".join(f"  ПЛОХО · {n} (код 1)\n       вывод целиком: {folder}/{n}.log\n" for n in SEED),
+                       encoding="utf-8")
+    mass.stop_line(mass.commit(["notes.txt"], "hr.stand-ro"), True, journal)
+    cards = mass.master_red_cards()
+    check("24 массовая называет каталог выводов", (1, True),
+          (len(cards), summary_has(cards[0] if cards else {}, f"Выводы красных: {folder}.")))
+
+
+GROUPS = {"seed": group_seed, "red_output": group_red_output, "transition": group_transition, "dirty": group_dirty,
           "mass": group_mass, "unjudged": group_unjudged, "selection": group_selection,
           "mute": group_mute, "first_mass": group_first_mass, "alert_hangs": group_alert_hangs,
           "dash": group_dash, "long_span": group_long_span, "select_refuses": group_select_refuses,
-          "mass_unseen": group_mass_unseen}
+          "mass_unseen": group_mass_unseen, "quench": group_quench, "quench_refused": group_quench_refused,
+          "quench_both": group_quench_both,
+          "quench_mass": group_quench_mass, "quarantine_row": group_quarantine_row}
 
 
 def main(argv: list[str]) -> int:

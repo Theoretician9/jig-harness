@@ -17,7 +17,9 @@
 #   повтор с тем же ключом шаг из памяти не исполняет, в вывод — «шаг N: из кэша <ключ>»,
 #     и считает его в DCHK_PASSED; итог passed — только если зелёны все шаги;
 #   красный (failed) и неотработавший (error) шаг не запоминаются;
-#   другой ключ или изменённые dir/cmd/env шага — шаг гонится заново.
+#   другой ключ или изменённые dir/cmd/env шага — шаг гонится заново;
+#   строка «@@dchk full» в журнале зелёного набора без шагов из памяти — день UTC в
+#     last-full-<набор>; следующим прогонам он идёт шагам в DCHK_LAST_FULL, в хэш шага не входит.
 #
 # docker ПОДСТАВНОЙ (подход test_door_checks_stall.sh): `exec` исполняет команду шага
 # здесь же через sh -c в каталоге состояния случая; каждый шаг пишет свой номер в
@@ -112,7 +114,7 @@ run_case() {
         HARNESS_LOG_DIR="$st" HARNESS_TASK=- FAKE_STATE="$st" \
         STACK_CHECK_MIN_FREE_MB=1024 DEPLOY_CHECK_MEMINFO="$T/meminfo" \
         DEPLOY_CHECK_STALL_POLL_SEC=1 DEPLOY_CHECK_CEILING_MIN_SEC="$floor" PROBA_UID="${PROBA_UID:-}" \
-        STACK_CHECK_RETRY_FAILED="${RETRY:-}" TMPDIR="$st" \
+        STACK_CHECK_RETRY_FAILED="${RETRY:-}" TMPDIR="$st" DEPLOY_CHECK_FULL_DIR="${FULL_DIR:-}" \
         timeout -k 2 900 bash -c "$DRIVER" memo-proba "$LIB" "$3" "$2" > "$st/out" 2>&1 &
     sid=$!
     SIDS+=("$sid")
@@ -281,6 +283,63 @@ echo "── л. зелёное с independent_steps, затем поле сня
 run_case l "$K1" "$( { step 1; step 2; } | suite)"
 run_case l "$K1" "$( { step 1; step 2; } | dependent)"
 case_check "л: исполнены оба" "1 2" "$CALLS"
+
+# ── м. день последнего полного прогона ────────────────────────────────────
+# Почему: продукт гоняет полный набор раз в срок; день, который правят руками, забывают, и полный
+# шёл бы на каждом выкате. День от красного или собранного из памяти прогона отложил бы полный зря.
+echo "── м. зелёный с «@@dchk full» пишет день, следующий прогон получает его в DCHK_LAST_FULL"
+FULL='echo "@@dchk full"'
+day() { cat "$T/$1/door-checks/last-full-nabor" 2>/dev/null || echo нет; }
+given() { grep -o 'DCHK_LAST_FULL=[^ ]*' "$T/$1/docker.log" | tail -1; }
+put_day() { mkdir -p "$T/$1/door-checks"; printf "$2" > "$T/$1/door-checks/last-full-nabor"; }
+TODAY=$(date -u +%F)
+J=$( { step 1 "$FULL"; step 2; } | suite)
+run_case m1 "$K1" "$J"
+# Полночь UTC посреди прогона: верен и день, что наступил.
+[ "$(day m1)" = "$TODAY" ] || TODAY=$(date -u +%F)
+case_check "м: зелёный полный записал день" "$TODAY" "$(day m1)"
+case_check "м: первому прогону день не подан" "" "$(given m1)"
+run_case m1 "$K1" "$J"
+case_check "м: тот же код после полного — из памяти целиком" " ИЗ-ПАМЯТИ=[1,2]" "$CALLS $(remembered)"
+run_case m1 "$K2" "$(step 1 | suite)"
+case_check "м: следующему прогону день подан" "DCHK_LAST_FULL=$TODAY" "$(given m1)"
+run_case m2 "$K1" "$( { step 1; step 2 'echo "x @@dchk full"'; } | suite)"
+case_check "м: без своей строки метки дня нет" нет "$(day m2)"
+mkdir -p "$T/m3"; touch "$T/m3/red"
+J=$( { step 1; step 2 "$FULL; $RED"; } | suite)
+run_case m3 "$K1" "$J"
+case_check "м: красный полный дня не ставит" "ИСХОД=failed/нет" "$(res)/$(day m3)"
+rm -f "$T/m3/red"
+run_case m3 "$K1" "$J"
+case_check "м: зелёный с шагом из памяти дня не ставит" "ИСХОД=passed/[1]/нет" "$(res)/$(remembered | cut -d= -f2)/$(day m3)"
+FULL_DIR="$T/m4-obshchij/dni" run_case m4 "$K1" "$(step 1 "$FULL" | suite)"
+case_check "м: DEPLOY_CHECK_FULL_DIR — день там, а не в журналах" "$TODAY/нет" "$(cat "$T/m4-obshchij/dni/last-full-nabor" 2>/dev/null)/$(day m4)"
+
+echo "── м5. битый день: шагам не подан, прогон идёт, зелёный полный его переписывает"
+for bad in '' 'мусор\n' '2026-02-31\n' '2999-01-01\n' '2026-01-01 x\n' '2026-01-01\r\n' '$(touch pwned)\n' '\000\001\n'; do
+    put_day m5 "$bad"
+    rm -f "$T"/m5/door-checks/memo-*.jsonl
+    run_case m5 "$K1" "$(step 1 | suite)"
+    case_check "м5: «$bad» — зелёный, дня у шага нет, отказ назван" "ИСХОД=passed//да" "$(res)/$(given m5)/$(has "$OUT" 'не разобран')"
+done
+put_day m5 '2026-01-01'
+run_case m5 "$K2" "$(step 1 "$FULL" | suite)"
+case_check "м5: день без перевода строки годен" "DCHK_LAST_FULL=2026-01-01" "$(given m5)"
+case_check "м5: полный переписал день" "$TODAY" "$(day m5)"
+
+echo "── м6. день не записать и не прочесть (на его месте каталог) — выкат не краснеет"
+mkdir -p "$T/m6/door-checks/last-full-nabor"
+run_case m6 "$K1" "$(step 1 "$FULL" | suite)"
+case_check "м6: зелёный, отказ записи назван" "ИСХОД=passed/да" "$(res)/$(has "$OUT" 'не записан')"
+
+# Почему: спеку второго сервера собирает другой код, и день мог бы туда не доехать.
+echo "── м7. шаг второго сервера несёт тот же день"
+api_env() {
+    HARNESS_LOG_DIR="$T" bash -c 'say() { :; }; source "$1"; DCHK_LAST_FULL=$2; dchk_api_step "$3" 1' _ "$LIB" "$1" "$(step 1 "" '{"A":"b"}')" \
+        | jq -c '[.env.A, .env.DCHK_LAST_FULL]'
+}
+case_check "м7: день в env шага" '["b","2026-01-01"]' "$(api_env 2026-01-01)"
+case_check "м7: дня нет — env прежний" '["b",null]' "$(api_env "")"
 
 echo "DOOR-CHECKS-MEMO: случаев $CASES_PATHS, неудач $CASES_FAILED"
 [ "$CASES_FAILED" = 0 ]

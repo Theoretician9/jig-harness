@@ -618,8 +618,8 @@ journals:
     event_from: var-tmp.sweep
   "уборка-docker":
     file: "уборка-docker.jsonl"
-    writers: none
-    why: пишет scripts/docker-sweep.py по пути из аргумента --журнал, который передаёт disk-cleanup.sh; путь-параметр обход не видит
+    writers: [scripts/docker-sweep.py]
+    # Поле «когда» — у строк до перехода на emit; новые несут ts конверта.
     time_field: когда
     time_kind: tz
     event_from: docker.sweep

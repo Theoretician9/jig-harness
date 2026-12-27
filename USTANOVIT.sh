@@ -1192,6 +1192,11 @@ fi
 # Дальше непрочитанный список читался бы как «не стоит», а судья без файла — как «command not found».
 { declare -F prerequisites_rows && prerequisites_rows все; } >/dev/null \
   || { скажи "нет судьи или списка предпосылок ($HARNESS_SRC/scripts/lib/prerequisites.sh, $HARNESS_SRC/config/prerequisites.txt) либо список негоден — пакет неполный" >&2; exit 1; }
+# shellcheck source=harness/scripts/lib/layout_parts.sh
+if ! source "$HARNESS_SRC/scripts/lib/layout_parts.sh" || ! layout_parts_load "$HARNESS_SRC"; then
+  скажи "часть раскладчика ${LAYOUT_PART_BROKEN:-$HARNESS_SRC/scripts/lib/layout_parts.sh} не прочиталась — пакет неполный" >&2
+  exit 1
+fi
 
 # ГЛАВЫ ИЩУТСЯ В ДВУХ РАСКЛАДКАХ. В пакете `UNIFIED/` лежит рядом с ним, а в
 # публичной сборке она уехала в `sluzhebnoe/UNIFIED` (данные
@@ -1477,7 +1482,7 @@ EOF
   делай "install -D -o root -g root -m 0644 '$HARNESS_SRC/scripts/lib/release_signature.py' /usr/local/lib/harness/lib/release_signature.py"
   # Журналы root:adm (auth.log, nginx, fail2ban) — дверью со своим списком, а не группой adm:
   # группа открыла бы агенту все журналы машины. Звёздочка правила безопасна: довод дверь
-  # сверяет со списком, путь и команду из него не берёт (sample-34 security-visibility).
+  # сверяет со списком, путь и команду из него не берёт (sample-35 security-visibility).
   делай "install -o root -g root -m 0755 '$HARNESS_SRC/scripts/read-root-logs.py' /usr/local/lib/harness/read-root-logs"
   # Журналы, которые прежняя установка завела root-ом (юнит с StandardOutput=append,
   # tee установщика), агенту закрыты: демон падает «Permission denied». Свой журнал
@@ -1649,7 +1654,7 @@ EOF
   # --only-binary=av: под Python 3.12 у новейшей av<15 (14.4.0) колеса нет, pip собирал её из
   # исходников и падал; с флагом берётся готовое колесо (14.2.0).
   # Модель small качается здесь, вне предела памяти: иначе её качает первая
-  # расшифровка под ulimit -v обработчика и падает (находка sample-34 10.11.2026).
+  # расшифровка под ulimit -v обработчика и падает (находка sample-35 10.11.2026).
   # Голосовые — не основа: отказ pip идёт в итог громко, без отметки шага (повтор
   # доставит venv), но установку не обрывает. Всё от имени агента: диспетчер и
   # расшифровка живут им, venv от root агенту не прочесть и не обновить.
@@ -1920,7 +1925,7 @@ EOF
     "ls -la /etc/harness /etc/harness/agent"
   [[ -z "$PRODUCT_PATH" ]] || делай "от_агента set_product_path /etc/harness/harness.conf '$PRODUCT_PATH'"
   # Заготовка STACK_* из compose продукта — закомментированная: первый выкат не
-  # начинается с пустой секции, а включает её тот, кто сверил (находка копии sample-34).
+  # начинается с пустой секции, а включает её тот, кто сверил (находка копии sample-35).
   [[ -z "$PRODUCT_PATH" ]] || делай "sudo -u $AGENT_USER python3 -I '$pkg_dst/harness/scripts/stack-template.py' '$PRODUCT_PATH' --в /etc/harness/harness.conf || true"
   # Раскладчик идёт от agent, и в /etc/logrotate.d и /etc/sysctl.d ему не
   # писать: эти две строки владелец первой установки 13.10.2026 получил отдельным
@@ -2162,6 +2167,8 @@ EOF
   записать_файл "$cron_file" 644 root:root <<EOF
 $cron_body
 EOF
+  # Расписание хранится по пользователю, а не по HOME: самотест писал бы в живое.
+  (( DRY )) || [[ "${HARNESS_SELFTEST:-0}" != 1 ]] || стоп "$step" "живой crontab не тронут: идёт самотест (HARNESS_SELFTEST=1)"
   делай "crontab -u $AGENT_USER - < '$cron_file'  # мы под root — ставим сразу, точно по таблице §9"
   проверка "$step" "crontab -l совпадает с таблицей §9" \
     "diff <(crontab -l -u $AGENT_USER) '$cron_file'" \
@@ -2229,7 +2236,7 @@ EOF
   (( DRY )) || off="$(выключенные_демоны "$spec_md" "$HARNESS_ROOT/harness.conf")" \
     || стоп "$step" "не прочитано, какие задания выключены своим ключом" "python3 -c 'import yaml'; ls -l '$spec_md' '$HARNESS_ROOT/harness.conf'"
   # Демоны здесь идут до входа владельца, и их rc≠0 в рабочем журнале запусков
-  # сторож меток принял бы за падение (ложные карточки на копии sample-34 10.11.2026).
+  # сторож меток принял бы за падение (ложные карточки на копии sample-35 10.11.2026).
   local runs_dir="$LOG_DIR/install-demon-probe-runs"
   делай "agent_dir '$runs_dir'"
   журнал_агента "$LOG_DIR/install-demon-probe.log"

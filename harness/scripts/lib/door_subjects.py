@@ -249,11 +249,77 @@ def protected_roots(install: dict, harness: dict) -> tuple[list[str], list[str]]
     raw = re.split(r"[\s,]+", harness.get("PROTECTED_PATHS", ""))
     raw += [install.get("SECRETS_DIR", ""), install.get("BACKUP_DIR", ""), harness.get("BACKUP_DIR", "")]
     roots = {os.path.realpath(os.path.expanduser(p)) for p in raw if p.startswith(("/", "~"))}
-    working = [os.path.realpath(os.path.expanduser(p)) for p in
-               (install.get("PROJECT_DIR", ""), install.get("LOG_DIR", ""), "~", "/tmp")
-               if p.startswith(("/", "~"))]
-    above = {r for r in roots - {"/"} if any(w == r or w.startswith(r.rstrip(os.sep) + os.sep) for w in working)}
+    above = {r for r in roots - {"/"} if any(_inside(w, r) for w in [*working_places(install), "/tmp"])}
     return sorted(roots - {"/"} - above), sorted(above)
+
+
+# Каталоги с такими именами — данные, копии или секреты, даже если корнем защиты не названы.
+PROTECTED_NAMES = frozenset({"data", "backup", "backups", "secrets"})
+TEMP_ROOTS = ("/tmp", "/var/tmp")
+# Без кнопки из них уходит одно имя: копии и секреты и во временном каталоге — по кнопке.
+DISPOSABLE_NAMES = frozenset({"data"})
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def working_places(install: dict) -> list[str]:
+    """Проект, журналы и домашний каталог этой установки: целиком их не удаляет ни одна дверь."""
+    return [os.path.realpath(os.path.expanduser(p)) for p in
+            (install.get("PROJECT_DIR", ""), install.get("LOG_DIR", ""), "~") if p.startswith(("/", "~"))]
+
+
+def keep_places(install: dict, harness: dict) -> list[str]:
+    """Чего удаление по имени задеть не вправе: корни защиты, отброшенные корни над рабочим местом и само оно."""
+    roots, above = protected_roots(install, harness)
+    return [*roots, *above, *working_places(install)]
+
+
+def protected_names(path: str) -> set[str]:
+    return {part.lower() for part in path.split("/")} & PROTECTED_NAMES
+
+
+def has_protected_name(path: str) -> bool:
+    return bool(protected_names(path))
+
+
+def _mount_points() -> list[str] | None:
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as fh:
+            return [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), line.split()[4]) for line in fh]
+    except (OSError, IndexError):
+        return None
+
+
+def is_disposable(path: str, keep: list[str]) -> bool:
+    """Доказано ли, что путь — временный. Сомнение — «нет»: путь остаётся под защитой имени.
+
+    Временный — существует, назван из имён данных только DISPOSABLE_NAMES, по realpath лежит внутри
+    TEMP_ROOTS, не задевает ни одного места из `keep` (keep_places), и ни в нём, ни над ним внутри
+    временного корня нет точки монтирования: за ней бывают настоящие данные, а realpath её не показывает.
+    """
+    # Путь и написан из временного корня: /proc/self/cwd у судящего процесса и у rm — разные каталоги.
+    if not any(_inside(os.path.normpath(path), t) for t in TEMP_ROOTS) or not os.path.lexists(path):
+        return False
+    real = os.path.realpath(path)
+    if (protected_names(path) | protected_names(real)) - DISPOSABLE_NAMES:
+        return False
+    temp = next((t for t in map(os.path.realpath, TEMP_ROOTS) if real != t and _inside(real, t)), None)
+    if temp is None or any(_inside(real, k) or _inside(k, real) for k in keep):
+        return False
+    mounts = _mount_points()
+    return mounts is not None and not any(
+        _inside(m, real) or (_inside(real, m) and m != temp and _inside(m, temp)) for m in mounts)
+
+
+def is_named_data(path: str, keep: list[str]) -> bool:
+    """ОДИН суд имени для сторожа и двери: путь вне корней защиты, но с именем данных, и не временный.
+
+    Имя смотрится и в самом пути, и за ссылкой: `/tmp/x/data` со ссылкой на чужой каталог — данные.
+    """
+    return ((has_protected_name(path) or has_protected_name(os.path.realpath(path)))
+            and not is_disposable(path, keep))
 
 
 def parse_publish_subject(subject: str) -> dict:

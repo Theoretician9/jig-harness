@@ -1534,7 +1534,7 @@ def kick_finish_started():
 
 @case
 def ultra_started_cap():
-    """Находка sample-34 04.12: предел начатых не режет «ультра» до 6 — он идёт от выбранного режима."""
+    """Находка sample-35 04.12: предел начатых не режет «ультра» до 6 — он идёт от выбранного режима."""
     surplus = STAND_DATA["сторож"]["начатых_сверх_режима"]
     with Stand("ultra", cards("w", 7, "wip") + cards("p", 5), live_wip=False) as s:
         s.warm_up(BASE)
@@ -1554,7 +1554,7 @@ def ultra_started_cap():
 
 @case
 def blocked_wip_not_started():
-    """Находка sample-34 05.12: wip с blocked ждёт чужую руку — его не «доводят» и места он не занимает.
+    """Находка sample-35 05.12: wip с blocked ждёт чужую руку — его не «доводят» и места он не занимает.
     17 начатых, 15 из них с blocked, 2 помощника на ходу — «доведи» нет."""
     waiting = [{"id": f"b{i}", "status": "wip", "blocked": "ждёт строителя"} for i in range(1, 16)]
     moving = cards("w", 2, "wip")
@@ -1742,7 +1742,7 @@ def queue_call(s: Stand, fn: str, *args):
 
 @case
 def legacy_blocker_key():
-    """С8 B1 (находка sample-34 speed-guard-offers-deferred-card): смена записала ожидание устаревшим
+    """С8 B1 (находка sample-35 speed-guard-offers-deferred-card): смена записала ожидание устаревшим
     ключом `блокер`. Его читают так же, как `blocked`: и судья, и все читатели прибора очереди."""
     stand_cards = [{"id": "x1", "status": "plan", "блокер": "отложено владельцем"},
                    {"id": "w1", "status": "wip", "блокер": "ждёт ответа заказчика"},
@@ -1915,7 +1915,7 @@ def plan_phase_order():
 
 @case
 def warden_no_repeat():
-    """Находка sample-34 05.12: тот же набор задач при неизменном состоянии — не чаще окна повтора;
+    """Находка sample-35 05.12: тот же набор задач при неизменном состоянии — не чаще окна повтора;
     новый набор — пинок по обычному окну."""
     gap = STAND_DATA["сторож"]["повтор_не_чаще_мин"]
     with Stand("medium", cards("w", 2, "wip") + cards("p", 1)) as s:

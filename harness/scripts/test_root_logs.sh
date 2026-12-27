@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Проба: журналы root:adm агент читает узкой root-дверью, а не группой adm (С1 часть D, вариант 3).
 #
-# Откуда взята. sample-34 (находка security-visibility, 12.12): агент не читал auth.log и журналы
+# Откуда взята. sample-35 (находка security-visibility, 12.12): агент не читал auth.log и журналы
 # nginx (root:adm) — fail2ban за семь суток не забанил никого при ~870 попытках SSH в день,
 # и никто этого не видел. Владелец 20.12 выбрал вариант 3: узкое правило sudoers по пункту,
 # без общей root-двери и без группы adm (она открыла бы все журналы разом).
@@ -52,7 +52,7 @@ else
     || bad "А0: шебанг двери без -I: $(head -1 "$door_src")"
   mapfile -t names < <("$t/door" --список 2>/dev/null | awk '{print $1}')
   [ "${#names[@]}" -gt 0 ] && ok "А1: список журналов разобран: ${names[*]}" || bad "А1: --список пуст или дверь не запускается"
-  grep -q '^auth$' < <(printf '%s\n' "${names[@]}") && ok "А1: в списке есть auth (находка sample-34)" || bad "А1: auth.log не в списке"
+  grep -q '^auth$' < <(printf '%s\n' "${names[@]}") && ok "А1: в списке есть auth (находка sample-35)" || bad "А1: auth.log не в списке"
   for name in "${names[@]}"; do
     path=$("$t/door" --список | awk -v n="$name" '$1 == n {print $2}')
     case $path in "$t"/var/log/*) ;; *) bad "А1: путь $name вне /var/log: $path"; continue ;; esac

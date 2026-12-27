@@ -29,6 +29,7 @@
     python3 scripts/stall-in-log.py --работа --shift [--на <ISO UTC>]
     python3 scripts/stall-in-log.py --shift-path <каталог> [--skip <sid>]  # путь смены
     python3 scripts/stall-in-log.py --entrypoint <транскрипт>              # вход прогона или «нет»
+    python3 scripts/stall-in-log.py --ждёт-ли <транскрипт> <эпоха>         # 0 — ход после эпохи кончен словом «жду»
     python3 scripts/stall-in-log.py --selftest
 Код возврата: 0 — ответ найден (минуты на stdout), 1 — ответов нет или файл
 нечитаем. «Не прочитали» и «ответов нет» здесь одно: в обоих случаях сказать о
@@ -572,6 +573,31 @@ def answered_after(main_path, mark_epoch: float, at: float) -> bool:
     return False
 
 
+# Только первое лицо: «карточка ждёт проверки» — обычные слова отчёта смены, которая работает дальше.
+WAIT_WORDS = re.compile(r"(?<!не )\b(?:жду|жд[её]м|ожида(?:ю|ем))\b", re.I)
+
+
+def reply_waits(path, since: float) -> bool:
+    """Кончился ли ход после since словами «жду»: в последней реплике или в статусе владельцу,
+    после которого других вызовов не было.
+
+    Последней записью обязана быть реплика: ход, оборванный на инструменте, — простой, а не ожидание.
+    """
+    status_waits, last = False, ""
+    for record in _lines(path, ('"assistant"',)):
+        moment = _epoch(record.get("timestamp"))
+        if record.get("type") != "assistant" or moment is None or moment <= since \
+                or record.get("isApiErrorMessage") or record.get("error"):
+            continue
+        content = (record.get("message") or {}).get("content") or []
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        commands = [str((b.get("input") or {}).get("command")) for b in blocks if b.get("type") == "tool_use"]
+        for command in commands:
+            status_waits = "--статус" in command and bool(WAIT_WORDS.search(command))
+        last = "" if commands else " ".join(str(b.get("text")) for b in blocks if b.get("type") == "text")
+    return bool(last) and (status_waits or bool(WAIT_WORDS.search(last)))
+
+
 def projects_dir() -> Path:
     return Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
 
@@ -998,6 +1024,8 @@ def main(argv) -> int:
         return _entrypoint_cli(argv[1:])
     if argv and argv[0] == "--работа":
         return _work_cli(argv[1:])
+    if argv and argv[0] == "--ждёт-ли":
+        return 0 if reply_waits(argv[1], float(argv[2])) else 1
     if not argv:
         print("нужен путь к транскрипту", file=sys.stderr)
         return 2

@@ -1439,10 +1439,10 @@ def feed_day(stand: Stand) -> None:
     net.mkdir(parents=True, exist_ok=True)
     (net / "evolution-net.json").write_text(json.dumps({
         "checked_at": iso(ago(minutes=2)), "pending": {},
-        "keys": {"SHA256:a": {"copy": "sample-34", "status": "занесён"},
-                 "SHA256:b": {"copy": "sample-28", "status": "занесён"}},
-        "accepted": {"находки/sample-34/2026-11-11-a.md": "1", "находки/.gitkeep": "2"},
-        "carded": {"находки/sample-34/2026-11-20-b.md": "3", "находки/sample-28/2026-11-10-c.md": "4"},
+        "keys": {"SHA256:a": {"copy": "sample-35", "status": "занесён"},
+                 "SHA256:b": {"copy": "sample-29", "status": "занесён"}},
+        "accepted": {"находки/sample-35/2026-11-11-a.md": "1", "находки/.gitkeep": "2"},
+        "carded": {"находки/sample-35/2026-11-20-b.md": "3", "находки/sample-29/2026-11-10-c.md": "4"},
     }, ensure_ascii=False), encoding="utf-8")
 
 
@@ -1463,7 +1463,7 @@ def check_day_parts(snap: dict) -> None:
     release = lines_of(snap, "release")
     check("выпуск v9.9.1 — 3 ч назад" in release, "Выпуск: последний тег и когда — «выпуск v9.9.1 — 3 ч назад»",
           f"строки release {release!r}")
-    for want in ("sample-34 — письмо 20.11", "sample-28 — письмо 10.11"):
+    for want in ("sample-35 — письмо 20.11", "sample-29 — письмо 10.11"):
         check(want in release, f"Выпуск и копии: «{want}»", f"строки release {release!r}")
     objects = snap.get("объекты") or []
     no_data = [o.get("id") for o in objects if "нет данных" in (o.get("строки") or [])]
@@ -2313,8 +2313,8 @@ def release_stand(name: str) -> Stand:
     net = stand.state / "evolution-net"
     net.mkdir(parents=True, exist_ok=True)
     (net / "evolution-net.json").write_text(json.dumps({
-        "keys": {"SHA256:a": {"copy": "sample-34"}, "SHA256:b": {"copy": "sample-28"}},
-        "accepted": {}, "carded": {"находки/sample-34/2026-11-20-b.md": "1", "находки/sample-28/2026-11-10-c.md": "2"},
+        "keys": {"SHA256:a": {"copy": "sample-35"}, "SHA256:b": {"copy": "sample-29"}},
+        "accepted": {}, "carded": {"находки/sample-35/2026-11-20-b.md": "1", "находки/sample-29/2026-11-10-c.md": "2"},
     }, ensure_ascii=False), encoding="utf-8")
     return stand
 
@@ -2334,14 +2334,14 @@ def case_r5_release() -> None:
           "выпуск за сутки: состояние release, число 1 (шаг «красный выбор» не выпуск)", f"release {r5_dump(release)}")
     check("выпуск v9.9.9 — 2 ч назад" in (release.get("строки") or []), "строка «выпуск v9.9.9 — 2 ч назад»",
           f"release.строки {release.get('строки')!r}")
-    check(r5_has_line(release, r".*sample-34.*20\.11.*"), "строка сети копий: sample-34 — письмо 20.11",
+    check(r5_has_line(release, r".*sample-35.*20\.11.*"), "строка сети копий: sample-35 — письмо 20.11",
           f"release.строки {release.get('строки')!r}")
 
     stand = release_stand("r5-release-quiet")
     release = r5_shot(stand, "выпусков за сутки нет", "release")
     check(release.get("состояние") == "quiet" and release.get("число") == 0,
           "без выпуска: quiet, число 0", f"release {r5_dump(release)}")
-    check(r5_has_line(release, r".*sample-34.*20\.11.*"), "строка сети копий остаётся без выпуска",
+    check(r5_has_line(release, r".*sample-35.*20\.11.*"), "строка сети копий остаётся без выпуска",
           f"release.строки {release.get('строки')!r}")
 
     # Шаг поезда без выпуска: у части release (publish.sh → release.publish) есть последнее
@@ -2367,7 +2367,7 @@ def case_r5_release() -> None:
         release = r5_shot(stand, "STATE_DIR только на чтение, сеть в agent-state", "release")
     finally:
         stand.state.chmod(0o755)
-    check(r5_has_line(release, r".*sample-34.*20\.11.*"), "STATE_DIR только на чтение: сеть копий читается из agent-state",
+    check(r5_has_line(release, r".*sample-35.*20\.11.*"), "STATE_DIR только на чтение: сеть копий читается из agent-state",
           f"release.строки {release.get('строки')!r}")
 
 

@@ -71,12 +71,12 @@ def stand(base: Path, name: str) -> tuple[Path, Path, Path]:
     return prj, pkg, conf
 
 
-def run_gate(prj: Path, conf: Path, staged: list[str]) -> tuple[int, str]:
+def run_gate(prj: Path, conf: Path, staged: list[str], **extra: str) -> tuple[int, str]:
     # HARNESS_STARTER зовущего (стенд поезда выпуска) старше STARTER_DIR стенда — гейт
     # сверял бы с чужим пакетом.
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_INDEX_FILE", "EVOLUTION_ROLE", "HARNESS_STARTER")}
-    env["HARNESS_CONF"] = str(conf)
+    env.update(extra, HARNESS_CONF=str(conf))
     r = subprocess.run([sys.executable, str(GATE)], input="\n".join(staged) + "\n",
                        capture_output=True, text=True, cwd=prj, env=env, timeout=60)
     return r.returncode, r.stdout + r.stderr
@@ -121,6 +121,12 @@ def main() -> int:
         write(pkg / "harness/scripts/c.sh", "новый\n")
         rc, out = run_gate(prj, conf, ["scripts/a.sh"])
         check("(а3) чужой новый c.sh в пакете — коммит A проходит", rc == 0, out)
+
+        # (а4) Хук связанного дерева получает от git GIT_DIR проекта: пакет судится своей историей.
+        prj, pkg, conf = stand(base, "a4")
+        stage_change(prj, pkg, "правка A\n", commit_pkg=True)
+        rc, out = run_gate(prj, conf, ["scripts/a.sh"], GIT_DIR=str(prj / ".git"))
+        check("(а4) GIT_DIR проекта в окружении — закоммиченный двойник A проходит", rc == 0, out)
 
         # (б) Двойник A в пакете совпадает, но не закоммичен.
         prj, pkg, conf = stand(base, "b")

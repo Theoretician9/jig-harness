@@ -517,9 +517,9 @@ const R5_LINES = {
   helpers: ['Живая карта — пробы, sonnet ×2'],
   checks: ['за час 7 зелёных, 2 красных', 'сторож отказал 3 раза'],
   merge: ['в очереди 5, держится 1', 'последний отказ: пакет разошёлся, 10 мин назад'],
-  release: ['выпуск v0.15.1 — 15 ч назад', 'копии: sample-34 — письмо 26.11, sample-28 — 20.11'],
+  release: ['выпуск v0.15.1 — 15 ч назад', 'копии: sample-35 — письмо 26.11, sample-29 — 20.11'],
   machine: ['места 4/4', 'сторожа: 36 живы, 1 молчит (sentinel)', 'runner: отказ — ssh: connect to host 192.0.2.10 port 22: Connection timed out'],
-  fuel: ['сброс 02.12 18:00 · окно 7 дн', 'аккаунт sample-34', 'токенов 3,3 млн за час'],
+  fuel: ['сброс 02.12 18:00 · окно 7 дн', 'аккаунт sample-35', 'токенов 3,3 млн за час'],
 };
 const R5_STATES = { checks: 'error', release: 'release', machine: 'error', fuel: 'fuel' };
 const R5_NUMBERS = { machine: '13,8 из 8', fuel: '39 %' };
@@ -1070,7 +1070,7 @@ const R8_TREE = [
 ];
 const R8_MACHINE = { нагрузка: 6.8, ядер: 8, места: { занято: 4, всего: 6 },
   сторожа: { живы: 36, молчат: ['sentinel'] }, runner: { идёт: 0, состояние: 'выключен', причина: null } };
-const R8_FUEL = { доля: 39, окно: '7 дн', сброс: '2026-12-02T18:00:00+05:00', аккаунт: 'sample-34' };
+const R8_FUEL = { доля: 39, окно: '7 дн', сброс: '2026-12-02T18:00:00+05:00', аккаунт: 'sample-35' };
 const FIGURE_MIN_PX = 40;
 const SHAPES = new Set(['path', 'circle', 'rect', 'polygon', 'ellipse', 'line', 'polyline']);
 

@@ -42,7 +42,9 @@
         Их в работе не больше runner.yaml пробы_разом: рядом с воротами на runner или ходом поезда
         (занят замок хода) — меньше, без них — больше. Места нет за RUNNER_WAIT_SEC — 10, как при
         занятых местах runner (--ждать-места 0 — не ждать: сразу код 12, молча, без события); при ходе строка в stderr называет, когда повторить. Ворота и типовая
-        не ограничены. --знак-места <файл>: слово «место», как только место занято. Команда ступени идёт
+        не ограничены и пробам видны до отправки версий. Место берёт пришедший раньше; --вне-очереди
+        <причина> — раньше всех проб, причина идёт в журнал. Спрашивающий с --ждать-места 0 называет себя
+        --билет <приход, нс>-<pid>. Ожидание — событие runner.place (кто, ждал_с). --знак-места <файл>: слово «место», как только место занято. Команда ступени идёт
         под nice 19: коробки делят процессор одного среза, и ворота берут его раньше.
 
     паспорт.sha — sha256 канонического JSON (sort_keys, ensure_ascii=False) объекта
@@ -341,6 +343,14 @@ SNAPSHOT_IDENTITY = {"GIT_AUTHOR_NAME": "runner-snapshot", "GIT_AUTHOR_EMAIL": "
                      "GIT_COMMITTER_NAME": "runner-snapshot", "GIT_COMMITTER_EMAIL": "runner-snapshot@localhost"}
 
 
+class Place(NamedTuple):
+    """Как проба ждёт места на runner."""
+    wait: int | None = None  # None — RUNNER_WAIT_SEC паспорта; 0 — спросить один раз
+    came: int = 0            # время прихода, нс: спрашивающий снова и снова стоит по первому разу
+    pid: int = 0             # кто ждёт: умер — его билет никого не держит
+    first: str = ""          # причина идти вне очереди
+
+
 class Request(NamedTuple):
     kind: str
     tree: Path | None  # None — дерево проекта из паспорта (ворота)
@@ -350,7 +360,7 @@ class Request(NamedTuple):
     stages: list
     out_dir: Path | None  # None — итог не распаковывается (тень, соло-перегон)
     package: str = ""     # sha пакета: вид после слияния (очередь), свой срез (поезд); "" — HEAD
-    place_wait: int | None = None    # сколько ждать места; None — RUNNER_WAIT_SEC паспорта
+    place: Place = Place()
     place_mark: Path | None = None
 
 
@@ -555,12 +565,51 @@ def running_jobs(d: Door) -> tuple[int, int]:
     return probes, gates
 
 
-def take_probe_place(d: Door, run_id: str, wait: int | None = None) -> None:
-    """Записать идут/<id> пробы, если предел оставляет ей место; иначе ждать, как ждёт места runner.
-    Счёт и запись — под одним замком: две пробы разом не займут последнее место обе."""
+TICKET_SILENT_SEC = 90  # вшестеро дольше шага опроса: замолчавший ушёл на здешнее место
+
+
+TICKET_NAME = re.compile(r"[01]-\d+-\d+", re.ASCII)
+
+
+def line_ahead(line: Path, ticket: Path) -> int:
+    """Сколько живых ждущих стоит раньше билета. Мёртвые и замолчавшие билеты убираются, прочие файлы
+    пропускаются: чужое не трогаем, а называет его report_aliens."""
+    def order(path: Path) -> tuple[int, int]:
+        rank, came, _pid = path.name.split("-")
+        return int(rank), int(came)
+
+    ahead = 0
+    for path in line.iterdir():
+        if path == ticket or not TICKET_NAME.fullmatch(path.name):
+            continue
+        try:
+            silent = time.time() - path.stat().st_mtime
+        except FileNotFoundError:
+            continue  # ждущий ушёл, пока считали
+        if not pid_alive(int(path.name.rsplit("-", 1)[1])) or silent > TICKET_SILENT_SEC:
+            path.unlink(missing_ok=True)
+            continue
+        ahead += order(path) < order(ticket)
+    return ahead
+
+
+def report_aliens(line: Path) -> None:
+    """Раз на прогон, а не на вопрос: опрос каждые 15 с засыпал бы журнал."""
+    aliens = sorted(path.name for path in line.iterdir() if not TICKET_NAME.fullmatch(path.name))
+    if aliens:
+        emit_runner("runner.line-alien", "skipped", {"каталог": str(line), "файлы": aliens})
+
+
+def take_probe_place(d: Door, run_id: str, place: Place = Place()) -> float:
+    """Записать идут/<id> пробы, если предел оставляет ей место после пришедших раньше; иначе ждать.
+    Возврат — сколько секунд ждала. Счёт и запись — под одним замком: две пробы разом не займут
+    последнее место обе. Билет назвавшего себя (--билет) остаётся и после отказа: он спросит снова."""
     limits = runner_conf()["пробы_разом"]
-    if wait is None:
-        wait = number(d.values, "RUNNER_WAIT_SEC", 120)
+    wait = number(d.values, "RUNNER_WAIT_SEC", 120) if place.wait is None else place.wait
+    came = place.came or time.time_ns()
+    line = d.state_dir / "runner" / "очередь"
+    line.mkdir(parents=True, exist_ok=True)
+    ticket = line / f"{0 if place.first else 1}-{came}-{place.pid or os.getpid()}"
     deadline = time.monotonic() + wait
     pending_dir(d).mkdir(parents=True, exist_ok=True)
     while True:
@@ -569,18 +618,29 @@ def take_probe_place(d: Door, run_id: str, wait: int | None = None) -> None:
             probes, gates = running_jobs(d)
             train = train_running(d)
             limit = limits["рядом_с_воротами" if train or gates else "без_ворот"]
-            if probes < limit:
+            ticket.touch()
+            if probes + line_ahead(line, ticket) < limit:
                 (pending_dir(d) / run_id).write_text(PROBE, encoding="utf-8")
-                return
+                ticket.unlink()
+                report_aliens(line)
+                return (time.time_ns() - came) / 1e9
         left = deadline - time.monotonic()
         if wait == 0:
+            if not place.pid:  # назвавший себя спросит снова, прочий ушёл совсем
+                ticket.unlink(missing_ok=True)
             raise PlaceBusy(f"проб в работе уже {probes}, предел {limit}")
         if left <= 0:
+            ticket.unlink(missing_ok=True)
+            report_place("skipped", PROBE, (time.time_ns() - came) / 1e9, place)
             if train:
                 raise TrainRunning(f"нет места за {wait} с: едет поезд, проб в работе уже {probes}")
             raise Unavailable(f"нет места за {wait} с: проб в работе уже {probes}, предел {limit}")
         time.sleep(min(left, number(d.values, "RUNNER_POLL_SEC", 15)))
         cancel_orphans(d)  # клиент умер, пока ждём: его задание на runner ещё идёт
+
+
+def report_place(outcome: str, owner: str, waited: float, place: Place) -> None:
+    emit_runner("runner.place", outcome, {"кто": owner, "ждал_с": round(waited, 1), "вне_очереди": place.first})
 
 
 def pid_alive(pid: int) -> bool:
@@ -808,18 +868,26 @@ def submit_job(d: Door, req: Request, late_stages=None, extras=None) -> tuple[di
     package_sha = package_head(d, req.package)
     run_id = new_run_id()
     # Место — раньше ssh и снимка: занятому пулу отказ ничего не стоит, и спрашивать его можно часто.
+    waited = 0.0
     if owner_of(req) == PROBE:
-        take_probe_place(d, run_id, req.place_wait)
+        waited = take_probe_place(d, run_id, req.place)
         if req.place_mark:
             req.place_mark.write_text("место", encoding="utf-8")
+    else:
+        # До отправки, а не при постановке: пока версии ворот едут, пробы не занимают места рядом с ними.
+        pending_dir(d).mkdir(parents=True, exist_ok=True)
+        (pending_dir(d) / run_id).write_text(GATES, encoding="utf-8")
     try:
         job, answer = send_versions(d, req, run_id, package_sha, late_stages, extras)
     except BaseException:
         (pending_dir(d) / run_id).unlink(missing_ok=True)  # на runner ещё ничего не поставлено
         raise
     if job is None:
+        (pending_dir(d) / run_id).unlink(missing_ok=True)
         return None
-    start_run(d, job, owner_of(req))
+    began = time.monotonic()
+    start_run(d, job, owner_of(req))  # «прогнать» отвечает, когда место на runner взято
+    report_place("ok", owner_of(req), waited + time.monotonic() - began, req.place)
     return job, answer
 
 
@@ -975,6 +1043,8 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
         parser.add_argument("--дерево", required=True)
         parser.add_argument("--ждать-места", type=int)
         parser.add_argument("--знак-места", type=Path)
+        parser.add_argument("--билет", default="0-0")
+        parser.add_argument("--вне-очереди")
     args = vars(parser.parse_args(argv))
     shadow = bool(args.get("тень"))
     if not shadow and not (args["итог_в"] and args["ступени"]):
@@ -983,11 +1053,15 @@ def parse_request(kind: str, argv: list[str]) -> tuple[Request, bool]:
     out_dir = Path(args["итог_в"]) if args["итог_в"] else None
     if kind == "ворота":
         return Request(kind, None, args["основа"], args["предмет"], args["база"], stages, out_dir, args["пакет"]), shadow
+    if args["вне_очереди"] is not None and not args["вне_очереди"].strip():
+        parser.error("--вне-очереди: назови причину, она идёт в журнал")
+    came, pid = map(int, args["билет"].split("-"))
     tree = Path(args["дерево"])
     head = git_out(tree, "rev-parse", "HEAD")
     stages = [{**step, "команда": ["nice", "-n", "19", *step["команда"]]} if step.get("команда") else step
               for step in stages]
-    return Request(kind, tree, head, "", head, stages, out_dir, place_wait=args["ждать_места"],
+    return Request(kind, tree, head, "", head, stages, out_dir,
+                   place=Place(args["ждать_места"], came, pid, args["вне_очереди"] or ""),
                    place_mark=args["знак_места"]), shadow
 
 

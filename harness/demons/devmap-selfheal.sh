@@ -226,7 +226,21 @@ HEAD_AT_AUDIT=$(git -C "$PROJECT_DIR" rev-parse HEAD)
 # двигала его сама (до запуска агента), упавший агент означал потерю работы
 # навсегда: коммит уезжал за водораздел и больше не всплывал. Механизм против
 # забывчивости не должен зависеть от того, повезло ли агенту.
-advance() { echo "$HEAD_AT_AUDIT" > "$CURSOR"; }
+# Коммиты, чья карточка отложена, водораздел обгоняет, поэтому они едут отдельным списком и
+# следующая ночь берёт их вместе с новыми. Список — раньше водораздела: обрыв между ними
+# даст повтор, а не потерю.
+POSTPONED_FILE="$LOG_DIR/devmap/postponed"
+POSTPONED=""
+advance() {
+    printf '%s\n' "$POSTPONED" > "$POSTPONED_FILE" || return 1
+    echo "$HEAD_AT_AUDIT" > "$CURSOR"
+}
+postponed_commits() {  # строками «SHA тема трейлер», как у сверки ниже
+    local sha
+    while read -r sha; do
+        git -C "$PROJECT_DIR" log -1 --format="$1" "$sha" 2>/dev/null || true
+    done < <(grep -E '^[0-9a-f]+$' "$POSTPONED_FILE" 2>/dev/null)
+}
 
 # Статусы карточек карты: «id статус» по строке. Агент
 # дописывает карту, но статус существующей карточки решает приёмка и владелец,
@@ -370,7 +384,8 @@ SVC_PREFIXES="${DEVMAP_SERVICE_PREFIXES-передача|рубеж смены|�
 # знаков, а справа граница отвергла бы все длиннее восьми. Фильтр на python:
 # awk C-локали не понижает регистр кириллицы, а префиксы пишутся без учёта регистра.
 # Сбой фильтра НЕ превращается в «карта полна»: пустая выборка двигает водораздел.
-ITEMS=$(git -C "$PROJECT_DIR" log $RANGE --no-merges --format='%H%x09%s%x09%(trailers:key=Dev-Map,valueonly)' \
+LOG_FORMAT='%H%x09%s%x09%(trailers:key=Dev-Map,valueonly)'
+ITEMS=$({ git -C "$PROJECT_DIR" log $RANGE --no-merges --format="$LOG_FORMAT" && postponed_commits "$LOG_FORMAT"; } \
         | tr -d '\000-\010\013\014\016-\037' \
         | python3 -c '
 import re, sys
@@ -383,7 +398,7 @@ for path in map_paths:
         pass
 service_re = re.compile("^(" + svc + ")", re.IGNORECASE) if svc else None
 skipped = 0
-for line in sys.stdin.read().splitlines():
+for line in dict.fromkeys(sys.stdin.read().splitlines()):
     fields = (line.split("\t") + ["", "", ""])[:3]
     sha, subject, trailer = fields
     if not sha or trailer:
@@ -443,16 +458,18 @@ PY
 # карта переписывается на месте дверью cards.update_map, без него новый текст идёт в
 # stdout. Чего перенести нельзя, названо в stderr «не перенесено: <id> — <почему>».
 # Не легло в рабочую карту — не идёт и в коммит ($NOT_LANDED): иначе HEAD спорил бы с
-# незакоммиченной правкой соседа, и её коммит отказывал бы.
+# незакоммиченной правкой соседа, и её коммит отказывал бы. Карточку, с которой карту не
+# пускает валидатор, откладываем одну. С доводом --undo — обратная замена: правка модели,
+# записанная в $1, снимается, а всё, что рядом написали другие, остаётся.
 transfer_cards() {
-    python3 - "$HARNESS_SCRIPTS/lib" "$MAP_BEFORE" "$KOPIYA" "$NOT_LANDED" "$@" <<'PY'
-import subprocess, sys, tempfile
+    python3 - "$HARNESS_SCRIPTS/lib" "$MAP_BEFORE" "$KOPIYA" "$NOT_LANDED" "$UNDO" "$@" <<'PY'
+import json, subprocess, sys, tempfile
 from collections import Counter
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import cards
 before, after = (Path(path).read_text(encoding="utf-8") for path in sys.argv[2:4])
-not_landed, target, gate = Path(sys.argv[4]), sys.argv[5], sys.argv[6:]
+not_landed, undo_file, target, gate = Path(sys.argv[4]), Path(sys.argv[5]), sys.argv[6], sys.argv[7:]
 was, now = ({id: block for id, block, _, _ in cards.блоки(text)} for text in (before, after))
 tasks_was, tasks_now = ([(line["id"], task) for line in cards.parse_map(text)["lines"] for task in line.get("tasks") or []]
                         for text in (before, after))
@@ -483,12 +500,42 @@ def merged(fresh, old, new):
         done = subprocess.run(["git", "merge-file", "-p", *map(str, paths)], capture_output=True, text=True)
     return None if done.returncode else done.stdout + fresh[len(fresh.rstrip("\n")) + 1:]
 
-def build(text):
+def undone(text):
+    """Карта без правки модели; карточка, которая уже в HEAD, остаётся."""
+    in_head = {id: block for id, block, _, _ in cards.блоки(Path(gate[1]).read_text(encoding="utf-8"))}
+    report.clear()
+    for id, (before, landed) in json.loads(undo_file.read_text(encoding="utf-8")).items():
+        found = cards.блок(text, id)
+        if found is None or in_head.get(id, "").strip() == landed.strip():
+            continue
+        if before is None:
+            block = "" if found[0] == landed else None
+        else:
+            block = merged(found[0], landed, before)
+        if block is None:
+            report[id] = "сосед правил то же место, правка модели осталась в дереве"
+        else:
+            text = text[:found[1]] + block + text[found[2]:]
+    return text
+
+def sift(ids):
+    """Разложить карточки: с которыми валидатор карту пускает — в accepted, прочие — в invalid."""
+    try:
+        cards.validate_map(build(Path(target).read_text(encoding="utf-8"), {*accepted, *ids}), gate[0])
+        accepted.update(ids)
+    except cards.MapInvalid as error:
+        if len(ids) == 1:
+            invalid[ids[0]] = str(error)
+            return
+        for half in (ids[:len(ids) // 2], ids[len(ids) // 2:]):
+            sift(half)
+
+def build(text, only=None):
     skipped, new_cards = {}, {}
     for id, line in line_of.items():
-        if id in held or id not in now or now[id].strip() == was.get(id, "").strip():
+        if id in held or id not in now or now[id].strip() == was.get(id, "").strip() or not (only is None or id in only):
             continue
-        if reason := refusal(id):
+        if reason := invalid.get(id) or refusal(id):
             skipped[id] = reason
             continue
         found = cards.блок(text, id)
@@ -499,7 +546,8 @@ def build(text):
         elif (block := merged(found[0], was[id], now[id])) is None:
             skipped[id] = "сосед правил то же место"
         else:
-            text = text[:found[1]] + block + text[found[2]:]
+            # Сосед завёл чек-лист, пока модель вписывала свой: слияние строк даёт два ключа.
+            text = text[:found[1]] + cards.fold_checklists(block) + text[found[2]:]
     for line, blocks in new_cards.items():
         try:
             text = cards.insert_cards(text, line, list(blocks.values()))
@@ -512,13 +560,33 @@ def build(text):
     report.update(skipped)
     return text
 
-report = {}
-if gate:
-    cards.update_map(target, build, gate[0])
+def land():
+    """Правка в карту и запись для обратной замены: {id: [блок до или null, блок после]}."""
+    texts = []
+    def remember(text):
+        texts[:] = text, build(text)
+        return texts[1]
+    cards.update_map(target, remember, gate[0])
+    before, after = ({id: block for id, block, _, _ in cards.блоки(text)} for text in texts)
+    undo_file.write_text(json.dumps({id: [before.get(id), block] for id, block in after.items()
+                                     if id in line_of and before.get(id) != block}, ensure_ascii=False), encoding="utf-8")
+
+report, accepted, invalid = {}, set(), {}
+if gate[:1] == ["--undo"]:
+    cards.update_map(target, undone)
+elif gate:
+    try:
+        land()
+    except cards.MapInvalid:
+        # Карта больна и без карточек модели — откладывать некого, отказ всей правке.
+        cards.validate_map(Path(target).read_text(encoding="utf-8"), gate[0])
+        sift([id for id in line_of if id in now and now[id].strip() != was.get(id, "").strip()])
+        land()
     not_landed.write_text("\n".join(report), encoding="utf-8")
 else:
     sys.stdout.write(build(Path(target).read_text(encoding="utf-8")))
-print("\n".join(f"не перенесено: {id} — {reason}" for id, reason in report.items()), file=sys.stderr)
+for id, reason in report.items():
+    print(f"не перенесено: {id} — {reason}", file=sys.stderr)
 PY
 }
 
@@ -536,6 +604,16 @@ say_closing_refused() {
         CLOSING_NEW=1
         say "карточка ${change%%(*} осталась в plan, закрыть её гейт не даёт: $reason"
     done < "$CLOSING_REFUSED"
+}
+
+# Карточка вышла из plan — её отказ погашен: вернись она с той же причиной, это снова новость.
+forget_accepted() {
+    local waiting kept
+    [ -s "$CLOSING_SAID" ] || return 0
+    waiting=$(statusy_kart "$DEVMAP" | sed -n 's/ plan$/(/p') || return 0
+    kept=$(awk 'NR == FNR { waiting[$1]; next } substr($0, 1, index($0, "(")) in waiting' \
+        <(printf '%s\n' "$waiting") "$CLOSING_SAID") || return 0
+    printf '%s' "${kept:+$kept$'\n'}" > "$CLOSING_SAID" || true
 }
 
 # Отвергнутая правка модели — копия всей карты (~1 МБ): хранятся последние REJECTED_KEEP.
@@ -580,7 +658,7 @@ commit_own() {
     local base blob
     base=$(git -C "$PROJECT_DIR" rev-parse HEAD) || return 1
     git -C "$PROJECT_DIR" show "$base:dev-map.yaml" > "$HEAD_MAP" || return 1
-    blob=$(set -o pipefail; transfer_cards "$HEAD_MAP" \
+    blob=$(set -o pipefail; transfer_cards "$HEAD_MAP" 2> "$NOT_IN_HEAD" \
         | git -C "$PROJECT_DIR" hash-object -w --stdin --path=dev-map.yaml) || return 1
     [ "$blob" != "$(git -C "$PROJECT_DIR" rev-parse "$base:dev-map.yaml")" ] || return 0
     commit_blobs "$base" "" dev-map.yaml "$blob"
@@ -629,7 +707,9 @@ HEAD_MAP=$(mktemp)
 NOT_LANDED=$(mktemp)
 CLOSING_REFUSED=$(mktemp)
 MODEL_COPY=$(mktemp)
-trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP" "$NOT_LANDED" "$CLOSING_REFUSED" "$MODEL_COPY"' EXIT
+NOT_IN_HEAD=$(mktemp)
+UNDO=$(mktemp)
+trap 'rm -f "$STATUSES_BEFORE" "$MAP_BEFORE" "$HEAD_MAP" "$NOT_LANDED" "$CLOSING_REFUSED" "$MODEL_COPY" "$NOT_IN_HEAD" "$UNDO"' EXIT
 take_map_lock || exit 0
 # Записи прочих писателей (task-closer, приёмка, строитель, ревизия) коммитит очередь
 # слияния. Где помощники не работают в своих деревьях, она не ходит, и кроме этого
@@ -669,6 +749,8 @@ $ITEMS
    (уровень, характер и «кем: смена»; заготовку автомата не переподписывай). Любой другой статус существующей
    карточки не трогай: демон вернёт его к прежнему, а удалённую карточку не
    простит — отвергнет всю правку вместе с пропусками.
+   Поле checklist у карточки одно: сначала найди его во всей карточке, оно бывает и ниже
+   summary, и допиши пункт туда; заводи поле, только если его нет.
 2в. У существующей карточки ничего не удаляй и пункты чек-листа не переименовывай, а id
    новой карточки не должен повторять прежний: правку такой карточки демон не примет.
 3. Если это самостоятельная работа — заведи новую задачу в подходящем направлении:
@@ -751,10 +833,19 @@ fi
 # прежнему, пропуски едут в коммит. Отказ целиком из-за одной строки стоил
 # 17.11 и 19.11.2026 всей ночной правки и тревоги «демон мёртв». Целиком —
 # только то, что строкой не вернуть: пропавшая карточка и нечитаемая карта.
+cp -p "$KOPIYA" "$MODEL_COPY"
+# До сверок: разбор карты берёт из двух чек-листов последний и пунктов модели не видит.
+python3 - "$HARNESS_SCRIPTS/lib" "$KOPIYA" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import cards
+copy = Path(sys.argv[2])
+copy.write_text(cards.fold_checklists(copy.read_text(encoding="utf-8")), encoding="utf-8")
+PY
 CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
 REVERTED=$CHANGED
 if [ -n "$REVERTED" ]; then
-    cp -p "$KOPIYA" "$MODEL_COPY"
     revert_statuses "$REVERTED"
     say_closing_refused
     CHANGED=$(смененные_статусы "$STATUSES_BEFORE" <(sample_shas)) || CHANGED=MAP_UNREADABLE
@@ -775,23 +866,40 @@ fi
 take_map_lock || exit 1
 rebase_working_map || true      # пока модель думала, HEAD мог уйти вперёд рабочей карты
 if ! SKIPPED=$(transfer_cards "$DEVMAP" "$PROJECT_DIR/scripts/pre-commit-gate.sh" 2>&1); then
-    say "карточки модели не перенесены, живая карта прежняя, водораздел на месте: $(printf '%s' "$SKIPPED" | tail -1)"
+    keep_rejected
+    say "карточки модели не перенесены, живая карта прежняя, правка лежит в $REJECTED, водораздел на месте: $(printf '%s' "$SKIPPED" | tail -1)"
     alive
     exit 1
 fi
 if ! with_retry commit_own; then
-    say "коммит карты НЕ прошёл — правка в рабочем дереве, водораздел на месте"
+    cat "$NOT_IN_HEAD"
+    # Оставшийся в дереве переход plan -> test очередь закоммитила бы мимо суда закрытия.
+    git -C "$PROJECT_DIR" show HEAD:dev-map.yaml > "$HEAD_MAP" || true
+    if LEFT=$(transfer_cards "$DEVMAP" --undo "$HEAD_MAP" 2>&1) && [ -z "$LEFT" ]; then
+        say "коммит карты НЕ прошёл — правка модели из рабочей карты снята, водораздел на месте"
+    else
+        say "коммит карты НЕ прошёл, водораздел на месте, правка модели снята не вся: $LEFT"
+    fi
     alive
     exit 1
 fi
 exec 9>&-       # дальше карту не пишем, а карточку тревоги её писатель снимает под тем же замком
+forget_accepted
+if [ -s "$NOT_IN_HEAD" ]; then
+    say "карточек модели в коммите нет, они в рабочей карте и ждут коммита своего автора: $(paste -sd';' "$NOT_IN_HEAD")"
+fi
 if [ -n "$SKIPPED" ]; then
+    keep_rejected
     say "$SKIPPED"
-    say "карточки модели перенесены не все — водораздел на месте"
+    POSTPONED=$(sample_shas | while read -r sha; do
+        grep -qE "(^|[^0-9a-f])${sha:0:8}" "$DEVMAP" || printf '%s\n' "$sha"
+    done)
+    advance
+    say "карточки модели перенесены не все — отложенные коммиты ($(wc -w <<< "$POSTPONED")) возьмёт следующая ночь, правка лежит в $REJECTED"
     alive
     exit 1
 fi
-say "карточки модели — в карте и в коммите"
+[ -s "$NOT_IN_HEAD" ] || say "карточки модели — в карте и в коммите"
 
 advance
 say "починка завершена"

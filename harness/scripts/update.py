@@ -63,6 +63,7 @@ import patterns as формы                          # noqa: E402
 import config as конф_модуль                              # noqa: E402
 import events                                             # noqa: E402
 import layout_journal                                     # noqa: E402
+import schedule_guard                                     # noqa: E402
 import layout_manifest                                    # noqa: E402
 import harness_modes                                      # noqa: E402
 import layout_history                                     # noqa: E402
@@ -71,6 +72,7 @@ import process_library                                    # noqa: E402
 import release_key_delivery                               # noqa: E402
 import release_signature                                  # noqa: E402
 import panel_writer as писатель                           # noqa: E402
+import copy_seal                                         # noqa: E402
 import copy_layer                                        # noqa: E402
 import config_backfill                                   # noqa: E402
 import copy_edit_patch                                   # noqa: E402
@@ -121,6 +123,15 @@ def timer_enabled(unit: str) -> bool:
         return False
 
 
+def timer_active(unit: str) -> bool:
+    """Включённый, но остановленный таймер не сработает до перезагрузки."""
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 # Единственный перечень рестартуемых обновлением юнитов: из него и цикл
 # _перезапустить_службы, и суд прав в root_part_gaps. Диспетчер последним: он
 # держит канал с владельцем, и его перезапуск обрывает разговор (находка C4).
@@ -129,7 +140,7 @@ RIGHTS_FILES = ("harness-agent-readonly", "harness-agent-units")
 # Root-овые двери шага 1б установщика. Без двери среза прогоны помощников идут
 # мимо потолка harness-checks.slice, без читателя держателей уборка /tmp мертва —
 # и то и другое молча, пока обновление их не назовёт. Без двери журналов агент не видит
-# auth.log и nginx (root:adm) — защита хоста слепа (sample-34 security-visibility).
+# auth.log и nginx (root:adm) — защита хоста слепа (sample-35 security-visibility).
 ROOT_DOORS = ("/usr/local/sbin/harness-run-in-checks", "/usr/local/lib/harness/tmp-sweep-holders",
               "/usr/local/lib/harness/read-root-logs")
 
@@ -207,7 +218,7 @@ def root_part_gaps(etc: Path = Path("/etc"), enabled=timer_enabled) -> list[str]
     gaps = _rights_gaps(rights) + _panel_rights_gaps(rights)
     if not (etc / "logrotate.d" / "harness").is_file():
         gaps.append(f"нет {etc / 'logrotate.d' / 'harness'}")
-    # Без исключения needrestart unattended-upgrade перезапускает harness-agent посреди смены (sample-34).
+    # Без исключения needrestart unattended-upgrade перезапускает harness-agent посреди смены (sample-35).
     if not (etc / "needrestart" / "conf.d" / "harness.conf").is_file():
         gaps.append(f"нет {etc / 'needrestart' / 'conf.d' / 'harness.conf'}")
     # Без добавки одна убитая по памяти проверка останавливает службу агента со всей сменой.

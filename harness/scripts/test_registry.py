@@ -361,6 +361,7 @@ def претензии_по_схеме(схема, записи, найденн�
 # подставленную схему.
 КОПИИ_СТЕНДА = ("scripts/compare-with-package.py", "scripts/language-level.py",
                 "scripts/build-registry-doc.py", "scripts/lib/config.py",
+                "scripts/lib/git_env.py", "scripts/lib/demon_parts.py",
                 "scripts/lib/process_library.py")
 ЗАПИСЬ_СТЕНДА = dict(ЗАПИСЬ, имя="Проверка резервных копий",
                      пишет="копии в /var/backups/harness, журнал $LOG_DIR/backup.log")

@@ -496,7 +496,7 @@
   # в /tmp; «копии-» — обычное слово, срок отходов съел бы чужое.
   - ".chistka-"              # scripts/check-secret-in-logs.py, замена сжатого журнала
   - "dchk-retry."            # scripts/lib/door_checks.sh, плагин повтора набора
-  - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда
+  - "train-reds-"            # scripts/release-train.py, перепрогон красных поезда и master-red
   - "o-after-s-alerts-"      # scripts/test_update_after_s_tail.py
   - "копии-"                 # scripts/test_events_gates.py, внутри своего стенда
 # Суффиксы, по которым запись уходит в карантин, а не под нож.
@@ -519,7 +519,7 @@
   - {"путь": "/var/cache/apt/archives", "класс": "кеш apt", "чьё": "система", "решение": "убираю"}
   - {"путь": "/var/lib/docker", "класс": "образы docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_SWEEP_ENABLED"}
   - {"путь": "/var/lib/docker/volumes", "класс": "тома docker", "чьё": "docker", "решение": "ждёт слова"}
-  - {"путь": "/var/lib/docker/buildkit", "класс": "слои сборки docker", "чьё": "docker", "решение": "ждёт слова"}
+  - {"путь": "/var/lib/docker/buildkit", "класс": "слои сборки docker", "чьё": "docker", "решение": "хозяин disk-cleanup", "выключатель": "DOCKER_CACHE_SWEEP_ENABLED"}
   - {"путь": "/var/log/journal", "класс": "системный журнал", "чьё": "система", "решение": "ждёт слова"}
   - {"путь": "$LOG_DIR", "класс": "журналы харнеса", "чьё": "харнес", "решение": "хозяин disk-cleanup"}
   - {"путь": "$BACKUP_DIR", "класс": "ночные копии", "чьё": "харнес", "решение": "хозяин backup.sh"}

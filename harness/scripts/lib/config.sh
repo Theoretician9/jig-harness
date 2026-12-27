@@ -237,7 +237,7 @@ komanda_agenta() {  # $1 = AGENT_START_CMD; печатает её же, без �
 }
 
 # Запасное место состояния агента — под PANEL_STATE_DIR: на копиях STATE_DIR принадлежит
-# root, и запись туда падала Permission denied (находки sample-34, CF, sample-28). panel-state
+# root, и запись туда падала Permission denied (находки sample-35, CF, sample-29). panel-state
 # установщик отдаёт агенту на шаге 1. Та же строка — agent_state_dir в config.py.
 agent_state_dir() { printf '%s' "${PANEL_STATE_DIR:?пуст PANEL_STATE_DIR}/agent-state"; }
 

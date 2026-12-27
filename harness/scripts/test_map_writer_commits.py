@@ -162,6 +162,21 @@ def section_under_lock(tmp: Path) -> None:
           seen.read_text().strip() if seen.exists() else "хук не звался")
 
 
+def section_birth_before_commit(tmp: Path) -> None:
+    print("── журнал рождения ложится до коммита карты ──")
+    # 20.12 писателя тревог убил предел вызывающего посреди pre-commit: карточка осталась на диске,
+    # строки «заведена» нет — погасить тревогу не мог никто.
+    st = Stand(tmp, "birth")
+    born, seen = tmp / "birth-row", tmp / "birth-seen"
+    hook = st.repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(f'#!/bin/sh\nif [ -e "{born}" ]; then echo yes; else echo no; fi > "{seen}"\n', encoding="utf-8")
+    hook.chmod(0o755)
+    cards.write_cards_locked(st.map, "harness", [card("hr.born")], lock_file=st.lock,
+                             committed=lambda: born.write_text("заведена", encoding="utf-8"))
+    check("БОЛЬНОЙ СЛУЧАЙ 20.12: к началу коммита строка рождения уже записана", "yes",
+          seen.read_text().strip() if seen.exists() else "хук не звался")
+
+
 def section_commit_refused(tmp: Path) -> None:
     print("── коммит отвергнут: карточка не теряется, писатель не падает ──")
     st = Stand(tmp, "refused")
@@ -212,7 +227,7 @@ def section_queue_lock(tmp: Path) -> None:
 
 
 SECTIONS = (section_commits, section_merge_queue, section_foreign_edit, section_under_lock,
-            section_commit_refused, section_untracked, section_queue_lock)
+            section_birth_before_commit, section_commit_refused, section_untracked, section_queue_lock)
 
 
 def main() -> int:

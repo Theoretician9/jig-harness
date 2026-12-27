@@ -11,6 +11,7 @@ CLI (держатель — отдельный процесс, чтобы зам
     path <log_dir>              путь файла замка
 """
 import fcntl
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,6 +55,17 @@ def try_take(log_dir):
         return handle
     handle.close()
     return None
+
+
+def take_blocking(log_dir, wait_seconds: float):
+    """Файл замка; за предел — Busy. Ждёт в ядре, а не опросом: между пачками очереди доли секунды, и тот,
+    кто спрашивает раз в секунду, их просыпает."""
+    handle = _open(log_dir)
+    waited = subprocess.run(["flock", "-w", f"{wait_seconds:.0f}", str(handle.fileno())], pass_fds=[handle.fileno()])
+    if waited.returncode:
+        handle.close()
+        raise Busy(wait_seconds)
+    return handle
 
 
 def take(log_dir, wait_seconds: float, on_busy=lambda: None):

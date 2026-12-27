@@ -128,11 +128,13 @@ LAYOUT_COPY_DIR="раскладка"
 # сроку он не подлежит и чужим не считается: его ротирует ротация_перед_выкатом — по
 # числу, не по дням.
 PRE_DEPLOY_DIR="перед-выкатом"
-PRE_DEPLOY_KEEP="${BACKUP_PRE_DEPLOY_KEEP:-5}"
+PRE_DEPLOY_KEEP="${BACKUP_PRE_DEPLOY_KEEP:-2}"
 # Маски дампов выката — строки реестра создателей, а не своя копия: создатель кладёт
 # дампы в две раскладки (`--базы-в` в перед-выкатом/ и дамп одной командой рядом), а
 # копия маски расходится с ним молча. Строка: «где<TAB>маска», в «где» — $BACKUP_DIR.
 BACKUP_SH_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+# Печать целой копии и счёт лишних — у одного судьи на все виды копий.
+COPY_SEAL="$BACKUP_SH_DIR/../../scripts/lib/copy_seal.py"
 PRE_DEPLOY_REGISTRY="$BACKUP_SH_DIR/../config/retention.yaml"
 PRE_DEPLOY_ROWS=$(python3 "$BACKUP_SH_DIR/../../scripts/check-retention.py" --данные "$PRE_DEPLOY_REGISTRY" \
                   --маски "harness/demons/backup.sh: ротация_перед_выкатом" 2>/dev/null) || PRE_DEPLOY_ROWS=""
@@ -162,13 +164,19 @@ done <<< "$PRE_DEPLOY_ROWS"
 # 15.10.2026 застала обратное: find шёл без разбора имени и каждые сутки пытался
 # снести rm -rf чужую ручную копию, положенную человеком перед необратимым шагом;
 # не снёс только из-за прав root, и эта неудача держала весь прогон в отказе.
+# Старше срока мало: копия уходит, только когда целых новее неё не меньше, чем дней хранения.
 ротация_каталогов() { # $1 = каталог копий, $2 = сколько дней хранить
-    local staryj udaleno=0 ne_smog=0 oshibka
+    local staryj udaleno=0 ne_smog=0 oshibka lishnie
+    if ! lishnie=$(python3 "$COPY_SEAL" surplus "$1" "$OWN_COPY_MASK" "$2" --days "$2" --same-files); then
+        printf 'ротация: лишних копий не назвать (BACKUP_KEEP_DAYS=«%s», причина строкой выше) — не убрано ничего\n' "$2"
+        return 1
+    fi
     while IFS= read -r staryj; do
         [ -n "$staryj" ] || continue
         # Причина берётся ОТ rm, а не угадывается: до 28.09.2026 здесь стояло
         # «права или занятость», и точное «cannot remove …: Permission denied»
         # глушилось в /dev/null — улика на пути И-1 стала догадкой.
+        staryj="${1:?}/$staryj"
         oshibka=$(rm -rf "$staryj" 2>&1)
         if [ ! -e "$staryj" ]; then
             udaleno=$((udaleno + 1))
@@ -180,8 +188,7 @@ done <<< "$PRE_DEPLOY_ROWS"
             printf 'ротация: НЕ УДАЛОСЬ убрать %s — %s\n' "$staryj" \
                 "${oshibka:-причина не названа системой}"
         fi
-    done < <(find "$1" -mindepth 1 -maxdepth 1 -type d -mtime "+$2" \
-             -name "$OWN_COPY_MASK" 2>/dev/null)
+    done <<< "$lishnie"
     printf 'ротация: удалено старых каталогов %s (храним %s дн.)\n' "$udaleno" "$2"
     чужие_каталоги_рядом "$1" "$2"
     [ "$ne_smog" = 0 ] || printf 'ротация: НЕ убрано каталогов %s\n' "$ne_smog"
@@ -191,11 +198,38 @@ done <<< "$PRE_DEPLOY_ROWS"
     [ "$ne_smog" = 0 ]
 }
 
-# Каталоги дампов выката: в каждой раскладке остаются PRE_DEPLOY_KEEP новейших ПО
-# ИМЕНИ (оно датировано; mtime подделывается копированием). Трогаются только каталоги
+# Неполных копий — не больше трёх новейших: ночи, где отказывает посторонний шаг, забили бы диск,
+# на котором стоит и база. При занятом диске они ещё и освобождают место новой; что можно отдать,
+# решает copy_seal.py: дамп базы — только когда есть целая копия новее. Дамп выката идёт под тем
+# же локом, что и ночь, поэтому пишущихся каталогов рядом нет.
+убрать_неполные() { # $1 = каталог копий, $2 = маска, $3 = сколько неполных держать
+    local zanyato imya tesno=()
+    [ -d "$1" ] || return 0
+    zanyato=$(df --output=pcent "$1" | tail -1 | tr -d ' %')
+    [ "${zanyato:-0}" -lt "${DISK_MAX_PCT:-85}" ] || tesno=(--tight)
+    while IFS= read -r imya; do
+        [ -n "$imya" ] || continue
+        rm -rf "${1:?}/$imya" 2>/dev/null || true
+        if [ -e "$1/$imya" ]; then printf 'диск занят на %s%%: неполную копию %s убрать НЕ УДАЛОСЬ\n' "$zanyato" "$1/$imya"
+        else printf 'диск занят на %s%%: неполная копия %s убрана\n' "$zanyato" "$1/$imya"; fi
+    done < <(python3 "$COPY_SEAL" leftovers "$1" "$2" --keep "$3" "${tesno[@]}")
+}
+
+# Строку берёт утренняя сводка (heartbeat-watch.sh): мёртвая метка сама не скажет, что место заняли неудачи.
+сколько_неполных() { # $1 = каталог копий
+    local metki skolko obyom
+    metki=$(find "$1" -mindepth 2 -maxdepth 3 -name .copy-started 2>/dev/null || true)
+    skolko=$(grep -c . <<< "$metki" || true)
+    [ "$skolko" = 0 ] && return 0
+    obyom=$(xargs -r -d '\n' dirname <<< "$metki" | xargs -r -d '\n' du -sm | awk '{s+=$1} END {print s+0}')
+    printf 'неполных копий %s, занимают %s МБ' "$skolko" "$obyom"
+}
+
+# Каталоги дампов выката: в каждой раскладке остаются PRE_DEPLOY_KEEP новейших ЦЕЛЫХ по
+# дате в имени (mtime подделывается копированием). Трогаются только каталоги
 # по маске создателя из реестра: файл, положенный сюда руками, — решение владельца (И-1).
 ротация_перед_выкатом() { # $1 = каталог копий, $2 = сколько новейших держать
-    local gde PRE_DEPLOY_MASK katalog lishnij udaleno=0 ne_smog=0
+    local gde PRE_DEPLOY_MASK katalog lishnij lishnie udaleno=0 ne_smog=0
     [ -n "$PRE_DEPLOY_ROWS" ] || {
         printf 'ротация перед-выкатом: масок дампов выката нет в реестре %s — не убрано ничего\n' "$PRE_DEPLOY_REGISTRY"
         return 1
@@ -209,6 +243,10 @@ done <<< "$PRE_DEPLOY_ROWS"
             printf 'ротация перед-выкатом: BACKUP_PRE_DEPLOY_KEEP=«%s» не целое ≥ 1 — не убрано ничего\n' "$2"
             return 1
         }
+        lishnie=$(python3 "$COPY_SEAL" surplus "$katalog" "$PRE_DEPLOY_MASK" "$2" --same-files) || {
+            printf 'ротация перед-выкатом: лишних не назвать (причина строкой выше) — не убрано ничего\n'
+            return 1
+        }
         while IFS= read -r lishnij; do
             [ -n "$lishnij" ] || continue
             if rm -rf "${katalog:?}/$lishnij" 2>/dev/null && [ ! -e "$katalog/$lishnij" ]; then
@@ -217,10 +255,9 @@ done <<< "$PRE_DEPLOY_ROWS"
                 ne_smog=$((ne_smog + 1))
                 printf 'ротация перед-выкатом: НЕ УДАЛОСЬ убрать %s\n' "$katalog/$lishnij"
             fi
-        done < <(find "$katalog" -mindepth 1 -maxdepth 1 -type d -name "$PRE_DEPLOY_MASK" \
-                     -printf '%f\n' 2>/dev/null | sort -r | tail -n +"$(($2 + 1))")
+        done <<< "$lishnie"
     done <<< "$PRE_DEPLOY_ROWS"
-    printf 'ротация перед-выкатом: удалено %s (держим %s новейших)\n' "$udaleno" "$2"
+    printf 'ротация перед-выкатом: удалено %s (держим %s новейших целых)\n' "$udaleno" "$2"
     [ "$ne_smog" = 0 ]
 }
 
@@ -287,7 +324,7 @@ HEARTBEAT_DIR="$stend/hb"
 CONF
     cat > "$stend/harness.conf" <<CONF
 BACKUP_DIR="$stend/backup"
-BACKUP_KEEP_DAYS=14
+BACKUP_KEEP_DAYS=1
 BACKUP_DBS="проба=false"
 CONF
     # Свой crontab: без него шаг 3 на машине без расписания — второй отказ в счёте прогона.
@@ -353,6 +390,8 @@ CONF
         echo "    (боевой демон ходит от AGENT_USER; эти пути проверяет прогон ворот от агента)"
     fi
     rot="$tmp/ротация"
+    svezhaya="$rot/$(date -d '-1 hour' +"$COPY_NAME_FORMAT")"
+    mkdir -p "$svezhaya"; echo x > "$svezhaya/crontab.txt"; mkdir "$svezhaya/замок"; : > "$svezhaya/замок/файл"; python3 "$COPY_SEAL" seal "$svezhaya"
     # Неудаляемость строим ВНУТРИ старой копии, а не на каталоге копий: боевому
     # демону нужно право создать в нём свежий каталог, иначе проба меряет не то.
     if (( ROOT_PROBY )); then
@@ -362,7 +401,7 @@ CONF
     touch -d "60 days ago" "$rot/2026-08-01_0400"
     # Судим КОД ВОЗВРАТА: именно он доезжает до счёта неудач. До 28.09.2026 пробы
     # судили только печатаемый текст, и мутация `return 0` оставалась зелёной.
-    vyvod=$(ротация_каталогов "$rot" 14 2>&1) && rc=0 || rc=$?
+    vyvod=$(ротация_каталогов "$rot" 1 2>&1) && rc=0 || rc=$?
     if [ "$rc" = 1 ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ: ротация вернула код 1 — число неудалённых доедет до вызывающего"
     else
@@ -382,7 +421,7 @@ CONF
     chmod 700 "$rot/2026-08-01_0400/замок"
     mkdir -p "$rot/2026-08-02_0400"
     touch -d "60 days ago" "$rot/2026-08-02_0400" "$rot/2026-08-01_0400"
-    vyvod=$(ротация_каталогов "$rot" 14 2>&1) && rc=0 || rc=$?
+    vyvod=$(ротация_каталогов "$rot" 1 2>&1) && rc=0 || rc=$?
     if [ "$rc" = 0 ] && printf '%s' "$vyvod" | grep -q "удалено старых каталогов 2" \
        && ! printf '%s' "$vyvod" | grep -q "НЕ УДАЛОСЬ"; then
         echo "  ок    здоровая ротация удаляет, считает верно и возвращает 0"
@@ -394,14 +433,14 @@ CONF
     : > "$rot/ручная-копия.dump"
     touch -d "60 days ago" "$rot/ручная-копия.dump"
     : > "$rot/свежая.dump"
-    vyvod=$(старые_файлы_рядом "$rot" 14)
-    if printf '%s' "$vyvod" | grep -q "ручных копий файлами старше 14 дн. — 1"; then
+    vyvod=$(старые_файлы_рядом "$rot" 1)
+    if printf '%s' "$vyvod" | grep -q "ручных копий файлами старше 1 дн. — 1"; then
         echo "  ок    ручные копии файлами названы числом — диск не растёт молча"
     else
         echo "  ПЛОХО ручные копии файлами не названы: «$vyvod»"; ok=0
     fi
     rm -f "$rot/ручная-копия.dump" "$rot/свежая.dump"
-    if [ -z "$(старые_файлы_рядом "$rot" 14)" ]; then
+    if [ -z "$(старые_файлы_рядом "$rot" 1)" ]; then
         echo "  ок    без старых файлов строка не печатается — сторож не кричит всегда"
     else
         echo "  ПЛОХО строка о ручных копиях печатается на пустом каталоге"; ok=0
@@ -415,16 +454,16 @@ CONF
     # — и эта неудача держала весь прогон страховки в отказе, из-за чего метка
     # backup была мертва 52 часа при живых копиях. Для ручных копий ФАЙЛАМИ
     # правило «убрать может только владелец» было, для КАТАЛОГОВ — нет (И-1).
-    mkdir -p "$rot/konfig-pered-otvyazkoj-20260928"
-    : > "$rot/konfig-pered-otvyazkoj-20260928/harness.conf"
-    touch -d "60 days ago" "$rot/konfig-pered-otvyazkoj-20260928"
+    mkdir -p "$rot/konfig-pered-otvyazkoj-20260928-1200"
+    : > "$rot/konfig-pered-otvyazkoj-20260928-1200/harness.conf"
+    touch -d "60 days ago" "$rot/konfig-pered-otvyazkoj-20260928-1200"
     mkdir -p "$rot/2026-08-03_0400"
     touch -d "60 days ago" "$rot/2026-08-03_0400"
-    vyvod=$(ротация_каталогов "$rot" 14 2>&1) && rc=0 || rc=$?
-    if [ "$rc" = 0 ] && [ -d "$rot/konfig-pered-otvyazkoj-20260928" ]; then
+    vyvod=$(ротация_каталогов "$rot" 1 2>&1) && rc=0 || rc=$?
+    if [ "$rc" = 0 ] && [ -d "$rot/konfig-pered-otvyazkoj-20260928-1200" ]; then
         echo "  ок    БОЛЬНОЙ СЛУЧАЙ 15.10: чужой каталог не тронут, и прогон не объявлен неудачным"
     else
-        echo "  ПЛОХО чужой каталог: код $rc, остался ли — $([ -d "$rot/konfig-pered-otvyazkoj-20260928" ] && echo да || echo НЕТ)"; ok=0
+        echo "  ПЛОХО чужой каталог: код $rc, остался ли — $([ -d "$rot/konfig-pered-otvyazkoj-20260928-1200" ] && echo да || echo НЕТ)"; ok=0
     fi
     # Своё при этом убрано: фильтр по имени не вправе выключить саму ротацию.
     if [ ! -d "$rot/2026-08-03_0400" ] && printf '%s' "$vyvod" | grep -q "удалено старых каталогов 1"; then
@@ -433,7 +472,7 @@ CONF
         echo "  ПЛОХО своя копия не убрана: вывод «$vyvod»"; ok=0
     fi
     # И молчать о чужом нельзя: диск растёт незаметно — то же правило, что у файлов.
-    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 14 дн. — 1"; then
+    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 1 дн. — 1"; then
         echo "  ок    чужой каталог назван числом — убрать его может только владелец"
     else
         echo "  ПЛОХО чужой каталог не назван: «$vyvod»"; ok=0
@@ -444,7 +483,7 @@ CONF
     # оставалась зелёной, то есть механизм, ради которого правка делалась
     # (диск заполняется → сторож меток кричит утром), не был покрыт ничем.
     mkdir -p "$stend/backup/2026-08-01_0400/замок"
-    : > "$stend/backup/2026-08-01_0400/замок/файл"
+    : > "$stend/backup/2026-08-01_0400/замок/обрыв.НЕПОЛНЫЙ"
     chmod 500 "$stend/backup/2026-08-01_0400/замок"
     touch -d "60 days ago" "$stend/backup/2026-08-01_0400"
     # Продукт выключен: дамп не красит прогон, и единственный отказ — ротация.
@@ -487,16 +526,16 @@ CONF
     kop="$tmp/копии-раскладка"
     mkdir -p "$kop/раскладка/стенд-20260101" "$kop/x-чужой" "$kop/2026-08-04_0400"
     touch -d "20 days ago" "$kop/раскладка" "$kop/x-чужой" "$kop/2026-08-04_0400"
-    vyvod=$(чужие_каталоги_рядом "$kop" 14 2>&1 || true)
-    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 14 дн. — 1 "; then
+    vyvod=$(чужие_каталоги_рядом "$kop" 1 2>&1 || true)
+    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 1 дн. — 1 "; then
         echo "  ок    раскладка не чужой: каталог раскладка/ узнан, x-чужой назван — 1"
     else
-        echo "  ПЛОХО раскладка не чужой: ждали «чужих каталогов старше 14 дн. — 1», получили «$vyvod»"; ok=0
+        echo "  ПЛОХО раскладка не чужой: ждали «чужих каталогов старше 1 дн. — 1», получили «$vyvod»"; ok=0
     fi
     mkdir -p "$kop/раскладка-старая" "$kop/x.log" "$kop/раскладк"
     touch -d "20 days ago" "$kop/раскладка-старая" "$kop/x.log" "$kop/раскладк"
-    vyvod=$(чужие_каталоги_рядом "$kop" 14 2>&1 || true)
-    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 14 дн. — 4 "; then
+    vyvod=$(чужие_каталоги_рядом "$kop" 1 2>&1 || true)
+    if printf '%s' "$vyvod" | grep -q "чужих каталогов старше 1 дн. — 4 "; then
         echo "  ок    раскладка не чужой: похожие имена (раскладка-старая, раскладк) и x.log — чужие, 4"
     else
         echo "  ПЛОХО раскладка не чужой: имя узнаётся не точно — ждали «— 4», получили «$vyvod»"; ok=0
@@ -590,18 +629,27 @@ if [ "${1:-}" = "--базы-в" ]; then
         exit 1
     fi
     [ -n "${BACKUP_DBS:-}" ] || { say "backup: BACKUP_DBS пуст — снимать нечего, дамп не снят"; exit 1; }
-    mkdir -p "$INTO"
+    python3 "$COPY_SEAL" start "$INTO"
     say "=== дампы баз → $INTO ==="
     дампы_баз "$INTO"
     say "=== дампы баз: отказов $DB_FAILURES ==="
-    [ "$DB_FAILURES" = 0 ]
+    [ "$DB_FAILURES" = 0 ] && python3 "$COPY_SEAL" seal "$INTO"
     exit
 fi
-flock -n 9 || { say "прогон уже идёт (лок $LOCK_FILE) — выхожу"; exit 0; }
+flock -w "${BACKUP_LOCK_WAIT_SEC:-900}" 9 || { say "прогон уже идёт (лок $LOCK_FILE) — выхожу"; exit 0; }
 
 STAMP=$(date +"$COPY_NAME_FORMAT")
 DEST="$BACKUP_DIR/$STAMP"
-mkdir -p "$DEST"
+# Место под новую копию — до неё: неполная копия ЭТОЙ ночи бывает единственной со свежим дампом.
+# Две, а не три: третьей станет сегодняшняя, если не выйдет целой.
+NEPOLNYE=$(убрать_неполные "$BACKUP_DIR" "$OWN_COPY_MASK" 2
+    while IFS=$'\t' read -r gde maska _; do
+        [ -z "$maska" ] || убрать_неполные "${gde//\$BACKUP_DIR/$BACKUP_DIR}" "$maska" 3
+    done <<< "$PRE_DEPLOY_ROWS")
+while IFS= read -r stroka; do
+    [ -n "$stroka" ] && say "$stroka"
+done <<< "$NEPOLNYE"
+python3 "$COPY_SEAL" start "$DEST" || { say "каталог копии $DEST не создан (диск?) — прежние копии целы"; exit 1; }
 say "=== дамп начат → $DEST ==="
 FAILURES=0
 
@@ -764,6 +812,11 @@ else
 fi
 
 # ── ротация ─────────────────────────────────────────────────────────────────
+if [ "$FAILURES" = 0 ]; then
+    python3 "$COPY_SEAL" seal "$DEST" || { say "печать целой копии не поставлена: $DEST"; FAILURES=1; }
+else
+    say "копия неполная (отказов $FAILURES) — целой не считается, старых не заменяет"
+fi
 ROT_VYVOD=$(ротация_каталогов "$BACKUP_DIR" "$BACKUP_KEEP_DAYS") || ROT_OTKAZ=1
 while IFS= read -r stroka; do
     [ -n "$stroka" ] && say "$stroka"
@@ -787,6 +840,7 @@ fi
 TOTAL=$(du -sh "$DEST" 2>/dev/null | cut -f1)
 say "=== дамп завершён: $TOTAL в $DEST, отказов шагов: $FAILURES ==="
 if [ "$FAILURES" -gt 0 ]; then
+    NEPOLNYH=$(сколько_неполных "$BACKUP_DIR"); [ -z "$NEPOLNYH" ] || say "$NEPOLNYH"
     # Полупустой бэкап страховкой не считается: метки нет, heartbeat-watch
     # назовёт демона утром.
     exit 1

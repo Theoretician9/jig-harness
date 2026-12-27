@@ -14,7 +14,7 @@
 # ночным прогоном; порог «диск всё ещё занят» — сообщением в канал.
 #
 # Что делает (в порядке от самого безопасного к самому заметному):
-#   1. Подрезает разросшиеся логи контейнеров, у которых нет предела
+#   1. Подрезает разросшиеся логи своих контейнеров, у которых нет предела
 #   2–3. (docker-образы, контейнеры и кеш сборок здесь не чистятся — см. шаг 10б)
 #   4. Оставляет по KEEP_ROLLBACK свежих датированных тега на сервис, остальные сносит
 #   5. Чистит кеши пакетных менеджеров пользователя
@@ -149,6 +149,10 @@ VAR_TMP_SWEEP_ENABLED="${VAR_TMP_SWEEP_ENABLED:-1}"
 # Сети харнеса — отдельный выключатель внутри уборки docker: 0 оставляет образы и контейнеры.
 DOCKER_SWEEP_NETWORKS="${DOCKER_SWEEP_NETWORKS:-1}"
 DOCKER_SWEEP_VOLUMES="${DOCKER_SWEEP_VOLUMES:-0}"
+# Кэш сборки — свой ход и свой ключ: ни уборка docker, ни тома его не включают, и он не включает их.
+DOCKER_CACHE_SWEEP_ENABLED="${DOCKER_CACHE_SWEEP_ENABLED:-0}"
+DOCKER_CACHE_KEEP_H="${DOCKER_CACHE_KEEP_H:-168}"
+DOCKER_CACHE_KEEP_GB="${DOCKER_CACHE_KEEP_GB:-5}"
 DOCKER_SWEEP_PROTECT="${DOCKER_SWEEP_PROTECT:-}"
 # Список СВОИХ (регулярка по compose-проекту или имени): пустой — боевой ход отказывает.
 DOCKER_SWEEP_OWN="${DOCKER_SWEEP_OWN:-}"
@@ -229,7 +233,7 @@ if [ "$BY_PRESSURE" = 1 ]; then
     say "по давлению: занято ${NOW_PCT}% при пороге ${DISK_TRIGGER_PCT}% — убираю"
 fi
 
-# Реестр удержания: сроки путей $LOG_DIR и маски создателей артефактов (шаги 4, 8, 8б, 9).
+# Реестр удержания: сроки путей $LOG_DIR и маски создателей артефактов (шаги 4, 8, 8б, 8в, 9).
 RETENTION="$PROJECT_DIR/harness/config/retention.yaml"
 RETENTION_READER="$HERE/../../scripts/check-retention.py"
 maski_uborshchika() {  # $1 = уборщик → строки «где<TAB>маска<TAB>потолок_мб» или пусто
@@ -246,19 +250,32 @@ if command -v docker >/dev/null 2>&1; then
 
 # --- 1. Логи контейнеров ------------------------------------------------------
 # Предел журнала (log-opts max-size) docker берёт при СОЗДАНИИ контейнера: у созданных раньше
-# его нет, и журнал растёт без конца. Обнуляем только их журналы, по точному id. Файлы под
+# его нет, и журнал растёт без конца. Обнуляем только их журналы, по точному id, и только у
+# своих: docker общий на машину. Свои — имя контейнера или compose-проект подходит под
+# DOCKER_SWEEP_OWN, как у docker-sweep.py; ключ пуст — STACK_IMAGES и ещё продукт со стендами. Файлы под
 # root, а демон без него, поэтому через вспомогательный контейнер; монтирование каталога docker
 # на части машин запрещено или поднимает тревогу наблюдателя, и без нужды его нет. Truncate
 # безопасен: docker пишет с O_APPEND.
 trim_container_logs() {
-    local root out unlimited names ids count reason
+    local root out unlimited names ids count reason id name project unlimited_all own="$DOCKER_SWEEP_OWN"
+    if [ -z "$own" ]; then
+        # shellcheck disable=SC2086  # список имён через пробел
+        own=$(printf '%s\n' ${STACK_IMAGES:-} ${PRODUCT_DIR:+"$PRODUCT_DIR(-.*)?"} | grep . | sed 's/^/^/; s/$/$/' | paste -sd'|' || true)
+    fi
+    if [ -z "$own" ]; then say "1. логи контейнеров: свои не названы (DOCKER_SWEEP_OWN, STACK_IMAGES, PRODUCT_DIR пусты) — журналов не трогаю"; return; fi
     # Отказ docker — не «таких нет»: иначе лежащий docker выглядел бы здоровьем.
     if ! ids=$(docker ps -aq --no-trunc 2>&1); then say "1. логи контейнеров: НЕ проверены: ${ids:0:200}"; return; fi
     # shellcheck disable=SC2086  # id — слова без пробелов
-    unlimited=$(docker inspect --format '{{if eq .HostConfig.LogConfig.Type "json-file"}}{{if not (index .HostConfig.LogConfig.Config "max-size")}}{{.Id}} {{.Name}}{{end}}{{end}}' \
-                $ids 2>/dev/null | grep . || true)
-    if [ -z "$unlimited" ]; then say "1. логи контейнеров: без предела нет ни одного — подрезать нечего"; return; fi
-    names=$(cut -d' ' -f2 <<< "$unlimited" | tr -d / | paste -sd' ')
+    unlimited_all=$(docker inspect --format '{{if eq .HostConfig.LogConfig.Type "json-file"}}{{if not (index .HostConfig.LogConfig.Config "max-size")}}{{.Id}} {{slice .Name 1}} {{index .Config.Labels "com.docker.compose.project"}}{{end}}{{end}}' \
+                $ids 2>/dev/null || true)
+    unlimited=$(while read -r id name project; do
+                    [ -n "$id" ] || continue
+                    if [[ "$name" =~ $own || "$project" =~ $own ]]; then echo "$id $name"; fi
+                done <<< "$unlimited_all" || true)
+    count=$(($(grep -c . <<< "$unlimited_all" || true) - $(grep -c . <<< "$unlimited" || true)))
+    [ "$count" = 0 ] || say "1. логи контейнеров: чужих без предела $count — их журналов не трогаю; свой среди них — впиши имя в DOCKER_SWEEP_OWN"
+    if [ -z "$unlimited" ]; then say "1. логи контейнеров: своих без предела нет — подрезать нечего"; return; fi
+    names=$(cut -d' ' -f2 <<< "$unlimited" | paste -sd' ')
     say "1. логи контейнеров: без предела $names — пересоздай их с log-opts max-size, и подрезка не понадобится"
     if [ "$LOG_TRUNCATE_MB" = 0 ]; then say "1. логи контейнеров: подрезка выключена (LOG_TRUNCATE_MB=0)"; return; fi
     if [ "$DRY_RUN" = 1 ]; then say "1. логи контейнеров: обнулил бы те из них, что крупнее ${LOG_TRUNCATE_MB} МБ"; return; fi
@@ -285,7 +302,7 @@ trim_container_logs
 # --- 2, 2б, 3. Образы, остановленные контейнеры, кеш сборок -------------------
 # Здесь их нет: демон docker общий для всех проектов машины, а голый prune не различает
 # своё и чужое. Образы и контейнеры убирает только шаг 10б (docker-sweep.py со списком
-# своих); кеш сборок хозяина не имеет и не убирается вовсе.
+# своих); кеш сборок хозяина не имеет, его чистит только шаг 10б-к под своим ключом.
 
 # --- 4. Старые теги отката ----------------------------------------------------
 # Маску тегов берём у создателя через реестр (retention.yaml, раздел «создатели»,
@@ -325,9 +342,9 @@ else
     fi
 fi
 DOOR_TAG_MASK=$(maski_uborshchika "scripts/lib/door_stages.sh: prune_release_tags" | cut -f2 | head -1)
-if [ -n "$DOOR_TAG_MASK" ] && [ -z "${STACK_KEEP_RELEASE_TAGS:-}" ]; then
+if [ -n "$DOOR_TAG_MASK" ] && [ "${STACK_KEEP_RELEASE_TAGS:-3}" = 0 ]; then
     n=$(docker images --format '{{.Tag}}' 2>/dev/null | grep -cxE "$DOOR_TAG_MASK" || true)
-    say "4. теги выката :<sha12>: ${n:-0}; снимает их дверь выката, но STACK_KEEP_RELEASE_TAGS пуст — не снимает никто"
+    say "4. теги выката :<sha12>: ${n:-0}; снимает их дверь выката, но STACK_KEEP_RELEASE_TAGS=0 — не снимает никто"
 fi
 
 else
@@ -536,6 +553,38 @@ else
     say "8б. журнал потерь: $(python3 "$HERE/../../scripts/events.py" lost --свернуть "$LOST_CAP" 2>&1 | head -1)"
 fi
 
+# ── 8в. Копии перед обновлением ─────────────────────────────────────────────
+# Обновление кладёт в $BACKUP_DIR целый пакет. Остаются BACKUP_UPDATE_KEEP новейших целых;
+# что целое и что лишнее, решает scripts/lib/copy_seal.py. Копию, которую назвала
+# незаконченная постановка, она не отдаёт никогда. Меньше двух держать нельзя: откат снимает
+# свою копию и лишь потом читает прежнюю. Брошенные обрывки (.part) уходят первыми, если
+# обновление сейчас не идёт.
+clean_update_copies() {  # $1 = каталог копий, $2 = маска
+    local dir="$1" mask="$2" keep="${BACKUP_UPDATE_KEEP:-2}" extra name judge="$HERE/../../scripts/lib/copy_seal.py" dead="" update_lock
+    if [ ! -d "$dir" ]; then say "8в. копии обновлений: каталога «$dir» нет — пропускаю"; return; fi
+    # Замок держим до конца удаления: обновление, начатое посреди него, подождёт или откажет само.
+    mkdir -p "$LOG_DIR/locks"; exec {update_lock}>> "$LOG_DIR/locks/update.lock"
+    if ! flock -n "$update_lock"; then say "8в. копии обновлений: обновление идёт — не снято ничего"; exec {update_lock}>&-; return; fi
+    if [ "$keep" = 1 ] || ! extra=$(python3 "$judge" surplus "$dir" "$mask" "$keep" --records "$dir/раскладка"); then
+        say "8в. копии обновлений: BACKUP_UPDATE_KEEP=«$keep» (нужно целое от 2) или каталог либо запись обновления не прочитаны — не снято ничего"; exec {update_lock}>&-; return
+    fi
+    dead=$(python3 "$judge" parts "$dir" "$mask" --records "$dir/раскладка") || dead=""
+    while IFS= read -r name; do
+        [ -d "$dir/$name" ] && [ -n "$name" ] || continue
+        if [ "$DRY_RUN" = 1 ]; then say "8в. копии обновлений: убрал бы $name"; continue; fi
+        rm -rf --one-file-system -- "${dir:?}/${name:?}" 2>/dev/null || true
+        if [ -e "$dir/$name" ]; then say "8в. копии обновлений: НЕ УДАЛОСЬ убрать $dir/$name (права?)"
+        else say "8в. копии обновлений: убрана $name (лишняя или брошенная)"; fi
+    done <<< "$dead"$'\n'"$extra"
+    exec {update_lock}>&-
+}
+UPDATE_MASK=$(maski_uborshchika "harness/demons/disk-cleanup.sh: шаг 8в" | head -1 | cut -f2)
+if [ -z "$UPDATE_MASK" ] || [ -z "${BACKUP_DIR:-}" ]; then
+    say "8в. копии обновлений: нет маски в $RETENTION или пуст BACKUP_DIR — шаг пропущен"
+else
+    clean_update_copies "$BACKUP_DIR" "$UPDATE_MASK"
+fi
+
 # ── 9. Секреты из канала ────────────────────────────────────────────────────
 # Ключ, который владелец прислал в канал, агент перекладывает на место
 # (`secret-intake.py --переложить` удаляет копию). Забытая копия — второй
@@ -620,15 +669,27 @@ if [ "$DOCKER_SWEEP_ENABLED" = 1 ] || [ "$DRY_RUN" = 1 ]; then
                      --образы-давление-ч "$DOCKER_IMAGE_PRESSURE_H"
                      --контейнеры-ч "$DOCKER_STOPPED_KEEP_H"
                      --тома-дней "$DOCKER_VOLUME_KEEP_DAYS" --свои "$DOCKER_SWEEP_OWN"
-                     --журнал "$LOG_DIR/уборка-docker.jsonl" --метки "$LOG_DIR/уборка-docker-метки.json")
+                     --метки "$LOG_DIR/уборка-docker-метки.json")
         [ "$DOCKER_SWEEP_NETWORKS" = 1 ] && DOCKER_ARGS+=(--реестр "$RETENTION")
         [ -n "$DOCKER_SWEEP_PROTECT" ] && DOCKER_ARGS+=(--защита "$DOCKER_SWEEP_PROTECT")
         [ "$DOCKER_SWEEP_VOLUMES" = 1 ] && DOCKER_ARGS+=(--тома)
         if [ "$DRY_RUN" = 1 ]; then DOCKER_ARGS+=(--dry-run); else DOCKER_ARGS+=(--разрешено); fi
-        python3 "$DOCKER_SWEEP" "${DOCKER_ARGS[@]}" || say "10б. уборка docker отказала (код $?)"
+        HARNESS_LOG_DIR="$LOG_DIR" python3 "$DOCKER_SWEEP" "${DOCKER_ARGS[@]}" || say "10б. уборка docker отказала (код $?)"
     fi
 else
     say "10б. уборка docker выключена (DOCKER_SWEEP_ENABLED=0)"
+fi
+
+# ── 10б-к. Кэш сборки docker ────────────────────────────────────────────────
+# После 10б: снятый образ отпускает свои слои кэша. Сколько вернёт выключенный ключ, говорит
+# тревога диска (disk-report.py).
+if [ "$DOCKER_CACHE_SWEEP_ENABLED" = 1 ]; then
+    CACHE_ARGS=(--кэш --срок-ч "$DOCKER_CACHE_KEEP_H" --оставить-гб "$DOCKER_CACHE_KEEP_GB")
+    if [ "$DRY_RUN" = 1 ]; then CACHE_ARGS+=(--dry-run); else CACHE_ARGS+=(--разрешено); fi
+    HARNESS_LOG_DIR="$LOG_DIR" python3 "${DOCKER_SWEEP_SCRIPT:-$HERE/../../scripts/docker-sweep.py}" "${CACHE_ARGS[@]}" \
+        || say "10б-к. чистка кэша сборки отказала (код $?)"
+else
+    say "10б-к. чистка кэша сборки выключена (DOCKER_CACHE_SWEEP_ENABLED=0)"
 fi
 
 # --- итог ---------------------------------------------------------------------

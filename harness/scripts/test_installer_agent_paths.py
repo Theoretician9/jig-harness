@@ -47,7 +47,7 @@ ROOT_VALUES = {
                      "AUTONOMY", "OWNER_TZ", "HARNESS_MODE", "STATE_DIR", "HEARTBEAT_DIR", "LOG_DIR", "RELEASE_SIGNERS_FILE",
                      "TG_CHANNEL_VARIANT", "CC_VERSION"), PASSPORT),
     **dict.fromkeys(("HARNESS_SRC", "SUDOERS_SHABLON", "sample"), PACKAGE),
-    **dict.fromkeys(("CONF", "step", "key", "cron_file", "rb_tmp", "rights_tmp"), OWN),
+    **dict.fromkeys(("CONF", "step", "key", "cron_file", "rb_tmp", "rights_tmp", "oom_dropin"), OWN),
     "V": ("install.conf либо npm view от root", "файлов агента не читает"),
     "checks_rules": ("process-library.json пакета", "--package-only и образец id в package_check_ids"),
     "own_units": ("пакет и package_check_ids", "то же; остальные имена — из текста установщика и panel/*.in"),

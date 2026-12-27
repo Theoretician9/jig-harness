@@ -68,6 +68,8 @@ def installer_path() -> Path:
 
 INSTALLER = installer_path()
 import test_update_layout_commit as lc  # noqa: E402
+sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
 
 CHILD = "--обновлятор"
 DOOR = "--дверь"
@@ -94,7 +96,8 @@ TAIL = ""   # нынешний хвост раскладчика, main берё�
 
 def current_tail() -> str:
     """Абзац судимого раскладчика с перезапуском служб."""
-    found = [part for part in INSTALLER.read_text(encoding="utf-8").split("\n\n")
+    text = demon_parts.text_at(INSTALLER)
+    found = [part for part in text.split("\n\n")
              if 'systemctl restart "$unit"' in part]
     if len(found) != 1:
         raise SystemExit(f"ПРОБА КРАСНАЯ: абзацев с перезапуском служб в {INSTALLER} — {len(found)}, ждали 1")
@@ -102,7 +105,7 @@ def current_tail() -> str:
         raise SystemExit(f"ПРОБА КРАСНАЯ: в {INSTALLER} нет правки «раскладка не перезапускает свою службу» — "
                          f"обновление из канала убьёт само себя. Правка идёт в пакет раньше update.py")
     # Абзац читает `derived`, заданную выше, в другом абзаце: определение берётся из самого раскладчика.
-    defined = re.findall(r"(?m)^derived=\S+$", INSTALLER.read_text(encoding="utf-8"))
+    defined = re.findall(r"(?m)^derived=\S+$", text)
     if len(defined) != 1:
         raise SystemExit(f"ПРОБА КРАСНАЯ: определений derived в {INSTALLER} — {len(defined)}, ждали 1")
     return f"{defined[0]}\n{found[0]}\n"
@@ -518,6 +521,44 @@ def interrupted_cases() -> None:
     s.watch("--оборвана")
     check("О-е) откат доведён", ("a v1\n", (s.old, QUIET_EDIT), {}), (s.laid(), s.package_state(), s.record()))
     check("О-е) коммит отката есть", f"Откат укладки {s.new[:7]} → {s.old[:7]}", lc.head_subject(s.project))
+    # Архив оборванного отката занят: второй ход в него смешал бы копии двух раскладок.
+    check("О-е) у второго отката свой архив", 2, len(list((s.root / "копии" / "раскладка").glob("*-откат"))))
+
+    print("— О-к. два отката подряд сорвались: копия до обновления переживает уборку, правки хозяина возвращаются")
+    s = Stand("сорванные-откаты", die="ворота после")
+    s.run("--поставить")
+    s.plan("")
+    lock, first = s.package / ".git" / "index.lock", Path(s.record()["копия"])
+    lock.touch()    # git reset отказывает: откат снял свою копию и встал до чтения прежней
+    codes = [s.run("--откатить")[0] for _ in range(2)]
+    lock.unlink()
+    judged = subprocess.run([sys.executable, HERE / "lib" / "copy_seal.py", "surplus", first.parent,
+                             "обновление-" + "[0-9]" * 8 + "-" + "[0-9]" * 6, "2", "--records", first.parent / "раскладка"],
+                            capture_output=True, text=True)
+    for name in judged.stdout.split():
+        shutil.rmtree(first.parent / name)
+    check("О-к) БОЛЬНОЙ: оба отката отказали, копия до обновления на месте", (False, True, 0, 3),
+          (0 in codes, first.is_dir(), judged.returncode, len(list(first.parent.glob("обновление-*")))))
+    s.run("--откатить")
+    check("О-к) третий откат вернул и пакет, и правку хозяина", ("a v1\n", (s.old, QUIET_EDIT), {}),
+          (s.laid(), s.package_state(), s.record()))
+    s = Stand("копии-нет", die="ворота после")
+    s.run("--поставить")
+    s.plan("")
+    shutil.rmtree(s.record()["копия"])
+    s.run("--откатить")
+    check("О-к) копии нет — владельцу сказано, что правки не возвращены", True, "не возвращены: копии" in s.told())
+
+    print("— О-л. обновление сменило число хранения копий — владелец узнаёт прежнее и новое")
+    s = Stand("число-копий")
+    archive = s.root / "снимки"
+    archive.mkdir()
+    (archive / "harness.conf.до").write_text("BACKUP_KEEP_DAYS=14\nBACKUP_DBS=\"a=pg парольА\"\nULEY=1\n", encoding="utf-8")
+    (archive / "harness.conf.после").write_text("BACKUP_KEEP_DAYS=3\nBACKUP_DBS=\"a=pg парольБ\"\nBACKUP_UPDATE_KEEP=2\nULEY=2\n", encoding="utf-8")
+    words = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import update; from pathlib import Path; "
+                            "print(update._retention_words(Path(sys.argv[2])))", HERE, archive], capture_output=True, text=True).stdout
+    check("О-л) БОЛЬНОЙ: в вести было и стало, чужих ключей нет, сказано, как вернуть", (True, False, True),
+          ("BACKUP_KEEP_DAYS: было 14, стало 3" in words, any(w in words for w in ("ULEY", "UPDATE_KEEP", "пароль")), "Вернуть своё число" in words))
 
     print("— О-и. пакет после обрыва увели руками: один отказ, и обновления не заперты")
     s = Stand("увели", die="ворота после")

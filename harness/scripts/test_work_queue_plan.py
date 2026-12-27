@@ -52,7 +52,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 # Живые карта и план — данные ЭТОЙ установки: у копии плана может не быть вовсе (находка
-# sample-27: проба краснела на чужом плане). Дверь WORK_QUEUE_ROOT — корень этих данных.
+# sample-28: проба краснела на чужом плане). Дверь WORK_QUEUE_ROOT — корень этих данных.
 DATA = Path(os.environ.get("WORK_QUEUE_ROOT") or ROOT)
 SCRIPT =Path(os.environ.get("WQ_SCRIPT") or ROOT / "scripts" / "work-queue.py")
 EVO = Path(os.environ.get("EVO_SCRIPT") or ROOT / "scripts" / "evolution-net.py")
@@ -265,7 +265,7 @@ def case_live_every_open_card_in_plan():
         shutil.rmtree(stand, ignore_errors=True)
 
 
-REPORT = "находки/sample-34/2026-12-18-update-c2bcb38-report-055730-ok.md"
+REPORT = "находки/sample-35/2026-12-18-update-c2bcb38-report-055730-ok.md"
 
 
 def install_report(verdict: str) -> bytes:
@@ -282,7 +282,7 @@ def case_clean_install_report_backlog():
                        (REPORT.replace("report", "reds"), install_report("встало"))):
         assert evo.card_status(path, body) == ("plan", ""), (path, evo.card_status(path, body))
     card = yaml.safe_load("lines:\n  - id: h\n    tasks:\n"
-                          + evo.render_card("hr.evo-x", "evolution:" + REPORT, "? от sample-34: x", "с",
+                          + evo.render_card("hr.evo-x", "evolution:" + REPORT, "? от sample-35: x", "с",
                                             "беклог", why))
     task = card["lines"][0]["tasks"][0]
     assert task["status"] == "беклог" and task["closed_reason"] == why, task

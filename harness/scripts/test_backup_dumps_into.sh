@@ -44,7 +44,7 @@ trap cleanup EXIT
 
 mkdir -p "$T/h/harness/demons" "$T/h/harness/config" "$T/h/scripts/lib" "$T/bin" "$T/src"
 cp "$MECHANISM" "$T/h/harness/demons/backup.sh"
-cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$T/h/scripts/lib/"
+cp "$KOREN/scripts/lib/config.sh" "$KOREN/scripts/lib/say.sh" "$KOREN/scripts/lib/copy_seal.py" "$T/h/scripts/lib/"
 # Маски дампов выката механизм читает из реестра создателей, а не держит у себя.
 cp "$KOREN/scripts/check-retention.py" "$T/h/scripts/"
 cp "$KOREN/harness/config/retention.yaml" "$T/h/harness/config/"
@@ -139,6 +139,16 @@ full_dumps() { # $1 = каталог, $2… = имена баз → «имя:д�
     printf '%s' "${out# }"
 }
 
+SEALER="$KOREN/scripts/lib/copy_seal.py"
+sealed_dumps() { # $1 = каталог: семь целых копий выката 1–7 ноября
+    local i
+    for i in 1 2 3 4 5 6 7; do
+        mkdir -p "$1/2026110$i-120000-0a1b2c3$i"; echo x > "$1/2026110$i-120000-0a1b2c3$i/db-alfa.dump"
+        python3 "$SEALER" seal "$1/2026110$i-120000-0a1b2c3$i"
+    done
+}
+printf '#!/usr/bin/env bash\nprintf "Use%%%%\\n %%s%%%%\\n" "$(cat "%s/disk-pct" 2>/dev/null || echo 10)"\n' "$T" > "$T/bin/df"
+chmod +x "$T/bin/df"
 RIGHTS_OK="каталоги не 700: ; файлы не 600: ; файлов есть: да"
 PRE="перед-выкатом"
 INTO_NAME="20261114-120000-0a1b2c3d"
@@ -171,7 +181,7 @@ case_check "(в): разбор BACKUP_DBS стенда дал список ба�
 case_check "(в) здоровый --базы-в: код 0, каждая база списка — дочитанный db-<имя>.dump" \
     "код 0; $(printf '%s' "$NAMES" | sed 's/\([^ ]*\)/\1:да/g')" "код $(kod); $(full_dumps "$INTO" $NAMES)"
 [ "$RC" = 0 ] || show_out
-EXTRA=$(find "$INTO" -mindepth 1 -maxdepth 1 ! -name 'db-*.dump' -printf '%f ' 2>/dev/null)
+EXTRA=$(find "$INTO" -mindepth 1 -maxdepth 1 ! -name 'db-*.dump' ! -name .copy-seal -printf '%f ' 2>/dev/null)
 case_check "(в) здоровый --базы-в: лишнего в каталоге нет, метки нет, ночного прогона нет" \
     "лишнее: ; метка: нет; ночной прогон: нет" \
     "лишнее: ${EXTRA% }; метка: $(est '[ -e "$S/hb/backup" ]'); ночной прогон: $(night_ran "$S")"
@@ -248,28 +258,30 @@ case_check "(в): старый «перед-выкатом» не чужой, x-
     "ротация прошла: да; чужих: 1" \
     "ротация прошла: $(est 'printf "%s" "$OUT" | grep -q "удалено старых каталогов"'); чужих: ${CHUZHIH:-0}"
 
-# 11. БОЛЬНОЙ: ротация перед-выкатом держит 5 новейших ПО ИМЕНИ (оно датировано).
+# 11. БОЛЬНОЙ: ротация перед-выкатом держит 2 новейшие ЦЕЛЫЕ по дате в имени; шестая без печати
+# (дамп недоснят) в счёт не идёт и остаётся.
 # Время изменения выставлено наоборот: ротация по mtime убрала бы новые.
 S=$(stand v11)
 for i in 1 2 3 4 5 6 7; do
     mkdir -p "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"
-    : > "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i/db-alfa.dump"
+    echo x > "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i/db-alfa.dump"
+    [ "$i" = 6 ] || python3 "$SEALER" seal "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"
     touch -d "$i days ago" "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"
 done
 run_bs "$S"
 LEFT=$(find "$S/backup/$PRE" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ')
-case_check "БОЛЬНОЙ (в): из 7 каталогов перед-выкатом остались 5 новейших по имени" \
-    "20261103-120000-0a1b2c33 20261104-120000-0a1b2c34 20261105-120000-0a1b2c35 20261106-120000-0a1b2c36 20261107-120000-0a1b2c37 " \
+case_check "БОЛЬНОЙ (в): из 7 каталогов перед-выкатом остались 2 новейших целых и недоснятый между ними" \
+    "20261105-120000-0a1b2c35 20261106-120000-0a1b2c36 20261107-120000-0a1b2c37 " \
     "$LEFT"
-case_check "(в): ротация перед-выкатом назвала счёт («перед-выкатом … удалено 2»)" \
-    "да" "$(est 'printf "%s" "$OUT" | grep -qE "перед-выкатом.*удалено 2([^0-9]|$)"')"
+case_check "(в): ротация перед-выкатом назвала счёт («перед-выкатом … удалено 4»)" \
+    "да" "$(est 'printf "%s" "$OUT" | grep -qE "перед-выкатом.*удалено 4([^0-9]|$)"')"
 
 # 12. Ротация не трогает файлы и каталоги не своего вида, положенные в
 # перед-выкатом руками (И-1: судьбу ручной копии решает владелец). Их имена
 # старше всех по сортировке: ротация без фильтра вида убрала бы их первыми.
 S=$(stand v12)
 mkdir -p "$S/backup/$PRE"
-for i in 1 2 3 4 5 6 7; do mkdir -p "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"; done
+sealed_dumps "$S/backup/$PRE"
 : > "$S/backup/$PRE/ручная-копия.dump"
 : > "$S/backup/$PRE/20261100-120000-0a1b2c30"
 mkdir -p "$S/backup/$PRE/20261100-120000" "$S/backup/$PRE/0-ручной-каталог"
@@ -277,7 +289,7 @@ run_bs "$S"
 case_check "И-1 (в): файл, положенный в перед-выкатом руками, ротация не тронула" \
     "да" "$(est '[ -e "$S/backup/$PRE/ручная-копия.dump" ]')"
 case_check "И-1 (в): файл с именем своего вида и каталоги чужого вида ротация не тронула" \
-    "файл: да; без sha: да; ручной: да; своих осталось: 5" \
+    "файл: да; без sha: да; ручной: да; своих осталось: 2" \
     "файл: $(est '[ -f "$S/backup/$PRE/20261100-120000-0a1b2c30" ]'); без sha: $(est '[ -d "$S/backup/$PRE/20261100-120000" ]'); ручной: $(est '[ -d "$S/backup/$PRE/0-ручной-каталог" ]'); своих осталось: $(find "$S/backup/$PRE" -mindepth 1 -maxdepth 1 -type d -name '2026110?-120000-0a1b2c3?' | wc -l)"
 
 # 13. БОЛЬНОЙ И-1: BACKUP_PRE_DEPLOY_KEEP не целое положительное (0, нечисло,
@@ -285,13 +297,140 @@ case_check "И-1 (в): файл с именем своего вида и кат�
 # «Держать 0» снесло бы и дамп выката, который только что прошёл.
 for KEEP in 0 abc 05 -1; do
     S=$(stand "v13-${KEEP}")
-    for i in 1 2 3 4 5 6 7; do mkdir -p "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"; done
+    sealed_dumps "$S/backup/$PRE"
     printf 'BACKUP_PRE_DEPLOY_KEEP="%s"\n' "$KEEP" >> "$S/harness.conf"
     run_bs "$S"
     case_check "БОЛЬНОЙ И-1 (в): BACKUP_PRE_DEPLOY_KEEP=$KEEP — 7 из 7 на месте, ключ назван, код ≠ 0" \
         "осталось: 7; ключ: да; код ≠0" \
         "осталось: $(find "$S/backup/$PRE" -mindepth 1 -maxdepth 1 -type d | wc -l); ключ: $(est 'printf "%s" "$OUT" | grep -q BACKUP_PRE_DEPLOY_KEEP'); код $(kod)"
 done
+
+# ── (д) ежедневные: три последних дня и три целых новее ────────────────────
+nights() { # $1 = каталог, $2… = «дней назад» либо «дней назад!» (без печати)
+    local dir=$1 day name; shift
+    for day in "$@"; do
+        name="$dir/$(date -d "-${day%!} days -1 hour" +%Y-%m-%d_%H%M)"
+        mkdir -p "$name"
+        cp "$NIGHT"/* "$name/"
+        [[ "$day" == *! ]] || python3 "$SEALER" seal "$name"
+    done
+}
+nights_left() { find "$1/backup" -mindepth 1 -maxdepth 1 -type d -name '20[0-9][0-9]-*_*' | wc -l; }
+S=$(stand d1); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+nights "$S/backup" 1 2 3 4 5; run_bs "$S"
+case_check "БОЛЬНОЙ (д): пять старых ночей и новая — остались три последние" "осталось 3; код 0" "осталось $(nights_left "$S"); код $(kod)"
+case_check "(д): целая ночная копия — с печатью" "да" "$(est '[ -s "$(night_dir "$S")/.copy-seal" ]')"
+S=$(stand d2 "" false ""); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+nights "$S/backup" 1! 2! 4 5 6
+# Дампа beta нет и у старых: состав новой копии не беднее, и держит их одна печать.
+for d in "$S"/backup/*/; do rm -f "$d/db-beta.dump"; [ ! -e "$d/.copy-seal" ] || python3 "$SEALER" seal "$d"; done
+run_bs "$S"
+case_check "БОЛЬНОЙ И-1 (д): новые копии неполные — три старые целые остаются" "осталось 6" "осталось $(nights_left "$S")"
+# Продукт выключен: новые копии целы, но дампов в них нет — последние дампы ими не заменены.
+S=$(stand d3); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+nights "$S/backup" 1 2 3 7 8 9 10
+rm -f "$S"/backup/"$(date -d '-1 days -1 hour' +%Y-%m-%d)"_*/db-* "$S"/backup/"$(date -d '-2 days -1 hour' +%Y-%m-%d)"_*/db-* "$S"/backup/"$(date -d '-3 days -1 hour' +%Y-%m-%d)"_*/db-*
+for d in "$S"/backup/*/; do python3 "$SEALER" seal "$d"; done
+printf '{"когда":"2026-11-10T09:00:00","контейнеры":["a"],"сайт":1,"cron":1}' > "$S/power.json"
+run_bs "$S"
+case_check "БОЛЬНОЙ И-1 (д): продукт выключен — три последние копии с дампами баз целы" "с дампами 3" \
+    "с дампами $(find "$S/backup" -name db-alfa.dump | wc -l)"
+# Занятый диск: ночи идут подряд, дата каталога сдвигается заглушкой date, файлы ночи стареют.
+printf '#!/usr/bin/env bash\n[ "$*" = "+%%Y-%%m-%%d_%%H%%M" ] && [ -s "%s/night" ] && exec /usr/bin/date -d "-$(cat "%s/night") days -1 hour" "$1"\nexec /usr/bin/date "$@"\n' "$T" "$T" > "$T/bin/date"
+printf '#!/usr/bin/env bash\n[ ! -e "%s/no-crontab" ] || exit 1\necho "# расписание стенда"\n' "$T" > "$T/bin/crontab"
+chmod +x "$T/bin/date" "$T/bin/crontab"
+night_name() { /usr/bin/date -d "-$1 days -1 hour" +%Y-%m-%d; }
+one_night() { # $1 = стенд, $2 = дней назад
+    echo "$2" > "$T/night"; run_bs "$1"; rm -f "$T/night"
+    find "$1/backup" -exec touch -h -d '3 hours ago' {} +
+}
+has_dump() { # $1 = стенд, $2 = «дней назад» → есть ли в копии той ночи дочитанный дамп alfa
+    est '[ "$(full_dumps "$(echo "'"$1"'/backup/$(night_name '"$2"')"_*)" alfa)" = alfa:да ]'
+}
+whole_with_dump() { # $1 = стенд → сколько копий с печатью и дочитанным дампом alfa
+    local d n=0
+    for d in "$1"/backup/20*/; do
+        [ -s "$d/.copy-seal" ] && [ "$(full_dumps "$d" alfa)" = alfa:да ] && n=$((n + 1))
+    done; echo "$n"
+}
+for PCT in 85 95 100; do
+    # Одна целая ночь, дальше каждую ночь отказывает только crontab: дамп свежий и целый.
+    S=$(stand "f$PCT"); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+    echo 50 > "$T/disk-pct"; one_night "$S" 6
+    echo "$PCT" > "$T/disk-pct"; touch "$T/no-crontab"
+    FRESH=""; for DAY in 5 4 3 2; do one_night "$S" "$DAY"; FRESH="$FRESH$(has_dump "$S" "$DAY") "; done
+    case_check "БОЛЬНОЙ И-1 (д): диск $PCT %, отказал один crontab — дамп каждой ночи на месте, целая с дампом тоже" \
+        "да да да да 1" "$FRESH$(whole_with_dump "$S")"
+    # Причина ушла: целая ночь снова есть, и следующая убирает неполные старше неё.
+    rm -f "$T/no-crontab"; one_night "$S" 1; one_night "$S" 0
+    case_check "БОЛЬНОЙ (д): диск $PCT % — после целой ночи прежние неполные убраны" "целых 3; всего 3" \
+        "целых $(whole_with_dump "$S"); всего $(nights_left "$S")"
+    # Место кончается посреди копии: дамп обрывается каждую ночь.
+    S=$(stand "g$PCT" "sh $T/src/alfa.sh"); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+    echo "cat $T/src/pg.dump" > "$T/src/alfa.sh"; echo 50 > "$T/disk-pct"; one_night "$S" 6
+    echo "head -c 60 $T/src/pg.dump; exit 1" > "$T/src/alfa.sh"; echo "$PCT" > "$T/disk-pct"
+    for DAY in 5 4 3 2; do one_night "$S" "$DAY"; done
+    case_check "БОЛЬНОЙ И-1 (д): диск $PCT %, запись рвётся четыре ночи — последняя целая с дампом на месте" "1" "$(whole_with_dump "$S")"
+done
+# Двенадцать ночей подряд отказывает посторонний шаг, дамп снимается: копии не копятся.
+for PCT in 50 95; do
+    S=$(stand "h$PCT"); sed -i 's/^BACKUP_KEEP_DAYS=.*/BACKUP_KEEP_DAYS=3/' "$S/harness.conf"
+    echo 50 > "$T/disk-pct"; one_night "$S" 14
+    echo "$PCT" > "$T/disk-pct"; touch "$T/no-crontab"
+    for DAY in 13 12 11 10 9 8 7 6 5 4 3 2; do one_night "$S" "$DAY"; done; rm -f "$T/no-crontab"
+    case_check "БОЛЬНОЙ И-1 (д): диск $PCT %, 12 неудачных ночей — три новейшие неполные с дампом и последняя целая" \
+        "всего 4; дампы: да да да; целых 1; названо: да" \
+        "всего $(nights_left "$S"); дампы: $(has_dump "$S" 4) $(has_dump "$S" 3) $(has_dump "$S" 2); целых $(whole_with_dump "$S"); названо: $(est 'grep -qE "неполных копий 3, занимают [0-9]+ МБ" <<< "$OUT"')"
+done
+# Прежняя копия без печати с одним crontab.txt свежую неполную не заменяет.
+S=$(stand d5); mkdir -p "$S/backup/2026-08-01_0400"; echo x > "$S/backup/2026-08-01_0400/crontab.txt"
+touch "$T/no-crontab"; one_night "$S" 2; one_night "$S" 1; rm -f "$T/no-crontab"
+case_check "БОЛЬНОЙ И-1 (д): целых нет вовсе — неполные с дампом базы остаются" "да да" "$(has_dump "$S" 2) $(has_dump "$S" 1)"
+# Диск не занят — неполные не трогаются вовсе.
+S=$(stand d6 "" false ""); echo 10 > "$T/disk-pct"
+one_night "$S" 3; one_night "$S" 2; one_night "$S" 1
+case_check "(д): диск не занят — неполные копии остаются" "осталось 3" "осталось $(nights_left "$S")"
+# Каталог, который пишет выкат прямо сейчас, ночь не снимает, даже если метка начала есть, а лока нет.
+S=$(stand d7); echo 97 > "$T/disk-pct"
+mkdir -p "$S/backup/перед-выкатом-deploy-20261101-120000" "$S/backup/перед-выкатом-deploy-20261102-120000"
+touch "$S/backup/перед-выкатом-deploy-20261102-120000/.copy-started"
+echo x > "$S/backup/перед-выкатом-deploy-20261101-120000/база.dump"; run_bs "$S"
+case_check "БОЛЬНОЙ (д): дамп выката пишется сейчас — его каталог цел" "да" "$(est '[ -d "$S/backup/перед-выкатом-deploy-20261102-120000" ]')"
+touch -d '3 hours ago' "$S/backup/перед-выкатом-deploy-20261102-120000/.copy-started" "$S/backup/перед-выкатом-deploy-20261102-120000"; run_bs "$S"
+case_check "(д): брошенный выкатом пустой каталог при занятом диске убран" "нет" "$(est '[ -d "$S/backup/перед-выкатом-deploy-20261102-120000" ]')"
+rm -f "$T/disk-pct"
+# Дверь выката ждёт лок ночной копии с пределом и отказывает до миграций.
+door_dump() { # $1 = стенд, $2 = сколько ждать → код и слова двери
+    DOOR=$(LOG_DIR="$1/log" BACKUP_DIR="$1/backup" BACKUP_LOCK_WAIT_SEC="$2" bash -c '
+        source "$1/scripts/lib/door_stages.sh"; say() { echo "$*"; }
+        TAG=deploy-20261103-120000 DEPLOY_LOG=/dev/null STACK_DB_DUMP_CMD="head -c 2000 /dev/zero"
+        dump_before_migrations; echo "МИГРАЦИИ"' _ "$KOREN" 2>&1); echo "код $?"
+}
+S=$(stand d8); mkdir -p "$S/log/locks/services"
+exec 7>>"$S/log/locks/services/backup.lock"; flock 7
+case_check "БОЛЬНОЙ (д): ночная копия идёт — выкат ждёт предел и встаёт до миграций" "код 1; назван лок: да; миграции: нет; дамп: нет" \
+    "$(door_dump "$S" 1 7>&-); назван лок: $(door_dump "$S" 1 >/dev/null 7>&-; est 'grep -q backup.lock <<< "$DOOR"'); миграции: $(est 'grep -q МИГРАЦИИ <<< "$DOOR"'); дамп: $(est '[ -e "$S/backup/перед-выкатом-deploy-20261103-120000/база.dump" ]')"
+exec 7>&-
+case_check "(д): лок свободен — дамп снят, с печатью, и лок отпущен" "код 0; печать: да; лок: да" \
+    "$(door_dump "$S" 1); печать: $(est '[ -s "$S/backup/перед-выкатом-deploy-20261103-120000/.copy-seal" ]'); лок: $(est 'flock -n "$S/log/locks/services/backup.lock" true')"
+# Новое умолчание доезжает до копии: стоит прежнее умолчание — меняется, своё число хозяина — нет.
+MOVED=$(python3 - "$KOREN" <<'PY'
+import importlib.util, re, sys
+sys.path[:0] = [sys.argv[1] + "/scripts", sys.argv[1] + "/scripts/lib"]
+spec = importlib.util.spec_from_file_location("installer", sys.argv[1] + "/scripts/install-new.py")
+installer = importlib.util.module_from_spec(spec); spec.loader.exec_module(installer)
+sample = open(sys.argv[1] + "/harness/config/harness.conf", encoding="utf-8").read()
+before = re.sub(r"(?m)^BACKUP_KEEP_DAYS=.*", "BACKUP_KEEP_DAYS=14", re.sub(r"(?m)^BACKUP_PRE_DEPLOY_KEEP=.*", "BACKUP_PRE_DEPLOY_KEEP=5", sample))
+for days, chosen in (("14", ()), ("30", ())):
+    live, _ = installer.обновить_значения(f"BACKUP_KEEP_DAYS={days}\nBACKUP_PRE_DEPLOY_KEEP=5\n", before, sample, chosen)
+    print(re.sub(r"[A-Z_]+=", "", live).replace("\n", " "), end="; ")
+# Хозяин вернул свои 14 и 5: след образца уже новый, и ни тот же, ни следующий образец их не меняет.
+for later in (sample, re.sub(r"(?m)^(BACKUP_KEEP_DAYS|BACKUP_PRE_DEPLOY_KEEP)=.*", r"\1=4", sample)):
+    live, _ = installer.обновить_значения("BACKUP_KEEP_DAYS=14\nBACKUP_PRE_DEPLOY_KEEP=5\n", sample, later, ())
+    print(re.sub(r"[A-Z_]+=", "", live).replace("\n", " "), end="; ")
+PY
+)
+case_check "(д): прежнее умолчание меняется один раз; 30 хозяина и возвращённые им 14 и 5 целы" "3 2 ; 30 2 ; 14 5 ; 14 5 ; " "$MOVED"
 
 # ── (г) следы живой проверки — в ночной копии ─────────────────────────────
 # Следы перенесены из гита за репозиторий ($LOG_DIR/живая-проверка), то есть
@@ -416,18 +555,19 @@ case_check "(е): сообщений нет — отказов 0, журнал �
 S=$(stand d17)
 for i in 1 2 3 4 5 6 7; do
     mkdir -p "$S/backup/перед-выкатом-deploy-2026110$i-120000"
-    : > "$S/backup/перед-выкатом-deploy-2026110$i-120000/база.dump"
+    echo x > "$S/backup/перед-выкатом-deploy-2026110$i-120000/база.dump"
+    python3 "$SEALER" seal "$S/backup/перед-выкатом-deploy-2026110$i-120000"
     touch -d "30 days ago" "$S/backup/перед-выкатом-deploy-2026110$i-120000"
 done
 run_bs "$S"
 LEFT=$(find "$S/backup" -mindepth 1 -maxdepth 1 -type d -name 'перед-выкатом-deploy-*' -printf '%f\n' | sort | sed 's/перед-выкатом-deploy-//' | tr '\n' ' ')
 CHUZHIH=$(printf '%s' "$OUT" | sed -n 's/.*чужих каталогов старше [0-9]* дн\. — \([0-9]*\) .*/\1/p' | tail -1)
-case_check "БОЛЬНОЙ (д): дампы двери одной командой — 5 новейших по имени, чужими не названы" \
-    "20261103-120000 20261104-120000 20261105-120000 20261106-120000 20261107-120000 ; чужих: 0" \
+case_check "БОЛЬНОЙ (д): дампы двери одной командой — 2 новейших целых, чужими не названы" \
+    "20261106-120000 20261107-120000 ; чужих: 0" \
     "$LEFT; чужих: ${CHUZHIH:-0}"
 
 # 18. БОЛЬНОЙ И-1: маска — из реестра. Реестр стенда без строк уборщика: ротация
-# отказывает вслух и не убирает ничего; своя копия маски в механизме убрала бы 2 из 7.
+# отказывает вслух и не убирает ничего; своя копия маски в механизме убрала бы 5 из 7.
 cp -r "$T/h" "$T/h-bez-reestra"
 python3 - "$T/h-bez-reestra/harness/config/retention.yaml" <<'PY'
 import sys, yaml
@@ -439,7 +579,7 @@ open(path, "w", encoding="utf-8").write(yaml.safe_dump(data, allow_unicode=True)
 PY
 BS_MAIN=$BS; BS="$T/h-bez-reestra/harness/demons/backup.sh"
 S=$(stand d18)
-for i in 1 2 3 4 5 6 7; do mkdir -p "$S/backup/$PRE/2026110$i-120000-0a1b2c3$i"; done
+sealed_dumps "$S/backup/$PRE"
 run_bs "$S"
 BS=$BS_MAIN
 case_check "БОЛЬНОЙ И-1 (д): в реестре нет масок уборщика — 7 из 7 на месте, реестр назван, код ≠ 0" \

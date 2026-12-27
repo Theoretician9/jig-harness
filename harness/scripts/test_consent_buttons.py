@@ -917,7 +917,7 @@ def group_message(from_id: int, text: str, chat_id: int = GROUP, name: str = "П
 
 
 def probe_speaker_judge(yard: Yard) -> None:
-    """Больной случай копии sample-27 23.11: партнёр владельца написал в группу 25 сообщений, судья
+    """Больной случай копии sample-28 23.11: партнёр владельца написал в группу 25 сообщений, судья
     отправителя отбросил все («чужой from.id»), тексты не сохранились нигде. Договор: TG_GROUP_SPEAKERS
     паспорта — from.id через запятую, чьи ТЕКСТЫ в группе идут во входящие; нажатие кнопки и согласие —
     по-прежнему только TG_OWNER_ID; пустой список — как было."""
@@ -1181,7 +1181,7 @@ def probe_speaker_attachment(yard: Yard) -> None:
 
 
 def probe_speaker_yes(yard: Yard) -> None:
-    """Больной случай копии sample-27 24.11: паспорт root:root 0644, агент без sudo — «Да» владельца
+    """Больной случай копии sample-28 24.11: паспорт root:root 0644, агент без sudo — «Да» владельца
     дописывало id в install.conf, запись падала, владелец получал тишину. Прежняя проба писала в
     свой writable паспорт и была зелёной. Договор: паспорт стенда 0444 (как root-паспорт для
     агента); «Да» ВЛАДЕЛЬЦА кладёт id в $PANEL_STATE_DIR/group-speakers (0640), паспорт байт в
@@ -1272,7 +1272,7 @@ def probe_speaker_refused(yard: Yard) -> None:
 
 def probe_speaker_no_key(yard: Yard) -> None:
     """Решение лида 24.11 (2): вопрос незнакомцу — по признаку группы (TG_OWNER_ID задан), а не по
-    наличию ключа TG_GROUP_SPEAKERS: обновление ключ в паспорт копии не вносит, и на sample-27
+    наличию ключа TG_GROUP_SPEAKERS: обновление ключ в паспорт копии не вносит, и на sample-28
     вопрос не пришёл бы никогда."""
     print("— 3и4. паспорт без TG_GROUP_SPEAKERS, TG_OWNER_ID задан: незнакомцу — вопрос владельцу")
     st = Stand(yard, "speaker-no-key", chat_id=GROUP, owner_id=OWNER, speakers=None)

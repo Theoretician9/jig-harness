@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ворота «проба без записи мутаций»: у каждого файла пробы есть мутация.
+"""Ворота «проба без записи мутаций»: у каждого файла пробы есть мутация, и запись парна.
 
 Замер 27.10.2026: четыре файла проб не имели записи в probe-mutations.yaml, и
 оба прежних прибора молчали — они судят только строки, которые В данных есть.
@@ -83,6 +83,9 @@ def main() -> int:
         if probe not in covered and not any(
                 probe_coverage.under_exception(probe, key) for key in exceptions):
             problems.append(f"без записи мутаций: {probe}")
+
+    problems += [f"данные не парны: {record}"
+                 for record in probe_coverage.unpaired_records(mutations, invariants)]
 
     print(f"судимых проб: {len(probes)}")
     for problem in problems:

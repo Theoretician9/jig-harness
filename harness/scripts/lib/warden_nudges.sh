@@ -47,7 +47,7 @@ import importlib.util, sys, yaml
 spec = importlib.util.spec_from_file_location("work_queue", sys.argv[2])
 queue = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(queue)
-data = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+data = yaml.load(open(sys.argv[1], encoding="utf-8"), getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
 line = queue.активное_направление()
 print(", ".join(t["id"] for ln in data.get("lines") or [] if not line or ln.get("id") == line
                 for t in ln.get("tasks") or [] if t.get("status") in sys.argv[3].split(",")))
@@ -100,13 +100,40 @@ owner_status_pass() {  # $1=мин с работы главной $2=мин бе
     if [ -n "$why" ]; then say "пульс: молчу — $why"; return 0; fi
     cards=$(wip_cards)
     for first in ${cards//,/ }; do
-        step=$(grep -v '^[[:space:]]*$' "$PROJECT_DIR/.tasks/$first/журнал.md" 2>/dev/null | tail -1 | cut -c1-300) || true  # нет журнала — не повод ронять обход
+        step=$(grep -v '^[[:space:]]*$' "$PROJECT_DIR/.tasks/$first/журнал.md" 2>/dev/null | tail -1 | first_chars 300) || true  # нет журнала — не повод ронять обход
         [ -z "$step" ] || break
     done
     date +%s > "$mark"
     # Статус — служебное, под капот: застой смены владельцу скажет ветка немоты.
     say "пульс: статус владельцу — работа ${WORK}, отчёта нет ${report} мин, смена простаивает ${idle} мин"
     jlog "pulse_auto" "${SESSION_ID:-}" "Статус от сторожа: смена молчит — простаивает ${idle} мин. В работе: ${cards:-очередь, задач $WORK}. Помощников: ${JUDGE_HELPERS:-0}. Последний шаг: ${step:-журнала нет}. Отчёта нет ${report} мин."
+}
+
+# Состояние работы для пинка «Работы не видно»: очередь, карточки, итоги и слово владельца.
+idle_state() {
+    printf '%s|%s|%s|%s\n' "${WORK:-}" "${WAITING:-}" "$(wip_cards wip,plan)" "$(pulse_digest)"
+}
+
+# Пинок «Работы не видно»: состояние запоминается ДО отправки (ответ обязан быть новее метки),
+# недошедший пинок метки не оставляет.
+idle_kick() {  # $1 = текст
+    local mark="$LOG_DIR/idle.kick"
+    idle_state > "$mark"
+    agent_prompt "$1" || { rm -f "$mark"; return 1; }
+}
+
+# Держать ли повтор: смена ответила на пинок «жду», и с того пинка ничего не изменилось. Предел
+# IDLE_REPLY_HOLD_MIN — чтобы забытое ожидание не усыпило сторожа. О простое владельцу говорит
+# ветка немоты, она этого не спрашивает.
+idle_reply_holds() {
+    local mark="$LOG_DIR/idle.kick" at
+    at=$(stat -c '%Y' "$mark" 2>/dev/null) || return 1
+    [ $(( $(date +%s) - at )) -lt $(( ${IDLE_REPLY_HOLD_MIN:-120} * 60 )) ] || return 1
+    python3 "$HARNESS_SCRIPTS/stall-in-log.py" --ждёт-ли "$TRANSCRIPT" "$at" 2>/dev/null || return 1
+    # Помощник писал позже последнего слова смены и пропал: ждать ей некого. О законченном среда
+    # сообщает смене сама, и транскрипт смены новее.
+    helpers_present || [ -z "$(find "${TRANSCRIPT%.jsonl}/subagents" -type f -newer "$TRANSCRIPT" 2>/dev/null)" ] || return 1
+    [ "$(cat "$mark")" = "$(idle_state)" ]
 }
 
 # Уборка 6а: на КАЖДОМ круге и при любом числе входящих, до толчка.
@@ -189,7 +216,7 @@ inbox_kick_step() {
     fi
     reason="${PANE_REFUSAL%%:*}"
     case "$reason" in
-        пауза|ротация|лимит) inbox_say_refusal "$reason" ;;
+        пауза|ротация|лимит|"вопрос на экране") inbox_say_refusal "$reason" ;;
         *)
             if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
                 tg_send "У меня $INBOX_N ваших сообщений в inbox, но в tmux-панели не claude — агент выпал в оболочку. Поднимаю смену сейчас же, ответ будет от неё." --вид авария --task session-warden:no-agent || say "и сигнал не ушёл"

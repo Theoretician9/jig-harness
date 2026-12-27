@@ -310,6 +310,19 @@ itog "нет" "$(same_id "$(id_of proba-api:latest)" "$ID_C")" "2б откат �
 itog "да" "$(is_failed "$(result_of "$(last_tag)" "$(git -C "$PRODUCT" rev-parse HEAD)")")" \
      "2б итог: строка проваленного D — итог провала"
 
+echo "── 2в. записи «был живым» нет, журнал итогов есть — откат на живой выкат по журналу ──"
+# Запись deploy-live.json откат читает первой и закрывает собой путь по журналу; у копии,
+# обновлённой со старого выпуска, её ещё нет, и образ называет только журнал итогов.
+rm -f "$STAND/state/deploy-live.json"
+commit_product "без-записи-провал"
+set_id "proba-api:latest" "sha256:chuzhoj"
+set_id "proba-api:previous" "sha256:chuzhoj"
+conf "$BUILD_TAGGED" "$MERTVO"
+run_deploy
+itog "1" "$RC" "2в выкат с мёртвой живостью — код 1"
+itog "да" "$(has "$VYVOD" "записи «был живым» нет")" "2в условие: откат шёл без записи «был живым»"
+itog "да" "$(same_id "$(id_of proba-api:latest)" "$ID_B")" "2в после отката id :latest == id :$B12 (живой по журналу)"
+
 echo "── 6. потолок живости: DEPLOY_HEALTH_WAIT_SEC=4 — проход мёртвой живости с откатом короче 30 с ──"
 itog "да" "$([ "$WALL_DEAD" -lt 30 ] && echo да || echo нет)" "6 стена выката с мёртвой живостью ${WALL_DEAD} с < 30 с"
 

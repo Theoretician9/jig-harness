@@ -18,6 +18,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "lib"))
+import demon_parts  # noqa: E402
+
 SHELF = "harness_shelved_hooks"
 OWN = {"type": "command", "command": "product-own-hook.sh"}
 checked = failed = 0
@@ -29,7 +32,6 @@ def layout_script() -> Path:
     beside = HERE.parent / "razlozhit-harnes.sh"
     if beside.is_file():
         return beside
-    sys.path.insert(0, str(HERE / "lib"))
     import config
     return config.katalog_paketa() / "harness" / "razlozhit-harnes.sh"
 
@@ -75,7 +77,7 @@ def updater_lines(said: str) -> list | None:
 
 
 def main() -> int:
-    text = layout_script().read_text(encoding="utf-8")
+    text = demon_parts.text_at(layout_script())
     start = text.index("<<'PY'\n", text.index('SETTINGS_SRC="$HERE/hooks/project-settings.json"\nif')) + 7
     merge = text[start:text.index("\nPY\n", start)]
     package = package_settings()

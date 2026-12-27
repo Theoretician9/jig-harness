@@ -124,7 +124,7 @@ def main() -> int:
             text = reasons(log_dir)
             case(f"{mode}: прогон без красных переписал файл «красных нет»",
                  "красных нет" in text and "секреты" not in text, text[-300:] or "пусто")
-    # Тот же отбор у обновлятора: sample-34 откатил выпуск 67fcc8b, а причиной назвал пять строк шапки.
+    # Тот же отбор у обновлятора: sample-35 откатил выпуск 67fcc8b, а причиной назвал пять строк шапки.
     spec = importlib.util.spec_from_file_location("updater", ROOT / "scripts" / "update.py")
     updater = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(updater)

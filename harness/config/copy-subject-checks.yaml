@@ -37,7 +37,7 @@
 # находки: хвост id карточек hr.evo-*, чью поломку проверка ловит.
 сходимость:
   - имя: "корень установки"
-    находки: [sample-27-layout-three-red-gates]
+    находки: [sample-28-layout-three-red-gates]
   - имя: "падение под set -e"
     находки: [sample-11-harness-master-red-five]
   - имя: "режим в вести обновления"
@@ -49,28 +49,28 @@
   - имя: "чистота: история одним проходом"
     находки: [sample-11-layout-1e0bebc-orphan-probes]
   - имя: "отправители"
-    находки: [sample-27-system-sends-not-in-owner-senders]
+    находки: [sample-28-system-sends-not-in-owner-senders]
   - имя: "журналы: писатели"
-    находки: [sample-34-stop-line-journal-unregistered]
+    находки: [sample-35-stop-line-journal-unregistered]
   - имя: "журналы: реестр"
-    находки: [sample-34-stop-line-journal-unregistered]
+    находки: [sample-35-stop-line-journal-unregistered]
   - имя: "журналы: диск"
-    находки: [sample-34-stop-line-journal-unregistered]
+    находки: [sample-35-stop-line-journal-unregistered]
   - имя: "ключи образца"
-    находки: [sample-34-nightly-red-roots-2]
+    находки: [sample-35-nightly-red-roots-2]
   - имя: "карантин установки"
-    находки: [sample-34-layout-config-drift-master-red]
+    находки: [sample-35-layout-config-drift-master-red]
   - имя: "спутник отказов"
-    находки: [sample-27-package-defects-day]
+    находки: [sample-28-package-defects-day]
   - имя: "предварительная проверка коммита"
-    находки: [sample-27-precheck-duplicate-weed-gate-line]
+    находки: [sample-28-precheck-duplicate-weed-gate-line]
   - имя: "пинок сторожа"
-    находки: [sample-27-proba-pinka-storozha-ne-znaet-train-kicked, sample-11-layout-1e0bebc-probes-vs-code]
+    находки: [sample-28-proba-pinka-storozha-ne-znaet-train-kicked, sample-11-layout-1e0bebc-probes-vs-code]
   - имя: "преемник: стоп юнита"
-    находки: [sample-34-nightly-red-roots-2]
+    находки: [sample-35-nightly-red-roots-2]
   - имя: "свой текст"
-    находки: [sample-27-layout-three-red-gates]
+    находки: [sample-28-layout-three-red-gates]
   - имя: "quotepath"
-    находки: [sample-34-master-red-mass-7fd1b00b]
+    находки: [sample-35-master-red-mass-7fd1b00b]
   - имя: "модули харнеса: сторож"
-    находки: [sample-27-who-calls-coverage-probes]
+    находки: [sample-28-who-calls-coverage-probes]

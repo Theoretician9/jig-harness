@@ -330,11 +330,15 @@ def previous_green(journal: Path, project: Path | str, since: str, window: int) 
 
     Берётся только из своего журнала со строк publish.sh: хэши очереди слияния скрыты, а её
     «зелёно» до фазы 4 значит лишь pre-commit-gate. Срез годен, если прошлый выпуск — его предок
-    (иначе выпуск повёз бы назад) и до master проекта не дальше window коммитов."""
+    (иначе выпуск повёз бы назад) и до master проекта не дальше window коммитов. Срез, который ворота
+    после зелёного судили красным, не зелёный: поезд гонял бы его каждым повтором."""
+    refused = set()
     for row in reversed(rows(journal)):
         data = row["data"]
         sha, pkg = str(data.get("срез_проекта") or ""), str(data.get("срез_пакета") or "")
-        if (row.get("src") != "scripts/publish.sh" or data.get("ворота") != GREEN_GATES
+        if row.get("src") == PUBLISHER and data.get("ворота") in ("красный выбор", "красное ядро"):
+            refused.add((sha, pkg))
+        if (row.get("src") != PUBLISHER or data.get("ворота") != GREEN_GATES or (sha, pkg) in refused
                 or not HEX40.match(sha) or not HEX40.match(pkg) or sha == since):
             continue
         ancestor = subprocess.run(["git", "-C", str(project), "merge-base", "--is-ancestor", since, sha],

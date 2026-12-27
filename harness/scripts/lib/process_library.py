@@ -564,10 +564,13 @@ def _cli_wrap(argv: list) -> int:
     elif not вход and число:
         копия = Path(os.environ.get("LOG_DIR") or "/tmp") / f"crontab.before-wrap-{time.strftime('%Y%m%d-%H%M%S')}"
         копия.write_text(было, encoding="utf-8")
-        готово = subprocess.run(["crontab", "-"], input=стало, text=True,
-                                capture_output=True, timeout=30)
-        if готово.returncode != 0:
-            print(f"wrap-crontab: crontab не записан: {готово.stderr.strip()}", file=sys.stderr)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))   # под python3 -I каталога скрипта нет
+        import schedule_guard
+        беда = schedule_guard.refusal()
+        готово = None if беда else subprocess.run(["crontab", "-"], input=стало, text=True,
+                                                  capture_output=True, timeout=30)
+        if беда or готово.returncode != 0:
+            print(f"wrap-crontab: crontab не записан: {беда or готово.stderr.strip()}", file=sys.stderr)
             return 1
         print(f"wrap-crontab: копия до — {копия}")
     print(f"wrap-crontab: обёрнуто строк {число}")

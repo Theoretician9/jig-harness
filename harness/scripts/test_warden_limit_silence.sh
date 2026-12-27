@@ -83,6 +83,7 @@ export SELF_PROMPT_LIVE_SH="$T/self-prompt-live.sh"
 # shellcheck disable=SC1091
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/test_helpers.sh"
 trap '"$REAL_TMUX" -L "$SOCK_NAME" kill-server 2>/dev/null; rm -rf "$T"' EXIT
+stand_clock "$T/clock"
 
 # ── перекладка образца на часы стенда ───────────────────────────────────────
 # retime.py <образец> <выход> <виртуальное сейчас> [без-признаков]
@@ -147,13 +148,14 @@ case_check "Ф5 контроль: хвост без машинных призн�
 # ── Д. экран: признак лимита и время без выдумки ───────────────────────────
 echo "── Д. экран с фото владельца и строка «None» ──"
 tmux new-session -d -x 200 -y 60 -s "${PANE}-d" "$(stand_pane_cmd "cat '$SCREEN'; exec sleep 600")"
-sleep 0.5
+shown() { [[ "$(tmux capture-pane -p -t "$1")" == *"$2"* ]]; }
+wait_for 60 shown "${PANE}-d" 'continuing automatically'
 case_check "Д1: экран с фото — сторож видит лимит (--признак-лимита)" "0" \
     "$(bash "$DAEMON" --признак-лимита "${PANE}-d" >/dev/null 2>&1; echo $?)"
 printf '%s\n' "> Работы не видно 51 минут. СЛЕДУЮЩАЯ РАБОТА: hr.скачай-видео-по-ссылке-https — начата" \
     > "$T/kick-only.txt"
 tmux new-session -d -x 200 -y 60 -s "${PANE}-k" "$(stand_pane_cmd "cat '$T/kick-only.txt'; exec sleep 600")"
-sleep 0.5
+wait_for 60 shown "${PANE}-k" 'Работы не видно'
 case_check "Д2 контроль: кириллический пинок без слов лимита — не лимит" "1" \
     "$(bash "$DAEMON" --признак-лимита "${PANE}-k" >/dev/null 2>&1; echo $?)"
 in_text() { printf '%s\n' "$1" > "$T/text.txt"; python3 "$JUDGE" --в-тексте "$T/text.txt" 2>/dev/null; }
@@ -226,6 +228,7 @@ TG_TOKEN_FILE="/nonexistent"
 CONF
 
 stand() {  # $1 = файл экрана ("" — пустой экран): свежий LOG_DIR, карта с работой, панель
+    stand_now
     rm -rf "$T/log" "$T/state" "$A_DIR"
     mkdir -p "$T/log/inbox/обработано" "$T/state/panel-state" "$A_DIR"
     # Суточная сверка меню бота сегодня уже прошла: без отметки стенд без bot-commands.py и
@@ -236,8 +239,7 @@ stand() {  # $1 = файл экрана ("" — пустой экран): све
         > "$T/project/dev-map.yaml"
     tmux kill-session -t "$PANE" 2>/dev/null
     tmux new-session -d -x 200 -y 60 -s "$PANE" -c "$T/project" "$(stand_pane_cmd "${1:+cat '$1';} exec $T/claude >> $T/pane.txt")"
-    sleep 0.5
-    [ "$(tmux display-message -p -t "$PANE" '#{pane_current_command}')" = claude ] \
+    wait_for 60 stand_agent_up "$PANE" \
         || { echo "ПЛОХО: подставной агент не встал в панель — проверять нечего"; exit 1; }
 }
 run_warden() {
@@ -245,7 +247,8 @@ run_warden() {
         HARNESS_ACTIVE_LINE=hr PANE_ENTER_DELAY=0.2 \
         HARNESS_PANEL_STATE="$T/state/panel-state" CLAUDE_PROJECTS_DIR="$T/projects" \
         bash "$DAEMON" >> "$T/log/warden.out" 2>&1 < /dev/null
-    sleep 0.3
+    stand_pane_flush "$PANE" "$T/pane.txt"
+    stand_settle "$T/log"
 }
 # Метки LOG_DIR стареют вместе с виртуальными часами: mtime и эпохи внутри
 # коротких файлов (метка лимита хранит и миг постановки, и час сброса).
@@ -276,7 +279,7 @@ transcript_at() {  # $1 = виртуальный миг [clean] → печата
     python3 "$T/retime.py" "$TAIL" "$A_DIR/$FSID.jsonl" "$(virt "$1")" ${2:+clean} \
         || { echo "ПЛОХО: перекладка образца не вышла — проверять нечего"; exit 1; }
 }
-pane_lines() { grep -c . "$T/pane.txt" 2>/dev/null || true; }
+pane_lines() { grep . "$T/pane.txt" 2>/dev/null | grep -vcF "$STAND_BARRIER" || true; }
 pane_has() { grep -qF -- "$1" "$T/pane.txt" 2>/dev/null && echo да || echo нет; }
 event() { local n; n=$(grep -c "\"event\":\"$1\"" "$T/log/rotation.jsonl" 2>/dev/null); echo "${n:-0}"; }
 said() { local n; n=$(grep -c -- "$1" "$T/channel.txt" 2>/dev/null); echo "${n:-0}"; }

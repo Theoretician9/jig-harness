@@ -36,6 +36,20 @@ DONE=(); OFF=(); FAILED=(); MANUAL=()
 не_вышло()  { FAILED+=("$1"); echo "  НЕ СДЕЛАНО: $1" >&2; }
 шаг()       { echo; echo "== $1"; }
 
+# ── полнота пакета ───────────────────────────────────────────────────────────
+# shellcheck source=lib/layout_parts.sh
+if ! source "$HERE/lib/layout_parts.sh" || ! layout_parts_load "$HARNESS_SRC"; then
+  echo "ОТКАЗ: пакет неполный — часть раскладчика ${LAYOUT_PART_BROKEN:-$HERE/lib/layout_parts.sh} не прочиталась; доставьте пакет заново" >&2
+  exit 1
+fi
+
+# ── живая ли это машина ─────────────────────────────────────────────────────
+# Расписание, linger и tmux живут по пользователю, а не по HOME: из подставного дома установка меняла бы живое.
+if ! refused="$(python3 -I "$HERE/lib/schedule_guard.py" --установка)"; then
+  echo "ОТКАЗ: ${refused:-судья живых команд не ответил}" >&2
+  exit 1
+fi
+
 # ── а) предусловия ───────────────────────────────────────────────────────────
 # Что нужно без root — строки «все» общего списка harness/config/prerequisites.txt.
 шаг "предусловия"

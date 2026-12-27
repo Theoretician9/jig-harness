@@ -59,7 +59,7 @@ mkdir -p "$pkg/config" "$pkg/scripts/lib"
 printf 'BACKUP_DIR="/var/backups/harness"\n' > "$pkg/config/harness.conf"
 echo 'jobs: []' > "$pkg/config/system-jobs.yaml"
 cp "$here/scripts/lib/config.sh" "$pkg/scripts/lib/config.sh"   # загрузчик конфига — настоящий
-cp "$here/scripts/lib/prerequisites.sh" "$pkg/scripts/lib/"
+cp "$here/scripts/lib/prerequisites.sh" "$here/scripts/lib/schedule_guard.py" "$here"/scripts/lib/layout_*.sh "$pkg/scripts/lib/"
 for d in "$here/harness/config" "$here/config"; do [ ! -f "$d/prerequisites.txt" ] || cp "$d/prerequisites.txt" "$pkg/config/"; done
 [ -z "${PREREQUISITES_LIST_UNDER_TEST:-}" ] || cp "$PREREQUISITES_LIST_UNDER_TEST" "$pkg/config/prerequisites.txt"
 cp "$here/scripts/lib/install_mark.sh" "$here/scripts/lib/claude_consent.py" "$pkg/scripts/lib/"
@@ -136,6 +136,20 @@ check "Б: user-юнита нет" '[ ! -e "$T/nolinger/home/.config/systemd/use
 
 run nocron CRONTAB_DENIED=1
 check "Б: crontab не принят — «не сделано», а не «сделано»" '[ "$(cat $T/nocron/rc)" = 1 ] && grep -q "НЕ СДЕЛАНО: crontab" "$T/nocron/out" && ! grep -q "сделано: crontab" "$T/nocron/out"'
+
+# Ж. подставной дом или самотест с командами машины: расписание, linger и tmux живут по пользователю.
+# Отказ обязан прийти раньше первого зова любой из них.
+# За системную судья здесь принимает подставу (SYSTEM_DIRS копии), живая команда в PATH стенда не попадает.
+cp "$pkg/scripts/lib/schedule_guard.py" "$T/away-guard.py"
+sed -i 's|^SYSTEM_DIRS = .*|SYSTEM_DIRS = ("/",)|' "$pkg/scripts/lib/schedule_guard.py"
+untouched() {  # $1 = стенд, $2 = слово причины
+  check "Ж: $1 — код 1, причина названа" '[ "$(cat $T/'"$1"'/rc)" = 1 ] && grep -q "^ОТКАЗ: .*'"$2"'" "$T/'"$1"'/out"'
+  check "Ж: $1 — crontab, systemctl, loginctl и tmux не звались" '[ -z "$(cd "$T/'"$1"'/calls" && ls crontab systemctl loginctl tmux start-agent 2>/dev/null)" ] && [ ! -e "$T/'"$1"'/crontab" ]'
+  check "Ж: $1 — ничего не заведено" '[ -z "$(ls -A "$T/'"$1"'/home")" ]'
+}
+run foreign_home; untouched foreign_home "не дом пользователя"
+run selftest HARNESS_SELFTEST=1; untouched selftest "идёт самотест"
+cp "$T/away-guard.py" "$pkg/scripts/lib/schedule_guard.py"
 
 # В. повтор на стенде А: crontab не двоится.
 ( cd "$T/linger/home" && env -i HOME="$T/linger/home" USER=proba LOGNAME=proba TMPDIR="$T/linger/tmp" \

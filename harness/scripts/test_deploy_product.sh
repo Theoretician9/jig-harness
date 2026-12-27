@@ -937,6 +937,7 @@ polozhit_backup() {  # $1 = файл, который лечь как backup.sh �
     mkdir -p "$d/harness/demons" "$d/scripts/lib"
     cp "$1" "$d/harness/demons/backup.sh"
     [ -e "$d/scripts/lib/config.sh" ] || cp "$HERE/lib/config.sh" "$HERE/lib/say.sh" "$d/scripts/lib/"
+    cp "$HERE/lib/copy_seal.py" "$d/scripts/lib/"
 }
 polozhit_backup "$BACKUP_SRC"
 printf -- '--\n-- PostgreSQL database dump\n--\nCREATE TABLE x();\n--\n-- PostgreSQL database dump complete\n--\n' > "$STAND/pg.dump"

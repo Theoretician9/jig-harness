@@ -5,8 +5,8 @@
 убирает по возрасту и защите ровно то, что разрешают правила: старые неиспользуемые образы
 (кроме latest/previous/тегов отката/защищённых и образов, у которых хоть один тег защищён),
 остановленные контейнеры старше срока, безымянные тома без ссылок — только после выдержки
-между двумя пометками; кэш сборки не трогается вовсе (хозяина нет: builder prune чистит
-всю машину); без --разрешено и без --dry-run отказывается, не позвав docker; журнал удалений 0600; закрытый stdout ход не роняет.
+между двумя пометками; кэш сборки — отдельным ходом --кэш под своим ключом, без суда о томах и
+образах, со сроком и пределом (K1–K3); без --разрешено и без --dry-run отказывается, не позвав docker; журнал удалений 0640; закрытый stdout ход не роняет.
 Демон `harness/demons/disk-cleanup.sh` зовёт механизм дверью DOCKER_SWEEP_SCRIPT по
 выключателю DOCKER_SWEEP_ENABLED; выкат его не зовёт (D13).
 
@@ -34,7 +34,7 @@ D13 — ЕДИНСТВЕННАЯ текстовая проба: deploy.sh пол
 поднимает стек, ставит теги и ходит в health), поэтому отсутствие вызова уборки судится по тексту.
 
 Модуля нет — случаи D1–D11 красные «нет модуля», D12 и D13 красны нынешним демоном и выкатом.
-Итог: «УБОРКА DOCKER: случаев N, неудач M», код 0/1.
+Итог: «УБОРКА DOCKER: случаев N, неудач M», код 0/1. `--случай K1,D12` — только названные.
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ OWN = ("--свои", OWN_RE)
 KEYS = (*OWN, *PROTECT)
 OWN_LABELS = {"com.docker.compose.project": "jig-stand"}
 CLASSES = ("контейнеры", "образы", "тома")
-JOURNAL_KEYS = {"когда", "класс", "идентификатор", "мб", "правило", "действие"}
+JOURNAL_KEYS = {"класс", "цель", "мб", "правило", "действие"}
 NOW = int(dt.datetime(2026, 10, 25, 12, 0, tzinfo=dt.timezone.utc).timestamp())
 H = 3600
 DAY = 86400
@@ -296,9 +296,22 @@ elif head == ["volume", "rm"]:
         print(target)
 elif head == ["builder", "prune"]:
     refuse_if_marked("builder-prune", "build cache")
-    # Строка docker CLI (не buildx): сколько освобождено НА САМОМ ДЕЛЕ — файл стенда prune-reclaimed.
-    freed = (S / "prune-reclaimed").read_text(encoding="utf-8").strip() if (S / "prune-reclaimed").exists() else "28GB"
-    print("Total reclaimed space: " + freed)
+    import os
+    (S / "builder-name").write_text(os.environ.get("BUILDX_BUILDER", ""), encoding="utf-8")
+    # Как docker 29: предел меряется записями, не общими с образами («освобождаемо»), а в «Total»
+    # попадают и общие слои — здесь лишние 3 ГБ.
+    rows = [json.loads(l) for l in (S / "df.txt").read_text(encoding="utf-8").splitlines()]
+    row = next(r for r in rows if r["Type"] == "Build Cache")
+    keep = float(args[args.index("--keep-storage") + 1][:-2]) * 2**30 / 10**9    # docker читает GB как ГиБ
+    free = float(row["Reclaimable"].split("GB")[0])
+    freed = 0.0 if (S / "shared-first").exists() else max(0.0, free - keep)
+    row["Reclaimable"] = f"{free - freed:g}GB"
+    row["Size"] = f"{float(row['Size'][:-2]) - freed:g}GB"
+    (S / "df.txt").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    if (S / "df-dies-after").exists():
+        (S / "df.txt").write_text("", encoding="utf-8")
+    total = f"{freed + 3:g}GB" if free > keep else "0B"
+    print("Total:\t" + total if (S / "with-buildx").exists() else "Total reclaimed space: " + total)
 else:
     sys.stderr.write("НЕИЗВЕСТНЫЙ ВЫЗОВ " + " ".join(args) + "\n")
     sys.exit(9)
@@ -378,7 +391,7 @@ def sweep_dead_stands() -> int:
 def make_stand(vols=None) -> Path:
     stand = Path(tempfile.mkdtemp(prefix=STAND_PREFIX, dir="/tmp"))
     (stand / "pid").write_text(str(os.getpid()))
-    for sub in ("bin", "py", "empty", "etc"):
+    for sub in ("bin", "py", "empty", "etc", "история"):
         (stand / sub).mkdir()
     (stand / "py" / "python3").symlink_to(sys.executable)
     (stand / "calls.log").write_text("")
@@ -439,16 +452,21 @@ def targets(stand: Path, which: str) -> list:
     return [a for c in calls(stand) if verb(c) == which for a in c[skip:] if not a.startswith("-")]
 
 
+# Единственная разрешённая форма очистки кэша сборки: срок и предел обязательны.
+CACHE_PRUNE = ["builder", "prune", "-a", "-f", "--filter", "until=168h", "--keep-storage", "5GB"]
+CACHE_ARGS = ("--кэш", "--срок-ч", "168", "--оставить-гб", "5")
+
+
 def forbidden(all_calls: list) -> list:
     bad = []
     for c in all_calls:
         v = verb(c)
         if len(c) >= 2 and c[1] == "prune" and c[0] in ("system", "volume", "image", "container"):
             bad.append(c)
-        elif v == "builder prune":
+        elif v == "builder prune" and c != CACHE_PRUNE:
             bad.append(c)
         elif v == "system df" and "-v" in c[2:]:
-            # Опись томов с -v на 230 томах не укладывается в предел (находка sample-34-docker-sweep-df-timeout).
+            # Опись томов с -v на 230 томах не укладывается в предел (находка sample-35-docker-sweep-df-timeout).
             bad.append(c)
         elif v in ("rm", "rmi", "volume rm") and any(
                 a in ("-f", "--force", "-v", "--volumes") or re.fullmatch(r"-[a-z]*[fv][a-z]*", a) for a in c[1:]):
@@ -475,7 +493,7 @@ class Run:
 
 
 def journal_path(stand: Path) -> Path:
-    return stand / "журнал-удалений.jsonl"
+    return stand / "уборка-docker.jsonl"
 
 
 def marks_path(stand: Path) -> Path:
@@ -483,18 +501,18 @@ def marks_path(stand: Path) -> Path:
 
 
 def sweep(stand: Path, *args: str, now: int = NOW, stdout=None, with_docker: bool = True,
-          journal_file: Path | None = None, keep: str | None = "0") -> Run:
+          log_dir: Path | None = None, keep: str | None = "0") -> Run:
     """keep — «--хранить-версий»: прежние случаи судят возраст и защиту, поэтому 0; None — умолчание механизма."""
-    env = stand_env(stand, with_docker)
+    env = stand_env(stand, with_docker) | {"HARNESS_LOG_DIR": str(log_dir or stand)}
     guard_stand(stand, env, with_docker)
     if keep is not None and "--хранить-версий" not in args:
         args = (*args, "--хранить-версий", keep)
     full = [sys.executable, "-B", str(SWEEP), *args, "--сейчас", str(now),
-            "--журнал", str(journal_file or journal_path(stand)), "--метки", str(marks_path(stand))]
+            "--метки", str(marks_path(stand))]
     proc = subprocess.run(full, cwd=stand, env=env, stdin=subprocess.DEVNULL,
                           stdout=stdout if stdout is not None else subprocess.PIPE,
                           stderr=subprocess.PIPE, timeout=CLI_TIMEOUT,
-                          preexec_fn=lambda: os.umask(0))   # режим 0600 обязан ставить сам механизм
+                          preexec_fn=lambda: os.umask(0))   # режим 0640 обязан ставить сам механизм
     return Run(proc)
 
 
@@ -509,7 +527,7 @@ def image_history(stand: Path) -> None:
     for age in sorted({spec[3] for spec in IMAGE_SPECS}, reverse=True):
         write_images(stand, images(min_age_h=age))
         sweep(stand, "--ночь", "--разрешено", *KEYS, *HOLD_ALL, now=int(NOW - age * H),
-              journal_file=stand / "журнал-истории.jsonl")
+              log_dir=stand / "история")
 
 
 OWN_DB = "jig-stand-db"
@@ -522,7 +540,7 @@ def own_volume_history(stand: Path, now: int, *vols: str) -> None:
     for vol in vols:
         set_links(stand, vol, 1)
     sweep(stand, "--ночь", "--разрешено", "--тома", *KEYS, *HOLD_ALL, now=now,
-          journal_file=stand / "журнал-истории.jsonl")
+          log_dir=stand / "история")
     drop_container(stand, OWN_DB)
     for vol in vols:
         set_links(stand, vol, 0)
@@ -544,9 +562,13 @@ def journal(stand: Path) -> list:
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
-            out.append(json.loads(line))
+            row = json.loads(line)
         except ValueError:
-            out.append({"нечитаемо": line})
+            row = {}
+        # Строка мимо конверта emit — не запись журнала: ключей удаления в ней проба не найдёт.
+        whole = (row.get("v"), row.get("src"), row.get("event")) == (1, "scripts/docker-sweep.py", "docker.sweep")
+        good = row.get("outcome") == ("refused" if str((row.get("data") or {}).get("действие")).startswith("отказ") else "ok")
+        out.append(row["data"] if whole and good else {"класс": "?", "действие": "?", "цель": "?", "мб": "?", "нечитаемо": line})
     return out
 
 
@@ -634,8 +656,28 @@ def case_d3(stand: Path) -> None:
     rows = [r for r in journal(stand) if r.get("класс") == "образы"]
     PROBE.check("D3", "журнал: 2 строки образов «удалено» со всеми ключами",
                 len(rows) == 2 and all(r.get("действие") == "удалено" and JOURNAL_KEYS <= set(r) for r in rows)
-                and sorted(r.get("идентификатор") for r in rows) == sorted([OLD_APP, OLD_WORKER]),
+                and sorted(r.get("цель") for r in rows) == sorted([OLD_APP, OLD_WORKER]),
                 journal(stand))
+
+
+def case_d14(stand: Path) -> None:
+    """Правило защиты одно: что назвал --защищённые (его зовёт дверь выката), то и цело у уборки."""
+    if not need_module("D14"):
+        return
+    image_history(stand)
+    # Второе имя старого образа — чужое и под защитой: образ защищён целиком.
+    listing = json.loads((stand / "dfv.json").read_text(encoding="utf-8"))
+    listing["Images"].append(image("neighbour-bot-keep", "v9", "old", 200, "500MB"))
+    (stand / "dfv.json").write_text(json.dumps(listing, ensure_ascii=False), encoding="utf-8")
+    run = sweep(stand, "--защищённые", *PROTECT)
+    want = sorted([OLD_APP, "neighbour-bot-keep:v9", "jig-stand-neighbour-bot-web:v3"])
+    PROBE.check("D14", f"--защищённые: код 0 и ровно {want}", run.rc == 0 and sorted(run.out.split()) == want, run)
+    PROBE.check("D14", "--защищённые ничего не меняет", not mutating(stand), mutating(stand))
+    run = sweep(stand, "--защищённые", "--защита", "[")
+    PROBE.check("D14", "негодная регулярка: код 1 и имя ключа", run.rc == 1 and "DOCKER_SWEEP_PROTECT" in run.out, run)
+    run = sweep(stand, "--ночь", "--разрешено", *KEYS)
+    PROBE.check("D14", f"уборка по тому же правилу: снят только {OLD_WORKER}",
+                run.rc == 0 and targets(stand, "rmi") == [OLD_WORKER], (run, targets(stand, "rmi")))
 
 
 def case_d4(stand: Path) -> None:
@@ -729,7 +771,7 @@ def case_d8(stand: Path) -> None:
     refused = [r for r in journal(stand) if r.get("класс") == "образы"]
     want = {t: f"отказ: Error: conflict: unable to remove {t}: stand refuses" for t in (OLD_APP, OLD_WORKER)}
     PROBE.check("D8", "журнал: две строки «отказ: <первая строка ошибки docker>»",
-                len(refused) == 2 and all(want.get(r.get("идентификатор")) == r.get("действие") for r in refused),
+                len(refused) == 2 and all(want.get(r.get("цель")) == r.get("действие") for r in refused),
                 journal(stand))
 
 
@@ -743,12 +785,12 @@ def case_d9(stand: Path) -> None:
 
 
 def case_d10(stand: Path) -> None:
-    """Журнал 0600 при umask 0; stdout в /dev/full — код 0, удаление дошло."""
+    """Журнал 0640 (как у всех журналов emit) при umask 0; stdout в /dev/full — код 0, удаление дошло."""
     if not need_module("D10"):
         return
     run = sweep(stand, "--ночь", "--разрешено", *KEYS)
     mode = journal_path(stand).stat().st_mode & 0o777 if journal_path(stand).exists() else None
-    PROBE.check("D10", "журнал есть, режим 0600 (umask прогона 0)", run.rc == 0 and mode == 0o600,
+    PROBE.check("D10", "журнал есть, посторонним закрыт: режим 0640 (umask прогона 0)", run.rc == 0 and mode == 0o640,
                 (run, oct(mode) if mode is not None else "нет"))
     other = make_stand()
     try:
@@ -1293,10 +1335,13 @@ def case_v5(_stand: Path) -> None:
     spec = importlib.util.spec_from_file_location("harness_config", HERE / "lib" / "config.py")
     loader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(loader)
-    keys = {k: v for k, v in loader.из_файла(str(conf)).items() if k.startswith("DOCKER_SWEEP_")}
+    keys = {k: v for k, v in loader.из_файла(str(conf)).items() if k.startswith(("DOCKER_SWEEP_", "DOCKER_CACHE_"))}
     PROBE.check("V5", "DOCKER_SWEEP_ENABLED=1", keys.get("DOCKER_SWEEP_ENABLED") == "1", keys)
     PROBE.check("V5", "DOCKER_SWEEP_NETWORKS=1", keys.get("DOCKER_SWEEP_NETWORKS") == "1", keys)
     PROBE.check("V5", "DOCKER_SWEEP_VOLUMES=0", keys.get("DOCKER_SWEEP_VOLUMES") == "0", keys)
+    PROBE.check("V5", "чистка кэша сборки выключена", keys.get("DOCKER_CACHE_SWEEP_ENABLED") == "0", keys)
+    PROBE.check("V5", "предел кэша 5 ГБ, срок 168 ч",
+                (keys.get("DOCKER_CACHE_KEEP_GB"), keys.get("DOCKER_CACHE_KEEP_H")) == ("5", "168"), keys)
 
 
 def network(name: str, age_h: float, busy: bool = False) -> dict:
@@ -1335,7 +1380,7 @@ def case_n1(stand: Path) -> None:
     PROBE.check("N1", "системные, продукта, клонов, молодая, занятая, с остановленным контейнером целы",
                 left == {r["Name"] for r in keep}, left)
     PROBE.check("N1", "пустые чужие названы числом (5)", "пустых не наших 5" in run.out, run)
-    PROBE.check("N1", "удаление в журнале", [r["идентификатор"] for r in journal(stand)] == [DEAD_NET, DEAD_TOY],
+    PROBE.check("N1", "удаление в журнале", [r["цель"] for r in journal(stand)] == [DEAD_NET, DEAD_TOY],
                 journal(stand))
 
 
@@ -1374,7 +1419,127 @@ def case_n2(stand: Path) -> None:
             path.unlink()
 
 
+def set_cache_row(stand: Path, **fields) -> None:
+    rows = [line | fields if line["Type"] == "Build Cache" else line for line in DF_LINES]
+    (stand / "df.txt").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def cache_prunes(stand: Path, *args: str) -> tuple:
+    before = len(calls(stand))
+    run = sweep(stand, *args)
+    return [c for c in calls(stand)[before:] if verb(c) in MUTATING], run
+
+
+def case_k1(stand: Path) -> None:
+    """Кэш сборки: ход --кэш зовёт одну форму prune и ничего больше, даже если рядом стоит --тома."""
+    for label, extra in (("один", ()), ("с --тома и --ночь", ("--тома", "--ночь", *KEYS))):
+        got, run = cache_prunes(stand, *CACHE_ARGS, "--разрешено", *extra)
+        PROBE.check("K1", f"{label}: единственный изменяющий вызов — prune кэша со сроком и пределом",
+                    run.rc == 0 and got == [CACHE_PRUNE], (got, run))
+    touched = [c for c in calls(stand) if c[0] in ("volume", "image", "rm", "rmi", "network", "ps")]
+    PROBE.check("K1", "тома, образы и контейнеры даже не опрошены", not touched, touched)
+    name = stand / "builder-name"
+    PROBE.check("K1", "buildx чистит строителя docker, а не выбранного чужого",
+                name.exists() and name.read_text() == "default", name)
+    # Числа sample-35 26.12: весь кэш 71,03 ГБ, без общих с образами слоёв — 18,5.
+    for label, back, freed in (("освобождаемо больше предела", "18.5GB", 13131),
+                               ("освобождаемо меньше предела", "4GB", 0)):
+        set_cache_row(stand, Size="71.03GB", Reclaimable=back)
+        promise = sweep(stand, *CACHE_ARGS, "--dry-run")
+        got, run = cache_prunes(stand, *CACHE_ARGS, "--разрешено")
+        rows = [r for r in journal(stand) if r["класс"] == "кэш сборки"]
+        PROBE.check("K1", f"{label}: обещано и снято {freed} МБ, общие слои не в счёт",
+                    f"до {freed} МБ" in promise.out and f"снято {freed} МБ" in run.out
+                    and bool(rows) and (rows[-1]["мб"], rows[-1]["действие"]) == (freed, "удалено"),
+                    (promise, rows[-1:], run))
+        PROBE.check("K1", f"{label}: про общие слои не сказано — причина не в них",
+                    "следующими проходами" not in run.out, run)
+    (stand / "shared-first").touch()
+    for label in ("docker", "buildx"):
+        set_cache_row(stand)
+        got, run = cache_prunes(stand, *CACHE_ARGS, "--разрешено")
+        PROBE.check("K1", f"проход ушёл на общие слои, ответ {label}: «снято 0 МБ» с причиной",
+                    "снято 0 МБ" in run.out and "остаток уйдёт следующими проходами" in run.out, run)
+        (stand / "with-buildx").touch()
+    (stand / "shared-first").unlink()
+    set_cache_row(stand)
+    (stand / "df-dies-after").touch()
+    got, run = cache_prunes(stand, *CACHE_ARGS, "--разрешено")
+    PROBE.check("K1", "docker замолчал после чистки: снято, а объём назван неизвестным",
+                got == [CACHE_PRUNE] and "объём не известен" in run.out
+                and "объём не известен" in journal(stand)[-1]["действие"], (run, journal(stand)[-1:]))
+
+
+def case_k2(stand: Path) -> None:
+    """Кэш сборки не трогается, когда нельзя, и причина названа."""
+    image_history(stand)
+    allowed = (*CACHE_ARGS, "--разрешено")
+
+    def refused(label: str, word: str, *args: str) -> None:
+        got, run = cache_prunes(stand, *args)
+        PROBE.check("K2", f"{label}: не тронут, названо «{word}»", not got and word in run.out, (got, run))
+
+    refused("сухой ход", "вернул бы до 24631 МБ", *CACHE_ARGS, "--dry-run")
+    refused("без --разрешено", "DOCKER_CACHE_SWEEP_ENABLED", *CACHE_ARGS)
+    for label, key, value in (("срок 0", "--срок-ч", "0"), ("срок 23 ч", "--срок-ч", "23"),
+                              ("срок словом", "--срок-ч", "неделя"), ("предел словом", "--оставить-гб", "много"),
+                              ("предел отрицательный", "--оставить-гб", "-1"), ("предел пуст", "--оставить-гб", "")):
+        args = list(allowed)
+        args[args.index(key) + 1] = value
+        refused(label, "DOCKER_CACHE_KEEP_", *args)
+    with hold_deploy_lock(stand):
+        refused("идёт выкат", "выкат", *allowed)
+    lock = stand / "locks" / "product-tree.lock"
+    lock.parent.mkdir(exist_ok=True)
+    with open(lock, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        refused("идёт --проверка (замок дерева)", "выкат", *allowed)
+    set_cache_row(stand, Active="6")
+    refused("идёт сборка", "сборка", *allowed)
+    (stand / "df.txt").write_text("", encoding="utf-8")
+    refused("docker не ответил про кэш", "не известно", *allowed)
+    set_cache_row(stand)
+    journal_path(stand).touch()
+    journal_path(stand).chmod(0o400)
+    refused("журнал удалений не пишется", "журнал удалений", *allowed)
+    before = len(mutating(stand))
+    night = sweep(stand, "--ночь", "--разрешено", *KEYS)
+    PROBE.check("K2", "журнал не пишется: и ночная уборка ничего не удаляет",
+                night.rc == 1 and len(mutating(stand)) == before, (night, mutating(stand)))
+    journal_path(stand).chmod(0o640)
+    (stand / "fail-builder-prune").touch()
+    got, run = cache_prunes(stand, *allowed)
+    PROBE.check("K2", "отказ docker назван и в журнале",
+                "не снят" in run.out and "отказ" in journal(stand)[-1]["действие"], (run, journal(stand)[-1:]))
+
+
+def case_k3(_stand: Path) -> None:
+    """Демон: ключ кэша и ключ уборки docker не включают друг друга; умолчание кэша — выключено."""
+    disk, script = daemon_script("K3")
+    if disk is None:
+        return
+    on = "DOCKER_CACHE_SWEEP_ENABLED=1\n"
+    for label, conf, args, want_cache, want_sweep in (
+            ("нет ключа", "", (), 0, 1),
+            ("кэш 1, уборка 0", on + "DOCKER_SWEEP_ENABLED=0\nDOCKER_SWEEP_VOLUMES=1\n", (), 1, 0),
+            ("кэш 1, уборка 1", on, (), 1, 1),
+            ("кэш 1, --dry-run", on + "DOCKER_CACHE_KEEP_H=72\nDOCKER_CACHE_KEEP_GB=9\n", ("--dry-run",), 1, 1)):
+        rc, sweeps, out, _ = run_daemon(disk, script, "K3", conf, args)
+        cache = [s for s in sweeps if "--кэш" in s]
+        PROBE.check("K3", f"{label}: ходов кэша {want_cache}, прочей уборки {want_sweep}",
+                    rc == 0 and (len(cache), len(sweeps) - len(cache)) == (want_cache, want_sweep), (rc, sweeps, out[-300:]))
+        PROBE.check("K3", f"{label}: ход кэша не несёт ключа томов", not any("--тома" in s for s in cache), cache)
+        dry = "--dry-run" in args
+        PROBE.check("K3", f"{label}: право удалять {'не ' if dry else ''}дано, срок и предел из ключей",
+                    all(("--разрешено" in s, "--dry-run" in s) == (not dry, dry)
+                        and s[s.index("--срок-ч") + 1] == ("72" if dry else "168")
+                        and s[s.index("--оставить-гб") + 1] == ("9" if dry else "5") for s in cache), cache)
+
+
 CASES = (
+    ("K1", "кэш сборки: одна форма и ничего больше", case_k1),
+    ("K2", "кэш сборки: отказы", case_k2),
+    ("K3", "демон: ключ кэша отдельно", case_k3),
     ("N1", "пустые сети харнеса", case_n1),
     ("N2", "негодные записи реестра сетей", case_n2),
     ("D1", "сухой прогон", case_d1),
@@ -1390,6 +1555,7 @@ CASES = (
     ("D11", "запретные вызовы за все режимы", case_d11),
     ("D12", "демон: дверь и выключатель", case_d12),
     ("D13", "выкат не убирает docker", case_d13),
+    ("D14", "правило защиты одно с дверью выката", case_d14),
     ("C1", "пустой список своих — отказ", case_c1),
     ("C2", "чужой compose-проект цел", case_c2),
     ("C3", "контейнер с томом цел", case_c3),
@@ -1415,7 +1581,12 @@ def main() -> int:
     removed = sweep_dead_stands()
     print(f"модуль: {SWEEP}" + ("" if SWEEP.is_file() else " — НЕТ"))
     print(f"стендов умерших прогонов убрано: {removed}")
-    for label, title, case in CASES:
+    only = sys.argv[sys.argv.index("--случай") + 1].split(",") if "--случай" in sys.argv[:-1] else None
+    chosen = [c for c in CASES if only is None or c[0] in only]
+    if not chosen:      # опечатка в имени случая не должна быть зелёной
+        print(f"УБОРКА DOCKER: случая {only} нет")
+        return 2
+    for label, title, case in chosen:
         PROBE.start(label, title)
         stand = None
         try:

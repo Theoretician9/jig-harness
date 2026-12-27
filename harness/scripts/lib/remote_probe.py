@@ -3,7 +3,7 @@
 
     remote_probe.py можно -- <команда…>
         код 0 — едет; 1 — остаётся здесь, причина словами в stdout.
-    remote_probe.py гнать --знак <файл> --предел <с> -- <команда…>
+    remote_probe.py гнать --знак <файл> --предел <с> --билет <приход, нс>-<pid> [--вне-очереди <причина>] -- <команда…>
         Вывод и код пробы — вызывающему. В <файле> слово: «место» — место там занято, «итог» — код
         возврата принадлежит пробе. Без «итог» проба там не досчитана, и код значит: 12 — места нет,
         прочее — туда нельзя или связь пропала.
@@ -44,6 +44,9 @@ OPTIONS_WITH_VALUE = {"timeout": {"-k", "-s"}, "env": {"-u"}, "nice": {"-n"}, "p
 LAUNCHERS = {"timeout", "env", "nice", "python3", "bash", "sh"}
 STAGE = "пробы"
 CLIENT_LIMIT = 11  # LIMIT в remote-run.py: потолок вышел, вывод до потолка есть
+OWN_PROGRAMS = ("/usr/", "/bin", "/sbin", "/snap/")  # и дом: там программы самой сессии
+# Меняют программы пробы, не называясь в её коде: поиск имени по дереву их не найдёт.
+UNNAMED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "GIT_EXEC_PATH", "PYTHONHOME")
 LIMIT_CODE = 124  # как у coreutils timeout: им же снимает прогон здешнее место
 
 
@@ -141,8 +144,18 @@ def judge_stdin(fd: int = 0) -> None:
 
 def judge_environment(tree: Path, rules: dict) -> None:
     """Проба с переменной, которая туда не доедет или назовёт там путь этой машины, остаётся."""
-    if os.environ.get("HOME", "").rstrip("/") not in ("", pwd.getpwuid(os.getuid()).pw_dir.rstrip("/")):
+    home = pwd.getpwuid(os.getuid()).pw_dir.rstrip("/")
+    if os.environ.get("HOME", "").rstrip("/") not in ("", home):
         raise Stays("переменная HOME подменена, а туда не едет")
+    for part in os.environ.get("PATH", "").split(":"):
+        if not part.startswith((*OWN_PROGRAMS, f"{home}/")) or f"{part}/".startswith(f"{tree}/"):
+            raise Stays(f"PATH подменён, а туда не едет: {part or 'текущий каталог'}")
+    for name in UNNAMED:
+        if os.environ.get(name):
+            raise Stays(f"переменная {name} туда не едет")
+    for name in os.environ:
+        if name.startswith("BASH_FUNC_"):
+            raise Stays(f"функция оболочки {name} туда не едет")
     lost = []
     for name, value in sorted(os.environ.items()):
         if any(fnmatch.fnmatchcase(name, p) for p in rules["сессии"]) or not name.isidentifier():
@@ -205,7 +218,7 @@ def stage_code(folder: Path) -> int | None:
     return next((row["код"] for row in rows if row.get("имя") == STAGE), None)
 
 
-def run(argv: list[str], mark: Path, limit: int) -> int:
+def run(argv: list[str], mark: Path, limit: int, place: list[str]) -> int:
     parent = os.getppid()
     die_with_parent()
     if os.getppid() != parent:
@@ -218,7 +231,7 @@ def run(argv: list[str], mark: Path, limit: int) -> int:
         client = subprocess.Popen(
             [sys.executable, "-I", str(SCRIPTS / "remote-run.py"), "пробы", "--дерево", str(tree),
              "--ступени", json.dumps(stages, ensure_ascii=False), "--итог-в", str(out),
-             "--ждать-места", "0", "--знак-места", str(mark)],
+             "--ждать-места", "0", "--знак-места", str(mark), *place],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, preexec_fn=die_with_parent)
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             if signal.getsignal(number) is not signal.SIG_IGN:  # nohup и фон оболочки остаются в силе
@@ -248,8 +261,11 @@ def main(argv: list[str]) -> int:
             print(why)
             return 1
         return 0
-    if len(argv) > 6 and (argv[0], argv[1], argv[3], argv[5]) == ("гнать", "--знак", "--предел", "--"):
-        return run(argv[6:], Path(argv[2]), int(argv[4]))
+    if argv[:1] == ["гнать"] and "--" in argv[:-1]:
+        cut = argv.index("--")
+        keys = dict(zip(argv[1:cut:2], argv[2:cut:2]))
+        mark, limit = keys.pop("--знак"), keys.pop("--предел")
+        return run(argv[cut + 1:], Path(mark), int(limit), [word for pair in keys.items() for word in pair])
     print(__doc__, file=sys.stderr)
     return 2
 

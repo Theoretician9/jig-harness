@@ -6,9 +6,9 @@
   работает постоянно, а ворота, обходя весь `/proc` по имени бинаря, назвали его
   работу нашей занятостью: отправка в гит отменена. Вечный отказ учит ходить
   «--силой» — ровно то, от чего замок и ставился.
-  sample-34-deploy-gate-counts-host-frontend-runs — vitest помощника в КОПИИ дерева
+  sample-35-deploy-gate-counts-host-frontend-runs — vitest помощника в КОПИИ дерева
   (`.claude/worktrees/…`) того же uid держал ворота: выкат его не трогает.
-  sample-34-old-shift-blocks-deploy — дорабатывающая смена в `agent-old-*` (не на tty
+  sample-35-old-shift-blocks-deploy — дорабатывающая смена в `agent-old-*` (не на tty
   главной сессии) считалась долгой работой и запирала выкат новой смены.
 
 Проба СОЗДАЁТ условие сама: живые процессы с именами `claude`/`vitest` (копия
@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory() as врем:
     судить("дерево смен не прочитано: агент не исключён, причина названа (fail-closed)",
            (назван_занятым(в_дереве.pid, ответ), "дерево процессов не прочитано" in ответ), (True, True))
 
-    # sample-34-old-shift-blocks-deploy: тот же claude — дорабатывающая смена (потомок панели
+    # sample-35-old-shift-blocks-deploy: тот же claude — дорабатывающая смена (потомок панели
     # agent-old-1 с живым флагом), tty у него нет. Сменный агент — не занятость.
     код, ответ = ворота(двор, дорабатывающий=в_дереве.pid)
     судить("дорабатывающая смена в agent-old-1 (cwd в дереве проекта) — не занятость, выкат открыт",
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory() as врем:
     чужой.terminate()
     чужой.wait(timeout=5)
 
-    # sample-34-deploy-gate-counts-host-frontend-runs: vitest того же uid в копии дерева
+    # sample-35-deploy-gate-counts-host-frontend-runs: vitest того же uid в копии дерева
     # продукта и во временной копии — не занятость; в живом продукте — занятость.
     копия_продукта = поднять(vitest, двор / "продукт" / ".claude" / "worktrees" / "x")
     копия_врем = поднять(vitest, двор / "копия")

@@ -2,10 +2,10 @@
 """Probes of the watcher-alert writer for copies' findings C7-A.
 
 Three findings of the harness copies:
-  repeatonly — sample-28: a card whose journal holds only «повтор» never turned green;
+  repeatonly — sample-29: a card whose journal holds only «повтор» never turned green;
   draingreen — sample-11: «зелёное» landing between the drain's check and
                the map lock got a «повтор» on top and the alert stayed red;
-  orphans    — sample-34: after an update rollback the alerts of watchers no longer in
+  orphans    — sample-35: after an update rollback the alerts of watchers no longer in
                the layout manifest stay red forever.
 
 Every case plays on its own stand (Stand of test_alert_task.py): own LOG_DIR,
@@ -36,7 +36,7 @@ def greens(st, key: str) -> list:
 
 
 def section_repeat_only(tmp: Path) -> None:
-    print("── повтор без рождения в журнале: тревога открыта, гашение её закрывает (sample-28) ──")
+    print("── повтор без рождения в журнале: тревога открыта, гашение её закрывает (sample-29) ──")
     st = Stand(tmp / "repeat-only")
     # The card exists in the map but its birth row is not in the journal (journal
     # lost or card born elsewhere): the writer logs only «повтор» for it.
@@ -114,7 +114,7 @@ def orphan_stand(root: Path) -> Stand:
 
 
 def section_orphans(tmp: Path) -> None:
-    print("── сироты после отката: тревоги сторожей вне описи раскладки (sample-34) ──")
+    print("── сироты после отката: тревоги сторожей вне описи раскладки (sample-35) ──")
     st = orphan_stand(tmp / "orphans")
     for key in ("kept:red", "queue-duty:stuck", "rolled-back:red"):
         st.raise_alert(key, "Беда сторожа")

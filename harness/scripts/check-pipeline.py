@@ -780,8 +780,15 @@ def review_debts(карточка, шаги, корень=БУМАГИ) -> list:
     """Вывод бумаг ревью. Судит только коммит закрытия: в работе вывод ещё меняется, а
     суд истории разом покраснел бы на закрытом до этого правила."""
     steps = [step for step in ("ревью_спеки", "ревью_кода") if step in шаги]
-    papers = [path for step in steps for path in пути_бумаги(карточка, step, корень)[0]]
-    return spec_review.closing_debts(корень, карточка["id"], papers) if steps else []
+    if not steps:
+        return []
+    papers = {step: пути_бумаги(карточка, step, корень)[0] for step in steps}
+    of_spec = {spec_review.reviewer_round(path)[0] for path in
+               (*papers.get("ревью_спеки", ()), spec_review.beside_spec(корень, карточка.get("spec"))) if path}
+    shared = [f"одна бумага на ревью спеки и ревью кода: {path.relative_to(корень)}; нужны две, пути — "
+              "в поле «бумаги» карточки: ревью_спеки и ревью_кода"
+              for path in papers.get("ревью_кода", ()) if spec_review.reviewer_round(path)[0] in of_spec]
+    return shared + spec_review.closing_debts(корень, карточка["id"], sum(papers.values(), []))
 
 
 def проверить(карточка, корень=БУМАГИ, шаги=None, staged=True):

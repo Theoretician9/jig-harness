@@ -86,6 +86,14 @@ done
 run "$IDLE" "$ASKED/model-switch.txt" sonnet
 case_check "выбор владельца записан в команду запуска" 1 "$(saved)"
 
+mkdir -p "$T/tree/harness/config"
+cp -r "$KOREN/scripts" "$T/tree/scripts"
+mv "$T/tree/scripts/lib/models.sh" "$T/tree/models.sh.away"
+RC=0; OUT=$(HARNESS_CONF="$T/harness.conf" HARNESS_INSTALL_CONF="$T/harness.conf" \
+    bash "$T/tree/scripts/model.sh" --список 2>&1) || RC=$?
+case_check "нет lib/models.sh — отказ с именем файла, а не свой список имён" "1 да" \
+    "$RC $(text_has "$OUT" 'lib/models.sh' && echo да || echo нет)"
+
 echo
 if [ "$CASES_FAILED" = 0 ]; then echo "SELFTEST: зелёный (случаев $CASES_PATHS)"; exit 0; fi
 echo "SELFTEST: КРАСНЫЙ (случаев $CASES_PATHS, провалов $CASES_FAILED)"; exit 1

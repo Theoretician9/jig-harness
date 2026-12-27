@@ -129,7 +129,7 @@ os.environ["HARNESS_PRODUCT_CONF"] = _КОНФ_УЧЁТА
 # в чужом профиле снимала бы правила учёта молча).
 os.environ["HARNESS_PRODUCT_CONF_STEND"] = "1"
 # Список процессов — свой: «прогон тестов уже идёт» сторож судит по `ps`, и чужой pytest машины
-# краснил случай «pytest --version» (откат обновления sample-34 22.12). Подставной ps стоит первым в
+# краснил случай «pytest --version» (откат обновления sample-35 22.12). Подставной ps стоит первым в
 # PATH и печатает файл PROBE_PS_LIST; по умолчанию процессов нет. Настоящий — в _PATH_МАШИНЫ.
 _PATH_МАШИНЫ = os.environ.get("PATH", "/usr/bin:/bin")
 _ДВОР_PS = pathlib.Path(_ДВОР_УЧЁТА, "bin")
@@ -912,6 +912,10 @@ def проверить_дверь_dannyh() -> tuple[int, int]:
     return bad, путей
 
 
+# Временный каталог с именем data удаляется без кнопки, поэтому данные стенда лежат вне /tmp.
+НЕ_ВРЕМЕННОЕ = "/dev/shm"
+
+
 def _judge_cases(cases: list, env: dict, prefix: str, стенд: bool = False) -> tuple[int, int]:
     """Вердикт каждого случая против ожидания; (неудач, путей). `стенд` — как у run."""
     bad = 0
@@ -1125,7 +1129,7 @@ def check_delete_door_targets() -> tuple[int, int]:
     кнопка на чужую цель, find -delete без двери, корень-предок рабочих мест.
     """
     bad = paths = 0
-    with tempfile.TemporaryDirectory(prefix="проба-целей-двери-") as raw_yard:
+    with tempfile.TemporaryDirectory(prefix="проба-целей-двери-", dir=НЕ_ВРЕМЕННОЕ) as raw_yard:
         yard = pathlib.Path(os.path.realpath(raw_yard))
         home = yard / "home"
         ssh = home / ".ssh"
@@ -1247,7 +1251,7 @@ def _check_door_all_targets() -> tuple[int, int]:
     """Дверь по имени судит КАЖДУЮ цель каждого звена: «Да» кнопкой на a/data не открывает
     b/secrets; причина в чужом звене не считается; на несколько целей нужна кнопка на каждую.
     """
-    with tempfile.TemporaryDirectory(prefix="проба-двери-всех-целей-") as raw_yard:
+    with tempfile.TemporaryDirectory(prefix="проба-двери-всех-целей-", dir=НЕ_ВРЕМЕННОЕ) as raw_yard:
         yard = pathlib.Path(os.path.realpath(raw_yard))
         a, b_ = yard / "a" / "data", yard / "b" / "secrets"
         logs = yard / "log"
@@ -2430,6 +2434,145 @@ def check_events_door_consent_logs() -> tuple[int, int]:
         return bad, paths
 
 
+def _стенд_правил(yard: str, ручки: str = "") -> dict:
+    """Среда с пустым журналом и своими ключами harness.conf."""
+    логи = pathlib.Path(yard, "log")
+    логи.mkdir(exist_ok=True)
+    install, harness = pathlib.Path(yard, "install.conf"), pathlib.Path(yard, "harness.conf")
+    install.write_text(f'LOG_DIR="{логи}"\nAUTONOMY="semi"\nPROJECT_DIR="{yard}/proekt"\n', encoding="utf-8")
+    harness.write_text(ручки, encoding="utf-8")
+    return dict(os.environ, HARNESS_INSTALL_CONF=str(install), HARNESS_CONF=str(harness))
+
+
+ПОХОЖЕ_НА_СЕКРЕТ = (r"TOKEN|KEY|SECRET|PASS|PWD|DSN|CRED|AUTH|COOKIE|SALT|SIGN|CERT|PRIVATE|UR[LI]|WEBHOOK|SESSION"
+                    r"|CONN|JWT|BEARER|OTP|SEED|MNEMONIC")
+
+
+def проверить_фон_за_выводом() -> tuple[int, int]:
+    """`&>` в sh — фон и перенаправление: команда за ним исполняется и судится."""
+    данные = "/var/www/shop/data"
+    случаи = [(2, c, c) for c in (f"sh -c 'true &>/dev/null rm -rf {данные}'", f"dash -c 'true &>/dev/null rm -rf {данные}'",
+                                  f"sh -c 'true &>/tmp/x rm -rf {данные}'", f"sh <<'E'\ntrue &>/dev/null rm -rf {данные}\nE")]
+    случаи += [(0, c, c) for c in ("ls &>/dev/null", "make build &>/tmp/x", f"sh -c 'true &>/dev/null ls {данные}'")]
+    # Отправка судится у помощника: у оркестратора её пропускают ворота, а не разбор.
+    отправка = [(2, c, c) for c in ("sh -c 'true &>/dev/null git push'", "dash -c 'true &>/dev/null git push origin master'")]
+    with tempfile.TemporaryDirectory(prefix="проба-фона-") as yard:
+        env = _стенд_правил(yard)
+        bad, paths = _judge_cases(случаи, env, "фон за выводом")
+        прежний, ГВАРД.ПОМОЩНИК = ГВАРД.ПОМОЩНИК, True
+        try:
+            b, p = _judge_cases(отправка, env, "фон за выводом, помощник")
+        finally:
+            ГВАРД.ПОМОЩНИК = прежний
+        return bad + b, paths + p
+
+
+def проверить_окружение_контейнера() -> tuple[int, int]:
+    """Окружение контейнера и процесса целиком не печатается; одно несекретное имя, имена и счёт — свободны."""
+    отказы = [
+        "docker exec app printenv", "docker exec app env", "docker exec -u root app /usr/bin/env",
+        "docker exec app sh -c 'env'", "docker exec app sh -c 'cd /app && env | sort'",
+        "docker exec app env | grep -i token", "docker exec app env | grep -v PATH", "docker exec app env | grep -i telegram",
+        "docker exec app env | grep '^TG_'", "docker exec app env | grep .", "docker inspect app | grep -A20 Env",
+        "docker exec app printenv API_KEY", "docker compose exec -T api env", "docker compose -p x exec api printenv",
+        "docker exec app sh -c 'export -p'", "docker exec app cat /proc/1/environ",
+        "docker exec app sh -c \"tr '\\0' '\\n' < /proc/1/environ\"",
+        "ssh srv 'docker exec app env'", "bash -c 'docker exec app env'",
+        "docker inspect app", "docker container inspect app", "docker inspect app | head -50", "docker inspect app | jq .",
+        "docker inspect -f '{{.Config.Env}}' app", "docker inspect --format '{{json .Config}}' app",
+        "docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' app",
+        "docker inspect app | jq '.[0].Config.Env'", "docker inspect app | grep -i api_key",
+        "docker inspect app | python3 -c \"import json,sys; print(json.load(sys.stdin)[0]['Config']['Env'])\"",
+        "cat /proc/1/environ", "tr '\\0' '\\n' < /proc/4242/environ", "strings /proc/self/environ | sort",
+        "xargs -0 -n1 < /proc/4242/environ", "sudo cat /proc/77/environ",
+    ]
+    отказы += [
+        # Тихий inspect не разрешает следующий, а заглушённые ошибки — не заглушённый вывод.
+        "docker inspect app >/dev/null && docker inspect app", "docker inspect app >/dev/null 2>&1; docker inspect app",
+        "docker inspect app 2>/dev/null", "docker inspect app 2>&1", "docker exec app env 2>/dev/null",
+        # Имя не из списка несекретных: секретом бывает любое.
+        "docker exec app env | grep -i stripe", "docker exec app env | grep YANDEX", "docker exec app env | grep -i mail",
+        "docker exec app env | grep '^SMTP_HOST='", "docker exec app env | grep -E '^(NODE_ENV|YANDEX)='",
+        "docker exec app env | grep NODE_ENV", "docker exec app env | grep --after-context=3 '^NODE_ENV='", "docker exec app env | grep -A3 '^NODE_ENV='", "docker exec app printenv STRIPE",
+        "docker exec app env | grep -e '^NODE_ENV=' -e YANDEX", "tr '\\0' '\\n' < /proc/7/environ | grep CLAUDE",
+        "docker inspect app | grep -i stripe", "docker inspect app | grep -A5 Mounts",
+        # Звено трубы, которое только похоже на прячущее.
+        "docker exec app env | cut -d= -f1 --complement", "docker exec app env | sed 's/=.*/&/'",
+        "docker exec app env | tee /dev/stderr | wc -l", "docker inspect app | jq '.[0] | .State, .'",
+        "docker inspect -f '{{printf \"%v\" .Config}}' app", "docker inspect app | python3 -c 'import sys; print(sys.stdin.read())'",
+        "tr '\\0' '\\n' < /proc/$(pidof app)/environ", "cat /proc/$(pidof app)/environ",
+        # Подстановка в двойных кавычках исполняется.
+        'echo "$(docker exec app env)"', 'echo "итог: $(docker inspect app)"', 'echo "$(cat /proc/1/environ)"',
+        'printf "%s\\n" "$(docker exec app printenv API_KEY)"', 'echo "`docker exec app env`"', 'cat <<< "$(docker exec app env)"',
+        "docker ps -q | xargs docker inspect", "docker ps -q | xargs -n1 docker inspect", "docker ps -q | xargs -I{} docker inspect {}",
+        "docker compose config", "docker compose -f a.yml config --format json", "docker-compose config", "docker compose convert",
+        "docker compose config --no-interpolate", "docker compose config | grep image", "docker compose config | cut -d= -f1", 'echo "$(docker compose config)"',
+        "docker compose run --rm api env", "docker compose run --rm -e A=1 api printenv", "docker run --rm --env-file .env img env",
+        "docker run --rm -it -v /a:/b img sh -c 'env | sort'", "docker run --rm --entrypoint env img", "podman run --rm img printenv",
+        "docker exec app env -u X", "docker inspect app | jq '.[0].Config[]'", "docker inspect app | jq '.[0][]'",
+        "docker inspect app | jq '.[0].ContainerConfig'",
+        "docker ps -q | xargs sudo docker inspect", "docker ps -q | xargs env A=1 docker inspect", "docker ps -q | parallel -j 4 docker inspect",
+        "docker compose run --rm --entrypoint 'sh -c env' api", "docker run --sig-proxy img env", "docker stack config -c a.yml",
+        "docker compose config --images --environment", "docker compose config --environment -q", "docker exec app sh -c 'exec env'",
+        "docker exec app sh -c 'command env'", "docker exec app sh -c 'env 1>&2'", 'docker exec app sh -c "sh -c env"',
+        "docker exec app su - u -c env", "docker inspect app &>/dev/null; docker inspect app",
+    ]
+    свободно = [
+        "docker exec app env | grep -E '^(NODE_ENV|LOG_LEVEL)='", "docker inspect app | grep '\"Status\"'",
+        "docker inspect repo/img:tag", "docker inspect -f '{{.State.Status}}' app 2>/dev/null",
+        "docker exec app env >/dev/null", "docker exec app env | sort | cut -d= -f1",
+        "docker inspect app &>/dev/null", "docker inspect app &>/dev/null && echo est",
+        'echo "$(docker exec app env | cut -d= -f1)"', """echo "$(docker inspect -f '{{.State.Status}}' app)\"""",
+        "echo 'напиши \"$(docker exec app env)\"'", "docker ps -q | xargs docker inspect -f '{{.Name}}'",
+        "docker ps -q | xargs docker rm", "docker compose config -q", "docker compose config | wc -l", "docker compose config --services", "docker compose config --images",
+        "docker compose config --hash api", "docker compose config --hash=api", "docker compose config &>/dev/null",
+        "docker ps -q | xargs sudo docker rm", "docker exec app sh -c 'exec env A=1 pytest'", 'docker exec app sh -c "sh -c ls"',
+        "docker compose run --rm api pytest -q", "docker compose run --rm api env A=1 pytest", "docker run --rm -e A=1 img ls /env",
+        "docker run -d --name env img", "docker inspect app | jq '.[0].Config.Image'", "docker inspect app | jq '.[0].HostConfig'",
+        "docker compose up -d config", "git config --list | grep docker",
+        "docker exec app printenv LOG_LEVEL", "docker exec app env | cut -d= -f1", "docker exec app env | cut -d= -f1 | sort",
+        "docker exec app env | sed 's/=.*//'", "docker exec app env | grep -c TOKEN", "docker exec app env | grep '^NODE_ENV='",
+        "docker exec app sh -c 'env | cut -d= -f1'", "docker exec app env LANG=C ls /app", "docker exec app ls /app",
+        "docker exec app sh -c 'set -e; ls'", "docker inspect -f '{{.State.Status}}' app",
+        "docker inspect --format '{{json .Mounts}}' app", "docker inspect app >/dev/null 2>&1 && echo est",
+        "docker inspect app | jq '.[0].State'", "docker network inspect net",
+        "docker image inspect img", "docker inspect --type=image img",
+        "docker inspect -f '{{range .Config.Env}}{{index (split . \"=\") 0}} {{end}}' app",
+        "tr '\\0' '\\n' < /proc/4242/environ | cut -d= -f1", "grep -c TOKEN /proc/4242/environ",
+        "tr '\\0' '\\n' < /proc/4242/environ | grep -E '^(HOME|LOG_DIR|HARNESS_CONF|PATH)='",
+        "docker exec app env | grep -oE '^[A-Z_]+='",
+        "grep -rn '/proc/1/environ' scripts", "echo 'docker exec app env'", "ls /proc/1/environ", "env | cut -d= -f1",
+        "cat > /tmp/zametka.md <<'EOF'\ndocker exec app env\nEOF",
+    ]
+    with tempfile.TemporaryDirectory(prefix="проба-окружения-") as yard:
+        env = _стенд_правил(yard)
+        bad, paths = _judge_cases([(2, c, c) for c in отказы] + [(0, c, c) for c in свободно], env, "окружение")
+    # Срок суда вышел: печать окружения по словам — отказ, прочее от docker проходит.
+    for ждём, cmd in ((True, "docker exec app env"), (True, "docker exec app printenv API_KEY"), (True, "docker inspect app"),
+                      (True, "cat /proc/1/environ"), (True, "cat /proc/$(pidof app)/environ"), (False, "docker ps"),
+                      (True, "bash <<'E'\ndocker exec app env\nE"), (False, "cat > /tmp/a.md <<'E'\ndocker exec app env\nE"),
+                      (False, "docker logs app"), (True, "docker compose config"), (True, "docker exec app sh -c 'declare -p'")):
+        вышло = ГВАРД._окружение_на_вид(cmd) and ГВАРД._необратимое_на_вид(cmd) if ждём else ГВАРД._окружение_на_вид(cmd)
+        bad += вышло != ждём
+        paths += 1
+        print(f"  {'ок ' if вышло == ждём else 'ПЛОХО'} ждали={ждём} получили={вышло}  окружение, срок: {cmd}")
+    # Имя из списка печатается со значением: похожему на секрет в нём не место. PWD — каталог.
+    похожи = sorted(и for и in ГВАРД._НЕСЕКРЕТНЫЕ_ИМЕНА - {"PWD"} if re.search(
+        ПОХОЖЕ_НА_СЕКРЕТ, и))
+    bad += bool(похожи)
+    paths += 2
+    print(f"  {'ПЛОХО' if похожи else 'ок '} окружение, список несекретных: похожих на секрет нет {похожи}")
+    чужие = [и for и in ("DB_TOKEN", "API_KEY", "CONNECTION_STRING", "JWT", "BEARER", "OTP_SEED", "SENTRY_DSN", "PGPASSWORD")
+             if not re.search(ПОХОЖЕ_НА_СЕКРЕТ, и)]
+    bad += bool(чужие)
+    paths += 1
+    print(f"  {'ПЛОХО' if чужие else 'ок '} окружение, список несекретных: образец узнаёт имена секретов {чужие}")
+    пусто = len(ГВАРД._НЕСЕКРЕТНЫЕ_ИМЕНА) < 10
+    bad += пусто
+    print(f"  {'ПЛОХО' if пусто else 'ок '} окружение, список несекретных: прочитан, имён {len(ГВАРД._НЕСЕКРЕТНЫЕ_ИМЕНА)}")
+    return bad, paths
+
+
 def проверить_дверь_previous() -> tuple[int, int]:
     """Дверь удаления образа отката закрыта наглухо; заодно — дверь чтения живого учёта.
 
@@ -2928,7 +3071,7 @@ def проверить_чтение_секретов() -> tuple[int, int]:
             (0, "дверь: механизм py получает ПУТЬ через $SECRETS_DIR",
              f"python3 {механизм_py} --key-file $SECRETS_DIR/{имя}"),
         ]
-        # Находка sample-27 06.12.2026: помощник дважды прочитал токен внешнего сервиса
+        # Находка sample-28 06.12.2026: помощник дважды прочитал токен внешнего сервиса
         # своим временным python-скриптом — путь секрета жил в ТЕКСТЕ скрипта, в команде
         # его не было, и сторож видел лишь «python3 /tmp/x.py». Запуск интерпретатором
         # скрипта, который не механизм и в тексте называет каталог секретов, — то же чтение.
@@ -3001,6 +3144,28 @@ def проверить_чтение_секретов() -> tuple[int, int]:
         путей += 1
         плохо += not ok
         print(f"  {'ок ' if ok else 'ПЛОХО'} коды={коды}  чтение секрета: в следах отмены нет имени файла")
+        # Тот же след пишут ещё четыре места: срок, падение, отказ по чужой причине, команда после отмены.
+        срок = _сторож_сломан(двор, "srok", "\nСРОК_СУДА_СЕК = 10\n", "\nСРОК_СУДА_СЕК = 0\n")
+        упал = _сторож_сломан(двор, "upal", "    cmd = _без_продолжений(cmd)\n    ПРОВЕРЯЕМАЯ = cmd\n",
+                              '    raise RuntimeError("проба")\n')
+        без_срока = _сторож_сломан(двор, "bez_sroka", "\nСРОК_СУДА_СЕК = 10\n", "\nСРОК_СУДА_СЕК = 10_000\n")
+        чужая = "docker compose restart api"
+        for описание, сторож, журнал, команды in (
+                ("срок вышел", срок, "guard_exceptions.log", [f"cat {ф}"]),
+                ("сторож упал", упал, "guard_exceptions.log", [f"cat {ф}"]),
+                ("отказ по чужой причине", без_срока, "guard.jsonl", [f"{чужая}; test -s {ф}"]),
+                ("команда после чужой отмены", без_срока, "guard.jsonl", [чужая, f"test -s {ф}"])):
+            свой = pathlib.Path(двор, f"log-{путей}")
+            свой.mkdir()
+            паспорт.write_text(f'LOG_DIR="{свой}"\nSECRETS_DIR="{ключи}"\nHEARTBEAT_DIR="{свой}"\n', encoding="utf-8")
+            for к in команды:
+                _зов_помощника(к, с_журналом, двор, "", сторож)
+            следы = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in свой.rglob("*") if f.is_file()}
+            записан = следы.get(журнал, "").count("\n") >= len(команды)
+            ok = записан and имя not in "".join(следы.values())
+            путей += 1
+            плохо += not ok
+            print(f"  {'ок ' if ok else 'ПЛОХО'} след записан={записан}  имя секрета в следе, {описание}")
     return плохо, путей
 
 
@@ -3184,10 +3349,10 @@ def проверить_гашение_по_выборке() -> tuple[int, int]:
                 bad += 1
             else:
                 print(f"  ок    {имя}")
-        # Находка sample-34 09.12: тестовый `docker run` и боевая служба делят образ —
+        # Находка sample-35 09.12: тестовый `docker run` и боевая служба делят образ —
         # выборка ПО ОБРАЗУ гасит прод при любом имени продукта (и без него).
         по_образу = [
-            (2, "БОЛЬНОЙ sample-34 09.12 дословно: {{.Image}} | awk | xargs -r docker stop",
+            (2, "БОЛЬНОЙ sample-35 09.12 дословно: {{.Image}} | awk | xargs -r docker stop",
              "pkill -f \"[r]un-tests.sh\" ; docker ps --format '{{.ID}} {{.Image}}' | "
              "awk '$2==\"shopfront-backend\"{print $1}' | xargs -r docker stop", по_прозвищу),
             (2, "docker stop $(docker ps -q --filter ancestor=<образ>) без продукта",
@@ -3252,8 +3417,8 @@ def _судить_c11(случаи: list, env: dict, примета: str, при
 def проверить_дерево_c11() -> tuple[int, int]:
     """С11-A1: сторож судит команду деревом звеньев, а не словом в строке.
 
-    Находки копий: sample-34-guard-bash-test-word-false-positive (слово pytest/vitest в шаблоне
-    grep, в echo, в данных отменяло всю команду), sample-27-manual-stack-up-guard (ручной
+    Находки копий: sample-35-guard-bash-test-word-false-positive (слово pytest/vitest в шаблоне
+    grep, в echo, в данных отменяло всю команду), sample-28-manual-stack-up-guard (ручной
     `docker compose up/pull` боевого проекта проходил мимо deploy.sh),
     sample-11-emergency-door-remote (удалённая команда ssh судится как местная).
     Продукт стенда — свои harness.conf (PRODUCT_DIR — имя compose, PRODUCT_PATH — каталог)
@@ -3422,8 +3587,8 @@ def _зов_помощника(cmd: str, env: dict, место: str, agent_id: s
 def проверить_удаление_помощника() -> tuple[int, int]:
     """С11-A2: удаление в сессии помощника судится по ЦЕЛИ, отказом, а не вопросом.
 
-    Находки sample-34-helpers-delete-files-past-shell-guard (rm и rm -rf помощников проходили
-    мимо сторожа) и sample-34-background-helper-hangs-on-delete-prompt (недоказуемая цель
+    Находки sample-35-helpers-delete-files-past-shell-guard (rm и rm -rf помощников проходили
+    мимо сторожа) и sample-35-background-helper-hangs-on-delete-prompt (недоказуемая цель
     давала вопрос оболочки, который фоновому помощнику некому нажать — он висел).
     Код 0 у недоказуемой цели и есть тот вопрос: сторож молчит, оболочка спрашивает.
     Пропуск — только цель внутри /tmp или своего git-дерева, видная в самой команде.
@@ -4254,7 +4419,7 @@ def check_push_subject_hook() -> tuple[int, int]:
     return bad, paths
 
 
-# ── С9-B: «--силой» звена deploy.sh доходит до ворот (sample-34-deploy-force-not-passed-by-hook) ──
+# ── С9-B: «--силой» звена deploy.sh доходит до ворот (sample-35-deploy-force-not-passed-by-hook) ──
 # Отказ хука советовал «--силой», а хук звал ворота без него: путь был мёртв. Довод
 # берётся ТОЛЬКО из звена самого deploy.sh: «deploy.sh; echo --силой» его не даёт.
 def check_deploy_force_hook() -> tuple[int, int]:
@@ -4697,7 +4862,7 @@ def main() -> int:
                         check_consent_log_writes, check_gates_summary_log_writes,
                         check_train_log_writes, check_train_consent_writer,
                         check_train_doors_wrapped, check_code_brakes, check_escaped_comment,
-                        check_events_door_consent_logs):
+                        check_events_door_consent_logs, проверить_окружение_контейнера, проверить_фон_за_выводом):
         holes_bad, holes_paths = check_holes()
         bad += holes_bad
         total += holes_paths
@@ -5044,6 +5209,10 @@ if __name__ == "__main__":
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "секреты"]:
         плохо, путей = проверить_чтение_секретов()
+        print(f"падений {плохо} из {путей} путей")
+        sys.exit(1 if плохо else 0)
+    if sys.argv[1:] == ["--случай", "окружение"]:
+        плохо, путей = map(sum, zip(проверить_окружение_контейнера(), проверить_фон_за_выводом()))
         print(f"падений {плохо} из {путей} путей")
         sys.exit(1 if плохо else 0)
     if sys.argv[1:] == ["--случай", "13"]:

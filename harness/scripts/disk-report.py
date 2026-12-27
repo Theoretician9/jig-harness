@@ -38,6 +38,8 @@ DEFAULT_REPEAT_H = "24"
 MARK_NAME = "disk-alert"
 # Предел du описи, с: сверх него место называется «не измерено», а тревога уходит без него.
 DU_LIMIT_S = 120.0
+# Предел сводки docker для строки о кэше сборки, с: не ответил — весть уходит без неё.
+DOCKER_LIMIT_S = 60.0
 PRIORITY = ("nice", "-n", "19", "ionice", "-c", "3")
 STAND_CLASS = "стенды харнеса в /var/tmp"
 STAND_SWITCH = "VAR_TMP_SWEEP_ENABLED"
@@ -266,7 +268,21 @@ def _fate(row) -> str:
     return "ждёт слова" if row.decision == WAITING else "уберётся само"
 
 
-def alert_text(pct, freed_mb, rows, repeat_h=24) -> str:
+def cache_offer(cfg: dict) -> str:
+    """Что вернёт выключенная чистка кэша сборки; включена или docker не ответил — пусто."""
+    if cfg.get("DOCKER_CACHE_SWEEP_ENABLED") == "1":
+        return ""
+    script = Path(__file__).resolve().parent / "docker-sweep.py"
+    argv = [sys.executable, str(script), "--кэш", "--оценка", "--предел-с", f"{DOCKER_LIMIT_S:g}",
+            "--срок-ч", cfg.get("DOCKER_CACHE_KEEP_H") or "168", "--оставить-гб", cfg.get("DOCKER_CACHE_KEEP_GB") or "5"]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=DOCKER_LIMIT_S + 30)
+    except subprocess.TimeoutExpired:
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def alert_text(pct, freed_mb, rows, repeat_h=24, offer="") -> str:
     rows = list(rows)
 
     def compose() -> str:
@@ -282,6 +298,8 @@ def alert_text(pct, freed_mb, rows, repeat_h=24) -> str:
             lines.append(f"Ещё убирается само: {_listing(own)}.")
         if waiting:
             lines.append(f"Ещё ждут твоего слова: {_listing(waiting)}.")
+        if offer:
+            lines.append(offer)
         lines.append(f"Повторю через {repeat_h:g} ч, раньше — если вырастет на {GROW_PP} %.")
         return "\n".join(lines)
 
@@ -321,7 +339,7 @@ def alarm(cfg: dict, mark_file: Path) -> int:
     elif verdict.kind == "весть":
         rows, _, late_line = survey(cfg)
         print(f"весть: {verdict.reason}")
-        print(alert_text(pct, freed, rows, repeat_h))
+        print(alert_text(pct, freed, rows, repeat_h, cache_offer(cfg)))
         if late_line:
             print(late_line[:1].upper() + late_line[1:] + ".")
         return 0

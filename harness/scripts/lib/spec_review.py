@@ -7,17 +7,15 @@
 ревью для другого не существовало и смене печаталось «НЕТ».
 
 Наличия файла мало: общая бумага одной спеки закрывала шаг карточкам, которых не
-судила, и с выводом «не сливать». Смысл прозы не угадывается: карточку закрывает
-только строка принятого вида, всё прочее — отказ.
+судила, и с выводом «не сливать». Смысл прозы не угадывается: вывод — последняя
+непустая строка файла, и карточку закрывают только две её формы.
 """
 import re
+from collections import defaultdict
 from pathlib import Path
 
-# Не только «Вердикт:»: отказ пишут и заголовком, и через тире, а новый круг сам требует вывода ниже.
-VERDICT = re.compile(r"вердикт[^:\n]{0,40}:|^[\s#>|*_-]*вердикт\b|^#.*\bкруг\w*\W*\d", re.I)
-ACCEPTED = re.compile(r"[\s#*_-]*вердикт[\s*_]*:[\s*_]*(?:сливать|принять)[\s*_.]*", re.I)
-# Вывод в блоке кода — пример формата или чужая цитата.
-FENCED = re.compile(r"^ *```[^`\n]*\n.*?^ *```", re.M | re.S)
+ACCEPTED = ("Вердикт: сливать", "Вердикт: принять")
+ROUND = re.compile(r"(?:круг|round|(?<![^\W_])r)[\W_]*(\d+)", re.I)
 
 
 def spec_review_path(root, task_id, spec):
@@ -26,10 +24,28 @@ def spec_review_path(root, task_id, spec):
     if beside and beside.is_file():
         return beside
     if task_id:
-        found = sorted((Path(root) / ".tasks" / task_id / "review").glob("*.md"))
-        if found:
-            return found[-1]      # круги нумеруют в имени: последний — позже
+        return max(last_rounds(review_files(root, task_id)), default=None)
     return None
+
+
+def review_files(root, task_id):
+    return set((Path(root) / ".tasks" / task_id / "review").glob("*.md"))
+
+
+def reviewer_round(path):
+    """(ревьюер, круг) по имени файла. Прочие цифры — часть имени ревьюера: «часть-2» не круг 2."""
+    number = ROUND.search(path.stem)
+    words = re.findall(r"[^\W_]+", ROUND.sub(" ", path.stem).lower())
+    return (path.parent, *words), int(number[1]) if number else 1
+
+
+def last_rounds(files):
+    """Последний круг каждого ревьюера: чужой поздний круг его отказ не снимает."""
+    rounds = defaultdict(list)
+    for path in files:
+        reviewer, number = reviewer_round(path)
+        rounds[reviewer].append((number, path))
+    return {path for each in rounds.values() for order, path in each if order == max(each)[0]}
 
 
 def beside_spec(root, spec):
@@ -52,16 +68,18 @@ def paper_debt(root, paper, task_id):
     if not own and not names_task(text, task_id):
         return (f"бумага не называет {task_id}: если её работа здесь судилась, ревьюер вписывает "
                 "строку с этим id, иначе нужно своё ревью")
-    lines = [line for line in FENCED.sub("", text).splitlines() if VERDICT.search(line)]
-    if lines and ACCEPTED.fullmatch(lines[-1]):
+    last = text.rstrip().rpartition("\n")[2]     # отступ слева остаётся: это пример, не вывод
+    if last in ACCEPTED:
         return ""
-    found = f"последний вывод — «{lines[-1].strip()[:90]}»" if lines else "строки «Вердикт:» нет"
-    return (f"{found}. Закройте находки; повторный круг ревью дописывает вниз файла отдельную "
-            "строку «Вердикт: сливать» или «Вердикт: принять», без слов после неё; пишет её ревьюер, не автор работы")
+    return (f"последняя строка — «{last[:90] or 'пусто'}». Закройте находки; затем ревьюер, не автор работы, "
+            "дописывает последней строкой файла «Вердикт: сливать» или «Вердикт: принять», ниже ничего. "
+            "Новый круг в review/ — файл с тем же именем и своим номером: ревью-круг-1.md, ревью-круг-2.md")
 
 
 def closing_debts(root, task_id, papers):
-    """Беды бумаг закрываемой карточки. Из .tasks/<id>/review/ судится каждая: отказ любого держит."""
-    each = {*papers, *(Path(root) / ".tasks" / task_id / "review").glob("*.md")}
+    """Беды бумаг закрываемой карточки. Из .tasks/<id>/review/ судится последний круг каждого ревьюера."""
+    files = review_files(root, task_id)
+    last = last_rounds(files)
+    each = (set(papers) | last) - (files - last)
     return [f"{paper.relative_to(root)}: {debt}" for paper in sorted(each)
             if paper.exists() and (debt := paper_debt(root, paper, task_id))]

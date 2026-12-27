@@ -27,6 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "lib"))
 import config  # noqa: E402
+import machine_stubs  # noqa: E402
 
 PROGRAM, PACKAGE = "net-takoj-programmy", "net-takogo-paketa"
 ROW = f"выдумка | обязательное | все | программа | {PROGRAM} | {PACKAGE} | случай пробы\n"
@@ -122,16 +123,27 @@ def judge_side(work: Path, conf: dict, judge: Path) -> None:
              f"код {done.returncode}: {done.stdout}{done.stderr}")
 
 
+def copy_layout_parts(lib: Path) -> None:
+    """Обе двери установки читают части раскладчика до первого действия: без них отказ был бы о неполном пакете."""
+    for part in (HERE / "lib").glob("layout_*.sh"):
+        shutil.copy(part, lib)
+
+
 def user_installer_side(work: Path, judge: Path) -> None:
     """Стенд — копия двери с судьёй рядом: до отказа она ничего не ставит."""
     stand = work / "без-root" / "scripts"
     (stand / "lib").mkdir(parents=True)
     shutil.copy(HERE / "install-user.sh", stand)
     shutil.copy(judge, stand / "lib")
+    shutil.copy(HERE / "lib" / "schedule_guard.py", stand / "lib")
+    copy_layout_parts(stand / "lib")
+    # Дом подставной, а расписание и службы живут по пользователю: с живыми командами дверь откажет раньше предпосылок.
+    stubs = machine_stubs.place(work / "машина")
     done = run(["bash", str(stand / "install-user.sh")], PREREQUISITES_LIST=str(work / "со-строкой"),
-               HOME=str(work / "дом"), HARNESS_HOME=str(work / "дом" / ".harness"))
-    case("установка без root отказывает и называет строку", done.returncode == 1 and PROGRAM in done.stderr,
-         done.stdout + done.stderr)
+               HOME=str(work / "дом"), HARNESS_HOME=str(work / "дом" / ".harness"),
+               PATH=f"{stubs}:{os.environ['PATH']}")
+    case("установка без root отказывает и называет строку", done.returncode == 1
+         and "ОТКАЗ: нет нужного на машине" in done.stderr and PROGRAM in done.stderr, done.stdout + done.stderr)
 
 
 def installer_text() -> str:
@@ -211,6 +223,7 @@ def resume_side(work: Path, conf: dict, stand: str, text: str) -> None:
         lib.mkdir(parents=True), config_dir.mkdir(), (package / "UNIFIED").mkdir()
         (package / "USTANOVIT.sh").write_text(text, encoding="utf-8")
         (package / "harness/razlozhit-harnes.sh").write_text("exit 0\n", encoding="utf-8")
+        copy_layout_parts(lib)
         if listed:
             shutil.copy(JUDGE_UNDER_TEST, lib / "prerequisites.sh")
             (config_dir / "prerequisites.txt").write_text(listed, encoding="utf-8")

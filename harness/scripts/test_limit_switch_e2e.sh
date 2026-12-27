@@ -501,7 +501,7 @@ def switch():
 
 def all_in_limit(reset):
     import limit_mark
-    if limit_mark.поставить_все_в_лимите(reset, "BETA") == 0:
+    if limit_mark.поставить_все_в_лимите(reset) == 0:
         # Ключ права говорить при лимите опущен: подставная дверь ключи пропускает,
         # проба судит только текст вести в kanal.txt.
         subprocess.run(["bash", os.path.join(HERE, "tg_send.sh"),

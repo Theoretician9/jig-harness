@@ -140,7 +140,7 @@ def copy_edits_dirt(каталог: Path, база: str, проект: Path) -> 
 
 
 # Словарь имён пакета: копия дописывала в него слова своего продукта, и обновление вставало
-# на чистоте пакета (sample-28 с 12.12.2026). Своим словам копии место — её словарь NAME_WORDS_LOCAL.
+# на чистоте пакета (sample-29 с 12.12.2026). Своим словам копии место — её словарь NAME_WORDS_LOCAL.
 NAME_WORDS_PACKAGE = "harness/config/name-words-allowlist.txt"
 
 

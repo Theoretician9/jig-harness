@@ -341,13 +341,18 @@ if [ "$NIGHTLY_GATES_SNAPSHOT" = 1 ]; then
         say "$(python3 "$PROJECT_DIR/scripts/stop-line.py" --источник ночной --sha "$SNAP_SHA" --чисто "$CLEAN" --журнал "$ZHURNAL" "${LIVE_ARGS[@]}" 2>&1 | tail -1)"
     fi
 fi
+# Десятки имён перерастают потолок правил переписки, и дверь отвергает всю весть;
+# полный список — в журнале, который она называет.
+NAMES_IN_MESSAGE=10
 LIVE_RED=0
 [ "${#LIVE_LOGS[@]}" -gt 0 ] && LIVE_RED="$(grep -cE '^  ПЛОХО ·' "${LIVE_LOGS[@]}")"
 KRASNYH=$(( ${KRASNYH:-0} + LIVE_RED ))
 if [ "${KRASNYH:-0}" -gt 0 ]; then
     IMENA="$(grep -hE '^  ПЛОХО ·' "$ZHURNAL" "${LIVE_LOGS[@]}" | sed 's/^  ПЛОХО · //; s/ (код.*//' \
-        | awk -v skip="$KARANTIN_IMENA" 'BEGIN { n = split(skip, a, "\n"); for (i = 1; i <= n; i++) s[a[i]] = 1 } !($0 in s)' \
-        | paste -sd', ' -)"
+        | awk -v skip="$KARANTIN_IMENA" 'BEGIN { n = split(skip, a, "\n"); for (i = 1; i <= n; i++) s[a[i]] = 1 } !($0 in s)')"
+    MORE=$(( $(wc -l <<< "$IMENA") - NAMES_IN_MESSAGE ))
+    IMENA="$(head -n "$NAMES_IN_MESSAGE" <<< "$IMENA" | paste -sd, -)"
+    [ "$MORE" -le 0 ] || IMENA="$IMENA и ещё $MORE"
     kanal "Ночной прогон ворот: $SVODKA
 Красные: ${IMENA:-не разобрал}$KARANTIN_STROKA
 Журнал: $(basename "$ZHURNAL")" --вид "$RED_KIND" "${RED_TASK[@]}"

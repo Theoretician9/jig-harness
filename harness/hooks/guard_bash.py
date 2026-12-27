@@ -785,7 +785,6 @@ DB_FILE_FLAG = LazyPattern(
 RM_CMD = LazyPattern(("rm",), _POS + r"rm\s+([^|;&()]*)", re.MULTILINE)
 # И-1: find -delete — то же уничтожение, другой глагол (обход из ревью В-2).
 FIND_CMD = LazyPattern(("find",), _POS + r"find\s+([^|;&()]*)", re.MULTILINE)
-PROTECTED_DIRS = {"data", "backup", "backups", "secrets"}
 
 # И-2: docker cp ВНУТРЬ контейнера (второй аргумент вида имя:путь) — ручной выкат.
 # Копирование ИЗ контейнера наружу (логи, дампы) не запрещено; источник может быть
@@ -917,8 +916,7 @@ def running_pytest() -> list[str]:
 
 
 def _protected_component(token: str) -> bool:
-    parts = [p.lower() for p in token.strip("'\"").split("/") if p]
-    return any(p in PROTECTED_DIRS for p in parts)
+    return door_subjects.has_protected_name(token.strip("'\""))
 
 
 def _strip_comment(text: str) -> str:
@@ -1170,7 +1168,7 @@ def _звенья(cmd: str) -> list[dict]:
     итог, оболочки = [], _ПоОболочкам(os.getcwd())
     for номер, кусок in enumerate(куски):
         оболочки.перейти(после[номер])
-        argv, пишет, env, i, строка_на_вход, нагрузки = [], [], {}, 0, None, []
+        argv, пишет, читает, env, i, строка_на_вход, нагрузки = [], [], [], {}, 0, None, []
         условное = после[номер] in ("&&", "||", ")")    # «)» прямо перед командой — ветка case или тело функции
         while i < len(кусок):
             т = кусок[i]
@@ -1180,6 +1178,8 @@ def _звенья(cmd: str) -> list[dict]:
             elif т in _ПЕРЕНАПРАВЛЕНИЯ_МИМО:
                 if т == "<<<" and i + 1 < len(кусок):
                     строка_на_вход = кусок[i + 1]
+                elif т == "<":
+                    читает += кусок[i + 1:i + 2]
                 i += 2
             else:
                 argv.append(т)
@@ -1200,7 +1200,7 @@ def _звенья(cmd: str) -> list[dict]:
         if argv and argv[0] in ("cd", "pushd") and len(argv) > 1:
             оболочки.место = _реальный_путь(argv[1], оболочки.место)
         из_трубы = итог[-1]["argv"] if _после_трубы(после[номер]) and итог else None
-        итог.append({"argv": argv, "пишет": пишет, "env": env, "каталог": оболочки.место, "переход": после[номер], "условное": условное,
+        итог.append({"argv": argv, "пишет": пишет, "читает": читает, "env": env, "каталог": оболочки.место, "переход": после[номер], "условное": условное,
                      "строка_на_вход": строка_на_вход, "из_трубы": из_трубы, "нагрузки": нагрузки})
     return итог
 
@@ -1797,7 +1797,33 @@ def _след_пропуска() -> str | None:
     return None
 
 
-def дверь_данных_по_имени(cmd: str, правило_все, видимое: str, судья=_кнопка_на_цель) -> tuple[str, str] | None:
+# Одна простая команда целиком: слова из этих знаков через пробел. Кавычек, подстановок, переменных,
+# масок, перенаправлений и второго звена в ней быть не может — подменить путь до удаления нечем.
+_ОДНА_КОМАНДА_УДАЛЕНИЯ = re.compile(r"[ \t]*(?:rm|find)(?:[ \t]+[\w./@%+=:,-]+)+[ \t\n]*")
+# Чего у find нет в этом списке, то ходит по ссылкам, запускает программу или пишет файл.
+_FIND_ПРОСТОЙ = frozenset({"-delete", "-type", "-name", "-mindepth", "-maxdepth", "-depth", "-empty", "-mtime", "-mmin",
+                           "-xdev", "-print"})
+
+
+def временные_цели(cmd: str) -> set[str]:
+    """Цели rm или find с именем data, про которые доказано, что они временные (суд — door_subjects).
+
+    Судится путь, каким он стоит на диске сейчас, поэтому вся команда — одно удаление и ничего больше:
+    соседнее звено или подстановка успели бы подменить каталог. Иначе пусто, и остаётся запрет по имени.
+    Вложенную команду сюда не дают: она может идти на другой машине или в контейнере.
+    """
+    if not _ОДНА_КОМАНДА_УДАЛЕНИЯ.fullmatch(cmd):
+        return set()
+    глагол, *доводы = cmd.split()
+    if глагол == "find" and any(д.startswith("-") and д not in _FIND_ПРОСТОЙ for д in доводы):
+        return set()
+    цели = {д for д in доводы if д.startswith("/") and _protected_component(д)}
+    беречь = door_subjects.keep_places(read_conf(), конф.из_файла(конф.путь_harness_conf())) if цели else []
+    return {ц for ц in цели if door_subjects.is_disposable(ц, беречь)}
+
+
+def дверь_данных_по_имени(cmd: str, правило_все, видимое: str, судья=_кнопка_на_цель,
+                         свободны: set[str] = frozenset()) -> tuple[str, str] | None:
     """Дверь удаления данных для правил по ИМЕНИ (rm, find -delete).
 
     Судит КАЖДУЮ цель каждого звена: причина обязана стоять в звене цели, а кнопка — стоять на
@@ -1808,6 +1834,8 @@ def дверь_данных_по_имени(cmd: str, правило_все, в�
     for звено in ЗВЕНЬЯ_КОМАНДЫ.split(cmd):
         for цель in правило_все(звено):
             судимые.add(цель)
+            if цель in свободны:
+                continue
             совпало = ПРИЧИНА_ДАННЫХ.search(звено)
             слово, беда = судья(bool(совпало), цель)
             if not (совпало and слово):
@@ -2544,6 +2572,9 @@ def нагрузки_исполнителей(cmd: str, место: str | None =
         итог += [(команда, False, каталог) for команда in звено["нагрузки"]]
         if not звено["argv"]:
             continue
+        if звено["переход"] == "&" and звено["пишет"] and _ФОН_И_ВЫВОД.search(cmd):
+            # «true &>f rm …» в sh — фон и `>f rm …`: регулярки команду за перенаправлением не видят.
+            итог.append((shlex.join(звено["argv"]), False, каталог))
         имя, доводы = _исполнитель(звено["argv"])
         достать = _НАГРУЗКА_ИСПОЛНИТЕЛЯ.get(имя)
         нагрузка = достать(доводы) if достать else ""
@@ -2555,6 +2586,7 @@ def нагрузки_исполнителей(cmd: str, место: str | None =
     return итог
 
 
+_ФОН_И_ВЫВОД = re.compile(r"&\s*>")
 _МАРКЕР_В_КАВЫЧКАХ = re.compile(r"<<-?\s*[\"'\\]")
 
 
@@ -3047,7 +3079,7 @@ def гашение_по_выборке(cmd: str) -> str | None:
     текст = heredoc_вырезан(cmd)
     # Выборка ПО ОБРАЗУ задевает всех его потомков: тестовый `docker run` и
     # боевая служба собраны из одного образа, имя продукта тут не граница
-    # (находка sample-34 09.12: прод лежал 5 минут). Поэтому — при любом продукте.
+    # (находка sample-35 09.12: прод лежал 5 минут). Поэтому — при любом продукте.
     if any(re.search(ф, текст) for ф in _формы_выборки(r"(?:ancestor=|\{\{\s*\.Image\s*\}\})")):
         return (
             "Гашение контейнеров по выборке ОБРАЗА: боевая служба собрана из того же\n"
@@ -3842,10 +3874,257 @@ def без_тайн(текст: str) -> str:
     return ТАЙНОЕ.sub(замена, текст)
 
 
+def _в_след(cmd: str, знаков: int | None = None) -> str:
+    """Команда для журнала. Имя файла секрета бывает ключом доступа, поэтому такая команда в след не идёт."""
+    try:
+        секрет = _секрет_на_вид(cmd)
+    except Exception:
+        секрет = True
+    return "<Bash: путь секрета>" if секрет else без_тайн(cmd[:знаков])
+
+
 # Команда, которую сторож разбирает прямо сейчас: ставится в check() и нужна
 # только следу. Передавать её вторым параметром в deny значило бы тронуть все
 # двадцать с лишним мест отказа ради одной строки журнала.
 ПРОВЕРЯЕМАЯ = ""
+
+
+# ── окружение контейнера и процесса: там лежат токены и пароли ─────────────────
+# Вывод команды оседает в транскрипте, поэтому печать окружения целиком — утечка всех секретов
+# разом. Одно несекретное имя, имена без значений и счёт строк свободны.
+_ОКРУЖЕНИЕ_НА_ВИД = re.compile(r"\b(?:inspect|environ|printenv|env|export|declare|set|config|convert)\b")
+_ФАЙЛ_ОКРУЖЕНИЯ = re.compile(r"/proc/[^/\s]+/(?:task/[^/\s]+/)?environ")
+_ЧИТАЮТ_ФАЙЛ = frozenset({"cat", "tr", "strings", "xargs", "head", "tail", "sed", "awk", "grep", "egrep", "less",
+                          "more", "od", "xxd", "hexdump", "base64", "cut", "sort", "cp", "dd", "tee"})
+_ОБЪЕКТЫ_БЕЗ_ОКРУЖЕНИЯ = frozenset({"network", "volume", "image", "plugin", "node", "context", "buildx", "manifest"})
+# Значение печатается только у этих имён: чужое имя бывает секретом, как бы оно ни звалось.
+_НЕСЕКРЕТНЫЕ_ИМЕНА = frozenset({
+    "NODE_ENV", "APP_ENV", "ENV", "ENVIRONMENT", "DEBUG", "LOG_LEVEL", "LOG_DIR", "LANG", "LC_ALL", "TZ", "HOME", "PATH",
+    "PWD", "USER", "SHELL", "TERM", "HOSTNAME", "HOST", "PORT", "TMPDIR", "CI", "VERSION", "GIT_SHA", "GIT_COMMIT",
+    "PYTHONPATH", "PYTHONUNBUFFERED", "WORKERS", "HARNESS_HOME", "HARNESS_CONF", "HARNESS_INSTALL_CONF", "HARNESS_TASK",
+    "HARNESS_RUN", "HARNESS_CALLER"})
+# Звенья, которые передают вход дальше и сами никуда его не печатают.
+_ПЕРЕДАЮТ_ДАЛЬШЕ = frozenset({"tr", "sort", "uniq", "head", "tail", "cat"})
+_ВЫБОРКА_ИМЁН = re.compile(r"\^(?:\(([A-Z0-9_|]+)\)|([A-Z0-9_]+))=")
+_ОДНИ_ИМЕНА = re.compile(r"\^\[[A-Za-z0-9_-]+\][+*]=")
+_ПОЛЕ_ОПИСАНИЯ = re.compile(r'"[A-Za-z]+"(?::)?')
+# Одно поле описания; весь .Config и перебор полей (`.[0][]`, `.Config[]`) несут окружение.
+_ПУТЬ_JQ = re.compile(r"\.\[\d*\]\.(?:(?!(?:Container)?Config\b)[A-Z][A-Za-z]*|(?:Container)?Config\.(?!Env\b)[A-Z][A-Za-z]*)"
+                      r"(?:\.[A-Za-z]+|\[\d*\])*")
+# compose config подставляет в вывод значения из .env и env_file; эти ключи печатают только имена.
+_COMPOSE_CONFIG_БЕЗ_ЗНАЧЕНИЙ = frozenset({"-q", "--quiet", "--services", "--images", "--volumes", "--networks", "--profiles",
+                                          "--hash"})
+_RUN_БЕЗ_ДОВОДА = re.compile(r"-[ditPqT]+|--(?:detach|interactive|tty|rm|init|privileged|read-only|publish-all|no-healthcheck"
+                             r"|oom-kill-disable|quiet|no-deps|no-TTY|sig-proxy|service-ports|use-aliases|build|remove-orphans|quiet-pull)")
+_ENV_С_ДОВОДОМ = frozenset({"-u", "--unset", "-C", "--chdir"})
+_ПОТОК_МИМО_ВЫВОДА = re.compile(r"(?<![^\s;&|()])(?!1>)\d+>>?&?\s*[^\s;&|()<>\"'`]+")
+_PROC_ПОДСТАНОВКОЙ = re.compile(r"/proc/(?:\$\([^()]*\)|`[^`]*`)/")
+
+
+def _grep_без_значений(доводы: list[str], из_описания: bool) -> bool:
+    флаги = "".join(а[1:] for а in доводы if re.fullmatch(r"-[A-Za-z]+", а))
+    if set("cql") & set(флаги) or {"--count", "--quiet"} & set(доводы):
+        return True
+    # Контекст (-A3) и -v показали бы соседей; второй образец (-e, -f) судить нечем.
+    слова = _не_флаги(доводы)
+    if len(слова) != 1 or any(а not in слова and not re.fullmatch(r"-[EioFs]+", а) for а in доводы):
+        return False
+    if из_описания:
+        # Строка окружения в описании — «"ИМЯ=значение"»: закрытое кавычками слово без «=» в ней не встретится.
+        return bool(_ПОЛЕ_ОПИСАНИЯ.fullmatch(слова[0]))
+    if "o" in флаги and _ОДНИ_ИМЕНА.fullmatch(слова[0]):
+        return True
+    выбор = _ВЫБОРКА_ИМЁН.fullmatch(слова[0])
+    return bool(выбор) and "i" not in флаги and set((выбор[1] or выбор[2]).split("|")) <= _НЕСЕКРЕТНЫЕ_ИМЕНА
+
+
+def _прячет_значения(argv: list[str], из_описания: bool = False) -> bool:
+    """Звено трубы, после которого значения окружения не печатаются; `из_описания` — на входе вывод docker inspect."""
+    имя, доводы = os.path.basename(argv[0]) if argv else "", argv[1:]
+    if имя in ("wc", "md5sum", "sha256sum", "sha1sum"):
+        return True
+    if имя in ("grep", "egrep", "fgrep"):
+        return _grep_без_значений(доводы, из_описания)
+    if из_описания:
+        return имя == "jq" and bool(_ПУТЬ_JQ.fullmatch(next(iter(_не_флаги(доводы)), "")))
+    if имя == "cut":
+        return " ".join(доводы).replace(" ", "") in ("-d=-f1", "-f1-d=")
+    if имя == "sed":
+        return доводы in (["s/=.*//"], ["s/=.*$//"], ["-E", "s/=.*//"])
+    if имя == "awk":
+        return " ".join(доводы).replace(" ", "") == "-F={print$1}"
+    return False
+
+
+def _труба_прячет(звенья: list[list[str]], из_описания: bool = False) -> bool:
+    """Доходит ли вход до прячущего звена, не напечатанный по дороге (tee, неизвестная программа)."""
+    for argv in звенья:
+        if _прячет_значения(argv, из_описания):
+            return True
+        if not argv or os.path.basename(argv[0]) not in _ПЕРЕДАЮТ_ДАЛЬШЕ:
+            return False
+    return False
+
+
+def _шаблон_печатает_окружение(шаблон: str) -> bool:
+    """Назван ли в шаблоне Env, весь .Config или само описание (голая точка)."""
+    имена = re.sub(r"index\s+\(split\s+\.\s+[\"']=[\"']\)\s+0", "", шаблон)     # печатает имя без значения
+    if имена != шаблон:
+        имена = имена.replace("range .Config.Env", "")
+    return any(re.search(r"\.Env\b|(?<![\w)\]])\.(?:Config)?(?![\w.])", кусок) for кусок in re.findall(r"\{\{(.*?)\}\}", имена))
+
+
+def _файл_окружения(argv: list[str], читает: list[str]) -> bool:
+    """Читает ли звено /proc/<pid>/environ; образец grep с этим путём — текст, а не файл."""
+    имя, доводы = os.path.basename(argv[0]), _не_флаги(argv[1:])
+    if имя in ("grep", "egrep") and not {"-e", "-f"} & set(argv):
+        доводы = доводы[1:]
+    return имя in _ЧИТАЮТ_ФАЙЛ and any(_ФАЙЛ_ОКРУЖЕНИЯ.fullmatch(а) for а in [*доводы, *читает])
+
+
+def _сам_прячет(argv: list[str]) -> bool:
+    """`grep -c X /proc/1/environ`, `cut -d= -f1 /proc/1/environ`: прячет само читающее звено."""
+    return _прячет_значения([а for а in argv if not _ФАЙЛ_ОКРУЖЕНИЯ.fullmatch(а)])
+
+
+def _печать_описания(доводы: list[str]) -> tuple[bool, bool]:
+    """docker inspect: (печатает окружение, печатает описание целиком)."""
+    форматы = [а.partition("=")[2] for а in доводы if а.startswith(("--format=", "-f="))]
+    форматы += [доводы[i + 1] for i, а in enumerate(доводы[:-1]) if а in ("-f", "--format")]
+    виды = [а.partition("=")[2] for а in доводы if а.startswith("--type=")]
+    виды += [доводы[i + 1] for i, а in enumerate(доводы[:-1]) if а == "--type"]
+    # «/» и «:» в имени контейнера не бывает: это образ.
+    if _ОБЪЕКТЫ_БЕЗ_ОКРУЖЕНИЯ.intersection(виды) or all("/" in и or ":" in и for и in _не_флаги(доводы)):
+        return False, False
+    if not форматы:
+        return True, True
+    return any(map(_шаблон_печатает_окружение, форматы)), False
+
+
+def _печатает_окружение(argv: list[str]) -> bool:
+    """Печатает ли команда (внутри контейнера) окружение целиком или значение имени не из списка."""
+    имя, доводы = os.path.basename(argv[0]), argv[1:]
+    if имя == "printenv":
+        имена = _не_флаги(доводы)
+        return not имена or not set(имена) <= _НЕСЕКРЕТНЫЕ_ИМЕНА
+    if имя == "env":
+        return all(map(_ПРИСВАИВАНИЕ.match, _флаги_пропущены(доводы, _ENV_С_ДОВОДОМ)))
+    if имя == "set":
+        return not доводы
+    if имя in ("export", "declare", "typeset"):
+        return not доводы or bool(re.fullmatch(r"-[px]+", доводы[0])) and len(доводы) == 1
+    return False
+
+
+def _окружение_без_обёртки(argv: list[str]) -> list[str]:
+    """`env` обёртки сняли бы целиком и увидели пустоту: он сам и есть печать, если команды за ним нет."""
+    while argv and os.path.basename(argv[0]) in _ОБЁРТКИ:
+        дальше = _без_обёртки(os.path.basename(argv[0]), argv[1:], [])
+        while дальше and _ПРИСВАИВАНИЕ.match(дальше[0]):
+            дальше = дальше[1:]
+        if not дальше:
+            return argv
+        argv = дальше
+    return argv
+
+
+def _труба_после(звенья: list[dict], номер: int) -> list[list[str]]:
+    хвост = []
+    for звено in звенья[номер + 1:]:
+        if not _после_трубы(звено["переход"]):
+            break
+        хвост.append(звено["argv"])
+    return хвост
+
+
+def _команда_run(доводы: list[str]) -> list[str]:
+    """Команда контейнера у `run`: за флагами и образом (службой); --entrypoint встаёт первым словом."""
+    i, вход = 0, []
+    while i < len(доводы) and доводы[i].startswith("-"):
+        имя, равно, значение = доводы[i].partition("=")
+        # Слитно «-eA=1» и «--имя=значение» следующего слова не берут.
+        отдельно = not равно and not _RUN_БЕЗ_ДОВОДА.fullmatch(имя) and (имя.startswith("--") or len(имя) == 2)
+        if имя == "--entrypoint":
+            вход = " ".join([значение] if равно else доводы[i + 1:i + 2]).split()
+        i += 2 if отдельно else 1
+    return [*вход, *доводы[i + 1:]]
+
+
+def _команда_контейнера(argv: list[str]) -> list[str]:
+    """Что docker [compose] exec или run запустит в контейнере; пусто — не запускает."""
+    разбор = _compose(argv)
+    слова = разбор[1] if разбор else _опции(argv[1:], _DOCKER_С_ДОВОДОМ)[1]
+    слова = слова[1:] if слова[:1] == ["container"] else слова
+    if слова[:1] == ["run"]:
+        return _команда_run(слова[1:])
+    return _опции(слова[1:], _EXEC_С_ДОВОДОМ)[1][1:] if слова[:1] == ["exec"] else []
+
+
+def окружение_в_вывод(cmd: str) -> str | None:
+    """Какой командой окружение контейнера или процесса уйдёт в вывод; None — не уйдёт."""
+    if not _ОКРУЖЕНИЕ_НА_ВИД.search(cmd) or not ("docker" in cmd or "/proc/" in cmd or "podman" in cmd):
+        return None
+    if '"' in cmd and ("$(" in cmd or "`" in cmd):
+        # Подстановку в двойных кавычках звенья видят словом, а оболочка её исполнит.
+        код, внутри = _без_комментариев(heredoc_вырезан(cmd)), []
+        кавычки_погашены(код, внутри)
+        for начало, конец in внутри:
+            if (что := окружение_в_вывод(код[начало:конец])):
+                return что
+    # Потоки кроме вывода убраны до разбора: иначе «2>/dev/null» не отличить от «>/dev/null». «&>» здесь —
+    # вывод, а общий разбор рвёт его на фон и перенаправление: в sh команда за ним исполнится.
+    вывод_одним_знаком = re.sub(r"&>>?", " >", _PROC_ПОДСТАНОВКОЙ.sub("/proc/1/", cmd))
+    звенья = _звенья(_ПОТОК_МИМО_ВЫВОДА.sub(" ", вывод_одним_знаком))
+    for номер, звено in enumerate(звенья):
+        argv = звено["argv"]
+        if not argv or set(звено["пишет"]) == {"/dev/null"}:
+            continue
+        имя, труба = os.path.basename(argv[0]), _труба_после(звенья, номер)
+        if _файл_окружения(argv, звено["читает"]) and not _сам_прячет(argv) and not _труба_прячет(труба):
+            return "/proc/…/environ"
+        if имя in ("xargs", "parallel"):
+            # Имена контейнеров xargs допишет в конец сам.
+            argv = _окружение_без_обёртки([*_флаги_пропущены(argv[1:], _XARGS_СО_ЗНАЧЕНИЕМ | {"-j"}), "со-входа"])
+            имя = os.path.basename(argv[0])
+        if имя not in ("docker", "podman", "docker-compose"):
+            continue
+        argv = ["docker", *argv[1:]] if имя == "podman" else argv
+        слова = _опции(argv[1:], _DOCKER_С_ДОВОДОМ)[1]
+        состав = слова[1:] if слова[:1] == ["stack"] else (_compose(argv) or ({}, []))[1]
+        ключи = {с.partition("=")[0] for с in состав}
+        if состав[:1] in (["config"], ["convert"]) and (
+                "--environment" in ключи or not _COMPOSE_CONFIG_БЕЗ_ЗНАЧЕНИЙ & ключи) \
+                and not _труба_прячет(труба, из_описания=True):      # строки «ИМЯ: значение», cut по «=» их не режет
+            return "docker compose config"
+        слова = слова[1:] if слова[:1] == ["container"] else слова
+        if слова[:1] == ["inspect"]:
+            печатает, целиком = _печать_описания(слова[1:])
+            if печатает and not _труба_прячет(труба, целиком):
+                return "docker inspect"
+            continue
+        for часть, читает, своя_труба in _части_контейнера(_команда_контейнера(argv)):
+            if (часть and (_печатает_окружение(часть) or _файл_окружения(часть, читает))
+                    and not _сам_прячет(часть) and not _труба_прячет([*своя_труба, *труба])):
+                return "docker … " + os.path.basename(часть[0])
+    return None
+
+
+def _части_контейнера(argv: list[str]) -> list[tuple[list[str], list[str], list[list[str]]]]:
+    """Команды, которые пойдут в контейнере: (argv, читает, труба за ним); `sh -c "sh -c env"` — до дна."""
+    argv = _окружение_без_обёртки(argv)
+    if not argv or os.path.basename(argv[0]) not in {*_ОБОЛОЧКИ_СО_ВХОДОМ, "su"}:
+        return [(argv, [], [])]
+    код = next((argv[i + 1] for i, а in enumerate(argv[:-1]) if re.fullmatch(r"-[a-z]*c", а)), "")
+    return [(часть, [*читает, *своё], [*своя, *труба]) for звено, своё, труба in _звенья_с_env(код)
+            for часть, читает, своя in _части_контейнера(звено)]
+
+
+def _звенья_с_env(код: str) -> list[tuple[list[str], list[str], list[list[str]]]]:
+    """Звенья текста оболочки, где голый `env` остаётся командой: (argv, читает, труба за ним)."""
+    # «env» без команды _звенья снимает как обёртку; слово-двойник сохраняет его на месте.
+    звенья = _звенья(re.sub(r"(?:(?<=^)|(?<=[;&|(\n]))(\s*(?:(?:exec|command)\s+)*)(?:/usr)?(?:/bin/)?env"
+                            r"(?=\s*(?:$|[;&|)\n]|\d*[<>]))", r"\1printenv", код))
+    return [(з["argv"], з["читает"], _труба_после(звенья, i)) for i, з in enumerate(звенья)]
 
 
 # ── печать значения секрета в вывод ──────────────────────────────────────────
@@ -3919,7 +4198,7 @@ def log_deny(reason: str, cmd: str) -> None:
                 # Первая строка причины — имя правила человеческим языком.
                 "rule": без_тайн(reason.strip().splitlines()[0][:120]),
                 "argv0": (cmd.strip().split() or [""])[0][:40],
-                "cmd_head": без_тайн(cmd.strip()[:120]),
+                "cmd_head": _в_след(cmd.strip(), 120),
                 "cmd_len": len(cmd),
             }, ensure_ascii=False) + "\n")
         # След для следующей команды: по нему пишется исход (log_followup).
@@ -3931,7 +4210,7 @@ def log_deny(reason: str, cmd: str) -> None:
         with os.fdopen(след, "w", encoding="utf-8") as fh:
             json.dump({"ts": time.time(),
                        "rule": без_тайн(reason.strip().splitlines()[0][:120]),
-                       "tokens": sorted(_токены(без_тайн(cmd)))}, fh, ensure_ascii=False)
+                       "tokens": sorted(_токены(_в_след(cmd)))}, fh, ensure_ascii=False)
     except Exception:
         pass
 
@@ -3986,7 +4265,7 @@ def log_followup(cmd: str) -> None:
         return  # четверть часа спустя связь между командами уже выдумана
     if прежняя.get("rule", "").startswith(secret_read.DENIAL[:40]):
         return  # после отмены чтения секрета следующая команда обычно несёт тот же путь
-    было, стало = set(прежняя.get("tokens") or []), _токены(без_тайн(cmd))
+    было, стало = set(прежняя.get("tokens") or []), _токены(_в_след(cmd))
     общих = len(было & стало) / max(1, len(было | стало))
     исход = ("повторил почти то же" if общих > 0.6
              else "переиначил" if общих > 0.2 else "отступил")
@@ -3999,7 +4278,7 @@ def log_followup(cmd: str) -> None:
                 "after_rule": прежняя.get("rule", ""),
                 "outcome": исход,
                 "overlap": round(общих, 2),
-                "next_head": без_тайн(cmd.strip()[:120]),
+                "next_head": _в_след(cmd.strip(), 120),
             }, ensure_ascii=False) + "\n")
     except Exception:
         pass
@@ -4617,7 +4896,8 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             + _как_просить(путь)
         )
 
-    отказ = дверь_данных_по_имени(cmd, rm_protected_targets, видимое)
+    свободны = set() if вложенная else временные_цели(cmd)
+    отказ = дверь_данных_по_имени(cmd, rm_protected_targets, видимое, свободны=свободны)
     if отказ:
         target, беда_носителя = отказ
         # Честная дверь — ДВА условия разом, как у удаления образа отката:
@@ -4629,7 +4909,8 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             (f"Кнопки «Да» нет: {беда_носителя}\n" if беда_носителя else "") +
             f"«rm» нацелен на данные/бэкапы/секреты ({target}) — инвариант И-1:\n"
             "данные, бэкапы и секреты из сессии не удаляются — ни каталогом (-r),\n"
-            "ни отдельным файлом. Чистить можно временные и сборочные каталоги.\n"
+            "ни отдельным файлом. Временный каталог data в /tmp удаляется свободно, если он уже есть,\n"
+            "назван полным путём без переменных, масок и кавычек, а в вызове одна команда rm и ничего больше.\n"
             "Судьбу данных решает владелец, и дверь открывают ДВА условия разом:\n"
             "  1) его «Да» КНОПКОЙ на эту цель (текст не засчитывается);\n"
             "  2) причина в самой команде, она уходит в след:\n"
@@ -4646,7 +4927,7 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
             "для своего временного — каталог из mktemp -d и маска от него."
         )
 
-    отказ = дверь_данных_по_имени(cmd, find_delete_targets, видимое)
+    отказ = дверь_данных_по_имени(cmd, find_delete_targets, видимое, свободны=свободны)
     if отказ:
         target, беда_носителя = отказ
         return deny(
@@ -4696,6 +4977,21 @@ def check(cmd: str, вложенная: bool = False, предел_снаруж�
     machine_stop = machine_stop_block(cmd)
     if machine_stop:
         return deny(machine_stop)
+
+    окружение = окружение_в_вывод(cmd)
+    if окружение:
+        return deny(
+            f"«{окружение}» напечатает окружение целиком: в нём токены и пароли, а вывод оседает\n"
+            "в транскрипте (И-3; случай копии 21.11: три секрета боевого контейнера в четырёх сессиях).\n"
+            "Что можно вместо этого:\n"
+            "  · имена без значений — docker exec <контейнер> env | cut -d= -f1\n"
+            "  · значение из списка несекретных имён — docker exec <контейнер> printenv LOG_LEVEL,\n"
+            "    … env | grep '^NODE_ENV='; прочие имена — только длина и признак\n"
+            "  · задан ли секрет — docker exec <контейнер> sh -c 'echo ${#ИМЯ}'\n"
+            "  · состояние контейнера — docker inspect -f '{{.State.Status}}' <контейнер>, '{{json .Mounts}}'…\n"
+            "  · образ или сеть, а не контейнер — docker image inspect, docker network inspect\n"
+            "  · состав compose — docker compose config --quiet (верен ли файл), --services, --images"
+        )
 
     if DOCKER_CP_IN.search(видимое):
         return deny(
@@ -4891,6 +5187,14 @@ def _согласие_на_вид(cmd: str) -> bool:
                 or _ПИСАТЕЛЬ_КНОПОК.search(cmd) or _ПИСАТЕЛЬ_СОГЛАСИЯ_ПОЕЗДА.search(cmd))
 
 
+def _окружение_на_вид(cmd: str) -> bool:
+    # Длинный heredoc с рассказом о docker inspect — самый частый вход, которому не хватает срока.
+    cmd = "\n".join([heredoc_вырезан(cmd), *тела_для_оболочки(cmd)])
+    return bool(re.search(r"/proc/\S*/environ\b|/proc/[^\n]*\)/environ\b", cmd)) or any(
+        re.search(r"\b(?:docker|docker-compose|podman)\b", строка) and re.search(r"\b(?:printenv|env|inspect)\b|\b(?:export|declare)\s+-[px]|\bcompose\b.*\bconfig\b", строка)
+        for строка in cmd.splitlines())
+
+
 def _необратимое_на_вид(cmd: str) -> bool:
     cmd = _без_продолжений(cmd)
     текст = f"{cmd}\n{os.getcwd()}\n{МЕСТО_СЕССИИ}"
@@ -4898,6 +5202,7 @@ def _необратимое_на_вид(cmd: str) -> bool:
                 or ДВЕРЬ_ПО_ИМЕНИ.search(cmd) or _НЕОБРАТИМОЕ_НА_ВИД.search(cmd)
                 or _ОБРЫВ_СМЕНЫ_НА_ВИД.search(cmd) or _сброс_на_вид(cmd)
                 or _согласие_на_вид(cmd) or _секрет_на_вид(cmd)
+                or _окружение_на_вид(cmd)
                 or _СТИРАЕТ_НА_ВИД.search(cmd) and _ДАННЫЕ_НА_ВИД.search(текст)
                 or any(корень in текст for корень in _защищённые_корни()))
 
@@ -4905,7 +5210,7 @@ def _необратимое_на_вид(cmd: str) -> bool:
 def _не_успел(cmd: str) -> int:
     global ПРОВЕРЯЕМАЯ
     ПРОВЕРЯЕМАЯ = cmd
-    log_fail_open("сторож не успел", f"срок {СРОК_СУДА_СЕК} с, знаков {len(cmd)}; команда: {без_тайн(cmd[:200])}")
+    log_fail_open("сторож не успел", f"срок {СРОК_СУДА_СЕК} с, знаков {len(cmd)}; команда: {_в_след(cmd, 200)}")
     try:
         необратимо = _необратимое_на_вид(cmd)
     except Exception:
@@ -4914,7 +5219,7 @@ def _не_успел(cmd: str) -> int:
         return 0
     return deny(
         f"Сторож не успел рассудить команду за {СРОК_СУДА_СЕК} с, а в её тексте есть слова необратимого\n"
-        "(push, выкат, сброс дерева git'ом, снос данных, копий или секретов, чтение секрета, запись согласий, обрыв\n"
+        "(push, выкат, сброс дерева git'ом, снос данных, копий или секретов, чтение секрета или окружения, запись согласий, обрыв\n"
         "смены). Запрета самой команде это не значит.\n"
         "Повтори необратимое отдельной короткой командой, а текст файлов клади инструментом Write или Edit."
     )
@@ -4965,7 +5270,7 @@ def судить(cmd: str) -> int:
         # Упал сам сторож. Обратимое проходит (fail-open), падение видно в логе — через ту же
         # дверь, что и журнал отмен. НЕОБРАТИМОЕ — ОТКАЗ: упавший сторож не разрешение.
         # Предразбор зовётся только здесь: журнала и сети не трогает, а сломанный — тоже отказ.
-        log_fail_open("исключение внутри сторожа", f"{e!r}; команда: {без_тайн(cmd[:200])}")
+        log_fail_open("исключение внутри сторожа", f"{e!r}; команда: {_в_след(cmd, 200)}")
         try:
             необратимо = необратимое_в(cmd)
         except Exception:

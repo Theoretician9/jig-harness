@@ -176,6 +176,9 @@ for line in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["lines"]:
             print(card.get(sys.argv[3], ""))
 ' "$1" "$2" "$3"
 }
+postponed() {  # $1 = стенд: водораздел сдвинут, а рабочий коммит ждёт в списке отложенных
+    [ -s "$1/log/devmap/audit.cursor" ] && grep -q "^$(git -C "$1/repo" log --format=%h --abbrev=10 --grep='работа без трейлера' -1)" "$1/log/devmap/postponed"
+}
 in_head_map() {  # $1 = стенд, $2 = id → 1, если карточка в HEAD-карте
     git -C "$1/repo" show HEAD:dev-map.yaml | grep -q -- "- id: $2\$" && echo 1 || echo 0
 }
@@ -693,7 +696,7 @@ verdict "$([ "$before" != "$(head_of "$T")" ] && [ "$(in_head_map "$T" hr.n)" = 
     "БОЛЬНОЙ: сосед держал лок карты секунды — демон дождался и закоммитил починку" \
     "hr.n в HEAD: $(in_head_map "$T" hr.n), rc=$(cat "$T/rc")"
 
-# ── БОЛЬНОЙ СЛУЧАЙ 25.11 (sample-34), 03.12 и 05.12 (фабрика): коммит карты мимо замка ──
+# ── БОЛЬНОЙ СЛУЧАЙ 25.11 (sample-35), 03.12 и 05.12 (фабрика): коммит карты мимо замка ──
 # Демон коммитил голым `git commit`, пока другой писатель держал index.lock или
 # двигал HEAD: «cannot lock ref HEAD», код 1, ложное «мёртв». Правило: коммит карты
 # — только обёрткой git-commit-locked.sh (общий замок дерева), а гонка за HEAD —
@@ -712,8 +715,8 @@ before=$(head_of "$T")
 hold_commit_lock "$T" 60
 out=$(HARNESS_COMMIT_LOCK_WAIT=1 run_daemon "$T")
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
-verdict "$([ "$before" = "$(head_of "$T")" ] && [ "$(cat "$T/rc")" = 1 ] && grep -q -- '- id: hr.n$' "$T/repo/dev-map.yaml" && echo 1 || echo 0)" \
-    "БОЛЬНОЙ 03.12: замок коммитов занят — демон не коммитит мимо него, правка в дереве, код 1" \
+verdict "$([ "$before" = "$(head_of "$T")" ] && [ "$(cat "$T/rc")" = 1 ] && [ -z "$(git -C "$T/repo" status --porcelain -- dev-map.yaml)" ] && echo 1 || echo 0)" \
+    "БОЛЬНОЙ 03.12: замок коммитов занят — демон не коммитит мимо него, дерево чистое, код 1" \
     "HEAD сдвинут: $([ "$before" != "$(head_of "$T")" ] && echo да || echo нет), rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 
 new_stand
@@ -819,17 +822,17 @@ run_daemon "$T" >/dev/null
 verdict "$(cmp -s "$T/snapshot-before.yaml" "$T/repo/dev-map.yaml" && [ "$before" = "$(head_of "$T")" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ H: отказ модели — живая карта байт в байт прежняя" "rc=$(cat "$T/rc")"
 
-# Находки sample-27: рабочая карта старше HEAD И несёт чужую карточку — прежний
+# Находки sample-28: рабочая карта старше HEAD И несёт чужую карточку — прежний
 # признак «байт в байт прежняя версия» её не узнавал, и коммит откатывал HEAD.
 stale_stand
 printf '      - id: hr.x\n        status: plan\n        title: "Карточка соседа"\n' >> "$T/repo/dev-map.yaml"
 { map_text test wip 1 1 0; printf '      - id: hr.x\n        status: plan\n        title: "Карточка соседа"\n'; } > "$T/model-map.yaml"
 STAND_HELPER_WORKTREE=1 run_daemon "$T" >/dev/null
 verdict "$([ "$(status_in_head "$T" hr.b)" = test ] && [ "$(in_head_map "$T" hr.n)" = 1 ] && [ "$(in_head_map "$T" hr.x)" = 0 ] && echo 1 || echo 0)" \
-    "БОЛЬНОЙ sample-27: рабочая карта старше HEAD с чужой карточкой — HEAD не откачен, чужое не в коммите" \
+    "БОЛЬНОЙ sample-28: рабочая карта старше HEAD с чужой карточкой — HEAD не откачен, чужое не в коммите" \
     "hr.b=$(status_in_head "$T" hr.b), hr.x в HEAD: $(in_head_map "$T" hr.x)"
 verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.b status)" = test ] && [ "$(card_field "$T/repo/dev-map.yaml" hr.x status)" = plan ] && echo 1 || echo 0)" \
-    "БОЛЬНОЙ sample-27: статус из коммита дошёл до рабочей карты, чужая карточка цела" \
+    "БОЛЬНОЙ sample-28: статус из коммита дошёл до рабочей карты, чужая карточка цела" \
     "hr.b в дереве: $(card_field "$T/repo/dev-map.yaml" hr.b status)"
 
 # Кто коммитит записи прочих писателей. Помощники в своих деревьях — очередь
@@ -865,14 +868,23 @@ PY
 SH
 out=$(run_daemon "$T")
 verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.a summary)" = "вписал сосед" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
-            && grep -q 'не перенесено: hr\.a' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
-    "H: спор с соседом в одной карточке — его правка цела, спор назван, водораздел на месте" \
+            && grep -q 'не перенесено: hr\.a' <<< "$out" && postponed "$T" && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "H: спор с соседом в одной карточке — его правка цела, спор назван, коммит отложен" \
     "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"
 
 git -C "$T/repo" show HEAD:dev-map.yaml > "$T/head.yaml"
 verdict "$([ -z "$(card_field "$T/head.yaml" hr.a checklist)" ] && echo 1 || echo 0)" \
     "БОЛЬНОЙ ревью: неперенесённое в рабочую карту не уходит и в коммит — HEAD не спорит с соседом" \
     "hr.a checklist в HEAD: $(card_field "$T/head.yaml" hr.a checklist)"
+
+# Сосед и модель завели карточке чек-лист в разных её местах: строки сливаются без спора, а ключей выходит два.
+own_commit_stand <<'SH'
+sed -i '0,/^        title: "Карточка А"$/s//        checklist:\n          - { label: "Пункт соседа", done: false }\n        title: "Карточка А"/' "$PROJECT_DIR/dev-map.yaml"
+SH
+run_daemon "$T" >/dev/null
+verdict "$([ "$(grep -c '^        checklist:$' "$T/repo/dev-map.yaml")" = 1 ] && grep -q 'Пункт соседа' "$T/repo/dev-map.yaml" \
+            && grep -q 'Дописано демоном' "$T/repo/dev-map.yaml" && echo 1 || echo 0)" \
+    "чек-листы соседа и модели сошлись в один, оба пункта целы" "$(grep -c '^        checklist:$' "$T/repo/dev-map.yaml") полей, rc=$(cat "$T/rc")"
 
 # Сосед и модель независимо завели карточку с одним id: в HEAD её ещё нет, и коммит
 # модели занял бы id соседа — его незакоммиченная карточка спорила бы с HEAD.
@@ -881,7 +893,7 @@ printf '      - id: hr.n\n        status: plan\n        title: "Карточка
 SH
 out=$(run_daemon "$T")
 verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.n title)" = "Карточка соседа" ] && [ "$(in_head_map "$T" hr.n)" = 0 ] \
-            && grep -q 'не перенесено: hr\.n' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && echo 1 || echo 0)" \
+            && grep -q 'не перенесено: hr\.n' <<< "$out" && postponed "$T" && echo 1 || echo 0)" \
     "БОЛЬНОЙ ревью: id новой карточки занял сосед — его карточка цела, чужой тёзки в HEAD нет" \
     "в дереве: $(card_field "$T/repo/dev-map.yaml" hr.n title), hr.n в HEAD: $(in_head_map "$T" hr.n)"
 
@@ -890,7 +902,7 @@ new_stand
 { map_text test wip 1 1 0; printf '      - id: hr.b\n        status: wip\n        title: "Подмена"\n'; } > "$T/model-map.yaml"
 out=$(run_daemon "$T")
 verdict "$([ "$(card_field "$T/repo/dev-map.yaml" hr.b title)" = "Карточка Б" ] && [ "$(in_head_map "$T" hr.n)" = 1 ] \
-            && grep -q 'не перенесено: hr\.b' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && echo 1 || echo 0)" \
+            && grep -q 'не перенесено: hr\.b' <<< "$out" && postponed "$T" && echo 1 || echo 0)" \
     "БОЛЬНОЙ ревью: модель повторила id существующей карточки — прежняя не подменена, повтор назван" \
     "hr.b в дереве: $(card_field "$T/repo/dev-map.yaml" hr.b title); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 
@@ -927,8 +939,8 @@ verdict "$(grep -q 'Пункт смены", done: true' "$T/head.yaml" && grep -
 new_stand
 sed '/^    tasks:$/a\      - { id: hr.s, status: test, title: "Строчная" }' "$T/repo/dev-map.yaml" > "$T/model-map.yaml"
 out=$(run_daemon "$T")
-verdict "$(grep -q 'не перенесено: hr\.s' <<< "$out" && [ ! -e "$T/log/devmap/audit.cursor" ] && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
-    "H: карточка строчной формы не перенеслась — названа, водораздел на месте" "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+verdict "$(grep -q 'не перенесено: hr\.s' <<< "$out" && postponed "$T" && [ "$(cat "$T/rc")" = 1 ] && echo 1 || echo 0)" \
+    "H: карточка строчной формы не перенеслась — названа, коммит отложен" "rc=$(cat "$T/rc"); вывод: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 
 new_stand
 printf '#!/usr/bin/env bash\necho "  ✗ дубль ключа"\nexit 1\n' > "$T/repo/scripts/pre-commit-gate.sh"

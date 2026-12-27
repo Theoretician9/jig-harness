@@ -884,6 +884,108 @@ def probe_place_cases(check, roots: list[Path]) -> None:
           (results, cancelled))
 
 
+def line_cases(check, roots: list[Path]) -> None:
+    """(очередь) порядок ждущих места на runner, метка ворот до отправки, ожидание в журнале."""
+    root, st = with_stand()
+    roots.append(root)
+    bench = ShadowBench(st)
+    client = bench.body
+    going, line = st.state / "runner" / "идут", st.state / "runner" / "очередь"
+    going.mkdir(parents=True)
+    line.mkdir()
+    client.train_running = lambda d: False
+    limit = client.runner_conf()["пробы_разом"]["без_ворот"]
+    alive, now = os.getpid(), time.time_ns()
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+
+    def ask(taken: int, *line_rows: tuple, **place) -> str:
+        """Спросить место без ожидания при taken занятых и ждущих line_rows: (ранг, старше на с, pid, молчит с)."""
+        for path in [*going.iterdir(), *line.iterdir()]:
+            path.unlink()
+        for number in range(taken):
+            (going / f"стенд-{alive}-{number}").write_text("проба", encoding="utf-8")
+        for rank, older, pid, silent in line_rows:
+            path = line / f"{rank}-{now - older * 10**9}-{pid}"
+            path.touch()
+            os.utime(path, (time.time() - silent,) * 2)
+        try:
+            client.take_probe_place(bench.door, f"стенд-{alive}-900", client.Place(wait=0, came=now, pid=alive, **place))
+            return "место"
+        except client.PlaceBusy:
+            return "занято"
+
+    check("(очередь-порядок) место одно, раньше пришёл другой — оно его", "занято", ask(limit - 1, (1, 60, alive, 0)))
+    check("(очередь-ждёт) спросивший без ожидания остался в очереди своим временем", [f"1-{now}-{alive}"],
+          [path.name for path in line.iterdir() if path.name.startswith(f"1-{now}-")])
+    check("(очередь-двоим) мест хватает и ему, и мне — беру", "место", ask(limit - 2, (1, 60, alive, 0)))
+    check("(очередь-взял) взявший место из очереди вышел", [],
+          [path.name for path in line.iterdir() if path.name.startswith(f"1-{now}-")])
+    check("(очередь-младший) пришедший позже не держит", "место", ask(limit - 1, (1, -60, alive, 0)))
+    check("(очередь-мёртвый) умерший ждущий не держит, его билет убран", ("место", []),
+          (ask(limit - 1, (1, 60, dead.pid, 0)), list(line.iterdir())))
+    check("(очередь-молчит) ждущий, который давно не спрашивал, не держит", "место",
+          ask(limit - 1, (1, 60, alive, 600)))
+    check("(очередь-вне) первоочередная берёт место раньше пришедших до неё", "место",
+          ask(limit - 1, (1, 60, alive, 0), first="выпуск стоит"))
+    check("(очередь-вне-двое) из двух первоочередных раньше та, что пришла первой", "занято",
+          ask(limit - 1, (0, 60, alive, 0), first="выпуск стоит"))
+    check("(очередь-вне-предел) первоочередная предела не обходит", "занято", ask(limit, first="выпуск стоит"))
+
+    for path in [*going.iterdir(), *line.iterdir()]:
+        path.unlink()
+    bench.emitted.clear()
+    for name in ("заметка", "1-не_число-5", "1-5"):
+        (line / name).touch()
+    try:
+        client.take_probe_place(bench.door, f"стенд-{alive}-901", client.Place(wait=0))
+        outcome = "место"
+    except Exception as why:  # любая ошибка здесь — падение клиента
+        outcome = type(why).__name__
+    check("(очередь-посторонний) чужой и битый файл не роняет клиента, цел и назван в журнале",
+          ("место", ["1-5", "1-не_число-5", "заметка"], [("skipped", ["1-5", "1-не_число-5", "заметка"])]),
+          (outcome, sorted(path.name for path in line.iterdir()),
+           [(row["outcome"], row["data"].get("файлы")) for row in bench.emitted if row["event"] == "runner.line-alien"]))
+
+    seen: list[list] = []
+
+    def stopped_send(*_args):
+        seen.append([path.read_text(encoding="utf-8") for path in going.iterdir()])
+        raise client.Unavailable("стенд: дальше не идём")
+
+    ask(0)
+    for path in going.iterdir():
+        path.unlink()
+    client.send_versions = stopped_send
+    client.require_commits = lambda *_args: None
+    client.package_head = lambda *_args: "п"
+    try:
+        client.submit_job(bench.door, client.Request("ворота", None, "о", "п", "б", [], None))
+    except client.Unavailable:
+        pass
+    check("(очередь-ворота) ворота видны пробам до отправки версий, сорванная отправка метку снимает",
+          ([["ворота"]], []), (seen, list(going.iterdir())))
+
+    root, st = with_server(conf_extra='RUNNER_WAIT_SEC="2"\n')
+    roots.append(root)
+    out = root / "итог-вне"
+    st.run("пробы", "--дерево", str(st.project), "--ступени", json.dumps(PROBE_STEPS, ensure_ascii=False),
+           "--итог-в", str(out), "--вне-очереди", "выпуск стоит")
+    gates(st)
+    where = st.state / "runner" / "идут"
+    for number in range(8):
+        (where / f"стенд-{alive}-{number}").write_text("проба", encoding="utf-8")
+    probes(st)
+    rows = [(row["outcome"], row["data"].get("кто"), row["data"].get("вне_очереди"),
+             isinstance(row["data"].get("ждал_с"), (int, float)))
+            for row in st.events() if row["event"] == "runner.place"]
+    check("(очередь-журнал) ожидание пробы, ворот и отказа — по строке, причина вне очереди названа",
+          [("ok", "проба", "выпуск стоит", True), ("ok", "ворота", "", True), ("skipped", "проба", "", True)], rows)
+    empty = st.run("пробы", "--дерево", str(st.project), "--ступени", "[]", "--итог-в", str(out), "--вне-очереди", " ")
+    check("(очередь-причина) вне очереди без причины — отказ вызову", (2, True),
+          (empty.returncode, "причин" in empty.stderr))
+
+
 def pool_cases(check, roots: list[Path]) -> None:
     """(пул) договор с heavy-slot.sh: место без ожидания, знак места, снятие задания по сигналу."""
     root, st = with_server()
@@ -976,9 +1078,10 @@ def main() -> int:
     cases = Cases()
     check = cases.check
     roots: list[Path] = []
-    if sys.argv[1:] == ["pool_cases"]:
+    alone = {"pool_cases": pool_cases, "line_cases": line_cases, "probe_place_cases": probe_place_cases}.get("".join(sys.argv[1:2]))
+    if alone:
         try:
-            pool_cases(check, roots)
+            alone(check, roots)
         finally:
             for root in roots:
                 shutil.rmtree(root, ignore_errors=True)
@@ -1546,6 +1649,7 @@ def main() -> int:
         train_place_cases(check, roots)
         probe_place_cases(check, roots)
         pool_cases(check, roots)
+        line_cases(check, roots)
         waiting_orphan_cases(check, roots)
     finally:
         for root in roots:

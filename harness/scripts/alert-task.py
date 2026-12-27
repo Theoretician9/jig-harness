@@ -748,7 +748,7 @@ class LayoutText:
 
 def command_sweep_orphans(paths: Paths) -> int:
     """После отката обновления: тревоги сторожей, которых нет в разложенной описи,
-    гасить больше некому — без снятия они красные навсегда (находка sample-34)."""
+    гасить больше некому — без снятия они красные навсегда (находка sample-35)."""
     try:
         layout = LayoutText(paths)
     except OSError as error:

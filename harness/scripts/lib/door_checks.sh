@@ -110,6 +110,7 @@ DCHK_REMEMBERED="[]"  # шаги набора, взятые из памяти: [
 DCHK_TESTS=""
 DCHK_SUITE_KEY=""     # ключ памяти набора; пусто — памяти нет
 DCHK_MEMO_STEPS=false # брать ли шаги из памяти (dchk_suite_body)
+DCHK_LAST_FULL=""     # день последнего полного прогона набора; пусто — шагам не подаётся
 DCHK_PG_USER=app_user
 DCHK_PG_DB=app_test
 DCHK_PG_PASSWORD=test
@@ -783,6 +784,36 @@ dchk_memo_put() {  # $1 = набор, $2 = номер шага, $3 = хэш ша
         '{key: $k, suite: $s, step: $n, step_hash: $h, ts: $ts, seconds: $sec, log: $l}' >> "$f"
 }
 
+# День последнего полного прогона. Продукт, который сам выбирает пробы, при полном прогоне печатает
+# строку «@@dchk full»; день (UTC) последнего зелёного хранит дверь и подаёт шагам в DCHK_LAST_FULL, а
+# срок следующего считает продукт. Шаги из памяти могли идти выбором: такой прогон дня не двигает.
+# В хэш шага день не входит, иначе каждый новый полный прогон обесценивал бы память о том же коде.
+# DEPLOY_CHECK_FULL_DIR — общее место дня для прогонов с разными каталогами журналов (выкат и ночь).
+dchk_full_file() { printf '%s/last-full-%s' "${DEPLOY_CHECK_FULL_DIR:-$DCHK_LOG_ROOT}" "$1"; }
+
+# День из будущего отложил бы полный прогон навсегда, поэтому он — такой же битый.
+dchk_full_load() {  # $1 = набор → DCHK_LAST_FULL
+    local file day=""
+    DCHK_LAST_FULL=""
+    file=$(dchk_full_file "$1")
+    [ -e "$file" ] || return 0
+    IFS= read -r -n 11 day 2>/dev/null < "$file" || true
+    if [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && [ "$(date -ud "$day" +%F 2>/dev/null)" = "$day" ] \
+        && [[ ! $day > $(date -u +%F) ]]; then
+        DCHK_LAST_FULL=$day
+    else
+        say "набор $1: день последнего полного прогона не разобран ($file) — шагам не подан"
+    fi
+}
+
+dchk_full_put() {  # $1 = набор, $2 = лог
+    local file
+    [ "$DCHK_RESULT" = passed ] && [ "$DCHK_REMEMBERED" = "[]" ] && grep -aqx '@@dchk full' "$2" || return 0
+    file=$(dchk_full_file "$1")
+    { mkdir -p "$(dirname "$file")" && date -u +%F > "$file"; } 2>/dev/null \
+        || say "набор $1: день полного прогона не записан ($file)"
+}
+
 # ── Части шага (parts), флейк, память, диск ───────────────────────────────────
 # Шаг с parts: collect (в контейнере набора) даёт список тест-файлов, N=ceil(файлов/chunk) частей
 # идут параллельно (≤ max_parallel), каждая — свой контейнер из образа commit контейнера набора,
@@ -1116,6 +1147,7 @@ dchk_steps() {  # $1 = JSON набора, $2 = лог
         envs=(${stand_env[@]+"${stand_env[@]}"})
         while IFS= read -r pair; do envs+=(-e "$pair"); done < <(jq -r '.env | to_entries[] | "\(.key)=\(.value)"' <<<"$step")
         while IFS= read -r pair; do [ -z "$pair" ] || envs+=(-e "$pair"); done < <(dchk_retry_env "$step")
+        [ -z "$DCHK_LAST_FULL" ] || envs+=(-e "DCHK_LAST_FULL=$DCHK_LAST_FULL")
         rc=0; t0=$SECONDS; before=$(stat -c %s "$2")
         if jq -e .parts >/dev/null 2>&1 <<<"$step"; then
             dchk_parts_step "$step" "$n" "$2" ${envs[@]+"${envs[@]}"} || rc=$?
@@ -1272,7 +1304,8 @@ dchk_api_spec() {  # $1 = JSON набора, $2 = образ-имя набора
 # забрать, а записи нужны записке и журналу запусков. Код шага — код команды, печать его не меняет.
 dchk_api_step() {  # $1 = JSON шага, $2 = n
     local step rec="/tmp/dchk-retry-$2" tail
-    step=$(jq -c --arg w "$DCHK_API_CPUS" '.env = ((.env // {}) + {DCHK_WORKERS: $w})' <<<"$1")
+    step=$(jq -c --arg w "$DCHK_API_CPUS" --arg full "$DCHK_LAST_FULL" '.env = ((.env // {}) + {DCHK_WORKERS: $w}
+        + (if $full == "" then {} else {DCHK_LAST_FULL: $full} end))' <<<"$1")
     if [ -n "$DCHK_RETRY_HOST" ]; then
         tail=$(cat <<'SH'
 ; dchk_rc=$?; for f in @REC@/*.json; do [ -f "$f" ] && printf '@@dchk retry @N@ %s\n' "$(tr -d '\n' < "$f")"; done; exit $dchk_rc
@@ -1509,6 +1542,7 @@ dchk_suite() {  # $1 = JSON набора, $2 = sha8, $3 = образ-артеф�
     : > "$log"
     DCHK_RESULT=error; DCHK_PASSED=0; DCHK_SKIPPED=$(jq '.steps | length' <<<"$1"); DCHK_REASON=""; DCHK_REMEMBERED="[]"; DCHK_FLAKY="[]"; DCHK_SUITE_KEY=""
     DCHK_SUITE_EXTRA="{}"; DCHK_HALTED=0
+    dchk_full_load "$name"
     dchk_suite_body "$1" "$log" "$3" "$started" || true
     # Снят по красному соседу: о коде этого набора сказать нечего — в записку он не идёт, как не начатый.
     if [ "$DCHK_HALTED" = 1 ]; then
@@ -1519,6 +1553,7 @@ dchk_suite() {  # $1 = JSON набора, $2 = sha8, $3 = образ-артеф�
     # До журнала запусков: без плагина повтора он пишется, только если у набора шли части.
     dchk_parts_note "$name" "$log" "$1"
     dchk_flaky_run_put "$name"
+    dchk_full_put "$name" "$log"
     dchk_cleanup_suite
     jq -cn --arg n "$name" --arg r "$DCHK_RESULT" --argjson p "$DCHK_PASSED" \
         --argjson s "$DCHK_SKIPPED" --argjson t "$((SECONDS - started))" --arg l "$log" --argjson m "$DCHK_REMEMBERED" --argjson fl "$DCHK_FLAKY" \

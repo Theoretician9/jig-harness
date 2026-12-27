@@ -10,10 +10,10 @@
 у живого дерева ничего не доказывает.
 
 Прогон:
-    python3 scripts/test_update.py [--шард i/N] [--список]
+    python3 scripts/test_update.py [--шард i/N] [--случай имя] [--список]
 Случаи — функции из CASES, каждый на своём дворе; `--шард i/N` берёт свою долю
 (check-shards.yaml), `--список` печатает имена случаев, ничего не гоняя.
-Код возврата: 0 — все пути прошли, 1 — есть упавший, 2 — плохой довод --шард.
+Код возврата: 0 — все пути прошли, 1 — есть упавший, 2 — плохой довод --шард или --случай.
 """
 import ast
 import contextlib
@@ -1261,7 +1261,7 @@ def case_root_part() -> None:
                 ("нет копии прав", root_stand(rights=False), "sudo-rights.txt"),
                 ("нет правил агента", root_stand(agent_rules=False), "sudoers.d/harness-agent-"),
                 ("нет logrotate", root_stand(logrotate=False), "logrotate.d/harness"),
-                # sample-34: исключение needrestart ставит только установщик; копия без него теряла смену
+                # sample-35: исключение needrestart ставит только установщик; копия без него теряла смену
                 # на каждом unattended-upgrade, а обновление молчало.
                 ("нет исключения needrestart", root_stand(needrestart=False), "needrestart/conf.d/harness.conf"),
                 ("нет добавки OOMPolicy", root_stand(oom=False), "systemd/system/harness-.service.d/oom.conf")):
@@ -1359,6 +1359,19 @@ def case_root_part() -> None:
             os.environ["PATH"] = was
         return [] if got == (True, False) else [f"is-enabled прочитан неверно: {got}"]
     root_case("R2 root-часть: включённость таймера спрашивается у systemctl is-enabled", case_timer_enabled)
+
+    def case_no_systemctl():
+        """Копия без systemd: ночи нет, а весть уходит и говорит об этом."""
+        was, stubbed = os.environ["PATH"], обновление.night_checks_run
+        os.environ["PATH"] = tempfile.mkdtemp(prefix="proba-update-no-systemctl-")
+        обновление.night_checks_run = st.real_night_checks_run
+        try:
+            got = (обновление.timer_enabled("harness-on.timer"), обновление.timer_active("harness-on.timer"),
+                   обновление.night_checks_run(), "ночные проверки у вас выключены" in обновление._who_runs_words(3))
+        finally:
+            os.environ["PATH"], обновление.night_checks_run = was, stubbed
+        return [] if got == (False, False, False, True) else [f"без systemctl вышло {got}"]
+    root_case("R2б ночь проверок: systemctl на машине нет — ночь выключена, весть жива", case_no_systemctl)
 
     команда = f"sudo bash {обновление.пакет()}/USTANOVIT.sh --resume"
     р = постановка(Counter(), Counter(), сверить_корень=lambda: ["нет /etc/logrotate.d/harness"])
@@ -1714,10 +1727,35 @@ def case_outcome_journal() -> None:
         for trouble in (f"fetch https://git.example/{token}/x.git", f"fetch https://user:{password}@git.example/x", f"нет {named}"):
             обновление._journal_outcome("постановка", "0.25.2", {"поставлено": False, "беда": trouble})
         обновление.конф_модуль.secrets_dir = secrets_dir
+        commit, document = "0123456789abcdef" * 2 + "01234567", "".join(("1aB2cD3eF4", "gH5iJ6kL7m", "N8oP9qR0sT"))
+        обновление._journal_outcome("постановка", "0.25.2", {"поставлено": False, "беда":
+            f"https://git.example/x/commit/{commit}?token={token} https://docs.google.com/document/d/{document}/edit"})
+        links = results()[-1]["беда"]
+        if commit in links and document in links and token not in links:
+            путь_ок("журнал обновления: хеш в адресе коммита и id документа целы, ключ рядом скрыт")
+        else:
+            путь_плохо(f"журнал обновления: ссылки в «беде»: {links}")
+        # Ключ известного вида на месте id документа — всё равно ключ; значения собраны из кусков.
+        tail = "".join(("aB3dE5fG7h", "J9kL2mN4pQ", "6rS8tU1vW3xY5"))
+        keys = {"github": "ghp" + "_" + tail, "github-fine": "github" + "_pat_" + tail, "sk": "sk" + "-" + tail,
+                "slack": "xox" + "b-" + tail, "aws": "AK" + "IA" + "Q3W5E7R9T2Y4U6I8", "google": "AI" + "za" + tail,
+                "hf": "hf" + "_" + tail, "oauth": "ya" + "29." + tail, "oauth-client": "GOC" + "SPX-" + tail,
+                "бот": "123456789:" + "A" * 2 + tail, "бот без номера": "A" * 2 + tail}
+        shown = []
+        for kind, value in keys.items():
+            for place in ("document", "spreadsheets"):
+                обновление._journal_outcome("постановка", "0.25.2", {"поставлено": False, "беда":
+                    f"https://docs.google.com/{place}/d/{value}/edit"})
+                if value.rsplit(":", 1)[-1] in results()[-1]["беда"]:
+                    shown.append(f"{kind} ({place})")
+        if not shown:
+            путь_ок(f"журнал обновления: ключи {len(keys)} видов на месте id документа скрыты")
+        else:
+            путь_плохо(f"журнал обновления: на месте id документа открыты: {', '.join(shown)}")
         text = journal.read_text(encoding="utf-8")
         leaked = [what for what, value in (("ключ в адресе", token), ("пароль в адресе", password), ("имя файла", "k3Vt8Zp1"))
                   if value in text]
-        if not leaked and len(results()) == 3 and "git.example" in text:
+        if not leaked and len(results()) == 4 + 2 * len(keys) and "git.example" in text:
             путь_ок("журнал обновления: ключ и пароль в адресе и имя файла секрета в «беде» скрыты")
         else:
             путь_плохо(f"журнал обновления: в «беде» открыто: {leaked}, строк {len(results())}")
@@ -2206,7 +2244,10 @@ def case_put_output() -> None:
     with open(вывод_файл, "w") as вывод:
         # stderr — мимо файла: копия сети ведёт вывод в журнал одним «>», и причины,
         # напечатанные в stderr, до неё не доходили (находка 15.11).
-        процесс = subprocess.Popen([sys.executable, "-c", пускач], stdout=вывод, stderr=subprocess.DEVNULL)
+        # Прибор мутаций ставит PYTHONUNBUFFERED всем пробам, а у обновлятора копии его нет.
+        окружение = {ключ: з for ключ, з in os.environ.items() if ключ != "PYTHONUNBUFFERED"}
+        процесс = subprocess.Popen([sys.executable, "-c", пускач], stdout=вывод, stderr=subprocess.DEVNULL,
+                                   env=окружение)
     срок = time.time() + 60
     while (time.time() < срок and процесс.poll() is None
            and "ход: ворота идут" not in вывод_файл.read_text(encoding="utf-8")):

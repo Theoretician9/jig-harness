@@ -86,11 +86,11 @@ def _layout_commit_paths(project: Path, parsed, archive: Path, dirty: dict, env:
 def _run_layout_commit(project: Path, paths: list, dirty: dict, message: str, env: dict):
     """Коммит только дверью копии; неотслеженные — через intent-to-add (без него `commit -- путь`
     их не знает), при отказе заготовки снимаются: пустой blob в индексе краснит ворота по снимку
-    на каждом коммите копии (письмо sample-34 05.12)."""
+    на каждом коммите копии (письмо sample-35 05.12)."""
     new = [p for p in paths if dirty[p] == "??"]
     deadline = time.monotonic() + INDEX_LOCK_WAIT_SEC
     if new:
-        # Молчаливый отказ add -N выходил ложным «pathspec … did not match» (снимок sample-34 09.12).
+        # Молчаливый отказ add -N выходил ложным «pathspec … did not match» (снимок sample-35 09.12).
         added = _past_index_lock(deadline, lambda: subprocess.run(
             ["git", "add", "-N", "--", *new], cwd=str(project), env=env,
             capture_output=True, text=True, errors="replace", timeout=120))
@@ -120,7 +120,7 @@ def _past_index_lock(deadline: float, step):
 def _fallback_identity(project: Path, env: dict) -> dict:
     """Имя коммита харнеса, если у копии своего нет. Установщик user.name/email не ставит, и
     git commit отказывал кодом 128 до хуков: укладка оставалась вне HEAD, дверь секретов резала
-    tg_send.sh (типовая копия поезда 17.12, канал sample-34 16.12). Своё имя копии не перекрывается."""
+    tg_send.sh (типовая копия поезда 17.12, канал sample-35 16.12). Своё имя копии не перекрывается."""
     known = subprocess.run(["git", "var", "GIT_COMMITTER_IDENT"], cwd=str(project), env=env,
                            capture_output=True, text=True, errors="replace", timeout=60)
     if known.returncode == 0:
@@ -131,7 +131,7 @@ def _fallback_identity(project: Path, env: dict) -> dict:
 
 def _commit_through_door(project: Path, paths: list, message: str, env: dict):
     # Укладка — не работа задачи: у рабочей копии wip всегда больше одной, и без двери гейт
-    # пайплайна отказывает каждой укладке (письмо sample-34 04.12). Дверь — только этому коммиту.
+    # пайплайна отказывает каждой укладке (письмо sample-35 04.12). Дверь — только этому коммиту.
     env = {**env, **_fallback_identity(project, env), "HARNESS_PIPELINE_FORCE": "1",
            "HARNESS_PIPELINE_WHY": message}
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", delete=False) as handle:

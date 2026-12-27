@@ -207,7 +207,7 @@ def case_first_lock(base: Path, keys) -> None:
 
 
 def case_tree(base: Path, keys) -> None:
-    """Карточка hr.net-clone-sees-origin (11.12): находка sample-34 9051325 судима и принята
+    """Карточка hr.net-clone-sees-origin (11.12): находка sample-35 9051325 судима и принята
     читателем, но в рабочем дереве клона её нет — fetch двигает только
     refs/remotes/origin/main, локальный main и дерево стоят с 28.11, а люди, агенты и
     check-typical-copy.py читают файлы из дерева EVOLUTION_DIR."""

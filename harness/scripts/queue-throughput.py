@@ -35,9 +35,11 @@ python3 scripts/queue-throughput.py --места [--день 2026-12-26] [--дн
 Почему не сумма полей ворот по строкам: тяжёлых_с — часть выбор_с, повторы_с включает
 последний круг, а стена пачки втрое больше ворот (перебазирование, деревья, слияние, пакет).
 
-МЕСТА ТЯЖЁЛЫХ ПРОГОНОВ (--места): ожидания пула heavy-slot (дольше 5 с) и часы в них; доля суток, когда на
+МЕСТА ТЯЖЁЛЫХ ПРОГОНОВ (--места): ожидания здешнего места (дольше 5 с), часы, медиана и максимум; то же на
+втором сервере, пробы и ворота отдельно, с числом не дождавшихся (runner.place; у ворот в ожидание входит
+сама постановка, 1–2 с); доля суток, когда на
 втором сервере нет ни одного задания (runner.start … runner.end); часы, когда он пуст, а здесь ждут, и
-отдельно — ждёт команда, которая может ехать; сколько прогонов уехало и сколько осталось, по причинам;
+отдельно — ждёт команда, которая может ехать; сколько прогонов уехало и сколько осталось, по причинам; сколько шло вне очереди и почему;
 во сколько раз проверка ворот на нём идёт дольше себя же без соседей (медиана за сутки; обычная
 длительность — медиана прогонов без соседей за неделю, от трёх). Идущее задание без конца не видно.
 
@@ -607,6 +609,13 @@ def gate_slowdowns(rows: list, runs: list, start: float, end: float) -> list:
             if start <= at < end and len(alone[name]) >= BASE_RUNS]
 
 
+def wait_numbers(seconds: list, prefix: str = "") -> dict:
+    long = [s for s in seconds if s > 5]
+    return {"ожиданий": len(long), "ожидание_ч": round(sum(long) / 3600, 2),
+            f"{prefix}медиана_мин": round(statistics.median(long) / 60, 1) if long else None,
+            f"{prefix}максимум_мин": round(max(long) / 60, 1) if long else None}
+
+
 def measure_places(log_dir: Path, last: date | None, count: int) -> dict:
     slots = read_jsonl(log_dir / "heavy-slots.jsonl")
     if not slots:
@@ -614,9 +623,15 @@ def measure_places(log_dir: Path, last: date | None, count: int) -> dict:
     tz = datetime.fromisoformat(slots[-1]["ts"]).tzinfo
     now = datetime.now(tz)
     last = last or now.date()
-    runs = runner_spans(read_jsonl(log_dir / "runner.jsonl"))
+    runner_rows = read_jsonl(log_dir / "runner.jsonl")
+    runs = runner_spans(runner_rows)
+    first_there = [(stamp(r["ts"]), r["data"]["вне_очереди"]) for r in runner_rows
+                   if r.get("event") == "runner.place" and r["data"].get("вне_очереди")]
+    there = [(stamp(r["ts"]), r["data"]["кто"], float(r["data"]["ждал_с"]), r["outcome"])
+             for r in runner_rows if r.get("event") == "runner.place"]
     timing = read_jsonl(log_dir / "runner" / "gates-timing.jsonl")
-    waits = [(stamp(r["ts"]), float(r["data"]["секунд"]), r["data"].get("едет") == "1")
+    waits = [(stamp(r["ts"]), float(r["data"]["секунд"]), r["data"].get("едет") == "1",
+              r["data"].get("где") == "runner")
              for r in slots if r.get("event") == "heavy.slot-wait"]
     days = {}
     for back in range(count - 1, -1, -1):
@@ -628,18 +643,28 @@ def measure_places(log_dir: Path, last: date | None, count: int) -> dict:
         empty = subtract([[start, end]], union(runs))
 
         def idle_hours(chosen: list) -> float:
-            return round(sum(b - a for a, b in intersect(empty, union([[at - s, at] for at, s, _ in chosen]))) / 3600, 2)
+            return round(sum(b - a for a, b in intersect(empty, union([[at - s, at] for at, s, *_ in chosen]))) / 3600, 2)
 
-        ended = [w for w in waits if start <= w[0] < end]
+        ended = [s for at, s, _, away in waits if start <= at < end and not away]
+
+        def there_numbers(owner: str) -> dict:
+            mine = [(s, outcome) for at, who, s, outcome in there if start <= at < end and who == owner]
+            return {**wait_numbers([s for s, _ in mine]), "не_дождались": sum(outcome != "ok" for _, outcome in mine)}
+
         placed = [r["data"] for r in slots if r.get("event") == "heavy.slot-place" and start <= stamp(r["ts"]) < end]
+        # Уехавшая из пула пишет обе строки: в счёт клиента идут только прямые вызовы сверх неё.
+        first = Counter(p["вне_очереди"] for p in placed if p.get("вне_очереди"))
+        first += (Counter(why for at, why in first_there if start <= at < end)
+                  - Counter(p["вне_очереди"] for p in placed if p.get("вне_очереди") and p["где"] == "runner"))
         slow = gate_slowdowns(timing, runs, start, end)
         days[day.isoformat()] = {
-            "закончены": end == start + 86400, "ожиданий": len(ended),
-            "ожидание_ч": round(sum(s for _, s, _ in ended) / 3600, 1),
+            "закончены": end == start + 86400, **wait_numbers(ended, "ожидание_"),
+            "там_пробы": there_numbers("проба"), "там_ворота": there_numbers("ворота"),
             "runner_пуст_%": round(100 * sum(b - a for a, b in empty) / (end - start)),
             "пуст_пока_ждут_ч": idle_hours(waits), "пуст_пока_ждёт_едущая_ч": idle_hours([w for w in waits if w[2]]) if placed else None,
             "уехало": sum(p["где"] == "runner" for p in placed), "осталось": sum(p["где"] != "runner" for p in placed),
             "причины": ranked(p["причина"].split(":")[0] or "место здесь нашлось раньше" for p in placed if p["где"] != "runner"),
+            "вне_очереди": ranked(first.elements()),
             "ворота_дольше_раз": round(statistics.median(slow), 2) if slow else None}
     return days
 
@@ -650,6 +675,8 @@ def print_places(days: dict) -> None:
         for key, value in row.items():
             if key == "причины":
                 print("  причины: " + (", ".join(f"{name} {n}" for name, n in value.items()) or "нет"))
+            elif isinstance(value, dict):
+                print(f"  {key}: " + (", ".join(f"{name} {'—' if n is None else n}" for name, n in value.items()) or "нет"))
             elif key != "закончены":
                 print(f"  {key}: {'—' if value is None else value}")
 

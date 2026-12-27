@@ -149,7 +149,8 @@ def code_files(root: Path) -> list[tuple[Path, str]]:
             for name in sorted(names):
                 path = Path(base) / name
                 rel = path.relative_to(root).as_posix()
-                if name.startswith("test_") or rel == DOOR_REL or path.is_symlink():
+                # Части самотеста раскладчика — те же пробы: пишут журналы стенда.
+                if name.startswith(("test_", "layout_selftest_")) or rel == DOOR_REL or path.is_symlink():
                     continue
                 kind = interpreter_kind(path)
                 if kind:

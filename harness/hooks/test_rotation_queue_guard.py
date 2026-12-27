@@ -419,7 +419,7 @@ def main() -> int:
     check("диспетчер спрашивает --holds-inbox, а не только паузу", True, "--holds-inbox" in held)
 
     print("── С9-D: письма дорабатывающей идут адресату, новый запуск — в очередь ──")
-    # Находка sample-34-rotation-queue-resume-undeliverable: SendMessage дорабатывающей своему
+    # Находка sample-35-rotation-queue-resume-undeliverable: SendMessage дорабатывающей своему
     # помощнику ложился в очередь преемника, а преемник id не знает («No transcript found»).
     st11 = stand()
     st11["env"]["ROTATE_SUCCESSOR"] = "1"

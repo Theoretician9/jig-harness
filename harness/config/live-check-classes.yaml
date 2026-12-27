@@ -340,6 +340,8 @@
     класс: C1
   "scripts/check-package-leftovers.py":
     класс: C1
+  "scripts/package-patch.py":
+    класс: C2
   "scripts/check-sample-config-keys.py":
     класс: C1
   "scripts/check-signals.py":
@@ -648,6 +650,8 @@
     класс: D
   "scripts/test_watchers_wave3.sh":
     класс: D
+  "scripts/test_owner_order_values.py":
+    класс: D
   "scripts/test_memory_revision_threshold.sh":
     класс: D
   "scripts/test_devmap_selfheal.sh":
@@ -661,6 +665,8 @@
   "scripts/test_inbox_digest.py":
     класс: D
   "scripts/test_package_leftovers.py":
+    класс: D
+  "scripts/test_package_patch.py":
     класс: D
   "scripts/test_sample_config_keys.py":
     класс: D
@@ -996,6 +1002,40 @@
   "harness/demons/nightly-mutations.sh":
     класс: A1
   "scripts/test_gates_run_temp_dir.py":
+    класс: D
+  "scripts/lib/schedule_guard.py":
+    класс: C3
+    причина: "живьём его зовёт только запись расписания: установка, доустановка, откат"
+  "scripts/lib/machine_stubs.py":
+    класс: D
+  "scripts/lib/layout_parts.sh":
+    класс: C3
+    причина: "загрузчик частей раскладчика: живьём его гоняют раскладка и установка"
+  "scripts/lib/layout_plan.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_finish.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_first.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_door.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_manifest.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_removal.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_rollback.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/lib/layout_selftest_history.sh":
+    класс: C3
+    причина: "часть раскладчика пакета: живьём её гоняет только раскладка или её самотест"
+  "scripts/test_layout_parts.py":
     класс: D
   "scripts/test_layout_selftest_cleanup.py":
     класс: D
